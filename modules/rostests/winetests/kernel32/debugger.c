@@ -2049,12 +2049,9 @@ static void test_debugger(const char *argv0)
          * that hit the BP instruction), then the exit thread events for all created threads.
          * It happens that on Windows, the exception & exit thread events can be intertwined.
          * So detect this situation.
+         * This loop also takes the events of all the workers: the tests below
+         * expect none of them left.
          */
-#if defined(__REACTOS__)
-        if (GetNTVersion() >= _WIN32_WINNT_WIN8 || is_reactos()) {
-            skip("These tests run far too long on Windows 8+ x64 and ReactOS.\n");
-        } else {
-#endif
         for (;;)
         {
             DEBUG_EVENT ev;
@@ -2093,9 +2090,6 @@ static void test_debugger(const char *argv0)
         ok(!worker_cnt, "Missing %u exit thread events\n", worker_cnt);
         ok(event_order == 1 || broken(event_order == 2), "Intertwined exit thread & exception debug events\n");
     }
-#if defined(__REACTOS__)
-    }
-#endif
 
     if (OP_BP)
     {
