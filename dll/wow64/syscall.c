@@ -2231,6 +2231,38 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         Status = NtProtectVirtualMemory(H(0), &Base, &Size, a[3], P(4));
         if (NT_SUCCESS(Status)) { U(1) = PtrToUlong(Base); U(2) = Size; }
         return Status;
+    case W64_NtGetWriteWatch:
+    {
+        /* GetWriteWatch: the guest's count is a ULONG and its array holds 32-bit addresses. The native call fills a
+         * batch at a time; the pages come lowest first, and with the reset flag a call resets only the pages it
+         * reports, so the next batch starts after the last page and the batches add up to one answer */
+        PVOID Batch[256];
+        ULONG *Out = P(4), Count, Total = 0, Granularity = PAGE_SIZE, i;
+        ULONG_PTR Got, Asked, End, Next;
+        PROBE(5); PROBE(6);
+        Count = U(5);
+        if (!Count || Count > MAXULONG / sizeof(ULONG)) return STATUS_INVALID_PARAMETER_5;
+        if (!GuestSpan(a[4], (ULONG64)Count * sizeof(ULONG))) return STATUS_ACCESS_VIOLATION;
+        ProbeOutput(a[4], Count * sizeof(ULONG));
+        Base = PTR32(a[2]); Size = a[3];
+        End = (ULONG_PTR)Base + Size;
+        for (;;)
+        {
+            Got = Asked = min(Count - Total, RTL_NUMBER_OF(Batch));
+            Status = NtGetWriteWatch(H(0), a[1], Base, Size, Batch, &Got, &Granularity);
+            if (!NT_SUCCESS(Status)) return Status;
+            for (i = 0; i < Got; i++) Out[Total + i] = PtrToUlong(Batch[i]);
+            Total += (ULONG)Got;
+            if (Total == Count || Got < Asked) break;
+            Next = (ULONG_PTR)Batch[Got - 1] + PAGE_SIZE;
+            if (Next >= End) break;
+            Base = (PVOID)Next; Size = End - Next;
+        }
+        U(5) = Total; U(6) = Granularity;
+        return STATUS_SUCCESS;
+    }
+    case W64_NtResetWriteWatch:
+        return NtResetWriteWatch(H(0), P(1), a[2]);
     case W64_NtFlushVirtualMemory:
         /* FlushViewOfFile: the base and size are updated (rounded to pages) like NtProtectVirtualMemory's, and
          * the block describes the write that was started */
