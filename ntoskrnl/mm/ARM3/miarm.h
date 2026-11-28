@@ -2526,9 +2526,17 @@ MiWriteWatchAfterFault(
 
 VOID
 NTAPI
-MiWriteWatchRearmPte(
+MiWriteWatchArmNewPte(
+    _In_ PVOID Address,
+    _In_ PMMPTE PointerPte,
+    _Inout_ PMMPTE TempPte
+);
+
+VOID
+NTAPI
+MiWriteWatchArmVadPte(
     _In_ PMMVAD Vad,
-    _In_ PMMPTE PointerPte
+    _Inout_ PMMPTE TempPte
 );
 
 NTSTATUS

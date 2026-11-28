@@ -1048,6 +1048,9 @@ MiResolveDemandZeroFault(IN PVOID Address,
     /* Set it dirty if it's a writable page */
     if (MI_IS_PAGE_WRITEABLE(&TempPte)) MI_MAKE_DIRTY_PAGE(&TempPte);
 
+    /* A page of a write watch allocation becomes valid armed */
+    MiWriteWatchArmNewPte(Address, PointerPte, &TempPte);
+
     /* Write it */
     MI_WRITE_VALID_PTE(PointerPte, TempPte);
 
@@ -1514,6 +1517,7 @@ MiResolvePageFileFault(_In_ BOOLEAN StoreInstruction,
         MiMarkPfnDirty(Pfn1);
         MiPagerCounters.CopiesDropped++;
     }
+    MiWriteWatchArmNewPte(FaultingAddress, PointerPte, &TempPte);
     MI_WRITE_VALID_PTE(PointerPte, TempPte);
     MiPagerCounters.InPageReads++;
 
@@ -1720,6 +1724,9 @@ MiResolveTransitionFault(IN BOOLEAN StoreInstruction,
         /* Make it clean */
         MI_MAKE_CLEAN_PAGE(&TempPte);
     }
+
+    /* A page of a write watch allocation becomes valid armed */
+    MiWriteWatchArmNewPte(FaultingAddress, PointerPte, &TempPte);
 
     /* Write the valid PTE */
     MI_WRITE_VALID_PTE(PointerPte, TempPte);
@@ -3290,6 +3297,9 @@ UserFault:
 
             /* Write the dirty bit for writeable pages */
             if (MI_IS_PAGE_WRITEABLE(&TempPte)) MI_MAKE_DIRTY_PAGE(&TempPte);
+
+            /* A page of a write watch allocation becomes valid armed */
+            if (WatchProcess) MiWriteWatchArmNewPte(Address, PointerPte, &TempPte);
 
             /* And now write down the PTE, making the address valid */
             MI_WRITE_VALID_PTE(PointerPte, TempPte);

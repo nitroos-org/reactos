@@ -2509,6 +2509,11 @@ MiFlushTbAndCapture(IN PMMVAD FoundVad,
     }
 
     //
+    // A page of a write watch allocation stays armed whatever its new protection
+    //
+    MiWriteWatchArmVadPte(FoundVad, &TempPte);
+
+    //
     // Write the new PTE, making sure we are only changing the bits. The caller
     // flushes the TB for its whole range before it releases the working set.
     // The exchange returns the PTE as the processors last wrote it: its Dirty

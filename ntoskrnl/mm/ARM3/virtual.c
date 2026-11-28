@@ -3788,17 +3788,13 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                 else
                 {
                     /* The TB is flushed with the list; OriginalPte.Protection is
-                       stored by MiFlushTbAndCapture under the PFN lock (F4) */
+                       stored by MiFlushTbAndCapture under the PFN lock (F4). A page of a
+                       write watch allocation is written armed (MiWriteWatchArmVadPte) */
                     MiFlushTbAndCapture(Vad,
                                         PointerPte,
                                         ProtectionMask,
                                         Pfn1,
                                         TRUE);
-
-                    /* The protection of a page of a write watch allocation does not change what is watched:
-                       the page is armed again, and the flush below sees to the processors */
-                    MiWriteWatchRearmPte(Vad, PointerPte);
-
                     MmAddToTbFlushList(&FlushList, MiPteToAddress(PointerPte));
                 }
             }

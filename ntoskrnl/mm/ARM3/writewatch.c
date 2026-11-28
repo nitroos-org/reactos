@@ -8,8 +8,9 @@
  * since the bit was last reset. Writes are seen as faults. While a page of such an allocation is mapped, its PTE does
  * not let the processor write (the page is "armed"), whatever the protection of the page says: the first write faults,
  * the fault handler sets the bit of the page and lets the PTE be written (MiWriteWatchWriteFault). A page that comes
- * back into the working set (first touch, transition, page file) is armed again when the fault that maps it is a read
- * (MiWriteWatchAfterFault). Resetting the watch clears the bits and arms the pages again.
+ * back into the working set (first touch, transition, page file) is mapped armed (MiWriteWatchArmNewPte, before its
+ * PTE is valid) and, when the fault that maps it is a write, marked and made writable (MiWriteWatchAfterFault).
+ * Resetting the watch clears the bits and arms the pages again.
  *
  * The bits are kept in chunks of one page (32768 pages, 128 MB), allocated when the first page of the chunk is written,
  * so that a reservation of hundreds of gigabytes costs no more than its chunk table. A chunk that cannot be allocated
@@ -280,7 +281,48 @@ MiWriteWatchWriteFault(_In_ PVOID Address, _In_ PMMPTE PointerPte)
 #endif
 }
 
-/* A fault mapped the page (the working set lock is held): a write marks it, a read arms it */
+/* The fault path is about to make the PTE of a user page valid (the working set lock is held). A page of a write
+ * watch allocation is mapped armed: once the PTE is valid, another processor can write the page without a fault, so
+ * the PTE must not let it write before the bit is set. MiWriteWatchAfterFault marks a page that a write mapped */
+VOID
+NTAPI
+MiWriteWatchArmNewPte(_In_ PVOID Address, _In_ PMMPTE PointerPte, _Inout_ PMMPTE TempPte)
+{
+#ifdef MI_WRITE_WATCH_SUPPORTED
+    /* Only the PTE of the page itself: not a page table or a prototype PTE resolved for the address */
+    if ((Address > MM_HIGHEST_USER_ADDRESS) ||
+        (PointerPte != MiAddressToPte(Address)) ||
+        !MI_PROCESS_HAS_WRITE_WATCH(PsGetCurrentProcess()) ||
+        !MI_IS_PAGE_WRITEABLE(TempPte))
+    {
+        return;
+    }
+
+    if (MiWriteWatchVadOf(Address))
+        MI_MAKE_READ_ONLY_PAGE(TempPte);
+#else
+    UNREFERENCED_PARAMETER(Address);
+    UNREFERENCED_PARAMETER(PointerPte);
+    UNREFERENCED_PARAMETER(TempPte);
+#endif
+}
+
+/* The same for a PTE rebuilt from a new protection (VirtualProtect): the page stays armed */
+VOID
+NTAPI
+MiWriteWatchArmVadPte(_In_ PMMVAD Vad, _Inout_ PMMPTE TempPte)
+{
+#ifdef MI_WRITE_WATCH_SUPPORTED
+    if (MI_IS_WRITE_WATCH_VAD(Vad))
+        MI_MAKE_READ_ONLY_PAGE(TempPte);
+#else
+    UNREFERENCED_PARAMETER(Vad);
+    UNREFERENCED_PARAMETER(TempPte);
+#endif
+}
+
+/* A fault mapped the page (the working set lock is held), armed (MiWriteWatchArmNewPte). A write marks the page and
+ * lets the processors write it; a read leaves it armed, and a page that was mapped writable all the same is armed */
 VOID
 NTAPI
 MiWriteWatchAfterFault(_In_ PVOID Address, _In_ PMMPTE PointerPte, _In_ BOOLEAN WriteFault)
@@ -297,14 +339,16 @@ MiWriteWatchAfterFault(_In_ PVOID Address, _In_ PMMPTE PointerPte, _In_ BOOLEAN 
         return;
 
     Pte = *PointerPte;
-    if (!Pte.u.Hard.Valid || !MI_IS_PAGE_WRITEABLE(&Pte))
+    if (!Pte.u.Hard.Valid || !MiWriteWatchPageIsWritable(PointerPte))
         return;
 
     if (WriteFault)
     {
         MiWriteWatchSetBit(Vad, (ULONG_PTR)Address >> PAGE_SHIFT);
+        if (!MI_IS_PAGE_WRITEABLE(&Pte))
+            MiWriteWatchSetPteWritable(PointerPte, TRUE);
     }
-    else if (MiWriteWatchPageIsWritable(PointerPte))
+    else if (MI_IS_PAGE_WRITEABLE(&Pte))
     {
         MiWriteWatchSetPteWritable(PointerPte, FALSE);
         KeFlushSingleTb(PAGE_ALIGN(Address), TRUE);
@@ -313,21 +357,6 @@ MiWriteWatchAfterFault(_In_ PVOID Address, _In_ PMMPTE PointerPte, _In_ BOOLEAN 
     UNREFERENCED_PARAMETER(Address);
     UNREFERENCED_PARAMETER(PointerPte);
     UNREFERENCED_PARAMETER(WriteFault);
-#endif
-}
-
-/* VirtualProtect rewrote the PTE of a page of a write watch allocation from the new protection (the working set
- * lock is held): the page is armed again. Protection changes do not touch the watch. The caller flushes the TB */
-VOID
-NTAPI
-MiWriteWatchRearmPte(_In_ PMMVAD Vad, _In_ PMMPTE PointerPte)
-{
-#ifdef MI_WRITE_WATCH_SUPPORTED
-    if (MI_IS_WRITE_WATCH_VAD(Vad) && PointerPte->u.Hard.Valid)
-        MiWriteWatchSetPteWritable(PointerPte, FALSE);
-#else
-    UNREFERENCED_PARAMETER(Vad);
-    UNREFERENCED_PARAMETER(PointerPte);
 #endif
 }
 
