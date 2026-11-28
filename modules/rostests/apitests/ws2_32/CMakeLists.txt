@@ -110,6 +110,7 @@ list(APPEND SOURCE
     ephport.c
     ephportremote.c
     timewait.c
+    timewaitmirror.c
     transmitfile.c
     WSAAsync.c
     WSAEnumNameSpaceProviders.c
