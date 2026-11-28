@@ -1,0 +1,495 @@
+/*
+ * PROJECT:     ReactOS Kernel
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Write watch: VirtualAlloc(MEM_WRITE_WATCH), GetWriteWatch and ResetWriteWatch
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *
+ * A private allocation made with MEM_WRITE_WATCH keeps one bit per page: the page was written since the allocation or
+ * since the bit was last reset. Writes are seen as faults. While a page of such an allocation is mapped, its PTE does
+ * not let the processor write (the page is "armed"), whatever the protection of the page says: the first write faults,
+ * the fault handler sets the bit of the page and lets the PTE be written (MiWriteWatchWriteFault). A page that comes
+ * back into the working set (first touch, transition, page file) is armed again when the fault that maps it is a read
+ * (MiWriteWatchAfterFault). Resetting the watch clears the bits and arms the pages again.
+ *
+ * The bits are kept in chunks of one page (32768 pages, 128 MB), allocated when the first page of the chunk is written,
+ * so that a reservation of hundreds of gigabytes costs no more than its chunk table. A chunk that cannot be allocated
+ * makes the allocation report every page as written from then on (never fewer pages than were written).
+ *
+ * The process flag PSF_WRITE_WATCH_BIT is set with the first such allocation: a process without it never pays for any
+ * of this in the fault path.
+ */
+
+/* INCLUDES *******************************************************************/
+
+#include <ntoskrnl.h>
+#define NDEBUG
+#include <debug.h>
+
+#define MODULE_INVOLVED_IN_ARM3
+#include <mm/ARM3/miarm.h>
+
+/* DEFINITIONS ****************************************************************/
+
+#if defined(_M_IX86) || defined(_M_AMD64)
+#define MI_WRITE_WATCH_SUPPORTED 1
+#endif
+
+#define MI_WRITE_WATCH_TAG          'wWmM'
+#define MI_WW_PAGES_PER_CHUNK       (PAGE_SIZE * 8)
+#define MI_WW_ULONGS_PER_CHUNK      (PAGE_SIZE / sizeof(ULONG))
+
+/* The most pages one allocation can cover: 1 TB (a chunk table of 64 KB) */
+#define MI_WW_MAX_PAGES             ((ULONG_PTR)1 << (40 - PAGE_SHIFT))
+
+/* Where the table of a write watch VAD is: right behind the VAD, in the same allocation */
+typedef struct _MI_WRITE_WATCH_TABLE
+{
+    ULONG_PTR Chunks;           /* the length of Chunk */
+    BOOLEAN Overflow;           /* a chunk could not be allocated: every page counts as written */
+    PULONG Chunk[1];            /* one page of bits each, NULL while no page of it was written */
+} MI_WRITE_WATCH_TABLE, *PMI_WRITE_WATCH_TABLE;
+
+#define MI_WW_TABLE(Vad) ((PMI_WRITE_WATCH_TABLE)((PUCHAR)(Vad) + sizeof(MMVAD_LONG)))
+
+/* A write watch VAD is a private one whose Banked pointer (a section VAD's field, unused by a private one) points at its own
+   table: no flag of the VAD says so, the flags are all in use */
+#define MI_IS_WRITE_WATCH_VAD(Vad) \
+    ((Vad)->u.VadFlags.PrivateMemory && !MI_IS_MEMORY_AREA_VAD(Vad) && \
+     ((PMMVAD_LONG)(Vad))->u4.Banked == (PVOID)MI_WW_TABLE(Vad))
+
+/* PRIVATE FUNCTIONS **********************************************************/
+
+SIZE_T
+NTAPI
+MiWriteWatchVadSize(_In_ ULONG_PTR Pages)
+{
+    ULONG_PTR Chunks = (Pages + MI_WW_PAGES_PER_CHUNK - 1) / MI_WW_PAGES_PER_CHUNK;
+
+    return sizeof(MMVAD_LONG) + FIELD_OFFSET(MI_WRITE_WATCH_TABLE, Chunk) + Chunks * sizeof(PULONG);
+}
+
+BOOLEAN
+NTAPI
+MiWriteWatchIsSupported(_In_ SIZE_T RegionSize)
+{
+#ifdef MI_WRITE_WATCH_SUPPORTED
+    return (RegionSize >> PAGE_SHIFT) <= MI_WW_MAX_PAGES;
+#else
+    UNREFERENCED_PARAMETER(RegionSize);
+    return FALSE;
+#endif
+}
+
+/* Prepares a VAD that was allocated with MiWriteWatchVadSize and zeroed */
+VOID
+NTAPI
+MiWriteWatchInitializeVad(_In_ PMMVAD Vad, _In_ ULONG_PTR Pages, _In_ PEPROCESS Process)
+{
+    ((PMMVAD_LONG)Vad)->u4.Banked = MI_WW_TABLE(Vad);
+    MI_WW_TABLE(Vad)->Chunks = (Pages + MI_WW_PAGES_PER_CHUNK - 1) / MI_WW_PAGES_PER_CHUNK;
+
+    /* From now on this process has pages that fault to be watched */
+    PspSetProcessFlag(Process, PSF_WRITE_WATCH_BIT);
+}
+
+VOID
+NTAPI
+MiWriteWatchFreeVad(_In_ PMMVAD Vad)
+{
+    PMI_WRITE_WATCH_TABLE Table;
+    ULONG_PTR i;
+
+    if (!MI_IS_WRITE_WATCH_VAD(Vad))
+        return;
+
+    Table = MI_WW_TABLE(Vad);
+    for (i = 0; i < Table->Chunks; i++)
+    {
+        if (Table->Chunk[i])
+        {
+            ExFreePoolWithTag(Table->Chunk[i], MI_WRITE_WATCH_TAG);
+            Table->Chunk[i] = NULL;
+        }
+    }
+}
+
+/* The working set lock is held */
+static
+VOID
+MiWriteWatchSetBit(_In_ PMMVAD Vad, _In_ ULONG_PTR Vpn)
+{
+    PMI_WRITE_WATCH_TABLE Table = MI_WW_TABLE(Vad);
+    ULONG_PTR Index = Vpn - Vad->StartingVpn;
+    ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
+    ULONG Bit = (ULONG)(Index % MI_WW_PAGES_PER_CHUNK);
+
+    if (Table->Overflow)
+        return;
+
+    if (!Table->Chunk[ChunkIndex])
+    {
+        Table->Chunk[ChunkIndex] = ExAllocatePoolWithTag(NonPagedPool, PAGE_SIZE, MI_WRITE_WATCH_TAG);
+        if (!Table->Chunk[ChunkIndex])
+        {
+            Table->Overflow = TRUE;
+            return;
+        }
+        RtlZeroMemory(Table->Chunk[ChunkIndex], PAGE_SIZE);
+    }
+
+    Table->Chunk[ChunkIndex][Bit / 32] |= (1UL << (Bit % 32));
+}
+
+static
+BOOLEAN
+MiWriteWatchTestBit(_In_ PMMVAD Vad, _In_ ULONG_PTR Vpn)
+{
+    PMI_WRITE_WATCH_TABLE Table = MI_WW_TABLE(Vad);
+    ULONG_PTR Index = Vpn - Vad->StartingVpn;
+    ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
+    ULONG Bit = (ULONG)(Index % MI_WW_PAGES_PER_CHUNK);
+
+    if (Table->Overflow)
+        return TRUE;
+    if (!Table->Chunk[ChunkIndex])
+        return FALSE;
+
+    return (Table->Chunk[ChunkIndex][Bit / 32] & (1UL << (Bit % 32))) != 0;
+}
+
+static
+VOID
+MiWriteWatchClearBit(_In_ PMMVAD Vad, _In_ ULONG_PTR Vpn)
+{
+    PMI_WRITE_WATCH_TABLE Table = MI_WW_TABLE(Vad);
+    ULONG_PTR Index = Vpn - Vad->StartingVpn;
+    ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
+    ULONG Bit = (ULONG)(Index % MI_WW_PAGES_PER_CHUNK);
+
+    /* Once the table overflowed, every page counts as written until the allocation ends */
+    if (Table->Chunk[ChunkIndex])
+        Table->Chunk[ChunkIndex][Bit / 32] &= ~(1UL << (Bit % 32));
+}
+
+/* Lets the processors write the page (Writable) or not: only that bit changes, whatever the processors do to the others */
+static
+VOID
+MiWriteWatchSetPteWritable(_In_ PMMPTE PointerPte, _In_ BOOLEAN Writable)
+{
+    MMPTE OldPte, NewPte;
+
+    for (;;)
+    {
+        OldPte = *PointerPte;
+        if (!OldPte.u.Hard.Valid)
+            return;
+
+        NewPte = OldPte;
+        if (Writable)
+            MI_MAKE_WRITE_PAGE(&NewPte);
+        else
+            MI_MAKE_READ_ONLY_PAGE(&NewPte);
+
+        if (NewPte.u.Long == OldPte.u.Long)
+            return;
+
+        if (InterlockedCompareExchangePte(PointerPte, NewPte.u.Long, OldPte.u.Long) == OldPte.u.Long)
+            return;
+    }
+}
+
+/* Whether the protection of the page, not what the PTE lets the processors do now, allows writing */
+static
+BOOLEAN
+MiWriteWatchPageIsWritable(_In_ PMMPTE PointerPte)
+{
+    MMPTE Pte = *PointerPte;
+    PMMPFN Pfn1;
+
+    if (!Pte.u.Hard.Valid)
+        return FALSE;
+
+    Pfn1 = MiGetPfnEntry(PFN_FROM_PTE(&Pte));
+    if (!Pfn1 || Pfn1->u3.e1.PrototypePte)
+        return FALSE;
+
+    return (Pfn1->OriginalPte.u.Soft.Protection & 7) >= MM_READWRITE;
+}
+
+/* Whether the page table that holds the PTE of the address is mapped (a page table of a decommitted range is gone) */
+static
+BOOLEAN
+MiWriteWatchPageTableValid(_In_ PVOID Address)
+{
+#if _MI_PAGING_LEVELS == 4
+    return MiIsPdeForAddressValid(Address);
+#else
+    return MiAddressToPde(Address)->u.Hard.Valid;
+#endif
+}
+
+/* The pages of a chunk that was never written have no bit set: a loop over them goes on at the next chunk.
+ * *Vpn is the page the loop is at; the loop adds one before the next test */
+static
+VOID
+MiWriteWatchSkipEmptyChunk(_In_ PMMVAD Vad, _Inout_ PULONG_PTR Vpn)
+{
+    PMI_WRITE_WATCH_TABLE Table = MI_WW_TABLE(Vad);
+    ULONG_PTR Index = *Vpn - Vad->StartingVpn;
+    ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
+
+    if (!Table->Overflow && !Table->Chunk[ChunkIndex])
+        *Vpn = Vad->StartingVpn + (ChunkIndex + 1) * MI_WW_PAGES_PER_CHUNK - 1;
+}
+
+static
+PMMVAD
+MiWriteWatchVadOf(_In_ PVOID Address)
+{
+    PMMVAD Vad = MiLocateAddress(Address);
+
+    if (Vad && MI_IS_WRITE_WATCH_VAD(Vad))
+        return Vad;
+
+    return NULL;
+}
+
+/* A write to a mapped page whose PTE is armed. The working set lock is held.
+ * TRUE: the write is allowed, the page is marked, and the instruction can run again */
+BOOLEAN
+NTAPI
+MiWriteWatchWriteFault(_In_ PVOID Address, _In_ PMMPTE PointerPte)
+{
+#ifdef MI_WRITE_WATCH_SUPPORTED
+    PMMVAD Vad;
+
+    if (Address > MM_HIGHEST_USER_ADDRESS)
+        return FALSE;
+
+    Vad = MiWriteWatchVadOf(Address);
+    if (!Vad || !MiWriteWatchPageIsWritable(PointerPte))
+        return FALSE;
+
+    MiWriteWatchSetBit(Vad, (ULONG_PTR)Address >> PAGE_SHIFT);
+    MiWriteWatchSetPteWritable(PointerPte, TRUE);
+    return TRUE;
+#else
+    UNREFERENCED_PARAMETER(Address);
+    UNREFERENCED_PARAMETER(PointerPte);
+    return FALSE;
+#endif
+}
+
+/* A fault mapped the page (the working set lock is held): a write marks it, a read arms it */
+VOID
+NTAPI
+MiWriteWatchAfterFault(_In_ PVOID Address, _In_ PMMPTE PointerPte, _In_ BOOLEAN WriteFault)
+{
+#ifdef MI_WRITE_WATCH_SUPPORTED
+    PMMVAD Vad;
+    MMPTE Pte;
+
+    if (Address > MM_HIGHEST_USER_ADDRESS)
+        return;
+
+    Vad = MiWriteWatchVadOf(Address);
+    if (!Vad)
+        return;
+
+    Pte = *PointerPte;
+    if (!Pte.u.Hard.Valid || !MI_IS_PAGE_WRITEABLE(&Pte))
+        return;
+
+    if (WriteFault)
+    {
+        MiWriteWatchSetBit(Vad, (ULONG_PTR)Address >> PAGE_SHIFT);
+    }
+    else if (MiWriteWatchPageIsWritable(PointerPte))
+    {
+        MiWriteWatchSetPteWritable(PointerPte, FALSE);
+        KeFlushSingleTb(PAGE_ALIGN(Address), TRUE);
+    }
+#else
+    UNREFERENCED_PARAMETER(Address);
+    UNREFERENCED_PARAMETER(PointerPte);
+    UNREFERENCED_PARAMETER(WriteFault);
+#endif
+}
+
+/* VirtualProtect rewrote the PTE of a page of a write watch allocation from the new protection (the working set
+ * lock is held): the page is armed again. Protection changes do not touch the watch. The caller flushes the TB */
+VOID
+NTAPI
+MiWriteWatchRearmPte(_In_ PMMVAD Vad, _In_ PMMPTE PointerPte)
+{
+#ifdef MI_WRITE_WATCH_SUPPORTED
+    if (MI_IS_WRITE_WATCH_VAD(Vad) && PointerPte->u.Hard.Valid)
+        MiWriteWatchSetPteWritable(PointerPte, FALSE);
+#else
+    UNREFERENCED_PARAMETER(Vad);
+    UNREFERENCED_PARAMETER(PointerPte);
+#endif
+}
+
+/*
+ * The pages written in [StartAddress, EndAddress] (page aligned, inclusive), the lowest first, at most *Count of them,
+ * into Results (kernel memory). *Count is the number found; *Next is where the next call has to start when it was
+ * not the end that stopped this one. Reset: the pages found are armed again and forgotten.
+ */
+NTSTATUS
+NTAPI
+MiQueryWriteWatch(_In_ PEPROCESS Process,
+                  _In_ BOOLEAN Reset,
+                  _In_ ULONG_PTR StartAddress,
+                  _In_ ULONG_PTR EndAddress,
+                  _Out_writes_(*Count) PVOID *Results,
+                  _Inout_ PULONG_PTR Count,
+                  _Out_ PULONG_PTR Next)
+{
+#ifdef MI_WRITE_WATCH_SUPPORTED
+    PMMVAD Vad;
+    PMMSUPPORT AddressSpace;
+    PETHREAD Thread = PsGetCurrentThread();
+    ULONG_PTR Vpn, LastVpn, Found = 0, Capacity = *Count;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    ASSERT(Process == PsGetCurrentProcess());
+
+    *Next = EndAddress + 1;
+
+    AddressSpace = MmGetCurrentAddressSpace();
+    MmLockAddressSpace(AddressSpace);
+    if (Process->VmDeleted)
+    {
+        MmUnlockAddressSpace(AddressSpace);
+        return STATUS_PROCESS_IS_TERMINATING;
+    }
+
+    /* The whole range lies in one allocation made with MEM_WRITE_WATCH */
+    Vad = MiLocateAddress((PVOID)StartAddress);
+    if (!Vad || !MI_IS_WRITE_WATCH_VAD(Vad) || (EndAddress >> PAGE_SHIFT) > Vad->EndingVpn)
+    {
+        MmUnlockAddressSpace(AddressSpace);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Vpn = StartAddress >> PAGE_SHIFT;
+    LastVpn = EndAddress >> PAGE_SHIFT;
+
+    MiLockProcessWorkingSetUnsafe(Process, Thread);
+
+    for (; Vpn <= LastVpn; Vpn++)
+    {
+        if (Found == Capacity)
+        {
+            *Next = Vpn << PAGE_SHIFT;
+            break;
+        }
+
+        if (!MiWriteWatchTestBit(Vad, Vpn))
+        {
+            MiWriteWatchSkipEmptyChunk(Vad, &Vpn);
+            continue;
+        }
+
+        Results[Found++] = (PVOID)(Vpn << PAGE_SHIFT);
+
+        if (Reset)
+        {
+            PVOID Address = (PVOID)(Vpn << PAGE_SHIFT);
+            PMMPTE PointerPte = MiAddressToPte(Address);
+
+            MiWriteWatchClearBit(Vad, Vpn);
+
+            /* Arm the page again if it is mapped (its page table can be gone) */
+            if (MiWriteWatchPageTableValid(Address) && PointerPte->u.Hard.Valid &&
+                MiWriteWatchPageIsWritable(PointerPte))
+            {
+                MiWriteWatchSetPteWritable(PointerPte, FALSE);
+                KeFlushSingleTb(Address, TRUE);
+            }
+        }
+    }
+
+    MiUnlockProcessWorkingSetUnsafe(Process, Thread);
+    MmUnlockAddressSpace(AddressSpace);
+
+    *Count = Found;
+    return Status;
+#else
+    UNREFERENCED_PARAMETER(Process);
+    UNREFERENCED_PARAMETER(Reset);
+    UNREFERENCED_PARAMETER(StartAddress);
+    UNREFERENCED_PARAMETER(EndAddress);
+    UNREFERENCED_PARAMETER(Results);
+    UNREFERENCED_PARAMETER(Count);
+    UNREFERENCED_PARAMETER(Next);
+    return STATUS_INVALID_PARAMETER;
+#endif
+}
+
+/* ResetWriteWatch: forget every page of the range and arm them again */
+NTSTATUS
+NTAPI
+MiResetWriteWatch(_In_ PEPROCESS Process, _In_ ULONG_PTR StartAddress, _In_ ULONG_PTR EndAddress)
+{
+#ifdef MI_WRITE_WATCH_SUPPORTED
+    PMMVAD Vad;
+    PMMSUPPORT AddressSpace;
+    PETHREAD Thread = PsGetCurrentThread();
+    ULONG_PTR Vpn, LastVpn;
+
+    ASSERT(Process == PsGetCurrentProcess());
+
+    AddressSpace = MmGetCurrentAddressSpace();
+    MmLockAddressSpace(AddressSpace);
+    if (Process->VmDeleted)
+    {
+        MmUnlockAddressSpace(AddressSpace);
+        return STATUS_PROCESS_IS_TERMINATING;
+    }
+
+    Vad = MiLocateAddress((PVOID)StartAddress);
+    if (!Vad || !MI_IS_WRITE_WATCH_VAD(Vad) || (EndAddress >> PAGE_SHIFT) > Vad->EndingVpn)
+    {
+        MmUnlockAddressSpace(AddressSpace);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Vpn = StartAddress >> PAGE_SHIFT;
+    LastVpn = EndAddress >> PAGE_SHIFT;
+
+    MiLockProcessWorkingSetUnsafe(Process, Thread);
+
+    for (; Vpn <= LastVpn; Vpn++)
+    {
+        PVOID Address = (PVOID)(Vpn << PAGE_SHIFT);
+        PMMPTE PointerPte = MiAddressToPte(Address);
+
+        /* A page nobody wrote is armed already (or not mapped) */
+        if (!MiWriteWatchTestBit(Vad, Vpn))
+        {
+            MiWriteWatchSkipEmptyChunk(Vad, &Vpn);
+            continue;
+        }
+
+        MiWriteWatchClearBit(Vad, Vpn);
+
+        if (MiWriteWatchPageTableValid(Address) && PointerPte->u.Hard.Valid && MiWriteWatchPageIsWritable(PointerPte))
+        {
+            MiWriteWatchSetPteWritable(PointerPte, FALSE);
+            KeFlushSingleTb(Address, TRUE);
+        }
+    }
+
+    MiUnlockProcessWorkingSetUnsafe(Process, Thread);
+    MmUnlockAddressSpace(AddressSpace);
+
+    return STATUS_SUCCESS;
+#else
+    UNREFERENCED_PARAMETER(Process);
+    UNREFERENCED_PARAMETER(StartAddress);
+    UNREFERENCED_PARAMETER(EndAddress);
+    return STATUS_INVALID_PARAMETER;
+#endif
+}

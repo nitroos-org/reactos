@@ -2480,6 +2480,84 @@ MiLocateAddress(
     IN PVOID VirtualAddress
 );
 
+//
+// Write watch (writewatch.c)
+//
+SIZE_T
+NTAPI
+MiWriteWatchVadSize(
+    _In_ ULONG_PTR Pages
+);
+
+BOOLEAN
+NTAPI
+MiWriteWatchIsSupported(
+    _In_ SIZE_T RegionSize
+);
+
+VOID
+NTAPI
+MiWriteWatchInitializeVad(
+    _In_ PMMVAD Vad,
+    _In_ ULONG_PTR Pages,
+    _In_ PEPROCESS Process
+);
+
+VOID
+NTAPI
+MiWriteWatchFreeVad(
+    _In_ PMMVAD Vad
+);
+
+BOOLEAN
+NTAPI
+MiWriteWatchWriteFault(
+    _In_ PVOID Address,
+    _In_ PMMPTE PointerPte
+);
+
+VOID
+NTAPI
+MiWriteWatchAfterFault(
+    _In_ PVOID Address,
+    _In_ PMMPTE PointerPte,
+    _In_ BOOLEAN WriteFault
+);
+
+VOID
+NTAPI
+MiWriteWatchRearmPte(
+    _In_ PMMVAD Vad,
+    _In_ PMMPTE PointerPte
+);
+
+NTSTATUS
+NTAPI
+MiQueryWriteWatch(
+    _In_ PEPROCESS Process,
+    _In_ BOOLEAN Reset,
+    _In_ ULONG_PTR StartAddress,
+    _In_ ULONG_PTR EndAddress,
+    _Out_writes_(*Count) PVOID *Results,
+    _Inout_ PULONG_PTR Count,
+    _Out_ PULONG_PTR Next
+);
+
+NTSTATUS
+NTAPI
+MiResetWriteWatch(
+    _In_ PEPROCESS Process,
+    _In_ ULONG_PTR StartAddress,
+    _In_ ULONG_PTR EndAddress
+);
+
+#ifndef WRITE_WATCH_FLAG_RESET
+#define WRITE_WATCH_FLAG_RESET 0x01
+#endif
+
+/* The process has an allocation made with MEM_WRITE_WATCH: its faults are looked at (writewatch.c) */
+#define MI_PROCESS_HAS_WRITE_WATCH(Process) (((Process)->Flags & PSF_WRITE_WATCH_BIT) != 0)
+
 TABLE_SEARCH_RESULT
 NTAPI
 MiCheckForConflictingNode(

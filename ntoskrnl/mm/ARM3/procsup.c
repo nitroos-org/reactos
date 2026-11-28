@@ -1607,6 +1607,9 @@ MmCleanProcessAddressSpace(IN PEPROCESS Process)
             if (MI_IS_PAGER_COMMIT_VAD(Vad))
                 MiReturnPrivateCommitCredit(Vad->u.VadFlags.CommitCharge);
             MiReturnProcessCommit(Process, Vad->u.VadFlags.CommitCharge);
+
+            /* The write watch table of a VAD that has one */
+            MiWriteWatchFreeVad(Vad);
         }
 
         /* Free the VAD memory */
