@@ -2575,7 +2575,6 @@ UserDrawCaptionText(
    HFONT hOldFont = NULL;
    COLORREF OldTextColor;
    NONCLIENTMETRICSW nclm;
-   NTSTATUS Status;
    BOOLEAN bDeleteFont = FALSE;
    SIZE Size;
    BOOL Ret = TRUE;
@@ -2593,14 +2592,12 @@ UserDrawCaptionText(
 
    if (!hFont)
    {
-      if(uFlags & DC_SMALLCAP)
-         Status = TextIntCreateFontIndirect(&nclm.lfSmCaptionFont, &hFont);
-      else
-         Status = TextIntCreateFontIndirect(&nclm.lfCaptionFont, &hFont);
-
-      if(!NT_SUCCESS(Status))
+      /* Every caption drawn (each window shown, activated or deactivated) needs this font:
+         take it from the table of system fonts instead of creating and realizing one each time */
+      hFont = IntGetCachedFont((uFlags & DC_SMALLCAP) ? &nclm.lfSmCaptionFont : &nclm.lfCaptionFont);
+      if (!hFont)
       {
-         ERR("TextIntCreateFontIndirect() failed! Status: 0x%x\n", Status);
+         ERR("IntGetCachedFont() failed!\n");
          return FALSE;
       }
 
@@ -2662,7 +2659,7 @@ UserDrawCaptionText(
       NtGdiSelectFont(hDc, hOldFont);
 
    if (bDeleteFont)
-      GreDeleteObject(hFont);
+      IntReleaseCachedFont(hFont);
 
    return Ret;
 }
