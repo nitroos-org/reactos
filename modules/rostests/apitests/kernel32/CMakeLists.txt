@@ -11,6 +11,7 @@ list(APPEND SOURCE
     LoadLibrarySearchOrder.c
     VirtualAlloc2.c
     VirtualAllocLarge.c
+    WriteWatch.c
     ProtectViewRange.c
     Placeholder.c
     PageTargetsFlag.c
