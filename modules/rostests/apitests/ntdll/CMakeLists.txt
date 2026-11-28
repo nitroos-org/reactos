@@ -272,6 +272,7 @@ list(APPEND SOURCE
     RtlQueryTimeZoneInfo.c
     RtlSetTimeZoneInformation.c
     RtlReAllocateHeap.c
+    RtlRegisterWaitThread.c
     RtlRemovePrivileges.c
     RtlSRWLock.c
     RtlSRWLockStress.c
