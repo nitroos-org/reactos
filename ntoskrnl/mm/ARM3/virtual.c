@@ -7827,6 +7827,7 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                                                                 Vad,
                                                                 Process);
                     Vad->u.VadFlags.CommitCharge -= CommitReduction;
+                    MiWriteWatchReleaseHead(Vad, (EndingAddress + 1) >> PAGE_SHIFT);
                     Vad->StartingVpn = (EndingAddress + 1) >> PAGE_SHIFT;
 
                     //
@@ -7869,7 +7870,12 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                     // split the VAD into two new VADs and compute the commit
                     // charges for each of them, and reinsert new charges.
                     //
-                    NewVad = ExAllocatePoolZero(NonPagedPool, sizeof(MMVAD_LONG), 'SdaV');
+                    /* The part after the hole of a write watch allocation keeps a table of its own */
+                    NewVad = ExAllocatePoolZero(NonPagedPool,
+                                                MiWriteWatchIsVad(Vad) ?
+                                                MiWriteWatchVadSize(Vad->EndingVpn - ((EndingAddress + 1) >> PAGE_SHIFT) + 1) :
+                                                sizeof(MMVAD_LONG),
+                                                'SdaV');
                     if (NewVad == NULL)
                     {
                         DPRINT1("Failed to allocate a VAD!\n");
@@ -7916,6 +7922,9 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                     // Adjust the end of the original VAD (first chunk).
                     //
                     Vad->EndingVpn = (StartingAddress - 1) >> PAGE_SHIFT;
+
+                    /* The pages after the hole keep their write watch bits */
+                    if (MiWriteWatchIsVad(Vad)) MiWriteWatchSplitVad(Vad, NewVad, Process);
 
                     //
                     // Now the addresses for both VADs are consistent,

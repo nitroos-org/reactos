@@ -2511,6 +2511,27 @@ MiWriteWatchFreeVad(
 
 BOOLEAN
 NTAPI
+MiWriteWatchIsVad(
+    _In_ PMMVAD Vad
+);
+
+VOID
+NTAPI
+MiWriteWatchReleaseHead(
+    _In_ PMMVAD Vad,
+    _In_ ULONG_PTR NewStartingVpn
+);
+
+VOID
+NTAPI
+MiWriteWatchSplitVad(
+    _In_ PMMVAD Vad,
+    _In_ PMMVAD NewVad,
+    _In_ PEPROCESS Process
+);
+
+BOOLEAN
+NTAPI
 MiWriteWatchWriteFault(
     _In_ PVOID Address,
     _In_ PMMPTE PointerPte

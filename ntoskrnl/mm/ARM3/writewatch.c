@@ -46,6 +46,7 @@
 typedef struct _MI_WRITE_WATCH_TABLE
 {
     ULONG_PTR Chunks;           /* the length of Chunk */
+    ULONG_PTR HeadPages;        /* pages released from the start of the VAD since the table was made */
     BOOLEAN Overflow;           /* a chunk could not be allocated: every page counts as written */
     PULONG Chunk[1];            /* one page of bits each, NULL while no page of it was written */
 } MI_WRITE_WATCH_TABLE, *PMI_WRITE_WATCH_TABLE;
@@ -57,6 +58,9 @@ typedef struct _MI_WRITE_WATCH_TABLE
 #define MI_IS_WRITE_WATCH_VAD(Vad) \
     ((Vad)->u.VadFlags.PrivateMemory && !MI_IS_MEMORY_AREA_VAD(Vad) && \
      ((PMMVAD_LONG)(Vad))->u4.Banked == (PVOID)MI_WW_TABLE(Vad))
+
+/* The place of the bit of a page in the table: counted from where the VAD started when the table was made */
+#define MI_WW_INDEX(Vad, Vpn) ((Vpn) - (Vad)->StartingVpn + MI_WW_TABLE(Vad)->HeadPages)
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
@@ -120,7 +124,7 @@ VOID
 MiWriteWatchSetBit(_In_ PMMVAD Vad, _In_ ULONG_PTR Vpn)
 {
     PMI_WRITE_WATCH_TABLE Table = MI_WW_TABLE(Vad);
-    ULONG_PTR Index = Vpn - Vad->StartingVpn;
+    ULONG_PTR Index = MI_WW_INDEX(Vad, Vpn);
     ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
     ULONG Bit = (ULONG)(Index % MI_WW_PAGES_PER_CHUNK);
 
@@ -146,7 +150,7 @@ BOOLEAN
 MiWriteWatchTestBit(_In_ PMMVAD Vad, _In_ ULONG_PTR Vpn)
 {
     PMI_WRITE_WATCH_TABLE Table = MI_WW_TABLE(Vad);
-    ULONG_PTR Index = Vpn - Vad->StartingVpn;
+    ULONG_PTR Index = MI_WW_INDEX(Vad, Vpn);
     ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
     ULONG Bit = (ULONG)(Index % MI_WW_PAGES_PER_CHUNK);
 
@@ -163,7 +167,7 @@ VOID
 MiWriteWatchClearBit(_In_ PMMVAD Vad, _In_ ULONG_PTR Vpn)
 {
     PMI_WRITE_WATCH_TABLE Table = MI_WW_TABLE(Vad);
-    ULONG_PTR Index = Vpn - Vad->StartingVpn;
+    ULONG_PTR Index = MI_WW_INDEX(Vad, Vpn);
     ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
     ULONG Bit = (ULONG)(Index % MI_WW_PAGES_PER_CHUNK);
 
@@ -236,11 +240,11 @@ VOID
 MiWriteWatchSkipEmptyChunk(_In_ PMMVAD Vad, _Inout_ PULONG_PTR Vpn)
 {
     PMI_WRITE_WATCH_TABLE Table = MI_WW_TABLE(Vad);
-    ULONG_PTR Index = *Vpn - Vad->StartingVpn;
+    ULONG_PTR Index = MI_WW_INDEX(Vad, *Vpn);
     ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
 
     if (!Table->Overflow && !Table->Chunk[ChunkIndex])
-        *Vpn = Vad->StartingVpn + (ChunkIndex + 1) * MI_WW_PAGES_PER_CHUNK - 1;
+        *Vpn += (ChunkIndex + 1) * MI_WW_PAGES_PER_CHUNK - 1 - Index;
 }
 
 static
@@ -253,6 +257,51 @@ MiWriteWatchVadOf(_In_ PVOID Address)
         return Vad;
 
     return NULL;
+}
+
+BOOLEAN
+NTAPI
+MiWriteWatchIsVad(_In_ PMMVAD Vad)
+{
+    return MI_IS_WRITE_WATCH_VAD(Vad);
+}
+
+/* NtFreeVirtualMemory releases the first pages of the VAD, up to NewStartingVpn (the working set lock is held, the
+ * VAD still has its old start): the bits of the pages that stay keep their place */
+VOID
+NTAPI
+MiWriteWatchReleaseHead(_In_ PMMVAD Vad, _In_ ULONG_PTR NewStartingVpn)
+{
+    if (MI_IS_WRITE_WATCH_VAD(Vad))
+        MI_WW_TABLE(Vad)->HeadPages += NewStartingVpn - Vad->StartingVpn;
+}
+
+/* NtFreeVirtualMemory released pages in the middle of the VAD: NewVad (allocated with MiWriteWatchVadSize for its own
+ * pages and zeroed) takes the pages after the hole, which keep their bits (the working set lock is held, Vad still
+ * has its old start) */
+VOID
+NTAPI
+MiWriteWatchSplitVad(_In_ PMMVAD Vad, _In_ PMMVAD NewVad, _In_ PEPROCESS Process)
+{
+    ULONG_PTR Vpn;
+
+    MiWriteWatchInitializeVad(NewVad, NewVad->EndingVpn - NewVad->StartingVpn + 1, Process);
+
+    if (MI_WW_TABLE(Vad)->Overflow)
+    {
+        MI_WW_TABLE(NewVad)->Overflow = TRUE;
+        return;
+    }
+
+    for (Vpn = NewVad->StartingVpn; Vpn <= NewVad->EndingVpn; Vpn++)
+    {
+        if (!MiWriteWatchTestBit(Vad, Vpn))
+        {
+            MiWriteWatchSkipEmptyChunk(Vad, &Vpn);
+            continue;
+        }
+        MiWriteWatchSetBit(NewVad, Vpn);
+    }
 }
 
 /* A write to a mapped page whose PTE is armed. The working set lock is held.
