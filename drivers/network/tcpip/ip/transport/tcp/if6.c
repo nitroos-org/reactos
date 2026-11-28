@@ -37,6 +37,7 @@
 #include "lwip/netif.h"
 #include "lwip/tcpip.h"
 #include "lwip/priv/tcp_priv.h"
+#include "lwip/lwip_hooks.h"
 
 /* udp6.c: the groups sockets joined on an interface, for its multicast list (core lock held) */
 VOID UDP6AddMulticastList(struct netif *netif, PUCHAR List, PUINT Count, UINT Max);
@@ -613,13 +614,20 @@ TCPReceive6(PIP_INTERFACE IF, PIP_PACKET IPPacket)
 err_t
 LibTCPListenerInput6(void)
 {
-    const struct netif *inp = ip_current_input_netif();
-
-    if ((Loopback && inp == Loopback->TCPContext) || TCP6InputFromOwnLink || TCP6InputFiltered)
+    if (LibTCPListenerTakes6())
         return ERR_OK;
 
     InterlockedIncrement(&TCP6ListenerRefused);
     return ERR_ABRT;
+}
+
+/* Whether LibTCPListenerInput6 lets the segment that is being processed go to an IPv6 listener; counts nothing */
+int
+LibTCPListenerTakes6(void)
+{
+    const struct netif *inp = ip_current_input_netif();
+
+    return (Loopback && inp == Loopback->TCPContext) || TCP6InputFromOwnLink || TCP6InputFiltered;
 }
 
 /* NL_DAD_STATE, NL_PREFIX_ORIGIN, NL_SUFFIX_ORIGIN (the values user mode reports) */

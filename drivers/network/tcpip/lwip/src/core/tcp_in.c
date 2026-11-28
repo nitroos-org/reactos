@@ -404,6 +404,22 @@ tcp_input(struct pbuf *p, struct netif *inp)
        for the active PCBs. */
     pcb = tcp_tw_find(ip_current_dest_addr(), tcphdr->dest, ip_current_src_addr(), tcphdr->src,
                       netif_get_index(ip_data.current_input_netif));
+#ifdef LWIP_HOOK_TCP_SYN_REOPEN
+    /* NitroOS: a plain SYN over IPv6 that meets the TIME-WAIT of its 4-tuple (or the record of one that ended)
+       may reopen it. 1: the SYN is dropped; 2: the TIME-WAIT ended, the SYN goes on to the listeners */
+    if (ip_current_is_v6() && flags == TCP_SYN) {
+      switch (LWIP_HOOK_TCP_SYN_REOPEN(pcb, tcphdr)) {
+        case 1:
+          pbuf_free(p);
+          return;
+        case 2:
+          pcb = NULL;
+          break;
+        default:
+          break;
+      }
+    }
+#endif /* LWIP_HOOK_TCP_SYN_REOPEN */
     if (pcb != NULL) {
       LWIP_ASSERT("tcp_input: TIME-WAIT pcb->state == TIME-WAIT", pcb->state == TIME_WAIT);
       LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_input: packed for TIME_WAITing connection.\n"));

@@ -729,8 +729,8 @@ typedef struct _TIME_WAIT_REOPEN
 {
     LIST_ENTRY ListEntry;
     struct _TIME_WAIT_REOPEN *HashNext;
-    ip4_addr_t LocalIp;
-    ip4_addr_t RemoteIp;
+    ip_addr_t LocalIp;
+    ip_addr_t RemoteIp;
     u16_t LocalPort;
     u16_t RemotePort;
     u32_t RcvNxt;
@@ -752,11 +752,20 @@ static ULONG TimeWaitReopenCount;
 
 static
 PTIME_WAIT_REOPEN *
-LibTCPReopenBucket(const ip4_addr_t *RemoteIp, u16_t LocalPort, u16_t RemotePort)
+LibTCPReopenBucket(const ip_addr_t *RemoteIp, u16_t LocalPort, u16_t RemotePort)
 {
     u32_t h = (((u32_t)LocalPort << 16) | RemotePort) * 2654435761UL;
 
-    h ^= ip4_addr_get_u32(RemoteIp);
+    if (IP_IS_V6_VAL(*RemoteIp))
+    {
+        const ip6_addr_t *Remote6 = ip_2_ip6(RemoteIp);
+
+        h ^= Remote6->addr[0] ^ Remote6->addr[1] ^ Remote6->addr[2] ^ Remote6->addr[3];
+    }
+    else
+    {
+        h ^= ip4_addr_get_u32(ip_2_ip4(RemoteIp));
+    }
     h ^= h >> 16;
     return &TimeWaitReopenHash[h & (REOPEN_HASH_SIZE - 1)];
 }
@@ -802,7 +811,7 @@ LibTCPExpireReopens(ULONGLONG Now, BOOLEAN All)
 /* The record of a 4-tuple, if its time has not passed; frees the records whose time has */
 static
 PTIME_WAIT_REOPEN
-LibTCPFindReopen(const ip4_addr_t *LocalIp, u16_t LocalPort, const ip4_addr_t *RemoteIp, u16_t RemotePort)
+LibTCPFindReopen(const ip_addr_t *LocalIp, u16_t LocalPort, const ip_addr_t *RemoteIp, u16_t RemotePort)
 {
     PTIME_WAIT_REOPEN *Link, Reopen;
     ULONGLONG Now = KeQueryInterruptTime();
@@ -816,7 +825,7 @@ LibTCPFindReopen(const ip4_addr_t *LocalIp, u16_t LocalPort, const ip4_addr_t *R
             continue;
         }
         if (Reopen->LocalPort == LocalPort && Reopen->RemotePort == RemotePort &&
-            ip4_addr_eq(&Reopen->LocalIp, LocalIp) && ip4_addr_eq(&Reopen->RemoteIp, RemoteIp))
+            ip_addr_eq(&Reopen->LocalIp, LocalIp) && ip_addr_eq(&Reopen->RemoteIp, RemoteIp))
         {
             return Reopen;
         }
@@ -871,7 +880,7 @@ LibTCPApplyListenRoom(struct tcp_pcb_listen *lpcb)
 /* Whether the listener that tcp_input would choose can take a new connection */
 static
 struct tcp_pcb_listen *
-LibTCPFindListener(const ip4_addr_t *Dest, u16_t Port, struct netif *inp)
+LibTCPFindListener(const ip_addr_t *Dest, u16_t Port, struct netif *inp)
 {
     struct tcp_pcb_listen *lpcb, *Any = NULL, *AnyType = NULL;
 
@@ -882,15 +891,15 @@ LibTCPFindListener(const ip4_addr_t *Dest, u16_t Port, struct netif *inp)
         {
             continue;
         }
-        /* An IPv4 segment: tcp_input takes IPv4 listeners, then a dual stack (IPADDR_TYPE_ANY) one, never an
-           IPv6 one */
-        if (IP_IS_V6_VAL(lpcb->local_ip))
-            continue;
+        /* A segment of one family: tcp_input takes the listeners of that family, then a dual stack
+           (IPADDR_TYPE_ANY) one, never one of the other family */
         if (IP_IS_ANY_TYPE_VAL(lpcb->local_ip))
             AnyType = lpcb;
+        else if (IP_GET_TYPE(&lpcb->local_ip) != IP_GET_TYPE(Dest))
+            continue;
         else if (ip_addr_isany(&lpcb->local_ip))
             Any = lpcb;
-        else if (ip4_addr_eq(ip_2_ip4(&lpcb->local_ip), Dest))
+        else if (ip_addr_eq(&lpcb->local_ip, Dest))
             break;
     }
     if (!lpcb)
@@ -902,7 +911,7 @@ LibTCPFindListener(const ip4_addr_t *Dest, u16_t Port, struct netif *inp)
 
 static
 BOOLEAN
-LibTCPListenerHasRoom(const ip4_addr_t *Dest, u16_t Port, struct netif *inp)
+LibTCPListenerHasRoom(const ip_addr_t *Dest, u16_t Port, struct netif *inp)
 {
     struct tcp_pcb_listen *lpcb = LibTCPFindListener(Dest, Port, inp);
 
@@ -988,6 +997,7 @@ LibTCPFullListenerSyn(struct pbuf *p, struct netif *inp, const ip4_addr_t *Src, 
 {
     struct tcp_pcb_listen *lpcb;
     struct tcp_pcb *Active;
+    ip_addr_t DestAddr;
     ULONGLONG Now;
     BOOLEAN Loopback;
 
@@ -1000,7 +1010,8 @@ LibTCPFullListenerSyn(struct pbuf *p, struct netif *inp, const ip4_addr_t *Src, 
         return 0;
     }
 
-    lpcb = LibTCPFindListener(Dest, DestPort, inp);
+    ip_addr_copy_from_ip4(DestAddr, *Dest);
+    lpcb = LibTCPFindListener(&DestAddr, DestPort, inp);
     if (!lpcb)
         return 0;
 
@@ -1038,10 +1049,9 @@ LibTCPFullListenerSyn(struct pbuf *p, struct netif *inp, const ip4_addr_t *Src, 
 
         if (Refuse)
         {
-            ip_addr_t SrcAddr, DestAddr;
+            ip_addr_t SrcAddr;
 
             ip_addr_copy_from_ip4(SrcAddr, *Src);
-            ip_addr_copy_from_ip4(DestAddr, *Dest);
             /* What tcp_input answers a SYN for a port nobody listens on */
             tcp_rst_netif(inp, 0, SeqNo + 1, &DestAddr, &SrcAddr, DestPort, SrcPort);
         }
@@ -1054,6 +1064,64 @@ LibTCPFullListenerSyn(struct pbuf *p, struct netif *inp, const ip4_addr_t *Src, 
     return 1;
 }
 
+/* Ends the TIME-WAIT of a connection for a SYN that may reopen it (either family): the record of the 4-tuple (made
+   here, or the older one that is kept) takes its limits and the time it had left, the PCB goes as when lwIP ends
+   the TIME-WAIT (the glue let go of it when it entered TIME-WAIT). FALSE, with the TIME-WAIT left as it is, when
+   there is no room for a record */
+static
+BOOLEAN
+LibTCPEndTimeWait(struct tcp_pcb *pcb, PTIME_WAIT_REOPEN Reopen, const ip_addr_t *Dest, u16_t DestPort,
+                  const ip_addr_t *Src, u16_t SrcPort)
+{
+    PTIME_WAIT_REOPEN *Link;
+    u32_t Age;
+    ULONGLONG Expires;
+
+    /* The time the TIME-WAIT has left, rounded up: tcp_slowtmr ends it once its age in ticks is above
+       2 * TCP_MSL / TCP_SLOW_INTERVAL; interrupt time counts 100 ns units */
+    Age = (u32_t)(tcp_ticks - pcb->tmr);
+    if (Age > 2 * TCP_MSL / TCP_SLOW_INTERVAL)
+        Age = 2 * TCP_MSL / TCP_SLOW_INTERVAL;
+    Expires = KeQueryInterruptTime() +
+              (ULONGLONG)(2 * TCP_MSL / TCP_SLOW_INTERVAL + 1 - Age) * TCP_SLOW_INTERVAL * 10000;
+    if (!Reopen)
+    {
+        if (TimeWaitReopenCount >= MAX_TIME_WAIT_REOPENS)
+            LibTCPExpireReopens(KeQueryInterruptTime(), TRUE);
+        if (TimeWaitReopenCount >= MAX_TIME_WAIT_REOPENS)
+            return FALSE;
+        Reopen = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Reopen), LWIP_REOPEN_TAG);
+        if (!Reopen)
+            return FALSE;
+        ip_addr_copy(Reopen->LocalIp, *Dest);
+        ip_addr_copy(Reopen->RemoteIp, *Src);
+        Reopen->LocalPort = DestPort;
+        Reopen->RemotePort = SrcPort;
+        Reopen->RcvNxt = pcb->rcv_nxt;
+        Reopen->IssFloor = pcb->snd_nxt;
+        Reopen->Expires = Expires;
+        InsertTailList(&TimeWaitReopens, &Reopen->ListEntry);
+        Link = LibTCPReopenBucket(Src, DestPort, SrcPort);
+        Reopen->HashNext = *Link;
+        *Link = Reopen;
+        TimeWaitReopenCount++;
+    }
+    else
+    {
+        /* An older record keeps whichever limits are higher */
+        if (TCP_SEQ_GT(pcb->rcv_nxt, Reopen->RcvNxt))
+            Reopen->RcvNxt = pcb->rcv_nxt;
+        if (TCP_SEQ_GT(pcb->snd_nxt, Reopen->IssFloor))
+            Reopen->IssFloor = pcb->snd_nxt;
+        if (Expires > Reopen->Expires)
+            Reopen->Expires = Expires;
+    }
+
+    tcp_pcb_remove(&tcp_tw_pcbs, pcb);
+    tcp_free(pcb);
+    return TRUE;
+}
+
 /* LWIP_HOOK_IP4_INPUT: runs under the core lock before lwIP looks at the packet; consumes only a SYN
    that an ended TIME-WAIT still refuses */
 int
@@ -1062,12 +1130,11 @@ LibTCPReopenTimeWait(struct pbuf *p, struct netif *inp)
     const struct ip_hdr *IpHeader = p->payload;
     const struct tcp_hdr *TcpHeader;
     struct tcp_pcb *pcb;
-    PTIME_WAIT_REOPEN Reopen, *Link;
+    PTIME_WAIT_REOPEN Reopen;
     ip4_addr_t Src, Dest;
     ip_addr_t SrcAddr, DestAddr;
     u16_t IpHeaderLength, IpLength, TcpHeaderLength, SrcPort, DestPort;
-    u32_t SeqNo, Age;
-    ULONGLONG Expires;
+    u32_t SeqNo;
     u8_t Flags;
 
     /* Only an unfragmented SYN that the first buffer holds whole */
@@ -1095,11 +1162,11 @@ LibTCPReopenTimeWait(struct pbuf *p, struct netif *inp)
     SrcPort = lwip_ntohs(TcpHeader->src);
     DestPort = lwip_ntohs(TcpHeader->dest);
     SeqNo = lwip_ntohl(TcpHeader->seqno);
-    Reopen = LibTCPFindReopen(&Dest, DestPort, &Src, SrcPort);
-
-    /* The same match as tcp_input's */
     ip_addr_copy_from_ip4(SrcAddr, Src);
     ip_addr_copy_from_ip4(DestAddr, Dest);
+    Reopen = LibTCPFindReopen(&DestAddr, DestPort, &SrcAddr, SrcPort);
+
+    /* The same match as tcp_input's */
     pcb = tcp_tw_find(&DestAddr, DestPort, &SrcAddr, SrcPort, netif_get_index(inp));
     if (!pcb)
     {
@@ -1141,55 +1208,47 @@ LibTCPReopenTimeWait(struct pbuf *p, struct netif *inp)
 #endif
 
     /* Without a listener that takes the SYN, the TIME-WAIT stays and answers it as before */
-    if (!LibTCPListenerHasRoom(&Dest, DestPort, inp))
+    if (!LibTCPListenerHasRoom(&DestAddr, DestPort, inp))
         return 0;
 
-    /* The time the TIME-WAIT has left, rounded up: tcp_slowtmr ends it once its age in ticks is above
-       2 * TCP_MSL / TCP_SLOW_INTERVAL; interrupt time counts 100 ns units */
-    Age = (u32_t)(tcp_ticks - pcb->tmr);
-    if (Age > 2 * TCP_MSL / TCP_SLOW_INTERVAL)
-        Age = 2 * TCP_MSL / TCP_SLOW_INTERVAL;
-    Expires = KeQueryInterruptTime() +
-              (ULONGLONG)(2 * TCP_MSL / TCP_SLOW_INTERVAL + 1 - Age) * TCP_SLOW_INTERVAL * 10000;
-    if (!Reopen)
+    /* The record keeps the rest; tcp_input then finds no PCB for the 4-tuple and gives the SYN to the listener */
+    LibTCPEndTimeWait(pcb, Reopen, &DestAddr, DestPort, &SrcAddr, SrcPort);
+    return 0;
+}
+
+/* LWIP_HOOK_TCP_SYN_REOPEN: the same rule for IPv6, from tcp_input, which has verified the segment and found
+   no active PCB for it (ip6_input has checked the destination). A plain SYN: Pcb is the TIME-WAIT PCB of its
+   4-tuple, or NULL. Returns 1 when the SYN is dropped (it may not reopen the connection: RFC 6191), 2 when the
+   TIME-WAIT has ended and the SYN goes on to the listener as if there were no PCB, 0 when nothing changes */
+int
+LibTCPReopenTimeWait6(struct tcp_pcb *pcb, const struct tcp_hdr *TcpHeader)
+{
+    const ip_addr_t *Src = ip_current_src_addr(), *Dest = ip_current_dest_addr();
+    struct netif *inp = ip_current_input_netif();
+    PTIME_WAIT_REOPEN Reopen;
+    /* tcp_input has converted the header to host byte order */
+    u16_t SrcPort = TcpHeader->src, DestPort = TcpHeader->dest;
+    u32_t SeqNo = TcpHeader->seqno;
+
+    if (!inp || !ip_current_is_v6())
+        return 0;
+    Reopen = LibTCPFindReopen(Dest, DestPort, Src, SrcPort);
+    if (!pcb)
     {
-        if (TimeWaitReopenCount >= MAX_TIME_WAIT_REOPENS)
-            LibTCPExpireReopens(KeQueryInterruptTime(), TRUE);
-        if (TimeWaitReopenCount >= MAX_TIME_WAIT_REOPENS)
-            return 0;
-        Reopen = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Reopen), LWIP_REOPEN_TAG);
-        if (!Reopen)
-            return 0;
-        Reopen->LocalIp = Dest;
-        Reopen->RemoteIp = Src;
-        Reopen->LocalPort = DestPort;
-        Reopen->RemotePort = SrcPort;
-        Reopen->RcvNxt = pcb->rcv_nxt;
-        Reopen->IssFloor = pcb->snd_nxt;
-        Reopen->Expires = Expires;
-        InsertTailList(&TimeWaitReopens, &Reopen->ListEntry);
-        Link = LibTCPReopenBucket(&Src, DestPort, SrcPort);
-        Reopen->HashNext = *Link;
-        *Link = Reopen;
-        TimeWaitReopenCount++;
-    }
-    else
-    {
-        /* An older record keeps whichever limits are higher */
-        if (TCP_SEQ_GT(pcb->rcv_nxt, Reopen->RcvNxt))
-            Reopen->RcvNxt = pcb->rcv_nxt;
-        if (TCP_SEQ_GT(pcb->snd_nxt, Reopen->IssFloor))
-            Reopen->IssFloor = pcb->snd_nxt;
-        if (Expires > Reopen->Expires)
-            Reopen->Expires = Expires;
+        /* RFC 6191 drops a SYN that may not reopen the connection */
+        return Reopen && !TCP_SEQ_GT(SeqNo, Reopen->RcvNxt) ? 1 : 0;
     }
 
-    /* What lwIP does when the TIME-WAIT ends; the glue let go of the PCB when it entered TIME-WAIT.
-       tcp_input then finds no PCB for the 4-tuple and gives the SYN to the listener; the record keeps
-       the rest */
-    tcp_pcb_remove(&tcp_tw_pcbs, pcb);
-    tcp_free(pcb);
-    return 0;
+    /* Above the old receive sequences (this TIME-WAIT's and an older record's) */
+    if (!TCP_SEQ_GT(SeqNo, pcb->rcv_nxt) || (Reopen && !TCP_SEQ_GT(SeqNo, Reopen->RcvNxt)))
+        return 0;
+
+    /* Without a listener that takes the SYN (the firewall rule for an IPv6 listener included), the TIME-WAIT
+       stays and answers it as before */
+    if (!LibTCPListenerHasRoom(Dest, DestPort, inp) || !LibTCPListenerTakes6())
+        return 0;
+
+    return LibTCPEndTimeWait(pcb, Reopen, Dest, DestPort, Src, SrcPort) ? 2 : 0;
 }
 
 /* LWIP_HOOK_TCP_ISN: RFC 6528, a clock that counts every 4 microseconds (the system time: it goes on over a
@@ -1224,16 +1283,13 @@ LibTCPNextIss(const ip_addr_t *LocalIp, u16_t LocalPort, const ip_addr_t *Remote
     Elapsed = (Elapsed / CounterFrequency.QuadPart) * 10000000 +
               (Elapsed % CounterFrequency.QuadPart) * 10000000 / CounterFrequency.QuadPart;
     Next = (u32_t)((StartTime + Elapsed) / 40) + TCPConnectionHash(LocalIp, LocalPort, RemoteIp, RemotePort);
-    if (IP_IS_V4(LocalIp) && IP_IS_V4(RemoteIp))
+    Reopen = LibTCPFindReopen(LocalIp, LocalPort, RemoteIp, RemotePort);
+    if (Reopen)
     {
-        Reopen = LibTCPFindReopen(ip_2_ip4(LocalIp), LocalPort, ip_2_ip4(RemoteIp), RemotePort);
-        if (Reopen)
-        {
-            /* tcp_connect, which never runs while a packet is processed, sends its SYN at ISS - 1 */
-            Floor = Reopen->IssFloor + (ip_current_input_netif() == NULL ? 1 : 0);
-            if (TCP_SEQ_LT(Next, Floor))
-                Next = Floor;
-        }
+        /* tcp_connect, which never runs while a packet is processed, sends its SYN at ISS - 1 */
+        Floor = Reopen->IssFloor + (ip_current_input_netif() == NULL ? 1 : 0);
+        if (TCP_SEQ_LT(Next, Floor))
+            Next = Floor;
     }
     return Next;
 }
@@ -1387,7 +1443,7 @@ err_t
 InternalAcceptEventHandler(void *arg, PTCP_PCB newpcb, const err_t err)
 {
     PTIME_WAIT_REOPEN Reopen;
-    ip4_addr_t LocalIp, RemoteIp;
+    ip_addr_t LocalIp, RemoteIp;
     u16_t LocalPort = 0, RemotePort = 0;
     err_t Result;
 
@@ -1399,11 +1455,11 @@ InternalAcceptEventHandler(void *arg, PTCP_PCB newpcb, const err_t err)
         return ERR_VAL;
     }
 
-    /* The record of an ended TIME-WAIT is kept for IPv4 connections only */
-    if (newpcb && err == ERR_OK && IP_IS_V4_VAL(newpcb->local_ip) && IP_IS_V4_VAL(newpcb->remote_ip))
+    /* The record of an ended TIME-WAIT, if the new connection has the 4-tuple of one */
+    if (newpcb && err == ERR_OK)
     {
-        ip4_addr_copy(LocalIp, *ip_2_ip4(&newpcb->local_ip));
-        ip4_addr_copy(RemoteIp, *ip_2_ip4(&newpcb->remote_ip));
+        ip_addr_copy(LocalIp, newpcb->local_ip);
+        ip_addr_copy(RemoteIp, newpcb->remote_ip);
         LocalPort = newpcb->local_port;
         RemotePort = newpcb->remote_port;
     }
