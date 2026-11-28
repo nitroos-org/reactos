@@ -726,8 +726,12 @@ FUNC KiRaiseSecurityCheckFailure
        process runs; the fast fail code is in rcx */
     DispatchExceptionEx STATUS_STACK_BUFFER_OVERRUN, EXCEPTION_NONCONTINUABLE, 0, 1, [rbp+KTRAP_FRAME_Rcx], 0, 0
 
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Disable interrupts for the return */
+    cli
+
+    /* Return; a debugger that continued the fast fail may have terminated the
+       process meanwhile: run the pending exit APC instead of executing INT 29h again */
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 
 KiRaiseSecurityCheckFailureKMode:
     /* Bugcheck the system, this does not return */
