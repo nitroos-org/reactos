@@ -841,7 +841,8 @@ WinPosFindIconPos(PWND Window, POINT *Pos)
    int x, y, xspacing, yspacing;
 
    pwndParent = Window->spwndParent;
-   if (UserIsDesktopWindow(pwndParent))
+   /* A window that is being destroyed has no parent any more: nothing to place it in */
+   if (!pwndParent || UserIsDesktopWindow(pwndParent))
    {
       ERR("FIXME: Parent is Desktop, Min off screen!\n");
       /* FIXME: ReactOS doesn't support iconic minimize to desktop */
