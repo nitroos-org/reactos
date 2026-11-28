@@ -456,8 +456,10 @@ MiQueryWriteWatch(_In_ PEPROCESS Process,
     PETHREAD Thread = PsGetCurrentThread();
     ULONG_PTR Vpn, LastVpn, Found = 0, Capacity = *Count;
     NTSTATUS Status = STATUS_SUCCESS;
+    MM_TB_FLUSH_LIST FlushList;
 
     ASSERT(Process == PsGetCurrentProcess());
+    MmInitializeTbFlushList(&FlushList, TRUE);
 
     *Next = EndAddress + 1;
 
@@ -510,10 +512,13 @@ MiQueryWriteWatch(_In_ PEPROCESS Process,
                 MiWriteWatchPageIsWritable(PointerPte))
             {
                 MiWriteWatchSetPteWritable(PointerPte, FALSE);
-                KeFlushSingleTb(Address, TRUE);
+                MmAddToTbFlushList(&FlushList, Address);
             }
         }
     }
+
+    /* No processor writes an armed page without a fault once this returns */
+    MmFlushTbList(&FlushList);
 
     MiUnlockProcessWorkingSetUnsafe(Process, Thread);
     MmUnlockAddressSpace(AddressSpace);
@@ -542,8 +547,10 @@ MiResetWriteWatch(_In_ PEPROCESS Process, _In_ ULONG_PTR StartAddress, _In_ ULON
     PMMSUPPORT AddressSpace;
     PETHREAD Thread = PsGetCurrentThread();
     ULONG_PTR Vpn, LastVpn;
+    MM_TB_FLUSH_LIST FlushList;
 
     ASSERT(Process == PsGetCurrentProcess());
+    MmInitializeTbFlushList(&FlushList, TRUE);
 
     AddressSpace = MmGetCurrentAddressSpace();
     MmLockAddressSpace(AddressSpace);
@@ -582,9 +589,12 @@ MiResetWriteWatch(_In_ PEPROCESS Process, _In_ ULONG_PTR StartAddress, _In_ ULON
         if (MiWriteWatchPageTableValid(Address) && PointerPte->u.Hard.Valid && MiWriteWatchPageIsWritable(PointerPte))
         {
             MiWriteWatchSetPteWritable(PointerPte, FALSE);
-            KeFlushSingleTb(Address, TRUE);
+            MmAddToTbFlushList(&FlushList, Address);
         }
     }
+
+    /* No processor writes an armed page without a fault once this returns */
+    MmFlushTbList(&FlushList);
 
     MiUnlockProcessWorkingSetUnsafe(Process, Thread);
     MmUnlockAddressSpace(AddressSpace);
