@@ -12,27 +12,43 @@
 /* Windows 10 22H2, measured on a loopback listener that does not accept: with a backlog of 5 and
  * 24 clients at once, exactly 5 connects succeed and are all accepted later; the other 19 do not
  * complete the handshake and fail with WSAECONNREFUSED about 2 s later. A connect that succeeded
- * is never reset afterwards. */
+ * is never reset afterwards.
+ *
+ * The same row over ::1 (Windows Server 2022, backlog 5, 300 clients at once): 5 connect, the other 295 are
+ * refused after about 2.4 s, none times out; the test expects the same as for IPv4. */
 static void
-TestRefuse(int Backlog, int Count)
+TestRefuse(int Family, int Backlog, int Count)
 {
     SOCKET Server, Clients[MAX_CLIENTS], Accepted;
     int State[MAX_CLIENTS]; /* 0 pending, 1 connected, 2 refused, 3 other failure */
-    struct sockaddr_in Addr;
-    int AddrLen = sizeof(Addr);
+    SOCKADDR_STORAGE Addr;
+    int AddrLen = Family == AF_INET6 ? sizeof(SOCKADDR_IN6) : sizeof(SOCKADDR_IN);
     u_long NonBlocking = 1;
     int i, Error, Connected = 0, Refused = 0, Other = 0, Pending, Reset = 0, AcceptCount = 0;
     DWORD Start;
     char Byte;
 
-    Server = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    Server = socket(Family, SOCK_STREAM, IPPROTO_TCP);
+    if (Server == INVALID_SOCKET && Family == AF_INET6)
+    {
+        skip("No IPv6 sockets: %d\n", WSAGetLastError());
+        return;
+    }
     ok(Server != INVALID_SOCKET, "socket failed: %d\n", WSAGetLastError());
     if (Server == INVALID_SOCKET)
         return;
     ZeroMemory(&Addr, sizeof(Addr));
-    Addr.sin_family = AF_INET;
-    Addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    ok(bind(Server, (struct sockaddr *)&Addr, sizeof(Addr)) == 0, "bind failed: %d\n", WSAGetLastError());
+    if (Family == AF_INET6)
+    {
+        ((SOCKADDR_IN6 *)&Addr)->sin6_family = AF_INET6;
+        ((SOCKADDR_IN6 *)&Addr)->sin6_addr.u.Byte[15] = 1;
+    }
+    else
+    {
+        ((SOCKADDR_IN *)&Addr)->sin_family = AF_INET;
+        ((SOCKADDR_IN *)&Addr)->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    }
+    ok(bind(Server, (struct sockaddr *)&Addr, AddrLen) == 0, "bind failed: %d\n", WSAGetLastError());
     ok(getsockname(Server, (struct sockaddr *)&Addr, &AddrLen) == 0, "getsockname failed: %d\n", WSAGetLastError());
     ok(listen(Server, Backlog) == 0, "listen failed: %d\n", WSAGetLastError());
     ioctlsocket(Server, FIONBIO, &NonBlocking);
@@ -40,11 +56,11 @@ TestRefuse(int Backlog, int Count)
     for (i = 0; i < Count; i++)
     {
         State[i] = 3;
-        Clients[i] = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        Clients[i] = socket(Family, SOCK_STREAM, IPPROTO_TCP);
         if (Clients[i] == INVALID_SOCKET)
             continue;
         ioctlsocket(Clients[i], FIONBIO, &NonBlocking);
-        Error = connect(Clients[i], (struct sockaddr *)&Addr, sizeof(Addr));
+        Error = connect(Clients[i], (struct sockaddr *)&Addr, AddrLen);
         if (Error == 0)
             State[i] = 1;
         else if (WSAGetLastError() == WSAEWOULDBLOCK)
@@ -148,9 +164,11 @@ START_TEST(backlogrefuse)
         return;
     }
 
-    TestRefuse(5, 24);
-    TestRefuse(1, 8);
-    TestRefuse(16, 64);
+    TestRefuse(AF_INET, 5, 24);
+    TestRefuse(AF_INET, 1, 8);
+    TestRefuse(AF_INET, 16, 64);
+    TestRefuse(AF_INET6, 5, 24);
+    TestRefuse(AF_INET6, 1, 8);
 
     WSACleanup();
 }
