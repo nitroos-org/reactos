@@ -80,6 +80,7 @@ list(APPEND SOURCE
     DebugApi.c
     DebugBreakinPass.c
     DebugFreezeNested.c
+    DebugInitialBreak.c
     DebugTrapInterrupts.c
     ActCtxResDirBound.c
     DefaultActCtx.c
