@@ -271,6 +271,66 @@ FlushReceiveQueue(PCONNECTION_ENDPOINT Connection, const NTSTATUS Status)
 
         CompleteBucket(Connection, Bucket, FALSE);
     }
+
+    FlushUrgentQueue(Connection, Status);
+}
+
+/* The receive of urgent data that waits ends without a byte (the connection is closed or reset) */
+VOID
+FlushUrgentQueue(PCONNECTION_ENDPOINT Connection, const NTSTATUS Status)
+{
+    PTDI_BUCKET Bucket;
+    PLIST_ENTRY Entry;
+
+    ASSERT_TCPIP_OBJECT_LOCKED(Connection);
+
+    while (!IsListEmpty(&Connection->OobRequest))
+    {
+        Entry = RemoveHeadList(&Connection->OobRequest);
+
+        Bucket = CONTAINING_RECORD(Entry, TDI_BUCKET, Entry);
+
+        Bucket->Information = 0;
+        Bucket->Status = Status;
+
+        CompleteBucket(Connection, Bucket, FALSE);
+    }
+}
+
+/* The urgent byte of the peer is in the slot of the pcb (the core lock is held): the receive that waits for it
+ * takes it. With no receive waiting it stays there until one comes (LibTCPReceiveUrgent) */
+VOID
+TCPUrgEventHandler(void *arg, PTCP_PCB pcb)
+{
+    PCONNECTION_ENDPOINT Connection = (PCONNECTION_ENDPOINT)arg;
+    PTDI_BUCKET Bucket;
+    PLIST_ENTRY Entry;
+    PIRP Irp;
+    PUCHAR RecvBuffer;
+    UINT RecvLen;
+    UCHAR Byte;
+
+    if (!Connection)
+        return;
+
+    LockObject(Connection);
+
+    if (!IsListEmpty(&Connection->OobRequest) && LibTCPTakeUrgent(pcb, &Byte))
+    {
+        Entry = RemoveHeadList(&Connection->OobRequest);
+        Bucket = CONTAINING_RECORD(Entry, TDI_BUCKET, Entry);
+
+        Irp = Bucket->Request.RequestContext;
+        NdisQueryBuffer(Irp->MdlAddress, &RecvBuffer, &RecvLen);
+        RecvBuffer[0] = Byte;
+
+        Bucket->Status = STATUS_SUCCESS;
+        Bucket->Information = 1;
+
+        CompleteBucket(Connection, Bucket, FALSE);
+    }
+
+    UnlockObject(Connection);
 }
 
 VOID
@@ -570,7 +630,8 @@ TCPSendEventHandler(void *arg, const u16_t space)
 
         Status = TCPTranslateError(LibTCPSend(Connection,
                                               SendBuffer,
-                                              SendLen, &BytesSent, TRUE, NULL, NULL));
+                                              SendLen, &BytesSent, TRUE, NULL, NULL,
+                                              Bucket->Urgent));
 
         TI_DbgPrint(DEBUG_TCP,("TCP Bytes: %d\n", BytesSent));
 

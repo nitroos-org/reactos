@@ -297,6 +297,7 @@ typedef struct _TDI_BUCKET {
     NTSTATUS Status;
     ULONG Information;
     ULONG LoopTicket;                  /* A send to a peer on this machine: completes when the loopback worker has this ticket done */
+    BOOLEAN Urgent;                    /* A send whose last byte is urgent data (TDI_SEND_EXPEDITED) */
     CHEW_RESERVED_ITEM ReservedItem;   /* Completion when no Chew work item can be allocated */
 } TDI_BUCKET, *PTDI_BUCKET;
 
@@ -317,6 +318,7 @@ typedef struct _CONNECTION_ENDPOINT {
     LIST_ENTRY ConnectRequest; /* Queued connect requests */
     LIST_ENTRY ListenRequest;  /* Queued listen requests */
     LIST_ENTRY ReceiveRequest; /* Queued receive requests */
+    LIST_ENTRY OobRequest;     /* The queued receive of urgent data (TDI_RECEIVE_EXPEDITED), at most one */
     LIST_ENTRY SendRequest;    /* Queued send requests */
     LIST_ENTRY ShutdownRequest;/* Queued shutdown requests */
 

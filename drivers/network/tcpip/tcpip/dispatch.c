@@ -15,6 +15,7 @@
 #include <datagram.h>
 #include <pseh/pseh2.h>
 #include <reactos/drivers/tdiext.h>
+#include <nitrotdi.h>
 
 typedef struct _QUERY_HW_WORK_ITEM {
     PIO_WORKITEM WorkItem;
@@ -1730,6 +1731,22 @@ NTSTATUS DispTdiSetInformationEx(
 
             return TCPSetListenRoom((PCONNECTION_ENDPOINT)Request.Handle.ConnectionContext,
                                     *(ULONG UNALIGNED *)Info->Buffer);
+        }
+
+        /* SO_OOBINLINE, likewise set by AFD on the connection file object */
+        if (Info->ID.toi_class == INFO_CLASS_PROTOCOL &&
+            Info->ID.toi_type == INFO_TYPE_CONNECTION &&
+            Info->ID.toi_id == TCP_SOCKET_NITRO_OOBINLINE)
+        {
+            if (Request.Handle.ConnectionContext == NULL ||
+                Info->BufferSize < sizeof(ULONG) ||
+                IrpSp->Parameters.DeviceIoControl.InputBufferLength <
+                    FIELD_OFFSET(TCP_REQUEST_SET_INFORMATION_EX, Buffer) + sizeof(ULONG))
+                return STATUS_INVALID_PARAMETER;
+
+            TCPSetOobInline((PCONNECTION_ENDPOINT)Request.Handle.ConnectionContext,
+                            *(ULONG UNALIGNED *)Info->Buffer != 0);
+            return STATUS_SUCCESS;
         }
         break;
 
