@@ -2225,6 +2225,63 @@ tcp_recv(struct tcp_pcb *pcb, tcp_recv_fn recv)
   }
 }
 
+/* NitroOS: the function to call when the urgent byte of the peer is in the out-of-band slot */
+void
+tcp_urg(struct tcp_pcb *pcb, tcp_urg_fn urg)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  if (pcb != NULL) {
+    pcb->urg = urg;
+  }
+}
+
+/* NitroOS: the bytes written so far end with an urgent byte: the segments that carry them announce it */
+void
+tcp_urg_mark(struct tcp_pcb *pcb)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  if (pcb != NULL) {
+    pcb->snd_up = pcb->snd_lbb;
+    pcb->urg_flags |= TCP_URG_SND;
+  }
+}
+
+/* NitroOS: takes the urgent byte out of the slot; 0 when there is none */
+u8_t
+tcp_urg_take(struct tcp_pcb *pcb, u8_t *byte)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  if (pcb == NULL || !(pcb->urg_flags & TCP_URG_OOB)) {
+    return 0;
+  }
+  *byte = pcb->oob_byte;
+  pcb->urg_flags &= (u8_t)~TCP_URG_OOB;
+  return 1;
+}
+
+/* NitroOS: whether urgent data waits to be read: the byte is in the slot, or the peer announced one that has not
+   arrived yet */
+u8_t
+tcp_urg_pending(const struct tcp_pcb *pcb)
+{
+  return (pcb != NULL && (pcb->urg_flags & (TCP_URG_OOB | TCP_URG_RCV)) != 0 &&
+          !(pcb->urg_flags & TCP_URG_INLINE)) ? 1 : 0;
+}
+
+/* NitroOS: SO_OOBINLINE: the urgent byte stays in the stream (an urgent byte in the slot stays there) */
+void
+tcp_urg_inline(struct tcp_pcb *pcb, u8_t inl)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  if (pcb != NULL) {
+    if (inl) {
+      pcb->urg_flags |= TCP_URG_INLINE;
+    } else {
+      pcb->urg_flags &= (u8_t)~TCP_URG_INLINE;
+    }
+  }
+}
+
 /**
  * @ingroup tcp_raw
  * Specifies the callback function that should be called when data has

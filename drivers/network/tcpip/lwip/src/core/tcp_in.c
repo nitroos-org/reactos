@@ -84,6 +84,10 @@ static u8_t flags;
 
 static u8_t recv_flags;
 static struct pbuf *recv_data;
+/* NitroOS: the sequence number of the first byte of recv_data */
+static u32_t recv_data_seq;
+/* NitroOS: the urgent byte was taken out of the stream: the urgent callback is due */
+static u8_t recv_urg;
 
 struct tcp_pcb *tcp_input_pcb;
 
@@ -96,6 +100,52 @@ static void tcp_listen_input(struct tcp_pcb_listen *pcb);
 static void tcp_timewait_input(struct tcp_pcb *pcb);
 
 static int tcp_input_delayed_close(struct tcp_pcb *pcb);
+
+/* NitroOS: if the urgent byte the peer announced is in recv_data, it leaves the stream and waits in the
+ * out-of-band slot of the pcb (a newer urgent byte replaces an unread one), unless the socket keeps it inline.
+ * The window it took is given back: nobody reads the byte through the stream */
+static void
+tcp_urg_extract(struct tcp_pcb *pcb)
+{
+  struct pbuf *q;
+  struct pbuf *r;
+  u32_t off;
+
+  if (recv_data == NULL || !(pcb->urg_flags & TCP_URG_RCV)) {
+    return;
+  }
+  if (TCP_SEQ_LT(pcb->rcv_up, recv_data_seq)) {
+    /* behind the data: nothing to take out */
+    pcb->urg_flags &= (u8_t)~TCP_URG_RCV;
+    return;
+  }
+  off = pcb->rcv_up - recv_data_seq;
+  for (q = recv_data; q != NULL && off >= q->len; q = q->next) {
+    off -= q->len;
+  }
+  if (q == NULL) {
+    /* the urgent byte has not arrived yet */
+    return;
+  }
+  pcb->urg_flags &= (u8_t)~TCP_URG_RCV;
+  if (pcb->urg_flags & TCP_URG_INLINE) {
+    return;
+  }
+  pcb->oob_byte = ((u8_t *)q->payload)[off];
+  if (off + 1 < q->len) {
+    MEMMOVE((u8_t *)q->payload + off, (u8_t *)q->payload + off + 1, (size_t)(q->len - off - 1));
+  }
+  q->len--;
+  for (r = recv_data; r != NULL; r = r->next) {
+    r->tot_len--;
+    if (r == q) {
+      break;
+    }
+  }
+  pcb->urg_flags |= TCP_URG_OOB;
+  recv_urg = 1;
+  tcp_recved(pcb, 1);
+}
 
 #ifdef NITRO_TCP_SYN_RST_RETRIES
 #include "lwip/timeouts.h"
@@ -491,6 +541,7 @@ tcp_input(struct pbuf *p, struct netif *inp)
 
     recv_data = NULL;
     recv_flags = 0;
+    recv_urg = 0;
     recv_acked = 0;
 
     if (flags & TCP_PSH) {
@@ -554,6 +605,23 @@ tcp_input(struct pbuf *p, struct netif *inp)
         if (tcp_input_delayed_close(pcb)) {
           goto aborted;
         }
+        if (recv_data != NULL && (pcb->urg_flags & TCP_URG_RCV)) {
+          struct pbuf *u;
+          u8_t used = 0;
+
+          tcp_urg_extract(pcb);
+          for (u = recv_data; u != NULL; u = u->next) {
+            if (u->len != 0) {
+              used = 1;
+              break;
+            }
+          }
+          if (!used) {
+            /* The urgent byte was all of it */
+            pbuf_free(recv_data);
+            recv_data = NULL;
+          }
+        }
 #if TCP_QUEUE_OOSEQ && LWIP_WND_SCALE
         while (recv_data != NULL) {
           struct pbuf *rest = NULL;
@@ -603,6 +671,12 @@ tcp_input(struct pbuf *p, struct netif *inp)
             recv_data = rest;
 #endif /* TCP_QUEUE_OOSEQ && LWIP_WND_SCALE */
           }
+        }
+
+        /* The urgent byte is in the out-of-band slot */
+        if (recv_urg && pcb->urg != NULL) {
+          recv_urg = 0;
+          pcb->urg(pcb->callback_arg, pcb);
         }
 
         /* If a FIN segment was received, we call the callback
@@ -1577,6 +1651,19 @@ tcp_receive(struct tcp_pcb *pcb)
     once.
     */
 
+    /* NitroOS: a segment that announces urgent data: the urgent pointer points to the byte after the urgent byte.
+       The urgent byte is taken out of the stream when the data it is in is passed up (tcp_urg_extract) */
+    if ((TCPH_FLAGS(inseg.tcphdr) & TCP_URG) && lwip_ntohs(inseg.tcphdr->urgp) != 0 &&
+        TCP_SEQ_LT(seqno, pcb->rcv_nxt + pcb->rcv_wnd) && TCP_SEQ_GT(seqno + tcplen, pcb->rcv_nxt)) {
+      u32_t urg_seq = seqno + lwip_ntohs(inseg.tcphdr->urgp) - 1;
+
+      if (TCP_SEQ_GEQ(urg_seq, pcb->rcv_nxt) &&
+          (!(pcb->urg_flags & TCP_URG_RCV) || TCP_SEQ_GT(urg_seq, pcb->rcv_up))) {
+        pcb->rcv_up = urg_seq;
+        pcb->urg_flags |= TCP_URG_RCV;
+      }
+    }
+
     /* First, we check if we must trim the first edge. We have to do
        this if the sequence number of the incoming segment is less
        than rcv_nxt, and the sequence number plus the length of the
@@ -1746,6 +1833,7 @@ tcp_receive(struct tcp_pcb *pcb)
            closed its end of the connection. */
         if (inseg.p->tot_len > 0) {
           recv_data = inseg.p;
+          recv_data_seq = seqno;
           /* Since this pbuf now is the responsibility of the
              application, we delete our reference to it so that we won't
              (mistakenly) deallocate it. */
@@ -1782,6 +1870,7 @@ tcp_receive(struct tcp_pcb *pcb)
               pbuf_cat(recv_data, cseg->p);
             } else {
               recv_data = cseg->p;
+              recv_data_seq = seqno;
             }
             cseg->p = NULL;
           }

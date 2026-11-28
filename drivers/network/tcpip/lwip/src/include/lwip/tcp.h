@@ -133,6 +133,10 @@ typedef void  (*tcp_err_fn)(void *arg, err_t err);
  */
 typedef err_t (*tcp_connected_fn)(void *arg, struct tcp_pcb *tpcb, err_t err);
 
+/** NitroOS: function prototype for the urgent data callback. Called when the urgent byte of the peer has
+ * been taken out of the stream into the out-of-band slot of the pcb (see tcp_urg_take()). */
+typedef void (*tcp_urg_fn)(void *arg, struct tcp_pcb *tpcb);
+
 #if LWIP_WND_SCALE
 #define RCV_WND_SCALE(pcb, wnd) (((wnd) >> (pcb)->rcv_scale))
 #define SND_WND_SCALE(pcb, wnd) (((wnd) << (pcb)->snd_scale))
@@ -416,7 +420,26 @@ struct tcp_pcb {
   u8_t snd_scale;
   u8_t rcv_scale;
 #endif
+
+  /* NitroOS: urgent data, with the urgent pointer pointing to the byte after the urgent byte (the BSD
+     reading, the default of Windows too) */
+  u32_t snd_up;        /* Sequence number after the last urgent byte that was written (TCP_URG_SND) */
+  u32_t rcv_up;        /* Sequence number of the urgent byte the peer announced (TCP_URG_RCV) */
+  u8_t urg_flags;      /* TCP_URG_* */
+  u8_t oob_byte;       /* The urgent byte taken out of the stream (TCP_URG_OOB) */
+  tcp_urg_fn urg;      /* Function to be called when the urgent byte is in the slot */
 };
+
+#define TCP_URG_SND     0x01U /* snd_up is valid: segments below it carry the urgent pointer */
+#define TCP_URG_RCV     0x02U /* rcv_up is valid: the urgent byte has not been taken out of the stream yet */
+#define TCP_URG_OOB     0x04U /* oob_byte holds an urgent byte nobody has read */
+#define TCP_URG_INLINE  0x08U /* the urgent byte stays in the stream (SO_OOBINLINE) */
+
+void             tcp_urg     (struct tcp_pcb *pcb, tcp_urg_fn urg);
+void             tcp_urg_mark(struct tcp_pcb *pcb);
+u8_t             tcp_urg_take(struct tcp_pcb *pcb, u8_t *byte);
+u8_t             tcp_urg_pending(const struct tcp_pcb *pcb);
+void             tcp_urg_inline(struct tcp_pcb *pcb, u8_t inl);
 
 #if LWIP_EVENT_API
 
