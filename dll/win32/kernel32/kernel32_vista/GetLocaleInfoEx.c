@@ -25,6 +25,41 @@ INT WINAPI GetLocaleInfoEx(LPCWSTR locale, LCTYPE info, LPWSTR buffer, INT len)
 
     if (!lcid) return 0;
 
+    /* A well-formed tag without a locale (LOCALE_CUSTOM_UNSPECIFIED): the data of the invariant locale, with the name
+       given as SNAME and "Unknown Language (name)" as SENGLISHLANGUAGENAME (recorded on Windows Server 2022) */
+    if (lcid == LOCALE_CUSTOM_UNSPECIFIED && locale && locale[0])
+    {
+        static const WCHAR unknown[] = {'U','n','k','n','o','w','n',' ','L','a','n','g','u','a','g','e',' ','(',0};
+        WCHAR text[LOCALE_NAME_MAX_LENGTH + 20];
+        SIZE_T count;
+
+        switch (info & ~LOCALE_NOUSEROVERRIDE)
+        {
+        case LOCALE_SNAME:
+            lstrcpynW(text, locale, LOCALE_NAME_MAX_LENGTH);
+            break;
+        case LOCALE_SENGLISHLANGUAGENAME:
+            strcpyW(text, unknown);
+            count = strlenW(text);
+            lstrcpynW(text + count, locale, LOCALE_NAME_MAX_LENGTH);
+            count += strlenW(text + count);
+            text[count] = ')';
+            text[count + 1] = 0;
+            break;
+        default:
+            return GetLocaleInfoW(LOCALE_INVARIANT, info, buffer, len);
+        }
+        count = strlenW(text) + 1;
+        if (!len) return (INT)count;
+        if (len < (INT)count)
+        {
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return 0;
+        }
+        memcpy(buffer, text, count * sizeof(WCHAR));
+        return (INT)count;
+    }
+
     /* The invariant locale has no parent */
     if (locale && !locale[0] && (info & ~LOCALE_NOUSEROVERRIDE) == LOCALE_SPARENT)
     {

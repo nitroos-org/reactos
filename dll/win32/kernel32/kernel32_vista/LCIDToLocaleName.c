@@ -34,7 +34,29 @@ LCIDToLocaleName(
     /* LOCALE_CUSTOM_UNSPECIFIED stands for a locale the caller did not name; Windows
        resolves it to the user default locale (measured: "en-US" on an en-US system) */
     if (Locale == LOCALE_CUSTOM_UNSPECIFIED)
+    {
+        WCHAR Custom[LOCALE_NAME_MAX_LENGTH];
+
+        /* After LocaleNameToLCID answered it for a custom name (recorded on Windows Server 2022), it maps back to the
+           most recent custom name of the process; the neutral flag does not change that */
+        if (BasepGetCustomLocaleName(Custom))
+        {
+            INT CustomLength = (INT)wcslen(Custom) + 1;
+
+            if (cchName == 0 || lpName == NULL)
+                return CustomLength;
+            if (cchName < CustomLength)
+            {
+                RtlCopyMemory(lpName, Custom, (cchName - 1) * sizeof(WCHAR));
+                lpName[cchName - 1] = UNICODE_NULL;
+                SetLastError(ERROR_INSUFFICIENT_BUFFER);
+                return 0;
+            }
+            RtlCopyMemory(lpName, Custom, CustomLength * sizeof(WCHAR));
+            return CustomLength;
+        }
         Locale = GetUserDefaultLCID();
+    }
 
     /* LOCALE_NEUTRAL, and the LCIDs of the custom range (no primary language, sublanguage 8 to 0x13), resolve to the
        user default locale as well (measured on Windows Server 2022: "en-US" on an en-US system, with or without

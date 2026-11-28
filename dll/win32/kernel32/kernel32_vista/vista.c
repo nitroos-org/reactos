@@ -899,7 +899,7 @@ AddUILanguage(
 
     for (Depth = 0; Depth < 3 && Parent[0]; Depth++)
     {
-        LCID ParentLcid = LocaleNameToLCID(Parent, LOCALE_ALLOW_NEUTRAL_NAMES);
+        LCID ParentLcid = BasepLocaleNameToLcidNoCustom(Parent, LOCALE_ALLOW_NEUTRAL_NAMES);
 
         AddUILanguageEntry(List, ParentLcid ? LANGIDFROMLCID(ParentLcid) : 0, Parent, TRUE);
 

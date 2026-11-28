@@ -112,7 +112,7 @@ BasepGetProcessUILanguageIds(
     UnlockProcessUi();
 
     for (i = 0; i < Count; i++)
-        Ids[i] = LANGIDFROMLCID(LocaleNameToLCID(Names[i], LOCALE_ALLOW_NEUTRAL_NAMES));
+        Ids[i] = LANGIDFROMLCID(BasepLocaleNameToLcidNoCustom(Names[i], LOCALE_ALLOW_NEUTRAL_NAMES));
     return Count;
 }
 
@@ -162,7 +162,7 @@ SetProcessPreferredUILanguages(
         }
         else
         {
-            Lcid = LocaleNameToLCID(Entry, LOCALE_ALLOW_NEUTRAL_NAMES);
+            Lcid = BasepLocaleNameToLcidNoCustom(Entry, LOCALE_ALLOW_NEUTRAL_NAMES);
             if (!Lcid)
                 continue;
         }
@@ -220,7 +220,7 @@ GetProcessPreferredUILanguages(
         if (dwFlags == MUI_LANGUAGE_ID)
         {
             static const WCHAR HexDigits[] = L"0123456789ABCDEF";
-            LANGID Id = LANGIDFROMLCID(LocaleNameToLCID(Names[i], LOCALE_ALLOW_NEUTRAL_NAMES));
+            LANGID Id = LANGIDFROMLCID(BasepLocaleNameToLcidNoCustom(Names[i], LOCALE_ALLOW_NEUTRAL_NAMES));
 
             Text[i][0] = HexDigits[(Id >> 12) & 0xf];
             Text[i][1] = HexDigits[(Id >> 8) & 0xf];

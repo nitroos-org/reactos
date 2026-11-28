@@ -141,4 +141,44 @@ START_TEST(LocaleNameToLCID)
     ok_eq_hex(lcid, 0);
     ok_err(ERROR_INVALID_PARAMETER);
 
+    /* The alternate sort names and their LCIDs (recorded on Windows Server 2022) */
+    {
+        static const struct { PCWSTR Name; LCID Lcid; } Sorts[] =
+        {
+            { L"x-IV_mathan",  0x1007f },
+            { L"zh-CN_phoneb", 0x50804 },
+            { L"zh-SG_phoneb", 0x51004 },
+            { L"zh-MO_stroke", 0x21404 },
+        };
+
+        for (ULONG i = 0; i < ARRAYSIZE(Sorts); i++)
+        {
+            lcid = pLocaleNameToLCID(Sorts[i].Name, 0);
+            ok(lcid == Sorts[i].Lcid, "'%S': expected 0x%lx, got 0x%lx\n", Sorts[i].Name, Sorts[i].Lcid, lcid);
+            lcid = pLocaleNameToLCID(Sorts[i].Name, LOCALE_ALLOW_NEUTRAL_NAMES);
+            ok(lcid == Sorts[i].Lcid, "'%S' (neutral allowed): expected 0x%lx, got 0x%lx\n",
+               Sorts[i].Name, Sorts[i].Lcid, lcid);
+        }
+    }
+
+    /* Well-formed tags without a locale are LOCALE_CUSTOM_UNSPECIFIED (recorded on Windows Server 2022), with both
+       flag values; the names the grammar refuses stay refused */
+    {
+        static const PCWSTR Custom[] = { L"x-private", L"und", L"en-US-x-foo", L"iw-IL", L"en-u-co-phonebk" };
+        static const PCWSTR Refused[] = { L"Invariant", L"en_US_foo", L"xx-invalid", L"en-aaa", L"de-1901", L"zh-CHS" };
+
+        for (ULONG i = 0; i < ARRAYSIZE(Custom); i++)
+        {
+            lcid = pLocaleNameToLCID(Custom[i], 0);
+            ok(lcid == LOCALE_CUSTOM_UNSPECIFIED, "'%S': expected 0x1000, got 0x%lx\n", Custom[i], lcid);
+            lcid = pLocaleNameToLCID(Custom[i], LOCALE_ALLOW_NEUTRAL_NAMES);
+            ok(lcid == LOCALE_CUSTOM_UNSPECIFIED, "'%S' (neutral allowed): expected 0x1000, got 0x%lx\n", Custom[i], lcid);
+        }
+        for (ULONG i = 0; i < ARRAYSIZE(Refused); i++)
+        {
+            SetLastError(0xdeadbeef);
+            lcid = pLocaleNameToLCID(Refused[i], 0);
+            ok(lcid == 0, "'%S': expected 0, got 0x%lx\n", Refused[i], lcid);
+        }
+    }
 }

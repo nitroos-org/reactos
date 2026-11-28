@@ -164,9 +164,94 @@ static void Test_FontSignatureAndCustomLcid(void)
     }
 }
 
+/* Well-formed tags without a locale (recorded on Windows Server 2022): IsValidLocaleName is TRUE, GetLocaleInfoEx
+   answers with the data of the invariant locale, SNAME is the name given and SENGLISHLANGUAGENAME is
+   "Unknown Language (name)"; LCIDToLocaleName maps 0x1000 back to the most recent custom name. Runs after the test
+   that expects 0x1000 to be the user default, which holds until the first custom name is used. */
+static void Test_CustomLocale(void)
+{
+    typedef BOOL (WINAPI *PFN_IsValidLocaleName)(LPCWSTR);
+    typedef LCID (WINAPI *PFN_LocaleNameToLCID)(LPCWSTR, DWORD);
+    typedef int (WINAPI *PFN_LCIDToLocaleName)(LCID, LPWSTR, int, DWORD);
+    static const PCWSTR Names[] = { L"x-private", L"und", L"en-US-x-foo", L"iw-IL" };
+    static const LCTYPE Plain[] = { LOCALE_SDECIMAL, LOCALE_STHOUSAND, LOCALE_SPARENT, LOCALE_SLIST, LOCALE_SMONTHNAME1,
+                                    LOCALE_IDEFAULTANSICODEPAGE, LOCALE_SISO639LANGNAME };
+    PFN_IsValidLocaleName pIsValidLocaleName;
+    PFN_LocaleNameToLCID pLocaleNameToLCID;
+    PFN_LCIDToLocaleName pLCIDToLocaleName;
+    HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll");
+    WCHAR Buffer[200], Expected[200], Invariant[200];
+    ULONG i, j;
+    INT Ret;
+
+    pIsValidLocaleName = (PFN_IsValidLocaleName)GetProcAddress(hKernel32, "IsValidLocaleName");
+    pLocaleNameToLCID = (PFN_LocaleNameToLCID)GetProcAddress(hKernel32, "LocaleNameToLCID");
+    pLCIDToLocaleName = (PFN_LCIDToLocaleName)GetProcAddress(hKernel32, "LCIDToLocaleName");
+    if (!pIsValidLocaleName || !pLocaleNameToLCID || !pLCIDToLocaleName || !pGetLocaleInfoEx)
+    {
+        hKernel32 = LoadLibraryW(L"kernel32_vista.dll");
+        if (hKernel32)
+        {
+            pIsValidLocaleName = (PFN_IsValidLocaleName)GetProcAddress(hKernel32, "IsValidLocaleName");
+            pLocaleNameToLCID = (PFN_LocaleNameToLCID)GetProcAddress(hKernel32, "LocaleNameToLCID");
+            pLCIDToLocaleName = (PFN_LCIDToLocaleName)GetProcAddress(hKernel32, "LCIDToLocaleName");
+            pGetLocaleInfoEx = (FN_GetLocaleInfoEx *)GetProcAddress(hKernel32, "GetLocaleInfoEx");
+        }
+    }
+    if (!pIsValidLocaleName || !pLocaleNameToLCID || !pLCIDToLocaleName || !pGetLocaleInfoEx)
+    {
+        skip("locale name functions not found\n");
+        return;
+    }
+
+    for (i = 0; i < _countof(Names); i++)
+    {
+        ok(pIsValidLocaleName(Names[i]), "%ls: IsValidLocaleName is FALSE\n", Names[i]);
+        ok(pLocaleNameToLCID(Names[i], 0) == 0x1000, "%ls: LocaleNameToLCID is not 0x1000\n", Names[i]);
+
+        Ret = pGetLocaleInfoEx(Names[i], LOCALE_SNAME, Buffer, _countof(Buffer));
+        ok(Ret == (INT)wcslen(Names[i]) + 1 && !wcscmp(Buffer, Names[i]), "%ls: SNAME returned %d '%ls'\n", Names[i], Ret, Buffer);
+        Ret = pGetLocaleInfoEx(Names[i], LOCALE_SNAME | LOCALE_NOUSEROVERRIDE, Buffer, _countof(Buffer));
+        ok(Ret == (INT)wcslen(Names[i]) + 1 && !wcscmp(Buffer, Names[i]), "%ls: SNAME (no override) returned %d '%ls'\n", Names[i], Ret, Buffer);
+        Ret = pGetLocaleInfoEx(Names[i], LOCALE_SNAME, NULL, 0);
+        ok(Ret == (INT)wcslen(Names[i]) + 1, "%ls: SNAME size query returned %d\n", Names[i], Ret);
+        SetLastError(0xdeadbeef);
+        Ret = pGetLocaleInfoEx(Names[i], LOCALE_SNAME, Buffer, 1);
+        ok(Ret == 0 && GetLastError() == ERROR_INSUFFICIENT_BUFFER, "%ls: SNAME in 1 character returned %d, error %lu\n", Names[i], Ret, GetLastError());
+
+        wcscpy(Expected, L"Unknown Language (");
+        wcscat(Expected, Names[i]);
+        wcscat(Expected, L")");
+        Ret = pGetLocaleInfoEx(Names[i], LOCALE_SENGLISHLANGUAGENAME, Buffer, _countof(Buffer));
+        ok(Ret == (INT)wcslen(Expected) + 1 && !wcscmp(Buffer, Expected), "%ls: SENGLISHLANGUAGENAME returned %d '%ls'\n", Names[i], Ret, Buffer);
+
+        for (j = 0; j < _countof(Plain); j++)
+        {
+            INT RetInv = GetLocaleInfoW(LOCALE_INVARIANT, Plain[j], Invariant, _countof(Invariant));
+
+            Ret = pGetLocaleInfoEx(Names[i], Plain[j], Buffer, _countof(Buffer));
+            ok(Ret == RetInv && !wcscmp(Buffer, Invariant), "%ls: type 0x%lx returned %d '%ls', invariant %d '%ls'\n",
+               Names[i], (ULONG)Plain[j], Ret, Buffer, RetInv, Invariant);
+        }
+
+        /* the most recent custom name of the process */
+        ok(pLocaleNameToLCID(Names[i], 0) == 0x1000, "%ls: not 0x1000\n", Names[i]);
+        Ret = pLCIDToLocaleName(0x1000, Buffer, _countof(Buffer), 0);
+        ok(Ret == (INT)wcslen(Names[i]) + 1 && !wcscmp(Buffer, Names[i]), "0x1000 after %ls: returned %d '%ls'\n", Names[i], Ret, Buffer);
+    }
+
+    /* names the grammar refuses are not valid */
+    ok(!pIsValidLocaleName(L"xx-invalid"), "xx-invalid is valid\n");
+    ok(!pIsValidLocaleName(L"en_US_foo"), "en_US_foo is valid\n");
+    SetLastError(0xdeadbeef);
+    Ret = pGetLocaleInfoEx(L"xx-invalid", LOCALE_SNAME, Buffer, _countof(Buffer));
+    ok(Ret == 0 && GetLastError() == ERROR_INVALID_PARAMETER, "xx-invalid: returned %d, error %lu\n", Ret, GetLastError());
+}
+
 #undef GetLocaleInfo
 START_TEST(GetLocaleInfo)
 {
     Test_GetLocaleInfoEx();
     Test_FontSignatureAndCustomLcid();
+    Test_CustomLocale();
 }
