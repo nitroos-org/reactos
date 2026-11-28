@@ -129,6 +129,9 @@ SOFTWARE.
 PREGION prgnDefault = NULL;
 
 #if DBG
+/* Region objects allocated and not freed yet (GDIOBJ_AllocateObject, GDIOBJ_vFreeObject) */
+LONG glDbgRegionCount = 0;
+
 static
 INT
 REGION_iDbgArm(

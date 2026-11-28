@@ -29,6 +29,9 @@ INT FASTCALL REGION_iDbgArmAllocFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _
 /* The same for the rectangle buffers of the region operations (combining, growing) */
 #define GDI_DBG_ESCAPE_FAIL_REGION_BUFFER 0x7FFE5242
 INT FASTCALL REGION_iDbgArmBufferFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
+/* Returns the number of region objects that exist now (with or without a handle), for leak tests */
+#define GDI_DBG_ESCAPE_REGION_COUNT 0x7FFE5243
+extern LONG glDbgRegionCount;
 #endif
 extern HRGN hrgnDefault;
 
