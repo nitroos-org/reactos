@@ -288,8 +288,21 @@ VOID
 NTAPI
 DbgUiRemoteBreakin(VOID)
 {
-    /* Make sure a debugger is enabled; if so, breakpoint */
-    if (NtCurrentPeb()->BeingDebugged) DbgBreakPoint();
+    /* Make sure a debugger is enabled; if so, breakpoint. A debugger that
+       continues the breakpoint as not handled ends it here: the thread exits
+       as usual instead of raising it again as an unhandled exception. */
+    if (NtCurrentPeb()->BeingDebugged)
+    {
+        _SEH2_TRY
+        {
+            DbgBreakPoint();
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* Nothing to do */
+        }
+        _SEH2_END;
+    }
 
     /* Exit the thread */
     RtlExitUserThread(STATUS_SUCCESS);
