@@ -838,6 +838,17 @@ tcp_listen_input(struct tcp_pcb_listen *pcb)
 #endif
     if (pcb->accepts_pending >= pcb->backlog) {
       LWIP_DEBUGF(TCP_DEBUG, ("tcp_listen_input: listen backlog exceeded for port %"U16_F"\n", tcphdr->dest));
+#ifdef NITRO_TCP_SYN_RST_RETRIES
+      /* NitroOS: an IPv4 SYN from this machine that finds no room is answered with a reset (the hook of
+         ip/lwip_glue/tcp.c, LibTCPFullListenerSyn): the connecting side sends it again a few times and then
+         fails with WSAECONNREFUSED. An IPv6 one is answered the same way, as it would otherwise be dropped,
+         sent again until the connect times out (21 s, WSAETIMEDOUT) and dropped each time */
+      if (IP_IS_V6(ip_current_dest_addr()) &&
+          (ip_addr_isloopback(ip_current_dest_addr()) || ip_addr_eq(ip_current_src_addr(), ip_current_dest_addr()))) {
+        tcp_rst_netif(ip_data.current_input_netif, ackno, seqno + tcplen, ip_current_dest_addr(),
+                      ip_current_src_addr(), tcphdr->dest, tcphdr->src);
+      }
+#endif
       return;
     }
 #endif /* TCP_LISTEN_BACKLOG */
