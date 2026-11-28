@@ -271,6 +271,66 @@ TestExceptionRecord(
     CloseHandle(ProcessInfo.hProcess);
 }
 
+/*
+ * A debugger that terminates the process at its fast fail event and then continues the event
+ * gets the exit-process event: the thread leaves for its exit, it does not execute INT 29h again.
+ * (The Wine test ntdll_winetest exception, test_fastfail, does this.)
+ */
+static
+VOID
+TestTerminateAtFastFail(
+    _In_ ULONG Code)
+{
+    PROCESS_INFORMATION ProcessInfo;
+    DEBUG_EVENT Event;
+    DWORD ExitCode = 0;
+    ULONG FastFails = 0;
+    BOOL Exited = FALSE;
+
+    if (!StartChild("child", Code, DEBUG_ONLY_THIS_PROCESS, &ProcessInfo))
+    {
+        ok(FALSE, "CreateProcessA failed: %lu\n", GetLastError());
+        return;
+    }
+
+    while (WaitForDebugEvent(&Event, 30000))
+    {
+        if (Event.dwDebugEventCode == EXCEPTION_DEBUG_EVENT &&
+            Event.u.Exception.ExceptionRecord.ExceptionCode == STATUS_STACK_BUFFER_OVERRUN)
+        {
+            FastFails++;
+            ok(TerminateProcess(ProcessInfo.hProcess, 0x77), "TerminateProcess failed: %lu\n", GetLastError());
+        }
+        else if (Event.dwDebugEventCode == LOAD_DLL_DEBUG_EVENT && Event.u.LoadDll.hFile)
+        {
+            CloseHandle(Event.u.LoadDll.hFile);
+        }
+        else if (Event.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT && Event.u.CreateProcessInfo.hFile)
+        {
+            CloseHandle(Event.u.CreateProcessInfo.hFile);
+        }
+        else if (Event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT)
+        {
+            ExitCode = Event.u.ExitProcess.dwExitCode;
+            Exited = TRUE;
+        }
+        ContinueDebugEvent(Event.dwProcessId, Event.dwThreadId, DBG_CONTINUE);
+        if (Exited || FastFails > 5)
+            break;
+    }
+
+    ok(FastFails == 1, "%lu fast fail events after TerminateProcess, expected 1\n", FastFails);
+    ok(Exited, "No exit-process event after TerminateProcess at the fast fail\n");
+    if (Exited)
+        ok(ExitCode == 0x77, "Exit code 0x%lx, expected 0x77\n", ExitCode);
+    else
+        DebugActiveProcessStop(ProcessInfo.dwProcessId);
+
+    ok(WaitForSingleObject(ProcessInfo.hProcess, 30000) == WAIT_OBJECT_0, "The child did not end\n");
+    CloseHandle(ProcessInfo.hThread);
+    CloseHandle(ProcessInfo.hProcess);
+}
+
 START_TEST(RtlFailFast)
 {
     char **argv;
@@ -304,4 +364,5 @@ START_TEST(RtlFailFast)
     TestHandlersBypassed(FAST_FAIL_CORRUPT_LIST_ENTRY);
     TestExceptionRecord(FAST_FAIL_CORRUPT_LIST_ENTRY, 0);
     TestExceptionRecord(FAST_FAIL_INVALID_ARG, 1);
+    TestTerminateAtFastFail(FAST_FAIL_FATAL_APP_EXIT);
 }
