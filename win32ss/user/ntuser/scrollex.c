@@ -402,13 +402,25 @@ IntScrollWindowEx(
       RECTL rcChild;
       POINT ClientOrigin;
       USER_REFERENCE_ENTRY WndRef;
+      USER_HELD_POOL_ENTRY HeldList;
       RECTL rcDummy;
       LPARAM lParam;
+      HWND *List, *phWnd;
 
       IntGetClientOrigin(Window, &ClientOrigin);
 
-      for (Child = Window->spwndChild; Child; Child = Child->spwndNext)
+      /* WM_MOVE is sent inside the loop and may destroy or move any child, so walk a list of handles
+         and look each one up again instead of following spwndNext of a window that may be gone */
+      List = IntWinListChildren(Window);
+      if (List)
+         UserHoldPoolCo(List, USERTAG_WINDOWLIST, &HeldList);
+
+      for (phWnd = List; phWnd && *phWnd; phWnd++)
       {
+         Child = ValidateHwndNoErr(*phWnd);
+         if (!Child || Child->spwndParent != Window)
+            continue;
+
          rcChild = Child->rcWindow;
          RECTL_vOffsetRect(&rcChild, -ClientOrigin.x, -ClientOrigin.y);
 
@@ -432,6 +444,9 @@ IntScrollWindowEx(
             UserDerefObjectCo(Child);
          }
       }
+
+      if (List)
+         UserFreePoolCo(&HeldList);
    }
 
    if (flags & (SW_INVALIDATE | SW_ERASE))
