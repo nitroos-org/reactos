@@ -277,6 +277,8 @@ typedef struct _AFD_TDI_HANDLE_DATA
 /* NitroOS: SIO_UDP_CONNRESET of a datagram socket (Boolean; TRUE, the default, reports an ICMP port unreachable as
    WSAECONNRESET on the next receive) */
 #define AFD_INFO_NITRO_UDP_CONNRESET    0x41L
+/* NitroOS: urgent data of a stream socket waits to be read with recv(MSG_OOB) (Boolean, get only) */
+#define AFD_INFO_NITRO_OOB_PENDING      0x42L
 
 /* AFD Share Flags */
 #define AFD_SHARE_UNIQUE		0x0L

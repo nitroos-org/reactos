@@ -11,6 +11,7 @@
 #include "afd.h"
 #include <reactos/drivers/tdiext.h>
 #include <tdiinfo.h>
+#include <nitrotdi.h>
 
 NTSTATUS NTAPI
 AfdGetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
@@ -60,6 +61,11 @@ AfdGetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     case AFD_INFO_INLINING_MODE:
         InfoReq->Information.Boolean = FCB->OobInline;
+        break;
+
+    case AFD_INFO_NITRO_OOB_PENDING:
+        /* Urgent data waits to be read with recv(MSG_OOB) (SIOCATMARK is FALSE then) */
+        InfoReq->Information.Boolean = (FCB->OobValid && !FCB->OobInline) ? TRUE : FALSE;
         break;
 
     case AFD_INFO_RECEIVE_CONTENT_SIZE:
@@ -209,6 +215,16 @@ AfdStateListenRoom(PAFD_FCB FCB, ULONG Room)
     return AfdSetConnectionUlong(FCB->Connection.Object, TCP_SOCKET_LISTEN_ROOM, Room);
 }
 
+/* SO_OOBINLINE to the transport, which keeps the urgent byte of the peer in the stream or takes it out of it */
+NTSTATUS
+AfdApplyOobInline(PAFD_FCB FCB)
+{
+    if (!FCB->Connection.Object || (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS))
+        return STATUS_SUCCESS;
+
+    return AfdSetConnectionUlong(FCB->Connection.Object, TCP_SOCKET_NITRO_OOBINLINE, FCB->OobInline ? 1 : 0);
+}
+
 NTSTATUS NTAPI
 AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
             PIO_STACK_LOCATION IrpSp ) {
@@ -239,6 +255,14 @@ AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 break;
             case AFD_INFO_INLINING_MODE:
                 FCB->OobInline = InfoReq->Information.Boolean;
+                /* The transport keeps the urgent byte in the stream or takes it out of it from now on: with a
+                 * connection, tell it (a socket that connects later is told then) */
+                if (FCB->SharedData.State == SOCKET_STATE_CONNECTED)
+                {
+                    Status = AfdApplyOobInline(FCB);
+                    if (!FCB->OobInline)
+                        AfdPostOobReceive(FCB);
+                }
                 break;
             case AFD_INFO_NITRO_UDP_CONNRESET:
                 /* Taken by the next datagram receive AFD posts; one already posted that reports a port

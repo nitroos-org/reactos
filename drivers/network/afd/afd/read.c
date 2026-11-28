@@ -945,6 +945,129 @@ SatisfyPacketRecvRequest( PAFD_FCB FCB, PIRP Irp,
     return Status;
 }
 
+/* The urgent byte of the peer, taken out of the stream by the transport, has arrived (or the transport has no more of it:
+ * the connection ended). The socket state lock is taken */
+static NTSTATUS NTAPI
+OobReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
+{
+    PAFD_FCB FCB = (PAFD_FCB)Context;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    if (!SocketAcquireStateLock(FCB))
+        return STATUS_FILE_CLOSED;
+
+    ASSERT(FCB->OobIrp.InFlightRequest == Irp);
+    FCB->OobIrp.InFlightRequest = NULL;
+
+    if (FCB->SharedData.State == SOCKET_STATE_CLOSED)
+    {
+        SocketStateUnlock(FCB);
+        return STATUS_FILE_CLOSED;
+    }
+
+    if (NT_SUCCESS(Irp->IoStatus.Status) && Irp->IoStatus.Information == 1)
+    {
+        FCB->OobValid = TRUE;
+
+        /* A socket that keeps urgent data inline has nothing out of band to announce */
+        if (!FCB->OobInline)
+        {
+            FCB->PollState |= AFD_EVENT_OOB_RECEIVE;
+            FCB->PollStatus[FD_OOB_BIT] = STATUS_SUCCESS;
+            PollReeval(FCB->DeviceExt, FCB->FileObject);
+        }
+    }
+    else
+    {
+        /* The end of the connection, or a transport that does not know urgent data: no more receives */
+        FCB->OobClosed = TRUE;
+    }
+
+    SocketStateUnlock(FCB);
+
+    return STATUS_SUCCESS;
+}
+
+/* Has the transport hand over the urgent byte of the peer when it arrives: one receive for it waits at a time. The socket
+ * state lock is held */
+VOID
+AfdPostOobReceive(PAFD_FCB FCB)
+{
+    if ((FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) ||
+        FCB->SharedData.State != SOCKET_STATE_CONNECTED ||
+        !FCB->Connection.Object ||
+        FCB->OobIrp.InFlightRequest || FCB->OobValid || FCB->OobClosed || FCB->TdiReceiveClosed)
+        return;
+
+    if (TdiReceiveNonPaged(&FCB->OobIrp.InFlightRequest,
+                           FCB->Connection.Object,
+                           TDI_RECEIVE_EXPEDITED,
+                           (PCHAR)&FCB->OobByte,
+                           1,
+                           OobReceiveComplete,
+                           FCB) != STATUS_PENDING)
+    {
+        FCB->OobClosed = TRUE;
+    }
+}
+
+/* recv(MSG_OOB) of a socket that does not keep urgent data inline: the urgent byte if the peer sent one. Without it a
+ * receive that cannot wait fails (STATUS_CANT_WAIT: WSAEWOULDBLOCK); a receive that can wait is left to the stream. The
+ * socket state lock is held and the buffers are locked; Done is set when the request is complete */
+static NTSTATUS
+AfdReceiveUrgent(PAFD_FCB FCB, PIRP Irp, PAFD_RECV_INFO RecvReq, PBOOLEAN Done)
+{
+    PAFD_MAPBUF Map = (PAFD_MAPBUF)(RecvReq->BufferArray + RecvReq->BufferCount);
+    UINT i;
+
+    *Done = TRUE;
+
+    if (FCB->OobValid)
+    {
+        for (i = 0; i < RecvReq->BufferCount; i++)
+        {
+            PVOID Mapped;
+
+            if (RecvReq->BufferArray[i].len == 0 || Map[i].Mdl == NULL)
+                continue;
+
+            Mapped = MmMapLockedPagesSpecifyCache(Map[i].Mdl, KernelMode, MmCached, NULL, FALSE, NormalPagePriority);
+            if (Mapped == NULL)
+            {
+                UnlockBuffers(RecvReq->BufferArray, RecvReq->BufferCount, FALSE);
+                return UnlockAndMaybeComplete(FCB, STATUS_INSUFFICIENT_RESOURCES, Irp, 0);
+            }
+            *(PUCHAR)Mapped = FCB->OobByte;
+            MmUnmapLockedPages(Mapped, Map[i].Mdl);
+
+            if (!(RecvReq->TdiFlags & TDI_RECEIVE_PEEK))
+            {
+                FCB->OobValid = FALSE;
+                FCB->PollState &= ~AFD_EVENT_OOB_RECEIVE;
+                AfdPostOobReceive(FCB);
+            }
+
+            UnlockBuffers(RecvReq->BufferArray, RecvReq->BufferCount, FALSE);
+            return UnlockAndMaybeComplete(FCB, STATUS_SUCCESS, Irp, 1);
+        }
+
+        /* No room for the byte: a read of no bytes */
+        UnlockBuffers(RecvReq->BufferArray, RecvReq->BufferCount, FALSE);
+        return UnlockAndMaybeComplete(FCB, STATUS_SUCCESS, Irp, 0);
+    }
+
+    if (!(RecvReq->AfdFlags & AFD_OVERLAPPED) &&
+        ((RecvReq->AfdFlags & AFD_IMMEDIATE) || FCB->NonBlocking))
+    {
+        UnlockBuffers(RecvReq->BufferArray, RecvReq->BufferCount, FALSE);
+        return UnlockAndMaybeComplete(FCB, STATUS_CANT_WAIT, Irp, 0);
+    }
+
+    *Done = FALSE;
+    return STATUS_PENDING;
+}
+
 NTSTATUS NTAPI
 AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                            PIO_STACK_LOCATION IrpSp, BOOLEAN Short) {
@@ -1044,6 +1167,15 @@ AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
             FCB->PollState &= ~AFD_EVENT_RECEIVE;
             return LeaveIrpUntilLater( FCB, Irp, FUNCTION_RECV );
         }
+    }
+
+    if ((RecvReq->TdiFlags & TDI_RECEIVE_EXPEDITED) && !FCB->OobInline)
+    {
+        BOOLEAN Done;
+
+        Status = AfdReceiveUrgent(FCB, Irp, RecvReq, &Done);
+        if (Done)
+            return Status;
     }
 
     Irp->IoStatus.Status = STATUS_PENDING;

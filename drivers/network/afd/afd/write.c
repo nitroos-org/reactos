@@ -319,6 +319,30 @@ static VOID AfdConsumeUnowned(PAFD_FCB FCB, PUINT SendLength)
 
 static IO_COMPLETION_ROUTINE SendComplete;
 
+/* Sends the window to the transport. The window ends the transport send at the urgent byte of a send with MSG_OOB (the
+ * bytes behind it go with the next one), and that send says so: the transport marks the last byte of it as urgent data.
+ * The socket state lock is held */
+static
+NTSTATUS
+AfdTdiSendWindow(PAFD_FCB FCB, USHORT Flags)
+{
+    ULONG Length = FCB->Send.BytesUsed;
+
+    if (FCB->SendUrgentOffset != 0 && FCB->SendUrgentOffset <= Length)
+    {
+        Length = FCB->SendUrgentOffset;
+        Flags |= TDI_SEND_EXPEDITED;
+    }
+
+    return TdiSend(&FCB->SendIrp.InFlightRequest,
+                   FCB->Connection.Object,
+                   Flags,
+                   FCB->Send.Window,
+                   Length,
+                   SendComplete,
+                   FCB);
+}
+
 /* What follows a send to the transport that sent Sent bytes of the window: completes the requests
  * whose bytes are all sent, refills the window and sends what is in it. The socket state lock is held */
 static
@@ -395,6 +419,10 @@ AfdSendCompleted
     RtlMoveMemory( FCB->Send.Window,
                    FCB->Send.Window + Sent,
                    FCB->Send.BytesUsed - Sent );
+
+    /* The urgent byte of a send with MSG_OOB moves with the window */
+    if (FCB->SendUrgentOffset != 0)
+        FCB->SendUrgentOffset = (FCB->SendUrgentOffset > Sent) ? FCB->SendUrgentOffset - (ULONG)Sent : 0;
 
     TotalBytesProcessed = 0;
     SendLength = (UINT)Sent;
@@ -574,6 +602,11 @@ AfdSendCompleted
                 NextIrp->Tail.Overlay.DriverContext[3] =
                     (PVOID)((ULONG_PTR)NextIrp->Tail.Overlay.DriverContext[3] + TotalBytesCopied);
 
+                /* The last byte of a send with MSG_OOB that is copied whole by now is urgent data */
+                if (!FillFailed && (SendReq->TdiFlags & TDI_SEND_EXPEDITED) &&
+                    TotalBytesCopied != 0 && TotalBytesCopied == SendLength)
+                    FCB->SendUrgentOffset = FCB->Send.BytesUsed;
+
                 if (FillFailed)
                 {
                     /* Out of resources: a whole send ends with what it has copied */
@@ -618,13 +651,7 @@ AfdSendCompleted
     /* Some data is still waiting */
     if( FCB->Send.BytesUsed )
     {
-        Status = TdiSend( &FCB->SendIrp.InFlightRequest,
-                          FCB->Connection.Object,
-                          AfdTdiSendFlags(FCB),
-                          FCB->Send.Window,
-                          FCB->Send.BytesUsed,
-                          SendComplete,
-                          FCB );
+        Status = AfdTdiSendWindow(FCB, AfdTdiSendFlags(FCB));
     }
     else
     {
@@ -1206,6 +1233,10 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     Irp->IoStatus.Information = TotalBytesCopied;
 
+    /* The last byte of a send with MSG_OOB that was copied whole is urgent data */
+    if ((SendReq->TdiFlags & TDI_SEND_EXPEDITED) && TotalBytesCopied != 0 && TotalBytesCopied == SendLength)
+        FCB->SendUrgentOffset = FCB->Send.BytesUsed;
+
     if( TotalBytesCopied == 0 ) {
         AFD_DbgPrint(MID_TRACE,("Empty send\n"));
         UnlockBuffers( SendReq->BufferArray, SendReq->BufferCount, FALSE );
@@ -1236,13 +1267,7 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
         if (!FCB->SendIrp.InFlightRequest)
         {
-            TdiSend(&FCB->SendIrp.InFlightRequest,
-                    FCB->Connection.Object,
-                    0,
-                    FCB->Send.Window,
-                    FCB->Send.BytesUsed,
-                    SendComplete,
-                    FCB);
+            AfdTdiSendWindow(FCB, 0);
         }
 
         return UnlockAndMaybeComplete( FCB, STATUS_SUCCESS, Irp, TotalBytesCopied );
@@ -1261,13 +1286,7 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
         if (!FCB->SendIrp.InFlightRequest)
         {
-            TdiSend(&FCB->SendIrp.InFlightRequest,
-                    FCB->Connection.Object,
-                    0,
-                    FCB->Send.Window,
-                    FCB->Send.BytesUsed,
-                    SendComplete,
-                    FCB);
+            AfdTdiSendWindow(FCB, 0);
         }
 
         return UnlockAndMaybeComplete( FCB, STATUS_SUCCESS, Irp, TotalBytesCopied );
@@ -1279,13 +1298,7 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     Status = QueueUserModeIrp(FCB, Irp, FUNCTION_SEND);
     if (Status == STATUS_PENDING && !FCB->SendIrp.InFlightRequest)
     {
-        TdiSend(&FCB->SendIrp.InFlightRequest,
-                FCB->Connection.Object,
-                AfdTdiSendFlags(FCB),
-                FCB->Send.Window,
-                FCB->Send.BytesUsed,
-                SendComplete,
-                FCB);
+        AfdTdiSendWindow(FCB, AfdTdiSendFlags(FCB));
     }
 
     SocketStateUnlock(FCB);
