@@ -38,6 +38,8 @@ VOID FASTCALL IntPaintWindow(PWND);
 VOID FASTCALL IntSendNCPaint(PWND,HRGN);
 LRESULT FASTCALL IntHandlePrintWindowRequest(PWND,ULONG);
 VOID FASTCALL IntCleanupThreadPrint(PTHREADINFO);
+HFONT FASTCALL IntGetCachedFont(const LOGFONTW *plf);
+VOID FASTCALL IntReleaseCachedFont(HFONT hFont);
 
 /* GDI temporaries of a WM_PRINT or PrintWindow in progress; freed at thread exit if a callback ends the thread */
 typedef struct _PRINT_TEMPS

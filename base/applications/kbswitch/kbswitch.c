@@ -57,6 +57,7 @@ FN_SetPenMenuData SetPenMenuData = NULL;
 HINSTANCE g_hInst = NULL;
 HMODULE   g_hHookDLL = NULL;
 HICON     g_hTrayIcon = NULL;
+HKL       g_hKLShown = NULL; /* The layout g_hTrayIcon shows, NULL = redraw at the next update */
 HWND      g_hwndLastActive = NULL;
 UINT      g_iKL = 0;
 UINT      g_cKLs = 0;
@@ -745,6 +746,7 @@ DeleteTrayIcon(HWND hwnd)
         DestroyIcon(g_hTrayIcon);
         g_hTrayIcon = NULL;
     }
+    g_hKLShown = NULL;
 }
 
 static VOID
@@ -919,16 +921,39 @@ UpdateLanguageDisplay(HWND hwnd, HKL hKL)
     GetLocaleInfo(LangID, LOCALE_SLANGUAGE, szLangName, _countof(szLangName));
     UpdateTrayIcon(hwnd, szKLID, szLangName);
     g_iKL = GetLayoutNum(hKL);
+    g_hKLShown = hKL;
 
     return 0;
+}
+
+static BOOL
+LayoutListChanged(VOID)
+{
+    HKL ahKLs[MAX_KLS];
+    UINT nKLs = GetKeyboardLayoutList(_countof(ahKLs), ahKLs);
+
+    return (nKLs != g_cKLs) || (memcmp(ahKLs, g_ahKLs, nKLs * sizeof(HKL)) != 0);
 }
 
 UINT
 UpdateLanguageDisplayCurrent(HWND hwnd, HWND hwndFore)
 {
-    UpdateLayoutList(NULL);
     DWORD dwThreadID = GetWindowThreadProcessId(GetTargetWindow(hwndFore), NULL);
     HKL hKL = GetKeyboardLayout(dwThreadID);
+
+    /* Activating a window whose layout the icon already shows changes nothing on it. Rebuilding
+       the icon anyway costs a font, a text draw and a tray repaint in the shell per activation,
+       which a burst of window activations turns into seconds of work */
+    if (g_hTrayIcon && hKL == g_hKLShown && !LayoutListChanged())
+    {
+        /* The pen icon of an IME shows the state of the IME in the activated window */
+        UINT iKL = GetLayoutNum(hKL);
+        if (g_anFlags[iKL] & LAYOUTF_FAR_EAST)
+            UpdatePenIcon(hwnd, iKL);
+        return 0;
+    }
+
+    UpdateLayoutList(NULL);
     UpdateLanguageDisplay(hwnd, hKL);
     UpdatePenIcon(hwnd, g_iKL);
     return 0;
@@ -1320,7 +1345,11 @@ static void
 KbSwitch_OnSettingChange(HWND hwnd, WPARAM wParam, LPARAM lParam)
 {
     if (wParam == SPI_SETNONCLIENTMETRICS)
+    {
+        /* The icon font may have changed: draw the icon again */
+        g_hKLShown = NULL;
         PostMessage(hwnd, WM_WINDOW_ACTIVATE, 0, 0);
+    }
 }
 
 static LRESULT

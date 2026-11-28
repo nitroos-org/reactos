@@ -229,6 +229,23 @@ static PFAST_MUTEX      g_FreeTypeLock;
 static RTL_STATIC_LIST_HEAD(g_FontListHead);
 static BOOL             g_RenderingEnabled = TRUE;
 
+/* Changes (FreeType lock held) whenever a face enters or leaves g_FontListHead; never 0 */
+static ULONG            g_FontListGeneration = 1;
+
+/* The face FindBestFontFromList picked for a logical font from the system list, kept while that
+   list is unchanged: realizing a font compares the request with every installed face, which takes
+   hundreds of microseconds under the FreeType lock, and programs create the same fonts again and
+   again. Used only for processes without private fonts. FreeType lock. */
+#define REALIZE_CACHE_SIZE 64
+typedef struct _REALIZE_CACHE_ENTRY
+{
+    ULONG Generation; /* 0 = empty */
+    ULONG Penalty;
+    FONTOBJ *Font;
+    LOGFONTW LogFont;
+} REALIZE_CACHE_ENTRY, *PREALIZE_CACHE_ENTRY;
+static REALIZE_CACHE_ENTRY g_RealizeCache[REALIZE_CACHE_SIZE];
+
 #define ASSERT_FREETYPE_LOCK_HELD() \
     ASSERT(g_FreeTypeLock->Owner == KeGetCurrentThread())
 
@@ -246,6 +263,14 @@ do { \
     ASSERT_FREETYPE_LOCK_HELD(); \
     ExReleaseFastMutexUnsafeAndLeaveCriticalRegion(g_FreeTypeLock); \
 } while(0)
+
+static inline VOID
+IntFontListChanged(VOID)
+{
+    ASSERT_FREETYPE_LOCK_HELD();
+    if (++g_FontListGeneration == 0)
+        g_FontListGeneration = 1;
+}
 
 /* The glyph bitmap cache keeps at most MAX_FONT_CACHE glyphs and MAX_FONT_CACHE_BYTES of them (entries and bitmaps),
  * whichever limit is reached first; the least recently used glyphs go first. With room for 256 glyphs only, a few
@@ -2215,6 +2240,7 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
     {
         /* global font */
         InsertTailList(&g_FontListHead, &Entry->ListEntry);
+        IntFontListChanged();
     }
     IntUnLockFreeType();
 
@@ -2711,6 +2737,8 @@ IntGdiRemoveFontResourceSingle(
             LoadId = FontEntry->LoadId;
             RemoveEntryList(&FontEntry->ListEntry);
             InsertTailList(&RemovedHead, &FontEntry->ListEntry);
+            if (Head == &g_FontListHead)
+                IntFontListChanged();
         }
     }
     if (Win32Process)
@@ -6771,6 +6799,9 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     ULONG MatchPenalty;
     LOGFONTW *pLogFont;
     LOGFONTW SubstitutedLogFont;
+    LOGFONTW Key;
+    PREALIZE_CACHE_ENTRY CacheEntry = NULL;
+    BOOLEAN Cacheable, Hit = FALSE;
 
     ASSERT_FREETYPE_LOCK_NOT_HELD();
 
@@ -6815,13 +6846,47 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
         TextObj->Font = NULL;
     }
     IntLockProcessPrivateFonts(Win32Process);
+    Cacheable = IsListEmpty(&Win32Process->PrivateFontListHead);
     FindBestFontFromList(&TextObj->Font, &MatchPenalty, &SubstitutedLogFont,
                          &Win32Process->PrivateFontListHead);
     IntUnLockProcessPrivateFonts(Win32Process);
 
-    /* Search system fonts */
-    FindBestFontFromList(&TextObj->Font, &MatchPenalty, &SubstitutedLogFont,
-                         &g_FontListHead);
+    /* Search system fonts, unless the same request was answered from the same list before */
+    if (Cacheable)
+    {
+        PCHAR p;
+        ULONG Hash = 2166136261u;
+        SIZE_T Len = wcsnlen(SubstitutedLogFont.lfFaceName, LF_FACESIZE);
+
+        /* The key: the request up to the end of the face name, nothing after the name's terminator */
+        RtlCopyMemory(&Key, &SubstitutedLogFont, sizeof(Key));
+        if (Len < LF_FACESIZE)
+            RtlZeroMemory(&Key.lfFaceName[Len], (LF_FACESIZE - Len) * sizeof(WCHAR));
+        for (p = (PCHAR)&Key; p < (PCHAR)(&Key + 1); ++p)
+            Hash = (Hash ^ (UCHAR)*p) * 16777619u;
+        CacheEntry = &g_RealizeCache[Hash % REALIZE_CACHE_SIZE];
+
+        /* No private font was searched (the list is empty), so the system list alone decides */
+        if (CacheEntry->Generation == g_FontListGeneration &&
+            RtlEqualMemory(&CacheEntry->LogFont, &Key, sizeof(Key)))
+        {
+            TextObj->Font = CacheEntry->Font;
+            MatchPenalty = CacheEntry->Penalty;
+            Hit = TRUE;
+        }
+    }
+    if (!Hit)
+    {
+        FindBestFontFromList(&TextObj->Font, &MatchPenalty, &SubstitutedLogFont,
+                             &g_FontListHead);
+        if (Cacheable && TextObj->Font)
+        {
+            CacheEntry->Generation = g_FontListGeneration;
+            CacheEntry->Penalty = MatchPenalty;
+            CacheEntry->Font = TextObj->Font;
+            CacheEntry->LogFont = Key;
+        }
+    }
 
     /* The logical font keeps the font it is realized to until LFONT_vCleanup(),
      * even if the font is removed meanwhile */
