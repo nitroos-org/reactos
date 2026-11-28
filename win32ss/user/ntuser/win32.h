@@ -343,6 +343,20 @@ typedef struct _PROCESSINFO
 #if DBG
 void NTAPI UserDbgPreServiceHook(ULONG ulSyscallId, PULONG_PTR pulArguments);
 ULONG_PTR NTAPI UserDbgPostServiceHook(ULONG ulSyscallId, ULONG_PTR ulResult);
+
+/* Debug builds only: ExtEscape code that makes the win32k setup of a child process of the calling process fail
+   (InitProcessCallback). Input: a GDI_DBG_PROCESS_SETUP_FAILURE. Allowed is the number of child processes whose
+   setup is let through first; -1 disarms. Stage 0 fails before the process info is made, stage 1 after the USER
+   and GDI process info exist. The first child after those is the victim: its setup fails every time it is tried
+   (each win32k call of its threads tries it again) until the injection is disarmed. Returns 2 if a failure was
+   injected since the previous call, 1 if not, -1 on bad input. */
+#define GDI_DBG_ESCAPE_FAIL_PROCESS_SETUP 0x7FFE5053
+typedef struct _GDI_DBG_PROCESS_SETUP_FAILURE
+{
+    LONG Allowed;
+    ULONG Stage;
+} GDI_DBG_PROCESS_SETUP_FAILURE;
+INT FASTCALL UserDbgArmProcessSetupFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
 #endif
 
 /* Helper function used by some wine code */
