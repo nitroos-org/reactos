@@ -1292,6 +1292,41 @@ RegisterFirstLogonCommands(VOID)
     HeapFree(GetProcessHeap(), 0, pszSection);
 }
 
+/* GROWING THE SYSTEM VOLUME ************************************************/
+
+/*
+ * [Unattend] ExpandSystemVolume = yes (default no): the image this file belongs to may be started on a disk
+ * larger than the one it was made on. Setup only records that the system volume is to grow; the NitroExpand
+ * service does it at the first start after setup, before anybody logs on, deletes the record first (so that it
+ * runs once and never at a later start) and writes what it did to %SystemRoot%\nitro-expand.log. It grows
+ * nothing when no free space (8 MiB or more) follows the partition. Without the key nothing is recorded: an
+ * installation from the medium keeps the size its user chose.
+ */
+static VOID
+RegisterSystemVolumeExpand(VOID)
+{
+    HKEY hKey;
+    DWORD dwOne = 1;
+    LONG lError;
+
+    if (!UnattendGetBool(L"Unattend", L"ExpandSystemVolume", FALSE))
+        return;
+
+    lError = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Setup", 0, NULL, 0,
+                             KEY_SET_VALUE, NULL, &hKey, NULL);
+    if (lError == ERROR_SUCCESS)
+    {
+        lError = RegSetValueExW(hKey, L"ExpandStorage", 0, REG_DWORD, (const BYTE *)&dwOne, sizeof(dwOne));
+        RegCloseKey(hKey);
+    }
+    if (lError != ERROR_SUCCESS)
+    {
+        UnattendLog(L"ExpandSystemVolume = yes: the request could not be recorded (error %lu), the volume keeps its size", lError);
+        return;
+    }
+    UnattendLog(L"ExpandSystemVolume = yes: the system volume grows into free space behind it at the first start (see nitro-expand.log)");
+}
+
 /* ENTRY POINTS *************************************************************/
 
 /*
@@ -1331,6 +1366,7 @@ ProcessUnattendedExtras(VOID)
     /* The features first (they may download, over the DHCP lease setup is running with), then the fixed
      * address, which the TCP/IP stack takes up at the next start */
     RegisterFirstLogonCommands();
+    RegisterSystemVolumeExpand();
     InstallConfiguredFeatures();
     ApplyNetworkConfiguration();
 }
