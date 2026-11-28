@@ -99,6 +99,10 @@ InstallationType = 0
 ; What setup does when the installation is finished: reboot (default) or shutdown
 ;FinalAction = reboot
 
+; For a disk image that may be started on a larger disk: at the first start after setup the system volume grows
+; into the free space behind it (the record is deleted first, so it happens once). Default no.
+;ExpandSystemVolume = yes
+
 ; A second account. Its password is removed from the installed copy of this file.
 ;[UserAccount]
 ;Name = "alice"
