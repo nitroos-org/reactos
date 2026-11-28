@@ -6645,7 +6645,16 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
 
         RtlZeroMemory(Vad, VadSize);
         if (AllocationType & MEM_WRITE_WATCH)
-            MiWriteWatchInitializeVad(Vad, (PRegionSize + MM_VIRTMEM_GRANULARITY) >> PAGE_SHIFT, Process);
+        {
+            /* The table is charged to the process with the VAD */
+            Status = MiWriteWatchInitializeVad(Vad, (PRegionSize + MM_VIRTMEM_GRANULARITY) >> PAGE_SHIFT, Process);
+            if (!NT_SUCCESS(Status))
+            {
+                ExFreePoolWithTag(Vad, 'SdaV');
+                Status = STATUS_QUOTA_EXCEEDED;
+                goto FailPathNoLock;
+            }
+        }
         if (AllocationType & MEM_COMMIT) Vad->u.VadFlags.MemCommit = 1;
         Vad->u.VadFlags.Protection = ProtectionMask;
         Vad->u.VadFlags.PrivateMemory = 1;
@@ -6664,6 +6673,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
             if (!MiChargeCommitWithGrowthEx(CommitPages, MI_VAD_COMMIT_TIER(Vad)))
             {
                 DPRINT1("Commit limit reached for %Iu pages\n", CommitPages);
+                MiWriteWatchFreeVad(Vad);
                 ExFreePoolWithTag(Vad, 'SdaV');
                 Status = STATUS_COMMITMENT_LIMIT;
                 goto FailPathNoLock;
@@ -6687,6 +6697,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
             if (MI_IS_PAGER_COMMIT_VAD(Vad))
                 MiReturnPrivateCommitCredit(CommitPages);
             MiReturnCommit(CommitPages);
+            MiWriteWatchFreeVad(Vad);
             ExFreePoolWithTag(Vad, 'SdaV');
             goto FailPathNoLock;
         }
@@ -7894,6 +7905,20 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                         goto FailPath;
                     }
 
+                    if (MiWriteWatchIsVad(Vad))
+                    {
+                        Status = MiWriteWatchInitializeVad(NewVad,
+                                                           Vad->EndingVpn - ((EndingAddress + 1) >> PAGE_SHIFT) + 1,
+                                                           Process);
+                        if (!NT_SUCCESS(Status))
+                        {
+                            PsReturnProcessNonPagedPoolQuota(Process, sizeof(MMVAD_LONG));
+                            ExFreePoolWithTag(NewVad, 'SdaV');
+                            Status = STATUS_QUOTA_EXCEEDED;
+                            goto FailPath;
+                        }
+                    }
+
                     //
                     // This new VAD describes the second chunk, so we keep the end
                     // address of the original and adjust the start to point past
@@ -7924,7 +7949,7 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                     Vad->EndingVpn = (StartingAddress - 1) >> PAGE_SHIFT;
 
                     /* The pages after the hole keep their write watch bits */
-                    if (MiWriteWatchIsVad(Vad)) MiWriteWatchSplitVad(Vad, NewVad, Process);
+                    if (MiWriteWatchIsVad(Vad)) MiWriteWatchSplitVad(Vad, NewVad);
 
                     //
                     // Now the addresses for both VADs are consistent,

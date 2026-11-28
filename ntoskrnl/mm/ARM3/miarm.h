@@ -2495,7 +2495,7 @@ MiWriteWatchIsSupported(
     _In_ SIZE_T RegionSize
 );
 
-VOID
+NTSTATUS
 NTAPI
 MiWriteWatchInitializeVad(
     _In_ PMMVAD Vad,
@@ -2526,8 +2526,7 @@ VOID
 NTAPI
 MiWriteWatchSplitVad(
     _In_ PMMVAD Vad,
-    _In_ PMMVAD NewVad,
-    _In_ PEPROCESS Process
+    _In_ PMMVAD NewVad
 );
 
 BOOLEAN

@@ -47,6 +47,8 @@ typedef struct _MI_WRITE_WATCH_TABLE
 {
     ULONG_PTR Chunks;           /* the length of Chunk */
     ULONG_PTR HeadPages;        /* pages released from the start of the VAD since the table was made */
+    PEPROCESS Process;          /* the process whose nonpaged pool quota pays for the table and the chunks */
+    SIZE_T QuotaCharged;        /* what it was charged so far */
     BOOLEAN Overflow;           /* a chunk could not be allocated: every page counts as written */
     PULONG Chunk[1];            /* one page of bits each, NULL while no page of it was written */
 } MI_WRITE_WATCH_TABLE, *PMI_WRITE_WATCH_TABLE;
@@ -85,16 +87,28 @@ MiWriteWatchIsSupported(_In_ SIZE_T RegionSize)
 #endif
 }
 
-/* Prepares a VAD that was allocated with MiWriteWatchVadSize and zeroed */
-VOID
+/* Prepares a VAD that was allocated with MiWriteWatchVadSize and zeroed. The VAD itself (sizeof(MMVAD_LONG)) is charged
+ * by the caller; the table behind it is charged here to the process' nonpaged pool quota */
+NTSTATUS
 NTAPI
 MiWriteWatchInitializeVad(_In_ PMMVAD Vad, _In_ ULONG_PTR Pages, _In_ PEPROCESS Process)
 {
-    ((PMMVAD_LONG)Vad)->u4.Banked = MI_WW_TABLE(Vad);
-    MI_WW_TABLE(Vad)->Chunks = (Pages + MI_WW_PAGES_PER_CHUNK - 1) / MI_WW_PAGES_PER_CHUNK;
+    PMI_WRITE_WATCH_TABLE Table = MI_WW_TABLE(Vad);
+    SIZE_T TableSize = MiWriteWatchVadSize(Pages) - sizeof(MMVAD_LONG);
+    NTSTATUS Status;
+
+    Status = PsChargeProcessNonPagedPoolQuota(Process, TableSize);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    ((PMMVAD_LONG)Vad)->u4.Banked = Table;
+    Table->Chunks = (Pages + MI_WW_PAGES_PER_CHUNK - 1) / MI_WW_PAGES_PER_CHUNK;
+    Table->Process = Process;
+    Table->QuotaCharged = TableSize;
 
     /* From now on this process has pages that fault to be watched */
     PspSetProcessFlag(Process, PSF_WRITE_WATCH_BIT);
+    return STATUS_SUCCESS;
 }
 
 VOID
@@ -116,6 +130,12 @@ MiWriteWatchFreeVad(_In_ PMMVAD Vad)
             Table->Chunk[i] = NULL;
         }
     }
+
+    if (Table->QuotaCharged)
+    {
+        PsReturnProcessNonPagedPoolQuota(Table->Process, Table->QuotaCharged);
+        Table->QuotaCharged = 0;
+    }
 }
 
 /* The working set lock is held */
@@ -133,12 +153,20 @@ MiWriteWatchSetBit(_In_ PMMVAD Vad, _In_ ULONG_PTR Vpn)
 
     if (!Table->Chunk[ChunkIndex])
     {
-        Table->Chunk[ChunkIndex] = ExAllocatePoolWithTag(NonPagedPool, PAGE_SIZE, MI_WRITE_WATCH_TAG);
-        if (!Table->Chunk[ChunkIndex])
+        /* Paid by the process; a chunk it cannot pay for counts every page as written, as one that cannot be had */
+        if (!NT_SUCCESS(PsChargeProcessNonPagedPoolQuota(Table->Process, PAGE_SIZE)))
         {
             Table->Overflow = TRUE;
             return;
         }
+        Table->Chunk[ChunkIndex] = ExAllocatePoolWithTag(NonPagedPool, PAGE_SIZE, MI_WRITE_WATCH_TAG);
+        if (!Table->Chunk[ChunkIndex])
+        {
+            PsReturnProcessNonPagedPoolQuota(Table->Process, PAGE_SIZE);
+            Table->Overflow = TRUE;
+            return;
+        }
+        Table->QuotaCharged += PAGE_SIZE;
         RtlZeroMemory(Table->Chunk[ChunkIndex], PAGE_SIZE);
     }
 
@@ -276,16 +304,14 @@ MiWriteWatchReleaseHead(_In_ PMMVAD Vad, _In_ ULONG_PTR NewStartingVpn)
         MI_WW_TABLE(Vad)->HeadPages += NewStartingVpn - Vad->StartingVpn;
 }
 
-/* NtFreeVirtualMemory released pages in the middle of the VAD: NewVad (allocated with MiWriteWatchVadSize for its own
- * pages and zeroed) takes the pages after the hole, which keep their bits (the working set lock is held, Vad still
- * has its old start) */
+/* NtFreeVirtualMemory released pages in the middle of the VAD: NewVad (made with MiWriteWatchVadSize and
+ * MiWriteWatchInitializeVad for its own pages) takes the pages after the hole, which keep their bits (the working set
+ * lock is held, Vad still has its old start) */
 VOID
 NTAPI
-MiWriteWatchSplitVad(_In_ PMMVAD Vad, _In_ PMMVAD NewVad, _In_ PEPROCESS Process)
+MiWriteWatchSplitVad(_In_ PMMVAD Vad, _In_ PMMVAD NewVad)
 {
     ULONG_PTR Vpn;
-
-    MiWriteWatchInitializeVad(NewVad, NewVad->EndingVpn - NewVad->StartingVpn + 1, Process);
 
     if (MI_WW_TABLE(Vad)->Overflow)
     {
