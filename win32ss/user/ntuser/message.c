@@ -619,31 +619,33 @@ IntDbgFailSentLParamCopy(VOID)
    win32k code (WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_WINDOWPOSCHANGING of a SetWindowPos), the copy of
    NtUserMessageCall otherwise. The sender can leave while the window procedure runs (its thread ends, or its
    timeout expires), and the write-back after the procedure must not go to that buffer then. The receiver
-   works on a copy of its own (NULL: no copy needed, or none possible) and hands the result back only to a
-   sender that still waits. The receiver holds the copy across the window procedure and frees it after
-   IntReturnSentMessageLParam (UserHoldPoolCo / UserFreePoolCo). */
-LPARAM FASTCALL
-IntCopySentMessageLParam(UINT Msg, WPARAM wParam, LPARAM lParam)
+   works on a copy of its own (*pCopy, 0 when no copy is needed) and hands the result back only to a sender
+   that still waits. FALSE: a copy is needed and could not be made (short of memory, or the sender's buffer
+   cannot be read); the window procedure must not get the sender's buffer then. The receiver holds the copy
+   across the window procedure and frees it after IntReturnSentMessageLParam (UserHoldPoolCo / UserFreePoolCo). */
+BOOL FASTCALL
+IntCopySentMessageLParam(UINT Msg, WPARAM wParam, LPARAM lParam, LPARAM *pCopy)
 {
     PMSGMEMORY MsgMemoryEntry = FindMsgMemory(Msg);
     NCCALCSIZE_PARAMS *Params;
     PVOID Copy;
     UINT Size;
 
+    *pCopy = 0;
     if (!lParam || (ULONG_PTR)lParam < (ULONG_PTR)MmSystemRangeStart ||
         !MsgMemoryEntry || !(MsgMemoryEntry->Flags & MMS_FLAG_WRITE) ||
         Msg == WM_CREATE || Msg == WM_NCCREATE)
     {
-        return 0;
+        return TRUE;
     }
 
     Size = MsgMemorySize(MsgMemoryEntry, wParam, lParam);
     if (!Size)
-        return 0;
+        return TRUE;
 
     Copy = INT_DBG_FAIL_SENT_LPARAM_COPY() ? NULL : ExAllocatePoolWithTag(PagedPool, Size, TAG_MSG);
     if (!Copy)
-        return 0;
+        return FALSE;
 
     _SEH2_TRY
     {
@@ -662,11 +664,12 @@ IntCopySentMessageLParam(UINT Msg, WPARAM wParam, LPARAM lParam)
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
         ExFreePoolWithTag(Copy, TAG_MSG);
-        _SEH2_YIELD(return 0);
+        _SEH2_YIELD(return FALSE);
     }
     _SEH2_END;
 
-    return (LPARAM)Copy;
+    *pCopy = (LPARAM)Copy;
+    return TRUE;
 }
 
 VOID FASTCALL
