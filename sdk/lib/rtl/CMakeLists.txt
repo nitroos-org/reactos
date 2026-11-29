@@ -112,6 +112,7 @@ if(ARCH STREQUAL "i386")
         i386/res_asm.s)
     list(APPEND SOURCE
         i386/except.c
+        i386/raisexs.c
         i386/thread.c)
 elseif(ARCH STREQUAL "amd64")
     list(APPEND ASM_SOURCE

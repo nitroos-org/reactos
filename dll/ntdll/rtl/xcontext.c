@@ -532,4 +532,104 @@ RtlCopyExtendedContext(
     return STATUS_SUCCESS;
 }
 
+#if defined(_M_IX86)
+
+/* Room on the stack for the context with the extended state: AVX-512 (about 2.7 KB in all) fits */
+#define RTLP_RAISE_XSTATE_BUFFER 0x1000
+
+BOOLEAN NTAPI RtlpCheckForActiveDebugger(VOID);
+
+/*
+ * Builds the context with the extended state and dispatches the exception with it; does not return, unless the
+ * thread's context cannot be read. The floating-point, extended, debug and extended state registers are the
+ * thread's own: nothing on the way from the raise to here uses them. The control, integer and segment registers
+ * are the ones RtlRaiseException captured.
+ */
+static
+DECLSPEC_NOINLINE
+VOID
+RtlpRaiseWithExtendedState(
+    _In_ PEXCEPTION_RECORD ExceptionRecord,
+    _In_ PCONTEXT Captured,
+    _In_ ULONG64 Features)
+{
+    DECLSPEC_ALIGN(64) UCHAR Buffer[RTLP_RAISE_XSTATE_BUFFER];
+    PXCONTEXT_EX ContextEx;
+    PCONTEXT Context;
+    NTSTATUS Status;
+
+    if (!NT_SUCCESS(RtlInitializeExtendedContext(Buffer, CONTEXT_ALL | CONTEXT_XSTATE, &ContextEx)))
+        return;
+    Context = RtlLocateLegacyContext(ContextEx, NULL);
+    RtlSetExtendedFeaturesMask(ContextEx, Features);
+    if (!NT_SUCCESS(NtGetContextThread(NtCurrentThread(), Context)))
+        return;
+    RtlCopyContext(Context, CONTEXT_FULL, Captured);
+
+    /* From here on as RtlRaiseException does with its own context */
+    if (RtlpCheckForActiveDebugger())
+    {
+        Status = ZwRaiseException(ExceptionRecord, Context, TRUE);
+    }
+    else
+    {
+        /* A breakpoint is dispatched with the address of the int3 instruction */
+        if (ExceptionRecord->ExceptionCode == STATUS_BREAKPOINT)
+            Context->Eip--;
+
+        if (RtlDispatchException(ExceptionRecord, Context))
+        {
+            Status = ZwContinue(Context, FALSE);
+        }
+        else
+        {
+            /* Not handled: the kernel adjusts the breakpoint address itself */
+            if (ExceptionRecord->ExceptionCode == STATUS_BREAKPOINT)
+                Context->Eip++;
+            Status = ZwRaiseException(ExceptionRecord, Context, FALSE);
+        }
+    }
+
+    RtlRaiseStatus(Status);
+}
+
+/*
+ * RtlRaiseException dispatches an exception raised in user mode itself, with the context it captured. Where the system
+ * enables extended processor state (AVX and later; a 32-bit process on a 64-bit system sees the configuration of the
+ * 64-bit kernel), the context carries that state as well, as the context of an exception the system dispatches does:
+ * a handler can then copy a complete context into it with RtlCopyContext, which needs room for CONTEXT_XSTATE in the
+ * destination, and continue there. The context is CONTEXT_ALL | CONTEXT_XSTATE, as for an exception the system
+ * dispatches. Called by RtlRaiseException with the CONTEXT_FULL context it captured; returns when no extended state
+ * is enabled or there is no room for it (RtlRaiseException then goes on with its own context), and does not return
+ * otherwise.
+ */
+VOID
+NTAPI
+RtlpRaiseExceptionExtended(
+    _In_ PEXCEPTION_RECORD ExceptionRecord,
+    _In_ PCONTEXT Captured)
+{
+    ULONG64 Features = RtlGetEnabledExtendedFeatures(~XSTATE_MASK_LEGACY);
+    PTEB Teb = NtCurrentTeb();
+    ULONG_PTR Here = (ULONG_PTR)&Features, Floor;
+    ULONG Length;
+
+    if (!Features || !SharedUserData->ProcessorFeatures[PF_XSAVE_ENABLED] ||
+        !NT_SUCCESS(RtlGetExtendedContextLength(CONTEXT_ALL | CONTEXT_XSTATE, &Length)) ||
+        Length > RTLP_RAISE_XSTATE_BUFFER)
+    {
+        return;
+    }
+
+    /* The frame with the extended state is a few KB larger. Close to the end of the stack the exception is
+       dispatched without it, as the system's dispatch does, rather than turned into a stack overflow. */
+    Floor = (ULONG_PTR)Teb->DeallocationStack + 2 * PAGE_SIZE + ROUND_TO_PAGES(Teb->GuaranteedStackBytes);
+    if (Here <= Floor || Here - Floor < RTLP_RAISE_XSTATE_BUFFER + 2 * PAGE_SIZE)
+        return;
+
+    RtlpRaiseWithExtendedState(ExceptionRecord, Captured, Features);
+}
+
+#endif /* _M_IX86 */
+
 #endif /* _M_IX86 || _M_AMD64 */

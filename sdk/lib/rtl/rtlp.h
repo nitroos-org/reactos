@@ -152,6 +152,16 @@ BOOLEAN
 NTAPI
 RtlpCheckForActiveDebugger(VOID);
 
+#ifdef _M_IX86
+/* Dispatches a raised exception with a context that carries the extended state the system enables (user mode);
+   returns when there is none */
+VOID
+NTAPI
+RtlpRaiseExceptionExtended(
+    _In_ PEXCEPTION_RECORD ExceptionRecord,
+    _In_ PCONTEXT Context);
+#endif
+
 BOOLEAN
 NTAPI
 RtlpHandleDpcStackException(IN PEXCEPTION_REGISTRATION_RECORD RegistrationFrame,

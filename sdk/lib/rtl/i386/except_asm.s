@@ -13,6 +13,7 @@
 #include <ks386.inc>
 
 EXTERN _RtlpCheckForActiveDebugger@0:PROC
+EXTERN _RtlpRaiseExceptionExtended@8:PROC
 EXTERN _RtlDispatchException@8:PROC
 EXTERN _ZwContinue@8:PROC
 EXTERN _ZwRaiseException@12:PROC
@@ -283,6 +284,13 @@ _RtlRaiseException@4:
 
     /* Write the context flag */
     mov dword ptr [esp+CONTEXT_FLAGS], CONTEXT_FULL
+
+    /* Where the system enables extended state, the exception is dispatched
+       with a context that carries it (that call does not return then) */
+    mov ecx, esp
+    push ecx
+    push [ebp+8]
+    call _RtlpRaiseExceptionExtended@8
 
     /* Check if user mode debugger is active */
     call _RtlpCheckForActiveDebugger@0
