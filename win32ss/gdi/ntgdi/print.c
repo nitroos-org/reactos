@@ -122,6 +122,8 @@ NtGdiExtEscape(
       return IntDbgArmSentLParamCopyFailure(UnsafeInData, InSize);
    if (Escape == GDI_DBG_ESCAPE_FAIL_FREETYPE_ALLOC)
       return EngDbgArmFreeTypeAllocFailure(UnsafeInData, InSize);
+   if (Escape == USER_DBG_ESCAPE_FAIL_WNDPROC_CALLBACK)
+      return IntDbgArmWndProcCallbackFailure(UnsafeInData, InSize);
 #endif
 
    if (hDC == NULL)

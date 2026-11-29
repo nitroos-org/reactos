@@ -215,6 +215,7 @@ extern void func_FileLockZeroLength(void);
 extern void func_FileDispositionEx(void);
 extern void func_MappedViewEvict(void);
 extern void func_MultiByteToWideChar(void);
+extern void func_MupQueryFailure(void);
 extern void func_NamedPipeInstanceReuse(void);
 extern void func_NamedPipeListenCancel(void);
 extern void func_PartialContext(void);
@@ -525,6 +526,7 @@ const struct test winetest_testlist[] =
     { "FileDispositionEx",           func_FileDispositionEx },
     { "MappedViewEvict",            func_MappedViewEvict },
     { "MultiByteToWideChar",         func_MultiByteToWideChar },
+    { "MupQueryFailure",             func_MupQueryFailure },
     { "NamedPipeInstanceReuse",     func_NamedPipeInstanceReuse },
     { "NamedPipeListenCancel",      func_NamedPipeListenCancel },
     { "PartialContext",             func_PartialContext },

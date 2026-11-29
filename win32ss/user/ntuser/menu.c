@@ -2893,6 +2893,17 @@ static BOOL MENU_InitPopup( PWND pWndOwner, PMENU menu, UINT flags )
 
     if( !pWndCreated ) return FALSE;
 
+    /* The popup state comes from the window's WM_NCCREATE, which goes through the menu class's user-mode window
+       procedure: when that callback could not be made (short of memory) the window exists without it */
+    if (pWndCreated->fnid != FNID_MENU ||
+        (ULONG)pWndCreated->cbwndExtra < sizeof(((PMENUWND)pWndCreated)->ppopupmenu) ||
+        !((PMENUWND)pWndCreated)->ppopupmenu)
+    {
+        ERR("Menu popup window %p has no popup menu state\n", pWndCreated);
+        co_UserDestroyWindow(pWndCreated);
+        return FALSE;
+    }
+
     //
     //  Setup pop up menu structure.
     //
@@ -3535,7 +3546,8 @@ static PMENU FASTCALL MENU_ShowSubPopup(PWND WndOwner, PMENU Menu, BOOL SelectFi
   /* use default alignment for submenus */
   Flags &= ~(TPM_CENTERALIGN | TPM_RIGHTALIGN | TPM_VCENTERALIGN | TPM_BOTTOMALIGN);
 
-  MENU_InitPopup( WndOwner, Item->spSubMenu, Flags );
+  if (!MENU_InitPopup( WndOwner, Item->spSubMenu, Flags ))
+      return Menu;
 
   MENU_ShowPopup( WndOwner, Item->spSubMenu, Menu->iItem, Flags,
                 Rect.left, Rect.top, &ParentRect);

@@ -117,6 +117,7 @@ list(APPEND SOURCE
     LoadImagePngIcon.c
     LookupIconIdFromDirectoryEx.c
     MenuItemData.c
+    MenuPopupCallbackFailure.c
     MenuUI.c
     MessageStateAnalyzer.c
     MessageWakeBoost.c

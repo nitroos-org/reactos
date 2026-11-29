@@ -211,6 +211,7 @@ list(APPEND SOURCE
     FileDispositionEx.c
     MappedViewEvict.c
     MultiByteToWideChar.c
+    MupQueryFailure.c
     NamedPipeInstanceReuse.c
     NamedPipeListenCancel.c
     PerformanceCounter.c

@@ -9,6 +9,15 @@ co_IntCallWindowProc(WNDPROC Proc,
                   LPARAM lParam,
                   INT lParamBufferSize);
 
+#if DBG
+/* Debug builds only: ExtEscape code that makes the allocation of one window procedure callback buffer of the calling
+   thread fail (co_IntCallWindowProc, a message with an lParam buffer: WM_NCCREATE, WM_CREATE, WM_GETMINMAXINFO, ...).
+   Input: a LONG, the number of such allocations to let through first; -1 disarms. Returns 2 if a failure was
+   injected since the previous call, 1 if not, -1 on bad input. */
+#define USER_DBG_ESCAPE_FAIL_WNDPROC_CALLBACK 0x7FFE4342
+INT FASTCALL IntDbgArmWndProcCallbackFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
+#endif
+
 VOID APIENTRY
 co_IntCallSentMessageCallback(SENDASYNCPROC CompletionCallback,
 			    HWND hWnd,
