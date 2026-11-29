@@ -86,11 +86,26 @@ Several processes may share the directory. A directory that cannot be written (r
 off for that process; nothing else changes. Entries are checked with a CRC (and the stored size, at most 64 MB, must be what the data
 inflates to) when they are read, and one that fails is deleted; a read that fails for another reason (a lock, an I/O error) or a failed
 allocation is only a miss. The CRC guards against damaged files, not against someone who can write the directory: the entries are
-machine code that llvmpipe loads. So every directory the cache creates gets a protected DACL (no inheritance; full control for the
-current user, SYSTEM and Administrators, as in a user profile; the equivalent of `mkdir 0700`), and an existing cache directory that is
-owned by somebody else makes the cache off for the process, with one message on stderr (so does a `MESA_SHADER_CACHE_DIR` that is too
-long for the 260 character paths the cache uses). A directory that an older build or the user made earlier keeps the ACL it has: it
-must be writable only by the user it belongs to.
+machine code that llvmpipe loads.
+
+**Rule: a process reads and writes a cache only if no less-trusted process of the same user can write it.**
+
+1. The trust level comes from the process token: *normal* (integrity Medium, not restricted, not an AppContainer, not a service) or
+   *elevated* (integrity High with the Administrators group enabled). Every other token (below Medium, restricted or write-restricted,
+   AppContainer, System integrity, SYSTEM / LocalService / NetworkService, the SERVICE group, a thread that impersonates) has no disk cache.
+2. Normal: `%LOCALAPPDATA%\Mesa\shader_cache` (or `%MESA_SHADER_CACHE_DIR%\mesa_shader_cache`), owner the user, protected DACL of exactly
+   user + SYSTEM + Administrators (full control, inherited below), no label or a Medium one. Elevated: `%LOCALAPPDATA%\Mesa\shader_cache_high`,
+   owner Administrators, protected DACL of exactly SYSTEM + Administrators, mandatory label High no-write-up; `MESA_SHADER_CACHE_DIR` is ignored.
+3. The directory is created with exactly that descriptor; an existing one is used only if owner, DACL and label match exactly.
+4. The path must be on a local drive and is opened one directory at a time, each relative to the handle of the one above; a junction,
+   symbolic link or mount point anywhere in it is refused. Every cache file is then opened, created, renamed and deleted relative to the
+   handle of the checked directory, so renaming or replacing a directory of the path afterwards cannot make the cache use another one.
+5. An entry is read only if it is a plain file with one name. A lower level cannot create, change, rename or link a name in a higher
+   level's directory (DACL + label), so a higher level never reads what a lower one could write.
+
+Anything that does not fit makes the cache off for the process, with one message on stderr (so does a `MESA_SHADER_CACHE_DIR` that is
+too long for the 260 character paths the cache uses). A directory made by an older build is used only if it matches exactly; the
+normal-level directories of earlier packs do (an administrator's processes, which are elevated, start a new `shader_cache_high`).
 
 ## How the system uses it
 

@@ -8,17 +8,33 @@ variant.
 
 The multi file cache now works on Windows:
 
- - directory: %MESA_SHADER_CACHE_DIR%\mesa_shader_cache, else
-   %LOCALAPPDATA%\Mesa\shader_cache (%USERPROFILE%\AppData\Local when
-   LOCALAPPDATA is not set); MESA_SHADER_CACHE_DISABLE and
-   MESA_SHADER_CACHE_MAX_SIZE work as on other platforms, and
-   MESA_SHADER_CACHE_SHOW_STATS prints the hit and miss counts;
- - every directory the cache creates gets a protected DACL (no inheritance):
-   full control for the current user, SYSTEM and Administrators only, the
-   equivalent of mkdir(path, 0700), because the entries are native code that
-   llvmpipe executes. An existing cache directory that is owned by somebody
-   else (neither the user nor the owner that new objects of the process get)
-   is not used: the cache is off for the process, with one message;
+ - the entries are native code that llvmpipe executes, so a process never
+   uses a cache that a less trusted process of the same user can write. Each
+   trust level of the process token has its own directory:
+   a normal process (integrity level medium, not restricted, not an
+   AppContainer, not a service) uses %MESA_SHADER_CACHE_DIR%\mesa_shader_cache,
+   else %LOCALAPPDATA%\Mesa\shader_cache (%USERPROFILE%\AppData\Local when
+   LOCALAPPDATA is not set), owned by the user, with a protected DACL of
+   exactly the user, SYSTEM and Administrators (the equivalent of
+   mkdir(path, 0700)); an elevated administrator (integrity level high, the
+   Administrators group enabled) uses %LOCALAPPDATA%\Mesa\shader_cache_high,
+   owned by Administrators, with a protected DACL of exactly SYSTEM and
+   Administrators and a high mandatory label with no-write-up, and ignores
+   MESA_SHADER_CACHE_DIR; every other token (lower integrity, restricted,
+   AppContainer, system integrity, SYSTEM and the service accounts, the
+   SERVICE group, an impersonating thread) uses no disk cache;
+ - the directory is created with exactly that descriptor, and an existing one
+   is used only when owner, DACL and label match exactly; its path is opened
+   one directory at a time, each relative to the handle of the one above, and
+   no directory of it may be a junction, a symbolic link or a mount point;
+   every file of the cache is then opened, created, renamed and deleted
+   relative to the handle of the checked directory (NtCreateFile and
+   NtSetInformationFile with a root directory), so that renaming or replacing
+   a directory of the path afterwards cannot make the cache use another one;
+   an entry is read only when it is a plain file with one name. Otherwise the
+   cache is off for the process, with one message;
+ - MESA_SHADER_CACHE_DISABLE and MESA_SHADER_CACHE_MAX_SIZE work as on other
+   platforms, and MESA_SHADER_CACHE_SHOW_STATS prints the hit and miss counts;
  - an entry is written to "<name>.tmp" under an exclusive LockFileEx() lock
    and moved into place with MoveFileExW() (no replace), so readers never see
    a partial entry and two processes that build the same shader do not both
@@ -70,7 +86,7 @@ single file (Fossilize) and database caches are POSIX only and stay so.
 
 diff -ru a/meson.build b/meson.build
 --- a/meson.build	2026-11-09 21:57:02.000000000 +0000
-+++ b/meson.build	2026-11-14 07:41:17.961386131 +0000
++++ b/meson.build	2026-11-29 13:14:44.408013807 +0000
 @@ -1229,9 +1229,7 @@
    add_project_link_arguments('-Wl,--gdb-index', language : ['c', 'cpp'])
  endif
@@ -84,7 +100,7 @@ diff -ru a/meson.build b/meson.build
    pre_args += '-DENABLE_SHADER_CACHE'
 diff -ru a/src/util/compress.c b/src/util/compress.c
 --- a/src/util/compress.c	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/compress.c	2026-11-14 07:41:59.890422636 +0000
++++ b/src/util/compress.c	2026-11-29 13:14:44.409623025 +0000
 @@ -129,7 +129,7 @@
     MESA_TRACE_FUNC();
  #ifdef HAVE_ZSTD
@@ -114,7 +130,7 @@ diff -ru a/src/util/compress.c b/src/util/compress.c
  #endif
 diff -ru a/src/util/disk_cache.c b/src/util/disk_cache.c
 --- a/src/util/disk_cache.c	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/disk_cache.c	2026-11-14 07:41:17.962362475 +0000
++++ b/src/util/disk_cache.c	2026-11-29 13:14:44.409878505 +0000
 @@ -23,19 +23,23 @@
  
  #ifdef ENABLE_SHADER_CACHE
@@ -285,7 +301,7 @@ diff -ru a/src/util/disk_cache.c b/src/util/disk_cache.c
           if (filename)
 diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 --- a/src/util/disk_cache_os.c	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/disk_cache_os.c	2026-11-14 07:47:56.023953101 +0000
++++ b/src/util/disk_cache_os.c	2026-11-29 14:11:08.814189702 +0000
 @@ -26,6 +26,7 @@
  #include <inttypes.h>
  #include <stdbool.h>
@@ -294,7 +310,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  #include <stdlib.h>
  #include <string.h>
  #include <sys/types.h>
-@@ -81,8 +82,1375 @@
+@@ -81,8 +82,1798 @@
  
  #ifdef ENABLE_SHADER_CACHE
  
@@ -539,12 +555,13 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 + *
 + *  - an entry is written to "<name>.tmp" under an exclusive LockFileEx() lock
 + *    (on one byte far beyond the data, so that it never blocks a reader) and
-+ *    moved to its final name with MoveFileExW() without
-+ *    MOVEFILE_REPLACE_EXISTING, so a reader never sees a partial entry and a
-+ *    second writer of the same key backs off;
-+ *  - every directory is created with a protected DACL (current user, system
-+ *    and administrators) and a cache directory owned by somebody else is not
-+ *    used (see create_protected_directory());
++ *    renamed to its final name without replacing an existing file, so a
++ *    reader never sees a partial entry and a second writer of the same key
++ *    backs off;
++ *  - each trust level of the process token has its own directory, which is
++ *    used only when its owner, DACL and label are exactly those of the level,
++ *    and every file is opened relative to the handle of that directory (see
++ *    "Trust levels" and "Files relative to a directory handle");
 + *  - every handle is opened with FILE_SHARE_READ | FILE_SHARE_WRITE |
 + *    FILE_SHARE_DELETE, so that eviction and rename never fail because
 + *    another process is reading an entry;
@@ -647,262 +664,635 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   return ret;
 +}
 +
-+static bool
-+is_dir_sep(char c)
-+{
-+   return c == '/' || c == '\\';
-+}
-+
-+static bool
-+wide_path_is_dir(const wchar_t *wpath)
-+{
-+   DWORD attr = GetFileAttributesW(wpath);
-+   return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
-+}
-+
-+/* The cache holds code that llvmpipe executes, so only the user it belongs to
-+ * (and the system and the administrators, as in a user profile) may write in
-+ * it: the equivalent of mkdir(path, 0700) on POSIX.
++/* Files relative to a directory handle.
++ *
++ * Every file of the cache is opened, created, renamed and deleted relative to
++ * the handle of the cache directory that was checked when the cache was
++ * opened (NtCreateFile() and NtSetInformationFile() with a root directory),
++ * never by its path: whatever happens to the names of the path afterwards
++ * (a rename, a directory put in its place, a junction), the cache keeps using
++ * the directory that was checked.  The two functions are looked up in ntdll
++ * at run time.
 + */
-+static TOKEN_USER *
-+get_current_token_user(void)
++typedef struct {
++   USHORT Length;
++   USHORT MaximumLength;
++   PWSTR Buffer;
++} cache_unicode_string;
++
++typedef struct {
++   ULONG Length;
++   HANDLE RootDirectory;
++   cache_unicode_string *ObjectName;
++   ULONG Attributes;
++   PVOID SecurityDescriptor;
++   PVOID SecurityQualityOfService;
++} cache_object_attributes;
++
++typedef struct {
++   union {
++      LONG Status;
++      PVOID Pointer;
++   };
++   ULONG_PTR Information;
++} cache_io_status_block;
++
++typedef struct {
++   BOOLEAN ReplaceIfExists;
++   HANDLE RootDirectory;
++   ULONG FileNameLength;
++   WCHAR FileName[1];
++} cache_rename_information;
++
++typedef LONG (WINAPI *cache_nt_create_file)(HANDLE *, ACCESS_MASK, cache_object_attributes *,
++                                            cache_io_status_block *, LARGE_INTEGER *, ULONG,
++                                            ULONG, ULONG, ULONG, PVOID, ULONG);
++typedef LONG (WINAPI *cache_nt_set_information_file)(HANDLE, cache_io_status_block *, PVOID,
++                                                     ULONG, ULONG);
++typedef ULONG (WINAPI *cache_rtl_nt_status_to_dos_error)(LONG);
++
++#define CACHE_OBJ_CASE_INSENSITIVE 0x40
++#define CACHE_FILE_OPEN 1
++#define CACHE_FILE_CREATE 2
++#define CACHE_FILE_OPEN_IF 3
++#define CACHE_FILE_DIRECTORY_FILE 0x1
++#define CACHE_FILE_SYNCHRONOUS_IO_NONALERT 0x20
++#define CACHE_FILE_NON_DIRECTORY_FILE 0x40
++#define CACHE_FILE_OPEN_FOR_BACKUP_INTENT 0x4000
++#define CACHE_FILE_OPEN_REPARSE_POINT 0x200000
++#define CACHE_FILE_RENAME_INFORMATION 10
++#define CACHE_FILE_DISPOSITION_INFORMATION 13
++
++static struct {
++   cache_nt_create_file create_file;
++   cache_nt_set_information_file set_information_file;
++   cache_rtl_nt_status_to_dos_error status_to_error;
++} nt;
++
++static bool
++nt_functions_loaded(void)
 +{
-+   HANDLE token = NULL;
++   static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++   BOOL pending;
++
++   if (InitOnceBeginInitialize(&once, 0, &pending, NULL) && pending) {
++      HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
++      if (ntdll) {
++         nt.create_file = (cache_nt_create_file)(void *)GetProcAddress(ntdll, "NtCreateFile");
++         nt.set_information_file =
++            (cache_nt_set_information_file)(void *)GetProcAddress(ntdll, "NtSetInformationFile");
++         nt.status_to_error =
++            (cache_rtl_nt_status_to_dos_error)(void *)GetProcAddress(ntdll, "RtlNtStatusToDosError");
++      }
++      InitOnceComplete(&once, 0, NULL);
++   }
++   return nt.create_file && nt.set_information_file && nt.status_to_error;
++}
++
++static void
++set_last_error_from_status(LONG status)
++{
++   SetLastError(nt.status_to_error(status));
++}
++
++/* Open or create "name" (one or more components separated by '\') relative
++ * to the directory root.  disposition is CACHE_FILE_OPEN, _CREATE or
++ * _OPEN_IF; directory selects a directory or a file.  A reparse point is
++ * opened as itself, never followed.  Returns INVALID_HANDLE_VALUE and sets
++ * the last error on failure.
++ */
++static HANDLE
++open_relative(HANDLE root, const wchar_t *name, ACCESS_MASK access, ULONG share,
++              ULONG disposition, bool directory, PSECURITY_DESCRIPTOR sd)
++{
++   HANDLE handle = INVALID_HANDLE_VALUE;
++   size_t len = wcslen(name) * sizeof(wchar_t);
++
++   if (!nt_functions_loaded() || len == 0 || len > 0xfffc) {
++      SetLastError(ERROR_INVALID_NAME);
++      return INVALID_HANDLE_VALUE;
++   }
++
++   cache_unicode_string uname = { (USHORT)len, (USHORT)len, (PWSTR)name };
++   cache_object_attributes attr = { sizeof(attr), root, &uname, CACHE_OBJ_CASE_INSENSITIVE, sd, NULL };
++   cache_io_status_block io = { 0 };
++   ULONG options = CACHE_FILE_SYNCHRONOUS_IO_NONALERT | CACHE_FILE_OPEN_REPARSE_POINT |
++                   (directory ? CACHE_FILE_DIRECTORY_FILE | CACHE_FILE_OPEN_FOR_BACKUP_INTENT :
++                                CACHE_FILE_NON_DIRECTORY_FILE);
++   HANDLE h = NULL;
++
++   LONG status = nt.create_file(&h, access | SYNCHRONIZE, &attr, &io, NULL,
++                                directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL,
++                                share, disposition, options, NULL, 0);
++   if (status < 0)
++      set_last_error_from_status(status);
++   else
++      handle = h;
++   return handle;
++}
++
++/* Delete the file of an open handle (opened with DELETE access); the name is
++ * gone when the last handle is closed.
++ */
++static bool
++delete_by_handle(HANDLE file)
++{
++   BOOLEAN delete_file = TRUE;
++   cache_io_status_block io = { 0 };
++
++   if (!nt_functions_loaded())
++      return false;
++
++   LONG status = nt.set_information_file(file, &io, &delete_file, sizeof(delete_file),
++                                         CACHE_FILE_DISPOSITION_INFORMATION);
++   if (status < 0) {
++      set_last_error_from_status(status);
++      return false;
++   }
++   return true;
++}
++
++/* Delete "name" relative to the directory root. */
++static bool
++delete_relative(HANDLE root, const wchar_t *name)
++{
++   HANDLE file = open_relative(root, name, DELETE, DISK_CACHE_WIN_SHARE, CACHE_FILE_OPEN,
++                               false, NULL);
++   if (file == INVALID_HANDLE_VALUE)
++      return false;
++
++   bool ok = delete_by_handle(file);
++   CloseHandle(file);
++   return ok;
++}
++
++/* Give the open file (opened with DELETE access) the name "name" relative to
++ * the directory root; never replaces an existing file.
++ */
++static bool
++rename_relative(HANDLE file, HANDLE root, const wchar_t *name)
++{
++   size_t len = wcslen(name) * sizeof(wchar_t);
++   size_t size = offsetof(cache_rename_information, FileName) + len + sizeof(wchar_t);
++   cache_rename_information *info = calloc(1, MAX2(size, sizeof(*info)));
++   cache_io_status_block io = { 0 };
++
++   if (!info || !nt_functions_loaded()) {
++      free(info);
++      return false;
++   }
++
++   info->ReplaceIfExists = FALSE;
++   info->RootDirectory = root;
++   info->FileNameLength = (ULONG)len;
++   memcpy(info->FileName, name, len);
++
++   LONG status = nt.set_information_file(file, &io, info, (ULONG)MAX2(size, sizeof(*info)),
++                                         CACHE_FILE_RENAME_INFORMATION);
++   free(info);
++   if (status < 0) {
++      set_last_error_from_status(status);
++      return false;
++   }
++   return true;
++}
++
++/* The part of a file name of the cache (made by
++ * disk_cache_get_cache_filename(): "<cache path>\xx\<name>") below the cache
++ * directory, as a malloc'ed wide string.
++ */
++static wchar_t *
++relative_name(struct disk_cache *cache, const char *filename)
++{
++   size_t len = strlen(cache->path);
++
++   if (strncmp(filename, cache->path, len) != 0 || filename[len] != '\\' ||
++       filename[len + 1] == '\0')
++      return NULL;
++   return wide_from_utf8(filename + len + 1);
++}
++
++
++/* Trust levels.
++ *
++ * The entries are machine code, so a process must never read a cache that a
++ * less trusted process of the same user can write.  Each trust level has its
++ * own directory, which only that level (and the system and the
++ * administrators) can write:
++ *
++ *  - MEDIUM: a normal process (integrity level medium, not restricted, not an
++ *    AppContainer, not a service): %LOCALAPPDATA%\Mesa\shader_cache or
++ *    %MESA_SHADER_CACHE_DIR%\mesa_shader_cache; owned by the user, DACL
++ *    exactly user + SYSTEM + Administrators, no label or a medium one;
++ *  - HIGH: an elevated administrator (integrity level high with the
++ *    Administrators group enabled): %LOCALAPPDATA%\Mesa\shader_cache_high,
++ *    owned by Administrators, DACL exactly SYSTEM + Administrators, mandatory
++ *    label high with no-write-up; MESA_SHADER_CACHE_DIR is ignored;
++ *  - any other token (lower integrity, restricted or write restricted,
++ *    AppContainer, system integrity, SYSTEM and the service accounts, the
++ *    SERVICE group, a thread that impersonates) uses no disk cache.
++ *
++ * The directory is created with exactly that descriptor, and an existing one
++ * is used only when owner, DACL and label match exactly.  No component of its
++ * path may be a junction, symbolic link or mount point, and every component
++ * stays open without delete sharing while the process lives, so that none can
++ * be renamed, removed or replaced after the check (see open_cache_dir()).
++ */
++enum cache_trust {
++   CACHE_TRUST_NONE,
++   CACHE_TRUST_MEDIUM,
++   CACHE_TRUST_HIGH,
++};
++
++static void *
++get_token_info(HANDLE token, TOKEN_INFORMATION_CLASS cls)
++{
 +   DWORD len = 0;
++   void *info = NULL;
++
++   GetTokenInformation(token, cls, NULL, 0, &len);
++   if (len) {
++      info = malloc(len);
++      if (info && !GetTokenInformation(token, cls, info, len, &len)) {
++         free(info);
++         info = NULL;
++      }
++   }
++   return info;
++}
++
++/* Whether the token has the group; with enabled_only, only an enabled group
++ * that is not deny-only counts.
++ */
++static bool
++token_has_group(const TOKEN_GROUPS *groups, WELL_KNOWN_SID_TYPE type,
++                bool enabled_only)
++{
++   BYTE sid[SECURITY_MAX_SID_SIZE];
++   DWORD len = sizeof(sid);
++
++   if (!CreateWellKnownSid(type, NULL, sid, &len))
++      return false;
++
++   for (DWORD i = 0; i < groups->GroupCount; i++) {
++      if (!EqualSid(groups->Groups[i].Sid, sid))
++         continue;
++      if (!enabled_only)
++         return true;
++      return (groups->Groups[i].Attributes & SE_GROUP_ENABLED) &&
++             !(groups->Groups[i].Attributes & SE_GROUP_USE_FOR_DENY_ONLY);
++   }
++   return false;
++}
++
++/* The trust level of this process, and its user (malloc'ed) for the levels
++ * that have a cache.
++ */
++static enum cache_trust
++get_cache_trust(TOKEN_USER **user_out)
++{
++   enum cache_trust trust = CACHE_TRUST_NONE;
++   HANDLE token = NULL;
 +   TOKEN_USER *user = NULL;
++   TOKEN_GROUPS *groups = NULL;
++   TOKEN_MANDATORY_LABEL *label = NULL;
++   DWORD *app_container = NULL;
++
++   *user_out = NULL;
++
++   /* The files would be opened with another token than the one checked. */
++   if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) {
++      CloseHandle(token);
++      return CACHE_TRUST_NONE;
++   }
 +
 +   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
-+      return NULL;
++      return CACHE_TRUST_NONE;
 +
-+   GetTokenInformation(token, TokenUser, NULL, 0, &len);
-+   if (len) {
-+      user = malloc(len);
-+      if (user && !GetTokenInformation(token, TokenUser, user, len, &len)) {
-+         free(user);
-+         user = NULL;
-+      }
++   user = get_token_info(token, TokenUser);
++   groups = get_token_info(token, TokenGroups);
++   label = get_token_info(token, TokenIntegrityLevel);
++   if (!user || !groups || !label || IsTokenRestricted(token))
++      goto done;
++
++   /* Fails where AppContainers do not exist. */
++   app_container = get_token_info(token, TokenIsAppContainer);
++   if (app_container && *app_container)
++      goto done;
++
++   if (IsWellKnownSid(user->User.Sid, WinLocalSystemSid) ||
++       IsWellKnownSid(user->User.Sid, WinLocalServiceSid) ||
++       IsWellKnownSid(user->User.Sid, WinNetworkServiceSid) ||
++       token_has_group(groups, WinServiceSid, false))
++      goto done;
++
++   PSID il_sid = label->Label.Sid;
++   if (!IsValidSid(il_sid) || *GetSidSubAuthorityCount(il_sid) == 0)
++      goto done;
++   DWORD il = *GetSidSubAuthority(il_sid, *GetSidSubAuthorityCount(il_sid) - 1);
++
++   if (il >= SECURITY_MANDATORY_MEDIUM_RID && il < SECURITY_MANDATORY_HIGH_RID)
++      trust = CACHE_TRUST_MEDIUM;
++   else if (il >= SECURITY_MANDATORY_HIGH_RID && il < SECURITY_MANDATORY_SYSTEM_RID &&
++            token_has_group(groups, WinBuiltinAdministratorsSid, true))
++      trust = CACHE_TRUST_HIGH;
++
++done:
++   if (trust != CACHE_TRUST_NONE) {
++      *user_out = user;
++      user = NULL;
 +   }
++   free(user);
++   free(groups);
++   free(label);
++   free(app_container);
 +   CloseHandle(token);
-+   return user;
++   return trust;
 +}
 +
-+/* The owner that new objects of this process get (the user, or the
-+ * Administrators group for an elevated administrator).
-+ */
-+static TOKEN_OWNER *
-+get_current_token_owner(void)
-+{
-+   HANDLE token = NULL;
-+   DWORD len = 0;
-+   TOKEN_OWNER *owner = NULL;
++/* The SIDs a cache directory descriptor names. */
++struct cache_sids {
++   BYTE system[SECURITY_MAX_SID_SIZE];
++   BYTE admins[SECURITY_MAX_SID_SIZE];
++   BYTE medium_label[SECURITY_MAX_SID_SIZE];
++   BYTE high_label[SECURITY_MAX_SID_SIZE];
++};
 +
-+   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
-+      return NULL;
-+
-+   GetTokenInformation(token, TokenOwner, NULL, 0, &len);
-+   if (len) {
-+      owner = malloc(len);
-+      if (owner && !GetTokenInformation(token, TokenOwner, owner, len, &len)) {
-+         free(owner);
-+         owner = NULL;
-+      }
-+   }
-+   CloseHandle(token);
-+   return owner;
-+}
-+
-+/* CreateDirectoryW() with a DACL that is protected (nothing is inherited from
-+ * the parent) and grants full control to the current user, the system and the
-+ * administrators only.  Sets the last error as CreateDirectoryW() does.
-+ */
 +static bool
-+create_protected_directory(const wchar_t *wpath)
++init_cache_sids(struct cache_sids *s)
 +{
-+   bool ok = false;
++   DWORD len1 = sizeof(s->system), len2 = sizeof(s->admins);
++   DWORD len3 = sizeof(s->medium_label), len4 = sizeof(s->high_label);
++
++   return CreateWellKnownSid(WinLocalSystemSid, NULL, s->system, &len1) &&
++          CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, s->admins, &len2) &&
++          CreateWellKnownSid(WinMediumLabelSid, NULL, s->medium_label, &len3) &&
++          CreateWellKnownSid(WinHighLabelSid, NULL, s->high_label, &len4);
++}
++
++#define CACHE_ACE_FLAGS (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)
++
++/* The trustees of the DACL of the cache directory of a level. */
++static unsigned
++cache_dir_trustees(enum cache_trust trust, PSID user, struct cache_sids *s,
++                   PSID trustees[3])
++{
++   unsigned n = 0;
++
++   if (trust == CACHE_TRUST_MEDIUM)
++      trustees[n++] = user;
++   trustees[n++] = s->system;
++   trustees[n++] = s->admins;
++   return n;
++}
++
++/* Create the directory "name" in the directory parent and return its handle
++ * (opened with access), or INVALID_HANDLE_VALUE with the last error set.
++ *
++ * The cache directory of a level gets its whole descriptor: owner, protected
++ * DACL and, for HIGH, the label.  A missing directory above it (Mesa, or
++ * AppData\Local when only USERPROFILE is set) gets a protected DACL for the
++ * user, SYSTEM and Administrators, as a user profile has: the equivalent of
++ * mkdir(path, 0700).
++ */
++static HANDLE
++create_directory_relative(HANDLE parent, const wchar_t *name, ACCESS_MASK access,
++                          bool cache_dir, enum cache_trust trust, PSID user)
++{
++   struct cache_sids s;
++   PSID trustees[3];
++   ACL *dacl = NULL, *sacl = NULL;
++   HANDLE dir = INVALID_HANDLE_VALUE;
 +   DWORD error = ERROR_ACCESS_DENIED;
-+   TOKEN_USER *user = get_current_token_user();
-+   BYTE system_sid[SECURITY_MAX_SID_SIZE];
-+   BYTE admins_sid[SECURITY_MAX_SID_SIZE];
-+   DWORD system_len = sizeof(system_sid), admins_len = sizeof(admins_sid);
-+   ACL *acl = NULL;
 +
-+   if (!user ||
-+       !CreateWellKnownSid(WinLocalSystemSid, NULL, system_sid, &system_len) ||
-+       !CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admins_sid, &admins_len))
++   if (!init_cache_sids(&s))
 +      goto done;
 +
-+   DWORD acl_size = sizeof(ACL) + 3 * (sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD)) +
-+                    GetLengthSid(user->User.Sid) + system_len + admins_len;
-+   acl_size = (acl_size + 3) & ~3u;
-+   acl = malloc(acl_size);
-+   if (!acl || !InitializeAcl(acl, acl_size, ACL_REVISION))
++   unsigned n = cache_dir_trustees(cache_dir ? trust : CACHE_TRUST_MEDIUM, user, &s, trustees);
++   DWORD dacl_size = sizeof(ACL);
++   for (unsigned i = 0; i < n; i++)
++      dacl_size += sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(trustees[i]);
++   dacl_size = (dacl_size + 3) & ~3u;
++   dacl = malloc(dacl_size);
++   if (!dacl || !InitializeAcl(dacl, dacl_size, ACL_REVISION))
 +      goto done;
-+
-+   const DWORD flags = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
-+   if (!AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS, user->User.Sid) ||
-+       !AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS, system_sid) ||
-+       !AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS, admins_sid))
-+      goto done;
++   for (unsigned i = 0; i < n; i++) {
++      if (!AddAccessAllowedAceEx(dacl, ACL_REVISION, CACHE_ACE_FLAGS, FILE_ALL_ACCESS,
++                                 trustees[i]))
++         goto done;
++   }
 +
 +   SECURITY_DESCRIPTOR sd;
 +   if (!InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) ||
-+       !SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE) ||
++       (cache_dir &&
++        !SetSecurityDescriptorOwner(&sd, trust == CACHE_TRUST_HIGH ? (PSID)s.admins : user,
++                                    FALSE)) ||
++       !SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE) ||
 +       !SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED))
 +      goto done;
 +
-+   SECURITY_ATTRIBUTES sa = { sizeof(sa), &sd, FALSE };
-+   ok = CreateDirectoryW(wpath, &sa);
++   if (cache_dir && trust == CACHE_TRUST_HIGH) {
++      DWORD sacl_size = sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) -
++                        sizeof(DWORD) + GetLengthSid(s.high_label);
++      sacl_size = (sacl_size + 3) & ~3u;
++      sacl = malloc(sacl_size);
++      if (!sacl || !InitializeAcl(sacl, sacl_size, ACL_REVISION) ||
++          !AddMandatoryAce(sacl, ACL_REVISION, CACHE_ACE_FLAGS,
++                           SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, s.high_label) ||
++          !SetSecurityDescriptorSacl(&sd, TRUE, sacl, FALSE))
++         goto done;
++   }
++
++   dir = open_relative(parent, name, access, FILE_SHARE_READ | FILE_SHARE_WRITE |
++                       FILE_SHARE_DELETE, CACHE_FILE_CREATE, true, &sd);
 +   error = GetLastError();
 +
 +done:
-+   free(acl);
-+   free(user);
++   free(dacl);
++   free(sacl);
 +   SetLastError(error);
-+   return ok;
++   return dir;
 +}
 +
-+/* True when the owner of the directory is the current user, or what new
-+ * objects of this process are owned by.  A volume without security (the owner
-+ * cannot be asked) cannot be protected either way and is accepted, as the
-+ * default profile directories on it are.
++/* NULL when the security of the open cache directory is exactly the one of
++ * its level (see create_directory_relative()), else what is wrong with it.
 + */
-+static bool
-+dir_is_owned_by_current_user(const wchar_t *wpath)
++static const char *
++check_cache_dir_security(HANDLE dir, enum cache_trust trust, PSID user)
 +{
-+   PSID owner = NULL;
++   struct cache_sids s;
++   PSID owner = NULL, trustees[3];
++   ACL *dacl = NULL, *sacl = NULL;
 +   PSECURITY_DESCRIPTOR sd = NULL;
-+   bool ok = false;
++   SECURITY_DESCRIPTOR_CONTROL control = 0;
++   DWORD revision;
++   const char *wrong = NULL;
 +
-+   DWORD err = GetNamedSecurityInfoW(wpath, SE_FILE_OBJECT,
-+                                     OWNER_SECURITY_INFORMATION, &owner, NULL,
-+                                     NULL, NULL, &sd);
-+   if (err == ERROR_NOT_SUPPORTED || err == ERROR_INVALID_FUNCTION ||
-+       err == ERROR_CALL_NOT_IMPLEMENTED) {
-+      ok = true;
-+   } else if (err == ERROR_SUCCESS && owner) {
-+      TOKEN_USER *user = get_current_token_user();
-+      TOKEN_OWNER *token_owner = get_current_token_owner();
-+      ok = (user && EqualSid(owner, user->User.Sid)) ||
-+           (token_owner && EqualSid(owner, token_owner->Owner));
-+      free(user);
-+      free(token_owner);
++   if (!init_cache_sids(&s))
++      return "no SIDs";
++
++   if (GetSecurityInfo(dir, SE_FILE_OBJECT,
++                       OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
++                       LABEL_SECURITY_INFORMATION,
++                       &owner, NULL, &dacl, &sacl, &sd) != ERROR_SUCCESS)
++      return "its security cannot be read";
++
++   if (!owner ||
++       !(EqualSid(owner, s.admins) || EqualSid(owner, s.system) ||
++         (trust == CACHE_TRUST_MEDIUM && EqualSid(owner, user)))) {
++      wrong = "wrong owner";
++      goto done;
 +   }
 +
++   if (!GetSecurityDescriptorControl(sd, &control, &revision) ||
++       !(control & SE_DACL_PRESENT) || !(control & SE_DACL_PROTECTED) || !dacl) {
++      wrong = "its DACL is not protected";
++      goto done;
++   }
++
++   /* Exactly one full control ACE for each trustee, inherited by everything
++    * below, and nothing else.
++    */
++   unsigned n = cache_dir_trustees(trust, user, &s, trustees);
++   bool seen[3] = { false, false, false };
++   if (dacl->AceCount != n) {
++      wrong = "wrong DACL";
++      goto done;
++   }
++   for (DWORD i = 0; i < dacl->AceCount && !wrong; i++) {
++      ACCESS_ALLOWED_ACE *ace;
++      if (!GetAce(dacl, i, (void **)&ace) ||
++          ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE ||
++          ace->Header.AceFlags != CACHE_ACE_FLAGS || ace->Mask != FILE_ALL_ACCESS) {
++         wrong = "wrong DACL";
++         break;
++      }
++      unsigned t;
++      for (t = 0; t < n; t++) {
++         if (!seen[t] && EqualSid((PSID)&ace->SidStart, trustees[t]))
++            break;
++      }
++      if (t == n)
++         wrong = "wrong DACL";
++      else
++         seen[t] = true;
++   }
++   if (wrong)
++      goto done;
++
++   /* The label: HIGH needs its own; MEDIUM accepts the implicit medium one
++    * (no label) or an explicit medium label.
++    */
++   unsigned labels = 0;
++   bool label_ok = false;
++   for (DWORD i = 0; sacl && i < sacl->AceCount; i++) {
++      SYSTEM_MANDATORY_LABEL_ACE *ace;
++      if (!GetAce(sacl, i, (void **)&ace)) {
++         wrong = "wrong label";
++         goto done;
++      }
++      if (ace->Header.AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
++         continue;
++      labels++;
++      PSID want = trust == CACHE_TRUST_HIGH ? (PSID)s.high_label : (PSID)s.medium_label;
++      label_ok = EqualSid((PSID)&ace->SidStart, want) &&
++                 ace->Mask == SYSTEM_MANDATORY_LABEL_NO_WRITE_UP &&
++                 (trust != CACHE_TRUST_HIGH || ace->Header.AceFlags == CACHE_ACE_FLAGS);
++   }
++   if (labels > 1 || (labels == 1 && !label_ok) ||
++       (labels == 0 && trust == CACHE_TRUST_HIGH))
++      wrong = "wrong label";
++
++done:
 +   if (sd)
 +      LocalFree(sd);
-+   return ok;
++   return wrong;
 +}
 +
-+/* Check if the directory exists or, if mkdir_if_needed is set, create it.
++/* Open the cache directory of the absolute path wpath ("X:\a\b\...") and
++ * check it; on success *dir_out is its handle (the caller owns it).
 + *
-+ * Returns: 0 if path already exists as a directory or if created.
-+ *         -1 in all other cases.
++ * The directories of the path are opened one by one, each relative to the
++ * handle of the one above it and as itself (a reparse point is not
++ * followed), so that every name is looked up in the directory that was just
++ * checked: nothing done to a name of the path while it is walked changes
++ * which directory the next one is found in.  A junction, a symbolic link or a
++ * mount point anywhere in the path is refused.  Missing directories are
++ * created when mkdir is set (see create_directory_relative()); one that
++ * another process creates at the same time is checked as any existing one.
++ * Only the handle of the cache directory stays open.
++ *
++ * Returns NULL on success, else why the directory cannot be used.
 + */
-+static int
-+find_or_mkdir_if_needed(const char *path, bool mkdir_if_needed)
++static const char *
++open_cache_dir(const wchar_t *wpath, enum cache_trust trust, PSID user, bool mkdir,
++               HANDLE *dir_out)
 +{
-+   wchar_t *wpath = wide_from_utf8(path);
-+   if (!wpath)
-+      return -1;
++   const char *wrong = NULL;
++   size_t len = wcslen(wpath);
++   wchar_t root_name[8] = L"\\??\\X:\\";
++   wchar_t name[MAX_PATH];
 +
-+   int ret = -1;
-+   if (wide_path_is_dir(wpath)) {
-+      ret = 0;
-+   } else if (mkdir_if_needed) {
-+      /* Another process may create it at the same time. */
-+      if (create_protected_directory(wpath) ||
-+          (GetLastError() == ERROR_ALREADY_EXISTS && wide_path_is_dir(wpath)))
-+         ret = 0;
-+   }
++   *dir_out = INVALID_HANDLE_VALUE;
++   if (len < 4 || len >= MAX_PATH || !iswalpha(wpath[0]) || wpath[1] != L':' ||
++       wpath[2] != L'\\')
++      return "not a path on a local drive";
 +
-+   free(wpath);
-+   return ret;
-+}
++   root_name[4] = wpath[0];
++   HANDLE parent = open_relative(NULL, root_name, FILE_READ_ATTRIBUTES,
++                                 DISK_CACHE_WIN_SHARE, CACHE_FILE_OPEN, true, NULL);
++   if (parent == INVALID_HANDLE_VALUE)
++      return "cannot open its drive";
 +
-+/* Length of the root of a path ("C:", "\\server\share", "\\?\C:") that is
-+ * not a directory that can be created.
-+ */
-+static size_t
-+path_root_length(const char *path)
-+{
-+   size_t len = strlen(path);
-+   size_t i = 0;
-+
-+   if (len >= 4 && is_dir_sep(path[0]) && is_dir_sep(path[1]) &&
-+       (path[2] == '?' || path[2] == '.') && is_dir_sep(path[3]))
-+      i = 4;
-+
-+   if (len >= i + 2 && path[i + 1] == ':')
-+      return i + 2;
-+
-+   if (i == 0 && len >= 2 && is_dir_sep(path[0]) && is_dir_sep(path[1])) {
-+      /* UNC: skip "\\server\share". */
-+      unsigned seps = 0;
-+      for (i = 2; i < len; i++) {
-+         if (is_dir_sep(path[i]) && ++seps == 2)
-+            return i;
++   for (size_t start = 3; start < len && !wrong;) {
++      size_t end = start;
++      while (end < len && wpath[end] != L'\\')
++         end++;
++      if (end == start) {
++         wrong = "not a canonical path";
++         break;
 +      }
-+      return len;
-+   }
++      wmemcpy(name, wpath + start, end - start);
++      name[end - start] = L'\0';
++      bool last = end == len;
 +
-+   return i;
-+}
-+
-+/* Check if the directory exists or create it, including the parent
-+ * directories if mkdir_with_parents_if_needed is set.
-+ *
-+ * Returns: 0 if path already exists as a directory or if created.
-+ *         -1 in all other cases.
-+ */
-+static int
-+find_or_create_dir(const char *path, bool mkdir_with_parents_if_needed)
-+{
-+   if (path[0] == '\0')
-+      return -1;
-+
-+   char *p = strdup(path);
-+   if (!p)
-+      return -1;
-+
-+   const char *end = p + strlen(p) + 1; /* end points to the \0 terminator */
-+   char *start = p + path_root_length(p);
-+
-+   for (char *q = start; q != end; q++) {
-+      if (is_dir_sep(*q) || q == end - 1) {
-+         if (q == start)
-+            continue; /* Skip the separator after the root, and doubled ones. */
-+
-+         char sep = *q;
-+         *q = '\0';
-+
-+         if (find_or_mkdir_if_needed(p, mkdir_with_parents_if_needed) == -1) {
-+            free(p);
-+            return -1;
-+         }
-+
-+         *q = sep;
++      /* Only the cache directory is read for its security. */
++      ACCESS_MASK access = FILE_READ_ATTRIBUTES | (last ? READ_CONTROL : 0);
++      HANDLE dir = open_relative(parent, name, access, DISK_CACHE_WIN_SHARE,
++                                 CACHE_FILE_OPEN, true, NULL);
++      if (dir == INVALID_HANDLE_VALUE && mkdir &&
++          GetLastError() == ERROR_FILE_NOT_FOUND) {
++         dir = create_directory_relative(parent, name, access, last, trust, user);
++         if (dir == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ALREADY_EXISTS)
++            dir = open_relative(parent, name, access, DISK_CACHE_WIN_SHARE,
++                                CACHE_FILE_OPEN, true, NULL);
 +      }
++
++      BY_HANDLE_FILE_INFORMATION info;
++      if (dir == INVALID_HANDLE_VALUE)
++         wrong = GetLastError() == ERROR_DIRECTORY ? "a file in its path" :
++                                                     "cannot open or create it";
++      else if (!GetFileInformationByHandle(dir, &info))
++         wrong = "cannot read the attributes of its path";
++      else if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
++         wrong = "a junction or link in its path";
++      else if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
++         wrong = "a file in its path";
++      else if (last)
++         wrong = check_cache_dir_security(dir, trust, user);
++
++      CloseHandle(parent);
++      parent = dir;
++      start = end + 1;
 +   }
-+   free(p);
 +
-+   return 0;
-+}
++   if (wrong) {
++      if (parent != INVALID_HANDLE_VALUE)
++         CloseHandle(parent);
++      return wrong;
++   }
 +
-+/* Concatenate an existing path and a new name to form a new path.  If the new
-+ * path does not exist as a directory, create it if the mkdir param is set
-+ * then return the resulting name of the new path (ralloc'ed off of 'ctx').
-+ *
-+ * Returns NULL on any error.
-+ */
-+static char *
-+concatenate_and_mkdir(void *ctx, const char *path, const char *name,
-+                      bool mkdir)
-+{
-+   char *new_path = ralloc_asprintf(ctx, "%s\\%s", path, name);
-+
-+   if (new_path && find_or_create_dir(new_path, mkdir) == 0)
-+      return new_path;
-+
++   *dir_out = parent;
 +   return NULL;
 +}
 +
@@ -919,10 +1309,10 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +}
 +
 +static HANDLE
-+open_for_read(const wchar_t *wpath)
++open_for_read(struct disk_cache *cache, const wchar_t *name)
 +{
-+   return CreateFileW(wpath, GENERIC_READ, DISK_CACHE_WIN_SHARE, NULL,
-+                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
++   return open_relative(cache->dir_handle, name, GENERIC_READ, DISK_CACHE_WIN_SHARE,
++                        CACHE_FILE_OPEN, false, NULL);
 +}
 +
 +/* Read count bytes.  When this fails, *content_bad tells whether the file is
@@ -989,10 +1379,10 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 + * the file as the caller found it.
 + */
 +static bool
-+delete_file_accounted(struct disk_cache *cache, const wchar_t *wpath,
++delete_file_accounted(struct disk_cache *cache, HANDLE root, const wchar_t *name,
 +                      uint64_t file_size)
 +{
-+   if (!DeleteFileW(wpath))
++   if (!delete_relative(root, name))
 +      return false;
 +
 +   p_atomic_add(&cache->size->value, -(uint64_t)account_size(file_size));
@@ -1006,16 +1396,73 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   char buf[BLAKE3_HEX_LEN];
 +   _mesa_blake3_format(buf, key);
 +
-+   char *dir = NULL;
-+   if (asprintf(&dir, "%s\\%c%c", cache->path, buf[0], buf[1]) == -1)
-+      return;
++   /* The cache directory was checked: its subdirectories inherit its DACL
++    * and label.
++    */
++   wchar_t name[3] = { buf[0], buf[1], 0 };
++   HANDLE dir = open_relative(cache->dir_handle, name, FILE_READ_ATTRIBUTES,
++                              DISK_CACHE_WIN_SHARE, CACHE_FILE_OPEN_IF, true, NULL);
++   if (dir != INVALID_HANDLE_VALUE)
++      CloseHandle(dir);
++}
 +
-+   find_or_create_dir(dir, true);
-+   free(dir);
++/* Open the subdirectory "xx" of the cache directory for listing. */
++static HANDLE
++open_subdir_for_listing(struct disk_cache *cache, unsigned i)
++{
++   wchar_t name[3];
++   swprintf(name, 3, L"%02x", i & 0xff);
++   return open_relative(cache->dir_handle, name, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
++                        DISK_CACHE_WIN_SHARE, CACHE_FILE_OPEN, true, NULL);
++}
++
++/* The next entry of a directory listing (FILE_FULL_DIR_INFO, the name NUL
++ * terminated in name), or false at the end.  buf is a buffer of
++ * DISK_CACHE_LIST_BUF bytes and *pos the state, 0 at the start.
++ */
++#define DISK_CACHE_LIST_BUF 16384
++
++struct listing {
++   HANDLE dir;
++   uint8_t *buf;
++   size_t pos;
++   bool filled;
++   bool restart;
++};
++
++static bool
++next_dir_entry(struct listing *l, FILE_FULL_DIR_INFO **out, wchar_t name[MAX_PATH])
++{
++   for (;;) {
++      if (!l->filled) {
++         if (!GetFileInformationByHandleEx(l->dir, l->restart ? FileFullDirectoryRestartInfo :
++                                                                FileFullDirectoryInfo,
++                                           l->buf, DISK_CACHE_LIST_BUF))
++            return false;
++         l->restart = false;
++         l->filled = true;
++         l->pos = 0;
++      }
++      FILE_FULL_DIR_INFO *info = (FILE_FULL_DIR_INFO *)(l->buf + l->pos);
++      if (info->NextEntryOffset)
++         l->pos += info->NextEntryOffset;
++      else
++         l->filled = false;
++
++      size_t chars = info->FileNameLength / sizeof(wchar_t);
++      if (chars == 0 || chars >= MAX_PATH)
++         continue;
++      wmemcpy(name, info->FileName, chars);
++      name[chars] = L'\0';
++      if (wcscmp(name, L".") == 0 || wcscmp(name, L"..") == 0)
++         continue;
++      *out = info;
++      return true;
++   }
 +}
 +
 +struct lru_file {
-+   wchar_t *path;
++   wchar_t *name;
 +   uint64_t atime;
 +   uint64_t size;
 +};
@@ -1027,22 +1474,6 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   return fa->atime < fb->atime ? -1 : fa->atime > fb->atime;
 +}
 +
-+/* "<dir>\\<name>" as a malloc'ed wide string. */
-+static wchar_t *
-+join_wide_path(const wchar_t *dir, const wchar_t *name)
-+{
-+   size_t dir_len = wcslen(dir);
-+   size_t name_len = wcslen(name);
-+   wchar_t *path = malloc((dir_len + 1 + name_len + 1) * sizeof(wchar_t));
-+   if (!path)
-+      return NULL;
-+
-+   wmemcpy(path, dir, dir_len);
-+   path[dir_len] = L'\\';
-+   wmemcpy(path + dir_len + 1, name, name_len + 1);
-+   return path;
-+}
-+
 +static bool
 +is_tmp_name(const wchar_t *name)
 +{
@@ -1050,31 +1481,29 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   return len >= 4 && wcscmp(&name[len - 4], L".tmp") == 0;
 +}
 +
-+/* Delete the oldest tenth (at least one) of the cache files of a directory
-+ * "<cache>\xx" and return the size that was freed, or 0 on any error.  The
-+ * age of a file is its last access time or its last write time, whichever is
-+ * newer (NTFS may not update the access time).
++/* Delete the oldest tenth (at least one) of the cache files of the directory
++ * "<cache>\xx" (index i) and return the size that was freed, or 0 on any
++ * error.  The age of a file is its last access time or its last write time,
++ * whichever is newer (NTFS may not update the access time).
 + */
 +static uint64_t
-+unlink_lru_files_from_directory(struct disk_cache *cache, const wchar_t *wdir)
++unlink_lru_files_from_directory(struct disk_cache *cache, unsigned i)
 +{
-+   wchar_t *pattern = join_wide_path(wdir, L"*");
-+   if (!pattern)
-+      return 0;
-+
-+   WIN32_FIND_DATAW fd;
-+   HANDLE find = FindFirstFileW(pattern, &fd);
-+   free(pattern);
-+   if (find == INVALID_HANDLE_VALUE)
-+      return 0;
-+
++   struct listing l = { open_subdir_for_listing(cache, i), malloc(DISK_CACHE_LIST_BUF),
++                        0, false, true };
 +   struct lru_file *files = NULL;
 +   size_t count = 0, capacity = 0;
++   uint64_t freed = 0;
 +
-+   do {
-+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
++   if (l.dir == INVALID_HANDLE_VALUE || !l.buf)
++      goto done;
++
++   FILE_FULL_DIR_INFO *info;
++   wchar_t name[MAX_PATH];
++   while (next_dir_entry(&l, &info, name)) {
++      if (info->FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
 +         continue;
-+      if (is_tmp_name(fd.cFileName))
++      if (is_tmp_name(name))
 +         continue;
 +
 +      if (count == capacity) {
@@ -1086,33 +1515,33 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +         capacity = new_capacity;
 +      }
 +
-+      wchar_t *path = join_wide_path(wdir, fd.cFileName);
-+      if (!path)
++      files[count].name = _wcsdup(name);
++      if (!files[count].name)
 +         break;
-+
-+      uint64_t atime = filetime_to_u64(fd.ftLastAccessTime);
-+      uint64_t mtime = filetime_to_u64(fd.ftLastWriteTime);
-+      files[count].path = path;
++      uint64_t atime = info->LastAccessTime.QuadPart;
++      uint64_t mtime = info->LastWriteTime.QuadPart;
 +      files[count].atime = MAX2(atime, mtime);
-+      files[count].size = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
++      files[count].size = info->EndOfFile.QuadPart;
 +      count++;
-+   } while (FindNextFileW(find, &fd));
-+   FindClose(find);
++   }
 +
-+   uint64_t freed = 0;
 +   if (count) {
 +      qsort(files, count, sizeof(*files), lru_file_compare);
 +
 +      size_t to_delete = count > 10 ? count / 10 : 1;
-+      for (size_t i = 0; i < to_delete; i++) {
-+         if (DeleteFileW(files[i].path))
-+            freed += account_size(files[i].size);
++      for (size_t k = 0; k < to_delete; k++) {
++         if (delete_relative(l.dir, files[k].name))
++            freed += account_size(files[k].size);
 +      }
 +   }
 +
-+   for (size_t i = 0; i < count; i++)
-+      free(files[i].path);
++done:
++   for (size_t k = 0; k < count; k++)
++      free(files[k].name);
 +   free(files);
++   free(l.buf);
++   if (l.dir != INVALID_HANDLE_VALUE)
++      CloseHandle(l.dir);
 +
 +   if (freed)
 +      p_atomic_add(&cache->size->value, -freed);
@@ -1132,20 +1561,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   uint64_t rand64 = rand_xorshift128plus(cache->seed_xorshift128plus);
 +
 +   for (unsigned i = 0; i < 256; i++) {
-+      char *dir_path;
-+      if (asprintf(&dir_path, "%s\\%02x", cache->path,
-+                   (unsigned)((rand64 + i) & 0xff)) < 0)
-+         return false;
-+
-+      wchar_t *wdir = wide_from_utf8(dir_path);
-+      free(dir_path);
-+      if (!wdir)
-+         return false;
-+
-+      uint64_t size = unlink_lru_files_from_directory(cache, wdir);
-+      free(wdir);
-+
-+      if (size)
++      if (unlink_lru_files_from_directory(cache, (unsigned)((rand64 + i) & 0xff)))
 +         return true;
 +   }
 +
@@ -1182,66 +1598,47 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   GetSystemTimeAsFileTime(&now_ft);
 +   uint64_t now = filetime_to_u64(now_ft);
 +
++   uint8_t *buf = malloc(DISK_CACHE_LIST_BUF);
++   if (!buf)
++      return;
++
 +   for (unsigned i = 0; i < 256; i++) {
-+      char *dir_path;
-+      if (asprintf(&dir_path, "%s\\%02x", cache->path, i) < 0)
++      struct listing l = { open_subdir_for_listing(cache, i), buf, 0, false, true };
++      if (l.dir == INVALID_HANDLE_VALUE)
 +         continue;
 +
-+      wchar_t *wdir = wide_from_utf8(dir_path);
-+      free(dir_path);
-+      if (!wdir)
-+         continue;
-+
-+      wchar_t *pattern = join_wide_path(wdir, L"*");
-+      if (!pattern) {
-+         free(wdir);
-+         continue;
-+      }
-+
-+      WIN32_FIND_DATAW fd;
-+      HANDLE find = FindFirstFileW(pattern, &fd);
-+      free(pattern);
-+      if (find == INVALID_HANDLE_VALUE) {
-+         free(wdir);
-+         continue;
-+      }
-+
-+      do {
-+         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
++      FILE_FULL_DIR_INFO *info;
++      wchar_t name[MAX_PATH];
++      while (next_dir_entry(&l, &info, name)) {
++         if (info->FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 +            continue;
 +
-+         uint64_t file_size = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
++         uint64_t file_size = info->EndOfFile.QuadPart;
 +
-+         if (is_tmp_name(fd.cFileName)) {
++         if (is_tmp_name(name)) {
 +            /* Remove the leftovers of a process that died while writing: no
 +             * writer holds the lock of such a file.  FILETIME is in units of
 +             * 100 ns.
 +             */
-+            if (now - filetime_to_u64(fd.ftLastWriteTime) >
++            if (now - (uint64_t)info->LastWriteTime.QuadPart >
 +                (uint64_t)DISK_CACHE_STALE_TMP_AGE * 10000000) {
-+               wchar_t *path = join_wide_path(wdir, fd.cFileName);
-+               if (path) {
-+                  HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
-+                                         DISK_CACHE_WIN_SHARE, NULL,
-+                                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-+                                         NULL);
-+                  if (h != INVALID_HANDLE_VALUE) {
-+                     if (try_lock_file(h))
-+                        DeleteFileW(path);
-+                     CloseHandle(h);
-+                  }
-+                  free(path);
++               HANDLE h = open_relative(l.dir, name, GENERIC_READ | GENERIC_WRITE | DELETE,
++                                        DISK_CACHE_WIN_SHARE, CACHE_FILE_OPEN, false, NULL);
++               if (h != INVALID_HANDLE_VALUE) {
++                  if (try_lock_file(h))
++                     delete_by_handle(h);
++                  CloseHandle(h);
 +               }
 +            }
 +            continue;
 +         }
 +
 +         total += account_size(file_size);
-+      } while (FindNextFileW(find, &fd));
++      }
 +
-+      FindClose(find);
-+      free(wdir);
++      CloseHandle(l.dir);
 +   }
++   free(buf);
 +
 +   p_atomic_set(&cache->size->value, total);
 +}
@@ -1249,18 +1646,21 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +void
 +disk_cache_evict_item(struct disk_cache *cache, char *filename)
 +{
-+   wchar_t *wpath = wide_from_utf8(filename);
++   wchar_t *name = relative_name(cache, filename);
 +   free(filename);
-+   if (!wpath)
++   if (!name)
 +      return;
 +
-+   WIN32_FILE_ATTRIBUTE_DATA data;
-+   if (GetFileAttributesExW(wpath, GetFileExInfoStandard, &data)) {
-+      uint64_t file_size = ((uint64_t)data.nFileSizeHigh << 32) | data.nFileSizeLow;
-+      delete_file_accounted(cache, wpath, file_size);
++   HANDLE file = open_relative(cache->dir_handle, name, FILE_READ_ATTRIBUTES | DELETE,
++                               DISK_CACHE_WIN_SHARE, CACHE_FILE_OPEN, false, NULL);
++   LARGE_INTEGER file_size;
++   if (file != INVALID_HANDLE_VALUE) {
++      if (GetFileSizeEx(file, &file_size) && delete_by_handle(file))
++         p_atomic_add(&cache->size->value, -(uint64_t)account_size(file_size.QuadPart));
++      CloseHandle(file);
 +   }
 +
-+   free(wpath);
++   free(name);
 +}
 +
 +void *
@@ -1272,11 +1672,11 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   bool drop = false;
 +   uint64_t drop_size = 0;
 +
-+   wchar_t *wpath = wide_from_utf8(filename);
++   wchar_t *wpath = relative_name(cache, filename);
 +   if (!wpath)
 +      goto done;
 +
-+   file = open_for_read(wpath);
++   file = open_for_read(cache, wpath);
 +   if (file == INVALID_HANDLE_VALUE)
 +      goto done;
 +
@@ -1291,6 +1691,18 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   drop_size = MAX2(file_size.QuadPart, 0);
 +   if (file_size.QuadPart <= 0 ||
 +       (uint64_t)file_size.QuadPart > DISK_CACHE_WIN_MAX_ENTRY_SIZE)
++      goto done;
++
++   /* The cache writes plain files with one name; anything else (a link, a
++    * file that has a second name elsewhere) is not an entry of this cache.
++    */
++   BY_HANDLE_FILE_INFORMATION info;
++   if (!GetFileInformationByHandle(file, &info)) {
++      drop = false;
++      goto done;
++   }
++   if ((info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
++       info.nNumberOfLinks > 1)
 +      goto done;
 +
 +   data = malloc(file_size.QuadPart);
@@ -1323,7 +1735,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   if (drop && wpath) {
 +      /* The handle is closed, so that the delete is not pending. */
 +      mesa_logd("disk cache: removing the invalid entry %s", filename);
-+      delete_file_accounted(cache, wpath, drop_size);
++      delete_file_accounted(cache, cache->dir_handle, wpath, drop_size);
 +   }
 +   free(wpath);
 +   free(filename);
@@ -1362,7 +1774,8 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   struct blob cache_blob;
 +   blob_init(&cache_blob);
 +
-+   wchar_t *wfilename = wide_from_utf8(filename);
++   HANDLE dir = dc_job->cache->dir_handle;
++   wchar_t *wfilename = relative_name(dc_job->cache, filename);
 +   if (!wfilename)
 +      goto done;
 +
@@ -1370,18 +1783,17 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +    * destination filename, (to prevent any readers from seeing a partially
 +    * written file).
 +    */
-+   char *filename_tmp = NULL;
-+   if (asprintf(&filename_tmp, "%s.tmp", filename) == -1)
-+      goto done;
-+   wfilename_tmp = wide_from_utf8(filename_tmp);
-+   free(filename_tmp);
++   size_t name_len = wcslen(wfilename);
++   wfilename_tmp = malloc((name_len + 5) * sizeof(wchar_t));
 +   if (!wfilename_tmp)
 +      goto done;
++   wmemcpy(wfilename_tmp, wfilename, name_len);
++   wmemcpy(wfilename_tmp + name_len, L".tmp", 5);
 +
 +   /* The file is not truncated before it is locked: it may be in use. */
-+   file = CreateFileW(wfilename_tmp, GENERIC_READ | GENERIC_WRITE,
-+                      DISK_CACHE_WIN_SHARE, NULL, OPEN_ALWAYS,
-+                      FILE_ATTRIBUTE_NORMAL, NULL);
++   const ACCESS_MASK access = GENERIC_READ | GENERIC_WRITE | DELETE;
++   file = open_relative(dir, wfilename_tmp, access, DISK_CACHE_WIN_SHARE,
++                        CACHE_FILE_OPEN_IF, false, NULL);
 +
 +   /* Make the two-character subdirectory within the cache as needed. */
 +   if (file == INVALID_HANDLE_VALUE) {
@@ -1390,9 +1802,8 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +
 +      make_cache_file_directory(dc_job->cache, dc_job->key);
 +
-+      file = CreateFileW(wfilename_tmp, GENERIC_READ | GENERIC_WRITE,
-+                         DISK_CACHE_WIN_SHARE, NULL, OPEN_ALWAYS,
-+                         FILE_ATTRIBUTE_NORMAL, NULL);
++      file = open_relative(dir, wfilename_tmp, access, DISK_CACHE_WIN_SHARE,
++                           CACHE_FILE_OPEN_IF, false, NULL);
 +      if (file == INVALID_HANDLE_VALUE)
 +         goto done;
 +   }
@@ -1410,9 +1821,12 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +    * case, we don't do anything more, (to ensure the size accounting of the
 +    * cache doesn't get off).
 +    */
-+   if (GetFileAttributesW(wfilename) != INVALID_FILE_ATTRIBUTES) {
-+      /* The handle keeps the file alive; the delete completes at the close. */
-+      DeleteFileW(wfilename_tmp);
++   HANDLE existing = open_relative(dir, wfilename, FILE_READ_ATTRIBUTES, DISK_CACHE_WIN_SHARE,
++                                   CACHE_FILE_OPEN, false, NULL);
++   if (existing != INVALID_HANDLE_VALUE) {
++      CloseHandle(existing);
++      /* The delete completes at the close of the handle. */
++      delete_by_handle(file);
 +      goto done;
 +   }
 +
@@ -1421,7 +1835,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +    * process.
 +    */
 +   if (!create_cache_item_header_and_blob(dc_job, &cache_blob)) {
-+      DeleteFileW(wfilename_tmp);
++      delete_by_handle(file);
 +      goto done;
 +   }
 +
@@ -1429,16 +1843,17 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   LARGE_INTEGER zero = { 0 };
 +   if (!SetFilePointerEx(file, zero, NULL, FILE_BEGIN) || !SetEndOfFile(file) ||
 +       !write_all(file, cache_blob.data, cache_blob.size)) {
-+      DeleteFileW(wfilename_tmp);
++      delete_by_handle(file);
 +      goto done;
 +   }
 +
-+   /* Rename the file into place while the lock is held.  The target does not
-+    * exist, and MOVEFILE_REPLACE_EXISTING is not given, so a writer that came
-+    * in between does not make the size accounting wrong.
++   /* Rename the file into place while the lock is held, relative to the
++    * cache directory.  The target does not exist, and an existing file is
++    * never replaced, so a writer that came in between does not make the size
++    * accounting wrong.
 +    */
-+   if (!MoveFileExW(wfilename_tmp, wfilename, 0)) {
-+      DeleteFileW(wfilename_tmp);
++   if (!rename_relative(file, dir, wfilename)) {
++      delete_by_handle(file);
 +      goto done;
 +   }
 +
@@ -1471,48 +1886,68 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   }
 +}
 +
-+/* Determine path for cache based on the first defined name as follows:
++/* The cache directory of the trust level of this process (see "Trust
++ * levels"), as an absolute path:
 + *
-+ *   %MESA_SHADER_CACHE_DIR%\mesa_shader_cache
-+ *   %LOCALAPPDATA%\Mesa\shader_cache
-+ *   %USERPROFILE%\AppData\Local\Mesa\shader_cache
++ *   MEDIUM: %MESA_SHADER_CACHE_DIR%\mesa_shader_cache
++ *           %LOCALAPPDATA%\Mesa\shader_cache
++ *           %USERPROFILE%\AppData\Local\Mesa\shader_cache
++ *   HIGH:   %LOCALAPPDATA%\Mesa\shader_cache_high
++ *           %USERPROFILE%\AppData\Local\Mesa\shader_cache_high
 + *
-+ * Only DISK_CACHE_MULTI_FILE is implemented on this platform: NULL is
-+ * returned for the other types.
-+ *
-+ * If the mkdir param is set we create the directory if it doesn't already
-+ * exist, if it does not exist and the param is false NULL will be returned.
++ * NULL for the other levels.  The variables only choose where the directory
++ * is; whether it may be used is decided by open_cache_dir().
 + */
 +static const char *
-+generate_cache_dir(void *mem_ctx, const char *cache_dir_name_custom,
-+                   enum disk_cache_type cache_type, bool mkdir)
++generate_cache_dir(void *mem_ctx, enum cache_trust trust)
 +{
-+   if (cache_type != DISK_CACHE_MULTI_FILE || cache_dir_name_custom)
-+      return NULL;
++   const char *path = NULL;
 +
-+   const char *path = getenv_utf8(mem_ctx, "MESA_SHADER_CACHE_DIR");
-+   if (path)
-+      return concatenate_and_mkdir(mem_ctx, path, CACHE_DIR_NAME, mkdir);
-+
-+   path = getenv_utf8(mem_ctx, "LOCALAPPDATA");
-+   if (!path) {
-+      const char *profile = getenv_utf8(mem_ctx, "USERPROFILE");
-+      if (!profile)
-+         return NULL;
-+
-+      path = concatenate_and_mkdir(mem_ctx, profile, "AppData", mkdir);
-+      if (!path)
-+         return NULL;
-+      path = concatenate_and_mkdir(mem_ctx, path, "Local", mkdir);
-+      if (!path)
-+         return NULL;
++   if (trust == CACHE_TRUST_MEDIUM) {
++      path = getenv_utf8(mem_ctx, "MESA_SHADER_CACHE_DIR");
++      if (path)
++         path = ralloc_asprintf(mem_ctx, "%s\\%s", path, CACHE_DIR_NAME);
 +   }
 +
-+   path = concatenate_and_mkdir(mem_ctx, path, "Mesa", mkdir);
++   if (!path && trust != CACHE_TRUST_NONE) {
++      const char *base = getenv_utf8(mem_ctx, "LOCALAPPDATA");
++      if (!base) {
++         const char *profile = getenv_utf8(mem_ctx, "USERPROFILE");
++         if (!profile)
++            return NULL;
++         base = ralloc_asprintf(mem_ctx, "%s\\AppData\\Local", profile);
++      }
++      if (base)
++         path = ralloc_asprintf(mem_ctx, "%s\\Mesa\\%s", base,
++                                trust == CACHE_TRUST_HIGH ? "shader_cache_high" :
++                                                            "shader_cache");
++   }
 +   if (!path)
 +      return NULL;
 +
-+   return concatenate_and_mkdir(mem_ctx, path, "shader_cache", mkdir);
++   /* "." and ".." are resolved and separators made single, so that every
++    * name between two separators is a directory that open_cache_dir() opens.
++    */
++   wchar_t *wpath = wide_from_utf8(path);
++   if (!wpath)
++      return NULL;
++   wchar_t full[MAX_PATH];
++   DWORD len = GetFullPathNameW(wpath, MAX_PATH, full, NULL);
++   free(wpath);
++   if (len == 0 || len >= MAX_PATH)
++      return path; /* refused by the length check of the caller */
++   while (len > 3 && full[len - 1] == L'\\')
++      full[--len] = L'\0';
++
++   return utf8_from_wide(mem_ctx, full);
++}
++
++static void
++report_unusable_dir(const char *path, const char *why)
++{
++   static uint32_t reported;
++   if (!p_atomic_xchg(&reported, true))
++      fprintf(stderr, "Cannot use %s for shader cache (%s)---disabling.\n", path, why);
 +}
 +
 +const char *
@@ -1522,74 +1957,59 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +                              enum disk_cache_type cache_type,
 +                              bool mkdir)
 +{
-+   const char *path = generate_cache_dir(mem_ctx, cache_dir_name_custom,
-+                                         cache_type, mkdir);
++   if (cache_type != DISK_CACHE_MULTI_FILE || cache_dir_name_custom)
++      return NULL;
++
++   TOKEN_USER *user = NULL;
++   enum cache_trust trust = get_cache_trust(&user);
++   free(user);
++   const char *path = generate_cache_dir(mem_ctx, trust);
 +   if (!path)
 +      return NULL;
 +
-+   /* The paths are not opened with the \\?\ prefix: with a directory so long
-+    * that "\xx\<62 hex digits>.tmp" does not fit in MAX_PATH no entry could
-+    * ever be stored, so do not pretend the cache works.
++   /* The names below the cache directory are kept short of MAX_PATH as a
++    * whole, as the other platforms do: with a directory so long that
++    * "\xx\<62 hex digits>.tmp" does not fit no entry could ever be stored,
++    * so do not pretend the cache works.
 +    */
 +   if (strlen(path) + 1 + 2 + 1 + 62 + 4 >= MAX_PATH) {
-+      static uint32_t reported_long;
-+      if (!p_atomic_xchg(&reported_long, true))
-+         fprintf(stderr, "Cannot use %s for shader cache (path too long)"
-+                         "---disabling.\n", path);
++      report_unusable_dir(path, "path too long");
 +      return NULL;
 +   }
 +
-+   /* A cache directory that somebody else created (and so owns, and can give
-+    * anybody access to) is not used: the entries are executed as code.
++   /* The directory is opened, created and checked when the cache maps its
++    * index (disk_cache_mmap_cache_index()), which keeps its handle.
 +    */
-+   wchar_t *wpath = wide_from_utf8(path);
-+   bool owned = wpath && dir_is_owned_by_current_user(wpath);
-+   free(wpath);
-+   if (!owned) {
-+      static uint32_t reported;
-+      if (!p_atomic_xchg(&reported, true))
-+         fprintf(stderr, "Cannot use %s for shader cache (not owned by the "
-+                         "current user)---disabling.\n", path);
-+      return NULL;
-+   }
-+
 +   return path;
 +}
 +
++/* The directory is not open yet when the common code calls this: the marker
++ * is touched by disk_cache_mmap_cache_index(), relative to the checked
++ * directory.
++ */
 +void
 +disk_cache_touch_cache_user_marker(char *path)
 +{
-+   char *marker_path = NULL;
-+   if (asprintf(&marker_path, "%s\\marker", path) == -1)
-+      return;
++}
 +
-+   wchar_t *wpath = wide_from_utf8(marker_path);
-+   free(marker_path);
-+   if (!wpath)
-+      return;
-+
-+   WIN32_FILE_ATTRIBUTE_DATA data;
++static void
++touch_marker(struct disk_cache *cache)
++{
 +   FILETIME now_ft;
 +   GetSystemTimeAsFileTime(&now_ft);
 +
-+   if (!GetFileAttributesExW(wpath, GetFileExInfoStandard, &data)) {
-+      HANDLE file = CreateFileW(wpath, GENERIC_WRITE, DISK_CACHE_WIN_SHARE,
-+                                NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-+                                NULL);
-+      if (file != INVALID_HANDLE_VALUE)
-+         CloseHandle(file);
-+   } else if (filetime_to_u64(now_ft) - filetime_to_u64(data.ftLastWriteTime) >
-+              (uint64_t)60 * 60 * 24 * 10000000 /* One day */) {
-+      HANDLE file = CreateFileW(wpath, FILE_WRITE_ATTRIBUTES,
-+                                DISK_CACHE_WIN_SHARE, NULL, OPEN_EXISTING,
-+                                FILE_ATTRIBUTE_NORMAL, NULL);
-+      if (file != INVALID_HANDLE_VALUE) {
-+         SetFileTime(file, NULL, NULL, &now_ft);
-+         CloseHandle(file);
-+      }
-+   }
++   HANDLE file = open_relative(cache->dir_handle, L"marker",
++                               FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
++                               DISK_CACHE_WIN_SHARE, CACHE_FILE_OPEN_IF, false, NULL);
++   if (file == INVALID_HANDLE_VALUE)
++      return;
 +
-+   free(wpath);
++   FILE_BASIC_INFO info;
++   if (GetFileInformationByHandleEx(file, FileBasicInfo, &info, sizeof(info)) &&
++       filetime_to_u64(now_ft) - (uint64_t)info.LastWriteTime.QuadPart >
++       (uint64_t)60 * 60 * 24 * 10000000 /* One day */)
++      SetFileTime(file, NULL, NULL, &now_ft);
++   CloseHandle(file);
 +}
 +
 +bool
@@ -1599,14 +2019,28 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   HANDLE mapping = NULL;
 +   bool mapped = false;
 +
-+   char *path = ralloc_asprintf(mem_ctx, "%s\\index", cache->path);
-+   wchar_t *wpath = path ? wide_from_utf8(path) : NULL;
-+   if (wpath == NULL)
-+      goto path_fail;
++   /* Open, create and check the cache directory (see "Trust levels"); every
++    * file below is opened relative to its handle.
++    */
++   TOKEN_USER *user = NULL;
++   enum cache_trust trust = get_cache_trust(&user);
++   wchar_t *wdir = wide_from_utf8(cache->path);
++   const char *wrong = "no trust level";
++   HANDLE dir = INVALID_HANDLE_VALUE;
++   if (trust != CACHE_TRUST_NONE && wdir)
++      wrong = open_cache_dir(wdir, trust, user->User.Sid, true, &dir);
++   free(wdir);
++   free(user);
++   if (wrong) {
++      report_unusable_dir(cache->path, wrong);
++      return false;
++   }
++   cache->dir_handle = dir;
 +
-+   file = CreateFileW(wpath, GENERIC_READ | GENERIC_WRITE,
-+                      DISK_CACHE_WIN_SHARE, NULL, OPEN_ALWAYS,
-+                      FILE_ATTRIBUTE_NORMAL, NULL);
++   touch_marker(cache);
++
++   file = open_relative(dir, L"index", GENERIC_READ | GENERIC_WRITE, DISK_CACHE_WIN_SHARE,
++                        CACHE_FILE_OPEN_IF, false, NULL);
 +   if (file == INVALID_HANDLE_VALUE)
 +      goto path_fail;
 +
@@ -1655,7 +2089,10 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +      CloseHandle(mapping);
 +   if (file != INVALID_HANDLE_VALUE)
 +      CloseHandle(file);
-+   free(wpath);
++   if (!mapped) {
++      CloseHandle(cache->dir_handle);
++      cache->dir_handle = NULL;
++   }
 +
 +   return mapped;
 +}
@@ -1667,11 +2104,13 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +      UnmapViewOfFile(cache->index_mmap);
 +   if (cache->index_mapping)
 +      CloseHandle(cache->index_mapping);
++   if (cache->dir_handle)
++      CloseHandle(cache->dir_handle);
 +}
  
  #else
  
-@@ -624,88 +1992,6 @@
+@@ -624,88 +2415,6 @@
        p_atomic_add(&cache->size->value, - (uint64_t)sb.st_blocks * 512);
  }
  
@@ -1760,7 +2199,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  void *
  disk_cache_load_item(struct disk_cache *cache, char *filename, size_t *size)
  {
-@@ -769,82 +2055,6 @@
+@@ -769,82 +2478,6 @@
     return filename;
  }
  
@@ -1843,7 +2282,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  void
  disk_cache_write_item_to_disk(struct disk_cache_put_job *dc_job,
                                char *filename)
-@@ -1076,46 +2286,6 @@
+@@ -1076,46 +2709,6 @@
     return path;
  }
  
@@ -1892,7 +2331,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
                           size_t *size)
 diff -ru a/src/util/disk_cache_os.h b/src/util/disk_cache_os.h
 --- a/src/util/disk_cache_os.h	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/disk_cache_os.h	2026-11-14 07:41:17.963167005 +0000
++++ b/src/util/disk_cache_os.h	2026-11-29 14:07:07.168256004 +0000
 @@ -27,15 +27,14 @@
  #include "util/u_queue.h"
  #include "util/disk_cache.h"
@@ -1926,28 +2365,32 @@ diff -ru a/src/util/disk_cache_os.h b/src/util/disk_cache_os.h
  
     enum disk_cache_type type;
  
-@@ -78,6 +79,10 @@
+@@ -78,6 +79,15 @@
     uint8_t *index_mmap;
     uint8_t *index_reserve;
     size_t index_reserve_size;
 +#if DETECT_OS_WINDOWS
 +   /* The file mapping object (a HANDLE) behind index_mmap. */
 +   void *index_mapping;
++
++   /* The cache directory (a HANDLE), checked when it was opened: every file
++    * of the cache is opened relative to it, never by its path.
++    */
++   void *dir_handle;
 +#endif
  
     /* Pointer to total size of all objects in cache (within index_mmap) */
     p_atomic_uint64_t *size;
-@@ -197,6 +202,4 @@
+@@ -197,6 +207,4 @@
  }
  #endif
  
 -#endif
 -
  #endif /* DISK_CACHE_OS_H */
-Only in b/src/util/format: __pycache__
 diff -ru a/src/util/u_queue.c b/src/util/u_queue.c
 --- a/src/util/u_queue.c	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/u_queue.c	2026-11-14 07:41:17.963355134 +0000
++++ b/src/util/u_queue.c	2026-11-29 13:14:44.411110095 +0000
 @@ -67,6 +67,17 @@
  {
     struct util_queue *iter;
@@ -1968,7 +2411,7 @@ diff -ru a/src/util/u_queue.c b/src/util/u_queue.c
     LIST_FOR_EACH_ENTRY(iter, &queue_list, head) {
 diff -ru a/src/util/u_thread.c b/src/util/u_thread.c
 --- a/src/util/u_thread.c	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/u_thread.c	2026-11-14 07:41:17.963525812 +0000
++++ b/src/util/u_thread.c	2026-11-29 13:14:44.411297038 +0000
 @@ -219,6 +219,7 @@
  {
     barrier->count = count;
@@ -2011,7 +2454,7 @@ diff -ru a/src/util/u_thread.c b/src/util/u_thread.c
  #endif
 diff -ru a/src/util/u_thread.h b/src/util/u_thread.h
 --- a/src/util/u_thread.h	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/u_thread.h	2026-11-14 07:41:17.963651701 +0000
++++ b/src/util/u_thread.h	2026-11-29 13:14:44.411458073 +0000
 @@ -125,6 +125,7 @@
  typedef struct {
     unsigned count;
@@ -2020,6 +2463,3 @@ diff -ru a/src/util/u_thread.h b/src/util/u_thread.h
     uint64_t sequence;
     mtx_t mutex;
     cnd_t condvar;
-Only in b/subprojects: packagecache
-Only in b/subprojects: .wraplock
-Only in b/subprojects: zlib-1.3.1
