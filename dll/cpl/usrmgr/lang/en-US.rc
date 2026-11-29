@@ -205,6 +205,12 @@ BEGIN
     IDS_CPLDESCRIPTION "Manages users and groups."
 END
 
+/* Only here: the other languages use this text until they are translated */
+STRINGTABLE
+BEGIN
+    IDS_AUTOLOGON_NEEDS_PASSWORD "Automatic logon needs the password of the account, and no password is stored for it. Automatic logon can be set up when the system is installed."
+END
+
 STRINGTABLE
 BEGIN
     IDS_NAME "Name"
