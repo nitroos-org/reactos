@@ -94,6 +94,7 @@ list(APPEND SOURCE
     PathArcRobustness.c
     PolyPatBlt.c
     PolygonRegionBound.c
+    ProcessSetupFailure.c
     PolygonClipInvariance.c
     Rectangle.c
     RegionAllocFailure.c

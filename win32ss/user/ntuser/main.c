@@ -261,6 +261,87 @@ UserProcessDestroy(PEPROCESS Process)
     return STATUS_SUCCESS;
 }
 
+#if DBG
+/* Failure injection for the win32k setup of a child process (GDI_DBG_ESCAPE_FAIL_PROCESS_SETUP), under the USER lock */
+static HANDLE gDbgSetupFailParent;
+static LONG gDbgSetupFailAllowed;
+static ULONG gDbgSetupFailStage;
+static BOOLEAN gDbgSetupFailArmed;
+static BOOLEAN gDbgSetupFailFired;
+static HANDLE gDbgSetupFailVictim;
+
+INT
+FASTCALL
+UserDbgArmProcessSetupFailure(
+    _In_reads_bytes_opt_(cjIn) PVOID pvIn,
+    _In_ INT cjIn)
+{
+    GDI_DBG_PROCESS_SETUP_FAILURE Input;
+    INT iRet;
+
+    if (!pvIn || cjIn != sizeof(Input))
+        return -1;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pvIn, sizeof(Input), 1);
+        Input = *(GDI_DBG_PROCESS_SETUP_FAILURE *)pvIn;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return -1);
+    }
+    _SEH2_END;
+
+    if (Input.Stage > 1)
+        return -1;
+
+    UserEnterExclusive();
+    /* Returns 2 when a failure was injected since the previous arming, else 1 */
+    iRet = gDbgSetupFailFired ? 2 : 1;
+    gDbgSetupFailFired = FALSE;
+    gDbgSetupFailArmed = (Input.Allowed >= 0);
+    gDbgSetupFailAllowed = Input.Allowed;
+    gDbgSetupFailStage = Input.Stage;
+    gDbgSetupFailParent = PsGetCurrentProcessId();
+    gDbgSetupFailVictim = NULL;
+    UserLeave();
+
+    return iRet;
+}
+
+/* TRUE if the setup of this child process fails at this stage. The first child to get there is the victim: its
+   setup fails every time it is tried (each call into win32k tries it again), until the injection is disarmed */
+static
+BOOLEAN
+UserDbgFailProcessSetup(PEPROCESS Process, ULONG Stage)
+{
+    if (!gDbgSetupFailArmed || gDbgSetupFailStage != Stage)
+        return FALSE;
+
+    if (gDbgSetupFailVictim)
+        return Process->UniqueProcessId == gDbgSetupFailVictim;
+
+    if (Process->InheritedFromUniqueProcessId != gDbgSetupFailParent)
+        return FALSE;
+
+    if (gDbgSetupFailAllowed > 0)
+    {
+        gDbgSetupFailAllowed--;
+        return FALSE;
+    }
+
+    gDbgSetupFailVictim = Process->UniqueProcessId;
+    gDbgSetupFailFired = TRUE;
+    ERR_CH(UserProcess, "Injected failure of the win32k setup of PID:0x%lx\n",
+           HandleToUlong(Process->UniqueProcessId));
+    return TRUE;
+}
+#define USER_DBG_FAIL_PROCESS_SETUP(Process, Stage) UserDbgFailProcessSetup(Process, Stage)
+#else
+#define USER_DBG_FAIL_PROCESS_SETUP(Process, Stage) FALSE
+#endif
+
 NTSTATUS
 InitProcessCallback(PEPROCESS Process)
 {
@@ -277,6 +358,9 @@ InitProcessCallback(PEPROCESS Process)
     }
     // if (ppiCurrent->W32PF_flags & W32PF_PROCESSCONNECTED)
         // return STATUS_ALREADY_WIN32;
+
+    if (USER_DBG_FAIL_PROCESS_SETUP(Process, 0))
+        return STATUS_NO_MEMORY;
 
     /* Allocate a new Win32 process info */
     Status = AllocW32Process(Process, &ppiCurrent);
@@ -316,6 +400,8 @@ InitProcessCallback(PEPROCESS Process)
 
     /* Initialize GDI process info */
     Status = GdiProcessCreate(Process);
+    if (NT_SUCCESS(Status) && USER_DBG_FAIL_PROCESS_SETUP(Process, 1))
+        Status = STATUS_NO_MEMORY;
     if (!NT_SUCCESS(Status))
     {
         ERR_CH(UserProcess, "GdiProcessCreate failed, Status 0x%08lx\n", Status);

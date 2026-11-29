@@ -249,6 +249,7 @@ extern void func_RtlQueryPerformanceCounter(void);
 extern void func_RtlQueryTimeZoneInformation(void);
 extern void func_RtlSetTimeZoneInformation(void);
 extern void func_RtlReAllocateHeap(void);
+extern void func_RtlRegisterWaitThread(void);
 extern void func_RtlRemovePrivileges(void);
 extern void func_RtlSRWLock(void);
 extern void func_RtlSRWLockStress(void);
@@ -557,6 +558,7 @@ const struct test winetest_testlist[] =
     { "RtlQueryTimeZoneInformation",    func_RtlQueryTimeZoneInformation },
     { "RtlSetTimeZoneInformation",      func_RtlSetTimeZoneInformation },
     { "RtlReAllocateHeap",              func_RtlReAllocateHeap },
+    { "RtlRegisterWaitThread",          func_RtlRegisterWaitThread },
     { "RtlRemovePrivileges",            func_RtlRemovePrivileges },
     { "RtlRetrieveNtUserPfn",         func_RtlRetrieveNtUserPfn },
     { "RtlSRWLock",                     func_RtlSRWLock },

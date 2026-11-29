@@ -236,7 +236,11 @@ RtlpAttachWait(PRTLP_WAIT Wait)
     ULONG i;
 
     /* A thread with room, and not waiting for this handle already: NtWaitForMultipleObjects does not
-       take the same handle twice */
+       take the same handle twice. A wait that was cancelled does not count: it is still on its thread
+       until the thread wakes up and takes it off (RtlDeregisterWaitEx wakes it), which happens before
+       the thread waits again, so the new wait never meets it in a call. Counting it sent the next wait
+       on the same handle to a new wait thread, and one that came after the old wait was gone to the
+       first thread again: two waits registered one after the other ran on different wait threads */
     for (Entry = WaitThreads.Flink; Entry != &WaitThreads; Entry = Entry->Flink)
     {
         Thread = CONTAINING_RECORD(Entry, RTLP_WAIT_THREAD, Link);
@@ -244,7 +248,7 @@ RtlpAttachWait(PRTLP_WAIT Wait)
             continue;
         for (i = 0; i < Thread->Count; i++)
         {
-            if (Thread->Waits[i]->Object == Wait->Object)
+            if (Thread->Waits[i]->Object == Wait->Object && !Thread->Waits[i]->Stopped)
                 break;
         }
         if (i < Thread->Count)
