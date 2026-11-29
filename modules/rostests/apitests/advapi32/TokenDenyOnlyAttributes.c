@@ -114,6 +114,24 @@ START_TEST(TokenDenyOnlyAttributes)
         }
     }
 
+    /* enabling a deny-only group fails with ERROR_CANT_ENABLE_DENY_ONLY (629, the documented constant:
+     * verify on the Windows reference with this very test) */
+    {
+        TOKEN_GROUPS Enable;
+        BOOL Ret;
+
+        Enable.GroupCount = 1;
+        Enable.Groups[0].Sid = EveryoneBuffer;
+        Enable.Groups[0].Attributes = SE_GROUP_ENABLED;
+        SetLastError(0xdeadbeef);
+        Ret = AdjustTokenGroups(hFirst, FALSE, &Enable, 0, NULL, NULL);
+        ok(!Ret && GetLastError() == ERROR_CANT_ENABLE_DENY_ONLY,
+           "enabling a deny-only group: %d, error %lu, expected 0 and %u\n",
+           Ret, GetLastError(), ERROR_CANT_ENABLE_DENY_ONLY);
+        if (GroupAttributes(hFirst, EveryoneBuffer, &After))
+            ok(After == SE_GROUP_USE_FOR_DENY_ONLY, "Everyone after the refused enable: attributes 0x%lx\n", After);
+    }
+
     CloseHandle(hFirst);
     CloseHandle(hToken);
 }
