@@ -600,6 +600,10 @@ GDIOBJ_AllocateObject(UCHAR objt, ULONG cjSize, FLONG fl)
 #if DBG_ENABLE_GDIOBJ_BACKTRACES
     DbgCaptureStackBackTace(pobj->apvBackTrace, 1, GDI_OBJECT_STACK_LEVELS);
 #endif /* GDI_DEBUG */
+#if DBG
+    if (objt == GDIObjType_RGN_TYPE)
+        InterlockedIncrement(&glDbgRegionCount);
+#endif
 
     return pobj;
 }
@@ -614,6 +618,10 @@ GDIOBJ_vFreeObject(POBJ pobj)
 
     /* Get the object type */
     objt = ((ULONG_PTR)pobj->hHmgr >> 16) & 0x1f;
+#if DBG
+    if (objt == GDIObjType_RGN_TYPE)
+        InterlockedDecrement(&glDbgRegionCount);
+#endif
 
     /* Check if we have a delete procedure (for C++ based objects) */
     if (apfnDelete[objt] != NULL)

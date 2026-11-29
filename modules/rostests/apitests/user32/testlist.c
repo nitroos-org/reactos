@@ -169,6 +169,7 @@ extern void func_RedirGlassKeep(void);
 extern void func_RedirPresent(void);
 extern void func_RedirScroll(void);
 extern void func_RedrawWindow(void);
+extern void func_RedrawWindowThreadEnd(void);
 extern void func_RegisterHotKey(void);
 extern void func_RegisterClassEx(void);
 extern void func_SaveBits(void);
@@ -408,6 +409,7 @@ const struct test winetest_testlist[] =
     { "RedirPresent", func_RedirPresent },
     { "RedirScroll", func_RedirScroll },
     { "RedrawWindow", func_RedrawWindow },
+    { "RedrawWindowThreadEnd", func_RedrawWindowThreadEnd },
     { "RegisterHotKey", func_RegisterHotKey },
     { "RegisterClassEx", func_RegisterClassEx },
     { "SaveBits", func_SaveBits },

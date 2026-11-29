@@ -1077,6 +1077,16 @@ co_UserRedrawWindow(
    }
 
    /*
+    * The temporary region is not needed any more. Free it before the paint below: that paint calls
+    * into user mode, and a thread that ends there never comes back to free it.
+    */
+   if (TmpRgn > PRGN_WINDOW)
+   {
+      REGION_Delete(TmpRgn);
+   }
+   TmpRgn = NULL;
+
+   /*
     * Step 4.
     * Repaint and erase windows if needed.
     */
@@ -1093,15 +1103,6 @@ co_UserRedrawWindow(
       UserSyncAndPaintWindows(Window, Flags);
    }
 
-   /*
-    * Step 5.
-    * Cleanup ;-)
-    */
-
-   if (TmpRgn > PRGN_WINDOW)
-   {
-      REGION_Delete(TmpRgn);
-   }
    TRACE("co_UserRedrawWindow exit\n");
 
    return TRUE;

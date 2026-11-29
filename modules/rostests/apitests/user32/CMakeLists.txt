@@ -140,6 +140,7 @@ list(APPEND SOURCE
     RedirPresent.c
     RedirScroll.c
     RedrawWindow.c
+    RedrawWindowThreadEnd.c
     RegisterClassEx.c
     RegisterHotKey.c
     SaveBits.c
