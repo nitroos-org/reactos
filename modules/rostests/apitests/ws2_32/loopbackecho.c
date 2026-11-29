@@ -21,13 +21,17 @@ static
 BOOL
 MakePair(
     _Out_ SOCKET *Client,
-    _Out_ SOCKET *Server)
+    _Out_ SOCKET *Server,
+    _In_ INT ReceiveBuffer)
 {
     SOCKET Listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     struct sockaddr_in Address;
     INT Length = sizeof(Address);
 
     *Client = *Server = INVALID_SOCKET;
+    /* 0: the default, with the receive window that follows the reader */
+    if (ReceiveBuffer != 0 && Listener != INVALID_SOCKET)
+        setsockopt(Listener, SOL_SOCKET, SO_RCVBUF, (PCHAR)&ReceiveBuffer, sizeof(ReceiveBuffer));
     ZeroMemory(&Address, sizeof(Address));
     Address.sin_family = AF_INET;
     Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -41,6 +45,8 @@ MakePair(
         return FALSE;
     }
     *Client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (ReceiveBuffer != 0)
+        setsockopt(*Client, SOL_SOCKET, SO_RCVBUF, (PCHAR)&ReceiveBuffer, sizeof(ReceiveBuffer));
     if (connect(*Client, (struct sockaddr *)&Address, sizeof(Address)) != 0)
     {
         ok(0, "connect failed, error %d\n", WSAGetLastError());
@@ -62,7 +68,7 @@ TestRecvTakesWhatIsQueued(VOID)
     ULONG Available = 0, Tick, Timeout = 5000;
     INT Sent, Length, Round;
 
-    if (!MakePair(&Client, &Server))
+    if (!MakePair(&Client, &Server, 0))
         return;
     setsockopt(Server, SOL_SOCKET, SO_RCVTIMEO, (PCHAR)&Timeout, sizeof(Timeout));
     FillMemory(Buffer, sizeof(Buffer), 0x5A);
@@ -106,6 +112,8 @@ TestRecvTakesWhatIsQueued(VOID)
 typedef struct
 {
     SOCKET Socket;
+    volatile LONG Read; /* bytes the echo thread has received so far */
+    ULONG LagMs;        /* the echo thread sleeps this long after every 16 chunks (a reader that lags), 0: never */
 } ECHO_CONTEXT;
 
 static
@@ -117,9 +125,13 @@ EchoThread(
     ECHO_CONTEXT *Context = Parameter;
     static UCHAR Buffer[CHUNK];
     INT Length, Offset, Written;
+    ULONG Count = 0;
 
     while ((Length = recv(Context->Socket, (PCHAR)Buffer, sizeof(Buffer), 0)) > 0)
     {
+        InterlockedExchangeAdd(&Context->Read, Length);
+        if (Context->LagMs != 0 && ++Count % 16 == 0)
+            Sleep(Context->LagMs);
         for (Offset = 0; Offset < Length; Offset += Written)
         {
             Written = send(Context->Socket, (PCHAR)Buffer + Offset, Length - Offset, 0);
@@ -133,11 +145,21 @@ EchoThread(
 typedef struct
 {
     SOCKET Socket;
+    ECHO_CONTEXT *Echo;
     ULONGLONG Total;
+    ULONG Lead; /* the sender stays at most this many bytes ahead of the echo thread, 0: it does not wait */
     INT Result;
     ULONGLONG MaxUnread;
     volatile LONG Done;
 } EXCHANGE_CONTEXT;
+
+/* With a default socket the receive window of the connection is 2 MB and doubles while the reader is slower
+ * than the sender (as on Windows), so how much a sender that does not wait pushes in depends on how long the
+ * echo thread is off the CPU: on a loaded 2 CPU system the unread data was 3 to 9 MB although every recv
+ * returned what was ready. The exchange on default sockets therefore keeps the sender this far ahead of what
+ * the echo thread has received; what is left to measure is the data that came back and that the reading
+ * thread has not taken. */
+#define EXCHANGE_LEAD (4 * CHUNK)
 
 /* The exchange of a program that sends one chunk and then reads what is ready, once */
 static
@@ -154,11 +176,24 @@ ExchangeThread(
     while (Received < Context->Total)
     {
         fd_set Set;
-        struct timeval Timeout = { Sent < Context->Total ? 0 : 20, 0 };
+        struct timeval Timeout = { 0, 0 };
         INT Length;
 
         if (Sent < Context->Total)
         {
+            ULONG Wait = GetTickCount();
+
+            while (Context->Lead != 0 && Sent - (ULONG)Context->Echo->Read > Context->Lead)
+            {
+                if (GetTickCount() - Wait > 20000)
+                    break;
+                Sleep(1);
+            }
+            if (Context->Lead != 0 && Sent - (ULONG)Context->Echo->Read > Context->Lead)
+            {
+                Context->Result = 4;
+                break;
+            }
             Length = send(Context->Socket, (PCHAR)SendBuffer, CHUNK, 0);
             if (Length <= 0)
             {
@@ -169,6 +204,10 @@ ExchangeThread(
             if (Sent - Received > Context->MaxUnread)
                 Context->MaxUnread = Sent - Received;
         }
+        /* Once everything is sent the rest of the echo is waited for (it was not before: the last chunk
+         * sent was looked for at once and a slow echo thread counted as a stall) */
+        if (Sent >= Context->Total)
+            Timeout.tv_sec = 20;
         FD_ZERO(&Set);
         FD_SET(Context->Socket, &Set);
         if (select(0, &Set, NULL, NULL, &Timeout) > 0)
@@ -193,7 +232,11 @@ ExchangeThread(
 
 static
 VOID
-TestEchoExchange(VOID)
+TestEchoExchange(
+    _In_ INT ReceiveBuffer,
+    _In_ ULONG LagMs,
+    _In_ ULONG Lead,
+    _In_ ULONGLONG MaxUnreadBound)
 {
     SOCKET Client, Server;
     ECHO_CONTEXT Echo;
@@ -201,11 +244,26 @@ TestEchoExchange(VOID)
     HANDLE Threads[2];
     ULONG Start, Elapsed;
 
-    if (!MakePair(&Client, &Server))
+    if (!MakePair(&Client, &Server, ReceiveBuffer))
         return;
+    if (ReceiveBuffer != 0)
+    {
+        /* What the buffers of the two connected sockets may hold: for each direction the receive buffer of the
+         * reader (the staging area of the socket and the receive window it gives the transport: twice the
+         * SO_RCVBUF) and the send buffer of the writer, and the chunk the echo thread holds and the one in hand */
+        INT Receive = 0, Send = 0, Size = sizeof(INT);
+
+        getsockopt(Client, SOL_SOCKET, SO_RCVBUF, (PCHAR)&Receive, &Size);
+        getsockopt(Client, SOL_SOCKET, SO_SNDBUF, (PCHAR)&Send, &Size);
+        MaxUnreadBound = 2 * (2ULL * Receive + Send) + 2 * CHUNK;
+    }
+    ZeroMemory(&Echo, sizeof(Echo));
     Echo.Socket = Server;
+    Echo.LagMs = LagMs;
     ZeroMemory(&Exchange, sizeof(Exchange));
     Exchange.Socket = Client;
+    Exchange.Echo = &Echo;
+    Exchange.Lead = Lead;
     Exchange.Total = (ULONGLONG)EXCHANGE_MB << 20;
 
     Start = GetTickCount();
@@ -222,8 +280,10 @@ TestEchoExchange(VOID)
     {
         ok(Exchange.Result == 0, "exchange result %d\n", Exchange.Result);
         ok(Elapsed < 10000, "the %d MB echo exchange took %lu ms\n", EXCHANGE_MB, Elapsed);
-        /* Windows: at most 256 KB unread; a few MB would be a recv that returns less than it was asked for */
-        ok(Exchange.MaxUnread <= 2 * 1024 * 1024, "unread data grew to %I64u KB\n", Exchange.MaxUnread >> 10);
+        /* Windows: at most 256 KB unread. A few MB would be a recv that returns less than it was asked for */
+        ok(Exchange.MaxUnread <= MaxUnreadBound,
+           "receive buffer %d, echo lag %lu ms, lead %lu: unread data grew to %I64u KB (more than %I64u KB)\n",
+           ReceiveBuffer, LagMs, Lead, Exchange.MaxUnread >> 10, MaxUnreadBound >> 10);
     }
 
     /* Unblocks whatever is left of the two threads */
@@ -252,7 +312,11 @@ START_TEST(loopbackecho)
         return;
 
     TestRecvTakesWhatIsQueued();
-    TestEchoExchange();
+    /* Default sockets, the sender held 256 KB ahead of the echo thread */
+    TestEchoExchange(0, 0, EXCHANGE_LEAD, 2 * 1024 * 1024);
+    /* A receive buffer asked for: a sender that does not wait is held back by the buffers however slowly the
+     * reader runs, so what is unread is bounded by them (here the reader sleeps 20 ms after every 16 chunks) */
+    TestEchoExchange(CHUNK, 20, 0, 0);
 
     WSACleanup();
 }
