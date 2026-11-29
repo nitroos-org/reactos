@@ -118,6 +118,7 @@ static void d2d_clip_stack_pop(struct d2d_clip_stack *stack)
 }
 
 static void d2d_device_context_flush_fill_batch(struct d2d_device_context *context);
+static void d2d_device_context_flush_text_batch(struct d2d_device_context *context);
 static BOOL d2d_device_context_batch_fill(struct d2d_device_context *context, struct d2d_brush *brush,
         const D2D_MATRIX_3X2_F *geometry_transform, const D2D1_POINT_2F *vertices, size_t vertex_count,
         const struct d2d_face *faces, size_t face_count);
@@ -186,7 +187,9 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
     ID3D11DeviceContext1_PSSetConstantBuffers(context, 0, 1, &ps_cb);
     /* A triangle of a fill never discards a pixel, and a solid brush without an opacity brush is one constant:
      * the shader that does only that is much cheaper to run (and to compile) than the one that serves every brush. */
-    if (shape_type == D2D_SHAPE_TYPE_TRIANGLE && brush && brush->type == D2D_BRUSH_TYPE_SOLID && !opacity_brush
+    if (shape_type == D2D_SHAPE_TYPE_TEXT)
+        ID3D11DeviceContext1_PSSetShader(context, render_target->ps_text, NULL, 0);
+    else if (shape_type == D2D_SHAPE_TYPE_TRIANGLE && brush && brush->type == D2D_BRUSH_TYPE_SOLID && !opacity_brush
             && render_target->ps_solid)
     {
         ID3D11DeviceContext1_PSSetShader(context, render_target->ps_solid, NULL, 0);
@@ -318,7 +321,15 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
         unsigned int i, j, k;
 
         d2d_clip_stack_cleanup(&context->clip_stack);
-        d2d_glyph_run_cache_cleanup(&context->glyph_run_cache);
+        d2d_glyph_run_cache_cleanup(context);
+        if (context->glyph_atlas.brush)
+            ID2D1BitmapBrush_Release(context->glyph_atlas.brush);
+        if (context->glyph_atlas.bitmap)
+            ID2D1Bitmap1_Release(&context->glyph_atlas.bitmap->ID2D1Bitmap1_iface);
+        if (context->text_batch.brush)
+            ID2D1Brush_Release(context->text_batch.brush);
+        free(context->text_batch.vertices);
+        free(context->text_batch.faces);
         for (i = 0; i < D2D_BATCH_STREAM_COUNT; ++i)
         {
             free(context->fill_batch.streams[i].vertices);
@@ -337,12 +348,17 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
         ID3D11Buffer_Release(context->ps_cb);
         if (context->ps_solid)
             ID3D11PixelShader_Release(context->ps_solid);
+        if (context->ps_text)
+            ID3D11PixelShader_Release(context->ps_text);
         ID3D11PixelShader_Release(context->ps);
         ID3D11Buffer_Release(context->vs_cb);
         for (i = 0; i < D2D_SHAPE_TYPE_COUNT; ++i)
         {
-            ID3D11VertexShader_Release(context->shape_resources[i].vs);
-            ID3D11InputLayout_Release(context->shape_resources[i].il);
+            /* The text shapes are optional. */
+            if (context->shape_resources[i].vs)
+                ID3D11VertexShader_Release(context->shape_resources[i].vs);
+            if (context->shape_resources[i].il)
+                ID3D11InputLayout_Release(context->shape_resources[i].il);
         }
         for (i = 0; i < D2D_SAMPLER_INTERPOLATION_MODE_COUNT; ++i)
         {
@@ -964,6 +980,72 @@ static BOOL d2d_device_context_write_cb(ID3D11DeviceContext *d3d_context, ID3D11
     return TRUE;
 }
 
+/* Draws the glyph runs held back, in the order they were drawn, with the
+ * constants they were recorded with: one quad per run, its texture
+ * coordinates pointing at the pixels of the run in the atlas. */
+static void d2d_device_context_flush_text_batch(struct d2d_device_context *context)
+{
+    D3D11_SUBRESOURCE_DATA buffer_data;
+    ID3D11DeviceContext *d3d_context;
+    D3D11_BUFFER_DESC buffer_desc;
+    ID3D11Buffer *ib = NULL, *vb = NULL;
+    size_t run_count;
+    ID2D1Brush *brush;
+    HRESULT hr;
+    BOOL ok;
+
+    if (!(run_count = context->text_batch.run_count))
+        return;
+    context->text_batch.run_count = 0;
+    brush = context->text_batch.brush;
+    context->text_batch.brush = NULL;
+
+    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+    ok = d2d_device_context_write_cb(d3d_context, context->vs_cb,
+            &context->text_batch.vs_cb, sizeof(context->text_batch.vs_cb))
+            && d2d_device_context_write_cb(d3d_context, context->ps_cb,
+            &context->text_batch.ps_cb, sizeof(context->text_batch.ps_cb));
+    ID3D11DeviceContext_Release(d3d_context);
+    if (!ok)
+        goto done;
+
+    buffer_desc.Usage = D3D11_USAGE_DEFAULT;
+    buffer_desc.CPUAccessFlags = 0;
+    buffer_desc.MiscFlags = 0;
+    buffer_data.SysMemPitch = 0;
+    buffer_data.SysMemSlicePitch = 0;
+
+    buffer_desc.ByteWidth = 2 * run_count * sizeof(*context->text_batch.faces);
+    buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    buffer_data.pSysMem = context->text_batch.faces;
+    if (FAILED(hr = ID3D11Device1_CreateBuffer(context->d3d_device, &buffer_desc, &buffer_data, &ib)))
+    {
+        WARN("Failed to create index buffer, hr %#lx.\n", hr);
+        goto done;
+    }
+
+    buffer_desc.ByteWidth = 4 * run_count * sizeof(*context->text_batch.vertices);
+    buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    buffer_data.pSysMem = context->text_batch.vertices;
+    if (FAILED(hr = ID3D11Device1_CreateBuffer(context->d3d_device, &buffer_desc, &buffer_data, &vb)))
+    {
+        ERR("Failed to create vertex buffer, hr %#lx.\n", hr);
+        goto done;
+    }
+
+    d2d_device_context_draw(context, D2D_SHAPE_TYPE_TEXT, ib, 6 * run_count, vb,
+            sizeof(*context->text_batch.vertices), unsafe_impl_from_ID2D1Brush(brush),
+            unsafe_impl_from_ID2D1Brush((ID2D1Brush *)context->glyph_atlas.brush));
+
+done:
+    if (vb)
+        ID3D11Buffer_Release(vb);
+    if (ib)
+        ID3D11Buffer_Release(ib);
+    if (brush)
+        ID2D1Brush_Release(brush);
+}
+
 /* Issues the held back draws, one draw call per shape type. The constants
  * and the vertices are those the individual draws would have used, in the
  * order of the streams. Shapes of different draws are not interleaved. */
@@ -977,6 +1059,10 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
     unsigned int i;
     int ps_is_arc = -1;
     BOOL ok;
+
+    /* Glyph runs and fills are not held back at the same time; whatever
+     * flushes one flushes both. */
+    d2d_device_context_flush_text_batch(context);
 
     if (!context->fill_batch.active)
         return;
@@ -1089,6 +1175,8 @@ static BOOL d2d_device_context_batch_shapes(struct d2d_device_context *context, 
     }
     if (!any)
         return FALSE;
+
+    d2d_device_context_flush_text_batch(context);
 
     memset(&vs_cb, 0, sizeof(vs_cb));
     memset(&ps_cb, 0, sizeof(ps_cb));
@@ -1829,8 +1917,9 @@ static void d2d_glyph_run_cache_entry_release(struct d2d_glyph_run_cache_entry *
     free(entry->key);
 }
 
-void d2d_glyph_run_cache_cleanup(struct d2d_glyph_run_cache *cache)
+void d2d_glyph_run_cache_cleanup(struct d2d_device_context *context)
 {
+    struct d2d_glyph_run_cache *cache = &context->glyph_run_cache;
     unsigned int i;
 
     for (i = 0; i < cache->count; ++i)
@@ -1839,9 +1928,37 @@ void d2d_glyph_run_cache_cleanup(struct d2d_glyph_run_cache *cache)
     cache->bytes = 0;
 }
 
-static struct d2d_glyph_run_cache_entry *d2d_glyph_run_cache_find(struct d2d_glyph_run_cache *cache,
+/* A run in the atlas leaves the cache. When it was the last run of its
+ * shelf, the shelf is given out again from the left: the runs held back are
+ * drawn first, because they may read the pixels that will be written there. */
+static void d2d_glyph_atlas_release_run(struct d2d_device_context *context, int shelf_idx)
+{
+    struct d2d_glyph_atlas_shelf *shelf;
+
+    if (shelf_idx < 0)
+        return;
+    shelf = &context->glyph_atlas.shelves[shelf_idx];
+    if (--shelf->runs)
+        return;
+    d2d_device_context_flush_text_batch(context);
+    shelf->used = 0;
+}
+
+static void d2d_glyph_run_cache_remove(struct d2d_device_context *context, unsigned int idx)
+{
+    struct d2d_glyph_run_cache *cache = &context->glyph_run_cache;
+    int shelf = cache->entries[idx].shelf;
+
+    cache->bytes -= cache->entries[idx].bytes;
+    d2d_glyph_run_cache_entry_release(&cache->entries[idx]);
+    cache->entries[idx] = cache->entries[--cache->count];
+    d2d_glyph_atlas_release_run(context, shelf);
+}
+
+static struct d2d_glyph_run_cache_entry *d2d_glyph_run_cache_find(struct d2d_device_context *context,
         unsigned int hash, const BYTE *key, size_t key_size)
 {
+    struct d2d_glyph_run_cache *cache = &context->glyph_run_cache;
     unsigned int i;
 
     for (i = 0; i < cache->count; ++i)
@@ -1851,23 +1968,28 @@ static struct d2d_glyph_run_cache_entry *d2d_glyph_run_cache_find(struct d2d_gly
         if (entry->hash == hash && entry->key_size == key_size && !memcmp(entry->key, key, key_size))
         {
             entry->last_use = ++cache->clock;
+            if (entry->shelf >= 0)
+                context->glyph_atlas.shelves[entry->shelf].last_use = entry->last_use;
             return entry;
         }
     }
     return NULL;
 }
 
-/* Takes the key; the cache holds its own references to the objects. */
-static void d2d_glyph_run_cache_add(struct d2d_glyph_run_cache *cache, unsigned int hash, BYTE *key,
+/* Takes the key; the cache holds its own references to the objects. A run in
+ * the atlas (shelf >= 0) is counted in its shelf already. */
+static void d2d_glyph_run_cache_add(struct d2d_device_context *context, unsigned int hash, BYTE *key,
         size_t key_size, IDWriteFontFace *font_face, ID2D1Bitmap *bitmap, ID2D1BitmapBrush *brush,
-        ID2D1RectangleGeometry *geometry, size_t bytes)
+        ID2D1RectangleGeometry *geometry, size_t bytes, int shelf, const RECT *atlas_rect, const D2D1_RECT_F *rect)
 {
+    struct d2d_glyph_run_cache *cache = &context->glyph_run_cache;
     struct d2d_glyph_run_cache_entry *entry;
     unsigned int i, lru;
 
     if (bytes > D2D_GLYPH_RUN_CACHE_BYTES / 4)
     {
         free(key);
+        d2d_glyph_atlas_release_run(context, shelf);
         return;
     }
 
@@ -1879,9 +2001,7 @@ static void d2d_glyph_run_cache_add(struct d2d_glyph_run_cache *cache, unsigned 
             if (cache->entries[i].last_use < cache->entries[lru].last_use)
                 lru = i;
         }
-        cache->bytes -= cache->entries[lru].bytes;
-        d2d_glyph_run_cache_entry_release(&cache->entries[lru]);
-        cache->entries[lru] = cache->entries[--cache->count];
+        d2d_glyph_run_cache_remove(context, lru);
     }
 
     entry = &cache->entries[cache->count++];
@@ -1895,9 +2015,288 @@ static void d2d_glyph_run_cache_add(struct d2d_glyph_run_cache *cache, unsigned 
         ID2D1BitmapBrush_AddRef(brush);
     if ((entry->geometry = geometry))
         ID2D1RectangleGeometry_AddRef(geometry);
+    entry->shelf = shelf;
+    if (atlas_rect)
+        entry->atlas_rect = *atlas_rect;
+    else
+        SetRectEmpty(&entry->atlas_rect);
+    if (rect)
+        entry->rect = *rect;
+    else
+        d2d_rect_set(&entry->rect, 0.0f, 0.0f, 0.0f, 0.0f);
     entry->bytes = bytes;
     entry->last_use = ++cache->clock;
     cache->bytes += bytes;
+    if (shelf >= 0)
+        context->glyph_atlas.shelves[shelf].last_use = entry->last_use;
+}
+
+static BOOL d2d_glyph_atlas_init(struct d2d_device_context *context)
+{
+    struct d2d_glyph_atlas *atlas = &context->glyph_atlas;
+    D2D1_BITMAP_PROPERTIES1 bitmap_desc;
+    D2D1_SIZE_U size;
+    HRESULT hr;
+
+    if (atlas->bitmap)
+        return TRUE;
+    if (atlas->failed || !context->ps_text || !context->shape_resources[D2D_SHAPE_TYPE_TEXT].vs)
+        return FALSE;
+
+    size.width = D2D_GLYPH_ATLAS_WIDTH;
+    size.height = D2D_GLYPH_ATLAS_HEIGHT;
+    memset(&bitmap_desc, 0, sizeof(bitmap_desc));
+    bitmap_desc.pixelFormat.format = DXGI_FORMAT_A8_UNORM;
+    bitmap_desc.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    if (FAILED(hr = d2d_bitmap_create(context, size, NULL, 0, &bitmap_desc, &atlas->bitmap)))
+    {
+        WARN("Failed to create the glyph atlas, hr %#lx.\n", hr);
+        atlas->failed = TRUE;
+        return FALSE;
+    }
+    /* The sampler of a run's own opacity brush: linear, clamped. */
+    if (FAILED(hr = d2d_device_context_CreateBitmapBrush(&context->ID2D1DeviceContext6_iface,
+            (ID2D1Bitmap *)&atlas->bitmap->ID2D1Bitmap1_iface, NULL, NULL, &atlas->brush)))
+    {
+        WARN("Failed to create the glyph atlas brush, hr %#lx.\n", hr);
+        ID2D1Bitmap1_Release(&atlas->bitmap->ID2D1Bitmap1_iface);
+        atlas->bitmap = NULL;
+        atlas->failed = TRUE;
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/* Every run of the shelf leaves the cache, and the shelf is empty. */
+static void d2d_glyph_atlas_evict_shelf(struct d2d_device_context *context, unsigned int shelf_idx)
+{
+    struct d2d_glyph_run_cache *cache = &context->glyph_run_cache;
+    unsigned int i;
+
+    d2d_device_context_flush_text_batch(context);
+    for (i = 0; i < cache->count;)
+    {
+        if (cache->entries[i].shelf == (int)shelf_idx)
+            d2d_glyph_run_cache_remove(context, i);
+        else
+            ++i;
+    }
+    context->glyph_atlas.shelves[shelf_idx].runs = 0;
+    context->glyph_atlas.shelves[shelf_idx].used = 0;
+}
+
+/* Every run in the atlas leaves the cache, and the rows are given out anew. */
+static void d2d_glyph_atlas_evict_all(struct d2d_device_context *context)
+{
+    struct d2d_glyph_run_cache *cache = &context->glyph_run_cache;
+    unsigned int i;
+
+    d2d_device_context_flush_text_batch(context);
+    for (i = 0; i < cache->count;)
+    {
+        if (cache->entries[i].shelf >= 0)
+        {
+            /* Not counted in a shelf any more. */
+            cache->entries[i].shelf = -1;
+            d2d_glyph_run_cache_remove(context, i);
+        }
+        else
+            ++i;
+    }
+    context->glyph_atlas.shelf_count = 0;
+    context->glyph_atlas.bottom = 0;
+}
+
+/* Finds room for a block of width x height texels, counted as a run of its
+ * shelf. Fails only for a block too large for the atlas. */
+static BOOL d2d_glyph_atlas_allocate(struct d2d_device_context *context, unsigned int width,
+        unsigned int height, int *shelf_idx, RECT *rect)
+{
+    struct d2d_glyph_atlas *atlas = &context->glyph_atlas;
+    struct d2d_glyph_atlas_shelf *shelf;
+    unsigned int i, best = ~0u, shelf_height;
+
+    if (width > D2D_GLYPH_ATLAS_WIDTH || height > D2D_GLYPH_ATLAS_MAX_RUN_HEIGHT)
+        return FALSE;
+
+    /* The lowest shelf of about this height with room left. */
+    for (i = 0; i < atlas->shelf_count; ++i)
+    {
+        shelf = &atlas->shelves[i];
+        if (shelf->height < height || shelf->height > height + height / 4 + 4
+                || D2D_GLYPH_ATLAS_WIDTH - shelf->used < width)
+            continue;
+        if (best == ~0u || shelf->height < atlas->shelves[best].height)
+            best = i;
+    }
+
+    /* A new shelf below the others. */
+    shelf_height = (height + 3) & ~3u;
+    if (best == ~0u && atlas->shelf_count < D2D_GLYPH_ATLAS_SHELVES
+            && D2D_GLYPH_ATLAS_HEIGHT - atlas->bottom >= shelf_height)
+    {
+        best = atlas->shelf_count++;
+        shelf = &atlas->shelves[best];
+        shelf->top = atlas->bottom;
+        shelf->height = shelf_height;
+        shelf->used = 0;
+        shelf->runs = 0;
+        shelf->last_use = 0;
+        atlas->bottom += shelf_height;
+    }
+
+    /* The shelf drawn from longest ago that is high enough. */
+    if (best == ~0u)
+    {
+        for (i = 0; i < atlas->shelf_count; ++i)
+        {
+            shelf = &atlas->shelves[i];
+            if (shelf->height < height)
+                continue;
+            if (best == ~0u || shelf->last_use < atlas->shelves[best].last_use)
+                best = i;
+        }
+        if (best != ~0u)
+        {
+            d2d_glyph_atlas_evict_shelf(context, best);
+        }
+        else
+        {
+            d2d_glyph_atlas_evict_all(context);
+            best = atlas->shelf_count++;
+            shelf = &atlas->shelves[best];
+            shelf->top = 0;
+            shelf->height = shelf_height;
+            shelf->used = 0;
+            shelf->runs = 0;
+            shelf->last_use = 0;
+            atlas->bottom = shelf_height;
+        }
+    }
+
+    shelf = &atlas->shelves[best];
+    SetRect(rect, shelf->used, shelf->top, shelf->used + width, shelf->top + height);
+    shelf->used += width;
+    ++shelf->runs;
+    *shelf_idx = best;
+    return TRUE;
+}
+
+/* Writes the opacity values of a run into the atlas, with a border of one
+ * texel that repeats its edges: the clamp of the run's own bitmap. */
+static BOOL d2d_glyph_atlas_upload(struct d2d_device_context *context, const RECT *rect,
+        const BYTE *values, unsigned int width, unsigned int height)
+{
+    unsigned int pitch = width + 2, y, src_y;
+    ID3D11DeviceContext *d3d_context;
+    D3D11_BOX box;
+    BYTE *data, *row;
+
+    if (!(data = malloc(pitch * (height + 2))))
+        return FALSE;
+    for (y = 0; y < height + 2; ++y)
+    {
+        src_y = y ? min(y - 1, height - 1) : 0;
+        row = data + y * pitch;
+        row[0] = values[src_y * width];
+        memcpy(row + 1, values + src_y * width, width);
+        row[width + 1] = values[src_y * width + width - 1];
+    }
+
+    box.left = rect->left;
+    box.top = rect->top;
+    box.front = 0;
+    box.right = rect->right;
+    box.bottom = rect->bottom;
+    box.back = 1;
+
+    if (context->cs)
+        EnterCriticalSection(context->cs);
+    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+    ID3D11DeviceContext_UpdateSubresource(d3d_context, context->glyph_atlas.bitmap->resource, 0, &box,
+            data, pitch, 0);
+    ID3D11DeviceContext_Release(d3d_context);
+    if (context->cs)
+        LeaveCriticalSection(context->cs);
+
+    free(data);
+    return TRUE;
+}
+
+/* Draws the run whose pixels are at atlas_rect (without the border) over
+ * rect, the place and size its own bitmap brush and rectangle would have. */
+static void d2d_device_context_draw_atlas_run(struct d2d_device_context *context,
+        const D2D1_RECT_F *rect, const RECT *atlas_rect, ID2D1Brush *brush)
+{
+    struct d2d_brush *brush_impl = unsafe_impl_from_ID2D1Brush(brush);
+    D2D1_MATRIX_3X2_F transform;
+    struct d2d_text_vertex *v;
+    struct d2d_vs_cb vs_cb;
+    struct d2d_ps_cb ps_cb;
+    float l, t, r, b, u0, v0, u1, v1;
+    struct d2d_face *f;
+    size_t n;
+
+    if (context->fill_batch.active)
+        d2d_device_context_flush_fill_batch(context);
+
+    /* The constants of a rectangle filled with the identity transform. */
+    memset(&vs_cb, 0, sizeof(vs_cb));
+    memset(&ps_cb, 0, sizeof(ps_cb));
+    transform = context->drawing_state.transform;
+    context->drawing_state.transform = identity;
+    d2d_device_context_fill_vs_cb_data(context, &identity, 0.0f, &vs_cb);
+    context->drawing_state.transform = transform;
+    d2d_device_context_fill_ps_cb_data(brush_impl,
+            unsafe_impl_from_ID2D1Brush((ID2D1Brush *)context->glyph_atlas.brush), FALSE, FALSE, &ps_cb);
+
+    if (context->text_batch.run_count && (context->text_batch.run_count == D2D_TEXT_BATCH_RUNS
+            || memcmp(&vs_cb, &context->text_batch.vs_cb, sizeof(vs_cb))
+            || memcmp(&ps_cb, &context->text_batch.ps_cb, sizeof(ps_cb))))
+        d2d_device_context_flush_text_batch(context);
+
+    n = context->text_batch.run_count;
+    if (!d2d_array_reserve((void **)&context->text_batch.vertices, &context->text_batch.vertices_size,
+            4 * (n + 1), sizeof(*context->text_batch.vertices))
+            || !d2d_array_reserve((void **)&context->text_batch.faces, &context->text_batch.faces_size,
+            2 * (n + 1), sizeof(*context->text_batch.faces)))
+    {
+        ERR("Failed to grow the text batch.\n");
+        return;
+    }
+
+    if (!n)
+    {
+        context->text_batch.vs_cb = vs_cb;
+        context->text_batch.ps_cb = ps_cb;
+        if ((context->text_batch.brush = brush))
+            ID2D1Brush_AddRef(brush);
+    }
+
+    /* The vertices and faces of a rectangle geometry. */
+    l = min(rect->left, rect->right);
+    r = max(rect->left, rect->right);
+    t = min(rect->top, rect->bottom);
+    b = max(rect->top, rect->bottom);
+    u0 = (float)atlas_rect->left / D2D_GLYPH_ATLAS_WIDTH;
+    u1 = (float)atlas_rect->right / D2D_GLYPH_ATLAS_WIDTH;
+    v0 = (float)atlas_rect->top / D2D_GLYPH_ATLAS_HEIGHT;
+    v1 = (float)atlas_rect->bottom / D2D_GLYPH_ATLAS_HEIGHT;
+
+    v = &context->text_batch.vertices[4 * n];
+    v[0].position.x = l; v[0].position.y = t; v[0].texcoord.x = u0; v[0].texcoord.y = v0;
+    v[1].position.x = l; v[1].position.y = b; v[1].texcoord.x = u0; v[1].texcoord.y = v1;
+    v[2].position.x = r; v[2].position.y = b; v[2].texcoord.x = u1; v[2].texcoord.y = v1;
+    v[3].position.x = r; v[3].position.y = t; v[3].texcoord.x = u1; v[3].texcoord.y = v0;
+
+    f = &context->text_batch.faces[2 * n];
+    f[0].v[0] = 4 * n + 1; f[0].v[1] = 4 * n + 2; f[0].v[2] = 4 * n + 0;
+    f[1].v[0] = 4 * n + 0; f[1].v[1] = 4 * n + 2; f[1].v[2] = 4 * n + 3;
+
+    ++context->text_batch.run_count;
+
+    d2d_device_context_flush_text_batch(context);
 }
 
 static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *context,
@@ -1922,8 +2321,9 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
     struct d2d_glyph_run_cache_entry *entry;
     unsigned int key_hash = 0;
     size_t key_size = 0;
+    RECT bounds, atlas_rect;
+    int shelf;
     BYTE *key;
-    RECT bounds;
     HRESULT hr;
 
     transform = &context->drawing_state.transform;
@@ -1942,10 +2342,12 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
             measuring_mode, antialias_mode, &key_size)))
     {
         key_hash = d2d_glyph_run_cache_hash(key, key_size);
-        if ((entry = d2d_glyph_run_cache_find(&context->glyph_run_cache, key_hash, key, key_size)))
+        if ((entry = d2d_glyph_run_cache_find(context, key_hash, key, key_size)))
         {
             free(key);
-            if (entry->geometry)
+            if (entry->shelf >= 0)
+                d2d_device_context_draw_atlas_run(context, &entry->rect, &entry->atlas_rect, brush);
+            else if (entry->geometry)
             {
                 m = *transform;
                 *transform = identity;
@@ -1993,8 +2395,8 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
     {
         /* Empty run, nothing to do. */
         if (key)
-            d2d_glyph_run_cache_add(&context->glyph_run_cache, key_hash, key, key_size,
-                    glyph_run->fontFace, NULL, NULL, NULL, 0);
+            d2d_glyph_run_cache_add(context, key_hash, key, key_size,
+                    glyph_run->fontFace, NULL, NULL, NULL, 0, -1, NULL, NULL);
         key = NULL;
         goto done;
     }
@@ -2015,6 +2417,25 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
         goto done;
     }
 
+    d2d_rect_set(&run_rect, bounds.left / scale_x, bounds.top / scale_y,
+            bounds.right / scale_x, bounds.bottom / scale_y);
+
+    /* A run that can be cached goes into the atlas, with a border of one texel. */
+    if (key && d2d_glyph_atlas_init(context)
+            && d2d_glyph_atlas_allocate(context, bitmap_size.width + 2, bitmap_size.height + 2, &shelf, &atlas_rect))
+    {
+        if (d2d_glyph_atlas_upload(context, &atlas_rect, opacity_values, bitmap_size.width, bitmap_size.height))
+        {
+            InflateRect(&atlas_rect, -1, -1);
+            d2d_glyph_run_cache_add(context, key_hash, key, key_size, glyph_run->fontFace,
+                    NULL, NULL, NULL, 0, shelf, &atlas_rect, &run_rect);
+            key = NULL;
+            d2d_device_context_draw_atlas_run(context, &run_rect, &atlas_rect, brush);
+            goto done;
+        }
+        d2d_glyph_atlas_release_run(context, shelf);
+    }
+
     bitmap_desc.pixelFormat.format = DXGI_FORMAT_A8_UNORM;
     bitmap_desc.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
     bitmap_desc.dpiX = context->desc.dpiX;
@@ -2027,9 +2448,6 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
         ERR("Failed to create opacity bitmap, hr %#lx.\n", hr);
         goto done;
     }
-
-    d2d_rect_set(&run_rect, bounds.left / scale_x, bounds.top / scale_y,
-            bounds.right / scale_x, bounds.bottom / scale_y);
 
     brush_desc.opacity = 1.0f;
     brush_desc.transform._11 = 1.0f;
@@ -2058,8 +2476,8 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
     *transform = m;
 
     if (key)
-        d2d_glyph_run_cache_add(&context->glyph_run_cache, key_hash, key, key_size, glyph_run->fontFace,
-                opacity_bitmap, opacity_brush, geometry, opacity_values_size);
+        d2d_glyph_run_cache_add(context, key_hash, key, key_size, glyph_run->fontFace,
+                opacity_bitmap, opacity_brush, geometry, opacity_values_size, -1, NULL, NULL);
     key = NULL;
 
 done:
@@ -4128,6 +4546,32 @@ static const D3D11_INPUT_ELEMENT_DESC shape_il_desc_curve[] =
     {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
     {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
 };
+static const D3D11_INPUT_ELEMENT_DESC shape_il_desc_text[] =
+{
+    {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+};
+/* The triangle shader, with the texture coordinate of the vertex passed on. */
+static const char shape_vs_code_text[] =
+    "float3x2 transform_geometry;\n"
+    "float4 transform_rtx;\n"
+    "float4 transform_rty;\n"
+    "\n"
+    "struct output\n"
+    "{\n"
+    "    float2 p : WORLD_POSITION;\n"
+    "    float2 t : TEXCOORD0;\n"
+    "    float4 position : SV_POSITION;\n"
+    "};\n"
+    "\n"
+    "void main(float2 position : POSITION, float2 texcoord : TEXCOORD0, out struct output o)\n"
+    "{\n"
+    "    o.p = mul(float3(position, 1.0f), transform_geometry);\n"
+    "    o.t = texcoord;\n"
+    "    position = mul(float2x3(transform_rtx.xyz, transform_rty.xyz), float3(o.p, 1.0f))\n"
+    "            * float2(transform_rtx.w, transform_rty.w);\n"
+    "    o.position = float4(position + float2(-1.0f, 1.0f), 0.0f, 1.0f);\n"
+    "}\n";
 static const char shape_vs_code_outline[] =
     "float3x2 transform_geometry;\n"
     "float stroke_width;\n"
@@ -4600,6 +5044,25 @@ static const char shape_ps_code_solid[] =
     "{\n"
     "    return colour_brush.data[0] * colour_brush.opacity;\n"
     "}\n";
+/* Appended to shape_ps_code: the colour of the brush times the alpha of the
+ * glyph atlas, which is what the shader above computes for a glyph run's
+ * rectangle with its own bitmap as the opacity brush. */
+static const char shape_ps_code_text_main[] =
+    "\n"
+    "struct text_input\n"
+    "{\n"
+    "    float2 p : WORLD_POSITION;\n"
+    "    float2 t : TEXCOORD0;\n"
+    "};\n"
+    "\n"
+    "float4 text_main(struct text_input i) : SV_Target\n"
+    "{\n"
+    "    float4 colour;\n"
+    "\n"
+    "    colour = sample_brush(colour_brush, t0, s0, b0, i.p);\n"
+    "    colour *= t1.Sample(s1, i.t).a;\n"
+    "    return colour;\n"
+    "}\n";
 static const struct shape_info
 {
     enum d2d_shape_type shape_type;
@@ -4733,6 +5196,24 @@ static HRESULT d2d_device_context_init(struct d2d_device_context *render_target,
             NULL, &render_target->ps_solid)))
         WARN("Failed to create the solid fill pixel shader, hr %#lx.\n", hr);
 
+    /* Optional: the glyph atlas is used only with all three. */
+    if (device->precompiled_text_vs && device->precompiled_text_ps)
+    {
+        precompiled = device->precompiled_text_vs;
+        if (FAILED(hr = ID3D11Device1_CreateInputLayout(render_target->d3d_device, shape_il_desc_text,
+                ARRAY_SIZE(shape_il_desc_text), ID3D10Blob_GetBufferPointer(precompiled),
+                ID3D10Blob_GetBufferSize(precompiled), &render_target->shape_resources[D2D_SHAPE_TYPE_TEXT].il)))
+            WARN("Failed to create the text input layout, hr %#lx.\n", hr);
+        else if (FAILED(hr = ID3D11Device1_CreateVertexShader(render_target->d3d_device,
+                ID3D10Blob_GetBufferPointer(precompiled), ID3D10Blob_GetBufferSize(precompiled),
+                NULL, &render_target->shape_resources[D2D_SHAPE_TYPE_TEXT].vs)))
+            WARN("Failed to create the text vertex shader, hr %#lx.\n", hr);
+        else if (FAILED(hr = ID3D11Device1_CreatePixelShader(render_target->d3d_device,
+                ID3D10Blob_GetBufferPointer(device->precompiled_text_ps),
+                ID3D10Blob_GetBufferSize(device->precompiled_text_ps), NULL, &render_target->ps_text)))
+            WARN("Failed to create the text pixel shader, hr %#lx.\n", hr);
+    }
+
     buffer_desc.ByteWidth = sizeof(struct d2d_ps_cb);
     buffer_desc.Usage = D3D11_USAGE_DYNAMIC;
     buffer_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -4833,6 +5314,8 @@ err:
         ID3D11Buffer_Release(render_target->ps_cb);
     if (render_target->ps_solid)
         ID3D11PixelShader_Release(render_target->ps_solid);
+    if (render_target->ps_text)
+        ID3D11PixelShader_Release(render_target->ps_text);
     if (render_target->ps)
         ID3D11PixelShader_Release(render_target->ps);
     if (render_target->vs_cb)
@@ -4985,6 +5468,10 @@ static ULONG WINAPI d2d_device_Release(ID2D1Device6 *iface)
             ID3D10Blob_Release(device->precompiled_shape_ps);
         if (device->precompiled_shape_ps_solid)
             ID3D10Blob_Release(device->precompiled_shape_ps_solid);
+        if (device->precompiled_text_vs)
+            ID3D10Blob_Release(device->precompiled_text_vs);
+        if (device->precompiled_text_ps)
+            ID3D10Blob_Release(device->precompiled_text_ps);
         free(device);
     }
 
@@ -5250,6 +5737,29 @@ HRESULT d2d_device_init(struct d2d_device *device, ID2D1Factory1 *factory, IDXGI
         device->precompiled_shape_ps_solid = compiled;
     else
         WARN("Failed to compile the solid fill pixel shader, hr %#lx.\n", hr);
+
+    /* Optional: without them glyph runs are drawn from bitmaps of their own. */
+    if (SUCCEEDED(hr = D3DCompile(shape_vs_code_text, sizeof(shape_vs_code_text) - 1, "text", NULL, NULL,
+            "main", "vs_4_0", 0, 0, &compiled, NULL)))
+    {
+        size_t size = sizeof(shape_ps_code) - 1 + sizeof(shape_ps_code_text_main) - 1;
+        char *code;
+
+        device->precompiled_text_vs = compiled;
+        if ((code = malloc(size)))
+        {
+            memcpy(code, shape_ps_code, sizeof(shape_ps_code) - 1);
+            memcpy(code + sizeof(shape_ps_code) - 1, shape_ps_code_text_main, sizeof(shape_ps_code_text_main) - 1);
+            if (SUCCEEDED(hr = D3DCompile(code, size, "ps_text", NULL, NULL,
+                    "text_main", "ps_4_0", 0, 0, &compiled, NULL)))
+                device->precompiled_text_ps = compiled;
+            else
+                WARN("Failed to compile the text pixel shader, hr %#lx.\n", hr);
+            free(code);
+        }
+    }
+    else
+        WARN("Failed to compile the text vertex shader, hr %#lx.\n", hr);
 
     return S_OK;
 }
