@@ -799,6 +799,7 @@ WdfVersionBindClass(
     PCLASS_CLIENT_MODULE pClassClientModule = NULL;
     NTSTATUS status;
     PCLASS_MODULE pClassModule = NULL;
+    PWDF_CLASS_LIBRARY_INFO classLibInfo;
 
     DPRINT_TRACE_ENTRY();
 
@@ -816,24 +817,37 @@ WdfVersionBindClass(
         return status;
     }
 
+    classLibInfo = pClassModule->ClassLibraryInfo;
+    if (classLibInfo == NULL || classLibInfo->ClassLibraryBindClient == NULL)
+    {
+        /* The class library is not loaded (or did not register): there is nothing to bind to */
+        DPRINT_ERROR(("Class library for %ws has not registered\n", ClassBindInfo->ClassName));
+        DereferenceUnboundClassVersion(ClassBindInfo);
+        ExFreePoolWithTag(pClassClientModule, WDFLDR_TAG);
+        DPRINT_TRACE_EXIT();
+        return STATUS_DRIVER_INTERNAL_ERROR;
+    }
+
     status = ClassLinkInClient(pClassModule, ClassBindInfo, BindInfo, pClassClientModule);
     if (!NT_SUCCESS(status))
     {
         DPRINT_ERROR(("ClassLinkInClient failed 0x%x\n", status));
+        DereferenceUnboundClassVersion(ClassBindInfo);
+        ExFreePoolWithTag(pClassClientModule, WDFLDR_TAG);
+        DPRINT_TRACE_EXIT();
+        return status;
     }
-    else
-    {
-        // Success - clear pClassClientModule so we don't free it
-        pClassClientModule = NULL;
-        status = pClassModule->ClassLibraryInfo->ClassLibraryBindClient(ClassBindInfo, ClientGlobals);
-        if (NT_SUCCESS(status))
-        {
-            DPRINT_TRACE_EXIT();
-            return status;
-        }
 
-        DPRINT_ERROR(("ClassLibraryBindClient failed, status 0x%x\n", status));
+    // Success - clear pClassClientModule so we don't free it
+    pClassClientModule = NULL;
+    status = classLibInfo->ClassLibraryBindClient(ClassBindInfo, ClientGlobals);
+    if (NT_SUCCESS(status))
+    {
+        DPRINT_TRACE_EXIT();
+        return status;
     }
+
+    DPRINT_ERROR(("ClassLibraryBindClient failed, status 0x%x\n", status));
 
     if (pClassModule != NULL)
         DereferenceClassVersion(ClassBindInfo, BindInfo, *ClientGlobals);

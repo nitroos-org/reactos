@@ -18,6 +18,7 @@ add_subdirectory(ntos_po)
 add_subdirectory(ntos_ps)
 add_subdirectory(rdbss)
 add_subdirectory(tcpip)
+add_subdirectory(wdfldr)
 
 list(APPEND COMMON_SOURCE
     example/GuardedMemory.c
@@ -280,6 +281,7 @@ list(APPEND KMTEST_SOURCE
     ntos_ps/PsExitStatus_user.c
     rdbss/RdbssLoop_user.c
     tcpip/TcpIp_user.c
+    wdfldr/WdfClassBind_user.c
     ${COMMON_SOURCE}
 
     kmtest/kmtest.rc)
@@ -325,6 +327,7 @@ add_dependencies(kmtest_drivers
     psexitstatus_drv
     psexitstatus_child
     tcpip_drv
+    wdfclassbind_drv
     cccopyread_drv
     cczerodata_drv
     cmflush_drv

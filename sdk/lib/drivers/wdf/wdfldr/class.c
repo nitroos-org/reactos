@@ -362,6 +362,9 @@ GetDefaultClassServiceName(
     if (!NT_SUCCESS(status))
     {
         ExFreePoolWithTag(ServiceName->Buffer, WDFLDR_TAG);
+        ServiceName->Buffer = NULL;
+        ServiceName->Length = 0;
+        ServiceName->MaximumLength = 0;
     }
 
     return status;
@@ -430,11 +433,16 @@ ReferenceClassVersion(
     UNICODE_STRING driverServiceName;
     PLIBRARY_MODULE pLibModule;
     BOOLEAN created;
+    BOOLEAN referenced;
     NTSTATUS status;
+    NTSTATUS loadStatus;
 
     *ClassModule = NULL;
     pBindInfo = BindInfo;
     created = FALSE;
+    referenced = FALSE;
+    loadStatus = STATUS_SUCCESS;
+    pClassModule = NULL;
     status = GetClassServicePath(ClassBindInfo, BindInfo, &driverServiceName);
 
     if (!NT_SUCCESS(status))
@@ -455,6 +463,7 @@ ReferenceClassVersion(
         if (pClassModule)
         {
             InterlockedExchangeAdd(&pClassModule->ClassRefCount, 1);
+            referenced = TRUE;
         }
         else
         {
@@ -463,6 +472,7 @@ ReferenceClassVersion(
             if (pClassModule)
             {
                 InterlockedExchangeAdd(&pClassModule->ClassRefCount, 1);
+                referenced = TRUE;
                 LibraryAddToClassListLocked(pLibModule, pClassModule);
                 created = TRUE;
             }
@@ -509,12 +519,28 @@ ReferenceClassVersion(
                 status == STATUS_IMAGE_ALREADY_LOADED)
             {
                 /* Driver might already be loaded as boot driver - UCX*/
+                loadStatus = status;
                 status = STATUS_SUCCESS;
             }
         }
-        else if (pClassModule && !pClassModule->ClassLibraryInfo)
+
+        /*
+         * Whatever the load said, the bind can go on only when the class library has registered
+         * itself (WdfRegisterClassLibrary set ClassLibraryInfo): a class whose image is missing,
+         * or that did not register, has nothing to bind the client to.
+         */
+        if (NT_SUCCESS(status) && pClassModule && !pClassModule->ClassLibraryInfo)
         {
-            status = STATUS_DRIVER_INTERNAL_ERROR;
+            if (loadStatus == STATUS_OBJECT_PATH_NOT_FOUND ||
+                loadStatus == STATUS_OBJECT_NAME_NOT_FOUND)
+            {
+                status = loadStatus;
+            }
+            else
+            {
+                status = STATUS_DRIVER_INTERNAL_ERROR;
+            }
+            __DBGPRINT(("ERROR: class %wZ did not register, status 0x%x\n", &driverServiceName, status));
         }
     }
     else
@@ -534,7 +560,15 @@ ReferenceClassVersion(
     }
 
 clean:
-    if (pClassModule && InterlockedExchangeAdd(&pClassModule->ClassRefCount, -1) == 1)
+    /* A failed bind leaves nothing behind that the unbind could pick up */
+    ClassBindInfo->ClassModule = NULL;
+    *ClassModule = NULL;
+
+    /* A class made for this bind that never registered is not kept in the library's list */
+    if (created && pClassModule && !pClassModule->ClassLibraryInfo)
+        ClassRemoveFromLibraryList(pClassModule);
+
+    if (referenced && InterlockedExchangeAdd(&pClassModule->ClassRefCount, -1) == 1)
         ClassCleanupAndFree(pClassModule);
 
 exit_success:
@@ -783,6 +817,26 @@ ClassReleaseClientReference(
     {
         __DBGPRINT(("Dereference module %wZ still has %d references\n",
                    &ClassModule->Service, refs));
+    }
+}
+
+/*
+ * Gives back the reference ReferenceClassVersion took for a client that never reached the class library:
+ * the class library's unbind routine is not called, it was never told about this client.
+ */
+VOID
+DereferenceUnboundClassVersion(
+    _In_ PWDF_CLASS_BIND_INFO ClassBindInfo)
+{
+    PCLASS_MODULE pClassModule;
+
+    pClassModule = ClassBindInfo->ClassModule;
+
+    if (pClassModule)
+    {
+        ClassUnlinkClient(pClassModule, ClassBindInfo);
+        ClassReleaseClientReference(pClassModule);
+        ClassBindInfo->ClassModule = NULL;
     }
 }
 

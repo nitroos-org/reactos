@@ -65,6 +65,7 @@ KMT_TESTFUNC Test_TcpIpIoctl;
 KMT_TESTFUNC Test_TcpIpTdi;
 KMT_TESTFUNC Test_TcpIpConnect;
 KMT_TESTFUNC Test_TcpIpListenCancel;
+KMT_TESTFUNC Test_WdfClassBind;
 
 /* tests with a leading '-' will not be listed */
 const KMT_TEST TestList[] =
@@ -125,6 +126,7 @@ const KMT_TEST TestList[] =
     { "TcpIpTdi",                     Test_TcpIpTdi },
     { "TcpIpConnect",                 Test_TcpIpConnect },
     { "TcpIpListenCancel",            Test_TcpIpListenCancel },
+    { "WdfClassBind",                 Test_WdfClassBind },
 #ifdef _M_AMD64
     { "RtlCaptureContextUM",          Test_RtlCaptureContext },
 #endif
