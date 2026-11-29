@@ -452,6 +452,8 @@ co_IntCallWindowProc(WNDPROC Proc,
       if (lParamBufferSize != -1)
          IntCbFreeMemory(Arguments);
       UserEnterCo();
+      /* The thread's callback window goes back to the one before this call, as after a callback that worked */
+      IntRestoreTebWndCallback(Wnd, pWnd, pActCtx);
       return IntWndProcNotCalledResult(Message);
    }
 
