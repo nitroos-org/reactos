@@ -133,6 +133,7 @@ list(APPEND SOURCE
     NtOpenKey.c
     NtOpenKeyTransacted.c
     NtOpenKeyConcurrent.c
+    NtOpenKeyDenied.c
     NtOpenKeyEx.c
     NtOpenProcess.c
     NtOpenProcessImplied.c
