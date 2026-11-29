@@ -67,6 +67,9 @@ enum d2d_batch_stream_type
     D2D_BATCH_STREAM_COUNT,
 };
 
+#define D2D_GLYPH_RUN_CACHE_ENTRIES 256
+#define D2D_GLYPH_RUN_CACHE_BYTES (4 * 1024 * 1024)
+
 struct d2d_settings
 {
     unsigned int max_version_factory;
@@ -257,7 +260,32 @@ struct d2d_device_context
             size_t face_count;
         } streams[D2D_BATCH_STREAM_COUNT];
     } fill_batch;
+
+    /* The opacity bitmaps of glyph runs drawn before, so that a run drawn
+     * again with the same font, glyphs, transform and position is not
+     * rasterised and uploaded again. The key holds every input of the
+     * rasterisation, so a hit gives the bitmap a new rasterisation would. */
+    struct d2d_glyph_run_cache
+    {
+        struct d2d_glyph_run_cache_entry
+        {
+            unsigned int hash;
+            size_t key_size;
+            BYTE *key;
+            IDWriteFontFace *font_face;
+            ID2D1Bitmap *bitmap; /* NULL for a run without pixels. */
+            ID2D1BitmapBrush *brush;
+            ID2D1RectangleGeometry *geometry;
+            size_t bytes;
+            UINT64 last_use;
+        } entries[D2D_GLYPH_RUN_CACHE_ENTRIES];
+        unsigned int count;
+        size_t bytes;
+        UINT64 clock;
+    } glyph_run_cache;
 };
+
+void d2d_glyph_run_cache_cleanup(struct d2d_glyph_run_cache *cache);
 
 HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *surface, IUnknown *outer_unknown,
         const struct d2d_device_context_ops *ops, const D2D1_RENDER_TARGET_PROPERTIES *desc,

@@ -311,6 +311,7 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
         unsigned int i, j, k;
 
         d2d_clip_stack_cleanup(&context->clip_stack);
+        d2d_glyph_run_cache_cleanup(&context->glyph_run_cache);
         for (i = 0; i < D2D_BATCH_STREAM_COUNT; ++i)
         {
             free(context->fill_batch.streams[i].vertices);
@@ -1737,6 +1738,155 @@ static void d2d_device_context_draw_glyph_run_outline(struct d2d_device_context 
     ID2D1PathGeometry_Release(geometry);
 }
 
+static BYTE *d2d_glyph_run_cache_key(const DWRITE_GLYPH_RUN *glyph_run, const D2D1_MATRIX_3X2_F *m,
+        D2D1_POINT_2F baseline_origin, DWRITE_RENDERING_MODE rendering_mode, DWRITE_MEASURING_MODE measuring_mode,
+        DWRITE_TEXT_ANTIALIAS_MODE antialias_mode, size_t *size)
+{
+    struct
+    {
+        IDWriteFontFace *font_face;
+        float em_size;
+        UINT32 glyph_count;
+        BOOL sideways;
+        UINT32 bidi_level;
+        D2D1_MATRIX_3X2_F m;
+        D2D1_POINT_2F origin;
+        UINT32 rendering_mode, measuring_mode, antialias_mode;
+        UINT32 has_advances, has_offsets;
+    } head;
+    size_t n = glyph_run->glyphCount, offset;
+    BYTE *key;
+
+    if (!glyph_run->fontFace || !glyph_run->glyphIndices || n > 1024)
+        return NULL;
+
+    memset(&head, 0, sizeof(head));
+    head.font_face = glyph_run->fontFace;
+    head.em_size = glyph_run->fontEmSize;
+    head.glyph_count = n;
+    head.sideways = glyph_run->isSideways;
+    head.bidi_level = glyph_run->bidiLevel;
+    head.m = *m;
+    head.origin = baseline_origin;
+    head.rendering_mode = rendering_mode;
+    head.measuring_mode = measuring_mode;
+    head.antialias_mode = antialias_mode;
+    head.has_advances = !!glyph_run->glyphAdvances;
+    head.has_offsets = !!glyph_run->glyphOffsets;
+
+    *size = sizeof(head) + n * sizeof(*glyph_run->glyphIndices)
+            + (head.has_advances ? n * sizeof(*glyph_run->glyphAdvances) : 0)
+            + (head.has_offsets ? n * sizeof(*glyph_run->glyphOffsets) : 0);
+    if (!(key = malloc(*size)))
+        return NULL;
+    memcpy(key, &head, sizeof(head));
+    offset = sizeof(head);
+    memcpy(key + offset, glyph_run->glyphIndices, n * sizeof(*glyph_run->glyphIndices));
+    offset += n * sizeof(*glyph_run->glyphIndices);
+    if (head.has_advances)
+    {
+        memcpy(key + offset, glyph_run->glyphAdvances, n * sizeof(*glyph_run->glyphAdvances));
+        offset += n * sizeof(*glyph_run->glyphAdvances);
+    }
+    if (head.has_offsets)
+        memcpy(key + offset, glyph_run->glyphOffsets, n * sizeof(*glyph_run->glyphOffsets));
+
+    return key;
+}
+
+static unsigned int d2d_glyph_run_cache_hash(const BYTE *key, size_t size)
+{
+    unsigned int hash = 2166136261u;
+    size_t i;
+
+    for (i = 0; i < size; ++i)
+        hash = (hash ^ key[i]) * 16777619u;
+    return hash;
+}
+
+static void d2d_glyph_run_cache_entry_release(struct d2d_glyph_run_cache_entry *entry)
+{
+    if (entry->geometry)
+        ID2D1RectangleGeometry_Release(entry->geometry);
+    if (entry->brush)
+        ID2D1BitmapBrush_Release(entry->brush);
+    if (entry->bitmap)
+        ID2D1Bitmap_Release(entry->bitmap);
+    IDWriteFontFace_Release(entry->font_face);
+    free(entry->key);
+}
+
+void d2d_glyph_run_cache_cleanup(struct d2d_glyph_run_cache *cache)
+{
+    unsigned int i;
+
+    for (i = 0; i < cache->count; ++i)
+        d2d_glyph_run_cache_entry_release(&cache->entries[i]);
+    cache->count = 0;
+    cache->bytes = 0;
+}
+
+static struct d2d_glyph_run_cache_entry *d2d_glyph_run_cache_find(struct d2d_glyph_run_cache *cache,
+        unsigned int hash, const BYTE *key, size_t key_size)
+{
+    unsigned int i;
+
+    for (i = 0; i < cache->count; ++i)
+    {
+        struct d2d_glyph_run_cache_entry *entry = &cache->entries[i];
+
+        if (entry->hash == hash && entry->key_size == key_size && !memcmp(entry->key, key, key_size))
+        {
+            entry->last_use = ++cache->clock;
+            return entry;
+        }
+    }
+    return NULL;
+}
+
+/* Takes the key; the cache holds its own references to the objects. */
+static void d2d_glyph_run_cache_add(struct d2d_glyph_run_cache *cache, unsigned int hash, BYTE *key,
+        size_t key_size, IDWriteFontFace *font_face, ID2D1Bitmap *bitmap, ID2D1BitmapBrush *brush,
+        ID2D1RectangleGeometry *geometry, size_t bytes)
+{
+    struct d2d_glyph_run_cache_entry *entry;
+    unsigned int i, lru;
+
+    if (bytes > D2D_GLYPH_RUN_CACHE_BYTES / 4)
+    {
+        free(key);
+        return;
+    }
+
+    while (cache->count && (cache->count == D2D_GLYPH_RUN_CACHE_ENTRIES
+            || cache->bytes + bytes > D2D_GLYPH_RUN_CACHE_BYTES))
+    {
+        for (i = 1, lru = 0; i < cache->count; ++i)
+        {
+            if (cache->entries[i].last_use < cache->entries[lru].last_use)
+                lru = i;
+        }
+        cache->bytes -= cache->entries[lru].bytes;
+        d2d_glyph_run_cache_entry_release(&cache->entries[lru]);
+        cache->entries[lru] = cache->entries[--cache->count];
+    }
+
+    entry = &cache->entries[cache->count++];
+    entry->hash = hash;
+    entry->key = key;
+    entry->key_size = key_size;
+    IDWriteFontFace_AddRef(entry->font_face = font_face);
+    if ((entry->bitmap = bitmap))
+        ID2D1Bitmap_AddRef(bitmap);
+    if ((entry->brush = brush))
+        ID2D1BitmapBrush_AddRef(brush);
+    if ((entry->geometry = geometry))
+        ID2D1RectangleGeometry_AddRef(geometry);
+    entry->bytes = bytes;
+    entry->last_use = ++cache->clock;
+    cache->bytes += bytes;
+}
+
 static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *context,
         D2D1_POINT_2F baseline_origin, const DWRITE_GLYPH_RUN *glyph_run, ID2D1Brush *brush,
         DWRITE_RENDERING_MODE rendering_mode, DWRITE_MEASURING_MODE measuring_mode,
@@ -1756,15 +1906,12 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
     D2D1_SIZE_U bitmap_size;
     float scale_x, scale_y;
     D2D1_RECT_F run_rect;
+    struct d2d_glyph_run_cache_entry *entry;
+    unsigned int key_hash = 0;
+    size_t key_size = 0;
+    BYTE *key;
     RECT bounds;
     HRESULT hr;
-
-    if (FAILED(hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
-            &IID_IDWriteFactory2, (IUnknown **)&dwrite_factory)))
-    {
-        ERR("Failed to create dwrite factory, hr %#lx.\n", hr);
-        return;
-    }
 
     transform = &context->drawing_state.transform;
 
@@ -1778,6 +1925,34 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
     m._22 = transform->_22 * scale_y;
     m._32 = transform->_32 * scale_y;
 
+    if ((key = d2d_glyph_run_cache_key(glyph_run, &m, baseline_origin, rendering_mode,
+            measuring_mode, antialias_mode, &key_size)))
+    {
+        key_hash = d2d_glyph_run_cache_hash(key, key_size);
+        if ((entry = d2d_glyph_run_cache_find(&context->glyph_run_cache, key_hash, key, key_size)))
+        {
+            free(key);
+            if (entry->geometry)
+            {
+                m = *transform;
+                *transform = identity;
+                d2d_device_context_fill_geometry(context,
+                        unsafe_impl_from_ID2D1Geometry((ID2D1Geometry *)entry->geometry),
+                        unsafe_impl_from_ID2D1Brush(brush), unsafe_impl_from_ID2D1Brush((ID2D1Brush *)entry->brush));
+                *transform = m;
+            }
+            return;
+        }
+    }
+
+    if (FAILED(hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
+            &IID_IDWriteFactory2, (IUnknown **)&dwrite_factory)))
+    {
+        ERR("Failed to create dwrite factory, hr %#lx.\n", hr);
+        free(key);
+        return;
+    }
+
     hr = IDWriteFactory2_CreateGlyphRunAnalysis(dwrite_factory, glyph_run, (DWRITE_MATRIX *)&m,
             rendering_mode, measuring_mode, DWRITE_GRID_FIT_MODE_DEFAULT, antialias_mode,
             baseline_origin.x, baseline_origin.y, &analysis);
@@ -1785,6 +1960,7 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
     if (FAILED(hr))
     {
         ERR("Failed to create glyph run analysis, hr %#lx.\n", hr);
+        free(key);
         return;
     }
 
@@ -1803,6 +1979,10 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
     if (!bitmap_size.width || !bitmap_size.height)
     {
         /* Empty run, nothing to do. */
+        if (key)
+            d2d_glyph_run_cache_add(&context->glyph_run_cache, key_hash, key, key_size,
+                    glyph_run->fontFace, NULL, NULL, NULL, 0);
+        key = NULL;
         goto done;
     }
 
@@ -1864,7 +2044,13 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
             unsafe_impl_from_ID2D1Brush(brush), unsafe_impl_from_ID2D1Brush((ID2D1Brush *)opacity_brush));
     *transform = m;
 
+    if (key)
+        d2d_glyph_run_cache_add(&context->glyph_run_cache, key_hash, key, key_size, glyph_run->fontFace,
+                opacity_bitmap, opacity_brush, geometry, opacity_values_size);
+    key = NULL;
+
 done:
+    free(key);
     if (geometry)
         ID2D1RectangleGeometry_Release(geometry);
     if (opacity_brush)
