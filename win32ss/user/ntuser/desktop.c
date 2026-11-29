@@ -582,6 +582,7 @@ IntLeaveInputDesktop(IN PDESKTOP pdesk)
 static VOID IntDbgShellHookProblem(_In_ PDESKTOP Desktop, _In_ PCSTR What, _In_opt_ PVOID Arg);
 static ULONG IntDbgCheckShellHookList(_In_ PDESKTOP Desktop, _In_ BOOLEAN Change, _In_ BOOLEAN CheckWindows);
 #endif
+static VOID IntFreeShellHookWindows(PDESKTOP Desktop);
 
 NTSTATUS
 NTAPI
@@ -673,6 +674,8 @@ IntDesktopObjectDelete(
     if (pdesk->ShellHookWindows.Flink && IntDbgCheckShellHookList(pdesk, TRUE, FALSE) != 0)
         IntDbgShellHookProblem(pdesk, "entries are left when the desktop is deleted", pdesk->ShellHookWindows.Flink);
 #endif
+    /* The list of shell hook windows goes with the desktop */
+    IntFreeShellHookWindows(pdesk);
 
     /* CSRSS has exited: the desktop thread may have no window left now */
     if (!bLeakHeap)
@@ -2539,6 +2542,8 @@ IntDbgCheckShellHookList(_In_ PDESKTOP Desktop, _In_ BOOLEAN Change, _In_ BOOLEA
                 IntDbgShellHookProblem(Desktop, "an entry names a window of another desktop", Current->hWnd);
         }
     }
+    if (ListEntry == Head && Count != Desktop->cShellHookWindows)
+        IntDbgShellHookProblem(Desktop, "the number of entries is not the count", (PVOID)(ULONG_PTR)Count);
 
     return Count;
 }
@@ -2569,46 +2574,63 @@ UserDbgCheckShellHookLists(VOID)
 }
 #endif
 
+/*
+ * A copy of the desktop's shell hook windows, NULL-terminated, made in one walk under the
+ * USER lock that guards the list; the walk never stores more entries than the list counts.
+ */
 static
 HWND* FASTCALL
 UserBuildShellHookHwndList(PDESKTOP Desktop)
 {
-    ULONG entries=0;
+    ULONG entries = Desktop->cShellHookWindows, i = 0;
     PLIST_ENTRY ListEntry;
     PSHELL_HOOK_WINDOW Current;
     HWND* list;
 
+    ASSERT(UserIsEntered());
 #if DBG
     IntDbgCheckShellHookList(Desktop, FALSE, FALSE);
 #endif
-
-    /* FIXME: If we save nb elements in desktop, we don't have to loop to find nb entries */
-    ListEntry = Desktop->ShellHookWindows.Flink;
-    while (ListEntry != &Desktop->ShellHookWindows)
-    {
-        ListEntry = ListEntry->Flink;
-        entries++;
-    }
 
     if (!entries) return NULL;
 
     list = ExAllocatePoolWithTag(PagedPool, sizeof(HWND) * (entries + 1), USERTAG_WINDOWLIST); /* alloc one extra for nullterm */
     if (list)
     {
-        HWND* cursor = list;
-
         ListEntry = Desktop->ShellHookWindows.Flink;
-        while (ListEntry != &Desktop->ShellHookWindows)
+        while (ListEntry != &Desktop->ShellHookWindows && i < entries)
         {
             Current = CONTAINING_RECORD(ListEntry, SHELL_HOOK_WINDOW, ListEntry);
             ListEntry = ListEntry->Flink;
-            *cursor++ = Current->hWnd;
+            list[i++] = Current->hWnd;
         }
+        ASSERT(i == entries && ListEntry == &Desktop->ShellHookWindows);
 
-        *cursor = NULL; /* Nullterm list */
+        list[i] = NULL; /* Nullterm list */
     }
 
     return list;
+}
+
+/* Frees the shell hook entries a desktop still has when it is deleted (its windows are gone) */
+static VOID
+IntFreeShellHookWindows(PDESKTOP Desktop)
+{
+    ASSERT(UserIsEnteredExclusive());
+
+    /* A desktop whose initialization failed early has no list yet */
+    if (Desktop->ShellHookWindows.Flink == NULL)
+        return;
+
+    while (!IsListEmpty(&Desktop->ShellHookWindows))
+    {
+        PLIST_ENTRY ListEntry = RemoveHeadList(&Desktop->ShellHookWindows);
+        PSHELL_HOOK_WINDOW Current = CONTAINING_RECORD(ListEntry, SHELL_HOOK_WINDOW, ListEntry);
+
+        TRACE("Desktop %p deleted with the shell hook window %p listed\n", Desktop, Current->hWnd);
+        ExFreePoolWithTag(Current, TAG_WINSTA);
+    }
+    Desktop->cShellHookWindows = 0;
 }
 
 /*
@@ -2737,6 +2759,7 @@ BOOL IntRegisterShellHookWindow(PWND Window)
     IntDbgCheckShellHookList(Desktop, TRUE, FALSE);
 #endif
     InsertTailList(&Desktop->ShellHookWindows, &Entry->ListEntry);
+    Desktop->cShellHookWindows++;
 
     return TRUE;
 }
@@ -2769,6 +2792,8 @@ BOOL IntDeRegisterShellHookWindow(PWND Window)
         if (Current->hWnd == hWnd)
         {
             RemoveEntryList(&Current->ListEntry);
+            ASSERT(Desktop->cShellHookWindows > 0);
+            Desktop->cShellHookWindows--;
             ExFreePoolWithTag(Current, TAG_WINSTA);
             return TRUE;
         }
@@ -3573,6 +3598,7 @@ UserInitializeDesktop(PDESKTOP pdesk, PUNICODE_STRING DesktopName, PWINSTATION_O
     }
 
     InitializeListHead(&pdesk->ShellHookWindows);
+    pdesk->cShellHookWindows = 0;
     InitializeListHead(&pdesk->PtiList);
 
     return STATUS_SUCCESS;

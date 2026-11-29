@@ -42,7 +42,9 @@ typedef struct _DESKTOP
     HWND DesktopWindow;
     /* Thread blocking input */
     PVOID BlockInputThread;
+    /* Shell hook windows of this desktop (SHELL_HOOK_WINDOW) and their number: exclusive USER lock */
     LIST_ENTRY ShellHookWindows;
+    ULONG cShellHookWindows;
 } DESKTOP, *PDESKTOP;
 
 // Desktop flags
