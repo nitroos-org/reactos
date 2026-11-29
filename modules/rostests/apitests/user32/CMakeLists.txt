@@ -154,6 +154,7 @@ list(APPEND SOURCE
     SendMessageTimeout.c
     SendMessageCopyData.c
     SendMessageGetText.c
+    SentMessageCopyFailure.c
     SetActiveWindow.c
     SetCoalescableTimer.c
     SetCursorPos.c
