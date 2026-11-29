@@ -2737,6 +2737,131 @@ lookinhash:
     return FALSE;
 }
 
+/*
+ * GetProcAddress of a module that is loaded and initialised, without the loader lock. A program may call
+ * GetProcAddress with a lock of its own held while another thread holds the loader lock and waits for that lock in
+ * code of the program that the loader calls (a DLL entry point, a load notification, a hook of the section mapping):
+ * waiting for the loader lock here deadlocks the two threads. The module is looked up and its export table is read
+ * under the module list lock held shared: a module leaves the load order list under that lock held exclusively,
+ * after its DLL_PROCESS_DETACH and before it is unmapped, so its image stays mapped while the lock is held.
+ *
+ * Answered only for a module that is on the load order list, neither loading nor unloading (its load count is not 0)
+ * and initialised: the executable, a DLL whose DLL_PROCESS_ATTACH has returned, and a DLL without an entry point that
+ * is pinned (one loaded later is marked processed before the entry points of the modules it imports have run). A
+ * forwarder may load its target, and a module in any other state is waited for: FALSE leaves those to the caller,
+ * which takes the loader lock as before.
+ */
+static
+BOOLEAN
+LdrpGetProcedureAddressUnlocked(
+    _In_ PVOID BaseAddress,
+    _In_opt_ PSTR Name,
+    _In_ ULONG Ordinal,
+    _Out_ PVOID *ProcedureAddress,
+    _Out_ PNTSTATUS Status)
+{
+    PLDR_DATA_TABLE_ENTRY LdrEntry = NULL, Current;
+    PLIST_ENTRY ListHead, Next;
+    PIMAGE_EXPORT_DIRECTORY ExportDir;
+    PULONG NameTable, AddressOfFunctions;
+    PUSHORT OrdinalTable;
+    ULONG ExportDirSize, Flags;
+    ULONG_PTR Function;
+    USHORT Index;
+    BOOLEAN Answered = FALSE;
+
+    RtlAcquireSRWLockShared(&LdrpModuleListLock);
+
+    _SEH2_TRY
+    {
+        ListHead = &NtCurrentPeb()->Ldr->InLoadOrderModuleList;
+        for (Next = ListHead->Flink; Next != ListHead; Next = Next->Flink)
+        {
+            Current = CONTAINING_RECORD(Next, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+            if (Current->DllBase == BaseAddress)
+            {
+                LdrEntry = Current;
+                break;
+            }
+        }
+        if (!LdrEntry)
+            _SEH2_LEAVE;
+
+        /* Loaded completely, not unloading, initialised */
+        Flags = *(volatile ULONG *)&LdrEntry->Flags;
+        if (!LdrEntry->InMemoryOrderLinks.Flink ||
+            !*(volatile USHORT *)&LdrEntry->LoadCount ||
+            (Flags & (LDRP_LOAD_IN_PROGRESS | LDRP_UNLOAD_IN_PROGRESS)) ||
+            !(Flags & LDRP_ENTRY_PROCESSED))
+        {
+            _SEH2_LEAVE;
+        }
+        if ((Flags & LDRP_IMAGE_DLL) &&
+            (LdrEntry->EntryPoint ? !(Flags & LDRP_PROCESS_ATTACH_CALLED)
+                                  : (*(volatile USHORT *)&LdrEntry->LoadCount != 0xFFFF)))
+        {
+            _SEH2_LEAVE;
+        }
+
+        ExportDir = RtlImageDirectoryEntryToData(LdrEntry->DllBase,
+                                                 TRUE,
+                                                 IMAGE_DIRECTORY_ENTRY_EXPORT,
+                                                 &ExportDirSize);
+        if (!ExportDir)
+        {
+            *Status = STATUS_PROCEDURE_NOT_FOUND;
+            Answered = TRUE;
+            _SEH2_LEAVE;
+        }
+
+        /* The index of the function, as LdrpSnapThunk finds it (a name is tried at hint 0 first) */
+        if (Name)
+        {
+            NameTable = (PULONG)((ULONG_PTR)LdrEntry->DllBase + ExportDir->AddressOfNames);
+            OrdinalTable = (PUSHORT)((ULONG_PTR)LdrEntry->DllBase + ExportDir->AddressOfNameOrdinals);
+            if (ExportDir->NumberOfNames &&
+                !strcmp(Name, (PSTR)((ULONG_PTR)LdrEntry->DllBase + NameTable[0])))
+            {
+                Index = OrdinalTable[0];
+            }
+            else
+            {
+                Index = LdrpNameToOrdinal(Name, ExportDir->NumberOfNames, LdrEntry->DllBase, NameTable, OrdinalTable);
+            }
+        }
+        else
+        {
+            Index = (USHORT)(IMAGE_ORDINAL(Ordinal) - ExportDir->Base);
+        }
+
+        AddressOfFunctions = (PULONG)((ULONG_PTR)LdrEntry->DllBase + ExportDir->AddressOfFunctions);
+        if (((ULONG)Index >= ExportDir->NumberOfFunctions) || !AddressOfFunctions[Index])
+        {
+            *Status = Name ? STATUS_ENTRYPOINT_NOT_FOUND : STATUS_ORDINAL_NOT_FOUND;
+            Answered = TRUE;
+            _SEH2_LEAVE;
+        }
+
+        /* A forwarder (its string lies inside the export directory) may need a load */
+        Function = (ULONG_PTR)LdrEntry->DllBase + AddressOfFunctions[Index];
+        if ((Function > (ULONG_PTR)ExportDir) && (Function < (ULONG_PTR)ExportDir + ExportDirSize))
+            _SEH2_LEAVE;
+
+        *ProcedureAddress = (PVOID)Function;
+        *Status = STATUS_SUCCESS;
+        Answered = TRUE;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* A damaged export table: the caller's lookup reports it */
+        Answered = FALSE;
+    }
+    _SEH2_END;
+
+    RtlReleaseSRWLockShared(&LdrpModuleListLock);
+    return Answered;
+}
+
 NTSTATUS
 NTAPI
 LdrpGetProcedureAddress(
@@ -2823,6 +2948,19 @@ LdrpGetProcedureAddress(
 
         /* Set the original flag in the thunk */
         Thunk.u1.Ordinal = Ordinal | IMAGE_ORDINAL_FLAG;
+    }
+
+    /* A loaded, initialised module answers without the loader lock */
+    if (!LdrpInLdrInit &&
+        LdrpGetProcedureAddressUnlocked(BaseAddress,
+                                        Name ? (PSTR)ImportName->Name : NULL,
+                                        Ordinal,
+                                        ProcedureAddress,
+                                        &Status))
+    {
+        if (ImportName && (ImportName != (PIMAGE_IMPORT_BY_NAME)ImportBuffer))
+            RtlFreeHeap(RtlGetProcessHeap(), 0, ImportName);
+        return Status;
     }
 
     /* Acquire lock unless we are initting */
