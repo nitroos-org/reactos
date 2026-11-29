@@ -757,37 +757,46 @@ ClassUnlinkClient(
     _In_ PWDF_CLASS_BIND_INFO ClassBindInfo)
 {
     PCLASS_CLIENT_MODULE client;
-    BOOLEAN isUnlinked;
     PLIST_ENTRY entry;
 
     client = NULL;
-    isUnlinked = FALSE;
     ClassAcquireClientLock(&ClassModule->ClientsListLock);
 
+    /* The class lists its clients through ClientLinkage */
     for (entry = ClassModule->ClientsListHead.Flink;
         entry != &ClassModule->ClientsListHead;
         entry = entry->Flink)
     {
-        client = CONTAINING_RECORD(entry, CLASS_CLIENT_MODULE, ClassLinkage);
-        if (CONTAINING_RECORD(entry, CLASS_CLIENT_MODULE, ClassLinkage)->ClientClassBindInfo == ClassBindInfo)
+        PCLASS_CLIENT_MODULE candidate = CONTAINING_RECORD(entry, CLASS_CLIENT_MODULE, ClientLinkage);
+
+        if (candidate->ClientClassBindInfo == ClassBindInfo)
         {
-            isUnlinked = TRUE;
+            client = candidate;
+            RemoveEntryList(entry);
+            InitializeListHead(entry);
             break;
         }
     }
 
     ClassReleaseClientLock(&ClassModule->ClientsListLock);
 
-    if (isUnlinked)
+    if (client == NULL)
+        return;
+
+    /*
+     * The record is also listed through ClassLinkage in the library's record of the client. When the library
+     * has unlinked that client already, it took the record out of the list (LibraryUnlinkClient), and the list
+     * entry points at itself: nothing in the freed record of the client is touched.
+     */
+    LibraryAcquireClientLock(ClassModule->Library);
+    if (!IsListEmpty(&client->ClassLinkage))
     {
-        RemoveEntryList(entry);
-        InitializeListHead(entry);
-        LibraryAcquireClientLock(ClassModule->Library);
-        InitializeListHead(&client->ClientLinkage);
-        RemoveEntryList(&client->ClientLinkage);
-        LibraryReleaseClientLock(ClassModule->Library);
-        ExFreePoolWithTag(client, WDFLDR_TAG);
+        RemoveEntryList(&client->ClassLinkage);
+        InitializeListHead(&client->ClassLinkage);
     }
+    LibraryReleaseClientLock(ClassModule->Library);
+
+    ExFreePoolWithTag(client, WDFLDR_TAG);
 }
 
 VOID

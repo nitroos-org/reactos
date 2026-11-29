@@ -495,6 +495,20 @@ LibraryUnlinkClient(
 
     if (found)
     {
+        /*
+         * The records of the class bindings of this client point back into it through ClassLinkage. The
+         * client is freed below: leave the records self-linked, so that a class that unbinds later (ClassUnlinkClient)
+         * does not write into the freed client.
+         */
+        while (!IsListEmpty(&clientModule->ClassListHead))
+        {
+            PLIST_ENTRY classEntry = RemoveHeadList(&clientModule->ClassListHead);
+            PCLASS_CLIENT_MODULE classClient = CONTAINING_RECORD(classEntry, CLASS_CLIENT_MODULE, ClassLinkage);
+
+            InitializeListHead(classEntry);
+            classClient->Client = NULL;
+        }
+
         RemoveEntryList(&clientModule->LibListEntry);
         LibraryClientDereference(LibModule);
     }
