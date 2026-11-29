@@ -5699,21 +5699,26 @@ struct d2d_device *unsafe_impl_from_ID2D1Device(ID2D1Device1 *iface)
     return CONTAINING_RECORD(iface, struct d2d_device, ID2D1Device6_iface);
 }
 
-HRESULT d2d_device_init(struct d2d_device *device, ID2D1Factory1 *factory, IDXGIDevice *dxgi_device,
-    bool allow_get_dxgi_device)
+/* The compiled shaders are the same for every device: they are compiled once
+ * per process, by the first device, and kept for the life of the process. */
+static struct
 {
     HRESULT hr;
+    ID3D10Blob *shape_vs[ARRAY_SIZE(shape_info)];
+    ID3D10Blob *shape_ps;
+    ID3D10Blob *shape_ps_solid;
+    ID3D10Blob *text_vs;
+    ID3D10Blob *text_ps;
+} d2d_shaders;
+static INIT_ONCE d2d_shaders_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK d2d_compile_shaders(INIT_ONCE *once, void *param, void **context)
+{
     ID3D10Blob *compiled;
+    unsigned int i;
+    HRESULT hr;
 
-    device->ID2D1Device6_iface.lpVtbl = &d2d_device_vtbl;
-    device->refcount = 1;
-    device->factory = factory;
-    ID2D1Factory1_AddRef(device->factory);
-    device->dxgi_device = dxgi_device;
-    IDXGIDevice_AddRef(device->dxgi_device);
-    device->allow_get_dxgi_device = allow_get_dxgi_device;
-
-    for (unsigned int i = 0; i < ARRAY_SIZE(shape_info); ++i)
+    for (i = 0; i < ARRAY_SIZE(shape_info); ++i)
     {
         const struct shape_info *si = &shape_info[i];
 
@@ -5721,23 +5726,23 @@ HRESULT d2d_device_init(struct d2d_device *device, ID2D1Factory1 *factory, IDXGI
                 "main", "vs_4_0", 0, 0, &compiled, NULL)))
         {
             WARN("Failed to compile shader for shape type %#x, hr %#lx.\n", si->shape_type, hr);
-            return hr;
+            goto fail;
         }
-        device->precompiled_shape_vs[i] = compiled;
+        d2d_shaders.shape_vs[i] = compiled;
     }
 
     if (FAILED(hr = D3DCompile(shape_ps_code, sizeof(shape_ps_code) - 1, "ps", NULL, NULL,
             "main", "ps_4_0", 0, 0, &compiled, NULL)))
     {
         WARN("Failed to compile the pixel shader, hr %#lx.\n", hr);
-        return hr;
+        goto fail;
     }
-    device->precompiled_shape_ps = compiled;
+    d2d_shaders.shape_ps = compiled;
 
     /* Optional: only a faster path for the most common draw. */
     if (SUCCEEDED(hr = D3DCompile(shape_ps_code_solid, sizeof(shape_ps_code_solid) - 1, "ps_solid", NULL, NULL,
             "main", "ps_4_0", 0, 0, &compiled, NULL)))
-        device->precompiled_shape_ps_solid = compiled;
+        d2d_shaders.shape_ps_solid = compiled;
     else
         WARN("Failed to compile the solid fill pixel shader, hr %#lx.\n", hr);
 
@@ -5748,21 +5753,65 @@ HRESULT d2d_device_init(struct d2d_device *device, ID2D1Factory1 *factory, IDXGI
         size_t size = sizeof(shape_ps_code) - 1 + sizeof(shape_ps_code_text_main) - 1;
         char *code;
 
-        device->precompiled_text_vs = compiled;
         if ((code = malloc(size)))
         {
             memcpy(code, shape_ps_code, sizeof(shape_ps_code) - 1);
             memcpy(code + sizeof(shape_ps_code) - 1, shape_ps_code_text_main, sizeof(shape_ps_code_text_main) - 1);
             if (SUCCEEDED(hr = D3DCompile(code, size, "ps_text", NULL, NULL,
-                    "text_main", "ps_4_0", 0, 0, &compiled, NULL)))
-                device->precompiled_text_ps = compiled;
+                    "text_main", "ps_4_0", 0, 0, &d2d_shaders.text_ps, NULL)))
+                d2d_shaders.text_vs = compiled;
             else
                 WARN("Failed to compile the text pixel shader, hr %#lx.\n", hr);
             free(code);
         }
+        if (!d2d_shaders.text_vs)
+            ID3D10Blob_Release(compiled);
     }
     else
         WARN("Failed to compile the text vertex shader, hr %#lx.\n", hr);
+
+    d2d_shaders.hr = S_OK;
+    return TRUE;
+
+fail:
+    for (i = 0; i < ARRAY_SIZE(shape_info); ++i)
+    {
+        if (d2d_shaders.shape_vs[i])
+            ID3D10Blob_Release(d2d_shaders.shape_vs[i]);
+        d2d_shaders.shape_vs[i] = NULL;
+    }
+    d2d_shaders.hr = hr;
+    return TRUE;
+}
+
+static ID3D10Blob *d2d_shader_blob_ref(ID3D10Blob *blob)
+{
+    if (blob)
+        ID3D10Blob_AddRef(blob);
+    return blob;
+}
+
+HRESULT d2d_device_init(struct d2d_device *device, ID2D1Factory1 *factory, IDXGIDevice *dxgi_device,
+    bool allow_get_dxgi_device)
+{
+    device->ID2D1Device6_iface.lpVtbl = &d2d_device_vtbl;
+    device->refcount = 1;
+    device->factory = factory;
+    ID2D1Factory1_AddRef(device->factory);
+    device->dxgi_device = dxgi_device;
+    IDXGIDevice_AddRef(device->dxgi_device);
+    device->allow_get_dxgi_device = allow_get_dxgi_device;
+
+    InitOnceExecuteOnce(&d2d_shaders_once, d2d_compile_shaders, NULL, NULL);
+    if (FAILED(d2d_shaders.hr))
+        return d2d_shaders.hr;
+
+    for (unsigned int i = 0; i < ARRAY_SIZE(shape_info); ++i)
+        device->precompiled_shape_vs[i] = d2d_shader_blob_ref(d2d_shaders.shape_vs[i]);
+    device->precompiled_shape_ps = d2d_shader_blob_ref(d2d_shaders.shape_ps);
+    device->precompiled_shape_ps_solid = d2d_shader_blob_ref(d2d_shaders.shape_ps_solid);
+    device->precompiled_text_vs = d2d_shader_blob_ref(d2d_shaders.text_vs);
+    device->precompiled_text_ps = d2d_shader_blob_ref(d2d_shaders.text_ps);
 
     return S_OK;
 }
