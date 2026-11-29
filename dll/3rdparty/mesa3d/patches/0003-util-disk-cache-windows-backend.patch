@@ -11,18 +11,23 @@ The multi file cache now works on Windows:
  - the entries are native code that llvmpipe executes, so a process never
    uses a cache that a less trusted process of the same user can write. Each
    trust level of the process token has its own directory:
-   a normal process (integrity level medium, not restricted, not an
-   AppContainer, not a service) uses %MESA_SHADER_CACHE_DIR%\mesa_shader_cache,
+   a normal process (integrity level medium, the Administrators group absent
+   or deny-only, not restricted, not an AppContainer, not a service) uses
+   %MESA_SHADER_CACHE_DIR%\mesa_shader_cache,
    else %LOCALAPPDATA%\Mesa\shader_cache (%USERPROFILE%\AppData\Local when
    LOCALAPPDATA is not set), owned by the user, with a protected DACL of
    exactly the user, SYSTEM and Administrators (the equivalent of
    mkdir(path, 0700)); an elevated administrator (integrity level high, the
    Administrators group enabled) uses %LOCALAPPDATA%\Mesa\shader_cache_high,
    owned by Administrators, with a protected DACL of exactly SYSTEM and
-   Administrators and a high mandatory label with no-write-up, and ignores
-   MESA_SHADER_CACHE_DIR; every other token (lower integrity, restricted,
-   AppContainer, system integrity, SYSTEM and the service accounts, the
-   SERVICE group, an impersonating thread) uses no disk cache;
+   Administrators and a high mandatory label with no-write-up, on the volume
+   of the system directory (that descriptor names only well-known SIDs, so it
+   can be written on a volume prepared elsewhere), and ignores
+   MESA_SHADER_CACHE_DIR; every other token (lower integrity, medium with
+   the Administrators group enabled, which is more trusted than the other
+   medium processes of its user, restricted, AppContainer, system integrity,
+   SYSTEM and the service accounts, the SERVICE group, a thread that
+   impersonates or whose token cannot be read) uses no disk cache;
  - the directory is created with exactly that descriptor, and an existing one
    is used only when owner, DACL and label match exactly; its path is opened
    one directory at a time, each relative to the handle of the one above, and
@@ -36,7 +41,7 @@ The multi file cache now works on Windows:
  - MESA_SHADER_CACHE_DISABLE and MESA_SHADER_CACHE_MAX_SIZE work as on other
    platforms, and MESA_SHADER_CACHE_SHOW_STATS prints the hit and miss counts;
  - an entry is written to "<name>.tmp" under an exclusive LockFileEx() lock
-   and moved into place with MoveFileExW() (no replace), so readers never see
+   and renamed into place through its handle (no replace), so readers never see
    a partial entry and two processes that build the same shader do not both
    write it. The lock is on one byte far beyond the data, because byte range
    locks are mandatory on Windows and a lock on the data would make the reads
@@ -86,7 +91,7 @@ single file (Fossilize) and database caches are POSIX only and stay so.
 
 diff -ru a/meson.build b/meson.build
 --- a/meson.build	2026-11-09 21:57:02.000000000 +0000
-+++ b/meson.build	2026-11-29 13:14:44.408013807 +0000
++++ b/meson.build	2026-11-29 16:19:58.525275658 +0000
 @@ -1229,9 +1229,7 @@
    add_project_link_arguments('-Wl,--gdb-index', language : ['c', 'cpp'])
  endif
@@ -100,7 +105,7 @@ diff -ru a/meson.build b/meson.build
    pre_args += '-DENABLE_SHADER_CACHE'
 diff -ru a/src/util/compress.c b/src/util/compress.c
 --- a/src/util/compress.c	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/compress.c	2026-11-29 13:14:44.409623025 +0000
++++ b/src/util/compress.c	2026-11-29 16:19:58.526228988 +0000
 @@ -129,7 +129,7 @@
     MESA_TRACE_FUNC();
  #ifdef HAVE_ZSTD
@@ -130,7 +135,7 @@ diff -ru a/src/util/compress.c b/src/util/compress.c
  #endif
 diff -ru a/src/util/disk_cache.c b/src/util/disk_cache.c
 --- a/src/util/disk_cache.c	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/disk_cache.c	2026-11-29 13:14:44.409878505 +0000
++++ b/src/util/disk_cache.c	2026-11-29 16:19:58.526393614 +0000
 @@ -23,19 +23,23 @@
  
  #ifdef ENABLE_SHADER_CACHE
@@ -301,7 +306,7 @@ diff -ru a/src/util/disk_cache.c b/src/util/disk_cache.c
           if (filename)
 diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 --- a/src/util/disk_cache_os.c	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/disk_cache_os.c	2026-11-29 14:11:08.814189702 +0000
++++ b/src/util/disk_cache_os.c	2026-11-29 16:20:45.651365536 +0000
 @@ -26,6 +26,7 @@
  #include <inttypes.h>
  #include <stdbool.h>
@@ -310,7 +315,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  #include <stdlib.h>
  #include <string.h>
  #include <sys/types.h>
-@@ -81,8 +82,1798 @@
+@@ -81,8 +82,1880 @@
  
  #ifdef ENABLE_SHADER_CACHE
  
@@ -710,6 +715,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +typedef LONG (WINAPI *cache_nt_set_information_file)(HANDLE, cache_io_status_block *, PVOID,
 +                                                     ULONG, ULONG);
 +typedef ULONG (WINAPI *cache_rtl_nt_status_to_dos_error)(LONG);
++typedef LONG (WINAPI *cache_nt_query_object)(HANDLE, ULONG, PVOID, ULONG, ULONG *);
 +
 +#define CACHE_OBJ_CASE_INSENSITIVE 0x40
 +#define CACHE_FILE_OPEN 1
@@ -727,6 +733,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   cache_nt_create_file create_file;
 +   cache_nt_set_information_file set_information_file;
 +   cache_rtl_nt_status_to_dos_error status_to_error;
++   cache_nt_query_object query_object;
 +} nt;
 +
 +static bool
@@ -743,10 +750,12 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +            (cache_nt_set_information_file)(void *)GetProcAddress(ntdll, "NtSetInformationFile");
 +         nt.status_to_error =
 +            (cache_rtl_nt_status_to_dos_error)(void *)GetProcAddress(ntdll, "RtlNtStatusToDosError");
++         nt.query_object =
++            (cache_nt_query_object)(void *)GetProcAddress(ntdll, "NtQueryObject");
 +      }
 +      InitOnceComplete(&once, 0, NULL);
 +   }
-+   return nt.create_file && nt.set_information_file && nt.status_to_error;
++   return nt.create_file && nt.set_information_file && nt.status_to_error && nt.query_object;
 +}
 +
 +static void
@@ -880,23 +889,33 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 + * own directory, which only that level (and the system and the
 + * administrators) can write:
 + *
-+ *  - MEDIUM: a normal process (integrity level medium, not restricted, not an
-+ *    AppContainer, not a service): %LOCALAPPDATA%\Mesa\shader_cache or
++ *  - MEDIUM: a normal process (integrity level medium, the Administrators
++ *    group absent or deny-only, not restricted, not an AppContainer, not a
++ *    service): %LOCALAPPDATA%\Mesa\shader_cache or
 + *    %MESA_SHADER_CACHE_DIR%\mesa_shader_cache; owned by the user, DACL
 + *    exactly user + SYSTEM + Administrators, no label or a medium one;
 + *  - HIGH: an elevated administrator (integrity level high with the
 + *    Administrators group enabled): %LOCALAPPDATA%\Mesa\shader_cache_high,
 + *    owned by Administrators, DACL exactly SYSTEM + Administrators, mandatory
-+ *    label high with no-write-up; MESA_SHADER_CACHE_DIR is ignored;
-+ *  - any other token (lower integrity, restricted or write restricted,
-+ *    AppContainer, system integrity, SYSTEM and the service accounts, the
-+ *    SERVICE group, a thread that impersonates) uses no disk cache.
++ *    label high with no-write-up, on the volume of the system directory;
++ *    MESA_SHADER_CACHE_DIR is ignored;
++ *  - any other token (lower integrity, medium with the Administrators group
++ *    enabled, restricted or write restricted, AppContainer, system integrity,
++ *    SYSTEM and the service accounts, the SERVICE group, a thread that
++ *    impersonates or whose token cannot be read) uses no disk cache.  A
++ *    medium token with Administrators enabled is more trusted than the other
++ *    medium processes of its user, which can write the MEDIUM directory.
 + *
 + * The directory is created with exactly that descriptor, and an existing one
-+ * is used only when owner, DACL and label match exactly.  No component of its
-+ * path may be a junction, symbolic link or mount point, and every component
-+ * stays open without delete sharing while the process lives, so that none can
-+ * be renamed, removed or replaced after the check (see open_cache_dir()).
++ * is used only when owner, DACL and label match exactly.  The descriptor of
++ * the HIGH directory names only well-known SIDs, so it could have been
++ * written on a volume prepared elsewhere: that directory must be on the
++ * volume of the system directory, where only the levels allowed by it can
++ * have made it.  No component of its path may be a junction, symbolic link or
++ * mount point.  Only the handle of the directory stays open, and every file
++ * is opened relative to it, so that renaming or replacing a name of the path
++ * after the check does not change which directory is used (see
++ * open_cache_dir()).
 + */
 +enum cache_trust {
 +   CACHE_TRUST_NONE,
@@ -960,11 +979,16 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +
 +   *user_out = NULL;
 +
-+   /* The files would be opened with another token than the one checked. */
++   /* The files would be opened with another token than the one checked.  Any
++    * failure other than "no token" (an anonymous or identification token, no
++    * access) may be an impersonating thread too.
++    */
 +   if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) {
 +      CloseHandle(token);
 +      return CACHE_TRUST_NONE;
 +   }
++   if (GetLastError() != ERROR_NO_TOKEN)
++      return CACHE_TRUST_NONE;
 +
 +   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
 +      return CACHE_TRUST_NONE;
@@ -991,8 +1015,10 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +      goto done;
 +   DWORD il = *GetSidSubAuthority(il_sid, *GetSidSubAuthorityCount(il_sid) - 1);
 +
-+   if (il >= SECURITY_MANDATORY_MEDIUM_RID && il < SECURITY_MANDATORY_HIGH_RID)
-+      trust = CACHE_TRUST_MEDIUM;
++   if (il >= SECURITY_MANDATORY_MEDIUM_RID && il < SECURITY_MANDATORY_HIGH_RID) {
++      if (!token_has_group(groups, WinBuiltinAdministratorsSid, true))
++         trust = CACHE_TRUST_MEDIUM;
++   }
 +   else if (il >= SECURITY_MANDATORY_HIGH_RID && il < SECURITY_MANDATORY_SYSTEM_RID &&
 +            token_has_group(groups, WinBuiltinAdministratorsSid, true))
 +      trust = CACHE_TRUST_HIGH;
@@ -1209,6 +1235,66 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   return wrong;
 +}
 +
++/* The NT name of the volume of an open file ("\Device\HarddiskVolume1" of
++ * "\Device\HarddiskVolume1\Users\..."), malloc'ed, or NULL.
++ */
++static wchar_t *
++volume_device_name(HANDLE file)
++{
++   ULONG size = 8192, len = 0;
++   wchar_t *ret = NULL;
++
++   if (!nt_functions_loaded())
++      return NULL;
++
++   for (int attempt = 0; attempt < 2; attempt++) {
++      uint8_t *buf = malloc(size);
++      if (!buf)
++         return NULL;
++      /* ObjectNameInformation: a UNICODE_STRING followed by the name. */
++      LONG status = nt.query_object(file, 1, buf, size, &len);
++      if (status >= 0) {
++         cache_unicode_string *name = (cache_unicode_string *)buf;
++         size_t chars = name->Length / sizeof(wchar_t), end = 0;
++         unsigned seps = 0;
++         while (end < chars && !(name->Buffer[end] == L'\\' && ++seps == 3))
++            end++;
++         if (seps >= 2 && end > 0 && (ret = malloc((end + 1) * sizeof(wchar_t)))) {
++            wmemcpy(ret, name->Buffer, end);
++            ret[end] = L'\0';
++         }
++         free(buf);
++         return ret;
++      }
++      free(buf);
++      if (len <= size)
++         return NULL;
++      size = len;
++   }
++   return NULL;
++}
++
++/* Whether the open file is on the volume of the system directory.  The
++ * volumes are compared by the names of their devices, which a user cannot
++ * make (unlike drive letters, and serial numbers, which are written on the
++ * volume).
++ */
++static bool
++on_system_volume(HANDLE file)
++{
++   HANDLE sys = open_relative(NULL, L"\\SystemRoot", FILE_READ_ATTRIBUTES, DISK_CACHE_WIN_SHARE,
++                              CACHE_FILE_OPEN, true, NULL);
++   if (sys == INVALID_HANDLE_VALUE)
++      return false;
++
++   wchar_t *a = volume_device_name(file), *b = volume_device_name(sys);
++   bool same = a && b && _wcsicmp(a, b) == 0;
++   free(a);
++   free(b);
++   CloseHandle(sys);
++   return same;
++}
++
 +/* Open the cache directory of the absolute path wpath ("X:\a\b\...") and
 + * check it; on success *dir_out is its handle (the caller owns it).
 + *
@@ -1278,8 +1364,9 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +         wrong = "a junction or link in its path";
 +      else if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
 +         wrong = "a file in its path";
-+      else if (last)
-+         wrong = check_cache_dir_security(dir, trust, user);
++      else if (last && !(wrong = check_cache_dir_security(dir, trust, user)) &&
++               trust == CACHE_TRUST_HIGH && !on_system_volume(dir))
++         wrong = "not on the system volume";
 +
 +      CloseHandle(parent);
 +      parent = dir;
@@ -2110,7 +2197,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  
  #else
  
-@@ -624,88 +2415,6 @@
+@@ -624,88 +2497,6 @@
        p_atomic_add(&cache->size->value, - (uint64_t)sb.st_blocks * 512);
  }
  
@@ -2199,7 +2286,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  void *
  disk_cache_load_item(struct disk_cache *cache, char *filename, size_t *size)
  {
-@@ -769,82 +2478,6 @@
+@@ -769,82 +2560,6 @@
     return filename;
  }
  
@@ -2282,7 +2369,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  void
  disk_cache_write_item_to_disk(struct disk_cache_put_job *dc_job,
                                char *filename)
-@@ -1076,46 +2709,6 @@
+@@ -1076,46 +2791,6 @@
     return path;
  }
  
@@ -2331,7 +2418,7 @@ diff -ru a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
                           size_t *size)
 diff -ru a/src/util/disk_cache_os.h b/src/util/disk_cache_os.h
 --- a/src/util/disk_cache_os.h	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/disk_cache_os.h	2026-11-29 14:07:07.168256004 +0000
++++ b/src/util/disk_cache_os.h	2026-11-29 16:19:58.527871913 +0000
 @@ -27,15 +27,14 @@
  #include "util/u_queue.h"
  #include "util/disk_cache.h"
@@ -2388,9 +2475,10 @@ diff -ru a/src/util/disk_cache_os.h b/src/util/disk_cache_os.h
 -#endif
 -
  #endif /* DISK_CACHE_OS_H */
+Only in b/src/util/format: __pycache__
 diff -ru a/src/util/u_queue.c b/src/util/u_queue.c
 --- a/src/util/u_queue.c	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/u_queue.c	2026-11-29 13:14:44.411110095 +0000
++++ b/src/util/u_queue.c	2026-11-29 16:19:58.528006727 +0000
 @@ -67,6 +67,17 @@
  {
     struct util_queue *iter;
@@ -2411,7 +2499,7 @@ diff -ru a/src/util/u_queue.c b/src/util/u_queue.c
     LIST_FOR_EACH_ENTRY(iter, &queue_list, head) {
 diff -ru a/src/util/u_thread.c b/src/util/u_thread.c
 --- a/src/util/u_thread.c	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/u_thread.c	2026-11-29 13:14:44.411297038 +0000
++++ b/src/util/u_thread.c	2026-11-29 16:19:58.528142279 +0000
 @@ -219,6 +219,7 @@
  {
     barrier->count = count;
@@ -2454,7 +2542,7 @@ diff -ru a/src/util/u_thread.c b/src/util/u_thread.c
  #endif
 diff -ru a/src/util/u_thread.h b/src/util/u_thread.h
 --- a/src/util/u_thread.h	2026-11-09 21:57:02.000000000 +0000
-+++ b/src/util/u_thread.h	2026-11-29 13:14:44.411458073 +0000
++++ b/src/util/u_thread.h	2026-11-29 16:19:58.528260493 +0000
 @@ -125,6 +125,7 @@
  typedef struct {
     unsigned count;
@@ -2463,3 +2551,6 @@ diff -ru a/src/util/u_thread.h b/src/util/u_thread.h
     uint64_t sequence;
     mtx_t mutex;
     cnd_t condvar;
+Only in b/subprojects: packagecache
+Only in b/subprojects: .wraplock
+Only in b/subprojects: zlib-1.3.1

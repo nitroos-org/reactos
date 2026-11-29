@@ -90,12 +90,17 @@ machine code that llvmpipe loads.
 
 **Rule: a process reads and writes a cache only if no less-trusted process of the same user can write it.**
 
-1. The trust level comes from the process token: *normal* (integrity Medium, not restricted, not an AppContainer, not a service) or
-   *elevated* (integrity High with the Administrators group enabled). Every other token (below Medium, restricted or write-restricted,
-   AppContainer, System integrity, SYSTEM / LocalService / NetworkService, the SERVICE group, a thread that impersonates) has no disk cache.
+1. The trust level comes from the process token: *normal* (integrity Medium, the Administrators group absent or deny-only, not
+   restricted, not an AppContainer, not a service) or *elevated* (integrity High with the Administrators group enabled). Every other
+   token (below Medium, Medium with Administrators enabled, restricted or write-restricted, AppContainer, System integrity, SYSTEM /
+   LocalService / NetworkService, the SERVICE group, a thread that impersonates or whose token cannot be read) has no disk cache. A
+   Medium token with Administrators enabled (a program of an administrator that lowered its own integrity) is more trusted than the
+   other Medium processes of its user, which can write the normal directory.
 2. Normal: `%LOCALAPPDATA%\Mesa\shader_cache` (or `%MESA_SHADER_CACHE_DIR%\mesa_shader_cache`), owner the user, protected DACL of exactly
    user + SYSTEM + Administrators (full control, inherited below), no label or a Medium one. Elevated: `%LOCALAPPDATA%\Mesa\shader_cache_high`,
-   owner Administrators, protected DACL of exactly SYSTEM + Administrators, mandatory label High no-write-up; `MESA_SHADER_CACHE_DIR` is ignored.
+   owner Administrators, protected DACL of exactly SYSTEM + Administrators, mandatory label High no-write-up, on the volume of the
+   system directory (compared by the device of the opened directory, not by drive letter: that descriptor names only well-known SIDs
+   and can be written on a volume prepared elsewhere); `MESA_SHADER_CACHE_DIR` is ignored.
 3. The directory is created with exactly that descriptor; an existing one is used only if owner, DACL and label match exactly.
 4. The path must be on a local drive and is opened one directory at a time, each relative to the handle of the one above; a junction,
    symbolic link or mount point anywhere in it is refused. Every cache file is then opened, created, renamed and deleted relative to the
