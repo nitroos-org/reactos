@@ -46,6 +46,12 @@ OpenLogonLsaHandle(VOID)
     Status = LsaRegisterLogonProcess(&LogonProcessName,
                                      &LsaHandle,
                                      &SecurityMode);
+    if (Status == STATUS_PORT_CONNECTION_REFUSED)
+    {
+        /* A caller without SeTcbPrivilege is no logon process; LogonUser works for it as an untrusted client */
+        LsaHandle = NULL;
+        Status = LsaConnectUntrusted(&LsaHandle);
+    }
     if (!NT_SUCCESS(Status))
     {
         TRACE("LsaRegisterLogonProcess failed (Status 0x%08lx)\n", Status);

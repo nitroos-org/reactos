@@ -76,18 +76,85 @@ LsapDeregisterLogonProcess(PLSA_API_MSG RequestMsg,
 }
 
 
+/* Does the token hold SeTcbPrivilege (enabled or not)? */
+static
+BOOL
+LsapTokenHoldsTcb(
+    _In_ HANDLE TokenHandle)
+{
+    LUID TcbPrivilege = {SE_TCB_PRIVILEGE, 0};
+    PTOKEN_PRIVILEGES Privileges = NULL;
+    ULONG Size, i;
+    BOOL Holds = FALSE;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationToken(TokenHandle,
+                                     TokenPrivileges,
+                                     NULL,
+                                     0,
+                                     &Size);
+    if (!NT_SUCCESS(Status) && Status != STATUS_BUFFER_TOO_SMALL)
+        return FALSE;
+
+    Privileges = RtlAllocateHeap(RtlGetProcessHeap(), 0, Size);
+    if (Privileges == NULL)
+        return FALSE;
+
+    Status = NtQueryInformationToken(TokenHandle,
+                                     TokenPrivileges,
+                                     Privileges,
+                                     Size,
+                                     &Size);
+    if (NT_SUCCESS(Status))
+    {
+        for (i = 0; i < Privileges->PrivilegeCount; i++)
+        {
+            if (RtlEqualLuid(&Privileges->Privileges[i].Luid, &TcbPrivilege))
+            {
+                Holds = TRUE;
+                break;
+            }
+        }
+    }
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Privileges);
+
+    return Holds;
+}
+
+
+/* Does the token of the client process hold SeTcbPrivilege? */
+static
+BOOL
+LsapProcessHoldsTcb(
+    _In_ HANDLE ProcessHandle)
+{
+    HANDLE TokenHandle;
+    BOOL Holds;
+    NTSTATUS Status;
+
+    Status = NtOpenProcessToken(ProcessHandle,
+                                TOKEN_QUERY,
+                                &TokenHandle);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Holds = LsapTokenHoldsTcb(TokenHandle);
+    NtClose(TokenHandle);
+
+    return Holds;
+}
+
+
 static
 BOOL
 LsapIsTrustedClient(
     _In_ HANDLE ProcessHandle,
     _In_ PCLIENT_ID ClientId)
 {
-    LUID TcbPrivilege = {SE_TCB_PRIVILEGE, 0};
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE ThreadHandle = NULL;
     HANDLE TokenHandle = NULL;
-    PTOKEN_PRIVILEGES Privileges = NULL;
-    ULONG Size, i;
     BOOL Trusted = FALSE;
     NTSTATUS Status;
 
@@ -126,39 +193,9 @@ LsapIsTrustedClient(
             goto done;
     }
 
-    Status = NtQueryInformationToken(TokenHandle,
-                                     TokenPrivileges,
-                                     NULL,
-                                     0,
-                                     &Size);
-    if (!NT_SUCCESS(Status) && Status != STATUS_BUFFER_TOO_SMALL)
-        goto done;
-
-    Privileges = RtlAllocateHeap(RtlGetProcessHeap(), 0, Size);
-    if (Privileges == NULL)
-        goto done;
-
-    Status = NtQueryInformationToken(TokenHandle,
-                                     TokenPrivileges,
-                                     Privileges,
-                                     Size,
-                                     &Size);
-    if (!NT_SUCCESS(Status))
-        goto done;
-
-    for (i = 0; i < Privileges->PrivilegeCount; i++)
-    {
-        if (RtlEqualLuid(&Privileges->Privileges[i].Luid, &TcbPrivilege))
-        {
-            Trusted = TRUE;
-            break;
-        }
-    }
+    Trusted = LsapTokenHoldsTcb(TokenHandle);
 
 done:
-    if (Privileges != NULL)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, Privileges);
-
     if (TokenHandle != NULL)
         NtClose(TokenHandle);
 
@@ -224,6 +261,22 @@ LsapCheckLogonProcess(PLSA_API_MSG RequestMsg,
         case CHECK:
         default:
             Context->TrustedCaller = LsapIsTrustedClient(ProcessHandle, &RequestMsg->h.ClientId);
+
+            /*
+             * LsaRegisterLogonProcess is for callers that hold SeTcbPrivilege. A caller whose identity does
+             * not hold it, in a process that does not hold it either, is refused: the connection fails with
+             * STATUS_PORT_CONNECTION_REFUSED (as on Windows 10, where a process without the privilege is
+             * refused whatever its thread impersonates). Such a caller uses LsaConnectUntrusted.
+             * A thread of a process that holds the privilege but impersonates an identity that does not is
+             * still accepted as an untrusted client.
+             */
+            if (!Context->TrustedCaller && !LsapProcessHoldsTcb(ProcessHandle))
+            {
+                TRACE("Logon process refused: the client does not hold SeTcbPrivilege\n");
+                NtClose(ProcessHandle);
+                RtlFreeHeap(RtlGetProcessHeap(), 0, Context);
+                return STATUS_PORT_CONNECTION_REFUSED;
+            }
             break;
     }
 
