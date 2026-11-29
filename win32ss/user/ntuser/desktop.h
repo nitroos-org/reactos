@@ -194,8 +194,8 @@ IntCreateDesktop(
     IN ACCESS_MASK dwDesiredAccess);
 
 VOID APIENTRY UserRedrawDesktop(VOID);
-BOOL IntRegisterShellHookWindow(HWND hWnd);
-BOOL IntDeRegisterShellHookWindow(HWND hWnd);
+BOOL IntRegisterShellHookWindow(PWND Window);
+BOOL IntDeRegisterShellHookWindow(PWND Window);
 VOID co_IntShellHookNotify(WPARAM Message, WPARAM wParam, LPARAM lParam);
 HDC FASTCALL UserGetDesktopDC(ULONG,BOOL,BOOL);
 

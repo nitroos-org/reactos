@@ -2697,21 +2697,32 @@ VOID co_IntShellHookNotify(WPARAM Message, WPARAM wParam, LPARAM lParam)
  * on that list get notifications that are important to shell
  * type applications.
  *
+ * The entry goes to the list of the window's own desktop, whichever thread
+ * registers it, so that the window's destruction finds it there whichever
+ * thread destroys the window. A window that is being destroyed is not added:
+ * its destruction has already removed it.
+ *
  * TODO: Validate the window? I'm not sure if sending these messages to
  * an unsuspecting application that is not your own is a nice thing to do.
  */
-BOOL IntRegisterShellHookWindow(HWND hWnd)
+BOOL IntRegisterShellHookWindow(PWND Window)
 {
-    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-    PDESKTOP Desktop = pti->rpdesk;
+    PDESKTOP Desktop = Window->head.rpdesk;
     PSHELL_HOOK_WINDOW Entry;
 
     TRACE("IntRegisterShellHookWindow\n");
+    ASSERT(UserIsEnteredExclusive());
+
+    if (Desktop == NULL ||
+        (Window->state & WNDS_DESTROYED) || (Window->state2 & WNDS2_INDESTROY))
+    {
+        return FALSE;
+    }
 
     /* First deregister the window, so we can be sure it's never twice in the
      * list.
      */
-    IntDeRegisterShellHookWindow(hWnd);
+    IntDeRegisterShellHookWindow(Window);
 
     Entry = ExAllocatePoolWithTag(PagedPool,
                                   sizeof(SHELL_HOOK_WINDOW),
@@ -2720,7 +2731,7 @@ BOOL IntRegisterShellHookWindow(HWND hWnd)
     if (!Entry)
         return FALSE;
 
-    Entry->hWnd = hWnd;
+    Entry->hWnd = UserHMGetHandle(Window);
 
 #if DBG
     IntDbgCheckShellHookList(Desktop, TRUE, FALSE);
@@ -2731,24 +2742,21 @@ BOOL IntRegisterShellHookWindow(HWND hWnd)
 }
 
 /*
- * Remove the window from the ShellHookWindows list. The windows
+ * Remove the window from the ShellHookWindows list of its desktop. The windows
  * on that list get notifications that are important to shell
  * type applications.
  */
-BOOL IntDeRegisterShellHookWindow(HWND hWnd)
+BOOL IntDeRegisterShellHookWindow(PWND Window)
 {
-    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-    PDESKTOP Desktop = pti->rpdesk;
+    PDESKTOP Desktop = Window->head.rpdesk;
+    HWND hWnd = UserHMGetHandle(Window);
     PLIST_ENTRY ListEntry;
     PSHELL_HOOK_WINDOW Current;
 
-    // FIXME: This probably shouldn't happen, but it does
+    ASSERT(UserIsEnteredExclusive());
+
     if (Desktop == NULL)
-    {
-        Desktop = IntGetActiveDesktop();
-        if (Desktop == NULL)
-            return FALSE;
-    }
+        return FALSE;
 
 #if DBG
     IntDbgCheckShellHookList(Desktop, TRUE, FALSE);

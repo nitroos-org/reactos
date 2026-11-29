@@ -801,22 +801,24 @@ NtUserCallHwnd(
            entry inserted or freed without it can be freed while another processor walks the list */
         case HWND_ROUTINE_REGISTERSHELLHOOKWINDOW:
         {
+            PWND Window;
             BOOL Ret = FALSE;
 
             UserEnterExclusive();
-            if (IntIsWindow(hWnd))
-                Ret = IntRegisterShellHookWindow(hWnd);
+            if ((Window = UserGetWindowObject(hWnd)))
+                Ret = IntRegisterShellHookWindow(Window);
             UserLeave();
             return Ret;
         }
 
         case HWND_ROUTINE_DEREGISTERSHELLHOOKWINDOW:
         {
+            PWND Window;
             BOOL Ret = FALSE;
 
             UserEnterExclusive();
-            if (IntIsWindow(hWnd))
-                Ret = IntDeRegisterShellHookWindow(hWnd);
+            if ((Window = UserGetWindowObject(hWnd)))
+                Ret = IntDeRegisterShellHookWindow(Window);
             UserLeave();
             return Ret;
         }

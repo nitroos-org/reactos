@@ -707,7 +707,7 @@ LRESULT co_UserFreeWindow(PWND Window,
 ResumeFree:
    BelongsToThreadData = IntWndBelongsToThread(Window, ThreadData);
 
-   IntDeRegisterShellHookWindow(UserHMGetHandle(Window));
+   IntDeRegisterShellHookWindow(Window);
 
    /* free child windows */
    Children = IntWinListChildren(Window);
