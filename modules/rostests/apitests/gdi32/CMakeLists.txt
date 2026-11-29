@@ -31,6 +31,7 @@ list(APPEND SOURCE
     D3DKMTCreateDCFromMemory.c
     D3DKMTWow64Thunks.c
     DcAttrPool.c
+    DevmodeAllocFailure.c
     DPtoLP.c
     EngAcquireSemaphore.c
     EngCreateSemaphore.c
