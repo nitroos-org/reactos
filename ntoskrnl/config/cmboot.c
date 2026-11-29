@@ -642,6 +642,45 @@ CmpIsLoadType(
 
 /**
  * @brief
+ * Is the driver a storage miniport (load order group "SCSI miniport")?
+ * Only these were made demand-start for the loader to add when their
+ * device is present. Other demand-start drivers that the Critical Device
+ * Database names (e.g. usbxhci, whose KMDF class extension ucx01000 is
+ * demand-start too and cannot be loaded from the disk while the boot
+ * drivers start) keep being started by PnP after boot.
+ **/
+static
+BOOLEAN
+CmpIsStorageMiniport(
+    _In_ PHHIVE Hive,
+    _In_ HCELL_INDEX DriverCell)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"Group");
+    UNICODE_STRING Miniport = RTL_CONSTANT_STRING(L"SCSI miniport");
+    PCM_KEY_NODE Node;
+    PCM_KEY_VALUE Value;
+    HCELL_INDEX ValueCell;
+    ULONG Length;
+    PWCHAR Buffer;
+
+    Node = (PCM_KEY_NODE)HvGetCell(Hive, DriverCell);
+    if (!Node) return FALSE;
+    ValueCell = CmpFindValueByName(Hive, Node, &Name);
+    if (ValueCell == HCELL_NIL) return FALSE;
+    Value = (PCM_KEY_VALUE)HvGetCell(Hive, ValueCell);
+    if (!Value || (Value->Type != REG_SZ)) return FALSE;
+    Buffer = (PWCHAR)CmpValueToData(Hive, Value, &Length);
+    if (!Buffer) return FALSE;
+    if (IS_NULL_TERMINATED(Buffer, Length))
+        Length -= sizeof(UNICODE_NULL);
+    if (Length > MAXUSHORT) return FALSE;
+    Name.Buffer = Buffer;
+    Name.Length = Name.MaximumLength = (USHORT)Length;
+    return RtlEqualUnicodeString(&Name, &Miniport, TRUE);
+}
+
+/**
+ * @brief
  * For every key of the Critical Device Database whose device is present
  * (as decided by the loader), adds the key's service to the boot driver list
  * if the service is a demand-start driver (boot-start ones are in the list
@@ -730,6 +769,8 @@ CmpAddPresentCriticalDeviceDrivers(
         if (DriverCell == HCELL_NIL)
             continue;
         if (!CmpIsLoadType(Hive, DriverCell, DemandLoad))
+            continue;
+        if (!CmpIsStorageMiniport(Hive, DriverCell))
             continue;
         if (!CmpIsSafe(Hive, SafeBootCell, DriverCell))
             continue;
