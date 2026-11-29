@@ -27,6 +27,7 @@ list(APPEND SOURCE
     DynamicTimeZone.c
     EnumerateTraceGuidsEx.c
     NotifyServiceStatusChange.c
+    NotifyServiceScm.c
     TimeZoneKeys.c
     BuildSecurityDescriptor.c
     NamedPipeSD.c
