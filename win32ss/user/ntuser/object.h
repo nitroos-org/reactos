@@ -89,12 +89,17 @@ typedef struct _USER_HELD_POOL_ENTRY
 } USER_HELD_POOL_ENTRY, *PUSER_HELD_POOL_ENTRY;
 
 #define USER_HELD_USER_HEAP 0
+/* A region object without a handle (REGION_Delete frees it), such as the temporary regions of SetWindowPos:
+   regions belong to no process, so one lost by an ended thread is never freed */
+#define USER_HELD_REGION 1
 
 static __inline VOID
 UserFreeHeldBlock(_In_ PVOID pv, _In_ ULONG Tag)
 {
     if (Tag == USER_HELD_USER_HEAP)
         UserHeapFree(pv);
+    else if (Tag == USER_HELD_REGION)
+        REGION_Delete((PREGION)pv);
     else
         ExFreePoolWithTag(pv, Tag);
 }

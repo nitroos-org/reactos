@@ -1936,6 +1936,29 @@ IntKernelStackNearlyUsed(VOID)
 }
 
 /*
+ * The temporary regions of co_WinPosSetWindowPosEx are kept across calls into user mode (WM_NCCALCSIZE,
+ * WM_NCPAINT, the parent's WM_PAINT, WinEvent procedures and shell hooks). They are held in the thread
+ * (UserHoldPoolCo): when the thread ends inside one of those calls, its cleanup frees them.
+ */
+static PREGION
+WinPosHoldRgn(_In_opt_ PREGION Rgn, _Out_ PUSER_HELD_POOL_ENTRY Held)
+{
+   if (Rgn)
+      UserHoldPoolCo(Rgn, USER_HELD_REGION, Held);
+   return Rgn;
+}
+
+static VOID
+WinPosFreeRgn(_Inout_ PREGION *pRgn, _Inout_ PUSER_HELD_POOL_ENTRY Held)
+{
+   if (*pRgn)
+   {
+      UserFreePoolCo(Held);
+      *pRgn = NULL;
+   }
+}
+
+/*
  * NoMessages: apply the new geometry with no callback into user mode at all
  * (no window procedure, hook or WinEvent), as UpdateLayeredWindow needs. The
  * client area keeps its offsets from the window edges. The caller passes
@@ -1964,6 +1987,7 @@ co_WinPosSetWindowPosEx(
    BOOL bRedirKeep = FALSE;
    BOOL bHadVisBefore, bHadVisAfter;
    PREGION CopyRgn = NULL;
+   USER_HELD_POOL_ENTRY HeldVisBefore, HeldVisBeforeJustClient, HeldVisAfter, HeldCopyRgn;
    ULONG WvrFlags = 0;
    RECTL OldWindowRect, OldClientRect;
    POINT ParentOffset;
@@ -2088,14 +2112,14 @@ co_WinPosSetWindowPosEx(
                              SWP_HIDEWINDOW | SWP_FRAMECHANGED)) !=
             (SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER))
       {
-         VisBefore = VIS_ComputeVisibleRegion(Window, FALSE, FALSE,
-                                              (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE);
+         VisBefore = WinPosHoldRgn(VIS_ComputeVisibleRegion(Window, FALSE, FALSE,
+                                                            (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE),
+                                   &HeldVisBefore);
 
          if ( VisBefore != NULL &&
               REGION_Complexity(VisBefore) == NULLREGION )
          {
-            REGION_Delete(VisBefore);
-            VisBefore = NULL;
+            WinPosFreeRgn(&VisBefore, &HeldVisBefore);
          }
          else if(VisBefore)
          {
@@ -2105,14 +2129,14 @@ co_WinPosSetWindowPosEx(
          /* Calculate the non client area for resizes, as this is used in the copy region */
          if ((WinPos.flags & (SWP_NOSIZE | SWP_FRAMECHANGED)) != SWP_NOSIZE)
          {
-             VisBeforeJustClient = VIS_ComputeVisibleRegion(Window, TRUE, FALSE,
-                 (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE);
+             VisBeforeJustClient = WinPosHoldRgn(VIS_ComputeVisibleRegion(Window, TRUE, FALSE,
+                                                     (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE),
+                                                 &HeldVisBeforeJustClient);
 
              if ( VisBeforeJustClient != NULL &&
                  REGION_Complexity(VisBeforeJustClient) == NULLREGION )
              {
-                 REGION_Delete(VisBeforeJustClient);
-                 VisBeforeJustClient = NULL;
+                 WinPosFreeRgn(&VisBeforeJustClient, &HeldVisBeforeJustClient);
              }
              else if(VisBeforeJustClient)
              {
@@ -2150,8 +2174,8 @@ co_WinPosSetWindowPosEx(
       its storage and links are gone, it must not be linked into the z-order again */
    if (!IntIsWindow(WinPos.hwnd))
    {
-      if (VisBefore) REGION_Delete(VisBefore);
-      if (VisBeforeJustClient) REGION_Delete(VisBeforeJustClient);
+      WinPosFreeRgn(&VisBefore, &HeldVisBefore);
+      WinPosFreeRgn(&VisBeforeJustClient, &HeldVisBeforeJustClient);
       EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
       return FALSE;
    }
@@ -2260,8 +2284,8 @@ co_WinPosSetWindowPosEx(
       storage is gone). Its new visible region and the repaint are not computed then. */
    if (!IntIsWindow(WinPos.hwnd))
    {
-      if (VisBefore) REGION_Delete(VisBefore);
-      if (VisBeforeJustClient) REGION_Delete(VisBeforeJustClient);
+      WinPosFreeRgn(&VisBefore, &HeldVisBefore);
+      WinPosFreeRgn(&VisBeforeJustClient, &HeldVisBeforeJustClient);
       EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
       return FALSE;
    }
@@ -2300,14 +2324,14 @@ co_WinPosSetWindowPosEx(
        ((WinPos.flags & SWP_NOZORDER) && (WinPos.flags & SWP_NOOWNERZORDER)))
    {
       /* Determine the new visible region */
-      VisAfter = VIS_ComputeVisibleRegion(Window, FALSE, FALSE,
-                                          (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE);
+      VisAfter = WinPosHoldRgn(VIS_ComputeVisibleRegion(Window, FALSE, FALSE,
+                                                        (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE),
+                               &HeldVisAfter);
 
       if ( VisAfter != NULL &&
            REGION_Complexity(VisAfter) == NULLREGION )
       {
-         REGION_Delete(VisAfter);
-         VisAfter = NULL;
+         WinPosFreeRgn(&VisAfter, &HeldVisAfter);
       }
       else if(VisAfter)
       {
@@ -2345,7 +2369,7 @@ co_WinPosSetWindowPosEx(
           !(WvrFlags & WVR_REDRAW) &&
           !(WinPos.flags & SWP_NOCOPYBITS) &&
           !(Window->ExStyle & WS_EX_TRANSPARENT) &&
-          (CopyRgn = IntSysCreateRectpRgn(0, 0, 0, 0)) != NULL)
+          (CopyRgn = WinPosHoldRgn(IntSysCreateRectpRgn(0, 0, 0, 0), &HeldCopyRgn)) != NULL)
       {
 
          /*
@@ -2385,8 +2409,7 @@ co_WinPosSetWindowPosEx(
          if (REGION_GetRgnBox(CopyRgn, &CopyRect) == NULLREGION)
          {
             /* Nothing to copy, clean up */
-            REGION_Delete(CopyRgn);
-            CopyRgn = NULL;
+            WinPosFreeRgn(&CopyRgn, &HeldCopyRgn);
          }
          else if ( gRedirOn &&
                    (OldWindowRect.left != NewWindowRect.left || OldWindowRect.top != NewWindowRect.top) &&
@@ -2437,8 +2460,7 @@ co_WinPosSetWindowPosEx(
              else
              {
                 /* Nothing was copied: the whole visible region is redrawn */
-                REGION_Delete(CopyRgn);
-                CopyRgn = NULL;
+                WinPosFreeRgn(&CopyRgn, &HeldCopyRgn);
              }
              if (DcRgn)
                 GreDeleteObject(DcRgn);
@@ -2452,7 +2474,8 @@ co_WinPosSetWindowPosEx(
       /* We need to redraw what wasn't visible before or force a redraw */
       if (VisAfter != NULL)
       {
-         PREGION DirtyRgn = IntSysCreateRectpRgn(0, 0, 0, 0);
+         USER_HELD_POOL_ENTRY HeldDirtyRgn;
+         PREGION DirtyRgn = WinPosHoldRgn(IntSysCreateRectpRgn(0, 0, 0, 0), &HeldDirtyRgn);
          if (DirtyRgn)
          {
              if (CopyRgn != NULL)
@@ -2569,14 +2592,15 @@ co_WinPosSetWindowPosEx(
                     }
                 }
              }
-             REGION_Delete(DirtyRgn);
+             WinPosFreeRgn(&DirtyRgn, &HeldDirtyRgn);
          }
       }
 
       /* Expose what was covered before but not covered anymore */
       if (VisBefore != NULL)
       {
-         PREGION ExposedRgn = IntSysCreateRectpRgn(0, 0, 0, 0);
+         USER_HELD_POOL_ENTRY HeldExposedRgn;
+         PREGION ExposedRgn = WinPosHoldRgn(IntSysCreateRectpRgn(0, 0, 0, 0), &HeldExposedRgn);
          if (ExposedRgn)
          {
              RgnType = IntGdiCombineRgn(ExposedRgn, VisBefore, NULL, RGN_COPY);
@@ -2595,7 +2619,7 @@ co_WinPosSetWindowPosEx(
                    UserSpbRestore(Window, ExposedRgn);
                 co_VIS_WindowLayoutChanged(Window, ExposedRgn);
              }
-             REGION_Delete(ExposedRgn);
+             WinPosFreeRgn(&ExposedRgn, &HeldExposedRgn);
          }
       }
    }
@@ -2605,26 +2629,10 @@ co_WinPosSetWindowPosEx(
       them (regions belong to no process). */
    bHadVisBefore = (VisBefore != NULL || VisBeforeJustClient != NULL);
    bHadVisAfter = (VisAfter != NULL);
-   if (VisBefore != NULL)
-   {
-      REGION_Delete(VisBefore);
-      VisBefore = NULL;
-   }
-   if (VisBeforeJustClient != NULL)
-   {
-      REGION_Delete(VisBeforeJustClient);
-      VisBeforeJustClient = NULL;
-   }
-   if (VisAfter != NULL)
-   {
-      REGION_Delete(VisAfter);
-      VisAfter = NULL;
-   }
-   if (CopyRgn != NULL)
-   {
-      REGION_Delete(CopyRgn);
-      CopyRgn = NULL;
-   }
+   WinPosFreeRgn(&VisBefore, &HeldVisBefore);
+   WinPosFreeRgn(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+   WinPosFreeRgn(&VisAfter, &HeldVisAfter);
+   WinPosFreeRgn(&CopyRgn, &HeldCopyRgn);
 
    if (!(WinPos.flags & (SWP_NOACTIVATE|SWP_HIDEWINDOW)))
    {
