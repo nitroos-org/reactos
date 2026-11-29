@@ -46,6 +46,14 @@ target_compile_definitions(iodeviceobject_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET iodeviceobject_drv)
 
 #
+# IoDriverEntryFail: a driver whose DriverEntry fails
+#
+add_library(iodriverentryfail_drv MODULE IoDriverEntryFail_drv.c)
+set_module_type(iodriverentryfail_drv kernelmodedriver)
+add_importlibs(iodriverentryfail_drv ntoskrnl hal)
+add_rostests_file(TARGET iodriverentryfail_drv)
+
+#
 # IoHelper
 #
 list(APPEND IOHELPER_DRV_SOURCE

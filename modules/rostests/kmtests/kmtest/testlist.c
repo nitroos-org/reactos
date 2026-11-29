@@ -31,6 +31,7 @@ KMT_TESTFUNC Test_HidPDescription;
 KMT_TESTFUNC Test_IoCreateFile;
 KMT_TESTFUNC Test_IoCreateFileEx;
 KMT_TESTFUNC Test_IoDeviceObject;
+KMT_TESTFUNC Test_IoDriverEntryFail;
 KMT_TESTFUNC Test_IoIs32bitProcess;
 KMT_TESTFUNC Test_IoReadWrite;
 KMT_TESTFUNC Test_MmContiguousStandby;
@@ -91,6 +92,7 @@ const KMT_TEST TestList[] =
     { "IoCreateFile",                 Test_IoCreateFile },
     { "IoCreateFileEx",               Test_IoCreateFileEx },
     { "IoDeviceObject",               Test_IoDeviceObject },
+    { "IoDriverEntryFail",            Test_IoDriverEntryFail },
     { "IoIs32bitProcess",             Test_IoIs32bitProcess },
     { "IoReadWrite",                  Test_IoReadWrite },
     { "KeTrapFrame",                  Test_KeTrapFrame },
