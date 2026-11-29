@@ -118,6 +118,8 @@ NtGdiExtEscape(
       return (INT)glDbgRegionCount;
    if (Escape == GDI_DBG_ESCAPE_FAIL_DEVMODE_ALLOC)
       return LDEVOBJ_iDbgArmDevmodeFailure(UnsafeInData, InSize);
+   if (Escape == USER_DBG_ESCAPE_FAIL_SENT_LPARAM_COPY)
+      return IntDbgArmSentLParamCopyFailure(UnsafeInData, InSize);
 #endif
 
    if (hDC == NULL)

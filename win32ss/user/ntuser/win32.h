@@ -184,6 +184,10 @@ typedef struct _THREADINFO
     BOOLEAN bDbgDevmodeFailArmed;
     BOOLEAN bDbgDevmodeFailFired;
     LONG lDbgDevmodeFailCountdown;
+    /* Sent message lParam copy failure injection, see IntDbgArmSentLParamCopyFailure */
+    BOOLEAN bDbgMsgCopyFailArmed;
+    BOOLEAN bDbgMsgCopyFailFired;
+    LONG lDbgMsgCopyFailCountdown;
 #endif
 #endif // __cplusplus
 } THREADINFO;
