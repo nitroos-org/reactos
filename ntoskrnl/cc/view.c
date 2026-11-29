@@ -2888,6 +2888,7 @@ CcRosInitializeFileCache (
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
 
     Allocated = FALSE;
+Retry:
     SharedCacheMap = FileObject->SectionObjectPointer->SharedCacheMap;
     if (SharedCacheMap == NULL)
     {
@@ -2947,6 +2948,9 @@ CcRosInitializeFileCache (
             KeSetEvent(PreviousWaiter, IO_NO_INCREMENT, FALSE);
 
         OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+
+        /* The creator may have failed and freed the map: look again */
+        goto Retry;
     }
 
     if (FileObject->PrivateCacheMap == NULL)
@@ -3049,11 +3053,29 @@ CcRosInitializeFileCache (
             NULL,
             FileObject);
 
-        ASSERT(NT_SUCCESS(Status));
-
         if (!NT_SUCCESS(Status))
         {
-            CcRosReleaseFileCache(FileObject, FALSE, NULL, NULL);
+            PKEVENT CreateEvent;
+
+            /*
+             * No section (short of memory): undo the map. It is on no list yet, has no view and only this file
+             * object's private map: the other openers of the file wait for the creation before they add theirs.
+             * Wake them; they look again and find no map.
+             */
+            OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+            ASSERT(SharedCacheMap->OpenCount == 1);
+            ASSERT(FileObject->PrivateCacheMap == &SharedCacheMap->PrivateCacheMap);
+            FileObject->PrivateCacheMap = NULL;
+            FileObject->SectionObjectPointer->SharedCacheMap = NULL;
+            CreateEvent = SharedCacheMap->CreateEvent;
+            SharedCacheMap->CreateEvent = NULL;
+            KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+
+            if (CreateEvent)
+                KeSetEvent(CreateEvent, IO_NO_INCREMENT, FALSE);
+
+            ObDereferenceObject(FileObject);
+            ExFreeToNPagedLookasideList(&SharedCacheMapLookasideList, SharedCacheMap);
             return Status;
         }
 
