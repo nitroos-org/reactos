@@ -61,6 +61,15 @@ BOOL
 LDEVOBJ_bBuildDevmodeList(
     _Inout_ PGRAPHICS_DEVICE pGraphicsDevice);
 
+#if DBG
+/* Debug builds only: ExtEscape code that makes one display mode list allocation of the calling thread fail (the
+   buffer for a driver's modes, the per-driver copy or the index, in LDEVOBJ_bBuildDevmodeList, which every
+   EnumDisplaySettings call runs). Input: a LONG, the number of such allocations to let through first; -1 disarms.
+   Returns 2 if a failure was injected since the previous call, 1 if not, -1 on bad input. */
+#define GDI_DBG_ESCAPE_FAIL_DEVMODE_ALLOC 0x7FFE444D
+INT FASTCALL LDEVOBJ_iDbgArmDevmodeFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
+#endif
+
 /* This function selects the best available mode corresponding to requested mode */
 BOOL
 LDEVOBJ_bProbeAndCaptureDevmode(

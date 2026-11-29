@@ -30,6 +30,7 @@ extern void func_D3DKMTCheckOcclusion(void);
 extern void func_D3DKMTCreateDCFromMemory(void);
 extern void func_D3DKMTWow64Thunks(void);
 extern void func_DcAttrPool(void);
+extern void func_DevmodeAllocFailure(void);
 extern void func_DPtoLP(void);
 extern void func_EngAcquireSemaphore(void);
 extern void func_EngCreateSemaphore(void);
@@ -160,6 +161,7 @@ const struct test winetest_testlist[] =
     { "D3DKMTCreateDCFromMemory", func_D3DKMTCreateDCFromMemory },
     { "D3DKMTWow64Thunks", func_D3DKMTWow64Thunks },
     { "DcAttrPool", func_DcAttrPool },
+    { "DevmodeAllocFailure", func_DevmodeAllocFailure },
     { "DPtoLP", func_DPtoLP },
     { "EngAcquireSemaphore", func_EngAcquireSemaphore },
     { "EngCreateSemaphore", func_EngCreateSemaphore },
