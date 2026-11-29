@@ -2412,19 +2412,21 @@ CreateRedirectedFile(PIRP Irp,
     NTSTATUS Status;
     PMUP_PFX Prefix;
     PLIST_ENTRY Entry;
-    PMUP_UNC UncProvider;
+    PMUP_UNC volatile UncProvider;
     PIO_STACK_LOCATION Stack;
     LARGE_INTEGER CurrentTime;
     PMUP_MQC MasterQueryContext;
     PQUERY_PATH_CONTEXT QueryContext;
     PQUERY_PATH_REQUEST QueryPathRequest;
     PUNICODE_PREFIX_TABLE_ENTRY TableEntry;
-    BOOLEAN Locked, Referenced, BreakOnFirst;
+    volatile BOOLEAN Locked, Referenced;
+    BOOLEAN BreakOnFirst;
     PVOID InputBuffer;
     ULONG InputLength, IoctlCode;
     PDEVICE_OBJECT ProviderDevice;
-    PDEVICE_OBJECT QueryDevice = NULL;
-    PFILE_OBJECT QueryFile = NULL;
+    /* read after the query loop's exception handler: kept in memory */
+    PDEVICE_OBJECT volatile QueryDevice = NULL;
+    PFILE_OBJECT volatile QueryFile = NULL;
     BOOLEAN QueryByDevice;
 
     /* We cannot open a file without a name */
@@ -2778,37 +2780,37 @@ CreateRedirectedFile(PIRP Irp,
                 BreakOnFirst = FALSE;
             }
         }
-        _SEH2_FINALLY
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            if (_SEH2_AbnormalTermination())
-            {
-                MasterQueryContext->LatestStatus = STATUS_INSUFFICIENT_RESOURCES;
-            }
-
-            if (QueryFile != NULL)
-            {
-                ObDereferenceObject(QueryFile);
-            }
-            if (QueryDevice != NULL)
-            {
-                ObDereferenceObject(QueryDevice);
-            }
-
-            if (Referenced)
-            {
-                MupDereferenceUncProvider(UncProvider);
-            }
-
-            if (Locked)
-            {
-                ExReleaseResourceLite(&MupGlobalLock);
-            }
-
-            MupDereferenceMasterQueryContext(MasterQueryContext);
-
-            Status = STATUS_PENDING;
+            /* A query could not be set up (its allocation raised): the queries made so far go on. The master query
+             * context owns the create IRP from here and completes it when its last reference goes; the exception
+             * must not reach MupCreate, which would complete the IRP a second time. */
+            MasterQueryContext->LatestStatus = STATUS_INSUFFICIENT_RESOURCES;
         }
         _SEH2_END;
+
+        if (QueryFile != NULL)
+        {
+            ObDereferenceObject(QueryFile);
+        }
+        if (QueryDevice != NULL)
+        {
+            ObDereferenceObject(QueryDevice);
+        }
+
+        if (Referenced)
+        {
+            MupDereferenceUncProvider(UncProvider);
+        }
+
+        if (Locked)
+        {
+            ExReleaseResourceLite(&MupGlobalLock);
+        }
+
+        MupDereferenceMasterQueryContext(MasterQueryContext);
+
+        Status = STATUS_PENDING;
     }
     else
     {
