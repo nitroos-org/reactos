@@ -599,6 +599,8 @@ LDEVOBJ_ulGetDriverModes(
     if (!pdm)
     {
         ERR("Could not allocate devmodeinfo\n");
+        /* No buffer: no modes (the caller copies cbSize bytes from the buffer) */
+        cbSize = 0;
         goto cleanup;
     }
 
