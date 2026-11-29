@@ -134,6 +134,26 @@ UserFreePoolCo(_Inout_ PUSER_HELD_POOL_ENTRY HeldEntry)
     UserFreeHeldBlock(HeldEntry->pv, HeldEntry->Tag);
 }
 
+/* Holds a temporary region (USER_HELD_REGION) that a frame keeps across callbacks; NULL is not held */
+static __inline PREGION
+UserHoldRegionCo(_In_opt_ PREGION Rgn, _Out_ PUSER_HELD_POOL_ENTRY HeldEntry)
+{
+    if (Rgn)
+        UserHoldPoolCo(Rgn, USER_HELD_REGION, HeldEntry);
+    return Rgn;
+}
+
+/* Frees a region held with UserHoldRegionCo, if there is one, and clears the pointer */
+static __inline VOID
+UserFreeRegionCo(_Inout_ PREGION *pRgn, _Inout_ PUSER_HELD_POOL_ENTRY HeldEntry)
+{
+    if (*pRgn)
+    {
+        UserFreePoolCo(HeldEntry);
+        *pRgn = NULL;
+    }
+}
+
 void FreeProcMarkObject(_In_ PVOID Object);
 
 /* EOF */
