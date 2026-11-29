@@ -8,6 +8,8 @@
  *              The rows run in a service of LocalSystem (a process that holds SeTcbPrivilege) whose threads impersonate
  *              a plain user. A trusted logon process gets an impersonation token from an S4U logon, any other client an
  *              identification token: that is what shows the decision of the port.
+ *              The same cases in the calling process (an administrator, without SeTcbPrivilege): LsaRegisterLogonProcess
+ *              is refused, LsaConnectUntrusted works, and LogonUser still works for such a caller.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
  *
  * "LsaTrustedClientToken probe" prints the statuses of LsaRegisterLogonProcess and LsaConnectUntrusted for the cases of
@@ -79,9 +81,12 @@ typedef struct
  * client). They are the design of this test: the identity that counts is the one of the thread, an identity that cannot
  * be read is not trusted.
  *
- * VERIFY ON ORACLE: what Windows returns for CASE_USER_ANON and CASE_USER_NODACL (all four values of each row) is not
- * known. In CASE_USER and CASE_USER_NODACL Windows may refuse LsaRegisterLogonProcess (the status below is what ReactOS
- * answers for a client without SeTcbPrivilege), only the level column is the decision of the port.
+ * Measured on Windows 10 22H2 (a process of SYSTEM, its thread impersonating copies of its own token): the anonymous
+ * level is refused with STATUS_BAD_IMPERSONATION_LEVEL by LsaRegisterLogonProcess and STATUS_CANT_OPEN_ANONYMOUS by
+ * LsaConnectUntrusted. Not measured on Windows (verify on the Windows reference: this test as it is, run as an
+ * administrator, prints the rows): a thread of a SYSTEM process that impersonates a plain user (CASE_USER), and the
+ * user token whose DACL denies SYSTEM (CASE_USER_NODACL; Windows trusts a copy of the SYSTEM token that denies SYSTEM,
+ * which this design does not). Their rows here are the design: the client is accepted, as an untrusted one.
  */
 static const struct
 {
@@ -91,12 +96,52 @@ static const struct
 {
     /* CASE_NONE        */ { { STATUS_SUCCESS, STATUS_SUCCESS }, { 2, 1 } },
     /* CASE_USER        */ { { STATUS_SUCCESS, STATUS_SUCCESS }, { 1, 1 } },
-    /* CASE_USER_ANON   */ { { STATUS_PRIVILEGE_NOT_HELD, STATUS_PRIVILEGE_NOT_HELD }, { 0, 0 } },  /* VERIFY ON ORACLE */
-    /* CASE_USER_NODACL */ { { STATUS_SUCCESS, STATUS_SUCCESS }, { 1, 1 } },                        /* VERIFY ON ORACLE */
+    /* CASE_USER_ANON   */ { { STATUS_BAD_IMPERSONATION_LEVEL, STATUS_CANT_OPEN_ANONYMOUS }, { 0, 0 } },
+    /* CASE_USER_NODACL */ { { STATUS_SUCCESS, STATUS_SUCCESS }, { 1, 1 } },
+};
+
+/*
+ * The same cases in a process WITHOUT SeTcbPrivilege (an administrator), its thread impersonating copies of its own token
+ * (CASE_USER: the copy at the impersonation level). Measured on Windows 10 22H2 (the same program as an administrator):
+ * LsaRegisterLogonProcess is refused with STATUS_PORT_CONNECTION_REFUSED except at the anonymous level, LsaConnectUntrusted
+ * works except at the anonymous level.
+ */
+static const NTSTATUS ExpectedNoTcb[CASE_COUNT][VIA_COUNT] =
+{
+    /* CASE_NONE        */ { STATUS_PORT_CONNECTION_REFUSED, STATUS_SUCCESS },
+    /* CASE_USER        */ { STATUS_PORT_CONNECTION_REFUSED, STATUS_SUCCESS },
+    /* CASE_USER_ANON   */ { STATUS_BAD_IMPERSONATION_LEVEL, STATUS_CANT_OPEN_ANONYMOUS },
+    /* CASE_USER_NODACL */ { STATUS_PORT_CONNECTION_REFUSED, STATUS_SUCCESS },
 };
 
 #define USER_NAME   L"lsatrusted1"
-#define USER_PASS   L"Lsa#Trusted1pw"
+#define USER2_NAME  L"lsatrusted2"
+
+/* A throw-away password, new for every run (never on a command line) */
+static void MakePassword(WCHAR *Password, SIZE_T Count)
+{
+    static const WCHAR Digits[] = L"0123456789abcdef";
+    BYTE Random[12];
+    SIZE_T i, n = 0;
+
+    if (!RtlGenRandom(Random, sizeof(Random)))
+    {
+        LARGE_INTEGER Counter;
+        QueryPerformanceCounter(&Counter);
+        for (i = 0; i < sizeof(Random); i++)
+            Random[i] = (BYTE)((Counter.QuadPart >> ((i % 8) * 8)) ^ (GetTickCount() >> (i % 4)) ^ (i * 37));
+    }
+    Password[n++] = L'L';
+    Password[n++] = L'#';
+    for (i = 0; i < sizeof(Random) && n + 3 < Count; i++)
+    {
+        Password[n++] = Digits[Random[i] >> 4];
+        Password[n++] = Digits[Random[i] & 15];
+    }
+    Password[n++] = L'Q';
+    Password[n] = 0;
+    SecureZeroMemory(Random, sizeof(Random));
+}
 
 static BOOL LoadLsa(void)
 {
@@ -296,12 +341,14 @@ static void ServiceWork(void)
     RESULT Results[CASE_COUNT];
     char Line[160];
     DWORD Written;
+    WCHAR Password[32];
     int i;
 
+    MakePassword(Password, _countof(Password));
     NetUserDel(NULL, USER_NAME);
     memset(&Info, 0, sizeof(Info));
     Info.usri1_name = (LPWSTR)USER_NAME;
-    Info.usri1_password = (LPWSTR)USER_PASS;
+    Info.usri1_password = Password;
     Info.usri1_priv = USER_PRIV_USER;
     Info.usri1_flags = UF_SCRIPT | UF_DONT_EXPIRE_PASSWD;
 
@@ -317,7 +364,7 @@ static void ServiceWork(void)
         WriteFile(File, "NOUSER\r\n", 8, &Written, NULL);
     else
     {
-        if (!LogonUserW((LPWSTR)USER_NAME, L".", (LPWSTR)USER_PASS, LOGON32_LOGON_INTERACTIVE,
+        if (!LogonUserW((LPWSTR)USER_NAME, L".", Password, LOGON32_LOGON_INTERACTIVE,
                         LOGON32_PROVIDER_DEFAULT, &Logon))
         {
             WriteFile(File, "NOLOGON\r\n", 9, &Written, NULL);
@@ -336,6 +383,7 @@ static void ServiceWork(void)
         }
         NetUserDel(NULL, USER_NAME);
     }
+    SecureZeroMemory(Password, sizeof(Password));
     CloseHandle(File);
 }
 
@@ -402,6 +450,85 @@ static void Probe(void)
     CloseHandle(Token);
 }
 
+/* The cases in this process, which does not hold SeTcbPrivilege; then LogonUser of such a caller */
+static void TestCallerWithoutTcb(void)
+{
+    HANDLE Token = NULL, Logon = NULL;
+    RESULT Results[CASE_COUNT];
+    USER_INFO_1 Info;
+    WCHAR Password[32];
+    DWORD Err;
+    BOOL Ok;
+    int i, via;
+
+    if (HasTcb())
+    {
+        skip("the test process holds SeTcbPrivilege: no row of a caller without it\n");
+        return;
+    }
+    if (!LoadLsa() || !OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Token))
+    {
+        skip("no LSA functions or no process token (%lu)\n", GetLastError());
+        return;
+    }
+
+    RunCases(Token, FALSE, Results);
+    CloseHandle(Token);
+    for (i = 0; i < CASE_COUNT; i++)
+    {
+        if (Results[i].Failed)
+        {
+            skip("without SeTcbPrivilege, %s: the case could not be set up\n", CaseNames[i]);
+            continue;
+        }
+        for (via = 0; via < VIA_COUNT; via++)
+        {
+            ok(Results[i].Status[via] == ExpectedNoTcb[i][via],
+               "without SeTcbPrivilege, %s: %s returned 0x%08lx, expected 0x%08lx\n", CaseNames[i], ViaNames[via],
+               (ULONG)Results[i].Status[via], (ULONG)ExpectedNoTcb[i][via]);
+        }
+    }
+
+    /* LogonUser does not need the privilege: it connects as an untrusted client when it is no logon process */
+    MakePassword(Password, _countof(Password));
+    NetUserDel(NULL, USER2_NAME);
+    memset(&Info, 0, sizeof(Info));
+    Info.usri1_name = (LPWSTR)USER2_NAME;
+    Info.usri1_password = Password;
+    Info.usri1_priv = USER_PRIV_USER;
+    Info.usri1_flags = UF_SCRIPT | UF_DONT_EXPIRE_PASSWD;
+    if (NetUserAdd(NULL, 1, (LPBYTE)&Info, &Err) != NERR_Success)
+    {
+        skip("NetUserAdd failed: no LogonUser row\n");
+        SecureZeroMemory(Password, sizeof(Password));
+        return;
+    }
+
+    Ok = LogonUserW((LPWSTR)USER2_NAME, L".", Password, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &Logon);
+    ok(Ok, "without SeTcbPrivilege: interactive LogonUser failed with %lu\n", GetLastError());
+    if (Logon)
+    {
+        CloseHandle(Logon);
+        Logon = NULL;
+    }
+    Ok = LogonUserW((LPWSTR)USER2_NAME, L".", Password, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, &Logon);
+    ok(Ok, "without SeTcbPrivilege: network LogonUser failed with %lu\n", GetLastError());
+    if (Logon)
+    {
+        CloseHandle(Logon);
+        Logon = NULL;
+    }
+    Password[2] ^= 1;
+    Ok = LogonUserW((LPWSTR)USER2_NAME, L".", Password, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &Logon);
+    ok(!Ok && GetLastError() == ERROR_LOGON_FAILURE,
+       "without SeTcbPrivilege: LogonUser with a wrong password returned %d (%lu)\n", Ok, GetLastError());
+    if (Logon)
+        CloseHandle(Logon);
+
+    SecureZeroMemory(Password, sizeof(Password));
+    NetUserDel(NULL, USER2_NAME);
+}
+
 static BOOL WaitStopped(SC_HANDLE hService)
 {
     SERVICE_STATUS_PROCESS Status;
@@ -439,6 +566,8 @@ START_TEST(LsaTrustedClientToken)
         Probe();
         return;
     }
+
+    TestCallerWithoutTcb();
 
     hScm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
     if (!hScm)
