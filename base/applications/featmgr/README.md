@@ -30,6 +30,52 @@ through `scoop.c` / `engine.c`. Roundtrip test: `tests\roundtrip.cmd` (offline, 
 - Removed: the Claude Desktop catalog entry (`catalog/claude-desktop.ini` and its `add_cd_file`). Nothing else in featmgr depended on it
   (the Provider=native code path is generic and stays; RAPPS-format entries still use it).
 
+## Operating system components: add and remove (`oscomp.c`)
+
+The optional components of `boot/bootdata/components.inf` (wow64, powershell7, gl, vulkan, gl-wow64, fonts-cjk, fonts-emoji, games,
+accessories, net-legacy, tests) are features of group "Components" (`featmgr /list /tier:os`) on a system whose setup recorded them
+(HKLM\SOFTWARE\ReactOS\Nitro\Components, `Installed` per component).
+
+- `featmgr /enable <component> [/source:<folder or drive>]` copies a left-out component from the installation medium (the CD/DVD
+  drive, or the folder/drive that holds the disc's amd64 or i386 folder: no network): files out of the cabinets, the registry lines of
+  `registry.inf` it owns, Start menu entries from `shortcuts.inf`, fonts, the Vulkan ICD value, and for wow64 the 32-bit COM
+  registrations. What it needs (`Depends`) is added first. The disc must be the one the system was installed from (`/force` overrides).
+- `featmgr /disable <component> [/source:<...>] [/cascade] [/force]` is the inverse. It reads what the component owns from the same
+  medium (components.inf patterns matched against the file lists of the cabinets, the `Registry` patterns against `registry.inf`), so
+  it needs the disc or `/source:` as `/enable` does. It unloads and unregisters fonts, removes the Vulkan ICD value, the Start menu
+  entries, the registry values the component owns (and the keys that are empty afterwards), applies the `[<id>.Off]` lines of
+  components.inf (net-legacy: the two services Start=4), and deletes the files the cabinet lists for the component (never a file that
+  is not in the cabinet), then empty folders (below the first level; SysWOW64 itself; never `Featmgr\Payload`). The record
+  (`Installed=0`, `AnyOff`, Panther\components.txt) is changed last, so a power cut leaves "installed" with some files gone and a second
+  `/disable` finishes the job.
+- Refused unless `/cascade`: components that depend on it (`gl` with `vulkan` on; `wow64` with `gl-wow64`) and features that need it
+  (`FeaturesNeed`, e.g. wine-gecko with wow64) and the turned-on feature that is the installed form of the component (`FeaturesOwn`:
+  powershell-7 for powershell7: removing the component uninstalls PowerShell 7). With `/cascade` they are removed / turned off first.
+  A component of the other edition is not a dependent.
+- A file in use (a loaded DLL, a running program) is renamed to `<name>.fmdel[N]` and deleted at the next restart (the names are in
+  `PendingFiles` of the component's record); if it cannot even be moved (the font files of fonts-cjk: the font engine keeps them
+  open), it is deleted at the next restart under its own name. The command prints what waits. `/enable` of the component (or of
+  one that needs it) refuses while any such file is still there: the old copies are mapped, and the 32-bit registration of the new
+  ones fails (error 1114) until the restart. In the tests 33 DLLs of SysWOW64 were in use after one 32-bit program had run.
+- A system installed with everything has no record at all (setup writes none then). The first `/disable` makes one in setup's
+  form (every component `Installed=1`, `RecordedByFeatmgr=1`; no `MediumId`, so the medium is not checked against the install).
+- What an entry of components.inf may name: an entry is never turned into a path. A `Files` entry is a pattern matched against the
+  destination paths that the cabinet's own file lists give (the folder of `[Directories]` plus the name, relative to the installation
+  directory); a path that leaves the installation directory is dropped (`RelPathOk`). Before anything is added or removed (for every
+  component that goes, so before the first one of a `/cascade`), `CheckComponent` refuses, with nothing changed (error 13, one
+  message): a `Files` entry with a colon (drive or stream), a rooted path, a `.` or `..` element, an empty element, a trailing
+  separator or a first character that is a wildcard; a `Registry` entry that does not start with HKLM, HKCR or HKCU (below HKLM the
+  first two key elements must be spelled out); and any component whose files include a protected system file (`ProtectedRel`: the
+  kernel, hal, ntdll, kernel32, the session and logon programs, `system32\config\`, `system32\drivers\` except `etc`, the feature
+  manager itself).
+- An interrupted removal (power cut, killed guest): the record gets `Removing=1` (flushed) and the file
+  `<windir>\Featmgr\Removing-<id>.txt` is written and flushed, before the first file is touched; both go when the removal ends (the hive
+  is written lazily, the file is flushed with FlushFileBuffers). While it is set the component reports `Disabled` (description says so); `/disable` finishes the removal
+  and `/enable /source:` copies everything again (it treats the component as left out); neither refuses.
+- Not done: the Optional Features window does not offer removal (components stay "built in" there); the 32-bit COM registrations of
+  wow64 stay in the registry after wow64 is removed (they name files that are gone); the component list has no size or compatibility
+  line in the window. Test: `tests\oscomp-roundtrip.cmd` (stages 1 to 3, needs the installation disc in the CD drive).
+
 ## Hosted payloads (OS-tier packs downloaded at enable time)
 
 An OS-tier manifest whose files are not in the image lists them in `[Download]`, one line per file:
