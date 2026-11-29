@@ -165,7 +165,7 @@ START_TEST(LocaleNameToLCID)
        flag values; the names the grammar refuses stay refused */
     {
         static const PCWSTR Custom[] = { L"x-private", L"und", L"en-US-x-foo", L"iw-IL", L"en-u-co-phonebk" };
-        static const PCWSTR Refused[] = { L"Invariant", L"en_US_foo", L"xx-invalid", L"en-aaa", L"de-1901", L"zh-CHS" };
+        static const PCWSTR Refused[] = { L"Invariant", L"de_phoneb", L"xx-invalid", L"en-aaa", L"de-1901", L"zh-CHS" };
 
         for (ULONG i = 0; i < ARRAYSIZE(Custom); i++)
         {

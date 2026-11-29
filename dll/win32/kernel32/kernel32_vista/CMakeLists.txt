@@ -12,6 +12,7 @@ list(APPEND SOURCE
     CancelSynchronousIo.c
     DiscardVirtualMemory.c
     DiskSpaceInfo.c
+    enumerated_names.c
     EnumSystemLocalesEx.c
     firmware.c
     GetLocaleInfoEx.c

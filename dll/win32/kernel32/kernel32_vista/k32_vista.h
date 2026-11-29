@@ -49,6 +49,12 @@ BOOL
 BasepGetCustomLocaleName(
     _Out_writes_(LOCALE_NAME_MAX_LENGTH) PWSTR Name);
 
+/* The spelling of a custom locale name: "en_US_POSIX" is "en-US-posix" */
+VOID
+BasepCanonicalLocaleName(
+    _In_ LPCWSTR Name,
+    _Out_writes_(LOCALE_NAME_MAX_LENGTH) PWSTR Canonical);
+
 /* Whether the locale of the language id has locale data of its own (winnls/string/locale.c) */
 BOOL
 BasepLocaleHasOwnData(
