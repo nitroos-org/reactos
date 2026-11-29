@@ -1071,15 +1071,23 @@ CmpDoOpen(IN PHHIVE Hive,
                                 AclOptions,
                                 &Status))
         {
-            /* Access check failed */
+            /*
+             * Access check failed: this is the last reference, the body is
+             * deleted (and freed) by it. Its delete procedure still runs under
+             * the KCB lock we hold, so KcbLocked stays set for it; nothing
+             * touches the body after that.
+             */
             ObDereferenceObject(*Object);
+            *Object = NULL;
         }
-
-        /*
-         * We are done, the lock we are holding will be released
-         * once the registry parsing is done.
-         */
-        KeyBody->KcbLocked = FALSE;
+        else
+        {
+            /*
+             * We are done, the lock we are holding will be released
+             * once the registry parsing is done.
+             */
+            KeyBody->KcbLocked = FALSE;
+        }
     }
     else
     {
