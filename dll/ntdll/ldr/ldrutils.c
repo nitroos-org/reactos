@@ -2737,6 +2737,93 @@ lookinhash:
     return FALSE;
 }
 
+/* The export Name (or Ordinal) of the image at DllBase, as LdrpSnapThunk finds it (a name is tried at hint 0 first):
+   STATUS_SUCCESS and its address, STATUS_REPARSE and the forwarder string with the bytes of the export directory
+   from it on, or the status of an export that does not exist. A damaged table raises */
+static
+NTSTATUS
+LdrpFindExportUnlocked(
+    _In_ PVOID DllBase,
+    _In_opt_ PSTR Name,
+    _In_ ULONG Ordinal,
+    _Out_ PULONG_PTR Function,
+    _Out_ PSTR *Forwarder,
+    _Out_ PULONG ForwarderLimit)
+{
+    PIMAGE_EXPORT_DIRECTORY ExportDir;
+    PULONG NameTable, AddressOfFunctions;
+    PUSHORT OrdinalTable;
+    ULONG ExportDirSize;
+    USHORT Index;
+
+    ExportDir = RtlImageDirectoryEntryToData(DllBase, TRUE, IMAGE_DIRECTORY_ENTRY_EXPORT, &ExportDirSize);
+    if (!ExportDir)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    if (Name)
+    {
+        NameTable = (PULONG)((ULONG_PTR)DllBase + ExportDir->AddressOfNames);
+        OrdinalTable = (PUSHORT)((ULONG_PTR)DllBase + ExportDir->AddressOfNameOrdinals);
+        if (ExportDir->NumberOfNames && !strcmp(Name, (PSTR)((ULONG_PTR)DllBase + NameTable[0])))
+            Index = OrdinalTable[0];
+        else
+            Index = LdrpNameToOrdinal(Name, ExportDir->NumberOfNames, DllBase, NameTable, OrdinalTable);
+    }
+    else
+    {
+        Index = (USHORT)(IMAGE_ORDINAL(Ordinal) - ExportDir->Base);
+    }
+
+    AddressOfFunctions = (PULONG)((ULONG_PTR)DllBase + ExportDir->AddressOfFunctions);
+    if (((ULONG)Index >= ExportDir->NumberOfFunctions) || !AddressOfFunctions[Index])
+        return Name ? STATUS_ENTRYPOINT_NOT_FOUND : STATUS_ORDINAL_NOT_FOUND;
+
+    /* A forwarder: its string lies inside the export directory */
+    *Function = (ULONG_PTR)DllBase + AddressOfFunctions[Index];
+    if ((*Function > (ULONG_PTR)ExportDir) && (*Function < (ULONG_PTR)ExportDir + ExportDirSize))
+    {
+        *Forwarder = (PSTR)*Function;
+        *ForwarderLimit = (ULONG)((ULONG_PTR)ExportDir + ExportDirSize - *Function);
+        return STATUS_REPARSE;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* The target of a forwarder "NTDLL.Name" or "NTDLL.#Ordinal" (any case); FALSE for any other forwarder, or when the
+   target is not a plain export of ntdll */
+static
+BOOLEAN
+LdrpResolveNtdllForwarderUnlocked(
+    _In_ PSTR Forwarder,
+    _In_ ULONG ForwarderLimit,
+    _Out_ PULONG_PTR Function)
+{
+    static const CHAR NtdllName[] = "ntdll";
+    PSTR Target, Unused;
+    ULONG Length = sizeof(NtdllName) - sizeof(CHAR), i, TargetOrdinal, UnusedLimit;
+
+    if (!LdrpNtDllDataTableEntry || (ForwarderLimit <= Length + 1) || (Forwarder[Length] != '.'))
+        return FALSE;
+    for (i = 0; i < Length; i++)
+    {
+        if ((Forwarder[i] | 0x20) != NtdllName[i])
+            return FALSE;
+    }
+    Target = Forwarder + Length + 1;
+    if (!memchr(Target, ANSI_NULL, ForwarderLimit - Length - 1))
+        return FALSE;
+
+    if ((Target[0] == '#') && Target[1])
+    {
+        if (!NT_SUCCESS(RtlCharToInteger(Target + 1, 0, &TargetOrdinal)))
+            return FALSE;
+        return LdrpFindExportUnlocked(LdrpNtDllDataTableEntry->DllBase, NULL, TargetOrdinal,
+                                      Function, &Unused, &UnusedLimit) == STATUS_SUCCESS;
+    }
+    return LdrpFindExportUnlocked(LdrpNtDllDataTableEntry->DllBase, Target, 0,
+                                  Function, &Unused, &UnusedLimit) == STATUS_SUCCESS;
+}
+
 /*
  * GetProcAddress of a module that is loaded and initialised, without the loader lock. A program may call
  * GetProcAddress with a lock of its own held while another thread holds the loader lock and waits for that lock in
@@ -2748,6 +2835,7 @@ lookinhash:
  * Answered only for a module that is on the load order list, neither loading nor unloading (its load count is not 0)
  * and initialised: the executable, a DLL whose DLL_PROCESS_ATTACH has returned, and a DLL without an entry point that
  * is pinned (one loaded later is marked processed before the entry points of the modules it imports have run). A
+ * forwarder to ntdll is resolved too (ntdll is loaded with the process and never unloaded or redirected); any other
  * forwarder may load its target, and a module in any other state is waited for: FALSE leaves those to the caller,
  * which takes the loader lock as before.
  */
@@ -2762,12 +2850,10 @@ LdrpGetProcedureAddressUnlocked(
 {
     PLDR_DATA_TABLE_ENTRY LdrEntry = NULL, Current;
     PLIST_ENTRY ListHead, Next;
-    PIMAGE_EXPORT_DIRECTORY ExportDir;
-    PULONG NameTable, AddressOfFunctions;
-    PUSHORT OrdinalTable;
-    ULONG ExportDirSize, Flags;
+    PSTR Forwarder;
+    ULONG Flags, ForwarderLimit;
     ULONG_PTR Function;
-    USHORT Index;
+    NTSTATUS Found;
     BOOLEAN Answered = FALSE;
 
     RtlAcquireSRWLockShared(&LdrpModuleListLock);
@@ -2803,52 +2889,17 @@ LdrpGetProcedureAddressUnlocked(
             _SEH2_LEAVE;
         }
 
-        ExportDir = RtlImageDirectoryEntryToData(LdrEntry->DllBase,
-                                                 TRUE,
-                                                 IMAGE_DIRECTORY_ENTRY_EXPORT,
-                                                 &ExportDirSize);
-        if (!ExportDir)
+        Found = LdrpFindExportUnlocked(LdrEntry->DllBase, Name, Ordinal, &Function, &Forwarder, &ForwarderLimit);
+        if (Found == STATUS_REPARSE)
         {
-            *Status = STATUS_PROCEDURE_NOT_FOUND;
-            Answered = TRUE;
-            _SEH2_LEAVE;
+            /* Any forwarder but one to ntdll may need a load */
+            if (!LdrpResolveNtdllForwarderUnlocked(Forwarder, ForwarderLimit, &Function))
+                _SEH2_LEAVE;
+            Found = STATUS_SUCCESS;
         }
-
-        /* The index of the function, as LdrpSnapThunk finds it (a name is tried at hint 0 first) */
-        if (Name)
-        {
-            NameTable = (PULONG)((ULONG_PTR)LdrEntry->DllBase + ExportDir->AddressOfNames);
-            OrdinalTable = (PUSHORT)((ULONG_PTR)LdrEntry->DllBase + ExportDir->AddressOfNameOrdinals);
-            if (ExportDir->NumberOfNames &&
-                !strcmp(Name, (PSTR)((ULONG_PTR)LdrEntry->DllBase + NameTable[0])))
-            {
-                Index = OrdinalTable[0];
-            }
-            else
-            {
-                Index = LdrpNameToOrdinal(Name, ExportDir->NumberOfNames, LdrEntry->DllBase, NameTable, OrdinalTable);
-            }
-        }
-        else
-        {
-            Index = (USHORT)(IMAGE_ORDINAL(Ordinal) - ExportDir->Base);
-        }
-
-        AddressOfFunctions = (PULONG)((ULONG_PTR)LdrEntry->DllBase + ExportDir->AddressOfFunctions);
-        if (((ULONG)Index >= ExportDir->NumberOfFunctions) || !AddressOfFunctions[Index])
-        {
-            *Status = Name ? STATUS_ENTRYPOINT_NOT_FOUND : STATUS_ORDINAL_NOT_FOUND;
-            Answered = TRUE;
-            _SEH2_LEAVE;
-        }
-
-        /* A forwarder (its string lies inside the export directory) may need a load */
-        Function = (ULONG_PTR)LdrEntry->DllBase + AddressOfFunctions[Index];
-        if ((Function > (ULONG_PTR)ExportDir) && (Function < (ULONG_PTR)ExportDir + ExportDirSize))
-            _SEH2_LEAVE;
-
-        *ProcedureAddress = (PVOID)Function;
-        *Status = STATUS_SUCCESS;
+        if (NT_SUCCESS(Found))
+            *ProcedureAddress = (PVOID)Function;
+        *Status = Found;
         Answered = TRUE;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
