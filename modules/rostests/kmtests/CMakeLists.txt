@@ -283,6 +283,7 @@ list(APPEND KMTEST_SOURCE
     rdbss/RdbssLoop_user.c
     tcpip/TcpIp_user.c
     wdfldr/WdfClassBind_user.c
+    wdfldr/WdfClassUnlink_user.c
     ${COMMON_SOURCE}
 
     kmtest/kmtest.rc)
@@ -330,6 +331,9 @@ add_dependencies(kmtest_drivers
     psexitstatus_child
     tcpip_drv
     wdfclassbind_drv
+    wdfclassunlink_lib
+    wdfclassunlink_drv
+    wdfclassunlink_anchor
     cccopyread_drv
     cczerodata_drv
     cmflush_drv
