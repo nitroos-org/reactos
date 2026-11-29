@@ -2846,6 +2846,35 @@ LdrpInitializeDotLocalSupport(PRTL_USER_PROCESS_PARAMETERS ProcessParameters)
     }
 }
 
+/* The breakpoint instruction of the loader's initial breakpoint, apart from DbgBreakPoint */
+static
+DECLSPEC_NOINLINE
+VOID
+LdrpInitialBreakPoint(VOID)
+{
+    __debugbreak();
+}
+
+/*
+ * The initial breakpoint a debugged process takes before its entry point. It is not
+ * DbgBreakPoint, so a debugger can tell it from a breakpoint of the program, and it has a
+ * handler: a debugger that continues it as not handled ends it here and the process starts
+ * as usual, instead of taking it again as an unhandled exception.
+ */
+static
+VOID
+LdrpDoDebuggerBreak(VOID)
+{
+    _SEH2_TRY
+    {
+        LdrpInitialBreakPoint();
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* Nothing to do */
+    }
+    _SEH2_END;
+}
 
 NTSTATUS
 NTAPI
@@ -3740,7 +3769,7 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     if (Peb->BeingDebugged)
     {
         /* Break */
-        DbgBreakPoint();
+        LdrpDoDebuggerBreak();
 
         /* Update show snaps again */
         ShowSnaps = Peb->NtGlobalFlag & FLG_SHOW_LDR_SNAPS;

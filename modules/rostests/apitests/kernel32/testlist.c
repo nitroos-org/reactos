@@ -85,7 +85,9 @@ extern void func_CreateWaitableTimerEx(void);
 extern void func_ThreadImpersonationToken(void);
 extern void func_DebugApi(void);
 extern void func_DebugBreakinPass(void);
+extern void func_DebugChildInherit(void);
 extern void func_DebugFreezeNested(void);
+extern void func_DebugInitialBreak(void);
 extern void func_DebugTrapInterrupts(void);
 extern void func_ActCtxResDirBound(void);
 extern void func_DefaultActCtx(void);
@@ -391,7 +393,9 @@ const struct test winetest_testlist[] =
     { "ThreadImpersonationToken",    func_ThreadImpersonationToken },
     { "DebugApi",                    func_DebugApi },
     { "DebugBreakinPass",            func_DebugBreakinPass },
+    { "DebugChildInherit",           func_DebugChildInherit },
     { "DebugFreezeNested",           func_DebugFreezeNested },
+    { "DebugInitialBreak",           func_DebugInitialBreak },
     { "DebugTrapInterrupts",         func_DebugTrapInterrupts },
     { "ActCtxResDirBound",          func_ActCtxResDirBound },
     { "DefaultActCtx",               func_DefaultActCtx },

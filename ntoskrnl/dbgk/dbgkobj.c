@@ -289,9 +289,13 @@ DbgkCopyProcessDebugPort(IN PEPROCESS Process,
     /* It does, acquire the mutex */
     ExAcquireFastMutex(&DbgkpProcessDebugPortMutex);
 
-    /* Make sure it still has one, and that we should inherit */
+    /*
+     * Make sure it still has one, and that its children inherit it: the parent is
+     * marked when it was created with DEBUG_ONLY_THIS_PROCESS or attached to by
+     * DebugActiveProcess (the new process has no flags of its own yet)
+     */
     DebugObject = Parent->DebugPort;
-    if ((DebugObject) && !(Process->NoDebugInherit))
+    if ((DebugObject) && !(Parent->NoDebugInherit))
     {
         /* Acquire the debug object's lock */
         ExAcquireFastMutex(&DebugObject->Mutex);

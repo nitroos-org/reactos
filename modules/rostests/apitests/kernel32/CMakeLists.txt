@@ -79,7 +79,9 @@ list(APPEND SOURCE
     ThreadImpersonationToken.c
     DebugApi.c
     DebugBreakinPass.c
+    DebugChildInherit.c
     DebugFreezeNested.c
+    DebugInitialBreak.c
     DebugTrapInterrupts.c
     ActCtxResDirBound.c
     DefaultActCtx.c
