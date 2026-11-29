@@ -202,6 +202,7 @@ extern void func_ScreenDesktopReads(void);
 extern void func_ScreenDesktopSerial(void);
 extern void func_ScreenSurfaceHandle(void);
 extern void func_SetWindowRgn(void);
+extern void func_ShellHookDesktops(void);
 extern void func_ShowWindow(void);
 extern void func_SizeNoMaxTrack(void);
 extern void func_ShowWindowFrame(void);
@@ -444,6 +445,7 @@ const struct test winetest_testlist[] =
     { "ScreenDesktopSerial", func_ScreenDesktopSerial },
     { "ScreenSurfaceHandle", func_ScreenSurfaceHandle },
     { "SetWindowRgn", func_SetWindowRgn },
+    { "ShellHookDesktops", func_ShellHookDesktops },
     { "ShowWindow", func_ShowWindow },
     { "SizeNoMaxTrack", func_SizeNoMaxTrack },
     { "ShowWindowFrame", func_ShowWindowFrame },

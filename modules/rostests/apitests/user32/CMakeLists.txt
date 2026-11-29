@@ -173,6 +173,7 @@ list(APPEND SOURCE
     ScreenDesktopSerial.c
     ScreenSurfaceHandle.c
     SetWindowRgn.c
+    ShellHookDesktops.c
     ShowWindow.c
     SizeNoMaxTrack.c
     ShowWindowFrame.c
