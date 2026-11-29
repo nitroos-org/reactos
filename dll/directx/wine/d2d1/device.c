@@ -159,6 +159,7 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
     D3D11_RECT scissor_rect;
     unsigned int offset;
     D3D11_VIEWPORT vp;
+    BOOL opaque = FALSE;
 
     d2d_device_context_flush_fill_batch(render_target);
 
@@ -187,7 +188,12 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
      * the shader that does only that is much cheaper to run (and to compile) than the one that serves every brush. */
     if (shape_type == D2D_SHAPE_TYPE_TRIANGLE && brush && brush->type == D2D_BRUSH_TYPE_SOLID && !opacity_brush
             && render_target->ps_solid)
+    {
         ID3D11DeviceContext1_PSSetShader(context, render_target->ps_solid, NULL, 0);
+        /* The shader returns the colour times the opacity; when that is opaque, the blend of bs (one, inverse
+         * source alpha) gives the source colour exactly, and the rasteriser need not read the target. */
+        opaque = brush->u.solid.color.a == 1.0f && brush->opacity == 1.0f;
+    }
     else
         ID3D11DeviceContext1_PSSetShader(context, render_target->ps, NULL, 0);
     ID3D11DeviceContext1_RSSetViewports(context, 1, &vp);
@@ -213,7 +219,8 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
     ID3D11DeviceContext1_OMSetRenderTargets(context, 1, &render_target->target.bitmap->rtv, NULL);
     if (brush)
     {
-        ID3D11DeviceContext1_OMSetBlendState(context, render_target->bs, NULL, D3D11_DEFAULT_SAMPLE_MASK);
+        ID3D11DeviceContext1_OMSetBlendState(context, opaque && render_target->bs_opaque
+                ? render_target->bs_opaque : render_target->bs, NULL, D3D11_DEFAULT_SAMPLE_MASK);
         d2d_brush_bind_resources(brush, render_target, 0);
     }
     else
@@ -322,6 +329,8 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
             IDWriteRenderingParams_Release(context->text_rendering_params);
         if (context->bs)
             ID3D11BlendState_Release(context->bs);
+        if (context->bs_opaque)
+            ID3D11BlendState_Release(context->bs_opaque);
         ID3D11RasterizerState_Release(context->rs);
         ID3D11Buffer_Release(context->vb);
         ID3D11Buffer_Release(context->ib);
@@ -960,7 +969,7 @@ static BOOL d2d_device_context_write_cb(ID3D11DeviceContext *d3d_context, ID3D11
  * order of the streams. Shapes of different draws are not interleaved. */
 static void d2d_device_context_flush_fill_batch(struct d2d_device_context *context)
 {
-    static struct d2d_brush solid_brush = {.type = D2D_BRUSH_TYPE_SOLID};
+    struct d2d_brush solid_brush = {.type = D2D_BRUSH_TYPE_SOLID};
     D3D11_SUBRESOURCE_DATA buffer_data;
     ID3D11DeviceContext *d3d_context;
     D3D11_BUFFER_DESC buffer_desc;
@@ -972,6 +981,10 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
     if (!context->fill_batch.active)
         return;
     context->fill_batch.active = FALSE;
+
+    /* The draws below look at the alpha and opacity of the brush the batch was recorded with. */
+    solid_brush.opacity = context->fill_batch.ps_cb.colour_brush.opacity;
+    solid_brush.u.solid.color.a = context->fill_batch.ps_cb.colour_brush.u.solid.colour.a;
 
     ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
     ok = d2d_device_context_write_cb(d3d_context, context->vs_cb,
@@ -2978,6 +2991,9 @@ static void d2d_device_context_reset_target(struct d2d_device_context *context)
     if (context->bs)
         ID3D11BlendState_Release(context->bs);
     context->bs = NULL;
+    if (context->bs_opaque)
+        ID3D11BlendState_Release(context->bs_opaque);
+    context->bs_opaque = NULL;
 }
 
 static void STDMETHODCALLTYPE d2d_device_context_SetTarget(ID2D1DeviceContext6 *iface, ID2D1Image *target)
@@ -3030,6 +3046,9 @@ static void STDMETHODCALLTYPE d2d_device_context_SetTarget(ID2D1DeviceContext6 *
         blend_desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         if (FAILED(hr = ID3D11Device1_CreateBlendState(context->d3d_device, &blend_desc, &context->bs)))
             WARN("Failed to create blend state, hr %#lx.\n", hr);
+        blend_desc.RenderTarget[0].BlendEnable = FALSE;
+        if (FAILED(hr = ID3D11Device1_CreateBlendState(context->d3d_device, &blend_desc, &context->bs_opaque)))
+            WARN("Failed to create the opaque blend state, hr %#lx.\n", hr);
     }
     else if (SUCCEEDED(ID2D1Image_QueryInterface(target, &IID_ID2D1CommandList, (void **)&command_list)))
     {
