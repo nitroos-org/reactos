@@ -747,7 +747,9 @@ EvalCreateOutputArguments(
                IoStack->Parameters.DeviceIoControl.OutputBufferLength,
                OutputBufSize);
 
-        Irp->IoStatus.Information = OutputBufSize;
+        /* Only the header with the needed length was written: the I/O manager
+           copies Information bytes of a warning back to the caller's buffer */
+        Irp->IoStatus.Information = sizeof(*OutputBuffer);
         return STATUS_BUFFER_OVERFLOW;
     }
 
