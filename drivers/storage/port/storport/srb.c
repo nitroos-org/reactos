@@ -992,8 +992,8 @@ PortScheduleComingRequestsOnCompletion(
         NT_ASSERT(FdoExtension->FlowControl.OutstandingRequestCount <=
                   FdoExtension->OutstandingRequestMax);
 
-        /* Call the start routine */
-        PortPdoIssueRequest(PdoExtension, RequestReference);
+        /* Call the start routine: for the unit the request was sent to, not the one that just completed */
+        PortPdoIssueRequest(RequestReference->PdoExtension, RequestReference);
 
         /* Our task is done */
         return;
