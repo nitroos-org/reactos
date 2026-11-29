@@ -52,7 +52,10 @@ fail:
     return FALSE;
 }
 
-/* A connected pair; with Delay, the client sends Pre (and Urgent as MSG_OOB when not 0) before accept() */
+/* MakePairEx: the client also ends its stream before accept() */
+static BOOL ShutBeforeAccept;
+
+/* A connected pair; with Pre, the client sends Pre (and Urgent as MSG_OOB when not 0) before accept() */
 static BOOL MakePairEx(int Family, SOCKET *Client, SOCKET *Server, BOOL ListenInline, const char *Pre, char Urgent)
 {
     SOCKET Listener;
@@ -71,6 +74,8 @@ static BOOL MakePairEx(int Family, SOCKET *Client, SOCKET *Server, BOOL ListenIn
             goto fail;
         if (Urgent && send(*Client, &Urgent, 1, MSG_OOB) != 1)
             goto fail;
+        if (ShutBeforeAccept)
+            shutdown(*Client, SD_SEND);
         /* Everything is in the listener's connection before it is accepted */
         Sleep(300);
     }
@@ -249,6 +254,31 @@ static void TestListenerInline(int Family)
     ok(Count == 4 && !memcmp(Buffer, "abcX", 4), "family %d: listener inline, stream %d bytes '%.*s'\n",
        Family, Count, Count, Buffer);
     ok(WaitException(Server, 0) == 0, "family %d: listener inline, exception reported\n", Family);
+    closesocket(Client);
+    closesocket(Server);
+}
+
+/* Data, an urgent byte and the end of the stream all come before accept(): the urgent byte is still there
+ * (it was lost: no exception, recv(MSG_OOB) WSAEWOULDBLOCK) */
+static void TestUrgentThenEnd(int Family)
+{
+    SOCKET Client, Server;
+    char Buffer[16], Byte = 0;
+    int Count;
+
+    ShutBeforeAccept = TRUE;
+    if (!MakePairEx(Family, &Client, &Server, FALSE, "abc", 'X'))
+    {
+        ShutBeforeAccept = FALSE;
+        ok(0, "family %d: no connection, error %d\n", Family, WSAGetLastError());
+        return;
+    }
+    ShutBeforeAccept = FALSE;
+    Count = RecvStream(Server, Buffer, sizeof(Buffer), WAIT_MS);
+    ok(Count == 3 && !memcmp(Buffer, "abc", 3), "family %d: stream %d bytes '%.*s'\n", Family, Count, Count, Buffer);
+    ok(WaitException(Server, WAIT_MS) == 1, "family %d: no exception for the urgent byte before the end\n", Family);
+    Count = RecvOob(Server, &Byte);
+    ok(Count == 1 && Byte == 'X', "family %d: recv(MSG_OOB) %d '%c' (error %d)\n", Family, Count, Byte, WSAGetLastError());
     closesocket(Client);
     closesocket(Server);
 }
@@ -519,6 +549,9 @@ START_TEST(urgent)
     TestListenerInline(AF_INET);
     if (Ipv6SocketsOn())
         TestListenerInline(AF_INET6);
+    TestUrgentThenEnd(AF_INET);
+    if (Ipv6SocketsOn())
+        TestUrgentThenEnd(AF_INET6);
     TestInlineSwitch();
     TestLongUrgentSend();
     TestUrgentBehindFullWindow();
