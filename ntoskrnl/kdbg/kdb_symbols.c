@@ -225,38 +225,39 @@ KdbSymPrintAddress(
 
 
 static KSTART_ROUTINE LoadSymbolsRoutine;
-/*! \brief          The symbol loader thread routine.
+
+/*! \brief          Loads the symbols of the queued images (the work of the symbol loader thread).
  *                  This opens the image file for reading and loads the symbols
  *                  section from there.
  *
- * \note            We must do this because KdbSymProcessSymbols is
- *                  called at high IRQL and we can't set the event from here
- *
- * \param Context   Unused
+ * \param Wait      TRUE: wait for work and never return (the thread); FALSE: do the work for
+ *                  the image Only, once, in the calling thread, if it is the last one queued
+ * \param Only      The image to load the symbols of when Wait is FALSE
  */
-_Use_decl_annotations_
+static
 VOID
-NTAPI
-LoadSymbolsRoutine(
-    _In_ PVOID Context)
+LoadSymbolsPass(
+    _In_ BOOLEAN Wait,
+    _In_opt_ PLDR_DATA_TABLE_ENTRY Only)
 {
-    UNREFERENCED_PARAMETER(Context);
-
     while (TRUE)
     {
         PSLIST_ENTRY ListEntry;
         LARGE_INTEGER Interval;
         NTSTATUS Status;
 
-        /* Entries queued while the debugger froze the other processors cannot
-           set the event, as that could wait for a lock a frozen processor holds */
-        Interval.QuadPart = -10 * 1000 * 1000;
-        Status = KeWaitForSingleObject(&SymbolsToLoadEvent, WrKernel, KernelMode, FALSE, &Interval);
-        if (!NT_SUCCESS(Status))
+        if (Wait)
         {
-            LOADER_DPRINT1("KeWaitForSingleObject failed?! 0x%08x\n", Status);
-            LoadSymbols = FALSE;
-            return;
+            /* Entries queued while the debugger froze the other processors cannot
+               set the event, as that could wait for a lock a frozen processor holds */
+            Interval.QuadPart = -10 * 1000 * 1000;
+            Status = KeWaitForSingleObject(&SymbolsToLoadEvent, WrKernel, KernelMode, FALSE, &Interval);
+            if (!NT_SUCCESS(Status))
+            {
+                LOADER_DPRINT1("KeWaitForSingleObject failed?! 0x%08x\n", Status);
+                LoadSymbols = FALSE;
+                return;
+            }
         }
 
         ListEntry = InterlockedFlushSList(&SymbolsToFree);
@@ -267,7 +268,24 @@ LoadSymbolsRoutine(
             RosSymDelete(RosSymInfo);
         }
 
-        ListEntry = InterlockedFlushSList(&SymbolsToLoad);
+        if (Wait)
+        {
+            ListEntry = InterlockedFlushSList(&SymbolsToLoad);
+        }
+        else
+        {
+            /* The image that was announced last is on top of the list; whatever else is queued stays for the thread */
+            ListEntry = InterlockedPopEntrySList(&SymbolsToLoad);
+            if (ListEntry && ListEntry != (PSLIST_ENTRY)&Only->InInitializationOrderLinks)
+            {
+                InterlockedPushEntrySList(&SymbolsToLoad, ListEntry);
+                ListEntry = NULL;
+            }
+            else if (ListEntry)
+            {
+                ListEntry->Next = NULL;
+            }
+        }
         while (ListEntry)
         {
             PLDR_DATA_TABLE_ENTRY LdrEntry = CONTAINING_RECORD(ListEntry, LDR_DATA_TABLE_ENTRY, InInitializationOrderLinks);
@@ -334,7 +352,28 @@ LoadSymbolsRoutine(
             NtClose(FileHandle);
             MmUnloadSystemImage(LdrEntry);
         }
+
+        if (!Wait)
+            return;
     }
+}
+
+/*! \brief          The symbol loader thread routine.
+ *
+ * \note            We must do this because KdbSymProcessSymbols is
+ *                  called at high IRQL and we can't set the event from here
+ *
+ * \param Context   Unused
+ */
+_Use_decl_annotations_
+VOID
+NTAPI
+LoadSymbolsRoutine(
+    _In_ PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+
+    LoadSymbolsPass(TRUE, NULL);
 }
 
 /*! \brief          Load symbols from image mapping. If this fails,
@@ -385,6 +424,26 @@ KdbSymProcessSymbols(
     /* Above DISPATCH_LEVEL the loader thread finds the entry when its wait times out */
     if (KeGetCurrentIrql() <= DISPATCH_LEVEL)
         KeSetEvent(&SymbolsToLoadEvent, IO_NO_INCREMENT, FALSE);
+}
+
+/*! \brief          Loads the symbols of an image that waits for them, in the calling thread.
+ *
+ * \note            The debugger packet that announces a new image is handled above DISPATCH_LEVEL, where the
+ *                  symbols cannot be read and the event of the loader thread cannot be set, so the thread would
+ *                  only find the image when its wait times out. The reference that is held for the thread keeps
+ *                  the image loaded until then: a driver whose DriverEntry failed could not be loaded again for
+ *                  a second. The image loader calls this at PASSIVE_LEVEL once the debugger has been told about
+ *                  the image. Not for session images: the reference of the thread is dropped by the unload of
+ *                  the image, which for a session image is counted per session.
+ *
+ * \param LdrEntry  The image that was loaded (not a session image)
+ */
+VOID
+KdbSymLoadPending(
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry)
+{
+    if (LoadSymbols && ExQueryDepthSList(&SymbolsToLoad) != 0)
+        LoadSymbolsPass(FALSE, LdrEntry);
 }
 
 
