@@ -7,7 +7,8 @@
  * The names come from the locale resources of kernel32 (the same enumeration that EnumSystemLocalesEx is built on,
  * but without its filter). Windows 10 does not know some of them: GetLocaleInfoEx fails with ERROR_INVALID_PARAMETER
  * for "nl-SR" (a Wine extension, not in MS-LCID), and for the languages whose data was hand written (Esperanto,
- * Asturian, Cornish, Manx, Walloon; the Windows side of this is the MS-LCID list, to be confirmed on the oracle). Those names must fail the same way here, and EnumSystemLocalesEx must not list
+ * Asturian, Cornish, Manx, Walloon; the Windows side of this is the MS-LCID list, to be confirmed on the oracle). Those
+ * names have no locale of their own here: they are custom locales (LCID 0x1000), and EnumSystemLocalesEx must not list
  * them (.NET creates a culture for every name that function reports); every other name must resolve to its own
  * LCID and report its own name.
  */
@@ -64,14 +65,16 @@ EnumLanguageProc(HMODULE Module, LPCWSTR Type, LPCWSTR Name, WORD Lang, LONG_PTR
     if (IsNotWindows(Buffer))
     {
         g_Unknown++;
+        /* A well-formed tag without a locale is a custom locale (recorded on Windows Server 2022: LocaleNameToLCID
+           answers LOCALE_CUSTOM_UNSPECIFIED, GetLocaleInfoEx the invariant data under the name given) */
         SetLastError(0xdeadbeef);
         Resolved = pLocaleNameToLCID(Buffer, LOCALE_ALLOW_NEUTRAL_NAMES);
-        ok(Resolved == 0, "%ls: LocaleNameToLCID returned 0x%lx, expected 0 (as on Windows 10)\n", Buffer, Resolved);
-        ok(GetLastError() == ERROR_INVALID_PARAMETER, "%ls: LocaleNameToLCID error %lu\n", Buffer, GetLastError());
+        ok(Resolved == LOCALE_CUSTOM_UNSPECIFIED, "%ls: LocaleNameToLCID returned 0x%lx, expected 0x1000\n", Buffer, Resolved);
         SetLastError(0xdeadbeef);
         Ret = pGetLocaleInfoEx(Buffer, LOCALE_SNAME, ExName, ARRAYSIZE(ExName));
-        ok(Ret == 0, "%ls: GetLocaleInfoEx returned %d, expected 0\n", Buffer, Ret);
-        ok(GetLastError() == ERROR_INVALID_PARAMETER, "%ls: GetLocaleInfoEx error %lu\n", Buffer, GetLastError());
+        ok(Ret == (int)wcslen(Buffer) + 1 && !wcscmp(ExName, Buffer), "%ls: GetLocaleInfoEx returned %d '%ls'\n", Buffer, Ret, ExName);
+        Ret = pGetLocaleInfoEx(Buffer, LOCALE_SENGLISHLANGUAGENAME, ExName, ARRAYSIZE(ExName));
+        ok(Ret > 0 && !wcsncmp(ExName, L"Unknown Language (", 18), "%ls: SENGLISHLANGUAGENAME returned %d '%ls'\n", Buffer, Ret, ExName);
         return TRUE;
     }
 

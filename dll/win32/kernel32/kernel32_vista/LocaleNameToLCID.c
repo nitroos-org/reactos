@@ -7,6 +7,7 @@
 
 #include "k32_vista.h"
 #include "localenamecache.h"
+#include <winuser.h>
 #include <ndk/rtlfuncs.h>
 
 #define NDEBUG
@@ -102,9 +103,48 @@ BasepLocaleNameAlias(
     return NULL;
 }
 
+static BOOL BasepIsLocaleNameWellFormed(LPCWSTR name);
+
+static BOOL
+BasepLocaleHasData(
+    _In_ LANGID LangId)
+{
+    /* the string table of the locale names: (LOCALE_SNAME >> 4) + 1 */
+    return FindResourceExW(GetModuleHandleW(L"kernel32.dll"), (LPCWSTR)RT_STRING, MAKEINTRESOURCEW(6), LangId) != NULL;
+}
+
+BOOL
+BasepLocaleHasOwnData(
+    _In_ LANGID LangId)
+{
+    /* a neutral language has the data of its default sublanguage */
+    return SUBLANGID(LangId) == SUBLANG_NEUTRAL || BasepLocaleHasData(LangId);
+}
+
+/*
+ * The locale table names locales that kernel32 has no locale data for (es-419, fr-029, en-ID, ...): the language whose
+ * data stands in for such a locale is the default locale of its primary language. 0 if the locale has data of its own,
+ * if the table does not know the language id, or if the primary language has no data either.
+ */
+LANGID
+BasepLocaleDataFallbackLang(
+    _In_ LANGID LangId)
+{
+    WCHAR Buffer[LOCALE_NAME_MAX_LENGTH];
+    UNICODE_STRING Name;
+    LANGID Parent = MAKELANGID(PRIMARYLANGID(LangId), SUBLANG_DEFAULT);
+
+    if (SUBLANGID(LangId) == SUBLANG_NEUTRAL || Parent == LangId || BasepLocaleHasData(LangId) || !BasepLocaleHasData(Parent))
+        return 0;
+
+    Name.Buffer = Buffer;
+    Name.Length = 0;
+    Name.MaximumLength = sizeof(Buffer);
+    return NT_SUCCESS(RtlLcidToLocaleName(MAKELCID(LangId, SORT_DEFAULT), &Name, 0, FALSE)) ? Parent : 0;
+}
+
 LCID
-WINAPI
-LocaleNameToLCID(
+BasepLocaleNameToLcidNoCustom(
     _In_ LPCWSTR lpName,
     _In_ DWORD dwFlags)
 {
@@ -144,8 +184,8 @@ LocaleNameToLCID(
         return 0;
     }
 
-    /* Are neutral locales allowed? */
-    if ((dwFlags & LOCALE_ALLOW_NEUTRAL_NAMES) == 0)
+    /* Are neutral locales allowed? (an alternate sort of the invariant locale is no neutral locale) */
+    if ((dwFlags & LOCALE_ALLOW_NEUTRAL_NAMES) == 0 && LANGIDFROMLCID(Lcid) != LANG_INVARIANT)
     {
         /* Check if we got a neutral locale */
         LCID SpecificLcid = BasepNeutralLcidToSpecific(Lcid);
@@ -224,6 +264,71 @@ static BOOL BasepIsLocaleNameWellFormed(LPCWSTR name)
 }
 
 /*
+ * The most recent custom name of the process. Windows answers LOCALE_CUSTOM_UNSPECIFIED for a well-formed tag it has no
+ * locale for (recorded for "x-private", "en-US-x-foo", "und" and "iw-IL": 0x1000, IsValidLocaleName TRUE), and
+ * LCIDToLocaleName maps 0x1000 back to the most recent custom name of the process. A tiny lock guards the copy.
+ */
+static volatile LONG BasepCustomNameLock;
+static WCHAR BasepCustomName[LOCALE_NAME_MAX_LENGTH];
+
+static VOID
+BasepSetCustomLocaleName(
+    _In_ LPCWSTR Name)
+{
+    ULONG i;
+
+    while (InterlockedCompareExchange(&BasepCustomNameLock, 1, 0) != 0)
+        YieldProcessor();
+    for (i = 0; Name[i] && i < LOCALE_NAME_MAX_LENGTH - 1; i++)
+        BasepCustomName[i] = Name[i];
+    BasepCustomName[i] = UNICODE_NULL;
+    InterlockedExchange(&BasepCustomNameLock, 0);
+}
+
+BOOL
+BasepGetCustomLocaleName(
+    _Out_writes_(LOCALE_NAME_MAX_LENGTH) PWSTR Name)
+{
+    BOOL Found;
+    ULONG i;
+
+    while (InterlockedCompareExchange(&BasepCustomNameLock, 1, 0) != 0)
+        YieldProcessor();
+    for (i = 0; i < LOCALE_NAME_MAX_LENGTH; i++)
+        Name[i] = BasepCustomName[i];
+    Found = Name[0] != UNICODE_NULL;
+    InterlockedExchange(&BasepCustomNameLock, 0);
+    return Found;
+}
+
+LCID
+WINAPI
+LocaleNameToLCID(
+    _In_ LPCWSTR lpName,
+    _In_ DWORD dwFlags)
+{
+    DWORD Error = GetLastError();
+    LCID Lcid = BasepLocaleNameToLcidNoCustom(lpName, dwFlags);
+    PCWSTR Alias;
+    LCID Known;
+
+    /* A name without a locale of its own: the flags are checked, the name must be well-formed, and the table must not
+       know it (a neutral name that is refused for a missing specific locale is no custom name) */
+    if (!Lcid && lpName && lpName[0] && !(dwFlags & ~LOCALE_ALLOW_NEUTRAL_NAMES) &&
+        BasepIsLocaleNameWellFormed(lpName))
+    {
+        Alias = BasepLocaleNameAlias(lpName);
+        if (!NT_SUCCESS(RtlLocaleNameToLcid(Alias ? Alias : lpName, &Known, RTL_LOCALE_ALLOW_NEUTRAL_NAMES)))
+        {
+            BasepSetCustomLocaleName(lpName);
+            SetLastError(Error);
+            return LOCALE_CUSTOM_UNSPECIFIED;
+        }
+    }
+    return Lcid;
+}
+
+/*
  * Names accepted lately (see localenamecache.h for the readers). Sorting and searching call CompareStringEx with the same
  * name again and again, and the checks cost several times the comparison of short strings (measured: 25 ns per call
  * before, 110 ns with the checks).
@@ -277,7 +382,7 @@ BasepIsLocaleNameAccepted(
     if (!name[i])
     {
         buffer[i] = 0;
-        if (LocaleNameToLCID(buffer, LOCALE_ALLOW_NEUTRAL_NAMES))
+        if (BasepLocaleNameToLcidNoCustom(buffer, LOCALE_ALLOW_NEUTRAL_NAMES))
             goto done;
     }
     SetLastError(error);

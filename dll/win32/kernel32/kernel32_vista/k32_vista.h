@@ -37,6 +37,23 @@ PCWSTR
 BasepLocaleNameAlias(
     _In_ PCWSTR Name);
 
+/* LocaleNameToLCID for the names that have a locale in the table only: the well-formed tags without one, which the
+   exported function answers with LOCALE_CUSTOM_UNSPECIFIED, give 0 here */
+LCID
+BasepLocaleNameToLcidNoCustom(
+    _In_ LPCWSTR lpName,
+    _In_ DWORD dwFlags);
+
+/* The most recent custom name LocaleNameToLCID answered LOCALE_CUSTOM_UNSPECIFIED for; FALSE if there is none */
+BOOL
+BasepGetCustomLocaleName(
+    _Out_writes_(LOCALE_NAME_MAX_LENGTH) PWSTR Name);
+
+/* Whether the locale of the language id has locale data of its own (winnls/string/locale.c) */
+BOOL
+BasepLocaleHasOwnData(
+    _In_ LANGID LangId);
+
 #define MAX_PROCESS_UI_LANGUAGES 5
 
 ULONG

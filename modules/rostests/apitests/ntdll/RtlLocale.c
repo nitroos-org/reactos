@@ -576,6 +576,10 @@ static LCID_TEST_ENTRY Tests[] =
     TEST(0x40411, L"ja-JP_radstr", FL_BOTH),
     TEST(0x40C04, L"zh-HK_radstr", FL_BOTH),
     TEST(0x41404, L"zh-MO_radstr", FL_BOTH),
+    TEST(0x1007F, L"x-IV_mathan", FL_BOTH),
+    TEST(0x21404, L"zh-MO_stroke", FL_BOTH),
+    TEST(0x50804, L"zh-CN_phoneb", FL_BOTH),
+    TEST(0x51004, L"zh-SG_phoneb", FL_BOTH),
 
     // Some invalid sorting flags
     TEST(0x10804, NULL, 0),

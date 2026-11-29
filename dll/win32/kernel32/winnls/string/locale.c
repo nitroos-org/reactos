@@ -1681,6 +1681,10 @@ static int get_value_base_by_lctype( LCTYPE lctype )
     return lctype == LOCALE_ILANGUAGE || lctype == LOCALE_IDEFAULTLANGUAGE ? 16 : 10;
 }
 
+/* The language whose data stands in for a locale of the table that has no data of its own (es-419, fr-029, en-ID, ...),
+   0 if the locale has data of its own or the table does not know it (kernel32_vista/LocaleNameToLCID.c) */
+LANGID BasepLocaleDataFallbackLang(LANGID lang_id);
+
 /******************************************************************************
  *		GetLocaleInfoW (KERNEL32.@)
  *
@@ -1762,8 +1766,16 @@ INT WINAPI GetLocaleInfoW( LCID lcid, LCTYPE lctype, LPWSTR buffer, INT len )
     /* replace SUBLANG_NEUTRAL by SUBLANG_DEFAULT */
     if (SUBLANGID(lang_id) == SUBLANG_NEUTRAL) lang_id = get_default_sublang( lang_id );
 
-    if (!(hrsrc = FindResourceExW( kernel32_handle, (LPWSTR)RT_STRING,
-                                   ULongToPtr((lctype >> 4) + 1), lang_id )))
+    hrsrc = FindResourceExW( kernel32_handle, (LPWSTR)RT_STRING, ULongToPtr((lctype >> 4) + 1), lang_id );
+    if (!hrsrc)
+    {
+        /* a locale of the table without data of its own answers with the data of its primary language */
+        LANGID parent = BasepLocaleDataFallbackLang( lang_id );
+
+        if (parent)
+            hrsrc = FindResourceExW( kernel32_handle, (LPWSTR)RT_STRING, ULongToPtr((lctype >> 4) + 1), parent );
+    }
+    if (!hrsrc)
     {
         SetLastError( ERROR_INVALID_FLAGS );  /* no such lctype */
         return 0;
