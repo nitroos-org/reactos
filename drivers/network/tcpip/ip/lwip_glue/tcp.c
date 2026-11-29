@@ -642,7 +642,12 @@ LibTCPReceiveUrgent(PCONNECTION_ENDPOINT Connection, PUCHAR Byte, PULONG Receive
     LOCK_TCPIP_CORE();
 
     pcb = Connection->SocketContext;
-    if (pcb && LibTCPTakeUrgent(pcb, Byte))
+    if (pcb && pcb->state == LISTEN)
+    {
+        /* A listener has no urgent data (and its pcb is the smaller struct tcp_pcb_listen) */
+        Status = STATUS_INVALID_DEVICE_STATE;
+    }
+    else if (pcb && LibTCPTakeUrgent(pcb, Byte))
     {
         *Received = 1;
         Status = STATUS_SUCCESS;
@@ -669,12 +674,23 @@ void
 LibTCPSetOobInline(PCONNECTION_ENDPOINT Connection, BOOLEAN Inline)
 {
     PTCP_PCB pcb;
+    BOOLEAN Locked = sys_tcpip_core_locked();
 
-    LOCK_TCPIP_CORE();
+    /* The core lock is taken at PASSIVE or APC level only (sys_lock_tcpip_core) */
+    if (!Locked && KeGetCurrentIrql() > APC_LEVEL)
+        return;
+
+    if (!Locked)
+        LOCK_TCPIP_CORE();
+
     pcb = Connection->SocketContext;
-    if (pcb)
+    /* A listen pcb is the smaller struct tcp_pcb_listen: it has no urgent state (the listener's own option is
+       TCPSetListenOobInline) */
+    if (pcb && pcb->state != LISTEN)
         tcp_urg_inline(pcb, Inline ? 1 : 0);
-    UNLOCK_TCPIP_CORE();
+
+    if (!Locked)
+        UNLOCK_TCPIP_CORE();
 }
 
 /* A SYN whose sequence number is above everything the previous connection on its 4-tuple received may
