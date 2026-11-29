@@ -149,6 +149,7 @@ list(APPEND SOURCE
     ScrollBarWndExtra.c
     ScrollDC.c
     ScrollWindowEx.c
+    ScrollWindowExThreadEnd.c
     SendMessageCallbackSenderDied.c
     SendMessageCallbackReceiverExit.c
     SendMessageSenderDied.c

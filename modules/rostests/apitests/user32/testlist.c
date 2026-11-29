@@ -178,6 +178,7 @@ extern void func_ScrollBarRedraw(void);
 extern void func_ScrollBarWndExtra(void);
 extern void func_ScrollDC(void);
 extern void func_ScrollWindowEx(void);
+extern void func_ScrollWindowExThreadEnd(void);
 extern void func_SendMessageCallbackSenderDied(void);
 extern void func_SendMessageCallbackReceiverExit(void);
 extern void func_SendMessageSenderDied(void);
@@ -422,6 +423,7 @@ const struct test winetest_testlist[] =
     { "ScrollBarWndExtra", func_ScrollBarWndExtra },
     { "ScrollDC", func_ScrollDC },
     { "ScrollWindowEx", func_ScrollWindowEx },
+    { "ScrollWindowExThreadEnd", func_ScrollWindowExThreadEnd },
     { "SendMessageCallbackSenderDied", func_SendMessageCallbackSenderDied },
     { "SendMessageCallbackReceiverExit", func_SendMessageCallbackReceiverExit },
     { "SendMessageSenderDied", func_SendMessageSenderDied },
