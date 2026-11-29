@@ -226,6 +226,7 @@ extern void func_XprocMessages(void);
 extern void func_WindowStationLeak(void);
 extern void func_WmPrint(void);
 extern void func_WndProc(void);
+extern void func_WndProcCallbackFailure(void);
 extern void func_Win8User(void);
 extern void func_PhysicalCoords(void);
 extern void func_DialogDpiBehavior(void);
@@ -482,6 +483,7 @@ const struct test winetest_testlist[] =
     { "WindowStationLeak", func_WindowStationLeak },
     { "WmPrint", func_WmPrint },
     { "WndProc", func_WndProc },
+    { "WndProcCallbackFailure", func_WndProcCallbackFailure },
     { "wsprintfApi", func_wsprintfApi },
     { 0, 0 }
 };

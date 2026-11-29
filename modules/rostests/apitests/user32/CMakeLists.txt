@@ -197,6 +197,7 @@ list(APPEND SOURCE
     WindowStationLeak.c
     WmPrint.c
     WndProc.c
+    WndProcCallbackFailure.c
     PhysicalCoords.c
     DialogDpiBehavior.c
     GetIconInfoEx.c
