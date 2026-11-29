@@ -192,6 +192,10 @@ typedef struct _THREADINFO
     BOOLEAN bDbgFtFailArmed;
     BOOLEAN bDbgFtFailFired;
     LONG lDbgFtFailCountdown;
+    /* Window procedure callback buffer failure injection, see IntDbgArmWndProcCallbackFailure */
+    BOOLEAN bDbgCbFailArmed;
+    BOOLEAN bDbgCbFailFired;
+    LONG lDbgCbFailCountdown;
 #endif
 #endif // __cplusplus
 } THREADINFO;

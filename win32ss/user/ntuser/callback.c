@@ -26,6 +26,65 @@ typedef struct _INT_CALLBACK_HEADER
 }
 INT_CALLBACK_HEADER, *PINT_CALLBACK_HEADER;
 
+#if DBG
+INT
+FASTCALL
+IntDbgArmWndProcCallbackFailure(
+    _In_reads_bytes_opt_(cjIn) PVOID pvIn,
+    _In_ INT cjIn)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    LONG lAllowed;
+    INT iRet;
+
+    if (!pti || !pvIn || cjIn != sizeof(LONG))
+        return -1;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pvIn, sizeof(LONG), 1);
+        lAllowed = *(LONG *)pvIn;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return -1);
+    }
+    _SEH2_END;
+
+    /* Returns 2 when a failure was injected since the previous arming, else 1 */
+    iRet = pti->bDbgCbFailFired ? 2 : 1;
+    pti->bDbgCbFailFired = FALSE;
+    pti->bDbgCbFailArmed = (lAllowed >= 0);
+    pti->lDbgCbFailCountdown = lAllowed;
+    return iRet;
+}
+
+static
+BOOL
+IntDbgFailWndProcCallback(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (!pti || !pti->bDbgCbFailArmed)
+        return FALSE;
+
+    if (pti->lDbgCbFailCountdown > 0)
+    {
+        pti->lDbgCbFailCountdown--;
+        return FALSE;
+    }
+
+    /* One failure per arming */
+    pti->bDbgCbFailArmed = FALSE;
+    pti->bDbgCbFailFired = TRUE;
+    ERR("Injected window procedure callback buffer failure\n");
+    return TRUE;
+}
+#define INT_DBG_FAIL_WNDPROC_CALLBACK() IntDbgFailWndProcCallback()
+#else
+#define INT_DBG_FAIL_WNDPROC_CALLBACK() FALSE
+#endif
+
 PVOID FASTCALL
 IntCbAllocateMemory(ULONG Size)
 {
@@ -309,7 +368,7 @@ co_IntCallWindowProc(WNDPROC Proc,
    if (lParamBufferSize != -1)
    {
       ArgumentLength = sizeof(WINDOWPROC_CALLBACK_ARGUMENTS) + lParamBufferSize;
-      Arguments = IntCbAllocateMemory(ArgumentLength);
+      Arguments = INT_DBG_FAIL_WNDPROC_CALLBACK() ? NULL : IntCbAllocateMemory(ArgumentLength);
       if (NULL == Arguments)
       {
          ERR("Unable to allocate buffer for window proc callback\n");
