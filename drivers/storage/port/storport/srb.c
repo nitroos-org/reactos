@@ -800,6 +800,7 @@ PortPdoScheduleRequestFlowControlled(
             /* Put into FDO queue */
             InsertHeadList(&FdoExtension->FlowControl.FdoBlockedRequestsListHead,
                            &RequestReference->FdoEntry);
+            IssueRequest = FALSE;
 
             /*
             * Now the request is in PDO active list, in FDO awaiting queue, not issued.
