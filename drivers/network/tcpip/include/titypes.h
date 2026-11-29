@@ -336,6 +336,9 @@ typedef struct _CONNECTION_ENDPOINT {
     /* Connections handed over to a listen request since the last one was made: the owner has not counted them
        in its queue yet when it states the room again (TCPSetListenRoom) */
     volatile LONG ListenHanded;
+    /* SO_OOBINLINE of the owner of a listener: the connections it takes keep the urgent byte in the stream from
+       their first segment (TCPSetListenOobInline) */
+    BOOLEAN ListenOobInline;
 
     /* Disconnect Timer */
     KTIMER DisconnectTimer;

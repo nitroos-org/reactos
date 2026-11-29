@@ -1748,6 +1748,21 @@ NTSTATUS DispTdiSetInformationEx(
                             *(ULONG UNALIGNED *)Info->Buffer != 0);
             return STATUS_SUCCESS;
         }
+
+        /* SO_OOBINLINE of a listening socket, set by AFD on its listen connection */
+        if (Info->ID.toi_class == INFO_CLASS_PROTOCOL &&
+            Info->ID.toi_type == INFO_TYPE_CONNECTION &&
+            Info->ID.toi_id == TCP_SOCKET_NITRO_LISTEN_OOBINLINE)
+        {
+            if (Request.Handle.ConnectionContext == NULL ||
+                Info->BufferSize < sizeof(ULONG) ||
+                IrpSp->Parameters.DeviceIoControl.InputBufferLength <
+                    FIELD_OFFSET(TCP_REQUEST_SET_INFORMATION_EX, Buffer) + sizeof(ULONG))
+                return STATUS_INVALID_PARAMETER;
+
+            return TCPSetListenOobInline((PCONNECTION_ENDPOINT)Request.Handle.ConnectionContext,
+                                         *(ULONG UNALIGNED *)Info->Buffer != 0);
+        }
         break;
 
     case TDI_CONTROL_CHANNEL_FILE:

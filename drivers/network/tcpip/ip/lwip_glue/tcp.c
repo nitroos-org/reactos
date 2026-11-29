@@ -1334,6 +1334,10 @@ InternalAcceptConnection(void *arg, PTCP_PCB newpcb, const err_t err)
     /* lwIP gave the new PCB the listener's argument; only LibTCPAccept may set it */
     tcp_arg(newpcb, NULL);
 
+    /* SO_OOBINLINE of the listening socket holds from the first segment: an urgent byte that arrives before the
+       connection is accepted stays in the stream of a socket that wants it there */
+    tcp_urg_inline(newpcb, ((PCONNECTION_ENDPOINT)arg)->ListenOobInline ? 1 : 0);
+
     /* Older connections are served first; the lwIP thread must not wait on its own queue */
     if (!IsListEmpty(&((PCONNECTION_ENDPOINT)arg)->PendingAccepts))
     {

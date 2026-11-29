@@ -515,6 +515,7 @@ USHORT AfdDatagramReceiveFlags(PAFD_FCB FCB);
 NTSTATUS AfdApplyReceiveHint(PAFD_FCB FCB);
 NTSTATUS AfdStateListenRoom(PAFD_FCB FCB, ULONG Room);
 NTSTATUS AfdApplyOobInline(PAFD_FCB FCB);
+NTSTATUS AfdApplyListenOobInline(PAFD_FCB FCB);
 VOID AfdPostOobReceive(PAFD_FCB FCB);
 
 NTSTATUS NTAPI

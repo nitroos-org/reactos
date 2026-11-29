@@ -230,6 +230,9 @@ VOID TCPSetOobInline(PCONNECTION_ENDPOINT Connection, BOOLEAN Inline);
 /* States anew how many connections the listener of the connection's address file has room for (see TCPAccept) */
 NTSTATUS TCPSetListenRoom(PCONNECTION_ENDPOINT Connection, ULONG Room);
 
+/* SO_OOBINLINE of the listener of the connection's address file: connections it takes from now on start with it */
+NTSTATUS TCPSetListenOobInline(PCONNECTION_ENDPOINT Connection, BOOLEAN Inline);
+
 NTSTATUS TCPSetKeepAlive(PCONNECTION_ENDPOINT Connection, BOOLEAN Set);
 
 NTSTATUS TCPSetKeepAliveValues(PCONNECTION_ENDPOINT Connection, DWORD KeepAliveTime, DWORD KeepAliveInterval);

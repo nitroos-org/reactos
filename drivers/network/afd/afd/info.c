@@ -225,6 +225,17 @@ AfdApplyOobInline(PAFD_FCB FCB)
     return AfdSetConnectionUlong(FCB->Connection.Object, TCP_SOCKET_NITRO_OOBINLINE, FCB->OobInline ? 1 : 0);
 }
 
+/* SO_OOBINLINE of a listening socket to the transport: the connections it takes keep the urgent byte in the stream
+ * before they are accepted (else one that arrives before accept() would be out of the stream of an inline socket) */
+NTSTATUS
+AfdApplyListenOobInline(PAFD_FCB FCB)
+{
+    if (!FCB->Connection.Object || (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS))
+        return STATUS_SUCCESS;
+
+    return AfdSetConnectionUlong(FCB->Connection.Object, TCP_SOCKET_NITRO_LISTEN_OOBINLINE, FCB->OobInline ? 1 : 0);
+}
+
 NTSTATUS NTAPI
 AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
             PIO_STACK_LOCATION IrpSp ) {
@@ -262,6 +273,11 @@ AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                     Status = AfdApplyOobInline(FCB);
                     if (!FCB->OobInline)
                         AfdPostOobReceive(FCB);
+                }
+                else if (FCB->SharedData.State == SOCKET_STATE_LISTENING)
+                {
+                    /* For the connections it takes from now on (accept() hands its own setting on too) */
+                    AfdApplyListenOobInline(FCB);
                 }
                 break;
             case AFD_INFO_NITRO_UDP_CONNRESET:
