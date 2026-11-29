@@ -997,8 +997,11 @@ AfdPostOobReceive(PAFD_FCB FCB)
     if ((FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) ||
         FCB->SharedData.State != SOCKET_STATE_CONNECTED ||
         !FCB->Connection.Object ||
-        FCB->OobIrp.InFlightRequest || FCB->OobValid || FCB->OobClosed || FCB->TdiReceiveClosed)
+        FCB->OobIrp.InFlightRequest || FCB->OobValid || FCB->OobClosed)
         return;
+
+    /* Also after the end of the stream: the urgent byte may have come with the last data (the transport keeps it until a
+     * receive asks for it, and ends the receive without a byte when it has none) */
 
     if (TdiReceiveNonPaged(&FCB->OobIrp.InFlightRequest,
                            FCB->Connection.Object,
