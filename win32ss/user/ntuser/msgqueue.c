@@ -1079,7 +1079,7 @@ MsqRemoveWindowMessagesFromQueue(PWND Window)
    }
 }
 
-LPARAM FASTCALL IntCopySentMessageLParam(UINT Msg, WPARAM wParam, LPARAM lParam);
+BOOL FASTCALL IntCopySentMessageLParam(UINT Msg, WPARAM wParam, LPARAM lParam, LPARAM *pCopy);
 VOID FASTCALL IntReturnSentMessageLParam(UINT Msg, WPARAM wParam, LPARAM lParam, LPARAM Copy, BOOL SenderWaits);
 
 BOOLEAN FASTCALL
@@ -1171,13 +1171,15 @@ co_MsqDispatchOneSentMessage(
    {  /* Call the window procedure. */
       LPARAM lParamCopy = 0;
       USER_HELD_POOL_ENTRY HeldCopy;
+      BOOL bHaveCopy = TRUE;
 
       /* The sender can be gone when the procedure returns (it ended, or its timeout expired): the window
          procedure writes to a copy, which goes back only to a sender that still waits */
       if (Message->ptiSender && Message->ptiSender != pti && !Message->HasPackedLParam &&
           !(Message->flags & SMF_RECEIVERFREE))
       {
-         lParamCopy = IntCopySentMessageLParam(Message->Msg.message, Message->Msg.wParam, Message->Msg.lParam);
+         bHaveCopy = IntCopySentMessageLParam(Message->Msg.message, Message->Msg.wParam, Message->Msg.lParam,
+                                              &lParamCopy);
       }
 
       /* The copy is as large as the sender asked for (WM_GETTEXT): held across the window procedure, so that
@@ -1185,10 +1187,20 @@ co_MsqDispatchOneSentMessage(
       if (lParamCopy)
          UserHoldPoolCo((PVOID)lParamCopy, TAG_MSG, &HeldCopy);
 
-      Result = co_IntSendMessage( Message->Msg.hwnd,
-                                  Message->Msg.message,
-                                  Message->Msg.wParam,
-                                  lParamCopy ? lParamCopy : Message->Msg.lParam);
+      if (!bHaveCopy)
+      {
+         /* No copy (short of memory): the procedure would write into the sender's buffer, which may be
+            gone by then. The message is not delivered; the sender gets 0. */
+         ERR("No copy of the lParam of message 0x%x from another thread: not delivered\n", Message->Msg.message);
+         Result = 0;
+      }
+      else
+      {
+         Result = co_IntSendMessage( Message->Msg.hwnd,
+                                     Message->Msg.message,
+                                     Message->Msg.wParam,
+                                     lParamCopy ? lParamCopy : Message->Msg.lParam);
+      }
 
       if (lParamCopy)
       {

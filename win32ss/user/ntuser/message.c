@@ -556,35 +556,96 @@ UnpackParam(LPARAM lParamPacked, UINT Msg, WPARAM wParam, LPARAM lParam, BOOL No
     return STATUS_INVALID_PARAMETER;
 }
 
+#if DBG
+INT
+FASTCALL
+IntDbgArmSentLParamCopyFailure(
+    _In_reads_bytes_opt_(cjIn) PVOID pvIn,
+    _In_ INT cjIn)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    LONG lAllowed;
+    INT iRet;
+
+    if (!pti || !pvIn || cjIn != sizeof(LONG))
+        return -1;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pvIn, sizeof(LONG), 1);
+        lAllowed = *(LONG *)pvIn;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return -1);
+    }
+    _SEH2_END;
+
+    /* Returns 2 when a failure was injected since the previous arming, else 1 */
+    iRet = pti->bDbgMsgCopyFailFired ? 2 : 1;
+    pti->bDbgMsgCopyFailFired = FALSE;
+    pti->bDbgMsgCopyFailArmed = (lAllowed >= 0);
+    pti->lDbgMsgCopyFailCountdown = lAllowed;
+    return iRet;
+}
+
+static
+BOOL
+IntDbgFailSentLParamCopy(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (!pti || !pti->bDbgMsgCopyFailArmed)
+        return FALSE;
+
+    if (pti->lDbgMsgCopyFailCountdown > 0)
+    {
+        pti->lDbgMsgCopyFailCountdown--;
+        return FALSE;
+    }
+
+    /* One failure per arming */
+    pti->bDbgMsgCopyFailArmed = FALSE;
+    pti->bDbgMsgCopyFailFired = TRUE;
+    ERR("Injected sent message lParam copy failure\n");
+    return TRUE;
+}
+#define INT_DBG_FAIL_SENT_LPARAM_COPY() IntDbgFailSentLParamCopy()
+#else
+#define INT_DBG_FAIL_SENT_LPARAM_COPY() FALSE
+#endif
+
 /* lParam of a message that another thread sends is a kernel buffer of the sender: its stack for a send from
    win32k code (WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_WINDOWPOSCHANGING of a SetWindowPos), the copy of
    NtUserMessageCall otherwise. The sender can leave while the window procedure runs (its thread ends, or its
    timeout expires), and the write-back after the procedure must not go to that buffer then. The receiver
-   works on a copy of its own (NULL: no copy needed, or none possible) and hands the result back only to a
-   sender that still waits. The receiver holds the copy across the window procedure and frees it after
-   IntReturnSentMessageLParam (UserHoldPoolCo / UserFreePoolCo). */
-LPARAM FASTCALL
-IntCopySentMessageLParam(UINT Msg, WPARAM wParam, LPARAM lParam)
+   works on a copy of its own (*pCopy, 0 when no copy is needed) and hands the result back only to a sender
+   that still waits. FALSE: a copy is needed and could not be made (short of memory, or the sender's buffer
+   cannot be read); the window procedure must not get the sender's buffer then. The receiver holds the copy
+   across the window procedure and frees it after IntReturnSentMessageLParam (UserHoldPoolCo / UserFreePoolCo). */
+BOOL FASTCALL
+IntCopySentMessageLParam(UINT Msg, WPARAM wParam, LPARAM lParam, LPARAM *pCopy)
 {
     PMSGMEMORY MsgMemoryEntry = FindMsgMemory(Msg);
     NCCALCSIZE_PARAMS *Params;
     PVOID Copy;
     UINT Size;
 
+    *pCopy = 0;
     if (!lParam || (ULONG_PTR)lParam < (ULONG_PTR)MmSystemRangeStart ||
         !MsgMemoryEntry || !(MsgMemoryEntry->Flags & MMS_FLAG_WRITE) ||
         Msg == WM_CREATE || Msg == WM_NCCREATE)
     {
-        return 0;
+        return TRUE;
     }
 
     Size = MsgMemorySize(MsgMemoryEntry, wParam, lParam);
     if (!Size)
-        return 0;
+        return TRUE;
 
-    Copy = ExAllocatePoolWithTag(PagedPool, Size, TAG_MSG);
+    Copy = INT_DBG_FAIL_SENT_LPARAM_COPY() ? NULL : ExAllocatePoolWithTag(PagedPool, Size, TAG_MSG);
     if (!Copy)
-        return 0;
+        return FALSE;
 
     _SEH2_TRY
     {
@@ -603,11 +664,12 @@ IntCopySentMessageLParam(UINT Msg, WPARAM wParam, LPARAM lParam)
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
         ExFreePoolWithTag(Copy, TAG_MSG);
-        _SEH2_YIELD(return 0);
+        _SEH2_YIELD(return FALSE);
     }
     _SEH2_END;
 
-    return (LPARAM)Copy;
+    *pCopy = (LPARAM)Copy;
+    return TRUE;
 }
 
 VOID FASTCALL

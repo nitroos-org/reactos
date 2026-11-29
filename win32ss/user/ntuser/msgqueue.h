@@ -349,4 +349,13 @@ co_IntWaitMessage( PWND Window,
 VOID FASTCALL
 MsqReleaseModifierKeys(PUSER_MESSAGE_QUEUE MessageQueue);
 
+#if DBG
+/* Debug builds only: ExtEscape code that makes one allocation of the receiver's own copy of a sent message's
+   lParam fail (IntCopySentMessageLParam, the copy a thread makes of the kernel buffer of another thread that
+   sent it a message). Armed on the receiving thread. Input: a LONG, the number of such allocations to let through
+   first; -1 disarms. Returns 2 if a failure was injected since the previous call, 1 if not, -1 on bad input. */
+#define USER_DBG_ESCAPE_FAIL_SENT_LPARAM_COPY 0x7FFE4D43
+INT FASTCALL IntDbgArmSentLParamCopyFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
+#endif
+
 /* EOF */
