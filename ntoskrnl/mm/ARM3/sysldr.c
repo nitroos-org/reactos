@@ -16,6 +16,10 @@
 #define MODULE_INVOLVED_IN_ARM3
 #include <mm/ARM3/miarm.h>
 
+#if DBG && defined(KDBG)
+#include <kdbg/kdb.h>
+#endif
+
 /* GLOBALS ********************************************************************/
 
 LIST_ENTRY PsLoadedModuleList;
@@ -4265,6 +4269,10 @@ LoaderScan:
                             LdrEntry->DllBase,
                             (ULONG_PTR)PsGetCurrentProcessId());
         LdrEntry->Flags |= LDRP_DEBUG_SYMBOLS_LOADED;
+#if DBG && defined(KDBG)
+        /* A thread that holds a reference to the image until then reads the symbols: do it now */
+        if (!Flags) KdbSymLoadPending(LdrEntry);
+#endif
     }
 
     /* Page the driver (session images stay resident) */

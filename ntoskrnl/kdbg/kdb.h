@@ -186,6 +186,10 @@ KdbSymProcessSymbols(
     _Inout_ PLDR_DATA_TABLE_ENTRY LdrEntry,
     _In_ BOOLEAN Load);
 
+VOID
+KdbSymLoadPending(
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry);
+
 BOOLEAN
 KdbSymInit(
     _In_ ULONG BootPhase);
