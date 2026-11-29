@@ -2376,6 +2376,30 @@ MupOpenByProviderName(PIRP Irp,
     return Status;
 }
 
+#if DBG
+/* Debug builds only, for the tests (kernel32_apitest MupQueryFailure): the provider query of a UNC path that
+   contains MupDbgFailQuery cannot be set up, as when its allocation fails (raises) */
+static
+BOOLEAN
+MupDbgFailQuery(
+    _In_ PFILE_OBJECT FileObject)
+{
+    static const WCHAR Marker[] = L"MupDbgFailQuery";
+    const USHORT MarkerChars = (USHORT)(RTL_NUMBER_OF(Marker) - 1);
+    USHORT Chars = FileObject->FileName.Length / sizeof(WCHAR), i;
+
+    for (i = 0; i + MarkerChars <= Chars; i++)
+    {
+        if (_wcsnicmp(&FileObject->FileName.Buffer[i], Marker, MarkerChars) == 0)
+        {
+            DPRINT1("Injected provider query failure for %wZ\n", &FileObject->FileName);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+#endif
+
 NTSTATUS
 CreateRedirectedFile(PIRP Irp,
                      PFILE_OBJECT FileObject,
@@ -2616,6 +2640,12 @@ CreateRedirectedFile(PIRP Irp,
                 /* We will obviously only query registered providers */
                 if (QueryDevice != NULL)
                 {
+#if DBG
+                    if (MupDbgFailQuery(FileObject))
+                    {
+                        ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+                    }
+#endif
                     if (QueryByDevice)
                     {
                         PQUERY_PATH_REQUEST_EX QueryPathRequestEx;
