@@ -797,16 +797,29 @@ NtUserCallHwnd(
             return HelpId;
         }
 
+        /* The shell hook lists are walked, changed and freed under the exclusive USER lock: an
+           entry inserted or freed without it can be freed while another processor walks the list */
         case HWND_ROUTINE_REGISTERSHELLHOOKWINDOW:
+        {
+            BOOL Ret = FALSE;
+
+            UserEnterExclusive();
             if (IntIsWindow(hWnd))
-                return IntRegisterShellHookWindow(hWnd);
-            return FALSE;
-            break;
+                Ret = IntRegisterShellHookWindow(hWnd);
+            UserLeave();
+            return Ret;
+        }
 
         case HWND_ROUTINE_DEREGISTERSHELLHOOKWINDOW:
+        {
+            BOOL Ret = FALSE;
+
+            UserEnterExclusive();
             if (IntIsWindow(hWnd))
-                return IntDeRegisterShellHookWindow(hWnd);
-            return FALSE;
+                Ret = IntDeRegisterShellHookWindow(hWnd);
+            UserLeave();
+            return Ret;
+        }
 
         case HWND_ROUTINE_SETMSGBOX:
         {
