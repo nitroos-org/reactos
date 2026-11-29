@@ -2296,7 +2296,10 @@ static void d2d_device_context_draw_atlas_run(struct d2d_device_context *context
 
     ++context->text_batch.run_count;
 
-    d2d_device_context_flush_text_batch(context);
+    /* Runs are held back where fills are (the target is read only at EndDraw), and only with a solid colour
+     * brush: its constants, recorded above, are all its draw needs. */
+    if (!context->ops || !context->ops->batch_fills || !brush_impl || brush_impl->type != D2D_BRUSH_TYPE_SOLID)
+        d2d_device_context_flush_text_batch(context);
 }
 
 static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *context,
