@@ -60,6 +60,48 @@ INT WINAPI GetLocaleInfoEx(LPCWSTR locale, LCTYPE info, LPWSTR buffer, INT len)
         return (INT)count;
     }
 
+    /* A locale of the table without data of its own (es-419, fr-029, en-ID, ...): GetLocaleInfoW answers with the data
+       of its primary language, but the name and the parent are its own */
+    if (locale && locale[0] &&
+        ((info & ~LOCALE_NOUSEROVERRIDE) == LOCALE_SNAME || (info & ~LOCALE_NOUSEROVERRIDE) == LOCALE_SPARENT) &&
+        !BasepLocaleHasOwnData(LANGIDFROMLCID(lcid)))
+    {
+        WCHAR probe[16];
+
+        if (GetLocaleInfoW(lcid, LOCALE_SENGLISHLANGUAGENAME | LOCALE_NOUSEROVERRIDE, probe, _countof(probe)) ||
+            GetLastError() == ERROR_INSUFFICIENT_BUFFER)
+        {
+            WCHAR text[LOCALE_NAME_MAX_LENGTH];
+            SIZE_T count = 0, i;
+
+            switch (info & ~LOCALE_NOUSEROVERRIDE)
+            {
+            case LOCALE_SNAME:
+                lstrcpynW(text, locale, LOCALE_NAME_MAX_LENGTH);
+                count = strlenW(text) + 1;
+                break;
+            case LOCALE_SPARENT:
+                /* the name without its last subtag, "" for a name of one subtag */
+                lstrcpynW(text, locale, LOCALE_NAME_MAX_LENGTH);
+                for (i = strlenW(text); i > 0 && text[i - 1] != '-' && text[i - 1] != '_'; i--) {}
+                text[i > 0 ? i - 1 : 0] = 0;
+                count = strlenW(text) + 1;
+                break;
+            }
+            if (count)
+            {
+                if (!len) return (INT)count;
+                if (len < (INT)count)
+                {
+                    SetLastError(ERROR_INSUFFICIENT_BUFFER);
+                    return 0;
+                }
+                memcpy(buffer, text, count * sizeof(WCHAR));
+                return (INT)count;
+            }
+        }
+    }
+
     /* The invariant locale has no parent */
     if (locale && !locale[0] && (info & ~LOCALE_NOUSEROVERRIDE) == LOCALE_SPARENT)
     {

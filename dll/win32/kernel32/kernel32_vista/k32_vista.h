@@ -49,6 +49,11 @@ BOOL
 BasepGetCustomLocaleName(
     _Out_writes_(LOCALE_NAME_MAX_LENGTH) PWSTR Name);
 
+/* Whether the locale of the language id has locale data of its own (winnls/string/locale.c) */
+BOOL
+BasepLocaleHasOwnData(
+    _In_ LANGID LangId);
+
 #define MAX_PROCESS_UI_LANGUAGES 5
 
 ULONG

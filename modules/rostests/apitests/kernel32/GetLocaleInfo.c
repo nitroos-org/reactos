@@ -248,10 +248,64 @@ static void Test_CustomLocale(void)
     ok(Ret == 0 && GetLastError() == ERROR_INVALID_PARAMETER, "xx-invalid: returned %d, error %lu\n", Ret, GetLastError());
 }
 
+/* Names of the locale table that have no locale data of their own: GetLocaleInfoEx answers with the name and the parent
+   of the name and the data of the primary language (the data of Windows itself for these names is to be verified on the
+   Windows reference). The LCIDs are those of the table ([MS-LCID]). */
+static void Test_NamesWithoutOwnData(void)
+{
+    typedef LCID (WINAPI *PFN_LocaleNameToLCID)(LPCWSTR, DWORD);
+    typedef BOOL (WINAPI *PFN_IsValidLocaleName)(LPCWSTR);
+    static const struct { PCWSTR Name; LCID Lcid; PCWSTR Parent; } Rows[] =
+    {
+        { L"es-419", 0x580a, L"es" },
+        { L"fr-029", 0x1c0c, L"fr" },
+        { L"en-ID",  0x3809, L"en" },
+    };
+    static const LCTYPE Types[] = { LOCALE_SDECIMAL, LOCALE_SENGLISHLANGUAGENAME, LOCALE_SISO639LANGNAME, LOCALE_STHOUSAND,
+                                    LOCALE_SMONTHNAME1, LOCALE_IDEFAULTANSICODEPAGE };
+    PFN_LocaleNameToLCID pLocaleNameToLCID;
+    PFN_IsValidLocaleName pIsValidLocaleName;
+    HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll");
+    WCHAR Buffer[200], Parent[200];
+    ULONG i, j;
+    INT Ret, RetParent;
+    LCID Lcid;
+
+    pLocaleNameToLCID = (PFN_LocaleNameToLCID)GetProcAddress(hKernel32, "LocaleNameToLCID");
+    pIsValidLocaleName = (PFN_IsValidLocaleName)GetProcAddress(hKernel32, "IsValidLocaleName");
+    if (!pLocaleNameToLCID || !pIsValidLocaleName || !pGetLocaleInfoEx)
+    {
+        skip("locale name functions not found\n");
+        return;
+    }
+
+    for (i = 0; i < _countof(Rows); i++)
+    {
+        Lcid = pLocaleNameToLCID(Rows[i].Name, 0);
+        ok(Lcid == Rows[i].Lcid, "%ls: LocaleNameToLCID returned 0x%lx, expected 0x%lx\n", Rows[i].Name, Lcid, Rows[i].Lcid);
+        ok(pIsValidLocaleName(Rows[i].Name), "%ls: IsValidLocaleName is FALSE\n", Rows[i].Name);
+
+        Ret = pGetLocaleInfoEx(Rows[i].Name, LOCALE_SNAME, Buffer, _countof(Buffer));
+        ok(Ret == (INT)wcslen(Rows[i].Name) + 1 && !wcscmp(Buffer, Rows[i].Name), "%ls: SNAME returned %d '%ls'\n", Rows[i].Name, Ret, Buffer);
+        Ret = pGetLocaleInfoEx(Rows[i].Name, LOCALE_SPARENT | LOCALE_NOUSEROVERRIDE, Buffer, _countof(Buffer));
+        ok(Ret == (INT)wcslen(Rows[i].Parent) + 1 && !wcscmp(Buffer, Rows[i].Parent), "%ls: SPARENT returned %d '%ls'\n", Rows[i].Name, Ret, Buffer);
+
+        for (j = 0; j < _countof(Types); j++)
+        {
+            Buffer[0] = Parent[0] = 0;
+            Ret = pGetLocaleInfoEx(Rows[i].Name, Types[j], Buffer, _countof(Buffer));
+            RetParent = pGetLocaleInfoEx(Rows[i].Parent, Types[j], Parent, _countof(Parent));
+            ok(Ret > 0 && Ret == RetParent && !wcscmp(Buffer, Parent), "%ls: type 0x%lx returned %d '%ls', the parent %d '%ls'\n",
+               Rows[i].Name, (ULONG)Types[j], Ret, Buffer, RetParent, Parent);
+        }
+    }
+}
+
 #undef GetLocaleInfo
 START_TEST(GetLocaleInfo)
 {
     Test_GetLocaleInfoEx();
     Test_FontSignatureAndCustomLcid();
     Test_CustomLocale();
+    Test_NamesWithoutOwnData();
 }

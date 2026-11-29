@@ -7,6 +7,7 @@
 
 #include "k32_vista.h"
 #include "localenamecache.h"
+#include <winuser.h>
 #include <ndk/rtlfuncs.h>
 
 #define NDEBUG
@@ -103,6 +104,44 @@ BasepLocaleNameAlias(
 }
 
 static BOOL BasepIsLocaleNameWellFormed(LPCWSTR name);
+
+static BOOL
+BasepLocaleHasData(
+    _In_ LANGID LangId)
+{
+    /* the string table of the locale names: (LOCALE_SNAME >> 4) + 1 */
+    return FindResourceExW(GetModuleHandleW(L"kernel32.dll"), (LPCWSTR)RT_STRING, MAKEINTRESOURCEW(6), LangId) != NULL;
+}
+
+BOOL
+BasepLocaleHasOwnData(
+    _In_ LANGID LangId)
+{
+    /* a neutral language has the data of its default sublanguage */
+    return SUBLANGID(LangId) == SUBLANG_NEUTRAL || BasepLocaleHasData(LangId);
+}
+
+/*
+ * The locale table names locales that kernel32 has no locale data for (es-419, fr-029, en-ID, ...): the language whose
+ * data stands in for such a locale is the default locale of its primary language. 0 if the locale has data of its own,
+ * if the table does not know the language id, or if the primary language has no data either.
+ */
+LANGID
+BasepLocaleDataFallbackLang(
+    _In_ LANGID LangId)
+{
+    WCHAR Buffer[LOCALE_NAME_MAX_LENGTH];
+    UNICODE_STRING Name;
+    LANGID Parent = MAKELANGID(PRIMARYLANGID(LangId), SUBLANG_DEFAULT);
+
+    if (SUBLANGID(LangId) == SUBLANG_NEUTRAL || Parent == LangId || BasepLocaleHasData(LangId) || !BasepLocaleHasData(Parent))
+        return 0;
+
+    Name.Buffer = Buffer;
+    Name.Length = 0;
+    Name.MaximumLength = sizeof(Buffer);
+    return NT_SUCCESS(RtlLcidToLocaleName(MAKELCID(LangId, SORT_DEFAULT), &Name, 0, FALSE)) ? Parent : 0;
+}
 
 LCID
 BasepLocaleNameToLcidNoCustom(
