@@ -216,8 +216,14 @@
 
 
     error = FT_GlyphLoader_CreateExtra( loader );
+#ifdef __REACTOS__
+    /* Reset the loader: max_points must not stay above an array that is not there */
+    if ( error )
+      goto Exit;
+#else
     if ( error )
       return error;
+#endif
 
     /* check points & tags */
     new_max = (FT_UInt)base->n_points + (FT_UInt)current->n_points +
@@ -253,8 +259,14 @@
     }
 
     error = FT_GlyphLoader_CreateExtra( loader );
+#ifdef __REACTOS__
+    /* Reset the loader: max_points must not stay above an array that is not there */
+    if ( error )
+      goto Exit;
+#else
     if ( error )
       return error;
+#endif
 
     /* check contours */
     old_max = loader->max_contours;
