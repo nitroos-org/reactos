@@ -145,11 +145,38 @@ static volatile LONG g_Ready, g_Go;
 static BYTE g_In[XSC_REGS][32] __attribute__((aligned(32)));
 static BYTE g_Out[XSC_REGS][32] __attribute__((aligned(32)));
 
-/* Mode 0: wait for g_Go; mode 1: vzeroupper first, then wait; mode 2: ud2 instead of waiting */
+#define XSC_RAISE_CODE 0xE0585343UL
+
+/* The wait loop of AvxThread, where a thread holding the pattern can be redirected (TestHijack) */
+#define XSC_STR2(x) #x
+#define XSC_STR(x) XSC_STR2(x)
+#define XSC_LABEL(n) XSC_STR(__USER_LABEL_PREFIX__) #n
+extern char xsc_wait_lo[], xsc_wait_hi[];
+
+/* Mode 0: wait for g_Go; mode 1: vzeroupper first, then wait; mode 2: ud2 instead of waiting;
+   mode 3: RaiseException instead of waiting (i386) */
 static DWORD WINAPI AvxThread(LPVOID Param)
 {
     LONG Mode = (LONG)(LONG_PTR)Param;
 
+#if defined(__i386__)
+    if (Mode == 3)
+    {
+        /* The YMM registers hold the pattern across the call: the exception's context is continued */
+        __asm__ __volatile__(
+            XSC_LOAD_YMM
+            "pushl $0\n"
+            "pushl $0\n"
+            "pushl $0\n"
+            "pushl %[code]\n"
+            "call *%[raise]\n"
+            XSC_STORE_YMM
+            "vzeroupper\n"
+            : : [in] "S" (g_In), [out] "D" (g_Out), [code] "i" (XSC_RAISE_CODE), [raise] "b" (RaiseException)
+            : "memory", "eax", "ecx", "edx", XSC_CLOBBER);
+        return 0;
+    }
+#endif
     if (Mode == 2)
     {
         __asm__ __volatile__(
@@ -167,10 +194,14 @@ static DWORD WINAPI AvxThread(LPVOID Param)
         "vzeroupper\n"
         "2:\n"
         "movl $1, %[ready]\n"
+        ".globl " XSC_LABEL(xsc_wait_lo) "\n"
+        XSC_LABEL(xsc_wait_lo) ":\n"
         "1:\n"
         "pause\n"
         "cmpl $0, %[go]\n"
         "je 1b\n"
+        ".globl " XSC_LABEL(xsc_wait_hi) "\n"
+        XSC_LABEL(xsc_wait_hi) ":\n"
         XSC_STORE_YMM
         "vzeroupper\n"
         : [ready] "=m" (g_Ready)
@@ -793,6 +824,223 @@ static void TestStackEnd(void)
         ok(Sequence[i] != XSC_DEEP_XSTATE && Sequence[i] != XSC_DEEP_PLAIN,
            "an exception was dispatched at index %lu, after the stack end was reached at %ld\n", i, FirstOver);
 }
+
+/*
+ * An exception raised with RaiseException (dispatched in user mode by RtlRaiseException) where AVX is enabled: a
+ * handler copies a complete context with the extended state into the exception's context with CopyContext and
+ * continues there. This is how the x86 .NET runtime resumes a thread it redirected to stop it for a garbage
+ * collection (the filter of its hijack exception copies the context it read with GetThreadContext and treats a
+ * failed copy as a fatal error). CopyContext copies CONTEXT_XSTATE only into a context that has room for it.
+ * Not measured on Windows: verify on the Windows reference (WOW64) with this test.
+ */
+typedef BOOL (WINAPI *PFN_CopyContext)(PCONTEXT, DWORD, PCONTEXT);
+static PFN_CopyContext pCopyContext;
+/* Every register group (on i386 the extended registers too) and the extended state */
+#define XSC_COMPLETE    (CONTEXT_ALL | XSC_XSTATE_BIT)
+static PCONTEXT g_Saved;
+static volatile LONG g_RaiseCalls, g_CopyIn, g_CopyOut;
+static DWORD g_RaiseFlags, g_CopyError;
+
+static LONG CALLBACK RaiseVeh(EXCEPTION_POINTERS *Pointers)
+{
+    PCONTEXT Context = Pointers->ContextRecord;
+    PBYTE Avx;
+    DWORD Length = 0;
+    ULONG i;
+
+    if (Pointers->ExceptionRecord->ExceptionCode != XSC_RAISE_CODE || GetCurrentThreadId() != g_VehThreadId)
+        return EXCEPTION_CONTINUE_SEARCH;
+    g_RaiseCalls++;
+    g_RaiseFlags = Context->ContextFlags;
+    /* What the exception carries, read with the extended state: the copy gives the saved context the groups
+       the exception's context has */
+    g_Saved->ContextFlags = XSC_XSTATE;
+    pSetXStateFeaturesMask(g_Saved, XSC_MASK_AVX);
+    if (pCopyContext(g_Saved, XSC_COMPLETE, Context))
+    {
+        Avx = pLocateXStateFeature(g_Saved, XSC_AVX, &Length);
+        g_VehAvxOk = Avx && Length == 256 && UppersEqual(Avx, 0);
+        g_CopyIn = 1;
+    }
+    /* The runtime's copy back: the same context with a changed AVX state */
+    pSetXStateFeaturesMask(g_Saved, XSC_MASK_AVX);
+    Avx = pLocateXStateFeature(g_Saved, XSC_AVX, &Length);
+    if (Avx && Length == 256)
+    {
+        for (i = 0; i < XSC_REGS * 16; i++)
+            Avx[i] = (BYTE)(g_In[i / 16][16 + i % 16] ^ 0x3C);
+    }
+    if (pCopyContext(Context, g_Saved->ContextFlags, g_Saved))
+        g_CopyOut = 1;
+    else
+        g_CopyError = GetLastError();
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static void TestRaise(void)
+{
+#if defined(__i386__)
+    HANDLE Thread;
+    PVOID Handler, Base;
+    DWORD Length;
+
+    g_Saved = AllocContext(XSC_COMPLETE, ~0ULL, &Base, &Length);
+    if (!g_Saved)
+        return;
+    /* The saved context holds the registers of the raise; only the AVX state is changed */
+    FillPattern(0x77);
+    g_RaiseCalls = g_CopyIn = g_CopyOut = 0;
+    g_CopyError = 0;
+    g_VehAvxOk = FALSE;
+    Handler = AddVectoredExceptionHandler(1, RaiseVeh);
+    ok(Handler != NULL, "AddVectoredExceptionHandler failed\n");
+    Thread = CreateThread(NULL, 0, AvxThread, (LPVOID)3, CREATE_SUSPENDED, &g_VehThreadId);
+    ok(Thread != NULL, "CreateThread failed\n");
+    if (Thread)
+    {
+        ResumeThread(Thread);
+        ok(WaitForSingleObject(Thread, 10000) == WAIT_OBJECT_0, "thread did not finish\n");
+        CloseHandle(Thread);
+    }
+    RemoveVectoredExceptionHandler(Handler);
+    trace("RaiseException: calls %ld, flags 0x%lx, copy in %ld (avx %d), copy out %ld (error %lu)\n",
+          g_RaiseCalls, g_RaiseFlags, g_CopyIn, g_VehAvxOk, g_CopyOut, g_CopyError);
+    ok(g_RaiseCalls == 1, "VEH called %ld times\n", g_RaiseCalls);
+    /* CONTEXT_ALL | CONTEXT_XSTATE: what ntdll_winetest exception expects of RtlRaiseException's context */
+    ok(g_RaiseFlags == XSC_COMPLETE, "the context of RaiseException has flags 0x%lx, expected 0x%lx\n",
+       g_RaiseFlags, (DWORD)XSC_COMPLETE);
+    ok(g_CopyIn && g_VehAvxOk, "the context of RaiseException does not hold the AVX state\n");
+    ok(g_CopyOut, "CopyContext with CONTEXT_XSTATE into the context of RaiseException failed with %lu\n", g_CopyError);
+    ok(OutLowers(), "the XMM registers changed\n");
+    ok(OutUppers(0x3C, FALSE), "the AVX state copied into the exception's context was not loaded\n");
+    HeapFree(GetProcessHeap(), 0, Base);
+#else
+    skip("RaiseException with the extended state is tested in 32-bit code\n");
+#endif
+}
+
+/*
+ * What a runtime does to stop a thread for a garbage collection, in a loop: suspend it, read its complete context
+ * with the extended state (and the exception reporting bits), leave it alone in a kernel call, else move it to a
+ * routine that raises an exception whose handler copies the saved context into the exception's context and
+ * continues there. The thread holds a pattern in the YMM registers all the time; every copy has to succeed.
+ */
+#define XSC_HIJACK_CODE 0xE0484A4BUL
+#define XSC_REPORTING   0x80000000UL
+#define XSC_REQUEST     0x40000000UL
+#define XSC_ACTIVE      (0x08000000UL | 0x10000000UL)
+
+static volatile LONG g_Hijacks, g_HijackCopyFail;
+static DWORD g_HijackThreadId, g_HijackError;
+static PCONTEXT g_HijackSaved;
+
+static LONG CALLBACK HijackVeh(EXCEPTION_POINTERS *Pointers)
+{
+    if (Pointers->ExceptionRecord->ExceptionCode != XSC_HIJACK_CODE || GetCurrentThreadId() != g_HijackThreadId)
+        return EXCEPTION_CONTINUE_SEARCH;
+    if (!pCopyContext(Pointers->ContextRecord, g_HijackSaved->ContextFlags, g_HijackSaved))
+    {
+        g_HijackError = GetLastError();
+        g_HijackCopyFail++;
+        /* Go back to where the thread was anyway (without the extended state), so that the test goes on */
+        {
+            DWORD Flags = Pointers->ContextRecord->ContextFlags;
+            memcpy(Pointers->ContextRecord, g_HijackSaved, sizeof(CONTEXT));
+            Pointers->ContextRecord->ContextFlags = Flags | (CONTEXT_ALL & g_HijackSaved->ContextFlags);
+        }
+    }
+    g_Hijacks++;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static void HijackTarget(void)
+{
+    RaiseException(XSC_HIJACK_CODE, 0, 0, NULL);
+    for (;;)
+        Sleep(INFINITE);
+}
+
+static void TestHijack(void)
+{
+    HANDLE Thread;
+    PVOID Handler, Base;
+    DWORD Length, Start, Unsafe = 0, ReadFail = 0, LastReadError = 0;
+    LONG Target = 200, Before;
+    ULONG_PTR Ip, Sp;
+
+    g_HijackSaved = AllocContext(XSC_COMPLETE, ~0ULL, &Base, &Length);
+    if (!g_HijackSaved)
+        return;
+    FillPattern(0x29);
+    g_Hijacks = g_HijackCopyFail = 0;
+    g_HijackError = 0;
+    Handler = AddVectoredExceptionHandler(1, HijackVeh);
+    ok(Handler != NULL, "AddVectoredExceptionHandler failed\n");
+    g_Ready = g_Go = 0;
+    Thread = CreateThread(NULL, 0, AvxThread, (LPVOID)0, 0, &g_HijackThreadId);
+    ok(Thread != NULL, "CreateThread failed\n");
+    if (!Thread)
+        goto Done;
+    while (!g_Ready)
+        Sleep(1);
+    Start = GetTickCount();
+    while (g_Hijacks < Target && GetTickCount() - Start < 10000)
+    {
+        if (SuspendThread(Thread) == (DWORD)-1)
+            break;
+        g_HijackSaved->ContextFlags = XSC_COMPLETE | XSC_REQUEST;
+        pSetXStateFeaturesMask(g_HijackSaved, XSC_MASK_AVX);
+        if (!GetThreadContext(Thread, g_HijackSaved))
+        {
+            ReadFail++;
+            LastReadError = GetLastError();
+            ResumeThread(Thread);
+            continue;
+        }
+        /* A runtime redirects only its own code, never a thread in a kernel call */
+        if (((g_HijackSaved->ContextFlags & XSC_REPORTING) && (g_HijackSaved->ContextFlags & XSC_ACTIVE)) ||
+            XSC_IP(g_HijackSaved) < (ULONG_PTR)xsc_wait_lo || XSC_IP(g_HijackSaved) >= (ULONG_PTR)xsc_wait_hi)
+        {
+            Unsafe++;
+            ResumeThread(Thread);
+            continue;
+        }
+        /* Into the routine, below the thread's stack pointer, then back to the saved context */
+        Ip = XSC_IP(g_HijackSaved);
+        XSC_IP(g_HijackSaved) = (ULONG_PTR)HijackTarget;
+#if defined(__x86_64__)
+        Sp = g_HijackSaved->Rsp;
+        g_HijackSaved->Rsp = ((Sp - 0x100) & ~(ULONG64)15) - 8;
+        ok(SetThreadContext(Thread, g_HijackSaved), "SetThreadContext failed with %lu\n", GetLastError());
+        g_HijackSaved->Rsp = Sp;
+#else
+        Sp = g_HijackSaved->Esp;
+        g_HijackSaved->Esp = (Sp - 0x100) & ~15UL;
+        ok(SetThreadContext(Thread, g_HijackSaved), "SetThreadContext failed with %lu\n", GetLastError());
+        g_HijackSaved->Esp = Sp;
+#endif
+        XSC_IP(g_HijackSaved) = Ip;
+        Before = g_Hijacks;
+        ResumeThread(Thread);
+        while (g_Hijacks == Before && GetTickCount() - Start < 10000)
+            Sleep(0);
+    }
+    trace("hijacks %ld (copy failures %ld, error %lu), unsafe %lu, failed reads %lu (error %lu)\n",
+          g_Hijacks, g_HijackCopyFail, g_HijackError, Unsafe, ReadFail, LastReadError);
+    ok(g_Hijacks == Target, "%ld of %ld hijacks in 10 s\n", g_Hijacks, Target);
+    /* 64-bit RtlRaiseException still dispatches with a context without the extended state */
+    todo_ros_if(sizeof(void *) == 8)
+    ok(g_HijackCopyFail == 0, "CopyContext into the hijack exception's context failed %ld times (error %lu)\n",
+       g_HijackCopyFail, g_HijackError);
+    g_Go = 1;
+    ok(WaitForSingleObject(Thread, 10000) == WAIT_OBJECT_0, "thread did not finish\n");
+    CloseHandle(Thread);
+    ok(OutLowers(), "the XMM registers changed\n");
+    ok(OutUppers(0, FALSE), "the YMM upper halves changed\n");
+Done:
+    RemoveVectoredExceptionHandler(Handler);
+    HeapFree(GetProcessHeap(), 0, Base);
+}
 #endif /* __GNUC__ */
 
 static void TestConfiguration(void)
@@ -844,6 +1092,14 @@ START_TEST(XStateContext)
     else
         skip("malformed CONTEXT_EX descriptions are not probed on Windows\n");
     TestException();
+    pCopyContext = (PFN_CopyContext)GetProcAddress(Kernel32, "CopyContext");
+    if (pCopyContext)
+    {
+        TestRaise();
+        TestHijack();
+    }
+    else
+        skip("no CopyContext\n");
     TestStackEnd();
 #else
     skip("needs GCC inline assembly\n");
