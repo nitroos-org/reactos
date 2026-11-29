@@ -230,6 +230,10 @@ ReferenceClassVersion(
     _Out_ PCLASS_MODULE* ClassModule);
 
 VOID
+DereferenceUnboundClassVersion(
+    _In_ PWDF_CLASS_BIND_INFO ClassBindInfo);
+
+VOID
 DereferenceClassVersion(
     _In_ PWDF_CLASS_BIND_INFO ClassBindInfo,
     _In_ PWDF_BIND_INFO BindInfo,
