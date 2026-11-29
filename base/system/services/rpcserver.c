@@ -110,6 +110,8 @@ ScmStartRpcServer(VOID)
 {
     RPC_STATUS Status;
 
+    ScmNotifyInit();
+
     DPRINT("ScmStartRpcServer() called\n");
 
     Status = RpcServerUseProtseqEpW(L"ncacn_np",
@@ -1693,6 +1695,8 @@ RDeleteService(
     lpService->bDeleted = TRUE;
 
     dwError = ScmMarkServiceForDelete(lpService);
+    if (dwError == ERROR_SUCCESS)
+        ScmNotifyEvent(lpService, SERVICE_NOTIFY_DELETE_PENDING);
 
 Done:
     /* Unlock the service database */
@@ -2360,6 +2364,9 @@ RSetServiceStatus(
     lpService->Status.dwServiceType = dwPreviousType;
 
     DPRINT("Service %S changed state %d to %d\n", lpService->lpServiceName, dwPreviousState, lpServiceStatus->dwCurrentState);
+
+    /* A state that lasts less than the poll interval of a client is still in the log of NotifyServiceStatusChange */
+    ScmNotifyStateChange(lpService, dwPreviousState);
 
     if (lpServiceStatus->dwCurrentState != SERVICE_STOPPED &&
         dwPreviousState == SERVICE_STOPPED)
@@ -3331,6 +3338,8 @@ RCreateServiceW(
     ScmGenerateServiceTag(lpService);
 
     DPRINT("CreateService - lpService->RefCount %u\n", lpService->RefCount);
+
+    ScmNotifyEvent(lpService, SERVICE_NOTIFY_CREATED);
 
 done:
     /* Unlock the service database */
@@ -8122,8 +8131,75 @@ RNotifyServiceStatusChange(
     PBOOL pfCreateRemoteQueue,
     LPSC_NOTIFY_RPC_HANDLE phNotify)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    SCMGR_HANDLE *pHandle;
+    PSERVICE_HANDLE hSvc;
+    PSERVICE lpService = NULL;
+    DWORD dwMask, dwError;
+
+    DPRINT("RNotifyServiceStatusChange() called\n");
+
+    if (ScmShutdown)
+        return ERROR_SHUTDOWN_IN_PROGRESS;
+
+    if (phNotify == NULL || pfCreateRemoteQueue == NULL || pSCMProcessGuid == NULL)
+        return ERROR_INVALID_PARAMETER;
+    *phNotify = NULL;
+    *pfCreateRemoteQueue = FALSE;
+    RtlZeroMemory(pSCMProcessGuid, sizeof(*pSCMProcessGuid));
+
+    if (NotifyParams.dwInfoLevel == 1 && NotifyParams.pStatusChangeParam1 != NULL)
+        dwMask = NotifyParams.pStatusChangeParam1->dwNotifyMask;
+    else if (NotifyParams.dwInfoLevel == 2 && NotifyParams.pStatusChangeParam2 != NULL)
+        dwMask = NotifyParams.pStatusChangeParam2->dwNotifyMask;
+    else
+        return ERROR_INVALID_LEVEL;
+
+    /* A service handle or the handle of the service control manager */
+    pHandle = (SCMGR_HANDLE *)hService;
+    _SEH2_TRY
+    {
+        if (pHandle->Tag != SERVICE_TAG && pHandle->Tag != MANAGER_TAG)
+            pHandle = NULL;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        pHandle = NULL;
+    }
+    _SEH2_END;
+    if (pHandle == NULL)
+        return ERROR_INVALID_HANDLE;
+
+    if (pHandle->Tag == MANAGER_TAG)
+    {
+        if (!ScmNotifyMaskValid(dwMask, TRUE))
+            return ERROR_INVALID_HANDLE;
+        if (!RtlAreAllAccessesGranted(pHandle->GrantedAccess, SC_MANAGER_ENUMERATE_SERVICE))
+            return ERROR_ACCESS_DENIED;
+
+        ScmLockDatabaseShared();
+        dwError = ScmNotifyCreateContext(NULL, dwMask, phNotify);
+        ScmUnlockDatabase();
+        return dwError;
+    }
+
+    hSvc = (PSERVICE_HANDLE)pHandle;
+    if (!RtlAreAllAccessesGranted(hSvc->Handle.GrantedAccess, SERVICE_QUERY_STATUS))
+        return ERROR_ACCESS_DENIED;
+    if (!ScmNotifyMaskValid(dwMask, FALSE))
+        return (dwMask != 0 && (dwMask & ~0x3ffUL) == 0) ? ERROR_INVALID_HANDLE : ERROR_INVALID_PARAMETER;
+
+    lpService = hSvc->ServiceEntry;
+    if (lpService == NULL)
+        return ERROR_INVALID_HANDLE;
+
+    ScmLockDatabaseShared();
+    if (lpService->bDeleted)
+        dwError = ERROR_SERVICE_MARKED_FOR_DELETE;
+    else
+        dwError = ScmNotifyCreateContext(lpService, dwMask, phNotify);
+    ScmUnlockDatabase();
+
+    return dwError;
 }
 
 
@@ -8134,8 +8210,13 @@ RGetNotifyResults(
     SC_NOTIFY_RPC_HANDLE hNotify,
     PSC_RPC_NOTIFY_PARAMS_LIST *ppNotifyParams)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    DPRINT("RGetNotifyResults() called\n");
+
+    if (hNotify == NULL || ppNotifyParams == NULL)
+        return ERROR_INVALID_PARAMETER;
+    *ppNotifyParams = NULL;
+
+    return ScmNotifyGetResults(hNotify, ppNotifyParams);
 }
 
 
@@ -8146,8 +8227,15 @@ RCloseNotifyHandle(
     LPSC_NOTIFY_RPC_HANDLE phNotify,
     PBOOL pfApcFired)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    DPRINT("RCloseNotifyHandle() called\n");
+
+    if (phNotify == NULL || pfApcFired == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    *pfApcFired = FALSE;
+    ScmNotifyFreeContext(*phNotify);
+    *phNotify = NULL;
+    return ERROR_SUCCESS;
 }
 
 
@@ -8390,6 +8478,8 @@ void __RPC_USER SC_RPC_LOCK_rundown(SC_RPC_LOCK Lock)
 
 void __RPC_USER SC_NOTIFY_RPC_HANDLE_rundown(SC_NOTIFY_RPC_HANDLE hNotify)
 {
+    /* The client went away without closing it */
+    ScmNotifyFreeContext(hNotify);
 }
 
 /* EOF */

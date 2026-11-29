@@ -3046,6 +3046,8 @@ ScmDeleteServiceRecord(PSERVICE lpService)
 {
     DPRINT("Deleting Service %S\n", lpService->lpServiceName);
 
+    ScmNotifyEvent(lpService, SERVICE_NOTIFY_DELETED);
+
     /* Delete the display name */
     if (lpService->lpDisplayName != NULL &&
         lpService->lpDisplayName != lpService->lpServiceName)

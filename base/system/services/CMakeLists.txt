@@ -13,6 +13,7 @@ list(APPEND SOURCE
     driver.c
     groupdb.c
     lock.c
+    notify.c
     rpcserver.c
     security.c
     services.c
