@@ -110,7 +110,7 @@ InstallationType = 0
 ;Group = Users
 ;FullName = "Alice Example"
 ; Log this account on automatically AutoLogonCount times (default 1; 0 = at every start,
-; which keeps the password in the registry)
+; which keeps the password, as an LSA secret, for as long as the logon is on)
 ;AutoLogon = yes
 ;AutoLogonCount = 1
 

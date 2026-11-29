@@ -96,13 +96,13 @@ Registry     = "HKLM\SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Op
 Description  = %fonts-cjk.desc%
 Compat       = %fonts-cjk.compat%
 Profiles     = standard
-Files        = Fonts\NotoSansSC-Regular.otf, Fonts\NotoSansKR-Regular.otf
+Files        = Fonts\NotoSansSC-Regular.otf, Fonts\NotoSansKR-Regular.otf, 3rdParty\NotoSansCJK-LICENSE.txt
 
 [fonts-emoji]
 Description  = %fonts-emoji.desc%
 Compat       = %fonts-emoji.compat%
 Profiles     = standard
-Files        = Fonts\NotoEmoji-Regular.ttf, Fonts\NotoSansSymbols2-Regular.ttf
+Files        = Fonts\NotoEmoji-Regular.ttf, Fonts\NotoSansSymbols2-Regular.ttf, 3rdParty\NotoEmoji-LICENSE.txt, 3rdParty\NotoSansSymbols2-LICENSE.txt
 
 [games]
 Description  = %games.desc%

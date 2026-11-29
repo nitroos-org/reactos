@@ -17,6 +17,9 @@
 #include "usrmgr.h"
 #include <winreg.h>
 #include <strsafe.h>
+#include <winternl.h>
+/* the include path of this module has sdk/include/wine first, whose ntsecapi.h is not the one to use here */
+#include <psdk/ntsecapi.h>
 
 typedef struct _USER_DATA
 {
@@ -714,12 +717,131 @@ UpdateUserProperties(HWND hwndDlg)
     NetApiBufferFree(pUserInfo);
 }
 
+/* Automatic logon is switched off: the stored password (the LSA secret DefaultPassword) goes too */
+static VOID
+DeleteAutoLogonSecret(VOID)
+{
+    LSA_OBJECT_ATTRIBUTES ObjectAttributes;
+    LSA_HANDLE hPolicy;
+    LSA_UNICODE_STRING Name;
+    NTSTATUS Status;
+
+    ZeroMemory(&ObjectAttributes, sizeof(ObjectAttributes));
+    ObjectAttributes.Length = sizeof(ObjectAttributes);
+    Status = LsaOpenPolicy(NULL, &ObjectAttributes, POLICY_CREATE_SECRET, &hPolicy);
+    if (Status != 0)
+        return;
+
+    Name.Buffer = (PWSTR)L"DefaultPassword";
+    Name.Length = 15 * sizeof(WCHAR);
+    Name.MaximumLength = Name.Length + sizeof(WCHAR);
+    Status = LsaStorePrivateData(hPolicy, &Name, NULL);
+    if (Status != 0)
+        WARN("DeleteAutoLogonSecret: status 0x%08lx (no secret is normal)\n", (ULONG)Status);
+    LsaClose(hPolicy);
+}
+
+#define WINLOGON_KEY L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"
+
+/* TRUE when a password is stored for the automatic logon: the LSA secret DefaultPassword (as far as this
+   process may read it) or a text value DefaultPassword of the Winlogon key */
+static BOOL
+AutoLogonPasswordIsStored(VOID)
+{
+    LSA_OBJECT_ATTRIBUTES ObjectAttributes;
+    LSA_HANDLE hPolicy;
+    LSA_UNICODE_STRING Name, *pPassword = NULL;
+    BOOL bStored = FALSE;
+    HKEY hKey;
+    WCHAR szValue[2];
+    DWORD dwType, dwSize;
+
+    ZeroMemory(&ObjectAttributes, sizeof(ObjectAttributes));
+    ObjectAttributes.Length = sizeof(ObjectAttributes);
+    if (LsaOpenPolicy(NULL, &ObjectAttributes, POLICY_GET_PRIVATE_INFORMATION, &hPolicy) == 0)
+    {
+        Name.Buffer = (PWSTR)L"DefaultPassword";
+        Name.Length = 15 * sizeof(WCHAR);
+        Name.MaximumLength = Name.Length + sizeof(WCHAR);
+        if (LsaRetrievePrivateData(hPolicy, &Name, &pPassword) == 0 && pPassword != NULL)
+        {
+            bStored = pPassword->Length != 0;
+            SecureZeroMemory(pPassword->Buffer, pPassword->Length);
+            LsaFreeMemory(pPassword);
+        }
+        LsaClose(hPolicy);
+    }
+
+    if (!bStored &&
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, WINLOGON_KEY, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        /* a value with more than the terminating character: the query asks for 2 bytes and gets ERROR_MORE_DATA */
+        dwSize = sizeof(szValue);
+        if (RegQueryValueExW(hKey, L"DefaultPassword", NULL, &dwType, (LPBYTE)szValue, &dwSize) == ERROR_MORE_DATA &&
+            dwType == REG_SZ)
+            bStored = TRUE;
+        RegCloseKey(hKey);
+    }
+    return bStored;
+}
+
+/* TRUE when the account of the automatic logon has a blank password: such a logon needs no stored password.
+   LogonUser with an empty password succeeds or is refused as restricted (1327) for a blank account, and fails
+   with 1326 for an account that has a password. Anything else counts as "not blank". */
+static BOOL
+AutoLogonAccountHasBlankPassword(VOID)
+{
+    HKEY hKey;
+    WCHAR szUser[UNLEN + 1] = L"", szDomain[DNLEN + 1] = L"";
+    DWORD dwSize;
+    HANDLE hToken = NULL;
+    BOOL bBlank = FALSE;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, WINLOGON_KEY, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return FALSE;
+    dwSize = sizeof(szUser) - sizeof(WCHAR);
+    if (RegQueryValueExW(hKey, L"DefaultUserName", NULL, NULL, (LPBYTE)szUser, &dwSize) != ERROR_SUCCESS)
+        szUser[0] = UNICODE_NULL;
+    dwSize = sizeof(szDomain) - sizeof(WCHAR);
+    if (RegQueryValueExW(hKey, L"DefaultDomainName", NULL, NULL, (LPBYTE)szDomain, &dwSize) != ERROR_SUCCESS)
+        szDomain[0] = UNICODE_NULL;
+    RegCloseKey(hKey);
+
+    if (szUser[0] == UNICODE_NULL)
+        return FALSE;
+
+    if (LogonUserW(szUser, szDomain[0] ? szDomain : L".", L"", LOGON32_LOGON_INTERACTIVE,
+                   LOGON32_PROVIDER_DEFAULT, &hToken))
+    {
+        CloseHandle(hToken);
+        bBlank = TRUE;
+    }
+    else if (GetLastError() == ERROR_ACCOUNT_RESTRICTION)
+    {
+        bBlank = TRUE;
+    }
+    return bBlank;
+}
+
 VOID OnToggleRequireLogon(_In_ HWND hwndDlg)
 {
     HKEY hKey;
     LONG lResult;
     BOOL bIsChecked;
     PCWSTR pszAutoAdminLogonValue;
+
+    bIsChecked = IsDlgButtonChecked(hwndDlg, IDC_USERS_STARTUP_REQUIRE) == BST_CHECKED;
+    if (!bIsChecked && !AutoLogonPasswordIsStored() && !AutoLogonAccountHasBlankPassword())
+    {
+        /* An automatic logon without a stored password cannot succeed: it stays off */
+        WCHAR szText[256], szTitle[64];
+
+        CheckDlgButton(hwndDlg, IDC_USERS_STARTUP_REQUIRE, BST_CHECKED);
+        LoadStringW(hApplet, IDS_AUTOLOGON_NEEDS_PASSWORD, szText, sizeof(szText) / sizeof(szText[0]));
+        LoadStringW(hApplet, IDS_CPLNAME, szTitle, sizeof(szTitle) / sizeof(szTitle[0]));
+        MessageBoxW(hwndDlg, szText, szTitle, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
 
     lResult = RegCreateKeyExW(HKEY_LOCAL_MACHINE,
                               L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
@@ -736,7 +858,6 @@ VOID OnToggleRequireLogon(_In_ HWND hwndDlg)
         return; 
     }
 
-    bIsChecked = IsDlgButtonChecked(hwndDlg, IDC_USERS_STARTUP_REQUIRE) == BST_CHECKED;
     pszAutoAdminLogonValue = bIsChecked ? L"0" : L"1";
 
     lResult = RegSetValueExW(hKey,
@@ -751,6 +872,9 @@ VOID OnToggleRequireLogon(_In_ HWND hwndDlg)
     }
 
     RegCloseKey(hKey);
+
+    if (bIsChecked)
+        DeleteAutoLogonSecret();
 }
 
 INT_PTR CALLBACK

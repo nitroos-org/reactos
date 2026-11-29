@@ -146,13 +146,132 @@ GetLsaDefaultPassword(_Inout_ PGINA_CONTEXT pgContext)
     return Status == STATUS_SUCCESS;
 }
 
+/* Stores the LSA secret DefaultPassword (a NULL password deletes it) */
+static NTSTATUS
+StoreLsaDefaultPassword(_In_opt_ PCWSTR pszPassword)
+{
+    LSA_HANDLE hPolicy;
+    LSA_UNICODE_STRING Name, Value;
+    LSA_OBJECT_ATTRIBUTES ObjectAttributes = { sizeof(ObjectAttributes) };
+    NTSTATUS Status;
+
+    Status = LsaOpenPolicy(NULL, &ObjectAttributes, POLICY_CREATE_SECRET, &hPolicy);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    RtlInitUnicodeString(&Name, L"DefaultPassword");
+    if (pszPassword != NULL)
+    {
+        Value.Buffer = (PWSTR)pszPassword;
+        Value.Length = (USHORT)(wcslen(pszPassword) * sizeof(WCHAR));
+        Value.MaximumLength = Value.Length + sizeof(WCHAR);
+        Status = LsaStorePrivateData(hPolicy, &Name, &Value);
+    }
+    else
+    {
+        Status = LsaStorePrivateData(hPolicy, &Name, NULL);
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+            Status = STATUS_SUCCESS;
+    }
+    LsaClose(hPolicy);
+    return Status;
+}
+
+/* TRUE when the LSA secret DefaultPassword holds exactly pszPassword */
+static BOOL
+LsaDefaultPasswordIs(_In_ PCWSTR pszPassword)
+{
+    LSA_HANDLE hPolicy;
+    LSA_UNICODE_STRING Name, *pPwd;
+    LSA_OBJECT_ATTRIBUTES ObjectAttributes = { sizeof(ObjectAttributes) };
+    BOOL bSame = FALSE;
+    NTSTATUS Status;
+
+    Status = LsaOpenPolicy(NULL, &ObjectAttributes, POLICY_GET_PRIVATE_INFORMATION, &hPolicy);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    RtlInitUnicodeString(&Name, L"DefaultPassword");
+    Status = LsaRetrievePrivateData(hPolicy, &Name, &pPwd);
+    LsaClose(hPolicy);
+    if (Status == STATUS_SUCCESS)
+    {
+        bSame = (pPwd->Length == wcslen(pszPassword) * sizeof(WCHAR) &&
+                 memcmp(pPwd->Buffer, pszPassword, pPwd->Length) == 0);
+        SecureZeroMemory(pPwd->Buffer, pPwd->Length);
+        LsaFreeMemory(pPwd);
+    }
+    return bSame;
+}
+
+/*
+ * The automatic logon password is the LSA secret DefaultPassword, not a value of the Winlogon key (every user
+ * can read the key). A plain DefaultPassword value (an older setup, a tool that sets it) is taken over at the
+ * start: it is stored as the secret, read back, overwritten and deleted. When that cannot be done the value
+ * stays where it is and keeps working (the next start tries again); a log line says so, never the password.
+ */
+static VOID
+ConvertPlainAutoLogonPassword(VOID)
+{
+    HKEY hKey;
+    WCHAR szPwd[257];
+    DWORD dwType, dwSize = sizeof(szPwd) - sizeof(WCHAR);
+    LONG rc;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+                      0,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE,
+                      &hKey) != ERROR_SUCCESS)
+        return;
+
+    ZeroMemory(szPwd, sizeof(szPwd));
+    rc = RegQueryValueExW(hKey, L"DefaultPassword", NULL, &dwType, (PBYTE)szPwd, &dwSize);
+    if (rc == ERROR_FILE_NOT_FOUND)
+        goto done;
+    if (rc != ERROR_SUCCESS || dwType != REG_SZ)
+    {
+        /* too long or not text: not usable by the logon either, left alone */
+        WARN("The Winlogon DefaultPassword value cannot be taken over (error %lu, type %lu)\n", rc, dwType);
+        goto done;
+    }
+
+    if (szPwd[0] != UNICODE_NULL)
+    {
+        NTSTATUS Status = StoreLsaDefaultPassword(szPwd);
+        if (!NT_SUCCESS(Status) || !LsaDefaultPasswordIs(szPwd))
+        {
+            WARN("The automatic logon password stays in the Winlogon key: the LSA secret was not stored (0x%08lx)\n", Status);
+            goto done;
+        }
+        /* Overwrite the value in place (same length), then delete it */
+        {
+            WCHAR szWipe[257];
+            DWORD cb = dwSize;
+
+            ZeroMemory(szWipe, sizeof(szWipe));
+            if (cb > sizeof(szWipe))
+                cb = sizeof(szWipe);
+            RegSetValueExW(hKey, L"DefaultPassword", 0, REG_SZ, (const BYTE *)szWipe, cb);
+            RegFlushKey(hKey);
+        }
+    }
+    if (RegDeleteValueW(hKey, L"DefaultPassword") != ERROR_SUCCESS)
+        WARN("The Winlogon DefaultPassword value could not be deleted\n");
+    RegFlushKey(hKey);
+
+done:
+    SecureZeroMemory(szPwd, sizeof(szPwd));
+    RegCloseKey(hKey);
+}
+
 /* The account and the password of the automatic logon, from the Winlogon key (the password from the LSA secret
    DefaultPassword when the key has none) */
 static
 VOID
 ReadAutoLogonAccount(_In_ HKEY hKey, _Inout_ PGINA_CONTEXT pgContext)
 {
-    DWORD dwSize;
+    DWORD dwSize, dwType;
     LONG rc;
 
     dwSize = sizeof(pgContext->UserName);
@@ -175,11 +294,15 @@ ReadAutoLogonAccount(_In_ HKEY hKey, _Inout_ PGINA_CONTEXT pgContext)
     rc = RegQueryValueExW(hKey,
                           L"DefaultPassword",
                           NULL,
-                          NULL,
+                          &dwType,
                           (PBYTE)&pgContext->Password,
                           &dwSize);
-    if (rc)
+    if (rc != ERROR_SUCCESS || dwType != REG_SZ || pgContext->Password[0] == UNICODE_NULL)
+    {
+        /* no usable text value: the LSA secret is the password */
+        SecureZeroMemory(pgContext->Password, sizeof(pgContext->Password));
         GetLsaDefaultPassword(pgContext);
+    }
 }
 
 /*
@@ -262,6 +385,9 @@ GetRegistrySettings(PGINA_CONTEXT pgContext)
     if (rc == ERROR_SUCCESS)
         pgContext->bIgnoreShiftOverride = !!dwValue;
 
+    /* A plain DefaultPassword value becomes the LSA secret before the account is read */
+    ConvertPlainAutoLogonPassword();
+
     ReadAutoLogonAccount(hKey, pgContext);
 
     if (hKey != NULL)
@@ -317,6 +443,9 @@ ConsumeAutoLogon(VOID)
             RegFlushKey(hKey);
         }
         RegDeleteValueW(hKey, L"DefaultPassword");
+        /* The automatic logon ends: the secret goes too */
+        if (!NT_SUCCESS(StoreLsaDefaultPassword(NULL)))
+            WARN("The LSA secret DefaultPassword could not be deleted\n");
         RegSetValueExW(hKey, L"AutoAdminLogon", 0, REG_SZ, (const BYTE *)L"0", 2 * sizeof(WCHAR));
         RegDeleteValueW(hKey, L"AutoLogonCount");
         RegFlushKey(hKey);

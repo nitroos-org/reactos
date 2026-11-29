@@ -112,6 +112,10 @@ SetAdministratorPassword(LPCWSTR Password);
 VOID
 SetAutoAdminLogon(VOID);
 
+NTSTATUS
+SetAutoLogonSecret(
+    _In_opt_ PCWSTR pszPassword);
+
 /* unattend.c: the answers of an unattended installation (see unattend.inf) */
 VOID
 UnattendLog(

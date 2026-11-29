@@ -1827,6 +1827,52 @@ done:
 }
 
 
+/*
+ * The password of an automatic logon is kept as the LSA secret "DefaultPassword" (the form Winlogon reads;
+ * Microsoft: "Protecting the automatic logon password"), never as a value of the Winlogon key, which every
+ * user can read. A NULL or empty password deletes the secret (a blank password needs none).
+ * The password is not logged.
+ */
+NTSTATUS
+SetAutoLogonSecret(
+    _In_opt_ PCWSTR pszPassword)
+{
+    LSA_OBJECT_ATTRIBUTES ObjectAttributes;
+    LSA_HANDLE PolicyHandle = NULL;
+    LSA_UNICODE_STRING Name, Value;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&ObjectAttributes, sizeof(ObjectAttributes));
+    ObjectAttributes.Length = sizeof(ObjectAttributes);
+    Status = LsaOpenPolicy(NULL, &ObjectAttributes, POLICY_CREATE_SECRET, &PolicyHandle);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("LsaOpenPolicy() failed (Status: 0x%08lx)\n", Status);
+        return Status;
+    }
+
+    RtlInitUnicodeString(&Name, L"DefaultPassword");
+    if (pszPassword != NULL && pszPassword[0] != UNICODE_NULL)
+    {
+        Value.Buffer = (PWSTR)pszPassword;
+        Value.Length = (USHORT)(wcslen(pszPassword) * sizeof(WCHAR));
+        Value.MaximumLength = Value.Length + sizeof(WCHAR);
+        Status = LsaStorePrivateData(PolicyHandle, &Name, &Value);
+    }
+    else
+    {
+        Status = LsaStorePrivateData(PolicyHandle, &Name, NULL);
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+            Status = STATUS_SUCCESS;
+    }
+    if (!NT_SUCCESS(Status))
+        DPRINT1("LsaStorePrivateData() failed (Status: 0x%08lx)\n", Status);
+
+    LsaClose(PolicyHandle);
+    return Status;
+}
+
+
 VOID
 SetAutoAdminLogon(VOID)
 {
@@ -1883,12 +1929,14 @@ SetAutoAdminLogon(VOID)
                        (LPBYTE)AdminInfo.Name,
                        (wcslen(AdminInfo.Name) + 1) * sizeof(WCHAR));
 
-        RegSetValueExW(hKey,
-                       L"DefaultPassword",
-                       0,
-                       REG_SZ,
-                       (LPBYTE)AdminInfo.Password,
-                       (wcslen(AdminInfo.Password) + 1) * sizeof(WCHAR));
+        /* The password goes to the LSA secret, not to the registry (a blank password needs no copy) */
+        RegDeleteValueW(hKey, L"DefaultPassword");
+        if (!NT_SUCCESS(SetAutoLogonSecret(AdminInfo.Password)))
+        {
+            /* No automatic logon without the password: the logon screen waits */
+            RegSetValueExW(hKey, L"AutoAdminLogon", 0, REG_SZ, (const BYTE *)L"0", 2 * sizeof(WCHAR));
+            UnattendLog(L"cannot store the password of the automatic logon of the Administrator: automatic logon is off");
+        }
     }
 
 done:

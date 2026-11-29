@@ -671,8 +671,8 @@ CreateConfiguredAccount(
 /*
  * Winlogon values: AutoAdminLogon, DefaultUserName, DefaultDomainName, DefaultPassword and
  * AutoLogonCount (a number of logons after which msgina stops it and deletes the password;
- * the Windows Winlogon value of the same name). Without a count the logon is permanent and the
- * password stays in the registry: the log says so.
+ * the Windows Winlogon value of the same name). The password is not a value of the key: it is the
+ * LSA secret DefaultPassword. Without a count the logon is permanent and the secret stays: the log says so.
  */
 static VOID
 SetWinlogonAutoLogon(
@@ -708,7 +708,17 @@ SetWinlogonAutoLogon(
     RegSetValueExW(hKey, L"AutoAdminLogon", 0, REG_SZ, (const BYTE *)L"1", 2 * sizeof(WCHAR));
     RegSetValueExW(hKey, L"DefaultUserName", 0, REG_SZ, (const BYTE *)pszUser, (DWORD)((wcslen(pszUser) + 1) * sizeof(WCHAR)));
     RegSetValueExW(hKey, L"DefaultDomainName", 0, REG_SZ, (const BYTE *)szComputer, (DWORD)((wcslen(szComputer) + 1) * sizeof(WCHAR)));
-    RegSetValueExW(hKey, L"DefaultPassword", 0, REG_SZ, (const BYTE *)pszPassword, (DWORD)((wcslen(pszPassword) + 1) * sizeof(WCHAR)));
+    /* The password is the LSA secret DefaultPassword, never a value of this key (every user can read the key) */
+    RegDeleteValueW(hKey, L"DefaultPassword");
+    if (!NT_SUCCESS(SetAutoLogonSecret(pszPassword)))
+    {
+        /* Without the secret the logon could not succeed: automatic logon stays off */
+        RegSetValueExW(hKey, L"AutoAdminLogon", 0, REG_SZ, (const BYTE *)L"0", 2 * sizeof(WCHAR));
+        RegDeleteValueW(hKey, L"AutoLogonCount");
+        RegCloseKey(hKey);
+        UnattendLog(L"cannot store the password of the automatic logon of \"%s\": automatic logon is off", pszUser);
+        return;
+    }
     if (dwCount)
         RegSetValueExW(hKey, L"AutoLogonCount", 0, REG_DWORD, (const BYTE *)&dwCount, sizeof(dwCount));
     else
@@ -717,7 +727,7 @@ SetWinlogonAutoLogon(
     if (dwCount)
         UnattendLog(L"automatic logon of \"%s\" for %lu time(s)", pszUser, dwCount);
     else
-        UnattendLog(L"automatic logon of \"%s\" at every start (AutoLogonCount = 0): its password stays in the registry",
+        UnattendLog(L"automatic logon of \"%s\" at every start (AutoLogonCount = 0): its password stays stored as an LSA secret",
                     pszUser);
 }
 
