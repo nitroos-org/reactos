@@ -13,6 +13,7 @@ extern void func_d2d1_shapebatch(void);
 extern void func_d2d1_svg(void);
 extern void func_d2d1_svgdraw(void);
 extern void func_d2d1_textcache(void);
+extern void func_d2d1_opaquefill(void);
 
 const struct test winetest_testlist[] =
 {
@@ -27,6 +28,7 @@ const struct test winetest_testlist[] =
     { "d2d1_svg", func_d2d1_svg },
     { "d2d1_svgdraw", func_d2d1_svgdraw },
     { "d2d1_textcache", func_d2d1_textcache },
+    { "d2d1_opaquefill", func_d2d1_opaquefill },
 
     { 0, 0 }
 };
