@@ -737,16 +737,32 @@ DrvCallAcpiDriver(
 {
     PDO_DEVICE_DATA DeviceData;
     IRP Irp;
+    NTSTATUS Status;
 
     DeviceData.AcpiHandle = NULL;
 
     Irp.AssociatedIrp.SystemBuffer = InputBuffer;
     Irp.OutputBuffer = OutputBuffer;
+    Irp.IoStatus.Information = 0;
 
     Irp.MyStack.Parameters.DeviceIoControl.InputBufferLength = InputBufferLength;
     Irp.MyStack.Parameters.DeviceIoControl.OutputBufferLength = OutputBufferLength;
 
-    return Bus_PDO_EvalMethod(&DeviceData, &Irp);
+    Status = Bus_PDO_EvalMethod(&DeviceData, &Irp);
+
+    /* STATUS_BUFFER_OVERFLOW is a warning: the I/O manager copies Information bytes of
+       the system buffer back to the caller, which must not exceed the caller's buffer */
+    if (Status == STATUS_BUFFER_OVERFLOW)
+    {
+        ok(Irp.IoStatus.Information <= OutputBufferLength,
+           "Information %Iu exceeds the output buffer length %lu\n",
+           Irp.IoStatus.Information, OutputBufferLength);
+        ok(Irp.IoStatus.Information == sizeof(ACPI_EVAL_OUTPUT_BUFFER),
+           "Information %Iu, expected the header size %Iu\n",
+           Irp.IoStatus.Information, sizeof(ACPI_EVAL_OUTPUT_BUFFER));
+    }
+
+    return Status;
 }
 
 static
