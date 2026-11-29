@@ -11,6 +11,68 @@
 #define NDEBUG
 #include <debug.h>
 
+#if DBG
+#define TAG_FREETYPE_DRIVER 'PYTF' /* the tag of ftfd's malloc */
+
+INT
+FASTCALL
+EngDbgArmFreeTypeAllocFailure(
+    _In_reads_bytes_opt_(cjIn) PVOID pvIn,
+    _In_ INT cjIn)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    LONG lAllowed;
+    INT iRet;
+
+    if (!pti || !pvIn || cjIn != sizeof(LONG))
+        return -1;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pvIn, sizeof(LONG), 1);
+        lAllowed = *(LONG *)pvIn;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return -1);
+    }
+    _SEH2_END;
+
+    /* Returns 2 when a failure was injected since the previous arming, else 1 */
+    iRet = pti->bDbgFtFailFired ? 2 : 1;
+    pti->bDbgFtFailFired = FALSE;
+    pti->bDbgFtFailArmed = (lAllowed >= 0);
+    pti->lDbgFtFailCountdown = lAllowed;
+    return iRet;
+}
+
+static
+BOOL
+EngDbgFailFreeTypeAlloc(
+    _In_ ULONG ulTag)
+{
+    PTHREADINFO pti;
+
+    if (ulTag != TAG_FREETYPE_DRIVER || KeGetCurrentIrql() > APC_LEVEL)
+        return FALSE;
+    pti = PsGetCurrentThreadWin32Thread();
+    if (!pti || !pti->bDbgFtFailArmed)
+        return FALSE;
+
+    if (pti->lDbgFtFailCountdown > 0)
+    {
+        pti->lDbgFtFailCountdown--;
+        return FALSE;
+    }
+
+    /* One failure per arming */
+    pti->bDbgFtFailArmed = FALSE;
+    pti->bDbgFtFailFired = TRUE;
+    DPRINT1("Injected FreeType allocation failure\n");
+    return TRUE;
+}
+#endif
+
 /*
  * @implemented
  */
@@ -27,6 +89,11 @@ EngAllocMem(
     _In_ ULONG ulTag)
 {
     PVOID pvBaseAddress;
+
+#if DBG
+    if (EngDbgFailFreeTypeAlloc(ulTag))
+        return NULL;
+#endif
 
     pvBaseAddress = ExAllocatePoolWithTag((fl & FL_NONPAGED_MEMORY) ?
                                                     NonPagedPool : PagedPool,

@@ -185,3 +185,11 @@ typedef struct _XFORMGDI {
    we can simply typecast the pointer */
 #define ObjToGDI(ClipObj, Type) (Type##GDI *)(ClipObj)
 #define GDIToObj(ClipGDI, Type) (Type##OBJ *)(ClipGDI)
+
+#if DBG
+/* Debug builds only: ExtEscape code that makes one FreeType allocation of the calling thread fail (EngAllocMem with
+   the tag of the FreeType font driver, PYTF). Input: a LONG, the number of such allocations to let through first; -1
+   disarms. Returns 2 if a failure was injected since the previous call, 1 if not, -1 on bad input. */
+#define GDI_DBG_ESCAPE_FAIL_FREETYPE_ALLOC 0x7FFE4654
+INT FASTCALL EngDbgArmFreeTypeAllocFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
+#endif

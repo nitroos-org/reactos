@@ -1087,6 +1087,14 @@
     size->cvt_ready      = -1;
 
     size->context = TT_New_Context( (TT_Driver)face->root.driver );
+#ifdef __REACTOS__
+    /* Out of memory: the font program cannot run without a context */
+    if ( !size->context )
+    {
+      error = FT_THROW( Out_Of_Memory );
+      goto Exit;
+    }
+#endif
 
     size->max_function_defs    = maxp->maxFunctionDefs;
     size->max_instruction_defs = maxp->maxInstructionDefs;

@@ -47,6 +47,7 @@ list(APPEND SOURCE
     FontRequestState.c
     FontSizeRace.c
     FrameRgn.c
+    FreeTypeAllocFailure.c
     GdiConvertBitmap.c
     GdiConvertBrush.c
     GdiConvertDC.c
