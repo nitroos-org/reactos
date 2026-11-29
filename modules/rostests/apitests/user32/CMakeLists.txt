@@ -169,6 +169,7 @@ list(APPEND SOURCE
     SetSysColorsWinsta.c
     SetWindowPlacement.c
     SetWindowPosOwned.c
+    SetWindowPosThreadEnd.c
     ScreenDesktopReads.c
     ScreenDesktopSerial.c
     ScreenSurfaceHandle.c
