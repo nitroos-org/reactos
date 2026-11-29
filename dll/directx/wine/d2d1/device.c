@@ -126,6 +126,27 @@ static BOOL d2d_device_context_batch_fill_geometry(struct d2d_device_context *co
 static BOOL d2d_device_context_batch_stroke_geometry(struct d2d_device_context *context,
         const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width);
 
+/* Without this, a view or sampler that a draw does not use stays bound in the state of the render target
+ * (the glyph texture of the last text draw, for example). It does not change the picture, but the software
+ * rasteriser makes a shader variant for each combination of bound textures and samplers: a later draw with a
+ * solid brush needed a variant of its own, compiled on the draw thread, and ran slower with it. */
+static void d2d_device_context_unbind_brush_slot(ID3D11DeviceContext1 *context,
+        const struct d2d_brush *brush, unsigned int brush_idx)
+{
+    static ID3D11ShaderResourceView *const null_view = NULL;
+    static ID3D11SamplerState *const null_sampler = NULL;
+    BOOL bitmap = brush && (brush->type == D2D_BRUSH_TYPE_BITMAP || brush->type == D2D_BRUSH_TYPE_IMAGE);
+    BOOL gradient = brush && (brush->type == D2D_BRUSH_TYPE_LINEAR || brush->type == D2D_BRUSH_TYPE_RADIAL);
+
+    if (!bitmap)
+    {
+        ID3D11DeviceContext1_PSSetShaderResources(context, brush_idx, 1, &null_view);
+        ID3D11DeviceContext1_PSSetSamplers(context, brush_idx, 1, &null_sampler);
+    }
+    if (!gradient)
+        ID3D11DeviceContext1_PSSetShaderResources(context, 2 + brush_idx, 1, &null_view);
+}
+
 static void d2d_device_context_draw(struct d2d_device_context *render_target, enum d2d_shape_type shape_type,
         ID3D11Buffer *ib, unsigned int index_count, ID3D11Buffer *vb, unsigned int vb_stride,
         struct d2d_brush *brush, struct d2d_brush *opacity_brush)
@@ -201,6 +222,8 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
     }
     if (opacity_brush)
         d2d_brush_bind_resources(opacity_brush, render_target, 1);
+    d2d_device_context_unbind_brush_slot(context, brush, 0);
+    d2d_device_context_unbind_brush_slot(context, opacity_brush, 1);
 
     if (ib)
         ID3D11DeviceContext1_DrawIndexed(context, index_count, 0, 0);
