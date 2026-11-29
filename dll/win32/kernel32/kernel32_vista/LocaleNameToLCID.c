@@ -7,6 +7,7 @@
 
 #include "k32_vista.h"
 #include "localenamecache.h"
+#include "enumerated_names.h"
 #include <winuser.h>
 #include <ndk/rtlfuncs.h>
 
@@ -32,6 +33,7 @@ BasepSpecialNeutralLcidToSpecific(
         case 0x0785D: return 0x0045D; // "iu-Cans" -> "iu-Cans-CA"
         case 0x07C5D: return 0x0085D; // "iu-Latn" -> "iu-Latn-CA"
         case 0x07C92: return 0x00492; // "ku-Arab" -> "ku-Arab-IQ"
+        case 0x07C86: return 0x00486; // "quc-Latn" -> "quc-Latn-GT"
         case 0x07850: return 0x00450; // "mn-Cyrl" -> "mn-MN"
         case 0x07C50: return 0x00850; // "mn-Mong" -> "mn-Mong-CN"
         case 0x07C14: return 0x00414; // "nb" -> "nb-NO"
@@ -92,6 +94,8 @@ BasepLocaleNameAlias(
         { L"zh-Hant-TW", L"zh-TW" },
         { L"zh-Hant-HK", L"zh-HK" },
         { L"zh-Hant-MO", L"zh-MO" },
+        { L"ckb-IQ", L"ku-Arab-IQ" },
+        { L"mn-Cyrl-MN", L"mn-MN" },
     };
     ULONG i;
 
@@ -263,6 +267,44 @@ static BOOL BasepIsLocaleNameWellFormed(LPCWSTR name)
     return len[i] == 1 && alpha[i] && (i == 1 || scripted) && count - i >= 2;
 }
 
+/* The entry of a locale name that EnumSystemLocalesEx lists (binary search, case-insensitive) */
+const BASEP_ENUM_LOCALE *
+BasepFindEnumeratedLocale(
+    _In_ LPCWSTR Name)
+{
+    LONG Low = 0, High = (LONG)BasepEnumeratedLocaleCount - 1;
+
+    while (Low <= High)
+    {
+        LONG Middle = (Low + High) / 2;
+        const CHAR *Entry = BasepEnumeratedLocales[Middle].Name;
+        ULONG i = 0;
+        INT Diff;
+
+        for (;;)
+        {
+            WCHAR Char = Name[i];
+            WCHAR EntryChar = (UCHAR)Entry[i];
+
+            if (Char >= L'A' && Char <= L'Z')
+                Char += L'a' - L'A';
+            if (EntryChar >= L'A' && EntryChar <= L'Z')
+                EntryChar += L'a' - L'A';
+            Diff = (INT)Char - (INT)EntryChar;
+            if (Diff || !Char)
+                break;
+            i++;
+        }
+        if (!Diff)
+            return &BasepEnumeratedLocales[Middle];
+        if (Diff < 0)
+            High = Middle - 1;
+        else
+            Low = Middle + 1;
+    }
+    return NULL;
+}
+
 /*
  * The most recent custom name of the process. Windows answers LOCALE_CUSTOM_UNSPECIFIED for a well-formed tag it has no
  * locale for (recorded for "x-private", "en-US-x-foo", "und" and "iw-IL": 0x1000, IsValidLocaleName TRUE), and
@@ -301,6 +343,103 @@ BasepGetCustomLocaleName(
     return Found;
 }
 
+/*
+ * The spelling Windows gives a custom name (recorded: "en_US_POSIX" is "en-US-posix"): '_' is '-', the language is lower
+ * case, a script of four letters has an upper case first letter, a region of two letters is upper case, the rest is lower case.
+ */
+VOID
+BasepCanonicalLocaleName(
+    _In_ LPCWSTR Name,
+    _Out_writes_(LOCALE_NAME_MAX_LENGTH) PWSTR Canonical)
+{
+    ULONG Out = 0, Token = 0;
+    BOOL Region = FALSE, Script = FALSE, Single = FALSE;
+
+    for (;;)
+    {
+        ULONG Length = 0, Letters = 0, k;
+        BOOL MakeUpperFirst = FALSE, MakeUpperAll = FALSE;
+
+        while (Name[Length] && Name[Length] != L'-' && Name[Length] != L'_')
+        {
+            if ((Name[Length] | 0x20) >= L'a' && (Name[Length] | 0x20) <= L'z')
+                Letters++;
+            Length++;
+        }
+        /* the script (4 letters) and the region (2 letters or 3 digits) right behind the language; a name that starts
+           with one letter ("x-private") is private use, the rest is lower case */
+        if (Token == 0)
+            Single = (Length == 1);
+        else if (Single && Token == 1 && Length == 2 && Letters == 2 && (Name[0] | 0x20) == L'i' && (Name[1] | 0x20) == L'v')
+        {
+            MakeUpperAll = TRUE; /* "x-IV" (the invariant locale and its sorts) keeps its capitals (recorded) */
+        }
+        else if (!Single && !Region)
+        {
+            if (!Script && Token == 1 && Length == 4 && Letters == 4)
+            {
+                MakeUpperFirst = TRUE;
+                Script = TRUE;
+            }
+            else if (Length == 2 && Letters == 2)
+            {
+                MakeUpperAll = TRUE;
+                Region = TRUE;
+            }
+            else if (Length == 3 && Letters == 0)
+            {
+                Region = TRUE;
+            }
+            else
+            {
+                Region = TRUE; /* anything else ends the part where script and region may follow */
+            }
+        }
+        for (k = 0; k < Length && Out < LOCALE_NAME_MAX_LENGTH - 1; k++)
+        {
+            WCHAR Char = Name[k];
+
+            if (Char >= L'A' && Char <= L'Z')
+                Char += L'a' - L'A';
+            if ((MakeUpperFirst && k == 0) || MakeUpperAll)
+                Char -= L'a' - L'A';
+            Canonical[Out++] = Char;
+        }
+        if (!Name[Length] || Out >= LOCALE_NAME_MAX_LENGTH - 1)
+            break;
+        Canonical[Out++] = L'-';
+        Name += Length + 1;
+        Token++;
+    }
+    Canonical[Out] = UNICODE_NULL;
+}
+
+/* Answer LOCALE_CUSTOM_UNSPECIFIED for a name: remember it, a listed name in the spelling of the table */
+static LCID
+BasepAnswerCustom(
+    _In_ LPCWSTR Name,
+    _In_opt_ const BASEP_ENUM_LOCALE *Entry,
+    _In_ DWORD Error)
+{
+    WCHAR Canonical[LOCALE_NAME_MAX_LENGTH];
+
+    if (Entry)
+    {
+        ULONG i;
+
+        for (i = 0; Entry->Name[i]; i++)
+            Canonical[i] = (UCHAR)Entry->Name[i];
+        Canonical[i] = UNICODE_NULL;
+    }
+    else
+    {
+        BasepCanonicalLocaleName(Name, Canonical);
+    }
+    BasepSetCustomLocaleName(Canonical);
+    SetLastError(Error);
+    return LOCALE_CUSTOM_UNSPECIFIED;
+}
+
 LCID
 WINAPI
 LocaleNameToLCID(
@@ -309,22 +448,94 @@ LocaleNameToLCID(
 {
     DWORD Error = GetLastError();
     LCID Lcid = BasepLocaleNameToLcidNoCustom(lpName, dwFlags);
+    const BASEP_ENUM_LOCALE *Entry;
     PCWSTR Alias;
     LCID Known;
+    ULONG i;
 
-    /* A name without a locale of its own: the flags are checked, the name must be well-formed, and the table must not
-       know it (a neutral name that is refused for a missing specific locale is no custom name) */
-    if (!Lcid && lpName && lpName[0] && !(dwFlags & ~LOCALE_ALLOW_NEUTRAL_NAMES) &&
-        BasepIsLocaleNameWellFormed(lpName))
+    if (!lpName || !lpName[0] || (dwFlags & ~LOCALE_ALLOW_NEUTRAL_NAMES))
+        return Lcid;
+
+    /* The name of the system default locale */
+    if (_wcsicmp(lpName, L"!x-sys-default-locale") == 0)
+    {
+        SetLastError(Error);
+        return GetSystemDefaultLCID();
+    }
+
+    /* A name that EnumSystemLocalesEx lists: the table has the answers of the reference. The names without an LCID of
+       their own are custom locales; a neutral name has a specific locale only without LOCALE_ALLOW_NEUTRAL_NAMES, and
+       some have none (then 0x1000) or another than the default sublanguage of the language. */
+    Entry = BasepFindEnumeratedLocale(lpName);
+    if (Entry)
+    {
+        if (dwFlags & LOCALE_ALLOW_NEUTRAL_NAMES)
+        {
+            if (Entry->Custom)
+                return BasepAnswerCustom(lpName, Entry, Error);
+        }
+        else
+        {
+            if (Entry->Lcid0 == LOCALE_CUSTOM_UNSPECIFIED)
+                return BasepAnswerCustom(lpName, Entry, Error);
+            Lcid = Entry->Lcid0;
+        }
+        if (Lcid)
+            SetLastError(Error);
+        return Lcid;
+    }
+    if (Lcid)
+        return Lcid;
+
+    /* "de-DE-u-co-phonebk" is the alternate sort "de-DE_phoneb" (recorded) */
+    {
+        static const WCHAR Suffix[] = L"-u-co-phonebk";
+        ULONG Length = (ULONG)wcslen(lpName);
+        WCHAR Buffer[LOCALE_NAME_MAX_LENGTH];
+
+        if (Length > RTL_NUMBER_OF(Suffix) - 1 && Length < RTL_NUMBER_OF(Buffer) - 8 &&
+            _wcsicmp(lpName + Length - (RTL_NUMBER_OF(Suffix) - 1), Suffix) == 0)
+        {
+            RtlCopyMemory(Buffer, lpName, (Length - (RTL_NUMBER_OF(Suffix) - 1)) * sizeof(WCHAR));
+            wcscpy(Buffer + Length - (RTL_NUMBER_OF(Suffix) - 1), L"_phoneb");
+            if (NT_SUCCESS(RtlLocaleNameToLcid(Buffer, &Known, 0)))
+            {
+                SetLastError(Error);
+                return Known;
+            }
+        }
+    }
+
+    /* A name without a locale of its own: the name must be well-formed, and the table must not know it (a neutral name
+       that is refused for a missing specific locale is no custom name) */
+    if (BasepIsLocaleNameWellFormed(lpName))
     {
         Alias = BasepLocaleNameAlias(lpName);
         if (!NT_SUCCESS(RtlLocaleNameToLcid(Alias ? Alias : lpName, &Known, RTL_LOCALE_ALLOW_NEUTRAL_NAMES)))
+            return BasepAnswerCustom(lpName, NULL, Error);
+        return Lcid;
+    }
+
+    /* "en_US" is "en-US" (recorded), "en_US_POSIX" a custom locale: '_' read as '-' */
+    for (i = 0; lpName[i]; i++)
+    {
+        if (lpName[i] == L'_')
         {
-            BasepSetCustomLocaleName(lpName);
-            SetLastError(Error);
-            return LOCALE_CUSTOM_UNSPECIFIED;
+            WCHAR Buffer[LOCALE_NAME_MAX_LENGTH];
+            ULONG j;
+
+            if (wcslen(lpName) >= RTL_NUMBER_OF(Buffer))
+                break;
+            for (j = 0; lpName[j]; j++)
+                Buffer[j] = lpName[j] == L'_' ? L'-' : lpName[j];
+            Buffer[j] = UNICODE_NULL;
+            Lcid = LocaleNameToLCID(Buffer, dwFlags);
+            if (Lcid)
+                SetLastError(Error);
+            return Lcid;
         }
     }
+
     return Lcid;
 }
 

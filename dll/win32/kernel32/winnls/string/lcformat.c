@@ -40,6 +40,7 @@ DEBUG_CHANNEL(nls);
 #define WINVER DLL_EXPORT_VERSION
 
 LCID WINAPI LocaleNameToLCID(_In_ LPCWSTR, _In_ DWORD);
+BOOL BasepIsLocaleDataAvailable(LCID lcid); /* winnls/string/locale.c */
 #define LOCALE_SSHORTESTDAYNAME1 96
 #define LOCALE_SSHORTESTDAYNAME2 97
 #define LOCALE_SSHORTESTDAYNAME3 98
@@ -1321,7 +1322,7 @@ INT WINAPI GetNumberFormatW(LCID lcid, DWORD dwFlags,
         lpFormat, lpNumberStr, cchOut);
 
   if (!lpszValue || cchOut < 0 || (cchOut > 0 && !lpNumberStr) ||
-      !IsValidLocale(lcid, 0) ||
+      !BasepIsLocaleDataAvailable(lcid) ||
       (lpFormat && (dwFlags || !lpFormat->lpDecimalSep || !lpFormat->lpThousandSep)))
   {
     goto error;
@@ -1618,7 +1619,7 @@ INT WINAPI GetCurrencyFormatW(LCID lcid, DWORD dwFlags,
         lpFormat, lpCurrencyStr, cchOut);
 
   if (!lpszValue || cchOut < 0 || (cchOut > 0 && !lpCurrencyStr) ||
-      !IsValidLocale(lcid, 0) ||
+      !BasepIsLocaleDataAvailable(lcid) ||
       (lpFormat && (dwFlags || !lpFormat->lpDecimalSep || !lpFormat->lpThousandSep ||
       !lpFormat->lpCurrencySymbol || lpFormat->NegativeOrder > 15 ||
       lpFormat->PositiveOrder > 3)))

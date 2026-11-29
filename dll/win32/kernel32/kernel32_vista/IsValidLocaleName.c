@@ -16,6 +16,11 @@ WINAPI
 IsValidLocaleName(
     LPCWSTR lpLocaleName)
 {
-    LCID lcid = LocaleNameToLCID(lpLocaleName, LOCALE_ALLOW_NEUTRAL_NAMES);
+    LCID lcid;
+
+    /* the name of the system default locale gives its LCID, but is no valid name (recorded) */
+    if (lpLocaleName && _wcsicmp(lpLocaleName, L"!x-sys-default-locale") == 0)
+        return FALSE;
+    lcid = LocaleNameToLCID(lpLocaleName, LOCALE_ALLOW_NEUTRAL_NAMES);
     return lcid != 0;
 }

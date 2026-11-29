@@ -242,7 +242,7 @@ static void Test_CustomLocale(void)
 
     /* names the grammar refuses are not valid */
     ok(!pIsValidLocaleName(L"xx-invalid"), "xx-invalid is valid\n");
-    ok(!pIsValidLocaleName(L"en_US_foo"), "en_US_foo is valid\n");
+    ok(!pIsValidLocaleName(L"de_phoneb"), "de_phoneb is valid\n");
     SetLastError(0xdeadbeef);
     Ret = pGetLocaleInfoEx(L"xx-invalid", LOCALE_SNAME, Buffer, _countof(Buffer));
     ok(Ret == 0 && GetLastError() == ERROR_INVALID_PARAMETER, "xx-invalid: returned %d, error %lu\n", Ret, GetLastError());
@@ -301,6 +301,28 @@ static void Test_NamesWithoutOwnData(void)
     }
 }
 
+/* A named locale without an LCID: the country is the one of the region of its name (CLDR), so that the C runtime finds
+   "English_Austria" and does not take "Invariant Country" */
+static void Test_NamedLocaleCountry(void)
+{
+    static const struct { PCWSTR Name; PCWSTR Country; } Rows[] =
+    {
+        { L"en-AT", L"Austria" }, { L"de-AT", L"Austria" }, { L"eo", L"World" }, { L"aa-DJ", L"Djibouti" }, { L"en-150", L"Europe" },
+    };
+    WCHAR Buffer[100];
+    ULONG i;
+
+    if (!pGetLocaleInfoEx)
+        return;
+    for (i = 0; i < _countof(Rows); i++)
+    {
+        INT Ret = pGetLocaleInfoEx(Rows[i].Name, LOCALE_SENGLISHCOUNTRYNAME, Buffer, _countof(Buffer));
+
+        ok(Ret == (INT)wcslen(Rows[i].Country) + 1 && !wcscmp(Buffer, Rows[i].Country), "%ls: SENGLISHCOUNTRYNAME returned %d '%ls'\n",
+           Rows[i].Name, Ret, Buffer);
+    }
+}
+
 #undef GetLocaleInfo
 START_TEST(GetLocaleInfo)
 {
@@ -308,4 +330,5 @@ START_TEST(GetLocaleInfo)
     Test_FontSignatureAndCustomLcid();
     Test_CustomLocale();
     Test_NamesWithoutOwnData();
+    Test_NamedLocaleCountry();
 }

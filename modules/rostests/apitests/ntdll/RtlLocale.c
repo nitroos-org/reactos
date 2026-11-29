@@ -410,6 +410,7 @@ static LCID_TEST_ENTRY Tests[] =
     TEST(0x086B, L"quz-EC", FL_BOTH),
     TEST(0x0873, L"ti-ER", FL_BOTH),
     TEST(0x09FF, L"qps-plocm", FL_BOTH),
+    TEST(0x0901, L"qps-Latn-x-sh", FL_BOTH),
     //TEST(0x0C00, NULL, 0),// Locale without assigned LCID if the current user default locale. See section 2.2.1.
     TEST(0x0C01, L"ar-EG", FL_BOTH),
     TEST(0x0C04, L"zh-HK", FL_BOTH),
@@ -561,6 +562,7 @@ static LCID_TEST_ENTRY Tests[] =
     TEST(0x7C67, L"ff-Latn", FL_CULTURE),
     TEST(0x7C68, L"ha-Latn", FL_CULTURE),
     TEST(0x7C92, L"ku-Arab", FL_CULTURE),
+    TEST(0x7C86, L"quc-Latn", FL_CULTURE),
     TEST(0xF2EE, NULL, 0), // reserved
     TEST(0xE40C, L"fr-015", 0), // reserved
     TEST(0xEEEE, NULL, 0), // reserved

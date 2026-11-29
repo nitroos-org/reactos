@@ -2654,7 +2654,8 @@ static HRESULT Global_SetLocale(BuiltinDisp *This, VARIANT *args, unsigned args_
         }
         }
 
-        if(!IsValidLocale(new_lcid, LCID_INSTALLED))
+        /* IsValidLocale takes no default locale constant (as on Windows): the default is resolved for the check only */
+        if(!IsValidLocale(((LCID)(new_lcid) == LOCALE_NEUTRAL || (LCID)(new_lcid) == LOCALE_USER_DEFAULT || (LCID)(new_lcid) == LOCALE_SYSTEM_DEFAULT ? ConvertDefaultLocale((LCID)(new_lcid)) : (LCID)(new_lcid)), LCID_INSTALLED))
             return MAKE_VBSERROR(VBSE_LOCALE_SETTING_NOT_SUPPORTED);
     }
 

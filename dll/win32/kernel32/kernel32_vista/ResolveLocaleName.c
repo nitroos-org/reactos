@@ -6,6 +6,7 @@
  */
 
 #include "k32_vista.h"
+#include "enumerated_names.h"
 #include <ndk/rtlfuncs.h>
 
 #define NDEBUG
@@ -45,7 +46,28 @@ ResolveCandidate(
     _Out_writes_(LOCALE_NAME_MAX_LENGTH) PWSTR Resolved)
 {
     PCWSTR Alias = BasepLocaleNameAlias(Candidate);
+    const BASEP_ENUM_LOCALE *Entry = BasepFindEnumeratedLocale(Candidate);
     LCID Lcid;
+
+    /* ResolveLocaleName takes "zh-Hant-CN" for "zh-CN" (recorded) */
+    if (!Alias && _wcsicmp(Candidate, L"zh-Hant-CN") == 0)
+    {
+        Alias = L"zh-CN";
+        Entry = BasepFindEnumeratedLocale(Alias);
+    }
+
+    /* A name that EnumSystemLocalesEx lists: the answer is in the table (a neutral name gives its default locale) */
+    if (Entry)
+    {
+        ULONG i;
+
+        if (Entry->Resolve != 0xffff)
+            Entry = &BasepEnumeratedLocales[Entry->Resolve];
+        for (i = 0; Entry->Name[i]; i++)
+            Resolved[i] = (UCHAR)Entry->Name[i];
+        Resolved[i] = UNICODE_NULL;
+        return TRUE;
+    }
 
     if (Alias)
         Candidate = Alias;
@@ -102,8 +124,16 @@ ResolveLocaleName(
         return 0;
     }
 
-    /* Windows does not take LOCALE_NAME_SYSTEM_DEFAULT here: its '!' makes it an invalid name */
-    if (!lpNameToResolve)
+    /* The name of the system default locale answers the system default locale (recorded; "!sys-default-locale" is no name) */
+    if (lpNameToResolve && _wcsicmp(lpNameToResolve, L"!x-sys-default-locale") == 0)
+    {
+        if (!GetSpecificLocaleName(LOCALE_SYSTEM_DEFAULT, Resolved))
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+    }
+    else if (!lpNameToResolve)
     {
         if (!GetSpecificLocaleName(LOCALE_USER_DEFAULT, Resolved))
         {

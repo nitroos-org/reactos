@@ -1,64 +1,58 @@
 /*
  * PROJECT:     ReactOS Win32 Base API
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Implementation of GetLocaleInfoEx (taken from wine-locale.c)
- * COPYRIGHT:   Copyright 1995 Martin von Loewis
- *              Copyright 1998 David Lee Lambert
- *              Copyright 2000 Julio César Gázquez
- *              Copyright 2002 Alexandre Julliard for CodeWeavers
+ * PURPOSE:     Implementation of EnumSystemLocalesEx
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *
+ * The names are the table of enumerated_names.c (names and flags as the reference lists them, see
+ * sdk/tools/nlsgen/gen_enumerated_names.py): the locales with data, the locales whose data is that of a parent, the
+ * names without an LCID of their own and the alternate sorts.
  */
 
 #include "k32_vista.h"
-#include <winuser.h>
-
-struct enum_locale_ex_data
-{
-    LOCALE_ENUMPROCEX proc;
-    DWORD             flags;
-    LPARAM            lparam;
-};
-
-static BOOL CALLBACK enum_locale_ex_proc( HMODULE module, LPCWSTR type,
-                                          LPCWSTR name, WORD lang, LONG_PTR lparam )
-{
-    struct enum_locale_ex_data *data = (struct enum_locale_ex_data *)lparam;
-    WCHAR buffer[256];
-    DWORD neutral;
-    unsigned int flags;
-
-    GetLocaleInfoW( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SNAME | LOCALE_NOUSEROVERRIDE,
-                    buffer, sizeof(buffer) / sizeof(WCHAR) );
-    if (!GetLocaleInfoW( MAKELCID( lang, SORT_DEFAULT ),
-                         LOCALE_INEUTRAL | LOCALE_NOUSEROVERRIDE | LOCALE_RETURN_NUMBER,
-                         (LPWSTR)&neutral, sizeof(neutral) / sizeof(WCHAR) ))
-        neutral = 0;
-    /* A name that LocaleNameToLCID does not resolve is no locale of Windows 10 (the data has a few more, such
-     * as "eo"); .NET lists the cultures with this function and throws for the first it cannot create */
-    if (buffer[0] && !BasepLocaleNameToLcidNoCustom( buffer, LOCALE_ALLOW_NEUTRAL_NAMES )) return TRUE;
-    flags = LOCALE_WINDOWS;
-    flags |= neutral ? LOCALE_NEUTRALDATA : LOCALE_SPECIFICDATA;
-    if (data->flags && !(data->flags & flags)) return TRUE;
-    return data->proc( buffer, flags, data->lparam );
-}
+#include "enumerated_names.h"
 
 /******************************************************************************
  *           EnumSystemLocalesEx  (KERNEL32.@)
  */
 BOOL WINAPI EnumSystemLocalesEx( LOCALE_ENUMPROCEX proc, DWORD flags, LPARAM lparam, LPVOID reserved )
 {
-    struct enum_locale_ex_data data;
-    HMODULE kernel32_handle = GetModuleHandleW(L"kernel32.dll");
+    ULONG i;
 
     if (reserved)
     {
         SetLastError( ERROR_INVALID_PARAMETER );
         return FALSE;
     }
-    data.proc   = proc;
-    data.flags  = flags;
-    data.lparam = lparam;
-    EnumResourceLanguagesW( kernel32_handle, (LPCWSTR)RT_STRING,
-                            (LPCWSTR)MAKEINTRESOURCE((LOCALE_SNAME >> 4) + 1),
-                            enum_locale_ex_proc, (LONG_PTR)&data );
+    /* LOCALE_REPLACEMENT and unknown flags are refused (recorded) */
+    if (flags & ~(LOCALE_WINDOWS | LOCALE_SUPPLEMENTAL | LOCALE_ALTERNATE_SORTS | LOCALE_NEUTRALDATA | LOCALE_SPECIFICDATA))
+    {
+        SetLastError( ERROR_INVALID_FLAGS );
+        return FALSE;
+    }
+    if (!proc)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+
+    for (i = 0; i < BasepEnumeratedLocaleCount; i++)
+    {
+        const BASEP_ENUM_LOCALE *Entry = &BasepEnumeratedLocales[i];
+        WCHAR Name[LOCALE_NAME_MAX_LENGTH];
+        DWORD Match = Entry->Flags;
+        ULONG j;
+
+        /* the invariant locale is listed with the neutral locales, not with the specific ones */
+        if (!Entry->Name[0])
+            Match = LOCALE_WINDOWS | LOCALE_NEUTRALDATA;
+        if (flags && !(flags & Match))
+            continue;
+        for (j = 0; Entry->Name[j]; j++)
+            Name[j] = (UCHAR)Entry->Name[j];
+        Name[j] = UNICODE_NULL;
+        if (!proc( Name, Entry->Flags, lparam ))
+            break;
+    }
     return TRUE;
 }

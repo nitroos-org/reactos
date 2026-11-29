@@ -2845,6 +2845,8 @@ LCID WINAPI GetThreadLocale(void)
  *  Success: TRUE. The threads locale is set to lcid.
  *  Failure: FALSE. Use GetLastError() to determine the cause.
  */
+BOOL BasepIsLocaleDataAvailable( LCID lcid );
+
 BOOL WINAPI SetThreadLocale( LCID lcid )
 {
     TRACE("(0x%04X)\n", lcid);
@@ -2853,7 +2855,7 @@ BOOL WINAPI SetThreadLocale( LCID lcid )
 
     if (lcid != GetThreadLocale())
     {
-        if (!IsValidLocale(lcid, LCID_SUPPORTED))
+        if (!BasepIsLocaleDataAvailable(lcid))
         {
             SetLastError(ERROR_INVALID_PARAMETER);
             return FALSE;
@@ -2948,11 +2950,33 @@ LCID WINAPI ConvertDefaultLocale( LCID lcid )
  *  Wine does not currently make the distinction between supported and installed. All
  *  languages supported are installed by default.
  */
-BOOL WINAPI IsValidLocale( LCID lcid, DWORD flags )
+/* Whether the language of the LCID is registered in the kernel32 resources: what the formatting functions and
+   SetThreadLocale have always required of a locale (they take the default locale constants and neutral LCIDs) */
+BOOL BasepIsLocaleDataAvailable( LCID lcid )
 {
-    /* check if language is registered in the kernel32 resources */
     return FindResourceExW( kernel32_handle, (LPWSTR)RT_STRING,
                             (LPCWSTR)LOCALE_ILANGUAGE, LANGIDFROMLCID(lcid)) != 0;
+}
+
+int WINAPI LCIDToLocaleName(LCID, LPWSTR, int, DWORD); /* kernel32_vista/LCIDToLocaleName.c */
+BOOL BasepLocaleHasOwnData(LANGID lang_id); /* kernel32_vista/LocaleNameToLCID.c */
+
+BOOL WINAPI IsValidLocale( LCID lcid, DWORD flags )
+{
+    WCHAR name[LOCALE_NAME_MAX_LENGTH];
+
+    /* The locales of the table (neutral ones and alternate sorts too) are valid, the default locale constants and the
+       LCIDs the table does not know are not (recorded on the reference); a locale without data of its own is valid */
+    if (lcid == LOCALE_NEUTRAL || lcid == LOCALE_USER_DEFAULT || lcid == LOCALE_SYSTEM_DEFAULT)
+        return FALSE;
+    /* the neutral LCIDs of a language (0x0001 for Arabic) are not valid locales, the invariant locale is */
+    if (SUBLANGID(LANGIDFROMLCID(lcid)) == SUBLANG_NEUTRAL && LANGIDFROMLCID(lcid) != LANG_INVARIANT)
+        return FALSE;
+    if (LCIDToLocaleName( lcid, name, ARRAYSIZE(name), LOCALE_ALLOW_NEUTRAL_NAMES ))
+        return TRUE;
+    /* the locales of kernel32 that the table does not name (Esperanto, Cornish, Manx, Asturian, ...) stay valid, as they
+       were: intl.cpl and the setup list them */
+    return !(lcid & ~0xffffu) && PRIMARYLANGID(LANGIDFROMLCID(lcid)) != LANG_NEUTRAL && BasepLocaleHasOwnData( LANGIDFROMLCID(lcid) );
 }
 
 #ifndef __REACTOS__
