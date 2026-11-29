@@ -42,6 +42,7 @@ list(APPEND SOURCE
     ConsoleCaret.c
     ConsoleRedraw.c
     GetModuleHandleLoaderLock.c
+    GetProcAddressLoaderLock.c
     ConsoleUtf8CP.c
     ConsoleCreateRace.c
     ConsoleOrphanChild.c
@@ -315,7 +316,7 @@ target_link_libraries(kernel32_apitest wine ${PSEH_LIB})
 set_module_type(kernel32_apitest win32cui)
 add_delay_importlibs(kernel32_apitest advapi32 shlwapi user32 gdi32)
 add_importlibs(kernel32_apitest netapi32 msvcrt kernel32 ntdll)
-add_dependencies(kernel32_apitest FormatMessage uhexit_dll gmhblock_dll)
+add_dependencies(kernel32_apitest FormatMessage uhexit_dll gmhblock_dll gpablock_dll gpafwd_dll)
 add_message_rc_deps(kernel32_apitest.rc FormatMessage)
 set_source_files_properties(CopyFile2Identity.c PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/copy2_embedded")
 add_pch(kernel32_apitest precomp.h "${PCH_SKIP_SOURCE}")
@@ -404,3 +405,15 @@ add_library(gmhblock_dll MODULE gmhblock_dll.c ${CMAKE_CURRENT_BINARY_DIR}/gmhbl
 set_module_type(gmhblock_dll win32dll ENTRYPOINT DllMain 12)
 add_importlibs(gmhblock_dll kernel32)
 add_rostests_file(TARGET gmhblock_dll)
+
+spec2def(gpablock_dll.dll gpablock_dll.spec)
+add_library(gpablock_dll MODULE gpablock_dll.c ${CMAKE_CURRENT_BINARY_DIR}/gpablock_dll.def)
+set_module_type(gpablock_dll win32dll ENTRYPOINT DllMain 12)
+add_importlibs(gpablock_dll kernel32)
+add_rostests_file(TARGET gpablock_dll)
+
+spec2def(gpafwd_dll.dll gpafwd_dll.spec)
+add_library(gpafwd_dll MODULE gpafwd_dll.c ${CMAKE_CURRENT_BINARY_DIR}/gpafwd_dll.def)
+set_module_type(gpafwd_dll win32dll ENTRYPOINT DllMain 12)
+add_importlibs(gpafwd_dll kernel32)
+add_rostests_file(TARGET gpafwd_dll)
