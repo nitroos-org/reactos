@@ -14,6 +14,7 @@
 #include <ndk/mmfuncs.h>
 #include <ndk/rtlfuncs.h>
 #include <ndk/obfuncs.h>
+#include <ndk/psfuncs.h>
 #include <psdk/ntsecapi.h>
 #include <lsass/lsass.h>
 
@@ -124,6 +125,21 @@ LsaConnectUntrusted(
     TRACE("LsaConnectUntrusted(%p)\n", LsaHandle);
 
     // TODO: we may need to impersonate ourselves before, because we are untrusted!
+
+    /* A thread that impersonates at the anonymous level has no identity to connect with: its token
+     * cannot be opened, and the call fails with that status (as on Windows 10) */
+    {
+        HANDLE TokenHandle;
+
+        Status = NtOpenThreadToken(NtCurrentThread(),
+                                   TOKEN_QUERY,
+                                   TRUE,
+                                   &TokenHandle);
+        if (NT_SUCCESS(Status))
+            NtClose(TokenHandle);
+        else if (Status == STATUS_CANT_OPEN_ANONYMOUS)
+            return Status;
+    }
 
     /* Wait for the LSA authentication thread */
     RtlInitUnicodeString(&EventName,
