@@ -15,12 +15,38 @@
 #include <ndk/mmfuncs.h>
 #include <ndk/rtlfuncs.h>
 #include <ndk/obfuncs.h>
+#include <ndk/psfuncs.h>
 #include <lsass/lsass.h>
 
 #define NDEBUG
 #include <debug.h>
 
 /* FUNCTIONS *****************************************************************/
+
+/*
+ * Does the calling thread impersonate at the anonymous level? Such a thread has no identity that a
+ * logon process could be judged by, and LsaRegisterLogonProcess refuses it with
+ * STATUS_BAD_IMPERSONATION_LEVEL (as Windows 10 does, also for a caller that holds SeTcbPrivilege).
+ */
+static
+BOOLEAN
+LsapThreadImpersonatesAnonymously(VOID)
+{
+    HANDLE TokenHandle;
+    NTSTATUS Status;
+
+    Status = ZwOpenThreadToken(NtCurrentThread(),
+                               TOKEN_QUERY,
+                               TRUE,
+                               &TokenHandle);
+    if (NT_SUCCESS(Status))
+    {
+        ZwClose(TokenHandle);
+        return FALSE;
+    }
+
+    return (Status == STATUS_CANT_OPEN_ANONYMOUS) ? TRUE : FALSE;
+}
 
 /*
  * @implemented
@@ -264,6 +290,9 @@ LsaRegisterLogonProcess(IN PLSA_STRING LogonProcessName,
     /* Check the logon process name length */
     if (LogonProcessName->Length > LSASS_MAX_LOGON_PROCESS_NAME_LENGTH)
         return STATUS_NAME_TOO_LONG;
+
+    if (LsapThreadImpersonatesAnonymously())
+        return STATUS_BAD_IMPERSONATION_LEVEL;
 
     /* Wait for the LSA authentication thread */
     RtlInitUnicodeString(&EventName,
