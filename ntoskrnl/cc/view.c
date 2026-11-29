@@ -2842,6 +2842,32 @@ CcRosReleaseFileCache (
     return STATUS_SUCCESS;
 }
 
+#if DBG
+/*
+ * Debug builds only, for the tests (kernel32_apitest CacheMapFailure): the cache section of a file whose
+ * name ends in CcDbgFailSection.tmp cannot be created, as when memory is short.
+ */
+static
+BOOLEAN
+CcRosDbgFailSection(
+    _In_ PFILE_OBJECT FileObject)
+{
+    static const UNICODE_STRING Suffix = RTL_CONSTANT_STRING(L"CcDbgFailSection.tmp");
+    UNICODE_STRING Tail;
+
+    if (KeGetCurrentIrql() > APC_LEVEL || FileObject->FileName.Length < Suffix.Length)
+        return FALSE;
+
+    Tail.Buffer = (PWCH)((PUCHAR)FileObject->FileName.Buffer + FileObject->FileName.Length - Suffix.Length);
+    Tail.Length = Tail.MaximumLength = Suffix.Length;
+    if (!RtlEqualUnicodeString(&Tail, &Suffix, TRUE))
+        return FALSE;
+
+    DPRINT1("Injected cache section failure for %wZ\n", &FileObject->FileName);
+    return TRUE;
+}
+#endif
+
 NTSTATUS
 CcRosInitializeFileCache (
     PFILE_OBJECT FileObject,
@@ -3008,6 +3034,11 @@ CcRosInitializeFileCache (
 
         ASSERT(SharedCacheMap->Section == NULL);
 
+#if DBG
+        if (CcRosDbgFailSection(FileObject))
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+        else
+#endif
         Status = MmCreateSection(
             &SharedCacheMap->Section,
             SECTION_ALL_ACCESS,
