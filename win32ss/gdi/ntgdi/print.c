@@ -116,6 +116,8 @@ NtGdiExtEscape(
       return UserDbgArmProcessSetupFailure(UnsafeInData, InSize);
    if (Escape == GDI_DBG_ESCAPE_REGION_COUNT)
       return (INT)glDbgRegionCount;
+   if (Escape == GDI_DBG_ESCAPE_FAIL_DEVMODE_ALLOC)
+      return LDEVOBJ_iDbgArmDevmodeFailure(UnsafeInData, InSize);
 #endif
 
    if (hDC == NULL)

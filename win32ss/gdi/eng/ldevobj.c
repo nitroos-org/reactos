@@ -21,6 +21,65 @@ static HSEMAPHORE ghsemLDEVList;
 static LIST_ENTRY gleLdevListHead;
 static LDEVOBJ *gpldevWin32k = NULL;
 
+#if DBG
+INT
+FASTCALL
+LDEVOBJ_iDbgArmDevmodeFailure(
+    _In_reads_bytes_opt_(cjIn) PVOID pvIn,
+    _In_ INT cjIn)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    LONG lAllowed;
+    INT iRet;
+
+    if (!pti || !pvIn || cjIn != sizeof(LONG))
+        return -1;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pvIn, sizeof(LONG), 1);
+        lAllowed = *(LONG *)pvIn;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return -1);
+    }
+    _SEH2_END;
+
+    /* Returns 2 when a failure was injected since the previous arming, else 1 */
+    iRet = pti->bDbgDevmodeFailFired ? 2 : 1;
+    pti->bDbgDevmodeFailFired = FALSE;
+    pti->bDbgDevmodeFailArmed = (lAllowed >= 0);
+    pti->lDbgDevmodeFailCountdown = lAllowed;
+    return iRet;
+}
+
+static
+BOOL
+LDEVOBJ_bDbgFailDevmodeAlloc(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (!pti || !pti->bDbgDevmodeFailArmed)
+        return FALSE;
+
+    if (pti->lDbgDevmodeFailCountdown > 0)
+    {
+        pti->lDbgDevmodeFailCountdown--;
+        return FALSE;
+    }
+
+    /* One failure per arming */
+    pti->bDbgDevmodeFailArmed = FALSE;
+    pti->bDbgDevmodeFailFired = TRUE;
+    ERR("Injected display mode list allocation failure\n");
+    return TRUE;
+}
+#define LDEVOBJ_DBG_FAIL_DEVMODE_ALLOC() LDEVOBJ_bDbgFailDevmodeAlloc()
+#else
+#define LDEVOBJ_DBG_FAIL_DEVMODE_ALLOC() FALSE
+#endif
+
 
 /** Private functions *********************************************************/
 
@@ -536,7 +595,7 @@ LDEVOBJ_ulGetDriverModes(
     }
 
     /* Allocate a buffer for the DEVMODE array */
-    pdm = ExAllocatePoolWithTag(PagedPool, cbSize, GDITAG_DEVMODE);
+    pdm = LDEVOBJ_DBG_FAIL_DEVMODE_ALLOC() ? NULL : ExAllocatePoolWithTag(PagedPool, cbSize, GDITAG_DEVMODE);
     if (!pdm)
     {
         ERR("Could not allocate devmodeinfo\n");
@@ -612,7 +671,7 @@ LDEVOBJ_bBuildDevmodeList(
         cbFull = cbSize + FIELD_OFFSET(DEVMODEINFO, adevmode);
 
         /* Allocate a buffer for the DEVMODE array */
-        pdminfo = ExAllocatePoolWithTag(PagedPool, cbFull, GDITAG_DEVMODE);
+        pdminfo = LDEVOBJ_DBG_FAIL_DEVMODE_ALLOC() ? NULL : ExAllocatePoolWithTag(PagedPool, cbFull, GDITAG_DEVMODE);
         if (!pdminfo)
         {
             ERR("Could not allocate devmodeinfo\n");
@@ -651,7 +710,8 @@ LDEVOBJ_bBuildDevmodeList(
     }
 
     /* Allocate an index buffer */
-    pGraphicsDevice->pDevModeList = ExAllocatePoolWithTag(PagedPool,
+    pGraphicsDevice->pDevModeList = LDEVOBJ_DBG_FAIL_DEVMODE_ALLOC() ? NULL :
+                                    ExAllocatePoolWithTag(PagedPool,
                                                           cModes * sizeof(DEVMODEENTRY),
                                                           GDITAG_GDEVICE);
     if (!pGraphicsDevice->pDevModeList)

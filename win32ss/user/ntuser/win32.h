@@ -180,6 +180,10 @@ typedef struct _THREADINFO
     BOOLEAN bDbgPathFailArmed;
     BOOLEAN bDbgPathFailFired;
     LONG lDbgPathFailCountdown;
+    /* Display mode list allocation failure injection, see LDEVOBJ_iDbgArmDevmodeFailure */
+    BOOLEAN bDbgDevmodeFailArmed;
+    BOOLEAN bDbgDevmodeFailFired;
+    LONG lDbgDevmodeFailCountdown;
 #endif
 #endif // __cplusplus
 } THREADINFO;
