@@ -103,6 +103,7 @@ extern void func_NtNotifyChangeDirectoryFile(void);
 extern void func_NtNotifyChangeMultipleKeys(void);
 extern void func_NtOpenKey(void);
 extern void func_NtOpenKeyConcurrent(void);
+extern void func_NtOpenKeyDenied(void);
 extern void func_NtOpenKeyEx(void);
 extern void func_NtOpenProcess(void);
 extern void func_NtOpenProcessImplied(void);
@@ -413,6 +414,7 @@ const struct test winetest_testlist[] =
     { "NtNotifyChangeMultipleKeys",     func_NtNotifyChangeMultipleKeys },
     { "NtOpenKey",                      func_NtOpenKey },
     { "NtOpenKeyConcurrent",            func_NtOpenKeyConcurrent },
+    { "NtOpenKeyDenied",                func_NtOpenKeyDenied },
     { "NtOpenKeyEx",                    func_NtOpenKeyEx },
     { "NtOpenProcess",                  func_NtOpenProcess },
     { "NtOpenProcessImplied",           func_NtOpenProcessImplied },
