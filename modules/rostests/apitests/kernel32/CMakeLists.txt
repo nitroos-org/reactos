@@ -22,6 +22,7 @@ list(APPEND SOURCE
     Wow64CreateThreadAccess.c
     Wow64Environment.c
     BindIoCompletionCallback.c
+    CacheMapFailure.c
     CancelIo.c
     CancelIoEx.c
     IocpCancelStatus.c

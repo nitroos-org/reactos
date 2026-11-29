@@ -24,6 +24,7 @@ extern void func_Wow64ReviewFixes(void);
 
 extern void func_ActCtxWithXmlNamespaces(void);
 extern void func_BindIoCompletionCallback(void);
+extern void func_CacheMapFailure(void);
 extern void func_CancelIo(void);
 extern void func_CancelIoEx(void);
 extern void func_IocpCancelStatus(void);
@@ -332,6 +333,7 @@ const struct test winetest_testlist[] =
     { "Wow64ReviewFixes", func_Wow64ReviewFixes },
     { "ActCtxWithXmlNamespaces",     func_ActCtxWithXmlNamespaces },
     { "BindIoCompletionCallback",    func_BindIoCompletionCallback },
+    { "CacheMapFailure",             func_CacheMapFailure },
     { "CancelIo",                    func_CancelIo },
     { "CancelIoEx",                  func_CancelIoEx },
     { "IocpCancelStatus",            func_IocpCancelStatus },

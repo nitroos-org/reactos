@@ -2842,6 +2842,32 @@ CcRosReleaseFileCache (
     return STATUS_SUCCESS;
 }
 
+#if DBG
+/*
+ * Debug builds only, for the tests (kernel32_apitest CacheMapFailure): the cache section of a file whose
+ * name ends in CcDbgFailSection.tmp cannot be created, as when memory is short.
+ */
+static
+BOOLEAN
+CcRosDbgFailSection(
+    _In_ PFILE_OBJECT FileObject)
+{
+    static const UNICODE_STRING Suffix = RTL_CONSTANT_STRING(L"CcDbgFailSection.tmp");
+    UNICODE_STRING Tail;
+
+    if (KeGetCurrentIrql() > APC_LEVEL || FileObject->FileName.Length < Suffix.Length)
+        return FALSE;
+
+    Tail.Buffer = (PWCH)((PUCHAR)FileObject->FileName.Buffer + FileObject->FileName.Length - Suffix.Length);
+    Tail.Length = Tail.MaximumLength = Suffix.Length;
+    if (!RtlEqualUnicodeString(&Tail, &Suffix, TRUE))
+        return FALSE;
+
+    DPRINT1("Injected cache section failure for %wZ\n", &FileObject->FileName);
+    return TRUE;
+}
+#endif
+
 NTSTATUS
 CcRosInitializeFileCache (
     PFILE_OBJECT FileObject,
@@ -2862,6 +2888,7 @@ CcRosInitializeFileCache (
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
 
     Allocated = FALSE;
+Retry:
     SharedCacheMap = FileObject->SectionObjectPointer->SharedCacheMap;
     if (SharedCacheMap == NULL)
     {
@@ -2921,6 +2948,9 @@ CcRosInitializeFileCache (
             KeSetEvent(PreviousWaiter, IO_NO_INCREMENT, FALSE);
 
         OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+
+        /* The creator may have failed and freed the map: look again */
+        goto Retry;
     }
 
     if (FileObject->PrivateCacheMap == NULL)
@@ -3008,6 +3038,11 @@ CcRosInitializeFileCache (
 
         ASSERT(SharedCacheMap->Section == NULL);
 
+#if DBG
+        if (CcRosDbgFailSection(FileObject))
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+        else
+#endif
         Status = MmCreateSection(
             &SharedCacheMap->Section,
             SECTION_ALL_ACCESS,
@@ -3018,11 +3053,29 @@ CcRosInitializeFileCache (
             NULL,
             FileObject);
 
-        ASSERT(NT_SUCCESS(Status));
-
         if (!NT_SUCCESS(Status))
         {
-            CcRosReleaseFileCache(FileObject, FALSE, NULL, NULL);
+            PKEVENT CreateEvent;
+
+            /*
+             * No section (short of memory): undo the map. It is on no list yet, has no view and only this file
+             * object's private map: the other openers of the file wait for the creation before they add theirs.
+             * Wake them; they look again and find no map.
+             */
+            OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+            ASSERT(SharedCacheMap->OpenCount == 1);
+            ASSERT(FileObject->PrivateCacheMap == &SharedCacheMap->PrivateCacheMap);
+            FileObject->PrivateCacheMap = NULL;
+            FileObject->SectionObjectPointer->SharedCacheMap = NULL;
+            CreateEvent = SharedCacheMap->CreateEvent;
+            SharedCacheMap->CreateEvent = NULL;
+            KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+
+            if (CreateEvent)
+                KeSetEvent(CreateEvent, IO_NO_INCREMENT, FALSE);
+
+            ObDereferenceObject(FileObject);
+            ExFreeToNPagedLookasideList(&SharedCacheMapLookasideList, SharedCacheMap);
             return Status;
         }
 
