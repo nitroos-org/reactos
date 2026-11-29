@@ -46,6 +46,7 @@ extern void func_FontNullLifetime(void);
 extern void func_FontRequestState(void);
 extern void func_FontSizeRace(void);
 extern void func_FrameRgn(void);
+extern void func_FreeTypeAllocFailure(void);
 extern void func_GdiConvertBitmap(void);
 extern void func_GdiConvertBrush(void);
 extern void func_GdiConvertDC(void);
@@ -177,6 +178,7 @@ const struct test winetest_testlist[] =
     { "FontRequestState", func_FontRequestState },
     { "FontSizeRace", func_FontSizeRace },
     { "FrameRgn", func_FrameRgn },
+    { "FreeTypeAllocFailure", func_FreeTypeAllocFailure },
     { "GdiConvertBitmap", func_GdiConvertBitmap },
     { "GdiConvertBrush", func_GdiConvertBrush },
     { "GdiConvertDC", func_GdiConvertDC },
