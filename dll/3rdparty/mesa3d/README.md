@@ -181,16 +181,16 @@ Vulkan ICD) so the build never breaks. Set `LAVAPIPE_ARTIFACT=<local tar>` to st
   rendering list then disables GPU compositing, so they composite in software and present with GDI. No per-app
   `Wine\AppDefaults\<app>.exe\Direct3D renderer=no3d` key is needed any more.
 
-The files of a pack carry the build date of that pack as their time (dc2: 2026-11-14), not the fixed `SOURCE_DATE_EPOCH` of the DLL
+The files of a pack carry the build date of that pack as their time (dc2: 2026-11-14, dc4: 2026-11-30; no pack is named dc3), not the fixed `SOURCE_DATE_EPOCH` of the DLL
 build: Mesa's shader cache on Windows identifies the driver by the last-write time of the DLL, so two packs must not have the same
 time, or an extraction that keeps times would let a new driver load the entries of an old one. Give every new pack a new date.
 
 Checksums of the artifacts of the amd64 build (Mesa 26.3.0, LLVM 19.1.7, Ubuntu 24.04 mingw-w64 GCC 13-win32):
 
 ```
-39d5f70c56fef5b13adde8147b859e9af3c5b1a265bf0ac00066b275a4778831  gfx01-lavapipe-amd64-artifacts.tar.xz
-22f5cad890d3069286882aa60bacf024afc13a7d71423409a626c6bfaf7c24dc  amd64-llvm/libgallium_wgl.dll
-48f9b4fa14fe709f64f1db9e3d687b80bc4b6b983274ee382372106d58f09a83  amd64-llvm/vulkan_lvp.dll
+3c06e2205827eb01b69529e3d3e791cfe787a175529d532ceadd23c0df9430cf  gfx01-lavapipe-amd64-artifacts.tar.xz
+06e127ee618b85b1174bfe1312369be108ef23fde80c249fbf940b5d1988c1dc  amd64-llvm/libgallium_wgl.dll
+076f3ce3ea16e251441d43763ef5696026a6b4c2842843ecc5cb602d8f168b51  amd64-llvm/vulkan_lvp.dll
 feb96dd7f1e2b183b080d215d6c676ce8e3a40925a01196e38cecddd4a29ec06  amd64-llvm/lvp_icd.json
 170f2e90c9f06e59efd98e17ab43f0ee894e37c3636a39b1063ff4d2c3f8dfed  amd64-llvm/mesa3d-licenses.txt
 8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee  amd64-llvm/llvm-licenses.txt
@@ -210,7 +210,7 @@ pack in a temporary directory next to the target and move it into place, so a fa
 `amd64-llvm/` or `i386-llvm/`; the pinned artifact hash is stored in `.artifact-sha256` in the staged directory, and a
 changed pin in the script stages the new pack again. CMake accepts the directory only with every DLL, both licence files
 and `SHA256SUMS`. `rclone` runs with `--contimeout 15s --timeout 60s --retries 2`. At the end of the configure there is
-one line per architecture, `Mesa3D amd64: llvmpipe (artifact 39d5f70c)` or
+one line per architecture, `Mesa3D amd64: llvmpipe (artifact 3c06e220)` or
 `Mesa3D amd64: softpipe fallback (<reason>)` (and the same for i386 in the SysWOW64 guest configure), so a silent fall
 back to OpenGL 3.3 is visible.
 
@@ -236,8 +236,8 @@ i386 softpipe driver in SysWOW64. The pack is `ARCHES=i386 I386_LLVM=1 ./build-m
 rebuilt to the same DLL twice); its size is 73 MB installed, 18.6 MB compressed.
 
 ```
-43d9dc91ca9aaee671890b3363528c6e5d75ee77f80f965e279eca2e489b0f74  wow64-llvmpipe-i386-artifacts.tar.xz
-fde3483ca2fcbb676477dd326dced11c2f96e8ca92831134e34fceafba37dcbb  i386-llvm/libgallium_wgl.dll
+6374c4656fd3dbef7b40f291784cc739db172b80358bf4e50fec1d95946f3e2c  wow64-llvmpipe-i386-artifacts.tar.xz
+ffad0b04eab5475984f94f5984964708c4e9218cb62ae16d558221c059aaa212  i386-llvm/libgallium_wgl.dll
 a782929580c201fea5ab255698416cbd31ebff4186981710efdcbdbc8ee8a3cd  i386-llvm/mesa3d-licenses.txt
 ```
 

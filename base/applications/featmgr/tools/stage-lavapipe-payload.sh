@@ -1,7 +1,7 @@
 #!/bin/bash
 # Produce the hosted files of the lavapipe-pack feature (Mesa lavapipe + llvmpipe, amd64), ~134 MB.
 #   stage-lavapipe-payload.sh <outdir>
-# The catalog pins the 26.3.0-dc2 pack (with the shader disk cache), the one images are built with
+# The catalog pins the 26.3.0-dc4 pack (with the shader disk cache), the one images are built with
 # (dll/3rdparty/mesa3d/stage-amd64-llvm.sh). featmgr skips the pack on a system whose DLLs are as new as the catalog's
 # PackFileTime. When a newer pack replaces it, bump the catalog ([Source] Path, hashes, PackFileTime) first.
 # <outdir> gets the six files listed in [Download] of catalog/lavapipe-pack.ini, each checked against the SHA-256
@@ -9,7 +9,7 @@
 #
 # Use:
 #  - hosting: upload the six files (SHA256SUMS too, for people who check by hand) to
-#      <PayloadBaseUrl>/<[Source] Path>/        e.g. https://<domain>/featmgr/lavapipe-pack/26.3.0-dc2/
+#      <PayloadBaseUrl>/<[Source] Path>/        e.g. https://<domain>/featmgr/lavapipe-pack/26.3.0-dc4/
 #    featmgr fetches <base>/<Path>/<file> over https when the pack is turned on.
 #  - offline target: copy them to %SystemRoot%\Featmgr\Payload\lavapipe-pack\ ; featmgr then verifies and uses
 #    them without a download.
