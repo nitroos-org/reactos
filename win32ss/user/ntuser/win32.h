@@ -188,6 +188,10 @@ typedef struct _THREADINFO
     BOOLEAN bDbgMsgCopyFailArmed;
     BOOLEAN bDbgMsgCopyFailFired;
     LONG lDbgMsgCopyFailCountdown;
+    /* FreeType allocation failure injection, see EngDbgArmFreeTypeAllocFailure */
+    BOOLEAN bDbgFtFailArmed;
+    BOOLEAN bDbgFtFailFired;
+    LONG lDbgFtFailCountdown;
 #endif
 #endif // __cplusplus
 } THREADINFO;

@@ -120,6 +120,8 @@ NtGdiExtEscape(
       return LDEVOBJ_iDbgArmDevmodeFailure(UnsafeInData, InSize);
    if (Escape == USER_DBG_ESCAPE_FAIL_SENT_LPARAM_COPY)
       return IntDbgArmSentLParamCopyFailure(UnsafeInData, InSize);
+   if (Escape == GDI_DBG_ESCAPE_FAIL_FREETYPE_ALLOC)
+      return EngDbgArmFreeTypeAllocFailure(UnsafeInData, InSize);
 #endif
 
    if (hDC == NULL)
