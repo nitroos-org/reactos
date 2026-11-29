@@ -2966,7 +2966,8 @@ static LRESULT CALLBACK LISTBOX_WindowProc( HWND hwnd, UINT msg, WPARAM wParam, 
     case LB_SETLOCALE:
     {
         LCID ret;
-        if (!IsValidLocale((LCID)wParam, LCID_INSTALLED))
+        /* IsValidLocale takes no default locale constant (as on Windows): the default is resolved for the check only */
+        if (!IsValidLocale(((LCID)(wParam) == LOCALE_NEUTRAL || (LCID)(wParam) == LOCALE_USER_DEFAULT || (LCID)(wParam) == LOCALE_SYSTEM_DEFAULT ? ConvertDefaultLocale((LCID)(wParam)) : (LCID)(wParam)), LCID_INSTALLED))
             return LB_ERR;
         ret = descr->locale;
         descr->locale = (LCID)wParam;
