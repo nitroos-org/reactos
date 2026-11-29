@@ -126,13 +126,16 @@ int     FmGetDependents(LPCWSTR id, LPWSTR buf, DWORD cch);
  * Setup records every optional component of the installation under HKLM\SOFTWARE\ReactOS\Nitro\Components (answer file
  * [Components], or a choice on the setup page). They are listed as features (group "Components"); one that was left out
  * is turned on by copying it from the installation medium: a CD/DVD drive, or the folder / drive given with /source:
- * (FmOsCompSetSource). Removing a component after setup is not supported. */
+ * (FmOsCompSetSource). A component is taken out again with "featmgr /disable <component>", which reads what the component owns
+ * from the same medium (FmOsCompDisable); a system installed with everything has no record, one is made on the first removal. */
 void   FmOsCompSetSource(LPCWSTR source);
 void   FmOsCompSetForce(BOOL force);   /* /force: add from a medium that is not the one the system came from */
 BOOL   FmOsCompIsComponent(LPCWSTR id);
 BOOL   FmOsCompFind(LPCWSTR id, FM_FEATURE *out);
 int    FmOsCompList(FM_FEATURE *out, int max);
 HRESULT FmOsCompEnable(LPCWSTR id, FILE *log);
+BOOL   FmOsCompDisableApplies(LPCWSTR id);   /* "/disable id" names a component (the record, or the medium when there is no record) */
+HRESULT FmOsCompDisable(LPCWSTR id, DWORD flags, FILE *log);   /* flags as FmDisableEx (FM_DISABLE_CASCADE) */
 
 /* ---- software tier (design section 6, phases 1-2) ------------------------
  * Software features differ from OS features in where the payload comes from:

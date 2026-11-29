@@ -4011,6 +4011,8 @@ HRESULT FmDisableEx(LPCWSTR id, DWORD flags, FILE *log)
     if (g_OpDepth == 0) { g_LastMsg[0] = L'\0'; g_Tail[0] = L'\0'; }
     hr = FmRequireAdministrator(log);
     if (FAILED(hr)) return hr;
+    if (FmOsCompDisableApplies(id))    /* an operating system component: taken out from what the medium lists for it */
+        return FmOsCompDisable(id, flags, log);
     hr = CheckRemovable(id, log);      /* first: base component guard (GFX-FU) */
     if (FAILED(hr)) return hr;
 

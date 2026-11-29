@@ -47,7 +47,13 @@ static void Usage(void)
     Out(L"                               Components): copied from the installation disc in a CD/DVD drive, or from /source: (a\n");
     Out(L"                               drive or folder with the amd64/i386 folder of the disc, no network needed). What it needs is\n");
     Out(L"                               added first. The disc must be the one the system was installed from; /force adds from another\n");
-    Out(L"                               build anyway (not advised). Removing a component after setup is not supported.\n");
+    Out(L"                               build anyway (not advised).\n");
+    Out(L"  featmgr /disable <component> [/source:<folder or drive>] [/cascade] [/force]\n");
+    Out(L"                               takes an operating system component out again (its files, registry lines and Start menu\n");
+    Out(L"                               entries; what the medium lists for it, so the disc or /source: is needed). Refused while\n");
+    Out(L"                               components or features that need it are on, unless /cascade turns those off first. A file\n");
+    Out(L"                               in use is deleted at the next restart. A system installed with everything gets its component\n");
+    Out(L"                               record on the first removal. /enable brings it back from the same medium.\n");
     Out(L"  featmgr /install <id>        alias for /enable (software tier: download + run installer)\n");
     Out(L"  featmgr /uninstall <id> [/force]  disable, then forget the record (-> NotInstalled)\n");
     Out(L"  featmgr /shell-defaults [/browser]\n");
@@ -529,6 +535,13 @@ int wmain(int argc, WCHAR **argv)
 
     if (!_wcsicmp(cmd, L"/disable") || !_wcsicmp(cmd, L"disable"))
     {
+        int a;
+        /* an operating system component is removed from what the installation medium lists for it: /source:, /force as for /enable */
+        for (a = 3; a < argc; a++)
+        {
+            if (!_wcsnicmp(argv[a], L"/source:", 8)) FmOsCompSetSource(argv[a] + 8);
+            else if (!_wcsicmp(argv[a], L"/force")) FmOsCompSetForce(TRUE);
+        }
         hr = FmDisableEx(argv[2], ParseDisableFlags(argc, argv, 3), stdout);
         return SUCCEEDED(hr) ? 0 : 3;
     }
