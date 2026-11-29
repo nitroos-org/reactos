@@ -191,6 +191,7 @@ extern void func_LocalDumps(void);
 extern void func_CrashDialog(void);
 extern void func_LocaleDerivedFields(void);
 extern void func_LocaleEveryName(void);
+extern void func_LocaleNameRows(void);
 extern void func_LCIDToLocaleNameRows(void);
 extern void func_LocaleNameToLCID(void);
 extern void func_LocaleTable(void);
@@ -500,6 +501,7 @@ const struct test winetest_testlist[] =
     { "CrashDialog",                 func_CrashDialog },
     { "LocaleDerivedFields",         func_LocaleDerivedFields },
     { "LocaleEveryName",             func_LocaleEveryName },
+    { "LocaleNameRows",              func_LocaleNameRows },
     { "LCIDToLocaleNameRows",        func_LCIDToLocaleNameRows },
     { "LocaleNameToLCID",            func_LocaleNameToLCID },
     { "LocaleTable",                 func_LocaleTable },

@@ -188,6 +188,7 @@ list(APPEND SOURCE
     CrashDialog.c
     LocaleDerivedFields.c
     LocaleEveryName.c
+    LocaleNameRows.c
     LCIDToLocaleNameRows.c
     LocaleNameToLCID.c
     LocaleTable.c
