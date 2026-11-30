@@ -83,6 +83,84 @@ MakeService(SC_HANDLE hScm, PCSTR Name, BOOL bRunnable)
                           NULL, NULL, NULL, NULL, NULL);
 }
 
+#define LIMIT_TRY 600
+
+/*
+ * What a client may make the service control manager hold. Rows: a manager handle without the enumerate right and a
+ * service handle without the query right are refused; a process that keeps registering gets an error (not memory
+ * without end) and gets registrations again after it has cancelled them. The Windows limit, if any, is not measured:
+ * verify on the Windows reference (register on one service handle until the call fails, note the count and the error).
+ */
+static VOID
+TestLimits(SC_HANDLE hScm, DWORD (WINAPI *pW)(SC_HANDLE, DWORD, SERVICE_NOTIFYW *))
+{
+    static SERVICE_NOTIFYW Many[LIMIT_TRY];
+    CHAR Name3[64];
+    SC_HANDLE hSvc, hStatus, hNoRight, hScmConnect;
+    SERVICE_NOTIFYW One;
+    DWORD Err = ERROR_SUCCESS;
+    int i, Done = 0;
+
+    StringCbPrintfA(Name3, sizeof(Name3), "RosNscC%lu", GetTickCount());
+    hSvc = MakeService(hScm, Name3, FALSE);
+    ok(hSvc != NULL, "CreateService failed with %lu\n", GetLastError());
+    if (!hSvc)
+        return;
+
+    /* access: the right that QueryServiceStatus needs, the right that EnumServicesStatus needs */
+    memset(&One, 0, sizeof(One));
+    One.dwVersion = SERVICE_NOTIFY_STATUS_CHANGE;
+    One.pfnNotifyCallback = NotifyCallback;
+    hNoRight = OpenServiceA(hScm, Name3, SERVICE_INTERROGATE);
+    ok(hNoRight != NULL, "OpenService failed with %lu\n", GetLastError());
+    if (hNoRight)
+    {
+        Err = pW(hNoRight, SERVICE_NOTIFY_RUNNING, &One);
+        ok(Err == ERROR_ACCESS_DENIED, "registration without SERVICE_QUERY_STATUS returned %lu\n", Err);
+        CloseServiceHandle(hNoRight);
+    }
+    hScmConnect = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    ok(hScmConnect != NULL, "OpenSCManager failed with %lu\n", GetLastError());
+    if (hScmConnect)
+    {
+        Err = pW(hScmConnect, SERVICE_NOTIFY_CREATED, &One);
+        ok(Err == ERROR_ACCESS_DENIED, "registration on a manager handle without SC_MANAGER_ENUMERATE_SERVICE returned %lu\n", Err);
+        CloseServiceHandle(hScmConnect);
+    }
+
+    /* the limit: the service is stopped and the mask asks for RUNNING, so every registration stays pending */
+    hStatus = OpenServiceA(hScm, Name3, SERVICE_QUERY_STATUS | DELETE);
+    ok(hStatus != NULL, "OpenService failed with %lu\n", GetLastError());
+    if (hStatus)
+    {
+        for (i = 0; i < LIMIT_TRY; i++)
+        {
+            Many[i].dwVersion = SERVICE_NOTIFY_STATUS_CHANGE;
+            Many[i].pfnNotifyCallback = NotifyCallback;
+            Err = pW(hStatus, SERVICE_NOTIFY_RUNNING, &Many[i]);
+            if (Err != ERROR_SUCCESS)
+                break;
+            Done++;
+        }
+        ok(Done > 0 && Done < LIMIT_TRY, "%d registrations on one handle, last error %lu: there is no limit\n", Done, Err);
+        ok(Err == ERROR_NOT_ENOUGH_MEMORY, "the registration over the limit returned %lu\n", Err);
+        trace("%d registrations accepted, then %lu\n", Done, Err);
+
+        /* a cancelled registration gives its place back */
+        CloseServiceHandle(hStatus);
+        Sleep(500);
+        hStatus = OpenServiceA(hScm, Name3, SERVICE_QUERY_STATUS | DELETE);
+        if (hStatus)
+        {
+            Err = pW(hStatus, SERVICE_NOTIFY_RUNNING, &One);
+            ok(Err == ERROR_SUCCESS, "registration after the others were cancelled returned %lu\n", Err);
+            DeleteService(hStatus);
+            CloseServiceHandle(hStatus);
+        }
+    }
+    CloseServiceHandle(hSvc);
+}
+
 START_TEST(NotifyServiceScm)
 {
     DWORD (WINAPI *pW)(SC_HANDLE, DWORD, SERVICE_NOTIFYW *);
@@ -184,6 +262,8 @@ START_TEST(NotifyServiceScm)
     /* a service that is marked for deletion */
     Err = pW(hQuery, SERVICE_NOTIFY_RUNNING, &Notify);
     ok(Err == ERROR_SERVICE_MARKED_FOR_DELETE, "NotifyServiceStatusChange on a marked service returned %lu\n", Err);
+
+    TestLimits(hScm, pW);
 
 done:
     if (hOther)
