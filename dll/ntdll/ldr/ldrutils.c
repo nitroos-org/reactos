@@ -2789,6 +2789,146 @@ LdrpFindExportUnlocked(
     return STATUS_SUCCESS;
 }
 
+/* A module on the lists that is neither loading nor unloading and whose entry point is processed */
+static
+BOOLEAN
+LdrpIsEntryPresentUnlocked(
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry)
+{
+    ULONG Flags = *(volatile ULONG *)&LdrEntry->Flags;
+
+    return LdrEntry->InMemoryOrderLinks.Flink &&
+           *(volatile USHORT *)&LdrEntry->LoadCount &&
+           !(Flags & (LDRP_LOAD_IN_PROGRESS | LDRP_UNLOAD_IN_PROGRESS)) &&
+           (Flags & LDRP_ENTRY_PROCESSED);
+}
+
+/* A present module whose code may run: the executable, a DLL whose DLL_PROCESS_ATTACH has returned, and a DLL without
+   an entry point that is pinned (one loaded later is marked processed before the entry points of the modules it
+   imports have run) */
+static
+BOOLEAN
+LdrpIsEntryInitialisedUnlocked(
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry)
+{
+    ULONG Flags = *(volatile ULONG *)&LdrEntry->Flags;
+
+    if (!LdrpIsEntryPresentUnlocked(LdrEntry))
+        return FALSE;
+    if (!(Flags & LDRP_IMAGE_DLL))
+        return TRUE;
+    if (LdrEntry->EntryPoint)
+        return (Flags & LDRP_PROCESS_ATTACH_CALLED) != 0;
+    return *(volatile USHORT *)&LdrEntry->LoadCount == 0xFFFF;
+}
+
+static
+BOOLEAN
+LdrpHasForwarderReference(
+    _In_ PVOID Owner,
+    _In_ PVOID Target);
+
+/*
+ * The loaded module that the locked path finds for the module part of a forwarder (Module, Length characters), or
+ * FALSE when it would have to look further. The locked path (LdrpSnapThunk) converts the name, applies
+ * LdrpApplyFileNameRedirection to it (an API set name becomes the full path of its host, an SxS redirection a full
+ * path), and LdrpLoadDll adds the default extension to a name without one and asks LdrpCheckForLoadedDll: the hash
+ * table by base name for a name without a path, the load order list by full name for a redirected one. These are the
+ * same steps on the same lists. A name with a path, a redirected name that no loaded module has as its full name
+ * (LdrpCheckForLoadedDll would open and map the file to compare it), and a name not loaded at all (LdrpMapDll) are
+ * left to the locked path. Module list lock held shared.
+ */
+static
+BOOLEAN
+LdrpFindForwarderTargetUnlocked(
+    _In_ PCSTR Module,
+    _In_ USHORT Length,
+    _Out_ PLDR_DATA_TABLE_ENTRY *Target)
+{
+    WCHAR NameBuffer[MAX_PATH], StaticBuffer[MAX_PATH], RawBuffer[MAX_PATH + 6];
+    ANSI_STRING AnsiName;
+    UNICODE_STRING Name, StaticString, RawDllName, *Redirected = NULL;
+    BOOLEAN IsRedirected = FALSE, GotExtension = FALSE;
+    PLIST_ENTRY ListHead, Next;
+    PLDR_DATA_TABLE_ENTRY Current;
+    const WCHAR *p;
+    NTSTATUS Status;
+
+    AnsiName.Buffer = (PCHAR)Module;
+    AnsiName.Length = AnsiName.MaximumLength = Length;
+    RtlInitEmptyUnicodeString(&Name, NameBuffer, sizeof(NameBuffer));
+    if (!Length || !NT_SUCCESS(RtlAnsiStringToUnicodeString(&Name, &AnsiName, FALSE)))
+        return FALSE;
+
+    RtlInitEmptyUnicodeString(&StaticString, StaticBuffer, sizeof(StaticBuffer));
+    Status = LdrpApplyFileNameRedirection(&Name, &LdrApiDefaultExtension, &StaticString, NULL, &Redirected, &IsRedirected);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+    if (!IsRedirected)
+        Redirected = &Name;
+
+    /* LdrpLoadDll: the default extension when the file name has none */
+    if (Redirected->Length >= sizeof(RawBuffer))
+        return FALSE;
+    RtlInitEmptyUnicodeString(&RawDllName, RawBuffer, sizeof(RawBuffer));
+    RtlCopyUnicodeString(&RawDllName, Redirected);
+    for (p = Redirected->Buffer + Redirected->Length / sizeof(WCHAR); p > Redirected->Buffer; )
+    {
+        p--;
+        if (*p == L'.')
+        {
+            GotExtension = TRUE;
+            break;
+        }
+        if (*p == L'\\')
+            break;
+    }
+    if (!GotExtension)
+    {
+        if (Redirected->Length + LdrApiDefaultExtension.Length + sizeof(UNICODE_NULL) >= sizeof(RawBuffer))
+            return FALSE;
+        RtlAppendUnicodeStringToString(&RawDllName, &LdrApiDefaultExtension);
+    }
+    RawDllName.Buffer[RawDllName.Length / sizeof(WCHAR)] = UNICODE_NULL;
+    if (!RawDllName.Buffer[0])
+        return FALSE;
+
+    /* LdrpCheckForLoadedDll */
+    if (IsRedirected)
+    {
+        ListHead = &NtCurrentPeb()->Ldr->InLoadOrderModuleList;
+        for (Next = ListHead->Flink; Next != ListHead; Next = Next->Flink)
+        {
+            Current = CONTAINING_RECORD(Next, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+            if (Current->InMemoryOrderLinks.Flink &&
+                RtlEqualUnicodeString(&RawDllName, &Current->FullDllName, TRUE))
+            {
+                *Target = Current;
+                return TRUE;
+            }
+        }
+        return FALSE;
+    }
+    for (p = RawDllName.Buffer; *p; p++)
+    {
+        if ((*p == L'\\') || (*p == L'/'))
+            return FALSE;
+    }
+    ListHead = &LdrpHashTable[LDR_GET_HASH_ENTRY(RawDllName.Buffer[0])];
+    for (Next = ListHead->Flink; Next != ListHead; Next = Next->Flink)
+    {
+        Current = CONTAINING_RECORD(Next, LDR_DATA_TABLE_ENTRY, HashLinks);
+        if (RtlEqualUnicodeString(&RawDllName, &Current->BaseDllName, TRUE))
+        {
+            *Target = Current;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+#define LDRP_UNLOCKED_FORWARDER_STEPS 8
+
 /* The target of a forwarder "NTDLL.Name" or "NTDLL.#Ordinal" (any case); FALSE for any other forwarder, or when the
    target is not a plain export of ntdll */
 static
@@ -2824,6 +2964,104 @@ LdrpResolveNtdllForwarderUnlocked(
                                   Function, &Unused, &UnusedLimit) == STATUS_SUCCESS;
 }
 
+/* The module part of a forwarder (Length characters) is "ntdll", in any case. ntdll is the first module of the
+   process and is never unloaded; no API set name names it, so its name needs no lookup */
+static
+BOOLEAN
+LdrpIsNtdllForwarder(
+    _In_ PCSTR Module,
+    _In_ ULONG Length)
+{
+    static const CHAR NtdllName[] = "ntdll";
+    ULONG i;
+
+    if (!LdrpNtDllDataTableEntry || (Length != sizeof(NtdllName) - sizeof(CHAR)))
+        return FALSE;
+    for (i = 0; i < Length; i++)
+    {
+        if ((Module[i] | 0x20) != NtdllName[i])
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/*
+ * Follows the forwarder Forwarder of Owner to the export it names, through a chain of forwarders, as LdrpSnapThunk
+ * does under the loader lock, but only where that needs no load and no new reference: every step's target is found
+ * by LdrpFindForwarderTargetUnlocked, is present, and is kept loaded for the module that forwards to it already (it
+ * is pinned, it is that module itself, or the module holds the reference of an earlier forwarder to it:
+ * LdrpAddForwarderReference keeps one per pair and gives back the reference of any later one, so the locked path
+ * leaves every load count as it was in that case too). A step's target that forwards further must have run its entry
+ * point (a DLL without one needs nothing); the export at the end must be in an initialised module. Anything else
+ * (a target to load or still loading, initialising or unloading, a first forwarder of a module to a target that is
+ * not pinned, a missing export, a malformed forwarder) returns FALSE and is left to the locked path. A step to ntdll
+ * goes to ntdll's entry without a lookup by name. Module list lock held shared.
+ */
+static
+BOOLEAN
+LdrpResolveForwarderUnlocked(
+    _In_ PLDR_DATA_TABLE_ENTRY Owner,
+    _In_ PSTR Forwarder,
+    _In_ ULONG ForwarderLimit,
+    _Out_ PULONG_PTR Function)
+{
+    PLDR_DATA_TABLE_ENTRY Target;
+    PSTR Dot, Export;
+    ULONG Step, ExportOrdinal, Flags;
+    NTSTATUS Found;
+
+    for (Step = 0; Step < LDRP_UNLOCKED_FORWARDER_STEPS; Step++)
+    {
+        /* "Module.Name" or "Module.#Ordinal", terminated inside the export directory (LdrpSnapThunk) */
+        Dot = memchr(Forwarder, '.', ForwarderLimit);
+        if (!Dot || ((ULONG)(Dot - Forwarder) >= MAX_PATH) ||
+            !memchr(Dot, ANSI_NULL, ForwarderLimit - (ULONG)(Dot - Forwarder)))
+        {
+            return FALSE;
+        }
+        if (LdrpIsNtdllForwarder(Forwarder, (ULONG)(Dot - Forwarder)))
+            Target = LdrpNtDllDataTableEntry;
+        else if (!LdrpFindForwarderTargetUnlocked(Forwarder, (USHORT)(Dot - Forwarder), &Target))
+            return FALSE;
+        if (!LdrpIsEntryPresentUnlocked(Target))
+            return FALSE;
+        if ((Target != Owner) &&
+            (*(volatile USHORT *)&Target->LoadCount != 0xFFFF) &&
+            !LdrpHasForwarderReference(Owner->DllBase, Target->DllBase))
+        {
+            return FALSE;
+        }
+
+        /* GetProcAddress of the target: the name fits an ANSI_STRING */
+        Export = Dot + 1;
+        if (!memchr(Export, ANSI_NULL, min(ForwarderLimit - (ULONG)(Export - Forwarder), MAXUSHORT / 2)))
+            return FALSE;
+        if ((Export[0] == '#') && Export[1])
+        {
+            if (!NT_SUCCESS(RtlCharToInteger(Export + 1, 0, &ExportOrdinal)) || !ExportOrdinal)
+                return FALSE;
+            Found = LdrpFindExportUnlocked(Target->DllBase, NULL, ExportOrdinal, Function, &Forwarder, &ForwarderLimit);
+        }
+        else
+        {
+            Found = LdrpFindExportUnlocked(Target->DllBase, Export, 0, Function, &Forwarder, &ForwarderLimit);
+        }
+
+        if (Found == STATUS_SUCCESS)
+            return LdrpIsEntryInitialisedUnlocked(Target);
+        if (Found != STATUS_REPARSE)
+            return FALSE;
+
+        /* The target forwards further */
+        Flags = *(volatile ULONG *)&Target->Flags;
+        if ((Flags & LDRP_IMAGE_DLL) && Target->EntryPoint && !(Flags & LDRP_PROCESS_ATTACH_CALLED))
+            return FALSE;
+        Owner = Target;
+    }
+
+    return FALSE;
+}
+
 /*
  * GetProcAddress of a module that is loaded and initialised, without the loader lock. A program may call
  * GetProcAddress with a lock of its own held while another thread holds the loader lock and waits for that lock in
@@ -2833,11 +3071,13 @@ LdrpResolveNtdllForwarderUnlocked(
  * after its DLL_PROCESS_DETACH and before it is unmapped, so its image stays mapped while the lock is held.
  *
  * Answered only for a module that is on the load order list, neither loading nor unloading (its load count is not 0)
- * and initialised: the executable, a DLL whose DLL_PROCESS_ATTACH has returned, and a DLL without an entry point that
- * is pinned (one loaded later is marked processed before the entry points of the modules it imports have run). A
- * forwarder to ntdll is resolved too (ntdll is loaded with the process and never unloaded or redirected); any other
- * forwarder may load its target, and a module in any other state is waited for: FALSE leaves those to the caller,
- * which takes the loader lock as before.
+ * and initialised (LdrpIsEntryInitialisedUnlocked), and a module in any other state is waited for: FALSE leaves those
+ * to the caller, which takes the loader lock as before. A forwarder is followed by LdrpResolveForwarderUnlocked where
+ * that needs no load and no new reference; the address it gives lies in its last target, so a DLL without an entry
+ * point that is not pinned (kernelbase.dll) may forward without being initialised itself. A thread that holds the
+ * loader lock resolves forwarders the old way, except one to an export of ntdll: it may be inside a load, whose
+ * pending entry points the old way runs first and whose nesting of forwarders it counts, and the lock costs it no
+ * wait.
  */
 static
 BOOLEAN
@@ -2854,7 +3094,7 @@ LdrpGetProcedureAddressUnlocked(
     ULONG Flags, ForwarderLimit;
     ULONG_PTR Function;
     NTSTATUS Found;
-    BOOLEAN Answered = FALSE;
+    BOOLEAN Answered = FALSE, Initialised;
 
     RtlAcquireSRWLockShared(&LdrpModuleListLock);
 
@@ -2873,29 +3113,31 @@ LdrpGetProcedureAddressUnlocked(
         if (!LdrEntry)
             _SEH2_LEAVE;
 
-        /* Loaded completely, not unloading, initialised */
+        /* Loaded completely, not unloading */
+        if (!LdrpIsEntryPresentUnlocked(LdrEntry))
+            _SEH2_LEAVE;
+        Initialised = LdrpIsEntryInitialisedUnlocked(LdrEntry);
         Flags = *(volatile ULONG *)&LdrEntry->Flags;
-        if (!LdrEntry->InMemoryOrderLinks.Flink ||
-            !*(volatile USHORT *)&LdrEntry->LoadCount ||
-            (Flags & (LDRP_LOAD_IN_PROGRESS | LDRP_UNLOAD_IN_PROGRESS)) ||
-            !(Flags & LDRP_ENTRY_PROCESSED))
-        {
+        if (!Initialised && (!(Flags & LDRP_IMAGE_DLL) || LdrEntry->EntryPoint))
             _SEH2_LEAVE;
-        }
-        if ((Flags & LDRP_IMAGE_DLL) &&
-            (LdrEntry->EntryPoint ? !(Flags & LDRP_PROCESS_ATTACH_CALLED)
-                                  : (*(volatile USHORT *)&LdrEntry->LoadCount != 0xFFFF)))
-        {
-            _SEH2_LEAVE;
-        }
 
         Found = LdrpFindExportUnlocked(LdrEntry->DllBase, Name, Ordinal, &Function, &Forwarder, &ForwarderLimit);
         if (Found == STATUS_REPARSE)
         {
-            /* Any forwarder but one to ntdll may need a load */
-            if (!LdrpResolveNtdllForwarderUnlocked(Forwarder, ForwarderLimit, &Function))
+            /* A forwarder to ntdll is answered as it is (also for a thread that holds the loader lock); any other one
+               where it needs no load and no new reference */
+            if (!LdrpResolveNtdllForwarderUnlocked(Forwarder, ForwarderLimit, &Function) &&
+                (RtlIsCriticalSectionLockedByThread(&LdrpLoaderLock) ||
+                 !LdrpResolveForwarderUnlocked(LdrEntry, Forwarder, ForwarderLimit, &Function)))
+            {
                 _SEH2_LEAVE;
+            }
             Found = STATUS_SUCCESS;
+        }
+        else if (!Initialised)
+        {
+            /* A DLL without an entry point that is not pinned: only its forwarders are answered here */
+            _SEH2_LEAVE;
         }
         if (NT_SUCCESS(Found))
             *ProcedureAddress = (PVOID)Function;
@@ -3433,8 +3675,10 @@ LdrpDereferenceNestedLoad(IN PLDR_DATA_TABLE_ENTRY LdrEntry)
  * with the DLL: nothing stays loaded after FreeLibrary, or after a LoadLibrary
  * that fails). The reference that loading the target took, when a forwarder
  * was resolved, belongs to the DLL: one list of (DLL, target) pairs, guarded
- * by the loader lock, one reference per pair. The pairs of a DLL are given
- * back when the DLL is unmapped (LdrUnloadDll).
+ * by the loader lock, one reference per pair; a change of the list also holds
+ * the module list lock exclusively, so that GetProcAddress can read it under
+ * that lock held shared (LdrpHasForwarderReference). The pairs of a DLL are
+ * given back when the DLL is unmapped (LdrUnloadDll).
  */
 typedef struct _LDRP_FORWARDER_REF
 {
@@ -3488,7 +3732,9 @@ LdrpAddForwarderReference(IN PVOID Owner,
         {
             Ref->Owner = Owner;
             Ref->Target = Target;
+            RtlAcquireSRWLockExclusive(&LdrpModuleListLock);
             InsertTailList(&LdrpForwarderRefs, &Ref->Link);
+            RtlReleaseSRWLockExclusive(&LdrpModuleListLock);
             return;
         }
 
@@ -3519,13 +3765,40 @@ LdrpReleaseForwarderReferences(IN PVOID Owner)
         if (Ref->Owner != Owner)
             continue;
 
+        RtlAcquireSRWLockExclusive(&LdrpModuleListLock);
         RemoveEntryList(&Ref->Link);
+        RtlReleaseSRWLockExclusive(&LdrpModuleListLock);
         LdrpGiveBackReference(Ref->Target);
         RtlFreeHeap(LdrpHeap, 0, Ref);
         Released = TRUE;
     }
 
     return Released;
+}
+
+/*
+ * TRUE when Owner holds the reference of a forwarder to Target. For GetProcAddress without the loader lock: the
+ * caller holds the module list lock shared, and a pair is inserted and removed under that lock held exclusively (and
+ * the loader lock), so the list does not change under the caller. A pair is removed when Owner's load count dropped
+ * to 0, before Owner leaves the load order list, and Target keeps the pair's reference until then: Target is not
+ * unloaded while Owner is loaded and the pair is listed.
+ */
+static
+BOOLEAN
+LdrpHasForwarderReference(
+    _In_ PVOID Owner,
+    _In_ PVOID Target)
+{
+    PLIST_ENTRY Entry;
+    PLDRP_FORWARDER_REF Ref;
+
+    for (Entry = LdrpForwarderRefs.Flink; Entry != &LdrpForwarderRefs; Entry = Entry->Flink)
+    {
+        Ref = CONTAINING_RECORD(Entry, LDRP_FORWARDER_REF, Link);
+        if ((Ref->Owner == Owner) && (Ref->Target == Target))
+            return TRUE;
+    }
+    return FALSE;
 }
 
 ULONG

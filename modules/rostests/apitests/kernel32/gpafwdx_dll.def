@@ -1,0 +1,28 @@
+; Forwarders that a .spec file cannot express (spec2def writes them unquoted, which the linker does not read)
+LIBRARY gpafwdx_dll.dll
+EXPORTS
+    GpaFwdOrdinal = "gpafwd_dll.#100" @1
+    GpaFwdApiSet = "api-ms-win-core-sysinfo-l1-1-1.GetTickCount" @2
+    ; To the module itself, then on to gpafwd_dll.dll
+    GpaFwdSelf = "gpafwdx_dll.GpaFwdOrdinal" @3
+    ; The module part in another case
+    GpaFwdUpper = "GPAFWD_DLL.GpaFwdTarget" @4
+    ; Ordinal 0, an ordinal above 65535, an export that does not exist, a module that does not exist
+    GpaFwdOrdinal0 = "gpafwd_dll.#0" @5
+    GpaFwdOrdinalWide = "gpafwd_dll.#65636" @6
+    GpaFwdMissing = "gpafwd_dll.GpaNoSuchExport" @7
+    GpaFwdNoModule = "gpanosuch_dll.GpaFwdTarget" @8
+    ; A forwarder to itself
+    GpaFwdLoop = "gpafwdx_dll.GpaFwdLoop" @9
+    ; A chain of 9 steps (GpaFwdStep1) and of 7 steps (GpaFwdStep3) through the module itself
+    GpaFwdStep1 = "gpafwdx_dll.GpaFwdStep2" @10
+    GpaFwdStep2 = "gpafwdx_dll.GpaFwdStep3" @11
+    GpaFwdStep3 = "gpafwdx_dll.GpaFwdStep4" @12
+    GpaFwdStep4 = "gpafwdx_dll.GpaFwdStep5" @13
+    GpaFwdStep5 = "gpafwdx_dll.GpaFwdStep6" @14
+    GpaFwdStep6 = "gpafwdx_dll.GpaFwdStep7" @15
+    GpaFwdStep7 = "gpafwdx_dll.GpaFwdStep8" @16
+    GpaFwdStep8 = "gpafwdx_dll.GpaFwdStep9" @17
+    GpaFwdStep9 = "gpafwd_dll.GpaFwdTarget" @18
+    ; A module name longer than MAX_PATH
+    GpaFwdLongName = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.GpaFwdTarget" @19
