@@ -266,6 +266,7 @@ extern void func_StackOverflowRearm(void);
 extern void func_ThreadStackCommit(void);
 extern void func_SetUnhandledExceptionFilter(void);
 extern void func_SuspendThreadContext(void);
+extern void func_SuspendedSyscallContext(void);
 extern void func_SetWaitableTimerEx(void);
 extern void func_SleepNeverEarly(void);
 extern void func_DiskCacheInformation(void);
@@ -581,6 +582,7 @@ const struct test winetest_testlist[] =
     { "ThreadStackCommit",           func_ThreadStackCommit },
     { "SetUnhandledExceptionFilter", func_SetUnhandledExceptionFilter },
     { "SuspendThreadContext",        func_SuspendThreadContext },
+    { "SuspendedSyscallContext",     func_SuspendedSyscallContext },
     { "SetWaitableTimerEx",          func_SetWaitableTimerEx },
     { "SleepNeverEarly",             func_SleepNeverEarly },
     { "DiskCacheInformation",        func_DiskCacheInformation },

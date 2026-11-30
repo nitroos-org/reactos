@@ -262,6 +262,7 @@ list(APPEND SOURCE
     ThreadStackCommit.c
     SetUnhandledExceptionFilter.c
     SuspendThreadContext.c
+    SuspendedSyscallContext.c
     SetWaitableTimerEx.c
     SleepNeverEarly.c
     DiskCacheInformation.c
