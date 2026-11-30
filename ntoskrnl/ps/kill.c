@@ -1585,6 +1585,16 @@ NtTerminateProcess(IN HANDLE ProcessHandle OPTIONAL,
 
             /* Terminate ourselves */
             PspTerminateThreadByPointer(CurrentThread, ExitStatus, TRUE);
+
+            /*
+             * That returns only when the exit of this thread runs already (code
+             * that the exit called back ended its process): the other threads
+             * were told to end, and this one goes on with its exit. The rest of
+             * this function still uses the process and drops the reference
+             * once more: take it back. The thread holds a reference on its
+             * process, so the object is still there.
+             */
+            ObReferenceObject(Process);
         }
     }
     else if (ExitStatus == DBG_TERMINATE_PROCESS)
