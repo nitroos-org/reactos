@@ -198,6 +198,7 @@ list(APPEND SOURCE
     WinEventHook.c
     XprocMessages.c
     WinEventInContext.c
+    WindowStationAtomFailure.c
     WindowStationLeak.c
     WmPrint.c
     WndProc.c
