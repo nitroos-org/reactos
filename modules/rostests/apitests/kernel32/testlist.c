@@ -108,6 +108,7 @@ extern void func_ProcessIdToSessionId(void);
 extern void func_CancelSynchronousIo(void);
 extern void func_IdnTo(void);
 extern void func_NormalizeString(void);
+extern void func_NotifyChangeFailure(void);
 extern void func_IsWow64Process2(void);
 extern void func_VirtualAllocExNuma(void);
 extern void func_Win10Exports(void);
@@ -422,6 +423,7 @@ const struct test winetest_testlist[] =
     { "CancelSynchronousIo", func_CancelSynchronousIo },
     { "IdnTo", func_IdnTo },
     { "NormalizeString", func_NormalizeString },
+    { "NotifyChangeFailure",         func_NotifyChangeFailure },
     { "IsWow64Process2", func_IsWow64Process2 },
     { "VirtualAllocExNuma", func_VirtualAllocExNuma },
     { "Win10Exports", func_Win10Exports },
