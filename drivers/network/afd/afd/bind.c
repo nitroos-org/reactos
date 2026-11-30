@@ -93,6 +93,28 @@ NTSTATUS WarmSocketForBind( PAFD_FCB FCB, ULONG ShareType ) {
     return Status;
 }
 
+#if DBG
+/* Debug builds only, for the tests (ws2_32_apitest BindHandleFailure): the handle of the address file of a bind to
+   127.0.0.1 port 47061 cannot be opened, as when the handle table of the process cannot grow */
+static
+BOOLEAN
+AfdDbgFailBindHandle(PTRANSPORT_ADDRESS Address)
+{
+    PTA_IP_ADDRESS Ip = (PTA_IP_ADDRESS)Address;
+
+    if (!Address || Ip->TAAddressCount < 1 ||
+        Ip->Address[0].AddressType != TDI_ADDRESS_TYPE_IP ||
+        Ip->Address[0].AddressLength < TDI_ADDRESS_LENGTH_IP)
+        return FALSE;
+    if (Ip->Address[0].Address[0].sin_port != RtlUshortByteSwap(47061) ||
+        Ip->Address[0].Address[0].in_addr != RtlUlongByteSwap(0x7F000001))
+        return FALSE;
+
+    DbgPrint("AFD: injected bind handle failure\n");
+    return TRUE;
+}
+#endif
+
 NTSTATUS NTAPI
 AfdBindSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
               PIO_STACK_LOCATION IrpSp) {
@@ -172,6 +194,11 @@ AfdBindSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
         RtlCopyMemory(&LocalIp6->Address[0].Address[0].sin6_flowinfo, &Flow, sizeof(Flow));
     }
+
+#if DBG
+    if (NT_SUCCESS(Status) && AfdDbgFailBindHandle(FCB->LocalAddress))
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+#endif
 
     if (NT_SUCCESS(Status))
     {
