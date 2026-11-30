@@ -2220,6 +2220,11 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
                                  ExAllocatePoolWithTag(PagedPool,
                                                        pValueName->MaximumLength,
                                                        TAG_USTR);
+            if (!pValueName->Buffer)
+            {
+                pValueName->MaximumLength = 0;
+                goto FreeNamesAndFail;
+            }
             pValueName->Buffer[0] = UNICODE_NULL;
             RtlAppendUnicodeStringToString(pValueName, &Entry->FaceName);
         }
@@ -2232,6 +2237,9 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
             NewString.Buffer = ExAllocatePoolWithTag(PagedPool,
                                                      NewString.MaximumLength,
                                                      TAG_USTR);
+            /* The name built so far stays with the caller, who frees it */
+            if (!NewString.Buffer)
+                goto FreeNamesAndFail;
             NewString.Buffer[0] = UNICODE_NULL;
 
             RtlAppendUnicodeStringToString(&NewString, pValueName);
@@ -2282,6 +2290,11 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
     }
 
     return FaceCount; /* Number of loaded faces */
+
+FreeNamesAndFail:
+    /* The registry value name could not be allocated: the face is not published, its names go with it */
+    RtlFreeUnicodeString(&Entry->FaceName);
+    RtlFreeUnicodeString(&Entry->StyleName);
 
 CleanupAndFail:
     if (PrivateEntry)
