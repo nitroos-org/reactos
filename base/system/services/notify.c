@@ -23,10 +23,15 @@
 #define SCM_NOTIFY_MAX_OUT  64
 #define SCM_NOTIFY_NAME_MAX 256
 
+/* What a client may make the service control manager hold: registrations per client process and in total */
+#define SCM_NOTIFY_MAX_PER_CLIENT   256
+#define SCM_NOTIFY_MAX_TOTAL        4096
+
 typedef struct _SCM_NOTIFY_EVENT
 {
     DWORD dwSeq;
     DWORD dwKind;               /* one SERVICE_NOTIFY_* bit */
+    DWORD dwGen;                /* the service record the event is about (SERVICE::dwStatusHandle, never reused) */
     SERVICE_STATUS_PROCESS Status;
     WCHAR szName[SCM_NOTIFY_NAME_MAX];
 } SCM_NOTIFY_EVENT;
@@ -37,6 +42,8 @@ typedef struct _SCM_NOTIFY_CONTEXT
     LONG lBusy;                         /* calls that use it (RGetNotifyResults), under g_NotifyCs */
     BOOL bClosed;                       /* closed while a call used it: the last call frees it */
     BOOL bScm;                  /* a registration on the service control manager (created, deleted) */
+    ULONG ulClientPid;          /* the process that registered (0: not known), for the per-client limit */
+    DWORD dwGen;                /* the service record this registration is for: a new record of the same name is not it */
     DWORD dwMask;
     DWORD dwSeen;               /* sequence number up to which events were returned */
     DWORD dwLastState;          /* the state of the service after the last event that was returned */
@@ -49,6 +56,7 @@ static CRITICAL_SECTION g_NotifyCs;
 static BOOL g_NotifyInit;
 static SCM_NOTIFY_EVENT g_NotifyRing[SCM_NOTIFY_RING];
 static SCM_NOTIFY_CONTEXT *g_NotifyContexts;
+static DWORD g_NotifyContextCount;  /* the length of g_NotifyContexts, under g_NotifyCs */
 static DWORD g_NotifySeq;       /* the sequence number of the newest event; 0 = none yet */
 
 
@@ -125,6 +133,7 @@ AddEvent(PSERVICE pService, DWORD dwKind)
         g_NotifySeq = 1;
     Event->dwSeq = g_NotifySeq;
     Event->dwKind = dwKind;
+    Event->dwGen = pService->dwStatusHandle;
     FillStatus(pService, &Event->Status);
     wcsncpy(Event->szName, pService->lpServiceName, SCM_NOTIFY_NAME_MAX - 1);
     Event->szName[SCM_NOTIFY_NAME_MAX - 1] = UNICODE_NULL;
@@ -167,7 +176,16 @@ ScmNotifyMaskValid(DWORD dwMask, BOOL bScm)
 DWORD
 ScmNotifyCreateContext(PSERVICE pService, DWORD dwMask, SC_NOTIFY_RPC_HANDLE *phNotify)
 {
-    SCM_NOTIFY_CONTEXT *Ctx;
+    SCM_NOTIFY_CONTEXT *Ctx, *p;
+    ULONG ulClientPid = 0;
+    DWORD dwCount = 0;
+
+    if (!g_NotifyInit)
+        return ERROR_SERVICE_NOT_ACTIVE;
+
+    /* The client is the process on the other end of the pipe (not anything the client writes) */
+    if (I_RpcBindingInqLocalClientPID(NULL, &ulClientPid) != RPC_S_OK)
+        ulClientPid = 0;
 
     Ctx = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Ctx));
     if (Ctx == NULL)
@@ -175,12 +193,26 @@ ScmNotifyCreateContext(PSERVICE pService, DWORD dwMask, SC_NOTIFY_RPC_HANDLE *ph
 
     Ctx->dwMask = dwMask;
     Ctx->bScm = (pService == NULL);
+    Ctx->ulClientPid = ulClientPid;
     if (pService != NULL)
     {
         wcsncpy(Ctx->szName, pService->lpServiceName, SCM_NOTIFY_NAME_MAX - 1);
+        Ctx->dwGen = pService->dwStatusHandle;
         Ctx->dwLastState = pService->Status.dwCurrentState;
     }
     EnterCriticalSection(&g_NotifyCs);
+    for (p = g_NotifyContexts; p != NULL; p = p->Next)
+    {
+        if (p->ulClientPid == ulClientPid)
+            dwCount++;
+    }
+    if (g_NotifyContextCount >= SCM_NOTIFY_MAX_TOTAL || dwCount >= SCM_NOTIFY_MAX_PER_CLIENT)
+    {
+        LeaveCriticalSection(&g_NotifyCs);
+        HeapFree(GetProcessHeap(), 0, Ctx);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    g_NotifyContextCount++;
     Ctx->dwSeen = g_NotifySeq;
     Ctx->Next = g_NotifyContexts;
     g_NotifyContexts = Ctx;
@@ -208,6 +240,7 @@ ScmNotifyFreeContext(SC_NOTIFY_RPC_HANDLE hNotify)
     if (*pp == Ctx)
     {
         *pp = Ctx->Next;
+        g_NotifyContextCount--;
         if (Ctx->lBusy == 0)
             bFree = TRUE;
         else
@@ -234,37 +267,47 @@ typedef struct _SCM_NOTIFY_RESULT
  * What happened since the last call, oldest first. For a service: the states it entered (also those that came and went
  * between two calls), the delete mark; if its state is not the one of the last event (a state set without an event),
  * the current state as one more event. A service that is gone ends the registration with ERROR_SERVICE_DOES_NOT_EXIST.
- * Called without any lock.
+ * Called without any lock; takes the database lock (shared) and then the log lock, as everything else does.
  */
 static DWORD
 NotifyGetResults(SCM_NOTIFY_CONTEXT *Ctx, PSC_RPC_NOTIFY_PARAMS_LIST *ppList)
 {
     SCM_NOTIFY_RESULT *Res = NULL;
     PSC_RPC_NOTIFY_PARAMS_LIST List;
-    DWORD dwCount = 0, dwSeq, dwFirst, i;
+    DWORD dwCount = 0, dwSeq, dwFirst, dwSlots, i;
     PSERVICE pService;
 
     if (Ctx == NULL || ppList == NULL)
         return ERROR_INVALID_HANDLE;
 
     *ppList = NULL;
-    Res = HeapAlloc(GetProcessHeap(), 0, SCM_NOTIFY_MAX_OUT * sizeof(*Res));
-    if (Res == NULL)
-        return ERROR_NOT_ENOUGH_MEMORY;
 
     ScmLockDatabaseShared();
     EnterCriticalSection(&g_NotifyCs);
 
-    /* what is still in the log (a client that asks less often than the log holds loses the oldest events) */
+    /* At most one result for every event that can be new, one for the current state, one for the error: the space is
+       what is needed, not the largest answer (an idle registration is asked many times a second) */
     dwFirst = (g_NotifySeq >= SCM_NOTIFY_RING) ? g_NotifySeq - SCM_NOTIFY_RING + 1 : 1;
-    for (dwSeq = max(Ctx->dwSeen + 1, dwFirst); dwSeq != 0 && dwSeq <= g_NotifySeq && dwCount < SCM_NOTIFY_MAX_OUT; dwSeq++)
+    dwSeq = max(Ctx->dwSeen + 1, dwFirst);
+    dwSlots = (g_NotifySeq >= dwSeq) ? min(g_NotifySeq - dwSeq + 1, SCM_NOTIFY_MAX_OUT) : 0;
+    dwSlots++;
+    Res = HeapAlloc(GetProcessHeap(), 0, dwSlots * sizeof(*Res));
+    if (Res == NULL)
+    {
+        LeaveCriticalSection(&g_NotifyCs);
+        ScmUnlockDatabase();
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    /* what is still in the log (a client that asks less often than the log holds loses the oldest events) */
+    for (; dwSeq != 0 && dwSeq <= g_NotifySeq && dwCount < SCM_NOTIFY_MAX_OUT; dwSeq++)
     {
         SCM_NOTIFY_EVENT *Event = &g_NotifyRing[dwSeq % SCM_NOTIFY_RING];
 
         if (Event->dwSeq != dwSeq)
             continue;
         if (Ctx->bScm ? (Event->dwKind & (SERVICE_NOTIFY_CREATED | SERVICE_NOTIFY_DELETED)) == 0 :
-                        _wcsicmp(Event->szName, Ctx->szName) != 0)
+                        Event->dwGen != Ctx->dwGen)
             continue;
 
         if (!Ctx->bScm && (Event->dwKind & NOTIFY_STATE_BITS))
@@ -280,13 +323,13 @@ NotifyGetResults(SCM_NOTIFY_CONTEXT *Ctx, PSC_RPC_NOTIFY_PARAMS_LIST *ppList)
         wcscpy(Res[dwCount].szName, Event->szName);
         dwCount++;
     }
-    Ctx->dwSeen = g_NotifySeq;
-    LeaveCriticalSection(&g_NotifyCs);
+    /* up to the last event looked at: when more than SCM_NOTIFY_MAX_OUT matched, the rest comes with the next call */
+    Ctx->dwSeen = dwSeq - 1;
 
     if (!Ctx->bScm)
     {
         pService = ScmGetServiceEntryByName(Ctx->szName);
-        if (pService == NULL)
+        if (pService == NULL || pService->dwStatusHandle != Ctx->dwGen)
         {
             Res[0].dwSeq = Ctx->dwSeen;
             Res[0].dwKind = 0;
@@ -311,6 +354,7 @@ NotifyGetResults(SCM_NOTIFY_CONTEXT *Ctx, PSC_RPC_NOTIFY_PARAMS_LIST *ppList)
             }
         }
     }
+    LeaveCriticalSection(&g_NotifyCs);
     ScmUnlockDatabase();
 
     List = MIDL_user_allocate(FIELD_OFFSET(SC_RPC_NOTIFY_PARAMS_LIST, NotifyParamsArray[dwCount ? dwCount : 1]));
@@ -326,7 +370,7 @@ NotifyGetResults(SCM_NOTIFY_CONTEXT *Ctx, PSC_RPC_NOTIFY_PARAMS_LIST *ppList)
         PSERVICE_NOTIFY_STATUS_CHANGE_PARAMS_2 P = MIDL_user_allocate(sizeof(*P));
 
         if (P == NULL)
-            break;
+            goto Fail;
         RtlZeroMemory(P, sizeof(*P));
         P->dwNotifyMask = Ctx->dwMask;
         P->ServiceStatus = Res[i].Status;
@@ -335,8 +379,12 @@ NotifyGetResults(SCM_NOTIFY_CONTEXT *Ctx, PSC_RPC_NOTIFY_PARAMS_LIST *ppList)
         P->dwNotificationTriggered = Res[i].dwKind;
         /* the name of the service that was created or removed; an empty string for the others (the field is never NULL on the wire) */
         P->pszServiceNames = MIDL_user_allocate((wcslen(Res[i].szName) + 1) * sizeof(WCHAR));
-        if (P->pszServiceNames != NULL)
-            wcscpy(P->pszServiceNames, (Res[i].dwKind & (SERVICE_NOTIFY_CREATED | SERVICE_NOTIFY_DELETED)) ? Res[i].szName : L"");
+        if (P->pszServiceNames == NULL)
+        {
+            MIDL_user_free(P);
+            goto Fail;
+        }
+        wcscpy(P->pszServiceNames, (Res[i].dwKind & (SERVICE_NOTIFY_CREATED | SERVICE_NOTIFY_DELETED)) ? Res[i].szName : L"");
         List->NotifyParamsArray[i].dwInfoLevel = 2;
         List->NotifyParamsArray[i].pStatusChangeParam2 = P;
         List->cElements++;
@@ -345,6 +393,17 @@ NotifyGetResults(SCM_NOTIFY_CONTEXT *Ctx, PSC_RPC_NOTIFY_PARAMS_LIST *ppList)
     HeapFree(GetProcessHeap(), 0, Res);
     *ppList = List;
     return ERROR_SUCCESS;
+
+Fail:
+    /* an answer that is not complete is an error, not a success with fewer results */
+    for (i = 0; i < List->cElements; i++)
+    {
+        MIDL_user_free(List->NotifyParamsArray[i].pStatusChangeParam2->pszServiceNames);
+        MIDL_user_free(List->NotifyParamsArray[i].pStatusChangeParam2);
+    }
+    MIDL_user_free(List);
+    HeapFree(GetProcessHeap(), 0, Res);
+    return ERROR_NOT_ENOUGH_MEMORY;
 }
 
 

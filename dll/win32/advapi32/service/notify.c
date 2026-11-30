@@ -39,6 +39,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(advapi);
 #define NOTIFY_SCM_MASK         (SERVICE_NOTIFY_CREATED | SERVICE_NOTIFY_DELETED)
 #define NOTIFY_ALL_MASK         0x3ff
 #define NOTIFY_POLL_MS          25
+#define NOTIFY_POLL_MAX_MS      100
 
 typedef struct _SVC_NOTIFY_REG
 {
@@ -87,7 +88,10 @@ static SVC_NOTIFY_REG *g_NotifyList;
 static SVC_NOTIFY_LAST *g_NotifyLastList;
 static SVC_NOTIFY_REG *g_NotifyDead;    /* dropped registrations whose handle in the service control manager is still to be closed (no RPC under the lock) */
 static BOOL g_NotifyWorker;
+static BOOL g_NotifyPolling;            /* the worker is asking the service control manager about registrations it copied: their
+                                           handles must not be closed meanwhile (under the lock) */
 static volatile LONG g_NotifyNextId;
+static volatile LONG g_NotifyChanges;   /* counts registrations added and dropped (delivered, cancelled): the worker polls fast again after one */
 
 static VOID
 NotifyLock(VOID)
@@ -228,6 +232,7 @@ NotifyDropReg(SVC_NOTIFY_REG **pp)
 {
     SVC_NOTIFY_REG *Reg = *pp;
 
+    InterlockedIncrement(&g_NotifyChanges);
     *pp = Reg->Next;
     CloseHandle(Reg->hThread);
     Reg->hThread = NULL;
@@ -249,6 +254,12 @@ NotifyReapDead(VOID)
     SVC_NOTIFY_REG *Dead, *Next;
 
     NotifyLock();
+    if (g_NotifyPolling)
+    {
+        /* the worker may be inside RGetNotifyResults with one of these handles: it closes them when it is done */
+        NotifyUnlock();
+        return;
+    }
     Dead = g_NotifyDead;
     g_NotifyDead = NULL;
     NotifyUnlock();
@@ -322,13 +333,16 @@ NotifyNamesCopy(PCWSTR pszName)
 static DWORD WINAPI
 NotifyWorkerThread(PVOID Context)
 {
+    DWORD dwDelay = NOTIFY_POLL_MS;
+    LONG lAdded = g_NotifyChanges;
+
     for (;;)
     {
         SVC_NOTIFY_SNAP *Snap = NULL;
         SVC_NOTIFY_REG *Reg;
         ULONG Count = 0, i, j;
 
-        Sleep(NOTIFY_POLL_MS);
+        Sleep(dwDelay);
 
         /* Take a copy of what to look at: the service control manager is asked without the lock */
         NotifyLock();
@@ -356,6 +370,7 @@ NotifyWorkerThread(PVOID Context)
             Snap[i].List = NULL;
         }
         Count = i;
+        g_NotifyPolling = TRUE;
         NotifyUnlock();
 
         for (i = 0; i < Count; i++)
@@ -450,12 +465,25 @@ NotifyWorkerThread(PVOID Context)
                 }
             }
         }
+        g_NotifyPolling = FALSE;
         NotifyUnlock();
 
         for (i = 0; i < Count; i++)
             NotifyFreeList(Snap[i].List);
         HeapFree(GetProcessHeap(), 0, Snap);
         NotifyReapDead();
+
+        /* Nothing changed: ask less often (up to the interval the polling client used before); a delivery or a new
+           registration brings the fast interval back. Nothing is lost by it: the log keeps what happened. */
+        if (lAdded != g_NotifyChanges)
+        {
+            lAdded = g_NotifyChanges;
+            dwDelay = NOTIFY_POLL_MS;
+        }
+        else if (dwDelay < NOTIFY_POLL_MAX_MS)
+        {
+            dwDelay = min(dwDelay * 2, NOTIFY_POLL_MAX_MS);
+        }
     }
 }
 
@@ -569,6 +597,7 @@ NotifyAddReg(SC_HANDLE hService, DWORD dwMask, DWORD dwSeen, HANDLE hThread, PSE
     }
 
     Reg->Id = (ULONG)InterlockedIncrement(&g_NotifyNextId);
+    InterlockedIncrement(&g_NotifyChanges);
     Reg->hService = hService;
     Reg->dwMask = dwMask;
     Reg->dwSeen = dwSeen;
