@@ -118,6 +118,7 @@ list(APPEND SOURCE
     GetTimeZoneInformationForYear.c
     EnumSystemCodePages.c
     EnumUILanguages.c
+    ExceptionDispatchContext.c
     ExitThread.c
     ThreadReturnClobber.c
     FindActCtxSectionStringW.c

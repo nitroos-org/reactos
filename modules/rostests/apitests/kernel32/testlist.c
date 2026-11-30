@@ -121,6 +121,7 @@ extern void func_DynamicTimeZone(void);
 extern void func_GetTimeZoneInformationForYear(void);
 extern void func_EnumSystemCodePages(void);
 extern void func_EnumUILanguages(void);
+extern void func_ExceptionDispatchContext(void);
 extern void func_ExitThread(void);
 extern void func_ThreadReturnClobber(void);
 extern void func_FindActCtxSectionStringW(void);
@@ -437,6 +438,7 @@ const struct test winetest_testlist[] =
     { "GetTimeZoneInformationForYear", func_GetTimeZoneInformationForYear },
     { "EnumSystemCodePages",         func_EnumSystemCodePages },
     { "EnumUILanguages",             func_EnumUILanguages },
+    { "ExceptionDispatchContext",    func_ExceptionDispatchContext },
     { "ExitThread",                  func_ExitThread },
     { "ThreadReturnClobber",         func_ThreadReturnClobber },
     { "FindActCtxSectionStringW",    func_FindActCtxSectionStringW },
