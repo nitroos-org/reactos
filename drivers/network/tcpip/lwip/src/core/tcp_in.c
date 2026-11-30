@@ -622,6 +622,12 @@ tcp_input(struct pbuf *p, struct netif *inp)
             recv_data = NULL;
           }
         }
+        /* The urgent byte is in the out-of-band slot: announced before the data it came with and before the end of
+           the stream, so a reader that stops at the end of the stream has seen it (as the mark of BSD stacks) */
+        if (recv_urg && pcb->urg != NULL) {
+          recv_urg = 0;
+          pcb->urg(pcb->callback_arg, pcb);
+        }
 #if TCP_QUEUE_OOSEQ && LWIP_WND_SCALE
         while (recv_data != NULL) {
           struct pbuf *rest = NULL;
@@ -671,12 +677,6 @@ tcp_input(struct pbuf *p, struct netif *inp)
             recv_data = rest;
 #endif /* TCP_QUEUE_OOSEQ && LWIP_WND_SCALE */
           }
-        }
-
-        /* The urgent byte is in the out-of-band slot */
-        if (recv_urg && pcb->urg != NULL) {
-          recv_urg = 0;
-          pcb->urg(pcb->callback_arg, pcb);
         }
 
         /* If a FIN segment was received, we call the callback
