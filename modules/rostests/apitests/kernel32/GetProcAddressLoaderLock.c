@@ -285,10 +285,13 @@ typedef enum _ROW
     KernelbaseToKernel32,
     KernelbaseToKernelbaseRos,
     KernelbaseChain,
+    ForwarderToItself,
+    ForwarderUpperCase,
+    ForwarderSevenSteps,
 } ROW;
 
 static HMODULE g_Gpa;   /* gpablock_dll.dll, loaded and initialised, for the forwarder rows */
-static HMODULE g_GpaFwd, g_GpaFwdX, g_Kernelbase;
+static HMODULE g_GpaFwd, g_GpaFwdX, g_Kernelbase, g_Ole32;
 
 static BOOL CallRow(ROW Row, PVOID Expected)
 {
@@ -341,6 +344,15 @@ static BOOL CallRow(ROW Row, PVOID Expected)
         case KernelbaseChain:
             Got = (PVOID)GetProcAddress(g_Kernelbase, "RegOpenKeyExW");
             break;
+        case ForwarderToItself:
+            Got = (PVOID)GetProcAddress(g_GpaFwdX, "GpaFwdSelf");
+            break;
+        case ForwarderUpperCase:
+            Got = (PVOID)GetProcAddress(g_GpaFwdX, "GpaFwdUpper");
+            break;
+        case ForwarderSevenSteps:
+            Got = (PVOID)GetProcAddress(g_GpaFwdX, "GpaFwdStep3");
+            break;
     }
     return (Got != NULL) && (Got == Expected);
 }
@@ -379,6 +391,9 @@ TestEntryPointBlocks(VOID)
         { KernelbaseToKernel32,     "GetProcAddress(kernelbase, GetTickCount)",                          TRUE },
         { KernelbaseToKernelbaseRos, "GetProcAddress(kernelbase, VirtualAlloc2)",                        TRUE },
         { KernelbaseChain,          "GetProcAddress(kernelbase, RegOpenKeyExW)",                         TRUE },
+        { ForwarderToItself,        "GetProcAddress(gpafwdx_dll, GpaFwdSelf) (gpafwdx_dll, then gpafwd_dll.#100)", TRUE },
+        { ForwarderUpperCase,       "GetProcAddress(gpafwdx_dll, GpaFwdUpper) (GPAFWD_DLL.GpaFwdTarget)", TRUE },
+        { ForwarderSevenSteps,      "GetProcAddress(gpafwdx_dll, GpaFwdStep3) (7 steps)",                 TRUE },
     };
     PVOID Expected[_countof(Rows)];
     BLOCKER Blocker;
@@ -416,6 +431,9 @@ TestEntryPointBlocks(VOID)
                 Expected[i] = (PVOID)GetProcAddress(g_Ntdll, "RtlAllocateHeap");
                 break;
             case ForwarderByOrdinal:
+            case ForwarderToItself:
+            case ForwarderUpperCase:
+            case ForwarderSevenSteps:
                 Expected[i] = (PVOID)GetProcAddress(g_GpaFwd, "GpaFwdTarget");
                 break;
             case KernelbaseToKernel32:
@@ -711,6 +729,194 @@ TestForwarderTargets(VOID)
     ok(GetModuleHandleW(L"gpablock_dll.dll") == NULL, "gpablock_dll.dll, the target of a forwarder, is still loaded\n");
 }
 
+/*
+ * A forwarder answered without the loader lock gives what the loader gives with it: the same address (or the same
+ * error), and every load count stays as it was. A thread that holds the loader lock itself resolves forwarders under
+ * that lock, so the same lookup made with the lock held is the reference
+ */
+typedef struct _GPA_COUNT
+{
+    PVOID Base;
+    USHORT Count;
+} GPA_COUNT;
+
+static ULONG SnapshotCounts(GPA_COUNT *Counts, ULONG Max)
+{
+    PLIST_ENTRY Head, Entry;
+    PLDR_DATA_TABLE_ENTRY Module;
+    ULONG_PTR Cookie;
+    ULONG n = 0;
+
+    LdrLockLoaderLock(0, NULL, &Cookie);
+    Head = &NtCurrentPeb()->Ldr->InLoadOrderModuleList;
+    for (Entry = Head->Flink; Entry != Head && n < Max; Entry = Entry->Flink, n++)
+    {
+        Module = CONTAINING_RECORD(Entry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+        Counts[n].Base = Module->DllBase;
+        Counts[n].Count = Module->LoadCount;
+    }
+    LdrUnlockLoaderLock(0, Cookie);
+    return n;
+}
+
+static ULONG CountsDiffer(const GPA_COUNT *Before, ULONG nBefore, const GPA_COUNT *After, ULONG nAfter)
+{
+    ULONG i, Differ = 0;
+
+    if (nBefore != nAfter)
+        return MAXULONG;
+    for (i = 0; i < nBefore; i++)
+    {
+        if (Before[i].Base != After[i].Base || Before[i].Count != After[i].Count)
+        {
+            trace("module %p: load count %u, then %u\n", Before[i].Base, Before[i].Count, After[i].Count);
+            Differ++;
+        }
+    }
+    return Differ;
+}
+
+static PVOID LockedLookup(HMODULE Module, PCSTR Name, PDWORD Error)
+{
+    ULONG_PTR Cookie;
+    PVOID Got;
+
+    LdrLockLoaderLock(0, NULL, &Cookie);
+    SetLastError(0xdeadbeef);
+    Got = (PVOID)GetProcAddress(Module, Name);
+    *Error = GetLastError();
+    LdrUnlockLoaderLock(0, Cookie);
+    return Got;
+}
+
+static
+VOID
+TestForwarderPathsAgree(VOID)
+{
+    static GPA_COUNT Counts[3][512];
+    struct
+    {
+        HMODULE *Module;
+        PCSTR Name;
+        PCSTR Expected;     /* the export of gpafwd_dll.dll it must give; NULL: not checked here */
+        BOOL Fails;
+    } Rows[] =
+    {
+        { &g_Kernel32,   "HeapAlloc" },
+        { &g_Kernelbase, "GetTickCount" },
+        { &g_Kernelbase, "VirtualAlloc2" },
+        { &g_Kernelbase, "RegOpenKeyExW" },
+        { &g_Ole32,      "CoTaskMemAlloc" },
+        { &g_Ole32,      "CoGetMalloc" },
+        { &g_Gpa,        "GpaFwdTick" },
+        { &g_Gpa,        "GpaFwdLoad",         "GpaFwdTarget" },
+        { &g_Gpa,        "GpaFwdChain" },
+        { &g_GpaFwdX,    "GpaFwdOrdinal",      "GpaFwdTarget" },
+        { &g_GpaFwdX,    "GpaFwdApiSet" },
+        { &g_GpaFwdX,    "GpaFwdSelf",         "GpaFwdTarget" },
+        { &g_GpaFwdX,    "GpaFwdUpper",        "GpaFwdTarget" },
+        { &g_GpaFwdX,    "GpaFwdStep1",        "GpaFwdTarget" },
+        { &g_GpaFwdX,    "GpaFwdStep3",        "GpaFwdTarget" },
+        { &g_GpaFwdX,    "GpaFwdOrdinalWide" },
+        { &g_GpaFwdX,    "GpaFwdOrdinal0",     NULL, TRUE },
+        { &g_GpaFwdX,    "GpaFwdMissing",      NULL, TRUE },
+        { &g_GpaFwdX,    "GpaFwdNoModule",     NULL, TRUE },
+        { &g_GpaFwdX,    "GpaFwdLoop",         NULL, TRUE },
+        { &g_GpaFwdX,    "GpaFwdLongName",     NULL, TRUE },
+    };
+    PVOID First, Unlocked, Locked, Expected;
+    DWORD UnlockedError, LockedError;
+    ULONG i, Pass, n[3], Differ;
+
+    g_Gpa = LoadLibraryW(L"gpablock_dll.dll");
+    g_GpaFwd = LoadLibraryW(L"gpafwd_dll.dll");
+    g_GpaFwdX = LoadLibraryW(L"gpafwdx_dll.dll");
+    g_Kernelbase = LoadLibraryW(L"kernelbase.dll");
+    g_Ole32 = LoadLibraryW(L"ole32.dll");
+    ok(g_Gpa && g_GpaFwd && g_GpaFwdX && g_Ole32, "a helper DLL did not load: %lu\n", GetLastError());
+    if (!g_Gpa || !g_GpaFwd || !g_GpaFwdX || !g_Ole32)
+        goto Cleanup;
+
+    for (i = 0; i < ARRAYSIZE(Rows); i++)
+    {
+        if (!*Rows[i].Module)
+        {
+            skip("%s: the module is not loaded here\n", Rows[i].Name);
+            continue;
+        }
+
+        /* The first lookup may load a target and keep it for the forwarding module */
+        First = (PVOID)GetProcAddress(*Rows[i].Module, Rows[i].Name);
+        SetLastError(0xdeadbeef);
+        Unlocked = (PVOID)GetProcAddress(*Rows[i].Module, Rows[i].Name);
+        UnlockedError = GetLastError();
+        Locked = LockedLookup(*Rows[i].Module, Rows[i].Name, &LockedError);
+
+        ok(Unlocked == Locked, "%s: %p, with the loader lock held %p\n", Rows[i].Name, Unlocked, Locked);
+        ok(First == Unlocked, "%s: %p, the first time %p\n", Rows[i].Name, Unlocked, First);
+        if (Rows[i].Fails)
+        {
+            ok(Unlocked == NULL, "%s: %p, expected NULL\n", Rows[i].Name, Unlocked);
+            ok(UnlockedError == LockedError, "%s: error %lu, with the loader lock held %lu\n",
+               Rows[i].Name, UnlockedError, LockedError);
+        }
+        else if (Rows[i].Expected)
+        {
+            Expected = (PVOID)GetProcAddress(g_GpaFwd, Rows[i].Expected);
+            ok(Unlocked == Expected, "%s: %p, expected gpafwd_dll's %s %p\n",
+               Rows[i].Name, Unlocked, Rows[i].Expected, Expected);
+        }
+        else if (!Unlocked)
+        {
+            trace("%s: not found here (error %lu)\n", Rows[i].Name, UnlockedError);
+        }
+    }
+
+    /* Repeated lookups, without and with the loader lock, leave every load count as it was (ReactOS keeps the
+       counts in LoadCount; Windows 8 and later do not: traced there) */
+    n[0] = SnapshotCounts(Counts[0], ARRAYSIZE(Counts[0]));
+    for (Pass = 0; Pass < 2; Pass++)
+    {
+        ULONG Repeat;
+
+        for (Repeat = 0; Repeat < 20; Repeat++)
+        {
+            for (i = 0; i < ARRAYSIZE(Rows); i++)
+            {
+                if (!*Rows[i].Module)
+                    continue;
+                if (Pass == 0)
+                    GetProcAddress(*Rows[i].Module, Rows[i].Name);
+                else
+                    LockedLookup(*Rows[i].Module, Rows[i].Name, &LockedError);
+            }
+        }
+        n[Pass + 1] = SnapshotCounts(Counts[Pass + 1], ARRAYSIZE(Counts[Pass + 1]));
+        Differ = CountsDiffer(Counts[Pass], n[Pass], Counts[Pass + 1], n[Pass + 1]);
+        if (is_reactos())
+            ok(Differ == 0, "%s: %lu load counts changed (%lu, then %lu modules)\n",
+               Pass ? "with the loader lock held" : "without the loader lock", Differ, n[Pass], n[Pass + 1]);
+        else
+            trace("%s: %lu load counts changed (not asserted here)\n",
+                  Pass ? "with the loader lock held" : "without the loader lock", Differ);
+    }
+
+Cleanup:
+    if (g_Ole32)
+        FreeLibrary(g_Ole32);
+    if (g_Kernelbase)
+        FreeLibrary(g_Kernelbase);
+    if (g_GpaFwdX)
+        FreeLibrary(g_GpaFwdX);
+    if (g_GpaFwd)
+        FreeLibrary(g_GpaFwd);
+    if (g_Gpa)
+        FreeLibrary(g_Gpa);
+    g_Gpa = g_GpaFwd = g_GpaFwdX = g_Kernelbase = g_Ole32 = NULL;
+    ok(GetModuleHandleW(L"gpafwd_dll.dll") == NULL, "gpafwd_dll.dll, the target of forwarders, is still loaded\n");
+    ok(GetModuleHandleW(L"gpablock_dll.dll") == NULL, "gpablock_dll.dll is still loaded\n");
+}
+
 START_TEST(GetProcAddressLoaderLock)
 {
     g_Kernel32 = GetModuleHandleW(L"kernel32.dll");
@@ -737,6 +943,7 @@ START_TEST(GetProcAddressLoaderLock)
     TestNotInitialised();
     TestUnloading();
     TestForwarderTargets();
+    TestForwarderPathsAgree();
 
     if (g_NotificationCookie)
         pLdrUnregisterDllNotification(g_NotificationCookie);
