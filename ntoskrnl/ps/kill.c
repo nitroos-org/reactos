@@ -500,20 +500,25 @@ PspDeleteThread(IN PVOID ObjectBody)
  * the status PSP_DBG_EXIT_REENTRY_STATUS. That is what user code does that the rest of the
  * exit calls back (a procedure called from the win32k thread cleanup) when it ends the
  * thread or its process (NtTerminateThread, or NtTerminateProcess from the unhandled
- * exception filter).
+ * exception filter). A name that starts with PsDbgExitReentryProcess ends the thread's
+ * process instead, with NtTerminateProcess on the current process (the call of the
+ * unhandled exception filter and of ExitProcess).
  */
 #define PSP_DBG_EXIT_REENTRY_STATUS ((NTSTATUS)0x0EE7DEAD)
+#define PSP_DBG_EXIT_REENTRY_THREAD 1
+#define PSP_DBG_EXIT_REENTRY_PROCESS 2
 
 static
-BOOLEAN
+ULONG
 PspDbgIsExitReentryPort(
     _In_ PVOID Port)
 {
     static const UNICODE_STRING Prefix = RTL_CONSTANT_STRING(L"PsDbgExitReentry");
+    static const UNICODE_STRING ProcessPrefix = RTL_CONSTANT_STRING(L"PsDbgExitReentryProcess");
     PLPCP_PORT_OBJECT ConnectionPort;
     POBJECT_HEADER_NAME_INFO NameInfo;
     UNICODE_STRING Name;
-    BOOLEAN Match = FALSE;
+    ULONG Match = 0;
 
     /* A disconnect clears and releases the connection port under the LPC lock */
     KeAcquireGuardedMutex(&LpcpLock);
@@ -522,16 +527,23 @@ PspDbgIsExitReentryPort(
         ObReferenceObject(ConnectionPort);
     KeReleaseGuardedMutex(&LpcpLock);
     if (!ConnectionPort)
-        return FALSE;
+        return 0;
 
     NameInfo = ObpReferenceNameInfo(OBJECT_TO_OBJECT_HEADER(ConnectionPort));
     if (NameInfo)
     {
-        if (NameInfo->Name.Length >= Prefix.Length)
+        Name.Buffer = NameInfo->Name.Buffer;
+        if (NameInfo->Name.Length >= ProcessPrefix.Length)
         {
-            Name.Buffer = NameInfo->Name.Buffer;
+            Name.Length = Name.MaximumLength = ProcessPrefix.Length;
+            if (RtlEqualUnicodeString(&Name, &ProcessPrefix, TRUE))
+                Match = PSP_DBG_EXIT_REENTRY_PROCESS;
+        }
+        if (!Match && (NameInfo->Name.Length >= Prefix.Length))
+        {
             Name.Length = Name.MaximumLength = Prefix.Length;
-            Match = RtlEqualUnicodeString(&Name, &Prefix, TRUE);
+            if (RtlEqualUnicodeString(&Name, &Prefix, TRUE))
+                Match = PSP_DBG_EXIT_REENTRY_THREAD;
         }
         ObpDereferenceNameInfo(NameInfo);
     }
@@ -566,7 +578,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
     BOOLEAN FreeNativeStack = TRUE;
 #endif
 #if DBG
-    BOOLEAN DbgExitReentry = FALSE;
+    ULONG DbgExitReentry = 0, DbgPortReentry;
 #endif
     PAGED_CODE();
     PSTRACE(PS_KILL_DEBUG, "ExitStatus: %d\n", ExitStatus);
@@ -794,8 +806,9 @@ PspExitThread(IN NTSTATUS ExitStatus)
             }
 
 #if DBG
-            if (PspDbgIsExitReentryPort(TerminationPort->Port))
-                DbgExitReentry = TRUE;
+            DbgPortReentry = PspDbgIsExitReentryPort(TerminationPort->Port);
+            if (DbgPortReentry > DbgExitReentry)
+                DbgExitReentry = DbgPortReentry;
 #endif
 
             /* Dereference this LPC Port */
@@ -866,7 +879,12 @@ PspExitThread(IN NTSTATUS ExitStatus)
 
 #if DBG
     /* The tests only, see PspDbgIsExitReentryPort; once, not from the exit it starts */
-    if (DbgExitReentry && (ExitStatus != PSP_DBG_EXIT_REENTRY_STATUS))
+    if ((DbgExitReentry == PSP_DBG_EXIT_REENTRY_PROCESS) && (ExitStatus != PSP_DBG_EXIT_REENTRY_STATUS))
+    {
+        DPRINT1("Ending the process of thread %p during its exit (test port)\n", Thread);
+        ZwTerminateProcess(NtCurrentProcess(), PSP_DBG_EXIT_REENTRY_STATUS);
+    }
+    else if (DbgExitReentry && (ExitStatus != PSP_DBG_EXIT_REENTRY_STATUS))
     {
         DPRINT1("Ending thread %p once more during its exit (test port)\n", Thread);
         ZwTerminateThread(NtCurrentThread(), PSP_DBG_EXIT_REENTRY_STATUS);
