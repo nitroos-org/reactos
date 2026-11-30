@@ -13,6 +13,24 @@
 #include "storest.h"
 
 #define RAM_SECTORS      16384
+
+/*
+ * Built as storest2.sys (STOREST_TWO_UNITS): two units (LUN 0 and 1) on an adapter that takes one
+ * request at a time, every read stays outstanding for 150 ms, and a read returns data that tells the
+ * unit it was started for (StorestPattern), so a test sees a request that reached the miniport with
+ * another unit's address.
+ */
+#ifdef STOREST_TWO_UNITS
+#define UNITS            2
+#define VENDOR_ID        "NITROTS2"
+#define ADAPTER_LIMIT    1
+#define START_DELAY_MS   150
+#else
+#define UNITS            1
+#define VENDOR_ID        "NITROTST"
+#define START_DELAY_MS   0
+#endif
+
 #define PENDING_MAX      32
 #define LOG_MAX          64
 
@@ -326,7 +344,7 @@ StorestStartIo(PVOID Hw, PSCSI_REQUEST_BLOCK Srb)
         return TRUE;
     }
 
-    if (Srb->PathId != 0 || Srb->TargetId != 0 || Srb->Lun != 0)
+    if (Srb->PathId != 0 || Srb->TargetId != 0 || Srb->Lun >= UNITS)
     {
         CompleteSrb(Hw, Srb, SRB_STATUS_SELECTION_TIMEOUT);
         return TRUE;
@@ -355,7 +373,7 @@ StorestStartIo(PVOID Hw, PSCSI_REQUEST_BLOCK Srb)
                 Inquiry->DeviceType = DIRECT_ACCESS_DEVICE;
                 Inquiry->ResponseDataFormat = 2;
                 Inquiry->AdditionalLength = 31;
-                RtlCopyMemory(Inquiry->VendorId, "NITROTST", 8);
+                RtlCopyMemory(Inquiry->VendorId, VENDOR_ID, 8);
                 RtlCopyMemory(Inquiry->ProductId, "STORAGE TEST    ", 16);
                 RtlCopyMemory(Inquiry->ProductRevisionLevel, "1.00", 4);
             }
@@ -363,6 +381,28 @@ StorestStartIo(PVOID Hw, PSCSI_REQUEST_BLOCK Srb)
             CompleteSrb(Hw, Srb, SRB_STATUS_SUCCESS);
             break;
         }
+
+#ifdef STOREST_TWO_UNITS
+        case SCSIOP_REPORT_LUNS:
+        {
+            /* The units, named the flat way: 8 bytes of header, then 8 bytes per unit */
+            PUCHAR Data = Srb->DataBuffer;
+            ULONG Length = Srb->DataTransferLength, Need = 8 + 8 * UNITS, i;
+
+            RtlZeroMemory(Data, Length);
+            if (Length < 8)
+            {
+                CompleteSrb(Hw, Srb, SRB_STATUS_INVALID_REQUEST);
+                break;
+            }
+            Data[3] = (UCHAR)(8 * UNITS);
+            for (i = 0; i < UNITS && 8 + 8 * (i + 1) <= Length; i++)
+                Data[8 + 8 * i + 1] = (UCHAR)i;
+            Srb->DataTransferLength = min(Length, Need);
+            CompleteSrb(Hw, Srb, (Length >= Need) ? SRB_STATUS_SUCCESS : SRB_STATUS_DATA_OVERRUN);
+            break;
+        }
+#endif
 
         case SCSIOP_READ_CAPACITY:
         {
@@ -394,7 +434,17 @@ StorestStartIo(PVOID Hw, PSCSI_REQUEST_BLOCK Srb)
 
             if (Cdb[0] == SCSIOP_READ)
             {
+#ifdef STOREST_TWO_UNITS
+                ULONG Sector, Byte;
+
+                /* The data tells which unit this request was started for */
+                for (Sector = 0; Sector < Count; Sector++)
+                    for (Byte = 0; Byte < 512; Byte++)
+                        ((PUCHAR)Srb->DataBuffer)[Sector * 512 + Byte] =
+                            STOREST_PATTERN(Srb->Lun, Lba + Sector, Byte);
+#else
                 RtlCopyMemory(Srb->DataBuffer, Ext->Ram + Lba * 512, Count * 512);
+#endif
                 if (Ext->LogCount < LOG_MAX)
                     NowTicks(Hw, &Ext->Log[Ext->LogCount++].Ticks, NULL);
             }
@@ -518,7 +568,10 @@ StorestFindAdapter(PVOID Hw, PVOID HwContext, PVOID BusInformation, PVOID LowerD
 
     Config->NumberOfBuses = 1;
     Config->MaximumNumberOfTargets = 1;
-    Config->MaximumNumberOfLogicalUnits = 1;
+    Config->MaximumNumberOfLogicalUnits = UNITS;
+#ifdef STOREST_TWO_UNITS
+    Config->MaxNumberOfIO = ADAPTER_LIMIT;
+#endif
     Config->MaximumTransferLength = 64 * 1024;
     Config->NumberOfPhysicalBreaks = 16;
     Config->ScatterGather = TRUE;
@@ -545,6 +598,7 @@ StorestInitialize(PVOID Hw)
     PVOID Ram = NULL;
 
     KeInitializeSpinLock(&Ext->Lock);
+    Ext->DelayMs = START_DELAY_MS;
     if (Ext->Ram == NULL &&
         StorPortAllocatePool(Hw, RAM_SECTORS * 512, 'tSTS', &Ram) != STOR_STATUS_SUCCESS)
         return FALSE;

@@ -57,25 +57,26 @@ SetDword(HKEY Key, PCWSTR Name, DWORD Value)
 
 static
 BOOL
-Install(void)
+Install(PCWSTR Name, PCWSTR EnumName)
 {
-    WCHAR Source[MAX_PATH], Destination[MAX_PATH], HardwareId[32];
+    WCHAR Source[MAX_PATH], Destination[MAX_PATH], HardwareId[32], Path[MAX_PATH];
     PWSTR Slash;
     HKEY Key;
     DEVINST Root;
 
     GetModuleFileNameW(NULL, Source, MAX_PATH);
     Slash = wcsrchr(Source, L'\\');
-    lstrcpyW(Slash + 1, L"storest.sys");
+    wsprintfW(Slash + 1, L"%ls.sys", Name);
     GetSystemDirectoryW(Destination, MAX_PATH);
-    lstrcatW(Destination, L"\\drivers\\storest.sys");
+    wsprintfW(Destination + lstrlenW(Destination), L"\\drivers\\%ls.sys", Name);
     if (!CopyFileW(Source, Destination, FALSE))
     {
         skip("Cannot copy %ls: %lu\n", Source, GetLastError());
         return FALSE;
     }
 
-    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, SERVICE_KEY, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, NULL) != ERROR_SUCCESS)
+    wsprintfW(Path, L"SYSTEM\\CurrentControlSet\\Services\\%ls", Name);
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, Path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, NULL) != ERROR_SUCCESS)
     {
         skip("Cannot create the service key\n");
         return FALSE;
@@ -83,20 +84,22 @@ Install(void)
     SetDword(Key, L"Type", 1);
     SetDword(Key, L"Start", 3);
     SetDword(Key, L"ErrorControl", 0);
-    SetString(Key, L"ImagePath", REG_EXPAND_SZ, L"system32\\drivers\\storest.sys");
+    wsprintfW(Path, L"system32\\drivers\\%ls.sys", Name);
+    SetString(Key, L"ImagePath", REG_EXPAND_SZ, Path);
     RegCloseKey(Key);
 
-    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, ENUM_ROOT_KEY L"\\STORTEST\\0000", 0, NULL, 0, KEY_ALL_ACCESS,
+    wsprintfW(Path, ENUM_ROOT_KEY L"\\%ls\\0000", EnumName);
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, Path, 0, NULL, 0, KEY_ALL_ACCESS,
                         NULL, &Key, NULL) != ERROR_SUCCESS)
     {
         skip("Cannot create the device key\n");
         return FALSE;
     }
     ZeroMemory(HardwareId, sizeof(HardwareId));
-    lstrcpyW(HardwareId, L"ROOT\\STORTEST");
+    wsprintfW(HardwareId, L"ROOT\\%ls", EnumName);
     RegSetValueExW(Key, L"HardwareID", 0, REG_MULTI_SZ, (const BYTE *)HardwareId,
                    (lstrlenW(HardwareId) + 2) * sizeof(WCHAR));
-    SetString(Key, L"Service", REG_SZ, L"storest");
+    SetString(Key, L"Service", REG_SZ, (PCWSTR)Name);
     SetString(Key, L"Class", REG_SZ, L"SCSIAdapter");
     SetString(Key, L"ClassGUID", REG_SZ, SCSI_CLASS_GUID);
     SetString(Key, L"DeviceDesc", REG_SZ, L"Storport test miniport");
@@ -414,7 +417,7 @@ START_TEST(StorportRoutines)
         Stage = atoi(Value);
 
     WriteRegistryValues();
-    if (!Install() || Stage < 2)
+    if (!Install(L"storest", L"STORTEST") || Stage < 2)
         return;
 
     Disk = FindDisk();
@@ -434,4 +437,124 @@ START_TEST(StorportRoutines)
     if (Stage >= 9) Test_Pause();
 
     CloseHandle(Disk);
+}
+
+/* The disks of the two-unit miniport, by unit number, waited for up to 30 s */
+static
+BOOL
+FindUnits(HANDLE Units[2])
+{
+    DWORD Start = GetTickCount();
+
+    Units[0] = Units[1] = INVALID_HANDLE_VALUE;
+    do
+    {
+        WCHAR Name[40];
+        ULONG Index;
+
+        for (Index = 0; Index < 32; Index++)
+        {
+            HANDLE File;
+            STORAGE_PROPERTY_QUERY Query = { StorageDeviceProperty, PropertyStandardQuery };
+            UCHAR Buffer[512];
+            SCSI_ADDRESS Address;
+            DWORD Returned;
+
+            wsprintfW(Name, L"\\\\.\\PhysicalDrive%lu", Index);
+            File = CreateFileW(Name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                               OPEN_EXISTING, FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, NULL);
+            if (File == INVALID_HANDLE_VALUE)
+                continue;
+            ZeroMemory(&Address, sizeof(Address));
+            if (DeviceIoControl(File, IOCTL_STORAGE_QUERY_PROPERTY, &Query, sizeof(Query), Buffer, sizeof(Buffer),
+                                &Returned, NULL) &&
+                DeviceIoControl(File, IOCTL_SCSI_GET_ADDRESS, NULL, 0, &Address, sizeof(Address), &Returned, NULL))
+            {
+                PSTORAGE_DEVICE_DESCRIPTOR Desc = (PSTORAGE_DEVICE_DESCRIPTOR)Buffer;
+
+                if (Desc->VendorIdOffset != 0 && !strncmp((PCSTR)Buffer + Desc->VendorIdOffset, "NITROTS2", 8) &&
+                    Address.Lun < 2 && Units[Address.Lun] == INVALID_HANDLE_VALUE)
+                {
+                    Units[Address.Lun] = File;
+                    continue;
+                }
+            }
+            CloseHandle(File);
+        }
+        if (Units[0] != INVALID_HANDLE_VALUE && Units[1] != INVALID_HANDLE_VALUE)
+            return TRUE;
+        Sleep(500);
+    } while (GetTickCount() - Start < 30000);
+
+    return FALSE;
+}
+
+/*
+ * Two units behind an adapter that takes one request at a time: while one read runs, the reads of
+ * both units wait on the adapter's list, and each one must reach the miniport with the address of
+ * its own unit, whichever unit's read completed before it.
+ */
+START_TEST(StorportFdoBlocked)
+{
+    enum { PER_UNIT = 8, ROUNDS = 2 };
+    HANDLE Units[2];
+    HANDLE Events[2 * PER_UNIT];
+    OVERLAPPED Ov[2 * PER_UNIT];
+    PUCHAR Buffer;
+    ULONG Round, i, Byte, Wrong = 0, Failed = 0;
+
+    if (!Install(L"storest2", L"STORTEST2"))
+        return;
+    if (!FindUnits(Units))
+    {
+        ok(0, "the two units of the test miniport did not appear\n");
+        return;
+    }
+
+    Buffer = VirtualAlloc(NULL, 2 * PER_UNIT * 4096, MEM_COMMIT, PAGE_READWRITE);
+    for (Round = 0; Round < ROUNDS; Round++)
+    {
+        FillMemory(Buffer, 2 * PER_UNIT * 4096, 0xEE);
+        /* Alternating units; the first read runs, the 15 after it wait for the adapter */
+        for (i = 0; i < 2 * PER_UNIT; i++)
+        {
+            ULONG Unit = i & 1;
+            ULONG Sector = 100 * Unit + 10 * Round + i / 2;
+
+            ZeroMemory(&Ov[i], sizeof(Ov[i]));
+            Ov[i].Offset = Sector * 512;
+            Ov[i].hEvent = Events[i] = CreateEventW(NULL, TRUE, FALSE, NULL);
+            ReadFile(Units[Unit], Buffer + i * 4096, 512, NULL, &Ov[i]);
+        }
+        ok(WaitForMultipleObjects(2 * PER_UNIT, Events, TRUE, 60000) == WAIT_OBJECT_0,
+           "the reads did not all complete\n");
+        for (i = 0; i < 2 * PER_UNIT; i++)
+        {
+            ULONG Unit = i & 1;
+            ULONG Sector = 100 * Unit + 10 * Round + i / 2;
+            DWORD Returned = 0;
+
+            if (!GetOverlappedResult(Units[Unit], &Ov[i], &Returned, FALSE) || Returned != 512)
+            {
+                Failed++;
+                continue;
+            }
+            for (Byte = 0; Byte < 512; Byte++)
+            {
+                if (Buffer[i * 4096 + Byte] != STOREST_PATTERN(Unit, Sector, Byte))
+                {
+                    Wrong++;
+                    trace("read %lu of unit %lu: byte %lu is 0x%02x, expected 0x%02x\n", i, Unit, Byte,
+                          Buffer[i * 4096 + Byte], STOREST_PATTERN(Unit, Sector, Byte));
+                    break;
+                }
+            }
+            CloseHandle(Events[i]);
+        }
+    }
+    ok(Failed == 0, "%lu reads failed\n", Failed);
+    ok(Wrong == 0, "%lu reads were started for another unit than the one they were sent to\n", Wrong);
+    VirtualFree(Buffer, 0, MEM_RELEASE);
+    CloseHandle(Units[0]);
+    CloseHandle(Units[1]);
 }

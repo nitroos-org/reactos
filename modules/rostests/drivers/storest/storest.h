@@ -20,6 +20,10 @@
 #define STOREST_STATE       9
 #define STOREST_STATE_DONE  10
 
+/* What a read of storest2 (two units) returns: byte Byte of sector Sector of unit Lun */
+#define STOREST_PATTERN(Lun, Sector, Byte) \
+    ((UCHAR)((((Lun) + 1) * 0x55) ^ ((Sector) * 7 + (Byte))))
+
 typedef struct _STOREST_CONTROL
 {
     ULONG Status[8];
