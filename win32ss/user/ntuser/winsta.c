@@ -251,7 +251,9 @@ IntWinStaObjectDelete(
     UserAssignmentUnlock((PVOID*)&WinSta->spklList);
     UserLeave();
 
-    RtlDestroyAtomTable(WinSta->AtomTable);
+    /* A window station whose creation failed before its atom table was made has none */
+    if (WinSta->AtomTable)
+        RtlDestroyAtomTable(WinSta->AtomTable);
 
     return STATUS_SUCCESS;
 }
