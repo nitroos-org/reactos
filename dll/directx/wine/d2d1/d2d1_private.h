@@ -53,6 +53,8 @@ enum d2d_shape_type
     D2D_SHAPE_TYPE_ARC_OUTLINE,
     D2D_SHAPE_TYPE_TRIANGLE,
     D2D_SHAPE_TYPE_CURVE,
+    /* Glyph runs from the atlas: quads with a position and a texture coordinate per vertex. */
+    D2D_SHAPE_TYPE_TEXT,
     D2D_SHAPE_TYPE_COUNT,
 };
 
@@ -69,6 +71,22 @@ enum d2d_batch_stream_type
 
 #define D2D_GLYPH_RUN_CACHE_ENTRIES 256
 #define D2D_GLYPH_RUN_CACHE_BYTES (4 * 1024 * 1024)
+
+/* One A8 texture per render target holds the opacity bitmaps of the cached
+ * glyph runs, in shelves. A run wider or taller than a quarter of it keeps a
+ * bitmap of its own. */
+#define D2D_GLYPH_ATLAS_WIDTH 2048
+#define D2D_GLYPH_ATLAS_HEIGHT 1024
+#define D2D_GLYPH_ATLAS_MAX_RUN_HEIGHT (D2D_GLYPH_ATLAS_HEIGHT / 4)
+#define D2D_GLYPH_ATLAS_SHELVES 128
+/* Glyph runs held back for one draw call. */
+#define D2D_TEXT_BATCH_RUNS 1024
+
+struct d2d_text_vertex
+{
+    D2D1_POINT_2F position;
+    D2D1_POINT_2F texcoord;
+};
 
 struct d2d_settings
 {
@@ -220,6 +238,8 @@ struct d2d_device_context
     ID3D11Buffer *vs_cb;
     ID3D11PixelShader *ps;
     ID3D11PixelShader *ps_solid;
+    /* The brush times the alpha of the glyph atlas at the vertex texture coordinate. */
+    ID3D11PixelShader *ps_text;
     ID3D11Buffer *ps_cb;
     ID3D11Buffer *ib;
     unsigned int vb_stride;
@@ -276,9 +296,14 @@ struct d2d_device_context
             size_t key_size;
             BYTE *key;
             IDWriteFontFace *font_face;
-            ID2D1Bitmap *bitmap; /* NULL for a run without pixels. */
+            /* A run in the atlas has no objects of its own: shelf is its shelf,
+             * atlas_rect where its pixels are, rect where it is drawn. */
+            ID2D1Bitmap *bitmap; /* NULL for a run without pixels or in the atlas. */
             ID2D1BitmapBrush *brush;
             ID2D1RectangleGeometry *geometry;
+            int shelf; /* -1 when not in the atlas. */
+            RECT atlas_rect;
+            D2D1_RECT_F rect;
             size_t bytes;
             UINT64 last_use;
         } entries[D2D_GLYPH_RUN_CACHE_ENTRIES];
@@ -286,9 +311,43 @@ struct d2d_device_context
         size_t bytes;
         UINT64 clock;
     } glyph_run_cache;
+
+    /* Rows of the atlas are given out as shelves of one height; a shelf is
+     * filled from the left and given back whole when its last run is gone.
+     * Space that was given back is written again only after the runs held
+     * back in text_batch have been drawn. */
+    struct d2d_glyph_atlas
+    {
+        struct d2d_bitmap *bitmap; /* Created on first use. */
+        ID2D1BitmapBrush *brush;
+        BOOL failed;
+        unsigned int bottom; /* The first row not in a shelf. */
+        unsigned int shelf_count;
+        struct d2d_glyph_atlas_shelf
+        {
+            unsigned int top, height;
+            unsigned int used; /* Columns given out, from the left. */
+            unsigned int runs;
+            UINT64 last_use;
+        } shelves[D2D_GLYPH_ATLAS_SHELVES];
+    } glyph_atlas;
+
+    /* Glyph runs from the atlas with one solid brush, held back until
+     * something else is drawn or the target is read. */
+    struct
+    {
+        size_t run_count;
+        struct d2d_text_vertex *vertices;
+        size_t vertices_size;
+        struct d2d_face *faces;
+        size_t faces_size;
+        struct d2d_vs_cb vs_cb;
+        struct d2d_ps_cb ps_cb;
+        ID2D1Brush *brush;
+    } text_batch;
 };
 
-void d2d_glyph_run_cache_cleanup(struct d2d_glyph_run_cache *cache);
+void d2d_glyph_run_cache_cleanup(struct d2d_device_context *context);
 
 HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *surface, IUnknown *outer_unknown,
         const struct d2d_device_context_ops *ops, const D2D1_RENDER_TARGET_PROPERTIES *desc,
@@ -705,6 +764,8 @@ struct d2d_device
     ID3D10Blob *precompiled_shape_vs[D2D_SHAPE_TYPE_COUNT];
     ID3D10Blob *precompiled_shape_ps;
     ID3D10Blob *precompiled_shape_ps_solid;
+    ID3D10Blob *precompiled_text_vs;
+    ID3D10Blob *precompiled_text_ps;
 
     struct d2d_indexed_objects shaders;
 };
