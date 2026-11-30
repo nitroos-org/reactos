@@ -187,8 +187,158 @@ Cleanup:
     NtClose(Context.RegisteredEvent);
 }
 
+/*
+ * The process rounds run in a child process (this program with "child PREFIX"): a thread that
+ * registered a termination port ends itself; with the PsDbgExitReentryProcess name a Debug
+ * kernel ends the child's process from inside that exit (NtTerminateProcess on the current
+ * process, the call of ExitProcess and of the unhandled exception filter). The call returns
+ * there, so it must leave the process object with the references it found: the parent
+ * compares the child's process object with that of a child that ended normally.
+ */
+#define CHILD_DONE 0x600D
+
+static
+int
+RunChild(
+    _In_ PCSTR Prefix)
+{
+    WCHAR NameBuffer[64];
+    TEST_CONTEXT Context;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE ConnectionPort, ServerPort, Thread;
+    TEST_MESSAGE Message;
+
+    RtlZeroMemory(&Context, sizeof(Context));
+    StringCchPrintfW(NameBuffer, RTL_NUMBER_OF(NameBuffer), L"\\%S%lu", Prefix, GetCurrentProcessId());
+    RtlInitUnicodeString(&Context.Name, NameBuffer);
+
+    if (!NT_SUCCESS(NtCreateEvent(&Context.RegisteredEvent, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE)))
+        return 1;
+    InitializeObjectAttributes(&ObjectAttributes, &Context.Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(NtCreatePort(&ConnectionPort, &ObjectAttributes, 0, sizeof(TEST_MESSAGE), 0)))
+        return 2;
+    if (!NT_SUCCESS(RtlCreateUserThread(NtCurrentProcess(), NULL, FALSE, 0, 0, 0, ClientThread, &Context,
+                                        &Thread, NULL)))
+        return 3;
+    RtlZeroMemory(&Message, sizeof(Message));
+    if (!NT_SUCCESS(NtListenPort(ConnectionPort, &Message.Header)))
+        return 4;
+    if (!NT_SUCCESS(NtAcceptConnectPort(&ServerPort, NULL, &Message.Header, TRUE, NULL, NULL)))
+        return 5;
+    if (!NT_SUCCESS(NtCompleteConnectPort(ServerPort)))
+        return 6;
+
+    /* With the marker name the process ends from inside the exit of the thread, this thread too */
+    if (WaitForSingleObject(Thread, TEST_WAIT_MS) != WAIT_OBJECT_0)
+        return 7;
+    if (!NT_SUCCESS(Context.ConnectStatus) || !NT_SUCCESS(Context.RegisterStatus))
+        return 8;
+    return CHILD_DONE;
+}
+
+static
+VOID
+WaitForStableCount(
+    _In_ HANDLE Handle,
+    _Out_ PULONG Count)
+{
+    ULONG Last = 0, Now, Same = 0, Tries;
+
+    /* The thread objects and CSR's handle go a little after the process ended */
+    *Count = 0;
+    for (Tries = 0; Tries < 100; Tries++)
+    {
+        if (!GetPointerCount(Handle, &Now))
+            return;
+        if (Tries && (Now == Last))
+        {
+            if (++Same >= 10)
+                break;
+        }
+        else
+        {
+            Same = 0;
+        }
+        Last = Now;
+        Sleep(100);
+    }
+    *Count = Last;
+}
+
+static
+VOID
+TestTerminateProcessFromExit(
+    _In_ PCSTR Prefix,
+    _In_ DWORD ExpectedExitCode,
+    _Out_opt_ PULONG FinalCount)
+{
+    WCHAR FileName[MAX_PATH];
+    WCHAR CommandLine[MAX_PATH + 96];
+    STARTUPINFOW StartupInfo;
+    PROCESS_INFORMATION ProcessInfo;
+    DWORD ExitCode = 0xFFFFFFFF;
+    ULONG Count;
+
+    if (FinalCount)
+        *FinalCount = 0;
+    GetModuleFileNameW(NULL, FileName, _countof(FileName));
+    StringCbPrintfW(CommandLine, sizeof(CommandLine), L"\"%ls\" NtRegisterThreadTerminatePort child %S",
+                    FileName, Prefix);
+    RtlZeroMemory(&StartupInfo, sizeof(StartupInfo));
+    StartupInfo.cb = sizeof(StartupInfo);
+    if (!CreateProcessW(FileName, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
+    {
+        ok(0, "%s: CreateProcess failed with %lu\n", Prefix, GetLastError());
+        return;
+    }
+    CloseHandle(ProcessInfo.hThread);
+    if (WaitForSingleObject(ProcessInfo.hProcess, 30000) != WAIT_OBJECT_0)
+    {
+        ok(0, "%s: the child did not end\n", Prefix);
+        TerminateProcess(ProcessInfo.hProcess, 0xDEAD);
+        WaitForSingleObject(ProcessInfo.hProcess, 10000);
+    }
+    GetExitCodeProcess(ProcessInfo.hProcess, &ExitCode);
+    if (ExpectedExitCode == CHILD_DONE)
+    {
+        ok(ExitCode == CHILD_DONE, "%s: child exit code 0x%lx\n", Prefix, ExitCode);
+    }
+    else
+    {
+        /* A Debug kernel ends the child from inside the exit with its status; a Release kernel has
+           no marker names, and the child ends normally */
+        ok((ExitCode == ExpectedExitCode) || (ExitCode == CHILD_DONE), "%s: child exit code 0x%lx\n",
+           Prefix, ExitCode);
+        trace("%s: child exit code 0x%lx (%s)\n", Prefix, ExitCode,
+              (ExitCode == ExpectedExitCode) ? "ended from inside the exit of a thread" : "ended normally");
+    }
+
+    /* Only this handle's reference is left once the child's threads are gone */
+    WaitForStableCount(ProcessInfo.hProcess, &Count);
+    ok(Count >= 1, "%s: %lu references on the ended process with a handle open\n", Prefix, Count);
+    if (FinalCount)
+        *FinalCount = Count;
+    CloseHandle(ProcessInfo.hProcess);
+}
+
 START_TEST(NtRegisterThreadTerminatePort)
 {
+    char **argv;
+    int argc;
+    ULONG Normal, FromExit;
+
+    argc = winetest_get_mainargs(&argv);
+    if ((argc >= 4) && !strcmp(argv[2], "child"))
+    {
+        ExitProcess(RunChild(argv[3]));
+        return;
+    }
+
     TestTerminatePort(L"NtdllApitestTerminatePort");
     TestTerminatePort(L"PsDbgExitReentry");
+
+    TestTerminateProcessFromExit("NtdllApitestTerminatePort", CHILD_DONE, &Normal);
+    TestTerminateProcessFromExit("PsDbgExitReentryProcess", 0x0EE7DEAD, &FromExit);
+    ok(FromExit == Normal, "References on an ended process: %lu after a normal end, %lu after the end from inside "
+       "the exit of a thread\n", Normal, FromExit);
 }
