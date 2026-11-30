@@ -108,6 +108,10 @@ DWORD _RpcCloseHandle(
     RemoveEntryList(&lpWlanSvcHandle->WlanSvcHandleListEntry);
     HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
 
+    /* The handle is in/out: clearing it ends the context of the RPC runtime. Left as it was, the runtime kept a pointer
+       to the freed entry, and a handle that another client gets later at the same place was also this client's. */
+    *phClientHandle = NULL;
+
     return ERROR_SUCCESS;
 }
 
