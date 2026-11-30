@@ -91,6 +91,7 @@ GetTempFileNameW(IN LPCWSTR lpPathName,
     UINT ID, Num = 0;
     UCHAR IDString[5];
     WCHAR * TempFileName;
+    WCHAR * NumberStart;
     BASE_API_MESSAGE ApiMessage;
     PBASE_GET_TEMP_FILE GetTempFile = &ApiMessage.Data.GetTempFileRequest;
     DWORD FileAttributes, LastError;
@@ -151,6 +152,7 @@ GetTempFileNameW(IN LPCWSTR lpPathName,
     TempFileName = lpTempFileName + PathNameString.Length / sizeof(WCHAR);
     memmove(TempFileName, PrefixString.Buffer, PrefixString.Length);
     TempFileName += PrefixString.Length / sizeof(WCHAR);
+    NumberStart = TempFileName;
 
     /* Then, generate filename */
     do
@@ -175,7 +177,8 @@ GetTempFileNameW(IN LPCWSTR lpPathName,
             ID = uUnique;
         }
 
-        /* Convert that ID to wchar */
+        /* Convert that ID to wchar, in place of the number of the previous try */
+        TempFileName = NumberStart;
         RtlIntegerToChar(ID, 0x10, sizeof(IDString), (PCHAR)IDString);
         Let = IDString;
         do
