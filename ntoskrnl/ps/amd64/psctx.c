@@ -131,6 +131,174 @@ PspWow64InLayerCode(const WOW64_CPU_STATE *Cpu, ULONG64 Rip)
     return FALSE;
 }
 
+/* Where a thread interrupted in 64-bit mode is in the sequences of wow64cpu that a context request
+ * completes or restarts instead of refusing (wow64.h, WOW64_CPU_SEQUENCES) */
+#define PSP_WOW64_ELSEWHERE         0
+#define PSP_WOW64_ENTRY             1   /* gate or entry: about to run the gate */
+#define PSP_WOW64_SERVICE_RESULT    2   /* service return, the result not stored yet */
+#define PSP_WOW64_SERVICE_RETURN    3   /* service return, loading the CPU area */
+#define PSP_WOW64_RETURN            4   /* general return, loading the CPU area */
+#define PSP_WOW64_SAVE_FP           5   /* the FXSAVE of a service */
+
+/* The kernel's copy of the sequences (wow64seq.S, from wow64cpuseq.inc), as data */
+extern const UCHAR PspWow64SeqEntry[], PspWow64SeqServiceResult[], PspWow64SeqServiceCommit[];
+extern const UCHAR PspWow64SeqReturn[], PspWow64SeqSaveFp[], PspWow64SeqSaveFpEnd[], PspWow64SeqEnd[];
+
+/* Where the parts of a matched sequence are in the thread's process. Every address here is the
+ * process's, checked to be a user address and to hold the kernel's copy of the code. */
+typedef struct
+{
+    ULONG64 Gate, Gate64, Gate64End, Entry, EntryCommit;
+    ULONG64 ServiceReturn, ServiceCommit, ServiceReturnEnd, Return, ReturnEnd, SaveFp, SaveFpEnd;
+} PSP_WOW64_PARTS;
+
+/* Whether the process's code at Address is Length bytes equal to Code (Address a user address: the
+ * caller's SEH covers a fault) */
+static BOOLEAN
+PspWow64CodeIs(ULONG64 Address, const UCHAR *Code, SIZE_T Length)
+{
+    if (Address > (ULONG_PTR)MmHighestUserAddress - Length) return FALSE;
+    ProbeForRead((PVOID)(ULONG_PTR)Address, Length, 1);
+    return RtlCompareMemory((PVOID)(ULONG_PTR)Address, Code, Length) == Length;
+}
+
+/* The gate page (Wow64CpuInitialize): 32-bit code "jmp far [Gate + 32]" with the far pointer
+ * Gate + 16:0x33 there, then the 64-bit "mov r11, Entry; jmp r11" at Gate + 16 */
+static BOOLEAN
+PspWow64GateIs(ULONG64 Gate, ULONG64 Entry)
+{
+    UCHAR Code[38];
+    ULONG Far;
+    ULONG64 Target;
+
+    if (Gate > MAXULONG - sizeof(Code)) return FALSE;
+    ProbeForRead((PVOID)(ULONG_PTR)Gate, sizeof(Code), 1);
+    RtlCopyMemory(Code, (PVOID)(ULONG_PTR)Gate, sizeof(Code));
+    RtlCopyMemory(&Far, Code + 2, sizeof(Far));
+    if (Code[0] != 0xff || Code[1] != 0x2d || Far != Gate + 32) return FALSE;
+    RtlCopyMemory(&Far, Code + 32, sizeof(Far));
+    if (Far != Gate + 16 || Code[36] != 0x33 || Code[37] != 0) return FALSE;
+    RtlCopyMemory(&Target, Code + 18, sizeof(Target));
+    return Code[16] == 0x49 && Code[17] == 0xbb && Target == Entry &&
+           Code[26] == 0x41 && Code[27] == 0xff && Code[28] == 0xe3;
+}
+
+/* Which part, if any, of the published sequences the thread is in. The table is the process's data,
+ * which its other threads can change at any time: until one table has checked out it is read once per
+ * request into a copy on this kernel stack; the first table whose code all equals the kernel's copy is
+ * copied into the process's WOW64_PROCESS (kernel memory) and used from then on, whatever the process
+ * writes to its table later. A part counts only when the code at its addresses is the kernel's copy, at
+ * each request (for the entry also a gate that jumps to it, which a write moves the thread back to).
+ * Anything else is PSP_WOW64_ELSEWHERE, which keeps the STATUS_RETRY of before. The code is the
+ * process's own and other threads can change it after the check: then the thread runs what they wrote,
+ * as it would anyway; a request moves it only to an address checked here, a user address of its
+ * process. */
+static ULONG
+PspWow64SequenceUnsafe(const WOW64_CPU_STATE *Cpu, PKTRAP_FRAME Trap, PSP_WOW64_PARTS *Parts)
+{
+    const WOW64_LAYER_CODE *Layer;
+    WOW64_CPU_SEQUENCES Table;
+    const ULONG64 Rip = Trap->Rip;
+    const SIZE_T Entry = PspWow64SeqServiceResult - PspWow64SeqEntry;
+    const SIZE_T Result = PspWow64SeqServiceCommit - PspWow64SeqServiceResult;
+    const SIZE_T Commit = PspWow64SeqReturn - PspWow64SeqServiceCommit;
+    const SIZE_T Return = PspWow64SeqSaveFp - PspWow64SeqReturn;
+    const SIZE_T SaveFp = PspWow64SeqEnd - PspWow64SeqSaveFp; /* with its end and the RET */
+    const SIZE_T SaveFpEnd = PspWow64SeqSaveFpEnd - PspWow64SeqSaveFp;
+
+    PWOW64_PROCESS Wow64 = PsGetCurrentProcess()->Wow64Process;
+    BOOLEAN Known = FALSE;
+
+    C_ASSERT(sizeof(Table) == sizeof(Wow64->Sequences));
+    /* Only an interrupt stops the thread between two of those instructions; an exception there
+     * is being dispatched with the frame as it is (and a system call cannot come from there) */
+    if (Trap->ExceptionActive != 0 || !Wow64) return PSP_WOW64_ELSEWHERE;
+    if (InterlockedCompareExchange(&Wow64->SequencesState, 2, 2) == 2)
+    {
+        /* Taken from the process's table before, when all of it checked out */
+        RtlCopyMemory(&Table, Wow64->Sequences, sizeof(Table));
+        Known = TRUE;
+    }
+    else
+    {
+        Layer = *(const WOW64_LAYER_CODE * volatile *)&Cpu->LayerCode;
+        if (!Layer) return PSP_WOW64_ELSEWHERE;
+        ProbeForRead(Layer, sizeof(*Layer), sizeof(ULONG64));
+        RtlCopyMemory(&Table, (const VOID *)&Layer->Sequences, sizeof(Table));
+    }
+    /* Sizes from the kernel's copy, each part a user range (no wrap) */
+    if (Table.Entry > (ULONG_PTR)MmHighestUserAddress - Entry ||
+        Table.ServiceReturn > (ULONG_PTR)MmHighestUserAddress - (Result + Commit) ||
+        Table.Return > (ULONG_PTR)MmHighestUserAddress - Return ||
+        Table.SaveFp > (ULONG_PTR)MmHighestUserAddress - SaveFp ||
+        Table.Gate > MAXULONG - 64)
+        return PSP_WOW64_ELSEWHERE;
+    Parts->Gate = Table.Gate;
+    Parts->Gate64 = Table.Gate + 16;
+    Parts->Gate64End = Table.Gate + 29;
+    Parts->Entry = Table.Entry;
+    Parts->EntryCommit = Table.Entry + Entry;
+    Parts->ServiceReturn = Table.ServiceReturn;
+    Parts->ServiceCommit = Table.ServiceReturn + Result;
+    Parts->ServiceReturnEnd = Parts->ServiceCommit + Commit;
+    Parts->Return = Table.Return;
+    Parts->ReturnEnd = Table.Return + Return;
+    Parts->SaveFp = Table.SaveFp;
+    Parts->SaveFpEnd = Table.SaveFp + SaveFpEnd;
+
+    /* The first table whose code all checks out is the process's from then on */
+    if (!Known &&
+        PspWow64GateIs(Parts->Gate, Parts->Entry) &&
+        PspWow64CodeIs(Parts->Entry, PspWow64SeqEntry, Entry) &&
+        PspWow64CodeIs(Parts->ServiceReturn, PspWow64SeqServiceResult, Result + Commit) &&
+        PspWow64CodeIs(Parts->Return, PspWow64SeqReturn, Return) &&
+        PspWow64CodeIs(Parts->SaveFp, PspWow64SeqSaveFp, SaveFp) &&
+        InterlockedCompareExchange(&Wow64->SequencesState, 1, 0) == 0)
+    {
+        RtlCopyMemory(Wow64->Sequences, &Table, sizeof(Table));
+        InterlockedExchange(&Wow64->SequencesState, 2);
+    }
+
+    if ((Rip >= Parts->Gate64 && Rip < Parts->Gate64End) || (Rip >= Parts->Entry && Rip < Parts->EntryCommit))
+    {
+        if (PspWow64GateIs(Parts->Gate, Parts->Entry) && PspWow64CodeIs(Parts->Entry, PspWow64SeqEntry, Entry))
+            return PSP_WOW64_ENTRY;
+    }
+    else if (Rip >= Parts->ServiceReturn && Rip < Parts->ServiceReturnEnd)
+    {
+        if (PspWow64CodeIs(Parts->ServiceReturn, PspWow64SeqServiceResult, Result + Commit))
+            return (Rip < Parts->ServiceCommit) ? PSP_WOW64_SERVICE_RESULT : PSP_WOW64_SERVICE_RETURN;
+    }
+    else if (Rip >= Parts->Return && Rip < Parts->ReturnEnd)
+    {
+        if (PspWow64CodeIs(Parts->Return, PspWow64SeqReturn, Return)) return PSP_WOW64_RETURN;
+    }
+    else if (Rip >= Parts->SaveFp && Rip < Parts->SaveFp + SaveFp - 1)
+    {
+        /* Up to the RET: at the end the save is complete and InTransition is still set */
+        if (PspWow64CodeIs(Parts->SaveFp, PspWow64SeqSaveFp, SaveFp)) return PSP_WOW64_SAVE_FP;
+    }
+    return PSP_WOW64_ELSEWHERE;
+}
+
+/* A table or code the kernel cannot read is no match either */
+static ULONG
+PspWow64Sequence(const WOW64_CPU_STATE *Cpu, PKTRAP_FRAME Trap, PSP_WOW64_PARTS *Parts)
+{
+    ULONG Part;
+
+    _SEH2_TRY
+    {
+        Part = PspWow64SequenceUnsafe(Cpu, Trap, Parts);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Part = PSP_WOW64_ELSEWHERE;
+    }
+    _SEH2_END;
+    return Part;
+}
+
 static VOID NTAPI
 PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
                    PVOID *Argument1, PVOID *Argument2)
@@ -140,10 +308,12 @@ PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
     PCONTEXT Native = &Request->Native;
     WOW64_CONTEXT *Original = &Request->Original;
     WOW64_CPU_STATE *Cpu;
+    PSP_WOW64_PARTS Sequences;
     PTEB Teb = PsGetCurrentThread()->Tcb.Teb;
-    ULONG Flags = Request->Context.ContextFlags, Active = 0;
+    ULONG Flags = Request->Context.ContextFlags, Active = 0, Part = PSP_WOW64_ELSEWHERE;
 
     *Original = Request->Context;
+    RtlZeroMemory(&Sequences, sizeof(Sequences));
     UNREFERENCED_PARAMETER(Routine);
     UNREFERENCED_PARAMETER(NormalContext);
     UNREFERENCED_PARAMETER(Argument1);
@@ -170,6 +340,11 @@ PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
             Active = PS_CONTEXT_SERVICE_ACTIVE;
         else if (Trap->ExceptionActive == 2 || Trap->SegCs != (KGDT64_R3_CMCODE | RPL_MASK))
             Active = PS_CONTEXT_EXCEPTION_ACTIVE;
+        if (Trap->SegCs != (KGDT64_R3_CMCODE | RPL_MASK) && Cpu)
+        {
+            ProbeForRead(Cpu, sizeof(*Cpu), 16);
+            Part = PspWow64Sequence(Cpu, Trap, &Sequences);
+        }
         if (Trap->SegCs == (KGDT64_R3_CMCODE | RPL_MASK))
         {
             if (Request->Set)
@@ -179,26 +354,69 @@ PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
             }
             else Wow64NativeToContext(&Request->Context, Native);
         }
+        else if (Cpu && Part == PSP_WOW64_ENTRY)
+        {
+            /* In the gate or the entry nothing the guest can see has changed: the thread is about to run
+             * the gate, in 32-bit code, with its live registers and its ESP (in R10 after the entry's first
+             * instruction). A write moves it back there, so it runs the system call with what was set. */
+            if (Trap->Rip != Sequences.Entry &&
+                !(Trap->Rip >= Sequences.Gate64 && Trap->Rip < Sequences.Gate64End))
+                Native->Rsp = Native->R10;
+            Native->Rsp &= MAXULONG;
+            Native->Rip = Sequences.Gate;
+            Native->SegCs = KGDT64_R3_CMCODE | RPL_MASK;
+            Native->SegSs = KGDT64_R3_DATA | RPL_MASK;
+            /* The data selectors the guest runs with (Wow64CpuToContext) */
+            Native->SegDs = Native->SegEs = Native->SegGs = KGDT64_R3_DATA | RPL_MASK;
+            Native->SegFs = KGDT64_R3_CMTEB | RPL_MASK;
+            /* (Only an interrupt stops it there: no kernel entry to report) */
+            Active = 0;
+            if (Request->Set)
+            {
+                Wow64ContextToNative(Native, &Request->Context);
+                Native->ContextFlags |= CONTEXT_CONTROL;
+                KiSetTrapContext(Trap, Native, UserMode);
+            }
+            else Wow64NativeToContext(&Request->Context, Native);
+        }
         else if (Cpu)
         {
-            ProbeForRead(Cpu, sizeof(*Cpu), 16);
+            BOOLEAN FpSaved, EaxChanged, KeepResult = FALSE;
+            ULONG OldEax = 0, Result = 0;
+            /* Read once: the general return loads the whole area, whatever FpSaved says */
+            FpSaved = *(volatile BOOLEAN *)&Cpu->FpSaved || Part == PSP_WOW64_RETURN;
+            EaxChanged = *(volatile BOOLEAN *)&Cpu->ContextEaxChanged;
             /* The target cannot progress while its special APC runs. A
              * suspended caller must resume and retry to leave the gate. */
-            if (Cpu->InTransition && PspWow64InLayerCode(Cpu, Trap->Rip)) ExRaiseStatus(STATUS_RETRY);
+            if (Part == PSP_WOW64_ELSEWHERE && Cpu->InTransition && PspWow64InLayerCode(Cpu, Trap->Rip))
+                ExRaiseStatus(STATUS_RETRY);
             if (Request->Set)
             {
                 ProbeForWrite(Cpu, sizeof(*Cpu), 16);
+                /* What the thread would have done before this point of its sequence: store the
+                 * service's result, or save the x87/SSE registers */
+                OldEax = Cpu->Eax;
+                if (Part == PSP_WOW64_SERVICE_RESULT && !EaxChanged) Cpu->Eax = (ULONG)Native->Rax;
+                if (Part == PSP_WOW64_SAVE_FP && !FpSaved)
+                {
+                    RtlCopyMemory(Cpu->ExtendedRegisters, &Native->FltSave, 512);
+                    Cpu->FpSaved = FpSaved = TRUE;
+                }
                 /* A get/set round trip must not replace the eventual service
                  * result with its entry service number. Keep explicit edits
-                 * sticky across later round trips in this same service. */
+                 * sticky across later round trips in this same service. Before the
+                 * result is stored, a read could also have shown the entry's Eax:
+                 * written back, it keeps the result stored above. */
+                KeepResult = (Part == PSP_WOW64_SERVICE_RESULT && !EaxChanged && Request->Context.Eax == OldEax);
+                Result = Cpu->Eax;
                 if ((Flags & (WOW64_CONTEXT_INTEGER & ~WOW64_CONTEXT_i386)) &&
-                    Request->Context.Eax != Cpu->Eax)
+                    Request->Context.Eax != Cpu->Eax && !KeepResult)
                     Cpu->ContextEaxChanged = TRUE;
                 /* A write of the x87/SSE registers lands in the area, which the return then loads whole. In a
                  * plain service the area holds only XMM0-XMM5: bring the rest of it to the thread's current state
                  * first, or a write of the x87 registers alone would load stale XMM6-XMM15. */
-                if (!Cpu->FpSaved && (Flags & ((WOW64_CONTEXT_FLOATING_POINT | WOW64_CONTEXT_EXTENDED_REGISTERS) &
-                                               ~WOW64_CONTEXT_i386)))
+                if (!FpSaved && (Flags & ((WOW64_CONTEXT_FLOATING_POINT | WOW64_CONTEXT_EXTENDED_REGISTERS) &
+                                          ~WOW64_CONTEXT_i386)))
                 {
                     UCHAR Xmm[6 * 16];
                     RtlCopyMemory(Xmm, Cpu->ExtendedRegisters + 160, sizeof(Xmm));
@@ -206,6 +424,7 @@ PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
                     RtlCopyMemory(Cpu->ExtendedRegisters + 160, Xmm, sizeof(Xmm));
                 }
                 Wow64ContextToCpu(Cpu, &Request->Context);
+                if (KeepResult) Cpu->Eax = Result;
                 /* Hardware debug state also governs the next guest return. */
                 if (Flags & (WOW64_CONTEXT_DEBUG_REGISTERS & ~WOW64_CONTEXT_i386))
                 {
@@ -213,14 +432,34 @@ PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
                     Wow64ContextToNative(Native, Original);
                     KiSetTrapContext(Trap, Native, UserMode);
                 }
+                /* A return has loaded part of the area already: it starts again with R11 the area (and
+                 * InTransition set, which the part skipped may not have done yet). The save is complete:
+                 * the thread goes on at its end, with RCX the area. */
+                if (Part == PSP_WOW64_SERVICE_RESULT || Part == PSP_WOW64_SERVICE_RETURN)
+                {
+                    Cpu->InTransition = 1;
+                    Trap->Rip = Sequences.ServiceCommit;
+                    Trap->R11 = (ULONG_PTR)Cpu;
+                }
+                else if (Part == PSP_WOW64_RETURN)
+                {
+                    Trap->Rip = Sequences.Return;
+                    Trap->R11 = (ULONG_PTR)Cpu;
+                }
+                else if (Part == PSP_WOW64_SAVE_FP)
+                {
+                    Trap->Rip = Sequences.SaveFpEnd;
+                    Trap->Rcx = (ULONG_PTR)Cpu;
+                }
             }
             else
             {
-                ProbeForRead(Cpu, sizeof(*Cpu), 16);
                 Wow64CpuToContext(&Request->Context, Cpu);
+                /* The result the return is about to store */
+                if (Part == PSP_WOW64_SERVICE_RESULT && !EaxChanged) Request->Context.Eax = (ULONG)Native->Rax;
                 /* A plain service keeps the guest's x87/SSE registers where they are: the thread's
                  * current state, captured above, is the guest's */
-                if (!Cpu->FpSaved)
+                if (!FpSaved)
                 {
                     /* (XMM0-XMM5 the service entry saved: the native code may have used them since) */
                     RtlCopyMemory(Request->Context.ExtendedRegisters, &Native->FltSave, 512);

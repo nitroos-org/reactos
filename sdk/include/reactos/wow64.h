@@ -72,9 +72,34 @@ static __inline BOOLEAN Wow64SelectorDescriptor(ULONG Selector, ULONG TebBase, U
  * there; anywhere else it runs 64-bit code its guest entered with a far
  * transfer, and the saved state is the guest's last known context. */
 #define WOW64_LAYER_RANGES 5
+
+/* Where the instruction sequences of wow64cpu (sdk/include/reactos/wow64cpuseq.inc) are, which a
+ * context request completes or restarts instead of refusing. Data of the process, so the kernel
+ * trusts none of it: it reads the table into its own copy (once per request, until a table whose code
+ * all checks out is kept for the process: later changes are not seen), and acts on a part only when
+ * the code there is byte for byte its own copy of the sequence (and the gate's code jumps to that
+ * Entry); anything else gets STATUS_RETRY as before. The parts, with the kernel's lengths:
+ * - the gate's 64-bit part and Entry up to its end: the system call entry before InTransition is
+ *   cleared. Nothing the guest can see has changed yet (its registers and flags are live, its ESP
+ *   is in R10 after the first instruction of Entry): the request treats the thread as about to run
+ *   the gate (Gate, 32-bit code) and a write moves it back there.
+ * - ServiceReturn: the service's result (RAX) is not in Eax yet unless a context write changed Eax;
+ *   then the common return and Return, the general return, which load everything from the CPU
+ *   area. A write lands in the area and restarts the return after the result, or Return, with R11
+ *   the area.
+ * - SaveFp: the FXSAVE of a service that can change the guest's x87/SSE registers. A write completes
+ *   it first and moves the thread to the end of the save.
+ * Where a part changes the saved state before it is complete (the result, the save), it sets
+ * InTransition first, so that a request that does not recognize it refuses as before. */
+typedef struct _WOW64_CPU_SEQUENCES
+{
+    ULONG64 Gate, Entry, ServiceReturn, Return, SaveFp;
+} WOW64_CPU_SEQUENCES;
+
 typedef struct _WOW64_LAYER_CODE
 {
     struct { ULONG64 Start, End; } Range[WOW64_LAYER_RANGES];
+    WOW64_CPU_SEQUENCES Sequences;
 } WOW64_LAYER_CODE;
 
 typedef struct DECLSPEC_ALIGN(16) _WOW64_CPU_STATE
@@ -126,10 +151,17 @@ C_ASSERT(FIELD_OFFSET(WOW64_CPU_STATE, InTransition) == 52);
 C_ASSERT(FIELD_OFFSET(WOW64_CPU_STATE, FpSaved) == 57);
 C_ASSERT(FIELD_OFFSET(WOW64_CPU_STATE, GuestReturn) == 58);
 C_ASSERT(FIELD_OFFSET(WOW64_CPU_STATE, ExtendedRegisters) == 64);
+#ifdef _WIN64
+/* kernel32_apitest SuspendedSyscallContext (a 32-bit program) changes it in its own threads */
+C_ASSERT(FIELD_OFFSET(WOW64_CPU_STATE, LayerCode) == 624);
+C_ASSERT(FIELD_OFFSET(WOW64_LAYER_CODE, Sequences) == 80);
+#endif
 
 typedef NTSTATUS (NTAPI *WOW64_SERVICE)(ULONG Number, ULONG *Arguments);
 NTSTATUS NTAPI Wow64CpuInitialize(WOW64_SERVICE Service, PVOID *Gate);
 DECLSPEC_NORETURN VOID NTAPI Wow64CpuRun(WOW64_CPU_STATE *State);
+VOID NTAPI Wow64CpuGetSequences(PVOID Gate, WOW64_CPU_SEQUENCES *Sequences);
+VOID NTAPI Wow64CpuSaveFp(WOW64_CPU_STATE *State);
 VOID NTAPI Wow64LdrpInitialize(PCONTEXT Context, BOOLEAN ProcessStartup);
 
 NTSTATUS NTAPI Wow64WinInitialize(PVOID Dispatcher);

@@ -17,6 +17,11 @@ typedef struct _WOW64_PROCESS
     PVOID Peb;
     /* The i386 ntdll view PspMapSystemDll32 mapped at its preferred base, or NULL */
     PVOID Ntdll32;
+    /* Where the wow64cpu sequences are that context requests complete or restart (ps/amd64/psctx.c):
+     * copied from the process's table once, by the first request that found all of their code equal to
+     * the kernel's copy; later changes of the table are not seen. 0 not known, 1 being stored, 2 known. */
+    volatile LONG SequencesState;
+    ULONG64 Sequences[5];
 } WOW64_PROCESS, *PWOW64_PROCESS;
 
 typedef struct _KPROFILE_SOURCE_OBJECT
