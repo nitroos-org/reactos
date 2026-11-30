@@ -174,6 +174,7 @@ list(APPEND SOURCE
     NtQuerySystemProcessInformationTail.c
     NtQueryValueKey.c
     NtRegistryServices.c
+    NtRegisterThreadTerminatePort.c
     NtQueryVirtualMemory.c
     NtQueryVirtualMemoryRegion.c
     NtQueryVolumeInformationFile.c
