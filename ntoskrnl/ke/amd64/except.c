@@ -100,6 +100,21 @@ KeInitExceptions(VOID)
     __lidt(&KiIdtDescriptor.Limit);
 }
 
+/* Leaves the guarded region of a user mode exception dispatch: the requests held off run here, with interrupts
+   enabled; the interrupt state is the caller's again afterwards */
+static
+VOID
+KiLeaveDispatchRegion(VOID)
+{
+    BOOLEAN Disabled = !(__readeflags() & EFLAGS_INTERRUPT_MASK);
+
+    if (Disabled) _enable();
+    KeLeaveGuardedRegion();
+    if (Disabled) _disable();
+}
+
+/* Called inside the guarded region KiDispatchException enters for a first-chance user mode exception; leaves it
+   once the trap frame is the dispatcher's (TRUE), keeps it on failure (FALSE) */
 static
 BOOLEAN
 KiDispatchExceptionToUser(
@@ -259,7 +274,8 @@ DispatchToUser:
     if (HaveXState)
         KiFreeXStateContext(&XState);
 
-    /* Now set the two params for the user-mode dispatcher */
+    /* Now set the two params for the user-mode dispatcher. Context requests (special kernel APCs) are held off by the
+       caller until the frame is complete: they read or write the interrupted context before or this frame after. */
     TrapFrame->Rcx = (ULONG64)&UserStack->ExceptionRecord;
     TrapFrame->Rdx = (ULONG64)&UserStack->Context;
 
@@ -281,6 +297,9 @@ DispatchToUser:
        TF, and NtContinue gives it back to the interrupted code. Otherwise a single-step
        exception (or a trap with TF set) traps again in KiUserExceptionDispatcher, for ever. */
     TrapFrame->EFlags &= ~EFLAGS_TF;
+
+    /* The frame is complete: let the held off requests run, with interrupts enabled */
+    KeLeaveGuardedRegion();
 
     _disable();
 
@@ -412,9 +431,21 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
                     IN BOOLEAN FirstChance)
 {
     CONTEXT Context;
+    BOOLEAN Guarded = FALSE;
 
     /* Increase number of Exception Dispatches */
     KeGetCurrentPrcb()->KeExceptionDispatchCount++;
+
+    /* A first-chance user mode exception goes to user mode as one step for the context requests of other threads
+       (special kernel APCs): none runs from the capture of the context below to the rewrite of the trap frame for
+       the user mode dispatcher, which can fault and wait on the user stack. Otherwise a request there reads a frame
+       half rewritten, and its write lands in a frame the dispatch then overwrites, or is lost. A debugger, which
+       reads and writes the context while the thread waits for it, is waited for outside the region. */
+    if ((PreviousMode == UserMode) && FirstChance)
+    {
+        KeEnterGuardedRegion();
+        Guarded = TRUE;
+    }
 
     /* Zero out the context to avoid leaking kernel stack memor to user mode */
     RtlZeroMemory(&Context, sizeof(Context));
@@ -536,8 +567,14 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
                 }
             }
 
-            /* Forward exception to user mode debugger */
-            if (DbgkForwardException(ExceptionRecord, TRUE, FALSE)) return;
+            /* Forward exception to user mode debugger. The port is read once: a debugger that attaches only now
+               sees the next event, so the thread never waits for one with the requests held off. */
+            if (PsGetCurrentProcess()->DebugPort)
+            {
+                KiLeaveDispatchRegion();
+                if (DbgkForwardException(ExceptionRecord, TRUE, FALSE)) return;
+                KeEnterGuardedRegion();
+            }
 
             /* Forward exception to user mode */
             if (KiDispatchExceptionToUser(TrapFrame, &Context, ExceptionRecord))
@@ -547,6 +584,8 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
             }
 
             /* Failed to dispatch, fall through for second chance handling */
+            KiLeaveDispatchRegion();
+            Guarded = FALSE;
         }
 
         /* Try second chance */
@@ -586,6 +625,7 @@ Handled:
                          TrapFrame,
                          Context.ContextFlags,
                          PreviousMode);
+    if (Guarded) KiLeaveDispatchRegion();
     return;
 }
 

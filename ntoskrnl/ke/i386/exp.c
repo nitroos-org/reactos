@@ -790,6 +790,19 @@ KeInvalidAccessAllowed(IN PVOID TrapInformation OPTIONAL)
     return (TrapFrame->Eip == Eip) ? TRUE : FALSE;
 }
 
+/* Leaves the guarded region of a user mode exception dispatch: the requests held off run here, with interrupts
+   enabled; the interrupt state is the caller's again afterwards */
+static
+VOID
+KiLeaveDispatchRegion(VOID)
+{
+    BOOLEAN Disabled = !(__readeflags() & EFLAGS_INTERRUPT_MASK);
+
+    if (Disabled) _enable();
+    KeLeaveGuardedRegion();
+    if (Disabled) _disable();
+}
+
 VOID
 NTAPI
 KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
@@ -800,9 +813,21 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
 {
     CONTEXT Context;
     EXCEPTION_RECORD LocalExceptRecord;
+    BOOLEAN Guarded = FALSE;
 
     /* Increase number of Exception Dispatches */
     KeGetCurrentPrcb()->KeExceptionDispatchCount++;
+
+    /* A first-chance user mode exception goes to user mode as one step for the context requests of other threads
+       (special kernel APCs): none runs from the capture of the context below to the rewrite of the trap frame for
+       the user mode dispatcher, which can fault and wait on the user stack. Otherwise a request there reads the
+       interrupted context the dispatch then replaces, and its write is lost. A debugger, which reads and writes the
+       context while the thread waits for it, is waited for outside the region. */
+    if ((PreviousMode == UserMode) && FirstChance)
+    {
+        KeEnterGuardedRegion();
+        Guarded = TRUE;
+    }
 
     /* From here the thread is inside an exception, which a debugger sees as CONTEXT_EXCEPTION_ACTIVE */
     if (PreviousMode == UserMode)
@@ -924,8 +949,14 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
                 }
             }
 
-            /* Forward exception to user mode debugger */
-            if (DbgkForwardException(ExceptionRecord, TRUE, FALSE)) return;
+            /* Forward exception to user mode debugger. The port is read once: a debugger that attaches only now
+               sees the next event, so the thread never waits for one with the requests held off. */
+            if (PsGetCurrentProcess()->DebugPort)
+            {
+                KiLeaveDispatchRegion();
+                if (DbgkForwardException(ExceptionRecord, TRUE, FALSE)) return;
+                KeEnterGuardedRegion();
+            }
 
             /* Set up the user-stack */
 DispatchToUser:
@@ -996,6 +1027,9 @@ DispatchToUser:
                 /* Set EIP to the User-mode Dispatcher */
                 TrapFrame->Eip = (ULONG)KeUserExceptionDispatcher;
 
+                /* The frame is complete: let the held off requests run */
+                KiLeaveDispatchRegion();
+
                 /* Dispatch exception to user-mode */
                 _SEH2_YIELD(return);
             }
@@ -1024,6 +1058,10 @@ DispatchToUser:
                    ExceptionRecord->ExceptionAddress,
                    ExceptionRecord->ExceptionInformation[0],
                    ExceptionRecord->ExceptionInformation[1]);
+
+            /* Failed to dispatch, go on with the second chance */
+            KiLeaveDispatchRegion();
+            Guarded = FALSE;
         }
 
         /* Try second chance */
@@ -1065,6 +1103,7 @@ Handled:
                          TrapFrame,
                          Context.ContextFlags,
                          PreviousMode);
+    if (Guarded) KiLeaveDispatchRegion();
     return;
 }
 
