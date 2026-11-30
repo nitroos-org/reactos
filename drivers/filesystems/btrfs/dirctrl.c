@@ -1141,11 +1141,31 @@ static NTSTATUS notify_change_directory(device_extension* Vcb, PIRP Irp) {
         }
     }
 
-    FsRtlNotifyFilterChangeDirectory(Vcb->NotifySync, &Vcb->DirNotifyList, FileObject->FsContext2, (PSTRING)&ccb->filename,
-                                     IrpSp->Flags & SL_WATCH_TREE, false, IrpSp->Parameters.NotifyDirectory.CompletionFilter, Irp,
-                                     NULL, NULL, NULL);
-
     Status = STATUS_PENDING;
+
+#ifdef __REACTOS__
+    _SEH2_TRY {
+#else
+    try {
+#endif
+        FsRtlNotifyFilterChangeDirectory(Vcb->NotifySync, &Vcb->DirNotifyList, FileObject->FsContext2, (PSTRING)&ccb->filename,
+                                         IrpSp->Flags & SL_WATCH_TREE, false, IrpSp->Parameters.NotifyDirectory.CompletionFilter, Irp,
+                                         NULL, NULL, NULL);
+#ifdef __REACTOS__
+    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+        /* FsRtl raises when it cannot allocate the notification state (paged pool short); it has not taken the
+         * IRP then: the request fails and drv_directory_control completes it */
+        Status = _SEH2_GetExceptionCode();
+        if (!NT_ERROR(Status))
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+    } _SEH2_END;
+#else
+    } except (EXCEPTION_EXECUTE_HANDLER) {
+        Status = GetExceptionCode();
+        if (!NT_ERROR(Status))
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+    }
+#endif
 
 end:
     ExReleaseResourceLite(fcb->Header.Resource);
