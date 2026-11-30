@@ -2624,7 +2624,11 @@ NtUserDragDetect(
                 co_HOOK_CallHooks( WH_CBT, HCBT_QS, 0, 0 );
             }
         }
-        co_IntWaitMessage(NULL, 0, 0);
+        /* Wait for something new. co_IntWaitMessage returns at once while any message is in the queue,
+           and this loop takes only mouse, key and WM_QUEUESYNC messages: with anything else queued (the
+           window's first WM_PAINT, a posted message) the thread went round without ever waiting, holding
+           the USER lock, so that no other thread got it and the thread could not even be terminated. */
+        co_MsqWaitForNewMessages(PsGetCurrentThreadWin32Thread(), NULL, WM_KEYFIRST, WM_MOUSELAST);
     }
 
 Exit:
