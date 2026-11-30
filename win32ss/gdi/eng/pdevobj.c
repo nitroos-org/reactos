@@ -258,8 +258,14 @@ PDEVOBJ_AllocPDEV(VOID)
     /* Allocate EDD_DIRECTDRAW_GLOBAL for our ReactX driver */
     ppdev->pEDDgpl = PDEVOBJ_DBG_FAIL_DDGLOBAL() ? NULL :
                      ExAllocatePoolWithTag(PagedPool, sizeof(EDD_DIRECTDRAW_GLOBAL), GDITAG_PDEV);
-    if (ppdev->pEDDgpl)
-        RtlZeroMemory(ppdev->pEDDgpl, sizeof(EDD_DIRECTDRAW_GLOBAL));
+    /* Every user of a PDEV takes this as there (enabling DirectDraw on it, a mode change): no PDEV without it */
+    if (!ppdev->pEDDgpl)
+    {
+        EngDeleteSemaphore(ppdev->hsemDevLock);
+        ExFreePoolWithTag(ppdev, GDITAG_PDEV);
+        return NULL;
+    }
+    RtlZeroMemory(ppdev->pEDDgpl, sizeof(EDD_DIRECTDRAW_GLOBAL));
 
     ppdev->cPdevRefs = 1;
 
