@@ -18,6 +18,7 @@ extern void func_backlogrefuse(void);
 extern void func_backlogroom(void);
 extern void func_bind(void);
 extern void func_bindconflict(void);
+extern void func_BindHandleFailure(void);
 extern void func_broadcast(void);
 extern void func_close(void);
 extern void func_closerace(void);
@@ -141,6 +142,7 @@ const struct test winetest_testlist[] =
     { "backlogroom", func_backlogroom },
     { "bind", func_bind },
     { "bindconflict", func_bindconflict },
+    { "BindHandleFailure", func_BindHandleFailure },
     { "broadcast", func_broadcast },
     { "close", func_close },
     { "closerace", func_closerace },

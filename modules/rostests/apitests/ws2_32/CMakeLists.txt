@@ -18,6 +18,7 @@ list(APPEND SOURCE
     backlogrefuse.c
     backlogroom.c
     bindconflict.c
+    BindHandleFailure.c
     bind.c
     broadcast.c
     close.c
