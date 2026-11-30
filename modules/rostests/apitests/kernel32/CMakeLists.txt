@@ -249,6 +249,7 @@ list(APPEND SOURCE
     ReplaceFile.c
     RegisterWait.c
     ResolveDelayLoadedAPI.c
+    RmapEntryFailure.c
     ResolveLocaleName.c
     SetComputerNameExW.c
     SetConsoleWindowInfo.c

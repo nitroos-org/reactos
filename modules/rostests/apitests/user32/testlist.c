@@ -227,6 +227,7 @@ extern void func_Wow64WinArguments(void);
 extern void func_WinEventHook(void);
 extern void func_WinEventInContext(void);
 extern void func_XprocMessages(void);
+extern void func_WindowStationAtomFailure(void);
 extern void func_WindowStationLeak(void);
 extern void func_WmPrint(void);
 extern void func_WndProc(void);
@@ -488,6 +489,7 @@ const struct test winetest_testlist[] =
     { "WinEventHook", func_WinEventHook },
     { "WinEventInContext", func_WinEventInContext },
     { "XprocMessages", func_XprocMessages },
+    { "WindowStationAtomFailure", func_WindowStationAtomFailure },
     { "WindowStationLeak", func_WindowStationLeak },
     { "WmPrint", func_WmPrint },
     { "WndProc", func_WndProc },

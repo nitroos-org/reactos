@@ -72,7 +72,8 @@ NTSTATUS WarmSocketForBind( PAFD_FCB FCB, ULONG ShareType ) {
                 Status = STATUS_NO_MEMORY;
         }
 
-        if (NT_SUCCESS(Status) && FCB->Recv.Content < FCB->Recv.Size)
+        /* A receive of an undone bind that is still completing restarts on its own (RelaunchPacketReceive) */
+        if (NT_SUCCESS(Status) && FCB->Recv.Content < FCB->Recv.Size && !FCB->ReceiveIrp.InFlightRequest)
         {
             Status = TdiReceiveDatagram(&FCB->ReceiveIrp.InFlightRequest,
                                         FCB->AddressFile.Object,
@@ -93,6 +94,53 @@ NTSTATUS WarmSocketForBind( PAFD_FCB FCB, ULONG ShareType ) {
     return Status;
 }
 
+/*
+ * A bind failed after WarmSocketForBind opened the address file (and, for a datagram socket, started the receive):
+ * close the address file and cancel the receive, the socket is unbound again and a later bind starts clean. Called
+ * with the socket state lock held; the cancelled receive completes through PacketSocketRecvComplete, which takes the
+ * lock too (this thread holds it) and starts no new receive without an address file.
+ */
+static
+VOID
+AfdUndoWarmSocket(PAFD_FCB FCB)
+{
+    PFILE_OBJECT Object = FCB->AddressFile.Object;
+    HANDLE Handle = FCB->AddressFile.Handle;
+
+    FCB->AddressFile.Object = NULL;
+    FCB->AddressFile.Handle = INVALID_HANDLE_VALUE;
+
+    if (FCB->ReceiveIrp.InFlightRequest)
+        IoCancelIrp(FCB->ReceiveIrp.InFlightRequest);
+
+    if (Object)
+        ObDereferenceObject(Object);
+    if (Handle != INVALID_HANDLE_VALUE)
+        ZwClose(Handle);
+}
+
+#if DBG
+/* Debug builds only, for the tests (ws2_32_apitest BindHandleFailure): the handle of the address file of a bind to
+   127.0.0.1 port 47061 cannot be opened, as when the handle table of the process cannot grow */
+static
+BOOLEAN
+AfdDbgFailBindHandle(PTRANSPORT_ADDRESS Address)
+{
+    PTA_IP_ADDRESS Ip = (PTA_IP_ADDRESS)Address;
+
+    if (!Address || Ip->TAAddressCount < 1 ||
+        Ip->Address[0].AddressType != TDI_ADDRESS_TYPE_IP ||
+        Ip->Address[0].AddressLength < TDI_ADDRESS_LENGTH_IP)
+        return FALSE;
+    if (Ip->Address[0].Address[0].sin_port != RtlUshortByteSwap(47061) ||
+        Ip->Address[0].Address[0].in_addr != RtlUlongByteSwap(0x7F000001))
+        return FALSE;
+
+    DbgPrint("AFD: injected bind handle failure\n");
+    return TRUE;
+}
+#endif
+
 NTSTATUS NTAPI
 AfdBindSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
               PIO_STACK_LOCATION IrpSp) {
@@ -101,6 +149,7 @@ AfdBindSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_FCB FCB = FileObject->FsContext;
     PAFD_BIND_DATA BindReq;
     HANDLE UserHandle = NULL;
+    BOOLEAN HadAddressFile;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
@@ -147,6 +196,7 @@ AfdBindSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         Status = TdiBuildConnectionInfo( &FCB->AddressFrom,
                                          FCB->LocalAddress );
 
+    HadAddressFile = (FCB->AddressFile.Object != NULL);
     if( NT_SUCCESS(Status) )
         Status = WarmSocketForBind( FCB, BindReq->ShareType );
     AFD_DbgPrint(MID_TRACE,("FCB->Flags %x\n", FCB->Flags));
@@ -173,6 +223,11 @@ AfdBindSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         RtlCopyMemory(&LocalIp6->Address[0].Address[0].sin6_flowinfo, &Flow, sizeof(Flow));
     }
 
+#if DBG
+    if (NT_SUCCESS(Status) && AfdDbgFailBindHandle(FCB->LocalAddress))
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+#endif
+
     if (NT_SUCCESS(Status))
     {
         Status = ObOpenObjectByPointer(FCB->AddressFile.Object,
@@ -194,6 +249,10 @@ AfdBindSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
             }
         }
     }
+
+    /* A failed bind leaves no address file of its own behind (nor its receive): the socket stays unbound */
+    if (!NT_SUCCESS(Status) && !HadAddressFile && FCB->AddressFile.Object)
+        AfdUndoWarmSocket(FCB);
 
     /* MSAFD relies on us returning the address file handle in the IOSB */
     return UnlockAndMaybeComplete( FCB, Status, Irp,

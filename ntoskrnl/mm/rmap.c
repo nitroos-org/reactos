@@ -20,6 +20,17 @@
 
 static NPAGED_LOOKASIDE_LIST RmapLookasideList;
 
+/*
+ * Entries for MmInsertRmap, whose callers cannot fail: the association of a page with its section segment when the
+ * page becomes part of it (MmSetPageEntrySectionSegment, for example a page the cache makes resident for a write),
+ * the mappings of the older fault paths. When the lookaside list cannot give an entry (nonpaged pool is short),
+ * one is taken from here instead of stopping the system; a freed entry refills the reserve first. The section
+ * fault path takes its entry before it changes anything and fails on its own instead (MiReserveFaultRmap).
+ */
+#define RMAP_RESERVE_DEPTH 256
+static SLIST_HEADER RmapReserve;
+static volatile LONG RmapReserveCount;
+
 /* FUNCTIONS ****************************************************************/
 
 _IRQL_requires_max_(DISPATCH_LEVEL)
@@ -37,6 +48,9 @@ VOID
 NTAPI
 MmInitializeRmapList(VOID)
 {
+    ULONG i;
+    PVOID Entry;
+
     ExInitializeNPagedLookasideList (&RmapLookasideList,
                                      NULL,
                                      RmapListFree,
@@ -44,6 +58,41 @@ MmInitializeRmapList(VOID)
                                      sizeof(MM_RMAP_ENTRY),
                                      TAG_RMAP,
                                      50);
+
+    InitializeSListHead(&RmapReserve);
+    for (i = 0; i < RMAP_RESERVE_DEPTH; i++)
+    {
+        Entry = ExAllocatePoolWithTag(NonPagedPool, sizeof(MM_RMAP_ENTRY), TAG_RMAP);
+        if (!Entry)
+            break;
+        InterlockedPushEntrySList(&RmapReserve, Entry);
+        RmapReserveCount++;
+    }
+}
+
+static
+PVOID
+MiTakeReservedRmapEntry(VOID)
+{
+    PSLIST_ENTRY Entry = InterlockedPopEntrySList(&RmapReserve);
+
+    if (Entry)
+        InterlockedDecrement(&RmapReserveCount);
+    return Entry;
+}
+
+/* Every rmap entry is freed here: the reserve is refilled first */
+static
+VOID
+MiFreeRmapEntry(PVOID Entry)
+{
+    if (RmapReserveCount < RMAP_RESERVE_DEPTH)
+    {
+        InterlockedIncrement(&RmapReserveCount);
+        InterlockedPushEntrySList(&RmapReserve, Entry);
+        return;
+    }
+    ExFreeToNPagedLookasideList(&RmapLookasideList, Entry);
 }
 
 /* Pages written back (MiWritePage) or paged out (MmPageOutPhysicalAddress): an activity count */
@@ -350,10 +399,20 @@ WriteSegment:
     return STATUS_UNSUCCESSFUL;
 }
 
+#if DBG
+/* Debug builds only, for the tests (kernel32_apitest RmapEntryFailure): while it is the current thread, the rmap
+   entries that thread asks for are not given, as when nonpaged pool is short (see MmMakeDataSectionResident) */
+PKTHREAD MiDbgRmapFailThread;
+#endif
+
 PVOID
 NTAPI
 MmAllocateRmapEntry(VOID)
 {
+#if DBG
+    if (MiDbgRmapFailThread != NULL && MiDbgRmapFailThread == KeGetCurrentThread())
+        return NULL;
+#endif
     return ExAllocateFromNPagedLookasideList(&RmapLookasideList);
 }
 
@@ -361,7 +420,7 @@ VOID
 NTAPI
 MmFreeRmapEntry(PVOID Entry)
 {
-    ExFreeToNPagedLookasideList(&RmapLookasideList, Entry);
+    MiFreeRmapEntry(Entry);
 }
 
 static
@@ -493,6 +552,9 @@ MmInsertRmap(PFN_NUMBER Page, PEPROCESS Process,
 {
     PVOID Entry = MmAllocateRmapEntry();
 
+    /* The caller cannot fail: take a reserved entry; the system stops only when the reserve is empty too */
+    if (Entry == NULL)
+        Entry = MiTakeReservedRmapEntry();
     if (Entry == NULL)
     {
         KeBugCheck(MEMORY_MANAGEMENT);
@@ -527,7 +589,7 @@ MmDeleteRmap(PFN_NUMBER Page, PEPROCESS Process,
             }
             MiReleasePfnLock(OldIrql);
 
-            ExFreeToNPagedLookasideList(&RmapLookasideList, current_entry);
+            MiFreeRmapEntry(current_entry);
             if (!RMAP_IS_SEGMENT(Address))
             {
                 ASSERT(Process != NULL);
@@ -615,7 +677,7 @@ MmDeleteSectionAssociation(PFN_NUMBER Page)
                 previous_entry->Next = current_entry->Next;
             }
             MiReleasePfnLock(OldIrql);
-            ExFreeToNPagedLookasideList(&RmapLookasideList, current_entry);
+            MiFreeRmapEntry(current_entry);
             return;
         }
         previous_entry = current_entry;
