@@ -2929,6 +2929,62 @@ LdrpFindForwarderTargetUnlocked(
 
 #define LDRP_UNLOCKED_FORWARDER_STEPS 8
 
+/* The target of a forwarder "NTDLL.Name" or "NTDLL.#Ordinal" (any case); FALSE for any other forwarder, or when the
+   target is not a plain export of ntdll */
+static
+BOOLEAN
+LdrpResolveNtdllForwarderUnlocked(
+    _In_ PSTR Forwarder,
+    _In_ ULONG ForwarderLimit,
+    _Out_ PULONG_PTR Function)
+{
+    static const CHAR NtdllName[] = "ntdll";
+    PSTR Target, Unused;
+    ULONG Length = sizeof(NtdllName) - sizeof(CHAR), i, TargetOrdinal, UnusedLimit;
+
+    if (!LdrpNtDllDataTableEntry || (ForwarderLimit <= Length + 1) || (Forwarder[Length] != '.'))
+        return FALSE;
+    for (i = 0; i < Length; i++)
+    {
+        if ((Forwarder[i] | 0x20) != NtdllName[i])
+            return FALSE;
+    }
+    Target = Forwarder + Length + 1;
+    if (!memchr(Target, ANSI_NULL, ForwarderLimit - Length - 1))
+        return FALSE;
+
+    if ((Target[0] == '#') && Target[1])
+    {
+        if (!NT_SUCCESS(RtlCharToInteger(Target + 1, 0, &TargetOrdinal)))
+            return FALSE;
+        return LdrpFindExportUnlocked(LdrpNtDllDataTableEntry->DllBase, NULL, TargetOrdinal,
+                                      Function, &Unused, &UnusedLimit) == STATUS_SUCCESS;
+    }
+    return LdrpFindExportUnlocked(LdrpNtDllDataTableEntry->DllBase, Target, 0,
+                                  Function, &Unused, &UnusedLimit) == STATUS_SUCCESS;
+}
+
+/* The module part of a forwarder (Length characters) is "ntdll", in any case. ntdll is the first module of the
+   process and is never unloaded; no API set name names it, so its name needs no lookup */
+static
+BOOLEAN
+LdrpIsNtdllForwarder(
+    _In_ PCSTR Module,
+    _In_ ULONG Length)
+{
+    static const CHAR NtdllName[] = "ntdll";
+    ULONG i;
+
+    if (!LdrpNtDllDataTableEntry || (Length != sizeof(NtdllName) - sizeof(CHAR)))
+        return FALSE;
+    for (i = 0; i < Length; i++)
+    {
+        if ((Module[i] | 0x20) != NtdllName[i])
+            return FALSE;
+    }
+    return TRUE;
+}
+
 /*
  * Follows the forwarder Forwarder of Owner to the export it names, through a chain of forwarders, as LdrpSnapThunk
  * does under the loader lock, but only where that needs no load and no new reference: every step's target is found
@@ -2938,8 +2994,8 @@ LdrpFindForwarderTargetUnlocked(
  * leaves every load count as it was in that case too). A step's target that forwards further must have run its entry
  * point (a DLL without one needs nothing); the export at the end must be in an initialised module. Anything else
  * (a target to load or still loading, initialising or unloading, a first forwarder of a module to a target that is
- * not pinned, a missing export, a malformed forwarder) returns FALSE and is left to the locked path. Module list lock
- * held shared.
+ * not pinned, a missing export, a malformed forwarder) returns FALSE and is left to the locked path. A step to ntdll
+ * goes to ntdll's entry without a lookup by name. Module list lock held shared.
  */
 static
 BOOLEAN
@@ -2963,11 +3019,12 @@ LdrpResolveForwarderUnlocked(
         {
             return FALSE;
         }
-        if (!LdrpFindForwarderTargetUnlocked(Forwarder, (USHORT)(Dot - Forwarder), &Target) ||
-            !LdrpIsEntryPresentUnlocked(Target))
-        {
+        if (LdrpIsNtdllForwarder(Forwarder, (ULONG)(Dot - Forwarder)))
+            Target = LdrpNtDllDataTableEntry;
+        else if (!LdrpFindForwarderTargetUnlocked(Forwarder, (USHORT)(Dot - Forwarder), &Target))
             return FALSE;
-        }
+        if (!LdrpIsEntryPresentUnlocked(Target))
+            return FALSE;
         if ((Target != Owner) &&
             (*(volatile USHORT *)&Target->LoadCount != 0xFFFF) &&
             !LdrpHasForwarderReference(Owner->DllBase, Target->DllBase))
@@ -3018,8 +3075,9 @@ LdrpResolveForwarderUnlocked(
  * to the caller, which takes the loader lock as before. A forwarder is followed by LdrpResolveForwarderUnlocked where
  * that needs no load and no new reference; the address it gives lies in its last target, so a DLL without an entry
  * point that is not pinned (kernelbase.dll) may forward without being initialised itself. A thread that holds the
- * loader lock resolves forwarders the old way: it may be inside a load, whose pending entry points the old way runs
- * first and whose nesting of forwarders it counts, and the lock costs it no wait.
+ * loader lock resolves forwarders the old way, except one to an export of ntdll: it may be inside a load, whose
+ * pending entry points the old way runs first and whose nesting of forwarders it counts, and the lock costs it no
+ * wait.
  */
 static
 BOOLEAN
@@ -3066,9 +3124,11 @@ LdrpGetProcedureAddressUnlocked(
         Found = LdrpFindExportUnlocked(LdrEntry->DllBase, Name, Ordinal, &Function, &Forwarder, &ForwarderLimit);
         if (Found == STATUS_REPARSE)
         {
-            /* A forwarder that needs no load and no new reference */
-            if (RtlIsCriticalSectionLockedByThread(&LdrpLoaderLock) ||
-                !LdrpResolveForwarderUnlocked(LdrEntry, Forwarder, ForwarderLimit, &Function))
+            /* A forwarder to ntdll is answered as it is (also for a thread that holds the loader lock); any other one
+               where it needs no load and no new reference */
+            if (!LdrpResolveNtdllForwarderUnlocked(Forwarder, ForwarderLimit, &Function) &&
+                (RtlIsCriticalSectionLockedByThread(&LdrpLoaderLock) ||
+                 !LdrpResolveForwarderUnlocked(LdrEntry, Forwarder, ForwarderLimit, &Function)))
             {
                 _SEH2_LEAVE;
             }
