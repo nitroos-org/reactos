@@ -1066,10 +1066,13 @@ LsapCloseDbObject(PLSA_DB_OBJECT DbObject)
 
     if (ParentObject != NULL)
     {
-        ParentObject->RefCount--;
+        /* LsapCloseDbObject drops the reference of this object and frees the parent with the last one. Dropping it here
+           first made the parent's count wrap around in that call, so a parent that outlived its policy handle (the
+           client closes the policy first) was never freed, with the key that it holds open. */
+        NTSTATUS ParentStatus = LsapCloseDbObject(ParentObject);
 
-        if (ParentObject->RefCount == 0)
-            Status = LsapCloseDbObject(ParentObject);
+        if (NT_SUCCESS(Status))
+            Status = ParentStatus;
     }
 
     return Status;
@@ -1200,10 +1203,13 @@ LsapDeleteDbObject(IN PLSA_DB_OBJECT DbObject)
 
     if (ParentObject != NULL)
     {
-        ParentObject->RefCount--;
+        /* LsapCloseDbObject drops the reference of this object and frees the parent with the last one. Dropping it here
+           first made the parent's count wrap around in that call, so a parent that outlived its policy handle (the
+           client closes the policy first) was never freed, with the key that it holds open. */
+        NTSTATUS ParentStatus = LsapCloseDbObject(ParentObject);
 
-        if (ParentObject->RefCount == 0)
-            Status = LsapCloseDbObject(ParentObject);
+        if (NT_SUCCESS(Status))
+            Status = ParentStatus;
     }
 
     return Status;

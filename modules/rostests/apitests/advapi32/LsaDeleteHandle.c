@@ -12,6 +12,8 @@
 
 #include "precomp.h"
 #include <ntsecapi.h>
+#include <ndk/extypes.h>
+#include <ndk/exfuncs.h>
 
 #ifndef SECRET_ALL_ACCESS
 #define SECRET_SET_VALUE    0x00000001
@@ -99,9 +101,11 @@ static VOID TestDeletedHandle(VOID)
     static const WCHAR ValueA[] = L"value-of-a";
     static const WCHAR ValueB[] = L"value-of-b";
     static const WCHAR Other[] = L"value-set-through-the-deleted-handle";
-    LSA_HANDLE Policy, SecretA, SecretB;
+    LSA_HANDLE Policy, SecretA, SecretB, Others[16];
+    PPOLICY_AUDIT_EVENTS_INFO Audit = NULL;
     LSA_UNICODE_STRING Data;
     BOOL Match, Alias;
+    UINT i, Opened;
     NTSTATUS Status;
 
     Policy = OpenPolicy();
@@ -119,10 +123,30 @@ static VOID TestDeletedHandle(VOID)
     ok(Status == STATUS_SUCCESS, "LsaDelete 0x%08lx\n", Status);
     ExpectGone(NAME_A);
 
+    /* more policy handles: the object of one of them may be allocated where the deleted one was, and the deleted
+       handle would be a policy handle then */
+    Alias = FALSE;
+    for (i = 0; i < RTL_NUMBER_OF(Others) && !Alias; i++)
+    {
+        Others[i] = OpenPolicy();
+        if (!Others[i])
+            break;
+        Audit = NULL;
+        Status = LsaQueryInformationPolicy(SecretA, PolicyAuditEventsInformation, (PVOID *)&Audit);
+        ok(Status == STATUS_INVALID_HANDLE, "LsaQueryInformationPolicy on the deleted handle returned 0x%08lx (after %u policy handles)\n",
+           Status, i + 1);
+        if (Audit)
+            LsaFreeMemory(Audit);
+        Alias = NT_SUCCESS(Status);
+    }
+    Opened = i;
+
     /* another secret: its object may be allocated where the deleted one was */
     SecretB = CreateSecret(Policy, NAME_B, ValueB);
     if (!SecretB)
     {
+        while (Opened)
+            LsaClose(Others[--Opened]);
         LsaClose(Policy);
         return;
     }
@@ -130,7 +154,7 @@ static VOID TestDeletedHandle(VOID)
     Status = ReadsAs(SecretA, ValueB, &Match);
     ok(Status == STATUS_INVALID_HANDLE, "LsaQuerySecret on the deleted handle returned 0x%08lx (reads as the new secret: %d)\n",
        Status, Match);
-    Alias = NT_SUCCESS(Status);
+    Alias = Alias || NT_SUCCESS(Status);
 
     InitString(&Data, Other);
     Status = LsaSetSecret(SecretA, &Data, NULL);
@@ -160,6 +184,8 @@ static VOID TestDeletedHandle(VOID)
     Status = LsaDelete(SecretB);
     ok(Status == STATUS_SUCCESS, "LsaDelete of the second secret 0x%08lx\n", Status);
     ExpectGone(NAME_B);
+    while (Opened)
+        LsaClose(Others[--Opened]);
     LsaClose(Policy);
 }
 
@@ -255,8 +281,104 @@ static VOID TestKinds(VOID)
     LsaClose(Policy);
 }
 
+/* The number of handles of lsass.exe, or 0 if it cannot be read */
+static DWORD LsassHandleCount(VOID)
+{
+    PSYSTEM_PROCESS_INFORMATION Info, Entry;
+    ULONG Size = 0x40000, Needed;
+    DWORD Count = 0;
+    NTSTATUS Status;
+
+    /* read from the system process list: no access to lsass.exe is needed */
+    for (;;)
+    {
+        Info = HeapAlloc(GetProcessHeap(), 0, Size);
+        if (!Info)
+            return 0;
+        Status = NtQuerySystemInformation(SystemProcessInformation, Info, Size, &Needed);
+        if (Status != STATUS_INFO_LENGTH_MISMATCH)
+            break;
+        HeapFree(GetProcessHeap(), 0, Info);
+        Size = Needed + 0x4000;
+    }
+    if (NT_SUCCESS(Status))
+    {
+        for (Entry = Info;; Entry = (PSYSTEM_PROCESS_INFORMATION)((PUCHAR)Entry + Entry->NextEntryOffset))
+        {
+            if (Entry->ImageName.Buffer && Entry->ImageName.Length == 9 * sizeof(WCHAR) &&
+                !_wcsnicmp(Entry->ImageName.Buffer, L"lsass.exe", 9))
+            {
+                Count = Entry->HandleCount;
+                break;
+            }
+            if (Entry->NextEntryOffset == 0)
+                break;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, Info);
+    return Count;
+}
+
+/* An object that is closed or deleted after the policy handle it was opened through leaves nothing behind in lsass: the
+   policy object (and the key that it holds open) is freed with the last of its objects */
+static VOID TestDeleteCycles(VOID)
+{
+    static const WCHAR ValueA[] = L"value-of-a";
+    LSA_HANDLE Policy, Secret;
+    LSA_UNICODE_STRING Key;
+    DWORD Before, After;
+    UINT i;
+    NTSTATUS Status;
+
+    Before = LsassHandleCount();
+    if (!Before)
+    {
+        skip("the handle count of lsass.exe is not readable\n");
+        return;
+    }
+
+    for (i = 0; i < 200; i++)
+    {
+        Policy = OpenPolicy();
+        if (!Policy)
+            return;
+        Secret = CreateSecret(Policy, NAME_A, ValueA);
+        if (!Secret)
+        {
+            LsaClose(Policy);
+            return;
+        }
+        /* the policy handle goes first, then the secret is closed */
+        Status = LsaClose(Policy);
+        ok(Status == STATUS_SUCCESS, "LsaClose of the policy 0x%08lx\n", Status);
+        Status = LsaClose(Secret);
+        ok(Status == STATUS_SUCCESS, "LsaClose of the secret 0x%08lx\n", Status);
+
+        /* the secret is opened and deleted, the policy handle goes first again */
+        Policy = OpenPolicy();
+        if (!Policy)
+            return;
+        InitString(&Key, NAME_A);
+        Secret = NULL;
+        Status = LsaOpenSecret(Policy, &Key, SECRET_ALL_ACCESS, &Secret);
+        ok(Status == STATUS_SUCCESS, "LsaOpenSecret 0x%08lx\n", Status);
+        Status = LsaClose(Policy);
+        ok(Status == STATUS_SUCCESS, "LsaClose of the second policy 0x%08lx\n", Status);
+        if (Secret)
+        {
+            Status = LsaDelete(Secret);
+            ok(Status == STATUS_SUCCESS, "LsaDelete 0x%08lx\n", Status);
+        }
+    }
+    ExpectGone(NAME_A);
+
+    After = LsassHandleCount();
+    ok(After < Before + 20, "lsass.exe has %lu handles after 200 create/close/open/delete cycles, had %lu\n", After, Before);
+}
+
 START_TEST(LsaDeleteHandle)
 {
     TestDeletedHandle();
     TestKinds();
+    TestDeleteCycles();
 }
