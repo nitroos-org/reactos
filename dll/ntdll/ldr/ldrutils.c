@@ -2737,6 +2737,182 @@ lookinhash:
     return FALSE;
 }
 
+/* The export Name (or Ordinal) of the image at DllBase, as LdrpSnapThunk finds it (a name is tried at hint 0 first):
+   STATUS_SUCCESS and its address, STATUS_REPARSE and the forwarder string with the bytes of the export directory
+   from it on, or the status of an export that does not exist. A damaged table raises */
+static
+NTSTATUS
+LdrpFindExportUnlocked(
+    _In_ PVOID DllBase,
+    _In_opt_ PSTR Name,
+    _In_ ULONG Ordinal,
+    _Out_ PULONG_PTR Function,
+    _Out_ PSTR *Forwarder,
+    _Out_ PULONG ForwarderLimit)
+{
+    PIMAGE_EXPORT_DIRECTORY ExportDir;
+    PULONG NameTable, AddressOfFunctions;
+    PUSHORT OrdinalTable;
+    ULONG ExportDirSize;
+    USHORT Index;
+
+    ExportDir = RtlImageDirectoryEntryToData(DllBase, TRUE, IMAGE_DIRECTORY_ENTRY_EXPORT, &ExportDirSize);
+    if (!ExportDir)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    if (Name)
+    {
+        NameTable = (PULONG)((ULONG_PTR)DllBase + ExportDir->AddressOfNames);
+        OrdinalTable = (PUSHORT)((ULONG_PTR)DllBase + ExportDir->AddressOfNameOrdinals);
+        if (ExportDir->NumberOfNames && !strcmp(Name, (PSTR)((ULONG_PTR)DllBase + NameTable[0])))
+            Index = OrdinalTable[0];
+        else
+            Index = LdrpNameToOrdinal(Name, ExportDir->NumberOfNames, DllBase, NameTable, OrdinalTable);
+    }
+    else
+    {
+        Index = (USHORT)(IMAGE_ORDINAL(Ordinal) - ExportDir->Base);
+    }
+
+    AddressOfFunctions = (PULONG)((ULONG_PTR)DllBase + ExportDir->AddressOfFunctions);
+    if (((ULONG)Index >= ExportDir->NumberOfFunctions) || !AddressOfFunctions[Index])
+        return Name ? STATUS_ENTRYPOINT_NOT_FOUND : STATUS_ORDINAL_NOT_FOUND;
+
+    /* A forwarder: its string lies inside the export directory */
+    *Function = (ULONG_PTR)DllBase + AddressOfFunctions[Index];
+    if ((*Function > (ULONG_PTR)ExportDir) && (*Function < (ULONG_PTR)ExportDir + ExportDirSize))
+    {
+        *Forwarder = (PSTR)*Function;
+        *ForwarderLimit = (ULONG)((ULONG_PTR)ExportDir + ExportDirSize - *Function);
+        return STATUS_REPARSE;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* The target of a forwarder "NTDLL.Name" or "NTDLL.#Ordinal" (any case); FALSE for any other forwarder, or when the
+   target is not a plain export of ntdll */
+static
+BOOLEAN
+LdrpResolveNtdllForwarderUnlocked(
+    _In_ PSTR Forwarder,
+    _In_ ULONG ForwarderLimit,
+    _Out_ PULONG_PTR Function)
+{
+    static const CHAR NtdllName[] = "ntdll";
+    PSTR Target, Unused;
+    ULONG Length = sizeof(NtdllName) - sizeof(CHAR), i, TargetOrdinal, UnusedLimit;
+
+    if (!LdrpNtDllDataTableEntry || (ForwarderLimit <= Length + 1) || (Forwarder[Length] != '.'))
+        return FALSE;
+    for (i = 0; i < Length; i++)
+    {
+        if ((Forwarder[i] | 0x20) != NtdllName[i])
+            return FALSE;
+    }
+    Target = Forwarder + Length + 1;
+    if (!memchr(Target, ANSI_NULL, ForwarderLimit - Length - 1))
+        return FALSE;
+
+    if ((Target[0] == '#') && Target[1])
+    {
+        if (!NT_SUCCESS(RtlCharToInteger(Target + 1, 0, &TargetOrdinal)))
+            return FALSE;
+        return LdrpFindExportUnlocked(LdrpNtDllDataTableEntry->DllBase, NULL, TargetOrdinal,
+                                      Function, &Unused, &UnusedLimit) == STATUS_SUCCESS;
+    }
+    return LdrpFindExportUnlocked(LdrpNtDllDataTableEntry->DllBase, Target, 0,
+                                  Function, &Unused, &UnusedLimit) == STATUS_SUCCESS;
+}
+
+/*
+ * GetProcAddress of a module that is loaded and initialised, without the loader lock. A program may call
+ * GetProcAddress with a lock of its own held while another thread holds the loader lock and waits for that lock in
+ * code of the program that the loader calls (a DLL entry point, a load notification, a hook of the section mapping):
+ * waiting for the loader lock here deadlocks the two threads. The module is looked up and its export table is read
+ * under the module list lock held shared: a module leaves the load order list under that lock held exclusively,
+ * after its DLL_PROCESS_DETACH and before it is unmapped, so its image stays mapped while the lock is held.
+ *
+ * Answered only for a module that is on the load order list, neither loading nor unloading (its load count is not 0)
+ * and initialised: the executable, a DLL whose DLL_PROCESS_ATTACH has returned, and a DLL without an entry point that
+ * is pinned (one loaded later is marked processed before the entry points of the modules it imports have run). A
+ * forwarder to ntdll is resolved too (ntdll is loaded with the process and never unloaded or redirected); any other
+ * forwarder may load its target, and a module in any other state is waited for: FALSE leaves those to the caller,
+ * which takes the loader lock as before.
+ */
+static
+BOOLEAN
+LdrpGetProcedureAddressUnlocked(
+    _In_ PVOID BaseAddress,
+    _In_opt_ PSTR Name,
+    _In_ ULONG Ordinal,
+    _Out_ PVOID *ProcedureAddress,
+    _Out_ PNTSTATUS Status)
+{
+    PLDR_DATA_TABLE_ENTRY LdrEntry = NULL, Current;
+    PLIST_ENTRY ListHead, Next;
+    PSTR Forwarder;
+    ULONG Flags, ForwarderLimit;
+    ULONG_PTR Function;
+    NTSTATUS Found;
+    BOOLEAN Answered = FALSE;
+
+    RtlAcquireSRWLockShared(&LdrpModuleListLock);
+
+    _SEH2_TRY
+    {
+        ListHead = &NtCurrentPeb()->Ldr->InLoadOrderModuleList;
+        for (Next = ListHead->Flink; Next != ListHead; Next = Next->Flink)
+        {
+            Current = CONTAINING_RECORD(Next, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+            if (Current->DllBase == BaseAddress)
+            {
+                LdrEntry = Current;
+                break;
+            }
+        }
+        if (!LdrEntry)
+            _SEH2_LEAVE;
+
+        /* Loaded completely, not unloading, initialised */
+        Flags = *(volatile ULONG *)&LdrEntry->Flags;
+        if (!LdrEntry->InMemoryOrderLinks.Flink ||
+            !*(volatile USHORT *)&LdrEntry->LoadCount ||
+            (Flags & (LDRP_LOAD_IN_PROGRESS | LDRP_UNLOAD_IN_PROGRESS)) ||
+            !(Flags & LDRP_ENTRY_PROCESSED))
+        {
+            _SEH2_LEAVE;
+        }
+        if ((Flags & LDRP_IMAGE_DLL) &&
+            (LdrEntry->EntryPoint ? !(Flags & LDRP_PROCESS_ATTACH_CALLED)
+                                  : (*(volatile USHORT *)&LdrEntry->LoadCount != 0xFFFF)))
+        {
+            _SEH2_LEAVE;
+        }
+
+        Found = LdrpFindExportUnlocked(LdrEntry->DllBase, Name, Ordinal, &Function, &Forwarder, &ForwarderLimit);
+        if (Found == STATUS_REPARSE)
+        {
+            /* Any forwarder but one to ntdll may need a load */
+            if (!LdrpResolveNtdllForwarderUnlocked(Forwarder, ForwarderLimit, &Function))
+                _SEH2_LEAVE;
+            Found = STATUS_SUCCESS;
+        }
+        if (NT_SUCCESS(Found))
+            *ProcedureAddress = (PVOID)Function;
+        *Status = Found;
+        Answered = TRUE;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* A damaged export table: the caller's lookup reports it */
+        Answered = FALSE;
+    }
+    _SEH2_END;
+
+    RtlReleaseSRWLockShared(&LdrpModuleListLock);
+    return Answered;
+}
+
 NTSTATUS
 NTAPI
 LdrpGetProcedureAddress(
@@ -2823,6 +2999,19 @@ LdrpGetProcedureAddress(
 
         /* Set the original flag in the thunk */
         Thunk.u1.Ordinal = Ordinal | IMAGE_ORDINAL_FLAG;
+    }
+
+    /* A loaded, initialised module answers without the loader lock */
+    if (!LdrpInLdrInit &&
+        LdrpGetProcedureAddressUnlocked(BaseAddress,
+                                        Name ? (PSTR)ImportName->Name : NULL,
+                                        Ordinal,
+                                        ProcedureAddress,
+                                        &Status))
+    {
+        if (ImportName && (ImportName != (PIMAGE_IMPORT_BY_NAME)ImportBuffer))
+            RtlFreeHeap(RtlGetProcessHeap(), 0, ImportName);
+        return Status;
     }
 
     /* Acquire lock unless we are initting */
