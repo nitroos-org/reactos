@@ -1950,6 +1950,31 @@ static FT_Encoding pick_charmap( FT_Face face, int charset )
     return *encs;
 }
 
+#if DBG
+/* Debug builds only, for the tests (gdi32_apitest FontNameAllocFailure): the registry value name of a font loaded
+   from a file whose name ends in GdiDbgFailFontName.ttf cannot be allocated, as when the paged pool is short */
+static BOOLEAN
+IntDbgFailFontValueName(PUNICODE_STRING pFileName)
+{
+    static const UNICODE_STRING Suffix = RTL_CONSTANT_STRING(L"GdiDbgFailFontName.ttf");
+    UNICODE_STRING Tail;
+
+    if (!pFileName || !pFileName->Buffer || pFileName->Length < Suffix.Length)
+        return FALSE;
+
+    Tail.Buffer = (PWCH)((PUCHAR)pFileName->Buffer + pFileName->Length - Suffix.Length);
+    Tail.Length = Tail.MaximumLength = Suffix.Length;
+    if (!RtlEqualUnicodeString(&Tail, &Suffix, TRUE))
+        return FALSE;
+
+    ERR("Injected font value name allocation failure\n");
+    return TRUE;
+}
+#define INT_DBG_FAIL_FONT_VALUE_NAME(pFileName) IntDbgFailFontValueName(pFileName)
+#else
+#define INT_DBG_FAIL_FONT_VALUE_NAME(pFileName) FALSE
+#endif
+
 static INT FASTCALL
 IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
                           PSHARED_FACE SharedFace, FT_Long FontIndex, INT CharSetIndex)
@@ -2191,7 +2216,8 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
         {
             pValueName->Length = 0;
             pValueName->MaximumLength = NameLength + sizeof(WCHAR);
-            pValueName->Buffer = ExAllocatePoolWithTag(PagedPool,
+            pValueName->Buffer = INT_DBG_FAIL_FONT_VALUE_NAME(pFileName) ? NULL :
+                                 ExAllocatePoolWithTag(PagedPool,
                                                        pValueName->MaximumLength,
                                                        TAG_USTR);
             pValueName->Buffer[0] = UNICODE_NULL;
