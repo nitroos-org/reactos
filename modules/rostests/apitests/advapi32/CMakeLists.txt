@@ -1,4 +1,10 @@
 
+# The client side of the service control manager's interface, for the raw calls of NotifyServiceScm
+include_directories(
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl
+    ${CMAKE_CURRENT_BINARY_DIR})
+add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/svcctl.idl)
+
 list(APPEND SOURCE
     AccessCheckAuditAlarm.c
     AccessCheckAuditAlarmArgs.c
@@ -27,6 +33,7 @@ list(APPEND SOURCE
     DynamicTimeZone.c
     EnumerateTraceGuidsEx.c
     NotifyServiceStatusChange.c
+    NotifyServiceScm.c
     TimeZoneKeys.c
     BuildSecurityDescriptor.c
     NamedPipeSD.c
@@ -209,6 +216,8 @@ list(APPEND SOURCE
     svchlp.c)
 
 list(APPEND PCH_SKIP_SOURCE
+    NotifyServiceScmRpc.c
+    ${CMAKE_CURRENT_BINARY_DIR}/svcctl_c.c
     Saferi.c
     testlist.c)
 
@@ -218,6 +227,6 @@ add_executable(advapi32_apitest
 
 target_link_libraries(advapi32_apitest wine evtlib cryptlib ${PSEH_LIB})
 set_module_type(advapi32_apitest win32cui)
-add_importlibs(advapi32_apitest advapi32 user32 gdi32 iphlpapi ws2_32 netapi32 userenv msvcrt kernel32 ntdll)
+add_importlibs(advapi32_apitest advapi32 user32 gdi32 iphlpapi ws2_32 netapi32 userenv rpcrt4 msvcrt kernel32 ntdll)
 add_pch(advapi32_apitest precomp.h "${PCH_SKIP_SOURCE}")
 add_rostests_file(TARGET advapi32_apitest)
