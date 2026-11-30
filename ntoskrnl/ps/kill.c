@@ -492,6 +492,55 @@ PspDeleteThread(IN PVOID ObjectBody)
     ObDereferenceObject(Process);
 }
 
+#if DBG
+/*
+ * Debug builds only, for the tests (ntdll_apitest NtRegisterThreadTerminatePort): a thread
+ * whose termination port is connected to a port whose name starts with PsDbgExitReentry is
+ * ended once more by PspExitThread, right after its termination ports were notified, with
+ * the status PSP_DBG_EXIT_REENTRY_STATUS. That is what user code does that the rest of the
+ * exit calls back (a procedure called from the win32k thread cleanup) when it ends the
+ * thread or its process (NtTerminateThread, or NtTerminateProcess from the unhandled
+ * exception filter).
+ */
+#define PSP_DBG_EXIT_REENTRY_STATUS ((NTSTATUS)0x0EE7DEAD)
+
+static
+BOOLEAN
+PspDbgIsExitReentryPort(
+    _In_ PVOID Port)
+{
+    static const UNICODE_STRING Prefix = RTL_CONSTANT_STRING(L"PsDbgExitReentry");
+    PLPCP_PORT_OBJECT ConnectionPort;
+    POBJECT_HEADER_NAME_INFO NameInfo;
+    UNICODE_STRING Name;
+    BOOLEAN Match = FALSE;
+
+    /* A disconnect clears and releases the connection port under the LPC lock */
+    KeAcquireGuardedMutex(&LpcpLock);
+    ConnectionPort = ((PLPCP_PORT_OBJECT)Port)->ConnectionPort;
+    if (ConnectionPort)
+        ObReferenceObject(ConnectionPort);
+    KeReleaseGuardedMutex(&LpcpLock);
+    if (!ConnectionPort)
+        return FALSE;
+
+    NameInfo = ObpReferenceNameInfo(OBJECT_TO_OBJECT_HEADER(ConnectionPort));
+    if (NameInfo)
+    {
+        if (NameInfo->Name.Length >= Prefix.Length)
+        {
+            Name.Buffer = NameInfo->Name.Buffer;
+            Name.Length = Name.MaximumLength = Prefix.Length;
+            Match = RtlEqualUnicodeString(&Name, &Prefix, TRUE);
+        }
+        ObpDereferenceNameInfo(NameInfo);
+    }
+
+    ObDereferenceObject(ConnectionPort);
+    return Match;
+}
+#endif
+
 /*
  * FUNCTION: Terminates the current thread
  * See "Windows Internals" - Chapter 13, Page 50-53
@@ -515,6 +564,9 @@ PspExitThread(IN NTSTATUS ExitStatus)
     KIRQL OldIrql;
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
     BOOLEAN FreeNativeStack = TRUE;
+#endif
+#if DBG
+    BOOLEAN DbgExitReentry = FALSE;
 #endif
     PAGED_CODE();
     PSTRACE(PS_KILL_DEBUG, "ExitStatus: %d\n", ExitStatus);
@@ -738,6 +790,11 @@ PspExitThread(IN NTSTATUS ExitStatus)
                 break;
             }
 
+#if DBG
+            if (PspDbgIsExitReentryPort(TerminationPort->Port))
+                DbgExitReentry = TRUE;
+#endif
+
             /* Dereference this LPC Port */
             ObDereferenceObject(TerminationPort->Port);
 
@@ -803,6 +860,15 @@ PspExitThread(IN NTSTATUS ExitStatus)
             }
         }
     }
+
+#if DBG
+    /* The tests only, see PspDbgIsExitReentryPort; once, not from the exit it starts */
+    if (DbgExitReentry && (ExitStatus != PSP_DBG_EXIT_REENTRY_STATUS))
+    {
+        DPRINT1("Ending thread %p once more during its exit (test port)\n", Thread);
+        ZwTerminateThread(NtCurrentThread(), PSP_DBG_EXIT_REENTRY_STATUS);
+    }
+#endif
 
     /* Rundown Win32 Thread if there is one */
     if (Thread->Tcb.Win32Thread) PspW32ThreadCallout(Thread,
