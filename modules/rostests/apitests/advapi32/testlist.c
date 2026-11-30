@@ -185,6 +185,7 @@ extern void func_WorkingSetMinimumToken(void);
 extern void func_WriteRestrictedToken(void);
 extern void func_TokenQueryParity(void);
 extern void func_OpenProcessTokenLimited(void);
+extern void func_ScmContextHandleKinds(void);
 extern void func_ServiceAccessCheck(void);
 extern void func_ServiceArgs(void);
 extern void func_ServiceControllerQuery(void);
@@ -432,6 +433,7 @@ const struct test winetest_testlist[] =
     { "WriteRestrictedToken", func_WriteRestrictedToken },
     { "TokenQueryParity", func_TokenQueryParity },
     { "OpenProcessTokenLimited", func_OpenProcessTokenLimited },
+    { "ScmContextHandleKinds", func_ScmContextHandleKinds },
     { "ServiceAccessCheck", func_ServiceAccessCheck },
     { "ServiceArgs", func_ServiceArgs },
     { "ServiceControllerQuery", func_ServiceControllerQuery },
