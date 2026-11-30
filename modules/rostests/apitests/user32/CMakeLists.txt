@@ -119,6 +119,7 @@ list(APPEND SOURCE
     LookupIconIdFromDirectoryEx.c
     MenuItemData.c
     MenuPopupCallbackFailure.c
+    ModeChangeDdGlobalFailure.c
     MenuUI.c
     MessageStateAnalyzer.c
     MessageWakeBoost.c
