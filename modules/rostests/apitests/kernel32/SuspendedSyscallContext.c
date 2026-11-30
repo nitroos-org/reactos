@@ -270,7 +270,13 @@ typedef struct
     BOOL Started, Stopped;
     ULONG DiagEip, DiagEax, DiagEsp, DiagRound;
     ULONG BadFound, BadRound, BadEip, BadKind, BadPrevRound, BadPrevEip;
+    ULONG BadFlags, FirstBadFlags, FirstBadFlagsEip;
 } SYSCTX_RESULT;
+
+/* SYSCTX_PARTS 64: every write also sets IOPL 3 and NT in EFlags, which no thread may run with: the thread must
+ * run on, and no read may show them */
+#define SYSCTX_FLAGS_REFUSED 0x7000
+static BOOL SysCtxHostileFlags;
 
 /* SYSCTX_DIAG=1: find the first round after which the thread saw a wrong value (slow) */
 static BOOL SysCtxDiag;
@@ -339,6 +345,15 @@ static void RunRounds(ULONG Kind, ULONG Rounds, SYSCTX_HOOK Hook, SYSCTX_RESULT 
         SysCtxRead[i % RTL_NUMBER_OF(SysCtxRead)].Ebx = Context.Ebx;
         InLoop = Context.Eip >= (ULONG_PTR)SysCtxLoop && Context.Eip < (ULONG_PTR)SysCtxLoopEnd;
         if (!InLoop) ++R->InCall;
+        if (Context.EFlags & SYSCTX_FLAGS_REFUSED)
+        {
+            if (!R->BadFlags++)
+            {
+                R->FirstBadFlags = Context.EFlags;
+                R->FirstBadFlagsEip = Context.Eip;
+            }
+        }
+        if (SysCtxHostileFlags) Context.EFlags |= SYSCTX_FLAGS_REFUSED;
         /* Outside the loop a system call loop is in the system call (the stub, the gate, the kernel), where
          * the registers are the loop's; the other kinds may be in an APC, a handler or a window procedure,
          * whose registers are their own: there they are neither checked nor changed */
@@ -465,6 +480,8 @@ static void CheckRounds(PCSTR Name, const SYSCTX_RESULT *R, BOOL AllowRetry)
        R->FirstWrongXmm, R->FirstWrongEip, R->ExitCode);
     ok(R->Errors == 0, "%s: the thread saw %ld wrong values or results (what %ld, value %08lx, status %08lx)\n",
        Name, R->Errors, R->BadWhat, R->BadValue, R->BadStatus);
+    ok(R->BadFlags == 0, "%s: %lu reads showed IOPL or NT in EFlags, first %08lx at EIP %08lx\n", Name, R->BadFlags,
+       R->FirstBadFlags, R->FirstBadFlagsEip);
     if (R->BadFound)
     {
         ULONG k;
@@ -602,10 +619,26 @@ static void HookFlip(SYSCTX_SHARED *Shared, BOOL Start)
     }
 }
 
+/* Where the 64-bit helper puts its copy of the gate and the sequences (below 4 GB, executable) */
+static ULONG64 SysCtxCopyBuffer;
+
+static void HookCopy(SYSCTX_SHARED *Shared, BOOL Start)
+{
+    UNREFERENCED_PARAMETER(Shared);
+    if (Start)
+    {
+        SysCtxOld = 0;
+        SysCtxLayerFound = RunHelper("copy", SysCtxCopyBuffer) && SysCtxOld;
+        SysCtxRealLayer = SysCtxOld;
+    }
+    else if (SysCtxLayerFound) RunHelper("set", SysCtxRealLayer);
+}
+
 static const char *SysCtxVariants[] = { "no table", "kernel addresses", "past the end of user space", "another module",
                                          "a copy of the code", "a table in memory that is not there",
                                          "a table that changes",
-                                         "kernel addresses after the table was kept" };
+                                         "kernel addresses after the table was kept",
+                                         "a copy of the gate and the sequences, kept" };
 
 /* One way the table can be wrong, in a process of its own (the kernel keeps the first table whose code checks
  * out for the process, so these run before any context request of the process): every request must either
@@ -688,10 +721,16 @@ static void TestLayerVariant(ULONG Variant, ULONG Rounds)
         case 7:
             Table->Gate = Table->Entry = Table->ServiceReturn = Table->Return = Table->SaveFp = 0xFFFFF80000001000ull;
             break;
+        case 8:
+            /* The 64-bit helper copies the gate and the five sequences into Copy (this program's memory, below
+             * 4 GB) and publishes a table of the copy: the same bytes, which the kernel keeps for the process,
+             * but no thread runs there */
+            SysCtxCopyBuffer = (ULONG_PTR)Copy;
+            break;
         }
         for (i = SYSCTX_KIND_COUNTER; i <= SYSCTX_KIND_TIMER; ++i)
         {
-            RunRounds(i, Rounds, Variant == 6 ? HookFlip : HookBad, &R);
+            RunRounds(i, Rounds, Variant == 6 ? HookFlip : (Variant == 8 ? HookCopy : HookBad), &R);
             if (!SysCtxLayerFound)
             {
                 skip("the 64-bit helper (SYSCTX_HELPER64) could not reach the thread's CPU area\n");
@@ -706,6 +745,20 @@ static void TestLayerVariant(ULONG Variant, ULONG Rounds)
              * is not checked: what is checked is that no read or write gave or left another value) */
             if (Variant < 6 && !R.Retry)
                 trace("%s: no read was refused (the thread was never found in the layer's code)\n", Name);
+        }
+        if (Variant == 8)
+        {
+            /* The real table is back, the copy kept by the kernel is changed: the thread's real sequences are not
+             * the kept ones, so requests there are refused; never another value */
+            Copy[0x100] ^= 0x01;
+            for (i = SYSCTX_KIND_COUNTER; i <= SYSCTX_KIND_TIMER; ++i)
+            {
+                RunRounds(i, Rounds, NULL, &R);
+                sprintf(Name, "the real table after a kept copy that changed, %s",
+                        i ? "NtQueryTimerResolution" : "NtQueryPerformanceCounter");
+                CheckRounds(Name, &R, TRUE);
+                trace("%s: %lu reads refused (more than 0: the kept table is the copy)\n", Name, R.Retry);
+            }
         }
     }
     VirtualFree(Table, 0, MEM_RELEASE);
@@ -882,7 +935,7 @@ START_TEST(SuspendedSyscallContext)
 {
     static const PCSTR Names[] = { "NtQueryPerformanceCounter", "NtQueryTimerResolution", "alertable wait with APCs",
                                    "handled exceptions", "messages sent by the kernel" };
-    ULONG Rounds = 100000, Count, Kind, Parts = 63;
+    ULONG Rounds = 100000, Count, Kind, Parts = 127;
     SYSCTX_RESULT R;
     WNDCLASSW Class = { 0 };
     PVOID Handler;
@@ -910,7 +963,7 @@ START_TEST(SuspendedSyscallContext)
         Rounds = strtoul(Text, NULL, 0);
     SysCtxDiag = GetEnvironmentVariableA("SYSCTX_DIAG", Text, sizeof(Text)) && Text[0] == '1';
     /* SYSCTX_PARTS: 1 the system call loops, 2 alertable wait, 4 exceptions, 8 messages, 16 the layer's
-     * description, 32 the debugger (default all) */
+     * description, 32 the debugger, 64 the loops with IOPL and NT written (default all) */
     if (GetEnvironmentVariableA("SYSCTX_PARTS", Text, sizeof(Text)) && Text[0])
         Parts = strtoul(Text, NULL, 0);
     IsWow64Process(GetCurrentProcess(), &Wow64);
@@ -921,6 +974,19 @@ START_TEST(SuspendedSyscallContext)
         RunRounds(Kind, Rounds, NULL, &R);
         CheckRounds(Names[Kind], &R, FALSE);
     }
+
+    /* The same with IOPL 3 and NT in every write: no read shows them and the thread runs on (WoW64: the new
+     * paths of the system call transitions; a native i386 run is not part of this row) */
+    SysCtxHostileFlags = TRUE;
+    for (Kind = SYSCTX_KIND_COUNTER; Kind <= SYSCTX_KIND_TIMER && (Parts & 64) && Wow64; ++Kind)
+    {
+        char Name[96];
+
+        RunRounds(Kind, Rounds / 5, NULL, &R);
+        sprintf(Name, "%s, writes with IOPL and NT", Names[Kind]);
+        CheckRounds(Name, &R, FALSE);
+    }
+    SysCtxHostileFlags = FALSE;
 
     /* The transitions that may still refuse: ERROR_RETRY, never another value */
     Handler = AddVectoredExceptionHandler(1, SysCtxHandler);
@@ -959,7 +1025,8 @@ START_TEST(SuspendedSyscallContext)
 
 /* The helper of the 32-bit test under WoW64: "get|set|flip PID TID VALUE OUTADDR OTHER" reads the LayerCode
  * pointer of thread TID's CPU area, writes it to OUTADDR in process PID and, for set, writes VALUE there; flip
- * writes VALUE and OTHER in turn until the event SysCtxFlipStop<PID> is set, then OTHER. */
+ * writes VALUE and OTHER in turn until the event SysCtxFlipStop<PID> is set, then OTHER; copy puts a copy of the
+ * gate and the sequences at VALUE and publishes a table of it. */
 static int LayerHelper(char **Argv)
 {
     ULONG Pid = strtoul(Argv[3], NULL, 0), Tid = strtoul(Argv[4], NULL, 0);
@@ -983,6 +1050,33 @@ static int LayerHelper(char **Argv)
     if (!strcmp(Argv[2], "set"))
     {
         if (!WriteProcessMemory(Process, (PVOID)(ULONG_PTR)(Cpu + 624), &Value, sizeof(Value), NULL)) return 7;
+    }
+    else if (!strcmp(Argv[2], "copy"))
+    {
+        /* VALUE: 4 KB of executable memory of the process below 4 GB. Copy the gate there (patched to jump to the
+         * copy of the entry) and 256 bytes from each sequence (each is shorter), then a table of the copy at
+         * VALUE + 0x800 (the ranges of the real one), and publish it */
+        struct { ULONG64 Range[5][2]; ULONG64 Gate, Entry, ServiceReturn, Return, SaveFp; } Layer;
+        UCHAR Code[0x100];
+        ULONG64 *Part;
+        ULONG i;
+
+        if (!Old || !ReadProcessMemory(Process, (PVOID)(ULONG_PTR)Old, &Layer, sizeof(Layer), NULL)) return 10;
+        if (!ReadProcessMemory(Process, (PVOID)(ULONG_PTR)Layer.Gate, Code, 64, NULL)) return 11;
+        *(ULONG *)(Code + 2) = (ULONG)(Value + 32);
+        *(ULONG *)(Code + 32) = (ULONG)(Value + 16);
+        *(ULONG64 UNALIGNED *)(Code + 18) = Value + 0x100;
+        if (!WriteProcessMemory(Process, (PVOID)(ULONG_PTR)Value, Code, 64, NULL)) return 12;
+        Layer.Gate = Value;
+        for (i = 0, Part = &Layer.Entry; i < 4; ++i, ++Part)
+        {
+            if (!ReadProcessMemory(Process, (PVOID)(ULONG_PTR)*Part, Code, sizeof(Code), NULL)) return 13;
+            *Part = Value + 0x100 * (i + 1);
+            if (!WriteProcessMemory(Process, (PVOID)(ULONG_PTR)*Part, Code, sizeof(Code), NULL)) return 14;
+        }
+        if (!WriteProcessMemory(Process, (PVOID)(ULONG_PTR)(Value + 0x800), &Layer, sizeof(Layer), NULL)) return 15;
+        Value += 0x800;
+        if (!WriteProcessMemory(Process, (PVOID)(ULONG_PTR)(Cpu + 624), &Value, sizeof(Value), NULL)) return 16;
     }
     else if (!strcmp(Argv[2], "flip"))
     {
@@ -1009,7 +1103,8 @@ START_TEST(SuspendedSyscallContext)
     char **Argv;
     int Argc = winetest_get_mainargs(&Argv);
 
-    if (Argc >= 8 && (!strcmp(Argv[2], "get") || !strcmp(Argv[2], "set") || !strcmp(Argv[2], "flip")))
+    if (Argc >= 8 && (!strcmp(Argv[2], "get") || !strcmp(Argv[2], "set") || !strcmp(Argv[2], "flip") ||
+                      !strcmp(Argv[2], "copy")))
         ExitProcess(LayerHelper(Argv));
 #endif
     skip("The test is for 32-bit x86 threads (built with GCC)\n");
