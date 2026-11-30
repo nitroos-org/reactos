@@ -60,6 +60,12 @@ MsafdInheritListenerOptions(
     if (!All) return;
 
     Accepted->SharedData->OobInline = Listener->SharedData->OobInline;
+    if (Accepted->SharedData->OobInline)
+    {
+        BOOLEAN Inline = TRUE;
+
+        SetSocketInformation(Accepted, AFD_INFO_INLINING_MODE, &Inline, NULL, NULL, NULL, NULL);
+    }
     Accepted->SharedData->ReuseAddresses = Listener->SharedData->ReuseAddresses;
     Accepted->SharedData->Debug = Listener->SharedData->Debug;
     Accepted->SharedData->LingerData = Listener->SharedData->LingerData;
@@ -3645,10 +3651,17 @@ WSPIoctl(IN  SOCKET Handle,
                 break;
             }
 
-            /* There is no urgent data apart from the normal data in this stack, so the socket is always
-               at the mark: with SO_OOBINLINE (Windows: always TRUE) and without it (no urgent data waiting:
-               non-zero, sock.c row 5386). We should MSG_PEEK|MSG_OOB check with the driver. */
+            /* With SO_OOBINLINE the answer is always TRUE (Windows). Without it the socket is at the mark
+               when no urgent data waits to be read with recv(MSG_OOB) (sock.c rows 5386 and 727): AFD says */
             *(BOOL*)lpvOutBuffer = TRUE;
+            if (!Socket->SharedData->OobInline)
+            {
+                BOOLEAN Pending = FALSE;
+
+                if (GetSocketInformation(Socket, AFD_INFO_NITRO_OOB_PENDING, &Pending, NULL, NULL, NULL, NULL) == NO_ERROR &&
+                    Pending)
+                    *(BOOL*)lpvOutBuffer = FALSE;
+            }
 
             cbRet = sizeof(BOOL);
             Errno = NO_ERROR;
@@ -4442,6 +4455,13 @@ WSPSetSockOpt(
                   return SOCKET_ERROR;
               }
               Socket->SharedData->OobInline = (*optval != 0) ? 1 : 0;
+              {
+                  /* AFD and the transport keep the urgent byte in the stream or apart from it by this */
+                  BOOLEAN Inline = Socket->SharedData->OobInline != 0;
+
+                  if (Socket->SharedData->SocketType == SOCK_STREAM)
+                      SetSocketInformation(Socket, AFD_INFO_INLINING_MODE, &Inline, NULL, NULL, NULL, NULL);
+              }
               return NO_ERROR;
 
            case SO_DONTLINGER:

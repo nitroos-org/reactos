@@ -320,12 +320,18 @@ MakeSocketIntoConnection(PAFD_FCB FCB, BOOL Receive) {
     /* SO_RCVBUF set before the connection existed (or inherited from the listener) */
     AfdApplyReceiveHint(FCB);
 
+    /* SO_OOBINLINE set before the connection existed (or inherited from the listener) */
+    AfdApplyOobInline(FCB);
+
     if (Receive)
     {
         Status = AfdTdiReceiveWindow( FCB, FCB->Recv.Window, FCB->Recv.Size );
 
         if( Status == STATUS_PENDING ) Status = STATUS_SUCCESS;
     }
+
+    /* The urgent byte of the peer, if one comes, has a receive to complete */
+    AfdPostOobReceive(FCB);
 
    FCB->PollState |= AFD_EVENT_CONNECT | AFD_EVENT_SEND;
    FCB->PollStatus[FD_CONNECT_BIT] = STATUS_SUCCESS;

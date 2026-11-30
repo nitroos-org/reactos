@@ -431,9 +431,11 @@ WSPRecv(SOCKET Handle,
             *lpErrno = WSAEINVAL;
         return SOCKET_ERROR;
     }
-    /* No urgent data is kept apart from the normal data here: a non-blocking receive of it has none to return
-     * (WSAEWOULDBLOCK, sock.c rows 5489-5497) and does not take normal data for it */
-    if (Socket->SharedData->NonBlocking && ReceiveFlags && (*ReceiveFlags & MSG_OOB) != 0)
+    /* A connected stream socket keeps urgent data apart from the normal data (AFD): a non-blocking receive of it
+     * returns the urgent byte, or has none to return (WSAEWOULDBLOCK, sock.c rows 5489-5497) and does not take
+     * normal data for it. Any other socket has none */
+    if (Socket->SharedData->NonBlocking && ReceiveFlags && (*ReceiveFlags & MSG_OOB) != 0 &&
+        !(Socket->SharedData->SocketType == SOCK_STREAM && Socket->SharedData->State == SocketConnected))
     {
         if (lpErrno)
             *lpErrno = WSAEWOULDBLOCK;

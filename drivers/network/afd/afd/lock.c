@@ -624,7 +624,7 @@ BOOLEAN SocketAcquireStateLock( PAFD_FCB FCB ) {
 
 BOOLEAN AfdHasInFlightRequest( PAFD_FCB FCB ) {
     return FCB->ConnectIrp.InFlightRequest || FCB->ListenIrp.InFlightRequest ||
-           FCB->ReceiveIrp.InFlightRequest || FCB->SendIrp.InFlightRequest ||
+           FCB->ReceiveIrp.InFlightRequest || FCB->SendIrp.InFlightRequest || FCB->OobIrp.InFlightRequest ||
            FCB->DisconnectIrp.InFlightRequest ||
            !IsListEmpty(&FCB->DatagramSendList);
 }

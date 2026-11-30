@@ -98,6 +98,7 @@ extern void func_udpevents(void);
 extern void func_udpburst(void);
 extern void func_udprecv(void);
 extern void func_udpzerolen(void);
+extern void func_urgent(void);
 extern void func_v6only(void);
 extern void func_ipv6literal(void);
 extern void func_ipv6sock(void);
@@ -220,6 +221,7 @@ const struct test winetest_testlist[] =
     { "udpburst", func_udpburst },
     { "udprecv", func_udprecv },
     { "udpzerolen", func_udpzerolen },
+    { "urgent", func_urgent },
     { "v6only", func_v6only },
     { "ipv6literal", func_ipv6literal },
     { "ipv6sock", func_ipv6sock },

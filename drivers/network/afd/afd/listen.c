@@ -887,6 +887,11 @@ NTSTATUS AfdListenSocket( PDEVICE_OBJECT DeviceObject, PIRP Irp,
         FreeListenConnectionInfo(FCB);
         FCB->SharedData.State = SOCKET_STATE_BOUND;
     }
+    else if (FCB->OobInline)
+    {
+        /* SO_OOBINLINE set before listen(): the connections the listener takes keep urgent data in the stream */
+        AfdApplyListenOobInline(FCB);
+    }
 
     AFD_DbgPrint(MID_TRACE,("Returning %x\n", Status));
     return UnlockAndMaybeComplete( FCB, Status, Irp, 0 );
@@ -1032,6 +1037,9 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
             /* The accepted socket keeps the listener's SO_RCVBUF unless it has its own */
             if( !NewFcb->RecvHint )
                 NewFcb->RecvHint = FCB->RecvHint;
+            /* And its SO_OOBINLINE: the connection is made a socket with it, so it is never taken out of inline mode
+             * between the accept and the Winsock layer's own copy of the listener's options */
+            NewFcb->OobInline = FCB->OobInline;
             SocketStateUnlock( NewFcb );
 
             RemoveEntryList( PendingConn );

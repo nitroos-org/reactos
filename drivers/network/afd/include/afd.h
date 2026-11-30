@@ -95,7 +95,7 @@ typedef struct IPADDR_ENTRY {
 #define FUNCTION_ADDRCHANGE             8
 #define MAX_FUNCTIONS                   9
 
-#define IN_FLIGHT_REQUESTS              5
+#define IN_FLIGHT_REQUESTS              6
 
 #define EXTRA_LOCK_BUFFERS              5 /* Number of extra buffers needed
 					   * for ancillary data on packet
@@ -254,6 +254,15 @@ typedef struct _AFD_FCB {
     AFD_RECV_PKTINFO RecvPktInfo; /* AddressFrom->Options: filled in by the transport per datagram */
     AFD_TDI_OBJECT AddressFile, Connection;
     AFD_IN_FLIGHT_REQUEST ConnectIrp, ListenIrp, ReceiveIrp, SendIrp, DisconnectIrp;
+    /* Urgent data of a connected stream socket: the receive of TDI_RECEIVE_EXPEDITED that waits for the urgent byte
+     * of the peer (OobIrp), the byte it brought and not read yet (OobValid), and no further receive once the transport
+     * ended it without a byte (OobClosed). A send of MSG_OOB makes the byte at SendUrgentOffset of the send window
+     * (the one before it: the offset counts the bytes up to and including it) the urgent byte: the transport send of
+     * the window ends there and says so */
+    AFD_IN_FLIGHT_REQUEST OobIrp;
+    BOOLEAN OobValid, OobClosed;
+    UCHAR OobByte;
+    ULONG SendUrgentOffset;
     /* SendComplete runs in a loop: a send the transport finishes inside the call that starts it is handed on */
     BOOLEAN SendCompleteActive, SendDeferred;
     NTSTATUS SendDeferredStatus;
@@ -505,6 +514,9 @@ USHORT AfdDatagramReceiveFlags(PAFD_FCB FCB);
 
 NTSTATUS AfdApplyReceiveHint(PAFD_FCB FCB);
 NTSTATUS AfdStateListenRoom(PAFD_FCB FCB, ULONG Room);
+NTSTATUS AfdApplyOobInline(PAFD_FCB FCB);
+NTSTATUS AfdApplyListenOobInline(PAFD_FCB FCB);
+VOID AfdPostOobReceive(PAFD_FCB FCB);
 
 NTSTATUS NTAPI
 AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STACK_LOCATION IrpSp, BOOLEAN Short);

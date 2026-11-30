@@ -18,6 +18,20 @@
 #define TDI_RECEIVE_NITRO_PORT_UNREACHABLE  0x00008000
 
 /*
+ * SO_OOBINLINE of a connected stream socket, set by AFD on the connection file object with IOCTL_TCP_SET_INFORMATION_EX
+ * (INFO_CLASS_PROTOCOL, INFO_TYPE_CONNECTION, a ULONG: nonzero keeps the urgent byte of the peer in the stream, zero takes
+ * it out of the stream into a slot that a TDI_RECEIVE_EXPEDITED receive reads).
+ */
+#define TCP_SOCKET_NITRO_OOBINLINE          0x4E540002
+
+/*
+ * SO_OOBINLINE of a listening stream socket, set by AFD on its listen connection file object the same way: the
+ * connections the listener takes from then on keep the urgent byte in the stream from their first segment, before
+ * they are accepted (an urgent byte that arrives before accept() is then not taken out of the stream).
+ */
+#define TCP_SOCKET_NITRO_LISTEN_OOBINLINE   0x4E540003
+
+/*
  * The source filter of one multicast group of a datagram socket (RFC 3678 semantics), set as a whole: the Winsock
  * helper (wshtcpip) keeps the socket API's rules (MCAST_*, IP_*_SOURCE*, IP/IPV6_ADD_MEMBERSHIP,
  * SIO_SET_MULTICAST_FILTER, SIOCSMSFILTER) and hands the stack the group's filter after every change, through

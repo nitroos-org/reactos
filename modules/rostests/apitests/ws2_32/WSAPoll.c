@@ -406,10 +406,10 @@ static void test_WSAPoll(void)
     ret = send(client, "A", 1, MSG_OOB);
     ok(ret == 1, "got %d\n", ret);
 
-    /* ReactOS AFD and tcpip: OOB data is reported as normal data, shutdown(SD_SEND) clears the write event of the sender and the FIN of data in the pipe is not reported as POLLHUP */
+    /* ReactOS AFD and tcpip: shutdown(SD_SEND) clears the write event of the sender and the FIN of data in the pipe is not reported as POLLHUP */
     check_poll(client, POLLWRNORM);
-    check_poll_mask_todo(server, POLLRDNORM | POLLRDBAND, POLLRDBAND);
-    check_poll_todo(server, POLLWRNORM | POLLRDBAND);
+    check_poll_mask(server, POLLRDNORM | POLLRDBAND, POLLRDBAND);
+    check_poll(server, POLLWRNORM | POLLRDBAND);
 
     buffer[0] = 0xcc;
     ret = recv(server, buffer, 1, MSG_OOB);

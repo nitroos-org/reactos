@@ -54,6 +54,7 @@ struct lwip_callback_msg
             void *Data;
             u32_t DataLength;
             PTDI_BUCKET Bucket;
+            int Urgent;
         } Send;
         struct {
             PCONNECTION_ENDPOINT Connection;
@@ -116,6 +117,10 @@ extern void TCPAcceptEventHandler(void *arg, PTCP_PCB newpcb);
 extern void TCPSendEventHandler(void *arg, const u16_t space);
 extern void TCPFinEventHandler(void *arg, const err_t err);
 extern void TCPRecvEventHandler(void *arg);
+/* The urgent byte of the peer is in the out-of-band slot of the pcb (the core lock is held) */
+extern void TCPUrgEventHandler(void *arg, PTCP_PCB pcb);
+/* Ends the receive of urgent data that waits, without a byte (the connection object lock is held) */
+extern VOID FlushUrgentQueue(PCONNECTION_ENDPOINT Connection, const NTSTATUS Status);
 
 /* The IPv6 switch (transport/tcp/if6.c) */
 extern BOOLEAN TCPIpv6Enabled;
@@ -149,7 +154,14 @@ UINT        LibTCPAllocateEphemeralPort(const ip4_addr_t *RemoteIp, u16_t Remote
 PTCP_PCB    LibTCPListen(PCONNECTION_ENDPOINT Connection, UINT Backlog);
 VOID        LibTCPClaimPendingAccept(PCONNECTION_ENDPOINT Listener);
 err_t       LibTCPSend(PCONNECTION_ENDPOINT Connection, void *const dataptr, const u32_t len, ULONG *sent, const int safe, PTDI_BUCKET Bucket,
-                       PULONG LoopTicket);
+                       PULONG LoopTicket, const int Urgent);
+/* The urgent data of the peer. LibTCPReceiveUrgent takes the byte out of the slot (STATUS_SUCCESS, *Received 1) or, with no
+   byte there, queues Bucket as the waiting receive (STATUS_PENDING); a connection that cannot get any is completed with
+   STATUS_SUCCESS and no byte. LibTCPTakeUrgent is for the urgent event (core lock held) */
+NTSTATUS    LibTCPReceiveUrgent(PCONNECTION_ENDPOINT Connection, PUCHAR Byte, PULONG Received, PTDI_BUCKET Bucket);
+BOOLEAN     LibTCPTakeUrgent(PTCP_PCB pcb, PUCHAR Byte);
+/* SO_OOBINLINE: the urgent byte stays in the stream */
+void        LibTCPSetOobInline(PCONNECTION_ENDPOINT Connection, BOOLEAN Inline);
 err_t       LibTCPConnect(PCONNECTION_ENDPOINT Connection, const ip_addr_t *ipaddr, const u16_t port);
 err_t       LibTCPShutdown(PCONNECTION_ENDPOINT Connection, const int shut_rx, const int shut_tx);
 err_t       LibTCPAbort(PCONNECTION_ENDPOINT Connection);

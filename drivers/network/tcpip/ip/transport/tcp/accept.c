@@ -228,3 +228,26 @@ NTSTATUS TCPSetListenRoom(PCONNECTION_ENDPOINT Connection, ULONG Room)
 
     return Listener ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 }
+
+/* SO_OOBINLINE of a listening socket, stated by its owner on its listen connection: a connection the listener takes
+   keeps the urgent byte in the stream from its first segment (InternalAcceptConnection), so an urgent byte that
+   arrives before the owner accepts the connection is not taken out of a stream that wants it inline */
+NTSTATUS TCPSetListenOobInline(PCONNECTION_ENDPOINT Connection, BOOLEAN Inline)
+{
+    PADDRESS_FILE AddressFile;
+    PCONNECTION_ENDPOINT Listener = NULL;
+
+    LockObject(Connection);
+    AddressFile = Connection->AddressFile;
+    if (AddressFile)
+    {
+        LockObject(AddressFile);
+        Listener = AddressFile->Listener;
+        if (Listener)
+            Listener->ListenOobInline = Inline;
+        UnlockObject(AddressFile);
+    }
+    UnlockObject(Connection);
+
+    return Listener ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}

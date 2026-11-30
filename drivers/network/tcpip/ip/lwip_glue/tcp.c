@@ -580,6 +580,11 @@ InternalRecvEventHandler(void *arg, PTCP_PCB pcb, struct pbuf *p, const err_t er
         Connection->ReceiveShutdown = TRUE;
         Connection->ReceiveShutdownStatus = STATUS_SUCCESS;
 
+        /* No urgent data comes after the end of the stream: the receive that waits for it ends with no byte */
+        LockObject(Connection);
+        FlushUrgentQueue(Connection, STATUS_SUCCESS);
+        UnlockObject(Connection);
+
         /* If we already did a send shutdown, we're in TIME_WAIT so we can't use this PCB anymore */
         if (Connection->SendShutdown)
         {
@@ -598,6 +603,94 @@ InternalRecvEventHandler(void *arg, PTCP_PCB pcb, struct pbuf *p, const err_t er
     }
 
     return ERR_OK;
+}
+
+static
+void
+InternalUrgEventHandler(void *arg, PTCP_PCB pcb)
+{
+    /* Make sure the socket didn't get closed */
+    if (!arg) return;
+
+    TCPUrgEventHandler(arg, pcb);
+}
+
+BOOLEAN
+LibTCPTakeUrgent(PTCP_PCB pcb, PUCHAR Byte)
+{
+    u8_t b;
+
+    ASSERT(sys_tcpip_core_locked());
+
+    if (!tcp_urg_take(pcb, &b))
+        return FALSE;
+
+    *Byte = b;
+    return TRUE;
+}
+
+/* The receive of urgent data: the byte if the peer sent one that nobody has read, else the request waits for it.
+ * Queued under the core lock, so the urgent event that gives the byte cannot come between the look and the queuing */
+NTSTATUS
+LibTCPReceiveUrgent(PCONNECTION_ENDPOINT Connection, PUCHAR Byte, PULONG Received, PTDI_BUCKET Bucket)
+{
+    PTCP_PCB pcb;
+    NTSTATUS Status;
+
+    *Received = 0;
+
+    LOCK_TCPIP_CORE();
+
+    pcb = Connection->SocketContext;
+    if (pcb && pcb->state == LISTEN)
+    {
+        /* A listener has no urgent data (and its pcb is the smaller struct tcp_pcb_listen) */
+        Status = STATUS_INVALID_DEVICE_STATE;
+    }
+    else if (pcb && LibTCPTakeUrgent(pcb, Byte))
+    {
+        *Received = 1;
+        Status = STATUS_SUCCESS;
+    }
+    else if (!pcb || Connection->ReceiveShutdown)
+    {
+        /* Nothing more will come */
+        Status = STATUS_SUCCESS;
+    }
+    else
+    {
+        LockObject(Connection);
+        InsertTailList(&Connection->OobRequest, &Bucket->Entry);
+        UnlockObject(Connection);
+        Status = STATUS_PENDING;
+    }
+
+    UNLOCK_TCPIP_CORE();
+
+    return Status;
+}
+
+void
+LibTCPSetOobInline(PCONNECTION_ENDPOINT Connection, BOOLEAN Inline)
+{
+    PTCP_PCB pcb;
+    BOOLEAN Locked = sys_tcpip_core_locked();
+
+    /* The core lock is taken at PASSIVE or APC level only (sys_lock_tcpip_core) */
+    if (!Locked && KeGetCurrentIrql() > APC_LEVEL)
+        return;
+
+    if (!Locked)
+        LOCK_TCPIP_CORE();
+
+    pcb = Connection->SocketContext;
+    /* A listen pcb is the smaller struct tcp_pcb_listen: it has no urgent state (the listener's own option is
+       TCPSetListenOobInline) */
+    if (pcb && pcb->state != LISTEN)
+        tcp_urg_inline(pcb, Inline ? 1 : 0);
+
+    if (!Locked)
+        UNLOCK_TCPIP_CORE();
 }
 
 /* A SYN whose sequence number is above everything the previous connection on its 4-tuple received may
@@ -1241,6 +1334,10 @@ InternalAcceptConnection(void *arg, PTCP_PCB newpcb, const err_t err)
     /* lwIP gave the new PCB the listener's argument; only LibTCPAccept may set it */
     tcp_arg(newpcb, NULL);
 
+    /* SO_OOBINLINE of the listening socket holds from the first segment: an urgent byte that arrives before the
+       connection is accepted stays in the stream of a socket that wants it there */
+    tcp_urg_inline(newpcb, ((PCONNECTION_ENDPOINT)arg)->ListenOobInline ? 1 : 0);
+
     /* Older connections are served first; the lwIP thread must not wait on its own queue */
     if (!IsListEmpty(&((PCONNECTION_ENDPOINT)arg)->PendingAccepts))
     {
@@ -1790,7 +1887,7 @@ LibTCPListen(PCONNECTION_ENDPOINT Connection, UINT Backlog)
 static
 err_t
 LibTCPSendLocked(PCONNECTION_ENDPOINT Connection, void *Data, u32_t DataLength, PTDI_BUCKET Bucket, u32_t *Information,
-                 PULONG LoopTicket)
+                 PULONG LoopTicket, int Urgent)
 {
     PTCP_PCB pcb = Connection->SocketContext;
     ULONG SendLength;
@@ -1844,10 +1941,16 @@ LibTCPSendLocked(PCONNECTION_ENDPOINT Connection, void *Data, u32_t DataLength, 
 
         if (Written != 0)
         {
+            /* The last byte of a request that was written whole is urgent data: the segments that carry the
+               bytes up to it announce it (a request written in part is sent again by the caller, with the flag) */
+            if (Urgent && Written == DataLength)
+                tcp_urg_mark(pcb);
+
             /* Queued: try to send it. What was not written stays with the caller, who sends it again */
             LoopSeq = LoopCoreSeq;
-            if (LoopTicket &&
-                (ip_addr_isloopback(&pcb->remote_ip) || ip_addr_cmp(&pcb->remote_ip, &pcb->local_ip)) &&
+            if (((LoopTicket &&
+                  (ip_addr_isloopback(&pcb->remote_ip) || ip_addr_cmp(&pcb->remote_ip, &pcb->local_ip))) ||
+                 (Urgent && Written == DataLength)) &&
                 !tcp_nagle_disabled(pcb))
             {
                 /* A peer on this machine acknowledges at once on Windows, so a short segment is never held back
@@ -1899,7 +2002,8 @@ LibTCPSendCallback(void *arg)
                                               msg->Input.Send.DataLength,
                                               msg->Input.Send.Bucket,
                                               &msg->Output.Send.Information,
-                                              &msg->Output.Send.LoopTicket);
+                                              &msg->Output.Send.LoopTicket,
+                                              msg->Input.Send.Urgent);
 
     KeSetEvent(&msg->Event, IO_NO_INCREMENT, FALSE);
 }
@@ -1910,7 +2014,7 @@ LibTCPSendCallback(void *arg)
 /* Bucket, if not NULL, is queued as a waiting send request if the data cannot be sent now */
 err_t
 LibTCPSend(PCONNECTION_ENDPOINT Connection, void *const dataptr, const u32_t len, ULONG *sent, const int safe, PTDI_BUCKET Bucket,
-           PULONG LoopTicket)
+           PULONG LoopTicket, const int Urgent)
 {
     err_t ret;
     u32_t Information = 0;
@@ -1923,13 +2027,13 @@ LibTCPSend(PCONNECTION_ENDPOINT Connection, void *const dataptr, const u32_t len
     if (safe)
     {
         /* From a sent event: the core lock is already held */
-        ret = LibTCPSendLocked(Connection, dataptr, len, Bucket, &Information, LoopTicket);
+        ret = LibTCPSendLocked(Connection, dataptr, len, Bucket, &Information, LoopTicket, Urgent);
     }
     else if (IoGetRemainingStackSize() >= LIBTCP_SEND_INLINE_STACK)
     {
         /* Send on the caller's thread rather than switching to the tcpip thread and back */
         LOCK_TCPIP_CORE();
-        ret = LibTCPSendLocked(Connection, dataptr, len, Bucket, &Information, LoopTicket);
+        ret = LibTCPSendLocked(Connection, dataptr, len, Bucket, &Information, LoopTicket, Urgent);
         UNLOCK_TCPIP_CORE();
     }
     else
@@ -1943,6 +2047,7 @@ LibTCPSend(PCONNECTION_ENDPOINT Connection, void *const dataptr, const u32_t len
         msg->Input.Send.Data = dataptr;
         msg->Input.Send.DataLength = len;
         msg->Input.Send.Bucket = Bucket;
+        msg->Input.Send.Urgent = Urgent;
         msg->Output.Send.LoopTicket = 0;
 
         tcpip_callback_with_block(LibTCPSendCallback, msg, 1);
@@ -1985,6 +2090,7 @@ LibTCPConnectCallback(void *arg)
     }
 
     tcp_recv((PTCP_PCB)msg->Input.Connect.Connection->SocketContext, InternalRecvEventHandler);
+    tcp_urg((PTCP_PCB)msg->Input.Connect.Connection->SocketContext, InternalUrgEventHandler);
     tcp_sent((PTCP_PCB)msg->Input.Connect.Connection->SocketContext, InternalSendEventHandler);
 
     ip_addr_copy(ConnectAddr, *msg->Input.Connect.IpAddress);
@@ -2307,6 +2413,7 @@ LibTCPAccept(PTCP_PCB pcb, struct tcp_pcb *listen_pcb, void *arg)
 
     tcp_arg(pcb, NULL);
     tcp_recv(pcb, InternalRecvEventHandler);
+    tcp_urg(pcb, InternalUrgEventHandler);
     tcp_sent(pcb, InternalSendEventHandler);
     tcp_err(pcb, InternalErrorEventHandler);
     tcp_arg(pcb, arg);

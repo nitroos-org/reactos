@@ -122,6 +122,7 @@ PCONNECTION_ENDPOINT TCPAllocateConnectionEndpoint( PVOID ClientContext )
     InitializeListHead(&Connection->ConnectRequest);
     InitializeListHead(&Connection->ListenRequest);
     InitializeListHead(&Connection->ReceiveRequest);
+    InitializeListHead(&Connection->OobRequest);
     InitializeListHead(&Connection->SendRequest);
     InitializeListHead(&Connection->ShutdownRequest);
     InitializeListHead(&Connection->PacketQueue);
@@ -765,6 +766,31 @@ NTSTATUS TCPReceiveData
         return STATUS_NO_MEMORY;
     }
 
+    if (ReceiveFlags & TDI_RECEIVE_EXPEDITED)
+    {
+        /* The urgent byte of the peer: the one byte the buffer holds. It never comes from the queue of
+           the stream (lwIP took it out of it), and a second request waits behind the first */
+        if (DataLen == 0 || !IsListEmpty(&Connection->OobRequest))
+        {
+            ExFreeToNPagedLookasideList(&TdiBucketLookasideList, Bucket);
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        Bucket->Request.RequestNotifyObject = Complete;
+        Bucket->Request.RequestContext = Context;
+
+        {
+            ULONG UrgentReceived;
+
+            Status = LibTCPReceiveUrgent(Connection, DataBuffer, &UrgentReceived, Bucket);
+            if (Status != STATUS_PENDING)
+                ExFreeToNPagedLookasideList(&TdiBucketLookasideList, Bucket);
+
+            (*BytesReceived) = UrgentReceived;
+        }
+        return Status;
+    }
+
     /* Data arriving between an empty check and the insertion would find no
        request to complete, and the read would wait for the next segment */
     LockObject(Connection);
@@ -828,6 +854,9 @@ NTSTATUS TCPSendData
     {
         Bucket->Request.RequestNotifyObject = Complete;
         Bucket->Request.RequestContext = Context;
+        /* The last byte of the request is urgent data: written whole, it is marked as such (the send that
+           waits for room keeps the flag in its bucket) */
+        Bucket->Urgent = (Flags & TDI_SEND_EXPEDITED) != 0;
     }
 
     Status = TCPTranslateError(LibTCPSend(Connection,
@@ -836,7 +865,8 @@ NTSTATUS TCPSendData
                                           BytesSent,
                                           FALSE,
                                           Bucket,
-                                          (Flags & TCP_SEND_DELIVERED) ? &LoopTicket : NULL));
+                                          (Flags & TCP_SEND_DELIVERED) ? &LoopTicket : NULL,
+                                          (Flags & TDI_SEND_EXPEDITED) != 0));
 
     TI_DbgPrint(DEBUG_TCP,("[IP, TCPSendData] Send: %x, %d\n", Status, SendLength));
 
@@ -1057,7 +1087,7 @@ TCPGetLocalAddress6(
 BOOLEAN TCPRemoveIRP( PCONNECTION_ENDPOINT Endpoint, PIRP Irp )
 {
     PLIST_ENTRY Entry;
-    PLIST_ENTRY ListHead[5];
+    PLIST_ENTRY ListHead[6];
     PTDI_BUCKET Bucket;
     UINT i = 0;
     BOOLEAN Found = FALSE;
@@ -1067,10 +1097,11 @@ BOOLEAN TCPRemoveIRP( PCONNECTION_ENDPOINT Endpoint, PIRP Irp )
     ListHead[2] = &Endpoint->ConnectRequest;
     ListHead[3] = &Endpoint->ListenRequest;
     ListHead[4] = &Endpoint->ShutdownRequest;
+    ListHead[5] = &Endpoint->OobRequest;
 
     LockObject(Endpoint);
 
-    for( i = 0; i < 5; i++ )
+    for( i = 0; i < 6; i++ )
     {
         for( Entry = ListHead[i]->Flink;
              Entry != ListHead[i];
@@ -1153,6 +1184,15 @@ TCPSetReceiveWindow(
         return STATUS_UNSUCCESSFUL;
 
     return LibTCPSetReceiveWindow(Connection, Size);
+}
+
+VOID
+TCPSetOobInline(
+    PCONNECTION_ENDPOINT Connection,
+    BOOLEAN Inline)
+{
+    if (Connection)
+        LibTCPSetOobInline(Connection, Inline);
 }
 
 NTSTATUS

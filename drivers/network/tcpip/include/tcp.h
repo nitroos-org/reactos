@@ -225,9 +225,13 @@ BOOLEAN TCPRemoveIRP( PCONNECTION_ENDPOINT Connection, PIRP Irp );
 NTSTATUS TCPSetNoDelay(PCONNECTION_ENDPOINT Connection, BOOLEAN Set);
 
 NTSTATUS TCPSetReceiveWindow(PCONNECTION_ENDPOINT Connection, ULONG Size);
+VOID TCPSetOobInline(PCONNECTION_ENDPOINT Connection, BOOLEAN Inline);
 
 /* States anew how many connections the listener of the connection's address file has room for (see TCPAccept) */
 NTSTATUS TCPSetListenRoom(PCONNECTION_ENDPOINT Connection, ULONG Room);
+
+/* SO_OOBINLINE of the listener of the connection's address file: connections it takes from now on start with it */
+NTSTATUS TCPSetListenOobInline(PCONNECTION_ENDPOINT Connection, BOOLEAN Inline);
 
 NTSTATUS TCPSetKeepAlive(PCONNECTION_ENDPOINT Connection, BOOLEAN Set);
 
@@ -521,6 +525,9 @@ FlushConnectQueue(PCONNECTION_ENDPOINT Connection, const NTSTATUS Status);
 
 VOID
 FlushReceiveQueue(PCONNECTION_ENDPOINT Connection, const NTSTATUS Status);
+
+VOID
+FlushUrgentQueue(PCONNECTION_ENDPOINT Connection, const NTSTATUS Status);
 
 VOID
 FlushSendQueue(PCONNECTION_ENDPOINT Connection, const NTSTATUS Status);

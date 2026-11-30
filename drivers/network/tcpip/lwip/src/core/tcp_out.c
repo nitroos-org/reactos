@@ -1576,6 +1576,29 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
 
   seg->p->payload = seg->tcphdr;
 
+  /* NitroOS: a segment below the end of the urgent data written last carries the urgent pointer: the offset of
+     the byte after the urgent byte (the pointer is 16 bit; further than that it points as far as it can).
+     Retransmissions carry it as the first transmission did, until the urgent data is acknowledged */
+  if (pcb->urg_flags & TCP_URG_SND) {
+    u32_t seqno_out = lwip_ntohl(seg->tcphdr->seqno);
+
+    if (TCP_SEQ_LT(seqno_out, pcb->snd_up) && TCP_SEQ_LT(pcb->lastack, pcb->snd_up)) {
+      u32_t urgp = pcb->snd_up - seqno_out;
+
+      if (urgp > 0xffffU) {
+        urgp = 0xffffU;
+      }
+      TCPH_SET_FLAG(seg->tcphdr, TCP_URG);
+      seg->tcphdr->urgp = lwip_htons((u16_t)urgp);
+    } else {
+      TCPH_UNSET_FLAG(seg->tcphdr, TCP_URG);
+      seg->tcphdr->urgp = 0;
+      if (TCP_SEQ_GEQ(pcb->lastack, pcb->snd_up)) {
+        pcb->urg_flags &= (u8_t)~TCP_URG_SND;
+      }
+    }
+  }
+
   seg->tcphdr->chksum = 0;
 
 #ifdef LWIP_HOOK_TCP_OUT_ADD_TCPOPTS
