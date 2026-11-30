@@ -394,6 +394,8 @@ public:
         // HACK & FIXME: CORE-18016
         HWND toolbar = CToolbar::Create(hWndParent, styles);
         m_hWnd = NULL;
+        if (!toolbar)
+            return FALSE;
         return SubclassWindow(toolbar);
     }
 };
