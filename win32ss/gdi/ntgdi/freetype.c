@@ -1971,8 +1971,30 @@ IntDbgFailFontValueName(PUNICODE_STRING pFileName)
     return TRUE;
 }
 #define INT_DBG_FAIL_FONT_VALUE_NAME(pFileName) IntDbgFailFontValueName(pFileName)
+
+/* Debug builds only, for the tests (gdi32_apitest FontFileMemFailure): the bookkeeping of the mapping of a font file
+   whose name ends in GdiDbgFailFontMem.ttf (SharedMem_Create) cannot be allocated, as when the paged pool is short */
+static BOOLEAN
+IntDbgFailFontMem(PUNICODE_STRING pFileName)
+{
+    static const UNICODE_STRING Suffix = RTL_CONSTANT_STRING(L"GdiDbgFailFontMem.ttf");
+    UNICODE_STRING Tail;
+
+    if (!pFileName || !pFileName->Buffer || pFileName->Length < Suffix.Length)
+        return FALSE;
+
+    Tail.Buffer = (PWCH)((PUCHAR)pFileName->Buffer + pFileName->Length - Suffix.Length);
+    Tail.Length = Tail.MaximumLength = Suffix.Length;
+    if (!RtlEqualUnicodeString(&Tail, &Suffix, TRUE))
+        return FALSE;
+
+    ERR("Injected font file mapping bookkeeping failure\n");
+    return TRUE;
+}
+#define INT_DBG_FAIL_FONT_MEM(pFileName) IntDbgFailFontMem(pFileName)
 #else
 #define INT_DBG_FAIL_FONT_VALUE_NAME(pFileName) FALSE
+#define INT_DBG_FAIL_FONT_MEM(pFileName) FALSE
 #endif
 
 static INT FASTCALL
@@ -2505,15 +2527,19 @@ IntGdiAddFontResourceSingle(
 
     RtlZeroMemory(&LoadFont, sizeof(LoadFont));
     LoadFont.pFileName          = &PathName;
-    LoadFont.Memory             = SharedMem_Create(Buffer, ViewSize, TRUE);
-    if (LoadFont.Memory)
+    LoadFont.Memory             = INT_DBG_FAIL_FONT_MEM(&PathName) ? NULL : SharedMem_Create(Buffer, ViewSize, TRUE);
+    if (!LoadFont.Memory)
     {
-        LoadFont.Memory->FileHandle = FileHandle;
-    }
-    else
-    {
+        /* Nothing keeps the mapping: the font is not loaded, the view, the section and the file go */
+        DPRINT1("Could not keep the mapping of %wZ\n", &PathName);
+        MmUnmapViewInSystemSpace(Buffer);
         ZwClose(FileHandle);
+        ObDereferenceObject(SectionObject);
+        ObDereferenceObject(FileObject);
+        RtlFreeUnicodeString(&PathName);
+        return 0;
     }
+    LoadFont.Memory->FileHandle = FileHandle;
     LoadFont.Characteristics    = Characteristics;
     LoadFont.LoadId             = (ULONG)InterlockedIncrement(&g_FontLoadIdCounter);
     RtlInitUnicodeString(&LoadFont.RegValueName, NULL);

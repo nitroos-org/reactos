@@ -43,6 +43,7 @@ list(APPEND SOURCE
     ExtCreateRegion.c
     FontCharsetFallback.c
     FontLinkCJK.c
+    FontFileMemFailure.c
     FontNameAllocFailure.c
     FontNullLifetime.c
     FontRequestState.c
