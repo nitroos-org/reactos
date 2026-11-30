@@ -418,9 +418,31 @@ HRESULT CMenuToolbarBase::CreateToolbar(HWND hwndParent, DWORD dwFlags)
         rc.bottom = 1;
     }
 
+    // If needed, create the pager. Both windows are made before either is subclassed: a window that could not be
+    // created (no memory for it) fails the whole toolbar, and nothing is left half set up.
+    HWND hwndPager = NULL;
+    if (m_usePager)
+    {
+        LONG pgStyles = PGS_VERT | WS_CHILD | WS_VISIBLE;
+        LONG pgExStyles = 0;
+
+        hwndPager = CreateWindowEx(
+            pgExStyles, WC_PAGESCROLLER, NULL,
+            pgStyles, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+            hwndParent, NULL, _AtlBaseModule.GetModuleInstance(), 0);
+        if (!hwndPager)
+            return E_FAIL;
+    }
+
     // HACK & FIXME: CORE-17505
     HWND toolbar = CToolbar::Create(hwndParent, tbStyles, tbExStyles);
     m_hWnd = NULL;
+    if (!toolbar)
+    {
+        if (hwndPager)
+            ::DestroyWindow(hwndPager);
+        return E_FAIL;
+    }
     SubclassWindow(toolbar);
 
     SetWindowTheme(m_hWnd, L"", L"");
@@ -429,17 +451,8 @@ HRESULT CMenuToolbarBase::CreateToolbar(HWND hwndParent, DWORD dwFlags)
 
     m_menuBand->AdjustForTheme(m_useFlatMenus);
 
-    // If needed, create the pager.
     if (m_usePager)
     {
-        LONG pgStyles = PGS_VERT | WS_CHILD | WS_VISIBLE;
-        LONG pgExStyles = 0;
-
-        HWND hwndPager = CreateWindowEx(
-            pgExStyles, WC_PAGESCROLLER, NULL,
-            pgStyles, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
-            hwndParent, NULL, _AtlBaseModule.GetModuleInstance(), 0);
-
         m_pager.SubclassWindow(hwndPager);
 
         ::SetParent(m_hWnd, hwndPager);

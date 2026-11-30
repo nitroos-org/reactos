@@ -221,10 +221,14 @@ HRESULT STDMETHODCALLTYPE CAddressBand::CloseDW(DWORD dwReserved)
 
     m_hWnd = NULL;
 
-    CComPtr<IShellService> pservice;
-    HRESULT hres = fAddressEditBox->QueryInterface(IID_PPV_ARG(IShellService, &pservice));
-    if (SUCCEEDED(hres ))
-        pservice->SetOwner(NULL);
+    /* There is no edit box when SetSite failed before making it (its combo box could not be created) */
+    if (fAddressEditBox)
+    {
+        CComPtr<IShellService> pservice;
+        HRESULT hres = fAddressEditBox->QueryInterface(IID_PPV_ARG(IShellService, &pservice));
+        if (SUCCEEDED(hres))
+            pservice->SetOwner(NULL);
+    }
 
     if (fAddressEditBox) fAddressEditBox.Release();
     if (fSite) fSite.Release();
