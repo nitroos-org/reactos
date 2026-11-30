@@ -135,6 +135,7 @@ list(APPEND SOURCE
     ExtractIconAni.c
     PrivateExtractIcons.c
     ProcessConnectTerminate.c
+    ProcessEndState.c
     PngIconRows.c
     RawInput.c
     RealGetWindowClass.c

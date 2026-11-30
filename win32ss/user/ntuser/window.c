@@ -771,6 +771,20 @@ ResumeFree:
          co_IntSendMessage(UserHMGetHandle(Window), WM_NCDESTROY, 0, 0);
    }
 
+   /* A menu window keeps its popup state in the desktop heap and a reference on its menu; its server-side
+      procedure gives both back at WM_NCDESTROY (and forgets the window as the top popup at WM_DESTROY). No
+      message reaches a window whose thread is ending (a program terminated or ended by a logoff while its
+      popup menu is open frees the window in its thread cleanup): the menu stayed referenced and was never
+      deleted, keeping its owner's process record. Do here what the procedure did not get to do; it runs
+      in the kernel and calls nothing back. */
+   if (Window->fnid == FNID_MENU)
+   {
+      LRESULT lResult;
+
+      PopupMenuWndProc(Window, WM_DESTROY, 0, 0, &lResult);
+      PopupMenuWndProc(Window, WM_NCDESTROY, 0, 0, &lResult);
+   }
+
    UserClipboardFreeWindow(Window);
 
    DestroyTimersForWindow(ThreadData, Window);
