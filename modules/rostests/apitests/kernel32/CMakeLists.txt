@@ -155,6 +155,7 @@ list(APPEND SOURCE
     GetQueuedCompletionStatusEx.c
     GetSystemFileCacheSize.c
     GetSystemTimePrecise.c
+    GetTempFileNameRetry.c
     GetThreadUILanguage.c
     GetTimeFormat.c
     DiskPerformance.c
