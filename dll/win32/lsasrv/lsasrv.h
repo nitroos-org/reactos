@@ -65,6 +65,8 @@ typedef struct _LSA_DB_OBJECT
 } LSA_DB_OBJECT, *PLSA_DB_OBJECT;
 
 #define LSAP_DB_SIGNATURE 0x12345678
+/* An object that was deleted through its handle, which the RPC runtime still holds (see LsapDeleteDbObjectKeepHandle) */
+#define LSAP_DB_DELETED_SIGNATURE 0x21436587
 
 #define POLICY_AUDIT_EVENT_TYPE_COUNT (AuditCategoryAccountLogon - AuditCategorySystem + 1)
 typedef struct _LSAP_POLICY_AUDIT_EVENTS_DATA
@@ -176,6 +178,15 @@ LsapCloseDbObject(IN PLSA_DB_OBJECT DbObject);
 
 NTSTATUS
 LsapDeleteDbObject(IN PLSA_DB_OBJECT DbObject);
+
+NTSTATUS
+LsapDeleteDbObjectKeepHandle(IN PLSA_DB_OBJECT DbObject);
+
+BOOLEAN
+LsapIsDeletedDbObject(IN LSAPR_HANDLE Handle);
+
+NTSTATUS
+LsapFreeDeletedDbObject(IN PLSA_DB_OBJECT DbObject);
 
 NTSTATUS
 LsapGetObjectAttribute(PLSA_DB_OBJECT DbObject,

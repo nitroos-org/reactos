@@ -99,6 +99,7 @@ list(APPEND SOURCE
     LsaLogonUserFailure.c
     LsaLogonUserLocalGroups.c
     LsaClientAccess.c
+    LsaDeleteHandle.c
     LsaPortClients.c
     LsaRemoveAccountRights.c
     LsaPrivateDataCaller.c

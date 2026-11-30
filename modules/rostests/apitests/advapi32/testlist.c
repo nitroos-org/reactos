@@ -93,6 +93,7 @@ extern void func_LsassServerLeak(void);
 extern void func_LsaLogonUserFailure(void);
 extern void func_LsaLogonUserLocalGroups(void);
 extern void func_LsaClientAccess(void);
+extern void func_LsaDeleteHandle(void);
 extern void func_LsaPortClients(void);
 extern void func_LsaRemoveAccountRights(void);
 extern void func_LsaPrivateDataCaller(void);
@@ -338,6 +339,7 @@ const struct test winetest_testlist[] =
     { "LsaLogonUserFailure", func_LsaLogonUserFailure },
     { "LsaLogonUserLocalGroups", func_LsaLogonUserLocalGroups },
     { "LsaClientAccess", func_LsaClientAccess },
+    { "LsaDeleteHandle", func_LsaDeleteHandle },
     { "LsaPortClients", func_LsaPortClients },
     { "LsaRemoveAccountRights", func_LsaRemoveAccountRights },
     { "LsaPrivateDataCaller", func_LsaPrivateDataCaller },

@@ -1076,18 +1076,13 @@ LsapCloseDbObject(PLSA_DB_OBJECT DbObject)
 }
 
 
-NTSTATUS
-LsapDeleteDbObject(IN PLSA_DB_OBJECT DbObject)
+/* Deletes the key of the object with everything below it and closes the key handle */
+static NTSTATUS
+LsapDeleteDbObjectKey(IN PLSA_DB_OBJECT DbObject)
 {
-    PLSA_DB_OBJECT ParentObject = NULL;
     WCHAR KeyName[64];
     ULONG Index;
     NTSTATUS Status = STATUS_SUCCESS;
-
-    DbObject->RefCount--;
-
-    if (DbObject->RefCount > 0)
-        return STATUS_SUCCESS;
 
     if (DbObject->KeyHandle != NULL)
     {
@@ -1117,7 +1112,86 @@ LsapDeleteDbObject(IN PLSA_DB_OBJECT DbObject)
         LsapRegDeleteKey(DbObject->KeyHandle);
 
         NtClose(DbObject->KeyHandle);
+        DbObject->KeyHandle = NULL;
     }
+
+    return Status;
+}
+
+
+/*
+ * Deletes the object from the database but keeps its memory: the context handle of the RPC runtime still points to it
+ * (LsarDelete cannot clear a handle that is passed by value), and a freed object could be taken for the handle of
+ * another object that is allocated at the same place. The signature changes, so that no function takes the object for
+ * a handle any more; LsarClose (or the rundown of the handle) frees it with LsapFreeDeletedDbObject.
+ */
+NTSTATUS
+LsapDeleteDbObjectKeepHandle(IN PLSA_DB_OBJECT DbObject)
+{
+    PLSA_DB_OBJECT ParentObject;
+    NTSTATUS Status;
+
+    if (DbObject->RefCount != 1)
+        return STATUS_INVALID_PARAMETER;
+
+    Status = LsapDeleteDbObjectKey(DbObject);
+
+    DbObject->Signature = LSAP_DB_DELETED_SIGNATURE;
+
+    /* The reference to the parent goes now, as it did when the object was freed here: the kept object must not hold
+       the policy object (and its open key) until the client's connection ends */
+    ParentObject = DbObject->ParentObject;
+    DbObject->ParentObject = NULL;
+    if (ParentObject != NULL)
+        LsapCloseDbObject(ParentObject);
+
+    return Status;
+}
+
+
+/* TRUE if the handle is an object that LsapDeleteDbObjectKeepHandle has deleted */
+BOOLEAN
+LsapIsDeletedDbObject(IN LSAPR_HANDLE Handle)
+{
+    PLSA_DB_OBJECT LocalObject = (PLSA_DB_OBJECT)Handle;
+    BOOLEAN bDeleted = FALSE;
+
+    _SEH2_TRY
+    {
+        bDeleted = (LocalObject->Signature == LSAP_DB_DELETED_SIGNATURE);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        bDeleted = FALSE;
+    }
+    _SEH2_END;
+
+    return bDeleted;
+}
+
+
+/* Frees an object that LsapDeleteDbObjectKeepHandle has deleted (its key is gone and it has no parent any more) */
+NTSTATUS
+LsapFreeDeletedDbObject(IN PLSA_DB_OBJECT DbObject)
+{
+    DbObject->Signature = 0;
+
+    return LsapCloseDbObject(DbObject);
+}
+
+
+NTSTATUS
+LsapDeleteDbObject(IN PLSA_DB_OBJECT DbObject)
+{
+    PLSA_DB_OBJECT ParentObject = NULL;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    DbObject->RefCount--;
+
+    if (DbObject->RefCount > 0)
+        return STATUS_SUCCESS;
+
+    Status = LsapDeleteDbObjectKey(DbObject);
 
     if (DbObject->ParentObject != NULL)
         ParentObject = DbObject->ParentObject;
