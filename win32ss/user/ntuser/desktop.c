@@ -578,6 +578,12 @@ IntLeaveInputDesktop(IN PDESKTOP pdesk)
     }
 }
 
+#if DBG
+static VOID IntDbgShellHookProblem(_In_ PDESKTOP Desktop, _In_ PCSTR What, _In_opt_ PVOID Arg);
+static ULONG IntDbgCheckShellHookList(_In_ PDESKTOP Desktop, _In_ BOOLEAN Change, _In_ BOOLEAN CheckWindows);
+#endif
+static VOID IntFreeShellHookWindows(PDESKTOP Desktop);
+
 NTSTATUS
 NTAPI
 IntDesktopObjectDelete(
@@ -662,6 +668,14 @@ IntDesktopObjectDelete(
 
     /* Remove the desktop from the window station's list of associated desktops */
     RemoveEntryList(&pdesk->ListEntry);
+
+#if DBG
+    /* Every window of the desktop is gone, and each takes its shell hook entry with it */
+    if (pdesk->ShellHookWindows.Flink && IntDbgCheckShellHookList(pdesk, TRUE, FALSE) != 0)
+        IntDbgShellHookProblem(pdesk, "entries are left when the desktop is deleted", pdesk->ShellHookWindows.Flink);
+#endif
+    /* The list of shell hook windows goes with the desktop */
+    IntFreeShellHookWindows(pdesk);
 
     /* CSRSS has exited: the desktop thread may have no window left now */
     if (!bLeakHeap)
@@ -2477,42 +2491,146 @@ IntHideDesktop(PDESKTOP Desktop)
     return STATUS_SUCCESS;
 }
 
+#if DBG
+/* Debug builds: problems found in the shell hook window lists since boot (GDI_DBG_ESCAPE_SHELL_HOOK_CHECK) */
+static LONG glDbgShellHookProblems;
+
+static VOID
+IntDbgShellHookProblem(_In_ PDESKTOP Desktop, _In_ PCSTR What, _In_opt_ PVOID Arg)
+{
+    InterlockedIncrement(&glDbgShellHookProblems);
+    ERR("Shell hook window list of desktop %p: %s (%p)\n", Desktop, What, Arg);
+}
+
+/*
+ * Checks a desktop's list of shell hook windows where it is used: the USER lock is held (exclusively
+ * to change the list) and the links are whole; with CheckWindows, each entry also names a live window
+ * of this desktop. Returns the number of entries.
+ */
+static ULONG
+IntDbgCheckShellHookList(_In_ PDESKTOP Desktop, _In_ BOOLEAN Change, _In_ BOOLEAN CheckWindows)
+{
+    PLIST_ENTRY Head = &Desktop->ShellHookWindows, ListEntry, Prev = Head;
+    ULONG Count = 0;
+
+    if (Change ? !UserIsEnteredExclusive() : !UserIsEntered())
+        IntDbgShellHookProblem(Desktop, "used without the USER lock", PsGetCurrentThread());
+    if (Head->Blink->Flink != Head)
+        IntDbgShellHookProblem(Desktop, "the last entry does not lead back to the head", Head->Blink);
+
+    for (ListEntry = Head->Flink; ListEntry != Head; Prev = ListEntry, ListEntry = ListEntry->Flink)
+    {
+        PSHELL_HOOK_WINDOW Current = CONTAINING_RECORD(ListEntry, SHELL_HOOK_WINDOW, ListEntry);
+
+        if (ListEntry->Blink != Prev)
+        {
+            IntDbgShellHookProblem(Desktop, "an entry does not lead back to the one before it", ListEntry);
+            break;
+        }
+        if (++Count > 0x10000)
+        {
+            IntDbgShellHookProblem(Desktop, "the list does not end", ListEntry);
+            break;
+        }
+        if (CheckWindows)
+        {
+            PWND Window = ValidateHwndNoErr(Current->hWnd);
+
+            if (!Window)
+                IntDbgShellHookProblem(Desktop, "an entry names a window that is gone", Current->hWnd);
+            else if (Window->head.rpdesk != Desktop)
+                IntDbgShellHookProblem(Desktop, "an entry names a window of another desktop", Current->hWnd);
+        }
+    }
+    if (ListEntry == Head && Count != Desktop->cShellHookWindows)
+        IntDbgShellHookProblem(Desktop, "the number of entries is not the count", (PVOID)(ULONG_PTR)Count);
+
+    return Count;
+}
+
+INT FASTCALL
+UserDbgCheckShellHookLists(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PWINSTATION_OBJECT WinSta;
+    PLIST_ENTRY ListEntry;
+    INT Problems;
+
+    UserEnterExclusive();
+    WinSta = (pti && pti->rpdesk) ? pti->rpdesk->rpwinstaParent : InputWindowStation;
+    if (WinSta)
+    {
+        for (ListEntry = WinSta->DesktopListHead.Flink;
+             ListEntry != &WinSta->DesktopListHead;
+             ListEntry = ListEntry->Flink)
+        {
+            IntDbgCheckShellHookList(CONTAINING_RECORD(ListEntry, DESKTOP, ListEntry), FALSE, TRUE);
+        }
+    }
+    Problems = (INT)glDbgShellHookProblems;
+    UserLeave();
+
+    return Problems;
+}
+#endif
+
+/*
+ * A copy of the desktop's shell hook windows, NULL-terminated, made in one walk under the
+ * USER lock that guards the list; the walk never stores more entries than the list counts.
+ */
 static
 HWND* FASTCALL
 UserBuildShellHookHwndList(PDESKTOP Desktop)
 {
-    ULONG entries=0;
+    ULONG entries = Desktop->cShellHookWindows, i = 0;
     PLIST_ENTRY ListEntry;
     PSHELL_HOOK_WINDOW Current;
     HWND* list;
 
-    /* FIXME: If we save nb elements in desktop, we don't have to loop to find nb entries */
-    ListEntry = Desktop->ShellHookWindows.Flink;
-    while (ListEntry != &Desktop->ShellHookWindows)
-    {
-        ListEntry = ListEntry->Flink;
-        entries++;
-    }
+    ASSERT(UserIsEntered());
+#if DBG
+    IntDbgCheckShellHookList(Desktop, FALSE, FALSE);
+#endif
 
     if (!entries) return NULL;
 
     list = ExAllocatePoolWithTag(PagedPool, sizeof(HWND) * (entries + 1), USERTAG_WINDOWLIST); /* alloc one extra for nullterm */
     if (list)
     {
-        HWND* cursor = list;
-
         ListEntry = Desktop->ShellHookWindows.Flink;
-        while (ListEntry != &Desktop->ShellHookWindows)
+        while (ListEntry != &Desktop->ShellHookWindows && i < entries)
         {
             Current = CONTAINING_RECORD(ListEntry, SHELL_HOOK_WINDOW, ListEntry);
             ListEntry = ListEntry->Flink;
-            *cursor++ = Current->hWnd;
+            list[i++] = Current->hWnd;
         }
+        ASSERT(i == entries && ListEntry == &Desktop->ShellHookWindows);
 
-        *cursor = NULL; /* Nullterm list */
+        list[i] = NULL; /* Nullterm list */
     }
 
     return list;
+}
+
+/* Frees the shell hook entries a desktop still has when it is deleted (its windows are gone) */
+static VOID
+IntFreeShellHookWindows(PDESKTOP Desktop)
+{
+    ASSERT(UserIsEnteredExclusive());
+
+    /* A desktop whose initialization failed early has no list yet */
+    if (Desktop->ShellHookWindows.Flink == NULL)
+        return;
+
+    while (!IsListEmpty(&Desktop->ShellHookWindows))
+    {
+        PLIST_ENTRY ListEntry = RemoveHeadList(&Desktop->ShellHookWindows);
+        PSHELL_HOOK_WINDOW Current = CONTAINING_RECORD(ListEntry, SHELL_HOOK_WINDOW, ListEntry);
+
+        TRACE("Desktop %p deleted with the shell hook window %p listed\n", Desktop, Current->hWnd);
+        ExFreePoolWithTag(Current, TAG_WINSTA);
+    }
+    Desktop->cShellHookWindows = 0;
 }
 
 /*
@@ -2601,21 +2719,32 @@ VOID co_IntShellHookNotify(WPARAM Message, WPARAM wParam, LPARAM lParam)
  * on that list get notifications that are important to shell
  * type applications.
  *
+ * The entry goes to the list of the window's own desktop, whichever thread
+ * registers it, so that the window's destruction finds it there whichever
+ * thread destroys the window. A window that is being destroyed is not added:
+ * its destruction has already removed it.
+ *
  * TODO: Validate the window? I'm not sure if sending these messages to
  * an unsuspecting application that is not your own is a nice thing to do.
  */
-BOOL IntRegisterShellHookWindow(HWND hWnd)
+BOOL IntRegisterShellHookWindow(PWND Window)
 {
-    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-    PDESKTOP Desktop = pti->rpdesk;
+    PDESKTOP Desktop = Window->head.rpdesk;
     PSHELL_HOOK_WINDOW Entry;
 
     TRACE("IntRegisterShellHookWindow\n");
+    ASSERT(UserIsEnteredExclusive());
+
+    if (Desktop == NULL ||
+        (Window->state & WNDS_DESTROYED) || (Window->state2 & WNDS2_INDESTROY))
+    {
+        return FALSE;
+    }
 
     /* First deregister the window, so we can be sure it's never twice in the
      * list.
      */
-    IntDeRegisterShellHookWindow(hWnd);
+    IntDeRegisterShellHookWindow(Window);
 
     Entry = ExAllocatePoolWithTag(PagedPool,
                                   sizeof(SHELL_HOOK_WINDOW),
@@ -2624,33 +2753,37 @@ BOOL IntRegisterShellHookWindow(HWND hWnd)
     if (!Entry)
         return FALSE;
 
-    Entry->hWnd = hWnd;
+    Entry->hWnd = UserHMGetHandle(Window);
 
+#if DBG
+    IntDbgCheckShellHookList(Desktop, TRUE, FALSE);
+#endif
     InsertTailList(&Desktop->ShellHookWindows, &Entry->ListEntry);
+    Desktop->cShellHookWindows++;
 
     return TRUE;
 }
 
 /*
- * Remove the window from the ShellHookWindows list. The windows
+ * Remove the window from the ShellHookWindows list of its desktop. The windows
  * on that list get notifications that are important to shell
  * type applications.
  */
-BOOL IntDeRegisterShellHookWindow(HWND hWnd)
+BOOL IntDeRegisterShellHookWindow(PWND Window)
 {
-    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-    PDESKTOP Desktop = pti->rpdesk;
+    PDESKTOP Desktop = Window->head.rpdesk;
+    HWND hWnd = UserHMGetHandle(Window);
     PLIST_ENTRY ListEntry;
     PSHELL_HOOK_WINDOW Current;
 
-    // FIXME: This probably shouldn't happen, but it does
-    if (Desktop == NULL)
-    {
-        Desktop = IntGetActiveDesktop();
-        if (Desktop == NULL)
-            return FALSE;
-    }
+    ASSERT(UserIsEnteredExclusive());
 
+    if (Desktop == NULL)
+        return FALSE;
+
+#if DBG
+    IntDbgCheckShellHookList(Desktop, TRUE, FALSE);
+#endif
     ListEntry = Desktop->ShellHookWindows.Flink;
     while (ListEntry != &Desktop->ShellHookWindows)
     {
@@ -2659,6 +2792,8 @@ BOOL IntDeRegisterShellHookWindow(HWND hWnd)
         if (Current->hWnd == hWnd)
         {
             RemoveEntryList(&Current->ListEntry);
+            ASSERT(Desktop->cShellHookWindows > 0);
+            Desktop->cShellHookWindows--;
             ExFreePoolWithTag(Current, TAG_WINSTA);
             return TRUE;
         }
@@ -3463,6 +3598,7 @@ UserInitializeDesktop(PDESKTOP pdesk, PUNICODE_STRING DesktopName, PWINSTATION_O
     }
 
     InitializeListHead(&pdesk->ShellHookWindows);
+    pdesk->cShellHookWindows = 0;
     InitializeListHead(&pdesk->PtiList);
 
     return STATUS_SUCCESS;

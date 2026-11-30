@@ -264,6 +264,9 @@ IntScrollWindowEx(
    DWORD dcxflags = 0;
    int rdw_flags;
    USER_REFERENCE_ENTRY CaretRef;
+   /* The temporary regions are kept across calls into user mode (the caret, WM_MOVE to the children, the
+      redraws): held in the thread, the cleanup of a thread that ends inside one of those calls frees them */
+   USER_HELD_POOL_ENTRY HeldUpdate, HeldWinupd, HeldTemp;
 
    if (!Window || !IntIsWindowDrawable(Window))
    {
@@ -288,7 +291,7 @@ IntScrollWindowEx(
 
    /* We must use a copy of the region, as we can't hold an exclusive lock
     * on it while doing callouts to user-mode */
-   RgnUpdate = IntSysCreateRectpRgn(0, 0, 0, 0);
+   RgnUpdate = UserHoldRegionCo(IntSysCreateRectpRgn(0, 0, 0, 0), &HeldUpdate);
    if(!RgnUpdate)
    {
        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -355,7 +358,7 @@ IntScrollWindowEx(
     * the scroll. Keep a copy in hrgnWinupd to be added to hrngUpdate at the end.
     */
 
-   RgnTemp = IntSysCreateRectpRgn(0, 0, 0, 0);
+   RgnTemp = UserHoldRegionCo(IntSysCreateRectpRgn(0, 0, 0, 0), &HeldTemp);
    if (!RgnTemp)
    {
        /* Go on: the children and the caret still need their update */
@@ -364,12 +367,13 @@ IntScrollWindowEx(
    }
    else if (co_IntGetUpdateRgn(Window, RgnTemp, FALSE) != NULLREGION)
    {
-      PREGION RgnClip = IntSysCreateRectpRgnIndirect(&rcClip);
+      USER_HELD_POOL_ENTRY HeldClip;
+      PREGION RgnClip = UserHoldRegionCo(IntSysCreateRectpRgnIndirect(&rcClip), &HeldClip);
       if (RgnClip)
       {
           if (hrgnUpdate)
           {
-             RgnWinupd = IntSysCreateRectpRgn(0, 0, 0, 0);
+             RgnWinupd = UserHoldRegionCo(IntSysCreateRectpRgn(0, 0, 0, 0), &HeldWinupd);
              if (RgnWinupd)
              {
                 IntGdiCombineRgn( RgnWinupd, RgnTemp, 0, RGN_COPY);
@@ -391,10 +395,10 @@ IntScrollWindowEx(
 
           co_UserRedrawWindow(Window, NULL, RgnTemp, rdw_flags );
 
-          REGION_Delete(RgnClip);
+          UserFreeRegionCo(&RgnClip, &HeldClip);
       }
    }
-   REGION_Delete(RgnTemp);
+   UserFreeRegionCo(&RgnTemp, &HeldTemp);
 
    if (flags & SW_SCROLLCHILDREN)
    {
@@ -487,15 +491,8 @@ IntScrollWindowEx(
    }
 
 Cleanup:
-   if (RgnWinupd)
-   {
-       REGION_Delete(RgnWinupd);
-   }
-
-   if (RgnUpdate)
-   {
-      REGION_Delete(RgnUpdate);
-   }
+   UserFreeRegionCo(&RgnWinupd, &HeldWinupd);
+   UserFreeRegionCo(&RgnUpdate, &HeldUpdate);
 
    return Result;
 }

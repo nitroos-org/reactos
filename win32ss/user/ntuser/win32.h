@@ -373,6 +373,13 @@ typedef struct _GDI_DBG_PROCESS_SETUP_FAILURE
     ULONG Stage;
 } GDI_DBG_PROCESS_SETUP_FAILURE;
 INT FASTCALL UserDbgArmProcessSetupFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
+
+/* Debug builds only: ExtEscape code that checks the shell hook window list of every desktop of the caller's
+   window station (each entry names a live window of that desktop, the links are whole) and returns the number
+   of problems found in those lists since boot, those found now included. The lists are also checked where they
+   are used and changed (the USER lock is held, the links are whole). No input. */
+#define GDI_DBG_ESCAPE_SHELL_HOOK_CHECK 0x7FFE5348
+INT FASTCALL UserDbgCheckShellHookLists(VOID);
 #endif
 
 /* Helper function used by some wine code */

@@ -42,7 +42,9 @@ typedef struct _DESKTOP
     HWND DesktopWindow;
     /* Thread blocking input */
     PVOID BlockInputThread;
+    /* Shell hook windows of this desktop (SHELL_HOOK_WINDOW) and their number: exclusive USER lock */
     LIST_ENTRY ShellHookWindows;
+    ULONG cShellHookWindows;
 } DESKTOP, *PDESKTOP;
 
 // Desktop flags
@@ -194,8 +196,8 @@ IntCreateDesktop(
     IN ACCESS_MASK dwDesiredAccess);
 
 VOID APIENTRY UserRedrawDesktop(VOID);
-BOOL IntRegisterShellHookWindow(HWND hWnd);
-BOOL IntDeRegisterShellHookWindow(HWND hWnd);
+BOOL IntRegisterShellHookWindow(PWND Window);
+BOOL IntDeRegisterShellHookWindow(PWND Window);
 VOID co_IntShellHookNotify(WPARAM Message, WPARAM wParam, LPARAM lParam);
 HDC FASTCALL UserGetDesktopDC(ULONG,BOOL,BOOL);
 

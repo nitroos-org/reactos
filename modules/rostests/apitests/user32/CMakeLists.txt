@@ -150,6 +150,7 @@ list(APPEND SOURCE
     ScrollBarWndExtra.c
     ScrollDC.c
     ScrollWindowEx.c
+    ScrollWindowExThreadEnd.c
     SendMessageCallbackSenderDied.c
     SendMessageCallbackReceiverExit.c
     SendMessageSenderDied.c
@@ -170,10 +171,12 @@ list(APPEND SOURCE
     SetSysColorsWinsta.c
     SetWindowPlacement.c
     SetWindowPosOwned.c
+    SetWindowPosThreadEnd.c
     ScreenDesktopReads.c
     ScreenDesktopSerial.c
     ScreenSurfaceHandle.c
     SetWindowRgn.c
+    ShellHookDesktops.c
     ShowWindow.c
     SizeNoMaxTrack.c
     ShowWindowFrame.c

@@ -89,12 +89,17 @@ typedef struct _USER_HELD_POOL_ENTRY
 } USER_HELD_POOL_ENTRY, *PUSER_HELD_POOL_ENTRY;
 
 #define USER_HELD_USER_HEAP 0
+/* A region object without a handle (REGION_Delete frees it), such as the temporary regions of SetWindowPos:
+   regions belong to no process, so one lost by an ended thread is never freed */
+#define USER_HELD_REGION 1
 
 static __inline VOID
 UserFreeHeldBlock(_In_ PVOID pv, _In_ ULONG Tag)
 {
     if (Tag == USER_HELD_USER_HEAP)
         UserHeapFree(pv);
+    else if (Tag == USER_HELD_REGION)
+        REGION_Delete((PREGION)pv);
     else
         ExFreePoolWithTag(pv, Tag);
 }
@@ -127,6 +132,26 @@ UserFreePoolCo(_Inout_ PUSER_HELD_POOL_ENTRY HeldEntry)
         }
     }
     UserFreeHeldBlock(HeldEntry->pv, HeldEntry->Tag);
+}
+
+/* Holds a temporary region (USER_HELD_REGION) that a frame keeps across callbacks; NULL is not held */
+static __inline PREGION
+UserHoldRegionCo(_In_opt_ PREGION Rgn, _Out_ PUSER_HELD_POOL_ENTRY HeldEntry)
+{
+    if (Rgn)
+        UserHoldPoolCo(Rgn, USER_HELD_REGION, HeldEntry);
+    return Rgn;
+}
+
+/* Frees a region held with UserHoldRegionCo, if there is one, and clears the pointer */
+static __inline VOID
+UserFreeRegionCo(_Inout_ PREGION *pRgn, _Inout_ PUSER_HELD_POOL_ENTRY HeldEntry)
+{
+    if (*pRgn)
+    {
+        UserFreePoolCo(HeldEntry);
+        *pRgn = NULL;
+    }
 }
 
 void FreeProcMarkObject(_In_ PVOID Object);
