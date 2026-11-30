@@ -165,6 +165,7 @@ extern void func_ExtractIconAni(void);
 extern void func_PrivateExtractIcons(void);
 extern void func_PngIconRows(void);
 extern void func_ProcessConnectTerminate(void);
+extern void func_ProcessEndState(void);
 extern void func_RawInput(void);
 extern void func_RealGetWindowClass(void);
 extern void func_RedirDesktop(void);
@@ -414,6 +415,7 @@ const struct test winetest_testlist[] =
     { "ExtractIconAni", func_ExtractIconAni },
     { "PrivateExtractIcons", func_PrivateExtractIcons },
     { "ProcessConnectTerminate", func_ProcessConnectTerminate },
+    { "ProcessEndState", func_ProcessEndState },
     { "RawInput", func_RawInput },
     { "PngIconRows", func_PngIconRows },
     { "RealGetWindowClass", func_RealGetWindowClass },
