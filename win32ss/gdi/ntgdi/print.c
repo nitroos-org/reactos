@@ -128,6 +128,8 @@ NtGdiExtEscape(
       return UserDbgCheckShellHookLists();
    if (Escape == GDI_DBG_ESCAPE_FAIL_PDEV_DDGLOBAL)
       return PDEVOBJ_iDbgArmDdGlobalFailure(UnsafeInData, InSize);
+   if (Escape == GDI_DBG_ESCAPE_FAIL_BRUSH_REALIZE)
+      return EngDbgArmBrushRealizeFailure(UnsafeInData, InSize);
 #endif
 
    if (hDC == NULL)

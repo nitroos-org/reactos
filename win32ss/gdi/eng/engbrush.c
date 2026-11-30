@@ -225,6 +225,55 @@ EBRUSHOBJ_vUpdateFromDC(
     EBRUSHOBJ_vInitFromDC(pebo, pbrush, pdc);
 }
 
+#if DBG
+INT
+FASTCALL
+EngDbgArmBrushRealizeFailure(
+    _In_reads_bytes_opt_(cjIn) PVOID pvIn,
+    _In_ INT cjIn)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    LONG lArm;
+    INT iRet;
+
+    if (!pti || !pvIn || cjIn != sizeof(LONG))
+        return -1;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pvIn, sizeof(LONG), 1);
+        lArm = *(LONG *)pvIn;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return -1);
+    }
+    _SEH2_END;
+
+    /* Returns 2 when a failure was injected since the previous arming, else 1 */
+    iRet = pti->bDbgBrushFailFired ? 2 : 1;
+    pti->bDbgBrushFailFired = FALSE;
+    pti->bDbgBrushFailArmed = (lArm >= 0);
+    return iRet;
+}
+
+static
+BOOL
+EngDbgFailBrushRealize(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (!pti || !pti->bDbgBrushFailArmed)
+        return FALSE;
+
+    /* One failure per arming */
+    pti->bDbgBrushFailArmed = FALSE;
+    pti->bDbgBrushFailFired = TRUE;
+    ERR("Injected brush realization failure\n");
+    return TRUE;
+}
+#endif
+
 /**
  * This function is not exported, because it makes no sense for
  * The driver to punt back to this function */
@@ -245,6 +294,11 @@ EngRealizeBrush(
     POINTL ptlSrc = {0, 0};
     RECTL rclDest;
     ULONG lWidth;
+
+#if DBG
+    if (EngDbgFailBrushRealize())
+        return FALSE;
+#endif
 
     /* Calculate width in bytes of the realized brush */
     lWidth = WIDTH_BYTES_ALIGN32(psoPattern->sizlBitmap.cx,
