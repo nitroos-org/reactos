@@ -1950,6 +1950,31 @@ static FT_Encoding pick_charmap( FT_Face face, int charset )
     return *encs;
 }
 
+#if DBG
+/* Debug builds only, for the tests (gdi32_apitest FontNameAllocFailure): the registry value name of a font loaded
+   from a file whose name ends in GdiDbgFailFontName.ttf cannot be allocated, as when the paged pool is short */
+static BOOLEAN
+IntDbgFailFontValueName(PUNICODE_STRING pFileName)
+{
+    static const UNICODE_STRING Suffix = RTL_CONSTANT_STRING(L"GdiDbgFailFontName.ttf");
+    UNICODE_STRING Tail;
+
+    if (!pFileName || !pFileName->Buffer || pFileName->Length < Suffix.Length)
+        return FALSE;
+
+    Tail.Buffer = (PWCH)((PUCHAR)pFileName->Buffer + pFileName->Length - Suffix.Length);
+    Tail.Length = Tail.MaximumLength = Suffix.Length;
+    if (!RtlEqualUnicodeString(&Tail, &Suffix, TRUE))
+        return FALSE;
+
+    ERR("Injected font value name allocation failure\n");
+    return TRUE;
+}
+#define INT_DBG_FAIL_FONT_VALUE_NAME(pFileName) IntDbgFailFontValueName(pFileName)
+#else
+#define INT_DBG_FAIL_FONT_VALUE_NAME(pFileName) FALSE
+#endif
+
 static INT FASTCALL
 IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
                           PSHARED_FACE SharedFace, FT_Long FontIndex, INT CharSetIndex)
@@ -2191,9 +2216,15 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
         {
             pValueName->Length = 0;
             pValueName->MaximumLength = NameLength + sizeof(WCHAR);
-            pValueName->Buffer = ExAllocatePoolWithTag(PagedPool,
+            pValueName->Buffer = INT_DBG_FAIL_FONT_VALUE_NAME(pFileName) ? NULL :
+                                 ExAllocatePoolWithTag(PagedPool,
                                                        pValueName->MaximumLength,
                                                        TAG_USTR);
+            if (!pValueName->Buffer)
+            {
+                pValueName->MaximumLength = 0;
+                goto FreeNamesAndFail;
+            }
             pValueName->Buffer[0] = UNICODE_NULL;
             RtlAppendUnicodeStringToString(pValueName, &Entry->FaceName);
         }
@@ -2206,6 +2237,9 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
             NewString.Buffer = ExAllocatePoolWithTag(PagedPool,
                                                      NewString.MaximumLength,
                                                      TAG_USTR);
+            /* The name built so far stays with the caller, who frees it */
+            if (!NewString.Buffer)
+                goto FreeNamesAndFail;
             NewString.Buffer[0] = UNICODE_NULL;
 
             RtlAppendUnicodeStringToString(&NewString, pValueName);
@@ -2256,6 +2290,11 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
     }
 
     return FaceCount; /* Number of loaded faces */
+
+FreeNamesAndFail:
+    /* The registry value name could not be allocated: the face is not published, its names go with it */
+    RtlFreeUnicodeString(&Entry->FaceName);
+    RtlFreeUnicodeString(&Entry->StyleName);
 
 CleanupAndFail:
     if (PrivateEntry)
