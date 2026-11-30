@@ -185,6 +185,58 @@ DbgLookupDHPDEV(DHPDEV dhpdev)
 }
 #endif
 
+#if DBG
+INT
+FASTCALL
+PDEVOBJ_iDbgArmDdGlobalFailure(
+    _In_reads_bytes_opt_(cjIn) PVOID pvIn,
+    _In_ INT cjIn)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    LONG lArm;
+    INT iRet;
+
+    if (!pti || !pvIn || cjIn != sizeof(LONG))
+        return -1;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pvIn, sizeof(LONG), 1);
+        lArm = *(LONG *)pvIn;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return -1);
+    }
+    _SEH2_END;
+
+    /* Returns 2 when a failure was injected since the previous arming, else 1 */
+    iRet = pti->bDbgDdGlobalFailFired ? 2 : 1;
+    pti->bDbgDdGlobalFailFired = FALSE;
+    pti->bDbgDdGlobalFailArmed = (lArm >= 0);
+    return iRet;
+}
+
+static
+BOOL
+PDEVOBJ_bDbgFailDdGlobal(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (!pti || !pti->bDbgDdGlobalFailArmed)
+        return FALSE;
+
+    /* One failure per arming */
+    pti->bDbgDdGlobalFailArmed = FALSE;
+    pti->bDbgDdGlobalFailFired = TRUE;
+    ERR("Injected PDEV DirectDraw global allocation failure\n");
+    return TRUE;
+}
+#define PDEVOBJ_DBG_FAIL_DDGLOBAL() PDEVOBJ_bDbgFailDdGlobal()
+#else
+#define PDEVOBJ_DBG_FAIL_DDGLOBAL() FALSE
+#endif
+
 PPDEVOBJ
 PDEVOBJ_AllocPDEV(VOID)
 {
@@ -204,7 +256,8 @@ PDEVOBJ_AllocPDEV(VOID)
     }
 
     /* Allocate EDD_DIRECTDRAW_GLOBAL for our ReactX driver */
-    ppdev->pEDDgpl = ExAllocatePoolWithTag(PagedPool, sizeof(EDD_DIRECTDRAW_GLOBAL), GDITAG_PDEV);
+    ppdev->pEDDgpl = PDEVOBJ_DBG_FAIL_DDGLOBAL() ? NULL :
+                     ExAllocatePoolWithTag(PagedPool, sizeof(EDD_DIRECTDRAW_GLOBAL), GDITAG_PDEV);
     if (ppdev->pEDDgpl)
         RtlZeroMemory(ppdev->pEDDgpl, sizeof(EDD_DIRECTDRAW_GLOBAL));
 

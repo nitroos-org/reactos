@@ -283,4 +283,12 @@ PDEVOBJ_lChangeDisplaySettings(
     _Out_ PMDEVOBJ *ppmdevNew,
     _In_ BOOL bSearchClosestMode);
 
+#if DBG
+/* Debug builds only: ExtEscape code that makes the allocation of the DirectDraw global of the next PDEV that the calling
+   thread creates (a display mode change) fail. Input: a LONG, 0 arms, -1 disarms. Returns 2 if a failure was injected
+   since the previous call, 1 if not, -1 on bad input. */
+#define GDI_DBG_ESCAPE_FAIL_PDEV_DDGLOBAL 0x7FFE4444
+INT FASTCALL PDEVOBJ_iDbgArmDdGlobalFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
+#endif
+
 #endif /* !__WIN32K_PDEVOBJ_H */

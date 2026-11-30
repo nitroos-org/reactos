@@ -196,6 +196,9 @@ typedef struct _THREADINFO
     BOOLEAN bDbgCbFailArmed;
     BOOLEAN bDbgCbFailFired;
     LONG lDbgCbFailCountdown;
+    /* DirectDraw global of a new PDEV failure injection, see PDEVOBJ_iDbgArmDdGlobalFailure */
+    BOOLEAN bDbgDdGlobalFailArmed;
+    BOOLEAN bDbgDdGlobalFailFired;
 #endif
 #endif // __cplusplus
 } THREADINFO;
