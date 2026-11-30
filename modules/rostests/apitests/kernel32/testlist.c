@@ -254,6 +254,7 @@ extern void func_ReadDirectoryChangesMatrix(void);
 extern void func_ReadDirectoryChangesRename(void);
 extern void func_RegisterWait(void);
 extern void func_ResolveDelayLoadedAPI(void);
+extern void func_RmapEntryFailure(void);
 extern void func_ResolveLocaleName(void);
 extern void func_SetComputerNameExW(void);
 extern void func_SetConsoleWindowInfo(void);
@@ -566,6 +567,7 @@ const struct test winetest_testlist[] =
     { "ReadDirectoryChangesRename", func_ReadDirectoryChangesRename },
     { "RegisterWait",                func_RegisterWait },
     { "ResolveDelayLoadedAPI",       func_ResolveDelayLoadedAPI },
+    { "RmapEntryFailure",            func_RmapEntryFailure },
     { "ResolveLocaleName",           func_ResolveLocaleName },
     { "SetComputerNameExW",          func_SetComputerNameExW },
     { "SetConsoleWindowInfo",        func_SetConsoleWindowInfo },
