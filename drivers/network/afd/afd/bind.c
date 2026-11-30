@@ -72,7 +72,8 @@ NTSTATUS WarmSocketForBind( PAFD_FCB FCB, ULONG ShareType ) {
                 Status = STATUS_NO_MEMORY;
         }
 
-        if (NT_SUCCESS(Status) && FCB->Recv.Content < FCB->Recv.Size)
+        /* A receive of an undone bind that is still completing restarts on its own (RelaunchPacketReceive) */
+        if (NT_SUCCESS(Status) && FCB->Recv.Content < FCB->Recv.Size && !FCB->ReceiveIrp.InFlightRequest)
         {
             Status = TdiReceiveDatagram(&FCB->ReceiveIrp.InFlightRequest,
                                         FCB->AddressFile.Object,
@@ -91,6 +92,31 @@ NTSTATUS WarmSocketForBind( PAFD_FCB FCB, ULONG ShareType ) {
     AFD_DbgPrint(MID_TRACE,("Returning %x\n", Status));
 
     return Status;
+}
+
+/*
+ * A bind failed after WarmSocketForBind opened the address file (and, for a datagram socket, started the receive):
+ * close the address file and cancel the receive, the socket is unbound again and a later bind starts clean. Called
+ * with the socket state lock held; the cancelled receive completes through PacketSocketRecvComplete, which takes the
+ * lock too (this thread holds it) and starts no new receive without an address file.
+ */
+static
+VOID
+AfdUndoWarmSocket(PAFD_FCB FCB)
+{
+    PFILE_OBJECT Object = FCB->AddressFile.Object;
+    HANDLE Handle = FCB->AddressFile.Handle;
+
+    FCB->AddressFile.Object = NULL;
+    FCB->AddressFile.Handle = INVALID_HANDLE_VALUE;
+
+    if (FCB->ReceiveIrp.InFlightRequest)
+        IoCancelIrp(FCB->ReceiveIrp.InFlightRequest);
+
+    if (Object)
+        ObDereferenceObject(Object);
+    if (Handle != INVALID_HANDLE_VALUE)
+        ZwClose(Handle);
 }
 
 #if DBG
@@ -123,6 +149,7 @@ AfdBindSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_FCB FCB = FileObject->FsContext;
     PAFD_BIND_DATA BindReq;
     HANDLE UserHandle = NULL;
+    BOOLEAN HadAddressFile;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
@@ -169,6 +196,7 @@ AfdBindSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         Status = TdiBuildConnectionInfo( &FCB->AddressFrom,
                                          FCB->LocalAddress );
 
+    HadAddressFile = (FCB->AddressFile.Object != NULL);
     if( NT_SUCCESS(Status) )
         Status = WarmSocketForBind( FCB, BindReq->ShareType );
     AFD_DbgPrint(MID_TRACE,("FCB->Flags %x\n", FCB->Flags));
@@ -221,6 +249,10 @@ AfdBindSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
             }
         }
     }
+
+    /* A failed bind leaves no address file of its own behind (nor its receive): the socket stays unbound */
+    if (!NT_SUCCESS(Status) && !HadAddressFile && FCB->AddressFile.Object)
+        AfdUndoWarmSocket(FCB);
 
     /* MSAFD relies on us returning the address file handle in the IOSB */
     return UnlockAndMaybeComplete( FCB, Status, Irp,
