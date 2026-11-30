@@ -136,6 +136,10 @@ MiWriteWatchFreeVad(_In_ PMMVAD Vad)
         PsReturnProcessNonPagedPoolQuota(Table->Process, Table->QuotaCharged);
         Table->QuotaCharged = 0;
     }
+
+    /* The caller frees the VAD now: its pool block must not tell the next VAD at this address that it has a table
+       (MI_IS_WRITE_WATCH_VAD), whoever allocates it and whether it zeroes it */
+    ((PMMVAD_LONG)Vad)->u4.Banked = NULL;
 }
 
 /* The working set lock is held */

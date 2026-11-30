@@ -58,6 +58,9 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
         goto FailPath;
     }
 
+    /* A block of the pool that held a write watch VAD must not look like one (MI_IS_WRITE_WATCH_VAD reads u4) */
+    RtlZeroMemory(Vad, sizeof(MMVAD_LONG));
+
     /* Setup the primary flags with the size, and make it commited, private, RW */
     Vad->u.LongFlags = 0;
     Vad->u.VadFlags.CommitCharge = BYTES_TO_PAGES(Size);
@@ -1114,6 +1117,9 @@ MiInsertSharedUserPageVad(
         Status = STATUS_INSUFFICIENT_RESOURCES;
         goto FailPath;
     }
+
+    /* A block of the pool that held a write watch VAD must not look like one (MI_IS_WRITE_WATCH_VAD reads u4) */
+    RtlZeroMemory(Vad, sizeof(MMVAD_LONG));
 
     /* Setup the primary flags with the size, and make it private, RO */
     Vad->u.LongFlags = 0;
