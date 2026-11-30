@@ -864,27 +864,27 @@ UserDestroyObjectsForOwner(PUSER_HANDLE_TABLE Table, PVOID Owner)
             continue;
         }
 
-        /* Call destructor. The object is held across it, as every other caller of co_UserDestroyWindow holds
+        /* Call destructor. A window is held across it, as every other caller of co_UserDestroyWindow holds
            the window (NtUserDestroyWindow): destroying a window sends messages and runs the activation of
            another window, and the window's storage can be freed meanwhile; without the reference its memory
-           went with it while co_UserDestroyWindow still read it. */
+           went with it while co_UserDestroyWindow still read it. Windows are destroyed in their thread's
+           cleanup, so this is a Co reference, as co_UserDestroyWindow expects.
+           Other objects are not held: their destroy routines send no message and do not use the object
+           after deleting it, and a menu's routine only marks a menu that someone else still holds
+           (UserMarkObjectDestroy fails while the lock count is above one) and leaves its deletion to that
+           holder. A reference of this loop made every menu a process left behind such a menu, deleted by
+           nobody: it kept its owner's process record and its desktop heap blocks after the process ended. */
         {
             USER_REFERENCE_ENTRY Ref;
             PVOID Object = Entry->ptr;
             HANDLE_TYPE Type = Entry->type;
             BOOLEAN bDestroyed;
 
-            /* Windows are destroyed in their thread's cleanup (a Co reference, as co_UserDestroyWindow
-               expects); process objects maybe from a thread without a Win32 thread (a plain one) */
             if (Type == TYPE_WINDOW)
                 UserRefObjectCo(Object, &Ref);
-            else
-                UserReferenceObject(Object);
             bDestroyed = ObjectCallbacks[Type].ObjectDestroy(Object);
             if (Type == TYPE_WINDOW)
                 UserDerefObjectCo(Object);
-            else
-                UserDereferenceObject(Object);
             if (!bDestroyed)
             {
                 ERR("Failed destructing object %p.\n", Object);
