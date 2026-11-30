@@ -40,6 +40,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(advapi);
 #define NOTIFY_ALL_MASK         0x3ff
 #define NOTIFY_POLL_MS          25
 #define NOTIFY_POLL_MAX_MS      100
+#define NOTIFY_POLL_PER_REG_MS  4       /* a round is at least this long for every pending registration ... */
+#define NOTIFY_POLL_LIMIT_MS    1000    /* ... but never longer than this */
 
 typedef struct _SVC_NOTIFY_REG
 {
@@ -333,7 +335,7 @@ NotifyNamesCopy(PCWSTR pszName)
 static DWORD WINAPI
 NotifyWorkerThread(PVOID Context)
 {
-    DWORD dwDelay = NOTIFY_POLL_MS;
+    DWORD dwDelay = NOTIFY_POLL_MS, dwSleep = NOTIFY_POLL_MS;
     LONG lAdded = g_NotifyChanges;
 
     for (;;)
@@ -342,7 +344,7 @@ NotifyWorkerThread(PVOID Context)
         SVC_NOTIFY_REG *Reg;
         ULONG Count = 0, i, j;
 
-        Sleep(dwDelay);
+        Sleep(dwSleep);
 
         /* Take a copy of what to look at: the service control manager is asked without the lock */
         NotifyLock();
@@ -484,6 +486,10 @@ NotifyWorkerThread(PVOID Context)
         {
             dwDelay = min(dwDelay * 2, NOTIFY_POLL_MAX_MS);
         }
+
+        /* Every pending registration is one call to the service control manager per round: the round gets longer with their
+           number, so that what an idle process costs (and the service control manager with it) stays small */
+        dwSleep = max(dwDelay, min(Count * NOTIFY_POLL_PER_REG_MS, NOTIFY_POLL_LIMIT_MS));
     }
 }
 
