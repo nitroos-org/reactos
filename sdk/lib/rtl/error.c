@@ -226,35 +226,35 @@ static const DWORD table_00000102[32] =
 {
    ERROR_TIMEOUT,                          /* 00000102 (STATUS_TIMEOUT) */
    ERROR_IO_PENDING,                       /* 00000103 (STATUS_PENDING) */
-   0,                                      /* 00000104 (STATUS_REPARSE) */
+   ERROR_REPARSE,                          /* 00000104 (STATUS_REPARSE) */
    ERROR_MORE_DATA,                        /* 00000105 (STATUS_MORE_ENTRIES) */
    ERROR_NOT_ALL_ASSIGNED,                 /* 00000106 (STATUS_NOT_ALL_ASSIGNED) */
    ERROR_SOME_NOT_MAPPED,                  /* 00000107 (STATUS_SOME_NOT_MAPPED) */
-   0,                                      /* 00000108 (STATUS_OPLOCK_BREAK_IN_PROGRESS) */
-   0,                                      /* 00000109 (STATUS_VOLUME_MOUNTED) */
-   0,                                      /* 0000010a (STATUS_RXACT_COMMITTED) */
-   0,                                      /* 0000010b (STATUS_NOTIFY_CLEANUP) */
+   ERROR_OPLOCK_BREAK_IN_PROGRESS,         /* 00000108 (STATUS_OPLOCK_BREAK_IN_PROGRESS) */
+   ERROR_VOLUME_MOUNTED,                   /* 00000109 (STATUS_VOLUME_MOUNTED) */
+   ERROR_RXACT_COMMITTED,                  /* 0000010a (STATUS_RXACT_COMMITTED) */
+   ERROR_NOTIFY_CLEANUP,                   /* 0000010b (STATUS_NOTIFY_CLEANUP) */
    ERROR_NOTIFY_ENUM_DIR,                  /* 0000010c (STATUS_NOTIFY_ENUM_DIR) */
    ERROR_NO_QUOTAS_FOR_ACCOUNT,            /* 0000010d (STATUS_NO_QUOTAS_FOR_ACCOUNT) */
-   0,                                      /* 0000010e (STATUS_PRIMARY_TRANSPORT_CONNECT_FAILED) */
+   ERROR_PRIMARY_TRANSPORT_CONNECT_FAILED, /* 0000010e (STATUS_PRIMARY_TRANSPORT_CONNECT_FAILED) */
    0,                                      /* 0000010f */
-   0,                                      /* 00000110 (STATUS_PAGE_FAULT_TRANSITION) */
-   0,                                      /* 00000111 (STATUS_PAGE_FAULT_DEMAND_ZERO) */
-   0,                                      /* 00000112 (STATUS_PAGE_FAULT_COPY_ON_WRITE) */
-   0,                                      /* 00000113 (STATUS_PAGE_FAULT_GUARD_PAGE) */
-   0,                                      /* 00000114 (STATUS_PAGE_FAULT_PAGING_FILE) */
-   0,                                      /* 00000115 (STATUS_CACHE_PAGE_LOCKED) */
-   0,                                      /* 00000116 (STATUS_CRASH_DUMP) */
-   0,                                      /* 00000117 (STATUS_BUFFER_ALL_ZEROS) */
-   0,                                      /* 00000118 (STATUS_REPARSE_OBJECT) */
-   0,                                      /* 00000119 (STATUS_RESOURCE_REQUIREMENTS_CHANGED) */
+   ERROR_PAGE_FAULT_TRANSITION,            /* 00000110 (STATUS_PAGE_FAULT_TRANSITION) */
+   ERROR_PAGE_FAULT_DEMAND_ZERO,           /* 00000111 (STATUS_PAGE_FAULT_DEMAND_ZERO) */
+   ERROR_PAGE_FAULT_COPY_ON_WRITE,         /* 00000112 (STATUS_PAGE_FAULT_COPY_ON_WRITE) */
+   ERROR_PAGE_FAULT_GUARD_PAGE,            /* 00000113 (STATUS_PAGE_FAULT_GUARD_PAGE) */
+   ERROR_PAGE_FAULT_PAGING_FILE,           /* 00000114 (STATUS_PAGE_FAULT_PAGING_FILE) */
+   ERROR_CACHE_PAGE_LOCKED,                /* 00000115 (STATUS_CACHE_PAGE_LOCKED) */
+   ERROR_CRASH_DUMP,                       /* 00000116 (STATUS_CRASH_DUMP) */
+   ERROR_BUFFER_ALL_ZEROS,                 /* 00000117 (STATUS_BUFFER_ALL_ZEROS) */
+   ERROR_REPARSE_OBJECT,                   /* 00000118 (STATUS_REPARSE_OBJECT) */
+   ERROR_RESOURCE_REQUIREMENTS_CHANGED,    /* 00000119 (STATUS_RESOURCE_REQUIREMENTS_CHANGED) */
    0,                                      /* 0000011a */
    0,                                      /* 0000011b */
    0,                                      /* 0000011c */
    0,                                      /* 0000011d */
    0,                                      /* 0000011e */
    0,                                      /* 0000011f */
-   0,                                      /* 00000120 (STATUS_TRANSLATION_COMPLETE) */
+   ERROR_TRANSLATION_COMPLETE,             /* 00000120 (STATUS_TRANSLATION_COMPLETE) */
    ERROR_DS_MEMBERSHIP_EVALUATED_LOCALLY   /* 00000121 (STATUS_DS_MEMBERSHIP_EVALUATED_LOCALLY) */
 };
 
@@ -262,14 +262,14 @@ static const DWORD table_40000002[36] =
 {
    ERROR_INVALID_PARAMETER,                /* 40000002 (STATUS_WORKING_SET_LIMIT_RANGE) */
    ERROR_IMAGE_NOT_AT_BASE,                /* 40000003 (STATUS_IMAGE_NOT_AT_BASE) */
-   0,                                      /* 40000004 (STATUS_RXACT_STATE_CREATED) */
-   0,                                      /* 40000005 (STATUS_SEGMENT_NOTIFICATION) */
+   ERROR_RXACT_STATE_CREATED,              /* 40000004 (STATUS_RXACT_STATE_CREATED) */
+   ERROR_SEGMENT_NOTIFICATION,             /* 40000005 (STATUS_SEGMENT_NOTIFICATION) */
    ERROR_LOCAL_USER_SESSION_KEY,           /* 40000006 (STATUS_LOCAL_USER_SESSION_KEY) */
-   0,                                      /* 40000007 (STATUS_BAD_CURRENT_DIRECTORY) */
+   ERROR_BAD_CURRENT_DIRECTORY,            /* 40000007 (STATUS_BAD_CURRENT_DIRECTORY) */
    ERROR_MORE_WRITES,                      /* 40000008 (STATUS_SERIAL_MORE_WRITES) */
    ERROR_REGISTRY_RECOVERED,               /* 40000009 (STATUS_REGISTRY_RECOVERED) */
-   0,                                      /* 4000000a (STATUS_FT_READ_RECOVERY_FROM_BACKUP) */
-   0,                                      /* 4000000b (STATUS_FT_WRITE_RECOVERY) */
+   ERROR_FT_READ_RECOVERY_FROM_BACKUP,     /* 4000000a (STATUS_FT_READ_RECOVERY_FROM_BACKUP) */
+   ERROR_FT_WRITE_RECOVERY,                /* 4000000b (STATUS_FT_WRITE_RECOVERY) */
    ERROR_COUNTER_TIMEOUT,                  /* 4000000c (STATUS_SERIAL_COUNTER_TIMEOUT) */
    ERROR_NULL_LM_PASSWORD,                 /* 4000000d (STATUS_NULL_LM_PASSWORD) */
    ERROR_IMAGE_MACHINE_TYPE_MISMATCH,      /* 4000000e (STATUS_IMAGE_MACHINE_TYPE_MISMATCH) */
@@ -321,12 +321,12 @@ static const DWORD table_80000001[39] =
    STATUS_SINGLE_STEP,                     /* 80000004 (STATUS_SINGLE_STEP) */
    ERROR_MORE_DATA,                        /* 80000005 (STATUS_BUFFER_OVERFLOW) */
    ERROR_NO_MORE_FILES,                    /* 80000006 (STATUS_NO_MORE_FILES) */
-   0,                                      /* 80000007 (STATUS_WAKE_SYSTEM_DEBUGGER) */
+   ERROR_WAKE_SYSTEM_DEBUGGER,             /* 80000007 (STATUS_WAKE_SYSTEM_DEBUGGER) */
    0,                                      /* 80000008 */
    0,                                      /* 80000009 */
    ERROR_HANDLES_CLOSED,                   /* 8000000a (STATUS_HANDLES_CLOSED) */
    ERROR_NO_INHERITANCE,                   /* 8000000b (STATUS_NO_INHERITANCE) */
-   0,                                      /* 8000000c (STATUS_GUID_SUBSTITUTION_MADE) */
+   ERROR_GUID_SUBSTITUTION_MADE,           /* 8000000c (STATUS_GUID_SUBSTITUTION_MADE) */
    ERROR_PARTIAL_COPY,                     /* 8000000d (STATUS_PARTIAL_COPY) */
    ERROR_OUT_OF_PAPER,                     /* 8000000e (STATUS_DEVICE_PAPER_EMPTY) */
    ERROR_NOT_READY,                        /* 8000000f (STATUS_DEVICE_POWERED_OFF) */
@@ -337,8 +337,8 @@ static const DWORD table_80000001[39] =
    ERROR_EA_LIST_INCONSISTENT,             /* 80000014 (STATUS_EA_LIST_INCONSISTENT) */
    ERROR_EA_LIST_INCONSISTENT,             /* 80000015 (STATUS_INVALID_EA_FLAG) */
    ERROR_MEDIA_CHANGED,                    /* 80000016 (STATUS_VERIFY_REQUIRED) */
-   0,                                      /* 80000017 (STATUS_EXTRANEOUS_INFORMATION) */
-   0,                                      /* 80000018 (STATUS_RXACT_COMMIT_NECESSARY) */
+   ERROR_EXTRANEOUS_INFORMATION,           /* 80000017 (STATUS_EXTRANEOUS_INFORMATION) */
+   ERROR_RXACT_COMMIT_NECESSARY,           /* 80000018 (STATUS_RXACT_COMMIT_NECESSARY) */
    0,                                      /* 80000019 */
    ERROR_NO_MORE_ITEMS,                    /* 8000001a (STATUS_NO_MORE_ENTRIES) */
    ERROR_FILEMARK_DETECTED,                /* 8000001b (STATUS_FILEMARK_DETECTED) */
@@ -346,13 +346,13 @@ static const DWORD table_80000001[39] =
    ERROR_BUS_RESET,                        /* 8000001d (STATUS_BUS_RESET) */
    ERROR_END_OF_MEDIA,                     /* 8000001e (STATUS_END_OF_MEDIA) */
    ERROR_BEGINNING_OF_MEDIA,               /* 8000001f (STATUS_BEGINNING_OF_MEDIA) */
-   0,                                      /* 80000020 (STATUS_MEDIA_CHECK) */
+   ERROR_MEDIA_CHECK,                      /* 80000020 (STATUS_MEDIA_CHECK) */
    ERROR_SETMARK_DETECTED,                 /* 80000021 (STATUS_SETMARK_DETECTED) */
    ERROR_NO_DATA_DETECTED,                 /* 80000022 (STATUS_NO_DATA_DETECTED) */
-   0,                                      /* 80000023 (STATUS_REDIRECTOR_HAS_OPEN_HANDLES) */
-   0,                                      /* 80000024 (STATUS_SERVER_HAS_OPEN_HANDLES) */
+   ERROR_REDIRECTOR_HAS_OPEN_HANDLES,      /* 80000023 (STATUS_REDIRECTOR_HAS_OPEN_HANDLES) */
+   ERROR_SERVER_HAS_OPEN_HANDLES,          /* 80000024 (STATUS_SERVER_HAS_OPEN_HANDLES) */
    ERROR_ACTIVE_CONNECTIONS,               /* 80000025 (STATUS_ALREADY_DISCONNECTED) */
-   0,                                      /* 80000026 (STATUS_LONGJUMP) */
+   ERROR_LONGJUMP,                         /* 80000026 (STATUS_LONGJUMP) */
    ERROR_CLEANER_CARTRIDGE_INSTALLED       /* 80000027 (STATUS_CLEANER_CARTRIDGE_INSTALLED) */
 };
 
@@ -473,7 +473,7 @@ static const DWORD table_c0000001[411] =
    ERROR_STACK_OVERFLOW,                   /* c0000009 (STATUS_BAD_INITIAL_STACK) */
    ERROR_BAD_EXE_FORMAT,                   /* c000000a (STATUS_BAD_INITIAL_PC) */
    ERROR_INVALID_PARAMETER,                /* c000000b (STATUS_INVALID_CID) */
-   0,                                      /* c000000c (STATUS_TIMER_NOT_CANCELED) */
+   ERROR_TIMER_NOT_CANCELED,               /* c000000c (STATUS_TIMER_NOT_CANCELED) */
    ERROR_INVALID_PARAMETER,                /* c000000d (STATUS_INVALID_PARAMETER) */
    ERROR_FILE_NOT_FOUND,                   /* c000000e (STATUS_NO_SUCH_DEVICE) */
    ERROR_FILE_NOT_FOUND,                   /* c000000f (STATUS_NO_SUCH_FILE) */
@@ -500,24 +500,24 @@ static const DWORD table_c0000001[411] =
    ERROR_INVALID_HANDLE,                   /* c0000024 (STATUS_OBJECT_TYPE_MISMATCH) */
    STATUS_NONCONTINUABLE_EXCEPTION,        /* c0000025 (STATUS_NONCONTINUABLE_EXCEPTION) */
    STATUS_INVALID_DISPOSITION,             /* c0000026 (STATUS_INVALID_DISPOSITION) */
-   0,                                      /* c0000027 (STATUS_UNWIND) */
-   0,                                      /* c0000028 (STATUS_BAD_STACK) */
-   0,                                      /* c0000029 (STATUS_INVALID_UNWIND_TARGET) */
+   ERROR_UNWIND,                           /* c0000027 (STATUS_UNWIND) */
+   ERROR_BAD_STACK,                        /* c0000028 (STATUS_BAD_STACK) */
+   ERROR_INVALID_UNWIND_TARGET,            /* c0000029 (STATUS_INVALID_UNWIND_TARGET) */
    ERROR_NOT_LOCKED,                       /* c000002a (STATUS_NOT_LOCKED) */
    STATUS_PARITY_ERROR,                    /* c000002b (STATUS_PARITY_ERROR) */
    ERROR_INVALID_ADDRESS,                  /* c000002c (STATUS_UNABLE_TO_DECOMMIT_VM) */
    ERROR_INVALID_ADDRESS,                  /* c000002d (STATUS_NOT_COMMITTED) */
-   0,                                      /* c000002e (STATUS_INVALID_PORT_ATTRIBUTES) */
-   0,                                      /* c000002f (STATUS_PORT_MESSAGE_TOO_LONG) */
+   ERROR_INVALID_PORT_ATTRIBUTES,          /* c000002e (STATUS_INVALID_PORT_ATTRIBUTES) */
+   ERROR_PORT_MESSAGE_TOO_LONG,            /* c000002f (STATUS_PORT_MESSAGE_TOO_LONG) */
    ERROR_INVALID_PARAMETER,                /* c0000030 (STATUS_INVALID_PARAMETER_MIX) */
-   0,                                      /* c0000031 (STATUS_INVALID_QUOTA_LOWER) */
+   ERROR_INVALID_QUOTA_LOWER,              /* c0000031 (STATUS_INVALID_QUOTA_LOWER) */
    ERROR_DISK_CORRUPT,                     /* c0000032 (STATUS_DISK_CORRUPT_ERROR) */
    ERROR_INVALID_NAME,                     /* c0000033 (STATUS_OBJECT_NAME_INVALID) */
    ERROR_FILE_NOT_FOUND,                   /* c0000034 (STATUS_OBJECT_NAME_NOT_FOUND) */
    ERROR_ALREADY_EXISTS,                   /* c0000035 (STATUS_OBJECT_NAME_COLLISION) */
    0,                                      /* c0000036 */
    ERROR_INVALID_HANDLE,                   /* c0000037 (STATUS_PORT_DISCONNECTED) */
-   0,                                      /* c0000038 (STATUS_DEVICE_ALREADY_ATTACHED) */
+   ERROR_DEVICE_ALREADY_ATTACHED,          /* c0000038 (STATUS_DEVICE_ALREADY_ATTACHED) */
    ERROR_BAD_PATHNAME,                     /* c0000039 (STATUS_OBJECT_PATH_INVALID) */
    ERROR_PATH_NOT_FOUND,                   /* c000003a (STATUS_OBJECT_PATH_NOT_FOUND) */
    ERROR_BAD_PATHNAME,                     /* c000003b (STATUS_OBJECT_PATH_SYNTAX_BAD) */
@@ -631,7 +631,7 @@ static const DWORD table_c0000001[411] =
    ERROR_BAD_VALIDATION_CLASS,             /* c00000a7 (STATUS_BAD_VALIDATION_CLASS) */
    ERROR_BAD_TOKEN_TYPE,                   /* c00000a8 (STATUS_BAD_TOKEN_TYPE) */
    ERROR_INVALID_PARAMETER,                /* c00000a9 (STATUS_BAD_MASTER_BOOT_RECORD) */
-   0,                                      /* c00000aa (STATUS_INSTRUCTION_MISALIGNMENT) */
+   ERROR_INSTRUCTION_MISALIGNMENT,         /* c00000aa (STATUS_INSTRUCTION_MISALIGNMENT) */
    ERROR_PIPE_BUSY,                        /* c00000ab (STATUS_INSTANCE_NOT_AVAILABLE) */
    ERROR_PIPE_BUSY,                        /* c00000ac (STATUS_PIPE_NOT_AVAILABLE) */
    ERROR_BAD_PIPE,                         /* c00000ad (STATUS_INVALID_PIPE_STATE) */
@@ -644,9 +644,9 @@ static const DWORD table_c0000001[411] =
    ERROR_BAD_PIPE,                         /* c00000b4 (STATUS_INVALID_READ_MODE) */
    ERROR_SEM_TIMEOUT,                      /* c00000b5 (STATUS_IO_TIMEOUT) */
    ERROR_HANDLE_EOF,                       /* c00000b6 (STATUS_FILE_FORCED_CLOSED) */
-   0,                                      /* c00000b7 (STATUS_PROFILING_NOT_STARTED) */
-   0,                                      /* c00000b8 (STATUS_PROFILING_NOT_STOPPED) */
-   0,                                      /* c00000b9 (STATUS_COULD_NOT_INTERPRET) */
+   ERROR_PROFILING_NOT_STARTED,            /* c00000b7 (STATUS_PROFILING_NOT_STARTED) */
+   ERROR_PROFILING_NOT_STOPPED,            /* c00000b8 (STATUS_PROFILING_NOT_STOPPED) */
+   ERROR_COULD_NOT_INTERPRET,              /* c00000b9 (STATUS_COULD_NOT_INTERPRET) */
    ERROR_ACCESS_DENIED,                    /* c00000ba (STATUS_FILE_IS_A_DIRECTORY) */
    ERROR_NOT_SUPPORTED,                    /* c00000bb (STATUS_NOT_SUPPORTED) */
    ERROR_REM_NOT_LIST,                     /* c00000bc (STATUS_REMOTE_NOT_LISTENING) */
@@ -672,15 +672,15 @@ static const DWORD table_c0000001[411] =
    ERROR_REQ_NOT_ACCEP,                    /* c00000d0 (STATUS_REQUEST_NOT_ACCEPTED) */
    ERROR_REDIR_PAUSED,                     /* c00000d1 (STATUS_REDIRECTOR_PAUSED) */
    ERROR_NET_WRITE_FAULT,                  /* c00000d2 (STATUS_NET_WRITE_FAULT) */
-   0,                                      /* c00000d3 (STATUS_PROFILING_AT_LIMIT) */
+   ERROR_PROFILING_AT_LIMIT,               /* c00000d3 (STATUS_PROFILING_AT_LIMIT) */
    ERROR_NOT_SAME_DEVICE,                  /* c00000d4 (STATUS_NOT_SAME_DEVICE) */
    ERROR_ACCESS_DENIED,                    /* c00000d5 (STATUS_FILE_RENAMED) */
    ERROR_VC_DISCONNECTED,                  /* c00000d6 (STATUS_VIRTUAL_CIRCUIT_CLOSED) */
    ERROR_NO_SECURITY_ON_OBJECT,            /* c00000d7 (STATUS_NO_SECURITY_ON_OBJECT) */
-   0,                                      /* c00000d8 (STATUS_CANT_WAIT) */
+   ERROR_CANT_WAIT,                        /* c00000d8 (STATUS_CANT_WAIT) */
    ERROR_NO_DATA,                          /* c00000d9 (STATUS_PIPE_EMPTY) */
    ERROR_CANT_ACCESS_DOMAIN_INFO,          /* c00000da (STATUS_CANT_ACCESS_DOMAIN_INFO) */
-   0,                                      /* c00000db (STATUS_CANT_TERMINATE_SELF) */
+   ERROR_CANT_TERMINATE_SELF,              /* c00000db (STATUS_CANT_TERMINATE_SELF) */
    ERROR_INVALID_SERVER_STATE,             /* c00000dc (STATUS_INVALID_SERVER_STATE) */
    ERROR_INVALID_DOMAIN_STATE,             /* c00000dd (STATUS_INVALID_DOMAIN_STATE) */
    ERROR_INVALID_DOMAIN_ROLE,              /* c00000de (STATUS_INVALID_DOMAIN_ROLE) */
@@ -695,9 +695,9 @@ static const DWORD table_c0000001[411] =
    ERROR_BAD_DESCRIPTOR_FORMAT,            /* c00000e7 (STATUS_BAD_DESCRIPTOR_FORMAT) */
    ERROR_INVALID_USER_BUFFER,              /* c00000e8 (STATUS_INVALID_USER_BUFFER) */
    ERROR_IO_DEVICE,                        /* c00000e9 (STATUS_UNEXPECTED_IO_ERROR) */
-   0,                                      /* c00000ea (STATUS_UNEXPECTED_MM_CREATE_ERR) */
-   0,                                      /* c00000eb (STATUS_UNEXPECTED_MM_MAP_ERROR) */
-   0,                                      /* c00000ec (STATUS_UNEXPECTED_MM_EXTEND_ERR) */
+   ERROR_UNEXPECTED_MM_CREATE_ERR,         /* c00000ea (STATUS_UNEXPECTED_MM_CREATE_ERR) */
+   ERROR_UNEXPECTED_MM_MAP_ERROR,          /* c00000eb (STATUS_UNEXPECTED_MM_MAP_ERROR) */
+   ERROR_UNEXPECTED_MM_EXTEND_ERR,         /* c00000ec (STATUS_UNEXPECTED_MM_EXTEND_ERR) */
    ERROR_NOT_LOGON_PROCESS,                /* c00000ed (STATUS_NOT_LOGON_PROCESS) */
    ERROR_LOGON_SESSION_EXISTS,             /* c00000ee (STATUS_LOGON_SESSION_EXISTS) */
    ERROR_INVALID_PARAMETER,                /* c00000ef (STATUS_INVALID_PARAMETER_1) */
@@ -716,7 +716,7 @@ static const DWORD table_c0000001[411] =
    ERROR_SERVICE_ALREADY_RUNNING,          /* c00000fc (STATUS_REDIRECTOR_STARTED) */
    ERROR_STACK_OVERFLOW,                   /* c00000fd (STATUS_STACK_OVERFLOW) */
    ERROR_NO_SUCH_PACKAGE,                  /* c00000fe (STATUS_NO_SUCH_PACKAGE) */
-   0,                                      /* c00000ff (STATUS_BAD_FUNCTION_TABLE) */
+   ERROR_BAD_FUNCTION_TABLE,               /* c00000ff (STATUS_BAD_FUNCTION_TABLE) */
    ERROR_ENVVAR_NOT_FOUND,                 /* c0000100 (STATUS_VARIABLE_NOT_FOUND) */
    ERROR_DIR_NOT_EMPTY,                    /* c0000101 (STATUS_DIRECTORY_NOT_EMPTY) */
    ERROR_FILE_CORRUPT,                     /* c0000102 (STATUS_FILE_CORRUPT_ERROR) */
@@ -729,7 +729,7 @@ static const DWORD table_c0000001[411] =
    ERROR_MR_MID_NOT_FOUND,                 /* c0000109 (STATUS_MESSAGE_NOT_FOUND) */
    ERROR_ACCESS_DENIED,                    /* c000010a (STATUS_PROCESS_IS_TERMINATING) */
    ERROR_INVALID_LOGON_TYPE,               /* c000010b (STATUS_INVALID_LOGON_TYPE) */
-   0,                                      /* c000010c (STATUS_NO_GUID_TRANSLATION) */
+   ERROR_NO_GUID_TRANSLATION,              /* c000010c (STATUS_NO_GUID_TRANSLATION) */
    ERROR_CANNOT_IMPERSONATE,               /* c000010d (STATUS_CANNOT_IMPERSONATE) */
    ERROR_SERVICE_ALREADY_RUNNING,          /* c000010e (STATUS_IMAGE_ALREADY_LOADED) */
    0,                                      /* c000010f (STATUS_ABIOS_NOT_PRESENT) */
@@ -758,18 +758,18 @@ static const DWORD table_c0000001[411] =
    ERROR_SPECIAL_USER,                     /* c0000126 (STATUS_SPECIAL_USER) */
    ERROR_MEMBERS_PRIMARY_GROUP,            /* c0000127 (STATUS_MEMBERS_PRIMARY_GROUP) */
    ERROR_INVALID_HANDLE,                   /* c0000128 (STATUS_FILE_CLOSED) */
-   0,                                      /* c0000129 (STATUS_TOO_MANY_THREADS) */
-   0,                                      /* c000012a (STATUS_THREAD_NOT_IN_PROCESS) */
+   ERROR_TOO_MANY_THREADS,                 /* c0000129 (STATUS_TOO_MANY_THREADS) */
+   ERROR_THREAD_NOT_IN_PROCESS,            /* c000012a (STATUS_THREAD_NOT_IN_PROCESS) */
    ERROR_TOKEN_ALREADY_IN_USE,             /* c000012b (STATUS_TOKEN_ALREADY_IN_USE) */
-   0,                                      /* c000012c (STATUS_PAGEFILE_QUOTA_EXCEEDED) */
+   ERROR_PAGEFILE_QUOTA_EXCEEDED,          /* c000012c (STATUS_PAGEFILE_QUOTA_EXCEEDED) */
    ERROR_COMMITMENT_LIMIT,                 /* c000012d (STATUS_COMMITMENT_LIMIT) */
    ERROR_BAD_EXE_FORMAT,                   /* c000012e (STATUS_INVALID_IMAGE_LE_FORMAT) */
    ERROR_BAD_EXE_FORMAT,                   /* c000012f (STATUS_INVALID_IMAGE_NOT_MZ) */
    ERROR_BAD_EXE_FORMAT,                   /* c0000130 (STATUS_INVALID_IMAGE_PROTECT) */
    ERROR_BAD_EXE_FORMAT,                   /* c0000131 (STATUS_INVALID_IMAGE_WIN_16) */
-   0,                                      /* c0000132 (STATUS_LOGON_SERVER_CONFLICT) */
+   ERROR_LOGON_SERVER_CONFLICT,            /* c0000132 (STATUS_LOGON_SERVER_CONFLICT) */
    ERROR_TIME_SKEW,                        /* c0000133 (STATUS_TIME_DIFFERENCE_AT_DC) */
-   0,                                      /* c0000134 (STATUS_SYNCHRONIZATION_REQUIRED) */
+   ERROR_SYNCHRONIZATION_REQUIRED,         /* c0000134 (STATUS_SYNCHRONIZATION_REQUIRED) */
    ERROR_MOD_NOT_FOUND,                    /* c0000135 (STATUS_DLL_NOT_FOUND) */
    ERROR_NET_OPEN_FAILED,                  /* c0000136 (STATUS_OPEN_FAILED) */
    ERROR_IO_PRIVILEGE_FAILED,              /* c0000137 (STATUS_IO_PRIVILEGE_FAILED) */
@@ -814,10 +814,10 @@ static const DWORD table_c0000001[411] =
    ERROR_DOMAIN_CTRLR_CONFIG_ERROR,        /* c000015e (STATUS_DOMAIN_CTRLR_CONFIG_ERROR) */
    ERROR_IO_DEVICE,                        /* c000015f (STATUS_FT_MISSING_MEMBER) */
    0,                                      /* c0000160 (STATUS_ILL_FORMED_SERVICE_ENTRY) */
-   0,                                      /* c0000161 (STATUS_ILLEGAL_CHARACTER) */
+   ERROR_ILLEGAL_CHARACTER,                /* c0000161 (STATUS_ILLEGAL_CHARACTER) */
    ERROR_NO_UNICODE_TRANSLATION,           /* c0000162 (STATUS_UNMAPPABLE_CHARACTER) */
-   0,                                      /* c0000163 (STATUS_UNDEFINED_CHARACTER) */
-   0,                                      /* c0000164 (STATUS_FLOPPY_VOLUME) */
+   ERROR_UNDEFINED_CHARACTER,              /* c0000163 (STATUS_UNDEFINED_CHARACTER) */
+   ERROR_FLOPPY_VOLUME,                    /* c0000164 (STATUS_FLOPPY_VOLUME) */
    ERROR_FLOPPY_ID_MARK_NOT_FOUND,         /* c0000165 (STATUS_FLOPPY_ID_MARK_NOT_FOUND) */
    ERROR_FLOPPY_WRONG_CYLINDER,            /* c0000166 (STATUS_FLOPPY_WRONG_CYLINDER) */
    ERROR_FLOPPY_UNKNOWN_ERROR,             /* c0000167 (STATUS_FLOPPY_UNKNOWN_ERROR) */
@@ -827,7 +827,7 @@ static const DWORD table_c0000001[411] =
    ERROR_DISK_RESET_FAILED,                /* c000016b (STATUS_DISK_RESET_FAILED) */
    ERROR_IRQ_BUSY,                         /* c000016c (STATUS_SHARED_IRQ_BUSY) */
    ERROR_IO_DEVICE,                        /* c000016d (STATUS_FT_ORPHANING) */
-   0,                                      /* c000016e (STATUS_BIOS_FAILED_TO_CONNECT_INTERRUPT) */
+   ERROR_BIOS_FAILED_TO_CONNECT_INTERRUPT, /* c000016e (STATUS_BIOS_FAILED_TO_CONNECT_INTERRUPT) */
    0,                                      /* c000016f */
    0,                                      /* c0000170 */
    0,                                      /* c0000171 */
@@ -852,7 +852,7 @@ static const DWORD table_c0000001[411] =
    ERROR_BAD_COMMAND,                      /* c0000184 (STATUS_INVALID_DEVICE_STATE) */
    ERROR_IO_DEVICE,                        /* c0000185 (STATUS_IO_DEVICE_ERROR) */
    ERROR_IO_DEVICE,                        /* c0000186 (STATUS_DEVICE_PROTOCOL_ERROR) */
-   0,                                      /* c0000187 (STATUS_BACKUP_CONTROLLER) */
+   ERROR_BACKUP_CONTROLLER,                /* c0000187 (STATUS_BACKUP_CONTROLLER) */
    ERROR_LOG_FILE_FULL,                    /* c0000188 (STATUS_LOG_FILE_FULL) */
    ERROR_WRITE_PROTECT,                    /* c0000189 (STATUS_TOO_LATE) */
    ERROR_NO_TRUST_LSA_SECRET,              /* c000018a (STATUS_NO_TRUST_LSA_SECRET) */
@@ -862,7 +862,7 @@ static const DWORD table_c0000001[411] =
    ERROR_EVENTLOG_FILE_CORRUPT,            /* c000018e (STATUS_EVENTLOG_FILE_CORRUPT) */
    ERROR_EVENTLOG_CANT_START,              /* c000018f (STATUS_EVENTLOG_CANT_START) */
    ERROR_TRUST_FAILURE,                    /* c0000190 (STATUS_TRUST_FAILURE) */
-   0,                                      /* c0000191 (STATUS_MUTANT_LIMIT_EXCEEDED) */
+   ERROR_MUTANT_LIMIT_EXCEEDED,            /* c0000191 (STATUS_MUTANT_LIMIT_EXCEEDED) */
    ERROR_NETLOGON_NOT_STARTED,             /* c0000192 (STATUS_NETLOGON_NOT_STARTED) */
    ERROR_ACCOUNT_EXPIRED,                  /* c0000193 (STATUS_ACCOUNT_EXPIRED) */
    ERROR_POSSIBLE_DEADLOCK,                /* c0000194 (STATUS_POSSIBLE_DEADLOCK) */
@@ -909,33 +909,33 @@ static const DWORD table_c0000202[396] =
    ERROR_UNEXP_NET_ERR,                    /* c0000215 (STATUS_TRANSACTION_INVALID_TYPE) */
    ERROR_NOT_SUPPORTED,                    /* c0000216 (STATUS_NOT_SERVER_SESSION) */
    ERROR_NOT_SUPPORTED,                    /* c0000217 (STATUS_NOT_CLIENT_SESSION) */
-   0,                                      /* c0000218 (STATUS_CANNOT_LOAD_REGISTRY_FILE) */
-   0,                                      /* c0000219 (STATUS_DEBUG_ATTACH_FAILED) */
-   0,                                      /* c000021a (STATUS_SYSTEM_PROCESS_TERMINATED) */
-   0,                                      /* c000021b (STATUS_DATA_NOT_ACCEPTED) */
+   ERROR_CANNOT_LOAD_REGISTRY_FILE,        /* c0000218 (STATUS_CANNOT_LOAD_REGISTRY_FILE) */
+   ERROR_DEBUG_ATTACH_FAILED,              /* c0000219 (STATUS_DEBUG_ATTACH_FAILED) */
+   ERROR_SYSTEM_PROCESS_TERMINATED,        /* c000021a (STATUS_SYSTEM_PROCESS_TERMINATED) */
+   ERROR_DATA_NOT_ACCEPTED,                /* c000021b (STATUS_DATA_NOT_ACCEPTED) */
    ERROR_NO_BROWSER_SERVERS_FOUND,         /* c000021c (STATUS_NO_BROWSER_SERVERS_FOUND) */
-   0,                                      /* c000021d (STATUS_VDM_HARD_ERROR) */
-   0,                                      /* c000021e (STATUS_DRIVER_CANCEL_TIMEOUT) */
-   0,                                      /* c000021f (STATUS_REPLY_MESSAGE_MISMATCH) */
+   ERROR_VDM_HARD_ERROR,                   /* c000021d (STATUS_VDM_HARD_ERROR) */
+   ERROR_DRIVER_CANCEL_TIMEOUT,            /* c000021e (STATUS_DRIVER_CANCEL_TIMEOUT) */
+   ERROR_REPLY_MESSAGE_MISMATCH,           /* c000021f (STATUS_REPLY_MESSAGE_MISMATCH) */
    ERROR_MAPPED_ALIGNMENT,                 /* c0000220 (STATUS_MAPPED_ALIGNMENT) */
    ERROR_BAD_EXE_FORMAT,                   /* c0000221 (STATUS_IMAGE_CHECKSUM_MISMATCH) */
-   0,                                      /* c0000222 (STATUS_LOST_WRITEBEHIND_DATA) */
-   0,                                      /* c0000223 (STATUS_CLIENT_SERVER_PARAMETERS_INVALID) */
+   ERROR_LOST_WRITEBEHIND_DATA,            /* c0000222 (STATUS_LOST_WRITEBEHIND_DATA) */
+   ERROR_CLIENT_SERVER_PARAMETERS_INVALID, /* c0000223 (STATUS_CLIENT_SERVER_PARAMETERS_INVALID) */
    ERROR_PASSWORD_MUST_CHANGE,             /* c0000224 (STATUS_PASSWORD_MUST_CHANGE) */
    ERROR_NOT_FOUND,                        /* c0000225 (STATUS_NOT_FOUND) */
-   0,                                      /* c0000226 (STATUS_NOT_TINY_STREAM) */
-   0,                                      /* c0000227 (STATUS_RECOVERY_FAILURE) */
-   0,                                      /* c0000228 (STATUS_STACK_OVERFLOW_READ) */
+   ERROR_NOT_TINY_STREAM,                  /* c0000226 (STATUS_NOT_TINY_STREAM) */
+   ERROR_RECOVERY_FAILURE,                 /* c0000227 (STATUS_RECOVERY_FAILURE) */
+   ERROR_STACK_OVERFLOW_READ,              /* c0000228 (STATUS_STACK_OVERFLOW_READ) */
    ERROR_INVALID_PARAMETER,                /* c0000229 (STATUS_FAIL_CHECK) */
    ERROR_OBJECT_ALREADY_EXISTS,            /* c000022a (STATUS_DUPLICATE_OBJECTID) */
    ERROR_OBJECT_ALREADY_EXISTS,            /* c000022b (STATUS_OBJECTID_EXISTS) */
-   0,                                      /* c000022c (STATUS_CONVERT_TO_LARGE) */
+   ERROR_CONVERT_TO_LARGE,                 /* c000022c (STATUS_CONVERT_TO_LARGE) */
    ERROR_RETRY,                            /* c000022d (STATUS_RETRY) */
-   0,                                      /* c000022e (STATUS_FOUND_OUT_OF_SCOPE) */
-   0,                                      /* c000022f (STATUS_ALLOCATE_BUCKET) */
+   ERROR_FOUND_OUT_OF_SCOPE,               /* c000022e (STATUS_FOUND_OUT_OF_SCOPE) */
+   ERROR_ALLOCATE_BUCKET,                  /* c000022f (STATUS_ALLOCATE_BUCKET) */
    ERROR_SET_NOT_FOUND,                    /* c0000230 (STATUS_PROPSET_NOT_FOUND) */
-   0,                                      /* c0000231 (STATUS_MARSHALL_OVERFLOW) */
-   0,                                      /* c0000232 (STATUS_INVALID_VARIANT) */
+   ERROR_MARSHALL_OVERFLOW,                /* c0000231 (STATUS_MARSHALL_OVERFLOW) */
+   ERROR_INVALID_VARIANT,                  /* c0000232 (STATUS_INVALID_VARIANT) */
    ERROR_DOMAIN_CONTROLLER_NOT_FOUND,      /* c0000233 (STATUS_DOMAIN_CONTROLLER_NOT_FOUND) */
    ERROR_ACCOUNT_LOCKED_OUT,               /* c0000234 (STATUS_ACCOUNT_LOCKED_OUT) */
    ERROR_INVALID_HANDLE,                   /* c0000235 (STATUS_HANDLE_NOT_CLOSABLE) */
@@ -951,10 +951,10 @@ static const DWORD table_c0000202[396] =
    ERROR_PORT_UNREACHABLE,                 /* c000023f (STATUS_PORT_UNREACHABLE) */
    ERROR_REQUEST_ABORTED,                  /* c0000240 (STATUS_REQUEST_ABORTED) */
    ERROR_CONNECTION_ABORTED,               /* c0000241 (STATUS_CONNECTION_ABORTED) */
-   0,                                      /* c0000242 (STATUS_BAD_COMPRESSION_BUFFER) */
+   ERROR_BAD_COMPRESSION_BUFFER,           /* c0000242 (STATUS_BAD_COMPRESSION_BUFFER) */
    ERROR_USER_MAPPED_FILE,                 /* c0000243 (STATUS_USER_MAPPED_FILE) */
-   0,                                      /* c0000244 (STATUS_AUDIT_FAILED) */
-   0,                                      /* c0000245 (STATUS_TIMER_RESOLUTION_NOT_SET) */
+   ERROR_AUDIT_FAILED,                     /* c0000244 (STATUS_AUDIT_FAILED) */
+   ERROR_TIMER_RESOLUTION_NOT_SET,         /* c0000245 (STATUS_TIMER_RESOLUTION_NOT_SET) */
    ERROR_CONNECTION_COUNT_LIMIT,           /* c0000246 (STATUS_CONNECTION_COUNT_LIMIT) */
    ERROR_LOGIN_TIME_RESTRICTION,           /* c0000247 (STATUS_LOGIN_TIME_RESTRICTION) */
    ERROR_LOGIN_WKSTA_RESTRICTION,          /* c0000248 (STATUS_LOGIN_WKSTA_RESTRICTION) */
@@ -965,42 +965,42 @@ static const DWORD table_c0000202[396] =
    0,                                      /* c000024d */
    0,                                      /* c000024e */
    0,                                      /* c000024f */
-   0,                                      /* c0000250 (STATUS_INSUFFICIENT_LOGON_INFO) */
-   0,                                      /* c0000251 (STATUS_BAD_DLL_ENTRYPOINT) */
-   0,                                      /* c0000252 (STATUS_BAD_SERVICE_ENTRYPOINT) */
+   ERROR_INSUFFICIENT_LOGON_INFO,          /* c0000250 (STATUS_INSUFFICIENT_LOGON_INFO) */
+   ERROR_BAD_DLL_ENTRYPOINT,               /* c0000251 (STATUS_BAD_DLL_ENTRYPOINT) */
+   ERROR_BAD_SERVICE_ENTRYPOINT,           /* c0000252 (STATUS_BAD_SERVICE_ENTRYPOINT) */
    ERROR_CONNECTION_ABORTED,               /* c0000253 (STATUS_LPC_REPLY_LOST) */
-   0,                                      /* c0000254 (STATUS_IP_ADDRESS_CONFLICT1) */
-   0,                                      /* c0000255 (STATUS_IP_ADDRESS_CONFLICT2) */
-   0,                                      /* c0000256 (STATUS_REGISTRY_QUOTA_LIMIT) */
+   ERROR_IP_ADDRESS_CONFLICT1,             /* c0000254 (STATUS_IP_ADDRESS_CONFLICT1) */
+   ERROR_IP_ADDRESS_CONFLICT2,             /* c0000255 (STATUS_IP_ADDRESS_CONFLICT2) */
+   ERROR_REGISTRY_QUOTA_LIMIT,             /* c0000256 (STATUS_REGISTRY_QUOTA_LIMIT) */
    ERROR_HOST_UNREACHABLE,                 /* c0000257 (STATUS_PATH_NOT_COVERED) */
-   0,                                      /* c0000258 (STATUS_NO_CALLBACK_ACTIVE) */
+   ERROR_NO_CALLBACK_ACTIVE,               /* c0000258 (STATUS_NO_CALLBACK_ACTIVE) */
    ERROR_LICENSE_QUOTA_EXCEEDED,           /* c0000259 (STATUS_LICENSE_QUOTA_EXCEEDED) */
-   0,                                      /* c000025a (STATUS_PWD_TOO_SHORT) */
-   0,                                      /* c000025b (STATUS_PWD_TOO_RECENT) */
-   0,                                      /* c000025c (STATUS_PWD_HISTORY_CONFLICT) */
+   ERROR_PWD_TOO_SHORT,                    /* c000025a (STATUS_PWD_TOO_SHORT) */
+   ERROR_PWD_TOO_RECENT,                   /* c000025b (STATUS_PWD_TOO_RECENT) */
+   ERROR_PWD_HISTORY_CONFLICT,             /* c000025c (STATUS_PWD_HISTORY_CONFLICT) */
    0,                                      /* c000025d */
    ERROR_SERVICE_DISABLED,                 /* c000025e (STATUS_PLUGPLAY_NO_DEVICE) */
-   0,                                      /* c000025f (STATUS_UNSUPPORTED_COMPRESSION) */
-   0,                                      /* c0000260 (STATUS_INVALID_HW_PROFILE) */
-   0,                                      /* c0000261 (STATUS_INVALID_PLUGPLAY_DEVICE_PATH) */
+   ERROR_UNSUPPORTED_COMPRESSION,          /* c000025f (STATUS_UNSUPPORTED_COMPRESSION) */
+   ERROR_INVALID_HW_PROFILE,               /* c0000260 (STATUS_INVALID_HW_PROFILE) */
+   ERROR_INVALID_PLUGPLAY_DEVICE_PATH,     /* c0000261 (STATUS_INVALID_PLUGPLAY_DEVICE_PATH) */
    ERROR_INVALID_ORDINAL,                  /* c0000262 (STATUS_DRIVER_ORDINAL_NOT_FOUND) */
    ERROR_PROC_NOT_FOUND,                   /* c0000263 (STATUS_DRIVER_ENTRYPOINT_NOT_FOUND) */
    ERROR_NOT_OWNER,                        /* c0000264 (STATUS_RESOURCE_NOT_OWNED) */
    ERROR_TOO_MANY_LINKS,                   /* c0000265 (STATUS_TOO_MANY_LINKS) */
-   0,                                      /* c0000266 (STATUS_QUOTA_LIST_INCONSISTENT) */
+   ERROR_QUOTA_LIST_INCONSISTENT,          /* c0000266 (STATUS_QUOTA_LIST_INCONSISTENT) */
    ERROR_FILE_OFFLINE,                     /* c0000267 (STATUS_FILE_IS_OFFLINE) */
-   0,                                      /* c0000268 (STATUS_EVALUATION_EXPIRATION) */
-   0,                                      /* c0000269 (STATUS_ILLEGAL_DLL_RELOCATION) */
+   ERROR_EVALUATION_EXPIRATION,            /* c0000268 (STATUS_EVALUATION_EXPIRATION) */
+   ERROR_ILLEGAL_DLL_RELOCATION,           /* c0000269 (STATUS_ILLEGAL_DLL_RELOCATION) */
    ERROR_CTX_LICENSE_NOT_AVAILABLE,        /* c000026a (STATUS_LICENSE_VIOLATION) */
-   0,                                      /* c000026b (STATUS_DLL_INIT_FAILED_LOGOFF) */
+   ERROR_DLL_INIT_FAILED_LOGOFF,           /* c000026b (STATUS_DLL_INIT_FAILED_LOGOFF) */
    ERROR_BAD_DRIVER,                       /* c000026c (STATUS_DRIVER_UNABLE_TO_LOAD) */
    ERROR_CONNECTION_UNAVAIL,               /* c000026d (STATUS_DFS_UNAVAILABLE) */
    ERROR_NOT_READY,                        /* c000026e (STATUS_VOLUME_DISMOUNTED) */
    0,                                      /* c000026f (STATUS_WX86_INTERNAL_ERROR) */
    0,                                      /* c0000270 (STATUS_WX86_FLOAT_STACK_CHECK) */
-   0,                                      /* c0000271 (STATUS_VALIDATE_CONTINUE) */
+   ERROR_VALIDATE_CONTINUE,                /* c0000271 (STATUS_VALIDATE_CONTINUE) */
    ERROR_NO_MATCH,                         /* c0000272 (STATUS_NO_MATCH) */
-   0,                                      /* c0000273 (STATUS_NO_MORE_MATCHES) */
+   ERROR_NO_MORE_MATCHES,                  /* c0000273 (STATUS_NO_MORE_MATCHES) */
    0,                                      /* c0000274 */
    ERROR_NOT_A_REPARSE_POINT,              /* c0000275 (STATUS_NOT_A_REPARSE_POINT) */
    ERROR_REPARSE_TAG_INVALID,              /* c0000276 (STATUS_IO_REPARSE_TAG_INVALID) */
@@ -1015,7 +1015,7 @@ static const DWORD table_c0000202[396] =
    0,                                      /* c000027f */
    ERROR_CANT_RESOLVE_FILENAME,            /* c0000280 (STATUS_REPARSE_POINT_NOT_RESOLVED) */
    ERROR_BAD_PATHNAME,                     /* c0000281 (STATUS_DIRECTORY_IS_A_REPARSE_POINT) */
-   0,                                      /* c0000282 (STATUS_RANGE_LIST_CONFLICT) */
+   ERROR_RANGE_LIST_CONFLICT,              /* c0000282 (STATUS_RANGE_LIST_CONFLICT) */
    ERROR_SOURCE_ELEMENT_EMPTY,             /* c0000283 (STATUS_SOURCE_ELEMENT_EMPTY) */
    ERROR_DESTINATION_ELEMENT_FULL,         /* c0000284 (STATUS_DESTINATION_ELEMENT_FULL) */
    ERROR_ILLEGAL_ELEMENT_ADDRESS,          /* c0000285 (STATUS_ILLEGAL_ELEMENT_ADDRESS) */
@@ -1025,7 +1025,7 @@ static const DWORD table_c0000202[396] =
    0,                                      /* c0000289 */
    ERROR_ACCESS_DENIED,                    /* c000028a (STATUS_ENCRYPTION_FAILED) */
    ERROR_ACCESS_DENIED,                    /* c000028b (STATUS_DECRYPTION_FAILED) */
-   0,                                      /* c000028c (STATUS_RANGE_NOT_FOUND) */
+   ERROR_RANGE_NOT_FOUND,                  /* c000028c (STATUS_RANGE_NOT_FOUND) */
    ERROR_ACCESS_DENIED,                    /* c000028d (STATUS_NO_RECOVERY_POLICY) */
    ERROR_ACCESS_DENIED,                    /* c000028e (STATUS_NO_EFS) */
    ERROR_ACCESS_DENIED,                    /* c000028f (STATUS_WRONG_EFS) */
@@ -1045,7 +1045,7 @@ static const DWORD table_c0000202[396] =
    ERROR_REMOTE_STORAGE_NOT_ACTIVE,        /* c000029d (STATUS_REMOTE_STORAGE_NOT_ACTIVE) */
    ERROR_REMOTE_STORAGE_MEDIA_ERROR,       /* c000029e (STATUS_REMOTE_STORAGE_MEDIA_ERROR) */
    ERROR_NO_TRACKING_SERVICE,              /* c000029f (STATUS_NO_TRACKING_SERVICE) */
-   0,                                      /* c00002a0 (STATUS_SERVER_SID_MISMATCH) */
+   ERROR_SERVER_SID_MISMATCH,              /* c00002a0 (STATUS_SERVER_SID_MISMATCH) */
    ERROR_DS_NO_ATTRIBUTE_OR_VALUE,         /* c00002a1 (STATUS_DS_NO_ATTRIBUTE_OR_VALUE) */
    ERROR_DS_INVALID_ATTRIBUTE_SYNTAX,      /* c00002a2 (STATUS_DS_INVALID_ATTRIBUTE_SYNTAX) */
    ERROR_DS_ATTRIBUTE_TYPE_UNDEFINED,      /* c00002a3 (STATUS_DS_ATTRIBUTE_TYPE_UNDEFINED) */
@@ -1064,13 +1064,13 @@ static const DWORD table_c0000202[396] =
    ERROR_DS_GC_NOT_AVAILABLE,              /* c00002b0 (STATUS_DS_GC_NOT_AVAILABLE) */
    ERROR_DS_DS_REQUIRED,                   /* c00002b1 (STATUS_DIRECTORY_SERVICE_REQUIRED) */
    ERROR_REPARSE_ATTRIBUTE_CONFLICT,       /* c00002b2 (STATUS_REPARSE_ATTRIBUTE_CONFLICT) */
-   0,                                      /* c00002b3 (STATUS_CANT_ENABLE_DENY_ONLY) */
-   0,                                      /* c00002b4 (STATUS_FLOAT_MULTIPLE_FAULTS) */
-   0,                                      /* c00002b5 (STATUS_FLOAT_MULTIPLE_TRAPS) */
+   ERROR_CANT_ENABLE_DENY_ONLY,            /* c00002b3 (STATUS_CANT_ENABLE_DENY_ONLY) */
+   ERROR_FLOAT_MULTIPLE_FAULTS,            /* c00002b4 (STATUS_FLOAT_MULTIPLE_FAULTS) */
+   ERROR_FLOAT_MULTIPLE_TRAPS,             /* c00002b5 (STATUS_FLOAT_MULTIPLE_TRAPS) */
    ERROR_DEVICE_REMOVED,                   /* c00002b6 (STATUS_DEVICE_REMOVED) */
    ERROR_JOURNAL_DELETE_IN_PROGRESS,       /* c00002b7 (STATUS_JOURNAL_DELETE_IN_PROGRESS) */
    ERROR_JOURNAL_NOT_ACTIVE,               /* c00002b8 (STATUS_JOURNAL_NOT_ACTIVE) */
-   0,                                      /* c00002b9 (STATUS_NOINTERFACE) */
+   ERROR_NOINTERFACE,                      /* c00002b9 (STATUS_NOINTERFACE) */
    0,                                      /* c00002ba */
    0,                                      /* c00002bb */
    0,                                      /* c00002bc */
@@ -1079,23 +1079,23 @@ static const DWORD table_c0000202[396] =
    0,                                      /* c00002bf */
    0,                                      /* c00002c0 */
    ERROR_DS_ADMIN_LIMIT_EXCEEDED,          /* c00002c1 (STATUS_DS_ADMIN_LIMIT_EXCEEDED) */
-   0,                                      /* c00002c2 (STATUS_DRIVER_FAILED_SLEEP) */
+   ERROR_DRIVER_FAILED_SLEEP,              /* c00002c2 (STATUS_DRIVER_FAILED_SLEEP) */
    ERROR_MUTUAL_AUTH_FAILED,               /* c00002c3 (STATUS_MUTUAL_AUTHENTICATION_FAILED) */
-   0,                                      /* c00002c4 (STATUS_CORRUPT_SYSTEM_FILE) */
+   ERROR_CORRUPT_SYSTEM_FILE,              /* c00002c4 (STATUS_CORRUPT_SYSTEM_FILE) */
    ERROR_NOACCESS,                         /* c00002c5 (STATUS_DATATYPE_MISALIGNMENT_ERROR) */
    ERROR_WMI_READ_ONLY,                    /* c00002c6 (STATUS_WMI_READ_ONLY) */
    ERROR_WMI_SET_FAILURE,                  /* c00002c7 (STATUS_WMI_SET_FAILURE) */
-   0,                                      /* c00002c8 (STATUS_COMMITMENT_MINIMUM) */
+   ERROR_COMMITMENT_MINIMUM,               /* c00002c8 (STATUS_COMMITMENT_MINIMUM) */
    ERROR_REG_NAT_CONSUMPTION,              /* c00002c9 (STATUS_REG_NAT_CONSUMPTION) */
    ERROR_TRANSPORT_FULL,                   /* c00002ca (STATUS_TRANSPORT_FULL) */
    ERROR_DS_SAM_INIT_FAILURE,              /* c00002cb (STATUS_DS_SAM_INIT_FAILURE) */
    ERROR_ONLY_IF_CONNECTED,                /* c00002cc (STATUS_ONLY_IF_CONNECTED) */
    ERROR_DS_SENSITIVE_GROUP_VIOLATION,     /* c00002cd (STATUS_DS_SENSITIVE_GROUP_VIOLATION) */
-   0,                                      /* c00002ce (STATUS_PNP_RESTART_ENUMERATION) */
+   ERROR_PNP_RESTART_ENUMERATION,          /* c00002ce (STATUS_PNP_RESTART_ENUMERATION) */
    ERROR_JOURNAL_ENTRY_DELETED,            /* c00002cf (STATUS_JOURNAL_ENTRY_DELETED) */
    ERROR_DS_CANT_MOD_PRIMARYGROUPID,       /* c00002d0 (STATUS_DS_CANT_MOD_PRIMARYGROUPID) */
-   0,                                      /* c00002d1 (STATUS_SYSTEM_IMAGE_BAD_SIGNATURE) */
-   0,                                      /* c00002d2 (STATUS_PNP_REBOOT_REQUIRED) */
+   ERROR_SYSTEM_IMAGE_BAD_SIGNATURE,       /* c00002d1 (STATUS_SYSTEM_IMAGE_BAD_SIGNATURE) */
+   ERROR_PNP_REBOOT_REQUIRED,              /* c00002d2 (STATUS_PNP_REBOOT_REQUIRED) */
    0,                                      /* c00002d3 (STATUS_POWER_STATE_INVALID) */
    ERROR_DS_INVALID_GROUP_TYPE,            /* c00002d4 (STATUS_DS_INVALID_GROUP_TYPE) */
    ERROR_DS_NO_NEST_GLOBALGROUP_IN_MIXEDDOMAIN, /* c00002d5 (STATUS_DS_NO_NEST_GLOBALGROUP_IN_MIXEDDOMAIN) */
@@ -1107,7 +1107,7 @@ static const DWORD table_c0000202[396] =
    ERROR_DS_LOCAL_CANT_HAVE_CROSSDOMAIN_LOCAL_MEMBER,   /* c00002db (STATUS_DS_LOCAL_CANT_HAVE_CROSSDOMAIN_LOCAL_MEMBER) */
    ERROR_DS_HAVE_PRIMARY_MEMBERS,               /* c00002dc (STATUS_DS_HAVE_PRIMARY_MEMBERS) */
    ERROR_NOT_SUPPORTED,                    /* c00002dd (STATUS_WMI_NOT_SUPPORTED) */
-   0,                                      /* c00002de (STATUS_INSUFFICIENT_POWER) */
+   ERROR_INSUFFICIENT_POWER,               /* c00002de (STATUS_INSUFFICIENT_POWER) */
    ERROR_DS_SAM_NEED_BOOTKEY_PASSWORD,     /* c00002df (STATUS_SAM_NEED_BOOTKEY_PASSWORD) */
    ERROR_DS_SAM_NEED_BOOTKEY_FLOPPY,       /* c00002e0 (STATUS_SAM_NEED_BOOTKEY_FLOPPY) */
    ERROR_DS_CANT_START,                    /* c00002e1 (STATUS_DS_CANT_START) */
@@ -1117,10 +1117,10 @@ static const DWORD table_c0000202[396] =
    ERROR_DS_LOCAL_MEMBER_OF_LOCAL_ONLY,    /* c00002e5 (STATUS_DS_LOCAL_MEMBER_OF_LOCAL_ONLY) */
    ERROR_DS_NO_FPO_IN_UNIVERSAL_GROUPS,    /* c00002e6 (STATUS_DS_NO_FPO_IN_UNIVERSAL_GROUPS) */
    ERROR_DS_MACHINE_ACCOUNT_QUOTA_EXCEEDED,     /* c00002e7 (STATUS_DS_MACHINE_ACCOUNT_QUOTA_EXCEEDED) */
-   0,                                      /* c00002e8 (STATUS_MULTIPLE_FAULT_VIOLATION) */
+   ERROR_MULTIPLE_FAULT_VIOLATION,         /* c00002e8 (STATUS_MULTIPLE_FAULT_VIOLATION) */
    ERROR_CURRENT_DOMAIN_NOT_ALLOWED,       /* c00002e9 (STATUS_CURRENT_DOMAIN_NOT_ALLOWED) */
    ERROR_CANNOT_MAKE,                      /* c00002ea (STATUS_CANNOT_MAKE) */
-   0,                                      /* c00002eb (STATUS_SYSTEM_SHUTDOWN) */
+   ERROR_SYSTEM_SHUTDOWN,                  /* c00002eb (STATUS_SYSTEM_SHUTDOWN) */
    ERROR_DS_INIT_FAILURE_CONSOLE,          /* c00002ec (STATUS_DS_INIT_FAILURE_CONSOLE) */
    ERROR_DS_SAM_INIT_FAILURE_CONSOLE,      /* c00002ed (STATUS_DS_SAM_INIT_FAILURE_CONSOLE) */
    SEC_E_UNFINISHED_CONTEXT_DELETED,       /* c00002ee (STATUS_UNFINISHED_CONTEXT_DELETED) */
@@ -1224,9 +1224,9 @@ static const DWORD table_c0000202[396] =
    ERROR_HOST_DOWN,                        /* c0000350 (STATUS_HOST_DOWN) */
    SEC_E_UNSUPPORTED_PREAUTH,              /* c0000351 (STATUS_UNSUPPORTED_PREAUTH) */
    ERROR_EFS_ALG_BLOB_TOO_BIG,             /* c0000352 (STATUS_EFS_ALG_BLOB_TOO_BIG) */
-   0,                                      /* c0000353 (STATUS_PORT_NOT_SET) */
-   0,                                      /* c0000354 (STATUS_DEBUGGER_INACTIVE) */
-   0,                                      /* c0000355 (STATUS_DS_VERSION_CHECK_FAILURE) */
+   ERROR_PORT_NOT_SET,                     /* c0000353 (STATUS_PORT_NOT_SET) */
+   ERROR_DEBUGGER_INACTIVE,                /* c0000354 (STATUS_DEBUGGER_INACTIVE) */
+   ERROR_DS_VERSION_CHECK_FAILURE,         /* c0000355 (STATUS_DS_VERSION_CHECK_FAILURE) */
    ERROR_AUDITING_DISABLED,                /* c0000356 (STATUS_AUDITING_DISABLED) */
    ERROR_DS_MACHINE_ACCOUNT_CREATED_PRENT4,/* c0000357 (STATUS_PRENT4_MACHINE_ACCOUNT) */
    ERROR_DS_AG_CANT_HAVE_UNIVERSAL_MEMBER, /* c0000358 (STATUS_DS_AG_CANT_HAVE_UNIVERSAL_MEMBER) */
@@ -1234,24 +1234,24 @@ static const DWORD table_c0000202[396] =
    ERROR_BAD_EXE_FORMAT,                   /* c000035a (STATUS_INVALID_IMAGE_WIN_64) */
    SEC_E_BAD_BINDINGS,                     /* c000035b (STATUS_BAD_BINDINGS) */
    ERROR_NO_USER_SESSION_KEY,              /* c000035c (STATUS_NETWORK_SESSION_EXPIRED) */
-   0,                                      /* c000035d (STATUS_APPHELP_BLOCK) */
+   ERROR_APPHELP_BLOCK,                    /* c000035d (STATUS_APPHELP_BLOCK) */
    0,                                      /* c000035e (STATUS_ALL_SIDS_FILTERED) */
-   0,                                      /* c000035f (STATUS_NOT_SAFE_MODE_DRIVER) */
+   ERROR_NOT_SAFE_MODE_DRIVER,             /* c000035f (STATUS_NOT_SAFE_MODE_DRIVER) */
    0,                                      /* c0000360 */
    ERROR_ACCESS_DISABLED_BY_POLICY,        /* c0000361 (STATUS_ACCESS_DISABLED_BY_POLICY_DEFAULT) */
    ERROR_ACCESS_DISABLED_BY_POLICY,        /* c0000362 (STATUS_ACCESS_DISABLED_BY_POLICY_PATH) */
    ERROR_ACCESS_DISABLED_BY_POLICY,        /* c0000363 (STATUS_ACCESS_DISABLED_BY_POLICY_PUBLISHER) */
    ERROR_ACCESS_DISABLED_BY_POLICY,        /* c0000364 (STATUS_ACCESS_DISABLED_BY_POLICY_OTHER) */
-   0,                                      /* c0000365 (STATUS_FAILED_DRIVER_ENTRY) */
-   0,                                      /* c0000366 (STATUS_DEVICE_ENUMERATION_ERROR) */
+   ERROR_FAILED_DRIVER_ENTRY,              /* c0000365 (STATUS_FAILED_DRIVER_ENTRY) */
+   ERROR_DEVICE_ENUMERATION_ERROR,         /* c0000366 (STATUS_DEVICE_ENUMERATION_ERROR) */
    0,                                      /* c0000367 */
-   0,                                      /* c0000368 (STATUS_MOUNT_POINT_NOT_RESOLVED) */
-   0,                                      /* c0000369 (STATUS_INVALID_DEVICE_OBJECT_PARAMETER) */
-   0,                                      /* c000036a (STATUS_MCA_OCCURED) */
+   ERROR_MOUNT_POINT_NOT_RESOLVED,         /* c0000368 (STATUS_MOUNT_POINT_NOT_RESOLVED) */
+   ERROR_INVALID_DEVICE_OBJECT_PARAMETER,  /* c0000369 (STATUS_INVALID_DEVICE_OBJECT_PARAMETER) */
+   ERROR_MCA_OCCURED,                      /* c000036a (STATUS_MCA_OCCURED) */
    ERROR_DRIVER_BLOCKED,                   /* c000036b (STATUS_DRIVER_BLOCKED_CRITICAL) */
    ERROR_DRIVER_BLOCKED,                   /* c000036c (STATUS_DRIVER_BLOCKED) */
-   0,                                      /* c000036d (STATUS_DRIVER_DATABASE_ERROR) */
-   0,                                      /* c000036e (STATUS_SYSTEM_HIVE_TOO_LARGE) */
+   ERROR_DRIVER_DATABASE_ERROR,            /* c000036d (STATUS_DRIVER_DATABASE_ERROR) */
+   ERROR_SYSTEM_HIVE_TOO_LARGE,            /* c000036e (STATUS_SYSTEM_HIVE_TOO_LARGE) */
    ERROR_INVALID_IMPORT_OF_NON_DLL,        /* c000036f (STATUS_INVALID_IMPORT_OF_NON_DLL) */
    0,                                      /* c0000370 */
    0,                                      /* c0000371 */
@@ -1473,7 +1473,7 @@ static const DWORD table_c00a0001[54] =
    ERROR_CTX_WD_NOT_FOUND,                 /* c00a002f (STATUS_CTX_WD_NOT_FOUND) */
    ERROR_CTX_SHADOW_INVALID,               /* c00a0030 (STATUS_CTX_SHADOW_INVALID) */
    ERROR_CTX_SHADOW_DISABLED,              /* c00a0031 (STATUS_CTX_SHADOW_DISABLED) */
-   0,                                      /* c00a0032 (STATUS_RDP_PROTOCOL_ERROR) */
+   ERROR_RDP_PROTOCOL_ERROR,               /* c00a0032 (STATUS_RDP_PROTOCOL_ERROR) */
    ERROR_CTX_CLIENT_LICENSE_NOT_SET,       /* c00a0033 (STATUS_CTX_CLIENT_LICENSE_NOT_SET) */
    ERROR_CTX_CLIENT_LICENSE_IN_USE,        /* c00a0034 (STATUS_CTX_CLIENT_LICENSE_IN_USE) */
    ERROR_CTX_SHADOW_ENDED_BY_MODE_CHANGE,  /* c00a0035 (STATUS_CTX_SHADOW_ENDED_BY_MODE_CHANGE) */
@@ -1498,7 +1498,7 @@ static const DWORD table_c0130001[22] =
    ERROR_CLUSTER_NODE_NOT_MEMBER,          /* c013000e (STATUS_CLUSTER_NODE_NOT_MEMBER) */
    ERROR_CLUSTER_JOIN_NOT_IN_PROGRESS,     /* c013000f (STATUS_CLUSTER_JOIN_NOT_IN_PROGRESS) */
    ERROR_CLUSTER_INVALID_NETWORK,          /* c0130010 (STATUS_CLUSTER_INVALID_NETWORK) */
-   0,                                      /* c0130011 (STATUS_CLUSTER_NO_NET_ADAPTERS) */
+   ERROR_CLUSTER_NO_NET_ADAPTERS,          /* c0130011 (STATUS_CLUSTER_NO_NET_ADAPTERS) */
    ERROR_CLUSTER_NODE_UP,                  /* c0130012 (STATUS_CLUSTER_NODE_UP) */
    ERROR_CLUSTER_NODE_PAUSED,              /* c0130013 (STATUS_CLUSTER_NODE_PAUSED) */
    ERROR_CLUSTER_NODE_NOT_PAUSED,          /* c0130014 (STATUS_CLUSTER_NODE_NOT_PAUSED) */
