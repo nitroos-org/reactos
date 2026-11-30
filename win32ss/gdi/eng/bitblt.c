@@ -270,7 +270,10 @@ CallDibBitBlt(SURFOBJ* OutputObj,
         }
         else
         {
-            /* FIXME: What to do here? */
+            /* The pattern could not be realized (no memory for its bitmap). The DIB functions would take the
+               brush's colour, 0xFFFFFFFF for a pattern brush (an index past the colour tables of 1 and 4 bpp):
+               nothing is drawn, the blit fails */
+            return FALSE;
         }
     }
     else

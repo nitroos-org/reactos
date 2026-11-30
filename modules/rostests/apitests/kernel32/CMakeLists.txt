@@ -101,6 +101,7 @@ list(APPEND SOURCE
     CancelSynchronousIo.c
     IdnTo.c
     NormalizeString.c
+    NotifyChangeFailure.c
     IsWow64Process2.c
     AppPolicy.c
     FileMappingFromApp.c

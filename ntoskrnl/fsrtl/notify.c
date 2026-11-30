@@ -975,6 +975,33 @@ FsRtlNotifyCleanup(IN PNOTIFY_SYNC NotifySync,
     _SEH2_END;
 }
 
+#if DBG
+/*
+ * Debug builds only, for the tests (kernel32_apitest NotifyChangeFailure): the notification state of a directory whose
+ * name (as the file system gives it, in UTF-16) ends in FsRtlDbgFailNotify cannot be allocated, as when the paged
+ * pool is short: the allocation raises, as it does then.
+ */
+static
+BOOLEAN
+FsRtlpDbgFailNotify(
+    _In_ PSTRING FullDirectoryName)
+{
+    static const UNICODE_STRING Suffix = RTL_CONSTANT_STRING(L"FsRtlDbgFailNotify");
+    UNICODE_STRING Tail;
+
+    if (!FullDirectoryName || !FullDirectoryName->Buffer || FullDirectoryName->Length < Suffix.Length)
+        return FALSE;
+
+    Tail.Buffer = (PWCH)((PUCHAR)FullDirectoryName->Buffer + FullDirectoryName->Length - Suffix.Length);
+    Tail.Length = Tail.MaximumLength = Suffix.Length;
+    if (!RtlEqualUnicodeString(&Tail, &Suffix, TRUE))
+        return FALSE;
+
+    DPRINT1("Injected directory notification allocation failure\n");
+    return TRUE;
+}
+#endif
+
 /*++
  * @name FsRtlNotifyFilterChangeDirectory
  * @implemented
@@ -1151,6 +1178,10 @@ FsRtlNotifyFilterChangeDirectory(IN PNOTIFY_SYNC NotifySync,
         }
 
         /* Allocate new notification */
+#if DBG
+        if (FsRtlpDbgFailNotify(FullDirectoryName))
+            ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+#endif
         NotifyChange = ExAllocatePoolWithTag(PagedPool | POOL_RAISE_IF_ALLOCATION_FAILURE,
                                              sizeof(NOTIFY_CHANGE), 'NrSF');
         RtlZeroMemory(NotifyChange, sizeof(NOTIFY_CHANGE));

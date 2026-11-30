@@ -192,4 +192,9 @@ typedef struct _XFORMGDI {
    disarms. Returns 2 if a failure was injected since the previous call, 1 if not, -1 on bad input. */
 #define GDI_DBG_ESCAPE_FAIL_FREETYPE_ALLOC 0x7FFE4654
 INT FASTCALL EngDbgArmFreeTypeAllocFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
+/* Debug builds only: ExtEscape code that makes the next brush realization of the calling thread (EngRealizeBrush: the
+   pattern of a hatch or pattern brush for a target format) fail, as when its bitmap cannot be allocated. Input: a LONG,
+   0 arms, -1 disarms. Returns 2 if a failure was injected since the previous call, 1 if not, -1 on bad input. */
+#define GDI_DBG_ESCAPE_FAIL_BRUSH_REALIZE 0x7FFE4252
+INT FASTCALL EngDbgArmBrushRealizeFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
 #endif

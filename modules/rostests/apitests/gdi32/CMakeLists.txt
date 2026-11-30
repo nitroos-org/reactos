@@ -93,6 +93,7 @@ list(APPEND SOURCE
     OffsetRgn.c
     PaintRgn.c
     PatBlt.c
+    PatternBrushRealizeFailure.c
     PathArcRobustness.c
     PolyPatBlt.c
     PolygonRegionBound.c

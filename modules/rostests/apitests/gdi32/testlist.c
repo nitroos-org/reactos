@@ -92,6 +92,7 @@ extern void func_OffsetClipRgn(void);
 extern void func_OffsetRgn(void);
 extern void func_PaintRgn(void);
 extern void func_PatBlt(void);
+extern void func_PatternBrushRealizeFailure(void);
 extern void func_PathAllocFailure(void);
 extern void func_PathArcRobustness(void);
 extern void func_PathPolyBezierTo(void);
@@ -224,6 +225,7 @@ const struct test winetest_testlist[] =
     { "OffsetRgn", func_OffsetRgn },
     { "PaintRgn", func_PaintRgn },
     { "PatBlt", func_PatBlt },
+    { "PatternBrushRealizeFailure", func_PatternBrushRealizeFailure },
     { "PathAllocFailure", func_PathAllocFailure },
     { "PathArcRobustness", func_PathArcRobustness },
     { "PathPolyBezierTo", func_PathPolyBezierTo },
