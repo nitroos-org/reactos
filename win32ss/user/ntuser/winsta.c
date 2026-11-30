@@ -877,6 +877,52 @@ IntCheckWindowStationLanded(
     return Status;
 }
 
+#if DBG
+/* Debug builds only, for the tests (user32_apitest WindowStationAtomFailure): a new window station whose name ends in
+   WinStaDbgFailAtoms gets no atom table, as when the pool is short */
+static
+BOOLEAN
+IntDbgFailWinStaAtoms(
+    _In_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _In_ KPROCESSOR_MODE AccessMode)
+{
+    static const WCHAR Suffix[] = L"WinStaDbgFailAtoms";
+    const USHORT SuffixLength = sizeof(Suffix) - sizeof(WCHAR);
+    UNICODE_STRING Name;
+    PUNICODE_STRING pName;
+    BOOLEAN Fail = FALSE;
+
+    _SEH2_TRY
+    {
+        if (AccessMode != KernelMode)
+            ProbeForRead(ObjectAttributes, sizeof(OBJECT_ATTRIBUTES), sizeof(ULONG));
+        pName = ObjectAttributes->ObjectName;
+        if (pName)
+        {
+            if (AccessMode != KernelMode)
+                ProbeForRead(pName, sizeof(UNICODE_STRING), sizeof(ULONG));
+            Name = *pName;
+            if (Name.Buffer && Name.Length >= SuffixLength)
+            {
+                PWCH Tail = (PWCH)((PUCHAR)Name.Buffer + Name.Length - SuffixLength);
+                if (AccessMode != KernelMode)
+                    ProbeForRead(Tail, SuffixLength, sizeof(WCHAR));
+                Fail = (_wcsnicmp(Tail, Suffix, SuffixLength / sizeof(WCHAR)) == 0);
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Fail = FALSE;
+    }
+    _SEH2_END;
+
+    if (Fail)
+        ERR("Injected window station atom table failure\n");
+    return Fail;
+}
+#endif
+
 NTSTATUS
 FASTCALL
 IntCreateWindowStation(
@@ -953,6 +999,14 @@ IntCreateWindowStation(
     /* Initialize the window station */
     InitializeListHead(&WindowStation->DesktopListHead);
     Status = RtlCreateAtomTable(37, &WindowStation->AtomTable);
+#if DBG
+    if (NT_SUCCESS(Status) && IntDbgFailWinStaAtoms(ObjectAttributes, AccessMode))
+    {
+        RtlDestroyAtomTable(WindowStation->AtomTable);
+        WindowStation->AtomTable = NULL;
+        Status = STATUS_NO_MEMORY;
+    }
+#endif
     if (!NT_SUCCESS(Status))
     {
         ERR("RtlCreateAtomTable failed for window station '%wZ', Status 0x%08lx\n",
