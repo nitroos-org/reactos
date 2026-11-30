@@ -283,6 +283,58 @@ static void TestUrgentThenEnd(int Family)
     closesocket(Server);
 }
 
+/* Data, an urgent byte and the end of the stream sent at once to an accepted socket that reads with select (read and
+ * exception) until the end of the stream: the urgent byte is reported before the end (it could come only after it) */
+static void TestUrgentBeforeEof(void)
+{
+    static char Data[4096];
+    int i, Seen = 0, Short = 0;
+
+    for (i = 0; i < 100; i++)
+    {
+        SOCKET Client, Server;
+        int Got = 0, Count, Urgent = 0;
+        char Buffer[8192], Byte;
+
+        if (!MakePair(AF_INET, &Client, &Server))
+        {
+            ok(0, "no connection, error %d\n", WSAGetLastError());
+            break;
+        }
+        send(Client, Data, sizeof(Data), 0);
+        send(Client, "U", 1, MSG_OOB);
+        shutdown(Client, SD_SEND);
+        for (;;)
+        {
+            fd_set Read, Except;
+            struct timeval Tv = { 5, 0 };
+
+            FD_ZERO(&Read);
+            FD_ZERO(&Except);
+            FD_SET(Server, &Read);
+            FD_SET(Server, &Except);
+            if (select(0, &Read, NULL, &Except, &Tv) <= 0)
+                break;
+            if (FD_ISSET(Server, &Except) && RecvOob(Server, &Byte) == 1 && Byte == 'U')
+                Urgent = 1;
+            if (FD_ISSET(Server, &Read))
+            {
+                Count = recv(Server, Buffer, sizeof(Buffer), 0);
+                if (Count <= 0)
+                    break;
+                Got += Count;
+            }
+        }
+        Seen += Urgent;
+        if (Got != (int)sizeof(Data))
+            Short++;
+        closesocket(Client);
+        closesocket(Server);
+    }
+    ok(Seen == 100, "urgent byte reported before the end of the stream in %d of 100 connections\n", Seen);
+    ok(Short == 0, "%d of 100 streams short\n", Short);
+}
+
 /* SO_OOBINLINE switched on while an urgent byte waits out of the stream: it is not reported as an exception
  * while it cannot be read, and is again (and readable) once the option is off */
 static void TestInlineSwitch(void)
@@ -552,6 +604,7 @@ START_TEST(urgent)
     TestUrgentThenEnd(AF_INET);
     if (Ipv6SocketsOn())
         TestUrgentThenEnd(AF_INET6);
+    TestUrgentBeforeEof();
     TestInlineSwitch();
     TestLongUrgentSend();
     TestUrgentBehindFullWindow();
