@@ -299,6 +299,72 @@ TestPartialRelease(void)
     NtFreeVirtualMemory(NtCurrentProcess(), &Free, &Size, MEM_RELEASE);
 }
 
+/* --- threads (their TEB and its VAD) made while write watch allocations come and go --------------------------------- */
+
+static DWORD WINAPI
+ChurnThread(PVOID Param)
+{
+    /* The thread writes its own stack and TEB pages: those faults must not be taken for faults of a watched region */
+    volatile UCHAR Local[256];
+    ULONG i;
+
+    for (i = 0; i < sizeof(Local); i += 64)
+        Local[i] = (UCHAR)i;
+    return (DWORD)(ULONG_PTR)Param;
+}
+
+static void
+TestVadChurn(void)
+{
+    ULONG i, Made = 0, Bad = 0;
+    PVOID Pages[4];
+
+    for (i = 0; i < 3000; i++)
+    {
+        /* Sizes that give write watch VADs of different lengths: the pool block of one is the next one's candidate */
+        SIZE_T Size = (SIZE_T)((i % 7) + 1) * 0x10000 + (SIZE_T)(i % 3) * 0x2000000;
+        PUCHAR Base = VirtualAlloc(NULL, Size, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE);
+        HANDLE Thread;
+        DWORD Code = 0;
+
+        if (!Base)
+        {
+            Bad++;
+            break;
+        }
+        if (VirtualAlloc(Base, PG, MEM_COMMIT, PAGE_READWRITE))
+            Base[0] = (UCHAR)i;
+        VirtualFree(Base, 0, MEM_RELEASE);
+
+        Thread = CreateThread(NULL, 0, ChurnThread, (PVOID)(ULONG_PTR)i, 0, NULL);
+        if (!Thread)
+        {
+            Bad++;
+            break;
+        }
+        if (WaitForSingleObject(Thread, 10000) != WAIT_OBJECT_0 || !GetExitCodeThread(Thread, &Code) || Code != i)
+            Bad++;
+        CloseHandle(Thread);
+        Made++;
+    }
+    ok(Bad == 0, "%lu failures in %lu rounds\n", Bad, Made);
+    ok(Made == 3000, "only %lu rounds\n", Made);
+
+    /* A region made after the churn still reports its writes */
+    {
+        PUCHAR Base = VirtualAlloc(NULL, 4 * PG, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+
+        ok(Base != NULL, "VirtualAlloc failed: %lu\n", GetLastError());
+        if (Base)
+        {
+            Base[2 * PG] = 1;
+            ok(WatchedPages(Base, 4 * PG, WRITE_WATCH_FLAG_RESET, Pages, 4) == 1, "GetWriteWatch after the churn: %lu\n", GetLastError());
+            ok(Reported(Pages, 1, Base + 2 * PG), "page 2 not reported\n");
+            VirtualFree(Base, 0, MEM_RELEASE);
+        }
+    }
+}
+
 START_TEST(WriteWatch)
 {
     PUCHAR Base = VirtualAlloc(NULL, PG, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
@@ -317,4 +383,5 @@ START_TEST(WriteWatch)
     TestPartialRelease();
     TestReadWhileReset();
     TestFirstTouchRace();
+    TestVadChurn();
 }
