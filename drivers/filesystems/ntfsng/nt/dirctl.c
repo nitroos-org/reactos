@@ -638,11 +638,24 @@ NTSTATUS NgDirectoryControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         KeReleaseGuardedMutex(&Vcb->FcbListLock);
         /* the registration reads the name's length too */
         NgLockNotifyPath(Vcb);
-        FsRtlNotifyFullChangeDirectory(Vcb->NotifySync, &Vcb->DirNotifyList, Ccb, (PSTRING)&Ccb->NotifyPath,
-                                       (Stack->Flags & SL_WATCH_TREE) != 0, FALSE,
-                                       Stack->Parameters.NotifyDirectory.CompletionFilter, Irp, NULL, NULL);
+        Status = STATUS_PENDING;
+        _SEH2_TRY
+        {
+            FsRtlNotifyFullChangeDirectory(Vcb->NotifySync, &Vcb->DirNotifyList, Ccb, (PSTRING)&Ccb->NotifyPath,
+                                           (Stack->Flags & SL_WATCH_TREE) != 0, FALSE,
+                                           Stack->Parameters.NotifyDirectory.CompletionFilter, Irp, NULL, NULL);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* FsRtl raises when it cannot allocate the notification state (paged pool short); it has not taken the
+             * IRP then: the request fails and is completed by the dispatch routine */
+            Status = _SEH2_GetExceptionCode();
+            if (!NT_ERROR(Status))
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+        }
+        _SEH2_END;
         NgUnlockNotifyPath(Vcb);
-        return STATUS_PENDING;
+        return Status;
     }
     if (Stack->MinorFunction != IRP_MN_QUERY_DIRECTORY)
         return STATUS_INVALID_DEVICE_REQUEST;
