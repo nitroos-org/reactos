@@ -4429,16 +4429,13 @@ NTSTATUS NTAPI Wow64SystemServiceFull(ULONG Number, ULONG *Arguments)
 {
     NTSTATUS Status;
     WOW64_CLEANUP Cleanup = {0};
-    WOW64_CPU_STATE *Cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPU];
     /* The argument list is on the guest stack, where other guest threads can change it.
      * The NT thunks see only this copy, read once, so a value they checked stays the
      * value they use. */
     ULONG Captured[WOW64_MAX_ARGUMENTS] = {0};
-    /* Assembly has finished every save, including EAX and FXSAVE. Keep the
-     * flag set outside this routine: that also covers the low-address gate,
-     * the instructions following CALL and the final IRET itself. */
-    Cpu->ContextEaxChanged = FALSE;
-    Cpu->InTransition = 0;
+    /* The entry (cpu.S) has finished every save, including EAX, and cleared InTransition;
+     * Wow64SystemService the FXSAVE. The return (cpu.S) stores the result in Eax and sets
+     * InTransition again. */
     _ReadWriteBarrier();
     /* All pointer expansion occurs in user mode. Faulting captures become
      * NT errors; no untyped 32-bit argument list is sent to the kernel. */
@@ -4481,9 +4478,5 @@ NTSTATUS NTAPI Wow64SystemServiceFull(ULONG Number, ULONG *Arguments)
         !(Number >= 0x1000 && Number < 0x2000))
         DbgPrint("WoW64: service %lx returned %08lx\n", Number, Status);
 #endif
-    _ReadWriteBarrier();
-    Cpu->InTransition = 1;
-    _ReadWriteBarrier();
-    if (!Cpu->ContextEaxChanged) Cpu->Eax = Status;
     return Status;
 }

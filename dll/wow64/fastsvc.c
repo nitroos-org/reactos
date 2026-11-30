@@ -65,20 +65,16 @@ static NTSTATUS PlainService(ULONG Number, const ULONG *Arguments)
 NTSTATUS NTAPI Wow64SystemService(ULONG Number, ULONG *Arguments)
 {
     NTSTATUS Status;
-    WOW64_CPU_STATE *Cpu;
-    Cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPU];
+    /* The entry (cpu.S) has saved the guest's context, cleared FpSaved and ContextEaxChanged and
+     * then InTransition: the saved context is authoritative from there to the return, which
+     * stores the result in Eax and sets InTransition again */
     if (!IsPlainService(Number))
     {
         /* Anything else may run code that uses the registers: keep the guest's, and have the
-         * return load them (before InTransition is clear, so no reader sees one without the other) */
-        __asm__ __volatile__("fxsave %0" : "=m"(*(UCHAR (*)[512])Cpu->ExtendedRegisters));
-        Cpu->FpSaved = TRUE;
+         * return load them. A context write meanwhile completes the save itself (cpu.S). */
+        Wow64CpuSaveFp(NtCurrentTeb()->TlsSlots[WOW64_TLS_CPU]);
         return Wow64SystemServiceFull(Number, Arguments);
     }
-    Cpu->FpSaved = FALSE;
-    /* As Wow64SystemServiceFull: the saved context is authoritative from here to the return */
-    Cpu->ContextEaxChanged = FALSE;
-    Cpu->InTransition = 0;
     _ReadWriteBarrier();
     _SEH2_TRY
     {
@@ -93,9 +89,5 @@ NTSTATUS NTAPI Wow64SystemService(ULONG Number, ULONG *Arguments)
     if (!NT_SUCCESS(Status) && Number != W64_NtQueryDebugFilterState)
         DbgPrint("WoW64: service %lx returned %08lx\n", Number, Status);
 #endif
-    _ReadWriteBarrier();
-    Cpu->InTransition = 1;
-    _ReadWriteBarrier();
-    if (!Cpu->ContextEaxChanged) Cpu->Eax = Status;
     return Status;
 }

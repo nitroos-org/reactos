@@ -305,6 +305,7 @@ static VOID InitializeLayerCode(PVOID Gate)
      * the gate with NtAllocateVirtualMemory, so Gate is page-aligned and the page is the whole gate) */
     Wow64LayerCode.Range[i].Start = (ULONG_PTR)Gate;
     Wow64LayerCode.Range[i].End = (ULONG_PTR)Gate + PAGE_SIZE;
+    Wow64CpuGetSequences(Gate, &Wow64LayerCode.Sequences);
 }
 /* Only the native loader's process initializer may build the guest process.
  * Publish all shared pointers together, including on weakly ordered hosts. */

@@ -135,12 +135,24 @@ thread rundown. That compatibility change remains open.
 Guest Get/SetThreadContext and the opt-in Wow64Get/SetThreadContext exports use
 an access-checked kernel APC. It selects the compatibility-mode trap context,
 saved translation state, or a suspended thread's captured startup context.
-During either mode transition the saved state is not authoritative: requests
-return STATUS_RETRY without changing the output or the target. A controller
-must resume a suspended thread before retrying. The transition flag remains
-set across IRET, guest execution and the entire next entry, and is cleared only
-after all saves are complete in the translator. Direct guest NtContinue paths
-also set it. Integer changes accepted inside a translator preserve the changed
+A system call's own transitions do not refuse a request: until the entry
+has saved everything and cleared the transition flag, it changes nothing the
+guest can see (its registers and flags stay live, ESP is kept in R10), so a
+request treats the thread as about to run the gate in 32-bit code, and a write
+moves it back there. The returns load everything from the saved state: a
+request reads it (with the service's result from RAX until the return has
+stored it) and a write lands there and restarts the return. The FXSAVE of a
+translated service is completed by a write that finds the thread in it. The
+sequences (`sdk/include/reactos/wow64cpuseq.inc`) are published in
+`WOW64_LAYER_CODE` (`wow64.h`); the kernel keeps its own copy of their code and
+acts only where the process's code at the published addresses is equal to it,
+else the request returns STATUS_RETRY as before. Elsewhere in the
+layer's code, during the transitions of exception, APC and callback frames, the
+saved state is not authoritative: requests return STATUS_RETRY without changing
+the output or the target. A controller must resume a suspended thread before
+retrying. The transition flag remains set across IRET, guest execution and the
+entire next entry, and is cleared by the entry once all saves are complete.
+Direct guest NtContinue paths also set it. Integer changes accepted inside a translator preserve the changed
 EAX when the system service completes; an unchanged EAX round trip preserves
 the actual service result. APC frame cloning and restoration remain marked
 until the authoritative frame has been published in TLS.

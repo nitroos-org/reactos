@@ -118,6 +118,8 @@ list(APPEND SOURCE
     GetTimeZoneInformationForYear.c
     EnumSystemCodePages.c
     EnumUILanguages.c
+    ExceptionDispatchContext.c
+    ExceptionModuleList.c
     ExitThread.c
     ThreadReturnClobber.c
     FindActCtxSectionStringW.c
@@ -262,6 +264,7 @@ list(APPEND SOURCE
     ThreadStackCommit.c
     SetUnhandledExceptionFilter.c
     SuspendThreadContext.c
+    SuspendedSyscallContext.c
     SetWaitableTimerEx.c
     SleepNeverEarly.c
     DiskCacheInformation.c

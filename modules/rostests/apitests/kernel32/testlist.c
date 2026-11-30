@@ -121,6 +121,8 @@ extern void func_DynamicTimeZone(void);
 extern void func_GetTimeZoneInformationForYear(void);
 extern void func_EnumSystemCodePages(void);
 extern void func_EnumUILanguages(void);
+extern void func_ExceptionDispatchContext(void);
+extern void func_ExceptionModuleList(void);
 extern void func_ExitThread(void);
 extern void func_ThreadReturnClobber(void);
 extern void func_FindActCtxSectionStringW(void);
@@ -266,6 +268,7 @@ extern void func_StackOverflowRearm(void);
 extern void func_ThreadStackCommit(void);
 extern void func_SetUnhandledExceptionFilter(void);
 extern void func_SuspendThreadContext(void);
+extern void func_SuspendedSyscallContext(void);
 extern void func_SetWaitableTimerEx(void);
 extern void func_SleepNeverEarly(void);
 extern void func_DiskCacheInformation(void);
@@ -436,6 +439,8 @@ const struct test winetest_testlist[] =
     { "GetTimeZoneInformationForYear", func_GetTimeZoneInformationForYear },
     { "EnumSystemCodePages",         func_EnumSystemCodePages },
     { "EnumUILanguages",             func_EnumUILanguages },
+    { "ExceptionDispatchContext",    func_ExceptionDispatchContext },
+    { "ExceptionModuleList",         func_ExceptionModuleList },
     { "ExitThread",                  func_ExitThread },
     { "ThreadReturnClobber",         func_ThreadReturnClobber },
     { "FindActCtxSectionStringW",    func_FindActCtxSectionStringW },
@@ -581,6 +586,7 @@ const struct test winetest_testlist[] =
     { "ThreadStackCommit",           func_ThreadStackCommit },
     { "SetUnhandledExceptionFilter", func_SetUnhandledExceptionFilter },
     { "SuspendThreadContext",        func_SuspendThreadContext },
+    { "SuspendedSyscallContext",     func_SuspendedSyscallContext },
     { "SetWaitableTimerEx",          func_SetWaitableTimerEx },
     { "SleepNeverEarly",             func_SleepNeverEarly },
     { "DiskCacheInformation",        func_DiskCacheInformation },

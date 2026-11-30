@@ -7,6 +7,18 @@
 
 WOW64_SERVICE Wow64Service;
 extern VOID Wow64CpuDispatch(VOID);
+extern VOID Wow64CpuServiceReturn(VOID), Wow64CpuReturn(VOID);
+
+/* Where the sequences of cpu.S are that a context request completes or restarts (wow64.h) */
+VOID NTAPI
+Wow64CpuGetSequences(PVOID Gate, WOW64_CPU_SEQUENCES *Sequences)
+{
+    Sequences->Gate = (ULONG_PTR)Gate;
+    Sequences->Entry = (ULONG_PTR)Wow64CpuDispatch;
+    Sequences->ServiceReturn = (ULONG_PTR)Wow64CpuServiceReturn;
+    Sequences->Return = (ULONG_PTR)Wow64CpuReturn;
+    Sequences->SaveFp = (ULONG_PTR)Wow64CpuSaveFp;
+}
 
 NTSTATUS NTAPI
 Wow64CpuInitialize(WOW64_SERVICE Service, PVOID *Gate)

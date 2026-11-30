@@ -369,6 +369,11 @@ elseif(ARCH STREQUAL "amd64")
         ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/amd64/trap.S
         ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/amd64/usercall_asm.S
         ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/amd64/zeropage.S)
+    if(BUILD_WOW64_ENABLED)
+        # The kernel's copy of the wow64cpu sequences (data; ps/amd64/psctx.c uses it only with WoW64)
+        list(APPEND ASM_SOURCE
+            ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/amd64/wow64seq.S)
+    endif()
     list(APPEND SOURCE
         ${REACTOS_SOURCE_DIR}/ntoskrnl/config/i386/cmhardwr.c
         ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/i386/page.c

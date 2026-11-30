@@ -100,6 +100,21 @@ KeInitExceptions(VOID)
     __lidt(&KiIdtDescriptor.Limit);
 }
 
+/* Leaves the guarded region of a user mode exception dispatch: the requests held off run here, with interrupts
+   enabled; the interrupt state is the caller's again afterwards */
+static
+VOID
+KiLeaveDispatchRegion(VOID)
+{
+    BOOLEAN Disabled = !(__readeflags() & EFLAGS_INTERRUPT_MASK);
+
+    if (Disabled) _enable();
+    KeLeaveGuardedRegion();
+    if (Disabled) _disable();
+}
+
+/* Called inside the guarded region KiDispatchException enters for a first-chance user mode exception; leaves it
+   once the trap frame is the dispatcher's (TRUE), keeps it on failure (FALSE) */
 static
 BOOLEAN
 KiDispatchExceptionToUser(
@@ -259,7 +274,8 @@ DispatchToUser:
     if (HaveXState)
         KiFreeXStateContext(&XState);
 
-    /* Now set the two params for the user-mode dispatcher */
+    /* Now set the two params for the user-mode dispatcher. Context requests (special kernel APCs) are held off by the
+       caller until the frame is complete: they read or write the interrupted context before or this frame after. */
     TrapFrame->Rcx = (ULONG64)&UserStack->ExceptionRecord;
     TrapFrame->Rdx = (ULONG64)&UserStack->Context;
 
@@ -282,30 +298,49 @@ DispatchToUser:
        exception (or a trap with TF set) traps again in KiUserExceptionDispatcher, for ever. */
     TrapFrame->EFlags &= ~EFLAGS_TF;
 
+    /* The frame is complete: let the held off requests run, with interrupts enabled */
+    KeLeaveGuardedRegion();
+
     _disable();
 
     /* Exit to usermode */
     return TRUE;
 }
 
+/* The module list, the headers and the directories are the process's memory: the walk below reads only user
+   addresses and is bounded, since it runs while context requests, suspension and termination of the thread are
+   held off (KiDispatchException). A module list longer than this or directories larger than the page budget are
+   paged in only in part: the debugger then reads the rest as it finds it. */
+#define KI_USER_DEBUG_DATA_MAX_MODULES  4096
+#define KI_USER_DEBUG_DATA_MAX_PAGES    65536
+
 static
 VOID
-KiPageInDirectory(PVOID ImageBase, USHORT Directory)
+KiPageInDirectory(PVOID ImageBase, USHORT Directory, PULONG PageBudget)
 {
     volatile CHAR *Pointer;
     ULONG Size;
+
+    /* The headers must be the process's (RtlImageDirectoryEntryToData reads them), of a mapped image (page
+       aligned: the low bit would select the data file path) */
+    if (!ImageBase || ((ULONG_PTR)ImageBase & (PAGE_SIZE - 1)) ||
+        ((ULONG_PTR)ImageBase >= (ULONG_PTR)MmHighestUserAddress - PAGE_SIZE))
+        return;
+    ProbeForRead(ImageBase, PAGE_SIZE, 1);
 
    /* Get a pointer to the debug directory */
     Pointer = RtlImageDirectoryEntryToData(ImageBase, 1, Directory, &Size);
     if (!Pointer) return;
 
-    /* Loop all pages */
-    while ((LONG)Size > 0)
+    /* Loop all pages that are user addresses, within the budget */
+    while (((LONG)Size > 0) && (*PageBudget > 0) &&
+           ((ULONG_PTR)Pointer < (ULONG_PTR)MmHighestUserAddress))
     {
         /* Touch it, to page it in */
         (void)*Pointer;
         Pointer += PAGE_SIZE;
         Size -= PAGE_SIZE;
+        (*PageBudget)--;
     }
 }
 
@@ -314,8 +349,10 @@ KiPrepareUserDebugData(void)
 {
     PLDR_DATA_TABLE_ENTRY LdrEntry;
     PPEB_LDR_DATA PebLdr;
-    PLIST_ENTRY ListEntry;
+    PLIST_ENTRY ListEntry, Head;
+    PPEB Peb;
     PTEB Teb;
+    ULONG Modules = 0, PageBudget = KI_USER_DEBUG_DATA_MAX_PAGES;
 
     /* Get the Teb for this process */
     Teb = KeGetCurrentThread()->Teb;
@@ -326,25 +363,34 @@ KiPrepareUserDebugData(void)
 
     _SEH2_TRY
     {
-        /* Get a pointer to the loader data */
-        PebLdr = Teb->ProcessEnvironmentBlock->Ldr;
+        /* Get a pointer to the loader data (every pointer here is the process's to choose) */
+        ProbeForRead(Teb, sizeof(*Teb), sizeof(PVOID));
+        Peb = Teb->ProcessEnvironmentBlock;
+        ProbeForRead(Peb, sizeof(*Peb), sizeof(PVOID));
+        PebLdr = Peb->Ldr;
         if (!PebLdr) _SEH2_LEAVE;
+        ProbeForRead(PebLdr, sizeof(*PebLdr), sizeof(PVOID));
+        Head = &PebLdr->InLoadOrderModuleList;
 
-        /* Now loop all entries in the module list */
-        for (ListEntry = PebLdr->InLoadOrderModuleList.Flink;
-             ListEntry != &PebLdr->InLoadOrderModuleList;
-             ListEntry = ListEntry->Flink)
+        /* Now loop all entries in the module list, at most the maximum: a list that does not come back to its
+           head is not walked for ever */
+        for (ListEntry = Head->Flink;
+             (ListEntry != Head) && (Modules < KI_USER_DEBUG_DATA_MAX_MODULES) && (PageBudget > 0);
+             ListEntry = ListEntry->Flink, Modules++)
         {
             /* Get the loader entry */
             LdrEntry = CONTAINING_RECORD(ListEntry,
                                          LDR_DATA_TABLE_ENTRY,
                                          InLoadOrderLinks);
+            ProbeForRead(LdrEntry, sizeof(*LdrEntry), sizeof(PVOID));
 
             KiPageInDirectory((PVOID)LdrEntry->DllBase,
-                              IMAGE_DIRECTORY_ENTRY_DEBUG);
+                              IMAGE_DIRECTORY_ENTRY_DEBUG,
+                              &PageBudget);
 
             KiPageInDirectory((PVOID)LdrEntry->DllBase,
-                              IMAGE_DIRECTORY_ENTRY_EXCEPTION);
+                              IMAGE_DIRECTORY_ENTRY_EXCEPTION,
+                              &PageBudget);
         }
 
     }
@@ -412,9 +458,21 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
                     IN BOOLEAN FirstChance)
 {
     CONTEXT Context;
+    BOOLEAN Guarded = FALSE;
 
     /* Increase number of Exception Dispatches */
     KeGetCurrentPrcb()->KeExceptionDispatchCount++;
+
+    /* A first-chance user mode exception goes to user mode as one step for the context requests of other threads
+       (special kernel APCs): none runs from the capture of the context below to the rewrite of the trap frame for
+       the user mode dispatcher, which can fault and wait on the user stack. Otherwise a request there reads a frame
+       half rewritten, and its write lands in a frame the dispatch then overwrites, or is lost. A debugger, which
+       reads and writes the context while the thread waits for it, is waited for outside the region. */
+    if ((PreviousMode == UserMode) && FirstChance)
+    {
+        KeEnterGuardedRegion();
+        Guarded = TRUE;
+    }
 
     /* Zero out the context to avoid leaking kernel stack memor to user mode */
     RtlZeroMemory(&Context, sizeof(Context));
@@ -536,8 +594,14 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
                 }
             }
 
-            /* Forward exception to user mode debugger */
-            if (DbgkForwardException(ExceptionRecord, TRUE, FALSE)) return;
+            /* Forward exception to user mode debugger. The port is read once: a debugger that attaches only now
+               sees the next event, so the thread never waits for one with the requests held off. */
+            if (PsGetCurrentProcess()->DebugPort)
+            {
+                KiLeaveDispatchRegion();
+                if (DbgkForwardException(ExceptionRecord, TRUE, FALSE)) return;
+                KeEnterGuardedRegion();
+            }
 
             /* Forward exception to user mode */
             if (KiDispatchExceptionToUser(TrapFrame, &Context, ExceptionRecord))
@@ -547,6 +611,8 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
             }
 
             /* Failed to dispatch, fall through for second chance handling */
+            KiLeaveDispatchRegion();
+            Guarded = FALSE;
         }
 
         /* Try second chance */
@@ -586,6 +652,7 @@ Handled:
                          TrapFrame,
                          Context.ContextFlags,
                          PreviousMode);
+    if (Guarded) KiLeaveDispatchRegion();
     return;
 }
 
