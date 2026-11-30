@@ -830,6 +830,20 @@ ClassReleaseClientReference(
 }
 
 /*
+ * Gives back the reference of the class module that ReferenceClassVersion took for the bind. The reference of
+ * the library's list is given back by ClassUnload when the last client is gone (ClassReleaseClientReference),
+ * so this is the one that frees the module, its service name and its image name.
+ */
+static
+VOID
+ClassReleaseBindReference(
+    _In_ PCLASS_MODULE ClassModule)
+{
+    if (InterlockedExchangeAdd(&ClassModule->ClassRefCount, -1) == 1)
+        ClassCleanupAndFree(ClassModule);
+}
+
+/*
  * Gives back the reference ReferenceClassVersion took for a client that never reached the class library:
  * the class library's unbind routine is not called, it was never told about this client.
  */
@@ -845,6 +859,7 @@ DereferenceUnboundClassVersion(
     {
         ClassUnlinkClient(pClassModule, ClassBindInfo);
         ClassReleaseClientReference(pClassModule);
+        ClassReleaseBindReference(pClassModule);
         ClassBindInfo->ClassModule = NULL;
     }
 }
@@ -869,6 +884,7 @@ DereferenceClassVersion(
         }
         ClassUnlinkClient(pClassModule, ClassBindInfo);
         ClassReleaseClientReference(pClassModule);
+        ClassReleaseBindReference(pClassModule);
         ClassBindInfo->ClassModule = NULL;
     }
 }

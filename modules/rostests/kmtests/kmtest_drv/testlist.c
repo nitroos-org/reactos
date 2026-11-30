@@ -90,6 +90,7 @@ KMT_TESTFUNC Test_KeBugCheckCallback;
 KMT_TESTFUNC Test_KeDeviceQueue;
 KMT_TESTFUNC Test_KeDbgPrintIrql;
 KMT_TESTFUNC Test_KeDpc;
+KMT_TESTFUNC Test_KeDpcBound;
 KMT_TESTFUNC Test_KeEvent;
 KMT_TESTFUNC Test_KeFastFail;
 KMT_TESTFUNC Test_KeGeneralProtection;
@@ -280,6 +281,7 @@ const KMT_TEST TestList[] =
     { "KeDeviceQueue",                      Test_KeDeviceQueue },
     { "KeDbgPrintIrql",                     Test_KeDbgPrintIrql },
     { "KeDpc",                              Test_KeDpc },
+    { "KeDpcBound",                         Test_KeDpcBound },
     { "KeEvent",                            Test_KeEvent },
     { "-KeFastFail",                        Test_KeFastFail },
     { "-KeGeneralProtection",               Test_KeGeneralProtection },

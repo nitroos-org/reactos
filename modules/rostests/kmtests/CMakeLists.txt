@@ -130,6 +130,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ke/KeDevQueue.c
     ntos_ke/KeClockTime.c
     ntos_ke/KeDpc.c
+    ntos_ke/KeDpcBound.c
     ntos_ke/KeEvent.c
     ntos_ke/KeFastFail.c
     ntos_ke/KeGeneralProtection.c
@@ -283,6 +284,7 @@ list(APPEND KMTEST_SOURCE
     rdbss/RdbssLoop_user.c
     tcpip/TcpIp_user.c
     wdfldr/WdfClassBind_user.c
+    wdfldr/WdfClassModule_user.c
     wdfldr/WdfClassUnlink_user.c
     ${COMMON_SOURCE}
 
