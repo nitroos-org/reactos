@@ -7600,6 +7600,38 @@ MmIsDataSectionResident(
     return Ret;
 }
 
+#if DBG
+extern PKTHREAD MiDbgRmapFailThread;
+
+/*
+ * Debug builds only, for the tests (kernel32_apitest RmapEntryFailure): the pages of a file whose name ends in
+ * MmDbgFailRmap.tmp are made resident while the pool gives the current thread no rmap entry, as when nonpaged
+ * pool is short (MmAllocateRmapEntry). One such thread at a time.
+ */
+static
+BOOLEAN
+MiDbgArmRmapFailure(
+    _In_opt_ PFILE_OBJECT FileObject)
+{
+    static const UNICODE_STRING Suffix = RTL_CONSTANT_STRING(L"MmDbgFailRmap.tmp");
+    UNICODE_STRING Tail;
+
+    if (!FileObject || KeGetCurrentIrql() > APC_LEVEL || FileObject->FileName.Length < Suffix.Length)
+        return FALSE;
+
+    Tail.Buffer = (PWCH)((PUCHAR)FileObject->FileName.Buffer + FileObject->FileName.Length - Suffix.Length);
+    Tail.Length = Tail.MaximumLength = Suffix.Length;
+    if (!RtlEqualUnicodeString(&Tail, &Suffix, TRUE))
+        return FALSE;
+
+    if (InterlockedCompareExchangePointer((PVOID *)&MiDbgRmapFailThread, KeGetCurrentThread(), NULL) != NULL)
+        return FALSE;
+
+    DPRINT1("Injected rmap entry failure for %wZ\n", &FileObject->FileName);
+    return TRUE;
+}
+#endif
+
 NTSTATUS
 NTAPI
 MmMakeDataSectionResident(
@@ -7614,6 +7646,9 @@ MmMakeDataSectionResident(
     /* There must be a segment for this call */
     ASSERT(Segment);
 
+#if DBG
+    BOOLEAN DbgRmapFailure = MiDbgArmRmapFailure(Segment->FileObject);
+#endif
     BOOLEAN OutOfPages = FALSE;
     NTSTATUS Status = MmMakeSegmentResident(Segment, Offset, Length, ValidDataLength, FALSE, TRUE, &OutOfPages);
 
@@ -7671,6 +7706,10 @@ MmMakeDataSectionResident(
         } while (OutOfPages && !LastAttempt);
     }
 
+#if DBG
+    if (DbgRmapFailure)
+        InterlockedExchangePointer((PVOID *)&MiDbgRmapFailThread, NULL);
+#endif
     MmDereferenceSegment(Segment);
 
     return Status;

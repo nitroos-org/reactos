@@ -350,10 +350,20 @@ WriteSegment:
     return STATUS_UNSUCCESSFUL;
 }
 
+#if DBG
+/* Debug builds only, for the tests (kernel32_apitest RmapEntryFailure): while it is the current thread, the rmap
+   entries that thread asks for are not given, as when nonpaged pool is short (see MmMakeDataSectionResident) */
+PKTHREAD MiDbgRmapFailThread;
+#endif
+
 PVOID
 NTAPI
 MmAllocateRmapEntry(VOID)
 {
+#if DBG
+    if (MiDbgRmapFailThread != NULL && MiDbgRmapFailThread == KeGetCurrentThread())
+        return NULL;
+#endif
     return ExAllocateFromNPagedLookasideList(&RmapLookasideList);
 }
 
