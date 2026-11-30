@@ -363,6 +363,14 @@ LsarClose(
         Status = LsapCloseDbObject(DbObject);
         *ObjectHandle = NULL;
     }
+    else if (LsapIsDeletedDbObject(*ObjectHandle))
+    {
+        /* The object was deleted through this handle (LsarDelete): the handle is invalid, and this is the call that
+           releases what is left of it (the rundown of a client that went away takes this path too) */
+        LsapFreeDeletedDbObject((PLSA_DB_OBJECT)*ObjectHandle);
+        *ObjectHandle = NULL;
+        Status = STATUS_INVALID_HANDLE;
+    }
 
 //    RtlLeaveCriticalSection(&PolicyHandleTableLock);
 
@@ -376,9 +384,36 @@ WINAPI
 LsarDelete(
     LSAPR_HANDLE ObjectHandle)
 {
+    PLSA_DB_OBJECT DbObject;
+    NTSTATUS Status;
+
     TRACE("LsarDelete(%p)\n", ObjectHandle);
 
-    return LsarDeleteObject(&ObjectHandle);
+    /* Validate the ObjectHandle */
+    Status = LsapValidateDbObject(ObjectHandle,
+                                  LsaDbIgnoreObject,
+                                  DELETE,
+                                  &DbObject);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("LsapValidateDbObject returned 0x%08lx\n", Status);
+        return Status;
+    }
+
+    /* You cannot delete the policy object */
+    if (DbObject->ObjectType == LsaDbPolicyObject)
+        return STATUS_INVALID_PARAMETER;
+
+    /* The handle is passed by value: the RPC runtime keeps pointing at the object after this call, so the object is
+       deleted from the database but not freed (the close of the handle frees it) and no other function accepts it */
+    Status = LsapDeleteDbObjectKeepHandle(DbObject);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("LsapDeleteDbObjectKeepHandle returned 0x%08lx\n", Status);
+        return Status;
+    }
+
+    return STATUS_SUCCESS;
 }
 
 

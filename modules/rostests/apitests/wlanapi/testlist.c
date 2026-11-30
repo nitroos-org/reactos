@@ -3,9 +3,11 @@
 #include <apitest.h>
 
 extern void func_wlanapi(void);
+extern void func_WlanSvcCloseHandle(void);
 
 const struct test winetest_testlist[] =
 {
     { "wlanapi", func_wlanapi },
+    { "WlanSvcCloseHandle", func_WlanSvcCloseHandle },
     { 0, 0 }
 };

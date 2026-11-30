@@ -99,6 +99,7 @@ list(APPEND SOURCE
     LsaLogonUserFailure.c
     LsaLogonUserLocalGroups.c
     LsaClientAccess.c
+    LsaDeleteHandle.c
     LsaPortClients.c
     LsaRemoveAccountRights.c
     LsaPrivateDataCaller.c
@@ -173,6 +174,7 @@ list(APPEND SOURCE
     WellKnownSidTypes.c
     TokenQueryParity.c
     OpenProcessTokenLimited.c
+    ScmContextHandleKinds.c
     ServiceAccessCheck.c
     ServiceArgs.c
     ServiceControllerQuery.c
@@ -217,6 +219,7 @@ list(APPEND SOURCE
 
 list(APPEND PCH_SKIP_SOURCE
     NotifyServiceScmRpc.c
+    ScmContextHandleKindsRpc.c
     ${CMAKE_CURRENT_BINARY_DIR}/svcctl_c.c
     Saferi.c
     testlist.c)

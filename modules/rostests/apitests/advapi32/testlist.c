@@ -93,6 +93,7 @@ extern void func_LsassServerLeak(void);
 extern void func_LsaLogonUserFailure(void);
 extern void func_LsaLogonUserLocalGroups(void);
 extern void func_LsaClientAccess(void);
+extern void func_LsaDeleteHandle(void);
 extern void func_LsaPortClients(void);
 extern void func_LsaRemoveAccountRights(void);
 extern void func_LsaPrivateDataCaller(void);
@@ -184,6 +185,7 @@ extern void func_WorkingSetMinimumToken(void);
 extern void func_WriteRestrictedToken(void);
 extern void func_TokenQueryParity(void);
 extern void func_OpenProcessTokenLimited(void);
+extern void func_ScmContextHandleKinds(void);
 extern void func_ServiceAccessCheck(void);
 extern void func_ServiceArgs(void);
 extern void func_ServiceControllerQuery(void);
@@ -338,6 +340,7 @@ const struct test winetest_testlist[] =
     { "LsaLogonUserFailure", func_LsaLogonUserFailure },
     { "LsaLogonUserLocalGroups", func_LsaLogonUserLocalGroups },
     { "LsaClientAccess", func_LsaClientAccess },
+    { "LsaDeleteHandle", func_LsaDeleteHandle },
     { "LsaPortClients", func_LsaPortClients },
     { "LsaRemoveAccountRights", func_LsaRemoveAccountRights },
     { "LsaPrivateDataCaller", func_LsaPrivateDataCaller },
@@ -430,6 +433,7 @@ const struct test winetest_testlist[] =
     { "WriteRestrictedToken", func_WriteRestrictedToken },
     { "TokenQueryParity", func_TokenQueryParity },
     { "OpenProcessTokenLimited", func_OpenProcessTokenLimited },
+    { "ScmContextHandleKinds", func_ScmContextHandleKinds },
     { "ServiceAccessCheck", func_ServiceAccessCheck },
     { "ServiceArgs", func_ServiceArgs },
     { "ServiceControllerQuery", func_ServiceControllerQuery },

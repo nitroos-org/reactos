@@ -160,7 +160,10 @@ HRESULT __cdecl IrotRevoke(
     EnterCriticalSection(&csRunningObjectTable);
     LIST_FOR_EACH_ENTRY(rot_entry, &RunningObjectTable, struct rot_entry, entry)
     {
-        if (rot_entry->cookie == cookie)
+        /* The registration that the context handle stands for, and only with its own cookie: a cookie is a small
+         * number that any client can name, and revoking another client's registration would leave that client's
+         * context handle pointing at a freed entry */
+        if (rot_entry == *ctxt_handle && rot_entry->cookie == cookie)
         {
             HRESULT hr = S_OK;
 

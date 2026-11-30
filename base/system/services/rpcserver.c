@@ -1390,7 +1390,9 @@ RCloseServiceHandle(
         return ERROR_SUCCESS;
     }
 
-    DPRINT("Invalid handle tag (Tag %lx)\n", hManager->Handle.Tag);
+    /* Neither a manager nor a service handle (a lock or a notification handle, or anything else): both pointers above
+       are NULL here, the handle itself is the only thing that can be printed */
+    DPRINT("Invalid handle %p\n", *hSCObject);
 
     return ERROR_INVALID_HANDLE;
 }
