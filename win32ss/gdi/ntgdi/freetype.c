@@ -2528,14 +2528,18 @@ IntGdiAddFontResourceSingle(
     RtlZeroMemory(&LoadFont, sizeof(LoadFont));
     LoadFont.pFileName          = &PathName;
     LoadFont.Memory             = INT_DBG_FAIL_FONT_MEM(&PathName) ? NULL : SharedMem_Create(Buffer, ViewSize, TRUE);
-    if (LoadFont.Memory)
+    if (!LoadFont.Memory)
     {
-        LoadFont.Memory->FileHandle = FileHandle;
-    }
-    else
-    {
+        /* Nothing keeps the mapping: the font is not loaded, the view, the section and the file go */
+        DPRINT1("Could not keep the mapping of %wZ\n", &PathName);
+        MmUnmapViewInSystemSpace(Buffer);
         ZwClose(FileHandle);
+        ObDereferenceObject(SectionObject);
+        ObDereferenceObject(FileObject);
+        RtlFreeUnicodeString(&PathName);
+        return 0;
     }
+    LoadFont.Memory->FileHandle = FileHandle;
     LoadFont.Characteristics    = Characteristics;
     LoadFont.LoadId             = (ULONG)InterlockedIncrement(&g_FontLoadIdCounter);
     RtlInitUnicodeString(&LoadFont.RegValueName, NULL);
