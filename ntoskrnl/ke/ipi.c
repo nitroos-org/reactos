@@ -475,23 +475,16 @@ KiIpiSendRequest(
     PKPRCB Prcb;
     KAFFINITY Remote;
 
-    /* The processor that the freeze owner is compared with */
-    Prcb = KeGetCurrentPrcb();
 #if DBG
-    KiIpiDbgTestProcessorChange(Prcb);
+    KiIpiDbgTestProcessorChange(KeGetCurrentPrcb());
 #endif
 #endif
 
     /* Above SYNCH_LEVEL no other processor may be waited for. That happens
        while this is the only one running, and in the debugger with the others
        frozen; it requests TLB flushes, and frozen processors flush their
-       entire TLB when they thaw. KDBG lowers the IRQL to DISPATCH_LEVEL while
-       the others stay frozen, so the freeze owner never waits either */
-    if ((KeGetCurrentIrql() > SYNCH_LEVEL)
-#ifdef CONFIG_SMP
-        || (KiFreezeOwner == Prcb)
-#endif
-       )
+       entire TLB when they thaw */
+    if (KeGetCurrentIrql() > SYNCH_LEVEL)
     {
 #ifdef CONFIG_SMP
         ASSERT((KiFreezeOwner == KeGetCurrentPrcb()) ||
@@ -508,12 +501,18 @@ KiIpiSendRequest(
 
 #ifdef CONFIG_SMP
     Prcb = KeGetCurrentPrcb();
-    /* KDBG lowers the IRQL while the others stay frozen, and after a KD
-       processor switch the debugger runs on a frozen processor: do not
-       wait there. A starting processor serves its requests once it enables
+    /* KDBG lowers the IRQL to DISPATCH_LEVEL while the others stay frozen,
+       and after a KD processor switch the debugger runs on a frozen
+       processor: do not wait there. The freeze owner is recognized only
+       here, where the processor is fixed: KiFreezeOwner names this processor
+       only while it owns the freeze, but below SYNCH_LEVEL the thread can
+       move between reading its processor and the comparison, and would take
+       the freeze of the processor it left for its own while that processor
+       has not frozen the others yet: the request would skip them.
+       A starting processor serves its requests once it enables
        interrupts; it takes the dispatcher and PRCB locks before that, so no
        request may be sent holding them */
-    if (Prcb->IpiFrozen & IPI_FROZEN_FLAG_ACTIVE)
+    if ((KiFreezeOwner == Prcb) || (Prcb->IpiFrozen & IPI_FROZEN_FLAG_ACTIVE))
         Remote = 0;
     else
         Remote = TargetSet & KiGetTbFlushProcessors() & ~Prcb->SetMember;
