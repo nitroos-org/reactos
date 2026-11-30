@@ -100,6 +100,7 @@ KMT_TESTFUNC Test_KeGuardedMutex;
 KMT_TESTFUNC Test_KeFreezeBreakDpc;
 KMT_TESTFUNC Test_KeFreezeBugCheckDpc;
 KMT_TESTFUNC Test_KeFreezeNmiDpc;
+KMT_TESTFUNC Test_KeIpiProcessorChange;
 KMT_TESTFUNC Test_KeIrql;
 KMT_TESTFUNC Test_KeIrqlPerf;
 KMT_TESTFUNC Test_KeMutex;
@@ -291,6 +292,7 @@ const KMT_TEST TestList[] =
     { "-KeFreezeBreakDpc",                Test_KeFreezeBreakDpc },
     { "-KeFreezeBugCheckDpc",             Test_KeFreezeBugCheckDpc },
     { "-KeFreezeNmiDpc",                  Test_KeFreezeNmiDpc },
+    { "KeIpiProcessorChange",               Test_KeIpiProcessorChange },
     { "KeIrql",                             Test_KeIrql },
     { "-KeIrqlPerf",                        Test_KeIrqlPerf },
     { "KeMutex",                            Test_KeMutex },
