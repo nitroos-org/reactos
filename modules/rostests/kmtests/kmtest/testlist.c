@@ -67,6 +67,7 @@ KMT_TESTFUNC Test_TcpIpTdi;
 KMT_TESTFUNC Test_TcpIpConnect;
 KMT_TESTFUNC Test_TcpIpListenCancel;
 KMT_TESTFUNC Test_WdfClassBind;
+KMT_TESTFUNC Test_WdfClassModule;
 KMT_TESTFUNC Test_WdfClassUnlink;
 
 /* tests with a leading '-' will not be listed */
@@ -130,6 +131,7 @@ const KMT_TEST TestList[] =
     { "TcpIpConnect",                 Test_TcpIpConnect },
     { "TcpIpListenCancel",            Test_TcpIpListenCancel },
     { "WdfClassBind",                 Test_WdfClassBind },
+    { "WdfClassModule",               Test_WdfClassModule },
     { "WdfClassUnlink",               Test_WdfClassUnlink },
 #ifdef _M_AMD64
     { "RtlCaptureContextUM",          Test_RtlCaptureContext },

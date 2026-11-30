@@ -283,6 +283,7 @@ list(APPEND KMTEST_SOURCE
     rdbss/RdbssLoop_user.c
     tcpip/TcpIp_user.c
     wdfldr/WdfClassBind_user.c
+    wdfldr/WdfClassModule_user.c
     wdfldr/WdfClassUnlink_user.c
     ${COMMON_SOURCE}
 
