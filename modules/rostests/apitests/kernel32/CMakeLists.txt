@@ -119,6 +119,7 @@ list(APPEND SOURCE
     EnumSystemCodePages.c
     EnumUILanguages.c
     ExceptionDispatchContext.c
+    ExceptionModuleList.c
     ExitThread.c
     ThreadReturnClobber.c
     FindActCtxSectionStringW.c
