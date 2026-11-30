@@ -1193,6 +1193,17 @@ PspTerminateThreadByPointer(IN PETHREAD Thread,
         /* This should only happen at passive */
         ASSERT_IRQL_EQUAL(PASSIVE_LEVEL);
 
+        /*
+         * The exit of this thread runs already when it waited for the thread's
+         * rundown protection, which nothing else does. Code that the exit calls
+         * back, user code from the win32k thread cleanup, may still end the
+         * thread or its process: the exit must not start again from there (it
+         * would release the thread's resources twice and never return to the
+         * first one). It goes on when the callback returns.
+         */
+        if (Thread->RundownProtect.Count & EX_RUNDOWN_ACTIVE)
+            return STATUS_THREAD_IS_TERMINATING;
+
         /* Mark it as terminated */
         PspSetCrossThreadFlag(Thread, CT_TERMINATED_BIT);
 
