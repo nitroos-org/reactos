@@ -307,24 +307,40 @@ DispatchToUser:
     return TRUE;
 }
 
+/* The module list, the headers and the directories are the process's memory: the walk below reads only user
+   addresses and is bounded, since it runs while context requests, suspension and termination of the thread are
+   held off (KiDispatchException). A module list longer than this or directories larger than the page budget are
+   paged in only in part: the debugger then reads the rest as it finds it. */
+#define KI_USER_DEBUG_DATA_MAX_MODULES  4096
+#define KI_USER_DEBUG_DATA_MAX_PAGES    65536
+
 static
 VOID
-KiPageInDirectory(PVOID ImageBase, USHORT Directory)
+KiPageInDirectory(PVOID ImageBase, USHORT Directory, PULONG PageBudget)
 {
     volatile CHAR *Pointer;
     ULONG Size;
+
+    /* The headers must be the process's (RtlImageDirectoryEntryToData reads them), of a mapped image (page
+       aligned: the low bit would select the data file path) */
+    if (!ImageBase || ((ULONG_PTR)ImageBase & (PAGE_SIZE - 1)) ||
+        ((ULONG_PTR)ImageBase >= (ULONG_PTR)MmHighestUserAddress - PAGE_SIZE))
+        return;
+    ProbeForRead(ImageBase, PAGE_SIZE, 1);
 
    /* Get a pointer to the debug directory */
     Pointer = RtlImageDirectoryEntryToData(ImageBase, 1, Directory, &Size);
     if (!Pointer) return;
 
-    /* Loop all pages */
-    while ((LONG)Size > 0)
+    /* Loop all pages that are user addresses, within the budget */
+    while (((LONG)Size > 0) && (*PageBudget > 0) &&
+           ((ULONG_PTR)Pointer < (ULONG_PTR)MmHighestUserAddress))
     {
         /* Touch it, to page it in */
         (void)*Pointer;
         Pointer += PAGE_SIZE;
         Size -= PAGE_SIZE;
+        (*PageBudget)--;
     }
 }
 
@@ -333,8 +349,10 @@ KiPrepareUserDebugData(void)
 {
     PLDR_DATA_TABLE_ENTRY LdrEntry;
     PPEB_LDR_DATA PebLdr;
-    PLIST_ENTRY ListEntry;
+    PLIST_ENTRY ListEntry, Head;
+    PPEB Peb;
     PTEB Teb;
+    ULONG Modules = 0, PageBudget = KI_USER_DEBUG_DATA_MAX_PAGES;
 
     /* Get the Teb for this process */
     Teb = KeGetCurrentThread()->Teb;
@@ -345,25 +363,34 @@ KiPrepareUserDebugData(void)
 
     _SEH2_TRY
     {
-        /* Get a pointer to the loader data */
-        PebLdr = Teb->ProcessEnvironmentBlock->Ldr;
+        /* Get a pointer to the loader data (every pointer here is the process's to choose) */
+        ProbeForRead(Teb, sizeof(*Teb), sizeof(PVOID));
+        Peb = Teb->ProcessEnvironmentBlock;
+        ProbeForRead(Peb, sizeof(*Peb), sizeof(PVOID));
+        PebLdr = Peb->Ldr;
         if (!PebLdr) _SEH2_LEAVE;
+        ProbeForRead(PebLdr, sizeof(*PebLdr), sizeof(PVOID));
+        Head = &PebLdr->InLoadOrderModuleList;
 
-        /* Now loop all entries in the module list */
-        for (ListEntry = PebLdr->InLoadOrderModuleList.Flink;
-             ListEntry != &PebLdr->InLoadOrderModuleList;
-             ListEntry = ListEntry->Flink)
+        /* Now loop all entries in the module list, at most the maximum: a list that does not come back to its
+           head is not walked for ever */
+        for (ListEntry = Head->Flink;
+             (ListEntry != Head) && (Modules < KI_USER_DEBUG_DATA_MAX_MODULES) && (PageBudget > 0);
+             ListEntry = ListEntry->Flink, Modules++)
         {
             /* Get the loader entry */
             LdrEntry = CONTAINING_RECORD(ListEntry,
                                          LDR_DATA_TABLE_ENTRY,
                                          InLoadOrderLinks);
+            ProbeForRead(LdrEntry, sizeof(*LdrEntry), sizeof(PVOID));
 
             KiPageInDirectory((PVOID)LdrEntry->DllBase,
-                              IMAGE_DIRECTORY_ENTRY_DEBUG);
+                              IMAGE_DIRECTORY_ENTRY_DEBUG,
+                              &PageBudget);
 
             KiPageInDirectory((PVOID)LdrEntry->DllBase,
-                              IMAGE_DIRECTORY_ENTRY_EXCEPTION);
+                              IMAGE_DIRECTORY_ENTRY_EXCEPTION,
+                              &PageBudget);
         }
 
     }
