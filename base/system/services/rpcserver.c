@@ -8233,7 +8233,12 @@ RCloseNotifyHandle(
         return ERROR_INVALID_PARAMETER;
 
     *pfApcFired = FALSE;
-    ScmNotifyFreeContext(*phNotify);
+
+    /* Any other kind of handle (the handle types of the interface are not checked by the RPC runtime) is left as it is:
+       forgetting it here would skip its rundown and leak the object */
+    if (!ScmNotifyFreeContext(*phNotify))
+        return ERROR_INVALID_HANDLE;
+
     *phNotify = NULL;
     return ERROR_SUCCESS;
 }

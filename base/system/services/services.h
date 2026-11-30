@@ -279,7 +279,7 @@ VOID ScmNotifyStateChange(PSERVICE pService, DWORD dwPreviousState);
 VOID ScmNotifyEvent(PSERVICE pService, DWORD dwKind);
 BOOL ScmNotifyMaskValid(DWORD dwMask, BOOL bScm);
 DWORD ScmNotifyCreateContext(PSERVICE pService, DWORD dwMask, SC_NOTIFY_RPC_HANDLE *phNotify);
-VOID ScmNotifyFreeContext(SC_NOTIFY_RPC_HANDLE hNotify);
+BOOL ScmNotifyFreeContext(SC_NOTIFY_RPC_HANDLE hNotify);
 DWORD ScmNotifyGetResults(SC_NOTIFY_RPC_HANDLE hNotify, PSC_RPC_NOTIFY_PARAMS_LIST *ppList);
 
 BOOL ScmLockDatabaseExclusive(VOID);

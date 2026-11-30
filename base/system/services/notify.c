@@ -224,21 +224,24 @@ ScmNotifyCreateContext(PSERVICE pService, DWORD dwMask, SC_NOTIFY_RPC_HANDLE *ph
 
 
 /* A close and a call that uses the context can run at the same time (the client closes a registration from another thread
-   than the one that asks): the context goes away when the last call that uses it is done */
-VOID
+   than the one that asks): the context goes away when the last call that uses it is done.
+   Returns TRUE if the handle was a live registration. The context handles of the interface are not typed, so a client can
+   pass any of its handles (a service, manager or lock handle) here: that is not a registration and is left alone. */
+BOOL
 ScmNotifyFreeContext(SC_NOTIFY_RPC_HANDLE hNotify)
 {
     SCM_NOTIFY_CONTEXT **pp, *Ctx = (SCM_NOTIFY_CONTEXT *)hNotify;
-    BOOL bFree = FALSE;
+    BOOL bFree = FALSE, bLive = FALSE;
 
     if (hNotify == NULL || !g_NotifyInit)
-        return;
+        return FALSE;
 
     EnterCriticalSection(&g_NotifyCs);
     for (pp = &g_NotifyContexts; *pp != NULL && *pp != Ctx; pp = &(*pp)->Next)
         ;
     if (*pp == Ctx)
     {
+        bLive = TRUE;
         *pp = Ctx->Next;
         g_NotifyContextCount--;
         if (Ctx->lBusy == 0)
@@ -250,6 +253,8 @@ ScmNotifyFreeContext(SC_NOTIFY_RPC_HANDLE hNotify)
 
     if (bFree)
         HeapFree(GetProcessHeap(), 0, Ctx);
+
+    return bLive;
 }
 
 

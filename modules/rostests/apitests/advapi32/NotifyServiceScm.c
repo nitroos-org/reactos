@@ -13,6 +13,7 @@
  */
 
 #include "precomp.h"
+#include "NotifyServiceScmRpc.h"
 
 static volatile LONG s_Hits;
 
@@ -161,6 +162,170 @@ TestLimits(SC_HANDLE hScm, DWORD (WINAPI *pW)(SC_HANDLE, DWORD, SERVICE_NOTIFYW 
     CloseServiceHandle(hSvc);
 }
 
+/*
+ * The context handles of the interface are not typed: a client can pass a service, manager or lock handle where a
+ * notification handle is expected, and a notification handle where the others are. advapi32 never does, so these rows
+ * call the interface directly (NotifyServiceScmRpc.c). A handle of the wrong kind must be refused and left as it is
+ * (the handle stays valid for its owner); forgetting it without closing it leaves the object in the service control
+ * manager for ever: the service record of a service marked for deletion is then never removed and a lock is never
+ * released. The service handle row shows that: it deletes a service while a second handle of it was passed to
+ * RCloseNotifyHandle, closes everything and asks whether the service is gone, next to the same sequence without the
+ * wrong close. Nothing here is measured on Windows (the interface is the same, the answers of a Windows service control
+ * manager to a handle of the wrong kind are not recorded): verify on the Windows reference.
+ */
+static VOID
+TestServiceRecordLeak(SC_HANDLE hScm, BOOL bWrongClose)
+{
+    CHAR Name[64];
+    SC_HANDLE hCreate, hVictim, hGone;
+    PVOID hRaw;
+    DWORD Err;
+
+    StringCbPrintfA(Name, sizeof(Name), "RosNscF%c%lu", bWrongClose ? 'W' : 'N', GetTickCount());
+    hCreate = MakeService(hScm, Name, FALSE);
+    ok(hCreate != NULL, "CreateService failed with %lu\n", GetLastError());
+    if (!hCreate)
+        return;
+    hVictim = OpenServiceA(hScm, Name, SERVICE_QUERY_STATUS | DELETE);
+    ok(hVictim != NULL, "OpenService failed with %lu\n", GetLastError());
+
+    if (bWrongClose && hVictim)
+    {
+        hRaw = hVictim;
+        Err = NscRawCloseNotify(&hRaw);
+        ok(Err == ERROR_INVALID_HANDLE, "RCloseNotifyHandle on a service handle returned %lu\n", Err);
+        ok(hRaw == (PVOID)hVictim, "RCloseNotifyHandle forgot the service handle (%p, was %p)\n", hRaw, hVictim);
+        if (hRaw != (PVOID)hVictim)
+            hVictim = NULL;     /* the client no longer has it: it is not ours to close */
+    }
+
+    ok(DeleteService(hCreate), "DeleteService failed with %lu\n", GetLastError());
+    CloseServiceHandle(hCreate);
+    if (hVictim)
+        ok(CloseServiceHandle(hVictim), "CloseServiceHandle failed with %lu\n", GetLastError());
+
+    SetLastError(0xdeadbeef);
+    hGone = OpenServiceA(hScm, Name, SERVICE_QUERY_STATUS);
+    ok(hGone == NULL, "a service deleted and closed everywhere (%s) can still be opened\n",
+       bWrongClose ? "after a service handle went to RCloseNotifyHandle" : "control row");
+    ok(GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST, "OpenService of the deleted service failed with %lu\n", GetLastError());
+    if (hGone)
+        CloseServiceHandle(hGone);
+}
+
+static VOID
+TestForeignHandles(SC_HANDLE hScm)
+{
+    CHAR Name[64];
+    SC_HANDLE hCreate, hQuery, hMgr, hTmp;
+    PVOID hRaw, hNotify = NULL, hLock = NULL;
+    SERVICE_STATUS Status;
+    DWORD Err, Count;
+
+    TestServiceRecordLeak(hScm, FALSE);
+    TestServiceRecordLeak(hScm, TRUE);
+
+    StringCbPrintfA(Name, sizeof(Name), "RosNscG%lu", GetTickCount());
+    hCreate = MakeService(hScm, Name, FALSE);
+    ok(hCreate != NULL, "CreateService failed with %lu\n", GetLastError());
+    if (!hCreate)
+        return;
+    hQuery = OpenServiceA(hScm, Name, SERVICE_QUERY_STATUS);
+    hMgr = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
+    ok(hQuery != NULL && hMgr != NULL, "OpenService/OpenSCManager failed with %lu\n", GetLastError());
+    if (!hQuery || !hMgr)
+        goto cleanup;
+
+    /* a manager handle through RCloseNotifyHandle: refused, and still a manager handle */
+    hRaw = hMgr;
+    Err = NscRawCloseNotify(&hRaw);
+    ok(Err == ERROR_INVALID_HANDLE, "RCloseNotifyHandle on a manager handle returned %lu\n", Err);
+    ok(hRaw == (PVOID)hMgr, "RCloseNotifyHandle forgot the manager handle\n");
+    if (hRaw == (PVOID)hMgr)
+    {
+        hTmp = OpenServiceA(hMgr, Name, SERVICE_QUERY_STATUS);
+        ok(hTmp != NULL, "the manager handle that went to RCloseNotifyHandle does not work any more (%lu)\n", GetLastError());
+        if (hTmp)
+            CloseServiceHandle(hTmp);
+    }
+
+    /* a registration (a notification handle) through the calls that take the other kinds */
+    Err = NscRawRegister(hQuery, SERVICE_NOTIFY_RUNNING, &hNotify);
+    ok(Err == ERROR_SUCCESS && hNotify != NULL, "RNotifyServiceStatusChange returned %lu (handle %p)\n", Err, hNotify);
+    if (Err == ERROR_SUCCESS && hNotify != NULL)
+    {
+        hRaw = hNotify;
+        Err = NscRawCloseService(&hRaw);
+        ok(Err == ERROR_INVALID_HANDLE, "RCloseServiceHandle on a notification handle returned %lu\n", Err);
+        ok(hRaw == hNotify, "RCloseServiceHandle forgot the notification handle\n");
+
+        Err = NscRawQueryStatus(hNotify);
+        ok(Err == ERROR_INVALID_HANDLE, "RQueryServiceStatus on a notification handle returned %lu\n", Err);
+
+        hRaw = hNotify;
+        Err = NscRawUnlock(&hRaw);
+        ok(Err == ERROR_INVALID_SERVICE_LOCK, "RUnlockServiceDatabase on a notification handle returned %lu\n", Err);
+        ok(hRaw == hNotify, "RUnlockServiceDatabase forgot the notification handle\n");
+
+        Err = NscRawRegister(hNotify, SERVICE_NOTIFY_RUNNING, &hRaw);
+        ok(Err == ERROR_INVALID_HANDLE, "RNotifyServiceStatusChange on a notification handle returned %lu\n", Err);
+        ok(hRaw == NULL, "a registration made on a notification handle: %p\n", hRaw);
+
+        /* nothing was freed: the registration still answers */
+        Err = NscRawGetResults(hNotify, &Count);
+        ok(Err == ERROR_SUCCESS, "RGetNotifyResults on the registration returned %lu after the foreign calls\n", Err);
+
+        /* the right close frees it; there is nothing left to close a second time */
+        hRaw = hNotify;
+        Err = NscRawCloseNotify(&hRaw);
+        ok(Err == ERROR_SUCCESS, "RCloseNotifyHandle on the registration returned %lu\n", Err);
+        ok(hRaw == NULL, "RCloseNotifyHandle did not forget the registration (%p)\n", hRaw);
+        hRaw = NULL;
+        Err = NscRawCloseNotify(&hRaw);
+        ok(Err != ERROR_SUCCESS, "a second RCloseNotifyHandle returned success\n");
+        trace("second RCloseNotifyHandle on the forgotten handle: 0x%lx\n", Err);
+        hNotify = NULL;
+    }
+
+    /* RGetNotifyResults with a handle of another kind */
+    Err = NscRawGetResults(hQuery, &Count);
+    ok(Err == ERROR_INVALID_HANDLE, "RGetNotifyResults on a service handle returned %lu\n", Err);
+    Err = NscRawGetResults(hMgr, &Count);
+    ok(Err == ERROR_INVALID_HANDLE, "RGetNotifyResults on a manager handle returned %lu\n", Err);
+    ok(QueryServiceStatus(hQuery, &Status), "the service handle does not work after RGetNotifyResults: %lu\n", GetLastError());
+
+    /* a lock handle through RCloseNotifyHandle: refused, and the lock is still held by its owner, who can release it.
+       (Before the change the lock was forgotten and held for ever: this row leaves the database locked in a services.exe
+       without the change, so it is the last one.) */
+    Err = NscRawLock(hMgr, &hLock);
+    ok(Err == ERROR_SUCCESS && hLock != NULL, "RLockServiceDatabase returned %lu\n", Err);
+    if (Err == ERROR_SUCCESS && hLock != NULL)
+    {
+        hRaw = hLock;
+        Err = NscRawCloseNotify(&hRaw);
+        ok(Err == ERROR_INVALID_HANDLE, "RCloseNotifyHandle on a lock handle returned %lu\n", Err);
+        ok(hRaw == hLock, "RCloseNotifyHandle forgot the lock handle\n");
+        if (hRaw == hLock)
+        {
+            Err = NscRawUnlock(&hLock);
+            ok(Err == ERROR_SUCCESS, "RUnlockServiceDatabase returned %lu\n", Err);
+            ok(hLock == NULL, "RUnlockServiceDatabase did not forget the lock\n");
+            Err = NscRawLock(hMgr, &hLock);
+            ok(Err == ERROR_SUCCESS, "the database cannot be locked again after the lock was released (%lu)\n", Err);
+            if (Err == ERROR_SUCCESS)
+                NscRawUnlock(&hLock);
+        }
+    }
+
+cleanup:
+    if (hMgr)
+        CloseServiceHandle(hMgr);
+    if (hQuery)
+        CloseServiceHandle(hQuery);
+    DeleteService(hCreate);
+    CloseServiceHandle(hCreate);
+}
+
 START_TEST(NotifyServiceScm)
 {
     DWORD (WINAPI *pW)(SC_HANDLE, DWORD, SERVICE_NOTIFYW *);
@@ -264,6 +429,7 @@ START_TEST(NotifyServiceScm)
     ok(Err == ERROR_SERVICE_MARKED_FOR_DELETE, "NotifyServiceStatusChange on a marked service returned %lu\n", Err);
 
     TestLimits(hScm, pW);
+    TestForeignHandles(hScm);
 
 done:
     if (hOther)
