@@ -140,10 +140,17 @@ static void scm_revoke_cookie(unsigned int cookie)
 
 HRESULT __cdecl irpcss_server_revoke(handle_t h, unsigned int cookie, IrpcssContextHandle *ctxt_handle)
 {
-    scm_revoke_cookie(cookie);
+    struct class_context *context = *ctxt_handle;
+
+    /* The registration that the context handle stands for, and only with its own cookie: a cookie is a small number
+     * that any client can name, and another client's class registration is not this client's to revoke */
+    if (context == NULL || context->cookie != cookie)
+        return E_INVALIDARG;
+
+    scm_revoke_cookie(context->cookie);
 
     /* Destroys the context; the rundown routine does not run for it. */
-    free(*ctxt_handle);
+    free(context);
     *ctxt_handle = NULL;
 
     return S_OK;
