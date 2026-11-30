@@ -761,6 +761,9 @@ PspExitThread(IN NTSTATUS ExitStatus)
     TerminationPort = Thread->TerminationPort;
     if (TerminationPort)
     {
+        /* The entries are sent, released and freed below: none may stay on the thread */
+        Thread->TerminationPort = NULL;
+
         /* Setup the message header */
         TerminationMsg.h.u2.ZeroInit = 0;
         TerminationMsg.h.u2.s2.Type = LPC_CLIENT_DIED;
