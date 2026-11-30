@@ -1,0 +1,5 @@
+; Forwarders that a .spec file cannot express (spec2def writes them unquoted, which the linker does not read)
+LIBRARY gpafwdx_dll.dll
+EXPORTS
+    GpaFwdOrdinal = "gpafwd_dll.#100" @1
+    GpaFwdApiSet = "api-ms-win-core-sysinfo-l1-1-1.GetTickCount" @2

@@ -13,6 +13,11 @@
  * Not measured on Windows: whether GetProcAddress waits for the loader lock there (for a plain export, a forwarder,
  * a module whose entry point has not returned yet, a module whose DLL_PROCESS_DETACH runs). The rows that depend on
  * it are marked; the others check results that do not depend on the lock.
+ *
+ * A forwarder whose target is loaded and kept loaded for the forwarding module already (pinned, or by an earlier
+ * lookup of a forwarder to it) needs neither a load nor a new reference and is answered at once here, also through
+ * a chain of forwarders, by ordinal, to an API set name and for kernelbase.dll, which forwards every export. A
+ * forwarder to a module that is not loaded, still initialising or being unloaded waits for the loader lock.
  */
 
 #include "precomp.h"
@@ -274,9 +279,16 @@ typedef enum _ROW
     Missing,
     ForwarderToNtdll,
     ForwarderOfDllToKernel32,
+    ForwarderChain,
+    ForwarderByOrdinal,
+    ForwarderApiSet,
+    KernelbaseToKernel32,
+    KernelbaseToKernelbaseRos,
+    KernelbaseChain,
 } ROW;
 
-static HMODULE g_Gpa;   /* gpablock_dll.dll, loaded and initialised, for the forwarder row */
+static HMODULE g_Gpa;   /* gpablock_dll.dll, loaded and initialised, for the forwarder rows */
+static HMODULE g_GpaFwd, g_GpaFwdX, g_Kernelbase;
 
 static BOOL CallRow(ROW Row, PVOID Expected)
 {
@@ -311,8 +323,32 @@ static BOOL CallRow(ROW Row, PVOID Expected)
         case ForwarderOfDllToKernel32:
             Got = (PVOID)GetProcAddress(g_Gpa, "GpaFwdTick");
             break;
+        case ForwarderChain:
+            Got = (PVOID)GetProcAddress(g_Gpa, "GpaFwdChain");
+            break;
+        case ForwarderByOrdinal:
+            Got = (PVOID)GetProcAddress(g_GpaFwdX, "GpaFwdOrdinal");
+            break;
+        case ForwarderApiSet:
+            Got = (PVOID)GetProcAddress(g_GpaFwdX, "GpaFwdApiSet");
+            break;
+        case KernelbaseToKernel32:
+            Got = (PVOID)GetProcAddress(g_Kernelbase, "GetTickCount");
+            break;
+        case KernelbaseToKernelbaseRos:
+            Got = (PVOID)GetProcAddress(g_Kernelbase, "VirtualAlloc2");
+            break;
+        case KernelbaseChain:
+            Got = (PVOID)GetProcAddress(g_Kernelbase, "RegOpenKeyExW");
+            break;
     }
     return (Got != NULL) && (Got == Expected);
+}
+
+/* The address of Name of Dll as GetProcAddress gives it without contention (NULL when the module is missing) */
+static PVOID Uncontended(HMODULE Dll, PCSTR Name)
+{
+    return Dll ? (PVOID)GetProcAddress(Dll, Name) : NULL;
 }
 
 /* Each row while another thread's DLL entry point blocks with the loader lock held */
@@ -320,11 +356,12 @@ static
 VOID
 TestEntryPointBlocks(VOID)
 {
+    /* RosOnly: the rows of forwarders to other modules; Windows: not measured (verify on the Windows reference) */
     static const struct
     {
         ROW Row;
         PCSTR Name;
-        BOOL Todo;
+        BOOL RosOnly;
     } Rows[] =
     {
         { PlainByName,              "GetProcAddress(kernel32, GetTickCount)",                            FALSE },
@@ -333,8 +370,15 @@ TestEntryPointBlocks(VOID)
         { NtdllLdr,                 "LdrGetProcedureAddress(ntdll, NtClose)",                            FALSE },
         { Missing,                  "GetProcAddress(kernel32, an export that does not exist)",           FALSE },
         { ForwarderToNtdll,         "GetProcAddress(kernel32, HeapAlloc) (a forwarder to ntdll)",        FALSE },
-        /* A forwarder to a module other than ntdll waits for the loader lock here: it may need to load its target */
+        /* Forwarders to loaded modules that the forwarding module keeps loaded already (the lookups without contention
+           took that reference) */
         { ForwarderOfDllToKernel32, "GetProcAddress(gpablock_dll, GpaFwdTick) (a forwarder to kernel32)", TRUE },
+        { ForwarderChain,           "GetProcAddress(gpablock_dll, GpaFwdChain) (gpafwd_dll, then kernel32)", TRUE },
+        { ForwarderByOrdinal,       "GetProcAddress(gpafwdx_dll, GpaFwdOrdinal) (gpafwd_dll.#100)",     TRUE },
+        { ForwarderApiSet,          "GetProcAddress(gpafwdx_dll, GpaFwdApiSet) (an API set name)",      TRUE },
+        { KernelbaseToKernel32,     "GetProcAddress(kernelbase, GetTickCount)",                          TRUE },
+        { KernelbaseToKernelbaseRos, "GetProcAddress(kernelbase, VirtualAlloc2)",                        TRUE },
+        { KernelbaseChain,          "GetProcAddress(kernelbase, RegOpenKeyExW)",                         TRUE },
     };
     PVOID Expected[_countof(Rows)];
     BLOCKER Blocker;
@@ -344,7 +388,12 @@ TestEntryPointBlocks(VOID)
 
     g_Gpa = LoadLibraryW(L"gpablock_dll.dll");
     ok(g_Gpa != NULL, "LoadLibraryW(gpablock_dll.dll) failed: %lu\n", GetLastError());
-    if (!g_Gpa)
+    g_GpaFwd = LoadLibraryW(L"gpafwd_dll.dll");
+    ok(g_GpaFwd != NULL, "LoadLibraryW(gpafwd_dll.dll) failed: %lu\n", GetLastError());
+    g_GpaFwdX = LoadLibraryW(L"gpafwdx_dll.dll");
+    ok(g_GpaFwdX != NULL, "LoadLibraryW(gpafwdx_dll.dll) failed: %lu\n", GetLastError());
+    g_Kernelbase = LoadLibraryW(L"kernelbase.dll");
+    if (!g_Gpa || !g_GpaFwd || !g_GpaFwdX)
         return;
 
     /* The answers without contention */
@@ -355,6 +404,8 @@ TestEntryPointBlocks(VOID)
             case PlainByName:
             case PlainByOrdinal:
             case ForwarderOfDllToKernel32:
+            case ForwarderChain:
+            case ForwarderApiSet:
                 Expected[i] = (PVOID)GetProcAddress(g_Kernel32, "GetTickCount");
                 break;
             case NtdllByName:
@@ -364,15 +415,43 @@ TestEntryPointBlocks(VOID)
             case ForwarderToNtdll:
                 Expected[i] = (PVOID)GetProcAddress(g_Ntdll, "RtlAllocateHeap");
                 break;
+            case ForwarderByOrdinal:
+                Expected[i] = (PVOID)GetProcAddress(g_GpaFwd, "GpaFwdTarget");
+                break;
+            case KernelbaseToKernel32:
+                Expected[i] = Uncontended(g_Kernelbase, "GetTickCount");
+                if (is_reactos())
+                    ok(Expected[i] == (PVOID)GetProcAddress(g_Kernel32, "GetTickCount"),
+                       "kernelbase's GetTickCount is not kernel32's\n");
+                break;
+            case KernelbaseToKernelbaseRos:
+                Expected[i] = Uncontended(g_Kernelbase, "VirtualAlloc2");
+                if (is_reactos() && Expected[i])
+                    ok(InModule(Expected[i], GetModuleHandleW(L"kernelbase_ros.dll")),
+                       "kernelbase's VirtualAlloc2 is not in kernelbase_ros.dll\n");
+                break;
+            case KernelbaseChain:
+                Expected[i] = Uncontended(g_Kernelbase, "RegOpenKeyExW");
+                if (is_reactos() && Expected[i])
+                    ok(InModule(Expected[i], GetModuleHandleW(L"advapi32.dll")),
+                       "kernelbase's RegOpenKeyExW is not in advapi32.dll\n");
+                break;
             default:
                 Expected[i] = NULL;
                 break;
         }
+        if (!Expected[i] && (Rows[i].Row != Missing))
+            continue;
         ok(CallRow(Rows[i].Row, Expected[i]), "%s: wrong answer without contention\n", Rows[i].Name);
     }
 
     for (i = 0; i < _countof(Rows); i++)
     {
+        if (!Expected[i] && (Rows[i].Row != Missing))
+        {
+            skip("%s: not exported here\n", Rows[i].Name);
+            continue;
+        }
         /* gmhblock_dll.dll's entry point blocks the loader lock (created by GetModuleHandleLoaderLock's helper) */
         if (!StartBlocker(&Blocker, L"GmhEntered.", L"GmhRelease.", L"gmhblock_dll.dll", NULL))
         {
@@ -391,12 +470,19 @@ TestEntryPointBlocks(VOID)
 
         ok(Result, "%s: wrong answer while a DLL entry point blocked\n", Rows[i].Name);
         /* Windows: not measured */
-        todo_if(Rows[i].Todo && is_reactos())
+        if (!Rows[i].RosOnly || is_reactos())
             ok(Elapsed < FAST_MS, "%s waited %lu ms while a DLL entry point blocked\n", Rows[i].Name, Elapsed);
+        else
+            trace("%s took %lu ms while a DLL entry point blocked (not asserted here)\n", Rows[i].Name, Elapsed);
     }
 
+    if (g_Kernelbase)
+        FreeLibrary(g_Kernelbase);
+    FreeLibrary(g_GpaFwdX);
+    FreeLibrary(g_GpaFwd);
     FreeLibrary(g_Gpa);
-    g_Gpa = NULL;
+    g_Gpa = g_GpaFwd = g_GpaFwdX = g_Kernelbase = NULL;
+    ok(GetModuleHandleW(L"gpafwd_dll.dll") == NULL, "gpafwd_dll.dll, the target of forwarders, is still loaded\n");
 }
 
 /* A module whose DLL_PROCESS_ATTACH has not returned: GetProcAddress gives no address of it before it did */
@@ -506,6 +592,125 @@ TestForwarders(VOID)
     ok(GetModuleHandleW(L"gpafwd_dll.dll") == NULL, "gpafwd_dll.dll, the target of a forwarder, is still loaded\n");
 }
 
+/*
+ * A forwarder whose target is not loaded, still initialising, or being unloaded, while another thread holds the
+ * loader lock: the answer is an initialised target (here the lookup waits for the loader lock, which the load or
+ * unload holds: asserted on ReactOS only; Windows: not measured, verify on the Windows reference)
+ */
+static VOID CheckWaited(BLOCKER *Blocker, DWORD Returned, PCSTR What)
+{
+    BOOL Waited = Blocker->GoTick && ((LONG)(Returned - Blocker->GoTick) >= 0);
+
+    if (is_reactos())
+        ok(Waited, "%s was answered before the loader lock was free\n", What);
+    else
+        trace("%s was answered %s the loader lock was free (not asserted here)\n", What, Waited ? "after" : "before");
+}
+
+static
+VOID
+TestForwarderTargets(VOID)
+{
+    LONG (WINAPI *IsInitialised)(VOID);
+    LONG (WINAPI *Function)(VOID);
+    BLOCKER Blocker;
+    HMODULE Module, Forwarding, Target;
+    PVOID Got;
+    DWORD Returned;
+
+    if (GetModuleHandleW(L"gpablock_dll.dll") || GetModuleHandleW(L"gpafwd_dll.dll") ||
+        GetModuleHandleW(L"gpafwdblk_dll.dll"))
+    {
+        skip("A helper DLL is loaded already\n");
+        return;
+    }
+
+    /* Not loaded: the forwarder loads gpafwd_dll.dll, after the blocking load is done */
+    Module = LoadLibraryW(L"gpablock_dll.dll");
+    ok(Module != NULL, "LoadLibraryW(gpablock_dll.dll) failed: %lu\n", GetLastError());
+    if (Module && StartBlocker(&Blocker, L"GmhEntered.", L"GmhRelease.", L"gmhblock_dll.dll", NULL))
+    {
+        Function = (PVOID)GetProcAddress(Module, "GpaFwdLoad");
+        Returned = GetTickCount();
+        StopBlocker(&Blocker);
+        Target = GetModuleHandleW(L"gpafwd_dll.dll");
+        ok(Function != NULL && Target != NULL && InModule((PVOID)Function, Target),
+           "GetProcAddress(gpablock_dll, GpaFwdLoad) = %p, gpafwd_dll.dll at %p\n", Function, Target);
+        if (Function)
+            ok(Function() == 0x4750, "GpaFwdTarget returned the wrong value\n");
+        CheckWaited(&Blocker, Returned, "A forwarder to a module that is not loaded");
+    }
+    else
+    {
+        skip("gmhblock_dll.dll did not enter its entry point\n");
+        StopBlocker(&Blocker);
+    }
+    if (g_Block)
+        FreeLibrary(g_Block);
+    if (Module)
+        FreeLibrary(Module);
+    ok(GetModuleHandleW(L"gpafwd_dll.dll") == NULL, "gpafwd_dll.dll is still loaded\n");
+
+    /* Initialising: loading gpaimp_dll.dll resolves its import, a forwarder of gpafwdblk_dll.dll, which maps
+       gpablock_dll.dll and keeps it for gpafwdblk_dll; gpablock_dll's DLL_PROCESS_ATTACH then blocks */
+    Forwarding = LoadLibraryW(L"gpafwdblk_dll.dll");
+    ok(Forwarding != NULL, "LoadLibraryW(gpafwdblk_dll.dll) failed: %lu\n", GetLastError());
+    if (Forwarding && StartBlocker(&Blocker, L"GpaEnterA.", L"GpaGoA.", L"gpaimp_dll.dll", NULL))
+    {
+        Got = (PVOID)GetProcAddress(Forwarding, "GpaFwdToBlock");
+        Returned = GetTickCount();
+        StopBlocker(&Blocker);
+        Target = GetModuleHandleW(L"gpablock_dll.dll");
+        ok(Got != NULL && Target != NULL && InModule(Got, Target),
+           "GetProcAddress(gpafwdblk_dll, GpaFwdToBlock) = %p, gpablock_dll.dll at %p\n", Got, Target);
+        IsInitialised = Target ? (PVOID)GetProcAddress(Target, "GpaIsInitialised") : NULL;
+        ok(IsInitialised && IsInitialised() == 1, "gpablock_dll.dll is not initialised\n");
+        CheckWaited(&Blocker, Returned, "A forwarder to a module whose DLL_PROCESS_ATTACH runs");
+    }
+    else
+    {
+        skip("gpablock_dll.dll did not enter its entry point for gpaimp_dll.dll\n");
+        StopBlocker(&Blocker);
+    }
+    if (g_Block)
+        FreeLibrary(g_Block);
+    else
+        ok(0, "LoadLibraryW(gpaimp_dll.dll) failed\n");
+    if (Forwarding)
+        FreeLibrary(Forwarding);
+    ok(GetModuleHandleW(L"gpaimp_dll.dll") == NULL, "gpaimp_dll.dll is still loaded\n");
+    ok(GetModuleHandleW(L"gpafwdblk_dll.dll") == NULL, "gpafwdblk_dll.dll is still loaded\n");
+    ok(GetModuleHandleW(L"gpablock_dll.dll") == NULL, "gpablock_dll.dll, the target of a forwarder, is still loaded\n");
+
+    /* Unloading: gpablock_dll.dll is loaded, not yet for the forwarder, and its DLL_PROCESS_DETACH blocks */
+    Forwarding = LoadLibraryW(L"gpafwdblk_dll.dll");
+    Module = LoadLibraryW(L"gpablock_dll.dll");
+    ok(Forwarding != NULL && Module != NULL, "LoadLibraryW failed: %lu\n", GetLastError());
+    if (Forwarding && Module && StartBlocker(&Blocker, L"GpaEnterD.", L"GpaGoD.", NULL, Module))
+    {
+        Got = (PVOID)GetProcAddress(Forwarding, "GpaFwdToBlock");
+        Returned = GetTickCount();
+        StopBlocker(&Blocker);
+        Target = GetModuleHandleW(L"gpablock_dll.dll");
+        ok(Got != NULL && Target != NULL && InModule(Got, Target),
+           "GetProcAddress(gpafwdblk_dll, GpaFwdToBlock) = %p, gpablock_dll.dll at %p\n", Got, Target);
+        IsInitialised = Target ? (PVOID)GetProcAddress(Target, "GpaIsInitialised") : NULL;
+        ok(IsInitialised && IsInitialised() == 1, "gpablock_dll.dll is not initialised\n");
+        CheckWaited(&Blocker, Returned, "A forwarder to a module whose DLL_PROCESS_DETACH runs");
+    }
+    else
+    {
+        skip("gpablock_dll.dll did not enter its DLL_PROCESS_DETACH\n");
+        StopBlocker(&Blocker);
+        if (Module)
+            FreeLibrary(Module);
+    }
+    if (Forwarding)
+        FreeLibrary(Forwarding);
+    ok(GetModuleHandleW(L"gpafwdblk_dll.dll") == NULL, "gpafwdblk_dll.dll is still loaded\n");
+    ok(GetModuleHandleW(L"gpablock_dll.dll") == NULL, "gpablock_dll.dll, the target of a forwarder, is still loaded\n");
+}
+
 START_TEST(GetProcAddressLoaderLock)
 {
     g_Kernel32 = GetModuleHandleW(L"kernel32.dll");
@@ -531,6 +736,7 @@ START_TEST(GetProcAddressLoaderLock)
     TestEntryPointBlocks();
     TestNotInitialised();
     TestUnloading();
+    TestForwarderTargets();
 
     if (g_NotificationCookie)
         pLdrUnregisterDllNotification(g_NotificationCookie);
