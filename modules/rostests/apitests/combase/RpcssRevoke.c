@@ -234,10 +234,105 @@ done:
     RpcBindingFree(&Binding);
 }
 
+/* ---------------------------------------------------------------- handles of the two interfaces */
+
+static DWORD IrpcssRevokeRaw(handle_t Binding, unsigned int Cookie, IrpcssContextHandle *pCtxt)
+{
+    DWORD Err;
+
+    RpcTryExcept
+    {
+        Err = (DWORD)irpcss_server_revoke(Binding, Cookie, pCtxt);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Err = 0x40000000 + RpcExceptionCode();
+    }
+    RpcEndExcept;
+    return Err;
+}
+
+/* The running object table (a strict context handle of the irot interface) and the class objects (irpcss) both live in
+   rpcss: the handle of one is not a handle of the other. The runtime refuses it, and the registrations stay as they
+   were. (The guard of a strict handle is the interface, which is all the runtime can tell apart.) */
+static void TestCrossInterface(void)
+{
+    handle_t Binding;
+    RotData Moniker, Object;
+    ClassObject Class;
+    GUID Clsid;
+    DWORD CookieM = 0;
+    unsigned int CookieX = 0;
+    void *CtxtM = NULL, *Obj = NULL, *Mk = NULL;
+    IrpcssContextHandle CtxtX = NULL;
+    HRESULT hr;
+    DWORD Err;
+
+    if (!pRegister || !pRevoke || !pIsRunning)
+    {
+        skip("no running object table entry points\n");
+        return;
+    }
+    Binding = IrpcssBinding();
+    if (!Binding)
+    {
+        skip("no binding to irpcss\n");
+        return;
+    }
+
+    MakeData(&Moniker, 'm');
+    MakeData(&Object, 'M');
+    CoCreateGuid(&Clsid);
+    Class.ulCntData = sizeof(Class.abData);
+    memset(Class.abData, 0x5a, sizeof(Class.abData));
+
+    hr = RegisterOne(&Moniker, &Object, &CookieM, &CtxtM);
+    ok(SUCCEEDED(hr) && CtxtM != NULL, "IrotRegister: 0x%08lx, handle %p\n", hr, CtxtM);
+    if (FAILED(hr) || !CtxtM)
+        goto done;
+    hr = irpcss_server_register(Binding, &Clsid, REGCLS_MULTIPLEUSE, (PMInterfacePointer)&Class, &CookieX, &CtxtX);
+    ok(hr == S_OK && CtxtX != NULL, "irpcss_server_register: 0x%08lx, handle %p\n", hr, CtxtX);
+    if (hr != S_OK || !CtxtX)
+    {
+        pRevoke(CookieM, &CtxtM, &Obj, &Mk);
+        goto done;
+    }
+
+    /* the handle of a class registration through IrotRevoke */
+    hr = pRevoke(CookieX, (void **)&CtxtX, &Obj, &Mk);
+    ok(FAILED(hr), "IrotRevoke with the handle of a class registration returned 0x%08lx\n", hr);
+    ok(CtxtX != NULL, "the handle of the class registration was cleared by IrotRevoke\n");
+
+    /* the handle of a running object through irpcss_server_revoke */
+    Err = IrpcssRevokeRaw(Binding, CookieM, (IrpcssContextHandle *)&CtxtM);
+    ok(Err != S_OK, "irpcss_server_revoke with the handle of a running object returned 0x%08lx\n", Err);
+    ok(CtxtM != NULL, "the handle of the running object was cleared by irpcss_server_revoke\n");
+
+    /* both registrations are still there and are revoked through their own handles */
+    ok(pIsRunning(&Moniker) == S_OK, "the running object is gone after the foreign revoke\n");
+    ok(ClassIsRegistered(Binding, &Clsid), "the class is gone after the foreign revoke\n");
+    if (CtxtM)
+    {
+        hr = pRevoke(CookieM, &CtxtM, &Obj, &Mk);
+        ok(hr == S_OK, "revoke of the running object: 0x%08lx\n", hr);
+    }
+    if (CtxtX)
+    {
+        hr = irpcss_server_revoke(Binding, CookieX, &CtxtX);
+        ok(hr == S_OK, "revoke of the class: 0x%08lx\n", hr);
+    }
+    ok(pIsRunning(&Moniker) == S_FALSE, "the running object is still there after its revoke\n");
+    ok(!ClassIsRegistered(Binding, &Clsid), "the class is still there after its revoke\n");
+
+done:
+    RpcBindingFree(&Binding);
+}
+
 START_TEST(RpcssRevoke)
 {
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     TestRot();
     TestClasses();
+    TestCrossInterface();
     CoUninitialize();
 }
