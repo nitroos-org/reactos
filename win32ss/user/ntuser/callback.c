@@ -340,6 +340,15 @@ co_IntCallSentMessageCallback(SENDASYNCPROC CompletionCallback,
    return;
 }
 
+/* The result of a message whose window procedure could not be called (no callback buffer, an unreadable lParam
+   buffer, a failed callback): the value that fails the message. -1 fails WM_CREATE; any other message gets 0, the
+   result of a failed SendMessage: 0 fails WM_NCCREATE, is no text for WM_GETTEXT, no WVR_ flags for WM_NCCALCSIZE */
+static LRESULT
+IntWndProcNotCalledResult(UINT Message)
+{
+   return (Message == WM_CREATE) ? (LRESULT)-1 : 0;
+}
+
 LRESULT APIENTRY
 co_IntCallWindowProc(WNDPROC Proc,
                      BOOLEAN IsAnsiProc,
@@ -372,7 +381,7 @@ co_IntCallWindowProc(WNDPROC Proc,
       if (NULL == Arguments)
       {
          ERR("Unable to allocate buffer for window proc callback\n");
-         return -1;
+         return IntWndProcNotCalledResult(Message);
       }
       /* SECURITY: on the same-thread send path lParam can be a raw user pointer
          (PackParam leaves non-packed MsgMemory messages pointing at user memory);
@@ -386,7 +395,7 @@ co_IntCallWindowProc(WNDPROC Proc,
       {
          ERR("co_IntCallWindowProc: bad lParam buffer, Message %u\n", Message);
          IntCbFreeMemory(Arguments);
-         _SEH2_YIELD(return -1);
+         _SEH2_YIELD(return IntWndProcNotCalledResult(Message));
       }
       _SEH2_END;
 
@@ -402,7 +411,7 @@ co_IntCallWindowProc(WNDPROC Proc,
          {
             BigBuffer = NULL;
             IntCbFreeMemory(Arguments);
-            return -1;
+            return IntWndProcNotCalledResult(Message);
          }
          RtlCopyMemory(BigBuffer, (char *) Arguments + sizeof(WINDOWPROC_CALLBACK_ARGUMENTS), lParamBufferSize);
          ArgumentLength = sizeof(WINDOWPROC_CALLBACK_ARGUMENTS);
@@ -443,7 +452,9 @@ co_IntCallWindowProc(WNDPROC Proc,
       if (lParamBufferSize != -1)
          IntCbFreeMemory(Arguments);
       UserEnterCo();
-      return 0;
+      /* The thread's callback window goes back to the one before this call, as after a callback that worked */
+      IntRestoreTebWndCallback(Wnd, pWnd, pActCtx);
+      return IntWndProcNotCalledResult(Message);
    }
 
    _SEH2_TRY
@@ -480,7 +491,7 @@ co_IntCallWindowProc(WNDPROC Proc,
       {
          IntCbFreeMemory(Arguments);
       }
-      return -1;
+      return IntWndProcNotCalledResult(Message);
    }
    Result = Arguments->Result;
 

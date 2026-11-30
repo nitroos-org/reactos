@@ -22,6 +22,7 @@ list(APPEND SOURCE
     CreateDialog.c
     CreateIconFromResourceEx.c
     CreateWindowEx.c
+    DdeDataWithoutHandle.c
     DeferWindowPos.c
     DestroyCursorIcon.c
     DestroyCurrentCursor.c
@@ -197,6 +198,7 @@ list(APPEND SOURCE
     WindowStationLeak.c
     WmPrint.c
     WndProc.c
+    WndProcCallbackFailure.c
     PhysicalCoords.c
     DialogDpiBehavior.c
     GetIconInfoEx.c

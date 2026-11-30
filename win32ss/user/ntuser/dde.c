@@ -254,12 +254,16 @@ IntDdePostMessageHook(
 
       TRACE("DDE Post size %d 0x%x\n",size, Msg);
 
+      /* A bitmap or palette handle in the data goes to the receiving process. A post can come without data: a
+         WM_DDE_DATA of a warm link has no data handle, and user32 sends none when it could not pack the data; a
+         block too short for a handle has no handle either */
       switch(Msg)
       {
           case WM_DDE_POKE:
           {
               DDEPOKE *pddePoke = Buffer;
-              NT_ASSERT(pddePoke != NULL);
+              if (!pddePoke || size < (int)(FIELD_OFFSET(DDEPOKE, Value) + sizeof(HGDIOBJ)))
+                  break;
               switch(pddePoke->cfFormat)
               {
                  case CF_BITMAP:
@@ -275,7 +279,8 @@ IntDdePostMessageHook(
           case WM_DDE_DATA:
           {
               DDEDATA *pddeData2 = Buffer;
-              NT_ASSERT(pddeData2 != NULL);
+              if (!pddeData2 || size < (int)(FIELD_OFFSET(DDEDATA, Value) + sizeof(HGDIOBJ)))
+                  break;
               switch(pddeData2->cfFormat)
               {
                  case CF_BITMAP:

@@ -49,6 +49,7 @@ extern void func_ChangeDisplaySettings(void);
 extern void func_CreateDialog(void);
 extern void func_CreateIconFromResourceEx(void);
 extern void func_CreateWindowEx(void);
+extern void func_DdeDataWithoutHandle(void);
 extern void func_DeferWindowPos(void);
 extern void func_DestroyCursorIcon(void);
 extern void func_DestroyCurrentCursor(void);
@@ -226,6 +227,7 @@ extern void func_XprocMessages(void);
 extern void func_WindowStationLeak(void);
 extern void func_WmPrint(void);
 extern void func_WndProc(void);
+extern void func_WndProcCallbackFailure(void);
 extern void func_Win8User(void);
 extern void func_PhysicalCoords(void);
 extern void func_DialogDpiBehavior(void);
@@ -291,6 +293,7 @@ const struct test winetest_testlist[] =
     { "CreateDialog", func_CreateDialog },
     { "CreateIconFromResourceEx", func_CreateIconFromResourceEx },
     { "CreateWindowEx", func_CreateWindowEx },
+    { "DdeDataWithoutHandle", func_DdeDataWithoutHandle },
     { "DeferWindowPos", func_DeferWindowPos },
     { "DestroyCursorIcon", func_DestroyCursorIcon },
     { "DestroyCurrentCursor", func_DestroyCurrentCursor },
@@ -482,6 +485,7 @@ const struct test winetest_testlist[] =
     { "WindowStationLeak", func_WindowStationLeak },
     { "WmPrint", func_WmPrint },
     { "WndProc", func_WndProc },
+    { "WndProcCallbackFailure", func_WndProcCallbackFailure },
     { "wsprintfApi", func_wsprintfApi },
     { 0, 0 }
 };
