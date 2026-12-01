@@ -285,6 +285,24 @@ WINAPI
 LsarClose(
     LSAPR_HANDLE *ObjectHandle);
 
+/*
+ * The handle check of every lookup call that takes a policy handle: the handle must be a policy
+ * handle (another kind of object: STATUS_INVALID_HANDLE) that was granted POLICY_LOOKUP_NAMES
+ * (STATUS_ACCESS_DENIED). Measured on the Windows reference for a secret handle and for a policy
+ * handle without the right; account and trusted-domain handles are refused by kind as well.
+ */
+static
+NTSTATUS
+LsarpValidateLookupHandle(
+    LSAPR_HANDLE PolicyHandle)
+{
+    return LsapValidateDbObject(PolicyHandle,
+                                LsaDbPolicyObject,
+                                POLICY_LOOKUP_NAMES,
+                                NULL);
+}
+
+
 /* Frees the SIDs and the array of a LSAPR_TRANSLATED_SIDS_EX2 that is not returned to the client */
 static
 VOID
@@ -1484,6 +1502,10 @@ LsarLookupNames(
     TranslatedSids->Sids = NULL;
     *ReferencedDomains = NULL;
 
+    Status = LsarpValidateLookupHandle(PolicyHandle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     if (Count == 0)
         return STATUS_NONE_MAPPED;
 
@@ -1557,9 +1579,15 @@ LsarLookupSids(
 
     /* FIXME: Fail, if there is an invalid SID in the SidEnumBuffer */
 
-    TranslatedNames->Entries = SidEnumBuffer->Entries;
+    TranslatedNames->Entries = 0;
     TranslatedNames->Names = NULL;
     *ReferencedDomains = NULL;
+
+    Status = LsarpValidateLookupHandle(PolicyHandle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    TranslatedNames->Entries = SidEnumBuffer->Entries;
 
     TranslatedNamesEx.Entries = SidEnumBuffer->Entries;
     TranslatedNamesEx.Names = NULL;
@@ -4562,9 +4590,15 @@ LsarLookupSids2(
           PolicyHandle, SidEnumBuffer, ReferencedDomains, TranslatedNames,
           LookupLevel, MappedCount, LookupOptions, ClientRevision);
 
-    TranslatedNames->Entries = SidEnumBuffer->Entries;
+    TranslatedNames->Entries = 0;
     TranslatedNames->Names = NULL;
     *ReferencedDomains = NULL;
+
+    Status = LsarpValidateLookupHandle(PolicyHandle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    TranslatedNames->Entries = SidEnumBuffer->Entries;
 
     /* FIXME: Fail, if there is an invalid SID in the SidEnumBuffer */
 
@@ -4605,6 +4639,10 @@ LsarLookupNames2(
     TranslatedSids->Entries = 0;
     TranslatedSids->Sids = NULL;
     *ReferencedDomains = NULL;
+
+    Status = LsarpValidateLookupHandle(PolicyHandle);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     if (Count == 0)
         return STATUS_NONE_MAPPED;
@@ -4796,6 +4834,10 @@ LsarLookupNames3(
     TranslatedSids->Sids = NULL;
     *ReferencedDomains = NULL;
 
+    Status = LsarpValidateLookupHandle(PolicyHandle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     if (Count == 0)
         return STATUS_NONE_MAPPED;
 
@@ -4925,6 +4967,8 @@ LsarLookupSids3(
     TranslatedNames->Entries = SidEnumBuffer->Entries;
     TranslatedNames->Names = NULL;
     *ReferencedDomains = NULL;
+
+    /* Takes no policy handle: nothing to judge here (see LsarLookupNames4) */
 
     /* FIXME: Fail, if there is an invalid SID in the SidEnumBuffer */
 
