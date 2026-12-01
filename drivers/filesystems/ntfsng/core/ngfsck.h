@@ -19,10 +19,13 @@ struct ngc_fsck_res {
 	unsigned int unmarked_records, marked_records;
 	unsigned long long unmarked_clusters, marked_clusters;
 	/*
-	 * The same name of the same record twice in one directory (an index split whose old block was not trimmed when nothing
-	 * replays it): not damage.  A repair removes the copy a lookup does not reach (NGC_FSCK_FIX, NGC_FSCK_DROP_DUPS).
+	 * Stale names: a directory index entry that names a record that does not exist, that was read and is not in use, that is
+	 * in use with another sequence number, or that is in use and has no such name (no $FILE_NAME with this directory and
+	 * this name).  Orphans: a file record in use that no directory entry names.  Both are counted in @fatal as well;
+	 * @dropped_entries stale names were removed and @reconnected orphans were entered again in the directory their own
+	 * $FILE_NAME names (NGC_FSCK_DROP_STALE).
 	 */
-	unsigned int dup_entries, dropped_dups;
+	unsigned int stale_entries, dropped_entries, orphans, reconnected;
 	char why[128];		/* the first fatal finding */
 };
 
@@ -31,7 +34,12 @@ struct ngc_fsck_res {
 #define NGC_FSCK_MARKS		2	/* set the bits of what is unmarked, leave the leaks */
 #define NGC_FSCK_DEFER_MARKS	4	/* count what is unmarked without repairing it and without calling it damage: the caller
 					   repairs it once the volume is writable (the mount-time check of the read-only pass) */
-#define NGC_FSCK_DROP_DUPS	8	/* remove the copies of duplicate names a lookup does not reach (NGC_FSCK_FIX does too) */
+#define NGC_FSCK_DROP_STALE	8	/* when every finding that damages the volume is a stale name or an orphan (see
+					   stale_entries), remove those index entries and reconnect the orphans; nothing else is
+					   repaired in that run (the caller checks again) */
+
+/* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
+#define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans)
 
 /* 0 when the check ran (r->fatal says whether the volume is damaged); a negative errno if it could not run. */
 int ngc_fsck(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_res *r);
