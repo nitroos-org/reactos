@@ -123,29 +123,6 @@ LsapTokenHoldsTcb(
 }
 
 
-/* Does the token of the client process hold SeTcbPrivilege? */
-static
-BOOL
-LsapProcessHoldsTcb(
-    _In_ HANDLE ProcessHandle)
-{
-    HANDLE TokenHandle;
-    BOOL Holds;
-    NTSTATUS Status;
-
-    Status = NtOpenProcessToken(ProcessHandle,
-                                TOKEN_QUERY,
-                                &TokenHandle);
-    if (!NT_SUCCESS(Status))
-        return FALSE;
-
-    Holds = LsapTokenHoldsTcb(TokenHandle);
-    NtClose(TokenHandle);
-
-    return Holds;
-}
-
-
 static
 BOOL
 LsapIsTrustedClient(
@@ -206,6 +183,16 @@ done:
 }
 
 
+/* Does the identity of the client of the request in progress hold SeTcbPrivilege (see LsapIsTrustedClient)? */
+BOOL
+LsapIsRequestClientTrusted(
+    _In_ PLSAP_LOGON_CONTEXT LogonContext)
+{
+    return LsapIsTrustedClient(LogonContext->ClientProcessHandle,
+                               &LogonContext->RequestClientId);
+}
+
+
 static NTSTATUS
 LsapCheckLogonProcess(PLSA_API_MSG RequestMsg,
                       PLSAP_LOGON_CONTEXT *LogonContext)
@@ -263,14 +250,14 @@ LsapCheckLogonProcess(PLSA_API_MSG RequestMsg,
             Context->TrustedCaller = LsapIsTrustedClient(ProcessHandle, &RequestMsg->h.ClientId);
 
             /*
-             * LsaRegisterLogonProcess is for callers that hold SeTcbPrivilege. A caller whose identity does
-             * not hold it, in a process that does not hold it either, is refused: the connection fails with
-             * STATUS_PORT_CONNECTION_REFUSED (as on Windows 10, where a process without the privilege is
-             * refused whatever its thread impersonates). Such a caller uses LsaConnectUntrusted.
-             * A thread of a process that holds the privilege but impersonates an identity that does not is
-             * still accepted as an untrusted client.
+             * LsaRegisterLogonProcess is for callers whose identity holds SeTcbPrivilege: the token the
+             * calling thread impersonates, else that of its process. A caller whose identity does not hold
+             * it is refused, whatever its process holds: the connection fails with
+             * STATUS_PORT_CONNECTION_REFUSED (measured on Windows Server 2022: a thread of a SYSTEM process
+             * that impersonates a plain user is refused, as is a process without the privilege). Such a
+             * caller uses LsaConnectUntrusted.
              */
-            if (!Context->TrustedCaller && !LsapProcessHoldsTcb(ProcessHandle))
+            if (!Context->TrustedCaller)
             {
                 TRACE("Logon process refused: the client does not hold SeTcbPrivilege\n");
                 NtClose(ProcessHandle);

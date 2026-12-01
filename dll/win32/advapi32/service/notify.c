@@ -586,10 +586,12 @@ NotifyRpcClose(SC_NOTIFY_RPC_HANDLE hNotify)
     RpcEndExcept;
 }
 
-/* Puts a registration in the list and starts the worker when it is not running. Takes the handle and the thread handle. */
+/* Puts a registration in the list and starts the worker when it is not running. Takes the handle and the thread handle.
+   bExclusive: the handle takes one pending registration only (a manager handle: a second one gets
+   ERROR_ALREADY_REGISTERED, measured on Windows Server 2022). */
 static DWORD
 NotifyAddReg(SC_HANDLE hService, DWORD dwMask, DWORD dwSeen, HANDLE hThread, PSERVICE_NOTIFY_2W Notify,
-             SC_NOTIFY_RPC_HANDLE hNotify)
+             SC_NOTIFY_RPC_HANDLE hNotify, BOOL bExclusive)
 {
     SVC_NOTIFY_REG *Reg;
     DWORD dwError;
@@ -612,6 +614,22 @@ NotifyAddReg(SC_HANDLE hService, DWORD dwMask, DWORD dwSeen, HANDLE hThread, PSE
     Reg->hNotify = hNotify;
 
     NotifyLock();
+    if (bExclusive)
+    {
+        SVC_NOTIFY_REG *Other;
+
+        for (Other = g_NotifyList; Other != NULL; Other = Other->Next)
+        {
+            if (Other->hService == hService)
+            {
+                NotifyUnlock();
+                CloseHandle(hThread);
+                NotifyRpcClose(hNotify);
+                HeapFree(GetProcessHeap(), 0, Reg);
+                return ERROR_ALREADY_REGISTERED;
+            }
+        }
+    }
     Reg->Next = g_NotifyList;
     g_NotifyList = Reg;
     if (!g_NotifyWorker)
@@ -660,7 +678,7 @@ NotifyRegisterScm(SC_HANDLE hScm, DWORD dwMask, PSERVICE_NOTIFY_2W Notify)
     }
 
     Notify->dwNotificationStatus = ERROR_SUCCESS;
-    return NotifyAddReg(hScm, dwMask, 0, hThread, Notify, hNotify);
+    return NotifyAddReg(hScm, dwMask, 0, hThread, Notify, hNotify, TRUE);
 }
 
 static DWORD
@@ -694,7 +712,11 @@ NotifyServiceStatusChange(SC_HANDLE hService,
 
         if (dwError == ERROR_INVALID_HANDLE && (dwNotifyMask & ~NOTIFY_SCM_MASK) == 0)
         {
-            /* The handle of the service control manager, asking for created/deleted services */
+            /* The handle of the service control manager, asking for created/deleted services. Only the second version
+               of the structure is taken here: version 1 gets ERROR_INVALID_PARAMETER whatever the rights of the handle
+               (measured on Windows Server 2022) */
+            if (Notify->dwVersion != SERVICE_NOTIFY_STATUS_CHANGE_2)
+                return ERROR_INVALID_PARAMETER;
             dwError = NotifyRegisterScm(hService, dwNotifyMask, Notify);
             return dwError;
         }
@@ -753,7 +775,7 @@ NotifyServiceStatusChange(SC_HANDLE hService,
         NotifyUnlock();
     }
 
-    return NotifyAddReg(hService, dwNotifyMask, Status.dwCurrentState, hThread, Notify, hNotify);
+    return NotifyAddReg(hService, dwNotifyMask, Status.dwCurrentState, hThread, Notify, hNotify, FALSE);
 }
 
 

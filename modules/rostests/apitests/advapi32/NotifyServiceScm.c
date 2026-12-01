@@ -326,6 +326,101 @@ cleanup:
     CloseServiceHandle(hCreate);
 }
 
+/*
+ * Measured on Windows Server 2022 (10.0.20348.587) on an existing stopped service, manager handles opened with
+ * SC_MANAGER_CONNECT (1), SC_MANAGER_ENUMERATE_SERVICE (4), 5 and SC_MANAGER_ALL_ACCESS, masks CREATED (0x80), DELETED (0x100)
+ * and both (0x180): dwVersion 1 on a manager handle returns 87 (ERROR_INVALID_PARAMETER) in every combination, also when the
+ * handle lacks the right (the version is judged before the right); dwVersion 2 returns 0, or 5 for CONNECT only. A second
+ * registration (the other mask) on a manager handle that already has one returns 1242 (ERROR_ALREADY_REGISTERED).
+ * Not measured: a second registration with the SAME mask, and a new one after the first has fired.
+ */
+static VOID
+TestManagerHandle(SC_HANDLE hScm, DWORD (WINAPI *pW)(SC_HANDLE, DWORD, SERVICE_NOTIFYW *))
+{
+    static const DWORD Rights[] = { SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE, SC_MANAGER_ALL_ACCESS };
+    static const DWORD Masks[] = { SERVICE_NOTIFY_CREATED, SERVICE_NOTIFY_DELETED, SERVICE_NOTIFY_CREATED | SERVICE_NOTIFY_DELETED };
+    SC_HANDLE hMgr, hMgr2;
+    SERVICE_NOTIFYW Notify, Second;
+    CHAR Name[64];
+    SC_HANDLE hCreated;
+    DWORD Err, Expected;
+    int i, j;
+
+    for (i = 0; i < (int)RTL_NUMBER_OF(Rights); i++)
+    {
+        for (j = 0; j < (int)RTL_NUMBER_OF(Masks); j++)
+        {
+            hMgr = OpenSCManagerW(NULL, NULL, Rights[i]);
+            ok(hMgr != NULL, "OpenSCManager(0x%lx) failed with %lu\n", Rights[i], GetLastError());
+            if (!hMgr)
+                continue;
+
+            memset(&Notify, 0, sizeof(Notify));
+            Notify.dwVersion = SERVICE_NOTIFY_STATUS_CHANGE_1;
+            Notify.pfnNotifyCallback = NotifyCallback;
+            Err = pW(hMgr, Masks[j], &Notify);
+            ok(Err == ERROR_INVALID_PARAMETER, "manager 0x%lx mask 0x%lx dwVersion 1: returned %lu, expected 87\n", Rights[i], Masks[j], Err);
+
+            memset(&Notify, 0, sizeof(Notify));
+            Notify.dwVersion = SERVICE_NOTIFY_STATUS_CHANGE_2;
+            Notify.pfnNotifyCallback = NotifyCallback;
+            Expected = (Rights[i] & SC_MANAGER_ENUMERATE_SERVICE) ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+            Err = pW(hMgr, Masks[j], &Notify);
+            ok(Err == Expected, "manager 0x%lx mask 0x%lx dwVersion 2: returned %lu, expected %lu\n", Rights[i], Masks[j], Err, Expected);
+
+            CloseServiceHandle(hMgr);
+        }
+    }
+
+    /* a second registration on the handle; the first one keeps working and the handle gives its place back when it is closed */
+    hMgr = OpenSCManagerW(NULL, NULL, SC_MANAGER_ENUMERATE_SERVICE);
+    ok(hMgr != NULL, "OpenSCManager failed with %lu\n", GetLastError());
+    if (!hMgr)
+        return;
+    memset(&Notify, 0, sizeof(Notify));
+    Notify.dwVersion = SERVICE_NOTIFY_STATUS_CHANGE_2;
+    Notify.pfnNotifyCallback = NotifyCallback;
+    memset(&Second, 0, sizeof(Second));
+    Second.dwVersion = SERVICE_NOTIFY_STATUS_CHANGE_2;
+    Second.pfnNotifyCallback = NotifyCallback;
+
+    s_Hits = 0;
+    Err = pW(hMgr, SERVICE_NOTIFY_CREATED, &Notify);
+    ok(Err == ERROR_SUCCESS, "first registration on the manager handle returned %lu\n", Err);
+    if (Err == ERROR_SUCCESS)
+    {
+        Err = pW(hMgr, SERVICE_NOTIFY_DELETED, &Second);
+        ok(Err == ERROR_ALREADY_REGISTERED, "second registration on a manager handle returned %lu, expected 1242\n", Err);
+
+        StringCbPrintfA(Name, sizeof(Name), "RosNscD%lu", GetTickCount());
+        hCreated = MakeService(hScm, Name, FALSE);
+        ok(hCreated != NULL, "CreateService failed with %lu\n", GetLastError());
+        ok(PumpFor(10000, 1) == 1, "no notification for a created service after the second registration was refused (hits %ld)\n", s_Hits);
+        ok(Notify.dwNotificationStatus == ERROR_SUCCESS, "status %lu\n", Notify.dwNotificationStatus);
+        if (Notify.dwNotificationTriggered != 0 && Notify.pszServiceNames != NULL)
+            LocalFree(Notify.pszServiceNames);
+        if (hCreated)
+        {
+            DeleteService(hCreated);
+            CloseServiceHandle(hCreated);
+        }
+    }
+    CloseServiceHandle(hMgr);
+
+    /* another handle is a place of its own, and a closed handle left nothing behind */
+    hMgr2 = OpenSCManagerW(NULL, NULL, SC_MANAGER_ENUMERATE_SERVICE);
+    ok(hMgr2 != NULL, "OpenSCManager failed with %lu\n", GetLastError());
+    if (hMgr2)
+    {
+        memset(&Second, 0, sizeof(Second));
+        Second.dwVersion = SERVICE_NOTIFY_STATUS_CHANGE_2;
+        Second.pfnNotifyCallback = NotifyCallback;
+        Err = pW(hMgr2, SERVICE_NOTIFY_DELETED, &Second);
+        ok(Err == ERROR_SUCCESS, "registration on a new manager handle returned %lu\n", Err);
+        CloseServiceHandle(hMgr2);
+    }
+}
+
 START_TEST(NotifyServiceScm)
 {
     DWORD (WINAPI *pW)(SC_HANDLE, DWORD, SERVICE_NOTIFYW *);
@@ -430,6 +525,7 @@ START_TEST(NotifyServiceScm)
 
     TestLimits(hScm, pW);
     TestForeignHandles(hScm);
+    TestManagerHandle(hScm, pW);
 
 done:
     if (hOther)

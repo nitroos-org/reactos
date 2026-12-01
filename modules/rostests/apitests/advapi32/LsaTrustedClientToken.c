@@ -6,8 +6,9 @@
  *              impersonates nobody. A thread token the LSA cannot open (it impersonates at the anonymous level, or its
  *              DACL denies SYSTEM) must not make the process token decide.
  *              The rows run in a service of LocalSystem (a process that holds SeTcbPrivilege) whose threads impersonate
- *              a plain user. A trusted logon process gets an impersonation token from an S4U logon, any other client an
- *              identification token: that is what shows the decision of the port.
+ *              a plain user. A caller whose identity holds the privilege gets an impersonation token from an S4U logon,
+ *              any other caller an identification token, and only the former may register as a logon process: that is
+ *              what shows the decision of the port.
  *              The same cases in the calling process (an administrator, without SeTcbPrivilege): LsaRegisterLogonProcess
  *              is refused, LsaConnectUntrusted works, and LogonUser still works for such a caller.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
@@ -77,16 +78,17 @@ typedef struct
 /*
  * THE EXPECTED VALUES (the only place): for the thread of a trusted (SeTcbPrivilege) process in each case, the status
  * of LsaRegisterLogonProcess and LsaConnectUntrusted and the impersonation level of the token that an S4U logon over
- * that connection returns (SecurityImpersonation = 2 for a trusted logon process, SecurityIdentification = 1 for any other
- * client). They are the design of this test: the identity that counts is the one of the thread, an identity that cannot
- * be read is not trusted.
+ * that connection returns (SecurityImpersonation = 2, SecurityIdentification = 1; 0: no logon was made).
  *
+ * Measured on Windows Server 2022 (10.0.20348.587, this program as it is, 64-bit and 32-bit alike, 30 tests): the
+ * identity of the calling thread counts, not its process. A thread that impersonates a plain user, also one whose token
+ * denies SYSTEM, is refused by LsaRegisterLogonProcess with STATUS_PORT_CONNECTION_REFUSED although its process holds
+ * SeTcbPrivilege; LsaConnectUntrusted works for it and an S4U logon over it gives an identification token. A thread that
+ * impersonates nobody (the SYSTEM service itself) registers, and its S4U token has the impersonation level 2 over
+ * LsaRegisterLogonProcess and also over LsaConnectUntrusted.
  * Measured on Windows 10 22H2 (a process of SYSTEM, its thread impersonating copies of its own token): the anonymous
  * level is refused with STATUS_BAD_IMPERSONATION_LEVEL by LsaRegisterLogonProcess and STATUS_CANT_OPEN_ANONYMOUS by
- * LsaConnectUntrusted. Not measured on Windows (verify on the Windows reference: this test as it is, run as an
- * administrator, prints the rows): a thread of a SYSTEM process that impersonates a plain user (CASE_USER), and the
- * user token whose DACL denies SYSTEM (CASE_USER_NODACL; Windows trusts a copy of the SYSTEM token that denies SYSTEM,
- * which this design does not). Their rows here are the design: the client is accepted, as an untrusted one.
+ * LsaConnectUntrusted.
  */
 static const struct
 {
@@ -94,10 +96,10 @@ static const struct
     LONG Level[VIA_COUNT];
 } Expected[CASE_COUNT] =
 {
-    /* CASE_NONE        */ { { STATUS_SUCCESS, STATUS_SUCCESS }, { 2, 1 } },
-    /* CASE_USER        */ { { STATUS_SUCCESS, STATUS_SUCCESS }, { 1, 1 } },
+    /* CASE_NONE        */ { { STATUS_SUCCESS, STATUS_SUCCESS }, { 2, 2 } },
+    /* CASE_USER        */ { { STATUS_PORT_CONNECTION_REFUSED, STATUS_SUCCESS }, { 0, 1 } },
     /* CASE_USER_ANON   */ { { STATUS_BAD_IMPERSONATION_LEVEL, STATUS_CANT_OPEN_ANONYMOUS }, { 0, 0 } },
-    /* CASE_USER_NODACL */ { { STATUS_SUCCESS, STATUS_SUCCESS }, { 1, 1 } },
+    /* CASE_USER_NODACL */ { { STATUS_PORT_CONNECTION_REFUSED, STATUS_SUCCESS }, { 0, 1 } },
 };
 
 /*
