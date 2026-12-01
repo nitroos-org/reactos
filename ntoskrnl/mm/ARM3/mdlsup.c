@@ -1411,10 +1411,21 @@ MmProbeAndLockPages(IN PMDL Mdl,
                 }
 
                 //
-                // Fail, since we won't allow this
+                // A write-watched page that was armed again since it was probed (by a
+                // reset, or by a read fault after it was trimmed) is marked and made
+                // writable here, under the working set lock: faulting it with the lock
+                // released could lose the page to the next reset every time
                 //
-                Status = STATUS_ACCESS_VIOLATION;
-                goto CleanupWithLock;
+                if (UsePfnLock ||
+                    !MI_PROCESS_HAS_WRITE_WATCH(CurrentProcess) ||
+                    !MiWriteWatchWriteFault(MiPteToAddress(PointerPte), PointerPte))
+                {
+                    //
+                    // Fail, since we won't allow this
+                    //
+                    Status = STATUS_ACCESS_VIOLATION;
+                    goto CleanupWithLock;
+                }
             }
         }
 

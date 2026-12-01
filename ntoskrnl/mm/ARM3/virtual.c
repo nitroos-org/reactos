@@ -3788,7 +3788,8 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                 else
                 {
                     /* The TB is flushed with the list; OriginalPte.Protection is
-                       stored by MiFlushTbAndCapture under the PFN lock (F4) */
+                       stored by MiFlushTbAndCapture under the PFN lock (F4). A page of a
+                       write watch allocation is written armed (MiWriteWatchArmVadPte) */
                     MiFlushTbAndCapture(Vad,
                                         PointerPte,
                                         ProtectionMask,
@@ -5664,6 +5665,11 @@ NtGetWriteWatch(IN HANDLE ProcessHandle,
     PAGED_CODE();
 
     //
+    // Only the reset flag exists
+    //
+    if (Flags & ~WRITE_WATCH_FLAG_RESET) return STATUS_INVALID_PARAMETER_2;
+
+    //
     // Check if we came from user mode
     //
     if (PreviousMode != KernelMode)
@@ -5779,39 +5785,82 @@ NtGetWriteWatch(IN HANDLE ProcessHandle,
     }
 
     //
-    // Oops :(
+    // Collect the pages written, a batch at a time, in the address space of the target
     //
-    UNIMPLEMENTED;
+    {
+        PVOID Batch[128];
+        ULONG_PTR Total = 0, Cursor, Last;
+        KAPC_STATE ApcState;
+
+        Cursor = (ULONG_PTR)PAGE_ALIGN(BaseAddress);
+        Last = (ULONG_PTR)PAGE_ALIGN(EndAddress);
+        Status = STATUS_SUCCESS;
+
+        while (Total < CapturedEntryCount)
+        {
+            ULONG_PTR Found = min(CapturedEntryCount - Total, RTL_NUMBER_OF(Batch));
+            ULONG_PTR Next;
+
+            /* Attached only while the pages are looked at: the caller's array is in its own address space */
+            BOOLEAN Attached = FALSE;
+
+            if (Process != PsGetCurrentProcess())
+            {
+                KeStackAttachProcess(&Process->Pcb, &ApcState);
+                Attached = TRUE;
+            }
+            Status = MiQueryWriteWatch(Process,
+                                       (Flags & WRITE_WATCH_FLAG_RESET) != 0,
+                                       Cursor,
+                                       Last,
+                                       Batch,
+                                       &Found,
+                                       &Next);
+            if (Attached) KeUnstackDetachProcess(&ApcState);
+            if (!NT_SUCCESS(Status)) break;
+
+            if (Found != 0)
+            {
+                _SEH2_TRY
+                {
+                    RtlCopyMemory(&UserAddressArray[Total], Batch, Found * sizeof(PVOID));
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+                if (!NT_SUCCESS(Status)) break;
+            }
+
+            Total += Found;
+
+            /* Fewer than asked for: the end of the range */
+            if (Next > Last || Next <= Cursor) break;
+            Cursor = Next;
+        }
+
+        if (NT_SUCCESS(Status))
+        {
+            _SEH2_TRY
+            {
+                *EntriesInUserAddressArray = Total;
+                *Granularity = PAGE_SIZE;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+        }
+    }
 
     //
     // Dereference if needed
     //
     if (ProcessHandle != NtCurrentProcess()) ObDereferenceObject(Process);
 
-    //
-    // Enter SEH to return data
-    //
-    _SEH2_TRY
-    {
-        //
-        // Return data to user
-        //
-        *EntriesInUserAddressArray = 0;
-        *Granularity = PAGE_SIZE;
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        //
-        // Get exception code
-        //
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
-
-    //
-    // Return success
-    //
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 /*
@@ -5883,19 +5932,29 @@ NtResetWriteWatch(IN HANDLE ProcessHandle,
     }
 
     //
-    // Oops :(
+    // Forget the writes of the range, in the address space of the target
     //
-    UNIMPLEMENTED;
+    {
+        KAPC_STATE ApcState;
+        BOOLEAN Attached = FALSE;
+
+        if (Process != PsGetCurrentProcess())
+        {
+            KeStackAttachProcess(&Process->Pcb, &ApcState);
+            Attached = TRUE;
+        }
+        Status = MiResetWriteWatch(Process,
+                                   (ULONG_PTR)PAGE_ALIGN(BaseAddress),
+                                   (ULONG_PTR)PAGE_ALIGN(EndAddress));
+        if (Attached) KeUnstackDetachProcess(&ApcState);
+    }
 
     //
     // Dereference if needed
     //
     if (ProcessHandle != NtCurrentProcess()) ObDereferenceObject(Process);
 
-    //
-    // Return success
-    //
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 NTSTATUS
@@ -6138,6 +6197,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     ULONG ProtectionMask, GrowthRounds = 0;
     SIZE_T QuotaCharge = 0, QuotaFree = 0;
     SIZE_T CommitPages = 0;
+    SIZE_T VadSize = sizeof(MMVAD_LONG);
     BOOLEAN Attached = FALSE, ChangeProtection = FALSE, QuotaCharged = FALSE;
     MMPTE TempPte;
     PMMPTE PointerPte, LastPte;
@@ -6377,9 +6437,10 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
         Status = STATUS_INVALID_PARAMETER;
         goto FailPathNoLock;
     }
-    if ((AllocationType & MEM_WRITE_WATCH) == MEM_WRITE_WATCH)
+    if ((AllocationType & MEM_WRITE_WATCH) &&
+        (AllocationType & (MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER)))
     {
-        DPRINT1("MEM_WRITE_WATCH not supported\n");
+        DPRINT1("MEM_WRITE_WATCH does not go with a placeholder\n");
         Status = STATUS_INVALID_PARAMETER;
         goto FailPathNoLock;
     }
@@ -6561,7 +6622,20 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
         //
         // Allocate and initialize the VAD
         //
-        Vad = ExAllocatePoolWithTag(NonPagedPool, sizeof(MMVAD_LONG), 'SdaV');
+        if (AllocationType & MEM_WRITE_WATCH)
+        {
+            /* The write watch table follows the VAD in its allocation */
+            if (!MiWriteWatchIsSupported(PRegionSize))
+            {
+                DPRINT1("MEM_WRITE_WATCH is not supported for this region\n");
+                Status = STATUS_INVALID_PARAMETER;
+                goto FailPathNoLock;
+            }
+            /* The VAD may cover up to a granule more than the size asked for */
+            VadSize = MiWriteWatchVadSize((PRegionSize + MM_VIRTMEM_GRANULARITY) >> PAGE_SHIFT);
+        }
+
+        Vad = ExAllocatePoolWithTag(NonPagedPool, VadSize, 'SdaV');
         if (Vad == NULL)
         {
             DPRINT1("Failed to allocate a VAD!\n");
@@ -6569,7 +6643,18 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
             goto FailPathNoLock;
         }
 
-        RtlZeroMemory(Vad, sizeof(MMVAD_LONG));
+        RtlZeroMemory(Vad, VadSize);
+        if (AllocationType & MEM_WRITE_WATCH)
+        {
+            /* The table is charged to the process with the VAD */
+            Status = MiWriteWatchInitializeVad(Vad, (PRegionSize + MM_VIRTMEM_GRANULARITY) >> PAGE_SHIFT, Process);
+            if (!NT_SUCCESS(Status))
+            {
+                ExFreePoolWithTag(Vad, 'SdaV');
+                Status = STATUS_QUOTA_EXCEEDED;
+                goto FailPathNoLock;
+            }
+        }
         if (AllocationType & MEM_COMMIT) Vad->u.VadFlags.MemCommit = 1;
         Vad->u.VadFlags.Protection = ProtectionMask;
         Vad->u.VadFlags.PrivateMemory = 1;
@@ -6588,6 +6673,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
             if (!MiChargeCommitWithGrowthEx(CommitPages, MI_VAD_COMMIT_TIER(Vad)))
             {
                 DPRINT1("Commit limit reached for %Iu pages\n", CommitPages);
+                MiWriteWatchFreeVad(Vad);
                 ExFreePoolWithTag(Vad, 'SdaV');
                 Status = STATUS_COMMITMENT_LIMIT;
                 goto FailPathNoLock;
@@ -6611,6 +6697,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
             if (MI_IS_PAGER_COMMIT_VAD(Vad))
                 MiReturnPrivateCommitCredit(CommitPages);
             MiReturnCommit(CommitPages);
+            MiWriteWatchFreeVad(Vad);
             ExFreePoolWithTag(Vad, 'SdaV');
             goto FailPathNoLock;
         }
@@ -7751,6 +7838,7 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                                                                 Vad,
                                                                 Process);
                     Vad->u.VadFlags.CommitCharge -= CommitReduction;
+                    MiWriteWatchReleaseHead(Vad, (EndingAddress + 1) >> PAGE_SHIFT);
                     Vad->StartingVpn = (EndingAddress + 1) >> PAGE_SHIFT;
 
                     //
@@ -7793,7 +7881,12 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                     // split the VAD into two new VADs and compute the commit
                     // charges for each of them, and reinsert new charges.
                     //
-                    NewVad = ExAllocatePoolZero(NonPagedPool, sizeof(MMVAD_LONG), 'SdaV');
+                    /* The part after the hole of a write watch allocation keeps a table of its own */
+                    NewVad = ExAllocatePoolZero(NonPagedPool,
+                                                MiWriteWatchIsVad(Vad) ?
+                                                MiWriteWatchVadSize(Vad->EndingVpn - ((EndingAddress + 1) >> PAGE_SHIFT) + 1) :
+                                                sizeof(MMVAD_LONG),
+                                                'SdaV');
                     if (NewVad == NULL)
                     {
                         DPRINT1("Failed to allocate a VAD!\n");
@@ -7810,6 +7903,20 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                         ExFreePoolWithTag(NewVad, 'SdaV');
                         Status = STATUS_QUOTA_EXCEEDED;
                         goto FailPath;
+                    }
+
+                    if (MiWriteWatchIsVad(Vad))
+                    {
+                        Status = MiWriteWatchInitializeVad(NewVad,
+                                                           Vad->EndingVpn - ((EndingAddress + 1) >> PAGE_SHIFT) + 1,
+                                                           Process);
+                        if (!NT_SUCCESS(Status))
+                        {
+                            PsReturnProcessNonPagedPoolQuota(Process, sizeof(MMVAD_LONG));
+                            ExFreePoolWithTag(NewVad, 'SdaV');
+                            Status = STATUS_QUOTA_EXCEEDED;
+                            goto FailPath;
+                        }
                     }
 
                     //
@@ -7840,6 +7947,9 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                     // Adjust the end of the original VAD (first chunk).
                     //
                     Vad->EndingVpn = (StartingAddress - 1) >> PAGE_SHIFT;
+
+                    /* The pages after the hole keep their write watch bits */
+                    if (MiWriteWatchIsVad(Vad)) MiWriteWatchSplitVad(Vad, NewVad);
 
                     //
                     // Now the addresses for both VADs are consistent,
@@ -7975,7 +8085,11 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
     // process.
     //
     MmUnlockAddressSpace(AddressSpace);
-    if (Vad) ExFreePool(Vad);
+    if (Vad)
+    {
+        MiWriteWatchFreeVad(Vad);
+        ExFreePool(Vad);
+    }
 WriteBack:
     if (Placeholder)
     {

@@ -1048,6 +1048,9 @@ MiResolveDemandZeroFault(IN PVOID Address,
     /* Set it dirty if it's a writable page */
     if (MI_IS_PAGE_WRITEABLE(&TempPte)) MI_MAKE_DIRTY_PAGE(&TempPte);
 
+    /* A page of a write watch allocation becomes valid armed */
+    MiWriteWatchArmNewPte(Address, PointerPte, &TempPte);
+
     /* Write it */
     MI_WRITE_VALID_PTE(PointerPte, TempPte);
 
@@ -1514,6 +1517,7 @@ MiResolvePageFileFault(_In_ BOOLEAN StoreInstruction,
         MiMarkPfnDirty(Pfn1);
         MiPagerCounters.CopiesDropped++;
     }
+    MiWriteWatchArmNewPte(FaultingAddress, PointerPte, &TempPte);
     MI_WRITE_VALID_PTE(PointerPte, TempPte);
     MiPagerCounters.InPageReads++;
 
@@ -1720,6 +1724,9 @@ MiResolveTransitionFault(IN BOOLEAN StoreInstruction,
         /* Make it clean */
         MI_MAKE_CLEAN_PAGE(&TempPte);
     }
+
+    /* A page of a write watch allocation becomes valid armed */
+    MiWriteWatchArmNewPte(FaultingAddress, PointerPte, &TempPte);
 
     /* Write the valid PTE */
     MI_WRITE_VALID_PTE(PointerPte, TempPte);
@@ -2393,6 +2400,7 @@ MmArmAccessFault(IN ULONG FaultCode,
     ULONG Color;
     BOOLEAN IsSessionAddress;
     BOOLEAN NeedZero;
+    BOOLEAN WatchProcess = FALSE;
     PMMPFN Pfn1;
     DPRINT("ARM3 FAULT AT: %p\n", Address);
 
@@ -2818,6 +2826,9 @@ UserFault:
     CurrentThread = PsGetCurrentThread();
     CurrentProcess = (PEPROCESS)CurrentThread->Tcb.ApcState.Process;
 
+    /* The process has memory allocated with MEM_WRITE_WATCH: the faults in it are looked at (writewatch.c) */
+    WatchProcess = (Address <= MM_HIGHEST_USER_ADDRESS) && MI_PROCESS_HAS_WRITE_WATCH(CurrentProcess);
+
     /* Lock the working set */
     MiLockProcessWorkingSet(CurrentProcess, CurrentThread);
 
@@ -3051,6 +3062,13 @@ UserFault:
             /* Is this a read-only PTE? */
             if (!MI_IS_PAGE_WRITEABLE(&TempPte))
             {
+                /* The page of a write watch allocation is armed: this is the write that is watched for */
+                if (WatchProcess && MiWriteWatchWriteFault(Address, PointerPte))
+                {
+                    MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
+                    return STATUS_SUCCESS;
+                }
+
                 /* Return the status */
                 MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
                 return STATUS_ACCESS_VIOLATION;
@@ -3116,6 +3134,10 @@ UserFault:
         else
             MiGetPfnEntry(PointerPte->u.Hard.PageFrameNumber)->CallSite = _ReturnAddress();
 #endif
+
+        /* A page of a write watch allocation is marked by a write and armed by a read */
+        if (WatchProcess)
+            MiWriteWatchAfterFault(Address, PointerPte, MI_IS_WRITE_ACCESS(FaultCode));
 
         /* Return the status */
         MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
@@ -3276,10 +3298,17 @@ UserFault:
             /* Write the dirty bit for writeable pages */
             if (MI_IS_PAGE_WRITEABLE(&TempPte)) MI_MAKE_DIRTY_PAGE(&TempPte);
 
+            /* A page of a write watch allocation becomes valid armed */
+            if (WatchProcess) MiWriteWatchArmNewPte(Address, PointerPte, &TempPte);
+
             /* And now write down the PTE, making the address valid */
             MI_WRITE_VALID_PTE(PointerPte, TempPte);
             Pfn1 = MI_PFN_ELEMENT(PageFrameIndex);
             ASSERT(Pfn1->u1.Event == NULL);
+
+            /* A page of a write watch allocation is marked by a write and armed by a read */
+            if (WatchProcess)
+                MiWriteWatchAfterFault(Address, PointerPte, MI_IS_WRITE_ACCESS(FaultCode));
 
             /* Demand zero */
             ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
@@ -3378,6 +3407,10 @@ UserFault:
                              TrapInformation,
                              Vad,
                              Mode);
+
+    /* The page the fault mapped, in a write watch allocation: marked by a write, armed by a read */
+    if (WatchProcess && NT_SUCCESS(Status))
+        MiWriteWatchAfterFault(Address, PointerPte, MI_IS_WRITE_ACCESS(FaultCode));
 
 ExitUser:
 

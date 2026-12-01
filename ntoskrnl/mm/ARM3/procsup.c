@@ -26,6 +26,34 @@ ULONG MmRotatingUniprocessorNumber = 0;
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+#if DBG
+/*
+ * Debug builds only, for the tests (kernel32_apitest WriteWatch): the TEBs and PEBs that a thread named MmDbgStaleVad
+ * makes get a VAD whose u4 points just behind it, as a pool block keeps it after it held a write watch VAD (the
+ * table pointer of the old allocation) when the code making the new VAD does not clear that field. No such VAD may
+ * be taken for a write watch VAD.
+ */
+static
+BOOLEAN
+MiDbgIsStaleVadThread(VOID)
+{
+    static const UNICODE_STRING Name = RTL_CONSTANT_STRING(L"MmDbgStaleVad");
+    PETHREAD Thread = PsGetCurrentThread();
+    BOOLEAN Match;
+
+    if (KeGetCurrentIrql() > APC_LEVEL)
+        return FALSE;
+
+    PspLockThreadSecurityShared(Thread);
+    Match = (Thread->ThreadName != NULL) && RtlEqualUnicodeString(Thread->ThreadName, &Name, FALSE);
+    PspUnlockThreadSecurityShared(Thread);
+
+    if (Match)
+        DPRINT1("MmDbgStaleVad: the new TEB or PEB VAD looks like a pool block a write watch VAD left\n");
+    return Match;
+}
+#endif
+
 NTSTATUS
 NTAPI
 MiCreatePebOrTeb(IN PEPROCESS Process,
@@ -57,6 +85,13 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
         Status = STATUS_NO_MEMORY;
         goto FailPath;
     }
+
+    /* Nothing of what the last VAD in this pool block left stays in this one */
+    RtlZeroMemory(Vad, sizeof(MMVAD_LONG));
+#if DBG
+    if (MiDbgIsStaleVadThread())
+        Vad->u4.Banked = (PUCHAR)Vad + sizeof(MMVAD_LONG);
+#endif
 
     /* Setup the primary flags with the size, and make it commited, private, RW */
     Vad->u.LongFlags = 0;
@@ -1115,6 +1150,9 @@ MiInsertSharedUserPageVad(
         goto FailPath;
     }
 
+    /* Nothing of what the last VAD in this pool block left stays in this one */
+    RtlZeroMemory(Vad, sizeof(MMVAD_LONG));
+
     /* Setup the primary flags with the size, and make it private, RO */
     Vad->u.LongFlags = 0;
     Vad->u.VadFlags.CommitCharge = 0;
@@ -1607,6 +1645,9 @@ MmCleanProcessAddressSpace(IN PEPROCESS Process)
             if (MI_IS_PAGER_COMMIT_VAD(Vad))
                 MiReturnPrivateCommitCredit(Vad->u.VadFlags.CommitCharge);
             MiReturnProcessCommit(Process, Vad->u.VadFlags.CommitCharge);
+
+            /* The write watch table of a VAD that has one */
+            MiWriteWatchFreeVad(Vad);
         }
 
         /* Free the VAD memory */
