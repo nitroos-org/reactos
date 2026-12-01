@@ -139,6 +139,19 @@ FUNC InternalDispatchException
     mov [rcx + EXCEPTION_RECORD_ExceptionInformation + HEX(70)], rax
 
     mov rax, [rbp + KTRAP_FRAME_Rip]
+
+    /* The exception address of an int3 is the int3 itself, one before the
+       address the CPU pushed (as on i386 and Windows). It is set here, once:
+       a record that user mode raises again for the second chance carries the
+       address it was given. Debug services keep the address after the int3. */
+    cmp dword ptr [rcx + EXCEPTION_RECORD_ExceptionCode], STATUS_BREAKPOINT
+    jne InternalDispatchExceptionAddressSet
+    test edx, edx
+    jz InternalDispatchExceptionAddressSet
+    cmp r9, BREAKPOINT_BREAK
+    jne InternalDispatchExceptionAddressSet
+    dec rax
+InternalDispatchExceptionAddressSet:
     mov [rcx + EXCEPTION_RECORD_ExceptionAddress], rax
     mov [rcx + EXCEPTION_RECORD_NumberParameters], edx
     mov [rcx + EXCEPTION_RECORD_ExceptionInformation + HEX(00)], r9
