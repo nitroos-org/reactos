@@ -93,6 +93,7 @@ struct ngc_vol {
 	unsigned int reconnected;       /* orphan records entered again in their directories on this mount, the same */
 	unsigned int replaced_iblocks;  /* lost index blocks written again empty on this mount, the same */
 	unsigned int rehomed;           /* orphans moved into \found.000 on this mount, the same */
+	unsigned int dups_removed;      /* duplicate names removed on this mount, the same */
 	struct kj_brange bmr[KJ_BM_MAX];	/* scratch of ngc_jnl_bitmaps (volume lock) */
 	/*
 	 * the order of index moves (ngc_index_prepare, ngc_stage_retry): writebacks and periods ended for stage room, operations
@@ -217,7 +218,8 @@ static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, s
 			       r->unmarked_records, r->unmarked_clusters);
 			v->unmarked = 1;
 		}
-		if (NGC_FSCK_NAMES_ONLY(r) && v->may_repair) {
+		/* Duplicate names alone are not damage: the same repair removes the copy a lookup does not reach. */
+		if (NGC_FSCK_REPAIRABLE(r) && v->may_repair) {
 			/*
 			 * Only names that do not match the records (an entry naming a record not in use, in use for another
 			 * file, or without such a name; a record in use that no entry names): a cut inside an in-place pass
@@ -226,8 +228,8 @@ static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, s
 			 * (ngc_mark_unmarked), so the volume, the system volume included, is writable and consistent after
 			 * this mount.
 			 */
-			printk(KERN_WARNING "CHECK: %u stale directory entries and %u orphan records: repaired before the volume goes read-write\n",
-			       r->stale_entries, r->orphans);
+			printk(KERN_WARNING "CHECK: %u stale directory entries, %u orphan records, %u lost index blocks, %u duplicate names: "
+			       "repaired before the volume goes read-write\n", r->stale_entries, r->orphans, r->lost_iblocks, r->dup_entries);
 			v->stale = 1;
 		} else if (r->fatal) {
 			v->damaged = 1;
@@ -5929,18 +5931,20 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	if (!r)
 		return -ENOMEM;
 	err = ngc_fsck_ex(vol, v->bdev, r, fix && rw && !v->damaged && !NVolErrors(vol));
-	if (!err && NGC_FSCK_NAMES_ONLY(r)) {
-		out->flags |= NGC_CHK_STALE_ONLY;
+	if (!err && NGC_FSCK_REPAIRABLE(r)) {
+		if (r->fatal)
+			out->flags |= NGC_CHK_STALE_ONLY;
 		out->stale = r->stale_entries + r->orphans + r->lost_iblocks;
 		/* A repair on a writable volume: repair the names, commit, and check (and repair the leaks) again. */
 		if (fix && rw && !v->damaged && !NVolErrors(vol)) {
 			err = ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_DROP_STALE);
 			if (!err)
 				err = ngc_rehome(v, r);
-			if (!err && (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless)) {
+			if (!err && (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups)) {
 				v->stale_removed += r->dropped_entries;
 				v->reconnected += r->reconnected;
 				v->replaced_iblocks += r->replaced_iblocks;
+				v->dups_removed += r->dropped_dups;
 				err = ngc_commit(v);
 			}
 			if (!err)
@@ -5953,11 +5957,12 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	out->reconnected = v->reconnected;
 	out->replaced_iblocks = v->replaced_iblocks;
 	out->rehomed = v->rehomed;
-	if (v->stale_removed || v->reconnected || v->replaced_iblocks || v->rehomed)
+	out->dups_removed = v->dups_removed;
+	if (v->stale_removed || v->reconnected || v->replaced_iblocks || v->rehomed || v->dups_removed)
 		out->flags |= NGC_CHK_STALE_REMOVED;
 	/* A check with repair reports what was repaired once (chkdsk /F, autochk); a check without repair only shows it. */
 	if (fix && !err)
-		v->stale_removed = v->reconnected = v->replaced_iblocks = v->rehomed = 0;
+		v->stale_removed = v->reconnected = v->replaced_iblocks = v->rehomed = v->dups_removed = 0;
 	out->records = r->records;
 	out->inuse = r->inuse;
 	out->dirs = r->dirs;
@@ -5967,7 +5972,8 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	out->fixed_clusters = r->fixed_clusters;
 	out->fatal = r->fatal;
 	/* What a repair found in use but free in its bitmap (only a repair counts it apart from the errors) is a problem it corrected. */
-	out->leaks = r->leaks + r->unmarked_records + (r->unmarked_clusters ? 1 : 0);
+	/* Duplicate names are reported with the problems that are not damage (chkdsk /F removes them). */
+	out->leaks = r->leaks + r->unmarked_records + (r->unmarked_clusters ? 1 : 0) + r->dup_entries;
 	out->leaked_records = r->leaked_records;
 	out->fixed_records = r->fixed_records;
 	out->dirs_skipped = r->dirs_skipped;
@@ -6064,11 +6070,11 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 {
 	struct ntfs_volume *vol = NTFS_SB(v->sb);
 	struct ngc_fsck_res *r = kzalloc(sizeof(*r), GFP_KERNEL);
-	unsigned int dropped = 0, reconnected = 0, replaced = 0, rehomed = 0;
+	unsigned int dropped = 0, reconnected = 0, replaced = 0, rehomed = 0, dups = 0;
 	int err = r ? 0 : -ENOMEM;
 	if (!err && stale) {
 		err = ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_DROP_STALE);
-		if (!err && (r->repair_errors || !NGC_FSCK_NAMES_ONLY(r) || r->dropped_entries != r->stale_entries ||
+		if (!err && (r->repair_errors || !NGC_FSCK_REPAIRABLE(r) || r->dropped_entries != r->stale_entries ||
 			     r->reconnected + r->nhomeless != r->orphans || r->replaced_iblocks != r->lost_iblocks))
 			err = -EIO;
 		if (!err)
@@ -6077,7 +6083,8 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		reconnected = r->reconnected;
 		replaced = r->replaced_iblocks;
 		rehomed = r->nhomeless;
-		if (!err && (dropped || reconnected || replaced || rehomed))
+		dups = r->dropped_dups;
+		if (!err && (dropped || reconnected || replaced || rehomed || dups))
 			err = ngc_commit(v);
 		if (err && !r->repair_errors)
 			r->repair_errors = 1;
@@ -6091,10 +6098,11 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 			v->stale_removed = dropped;
 			v->reconnected = reconnected;
 			v->replaced_iblocks = replaced;
+			v->dups_removed = dups;
 			printk(KERN_WARNING "CHECK (repair at mount): %u lost index blocks written again empty, %u stale directory entries removed, "
-			       "%u orphan records entered again, %u moved into \\found.000, %u records marked in use in $MFT:$BITMAP, "
-			       "%llu clusters in $Bitmap, %u records and %llu clusters freed, %u ms\n", replaced, dropped, reconnected, rehomed,
-			       r->marked_records, r->marked_clusters, r->fixed_records, r->fixed_clusters, r->ms);
+			       "%u duplicate names removed, %u orphan records entered again, %u moved into \\found.000, %u records marked in "
+			       "use in $MFT:$BITMAP, %llu clusters in $Bitmap, %u records and %llu clusters freed, %u ms\n", replaced, dropped,
+			       dups, reconnected, rehomed, r->marked_records, r->marked_clusters, r->fixed_records, r->fixed_clusters, r->ms);
 			kfree(r);
 			return 0;
 		}

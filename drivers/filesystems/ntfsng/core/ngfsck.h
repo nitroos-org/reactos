@@ -37,6 +37,12 @@ struct ngc_fsck_res {
 	 * reach the disk): not entered again by NGC_FSCK_DROP_STALE but listed here (at most NGC_FSCK_MAX_HOMELESS: more and the
 	 * repair counts as failed) for the caller to move into a found directory (ngc_fsck_rehome).
 	 */
+	/*
+	 * Duplicate names: one name of one record in two entries of a directory (one of them out of key order: a split whose
+	 * old block was not trimmed).  Not damage (a lookup finds the record either way) and not counted in @fatal;
+	 * @dropped_dups copies that a lookup does not reach were removed (NGC_FSCK_DROP_STALE).
+	 */
+	unsigned int dup_entries, dropped_dups;
 #define NGC_FSCK_MAX_HOMELESS 64
 	unsigned long long homeless[NGC_FSCK_MAX_HOMELESS];
 	unsigned int nhomeless;
@@ -54,6 +60,8 @@ struct ngc_fsck_res {
 
 /* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
 #define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks)
+/* ... or no damage and duplicate names (not damage, repaired by the same run). */
+#define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || (!(r)->fatal && (r)->dup_entries))
 
 /* 0 when the check ran (r->fatal says whether the volume is damaged); a negative errno if it could not run. */
 int ngc_fsck(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_res *r);

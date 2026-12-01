@@ -374,6 +374,7 @@ struct ngc_check {
 	unsigned int reconnected;	/* orphan records entered again in their directories, the same */
 	unsigned int replaced_iblocks;	/* lost index blocks written again as empty leaf blocks, the same */
 	unsigned int rehomed;		/* orphans whose own directory is not in use, moved into \found.000, the same */
+	unsigned int dups_removed;	/* copies of a name that a lookup does not reach (duplicate names) removed, the same */
 };
 int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out);
 
