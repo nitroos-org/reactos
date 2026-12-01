@@ -515,6 +515,18 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		kfree(v->jv);
 		v->jv = NULL;
 	}
+	/*
+	 * No journal of ours and $Volume's mirror different from the primary only by the dirty flag (a crash between the two
+	 * writes below, at an earlier mount): the check pass shows the primary in both places, the write pass writes it.
+	 */
+	if (want_rw && jrec == NGJ_NONE && v->jv) {
+		int e = ngj_foreign_pair(v->jv, pass == NGC_PASS_WRITE);
+		if (e > 0)
+			printk(KERN_WARNING "$Volume mirror differs from the primary only by the dirty flag: %s\n",
+			       pass == NGC_PASS_WRITE ? "rewritten from the primary" : "the primary is used");
+		else if (e < 0)
+			printk(KERN_ERR "$Volume and its mirror could not be compared (%d)\n", e);
+	}
 	/* A foreign dirty flag the check pass cleared for (see foreign below): off the disk before the core reads it. */
 	if (pass == NGC_PASS_WRITE && jrec == NGJ_NONE && !jerr0) {
 		int e = ngj_clear_foreign_dirty(osdev, size, sector_size);

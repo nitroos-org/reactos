@@ -30,5 +30,7 @@ struct ngj_vol {
 int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv);
 int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq);
 int ngj_clear_foreign_dirty(void *osdev, u64 size, unsigned int devsec);
+/* No journal of ours, $Volume and its mirror differ only by the dirty flag: make (write) or show the pair consistent. */
+int ngj_foreign_pair(struct ngj_vol *jv, int write);
 
 #endif
