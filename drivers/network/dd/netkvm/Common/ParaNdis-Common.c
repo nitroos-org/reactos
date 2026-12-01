@@ -38,6 +38,10 @@ static void ReuseReceiveBufferPowerOff(PARANDIS_ADAPTER *pContext, pIONetDescrip
 //#define ROUNDSIZE(sz) ((sz + 15) & ~15)
 #define MAX_VLAN_ID     4095
 
+// longest wait for the device's answer to one control command: 20000 times 10 microseconds (200 ms)
+#define CONTROL_WAIT_STALLS     20000
+#define CONTROL_WAIT_STALL_US   10
+
 #if 0
 void FORCEINLINE DebugDumpPacket(LPCSTR prefix, PVOID header, int level)
 {
@@ -2636,8 +2640,22 @@ static BOOLEAN SendControlMessage(
         {
             UINT len;
             void *p;
+            ULONG waited;
             virtqueue_kick_always(pContext->NetControlQueue);
-            p = virtqueue_get_buf(pContext->NetControlQueue, &len);
+            /*
+             * The device answers on its own thread, so the command is usually not finished when the kick
+             * returns. The command and its data live in one buffer that the next command overwrites: without
+             * waiting for the answer the device could read a later command's bytes, and the receive mode
+             * could be left at "no unicast, no multicast, no broadcast" (the adapter then receives nothing).
+             * Wait for the answer, bounded.
+             */
+            for (waited = 0; waited < CONTROL_WAIT_STALLS; ++waited)
+            {
+                p = virtqueue_get_buf(pContext->NetControlQueue, &len);
+                if (p)
+                    break;
+                NdisStallExecution(CONTROL_WAIT_STALL_US);
+            }
             if (!p)
             {
                 DPrintf(0, ("%s - ERROR: get_buf failed", __FUNCTION__));
