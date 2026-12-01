@@ -1098,7 +1098,8 @@ unwind_3:
 //                MyFreePool__(Vcb->NonAllocFileInfo);
 //            Vcb->NonAllocFileInfo = NULL;
             goto unwind_1;
-        } else {
+        } else if(NT_SUCCESS(RC)) {
+            // the file is optional: with STATUS_OBJECT_NAME_NOT_FOUND nothing was opened
             Vcb->UniqueIDMapFileInfo->Dloc->DataLoc.Flags |= EXTENT_FLAG_VERIFY;
         }
         RC = STATUS_SUCCESS;
