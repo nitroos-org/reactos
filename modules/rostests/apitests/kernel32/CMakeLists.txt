@@ -11,6 +11,7 @@ list(APPEND SOURCE
     LoadLibrarySearchOrder.c
     VirtualAlloc2.c
     VirtualAllocLarge.c
+    ProtectViewRange.c
     Placeholder.c
     PageTargetsFlag.c
     Wow64ReviewThreads.c
