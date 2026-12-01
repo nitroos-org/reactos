@@ -164,6 +164,7 @@ extern void func_GetQueuedCompletionStatusEx(void);
 extern void func_GetSystemFileCacheSize(void);
 extern void func_GetSystemTimePrecise(void);
 extern void func_GetTempFileNameRetry(void);
+extern void func_GetTempFileNameUnique(void);
 extern void func_GetThreadUILanguage(void);
 extern void func_GetTimeFormat(void);
 extern void func_DiskPerformance(void);
@@ -484,6 +485,7 @@ const struct test winetest_testlist[] =
     { "GetSystemFileCacheSize",      func_GetSystemFileCacheSize },
     { "GetSystemTimePrecise",        func_GetSystemTimePrecise },
     { "GetTempFileNameRetry",        func_GetTempFileNameRetry },
+    { "GetTempFileNameUnique",       func_GetTempFileNameUnique },
     { "GetThreadUILanguage",         func_GetThreadUILanguage },
     { "GetTimeFormat",               func_GetTimeFormat },
     { "DiskPerformance",             func_DiskPerformance },

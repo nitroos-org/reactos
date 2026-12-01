@@ -174,7 +174,10 @@ GetTempFileNameW(IN LPCWSTR lpPathName,
         }
         else
         {
-            ID = uUnique;
+            /* The name has room for four hex digits (see the length check above): the low 16 bits of the
+               number. A larger number did not fit IDString: its digits were not terminated (or not written at
+               all) and the copy below went on through the stack and past the caller's buffer */
+            ID = uUnique & 0xFFFF;
         }
 
         /* Convert that ID to wchar, in place of the number of the previous try */
