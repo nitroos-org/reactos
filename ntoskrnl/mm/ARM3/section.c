@@ -1661,15 +1661,15 @@ MiMapViewOfDataSection(
     Vad->u.VadFlags.CommitCharge = 0;
     Vad->u.VadFlags.Protection = ProtectionMask;
     /*
-     * FileOffset is the view offset in 64 KB units in 21 bits (the next bit is PagerCommit, P4): offsets below
-     * 128 GB. A view further into a section (a reserved section of up to 8 TB) gets all ones instead of a
+     * FileOffset is the view offset in 64 KB units in 20 bits (the next bit is WriteWatch): offsets below
+     * 64 GB. A view further into a section (a reserved section of up to 8 TB) gets all ones instead of a
      * silently truncated value; its exact offset is (FirstPrototypePte - SubsectionBase) pages. Nothing reads
      * the field back today.
      */
-    if ((ULONG64)SectionOffset->QuadPart < (1ULL << (21 + 16)))
+    if ((ULONG64)SectionOffset->QuadPart < (1ULL << (20 + 16)))
         Vad->u2.VadFlags2.FileOffset = (ULONG)(SectionOffset->QuadPart >> 16);
     else
-        Vad->u2.VadFlags2.FileOffset = (1UL << 21) - 1;
+        Vad->u2.VadFlags2.FileOffset = (1UL << 20) - 1;
     Vad->u2.VadFlags2.Inherit = (InheritDisposition == ViewShare);
     if ((AllocationType & SEC_NO_CHANGE) || (Section->u.Flags.NoChange))
     {

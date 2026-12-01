@@ -55,11 +55,10 @@ typedef struct _MI_WRITE_WATCH_TABLE
 
 #define MI_WW_TABLE(Vad) ((PMI_WRITE_WATCH_TABLE)((PUCHAR)(Vad) + sizeof(MMVAD_LONG)))
 
-/* A write watch VAD is a private one whose Banked pointer (a section VAD's field, unused by a private one) points at its own
-   table: no flag of the VAD says so, the flags are all in use */
+/* A write watch VAD is a private one with the WriteWatch flag. The flags are set by whoever makes a VAD, so a pool block
+   that held a write watch VAD before cannot make the next VAD in it look like one, as a pointer kept in it could */
 #define MI_IS_WRITE_WATCH_VAD(Vad) \
-    ((Vad)->u.VadFlags.PrivateMemory && !MI_IS_MEMORY_AREA_VAD(Vad) && \
-     ((PMMVAD_LONG)(Vad))->u4.Banked == (PVOID)MI_WW_TABLE(Vad))
+    ((Vad)->u.VadFlags.PrivateMemory && !MI_IS_MEMORY_AREA_VAD(Vad) && (Vad)->u2.VadFlags2.WriteWatch)
 
 /* The place of the bit of a page in the table: counted from where the VAD started when the table was made */
 #define MI_WW_INDEX(Vad, Vpn) ((Vpn) - (Vad)->StartingVpn + MI_WW_TABLE(Vad)->HeadPages)
@@ -101,7 +100,7 @@ MiWriteWatchInitializeVad(_In_ PMMVAD Vad, _In_ ULONG_PTR Pages, _In_ PEPROCESS 
     if (!NT_SUCCESS(Status))
         return Status;
 
-    ((PMMVAD_LONG)Vad)->u4.Banked = Table;
+    Vad->u2.VadFlags2.WriteWatch = 1;
     Table->Chunks = (Pages + MI_WW_PAGES_PER_CHUNK - 1) / MI_WW_PAGES_PER_CHUNK;
     Table->Process = Process;
     Table->QuotaCharged = TableSize;
@@ -137,9 +136,8 @@ MiWriteWatchFreeVad(_In_ PMMVAD Vad)
         Table->QuotaCharged = 0;
     }
 
-    /* The caller frees the VAD now: its pool block must not tell the next VAD at this address that it has a table
-       (MI_IS_WRITE_WATCH_VAD), whoever allocates it and whether it zeroes it */
-    ((PMMVAD_LONG)Vad)->u4.Banked = NULL;
+    /* The table is gone */
+    Vad->u2.VadFlags2.WriteWatch = 0;
 }
 
 /* The working set lock is held */

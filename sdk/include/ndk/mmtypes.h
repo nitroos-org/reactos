@@ -776,12 +776,13 @@ typedef struct _MMVAD_FLAGS
 // Extended flags used in the VAD
 //
 //
-// ReactOS layout, not Windows': Placeholder and FromPlaceholder are taken from FileOffset (written
-// only, an informational 64 KB view offset). Do not use this structure to read Windows VADs.
+// ReactOS layout, not Windows': Placeholder, FromPlaceholder and WriteWatch are taken from FileOffset
+// (written only, an informational 64 KB view offset). Do not use this structure to read Windows VADs.
 //
 typedef struct _MMVAD_FLAGS2
 {
-    ULONG FileOffset:21;
+    ULONG FileOffset:20;
+    ULONG WriteWatch:1;         // private VAD allocated with MEM_WRITE_WATCH: its bitmap table follows it (writewatch.c)
     ULONG PagerCommit:1;        // private VAD: its CommitCharge counts as pageable (paging-file backed) commitment
     ULONG Placeholder:1;        // a free placeholder (private, reserved, no access)
     ULONG FromPlaceholder:1;    // replaced a placeholder: MEM_PRESERVE_PLACEHOLDER turns it back into one
