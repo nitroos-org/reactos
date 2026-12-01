@@ -1651,6 +1651,8 @@ static NTSTATUS NgCheckVolume(PNG_VCB Vcb, PNG_FCB Fcb, PFILE_OBJECT FileObject,
         Out->StaleEntries = C->stale;
         Out->StaleRemoved = C->stale_removed;
         Out->Reconnected = C->reconnected;
+        Out->ReplacedIndexBlocks = C->replaced_iblocks;
+        Out->MovedToFound = C->rehomed;
         Irp->IoStatus.Information = sizeof(*Out);
         if (C->flags & NGC_CHK_NOW_READONLY)
             NgReportDamage(Vcb, C->why, TRUE);

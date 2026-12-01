@@ -38,6 +38,7 @@ int kshim_dev_rw(struct block_device *b, int write, u64 off, void *buf, size_t l
 #define NGF_MAX_CBMP (16u << 20)
 #define NGF_CHUNK (256u << 10)
 #define NGF_MAX_REPORT 12
+#define NGF_MAX_STALE 1024	/* stale names, orphans, lost index blocks recorded for a repair (more: nothing is repaired) */
 
 struct ngf {
 	struct ntfs_volume *vol;
@@ -74,7 +75,24 @@ struct ngf {
 	u64 *orph;		/* with NGC_FSCK_DROP_STALE: the orphans found */
 	unsigned int norph;
 	bool orph_lost;
+	u64 (*lostib)[2];	/* with NGC_FSCK_DROP_STALE: lost index blocks (directory, byte position in $INDEX_ALLOCATION) */
+	unsigned int nlostib;
+	bool lostib_lost;
 };
+
+/* An index block marked in use whose contents are not an index block: recorded for the repair (ngf_drop_stale). */
+static void ngf_lost_iblock(struct ngf *f, u64 dir, u64 pos)
+{
+	f->r->lost_iblocks++;
+	if (!(f->fix & NGC_FSCK_DROP_STALE))
+		return;
+	if (!f->lostib || f->nlostib >= NGF_MAX_STALE) {
+		f->lostib_lost = true;
+		return;
+	}
+	f->lostib[f->nlostib][0] = dir;
+	f->lostib[f->nlostib++][1] = pos;
+}
 
 /* Hash of what an index entry and the $FILE_NAME it copies have in common: parent reference, namespace, the name. */
 static u32 ngf_fnhash(const struct file_name_attr *fn)
@@ -92,7 +110,6 @@ static u32 ngf_fnhash(const struct file_name_attr *fn)
 }
 
 /* A directory index entry that names a record not in use (or of another sequence number): the directory and the key. */
-#define NGF_MAX_STALE 1024
 struct ngf_stale {
 	u64 dir;
 	__le64 mref;		/* what the entry names, record and sequence number as on disk */
@@ -523,10 +540,12 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 			}
 			if (!ntfs_is_indx_record(ib->magic)) {
 				ngf_fatal(f, "directory %llu: index block at %llu in use but has no INDX magic", dir, pos);
+				ngf_lost_iblock(f, dir, pos);
 				continue;
 			}
 			if (post_read_mst_fixup((struct ntfs_record *)ib, ibs)) {
 				ngf_fatal(f, "directory %llu: index block at %llu has bad fixups", dir, pos);
+				ngf_lost_iblock(f, dir, pos);
 				continue;
 			}
 			ngf_entries(f, dir, &ib->index, ibs - offsetof(struct index_block, index));
@@ -551,13 +570,79 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
  */
 static void ngf_reconnect(struct ngf *f, u64 no);
 
+/*
+ * A lost index block (marked in use, contents not an index block) is written again as an empty leaf block at the same place,
+ * through the core ($INDEX_ALLOCATION of the directory, so it is journaled as any index write).  A node entry that points to
+ * it then leads to an empty subtree; the names the block should have held named records that are now orphans (entered again
+ * by ngf_reconnect: the record's own $FILE_NAME says the directory and the name) or records that are not in use (nothing to
+ * lose).  Its bit stays set: the block stays allocated to the directory.
+ */
+static void ngf_replace_iblock(struct ngf *f, u64 dir, u64 pos)
+{
+	struct ntfs_volume *vol = f->vol;
+	struct ngc_fsck_res *r = f->r;
+	struct inode *vi = ntfs_iget(vol->sb, dir), *ia;
+	struct ntfs_inode *ni;
+	struct index_block *ib = NULL;
+	struct index_entry_header *end;
+	u32 ibs = 0, eo;
+	s64 vcn, done = -EIO;
+	if (IS_ERR(vi)) {
+		r->repair_errors++;
+		return;
+	}
+	ni = NTFS_I(vi);
+	mutex_lock(&ni->mrec_lock);
+	ia = ntfs_index_iget(vi, I30, 4);
+	if (!IS_ERR(ia)) {
+		/* The directory inode holds the index geometry it read from its $INDEX_ROOT. */
+		ibs = ni->itype.index.block_size;
+		if (ibs >= NTFS_BLOCK_SIZE && ibs <= 65536 && !(pos % ibs))
+			ib = kvzalloc(ibs, GFP_NOFS);
+	}
+	if (ib) {
+		vcn = (s64)(pos >> ni->itype.index.vcn_size_bits);
+		ib->magic = magic_INDX;
+		ib->usa_ofs = cpu_to_le16(sizeof(struct index_block));
+		ib->usa_count = cpu_to_le16(ibs / NTFS_BLOCK_SIZE + 1);
+		*(__le16 *)((u8 *)ib + sizeof(struct index_block)) = cpu_to_le16(1);
+		ib->index_block_vcn = cpu_to_le64(vcn);
+		eo = (sizeof(struct index_header) + (ibs / NTFS_BLOCK_SIZE + 1) * 2 + 7) & ~7u;
+		ib->index.entries_offset = cpu_to_le32(eo);
+		ib->index.index_length = cpu_to_le32(eo + sizeof(struct index_entry_header));
+		ib->index.allocated_size = cpu_to_le32(ibs - offsetof(struct index_block, index));
+		ib->index.flags = LEAF_NODE;
+		end = (struct index_entry_header *)((u8 *)&ib->index + eo);
+		end->length = cpu_to_le16(sizeof(struct index_entry_header));
+		end->flags = INDEX_ENTRY_END;
+		if (!pre_write_mst_fixup((struct ntfs_record *)ib, ibs))
+			done = ntfs_inode_attr_pwrite(ia, (s64)pos, ibs, (u8 *)ib, false);
+		kvfree(ib);
+	}
+	if (!IS_ERR(ia))
+		iput(ia);
+	mutex_unlock(&ni->mrec_lock);
+	iput(vi);
+	if (done != (s64)ibs || !ibs) {
+		printk(KERN_ERR "CHECK (repair): directory %llu: the lost index block at %llu could not be written again (%lld)\n",
+		       dir, pos, (long long)done);
+		r->repair_errors++;
+		return;
+	}
+	r->replaced_iblocks++;
+	printk(KERN_WARNING "CHECK (repair): directory %llu: lost index block at %llu written again as an empty leaf\n", dir, pos);
+}
+
 static void ngf_drop_stale(struct ngf *f)
 {
 	struct ntfs_volume *vol = f->vol;
 	struct ngc_fsck_res *r = f->r;
 	unsigned int i;
-	if (!NGC_FSCK_NAMES_ONLY(r) || f->stale_lost || f->nstale != r->stale_entries || f->orph_lost || f->norph != r->orphans)
+	if (!NGC_FSCK_NAMES_ONLY(r) || f->stale_lost || f->nstale != r->stale_entries || f->orph_lost || f->norph != r->orphans ||
+	    f->lostib_lost || f->nlostib != r->lost_iblocks)
 		return;
+	for (i = 0; i < f->nlostib && !r->repair_errors; i++)
+		ngf_replace_iblock(f, f->lostib[i][0], f->lostib[i][1]);
 	for (i = 0; i < f->nstale && !r->repair_errors; i++) {
 		struct ngf_stale *s = f->stale[i];
 		struct inode *vi = ntfs_iget(vol->sb, s->dir);
@@ -657,16 +742,30 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 	iput(vi);
 	if (!err && !nn)
 		err = -ENOENT;
+	if (!err) {
+		/* Its directory is gone (created with it, never on the disk): the caller moves it into a found directory. */
+		u32 dead = 0;
+		for (k = 0; k < nn; k++) {
+			struct file_name_attr *fn = (struct file_name_attr *)(names + (k ? ((nlen[0] + 7) & ~7u) : 0));
+			u64 p = MREF_LE(fn->parent_directory);
+			if (p >= f->nrec || !f->seq[p] || !tbit(f->isdir, p) ||
+			    (MSEQNO_LE(fn->parent_directory) && MSEQNO_LE(fn->parent_directory) != f->seq[p]))
+				dead++;
+		}
+		if (dead && (dead != nn || r->nhomeless >= NGC_FSCK_MAX_HOMELESS)) {
+			err = -ENOTDIR;
+		} else if (dead) {
+			r->homeless[r->nhomeless++] = no;
+			kfree(names);
+			printk(KERN_WARNING "CHECK (repair): record %llu: its directory is not in use (moved to a found directory)\n", no);
+			return;
+		}
+	}
 	for (k = 0; !err && k < nn; k++) {
 		struct file_name_attr *fn = (struct file_name_attr *)(names + (k ? ((nlen[0] + 7) & ~7u) : 0));
 		u64 p = MREF_LE(fn->parent_directory);
 		struct inode *pvi;
 		struct ntfs_inode *pni;
-		if (p >= f->nrec || !f->seq[p] || !tbit(f->isdir, p) ||
-		    (MSEQNO_LE(fn->parent_directory) && MSEQNO_LE(fn->parent_directory) != f->seq[p])) {
-			err = -ENOTDIR;
-			break;
-		}
 		pvi = ntfs_iget(vol->sb, p);
 		if (IS_ERR(pvi)) {
 			err = PTR_ERR(pvi);
@@ -853,6 +952,7 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 	{
 		f.stale = kvmalloc(NGF_MAX_STALE * sizeof(*f.stale), GFP_KERNEL);	/* none: nothing is removed */
 		f.orph = kvmalloc(NGF_MAX_STALE * sizeof(*f.orph), GFP_KERNEL);
+		f.lostib = kvmalloc(NGF_MAX_STALE * sizeof(*f.lostib), GFP_KERNEL);
 	}
 	/* The name check (10 bytes per record: 40 MB at the 4M records the check takes) is left out when there is no memory. */
 	f.fnh = kvmalloc((size_t)f.nrec * 2 * sizeof(u32), GFP_KERNEL);
@@ -993,8 +1093,13 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 	 */
 	if (!err && f.fnh && !r->dirs_skipped && r->fatal <= 1000) {
 		for (i = FILE_first_user; i < f.nrec; i++) {
-			if (!f.seq[i] || !tbit(f.ok, i) || f.fnn[i] == 0 || f.fnn[i] == 3 || tbit(f.named, i))
+			if (!f.seq[i] || !tbit(f.ok, i) || f.fnn[i] == 0 || tbit(f.named, i))
 				continue;
+			if (f.fnn[i] == 3) {
+				/* More than two names, or names in extension records: not entered again by the repair. */
+				ngf_fatal(&f, "record %llu: in use, named by no directory entry (names not checked)", i);
+				continue;
+			}
 			ngf_fatal(&f, "record %llu: in use, named by no directory entry", i);
 			r->orphans++;
 			if (!(fix & NGC_FSCK_DROP_STALE))
@@ -1032,6 +1137,7 @@ out:
 		kfree(f.stale[--f.nstale]);
 	kvfree(f.stale);
 	kvfree(f.orph);
+	kvfree(f.lostib);
 	kvfree(f.fnh);
 	kvfree(f.fnn);
 	kvfree(f.named);
@@ -1048,5 +1154,68 @@ out:
 	kfree(f.ib);
 	kfree(f.chunk);
 	kfree(f.rec);
+	return err;
+}
+
+int ngc_fsck_rehome(struct ntfs_volume *vol, unsigned long long no, unsigned long long dir, unsigned short dir_seq)
+{
+	struct inode *vi = ntfs_iget(vol->sb, no), *dvi;
+	struct ntfs_inode *ni, *dni;
+	struct ntfs_attr_search_ctx *ctx;
+	u8 *names;
+	u32 nlen[2], nn = 0, used = 0, k;
+	u64 mref;
+	int err = 0;
+	if (IS_ERR(vi))
+		return PTR_ERR(vi);
+	ni = NTFS_I(vi);
+	mref = MK_MREF(no, ni->seq_no);
+	names = kmalloc(2 * sizeof(struct file_name_attr) + 4 * 255 + 16, GFP_KERNEL);
+	mutex_lock(&ni->mrec_lock);
+	ctx = names ? ntfs_attr_get_search_ctx(ni, NULL) : NULL;
+	if (!ctx) {
+		err = -ENOMEM;
+	} else {
+		/* The record's names now say @dir: changed in place in the record (resident, same size), copied for the index. */
+		while (!ntfs_attr_lookup(AT_FILE_NAME, NULL, 0, 0, 0, NULL, 0, ctx)) {
+			struct file_name_attr *fn = (struct file_name_attr *)((u8 *)ctx->attr +
+							le16_to_cpu(ctx->attr->data.resident.value_offset));
+			u32 l = sizeof(*fn) + 2u * fn->file_name_length;
+			if (nn == 2 || ctx->attr->non_resident || l > le32_to_cpu(ctx->attr->data.resident.value_length)) {
+				err = -EINVAL;
+				break;
+			}
+			fn->parent_directory = MK_LE_MREF(dir, dir_seq);
+			mark_mft_record_dirty(ctx->ntfs_ino);
+			memcpy(names + used, fn, l);
+			nlen[nn++] = l;
+			used += (l + 7) & ~7u;
+		}
+		ntfs_attr_put_search_ctx(ctx);
+	}
+	mutex_unlock(&ni->mrec_lock);
+	iput(vi);
+	if (!err && !nn)
+		err = -ENOENT;
+	if (err) {
+		kfree(names);
+		return err;
+	}
+	dvi = ntfs_iget(vol->sb, dir);
+	if (IS_ERR(dvi)) {
+		kfree(names);
+		return PTR_ERR(dvi);
+	}
+	dni = NTFS_I(dvi);
+	mutex_lock(&dni->mrec_lock);
+	for (k = 0, used = 0; !err && k < nn; k++) {
+		err = ntfs_index_add_filename(dni, (struct file_name_attr *)(names + used), mref);
+		used += (nlen[k] + 7) & ~7u;
+	}
+	mutex_unlock(&dni->mrec_lock);
+	iput(dvi);
+	kfree(names);
+	if (!err)
+		printk(KERN_WARNING "CHECK (repair): record %llu moved into directory %llu (its own directory is not in use)\n", no, dir);
 	return err;
 }

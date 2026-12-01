@@ -305,11 +305,16 @@ NtfsChkdsk(
     {
         NCK_OUT("\nErrors found: %lu. First: %s.\n", R.Fatal, R.Why);
     }
+    if (R.StaleRemoved || R.Reconnected || R.ReplacedIndexBlocks || R.MovedToFound)
+        NCK_OUT("\n");
+    if (R.ReplacedIndexBlocks)
+        NCK_OUT("%lu index blocks that were lost were written again empty.\n", R.ReplacedIndexBlocks);
     if (R.StaleRemoved)
-        NCK_OUT("\n%lu index entries that named no file record of that name were removed.\n", R.StaleRemoved);
+        NCK_OUT("%lu index entries that named no file record of that name were removed.\n", R.StaleRemoved);
     if (R.Reconnected)
-        NCK_OUT("%s%lu file records that no index entry named were entered again in their directories.\n",
-                R.StaleRemoved ? "" : "\n", R.Reconnected);
+        NCK_OUT("%lu file records that no index entry named were entered again in their directories.\n", R.Reconnected);
+    if (R.MovedToFound)
+        NCK_OUT("%lu file records whose directory does not exist were moved into \\found.000.\n", R.MovedToFound);
     if (R.LeakedRecords)
     {
         NCK_OUT("\nFree space marked as allocated in the master file table (MFT) bitmap.\n");
@@ -327,7 +332,7 @@ NtfsChkdsk(
     Fixed = (R.Flags & NG_CHK_REPAIRED) ? TRUE : FALSE;
     Refused = (FixErrors && (R.Fatal || (R.Flags & NG_CHK_REFUSED))) ? TRUE : FALSE;
 
-    if (Problems == 0 && FixErrors && (R.StaleRemoved || R.Reconnected))
+    if (Problems == 0 && FixErrors && (R.StaleRemoved || R.Reconnected || R.ReplacedIndexBlocks || R.MovedToFound))
     {
         NCK_OUT("Windows has made corrections to the file system.\nNo further action is required.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_CORRECTED;

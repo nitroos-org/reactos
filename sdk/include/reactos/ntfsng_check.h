@@ -67,6 +67,8 @@ typedef struct _NG_CHECK_RESULT
     ULONG StaleEntries;               /* stale names and orphan file records the check found (counted in Fatal) */
     ULONG StaleRemoved;               /* stale names removed by this check and when the volume was mounted */
     ULONG Reconnected;                /* orphan file records entered again in their directories, the same */
+    ULONG ReplacedIndexBlocks;        /* lost index blocks (marked in use, not an index block) written again empty, the same */
+    ULONG MovedToFound;               /* orphan file records whose own directory is not in use, moved into \found.000 */
     ULONG Reserved1;
 } NG_CHECK_RESULT, *PNG_CHECK_RESULT;
 

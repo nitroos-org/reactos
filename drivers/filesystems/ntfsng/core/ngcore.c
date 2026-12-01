@@ -91,6 +91,8 @@ struct ngc_vol {
 	int may_repair;                 /* the mount may remove stale names: the volume is dirty or a repair was asked for */
 	unsigned int stale_removed;     /* stale names removed on this mount (at the mount and by checks): reported by ngc_check */
 	unsigned int reconnected;       /* orphan records entered again in their directories on this mount, the same */
+	unsigned int replaced_iblocks;  /* lost index blocks written again empty on this mount, the same */
+	unsigned int rehomed;           /* orphans moved into \found.000 on this mount, the same */
 	struct kj_brange bmr[KJ_BM_MAX];	/* scratch of ngc_jnl_bitmaps (volume lock) */
 	/*
 	 * the order of index moves (ngc_index_prepare, ngc_stage_retry): writebacks and periods ended for stage room, operations
@@ -5861,6 +5863,41 @@ int ngc_readdir_full(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, void *arg)
 	return r;
 }
 
+/*
+ * Orphans whose own directory is not in use (r->homeless, from a run with NGC_FSCK_DROP_STALE) go into \found.000 (made if
+ * it is not there): their names are kept, their parent becomes that directory.  Nothing is freed: such a file was created in
+ * the same pass as its directory, whose record never reached the disk.  0 or a negative errno; the caller commits.
+ */
+static const unsigned short ngc_found_name[] = { 'f', 'o', 'u', 'n', 'd', '.', '0', '0', '0' };
+static int ngc_rehome(ngc_vol *v, struct ngc_fsck_res *r)
+{
+	struct ntfs_volume *vol = NTFS_SB(v->sb);
+	ngc_node *root, *d = NULL;
+	unsigned int i;
+	int err;
+	if (!r->nhomeless)
+		return 0;
+	root = ngc_root(v);
+	if (!root)
+		return -EIO;
+	err = ngc_lookup(v, root, ngc_found_name, ARRAY_SIZE(ngc_found_name), &d, NULL, NULL);
+	if (err == -ENOENT)
+		err = ngc_create(v, root, ngc_found_name, ARRAY_SIZE(ngc_found_name), 1, &d);
+	ngc_put(root);
+	if (err)
+		return err;
+	if (!S_ISDIR(((struct inode *)d)->i_mode)) {
+		ngc_put(d);
+		return -ENOTDIR;
+	}
+	for (i = 0; !err && i < r->nhomeless; i++)
+		err = ngc_fsck_rehome(vol, r->homeless[i], NTFS_I((struct inode *)d)->mft_no, NTFS_I((struct inode *)d)->seq_no);
+	ngc_put(d);
+	if (!err)
+		v->rehomed += r->nhomeless;
+	return err;
+}
+
 /* FSCTL_NG_CHECK (see ngapi.h): the volume lock is held. */
 int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 {
@@ -5894,28 +5931,33 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	err = ngc_fsck_ex(vol, v->bdev, r, fix && rw && !v->damaged && !NVolErrors(vol));
 	if (!err && NGC_FSCK_NAMES_ONLY(r)) {
 		out->flags |= NGC_CHK_STALE_ONLY;
-		out->stale = r->stale_entries + r->orphans;
+		out->stale = r->stale_entries + r->orphans + r->lost_iblocks;
 		/* A repair on a writable volume: repair the names, commit, and check (and repair the leaks) again. */
 		if (fix && rw && !v->damaged && !NVolErrors(vol)) {
 			err = ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_DROP_STALE);
-			if (!err && (r->dropped_entries || r->reconnected)) {
+			if (!err)
+				err = ngc_rehome(v, r);
+			if (!err && (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless)) {
 				v->stale_removed += r->dropped_entries;
 				v->reconnected += r->reconnected;
+				v->replaced_iblocks += r->replaced_iblocks;
 				err = ngc_commit(v);
 			}
 			if (!err)
 				err = ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_FIX);
 		}
 	} else if (!err) {
-		out->stale = r->stale_entries + r->orphans;
+		out->stale = r->stale_entries + r->orphans + r->lost_iblocks;
 	}
 	out->stale_removed = v->stale_removed;
 	out->reconnected = v->reconnected;
-	if (v->stale_removed || v->reconnected)
+	out->replaced_iblocks = v->replaced_iblocks;
+	out->rehomed = v->rehomed;
+	if (v->stale_removed || v->reconnected || v->replaced_iblocks || v->rehomed)
 		out->flags |= NGC_CHK_STALE_REMOVED;
 	/* A check with repair reports what was repaired once (chkdsk /F, autochk); a check without repair only shows it. */
 	if (fix && !err)
-		v->stale_removed = v->reconnected = 0;
+		v->stale_removed = v->reconnected = v->replaced_iblocks = v->rehomed = 0;
 	out->records = r->records;
 	out->inuse = r->inuse;
 	out->dirs = r->dirs;
@@ -6022,16 +6064,20 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 {
 	struct ntfs_volume *vol = NTFS_SB(v->sb);
 	struct ngc_fsck_res *r = kzalloc(sizeof(*r), GFP_KERNEL);
-	unsigned int dropped = 0, reconnected = 0;
+	unsigned int dropped = 0, reconnected = 0, replaced = 0, rehomed = 0;
 	int err = r ? 0 : -ENOMEM;
 	if (!err && stale) {
 		err = ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_DROP_STALE);
 		if (!err && (r->repair_errors || !NGC_FSCK_NAMES_ONLY(r) || r->dropped_entries != r->stale_entries ||
-			     r->reconnected != r->orphans))
+			     r->reconnected + r->nhomeless != r->orphans || r->replaced_iblocks != r->lost_iblocks))
 			err = -EIO;
+		if (!err)
+			err = ngc_rehome(v, r);
 		dropped = r->dropped_entries;
 		reconnected = r->reconnected;
-		if (!err && (dropped || reconnected))
+		replaced = r->replaced_iblocks;
+		rehomed = r->nhomeless;
+		if (!err && (dropped || reconnected || replaced || rehomed))
 			err = ngc_commit(v);
 		if (err && !r->repair_errors)
 			r->repair_errors = 1;
@@ -6044,9 +6090,11 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		if (!err) {
 			v->stale_removed = dropped;
 			v->reconnected = reconnected;
-			printk(KERN_WARNING "CHECK (repair at mount): %u stale directory entries removed, %u orphan records entered again, "
-			       "%u records marked in use in $MFT:$BITMAP, %llu clusters in $Bitmap, %u records and %llu clusters freed, %u ms\n",
-			       dropped, reconnected, r->marked_records, r->marked_clusters, r->fixed_records, r->fixed_clusters, r->ms);
+			v->replaced_iblocks = replaced;
+			printk(KERN_WARNING "CHECK (repair at mount): %u lost index blocks written again empty, %u stale directory entries removed, "
+			       "%u orphan records entered again, %u moved into \\found.000, %u records marked in use in $MFT:$BITMAP, "
+			       "%llu clusters in $Bitmap, %u records and %llu clusters freed, %u ms\n", replaced, dropped, reconnected, rehomed,
+			       r->marked_records, r->marked_clusters, r->fixed_records, r->fixed_clusters, r->ms);
 			kfree(r);
 			return 0;
 		}

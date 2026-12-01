@@ -26,6 +26,20 @@ struct ngc_fsck_res {
 	 * $FILE_NAME names (NGC_FSCK_DROP_STALE).
 	 */
 	unsigned int stale_entries, dropped_entries, orphans, reconnected;
+	/*
+	 * Lost index blocks: a block marked in use in a directory's index bitmap whose contents are not a valid index block (it
+	 * never reached the disk: a split cut short).  Counted in @fatal; @replaced_iblocks were written again as empty leaf
+	 * blocks (NGC_FSCK_DROP_STALE): the names they held show as orphans and are entered again from the records.
+	 */
+	unsigned int lost_iblocks, replaced_iblocks;
+	/*
+	 * Orphans whose own directory is not a directory in use (created in the same pass as the directory, whose record did not
+	 * reach the disk): not entered again by NGC_FSCK_DROP_STALE but listed here (at most NGC_FSCK_MAX_HOMELESS: more and the
+	 * repair counts as failed) for the caller to move into a found directory (ngc_fsck_rehome).
+	 */
+#define NGC_FSCK_MAX_HOMELESS 64
+	unsigned long long homeless[NGC_FSCK_MAX_HOMELESS];
+	unsigned int nhomeless;
 	char why[128];		/* the first fatal finding */
 };
 
@@ -39,7 +53,7 @@ struct ngc_fsck_res {
 					   repaired in that run (the caller checks again) */
 
 /* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
-#define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans)
+#define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks)
 
 /* 0 when the check ran (r->fatal says whether the volume is damaged); a negative errno if it could not run. */
 int ngc_fsck(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_res *r);
@@ -49,5 +63,12 @@ int ngc_fsck(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_re
  * no damage was found.  Without NGC_FSCK_MARKS / NGC_FSCK_FIX / NGC_FSCK_DEFER_MARKS what is unmarked is damage.
  */
 int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_res *r, int fix);
+
+/*
+ * Moves orphan record @no (listed in homeless[] by a run with NGC_FSCK_DROP_STALE) into directory @dir (record and sequence
+ * number): every $FILE_NAME of the record gets @dir as its parent and an entry in @dir.  0, or a negative errno (-EEXIST: a
+ * name already there).  The caller holds the volume lock and commits.
+ */
+int ngc_fsck_rehome(struct ntfs_volume *vol, unsigned long long no, unsigned long long dir, unsigned short dir_seq);
 
 #endif

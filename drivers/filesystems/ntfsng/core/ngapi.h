@@ -372,6 +372,8 @@ struct ngc_check {
 	unsigned int stale;		/* stale names and orphan records found (counted in fatal) */
 	unsigned int stale_removed;	/* stale names removed by this check and at the mount of the volume */
 	unsigned int reconnected;	/* orphan records entered again in their directories, the same */
+	unsigned int replaced_iblocks;	/* lost index blocks written again as empty leaf blocks, the same */
+	unsigned int rehomed;		/* orphans whose own directory is not in use, moved into \found.000, the same */
 };
 int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out);
 
