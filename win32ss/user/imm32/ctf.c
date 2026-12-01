@@ -966,8 +966,14 @@ CtfImmTIMCreateInputContext(
     }
     else
     {
+        /* No text input processor in this thread: nothing to create. The lock taken above is given back as on
+           every other way out (returning here kept it: ImmLockIMC calls this every time, so the client data of
+           the input context never got back to no lock and was never freed, with its input context memory) */
         if (!(GetWin32ClientInfo()->CI_flags & CI_CTFTIM))
+        {
+            ImmUnlockClientImc(pClientImc);
             return S_OK;
+        }
 
         if (!pClientImc->bCtfIme)
         {
