@@ -88,6 +88,11 @@ MACRO(WOW64_SEQ_SERVICE_COMMIT)
     test eax, HEX(40500)
     jz 4f
     and eax, HEX(240fd7)
+    /* With TF the step belongs to the guest's first instruction (a debugger that set TF in the context of a
+     * thread in a system call steps the guest): POPFQ here would trap in this 64-bit code instead, and the step
+     * would be lost to the guest. IRETQ loads the flags together with the 32-bit code segment, as below. */
+    test eax, HEX(100)
+    jnz 6f
     push rax
     popfq
 4:
@@ -105,6 +110,24 @@ MACRO(WOW64_SEQ_SERVICE_COMMIT)
     mov eax, [r11 + 20]
     mov esp, [r11 + 8]
     jmp fword ptr [r11 + 58]
+6:
+    /* The return with TF: an IRETQ frame as the general return builds it (the x87/SSE state is loaded above) */
+    mov [rsp + 48], rax
+    mov qword ptr [rsp + 64], HEX(2b)
+    mov eax, [r11 + 8]
+    mov [rsp + 56], rax
+    mov qword ptr [rsp + 40], HEX(23)
+    mov eax, [r11 + 12]
+    mov [rsp + 32], rax
+    mov ebx, [r11 + 24]
+    mov esi, [r11 + 28]
+    mov edi, [r11 + 32]
+    mov ebp, [r11 + 36]
+    mov ecx, [r11 + 44]
+    mov edx, [r11 + 48]
+    mov eax, [r11 + 20]
+    add rsp, 32
+    iretq
 ENDM
 
 /* The general return, with R11 the CPU area. IRET in ring 3 switches only user selectors and restores the
