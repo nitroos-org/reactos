@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     clientimc.c
+    ClientImcThreadEnd.c
     himc.c
     imcc.c
     ImmEnumInputContext.c
