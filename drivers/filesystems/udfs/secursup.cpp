@@ -614,7 +614,7 @@ UDFBuildEmptyAcl(
 
     if(!NT_SUCCESS(RC)) {
         DbgFreePool(*SecurityDesc);
-        *((PULONG)SecurityDesc) = NULL;
+        *SecurityDesc = NULL;
     }
     return RC;
 } // end UDFBuildEmptyAcl()
@@ -639,7 +639,7 @@ UDFBuildFullControlAcl(
     RC = RtlSetOwnerSecurityDescriptor(*SecurityDesc, SeExports->SeWorldSid, FALSE);
     if(!NT_SUCCESS(RC)) {
         DbgFreePool(*SecurityDesc);
-        *((PULONG)SecurityDesc) = NULL;
+        *SecurityDesc = NULL;
         return RC;
     }
 
@@ -647,7 +647,7 @@ UDFBuildFullControlAcl(
     RC = RtlSetGroupSecurityDescriptor(*SecurityDesc, SeExports->SeWorldSid, FALSE);
     if(!NT_SUCCESS(RC)) {
         DbgFreePool(*SecurityDesc);
-        *((PULONG)SecurityDesc) = NULL;
+        *SecurityDesc = NULL;
         return RC;
     }
 
@@ -655,7 +655,7 @@ UDFBuildFullControlAcl(
     Acl = (PACL)DbgAllocatePool(NonPagedPool, Len);
     if(!Acl) {
         DbgFreePool(*SecurityDesc);
-        *((PULONG)SecurityDesc) = NULL;
+        *SecurityDesc = NULL;
         return RC;
     }
     RtlZeroMemory(Acl, Len);
@@ -664,7 +664,7 @@ UDFBuildFullControlAcl(
     if(!NT_SUCCESS(RC)) {
         DbgFreePool(Acl);
         DbgFreePool(*SecurityDesc);
-        *((PULONG)SecurityDesc) = NULL;
+        *SecurityDesc = NULL;
         return RC;
     }
 
@@ -680,7 +680,7 @@ UDFBuildFullControlAcl(
     if(!NT_SUCCESS(RC)) {
         DbgFreePool(Acl);
         DbgFreePool(*SecurityDesc);
-        *((PULONG)SecurityDesc) = NULL;
+        *SecurityDesc = NULL;
         return RC;
     }
 
@@ -689,7 +689,7 @@ UDFBuildFullControlAcl(
     if(!NT_SUCCESS(RC)) {
         DbgFreePool(Acl);
         DbgFreePool(*SecurityDesc);
-        *((PULONG)SecurityDesc) = NULL;
+        *SecurityDesc = NULL;
         return RC;
     }
 
