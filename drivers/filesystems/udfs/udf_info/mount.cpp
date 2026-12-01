@@ -1915,11 +1915,10 @@ UDFBuildFreeSpaceBitmap(
     )
 {
     OSSTATUS status;
-    uint32 i, l;
+    uint32 i, l, n;
     uint16 Ident;
     int8* AllocDesc;
     PEXTENT_MAP Extent;
-    lb_addr locAddr;
     uint32 PartNum;
 
     PartNum = UDFGetPartNumByPartNdx(Vcb, PartNdx);
@@ -1966,49 +1965,41 @@ free_fsbm:
         if(!(AllocDesc = (int8*)MyAllocatePool__(NonPagedPool, Vcb->LBlockSize + sizeof(EXTENT_AD) )))
             return STATUS_INSUFFICIENT_RESOURCES;
         RtlZeroMemory(((int8*)AllocDesc) + Vcb->LBlockSize, sizeof(EXTENT_AD));
-        if(!OS_SUCCESS(status = UDFReadTagged(Vcb, AllocDesc, Lba, Lba, &Ident)) ||
-           !(Extent = (PEXTENT_MAP)MyAllocatePool__(NonPagedPool, l = (((PUNALLOC_SPACE_DESC)AllocDesc)->numAllocDescs+1) * sizeof(EXTENT_AD) ))) {
+        if(!OS_SUCCESS(status = UDFReadTagged(Vcb, AllocDesc, Lba, Lba, &Ident))) {
             MyFreePool__(AllocDesc);
             return status;
         }
+        // the descriptor must be an Unallocated Space Descriptor and its
+        // extent list must lie inside the block that was read
+        if(Ident != TID_UNALLOC_SPACE_DESC ||
+           ((PUNALLOC_SPACE_DESC)AllocDesc)->numAllocDescs >
+               (Vcb->BlockSize - sizeof(UNALLOC_SPACE_DESC)) / sizeof(EXTENT_AD)) {
+            MyFreePool__(AllocDesc);
+            return STATUS_DISK_CORRUPT_ERROR;
+        }
+        l = (((PUNALLOC_SPACE_DESC)AllocDesc)->numAllocDescs+1) * sizeof(EXTENT_AD);
+        if(!(Extent = (PEXTENT_MAP)MyAllocatePool__(NonPagedPool, l))) {
+            MyFreePool__(AllocDesc);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
         UDFRegisterFsStructure(Vcb, Lba, Vcb->BlockSize);
-        RtlCopyMemory((int8*)Extent, AllocDesc+sizeof(UNALLOC_SPACE_DESC), (((PUNALLOC_SPACE_DESC)AllocDesc)->numAllocDescs+1) * sizeof(EXTENT_AD) );
-        locAddr.partitionReferenceNum = (uint16)PartNum;
-        // read extent is recorded with relative addresses
-        // so, we should convert it to suitable form
-        for(i=0; Extent[i].extLength; i++) {
-            locAddr.logicalBlockNum = Extent[i].extLocation;
-            Extent[i].extLocation = UDFPartLbaToPhys(Vcb, &locAddr);
-            if(Extent[i].extLocation == LBA_OUT_OF_EXTENT) {
-                BrutePoint();
-                MyFreePool__(AllocDesc);
-                return STATUS_DISK_CORRUPT_ERROR;
-            }
-            if((Extent[i].extLocation >> 30) == EXTENT_NEXT_EXTENT_ALLOCDESC) {
-                // load continuation
-                Lba = Extent[i].extLocation & UDF_EXTENT_LENGTH_MASK;
-                if(!OS_SUCCESS(status = UDFReadTagged(Vcb, AllocDesc, Lba, Lba, &Ident)) ||
-                   !(Extent = (PEXTENT_MAP)MyAllocatePool__(NonPagedPool, (((PUNALLOC_SPACE_DESC)AllocDesc)->numAllocDescs+1) * sizeof(EXTENT_AD) ))) {
-                    MyFreePool__(AllocDesc);
-                    return status;
-                }
-                if(Ident == TID_UNALLOC_SPACE_DESC) {
-                    UDFRegisterFsStructure(Vcb, Lba, Vcb->BlockSize);
-                    if(!(l = MyReallocPool__((int8*)Extent, l, (int8**)&Extent, i*sizeof(EXTENT_MAP)))) {
-                        MyFreePool__(Extent);
-                        MyFreePool__(AllocDesc);
-                        return STATUS_INSUFFICIENT_RESOURCES;
-                    }
-                    Extent[i].extLength =
-                    Extent[i].extLocation = 0;
-                    Extent = UDFMergeMappings(Extent, (PEXTENT_MAP)(AllocDesc+sizeof(UNALLOC_SPACE_DESC)) );
-#ifdef UDF_DBG
-                } else {
-                    UDFPrint(("Broken unallocated space descriptor sequence\n"));
-#endif // UDF_DBG
-                }
+        RtlCopyMemory((int8*)Extent, AllocDesc+sizeof(UNALLOC_SPACE_DESC), l - sizeof(EXTENT_AD));
+        // terminate the list after the last recorded extent
+        Extent[((PUNALLOC_SPACE_DESC)AllocDesc)->numAllocDescs].extLength =
+        Extent[((PUNALLOC_SPACE_DESC)AllocDesc)->numAllocDescs].extLocation = 0;
+        // The extents of an Unallocated Space Descriptor are addressed in
+        // volume space: extLocation is already a sector number and must not
+        // be translated through a partition map. An extent that is a
+        // continuation (length type 3) or lies beyond the medium is not
+        // marked.
+        for(i=0, n=0; Extent[i].extLength; i++) {
+            if((Extent[i].extLength >> 30) != EXTENT_NEXT_EXTENT_ALLOCDESC &&
+               Extent[i].extLocation <= Vcb->LastPossibleLBA) {
+                Extent[n++] = Extent[i];
             }
         }
+        Extent[n].extLength =
+        Extent[n].extLocation = 0;
         UDFMarkSpaceAsXXX(Vcb, (-1), Extent, AS_USED); // mark as used
         MyFreePool__(Extent);
         MyFreePool__(AllocDesc);
