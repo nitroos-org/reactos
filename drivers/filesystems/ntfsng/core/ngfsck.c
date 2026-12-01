@@ -65,15 +65,17 @@ struct ngf {
 	unsigned int nstale;
 	bool stale_lost;	/* a stale name could not be recorded (too many, no memory): none is removed */
 	/*
-	 * Names of the records (pass 1) against the directory entries (pass 2): per base record in use up to two hashes of its
-	 * $FILE_NAMEs (parent reference, namespace, name), fnn = how many (3: more, or names in extension records: not judged),
-	 * named = a directory entry with one of its names was seen.  NULL when there is no memory: then neither a name a record
-	 * does not carry nor an orphan is looked for.
+	 * Names of the records (pass 1) against the directory entries (pass 2): every $FILE_NAME of every record in use, in its
+	 * base record or in an extension record, as (base record, hash of parent reference + namespace + name, parent record,
+	 * seen); sorted by record after pass 1, nstart[rec] .. nstart[rec + 1] are a record's names.  seen = a reachable
+	 * directory entry with that name was found.  named = any of the record's names was seen.  names_on false when there is no
+	 * memory (or more than NGF_MAX_NAMES names): then neither a name a record does not carry nor a missing name is looked for.
 	 */
-	u32 *fnh;
-	u8 *fnn;
+	struct ngf_name { u32 rec, h, parent; u32 seen; } *names;
+	u32 nnames, maxnames;
+	u32 *nstart;
+	bool names_on;
 	u8 *named;
-	u32 *fnp;		/* per base record: the parent record numbers of its (up to two) names, for the orphan pass */
 	u8 *skipped;		/* directories whose index was not walked (their entries are not known) */
 	u64 *orph;		/* with NGC_FSCK_DROP_STALE: the orphans found */
 	unsigned int norph;
@@ -197,6 +199,67 @@ static u32 ngf_fnhash(const struct file_name_attr *fn)
 	for (i = 0; i < 2u * fn->file_name_length; i++)
 		h = (h ^ p[i]) * 16777619u;
 	return h;
+}
+
+/* At most this many names are kept (16 bytes each: 128 MB); more and the name checks are left out. */
+#define NGF_MAX_NAMES (8u << 20)
+
+/* One $FILE_NAME of record @rec (pass 1). */
+static void ngf_name_add(struct ngf *f, u32 rec, u32 h, u32 parent)
+{
+	if (f->nnames == f->maxnames) {
+		u32 n = f->maxnames ? 2 * f->maxnames : 4096;
+		struct ngf_name *p = n <= NGF_MAX_NAMES ? kvmalloc((size_t)n * sizeof(*p), GFP_KERNEL) : NULL;
+		if (!p) {
+			f->names_on = false;	/* not judged at all rather than judged on half the names */
+			return;
+		}
+		if (f->names)
+			memcpy(p, f->names, (size_t)f->nnames * sizeof(*p));
+		kvfree(f->names);
+		f->names = p;
+		f->maxnames = n;
+	}
+	f->names[f->nnames].rec = rec;
+	f->names[f->nnames].h = h;
+	f->names[f->nnames].parent = parent;
+	f->names[f->nnames++].seen = 0;
+}
+
+static int ngf_name_cmp(const void *a, const void *b)
+{
+	const struct ngf_name *x = a, *y = b;
+	if (x->rec != y->rec)
+		return x->rec < y->rec ? -1 : 1;
+	return x->h < y->h ? -1 : x->h > y->h;
+}
+
+/* After pass 1: the names sorted by record and the index nstart (nrec + 1 entries).  false: no memory (names off). */
+static bool ngf_names_index(struct ngf *f)
+{
+	u32 i, r = 0;
+	if (!f->names_on)
+		return false;
+	f->nstart = kvmalloc((size_t)(f->nrec + 1) * sizeof(u32), GFP_KERNEL);
+	if (!f->nstart) {
+		f->names_on = false;
+		return false;
+	}
+	if (f->nnames > 1)
+		sort(f->names, f->nnames, sizeof(*f->names), ngf_name_cmp, NULL);
+	for (i = 0; i < f->nnames; i++)
+		while (r <= f->names[i].rec)
+			f->nstart[r++] = i;
+	while (r <= f->nrec)
+		f->nstart[r++] = f->nnames;
+	return true;
+}
+
+/* The names of record @t: [*first, *end) in f->names. */
+static inline void ngf_names_of(struct ngf *f, u64 t, u32 *first, u32 *end)
+{
+	*first = f->nstart[t];
+	*end = f->nstart[t + 1];
 }
 
 /* A directory index entry that names a record not in use (or of another sequence number): the directory and the key. */
@@ -395,21 +458,15 @@ static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 		}
 		if (a->type == AT_REPARSE_POINT)
 			f->r->reparse++;
-		if (f->fnh && !MREF_LE(m->base_mft_record) && f->fnn[mft_no] != 3) {
-			/* The names of a base record; with an attribute list they may be in extension records: not judged. */
+		if (f->names_on && a->type == AT_FILE_NAME && !a->non_resident) {
+			/* Every name, in the base record or (with an attribute list) in an extension record: kept for the base. */
 			u32 vo = le16_to_cpu(a->data.resident.value_offset), vl = le32_to_cpu(a->data.resident.value_length);
-			if (a->type == AT_ATTRIBUTE_LIST) {
-				f->fnn[mft_no] = 3;
-			} else if (a->type == AT_FILE_NAME && !a->non_resident && vo <= alen && vl <= alen - vo &&
-				   vl >= sizeof(struct file_name_attr)) {
+			u64 base = MREF_LE(m->base_mft_record) ? MREF_LE(m->base_mft_record) : mft_no;
+			if (vo <= alen && vl <= alen - vo && vl >= sizeof(struct file_name_attr) && base < f->nrec) {
 				struct file_name_attr *fn = (struct file_name_attr *)((u8 *)a + vo);
-				if (vl < sizeof(*fn) + 2u * fn->file_name_length || f->fnn[mft_no] >= 2)
-					f->fnn[mft_no] = 3;
-				else
-				{
+				if (vl >= sizeof(*fn) + 2u * fn->file_name_length) {
 					u64 p = MREF_LE(fn->parent_directory);
-					f->fnp[2 * mft_no + f->fnn[mft_no]] = p < f->nrec ? (u32)p : 0;
-					f->fnh[2 * mft_no + f->fnn[mft_no]++] = ngf_fnhash(fn);
+					ngf_name_add(f, (u32)base, ngf_fnhash(fn), p < f->nrec ? (u32)p : 0);
 				}
 			}
 		}
@@ -495,21 +552,24 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 				ngf_fatal(f, "directory %llu: entry names record %llu seq %u, record has seq %u", dir, t, s, f->seq[t]);
 			f->r->stale_entries++;
 			ngf_stale_add(f, dir, ie);
-		} else if (f->fnh) {
+		} else if (f->names_on) {
 			/*
 			 * The record is in use: the entry must be one of its names.  One that is not (the record says another
 			 * directory or another name) is a stale name too: a rename whose two index blocks did not both reach the
 			 * disk leaves the file under its old and its new name, with one $FILE_NAME.
 			 */
-			u32 klen = le16_to_cpu(ie->key_length);
+			u32 klen = le16_to_cpu(ie->key_length), first, end, k, hit = 0;
 			struct file_name_attr *fn = &ie->key.file_name;
-			int n = f->fnn[t];
-			if (n == 0 || n == 3 || klen < sizeof(*fn) || klen > len - sizeof(struct index_entry_header) ||
+			ngf_names_of(f, t, &first, &end);
+			if (first == end || klen < sizeof(*fn) || klen > len - sizeof(struct index_entry_header) ||
 			    klen < sizeof(*fn) + 2u * fn->file_name_length) {
-				sbit(f->named, t);	/* not judged */
+				sbit(f->named, t);	/* not judged (no names known, or a key that is not a name) */
 			} else {
 				u32 h = ngf_fnhash(fn);
-				if ((h == f->fnh[2 * t] || (n == 2 && h == f->fnh[2 * t + 1])) && f->dv && !ngf_reach(f, ie)) {
+				for (k = first; k < end && !hit; k++)
+					if (f->names[k].h == h)
+						hit = k + 1;
+				if (hit && f->dv && !ngf_reach(f, ie)) {
 					/*
 					 * A name of the record that a lookup does not reach: it does not count as naming it (if no
 					 * reachable entry does, the record is an orphan and is entered again), and it is removed by the
@@ -520,8 +580,9 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 						printk(KERN_WARNING "CHECK (unreachable): directory %llu: entry naming record %llu is out of reach of a lookup\n",
 						       dir, t);
 					ngf_dup_add(f, dir, ie->data.dir.indexed_file, h);
-				} else if (h == f->fnh[2 * t] || (n == 2 && h == f->fnh[2 * t + 1])) {
+				} else if (hit) {
 					sbit(f->named, t);
+					f->names[hit - 1].seen = 1;
 					ngf_dent_add(f, h, ie->data.dir.indexed_file);
 				} else {
 					ngf_fatal(f, "directory %llu: entry names record %llu, which has no such name", dir, t);
@@ -896,6 +957,41 @@ static void ngf_reconnect(struct ngf *f, u64 no);
  */
 static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip);
 
+/*
+ * Removes from directory @dni (locked by the caller) the entry with key @key that names exactly @mref (record and sequence
+ * number): looked up through the core and removed there; when a lookup does not reach it (out of key order, a block no node
+ * points to), found by scanning the blocks.  0, or -errno (-ENOENT / -ESTALE: not there).
+ */
+static int ngf_rm_key(struct inode *dvi, struct ntfs_inode *dni, const void *key, u32 klen, __le64 mref)
+{
+	struct ntfs_index_context *icx = ntfs_index_ctx_get(dni, I30, 4);
+	int err = icx ? 0 : -ENOMEM;
+	while (!err) {
+		err = ntfs_index_lookup(key, klen, icx);
+		if (err)
+			break;
+		if (icx->entry->data.dir.indexed_file != mref) {
+			err = -ESTALE;
+			break;
+		}
+		err = ntfs_index_rm(icx);
+		if (err != -EAGAIN)
+			break;
+		mark_mft_record_dirty(icx->actx->ntfs_ino);
+		ntfs_index_ctx_reinit(icx);
+		err = 0;
+	}
+	if (!err)
+		mark_mft_record_dirty(icx->actx->ntfs_ino);
+	if (icx)
+		ntfs_index_ctx_put(icx);
+	if (err == -ENOENT || err == -ESTALE) {
+		int rm = ngf_scan_remove(dvi, dni, mref, ngf_fnhash((const struct file_name_attr *)key), -1);
+		err = rm > 0 ? 0 : rm < 0 ? rm : err;
+	}
+	return err;
+}
+
 static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d)
 {
 	struct ntfs_volume *vol = f->vol;
@@ -1107,13 +1203,23 @@ static void ngf_drop_stale(struct ngf *f)
 	if (!NGC_FSCK_REPAIRABLE(r) || f->stale_lost || f->nstale != r->stale_entries || f->orph_lost || f->norph != r->orphans ||
 	    f->lostib_lost || f->nlostib != r->lost_iblocks)
 		return;
+	/*
+	 * Order: what only adds first, removals last, and no removal unless every addition worked (a commit after a failure then
+	 * holds additions only: no name is ever removed whose file did not get its name back).  A lost block held no valid name
+	 * (its contents never arrived), so writing it again empty removes nothing that could be read; it comes first because the
+	 * entries entered again may go into that block.
+	 */
 	for (i = 0; i < f->nlostib && !r->repair_errors; i++)
 		ngf_replace_iblock(f, f->lostib[i][0], f->lostib[i][1]);
+	for (i = 0; i < f->norph && !r->repair_errors; i++)
+		ngf_reconnect(f, f->orph[i]);
+	/* Orphans that go into \found.000 are moved by the caller first; the removals wait for the next run. */
+	if (r->repair_errors || r->nhomeless)
+		return;
 	for (i = 0; i < f->nstale && !r->repair_errors; i++) {
 		struct ngf_stale *s = f->stale[i];
 		struct inode *vi = ntfs_iget(vol->sb, s->dir);
 		struct ntfs_inode *ni;
-		struct ntfs_index_context *icx;
 		int err;
 		if (IS_ERR(vi)) {
 			r->repair_errors++;
@@ -1121,33 +1227,13 @@ static void ngf_drop_stale(struct ngf *f)
 		}
 		ni = NTFS_I(vi);
 		mutex_lock(&ni->mrec_lock);
-		icx = ntfs_index_ctx_get(ni, I30, 4);
-		err = icx ? 0 : -ENOMEM;
-		while (!err) {
-			err = ntfs_index_lookup(s->key, s->keylen, icx);
-			if (err)
-				break;
-			if (icx->entry->data.dir.indexed_file != s->mref) {
-				err = -ESTALE;
-				break;
-			}
-			err = ntfs_index_rm(icx);
-			if (err != -EAGAIN)
-				break;
-			mark_mft_record_dirty(icx->actx->ntfs_ino);
-			ntfs_index_ctx_reinit(icx);
-			err = 0;
-		}
-		if (!err)
-			mark_mft_record_dirty(icx->actx->ntfs_ino);
-		if (icx)
-			ntfs_index_ctx_put(icx);
-		if (err == -ENOENT || err == -ESTALE) {
-			/* Not where a lookup goes (out of key order, or a block no node points to): found by scanning the blocks. */
-			int rm = ngf_scan_remove(vi, ni, s->mref, ngf_fnhash((struct file_name_attr *)s->key), -1);
-			err = rm > 0 ? 0 : rm < 0 ? rm : err;
-		}
+		err = ngf_rm_key(vi, ni, s->key, s->keylen, s->mref);
 		mutex_unlock(&ni->mrec_lock);
+		if (err == -ENOENT || err == -ESTALE) {
+			/* Already gone (removed when an orphan took its name back); if not, the check after the repair finds it. */
+			iput(vi);
+			continue;
+		}
 		iput(vi);
 		if (err) {
 			printk(KERN_ERR "CHECK (repair): directory %llu: the entry naming record %llu could not be removed (%d)\n",
@@ -1160,8 +1246,6 @@ static void ngf_drop_stale(struct ngf *f)
 			printk(KERN_WARNING "CHECK (repair): directory %llu: stale entry naming record %llu removed\n",
 			       s->dir, (unsigned long long)MREF_LE(s->mref));
 	}
-	for (i = 0; i < f->norph && !r->repair_errors; i++)
-		ngf_reconnect(f, f->orph[i]);
 	/*
 	 * Last, the copies a lookup does not reach (duplicate names, unreachable entries): every record they name is reachable by
 	 * now (it was, or it was just entered again), so ngf_drop_dup finds the copy to keep.
@@ -1171,11 +1255,15 @@ static void ngf_drop_stale(struct ngf *f)
 }
 
 /*
- * Enters orphan @no in the directories its $FILE_NAMEs name, under those names (what the record itself says: the state
- * before a rename whose record did not reach the disk, the state after one whose record did).  Every name must go in: the
- * parent must be a directory in use with the sequence number the name gives, and no entry with an equal key may be there
- * (another file under that name: then nothing is decided for it and the repair counts as failed).
+ * Enters record @no again under every one of its $FILE_NAMEs (any number, every namespace) that no entry has, in the
+ * directory that name says (what the record itself says: the state before a rename whose record did not reach the disk, the
+ * state after one whose record did; a hard link whose entry was lost).  Per name: an entry for this record is already there:
+ * nothing to do; a stale entry has the key (it names a record not in use, or of another sequence number): it is removed and
+ * this record's entry goes in; another file's entry has the key: taken; the directory is not a directory in use: gone.  A
+ * record with no name that can go back (all gone or taken) is listed for \found.000 (the caller moves it); a record with some
+ * names there or going back and others that cannot is reported and the repair counts as failed (the volume stays read-only).
  */
+#define NGF_MAX_RECNAMES 64
 static void ngf_reconnect(struct ngf *f, u64 no)
 {
 	struct ntfs_volume *vol = f->vol;
@@ -1183,8 +1271,9 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 	struct inode *vi = ntfs_iget(vol->sb, no);
 	struct ntfs_inode *ni;
 	struct ntfs_attr_search_ctx *ctx;
-	u8 *names = NULL;
-	u32 nlen[2], nn = 0, k;
+	const u32 slot = (sizeof(struct file_name_attr) + 2 * 255 + 7) & ~7u;
+	u8 *names = NULL, st[NGF_MAX_RECNAMES];
+	u32 nlen[NGF_MAX_RECNAMES], nn = 0, k, nadd = 0, npresent = 0, dead = 0, taken = 0;
 	u64 mref;
 	int err = 0;
 	if (IS_ERR(vi)) {
@@ -1194,24 +1283,22 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 	ni = NTFS_I(vi);
 	mref = MK_MREF(no, ni->seq_no);
 	/* Copy the names out first: the record is not held while the directories are changed. */
-	names = kmalloc(2 * sizeof(struct file_name_attr) + 4 * 255 + 16, GFP_KERNEL);
+	names = kvmalloc(NGF_MAX_RECNAMES * slot, GFP_KERNEL);
 	mutex_lock(&ni->mrec_lock);
 	ctx = names ? ntfs_attr_get_search_ctx(ni, NULL) : NULL;
 	if (!ctx) {
 		err = -ENOMEM;
 	} else {
-		u32 used = 0;
 		while (!ntfs_attr_lookup(AT_FILE_NAME, NULL, 0, 0, 0, NULL, 0, ctx)) {
 			struct file_name_attr *fn = (struct file_name_attr *)((u8 *)ctx->attr +
 							le16_to_cpu(ctx->attr->data.resident.value_offset));
 			u32 l = sizeof(*fn) + 2u * fn->file_name_length;
-			if (nn == 2 || ctx->attr->non_resident || l > le32_to_cpu(ctx->attr->data.resident.value_length)) {
-				err = -EINVAL;	/* the check judged only records with at most two resident names */
+			if (nn == NGF_MAX_RECNAMES || ctx->attr->non_resident || l > le32_to_cpu(ctx->attr->data.resident.value_length)) {
+				err = -E2BIG;
 				break;
 			}
-			memcpy(names + used, fn, l);
+			memcpy(names + nn * slot, fn, l);
 			nlen[nn++] = l;
-			used += (l + 7) & ~7u;
 		}
 		ntfs_attr_put_search_ctx(ctx);
 	}
@@ -1220,18 +1307,16 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 	if (!err && !nn)
 		err = -ENOENT;
 	if (!err) {
-		/*
-		 * Its directory is gone (created with it, never on the disk), or one of its names is taken there (while it was
-		 * named by nothing, another system made a file of that name): the caller moves it into a found directory.
-		 */
-		u32 dead = 0, taken = 0;
+		/* st[k]: 0 goes in, 1 is there, 2 its directory is gone, 3 taken by another file. */
 		for (k = 0; k < nn; k++) {
-			struct file_name_attr *fn = (struct file_name_attr *)(names + (k ? ((nlen[0] + 7) & ~7u) : 0));
+			struct file_name_attr *fn = (struct file_name_attr *)(names + k * slot);
 			u64 p = MREF_LE(fn->parent_directory);
 			struct inode *pvi;
 			struct ntfs_index_context *icx;
+			st[k] = 0;
 			if (p >= f->nrec || !f->seq[p] || !tbit(f->isdir, p) ||
 			    (MSEQNO_LE(fn->parent_directory) && MSEQNO_LE(fn->parent_directory) != f->seq[p])) {
+				st[k] = 2;
 				dead++;
 				continue;
 			}
@@ -1240,28 +1325,63 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 				continue;	/* the add below reports it */
 			mutex_lock(&NTFS_I(pvi)->mrec_lock);
 			icx = ntfs_index_ctx_get(NTFS_I(pvi), I30, 4);
-			if (icx && !ntfs_index_lookup(fn, nlen[k], icx))
-				taken++;
+			if (icx && ntfs_index_lookup(fn, nlen[k], icx)) {
+				ntfs_index_ctx_put(icx);	/* not there: goes in */
+				icx = NULL;
+			} else if (icx && MREF_LE(icx->entry->data.dir.indexed_file) == no) {
+				st[k] = 1;	/* this name of this record is there */
+				npresent++;
+			} else if (icx) {
+				/*
+				 * The name is there.  A stale entry (it names a record that is not in use, or in use for another
+				 * file under another sequence number) does not keep the orphan out: it is removed here and the
+				 * orphan's own entry goes in below.  Any other entry: the name is taken (\found.000).
+				 */
+				__le64 m = icx->entry->data.dir.indexed_file;
+				u64 t = MREF_LE(m);
+				u16 s = MSEQNO_LE(m);
+				ntfs_index_ctx_put(icx);
+				icx = NULL;
+				if (t < f->nrec && (!f->seq[t] || (s && s != f->seq[t])) &&
+				    !ngf_rm_key(pvi, NTFS_I(pvi), fn, nlen[k], m)) {
+					r->dropped_entries++;
+				} else {
+					st[k] = 3;
+					taken++;
+				}
+			}
 			if (icx)
 				ntfs_index_ctx_put(icx);
 			mutex_unlock(&NTFS_I(pvi)->mrec_lock);
 			iput(pvi);
+			if (!st[k])
+				nadd++;
 		}
-		if ((dead || taken) && r->nhomeless >= NGC_FSCK_MAX_HOMELESS) {
-			err = -ENOSPC;
+		if (!npresent && !nadd) {
+			/* No name can go back (its directory is gone, or the name is taken): \found.000. */
+			if (r->nhomeless >= NGC_FSCK_MAX_HOMELESS) {
+				err = -ENOSPC;
+			} else {
+				r->homeless[r->nhomeless++] = no;
+				kvfree(names);
+				printk(KERN_WARNING "CHECK (repair): record %llu: %s (moved to a found directory)\n", no,
+				       taken ? "its name is taken by another file" : "its directory is not in use");
+				return;
+			}
 		} else if (dead || taken) {
-			r->homeless[r->nhomeless++] = no;
-			kfree(names);
-			printk(KERN_WARNING "CHECK (repair): record %llu: %s (moved to a found directory)\n", no,
-			       taken ? "its name is taken by another file" : "its directory is not in use");
-			return;
+			/* Some names are there or can go back, others cannot: reported, not decided here. */
+			printk(KERN_ERR "CHECK (repair): record %llu: %u of its names cannot go back (directory gone %u, taken %u)\n",
+			       no, dead + taken, dead, taken);
+			err = -EEXIST;
 		}
 	}
 	for (k = 0; !err && k < nn; k++) {
-		struct file_name_attr *fn = (struct file_name_attr *)(names + (k ? ((nlen[0] + 7) & ~7u) : 0));
+		struct file_name_attr *fn = (struct file_name_attr *)(names + k * slot);
 		u64 p = MREF_LE(fn->parent_directory);
 		struct inode *pvi;
 		struct ntfs_inode *pni;
+		if (st[k])
+			continue;
 		pvi = ntfs_iget(vol->sb, p);
 		if (IS_ERR(pvi)) {
 			err = PTR_ERR(pvi);
@@ -1273,7 +1393,7 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 		mutex_unlock(&pni->mrec_lock);
 		iput(pvi);
 	}
-	kfree(names);
+	kvfree(names);
 	if (err) {
 		printk(KERN_ERR "CHECK (repair): record %llu could not be entered in its directory again (%d)\n", no, err);
 		r->repair_errors++;
@@ -1281,7 +1401,7 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 	}
 	r->reconnected++;
 	if (r->reconnected <= NGF_MAX_REPORT)
-		printk(KERN_WARNING "CHECK (repair): record %llu entered again in its directory (%u names)\n", no, nn);
+		printk(KERN_WARNING "CHECK (repair): record %llu: %u of its %u names entered again\n", no, nadd, nn);
 }
 
 /*
@@ -1451,23 +1571,18 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 		f.lostib = kvmalloc(NGF_MAX_STALE * sizeof(*f.lostib), GFP_KERNEL);
 		f.dups = kvmalloc(NGF_MAX_STALE * sizeof(*f.dups), GFP_KERNEL);
 	}
-	/* The name check (10 bytes per record: 40 MB at the 4M records the check takes) is left out when there is no memory. */
-	f.fnh = kvmalloc((size_t)f.nrec * 2 * sizeof(u32), GFP_KERNEL);
-	f.fnn = kvmalloc((size_t)f.nrec, GFP_KERNEL);
+	/*
+	 * The name check (per record 2 bits + 4 bytes of index, per name 16 bytes; at most NGF_MAX_NAMES names) is left out when
+	 * there is no memory.
+	 */
 	f.named = kvmalloc((size_t)(f.nrec + 7) / 8, GFP_KERNEL);
-	f.fnp = kvmalloc((size_t)f.nrec * 2 * sizeof(u32), GFP_KERNEL);
 	f.skipped = kvmalloc((size_t)(f.nrec + 7) / 8, GFP_KERNEL);
-	if (!f.fnh || !f.fnn || !f.named || !f.fnp || !f.skipped) {
-		kvfree(f.fnh);
-		kvfree(f.fnn);
+	f.names_on = f.named && f.skipped;
+	if (!f.names_on) {
 		kvfree(f.named);
-		kvfree(f.fnp);
 		kvfree(f.skipped);
-		f.fnh = NULL;
-		f.fnp = NULL;
-		f.fnn = f.named = f.skipped = NULL;
+		f.named = f.skipped = NULL;
 	} else {
-		memset(f.fnn, 0, (size_t)f.nrec);
 		memset(f.named, 0, (size_t)(f.nrec + 7) / 8);
 		memset(f.skipped, 0, (size_t)(f.nrec + 7) / 8);
 	}
@@ -1503,6 +1618,9 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 		long long ps0, ps1;
 		long pn0, pn1;
 		ngos_time(&ps0, &pn0);
+		/* Pass 1 gathered every record's names: sorted and indexed by record for the directory pass. */
+		if (pass == 2 && f.names_on)
+			ngf_names_index(&f);
 		for (i = 0; i < f.nrec; i += NGF_CHUNK / rs) {
 			u64 n = min_t(u64, NGF_CHUNK / rs, f.nrec - i), k;
 			/* Passes 0 and 2 need only chunks with records marked in use; pass 1 reads everything. */
@@ -1580,7 +1698,7 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 				if (tbit(f.isdir, no) && !MREF_LE(m->base_mft_record)) {
 					r->dirs++;
 					/* The whole index, for the lookup check of each entry (only with the name checks). */
-					f.dv = f.fnh ? ngf_dir_load(&f, m) : NULL;
+					f.dv = f.names_on ? ngf_dir_load(&f, m) : NULL;
 					ngf_dir(&f, no, m);
 					ngf_dent_done(&f, no);
 					ngf_dir_free(f.dv);
@@ -1599,29 +1717,31 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 	 * create whose index block did not reach the disk while the record did leaves one; the file is invisible but its record
 	 * and clusters are allocated (for a rename, a file that was there before, acknowledged).
 	 */
-	if (!err && f.fnh && r->fatal <= 1000) {
+	if (!err && f.names_on && f.nstart && r->fatal <= 1000) {
 		for (i = FILE_first_user; i < f.nrec; i++) {
-			if (!f.seq[i] || !tbit(f.ok, i) || f.fnn[i] == 0 || tbit(f.named, i))
+			u32 first, end, k, unseen = 0;
+			if (!f.seq[i] || !tbit(f.ok, i))
 				continue;
-			/* A name in a directory whose index was not walked (skipped, or its record not valid) may be there: not judged. */
-			if (f.fnn[i] != 3) {
-				u32 k, unwalked = 0;
-				for (k = 0; k < f.fnn[i]; k++) {
-					u32 p = f.fnp[2 * i + k];
-					if (tbit(f.skipped, p) || (f.seq[p] && tbit(f.isdir, p) && !tbit(f.ok, p)))
-						unwalked++;
-				}
-				if (unwalked)
+			ngf_names_of(&f, i, &first, &end);
+			/*
+			 * Every name the record carries (any number, every namespace) needs a reachable entry.  A name in a directory
+			 * whose index was not walked (skipped, or its record not valid) may be there: not judged.
+			 */
+			for (k = first; k < end; k++) {
+				u32 p = f.names[k].parent;
+				if (f.names[k].seen || tbit(f.skipped, p) || (f.seq[p] && tbit(f.isdir, p) && !tbit(f.ok, p)))
 					continue;
+				unseen++;
 			}
-			if (f.fnn[i] == 3 && r->dirs_skipped)
+			if (!unseen)
 				continue;
-			if (f.fnn[i] == 3) {
-				/* More than two names, or names in extension records: not entered again by the repair. */
-				ngf_fatal(&f, "record %llu: in use, named by no directory entry (names not checked)", i);
-				continue;
+			if (tbit(f.named, i)) {
+				/* Some names are there, not all (a hard link whose entry was in a block that did not reach the disk). */
+				ngf_fatal(&f, "record %llu: %u of its names named by no directory entry", i, unseen);
+				r->missing_names += unseen;
+			} else {
+				ngf_fatal(&f, "record %llu: in use, named by no directory entry", i);
 			}
-			ngf_fatal(&f, "record %llu: in use, named by no directory entry", i);
 			r->orphans++;
 			if (!(fix & NGC_FSCK_DROP_STALE))
 				continue;
@@ -1661,10 +1781,9 @@ out:
 	kvfree(f.lostib);
 	kvfree(f.dups);
 	kvfree(f.dent);
-	kvfree(f.fnh);
-	kvfree(f.fnn);
+	kvfree(f.names);
+	kvfree(f.nstart);
 	kvfree(f.named);
-	kvfree(f.fnp);
 	kvfree(f.skipped);
 	ngos_time(&s1, &n1);
 	r->ms = (unsigned int)((s1 - s0) * 1000 + (n1 - n0) / 1000000);
@@ -1687,15 +1806,16 @@ int ngc_fsck_rehome(struct ntfs_volume *vol, unsigned long long no, unsigned lon
 	struct inode *vi = ntfs_iget(vol->sb, no), *dvi;
 	struct ntfs_inode *ni, *dni;
 	struct ntfs_attr_search_ctx *ctx;
+	const u32 slot = (sizeof(struct file_name_attr) + 2 * 255 + 7) & ~7u;
 	u8 *names;
-	u32 nlen[2], nn = 0, used = 0, k;
+	u32 nn = 0, k;
 	u64 mref;
 	int err = 0;
 	if (IS_ERR(vi))
 		return PTR_ERR(vi);
 	ni = NTFS_I(vi);
 	mref = MK_MREF(no, ni->seq_no);
-	names = kmalloc(2 * sizeof(struct file_name_attr) + 4 * 255 + 16, GFP_KERNEL);
+	names = kvmalloc(NGF_MAX_RECNAMES * slot, GFP_KERNEL);
 	mutex_lock(&ni->mrec_lock);
 	ctx = names ? ntfs_attr_get_search_ctx(ni, NULL) : NULL;
 	if (!ctx) {
@@ -1706,15 +1826,13 @@ int ngc_fsck_rehome(struct ntfs_volume *vol, unsigned long long no, unsigned lon
 			struct file_name_attr *fn = (struct file_name_attr *)((u8 *)ctx->attr +
 							le16_to_cpu(ctx->attr->data.resident.value_offset));
 			u32 l = sizeof(*fn) + 2u * fn->file_name_length;
-			if (nn == 2 || ctx->attr->non_resident || l > le32_to_cpu(ctx->attr->data.resident.value_length)) {
-				err = -EINVAL;
+			if (nn == NGF_MAX_RECNAMES || ctx->attr->non_resident || l > le32_to_cpu(ctx->attr->data.resident.value_length)) {
+				err = -E2BIG;
 				break;
 			}
 			fn->parent_directory = MK_LE_MREF(dir, dir_seq);
 			mark_mft_record_dirty(ctx->ntfs_ino);
-			memcpy(names + used, fn, l);
-			nlen[nn++] = l;
-			used += (l + 7) & ~7u;
+			memcpy(names + nn++ * slot, fn, l);
 		}
 		ntfs_attr_put_search_ctx(ctx);
 	}
@@ -1723,23 +1841,21 @@ int ngc_fsck_rehome(struct ntfs_volume *vol, unsigned long long no, unsigned lon
 	if (!err && !nn)
 		err = -ENOENT;
 	if (err) {
-		kfree(names);
+		kvfree(names);
 		return err;
 	}
 	dvi = ntfs_iget(vol->sb, dir);
 	if (IS_ERR(dvi)) {
-		kfree(names);
+		kvfree(names);
 		return PTR_ERR(dvi);
 	}
 	dni = NTFS_I(dvi);
 	mutex_lock(&dni->mrec_lock);
-	for (k = 0, used = 0; !err && k < nn; k++) {
-		err = ntfs_index_add_filename(dni, (struct file_name_attr *)(names + used), mref);
-		used += (nlen[k] + 7) & ~7u;
-	}
+	for (k = 0; !err && k < nn; k++)
+		err = ntfs_index_add_filename(dni, (struct file_name_attr *)(names + k * slot), mref);
 	mutex_unlock(&dni->mrec_lock);
 	iput(dvi);
-	kfree(names);
+	kvfree(names);
 	if (!err)
 		printk(KERN_WARNING "CHECK (repair): record %llu moved into directory %llu\n", no, dir);
 	return err;

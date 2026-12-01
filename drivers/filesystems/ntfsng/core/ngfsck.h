@@ -26,6 +26,7 @@ struct ngc_fsck_res {
 	 * $FILE_NAME names (NGC_FSCK_DROP_STALE).
 	 */
 	unsigned int stale_entries, dropped_entries, orphans, reconnected;
+	unsigned int missing_names;	/* names (of records that keep other names) whose entry is missing; their records are in @orphans */
 	/*
 	 * Lost index blocks: a block marked in use in a directory's index bitmap whose contents are not a valid index block (it
 	 * never reached the disk: a split cut short).  Counted in @fatal; @replaced_iblocks were written again as empty leaf
