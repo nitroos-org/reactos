@@ -76,6 +76,7 @@ static LIST_ENTRY CcDyingSharedCacheMapList;
  */
 static ULONG CcDeferredVacbs = 0;
 #define CC_LAZY_MIN_AGE (3LL * 10000000)    /* 100 ns units */
+#define CC_LAZY_MAX_AGE (5LL * 10000000)    /* dirty this long: written by the next lazy scan whatever its target */
 #ifdef _WIN64
 #define CC_MAX_DEFERRED_VACBS 16384
 #else
@@ -919,7 +920,7 @@ CcRosFlushDirtyPages (
         DPRINT("No Dirty pages\n");
     }
 
-    while (((current_entry != &DirtyVacbListHead) && (Target > 0)) || FlushAll)
+    while (((current_entry != &DirtyVacbListHead) && (Target > 0 || CalledFromLazy)) || FlushAll)
     {
         PROS_SHARED_CACHE_MAP SharedCacheMap;
         PROS_VACB current;
@@ -983,6 +984,19 @@ CcRosFlushDirtyPages (
         /* Younger dirty data is left to a later scan (the list is in the order the views became dirty) */
         if (CalledFromLazy && !FlushAll && !CcLazyUnderPressure() &&
             KeQueryInterruptTime() - current->DirtySince < CC_LAZY_MIN_AGE)
+        {
+            CcRosVacbDecRefCount(current);
+            break;
+        }
+
+        /*
+         * Past the target, the lazy writer goes on with the views that have been dirty for CC_LAZY_MAX_AGE or longer.
+         * The target alone (an eighth of the dirty pages per scan) brings a few hundred dirty small files down by an
+         * eighth a second: the last of them waited 30 s and more, while their sizes were committed with the metadata
+         * of the volume.  With this, dirty data is written at the first scan after it reached that age.
+         */
+        if (CalledFromLazy && !FlushAll && Target == 0 &&
+            KeQueryInterruptTime() - current->DirtySince < CC_LAZY_MAX_AGE)
         {
             CcRosVacbDecRefCount(current);
             break;
