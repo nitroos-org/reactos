@@ -428,7 +428,9 @@ WSPSocket(int AddressFamily,
                           EABuffer,
                           SizeOfEA);
 
+    /* Freed here, and not again at the error label when the create failed */
     HeapFree(GlobalHeap, 0, EABuffer);
+    EABuffer = NULL;
 
     if (!NT_SUCCESS(Status))
     {
@@ -515,7 +517,19 @@ error:
     TRACE("Ending %x\n", Status);
 
     if (HaveTransportName)
+    {
         RtlFreeUnicodeString(&TransportName);
+
+        /* The helper made a context for this socket: its close notification gives it back */
+        if (HelperDLLContext && (HelperEvents & WSH_NOTIFY_CLOSE))
+        {
+            HelperData->WSHNotify(HelperDLLContext,
+                                  INVALID_SOCKET,
+                                  NULL,
+                                  NULL,
+                                  WSH_NOTIFY_CLOSE);
+        }
+    }
 
     if( SharedData )
     {
