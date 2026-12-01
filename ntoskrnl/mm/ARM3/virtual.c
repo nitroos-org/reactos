@@ -3541,7 +3541,18 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
     {
         /* Not too shabby hack */
         ASSERT(((PMEMORY_AREA)Vad)->Type == MEMORY_AREA_SECTION_VIEW);
-        *NumberOfBytesToProtect = PAGE_ROUND_UP((ULONG_PTR)(*BaseAddress) + (*NumberOfBytesToProtect)) - PAGE_ROUND_DOWN(*BaseAddress);
+
+        /* The range must start in this view: the VAD found is any one the range overlaps, and the view has no
+           region for an address before it (MmProtectSectionView) */
+        if (((ULONG_PTR)StartingAddress >> PAGE_SHIFT) < Vad->StartingVpn)
+        {
+            DPRINT("Protect range %p-%p starts before the view at %p\n",
+                    (PVOID)StartingAddress, (PVOID)EndingAddress, (PVOID)(Vad->StartingVpn << PAGE_SHIFT));
+            Status = STATUS_CONFLICTING_ADDRESSES;
+            goto FailPath;
+        }
+
+        *NumberOfBytesToProtect =PAGE_ROUND_UP((ULONG_PTR)(*BaseAddress) + (*NumberOfBytesToProtect)) - PAGE_ROUND_DOWN(*BaseAddress);
         *BaseAddress = (PVOID)PAGE_ROUND_DOWN(*BaseAddress);
         Status = MmProtectSectionView(AddressSpace,
                                       (PMEMORY_AREA)Vad,
