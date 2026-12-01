@@ -674,8 +674,21 @@ int kshim_jnl_retire(struct block_device *b)
 	if (!j || j->readonly)
 		return 0;
 	kj_settle(j);
-	if (j->retired || j->npages || j->snpages || j->rnpages || j->degraded || j->errors || j->keep || j->failed)
+	if (j->retired || j->npages || j->snpages || j->rnpages || j->degraded || j->errors || j->failed)
 		return 0;
+	if (j->keep) {
+		/*
+		 * Dirty on request (a check was asked for): the header with KJ_FL_KEEP stays, but nothing is left to replay, so it is
+		 * written again without KJ_FL_MARK and the mark goes, in one window.  Whichever part a power cut keeps, the next mount
+		 * finds an ACTIVE header (acted on as before, or not at all) and the dirty flag in $Volume either way.
+		 */
+		if (!j->mark_on)
+			return 0;
+		j->mark_on = 0;
+		if (kj_hdr_write(b, j, KJ_ST_ACTIVE, 0, 0, 0, 0, j->vol_usn) || kj_mark_write(b, j, 0, 0) || kj_dev_flush(b))
+			return -EIO;
+		return 0;
+	}
 	j->mark_on = 0;	/* from here on not known to be there: the next COMMITTED header writes it again first */
 	memset(j->hdrpage, 0xff, KJ_PAGE);
 	if (kj_page_dev(j->ext, j->next, KJ_HDR_PAGE, &dev) || kj_dev_write(b, dev, j->hdrpage, KJ_PAGE) ||
