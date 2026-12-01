@@ -428,7 +428,9 @@ WSPSocket(int AddressFamily,
                           EABuffer,
                           SizeOfEA);
 
+    /* Freed here, and not again at the error label when the create failed */
     HeapFree(GlobalHeap, 0, EABuffer);
+    EABuffer = NULL;
 
     if (!NT_SUCCESS(Status))
     {
