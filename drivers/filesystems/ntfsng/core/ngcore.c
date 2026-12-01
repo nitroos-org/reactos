@@ -228,8 +228,9 @@ static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, s
 			 * (ngc_mark_unmarked), so the volume, the system volume included, is writable and consistent after
 			 * this mount.
 			 */
-			printk(KERN_WARNING "CHECK: %u stale directory entries, %u orphan records, %u lost index blocks, %u duplicate names: "
-			       "repaired before the volume goes read-write\n", r->stale_entries, r->orphans, r->lost_iblocks, r->dup_entries);
+			printk(KERN_WARNING "CHECK: %u stale directory entries, %u orphan records, %u lost index blocks, %u duplicate names, "
+			       "%u entries out of reach of a lookup: repaired before the volume goes read-write\n", r->stale_entries, r->orphans,
+			       r->lost_iblocks, r->dup_entries, r->unreach_entries);
 			v->stale = 1;
 		} else if (r->fatal) {
 			v->damaged = 1;
@@ -5974,7 +5975,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	out->fatal = r->fatal;
 	/* What a repair found in use but free in its bitmap (only a repair counts it apart from the errors) is a problem it corrected. */
 	/* Duplicate names are reported with the problems that are not damage (chkdsk /F removes them). */
-	out->leaks = r->leaks + r->unmarked_records + (r->unmarked_clusters ? 1 : 0) + r->dup_entries;
+	out->leaks = r->leaks + r->unmarked_records + (r->unmarked_clusters ? 1 : 0) + r->dup_entries + r->unreach_entries;
 	out->leaked_records = r->leaked_records;
 	out->fixed_records = r->fixed_records;
 	out->dirs_skipped = r->dirs_skipped;
