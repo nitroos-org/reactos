@@ -2365,9 +2365,10 @@ REGION_AllocRgnWithHandle(
         }
     }
 
+    /* The region holds no rectangle yet: the buffer has room for nReg of them, but
+       nothing is written to it. The caller sets the count when it has filled the buffer. */
     EMPTY_REGION(pReg);
     pReg->rdh.dwSize = sizeof(RGNDATAHEADER);
-    pReg->rdh.nCount = nReg;
     pReg->rdh.nRgnSize = nReg * sizeof(RECT);
     pReg->prgnattr = &pReg->rgnattr;
 
@@ -3835,6 +3836,8 @@ NtGdiCreateRoundRectRgn(
 
     hrgn = obj->BaseObject.hHmgr;
 
+    /* Every one of the ellipse_height rectangles is written below */
+    obj->rdh.nCount = ellipse_height;
     obj->rdh.rcBound.left   = left;
     obj->rdh.rcBound.top    = top;
     obj->rdh.rcBound.right  = right;
@@ -4078,8 +4081,11 @@ NtGdiExtCreateRegion(
             /* Check for error */
             if (ret != DDI_ERROR)
             {
-                /* Apply the coordinate transformation on the rects */
-                if (XFORMOBJ_bApplyXform(&xo,
+                /* Apply the coordinate transformation on the rects. A list that held
+                   rectangles but no valid one gives an empty region, which has
+                   nothing to transform (before, it carried the count of the list). */
+                if (((Region->rdh.nCount == 0) && (nCount != 0)) ||
+                    XFORMOBJ_bApplyXform(&xo,
                                          XF_LTOL,
                                          Region->rdh.nCount * 2,
                                          Region->Buffer,
