@@ -131,7 +131,20 @@ tcp_urg_extract(struct tcp_pcb *pcb)
   if (pcb->urg_flags & TCP_URG_INLINE) {
     return;
   }
-  pcb->oob_byte = ((u8_t *)q->payload)[off];
+  if (pcb->oob_cnt == TCP_URG_QUEUE) {
+    /* nobody reads them: the oldest goes */
+    u8_t i;
+    for (i = 1; i < TCP_URG_QUEUE; i++) {
+      pcb->oob_byte[i - 1] = pcb->oob_byte[i];
+      pcb->oob_pos[i - 1] = pcb->oob_pos[i];
+    }
+    pcb->oob_cnt--;
+  }
+  pcb->oob_byte[pcb->oob_cnt] = ((u8_t *)q->payload)[off];
+  /* the stream bytes before it: the data bytes before it, less the urgent bytes taken out of the stream before */
+  pcb->oob_pos[pcb->oob_cnt] = (pcb->rcv_up - pcb->rcv_data0) - pcb->urg_removed;
+  pcb->oob_cnt++;
+  pcb->urg_removed++;
   if (off + 1 < q->len) {
     MEMMOVE((u8_t *)q->payload + off, (u8_t *)q->payload + off + 1, (size_t)(q->len - off - 1));
   }
@@ -142,7 +155,6 @@ tcp_urg_extract(struct tcp_pcb *pcb)
       break;
     }
   }
-  pcb->urg_flags |= TCP_URG_OOB;
   recv_urg = 1;
   tcp_recved(pcb, 1);
 }
@@ -836,6 +848,7 @@ tcp_listen_input(struct tcp_pcb_listen *pcb)
     npcb->remote_port = tcphdr->src;
     npcb->state = SYN_RCVD;
     npcb->rcv_nxt = seqno + 1;
+    npcb->rcv_data0 = npcb->rcv_nxt;
     npcb->rcv_ann_right_edge = npcb->rcv_nxt;
     iss = tcp_next_iss(npcb);
     npcb->snd_wl2 = iss;
@@ -1038,6 +1051,7 @@ tcp_process(struct tcp_pcb *pcb)
       if ((flags & TCP_ACK) && (flags & TCP_SYN)
           && (ackno == pcb->lastack + 1)) {
         pcb->rcv_nxt = seqno + 1;
+        pcb->rcv_data0 = pcb->rcv_nxt;
         pcb->rcv_ann_right_edge = pcb->rcv_nxt;
         pcb->lastack = ackno;
         pcb->snd_wnd = tcphdr->wnd;

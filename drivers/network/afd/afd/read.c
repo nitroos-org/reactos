@@ -140,6 +140,10 @@ static VOID HandleReceiveComplete( PAFD_FCB FCB, NTSTATUS Status, ULONG_PTR Info
 
     FCB->LastReceiveStatus = Status;
 
+    /* The stream bytes the transport has handed over: the position of an urgent byte is counted in them */
+    if (Status == STATUS_SUCCESS)
+        FCB->RecvDelivered += (ULONG)Information;
+
     /* We got closed while the receive was in progress */
     if (FCB->TdiReceiveClosed)
     {
@@ -208,8 +212,21 @@ static VOID GrowReceiveWindow( PAFD_FCB FCB, UINT Want )
     FCB->Recv.BytesUsed = 0;
 }
 
+/* The bytes a read finds: what the window holds, and with SO_OOBINLINE the urgent bytes put back into the stream that
+ * the stream has reached (the transport has handed over every byte before them) */
+ULONG AfdRecvUnread( PAFD_FCB FCB ) {
+    ULONG Count = FCB->Recv.Content - FCB->Recv.BytesUsed, i;
+
+    if (FCB->OobInline)
+    {
+        for (i = 0; i < FCB->OobCount && (LONG)(FCB->OobQueue[i].Pos - FCB->RecvDelivered) <= 0; i++)
+            Count++;
+    }
+    return Count;
+}
+
 static BOOLEAN CantReadMore( PAFD_FCB FCB ) {
-    UINT BytesAvailable = FCB->Recv.Content - FCB->Recv.BytesUsed;
+    UINT BytesAvailable = AfdRecvUnread(FCB);
 
     return !BytesAvailable && FCB->TdiReceiveClosed;
 }
@@ -220,23 +237,21 @@ typedef struct _RECV_CURSOR {
     UINT Offset;
 } RECV_CURSOR;
 
-/* Copies what the window holds (from the first byte not used yet) into the caller's buffers from the cursor on.
- * A peek leaves the bytes in the window, so it only ever copies the window once. Returns the bytes copied. */
-static UINT CopyWindowToRecvBuffers( PAFD_FCB FCB,
-                                     PAFD_RECV_INFO RecvReq,
-                                     RECV_CURSOR *Cursor ) {
-    UINT FcbBytesCopied = FCB->Recv.BytesUsed,
-        BytesAvailable = FCB->Recv.Content - FCB->Recv.BytesUsed,
-        Total = 0, BytesToCopy;
+/* Copies Len bytes of Source into the caller's buffers from the cursor on, as far as they hold them: the bytes copied */
+static UINT CopyToRecvBuffers( PAFD_RECV_INFO RecvReq,
+                               RECV_CURSOR *Cursor,
+                               const UCHAR *Source,
+                               UINT Len ) {
+    UINT Total = 0, BytesToCopy;
     PAFD_MAPBUF Map = (PAFD_MAPBUF)(RecvReq->BufferArray + RecvReq->BufferCount);
 
     while( RecvReq->BufferArray &&
-           BytesAvailable &&
+           Len &&
            Cursor->Index < RecvReq->BufferCount ) {
         UINT i = Cursor->Index;
         UINT Room = RecvReq->BufferArray[i].len - Cursor->Offset;
 
-        BytesToCopy = MIN( Room, BytesAvailable );
+        BytesToCopy = MIN( Room, Len );
 
         if( Map[i].Mdl ) {
             Map[i].BufferAddress = MmMapLockedPages( Map[i].Mdl, KernelMode );
@@ -247,17 +262,14 @@ static UINT CopyWindowToRecvBuffers( PAFD_FCB FCB,
                                     BytesToCopy));
 
             RtlCopyMemory( (PCHAR)Map[i].BufferAddress + Cursor->Offset,
-                           FCB->Recv.Window + FcbBytesCopied,
+                           Source,
                            BytesToCopy );
 
             MmUnmapLockedPages( Map[i].BufferAddress, Map[i].Mdl );
 
             Total += BytesToCopy;
-            FcbBytesCopied += BytesToCopy;
-            BytesAvailable -= BytesToCopy;
-
-            if (!(RecvReq->TdiFlags & TDI_RECEIVE_PEEK))
-                FCB->Recv.BytesUsed += BytesToCopy;
+            Source += BytesToCopy;
+            Len -= BytesToCopy;
         }
 
         /* the buffer is full (or has no pages to copy to): the next one */
@@ -272,11 +284,68 @@ static UINT CopyWindowToRecvBuffers( PAFD_FCB FCB,
     return Total;
 }
 
+/* Copies what the window holds (from the first byte not used yet) into the caller's buffers from the cursor on. With
+ * SO_OOBINLINE the urgent bytes that were taken out of the stream before the option was set go back into it where they
+ * were (OobQueue: the number of stream bytes before each of them). A peek leaves the bytes in the window and the urgent
+ * bytes in the queue, so it only ever copies the window once. Returns the bytes copied. */
+static UINT CopyWindowToRecvBuffers( PAFD_FCB FCB,
+                                     PAFD_RECV_INFO RecvReq,
+                                     RECV_CURSOR *Cursor ) {
+    UINT FcbBytesCopied = FCB->Recv.BytesUsed,
+        BytesAvailable = FCB->Recv.Content - FCB->Recv.BytesUsed,
+        Total = 0, Copied, Run, Taken = 0;
+    BOOLEAN Peek = (RecvReq->TdiFlags & TDI_RECEIVE_PEEK) != 0;
+    /* The position in the stream of the next byte of the window */
+    ULONG Consumed = FCB->RecvDelivered - BytesAvailable;
+
+    while( RecvReq->BufferArray &&
+           Cursor->Index < RecvReq->BufferCount ) {
+        if( FCB->OobInline && Taken < FCB->OobCount ) {
+            LONG Gap = (LONG)(FCB->OobQueue[Taken].Pos - Consumed);
+
+            if( Gap <= 0 ) {
+                /* Every byte before it is read: it is the next one */
+                UCHAR Byte = FCB->OobQueue[Taken].Byte;
+
+                if( !CopyToRecvBuffers( RecvReq, Cursor, &Byte, 1 ) )
+                    break;
+                Total++;
+                Taken++;
+                continue;
+            }
+            Run = MIN( BytesAvailable, (UINT)Gap );
+        } else {
+            Run = BytesAvailable;
+        }
+
+        if( !Run )
+            break;
+        Copied = CopyToRecvBuffers( RecvReq, Cursor, (const UCHAR *)(FCB->Recv.Window + FcbBytesCopied), Run );
+        if( !Copied )
+            break;
+
+        Total += Copied;
+        FcbBytesCopied += Copied;
+        BytesAvailable -= Copied;
+        Consumed += Copied;
+
+        if( !Peek )
+            FCB->Recv.BytesUsed += Copied;
+    }
+
+    if( Taken && !Peek ) {
+        FCB->OobCount -= Taken;
+        if( FCB->OobCount )
+            RtlMoveMemory( FCB->OobQueue, FCB->OobQueue + Taken, FCB->OobCount * sizeof(FCB->OobQueue[0]) );
+    }
+
+    return Total;
+}
+
 static NTSTATUS TryToSatisfyRecvRequestFromBuffer( PAFD_FCB FCB,
                                                    PAFD_RECV_INFO RecvReq,
                                                    PUINT TotalBytesCopied ) {
-    UINT i, BytesAvailable =
-        FCB->Recv.Content - FCB->Recv.BytesUsed;
+    UINT i, BytesAvailable = AfdRecvUnread(FCB);
     RECV_CURSOR Cursor = { 0, 0 };
     *TotalBytesCopied = 0;
 
@@ -365,6 +434,147 @@ VOID AfdCompleteReceiveShutdown( PAFD_FCB FCB ) {
         IoCancelIrp( FCB->ReceiveIrp.InFlightRequest );
 }
 
+/* The urgent bytes the socket keeps for its reader are in an array that grows (up to AFD_OOB_MAX: the oldest goes
+ * when more arrive). The socket state lock is held */
+static VOID
+AfdOobAdd(PAFD_FCB FCB, const NITRO_OOB_ENTRY *Entry)
+{
+    if (FCB->OobCount == FCB->OobCapacity)
+    {
+        PNITRO_OOB_ENTRY Larger = NULL;
+        ULONG Capacity = FCB->OobCapacity ? FCB->OobCapacity * 2 : 2 * AFD_OOB_BATCH;
+
+        if (Capacity > AFD_OOB_MAX)
+            Capacity = AFD_OOB_MAX;
+        if (Capacity > FCB->OobCapacity)
+            Larger = ExAllocatePoolWithTag(NonPagedPool, Capacity * sizeof(*Larger), TAG_AFD_OOB_QUEUE);
+
+        if (Larger)
+        {
+            if (FCB->OobCount)
+                RtlCopyMemory(Larger, FCB->OobQueue, FCB->OobCount * sizeof(*Larger));
+            if (FCB->OobQueue)
+                ExFreePoolWithTag(FCB->OobQueue, TAG_AFD_OOB_QUEUE);
+            FCB->OobQueue = Larger;
+            FCB->OobCapacity = Capacity;
+        }
+        else if (FCB->OobCount == 0)
+        {
+            /* No room at all: this one is lost */
+            return;
+        }
+        else
+        {
+            /* The oldest goes */
+            FCB->OobCount--;
+            RtlMoveMemory(FCB->OobQueue, FCB->OobQueue + 1, FCB->OobCount * sizeof(*FCB->OobQueue));
+        }
+    }
+
+    FCB->OobQueue[FCB->OobCount++] = *Entry;
+}
+
+VOID
+AfdOobFree(PAFD_FCB FCB)
+{
+    if (FCB->OobQueue)
+        ExFreePoolWithTag(FCB->OobQueue, TAG_AFD_OOB_QUEUE);
+    FCB->OobQueue = NULL;
+    FCB->OobCount = 0;
+    FCB->OobCapacity = 0;
+}
+
+/* The oldest urgent byte goes to the first buffer of the request that has room (a peek leaves it in the queue). The
+ * socket state lock is held and the buffers are locked. *Copied is 1, or 0 when no buffer has room */
+static NTSTATUS
+AfdStoreUrgent(PAFD_FCB FCB, PAFD_RECV_INFO RecvReq, PUINT Copied)
+{
+    PAFD_MAPBUF Map = (PAFD_MAPBUF)(RecvReq->BufferArray + RecvReq->BufferCount);
+    UINT i;
+
+    *Copied = 0;
+
+    for (i = 0; i < RecvReq->BufferCount; i++)
+    {
+        PVOID Mapped;
+
+        if (RecvReq->BufferArray[i].len == 0 || Map[i].Mdl == NULL)
+            continue;
+
+        Mapped = MmMapLockedPagesSpecifyCache(Map[i].Mdl, KernelMode, MmCached, NULL, FALSE, NormalPagePriority);
+        if (Mapped == NULL)
+            return STATUS_INSUFFICIENT_RESOURCES;
+        *(PUCHAR)Mapped = FCB->OobQueue[0].Byte;
+        MmUnmapLockedPages(Mapped, Map[i].Mdl);
+
+        if (!(RecvReq->TdiFlags & TDI_RECEIVE_PEEK))
+        {
+            FCB->OobCount--;
+            if (FCB->OobCount)
+                RtlMoveMemory(FCB->OobQueue, FCB->OobQueue + 1, FCB->OobCount * sizeof(*FCB->OobQueue));
+            if (FCB->OobCount == 0)
+                FCB->PollState &= ~AFD_EVENT_OOB_RECEIVE;
+        }
+        *Copied = 1;
+        return STATUS_SUCCESS;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/* A recv(MSG_OOB) of a socket that does not keep urgent data inline waits for urgent data (as on Windows): the pending
+ * receives of that kind take the urgent bytes that have come, one each, in order. The socket state lock is held */
+static VOID
+AfdCompleteUrgentWaiters(PAFD_FCB FCB, PIRP Irp, PNTSTATUS RetStatus)
+{
+    PLIST_ENTRY Entry, Next;
+
+    if (FCB->OobInline)
+        return;
+
+    for (Entry = FCB->PendingIrpList[FUNCTION_RECV].Flink;
+         Entry != &FCB->PendingIrpList[FUNCTION_RECV] && FCB->OobCount != 0;
+         Entry = Next)
+    {
+        PIRP NextIrp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        PIO_STACK_LOCATION NextIrpSp = IoGetCurrentIrpStackLocation(NextIrp);
+        PAFD_RECV_INFO RecvReq = GetLockedData(NextIrp, NextIrpSp);
+        NTSTATUS Status;
+        UINT Copied;
+
+        Next = Entry->Flink;
+        if (!(RecvReq->TdiFlags & TDI_RECEIVE_EXPEDITED))
+            continue;
+
+        RemoveEntryList(Entry);
+        Status = AfdStoreUrgent(FCB, RecvReq, &Copied);
+        UnlockBuffers(RecvReq->BufferArray, RecvReq->BufferCount, FALSE);
+        NextIrp->IoStatus.Status = Status;
+        NextIrp->IoStatus.Information = Copied;
+        if (NextIrp == Irp)
+            *RetStatus = Status;
+        if (AfdRequestLocked(NextIrp)) UnlockRequest(NextIrp, IoGetCurrentIrpStackLocation(NextIrp));
+        AfdClearCancelRoutine(NextIrp);
+        IoCompleteRequest(NextIrp, IO_NETWORK_INCREMENT);
+    }
+}
+
+/* Whether a pending receive waits for the stream (one that waits for urgent data does not read it) */
+static BOOLEAN AfdHasStreamReceiver( PAFD_FCB FCB ) {
+    PLIST_ENTRY Entry;
+
+    for( Entry = FCB->PendingIrpList[FUNCTION_RECV].Flink;
+         Entry != &FCB->PendingIrpList[FUNCTION_RECV];
+         Entry = Entry->Flink ) {
+        PIRP PendingIrp = CONTAINING_RECORD( Entry, IRP, Tail.Overlay.ListEntry );
+        PAFD_RECV_INFO PendingReq = GetLockedData( PendingIrp, IoGetCurrentIrpStackLocation( PendingIrp ) );
+
+        if( !(PendingReq->TdiFlags & TDI_RECEIVE_EXPEDITED) || FCB->OobInline )
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static NTSTATUS ReceiveActivity( PAFD_FCB FCB, PIRP Irp ) {
     PLIST_ENTRY NextIrpEntry;
     PIRP NextIrp;
@@ -372,8 +582,14 @@ static NTSTATUS ReceiveActivity( PAFD_FCB FCB, PIRP Irp ) {
     PAFD_RECV_INFO RecvReq;
     UINT TotalBytesCopied = 0;
     NTSTATUS Status = STATUS_SUCCESS, RetStatus = STATUS_PENDING;
+    LIST_ENTRY Waiting;
+
+    InitializeListHead( &Waiting );
 
     AFD_DbgPrint(MID_TRACE,("%p %p\n", FCB, Irp));
+
+    /* Urgent data for the receives that wait for it comes first */
+    AfdCompleteUrgentWaiters( FCB, Irp, &RetStatus );
 
     AFD_DbgPrint(MID_TRACE,("FCB %p Receive data waiting %u\n",
                             FCB, FCB->Recv.Content));
@@ -426,6 +642,12 @@ static NTSTATUS ReceiveActivity( PAFD_FCB FCB, PIRP Irp ) {
 
             AFD_DbgPrint(MID_TRACE,("RecvReq @ %p\n", RecvReq));
 
+            /* A recv(MSG_OOB) that waits for urgent data takes nothing from the stream */
+            if( (RecvReq->TdiFlags & TDI_RECEIVE_EXPEDITED) && !FCB->OobInline ) {
+                InsertTailList( &Waiting, &NextIrp->Tail.Overlay.ListEntry );
+                continue;
+            }
+
             Status = TryToSatisfyRecvRequestFromBuffer
             ( FCB, RecvReq, &TotalBytesCopied );
 
@@ -449,10 +671,16 @@ static NTSTATUS ReceiveActivity( PAFD_FCB FCB, PIRP Irp ) {
                 IoCompleteRequest( NextIrp, IO_NETWORK_INCREMENT );
             }
         }
+
+        /* The receives that wait for urgent data stay where they were, before the ones behind them */
+        while( !IsListEmpty( &Waiting ) ) {
+            NextIrpEntry = RemoveTailList( &Waiting );
+            InsertHeadList( &FCB->PendingIrpList[FUNCTION_RECV], NextIrpEntry );
+        }
     }
 
-    if( FCB->Recv.Content - FCB->Recv.BytesUsed &&
-        IsListEmpty(&FCB->PendingIrpList[FUNCTION_RECV]) ) {
+    if( AfdRecvUnread(FCB) &&
+        !AfdHasStreamReceiver(FCB) ) {
         FCB->PollState |= AFD_EVENT_RECEIVE;
         FCB->PollStatus[FD_READ_BIT] = STATUS_SUCCESS;
         PollReeval( FCB->DeviceExt, FCB->FileObject );
@@ -501,6 +729,10 @@ AcceptExReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
     ASSERT(FCB->ReceiveIrp.InFlightRequest == Irp);
     ASSERT(FCB->AcceptIrp != NULL);
     FCB->ReceiveIrp.InFlightRequest = NULL;
+
+    /* The bytes the receive took are the first bytes of the stream */
+    if (NT_SUCCESS(Irp->IoStatus.Status))
+        FCB->RecvDelivered += (ULONG)Irp->IoStatus.Information;
 
     /* On a closed socket the AcceptEx request still completes with the receive's result */
     if (FCB->SharedData.State != SOCKET_STATE_CLOSED)
@@ -966,17 +1198,19 @@ OobReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
         return STATUS_FILE_CLOSED;
     }
 
-    if (NT_SUCCESS(Irp->IoStatus.Status) && Irp->IoStatus.Information == 1)
+    if (NT_SUCCESS(Irp->IoStatus.Status) && Irp->IoStatus.Information >= sizeof(NITRO_OOB_ENTRY))
     {
-        FCB->OobValid = TRUE;
+        ULONG i, Count = (ULONG)(Irp->IoStatus.Information / sizeof(NITRO_OOB_ENTRY));
 
-        /* A socket that keeps urgent data inline has nothing out of band to announce */
-        if (!FCB->OobInline)
-        {
-            FCB->PollState |= AFD_EVENT_OOB_RECEIVE;
-            FCB->PollStatus[FD_OOB_BIT] = STATUS_SUCCESS;
-            PollReeval(FCB->DeviceExt, FCB->FileObject);
-        }
+        for (i = 0; i < Count && i < AFD_OOB_BATCH; i++)
+            AfdOobAdd(FCB, &FCB->OobRecv[i]);
+
+        /* The exception condition (a socket that keeps urgent data inline has none), the receives that wait for the
+         * bytes, and the stream with the bytes put back into it */
+        AfdOobModeChanged(FCB);
+
+        /* The transport may hold more, and has room for more now */
+        AfdPostOobReceive(FCB);
     }
     else
     {
@@ -989,75 +1223,90 @@ OobReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
     return STATUS_SUCCESS;
 }
 
-/* Has the transport hand over the urgent byte of the peer when it arrives: one receive for it waits at a time. The socket
- * state lock is held */
+/* Has the transport hand over the urgent bytes of the peer when they arrive: one receive for them waits at a time. The
+ * socket state lock is held */
 VOID
 AfdPostOobReceive(PAFD_FCB FCB)
 {
-    if ((FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) ||
-        FCB->SharedData.State != SOCKET_STATE_CONNECTED ||
-        !FCB->Connection.Object ||
-        FCB->OobIrp.InFlightRequest || FCB->OobValid || FCB->OobClosed)
-        return;
-
-    /* Also after the end of the stream: the urgent byte may have come with the last data (the transport keeps it until a
-     * receive asks for it, and ends the receive without a byte when it has none) */
-
-    if (TdiReceiveNonPaged(&FCB->OobIrp.InFlightRequest,
-                           FCB->Connection.Object,
-                           TDI_RECEIVE_EXPEDITED,
-                           (PCHAR)&FCB->OobByte,
-                           1,
-                           OobReceiveComplete,
-                           FCB) != STATUS_PENDING)
+    /* The transport completes the receive inside the call when it has urgent bytes queued, and that completion posts the
+     * next receive: nested, it would not end while the peer keeps sending urgent bytes (the stack of a thread is gone
+     * after a few). A call that finds one running asks it to post again when it is back instead */
+    if (FCB->OobPosting)
     {
-        FCB->OobClosed = TRUE;
+        FCB->OobPostAgain = TRUE;
+        return;
     }
+
+    FCB->OobPosting = TRUE;
+    do
+    {
+        FCB->OobPostAgain = FALSE;
+
+        if ((FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) ||
+            FCB->SharedData.State != SOCKET_STATE_CONNECTED ||
+            !FCB->Connection.Object ||
+            FCB->OobIrp.InFlightRequest || FCB->OobClosed ||
+            FCB->OobCount + AFD_OOB_BATCH > AFD_OOB_MAX)
+            break;
+
+        /* Also after the end of the stream: the urgent byte may have come with the last data (the transport keeps it
+         * until a receive asks for it, and ends the receive without a byte when it has none) */
+
+        if (TdiReceiveNonPaged(&FCB->OobIrp.InFlightRequest,
+                               FCB->Connection.Object,
+                               TDI_RECEIVE_EXPEDITED,
+                               (PCHAR)FCB->OobRecv,
+                               sizeof(FCB->OobRecv),
+                               OobReceiveComplete,
+                               FCB) != STATUS_PENDING)
+        {
+            FCB->OobClosed = TRUE;
+            break;
+        }
+    } while (FCB->OobPostAgain);
+    FCB->OobPosting = FALSE;
 }
 
-/* recv(MSG_OOB) of a socket that does not keep urgent data inline: the urgent byte if the peer sent one. Without it a
- * receive that cannot wait fails (STATUS_CANT_WAIT: WSAEWOULDBLOCK); a receive that can wait is left to the stream. The
- * socket state lock is held and the buffers are locked; Done is set when the request is complete */
+/* The urgent bytes the socket holds are read apart from the stream, or (SO_OOBINLINE) are part of it: tell who waits
+ * for either. The socket state lock is held */
+VOID
+AfdOobModeChanged(PAFD_FCB FCB)
+{
+    if (FCB->OobInline || FCB->OobCount == 0)
+    {
+        FCB->PollState &= ~AFD_EVENT_OOB_RECEIVE;
+    }
+    else
+    {
+        FCB->PollState |= AFD_EVENT_OOB_RECEIVE;
+        FCB->PollStatus[FD_OOB_BIT] = STATUS_SUCCESS;
+    }
+    PollReeval(FCB->DeviceExt, FCB->FileObject);
+
+    /* The receives that wait for urgent data, or for the stream that has the bytes in it now */
+    if (!(FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) && FCB->SharedData.State == SOCKET_STATE_CONNECTED)
+        ReceiveActivity(FCB, NULL);
+}
+
+/* recv(MSG_OOB) of a socket that does not keep urgent data inline: the oldest urgent byte if the peer sent one. Without
+ * it a receive that cannot wait fails (STATUS_CANT_WAIT: WSAEWOULDBLOCK); one that can wait waits for urgent data (as on
+ * Windows: the stream is not read for it). The socket state lock is held and the buffers are locked; Done is set when
+ * the request is complete */
 static NTSTATUS
 AfdReceiveUrgent(PAFD_FCB FCB, PIRP Irp, PAFD_RECV_INFO RecvReq, PBOOLEAN Done)
 {
-    PAFD_MAPBUF Map = (PAFD_MAPBUF)(RecvReq->BufferArray + RecvReq->BufferCount);
-    UINT i;
-
     *Done = TRUE;
 
-    if (FCB->OobValid)
+    if (FCB->OobCount != 0)
     {
-        for (i = 0; i < RecvReq->BufferCount; i++)
-        {
-            PVOID Mapped;
+        UINT Copied;
+        NTSTATUS Status = AfdStoreUrgent(FCB, RecvReq, &Copied);
 
-            if (RecvReq->BufferArray[i].len == 0 || Map[i].Mdl == NULL)
-                continue;
-
-            Mapped = MmMapLockedPagesSpecifyCache(Map[i].Mdl, KernelMode, MmCached, NULL, FALSE, NormalPagePriority);
-            if (Mapped == NULL)
-            {
-                UnlockBuffers(RecvReq->BufferArray, RecvReq->BufferCount, FALSE);
-                return UnlockAndMaybeComplete(FCB, STATUS_INSUFFICIENT_RESOURCES, Irp, 0);
-            }
-            *(PUCHAR)Mapped = FCB->OobByte;
-            MmUnmapLockedPages(Mapped, Map[i].Mdl);
-
-            if (!(RecvReq->TdiFlags & TDI_RECEIVE_PEEK))
-            {
-                FCB->OobValid = FALSE;
-                FCB->PollState &= ~AFD_EVENT_OOB_RECEIVE;
-                AfdPostOobReceive(FCB);
-            }
-
-            UnlockBuffers(RecvReq->BufferArray, RecvReq->BufferCount, FALSE);
-            return UnlockAndMaybeComplete(FCB, STATUS_SUCCESS, Irp, 1);
-        }
-
-        /* No room for the byte: a read of no bytes */
         UnlockBuffers(RecvReq->BufferArray, RecvReq->BufferCount, FALSE);
-        return UnlockAndMaybeComplete(FCB, STATUS_SUCCESS, Irp, 0);
+        /* Room for more in the transport's queue */
+        AfdPostOobReceive(FCB);
+        /* (No room for the byte: a read of no bytes) */
+        return UnlockAndMaybeComplete(FCB, Status, Irp, Copied);
     }
 
     if (!(RecvReq->AfdFlags & AFD_OVERLAPPED) &&
@@ -1220,6 +1469,9 @@ AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     } else {
         AFD_DbgPrint(MID_TRACE,("Completed with status %x\n", Status));
     }
+
+    /* Urgent bytes the receives took leave room in the transport's queue */
+    AfdPostOobReceive( FCB );
 
     SocketStateUnlock( FCB );
     return Status;

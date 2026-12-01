@@ -21,6 +21,7 @@
 #include <windef.h>
 #include <winsock2.h>
 #include <afd/shared.h>
+#include <nitrotdi.h>
 #include <pseh/pseh2.h>
 
 #include "tdi_proto.h"
@@ -55,6 +56,11 @@
 #define TAG_AFD_SNMP_ADDRESS_INFO          'asfA'
 #define TAG_AFD_TDI_CONNECTION_INFORMATION 'cTfA'
 #define TAG_AFD_WSA_BUFFER                 'bWfA'
+#define TAG_AFD_OOB_QUEUE                  'oOfA'
+
+/* Urgent bytes one expedited receive brings at most, and the most a socket keeps unread (the oldest goes) */
+#define AFD_OOB_BATCH                      4
+#define AFD_OOB_MAX                        256
 
 typedef struct IPADDR_ENTRY {
 	ULONG  Addr;
@@ -254,14 +260,21 @@ typedef struct _AFD_FCB {
     AFD_RECV_PKTINFO RecvPktInfo; /* AddressFrom->Options: filled in by the transport per datagram */
     AFD_TDI_OBJECT AddressFile, Connection;
     AFD_IN_FLIGHT_REQUEST ConnectIrp, ListenIrp, ReceiveIrp, SendIrp, DisconnectIrp;
-    /* Urgent data of a connected stream socket: the receive of TDI_RECEIVE_EXPEDITED that waits for the urgent byte
-     * of the peer (OobIrp), the byte it brought and not read yet (OobValid), and no further receive once the transport
-     * ended it without a byte (OobClosed). A send of MSG_OOB makes the byte at SendUrgentOffset of the send window
-     * (the one before it: the offset counts the bytes up to and including it) the urgent byte: the transport send of
-     * the window ends there and says so */
+    /* Urgent data of a connected stream socket: the receive of TDI_RECEIVE_EXPEDITED that waits for the urgent bytes
+     * of the peer (OobIrp, into OobRecv), the bytes it brought and nobody has read yet (OobQueue: OobCount of the
+     * OobCapacity entries, oldest first, each with the number of stream bytes that came before it), and no further
+     * receive once the transport ended it without a byte (OobClosed). Without SO_OOBINLINE they are read by
+     * recv(MSG_OOB); with it, the reads of the stream put them back where they were. RecvDelivered counts the bytes of
+     * the stream the transport has handed over (what the receive window holds is the last of them) */
     AFD_IN_FLIGHT_REQUEST OobIrp;
-    BOOLEAN OobValid, OobClosed;
-    UCHAR OobByte;
+    BOOLEAN OobClosed;
+    BOOLEAN OobPosting, OobPostAgain; /* AfdPostOobReceive is running / is asked to post once more (see there) */
+    PNITRO_OOB_ENTRY OobQueue;
+    ULONG OobCount, OobCapacity;
+    NITRO_OOB_ENTRY OobRecv[AFD_OOB_BATCH];
+    ULONG RecvDelivered;
+    /* A send of MSG_OOB makes the byte at SendUrgentOffset of the send window (the one before it: the offset counts
+     * the bytes up to and including it) the urgent byte: the transport send of the window ends there and says so */
     ULONG SendUrgentOffset;
     /* SendComplete runs in a loop: a send the transport finishes inside the call that starts it is handed on */
     BOOLEAN SendCompleteActive, SendDeferred;
@@ -517,6 +530,9 @@ NTSTATUS AfdStateListenRoom(PAFD_FCB FCB, ULONG Room);
 NTSTATUS AfdApplyOobInline(PAFD_FCB FCB);
 NTSTATUS AfdApplyListenOobInline(PAFD_FCB FCB);
 VOID AfdPostOobReceive(PAFD_FCB FCB);
+ULONG AfdRecvUnread(PAFD_FCB FCB);
+VOID AfdOobModeChanged(PAFD_FCB FCB);
+VOID AfdOobFree(PAFD_FCB FCB);
 
 NTSTATUS NTAPI
 AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STACK_LOCATION IrpSp, BOOLEAN Short);

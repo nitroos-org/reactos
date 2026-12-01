@@ -2,6 +2,7 @@
 #include <lwip/tcpip.h>
 
 #include "lwip_glue.h"
+#include <nitrotdi.h>
 #include <loopback.h>
 
 /* tcp_process_refused_data hands over data held while a connection waited to be accepted */
@@ -615,27 +616,47 @@ InternalUrgEventHandler(void *arg, PTCP_PCB pcb)
     TCPUrgEventHandler(arg, pcb);
 }
 
-BOOLEAN
-LibTCPTakeUrgent(PTCP_PCB pcb, PUCHAR Byte)
+ULONG
+LibTCPTakeUrgent(PTCP_PCB pcb, PUCHAR Buffer, ULONG BufferLength)
 {
     u8_t b;
+    u32_t p;
+    ULONG Taken = 0;
 
     ASSERT(sys_tcpip_core_locked());
 
-    if (!tcp_urg_take(pcb, &b))
-        return FALSE;
+    if (BufferLength < sizeof(NITRO_OOB_ENTRY))
+    {
+        /* One byte, no position */
+        if (BufferLength != 0 && tcp_urg_take(pcb, &b, &p))
+        {
+            *Buffer = b;
+            Taken = 1;
+        }
+        return Taken;
+    }
 
-    *Byte = b;
-    return TRUE;
+    while (BufferLength - Taken >= sizeof(NITRO_OOB_ENTRY) && tcp_urg_take(pcb, &b, &p))
+    {
+        NITRO_OOB_ENTRY Entry;
+
+        RtlZeroMemory(&Entry, sizeof(Entry));
+        Entry.Pos = p;
+        Entry.Byte = b;
+        RtlCopyMemory(Buffer + Taken, &Entry, sizeof(Entry));
+        Taken += sizeof(Entry);
+    }
+    return Taken;
 }
 
-/* The receive of urgent data: the byte if the peer sent one that nobody has read, else the request waits for it.
- * Queued under the core lock, so the urgent event that gives the byte cannot come between the look and the queuing */
+/* The receive of urgent data: the bytes if the peer sent some that nobody has read, else the request waits for them.
+ * Queued under the core lock, so the urgent event that gives the bytes cannot come between the look and the queuing */
 NTSTATUS
-LibTCPReceiveUrgent(PCONNECTION_ENDPOINT Connection, PUCHAR Byte, PULONG Received, PTDI_BUCKET Bucket)
+LibTCPReceiveUrgent(PCONNECTION_ENDPOINT Connection, PUCHAR Buffer, ULONG BufferLength, PULONG Received, PTDI_BUCKET Bucket)
 {
     PTCP_PCB pcb;
     NTSTATUS Status;
+    ULONG Taken;
 
     *Received = 0;
 
@@ -647,9 +668,9 @@ LibTCPReceiveUrgent(PCONNECTION_ENDPOINT Connection, PUCHAR Byte, PULONG Receive
         /* A listener has no urgent data (and its pcb is the smaller struct tcp_pcb_listen) */
         Status = STATUS_INVALID_DEVICE_STATE;
     }
-    else if (pcb && LibTCPTakeUrgent(pcb, Byte))
+    else if (pcb && (Taken = LibTCPTakeUrgent(pcb, Buffer, BufferLength)) != 0)
     {
-        *Received = 1;
+        *Received = Taken;
         Status = STATUS_SUCCESS;
     }
     else if (!pcb || Connection->ReceiveShutdown)

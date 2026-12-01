@@ -751,7 +751,7 @@ AfdCleanupSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     /* Closing a stream socket that holds received data nobody read resets the connection instead of ending it
        gracefully, as on Windows: the peer's operations fail with a reset, not after its next send */
-    if (FCB->Recv.Content > FCB->Recv.BytesUsed &&
+    if (AfdRecvUnread(FCB) != 0 &&
         !(FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) &&
         FCB->SharedData.State == SOCKET_STATE_CONNECTED)
         AfdAbortConnection(FCB);
@@ -916,6 +916,8 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     if (FCB->Recv.Window)
         AfdFreeRecvWindow(FCB->Recv.Window, FCB->Recv.Size, FCB->Recv.NonPaged, FCB->Recv.QuotaProcess);
+
+    AfdOobFree(FCB);
 
     if (FCB->OwnerProcess)
         ObDereferenceObject(FCB->OwnerProcess);
@@ -1244,7 +1246,7 @@ AfdDisconnect(PDEVICE_OBJECT DeviceObject, PIRP Irp,
             FCB->SharedData.State == SOCKET_STATE_CONNECTED &&
             FCB->ConnectCallInfo &&
             !FCB->TdiReceiveClosed &&
-            FCB->Recv.Content != FCB->Recv.BytesUsed)
+            AfdRecvUnread(FCB) != 0)
         {
             AfdMarkConnectionAborted(FCB, TRUE);
             Flags = TDI_DISCONNECT_ABORT;
@@ -1270,7 +1272,7 @@ AfdDisconnect(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                               FCB->SharedData.State == SOCKET_STATE_CONNECTED &&
                               FCB->ConnectCallInfo &&
                               !FCB->TdiReceiveClosed &&
-                              FCB->Recv.Content != FCB->Recv.BytesUsed;
+                              AfdRecvUnread(FCB) != 0;
 
             /* Mark that we can't issue another receive request */
             FCB->TdiReceiveClosed = TRUE;

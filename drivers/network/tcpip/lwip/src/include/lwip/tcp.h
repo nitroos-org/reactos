@@ -211,6 +211,9 @@ struct tcp_pcb_ext_args {
 typedef u16_t tcpflags_t;
 #define TCP_ALLFLAGS 0xffffU
 
+/** NitroOS: urgent bytes the pcb keeps for the reader (the oldest is dropped when more arrive) */
+#define TCP_URG_QUEUE 8
+
 /**
  * members common to struct tcp_pcb and struct tcp_listen_pcb
  */
@@ -425,19 +428,22 @@ struct tcp_pcb {
      reading, the default of Windows too) */
   u32_t snd_up;        /* Sequence number after the last urgent byte that was written (TCP_URG_SND) */
   u32_t rcv_up;        /* Sequence number of the urgent byte the peer announced (TCP_URG_RCV) */
+  u32_t rcv_data0;     /* Sequence number of the first byte of data of the peer (rcv_nxt after its SYN) */
+  u32_t urg_removed;   /* Urgent bytes taken out of the stream so far */
   u8_t urg_flags;      /* TCP_URG_* */
-  u8_t oob_byte;       /* The urgent byte taken out of the stream (TCP_URG_OOB) */
-  tcp_urg_fn urg;      /* Function to be called when the urgent byte is in the slot */
+  u8_t oob_cnt;        /* Urgent bytes taken out of the stream that nobody has read: oob_byte[0..oob_cnt-1], oldest first */
+  u8_t oob_byte[TCP_URG_QUEUE];
+  u32_t oob_pos[TCP_URG_QUEUE]; /* Stream bytes (urgent bytes not counted) that came before oob_byte[i] */
+  tcp_urg_fn urg;      /* Function to be called when urgent bytes are in the queue */
 };
 
 #define TCP_URG_SND     0x01U /* snd_up is valid: segments below it carry the urgent pointer */
 #define TCP_URG_RCV     0x02U /* rcv_up is valid: the urgent byte has not been taken out of the stream yet */
-#define TCP_URG_OOB     0x04U /* oob_byte holds an urgent byte nobody has read */
 #define TCP_URG_INLINE  0x08U /* the urgent byte stays in the stream (SO_OOBINLINE) */
 
 void             tcp_urg     (struct tcp_pcb *pcb, tcp_urg_fn urg);
 void             tcp_urg_mark(struct tcp_pcb *pcb);
-u8_t             tcp_urg_take(struct tcp_pcb *pcb, u8_t *byte);
+u8_t             tcp_urg_take(struct tcp_pcb *pcb, u8_t *byte, u32_t *pos);
 u8_t             tcp_urg_pending(const struct tcp_pcb *pcb);
 void             tcp_urg_inline(struct tcp_pcb *pcb, u8_t inl);
 

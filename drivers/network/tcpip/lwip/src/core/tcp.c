@@ -2246,25 +2246,33 @@ tcp_urg_mark(struct tcp_pcb *pcb)
   }
 }
 
-/* NitroOS: takes the urgent byte out of the slot; 0 when there is none */
+/* NitroOS: takes the oldest urgent byte out of the queue, with the number of stream bytes that came before it; 0 when
+   there is none */
 u8_t
-tcp_urg_take(struct tcp_pcb *pcb, u8_t *byte)
+tcp_urg_take(struct tcp_pcb *pcb, u8_t *byte, u32_t *pos)
 {
+  u8_t i;
+
   LWIP_ASSERT_CORE_LOCKED();
-  if (pcb == NULL || !(pcb->urg_flags & TCP_URG_OOB)) {
+  if (pcb == NULL || pcb->oob_cnt == 0) {
     return 0;
   }
-  *byte = pcb->oob_byte;
-  pcb->urg_flags &= (u8_t)~TCP_URG_OOB;
+  *byte = pcb->oob_byte[0];
+  *pos = pcb->oob_pos[0];
+  for (i = 1; i < pcb->oob_cnt; i++) {
+    pcb->oob_byte[i - 1] = pcb->oob_byte[i];
+    pcb->oob_pos[i - 1] = pcb->oob_pos[i];
+  }
+  pcb->oob_cnt--;
   return 1;
 }
 
-/* NitroOS: whether urgent data waits to be read: the byte is in the slot, or the peer announced one that has not
+/* NitroOS: whether urgent data waits to be read: a byte is in the queue, or the peer announced one that has not
    arrived yet */
 u8_t
 tcp_urg_pending(const struct tcp_pcb *pcb)
 {
-  return (pcb != NULL && (pcb->urg_flags & (TCP_URG_OOB | TCP_URG_RCV)) != 0 &&
+  return (pcb != NULL && (pcb->oob_cnt != 0 || (pcb->urg_flags & TCP_URG_RCV) != 0) &&
           !(pcb->urg_flags & TCP_URG_INLINE)) ? 1 : 0;
 }
 
