@@ -92,6 +92,7 @@ list(APPEND SOURCE
     SddlSidAliases.c
     LogonUserUserRights.c
     LsaLookupLeak.c
+    LsaLookupHandles.c
     LsaLookupNamesUnmapped.c
     LsaPolicyInfoLeak.c
     LsassLeak.c

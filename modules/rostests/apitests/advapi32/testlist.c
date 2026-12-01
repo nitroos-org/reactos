@@ -86,6 +86,7 @@ extern void func_LogonUserUserRights(void);
 extern void func_LsaLogonSession(void);
 extern void func_LsaTrustedClientToken(void);
 extern void func_LsaLookupLeak(void);
+extern void func_LsaLookupHandles(void);
 extern void func_LsaLookupNamesUnmapped(void);
 extern void func_LsaPolicyInfoLeak(void);
 extern void func_LsassLeak(void);
@@ -333,6 +334,7 @@ const struct test winetest_testlist[] =
     { "LogonUserUserRights", func_LogonUserUserRights },
     { "LsaLogonSession", func_LsaLogonSession },
     { "LsaLookupLeak", func_LsaLookupLeak },
+    { "LsaLookupHandles", func_LsaLookupHandles },
     { "LsaLookupNamesUnmapped", func_LsaLookupNamesUnmapped },
     { "LsaPolicyInfoLeak", func_LsaPolicyInfoLeak },
     { "LsassLeak", func_LsassLeak },
