@@ -165,6 +165,8 @@ CachedGetUserFromSid(
     cwcUserName = *pcwcUserName + 1;
     cbSid = GetLengthSid(pSid);
     pEntry = HeapAlloc(GetProcessHeap(), 0, sizeof(SIDTOUSERNAME) + cbSid + cwcUserName * sizeof(WCHAR));
+    if (pEntry == NULL)
+        return; /* The name is in the caller's buffer; it is just not cached */
 
     /* Copy the Sid and name to our entry */
     CopySid(cbSid, (PSID)&pEntry->Data, pSid);
@@ -202,6 +204,8 @@ void PerfDataRefresh(void)
     ULONG                                      Buffer[64]; /* must be 4 bytes aligned! */
     ULONG                                      cwcUserName;
     BOOL                                       bIsWow64;
+    ULONG                                      NewProcessCount;
+    PPERFDATA                                  pNewPerfData;
 
     /* Get new system time */
     status = NtQuerySystemInformation(SystemTimeOfDayInformation, &SysTimeInfo, sizeof(SysTimeInfo), NULL);
@@ -220,12 +224,13 @@ void PerfDataRefresh(void)
 
     /* Get processor time information */
     SysProcessorTimeInfo = (PSYSTEM_PROCESSOR_PERFORMANCE_INFORMATION)HeapAlloc(GetProcessHeap(), 0, sizeof(SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION) * SystemBasicInfo.NumberOfProcessors);
+    if (SysProcessorTimeInfo == NULL)
+        return;
     status = NtQuerySystemInformation(SystemProcessorPerformanceInformation, SysProcessorTimeInfo, sizeof(SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION) * SystemBasicInfo.NumberOfProcessors, &ulSize);
 
     if (!NT_SUCCESS(status))
     {
-        if (SysProcessorTimeInfo != NULL)
-            HeapFree(GetProcessHeap(), 0, SysProcessorTimeInfo);
+        HeapFree(GetProcessHeap(), 0, SysProcessorTimeInfo);
         return;
     }
 
@@ -255,14 +260,51 @@ void PerfDataRefresh(void)
     {
         BufferSize += 0x10000;
         pBuffer = (LPBYTE)HeapAlloc(GetProcessHeap(), 0, BufferSize);
+        if (pBuffer == NULL)
+        {
+            status = STATUS_NO_MEMORY;
+            break;
+        }
 
         status = NtQuerySystemInformation(SystemProcessInformation, pBuffer, BufferSize, &ulSize);
 
         if (status == STATUS_INFO_LENGTH_MISMATCH) {
             HeapFree(GetProcessHeap(), 0, pBuffer);
+            pBuffer = NULL;
         }
 
     } while (status == STATUS_INFO_LENGTH_MISMATCH);
+
+    /* Nothing was read into the buffer: keep the data of the previous refresh and read nothing from it */
+    if (!NT_SUCCESS(status))
+    {
+        if (pBuffer != NULL)
+            HeapFree(GetProcessHeap(), 0, pBuffer);
+        HeapFree(GetProcessHeap(), 0, SysProcessorTimeInfo);
+        return;
+    }
+
+    /* Determine the process count
+     * We loop through the data we got from NtQuerySystemInformation
+     * and count how many structures there are (until RelativeOffset is 0)
+     */
+    NewProcessCount = 0;
+    pSPI = (PSYSTEM_PROCESS_INFORMATION)pBuffer;
+    while (pSPI) {
+        NewProcessCount++;
+        if (pSPI->NextEntryOffset == 0)
+            break;
+        pSPI = (PSYSTEM_PROCESS_INFORMATION)((LPBYTE)pSPI + pSPI->NextEntryOffset);
+    }
+
+    /* Now alloc a new PERFDATA array, before anything of the previous refresh is replaced */
+    pNewPerfData = (PPERFDATA)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(PERFDATA) * NewProcessCount);
+    if (pNewPerfData == NULL)
+    {
+        HeapFree(GetProcessHeap(), 0, pBuffer);
+        HeapFree(GetProcessHeap(), 0, SysProcessorTimeInfo);
+        return;
+    }
 
     EnterCriticalSection(&PerfDataCriticalSection);
 
@@ -346,22 +388,10 @@ void PerfDataRefresh(void)
     liOldIdleTime = SysPerfInfo.IdleProcessTime;
     liOldSystemTime = SysTimeInfo.CurrentTime;
 
-    /* Determine the process count
-     * We loop through the data we got from NtQuerySystemInformation
-     * and count how many structures there are (until RelativeOffset is 0)
-     */
+    /* Fill in the new PERFDATA array */
     ProcessCountOld = ProcessCount;
-    ProcessCount = 0;
-    pSPI = (PSYSTEM_PROCESS_INFORMATION)pBuffer;
-    while (pSPI) {
-        ProcessCount++;
-        if (pSPI->NextEntryOffset == 0)
-            break;
-        pSPI = (PSYSTEM_PROCESS_INFORMATION)((LPBYTE)pSPI + pSPI->NextEntryOffset);
-    }
-
-    /* Now alloc a new PERFDATA array and fill in the data */
-    pPerfData = (PPERFDATA)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(PERFDATA) * ProcessCount);
+    ProcessCount = NewProcessCount;
+    pPerfData = pNewPerfData;
 
     pSPI = (PSYSTEM_PROCESS_INFORMATION)pBuffer;
     for (Idx=0; Idx<ProcessCount; Idx++) {
