@@ -95,6 +95,7 @@ struct ngf {
 	unsigned int ndups;
 	bool dups_lost;
 	struct ngf_dirv *dv;	/* the directory being walked, whole (NULL: reachability not judged) */
+	s64 cur_node;		/* where the entries ngf_entries walks are: -1 the index root, else the block number */
 };
 
 static int ngf_dent_cmp(const void *a, const void *b)
@@ -489,7 +490,7 @@ static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 	return false;
 }
 
-static bool ngf_reach(struct ngf *f, struct index_entry *want);
+static bool ngf_reach(struct ngf *f, struct index_entry *want, u32 want_ofs);
 
 /* Records a stale name for NGC_FSCK_DROP_STALE (the entry was bounds-checked by the caller). */
 static void ngf_stale_add(struct ngf *f, u64 dir, struct index_entry *ie)
@@ -569,7 +570,7 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 				for (k = first; k < end && !hit; k++)
 					if (f->names[k].h == h)
 						hit = k + 1;
-				if (hit && f->dv && !ngf_reach(f, ie)) {
+				if (hit && f->dv && !ngf_reach(f, ie, ofs)) {
 					/*
 					 * A name of the record that a lookup does not reach: it does not count as naming it (if no
 					 * reachable entry does, the record is an orphan and is entered again), and it is removed by the
@@ -610,8 +611,8 @@ struct ngf_dirv {
 	__le32 cr;			/* the collation rule of the index */
 };
 
-/* The header of block @vcn (a subnode pointer), or NULL. */
-static struct index_header *ngf_child(struct ngf *f, struct index_entry *ie)
+/* The header of block @vcn (a subnode pointer) and its block number in @bnp, or NULL. */
+static struct index_header *ngf_child(struct ngf *f, struct index_entry *ie, s64 *bnp)
 {
 	struct ngf_dirv *dv = f->dv;
 	u32 len = le16_to_cpu(ie->length);
@@ -625,20 +626,23 @@ static struct index_header *ngf_child(struct ngf *f, struct index_entry *ie)
 	bn = ((u64)vcn << dv->vcn_shift) / dv->ibs;
 	if (bn >= dv->nblk || !dv->blk[bn])
 		return NULL;
+	*bnp = (s64)bn;
 	return &((struct index_block *)dv->blk[bn])->index;
 }
 
 /*
- * Whether a lookup of @ie's key from the root reaches @ie's name of the same record: the descent the core does
- * (ntfs_index_lookup): in each node, the first entry whose key does not collate before the key; equal: found; greater (or the
- * end): its subnode.  An entry a lookup cannot reach is a name nobody can open (a split cut short: names left out of key
+ * Whether a lookup of @want's key from the root lands on @want itself (@want_ofs bytes into the index header of node
+ * f->cur_node: -1 the root, else a block number): the descent the core does (ntfs_index_lookup): in each node, the first entry
+ * whose key does not collate before the key; equal: found; greater (or the end): its subnode.  An entry a lookup does not land
+ * on is a name nobody can open, or a second copy of a name a lookup finds elsewhere (a split cut short: names left out of key
  * order in the old block, or a block no node points to).
  */
-static bool ngf_reach(struct ngf *f, struct index_entry *want)
+static bool ngf_reach(struct ngf *f, struct index_entry *want, u32 want_ofs)
 {
 	struct ngf_dirv *dv = f->dv;
 	struct index_header *ih = dv->root;
 	u32 room = dv->root_room, klen = le16_to_cpu(want->key_length), depth;
+	s64 node = -1;
 	for (depth = 0; ih && depth < 32; depth++) {
 		u32 ofs = le32_to_cpu(ih->entries_offset), end = le32_to_cpu(ih->index_length);
 		struct index_header *next = NULL;
@@ -651,7 +655,7 @@ static bool ngf_reach(struct ngf *f, struct index_entry *want)
 			if (len < sizeof(struct index_entry_header) || ofs + len > end)
 				return false;
 			if (ie->flags & INDEX_ENTRY_END) {
-				next = ngf_child(f, ie);
+				next = ngf_child(f, ie, &node);
 				break;
 			}
 			if (kl > len - sizeof(struct index_entry_header))
@@ -660,9 +664,9 @@ static bool ngf_reach(struct ngf *f, struct index_entry *want)
 			if (c == -EINVAL)
 				return true;	/* cannot judge: taken as reachable */
 			if (c == 0)
-				return ie->data.dir.indexed_file == want->data.dir.indexed_file;
+				return node == f->cur_node && ofs == want_ofs;
 			if (c < 0) {
-				next = ngf_child(f, ie);
+				next = ngf_child(f, ie, &node);
 				break;
 			}
 			ofs += len;
@@ -831,6 +835,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 				return;
 			}
 			ibs = le32_to_cpu(ir->index_block_size);
+			f->cur_node = -1;
 			ngf_entries(f, dir, &ir->index, vlen - offsetof(struct index_root, index));
 		} else if (a->name_length == 4 && a->type == AT_INDEX_ALLOCATION && a->non_resident &&
 			   !(s64)le64_to_cpu(a->data.non_resident.lowest_vcn)) {
@@ -927,6 +932,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 				ngf_lost_iblock(f, dir, pos);
 				continue;
 			}
+			f->cur_node = (s64)bn;
 			ngf_entries(f, dir, &ib->index, ibs - offsetof(struct index_block, index));
 		}
 		kvfree(rl);
