@@ -145,6 +145,10 @@ LsaIOpenPolicyTrusted(
 NTSTATUS
 StartAuthenticationPort(VOID);
 
+BOOL
+LsapIsRequestClientTrusted(
+    _In_ PLSAP_LOGON_CONTEXT LogonContext);
+
 /* database.c */
 NTSTATUS
 LsapInitDatabase(VOID);

@@ -2609,8 +2609,11 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
         }
 
         Qos.Length = sizeof(SECURITY_QUALITY_OF_SERVICE);
-        /* A caller without SeTcbPrivilege gets only an identification token of an S4U logon */
-        Qos.ImpersonationLevel = (IsS4ULogon && !LogonContext->TrustedCaller) ?
+        /* A caller without SeTcbPrivilege gets only an identification token of an S4U logon. The identity of the
+         * caller counts, also over an untrusted connection: a caller that holds the privilege gets an
+         * impersonation token (measured on Windows Server 2022 for a SYSTEM process over LsaConnectUntrusted) */
+        Qos.ImpersonationLevel = (IsS4ULogon && !LogonContext->TrustedCaller &&
+                                  !LsapIsRequestClientTrusted(LogonContext)) ?
                                  SecurityIdentification : SecurityImpersonation;
         Qos.ContextTrackingMode = SECURITY_DYNAMIC_TRACKING;
         Qos.EffectiveOnly = FALSE;
