@@ -515,13 +515,20 @@ IntPaintSecondaryDisplays(VOID)
 VOID FASTCALL
 IntEndDesktopGraphics(VOID)
 {
+    PDESKTOP pdesk;
+
     if (NULL != ScreenDeviceContext)
     {  // No need to allocate a new dcattr.
         GreSetDCOwner(ScreenDeviceContext, GDI_OBJ_HMGR_POWNED);
         GreDeleteObject(ScreenDeviceContext);
         ScreenDeviceContext = NULL;
     }
-    IntHideDesktop(IntGetActiveDesktop());
+
+    /* The last program with a display can end after the input desktop is gone (it was deleted and the
+       window station has no "Default" to give the input back to, or the window station is going away) */
+    pdesk = IntGetActiveDesktop();
+    if (pdesk)
+        IntHideDesktop(pdesk);
     IntDestroyPrimarySurface();
 }
 
