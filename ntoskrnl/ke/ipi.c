@@ -378,6 +378,89 @@ KeIpiGenericCall(IN PKIPI_BROADCAST_WORKER Function,
     return Status;
 }
 
+#if DBG && defined(CONFIG_SMP)
+/*
+ * Debug builds only, for the tests (kmtest KeIpiProcessorChange). Below
+ * SYNCH_LEVEL an interrupt can move the thread that sends a request to another
+ * processor between any two instructions. KiIpiDbgTestProcessorChange marks
+ * such a place in KiIpiSendRequest: for the one thread that
+ * KeDbgTestIpiProcessorChange arms, it moves the thread to another processor
+ * while the processor it leaves claims a debugger freeze (KiFreezeOwner) and
+ * does not freeze the others yet. Every freeze passes through that state,
+ * between the claim and the freeze NMI. The processor that claimed it waits in
+ * a DPC meanwhile, with interrupts on, until the request is done.
+ */
+static PKTHREAD volatile KiIpiDbgTestThread;
+static ULONG KiIpiDbgTestTarget;
+static KDPC KiIpiDbgTestDpc;
+static volatile LONG KiIpiDbgTestOwned;
+static volatile LONG KiIpiDbgTestRelease;
+static volatile LONG KiIpiDbgTestDone;
+static volatile KAFFINITY KiIpiDbgTestRanOn;
+
+static
+VOID
+NTAPI
+KiIpiDbgTestOwnerDpc(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    PKPRCB Prcb = KeGetCurrentPrcb();
+    ULONG Waited;
+    KIRQL OldIrql;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(DeferredContext);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    /* Nothing but IPIs runs here meanwhile, as on a freeze owner that does not
+       print yet: no clock or device interrupt, so no debugger entry from this
+       processor (it would take the claim for a nested freeze of its own) */
+    KeRaiseIrql(IPI_LEVEL - 1, &OldIrql);
+
+    /* Claim the freeze as KxFreezeExecution does, without freezing the others */
+    while (InterlockedCompareExchangePointer((PVOID*)&KiFreezeOwner, Prcb, NULL) != NULL)
+        YieldProcessor();
+    InterlockedExchange(&KiIpiDbgTestOwned, 1);
+
+    /* Requests sent to this processor are served here. A quarter of a second
+       at most: a request that waits for nobody does not end the wait, and a
+       debugger entry on another processor waits for the claim to go */
+    for (Waited = 0; !KiIpiDbgTestRelease && (Waited < 250000); Waited += 10)
+        KeStallExecutionProcessor(10);
+
+    InterlockedCompareExchangePointer((PVOID*)&KiFreezeOwner, NULL, Prcb);
+    KeLowerIrql(OldIrql);
+    InterlockedExchange(&KiIpiDbgTestDone, 1);
+}
+
+static
+VOID
+KiIpiDbgTestProcessorChange(
+    _In_ PKPRCB Prcb)
+{
+    if (KiIpiDbgTestThread != KeGetCurrentThread())
+        return;
+    KiIpiDbgTestThread = NULL;
+    ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
+
+    /* The thread goes on another processor, as after an interrupt */
+    KeSetSystemAffinityThread(AFFINITY_MASK(KiIpiDbgTestTarget));
+    ASSERT(KeGetCurrentPrcb() != Prcb);
+
+    /* The processor it left claims a freeze */
+    KeInitializeDpc(&KiIpiDbgTestDpc, KiIpiDbgTestOwnerDpc, NULL);
+    KeSetTargetProcessorDpc(&KiIpiDbgTestDpc, (CCHAR)Prcb->Number);
+    KeSetImportanceDpc(&KiIpiDbgTestDpc, HighImportance);
+    KeInsertQueueDpc(&KiIpiDbgTestDpc, NULL, NULL);
+    while (!KiIpiDbgTestOwned)
+        YieldProcessor();
+}
+#endif
+
 VOID
 NTAPI
 KiIpiSendRequest(
@@ -391,18 +474,17 @@ KiIpiSendRequest(
 #ifdef CONFIG_SMP
     PKPRCB Prcb;
     KAFFINITY Remote;
+
+#if DBG
+    KiIpiDbgTestProcessorChange(KeGetCurrentPrcb());
+#endif
 #endif
 
     /* Above SYNCH_LEVEL no other processor may be waited for. That happens
        while this is the only one running, and in the debugger with the others
        frozen; it requests TLB flushes, and frozen processors flush their
-       entire TLB when they thaw. KDBG lowers the IRQL to DISPATCH_LEVEL while
-       the others stay frozen, so the freeze owner never waits either */
-    if ((KeGetCurrentIrql() > SYNCH_LEVEL)
-#ifdef CONFIG_SMP
-        || (KiFreezeOwner == KeGetCurrentPrcb())
-#endif
-       )
+       entire TLB when they thaw */
+    if (KeGetCurrentIrql() > SYNCH_LEVEL)
     {
 #ifdef CONFIG_SMP
         ASSERT((KiFreezeOwner == KeGetCurrentPrcb()) ||
@@ -419,12 +501,18 @@ KiIpiSendRequest(
 
 #ifdef CONFIG_SMP
     Prcb = KeGetCurrentPrcb();
-    /* KDBG lowers the IRQL while the others stay frozen, and after a KD
-       processor switch the debugger runs on a frozen processor: do not
-       wait there. A starting processor serves its requests once it enables
+    /* KDBG lowers the IRQL to DISPATCH_LEVEL while the others stay frozen,
+       and after a KD processor switch the debugger runs on a frozen
+       processor: do not wait there. The freeze owner is recognized only
+       here, where the processor is fixed: KiFreezeOwner names this processor
+       only while it owns the freeze, but below SYNCH_LEVEL the thread can
+       move between reading its processor and the comparison, and would take
+       the freeze of the processor it left for its own while that processor
+       has not frozen the others yet: the request would skip them.
+       A starting processor serves its requests once it enables
        interrupts; it takes the dispatcher and PRCB locks before that, so no
        request may be sent holding them */
-    if (Prcb->IpiFrozen & IPI_FROZEN_FLAG_ACTIVE)
+    if ((KiFreezeOwner == Prcb) || (Prcb->IpiFrozen & IPI_FROZEN_FLAG_ACTIVE))
         Remote = 0;
     else
         Remote = TargetSet & KiGetTbFlushProcessors() & ~Prcb->SetMember;
@@ -487,3 +575,86 @@ NtFlushProcessWriteBuffers(VOID)
     KiIpiSendRequest(KeActiveProcessors, KiFlushProcessWriteBuffersTarget, NULL, NULL, NULL);
     return STATUS_SUCCESS;
 }
+
+#if DBG
+#ifdef CONFIG_SMP
+static
+VOID
+NTAPI
+KiIpiDbgTestWorker(
+    _In_ PKIPI_CONTEXT PacketContext,
+    _In_ PVOID Parameter1,
+    _In_ PVOID Parameter2,
+    _In_ PVOID Parameter3)
+{
+    UNREFERENCED_PARAMETER(PacketContext);
+    UNREFERENCED_PARAMETER(Parameter1);
+    UNREFERENCED_PARAMETER(Parameter2);
+    UNREFERENCED_PARAMETER(Parameter3);
+
+#ifdef _WIN64
+    InterlockedOr64((PLONG64)&KiIpiDbgTestRanOn, (LONG64)KeGetCurrentPrcb()->SetMember);
+#else
+    InterlockedOr((PLONG)&KiIpiDbgTestRanOn, (LONG)KeGetCurrentPrcb()->SetMember);
+#endif
+}
+#endif
+
+/*
+ * Debug builds only, for the tests (kmtest KeIpiProcessorChange); the export
+ * in ntoskrnl.spec is -dbg. Sends a request to every active processor from the
+ * lowest one, moving the thread to the next one while the request runs (see
+ * KiIpiDbgTestProcessorChange). Returns the processors that ran the request
+ * and those that had to.
+ */
+NTSTATUS
+NTAPI
+KeDbgTestIpiProcessorChange(
+    _Out_ PKAFFINITY RanOn,
+    _Out_ PKAFFINITY Expected)
+{
+#ifdef CONFIG_SMP
+    KAFFINITY Active, Rest;
+    ULONG Start, Target;
+
+    *RanOn = 0;
+    *Expected = 0;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_INVALID_DEVICE_STATE;
+
+    Active = KeActiveProcessors;
+    if (!BitScanForwardAffinity(&Start, Active))
+        return STATUS_NOT_SUPPORTED;
+    Rest = Active & ~AFFINITY_MASK(Start);
+    if (!BitScanForwardAffinity(&Target, Rest))
+        return STATUS_NOT_SUPPORTED;
+
+    KeSetSystemAffinityThread(AFFINITY_MASK(Start));
+    KiIpiDbgTestTarget = Target;
+    KiIpiDbgTestRanOn = 0;
+    KiIpiDbgTestOwned = 0;
+    KiIpiDbgTestRelease = 0;
+    KiIpiDbgTestDone = 0;
+    KiIpiDbgTestThread = KeGetCurrentThread();
+
+    KiIpiSendRequest(Active, KiIpiDbgTestWorker, NULL, NULL, NULL);
+
+    KiIpiDbgTestThread = NULL;
+    InterlockedExchange(&KiIpiDbgTestRelease, 1);
+    if (KiIpiDbgTestOwned)
+    {
+        while (!KiIpiDbgTestDone)
+            YieldProcessor();
+    }
+    KeRevertToUserAffinityThread();
+
+    *RanOn = KiIpiDbgTestRanOn;
+    *Expected = Active;
+    return STATUS_SUCCESS;
+#else
+    *RanOn = 0;
+    *Expected = 0;
+    return STATUS_NOT_SUPPORTED;
+#endif
+}
+#endif

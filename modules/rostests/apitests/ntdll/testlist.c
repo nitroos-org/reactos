@@ -151,6 +151,7 @@ extern void func_NtQuerySystemProcessorPerformance(void);
 extern void func_NtQuerySystemProcessInformationTail(void);
 extern void func_NtQueryValueKey(void);
 extern void func_NtRegistryServices(void);
+extern void func_NtRegisterThreadTerminatePort(void);
 extern void func_NtQueryVirtualMemory(void);
 extern void func_NtQueryVirtualMemoryRegion(void);
 extern void func_NtQueryVolumeInformationFile(void);
@@ -462,6 +463,7 @@ const struct test winetest_testlist[] =
     { "NtQuerySystemProcessInformationTail", func_NtQuerySystemProcessInformationTail },
     { "NtQueryValueKey",                func_NtQueryValueKey },
     { "NtRegistryServices",             func_NtRegistryServices },
+    { "NtRegisterThreadTerminatePort",  func_NtRegisterThreadTerminatePort },
     { "NtQueryVirtualMemory",           func_NtQueryVirtualMemory },
     { "NtQueryVirtualMemoryRegion",     func_NtQueryVirtualMemoryRegion },
     { "NtQueryVolumeInformationFile",   func_NtQueryVolumeInformationFile },

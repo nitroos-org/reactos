@@ -492,6 +492,67 @@ PspDeleteThread(IN PVOID ObjectBody)
     ObDereferenceObject(Process);
 }
 
+#if DBG
+/*
+ * Debug builds only, for the tests (ntdll_apitest NtRegisterThreadTerminatePort): a thread
+ * whose termination port is connected to a port whose name starts with PsDbgExitReentry is
+ * ended once more by PspExitThread, right after its termination ports were notified, with
+ * the status PSP_DBG_EXIT_REENTRY_STATUS. That is what user code does that the rest of the
+ * exit calls back (a procedure called from the win32k thread cleanup) when it ends the
+ * thread or its process (NtTerminateThread, or NtTerminateProcess from the unhandled
+ * exception filter). A name that starts with PsDbgExitReentryProcess ends the thread's
+ * process instead, with NtTerminateProcess on the current process (the call of the
+ * unhandled exception filter and of ExitProcess).
+ */
+#define PSP_DBG_EXIT_REENTRY_STATUS ((NTSTATUS)0x0EE7DEAD)
+#define PSP_DBG_EXIT_REENTRY_THREAD 1
+#define PSP_DBG_EXIT_REENTRY_PROCESS 2
+
+static
+ULONG
+PspDbgIsExitReentryPort(
+    _In_ PVOID Port)
+{
+    static const UNICODE_STRING Prefix = RTL_CONSTANT_STRING(L"PsDbgExitReentry");
+    static const UNICODE_STRING ProcessPrefix = RTL_CONSTANT_STRING(L"PsDbgExitReentryProcess");
+    PLPCP_PORT_OBJECT ConnectionPort;
+    POBJECT_HEADER_NAME_INFO NameInfo;
+    UNICODE_STRING Name;
+    ULONG Match = 0;
+
+    /* A disconnect clears and releases the connection port under the LPC lock */
+    KeAcquireGuardedMutex(&LpcpLock);
+    ConnectionPort = ((PLPCP_PORT_OBJECT)Port)->ConnectionPort;
+    if (ConnectionPort)
+        ObReferenceObject(ConnectionPort);
+    KeReleaseGuardedMutex(&LpcpLock);
+    if (!ConnectionPort)
+        return 0;
+
+    NameInfo = ObpReferenceNameInfo(OBJECT_TO_OBJECT_HEADER(ConnectionPort));
+    if (NameInfo)
+    {
+        Name.Buffer = NameInfo->Name.Buffer;
+        if (NameInfo->Name.Length >= ProcessPrefix.Length)
+        {
+            Name.Length = Name.MaximumLength = ProcessPrefix.Length;
+            if (RtlEqualUnicodeString(&Name, &ProcessPrefix, TRUE))
+                Match = PSP_DBG_EXIT_REENTRY_PROCESS;
+        }
+        if (!Match && (NameInfo->Name.Length >= Prefix.Length))
+        {
+            Name.Length = Name.MaximumLength = Prefix.Length;
+            if (RtlEqualUnicodeString(&Name, &Prefix, TRUE))
+                Match = PSP_DBG_EXIT_REENTRY_THREAD;
+        }
+        ObpDereferenceNameInfo(NameInfo);
+    }
+
+    ObDereferenceObject(ConnectionPort);
+    return Match;
+}
+#endif
+
 /*
  * FUNCTION: Terminates the current thread
  * See "Windows Internals" - Chapter 13, Page 50-53
@@ -515,6 +576,9 @@ PspExitThread(IN NTSTATUS ExitStatus)
     KIRQL OldIrql;
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
     BOOLEAN FreeNativeStack = TRUE;
+#endif
+#if DBG
+    ULONG DbgExitReentry = 0, DbgPortReentry;
 #endif
     PAGED_CODE();
     PSTRACE(PS_KILL_DEBUG, "ExitStatus: %d\n", ExitStatus);
@@ -709,6 +773,9 @@ PspExitThread(IN NTSTATUS ExitStatus)
     TerminationPort = Thread->TerminationPort;
     if (TerminationPort)
     {
+        /* The entries are sent, released and freed below: none may stay on the thread */
+        Thread->TerminationPort = NULL;
+
         /* Setup the message header */
         TerminationMsg.h.u2.ZeroInit = 0;
         TerminationMsg.h.u2.s2.Type = LPC_CLIENT_DIED;
@@ -737,6 +804,12 @@ PspExitThread(IN NTSTATUS ExitStatus)
                 }
                 break;
             }
+
+#if DBG
+            DbgPortReentry = PspDbgIsExitReentryPort(TerminationPort->Port);
+            if (DbgPortReentry > DbgExitReentry)
+                DbgExitReentry = DbgPortReentry;
+#endif
 
             /* Dereference this LPC Port */
             ObDereferenceObject(TerminationPort->Port);
@@ -803,6 +876,20 @@ PspExitThread(IN NTSTATUS ExitStatus)
             }
         }
     }
+
+#if DBG
+    /* The tests only, see PspDbgIsExitReentryPort; once, not from the exit it starts */
+    if ((DbgExitReentry == PSP_DBG_EXIT_REENTRY_PROCESS) && (ExitStatus != PSP_DBG_EXIT_REENTRY_STATUS))
+    {
+        DPRINT1("Ending the process of thread %p during its exit (test port)\n", Thread);
+        ZwTerminateProcess(NtCurrentProcess(), PSP_DBG_EXIT_REENTRY_STATUS);
+    }
+    else if (DbgExitReentry && (ExitStatus != PSP_DBG_EXIT_REENTRY_STATUS))
+    {
+        DPRINT1("Ending thread %p once more during its exit (test port)\n", Thread);
+        ZwTerminateThread(NtCurrentThread(), PSP_DBG_EXIT_REENTRY_STATUS);
+    }
+#endif
 
     /* Rundown Win32 Thread if there is one */
     if (Thread->Tcb.Win32Thread) PspW32ThreadCallout(Thread,
@@ -1123,6 +1210,17 @@ PspTerminateThreadByPointer(IN PETHREAD Thread,
     {
         /* This should only happen at passive */
         ASSERT_IRQL_EQUAL(PASSIVE_LEVEL);
+
+        /*
+         * The exit of this thread runs already when it waited for the thread's
+         * rundown protection, which nothing else does. Code that the exit calls
+         * back, user code from the win32k thread cleanup, may still end the
+         * thread or its process: the exit must not start again from there (it
+         * would release the thread's resources twice and never return to the
+         * first one). It goes on when the callback returns.
+         */
+        if (Thread->RundownProtect.Count & EX_RUNDOWN_ACTIVE)
+            return STATUS_THREAD_IS_TERMINATING;
 
         /* Mark it as terminated */
         PspSetCrossThreadFlag(Thread, CT_TERMINATED_BIT);
@@ -1487,6 +1585,16 @@ NtTerminateProcess(IN HANDLE ProcessHandle OPTIONAL,
 
             /* Terminate ourselves */
             PspTerminateThreadByPointer(CurrentThread, ExitStatus, TRUE);
+
+            /*
+             * That returns only when the exit of this thread runs already (code
+             * that the exit called back ended its process): the other threads
+             * were told to end, and this one goes on with its exit. The rest of
+             * this function still uses the process and drops the reference
+             * once more: take it back. The thread holds a reference on its
+             * process, so the object is still there.
+             */
+            ObReferenceObject(Process);
         }
     }
     else if (ExitStatus == DBG_TERMINATE_PROCESS)
