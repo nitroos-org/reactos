@@ -41,6 +41,7 @@ list(APPEND SOURCE
     ExcludeClipRect.c
     ExtCreatePen.c
     ExtCreateRegion.c
+    ExtCreateRegionList.c
     FontCharsetFallback.c
     FontLinkCJK.c
     FontFileMemFailure.c

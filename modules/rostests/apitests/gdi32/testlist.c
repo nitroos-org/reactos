@@ -40,6 +40,7 @@ extern void func_EnumFontFamiliesArial(void);
 extern void func_ExcludeClipRect(void);
 extern void func_ExtCreatePen(void);
 extern void func_ExtCreateRegion(void);
+extern void func_ExtCreateRegionList(void);
 extern void func_FontCharsetFallback(void);
 extern void func_FontLinkCJK(void);
 extern void func_FontFileMemFailure(void);
@@ -175,6 +176,7 @@ const struct test winetest_testlist[] =
     { "ExcludeClipRect", func_ExcludeClipRect },
     { "ExtCreatePen", func_ExtCreatePen },
     { "ExtCreateRegion", func_ExtCreateRegion },
+    { "ExtCreateRegionList", func_ExtCreateRegionList },
     { "FontCharsetFallback", func_FontCharsetFallback },
     { "FontLinkCJK", func_FontLinkCJK },
     { "FontFileMemFailure", func_FontFileMemFailure },
