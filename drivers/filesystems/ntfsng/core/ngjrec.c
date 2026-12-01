@@ -435,7 +435,7 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 	u8 *pg = kmalloc(KJ_PAGE, GFP_KERNEL), *dp = kmalloc(KJ_PAGE, GFP_KERNEL);
 	struct kj_hdr h;
 	/* What cannot be read is not "no journal": a transient failure must not let a mount go read-write. */
-	int res = NGJ_UNREAD, was = 0;
+	int res = NGJ_UNREAD, was = 0, mark_done = 0;
 	*seq = 0;
 	jv->bdev = b;
 	if (!pg || !dp)
@@ -448,6 +448,16 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 			res = NGJ_NONE;
 			goto out;
 		}
+	}
+	/* The mark page: retired (0xff) or our mark; anything else is another system's log. */
+	if (lf_read(jv, KJ_MARK_PAGE, pg))
+		goto out;
+	if (g32(pg) != 0xffffffffu) {
+		if (!kj_mark_valid(pg, jv->serial)) {
+			res = NGJ_NONE;
+			goto out;
+		}
+		jv->mark = 1;
 	}
 	if (lf_read(jv, KJ_HDR_PAGE, pg))
 		goto out;
@@ -467,6 +477,17 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 	}
 	if (h.state != KJ_ST_ACTIVE && h.state != KJ_ST_COMMITTED)
 		goto out;
+	/*
+	 * Written while the log was marked, and the mark is gone: another system reset or rewrote the log after our session, and
+	 * may have written the volume.  Neither replay the header nor trust it for the dirty flag: the foreign-dirty path checks
+	 * the volume as it is.
+	 */
+	if ((h.flags & KJ_FL_MARK) && !jv->mark) {
+		jv->unmarked = 1;
+		printk(KERN_WARNING "journal: header seq %llu state %u was written with the log marked and the mark is gone (another system wrote the log): ignored\n",
+		       (unsigned long long)h.seq, h.state);
+		goto out;
+	}
 	/*
 	 * Ours only while $Volume still carries the number this header recorded (either side of the
 	 * transaction's in-place pass).  Otherwise another driver wrote the volume after this header
@@ -589,9 +610,11 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 			goto out;
 		}
 		jv->cleared_dirty = was;
+		/* The header and the mark retired in one window: everything above is durable, either one left behind means nothing to replay. */
 		memset(pg, 0xff, KJ_PAGE);
-		if (lf_write(jv, KJ_HDR_PAGE, pg) || ngos_dev_flush(jv->osdev))
+		if (lf_write(jv, KJ_HDR_PAGE, pg) || (jv->mark && lf_write(jv, KJ_MARK_PAGE, pg)) || ngos_dev_flush(jv->osdev))
 			res = NGJ_REPAIR;
+		mark_done = 1;
 	}
 	if (jv->pair_pending)
 		printk(KERN_WARNING "journal: $Volume and its $MFTMirr copy differ (recovery interrupted): shown repaired until a read-write mount writes it\n");
@@ -602,6 +625,20 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 	if (jv->replayed)
 		printk(KERN_WARNING "journal: replayed %u pages\n", jv->replayed);
 out:
+	/*
+	 * Our mark with nothing (more) to act on (no header, a torn or ignored one, nothing to replay): a read-only view shows the
+	 * page retired, so the core's own $LogFile check finds the log empty, and the caller runs the write pass, which clears it
+	 * here.  A volume that needs a repair keeps it: it is not written at all.
+	 */
+	if (jv->mark && !mark_done && pg && (res == NGJ_NONE || res == NGJ_CLEAN)) {
+		u64 dev;
+		memset(pg, 0xff, KJ_PAGE);
+		if (write ? lf_write(jv, KJ_MARK_PAGE, pg) || ngos_dev_flush(jv->osdev) :
+		    kj_page_dev(jv->ext, jv->next, KJ_MARK_PAGE, &dev) || show_bytes(jv, dev, pg, KJ_PAGE))
+			res = NGJ_UNREAD;
+		else if (write)
+			printk(KERN_WARNING "journal: the log mark of a session with nothing to replay was cleared\n");
+	}
 	kfree(pg);
 	kfree(dp);
 	return res;

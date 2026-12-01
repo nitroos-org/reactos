@@ -541,6 +541,12 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			      !(vol->vol_flags & VOLUME_MUST_MOUNT_RO_MASK & ~VOLUME_IS_DIRTY);
 		if (foreign)
 			need_write = 1;
+		/*
+		 * Our log mark: only the write pass clears it.  And whatever the check pass showed through the read-only overlay
+		 * (a replayed transaction, the $Volume pair, the mark) is not a journal: never go read-write on top of it.
+		 */
+		if ((v->jv && v->jv->mark) || b->jnl)
+			need_write = 1;
 		/* The core's own remount checks run in ntfs_reconfigure; these add what it skips. */
 		if (jrec == NGJ_REPAIR)
 			*why_ro = "the journal says the volume needs repair (core errors, or metadata written in place without it)";
@@ -619,7 +625,12 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		if (!jerr)
 			jerr = kshim_jnl_activate(b, v->jv->ext, v->jv->next, v->jv->lf_pages, v->jv->serial, jseq + 1,
 						  v->jv->mft_lcn * v->jv->cluster + 3 * v->jv->recsz);
-		if (jerr) {
+		if (jerr == -EROFS) {
+			/* Only a read-only replay view is there (kshim_jnl_activate): writes would be captured and never committed. */
+			v->sb->s_flags |= SB_RDONLY;
+			*why_ro = "the journal cannot start over a read-only replay view";
+			printk(KERN_ERR "journal: %s\n", *why_ro);
+		} else if (jerr) {
 			printk(KERN_ERR "journal: not active (%d); metadata goes in place\n", jerr);
 		} else if (!kshim_watch_add(&vol->free_clusters)) {
 			v->watched = &vol->free_clusters;

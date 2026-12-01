@@ -1375,6 +1375,8 @@ const DEVVTBL NtfsFuncTable =
  */
 #define NTFSNG_PAGE 4096
 #define NTFSNG_HDR_PAGE 3
+#define NTFSNG_MARK_PAGE 2      /* the driver's "log in use" mark: "NTFSNGM1", version 1, serial, CRC-32 of the 20 bytes before it */
+#define NTFSNG_FL_MARK 8        /* header flag: written while the mark was on the medium */
 #define NTFSNG_FIRST_SLOT 5
 #define NTFSNG_DESC_PER_PAGE (NTFSNG_PAGE / 16)
 #define NTFSNG_MAX_PAGES 65536
@@ -1474,7 +1476,7 @@ static BOOLEAN NtfsJnlRecord(PNTFS_VOLUME_INFO Volume, ULONG Index, PUCHAR Recor
  */
 static BOOLEAN NtfsJournalLoad(PNTFS_VOLUME_INFO Volume)
 {
-    BOOLEAN Ok = TRUE;
+    BOOLEAN Ok = TRUE, Marked = FALSE;
     PUCHAR Rec = NULL, Page = NULL, Desc = NULL, a = NULL, p, End;
     NTFSNG_EXTENT Ext[NTFSNG_MAX_RUNS];
     ULONG NumExt = 0, Off, Len, NPages, NDesc, Crc, i, Uo;
@@ -1556,6 +1558,19 @@ static BOOLEAN NtfsJournalLoad(PNTFS_VOLUME_INFO Volume)
             goto out;
     }
 
+    /* Page 2: retired, or the driver's mark (the log is in use by its session); anything else is another system's log */
+    if (!NtfsJnlLfPage(Ext, NumExt, NTFSNG_MARK_PAGE, &Dev))
+        goto out;
+    if (!NtfsJnlRaw(Volume, Dev, Page, NTFSNG_PAGE))
+        goto unknown;
+    if (NtfsJnlG32(Page) != 0xffffffff)
+    {
+        if (!RtlEqualMemory(Page, "NTFSNGM1", 8) || NtfsJnlG32(Page + 8) != 1 ||
+            NtfsJnlG32(Page + 20) != NtfsJnlCrc(0, Page, 20) || NtfsJnlG64(Page + 12) != Volume->BootSector.VolumeSerialNumber)
+            goto out;
+        Marked = TRUE;
+    }
+
     /* Header: a committed transaction of this volume, format 2, checksum right */
     if (!NtfsJnlLfPage(Ext, NumExt, NTFSNG_HDR_PAGE, &Dev))
         goto out;
@@ -1564,6 +1579,9 @@ static BOOLEAN NtfsJournalLoad(PNTFS_VOLUME_INFO Volume)
     if (!RtlEqualMemory(Page, "NTFSNGJ1", 8) || NtfsJnlG32(Page + 8) != 2 || NtfsJnlG32(Page + 12) != 2 ||
         NtfsJnlG32(Page + 64) != NtfsJnlCrc(0, Page, 64) || NtfsJnlG64(Page + 36) != Volume->BootSector.VolumeSerialNumber ||
         NtfsJnlG32(Page + 44) != NTFSNG_PAGE)
+        goto out;
+    /* Written while the log was marked: shown only while the mark is there (else another system wrote after that session) */
+    if ((NtfsJnlG32(Page + 60) & NTFSNG_FL_MARK) && !Marked)
         goto out;
     Seq = NtfsJnlG64(Page + 16);
     NPages = NtfsJnlG32(Page + 24);
