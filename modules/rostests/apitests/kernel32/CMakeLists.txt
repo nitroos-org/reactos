@@ -161,6 +161,7 @@ list(APPEND SOURCE
     GetSystemFileCacheSize.c
     GetSystemTimePrecise.c
     GetTempFileNameRetry.c
+    GetTempFileNameUnique.c
     GetThreadUILanguage.c
     GetTimeFormat.c
     DiskPerformance.c
