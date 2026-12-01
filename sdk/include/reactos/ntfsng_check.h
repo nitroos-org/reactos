@@ -13,6 +13,12 @@
  *   NG_CHECK_FIX    when the check finds no damage, leaked clusters and leaked MFT records are freed (they can
  *                   never cause a double allocation), the changes are committed and VOLUME_IS_DIRTY is cleared.
  *                   When it finds damage, nothing is repaired: the volume goes read-only and stays dirty.
+ *                   One kind of damage is repaired, when it is all the check found: names that do not match the
+ *                   file records (an entry naming a record that is not in use, in use for another file, or without
+ *                   such a name: removed; a record in use that no entry names: entered again under its own names),
+ *                   then the leaks this leaves are freed.
+ *   NG_CHECK_REPAIR_MOUNT  on a volume mounted read-only because that is its only damage (NG_CHK_STALE_ONLY): the next
+ *                   mount of the volume's device repairs it (the caller then dismounts and reopens the volume).
  */
 #ifndef _NTFSNG_CHECK_H
 #define _NTFSNG_CHECK_H
@@ -22,6 +28,7 @@
 #define NG_CHECK_VERSION 1
 #define NG_CHECK_FIX     0x1
 #define NG_CHECK_QUERY   0x2
+#define NG_CHECK_REPAIR_MOUNT 0x4
 
 /* NG_CHECK_RESULT.Flags: the state before the check */
 #define NG_CHK_READONLY       0x001   /* mounted read-only */
@@ -34,6 +41,8 @@
 #define NG_CHK_DIRTY_CLEARED  0x040
 #define NG_CHK_NOW_READONLY   0x080   /* damage found with NG_CHECK_FIX: the volume was made read-only */
 #define NG_CHK_REFUSED        0x100   /* a repair was asked for and not done */
+#define NG_CHK_STALE_ONLY     0x200   /* the only damage the check found is names that do not match the records (StaleEntries) */
+#define NG_CHK_STALE_REMOVED  0x400   /* such names were repaired (by this check, or when the volume was mounted) */
 
 typedef struct _NG_CHECK_REQUEST
 {
@@ -55,6 +64,10 @@ typedef struct _NG_CHECK_RESULT
     ULONGLONG Records, InUse, Dirs, IndexEntries, Clusters, LeakedClusters, FixedClusters, TotalClusters, FreeClusters;
     ULONGLONG ExtRecords, Reparse, SysClusters, LogClusters, IndexClusters;
     CHAR Why[128];                    /* the first finding that damages the volume */
+    ULONG StaleEntries;               /* stale names and orphan file records the check found (counted in Fatal) */
+    ULONG StaleRemoved;               /* stale names removed by this check and when the volume was mounted */
+    ULONG Reconnected;                /* orphan file records entered again in their directories, the same */
+    ULONG Reserved1;
 } NG_CHECK_RESULT, *PNG_CHECK_RESULT;
 
 #endif

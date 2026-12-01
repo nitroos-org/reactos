@@ -230,11 +230,17 @@ NtfsChkdsk(
 
     NtQuerySystemTime(&Start);
 
-    /* chkdsk -f on a volume that is mounted read-only but not damaged: mount it again, which replays the journal. */
+    /*
+     * chkdsk -f on a volume that is mounted read-only but not damaged: mount it again, which replays the journal.  One that
+     * is read-only because its only damage is stale names (directory entries naming file records not in use): ask the
+     * driver to remove them at the next mount, and mount it again.
+     */
     if (FixErrors)
     {
         Status = NckCheck(Volume, NG_CHECK_QUERY, &R);
-        if (NT_SUCCESS(Status) && (R.Flags & NG_CHK_READONLY) && !(R.Flags & NG_CHK_DAMAGED))
+        if (NT_SUCCESS(Status) && (R.Flags & NG_CHK_READONLY) &&
+            (!(R.Flags & NG_CHK_DAMAGED) ||
+             (NT_SUCCESS(NckCheck(Volume, NG_CHECK_REPAIR_MOUNT, &R)) && (R.Flags & NG_CHK_STALE_ONLY))))
         {
             NckRemount(DriveRoot, &Volume);
             if (!Volume)
@@ -299,6 +305,11 @@ NtfsChkdsk(
     {
         NCK_OUT("\nErrors found: %lu. First: %s.\n", R.Fatal, R.Why);
     }
+    if (R.StaleRemoved)
+        NCK_OUT("\n%lu index entries that named no file record of that name were removed.\n", R.StaleRemoved);
+    if (R.Reconnected)
+        NCK_OUT("%s%lu file records that no index entry named were entered again in their directories.\n",
+                R.StaleRemoved ? "" : "\n", R.Reconnected);
     if (R.LeakedRecords)
     {
         NCK_OUT("\nFree space marked as allocated in the master file table (MFT) bitmap.\n");
@@ -316,7 +327,13 @@ NtfsChkdsk(
     Fixed = (R.Flags & NG_CHK_REPAIRED) ? TRUE : FALSE;
     Refused = (FixErrors && (R.Fatal || (R.Flags & NG_CHK_REFUSED))) ? TRUE : FALSE;
 
-    if (Problems == 0)
+    if (Problems == 0 && FixErrors && (R.StaleRemoved || R.Reconnected))
+    {
+        NCK_OUT("Windows has made corrections to the file system.\nNo further action is required.\n");
+        *ExitStatus = (ULONG)NTFSCHK_STATUS_CORRECTED;
+        Success = TRUE;
+    }
+    else if (Problems == 0)
     {
         NCK_OUT("Windows has scanned the file system and found no problems.\nNo further action is required.\n");
         Success = TRUE;
