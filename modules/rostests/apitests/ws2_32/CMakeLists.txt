@@ -98,6 +98,7 @@ list(APPEND SOURCE
     udpzerolen.c
     urgent.c
     v6only.c
+    wspsocketfail.c
     ipv6literal.c
     ipv6sock.c
     ipv6stack.c
