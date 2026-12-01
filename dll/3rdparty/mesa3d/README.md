@@ -86,11 +86,31 @@ Several processes may share the directory. A directory that cannot be written (r
 off for that process; nothing else changes. Entries are checked with a CRC (and the stored size, at most 64 MB, must be what the data
 inflates to) when they are read, and one that fails is deleted; a read that fails for another reason (a lock, an I/O error) or a failed
 allocation is only a miss. The CRC guards against damaged files, not against someone who can write the directory: the entries are
-machine code that llvmpipe loads. So every directory the cache creates gets a protected DACL (no inheritance; full control for the
-current user, SYSTEM and Administrators, as in a user profile; the equivalent of `mkdir 0700`), and an existing cache directory that is
-owned by somebody else makes the cache off for the process, with one message on stderr (so does a `MESA_SHADER_CACHE_DIR` that is too
-long for the 260 character paths the cache uses). A directory that an older build or the user made earlier keeps the ACL it has: it
-must be writable only by the user it belongs to.
+machine code that llvmpipe loads.
+
+**Rule: a process reads and writes a cache only if no less-trusted process of the same user can write it.**
+
+1. The trust level comes from the process token: *normal* (integrity Medium, the Administrators group absent or deny-only, not
+   restricted, not an AppContainer, not a service) or *elevated* (integrity High with the Administrators group enabled). Every other
+   token (below Medium, Medium with Administrators enabled, restricted or write-restricted, AppContainer, System integrity, SYSTEM /
+   LocalService / NetworkService, the SERVICE group, a thread that impersonates or whose token cannot be read) has no disk cache. A
+   Medium token with Administrators enabled (a program of an administrator that lowered its own integrity) is more trusted than the
+   other Medium processes of its user, which can write the normal directory.
+2. Normal: `%LOCALAPPDATA%\Mesa\shader_cache` (or `%MESA_SHADER_CACHE_DIR%\mesa_shader_cache`), owner the user, protected DACL of exactly
+   user + SYSTEM + Administrators (full control, inherited below), no label or a Medium one. Elevated: `%LOCALAPPDATA%\Mesa\shader_cache_high`,
+   owner Administrators, protected DACL of exactly SYSTEM + Administrators, mandatory label High no-write-up, on the volume of the
+   system directory (compared by the device of the opened directory, not by drive letter: that descriptor names only well-known SIDs
+   and can be written on a volume prepared elsewhere); `MESA_SHADER_CACHE_DIR` is ignored.
+3. The directory is created with exactly that descriptor; an existing one is used only if owner, DACL and label match exactly.
+4. The path must be on a local drive and is opened one directory at a time, each relative to the handle of the one above; a junction,
+   symbolic link or mount point anywhere in it is refused. Every cache file is then opened, created, renamed and deleted relative to the
+   handle of the checked directory, so renaming or replacing a directory of the path afterwards cannot make the cache use another one.
+5. An entry is read only if it is a plain file with one name. A lower level cannot create, change, rename or link a name in a higher
+   level's directory (DACL + label), so a higher level never reads what a lower one could write.
+
+Anything that does not fit makes the cache off for the process, with one message on stderr (so does a `MESA_SHADER_CACHE_DIR` that is
+too long for the 260 character paths the cache uses). A directory made by an older build is used only if it matches exactly; the
+normal-level directories of earlier packs do (an administrator's processes, which are elevated, start a new `shader_cache_high`).
 
 ## How the system uses it
 
@@ -161,16 +181,16 @@ Vulkan ICD) so the build never breaks. Set `LAVAPIPE_ARTIFACT=<local tar>` to st
   rendering list then disables GPU compositing, so they composite in software and present with GDI. No per-app
   `Wine\AppDefaults\<app>.exe\Direct3D renderer=no3d` key is needed any more.
 
-The files of a pack carry the build date of that pack as their time (dc2: 2026-11-14), not the fixed `SOURCE_DATE_EPOCH` of the DLL
+The files of a pack carry the build date of that pack as their time (dc2: 2026-11-14, dc4: 2026-11-30; no pack is named dc3), not the fixed `SOURCE_DATE_EPOCH` of the DLL
 build: Mesa's shader cache on Windows identifies the driver by the last-write time of the DLL, so two packs must not have the same
 time, or an extraction that keeps times would let a new driver load the entries of an old one. Give every new pack a new date.
 
 Checksums of the artifacts of the amd64 build (Mesa 26.3.0, LLVM 19.1.7, Ubuntu 24.04 mingw-w64 GCC 13-win32):
 
 ```
-39d5f70c56fef5b13adde8147b859e9af3c5b1a265bf0ac00066b275a4778831  gfx01-lavapipe-amd64-artifacts.tar.xz
-22f5cad890d3069286882aa60bacf024afc13a7d71423409a626c6bfaf7c24dc  amd64-llvm/libgallium_wgl.dll
-48f9b4fa14fe709f64f1db9e3d687b80bc4b6b983274ee382372106d58f09a83  amd64-llvm/vulkan_lvp.dll
+3c06e2205827eb01b69529e3d3e791cfe787a175529d532ceadd23c0df9430cf  gfx01-lavapipe-amd64-artifacts.tar.xz
+06e127ee618b85b1174bfe1312369be108ef23fde80c249fbf940b5d1988c1dc  amd64-llvm/libgallium_wgl.dll
+076f3ce3ea16e251441d43763ef5696026a6b4c2842843ecc5cb602d8f168b51  amd64-llvm/vulkan_lvp.dll
 feb96dd7f1e2b183b080d215d6c676ce8e3a40925a01196e38cecddd4a29ec06  amd64-llvm/lvp_icd.json
 170f2e90c9f06e59efd98e17ab43f0ee894e37c3636a39b1063ff4d2c3f8dfed  amd64-llvm/mesa3d-licenses.txt
 8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee  amd64-llvm/llvm-licenses.txt
@@ -190,7 +210,7 @@ pack in a temporary directory next to the target and move it into place, so a fa
 `amd64-llvm/` or `i386-llvm/`; the pinned artifact hash is stored in `.artifact-sha256` in the staged directory, and a
 changed pin in the script stages the new pack again. CMake accepts the directory only with every DLL, both licence files
 and `SHA256SUMS`. `rclone` runs with `--contimeout 15s --timeout 60s --retries 2`. At the end of the configure there is
-one line per architecture, `Mesa3D amd64: llvmpipe (artifact 39d5f70c)` or
+one line per architecture, `Mesa3D amd64: llvmpipe (artifact 3c06e220)` or
 `Mesa3D amd64: softpipe fallback (<reason>)` (and the same for i386 in the SysWOW64 guest configure), so a silent fall
 back to OpenGL 3.3 is visible.
 
@@ -216,8 +236,8 @@ i386 softpipe driver in SysWOW64. The pack is `ARCHES=i386 I386_LLVM=1 ./build-m
 rebuilt to the same DLL twice); its size is 73 MB installed, 18.6 MB compressed.
 
 ```
-43d9dc91ca9aaee671890b3363528c6e5d75ee77f80f965e279eca2e489b0f74  wow64-llvmpipe-i386-artifacts.tar.xz
-fde3483ca2fcbb676477dd326dced11c2f96e8ca92831134e34fceafba37dcbb  i386-llvm/libgallium_wgl.dll
+6374c4656fd3dbef7b40f291784cc739db172b80358bf4e50fec1d95946f3e2c  wow64-llvmpipe-i386-artifacts.tar.xz
+ffad0b04eab5475984f94f5984964708c4e9218cb62ae16d558221c059aaa212  i386-llvm/libgallium_wgl.dll
 a782929580c201fea5ab255698416cbd31ebff4186981710efdcbdbc8ee8a3cd  i386-llvm/mesa3d-licenses.txt
 ```
 

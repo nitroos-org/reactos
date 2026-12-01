@@ -1,6 +1,6 @@
 @echo off
 rem Downgrade guard of featmgr (fmt-lvpold = an "old Mesa pack" staged offline, catalog keys PackFileTime/GuardFiles/GuardMinSize).
-rem Run in the guest on an image whose System32 carries the in-tree 26.3.0-dc2 Mesa DLLs. Result: %O%\lvpguard.txt
+rem Run in the guest on an image whose System32 carries the in-tree 26.3.0-dc4 Mesa DLLs. Result: %O%\lvpguard.txt
 rem   FIXED : "already newer, skipped" in the output, the DLLs are byte-for-byte the same, exit code 0
 rem   BASE  : the stand-in files replace the DLLs (a downgrade)
 rem Usage: lavapipe-guard.cmd [fixture-dir]

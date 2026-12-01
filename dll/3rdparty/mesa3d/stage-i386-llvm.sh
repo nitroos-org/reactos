@@ -19,8 +19,8 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=${1:-$HERE/i386-llvm}
-ARTIFACT=s3://reactos-nitro-archive/wow64-llvmpipe-i386/26.3.0-dc2/wow64-llvmpipe-i386-artifacts.tar.xz
-ARTIFACT_SHA256=43d9dc91ca9aaee671890b3363528c6e5d75ee77f80f965e279eca2e489b0f74
+ARTIFACT=s3://reactos-nitro-archive/wow64-llvmpipe-i386/26.3.0-dc4/wow64-llvmpipe-i386-artifacts.tar.xz
+ARTIFACT_SHA256=6374c4656fd3dbef7b40f291784cc739db172b80358bf4e50fec1d95946f3e2c
 FILES="libgallium_wgl.dll mesa3d-licenses.txt"
 NAME=stage-i386-llvm
 
