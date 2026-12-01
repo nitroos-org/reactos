@@ -264,6 +264,17 @@ UDFFileDirInfoToNT(
         if(UDFGetFileLinkCount(FileDirNdx->FileInfo) > 1)
             FileDirNdx->FI_Flags |= UDF_FI_FLAG_LINKED;
         FileEntry = (PFILE_ENTRY)(FileDirNdx->FileInfo->Dloc->FileEntry);
+        // An index entry that was filled by opening the file by name has not
+        // been through the directory scan that records the sizes: the file
+        // entry in memory is the authority.
+        if(FileEntry) {
+            int64 InfoLen = UDFGetFileSize(FileDirNdx->FileInfo);
+            if(InfoLen >= 0) {
+                FileDirNdx->FileSize = InfoLen;
+                if(!FileDirNdx->AllocationSize)
+                    FileDirNdx->AllocationSize = (InfoLen + Vcb->LBlockSize - 1) & ~((LONGLONG)(Vcb->LBlockSize) - 1);
+            }
+        }
         // read required sizes from Fcb (if any) if file is not linked
         // otherwise we should read them from FileEntry
         if(FileDirNdx->FileInfo->Fcb) {
