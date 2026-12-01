@@ -12,6 +12,7 @@
 #include "precomp.h"
 
 #include <ndk/mmfuncs.h>
+#include <ndk/psfuncs.h>
 #include <pseh/pseh2.h>
 
 #define PG 4096
@@ -365,6 +366,83 @@ TestVadChurn(void)
     }
 }
 
+/* --- a TEB is never a write watch region, whatever its VAD's pool block held before ------------------------------- */
+
+typedef HRESULT (WINAPI *PSET_THREAD_DESCRIPTION)(HANDLE, PCWSTR);
+
+static void
+TestStaleVadBlock(void)
+{
+    PSET_THREAD_DESCRIPTION pSetThreadDescription;
+    PUCHAR Watched;
+    PVOID Pages[4];
+    ULONG i, Made = 0, Bad = 0, Accepted = 0;
+
+    pSetThreadDescription = (PSET_THREAD_DESCRIPTION)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
+                                                                    "SetThreadDescription");
+    if (!pSetThreadDescription)
+    {
+        skip("SetThreadDescription is not available\n");
+        return;
+    }
+
+    /* The process has a write watch allocation, so its faults are looked at */
+    Watched = VirtualAlloc(NULL, 16 * PG, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+    ok(Watched != NULL, "VirtualAlloc failed: %lu\n", GetLastError());
+    if (!Watched)
+        return;
+
+    /* In a Debug build, the TEB VADs this thread makes from now on start the way a pool block that held a write watch
+       VAD would leave them (MiDbgIsStaleVadThread); in any build, the TEB must not become a write watch region */
+    ok(SUCCEEDED(pSetThreadDescription(GetCurrentThread(), L"MmDbgStaleVad")), "SetThreadDescription failed\n");
+
+    for (i = 0; i < 32; i++)
+    {
+        THREAD_BASIC_INFORMATION Info;
+        ULONG_PTR Count = RTL_NUMBER_OF(Pages);
+        ULONG Granularity = 0;
+        DWORD Code = 0;
+        HANDLE Thread;
+
+        Thread = CreateThread(NULL, 0, ChurnThread, (PVOID)(ULONG_PTR)i, CREATE_SUSPENDED, NULL);
+        if (!Thread)
+        {
+            Bad++;
+            break;
+        }
+        Made++;
+
+        if (NT_SUCCESS(NtQueryInformationThread(Thread, ThreadBasicInformation, &Info, sizeof(Info), NULL)) &&
+            Info.TebBaseAddress)
+        {
+            if (GetWriteWatch(0, Info.TebBaseAddress, PG, Pages, &Count, &Granularity) == 0)
+                Accepted++;
+        }
+        else
+        {
+            Bad++;
+        }
+
+        ResumeThread(Thread);
+        if (WaitForSingleObject(Thread, 10000) != WAIT_OBJECT_0 || !GetExitCodeThread(Thread, &Code) || Code != i)
+            Bad++;
+        CloseHandle(Thread);
+    }
+
+    pSetThreadDescription(GetCurrentThread(), L"");
+
+    ok(Accepted == 0, "GetWriteWatch accepted the TEB of %lu of %lu threads\n", Accepted, Made);
+    ok(Bad == 0, "%lu failures in %lu threads\n", Bad, Made);
+    ok(Made == 32, "only %lu threads\n", Made);
+
+    /* The real write watch region is not disturbed */
+    Watched[3 * PG] = 1;
+    ok(WatchedPages(Watched, 16 * PG, WRITE_WATCH_FLAG_RESET, Pages, RTL_NUMBER_OF(Pages)) == 1,
+       "GetWriteWatch after the threads: %lu\n", GetLastError());
+    ok(Reported(Pages, 1, Watched + 3 * PG), "page 3 not reported\n");
+    VirtualFree(Watched, 0, MEM_RELEASE);
+}
+
 START_TEST(WriteWatch)
 {
     PUCHAR Base = VirtualAlloc(NULL, PG, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
@@ -384,4 +462,5 @@ START_TEST(WriteWatch)
     TestReadWhileReset();
     TestFirstTouchRace();
     TestVadChurn();
+    TestStaleVadBlock();
 }
