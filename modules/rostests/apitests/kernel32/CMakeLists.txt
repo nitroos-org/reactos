@@ -86,6 +86,7 @@ list(APPEND SOURCE
     DebugChildInherit.c
     DebugFreezeNested.c
     DebugInitialBreak.c
+    DebugSecondChanceBreak.c
     DebugTrapInterrupts.c
     ActCtxResDirBound.c
     DefaultActCtx.c
@@ -360,6 +361,11 @@ if(ARCH STREQUAL "i386")
     set_module_type(wow64_hello win32cui ENTRYPOINT mainCRTStartup)
     add_importlibs(wow64_hello kernel32 ntdll)
     add_rostests_file(TARGET wow64_hello)
+
+    add_executable(wow64_dbgbp wow64_dbgbp.c)
+    set_module_type(wow64_dbgbp win32cui ENTRYPOINT mainCRTStartup)
+    add_importlibs(wow64_dbgbp kernel32)
+    add_rostests_file(TARGET wow64_dbgbp)
 
     add_executable(wow64_errors wow64_errors.c)
     set_module_type(wow64_errors win32cui ENTRYPOINT mainCRTStartup)
