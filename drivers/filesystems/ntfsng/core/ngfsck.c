@@ -1357,8 +1357,12 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 			if (!st[k])
 				nadd++;
 		}
-		if (!npresent && !nadd) {
-			/* No name can go back (its directory is gone, or the name is taken): \found.000. */
+		if (!npresent && (dead || taken)) {
+			/*
+			 * A record named by nothing, one of whose names cannot go back (its directory is gone, or another file took
+			 * the name; a Win32 name taken while its DOS alias is free counts): the whole record goes into \found.000
+			 * under its names, rather than under some of them in its old directory.
+			 */
 			if (r->nhomeless >= NGC_FSCK_MAX_HOMELESS) {
 				err = -ENOSPC;
 			} else {
