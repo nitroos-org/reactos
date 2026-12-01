@@ -72,6 +72,8 @@ struct ngf {
 	u32 *fnh;
 	u8 *fnn;
 	u8 *named;
+	u32 *fnp;		/* per base record: the parent record numbers of its (up to two) names, for the orphan pass */
+	u8 *skipped;		/* directories whose index was not walked (their entries are not known) */
 	u64 *orph;		/* with NGC_FSCK_DROP_STALE: the orphans found */
 	unsigned int norph;
 	bool orph_lost;
@@ -136,7 +138,7 @@ static void ngf_dent_done(struct ngf *f, u64 dir)
 			f->r->dup_entries++;
 			if (f->r->dup_entries <= NGF_MAX_REPORT)
 				printk(KERN_WARNING "CHECK (duplicate): directory %llu: record %llu named twice by the same name\n",
-				       dir, MREF_LE(f->dent[i].mref));
+				       dir, (unsigned long long)MREF_LE(f->dent[i].mref));
 			if (!(f->fix & NGC_FSCK_DROP_STALE))
 				continue;
 			if (!f->dups || f->ndups >= NGF_MAX_STALE) {
@@ -388,7 +390,11 @@ static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 				if (vl < sizeof(*fn) + 2u * fn->file_name_length || f->fnn[mft_no] >= 2)
 					f->fnn[mft_no] = 3;
 				else
+				{
+					u64 p = MREF_LE(fn->parent_directory);
+					f->fnp[2 * mft_no + f->fnn[mft_no]] = p < f->nrec ? (u32)p : 0;
 					f->fnh[2 * mft_no + f->fnn[mft_no]++] = ngf_fnhash(fn);
+				}
 			}
 		}
 		if (a->non_resident) {
@@ -499,6 +505,14 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 	}
 }
 
+/* A directory whose index is not walked: counted, and its children are not judged as orphans. */
+static void ngf_skip(struct ngf *f, u64 dir)
+{
+	f->r->dirs_skipped++;
+	if (f->skipped && dir < f->nrec)
+		sbit(f->skipped, dir);
+}
+
 /* Checks the $I30 index of directory @dir (record @m, fixups applied). */
 static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 {
@@ -536,7 +550,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 	}
 	if (alist && (!alloc || !bmp)) {
 		/* With an attribute list the allocation or its bitmap may live in an extension record. */
-		f->r->dirs_skipped++;
+		ngf_skip(f, dir);
 		return;
 	}
 	if (alloc && ibs >= 512 && ibs <= 65536 && !(ibs & (ibs - 1))) {
@@ -550,7 +564,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		}
 		if (le64_to_cpu(alloc->data.non_resident.highest_vcn) + 1 < (s64)(asize >> vol->cluster_size_bits)) {
 			/* The allocation continues in extension records: its blocks are not walked here. */
-			f->r->dirs_skipped++;
+			ngf_skip(f, dir);
 			return;
 		}
 		/* Only blocks whose bit is set in the index $BITMAP are in use; freed blocks keep stale entries. */
@@ -565,7 +579,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 			struct runlist_element *brl;
 			u64 bsz = le64_to_cpu(bmp->data.non_resident.data_size);
 			if (bsz > 65536 || (s64)le64_to_cpu(bmp->data.non_resident.lowest_vcn)) {
-				f->r->dirs_skipped++;
+				ngf_skip(f, dir);
 				return;
 			}
 			brl = ntfs_mapping_pairs_decompress(vol, bmp, NULL, &cnt);
@@ -578,7 +592,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 				kfree(bits);
 				/* No memory: the directory is not checked, as when the whole check cannot run. */
 				if (rerr == -ENOMEM)
-					f->r->dirs_skipped++;
+					ngf_skip(f, dir);
 				else
 					ngf_fatal(f, "directory %llu: index $BITMAP %s", dir, ngf_rerr(rerr));
 				return;
@@ -762,12 +776,12 @@ out:
 	if (done && !err) {
 		r->dropped_dups++;
 		printk(KERN_WARNING "CHECK (repair): directory %llu: the copy of record %llu's name a lookup does not reach removed\n",
-		       d->dir, MREF_LE(d->mref));
+		       d->dir, (unsigned long long)MREF_LE(d->mref));
 	} else if (done) {
 		r->repair_errors++;
 	} else {
 		printk(KERN_WARNING "CHECK (repair): directory %llu: duplicate name of record %llu left (in the root or a node)\n",
-		       d->dir, MREF_LE(d->mref));
+		       d->dir, (unsigned long long)MREF_LE(d->mref));
 	}
 }
 
@@ -884,14 +898,14 @@ static void ngf_drop_stale(struct ngf *f)
 		iput(vi);
 		if (err) {
 			printk(KERN_ERR "CHECK (repair): directory %llu: the entry naming record %llu could not be removed (%d)\n",
-			       s->dir, MREF_LE(s->mref), err);
+			       s->dir, (unsigned long long)MREF_LE(s->mref), err);
 			r->repair_errors++;
 			break;
 		}
 		r->dropped_entries++;
 		if (r->dropped_entries <= NGF_MAX_REPORT)
 			printk(KERN_WARNING "CHECK (repair): directory %llu: stale entry naming record %llu removed\n",
-			       s->dir, MREF_LE(s->mref));
+			       s->dir, (unsigned long long)MREF_LE(s->mref));
 	}
 	for (i = 0; i < f->norph && !r->repair_errors; i++)
 		ngf_reconnect(f, f->orph[i]);
@@ -947,21 +961,40 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 	if (!err && !nn)
 		err = -ENOENT;
 	if (!err) {
-		/* Its directory is gone (created with it, never on the disk): the caller moves it into a found directory. */
-		u32 dead = 0;
+		/*
+		 * Its directory is gone (created with it, never on the disk), or one of its names is taken there (while it was
+		 * named by nothing, another system made a file of that name): the caller moves it into a found directory.
+		 */
+		u32 dead = 0, taken = 0;
 		for (k = 0; k < nn; k++) {
 			struct file_name_attr *fn = (struct file_name_attr *)(names + (k ? ((nlen[0] + 7) & ~7u) : 0));
 			u64 p = MREF_LE(fn->parent_directory);
+			struct inode *pvi;
+			struct ntfs_index_context *icx;
 			if (p >= f->nrec || !f->seq[p] || !tbit(f->isdir, p) ||
-			    (MSEQNO_LE(fn->parent_directory) && MSEQNO_LE(fn->parent_directory) != f->seq[p]))
+			    (MSEQNO_LE(fn->parent_directory) && MSEQNO_LE(fn->parent_directory) != f->seq[p])) {
 				dead++;
+				continue;
+			}
+			pvi = ntfs_iget(vol->sb, p);
+			if (IS_ERR(pvi))
+				continue;	/* the add below reports it */
+			mutex_lock(&NTFS_I(pvi)->mrec_lock);
+			icx = ntfs_index_ctx_get(NTFS_I(pvi), I30, 4);
+			if (icx && !ntfs_index_lookup(fn, nlen[k], icx))
+				taken++;
+			if (icx)
+				ntfs_index_ctx_put(icx);
+			mutex_unlock(&NTFS_I(pvi)->mrec_lock);
+			iput(pvi);
 		}
-		if (dead && (dead != nn || r->nhomeless >= NGC_FSCK_MAX_HOMELESS)) {
-			err = -ENOTDIR;
-		} else if (dead) {
+		if ((dead || taken) && r->nhomeless >= NGC_FSCK_MAX_HOMELESS) {
+			err = -ENOSPC;
+		} else if (dead || taken) {
 			r->homeless[r->nhomeless++] = no;
 			kfree(names);
-			printk(KERN_WARNING "CHECK (repair): record %llu: its directory is not in use (moved to a found directory)\n", no);
+			printk(KERN_WARNING "CHECK (repair): record %llu: %s (moved to a found directory)\n", no,
+			       taken ? "its name is taken by another file" : "its directory is not in use");
 			return;
 		}
 	}
@@ -1163,15 +1196,21 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 	f.fnh = kvmalloc((size_t)f.nrec * 2 * sizeof(u32), GFP_KERNEL);
 	f.fnn = kvmalloc((size_t)f.nrec, GFP_KERNEL);
 	f.named = kvmalloc((size_t)(f.nrec + 7) / 8, GFP_KERNEL);
-	if (!f.fnh || !f.fnn || !f.named) {
+	f.fnp = kvmalloc((size_t)f.nrec * 2 * sizeof(u32), GFP_KERNEL);
+	f.skipped = kvmalloc((size_t)(f.nrec + 7) / 8, GFP_KERNEL);
+	if (!f.fnh || !f.fnn || !f.named || !f.fnp || !f.skipped) {
 		kvfree(f.fnh);
 		kvfree(f.fnn);
 		kvfree(f.named);
+		kvfree(f.fnp);
+		kvfree(f.skipped);
 		f.fnh = NULL;
-		f.fnn = f.named = NULL;
+		f.fnp = NULL;
+		f.fnn = f.named = f.skipped = NULL;
 	} else {
 		memset(f.fnn, 0, (size_t)f.nrec);
 		memset(f.named, 0, (size_t)(f.nrec + 7) / 8);
+		memset(f.skipped, 0, (size_t)(f.nrec + 7) / 8);
 	}
 	if (!f.seq || !f.isdir || !f.ok || ((fix & NGC_FSCK_FIX) && !f.leakrec) || (f.marks && !f.unmrec)) {
 		err = -ENOMEM;
@@ -1297,9 +1336,22 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 	 * create whose index block did not reach the disk while the record did leaves one; the file is invisible but its record
 	 * and clusters are allocated (for a rename, a file that was there before, acknowledged).
 	 */
-	if (!err && f.fnh && !r->dirs_skipped && r->fatal <= 1000) {
+	if (!err && f.fnh && r->fatal <= 1000) {
 		for (i = FILE_first_user; i < f.nrec; i++) {
 			if (!f.seq[i] || !tbit(f.ok, i) || f.fnn[i] == 0 || tbit(f.named, i))
+				continue;
+			/* A name in a directory whose index was not walked (skipped, or its record not valid) may be there: not judged. */
+			if (f.fnn[i] != 3) {
+				u32 k, unwalked = 0;
+				for (k = 0; k < f.fnn[i]; k++) {
+					u32 p = f.fnp[2 * i + k];
+					if (tbit(f.skipped, p) || (f.seq[p] && tbit(f.isdir, p) && !tbit(f.ok, p)))
+						unwalked++;
+				}
+				if (unwalked)
+					continue;
+			}
+			if (f.fnn[i] == 3 && r->dirs_skipped)
 				continue;
 			if (f.fnn[i] == 3) {
 				/* More than two names, or names in extension records: not entered again by the repair. */
@@ -1349,6 +1401,8 @@ out:
 	kvfree(f.fnh);
 	kvfree(f.fnn);
 	kvfree(f.named);
+	kvfree(f.fnp);
+	kvfree(f.skipped);
 	ngos_time(&s1, &n1);
 	r->ms = (unsigned int)((s1 - s0) * 1000 + (n1 - n0) / 1000000);
 	kvfree(f.ref);
@@ -1424,6 +1478,6 @@ int ngc_fsck_rehome(struct ntfs_volume *vol, unsigned long long no, unsigned lon
 	iput(dvi);
 	kfree(names);
 	if (!err)
-		printk(KERN_WARNING "CHECK (repair): record %llu moved into directory %llu (its own directory is not in use)\n", no, dir);
+		printk(KERN_WARNING "CHECK (repair): record %llu moved into directory %llu\n", no, dir);
 	return err;
 }

@@ -5866,9 +5866,10 @@ int ngc_readdir_full(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, void *arg)
 }
 
 /*
- * Orphans whose own directory is not in use (r->homeless, from a run with NGC_FSCK_DROP_STALE) go into \found.000 (made if
- * it is not there): their names are kept, their parent becomes that directory.  Nothing is freed: such a file was created in
- * the same pass as its directory, whose record never reached the disk.  0 or a negative errno; the caller commits.
+ * Orphans that cannot go back under their own names (r->homeless, from a run with NGC_FSCK_DROP_STALE: their directory is not
+ * in use, created in the same pass and its record never reached the disk; or another file took the name while they were named
+ * by nothing) go into \found.000 (made if it is not there): their names are kept, their parent becomes that directory.
+ * Nothing is freed.  0 or a negative errno; the caller commits.
  */
 static const unsigned short ngc_found_name[] = { 'f', 'o', 'u', 'n', 'd', '.', '0', '0', '0' };
 static int ngc_rehome(ngc_vol *v, struct ngc_fsck_res *r)

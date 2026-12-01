@@ -33,9 +33,10 @@ struct ngc_fsck_res {
 	 */
 	unsigned int lost_iblocks, replaced_iblocks;
 	/*
-	 * Orphans whose own directory is not a directory in use (created in the same pass as the directory, whose record did not
-	 * reach the disk): not entered again by NGC_FSCK_DROP_STALE but listed here (at most NGC_FSCK_MAX_HOMELESS: more and the
-	 * repair counts as failed) for the caller to move into a found directory (ngc_fsck_rehome).
+	 * Orphans that cannot go back under their own names: their directory is not a directory in use (created in the same pass,
+	 * its record did not reach the disk), or the name is taken there by another file: not entered again by
+	 * NGC_FSCK_DROP_STALE but listed here (at most NGC_FSCK_MAX_HOMELESS: more and the repair counts as failed) for the caller
+	 * to move into a found directory (ngc_fsck_rehome).
 	 */
 	/*
 	 * Duplicate names: one name of one record in two entries of a directory (one of them out of key order: a split whose

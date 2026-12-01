@@ -316,7 +316,7 @@ NtfsChkdsk(
     if (R.Reconnected)
         NCK_OUT("%lu file records that no index entry named were entered again in their directories.\n", R.Reconnected);
     if (R.MovedToFound)
-        NCK_OUT("%lu file records whose directory does not exist were moved into \\found.000.\n", R.MovedToFound);
+        NCK_OUT("%lu file records that could not go back under their own name were moved into \\found.000.\n", R.MovedToFound);
     if (R.LeakedRecords)
     {
         NCK_OUT("\nFree space marked as allocated in the master file table (MFT) bitmap.\n");
