@@ -763,6 +763,19 @@ try_exit: NOTHING;
 
         UDFPrint(("UDFMountVolume: RC = %x\n", RC));
 
+        if(_SEH2_AbnormalTermination() && NT_SUCCESS(RC)) {
+            // an exception left the mount: treat it as a failed mount
+            RC = STATUS_UNSUCCESSFUL;
+            if(Vcb) {
+                // give back what the interrupted code still owns: the cache
+                // lock and the bitmap resource (the Vcb is deleted below)
+                while(ExIsResourceAcquiredExclusiveLite(&(Vcb->FastCache.WCacheLock)))
+                    ExReleaseResourceForThreadLite(&(Vcb->FastCache.WCacheLock), ExGetCurrentResourceThread());
+                while(ExIsResourceAcquiredExclusiveLite(&(Vcb->BitMapResource1)))
+                    UDFReleaseResource(&(Vcb->BitMapResource1));
+            }
+        }
+
         if(ioBuf) {
             MyFreePool__(ioBuf);
         }
@@ -826,7 +839,7 @@ try_exit: NOTHING;
                 Irp->IoStatus.Status = RC;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
             }
-        } else {
+        } else if(!_SEH2_AbnormalTermination()) {
             // Pass Irp to lower driver (CDFS)
 
             // Get this driver out of the driver stack and get to the next driver as
