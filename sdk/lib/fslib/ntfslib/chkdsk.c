@@ -357,6 +357,13 @@ NtfsChkdsk(
                 "Nothing was changed, and the volume is read-only.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
+    else if (!(R.Flags & (NG_CHK_REPAIRED | NG_CHK_STALE_REMOVED)))
+    {
+        /* Only problems that are not damage were found and none of them could be corrected (a repeated name left in a node). */
+        NCK_OUT("Windows found problems with the file system that CHKDSK did not correct.\n"
+                "They do not damage the volume; it stays writable.\n");
+        *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
+    }
     else
     {
         NCK_OUT("Windows has made corrections to the file system.\nNo further action is required.\n");
