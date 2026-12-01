@@ -111,6 +111,7 @@ BOOL FASTCALL UserSetProcessWindowStation(HWINSTA hWindowStation);
 
 BOOL FASTCALL co_IntInitializeDesktopGraphics(VOID);
 VOID FASTCALL IntEndDesktopGraphics(VOID);
+VOID FASTCALL IntPaintSecondaryDisplays(VOID);
 BOOL FASTCALL CheckWinstaAttributeAccess(ACCESS_MASK);
 
 /* EOF */

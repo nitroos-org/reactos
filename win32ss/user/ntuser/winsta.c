@@ -479,28 +479,37 @@ co_IntInitializeDesktopGraphics(VOID)
     /* Setup Menu */
     MenuInit();
 
-    /* Show the desktop */
+    /*
+     * Show the desktop. The first program to need a display can come before Winlogon has switched to its
+     * first desktop (the surface does not depend on one): then no desktop has the input yet, there is
+     * nothing to show, and NtUserSwitchDesktop shows the desktop it switches to once the surface exists.
+     */
     pdesk = IntGetActiveDesktop();
-    ASSERT(pdesk);
-    co_IntShowDesktop(pdesk, gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN], TRUE);
-
-    /* HACK: display wallpaper on all secondary displays */
+    if (pdesk)
     {
-        PGRAPHICS_DEVICE pGraphicsDevice;
-        UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"DISPLAY");
-        UNICODE_STRING DisplayName;
-        HDC hdc;
-        ULONG iDevNum;
-
-        for (iDevNum = 1; (pGraphicsDevice = EngpFindGraphicsDevice(NULL, iDevNum)) != NULL; iDevNum++)
-        {
-            RtlInitUnicodeString(&DisplayName, pGraphicsDevice->szWinDeviceName);
-            hdc = IntGdiCreateDC(&DriverName, &DisplayName, NULL, NULL, FALSE);
-            IntPaintDesktop(hdc);
-        }
+        co_IntShowDesktop(pdesk, gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN], TRUE);
+        IntPaintSecondaryDisplays();
     }
 
     return TRUE;
+}
+
+/* HACK: display wallpaper on all secondary displays */
+VOID FASTCALL
+IntPaintSecondaryDisplays(VOID)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice;
+    UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"DISPLAY");
+    UNICODE_STRING DisplayName;
+    HDC hdc;
+    ULONG iDevNum;
+
+    for (iDevNum = 1; (pGraphicsDevice = EngpFindGraphicsDevice(NULL, iDevNum)) != NULL; iDevNum++)
+    {
+        RtlInitUnicodeString(&DisplayName, pGraphicsDevice->szWinDeviceName);
+        hdc = IntGdiCreateDC(&DriverName, &DisplayName, NULL, NULL, FALSE);
+        IntPaintDesktop(hdc);
+    }
 }
 
 VOID FASTCALL
