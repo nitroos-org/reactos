@@ -33,7 +33,7 @@ add_wow64_apitest(kernel32
     IsDBCSLeadByteEx lstrlen Wow64Environment Wow64ProgramFiles Wow64EnvironmentBlock Wow64ChildEnvironment Wow64SystemDlls RegCurrentVersion DynamicTls HandleList JobObject JobList
     Wow64Console FindFirstStream ProcThreadMitigation RegisterWait QueueUserWorkItem ResolveDelayLoadedAPI InterlockedPushListSListEx
     ConsoleCsrRequests ConsoleVirtualTerminal ConsoleCP ConsoleBufferSwitch ConsoleCreateRace ConsoleOrphanChild ConsoleInheritForeign UnbufferedReadLimit ConsoleViewFollow
-    ConsoleWriteLatency SetConsoleWindowInfo WerRegisterMemoryFile GetTempFileNameUnique
+    ConsoleWriteLatency SetConsoleWindowInfo WerRegisterMemoryFile GetTempFileNameUnique MapViewOfFileBase
     CancelIoEx ReadDirectoryChanges GetTimeZoneInformationForYear PhysicallyInstalledMemory SystemFirmware)
 # ConsoleCaret, ConsoleCtrlEventRace, ConsoleCtrlHandler and ConsoleDisplayMode also call user32/gdi32: kernel32_apitest only
 add_wow64_apitest(ntdll StackOverflowDispatch FaultContext NtRaiseHardErrorMode RtlCriticalSectionTimeout
