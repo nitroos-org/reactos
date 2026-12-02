@@ -228,7 +228,8 @@ CcWriteBehind(VOID)
          * Data dirty for 5 s or longer was left because a call writes only a share of it per volume
          * (CcRosFlushDirtyPages): go on with it for up to CC_LAZY_AGED_RUN of this run, the rest at the next scan.
          * So one run, and whoever waits for it (CcWaitForCurrentLazyWriterActivity: a volume lock, a dismount),
-         * is not held for as long as a slow medium takes to write all of it.
+         * is not held for as long as a slow medium takes to write all of it. This holds while the dirty data is
+         * below the dirty page target: above it the target part of the run above is what takes the time.
          */
         if (Target == 0 && CcLazyAgedLeft && KeQueryInterruptTime() - RunStart < CC_LAZY_AGED_RUN)
             Target = 1;
