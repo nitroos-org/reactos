@@ -2206,7 +2206,8 @@ MmProtectSectionView(
     PVOID BaseAddress,
     SIZE_T Length,
     ULONG Protect,
-    PULONG OldProtect
+    PULONG OldProtect,
+    BOOLEAN CheckOnly
 );
 
 CODE_SEG("INIT")

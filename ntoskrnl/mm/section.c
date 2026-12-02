@@ -2938,7 +2938,8 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
                      PVOID BaseAddress,
                      SIZE_T Length,
                      ULONG Protect,
-                     PULONG OldProtect)
+                     PULONG OldProtect,
+                     BOOLEAN CheckOnly)
 {
     PMM_REGION Region;
     PMM_SECTION_SEGMENT Segment;
@@ -3006,6 +3007,10 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
             return STATUS_SECTION_PROTECTION;
         }
     }
+
+    /* CheckOnly: every refusal above, and nothing is changed or reported */
+    if (CheckOnly)
+        return STATUS_SUCCESS;
 
     if (OldProtect != NULL)
         *OldProtect = Region->Protect;
