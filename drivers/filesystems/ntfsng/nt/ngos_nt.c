@@ -46,9 +46,20 @@ void ngos_prof(int id, unsigned long long since, unsigned long long bytes)
 #endif
 }
 
+/* Interrupt time until which a failed allocation counts as low memory (ngos_low_memory) */
+static volatile LONGLONG NgPoolShortUntil;
+
 void *ngos_alloc(size_t n)
 {
-    return ExAllocatePoolWithTag(NonPagedPool, n, TAG_NTFSNG_CORE);
+    void *p = ExAllocatePoolWithTag(NonPagedPool, n, TAG_NTFSNG_CORE);
+    /*
+     * The core's caches are nonpaged pool, which can run out (a 32-bit system has at most 128 MB of it) while the
+     * memory manager's low-memory condition, which their trim waits for, never comes: the cached inodes are then given
+     * back for the next 10 s as under low memory.
+     */
+    if (!p)
+        InterlockedExchange64(&NgPoolShortUntil, (LONGLONG)KeQueryInterruptTime() + 10LL * 10000000);
+    return p;
 }
 
 void ngos_free(void *p)
@@ -195,6 +206,8 @@ VOID ngos_low_memory_init(VOID)
 
 int ngos_low_memory(void)
 {
+    if ((LONGLONG)KeQueryInterruptTime() < NgPoolShortUntil)
+        return 1;
     return NgLowMemoryEvent && KeReadStateEvent(NgLowMemoryEvent) != 0;
 }
 
