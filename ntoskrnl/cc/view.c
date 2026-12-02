@@ -77,6 +77,10 @@ static LIST_ENTRY CcDyingSharedCacheMapList;
 static ULONG CcDeferredVacbs = 0;
 #define CC_LAZY_MIN_AGE (3LL * 10000000)    /* 100 ns units */
 #define CC_LAZY_MAX_AGE (5LL * 10000000)    /* dirty this long: written by the next lazy scan whatever its target */
+#define CC_LAZY_AGED_PAGES 64               /* of that, per volume and lazy writer call */
+#define CC_LAZY_AGED_DEVICES 8              /* volumes counted per call; data of more waits for the next call */
+/* The last lazy writer call left data older than CC_LAZY_MAX_AGE because of the per-volume share (a hint) */
+volatile BOOLEAN CcLazyAgedLeft = FALSE;
 #ifdef _WIN64
 #define CC_MAX_DEFERRED_VACBS 16384
 #else
@@ -906,6 +910,11 @@ CcRosFlushDirtyPages (
     PROS_VACB HeldViews[CC_FLUSH_HELD_VIEWS];
     ULONG HeldCount = 0;
     ULONG i;
+    PDEVICE_OBJECT AgedDevice[CC_LAZY_AGED_DEVICES];
+    ULONG AgedPages[CC_LAZY_AGED_DEVICES];
+    ULONG AgedDevices = 0;
+    LONG AgedSlot = -1;
+    BOOLEAN Aged = FALSE, AgedLeft = FALSE;
 
     DPRINT("CcRosFlushDirtyPages(Target %lu)\n", Target);
 
@@ -995,11 +1004,48 @@ CcRosFlushDirtyPages (
          * eighth a second: the last of them waited 30 s and more, while their sizes were committed with the metadata
          * of the volume.  With this, dirty data is written at the first scan after it reached that age.
          */
-        if (CalledFromLazy && !FlushAll && Target == 0 &&
-            KeQueryInterruptTime() - current->DirtySince < CC_LAZY_MAX_AGE)
+        Aged = FALSE;
+        AgedSlot = -1;
+        if (CalledFromLazy && !FlushAll && Target == 0)
         {
-            CcRosVacbDecRefCount(current);
-            break;
+            PDEVICE_OBJECT Device = current->SharedCacheMap->FileObject->DeviceObject;
+
+            if (KeQueryInterruptTime() - current->DirtySince < CC_LAZY_MAX_AGE)
+            {
+                CcRosVacbDecRefCount(current);
+                break;
+            }
+            /*
+             * One call writes at most CC_LAZY_AGED_PAGES of such data per volume: the caller (CcWriteBehind) does its
+             * work between calls (deferred writes, the writers it paces) and goes on for up to a second, the rest is
+             * left to the next scan.  A volume that has had its share is passed over, so old data of a fast volume
+             * is not held up behind a slow one's.
+             */
+            for (i = 0; i < AgedDevices; i++)
+            {
+                if (AgedDevice[i] == Device)
+                    break;
+            }
+            if (i == AgedDevices)
+            {
+                if (AgedDevices == CC_LAZY_AGED_DEVICES)
+                {
+                    AgedLeft = TRUE;
+                    CcRosVacbDecRefCount(current);
+                    break;
+                }
+                AgedDevice[i] = Device;
+                AgedPages[i] = 0;
+                AgedDevices++;
+            }
+            if (AgedPages[i] >= CC_LAZY_AGED_PAGES)
+            {
+                AgedLeft = TRUE;
+                CcRosVacbDecRefCount(current);
+                continue;
+            }
+            Aged = TRUE;
+            AgedSlot = (LONG)i;
         }
 
         SharedCacheMap = current->SharedCacheMap;
@@ -1238,6 +1284,8 @@ CcRosFlushDirtyPages (
             /* How many pages did we free? */
             PagesFreed = Iosb.Information / PAGE_SIZE;
             (*Count) += PagesFreed;
+            if (Aged && AgedSlot >= 0)
+                AgedPages[AgedSlot] += max(PagesFreed, 1);
 
             if (!Wait)
             {
@@ -1267,6 +1315,9 @@ CcRosFlushDirtyPages (
     if (TotalWaits != 0)
         DPRINT1("CC: the full flush waited %lu x 10 ms for the lazy writer%s\n", TotalWaits,
                 BusyWaits > CC_FLUSHALL_BUSY_WAITS ? " and gave up (no progress for 10 s)" : "");
+
+    if (CalledFromLazy)
+        CcLazyAgedLeft = AgedLeft;
 
     DPRINT("CcRosFlushDirtyPages() finished\n");
     return STATUS_SUCCESS;
