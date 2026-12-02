@@ -13,6 +13,7 @@ list(APPEND SOURCE
     VirtualAllocLarge.c
     WriteWatch.c
     ProtectViewRange.c
+    MapViewOfFileBase.c
     Placeholder.c
     PageTargetsFlag.c
     Wow64ReviewThreads.c

@@ -2438,7 +2438,11 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
              * the native TEB: give it the name the 32-bit loader put in TEB32, as Windows does */
             PVOID SavedName = NtCurrentTeb()->NtTib.ArbitraryUserPointer;
             NtCurrentTeb()->NtTib.ArbitraryUserPointer = PTR32(WOW64_TEB32(NtCurrentTeb())->NtTib.ArbitraryUserPointer);
-            Status = NtMapViewOfSection(H(0), H(1), &Base, Wow64ZeroBits(a[3]),
+            /* An explicit base already lies in the guest's address space (GuestMemoryRange above), and the kernel
+             * tests a base against the whole ZeroBits mask, holes included: the guest's limit as a mask
+             * (0x7ffeffff) has a hole at bit 16 and would refuse every base that is not a multiple of 128 KB.
+             * So the guest's own ZeroBits go down as they are, and the limit only bounds an automatic placement */
+            Status = NtMapViewOfSection(H(0), H(1), &Base, Base ? a[3] : Wow64ZeroBits(a[3]),
                                         a[4], P(5), &Size, a[7], a[8], a[9]);
             NtCurrentTeb()->NtTib.ArbitraryUserPointer = SavedName;
         }

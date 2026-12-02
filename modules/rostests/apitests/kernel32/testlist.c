@@ -8,6 +8,7 @@ extern void func_VirtualAlloc2(void);
 extern void func_VirtualAllocLarge(void);
 extern void func_WriteWatch(void);
 extern void func_ProtectViewRange(void);
+extern void func_MapViewOfFileBase(void);
 extern void func_Wow64Process(void);
 extern void func_Wow64Threads(void);
 extern void func_Wow64Debugger(void);
@@ -327,6 +328,7 @@ const struct test winetest_testlist[] =
     { "VirtualAllocLarge",           func_VirtualAllocLarge },
     { "WriteWatch",                  func_WriteWatch },
     { "ProtectViewRange",            func_ProtectViewRange },
+    { "MapViewOfFileBase",           func_MapViewOfFileBase },
     { "Wow64Environment", func_Wow64Environment },
     { "Wow64ProgramFiles", func_Wow64ProgramFiles },
     { "Wow64EnvironmentBlock", func_Wow64EnvironmentBlock },
