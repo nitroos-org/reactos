@@ -26,6 +26,7 @@ extern void func_OpenPrinter(void);
 extern void func_PrintToFile(void);
 extern void func_ScheduleJob(void);
 extern void func_StartDocPrinter(void);
+extern void func_UploadPrinterDriverPackage(void);
 
 const struct test winetest_testlist[] =
 {
@@ -47,6 +48,7 @@ const struct test winetest_testlist[] =
     { "PrintToFile", func_PrintToFile },
     { "ScheduleJob", func_ScheduleJob },
     { "StartDocPrinter", func_StartDocPrinter },
+    { "UploadPrinterDriverPackage", func_UploadPrinterDriverPackage },
 
     { 0, 0 }
 };
