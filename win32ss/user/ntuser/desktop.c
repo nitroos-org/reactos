@@ -4312,6 +4312,7 @@ NtUserSwitchDesktop(HDESK hdesk)
     PDESKTOP pdesk, pdeskOldInput;
     NTSTATUS Status;
     BOOL bRedrawDesktop;
+    BOOL bFirstOnLiveDisplay = FALSE;
     BOOL Ret = FALSE;
 
     UserEnterExclusive();
@@ -4381,6 +4382,13 @@ NtUserSwitchDesktop(HDESK hdesk)
         /* Hide the previous desktop window */
         IntHideDesktop(gpdeskInputDesktop);
     }
+    else if (ScreenDeviceContext)
+    {
+        /* The display was set up before any desktop had the input (co_IntInitializeDesktopGraphics shows
+           nothing then): this switch is what puts the first desktop on the screen, painted */
+        bRedrawDesktop = TRUE;
+        bFirstOnLiveDisplay = TRUE;
+    }
 
     /* Set the active desktop in the desktop's window station */
     InputWindowStation->ActiveDesktop = pdesk;
@@ -4399,6 +4407,8 @@ NtUserSwitchDesktop(HDESK hdesk)
 
     /* Show the new desktop window */
     co_IntShowDesktop(pdesk, UserGetSystemMetrics(SM_CXSCREEN), UserGetSystemMetrics(SM_CYSCREEN), bRedrawDesktop);
+    if (bFirstOnLiveDisplay)
+        IntPaintSecondaryDisplays();
 
     /* A session without the console keeps its memory display from its first input desktop on */
     co_IntHoldHeadlessDisplay();
