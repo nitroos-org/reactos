@@ -91,7 +91,7 @@ struct ngf {
 	struct ngf_dent { u32 h; u32 pad; __le64 mref; } *dent;
 	unsigned int ndent, maxdent;
 	bool dent_lost;
-	struct ngf_dup { u64 dir; __le64 mref; u32 h; } *dups;
+	struct ngf_dup { u64 dir; __le64 mref; u32 h; u32 done; } *dups;
 	unsigned int ndups;
 	bool dups_lost;
 	struct ngf_dirv *dv;	/* the directory being walked, whole (NULL: reachability not judged) */
@@ -142,6 +142,7 @@ static void ngf_dup_add(struct ngf *f, u64 dir, __le64 mref, u32 h)
 	}
 	f->dups[f->ndups].dir = dir;
 	f->dups[f->ndups].mref = mref;
+	f->dups[f->ndups].done = 0;
 	f->dups[f->ndups++].h = h;
 }
 
@@ -166,6 +167,7 @@ static void ngf_dent_done(struct ngf *f, u64 dir)
 			}
 			f->dups[f->ndups].dir = dir;
 			f->dups[f->ndups].mref = f->dent[i].mref;
+			f->dups[f->ndups].done = 0;
 			f->dups[f->ndups++].h = f->dent[i].h;
 		}
 	}
@@ -959,7 +961,8 @@ static void ngf_reconnect(struct ngf *f, u64 no);
  * A duplicate name (ngf_dent_done): the same name of the same record in two entries of one directory.  The copy a lookup
  * reaches (the core's descent, as every reader that looks names up) is kept; the other one, in a leaf block marked in use, is
  * removed from that block (written through the core).  A copy in the index root or in a node entry is left (not repaired,
- * still not damage).
+ * still not damage).  With @early, a copy whose name a lookup does not find yet (its record is an orphan, entered again
+ * later) is left quietly for the run after the additions.
  */
 static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip);
 
@@ -998,7 +1001,7 @@ static int ngf_rm_key(struct inode *dvi, struct ntfs_inode *dni, const void *key
 	return err;
 }
 
-static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d)
+static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, bool early)
 {
 	struct ntfs_volume *vol = f->vol;
 	struct ngc_fsck_res *r = f->r;
@@ -1050,6 +1053,12 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d)
 		reach = icx->is_in_root ? -1 : (s64)le64_to_cpu(icx->ib->index_block_vcn);
 	if (icx)
 		ntfs_index_ctx_put(icx);
+	if (reach == -2 && early) {
+		mutex_unlock(&dni->mrec_lock);
+		iput(dvi);
+		kfree(key);
+		return;
+	}
 	if (reach != -2) {
 		err = ngf_scan_remove(dvi, dni, d->mref, d->h, reach);
 		done = err != 0;
@@ -1061,6 +1070,9 @@ out:
 	if (dvi)
 		iput(dvi);
 	kfree(key);
+	if (early && !done)
+		return;	/* the key or the directory could not be read: the run after the additions tries again */
+	d->done = 1;
 	if (done && !err) {
 		r->dropped_dups++;
 		printk(KERN_WARNING "CHECK (repair): directory %llu: the copy of record %llu's name a lookup does not reach removed\n",
@@ -1213,8 +1225,12 @@ static void ngf_drop_stale(struct ngf *f)
 	 * Order: what only adds first, removals last, and no removal unless every addition worked (a commit after a failure then
 	 * holds additions only: no name is ever removed whose file did not get its name back).  A lost block held no valid name
 	 * (its contents never arrived), so writing it again empty removes nothing that could be read; it comes first because the
-	 * entries entered again may go into that block.
+	 * entries entered again may go into that block.  Before anything, the copies of names a lookup finds elsewhere are
+	 * removed: they lose nothing (the copy a lookup finds stays), and an entry going in must not land in a block that still
+	 * holds names out of key order (the old block of a split cut short): its split would carry such a copy up into a node.
 	 */
+	for (i = 0; i < f->ndups && !r->repair_errors; i++)
+		ngf_drop_dup(f, &f->dups[i], true);
 	for (i = 0; i < f->nlostib && !r->repair_errors; i++)
 		ngf_replace_iblock(f, f->lostib[i][0], f->lostib[i][1]);
 	for (i = 0; i < f->norph && !r->repair_errors; i++)
@@ -1253,11 +1269,12 @@ static void ngf_drop_stale(struct ngf *f)
 			       s->dir, (unsigned long long)MREF_LE(s->mref));
 	}
 	/*
-	 * Last, the copies a lookup does not reach (duplicate names, unreachable entries): every record they name is reachable by
-	 * now (it was, or it was just entered again), so ngf_drop_dup finds the copy to keep.
+	 * Last, the copies left above (duplicate names, unreachable entries): every record they name is reachable by now (it
+	 * was, or it was just entered again), so ngf_drop_dup finds the copy to keep.
 	 */
 	for (i = 0; i < f->ndups && !r->repair_errors; i++)
-		ngf_drop_dup(f, &f->dups[i]);
+		if (!f->dups[i].done)
+			ngf_drop_dup(f, &f->dups[i], false);
 }
 
 /*
