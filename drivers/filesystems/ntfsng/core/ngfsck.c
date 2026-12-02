@@ -811,6 +811,102 @@ static void ngf_skip(struct ngf *f, u64 dir)
 		sbit(f->skipped, dir);
 }
 
+/*
+ * The $I30 index of directory @dir whose base record has an attribute list, walked through the core: the inode, the
+ * $INDEX_ROOT found by the core's attribute lookup (which follows the list into extension records), the index allocation and
+ * its bitmap as the core's attribute inodes.  The same judgements as ngf_dir; what the core cannot open or read leaves the
+ * directory not walked (its records are not judged as orphans), never damage by itself.  Reachability is not judged here.
+ */
+static void ngf_dir_core(struct ngf *f, u64 dir)
+{
+	struct ntfs_volume *vol = f->vol;
+	struct inode *dvi, *ia = NULL, *bm = NULL;
+	struct ntfs_inode *dni;
+	struct ntfs_attr_search_ctx *ctx;
+	u8 *root = NULL, *bits = NULL;
+	u32 rlen = 0, ibs;
+	s64 size, bsize, pos;
+	bool walked = false;
+	dvi = ntfs_iget(vol->sb, dir);
+	if (IS_ERR(dvi)) {
+		ngf_skip(f, dir);
+		return;
+	}
+	dni = NTFS_I(dvi);
+	mutex_lock(&dni->mrec_lock);
+	ctx = ntfs_attr_get_search_ctx(dni, NULL);
+	if (ctx && !ntfs_attr_lookup(AT_INDEX_ROOT, I30, 4, CASE_SENSITIVE, 0, NULL, 0, ctx) && !ctx->attr->non_resident) {
+		rlen = le32_to_cpu(ctx->attr->data.resident.value_length);
+		root = rlen >= sizeof(struct index_root) ? kmalloc(rlen, GFP_KERNEL) : NULL;
+		if (root)
+			memcpy(root, (u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset), rlen);
+	}
+	if (ctx)
+		ntfs_attr_put_search_ctx(ctx);
+	mutex_unlock(&dni->mrec_lock);
+	if (!root)
+		goto out;
+	f->dv = NULL;
+	f->cur_node = -1;
+	ibs = le32_to_cpu(((struct index_root *)root)->index_block_size);
+	ngf_entries(f, dir, &((struct index_root *)root)->index, rlen - offsetof(struct index_root, index));
+	walked = true;
+	if (!(((struct index_root *)root)->index.flags & LARGE_INDEX))
+		goto out;
+	walked = false;
+	if (ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
+		goto out;
+	ia = ntfs_index_iget(dvi, I30, 4);
+	if (IS_ERR(ia))
+		goto out;
+	bm = ntfs_attr_iget(dvi, AT_BITMAP, I30, 4);
+	if (IS_ERR_OR_NULL(bm))
+		goto out;
+	size = i_size_read(ia);
+	bsize = i_size_read(bm);
+	bits = bsize > 0 && bsize <= 65536 ? kvmalloc(bsize, GFP_KERNEL) : NULL;
+	if (!bits || ntfs_inode_attr_pread(bm, 0, bsize, bits) != bsize)
+		goto out;
+	if ((u64)bsize * 8 < (u64)(size / ibs)) {
+		ngf_fatal(f, "directory %llu: index bitmap of %lld bytes too small for %lld bytes of index", dir, bsize, size);
+		walked = true;
+		goto out;
+	}
+	walked = true;
+	for (pos = 0; pos + ibs <= size; pos += ibs) {
+		struct index_block *ib = (struct index_block *)f->ib;
+		u64 bn = (u64)(pos / ibs);
+		if (!tbit(bits, bn))
+			continue;
+		if (ntfs_inode_attr_pread(ia, pos, ibs, f->ib) != ibs) {
+			walked = false;		/* not read: not judged */
+			break;
+		}
+		if (!ntfs_is_indx_record(ib->magic)) {
+			ngf_fatal(f, "directory %llu: index block at %lld in use but has no INDX magic", dir, pos);
+			ngf_lost_iblock(f, dir, (u64)pos);
+			continue;
+		}
+		if (post_read_mst_fixup((struct ntfs_record *)ib, ibs)) {
+			ngf_fatal(f, "directory %llu: index block at %lld has bad fixups", dir, pos);
+			ngf_lost_iblock(f, dir, (u64)pos);
+			continue;
+		}
+		f->cur_node = (s64)bn;
+		ngf_entries(f, dir, &ib->index, ibs - offsetof(struct index_block, index));
+	}
+out:
+	if (!walked)
+		ngf_skip(f, dir);
+	kvfree(bits);
+	kfree(root);
+	if (!IS_ERR_OR_NULL(bm))
+		iput(bm);
+	if (!IS_ERR_OR_NULL(ia))
+		iput(ia);
+	iput(dvi);
+}
+
 /* Checks the $I30 index of directory @dir (record @m, fixups applied). */
 static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 {
@@ -828,7 +924,11 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
 			break;
 		if (a->type == AT_ATTRIBUTE_LIST)
-			alist = true;
+			alist = true;	/* sorts before every index attribute: known before any of them is met */
+		if (alist) {
+			ofs += alen;
+			continue;
+		}
 		if (a->name_length == 4 && a->type == AT_INDEX_ROOT && !a->non_resident) {
 			struct index_root *ir = (struct index_root *)((u8 *)a + le16_to_cpu(a->data.resident.value_offset));
 			u32 vlen = le32_to_cpu(a->data.resident.value_length);
@@ -847,9 +947,13 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		}
 		ofs += alen;
 	}
-	if (alist && (!alloc || !bmp)) {
-		/* With an attribute list the allocation or its bitmap may live in an extension record. */
-		ngf_skip(f, dir);
+	if (alist) {
+		/*
+		 * With an attribute list the index root, the allocation or its bitmap may live in an extension record: the
+		 * directory is walked through the core, whose attribute lookup follows the list (what the base record above held of
+		 * the root was not judged: the walk starts over).
+		 */
+		ngf_dir_core(f, dir);
 		return;
 	}
 	if (alloc && ibs >= 512 && ibs <= 65536 && !(ibs & (ibs - 1))) {
