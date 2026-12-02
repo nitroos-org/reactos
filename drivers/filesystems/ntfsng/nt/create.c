@@ -2289,7 +2289,11 @@ static BOOLEAN NgWaitStreamTransfers(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self,
  * (NgCleanupGated): a delete of the file that comes in meanwhile finds the stream open, and a delete-on-close handle of the file
  * that is cleaned up then gives its delete up, which nobody sees.  Waits, up to MaxMs, while every open handle of the streams that have one is
  * in its cleanup; a handle that is not closing (an open stream: the delete is refused, as before) ends the wait at once.
- * TRUE when it waited.  The caller holds no CoreLock: the cleanups need it.
+ * A create of a stream that is in progress (Opening) is waited for the same way: it passed its first check before the delete
+ * was accepted, and its last check, under FcbListLock, finds the file's delete pending and fails (STATUS_DELETE_PENDING) as long
+ * as the delete is not given up; given up at once, the delete was dropped and that create opened the stream of a file that
+ * DeleteFile had reported deleted.
+ * TRUE when it waited.  The caller holds no CoreLock: the cleanups and the creates need it.
  */
 static BOOLEAN NgWaitStreamsClosing(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, ULONG MaxMs)
 {
@@ -2306,8 +2310,9 @@ static BOOLEAN NgWaitStreamsClosing(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, 
         for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
         {
             PNG_FCB F = CONTAINING_RECORD(Entry, NG_FCB, HashLinks);
-            if (F == Self || F->MftNo != MftNo || !F->Stream.Length || !F->OpenHandles)
+            if (F == Self || F->MftNo != MftNo || !F->Stream.Length || (!F->OpenHandles && !F->Opening))
                 continue;
+            /* every handle in its cleanup; a stream with only creates in progress counts as closing too */
             if (F->CleaningUp >= F->OpenHandles)
                 Closing = TRUE;
             else
