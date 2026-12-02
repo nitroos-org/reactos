@@ -924,6 +924,9 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING Registry
         NgGlobal.Disable8dot3 = NgReadDword(&Fs, L"NtfsDisable8dot3NameCreation") == 1;
     }
 #if DBG
+    NgGlobal.RegPath.Buffer = NgGlobal.RegPathBuffer;
+    NgGlobal.RegPath.MaximumLength = sizeof(NgGlobal.RegPathBuffer);
+    RtlCopyUnicodeString(&NgGlobal.RegPath, RegistryPath);
     DPRINT1("ntfsng: ReadOnly=%lu\n", NgGlobal.ForceReadOnly);
     i = NgReadDword(RegistryPath, L"JournalFault");
     if (i)

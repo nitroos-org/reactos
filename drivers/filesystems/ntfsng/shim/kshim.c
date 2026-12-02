@@ -1098,6 +1098,17 @@ void kshim_dirty_bump(void)
 {
 	__atomic_add_fetch(&kshim_dirty_gen, 1, __ATOMIC_SEQ_CST);
 }
+/* See kshim_vfs.h (inode_state_set): clean-to-dirty transitions of folios (one page each) and inodes. */
+unsigned long long kshim_dirty_new __attribute__((aligned(8)));
+void kshim_dirty_new_one(void)
+{
+	__atomic_add_fetch(&kshim_dirty_new, 1, __ATOMIC_SEQ_CST);
+}
+unsigned long kshim_dirty_since(struct block_device *b)
+{
+	unsigned long long d = __atomic_load_n(&kshim_dirty_new, __ATOMIC_SEQ_CST) - b->kshim_dirty_base;
+	return d > (unsigned long)-1 / 2 ? (unsigned long)-1 / 2 : (unsigned long)d;
+}
 bool folio_mark_dirty(struct folio *f)
 {
 	bool was_clean;
@@ -1107,12 +1118,16 @@ bool folio_mark_dirty(struct folio *f)
 	if (f->mapping && f->mapping->host)
 		f->mapping->host->i_state |= I_DIRTY_PAGES;
 	was_clean = !test_and_set_bit(PG_dirty, &f->flags);
+	if (was_clean)
+		kshim_dirty_new_one();
 	kshim_dirty_bump();
 	return was_clean;
 }
 bool filemap_dirty_folio(struct address_space *m, struct folio *f) { (void)m; return folio_mark_dirty(f); }
 void __mark_inode_dirty(struct inode *i, int flags)
 {
+	if ((flags & I_DIRTY) && !(i->i_state & I_DIRTY))
+		kshim_dirty_new_one();
 	i->i_state |= flags;
 	kshim_dirty_bump();
 }

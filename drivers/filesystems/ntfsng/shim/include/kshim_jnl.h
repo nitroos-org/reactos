@@ -86,9 +86,46 @@ struct kj_desc {
 	u64 blk;		/* device offset / KJ_PAGE */
 	u32 crc;		/* CRC-32 of the data page */
 	u8 mask;		/* valid 512-byte sectors */
-	u8 pad[3];
+	/*
+	 * Where the in-place pass put each sector (2 bits per sector, sector 0 in the low bits of grp[0]: KJ_DG_*), and the tree
+	 * level of a KJ_DG_MOVE sector (the lowest of the page), so that the replay at mount writes in the same order.  Zero in
+	 * journals of older drivers, which do not read these bytes (nor does the boot loader): a replay of such a transaction is
+	 * ordered around the bitmaps only.
+	 */
+	u8 grp[2];
+	u8 lvl;
 };
 #define KJ_DESC_PER_PAGE (KJ_PAGE / sizeof(struct kj_desc))
+enum { KJ_DG_REST = 0, KJ_DG_NEW = 1, KJ_DG_ALLOC = 2, KJ_DG_MOVE = 3 };
+
+/*
+ * The stages of a transaction's in-place pass (kshim_jnl_stage_end), so that a replay after a cut inside the pass resumes it
+ * where it stopped instead of writing the final pages over a half-ordered index.  In the slots right after the transaction's
+ * own (only a transaction that is not retained has stages): descriptor pages of struct kj_sdesc, then the stage pages, round
+ * after round.  Described by struct kj_hdrx at KJ_HDRX_OFF in the header page (in its first sector, after struct kj_hdr: older
+ * drivers and the boot loader do not read it), written with the COMMITTED header and again after each round of the pass
+ * (@done: rounds complete).  The replay checks seq and both CRCs; anything else: no stages (the final pages as before).
+ */
+struct kj_sdesc {
+	u64 blk;
+	u32 crc;		/* CRC-32 of the stage page */
+	u8 mask;
+	u8 grp[2];		/* as struct kj_desc */
+	u8 lvl;
+	u32 round;		/* 1.. */
+	u32 rsv[3];
+};
+#define KJ_SDESC_PER_PAGE (KJ_PAGE / sizeof(struct kj_sdesc))
+#define KJ_HDRX_OFF 256
+#define KJ_HDRX_MAGIC "NTFSNGX1"
+struct kj_hdrx {
+	char magic[8];
+	u64 seq;		/* the COMMITTED header's */
+	u32 nsdesc, nspages, nrounds;
+	u32 scrc;		/* CRC-32 over the stage descriptor and stage pages */
+	u32 done;		/* rounds of the in-place pass complete on the medium */
+	u32 xcrc;		/* CRC-32 of this structure up to here */
+};
 
 /* One run of the journal file ($LogFile) in KJ_PAGE units. */
 struct kj_ext { u64 page; u64 npages; u64 dev; };
@@ -103,6 +140,25 @@ struct kj_ext { u64 page; u64 npages; u64 dev; };
 #define KJ_BM_MAX 64
 struct kj_brange { u64 off, len; };
 void kshim_jnl_set_bitmaps(struct block_device *b, const struct kj_brange *r, int n);
+
+/*
+ * The replay of a committed transaction at mount (ngj_recover) through the in-place pass's own order (kj_apply: the bits it
+ * sets first, then the pages in the groups their descriptors name, freed records, the bits it clears last, a device flush
+ * between parts and groups), so that a power cut inside the replay leaves what a cut inside the pass could leave.
+ * kshim_jnl_rp_begin(@npages); kshim_jnl_rp_add per verified page; kshim_jnl_rp_page: the transaction's copy of page @blk
+ * (NULL: not in it); kshim_jnl_rp_apply with the bitmaps' places (@nbm < 0: unknown, no order around them); kshim_jnl_rp_free.
+ */
+struct kj_rp;
+struct kj_rp *kshim_jnl_rp_begin(u32 npages);
+int kshim_jnl_rp_add(struct kj_rp *rp, const struct kj_desc *d, const void *page);
+/* A stage page of a round the pass did not complete (kj_sdesc.round > kj_hdrx.done), in the order of the stage area. */
+int kshim_jnl_rp_add_stage(struct kj_rp *rp, const struct kj_sdesc *sd, const void *page);
+void kshim_jnl_rp_drop_stages(struct kj_rp *rp);
+const void *kshim_jnl_rp_page(struct kj_rp *rp, u64 blk, u8 *mask);
+/* @prog(@pctx, round) after each stage round is on the medium: the caller records it in the header (struct kj_hdrx.done). */
+int kshim_jnl_rp_apply(struct block_device *b, struct kj_rp *rp, const struct kj_brange *bm, int nbm,
+		int (*prog)(void *, u32), void *pctx, u32 rbase);
+void kshim_jnl_rp_free(struct kj_rp *rp);
 
 struct kshim_jnl;
 
@@ -157,6 +213,7 @@ void kshim_jnl_mark_errors(struct block_device *b);
 unsigned long kshim_jnl_capacity(struct block_device *b);
 int kshim_jnl_ro_page(struct block_device *b, u64 blk, u8 mask, const u8 *data);
 unsigned long kshim_jnl_pending(struct block_device *b);
+unsigned long kshim_jnl_will_hold(struct block_device *b);
 void kshim_jnl_report(struct block_device *b);
 /* Test only: nonzero stops the machine half way through writing that commit in place. */
 #if DBG
@@ -166,6 +223,9 @@ extern unsigned long kshim_jnl_fault;
 extern unsigned long kshim_jnl_fault_stage, kshim_jnl_stall_ms;
 /* Test only: the next n COMMITTED header writes complete but report a failure (the header may be on the medium). */
 extern unsigned long kshim_jnl_hdr_fail, kshim_jnl_hdr_fail_after;
+/* Test only: every Nth stage refused as if the journal had no room (JournalStageRefuse); every Nth in-place pass with stages
+ * failing once after its first round as a device error would (JournalRetryFault): its retry resumes. */
+extern unsigned long kshim_jnl_stage_refuse, kshim_jnl_retry_fault;
 #else
 #define kshim_jnl_fault 0UL   /* fault injection compiled out of release */
 #define kshim_jnl_fault_stage 0UL
@@ -173,6 +233,79 @@ extern unsigned long kshim_jnl_hdr_fail, kshim_jnl_hdr_fail_after;
 /* Test only, for this volume: the in-place pass of its next commit fails half way, as a failing device
  * would (KJ_FAULT_APPLY), or no overlay page can be allocated until the resize ends (KJ_FAULT_CAPTURE). */
 enum { KJ_FAULT_APPLY = 1, KJ_FAULT_CAPTURE = 2 };
+
+/*
+ * Index moves, for readers that do not replay the journal (the boot sector descends the root directory's B-tree, the boot
+ * loader scans the index blocks marked in use, another system): part 2 of the in-place pass writes, with a device flush between
+ * the groups that are not empty: (a) KJ_ORD_NEW, index blocks allocated since the last checkpoint (nothing on the medium
+ * references them); (b) KJ_ORD_ALLOC, what makes such a block part of the index (the directory's record with the run list of
+ * $INDEX_ALLOCATION and a resident index $BITMAP, a page of a non-resident one; the root, when it is the parent, goes with it);
+ * (c) every other page, with KJ_ORD_RECV, the pages that receive a key moved from another page of the index (a parent block that
+ * gains a median, the node that takes a successor, the leaf a key moves down into); (d) KJ_ORD_MOVE, pages that lose a key which
+ * still exists elsewhere (the half an index split moved out, a key that moved up or down), one window per tree level, the root
+ * first.  Classes are per sector (a page of $MFT holds several directories' records).  Within one index this order serves any
+ * number of operations that move keys up or into new blocks (the receiver is new or shallower than the page that loses the key),
+ * or one operation that moves a key down (the receiver is deeper): the core starts a STAGE before an operation that cannot
+ * share the window with what the index already holds (kshim_jnl_order_state): it hands the journal the current images of the
+ * index's hinted sectors (kshim_jnl_order_ranges, kshim_jnl_stage_add, kshim_jnl_stage_end), which the in-place pass writes in
+ * their own round, in this order, before the next round.  Every subset of every window then leaves each name of the old state
+ * findable by a descent and by a scan of the blocks in use.  The core gives the hints when it changes the pages (the journal
+ * cannot tell a new block from a reused one by its bytes).
+ */
+enum { KJ_ORD_NONE = 0, KJ_ORD_NEW = 1, KJ_ORD_MOVE = 2, KJ_ORD_ALLOC = 3, KJ_ORD_RECV = 4 };
+/* The sectors of [off, off+len) take part in an index move: @ord as above, KJ_ORD_MOVE at tree level @lvl of index @dir (its MFT record number). */
+void kshim_jnl_order(struct block_device *b, u64 off, u64 len, int ord, int lvl, u32 dir);
+/* The root of index @dir moved its entries into a new block: every node of it pending a KJ_ORD_MOVE is one level deeper. */
+void kshim_jnl_order_root_moved(struct block_device *b, u32 dir);
+/* kshim_jnl_order_state: index @dir has classes in the current stage (KJ_OS_HINTS), one of its operations there moved a key down (KJ_OS_DOWN). */
+#define KJ_OS_HINTS 1
+#define KJ_OS_DOWN 2
+#define KJ_OS_UP 4	/* one of its operations in the current stage moved keys up or into new blocks (kshim_jnl_order_up) */
+int kshim_jnl_order_state(struct block_device *b, u32 dir);
+void kshim_jnl_order_up(struct block_device *b, u32 dir);
+/* The classes (mask of 1 << KJ_ORD_*) the sectors of [off, off+len) hold for index @dir in the current stage. */
+int kshim_jnl_order_has(struct block_device *b, u64 off, u32 len, u32 dir);
+/* Counted: a move down that shared a stage with the ones before it (ntfs_index_begin). */
+void kshim_jnl_order_joined(struct block_device *b);
+/* Some index has a move down in the current stage. */
+int kshim_jnl_order_downs(struct block_device *b);
+/* The current period carries index-order classes or stages. */
+int kshim_jnl_order_active(struct block_device *b);
+/* An operation of index @dir moves a key down in the current stage (the next structural operation of @dir starts a new stage). */
+void kshim_jnl_order_down(struct block_device *b, u32 dir);
+/* The sectors with classes of index @dir in the current stage: up to @max runs into @off/@len; returns how many there are. */
+int kshim_jnl_order_ranges(struct block_device *b, u32 dir, u64 *off, u32 *len, int max);
+/* An image of the stage being built: @len bytes (whole sectors) at device offset @off, as the page cache holds them now. */
+int kshim_jnl_stage_add(struct block_device *b, u64 off, const void *data, u32 len);
+/*
+ * The stage being built is complete for index @dir: it takes the classes of its sectors; what follows is a new stage.  -EIO: a
+ * classed sector of @dir has no image, -ENOSPC: the overlay with its stages would fill too much of the journal; either way nothing
+ * changed (the images went) and the core must refuse its operation.
+ */
+int kshim_jnl_stage_end(struct block_device *b, u32 dir);
+/* The stage being built is given up: its images go, the classes stay. */
+void kshim_jnl_stage_abort(struct block_device *b);
+/*
+ * Private status of an index operation whose stage could not be taken (kshim_jnl_stage_end failed): never leaves the core's
+ * namespace entry points, which end the period (commit) and run the operation once more.
+ */
+#define KJ_ESTAGE (-4000)
+/*
+ * What the next commit would hold (the live overlay, its stages and, unless @exact, what its writeback would add) has passed a
+ * quarter of the journal: the core writes back, then ends the period, before its next index operation.
+ */
+int kshim_jnl_stage_room_low(struct block_device *b, int exact);
+/*
+ * An index operation begins (after ngc_index_prepare made its room): a stage of it may be refused (KJ_ESTAGE, the operation runs
+ * again) only while it has dirtied nothing; once it has changed anything its stages are always taken.
+ */
+void kshim_jnl_op_begin(struct block_device *b);
+/* A stage could not be taken (@err): @err while the operation changed nothing (it runs again), else 0 and counted unordered. */
+int kshim_jnl_stage_fail(struct block_device *b, int err);
+/* At least @n free hint entries, before an index operation changes anything (kshim_jnl_order then never loses one); -ENOMEM. */
+int kshim_jnl_order_reserve(struct block_device *b, unsigned int n);
+/* An index change the order could not serve (counted in the journal report; the rows expect none). */
+void kshim_jnl_order_unsafe(struct block_device *b);
 void kshim_jnl_arm_fault(struct block_device *b, int kind);
 /* The overlay failed and metadata goes in place until a commit's in-place pass succeeds. */
 int kshim_jnl_degraded(struct block_device *b);

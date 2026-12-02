@@ -363,6 +363,8 @@ typedef struct _NG_GLOBAL
 #if DBG
     ULONG PermissiveOpen;           /* test only ("PermissiveOpen", checked builds): grant write access at open, refuse the modification itself */
     ULONG ForceReadOnly;            /* test only ("ReadOnly", checked builds): mount every volume read-only */
+    WCHAR RegPathBuffer[160];       /* the service key, for the test switches read at each mount (NgMountVolume) */
+    UNICODE_STRING RegPath;
 #endif
     BOOLEAN Disable8dot3;          /* NtfsDisable8dot3NameCreation == 1: no short names for new names */
     FAST_MUTEX VcbListLock;

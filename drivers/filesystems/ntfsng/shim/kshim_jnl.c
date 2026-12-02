@@ -62,8 +62,34 @@ struct kj_ent {
 	struct kj_ent *next;
 	u64 blk;
 	u8 mask;
+	/*
+	 * Per sector (a page of $MFT holds the records of several directories): KJ_ORD_* (kshim_jnl_order), where in part 2 of the
+	 * in-place pass the sector goes; for KJ_ORD_MOVE the tree level of the index node (the root 0); the index (MFT record number).
+	 */
+	u8 ord[8];
+	s16 lvl[8];
+	u32 dir[8];
+	u32 stage;		/* an image of a stage (kshim_jnl_stage_end): its number */
 	u8 *data;
 };
+
+/*
+ * Hints for a page that is not in the live overlay yet (the core changes the page cache; the overlay gets it at writeback): a
+ * struct kj_ent without data, one per page, its classes merged per sector as the overlay's (mask: the sectors hinted).  They come
+ * from a pool the core fills before an index operation changes anything (kshim_jnl_order_reserve), so that a hint is never lost.
+ */
+/* Directories (indexes) whose current stage holds a key moved down (kshim_jnl_order_down); more: all of them. */
+#define KJ_DOWN_MAX 8
+#define KJ_HINT_BUCKETS 64
+/*
+ * A path of the order of index moves that the design makes unreachable (the core refuses an operation before it changes anything
+ * when the order could not be kept): a checked build stops there; a free build logs and counts it (order_unsafe).
+ */
+#if DBG
+#define KJ_UNREACHED(what) ngos_bugcheck("journal order: " what, __FILE__, __LINE__)
+#else
+#define KJ_UNREACHED(what) printk(KERN_ERR "journal order: %s (%s:%d)\n", what, __FILE__, __LINE__)
+#endif
 
 struct kshim_jnl {
 	struct kj_ent *hash[KJ_BUCKETS];
@@ -112,6 +138,44 @@ struct kshim_jnl {
 	u64 resv_clusters;		/* sum of the lengths of the entries */
 	u64 resv_over;			/* a free did not fit the list: the newest tag among those not recorded, 0 when none */
 	struct ngos_ev idle;		/* signalled while no I/O is in flight */
+	struct kj_ent *hint[KJ_HINT_BUCKETS];	/* kshim_jnl_order hints of pages the overlay does not hold yet */
+	struct kj_ent *hpool;			/* free hint entries (kshim_jnl_order_reserve) */
+	unsigned long npool;
+	unsigned long nhints, idx_ordered;	/* pending hints; in-place passes that ordered index moves */
+	/*
+	 * Stages of the live overlay (kshim_jnl_stage_end): images of index pages as they were between two index operations that the
+	 * order of one pass cannot serve together, written in place in their own rounds before the overlay's own pages; the sealed
+	 * transaction's stages; the stage being built.  down[]: the indexes whose current stage moved a key down.
+	 */
+	struct kj_ent *stg, *sstg, *bstg;
+	u32 nstg, stg_no;
+	unsigned long nstg_pages;	/* pages of the live overlay's stages (they go into the journal with it) */
+	/*
+	 * The transaction being committed / put in place has its stages in the journal (struct kj_hdrx): its COMMITTED header as
+	 * written (to rewrite it with the rounds done), the extension.  stage_unkept: stages that did not fit the journal.
+	 */
+	int hx_on;
+	u8 *sdbuf;		/* a page for the stage descriptors (kj_stage_slots): a commit needs no memory for them */
+	struct kj_hdr chdr;
+	struct kj_hdrx hx;
+	unsigned long stage_unkept;
+	u32 down[KJ_DOWN_MAX];
+	int ndown;
+	/* the indexes whose operations in the current stage moved keys up or into new blocks (splits, root moves, successors) */
+	u32 up[KJ_DOWN_MAX];
+	int nup;
+	int order_used;	/* a class was given in the current period (kshim_jnl_order): kshim_jnl_order_active */
+	unsigned long downs_joined;	/* moves down that shared a round with earlier ones (kshim_jnl_order_has checked) */
+	unsigned long stages, stage_pages, stage_miss, order_unsafe, stage_room;
+	/*
+	 * The index operation the core runs now (kshim_jnl_op_begin): the dirty generation when it began.  A stage may be refused for
+	 * room only while that is unchanged (the operation changed nothing yet, so it can run again); later its stages are taken
+	 * whatever the room (stage_late counts those past the room rule; the commit counts the stages when it decides whether the
+	 * transaction fits, kj_stage_need).
+	 */
+	unsigned long long op_gen;
+	int op_on;
+	unsigned long stage_late;
 	unsigned long unlocked_commits, io_us;
 	/*
 	 * The retained transaction R: the newest commit that is durable in a journal slot area but whose pages are not in place
@@ -155,6 +219,9 @@ unsigned long kshim_jnl_fault_stage;	/* where in the commit the fault stops it: 
 unsigned long kshim_jnl_stall_ms;	/* the journal I/O of a sealed transaction sleeps this long between its phases */
 unsigned long kshim_jnl_hdr_fail;	/* the next n COMMITTED header writes complete but report a failure (JournalHdrFail) */
 unsigned long kshim_jnl_hdr_fail_after;	/* ... from the commit with this number on (JournalHdrFailAfter) */
+unsigned long kshim_jnl_stage_refuse;	/* every Nth stage refused for room (JournalStageRefuse) */
+unsigned long kshim_jnl_retry_fault;	/* every Nth pass with stages fails once after its first round (JournalRetryFault) */
+static unsigned long kj_refuse_n, kj_retry_n;
 #endif
 
 static void kj_crc_init(void)
@@ -289,6 +356,7 @@ static struct kj_ent *kj_find(struct kshim_jnl *j, u64 blk);
 static void kj_wait_io(struct kshim_jnl *j);
 static void kj_settle(struct kshim_jnl *j);
 static int kj_checkpoint(struct kshim_jnl *j);
+static void kj_wait_reap(struct kshim_jnl *j);
 
 /* $Volume's number once the overlay is in place: from the overlay when it holds the record's first sector. */
 static u16 kj_vol_usn_ent(struct kshim_jnl *j, struct kj_ent *e)
@@ -441,6 +509,574 @@ static void kj_free_retained(struct kshim_jnl *j)
 	j->rnpages = 0;
 }
 
+/*
+ * The order class of a sector that several index operations of one stage touched.  A stage holds, per index, either any number of
+ * operations that move keys only up or into new blocks (splits, a root moving into a block, a successor replacing a removed node
+ * key) or one removal that moves a key down (kshim_jnl_order_state, kshim_jnl_order_down; the core starts a new stage between).
+ * A block allocated in the stage stays KJ_ORD_NEW (nothing on the medium references it); the record of an index root that makes
+ * a new block part of the index stays KJ_ORD_ALLOC (within such a stage the root loses keys only to new blocks); otherwise a
+ * sector that lost a moved key is KJ_ORD_MOVE at the shallowest level it was given (what it received came from deeper or new
+ * pages); otherwise one that received a key is KJ_ORD_RECV.
+ */
+static void kj_ord_merge_s(struct kj_ent *d, int s, u8 ord, s32 lvl, u32 dir)
+{
+	u8 o = d->ord[s];
+	if (ord == KJ_ORD_NONE)
+		return;
+	d->dir[s] = dir;
+	if (o == KJ_ORD_NEW || ord == KJ_ORD_NEW) {
+		d->ord[s] = KJ_ORD_NEW;
+	} else if (o == KJ_ORD_ALLOC || ord == KJ_ORD_ALLOC) {
+		d->ord[s] = KJ_ORD_ALLOC;
+	} else if (ord == KJ_ORD_MOVE) {
+		if (o != KJ_ORD_MOVE || lvl < d->lvl[s])
+			d->lvl[s] = (s16)lvl;
+		d->ord[s] = KJ_ORD_MOVE;
+	} else if (o != KJ_ORD_MOVE) {
+		d->ord[s] = KJ_ORD_RECV;
+	}
+}
+
+/* The classes of every sector of @e into @d (the same page). */
+static void kj_ord_merge(struct kj_ent *d, const struct kj_ent *e)
+{
+	for (int s = 0; s < 8; s++)
+		kj_ord_merge_s(d, s, e->ord[s], e->lvl[s], e->dir[s]);
+}
+
+static struct kj_ent *kj_hint_find(struct kshim_jnl *j, u64 blk)
+{
+	struct kj_ent *h = j->hint[blk % KJ_HINT_BUCKETS];
+	while (h && h->blk != blk)
+		h = h->next;
+	return h;
+}
+
+/* A hint entry back to the pool (its classes cleared). */
+static void kj_hint_put(struct kshim_jnl *j, struct kj_ent *h)
+{
+	memset(h, 0, sizeof(*h));
+	h->next = j->hpool;
+	j->hpool = h;
+	j->npool++;
+}
+
+/* Unlinks hint @h from its bucket. */
+static void kj_hint_unlink(struct kshim_jnl *j, struct kj_ent *h)
+{
+	struct kj_ent **p = &j->hint[h->blk % KJ_HINT_BUCKETS];
+	while (*p && *p != h)
+		p = &(*p)->next;
+	if (*p)
+		*p = h->next;
+	j->nhints--;
+}
+
+/* A page enters the live overlay: the hints given for it while it was not there. */
+static void kj_hint_take(struct kshim_jnl *j, struct kj_ent *e)
+{
+	struct kj_ent *h;
+	if (!j->nhints || !(h = kj_hint_find(j, e->blk)))
+		return;
+	kj_ord_merge(e, h);
+	kj_hint_unlink(j, h);
+	kj_hint_put(j, h);
+}
+
+static void kj_hints_free(struct kshim_jnl *j)
+{
+	for (int i = 0; i < KJ_HINT_BUCKETS; i++)
+		while (j->hint[i]) {
+			struct kj_ent *h = j->hint[i];
+			j->hint[i] = h->next;
+			kj_hint_put(j, h);
+		}
+	j->nhints = 0;
+}
+
+/* At most this many free hint entries are kept between periods. */
+#define KJ_HPOOL_KEEP 256
+
+static void kj_hpool_trim(struct kshim_jnl *j, unsigned long keep)
+{
+	while (j->npool > keep && j->hpool) {
+		struct kj_ent *h = j->hpool;
+		j->hpool = h->next;
+		kfree(h);
+		j->npool--;
+	}
+}
+
+int kshim_jnl_order_reserve(struct block_device *b, unsigned int n)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (!j || j->readonly)
+		return 0;
+	while (j->npool < n) {
+		struct kj_ent *h = kzalloc(sizeof(*h), GFP_NOFS);
+		if (!h)
+			return -ENOMEM;
+		h->next = j->hpool;
+		j->hpool = h;
+		j->npool++;
+	}
+	return 0;
+}
+
+void kshim_jnl_order(struct block_device *b, u64 off, u64 len, int ord, int lvl, u32 dir)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (!j || j->readonly || !len)
+		return;
+	j->order_used = 1;
+	for (u64 blk = off / KJ_PAGE; blk <= (off + len - 1) / KJ_PAGE; blk++) {
+		struct kj_ent *e = kj_find(j, blk);
+		u8 sm = 0;
+		for (int s = 0; s < 8; s++) {
+			u64 so = blk * KJ_PAGE + s * KJ_SECT;
+			if (so + KJ_SECT > off && so < off + len)
+				sm |= (u8)(1u << s);
+		}
+		if (!e)
+			e = kj_hint_find(j, blk);
+		if (!e) {
+			e = j->hpool;
+			if (!e) {
+				/*
+				 * The core reserves the entries of an operation before it changes anything (kshim_jnl_order_reserve): not
+				 * reached.  The hint would be lost: counted, and a checked build stops here.
+				 */
+				j->order_unsafe++;
+				KJ_UNREACHED("a hint without a reserved entry");
+				continue;
+			}
+			j->hpool = e->next;
+			j->npool--;
+			memset(e, 0, sizeof(*e));
+			e->blk = blk;
+			e->next = j->hint[blk % KJ_HINT_BUCKETS];
+			j->hint[blk % KJ_HINT_BUCKETS] = e;
+			j->nhints++;
+		}
+		if (!e->data)
+			e->mask |= sm;	/* a hint: the sectors hinted */
+		for (int s = 0; s < 8; s++)
+			if (sm & (1u << s))
+				kj_ord_merge_s(e, s, (u8)ord, lvl, dir);
+	}
+}
+
+/*
+ * Only the live overlay and the pending hints can hold classes: the sealed transaction is another in-place pass, and a
+ * transaction with classes is never retained (kshim_jnl_seal).
+ */
+void kshim_jnl_order_root_moved(struct block_device *b, u32 dir)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (!j || j->readonly)
+		return;
+	for (int i = 0; i < KJ_BUCKETS; i++)
+		for (struct kj_ent *e = j->hash[i]; e; e = e->next)
+			for (int s = 0; s < 8; s++)
+				if (e->ord[s] == KJ_ORD_MOVE && e->dir[s] == dir)
+					e->lvl[s]++;
+	for (int i = 0; i < KJ_HINT_BUCKETS; i++)
+		for (struct kj_ent *h = j->hint[i]; h; h = h->next)
+			for (int s = 0; s < 8; s++)
+				if (h->ord[s] == KJ_ORD_MOVE && h->dir[s] == dir)
+					h->lvl[s]++;
+}
+
+/* Any sector of @e has an order class. */
+static int kj_classed(const struct kj_ent *e)
+{
+	for (int s = 0; s < 8; s++)
+		if (e->ord[s])
+			return 1;
+	return 0;
+}
+
+/*
+ * The live overlay holds classes (its in-place pass orders index moves) or stages.  Called at a seal, after the core wrote back
+ * everything: a hint still pending is for a page that did not change (it goes with the period, kj_period_end).
+ */
+static int kj_has_order(struct kshim_jnl *j)
+{
+	if (j->stg)
+		return 1;
+	for (int i = 0; i < KJ_BUCKETS; i++)
+		for (struct kj_ent *e = j->hash[i]; e; e = e->next)
+			if (kj_classed(e))
+				return 1;
+	return 0;
+}
+
+int kshim_jnl_order_state(struct block_device *b, u32 dir)
+{
+	struct kshim_jnl *j = b->jnl;
+	int st = 0;
+	if (!j || j->readonly)
+		return 0;
+	for (int i = 0; i < KJ_HINT_BUCKETS && !st; i++)
+		for (struct kj_ent *h = j->hint[i]; h && !st; h = h->next)
+			for (int s = 0; s < 8 && !st; s++)
+				st = h->ord[s] && h->dir[s] == dir;
+	for (int i = 0; i < KJ_BUCKETS && !st; i++)
+		for (struct kj_ent *e = j->hash[i]; e && !st; e = e->next)
+			for (int s = 0; s < 8 && !st; s++)
+				st = e->ord[s] && e->dir[s] == dir;
+	if (j->nup > KJ_DOWN_MAX)
+		st |= KJ_OS_UP;
+	for (int i = 0; i < j->nup && i < KJ_DOWN_MAX; i++)
+		if (j->up[i] == dir)
+			st |= KJ_OS_UP;
+	if (j->ndown > KJ_DOWN_MAX)
+		return st | KJ_OS_HINTS | KJ_OS_DOWN;
+	for (int i = 0; i < j->ndown; i++)
+		if (j->down[i] == dir)
+			st |= KJ_OS_HINTS | KJ_OS_DOWN;
+	return st;
+}
+
+void kshim_jnl_order_up(struct block_device *b, u32 dir)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (!j || j->readonly)
+		return;
+	for (int i = 0; i < j->nup && i < KJ_DOWN_MAX; i++)
+		if (j->up[i] == dir)
+			return;
+	if (j->nup < KJ_DOWN_MAX)
+		j->up[j->nup] = dir;
+	j->nup++;	/* past KJ_DOWN_MAX: every index counts as having one */
+}
+
+/*
+ * The classes the sectors of [@off, @off + @len) hold for index @dir in the current stage (live overlay and pending hints): a mask
+ * of 1 << KJ_ORD_*.  For ntfs_index_begin: may a move down share the stage with the ones before it.
+ */
+int kshim_jnl_order_has(struct block_device *b, u64 off, u32 len, u32 dir)
+{
+	struct kshim_jnl *j = b->jnl;
+	int m = 0;
+	if (!j || j->readonly)
+		return 0;
+	for (u64 o = off & ~(u64)(KJ_SECT - 1); o < off + len; o += KJ_SECT) {
+		struct kj_ent *e = kj_find(j, o / KJ_PAGE), *h = kj_hint_find(j, o / KJ_PAGE);
+		int s = (int)((o % KJ_PAGE) / KJ_SECT);
+		if (e && e->ord[s] && e->dir[s] == dir)
+			m |= 1 << e->ord[s];
+		if (h && h->ord[s] && h->dir[s] == dir)
+			m |= 1 << h->ord[s];
+	}
+	return m;
+}
+
+/* Some index has a move down in the current stage (any change of it then takes a stage: ngc_index_prepare makes room). */
+int kshim_jnl_order_downs(struct block_device *b)
+{
+	return b->jnl && b->jnl->ndown > 0;
+}
+
+void kshim_jnl_order_joined(struct block_device *b)
+{
+	if (b->jnl)
+		b->jnl->downs_joined++;
+}
+
+void kshim_jnl_order_down(struct block_device *b, u32 dir)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (!j || j->readonly)
+		return;
+	for (int i = 0; i < j->ndown && i < KJ_DOWN_MAX; i++)
+		if (j->down[i] == dir)
+			return;
+	if (j->ndown < KJ_DOWN_MAX)
+		j->down[j->ndown] = dir;
+	j->ndown++;	/* past KJ_DOWN_MAX: every index counts as having one */
+}
+
+void kshim_jnl_order_unsafe(struct block_device *b)
+{
+	if (b->jnl)
+		b->jnl->order_unsafe++;
+	KJ_UNREACHED("an index change inside a takeout that needed a stage");
+}
+
+/*
+ * The runs of sectors of the live overlay and the pending hints that hold classes of index @dir (a run never crosses a page: one
+ * per page and class span), into @off/@len up to @max; returns how many there are (the caller asks again with room for all).
+ */
+int kshim_jnl_order_ranges(struct block_device *b, u32 dir, u64 *off, u32 *len, int max)
+{
+	struct kshim_jnl *j = b->jnl;
+	int n = 0;
+	if (!j || j->readonly)
+		return 0;
+	for (int i = 0; i < KJ_BUCKETS + KJ_HINT_BUCKETS; i++) {
+		struct kj_ent *e = i < KJ_BUCKETS ? j->hash[i] : j->hint[i - KJ_BUCKETS];
+		for (; e; e = e->next) {
+			int open = 0;
+			for (int s = 0; s < 8; s++) {
+				if (!(e->ord[s] && e->dir[s] == dir)) {
+					open = 0;
+					continue;
+				}
+				if (open) {
+					if (n <= max)
+						len[n - 1] += KJ_SECT;
+					continue;
+				}
+				if (n < max) {
+					off[n] = e->blk * KJ_PAGE + s * KJ_SECT;
+					len[n] = KJ_SECT;
+				}
+				n++;
+				open = n <= max;
+			}
+		}
+	}
+	return n;
+}
+
+/* Into the stage being built: @len bytes (whole sectors) at device offset @off as they are now. */
+int kshim_jnl_stage_add(struct block_device *b, u64 off, const void *data, u32 len)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (!j || j->readonly)
+		return 0;
+	if (off % KJ_SECT || len % KJ_SECT)
+		return -EINVAL;
+	while (len) {
+		u64 blk = off / KJ_PAGE;
+		u32 in = (u32)(off % KJ_PAGE), n = min_t(u32, len, KJ_PAGE - in);
+		struct kj_ent *e = j->bstg;
+		while (e && e->blk != blk)
+			e = e->next;
+		if (!e) {
+			e = kzalloc(sizeof(*e), GFP_NOFS);
+			if (e)
+				e->data = kzalloc(KJ_PAGE, GFP_NOFS);
+			if (!e || !e->data) {
+				kfree(e);
+				return -ENOMEM;
+			}
+			e->blk = blk;
+			e->next = j->bstg;
+			j->bstg = e;
+		}
+		memcpy(e->data + in, data, n);
+		for (u32 s = in / KJ_SECT; s < (in + n) / KJ_SECT; s++)
+			e->mask |= (u8)(1u << s);
+		data = (const u8 *)data + n;
+		off += n;
+		len -= n;
+	}
+	return 0;
+}
+
+static void kj_free_list(struct kj_ent **l);
+
+/*
+ * What the next commit would hold at most: the live overlay, its stages, and a page for every folio or inode dirtied since the
+ * last writeback that left nothing dirty (kshim_dirty_since; those pages reach the overlay only with the commit's writeback).
+ */
+static unsigned long kj_will_hold(struct block_device *b, struct kshim_jnl *j)
+{
+	return j->npages + j->nstg_pages + kshim_dirty_since(b);
+}
+
+/*
+ * The room an index operation's stage needs is not there for sure: what the commit would hold has passed a quarter of the journal.
+ * @exact: count only the overlay and its stages (the caller has just written everything back).
+ */
+int kshim_jnl_stage_room_low(struct block_device *b, int exact)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (!j || j->readonly)
+		return 0;
+	return (exact ? j->npages + j->nstg_pages : kj_will_hold(b, j)) > j->capacity / 4;
+}
+
+extern unsigned long long kshim_dirty_gen;
+
+/* An index operation begins (ngc_index_prepare, after its room is made): until it dirties anything, a stage may be refused. */
+void kshim_jnl_op_begin(struct block_device *b)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (!j)
+		return;
+	j->op_gen = __atomic_load_n(&kshim_dirty_gen, __ATOMIC_SEQ_CST);
+	j->op_on = 1;
+}
+
+/* The index operation the core runs has dirtied nothing since kshim_jnl_op_begin: it can fail now and run again. */
+static int kj_op_clean(struct kshim_jnl *j)
+{
+	return j->op_on && __atomic_load_n(&kshim_dirty_gen, __ATOMIC_SEQ_CST) == j->op_gen;
+}
+
+/*
+ * A stage could not be taken (@err: no memory, a sector without an image).  While the operation has changed nothing, @err: it
+ * fails and the core runs it again.  Once it has changed something a failure would leave it half done (an unlink that removed
+ * one of its names, and whose run again finds that name gone): 0, the change goes on without its stage, counted as an index
+ * change outside the order (a checked build stops: the rows expect none).
+ */
+int kshim_jnl_stage_fail(struct block_device *b, int err)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (!j || kj_op_clean(j))
+		return err;
+	j->order_unsafe++;
+	KJ_UNREACHED("a stage that could not be taken in a half-done operation");
+	return 0;
+}
+
+/* The stage being built is given up (the core could not image all of it): its images go, every class stays where it was. */
+void kshim_jnl_stage_abort(struct block_device *b)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (j)
+		kj_free_list(&j->bstg);
+}
+
+/* The image of sector @s of page @blk in the stage being built, or NULL. */
+static struct kj_ent *kj_bstg_has(struct kshim_jnl *j, u64 blk, int s)
+{
+	struct kj_ent *e = j->bstg;
+	while (e && e->blk != blk)
+		e = e->next;
+	return e && (e->mask & (1u << s)) ? e : NULL;
+}
+
+/*
+ * The stage being built is complete for index @dir: its sectors take the classes the live overlay and the pending hints hold for
+ * them (the order of the stage's own round), and those classes go (what follows is ordered as a new stage).  A stage is never
+ * taken with a sector of the index missing: when any classed sector of @dir has no image, nothing changes (the images go, the
+ * classes stay) and -EIO tells the core to refuse its operation.  When what the commit would hold with the stages (kj_will_hold:
+ * the stages go into the journal with the transaction, kj_stage_slots) would pass half the journal, -ENOSPC likewise: the core
+ * ends the period and runs the operation again (ngc_stage_retry).
+ */
+int kshim_jnl_stage_end(struct block_device *b, u32 dir)
+{
+	struct kshim_jnl *j = b->jnl;
+	struct kj_ent **tail;
+	unsigned long nb = 0;
+	if (!j || j->readonly)
+		return 0;
+	for (int i = 0; i < KJ_BUCKETS + KJ_HINT_BUCKETS; i++)
+		for (struct kj_ent *c = i < KJ_BUCKETS ? j->hash[i] : j->hint[i - KJ_BUCKETS]; c; c = c->next)
+			for (int s = 0; s < 8; s++)
+				if (c->ord[s] && c->dir[s] == dir && !kj_bstg_has(j, c->blk, s)) {
+					j->stage_miss++;
+					kj_free_list(&j->bstg);
+					return -EIO;
+				}
+	for (struct kj_ent *e = j->bstg; e; e = e->next)
+		nb++;
+	/* refusable: the operation has changed nothing since it began (it fails cleanly and runs again, ngc_stage_retry) */
+	if (kj_op_clean(j)) {
+#if DBG
+		if (kshim_jnl_stage_refuse && ++kj_refuse_n % kshim_jnl_stage_refuse == 0) {
+			j->stage_room++;	/* test only: refused as if there were no room */
+			kj_free_list(&j->bstg);
+			return -ENOSPC;
+		}
+#endif
+		if (kj_will_hold(b, j) + nb + 2 * (kj_will_hold(b, j) + nb) / KJ_DESC_PER_PAGE + 8 > j->capacity / 2) {
+			j->stage_room++;
+			kj_free_list(&j->bstg);
+			return -ENOSPC;
+		}
+	} else if (kj_will_hold(b, j) + nb + 2 * (kj_will_hold(b, j) + nb) / KJ_DESC_PER_PAGE + 8 > j->capacity / 2) {
+		j->stage_late++;	/* the operation is half done: its stage is taken (the commit counts it, kj_stage_need) */
+	}
+	for (struct kj_ent *e = j->bstg; e; e = e->next) {
+		struct kj_ent *c = kj_find(j, e->blk), *h = kj_hint_find(j, e->blk);
+		for (int s = 0; s < 8; s++) {
+			if (!(e->mask & (1u << s)))
+				continue;
+			if (h && h->ord[s] && h->dir[s] == dir)
+				kj_ord_merge_s(e, s, h->ord[s], h->lvl[s], h->dir[s]);
+			if (c && c->ord[s] && c->dir[s] == dir)
+				kj_ord_merge_s(e, s, c->ord[s], c->lvl[s], c->dir[s]);
+		}
+		e->stage = j->stg_no;
+		j->stage_pages++;
+		j->nstg_pages++;
+	}
+	for (int i = 0; i < KJ_BUCKETS; i++)
+		for (struct kj_ent *c = j->hash[i]; c; c = c->next)
+			for (int s = 0; s < 8; s++)
+				if (c->ord[s] && c->dir[s] == dir) {
+					c->ord[s] = KJ_ORD_NONE;
+					c->lvl[s] = 0;
+				}
+	for (int i = 0; i < KJ_HINT_BUCKETS; i++) {
+		struct kj_ent *h = j->hint[i], *nx;
+		for (; h; h = nx) {
+			nx = h->next;
+			for (int s = 0; s < 8; s++)
+				if (h->ord[s] && h->dir[s] == dir) {
+					h->ord[s] = KJ_ORD_NONE;
+					h->lvl[s] = 0;
+				}
+			if (!kj_classed(h)) {
+				kj_hint_unlink(j, h);
+				kj_hint_put(j, h);
+			}
+		}
+	}
+	for (int i = 0; i < j->ndown && i < KJ_DOWN_MAX; i++)
+		if (j->down[i] == dir && j->ndown <= KJ_DOWN_MAX) {
+			j->down[i] = j->down[--j->ndown];
+			break;
+		}
+	for (int i = 0; i < j->nup && i < KJ_DOWN_MAX; i++)
+		if (j->up[i] == dir && j->nup <= KJ_DOWN_MAX) {
+			j->up[i] = j->up[--j->nup];
+			break;
+		}
+	/* the stages in the order they were taken */
+	tail = &j->stg;
+	while (*tail)
+		tail = &(*tail)->next;
+	*tail = j->bstg;
+	j->bstg = NULL;
+	j->stg_no++;
+	j->nstg++;
+	j->stages++;
+	return 0;
+}
+
+static void kj_free_list(struct kj_ent **l)
+{
+	while (*l) {
+		struct kj_ent *e = *l;
+		*l = e->next;
+		kfree(e->data);
+		kfree(e);
+	}
+}
+
+/* The live overlay's period ends (sealed, committed, dropped): its pending hints and its stage marks go with it. */
+static void kj_period_end(struct kshim_jnl *j)
+{
+	kj_hints_free(j);
+	kj_hpool_trim(j, KJ_HPOOL_KEEP);
+	kj_free_list(&j->bstg);
+	j->ndown = 0;
+	j->nup = 0;
+	j->order_used = 0;
+}
+
+/* The current period carries index-order classes or stages (an ordered index changed in it). */
+int kshim_jnl_order_active(struct block_device *b)
+{
+	return b->jnl && (b->jnl->order_used || b->jnl->stg);
+}
+
 /* A copy of every page of @src into @dst (empty); -ENOMEM leaves @dst empty. */
 static int kj_copy_h(struct kj_ent **dst, struct kj_ent **src, unsigned long *count)
 {
@@ -459,6 +1095,7 @@ static int kj_copy_h(struct kj_ent **dst, struct kj_ent **src, unsigned long *co
 			memcpy(c->data, e->data, KJ_PAGE);
 			c->blk = e->blk;
 			c->mask = e->mask;
+			kj_ord_merge(c, e);
 			c->next = dst[e->blk % KJ_BUCKETS];
 			dst[e->blk % KJ_BUCKETS] = c;
 			n++;
@@ -467,9 +1104,66 @@ static int kj_copy_h(struct kj_ent **dst, struct kj_ent **src, unsigned long *co
 	return 0;
 }
 
-/* A transaction that failed before it was in place: its sectors go back to the live overlay (the live copy is newer). */
+/*
+ * A transaction that failed before it was in place: its sectors go back to the live overlay (the live copy is newer), its stages
+ * before the live ones.  Its classes join the live ones: one pass for two periods, which the order does not promise to serve
+ * (order_unsafe counts it; a commit that fails this way is rare: a device error that a retry overcame).
+ */
 static void kj_merge_back(struct kshim_jnl *j)
 {
+	struct kj_ent *round = NULL, **rtail = &round, *head = NULL, **t = &head;
+	u32 no = j->stg_no++;
+	int nomem = 0;
+	/*
+	 * The sealed pages with classes become a round of their own, after the sealed stages and before the live ones: their images
+	 * are the state at the seal (between two operations), so the two passes are still written one after the other.  Without
+	 * memory for the copies nothing more is written (the next mount replays the last durable transaction).
+	 */
+	for (int i = 0; i < KJ_BUCKETS && !nomem; i++)
+		for (struct kj_ent *e = j->shash[i]; e && !nomem; e = e->next) {
+			struct kj_ent *c;
+			u8 *buf;
+			if (!kj_classed(e))
+				continue;
+			c = kzalloc(sizeof(*c), GFP_NOFS);
+			buf = c ? kmalloc(KJ_PAGE, GFP_NOFS) : NULL;
+			if (!c || !buf) {
+				kfree(c);
+				nomem = 1;
+				break;
+			}
+			*c = *e;
+			c->data = buf;
+			memcpy(buf, e->data, KJ_PAGE);
+			c->stage = no;
+			c->next = NULL;
+			*rtail = c;
+			rtail = &c->next;
+		}
+	if (nomem) {
+		kj_free_list(&round);
+		if (!j->failed)
+			kshim_log_volume_failed(j->bdev, -ENOMEM);
+		j->failed = 1;
+	}
+	for (struct kj_ent *e = round; e; e = e->next)
+		j->nstg_pages++;
+	for (struct kj_ent *e = j->sstg; e; e = e->next)
+		j->nstg_pages++;
+	for (int i = 0; i < KJ_BUCKETS; i++)
+		for (struct kj_ent *e = j->shash[i]; e; e = e->next) {
+			memset(e->ord, 0, sizeof(e->ord));	/* in the round above: not merged into the live classes */
+			memset(e->lvl, 0, sizeof(e->lvl));
+		}
+	*t = j->sstg;
+	while (*t)
+		t = &(*t)->next;
+	*t = round;
+	while (*t)
+		t = &(*t)->next;
+	*t = j->stg;
+	j->stg = head;
+	j->sstg = NULL;
 	for (int i = 0; i < KJ_BUCKETS; i++) {
 		struct kj_ent *e = j->shash[i], *n;
 		for (; e; e = n) {
@@ -486,6 +1180,7 @@ static void kj_merge_back(struct kshim_jnl *j)
 					memcpy(c->data + s * KJ_SECT, e->data + s * KJ_SECT, KJ_SECT);
 					c->mask |= 1u << s;
 				}
+			kj_ord_merge(c, e);
 			kfree(e->data);
 			kfree(e);
 		}
@@ -530,6 +1225,7 @@ static void kj_reap(struct kshim_jnl *j)
 			j->aux_done = j->saux;
 			kj_free_sealed(j);
 		}
+		kj_free_list(&j->sstg);
 	} else {
 		kj_merge_back(j);
 	}
@@ -600,6 +1296,10 @@ static void kj_drop_all(struct kshim_jnl *j)
 		j->hash[i] = NULL;
 	}
 	j->npages = 0;
+	kj_free_list(&j->stg);
+	j->nstg = 0;
+	j->nstg_pages = 0;
+	kj_period_end(j);
 }
 
 static int kj_hdr_write(struct block_device *b, struct kshim_jnl *j, u32 state, u32 npages, u32 ndesc,
@@ -631,6 +1331,16 @@ static int kj_hdr_write(struct block_device *b, struct kshim_jnl *j, u32 state, 
 	if (j->mark_on && (state == KJ_ST_COMMITTED || state == KJ_ST_ACTIVE))
 		h->flags |= KJ_FL_MARK;
 	h->hdr_crc = kj_crc32(0, h, offsetof(struct kj_hdr, hdr_crc));
+	if (state == KJ_ST_COMMITTED && j->hx_on) {
+		/* the stages of this transaction (kj_stage_slots), none of its rounds done yet */
+		j->hx.seq = h->seq;
+		j->hx.done = 0;
+		j->hx.xcrc = kj_crc32(0, &j->hx, offsetof(struct kj_hdrx, xcrc));
+		memcpy(j->hdrpage + KJ_HDRX_OFF, &j->hx, sizeof(j->hx));
+		j->chdr = *h;
+	} else if (state != KJ_ST_COMMITTED) {
+		j->hx_on = 0;
+	}
 	/*
 	 * A COMMITTED header that has to be durable goes out with FUA when the device honours it: durable when it
 	 * completes, no flush after it.  (What the header needs to be durable before it, the slots and the file
@@ -713,9 +1423,11 @@ int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int nex
 		return -ENOMEM;
 	j->ext = kmalloc_array(next, sizeof(*ext), GFP_KERNEL);
 	j->hdrpage = kmalloc(KJ_PAGE, GFP_KERNEL);
-	if (!j->ext || !j->hdrpage) {
+	j->sdbuf = kmalloc(KJ_PAGE, GFP_KERNEL);
+	if (!j->ext || !j->hdrpage || !j->sdbuf) {
 		kfree(j->ext);
 		kfree(j->hdrpage);
+		kfree(j->sdbuf);
 		kfree(j);
 		return -ENOMEM;
 	}
@@ -746,6 +1458,7 @@ int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int nex
 	if (err) {
 		kfree(j->ext);
 		kfree(j->hdrpage);
+		kfree(j->sdbuf);
 		kfree(j);
 		return err;
 	}
@@ -765,17 +1478,27 @@ void kshim_jnl_deactivate(struct block_device *b)
 	kj_free_sealed(j);
 	kj_free_retained(j);
 	kj_drop_all(j);
+	kj_free_list(&j->sstg);
+	kj_hpool_trim(j, 0);
 	b->jnl = NULL;
 	kshim_home_all(b);
 	kfree(j->ext);
 	kfree(j->hdrpage);
+	kfree(j->sdbuf);
 	kfree(j);
 }
 
 /* Pages of the live overlay: what the next commit would write. */
 unsigned long kshim_jnl_pending(struct block_device *b)
 {
-	return b->jnl ? b->jnl->npages : 0;
+	/* the stage pages go into the journal with the transaction (kj_stage_slots): they count for its size */
+	return b->jnl ? b->jnl->npages + b->jnl->nstg_pages : 0;
+}
+
+/* At most what the next commit would hold with what its writeback adds (kj_will_hold). */
+unsigned long kshim_jnl_will_hold(struct block_device *b)
+{
+	return b->jnl ? kj_will_hold(b, b->jnl) : 0;
 }
 
 /* Live and sealed pages: changes that are not in place yet. */
@@ -851,6 +1574,7 @@ int kshim_jnl_capture(struct block_device *b, u64 off, const u8 *buf, size_t len
 			e->next = j->hash[blk % KJ_BUCKETS];
 			j->hash[blk % KJ_BUCKETS] = e;
 			j->npages++;
+			kj_hint_take(j, e);
 		}
 		/*
 		 * A partial sector not held yet starts from the sealed copy (the device may not have it yet),
@@ -1157,17 +1881,44 @@ static u8 kj_freed_records(const struct kj_ent *e)
 	return late & e->mask;
 }
 
-/* The sectors of page @blk that hold allocation bitmaps (kshim_jnl_set_bitmaps). */
-static u8 kj_bm_mask(const struct kshim_jnl *j, u64 blk)
+/* The sectors of page @blk that hold allocation bitmaps (@bm: kshim_jnl_set_bitmaps, @nbm runs). */
+static u8 kj_bm_mask(const struct kj_brange *bm, int nbm, u64 blk)
 {
 	u64 p0 = blk * KJ_PAGE, p1 = p0 + KJ_PAGE;
 	u8 m = 0;
-	for (int i = 0; i < j->nbm; i++) {
-		u64 a = max_t(u64, p0, j->bm[i].off), z = min_t(u64, p1, j->bm[i].off + j->bm[i].len);
+	for (int i = 0; i < nbm; i++) {
+		u64 a = max_t(u64, p0, bm[i].off), z = min_t(u64, p1, bm[i].off + bm[i].len);
 		for (u64 s = a; s < z; s += KJ_SECT)
 			m |= (u8)(1u << ((s - p0) / KJ_SECT));
 	}
 	return m;
+}
+
+/* A page's classes into the spare bytes of its descriptor (the replay orders by them), and back. */
+static void kj_desc_order(struct kj_desc *d, const struct kj_ent *e)
+{
+	u16 g = 0;
+	int lvl = -1;
+	for (int s = 0; s < 8; s++) {
+		u16 c = e->ord[s] == KJ_ORD_NEW ? KJ_DG_NEW : e->ord[s] == KJ_ORD_ALLOC ? KJ_DG_ALLOC :
+			e->ord[s] == KJ_ORD_MOVE ? KJ_DG_MOVE : KJ_DG_REST;
+		g |= (u16)(c << (2 * s));
+		if (c == KJ_DG_MOVE && (lvl < 0 || e->lvl[s] < lvl))
+			lvl = e->lvl[s];
+	}
+	d->grp[0] = (u8)g;
+	d->grp[1] = (u8)(g >> 8);
+	d->lvl = (u8)(lvl < 0 ? 0 : lvl > 255 ? 255 : lvl);
+}
+
+static void kj_desc_classes(struct kj_ent *e, const struct kj_desc *d)
+{
+	u16 g = d->grp[0] | (u16)d->grp[1] << 8;
+	for (int s = 0; s < 8; s++) {
+		u16 c = (g >> (2 * s)) & 3;
+		e->ord[s] = c == KJ_DG_NEW ? KJ_ORD_NEW : c == KJ_DG_ALLOC ? KJ_ORD_ALLOC : c == KJ_DG_MOVE ? KJ_ORD_MOVE : KJ_ORD_NONE;
+		e->lvl[s] = c == KJ_DG_MOVE ? d->lvl : 0;
+	}
 }
 
 /*
@@ -1184,22 +1935,123 @@ static u8 kj_bm_mask(const struct kshim_jnl *j, u64 blk)
  * locations (not given, no memory, a device read that fails) the bitmap pages go with part 2, as any other page.  Replay at
  * mount installs the whole transaction whatever part of the pass reached the medium.
  */
-static int kj_apply_part(struct block_device *b, struct kj_ent **v, unsigned long n, unsigned long stop);
+static int kj_apply_part(struct block_device *b, struct kj_ent **v, unsigned long n, unsigned long stop, struct kj_ent *stg);
 
-static int kj_apply(struct block_device *b, struct kj_ent **v, unsigned long n)
+/* @stg: the stages of these pages (kshim_jnl_stage_end), in the order they were taken, or NULL. */
+static int kj_apply(struct block_device *b, struct kj_ent **v, unsigned long n, struct kj_ent *stg)
 {
-	return kj_apply_part(b, v, n, n);
+	return kj_apply_part(b, v, n, n, stg);
+}
+
+/* The sectors of @e in group @grp of part 2 (0 new blocks, 1 what makes them part of the index, 2 the rest, 3.. losers at level @at). */
+static u8 kj_grp_mask(const struct kj_ent *e, int grp, s32 at)
+{
+	u8 m = 0;
+	for (int s = 0; s < 8; s++) {
+		u8 o = e->ord[s];
+		if (grp == 0 ? o == KJ_ORD_NEW : grp == 1 ? o == KJ_ORD_ALLOC : grp == 2 ? o == KJ_ORD_NONE || o == KJ_ORD_RECV :
+		    o == KJ_ORD_MOVE && e->lvl[s] == at)
+			m |= (u8)(1u << s);
+	}
+	return m;
+}
+
+/*
+ * One round of part 2 over @v[0..n): the groups of kshim_jnl_order (index blocks new in the round, what makes them part of their
+ * index, every other sector with those that received a moved key, then the sectors that lost one, a level at a time from the
+ * root down), a device flush before a group when anything was written before it (*written, carried over rounds).  @bm: per page
+ * the bitmap sectors part 1 and 4 write (NULL: none); the sectors of MFT records a page frees are left to part 3.
+ */
+static void kj_groups(struct block_device *b, struct kshim_jnl *j, struct kj_batch *w, struct kj_ent **v, struct kj_ent *list,
+		unsigned long n, const u8 *bm, int *written)
+{
+	s32 lv = 0;
+	/* @v[0..n), or (@v NULL) the @n entries of @list that follow each other: a stage round, walked without allocating */
+#define KJ_EACH(i, x) for (unsigned long i = 0, _go = 1; _go; _go = 0) \
+		for (struct kj_ent *_l = list, *x = NULL; i < n && ((x = v ? v[i] : _l), 1); i++, _l = v ? NULL : _l->next)
+	for (int grp = 0; !w->err; grp++) {
+		s32 at = 0;
+		int has = 0, found = 0;
+		if (grp >= 3) {
+			KJ_EACH(i, x)
+				for (int s = 0; s < 8; s++)
+					if (x->ord[s] == KJ_ORD_MOVE && (grp == 3 || x->lvl[s] > lv) && (!found || x->lvl[s] < at)) {
+						at = x->lvl[s];
+						found = 1;
+					}
+			if (!found)
+				break;
+		}
+		KJ_EACH(i, x) {
+			u8 o = bm ? bm[i] : 0, f = kj_freed_records(x) & ~o;
+			if (!has)
+				has = (kj_grp_mask(x, grp, at) & x->mask & ~f & ~o) != 0;
+		}
+		if (has && *written) {
+			if (kj_dev_flush(b))
+				w->err = -EIO;
+			if (j)
+				j->idx_ordered++;
+		}
+		if (has)
+			KJ_EACH(i, x) {
+				u8 o = bm ? bm[i] : 0, f = kj_freed_records(x) & ~o, m = kj_grp_mask(x, grp, at) & x->mask & ~f & ~o;
+				if (m && !w->err)
+					kj_apply_ent_m(w, x, m);
+			}
+		kj_batch_flush(w);
+		*written |= has;
+		if (grp >= 3)
+			lv = at;
+	}
+#undef KJ_EACH
 }
 
 /* kj_apply; @stop < @n (the fault injection of a checked build only): part 2 ends after @stop pages and nothing follows. */
-static int kj_apply_part(struct block_device *b, struct kj_ent **v, unsigned long n, unsigned long stop)
+static int kj_apply_ranges(struct block_device *b, struct kj_ent **v, unsigned long n, unsigned long stop, struct kj_ent *stg,
+		const struct kj_brange *bmr, int nbm, int (*prog)(void *, u32), void *pctx, u32 rdone, u32 rbase);
+
+/* The header says rounds 1..@round of the transaction's in-place pass are complete (struct kj_hdrx); not flushed here. */
+static int kj_hdr_progress(void *ctx, u32 round)
+{
+	struct kshim_jnl *j = ctx;
+	u64 dev;
+	j->hx.done = round;
+	j->hx.xcrc = kj_crc32(0, &j->hx, offsetof(struct kj_hdrx, xcrc));
+	memset(j->hdrpage, 0, KJ_PAGE);
+	memcpy(j->hdrpage, &j->chdr, sizeof(j->chdr));
+	memcpy(j->hdrpage + KJ_HDRX_OFF, &j->hx, sizeof(j->hx));
+	if (kj_page_dev(j->ext, j->next, KJ_HDR_PAGE, &dev) || kj_dev_write(j->bdev, dev, j->hdrpage, KJ_PAGE))
+		return -EIO;
+	return 0;
+}
+
+static int kj_apply_part(struct block_device *b, struct kj_ent **v, unsigned long n, unsigned long stop, struct kj_ent *stg)
+{
+	struct kshim_jnl *j = b->jnl;
+	int keep = j && j->hx_on && stg;
+	/*
+	 * A retry of this pass (kj_tx_apply, after a device error) starts after the last round the header records (they are on the
+	 * medium): never an older round over a newer one.
+	 */
+	return kj_apply_ranges(b, v, n, stop, stg, j ? j->bm : NULL, j ? j->nbm : 0, keep ? kj_hdr_progress : NULL, j,
+			       keep ? j->hx.done : 0, 0);
+}
+
+/*
+ * kj_apply_part with the bitmaps' places given (@nbm runs of @bmr; the replay at mount has no journal yet).  Stage rounds 1..
+ * @rdone of @stg are on the medium already and are skipped; @prog(@pctx, @rbase + round) after each other round is flushed, to
+ * record it in the header (the replay's rounds are numbered after the ones its header recorded: @rbase).
+ */
+static int kj_apply_ranges(struct block_device *b, struct kj_ent **v, unsigned long n, unsigned long stop, struct kj_ent *stg,
+		const struct kj_brange *bmr, int nbm, int (*prog)(void *, u32), void *pctx, u32 rdone, u32 rbase)
 {
 	struct kshim_jnl *j = b->jnl;
 	struct kj_batch w;
 	unsigned long late = 0, set = 0, clear = 0;
 	u8 *bm = NULL, *fin = NULL, *tmp = NULL;
 	kj_batch_init(&w, b, n);
-	if (j && j->nbm > 0 && n) {
+	if (nbm > 0 && n) {
 		bm = kzalloc(2 * n, GFP_NOFS);
 		tmp = kmalloc(KJ_PAGE, GFP_NOFS);
 		if (!bm || !tmp) {
@@ -1212,7 +2064,7 @@ static int kj_apply_part(struct block_device *b, struct kj_ent **v, unsigned lon
 	if (bm) {
 		/* Part 1: bm[i] the bitmap sectors of the page, fin[i] those whose bits the transaction clears (part 4). */
 		for (unsigned long i = 0; i < n && !w.err; i++) {
-			u8 m = kj_bm_mask(j, v[i]->blk) & v[i]->mask, up = 0;
+			u8 m = kj_bm_mask(bmr, nbm, v[i]->blk) & v[i]->mask, up = 0;
 			if (!m)
 				continue;
 			if (kj_dev_read(b, v[i]->blk * KJ_PAGE, tmp, KJ_PAGE))
@@ -1248,14 +2100,50 @@ static int kj_apply_part(struct block_device *b, struct kj_ent **v, unsigned lon
 		if (set && !w.err && kj_dev_flush(b))
 			w.err = -EIO;
 	}
-	/* Part 2 */
-	for (unsigned long i = 0; i < stop && !w.err; i++) {
-		u8 o = bm ? bm[i] : 0, f = kj_freed_records(v[i]) & ~o;
-		late += f != 0;
-		if (v[i]->mask & ~f & ~o)
-			kj_apply_ent_m(&w, v[i], v[i]->mask & ~f & ~o);
+	/*
+	 * Part 2.  First the stages, one round each in the order they were taken: the images of index pages between two index
+	 * operations of one directory that one round cannot order together (a key moved down, kshim_jnl_order_state).  Then the pages
+	 * themselves.  Each round in the groups of kshim_jnl_order; a device flush between two groups that both write something.  A
+	 * cut inside a round finds every earlier round complete: each index changes, round by round, by what one round can order.
+	 */
+	for (unsigned long i = 0; i < stop; i++)
+		late += (kj_freed_records(v[i]) & ~(bm ? bm[i] : 0)) != 0;
+	{
+		int written = 0;
+		u32 r = 0;
+		for (struct kj_ent *e = stg; e && !w.err;) {
+			struct kj_ent *first = e;
+			unsigned long k = 0;
+			u32 no = e->stage;
+			while (e && e->stage == no) {
+				k++;
+				e = e->next;
+			}
+			/* rounds already complete on the medium (a retry of this pass, the header's record) are not written again */
+			if (++r <= rdone)
+				continue;
+			kj_groups(b, j, &w, NULL, first, k, NULL, &written);
+			/*
+			 * The round is complete on the medium before the header says so (struct kj_hdrx), and that before the next
+			 * round writes (its first group flushes first): a replay or a retry resumes after it, never over a later round.
+			 */
+			if (prog && !w.err) {
+				if (kj_dev_flush(b) || prog(pctx, rbase + r))
+					w.err = -EIO;
+#if DBG
+				/* test only: the pass fails here once, after round 1 is complete and recorded (its retry resumes) */
+				if (!w.err && j && pctx == j && r == 1 && kshim_jnl_retry_fault &&
+				    ++kj_retry_n % kshim_jnl_retry_fault == 0) {
+					kj_dev_flush(b);
+					printk(KERN_ERR "journal: in-place pass failure injected after stage round 1 of seq %llu (the retry resumes)\n",
+					       (unsigned long long)j->seq);
+					w.err = -EIO;
+				}
+#endif
+			}
+		}
+		kj_groups(b, j, &w, v, NULL, stop, bm, &written);
 	}
-	kj_batch_flush(&w);
 	if (stop < n)
 		late = clear = 0;
 	/* Part 3 */
@@ -1286,18 +2174,153 @@ static int kj_apply_part(struct block_device *b, struct kj_ent **v, unsigned lon
 	return w.err;
 }
 
+struct kj_rp {
+	unsigned long n, cap;
+	struct kj_ent **v;	/* in descriptor order: ascending blocks */
+	struct kj_ent *stg, **stail;	/* the stages of the rounds still to do, in order (kshim_jnl_rp_add_stage) */
+};
+
+int kshim_jnl_rp_add_stage(struct kj_rp *rp, const struct kj_sdesc *sd, const void *page)
+{
+	struct kj_ent *e = kzalloc(sizeof(*e), GFP_KERNEL);
+	struct kj_desc d = { .blk = sd->blk, .mask = sd->mask, .grp = { sd->grp[0], sd->grp[1] }, .lvl = sd->lvl };
+	if (e)
+		e->data = kmalloc(KJ_PAGE, GFP_KERNEL);
+	if (!e || !e->data) {
+		kfree(e);
+		return -ENOMEM;
+	}
+	memcpy(e->data, page, KJ_PAGE);
+	e->blk = sd->blk;
+	e->mask = sd->mask;
+	kj_desc_classes(e, &d);
+	e->stage = sd->round;
+	if (!rp->stail)
+		rp->stail = &rp->stg;
+	*rp->stail = e;
+	rp->stail = &e->next;
+	return 0;
+}
+
+struct kj_rp *kshim_jnl_rp_begin(u32 npages)
+{
+	struct kj_rp *rp = kzalloc(sizeof(*rp), GFP_KERNEL);
+	if (rp)
+		rp->v = kmalloc_array(npages ? npages : 1, sizeof(*rp->v), GFP_KERNEL);
+	if (rp && !rp->v) {
+		kfree(rp);
+		rp = NULL;
+	}
+	if (rp)
+		rp->cap = npages;
+	return rp;
+}
+
+int kshim_jnl_rp_add(struct kj_rp *rp, const struct kj_desc *d, const void *page)
+{
+	struct kj_ent *e;
+	if (rp->n >= rp->cap)
+		return -EINVAL;
+	e = kzalloc(sizeof(*e), GFP_KERNEL);
+	if (e)
+		e->data = kmalloc(KJ_PAGE, GFP_KERNEL);
+	if (!e || !e->data) {
+		kfree(e);
+		return -ENOMEM;
+	}
+	memcpy(e->data, page, KJ_PAGE);
+	e->blk = d->blk;
+	e->mask = d->mask;
+	kj_desc_classes(e, d);
+	rp->v[rp->n++] = e;
+	return 0;
+}
+
+const void *kshim_jnl_rp_page(struct kj_rp *rp, u64 blk, u8 *mask)
+{
+	unsigned long lo = 0, hi = rp->n;
+	while (lo < hi) {
+		unsigned long mid = lo + (hi - lo) / 2;
+		if (rp->v[mid]->blk == blk) {
+			*mask = rp->v[mid]->mask;
+			return rp->v[mid]->data;
+		}
+		if (rp->v[mid]->blk < blk)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return NULL;
+}
+
+int kshim_jnl_rp_apply(struct block_device *b, struct kj_rp *rp, const struct kj_brange *bm, int nbm,
+		int (*prog)(void *, u32), void *pctx, u32 rbase)
+{
+	for (unsigned long i = 1; i < rp->n; i++)
+		if (rp->v[i]->blk <= rp->v[i - 1]->blk)
+			return -EINVAL;	/* not written by a driver's commit (every one sorts its pages): the caller refuses it */
+	return kj_apply_ranges(b, rp->v, rp->n, rp->n, rp->stg, bm, nbm < 0 ? 0 : nbm, rp->stg ? prog : NULL, pctx, 0, rbase);
+}
+
+void kshim_jnl_rp_drop_stages(struct kj_rp *rp)
+{
+	kj_free_list(&rp->stg);
+	rp->stail = NULL;
+}
+
+void kshim_jnl_rp_free(struct kj_rp *rp)
+{
+	if (!rp)
+		return;
+	for (unsigned long i = 0; i < rp->n; i++) {
+		kfree(rp->v[i]->data);
+		kfree(rp->v[i]);
+	}
+	kj_free_list(&rp->stg);
+	kfree(rp->v);
+	kfree(rp);
+}
+
 /* In place without allocating (the out-of-memory fallbacks), in bucket order; freed MFT records after a flush as in kj_apply. */
 static int kj_apply_h(struct block_device *b, struct kj_ent **hash)
 {
 	struct kj_batch w = { .b = b };
-	int late = 0;
-	for (int i = 0; i < KJ_BUCKETS && !w.err; i++)
-		for (struct kj_ent *e = hash[i]; e && !w.err; e = e->next) {
-			u8 f = kj_freed_records(e);
-			late |= f != 0;
-			if (e->mask & ~f)
-				kj_apply_ent_m(&w, e, e->mask & ~f);
-		}
+	int late = 0, written = 0;
+	s32 lv = 0;
+	/*
+	 * Part 2 in the groups of kshim_jnl_order, as kj_apply (new index blocks, the rest, moved-key losers by level).  Stages are
+	 * not written here: only the live overlay of a degraded volume has them (kj_apply_buckets, order_unsafe counts it).
+	 */
+	for (int grp = 0; !w.err; grp++) {
+		s32 at = 0;
+		int has = 0, found = 0;
+		for (int i = 0; i < KJ_BUCKETS; i++)
+			for (struct kj_ent *e = hash[i]; e; e = e->next) {
+				for (int s = 0; grp >= 3 && s < 8; s++)
+					if (e->ord[s] == KJ_ORD_MOVE && (grp == 3 || e->lvl[s] > lv) && (!found || e->lvl[s] < at)) {
+						at = e->lvl[s];
+						found = 1;
+					}
+				if (grp == 0)
+					late |= kj_freed_records(e) != 0;
+			}
+		if (grp >= 3 && !found)
+			break;
+		for (int i = 0; i < KJ_BUCKETS && !has; i++)
+			for (struct kj_ent *e = hash[i]; e && !has; e = e->next)
+				has = (kj_grp_mask(e, grp, at) & e->mask & ~kj_freed_records(e)) != 0;
+		if (has && written && kj_dev_flush(b))
+			w.err = -EIO;
+		for (int i = 0; i < KJ_BUCKETS && !w.err && has; i++)
+			for (struct kj_ent *e = hash[i]; e && !w.err; e = e->next) {
+				u8 m = kj_grp_mask(e, grp, at) & e->mask & ~kj_freed_records(e);
+				if (m)
+					kj_apply_ent_m(&w, e, m);
+			}
+		written |= has;
+		if (grp >= 3)
+			lv = at;
+	}
 	if (late && !w.err) {
 		if (kj_dev_flush(b))
 			w.err = -EIO;
@@ -1365,9 +2388,9 @@ static void kj_fault_at(struct block_device *b, struct kshim_jnl *j, unsigned lo
 	if (!kshim_jnl_fault || j->commits + 1 < kshim_jnl_fault || n < 2 || kshim_jnl_fault_stage != stage)
 		return;
 	if (stage == 0)
-		kj_apply_part(b, v, n, n / 2);	/* half way: the bits it sets, then half of the other pages */
+		kj_apply_part(b, v, n, n / 2, NULL);	/* half way: the bits it sets, then half of the other pages */
 	else if (stage == 3)
-		kj_apply(b, v, n);
+		kj_apply(b, v, n, NULL);
 	kj_dev_flush(b);
 	printk(KERN_ERR "journal: fault injected in commit %lu seq %llu stage %lu: %lu of %lu pages in place\n",
 	       j->commits + 1, (unsigned long long)j->seq, stage, stage == 0 ? n / 2 : stage == 3 ? n : 0, n);
@@ -1395,12 +2418,100 @@ static void kj_stall(void)
  * A retained transaction (the top of this file) runs only the first half, into the slot area @base, and its pages go in place
  * with the next checkpoint (kj_checkpoint, which is kj_tx_apply for the retained pages).
  */
+/*
+ * The stages @stg of a transaction that is not retained into the slots after its own @used ones (struct kj_hdrx): stage
+ * descriptor pages, then the stage pages, round after round.  Sets j->hx (the COMMITTED header carries it).  0, also when there
+ * are none or the transaction is retained (@base: never has stages); -ENOMEM / -ENOSPC when they cannot go into the journal
+ * (no memory, or more than fits: kshim_jnl_seal and kshim_jnl_commit count them first, kj_stage_need, so not reached):
+ * the commit fails before its header (nothing committed, the overlay stays for the next attempt) rather than committing a
+ * transaction whose replay could not resume its stages.
+ */
+/*
+ * The slots the stages of the period take in a transaction that is not retained (kj_stage_slots): the commit counts them when it
+ * decides whether the transaction fits the journal, so that kj_stage_slots never finds them too many.
+ */
+static unsigned long kj_stage_need(struct kshim_jnl *j)
+{
+	unsigned long ns = 0;
+	for (struct kj_ent *e = j->stg; e; e = e->next)
+		ns++;
+	return ns + (ns + KJ_SDESC_PER_PAGE - 1) / KJ_SDESC_PER_PAGE;
+}
+
+static int kj_stage_slots(struct block_device *b, struct kshim_jnl *j, struct kj_batch *w, struct kj_ent *stg, u64 base,
+		unsigned long used)
+{
+	unsigned long ns = 0, nsd, k = 0;
+	struct kj_sdesc *sd;
+	u32 crc = 0, round = 0, last = 0;
+	j->hx_on = 0;
+	memset(&j->hx, 0, sizeof(j->hx));
+	if (!stg || base)
+		return 0;
+	for (struct kj_ent *e = stg; e; e = e->next)
+		ns++;
+	nsd = (ns + KJ_SDESC_PER_PAGE - 1) / KJ_SDESC_PER_PAGE;
+	if (used + nsd + ns > j->capacity) {
+		j->stage_unkept++;
+		KJ_UNREACHED("stages that do not fit the journal");
+		return -ENOSPC;
+	}
+	sd = (struct kj_sdesc *)j->sdbuf;	/* kj_batch_add copies each page (or writes it at once): one buffer serves all */
+	for (unsigned long p = 0, q0 = 0; p < nsd && !w->err; p++) {
+		u64 dev;
+		struct kj_ent *e = stg;
+		for (unsigned long x = 0; x < q0; x++)
+			e = e->next;
+		memset(sd, 0, KJ_PAGE);
+		for (unsigned long q = 0; q < KJ_SDESC_PER_PAGE && k < ns; q++, k++, q0++, e = e->next) {
+			struct kj_desc dd;
+			if (!k || e->stage != last)
+				round++;
+			last = e->stage;
+			kj_desc_order(&dd, e);
+			sd[q].blk = e->blk;
+			sd[q].crc = kj_crc32(0, e->data, KJ_PAGE);
+			sd[q].mask = e->mask;
+			sd[q].grp[0] = dd.grp[0];
+			sd[q].grp[1] = dd.grp[1];
+			sd[q].lvl = dd.lvl;
+			sd[q].round = round;
+		}
+		crc = kj_crc32(crc, sd, KJ_PAGE);
+		if (kj_page_dev(j->ext, j->next, kj_slot_page(used + p), &dev))
+			w->err = -EIO;
+		else
+			kj_batch_add(w, dev, sd, KJ_PAGE);
+	}
+	k = 0;
+	for (struct kj_ent *e = stg; e && !w->err; e = e->next, k++) {
+		u64 dev;
+		crc = kj_crc32(crc, e->data, KJ_PAGE);
+		if (kj_page_dev(j->ext, j->next, kj_slot_page(used + nsd + k), &dev))
+			w->err = -EIO;
+		else
+			kj_batch_add(w, dev, e->data, KJ_PAGE);
+	}
+	if (w->err)
+		return 0;	/* the slot writes failed: the commit fails with that error */
+	memcpy(j->hx.magic, KJ_HDRX_MAGIC, 8);
+	j->hx.nsdesc = (u32)nsd;
+	j->hx.nspages = (u32)ns;
+	j->hx.nrounds = round;
+	j->hx.scrc = crc;
+	j->hx_on = 1;
+	if (used + nsd + ns > j->hwm)
+		j->hwm = used + nsd + ns;
+	return 0;
+}
+
 static int kj_tx_commit(struct block_device *b, struct kshim_jnl *j, struct kj_ent **v, unsigned long n,
-		unsigned long ndesc, u16 usn_new, u64 base)
+		unsigned long ndesc, u16 usn_new, u64 base, struct kj_ent *stg)
 {
 	struct kj_desc *d;
 	u32 crc = 0;
 	int err = 0, slot_fua = 0;
+	j->hx_on = 0;
 	d = kmalloc(KJ_PAGE, GFP_NOFS);
 	if (!d)
 		return -ENOMEM;
@@ -1423,6 +2534,7 @@ static int kj_tx_commit(struct block_device *b, struct kshim_jnl *j, struct kj_e
 				d[q].blk = e->blk;
 				d[q].mask = e->mask;
 				d[q].crc = kj_crc32(0, e->data, KJ_PAGE);
+				kj_desc_order(&d[q], e);
 			}
 			crc = kj_crc32(crc, d, KJ_PAGE);
 			if (kj_page_dev(j->ext, j->next, kj_slot_page(base + p), &dev))
@@ -1437,6 +2549,11 @@ static int kj_tx_commit(struct block_device *b, struct kshim_jnl *j, struct kj_e
 				w.err = -EIO;
 			else
 				kj_batch_add(&w, dev, v[i]->data, KJ_PAGE);
+		}
+		if (!w.err) {
+			int se = kj_stage_slots(b, j, &w, stg, base, ndesc + n);
+			if (se)
+				w.err = se;
 		}
 		kj_batch_flush(&w);
 		kfree(w.buf);
@@ -1487,8 +2604,9 @@ out:
 	return err;
 }
 
-/* In place, flush, ACTIVE header: the second half of the sequence (see kj_tx_commit). */
-static int kj_tx_apply(struct block_device *b, struct kshim_jnl *j, struct kj_ent **v, unsigned long n, u16 usn_new)
+/* In place, flush, ACTIVE header: the second half of the sequence (see kj_tx_commit).  @stg: the stages of these pages or NULL. */
+static int kj_tx_apply(struct block_device *b, struct kshim_jnl *j, struct kj_ent **v, unsigned long n, u16 usn_new,
+		struct kj_ent *stg)
 {
 	int err = 0;
 	kj_stall();
@@ -1497,7 +2615,7 @@ static int kj_tx_apply(struct block_device *b, struct kshim_jnl *j, struct kj_en
 #if DBG
 	if (j->apply_fault && n >= 2) {
 		j->apply_fault = 0;
-		kj_apply_part(b, v, n, n / 2);
+		kj_apply_part(b, v, n, n / 2, stg);
 		kj_dev_flush(b);
 		printk(KERN_ERR "journal: in-place write failure injected in seq %llu: %lu of %lu pages in place\n",
 		       (unsigned long long)j->seq, n / 2, n);
@@ -1505,7 +2623,7 @@ static int kj_tx_apply(struct block_device *b, struct kshim_jnl *j, struct kj_en
 	} else
 #endif
 	{
-		err = kj_apply(b, v, n);
+		err = kj_apply(b, v, n, stg);
 	}
 	if (!err && kj_dev_flush(b))
 		err = -EIO;
@@ -1513,7 +2631,7 @@ static int kj_tx_apply(struct block_device *b, struct kshim_jnl *j, struct kj_en
 		printk(KERN_WARNING "journal: the in-place pass of seq %llu failed %d, again in %u ms (%d of %d)\n",
 		       (unsigned long long)j->seq, err, KJ_RETRY_MS << try, try + 1, KJ_RETRY_MAX);
 		msleep(KJ_RETRY_MS << try);
-		err = kj_apply(b, v, n);
+		err = kj_apply(b, v, n, stg);
 		if (!err && kj_dev_flush(b))
 			err = -EIO;
 	}
@@ -1537,12 +2655,12 @@ static int kj_tx_apply(struct block_device *b, struct kshim_jnl *j, struct kj_en
 }
 
 static int kj_run_tx(struct block_device *b, struct kshim_jnl *j, struct kj_ent **v, unsigned long n,
-		unsigned long ndesc, u16 usn_new)
+		unsigned long ndesc, u16 usn_new, struct kj_ent *stg)
 {
 	int err;
 	j->cur_area = -1;	/* not retained: from slot 0, version KJ_VERSION */
-	err = kj_tx_commit(b, j, v, n, ndesc, usn_new, 0);
-	return err ? err : kj_tx_apply(b, j, v, n, usn_new);
+	err = kj_tx_commit(b, j, v, n, ndesc, usn_new, 0, stg);
+	return err ? err : kj_tx_apply(b, j, v, n, usn_new, stg);
 }
 
 /*
@@ -1565,7 +2683,7 @@ static int kj_ckpt_io(struct kshim_jnl *j)
 			for (struct kj_ent *e = j->rhash[i]; e; e = e->next)
 				v[k++] = e;
 		kj_sort(v, tmp, n);
-		err = kj_tx_apply(b, j, v, n, j->rusn_new);
+		err = kj_tx_apply(b, j, v, n, j->rusn_new, NULL);	/* never classes or stages (kshim_jnl_seal) */
 	} else {
 		/* No memory for the sorted list: the same writes in bucket order, without allocating. */
 		err = kj_apply_h(b, j->rhash);
@@ -1623,8 +2741,10 @@ int kshim_jnl_commit(struct block_device *b, u64 aux)
 	if (j && j->failed)
 		return -EIO;
 	if (!j || (!j->npages && !j->degraded)) {
-		if (j)
+		if (j) {
 			j->aux_done = aux;
+			kj_drop_all(j);	/* the period ends: stages of pages that did not change after all, hints */
+		}
 		return 0;	/* nothing written: the caller flushes the device itself */
 	}
 	n = j->npages;
@@ -1647,6 +2767,8 @@ int kshim_jnl_commit(struct block_device *b, u64 aux)
 			if (err)
 				goto out;	/* nothing went in place: the overlay stays for the next attempt */
 			j->degraded = 1;	/* until the whole overlay is in place */
+			if (j->stg)
+				j->order_unsafe++;
 			err = kj_apply_buckets(b, j);
 			if (!err && kj_dev_flush(b))
 				err = -EIO;
@@ -1663,8 +2785,12 @@ int kshim_jnl_commit(struct block_device *b, u64 aux)
 				v[k++] = e;
 		kj_sort(v, tmp, n);
 	}
-	if (j->degraded || ndesc + n > j->capacity) {
-		/* Does not fit (or the overlay failed): in place under an UNJOURNALED header. */
+	if (j->degraded || ndesc + n + kj_stage_need(j) > j->capacity) {
+		/*
+		 * Does not fit with its stages (or the overlay failed): in place under an UNJOURNALED header, in the order of its
+		 * stages.  The room rules of the index operations count what a commit holds (kj_will_hold), so a period with stages
+		 * gets here only through one operation larger than a quarter of the journal.
+		 */
 		if (j->strict && !j->degraded) {
 			j->refused = 1;
 			printk(KERN_ERR "journal: %lu pages do not fit (%llu slots): refused during a resize\n",
@@ -1681,7 +2807,7 @@ int kshim_jnl_commit(struct block_device *b, u64 aux)
 		if (err)
 			goto out;
 		j->degraded = 1;
-		err = kj_apply(b, v, n);
+		err = kj_apply(b, v, n, j->stg);
 		if (!err && kj_dev_flush(b))
 			err = -EIO;
 		if (!err)
@@ -1693,7 +2819,7 @@ int kshim_jnl_commit(struct block_device *b, u64 aux)
 		goto done;
 	}
 	j->hdr_tried = 0;
-	err = kj_run_tx(b, j, v, n, ndesc, usn_new);
+	err = kj_run_tx(b, j, v, n, ndesc, usn_new, j->stg);
 done:
 	if (!err) {
 		j->commits++;
@@ -1723,7 +2849,7 @@ int kshim_jnl_seal(struct block_device *b, u64 aux, int retain_ok)
 	struct kshim_jnl *j = b->jnl;
 	struct kj_ent **v, **tmp;
 	unsigned long n, k = 0, total, extra = 0;
-	int retain, ckpt = 0;
+	int retain, ckpt = 0, order;
 	if (!j)
 		return 0;
 	if (j->failed)
@@ -1740,11 +2866,17 @@ int kshim_jnl_seal(struct block_device *b, u64 aux, int retain_ok)
 		/* Retained pages are durable: all there is to commit is committed.  Their frees count when they are in place. */
 		if (!j->rnpages)
 			j->aux_done = aux;
+		kj_drop_all(j);	/* nothing live: the period's hints and stages (of pages that did not change after all) go */
 		return 0;
 	}
 	n = j->npages;
 	if (j->degraded || j->strict)
 		return -ENOSYS;
+	/*
+	 * Pages with index-order classes or stages go in place with this transaction: retained, they would be merged with the next
+	 * period's (one pass for two periods: the order holds only within one, kj_ord_merge_s).
+	 */
+	order = kj_has_order(j);
 	if (j->rnpages) {
 		/*
 		 * The transaction carries the retained pages too (each page once).  When the caller does not wait for durability
@@ -1756,7 +2888,7 @@ int kshim_jnl_seal(struct block_device *b, u64 aux, int retain_ok)
 				if (!kj_find_in(j->rhash, e->blk))
 					extra++;
 		total = j->rnpages + extra;
-		if (retain_ok && total <= KJ_RET_MAX) {
+		if (retain_ok && total <= KJ_RET_MAX && !order) {
 			retain = 1;
 		} else {
 			retain = 0;
@@ -1765,9 +2897,9 @@ int kshim_jnl_seal(struct block_device *b, u64 aux, int retain_ok)
 		}
 	} else {
 		total = n;
-		retain = retain_ok && j->ret_ok && n <= KJ_RET_MAX;
+		retain = retain_ok && j->ret_ok && n <= KJ_RET_MAX && !order;
 	}
-	if (!retain && (total + (total + KJ_DESC_PER_PAGE - 1) / KJ_DESC_PER_PAGE) > j->capacity)
+	if (!retain && (total + (total + KJ_DESC_PER_PAGE - 1) / KJ_DESC_PER_PAGE + kj_stage_need(j)) > j->capacity)
 		return -ENOSYS;
 	v = kmalloc_array(total, sizeof(*v), GFP_NOFS);
 	tmp = kmalloc_array(total, sizeof(*v), GFP_NOFS);
@@ -1793,6 +2925,7 @@ int kshim_jnl_seal(struct block_device *b, u64 aux, int retain_ok)
 					if (e->mask & (1u << s))
 						memcpy(c->data + s * KJ_SECT, e->data + s * KJ_SECT, KJ_SECT);
 				c->mask |= e->mask;
+				kj_ord_merge(c, e);
 				kfree(e->data);
 				kfree(e);
 			} else {
@@ -1809,6 +2942,11 @@ int kshim_jnl_seal(struct block_device *b, u64 aux, int retain_ok)
 	/* What $Volume's number is once this transaction is in place (from the sealed pages, which hold everything not in place). */
 	j->susn_new = kj_vol_usn_ent(j, kj_find_in(j->shash, j->vol_rec_off / KJ_PAGE));
 	j->npages = 0;
+	j->sstg = j->stg;
+	j->stg = NULL;
+	j->nstg = 0;
+	j->nstg_pages = 0;
+	kj_period_end(j);
 	j->sv = v;
 	j->stmp = tmp;
 	j->saux = aux;
@@ -1873,6 +3011,7 @@ int kshim_jnl_slots_start(struct block_device *b)
 			d[q].blk = e->blk;
 			d[q].mask = e->mask;
 			d[q].crc = kj_crc32(0, e->data, KJ_PAGE);
+			kj_desc_order(&d[q], e);
 		}
 		crc = kj_crc32(crc, d, KJ_PAGE);
 	}
@@ -1962,7 +3101,7 @@ int kshim_jnl_io(struct block_device *b)
 	} else if (j->sretain) {
 		/* Durable in a slot area; the pages stay in memory as the retained transaction (kj_reap) until a checkpoint. */
 		j->cur_area = j->sarea;
-		err = kj_tx_commit(b, j, j->sv, n, ndesc, j->susn_new, KJ_AREA_BASE + (u64)j->sarea * KJ_AREA_SLOTS);
+		err = kj_tx_commit(b, j, j->sv, n, ndesc, j->susn_new, KJ_AREA_BASE + (u64)j->sarea * KJ_AREA_SLOTS, NULL);
 		if (err && j->hdr_tried && j->rnpages) {
 			/*
 			 * The header may be on the medium and names this area: a retry into the other area would overwrite the
@@ -1976,7 +3115,7 @@ int kshim_jnl_io(struct block_device *b)
 			       "no further writes until the next mount, which replays it\n", (unsigned long long)j->seq);
 		}
 	} else {
-		err = kj_run_tx(b, j, j->sv, n, ndesc, j->susn_new);
+		err = kj_run_tx(b, j, j->sv, n, ndesc, j->susn_new, j->sstg);
 	}
 	if (err)
 		printk(KERN_ERR "journal: commit of %lu pages failed %d\n", n, err);
@@ -2018,9 +3157,12 @@ void kshim_jnl_report(struct block_device *b)
 	struct kshim_jnl *j = b->jnl;
 	if (!j)
 		return;
-	printk(KERN_WARNING "journal: %lu commits, %lu pages, largest %lu, %lu in-place fallbacks (%lu overflowed the journal), %lu dropped, seq %llu, pending %lu, %lu unlocked commits, %lu retained, %lu checkpoints, %lu in-place passes ordered around bitmaps (%d bitmap runs)\n",
+	printk(KERN_WARNING "journal: index order: %lu moves down shared a stage with the ones before them\n", j->downs_joined);
+	printk(KERN_WARNING "journal: %lu commits, %lu pages, largest %lu, %lu in-place fallbacks (%lu overflowed the journal), %lu dropped, seq %llu, pending %lu, %lu unlocked commits, %lu retained, %lu checkpoints, %lu in-place passes ordered around bitmaps (%d bitmap runs), %lu flushes ordering index moves (%lu hints pending), %lu stages (%lu pages; refused: %lu with a sector without an image, %lu for room; %lu taken past the room rule in a half-done operation; %lu commits refused whose stages could not go into the journal), %lu index changes outside the order\n",
 	       j->commits, j->committed_pages, j->max_tx, j->fallbacks, j->overflows, j->dropped, (unsigned long long)j->seq,
-	       j->npages + j->snpages + j->rnpages, j->unlocked_commits, j->retained_commits, j->checkpoints, j->bm_ordered, j->nbm);
+	       j->npages + j->snpages + j->rnpages, j->unlocked_commits, j->retained_commits, j->checkpoints, j->bm_ordered, j->nbm,
+	       j->idx_ordered, j->nhints, j->stages, j->stage_pages, j->stage_miss, j->stage_room, j->stage_late, j->stage_unkept,
+	       j->order_unsafe);
 #if DBG
 	printk(KERN_WARNING "journal: unlocked journal I/O about %lu ms in total\n", j->io_us / 1000);
 #endif

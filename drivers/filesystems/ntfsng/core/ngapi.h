@@ -172,6 +172,9 @@ void ngc_set_journal_stall(unsigned long ms);
 /* Test only: the next n writes of a COMMITTED header, from commit number "after" on, report a failure after they reached the
  * medium (the retry of the header write). */
 void ngc_set_journal_hdr_fail(unsigned long n, unsigned long after);
+/* Test only (JournalStageRefuse, JournalRetryFault, read at each mount): every Nth stage refused for room; every Nth in-place pass
+ * with stages failing once after its first round.  0 = off. */
+void ngc_set_journal_order_test(unsigned long stage_refuse, unsigned long retry_fault);
 /* Test only: report every every'th unlocked write (ngc_dio_end) as "mapping changed", to run the glue's write-again path; 0 = off. */
 void ngc_set_dio_fault(unsigned long every);
 extern unsigned long ngc_dio_forced;

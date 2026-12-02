@@ -18,6 +18,7 @@
 #include "index.h"
 #include "ntfs.h"
 #include "attrlist.h"
+#include <kshim_jnl.h>
 
 /*
  * ntfs_index_entry_inconsistent - Check the consistency of an index entry
@@ -239,6 +240,9 @@ void ntfs_index_ctx_reinit(struct ntfs_index_context *icx)
 		.idx_ni = icx->idx_ni,
 		.name = icx->name,
 		.name_len = icx->name_len,
+		.in_takeout = icx->in_takeout,
+		.may_retry = icx->may_retry,
+		.presplits = icx->presplits,
 	};
 }
 
@@ -614,6 +618,443 @@ static struct index_root *ntfs_ir_lookup2(struct ntfs_inode *ni, __le16 *name, u
 	if (ir)
 		ntfs_attr_put_search_ctx(ctx);
 	return ir;
+}
+
+/* The device offset of byte @pos of @ni's attribute data (its run list mapped as needed), or -1. */
+static s64 ntfs_index_dev(struct ntfs_volume *vol, struct ntfs_inode *ni, u64 pos)
+{
+	s64 lcn;
+
+	down_read(&ni->runlist.lock);
+	lcn = ntfs_attr_vcn_to_lcn_nolock(ni, (s64)(pos >> vol->cluster_size_bits), false);
+	up_read(&ni->runlist.lock);
+	if (lcn < 0)
+		return -1;
+	return ((s64)lcn << vol->cluster_size_bits) + (s64)(pos & vol->cluster_size_mask);
+}
+
+/*
+ * The indexes whose moves the in-place pass orders: the ones a reader without our replay must read whole to start the machine or
+ * mount the volume - the root directory ($I30 of record 5: the boot sector looks the loader up there; another system's mount
+ * starts there), $Extend ($I30 of record 11) and the indexes of its files ($ObjId's $O, $Reparse's $R, $Quota's $O and $Q: every
+ * index that is not $I30 except $Secure's).  Every other index is written as main writes it: in the transaction's final group,
+ * with no class, no stage and no room rule; after a cut and another system's session the repair at our next mount covers it.
+ */
+static bool ntfs_index_ordered(struct ntfs_index_context *icx)
+{
+	u64 no = icx->idx_ni->mft_no;
+	bool i30 = icx->name_len == 4 && !memcmp(icx->name, I30, 4 * sizeof(__le16));
+
+	if (i30)
+		return no == FILE_root || no == FILE_Extend;
+	return no != FILE_Secure;
+}
+
+#define NTFS_INDEX_RECORDS 40
+static int ntfs_index_records(struct ntfs_index_context *icx, struct ntfs_inode **out, int max);
+static struct inode *ntfs_index_list(struct ntfs_inode *base);
+
+/*
+ * Tells the journal what an index change does to readers that do not replay it (kshim_jnl_order): @vcn an index block allocated
+ * now (KJ_ORD_NEW), or a node that loses a key which still exists elsewhere (KJ_ORD_MOVE) at tree level @lvl (the root 0, its
+ * children 1, ...).  @vcn VCN_INDEX_ROOT_PARENT: the MFT record that holds the index root (and the records it depends on).  The
+ * hint entries were reserved before the operation changed anything (ntfs_index_begin); a page without a run list is not hinted
+ * (a block not allocated on the medium: nothing reads it).
+ */
+static void ntfs_index_order(struct ntfs_index_context *icx, s64 vcn, int ord, int lvl)
+{
+	struct ntfs_volume *vol = icx->idx_ni->vol;
+	struct block_device *b = vol->sb->s_bdev;
+	u32 dir = (u32)icx->idx_ni->mft_no;
+
+	if (!b->jnl || !ntfs_index_ordered(icx))
+		return;
+	if (vcn == VCN_INDEX_ROOT_PARENT) {
+		struct ntfs_inode *recs[NTFS_INDEX_RECORDS];
+		int nr = ntfs_index_records(icx, recs, NTFS_INDEX_RECORDS);
+		struct inode *lvi;
+
+		/* The record that holds the root, and the records it depends on (attribute list, $MFT): the same class. */
+		for (int k = 0; k < nr; k++) {
+			s64 dev = ntfs_index_dev(vol, NTFS_I(vol->mft_ino), (u64)recs[k]->mft_no << vol->mft_record_size_bits);
+
+			if (dev >= 0)
+				kshim_jnl_order(b, (u64)dev, vol->mft_record_size, ord, lvl, dir);
+		}
+		/* A non-resident attribute list: its value's sectors (cluster by cluster), the same class. */
+		lvi = ntfs_index_list(icx->idx_ni);
+		if (lvi) {
+			u64 size = round_up((u64)i_size_read(lvi), 512);
+
+			for (u64 pos = 0; pos < size;) {
+				u32 n = min_t(u64, vol->cluster_size - (pos & vol->cluster_size_mask), size - pos);
+				s64 dev = ntfs_index_dev(vol, NTFS_I(lvi), pos);
+
+				if (dev >= 0)
+					kshim_jnl_order(b, (u64)dev, n, ord, lvl, dir);
+				pos += n;
+			}
+			iput(lvi);
+		}
+		return;
+	}
+	if (!icx->ia_ni)
+		return;
+	/* Cluster by cluster: a block of a small-cluster volume need not be contiguous. */
+	for (u32 o = 0; o < icx->block_size; o += min_t(u32, vol->cluster_size, icx->block_size)) {
+		s64 dev = ntfs_index_dev(vol, icx->ia_ni, ((u64)vcn << icx->vcn_size_bits) + o);
+
+		if (dev >= 0)
+			kshim_jnl_order(b, (u64)dev, min_t(u32, vol->cluster_size, icx->block_size), ord, lvl, dir);
+	}
+}
+
+/*
+ * Maps the whole run list of @vi's attribute data (ntfs_index_dev maps what a position needs): an attribute inode taken fresh
+ * (ntfs_attr_iget) has none mapped yet, and ntfs_index_rdev reads only what is mapped.
+ */
+static void ntfs_index_map(struct ntfs_volume *vol, struct inode *vi)
+{
+	u64 size = (u64)i_size_read(vi);
+
+	for (u64 pos = 0; pos < size; pos += vol->cluster_size)
+		ntfs_index_dev(vol, NTFS_I(vi), pos);
+}
+
+/* The byte of @ni's attribute data at device offset @dev (its run list as mapped now), or -1. */
+static s64 ntfs_index_rdev(struct ntfs_volume *vol, struct ntfs_inode *ni, u64 dev)
+{
+	struct runlist_element *rl;
+	s64 pos = -1;
+
+	down_read(&ni->runlist.lock);
+	for (rl = ni->runlist.rl; rl && rl->length; rl++) {
+		u64 start = (u64)rl->lcn << vol->cluster_size_bits;
+
+		if (rl->lcn < 0)
+			continue;
+		if (dev >= start && dev < start + ((u64)rl->length << vol->cluster_size_bits)) {
+			pos = ((s64)rl->vcn << vol->cluster_size_bits) + (s64)(dev - start);
+			break;
+		}
+	}
+	up_read(&ni->runlist.lock);
+	return pos;
+}
+
+/*
+ * The MFT records a write of the index root's record depends on for a reader that does not replay, besides the index itself: the
+ * record that holds the root, the directory's base record and every extension record its attribute list names (the list may
+ * have changed with the root's record: they must be on the medium with it).  Never $MFT's record 0: it stays in the final group
+ * with $MFTMirr and with what it names itself ($MFT's attribute list and extension records), as main writes them; classed with a
+ * directory it went out rounds ahead of its own attribute list (the second reviewer's EARLY-FINDING-9).  Up to @max inodes into
+ * @out; how many.  Each record gets the root record's class (ntfs_index_order) and an image in a stage (ntfs_index_stage).  A
+ * non-resident attribute list of the directory is not a record: ntfs_index_list adds it.
+ */
+static int ntfs_index_records(struct ntfs_index_context *icx, struct ntfs_inode **out, int max)
+{
+	struct ntfs_inode *base = icx->idx_ni, *root = NULL;
+	struct ntfs_attr_search_ctx *ctx = NULL;
+	int n = 0;
+
+	if (ntfs_ir_lookup(icx->idx_ni, icx->name, icx->name_len, &ctx)) {
+		root = ctx->ntfs_ino;
+		ntfs_attr_put_search_ctx(ctx);
+	}
+	if (root && n < max)
+		out[n++] = root;
+	if (base != root && n < max)
+		out[n++] = base;
+	for (int i = 0; base->nr_extents > 0 && i < base->nr_extents; i++)
+		if (base->ext.extent_ntfs_inos[i] != root && n < max)
+			out[n++] = base->ext.extent_ntfs_inos[i];
+	return n;
+}
+
+/*
+ * The directory's attribute list when it is non-resident (its value in clusters of its own, which the base record's list
+ * attribute describes): the attribute inode, referenced, or NULL.  Its clusters depend on the records as the records on it (a
+ * reader follows the list to the extension records): ntfs_index_order gives them the root record's class, ntfs_index_stage an
+ * image from the list's page cache (what its writeback writes).
+ */
+static struct inode *ntfs_index_list(struct ntfs_inode *base)
+{
+	struct inode *vi;
+
+	if (!NInoAttrList(base) || !NInoAttrListNonResident(base))
+		return NULL;
+	vi = ntfs_attr_iget(VFS_I(base), AT_ATTRIBUTE_LIST, AT_UNNAMED, 0);
+	if (IS_ERR(vi))
+		return NULL;
+	if (!NInoNonResident(NTFS_I(vi))) {
+		iput(vi);
+		return NULL;
+	}
+	return vi;
+}
+
+/*
+ * A stage of the in-place pass (kshim_jnl_stage_end): the sectors the journal holds index-order classes of this index for, as
+ * they are now, handed over to be written in place in their own round before what follows.  Only between two operations on the
+ * index (the B-tree whole).  Sources: the MFT records of ntfs_index_records (their in-memory copies, with the update sequence
+ * protection a write gives them), index blocks and pages of a non-resident index $BITMAP and of a non-resident attribute list
+ * of the directory (the page cache holds them as written).
+ * Every classed sector of the index gets its image, or there is no stage: 0, or -ENOMEM / -EIO and nothing changed (the caller
+ * refuses its operation before it changes anything).
+ */
+static int ntfs_index_stage(struct ntfs_index_context *icx)
+{
+	struct ntfs_volume *vol = icx->idx_ni->vol;
+	struct block_device *b = vol->sb->s_bdev;
+	u32 dir = (u32)icx->idx_ni->mft_no, rs = vol->mft_record_size;
+	struct ntfs_inode *recs[NTFS_INDEX_RECORDS];
+	s64 rdev[NTFS_INDEX_RECORDS];
+	u8 *rimg = NULL, sect[512];
+	struct inode *bmp_vi = NULL, *lst_vi = NULL;
+	struct ntfs_attr_search_ctx *ctx = NULL;
+	struct index_root *ir;
+	u64 *off = NULL;
+	u32 *len = NULL;
+	bool large = false;
+	int n, nr, ret = 0;
+
+	n = kshim_jnl_order_ranges(b, dir, NULL, NULL, 0);
+	off = kmalloc_array(n ? n : 1, sizeof(*off), GFP_NOFS);
+	len = kmalloc_array(n ? n : 1, sizeof(*len), GFP_NOFS);
+	nr = ntfs_index_records(icx, recs, NTFS_INDEX_RECORDS);
+	rimg = kmalloc_array(nr ? nr : 1, rs, GFP_NOFS);
+	if (!off || !len || !rimg) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	{
+		/* the first count is one per classed sector: room for every run */
+		int m = kshim_jnl_order_ranges(b, dir, off, len, n);
+
+		if (m > n) {
+			ret = -EIO;
+			goto out;
+		}
+		n = m;
+	}
+	for (int k = 0; k < nr; k++) {
+		struct mft_record *m = map_mft_record(recs[k]);
+
+		rdev[k] = -1;
+		if (IS_ERR(m))
+			continue;
+		memcpy(rimg + (size_t)k * rs, m, rs);
+		unmap_mft_record(recs[k]);
+		if (!pre_write_mst_fixup((struct ntfs_record *)(rimg + (size_t)k * rs), rs))
+			rdev[k] = ntfs_index_dev(vol, NTFS_I(vol->mft_ino), (u64)recs[k]->mft_no << vol->mft_record_size_bits);
+	}
+	ir = ntfs_ir_lookup(icx->idx_ni, icx->name, icx->name_len, &ctx);
+	if (ir) {
+		large = (ir->index.flags & NODE_MASK) == LARGE_INDEX;
+		ntfs_attr_put_search_ctx(ctx);
+	}
+	if (!icx->ia_ni && large)
+		icx->ia_ni = ntfs_ia_open(icx, icx->idx_ni);
+	bmp_vi = ntfs_attr_iget(VFS_I(icx->idx_ni), AT_BITMAP, icx->name, icx->name_len);
+	if (IS_ERR(bmp_vi) || !NInoNonResident(NTFS_I(bmp_vi))) {
+		if (!IS_ERR(bmp_vi))
+			iput(bmp_vi);
+		bmp_vi = NULL;
+	}
+	if (icx->ia_ni)
+		ntfs_index_map(vol, VFS_I(icx->ia_ni));
+	if (bmp_vi)
+		ntfs_index_map(vol, bmp_vi);
+	lst_vi = ntfs_index_list(icx->idx_ni);
+	if (lst_vi)
+		ntfs_index_map(vol, lst_vi);
+	for (int i = 0; i < n && !ret; i++)
+		for (u64 d = off[i]; d < off[i] + len[i] && !ret; d += 512) {
+			bool done = false;
+			s64 pos;
+
+			for (int k = 0; k < nr && !done; k++)
+				if (rdev[k] >= 0 && d >= (u64)rdev[k] && d < (u64)rdev[k] + rs) {
+					ret = kshim_jnl_stage_add(b, d, rimg + (size_t)k * rs + (d - (u64)rdev[k]), 512);
+					done = true;
+				}
+			if (done)
+				continue;
+			/*
+			 * A sector of another MFT record classed for this index earlier in the period (an extension record the root
+			 * left, freed since): its bytes as written, from $MFT's page cache (which holds records in their written form).
+			 */
+			pos = ntfs_index_rdev(vol, NTFS_I(vol->mft_ino), d);
+			if (pos >= 0) {
+				struct folio *f = read_mapping_folio(vol->mft_ino->i_mapping, (pgoff_t)(pos >> PAGE_SHIFT), NULL);
+
+				if (!IS_ERR(f)) {
+					u8 *addr = kmap_local_folio(f, 0);
+
+					memcpy(sect, addr + (pos & (PAGE_SIZE - 1)), 512);
+					kunmap_local(addr);
+					folio_put(f);
+					ret = kshim_jnl_stage_add(b, d, sect, 512);
+					continue;
+				}
+			}
+			pos = icx->ia_ni ? ntfs_index_rdev(vol, icx->ia_ni, d) : -1;
+			if (pos >= 0 && ntfs_inode_attr_pread(VFS_I(icx->ia_ni), pos, 512, sect) == 512) {
+				ret = kshim_jnl_stage_add(b, d, sect, 512);
+				continue;
+			}
+			pos = bmp_vi ? ntfs_index_rdev(vol, NTFS_I(bmp_vi), d) : -1;
+			if (pos >= 0) {
+				memset(sect, 0, sizeof(sect));
+				if (ntfs_inode_attr_pread(bmp_vi, pos, 512, sect) > 0) {
+					ret = kshim_jnl_stage_add(b, d, sect, 512);
+					continue;
+				}
+			}
+			pos = lst_vi ? ntfs_index_rdev(vol, NTFS_I(lst_vi), d) : -1;
+			if (pos >= 0) {
+				memset(sect, 0, sizeof(sect));
+				if (ntfs_inode_attr_pread(lst_vi, pos, 512, sect) > 0) {
+					ret = kshim_jnl_stage_add(b, d, sect, 512);
+					continue;
+				}
+			}
+			ret = -EIO;	/* a classed sector of no source this index knows: no stage */
+		}
+	if (bmp_vi)
+		iput(bmp_vi);
+	if (lst_vi)
+		iput(lst_vi);
+out:
+	if (!ret)
+		ret = kshim_jnl_stage_end(b, dir);
+	else
+		kshim_jnl_stage_abort(b);
+	kfree(rimg);
+	kfree(off);
+	kfree(len);
+	/* an operation that has changed something already is never refused (kshim_jnl_stage_fail): 0 then */
+	if (ret)
+		ret = kshim_jnl_stage_fail(b, ret);
+	/*
+	 * Room (-ENOSPC) or a sector without an image (-EIO): the core's namespace entry point ends the period and runs the operation
+	 * again (KJ_ESTAGE); no memory stays -ENOMEM.
+	 */
+	return ret == -ENOSPC || ret == -EIO ? KJ_ESTAGE : ret;
+}
+
+/*
+ * Before a structural change of the index (@down: one that moves a key down into a deeper page, ntfs_ih_takeout), before it
+ * changes anything: one round of the in-place pass orders, per index, any number of changes that move keys up or into new
+ * blocks, or one change that moves a key down (kshim_jnl.h).  When the journal's current stage of this index cannot take this
+ * change too, what it holds becomes a stage of its own first; the hint entries the change needs are reserved.  An error (no
+ * memory, a stage that could not be complete or would not fit the journal) and the caller refuses the operation: nothing changed.
+ * Inside a takeout (the index not whole) no stage can be taken: the takeout's receiving leaf is split beforehand
+ * (ntfs_index_rm_plan) so that this is not reached; a checked build stops there (kshim_jnl_order_unsafe).
+ */
+/*
+ * The classes (mask of 1 << KJ_ORD_*) the journal's current stage holds for page @vcn of the index (VCN_INDEX_ROOT_PARENT: the
+ * records of ntfs_index_records), or -1 when that cannot be said.
+ */
+static int ntfs_index_page_has(struct ntfs_index_context *icx, s64 vcn)
+{
+	struct ntfs_volume *vol = icx->idx_ni->vol;
+	struct block_device *b = vol->sb->s_bdev;
+	u32 dir = (u32)icx->idx_ni->mft_no;
+	int m = 0;
+
+	if (vcn == VCN_INDEX_ROOT_PARENT) {
+		struct ntfs_inode *recs[NTFS_INDEX_RECORDS];
+		int nr = ntfs_index_records(icx, recs, NTFS_INDEX_RECORDS);
+
+		for (int k = 0; k < nr; k++) {
+			s64 dev = ntfs_index_dev(vol, NTFS_I(vol->mft_ino), (u64)recs[k]->mft_no << vol->mft_record_size_bits);
+
+			if (dev < 0)
+				return -1;
+			m |= kshim_jnl_order_has(b, (u64)dev, vol->mft_record_size, dir);
+		}
+		return nr ? m : -1;
+	}
+	if (vcn < 0 || !icx->ia_ni)
+		return -1;
+	for (u32 o = 0; o < icx->block_size; o += min_t(u32, vol->cluster_size, icx->block_size)) {
+		s64 dev = ntfs_index_dev(vol, icx->ia_ni, ((u64)vcn << icx->vcn_size_bits) + o);
+
+		if (dev < 0)
+			return -1;
+		m |= kshim_jnl_order_has(b, (u64)dev, min_t(u32, vol->cluster_size, icx->block_size), dir);
+	}
+	return m;
+}
+
+/*
+ * May a removal (@down: it moves a key down into leaf @y; @l the leaf a successor moves up from, or -1) share the journal's current
+ * stage of this index?  Only when every class the stage holds for the index comes from removals (KJ_OS_UP clear: no split, no root
+ * move) and this one cannot close a cycle with them (ORDER-INVARIANT.md 5.3): the leaf it moves a key into is no loser in the stage
+ * (no KJ_ORD_MOVE on @y: it is written in group RECV, before every loser), and the leaf a successor leaves received nothing moving
+ * down (no KJ_ORD_RECV on @l: it would then be written with the losers at the leaves' level, after the node it received from).
+ * The node that gives (a key down, or receives a successor) needs no test: removals move keys down only into leaves, so a node
+ * receives only successors, from deeper pages, and is written at its own level, after its receivers and before its givers.
+ */
+static bool ntfs_index_rm_joins(struct ntfs_index_context *icx, int st, bool down, s64 y, s64 l)
+{
+	int my = 0, ml = 0;
+
+	if (st & KJ_OS_UP)
+		return false;
+	if (down) {
+		if (y < 0)
+			return false;
+		my = ntfs_index_page_has(icx, y);
+	} else if (l < 0) {
+		return false;
+	}
+	if (l >= 0)
+		ml = ntfs_index_page_has(icx, l);
+	if (my < 0 || ml < 0)
+		return false;
+	return !(my & (1 << KJ_ORD_MOVE)) && !(ml & (1 << KJ_ORD_RECV));
+}
+
+/*
+ * ntfs_index_begin for a removal (@removal: ntfs_index_rm; @y, @l as ntfs_index_rm_joins) or for a split / root move (@removal
+ * false, @down false: marks the stage as holding an up move, KJ_OS_UP, which a later move down cannot share).
+ */
+static int ntfs_index_begin_rm(struct ntfs_index_context *icx, bool down, bool removal, s64 y, s64 l)
+{
+	struct block_device *b = icx->idx_ni->vol->sb->s_bdev;
+	u32 dir = (u32)icx->idx_ni->mft_no;
+	int st, ret;
+
+	if (!b->jnl || !ntfs_index_ordered(icx))
+		return 0;
+	/* the records' and the attribute list's pages besides the index's own (ntfs_index_order) */
+	ret = kshim_jnl_order_reserve(b, 64 + 2 * max_t(int, icx->idx_ni->nr_extents, 0) + (icx->idx_ni->attr_list_size >> 12) + 2);
+	if (ret)
+		return ret;
+	st = kshim_jnl_order_state(b, dir);
+	if ((st & KJ_OS_DOWN) || (down && (st & KJ_OS_HINTS))) {
+		if (removal && ntfs_index_rm_joins(icx, st, down, y, l)) {
+			kshim_jnl_order_joined(b);
+		} else if (icx->in_takeout) {
+			kshim_jnl_order_unsafe(b);
+		} else {
+			ret = ntfs_index_stage(icx);
+			if (ret)
+				return ret;
+		}
+	}
+	if (down)
+		kshim_jnl_order_down(b, dir);
+	else if (!removal)
+		kshim_jnl_order_up(b, dir);
+	return 0;
+}
+
+static int ntfs_index_begin(struct ntfs_index_context *icx, bool down)
+{
+	return ntfs_index_begin_rm(icx, down, false, -1, -1);
 }
 
 static int ntfs_ir_move_to_base(struct ntfs_index_context *icx)
@@ -1048,7 +1489,8 @@ static int ntfs_ibm_add(struct ntfs_index_context *icx)
 	return 0;
 }
 
-static int ntfs_ibm_modify(struct ntfs_index_context *icx, s64 vcn, int set)
+/* @lvl >= 0 with !@set: the block freed sat at tree level @lvl and its keys moved elsewhere (ntfs_ibm_free). */
+static int ntfs_ibm_modify(struct ntfs_index_context *icx, s64 vcn, int set, int lvl)
 {
 	u8 byte;
 	u64 pos = ntfs_ibm_vcn_to_pos(icx, vcn);
@@ -1095,6 +1537,28 @@ static int ntfs_ibm_modify(struct ntfs_index_context *icx, s64 vcn, int set)
 		ntfs_error(icx->idx_ni->vol->sb, "Failed to write $Bitmap");
 		goto err;
 	}
+	/* A block marked in use in a non-resident index $BITMAP: that page goes after the block, before its parent (kshim_jnl_order). */
+	if (set && NInoNonResident(bmp_ni) && icx->idx_ni->vol->sb->s_bdev->jnl && ntfs_index_ordered(icx)) {
+		s64 dev = ntfs_index_dev(icx->idx_ni->vol, bmp_ni, bpos);
+
+		if (dev >= 0)
+			kshim_jnl_order(icx->idx_ni->vol->sb->s_bdev, (u64)dev, 1, KJ_ORD_ALLOC, 0, (u32)icx->idx_ni->mft_no);
+	}
+	/*
+	 * A block taken out of use whose last key moved elsewhere (a successor that moved up): a reader that scans the blocks in use
+	 * no longer sees the block, so the bit goes after the page that received the key, as a page that loses it (the $BITMAP page,
+	 * or the record that holds a resident one with the index root).
+	 */
+	if (!set && lvl >= 0 && icx->idx_ni->vol->sb->s_bdev->jnl && ntfs_index_ordered(icx)) {
+		if (NInoNonResident(bmp_ni)) {
+			s64 dev = ntfs_index_dev(icx->idx_ni->vol, bmp_ni, bpos);
+
+			if (dev >= 0)
+				kshim_jnl_order(icx->idx_ni->vol->sb->s_bdev, (u64)dev, 1, KJ_ORD_MOVE, lvl, (u32)icx->idx_ni->mft_no);
+		} else {
+			ntfs_index_order(icx, VCN_INDEX_ROOT_PARENT, KJ_ORD_MOVE, lvl);
+		}
+	}
 
 err:
 	iput(bmp_vi);
@@ -1103,12 +1567,18 @@ err:
 
 static int ntfs_ibm_set(struct ntfs_index_context *icx, s64 vcn)
 {
-	return ntfs_ibm_modify(icx, vcn, 1);
+	return ntfs_ibm_modify(icx, vcn, 1, -1);
 }
 
 static int ntfs_ibm_clear(struct ntfs_index_context *icx, s64 vcn)
 {
-	return ntfs_ibm_modify(icx, vcn, 0);
+	return ntfs_ibm_modify(icx, vcn, 0, -1);
+}
+
+/* An index block at tree level @lvl goes out of use (ntfs_index_rm_leaf): its bit after the pages that took its keys. */
+static int ntfs_ibm_free(struct ntfs_index_context *icx, s64 vcn, int lvl)
+{
+	return ntfs_ibm_modify(icx, vcn, 0, lvl);
 }
 
 static s64 ntfs_ibm_get_free(struct ntfs_index_context *icx)
@@ -1305,6 +1775,9 @@ static int ntfs_ir_reparent(struct ntfs_index_context *icx)
 
 	ntfs_debug("Entering\n");
 
+	ret = ntfs_index_begin(icx, false);
+	if (ret)
+		return ret;
 	ir = ntfs_ir_lookup2(icx->idx_ni, icx->name, icx->name_len);
 	if (!ir) {
 		ret = -ENOENT;
@@ -1383,6 +1856,13 @@ retry:
 		icx->idx_ni->allocated_size = (ix_root_size + 7) & ~7;
 	}
 	ntfs_ie_set_vcn(ie, new_ib_vcn);
+	/*
+	 * Every entry of the root moved into the new block: the block first, then the root that points to it.  The root's nodes are
+	 * one level deeper from now on.
+	 */
+	kshim_jnl_order_root_moved(icx->idx_ni->vol->sb->s_bdev, (u32)icx->idx_ni->mft_no);
+	ntfs_index_order(icx, new_ib_vcn, KJ_ORD_NEW, 0);
+	ntfs_index_order(icx, VCN_INDEX_ROOT_PARENT, KJ_ORD_MOVE, 0);
 	goto err_out;
 
 resize_failed:
@@ -1519,8 +1999,13 @@ static int ntfs_ie_add_vcn(struct index_entry **ie)
 	return 0;
 }
 
+/*
+ * The median @orig_ie of a split goes into @ih before the entry at @pos, which points at the block that split: that entry now
+ * points at the upper half (@new_vcn), the median at the lower half: the block that split, or @left_vcn when that is not negative
+ * (a node block split by copy, ntfs_ib_split).
+ */
 static int ntfs_ih_insert(struct index_header *ih, struct index_entry *orig_ie, s64 new_vcn,
-		int pos)
+		int pos, s64 left_vcn)
 {
 	struct index_entry *ie_node, *ie;
 	int ret = 0;
@@ -1542,7 +2027,7 @@ static int ntfs_ih_insert(struct index_header *ih, struct index_entry *orig_ie, 
 	ntfs_ie_set_vcn(ie_node, new_vcn);
 
 	ntfs_ie_insert(ih, ie, ie_node);
-	ntfs_ie_set_vcn(ie_node, old_vcn);
+	ntfs_ie_set_vcn(ie_node, left_vcn >= 0 ? left_vcn : old_vcn);
 out:
 	kfree(ie);
 	return ret;
@@ -1559,7 +2044,7 @@ static s64 ntfs_icx_parent_pos(struct ntfs_index_context *icx)
 }
 
 static int ntfs_ir_insert_median(struct ntfs_index_context *icx, struct index_entry *median,
-		s64 new_vcn)
+		s64 new_vcn, s64 left_vcn)
 {
 	u32 new_size;
 	int ret;
@@ -1584,19 +2069,19 @@ static int ntfs_ir_insert_median(struct ntfs_index_context *icx, struct index_en
 		return -ENOENT;
 
 	return ntfs_ih_insert(&icx->ir->index, median, new_vcn,
-			ntfs_icx_parent_pos(icx));
+			ntfs_icx_parent_pos(icx), left_vcn);
 }
 
 static int ntfs_ib_split(struct ntfs_index_context *icx, struct index_block *ib);
 
 struct split_info {
 	struct list_head entry;
-	s64 new_vcn;
+	s64 new_vcn, head_vcn;
 	struct index_block *ib;
 };
 
 static int ntfs_ib_insert(struct ntfs_index_context *icx, struct index_entry *ie, s64 new_vcn,
-		struct split_info *si)
+		struct split_info *si, s64 left_vcn)
 {
 	struct index_block *ib;
 	u32 idx_size, allocated_size;
@@ -1623,11 +2108,14 @@ static int ntfs_ib_insert(struct ntfs_index_context *icx, struct index_entry *ie
 		return -EAGAIN;
 	}
 
-	err = ntfs_ih_insert(&ib->index, ie, new_vcn, ntfs_icx_parent_pos(icx));
+	err = ntfs_ih_insert(&ib->index, ie, new_vcn, ntfs_icx_parent_pos(icx), left_vcn);
 	if (err)
 		goto err_out;
 
 	err = ntfs_ib_write(icx, ib);
+	/* The parent block receives the median: before the block that loses it (kshim_jnl_order). */
+	if (!err)
+		ntfs_index_order(icx, old_vcn, KJ_ORD_RECV, icx->pindex);
 
 err_out:
 	kvfree(ib);
@@ -1635,20 +2123,52 @@ err_out:
 }
 
 /*
+ * The lower half of node block @src (the entries before @median, the median's child as the END entry's) written as a new block
+ * @head_vcn: ntfs_ib_split's copy of a node block.
+ */
+static int ntfs_ib_copy_head(struct ntfs_index_context *icx, struct index_block *src, struct index_entry *median,
+		s64 head_vcn)
+{
+	struct index_block *dst = kvmalloc(icx->block_size, GFP_NOFS);
+	int ret;
+
+	if (!dst)
+		return -ENOMEM;
+	memcpy(dst, src, icx->block_size);
+	dst->index_block_vcn = cpu_to_le64(head_vcn);
+	ret = ntfs_ib_cut_tail(icx, dst, (struct index_entry *)((u8 *)dst + ((u8 *)median - (u8 *)src)));
+	kvfree(dst);
+	return ret;
+}
+
+/*
  * ntfs_ib_split - Split an index block
  * @icx: index context
  * @ib: index block to split
+ *
+ * A leaf: the upper half goes into a new block, the parent gets the median and a pointer to the new block, the leaf loses the
+ * upper half (in this order for the in-place pass: until the leaf's write a reader that does not replay finds the moved names in
+ * both leaves, never in none).
+ *
+ * A node block (its entries point at children) is split by copy: both halves go into new blocks, the parent's one write switches
+ * from the old block to the two new ones, and the old block, never written, goes out of use after that write (a stage of its own
+ * lies between: ntfs_index_begin).  Every child then has exactly one parent at every point of the in-place pass: the old block or,
+ * once the parent is written, one of the new ones (written in place in place of the old block, the trim of the old block would
+ * come after the parent's write, and a cut between would leave the moved children with two parents; before it, with none).
  */
 static int ntfs_ib_split(struct ntfs_index_context *icx, struct index_block *ib)
 {
 	struct index_entry *median;
-	s64 new_vcn;
+	s64 new_vcn, head_vcn, old_vcn;
 	int ret;
 	struct split_info *si;
 	LIST_HEAD(ntfs_cut_tail_list);
 
 	ntfs_debug("Entering\n");
 
+	ret = ntfs_index_begin(icx, false);
+	if (ret)
+		return ret;
 resplit:
 	ret = ntfs_icx_parent_dec(icx);
 	if (ret)
@@ -1666,40 +2186,104 @@ resplit:
 		ntfs_ibm_clear(icx, new_vcn);
 		goto out;
 	}
+	head_vcn = -1;
+	if ((ib->index.flags & NODE_MASK) == INDEX_NODE && ntfs_index_ordered(icx)) {
+		head_vcn = ntfs_ibm_get_free(icx);
+		if (head_vcn < 0) {
+			ret = (int)head_vcn;
+			ntfs_ibm_clear(icx, new_vcn);
+			goto out;
+		}
+		ret = ntfs_ib_copy_head(icx, ib, median, head_vcn);
+		if (ret) {
+			ntfs_ibm_clear(icx, head_vcn);
+			ntfs_ibm_clear(icx, new_vcn);
+			goto out;
+		}
+		ntfs_index_order(icx, head_vcn, KJ_ORD_NEW, 0);
+	}
+	/*
+	 * The upper half in a block nothing points to yet: on the medium before what makes it part of the index (the directory's
+	 * record: the run list of $INDEX_ALLOCATION, a resident index $BITMAP, the root when it is the parent), which goes before a
+	 * parent block that points to it.
+	 */
+	ntfs_index_order(icx, new_vcn, KJ_ORD_NEW, 0);
+	ntfs_index_order(icx, VCN_INDEX_ROOT_PARENT, KJ_ORD_ALLOC, 0);
 
 	if (ntfs_icx_parent_vcn(icx) == VCN_INDEX_ROOT_PARENT) {
-		ret = ntfs_ir_insert_median(icx, median, new_vcn);
+		ret = ntfs_ir_insert_median(icx, median, new_vcn, head_vcn);
 		if (ret) {
+			if (head_vcn >= 0)
+				ntfs_ibm_clear(icx, head_vcn);
 			ntfs_ibm_clear(icx, new_vcn);
 			goto out;
 		}
 	} else {
 		si = kzalloc_obj(struct split_info, GFP_NOFS);
 		if (!si) {
+			if (head_vcn >= 0)
+				ntfs_ibm_clear(icx, head_vcn);
 			ntfs_ibm_clear(icx, new_vcn);
 			ret = -ENOMEM;
 			goto out;
 		}
 
-		ret = ntfs_ib_insert(icx, median, new_vcn, si);
+		ret = ntfs_ib_insert(icx, median, new_vcn, si, head_vcn);
 		if (ret == -EAGAIN) {
+			si->head_vcn = head_vcn;
 			list_add_tail(&si->entry, &ntfs_cut_tail_list);
 			ib = si->ib;
 			goto resplit;
 		} else if (ret) {
 			kvfree(si->ib);
 			kfree(si);
+			if (head_vcn >= 0)
+				ntfs_ibm_clear(icx, head_vcn);
 			ntfs_ibm_clear(icx, new_vcn);
 			goto out;
 		}
 		kfree(si);
 	}
 
+	old_vcn = le64_to_cpu(ib->index_block_vcn);
+	if (head_vcn >= 0) {
+		bool waited = !list_empty(&ntfs_cut_tail_list);
+
+		/*
+		 * The splits below this one that waited for it (their parent was full) are given up first, their copies out of use, so
+		 * that the stage below does not put a copy that nothing points at on the medium as a block in use (its names would be
+		 * seen by a reader that scans the blocks in use, and gone again in the next round); the caller splits them again.
+		 */
+		while (!list_empty(&ntfs_cut_tail_list)) {
+			si = list_last_entry(&ntfs_cut_tail_list, struct split_info, entry);
+			if (si->head_vcn >= 0)
+				ntfs_ibm_clear(icx, si->head_vcn);
+			ntfs_ibm_clear(icx, si->new_vcn);
+			kvfree(si->ib);
+			list_del(&si->entry);
+			kfree(si);
+		}
+		/*
+		 * The old node block is out of the tree (its parent points at the two copies): out of use after a stage boundary, so
+		 * that its bit goes after the parent's write (with a resident $BITMAP the record also took the copies' bits before).
+		 */
+		ret = ntfs_index_begin(icx, true);
+		if (!ret)
+			ret = ntfs_ibm_free(icx, old_vcn, icx->pindex + 1);
+		if (!ret && waited)
+			ret = -EAGAIN;
+		goto out;
+	}
 	ret = ntfs_ib_cut_tail(icx, ib, median);
+	/* The old block loses the half that moved: only after its parent points to the new block (one level below the parent). */
+	if (!ret)
+		ntfs_index_order(icx, old_vcn, KJ_ORD_MOVE, icx->pindex + 1);
 
 out:
 	while (!list_empty(&ntfs_cut_tail_list)) {
 		si = list_last_entry(&ntfs_cut_tail_list, struct split_info, entry);
+		if (si->head_vcn >= 0)
+			ntfs_ibm_clear(icx, si->head_vcn);
 		ntfs_ibm_clear(icx, si->new_vcn);
 		kvfree(si->ib);
 		list_del(&si->entry);
@@ -1824,6 +2408,8 @@ static int ntfs_ih_takeout(struct ntfs_index_context *icx, struct index_header *
 		return -ENOMEM;
 
 	ntfs_ie_delete(ih, ie);
+	/* The key moves down into a leaf (ntfs_ie_add below): this node loses it only after the leaf has it. */
+	ntfs_index_order(icx, ntfs_icx_parent_vcn(icx), KJ_ORD_MOVE, icx->pindex);
 
 	if (ntfs_icx_parent_vcn(icx) == VCN_INDEX_ROOT_PARENT) {
 		/*
@@ -1846,7 +2432,12 @@ static int ntfs_ih_takeout(struct ntfs_index_context *icx, struct index_header *
 
 	ntfs_index_ctx_reinit(icx);
 
+	icx->in_takeout = true;
 	ret = ntfs_ie_add(icx, ie_roam);
+	icx->in_takeout = false;
+	/* The leaf that took the key: before the node that lost it (ntfs_index_order above). */
+	if (!ret && !icx->is_in_root && icx->ib)
+		ntfs_index_order(icx, le64_to_cpu(icx->ib->index_block_vcn), KJ_ORD_RECV, icx->pindex);
 out:
 	kfree(ie_roam);
 	return ret;
@@ -1907,7 +2498,7 @@ static int ntfs_index_rm_leaf(struct ntfs_index_context *icx)
 	if (ret)
 		return ret;
 
-	ret = ntfs_ibm_clear(icx, icx->parent_vcn[icx->pindex + 1]);
+	ret = ntfs_ibm_free(icx, icx->parent_vcn[icx->pindex + 1], icx->pindex + 1);
 	if (ret)
 		return ret;
 
@@ -2042,17 +2633,174 @@ descend:
 		ret = ntfs_icx_ib_write(icx);
 	if (ret)
 		goto out2;
+	/* This node takes the successor: before the leaf that loses it (below). */
+	ntfs_index_order(icx, icx->is_in_root ? VCN_INDEX_ROOT_PARENT : le64_to_cpu(icx->ib->index_block_vcn), KJ_ORD_RECV,
+			pindex);
 
 	ntfs_ie_delete(&ib->index, ie_succ);
 
-	if (ntfs_ih_zero_entry(&ib->index))
+	if (ntfs_ih_zero_entry(&ib->index)) {
 		ret = ntfs_index_rm_leaf(icx);
-	else
+	} else {
 		ret = ntfs_ib_write(icx, ib);
+		/* The successor moved up into the entry it replaces: the leaf loses it only after that node has it. */
+		if (!ret)
+			ntfs_index_order(icx, vcn, KJ_ORD_MOVE, icx->pindex);
+	}
 
 out2:
 	kfree(ie);
 out:
+	kvfree(ib);
+	return ret;
+}
+
+/*
+ * From the child of @ie down to a leaf, always the first (@right false) or the last child: the leaf's VCN, whether it has no room
+ * for @need more bytes, and a copy of the key of its first (last) entry to find it by.
+ */
+static int ntfs_index_rm_descend(struct ntfs_index_context *icx, struct index_block *ib, struct index_entry *ie, bool right,
+		int need, s64 *tvcn, bool *tfull, void **tkey, u32 *tklen)
+{
+	s64 vcn = ntfs_ie_get_vcn(ie);
+	int ret;
+
+	for (int depth = 0;; depth++) {
+		if (depth >= MAX_PARENT_VCN)
+			return -EIO;
+		ret = ntfs_ib_read(icx, vcn, ib);
+		if (ret)
+			return ret;
+		if ((ib->index.flags & NODE_MASK) != INDEX_NODE)
+			break;
+		ie = ntfs_ie_get_first(&ib->index);
+		while (right && !ntfs_ie_end(ie))
+			ie = ntfs_ie_get_next(ie);
+		vcn = ntfs_ie_get_vcn(ie);
+	}
+	ie = ntfs_ie_get_first(&ib->index);
+	if (ntfs_ie_end(ie))
+		return -EIO;
+	while (right && !ntfs_ie_end(ntfs_ie_get_next(ie)))
+		ie = ntfs_ie_get_next(ie);
+	*tvcn = vcn;
+	*tfull = le32_to_cpu(ib->index.index_length) + need > le32_to_cpu(ib->index.allocated_size);
+	*tklen = le16_to_cpu(ie->key_length);
+	*tkey = kmemdup((u8 *)ie + offsetof(struct index_entry, key), *tklen, GFP_NOFS);
+	return *tkey ? 0 : -ENOMEM;
+}
+
+/*
+ * What removing icx->entry will do (ntfs_index_rm_node, ntfs_index_rm_leaf), read before anything changes: *down when a key
+ * moves down into a leaf (ntfs_ih_takeout, ntfs_ih_reparent_end: the only moves into a deeper page) or a leaf goes out of use
+ * right after its last key moved up (ntfs_ibm_free); for a move down that leaf (*tvcn), whether it lacks the room for the key
+ * (*tfull: the takeout would split it while the key is out of the index) and the key of one of its entries to find it by (*tkey,
+ * to kfree).
+ */
+static int ntfs_index_rm_plan(struct ntfs_index_context *icx, bool *down, s64 *tvcn, bool *tfull, void **tkey, u32 *tklen,
+		s64 *lvcn, s64 *pvcn)
+{
+	s64 pv[MAX_PARENT_VCN], vcn;
+	int pp[MAX_PARENT_VCN], d = icx->pindex, c = icx->pindex, ent_pos = -1, succ_len = 0, ret = 0;
+	bool emptied = false, emptied_node = false;
+	struct index_block *ib;
+	struct index_entry *ie;
+
+	*down = false;
+	*tfull = false;
+	*tvcn = -1;
+	*tkey = NULL;
+	*lvcn = -1;	/* the leaf a successor moves up from, when one does */
+	*pvcn = -1;	/* the page whose entry moves down into *tvcn (VCN_INDEX_ROOT_PARENT: the root) */
+	if (!(icx->entry->flags & INDEX_ENTRY_NODE) && (icx->is_in_root || !ntfs_ih_one_entry(&icx->ib->index)))
+		return 0;
+	if (!icx->ia_ni) {
+		icx->ia_ni = ntfs_ia_open(icx, icx->idx_ni);
+		if (!icx->ia_ni)
+			return -EINVAL;
+	}
+	ib = kvzalloc(icx->block_size, GFP_NOFS);
+	if (!ib)
+		return -ENOMEM;
+	memcpy(pv, icx->parent_vcn, sizeof(pv));
+	memcpy(pp, icx->parent_pos, sizeof(pp));
+	if (icx->entry->flags & INDEX_ENTRY_NODE) {
+		/* The successor (first entry of the leftmost leaf right of the entry) moves up; that leaf may empty. */
+		ent_pos = pp[d]++;
+		vcn = ntfs_ie_get_vcn(ntfs_ie_get_next(icx->entry));
+		for (;;) {
+			if (c + 1 >= MAX_PARENT_VCN) {
+				ret = -EIO;
+				goto out;
+			}
+			ret = ntfs_ib_read(icx, vcn, ib);
+			if (ret)
+				goto out;
+			pv[++c] = vcn;
+			pp[c] = 0;
+			if ((ib->index.flags & NODE_MASK) != INDEX_NODE)
+				break;
+			vcn = ntfs_ie_get_vcn(ntfs_ie_get_first(&ib->index));
+		}
+		*lvcn = pv[c];
+		if (!ntfs_ih_one_entry(&ib->index))
+			goto out;
+		succ_len = le16_to_cpu(ntfs_ie_get_first(&ib->index)->length);
+		/*
+		 * The leaf goes out of use right after its last key moved up: for a reader that scans the blocks in use that is a key
+		 * leaving a page it is still in (ntfs_ibm_free), ordered as a move down is: a stage of its own.
+		 */
+		emptied = true;
+	}
+	/* The leaf at depth c empties and goes; its parent's entry for it decides. */
+	for (;;) {
+		struct index_header *ph;
+		int p = c - 1;
+
+		if (p < 0) {
+			ret = -EIO;
+			goto out;
+		}
+		if (p == 0) {
+			ph = &icx->ir->index;
+		} else {
+			ret = ntfs_ib_read(icx, pv[p], ib);
+			if (ret)
+				goto out;
+			ph = &ib->index;
+		}
+		ie = ntfs_ie_get_by_pos(ph, pp[p]);
+		*pvcn = emptied_node ? -1 : p == 0 ? VCN_INDEX_ROOT_PARENT : pv[p];
+		if (!ntfs_ie_end(ie)) {
+			/* ntfs_ih_takeout: the entry goes into the leftmost leaf right of it */
+			int need = le16_to_cpu(ie->length) - sizeof(s64);
+
+			ret = ntfs_index_rm_descend(icx, ib, ntfs_ie_get_next(ie), false, need, tvcn, tfull, tkey, tklen);
+			break;
+		}
+		if (ntfs_ih_zero_entry(ph)) {
+			*pvcn = -1;	/* a removal over two levels never shares a stage (ntfs_index_down_joins) */
+			emptied_node = true;
+			if (p == 0)
+				goto out;	/* ntfs_ir_leafify: nothing moves */
+			c = p;		/* the parent empties too */
+			continue;
+		}
+		/* ntfs_ih_reparent_end: the entry before END goes into the rightmost leaf of its own child */
+		ie = ntfs_ie_prev(ph, ie);
+		if (!ie) {
+			ret = -EIO;
+			goto out;
+		}
+		ret = ntfs_index_rm_descend(icx, ib, ie, true,
+				p == d && pp[p] - 1 == ent_pos ? succ_len : le16_to_cpu(ie->length) - (int)sizeof(s64),
+				tvcn, tfull, tkey, tklen);
+		break;
+	}
+	*down = !ret;
+out:
+	if (!ret && emptied)
+		*down = true;
 	kvfree(ib);
 	return ret;
 }
@@ -2080,6 +2828,41 @@ int ntfs_index_rm(struct ntfs_index_context *icx)
 		ih = &icx->ir->index;
 	else
 		ih = &icx->ib->index;
+
+	if (ntfs_index_ordered(icx) && ((icx->entry->flags & INDEX_ENTRY_NODE) || (!icx->is_in_root && ntfs_ih_one_entry(ih)))) {
+		bool down, tfull;
+		s64 tvcn, lvcn, pvcn;
+		void *tkey;
+		u32 tklen;
+
+		ret = ntfs_index_rm_plan(icx, &down, &tvcn, &tfull, &tkey, &tklen, &lvcn, &pvcn);
+		if (ret)
+			goto err_out;
+		if (down && tfull && icx->may_retry && icx->presplits < 4) {
+			/*
+			 * The takeout would split the leaf it adds the key to, while the key is out of the index (no stage can be
+			 * taken there, ntfs_index_begin): split that leaf first, as an operation of its own, and remove again.
+			 */
+			icx->presplits++;
+			ntfs_index_ctx_reinit(icx);
+			ret = ntfs_index_lookup(tkey, tklen, icx);
+			kfree(tkey);
+			if (ret || icx->is_in_root)
+				return ret ? ret : -EIO;
+			ret = ntfs_ib_split(icx, icx->ib);
+			return ret ? ret : -EAGAIN;
+		}
+		kfree(tkey);
+		/*
+		 * The rest of this removal is one change of the index for the order of the in-place pass; a move down may share the
+		 * stage with the moves down before it (ntfs_index_down_joins: a burst of deletes, one leaf emptied after another).
+		 */
+		ret = ntfs_index_begin_rm(icx, down, true, tfull ? -1 : tvcn, lvcn);
+		(void)pvcn;
+		if (ret)
+			goto err_out;
+		ih = icx->is_in_root ? &icx->ir->index : &icx->ib->index;
+	}
 
 	if (icx->entry->flags & INDEX_ENTRY_NODE) {
 		ret = ntfs_index_rm_node(icx);
@@ -2113,6 +2896,7 @@ int ntfs_index_remove(struct ntfs_inode *dir_ni, const void *key, const u32 keyl
 	icx = ntfs_index_ctx_get(dir_ni, I30, 4);
 	if (!icx)
 		return -EINVAL;
+	icx->may_retry = true;
 
 	while (1) {
 		ret = ntfs_index_lookup(key, keylen, icx);
@@ -2136,6 +2920,32 @@ int ntfs_index_remove(struct ntfs_inode *dir_ni, const void *key, const u32 keyl
 err_out:
 	ntfs_index_ctx_put(icx);
 	ntfs_error(dir_ni->vol->sb, "Delete failed");
+	return ret;
+}
+
+/*
+ * Removes the entry of @key from the index of @icx (any index: $I30, $Reparse's $R, $ObjId's $O) when it is there, with the
+ * restart of ntfs_index_remove: a removal whose takeout would split the leaf it adds a key to splits that leaf first and looks
+ * the key up again (ntfs_index_rm, may_retry), so no split happens inside a takeout.  0 also when the key is not there (or cannot
+ * be looked up: as the callers did before).
+ */
+int ntfs_index_rm_key(struct ntfs_index_context *icx, const void *key, const u32 keylen)
+{
+	int ret;
+
+	icx->may_retry = true;
+	for (;;) {
+		if (ntfs_index_lookup(key, keylen, icx)) {
+			ret = 0;
+			break;
+		}
+		ret = ntfs_index_rm(icx);
+		if (ret != -EAGAIN)
+			break;
+		mark_mft_record_dirty(icx->actx->ntfs_ino);
+		ntfs_index_ctx_reinit(icx);
+	}
+	icx->may_retry = false;
 	return ret;
 }
 

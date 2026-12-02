@@ -87,6 +87,11 @@ struct ngc_vol {
 	int unmarked;                   /* it found records or clusters in use that their bitmap marks free (no damage else):
 					   the write pass sets those bits (ngc_mark_unmarked) */
 	struct kj_brange bmr[KJ_BM_MAX];	/* scratch of ngc_jnl_bitmaps (volume lock) */
+	/*
+	 * the order of index moves (ngc_index_prepare, ngc_stage_retry): writebacks and periods ended for stage room, operations
+	 * run again, refused; ngc_mark_dirty: writebacks before its hard limit
+	 */
+	unsigned long room_writebacks, room_commits, stage_retries, stage_refused, hard_writebacks;
 	char why[160];
 	int failed;                     /* a consistency point was abandoned for good: every later one fails */
 	int label_read;                 /* label holds $VOLUME_NAME as on disk */
@@ -1955,9 +1960,24 @@ static void ngc_jnl_bitmaps(struct ngc_vol *v)
 	kshim_jnl_set_bitmaps(v->bdev, r, n);
 }
 
-static int ngc_commit_prep(struct ngc_vol *v)
+/* Every dirty mapping and inode into the journal overlay (or the medium): between core operations, with the lock. */
+static int ngc_writeback(struct ngc_vol *v)
 {
 	unsigned long long t0 = ngos_ticks();
+	int err = kshim_sync(v->sb);
+	for (int k = 0; err == -EAGAIN && k < 4; k++)
+		err = kshim_sync(v->sb);
+	if (v->bdev->kshim_wb_err) {
+		/* An MFT write failed inside writeback: that folio is clean now, so this error wins. */
+		err = v->bdev->kshim_wb_err;
+		v->bdev->kshim_wb_err = 0;
+	}
+	ngos_prof(NGP_WRITEBACK, t0, 0);
+	return err ? ngc_writeback_failed(v, err) : 0;
+}
+
+static int ngc_commit_prep(struct ngc_vol *v)
+{
 	struct ntfs_volume *vol = NTFS_SB(v->sb);
 	int err;
 	if (v->failed)
@@ -1968,17 +1988,9 @@ static int ngc_commit_prep(struct ngc_vol *v)
 		if (err)
 			return err;
 	}
-	err = kshim_sync(v->sb);
-	for (int k = 0; err == -EAGAIN && k < 4; k++)
-		err = kshim_sync(v->sb);
-	if (v->bdev->kshim_wb_err) {
-		/* An MFT write failed inside writeback: that folio is clean now, so this error wins. */
-		err = v->bdev->kshim_wb_err;
-		v->bdev->kshim_wb_err = 0;
-	}
-	ngos_prof(NGP_WRITEBACK, t0, 0);
+	err = ngc_writeback(v);
 	if (err)
-		return ngc_writeback_failed(v, err);
+		return err;
 	if (v->bdev->jnl && NVolErrors(vol))
 		kshim_jnl_mark_errors(v->bdev);
 	ngc_jnl_bitmaps(v);
@@ -2490,6 +2502,77 @@ static int ngc_before_alloc_grow(struct ngc_vol *v, s64 need)
 }
 
 /*
+ * Before an operation that changes an index (a name, a security descriptor, a reparse point), after ngc_mark_dirty and before
+ * any inode lock: when what the next commit would hold (the live overlay, its stages, and what is dirty in the caches: their
+ * writeback puts it into the overlay) has passed a quarter of the journal, the caches are written back, and when the overlay
+ * with its stages alone still passes it the period ends here (a commit), so that a stage this operation takes has its room
+ * (kshim_jnl_stage_end refuses past half, counting the same); and the hint entries its index changes need are reserved, so that
+ * none is lost once it has changed anything.  An error here has changed nothing in the operation (no memory: -ENOMEM,
+ * STATUS_INSUFFICIENT_RESOURCES for the program; a failed writeback or commit: the volume's failed-write state).
+ */
+/* A directory whose index the in-place pass orders (fs/ntfs/index.c ntfs_index_ordered): the root and $Extend. */
+static int ngc_dir_ordered(void *dir)
+{
+	u64 no = NTFS_I((struct inode *)dir)->mft_no;
+	return no == FILE_root || no == FILE_Extend;
+}
+
+static int ngc_index_prepare(struct ngc_vol *v, int may_down, int ordered)
+{
+	struct block_device *b = v->bdev;
+	int err;
+	/* an operation on an index the pass does not order (every directory but the root and $Extend): nothing, as on main */
+	if (!b->jnl || sb_rdonly(v->sb) || !ordered)
+		return 0;
+	/*
+	 * A stage is taken only for a move down, or for any change of an index whose stage already holds one: an operation that only
+	 * inserts (@may_down 0: create, link, an 8.3 name, a security descriptor) needs the room only while some index has a move
+	 * down pending; otherwise the period ends as without the order (ngc_mark_dirty's threshold), not every quarter journal.
+	 */
+	if ((may_down || kshim_jnl_order_downs(b)) && kshim_jnl_stage_room_low(b, 0)) {
+		err = ngc_writeback(v);
+		if (err)
+			return err;
+		v->room_writebacks++;
+	}
+	if ((may_down || kshim_jnl_order_downs(b)) && kshim_jnl_stage_room_low(b, 1)) {
+		err = ngc_commit(v);
+		if (err)
+			return err;
+		v->room_commits++;
+	}
+	err = kshim_jnl_order_reserve(b, 256);
+	if (!err)
+		kshim_jnl_op_begin(b);
+	return err;
+}
+
+/*
+ * After an operation that changes an index returned @r: KJ_ESTAGE (its stage could not be taken: no room, a page it could not
+ * image) is never the program's error: the period ends (a commit: the operation's index then has nothing staged) and the
+ * operation runs once more (@again).  A second refusal is not expected (an empty period gives every stage its room); it becomes
+ * -ENOMEM (STATUS_INSUFFICIENT_RESOURCES).  The operation failed cleanly before it changed anything the first time: a stage is
+ * refused for room only while the operation has dirtied nothing since ngc_index_prepare (kshim_jnl_op_begin); once it has
+ * changed anything (an unlink that removed one of two names, say) its stages are taken whatever the room, since running it
+ * again would not find what it already removed.
+ */
+static int ngc_stage_retry(struct ngc_vol *v, int r)
+{
+	if (r != KJ_ESTAGE)
+		return r;
+	v->stage_retries++;
+	return ngc_commit(v);
+}
+
+static int ngc_stage_refused(struct ngc_vol *v, int r)
+{
+	if (r != KJ_ESTAGE)
+		return r;
+	v->stage_refused++;
+	return -ENOMEM;
+}
+
+/*
  * Sets VOLUME_IS_DIRTY before the first change after a clean point, and puts it on disk
  * before the change proceeds, so a crash always leaves it behind (also for another system that
  * mounts the volume).  This is the "mounted, unclean" marker, not a dirty volume: keep_dirty is
@@ -2505,6 +2588,18 @@ int ngc_mark_dirty(ngc_vol *v)
 	if (vol->vol_flags & VOLUME_IS_DIRTY) {
 		unsigned long long t0;
 		unsigned long pending = kshim_jnl_pending(v->bdev);
+		/* only while the period carries classes or stages (an ordered index changed): otherwise exactly as main */
+		if (v->bdev->jnl && kshim_jnl_order_active(v->bdev) && kshim_jnl_will_hold(v->bdev) > ngc_commit_hard(v)) {
+			/*
+			 * What the caches hold dirty goes into the overlay with the next commit's writeback: counted with it, the
+			 * commit could pass the hard limit (and with stages the journal).  Written back now, the overlay is exact.
+			 */
+			err = ngc_writeback(v);
+			if (err)
+				return err;
+			v->hard_writebacks++;
+			pending = kshim_jnl_pending(v->bdev);
+		}
 		if (pending <= ngc_commit_threshold(v))
 			return 0;
 		/*
@@ -2645,6 +2740,8 @@ int ngc_dirty(ngc_vol *v)
 void ngc_jnl_report(ngc_vol *v)
 {
 	kshim_jnl_report(v->bdev);
+	printk(KERN_WARNING "journal: index order: %lu writebacks and %lu periods ended before an operation for stage room, %lu operations run again after a refused stage, %lu refused twice; %lu writebacks before the hard limit\n",
+	       v->room_writebacks, v->room_commits, v->stage_retries, v->stage_refused, v->hard_writebacks);
 }
 
 /* Every run of a non-resident stream (-EINVAL while it is resident). */
@@ -2694,6 +2791,12 @@ void ngc_set_journal_fault_stage(unsigned long stage)
 void ngc_set_journal_stall(unsigned long ms)
 {
 	kshim_jnl_stall_ms = ms;
+}
+
+void ngc_set_journal_order_test(unsigned long stage_refuse, unsigned long retry_fault)
+{
+	kshim_jnl_stage_refuse = stage_refuse;
+	kshim_jnl_retry_fault = retry_fault;
 }
 
 void ngc_set_journal_hdr_fail(unsigned long n, unsigned long after)
@@ -3647,6 +3750,8 @@ static int ngc_set_security_impl(ngc_vol *v, ngc_node *n, const void *sd, unsign
 	if (NInoAttr(ni))
 		ni = ni->ext.base_ntfs_ino;
 	err = ngc_mark_dirty(v);
+	if (!err)
+		err = ngc_index_prepare(v, 0, 0);	/* $Secure's indexes are not ordered */
 	if (err)
 		return err;
 	ngc_sdc_drop(v, ni->mft_no);
@@ -4383,9 +4488,7 @@ static int ngc_reparse_unindex(struct ntfs_inode *ni, struct ntfs_index_context 
 	key.reparse_tag = tag;
 	key.file_id = cpu_to_le64(MK_MREF(ni->mft_no, ni->seq_no));
 	ntfs_index_ctx_reinit(xr);
-	if (ntfs_index_lookup(&key, sizeof(key), xr))
-		return 0;
-	return ntfs_index_rm(xr);
+	return ntfs_index_rm_key(xr, &key, sizeof(key));
 }
 
 /*
@@ -4394,7 +4497,7 @@ static int ngc_reparse_unindex(struct ntfs_inode *ni, struct ntfs_index_context 
  * refuse when it loads the file, or data too large to stay resident, is rolled back (-EINVAL,
  * -EFBIG).  Any failure after the old reparse point is gone leaves the file without one.
  */
-int ngc_set_reparse(ngc_vol *v, ngc_node *n, const void *data, unsigned int len)
+static int ngc_set_reparse_impl(ngc_vol *v, ngc_node *n, const void *data, unsigned int len)
 {
 	struct ntfs_inode *ni = NTFS_I((struct inode *)n), *xrni;
 	struct ntfs_volume *vol = NTFS_SB(v->sb);
@@ -4416,6 +4519,8 @@ int ngc_set_reparse(ngc_vol *v, ngc_node *n, const void *data, unsigned int len)
 	if (vol->major_ver < 3)
 		return -EOPNOTSUPP;
 	err = ngc_mark_dirty(v);
+	if (!err)
+		err = ngc_index_prepare(v, 1, 1);	/* $Reparse's $R: ordered */
 	if (err)
 		return err;
 	xr = ngc_reparse_index(vol);
@@ -4500,7 +4605,7 @@ put:
 }
 
 /* Removes the reparse point of @n if its tag is @tag (-EXDEV otherwise, -ENODATA if none). */
-int ngc_delete_reparse(ngc_vol *v, ngc_node *n, unsigned int tag)
+static int ngc_delete_reparse_impl(ngc_vol *v, ngc_node *n, unsigned int tag)
 {
 	struct ntfs_inode *ni = NTFS_I((struct inode *)n);
 	void *old;
@@ -4519,6 +4624,8 @@ int ngc_delete_reparse(ngc_vol *v, ngc_node *n, unsigned int tag)
 	if (err)
 		return err;
 	err = ngc_mark_dirty(v);
+	if (!err)
+		err = ngc_index_prepare(v, 1, 1);	/* $Reparse's $R: ordered */
 	if (err)
 		return err;
 	mutex_lock(&ni->mrec_lock);
@@ -4534,6 +4641,23 @@ int ngc_delete_reparse(ngc_vol *v, ngc_node *n, unsigned int tag)
 	mutex_unlock(&ni->mrec_lock);
 	mark_inode_dirty(VFS_I(ni));
 	return err;
+}
+
+/* As every operation that changes an index: a refused stage ends the period and the change runs once more (ngc_stage_retry). */
+int ngc_set_reparse(ngc_vol *v, ngc_node *n, const void *data, unsigned int len)
+{
+	int r = ngc_set_reparse_impl(v, n, data, len);
+	if (r == KJ_ESTAGE && !ngc_stage_retry(v, r))
+		r = ngc_set_reparse_impl(v, n, data, len);
+	return ngc_stage_refused(v, r);
+}
+
+int ngc_delete_reparse(ngc_vol *v, ngc_node *n, unsigned int tag)
+{
+	int r = ngc_delete_reparse_impl(v, n, tag);
+	if (r == KJ_ESTAGE && !ngc_stage_retry(v, r))
+		r = ngc_delete_reparse_impl(v, n, tag);
+	return ngc_stage_refused(v, r);
 }
 
 /*
@@ -4792,6 +4916,8 @@ static int ngc_add_short_name_impl(ngc_vol *v, ngc_node *dirn, ngc_node *n, cons
 	if (NInoAttr(ni) || !slen || slen > 12 || !llen || llen > NTFS_MAX_NAME_LEN)
 		return -EINVAL;
 	err = ngc_mark_dirty(v);
+	if (!err)
+		err = ngc_index_prepare(v, 0, ngc_dir_ordered(dirn));
 	if (err)
 		return err;
 	mutex_lock_nested(&ni->mrec_lock, NTFS_INODE_MUTEX_NORMAL);
@@ -4948,6 +5074,8 @@ static int ngc_create_impl(ngc_vol *v, ngc_node *dirn, const unsigned short *nam
 	if (!S_ISDIR(dir->i_mode))
 		return -ENOTDIR;
 	err = ngc_mark_dirty(v);
+	if (!err)
+		err = ngc_index_prepare(v, 0, ngc_dir_ordered(dir));
 	if (err)
 		return err;
 	d = ngc_mkdentry(v, name, len, NULL);
@@ -5001,6 +5129,8 @@ static int ngc_unlink_impl(ngc_vol *v, ngc_node *dirn, const unsigned short *nam
 	if (ngc_unlink_busy(vi))
 		return -EBUSY;
 	err = ngc_mark_dirty(v);
+	if (!err)
+		err = ngc_index_prepare(v, 1, ngc_dir_ordered(dir));
 	if (err)
 		return err;
 	ngc_nc_dirty(v, dir);
@@ -5044,6 +5174,8 @@ static int ngc_rename_impl(ngc_vol *v, ngc_node *odirn, const unsigned short *on
 	if (target && ngc_unlink_busy((struct inode *)target))
 		return -EBUSY;
 	err = ngc_mark_dirty(v);
+	if (!err)
+		err = ngc_index_prepare(v, 1, ngc_dir_ordered(odir) || ngc_dir_ordered(ndir));
 	if (err)
 		return err;
 	ngc_nc_dirty(v, odir);
@@ -5075,6 +5207,8 @@ static int ngc_link_impl(ngc_vol *v, ngc_node *n, ngc_node *ndirn, const unsigne
 	if (S_ISDIR(vi->i_mode))
 		return -EPERM;
 	err = ngc_mark_dirty(v);
+	if (!err)
+		err = ngc_index_prepare(v, 0, ngc_dir_ordered(ndir));
 	if (err)
 		return err;
 	ngc_nc_dirty(v, ndir);
@@ -5414,6 +5548,9 @@ int ngc_set_security(ngc_vol *v, ngc_node *n, const void *sd, unsigned int len)
 {
 	unsigned long long t0 = ngos_ticks();
 	int r = ngc_set_security_impl(v, n, sd, len);
+	if (r == KJ_ESTAGE && !ngc_stage_retry(v, r))
+		r = ngc_set_security_impl(v, n, sd, len);
+	r = ngc_stage_refused(v, r);
 	ngos_prof(NGP_SECURITY, t0, 0);
 	return r;
 }
@@ -5431,6 +5568,9 @@ int ngc_add_short_name(ngc_vol *v, ngc_node *dirn, ngc_node *n, const unsigned s
 {
 	unsigned long long t0 = ngos_ticks();
 	int r = ngc_add_short_name_impl(v, dirn, n, lname, llen, sname, slen);
+	if (r == KJ_ESTAGE && !ngc_stage_retry(v, r))
+		r = ngc_add_short_name_impl(v, dirn, n, lname, llen, sname, slen);
+	r = ngc_stage_refused(v, r);
 	ngos_prof(NGP_ADD_SHORT_NAME, t0, 0);
 	return r;
 }
@@ -5439,6 +5579,9 @@ int ngc_create(ngc_vol *v, ngc_node *dirn, const unsigned short *name, unsigned 
 {
 	unsigned long long t0 = ngos_ticks();
 	int r = ngc_create_impl(v, dirn, name, len, is_dir, out);
+	if (r == KJ_ESTAGE && !ngc_stage_retry(v, r))
+		r = ngc_create_impl(v, dirn, name, len, is_dir, out);
+	r = ngc_stage_refused(v, r);
 	ngos_prof(NGP_CREATE, t0, 0);
 	return r;
 }
@@ -5447,6 +5590,9 @@ int ngc_unlink(ngc_vol *v, ngc_node *dirn, const unsigned short *name, unsigned 
 {
 	unsigned long long t0 = ngos_ticks();
 	int r = ngc_unlink_impl(v, dirn, name, len, n);
+	if (r == KJ_ESTAGE && !ngc_stage_retry(v, r))
+		r = ngc_unlink_impl(v, dirn, name, len, n);
+	r = ngc_stage_refused(v, r);
 	ngos_prof(NGP_UNLINK, t0, 0);
 	return r;
 }
@@ -5456,6 +5602,9 @@ int ngc_rename(ngc_vol *v, ngc_node *odirn, const unsigned short *oname, unsigne
 {
 	unsigned long long t0 = ngos_ticks();
 	int r = ngc_rename_impl(v, odirn, oname, olen, n, ndirn, nname, nlen, target);
+	if (r == KJ_ESTAGE && !ngc_stage_retry(v, r))
+		r = ngc_rename_impl(v, odirn, oname, olen, n, ndirn, nname, nlen, target);
+	r = ngc_stage_refused(v, r);
 	ngos_prof(NGP_RENAME, t0, 0);
 	return r;
 }
@@ -5464,6 +5613,9 @@ int ngc_link(ngc_vol *v, ngc_node *n, ngc_node *ndirn, const unsigned short *nna
 {
 	unsigned long long t0 = ngos_ticks();
 	int r = ngc_link_impl(v, n, ndirn, nname, nlen);
+	if (r == KJ_ESTAGE && !ngc_stage_retry(v, r))
+		r = ngc_link_impl(v, n, ndirn, nname, nlen);
+	r = ngc_stage_refused(v, r);
 	ngos_prof(NGP_LINK, t0, 0);
 	return r;
 }

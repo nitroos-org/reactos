@@ -360,8 +360,17 @@ static inline unsigned long inode_state_read_once(struct inode *i) { return i->i
  * (clearing cannot hide dirtiness; it bumps anyway to keep the rule simple).
  */
 void kshim_dirty_bump(void);
+/*
+ * kshim_dirty_new: one per folio or inode that went from clean to dirty (any volume), never decremented.  Each such one adds at
+ * most a page to what a writeback puts into a journal overlay, so the count since a sync found everything clean
+ * (kshim_dirty_since) is an upper bound of what the next commit holds beyond the overlay itself (kshim_jnl.c).
+ */
+void kshim_dirty_new_one(void);
+unsigned long kshim_dirty_since(struct block_device *b);
 static inline void inode_state_set(struct inode *i, unsigned long f)
 {
+	if ((f & I_DIRTY) && !(i->i_state & I_DIRTY))
+		kshim_dirty_new_one();
 	i->i_state |= f;
 	if (f & I_DIRTY)
 		kshim_dirty_bump();
@@ -819,7 +828,10 @@ struct block_device { void *osdev; u64 size; unsigned int logical_block_size; st
 	void (*kshim_drain_rng)(void *ctx, unsigned long long off, unsigned long long len);
 	/* Set by the NT glue: asks its flusher to commit soon (the journal overlay is past its threshold).  Called under the volume lock; must not block. */
 	void (*kshim_kick)(void *ctx);
-	void *kshim_kick_ctx; };
+	void *kshim_kick_ctx;
+	/* kshim_dirty_new when the last sync of this device's volume found everything written back: the dirtyings since then
+	 * (kshim_dirty_since) bound the pages a writeback would still add to the journal overlay. */
+	unsigned long long kshim_dirty_base __attribute__((aligned(8))); };
 /* Waits for the file-data writes in flight outside the volume lock (see kshim_drain). */
 static inline void kshim_dio_drain(struct block_device *b) { if (b && b->kshim_drain) b->kshim_drain(b->kshim_drain_ctx); }
 /* Waits for the file-data transfers in flight outside the volume lock that touch the device bytes [off, off + len) (a cluster free). */

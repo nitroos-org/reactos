@@ -11,6 +11,7 @@
 
 #define REC_FILE 0x454c4946u		/* "FILE" */
 #define AT_DATA_T 0x80
+#define AT_BITMAP_T 0xb0
 #define AT_VOLINFO_T 0x70
 #define AT_END_T 0xffffffffu
 #define VOL_DIRTY 0x0001
@@ -382,16 +383,125 @@ static int vol_usn(struct ngj_vol *jv, u8 *buf, u16 *usn)
 	return kj_rec_usn(buf + (off - base), jv->devsec - (size_t)(off - base), usn) ? -EINVAL : 0;
 }
 
-/* The sectors of a partial page; each must lie on the device (the last page may be partial). */
-static int replay_sectors(struct ngj_vol *jv, const struct kj_desc *d, u8 *pg)
+/*
+ * Where $MFT:$BITMAP (record 0) and $Bitmap (record 6) are on the device, as ngc_jnl_bitmaps gives them to the in-place pass:
+ * from the transaction's copy of the record when it holds the whole record, else from the volume.  -1 when not known (a
+ * resident bitmap, runs in an extent record, too many runs): the replay then keeps no order around the bitmaps.
+ */
+static int replay_bitmaps(struct ngj_vol *jv, struct kj_rp *rp, struct kj_brange *bm)
 {
-	if (d->blk > jv->size / KJ_PAGE)
-		return -EIO;
-	for (int s = 0; s < 8; s++)
-		if (d->mask & (1u << s) &&
-		    (d->blk * KJ_PAGE + (s + 1) * 512 > jv->size || dwrite(jv, d->blk * KJ_PAGE + s * 512, pg + s * 512, 512)))
-			return -EIO;
-	return 0;
+	static const u32 rec[2] = { 0, 6 }, type[2] = { AT_BITMAP_T, AT_DATA_T };
+	u8 *r = kmalloc(jv->recsz, GFP_KERNEL);
+	struct ngj_run *runs = kmalloc_array(KJ_BM_MAX, sizeof(*runs), GFP_KERNEL);
+	int n = 0;
+	if (!r || !runs) {
+		n = -1;
+		goto out;
+	}
+	for (int k = 0; k < 2 && n >= 0; k++) {
+		u64 off = jv->mft_lcn * jv->cluster + rec[k] * jv->recsz;
+		u32 in = (u32)(off % KJ_PAGE), sm = ((1u << (jv->recsz / 512)) - 1) << (in / 512);
+		u8 mask = 0;
+		const u8 *pg = kshim_jnl_rp_page(rp, off / KJ_PAGE, &mask);
+		u8 *a;
+		int nr;
+		if (pg && in + jv->recsz <= KJ_PAGE && (mask & sm) == sm) {
+			memcpy(r, pg + in, jv->recsz);
+			if (unfix(r, jv->recsz)) {
+				n = -1;
+				break;
+			}
+		} else if (read_rec(jv, rec[k], r)) {
+			n = -1;
+			break;
+		}
+		a = find_attr(r, jv->recsz, type[k]);
+		if (!a || !a[8]) {
+			n = -1;
+			break;
+		}
+		nr = decode_runs(a, g32(a + 4), runs, KJ_BM_MAX);
+		if (nr < 0 || n + nr > KJ_BM_MAX) {
+			n = -1;
+			break;
+		}
+		for (int i = 0; i < nr; i++) {
+			if (runs[i].lcn < 0)
+				continue;
+			bm[n].off = (u64)runs[i].lcn * jv->cluster;
+			bm[n].len = (u64)runs[i].len * jv->cluster;
+			n++;
+		}
+	}
+out:
+	kfree(r);
+	kfree(runs);
+	return n;
+}
+
+/* The COMMITTED header being replayed and its stage extension (struct kj_hdrx), to record the rounds the replay completes. */
+struct ngj_rounds {
+	struct ngj_vol *jv;
+	struct kj_hdr h;
+	struct kj_hdrx hx;
+};
+
+/*
+ * The stages of the transaction being replayed (struct kj_hdrx, after its own slots): when the extension belongs to this header
+ * and every stage page checks out, the pages of the rounds the in-place pass had not completed go to @rp, in their order.
+ * Returns how many; 0 when there are none or anything does not check out (the final pages are replayed alone, as before).
+ */
+static int replay_stages(struct ngj_vol *jv, const struct kj_hdr *h, const struct kj_hdrx *hx, struct kj_rp *rp, u8 *pg, u8 *dp)
+{
+	u64 first = (u64)h->ndesc + h->npages;
+	u32 crc = 0, total, i;
+	int n = 0;
+	if (memcmp(hx->magic, KJ_HDRX_MAGIC, 8) || hx->seq != h->seq || hx->xcrc != kj_crc32(0, hx, offsetof(struct kj_hdrx, xcrc)) ||
+	    !hx->nspages || hx->nspages >= (1u << 24) || hx->nsdesc != (hx->nspages + KJ_SDESC_PER_PAGE - 1) / KJ_SDESC_PER_PAGE ||
+	    hx->done >= hx->nrounds)
+		return 0;
+	total = hx->nsdesc + hx->nspages;
+	if (kj_slot_page(first + total - 1) >= jv->lf_pages)
+		return 0;
+	for (i = 0; i < total; i++) {
+		if (lf_read(jv, kj_slot_page(first + i), pg))
+			return 0;
+		crc = kj_crc32(crc, pg, KJ_PAGE);
+	}
+	if (crc != hx->scrc) {
+		printk(KERN_WARNING "journal: the stages of seq %llu do not check out: the final pages are replayed alone\n",
+		       (unsigned long long)h->seq);
+		return 0;
+	}
+	for (i = 0; i < hx->nspages; i++) {
+		const struct kj_sdesc *sd = (const struct kj_sdesc *)dp + i % KJ_SDESC_PER_PAGE;
+		if ((i % KJ_SDESC_PER_PAGE == 0 && lf_read(jv, kj_slot_page(first + i / KJ_SDESC_PER_PAGE), dp)) ||
+		    lf_read(jv, kj_slot_page(first + hx->nsdesc + i), pg) || kj_crc32(0, pg, KJ_PAGE) != sd->crc || sd->blk >= jv->size / KJ_PAGE)
+			return -1;
+		if (sd->round <= hx->done)
+			continue;
+		if (kshim_jnl_rp_add_stage(rp, sd, pg))
+			return -1;
+		n++;
+	}
+	return n;
+}
+
+/* kshim_jnl_rp_apply: stage round @round is on the medium: the header says so (a replay cut after this resumes after it). */
+static int replay_round_done(void *ctx, u32 round)
+{
+	struct ngj_rounds *rd = ctx;
+	u8 *p = kzalloc(KJ_PAGE, GFP_KERNEL);
+	int e;
+	if (!p)
+		return -ENOMEM;
+	rd->hx.done = round;
+	rd->hx.xcrc = kj_crc32(0, &rd->hx, offsetof(struct kj_hdrx, xcrc));
+	memcpy(p, &rd->h, sizeof(rd->h));
+	memcpy(p + KJ_HDRX_OFF, &rd->hx, sizeof(rd->hx));
+	e = lf_write(rd->jv, KJ_HDR_PAGE, p);
+	kfree(p);
+	return e ? -EIO : 0;
 }
 
 /*
@@ -434,6 +544,7 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 {
 	u8 *pg = kmalloc(KJ_PAGE, GFP_KERNEL), *dp = kmalloc(KJ_PAGE, GFP_KERNEL);
 	struct kj_hdr h;
+	struct ngj_rounds rd;
 	/* What cannot be read is not "no journal": a transient failure must not let a mount go read-write. */
 	int res = NGJ_UNREAD, was = 0, mark_done = 0;
 	*seq = 0;
@@ -463,6 +574,7 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 		goto out;
 	res = NGJ_NONE;
 	memcpy(&h, pg, sizeof(h));
+	memcpy(&rd.hx, pg + KJ_HDRX_OFF, sizeof(rd.hx));
 	if (memcmp(h.magic, KJ_MAGIC, 8) || (h.version != KJ_VERSION && h.version != KJ_VERSION_AREA) ||
 	    h.hdr_crc != kj_crc32(0, &h, offsetof(struct kj_hdr, hdr_crc)) ||
 	    ((u64)h.serial_hi << 32 | h.serial_lo) != jv->serial || h.page_size != KJ_PAGE)
@@ -525,6 +637,18 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 			crc = kj_crc32(crc, pg, KJ_PAGE);
 		}
 		if (ok && crc == h.payload_crc) {
+			/*
+			 * Written: the pages are collected and go in place through the in-place pass's own order (bits set first, the
+			 * groups the descriptors name, freed records, bits cleared last, a flush between), so that a power cut inside the
+			 * replay leaves what a cut inside the pass could have left.  Without the memory for that the write pass does not
+			 * replay at all (NGJ_UNREAD: nothing is written, the transaction stays for a later mount): a replay page after
+			 * page would give up that order.
+			 */
+			struct kj_rp *rp = write ? kshim_jnl_rp_begin(h.npages) : NULL;
+			if (write && !rp) {
+				res = NGJ_UNREAD;
+				goto out;
+			}
 			for (i = 0; i < h.npages; i++) {
 				const struct kj_desc *d = (const struct kj_desc *)dp + i % KJ_DESC_PER_PAGE;
 				if ((i % KJ_DESC_PER_PAGE == 0 && lf_read(jv, kj_slot_page(base + i / KJ_DESC_PER_PAGE), dp)) ||
@@ -539,11 +663,51 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 					}
 					continue;
 				}
-				if (d->mask == 0xff ? (d->blk >= jv->size / KJ_PAGE || dwrite(jv, d->blk * KJ_PAGE, pg, KJ_PAGE)) :
-				    replay_sectors(jv, d, pg)) {
+				if (rp) {
+					int beyond = d->blk > jv->size / KJ_PAGE;
+					for (int s = 0; s < 8 && !beyond; s++)
+						beyond = (d->mask & (1u << s)) && d->blk * KJ_PAGE + (s + 1) * 512 > jv->size;
+					if (beyond) {
+						kshim_jnl_rp_free(rp);
+						res = NGJ_REPAIR;
+						goto out;
+					}
+					if (!kshim_jnl_rp_add(rp, d, pg))
+						continue;
+					kshim_jnl_rp_free(rp);
+					res = NGJ_UNREAD;	/* no memory: as above */
+					goto out;
+				}
+			}
+			if (rp) {
+				struct kj_brange *bm = kmalloc_array(KJ_BM_MAX, sizeof(*bm), GFP_KERNEL);
+				int nbm = bm ? replay_bitmaps(jv, rp, bm) : -1, e, ns;
+				rd.jv = jv;
+				rd.h = h;
+				ns = h.version == KJ_VERSION ? replay_stages(jv, &h, &rd.hx, rp, pg, dp) : 0;
+				if (ns < 0) {
+					kshim_jnl_rp_drop_stages(rp);	/* a stage page unreadable after all: the final pages alone */
+					ns = 0;
+				}
+				if (ns)
+					printk(KERN_WARNING "journal: the in-place pass had %u of %u rounds done: %d stage pages of the others replayed first\n",
+					       rd.hx.done, rd.hx.nrounds, ns);
+				e = kshim_jnl_rp_apply(jv->bdev, rp, bm, nbm, replay_round_done, &rd, ns ? rd.hx.done : 0);
+				kfree(bm);
+				kshim_jnl_rp_free(rp);
+				if (e == -EINVAL) {
+					/* not in ascending order: no driver's commit wrote it this way; not replayed unordered either */
+					printk(KERN_ERR "journal: the committed transaction seq %llu is not in block order: needs repair\n",
+					       (unsigned long long)h.seq);
 					res = NGJ_REPAIR;
 					goto out;
 				}
+				if (e) {
+					res = NGJ_REPAIR;
+					goto out;
+				}
+				printk(KERN_WARNING "journal: replayed in the in-place order (%s)\n",
+				       nbm < 0 ? "bitmap places unknown: no order around them" : "bits set first, cleared last");
 			}
 			if (write && ngos_dev_flush(jv->osdev)) {
 				res = NGJ_REPAIR;
