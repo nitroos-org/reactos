@@ -46,6 +46,12 @@ struct ngc_fsck_res {
 	 */
 	unsigned int dup_entries, dropped_dups;
 	/*
+	 * A node split cut short (the ordered in-place pass of a node split, its last group not written): the parent points at
+	 * the new node, and the old node still holds the separator and the moved node entries, with the same subtrees as the new
+	 * node.  Not damage, not counted in @fatal; @trimmed_nodes were trimmed (NGC_FSCK_DROP_STALE) as the pass would have.
+	 */
+	unsigned int half_splits, trimmed_nodes;
+	/*
 	 * Entries that name a record by one of its names but that a lookup does not reach (out of key order, or in a block no node
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
@@ -67,8 +73,9 @@ struct ngc_fsck_res {
 
 /* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
 #define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks)
-/* ... or no damage and duplicate names (not damage, repaired by the same run). */
-#define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries)))
+/* ... or no damage and duplicate names or node splits cut short (not damage, repaired by the same run). */
+#define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
+				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits)))
 
 /* 0 when the check ran (r->fatal says whether the volume is damaged); a negative errno if it could not run. */
 int ngc_fsck(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_res *r);
