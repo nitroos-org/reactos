@@ -2365,9 +2365,10 @@ REGION_AllocRgnWithHandle(
         }
     }
 
+    /* The region holds no rectangle yet: the buffer has room for nReg of them, but
+       nothing is written to it. The caller sets the count when it has filled the buffer. */
     EMPTY_REGION(pReg);
     pReg->rdh.dwSize = sizeof(RGNDATAHEADER);
-    pReg->rdh.nCount = nReg;
     pReg->rdh.nRgnSize = nReg * sizeof(RECT);
     pReg->prgnattr = &pReg->rgnattr;
 
@@ -3835,6 +3836,8 @@ NtGdiCreateRoundRectRgn(
 
     hrgn = obj->BaseObject.hHmgr;
 
+    /* Every one of the ellipse_height rectangles is written below */
+    obj->rdh.nCount = ellipse_height;
     obj->rdh.rcBound.left   = left;
     obj->rdh.rcBound.top    = top;
     obj->rdh.rcBound.right  = right;
@@ -3873,6 +3876,16 @@ NtGdiCreateRoundRectRgn(
             rects[y].right = right - x;
         }
     }
+
+    /* An ellipse that is much taller than it is wide leaves the loop above before its last row:
+       those rows are as wide as the last row the loop wrote */
+    while (y < b)
+    {
+        y++;
+        rects[y].left = rects[y - 1].left;
+        rects[y].right = rects[y - 1].right;
+    }
+
     for (i = 0; i < ellipse_height / 2; i++)
     {
         rects[i].left = rects[b - i].left;
@@ -3976,6 +3989,296 @@ exit:
     return bRet;
 }
 
+/*
+ * Region from a list of rectangles (NtGdiExtCreateRegion)
+ *
+ * The caller's list is copied once, without the empty and inverted rectangles, into the buffer of
+ * the new region. A list that is already in band order (rectangles sorted by top then left, all
+ * rectangles of a band with the same top and bottom, bands not overlapping, a gap between the
+ * rectangles of a band) is the region itself except that equal bands one above the other are
+ * joined: that is one linear pass. Any other list is united rectangle by rectangle in a binary
+ * counter of partial regions (level n holds 2^n rectangles), which costs n log n instead of the
+ * n^2 of uniting every rectangle with the whole region so far.
+ */
+#define RGN_LIST_LEVELS 32
+
+static
+VOID
+REGION_vMoveTemp(
+    _Out_ PREGION prgnDst,
+    _In_ PREGION prgnSrc)
+{
+    prgnDst->rdh = prgnSrc->rdh;
+    if (prgnSrc->Buffer == &prgnSrc->rdh.rcBound)
+        prgnDst->Buffer = &prgnDst->rdh.rcBound;
+    else
+        prgnDst->Buffer = prgnSrc->Buffer;
+}
+
+static
+VOID
+REGION_vFreeTemp(
+    _Inout_ PREGION prgn)
+{
+    if ((prgn->Buffer != NULL) && (prgn->Buffer != &prgn->rdh.rcBound))
+        ExFreePoolWithTag(prgn->Buffer, TAG_REGION);
+    prgn->Buffer = &prgn->rdh.rcBound;
+}
+
+/* TRUE if the rectangles are in band order with no two rectangles of a band touching */
+static
+BOOLEAN
+REGION_bRectsInBands(
+    _In_reads_(cRects) const RECTL *prcl,
+    _In_ ULONG cRects)
+{
+    ULONG i;
+
+    for (i = 1; i < cRects; i++)
+    {
+        if (prcl[i].top == prcl[i - 1].top)
+        {
+            if ((prcl[i].bottom != prcl[i - 1].bottom) ||
+                (prcl[i].left <= prcl[i - 1].right))
+            {
+                return FALSE;
+            }
+        }
+        else if (prcl[i].top < prcl[i - 1].bottom)
+        {
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
+/* Joins bands that are equal and one above the other, in place. Returns the new count. */
+static
+ULONG
+REGION_cJoinBands(
+    _Inout_updates_(cRects) PRECTL prcl,
+    _In_ ULONG cRects)
+{
+    ULONG iIn = 0, cOut = 0, iPrev = 0, cPrev = 0;
+
+    while (iIn < cRects)
+    {
+        ULONG iEnd = iIn + 1, cBand, k;
+
+        while ((iEnd < cRects) && (prcl[iEnd].top == prcl[iIn].top))
+            iEnd++;
+        cBand = iEnd - iIn;
+
+        if ((cBand == cPrev) && (prcl[iPrev].bottom == prcl[iIn].top))
+        {
+            for (k = 0; k < cBand; k++)
+            {
+                if ((prcl[iPrev + k].left != prcl[iIn + k].left) ||
+                    (prcl[iPrev + k].right != prcl[iIn + k].right))
+                {
+                    break;
+                }
+            }
+
+            if (k == cBand)
+            {
+                for (k = 0; k < cBand; k++)
+                    prcl[iPrev + k].bottom = prcl[iIn].bottom;
+                iIn = iEnd;
+                continue;
+            }
+        }
+
+        if (cOut != iIn)
+        {
+            for (k = 0; k < cBand; k++)
+                prcl[cOut + k] = prcl[iIn + k];
+        }
+        iPrev = cOut;
+        cPrev = cBand;
+        cOut += cBand;
+        iIn = iEnd;
+    }
+
+    return cOut;
+}
+
+/* United rectangle by rectangle, in a binary counter. The rectangles are valid (not empty). */
+static
+BOOL
+REGION_bUnionRectList(
+    _Inout_ PREGION prgn,
+    _In_reads_(cRects) const RECTL *prcl,
+    _In_ ULONG cRects)
+{
+    PREGION aprgn, prgnRes;
+    REGION rgnCarry;
+    ULONG ulMask = 0, i, ulLevel;
+    BOOL bResult = FALSE;
+
+    aprgn = REGION_DBG_FAIL_BUFFER() ? NULL :
+            ExAllocatePoolWithTag(PagedPool, RGN_LIST_LEVELS * sizeof(REGION), TAG_REGION);
+    if (aprgn == NULL)
+        return FALSE;
+
+    for (i = 0; i < RGN_LIST_LEVELS; i++)
+    {
+        aprgn[i].Buffer = &aprgn[i].rdh.rcBound;
+        aprgn[i].rdh.nCount = 0;
+        aprgn[i].rdh.nRgnSize = sizeof(RECT);
+        aprgn[i].rdh.iType = RDH_RECTANGLES;
+    }
+
+    rgnCarry.Buffer = &rgnCarry.rdh.rcBound;
+    rgnCarry.rdh.iType = RDH_RECTANGLES;
+
+    for (i = 0; i < cRects; i++)
+    {
+        rgnCarry.Buffer = &rgnCarry.rdh.rcBound;
+        rgnCarry.rdh.nCount = 1;
+        rgnCarry.rdh.nRgnSize = sizeof(RECT);
+        rgnCarry.rdh.rcBound = prcl[i];
+
+        ulLevel = 0;
+        while ((ulLevel < RGN_LIST_LEVELS - 1) && (ulMask & (1UL << ulLevel)))
+        {
+            if (!REGION_UnionRegion(&aprgn[ulLevel], &aprgn[ulLevel], &rgnCarry))
+            {
+                REGION_vFreeTemp(&rgnCarry);
+                goto Cleanup;
+            }
+
+            REGION_vFreeTemp(&rgnCarry);
+            REGION_vMoveTemp(&rgnCarry, &aprgn[ulLevel]);
+            aprgn[ulLevel].Buffer = &aprgn[ulLevel].rdh.rcBound;
+            ulMask &= ~(1UL << ulLevel);
+            ulLevel++;
+        }
+
+        REGION_vMoveTemp(&aprgn[ulLevel], &rgnCarry);
+        ulMask |= (1UL << ulLevel);
+    }
+
+    /* Unite what is left of the counter into its lowest level */
+    prgnRes = NULL;
+    for (ulLevel = 0; ulLevel < RGN_LIST_LEVELS; ulLevel++)
+    {
+        if (!(ulMask & (1UL << ulLevel)))
+            continue;
+
+        if (prgnRes == NULL)
+        {
+            prgnRes = &aprgn[ulLevel];
+            continue;
+        }
+
+        if (!REGION_UnionRegion(prgnRes, prgnRes, &aprgn[ulLevel]))
+            goto Cleanup;
+
+        REGION_vFreeTemp(&aprgn[ulLevel]);
+        ulMask &= ~(1UL << ulLevel);
+    }
+
+    if ((prgnRes != NULL) && REGION_CopyRegion(prgn, prgnRes))
+        bResult = TRUE;
+
+Cleanup:
+    for (ulLevel = 0; ulLevel < RGN_LIST_LEVELS; ulLevel++)
+    {
+        if (ulMask & (1UL << ulLevel))
+            REGION_vFreeTemp(&aprgn[ulLevel]);
+    }
+    ExFreePoolWithTag(aprgn, TAG_REGION);
+    return bResult;
+}
+
+/*
+ * Makes the rectangle buffer of a region no larger than twice what it holds (best effort).
+ * A buffer that is not the bounding box stays a separate buffer.
+ */
+static
+VOID
+REGION_vShrinkBuffer(
+    _Inout_ PREGION prgn)
+{
+    ULONG cjNew = max(prgn->rdh.nCount, 1) * sizeof(RECT);
+    PRECTL prclNew;
+
+    if ((prgn->Buffer == &prgn->rdh.rcBound) || (prgn->rdh.nRgnSize <= 2 * cjNew))
+        return;
+
+    prclNew = ExAllocatePoolWithTag(PagedPool, cjNew, TAG_REGION);
+    if (prclNew == NULL)
+        return;
+
+    COPY_RECTS(prclNew, prgn->Buffer, prgn->rdh.nCount);
+    ExFreePoolWithTag(prgn->Buffer, TAG_REGION);
+    prgn->Buffer = prclNew;
+    prgn->rdh.nRgnSize = cjNew;
+}
+
+/*
+ * Sets the region (new, with room for cRects rectangles) to the union of the valid rectangles
+ * of a list in user memory. Must be called inside SEH: the list is read once, nothing is allocated
+ * before that. Returns FALSE if memory ran out.
+ */
+static
+BOOL
+REGION_bSetFromRectList(
+    _Inout_ PREGION prgn,
+    _In_reads_(cRects) const RECT *prcUser,
+    _In_ ULONG cRects)
+{
+    PRECTL prcl = prgn->Buffer;
+    ULONG i, cValid = 0;
+
+    for (i = 0; i < cRects; i++)
+    {
+        RECTL rcl;
+
+        rcl.left = prcUser[i].left;
+        rcl.top = prcUser[i].top;
+        rcl.right = prcUser[i].right;
+        rcl.bottom = prcUser[i].bottom;
+
+        if ((rcl.left < rcl.right) && (rcl.top < rcl.bottom))
+            prcl[cValid++] = rcl;
+    }
+
+    if (cValid == 0)
+    {
+        EMPTY_REGION(prgn);
+    }
+    else if (REGION_bRectsInBands(prcl, cValid))
+    {
+        ULONG cOut = REGION_cJoinBands(prcl, cValid);
+
+        prgn->rdh.nCount = cOut;
+        prgn->rdh.rcBound.left = prcl[0].left;
+        prgn->rdh.rcBound.right = prcl[0].right;
+        for (i = 1; i < cOut; i++)
+        {
+            if (prcl[i].left < prgn->rdh.rcBound.left)
+                prgn->rdh.rcBound.left = prcl[i].left;
+            if (prcl[i].right > prgn->rdh.rcBound.right)
+                prgn->rdh.rcBound.right = prcl[i].right;
+        }
+        prgn->rdh.rcBound.top = prcl[0].top;
+        prgn->rdh.rcBound.bottom = prcl[cOut - 1].bottom;
+        prgn->rdh.iType = RDH_RECTANGLES;
+    }
+    else
+    {
+        EMPTY_REGION(prgn);
+        if (!REGION_bUnionRectList(prgn, prcl, cValid))
+            return FALSE;
+    }
+
+    REGION_vShrinkBuffer(prgn);
+    return TRUE;
+}
+
 HRGN
 APIENTRY
 NtGdiExtCreateRegion(
@@ -3988,7 +4291,6 @@ NtGdiExtCreateRegion(
     DWORD nCount = 0;
     DWORD iType = 0;
     DWORD dwSize = 0;
-    UINT i;
     RECT* rects;
     NTSTATUS Status = STATUS_SUCCESS;
     MATRIX matrix;
@@ -4051,19 +4353,13 @@ NtGdiExtCreateRegion(
 
     _SEH2_TRY
     {
-        /* Insert the rectangles one by one */
-        for(i=0; i<nCount; i++)
+        /* Make the region from the rectangles in one pass, or n log n if they are not in band order */
+        if (!REGION_bSetFromRectList(Region, rects, nCount))
         {
-            if ( rects[i].left < rects[i].right && rects[i].top < rects[i].bottom )
-            {
-                if (!REGION_UnionRectWithRgn(Region, &rects[i]))
-                {
-                   REGION_UnlockRgn(Region);
-                   GreDeleteObject(hRgn);
-                   hRgn = NULL;
-                   _SEH2_LEAVE;
-                }
-            }
+            REGION_UnlockRgn(Region);
+            GreDeleteObject(hRgn);
+            hRgn = NULL;
+            _SEH2_LEAVE;
         }
 
         if (Xform != NULL)
@@ -4078,8 +4374,11 @@ NtGdiExtCreateRegion(
             /* Check for error */
             if (ret != DDI_ERROR)
             {
-                /* Apply the coordinate transformation on the rects */
-                if (XFORMOBJ_bApplyXform(&xo,
+                /* Apply the coordinate transformation on the rects. A list that held
+                   rectangles but no valid one gives an empty region, which has
+                   nothing to transform (before, it carried the count of the list). */
+                if (((Region->rdh.nCount == 0) && (nCount != 0)) ||
+                    XFORMOBJ_bApplyXform(&xo,
                                          XF_LTOL,
                                          Region->rdh.nCount * 2,
                                          Region->Buffer,
