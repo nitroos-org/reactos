@@ -12,8 +12,12 @@
 
 #include "ws2_32.h"
 
-#define RING        64
-#define ITERATIONS  500
+#define RING            64
+#define ITERATIONS      500
+/* The creates of the first round may allocate what the process keeps (see WarmHandleTables) */
+#define ROUND           100
+/* Sockets held at once to reach every bucket of the handle table of ws2help (8 buckets of a workstation) */
+#define WARM_SOCKETS    128
 /* Averaged over ITERATIONS: below 1 byte per iteration */
 #define MAX_GROWTH  ITERATIONS
 
@@ -250,6 +254,32 @@ CreateDuplicate(VOID)
 }
 
 /*
+ * The handle table that ws2help keeps for the sockets of a process has a fixed number of buckets, and a bucket
+ * allocates its hash table (and grows it when two handles of the bucket collide) the first time a socket handle
+ * falls into it. Which bucket a handle falls into depends on the handle values the process happens to get, so
+ * a bucket first used inside the measured window made the heap "grow" by one table, at random, about once in ten
+ * runs. Holding many sockets at once gives them handle values in every bucket: the tables are all there, and the
+ * measured creates, which hold at most two sockets at a time, reuse handle values that were seen here.
+ */
+static
+VOID
+WarmHandleTables(CREATE Create)
+{
+    SOCKET Held[WARM_SOCKETS];
+    ULONG Count = 0, i;
+    SOCKET s;
+
+    for (i = 0; i < WARM_SOCKETS; i++)
+    {
+        s = Create();
+        if (s != INVALID_SOCKET)
+            Held[Count++] = s;
+    }
+    for (i = 0; i < Count; i++)
+        closesocket(Held[i]);
+}
+
+/*
  * Makes the socket Iterations times; Expect says whether it must be created. The first calls are not counted (they
  * load the providers). Checks: no double free by msafd, msafd was reached, the heap did not grow.
  */
@@ -259,7 +289,7 @@ Row(const char *Name, CREATE Create, BOOL Expect, BOOL Standard)
 {
     HANDLE Token = NULL;
     LONG DoublesBefore, AllocsBefore;
-    ULONGLONG Before, After;
+    ULONGLONG Before, After, AfterFirstRound = 0;
     LONGLONG Growth;
     ULONG i;
     int Error = 0, Wrong = 0;
@@ -284,6 +314,7 @@ Row(const char *Name, CREATE Create, BOOL Expect, BOOL Standard)
         if (s != INVALID_SOCKET)
             closesocket(s);
     }
+    WarmHandleTables(Create);
 
     DoublesBefore = DoubleFrees;
     AllocsBefore = Allocs;
@@ -298,6 +329,8 @@ Row(const char *Name, CREATE Create, BOOL Expect, BOOL Standard)
         }
         if (s != INVALID_SOCKET)
             closesocket(s);
+        if (i + 1 == ROUND)
+            AfterFirstRound = HeapBusyBytes();
     }
     After = HeapBusyBytes();
 
@@ -314,6 +347,11 @@ Row(const char *Name, CREATE Create, BOOL Expect, BOOL Standard)
     ok(DoubleFrees == DoublesBefore, "%s: msafd freed a block twice %ld times in %d creates\n", Name,
        DoubleFrees - DoublesBefore, ITERATIONS);
     ok(Growth < MAX_GROWTH, "%s: the heap grew by %I64d bytes in %d creates\n", Name, Growth, ITERATIONS);
+    /* Whatever a process allocates once and keeps is allocated by the end of the first round: from then on a
+     * create must not leave a single byte behind (a leak of 8 bytes per create is 3200 bytes here) */
+    ok((LONGLONG)After <= (LONGLONG)AfterFirstRound,
+       "%s: the heap grew by %I64d bytes in the last %d creates, after the first %d\n", Name,
+       (LONGLONG)After - (LONGLONG)AfterFirstRound, ITERATIONS - ROUND, ROUND);
 }
 
 START_TEST(wspsocketfail)
