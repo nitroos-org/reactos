@@ -23,6 +23,8 @@ struct ngj_vol {
 	int pair_pending;	/* read-only view: the $Volume pair is shown repaired, the write pass must write it */
 	int mark;		/* $LogFile holds our mark (KJ_MARK_PAGE): the write pass must run and clears it */
 	int unmarked;		/* a header with KJ_FL_MARK was found without the mark: another system wrote after our session */
+	int closed_clean;	/* the header page is retired with our clean-close stamp and $Volume still has its number: nothing
+				   wrote the volume since this driver closed it cleanly */
 };
 
 int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv);

@@ -341,6 +341,40 @@ int kj_mark_valid(const u8 *page, u64 serial)
 	       ((u64)m.serial_hi << 32 | m.serial_lo) == serial;
 }
 
+/* The clean-close stamp in the tail of a retired header page (@page already 0xff). */
+void kj_clean_fill(u8 *page, u64 serial, u16 vol_usn)
+{
+	u8 *s = page + KJ_CLEAN_OFF;
+	u32 crc;
+	int i;
+	memcpy(s, KJ_CLEAN_MAGIC, 8);
+	for (i = 0; i < 8; i++)
+		s[8 + i] = (u8)(serial >> (8 * i));
+	s[16] = (u8)vol_usn;
+	s[17] = (u8)(vol_usn >> 8);
+	crc = kj_crc32(0, s, 28);
+	for (i = 0; i < 4; i++)
+		s[28 + i] = (u8)(crc >> (8 * i));
+}
+
+int kj_clean_valid(const u8 *page, u64 serial, u16 *vol_usn)
+{
+	const u8 *s = page + KJ_CLEAN_OFF;
+	u64 ser = 0;
+	u32 crc = 0;
+	int i;
+	if (memcmp(s, KJ_CLEAN_MAGIC, 8))
+		return 0;
+	for (i = 0; i < 8; i++)
+		ser |= (u64)s[8 + i] << (8 * i);
+	for (i = 0; i < 4; i++)
+		crc |= (u32)s[28 + i] << (8 * i);
+	if (ser != serial || crc != kj_crc32(0, s, 28))
+		return 0;
+	*vol_usn = (u16)(s[16] | s[17] << 8);
+	return 1;
+}
+
 /* $Volume's number as it is on the device (at activation, before the overlay holds anything). */
 /* @buf: KJ_PAGE bytes of scratch (the header page buffer, between header writes): no allocation. */
 static int kj_read_vol_usn(struct block_device *b, u64 off, u16 *usn, u8 *buf)
@@ -1400,7 +1434,14 @@ int kshim_jnl_retire(struct block_device *b)
 		return 0;
 	}
 	j->mark_on = 0;	/* from here on not known to be there: the next COMMITTED header writes it again first */
-	memset(j->hdrpage, 0xff, KJ_PAGE);
+	{
+		/* The stamp of this clean close: $Volume's number as it is on the device now (nothing is held). */
+		u16 usn;
+		int stamp = !kj_read_vol_usn(b, j->vol_rec_off, &usn, j->hdrpage);
+		memset(j->hdrpage, 0xff, KJ_PAGE);
+		if (stamp)
+			kj_clean_fill(j->hdrpage, j->serial, usn);
+	}
 	if (kj_page_dev(j->ext, j->next, KJ_HDR_PAGE, &dev) || kj_dev_write(b, dev, j->hdrpage, KJ_PAGE) ||
 	    kj_mark_write(b, j, 0, 0) || kj_dev_flush(b))
 		return -EIO;
