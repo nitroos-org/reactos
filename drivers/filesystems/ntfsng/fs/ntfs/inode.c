@@ -3419,6 +3419,24 @@ static int ntfs_attr_position(__le32 type, struct ntfs_attr_search_ctx *ctx)
 }
 
 /*
+ * ntfs_root_keeps_in_base - an attribute record of the root directory that stays in its base MFT record (5)
+ *
+ * The NTFS boot sector (boot/freeldr/bootsect/ntfs.S) reads record 5 alone, without the attribute list, and finds FREELDR.SYS
+ * through the $INDEX_ROOT and the run list of the $INDEX_ALLOCATION it finds there; it prints "File system error" if either is
+ * not in that record.  So the root's $INDEX_ROOT, its $FILE_NAME and the first extent of its $INDEX_ALLOCATION are never moved
+ * to an extension record to make room; other attributes (the index $BITMAP, a security descriptor, further run-list extents)
+ * are moved instead.
+ */
+bool ntfs_root_keeps_in_base(struct ntfs_inode *base_ni, struct attr_record *a)
+{
+	if (base_ni->mft_no != FILE_root)
+		return false;
+	if (a->type == AT_INDEX_ROOT || a->type == AT_FILE_NAME)
+		return true;
+	return a->type == AT_INDEX_ALLOCATION && a->non_resident && !a->data.non_resident.lowest_vcn;
+}
+
+/*
  * ntfs_inode_free_space - free space in the MFT record of inode
  * @ni:		ntfs inode in which MFT record free space
  * @size:	amount of space needed to free
@@ -3501,6 +3519,8 @@ retry:
 
 		if (ntfs_inode_base(ctx->ntfs_ino)->mft_no == FILE_MFT &&
 				ctx->attr->type == AT_DATA)
+			goto retry;
+		if (ntfs_root_keeps_in_base(ntfs_inode_base(ctx->ntfs_ino), ctx->attr))
 			goto retry;
 
 		record_size = le32_to_cpu(ctx->attr->length);
