@@ -369,9 +369,12 @@ NtfsChkdsk(
     }
     else if (!(R.Flags & (NG_CHK_REPAIRED | NG_CHK_STALE_REMOVED)))
     {
-        /* Only problems that are not damage were found and none of them could be corrected (a repeated name left in a node). */
+        /*
+         * Problems that are not damage yet were found and none of them could be corrected (a name repeated where the repair
+         * could not take it out).  Deleting such a file can leave the other copy naming a free record: not called harmless.
+         */
         NCK_OUT("Windows found problems with the file system that CHKDSK did not correct.\n"
-                "They do not damage the volume; it stays writable.\n");
+                "The volume stays writable for now; a file listed twice should not be deleted until they are corrected.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
     else

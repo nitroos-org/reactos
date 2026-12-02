@@ -1073,8 +1073,9 @@ static void ngf_reconnect(struct ngf *f, u64 no);
 #define NGF_DUP_LEAVES	1
 #define NGF_DUP_NODES	2
 static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip);
-static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_vcn, u32 skip_ofs);
-static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_ofs);
+static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_vcn, u32 skip_ofs,
+			      bool pred_ok);
+static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_ofs, bool pred_ok);
 
 /*
  * Removes from directory @dni (locked by the caller) the entry with key @key that names exactly @mref (record and sequence
@@ -1105,7 +1106,13 @@ static int ngf_rm_key(struct inode *dvi, struct ntfs_inode *dni, const void *key
 	if (icx)
 		ntfs_index_ctx_put(icx);
 	if (err == -ENOENT || err == -ESTALE) {
-		int rm = ngf_scan_remove(dvi, dni, mref, ngf_fnhash((const struct file_name_attr *)key), -1);
+		u32 h = ngf_fnhash((const struct file_name_attr *)key);
+		int rm = ngf_scan_remove(dvi, dni, mref, h, -1);
+		/* Not in a leaf: an entry of a node or of the index root (it carries a subtree: replaced, see ngf_drop_node_copy). */
+		if (!rm)
+			rm = ngf_drop_node_copy(dvi, dni, mref, h, -2, 0, true);
+		if (!rm)
+			rm = ngf_drop_root_copy(dvi, dni, mref, h, -1, true);
 		err = rm > 0 ? 0 : rm < 0 ? rm : err;
 	}
 	return err;
@@ -1175,9 +1182,9 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, int round)
 	if (reach != -2) {
 		err = ngf_scan_remove(dvi, dni, d->mref, d->h, reach);
 		if (!err && round == NGF_DUP_NODES)
-			err = ngf_drop_node_copy(dvi, dni, d->mref, d->h, reach, reach_ofs);
+			err = ngf_drop_node_copy(dvi, dni, d->mref, d->h, reach, reach_ofs, false);
 		if (!err && round == NGF_DUP_NODES)
-			err = ngf_drop_root_copy(dvi, dni, d->mref, d->h, reach == -1 ? (s64)reach_ofs : -1);
+			err = ngf_drop_root_copy(dvi, dni, d->mref, d->h, reach == -1 ? (s64)reach_ofs : -1, false);
 		done = err != 0;
 		if (err > 0)
 			err = 0;
@@ -1211,7 +1218,135 @@ out:
  * holds entries, is left.  The reached copy is at block VCN @skip_vcn (-1: the root), @skip_ofs bytes into its index header.
  * 1 removed, 0 none, -EIO.
  */
-static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_vcn, u32 skip_ofs)
+/*
+ * The in-order predecessor of a node entry whose subtree starts at block VCN @cvcn: the last entry of the rightmost leaf under
+ * it (from each node down its end entry's subtree).  On success the leaf (fixups applied) is in @lbuf, at byte position
+ * @lpos of the allocation, the entry @pofs bytes into its index header, @plen bytes long.  0: no such entry (an empty leaf, a
+ * block not in use or not readable).
+ */
+static int ngf_pred_find(struct inode *ia, const u8 *bits, s64 bsize, s64 size, u32 ibs, u8 vbits, s64 cvcn, u8 *lbuf,
+			 s64 *lpos, u32 *pofs, u32 *plen)
+{
+	struct index_block *lb = (struct index_block *)lbuf;
+	int depth;
+	for (depth = 0; depth < 32 && cvcn >= 0; depth++) {
+		s64 cpos = cvcn << vbits;
+		u64 cbn = (u64)(cpos / ibs);
+		struct index_header *ih = &lb->index;
+		u32 ofs, end, last = 0;
+		bool have = false;
+		if (cpos % ibs || cpos + ibs > size || cbn >= (u64)bsize * 8 || !tbit(bits, cbn) ||
+		    ntfs_inode_attr_pread(ia, cpos, ibs, lbuf) != ibs || !ntfs_is_indx_record(lb->magic) ||
+		    post_read_mst_fixup((struct ntfs_record *)lb, ibs))
+			return 0;
+		ofs = le32_to_cpu(ih->entries_offset);
+		end = le32_to_cpu(ih->index_length);
+		if (end > ibs - offsetof(struct index_block, index) || ofs > end)
+			return 0;
+		while (ofs + sizeof(struct index_entry_header) <= end) {
+			struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
+			u32 len = le16_to_cpu(ie->length);
+			if (len < sizeof(struct index_entry_header) || ofs + len > end)
+				return 0;
+			if (ie->flags & INDEX_ENTRY_END) {
+				if (!(ih->flags & INDEX_NODE)) {
+					if (!have)
+						return 0;
+					*lpos = cpos;
+					*pofs = last;
+					*plen = le16_to_cpu(((struct index_entry *)((u8 *)ih + last))->length);
+					return 1;
+				}
+				if (!(ie->flags & INDEX_ENTRY_NODE) || len < sizeof(struct index_entry_header) + 8)
+					return 0;
+				cvcn = (s64)le64_to_cpu(*(__le64 *)((u8 *)ie + len - 8));
+				break;
+			}
+			last = ofs;
+			have = true;
+			ofs += len;
+		}
+		if (ofs + sizeof(struct index_entry_header) > end)
+			return 0;
+	}
+	return 0;
+}
+
+/*
+ * Whether the subtree starting at block VCN @cvcn holds no entry: nodes whose only entry is the end entry, down to a leaf with
+ * no entry.  The block numbers of that chain go to @bns (at most 32).  Their count, 0 if the subtree holds an entry or a block
+ * of it is not in use or not readable.
+ */
+static int ngf_subtree_empty(struct inode *ia, const u8 *bits, s64 bsize, s64 size, u32 ibs, u8 vbits, s64 cvcn, u8 *buf,
+			     u64 *bns)
+{
+	struct index_block *b = (struct index_block *)buf;
+	int n;
+	for (n = 0; n < 32 && cvcn >= 0; n++) {
+		s64 cpos = cvcn << vbits;
+		u64 cbn = (u64)(cpos / ibs);
+		struct index_entry *ie;
+		u32 len;
+		if (cpos % ibs || cpos + ibs > size || cbn >= (u64)bsize * 8 || !tbit(bits, cbn) ||
+		    ntfs_inode_attr_pread(ia, cpos, ibs, buf) != ibs || !ntfs_is_indx_record(b->magic) ||
+		    post_read_mst_fixup((struct ntfs_record *)b, ibs) ||
+		    le32_to_cpu(b->index.entries_offset) + sizeof(struct index_entry_header) > le32_to_cpu(b->index.index_length) ||
+		    le32_to_cpu(b->index.index_length) > ibs - offsetof(struct index_block, index))
+			return 0;
+		ie = (struct index_entry *)((u8 *)&b->index + le32_to_cpu(b->index.entries_offset));
+		len = le16_to_cpu(ie->length);
+		if (!(ie->flags & INDEX_ENTRY_END))
+			return 0;
+		bns[n] = cbn;
+		if (!(b->index.flags & INDEX_NODE))
+			return n + 1;
+		if (!(ie->flags & INDEX_ENTRY_NODE) || len < sizeof(struct index_entry_header) + 8)
+			return 0;
+		cvcn = (s64)le64_to_cpu(*(__le64 *)((u8 *)ie + len - 8));
+	}
+	return 0;
+}
+
+/* Frees the blocks @bns[@n] in the index $BITMAP (@bits, written back through @bm).  1 or -EIO. */
+static int ngf_free_blocks(struct inode *bm, u8 *bits, const u64 *bns, int n)
+{
+	int i;
+	for (i = 0; i < n; i++) {
+		bits[bns[i] >> 3] &= (u8)~(1u << (bns[i] & 7));
+		if (ntfs_inode_attr_pwrite(bm, (s64)(bns[i] >> 3), 1, &bits[bns[i] >> 3], false) != 1)
+			return -EIO;
+	}
+	return 1;
+}
+
+/*
+ * Builds in @out the entry that replaces a node entry: the leaf entry @p (@plen bytes) made a node entry pointing at @cvcn.
+ * Returns its length.
+ */
+static u32 ngf_pred_entry(u8 *out, const struct index_entry *p, u32 plen, s64 cvcn)
+{
+	struct index_entry *e = (struct index_entry *)out;
+	memcpy(out, p, plen);
+	e->length = cpu_to_le16(plen + 8);
+	e->flags |= INDEX_ENTRY_NODE;
+	*(__le64 *)(out + plen) = cpu_to_le64(cvcn);
+	return plen + 8;
+}
+
+/* Cuts the entry @pofs / @plen out of the leaf in @lbuf and writes the leaf at @lpos.  1 or -EIO. */
+static int ngf_pred_cut(struct inode *ia, u8 *lbuf, u32 ibs, s64 lpos, u32 pofs, u32 plen)
+{
+	struct index_header *ih = &((struct index_block *)lbuf)->index;
+	u32 end = le32_to_cpu(ih->index_length);
+	memmove((u8 *)ih + pofs, (u8 *)ih + pofs + plen, end - pofs - plen);
+	ih->index_length = cpu_to_le32(end - plen);
+	if (pre_write_mst_fixup((struct ntfs_record *)lbuf, ibs) || ntfs_inode_attr_pwrite(ia, lpos, ibs, lbuf, false) != ibs)
+		return -EIO;
+	return 1;
+}
+
+static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_vcn, u32 skip_ofs,
+			      bool pred_ok)
 {
 	struct inode *ia, *bm = NULL;
 	u8 *buf = NULL, *cbuf = NULL, *bits = NULL;
@@ -1247,10 +1382,9 @@ static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 
 		while (ofs + sizeof(struct index_entry_header) <= end) {
 			struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
 			u32 len = le16_to_cpu(ie->length), kl = le16_to_cpu(ie->key_length);
-			struct index_block *cb = (struct index_block *)cbuf;
-			struct index_entry *ce;
-			s64 cvcn, cpos;
-			u64 cbn;
+			s64 cvcn;
+			u64 bns[32];
+			int nb;
 			if (len < sizeof(struct index_entry_header) + 8 || ofs + len > end || (ie->flags & INDEX_ENTRY_END))
 				break;
 			if (!(ie->flags & INDEX_ENTRY_NODE) || ie->data.dir.indexed_file != mref ||
@@ -1261,26 +1395,44 @@ static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 
 				ofs += len;
 				continue;
 			}
-			/* Its subtree: one leaf block in use whose first entry is the end entry. */
+			/* Its subtree: empty (nodes with only their end entry down to a leaf with no entry), or holding entries. */
 			cvcn = (s64)le64_to_cpu(*(__le64 *)((u8 *)ie + len - 8));
-			cpos = cvcn << vbits;
-			cbn = (u64)(cpos / ibs);
-			if (cvcn < 0 || cpos % ibs || cpos + ibs > size || cbn >= (u64)bsize * 8 || !tbit(bits, cbn) ||
-			    ntfs_inode_attr_pread(ia, cpos, ibs, cbuf) != ibs || !ntfs_is_indx_record(cb->magic) ||
-			    post_read_mst_fixup((struct ntfs_record *)cb, ibs) || (cb->index.flags & INDEX_NODE) ||
-			    le32_to_cpu(cb->index.entries_offset) + sizeof(struct index_entry_header) > le32_to_cpu(cb->index.index_length))
+			nb = cvcn < 0 ? 0 : ngf_subtree_empty(ia, bits, bsize, size, ibs, vbits, cvcn, cbuf, bns);
+			if (!nb) {
+				/*
+				 * A subtree that holds entries: the B-tree delete of an internal key (@pred_ok: an entry that names
+				 * a free record, nothing else in the tree in question).  Its in-order predecessor (the last entry of
+				 * the rightmost leaf under it) takes its place, keeping its subtree pointer, and leaves its leaf.
+				 * Only if the node has room for it; both blocks written through the core.
+				 */
+				s64 lpos;
+				u32 pofs, plen, nlen;
+				u8 ne[1024];
+				if (!pred_ok)
+					break;
+				if (!ngf_pred_find(ia, bits, bsize, size, ibs, vbits, cvcn, cbuf, &lpos, &pofs, &plen) || lpos == pos ||
+				    plen + 8 > sizeof(ne) || end - len + plen + 8 > le32_to_cpu(ih->allocated_size))
+					break;
+				nlen = ngf_pred_entry(ne, (struct index_entry *)((u8 *)&((struct index_block *)cbuf)->index + pofs),
+						      plen, cvcn);
+				memmove((u8 *)ie + nlen, (u8 *)ie + len, end - ofs - len);
+				memcpy(ie, ne, nlen);
+				ih->index_length = cpu_to_le32(end - len + nlen);
+				if (pre_write_mst_fixup((struct ntfs_record *)ib, ibs) ||
+				    ntfs_inode_attr_pwrite(ia, pos, ibs, buf, false) != ibs) {
+					done = -EIO;
+					break;
+				}
+				done = ngf_pred_cut(ia, cbuf, ibs, lpos, pofs, plen);
 				break;
-			ce = (struct index_entry *)((u8 *)&cb->index + le32_to_cpu(cb->index.entries_offset));
-			if (!(ce->flags & INDEX_ENTRY_END))
-				break;
+			}
 			memmove(ie, (u8 *)ie + len, end - ofs - len);
 			ih->index_length = cpu_to_le32(end - len);
 			if (pre_write_mst_fixup((struct ntfs_record *)ib, ibs) || ntfs_inode_attr_pwrite(ia, pos, ibs, buf, false) != ibs) {
 				done = -EIO;
 				break;
 			}
-			bits[cbn >> 3] &= (u8)~(1u << (cbn & 7));
-			done = ntfs_inode_attr_pwrite(bm, (s64)(cbn >> 3), 1, &bits[cbn >> 3], false) == 1 ? 1 : -EIO;
+			done = ngf_free_blocks(bm, bits, bns, nb);
 			break;
 		}
 	}
@@ -1302,7 +1454,7 @@ out:
  * with no entry, is cut out of the root (the resident value shrinks, as the core does when the root loses entries) and the
  * empty leaf is freed in the index $BITMAP.  1 removed, 0 none, -errno.
  */
-static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_ofs)
+static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_ofs, bool pred_ok)
 {
 	struct ntfs_attr_search_ctx *ctx = NULL;
 	struct inode *ia, *bm = NULL;
@@ -1311,9 +1463,12 @@ static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 
 	u8 *cbuf = NULL, *bits = NULL;
 	u32 ibs = dni->itype.index.block_size, vlen, ofs, end, cofs = 0;
 	u8 vbits = dni->itype.index.vcn_size_bits;
-	s64 size, bsize, cvcn = -1;
-	u64 cbn = 0;
-	int done = 0, pass;
+	s64 size, bsize, cvcn = -1, lpos = 0;
+	u64 bns[32];
+	u32 pofs = 0, plen = 0, nlen = 0;
+	u8 ne[1024];
+	bool pred = false;
+	int done = 0, pass, nb = 0;
 	ia = ntfs_index_iget(dvi, I30, 4);
 	if (!IS_ERR(ia))
 		bm = ntfs_attr_iget(dvi, AT_BITMAP, I30, 4);
@@ -1356,13 +1511,33 @@ static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 
 				cvcn = (s64)le64_to_cpu(*(__le64 *)((u8 *)ie + len - 8));
 				break;
 			}
-			memmove(ie, (u8 *)ie + len, end - ofs - len);
-			ih->index_length = cpu_to_le32(end - len);
-			ih->allocated_size = ih->index_length;
-			nsize = offsetof(struct index_root, index) + end - len;
-			if (ntfs_resident_attr_value_resize(ctx->mrec, ctx->attr, nsize)) {
-				done = -EIO;
-				break;
+			if (pred) {
+				/* Replaced by its in-order predecessor (see ngf_drop_node_copy); the root grows or shrinks by the difference. */
+				nsize = offsetof(struct index_root, index) + end - len + nlen;
+				if (nlen > len) {
+					if (ntfs_resident_attr_value_resize(ctx->mrec, ctx->attr, nsize))
+						break;	/* no room in the record: left */
+					ir = (struct index_root *)((u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset));
+					ih = &ir->index;
+					ie = (struct index_entry *)((u8 *)ih + ofs);
+				}
+				memmove((u8 *)ie + nlen, (u8 *)ie + len, end - ofs - len);
+				memcpy(ie, ne, nlen);
+				ih->index_length = cpu_to_le32(end - len + nlen);
+				ih->allocated_size = ih->index_length;
+				if (nlen <= len && ntfs_resident_attr_value_resize(ctx->mrec, ctx->attr, nsize)) {
+					done = -EIO;
+					break;
+				}
+			} else {
+				memmove(ie, (u8 *)ie + len, end - ofs - len);
+				ih->index_length = cpu_to_le32(end - len);
+				ih->allocated_size = ih->index_length;
+				nsize = offsetof(struct index_root, index) + end - len;
+				if (ntfs_resident_attr_value_resize(ctx->mrec, ctx->attr, nsize)) {
+					done = -EIO;
+					break;
+				}
 			}
 			dni->data_size = nsize;
 			dni->initialized_size = nsize;
@@ -1374,22 +1549,22 @@ static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 
 		ntfs_attr_put_search_ctx(ctx);
 		ctx = NULL;
 		if (!pass) {
-			struct index_block *cb = (struct index_block *)cbuf;
-			s64 cpos = cvcn << vbits;
 			if (cvcn < 0)
 				break;
-			cbn = (u64)(cpos / ibs);
-			if (cpos % ibs || cpos + ibs > size || cbn >= (u64)bsize * 8 || !tbit(bits, cbn) ||
-			    ntfs_inode_attr_pread(ia, cpos, ibs, cbuf) != ibs || !ntfs_is_indx_record(cb->magic) ||
-			    post_read_mst_fixup((struct ntfs_record *)cb, ibs) || (cb->index.flags & INDEX_NODE) ||
-			    le32_to_cpu(cb->index.entries_offset) + sizeof(struct index_entry_header) > le32_to_cpu(cb->index.index_length) ||
-			    !(((struct index_entry *)((u8 *)&cb->index + le32_to_cpu(cb->index.entries_offset)))->flags & INDEX_ENTRY_END))
-				break;
+			nb = ngf_subtree_empty(ia, bits, bsize, size, ibs, vbits, cvcn, cbuf, bns);
+			if (!nb) {
+				/* A subtree that holds entries: its in-order predecessor takes the root entry's place (@pred_ok only). */
+				if (!pred_ok || !ngf_pred_find(ia, bits, bsize, size, ibs, vbits, cvcn, cbuf, &lpos, &pofs, &plen) || plen + 8 > sizeof(ne))
+					break;
+				nlen = ngf_pred_entry(ne, (struct index_entry *)((u8 *)&((struct index_block *)cbuf)->index + pofs), plen, cvcn);
+				pred = true;
+			}
 		}
 	}
-	if (done == 1) {
-		bits[cbn >> 3] &= (u8)~(1u << (cbn & 7));
-		done = ntfs_inode_attr_pwrite(bm, (s64)(cbn >> 3), 1, &bits[cbn >> 3], false) == 1 ? 1 : -EIO;
+	if (done == 1 && pred) {
+		done = ngf_pred_cut(ia, cbuf, ibs, lpos, pofs, plen);
+	} else if (done == 1) {
+		done = ngf_free_blocks(bm, bits, bns, nb);
 	}
 out:
 	if (ctx)
