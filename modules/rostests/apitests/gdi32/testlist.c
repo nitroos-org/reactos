@@ -107,6 +107,7 @@ extern void func_Rectangle(void);
 extern void func_RegionAllocFailClip(void);
 extern void func_RegionAllocFailVis(void);
 extern void func_RegionAllocFailCombine(void);
+extern void func_RegionDataHeader(void);
 extern void func_RegionWorldTransform(void);
 extern void func_RealizePalette(void);
 extern void func_RemoveFontResourceEx(void);
@@ -244,6 +245,7 @@ const struct test winetest_testlist[] =
     { "RegionAllocFailClip", func_RegionAllocFailClip },
     { "RegionAllocFailVis", func_RegionAllocFailVis },
     { "RegionAllocFailCombine", func_RegionAllocFailCombine },
+    { "RegionDataHeader", func_RegionDataHeader },
     { "RegionWorldTransform", func_RegionWorldTransform },
     { "RealizePalette", func_RealizePalette },
     { "RemoveFontResourceEx", func_RemoveFontResourceEx },
