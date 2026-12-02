@@ -1504,7 +1504,29 @@ static ScriptHost *get_elem_script_host(HTMLInnerWindow *window, HTMLScriptEleme
     return get_script_host(window, &guid);
 }
 
-void doc_insert_script(HTMLInnerWindow *window, HTMLScriptElement *script_elem, BOOL from_parser)
+/* An external script of the page with the defer attribute waits until the parser is done. */
+static BOOL is_deferred_script(HTMLScriptElement *script_elem)
+{
+    nsAString src_str;
+    cpp_bool defer = FALSE;
+    const PRUnichar *src;
+    BOOL ret = FALSE;
+    nsresult nsres;
+
+    if(!script_elem->nsscript || NS_FAILED(nsIDOMHTMLScriptElement_GetDefer(script_elem->nsscript, &defer)) || !defer)
+        return FALSE;
+
+    nsAString_Init(&src_str, NULL);
+    nsres = nsIDOMHTMLScriptElement_GetSrc(script_elem->nsscript, &src_str);
+    if(NS_SUCCEEDED(nsres)) {
+        nsAString_GetData(&src_str, &src);
+        ret = *src != 0;
+    }
+    nsAString_Finish(&src_str);
+    return ret;
+}
+
+static void insert_script(HTMLInnerWindow *window, HTMLScriptElement *script_elem, BOOL from_parser)
 {
     ScriptHost *script_host;
     BOOL is_complete = FALSE;
@@ -1527,6 +1549,37 @@ void doc_insert_script(HTMLInnerWindow *window, HTMLScriptElement *script_elem, 
 
     if(is_complete)
         set_script_elem_readystate(script_elem, READYSTATE_COMPLETE);
+}
+
+void doc_insert_script(HTMLInnerWindow *window, HTMLScriptElement *script_elem, BOOL from_parser)
+{
+    if(from_parser && !script_elem->parsed && !script_elem->binding && is_deferred_script(script_elem)) {
+        script_queue_entry_t *entry = malloc(sizeof(*entry));
+
+        if(entry) {
+            TRACE("deferring script %p\n", script_elem);
+            IHTMLScriptElement_AddRef(&script_elem->IHTMLScriptElement_iface);
+            entry->script = script_elem;
+            list_add_tail(&window->deferred_scripts, &entry->entry);
+            return;
+        }
+    }
+
+    insert_script(window, script_elem, from_parser);
+}
+
+void run_deferred_scripts(HTMLInnerWindow *window)
+{
+    script_queue_entry_t *entry;
+
+    while(!list_empty(&window->deferred_scripts)) {
+        entry = LIST_ENTRY(list_head(&window->deferred_scripts), script_queue_entry_t, entry);
+        list_remove(&entry->entry);
+        if(!entry->script->parsed)
+            insert_script(window, entry->script, TRUE);
+        IHTMLScriptElement_Release(&entry->script->IHTMLScriptElement_iface);
+        free(entry);
+    }
 }
 
 IDispatch *script_parse_event(HTMLInnerWindow *window, LPCWSTR text)
@@ -2016,6 +2069,14 @@ void release_script_hosts(HTMLInnerWindow *window)
 
     while(!list_empty(&window->script_queue)) {
         queue_iter = LIST_ENTRY(list_head(&window->script_queue), script_queue_entry_t, entry);
+
+        list_remove(&queue_iter->entry);
+        IHTMLScriptElement_Release(&queue_iter->script->IHTMLScriptElement_iface);
+        free(queue_iter);
+    }
+
+    while(!list_empty(&window->deferred_scripts)) {
+        queue_iter = LIST_ENTRY(list_head(&window->deferred_scripts), script_queue_entry_t, entry);
 
         list_remove(&queue_iter->entry);
         IHTMLScriptElement_Release(&queue_iter->script->IHTMLScriptElement_iface);

@@ -44,6 +44,7 @@ HRESULT load_script(HTMLScriptElement*,const WCHAR*,BOOL);
 void release_script_hosts(HTMLInnerWindow*);
 void connect_scripts(HTMLInnerWindow*);
 void doc_insert_script(HTMLInnerWindow*,HTMLScriptElement*,BOOL);
+void run_deferred_scripts(HTMLInnerWindow*);
 IDispatch *script_parse_event(HTMLInnerWindow*,LPCWSTR);
 HRESULT exec_script(HTMLInnerWindow*,const WCHAR*,const WCHAR*,VARIANT*);
 void update_browser_script_mode(GeckoBrowser*,IUri*);

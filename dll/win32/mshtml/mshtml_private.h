@@ -836,6 +836,7 @@ struct HTMLInnerWindow {
     unsigned blocking_depth;
     unsigned parser_callback_cnt;
     struct list script_queue;
+    struct list deferred_scripts;
 
     global_prop_t *global_props;
     DWORD global_prop_cnt;
