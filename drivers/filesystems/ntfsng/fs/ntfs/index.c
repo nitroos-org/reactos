@@ -634,20 +634,16 @@ static s64 ntfs_index_dev(struct ntfs_volume *vol, struct ntfs_inode *ni, u64 po
 }
 
 /*
- * The indexes whose moves the in-place pass orders: the ones a reader without our replay must read whole to start the machine or
- * mount the volume - the root directory ($I30 of record 5: the boot sector looks the loader up there; another system's mount
- * starts there), $Extend ($I30 of record 11) and the indexes of its files ($ObjId's $O, $Reparse's $R, $Quota's $O and $Q: every
- * index that is not $I30 except $Secure's).  Every other index is written as main writes it: in the transaction's final group,
- * with no class, no stage and no room rule; after a cut and another system's session the repair at our next mount covers it.
+ * The index whose moves the in-place pass orders: the one a reader without our replay must read whole to start the machine - the
+ * root directory's $I30 (record 5): the boot sector looks the loader up there, before any journal can be shown.  The loader
+ * itself shows committed transactions over the disk.  $Extend's $I30 and the indexes of its files ($ObjId's $O, $Reparse's $R,
+ * $Quota's $O and $Q) are not read by the boot sector or the loader, and ntfs-3g opens them only to change a reparse point or an
+ * object id, not to mount.  Every other index is written as main writes it: in the transaction's final group, with no class, no
+ * stage and no room rule; after a cut and another system's session the repair at our next mount covers it.
  */
 static bool ntfs_index_ordered(struct ntfs_index_context *icx)
 {
-	u64 no = icx->idx_ni->mft_no;
-	bool i30 = icx->name_len == 4 && !memcmp(icx->name, I30, 4 * sizeof(__le16));
-
-	if (i30)
-		return no == FILE_root || no == FILE_Extend;
-	return no != FILE_Secure;
+	return icx->idx_ni->mft_no == FILE_root && icx->name_len == 4 && !memcmp(icx->name, I30, 4 * sizeof(__le16));
 }
 
 #define NTFS_INDEX_RECORDS 40

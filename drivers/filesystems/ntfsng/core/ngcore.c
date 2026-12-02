@@ -2510,18 +2510,17 @@ static int ngc_before_alloc_grow(struct ngc_vol *v, s64 need)
  * none is lost once it has changed anything.  An error here has changed nothing in the operation (no memory: -ENOMEM,
  * STATUS_INSUFFICIENT_RESOURCES for the program; a failed writeback or commit: the volume's failed-write state).
  */
-/* A directory whose index the in-place pass orders (fs/ntfs/index.c ntfs_index_ordered): the root and $Extend. */
+/* A directory whose index the in-place pass orders (fs/ntfs/index.c ntfs_index_ordered): the root. */
 static int ngc_dir_ordered(void *dir)
 {
-	u64 no = NTFS_I((struct inode *)dir)->mft_no;
-	return no == FILE_root || no == FILE_Extend;
+	return NTFS_I((struct inode *)dir)->mft_no == FILE_root;
 }
 
 static int ngc_index_prepare(struct ngc_vol *v, int may_down, int ordered)
 {
 	struct block_device *b = v->bdev;
 	int err;
-	/* an operation on an index the pass does not order (every directory but the root and $Extend): nothing, as on main */
+	/* an operation on an index the pass does not order (every index but the root's $I30): nothing, as on main */
 	if (!b->jnl || sb_rdonly(v->sb) || !ordered)
 		return 0;
 	/*
@@ -4519,8 +4518,6 @@ static int ngc_set_reparse_impl(ngc_vol *v, ngc_node *n, const void *data, unsig
 	if (vol->major_ver < 3)
 		return -EOPNOTSUPP;
 	err = ngc_mark_dirty(v);
-	if (!err)
-		err = ngc_index_prepare(v, 1, 1);	/* $Reparse's $R: ordered */
 	if (err)
 		return err;
 	xr = ngc_reparse_index(vol);
@@ -4624,8 +4621,6 @@ static int ngc_delete_reparse_impl(ngc_vol *v, ngc_node *n, unsigned int tag)
 	if (err)
 		return err;
 	err = ngc_mark_dirty(v);
-	if (!err)
-		err = ngc_index_prepare(v, 1, 1);	/* $Reparse's $R: ordered */
 	if (err)
 		return err;
 	mutex_lock(&ni->mrec_lock);
