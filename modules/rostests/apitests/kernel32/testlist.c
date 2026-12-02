@@ -92,6 +92,7 @@ extern void func_DebugBreakinPass(void);
 extern void func_DebugChildInherit(void);
 extern void func_DebugFreezeNested(void);
 extern void func_DebugInitialBreak(void);
+extern void func_DebugSecondChanceBreak(void);
 extern void func_DebugTrapInterrupts(void);
 extern void func_ActCtxResDirBound(void);
 extern void func_DefaultActCtx(void);
@@ -413,6 +414,7 @@ const struct test winetest_testlist[] =
     { "DebugChildInherit",           func_DebugChildInherit },
     { "DebugFreezeNested",           func_DebugFreezeNested },
     { "DebugInitialBreak",           func_DebugInitialBreak },
+    { "DebugSecondChanceBreak",      func_DebugSecondChanceBreak },
     { "DebugTrapInterrupts",         func_DebugTrapInterrupts },
     { "ActCtxResDirBound",          func_ActCtxResDirBound },
     { "DefaultActCtx",               func_DefaultActCtx },

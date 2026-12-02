@@ -489,17 +489,11 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
         /* Breakpoint */
         case STATUS_BREAKPOINT:
 
-            /* Decrement RIP by one */
+            /* Decrement RIP by one. The trap frame, which a debugger reads,
+               keeps the address after the int3. The exception address of an
+               int3 was set by the trap, once: this runs again when user mode
+               raises the exception for the second chance. */
             Context.Rip--;
-
-            /* The exception address of an int3 is the int3 itself (as on i386
-               and Windows); the trap frame, which a debugger reads, keeps the
-               address after it. Debug services keep the address after the int3. */
-            if ((ExceptionRecord->NumberParameters >= 1) &&
-                (ExceptionRecord->ExceptionInformation[0] == BREAKPOINT_BREAK))
-            {
-                ExceptionRecord->ExceptionAddress = (PVOID)Context.Rip;
-            }
             break;
 
         /* Internal exception */
