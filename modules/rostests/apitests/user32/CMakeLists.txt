@@ -210,6 +210,7 @@ list(APPEND SOURCE
     DialogDpiBehavior.c
     GetIconInfoEx.c
     CreateAcceleratorTable.c
+    DialogProcException.c
     CreateDesktopEx.c
     DesktopHeapLeak.c
     DesktopLabels.c

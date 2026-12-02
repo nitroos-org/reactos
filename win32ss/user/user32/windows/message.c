@@ -1571,8 +1571,9 @@ IntSwallowedFaultFilter(
 #endif
 
 /*
- * A fault inside a dialog procedure is swallowed by the callers below (the message returns 0),
- * so say what was raised, where, and the top of the stack of the faulting code.
+ * A fault inside a dialog procedure is not caught here: it goes on to the handlers of the thread and, if there is none,
+ * to the unhandled-exception filter of the process, as on Windows. On checked builds say what was raised, where, and
+ * the top of the stack of the faulting code before it does.
  */
 static LONG
 IntDialogExceptionFilter(
@@ -1583,7 +1584,6 @@ IntDialogExceptionFilter(
     PEXCEPTION_RECORD Record = ExceptionInfo->ExceptionRecord;
     PCONTEXT Context = ExceptionInfo->ContextRecord;
 
-    (void)IntSwallowedFaultFilter("dialog", Msg, ExceptionInfo);
     ERR("Dialog procedure %p Msg 0x%x raised %08lx at %p flags %lx, %lu parameters: %p %p\n",
         WndProc, Msg, Record->ExceptionCode, Record->ExceptionAddress, Record->ExceptionFlags,
         Record->NumberParameters,
@@ -1618,7 +1618,7 @@ IntDialogExceptionFilter(
         (PVOID)Context->Edi);
 #endif
 
-    return EXCEPTION_EXECUTE_HANDLER;
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 LRESULT FASTCALL
@@ -1697,7 +1697,7 @@ IntCallWindowProcW(BOOL IsAnsiProc,
       }
       _SEH2_EXCEPT(IntDialogExceptionFilter(_SEH2_GetExceptionInformation(), WndProc, Msg))
       {
-         ERR("Exception Dialog Ansi %p Msg %d pti %p Wndpti %p\n",WndProc,Msg,GetW32ThreadInfo(),KPTR_LOW(KPTR(pWnd->head.pti)));
+         /* not reached: IntDialogExceptionFilter never accepts the exception */
       }
       _SEH2_END;
       }
@@ -1753,7 +1753,7 @@ IntCallWindowProcW(BOOL IsAnsiProc,
       }
       _SEH2_EXCEPT(IntDialogExceptionFilter(_SEH2_GetExceptionInformation(), WndProc, Msg))
       {
-         ERR("Exception Dialog unicode %p Msg %d pti %p Wndpti %p\n",WndProc, Msg,GetW32ThreadInfo(),KPTR_LOW(KPTR(pWnd->head.pti)));
+         /* not reached: IntDialogExceptionFilter never accepts the exception */
       }
       _SEH2_END;
       }
@@ -1847,7 +1847,7 @@ IntCallWindowProcA(BOOL IsAnsiProc,
       }
       _SEH2_EXCEPT(IntDialogExceptionFilter(_SEH2_GetExceptionInformation(), WndProc, Msg))
       {
-         ERR("Exception Dialog Ansi %p Msg %d pti %p Wndpti %p\n",WndProc,Msg,GetW32ThreadInfo(),KPTR_LOW(KPTR(pWnd->head.pti)));
+         /* not reached: IntDialogExceptionFilter never accepts the exception */
       }
       _SEH2_END;
       }
@@ -1910,7 +1910,7 @@ IntCallWindowProcA(BOOL IsAnsiProc,
       }
       _SEH2_EXCEPT(IntDialogExceptionFilter(_SEH2_GetExceptionInformation(), WndProc, Msg))
       {
-         ERR("Exception Dialog unicode %p Msg %d pti %p Wndpti %p\n",WndProc, Msg,GetW32ThreadInfo(),KPTR_LOW(KPTR(pWnd->head.pti)));
+         /* not reached: IntDialogExceptionFilter never accepts the exception */
       }
       _SEH2_END;
       }
