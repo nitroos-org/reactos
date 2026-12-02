@@ -2578,8 +2578,15 @@ descend:
 		goto descend;
 
 	if (ntfs_ih_zero_entry(&ib->index)) {
-		ret = -EIO;
-		ntfs_error(icx->idx_ni->vol->sb, "Empty index block");
+		/*
+		 * The successor's leaf holds no entry: an empty leaf, which our driver does not leave but another system or a cut
+		 * can.  Drop that leaf from the tree first, as when a leaf loses its last entry (its parent's key goes where
+		 * ntfs_index_rm_leaf puts it), then the caller looks the key up again (-EAGAIN) and removes it from the tree as it is
+		 * then.  Every round drops one empty leaf, so the retries end.
+		 */
+		ret = ntfs_index_rm_leaf(icx);
+		if (!ret)
+			ret = -EAGAIN;
 		goto out;
 	}
 
