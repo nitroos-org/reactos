@@ -25,7 +25,52 @@ typedef struct _NCM504
 } NCM504;
 C_ASSERT(sizeof(NCM504) == 504);
 
+/* NONCLIENTMETRICSA of Windows Vista and later: 344 bytes that end with iPaddedBorderWidth */
+typedef struct _NCM344A
+{
+    NONCLIENTMETRICSA Ncm;
+    int iPaddedBorderWidth;
+} NCM344A;
+
 static UINT (WINAPI *pGetDpiForSystem)(void);
+
+/* A program built for Windows Vista or later passes the 344 byte ANSI structure and keeps the font it
+   reads from it: when the call fails the font is made from whatever the structure held */
+static void
+test_ncm_ansi(int Frame)
+{
+    NCM344A Ncm;
+    NCM504 Ncmw;
+    int DlgFrame = GetSystemMetrics(SM_CXDLGFRAME);
+    BOOL Ret;
+
+    memset(&Ncm, 0xcc, sizeof(Ncm));
+    Ncm.Ncm.cbSize = sizeof(Ncm);
+    SetLastError(0xdeadbeef);
+    Ret = SystemParametersInfoA(SPI_GETNONCLIENTMETRICS, sizeof(Ncm), &Ncm, 0);
+    ok(Ret, "SPI_GETNONCLIENTMETRICS (ANSI, %u bytes) failed: %lu\n", (UINT)sizeof(Ncm), GetLastError());
+    if (!Ret)
+        return;
+    ok(Ncm.Ncm.lfMessageFont.lfHeight != 0 && Ncm.Ncm.lfMessageFont.lfFaceName[0] != 0,
+       "the message font was not returned: height %ld, face \"%s\"\n", Ncm.Ncm.lfMessageFont.lfHeight, Ncm.Ncm.lfMessageFont.lfFaceName);
+    ok(Ncm.Ncm.iBorderWidth + DlgFrame + Ncm.iPaddedBorderWidth == Frame,
+       "ANSI: border %d + dialog frame %d + padded border %d, the frame is %d\n",
+       Ncm.Ncm.iBorderWidth, DlgFrame, Ncm.iPaddedBorderWidth, Frame);
+
+    memset(&Ncmw, 0xcc, sizeof(Ncmw));
+    Ncmw.Ncm.cbSize = sizeof(Ncmw);
+    ok(SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(Ncmw), &Ncmw, 0), "SPI_GETNONCLIENTMETRICS failed: %lu\n", GetLastError());
+    ok(Ncm.Ncm.iBorderWidth == Ncmw.Ncm.iBorderWidth && Ncm.iPaddedBorderWidth == Ncmw.iPaddedBorderWidth,
+       "ANSI and Unicode differ: border %d/%d, padded border %d/%d\n",
+       Ncm.Ncm.iBorderWidth, Ncmw.Ncm.iBorderWidth, Ncm.iPaddedBorderWidth, Ncmw.iPaddedBorderWidth);
+
+    /* the structure without the padded border still works */
+    memset(&Ncm, 0xcc, sizeof(Ncm));
+    Ncm.Ncm.cbSize = sizeof(Ncm) - sizeof(int);
+    ok(SystemParametersInfoA(SPI_GETNONCLIENTMETRICS, sizeof(Ncm) - sizeof(int), &Ncm, 0),
+       "SPI_GETNONCLIENTMETRICS (ANSI, %u bytes) failed: %lu\n", (UINT)(sizeof(Ncm) - sizeof(int)), GetLastError());
+    ok(Ncm.iPaddedBorderWidth == (int)0xcccccccc, "the 340 byte call wrote past its structure\n");
+}
 
 static void
 test_adjust_rect(int Frame, int Caption)
@@ -131,6 +176,7 @@ START_TEST(FrameMetrics)
     pGetDpiForSystem = (void *)GetProcAddress(hUser32, "GetDpiForSystem");
     pSystemParametersInfoForDpi = (void *)GetProcAddress(hUser32, "SystemParametersInfoForDpi");
     test_ncm(Frame);
+    test_ncm_ansi(Frame);
     if (pGetSystemMetricsForDpi && pGetDpiForSystem)
         test_for_dpi(Frame);
     else

@@ -188,17 +188,29 @@ RealSystemParametersInfoA(UINT uiAction,
       case SPI_GETNONCLIENTMETRICS:
         {
            LPNONCLIENTMETRICSA pnclma = (LPNONCLIENTMETRICSA)pvParam;
+           struct
+           {
+               NONCLIENTMETRICSW Base;
+               int iPaddedBorderWidth;
+           } nclmwv;
            NONCLIENTMETRICSW nclmw;
-           if(pnclma->cbSize != sizeof(NONCLIENTMETRICSA))
+           /* The structure of Windows Vista and later is the old one plus the padded border at its end */
+           BOOL Vista = pnclma->cbSize == sizeof(NONCLIENTMETRICSA) + sizeof(int);
+
+           if(pnclma->cbSize != sizeof(NONCLIENTMETRICSA) && !Vista)
            {
                SetLastError(ERROR_INVALID_PARAMETER);
                return FALSE;
            }
-           nclmw.cbSize = sizeof(NONCLIENTMETRICSW);
+           nclmwv.iPaddedBorderWidth = 0;
+           nclmwv.Base.cbSize = Vista ? sizeof(nclmwv) : sizeof(NONCLIENTMETRICSW);
 
-           if (!SystemParametersInfoW(uiAction, sizeof(NONCLIENTMETRICSW),
-                                      &nclmw, fWinIni))
+           if (!SystemParametersInfoW(uiAction, nclmwv.Base.cbSize,
+                                      &nclmwv, fWinIni))
              return FALSE;
+           nclmw = nclmwv.Base;
+           if (Vista)
+               *(int *)((PBYTE)pnclma + sizeof(NONCLIENTMETRICSA)) = nclmwv.iPaddedBorderWidth;
 
            pnclma->iBorderWidth = nclmw.iBorderWidth;
            pnclma->iScrollWidth = nclmw.iScrollWidth;
@@ -220,7 +232,9 @@ RealSystemParametersInfoA(UINT uiAction,
         {
            LPNONCLIENTMETRICSA pnclma = (LPNONCLIENTMETRICSA)pvParam;
            NONCLIENTMETRICSW nclmw;
-           if(pnclma->cbSize != sizeof(NONCLIENTMETRICSA))
+           /* Also the structure of Windows Vista and later (the old one plus the padded border) */
+           if(pnclma->cbSize != sizeof(NONCLIENTMETRICSA) &&
+              pnclma->cbSize != sizeof(NONCLIENTMETRICSA) + sizeof(int))
            {
                SetLastError(ERROR_INVALID_PARAMETER);
                return FALSE;
