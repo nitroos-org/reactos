@@ -42,6 +42,9 @@ list(APPEND mshtml_winetest_rc_deps
     ${CMAKE_CURRENT_SOURCE_DIR}/runscript.html
     ${CMAKE_CURRENT_SOURCE_DIR}/frame.js
     ${CMAKE_CURRENT_SOURCE_DIR}/externscr.js
+    ${CMAKE_CURRENT_SOURCE_DIR}/scriptdefer.html
+    ${CMAKE_CURRENT_SOURCE_DIR}/plainscript.js
+    ${CMAKE_CURRENT_SOURCE_DIR}/deferscript.js
     ${CMAKE_CURRENT_SOURCE_DIR}/navigation.js
     ${CMAKE_CURRENT_SOURCE_DIR}/xhr.js
     ${CMAKE_CURRENT_SOURCE_DIR}/dom.js

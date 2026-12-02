@@ -46,6 +46,15 @@ frame.js HTML "frame.js"
 /* @makedep: externscr.js */
 externscr.js HTML "externscr.js"
 
+/* @makedep: scriptdefer.html */
+scriptdefer.html HTML "scriptdefer.html"
+
+/* @makedep: plainscript.js */
+plainscript.js HTML "plainscript.js"
+
+/* @makedep: deferscript.js */
+deferscript.js HTML "deferscript.js"
+
 /* @makedep: navigation.js */
 navigation.js HTML "navigation.js"
 
