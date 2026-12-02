@@ -132,17 +132,17 @@ ConStreamInitEx(
     IN  CON_WRITE_FUNC WriteFunc OPTIONAL)
 {
     /* Parameters validation */
-    if (!Stream || !Handle || (Mode > UTF8Text))
+    if (!Stream || (Mode > UTF8Text))
         return FALSE;
 
 #ifdef USE_CRT
 
+    if (!Handle)
+        return FALSE;
+
     Stream->fStream = (FILE*)Handle;
 
 #else
-
-    if ((HANDLE)Handle == INVALID_HANDLE_VALUE)
-        return FALSE;
 
     /*
      * As the user calls us by giving us an existing handle to attach on,
@@ -164,6 +164,21 @@ ConStreamInitEx(
     {
         InitializeCriticalSection/*AndSpinCount*/(&Stream->Lock /* , 4000 */);
         Stream->IsInitialized = TRUE;
+    }
+
+    if (!Handle || (HANDLE)Handle == INVALID_HANDLE_VALUE)
+    {
+        /*
+         * No usable handle (e.g. a process started without a console and
+         * without standard handles). The stream is still made safe to lock
+         * and to write to: the writes fail, instead of waiting for ever on
+         * a critical section that was never initialized.
+         */
+        Stream->hHandle   = (HANDLE)Handle;
+        Stream->IsConsole = FALSE;
+        CON_STREAM_SET_MODE(Stream, Mode, CacheCodePage);
+        Stream->WriteFunc = (WriteFunc ? WriteFunc : ConWrite);
+        return FALSE;
     }
 
     Stream->hHandle   = (HANDLE)Handle;

@@ -173,6 +173,64 @@ static int WINAPIV XCOPY_wprintf(const WCHAR *format, ...) {
 }
 
 /* =========================================================================
+ * Read the answer to a question from the standard input into 'answer'
+ *  (size bytes, zero filled, the first characters of the line). A console
+ *  gives a line. Any other input is read a byte at a time up to the line
+ *  feed, so that nothing after the answer is taken, and what was read is
+ *  echoed to the standard output. When the input ends without an answer
+ *  (NUL, a closed pipe, no input handle) a line feed is written and FALSE
+ *  returned; the second time in a row the program ends as if interrupted,
+ *  so that a question can not be repeated forever.
+ * ========================================================================= */
+static BOOL XCOPY_ReadAnswer(char *answer, DWORD size)
+{
+    static int eofCount = 0;
+    HANDLE hIn  = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD  count = 0, mode, written, kept = 0, echoed = 0;
+    char   echo[256];
+    BOOL   ended = FALSE;
+
+    memset(answer, 0, size);
+
+    if (hIn != INVALID_HANDLE_VALUE && hIn != NULL && GetConsoleMode(hIn, &mode)) {
+        if (!ReadFile(hIn, answer, size - 1, &count, NULL) || count == 0)
+            ended = TRUE;
+    } else {
+        char ch;
+
+        while (TRUE) {
+            count = 0;
+            if (hIn == INVALID_HANDLE_VALUE || hIn == NULL ||
+                !ReadFile(hIn, &ch, 1, &count, NULL) || count == 0) {
+                ended = TRUE;
+                break;
+            }
+            if (kept < size - 1)
+                answer[kept++] = ch;
+            if (echoed < sizeof(echo))
+                echo[echoed++] = ch;
+            if (ch == '\n')
+                break;
+        }
+        if (hOut != INVALID_HANDLE_VALUE && hOut != NULL) {
+            if (echoed)
+                WriteFile(hOut, echo, echoed, &written, NULL);
+            if (ended && eofCount == 0)
+                WriteFile(hOut, "\r\n", 2, &written, NULL);
+        }
+    }
+
+    if (!ended) {
+        eofCount = 0;
+        return TRUE;
+    }
+    if (++eofCount >= 2)
+        ExitProcess(RC_CTRLC);
+    return FALSE;
+}
+
+/* =========================================================================
  * Load a string for a system error and writes it to the screen
  * Returns string retrieved from resource file
  * ========================================================================= */
@@ -516,7 +574,6 @@ static int XCOPY_DoCopy(WCHAR *srcstem, WCHAR *srcspec,
 
             /* Prompt each file if necessary */
             if (!skipFile && (flags & OPT_SRCPROMPT)) {
-                DWORD count;
                 char  answer[10];
                 BOOL  answered = FALSE;
                 WCHAR yesChar[2];
@@ -528,8 +585,7 @@ static int XCOPY_DoCopy(WCHAR *srcstem, WCHAR *srcspec,
 
                 while (!answered) {
                     XCOPY_wprintf(XCOPY_LoadMessage(STRING_SRCPROMPT), copyFrom);
-                    ReadFile (GetStdHandle(STD_INPUT_HANDLE), answer, sizeof(answer),
-                              &count, NULL);
+                    XCOPY_ReadAnswer(answer, sizeof(answer));
 
                     answered = TRUE;
                     if (toupper(answer[0]) == noChar[0])
@@ -541,7 +597,6 @@ static int XCOPY_DoCopy(WCHAR *srcstem, WCHAR *srcspec,
 
             if (!skipFile &&
                 destAttribs != INVALID_FILE_ATTRIBUTES && !(flags & OPT_NOPROMPT)) {
-                DWORD count;
                 char  answer[10];
                 BOOL  answered = FALSE;
                 WCHAR yesChar[2];
@@ -555,8 +610,7 @@ static int XCOPY_DoCopy(WCHAR *srcstem, WCHAR *srcspec,
 
                 while (!answered) {
                     XCOPY_wprintf(XCOPY_LoadMessage(STRING_OVERWRITE), copyTo);
-                    ReadFile (GetStdHandle(STD_INPUT_HANDLE), answer, sizeof(answer),
-                              &count, NULL);
+                    XCOPY_ReadAnswer(answer, sizeof(answer));
 
                     answered = TRUE;
                     if (toupper(answer[0]) == allChar[0])
@@ -1071,7 +1125,6 @@ static int XCOPY_ProcessDestParm(WCHAR *supplieddestination, WCHAR *stem, WCHAR 
             isDir = TRUE;
 
         } else {
-            DWORD count;
             char  answer[10] = "";
             WCHAR fileChar[2];
             WCHAR dirChar[2];
@@ -1083,7 +1136,7 @@ static int XCOPY_ProcessDestParm(WCHAR *supplieddestination, WCHAR *stem, WCHAR 
             while (answer[0] != fileChar[0] && answer[0] != dirChar[0]) {
                 XCOPY_wprintf(XCOPY_LoadMessage(STRING_QISDIR), supplieddestination);
 
-                ReadFile(GetStdHandle(STD_INPUT_HANDLE), answer, sizeof(answer), &count, NULL);
+                XCOPY_ReadAnswer(answer, sizeof(answer));
                 WINE_TRACE("User answer %c\n", answer[0]);
 
                 answer[0] = toupper(answer[0]);

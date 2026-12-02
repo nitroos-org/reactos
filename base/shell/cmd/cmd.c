@@ -171,6 +171,17 @@ static NtQueryInformationProcessProc NtQueryInformationProcessPtr = NULL;
 static NtReadVirtualMemoryProc       NtReadVirtualMemoryPtr = NULL;
 
 /*
+ * Returns TRUE when the command being run is not typed at the prompt: it comes
+ * from a batch file or from the /C switch of the command line. COPY and MOVE
+ * do not ask before overwriting a file then (as the interactive default of
+ * asking is for a person at the prompt), unless /-Y or COPYCMD=/-Y ask for it.
+ */
+BOOL IsNonInteractiveCommand(VOID)
+{
+    return (bc != NULL) || (fSingleCommand == 1);
+}
+
+/*
  * Default output file stream translation mode is ANSI (the code page of the console
  * output), as in Windows, but CMD switches allow to change it to UTF16 (/U).
  */

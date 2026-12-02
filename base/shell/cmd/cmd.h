@@ -52,6 +52,7 @@ extern WORD   wColor;
 extern WORD   wDefColor;
 extern BOOL   bCtrlBreak;
 extern BOOL   bIgnoreEcho;
+BOOL IsNonInteractiveCommand(VOID);
 extern BOOL   bExit;
 extern BOOL   bDisableBatchEcho;
 extern BOOL   bEnableExtensions;
@@ -340,6 +341,7 @@ VOID GetPathCase(IN LPCTSTR Path, OUT LPTSTR OutPath);
 BOOL __stdcall PagePrompt(PCON_PAGER Pager, DWORD Done, DWORD Total);
 INT FilePromptYN (UINT);
 INT FilePromptYNA (UINT);
+INT FilePromptYNAArg (UINT, LPCTSTR);
 
 /* Prototypes for MOVE.C */
 INT cmd_move (LPTSTR);

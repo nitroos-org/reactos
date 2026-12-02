@@ -75,7 +75,7 @@ dec  hex  name       dec  hex  name\n\
 5    5    Magenta    13   D    Bright Magenta\n\
 6    6    Yellow     14   E    Bright Yellow\n\
 7    7    White      15   F    Bright White\n"
-    STRING_COPY_HELP1 "Overwrite %s (Yes/No/All)? "
+    STRING_COPY_HELP1 "Overwrite %s? (Yes/No/All): "
     STRING_COPY_HELP2 "Copies one or more files to another location.\n\n\
 COPY [/V][/Y|/-Y][/A|/B] source [/A|/B]\n\
      [+ source [/A|/B] [+ ...]] [destination [/A|/B]]\n\n\
@@ -263,7 +263,7 @@ If neither /H or /J is specified, a symbolic link is created."
   %13s bytes total virtual memory.\n\
   %13s bytes available virtual memory.\n"
     STRING_MISC_HELP1 "Press a key to continue..."
-    STRING_MOVE_HELP1 "Overwrite %s (Yes/No/All)? "
+    STRING_MOVE_HELP1 "Overwrite %s? (Yes/No/All): "
     STRING_MOVE_HELP2 "Moves files and renames files and directories.\n\n\
 To move one or more files:\n\
 MOVE [/N][/Y|/-Y][drive:][path]filename1[,...] destination\n\n\
@@ -506,7 +506,7 @@ title         new title\n"
     STRING_CMD_SHELLINFO "\nNitroOS Command Line Interpreter\nVersion %s %s"
     STRING_VERSION_RUNNING_ON "Running on: "
     STRING_VERSION_RUNVER "%s [Version %d.%d.%d] %s"
-    STRING_COPY_FILE "        %d file(s) copied\n"
+    STRING_COPY_FILE "        %d file(s) copied.\n"
     STRING_DELETE_WIPE "wiped"
     STRING_FOR_ERROR "bad variable specification.\n"
     STRING_SCREEN_COL "invalid value for col\n"

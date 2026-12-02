@@ -579,28 +579,30 @@ INT FilePromptYN (UINT resID)
     TCHAR szIn[10];
     LPTSTR p;
 
-    if (resID != 0)
-        ConOutResPrintf (resID);
-
-    /* preliminary fix */
-    ConInString(szIn, 10);
-
-    _tcsupr (szIn);
-    for (p = szIn; _istspace (*p); p++)
-        ;
-
     LoadString(CMD_ModuleHandle, STRING_CHOICE_OPTION, szMsg, ARRAYSIZE(szMsg));
 
-    if (_tcsncmp(p, &szMsg[0], 1) == 0)
-        return PROMPT_YES;
-    else if (_tcsncmp(p, &szMsg[1], 1) == 0)
-        return PROMPT_NO;
-#if 0
-    else if (*p == _T('\03'))
-        return PROMPT_BREAK;
-#endif
+    /* An answer that is neither yes nor no is asked for again; the end of the input is "no" */
+    while (TRUE)
+    {
+        if (resID != 0)
+            ConOutResPrintf (resID);
 
-    return PROMPT_NO;
+        if (!ConInAnswer(szIn, 10))
+            return PROMPT_NO;
+
+        _tcsupr (szIn);
+        for (p = szIn; _istspace (*p); p++)
+            ;
+
+        if (_tcsncmp(p, &szMsg[0], 1) == 0)
+            return PROMPT_YES;
+        else if (_tcsncmp(p, &szMsg[1], 1) == 0)
+            return PROMPT_NO;
+#if 0
+        else if (*p == _T('\03'))
+            return PROMPT_BREAK;
+#endif
+    }
 
     /* unfinished solution */
 #if 0
@@ -635,6 +637,12 @@ INT FilePromptYN (UINT resID)
 
 INT FilePromptYNA (UINT resID)
 {
+    return FilePromptYNAArg(resID, NULL);
+}
+
+/* Same, the question is the string resID formatted with the one argument pszArg, written again with each new try */
+INT FilePromptYNAArg (UINT resID, LPCTSTR pszArg)
+{
     TCHAR szMsg[RC_STRING_MAX_SIZE];
 //  TCHAR cKey = 0;
 //  LPTSTR szKeys = _T("yna");
@@ -642,30 +650,32 @@ INT FilePromptYNA (UINT resID)
     TCHAR szIn[10];
     LPTSTR p;
 
-    if (resID != 0)
-        ConOutResPrintf (resID);
-
-    /* preliminary fix */
-    ConInString(szIn, 10);
-
-    _tcsupr (szIn);
-    for (p = szIn; _istspace (*p); p++)
-        ;
-
     LoadString(CMD_ModuleHandle, STRING_COPY_OPTION, szMsg, ARRAYSIZE(szMsg));
 
-    if (_tcsncmp(p, &szMsg[0], 1) == 0)
-        return PROMPT_YES;
-    else if (_tcsncmp(p, &szMsg[1], 1) == 0)
-        return PROMPT_NO;
-    else if (_tcsncmp(p, &szMsg[2], 1) == 0)
-        return PROMPT_ALL;
-#if 0
-    else if (*p == _T('\03'))
-        return PROMPT_BREAK;
-#endif
+    /* An answer that is neither yes, no nor all is asked for again; the end of the input is "no" */
+    while (TRUE)
+    {
+        if (resID != 0)
+            ConOutResPrintf (resID, pszArg);
 
-    return PROMPT_NO;
+        if (!ConInAnswer(szIn, 10))
+            return PROMPT_NO;
+
+        _tcsupr (szIn);
+        for (p = szIn; _istspace (*p); p++)
+            ;
+
+        if (_tcsncmp(p, &szMsg[0], 1) == 0)
+            return PROMPT_YES;
+        else if (_tcsncmp(p, &szMsg[1], 1) == 0)
+            return PROMPT_NO;
+        else if (_tcsncmp(p, &szMsg[2], 1) == 0)
+            return PROMPT_ALL;
+#if 0
+        else if (*p == _T('\03'))
+            return PROMPT_BREAK;
+#endif
+    }
 
     /* unfinished solution */
 #if 0

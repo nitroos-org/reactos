@@ -56,10 +56,7 @@ enum
 static INT MoveOverwrite (LPTSTR fn)
 {
     /* ask the user if they want to override */
-    INT res;
-    ConOutResPrintf(STRING_MOVE_HELP1, fn);
-    res = FilePromptYNA (0);
-    return res;
+    return FilePromptYNAArg(STRING_MOVE_HELP1, fn);
 }
 
 void GetDirectory (LPTSTR wholepath, LPTSTR directory, BOOL CheckExisting)
@@ -146,13 +143,39 @@ INT cmd_move (LPTSTR param)
         if (!_tcsicmp(arg[i], _T("/N")))
             dwFlags |= MOVE_NOTHING;
         else if (!_tcsicmp(arg[i], _T("/Y")))
+        {
             dwFlags |= MOVE_OVER_YES;
+            dwFlags &= ~MOVE_OVER_NO;
+        }
         else if (!_tcsicmp(arg[i], _T("/-Y")))
+        {
             dwFlags |= MOVE_OVER_NO;
+            dwFlags &= ~MOVE_OVER_YES;
+        }
         else
             break;
     }
     nFiles = argc - i;
+
+    /* The COPYCMD variable gives the default when the command line does not say */
+    if (!(dwFlags & (MOVE_OVER_YES | MOVE_OVER_NO)))
+    {
+        TCHAR szCopyCmd[64];
+        DWORD dwLen = GetEnvironmentVariable(_T("COPYCMD"), szCopyCmd, ARRAYSIZE(szCopyCmd));
+
+        if (dwLen > 0 && dwLen < ARRAYSIZE(szCopyCmd))
+        {
+            _tcsupr(szCopyCmd);
+            if (_tcsstr(szCopyCmd, _T("/-Y")))
+                dwFlags |= MOVE_OVER_NO;
+            else if (_tcsstr(szCopyCmd, _T("/Y")))
+                dwFlags |= MOVE_OVER_YES;
+        }
+    }
+
+    /* A command that is not typed at the prompt overwrites without asking unless it is told to ask */
+    if (!(dwFlags & (MOVE_OVER_YES | MOVE_OVER_NO)) && IsNonInteractiveCommand())
+        dwFlags |= MOVE_OVER_YES;
 
     if (nFiles < 1)
     {
@@ -365,9 +388,6 @@ INT cmd_move (LPTSTR param)
         }
 
         /*checks to make sure user wanted/wants the override*/
-        if ((dwFlags & MOVE_OVER_NO) &&
-           (dwMoveStatusFlags & MOVE_DEST_EXISTS))
-            continue;
         if (!(dwFlags & MOVE_OVER_YES) &&
             (dwMoveStatusFlags & MOVE_DEST_EXISTS))
             nOverwrite = MoveOverwrite (szFullDestPath);
