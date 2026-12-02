@@ -142,6 +142,7 @@ list(APPEND SOURCE
     NtOpenSection.c
     NtOpenThread.c
     NtOpenThreadToken.c
+    NtProtectOldProtection.c
     NtProtectVirtualMemory.c
     NtQueryDirectoryFile.c
     NtQueryDirectoryFileEx.c

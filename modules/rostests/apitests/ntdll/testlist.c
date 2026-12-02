@@ -112,6 +112,7 @@ extern void func_NtOpenProcessToken(void);
 extern void func_NtOpenSection(void);
 extern void func_NtOpenThread(void);
 extern void func_NtOpenThreadToken(void);
+extern void func_NtProtectOldProtection(void);
 extern void func_NtProtectVirtualMemory(void);
 extern void func_NtQueryDirectoryFile(void);
 extern void func_NtQueryDirectoryFileEx(void);
@@ -424,6 +425,7 @@ const struct test winetest_testlist[] =
     { "NtOpenSection",                  func_NtOpenSection },
     { "NtOpenThread",                   func_NtOpenThread },
     { "NtOpenThreadToken",              func_NtOpenThreadToken },
+    { "NtProtectOldProtection",         func_NtProtectOldProtection },
     { "NtProtectVirtualMemory",         func_NtProtectVirtualMemory },
     { "NtQueryDirectoryFile",           func_NtQueryDirectoryFile },
     { "NtQueryDirectoryFileEx",         func_NtQueryDirectoryFileEx },
