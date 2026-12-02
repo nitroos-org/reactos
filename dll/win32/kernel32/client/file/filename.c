@@ -89,6 +89,9 @@ GetTempFileNameW(IN LPCWSTR lpPathName,
     PUCHAR Let;
     HANDLE TempFile;
     UINT ID, Num = 0;
+    /* Only the low 16 bits of the caller's number are used (Windows Server 2022, measured): for the name, for the
+       return value, and a number whose low 16 bits are 0 is treated like 0, a name is generated and its file made */
+    UINT Unique = uUnique & 0xFFFF;
     UCHAR IDString[5];
     WCHAR * TempFileName;
     WCHAR * NumberStart;
@@ -158,7 +161,7 @@ GetTempFileNameW(IN LPCWSTR lpPathName,
     do
     {
         /* If user didn't gave any ID, ask Csrss to give one */
-        if (!uUnique)
+        if (!Unique)
         {
             CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
                                 NULL,
@@ -177,7 +180,7 @@ GetTempFileNameW(IN LPCWSTR lpPathName,
             /* The name has room for four hex digits (see the length check above): the low 16 bits of the
                number. A larger number did not fit IDString: its digits were not terminated (or not written at
                all) and the copy below went on through the stack and past the caller's buffer */
-            ID = uUnique & 0xFFFF;
+            ID = Unique;
         }
 
         /* Convert that ID to wchar, in place of the number of the previous try */
@@ -193,9 +196,9 @@ GetTempFileNameW(IN LPCWSTR lpPathName,
         memmove(TempFileName, Ext, sizeof(Ext));
 
         /* If user provided its ID, just return */
-        if (uUnique)
+        if (Unique)
         {
-            return uUnique;
+            return Unique;
         }
 
         /* Then, try to create file */
