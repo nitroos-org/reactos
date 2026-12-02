@@ -690,7 +690,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
          {
             Result = Proc(Common->Code, wParam, lParam);
          }
-         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         _SEH2_EXCEPT(IntSwallowedFaultFilter("hookproc", Common->HookId, _SEH2_GetExceptionInformation()))
          {
             Hit = TRUE;
          }
@@ -732,7 +732,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       {
          Result = Proc(Common->Code, Common->wParam, (LPARAM) pMHook);
       }
-      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      _SEH2_EXCEPT(IntSwallowedFaultFilter("hookproc", Common->HookId, _SEH2_GetExceptionInformation()))
       {
          Hit = TRUE;
       }
@@ -785,7 +785,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       {
          Result = Proc(Common->Code, Common->wParam, (LPARAM) pcMsg);
       }
-      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      _SEH2_EXCEPT(IntSwallowedFaultFilter("hookproc", Common->HookId, _SEH2_GetExceptionInformation()))
       {
          Hit = TRUE;
       }
@@ -827,7 +827,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       {
          Result = Proc(Common->Code, Common->wParam, (LPARAM) &DebugInfo);
       }
-      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      _SEH2_EXCEPT(IntSwallowedFaultFilter("hookproc", Common->HookId, _SEH2_GetExceptionInformation()))
       {
          Hit = TRUE;
       }
@@ -843,7 +843,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       {
          Result = Proc(Common->Code, Common->wParam, Common->lParam);
       }
-      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      _SEH2_EXCEPT(IntSwallowedFaultFilter("hookproc", Common->HookId, _SEH2_GetExceptionInformation()))
       {
          Hit = TRUE;
       }

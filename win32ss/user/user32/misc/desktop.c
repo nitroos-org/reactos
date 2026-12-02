@@ -157,7 +157,7 @@ GetSystemMetrics(int nIndex)
    {
       Ret = guah.GetSystemMetrics(nIndex);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", 0, _SEH2_GetExceptionInformation()))
    {
        ERR("Got exception in hooked GetSystemMetrics!\n");
    }
@@ -395,7 +395,7 @@ SystemParametersInfoA(UINT uiAction,
    {
       Ret = guah.SystemParametersInfoA(uiAction, uiParam, pvParam, fWinIni);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", 0, _SEH2_GetExceptionInformation()))
    {
        ERR("Got exception in hooked SystemParametersInfoA!\n");
    }
@@ -428,7 +428,7 @@ SystemParametersInfoW(UINT uiAction,
    {
       Ret = guah.SystemParametersInfoW(uiAction, uiParam, pvParam, fWinIni);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", 0, _SEH2_GetExceptionInformation()))
    {
        ERR("Got exception in hooked SystemParametersInfoW!\n");
    }

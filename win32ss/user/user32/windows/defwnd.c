@@ -1334,7 +1334,7 @@ DefWindowProcA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
    {
       Result = guah.DefWindowProcA(hWnd, Msg, wParam, lParam);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", Msg, _SEH2_GetExceptionInformation()))
    {
        ERR("Got exception in hooked DefWindowProcA\n");
    }
@@ -1371,7 +1371,7 @@ DefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
    {
       Result = guah.DefWindowProcW(hWnd, Msg, wParam, lParam);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", Msg, _SEH2_GetExceptionInformation()))
    {
        ERR("Got exception in hooked DefWindowProcW\n");
    }

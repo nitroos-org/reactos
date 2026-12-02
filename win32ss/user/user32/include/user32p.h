@@ -88,6 +88,17 @@ BOOL WINAPI ClearUserApiHook(HINSTANCE hInstance);
 BOOL FASTCALL MessageInit(VOID);
 VOID FASTCALL MessageCleanup(VOID);
 
+/*
+ * Exception filter of the places that swallow a fault raised by a procedure that something else supplied (dialog,
+ * timer, hook and user API hook procedures). It always returns EXCEPTION_EXECUTE_HANDLER; on checked builds it first
+ * prints one line naming the process, the module and the address of the fault and the kind of callback.
+ */
+#if DBG
+LONG FASTCALL IntSwallowedFaultFilter(PCSTR Kind, ULONG Detail, PEXCEPTION_POINTERS ExceptionInfo);
+#else
+#define IntSwallowedFaultFilter(Kind, Detail, ExceptionInfo) EXCEPTION_EXECUTE_HANDLER
+#endif
+
 /* definitions for misc.c */
 VOID WINAPI UserSetLastError(IN DWORD dwErrCode);
 VOID WINAPI UserSetLastNTError(IN NTSTATUS Status);

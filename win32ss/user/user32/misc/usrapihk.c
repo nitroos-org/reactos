@@ -338,7 +338,7 @@ MDIRedrawFrame(HWND hWnd, DWORD flags)
    {
       Ret = guah.MDIRedrawFrame(hWnd, flags);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", 0, _SEH2_GetExceptionInformation()))
    {
        ERR("Got exception in hooked MDIRedrawFrame!\n");
    }

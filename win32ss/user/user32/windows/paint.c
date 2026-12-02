@@ -213,7 +213,7 @@ SetWindowRgn(
    {
       Ret = guah.SetWindowRgn(hWnd, hRgn, bRedraw);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", 0, _SEH2_GetExceptionInformation()))
    {
    }
    _SEH2_END;
