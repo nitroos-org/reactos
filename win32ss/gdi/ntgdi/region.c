@@ -1916,6 +1916,7 @@ REGION_UnionRectWithRgn(
     REGION region;
 
     region.Buffer = &region.rdh.rcBound;
+    region.rdh.iType = RDH_RECTANGLES;
     region.rdh.nCount = 1;
     region.rdh.nRgnSize = sizeof(RECT);
     region.rdh.rcBound = *rect;
@@ -1932,6 +1933,7 @@ REGION_SubtractRectFromRgn(
     REGION rgnLocal;
 
     rgnLocal.Buffer = &rgnLocal.rdh.rcBound;
+    rgnLocal.rdh.iType = RDH_RECTANGLES;
     rgnLocal.rdh.nCount = 1;
     rgnLocal.rdh.nRgnSize = sizeof(RECT);
     rgnLocal.rdh.rcBound = *prcl;
