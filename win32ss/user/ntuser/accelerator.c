@@ -220,6 +220,25 @@ Exit:
     return Ret;
 }
 
+/*
+ * The alignment the caller's array of ACCEL entries has to have: a 32 bit program (a native i386 one, or one running
+ * under WoW64) may pass an array at any 2 byte boundary, a 64 bit program needs 4 byte alignment.
+ */
+static
+ULONG
+IntAccelArrayAlignment(VOID)
+{
+#if defined(_WIN64)
+# if defined(BUILD_WOW64_ENABLED)
+    if (PsGetCurrentProcess()->Wow64Process != NULL)
+        return sizeof(WORD);
+# endif
+    return sizeof(ULONG);
+#else
+    return sizeof(WORD);
+#endif
+}
+
 HACCEL
 APIENTRY
 NtUserCreateAcceleratorTable(
@@ -270,7 +289,7 @@ NtUserCreateAcceleratorTable(
 
     _SEH2_TRY
     {
-        ProbeForRead(Entries, EntriesCount * sizeof(ACCEL), 4);
+        ProbeForRead(Entries, EntriesCount * sizeof(ACCEL), IntAccelArrayAlignment());
 
         for (Index = 0; Index < EntriesCount; Index++)
         {
