@@ -118,6 +118,11 @@ KiInitializeUserApc(
     }
     _SEH2_END;
 
+#ifdef BUILD_WOW64_ENABLED
+    /* WoW64: a frame of the user mode APC dispatcher ends the one of an exception (ps/amd64/psctx.c) */
+    ((PETHREAD)KeGetCurrentThread())->Wow64ExceptionFrame = 0;
+#endif
+
     /* Set the stack pointer to the context record */
     TrapFrame->Rsp = (ULONG64)Context;
 

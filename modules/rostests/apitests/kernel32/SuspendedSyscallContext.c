@@ -271,6 +271,7 @@ typedef struct
     ULONG DiagEip, DiagEax, DiagEsp, DiagRound;
     ULONG BadFound, BadRound, BadEip, BadKind, BadPrevRound, BadPrevEip;
     ULONG BadFlags, FirstBadFlags, FirstBadFlagsEip;
+    ULONG Moved, MovedEip, MovedEip2, Again;
 } SYSCTX_RESULT;
 
 /* SYSCTX_PARTS 64: every write also sets IOPL 3 and NT in EFlags, which no thread may run with: the thread must
@@ -351,6 +352,35 @@ static void RunRounds(ULONG Kind, ULONG Rounds, SYSCTX_HOOK Hook, SYSCTX_RESULT 
             {
                 R->FirstBadFlags = Context.EFlags;
                 R->FirstBadFlagsEip = Context.Eip;
+            }
+        }
+        /* A suspended thread stays where the read found it: a second read gives the same (not with a description of
+         * the layer that the process changes between the reads) */
+        if ((i & 3) == 2 && !Hook)
+        {
+            CONTEXT Again;
+
+            ZeroMemory(&Again, sizeof(Again));
+            Again.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+            if (!GetThreadContext(Thread, &Again))
+            {
+                R->LastError = GetLastError();
+                if (R->LastError == ERROR_RETRY || (SysCtxNoAccessIsRefusal && R->LastError == ERROR_NOACCESS))
+                    ++R->Retry;
+                else ++R->GetFail;
+            }
+            else
+            {
+                ++R->Again;
+                if (Again.Eip != Context.Eip || Again.Esp != Context.Esp || Again.Ebx != Context.Ebx ||
+                    Again.Eax != Context.Eax)
+                {
+                    if (!R->Moved++)
+                    {
+                        R->MovedEip = Context.Eip;
+                        R->MovedEip2 = Again.Eip;
+                    }
+                }
             }
         }
         if (SysCtxHostileFlags) Context.EFlags |= SYSCTX_FLAGS_REFUSED;
@@ -482,6 +512,8 @@ static void CheckRounds(PCSTR Name, const SYSCTX_RESULT *R, BOOL AllowRetry)
        Name, R->Errors, R->BadWhat, R->BadValue, R->BadStatus);
     ok(R->BadFlags == 0, "%s: %lu reads showed IOPL or NT in EFlags, first %08lx at EIP %08lx\n", Name, R->BadFlags,
        R->FirstBadFlags, R->FirstBadFlagsEip);
+    ok(R->Moved == 0, "%s: %lu of %lu second reads of the suspended thread showed another state, first EIP %08lx "
+       "then %08lx\n", Name, R->Moved, R->Again, R->MovedEip, R->MovedEip2);
     if (R->BadFound)
     {
         ULONG k;
@@ -1006,6 +1038,8 @@ START_TEST(SuspendedSyscallContext)
             pRegisterClassW(&Class);
         }
         RunRounds(Kind, Rounds / 5, NULL, &R);
+        /* (Under WoW64 a read during the delivery of an exception gives the context of the exception; the return
+         * from the handler and the deliveries of APCs and messages may still refuse: the count is traced) */
         CheckRounds(Names[Kind], &R, Wow64);
     }
     if (Handler) RemoveVectoredExceptionHandler(Handler);

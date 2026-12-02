@@ -1546,6 +1546,15 @@ typedef struct _ETHREAD
      * layout differs between the pre-Longhorn and the Longhorn+ branches above.
      */
     UCHAR PagerReadAheadWaited;
+#ifdef _WIN64
+    /*
+     * WoW64 (ke/amd64/except.c, ps/amd64/psctx.c): the user address of the frame of the last exception of the
+     * thread's 32-bit code that the kernel sent to the native user mode dispatcher (KUSER_EXCEPTION_STACK, the
+     * 32-bit context in it), until the next frame the kernel builds for the thread's user mode; 0 for none.
+     * Written only by the thread itself.
+     */
+    ULONG_PTR Wow64ExceptionFrame;
+#endif
 #endif
 } ETHREAD;
 
