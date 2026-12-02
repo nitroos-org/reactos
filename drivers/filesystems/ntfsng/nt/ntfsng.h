@@ -116,6 +116,8 @@ typedef struct _NG_VCB
     NPAGED_LOOKASIDE_LIST DioBounce;    /* NG_DIO_BOUNCE buffers for those transfers */
     ULONG DioWrites, DioFallbacks, DioRedone, DioZeroPieces;   /* DioZeroPieces: gap zero-fill pieces written without CoreLock */
     ULONG DioReads, DioReadFallbacks;   /* paging and non-cached reads with / without the transfer outside CoreLock */
+    LONG DeleteWaits;               /* times a last-cleanup delete dropped CoreLock to wait for a reference on a stream inode (NgUnlinkLastName) */
+    LONG DeleteDropped;             /* deletes accepted and given up at the last cleanup (the file stays; each one has a "delete of ... failed" line) */
     KGUARDED_MUTEX FcbListLock;     /* guarded mutex: it holds off special kernel APCs without the CR8 raise and lower of a fast mutex */
     LIST_ENTRY FcbList;
     /* The same FCBs by MFT record number (NgFcbBucket): every lookup by record walks one short chain, not the whole list
@@ -247,6 +249,7 @@ typedef struct _NG_FCB
     PNG_VCB Vcb;
     LONG RefCount;                  /* file objects not yet closed */
     LONG OpenHandles;               /* file objects not yet cleaned up */
+    LONG CleaningUp;                /* of those, the ones whose cleanup has started (NgCleanupGated) and has not counted its handle out yet */
     LONG Opening;                   /* creates between finding this FCB and counting their handle (FcbListLock) */
     SHARE_ACCESS ShareAccess;
     ngc_node *Node;                 /* referenced core inode while handles are open; NULL when parked */
