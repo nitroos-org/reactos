@@ -83,6 +83,9 @@ struct ngf {
 	u64 (*lostib)[2];	/* with NGC_FSCK_DROP_STALE: lost index blocks (directory, byte position in $INDEX_ALLOCATION) */
 	unsigned int nlostib;
 	bool lostib_lost;
+	u64 (*umib)[2];		/* with NGC_FSCK_DROP_STALE: unmarked index blocks (directory, block number) */
+	unsigned int numib;
+	bool umib_lost;
 	/*
 	 * Duplicate names: the entries of the directory being walked that name a record by one of its names (hash, reference),
 	 * sorted at the end of the directory: two equal ones are the same name of the same record twice (a split whose old block
@@ -103,6 +106,7 @@ struct ngf {
 	bool ow_deferred;	/* the directory has an attribute list: ngf_dir_core walks it */
 	u8 *ow_buf[34];		/* one block buffer per tree level of the walk (64 KiB each, allocated on first use) */
 	u8 *ow_rb;
+	u8 *ow_um;		/* blocks the walk reached whose index $BITMAP bit is clear (unmarked index blocks): in use */
 	u64 ow_nblk;
 	struct ngf_owbad { s64 node; u32 ofs; u32 pad; } *ow_bad;
 	unsigned int ow_nbad, ow_maxbad;
@@ -251,6 +255,23 @@ static void ngf_lost_iblock(struct ngf *f, u64 dir, u64 pos)
 	f->lostib[f->nlostib++][1] = pos;
 }
 
+/* An unmarked index block (see unmarked_iblocks): reported, and recorded for the repair (ngf_drop_stale). */
+static void ngf_unmarked_iblock(struct ngf *f, u64 dir, u64 bn)
+{
+	f->r->unmarked_iblocks++;
+	if (f->r->unmarked_iblocks <= NGF_MAX_REPORT)
+		printk(KERN_WARNING "CHECK (unmarked): directory %llu: index block %llu is in a node's subtree but free in the index $BITMAP\n",
+		       dir, bn);
+	if (!(f->fix & NGC_FSCK_DROP_STALE))
+		return;
+	if (!f->umib || f->numib >= NGF_MAX_STALE) {
+		f->umib_lost = true;
+		return;
+	}
+	f->umib[f->numib][0] = dir;
+	f->umib[f->numib++][1] = bn;
+}
+
 /* Hash of what an index entry and the $FILE_NAME it copies have in common: parent reference, namespace, the name. */
 static u32 ngf_fnhash(const struct file_name_attr *fn)
 {
@@ -377,6 +398,12 @@ static void ngf_unmarked(struct ngf *f, const char *fmt, ...)
 
 static inline int tbit(const u8 *m, u64 i) { return (m[i >> 3] >> (i & 7)) & 1; }
 static inline void sbit(u8 *m, u64 i) { m[i >> 3] |= (u8)(1u << (i & 7)); }
+
+/* Whether block @bn of the directory being walked is an unmarked index block the walk reached (in use). */
+static bool ngf_ow_um(struct ngf *f, u64 bn)
+{
+	return f->ow_um && bn < f->ow_nblk && tbit(f->ow_um, bn);
+}
 
 /* Finding text for a failed stream read: the device refused it (-EIO) or the runs do not cover it. */
 static const char *ngf_rerr(int err)
@@ -676,6 +703,7 @@ struct ngf_dirv {
 	u32 ibs;
 	u8 vcn_shift;			/* a subnode VCN to a byte position */
 	__le32 cr;			/* the collation rule of the index */
+	struct runlist_element *rl;	/* the allocation's run list */
 };
 
 /* The header of block @vcn (a subnode pointer) and its block number in @bnp, or NULL. */
@@ -754,6 +782,7 @@ static void ngf_dir_free(struct ngf_dirv *dv)
 	for (i = 0; dv->blk && i < dv->nblk; i++)
 		kvfree(dv->blk[i]);
 	kvfree(dv->blk);
+	kvfree(dv->rl);
 	kfree(dv);
 }
 
@@ -859,7 +888,7 @@ static struct ngf_dirv *ngf_dir_load(struct ngf *f, struct mft_record *m)
 		}
 		dv->blk[bn] = b;
 	}
-	kvfree(rl);
+	dv->rl = rl;		/* blocks whose bit is clear are read when a node entry points at them (unmarked index blocks) */
 	kfree(bbuf);
 	return dv;
 fail:
@@ -905,12 +934,16 @@ static int ngf_rd_block(struct ngf *f, struct ngf_rd *rd, u64 bn, u8 *buf)
 	struct index_block *ib = (struct index_block *)buf;
 	s64 pos = (s64)(bn * rd->ibs);
 	if (rd->dv) {
-		if (bn >= rd->dv->nblk || !rd->dv->blk[bn])
+		if (bn >= rd->dv->nblk)
 			return 1;
-		memcpy(buf, rd->dv->blk[bn], rd->ibs);
-		return 0;
-	}
-	if (rd->rl ? ngf_read_rl(f, rd->rl, (u64)pos, buf, rd->ibs) : ntfs_inode_attr_pread(rd->ia, pos, rd->ibs, buf) != rd->ibs)
+		if (rd->dv->blk[bn]) {
+			memcpy(buf, rd->dv->blk[bn], rd->ibs);
+			return 0;
+		}
+		/* Not loaded: its bit is clear (or it is a lost block): read from the device (an unmarked block). */
+		if (!rd->dv->rl || ngf_read_rl(f, rd->dv->rl, (u64)pos, buf, rd->ibs))
+			return 1;
+	} else if (rd->rl ? ngf_read_rl(f, rd->rl, (u64)pos, buf, rd->ibs) : ntfs_inode_attr_pread(rd->ia, pos, rd->ibs, buf) != rd->ibs)
 		return -EIO;
 	if (!ntfs_is_indx_record(ib->magic) || post_read_mst_fixup((struct ntfs_record *)ib, rd->ibs) ||
 	    le32_to_cpu(ib->index.index_length) > rd->ibs - offsetof(struct index_block, index))
@@ -1109,29 +1142,41 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 		    (good || !clo || !chi || (last && clo == mx && mx_in) || ngf_kcmp(f, rd->cr, clo, chi) < 0)) {
 			s64 vcn = ngf_ie_vcn(ie, len);
 			u64 bn = vcn < 0 ? ~0ULL : ((u64)vcn << rd->vbits) / rd->ibs;
-			if (ngf_rd_inuse(rd, bn)) {
+			bool inuse = ngf_rd_inuse(rd, bn);
+			/*
+			 * A block of the allocation whose bit is clear: in use when it is an index block of this place (INDX
+			 * magic, good fixups, its own VCN) - an unmarked index block (the record holding the bitmap was lost by a
+			 * cut, the node pointing at the block was kept).  Anything else there is not walked (out of reach).
+			 */
+			if ((inuse || (f->ow_um && bn < rd->nblk)) && !tbit(f->ow_rb, bn)) {
 				u8 *buf;
 				int e;
-				if (tbit(f->ow_rb, bn)) {
-					ngf_fatal(f, "directory %llu: index block %llu is the subtree of two node entries (the index is damaged)",
-						  dir, (unsigned long long)bn);
-					rd->twice = true;
-				} else {
+				/* One buffer per tree level, kept for the directory (no allocation per block). */
+				if (!f->ow_buf[depth + 1])
+					f->ow_buf[depth + 1] = kvmalloc(65536, GFP_KERNEL);
+				buf = f->ow_buf[depth + 1];
+				if (!buf)
+					return false;
+				e = ngf_rd_block(f, rd, bn, buf);
+				if (e < 0)
+					return false;
+				if (!inuse && !e && (s64)le64_to_cpu(((struct index_block *)buf)->index_block_vcn) != vcn)
+					e = 1;
+				if (!inuse && !e) {
+					sbit(f->ow_um, bn);
+					ngf_unmarked_iblock(f, dir, bn);
+				}
+				if (inuse || !e) {
 					sbit(f->ow_rb, bn);
-					/* One buffer per tree level, kept for the directory (no allocation per block). */
-					if (!f->ow_buf[depth + 1])
-						f->ow_buf[depth + 1] = kvmalloc(65536, GFP_KERNEL);
-					buf = f->ow_buf[depth + 1];
-					if (!buf)
-						return false;
-					e = ngf_rd_block(f, rd, bn, buf);
-					if (e < 0)
-						return false;
 					if (!e && !ngf_ow_node(f, rd, dir, &((struct index_block *)buf)->index,
 							       rd->ibs - offsetof(struct index_block, index), (s64)bn, clo, chi, nsib,
 							       depth + 1))
 						return false;
 				}
+			} else if ((inuse || (f->ow_um && bn < rd->nblk)) && tbit(f->ow_rb, bn)) {
+				ngf_fatal(f, "directory %llu: index block %llu is the subtree of two node entries (the index is damaged)",
+					  dir, (unsigned long long)bn);
+				rd->twice = true;
 			}
 		}
 		if (last)
@@ -1152,8 +1197,10 @@ static int ngf_owbad_cmp(const void *a, const void *b)
 static void ngf_ow_free(struct ngf *f)
 {
 	kvfree(f->ow_rb);
+	kvfree(f->ow_um);
 	kvfree(f->ow_bad);
 	f->ow_rb = NULL;
+	f->ow_um = NULL;
 	f->ow_bad = NULL;
 	f->ow_nbad = f->ow_maxbad = 0;
 	f->ow_nblk = 0;
@@ -1182,6 +1229,11 @@ static void ngf_ow_walk(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 	if (!f->ow_rb)
 		return;
 	memset(f->ow_rb, 0, (f->ow_nblk + 8) / 8);
+	f->ow_um = kvzalloc((f->ow_nblk + 8) / 8, GFP_KERNEL);
+	if (!f->ow_um) {
+		ngf_ow_free(f);
+		return;
+	}
 	f->trim_cur = false;
 	if (!ngf_ow_node(f, rd, dir, rih, rroom, -1, NULL, NULL, -1, 0)) {
 		ngf_ow_free(f);
@@ -1406,7 +1458,7 @@ static void ngf_dir_core(struct ngf *f, u64 dir)
 	for (pos = 0; pos + ibs <= size; pos += ibs) {
 		struct index_block *ib = (struct index_block *)f->ib;
 		u64 bn = (u64)(pos / ibs);
-		if (!tbit(bits, bn))
+		if (!tbit(bits, bn) && !ngf_ow_um(f, bn))
 			continue;
 		if (rl ? ngf_read_rl(f, rl, (u64)pos, f->ib, ibs) != 0 : ntfs_inode_attr_pread(ia, pos, ibs, f->ib) != ibs) {
 			walked = false;		/* not read: not judged */
@@ -1553,7 +1605,8 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		for (pos = 0; limit >= ibs && pos <= limit - ibs; pos += ibs) {
 			struct index_block *ib = (struct index_block *)f->ib;
 			u64 bn = pos / ibs;
-			if (!tbit(bits, bn))
+			/* ... and the unmarked index blocks the walk reached (in use: a lookup reads them). */
+			if (!tbit(bits, bn) && !ngf_ow_um(f, bn))
 				continue;
 			rerr = ngf_read_rl(f, rl, pos, f->ib, ibs);
 			if (rerr) {
@@ -2240,6 +2293,45 @@ static void ngf_replace_iblock(struct ngf *f, u64 dir, u64 pos)
 }
 
 /*
+ * An unmarked index block (ngf_unmarked_iblock) is marked in use in the directory's index $BITMAP, through the core (the bitmap
+ * attribute, so the commit holds it as any index write).  It loses nothing: the block holds the entries a lookup already reads;
+ * until the bit is set an index write could allocate it again over those entries.
+ */
+static void ngf_mark_iblock(struct ngf *f, u64 dir, u64 bn)
+{
+	struct ngc_fsck_res *r = f->r;
+	struct inode *vi = ntfs_iget(f->vol->sb, dir), *bm;
+	struct ntfs_inode *ni;
+	u8 byte;
+	int done = 0;
+	if (IS_ERR(vi)) {
+		r->repair_errors++;
+		return;
+	}
+	ni = NTFS_I(vi);
+	mutex_lock(&ni->mrec_lock);
+	bm = ntfs_attr_iget(vi, AT_BITMAP, I30, 4);
+	if (!IS_ERR_OR_NULL(bm)) {
+		if ((s64)(bn >> 3) < i_size_read(bm) && ntfs_inode_attr_pread(bm, (s64)(bn >> 3), 1, &byte) == 1) {
+			byte |= (u8)(1u << (bn & 7));
+			done = ntfs_inode_attr_pwrite(bm, (s64)(bn >> 3), 1, &byte, false) == 1;
+		}
+		iput(bm);
+	}
+	mutex_unlock(&ni->mrec_lock);
+	iput(vi);
+	if (!done) {
+		r->repair_errors++;
+		printk(KERN_ERR "CHECK (repair): directory %llu: index block %llu could not be marked in use\n", dir,
+		       (unsigned long long)bn);
+		return;
+	}
+	r->marked_iblocks++;
+	printk(KERN_WARNING "CHECK (repair): directory %llu: index block %llu marked in use in the index $BITMAP\n", dir,
+	       (unsigned long long)bn);
+}
+
+/*
  * Trims the old node of a node split cut short (ngf_ow_half_split): from the separator on, its entries go, and its end entry
  * takes the separator's subtree - what the split's last group would have written.  Through the core's index allocation (as
  * any index write).  The entry at the trim must still be the node entry the check saw.
@@ -2330,10 +2422,15 @@ static void ngf_drop_stale(struct ngf *f)
 	 * a lookup finds stays), and an entry going in must not land in a block that still holds names out of key order (the old
 	 * block of a split cut short): its split would carry such a copy up into a node.  First of all, node splits cut short are
 	 * trimmed as their pass would have trimmed them: what they cut holds only copies of what the new node holds, and every
-	 * lookup after it must see one tree.
+	 * lookup after it must see one tree.  Before even that, the index blocks a lookup reads whose bit is clear are marked in
+	 * use: any index write (a trim's, an entry's) could otherwise allocate one of them again over the entries it holds.
 	 */
 	if (f->trims_lost || (f->trims ? f->ntrims : 0) != r->half_splits)
 		return;
+	if (f->umib_lost || (f->umib ? f->numib : 0) != r->unmarked_iblocks)
+		return;
+	for (i = 0; i < f->numib && !r->repair_errors; i++)
+		ngf_mark_iblock(f, f->umib[i][0], f->umib[i][1]);
 	for (i = 0; i < f->ntrims && !r->repair_errors; i++)
 		ngf_trim_node(f, &f->trims[i]);
 	for (i = 0; i < f->nlostib && !r->repair_errors; i++)
@@ -2708,6 +2805,7 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 		f.lostib = kvmalloc(NGF_MAX_STALE * sizeof(*f.lostib), GFP_KERNEL);
 		f.dups = kvmalloc(NGF_MAX_STALE * sizeof(*f.dups), GFP_KERNEL);
 		f.trims = kvmalloc(NGF_MAX_STALE * sizeof(*f.trims), GFP_KERNEL);
+		f.umib = kvmalloc(NGF_MAX_STALE * sizeof(*f.umib), GFP_KERNEL);
 	}
 	/*
 	 * The name check (per record 2 bits + 4 bytes of index, per name 16 bytes; at most NGF_MAX_NAMES names) is left out when
@@ -2940,6 +3038,7 @@ out:
 	kvfree(f.lostib);
 	kvfree(f.dups);
 	kvfree(f.trims);
+	kvfree(f.umib);
 	ngf_ow_bufs_free(&f);
 	kvfree(f.dent);
 	kvfree(f.names);

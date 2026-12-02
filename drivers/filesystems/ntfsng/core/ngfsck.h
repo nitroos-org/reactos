@@ -52,6 +52,14 @@ struct ngc_fsck_res {
 	 */
 	unsigned int half_splits, trimmed_nodes;
 	/*
+	 * Unmarked index blocks: a block a node entry points at (on the path of a lookup), an index block of that place (INDX
+	 * magic, good fixups, its own VCN), whose bit in the directory's index $BITMAP is clear: the bitmap lives in the
+	 * directory record, which a cut can lose while the node blocks that point at the new block were kept.  Its entries are
+	 * judged as those of any block in use.  Not damage, not counted in @fatal; @marked_iblocks were marked in use
+	 * (NGC_FSCK_DROP_STALE) before anything else is repaired: an index write must not allocate it again.
+	 */
+	unsigned int unmarked_iblocks, marked_iblocks;
+	/*
 	 * Entries that name a record by one of its names but that a lookup does not reach (out of key order, or in a block no node
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
@@ -73,9 +81,10 @@ struct ngc_fsck_res {
 
 /* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
 #define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks)
-/* ... or no damage and duplicate names or node splits cut short (not damage, repaired by the same run). */
+/* ... or no damage and duplicate names, node splits cut short or unmarked index blocks (not damage, repaired by the same run). */
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
-				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits)))
+				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \
+						  (r)->unmarked_iblocks)))
 
 /* 0 when the check ran (r->fatal says whether the volume is damaged); a negative errno if it could not run. */
 int ngc_fsck(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_res *r);
