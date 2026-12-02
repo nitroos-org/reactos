@@ -1328,14 +1328,15 @@ static void ngf_drop_stale(struct ngf *f)
 	 * Order: what only adds first, removals last, and no removal unless every addition worked (a commit after a failure then
 	 * holds additions only: no name is ever removed whose file did not get its name back).  A lost block held no valid name
 	 * (its contents never arrived), so writing it again empty removes nothing that could be read; it comes first because the
-	 * entries entered again may go into that block.  Before anything, the copies of names a lookup finds elsewhere are
-	 * removed: they lose nothing (the copy a lookup finds stays), and an entry going in must not land in a block that still
-	 * holds names out of key order (the old block of a split cut short): its split would carry such a copy up into a node.
+	 * entries entered again may go into that block, and before any lookup (a lookup that reads it is a core error).  Then,
+	 * before anything is entered again, the copies of names a lookup finds elsewhere are removed: they lose nothing (the copy
+	 * a lookup finds stays), and an entry going in must not land in a block that still holds names out of key order (the old
+	 * block of a split cut short): its split would carry such a copy up into a node.
 	 */
-	for (i = 0; i < f->ndups && !r->repair_errors; i++)
-		ngf_drop_dup(f, &f->dups[i], NGF_DUP_EARLY);
 	for (i = 0; i < f->nlostib && !r->repair_errors; i++)
 		ngf_replace_iblock(f, f->lostib[i][0], f->lostib[i][1]);
+	for (i = 0; i < f->ndups && !r->repair_errors; i++)
+		ngf_drop_dup(f, &f->dups[i], NGF_DUP_EARLY);
 	for (i = 0; i < f->norph && !r->repair_errors; i++)
 		ngf_reconnect(f, f->orph[i]);
 	/* Orphans that go into \found.000 are moved by the caller first; the removals wait for the next run. */
