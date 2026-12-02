@@ -577,6 +577,9 @@ CcKickStreamingWriteBehind(ULONG FileDirtyPages);
 BOOLEAN
 CcLazyUnderPressure(VOID);
 
+/* view.c: the last lazy writer call left old dirty data because of its per-volume share */
+extern volatile BOOLEAN CcLazyAgedLeft;
+
 BOOLEAN
 CcRosDeferredBacklogHigh(VOID);
 

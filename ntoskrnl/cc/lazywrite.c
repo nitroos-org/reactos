@@ -173,10 +173,14 @@ CcKickStreamingWriteBehind(ULONG FileDirtyPages)
     }
 }
 
+/* How long a write-behind run goes on with old data past its target (100 ns units) */
+#define CC_LAZY_AGED_RUN (1LL * 10000000)
+
 VOID
 CcWriteBehind(VOID)
 {
     ULONG Target, Count, Chunk, Passes;
+    ULONGLONG RunStart = KeQueryInterruptTime();
 
     /*
      * One eighth of the dirty pages per run, plus everything above the dirty page target: closed files
@@ -220,6 +224,14 @@ CcWriteBehind(VOID)
         /* Many closed files waiting (each holds its map and the file system's structures): go on */
         if (Target == 0 && CcRosDeferredBacklog())
             Target = 256;
+        /*
+         * Data dirty for 5 s or longer was left because a call writes only a share of it per volume
+         * (CcRosFlushDirtyPages): go on with it for up to CC_LAZY_AGED_RUN of this run, the rest at the next scan.
+         * So one run, and whoever waits for it (CcWaitForCurrentLazyWriterActivity: a volume lock, a dismount),
+         * is not held for as long as a slow medium takes to write all of it.
+         */
+        if (Target == 0 && CcLazyAgedLeft && KeQueryInterruptTime() - RunStart < CC_LAZY_AGED_RUN)
+            Target = 1;
     }
 
     /* A scan may queue the next run */
