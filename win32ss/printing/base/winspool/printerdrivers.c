@@ -1000,6 +1000,24 @@ GetPrinterDriverDirectoryA(PSTR pName, PSTR pEnvironment, DWORD Level, PBYTE pDr
     return ret;
 }
 
+/*
+ * The spooler has no driver package store to upload to: report that to the caller, who has the INF path
+ * and decides how to go on, instead of leaving the export out (a module that imports it does not load).
+ */
+HRESULT WINAPI
+UploadPrinterDriverPackageW(PCWSTR pszServer, PCWSTR pszInfPath, PCWSTR pszEnvironment, DWORD dwFlags, HWND hwnd, PWSTR pszDestInfPath, PULONG pcchDestInfPath)
+{
+    TRACE("UploadPrinterDriverPackageW(%S, %S, %S, 0x%lx, %p, %p, %p)\n", pszServer, pszInfPath, pszEnvironment, dwFlags, hwnd, pszDestInfPath, pcchDestInfPath);
+    return HRESULT_FROM_WIN32(ERROR_CALL_NOT_IMPLEMENTED);
+}
+
+HRESULT WINAPI
+UploadPrinterDriverPackageA(PCSTR pszServer, PCSTR pszInfPath, PCSTR pszEnvironment, DWORD dwFlags, HWND hwnd, PSTR pszDestInfPath, PULONG pcchDestInfPath)
+{
+    TRACE("UploadPrinterDriverPackageA(%s, %s, %s, 0x%lx, %p, %p, %p)\n", pszServer, pszInfPath, pszEnvironment, dwFlags, hwnd, pszDestInfPath, pcchDestInfPath);
+    return HRESULT_FROM_WIN32(ERROR_CALL_NOT_IMPLEMENTED);
+}
+
 BOOL WINAPI
 GetPrinterDriverDirectoryW(PWSTR pName, PWSTR pEnvironment, DWORD Level, PBYTE pDriverDirectory, DWORD cbBuf, PDWORD pcbNeeded)
 {
