@@ -39,7 +39,7 @@ int kshim_dev_rw(struct block_device *b, int write, u64 off, void *buf, size_t l
 #define NGF_MAX_CBMP (16u << 20)
 #define NGF_CHUNK (256u << 10)
 #define NGF_MAX_REPORT 12
-#define NGF_MAX_STALE 1024	/* stale names, orphans, lost index blocks recorded for a repair (more: nothing is repaired) */
+#define NGF_MAX_STALE 65536	/* stale names, orphans, lost index blocks recorded for a repair (more: nothing is repaired) */
 
 struct ngf {
 	struct ntfs_volume *vol;
