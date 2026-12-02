@@ -158,10 +158,10 @@ static inline UINT32 read_raw_uint32(struct patch_file_header *ph)
         ph->err = ERROR_PATCH_CORRUPT;
         return 0;
     }
-    return src[0]
-        | (src[1] << 8)
-        | (src[2] << 16)
-        | (src[3] << 24);
+    return (UINT32)src[0]
+        | ((UINT32)src[1] << 8)
+        | ((UINT32)src[2] << 16)
+        | ((UINT32)src[3] << 24);
 }
 
 /* Read a variable-length integer from a sequence of bytes terminated by
@@ -692,6 +692,13 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
     if (file_info->stream_start + file_info->stream_size > ph.end)
     {
         err = ERROR_PATCH_NOT_AVAILABLE;
+        goto free_patch_header;
+    }
+
+    /* the sum must not wrap (32-bit size_t): the decoder writes the whole new file */
+    if (ph.patched_size > (size_t)-1 - old_file_size)
+    {
+        err = ERROR_PATCH_CORRUPT;
         goto free_patch_header;
     }
 

@@ -203,7 +203,7 @@ static UINT32 read_uint32(struct LZXD_dec *dec)
     }
     while (n < 32 && dec->src + ELEM_SIZE <= dec->chunk_end)
     {
-        u |= read_uint16(dec) << n;
+        u |= (UINT32)read_uint16(dec) << n;
         n += 16;
     }
 
@@ -635,10 +635,10 @@ static void reverse_e8_transform(BYTE *decode_buf, ptrdiff_t len, ptrdiff_t e8_f
             if (decode_buf[i] == 0xE8)
             {
                 ptrdiff_t delta;
-                ptrdiff_t value = (ptrdiff_t)decode_buf[i + 1] |
-                    decode_buf[i + 2] << 8 |
-                    decode_buf[i + 3] << 16 |
-                    decode_buf[i + 4] << 24;
+                ptrdiff_t value = (ptrdiff_t)(INT32)((UINT32)decode_buf[i + 1] |
+                    (UINT32)decode_buf[i + 2] << 8 |
+                    (UINT32)decode_buf[i + 3] << 16 |
+                    (UINT32)decode_buf[i + 4] << 24);
 
                 if (value >= -i && value < e8_file_size)
                 {
