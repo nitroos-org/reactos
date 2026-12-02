@@ -3477,6 +3477,115 @@ MiReleaseProtectedPages(IN OUT PMM_TB_FLUSH_LIST FlushList,
     *Count = 0;
 }
 
+/*
+ * ReactOS keeps a mapped image as one VAD (memory area) per section; Windows keeps it as one allocation. Two image VADs
+ * belong to the same mapped image when they are views of the same file whose sections start from the same allocation base.
+ */
+static
+BOOLEAN
+MiIsSameImageView(IN PMMVAD A,
+                  IN PMMVAD B)
+{
+    PMM_SECTION_SEGMENT SegmentA, SegmentB;
+
+    if (!MI_IS_ROSMM_VAD(A) || !MI_IS_ROSMM_VAD(B) ||
+        (A->u.VadFlags.VadType != VadImageMap) || (B->u.VadFlags.VadType != VadImageMap))
+    {
+        return FALSE;
+    }
+
+    SegmentA = ((PMEMORY_AREA)A)->SectionData.Segment;
+    SegmentB = ((PMEMORY_AREA)B)->SectionData.Segment;
+    return (SegmentA->FileObject == SegmentB->FileObject) &&
+           (((A->StartingVpn << PAGE_SHIFT) - SegmentA->Image.VirtualAddress) ==
+            ((B->StartingVpn << PAGE_SHIFT) - SegmentB->Image.VirtualAddress));
+}
+
+/* The address range below Vad, up to the end of the previous section of the same image, is a gap inside that image */
+static
+BOOLEAN
+MiIsImageGapBelow(IN PMMVAD Vad,
+                  IN ULONG_PTR StartingVpn)
+{
+    PMMVAD Previous = (PMMVAD)MiGetPreviousNode((PMMADDRESS_NODE)Vad);
+
+    return (Previous != NULL) && (Previous->EndingVpn < StartingVpn) && MiIsSameImageView(Previous, Vad);
+}
+
+/*
+ * Whether Vad, found again by the address Address, is still the section of the image (ImageFile, mapped at ImageBase) that
+ * starts at Address. MmProtectSectionView can release the address space lock while it waits for a page that is being read
+ * (MmAlterViewAttributes), so the areas found before may have been unmapped or replaced since: they are not used again.
+ */
+static
+BOOLEAN
+MiIsNextImagePiece(IN PMMVAD Vad,
+                   IN ULONG_PTR Address,
+                   IN PFILE_OBJECT ImageFile,
+                   IN ULONG_PTR ImageBase)
+{
+    PMM_SECTION_SEGMENT Segment;
+
+    if ((Vad == NULL) || (ImageFile == NULL) || !MI_IS_ROSMM_VAD(Vad) ||
+        (Vad->u.VadFlags.VadType != VadImageMap) || (Vad->StartingVpn != (Address >> PAGE_SHIFT)) ||
+        ((PMEMORY_AREA)Vad)->DeleteInProgress)
+    {
+        return FALSE;
+    }
+
+    Segment = ((PMEMORY_AREA)Vad)->SectionData.Segment;
+    return (Segment->FileObject == ImageFile) && ((Address - Segment->Image.VirtualAddress) == ImageBase);
+}
+
+/*
+ * A protection range [StartingVpn, EndingVpn] that begins in the image VAD First and runs on into the next sections of the
+ * same image (Windows Server 2022, measured: the change applies to all of them; a range that leaves the image is refused with
+ * STATUS_CONFLICTING_ADDRESSES, one that includes pages between two sections that are not committed with
+ * STATUS_NOT_COMMITTED; nothing changes in either case). Everything is checked before anything is changed: the layout of
+ * the whole range, then every piece against the protection checks of the section code. The address space is locked.
+ */
+static
+NTSTATUS
+MiCheckImageProtectChain(IN PMMVAD First,
+                         IN ULONG_PTR StartingAddress,
+                         IN ULONG_PTR EndingAddress,
+                         IN ULONG NewAccessProtection,
+                         IN PMMSUPPORT AddressSpace)
+{
+    PMMVAD Current = First, Next;
+    ULONG_PTR EndingVpn = EndingAddress >> PAGE_SHIFT;
+    BOOLEAN Gap = FALSE;
+    NTSTATUS Status;
+
+    /* The range must stay in the image */
+    while (EndingVpn > Current->EndingVpn)
+    {
+        Next = (PMMVAD)MiGetNextNode((PMMADDRESS_NODE)Current);
+        if ((Next == NULL) || !MiIsSameImageView(Current, Next))
+            return STATUS_CONFLICTING_ADDRESSES;
+        if (Next->StartingVpn != (Current->EndingVpn + 1))
+            Gap = TRUE;
+        Current = Next;
+    }
+    if (Gap)
+        return STATUS_NOT_COMMITTED;
+
+    /* Every piece must accept the protection */
+    for (Current = First; ; Current = Next)
+    {
+        ULONG_PTR PieceStart = max(StartingAddress, Current->StartingVpn << PAGE_SHIFT);
+
+        Status = MmProtectSectionView(AddressSpace, (PMEMORY_AREA)Current, (PVOID)PieceStart, PAGE_SIZE,
+                                      NewAccessProtection, NULL, TRUE);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        if (EndingVpn <= Current->EndingVpn)
+            break;
+        Next = (PMMVAD)MiGetNextNode((PMMADDRESS_NODE)Current);
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 MiProtectVirtualMemory(IN PEPROCESS Process,
@@ -3534,36 +3643,108 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                                        (PMMADDRESS_NODE*)&Vad);
     if (Result != TableFoundNode)
     {
+        /* No VAD overlaps the range, and Vad is the nearest node: the range can still lie in a gap between two sections
+           of an image (pages that are reserved, not committed) */
+        while ((Vad != NULL) && (Vad->EndingVpn < (StartingAddress >> PAGE_SHIFT)))
+            Vad = (PMMVAD)MiGetNextNode((PMMADDRESS_NODE)Vad);
         DPRINT("Could not find a VAD for this allocation\n");
-        Status = STATUS_CONFLICTING_ADDRESSES;
+        Status = (Vad != NULL && MiIsImageGapBelow(Vad, StartingAddress >> PAGE_SHIFT)) ?
+                 STATUS_NOT_COMMITTED : STATUS_CONFLICTING_ADDRESSES;
         goto FailPath;
+    }
+
+    /* The VAD found is any one the range overlaps: continue with the lowest */
+    {
+        PMMVAD Below;
+
+        while (((Below = (PMMVAD)MiGetPreviousNode((PMMADDRESS_NODE)Vad)) != NULL) &&
+               (Below->EndingVpn >= (StartingAddress >> PAGE_SHIFT)))
+        {
+            Vad = Below;
+        }
     }
 
     /* Check if this is a ROSMM VAD */
     if (MI_IS_ROSMM_VAD(Vad))
     {
+        PMMVAD Piece;
+        BOOLEAN FirstPiece;
+        PFILE_OBJECT ImageFile = NULL;
+        ULONG_PTR ImageBase = 0;
+
         /* Not too shabby hack */
         ASSERT(((PMEMORY_AREA)Vad)->Type == MEMORY_AREA_SECTION_VIEW);
 
-        /* The range must start in this view: the VAD found is any one the range overlaps, and the view has no
-           region for an address before it (MmProtectSectionView) */
+        /* The range must start in this view: the view has no region for an address before it. An address in a gap
+           between two sections of an image is reserved, not committed */
         if (((ULONG_PTR)StartingAddress >> PAGE_SHIFT) < Vad->StartingVpn)
         {
             DPRINT("Protect range %p-%p starts before the view at %p\n",
                     (PVOID)StartingAddress, (PVOID)EndingAddress, (PVOID)(Vad->StartingVpn << PAGE_SHIFT));
-            Status = STATUS_CONFLICTING_ADDRESSES;
+            Status = MiIsImageGapBelow(Vad, StartingAddress >> PAGE_SHIFT) ?
+                     STATUS_NOT_COMMITTED : STATUS_CONFLICTING_ADDRESSES;
             goto FailPath;
+        }
+
+        /*
+         * A range that runs on from the end of the view is refused as a whole, before any page is changed
+         * (MmProtectSectionView would change the part in the view and succeed), unless the next VAD is the next
+         * section of the same image: Windows keeps an image as one allocation and applies the change to every section
+         * in the range (measured on Windows Server 2022); a range that leaves the image gets the status of any range
+         * that leaves its allocation (measured), one that includes pages between sections STATUS_NOT_COMMITTED
+         */
+        if (((ULONG_PTR)EndingAddress >> PAGE_SHIFT) > Vad->EndingVpn)
+        {
+            DPRINT("Protect range %p-%p runs past the view's end at %p\n",
+                    (PVOID)StartingAddress, (PVOID)EndingAddress, (PVOID)((Vad->EndingVpn + 1) << PAGE_SHIFT));
+            Status = MiCheckImageProtectChain(Vad, StartingAddress, EndingAddress, NewAccessProtection, AddressSpace);
+            if (!NT_SUCCESS(Status))
+                goto FailPath;
         }
 
         *NumberOfBytesToProtect =PAGE_ROUND_UP((ULONG_PTR)(*BaseAddress) + (*NumberOfBytesToProtect)) - PAGE_ROUND_DOWN(*BaseAddress);
         *BaseAddress = (PVOID)PAGE_ROUND_DOWN(*BaseAddress);
-        Status = MmProtectSectionView(AddressSpace,
-                                      (PMEMORY_AREA)Vad,
-                                      *BaseAddress,
-                                      *NumberOfBytesToProtect,
-                                      NewAccessProtection,
-                                      OldAccessProtection);
+
+        /* The image the pieces belong to, by value: its file object is referenced so that the address cannot be reused
+           by another file while the lock is released (MiIsNextImagePiece) */
+        if (Vad->u.VadFlags.VadType == VadImageMap)
+        {
+            PMM_SECTION_SEGMENT Segment = ((PMEMORY_AREA)Vad)->SectionData.Segment;
+
+            ImageFile = Segment->FileObject;
+            ImageBase = (Vad->StartingVpn << PAGE_SHIFT) - Segment->Image.VirtualAddress;
+            if (ImageFile != NULL)
+                ObReferenceObject(ImageFile);
+        }
+
+        /* Every piece in the range: the old protection is that of the first page; a piece that cannot fail the checks
+           again (only the allocation of a region can fail) */
+        for (Piece = Vad, FirstPiece = TRUE; ; FirstPiece = FALSE)
+        {
+            ULONG_PTR PieceStart = max(StartingAddress, Piece->StartingVpn << PAGE_SHIFT);
+            ULONG_PTR PieceEnd = min(EndingAddress, (Piece->EndingVpn << PAGE_SHIFT) | (PAGE_SIZE - 1));
+
+            Status = MmProtectSectionView(AddressSpace,
+                                          (PMEMORY_AREA)Piece,
+                                          (PVOID)PieceStart,
+                                          PieceEnd - PieceStart + 1,
+                                          NewAccessProtection,
+                                          FirstPiece ? OldAccessProtection : NULL,
+                                          FALSE);
+            if (!NT_SUCCESS(Status) || (PieceEnd == EndingAddress))
+                break;
+            /* The lock may have been released inside MmProtectSectionView: find the next piece again by its address and
+               go on only while it is still the next section of this image (the pieces before keep their change) */
+            Piece = (PMMVAD)MiLocateAddress((PVOID)(PieceEnd + 1));
+            if (!MiIsNextImagePiece(Piece, PieceEnd + 1, ImageFile, ImageBase))
+            {
+                Status = STATUS_CONFLICTING_ADDRESSES;
+                break;
+            }
+        }
         MmUnlockAddressSpace(AddressSpace);
+        if (ImageFile != NULL)
+            ObDereferenceObject(ImageFile);
         return Status;
     }
 
