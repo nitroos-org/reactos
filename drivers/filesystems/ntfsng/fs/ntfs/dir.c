@@ -1050,8 +1050,9 @@ int ntfs_check_empty_dir(struct ntfs_inode *ni, struct mft_record *ni_mrec)
 		/* Both ENOTEMPTY and EEXIST are ok. We use the more common. */
 		ret = -ENOTEMPTY;
 		/*
-		 * A root with no key, only the END entry's subnode: the blocks below may all be empty leaves (a valid state, see
-		 * ntfs_index_next), and then the directory has no name and is empty.
+		 * A root with no key, only the END entry's subnode: the blocks below may all be empty leaves (an index error that
+		 * our driver never leaves but another system or a cut can, see ntfs_index_next), and then the directory has no name
+		 * and is empty.
 		 */
 		if ((ie->flags & INDEX_ENTRY_END) && (ie->flags & INDEX_ENTRY_NODE)) {
 			ntfs_attr_put_search_ctx(ctx);
