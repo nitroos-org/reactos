@@ -3876,6 +3876,16 @@ NtGdiCreateRoundRectRgn(
             rects[y].right = right - x;
         }
     }
+
+    /* An ellipse that is much taller than it is wide leaves the loop above before its last row:
+       those rows are as wide as the last row the loop wrote */
+    while (y < b)
+    {
+        y++;
+        rects[y].left = rects[y - 1].left;
+        rects[y].right = rects[y - 1].right;
+    }
+
     for (i = 0; i < ellipse_height / 2; i++)
     {
         rects[i].left = rects[b - i].left;
