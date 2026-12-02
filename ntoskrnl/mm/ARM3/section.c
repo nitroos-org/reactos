@@ -2339,7 +2339,8 @@ MiWriteMemorySectionName(
                                                                          STATUS_BUFFER_OVERFLOW;
     }
 
-    /* Build the header locally */
+    /* Build the header locally; it is copied whole, with the padding between its fields */
+    RtlZeroMemory(&LocalName, sizeof(LocalName));
     LocalName.Buffer = (PWSTR)(SectionName + 1);
     LocalName.MaximumLength = ModuleFileName->Length + sizeof(WCHAR);
     LocalName.Length = ModuleFileName->Length;

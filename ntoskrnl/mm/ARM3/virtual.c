@@ -2160,6 +2160,9 @@ MiQueryMemoryBasicInformation(IN HANDLE ProcessHandle,
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     SIZE_T ResultLength;
 
+    /* The structure is copied to the caller as a whole, with the padding between its fields */
+    RtlZeroMemory(&MemoryInfo, sizeof(MemoryInfo));
+
     /* Check for illegal addresses in user-space, or the shared memory area */
     if ((BaseAddress > MM_HIGHEST_VAD_ADDRESS) ||
         (PAGE_ALIGN(BaseAddress) == (PVOID)MM_SHARED_USER_DATA_VA))
@@ -4605,7 +4608,13 @@ NtProtectVirtualMemory(IN HANDLE ProcessHandle,
                        OUT PULONG UnsafeOldAccessProtection)
 {
     PEPROCESS Process;
-    ULONG OldAccessProtection;
+    /*
+     * The old protection is copied back to the caller whatever the status. MiProtectVirtualMemory
+     * sets it only for a change that succeeds and for a few refusals, so the rest of the refusals
+     * report this value: PAGE_NOACCESS, which is what Windows Server 2022 writes on every refused
+     * call that was measured (STATUS_CONFLICTING_ADDRESSES), instead of whatever the stack held.
+     */
+    ULONG OldAccessProtection = PAGE_NOACCESS;
     ULONG Protection;
     PEPROCESS CurrentProcess = PsGetCurrentProcess();
     PVOID BaseAddress = NULL;
