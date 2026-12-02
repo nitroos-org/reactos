@@ -4,8 +4,10 @@
  * PURPOSE:     Test the name GetTempFileNameW makes from a number the caller gives
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
  *
- * With a nonzero uUnique GetTempFileNameW creates no file and returns the name made of the directory, the prefix
- * (at most three characters), the number in hex and ".tmp". The buffer is MAX_PATH characters and the function
+ * With a uUnique whose low 16 bits are not 0 GetTempFileNameW creates no file, returns the low 16 bits and the name made
+ * of the directory, the prefix (at most three characters), those bits in hex and ".tmp". With low 16 bits that are 0
+ * (0x10000, 0x20000) it generates a number and makes the file, as for 0 (Windows Server 2022, measured).
+ * The buffer is MAX_PATH characters and the function
  * checks the directory's length for four digits: the name has the low 16 bits of the number. Before the fix a
  * number of five hex digits was not terminated and a larger one was not converted at all, so the name went on with
  * whatever followed on the stack (and could run past the caller's buffer).
@@ -39,6 +41,25 @@ CheckName(
         return;
 
     Name[MAX_PATH - 1] = UNICODE_NULL;
+
+    if ((Unique & 0xFFFF) == 0)
+    {
+        /*
+         * Windows Server 2022 (measured, 64-bit and 32-bit callers): a number whose low 16 bits are 0 is
+         * treated like 0. A number is generated, the file is created, and the return value is that number
+         * (not the caller's).
+         */
+        ok(Ret != Unique, "uUnique 0x%X: the caller's number was returned\n", Unique);
+        _snwprintf(Expected, _countof(Expected), L"%ls\\gtu%X.tmp", Dir, Ret);
+        Expected[MAX_PATH - 1] = UNICODE_NULL;
+        ok(!_wcsicmp(Name, Expected), "uUnique 0x%X: got '%ls', expected '%ls'\n", Unique, Name, Expected);
+        ok(GetFileAttributesW(Name) != INVALID_FILE_ATTRIBUTES, "uUnique 0x%X: '%ls' was not created\n", Unique, Name);
+        DeleteFileW(Name);
+        return;
+    }
+
+    /* The return value is the low 16 bits too (Windows Server 2022, measured) */
+    ok(Ret == (Unique & 0xFFFF), "uUnique 0x%X: returned 0x%X, expected 0x%X\n", Unique, Ret, Unique & 0xFFFF);
     _snwprintf(Expected, _countof(Expected), L"%ls\\gtu%X.tmp", Dir, Unique & 0xFFFF);
     Expected[MAX_PATH - 1] = UNICODE_NULL;
     ok(!_wcsicmp(Name, Expected), "uUnique 0x%X: got '%ls', expected '%ls'\n", Unique, Name, Expected);
@@ -47,7 +68,8 @@ CheckName(
 
 START_TEST(GetTempFileNameUnique)
 {
-    static const UINT Numbers[] = { 0x1234, 0x10000, 0xABCDE, 0x12345, 0x7FFFFFFF, 0xFFFFFFFF, 0xFFFF, 0x1 };
+    static const UINT Numbers[] = { 0x1234, 0x10000, 0xABCDE, 0x12345, 0x7FFFFFFF, 0xFFFFFFFF, 0xFFFF, 0x1,
+                                    0x20000, 0x8000000F, 0xFFFE };
     WCHAR TempDir[MAX_PATH], Dir[MAX_PATH], LongDir[MAX_PATH];
     SIZE_T Length;
     UINT i;
