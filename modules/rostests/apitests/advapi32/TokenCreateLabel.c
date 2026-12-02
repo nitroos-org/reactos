@@ -19,6 +19,8 @@
  * administrator and a standard user, every privilege combination probed: ERROR_PRIVILEGE_NOT_HELD). The
  * subject is the client token of an impersonating creator. The rows of NtCreateToken, of the creator that
  * holds SeRelabelPrivilege and of the Low creator follow the same rule (no Windows row of their own).
+ * An inherit-only label counts too (TestDuplicateInheritOnly, measured with a High label for High, Medium and
+ * Low creators); below Medium its status is ERROR_INVALID_LABEL.
  *
  * Creators: the caller's token copied at Medium, Low and High level; and, when the caller can take the
  * token of winlogon (SeDebugPrivilege, SeImpersonatePrivilege) and so make tokens with NtCreateToken, new
@@ -35,16 +37,21 @@ typedef struct
     ULONG AclBuffer[16];
 } LABELSD;
 
-static VOID MakeLabelSd(LABELSD *Label, DWORD Level)
+static VOID MakeLabelSdFlags(LABELSD *Label, DWORD Level, ULONG AceFlags)
 {
     SID Sid = {SID_REVISION, 1, {SECURITY_MANDATORY_LABEL_AUTHORITY}, {0}};
 
     Sid.SubAuthority[0] = Level;
     ok(InitializeAcl((PACL)Label->AclBuffer, sizeof(Label->AclBuffer), ACL_REVISION), "InitializeAcl\n");
-    ok_hex(pRtlAddMandatoryAce((PACL)Label->AclBuffer, ACL_REVISION, 0, &Sid,
+    ok_hex(pRtlAddMandatoryAce((PACL)Label->AclBuffer, ACL_REVISION, AceFlags, &Sid,
                                SYSTEM_MANDATORY_LABEL_ACE_TYPE, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP), STATUS_SUCCESS);
     InitializeSecurityDescriptor(&Label->Sd, SECURITY_DESCRIPTOR_REVISION);
     SetSecurityDescriptorSacl(&Label->Sd, TRUE, (PACL)Label->AclBuffer, FALSE);
+}
+
+static VOID MakeLabelSd(LABELSD *Label, DWORD Level)
+{
+    MakeLabelSdFlags(Label, Level, 0);
 }
 
 static DWORD ObjectLabel(HANDLE Object)
@@ -264,6 +271,39 @@ static VOID TestDuplicate(HANDLE Source, HANDLE Creator, PCSTR Name, DWORD Level
     if (Token) CloseHandle(Token);
 }
 
+/*
+ * DuplicateTokenEx of Source, as a thread that impersonates Creator (NULL: the caller's own token), with an
+ * inherit-only label of Level in the descriptor (S:(ML;OICIIO;NW;;;...)): an inherit-only label counts like a
+ * label of the token itself. Windows Server 2022 with a High label: accepted from the caller's own token at
+ * High, ERROR_PRIVILEGE_NOT_HELD from a Medium copy, ERROR_INVALID_LABEL from a Low copy. Error 0 = accepted.
+ */
+static VOID TestDuplicateInheritOnly(HANDLE Source, HANDLE Creator, PCSTR Name, DWORD Level, DWORD Expect)
+{
+    LABELSD Label;
+    SECURITY_ATTRIBUTES Attributes = {sizeof(Attributes), &Label.Sd, FALSE};
+    HANDLE Token = NULL;
+    DWORD Error;
+    BOOL Ret;
+
+    MakeLabelSdFlags(&Label, Level, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE | INHERIT_ONLY_ACE);
+    ok(SetThreadToken(NULL, Creator), "SetThreadToken: %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = DuplicateTokenEx(Source, MAXIMUM_ALLOWED, &Attributes, SecurityImpersonation, TokenImpersonation, &Token);
+    Error = GetLastError();
+    ok(RevertToSelf(), "RevertToSelf\n");
+    if (Expect == ERROR_SUCCESS)
+    {
+        ok(Ret, "%s, inherit-only label %lx: DuplicateTokenEx failed with %lu\n", Name, Level, Error);
+    }
+    else
+    {
+        ok(!Ret && Error == Expect, "%s, inherit-only label %lx: DuplicateTokenEx returned %d, error %lu, expected %lu\n",
+           Name, Level, Ret, Error, Expect);
+        ok(Token == NULL, "%s, inherit-only label %lx: a token was returned\n", Name, Level);
+    }
+    if (Token) CloseHandle(Token);
+}
+
 /* NtCreateToken as a thread that impersonates Creator, with a label of Level in the descriptor */
 static VOID TestCreate(HANDLE System, HANDLE Creator, PCSTR Name, DWORD Level, BOOL Expect)
 {
@@ -323,6 +363,14 @@ START_TEST(TokenCreateLabel)
     TestDuplicate(Token, Low, "Low creator", SECURITY_MANDATORY_HIGH_RID, FALSE);
     TestDuplicate(Token, Low, "Low creator", SECURITY_MANDATORY_LOW_RID, TRUE);
     TestDuplicate(Token, Low, "Low creator", SECURITY_MANDATORY_UNTRUSTED_RID, TRUE);
+
+    /* An inherit-only label above the creator: per creator level */
+    TestDuplicateInheritOnly(Token, Medium, "Medium creator", SECURITY_MANDATORY_HIGH_RID, ERROR_PRIVILEGE_NOT_HELD);
+    TestDuplicateInheritOnly(Token, Low, "Low creator", SECURITY_MANDATORY_HIGH_RID, ERROR_INVALID_LABEL);
+    if (TokenLevel(Token) == SECURITY_MANDATORY_HIGH_RID)
+        TestDuplicateInheritOnly(Token, NULL, "the caller's own token at High", SECURITY_MANDATORY_HIGH_RID, ERROR_SUCCESS);
+    else
+        skip("The caller's token is at %lx, not High\n", TokenLevel(Token));
 
     /* A High creator: High and below accepted, System refused */
     if (TokenLevel(Token) >= SECURITY_MANDATORY_HIGH_RID && MakeCreator(Token, SECURITY_MANDATORY_HIGH_RID, &High))

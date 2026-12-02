@@ -1703,15 +1703,13 @@ SepAclHasEffectiveLabel(
  * An explicit label of a new object may not be above the creator's level
  * (Token, the client token when the creator impersonates) unless
  * SeRelabelPrivilege is enabled in it. The caller holds the subject context
- * locked. With ObjectLabelOnly only a label of the object itself counts
- * (inherit-only ones are not checked).
+ * locked. Inherit-only labels count like labels of the object itself.
  */
 static
 NTSTATUS
 SepCheckExplicitLabel(
     _In_ PISECURITY_DESCRIPTOR ExplicitDescriptor,
-    _In_ PTOKEN Token,
-    _In_ BOOLEAN ObjectLabelOnly)
+    _In_ PTOKEN Token)
 {
     LUID_AND_ATTRIBUTES Relabel;
     BOOLEAN HasLabel;
@@ -1724,11 +1722,6 @@ SepCheckExplicitLabel(
 
     if (!HasLabel || ExplicitLevel <= Token->IntegrityLevel)
         return STATUS_SUCCESS;
-    if (ObjectLabelOnly &&
-        !SepDescriptorHasObjectLabelAbove(ExplicitDescriptor, Token->IntegrityLevel))
-    {
-        return STATUS_SUCCESS;
-    }
 
     Relabel.Luid = SeRelabelPrivilege;
     Relabel.Attributes = SE_PRIVILEGE_ENABLED;
@@ -1753,11 +1746,15 @@ SepCheckExplicitLabel(
 /*
  * The label check of a new access token (SepAssignSecurity does not make it,
  * a token has a label of its own): a user-mode creator may not give the new
- * token a label of the object above its own level unless SeRelabelPrivilege
- * is enabled; measured on Windows Server 2022 for DuplicateTokenEx,
+ * token a label above its own level unless SeRelabelPrivilege is enabled;
+ * measured on Windows Server 2022 for DuplicateTokenEx,
  * ERROR_PRIVILEGE_NOT_HELD with or without privileges and for an
- * administrator and a standard user alike. Kernel-mode requestors, and
- * descriptors a kernel component built itself, are not checked.
+ * administrator and a standard user alike. An inherit-only label counts as
+ * well, with the statuses of SepCheckExplicitLabel (measured for
+ * DuplicateTokenEx with S:(ML;OICIIO;NW;;;HI): a Medium creator
+ * ERROR_PRIVILEGE_NOT_HELD, a Low creator ERROR_INVALID_LABEL, a High
+ * creator succeeds). Kernel-mode requestors, and descriptors a kernel
+ * component built itself, are not checked.
  */
 NTSTATUS
 NTAPI
@@ -1781,7 +1778,7 @@ SepCheckTokenCreatorLabel(
     SeLockSubjectContext(SubjectContext);
     Token = SubjectContext->ClientToken != NULL ?
             SubjectContext->ClientToken : SubjectContext->PrimaryToken;
-    Status = SepCheckExplicitLabel(Descriptor, Token, TRUE);
+    Status = SepCheckExplicitLabel(Descriptor, Token);
     SeUnlockSubjectContext(SubjectContext);
     return Status;
 }
@@ -1922,7 +1919,7 @@ SepAssignSecurity(
      */
     if (CreatorLabel && ExplicitDescriptor != NULL && (ExplicitDescriptor->Control & SE_SACL_PRESENT))
     {
-        Status = SepCheckExplicitLabel(ExplicitDescriptor, Token, FALSE);
+        Status = SepCheckExplicitLabel(ExplicitDescriptor, Token);
         if (!NT_SUCCESS(Status))
         {
             SeUnlockSubjectContext(SubjectContext);
