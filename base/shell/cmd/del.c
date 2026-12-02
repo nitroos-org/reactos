@@ -171,17 +171,19 @@ DeleteFiles(LPTSTR FileName, DWORD* dwFlags, DWORD dwAttrFlags)
         _tcscat (szFileName, _T("*"));
     }
 
-    if (!_tcscmp (szFileName, _T("*")) ||
-        !_tcscmp (szFileName, _T("*.*")) ||
-        (szFileName[_tcslen(szFileName) -  2] == _T('\\') && szFileName[_tcslen(szFileName) -  1] == _T('*')))
+    /* The last part of the name is "*" or "*.*" (the name is a full path here) */
+    pFilePart = _tcsrchr(szFileName, _T('\\'));
+    pFilePart = (pFilePart != NULL) ? pFilePart + 1 : szFileName;
+    if (!_tcscmp (pFilePart, _T("*")) ||
+        !_tcscmp (pFilePart, _T("*.*")))
     {
         /* well, the user wants to delete everything but if they didnt yes DEL_YES, DEL_QUIET, or DEL_PROMPT
            then we are going to want to make sure that in fact they want to do that.  */
 
         if (!((*dwFlags & DEL_YES) || (*dwFlags & DEL_QUIET) || (*dwFlags & DEL_PROMPT)))
         {
-            ConOutPrintf (_T("Delete %s, "),szFileName);
-            res = FilePromptYNA (STRING_DEL_HELP2);
+            ConOutPrintf (_T("%s, "),szFileName);
+            res = FilePromptYNA (STRING_DEL_ERROR6);
             if ((res == PROMPT_NO) || (res == PROMPT_BREAK))
                 return 0x80000000;
             if (res == PROMPT_ALL)
@@ -249,7 +251,8 @@ DeleteFiles(LPTSTR FileName, DWORD* dwFlags, DWORD dwAttrFlags)
             }
 
             /*user cant ask it to be quiet and tell you what it did*/
-            if (!(*dwFlags & DEL_QUIET) && !(*dwFlags & DEL_TOTAL))
+            /* keep quiet within batch files */
+            if (!(*dwFlags & DEL_QUIET) && !(*dwFlags & DEL_TOTAL) && bc == NULL)
             {
                 ConErrResPrintf(STRING_DEL_ERROR7, szFullPath);
             }
@@ -367,6 +370,7 @@ INT CommandDelete (LPTSTR param)
     DWORD dwFlags = 0;
     DWORD dwAttrFlags = 0;
     DWORD dwFiles = 0;
+    BOOL bDeclined;
     LONG ch;
     TCHAR szOriginalArg[MAX_PATH];
 
@@ -506,9 +510,6 @@ INT CommandDelete (LPTSTR param)
         return 1;
     }
 
-    /* keep quiet within batch files */
-    if (bc != NULL) dwFlags |= DEL_QUIET;
-
     /* check for filenames anywhere in command line */
     for (i = 0; i < args && !(dwFiles & 0x80000000); i++)
     {
@@ -529,6 +530,7 @@ INT CommandDelete (LPTSTR param)
         dwFiles += ProcessDirectory(szOriginalArg, &dwFlags, dwAttrFlags);
     }
 
+    bDeclined = (dwFiles & 0x80000000) != 0;
     freep (arg);
 
     /*Based on MS cmd, we only tell what files are being deleted when /S is used */
@@ -543,6 +545,13 @@ INT CommandDelete (LPTSTR param)
         {
             ConOutResPrintf(STRING_DEL_HELP4, dwFiles);
         }
+    }
+
+    /* Answering no to "Are you sure" ends with the error level 1, as Windows does */
+    if (bDeclined)
+    {
+        nErrorLevel = 1;
+        return 1;
     }
 
     return 0;

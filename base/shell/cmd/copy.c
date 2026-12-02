@@ -380,10 +380,7 @@ FinishCopy:
 static INT CopyOverwrite (LPTSTR fn)
 {
     /*ask the user if they want to override*/
-    INT res;
-    ConOutResPrintf(STRING_COPY_HELP1, fn);
-    res = FilePromptYNA (0);
-    return res;
+    return FilePromptYNAArg(STRING_COPY_HELP1, fn);
 }
 
 /* The following lines of copy were written by someone else
@@ -648,6 +645,11 @@ INT cmd_copy(LPTSTR param)
     {
         dwFlags |= COPY_NO_PROMPT;
         dwFlags &= ~COPY_PROMPT;
+    }
+    else if (!(dwFlags & (COPY_NO_PROMPT | COPY_PROMPT)) && IsNonInteractiveCommand())
+    {
+        /* A command given with /C overwrites without asking unless /-Y or COPYCMD=/-Y says to ask */
+        dwFlags |= COPY_NO_PROMPT;
     }
 
     if (nFiles < 1)

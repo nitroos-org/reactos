@@ -606,7 +606,8 @@ INT cmd_rmdir(LPTSTR param)
             /* Ask the user whether to delete everything in the folder */
             if (!bQuiet)
             {
-                res = FilePromptYNA(STRING_DEL_HELP2);
+                ConOutPrintf(_T("%s, "), arg[i]);
+                res = FilePromptYN(STRING_DEL_ERROR6);
                 if (res == PROMPT_NO || res == PROMPT_BREAK)
                 {
                     nError = 1;

@@ -112,6 +112,96 @@ VOID ConInString(LPWSTR lpInput, DWORD dwLength)
     SetConsoleMode(hFile, dwOldMode);
 }
 
+/*
+ * Reads the answer to a question (overwrite, delete, ...) from the standard
+ * input. Returns FALSE when the input ended without an answer line.
+ *
+ * A console is read in line mode as ConInString does. Any other handle (file,
+ * NUL, pipe) is read byte by byte up to and including the line feed, so that
+ * what follows stays unread for the next reader; what was read is echoed to
+ * the standard output, as the answer typed at a console would be shown. An
+ * invalid, closed or exhausted input is the end of the input: a newline is
+ * written after the question and the caller treats it as "no".
+ */
+BOOL ConInAnswer(LPWSTR lpInput, DWORD dwLength)
+{
+    HANDLE hFile = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD dwOldMode, dwRead = 0;
+    PCHAR pBuf;
+    DWORD cbBuf = 0;
+    BOOL bEnd = FALSE;
+    LPWSTR p;
+
+    ZeroMemory(lpInput, dwLength * sizeof(WCHAR));
+    pBuf = (PCHAR)cmd_alloc(dwLength);
+    if (!pBuf)
+        return FALSE;
+
+    if (hFile != INVALID_HANDLE_VALUE && hFile != NULL && GetConsoleMode(hFile, &dwOldMode))
+    {
+        /* What was typed before the question was asked is not its answer (as on Windows) */
+        FlushConsoleInputBuffer(hFile);
+        SetConsoleMode(hFile, ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+        if (!ReadFile(hFile, pBuf, dwLength - 1, &dwRead, NULL))
+            dwRead = 0;
+        SetConsoleMode(hFile, dwOldMode);
+        cbBuf = dwRead;
+        bEnd = (dwRead == 0);
+    }
+    else
+    {
+        CHAR ch;
+        CHAR chEcho[256];
+        WCHAR wEcho[256];
+        DWORD cbEcho = 0;
+        INT nEcho;
+
+        while (TRUE)
+        {
+            dwRead = 0;
+            if (hFile == INVALID_HANDLE_VALUE || hFile == NULL ||
+                !ReadFile(hFile, &ch, 1, &dwRead, NULL) || dwRead == 0)
+            {
+                bEnd = TRUE;
+                break;
+            }
+
+            if (cbBuf < dwLength - 1)
+                pBuf[cbBuf++] = ch;
+            if (cbEcho < sizeof(chEcho))
+                chEcho[cbEcho++] = ch;
+
+            if (ch == '\n')
+                break;
+        }
+
+        /* Echo what was read, as one write so that a CR LF pair stays one */
+        if (cbEcho != 0)
+        {
+            nEcho = MultiByteToWideChar(InputCodePage, 0, chEcho, cbEcho, wEcho, ARRAYSIZE(wEcho));
+            if (nEcho > 0)
+                ConStreamWrite(StdOut, wEcho, nEcho);
+        }
+        if (bEnd)
+            ConStreamWrite(StdOut, L"\n", 1);
+    }
+
+    MultiByteToWideChar(InputCodePage, 0, pBuf, cbBuf, lpInput, dwLength - 1);
+    cmd_free(pBuf);
+
+    for (p = lpInput; *p; p++)
+    {
+        if (*p == L'\r' || *p == L'\n') // Terminate at the line end.
+        {
+            *p = L'\0';
+            break;
+        }
+    }
+
+    /* A partial line followed by the end of the input is no answer */
+    return !bEnd;
+}
+
 
 
 /******************** Console STREAM OUT utility functions ********************/
