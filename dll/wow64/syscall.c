@@ -2227,7 +2227,16 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
     case W64_NtProtectVirtualMemory:
         PROBE(1); PROBE(2); PROBE(4);
         Base = PTR32(U(1)); Size = U(2);
-        if (!GuestMemoryRange(Base, Size)) return GuestMemoryRefused(GuestMemoryProtect, Base);
+        if (!GuestMemoryRange(Base, Size))
+        {
+            /* A refused protection change reports PAGE_NOACCESS as the old protection, as the native call does
+             * (Windows Server 2022, measured on a base above the highest address) */
+            U(4) = PAGE_NOACCESS;
+            return GuestMemoryRefused(GuestMemoryProtect, Base);
+        }
+        /* A zero length is refused by the native call without a write; a 32-bit caller gets 0 as the old
+         * protection (Windows Server 2022, measured on a page of a file view and of private memory) */
+        if (!Size) U(4) = 0;
         Status = NtProtectVirtualMemory(H(0), &Base, &Size, a[3], P(4));
         if (NT_SUCCESS(Status)) { U(1) = PtrToUlong(Base); U(2) = Size; }
         return Status;
