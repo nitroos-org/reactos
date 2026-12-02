@@ -652,6 +652,9 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			/* Read-only from here on: nothing is written, the journal (if any) is only shown. */
 			kfree(v->jv);
 			v->jv = NULL;
+			/* The reason, for a check that finds nothing of its own (ngc_check: chkdsk prints it). */
+			if (!v->why[0] && *why_ro != v->why)
+				snprintf(v->why, sizeof(v->why), "%s", *why_ro);
 		} else if (pass == NGC_PASS_CHECK && need_write) {
 			if (fc->ops->free)
 				fc->ops->free(fc);
@@ -6011,6 +6014,9 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	out->replayed = v->jv ? v->jv->replayed : 0;
 	memcpy(out->pass_ms, r->pass_ms, sizeof(out->pass_ms));
 	strscpy(out->why, r->why, sizeof(out->why));
+	/* A volume kept read-only for a reason the check does not see itself ($MFTMirr, $LogFile...): that reason. */
+	if (!r->fatal && !rw && v->why[0])
+		strscpy(out->why, v->why, sizeof(out->why));
 	if (err && !r->fatal) {
 		kfree(r);
 		return err;

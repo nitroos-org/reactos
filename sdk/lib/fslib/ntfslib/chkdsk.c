@@ -341,6 +341,13 @@ NtfsChkdsk(
         *ExitStatus = (ULONG)NTFSCHK_STATUS_CORRECTED;
         Success = TRUE;
     }
+    else if (Problems == 0 && (R.Flags & NG_CHK_READONLY) && R.Why[0])
+    {
+        /* Nothing the check sees, but the driver keeps the volume read-only for a reason of its own. */
+        NCK_OUT("Windows has scanned the file system and found no problems.\n"
+                "The volume is read-only: %s.\n", R.Why);
+        *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
+    }
     else if (Problems == 0)
     {
         NCK_OUT("Windows has scanned the file system and found no problems.\nNo further action is required.\n");
@@ -355,6 +362,9 @@ NtfsChkdsk(
     {
         NCK_OUT("Windows found problems with the file system that CHKDSK cannot repair.\n"
                 "Nothing was changed, and the volume is read-only.\n");
+        /* Read-only for a reason the check does not report as an error of its own ($MFTMirr, $LogFile): say which. */
+        if (!R.Fatal && R.Why[0] && (R.Flags & NG_CHK_READONLY))
+            NCK_OUT("Reason: %s.\n", R.Why);
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
     else if (!(R.Flags & (NG_CHK_REPAIRED | NG_CHK_STALE_REMOVED)))
