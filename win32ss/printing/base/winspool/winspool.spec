@@ -198,3 +198,5 @@
 297 stub WaitForPrinterChange
 298 stdcall WritePrinter(ptr ptr long ptr)
 299 stdcall XcvDataW(ptr wstr ptr long ptr long ptr ptr)
+300 stdcall UploadPrinterDriverPackageA(str str str long ptr ptr ptr)
+301 stdcall UploadPrinterDriverPackageW(wstr wstr wstr long ptr ptr ptr)
