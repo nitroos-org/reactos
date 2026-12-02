@@ -2484,8 +2484,134 @@ Cleanup:
     DeleteFileW(FileName);
 }
 
+static
+void
+Test_RoundToPage(void)
+{
+    static const ULONG Offsets[] = { 0, 0x1000, 0x1001, 0x2000, 0x2a, 0x3000 };
+    NTSTATUS Status;
+    HANDLE SectionHandle;
+    LARGE_INTEGER MaximumSize, SectionOffset;
+    PVOID Reserved, BaseAddress, FirstView;
+    MEMORY_BASIC_INFORMATION Mbi;
+    SIZE_T ViewSize;
+    BOOL Wow64 = FALSE;
+    ULONG i;
+
+    IsWow64Process(GetCurrentProcess(), &Wow64);
+
+    /* The flag is refused for 64-bit programs and for 32-bit programs on a 64-bit system, at every
+     * address. A 32-bit system was not measured. */
+    if (sizeof(void *) != 8 && !Wow64)
+    {
+        skip("AT_ROUND_TO_PAGE was measured for 64-bit systems only\n");
+        return;
+    }
+
+    MaximumSize.QuadPart = 0x1000;
+    Status = NtCreateSection(&SectionHandle,
+                             SECTION_ALL_ACCESS,
+                             NULL,
+                             &MaximumSize,
+                             PAGE_READWRITE,
+                             SEC_COMMIT,
+                             NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    /* Free address space: a 64 KB aligned range that is released again */
+    Reserved = VirtualAlloc(NULL, 0x40000, MEM_RESERVE, PAGE_READWRITE);
+    ok(Reserved != NULL, "VirtualAlloc failed %lu\n", GetLastError());
+    if (Reserved == NULL)
+    {
+        NtClose(SectionHandle);
+        return;
+    }
+    VirtualFree(Reserved, 0, MEM_RELEASE);
+
+    for (i = 0; i < RTL_NUMBER_OF(Offsets); i++)
+    {
+        /* Without the flag, only the 64 KB aligned base of free space is accepted */
+        BaseAddress = (PUCHAR)Reserved + Offsets[i];
+        SectionOffset.QuadPart = 0;
+        ViewSize = 0;
+        Status = NtMapViewOfSection(SectionHandle, NtCurrentProcess(), &BaseAddress, 0, 0,
+                                    &SectionOffset, &ViewSize, ViewShare, 0, PAGE_READWRITE);
+        if (Offsets[i] == 0)
+        {
+            ok_ntstatus(Status, STATUS_SUCCESS);
+            if (NT_SUCCESS(Status))
+                NtUnmapViewOfSection(NtCurrentProcess(), BaseAddress);
+        }
+        else
+        {
+            ok_ntstatus(Status, STATUS_MAPPED_ALIGNMENT);
+        }
+
+        /* With the flag: refused, and nothing is mapped, at the aligned base as well */
+        BaseAddress = (PUCHAR)Reserved + Offsets[i];
+        SectionOffset.QuadPart = 0;
+        ViewSize = 0;
+        Status = NtMapViewOfSection(SectionHandle, NtCurrentProcess(), &BaseAddress, 0, 0,
+                                    &SectionOffset, &ViewSize, ViewShare, AT_ROUND_TO_PAGE, PAGE_READWRITE);
+        ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+        if (NT_SUCCESS(Status))
+        {
+            NtUnmapViewOfSection(NtCurrentProcess(), BaseAddress);
+        }
+        else
+        {
+            ok(VirtualQuery(Reserved, &Mbi, sizeof(Mbi)) == sizeof(Mbi), "VirtualQuery failed\n");
+            ok(Mbi.State == MEM_FREE, "range at %p is not free (state %lx)\n", Reserved, Mbi.State);
+        }
+    }
+
+    /* Inside the 64 KB granule of an existing view */
+    FirstView = Reserved;
+    SectionOffset.QuadPart = 0;
+    ViewSize = 0;
+    Status = NtMapViewOfSection(SectionHandle, NtCurrentProcess(), &FirstView, 0, 0,
+                                &SectionOffset, &ViewSize, ViewShare, 0, PAGE_READWRITE);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        for (i = 0; i < RTL_NUMBER_OF(Offsets); i++)
+        {
+            BaseAddress = (PUCHAR)FirstView + Offsets[i];
+            SectionOffset.QuadPart = 0;
+            ViewSize = 0;
+            Status = NtMapViewOfSection(SectionHandle, NtCurrentProcess(), &BaseAddress, 0, 0,
+                                        &SectionOffset, &ViewSize, ViewShare, 0, PAGE_READWRITE);
+            ok_ntstatus(Status, Offsets[i] == 0 ? STATUS_CONFLICTING_ADDRESSES : STATUS_MAPPED_ALIGNMENT);
+
+            BaseAddress = (PUCHAR)FirstView + Offsets[i];
+            SectionOffset.QuadPart = 0;
+            ViewSize = 0;
+            Status = NtMapViewOfSection(SectionHandle, NtCurrentProcess(), &BaseAddress, 0, 0,
+                                        &SectionOffset, &ViewSize, ViewShare, AT_ROUND_TO_PAGE, PAGE_READWRITE);
+            ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+        }
+
+        /* A second view above the first */
+        BaseAddress = (PUCHAR)FirstView + 0x10000;
+        SectionOffset.QuadPart = 0;
+        ViewSize = 0;
+        Status = NtMapViewOfSection(SectionHandle, NtCurrentProcess(), &BaseAddress, 0, 0,
+                                    &SectionOffset, &ViewSize, ViewShare, AT_ROUND_TO_PAGE, PAGE_READWRITE);
+        ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+        if (NT_SUCCESS(Status))
+            NtUnmapViewOfSection(NtCurrentProcess(), BaseAddress);
+
+        NtUnmapViewOfSection(NtCurrentProcess(), FirstView);
+    }
+
+    NtClose(SectionHandle);
+}
+
 START_TEST(NtMapViewOfSection)
 {
+    Test_RoundToPage();
     Test_PageFileSection();
     Test_ImageSection();
     Test_BasedSection();
