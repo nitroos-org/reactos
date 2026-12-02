@@ -1378,6 +1378,13 @@ const DEVVTBL NtfsFuncTable =
 #define NTFSNG_MARK_PAGE 2      /* the driver's "log in use" mark: "NTFSNGM1", version 1, serial, CRC-32 of the 20 bytes before it */
 #define NTFSNG_FL_MARK 8        /* header flag: written while the mark was on the medium */
 #define NTFSNG_FIRST_SLOT 5
+/*
+ * Format 3: a retained transaction, its slots in one of two areas (the second with header flag NTFSNG_FL_AREA1) and its
+ * pages written in place only at a later checkpoint; shown like a format-2 transaction, from its area.
+ */
+#define NTFSNG_FL_AREA1 4
+#define NTFSNG_AREA_BASE 128
+#define NTFSNG_AREA_SLOTS 64
 #define NTFSNG_DESC_PER_PAGE (NTFSNG_PAGE / 16)
 #define NTFSNG_MAX_PAGES 65536
 #define NTFSNG_MAX_RUNS 32
@@ -1480,7 +1487,7 @@ static BOOLEAN NtfsJournalLoad(PNTFS_VOLUME_INFO Volume)
     PUCHAR Rec = NULL, Page = NULL, Desc = NULL, a = NULL, p, End;
     NTFSNG_EXTENT Ext[NTFSNG_MAX_RUNS];
     ULONG NumExt = 0, Off, Len, NPages, NDesc, Crc, i, Uo;
-    ULONGLONG LfPages, Covered, Vcn, Dev, Seq;
+    ULONGLONG LfPages, Covered, Vcn, Dev, Seq, Base;
     LONGLONG Lcn = 0;
     USHORT Usn, UsnOld, UsnNew;
 
@@ -1571,12 +1578,13 @@ static BOOLEAN NtfsJournalLoad(PNTFS_VOLUME_INFO Volume)
         Marked = TRUE;
     }
 
-    /* Header: a committed transaction of this volume, format 2, checksum right */
+    /* Header: a committed transaction of this volume, format 2 (slots from 0) or 3 (retained: its area), checksum right */
     if (!NtfsJnlLfPage(Ext, NumExt, NTFSNG_HDR_PAGE, &Dev))
         goto out;
     if (!NtfsJnlRaw(Volume, Dev, Page, NTFSNG_PAGE))
         goto unknown;
-    if (!RtlEqualMemory(Page, "NTFSNGJ1", 8) || NtfsJnlG32(Page + 8) != 2 || NtfsJnlG32(Page + 12) != 2 ||
+    if (!RtlEqualMemory(Page, "NTFSNGJ1", 8) || (NtfsJnlG32(Page + 8) != 2 && NtfsJnlG32(Page + 8) != 3) ||
+        NtfsJnlG32(Page + 12) != 2 ||
         NtfsJnlG32(Page + 64) != NtfsJnlCrc(0, Page, 64) || NtfsJnlG64(Page + 36) != Volume->BootSector.VolumeSerialNumber ||
         NtfsJnlG32(Page + 44) != NTFSNG_PAGE)
         goto out;
@@ -1589,8 +1597,9 @@ static BOOLEAN NtfsJournalLoad(PNTFS_VOLUME_INFO Volume)
     Crc = NtfsJnlG32(Page + 32);
     UsnOld = NtfsJnlG16(Page + 56);
     UsnNew = NtfsJnlG16(Page + 58);
+    Base = NtfsJnlG32(Page + 8) == 3 ? NTFSNG_AREA_BASE + ((NtfsJnlG32(Page + 60) & NTFSNG_FL_AREA1) ? NTFSNG_AREA_SLOTS : 0) : 0;
     if (!NPages || NPages >= LfPages || NDesc != (NPages + NTFSNG_DESC_PER_PAGE - 1) / NTFSNG_DESC_PER_PAGE ||
-        NtfsJnlSlotPage(NDesc + NPages - 1) >= LfPages)
+        NtfsJnlSlotPage(Base + NDesc + NPages - 1) >= LfPages)
         goto out;
 
     /* Still ours only while $Volume (record 3) carries a number the header recorded */
@@ -1607,7 +1616,7 @@ static BOOLEAN NtfsJournalLoad(PNTFS_VOLUME_INFO Volume)
         ULONG Sum = 0;
         for (i = 0; i < NDesc + NPages; i++)
         {
-            if (!NtfsJnlLfPage(Ext, NumExt, NtfsJnlSlotPage(i), &Dev))
+            if (!NtfsJnlLfPage(Ext, NumExt, NtfsJnlSlotPage(Base + i), &Dev))
                 goto out;
             if (!NtfsJnlRaw(Volume, Dev, Page, NTFSNG_PAGE))
                 goto fail;      /* unreadable is not torn: the transaction may be half in place */
@@ -1625,10 +1634,10 @@ static BOOLEAN NtfsJournalLoad(PNTFS_VOLUME_INFO Volume)
     {
         PUCHAR d = Desc + (i % NTFSNG_DESC_PER_PAGE) * 16;
         if (i % NTFSNG_DESC_PER_PAGE == 0 &&
-            (!NtfsJnlLfPage(Ext, NumExt, NtfsJnlSlotPage(i / NTFSNG_DESC_PER_PAGE), &Dev) ||
+            (!NtfsJnlLfPage(Ext, NumExt, NtfsJnlSlotPage(Base + i / NTFSNG_DESC_PER_PAGE), &Dev) ||
              !NtfsJnlRaw(Volume, Dev, Desc, NTFSNG_PAGE)))
             goto fail;
-        if (!NtfsJnlLfPage(Ext, NumExt, NtfsJnlSlotPage(NDesc + i), &Dev) || !NtfsJnlRaw(Volume, Dev, Page, NTFSNG_PAGE) ||
+        if (!NtfsJnlLfPage(Ext, NumExt, NtfsJnlSlotPage(Base + NDesc + i), &Dev) || !NtfsJnlRaw(Volume, Dev, Page, NTFSNG_PAGE) ||
             NtfsJnlCrc(0, Page, NTFSNG_PAGE) != NtfsJnlG32(d + 8) || (i && NtfsJnlG64(d) <= Volume->JnlBlock[i - 1]))
             goto fail;
         Volume->JnlBlock[i] = NtfsJnlG64(d);
