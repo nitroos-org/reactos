@@ -79,6 +79,7 @@ struct kshim_jnl {
 	int keep;			/* the dirty flag is a real request (KJ_FL_KEEP): every header says so */
 	int readonly;			/* only a replay overlay for a read-only mount: no journal writes */
 	int retired;			/* the header page is 0xff: the volume was clean when it was written */
+	int mark_on;			/* the mark (KJ_MARK_PAGE) is durable: headers carry KJ_FL_MARK; retire clears it */
 	int failed;			/* a metadata write could not be protected: no write may reach the device */
 	int errors_durable;		/* a header with the errors mark has reached the medium */
 	int errors_writing;
@@ -248,6 +249,29 @@ int kj_rec_usn(const u8 *rec, size_t avail, u16 *usn)
 		return -EIO;
 	*usn = rec[uo] | rec[uo + 1] << 8;
 	return 0;
+}
+
+void kj_mark_fill(u8 *page, u64 serial, int set)
+{
+	struct kj_mark m;
+	memset(page, 0xff, KJ_PAGE);
+	if (!set)
+		return;
+	memset(&m, 0, sizeof(m));
+	memcpy(m.magic, KJ_MARK_MAGIC, 8);
+	m.version = 1;
+	m.serial_lo = (u32)serial;
+	m.serial_hi = (u32)(serial >> 32);
+	m.crc = kj_crc32(0, &m, offsetof(struct kj_mark, crc));
+	memcpy(page, &m, sizeof(m));
+}
+
+int kj_mark_valid(const u8 *page, u64 serial)
+{
+	struct kj_mark m;
+	memcpy(&m, page, sizeof(m));
+	return !memcmp(m.magic, KJ_MARK_MAGIC, 8) && m.version == 1 && m.crc == kj_crc32(0, &m, offsetof(struct kj_mark, crc)) &&
+	       ((u64)m.serial_hi << 32 | m.serial_lo) == serial;
 }
 
 /* $Volume's number as it is on the device (at activation, before the overlay holds anything). */
@@ -603,6 +627,9 @@ static int kj_hdr_write(struct block_device *b, struct kshim_jnl *j, u32 state, 
 	h->vol_usn_old = j->vol_usn;
 	h->vol_usn_new = usn_new;
 	h->flags = (j->errors ? KJ_FL_ERRORS : 0) | (j->keep ? KJ_FL_KEEP : 0) | (ret && j->cur_area ? KJ_FL_AREA1 : 0);
+	/* ERRORS and UNJOURNALED ask for a repair whatever happened since: never conditional on the mark. */
+	if (j->mark_on && (state == KJ_ST_COMMITTED || state == KJ_ST_ACTIVE))
+		h->flags |= KJ_FL_MARK;
 	h->hdr_crc = kj_crc32(0, h, offsetof(struct kj_hdr, hdr_crc));
 	/*
 	 * A COMMITTED header that has to be durable goes out with FUA when the device honours it: durable when it
@@ -623,10 +650,22 @@ static int kj_hdr_write(struct block_device *b, struct kshim_jnl *j, u32 state, 
 	return 0;
 }
 
+/* The mark page (KJ_MARK_PAGE) as the mark (@set) or retired, from the header page buffer (free between header writes). */
+static int kj_mark_write(struct block_device *b, struct kshim_jnl *j, int set, int fua)
+{
+	u64 dev;
+	kj_mark_fill(j->hdrpage, j->serial, set);
+	if (kj_page_dev(j->ext, j->next, KJ_MARK_PAGE, &dev))
+		return -EIO;
+	return (fua ? kj_dev_write_fua(b, dev, j->hdrpage, KJ_PAGE) : kj_dev_write(b, dev, j->hdrpage, KJ_PAGE)) ? -EIO : 0;
+}
+
 /*
  * The volume is clean on disk (VOLUME_IS_DIRTY cleared and committed, nothing held): the header page
  * goes back to 0xff, so no later mount acts on a header older than what another driver may write
- * next.  The next commit writes a header again before anything goes in place.
+ * next.  The next commit writes a header again before anything goes in place.  The mark goes in the
+ * same window: whichever of the two a power cut keeps, the next mount finds nothing to replay, and a
+ * mark left behind is cleared by its write pass (a marked header without the mark is not acted on).
  */
 int kshim_jnl_retire(struct block_device *b)
 {
@@ -635,11 +674,25 @@ int kshim_jnl_retire(struct block_device *b)
 	if (!j || j->readonly)
 		return 0;
 	kj_settle(j);
-	if (j->retired || j->npages || j->snpages || j->rnpages || j->degraded || j->errors || j->keep || j->failed)
+	if (j->retired || j->npages || j->snpages || j->rnpages || j->degraded || j->errors || j->failed)
 		return 0;
+	if (j->keep) {
+		/*
+		 * Dirty on request (a check was asked for): the header with KJ_FL_KEEP stays, but nothing is left to replay, so it is
+		 * written again without KJ_FL_MARK and the mark goes, in one window.  Whichever part a power cut keeps, the next mount
+		 * finds an ACTIVE header (acted on as before, or not at all) and the dirty flag in $Volume either way.
+		 */
+		if (!j->mark_on)
+			return 0;
+		j->mark_on = 0;
+		if (kj_hdr_write(b, j, KJ_ST_ACTIVE, 0, 0, 0, 0, j->vol_usn) || kj_mark_write(b, j, 0, 0) || kj_dev_flush(b))
+			return -EIO;
+		return 0;
+	}
+	j->mark_on = 0;	/* from here on not known to be there: the next COMMITTED header writes it again first */
 	memset(j->hdrpage, 0xff, KJ_PAGE);
 	if (kj_page_dev(j->ext, j->next, KJ_HDR_PAGE, &dev) || kj_dev_write(b, dev, j->hdrpage, KJ_PAGE) ||
-	    kj_dev_flush(b))
+	    kj_mark_write(b, j, 0, 0) || kj_dev_flush(b))
 		return -EIO;
 	j->retired = 1;
 	return 0;
@@ -650,8 +703,9 @@ int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int nex
 {
 	struct kshim_jnl *j;
 	int err;
+	/* A read-only replay overlay is not a journal: a session on it would capture every write and commit none. */
 	if (b->jnl)
-		return 0;
+		return b->jnl->readonly ? -EROFS : 0;
 	if (lf_pages < 64)
 		return -ENOSPC;
 	j = kzalloc(sizeof(*j), GFP_KERNEL);
@@ -1396,10 +1450,17 @@ static int kj_tx_commit(struct block_device *b, struct kshim_jnl *j, struct kj_e
 	 * with FUA too) they already are, and the flush is not needed; the COMMITTED header then goes out with
 	 * FUA as well (kj_hdr_write).
 	 */
+	/*
+	 * The mark goes in the same window: durable before the header (the flush below, or FUA as the slots when that flush is not
+	 * needed), so no COMMITTED header can be on the medium without it.  Once per retire, not per commit.
+	 */
+	if (!err && !j->mark_on)
+		err = kj_mark_write(b, j, 1, slot_fua && ngos_dev_clean(b->osdev));
 	if (!err && !(slot_fua && ngos_dev_clean(b->osdev)) && kj_dev_flush(b))
 		err = -EIO;
 	if (err)
 		goto out;
+	j->mark_on = 1;
 	kj_stall();
 	kj_fault_at(b, j, 1, v, n);
 	j->seq++;

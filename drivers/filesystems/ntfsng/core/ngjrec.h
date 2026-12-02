@@ -21,6 +21,8 @@ struct ngj_vol {
 	int torn, cleared_dirty;
 	int keep;		/* the header carries KJ_FL_KEEP: the dirty flag with it was set on request */
 	int pair_pending;	/* read-only view: the $Volume pair is shown repaired, the write pass must write it */
+	int mark;		/* $LogFile holds our mark (KJ_MARK_PAGE): the write pass must run and clears it */
+	int unmarked;		/* a header with KJ_FL_MARK was found without the mark: another system wrote after our session */
 };
 
 int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv);

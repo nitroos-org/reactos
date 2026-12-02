@@ -24,6 +24,29 @@ enum { KJ_ST_ACTIVE = 1, KJ_ST_COMMITTED = 2, KJ_ST_UNJOURNALED = 3, KJ_ST_ERROR
 #define KJ_FL_KEEP 2	/* the volume was marked dirty on request (fsutil dirty set, a failed check): the flag is real, not the mounted marker */
 #define KJ_FL_AREA1 4	/* version KJ_VERSION_AREA: the slots are in the second area, not the first */
 /*
+ * The log is marked in use (KJ_MARK_PAGE holds the mark) since before this header reached the medium.  A header with this
+ * flag is acted on only while the mark is still there: another system that wrote the volume after our session either reset
+ * the log (the mark is gone) or refused to write.  Headers without it (older drivers) are acted on as before.
+ */
+#define KJ_FL_MARK 8
+/*
+ * The mark: $LogFile page 2, a place every restart-page scan reads (offsets 0, 512, ..., 4096, 8192, 16384, ...) and that the
+ * journal never uses (kj_slot_page skips powers of two).  Its first sector holds struct kj_mark, the rest of the page 0xff.
+ * Such a scan then finds a log that is in use without a restart page: a system that does not know our journal resets the log or
+ * stays read-only instead of writing over a volume whose last session is still in our journal.  Written in the window of the
+ * first COMMITTED header that needs it (before that header's flush), cleared with the header page when the journal is retired.
+ */
+#define KJ_MARK_PAGE 2
+#define KJ_MARK_MAGIC "NTFSNGM1"
+struct kj_mark {
+	char magic[8];
+	u32 version;		/* 1 */
+	u32 serial_lo, serial_hi;
+	u32 crc;		/* CRC-32 of this structure up to here */
+};
+void kj_mark_fill(u8 *page, u64 serial, int set);	/* the page as the mark (set) or retired (all 0xff) */
+int kj_mark_valid(const u8 *page, u64 serial);
+/*
  * Retained transactions (see the top of kshim_jnl.c).  A small transaction (at most KJ_RET_MAX pages) is committed into one of
  * two slot areas of KJ_AREA_SLOTS slots (alternating) and its pages are not written in place until a later checkpoint;
  * each such commit carries every page not yet in place, so the newest transaction alone is what replay has to install.

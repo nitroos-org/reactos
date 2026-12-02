@@ -541,6 +541,12 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			      !(vol->vol_flags & VOLUME_MUST_MOUNT_RO_MASK & ~VOLUME_IS_DIRTY);
 		if (foreign)
 			need_write = 1;
+		/*
+		 * Our log mark: only the write pass clears it.  And whatever the check pass showed through the read-only overlay
+		 * (a replayed transaction, the $Volume pair, the mark) is not a journal: never go read-write on top of it.
+		 */
+		if ((v->jv && v->jv->mark) || b->jnl)
+			need_write = 1;
 		/* The core's own remount checks run in ntfs_reconfigure; these add what it skips. */
 		if (jrec == NGJ_REPAIR)
 			*why_ro = "the journal says the volume needs repair (core errors, or metadata written in place without it)";
@@ -619,7 +625,12 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		if (!jerr)
 			jerr = kshim_jnl_activate(b, v->jv->ext, v->jv->next, v->jv->lf_pages, v->jv->serial, jseq + 1,
 						  v->jv->mft_lcn * v->jv->cluster + 3 * v->jv->recsz);
-		if (jerr) {
+		if (jerr == -EROFS) {
+			/* Only a read-only replay view is there (kshim_jnl_activate): writes would be captured and never committed. */
+			v->sb->s_flags |= SB_RDONLY;
+			*why_ro = "the journal cannot start over a read-only replay view";
+			printk(KERN_ERR "journal: %s\n", *why_ro);
+		} else if (jerr) {
 			printk(KERN_ERR "journal: not active (%d); metadata goes in place\n", jerr);
 		} else if (!kshim_watch_add(&vol->free_clusters)) {
 			v->watched = &vol->free_clusters;
@@ -695,7 +706,7 @@ void ngc_umount(ngc_vol *v, int discard)
 {
 	struct super_block *sb = v->sb;
 	unsigned long wr_failed;
-	int errors, clean;
+	int errors, clean, keep;
 	/* The glue waited for its unlocked writes to end (ngc_dio_end) before the teardown; none starts now. */
 	kshim_dio_drain(v->bdev);
 	v->bdev->kshim_drain = NULL;
@@ -716,6 +727,7 @@ void ngc_umount(ngc_vol *v, int discard)
 	 * read-write volume without errors; a read-only volume keeps the flag it had. */
 	errors = NVolErrors(NTFS_SB(sb)) || v->failed;
 	clean = !errors && !NTFS_SB(sb)->keep_dirty && (!sb_rdonly(sb) || !(NTFS_SB(sb)->vol_flags & VOLUME_IS_DIRTY));
+	keep = !errors && NTFS_SB(sb)->keep_dirty;
 	wr_failed = v->bdev->kshim_wr_failed;
 	if (sb->s_op->put_super)
 		sb->s_op->put_super(sb);
@@ -725,7 +737,8 @@ void ngc_umount(ngc_vol *v, int discard)
 	 */
 	if (v->bdev->kshim_wb_err || v->bdev->kshim_wr_failed != wr_failed)
 		errors = 1;
-	if (v->bdev->jnl && !errors && kshim_jnl_commit(v->bdev, 0) >= 0 && clean)
+	/* Dirty on request: the header stays, the log mark goes (kshim_jnl_retire). */
+	if (v->bdev->jnl && !errors && kshim_jnl_commit(v->bdev, 0) >= 0 && (clean || keep))
 		kshim_jnl_retire(v->bdev);
 	if (v->watched)
 		kshim_watch_del(v->watched);
@@ -2582,8 +2595,11 @@ static int ngc_sync_impl(ngc_vol *v)
 		if (!err)
 			err = ngc_commit(v);
 	}
-	/* Clean on disk: no header stays behind for a later mount to trust after another driver's session. */
-	if (!err && !NVolErrors(vol) && !(vol->vol_flags & VOLUME_IS_DIRTY) && !kshim_sb_dirty(v->sb))
+	/*
+	 * Clean on disk: no header stays behind for a later mount to trust after another driver's session.  Dirty on request
+	 * (kept for a check) with nothing else pending: the header stays, the log mark goes (kshim_jnl_retire).
+	 */
+	if (!err && !NVolErrors(vol) && (!(vol->vol_flags & VOLUME_IS_DIRTY) || vol->keep_dirty) && !kshim_sb_dirty(v->sb))
 		err = kshim_jnl_retire(v->bdev);
 	return err;
 }
