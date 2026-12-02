@@ -108,6 +108,47 @@ struct ngf {
 	s64 cur_node;		/* where the entries ngf_entries walks are: -1 the index root, else the block number */
 };
 
+/* Swaps two elements of @size bytes. */
+static void ngf_swap(u8 *a, u8 *b, size_t size)
+{
+	while (size--) {
+		u8 t = *a;
+		*a++ = *b;
+		*b++ = t;
+	}
+}
+
+/*
+ * Heapsort: the check sorts arrays of one entry per name of the volume or of a directory (hundreds of thousands); the shim's
+ * sort() is an insertion sort, quadratic, meant for the core's short arrays.  O(n log n), in place, no allocation.
+ */
+static void ngf_sort(void *base, size_t num, size_t size, int (*cmp)(const void *, const void *))
+{
+	u8 *b = base;
+	size_t start, end, root, child;
+	if (num < 2)
+		return;
+	for (start = num / 2; start-- > 0;) {
+		for (root = start; (child = 2 * root + 1) < num; root = child) {
+			if (child + 1 < num && cmp(b + child * size, b + (child + 1) * size) < 0)
+				child++;
+			if (cmp(b + root * size, b + child * size) >= 0)
+				break;
+			ngf_swap(b + root * size, b + child * size, size);
+		}
+	}
+	for (end = num - 1; end > 0; end--) {
+		ngf_swap(b, b + end * size, size);
+		for (root = 0; (child = 2 * root + 1) < end; root = child) {
+			if (child + 1 < end && cmp(b + child * size, b + (child + 1) * size) < 0)
+				child++;
+			if (cmp(b + root * size, b + child * size) >= 0)
+				break;
+			ngf_swap(b + root * size, b + child * size, size);
+		}
+	}
+}
+
 static int ngf_dent_cmp(const void *a, const void *b)
 {
 	const struct ngf_dent *x = a, *y = b;
@@ -161,7 +202,7 @@ static void ngf_dent_done(struct ngf *f, u64 dir)
 {
 	unsigned int i;
 	if (!f->dent_lost && f->ndent > 1) {
-		sort(f->dent, f->ndent, sizeof(*f->dent), ngf_dent_cmp, NULL);
+		ngf_sort(f->dent, f->ndent, sizeof(*f->dent), ngf_dent_cmp);
 		for (i = 1; i < f->ndent; i++) {
 			if (ngf_dent_cmp(&f->dent[i - 1], &f->dent[i]))
 				continue;
@@ -259,7 +300,7 @@ static bool ngf_names_index(struct ngf *f)
 		return false;
 	}
 	if (f->nnames > 1)
-		sort(f->names, f->nnames, sizeof(*f->names), ngf_name_cmp, NULL);
+		ngf_sort(f->names, f->nnames, sizeof(*f->names), ngf_name_cmp);
 	for (i = 0; i < f->nnames; i++)
 		while (r <= f->names[i].rec)
 			f->nstart[r++] = i;
@@ -976,7 +1017,7 @@ static void ngf_ow_walk(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 		return;
 	}
 	if (f->ow_nbad > 1)
-		sort(f->ow_bad, f->ow_nbad, sizeof(*f->ow_bad), ngf_owbad_cmp, NULL);
+		ngf_sort(f->ow_bad, f->ow_nbad, sizeof(*f->ow_bad), ngf_owbad_cmp);
 	f->ow_on = true;
 }
 
