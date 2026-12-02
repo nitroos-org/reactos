@@ -44,5 +44,6 @@ BOOL FASTCALL UserRedirUpdateLayered(PWND Wnd, const RECTL *prcOld, HDC hdcSrc, 
 
 /* windc.c */
 VOID FASTCALL DceRedirUnbindAll(PVOID pvRedir);
+BOOL FASTCALL DceRedirAttachLow(PVOID pvRedir, PWND Root);
 VOID FASTCALL DceRedirRebindAll(PVOID pvRedir, struct _SURFACE *psurf);
 VOID FASTCALL DceRedirRetryAll(_Inout_ PLONG plBudget);

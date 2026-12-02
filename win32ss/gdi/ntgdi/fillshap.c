@@ -197,7 +197,7 @@ NoOutline:
          * points (the right and bottom points are drawn too, a pixel around for the pen), a wide pen reaches past
          * them and takes the clip bounds. Nothing is added when no DC is bound to a window.
          */
-        if ((dc->fs & DC_REDIRECTION) && dc->pvRedir)
+        if (DC_REDIR_TRACKS(dc))
         {
             DC_vRedirKeepOuter(dc, &rclOuter);
             if (!(pbrLine->flAttrs & BR_IS_NULL) && PATH_IsWidePen(dc, pbrLine))

@@ -366,7 +366,7 @@ DC_vCleanup(PVOID ObjectBody)
     DC_vFreeDcAttr(pdc);
 
     /* A redirected DC lets go of its window's redirection record */
-    if ((pdc->fs & DC_REDIRECTION) && pdc->pvRedir)
+    if (DC_REDIR_TRACKS(pdc))
     {
         UserRedirDcRelease(pdc->pvRedir);
         pdc->pvRedir = NULL;
@@ -779,7 +779,7 @@ DC_vPrepareDCsForBlitEx(
      * other primitive the whole clip bounds count as drawn (a horizontal line has an empty bounding box, a
      * rectangle's border and wide pens reach past it).
      */
-    if ((pdcDest->fs & DC_REDIRECTION) && pdcDest->pvRedir)
+    if (DC_REDIR_TRACKS(pdcDest))
     {
         if (fl & (DCPREP_READ_ONLY | DCPREP_ACCUM_DEST))
         {
@@ -797,7 +797,24 @@ DC_vPrepareDCsForBlitEx(
         {
             pdcDest->rclRedirDraw = pdcDest->erclClip;
         }
-        if (!RECTL_bIsEmptyRect(&pdcDest->rclRedirDraw))
+        /*
+         * A mirror DC (the screen DC of a window of a higher level) copies at the end of the primitive, DC_vFinishBlit. What the
+         * primitive meant to draw, before the clip: the exact rectangle where the caller gives one, else the whole window (or
+         * client) rectangle of the DC. Where the DC's visible region does not hold it, the surface cannot be given the draw.
+         */
+        if (pdcDest->fs & DC_REDIR_MIRROR)
+        {
+            if (fl & DCPREP_READ_ONLY)
+            {
+                RECTL_vSetEmptyRect(&pdcDest->rclMirrorWant);
+            }
+            else
+            {
+                pdcDest->rclMirrorWant = (rcDest && (fl & DCPREP_EXACT_DEST)) ? *(const RECTL *)rcDest : pdcDest->erclWindow;
+                RECTL_vMakeWellOrdered(&pdcDest->rclMirrorWant);
+            }
+        }
+        if ((pdcDest->fs & DC_REDIRECTION) && !RECTL_bIsEmptyRect(&pdcDest->rclRedirDraw))
             UserRedirMarkDirty(pdcDest->pvRedir, &pdcDest->rclRedirDraw);
     }
 
@@ -872,7 +889,13 @@ DC_vFinishBlit(PDC pdc1, PDC pdc2)
     if (DC_IS_SCREEN(pdc1))
     {
         if (!bBlind1)
+        {
+            /* The screen DC of a window of a higher level: what it just drew goes into the window's surface (redirgdi.c) */
+            if ((pdc1->fs & DC_REDIR_MIRROR) && pdc1->pvRedir &&
+                (!RECTL_bIsEmptyRect(&pdc1->rclRedirDraw) || !RECTL_bIsEmptyRect(&pdc1->rclMirrorWant)))
+                GreRedirMirrorDrawn(pdc1);
             MouseSafetyOnDrawEnd(pdc1->ppdev);
+        }
         DC_vSeeOnScreen(pdc1);
         EngReleaseSemaphore(pdc1->ppdev->hsemDevLock);
         /* The driver may show what was drawn later (GCAPS2_SYNCTIMER) */
@@ -1454,8 +1477,11 @@ GreRedirBindDC(
         return REDIRBIND_GONE;
     }
 
-    *ppvOld = (pdc->fs & DC_REDIRECTION) ? pdc->pvRedir : NULL;
+    *ppvOld = DC_REDIR_TRACKS(pdc) ? pdc->pvRedir : NULL;
     RECTL_vSetEmptyRect(&pdc->rclRedirDraw);
+    /* A mirror binding ends where a surface is bound (its record reference is the one the code below moves or drops) */
+    if (psurf && (pdc->fs & DC_REDIR_MIRROR))
+        pdc->fs &= ~DC_REDIR_MIRROR;
     if (psurf)
     {
         /* The DC takes its own reference on the surface (by pointer: the handle has no owner) */
@@ -1482,6 +1508,65 @@ GreRedirBindDC(
         pdc->pvRedir = NULL;
         /* The screen again (drops the DC's reference on the surface) */
         DC_vUpdateDCSurface(pdc);
+    }
+    DC_UnlockDc(pdc);
+    return REDIRBIND_OK;
+}
+
+/*
+ * Binds the screen DC of a window of a higher integrity level to the window's redirection record (mirror binding), or with
+ * pvRedir NULL ends it. The DC stays a screen DC in every respect (its surface, its visible region, what it reads); only
+ * what a drawing primitive just wrote on the screen is copied into the window's surface (GreRedirMirrorDrawn).
+ * REDIRBIND_BUSY (also for a DC that is bound to a surface): nothing changed, the caller falls back.
+ */
+ULONG
+NTAPI
+GreRedirBindLowDC(
+    _In_ HDC hdc,
+    _In_opt_ PVOID pvRedir,
+    _In_ LONG x,
+    _In_ LONG y)
+{
+    PDC pdc;
+    PVOID pvOld;
+
+    pdc = DC_LockDcAnyOwner(hdc);
+    if (!pdc)
+        return GreIsHandleValidAnyOwner(hdc) ? REDIRBIND_BUSY : REDIRBIND_GONE;
+    if (pdc->dctype != DCTYPE_DIRECT)
+    {
+        DC_UnlockDc(pdc);
+        return REDIRBIND_GONE;
+    }
+    if (pdc->fs & DC_REDIRECTION)
+    {
+        DC_UnlockDc(pdc);
+        return REDIRBIND_BUSY;
+    }
+
+    pvOld = (pdc->fs & DC_REDIR_MIRROR) ? pdc->pvRedir : NULL;
+    RECTL_vSetEmptyRect(&pdc->rclRedirDraw);
+    RECTL_vSetEmptyRect(&pdc->rclMirrorWant);
+    if (pvRedir)
+    {
+        if (pvRedir != pvOld)
+        {
+            UserRedirAddRef(pvRedir);
+            if (pvOld)
+                UserRedirDcRelease(pvOld);
+        }
+        pdc->pvRedir = pvRedir;
+        pdc->fs |= DC_REDIR_MIRROR;
+        /* Where the window (its surface's pixel 0, 0) is on the screen; USER keeps it up to date when the window moves */
+        pdc->ptlRedirScreen.x = x;
+        pdc->ptlRedirScreen.y = y;
+    }
+    else if (pdc->fs & DC_REDIR_MIRROR)
+    {
+        pdc->fs &= ~DC_REDIR_MIRROR;
+        if (pdc->pvRedir)
+            UserRedirDcRelease(pdc->pvRedir);
+        pdc->pvRedir = NULL;
     }
     DC_UnlockDc(pdc);
     return REDIRBIND_OK;
