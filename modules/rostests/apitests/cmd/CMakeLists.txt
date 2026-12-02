@@ -11,6 +11,7 @@ list(APPEND SOURCE
     mklink.c
     mkdir.c
     dirstreams.c
+    prompt.c
     ren.c
     start.c
     typeperf.c
