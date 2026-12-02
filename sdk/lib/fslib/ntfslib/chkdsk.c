@@ -365,6 +365,14 @@ NtfsChkdsk(
         /* Read-only for a reason the check does not report as an error of its own ($MFTMirr, $LogFile): say which. */
         if (!R.Fatal && R.Why[0] && (R.Flags & NG_CHK_READONLY))
             NCK_OUT("Reason: %s.\n", R.Why);
+        /*
+         * Only names that do not match their records, and the repair did not complete: what it refuses on (a FILE named
+         * found.000 where it moves nameless files, more names than one run records) is something the user can change.
+         */
+        if (R.Fatal && (R.Flags & NG_CHK_STALE_ONLY))
+            NCK_OUT("The damage is in directory names only; every file can still be read.  If the root folder holds a\n"
+                    "file (not a folder) named found.000, rename or move it, then run CHKDSK /F again.  One repair handles\n"
+                    "at most 65536 names: run CHKDSK /F again until it reports no problems.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
     else if (!(R.Flags & (NG_CHK_REPAIRED | NG_CHK_STALE_REMOVED)))
