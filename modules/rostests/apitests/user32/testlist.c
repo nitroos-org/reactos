@@ -170,6 +170,7 @@ extern void func_RawInput(void);
 extern void func_RealGetWindowClass(void);
 extern void func_RedirDesktop(void);
 extern void func_RedirIntegrity(void);
+extern void func_RedirLowDraw(void);
 extern void func_RedirGlassKeep(void);
 extern void func_RedirPresent(void);
 extern void func_RedirScroll(void);
@@ -423,6 +424,7 @@ const struct test winetest_testlist[] =
     { "RealGetWindowClass", func_RealGetWindowClass },
     { "RedirDesktop", func_RedirDesktop },
     { "RedirIntegrity", func_RedirIntegrity },
+    { "RedirLowDraw", func_RedirLowDraw },
     { "RedirGlassKeep", func_RedirGlassKeep },
     { "RedirPresent", func_RedirPresent },
     { "RedirScroll", func_RedirScroll },

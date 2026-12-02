@@ -141,6 +141,7 @@ list(APPEND SOURCE
     RealGetWindowClass.c
     RedirDesktop.c
     RedirIntegrity.c
+    RedirLowDraw.c
     RedirGlassKeep.c
     RedirPresent.c
     RedirScroll.c
