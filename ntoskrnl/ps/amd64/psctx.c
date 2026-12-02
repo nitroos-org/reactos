@@ -299,6 +299,42 @@ PspWow64Sequence(const WOW64_CPU_STATE *Cpu, PKTRAP_FRAME Trap, PSP_WOW64_PARTS 
     return Part;
 }
 
+/* How far below the frame of an exception the native dispatcher and the layer's delivery of the exception use the
+ * guest stack (WOW64_DISPATCH_RESERVE_XSTATE in dll/wow64/exception.c is under 16 KB) */
+#define PSP_WOW64_EXCEPTION_DELIVERY_STACK  0x10000
+
+/* Whether the current thread, inside a transition (Trap in 64-bit code), is delivering the exception of its 32-bit code
+ * whose frame the kernel built (Wow64ExceptionFrame): then its 32-bit context is still the one of the exception, which
+ * the frame holds (nothing of the guest has run since the exception; the layer only reads that context and writes the
+ * guest's frame below the guest's ESP, then continues to the 32-bit dispatcher, which makes the thread 32-bit again).
+ * The delivery runs on the guest stack below the frame; other 64-bit code of the layer runs on the native stack. All
+ * of it is the thread's own memory: the context is probed and copied once, and a frame that does not hold a 32-bit
+ * context is no match. A process that changes the frame or the TEB changes only what is read of its own thread. */
+static BOOLEAN
+PspWow64ExceptionContext(PKTRAP_FRAME Trap, PTEB Teb, WOW64_CONTEXT *Out)
+{
+    ULONG_PTR Frame = ((PETHREAD)KeGetCurrentThread())->Wow64ExceptionFrame;
+    const TEB32 *Teb32;
+    ULONG StackBase, Deallocation;
+    CONTEXT Native;
+
+    if (!Frame || Trap->Rsp > Frame || Frame - Trap->Rsp > PSP_WOW64_EXCEPTION_DELIVERY_STACK) return FALSE;
+    /* Inside the guest stack (the native stack is not) */
+    Teb32 = WOW64_TEB32(Teb);
+    ProbeForRead(Teb32, sizeof(*Teb32), sizeof(ULONG));
+    StackBase = *(volatile ULONG *)&Teb32->NtTib.StackBase;
+    Deallocation = *(volatile ULONG *)&Teb32->DeallocationStack;
+    if (Trap->Rsp < Deallocation || Frame + sizeof(KUSER_EXCEPTION_STACK) > StackBase) return FALSE;
+    ProbeForRead((PVOID)Frame, sizeof(KUSER_EXCEPTION_STACK), 16);
+    RtlCopyMemory(&Native, &((PKUSER_EXCEPTION_STACK)Frame)->Context, sizeof(Native));
+    if (Native.SegCs != (KGDT64_R3_CMCODE | RPL_MASK)) return FALSE;
+    Native.ContextFlags = CONTEXT_ALL;
+    Wow64NativeToContext(Out, &Native);
+    /* As the kernel built it; the frame is the process's memory */
+    Out->EFlags = (Out->EFlags & WOW64_EFLAGS_USER_SANITIZE) | 0x202;
+    return TRUE;
+}
+
 static VOID NTAPI
 PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
                    PVOID *Argument1, PVOID *Argument2)
@@ -381,16 +417,27 @@ PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
         }
         else if (Cpu)
         {
-            BOOLEAN FpSaved, EaxChanged, KeepResult = FALSE;
+            BOOLEAN FpSaved, EaxChanged, KeepResult = FALSE, FromException = FALSE;
             ULONG OldEax = 0, Result = 0;
             /* Read once: the general return loads the whole area, whatever FpSaved says */
             FpSaved = *(volatile BOOLEAN *)&Cpu->FpSaved || Part == PSP_WOW64_RETURN;
             EaxChanged = *(volatile BOOLEAN *)&Cpu->ContextEaxChanged;
             /* The target cannot progress while its special APC runs. A
-             * suspended caller must resume and retry to leave the gate. */
+             * suspended caller must resume and retry to leave the gate. A read while
+             * it delivers the exception of its 32-bit code gives the context of the
+             * exception, which nothing has changed yet; a write is refused there too. */
             if (Part == PSP_WOW64_ELSEWHERE && Cpu->InTransition && PspWow64InLayerCode(Cpu, Trap->Rip))
-                ExRaiseStatus(STATUS_RETRY);
-            if (Request->Set)
+            {
+                if (Request->Set || !PspWow64ExceptionContext(Trap, Teb, &Request->Context))
+                    ExRaiseStatus(STATUS_RETRY);
+                FromException = TRUE;
+                Active = PS_CONTEXT_EXCEPTION_ACTIVE;
+            }
+            if (FromException)
+            {
+                /* (read above) */
+            }
+            else if (Request->Set)
             {
                 ProbeForWrite(Cpu, sizeof(*Cpu), 16);
                 /* What the thread would have done before this point of its sequence: store the

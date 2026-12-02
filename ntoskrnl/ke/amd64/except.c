@@ -282,6 +282,16 @@ DispatchToUser:
     /* Set new Stack Pointer */
     TrapFrame->Rsp = UserRsp;
 
+#ifdef BUILD_WOW64_ENABLED
+    /* WoW64: until the layer has delivered it to the 32-bit dispatcher, the 32-bit context of the thread is the one in
+       this frame (ps/amd64/psctx.c reads it there); any other frame ends that */
+    if (PsGetCurrentProcess()->Wow64Process)
+    {
+        ((PETHREAD)KeGetCurrentThread())->Wow64ExceptionFrame =
+            (Context->SegCs == (KGDT64_R3_CMCODE | RPL_MASK)) ? UserRsp : 0;
+    }
+#endif
+
     /* Force correct segments */
     TrapFrame->SegCs = KGDT64_R3_CODE | RPL_MASK;
     TrapFrame->SegDs = KGDT64_R3_DATA | RPL_MASK;
