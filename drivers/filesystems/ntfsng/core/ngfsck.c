@@ -94,7 +94,17 @@ struct ngf {
 	struct ngf_dup { u64 dir; __le64 mref; u32 h; u32 done; } *dups;
 	unsigned int ndups;
 	bool dups_lost;
-	struct ngf_dirv *dv;	/* the directory being walked, whole (NULL: reachability not judged) */
+	struct ngf_dirv *dv;	/* the directory being walked, whole (NULL: reachability judged by the ordered walk, ow_*) */
+	/*
+	 * The ordered walk (ngf_ow_walk) of a directory not held whole: the blocks a descent reaches (ow_rb, one bit per block)
+	 * and the entries no lookup lands on (ow_bad: block number, -1 for the root, and offset), sorted.  ow_on: judged.
+	 */
+	bool ow_on;
+	bool ow_deferred;	/* the directory has an attribute list: ngf_dir_core walks it */
+	u8 *ow_rb;
+	u64 ow_nblk;
+	struct ngf_owbad { s64 node; u32 ofs; u32 pad; } *ow_bad;
+	unsigned int ow_nbad, ow_maxbad;
 	s64 cur_node;		/* where the entries ngf_entries walks are: -1 the index root, else the block number */
 };
 
@@ -493,6 +503,7 @@ static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 }
 
 static bool ngf_reach(struct ngf *f, struct index_entry *want, u32 want_ofs);
+static bool ngf_ow_reach(struct ngf *f, u32 ofs);
 
 /* Records a stale name for NGC_FSCK_DROP_STALE (the entry was bounds-checked by the caller). */
 static void ngf_stale_add(struct ngf *f, u64 dir, struct index_entry *ie)
@@ -572,7 +583,7 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 				for (k = first; k < end && !hit; k++)
 					if (f->names[k].h == h)
 						hit = k + 1;
-				if (hit && f->dv && !ngf_reach(f, ie, ofs)) {
+				if (hit && (f->dv ? !ngf_reach(f, ie, ofs) : f->ow_on && !ngf_ow_reach(f, ofs))) {
 					/*
 					 * A name of the record that a lookup does not reach: it does not count as naming it (if no
 					 * reachable entry does, the record is an orphan and is entered again), and it is removed by the
@@ -803,6 +814,342 @@ fail:
 	return NULL;
 }
 
+/*
+ * The ordered walk: reachability without holding the index.  From the root, each node's entries in order; an entry is one a
+ * lookup lands on exactly when its key collates strictly between the bounds the path to its node gives (the separators of the
+ * node entries above) and strictly after every entry before it in its node (the descent takes the first entry that does not
+ * collate before the key).  The subtree of an entry covers the keys after every entry before it and before it; the end entry's
+ * subtree the keys after every entry of the node.  Memory: one block per tree level.  A block that two node entries point at
+ * is damage of the index structure (no repair of names can make it whole).  Blocks: read raw through the allocation's run list,
+ * or through the core's index inode (a directory with an attribute list).
+ */
+struct ngf_rd {
+	struct runlist_element *rl;	/* raw reads, or */
+	struct inode *ia;		/* through the core */
+	const u8 *bits;
+	u64 nblk;
+	u32 ibs;
+	u8 vbits;
+	__le32 cr;
+	bool twice;
+};
+
+/* Block @bn into @buf with fixups applied: 0, 1 not an index block (reported by the walk of the blocks), -EIO. */
+static int ngf_rd_block(struct ngf *f, struct ngf_rd *rd, u64 bn, u8 *buf)
+{
+	struct index_block *ib = (struct index_block *)buf;
+	s64 pos = (s64)(bn * rd->ibs);
+	if (rd->rl ? ngf_read_rl(f, rd->rl, (u64)pos, buf, rd->ibs) : ntfs_inode_attr_pread(rd->ia, pos, rd->ibs, buf) != rd->ibs)
+		return -EIO;
+	if (!ntfs_is_indx_record(ib->magic) || post_read_mst_fixup((struct ntfs_record *)ib, rd->ibs) ||
+	    le32_to_cpu(ib->index.index_length) > rd->ibs - offsetof(struct index_block, index))
+		return 1;
+	return 0;
+}
+
+static bool ngf_ow_badd(struct ngf *f, s64 node, u32 ofs)
+{
+	if (f->ow_nbad == f->ow_maxbad) {
+		unsigned int n = f->ow_maxbad ? 2 * f->ow_maxbad : 64;
+		struct ngf_owbad *b = n <= (1u << 20) ? kvmalloc(n * sizeof(*b), GFP_KERNEL) : NULL;
+		if (!b)
+			return false;
+		if (f->ow_bad)
+			memcpy(b, f->ow_bad, f->ow_nbad * sizeof(*b));
+		kvfree(f->ow_bad);
+		f->ow_bad = b;
+		f->ow_maxbad = n;
+	}
+	f->ow_bad[f->ow_nbad].node = node;
+	f->ow_bad[f->ow_nbad].ofs = ofs;
+	f->ow_bad[f->ow_nbad++].pad = 0;
+	return true;
+}
+
+/* <0, 0, >0 as the core collates two entries' keys; 0x7fffffff when it cannot (not judged). */
+static int ngf_kcmp(struct ngf *f, __le32 cr, const struct index_entry *a, const struct index_entry *b)
+{
+	int c = ntfs_collate(f->vol, cr, &a->key, le16_to_cpu(a->key_length), &b->key, le16_to_cpu(b->key_length));
+	return c == -EINVAL ? 0x7fffffff : c;
+}
+
+/* One node (the root: @node -1) of the walk, its keys bounded by @lo / @hi (NULL: open).  false: the walk could not finish. */
+static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_header *ih, u32 room, s64 node,
+			const struct index_entry *lo, const struct index_entry *hi, int depth)
+{
+	u32 ofs = le32_to_cpu(ih->entries_offset), end = le32_to_cpu(ih->index_length);
+	const struct index_entry *mx = NULL;
+	if (depth > 32)
+		return false;
+	if (end > room || ofs > end)
+		return true;		/* reported by the walk of the entries */
+	while (ofs + sizeof(struct index_entry_header) <= end) {
+		struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
+		u32 len = le16_to_cpu(ie->length), kl = le16_to_cpu(ie->key_length);
+		const struct index_entry *clo, *chi;
+		bool last = !!(ie->flags & INDEX_ENTRY_END);
+		if (len < sizeof(struct index_entry_header) || ofs + len > end)
+			return true;
+		if (!last && kl > len - sizeof(struct index_entry_header))
+			return true;
+		/* The subtree's bounds: after the larger of @lo and every entry before this one; before this one and @hi. */
+		clo = mx && (!lo || ngf_kcmp(f, rd->cr, mx, lo) > 0) ? mx : lo;
+		chi = last ? hi : (!hi || ngf_kcmp(f, rd->cr, ie, hi) < 0 ? ie : hi);
+		if (!last) {
+			int a = lo ? ngf_kcmp(f, rd->cr, ie, lo) : 1, b = hi ? ngf_kcmp(f, rd->cr, ie, hi) : -1;
+			int c = mx ? ngf_kcmp(f, rd->cr, ie, mx) : 1;
+			if (a <= 0 || b >= 0 || c <= 0) {
+				if (!ngf_ow_badd(f, node, ofs))
+					return false;
+			}
+			if (!mx || c > 0)
+				mx = ie;
+		}
+		if ((ie->flags & INDEX_ENTRY_NODE) && len >= sizeof(struct index_entry_header) + 8 && rd->bits) {
+			s64 vcn = (s64)le64_to_cpu(*(__le64 *)((u8 *)ie + len - 8));
+			u64 bn = vcn < 0 ? ~0ULL : ((u64)vcn << rd->vbits) / rd->ibs;
+			if (bn < rd->nblk && tbit(rd->bits, bn)) {
+				u8 *buf;
+				int e;
+				if (tbit(f->ow_rb, bn)) {
+					ngf_fatal(f, "directory %llu: index block %llu is the subtree of two node entries (the index is damaged)",
+						  dir, (unsigned long long)bn);
+					rd->twice = true;
+				} else {
+					sbit(f->ow_rb, bn);
+					buf = kvmalloc(rd->ibs, GFP_KERNEL);
+					if (!buf)
+						return false;
+					e = ngf_rd_block(f, rd, bn, buf);
+					if (e < 0) {
+						kvfree(buf);
+						return false;
+					}
+					if (!e && !ngf_ow_node(f, rd, dir, &((struct index_block *)buf)->index,
+							       rd->ibs - offsetof(struct index_block, index), (s64)bn, clo, chi, depth + 1)) {
+						kvfree(buf);
+						return false;
+					}
+					kvfree(buf);
+				}
+			}
+		}
+		if (last)
+			break;
+		ofs += len;
+	}
+	return true;
+}
+
+static int ngf_owbad_cmp(const void *a, const void *b)
+{
+	const struct ngf_owbad *x = a, *y = b;
+	if (x->node != y->node)
+		return x->node < y->node ? -1 : 1;
+	return x->ofs < y->ofs ? -1 : x->ofs > y->ofs;
+}
+
+static void ngf_ow_free(struct ngf *f)
+{
+	kvfree(f->ow_rb);
+	kvfree(f->ow_bad);
+	f->ow_rb = NULL;
+	f->ow_bad = NULL;
+	f->ow_nbad = f->ow_maxbad = 0;
+	f->ow_nblk = 0;
+	f->ow_on = false;
+}
+
+/* The walk of directory @dir from its root header @rih (@rroom bytes).  Sets f->ow_on when it finished. */
+static void ngf_ow_walk(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_header *rih, u32 rroom)
+{
+	ngf_ow_free(f);
+	if (rd->cr != COLLATION_FILE_NAME)
+		return;
+	f->ow_nblk = rd->bits ? rd->nblk : 0;
+	f->ow_rb = kvmalloc((f->ow_nblk + 8) / 8, GFP_KERNEL);
+	if (!f->ow_rb)
+		return;
+	memset(f->ow_rb, 0, (f->ow_nblk + 8) / 8);
+	if (!ngf_ow_node(f, rd, dir, rih, rroom, -1, NULL, NULL, 0)) {
+		ngf_ow_free(f);
+		return;
+	}
+	if (f->ow_nbad > 1)
+		sort(f->ow_bad, f->ow_nbad, sizeof(*f->ow_bad), ngf_owbad_cmp, NULL);
+	f->ow_on = true;
+}
+
+/* Whether the entry @ofs bytes into the node f->cur_node is one a lookup lands on (by the ordered walk). */
+static bool ngf_ow_reach(struct ngf *f, u32 ofs)
+{
+	s64 node = f->cur_node;
+	unsigned int lo = 0, hi = f->ow_nbad;
+	if (node >= 0 && ((u64)node >= f->ow_nblk || !tbit(f->ow_rb, (u64)node)))
+		return false;		/* a block no node entry points at */
+	while (lo < hi) {
+		unsigned int mid = (lo + hi) / 2;
+		const struct ngf_owbad *b = &f->ow_bad[mid];
+		if (b->node == node && b->ofs == ofs)
+			return false;
+		if (b->node < node || (b->node == node && b->ofs < ofs))
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return true;
+}
+
+/*
+ * The ordered walk of a directory whose base record holds its whole index description (no attribute list) but that is not
+ * held whole (over NGF_MAX_DIRMEM, or no memory for it): its blocks read raw.  A directory it cannot walk is not walked: its
+ * files are not judged and the check does not count it as checked.
+ */
+static void ngf_ow_raw(struct ngf *f, u64 dir, struct mft_record *m)
+{
+	struct ntfs_volume *vol = f->vol;
+	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset), blen = 0, rroom = 0;
+	struct attr_record *alloc = NULL, *bmp = NULL;
+	struct index_header *rih = NULL;
+	struct ngf_rd rd = { 0 };
+	struct runlist_element *rl = NULL;
+	u8 *bbuf = NULL;
+	size_t cnt = 0;
+	while (ofs <= used && used - ofs >= 8) {
+		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
+		u32 alen = le32_to_cpu(a->length);
+		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
+			break;
+		if (a->type == AT_ATTRIBUTE_LIST) {
+			f->ow_deferred = true;	/* walked by ngf_dir_core */
+			return;
+		}
+		if (a->name_length == 4 && a->type == AT_INDEX_ROOT && !a->non_resident) {
+			struct index_root *ir = (struct index_root *)((u8 *)a + le16_to_cpu(a->data.resident.value_offset));
+			u32 vlen = le32_to_cpu(a->data.resident.value_length);
+			if (vlen < sizeof(*ir) || le16_to_cpu(a->data.resident.value_offset) + vlen > alen)
+				return;
+			rih = &ir->index;
+			rroom = vlen - offsetof(struct index_root, index);
+			rd.cr = ir->collation_rule;
+			rd.ibs = le32_to_cpu(ir->index_block_size);
+		} else if (a->name_length == 4 && a->type == AT_INDEX_ALLOCATION && a->non_resident) {
+			if ((s64)le64_to_cpu(a->data.non_resident.lowest_vcn))
+				return;
+			alloc = a;
+		} else if (a->name_length == 4 && a->type == AT_BITMAP) {
+			bmp = a;
+		}
+		ofs += alen;
+	}
+	if (!rih)
+		return;
+	if (alloc) {
+		u64 size = le64_to_cpu(alloc->data.non_resident.data_size);
+		if (!bmp || rd.ibs < 512 || rd.ibs > 65536 || (rd.ibs & (rd.ibs - 1)) ||
+		    size > le64_to_cpu(alloc->data.non_resident.allocated_size) ||
+		    le64_to_cpu(alloc->data.non_resident.highest_vcn) + 1 <
+		    (s64)(le64_to_cpu(alloc->data.non_resident.allocated_size) >> vol->cluster_size_bits))
+			return;
+		rd.nblk = size / rd.ibs;
+		rd.vbits = vol->cluster_size <= rd.ibs ? vol->cluster_size_bits : vol->sector_size_bits;
+		if (!bmp->non_resident) {
+			rd.bits = (u8 *)bmp + le16_to_cpu(bmp->data.resident.value_offset);
+			blen = le32_to_cpu(bmp->data.resident.value_length);
+		} else {
+			struct runlist_element *brl;
+			u64 bsz = le64_to_cpu(bmp->data.non_resident.data_size);
+			if (bsz > 65536 || (s64)le64_to_cpu(bmp->data.non_resident.lowest_vcn))
+				return;
+			brl = ntfs_mapping_pairs_decompress(vol, bmp, NULL, &cnt);
+			if (IS_ERR(brl))
+				return;
+			bbuf = kmalloc(65536, GFP_KERNEL);
+			if (!bbuf || ngf_read_rl(f, brl, 0, bbuf, (u32)bsz)) {
+				kvfree(brl);
+				kfree(bbuf);
+				return;
+			}
+			kvfree(brl);
+			rd.bits = bbuf;
+			blen = (u32)bsz;
+		}
+		if ((u64)blen * 8 < rd.nblk) {
+			kfree(bbuf);
+			return;
+		}
+		rl = ntfs_mapping_pairs_decompress(vol, alloc, NULL, &cnt);
+		if (IS_ERR(rl)) {
+			kfree(bbuf);
+			return;
+		}
+		rd.rl = rl;
+	}
+	ngf_ow_walk(f, &rd, dir, rih, rroom);
+	if (rd.twice)
+		f->ow_on = false;	/* reported as damage: names are not judged in it */
+	if (rl)
+		kvfree(rl);
+	kfree(bbuf);
+}
+
+/* Marks in @seen the blocks the node entries of @ih point at; true if one was marked already. */
+static bool ngf_dv_refs(struct ngf_dirv *dv, struct index_header *ih, u32 room, u8 *seen)
+{
+	u32 ofs = le32_to_cpu(ih->entries_offset), end = le32_to_cpu(ih->index_length);
+	if (end > room || ofs > end)
+		return false;
+	while (ofs + sizeof(struct index_entry_header) <= end) {
+		struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
+		u32 len = le16_to_cpu(ie->length);
+		if (len < sizeof(struct index_entry_header) || ofs + len > end)
+			return false;
+		if ((ie->flags & INDEX_ENTRY_NODE) && len >= sizeof(struct index_entry_header) + 8) {
+			s64 vcn = (s64)le64_to_cpu(*(__le64 *)((u8 *)ie + len - 8));
+			u64 bn = vcn < 0 ? ~0ULL : ((u64)vcn << dv->vcn_shift) / dv->ibs;
+			if (bn < dv->nblk && dv->blk[bn]) {
+				if (tbit(seen, bn))
+					return true;
+				sbit(seen, bn);
+			}
+		}
+		if (ie->flags & INDEX_ENTRY_END)
+			break;
+		ofs += len;
+	}
+	return false;
+}
+
+/*
+ * A directory held whole: a block that two node entries point at (the index is damaged: a misdirected child pointer) is
+ * damage, as in the ordered walk; then names are not judged in it (no repair of names can make it whole).
+ */
+static void ngf_dv_twice(struct ngf *f, u64 dir)
+{
+	struct ngf_dirv *dv = f->dv;
+	u8 *seen;
+	u64 bn;
+	bool twice;
+	if (!dv || !dv->blk || !dv->nblk)
+		return;
+	seen = kvmalloc((dv->nblk + 8) / 8, GFP_KERNEL);
+	if (!seen)
+		return;
+	memset(seen, 0, (dv->nblk + 8) / 8);
+	twice = ngf_dv_refs(dv, dv->root, dv->root_room, seen);
+	for (bn = 0; !twice && bn < dv->nblk; bn++) {
+		struct index_block *ib = (struct index_block *)dv->blk[bn];
+		if (ib && (ib->index.flags & INDEX_NODE))
+			twice = ngf_dv_refs(dv, &ib->index, dv->ibs - offsetof(struct index_block, index), seen);
+	}
+	kvfree(seen);
+	if (twice) {
+		ngf_fatal(f, "directory %llu: an index block is the subtree of two node entries (the index is damaged)", dir);
+		ngf_dir_free(dv);
+		f->dv = NULL;
+	}
+}
+
 /* A directory whose index is not walked: counted, and its children are not judged as orphans. */
 static void ngf_skip(struct ngf *f, u64 dir)
 {
@@ -825,8 +1172,8 @@ static void ngf_dir_core(struct ngf *f, u64 dir)
 	struct ntfs_attr_search_ctx *ctx;
 	u8 *root = NULL, *bits = NULL;
 	u32 rlen = 0, ibs;
-	s64 size, bsize, pos;
-	bool walked = false;
+	s64 size = 0, bsize, pos;
+	bool walked = false, large, unjudged = false;
 	dvi = ntfs_iget(vol->sb, dir);
 	if (IS_ERR(dvi)) {
 		ngf_skip(f, dir);
@@ -849,30 +1196,43 @@ static void ngf_dir_core(struct ngf *f, u64 dir)
 	f->dv = NULL;
 	f->cur_node = -1;
 	ibs = le32_to_cpu(((struct index_root *)root)->index_block_size);
-	ngf_entries(f, dir, &((struct index_root *)root)->index, rlen - offsetof(struct index_root, index));
-	walked = true;
-	if (!(((struct index_root *)root)->index.flags & LARGE_INDEX))
-		goto out;
-	walked = false;
-	if (ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
-		goto out;
-	ia = ntfs_index_iget(dvi, I30, 4);
-	if (IS_ERR(ia))
-		goto out;
-	bm = ntfs_attr_iget(dvi, AT_BITMAP, I30, 4);
-	if (IS_ERR_OR_NULL(bm))
-		goto out;
-	size = i_size_read(ia);
-	bsize = i_size_read(bm);
-	bits = bsize > 0 && bsize <= 65536 ? kvmalloc(bsize, GFP_KERNEL) : NULL;
-	if (!bits || ntfs_inode_attr_pread(bm, 0, bsize, bits) != bsize)
-		goto out;
-	if ((u64)bsize * 8 < (u64)(size / ibs)) {
-		ngf_fatal(f, "directory %llu: index bitmap of %lld bytes too small for %lld bytes of index", dir, bsize, size);
-		walked = true;
-		goto out;
+	large = !!(((struct index_root *)root)->index.flags & LARGE_INDEX);
+	if (large) {
+		if (ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
+			goto out;
+		ia = ntfs_index_iget(dvi, I30, 4);
+		if (IS_ERR(ia))
+			goto out;
+		bm = ntfs_attr_iget(dvi, AT_BITMAP, I30, 4);
+		if (IS_ERR_OR_NULL(bm))
+			goto out;
+		size = i_size_read(ia);
+		bsize = i_size_read(bm);
+		bits = bsize > 0 && bsize <= 65536 ? kvmalloc(bsize, GFP_KERNEL) : NULL;
+		if (!bits || ntfs_inode_attr_pread(bm, 0, bsize, bits) != bsize)
+			goto out;
+		if ((u64)bsize * 8 < (u64)(size / ibs)) {
+			ngf_fatal(f, "directory %llu: index bitmap of %lld bytes too small for %lld bytes of index", dir, bsize, size);
+			walked = true;
+			goto out;
+		}
 	}
-	walked = true;
+	/* Reachability: the ordered walk through the core; one that cannot finish leaves the directory not checked. */
+	if (f->names_on) {
+		struct ngf_rd rd = { .ia = large ? ia : NULL, .bits = large ? bits : NULL, .nblk = large ? (u64)(size / ibs) : 0,
+				     .ibs = ibs, .vbits = dni->itype.index.vcn_size_bits,
+				     .cr = ((struct index_root *)root)->collation_rule };
+		ngf_ow_walk(f, &rd, dir, &((struct index_root *)root)->index, rlen - offsetof(struct index_root, index));
+		if (rd.twice)
+			f->ow_on = false;	/* reported as damage */
+		else if (!f->ow_on)
+			unjudged = true;
+	}
+	f->cur_node = -1;
+	ngf_entries(f, dir, &((struct index_root *)root)->index, rlen - offsetof(struct index_root, index));
+	walked = !unjudged;
+	if (!large)
+		goto out;
 	for (pos = 0; pos + ibs <= size; pos += ibs) {
 		struct index_block *ib = (struct index_block *)f->ib;
 		u64 bn = (u64)(pos / ibs);
@@ -1072,7 +1432,7 @@ static void ngf_reconnect(struct ngf *f, u64 no);
 #define NGF_DUP_EARLY	0
 #define NGF_DUP_LEAVES	1
 #define NGF_DUP_NODES	2
-static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip);
+static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip, u32 skip_ofs);
 static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_vcn, u32 skip_ofs,
 			      bool pred_ok);
 static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_ofs, bool pred_ok);
@@ -1107,7 +1467,7 @@ static int ngf_rm_key(struct inode *dvi, struct ntfs_inode *dni, const void *key
 		ntfs_index_ctx_put(icx);
 	if (err == -ENOENT || err == -ESTALE) {
 		u32 h = ngf_fnhash((const struct file_name_attr *)key);
-		int rm = ngf_scan_remove(dvi, dni, mref, h, -1);
+		int rm = ngf_scan_remove(dvi, dni, mref, h, -2, 0);
 		/* Not in a leaf: an entry of a node or of the index root (it carries a subtree: replaced, see ngf_drop_node_copy). */
 		if (!rm)
 			rm = ngf_drop_node_copy(dvi, dni, mref, h, -2, 0, true);
@@ -1180,7 +1540,7 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, int round)
 		return;
 	}
 	if (reach != -2) {
-		err = ngf_scan_remove(dvi, dni, d->mref, d->h, reach);
+		err = ngf_scan_remove(dvi, dni, d->mref, d->h, reach, reach_ofs);
 		if (!err && round == NGF_DUP_NODES)
 			err = ngf_drop_node_copy(dvi, dni, d->mref, d->h, reach, reach_ofs, false);
 		if (!err && round == NGF_DUP_NODES)
@@ -1579,10 +1939,12 @@ out:
 }
 
 /*
- * Removes from directory @dni (locked) the first leaf entry, in a block marked in use other than the block at VCN @skip,
- * that names @mref with a key of hash @h; written through the core.  1 removed, 0 none found, -EIO.
+ * Removes from directory @dni (locked) the first leaf entry, in a block marked in use, that names @mref with a key of hash
+ * @h, other than the entry @skip_ofs bytes into the index header of the block at VCN @skip (the copy a lookup reaches, which
+ * can share its block with the other: two keys out of order in one leaf); written through the core.  1 removed, 0 none
+ * found, -EIO.
  */
-static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip)
+static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip, u32 skip_ofs)
 {
 	struct inode *ia, *bm = NULL;
 	u8 *buf = NULL, *bits = NULL;
@@ -1609,8 +1971,6 @@ static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mre
 		if (ntfs_inode_attr_pread(ia, pos, ibs, buf) != ibs || !ntfs_is_indx_record(ib->magic) ||
 		    post_read_mst_fixup((struct ntfs_record *)ib, ibs))
 			continue;
-		if ((s64)le64_to_cpu(ib->index_block_vcn) == skip)
-			continue;
 		ofs = le32_to_cpu(ih->entries_offset);
 		end = le32_to_cpu(ih->index_length);
 		if (end > ibs - offsetof(struct index_block, index) || ofs > end)
@@ -1621,6 +1981,7 @@ static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mre
 			if (len < sizeof(struct index_entry_header) || ofs + len > end || (ie->flags & INDEX_ENTRY_END))
 				break;
 			if (!(ie->flags & INDEX_ENTRY_NODE) && ie->data.dir.indexed_file == mref &&
+			    !((s64)le64_to_cpu(ib->index_block_vcn) == skip && ofs == skip_ofs) &&
 			    kl >= sizeof(struct file_name_attr) && kl <= len - sizeof(struct index_entry_header) &&
 			    kl >= sizeof(struct file_name_attr) + 2u * ie->key.file_name.file_name_length &&
 			    ngf_fnhash(&ie->key.file_name) == h) {
@@ -2220,13 +2581,24 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 					continue;
 				}
 				if (tbit(f.isdir, no) && !MREF_LE(m->base_mft_record)) {
+					unsigned int twice0;
 					r->dirs++;
 					/* The whole index, for the lookup check of each entry (only with the name checks). */
 					f.dv = f.names_on ? ngf_dir_load(&f, m) : NULL;
+					f.ow_deferred = false;
+					twice0 = r->fatal;
+					ngf_dv_twice(&f, no);
+					/* Not held whole: the ordered walk; one that cannot finish leaves the directory not checked. */
+					if (f.names_on && !f.dv && r->fatal == twice0) {
+						ngf_ow_raw(&f, no, m);
+						if (!f.ow_on && !f.ow_deferred)
+							ngf_skip(&f, no);
+					}
 					ngf_dir(&f, no, m);
 					ngf_dent_done(&f, no);
 					ngf_dir_free(f.dv);
 					f.dv = NULL;
+					ngf_ow_free(&f);
 				}
 			}
 			if (r->fatal > 1000)
