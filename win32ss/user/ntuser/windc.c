@@ -861,8 +861,16 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
    if (gRedirOn || Dce->pRedir)
    {
       PWND RedirRoot = UserRedirRootFor(Wnd);
+      PVOID pRedir;
+
+      /* A thread of a lower integrity level than the window's process draws on the screen: the window has no surface from now on */
+      if (RedirRoot && !UserRedirMayReach(RedirRoot) && UserRedirSameDesktop(RedirRoot))
+      {
+         UserRedirLowerDraw(RedirRoot);
+         RedirRoot = NULL;
+      }
       /* A thread of another desktop, or of a lower integrity level than the window's process, draws and reads as without redirection: never through the window's surface */
-      PVOID pRedir = (RedirRoot && UserRedirMayReach(RedirRoot)) ? UserRedirGet(RedirRoot) : NULL;
+      pRedir = (RedirRoot && UserRedirMayReach(RedirRoot)) ? UserRedirGet(RedirRoot) : NULL;
 
       /* Not eligible now (hidden, layered, glass): a surface it had no longer holds what it shows */
       if (!RedirRoot && Wnd)

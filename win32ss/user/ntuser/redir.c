@@ -13,7 +13,8 @@
  * (up to a quarter of RAM, at most 256 MB per session) do not fit the 32-bit kernel address space.
  *
  * Not redirected: the desktop window, message-only windows, hidden windows, windows past the memory
- * budget, layered windows and glass windows (NitroSetWindowGlass). They draw on the screen as always.
+ * budget, layered windows and glass windows (NitroSetWindowGlass), and windows that a process of a lower
+ * integrity level has taken a DC of (UserRedirLowerDraw). They draw on the screen as always.
  *
  * Composition of layered and glass windows (gRedirCompose; formerly redirection level 2) is not
  * part of the behaviour yet: the code below that does it is kept for that work and is not reached (its
@@ -96,6 +97,7 @@ PKTIMER gRedirTailTimer = NULL;
 static LIST_ENTRY gRedirList = { &gRedirList, &gRedirList };
 static SIZE_T gRedirBytes, gRedirBudget;
 static ATOM AtomRedir;
+static ATOM AtomRedirLow;    /* a process of a lower integrity level drew into the window on the screen: no surface for it, ever */
 static ATOM AtomUlwSeen;     /* level 2: the window has had UpdateLayeredWindow content (with or without a surface) */
 static volatile LONG gRedirTimerArmed;
 static volatile LONG gRedirTailArmed;
@@ -168,6 +170,8 @@ UserRedirInit(VOID)
 
     gRedirTimer = ExAllocatePoolWithTag(NonPagedPool, sizeof(KTIMER), USERTAG_REDIRSURF);
     AtomRedir = IntAddGlobalAtom(L"NitroRedir", TRUE);
+    /* Without this atom a window a lower-integrity process draws into only loses its surface for the moment */
+    AtomRedirLow = IntAddGlobalAtom(L"NitroRedirLow", TRUE);
     if (!gRedirTimer || !AtomRedir)
     {
         /* Out of memory this early: windows draw on the screen */
@@ -334,6 +338,9 @@ UserRedirRootFor(PWND Wnd)
         if (RedirIsGlass(Root))
             return NULL;
     }
+    /* A process of a lower integrity level draws into it on the screen: a surface would not show what the window shows */
+    if (AtomRedirLow && UserGetProp(Root, AtomRedirLow, TRUE))
+        return NULL;
     return Root;
 }
 
@@ -1436,6 +1443,35 @@ RedirPresentDirty(PREDIR r)
 
     if (RedirTakeDirty(r, &Dirty))
         RedirPresentRect(r, &Dirty);
+}
+
+/*
+ * A thread of a lower integrity level than the window's process takes a DC of the top-level window Root (windc.c).
+ * Such a thread never reaches the surface (UserRedirMayReach): it draws on the screen through the window's visible
+ * region. What it draws is then not in the surface, which goes on holding what the window showed (or the screen
+ * where the window was when the surface was made) while the screen shows more, and every later uncovering of the
+ * window (a popup that closes, a window moved away) brings the old picture back, over what the process drew.
+ * Chromium and Electron do exactly this: their sandboxed GPU process presents the page into the browser's window.
+ * From now on the window is not redirected: what the medium-integrity thread drew into the surface and is not
+ * on the screen yet is shown, the surface goes, and the window is painted as without surfaces (what is uncovered
+ * gets WM_PAINT). Without the mark (no atom, no memory) the window only loses its surface now.
+ */
+VOID
+FASTCALL
+UserRedirLowerDraw(PWND Root)
+{
+    PREDIR r;
+
+    if (!gRedirOn || !Root)
+        return;
+    r = UserGetProp(Root, AtomRedir, TRUE);
+    if (r)
+    {
+        RedirPresentDirty(r);
+        UserRedirDetachWindow(Root);
+    }
+    if (AtomRedirLow && !UserGetProp(Root, AtomRedirLow, TRUE))
+        UserSetProp(Root, AtomRedirLow, (HANDLE)1, TRUE);
 }
 
 /*
