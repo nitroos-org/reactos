@@ -970,6 +970,7 @@ static void ngf_reconnect(struct ngf *f, u64 no);
 #define NGF_DUP_NODES	2
 static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip);
 static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_vcn, u32 skip_ofs);
+static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_ofs);
 
 /*
  * Removes from directory @dni (locked by the caller) the entry with key @key that names exactly @mref (record and sequence
@@ -1056,8 +1057,8 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, int round)
 	icx = ntfs_index_ctx_get(dni, I30, 4);
 	if (icx && !ntfs_index_lookup(key, klen, icx) && icx->entry->data.dir.indexed_file == d->mref) {
 		reach = icx->is_in_root ? -1 : (s64)le64_to_cpu(icx->ib->index_block_vcn);
-		if (!icx->is_in_root)
-			reach_ofs = (u32)((u8 *)icx->entry - (u8 *)&icx->ib->index);
+		reach_ofs = icx->is_in_root ? (u32)((u8 *)icx->entry - (u8 *)&icx->ir->index) :
+					      (u32)((u8 *)icx->entry - (u8 *)&icx->ib->index);
 	}
 	if (icx)
 		ntfs_index_ctx_put(icx);
@@ -1071,6 +1072,8 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, int round)
 		err = ngf_scan_remove(dvi, dni, d->mref, d->h, reach);
 		if (!err && round == NGF_DUP_NODES)
 			err = ngf_drop_node_copy(dvi, dni, d->mref, d->h, reach, reach_ofs);
+		if (!err && round == NGF_DUP_NODES)
+			err = ngf_drop_root_copy(dvi, dni, d->mref, d->h, reach == -1 ? (s64)reach_ofs : -1);
 		done = err != 0;
 		if (err > 0)
 			err = 0;
@@ -1183,6 +1186,114 @@ out:
 	if (!IS_ERR_OR_NULL(ia))
 		iput(ia);
 	kvfree(buf);
+	kvfree(cbuf);
+	kvfree(bits);
+	return done;
+}
+
+/*
+ * As ngf_drop_node_copy for a copy that is an entry of the index root (another system split the untrimmed old block of a split
+ * of the root): an entry of the $INDEX_ROOT that names @mref by a name of hash @h, other than the one a lookup reached
+ * (@skip_ofs bytes into the root's index header, -1: the reached copy is not in the root), whose subtree is a leaf block in use
+ * with no entry, is cut out of the root (the resident value shrinks, as the core does when the root loses entries) and the
+ * empty leaf is freed in the index $BITMAP.  1 removed, 0 none, -errno.
+ */
+static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_ofs)
+{
+	struct ntfs_attr_search_ctx *ctx = NULL;
+	struct inode *ia, *bm = NULL;
+	struct index_root *ir;
+	struct index_header *ih;
+	u8 *cbuf = NULL, *bits = NULL;
+	u32 ibs = dni->itype.index.block_size, vlen, ofs, end, cofs = 0;
+	u8 vbits = dni->itype.index.vcn_size_bits;
+	s64 size, bsize, cvcn = -1;
+	u64 cbn = 0;
+	int done = 0, pass;
+	ia = ntfs_index_iget(dvi, I30, 4);
+	if (!IS_ERR(ia))
+		bm = ntfs_attr_iget(dvi, AT_BITMAP, I30, 4);
+	if (IS_ERR(ia) || IS_ERR_OR_NULL(bm) || ibs < NTFS_BLOCK_SIZE || ibs > 65536)
+		goto out;
+	size = i_size_read(ia);
+	bsize = i_size_read(bm);
+	cbuf = kvmalloc(ibs, GFP_KERNEL);
+	bits = bsize > 0 && bsize <= 65536 ? kvmalloc(bsize, GFP_KERNEL) : NULL;
+	if (!cbuf || !bits || ntfs_inode_attr_pread(bm, 0, bsize, bits) != bsize)
+		goto out;
+	/* Two looks at the root, the child block read in between: the record is not held while the index is read or written. */
+	for (pass = 0; pass < 2 && !done; pass++) {
+		ctx = ntfs_attr_get_search_ctx(dni, NULL);
+		if (!ctx || ntfs_attr_lookup(AT_INDEX_ROOT, I30, 4, CASE_SENSITIVE, 0, NULL, 0, ctx) || ctx->attr->non_resident)
+			break;
+		ir = (struct index_root *)((u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset));
+		vlen = le32_to_cpu(ctx->attr->data.resident.value_length);
+		ih = &ir->index;
+		ofs = le32_to_cpu(ih->entries_offset);
+		end = le32_to_cpu(ih->index_length);
+		if (vlen < sizeof(*ir) || end > vlen - offsetof(struct index_root, index) || ofs > end)
+			break;
+		while (ofs + sizeof(struct index_entry_header) <= end) {
+			struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
+			u32 len = le16_to_cpu(ie->length), kl = le16_to_cpu(ie->key_length), nsize;
+			if (len < sizeof(struct index_entry_header) + 8 || ofs + len > end || (ie->flags & INDEX_ENTRY_END))
+				break;
+			if (!(ie->flags & INDEX_ENTRY_NODE) || ie->data.dir.indexed_file != mref || (s64)ofs == skip_ofs ||
+			    kl < sizeof(struct file_name_attr) || kl > len - sizeof(struct index_entry_header) - 8 ||
+			    kl < sizeof(struct file_name_attr) + 2u * ie->key.file_name.file_name_length ||
+			    ngf_fnhash(&ie->key.file_name) != h || (pass && (ofs != cofs ||
+			    (s64)le64_to_cpu(*(__le64 *)((u8 *)ie + len - 8)) != cvcn))) {
+				ofs += len;
+				continue;
+			}
+			if (!pass) {
+				/* The candidate: its subtree is looked at with the record released. */
+				cofs = ofs;
+				cvcn = (s64)le64_to_cpu(*(__le64 *)((u8 *)ie + len - 8));
+				break;
+			}
+			memmove(ie, (u8 *)ie + len, end - ofs - len);
+			ih->index_length = cpu_to_le32(end - len);
+			ih->allocated_size = ih->index_length;
+			nsize = offsetof(struct index_root, index) + end - len;
+			if (ntfs_resident_attr_value_resize(ctx->mrec, ctx->attr, nsize)) {
+				done = -EIO;
+				break;
+			}
+			dni->data_size = nsize;
+			dni->initialized_size = nsize;
+			dni->allocated_size = (nsize + 7) & ~7;
+			mark_mft_record_dirty(ctx->ntfs_ino);
+			done = 1;
+			break;
+		}
+		ntfs_attr_put_search_ctx(ctx);
+		ctx = NULL;
+		if (!pass) {
+			struct index_block *cb = (struct index_block *)cbuf;
+			s64 cpos = cvcn << vbits;
+			if (cvcn < 0)
+				break;
+			cbn = (u64)(cpos / ibs);
+			if (cpos % ibs || cpos + ibs > size || cbn >= (u64)bsize * 8 || !tbit(bits, cbn) ||
+			    ntfs_inode_attr_pread(ia, cpos, ibs, cbuf) != ibs || !ntfs_is_indx_record(cb->magic) ||
+			    post_read_mst_fixup((struct ntfs_record *)cb, ibs) || (cb->index.flags & INDEX_NODE) ||
+			    le32_to_cpu(cb->index.entries_offset) + sizeof(struct index_entry_header) > le32_to_cpu(cb->index.index_length) ||
+			    !(((struct index_entry *)((u8 *)&cb->index + le32_to_cpu(cb->index.entries_offset)))->flags & INDEX_ENTRY_END))
+				break;
+		}
+	}
+	if (done == 1) {
+		bits[cbn >> 3] &= (u8)~(1u << (cbn & 7));
+		done = ntfs_inode_attr_pwrite(bm, (s64)(cbn >> 3), 1, &bits[cbn >> 3], false) == 1 ? 1 : -EIO;
+	}
+out:
+	if (ctx)
+		ntfs_attr_put_search_ctx(ctx);
+	if (!IS_ERR_OR_NULL(bm))
+		iput(bm);
+	if (!IS_ERR_OR_NULL(ia))
+		iput(ia);
 	kvfree(cbuf);
 	kvfree(bits);
 	return done;
