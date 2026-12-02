@@ -91,6 +91,13 @@ function(mesa3d_report_status LINE)
     set_property(GLOBAL APPEND PROPERTY MESA3D_STATUS_LINES "${LINE}")
 endfunction()
 
+# The staging scripts run at configure time (mesa3d_stage_llvm above) and hold the pins of the packs: when a pin
+# changes, the build system has to configure again, otherwise an incremental build directory keeps shipping the
+# previously staged pack.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/stage-amd64-llvm.sh
+    ${CMAKE_CURRENT_SOURCE_DIR}/stage-i386-llvm.sh)
+
 if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
     set(MESA3D_GL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/${ARCH})
     set(MESA3D_LICENSES ${CMAKE_CURRENT_SOURCE_DIR}/mesa3d-licenses.txt)
