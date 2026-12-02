@@ -209,6 +209,7 @@ list(APPEND SOURCE
     PhysicalCoords.c
     DialogDpiBehavior.c
     GetIconInfoEx.c
+    CreateAcceleratorTable.c
     CreateDesktopEx.c
     DesktopHeapLeak.c
     DesktopLabels.c
