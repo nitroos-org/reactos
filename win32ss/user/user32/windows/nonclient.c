@@ -161,7 +161,7 @@ AdjustWindowRectEx(LPRECT lpRect,
    {
       Ret = guah.AdjustWindowRectEx(lpRect, dwStyle, bMenu, dwExStyle);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", 0, _SEH2_GetExceptionInformation()))
    {
    }
    _SEH2_END;
@@ -207,7 +207,7 @@ DrawCaption(HWND hWnd, HDC hDC, LPCRECT lprc, UINT uFlags)
    {
       Ret = guah.DrawCaption(hWnd, hDC, lprc, uFlags);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", 0, _SEH2_GetExceptionInformation()))
    {
    }
    _SEH2_END;

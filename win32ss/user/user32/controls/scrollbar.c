@@ -1498,7 +1498,7 @@ EnableScrollBar( HWND hwnd, UINT nBar, UINT flags )
    {
       Ret = guah.EnableScrollBar(hwnd, nBar, flags);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", 0, _SEH2_GetExceptionInformation()))
    {
        ERR("Got exception in hooked EnableScrollBar!\n");
    }
@@ -1573,7 +1573,7 @@ GetScrollInfo(HWND Wnd, INT SBType, LPSCROLLINFO Info)
    {
       Ret = guah.GetScrollInfo(Wnd, SBType, Info);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", 0, _SEH2_GetExceptionInformation()))
    {
        ERR("Got exception in hooked GetScrollInfo!\n");
    }
@@ -1697,7 +1697,7 @@ SetScrollInfo(HWND Wnd, int SBType, LPCSCROLLINFO Info, BOOL bRedraw)
    {
       Ret = guah.SetScrollInfo(Wnd, SBType, Info, bRedraw);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", 0, _SEH2_GetExceptionInformation()))
    {
        ERR("Got exception in hooked SetScrollInfo!\n");
    }

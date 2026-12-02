@@ -1481,7 +1481,7 @@ DrawFrameControl(HDC hDC, LPRECT rc, UINT uType, UINT uState)
    {
       Ret = guah.DrawFrameControl(hDC, rc, uType, uState);
    }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook", 0, _SEH2_GetExceptionInformation()))
    {
        ERR("Got exception in hooked DrawFrameControl!\n");
    }

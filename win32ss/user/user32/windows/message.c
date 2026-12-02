@@ -1533,6 +1533,43 @@ SetMessageExtraInfo(
   return NtUserxSetMessageExtraInfo(lParam);
 }
 
+#if DBG
+LONG FASTCALL
+IntSwallowedFaultFilter(
+    _In_ PCSTR Kind,
+    _In_ ULONG Detail,
+    _In_ PEXCEPTION_POINTERS ExceptionInfo)
+{
+    PEXCEPTION_RECORD Record = ExceptionInfo->ExceptionRecord;
+    PVOID Address = Record->ExceptionAddress;
+    PPEB Peb = NtCurrentPeb();
+    PUNICODE_STRING Image = &Peb->ProcessParameters->ImagePathName;
+    PLIST_ENTRY Head, Entry;
+    PCWSTR Module = L"?";
+    ULONG Guard = 0;
+
+    /* The loader list is read without its lock: the fault may have come from inside the loader */
+    if (Peb->Ldr)
+    {
+        Head = &Peb->Ldr->InLoadOrderModuleList;
+        for (Entry = Head->Flink; Entry != Head && Guard < 4096; Entry = Entry->Flink, Guard++)
+        {
+            PLDR_DATA_TABLE_ENTRY Ldr = CONTAINING_RECORD(Entry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+            if ((ULONG_PTR)Address >= (ULONG_PTR)Ldr->DllBase &&
+                (ULONG_PTR)Address < (ULONG_PTR)Ldr->DllBase + Ldr->SizeOfImage)
+            {
+                Module = Ldr->BaseDllName.Buffer ? Ldr->BaseDllName.Buffer : L"?";
+                break;
+            }
+        }
+    }
+
+    DbgPrint("SWALLOWED-FAULT kind=%s detail=0x%lx code=%08lx addr=%p module=%ws process=%wZ\n",
+             Kind, Detail, Record->ExceptionCode, Address, Module, Image);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
 /*
  * A fault inside a dialog procedure is swallowed by the callers below (the message returns 0),
  * so say what was raised, where, and the top of the stack of the faulting code.
@@ -1546,6 +1583,7 @@ IntDialogExceptionFilter(
     PEXCEPTION_RECORD Record = ExceptionInfo->ExceptionRecord;
     PCONTEXT Context = ExceptionInfo->ContextRecord;
 
+    (void)IntSwallowedFaultFilter("dialog", Msg, ExceptionInfo);
     ERR("Dialog procedure %p Msg 0x%x raised %08lx at %p flags %lx, %lu parameters: %p %p\n",
         WndProc, Msg, Record->ExceptionCode, Record->ExceptionAddress, Record->ExceptionFlags,
         Record->NumberParameters,
@@ -1640,7 +1678,7 @@ IntCallWindowProcW(BOOL IsAnsiProc,
             else
                PreResult = guah.PreDefDlgProc(AnsiMsg.hwnd, AnsiMsg.message, AnsiMsg.wParam, AnsiMsg.lParam, (ULONG_PTR)&Result, &Data );
          }
-         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook-prewndproc", Msg, _SEH2_GetExceptionInformation()))
          {
             ERR("Got exception in hooked PreWndProc, dlg:%d!\n", DlgOverride);
          }
@@ -1673,7 +1711,7 @@ IntCallWindowProcW(BOOL IsAnsiProc,
             else
                guah.PostDefDlgProc(AnsiMsg.hwnd, AnsiMsg.message, AnsiMsg.wParam, AnsiMsg.lParam, (ULONG_PTR)&Result, &Data );
          }
-         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook-postwndproc", Msg, _SEH2_GetExceptionInformation()))
          {
             ERR("Got exception in hooked PostWndProc, dlg:%d!\n", DlgOverride);
          }
@@ -1696,7 +1734,7 @@ IntCallWindowProcW(BOOL IsAnsiProc,
             else
                PreResult = guah.PreDefDlgProc(hWnd, Msg, wParam, lParam, (ULONG_PTR)&Result, &Data );
          }
-         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook-prewndproc", Msg, _SEH2_GetExceptionInformation()))
          {
             ERR("Got exception in hooked PreWndProc, dlg:%d!\n", DlgOverride);
          }
@@ -1729,7 +1767,7 @@ IntCallWindowProcW(BOOL IsAnsiProc,
             else
                guah.PostDefDlgProc(hWnd, Msg, wParam, lParam, (ULONG_PTR)&Result, &Data );
          }
-         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook-postwndproc", Msg, _SEH2_GetExceptionInformation()))
          {
             ERR("Got exception in hooked PostWndProc, dlg:%d!\n", DlgOverride);
          }
@@ -1790,7 +1828,7 @@ IntCallWindowProcA(BOOL IsAnsiProc,
             else
                PreResult = guah.PreDefDlgProc(hWnd, Msg, wParam, lParam, (ULONG_PTR)&Result, &Data );
          }
-         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook-prewndproc", Msg, _SEH2_GetExceptionInformation()))
          {
             ERR("Got exception in hooked PreWndProc, dlg:%d!\n", DlgOverride);
          }
@@ -1823,7 +1861,7 @@ IntCallWindowProcA(BOOL IsAnsiProc,
             else
                guah.PostDefDlgProc(hWnd, Msg, wParam, lParam, (ULONG_PTR)&Result, &Data );
          }
-         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook-postwndproc", Msg, _SEH2_GetExceptionInformation()))
          {
             ERR("Got exception in hooked PostWndProc, dlg:%d!\n", DlgOverride);
          }
@@ -1853,7 +1891,7 @@ IntCallWindowProcA(BOOL IsAnsiProc,
             else
                PreResult = guah.PreDefDlgProc(UnicodeMsg.hwnd, UnicodeMsg.message, UnicodeMsg.wParam, UnicodeMsg.lParam, (ULONG_PTR)&Result, &Data );
          }
-         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook-prewndproc", Msg, _SEH2_GetExceptionInformation()))
          {
             ERR("Got exception in hooked PreWndProc, dlg:%d!\n", DlgOverride);
          }
@@ -1886,7 +1924,7 @@ IntCallWindowProcA(BOOL IsAnsiProc,
             else
                guah.PostDefDlgProc(UnicodeMsg.hwnd, UnicodeMsg.message, UnicodeMsg.wParam, UnicodeMsg.lParam, (ULONG_PTR)&Result, &Data );
          }
-         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         _SEH2_EXCEPT(IntSwallowedFaultFilter("userapihook-postwndproc", Msg, _SEH2_GetExceptionInformation()))
          {
             ERR("Got exception in hooked PostWndProc, dlg:%d!\n", DlgOverride);
          }
@@ -2106,7 +2144,7 @@ DispatchMessageA(CONST MSG *lpmsg)
                          lpmsg->wParam,
                          GetTickCount());
        }
-       _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+       _SEH2_EXCEPT(IntSwallowedFaultFilter("timer", lpmsg->wParam, _SEH2_GetExceptionInformation()))
        {
            ERR("Exception in Timer Callback!\n");
        }
@@ -2195,7 +2233,7 @@ DispatchMessageW(CONST MSG *lpmsg)
                          lpmsg->wParam,
                          GetTickCount());
        }
-       _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+       _SEH2_EXCEPT(IntSwallowedFaultFilter("timer", lpmsg->wParam, _SEH2_GetExceptionInformation()))
        {
           Hit = TRUE;
        }
