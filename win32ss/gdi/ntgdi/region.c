@@ -1916,6 +1916,7 @@ REGION_UnionRectWithRgn(
     REGION region;
 
     region.Buffer = &region.rdh.rcBound;
+    region.rdh.iType = RDH_RECTANGLES;
     region.rdh.nCount = 1;
     region.rdh.nRgnSize = sizeof(RECT);
     region.rdh.rcBound = *rect;
@@ -1932,6 +1933,7 @@ REGION_SubtractRectFromRgn(
     REGION rgnLocal;
 
     rgnLocal.Buffer = &rgnLocal.rdh.rcBound;
+    rgnLocal.rdh.iType = RDH_RECTANGLES;
     rgnLocal.rdh.nCount = 1;
     rgnLocal.rdh.nRgnSize = sizeof(RECT);
     rgnLocal.rdh.rcBound = *prcl;
@@ -2285,10 +2287,10 @@ REGION_bXformRgn(
         /* Initialize the xform object */
         XFORMOBJ_vInit(&xo, pmx);
 
-        /* Apply the xform to the rects in the buffer */
+        /* Apply the xform to the 4 corners of every rect in the buffer */
         if (!XFORMOBJ_bApplyXform(&xo,
                                   XF_LTOL,
-                                  prgn->rdh.nCount * 2,
+                                  prgn->rdh.nCount * 4,
                                   ppt,
                                   ppt))
         {

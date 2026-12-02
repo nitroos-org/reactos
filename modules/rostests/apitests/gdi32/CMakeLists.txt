@@ -104,6 +104,8 @@ list(APPEND SOURCE
     PolygonClipInvariance.c
     Rectangle.c
     RegionAllocFailure.c
+    RegionDataHeader.c
+    RegionWorldTransform.c
     PathAllocFailure.c
     PathPolyBezierTo.c
     RealizePalette.c
