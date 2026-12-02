@@ -240,6 +240,7 @@ extern void func_PhysicalCoords(void);
 extern void func_DialogDpiBehavior(void);
 extern void func_GetIconInfoEx(void);
 extern void func_CreateAcceleratorTable(void);
+extern void func_DialogProcException(void);
 extern void func_CreateDesktopEx(void);
 extern void func_DesktopHeapLeak(void);
 extern void func_DesktopLabels(void);
@@ -483,6 +484,7 @@ const struct test winetest_testlist[] =
     { "DialogDpiBehavior", func_DialogDpiBehavior },
     { "GetIconInfoEx", func_GetIconInfoEx },
     { "CreateAcceleratorTable", func_CreateAcceleratorTable },
+    { "DialogProcException", func_DialogProcException },
     { "CreateDesktopEx", func_CreateDesktopEx },
     { "DesktopHeapLeak", func_DesktopHeapLeak },
     { "DesktopLabels", func_DesktopLabels },
