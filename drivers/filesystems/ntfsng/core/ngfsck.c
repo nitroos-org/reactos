@@ -86,6 +86,9 @@ struct ngf {
 	u64 (*umib)[2];		/* with NGC_FSCK_DROP_STALE: unmarked index blocks (directory, block number) */
 	unsigned int numib;
 	bool umib_lost;
+	u64 (*outn)[2];		/* with NGC_FSCK_DROP_STALE: node blocks with subtrees outside the allocation (directory, block) */
+	unsigned int noutn;
+	bool outn_lost;
 	/*
 	 * Duplicate names: the entries of the directory being walked that name a record by one of its names (hash, reference),
 	 * sorted at the end of the directory: two equal ones are the same name of the same record twice (a split whose old block
@@ -270,6 +273,25 @@ static void ngf_unmarked_iblock(struct ngf *f, u64 dir, u64 bn)
 	}
 	f->umib[f->numib][0] = dir;
 	f->umib[f->numib++][1] = bn;
+}
+
+static void ngf_fatal(struct ngf *f, const char *fmt, ...);
+
+/* A node entry of block @node whose subtree (VCN @vcn) is outside the allocation (see outside_subtrees): damage, recorded. */
+static void ngf_outside(struct ngf *f, u64 dir, u64 node, s64 vcn)
+{
+	ngf_fatal(f, "directory %llu: node block %llu points at index block VCN %lld, outside the index allocation", dir, node, vcn);
+	f->r->outside_subtrees++;
+	if (!(f->fix & NGC_FSCK_DROP_STALE))
+		return;
+	if (f->noutn && f->outn[f->noutn - 1][0] == dir && f->outn[f->noutn - 1][1] == node)
+		return;		/* the node is rewritten once */
+	if (!f->outn || f->noutn >= NGF_MAX_STALE || !f->names_on) {
+		f->outn_lost = true;	/* without the names of the records, the names that go cannot be judged */
+		return;
+	}
+	f->outn[f->noutn][0] = dir;
+	f->outn[f->noutn++][1] = node;
 }
 
 /* Hash of what an index entry and the $FILE_NAME it copies have in common: parent reference, namespace, the name. */
@@ -1145,6 +1167,9 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 			s64 vcn = ngf_ie_vcn(ie, len);
 			u64 bn = vcn < 0 ? ~0ULL : ((u64)vcn << rd->vbits) / rd->ibs;
 			bool inuse = ngf_rd_inuse(rd, bn);
+			/* At or past the end of the allocation: no block there (the record that extended it was lost). */
+			if (node >= 0 && vcn >= 0 && bn >= rd->nblk && (rd->bits || rd->dv))
+				ngf_outside(f, dir, (u64)node, vcn);
 			/*
 			 * A block of the allocation whose bit is clear: in use when it is an index block of this place (INDX
 			 * magic, good fixups, its own VCN) - an unmarked index block (the record holding the bitmap was lost by a
@@ -2407,11 +2432,189 @@ out:
 	}
 }
 
+/* Whether node entry @ie (@len bytes) names a record in use by one of its names (by the check's tables). */
+static bool ngf_names_record(struct ngf *f, const struct index_entry *ie, u32 len)
+{
+	const struct file_name_attr *fn = &ie->key.file_name;
+	u64 t = MREF_LE(ie->data.dir.indexed_file);
+	u16 s = MSEQNO_LE(ie->data.dir.indexed_file);
+	u32 kl = le16_to_cpu(ie->key_length), first, end, k, h;
+	if (!f->names_on || t >= f->nrec || !f->seq[t] || (s && s != f->seq[t]) || kl < sizeof(*fn) ||
+	    kl > len - sizeof(struct index_entry_header) - 8 || kl < sizeof(*fn) + 2u * fn->file_name_length)
+		return false;
+	h = ngf_fnhash(fn);
+	ngf_names_of(f, t, &first, &end);
+	for (k = first; k < end; k++)
+		if (f->names[k].h == h)
+			return true;
+	return false;
+}
+
+/* Keeps node entry @ie of directory @dir in @ra (at most NGF_MAX_STALE) to be entered again.  false: no room, no memory. */
+static bool ngf_readd_keep(struct ngf_stale **ra, unsigned int *nra, u64 dir, const struct index_entry *ie)
+{
+	u32 kl = le16_to_cpu(ie->key_length);
+	struct ngf_stale *s;
+	if (*nra >= NGF_MAX_STALE)
+		return false;
+	s = kmalloc(sizeof(*s) + kl, GFP_KERNEL);
+	if (!s)
+		return false;
+	s->dir = dir;
+	s->mref = ie->data.dir.indexed_file;
+	s->keylen = kl;
+	memcpy(s->key, &ie->key, kl);
+	ra[(*nra)++] = s;
+	return true;
+}
+
+/*
+ * Rewrites node block @bn of directory @dir without its subtrees outside the allocation (see outside_subtrees): an entry whose
+ * subtree is outside goes; when the end entry's is, the last entry kept before it goes and the end entry takes its subtree.
+ * The keys stay in order and every subtree left is one a lookup reached before; a lookup for a key whose subtree went descends
+ * into the next subtree, a range that holds no key below it.  The names that went and name a record in use by that name are
+ * kept in @ra to be entered again once every such node is rewritten (an entry going in must not descend outside).  Through the
+ * core's index allocation, as any index write.  A node with no entry to give the end entry a subtree is left (repair error).
+ */
+static void ngf_cut_outside(struct ngf *f, u64 dir, u64 bn, struct ngf_stale **ra, unsigned int *nra)
+{
+	struct ngc_fsck_res *r = f->r;
+	struct inode *vi = ntfs_iget(f->vol->sb, dir), *ia;
+	struct ntfs_inode *ni;
+	struct index_block *ib;
+	struct index_header *ih, *oh;
+	u8 *buf = NULL, *out = NULL, vbits;
+	u32 ibs, ofs, end, o, lastk = 0, ncut = 0;
+	s64 size;
+	int done = 0;
+	if (IS_ERR(vi)) {
+		r->repair_errors++;
+		return;
+	}
+	ni = NTFS_I(vi);
+	mutex_lock(&ni->mrec_lock);
+	ia = ntfs_index_iget(vi, I30, 4);
+	ibs = ni->itype.index.block_size;
+	vbits = ni->itype.index.vcn_size_bits;
+	if (IS_ERR(ia) || ibs < NTFS_BLOCK_SIZE || ibs > 65536)
+		goto out;
+	size = i_size_read(ia);
+	buf = kvmalloc(ibs, GFP_KERNEL);
+	out = kvmalloc(ibs, GFP_KERNEL);
+	ib = (struct index_block *)buf;
+	if (!buf || !out || (s64)((bn + 1) * ibs) > size || ntfs_inode_attr_pread(ia, (s64)(bn * ibs), ibs, buf) != ibs ||
+	    !ntfs_is_indx_record(ib->magic) || post_read_mst_fixup((struct ntfs_record *)ib, ibs))
+		goto out;
+	ih = &ib->index;
+	ofs = le32_to_cpu(ih->entries_offset);
+	end = le32_to_cpu(ih->index_length);
+	if (!(ih->flags & INDEX_NODE) || end > ibs - offsetof(struct index_block, index) || ofs > end)
+		goto out;
+	memcpy(out, buf, ibs);
+	oh = &((struct index_block *)out)->index;
+	o = ofs;
+	while (ofs + sizeof(struct index_entry_header) <= end) {
+		struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
+		u32 len = le16_to_cpu(ie->length);
+		s64 vcn;
+		bool outside;
+		if (len < sizeof(struct index_entry_header) + 8 || ofs + len > end || !(ie->flags & INDEX_ENTRY_NODE))
+			goto out;
+		vcn = ngf_ie_vcn(ie, len);
+		outside = vcn >= 0 && (vcn << vbits) + (s64)ibs > size;
+		if (ie->flags & INDEX_ENTRY_END) {
+			if (outside) {
+				struct index_entry *p;
+				u32 plen;
+				if (!lastk)
+					goto out;
+				p = (struct index_entry *)((u8 *)oh + lastk);
+				plen = le16_to_cpu(p->length);
+				vcn = ngf_ie_vcn(p, plen);
+				if (ngf_names_record(f, p, plen) && !ngf_readd_keep(ra, nra, dir, p))
+					goto out;
+				o = lastk;
+				ncut++;
+			}
+			memcpy((u8 *)oh + o, ie, len);
+			*(__le64 *)((u8 *)oh + o + len - 8) = cpu_to_le64(vcn);
+			o += len;
+			done = 1;
+			break;
+		}
+		if (outside) {
+			if (ngf_names_record(f, ie, len) && !ngf_readd_keep(ra, nra, dir, ie))
+				goto out;
+			ncut++;
+		} else {
+			memmove((u8 *)oh + o, ie, len);
+			lastk = o;
+			o += len;
+		}
+		ofs += len;
+	}
+	if (done && ncut) {
+		oh->index_length = cpu_to_le32(o);
+		if (pre_write_mst_fixup((struct ntfs_record *)out, ibs) ||
+		    ntfs_inode_attr_pwrite(ia, (s64)(bn * ibs), ibs, out, false) != ibs)
+			done = -EIO;
+	}
+out:
+	if (!IS_ERR_OR_NULL(ia))
+		iput(ia);
+	mutex_unlock(&ni->mrec_lock);
+	iput(vi);
+	kvfree(buf);
+	kvfree(out);
+	if (done > 0) {
+		r->cut_outside++;
+		printk(KERN_WARNING "CHECK (repair): directory %llu: node block %llu: %u subtrees outside the index allocation cut out\n",
+		       dir, (unsigned long long)bn, ncut);
+	} else {
+		r->repair_errors++;
+		printk(KERN_ERR "CHECK (repair): directory %llu: node block %llu: the subtrees outside the index allocation could not be cut out\n",
+		       dir, (unsigned long long)bn);
+	}
+}
+
+/* Enters again a name that went with a cut (ngf_cut_outside), unless a lookup finds it there already for its record. */
+static void ngf_readd(struct ngf *f, struct ngf_stale *s)
+{
+	struct ngc_fsck_res *r = f->r;
+	struct inode *vi = ntfs_iget(f->vol->sb, s->dir);
+	struct ntfs_inode *ni;
+	struct ntfs_index_context *icx;
+	int err = -ENOMEM;
+	if (IS_ERR(vi)) {
+		r->repair_errors++;
+		return;
+	}
+	ni = NTFS_I(vi);
+	mutex_lock(&ni->mrec_lock);
+	icx = ntfs_index_ctx_get(ni, I30, 4);
+	if (icx) {
+		err = ntfs_index_lookup(s->key, s->keylen, icx);
+		if (!err)
+			err = icx->entry->data.dir.indexed_file == s->mref ? 0 : -EEXIST;
+		ntfs_index_ctx_put(icx);
+		if (err == -ENOENT)
+			err = ntfs_index_add_filename(ni, (struct file_name_attr *)s->key, le64_to_cpu(s->mref));
+	}
+	mutex_unlock(&ni->mrec_lock);
+	iput(vi);
+	if (err) {
+		r->repair_errors++;
+		printk(KERN_ERR "CHECK (repair): directory %llu: the name of record %llu that went with a cut could not be entered again (%d)\n",
+		       s->dir, (unsigned long long)MREF_LE(s->mref), err);
+	}
+}
+
 static void ngf_drop_stale(struct ngf *f)
 {
 	struct ntfs_volume *vol = f->vol;
 	struct ngc_fsck_res *r = f->r;
-	unsigned int i;
+	struct ngf_stale **ra = NULL;
+	unsigned int i, nra = 0;
 	if (!NGC_FSCK_REPAIRABLE(r) || f->stale_lost || f->nstale != r->stale_entries || f->orph_lost || f->norph != r->orphans ||
 	    f->lostib_lost || f->nlostib != r->lost_iblocks)
 		return;
@@ -2431,12 +2634,32 @@ static void ngf_drop_stale(struct ngf *f)
 		return;
 	if (f->umib_lost || (f->umib ? f->numib : 0) != r->unmarked_iblocks)
 		return;
+	if (f->outn_lost || (r->outside_subtrees && !f->noutn))
+		return;
 	for (i = 0; i < f->numib && !r->repair_errors; i++)
 		ngf_mark_iblock(f, f->umib[i][0], f->umib[i][1]);
+	/*
+	 * Then the subtrees outside the allocation are cut out of their nodes (a lookup that descends there fails), and the names
+	 * that went with them are entered again once no node points outside (below, with the lookups' tree whole).
+	 */
+	if (f->noutn) {
+		ra = kvmalloc(NGF_MAX_STALE * sizeof(*ra), GFP_KERNEL);
+		if (!ra) {
+			r->repair_errors++;
+			return;
+		}
+	}
+	for (i = 0; i < f->noutn && !r->repair_errors; i++)
+		ngf_cut_outside(f, f->outn[i][0], f->outn[i][1], ra, &nra);
 	for (i = 0; i < f->ntrims && !r->repair_errors; i++)
 		ngf_trim_node(f, &f->trims[i]);
 	for (i = 0; i < f->nlostib && !r->repair_errors; i++)
 		ngf_replace_iblock(f, f->lostib[i][0], f->lostib[i][1]);
+	for (i = 0; i < nra && !r->repair_errors; i++)
+		ngf_readd(f, ra[i]);
+	while (nra)
+		kfree(ra[--nra]);
+	kvfree(ra);
 	for (i = 0; i < f->ndups && !r->repair_errors; i++)
 		ngf_drop_dup(f, &f->dups[i], NGF_DUP_EARLY);
 	for (i = 0; i < f->norph && !r->repair_errors; i++)
@@ -2808,6 +3031,7 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 		f.dups = kvmalloc(NGF_MAX_STALE * sizeof(*f.dups), GFP_KERNEL);
 		f.trims = kvmalloc(NGF_MAX_STALE * sizeof(*f.trims), GFP_KERNEL);
 		f.umib = kvmalloc(NGF_MAX_STALE * sizeof(*f.umib), GFP_KERNEL);
+		f.outn = kvmalloc(NGF_MAX_STALE * sizeof(*f.outn), GFP_KERNEL);
 	}
 	/*
 	 * The name check (per record 2 bits + 4 bytes of index, per name 16 bytes; at most NGF_MAX_NAMES names) is left out when
@@ -3041,6 +3265,7 @@ out:
 	kvfree(f.dups);
 	kvfree(f.trims);
 	kvfree(f.umib);
+	kvfree(f.outn);
 	ngf_ow_bufs_free(&f);
 	kvfree(f.dent);
 	kvfree(f.names);

@@ -229,9 +229,9 @@ static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, s
 			 * this mount.
 			 */
 			printk(KERN_WARNING "CHECK: %u stale directory entries, %u orphan records, %u lost index blocks, %u duplicate names, "
-			       "%u entries out of reach of a lookup, %u index blocks in use but free in their bitmap: repaired before the "
-			       "volume goes read-write\n", r->stale_entries, r->orphans, r->lost_iblocks, r->dup_entries, r->unreach_entries,
-			       r->unmarked_iblocks);
+			       "%u entries out of reach of a lookup, %u index blocks in use but free in their bitmap, %u subtrees outside the "
+			       "index allocation: repaired before the volume goes read-write\n", r->stale_entries, r->orphans, r->lost_iblocks,
+			       r->dup_entries, r->unreach_entries, r->unmarked_iblocks, r->outside_subtrees);
 			v->stale = 1;
 		} else if (r->fatal) {
 			v->damaged = 1;
@@ -5952,7 +5952,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	if (!err && NGC_FSCK_REPAIRABLE(r)) {
 		if (r->fatal)
 			out->flags |= NGC_CHK_STALE_ONLY;
-		out->stale = r->stale_entries + r->orphans + r->lost_iblocks;
+		out->stale = r->stale_entries + r->orphans + r->lost_iblocks + r->outside_subtrees;
 		/* A repair on a writable volume: repair the names, commit, and check (and repair the leaks) again. */
 		if (fix && rw && !v->damaged && !NVolErrors(vol)) {
 			/* As ngc_mark_unmarked: additions first, a second run for the removals after moves into \found.000. */
@@ -5962,7 +5962,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 				if (!err)
 					err = ngc_rehome(v, r);
 				if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
-				    r->trimmed_nodes || r->marked_iblocks) {
+				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside) {
 					int e;
 					v->stale_removed += r->dropped_entries;
 					v->reconnected += r->reconnected;
@@ -5979,7 +5979,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 				err = ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_FIX);
 		}
 	} else if (!err) {
-		out->stale = r->stale_entries + r->orphans + r->lost_iblocks;
+		out->stale = r->stale_entries + r->orphans + r->lost_iblocks + r->outside_subtrees;
 	}
 	out->stale_removed = v->stale_removed;
 	out->reconnected = v->reconnected;
@@ -6121,7 +6121,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		rehomed += r->nhomeless;
 		dups += r->dropped_dups;
 		if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
-		    r->trimmed_nodes || r->marked_iblocks) {
+		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside) {
 			/* Additions (and the removals of a complete run) are committed even when a later step failed. */
 			int e = ngc_commit(v);
 			if (!err)

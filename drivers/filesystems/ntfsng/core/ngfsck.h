@@ -60,6 +60,16 @@ struct ngc_fsck_res {
 	 */
 	unsigned int unmarked_iblocks, marked_iblocks;
 	/*
+	 * Subtrees outside the allocation: a node entry of an index block (on the path of a lookup) whose subtree VCN lies at or
+	 * past the end of the directory's $INDEX_ALLOCATION.  The pass that allocated that block extended the allocation in the
+	 * directory record; a cut that kept the node block and lost the record leaves the entry pointing past the end, and a
+	 * lookup that descends there fails.  Counted in @fatal (a lookup fails); @cut_outside node blocks were rewritten
+	 * (NGC_FSCK_DROP_STALE) without those subtrees: an entry whose subtree is outside goes (the end entry takes the subtree of
+	 * the entry before it, which goes instead), and every name that goes with them and names a record in use by that name is
+	 * entered again at once.  The names the lost blocks held are orphans, entered again from their records.
+	 */
+	unsigned int outside_subtrees, cut_outside;
+	/*
 	 * Entries that name a record by one of its names but that a lookup does not reach (out of key order, or in a block no node
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
@@ -80,7 +90,8 @@ struct ngc_fsck_res {
 					   repaired in that run (the caller checks again) */
 
 /* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
-#define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks)
+#define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks + \
+							(r)->outside_subtrees)
 /* ... or no damage and duplicate names, node splits cut short or unmarked index blocks (not damage, repaired by the same run). */
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
 				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \
