@@ -104,6 +104,7 @@ extern void func_OmahaExports(void);
 extern void func_DeleteTimerQueueEx(void);
 extern void func_DeriveCapabilitySidsFromName(void);
 extern void func_CallbackCompletion(void);
+extern void func_CallbackContextRead(void);
 extern void func_GetAppContainerNamedObjectPath(void);
 extern void func_CompareObjectHandles(void);
 extern void func_PrivateNamespaceSecurity(void);
@@ -428,6 +429,7 @@ const struct test winetest_testlist[] =
     { "DeleteTimerQueueEx",          func_DeleteTimerQueueEx },
     { "DeriveCapabilitySidsFromName", func_DeriveCapabilitySidsFromName },
     { "CallbackCompletion", func_CallbackCompletion },
+    { "CallbackContextRead", func_CallbackContextRead },
     { "GetAppContainerNamedObjectPath", func_GetAppContainerNamedObjectPath },
     { "CompareObjectHandles", func_CompareObjectHandles },
     { "PrivateNamespaceSecurity", func_PrivateNamespaceSecurity },

@@ -98,6 +98,7 @@ list(APPEND SOURCE
     DeleteTimerQueueEx.c
     DeriveCapabilitySidsFromName.c
     CallbackCompletion.c
+    CallbackContextRead.c
     GetAppContainerNamedObjectPath.c
     CompareObjectHandles.c
     PrivateNamespaceSecurity.c
