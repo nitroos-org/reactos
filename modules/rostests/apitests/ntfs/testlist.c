@@ -16,6 +16,7 @@ extern void func_NtfsCreate(void);
 extern void func_NtfsCreateDeletePool(void);
 extern void func_NtfsDelete(void);
 extern void func_NtfsDeleteRunning(void);
+extern void func_NtfsDeleteStreamCloseRace(void);
 extern void func_NtfsDirRename(void);
 extern void func_NtfsFlushHome(void);
 extern void func_NtfsFlushHomeKnown(void);
@@ -59,6 +60,7 @@ const struct test winetest_testlist[] =
     { "NtfsCreateDeletePool", func_NtfsCreateDeletePool },
     { "NtfsDelete", func_NtfsDelete },
     { "NtfsDeleteRunning", func_NtfsDeleteRunning },
+    { "NtfsDeleteStreamCloseRace", func_NtfsDeleteStreamCloseRace },
     { "NtfsDirRename", func_NtfsDirRename },
     { "NtfsFlushHome", func_NtfsFlushHome },
     { "NtfsFlushHomeKnown", func_NtfsFlushHomeKnown },
