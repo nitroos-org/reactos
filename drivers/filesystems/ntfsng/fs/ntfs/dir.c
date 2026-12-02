@@ -1042,8 +1042,24 @@ int ntfs_check_empty_dir(struct ntfs_inode *ni, struct mft_record *ni_mrec)
 	/* Non-empty directory? */
 	if (le32_to_cpu(ctx->attr->data.resident.value_length) !=
 	    sizeof(struct index_root) + sizeof(struct index_entry_header)) {
+		struct index_root *ir = (struct index_root *)((u8 *)ctx->attr +
+				le16_to_cpu(ctx->attr->data.resident.value_offset));
+		struct index_entry *ie = (struct index_entry *)((u8 *)&ir->index +
+				le32_to_cpu(ir->index.entries_offset));
+
 		/* Both ENOTEMPTY and EEXIST are ok. We use the more common. */
 		ret = -ENOTEMPTY;
+		/*
+		 * A root with no key, only the END entry's subnode: the blocks below may all be empty leaves (a valid state, see
+		 * ntfs_index_next), and then the directory has no name and is empty.
+		 */
+		if ((ie->flags & INDEX_ENTRY_END) && (ie->flags & INDEX_ENTRY_NODE)) {
+			ntfs_attr_put_search_ctx(ctx);
+			ret = ntfs_index_is_empty(ni, I30, 4);
+			if (ret < 0)
+				return ret;
+			return ret ? 0 : -ENOTEMPTY;
+		}
 		ntfs_debug("Directory is not empty\n");
 	}
 

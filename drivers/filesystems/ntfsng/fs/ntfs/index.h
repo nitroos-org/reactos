@@ -111,6 +111,7 @@ int ntfs_index_remove(struct ntfs_inode *ni, const void *key, const u32 keylen);
 struct ntfs_inode *ntfs_ia_open(struct ntfs_index_context *icx, struct ntfs_inode *ni);
 struct index_entry *ntfs_index_walk_down(struct index_entry *ie, struct ntfs_index_context *ictx);
 struct index_entry *ntfs_index_next(struct index_entry *ie, struct ntfs_index_context *ictx);
+int ntfs_index_is_empty(struct ntfs_inode *ni, __le16 *name, u32 name_len);
 int ntfs_index_rm(struct ntfs_index_context *icx);
 void ntfs_index_ctx_reinit(struct ntfs_index_context *icx);
 int ntfs_ie_add(struct ntfs_index_context *icx, struct index_entry *ie);
