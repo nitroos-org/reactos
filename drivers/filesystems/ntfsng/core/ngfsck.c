@@ -989,8 +989,9 @@ static s64 ngf_ie_vcn(const struct index_entry *ie, u32 len)
  * A node split cut short, exactly: node @ih (block @node), reached through a parent entry whose key is @hi, whose next parent
  * entry points at block VCN @sib_vcn.  The ordered pass of a node split writes the new node and the parent's new separator
  * before it trims the old node; cut in between (and nothing replays it) the old node still holds the separator (an entry that
- * collates equal to @hi) and after it the moved entries, which the new node holds with the same subtrees.  Recognised only when
- * the old node's entries after the separator equal the new node's first entries one by one (key and subtree) and the old node's
+ * collates equal to @hi and names its record) and after it the moved entries, which the new node holds with the same subtrees.
+ * Recognised only when the old node's entries after the separator equal the new node's first entries one by one (key, record
+ * reference and subtree) and the old node's
  * end entry has the subtree of the new node's next entry (the new node may have gained entries after the split) - the trim the
  * pass would have written then loses nothing.  Sets f->trim_* and records the trim; true when it is that shape.
  */
@@ -1010,7 +1011,8 @@ static bool ngf_ow_half_split(struct ngf *f, struct ngf_rd *rd, u64 dir, struct 
 		if (len < sizeof(struct index_entry_header) || ofs + len > end || (ie->flags & INDEX_ENTRY_END))
 			return false;
 		if (le16_to_cpu(ie->key_length) <= len - sizeof(struct index_entry_header) && ngf_kcmp(f, rd->cr, ie, hi) >= 0) {
-			if (ngf_kcmp(f, rd->cr, ie, hi))
+			/* The separator copy: the parent's separator itself (equal key, the same record). */
+			if (ngf_kcmp(f, rd->cr, ie, hi) || ie->data.dir.indexed_file != hi->data.dir.indexed_file)
 				return false;
 			m = ie;
 			mofs = ofs;
@@ -1050,7 +1052,7 @@ static bool ngf_ow_half_split(struct ngf *f, struct ngf_rd *rd, u64 dir, struct 
 		if (b->flags & INDEX_ENTRY_END)
 			break;
 		if (a->key_length != b->key_length || le16_to_cpu(a->key_length) > al - sizeof(struct index_entry_header) - 8 ||
-		    memcmp(&a->key, &b->key, le16_to_cpu(a->key_length)))
+		    a->data.dir.indexed_file != b->data.dir.indexed_file || memcmp(&a->key, &b->key, le16_to_cpu(a->key_length)))
 			break;
 		ofs += al;
 		xo += bl;
