@@ -570,6 +570,17 @@ NTSTATUS Wow64RaiseException(const EXCEPTION_RECORD32 *Record, const WOW64_CONTE
     NativeRecord.NumberParameters = Count;
     for (i = 0; i < Count; ++i)
         NativeRecord.ExceptionInformation[i] = Record->ExceptionInformation[i];
+
+    /* A 32-bit program that raised a breakpoint (RtlRaiseException, with no int3 before it) was dispatched with
+     * the Eip of the context one byte before the address of the exception. The second chance carries that
+     * context back. A debugger of a program under WoW64 sees the address of the exception as the program
+     * counter at the second chance (Windows, measured), so the adjustment is undone here, only for a context
+     * that is exactly one byte before the exception address. The context of an int3 holds the int3 itself and
+     * is not changed. */
+    if (!FirstChance && NativeRecord.ExceptionCode == STATUS_BREAKPOINT &&
+        NativeContext.Rip + 1 == (ULONG_PTR)NativeRecord.ExceptionAddress)
+        NativeContext.Rip++;
+
     InterlockedExchange(&((WOW64_CPU_STATE *)NtCurrentTeb()->TlsSlots[WOW64_TLS_CPU])->InTransition, 1);
     return NtRaiseException(&NativeRecord, &NativeContext, FirstChance);
 }
