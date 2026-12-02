@@ -23,6 +23,7 @@ sdk/tools/wpp                   # Synced to Wine-10.0 (Module was moved into wrc
 
 The following headers are shared with Wine.
 sdk/include/psdk/rpcproxy.h     # Synced to Wine-10.0
+sdk/include/psdk/patchapi.h     # Synced to Wine-11.21
 sdk/include/psdk/codecapi.h     # Synced to Wine-11.19
 sdk/include/psdk/evr.idl        # Synced to Wine-11.19
 sdk/include/psdk/evr9.idl       # Synced to Wine-11.19
@@ -194,7 +195,7 @@ dll/win32/msimtf              # Synced to Wine-11.21
 dll/win32/msisip              # Synced to Wine-11.21
 dll/win32/msisys.ocx          # Synced to Wine-11.21
 dll/win32/msnet32             # Synced to Wine-11.21
-dll/win32/mspatcha            # Forked at WineStaging-3.3
+dll/win32/mspatcha            # Synced to Wine-11.21 (tag wine-11.21, commit 2528aff2620)
 dll/win32/msrle32             # Synced to Wine-11.21
 dll/win32/mssign32            # Synced to Wine-11.21
 dll/win32/mssip32             # Synced to Wine-11.21

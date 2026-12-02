@@ -3,9 +3,11 @@ add_definitions(-D__WINESRC__)
 spec2def(mspatcha.dll mspatcha.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    lzxd_dec.c
+    lzxd_dec.h
     mspatcha_main.c
-    lzx.c
-    lzx.h
+    pa19.c
+    pa19.h
     ${CMAKE_CURRENT_BINARY_DIR}/mspatcha_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/mspatcha.def)
 
