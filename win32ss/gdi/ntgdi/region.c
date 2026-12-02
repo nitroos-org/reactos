@@ -3229,13 +3229,12 @@ REGION_PtsToRegion(
         return 0;
     }
 
-    if (reg->Buffer != NULL)
-    {
-        COPY_RECTS(temp, reg->Buffer, reg->rdh.nCount);
-        if (reg->Buffer != &reg->rdh.rcBound)
-            ExFreePoolWithTag(reg->Buffer, TAG_REGION);
-    }
+    /* Every rectangle of the region is replaced below, so the old ones are not copied: a region
+       that is transformed can hold more rectangles than the new buffer has room for */
+    if ((reg->Buffer != NULL) && (reg->Buffer != &reg->rdh.rcBound))
+        ExFreePoolWithTag(reg->Buffer, TAG_REGION);
     reg->Buffer = temp;
+    reg->rdh.nRgnSize = numRects * sizeof(RECT);
 
     reg->rdh.nCount = numRects;
     CurPtBlock = FirstPtBlock;
@@ -3603,7 +3602,12 @@ REGION_SetPolyPolygonRgn(
         }
     }
 
-    REGION_PtsToRegion(numFullPtBlocks, iPts, &FirstPtBlock, prgn);
+    if (!REGION_PtsToRegion(numFullPtBlocks, iPts, &FirstPtBlock, prgn))
+    {
+        DPRINT1("Could not allocate the rectangles of the polygon region\n");
+        goto Cleanup;
+    }
+
     bResult = TRUE;
 
 Cleanup:
