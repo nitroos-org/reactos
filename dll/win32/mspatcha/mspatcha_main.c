@@ -31,13 +31,17 @@
 
 #include <stdarg.h>
 
+#define WIN32_NO_STATUS
 #include "windef.h"
 #include "winbase.h"
 #include "winnls.h"
+#include "ndk/rtlfuncs.h"
 #include "patchapi.h"
 #include "wine/debug.h"
 
 #include "pa19.h"
+
+#define SIGNATURE_MIN_SIZE 9
 
 WINE_DEFAULT_DEBUG_CHANNEL(mspatcha);
 
@@ -212,10 +216,18 @@ BOOL WINAPI GetFilePatchSignatureA(LPCSTR filename, ULONG flags, PVOID data, ULO
     PPATCH_IGNORE_RANGE ignore_range, ULONG retain_range_count,
     PPATCH_RETAIN_RANGE retain_range, ULONG bufsize, LPSTR buffer)
 {
-    FIXME("stub - %s, %lx, %p, %lu, %p, %lu, %p, %lu, %p\n", debugstr_a(filename), flags, data,
-        ignore_range_count, ignore_range, retain_range_count, retain_range, bufsize, buffer);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    BOOL ret = FALSE;
+    HANDLE hFile;
+
+    hFile = CreateFileA(filename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                        OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, 0);
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        ret = GetFilePatchSignatureByHandle(hFile, flags, data, ignore_range_count, ignore_range,
+                                            retain_range_count, retain_range, bufsize, buffer);
+        CloseHandle(hFile);
+    }
+    return ret;
 }
 
 /*****************************************************
@@ -225,10 +237,27 @@ BOOL WINAPI GetFilePatchSignatureW(LPCWSTR filename, ULONG flags, PVOID data, UL
     PPATCH_IGNORE_RANGE ignore_range, ULONG retain_range_count,
     PPATCH_RETAIN_RANGE retain_range, ULONG bufsize, LPWSTR buffer)
 {
-    FIXME("stub - %s, %lx, %p, %lu, %p, %lu, %p, %lu, %p\n", debugstr_w(filename), flags, data,
-        ignore_range_count, ignore_range, retain_range_count, retain_range, bufsize, buffer);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    CHAR local_buf[SIGNATURE_MIN_SIZE];
+    BOOL ret = FALSE;
+    HANDLE hFile;
+
+    hFile = CreateFileW(filename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                        OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, 0);
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        ret = GetFilePatchSignatureByHandle(hFile, flags, data, ignore_range_count, ignore_range,
+                                            retain_range_count, retain_range, sizeof(local_buf), local_buf);
+        CloseHandle(hFile);
+
+        if (bufsize < (SIGNATURE_MIN_SIZE * sizeof(WCHAR)))
+        {
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return FALSE;
+        }
+        if (ret)
+            MultiByteToWideChar(CP_ACP, 0, local_buf, -1, buffer, bufsize / sizeof(WCHAR));
+    }
+    return ret;
 }
 
 /*****************************************************
@@ -238,10 +267,34 @@ BOOL WINAPI GetFilePatchSignatureByHandle(HANDLE handle, ULONG flags, PVOID opti
     PPATCH_IGNORE_RANGE ignore_range, ULONG retain_range_count,
     PPATCH_RETAIN_RANGE retain_range, ULONG bufsize, LPSTR buffer)
 {
-    FIXME("stub - %p, %lx, %p, %lu, %p, %lu, %p, %lu, %p\n", handle, flags, options,
-        ignore_range_count, ignore_range, retain_range_count, retain_range, bufsize, buffer);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    LARGE_INTEGER size;
+    HANDLE map;
+    BYTE *view;
+    BOOL ret;
+
+    if (!GetFileSizeEx(handle, &size))
+        return FALSE;
+    if (size.QuadPart > 0xFFFFFFFFull)
+    {
+        SetLastError(ERROR_FILE_TOO_LARGE);
+        return FALSE;
+    }
+    if (!size.QuadPart)
+        return GetFilePatchSignatureByBuffer(NULL, 0, flags, options, ignore_range_count, ignore_range,
+                                             retain_range_count, retain_range, bufsize, buffer);
+
+    map = CreateFileMappingW(handle, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!map)
+        return FALSE;
+    view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(map);
+    if (!view)
+        return FALSE;
+
+    ret = GetFilePatchSignatureByBuffer(view, size.LowPart, flags, options, ignore_range_count, ignore_range,
+                                        retain_range_count, retain_range, bufsize, buffer);
+    UnmapViewOfFile(view);
+    return ret;
 }
 
 /*****************************************************
@@ -252,10 +305,38 @@ BOOL WINAPI GetFilePatchSignatureByBuffer(PBYTE file_buf, ULONG file_size, ULONG
     ULONG retain_range_count, PPATCH_RETAIN_RANGE retain_range,
     ULONG bufsize, LPSTR buffer)
 {
-    FIXME("stub - %p, %lu, %lx, %p, %lu, %p, %lu, %p, %lu, %p\n", file_buf, file_size, flags, options,
-        ignore_range_count, ignore_range, retain_range_count, retain_range, bufsize, buffer);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    static const char hex[] = "0123456789abcdef";
+    ULONG crc, i;
+
+    /* The signature is the CRC32 of the file as eight lower case hex digits.
+     * Flags, ignore and retain ranges and the normalization of 32-bit
+     * executables are not applied. */
+    if (flags)
+        FIXME("Unhandled flags 0x%lx\n", flags);
+    if (ignore_range_count)
+        FIXME("Unhandled ignore_range_count %lu\n", ignore_range_count);
+    if (retain_range_count)
+        FIXME("Unhandled retain_range_count %lu\n", retain_range_count);
+
+    if (bufsize < SIGNATURE_MIN_SIZE || !buffer)
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    if (file_size && !file_buf)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    crc = file_size ? RtlComputeCrc32(0, file_buf, file_size) : 0;
+    buffer[8] = '\0';
+    for (i = 0; i < 8; ++i)
+    {
+        buffer[7 - i] = hex[crc & 0xf];
+        crc >>= 4;
+    }
+    return TRUE;
 }
 
 /*****************************************************
