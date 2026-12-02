@@ -78,6 +78,7 @@ add_subdirectory(mscoree)
 add_subdirectory(msctf)
 add_subdirectory(mshtml)
 add_subdirectory(msi)
+add_subdirectory(mspatcha)
 add_subdirectory(msrle32)
 add_subdirectory(mstask)
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600) # uses the Windows Vista condition variables
