@@ -13,6 +13,7 @@ BOOL FASTCALL UserRedirMayReach(PWND Root);
 PVOID FASTCALL UserRedirGet(PWND Root);
 VOID FASTCALL UserRedirDetachWindow(PWND Wnd);
 VOID FASTCALL UserRedirLowerDraw(PWND Root);
+BOOL FASTCALL UserRedirLowerDrawn(PWND Wnd);
 VOID FASTCALL UserRedirAddRef(PVOID pvRedir);
 VOID FASTCALL UserRedirRelease(PVOID pvRedir);
 struct _SURFACE *FASTCALL UserRedirSurface(PVOID pvRedir);

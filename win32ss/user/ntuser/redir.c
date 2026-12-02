@@ -1474,6 +1474,14 @@ UserRedirLowerDraw(PWND Root)
         UserSetProp(Root, AtomRedirLow, (HANDLE)1, TRUE);
 }
 
+/* The top-level window Wnd is one that a process of a lower integrity level has drawn into (UserRedirLowerDraw): it has no surface and never will */
+BOOL
+FASTCALL
+UserRedirLowerDrawn(PWND Wnd)
+{
+    return gRedirOn && Wnd && AtomRedirLow && UserGetProp(Wnd, AtomRedirLow, TRUE) != NULL;
+}
+
 /*
  * A DC bound to the record is released (ReleaseDC or EndPaint): what it drew goes to the screen.
  *

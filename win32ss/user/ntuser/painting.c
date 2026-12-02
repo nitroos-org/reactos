@@ -3079,10 +3079,12 @@ NtUserPrintWindow(
        if ( Window )
        {
           /* Validate flags and check it as a mask for 0 or 1. */
-          /* PW_RENDERFULLCONTENT is known only for a redirected window (its surface holds the content) of the caller's desktop */
+          /* PW_RENDERFULLCONTENT is known only for a redirected window (its surface holds the content) of the caller's desktop,
+             and for one that lost its surface because a process of a lower integrity level draws into it (it is rendered as a window without a surface);
+             never for a caller of a lower integrity level than the window's process */
           if ( (nFlags & PW_CLIENTONLY) == nFlags ||
-               ((nFlags & ~PW_CLIENTONLY) == NITRO_PW_RENDERFULLCONTENT && UserRedirHasSurface(Window) &&
-                UserRedirMayReach(Window)) )
+               ((nFlags & ~PW_CLIENTONLY) == NITRO_PW_RENDERFULLCONTENT &&
+                (UserRedirHasSurface(Window) || UserRedirLowerDrawn(Window)) && UserRedirMayReach(Window)) )
           {
              USER_REFERENCE_ENTRY Ref;
              UserRefObjectCo(Window, &Ref);
