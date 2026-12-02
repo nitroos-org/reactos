@@ -317,6 +317,35 @@ START_TEST(RedirLowDraw)
     c = ScreenPixel(OUTSIDE_X, OUTSIDE_Y);
     ok(c == ACOLOUR, "A after the child drew: %08lx, expected %08lx\n", c, ACOLOUR);
 
+    /*
+     * PrintWindow with PW_RENDERFULLCONTENT (2) of a window that has a surface works (window C, nobody drew into it:
+     * it works exactly when windows have surfaces). A has none now: the call must still be accepted and show A.
+     */
+    {
+        HDC hdcScreen = GetDC(NULL), hdcMem = CreateCompatibleDC(hdcScreen);
+        HBITMAP hbm = CreateCompatibleBitmap(hdcScreen, AW, AH), hbmOld = SelectObject(hdcMem, hbm);
+        BOOL RetC, RetA;
+
+        PatBlt(hdcMem, 0, 0, AW, AH, BLACKNESS);
+        RetC = PrintWindow(hwndC, hdcMem, 2);
+        PatBlt(hdcMem, 0, 0, AW, AH, BLACKNESS);
+        RetA = PrintWindow(hwndA, hdcMem, 2);
+        trace("PrintWindow(PW_RENDERFULLCONTENT): C %d, A %d\n", RetC, RetA);
+        if (RetC)
+        {
+            ok(RetA, "PrintWindow with PW_RENDERFULLCONTENT of the window a lower process drew into failed (%lu)\n", GetLastError());
+            if (RetA)
+            {
+                c = GetPixel(hdcMem, OUTSIDE_X - AX, OUTSIDE_Y - AY);
+                ok(c == ACOLOUR, "PrintWindow with PW_RENDERFULLCONTENT of A: %08lx, expected %08lx\n", c, ACOLOUR);
+            }
+        }
+        SelectObject(hdcMem, hbmOld);
+        DeleteObject(hbm);
+        DeleteDC(hdcMem);
+        ReleaseDC(NULL, hdcScreen);
+    }
+
     /* The first popup */
     hwndP = ShowPopup(hwndA);
     c = ScreenPixel(MARGIN_X, MARGIN_Y);
