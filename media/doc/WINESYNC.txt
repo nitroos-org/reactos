@@ -195,7 +195,7 @@ dll/win32/msimtf              # Synced to Wine-11.21
 dll/win32/msisip              # Synced to Wine-11.21
 dll/win32/msisys.ocx          # Synced to Wine-11.21
 dll/win32/msnet32             # Synced to Wine-11.21
-dll/win32/mspatcha            # Synced to Wine-11.21 (tag wine-11.21, commit 2528aff2620)
+dll/win32/mspatcha            # Synced to Wine-11.21 (tag wine-11.21, commit 2528aff2620); local additions in pa19.c under __REACTOS__ (normalization of 32-bit PE files, the rift table and its transform of the old file, header fields of the rebase information, an old file larger than the window; derived from the public API behaviour, not in Wine)
 dll/win32/msrle32             # Synced to Wine-11.21
 dll/win32/mssign32            # Synced to Wine-11.21
 dll/win32/mssip32             # Synced to Wine-11.21
