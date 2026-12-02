@@ -3513,6 +3513,31 @@ MiIsImageGapBelow(IN PMMVAD Vad,
 }
 
 /*
+ * Whether Vad, found again by the address Address, is still the section of the image (ImageFile, mapped at ImageBase) that
+ * starts at Address. MmProtectSectionView can release the address space lock while it waits for a page that is being read
+ * (MmAlterViewAttributes), so the areas found before may have been unmapped or replaced since: they are not used again.
+ */
+static
+BOOLEAN
+MiIsNextImagePiece(IN PMMVAD Vad,
+                   IN ULONG_PTR Address,
+                   IN PFILE_OBJECT ImageFile,
+                   IN ULONG_PTR ImageBase)
+{
+    PMM_SECTION_SEGMENT Segment;
+
+    if ((Vad == NULL) || (ImageFile == NULL) || !MI_IS_ROSMM_VAD(Vad) ||
+        (Vad->u.VadFlags.VadType != VadImageMap) || (Vad->StartingVpn != (Address >> PAGE_SHIFT)) ||
+        ((PMEMORY_AREA)Vad)->DeleteInProgress)
+    {
+        return FALSE;
+    }
+
+    Segment = ((PMEMORY_AREA)Vad)->SectionData.Segment;
+    return (Segment->FileObject == ImageFile) && ((Address - Segment->Image.VirtualAddress) == ImageBase);
+}
+
+/*
  * A protection range [StartingVpn, EndingVpn] that begins in the image VAD First and runs on into the next sections of the
  * same image (Windows Server 2022, measured: the change applies to all of them; a range that leaves the image is refused with
  * STATUS_CONFLICTING_ADDRESSES, one that includes pages between two sections that are not committed with
@@ -3644,6 +3669,8 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
     {
         PMMVAD Piece;
         BOOLEAN FirstPiece;
+        PFILE_OBJECT ImageFile = NULL;
+        ULONG_PTR ImageBase = 0;
 
         /* Not too shabby hack */
         ASSERT(((PMEMORY_AREA)Vad)->Type == MEMORY_AREA_SECTION_VIEW);
@@ -3678,6 +3705,18 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
         *NumberOfBytesToProtect =PAGE_ROUND_UP((ULONG_PTR)(*BaseAddress) + (*NumberOfBytesToProtect)) - PAGE_ROUND_DOWN(*BaseAddress);
         *BaseAddress = (PVOID)PAGE_ROUND_DOWN(*BaseAddress);
 
+        /* The image the pieces belong to, by value: its file object is referenced so that the address cannot be reused
+           by another file while the lock is released (MiIsNextImagePiece) */
+        if (Vad->u.VadFlags.VadType == VadImageMap)
+        {
+            PMM_SECTION_SEGMENT Segment = ((PMEMORY_AREA)Vad)->SectionData.Segment;
+
+            ImageFile = Segment->FileObject;
+            ImageBase = (Vad->StartingVpn << PAGE_SHIFT) - Segment->Image.VirtualAddress;
+            if (ImageFile != NULL)
+                ObReferenceObject(ImageFile);
+        }
+
         /* Every piece in the range: the old protection is that of the first page; a piece that cannot fail the checks
            again (only the allocation of a region can fail) */
         for (Piece = Vad, FirstPiece = TRUE; ; FirstPiece = FALSE)
@@ -3694,9 +3733,18 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                                           FALSE);
             if (!NT_SUCCESS(Status) || (PieceEnd == EndingAddress))
                 break;
-            Piece = (PMMVAD)MiGetNextNode((PMMADDRESS_NODE)Piece);
+            /* The lock may have been released inside MmProtectSectionView: find the next piece again by its address and
+               go on only while it is still the next section of this image (the pieces before keep their change) */
+            Piece = (PMMVAD)MiLocateAddress((PVOID)(PieceEnd + 1));
+            if (!MiIsNextImagePiece(Piece, PieceEnd + 1, ImageFile, ImageBase))
+            {
+                Status = STATUS_CONFLICTING_ADDRESSES;
+                break;
+            }
         }
         MmUnlockAddressSpace(AddressSpace);
+        if (ImageFile != NULL)
+            ObDereferenceObject(ImageFile);
         return Status;
     }
 
