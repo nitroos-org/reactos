@@ -1,0 +1,351 @@
+/*
+ * PROJECT:     ReactOS API Tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     A window that a process of a lower integrity level draws into keeps showing what that process drew
+ *              when something that covered it goes away; a per-pixel-alpha popup over it has the window behind its
+ *              transparent margin, not what lies below the window (window surfaces on amd64)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *
+ * Chromium and Electron present the page of a browser window from a sandboxed process of low integrity level, and
+ * their menus are layered popups with a transparent margin that the browser process presents with
+ * UpdateLayeredWindow. This process (Medium or above) shows window C, and window A over it. A paints nothing by
+ * itself. It takes one DC of A (the window gets a surface when it does), then a child of Low integrity level (a
+ * duplicate of the caller's token lowered with SetTokenInformation, as in RedirIntegrity) fills A through
+ * GetDC(A): that goes to the screen, not into any surface of A. After that:
+ * - the screen shows A's colour where the child drew (A answers WM_PAINT, from then on, with its colour: a window that
+ *   a process draws into on demand);
+ * - a layered popup owned by A, shown over A with a transparent margin, shows A's colour in the margin and its own
+ *   opaque white in the middle;
+ * - when the popup is destroyed, A's colour is on the screen where it was, not the window C below A or black (the old
+ *   surface of A, which the child never reached, would show that), and
+ * - a second popup at the same place has the same margin.
+ * Without surfaces (i386) the rows hold as they are.
+ */
+
+#include "precomp.h"
+#include <strsafe.h>
+
+#define ACOLOUR RGB(0xC0, 0x30, 0x30)
+#define CCOLOUR RGB(0x30, 0x40, 0xC8)
+
+#define CX 100
+#define CY 100
+#define CW 420
+#define CH 320
+#define AX 160
+#define AY 130
+#define AW 300
+#define AH 220
+#define PX 220
+#define PY 160
+#define PW 140
+#define PH 160
+#define MARGIN 24
+
+/* A repaints when it is asked to once its content is there, as an application does that draws from a compositor on demand */
+static BOOL g_bRepaint;
+
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    switch (uMsg)
+    {
+        case WM_ERASEBKGND:
+            if (GetWindowLongW(hwnd, GWL_USERDATA) > 1)
+            {
+                RECT rc;
+                HBRUSH hbr = CreateSolidBrush(GetWindowLongW(hwnd, GWL_USERDATA));
+
+                GetClientRect(hwnd, &rc);
+                FillRect((HDC)wParam, &rc, hbr);
+                DeleteObject(hbr);
+            }
+            return 1;
+        case WM_PAINT:
+            if (GetWindowLongW(hwnd, GWL_USERDATA) == 1 && g_bRepaint)
+            {
+                PAINTSTRUCT ps;
+                HBRUSH hbr = CreateSolidBrush(ACOLOUR);
+                HDC hdc = BeginPaint(hwnd, &ps);
+
+                FillRect(hdc, &ps.rcPaint, hbr);
+                EndPaint(hwnd, &ps);
+                DeleteObject(hbr);
+                return 0;
+            }
+            /* Before that A paints nothing and asks for no DC: its content comes from the child, straight onto the screen */
+            ValidateRect(hwnd, NULL);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+static void Pump(DWORD ms)
+{
+    MSG msg;
+    DWORD Start = GetTickCount();
+
+    do
+    {
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+        Sleep(10);
+    } while (GetTickCount() - Start < ms);
+}
+
+/* A pixel of the screen, layered windows included */
+static COLORREF ScreenPixel(int x, int y)
+{
+    HDC hdcScreen = GetDC(NULL), hdcMem = CreateCompatibleDC(hdcScreen);
+    HBITMAP hbm = CreateCompatibleBitmap(hdcScreen, 1, 1);
+    HGDIOBJ hOld = SelectObject(hdcMem, hbm);
+    COLORREF c;
+
+    PatBlt(hdcMem, 0, 0, 1, 1, BLACKNESS);
+    BitBlt(hdcMem, 0, 0, 1, 1, hdcScreen, x, y, SRCCOPY | CAPTUREBLT);
+    c = GetPixel(hdcMem, 0, 0);
+    SelectObject(hdcMem, hOld);
+    DeleteObject(hbm);
+    DeleteDC(hdcMem);
+    ReleaseDC(NULL, hdcScreen);
+    return c;
+}
+
+/* The popup's content: opaque white in the middle, fully transparent (premultiplied zero) in the margin */
+static BOOL PopupContent(HWND hwnd)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER) } };
+    BLENDFUNCTION Blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    POINT Src = { 0, 0 }, Dst = { PX, PY };
+    SIZE Size = { PW, PH };
+    HDC hdcScreen = GetDC(NULL), hdc = CreateCompatibleDC(hdcScreen);
+    HBITMAP hbm, hbmOld;
+    PVOID Bits = NULL;
+    BOOL Ret = FALSE;
+    int x, y;
+
+    bmi.bmiHeader.biWidth = PW;
+    bmi.bmiHeader.biHeight = -PH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    hbm = CreateDIBSection(hdcScreen, &bmi, DIB_RGB_COLORS, &Bits, NULL, 0);
+    hbmOld = SelectObject(hdc, hbm);
+    if (Bits)
+    {
+        for (y = 0; y < PH; y++)
+            for (x = 0; x < PW; x++)
+                ((DWORD *)Bits)[y * PW + x] = (x >= MARGIN && x < PW - MARGIN && y >= MARGIN && y < PH - MARGIN) ? 0xFFFFFFFF : 0;
+        Ret = UpdateLayeredWindow(hwnd, hdcScreen, &Dst, &Size, hdc, &Src, 0, &Blend, ULW_ALPHA);
+    }
+    SelectObject(hdc, hbmOld);
+    DeleteObject(hbm);
+    DeleteDC(hdc);
+    ReleaseDC(NULL, hdcScreen);
+    return Ret;
+}
+
+static HWND ShowPopup(HWND hwndOwner)
+{
+    HWND hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"RedirLowDrawClass", L"", WS_POPUP,
+                                PX, PY, PW, PH, hwndOwner, NULL, GetModuleHandleW(NULL), NULL);
+
+    ok(hwnd != NULL, "CreateWindowExW of the popup failed (%lu)\n", GetLastError());
+    if (hwnd)
+    {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        Pump(50);
+        ok(PopupContent(hwnd), "UpdateLayeredWindow failed (%lu)\n", GetLastError());
+        Pump(200);
+    }
+    return hwnd;
+}
+
+/* Child (Low): argv[3] = hwnd of A (decimal) */
+static void Child(HWND hwndA)
+{
+    HDC hdc = GetDC(hwndA);
+    HBRUSH hbr = CreateSolidBrush(ACOLOUR);
+    RECT rc;
+
+    ok(hdc != NULL, "child: GetDC of the window failed (%lu)\n", GetLastError());
+    if (hdc)
+    {
+        GetClientRect(hwndA, &rc);
+        FillRect(hdc, &rc, hbr);
+        ReleaseDC(hwndA, hdc);
+    }
+    DeleteObject(hbr);
+}
+
+static BOOL LoweredToken(PHANDLE Out)
+{
+    SID_IDENTIFIER_AUTHORITY LabelAuth = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+    BYTE Sid[SECURITY_MAX_SID_SIZE];
+    TOKEN_MANDATORY_LABEL Label;
+    HANDLE Token;
+    BOOL Ret;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Token))
+        return FALSE;
+    Ret = DuplicateTokenEx(Token, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenPrimary, Out);
+    CloseHandle(Token);
+    if (!Ret)
+        return FALSE;
+    InitializeSid((PSID)Sid, &LabelAuth, 1);
+    *GetSidSubAuthority((PSID)Sid, 0) = SECURITY_MANDATORY_LOW_RID;
+    Label.Label.Sid = (PSID)Sid;
+    Label.Label.Attributes = SE_GROUP_INTEGRITY;
+    Ret = SetTokenInformation(*Out, TokenIntegrityLevel, &Label, sizeof(Label) + GetLengthSid((PSID)Sid));
+    if (!Ret)
+        CloseHandle(*Out);
+    return Ret;
+}
+
+static DWORD LevelOf(void)
+{
+    BYTE Buffer[256];
+    HANDLE Token;
+    DWORD Length, Level = 0;
+    PTOKEN_MANDATORY_LABEL Label = (PTOKEN_MANDATORY_LABEL)Buffer;
+
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+    {
+        if (GetTokenInformation(Token, TokenIntegrityLevel, Buffer, sizeof(Buffer), &Length))
+            Level = *GetSidSubAuthority(Label->Label.Sid, *GetSidSubAuthorityCount(Label->Label.Sid) - 1);
+        CloseHandle(Token);
+    }
+    return Level;
+}
+
+/* A point of the popup's margin, one of its middle, and one of A that no popup covers */
+#define MARGIN_X (PX + 6)
+#define MARGIN_Y (PY + PH / 2)
+#define MIDDLE_X (PX + PW / 2)
+#define MIDDLE_Y (PY + PH / 2)
+#define OUTSIDE_X (AX + AW - 10)
+#define OUTSIDE_Y (AY + AH - 10)
+
+START_TEST(RedirLowDraw)
+{
+    char **Argv;
+    WNDCLASSW wc = { 0 };
+    HWND hwndC, hwndA, hwndP;
+    HANDLE Low = NULL;
+    WCHAR Path[MAX_PATH], Command[MAX_PATH * 2];
+    STARTUPINFOW Startup = {sizeof(Startup)};
+    PROCESS_INFORMATION Pi;
+    HDC hdc;
+    MSG msg;
+    DWORD Wait, Code = 1;
+    COLORREF c;
+
+    if (winetest_get_mainargs(&Argv) >= 4 && !strcmp(Argv[2], "child"))
+    {
+        Child((HWND)(ULONG_PTR)strtoul(Argv[3], NULL, 10));
+        return;
+    }
+
+    if (LevelOf() < SECURITY_MANDATORY_MEDIUM_RID)
+    {
+        skip("the test needs a caller at Medium or above\n");
+        return;
+    }
+
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"RedirLowDrawClass";
+    RegisterClassW(&wc);
+    hwndC = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"C", WS_POPUP | WS_VISIBLE, CX, CY, CW, CH, NULL, NULL, wc.hInstance, NULL);
+    SetWindowLongW(hwndC, GWL_USERDATA, CCOLOUR);
+    hwndA = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"A", WS_POPUP | WS_VISIBLE, AX, AY, AW, AH, NULL, NULL, wc.hInstance, NULL);
+    ok(hwndC && hwndA, "windows not created\n");
+    if (hwndA)
+        SetWindowLongW(hwndA, GWL_USERDATA, 1);   /* A: answers WM_PAINT with its colour once g_bRepaint is set */
+    if (!hwndC || !hwndA)
+        goto cleanup;
+    RedrawWindow(hwndC, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+    Pump(300);
+
+    /* A's surface (amd64) is made by its first DC: from what the screen shows there, window C */
+    hdc = GetDC(hwndA);
+    ok(hdc != NULL, "GetDC failed\n");
+    if (hdc)
+    {
+        PatBlt(hdc, 0, 0, 2, 2, BLACKNESS);
+        ReleaseDC(hwndA, hdc);
+    }
+    Pump(100);
+    c = ScreenPixel(OUTSIDE_X, OUTSIDE_Y);
+    trace("before the child: A shows %08lx (C's colour is %08lx)\n", c, CCOLOUR);
+
+    if (!LoweredToken(&Low))
+    {
+        skip("no lowered token (%lu)\n", GetLastError());
+        goto cleanup;
+    }
+    GetModuleFileNameW(NULL, Path, _countof(Path));
+    StringCchPrintfW(Command, _countof(Command), L"\"%s\" RedirLowDraw child %lu", Path, (ULONG)(ULONG_PTR)hwndA);
+    Startup.dwFlags = STARTF_USESTDHANDLES;
+    Startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    Startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    Startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    if (!CreateProcessAsUserW(Low, Path, Command, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, &Pi))
+    {
+        skip("CreateProcessAsUser failed (%lu)\n", GetLastError());
+        goto cleanup;
+    }
+    for (;;)
+    {
+        Wait = MsgWaitForMultipleObjects(1, &Pi.hProcess, FALSE, 30000, QS_ALLINPUT);
+        if (Wait == WAIT_OBJECT_0 + 1)
+        {
+            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+                DispatchMessageW(&msg);
+            continue;
+        }
+        break;
+    }
+    ok(Wait == WAIT_OBJECT_0, "the child did not finish\n");
+    if (Wait != WAIT_OBJECT_0)
+        TerminateProcess(Pi.hProcess, 1);
+    GetExitCodeProcess(Pi.hProcess, &Code);
+    ok(Code == 0, "the child reported %lu failures\n", Code);
+    CloseHandle(Pi.hProcess);
+    CloseHandle(Pi.hThread);
+    Pump(200);
+
+    g_bRepaint = TRUE;
+    c = ScreenPixel(OUTSIDE_X, OUTSIDE_Y);
+    ok(c == ACOLOUR, "A after the child drew: %08lx, expected %08lx\n", c, ACOLOUR);
+
+    /* The first popup */
+    hwndP = ShowPopup(hwndA);
+    c = ScreenPixel(MARGIN_X, MARGIN_Y);
+    ok(c == ACOLOUR, "popup margin: %08lx, expected the window behind it, %08lx (window C is %08lx)\n", c, ACOLOUR, CCOLOUR);
+    c = ScreenPixel(MIDDLE_X, MIDDLE_Y);
+    ok(c == RGB(255, 255, 255), "popup middle: %08lx, expected white\n", c);
+    c = ScreenPixel(OUTSIDE_X, OUTSIDE_Y);
+    ok(c == ACOLOUR, "A outside the popup while it is shown: %08lx, expected %08lx\n", c, ACOLOUR);
+    if (hwndP)
+        DestroyWindow(hwndP);
+    Pump(300);
+    c = ScreenPixel(MARGIN_X, MARGIN_Y);
+    ok(c == ACOLOUR, "A where the popup was, after it was destroyed: %08lx, expected %08lx (window C is %08lx)\n", c, ACOLOUR, CCOLOUR);
+    c = ScreenPixel(MIDDLE_X, MIDDLE_Y);
+    ok(c == ACOLOUR, "A in the middle of where the popup was: %08lx, expected %08lx\n", c, ACOLOUR);
+
+    /* A second popup over the same place: the margin is the window again */
+    hwndP = ShowPopup(hwndA);
+    c = ScreenPixel(MARGIN_X, MARGIN_Y);
+    ok(c == ACOLOUR, "second popup margin: %08lx, expected %08lx (window C is %08lx)\n", c, ACOLOUR, CCOLOUR);
+    if (hwndP)
+        DestroyWindow(hwndP);
+    Pump(200);
+
+cleanup:
+    if (Low)
+        CloseHandle(Low);
+    if (hwndA)
+        DestroyWindow(hwndA);
+    if (hwndC)
+        DestroyWindow(hwndC);
+}
