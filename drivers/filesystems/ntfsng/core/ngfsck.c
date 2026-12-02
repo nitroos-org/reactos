@@ -960,11 +960,16 @@ static void ngf_reconnect(struct ngf *f, u64 no);
 /*
  * A duplicate name (ngf_dent_done): the same name of the same record in two entries of one directory.  The copy a lookup
  * reaches (the core's descent, as every reader that looks names up) is kept; the other one, in a leaf block marked in use, is
- * removed from that block (written through the core).  A copy in the index root or in a node entry is left (not repaired,
- * still not damage).  With @early, a copy whose name a lookup does not find yet (its record is an orphan, entered again
- * later) is left quietly for the run after the additions.
+ * removed from that block (written through the core).  In rounds: NGF_DUP_EARLY (before the additions: a copy whose name a
+ * lookup does not find yet, its record an orphan entered again later, waits), NGF_DUP_LEAVES (after them), NGF_DUP_NODES
+ * (once no copy is left in a leaf: a copy in a node entry whose subtree is an empty leaf is removed with ngf_drop_node_copy).
+ * A copy in the index root, or in a node entry whose subtree holds entries, is left (reported, still not damage).
  */
+#define NGF_DUP_EARLY	0
+#define NGF_DUP_LEAVES	1
+#define NGF_DUP_NODES	2
 static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip);
+static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_vcn, u32 skip_ofs);
 
 /*
  * Removes from directory @dni (locked by the caller) the entry with key @key that names exactly @mref (record and sequence
@@ -1001,7 +1006,7 @@ static int ngf_rm_key(struct inode *dvi, struct ntfs_inode *dni, const void *key
 	return err;
 }
 
-static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, bool early)
+static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, int round)
 {
 	struct ntfs_volume *vol = f->vol;
 	struct ngc_fsck_res *r = f->r;
@@ -1010,7 +1015,7 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, bool early)
 	struct ntfs_attr_search_ctx *ctx;
 	struct ntfs_index_context *icx;
 	struct file_name_attr *key = NULL;
-	u32 klen = 0;
+	u32 klen = 0, reach_ofs = 0;
 	s64 reach = -2;
 	int err = -ENOENT, done = 0;
 	/* The key: the record's $FILE_NAME in this directory with this hash. */
@@ -1049,11 +1054,14 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, bool early)
 	mutex_lock(&dni->mrec_lock);
 	/* Where a lookup finds it: the root (-1) or the VCN of a block. */
 	icx = ntfs_index_ctx_get(dni, I30, 4);
-	if (icx && !ntfs_index_lookup(key, klen, icx) && icx->entry->data.dir.indexed_file == d->mref)
+	if (icx && !ntfs_index_lookup(key, klen, icx) && icx->entry->data.dir.indexed_file == d->mref) {
 		reach = icx->is_in_root ? -1 : (s64)le64_to_cpu(icx->ib->index_block_vcn);
+		if (!icx->is_in_root)
+			reach_ofs = (u32)((u8 *)icx->entry - (u8 *)&icx->ib->index);
+	}
 	if (icx)
 		ntfs_index_ctx_put(icx);
-	if (reach == -2 && early) {
+	if (reach == -2 && round == NGF_DUP_EARLY) {
 		mutex_unlock(&dni->mrec_lock);
 		iput(dvi);
 		kfree(key);
@@ -1061,6 +1069,8 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, bool early)
 	}
 	if (reach != -2) {
 		err = ngf_scan_remove(dvi, dni, d->mref, d->h, reach);
+		if (!err && round == NGF_DUP_NODES)
+			err = ngf_drop_node_copy(dvi, dni, d->mref, d->h, reach, reach_ofs);
 		done = err != 0;
 		if (err > 0)
 			err = 0;
@@ -1070,8 +1080,8 @@ out:
 	if (dvi)
 		iput(dvi);
 	kfree(key);
-	if (early && !done)
-		return;	/* the key or the directory could not be read: the run after the additions tries again */
+	if (round != NGF_DUP_NODES && !done)
+		return;	/* not in a leaf (or not readable now): a later round tries again */
 	d->done = 1;
 	if (done && !err) {
 		r->dropped_dups++;
@@ -1083,6 +1093,99 @@ out:
 		printk(KERN_WARNING "CHECK (repair): directory %llu: duplicate name of record %llu left (in the root or a node)\n",
 		       d->dir, (unsigned long long)MREF_LE(d->mref));
 	}
+}
+
+/*
+ * The other copy of a duplicate name is a node entry: it carries a subtree, so a leaf scan does not remove it.  When the copies
+ * in leaves are gone, the subtree under a node copy a lookup does not reach can be what is left of a block that held nothing
+ * but moved names (another system that wrote into the directory split the untrimmed old block of a split cut short): one leaf
+ * with no entry.  Such a node entry is cut out of its block and its empty leaf is freed in the index $BITMAP; the entries
+ * around it keep their subtrees, and nothing a lookup reaches changes.  A copy in the index root, or one whose subtree still
+ * holds entries, is left.  The reached copy is at block VCN @skip_vcn (-1: the root), @skip_ofs bytes into its index header.
+ * 1 removed, 0 none, -EIO.
+ */
+static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_vcn, u32 skip_ofs)
+{
+	struct inode *ia, *bm = NULL;
+	u8 *buf = NULL, *cbuf = NULL, *bits = NULL;
+	u32 ibs = dni->itype.index.block_size;
+	u8 vbits = dni->itype.index.vcn_size_bits;
+	s64 size, pos, bsize;
+	int done = 0;
+	ia = ntfs_index_iget(dvi, I30, 4);
+	if (!IS_ERR(ia))
+		bm = ntfs_attr_iget(dvi, AT_BITMAP, I30, 4);
+	if (IS_ERR(ia) || IS_ERR_OR_NULL(bm) || ibs < NTFS_BLOCK_SIZE || ibs > 65536)
+		goto out;
+	size = i_size_read(ia);
+	bsize = i_size_read(bm);
+	buf = kvmalloc(ibs, GFP_KERNEL);
+	cbuf = kvmalloc(ibs, GFP_KERNEL);
+	bits = bsize > 0 && bsize <= 65536 ? kvmalloc(bsize, GFP_KERNEL) : NULL;
+	if (!buf || !cbuf || !bits || ntfs_inode_attr_pread(bm, 0, bsize, bits) != bsize)
+		goto out;
+	for (pos = 0; pos + ibs <= size && !done; pos += ibs) {
+		struct index_block *ib = (struct index_block *)buf;
+		struct index_header *ih = &ib->index;
+		u32 ofs, end;
+		if ((u64)(pos / ibs) >= (u64)bsize * 8 || !tbit(bits, (u64)(pos / ibs)))
+			continue;
+		if (ntfs_inode_attr_pread(ia, pos, ibs, buf) != ibs || !ntfs_is_indx_record(ib->magic) ||
+		    post_read_mst_fixup((struct ntfs_record *)ib, ibs) || !(ih->flags & INDEX_NODE))
+			continue;
+		ofs = le32_to_cpu(ih->entries_offset);
+		end = le32_to_cpu(ih->index_length);
+		if (end > ibs - offsetof(struct index_block, index) || ofs > end)
+			continue;
+		while (ofs + sizeof(struct index_entry_header) <= end) {
+			struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
+			u32 len = le16_to_cpu(ie->length), kl = le16_to_cpu(ie->key_length);
+			struct index_block *cb = (struct index_block *)cbuf;
+			struct index_entry *ce;
+			s64 cvcn, cpos;
+			u64 cbn;
+			if (len < sizeof(struct index_entry_header) + 8 || ofs + len > end || (ie->flags & INDEX_ENTRY_END))
+				break;
+			if (!(ie->flags & INDEX_ENTRY_NODE) || ie->data.dir.indexed_file != mref ||
+			    ((s64)le64_to_cpu(ib->index_block_vcn) == skip_vcn && ofs == skip_ofs) ||
+			    kl < sizeof(struct file_name_attr) || kl > len - sizeof(struct index_entry_header) - 8 ||
+			    kl < sizeof(struct file_name_attr) + 2u * ie->key.file_name.file_name_length ||
+			    ngf_fnhash(&ie->key.file_name) != h) {
+				ofs += len;
+				continue;
+			}
+			/* Its subtree: one leaf block in use whose first entry is the end entry. */
+			cvcn = (s64)le64_to_cpu(*(__le64 *)((u8 *)ie + len - 8));
+			cpos = cvcn << vbits;
+			cbn = (u64)(cpos / ibs);
+			if (cvcn < 0 || cpos % ibs || cpos + ibs > size || cbn >= (u64)bsize * 8 || !tbit(bits, cbn) ||
+			    ntfs_inode_attr_pread(ia, cpos, ibs, cbuf) != ibs || !ntfs_is_indx_record(cb->magic) ||
+			    post_read_mst_fixup((struct ntfs_record *)cb, ibs) || (cb->index.flags & INDEX_NODE) ||
+			    le32_to_cpu(cb->index.entries_offset) + sizeof(struct index_entry_header) > le32_to_cpu(cb->index.index_length))
+				break;
+			ce = (struct index_entry *)((u8 *)&cb->index + le32_to_cpu(cb->index.entries_offset));
+			if (!(ce->flags & INDEX_ENTRY_END))
+				break;
+			memmove(ie, (u8 *)ie + len, end - ofs - len);
+			ih->index_length = cpu_to_le32(end - len);
+			if (pre_write_mst_fixup((struct ntfs_record *)ib, ibs) || ntfs_inode_attr_pwrite(ia, pos, ibs, buf, false) != ibs) {
+				done = -EIO;
+				break;
+			}
+			bits[cbn >> 3] &= (u8)~(1u << (cbn & 7));
+			done = ntfs_inode_attr_pwrite(bm, (s64)(cbn >> 3), 1, &bits[cbn >> 3], false) == 1 ? 1 : -EIO;
+			break;
+		}
+	}
+out:
+	if (!IS_ERR_OR_NULL(bm))
+		iput(bm);
+	if (!IS_ERR_OR_NULL(ia))
+		iput(ia);
+	kvfree(buf);
+	kvfree(cbuf);
+	kvfree(bits);
+	return done;
 }
 
 /*
@@ -1230,7 +1333,7 @@ static void ngf_drop_stale(struct ngf *f)
 	 * holds names out of key order (the old block of a split cut short): its split would carry such a copy up into a node.
 	 */
 	for (i = 0; i < f->ndups && !r->repair_errors; i++)
-		ngf_drop_dup(f, &f->dups[i], true);
+		ngf_drop_dup(f, &f->dups[i], NGF_DUP_EARLY);
 	for (i = 0; i < f->nlostib && !r->repair_errors; i++)
 		ngf_replace_iblock(f, f->lostib[i][0], f->lostib[i][1]);
 	for (i = 0; i < f->norph && !r->repair_errors; i++)
@@ -1274,7 +1377,10 @@ static void ngf_drop_stale(struct ngf *f)
 	 */
 	for (i = 0; i < f->ndups && !r->repair_errors; i++)
 		if (!f->dups[i].done)
-			ngf_drop_dup(f, &f->dups[i], false);
+			ngf_drop_dup(f, &f->dups[i], NGF_DUP_LEAVES);
+	for (i = 0; i < f->ndups && !r->repair_errors; i++)
+		if (!f->dups[i].done)
+			ngf_drop_dup(f, &f->dups[i], NGF_DUP_NODES);
 }
 
 /*
