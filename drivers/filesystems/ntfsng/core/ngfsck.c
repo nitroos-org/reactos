@@ -94,7 +94,7 @@ struct ngf {
 	unsigned int nrbd;
 	bool rbd_lost;
 	/* Attribute lists (ngf_alists): extension records (base, record), base records with a list, the lists that do not match. */
-	struct ngf_ext { u64 base, no; } *ext;
+	struct ngf_ext { u64 base, no; u16 bseq; u16 pad[3]; } *ext;	/* bseq: the base's sequence number the extension names */
 	unsigned int next, maxext;
 	u64 *alb;
 	unsigned int nalb, maxalb;
@@ -532,8 +532,8 @@ static int ngf_write_rl(struct ngf *f, struct runlist_element *rl, u64 off, u8 *
 		int err;
 		while (rl && rl->length && rl->vcn + rl->length <= vcn)
 			rl++;
-		if (!rl || !rl->length || rl->vcn > vcn || rl->lcn < 0)
-			return -EINVAL;
+		if (!rl || !rl->length || rl->vcn > vcn || rl->lcn < 0 || rl->lcn + rl->length > vol->nr_clusters)
+			return -EINVAL;	/* a hole, or a run outside the volume: nothing is written */
 		run_end = (u64)(rl->vcn + rl->length) << vol->cluster_size_bits;
 		n = min_t(u64, run_end, end) - pos;
 		err = kshim_dev_rw(f->b, 1, ((u64)rl->lcn << vol->cluster_size_bits) +
@@ -2888,6 +2888,7 @@ static void ngf_alist_note(struct ngf *f, u64 no, struct mft_record *m)
 			return;
 		}
 		f->ext[f->next].base = MREF_LE(m->base_mft_record);
+		f->ext[f->next].bseq = MSEQNO_LE(m->base_mft_record);
 		f->ext[f->next++].no = no;
 		return;
 	}
@@ -2905,6 +2906,27 @@ static void ngf_alist_note(struct ngf *f, u64 no, struct mft_record *m)
 			return;
 		}
 		ofs += alen;
+	}
+}
+
+/*
+ * After pass 1, when the sequence number of every record in use is known (pass 1 gives it to those pass 0 skipped): the
+ * extension records whose base is not in use or is in use with another sequence number (see orphan_exts).
+ */
+static void ngf_orphan_exts(struct ngf *f)
+{
+	unsigned int i;
+	for (i = 0; i < f->next; i++) {
+		u64 base = f->ext[i].base, no = f->ext[i].no;
+		u16 bs = f->ext[i].bseq ? f->ext[i].bseq : 0xffff;
+		if (base < f->nrec && f->seq[base] && bs == f->seq[base])
+			continue;
+		ngf_fatal(f, "record %llu: extension of free record %llu", no, base);
+		f->r->orphan_exts++;
+		if (ngf_grow((void **)&f->oext, &f->maxoext, f->noext, sizeof(u64), NGF_MAX_STALE))
+			f->oext[f->noext++] = no;
+		else
+			f->oext_lost = true;
 	}
 }
 
@@ -2926,9 +2948,11 @@ static int ngf_rec_read(struct ngf *f, u64 no, u8 *buf)
 	err = ngf_read_rl(f, mni->runlist.rl, no * rs, buf, rs);
 	up_read(&mni->runlist.lock);
 	if (err)
-		return err;
-	if (!ntfs_is_file_record(((struct mft_record *)buf)->magic) || post_read_mst_fixup((struct ntfs_record *)buf, rs))
-		return -EIO;
+		return err < 0 ? err : -EIO;
+	if (!ntfs_is_file_record(((struct mft_record *)buf)->magic))
+		return -ENOENT;		/* not a FILE record (never written, or a record slot of nothing) */
+	if (post_read_mst_fixup((struct ntfs_record *)buf, rs))
+		return -EIO;		/* a FILE record that cannot be read: not judged */
 	return 0;
 }
 
@@ -3048,10 +3072,16 @@ static int ngf_al_expected(struct ngf *f, u64 no, struct mft_record *base, u8 *x
 	for (i = lo; n >= 0 && i < f->next && f->ext[i].base == no; i++) {
 		struct mft_record *m = (struct mft_record *)(xb + (size_t)nx * rs);
 		u64 x = f->ext[i].no;
+		int rerr;
 		if (nx >= NGF_AL_MAXEXT)
 			return -1;
-		if (x >= f->nrec || !f->seq[x] || ngf_rec_read(f, x, (u8 *)m) || !(m->flags & MFT_RECORD_IN_USE) ||
-		    MREF_LE(m->base_mft_record) != no || MSEQNO_LE(m->base_mft_record) != seq)
+		if (x >= f->nrec || !f->seq[x])
+			continue;	/* not in use: not an extension of this base record (any more) */
+		rerr = ngf_rec_read(f, x, (u8 *)m);
+		if (rerr && rerr != -ENOENT)
+			return -1;	/* a record that cannot be read now is not judged absent: the list is not judged */
+		if (rerr || !(m->flags & MFT_RECORD_IN_USE) || MREF_LE(m->base_mft_record) != no ||
+		    MSEQNO_LE(m->base_mft_record) != seq)
 			continue;	/* not an extension of this base record (any more) */
 		n = ngf_ale_rec(m, rs, MK_MREF(x, le16_to_cpu(m->sequence_number)), e, n, NGF_AL_MAXENT);
 		nx++;
@@ -3091,7 +3121,13 @@ static int ngf_al_short(struct ngf *f, struct ngf_ale *e, int n, u8 *base, u32 r
 				u64 alloc = le64_to_cpu(first->data.non_resident.allocated_size);
 				u64 have = (u64)next << f->vol->cluster_size_bits;
 				if (have < alloc) {
-					if ((u8 *)first < base || (u8 *)first >= base + rs ||
+					/*
+					 * Cut only a directory's index allocation: what it held comes back from the file records (the
+					 * names repair, the rebuild), nothing of a file is in it.  A file's data or any other attribute
+					 * is never shortened: its data may still be on the medium (reported, the volume stays read-only).
+					 */
+					if (e[k].type != le32_to_cpu(AT_INDEX_ALLOCATION) ||
+					    (u8 *)first < base || (u8 *)first >= base + rs ||
 					    (first->flags & (ATTR_COMPRESSION_MASK | ATTR_IS_SPARSE)))
 						return -1;
 					if (!res)
@@ -3185,6 +3221,23 @@ static void ngf_alists(struct ngf *f)
 			ngf_fatal(f, "record %llu: its attribute list does not match its records", no);
 		else
 			ngf_fatal(f, "record %llu: an attribute's extents end before its allocation (an extent record was lost)", no);
+		/*
+		 * A security descriptor the list names and no record holds (its extension record was lost): it cannot come back.
+		 * Without a descriptor of its own the file is answered with its $Secure entry if its standard information names one,
+		 * else as owned by the administrators with only SYSTEM and the administrators allowed (the NT layer's default): never
+		 * more open than before.
+		 */
+		if (nl > 0) {
+			int a2, b2;
+			bool listed = false, held = false;
+			for (a2 = 0; a2 < nl; a2++)
+				listed |= e[NGF_AL_MAXENT + a2].type == le32_to_cpu(AT_SECURITY_DESCRIPTOR);
+			for (b2 = 0; b2 < nx; b2++)
+				held |= e[b2].type == le32_to_cpu(AT_SECURITY_DESCRIPTOR);
+			if (listed && !held)
+				printk(KERN_WARNING "CHECK: record %llu: its security descriptor was in an extension record that was lost: after the repair the file is answered with its $Secure entry, or as SYSTEM and administrators only\n",
+				       no);
+		}
 		f->r->bad_alists++;
 		/* Listed even without a repair: the walk keeps the core away from such a directory (ngf_dir). */
 		if (ngf_grow((void **)&f->badal, &f->maxbadal, f->nbadal, sizeof(u64), NGF_MAX_STALE))
@@ -3282,11 +3335,38 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 		 */
 		struct attr_record *a = (struct attr_record *)(rec + aofs);
 		size_t cnt = 0;
-		struct runlist_element *rl = ntfs_mapping_pairs_decompress(vol, a, NULL, &cnt);
+		struct runlist_element *rl = ntfs_mapping_pairs_decompress(vol, a, NULL, &cnt), *x;
 		u64 asz = le64_to_cpu(a->data.non_resident.allocated_size);
 		u32 wlen = (vlen + vol->cluster_size - 1) & ~(vol->cluster_size - 1);
-		u8 *w = !IS_ERR(rl) && vlen <= asz && wlen <= asz ? kvzalloc(wlen, GFP_KERNEL) : NULL;
+		s64 wcl = wlen >> vol->cluster_size_bits;
+		bool safe = !IS_ERR(rl) && vlen <= asz && wlen <= asz && f->ref && !r->clusters_skipped;
+		u8 *w;
 		int werr = -EIO;
+		/*
+		 * The clusters written are the ones the list's own runs name: only when the cluster map was checked (a cluster two
+		 * records name is damage that keeps the repair off), each run inside the volume, and every cluster written referenced
+		 * - by this list alone, then.  Otherwise the list is written resident if the record has room, or not at all.
+		 */
+		for (x = safe ? rl : NULL; x && x->length && x->vcn < wcl; x++) {
+			s64 c;
+			if (x->lcn < 0 || x->lcn + x->length > vol->nr_clusters) {
+				safe = false;
+				break;
+			}
+			for (c = x->lcn; c < x->lcn + x->length && x->vcn + (c - x->lcn) < wcl; c++)
+				if (!tbit(f->ref, (u64)c)) {
+					safe = false;
+					break;
+				}
+			if (!safe)
+				break;
+		}
+		if (!safe) {
+			if (!IS_ERR(rl))
+				kvfree(rl);
+			goto resident;
+		}
+		w = kvzalloc(wlen, GFP_KERNEL);
 		if (w) {
 			memcpy(w, val, vlen);
 			werr = ngf_write_rl(f, rl, 0, w, wlen);
@@ -3307,6 +3387,7 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 		a->data.non_resident.initialized_size = cpu_to_le64(vlen);
 		goto write;
 	}
+resident:
 	nalen = (0x18 + vlen + 7) & ~7u;	/* a resident attribute header is 0x18 bytes, its value after it */
 	if (used - alen + nalen > le32_to_cpu(m->bytes_allocated))
 		goto unlock;	/* no room: left (reported) */
@@ -3373,6 +3454,26 @@ static void ngf_ext_free(struct ngf *f, u64 no)
 	memcpy(rec, addr + NTFS_MFT_NR_TO_POFS(vol, no), rs);
 	if (ntfs_is_file_record(m->magic) && !post_read_mst_fixup((struct ntfs_record *)rec, rs) &&
 	    (m->flags & MFT_RECORD_IN_USE) && MREF_LE(m->base_mft_record)) {
+		/* The base it names, read again: in use with that sequence number, and not itself an extension, means it is live. */
+		u64 base = MREF_LE(m->base_mft_record);
+		u16 bseq = MSEQNO_LE(m->base_mft_record);
+		u8 *b = kvmalloc(rs, GFP_KERNEL);
+		struct mft_record *bm = (struct mft_record *)b;
+		bool live = !b || base >= f->nrec;
+		if (b && base < f->nrec) {
+			int e = ngf_rec_read(f, base, b);
+			if (e && e != -ENOENT)
+				live = true;	/* unreadable now: not judged, left */
+			else if (!e && (bm->flags & MFT_RECORD_IN_USE) && !MREF_LE(bm->base_mft_record) &&
+				 (!bseq || le16_to_cpu(bm->sequence_number) == bseq))
+				live = true;
+		}
+		kvfree(b);
+		if (live) {
+			printk(KERN_ERR "CHECK (repair): record %llu: its base record %llu is in use (or could not be read): left alone\n",
+			       no, base);
+			goto unlock;
+		}
 		m->flags &= ~MFT_RECORD_IN_USE;
 		/* A free record names no base: the $MFT writeback skips an extension record whose base it has not loaded. */
 		m->base_mft_record = 0;
@@ -3382,6 +3483,7 @@ static void ngf_ext_free(struct ngf *f, u64 no)
 			done = 1;
 		}
 	}
+unlock:
 	kunmap_local(addr);
 	folio_unlock(folio);
 	folio_put(folio);
@@ -4070,8 +4172,10 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 		 * Attribute lists against the records they describe, before the directory pass: a directory with an attribute
 		 * list is walked through the core, which must not meet a list that names records it cannot follow.
 		 */
-		if (pass == 2 && r->fatal <= 1000)
+		if (pass == 2 && r->fatal <= 1000) {
+			ngf_orphan_exts(&f);
 			ngf_alists(&f);
+		}
 		for (i = 0; i < f.nrec; i += NGF_CHUNK / rs) {
 			u64 n = min_t(u64, NGF_CHUNK / rs, f.nrec - i), k;
 			/* Passes 0 and 2 need only chunks with records marked in use; pass 1 reads everything. */
@@ -4143,15 +4247,13 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 					if (MREF_LE(m->base_mft_record)) {
 						u64 base = MREF_LE(m->base_mft_record);
 						r->ext_records++;
-						if (base >= f.nrec || !f.seq[base] ||
-						    (MSEQNO_LE(m->base_mft_record) ? MSEQNO_LE(m->base_mft_record) : 0xffff) != f.seq[base]) {
+						/*
+						 * Whether its base is in use is judged after pass 1 (ngf_orphan_exts): a base in a chunk whose
+						 * $MFT:$BITMAP bits are all clear gets its sequence number only when pass 1 reaches it, and an
+						 * extension can come first.  An extension pass 1 could not validate is judged here as before.
+						 */
+						if (!tbit(f.ok, no) && (base >= f.nrec || !f.seq[base]))
 							ngf_fatal(&f, "record %llu: extension of free record %llu", no, base);
-							r->orphan_exts++;
-							if (ngf_grow((void **)&f.oext, &f.maxoext, f.noext, sizeof(u64), NGF_MAX_STALE))
-								f.oext[f.noext++] = no;
-							else
-								f.oext_lost = true;
-						}
 					}
 					continue;
 				}
