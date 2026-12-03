@@ -3038,13 +3038,12 @@ static void ngf_orphan_exts(struct ngf *f)
 		if (base < f->nrec && f->seq[base] && bs == f->seq[base]) {
 			/* A base in use: the extension is the file's only if its list names it (ngf_ext_listing). */
 			if (f->ext[i].st == NGF_EXT_UNDECIDED) {
-				ngf_fatal(f, "record %llu: extension of record %llu, whose attribute list does not name it, holds an "
-					  "attribute the list knows nowhere: not freed", no, base);
+				ngf_fatal(f, "record %llu: extension of record %llu, not in its list, holds what the list has nowhere: not freed",
+					  no, base);
 				continue;
 			}
 			if (f->ext[i].st == NGF_EXT_NAME) {
-				ngf_fatal(f, "record %llu: the attribute list of record %llu cannot be read and this extension holds a name: "
-					  "not decided whether it is the file's", no, base);
+				ngf_fatal(f, "record %llu: holds a name, and the list of its base %llu cannot be read: not decided", no, base);
 				continue;
 			}
 			if (f->ext[i].st != NGF_EXT_UNLISTED)
@@ -3628,8 +3627,8 @@ static void ngf_alists(struct ngf *f)
 			 * covers (past the size of anything but an index allocation, a gap, short in an attribute that is not an
 			 * index allocation): reported, nothing written; the core stays away from it (badal).
 			 */
-			ngf_fatal(f, "record %llu: an attribute's extents do not match its allocation (not an index allocation cut short "
-				  "or mapped past its size): not repaired", no);
+			ngf_fatal(f, "record %llu: an attribute's extents do not match its size (not an index allocation): not repaired",
+				  no);
 			if (ngf_grow((void **)&f->badal, &f->maxbadal, f->nbadal, sizeof(u64), NGF_MAX_STALE))
 				f->badal[f->nbadal++] = no;
 			else
