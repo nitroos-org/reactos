@@ -1112,7 +1112,12 @@ UDFLoadExtInfo(
         FExtInfo->Length = ((PEXTENDED_FILE_ENTRY)fe)->informationLength;
     }
     UDFPrint(("  FExtInfo->Length %x\n", FExtInfo->Length));
-    ASSERT(FExtInfo->Length <= UDFGetExtentLength(FExtInfo->Mapping));
+    // The recorded length may exceed the mapped extents on a damaged medium:
+    // not asserted here; a directory is refused when it is indexed, the data
+    // of a file is read only through its mapping.
+    if(FExtInfo->Length > UDFGetExtentLength(FExtInfo->Mapping)) {
+        UDFPrint(("  information length beyond the mapped extents\n"));
+    }
     FExtInfo->Modified = FALSE;
 
     return STATUS_SUCCESS;

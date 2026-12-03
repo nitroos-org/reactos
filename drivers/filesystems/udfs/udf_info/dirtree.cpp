@@ -515,6 +515,7 @@ UDFIndexDirectory(
     uint32 Offset = 0;
 //    uint32 prevOffset = 0;
     uint_di Count = 0;
+    uint_di MaxCount;
     OSSTATUS status;
     int8* buff;
     PEXTENT_INFO ExtInfo;  // Extent array for directory
@@ -528,11 +529,16 @@ UDFIndexDirectory(
     ExtInfo = &(FileInfo->Dloc->DataLoc);
     FileInfo->Dloc->DirIndex = NULL;
     UDFPrint(("UDF: scaning directory\n"));
-    // allocate buffer for the whole directory
-    ASSERT((uint32)(ExtInfo->Length));
-    if(!ExtInfo->Length)
+    // The directory (its information length) lies inside the extents mapped
+    // for it, and is not larger than UDF_MAX_DIRECTORY_SIZE.
+    if(!ExtInfo->Length ||
+       ExtInfo->Length > UDF_MAX_DIRECTORY_SIZE ||
+       (uint64)(ExtInfo->Offset) + ExtInfo->Length > (uint64)UDFGetExtentLength(ExtInfo->Mapping)) {
+        UDFPrint(("UDF: bad directory length %I64x\n", ExtInfo->Length));
         return STATUS_FILE_CORRUPT_ERROR;
-    buff = (int8*)DbgAllocatePool(PagedPool, (uint32)(ExtInfo->Length));
+    }
+    // allocate buffer for the whole directory
+    buff = (int8*)DbgAllocatePool(PagedPool, (SIZE_T)(ExtInfo->Length));
     if(!buff)
         return STATUS_INSUFFICIENT_RESOURCES;
 
@@ -540,6 +546,8 @@ UDFIndexDirectory(
 
     // read FileIdents
     status = UDFReadExtent(Vcb, ExtInfo, 0, (uint32)(ExtInfo->Length), FALSE, buff, &ReadBytes);
+    if(OS_SUCCESS(status) && ReadBytes != (SIZE_T)(ExtInfo->Length))
+        status = STATUS_FILE_CORRUPT_ERROR;
     if(!OS_SUCCESS(status)) {
         DbgFreePool(buff);
         return status;
@@ -550,6 +558,9 @@ UDFIndexDirectory(
 //    prevOffset = 0;
     while(Offset<ExtInfo->Length) {
         DirPrint(("  Offset %x\n", Offset));
+        // a descriptor header is read only when it lies inside the directory
+        if(ExtInfo->Length - Offset < (int64)sizeof(FILE_IDENT_DESC))
+            break;
         if(!FileId->descTag.tagIdent) {
             DirPrint(("  term item\n"));
             break;
@@ -599,6 +610,7 @@ UDFIndexDirectory(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    MaxCount = Count;
     Offset = Count = 0;
     hDirNdx->DIFlags |= (ExtInfo->Offset ? UDF_DI_FLAG_INIT_IN_ICB : 0);
     // add entry pointing to the directory itself
@@ -629,7 +641,11 @@ UDFIndexDirectory(
     FileId = (PFILE_IDENT_DESC)buff;
     status = STATUS_SUCCESS;
 //    prevOffset = 0;
-    while((Offset<ExtInfo->Length) && FileId->descTag.tagIdent) {
+    // the same descriptors as counted above, and no more than the index holds
+    while((Offset<ExtInfo->Length) &&
+          (ExtInfo->Length - Offset >= (int64)sizeof(FILE_IDENT_DESC)) &&
+          (Count <= MaxCount) &&
+          FileId->descTag.tagIdent) {
         // add new entry to index list
         if(FileId->descTag.tagIdent != TID_FILE_IDENT_DESC) {
             UDFPrint(("  Invalid tagIdent %x (expected %x) offst %x\n", FileId->descTag.tagIdent, TID_FILE_IDENT_DESC, Offset));
