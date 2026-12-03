@@ -1276,6 +1276,19 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 					sbit(f->ow_um, bn);
 					ngf_unmarked_iblock(f, dir, bn);
 				}
+				if (!inuse && e) {
+					/*
+					 * A block of the allocation that a node entry on a lookup's path points at, its bit clear, and not
+					 * an index block of this place (no INDX magic, a torn update sequence, another VCN): a lookup or an
+					 * insert that descends there fails in the core.  A lost block: marked in use, then written again as
+					 * an empty leaf (its names come back from their records; the empty leaf is cut in the next run).
+					 */
+					ngf_fatal(f, "directory %llu: index block at %llu, the subtree of a node entry, is not an index block (bit clear)",
+						  dir, (unsigned long long)(bn * rd->ibs));
+					ngf_lost_iblock(f, dir, bn * rd->ibs);
+					ngf_unmarked_iblock(f, dir, bn);
+					sbit(f->ow_rb, bn);
+				}
 				if (inuse || !e) {
 					struct index_header *ch = &((struct index_block *)buf)->index;
 					sbit(f->ow_rb, bn);
