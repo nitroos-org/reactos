@@ -86,7 +86,8 @@ struct ngf {
 	u64 (*umib)[2];		/* with NGC_FSCK_DROP_STALE: unmarked index blocks (directory, block number) */
 	unsigned int numib;
 	bool umib_lost;
-	u64 (*outn)[2];		/* with NGC_FSCK_DROP_STALE: node blocks with subtrees outside the allocation (directory, block) */
+	u64 (*outn)[2];		/* with NGC_FSCK_DROP_STALE: nodes with subtrees outside the allocation or empty leaves (directory,
+				   block or -1: the root) */
 	unsigned int noutn;
 	bool outn_lost;
 	/*
@@ -277,11 +278,12 @@ static void ngf_unmarked_iblock(struct ngf *f, u64 dir, u64 bn)
 
 static void ngf_fatal(struct ngf *f, const char *fmt, ...);
 
-/* A node entry of block @node whose subtree (VCN @vcn) is outside the allocation (see outside_subtrees): damage, recorded. */
-static void ngf_outside(struct ngf *f, u64 dir, u64 node, s64 vcn)
+/*
+ * Node @node (a block number, or -1: the index root) of directory @dir, recorded to be rewritten without its subtrees outside
+ * the allocation and its empty leaves (ngf_cut_node).
+ */
+static void ngf_node_rec(struct ngf *f, u64 dir, u64 node)
 {
-	ngf_fatal(f, "directory %llu: node block %llu points at index block VCN %lld, outside the index allocation", dir, node, vcn);
-	f->r->outside_subtrees++;
 	if (!(f->fix & NGC_FSCK_DROP_STALE))
 		return;
 	if (f->noutn && f->outn[f->noutn - 1][0] == dir && f->outn[f->noutn - 1][1] == node)
@@ -292,6 +294,23 @@ static void ngf_outside(struct ngf *f, u64 dir, u64 node, s64 vcn)
 	}
 	f->outn[f->noutn][0] = dir;
 	f->outn[f->noutn++][1] = node;
+}
+
+/* A node entry of block @node whose subtree (VCN @vcn) is outside the allocation (see outside_subtrees): damage, recorded. */
+static void ngf_outside(struct ngf *f, u64 dir, u64 node, s64 vcn)
+{
+	ngf_fatal(f, "directory %llu: node block %llu points at index block VCN %lld, outside the index allocation", dir, node, vcn);
+	f->r->outside_subtrees++;
+	ngf_node_rec(f, dir, node);
+}
+
+/* Block @bn, a leaf with no entry, is the subtree of an entry of node @node (-1: the root): see empty_leaves.  Recorded. */
+static void ngf_empty_leaf(struct ngf *f, u64 dir, s64 node, u64 bn)
+{
+	f->r->empty_leaves++;
+	if (f->r->empty_leaves <= NGF_MAX_REPORT)
+		printk(KERN_WARNING "CHECK (empty leaf): directory %llu: index block %llu is a leaf with no entry\n", dir, bn);
+	ngf_node_rec(f, dir, (u64)node);
 }
 
 /* Hash of what an index entry and the $FILE_NAME it copies have in common: parent reference, namespace, the name. */
@@ -1194,7 +1213,13 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 					ngf_unmarked_iblock(f, dir, bn);
 				}
 				if (inuse || !e) {
+					struct index_header *ch = &((struct index_block *)buf)->index;
 					sbit(f->ow_rb, bn);
+					if (!e && !(ch->flags & INDEX_NODE) &&
+					    le32_to_cpu(ch->entries_offset) + sizeof(struct index_entry_header) <= le32_to_cpu(ch->index_length) &&
+					    le32_to_cpu(ch->index_length) <= rd->ibs - offsetof(struct index_block, index) &&
+					    (((struct index_entry *)((u8 *)ch + le32_to_cpu(ch->entries_offset)))->flags & INDEX_ENTRY_END))
+						ngf_empty_leaf(f, dir, node, bn);
 					if (!e && !ngf_ow_node(f, rd, dir, &((struct index_block *)buf)->index,
 							       rd->ibs - offsetof(struct index_block, index), (s64)bn, clo, chi, nsib,
 							       depth + 1))
@@ -2468,50 +2493,104 @@ static bool ngf_readd_keep(struct ngf_stale **ra, unsigned int *nra, u64 dir, co
 	return true;
 }
 
+/* Whether the block at VCN @vcn (inside the allocation, in use) is a leaf with no entry; its block number in @bnp. */
+static bool ngf_leaf_empty(struct inode *ia, const u8 *bits, s64 bsize, s64 size, u32 ibs, u8 vbits, s64 vcn, u8 *cbuf, u64 *bnp)
+{
+	struct index_header *h = &((struct index_block *)cbuf)->index;
+	s64 pos = vcn << vbits;
+	u64 bn;
+	if (vcn < 0 || pos % ibs || pos + (s64)ibs > size)
+		return false;
+	bn = (u64)(pos / ibs);
+	if (bn >= (u64)bsize * 8 || !tbit(bits, bn) || ntfs_inode_attr_pread(ia, pos, ibs, cbuf) != ibs ||
+	    !ntfs_is_indx_record(((struct index_block *)cbuf)->magic) || post_read_mst_fixup((struct ntfs_record *)cbuf, ibs) ||
+	    (h->flags & INDEX_NODE) || le32_to_cpu(h->index_length) > ibs - offsetof(struct index_block, index) ||
+	    le32_to_cpu(h->entries_offset) + sizeof(struct index_entry_header) > le32_to_cpu(h->index_length))
+		return false;
+	*bnp = bn;
+	return !!(((struct index_entry *)((u8 *)h + le32_to_cpu(h->entries_offset)))->flags & INDEX_ENTRY_END);
+}
+
 /*
- * Rewrites node block @bn of directory @dir without its subtrees outside the allocation (see outside_subtrees): an entry whose
- * subtree is outside goes; when the end entry's is, the last entry kept before it goes and the end entry takes its subtree.
- * The keys stay in order and every subtree left is one a lookup reached before; a lookup for a key whose subtree went descends
- * into the next subtree, a range that holds no key below it.  The names that went and name a record in use by that name are
- * kept in @ra to be entered again once every such node is rewritten (an entry going in must not descend outside).  Through the
- * core's index allocation, as any index write.  A node with no entry to give the end entry a subtree is left (repair error).
+ * Rewrites node @node of directory @dir (a block number, or -1: the index root) without its subtrees outside the allocation
+ * (see outside_subtrees) and its empty leaves (see empty_leaves): an entry whose subtree is one of them goes; when the end
+ * entry's is, the last entry kept before it goes and the end entry takes its subtree (in the root with no entry left, the end
+ * entry becomes a leaf's: the index is empty).  The keys stay in order and every subtree left is one a lookup reached before;
+ * a lookup for a key whose subtree went descends into the next subtree, a range that holds no key below it.  The names that
+ * went and name a record in use by that name are kept in @ra to be entered again once every such node is rewritten (an entry
+ * going in must not descend outside).  The empty leaves cut out are freed in the index $BITMAP.  Through the core, as any
+ * index write.  A block node with no entry to give the end entry a subtree is left (a repair error if the subtree is outside;
+ * an empty leaf under it is reported and left).
  */
-static void ngf_cut_outside(struct ngf *f, u64 dir, u64 bn, struct ngf_stale **ra, unsigned int *nra)
+static void ngf_cut_node(struct ngf *f, u64 dir, u64 node, struct ngf_stale **ra, unsigned int *nra)
 {
 	struct ngc_fsck_res *r = f->r;
-	struct inode *vi = ntfs_iget(f->vol->sb, dir), *ia;
+	struct inode *vi = ntfs_iget(f->vol->sb, dir), *ia = NULL, *bm = NULL;
 	struct ntfs_inode *ni;
-	struct index_block *ib;
+	struct ntfs_attr_search_ctx *ctx = NULL;
 	struct index_header *ih, *oh;
-	u8 *buf = NULL, *out = NULL, vbits;
-	u32 ibs, ofs, end, o, lastk = 0, ncut = 0;
-	s64 size;
-	int done = 0;
+	u8 *buf = NULL, *out = NULL, *cbuf = NULL, *bits = NULL, vbits;
+	u32 ibs, ofs, end, o, lastk = 0, ncut = 0, nout = 0, vlen = 0, room;
+	u64 fb[64], cbn;
+	int nfb = 0, done = 0;
+	s64 size, bsize;
+	bool root = node == ~0ULL, leafify = false;
 	if (IS_ERR(vi)) {
 		r->repair_errors++;
 		return;
 	}
 	ni = NTFS_I(vi);
 	mutex_lock(&ni->mrec_lock);
-	ia = ntfs_index_iget(vi, I30, 4);
 	ibs = ni->itype.index.block_size;
 	vbits = ni->itype.index.vcn_size_bits;
-	if (IS_ERR(ia) || ibs < NTFS_BLOCK_SIZE || ibs > 65536)
+	ia = ntfs_index_iget(vi, I30, 4);
+	if (IS_ERR(ia)) {
+		ia = NULL;
+		goto out;
+	}
+	bm = ntfs_attr_iget(vi, AT_BITMAP, I30, 4);
+	if (IS_ERR_OR_NULL(bm)) {
+		bm = NULL;
+		goto out;
+	}
+	if (ibs < NTFS_BLOCK_SIZE || ibs > 65536)
 		goto out;
 	size = i_size_read(ia);
-	buf = kvmalloc(ibs, GFP_KERNEL);
-	out = kvmalloc(ibs, GFP_KERNEL);
-	ib = (struct index_block *)buf;
-	if (!buf || !out || (s64)((bn + 1) * ibs) > size || ntfs_inode_attr_pread(ia, (s64)(bn * ibs), ibs, buf) != ibs ||
-	    !ntfs_is_indx_record(ib->magic) || post_read_mst_fixup((struct ntfs_record *)ib, ibs))
+	bsize = i_size_read(bm);
+	buf = kvmalloc(65536, GFP_KERNEL);
+	out = kvmalloc(65536, GFP_KERNEL);
+	cbuf = kvmalloc(ibs, GFP_KERNEL);
+	bits = bsize > 0 && bsize <= 65536 ? kvmalloc(bsize, GFP_KERNEL) : NULL;
+	if (!buf || !out || !cbuf || !bits || ntfs_inode_attr_pread(bm, 0, bsize, bits) != bsize)
 		goto out;
-	ih = &ib->index;
+	if (root) {
+		ctx = ntfs_attr_get_search_ctx(ni, NULL);
+		if (!ctx || ntfs_attr_lookup(AT_INDEX_ROOT, I30, 4, CASE_SENSITIVE, 0, NULL, 0, ctx) || ctx->attr->non_resident)
+			goto out;
+		vlen = le32_to_cpu(ctx->attr->data.resident.value_length);
+		if (vlen < sizeof(struct index_root) || vlen > 65536)
+			goto out;
+		memcpy(buf, (u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset), vlen);
+		ntfs_attr_put_search_ctx(ctx);
+		ctx = NULL;
+		ih = &((struct index_root *)buf)->index;
+		room = vlen - offsetof(struct index_root, index);
+		memcpy(out, buf, vlen);
+		oh = &((struct index_root *)out)->index;
+	} else {
+		struct index_block *ib = (struct index_block *)buf;
+		if ((s64)((node + 1) * ibs) > size || ntfs_inode_attr_pread(ia, (s64)(node * ibs), ibs, buf) != ibs ||
+		    !ntfs_is_indx_record(ib->magic) || post_read_mst_fixup((struct ntfs_record *)ib, ibs))
+			goto out;
+		ih = &ib->index;
+		room = ibs - offsetof(struct index_block, index);
+		memcpy(out, buf, ibs);
+		oh = &((struct index_block *)out)->index;
+	}
 	ofs = le32_to_cpu(ih->entries_offset);
 	end = le32_to_cpu(ih->index_length);
-	if (!(ih->flags & INDEX_NODE) || end > ibs - offsetof(struct index_block, index) || ofs > end)
+	if (!(ih->flags & INDEX_NODE) || end > room || ofs > end)
 		goto out;
-	memcpy(out, buf, ibs);
-	oh = &((struct index_block *)out)->index;
 	o = ofs;
 	while (ofs + sizeof(struct index_entry_header) <= end) {
 		struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
@@ -2522,12 +2601,41 @@ static void ngf_cut_outside(struct ngf *f, u64 dir, u64 bn, struct ngf_stale **r
 			goto out;
 		vcn = ngf_ie_vcn(ie, len);
 		outside = vcn >= 0 && (vcn << vbits) + (s64)ibs > size;
+		if (outside) {
+			nout++;
+		} else if (ngf_leaf_empty(ia, bits, bsize, size, ibs, vbits, vcn, cbuf, &cbn)) {
+			if (nfb >= (int)ARRAY_SIZE(fb))
+				goto out;
+			fb[nfb++] = cbn;
+			outside = true;
+		}
 		if (ie->flags & INDEX_ENTRY_END) {
+			if (outside && !lastk && root) {
+				/* No entry left in the root: the index is empty (the end entry becomes a leaf's). */
+				memcpy((u8 *)oh + o, ie, sizeof(struct index_entry_header));
+				((struct index_entry *)((u8 *)oh + o))->length = cpu_to_le16(sizeof(struct index_entry_header));
+				((struct index_entry *)((u8 *)oh + o))->flags &= ~INDEX_ENTRY_NODE;
+				oh->flags &= ~LARGE_INDEX;
+				o += sizeof(struct index_entry_header);
+				leafify = true;
+				ncut++;
+				done = 1;
+				break;
+			}
 			if (outside) {
 				struct index_entry *p;
 				u32 plen;
-				if (!lastk)
-					goto out;
+				if (!lastk) {
+					if (nout)
+						goto out;
+					nfb--;		/* an empty leaf under a block node with nothing else: left */
+					printk(KERN_WARNING "CHECK (repair): directory %llu: an empty leaf under node block %llu, its only subtree, left\n",
+					       dir, (unsigned long long)node);
+					memcpy((u8 *)oh + o, ie, len);
+					o += len;
+					done = 1;
+					break;
+				}
 				p = (struct index_entry *)((u8 *)oh + lastk);
 				plen = le16_to_cpu(p->length);
 				vcn = ngf_ie_vcn(p, plen);
@@ -2553,31 +2661,62 @@ static void ngf_cut_outside(struct ngf *f, u64 dir, u64 bn, struct ngf_stale **r
 		}
 		ofs += len;
 	}
-	if (done && ncut) {
+	if (done && ncut && !root) {
 		oh->index_length = cpu_to_le32(o);
 		if (pre_write_mst_fixup((struct ntfs_record *)out, ibs) ||
-		    ntfs_inode_attr_pwrite(ia, (s64)(bn * ibs), ibs, out, false) != ibs)
+		    ntfs_inode_attr_pwrite(ia, (s64)(node * ibs), ibs, out, false) != ibs)
 			done = -EIO;
+	} else if (done && ncut) {
+		/* The root: its value shrinks; written only if it is still what was read. */
+		u32 nsize = offsetof(struct index_root, index) + o;
+		oh->index_length = cpu_to_le32(o);
+		oh->allocated_size = oh->index_length;
+		done = -EIO;
+		ctx = ntfs_attr_get_search_ctx(ni, NULL);
+		if (ctx && !ntfs_attr_lookup(AT_INDEX_ROOT, I30, 4, CASE_SENSITIVE, 0, NULL, 0, ctx) && !ctx->attr->non_resident &&
+		    le32_to_cpu(ctx->attr->data.resident.value_length) == vlen &&
+		    !memcmp((u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset), buf, vlen) &&
+		    !ntfs_resident_attr_value_resize(ctx->mrec, ctx->attr, nsize)) {
+			memcpy((u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset), out, nsize);
+			ni->data_size = nsize;
+			ni->initialized_size = nsize;
+			ni->allocated_size = (nsize + 7) & ~7;
+			if (leafify)
+				NInoClearIndexAllocPresent(ni);
+			mark_mft_record_dirty(ctx->ntfs_ino);
+			done = 1;
+		}
 	}
+	if (done > 0 && nfb && ngf_free_blocks(bm, bits, fb, nfb) < 0)
+		done = -EIO;
 out:
-	if (!IS_ERR_OR_NULL(ia))
+	if (ctx)
+		ntfs_attr_put_search_ctx(ctx);
+	if (bm)
+		iput(bm);
+	if (ia)
 		iput(ia);
 	mutex_unlock(&ni->mrec_lock);
 	iput(vi);
 	kvfree(buf);
 	kvfree(out);
+	kvfree(cbuf);
+	kvfree(bits);
 	if (done > 0) {
-		r->cut_outside++;
-		printk(KERN_WARNING "CHECK (repair): directory %llu: node block %llu: %u subtrees outside the index allocation cut out\n",
-		       dir, (unsigned long long)bn, ncut);
+		if (nout)
+			r->cut_outside++;
+		r->dropped_leaves += nfb;
+		if (ncut)
+			printk(KERN_WARNING "CHECK (repair): directory %llu: node %lld: %u subtrees outside the index allocation and %d empty leaves cut out\n",
+			       dir, (long long)node, nout, nfb);
 	} else {
 		r->repair_errors++;
-		printk(KERN_ERR "CHECK (repair): directory %llu: node block %llu: the subtrees outside the index allocation could not be cut out\n",
-		       dir, (unsigned long long)bn);
+		printk(KERN_ERR "CHECK (repair): directory %llu: node %lld: its subtrees outside the index allocation or empty leaves could not be cut out\n",
+		       dir, (long long)node);
 	}
 }
 
-/* Enters again a name that went with a cut (ngf_cut_outside), unless a lookup finds it there already for its record. */
+/* Enters again a name that went with a cut (ngf_cut_node), unless a lookup finds it there already for its record. */
 static void ngf_readd(struct ngf *f, struct ngf_stale *s)
 {
 	struct ngc_fsck_res *r = f->r;
@@ -2634,13 +2773,14 @@ static void ngf_drop_stale(struct ngf *f)
 		return;
 	if (f->umib_lost || (f->umib ? f->numib : 0) != r->unmarked_iblocks)
 		return;
-	if (f->outn_lost || (r->outside_subtrees && !f->noutn))
+	if (f->outn_lost || ((r->outside_subtrees || r->empty_leaves) && !f->noutn))
 		return;
 	for (i = 0; i < f->numib && !r->repair_errors; i++)
 		ngf_mark_iblock(f, f->umib[i][0], f->umib[i][1]);
 	/*
-	 * Then the subtrees outside the allocation are cut out of their nodes (a lookup that descends there fails), and the names
-	 * that went with them are entered again once no node points outside (below, with the lookups' tree whole).
+	 * Then the subtrees outside the allocation (a lookup that descends there fails) and the empty leaves are cut out of their
+	 * nodes, and the names that went with them are entered again once no node points outside (below, with the lookups' tree
+	 * whole).
 	 */
 	if (f->noutn) {
 		ra = kvmalloc(NGF_MAX_STALE * sizeof(*ra), GFP_KERNEL);
@@ -2650,7 +2790,7 @@ static void ngf_drop_stale(struct ngf *f)
 		}
 	}
 	for (i = 0; i < f->noutn && !r->repair_errors; i++)
-		ngf_cut_outside(f, f->outn[i][0], f->outn[i][1], ra, &nra);
+		ngf_cut_node(f, f->outn[i][0], f->outn[i][1], ra, &nra);
 	for (i = 0; i < f->ntrims && !r->repair_errors; i++)
 		ngf_trim_node(f, &f->trims[i]);
 	for (i = 0; i < f->nlostib && !r->repair_errors; i++)

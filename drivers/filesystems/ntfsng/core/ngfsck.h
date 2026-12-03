@@ -70,6 +70,13 @@ struct ngc_fsck_res {
 	 */
 	unsigned int outside_subtrees, cut_outside;
 	/*
+	 * Empty leaves: an index block a node entry points at (on the path of a lookup) that is a leaf with no entry.  Valid for a
+	 * lookup, but an enumeration that meets one stops, and other checkers count it as an error.  Not counted in @fatal; the
+	 * repair (NGC_FSCK_DROP_STALE, at every mount that finds one) cuts the node entry that points at it as for a subtree
+	 * outside the allocation and frees the block: @dropped_leaves.
+	 */
+	unsigned int empty_leaves, dropped_leaves;
+	/*
 	 * Entries that name a record by one of its names but that a lookup does not reach (out of key order, or in a block no node
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
@@ -95,7 +102,7 @@ struct ngc_fsck_res {
 /* ... or no damage and duplicate names, node splits cut short or unmarked index blocks (not damage, repaired by the same run). */
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
 				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \
-						  (r)->unmarked_iblocks)))
+						  (r)->unmarked_iblocks || (r)->empty_leaves)))
 
 /* 0 when the check ran (r->fatal says whether the volume is damaged); a negative errno if it could not run. */
 int ngc_fsck(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_res *r);
