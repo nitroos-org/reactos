@@ -131,7 +131,11 @@ set(USE_DUMMY_PSEH FALSE CACHE BOOL
 "Whether to disable PSEH support.")
 
 set(DLL_EXPORT_VERSION "0x601" CACHE STRING
-"The NT version the user mode DLLs target (default 0x601, the version the product ships; 0x502 and 0x600 stay supported as lower targets).")
+"The NT version the user mode DLLs target (default 0x601, the version the product ships; lower values are not supported).")
+
+if(DLL_EXPORT_VERSION LESS 0x601)
+    message(WARNING "DLL_EXPORT_VERSION ${DLL_EXPORT_VERSION} is below 0x601: this version is not supported and the tree is not expected to build there (the default is 0x601, the version the product ships).")
+endif()
 
 if(BUILD_WOW64_ENABLED AND NOT MSVC)
     set(_syswow64_default ON)
