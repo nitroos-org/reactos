@@ -2712,6 +2712,13 @@ static NTSTATUS NgCleanupGated(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                     Delete = FALSE;
                     LastLink = FALSE;
                 }
+                /*
+                 * A POSIX delete (DeleteFileW asks for one) removes the name now, as on Windows, where the name is gone at once
+                 * while a handle of a named stream stays open: the record moves to $Extend\$Deleted (NgPosixUnlink) and the
+                 * deferred delete frees it there at the last stream handle's close (or the next mount does, after a crash).
+                 */
+                if (Deferred && Posix && !Fcb->Orphan)
+                    NgPosixUnlink(Fcb);
             }
         }
         if (Delete && (Fcb->Stream.Length || LastLink))

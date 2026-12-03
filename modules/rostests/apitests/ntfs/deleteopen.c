@@ -238,6 +238,42 @@ static VOID TestDeferredDeleteWithDirtyStream(VOID)
     DeleteFileW(DoFile);
 }
 
+/*
+ * With FILE_SHARE_DELETE on the stream, DeleteFileW (a POSIX delete) succeeds and the name is gone at once while the stream
+ * handle stays open; the file is not seen again after that handle closes.
+ */
+static VOID TestDeleteFileWithShareDelete(VOID)
+{
+    static const struct { DWORD Share; PCSTR Name; } Shares[] =
+    {
+        { FILE_SHARE_DELETE, "delete" },
+        { FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, "all" },
+    };
+    ULONG s;
+
+    for (s = 0; s < RTL_NUMBER_OF(Shares); s++)
+    {
+        HANDLE H;
+        BOOL Ok;
+
+        if (!MakeFileWithStream(L"delopen.txt"))
+        {
+            skip("DF %s: cannot make the file\n", Shares[s].Name);
+            continue;
+        }
+        H = CreateFileW(DoStream, GENERIC_READ | GENERIC_WRITE, Shares[s].Share, NULL, OPEN_EXISTING, 0, NULL);
+        ok(H != INVALID_HANDLE_VALUE, "DF %s: stream open failed %lu\n", Shares[s].Name, GetLastError());
+        if (H == INVALID_HANDLE_VALUE)
+            continue;
+        Ok = DeleteFileW(DoFile);
+        ok(Ok, "DF %s: DeleteFile failed %lu\n", Shares[s].Name, GetLastError());
+        ok(!strcmp(FileState(), "gone"), "DF %s: after DeleteFile: %s, expected gone\n", Shares[s].Name, FileState());
+        CloseHandle(H);
+        ok(!strcmp(FileState(), "gone"), "DF %s: after the stream handle closed: %s, expected gone\n", Shares[s].Name, FileState());
+        DeleteFileW(DoFile);
+    }
+}
+
 START_TEST(NtfsDeleteOpenStream)
 {
     if (!NtInit("NtfsDeleteOpenStream"))
@@ -245,5 +281,6 @@ START_TEST(NtfsDeleteOpenStream)
     TestStreamWithoutShareDelete();
     TestStreamWithShareDelete();
     TestDeferredDeleteWithDirtyStream();
+    TestDeleteFileWithShareDelete();
     NtCleanup();
 }
