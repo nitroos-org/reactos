@@ -424,6 +424,13 @@ START_TEST(IoPartitionTable)
     SetEntry(FindTable(EXTENDED_START + 2 * LOGICAL_SPAN), 1, 0x05, 0, LOGICAL_SPAN);
     CheckCount("three records in a loop", 3, 8);
 
+    /* A logical drive whose relative start wraps 32 bits (it would start before the extended partition):
+       the start is added in 64 bits and the drive is returned, past the 2 TB mark, the walk goes on */
+    BuildChain(3);
+    FindTable(EXTENDED_START + LOGICAL_SPAN)->Start[0] = 0xFFFFF000;
+    FindTable(EXTENDED_START + LOGICAL_SPAN)->Length[0] = 1000;
+    CheckCount("logical drive with a wrapping start", 3, READS_WITH_SLACK);
+
     /* More tables than the limit: the chain is cut after MAX_TABLES_READ tables, MBR included */
     BuildChain(200);
     CheckRead("200 tables", FALSE, MAX_TABLES_READ - 1, READS_WITH_SLACK);
