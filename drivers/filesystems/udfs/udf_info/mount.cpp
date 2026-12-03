@@ -1379,18 +1379,33 @@ UDFLoadLogicalVol(
     )
 {
     LogicalVolDesc *lvd = (LogicalVolDesc *)Buf;
-    uint16 i, offset;
+    uint32 i, offset;
+    uint32 mapTableLength, numPartitionMaps, mapLength;
     uint8 type;
     OSSTATUS status = STATUS_SUCCESS;
     UDFPrint(("UDF: LogicalVolDesc\n"));
+    // The descriptor and its partition map table are in the one block read
+    // into Buf (Vcb->BlockSize bytes). Every map is at least 6 bytes long.
+    if(Vcb->BlockSize <= sizeof(LogicalVolDesc))
+        return STATUS_DISK_CORRUPT_ERROR;
+    mapTableLength = lvd->mapTableLength;
+    numPartitionMaps = lvd->numPartitionMaps;
+    if(mapTableLength > Vcb->BlockSize - sizeof(LogicalVolDesc) ||
+       !numPartitionMaps ||
+       numPartitionMaps > UDF_MAX_PARTITION_MAPS ||
+       numPartitionMaps > mapTableLength / sizeof(GenericPartitionMap1)) {
+        UDFPrint(("UDF: bad partition map table: %x maps, %x bytes\n", numPartitionMaps, mapTableLength));
+        return STATUS_DISK_CORRUPT_ERROR;
+    }
     // Validate partition map counter
     if(!(Vcb->Partitions)) {
-        Vcb->PartitionMaps = lvd->numPartitionMaps;
-        Vcb->Partitions = (PUDFPartMap)MyAllocatePool__(NonPagedPool, sizeof(UDFPartMap) * Vcb->PartitionMaps );
+        Vcb->PartitionMaps = numPartitionMaps;
+        Vcb->Partitions = (PUDFPartMap)MyAllocatePool__(NonPagedPool, sizeof(UDFPartMap) * numPartitionMaps);
         if(!Vcb->Partitions)
             return STATUS_INSUFFICIENT_RESOURCES;
+        RtlZeroMemory(Vcb->Partitions, sizeof(UDFPartMap) * numPartitionMaps);
     } else {
-        if(Vcb->PartitionMaps != lvd->numPartitionMaps)
+        if(Vcb->PartitionMaps != numPartitionMaps)
             return STATUS_DISK_CORRUPT_ERROR;
     }
     UDFPrint(("UDF: volDescSeqNum = %x\n", lvd->volDescSeqNum));
@@ -1421,12 +1436,23 @@ UDFLoadLogicalVol(
     UDFPrint(("UDF: numPartitionMaps = %x\n", lvd->numPartitionMaps));
     // walk through all available part maps
     for (i=0,offset=0;
-         i<Vcb->PartitionMaps && offset<lvd->mapTableLength;
-         i++,offset+=((GenericPartitionMap *)( ((uint8*)(lvd+1))+offset) )->partitionMapLength)
+         i<numPartitionMaps && offset<mapTableLength;
+         i++,offset+=mapLength)
     {
         GenericPartitionMap* gpm = (GenericPartitionMap *)(((uint8*)(lvd+1))+offset);
+        // every map lies inside the table and is at least as long as its type requires
+        if(mapTableLength - offset < sizeof(GenericPartitionMap))
+            return STATUS_DISK_CORRUPT_ERROR;
+        mapLength = gpm->partitionMapLength;
         type = gpm->partitionMapType;
-        UDFPrint(("Partition (%d) type %x, len %x\n", i, type, gpm->partitionMapLength));
+        UDFPrint(("Partition (%d) type %x, len %x\n", i, type, mapLength));
+        if(mapLength > mapTableLength - offset ||
+           mapLength < sizeof(GenericPartitionMap) ||
+           (type == PARTITION_MAP_TYPE_1 && mapLength < sizeof(GenericPartitionMap1)) ||
+           (type == PARTITION_MAP_TYPE_2 && mapLength < sizeof(UdfPartitionMap2))) {
+            UDFPrint(("UDF: bad partition map length %x at %x\n", mapLength, offset));
+            return STATUS_DISK_CORRUPT_ERROR;
+        }
         if(type == PARTITION_MAP_TYPE_1)
         {
             GenericPartitionMap1 *gpm1 = (GenericPartitionMap1 *)(((uint8*)(lvd+1))+offset);
@@ -1463,7 +1489,9 @@ UDFLoadLogicalVol(
                 UDFPrint(("Load sparing table\n"));
                 PSPARABLE_PARTITION_MAP spm = (PSPARABLE_PARTITION_MAP)(((uint8*)(lvd+1))+offset);
                 Vcb->Partitions[i].PartitionType = UDF_SPARABLE_MAP15;
-                status = UDFLoadSparingTable(Vcb, spm);
+                status = UDFLoadSparingTable(Vcb, spm, mapLength);
+                if(!OS_SUCCESS(status))
+                    return status;
             }
             else if(!strncmp((int8*)&(upm2->partIdent.ident), UDF_ID_METADATA, strlen(UDF_ID_METADATA)))
             {
@@ -2773,7 +2801,8 @@ UDFFindLastFileSet(
 OSSTATUS
 UDFLoadSparingTable(
     IN PVCB Vcb,
-    IN PSPARABLE_PARTITION_MAP PartMap
+    IN PSPARABLE_PARTITION_MAP PartMap,
+    IN uint32 PartMapLength
     )
 {
     PSPARING_MAP RelocMap;
@@ -2789,10 +2818,25 @@ UDFLoadSparingTable(
 #endif //UDF_TRACK_FS_STRUCTURES
     uint32 n,m;
     BOOLEAN merged;
+    BOOLEAN processed;
 
     Vcb->SparingCountFree = -1;
 
     UDFPrint(("UDF: Sparable Part Map:\n"));
+    // The table locations follow the map and lie inside it; the table size
+    // and the packet length are bounded by what the format can record.
+    if(PartMapLength < sizeof(SPARABLE_PARTITION_MAP) ||
+       !PartMap->numSparingTables ||
+       PartMap->numSparingTables > UDF_MAX_SPARING_TABLES ||
+       PartMap->numSparingTables > (PartMapLength - sizeof(SPARABLE_PARTITION_MAP)) / sizeof(uint32) ||
+       PartMap->sizeSparingTable < sizeof(SPARING_TABLE) ||
+       PartMap->sizeSparingTable > UDF_MAX_SPARING_TABLE_SIZE ||
+       !PartMap->packetLength ||
+       PartMap->packetLength > UDF_MAX_SPARING_PACKET_LENGTH ||
+       (PartMap->packetLength & (PartMap->packetLength - 1))) {
+        UDFPrint(("UDF: bad sparable partition map\n"));
+        return STATUS_DISK_CORRUPT_ERROR;
+    }
     Vcb->SparingTableLength = PartMap->sizeSparingTable;
     BC = (PartMap->sizeSparingTable >> Vcb->BlockSizeBits) + 1;
     UDFPrint((" partitionMapType   = %x\n", PartMap->partitionMapType));
@@ -2807,8 +2851,12 @@ UDFLoadSparingTable(
     if(Vcb->SparingTable) {
         // if a part of Sparing Table is already loaded,
         // update it with data from another one
+        // (the map is owned here until it is stored back: a reallocation
+        // below frees the old block)
         RelocMap = Vcb->SparingTable;
-        TabSize = Vcb->SparingCount * sizeof(SPARING_ENTRY);
+        Vcb->SparingTable = NULL;
+        // the block holds more than SparingCount entries (see below)
+        TabSize = (Vcb->SparingCount + 1) * sizeof(SPARING_ENTRY);
     } else {
         // do some init to load first part of Sparing Table
         RelocMap = (PSPARING_MAP)MyAllocatePool__(NonPagedPool, RELOC_MAP_GRAN);
@@ -2823,13 +2871,21 @@ UDFLoadSparingTable(
     for(i=0;i<PartMap->numSparingTables;i++) {
         // read (next) table
         SparTableLoc = ((uint32*)(PartMap+1))[i];
+        processed = FALSE;
         for(n=0; n<Vcb->SparingTableCount; n++) {
-            if(Vcb->SparingTableLoc[i] == SparTableLoc) {
+            if(Vcb->SparingTableLoc[n] == SparTableLoc) {
                 UDFPrint((" already processed @%x\n",
                     SparTableLoc
                     ));
-                continue;
+                processed = TRUE;
+                break;
             }
+        }
+        if(processed)
+            continue;
+        if(Vcb->SparingTableCount >= MAX_SPARING_TABLE_LOCATIONS) {
+            UDFPrint(("    too many Sparing Tables\n"));
+            break;
         }
         status = UDFReadSectors(Vcb, FALSE, SparTableLoc, 1, FALSE, (int8*)SparTable, &ReadBytes);
         // tag should be set to TID_UNUSED_DESC
@@ -2858,8 +2914,17 @@ UDFLoadSparingTable(
             }
             // process sparing table
             NewSize = sizeof(SparingEntry)*SparTable->reallocationTableLen;
+            if(TabSize + NewSize > UDF_MAX_SPARING_MAP_SIZE) {
+                UDFPrint((" sparing tables too long\n"));
+                MyFreePool__(RelocMap);
+                Vcb->SparingCount = 0;
+                MyFreePool__(SparTable);
+                return STATUS_DISK_CORRUPT_ERROR;
+            }
             TabSize = MyReallocPool__((int8*)RelocMap, TabSize, (int8**)&RelocMap, TabSize+NewSize);
             if(!TabSize) {
+                MyFreePool__(RelocMap);
+                Vcb->SparingCount = 0;
                 MyFreePool__(SparTable);
                 return STATUS_INSUFFICIENT_RESOURCES;
             }
@@ -2880,7 +2945,7 @@ UDFLoadSparingTable(
                     if(RelocMap[m].mappedLocation == NewRelocMap[n].mappedLocation) {
                         UDFPrint(("  dup @%x (%x) vs @%x (%x)\n",
                             RelocMap[m].origLocation, RelocMap[m].mappedLocation,
-                            NewRelocMap[m].origLocation, NewRelocMap[m].mappedLocation));
+                            NewRelocMap[n].origLocation, NewRelocMap[n].mappedLocation));
                         merged = FALSE;
                     }
                     if((RelocMap[m].origLocation   == NewRelocMap[n].origLocation) &&
@@ -2898,7 +2963,9 @@ UDFLoadSparingTable(
                     UDFPrint(("  reloc %x -> %x\n",
                         RelocMap[Vcb->SparingCount].origLocation, RelocMap[Vcb->SparingCount].mappedLocation));
                     Vcb->SparingCount++;
-                    if(RelocMap[Vcb->SparingCount].origLocation == SPARING_LOC_AVAILABLE) {
+                    // the same test as before, with the read kept inside the block
+                    if(Vcb->SparingCount < TabSize / sizeof(SPARING_ENTRY) &&
+                       RelocMap[Vcb->SparingCount].origLocation == SPARING_LOC_AVAILABLE) {
                         Vcb->NoFreeRelocationSpaceVolumeAction = UDF_PART_DAMAGED_RW;
                     }
                 }
