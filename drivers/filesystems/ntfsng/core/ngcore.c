@@ -218,8 +218,12 @@ static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, s
 			       r->unmarked_records, r->unmarked_clusters);
 			v->unmarked = 1;
 		}
-		/* Duplicate names alone are not damage: the same repair removes the copy a lookup does not reach. */
-		if (NGC_FSCK_REPAIRABLE(r) && v->may_repair) {
+		/*
+		 * Duplicate names alone are not damage: the same repair removes the copy a lookup does not reach.  An index block a
+		 * lookup reads whose bit is clear is marked before the volume goes read-write whatever ended the last session, as
+		 * unmarked records and clusters are: the next index allocation would hand it out again over its entries.
+		 */
+		if (NGC_FSCK_REPAIRABLE(r) && (v->may_repair || r->unmarked_iblocks)) {
 			/*
 			 * Only names that do not match the records (an entry naming a record not in use, in use for another
 			 * file, or without such a name; a record in use that no entry names): a cut inside an in-place pass
