@@ -518,6 +518,10 @@ typedef struct _UDF_ALLOCATION_CACHE_ITEM {
 
 // Limits for lengths and counts read from the medium
 #define UDF_MAX_PARTITION_MAPS      64      // UDF volumes use 1 or 2
+#define UDF_MAX_SPARING_TABLES      4       // copies of the sparing table (UDF 2.2.9)
+#define UDF_MAX_SPARING_TABLE_SIZE  (64*1024)
+#define UDF_MAX_SPARING_MAP_SIZE    (RELOC_MAP_GRAN + UDF_MAX_SPARING_TABLES*UDF_MAX_SPARING_TABLE_SIZE)
+#define UDF_MAX_SPARING_PACKET_LENGTH 256   // blocks; 16 or 32 on real media
 
 #define UDF_NO_EXTENT_MAP           ((PEXTENT_MAP)(ULONG_PTR)~0ULL)
 

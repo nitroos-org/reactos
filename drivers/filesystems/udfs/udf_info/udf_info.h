@@ -165,7 +165,8 @@ OSSTATUS UDFFindLastFileSet(IN PVCB Vcb,
                             IN OUT PFILE_SET_DESC FileSetDesc);
 // read all sparing tables & stores them in contiguos memory
 OSSTATUS UDFLoadSparingTable(IN PVCB Vcb,
-                              IN PSPARABLE_PARTITION_MAP PartMap);
+                              IN PSPARABLE_PARTITION_MAP PartMap,
+                              IN uint32 PartMapLength);
 // build mapping for extent
 PEXTENT_MAP
 __fastcall UDFExtentToMapping_(IN PEXTENT_AD Extent
