@@ -17,19 +17,15 @@
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  *
- * TODO
- * - Normalization of 32-bit PE executable files and reversal of special
- *   processing of these executables is not implemented.
- *   Without normalization, old files cannot be validated for patching. The
- *   function NormalizeFileForPatchSignature() in Windows could be used to work
- *   out exactly how normalization works.
- *   Most/all of the special processing seems to be relocation of targets for
- *   some jump/call instructions to match more of the old file and improve
- *   compression. Patching of 64-bit exes works because mspatchc.dll does not
- *   implement special processing of them. In 32-bit patches, the variable
- *   named here 'unknown_count' seems to indicate presence of data related to
- *   reversing the processing. The changes that must be reversed occur at some,
- *   but not all, of the positions listed in the PE .reloc table.
+ * ReactOS (local additions, see the sections marked as such below)
+ * - The normalization of the old file of a 32-bit PE patch (the CRC in the patch
+ *   is that of the file after it) and the transform that moves the addresses
+ *   in the old file to where the new file has them (the rift table, the pairs of
+ *   values counted by 'unknown_count') are not in Wine. They were derived from the
+ *   behaviour of the public API (NormalizeFileForPatchSignature, CreatePatchFile and
+ *   ApplyPatchToFile) on files made for the purpose. Parts of the transform that
+ *   were not observed (see the notes there) fail the CRC check of the result and
+ *   the patch is then rejected with ERROR_PATCH_CORRUPT.
  */
 
 #include <stdarg.h>
@@ -63,6 +59,1068 @@ static UINT32 compute_zero_crc32(UINT32 crc, INT_PTR len)
     return crc;
 }
 
+#ifdef __REACTOS__
+/***********************************************************************************
+ *  Local addition (not part of Wine's pa19.c): normalization of 32-bit PE files
+ *
+ *  The old-file CRC in a PA19 header is the CRC of the old file after a
+ *  normalization. The rules below were derived by black-box observation of
+ *  NormalizeFileForPatchSignature() and of patches made by CreatePatchFile(), both
+ *  public APIs, on inputs constructed for the purpose, and each of them is
+ *  verified against the CRCs of real patches. Where the observed behaviour for
+ *  damaged files is not reproduced the function fails (returns FALSE) or leaves
+ *  the field alone; it never reads or writes outside of the buffer.
+ *
+ *  A file is normalized only if it has a DOS header, a "PE\0\0" signature at
+ *  e_lfanew and an optional header with magic 0x10b (the machine is not looked at).
+ *  In this order:
+ *   1. unless PATCH_OPTION_NO_BINDFIX: the first section named ".idata" (case ignored) gets
+ *      the flags readable and writable. In the import descriptors (ended by a
+ *      descriptor of zeros) that have an OriginalFirstThunk and a time stamp (bound)
+ *      TimeDateStamp and ForwarderChain become 0 and each IAT entry is replaced by the
+ *      matching OriginalFirstThunk entry (up to its 0 entry); the bound import
+ *      directory (data directory 11) is zeroed (its bytes and its entry).
+ *   2. unless PATCH_OPTION_NO_REBASE: the COFF time stamp is set to time if time
+ *      is not 0; if base is neither 0 nor the current image base and the base
+ *      relocation directory lies completely inside the raw data of the
+ *      sections, ImageBase is set to base and each HIGHLOW (3), HIGH (1) and LOW (2)
+ *      relocation adds the difference (modulo 2^32); other types are skipped.
+ *      A block with SizeOfBlock < 8 or beyond the directory fails.
+ *   3. unless PATCH_OPTION_NO_LOCKFIX: every address in the lock prefix table of
+ *      the load configuration directory (the table is a list of virtual addresses
+ *      ended by 0; ImageBase is the one after step 2) that lies inside the file
+ *      gets the byte 0xF0 (lock). A table or entry address below ImageBase fails.
+ *   4. the checksum: PATCH_OPTION_NO_CHECKSUM sets it to 0, otherwise it is the
+ *      standard PE checksum if anything above changed the file.
+ *  Not reproduced: HIGHADJ relocations (type 4, they take the next entry) and a
+ *  relocation block whose page is not in the image (Windows applies it at the offset
+ *  within the headers); both leave a different file than Windows makes.
+ */
+
+#define PE_NORM_MAX_SECTIONS 96
+
+struct pe32_view
+{
+    BYTE *buf;
+    size_t size;
+    size_t opt;          /* offset of the optional header */
+    size_t coff;         /* offset of the COFF header */
+    size_t dd;           /* offset of the data directories */
+    UINT32 opt_size;
+    unsigned dd_count;
+    unsigned nsec;
+    size_t sec;          /* offset of the section table */
+};
+
+static inline UINT32 pe_get32(const BYTE *p)
+{
+    return (UINT32)p[0] | ((UINT32)p[1] << 8) | ((UINT32)p[2] << 16) | ((UINT32)p[3] << 24);
+}
+
+static inline UINT32 pe_get16(const BYTE *p)
+{
+    return (UINT32)p[0] | ((UINT32)p[1] << 8);
+}
+
+static inline void pe_put32(BYTE *p, UINT32 v)
+{
+    p[0] = (BYTE)v;
+    p[1] = (BYTE)(v >> 8);
+    p[2] = (BYTE)(v >> 16);
+    p[3] = (BYTE)(v >> 24);
+}
+
+static inline void pe_put16(BYTE *p, UINT32 v)
+{
+    p[0] = (BYTE)v;
+    p[1] = (BYTE)(v >> 8);
+}
+
+/* Locate the headers of a 32-bit PE image, all offsets checked against the buffer size */
+static BOOL pe32_open(BYTE *buf, size_t size, struct pe32_view *v)
+{
+    UINT32 pe, opt_size, count;
+
+    if (size < 0x40 || buf[0] != 'M' || buf[1] != 'Z')
+        return FALSE;
+    pe = pe_get32(buf + 0x3c);
+    if (pe > size || size - pe < 24 || memcmp(buf + pe, "PE\0\0", 4))
+        return FALSE;
+
+    v->buf = buf;
+    v->size = size;
+    v->coff = pe + 4;
+    v->nsec = pe_get16(buf + pe + 6);
+    opt_size = pe_get16(buf + pe + 20);
+    v->opt = pe + 24;
+    if (opt_size > size - v->opt || opt_size < 2 || pe_get16(buf + v->opt) != 0x10b)
+        return FALSE;
+
+    v->dd = v->opt + 96;
+    v->dd_count = 0;
+    if (opt_size >= 96)
+    {
+        count = pe_get32(buf + v->opt + 92);
+        if (count > 16)
+            count = 16;
+        if (count > (opt_size - 96) / 8)
+            count = (opt_size - 96) / 8;
+        v->dd_count = count;
+    }
+    v->opt_size = opt_size;
+    v->sec = v->opt + opt_size;
+    if (v->nsec > (size - v->sec) / 40)
+        v->nsec = (unsigned)((size - v->sec) / 40);
+    if (v->nsec > PE_NORM_MAX_SECTIONS)
+        v->nsec = PE_NORM_MAX_SECTIONS;
+    return TRUE;
+}
+
+/* Map an RVA range to a file offset: inside the header area or inside the raw data of a section */
+static BOOL pe32_rva_to_offset(const struct pe32_view *v, UINT32 rva, UINT32 len, size_t *off)
+{
+    unsigned i;
+    UINT32 headers = (v->opt_size >= 64) ? pe_get32(v->buf + v->opt + 60) : 0;
+
+    if (rva < headers)
+    {
+        if ((UINT64)rva + len > headers || (UINT64)rva + len > v->size)
+            return FALSE;
+        *off = rva;
+        return TRUE;
+    }
+    for (i = 0; i < v->nsec; ++i)
+    {
+        const BYTE *s = v->buf + v->sec + 40 * i;
+        UINT32 va = pe_get32(s + 12), raw_size = pe_get32(s + 16), raw_ptr = pe_get32(s + 20);
+
+        if (rva >= va && rva - va < raw_size)
+        {
+            UINT64 start = (UINT64)raw_ptr + (rva - va);
+
+            if ((UINT64)(rva - va) + len > raw_size || start + len > v->size)
+                return FALSE;
+            *off = (size_t)start;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* The bytes from the file offset of an RVA to the end of the raw data of its section */
+static size_t pe32_raw_room(const struct pe32_view *v, UINT32 rva, size_t off)
+{
+    unsigned i;
+
+    for (i = 0; i < v->nsec; ++i)
+    {
+        const BYTE *s = v->buf + v->sec + 40 * i;
+        UINT32 va = pe_get32(s + 12), raw_size = pe_get32(s + 16), raw_ptr = pe_get32(s + 20);
+        UINT64 end = (UINT64)raw_ptr + raw_size;
+
+        if (rva >= va && rva - va < raw_size)
+        {
+            if (end > v->size)
+                end = v->size;
+            return end > off ? (size_t)(end - off) : 0;
+        }
+    }
+    return 0;
+}
+
+static BOOL pe32_dir(const struct pe32_view *v, unsigned index, UINT32 *rva, UINT32 *size)
+{
+    if (index >= v->dd_count)
+        return FALSE;
+    *rva = pe_get32(v->buf + v->dd + 8 * index);
+    *size = pe_get32(v->buf + v->dd + 8 * index + 4);
+    return TRUE;
+}
+
+/* Standard PE image checksum: 16-bit ones-complement sum, the checksum field counted as 0, plus the file size */
+static UINT32 pe32_checksum(const BYTE *buf, size_t size, size_t ck_off)
+{
+    UINT64 sum = 0;
+    size_t i;
+
+    for (i = 0; i + 1 < size; i += 2)
+    {
+        UINT32 lo = buf[i], hi = buf[i + 1];
+
+        if (i >= ck_off && i < ck_off + 4)
+            lo = 0;
+        if (i + 1 >= ck_off && i + 1 < ck_off + 4)
+            hi = 0;
+        sum += lo | (hi << 8);
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    if (size & 1)
+    {
+        sum += (size - 1 >= ck_off && size - 1 < ck_off + 4) ? 0 : buf[size - 1];
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    sum = (sum & 0xffff) + (sum >> 16);
+    return (UINT32)(sum + size);
+}
+
+static BOOL pe32_rebase(struct pe32_view *v, UINT32 base, UINT32 time, BOOL *modified)
+{
+    UINT32 old_base = pe_get32(v->buf + v->opt + 28);
+    UINT32 rva, dsize, delta;
+    size_t dir, p, end;
+
+    if (time && pe_get32(v->buf + v->coff + 4) != time)
+    {
+        pe_put32(v->buf + v->coff + 4, time);
+        *modified = TRUE;
+    }
+    if (!base || base == old_base)
+        return TRUE;
+    if (!pe32_dir(v, 5, &rva, &dsize) || !rva || !dsize || !pe32_rva_to_offset(v, rva, dsize, &dir))
+        return TRUE;
+
+    delta = base - old_base;
+    pe_put32(v->buf + v->opt + 28, base);
+    *modified = TRUE;
+
+    p = dir;
+    end = dir + dsize;
+    while (p < end)
+    {
+        UINT32 page, block;
+        size_t q, block_end;
+
+        if (end - p < 8)
+            return FALSE;
+        page = pe_get32(v->buf + p);
+        block = pe_get32(v->buf + p + 4);
+        if (block < 8 || block > end - p)
+            return FALSE;
+        block_end = p + block;
+        for (q = p + 8; q + 2 <= block_end; q += 2)
+        {
+            UINT32 entry = pe_get16(v->buf + q), type = entry >> 12, target;
+            size_t off;
+
+            target = page + (entry & 0xfff);
+            if (type == 3)
+            {
+                if (pe32_rva_to_offset(v, target, 4, &off))
+                    pe_put32(v->buf + off, pe_get32(v->buf + off) + delta);
+            }
+            else if (type == 1)
+            {
+                if (pe32_rva_to_offset(v, target, 2, &off))
+                    pe_put16(v->buf + off, pe_get16(v->buf + off) + (delta >> 16));
+            }
+            else if (type == 2)
+            {
+                if (pe32_rva_to_offset(v, target, 2, &off))
+                    pe_put16(v->buf + off, pe_get16(v->buf + off) + delta);
+            }
+        }
+        p = block_end;
+    }
+    return TRUE;
+}
+
+static BOOL pe32_lockfix(struct pe32_view *v, BOOL *modified)
+{
+    UINT32 rva, dsize, table, base = pe_get32(v->buf + v->opt + 28);
+    size_t off;
+
+    if (!pe32_dir(v, 10, &rva, &dsize) || !rva)
+        return TRUE;
+    if (rva > 0xffffffe0 || !pe32_rva_to_offset(v, rva + 0x20, 4, &off))
+        return TRUE;
+    table = pe_get32(v->buf + off);
+    if (!table)
+        return TRUE;
+    if (table < base)
+        return FALSE;
+    table -= base;
+    for (;;)
+    {
+        UINT32 site;
+        size_t site_off;
+
+        if (!pe32_rva_to_offset(v, table, 4, &off))
+            break;
+        site = pe_get32(v->buf + off);
+        if (!site)
+            break;
+        if (site < base)
+            return FALSE;
+        if (pe32_rva_to_offset(v, site - base, 1, &site_off) && v->buf[site_off] != 0xf0)
+        {
+            v->buf[site_off] = 0xf0;
+            *modified = TRUE;
+        }
+        table += 4;
+        if (!table)
+            break;
+    }
+    return TRUE;
+}
+
+static BOOL pe32_bindfix(struct pe32_view *v, BOOL *modified)
+{
+    static const char idata_name[8] = ".idata";
+    UINT32 rva, dsize, i;
+    size_t dir, off;
+
+    size_t budget = v->size / 4 + 16;   /* bounds the work for a damaged import table */
+
+    /* the first section named ".idata" (case ignored) is made readable and writable */
+    for (i = 0; i < v->nsec; ++i)
+    {
+        BYTE *s = v->buf + v->sec + 40 * i;
+        unsigned k;
+
+        for (k = 0; k < 8; ++k)
+        {
+            BYTE c = s[k];
+
+            if (c >= 'A' && c <= 'Z')
+                c += 'a' - 'A';
+            if (c != (BYTE)idata_name[k])
+                break;
+        }
+        if (k == 8)
+        {
+            if ((s[39] & 0xc0) != 0xc0)
+            {
+                s[39] |= 0xc0;
+                *modified = TRUE;
+            }
+            break;
+        }
+    }
+
+    if (pe32_dir(v, 1, &rva, &dsize) && rva && pe32_rva_to_offset(v, rva, 20, &dir))
+    {
+        for (i = 0;; ++i)
+        {
+            UINT32 oft, iat, k;
+            BOOL bound;
+            size_t d, orig_off, iat_off;
+
+            if (!budget || !pe32_rva_to_offset(v, rva + i * 20, 20, &d))
+                break;
+            --budget;
+            if (!pe_get32(v->buf + d) && !pe_get32(v->buf + d + 4) && !pe_get32(v->buf + d + 8)
+                && !pe_get32(v->buf + d + 12) && !pe_get32(v->buf + d + 16))
+                break;
+            oft = pe_get32(v->buf + d);
+            if (!oft)
+                continue;
+            bound = pe_get32(v->buf + d + 4) != 0;
+            if (bound || pe_get32(v->buf + d + 8))
+            {
+                pe_put32(v->buf + d + 4, 0);
+                pe_put32(v->buf + d + 8, 0);
+                *modified = TRUE;
+            }
+            iat = pe_get32(v->buf + d + 16);
+            if (!iat || !bound)
+                continue;
+            for (k = 0; k < 0x10000 && budget; ++k, --budget)
+            {
+                UINT32 value;
+
+                if (!pe32_rva_to_offset(v, oft + 4 * k, 4, &orig_off))
+                    break;
+                value = pe_get32(v->buf + orig_off);
+                if (!value)
+                    break;
+                if (!pe32_rva_to_offset(v, iat + 4 * k, 4, &iat_off))
+                    break;
+                if (pe_get32(v->buf + iat_off) != value)
+                {
+                    pe_put32(v->buf + iat_off, value);
+                    *modified = TRUE;
+                }
+            }
+        }
+    }
+    if (pe32_dir(v, 11, &rva, &dsize) && rva)
+    {
+        if (!dsize || pe32_rva_to_offset(v, rva, dsize, &off))
+        {
+            if (dsize)
+            {
+                memset(v->buf + off, 0, dsize);
+            }
+            pe_put32(v->buf + v->dd + 8 * 11, 0);
+            pe_put32(v->buf + v->dd + 8 * 11 + 4, 0);
+            *modified = TRUE;
+        }
+    }
+    return TRUE;
+}
+
+/* Normalize a 32-bit PE file in place. Returns FALSE for a damaged file (not normalizable),
+ * *is_pe32 tells whether the buffer is a 32-bit PE file at all. */
+static BOOL pe32_normalize(BYTE *buf, size_t size, ULONG flags, ULONG base, ULONG time, BOOL *is_pe32)
+{
+    struct pe32_view v;
+    BOOL modified = FALSE, ok = TRUE;
+
+    *is_pe32 = pe32_open(buf, size, &v);
+    if (!*is_pe32)
+        return TRUE;
+
+    if (!(flags & PATCH_OPTION_NO_BINDFIX))
+        ok = pe32_bindfix(&v, &modified);
+    if (ok && !(flags & PATCH_OPTION_NO_REBASE))
+        ok = pe32_rebase(&v, base, time, &modified);
+    if (ok && !(flags & PATCH_OPTION_NO_LOCKFIX))
+        ok = pe32_lockfix(&v, &modified);
+    if (!ok)
+        return FALSE;
+
+    if (v.opt_size >= 68)
+    {
+        if (flags & PATCH_OPTION_NO_CHECKSUM)
+        {
+            if (pe_get32(buf + v.opt + 64))
+                pe_put32(buf + v.opt + 64, 0);
+        }
+        else if (modified)
+        {
+            pe_put32(buf + v.opt + 64, pe32_checksum(buf, size, v.opt + 64));
+        }
+    }
+    return TRUE;
+}
+
+/***********************************************************************************
+ *  An old file larger than the window (local addition)
+ *
+ *  The window of PATCH_OPTION_USE_LZX_A and _B is 8 MB, that of _LARGE 32 MB. If the old file
+ *  is larger, only its first bytes, as many as the window, are the reference data of the
+ *  stream and the new file starts after them (measured with CreatePatchFileW and
+ *  ApplyPatchToFileW on files of generated data of 9 MB and 33 MB, and with libcef.dll of
+ *  Adobe Reader). The case is not the option PATCH_OPTION_INTERLEAVE_FILES.
+ */
+
+/***********************************************************************************
+ *  The rift table and its transform of the old file (local addition)
+ *
+ *  A patch of a 32-bit PE file carries a table of points, each the difference of an
+ *  old image address (UVLI) and of the address that the same place has in the new file
+ *  (SVLI), both as differences to the previous point. From a point on, an old address
+ *  A maps to A + (new - old) of that point. Before the LZX decoder uses the
+ *  normalized old file as its dictionary, the addresses in it are moved to where the
+ *  new file has them, so that code and tables that only moved are found again by
+ *  the decoder:
+ *   - the 32-bit operand of each jump, near conditional jump (0F 80 to 0F 8F) and, if
+ *     the stream does not have the E8 translation of LZX (which is then doing this for
+ *     calls: patches made with the extra option 0x10), call (E8) in the sections with
+ *     code: the target moves with its own point, the instruction with the point of the
+ *     address after it (rows: a jump ending where a span starts); the target must lie in a
+ *     section with code. The instructions are walked one after the other from the start of
+ *     the section, with the lengths of the 32-bit x86 instructions: a byte E8 or E9 that is
+ *     part of another instruction (a displacement, an operand) is not a call (rows: Onix32.dll);
+ *   - the value of each HIGHLOW relocation target that points into the image;
+ *   - the export directory: its name, function, name and ordinal table addresses and
+ *     every function and name address in the tables;
+ *   - the import descriptors and thunks, the data entries of the resources and the
+ *     offsets in the resource tree (relative to the tree): the names of the entries
+ *     (offsets of strings with the high bit) and the offsets of the sub-directories and data
+ *     entries (rows: the names of AcroPDF.dll moved by 0x30);
+ *   - the relocation table itself: every address in it is moved, the entries are put
+ *     in order and the blocks are made again (one per 4 KiB page, padded to an even
+ *     number of entries with a zero entry) from the start of the old table. The new
+ *     table can be longer than the old one up to the end of the raw data of the section;
+ *     if it is shorter the old bytes stay after it.
+ *  A span of the table (from one point to the next) in which the new file has less room
+ *  than the old one by more than a limit is not used for calls and jumps; no limit and a
+ *  limit of 4 KiB are tried in this order, the first one for which the CRC of the new file is
+ *  right is taken.
+ *  That limit is only the best fit to the patches that were checked, the real rule is not
+ *  known (it is not a limit on that overlap: Windows does move addresses in some spans with
+ *  a larger one and not in others): patches that need the other behaviour fail the CRC
+ *  check of the result.
+ *  Found by comparing the output of the decoder without it with the output of
+ *  ApplyPatchToFile for files made by CreatePatchFile (and for those files with other
+ *  tables in the patch), and checked by the CRCs of patches of a real application.
+ */
+
+/* One point of the rift table: from this old address on, addresses of the new file are
+ * old + (new_pos - old_pos) (until the next point). Both are RVAs of the image, they are
+ * stored in the patch as differences to the previous point. */
+struct rift_point
+{
+    UINT32 old_pos;
+    UINT32 new_pos;
+};
+
+struct rift_ctx
+{
+    const struct rift_point *point;
+    size_t count;
+    UINT64 max_overlap;     /* see rift_usable() */
+};
+
+
+/* Is the span of an old address usable for calls and jumps: it must not overlap the next span in the new
+ * file by more than a limit (the limits are tried one after the other, see pe32_rift_transform) */
+static BOOL rift_usable(const struct rift_ctx *r, UINT32 rva)
+{
+    size_t lo = 0, hi = r->count;
+    UINT64 new_start, old_start, old_end;
+
+    while (lo < hi)
+    {
+        size_t mid = lo + (hi - lo) / 2;
+
+        if (r->point[mid].old_pos <= rva)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == r->count || r->max_overlap == ~(UINT64)0)
+        return TRUE;
+    old_start = lo ? r->point[lo - 1].old_pos : 0;
+    new_start = lo ? r->point[lo - 1].new_pos : 0;
+    old_end = r->point[lo].old_pos;
+    return new_start + (old_end - old_start) <= (UINT64)r->point[lo].new_pos + r->max_overlap;
+}
+
+/* Distance by which an old address moves */
+static UINT32 rift_shift(const struct rift_ctx *r, UINT32 rva)
+{
+    size_t lo = 0, hi = r->count;
+
+    while (lo < hi)
+    {
+        size_t mid = lo + (hi - lo) / 2;
+
+        if (r->point[mid].old_pos <= rva)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (!lo)
+        return 0;
+    return r->point[lo - 1].new_pos - r->point[lo - 1].old_pos;
+}
+
+static UINT32 rift_map(const struct rift_ctx *r, UINT32 rva)
+{
+    return rva + rift_shift(r, rva);
+}
+
+struct rift_reloc
+{
+    UINT32 site;
+    UINT16 type;
+};
+
+static int __cdecl compare_rift_reloc(const void *a, const void *b)
+{
+    UINT32 sa = ((const struct rift_reloc *)a)->site, sb = ((const struct rift_reloc *)b)->site;
+
+    return sa < sb ? -1 : sa > sb;
+}
+
+/* A walk over the relocation table. For each entry fn is called with the table
+ * offset of the 16-bit entry and the RVA of its page. Stops at a damaged block. */
+static void pe32_walk_relocs(const struct pe32_view *v, void (*fn)(void *, size_t, UINT32), void *ctx)
+{
+    UINT32 rva, dsize;
+    size_t p, end, dir;
+
+    if (!pe32_dir(v, 5, &rva, &dsize) || !rva || !dsize || !pe32_rva_to_offset(v, rva, dsize, &dir))
+        return;
+    for (p = dir, end = dir + dsize; end - p >= 8;)
+    {
+        UINT32 page = pe_get32(v->buf + p), block = pe_get32(v->buf + p + 4);
+        size_t q;
+
+        if (block < 8 || block > end - p)
+            return;
+        for (q = p + 8; q + 2 <= p + block; q += 2)
+            fn(ctx, q, page);
+        p += block;
+    }
+}
+
+struct rift_pointers
+{
+    const struct pe32_view *v;
+    const struct rift_ctx *r;
+    UINT32 base, image_size;
+};
+
+static void rift_pointer_entry(void *ctx, size_t entry_off, UINT32 page)
+{
+    struct rift_pointers *c = ctx;
+    UINT32 entry = pe_get16(c->v->buf + entry_off), value;
+    size_t off;
+
+    if ((entry >> 12) != 3 || !pe32_rva_to_offset(c->v, page + (entry & 0xfff), 4, &off))
+        return;
+    value = pe_get32(c->v->buf + off);
+    if (value >= c->base && value - c->base < c->image_size)
+        pe_put32(c->v->buf + off, value + rift_shift(c->r, value - c->base));
+}
+
+struct rift_collect
+{
+    const struct pe32_view *v;
+    const struct rift_ctx *r;
+    struct rift_reloc *list;
+    size_t count, capacity;
+};
+
+static void rift_collect_entry(void *ctx, size_t entry_off, UINT32 page)
+{
+    struct rift_collect *c = ctx;
+    UINT32 entry = pe_get16(c->v->buf + entry_off), site = page + (entry & 0xfff);
+
+    if (!entry || c->count >= c->capacity)
+        return;
+    c->list[c->count].site = rift_map(c->r, site);
+    c->list[c->count].type = entry >> 12;
+    c->count++;
+}
+
+static void rift_exports(const struct pe32_view *v, const struct rift_ctx *r)
+{
+    static const unsigned fields[] = {12, 28, 32, 36};
+    UINT32 rva, dsize, count, i;
+    size_t dir, off;
+
+    if (!pe32_dir(v, 0, &rva, &dsize) || !rva || !pe32_rva_to_offset(v, rva, 40, &dir))
+        return;
+
+    for (i = 0; i < 2; ++i)
+    {
+        UINT32 table = i ? pe_get32(v->buf + dir + 32) : pe_get32(v->buf + dir + 28);
+        UINT32 n = i ? pe_get32(v->buf + dir + 24) : pe_get32(v->buf + dir + 20), k;
+
+        for (k = 0; k < n && k < v->size / 4; ++k)
+        {
+            UINT32 e;
+
+            if (!pe32_rva_to_offset(v, table + 4 * k, 4, &off))
+                break;
+            e = pe_get32(v->buf + off);
+            pe_put32(v->buf + off, rift_map(r, e));
+        }
+    }
+    for (count = 0; count < sizeof(fields) / sizeof(fields[0]); ++count)
+    {
+        UINT32 e = pe_get32(v->buf + dir + fields[count]);
+
+        pe_put32(v->buf + dir + fields[count], rift_map(r, e));
+    }
+}
+
+/* Move an RVA field of the image at the given RVA of the old file, if it is not 0 */
+static void rift_rva_field(const struct pe32_view *v, const struct rift_ctx *r, UINT32 field_rva)
+{
+    size_t off;
+    UINT32 value;
+
+    if (!pe32_rva_to_offset(v, field_rva, 4, &off))
+        return;
+    value = pe_get32(v->buf + off);
+    if (value)
+        pe_put32(v->buf + off, rift_map(r, value));
+}
+
+/* A list of import thunks (0 ended): the RVAs of hint/name entries, not the ordinals (bit 31) */
+static void rift_thunks(const struct pe32_view *v, const struct rift_ctx *r, UINT32 rva, size_t *budget)
+{
+    UINT32 k;
+
+    for (k = 0; *budget && k < 0x10000; ++k, --*budget)
+    {
+        size_t off;
+        UINT32 value;
+
+        if (!pe32_rva_to_offset(v, rva + 4 * k, 4, &off))
+            return;
+        value = pe_get32(v->buf + off);
+        if (!value)
+            return;
+        if (!(value & 0x80000000))
+            pe_put32(v->buf + off, rift_map(r, value));
+    }
+}
+
+static void rift_imports(const struct pe32_view *v, const struct rift_ctx *r)
+{
+    UINT32 rva, dsize, i;
+    size_t budget = v->size / 4 + 16;
+
+    if (!pe32_dir(v, 1, &rva, &dsize) || !rva)
+        return;
+    for (i = 0; budget; ++i, --budget)
+    {
+        UINT32 base = rva + i * 20, oft, iat;
+        size_t off;
+
+        if (!pe32_rva_to_offset(v, base, 20, &off))
+            return;
+        oft = pe_get32(v->buf + off);
+        iat = pe_get32(v->buf + off + 16);
+        if (!oft && !iat && !pe_get32(v->buf + off + 12))
+            return;
+        /* the thunks first: they are found by the old addresses */
+        if (oft)
+            rift_thunks(v, r, oft, &budget);
+        if (iat && iat != oft)
+            rift_thunks(v, r, iat, &budget);
+        rift_rva_field(v, r, base);
+        rift_rva_field(v, r, base + 12);
+        rift_rva_field(v, r, base + 16);
+    }
+}
+
+/* An offset in the resource tree (relative to its root) in the new file */
+static UINT32 rift_tree_offset(const struct rift_ctx *r, UINT32 root, UINT32 offset)
+{
+    return (rift_map(r, root + offset) - rift_map(r, root)) & 0x7fffffff;
+}
+
+/* The resource data entries hold the RVA of the data (the tree itself uses offsets) */
+static void rift_resource_dir(const struct pe32_view *v, const struct rift_ctx *r, UINT32 root,
+    UINT32 dir_offset, unsigned depth, size_t *budget)
+{
+    size_t off;
+    UINT32 count, k;
+
+    if (depth > 3 || !*budget || !pe32_rva_to_offset(v, root + dir_offset, 16, &off))
+        return;
+    count = pe_get16(v->buf + off + 12) + pe_get16(v->buf + off + 14);
+    for (k = 0; k < count && *budget; ++k, --*budget)
+    {
+        UINT32 target;
+        size_t entry;
+
+        if (!pe32_rva_to_offset(v, root + dir_offset + 16 + 8 * k, 8, &entry))
+            return;
+        /* a named entry holds the offset of its name in the tree (rows: the names of AcroPDF.dll moved by 0x30) */
+        target = pe_get32(v->buf + entry);
+        if (target & 0x80000000)
+            pe_put32(v->buf + entry, 0x80000000 | rift_tree_offset(r, root, target & 0x7fffffff));
+        target = pe_get32(v->buf + entry + 4);
+        if (target & 0x80000000)
+            rift_resource_dir(v, r, root, target & 0x7fffffff, depth + 1, budget);
+        else
+            rift_rva_field(v, r, root + target);
+        /* the offsets in the tree are relative to the tree, which moves too */
+        pe_put32(v->buf + entry + 4, (target & 0x80000000) | rift_tree_offset(r, root, target & 0x7fffffff));
+    }
+}
+
+static void rift_resources(const struct pe32_view *v, const struct rift_ctx *r)
+{
+    UINT32 rva, dsize;
+    size_t budget = v->size / 8 + 16;
+
+    if (pe32_dir(v, 2, &rva, &dsize) && rva)
+        rift_resource_dir(v, r, rva, 0, 0, &budget);
+}
+
+/* Is the address inside a section with code (virtual size, or the raw size if that is more) */
+static BOOL pe32_in_code(const struct pe32_view *v, UINT32 rva)
+{
+    unsigned s;
+
+    for (s = 0; s < v->nsec; ++s)
+    {
+        const BYTE *sh = v->buf + v->sec + 40 * s;
+        UINT32 va = pe_get32(sh + 12), vsize = max(pe_get32(sh + 8), pe_get32(sh + 16));
+
+        if ((pe_get32(sh + 36) & 0x20000020) && rva >= va && rva - va < vsize)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Length of one 32-bit x86 instruction (from the public opcode maps of the Intel manual), 0 when the bytes end
+ * inside it. *rel is the offset of the 32-bit operand of a call or jump (E8, E9, 0F 80 to 0F 8F), or 0. */
+static unsigned x86_length(const BYTE *p, size_t avail, unsigned *rel)
+{
+    size_t i = 0;
+    unsigned imm = 0, opsize = 4, addrsize = 4;
+    BOOL modrm = FALSE, two = FALSE, three = FALSE;
+    BYTE op;
+
+    *rel = 0;
+    for (; i < avail && i < 14; ++i)
+    {
+        BYTE b = p[i];
+
+        if (b == 0x66)
+            opsize = 2;
+        else if (b == 0x67)
+            addrsize = 2;
+        else if (b != 0xf0 && b != 0xf2 && b != 0xf3 && b != 0x2e && b != 0x36 && b != 0x3e && b != 0x26
+            && b != 0x64 && b != 0x65)
+            break;
+    }
+    if (i >= avail)
+        return 0;
+    op = p[i++];
+    if (op == 0x0f)
+    {
+        if (i >= avail)
+            return 0;
+        op = p[i++];
+        two = TRUE;
+        if (op == 0x38 || op == 0x3a)
+        {
+            three = op == 0x3a;
+            if (i >= avail)
+                return 0;
+            op = p[i++];
+            modrm = TRUE;
+            imm = three ? 1 : 0;
+        }
+        else if (op >= 0x80 && op <= 0x8f)
+        {
+            if (opsize == 4)
+                *rel = i;
+            imm = opsize;
+        }
+        else if (op == 0x0f)
+        {
+            modrm = TRUE;
+            imm = 1;
+        }
+        else if (op == 0x70 || op == 0x71 || op == 0x72 || op == 0x73 || op == 0xa4 || op == 0xac || op == 0xba
+            || op == 0xc2 || op == 0xc4 || op == 0xc5 || op == 0xc6)
+        {
+            modrm = TRUE;
+            imm = 1;
+        }
+        else if ((op >= 0x04 && op <= 0x0b) || op == 0x0e || op == 0x30 || op == 0x31 || op == 0x32 || op == 0x33 || op == 0x34
+            || op == 0x35 || op == 0x37 || op == 0x77 || op == 0xa0 || op == 0xa1 || op == 0xa2 || op == 0xa8
+            || op == 0xa9 || op == 0xaa || (op >= 0xc8 && op <= 0xcf))
+        {
+            if (op == 0x04 || op == 0x0a)
+                return 0;
+        }
+        else
+            modrm = TRUE;
+    }
+    else if (op < 0x40)
+    {
+        switch (op & 7)
+        {
+        case 0: case 1: case 2: case 3: modrm = TRUE; break;
+        case 4: imm = 1; break;
+        case 5: imm = opsize; break;
+        default: break;
+        }
+    }
+    else if (op >= 0x70 && op <= 0x7f)
+        imm = 1;
+    else if (op >= 0xb0 && op <= 0xb7)
+        imm = 1;
+    else if (op >= 0xb8 && op <= 0xbf)
+        imm = opsize;
+    else if (op >= 0xd8 && op <= 0xdf)
+        modrm = TRUE;
+    else if (op >= 0xe0 && op <= 0xe7)
+        imm = 1;
+    else
+    {
+        switch (op)
+        {
+        case 0x62: case 0x63: case 0x84: case 0x85: case 0x86: case 0x87: case 0x88: case 0x89: case 0x8a:
+        case 0x8b: case 0x8c: case 0x8d: case 0x8e: case 0x8f: case 0xc4: case 0xc5: case 0xd0: case 0xd1:
+        case 0xd2: case 0xd3: case 0xfe: case 0xff: case 0xf6: case 0xf7:
+            modrm = TRUE;
+            break;
+        case 0x68: imm = opsize; break;
+        case 0x69: modrm = TRUE; imm = opsize; break;
+        case 0x6a: imm = 1; break;
+        case 0x6b: case 0x80: case 0x82: case 0x83: case 0xc0: case 0xc1: case 0xc6:
+            modrm = TRUE;
+            imm = 1;
+            break;
+        case 0x81: case 0xc7: modrm = TRUE; imm = opsize; break;
+        case 0x9a: case 0xea: imm = opsize + 2; break;
+        case 0xa0: case 0xa1: case 0xa2: case 0xa3: imm = addrsize; break;
+        case 0xa8: case 0xcd: case 0xd4: case 0xd5: imm = 1; break;
+        case 0xa9: imm = opsize; break;
+        case 0xc2: case 0xca: imm = 2; break;
+        case 0xc8: imm = 3; break;
+        case 0xe8: case 0xe9: if (opsize == 4) *rel = i; imm = opsize; break;
+        case 0xeb: imm = 1; break;
+        default: break;
+        }
+    }
+    if (modrm)
+    {
+        BYTE m;
+
+        if (i >= avail)
+            return 0;
+        m = p[i++];
+        if ((op == 0xf6 || op == 0xf7) && !two && ((m >> 3) & 7) < 2)
+            imm = op == 0xf6 ? 1 : opsize;
+        if (addrsize == 4)
+        {
+            if ((m >> 6) != 3 && (m & 7) == 4)
+            {
+                if (i >= avail)
+                    return 0;
+                if ((p[i++] & 7) == 5 && (m >> 6) == 0)
+                    i += 4;
+            }
+            if ((m >> 6) == 0 && (m & 7) == 5)
+                i += 4;
+            else if ((m >> 6) == 1)
+                i += 1;
+            else if ((m >> 6) == 2)
+                i += 4;
+        }
+        else
+        {
+            if ((m >> 6) == 0 && (m & 7) == 6)
+                i += 2;
+            else if ((m >> 6) == 1)
+                i += 1;
+            else if ((m >> 6) == 2)
+                i += 2;
+        }
+    }
+    i += imm;
+    if (i > avail)
+        return 0;
+    return (unsigned)i;
+}
+
+static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT32 image_size, BOOL e8_translated)
+{
+    unsigned s;
+
+    for (s = 0; s < v->nsec; ++s)
+    {
+        const BYTE *sh = v->buf + v->sec + 40 * s;
+        UINT32 va = pe_get32(sh + 12), raw_size = pe_get32(sh + 16), raw_ptr = pe_get32(sh + 20);
+        UINT32 flags = pe_get32(sh + 36), i;
+        BYTE *code;
+
+        if (!(flags & 0x20000020) || raw_ptr > v->size || raw_size > v->size - raw_ptr)
+            continue;
+        code = v->buf + raw_ptr;
+        for (i = 0; i < raw_size;)
+        {
+            UINT32 site, target;
+            unsigned length, rel;
+
+            /* the instructions are walked one after the other: a call or jump with a 32-bit operand
+             * is E8, E9, or 0F 80 to 0F 8F */
+            length = x86_length(code + i, raw_size - i, &rel);
+            if (!length)
+            {
+                ++i;
+                continue;
+            }
+            if (rel)
+            {
+                site = va + i;
+                target = site + length + pe_get32(code + i + rel);
+                if (!(e8_translated && code[i + rel - 1] == 0xe8) && target < image_size && pe32_in_code(v, target)
+                    && rift_usable(r, target) && rift_usable(r, site))
+                {
+                    pe_put32(code + i + rel, pe_get32(code + i + rel) + rift_shift(r, target)
+                        - rift_shift(r, site + length));
+                }
+            }
+            i += length;
+        }
+    }
+}
+
+/* Does the LZX stream have the E8 translation: the first bit of the data after the size of the first chunk */
+static BOOL stream_has_e8(const BYTE *stream, size_t size)
+{
+    return stream != NULL && size >= 4 && (pe_get16(stream + 2) & 0x8000);
+}
+
+/* The limits on the overlap of a span (see above), tried in this order until the CRC of the result is right */
+static const UINT64 rift_max_overlap[] = { ~(UINT64)0, 0x1000 };
+#define RIFT_VARIANTS (sizeof(rift_max_overlap) / sizeof(rift_max_overlap[0]))
+
+/* Move the addresses of the (normalized) old file to the new file, see above */
+static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point *points, size_t point_count,
+    BOOL e8_translated, unsigned variant)
+{
+    struct pe32_view v;
+    struct rift_ctx r;
+    struct rift_pointers p;
+    struct rift_collect c;
+    UINT32 rva, dsize;
+    size_t dir, i, j, w, room;
+
+    if (!points || !pe32_open(buf, size, &v) || v.opt_size < 60)
+        return TRUE;
+
+    r.point = points;
+    r.count = point_count;
+    r.max_overlap = rift_max_overlap[variant];
+    p.v = &v;
+    p.r = &r;
+    p.base = pe_get32(buf + v.opt + 28);
+    p.image_size = pe_get32(buf + v.opt + 56);
+
+    rift_calls(&v, &r, p.image_size, e8_translated);
+    pe32_walk_relocs(&v, rift_pointer_entry, &p);
+    rift_exports(&v, &r);
+    rift_imports(&v, &r);
+    rift_resources(&v, &r);
+
+    /* the relocation table: collect, move, sort and write blocks again */
+    if (!pe32_dir(&v, 5, &rva, &dsize) || !rva || !dsize || !pe32_rva_to_offset(&v, rva, dsize, &dir))
+        return TRUE;
+    c.v = &v;
+    c.r = &r;
+    c.count = 0;
+    c.capacity = dsize / 2;
+    c.list = malloc((c.capacity + 1) * sizeof(*c.list));
+    if (c.list == NULL)
+        return FALSE;
+    pe32_walk_relocs(&v, rift_collect_entry, &c);
+    qsort(c.list, c.count, sizeof(*c.list), compare_rift_reloc);
+
+    room = pe32_raw_room(&v, rva, dir);
+    w = 0;
+    for (i = 0; i < c.count; i = j)
+    {
+        UINT32 page = c.list[i].site & ~0xfffu;
+        size_t header = w, n = 0;
+
+        for (j = i; j < c.count && (c.list[j].site & ~0xfffu) == page; ++j)
+            ++n;
+        /* the new table may be longer than the old one, up to the end of the raw data of the section */
+        if (room - w < 8 + ((n + 1) & ~(size_t)1) * 2)
+            break;
+        w += 8;
+        for (; i < j; ++i, w += 2)
+            pe_put16(buf + dir + w, ((UINT32)c.list[i].type << 12) | (c.list[i].site & 0xfff));
+        if (n & 1)
+        {
+            pe_put16(buf + dir + w, 0);
+            w += 2;
+        }
+        pe_put32(buf + dir + header, page);
+        pe_put32(buf + dir + header + 4, (UINT32)(w - header));
+    }
+    free(c.list);
+    return TRUE;
+}
+#endif /* __REACTOS__ */
+
 /***********************************************************************************
  *  PatchAPI PA19 file header
  *
@@ -70,7 +1128,11 @@ static UINT32 compute_zero_crc32(UINT32 crc, INT_PTR len)
  *  UINT32 options;
  *  UINT32 options_2; (present if PATCH_OPTION_EXTRA_FLAGS set)
  *  UINT32 timestamp; (if PATCH_OPTION_NO_TIMESTAMP is SET in options)
- *  UVLI rebase;      (present if PATCH_OPTION_NO_REBASE is not set; used on 32-bit executables)
+ *  UINT16 new_base_high; SVLI/UINT32 new_time; SVLI res_time (present if PATCH_OPTION_NO_REBASE is not set,
+ *                    used on 32-bit executables: the high word of the image base of the new file;
+ *                    its COFF time stamp as the header time stamp minus a signed variable-length
+ *                    integer, or as a UINT32 if the header has no time stamp; unless
+ *                    PATCH_OPTION_NO_RESTIMEFIX is set another signed integer)
  *  UVLI unpatched_size;
  *  UINT32 crc32_patched;
  *  BYTE input_file_count;
@@ -87,8 +1149,9 @@ static UINT32 compute_zero_crc32(UINT32 crc, INT_PTR len)
  *          SVLI (OffsetInOldFile - (prevOffsetInOldFile + prevLengthInBytes));
  *          SVLI (OffsetInNewFile - OffsetInOldFile);
  *          UVLI LengthInBytes;
- *      UVLI unknown_count; (a count of pairs of values related to the reversal of special
- *                           processing done to improve compression of 32-bit executables)
+ *      UVLI unknown_count; (a count of pairs UVLI (old distance), SVLI (new distance): the rift
+ *                           table of the special processing of 32-bit executables)
+ *          pairs follow here
  *      UVLI interleave_count; (present only if PATCH_OPTION_INTERLEAVE_FILES is set in options)
  *          UVLI interleave_values[interleave_count * 3 - 1];
  *      UVLI lzxd_input_size;
@@ -110,6 +1173,9 @@ struct input_file_info {
     PATCH_IGNORE_RANGE ignore_table[MAX_RANGES];
     PATCH_RETAIN_RANGE retain_table[MAX_RANGES];
     size_t unknown_count;
+#ifdef __REACTOS__
+    struct rift_point *rift; /* the rift table: unknown_count points of the old to new address map, see pe32_rift_map() */
+#endif
     size_t stream_size;
     const BYTE *stream_start;
     int next_i;
@@ -119,6 +1185,12 @@ struct input_file_info {
 struct patch_file_header {
     DWORD flags;
     DWORD timestamp;
+#ifdef __REACTOS__
+    DWORD rebase_base;       /* image base (multiple of 64 KiB) of the new file, 0 if there is no rebase field */
+    DWORD rebase_time;       /* COFF time stamp of the new file */
+    BOOL has_rebase;
+    INT64 res_time_delta;    /* PATCH_OPTION_NO_RESTIMEFIX not set: the new file's COFF time minus its resource time */
+#endif
     size_t patched_size;
     DWORD patched_crc32;
     unsigned input_file_count;
@@ -295,6 +1367,30 @@ static int read_header(struct patch_file_header *ph, const BYTE *buf, size_t siz
     if(ph->flags & PATCH_OPTION_NO_TIMESTAMP)
         ph->timestamp = read_raw_uint32(ph);
 
+#ifdef __REACTOS__
+    /* The rebase information: the high word of the image base of the new file, then its COFF time
+     * stamp (the time stamp of the patch header minus a signed variable-length integer, or the
+     * raw time if the header has no time stamp), then, unless PATCH_OPTION_NO_RESTIMEFIX is set,
+     * a signed variable-length integer (COFF time of the new file minus its resource time). */
+    ph->has_rebase = FALSE;
+    if (!(ph->flags & PATCH_OPTION_NO_REBASE))
+    {
+        ph->has_rebase = TRUE;
+        if (ph->src + 2 > ph->end)
+        {
+            ph->err = ERROR_PATCH_CORRUPT;
+            return -1;
+        }
+        ph->rebase_base = ((DWORD)ph->src[0] | ((DWORD)ph->src[1] << 8)) << 16;
+        ph->src += 2;
+        if (ph->flags & PATCH_OPTION_NO_TIMESTAMP)
+            ph->rebase_time = (DWORD)((INT64)ph->timestamp - read_svli(ph));
+        else
+            ph->rebase_time = read_raw_uint32(ph);
+        if (!(ph->flags & PATCH_OPTION_NO_RESTIMEFIX))
+            ph->res_time_delta = read_svli(ph);
+    }
+#else
     /* not sure what this value is for, but its absence seems to mean only that timestamps
      * in the decompressed 32-bit exe are not modified */
     if (!(ph->flags & PATCH_OPTION_NO_REBASE))
@@ -302,6 +1398,7 @@ static int read_header(struct patch_file_header *ph, const BYTE *buf, size_t siz
         TRACE("skipping rebase field\n");
         (void)read_uvli(ph);
     }
+#endif
 
     ph->patched_size = (size_t)read_uvli(ph);
     TRACE("patched file size will be %u\n", (unsigned)ph->patched_size);
@@ -400,12 +1497,44 @@ static int read_header(struct patch_file_header *ph, const BYTE *buf, size_t siz
         }
 
         fi->unknown_count = (size_t)read_uvli(ph);
+#ifdef __REACTOS__
+        if (ph->err != ERROR_SUCCESS)
+            return -1;
+        if (fi->unknown_count)
+        {
+            size_t n;
+
+            /* each value takes at least one byte */
+            if (fi->unknown_count > (size_t)(ph->end - ph->src) / 2)
+            {
+                ph->err = ERROR_PATCH_CORRUPT;
+                return -1;
+            }
+            fi->rift = malloc(fi->unknown_count * sizeof(*fi->rift));
+            if (fi->rift == NULL)
+            {
+                ph->err = ERROR_OUTOFMEMORY;
+                return -1;
+            }
+            for (n = 0; n < fi->unknown_count; ++n)
+            {
+                UINT32 old_delta = (UINT32)read_uvli(ph);
+                INT32 new_delta = (INT32)read_svli(ph);
+
+                fi->rift[n].old_pos = (n ? fi->rift[n - 1].old_pos : 0) + old_delta;
+                fi->rift[n].new_pos = (n ? fi->rift[n - 1].new_pos : 0) + (UINT32)new_delta;
+            }
+            if (ph->err != ERROR_SUCCESS)
+                return -1;
+        }
+#else
         if (fi->unknown_count)
         {
             FIXME("special processing of 32-bit executables not implemented.\n");
             ph->err = ERROR_PATCH_PACKAGE_UNSUPPORTED;
             return -1;
         }
+#endif
         fi->stream_size = (size_t)read_uvli(ph);
     }
 
@@ -631,6 +1760,12 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
     size_t buf_size;
     BYTE *new_file_buf = NULL;
     BYTE *decode_buf = NULL;
+    size_t ref_size = 0;
+#ifdef __REACTOS__
+    BYTE *norm_buf = NULL;
+    unsigned rift_variant = 0;
+#endif
+    const BYTE *old_ref = old_file_view;
 
     if (pnew_file_buf == NULL)
     {
@@ -660,7 +1795,75 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
         goto free_patch_header;
     }
 
-    file_info = find_matching_old_file(&ph, old_file_view, old_file_size);
+#ifdef __REACTOS__
+    /* A 32-bit PE file is compared with the patch and used as the old data after the
+     * normalization described above. */
+    if (old_file_view != NULL && old_file_size != 0)
+    {
+        BOOL is_pe32;
+
+        norm_buf = malloc(old_file_size);
+        if (norm_buf == NULL)
+        {
+            err = ERROR_OUTOFMEMORY;
+            goto free_patch_header;
+        }
+        memcpy(norm_buf, old_file_view, old_file_size);
+        if (!pe32_normalize(norm_buf, old_file_size, ph.flags,
+                ph.has_rebase ? ph.rebase_base : 0, ph.has_rebase ? ph.rebase_time : 0, &is_pe32))
+        {
+            err = ERROR_PATCH_WRONG_FILE;
+            goto free_patch_header;
+        }
+        if (is_pe32)
+            old_ref = norm_buf;
+    }
+#endif
+
+    file_info = find_matching_old_file(&ph, old_ref, old_file_size);
+#ifdef __REACTOS__
+    /* A patch of identical files has the CRC of the file as it is */
+    if (file_info == NULL && old_ref != old_file_view)
+    {
+        file_info = find_matching_old_file(&ph, old_file_view, old_file_size);
+        if (file_info != NULL)
+            old_ref = old_file_view;
+    }
+#endif
+#ifdef __REACTOS__
+    /* The old file already is the new file (Windows accepts it, the output is that file) */
+    if (file_info == NULL && old_file_view != NULL && old_file_size == ph.patched_size
+        && ph.file_table[0].retain_range_count == 0
+        && RtlComputeCrc32(0, old_file_view, old_file_size) == ph.patched_crc32)
+    {
+        if (apply_option_flags & APPLY_OPTION_FAIL_IF_EXACT)
+        {
+            err = ERROR_PATCH_NOT_NECESSARY;
+        }
+        else if (!test_header_only && !(apply_option_flags & APPLY_OPTION_TEST_ONLY))
+        {
+            if (new_file_buf == NULL)
+            {
+                new_file_buf = VirtualAlloc(NULL, old_file_size ? old_file_size : 1, MEM_COMMIT, PAGE_READWRITE);
+                if (new_file_buf == NULL)
+                {
+                    err = GetLastError();
+                    goto free_patch_header;
+                }
+                *pnew_file_buf = new_file_buf;
+            }
+            memcpy(new_file_buf, old_file_view, old_file_size);
+            if (new_file_time != NULL)
+            {
+                new_file_time->dwLowDateTime = 0;
+                new_file_time->dwHighDateTime = 0;
+                if (ph.flags & PATCH_OPTION_NO_TIMESTAMP)
+                    posix_time_to_file_time(ph.timestamp, new_file_time);
+            }
+        }
+        goto free_patch_header;
+    }
+#endif
     if (file_info == NULL)
     {
         err = ERROR_PATCH_WRONG_FILE;
@@ -676,6 +1879,15 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
         err = ERROR_PATCH_NOT_NECESSARY;
         goto free_patch_header;
     }
+#ifdef __REACTOS__
+    /* An old file larger than the largest window: only its first bytes, as many as the window holds, are the
+     * reference data of the stream (measured: libcef.dll of 34089120 bytes, window 32 MB, decoded byte for byte
+     * like Windows). The new file starts after them. */
+    ref_size = file_info->input_size;
+    if (file_info->stream_size != 0
+        && ref_size > ((ph.flags & PATCH_OPTION_USE_LZX_LARGE) ? MAX_LARGE_WINDOW : MAX_NORMAL_WINDOW))
+        ref_size = (ph.flags & PATCH_OPTION_USE_LZX_LARGE) ? MAX_LARGE_WINDOW : MAX_NORMAL_WINDOW;
+#else
     if (file_info->stream_size != 0
         && file_info->input_size > ((ph.flags & PATCH_OPTION_USE_LZX_LARGE) ? MAX_LARGE_WINDOW : MAX_NORMAL_WINDOW))
     {
@@ -684,6 +1896,8 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
         err = ERROR_PATCH_PACKAGE_UNSUPPORTED;
         goto free_patch_header;
     }
+    ref_size = file_info->input_size;
+#endif
 
     if (test_header_only)
         goto free_patch_header;
@@ -716,23 +1930,35 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
         }
     }
 
-    if (old_file_view != NULL)
-        memcpy(decode_buf, old_file_view, file_info->input_size);
+#ifdef __REACTOS__
+retry_rift:
+#endif
+    if (old_ref != NULL)
+        memcpy(decode_buf, old_ref, file_info->input_size);
 
     zero_fill_ignored_ranges(decode_buf, file_info);
-    zero_fill_retained_ranges(decode_buf, decode_buf + file_info->input_size, file_info);
+    zero_fill_retained_ranges(decode_buf, decode_buf + ref_size, file_info);
+#ifdef __REACTOS__
+    if (norm_buf != NULL && old_ref == norm_buf && file_info->rift != NULL
+        && !pe32_rift_transform(decode_buf, file_info->input_size, file_info->rift, file_info->unknown_count,
+            stream_has_e8(file_info->stream_start, file_info->stream_size), rift_variant))
+    {
+        err = ERROR_OUTOFMEMORY;
+        goto free_decode_buf;
+    }
+#endif
 
     if (file_info->stream_size != 0)
     {
         err = decode_lzxd_stream(file_info->stream_start, file_info->stream_size,
-            decode_buf, ph.patched_size, file_info->input_size,
+            decode_buf, ph.patched_size, ref_size,
             ph.flags & PATCH_OPTION_USE_LZX_LARGE,
             progress_fn, progress_ctx);
     }
     else if (file_info->input_size == ph.patched_size)
     {
         /* files are identical so copy old to new. copying is avoidable but rare */
-        memcpy(decode_buf + file_info->input_size, decode_buf, ph.patched_size);
+        memcpy(decode_buf + ref_size, decode_buf, ph.patched_size);
     }
     else
     {
@@ -747,10 +1973,18 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
         goto free_decode_buf;
     }
 
-    apply_retained_ranges(old_file_view, decode_buf + file_info->input_size, file_info);
+    apply_retained_ranges(old_file_view, decode_buf + ref_size, file_info);
 
-    if (ph.patched_crc32 != compute_target_crc32(file_info, decode_buf + file_info->input_size, ph.patched_size))
+    if (ph.patched_crc32 != compute_target_crc32(file_info, decode_buf + ref_size, ph.patched_size))
     {
+#ifdef __REACTOS__
+        /* The rule for the spans of the rift table is not completely known: try the next one */
+        if (norm_buf != NULL && old_ref == norm_buf && file_info->rift != NULL && rift_variant + 1 < RIFT_VARIANTS)
+        {
+            ++rift_variant;
+            goto retry_rift;
+        }
+#endif
         err = ERROR_PATCH_CORRUPT;
         goto free_decode_buf;
     }
@@ -758,7 +1992,7 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
     /* retained ranges must be ignored for this test */
     if ((apply_option_flags & APPLY_OPTION_FAIL_IF_EXACT)
         && file_info->input_size == ph.patched_size
-        && memcmp(decode_buf, decode_buf + file_info->input_size, ph.patched_size) == 0)
+        && memcmp(decode_buf, decode_buf + ref_size, ph.patched_size) == 0)
     {
         err = ERROR_PATCH_NOT_NECESSARY;
         goto free_decode_buf;
@@ -772,7 +2006,7 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
             new_file_buf = decode_buf;
             *pnew_file_buf = new_file_buf;
         }
-        memmove(new_file_buf, decode_buf + old_file_size, ph.patched_size);
+        memmove(new_file_buf, decode_buf + ref_size, ph.patched_size);
     }
 
     if (new_file_time != NULL)
@@ -790,6 +2024,16 @@ free_decode_buf:
         VirtualFree(decode_buf, 0, MEM_RELEASE);
 
 free_patch_header:
+#ifdef __REACTOS__
+    free(norm_buf);
+    if (ph.file_table != NULL)
+    {
+        unsigned fileno;
+
+        for (fileno = 0; fileno < ph.input_file_count; ++fileno)
+            free(ph.file_table[fileno].rift);
+    }
+#endif
     free(ph.file_table);
 
     return err;

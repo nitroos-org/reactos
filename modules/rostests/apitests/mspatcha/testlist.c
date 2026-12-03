@@ -4,9 +4,13 @@
 #include <wine/test.h>
 
 extern void func_mspatcha(void);
+extern void func_pe32(void);
+extern void func_window(void);
 
 const struct test winetest_testlist[] =
 {
     { "mspatcha", func_mspatcha },
+    { "pe32", func_pe32 },
+    { "window", func_window },
     { 0, 0 }
 };

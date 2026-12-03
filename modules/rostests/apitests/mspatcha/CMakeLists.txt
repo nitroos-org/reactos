@@ -1,6 +1,8 @@
 
 list(APPEND SOURCE
     mspatcha.c
+    pe32.c
+    window.c
     testlist.c)
 
 # File name does not contain 'patch' on purpose!
