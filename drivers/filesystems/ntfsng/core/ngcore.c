@@ -1447,22 +1447,93 @@ static void ngc_stc_free(struct ngc_vol *v)
 
 struct ngc_rawent {
 	u64 mref;
-	u32 name_off, attrs, tag, dos;
+	const u16 *name;
+	u32 attrs, tag, dos;
 	u8 name_len, name_type;
 	s64 times[4];
 	u64 size, alloc;
 };
 
-static int ngc_dirwalk(struct ntfs_inode *ndir, struct ngc_rawent **out, u16 **names, int *count)
+/*
+ * The entries of one directory (ngc_dirwalk) and their names, kept in pieces of a fixed size: a directory of 120,000
+ * names of 105 characters took one 10 MB and one 47 MB nonpaged allocation, which a 32-bit system whose nonpaged pool is
+ * fragmented cannot make; a piece is 40 KB or 32 KB.  A name lies whole in one piece.
+ */
+#define NGC_RAW_CHUNK 512
+#define NGC_NAME_CHUNK 16384
+struct ngc_rawlist {
+	struct ngc_rawent **raw;	/* table of the entry pieces */
+	u16 **names;			/* table of the name pieces */
+	int n;				/* entries */
+	int nraw, rawcap;		/* entry pieces in use, slots of the table */
+	int nnames, namescap;		/* name pieces in use, slots of the table */
+	int left;			/* free units in the last name piece */
+};
+#define NGC_RAW(l, k) ((l)->raw[(k) / NGC_RAW_CHUNK][(k) % NGC_RAW_CHUNK])
+
+static void ngc_rawlist_free(struct ngc_rawlist *l)
+{
+	int i;
+
+	for (i = 0; i < l->nraw; i++)
+		kfree(l->raw[i]);
+	for (i = 0; i < l->nnames; i++)
+		kfree(l->names[i]);
+	kfree(l->raw);
+	kfree(l->names);
+	memset(l, 0, sizeof(*l));
+}
+
+/* Room for one more entry and a name of @len units; the entry is returned, its name pointer is set. */
+static struct ngc_rawent *ngc_rawlist_add(struct ngc_rawlist *l, const u16 *name, unsigned int len)
+{
+	struct ngc_rawent *r;
+	u16 *nb;
+
+	if (l->n == l->nraw * NGC_RAW_CHUNK) {
+		if (l->nraw == l->rawcap) {
+			void *p = krealloc(l->raw, (l->rawcap ? l->rawcap * 2 : 16) * sizeof(*l->raw), GFP_NOFS);
+			if (!p)
+				return NULL;
+			l->raw = p;
+			l->rawcap = l->rawcap ? l->rawcap * 2 : 16;
+		}
+		l->raw[l->nraw] = kmalloc(NGC_RAW_CHUNK * sizeof(**l->raw), GFP_NOFS);
+		if (!l->raw[l->nraw])
+			return NULL;
+		l->nraw++;
+	}
+	if (len > (unsigned int)l->left) {
+		if (l->nnames == l->namescap) {
+			void *p = krealloc(l->names, (l->namescap ? l->namescap * 2 : 16) * sizeof(*l->names), GFP_NOFS);
+			if (!p)
+				return NULL;
+			l->names = p;
+			l->namescap = l->namescap ? l->namescap * 2 : 16;
+		}
+		l->names[l->nnames] = kmalloc(NGC_NAME_CHUNK * sizeof(u16), GFP_NOFS);
+		if (!l->names[l->nnames])
+			return NULL;
+		l->nnames++;
+		l->left = NGC_NAME_CHUNK;
+	}
+	nb = l->names[l->nnames - 1] + (NGC_NAME_CHUNK - l->left);
+	memcpy(nb, name, len * sizeof(u16));
+	l->left -= len;
+	r = &NGC_RAW(l, l->n);
+	l->n++;
+	r->name = nb;
+	return r;
+}
+
+static int ngc_dirwalk(struct ntfs_inode *ndir, struct ngc_rawlist *list)
 {
 	struct ntfs_volume *vol = ndir->vol;
 	struct ntfs_index_context *ictx;
 	struct ntfs_attr_search_ctx *ctx;
 	struct index_root *ir;
 	struct index_entry *ie;
-	struct ngc_rawent *v = NULL;
-	u16 *nb = NULL;
-	int n = 0, cap = 0, ncap = 0, nused = 0, err = 0;
+	int err = 0;
 
 	mutex_lock_nested(&ndir->mrec_lock, NTFS_INODE_MUTEX_PARENT);
 	ictx = ntfs_index_ctx_get(ndir, I30, 4);
@@ -1506,28 +1577,12 @@ static int ngc_dirwalk(struct ntfs_inode *ndir, struct ngc_rawent **out, u16 **n
 		ie = ntfs_index_next(ie, ictx);
 	while (ie && !IS_ERR(ie)) {
 		struct file_name_attr *fn = &ie->key.file_name;
-		struct ngc_rawent *r;
-		if (n == cap) {
-			void *p = krealloc(v, (cap = cap ? cap * 2 : 64) * sizeof(*v), GFP_NOFS);
-			if (!p) {
-				err = -ENOMEM;
-				goto out;
-			}
-			v = p;
+		struct ngc_rawent *r = ngc_rawlist_add(list, (const u16 *)fn->file_name, fn->file_name_length);
+		if (!r) {
+			err = -ENOMEM;
+			goto out;
 		}
-		if (nused + fn->file_name_length > ncap) {
-			void *p;
-			ncap = max(ncap * 2, nused + 256 + fn->file_name_length);
-			p = krealloc(nb, ncap * sizeof(u16), GFP_NOFS);
-			if (!p) {
-				err = -ENOMEM;
-				goto out;
-			}
-			nb = p;
-		}
-		r = &v[n++];
 		r->mref = le64_to_cpu(ie->data.dir.indexed_file);
-		r->name_off = nused;
 		r->name_len = fn->file_name_length;
 		r->name_type = fn->file_name_type;
 		r->attrs = le32_to_cpu(fn->file_attributes);
@@ -1539,8 +1594,6 @@ static int ngc_dirwalk(struct ntfs_inode *ndir, struct ngc_rawent **out, u16 **n
 		r->size = le64_to_cpu(fn->data_size);
 		r->alloc = le64_to_cpu(fn->allocated_size);
 		r->dos = 0;
-		memcpy(nb + nused, fn->file_name, fn->file_name_length * sizeof(u16));
-		nused += fn->file_name_length;
 		ie = ntfs_index_next(ie, ictx);
 	}
 	if (IS_ERR(ie))
@@ -1549,15 +1602,9 @@ out:
 	if (ictx)
 		ntfs_index_ctx_put(ictx);
 	mutex_unlock(&ndir->mrec_lock);
-	if (err) {
-		kfree(v);
-		kfree(nb);
-		return err;
-	}
-	*out = v;
-	*names = nb;
-	*count = n;
-	return 0;
+	if (err)
+		ngc_rawlist_free(list);
+	return err;
 }
 
 static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, void *arg)
@@ -1565,47 +1612,54 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 	struct inode *dir = (struct inode *)dirn;
 	struct ntfs_inode *ndir = NTFS_I(dir);
 	struct ntfs_volume *vol = ndir->vol;
-	struct ngc_rawent *r = NULL;
+	struct ngc_rawlist rl = { 0 };
 	struct ngc_dirent e;
-	u16 *names = NULL, dot[2] = { '.', '.' };
+	u16 dot[2] = { '.', '.' };
 	unsigned long long t0;
-	int n = 0, err, k, j;
+	int n, err, k, j;
+#define R(i) NGC_RAW(&rl, i)
 
 	if (S_ISLNK(dir->i_mode) && ngc_record_is_dir(ndir))
 		return 0;
 	if (!S_ISDIR(dir->i_mode))
 		return -ENOTDIR;
 	t0 = ngos_ticks();
-	err = ngc_dirwalk(ndir, &r, &names, &n);
+	err = ngc_dirwalk(ndir, &rl);
+	n = rl.n;
 	ngos_prof(NGP_DIRWALK, t0, (unsigned long long)n);
 	if (err)
 		return err;
 	/* An 8.3 name is a DOS-namespace entry for the same file as a Win32 entry: pair them by reference. */
 	{
-		unsigned int hs = 64, *h;
-		while (hs < 2 * (unsigned int)n)
+		unsigned int hs = 64, *h = NULL;
+		int ndos = 0;
+		for (k = 0; k < n; k++)
+			if (R(k).name_type == FILE_NAME_DOS)
+				ndos++;
+		while (ndos && hs < 2 * (unsigned int)n)
 			hs <<= 1;
-		h = kcalloc(hs, sizeof(*h), GFP_NOFS);
+		if (ndos)
+			h = kcalloc(hs, sizeof(*h), GFP_NOFS);
 		for (k = 0; h && k < n; k++) {
-			if (r[k].name_type != FILE_NAME_WIN32)
+			if (R(k).name_type != FILE_NAME_WIN32)
 				continue;
-			for (j = (int)(r[k].mref % hs); h[j]; j = (j + 1) & (hs - 1))
+			for (j = (int)(R(k).mref % hs); h[j]; j = (j + 1) & (hs - 1))
 				;
 			h[j] = k + 1;
 		}
-		for (k = 0; k < n; k++) {
-			if (r[k].name_type != FILE_NAME_DOS)
+		for (k = 0; ndos && k < n; k++) {
+			if (R(k).name_type != FILE_NAME_DOS)
 				continue;
 			if (h) {
-				for (j = (int)(r[k].mref % hs); h[j]; j = (j + 1) & (hs - 1))
-					if (r[h[j] - 1].mref == r[k].mref && !r[h[j] - 1].dos) {
-						r[h[j] - 1].dos = k + 1;
+				for (j = (int)(R(k).mref % hs); h[j]; j = (j + 1) & (hs - 1))
+					if (R(h[j] - 1).mref == R(k).mref && !R(h[j] - 1).dos) {
+						R(h[j] - 1).dos = k + 1;
 						break;
 					}
 			} else {
 				for (j = 0; j < n; j++)
-					if (r[j].mref == r[k].mref && r[j].name_type == FILE_NAME_WIN32 && !r[j].dos) {
-						r[j].dos = k + 1;
+					if (R(j).mref == R(k).mref && R(j).name_type == FILE_NAME_WIN32 && !R(j).dos) {
+						R(j).dos = k + 1;
 						break;
 					}
 			}
@@ -1627,7 +1681,7 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 	 * be freed while the lock is held); any other inode is loaded.
 	 */
 	for (k = 0; k < n; k++) {
-		struct ngc_rawent *x = &r[k];
+		struct ngc_rawent *x = &R(k);
 		struct ntfs_attr na;
 		struct inode *child;
 		ngc_node *cn;
@@ -1640,12 +1694,12 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 		if (!NVolShowHiddenFiles(vol) && (x->attrs & le32_to_cpu(FILE_ATTR_HIDDEN)))
 			continue;
 		memset(&e, 0, sizeof(e));
-		e.name = names + x->name_off;
+		e.name = x->name;
 		e.len = x->name_len;
 		if (x->dos) {
-			struct ngc_rawent *d = &r[x->dos - 1];
+			struct ngc_rawent *d = &R(x->dos - 1);
 			e.short_len = min_t(unsigned int, d->name_len, 12);
-			memcpy(e.short_name, names + d->name_off, e.short_len * sizeof(u16));
+			memcpy(e.short_name, d->name, e.short_len * sizeof(u16));
 		}
 		na.mft_no = MREF(x->mref);
 		na.type = AT_UNUSED;
@@ -1656,9 +1710,9 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 		 * bucket of an entry ahead, and a little later the inode it holds and the lines the stat reads.
 		 */
 		if (k + 16 < n)
-			kshim_icache_bucket(dir->i_sb, MREF(r[k + 16].mref), 0);
+			kshim_icache_bucket(dir->i_sb, MREF(R(k + 16).mref), 0);
 		if (k + 8 < n) {
-			struct inode *pi = kshim_icache_bucket(dir->i_sb, MREF(r[k + 8].mref), 1);
+			struct inode *pi = kshim_icache_bucket(dir->i_sb, MREF(R(k + 8).mref), 1);
 
 			if (pi) {
 				const char *c = (const char *)pi, *nc = (const char *)NTFS_I(pi);
@@ -1714,9 +1768,9 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 			break;
 	}
 done:
-	kfree(r);
-	kfree(names);
+	ngc_rawlist_free(&rl);
 	return err;
+#undef R
 }
 
 int ngc_streams(ngc_node *n, ngc_stream_t fn, void *arg)
