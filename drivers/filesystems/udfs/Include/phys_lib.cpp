@@ -2398,6 +2398,7 @@ UDFUseStandard(
     PDEVICE_OBJECT DeviceObject, // the target device object
     PVCB           Vcb           // Volume control block from this DevObj
     )
+#define UDF_MSF_WRAP_BLOCKS ((uint64)256 * 60 * 75) // blocks of 256 minutes
 {
     OSSTATUS                RC = STATUS_SUCCESS;
     PREAD_TOC_USER_OUT      toc = (PREAD_TOC_USER_OUT)MyAllocatePool__(NonPagedPool,max(Vcb->BlockSize, sizeof(READ_TOC_USER_OUT)) );
@@ -2648,6 +2649,28 @@ UDFUseStandard(
             if(RC == STATUS_INVALID_DEVICE_REQUEST) {
                 // wrap return code from Audio-disk
                 RC = STATUS_SUCCESS;
+            }
+        }
+        // The lead-out is reported as minute:second:frame with an 8-bit
+        // minute; on a medium larger than 256 minutes (DVD, BD) it wraps by
+        // 256 * 60 * 75 blocks. When the capacity is the end found above plus
+        // whole wraps (and the few blocks this code keeps before the
+        // lead-out), add the wraps.
+        {
+            DISK_GEOMETRY_EX GeometryEx;
+            uint64 Blocks, Diff;
+            if(OS_SUCCESS(UDFPhSendIOCTL(IOCTL_CDROM_GET_DRIVE_GEOMETRY_EX, DeviceObject,
+                    NULL, 0, &GeometryEx, sizeof(GeometryEx), TRUE, NULL)) &&
+               GeometryEx.Geometry.BytesPerSector == Vcb->BlockSize) {
+                Blocks = (uint64)GeometryEx.DiskSize.QuadPart >> Vcb->BlockSizeBits;
+                Diff = Blocks - ((uint64)Vcb->LastLBA + 1);
+                if(Blocks > (uint64)Vcb->LastLBA + 1 &&
+                   Blocks <= 0xFFFFFFF0 &&
+                   Diff >= UDF_MSF_WRAP_BLOCKS &&
+                   (Diff % UDF_MSF_WRAP_BLOCKS) <= 16) {
+                    UDFPrint(("UDFUseStandard: lead-out %x wrapped, capacity %I64x\n", Vcb->LastLBA, Blocks));
+                    Vcb->LastLBA += (uint32)((Diff / UDF_MSF_WRAP_BLOCKS) * UDF_MSF_WRAP_BLOCKS);
+                }
             }
         }
 
