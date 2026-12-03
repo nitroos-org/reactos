@@ -117,6 +117,9 @@ struct ngf {
 	unsigned int nbadal, maxbadal;
 	u64 *cpast;		/* directories whose index allocation is mapped past its size, to cut (see past_extents) */
 	unsigned int ncpast, maxcpast;
+	struct ngf_stale **nless;	/* entries naming a record that holds no $FILE_NAME (see nameless): their keys restored */
+	unsigned int nnless, maxnless;
+	bool nless_lost;
 	char pend[128];		/* the finding reported last, not yet counted by a repairable class (ngf_settle) */
 	unsigned int pend_sum;
 	bool pend_on;
@@ -492,7 +495,7 @@ struct ngf_stale {
 static unsigned int ngf_rsum(const struct ngc_fsck_res *r)
 {
 	return r->stale_entries + r->orphans + r->lost_iblocks + r->outside_subtrees + r->rebuild_fatal + r->bad_alists +
-	       r->orphan_exts + r->past_extents;
+	       r->orphan_exts + r->past_extents + r->nameless;
 }
 
 /*
@@ -839,6 +842,28 @@ static void ngf_stale_add(struct ngf *f, u64 dir, struct index_entry *ie)
 	f->stale[f->nstale++] = s;
 }
 
+/* An entry naming a record that holds no $FILE_NAME (see nameless): reported, and its key kept for the repair. */
+static void ngf_nameless_add(struct ngf *f, u64 dir, struct index_entry *ie, u64 t)
+{
+	u32 klen = le16_to_cpu(ie->key_length);
+	struct ngf_stale *s;
+	ngf_fatal(f, "directory %llu: entry names record %llu, which holds no name (its names were lost with a record)", dir, t);
+	f->r->nameless++;
+	if (!(f->fix & NGC_FSCK_DROP_STALE) || f->nless_lost)
+		return;
+	s = ngf_grow((void **)&f->nless, &f->maxnless, f->nnless, sizeof(*f->nless), NGF_MAX_STALE) ?
+	    kmalloc(sizeof(*s) + klen, GFP_KERNEL) : NULL;
+	if (!s) {
+		f->nless_lost = true;
+		return;
+	}
+	s->dir = dir;
+	s->mref = ie->data.dir.indexed_file;
+	s->keylen = klen;
+	memcpy(s->key, &ie->key, klen);
+	f->nless[f->nnless++] = s;
+}
+
 /* One index entry list (in the root or in an index block): every entry must name an in-use record. */
 static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 room)
 {
@@ -887,7 +912,16 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 			u32 klen = le16_to_cpu(ie->key_length), first, end, k, hit = 0;
 			struct file_name_attr *fn = &ie->key.file_name;
 			ngf_names_of(f, t, &first, &end);
-			if (first == end || klen < sizeof(*fn) || klen > len - sizeof(struct index_entry_header) ||
+			if (first == end && t >= 24 && s && s == f->seq[t] && tbit(f->ok, t) && klen >= sizeof(*fn) &&
+			    klen <= len - sizeof(struct index_entry_header) && klen >= sizeof(*fn) + 2u * fn->file_name_length &&
+			    MREF_LE(fn->parent_directory) == dir) {
+				/*
+				 * A record in use, of this sequence number, that holds no name at all, and an entry whose key (a whole
+				 * $FILE_NAME of this directory) names it: its names were in an extension record that was lost.
+				 */
+				sbit(f->named, t);
+				ngf_nameless_add(f, dir, ie, t);
+			} else if (first == end || klen < sizeof(*fn) || klen > len - sizeof(struct index_entry_header) ||
 			    klen < sizeof(*fn) + 2u * fn->file_name_length) {
 				sbit(f->named, t);	/* not judged (no names known, or a key that is not a name) */
 			} else {
@@ -4353,6 +4387,73 @@ static void ngf_rebuild(struct ngf *f)
 	r->rebuilt = nd;
 }
 
+/*
+ * Gives record @s->mref, which holds no $FILE_NAME, the name its entry in directory @s->dir has: the entry's key is a whole copy
+ * of the $FILE_NAME (parent, times, sizes, flags, namespace, name).  As the core's link does (ntfs_attr_add, the link count),
+ * without touching the index (the entry is there).  A key the record already holds (a second entry of the same name) is skipped.
+ */
+static void ngf_name_restore(struct ngf *f, struct ngf_stale *s)
+{
+	struct ngc_fsck_res *r = f->r;
+	u64 no = MREF_LE(s->mref);
+	struct inode *vi = ntfs_iget(f->vol->sb, no);
+	struct ntfs_inode *ni;
+	struct ntfs_attr_search_ctx *ctx;
+	struct file_name_attr *key = (struct file_name_attr *)s->key;
+	struct mft_record *m;
+	int err = 0, held = 0;
+	if (IS_ERR(vi)) {
+		ngf_rfail(f, "record %llu: could not be opened to give it its name again (%ld)", no, PTR_ERR(vi));
+		return;
+	}
+	ni = NTFS_I(vi);
+	mutex_lock(&ni->mrec_lock);
+	if (ni->seq_no != MSEQNO_LE(s->mref) || NInoAttr(ni)) {
+		err = -ESTALE;
+		goto unlock;
+	}
+	ctx = ntfs_attr_get_search_ctx(ni, NULL);
+	if (!ctx) {
+		err = -ENOMEM;
+		goto unlock;
+	}
+	while (!ntfs_attr_lookup(AT_FILE_NAME, NULL, 0, 0, 0, NULL, 0, ctx)) {
+		struct file_name_attr *fn = (struct file_name_attr *)((u8 *)ctx->attr +
+						le16_to_cpu(ctx->attr->data.resident.value_offset));
+		if (fn->parent_directory == key->parent_directory && fn->file_name_type == key->file_name_type &&
+		    fn->file_name_length == key->file_name_length &&
+		    !memcmp(fn->file_name, key->file_name, 2u * key->file_name_length))
+			held = 1;
+	}
+	ntfs_attr_put_search_ctx(ctx);
+	if (held)
+		goto unlock;
+	err = ntfs_attr_add(ni, AT_FILE_NAME, AT_UNNAMED, 0, (u8 *)key, sizeof(*key) + 2u * key->file_name_length);
+	if (!err) {
+		m = map_mft_record(ni);
+		if (IS_ERR(m)) {
+			err = PTR_ERR(m);
+		} else {
+			if (key->file_name_type != FILE_NAME_DOS)
+				m->link_count = cpu_to_le16(le16_to_cpu(m->link_count) + 1);
+			mark_mft_record_dirty(ni);
+			unmap_mft_record(ni);
+		}
+	}
+unlock:
+	mutex_unlock(&ni->mrec_lock);
+	iput(vi);
+	if (err) {
+		ngf_rfail(f, "record %llu: its name in directory %llu could not be given back (%d)", no, s->dir, err);
+		return;
+	}
+	if (held)
+		return;
+	r->restored_names++;
+	printk(KERN_WARNING "CHECK (repair): record %llu: its name in directory %llu given back from the directory's entry\n", no,
+	       s->dir);
+}
+
 static void ngf_drop_stale(struct ngf *f)
 {
 	struct ntfs_volume *vol = f->vol;
@@ -4406,6 +4507,8 @@ static void ngf_drop_stale(struct ngf *f)
 		return;
 	if (f->pbd_lost || f->npbd != r->past_bits)
 		return;
+	if (f->nless_lost || f->nnless != r->nameless)
+		return;
 	if (f->outn_lost || ((r->outside_subtrees || r->empty_leaves) && !f->noutn))
 		return;
 	/*
@@ -4455,6 +4558,9 @@ static void ngf_drop_stale(struct ngf *f)
 	/* An orphan touches the directories its names say: ngf_reconnect leaves it when one of them failed. */
 	for (i = 0; i < f->norph && r->repair_errors < NGF_MAX_RFAIL; i++)
 		ngf_reconnect(f, f->orph[i]);
+	/* A record that lost all its names gets them back from the entries that name it (additions: before any removal). */
+	for (i = 0; i < f->nnless; i++)
+		NGF_STEP(f->nless[i]->dir, ngf_name_restore(f, f->nless[i]));
 #undef NGF_STEP
 	/* Orphans that go into \found.000 are moved by the caller first; the removals wait for the next run. */
 	if (r->repair_errors || r->nhomeless)
@@ -5107,6 +5213,9 @@ out:
 	kvfree(f.oext);
 	kvfree(f.cpast);
 	kvfree(f.pbd);
+	while (f.nnless)
+		kfree(f.nless[--f.nnless]);
+	kvfree(f.nless);
 	ngf_ow_bufs_free(&f);
 	kvfree(f.dent);
 	kvfree(f.names);

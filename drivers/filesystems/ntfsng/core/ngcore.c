@@ -5973,7 +5973,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 					err = ngc_rehome(v, r);
 				if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
 				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts || r->cut_pasts ||
-				    r->cleared_bits) {
+				    r->cleared_bits || r->restored_names) {
 					int e;
 					v->stale_removed += r->dropped_entries;
 					v->reconnected += r->reconnected;
@@ -6148,7 +6148,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		dups += r->dropped_dups;
 		if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
 		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts || r->cut_pasts ||
-		    r->cleared_bits) {
+		    r->cleared_bits || r->restored_names) {
 			/* Additions (and the removals of a complete run) are committed even when a later step failed. */
 			int e = ngc_commit(v);
 			if (!err)

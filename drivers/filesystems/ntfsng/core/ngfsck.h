@@ -114,6 +114,13 @@ struct ngc_fsck_res {
 	 */
 	unsigned int past_bits, cleared_bits;
 	/*
+	 * Nameless records: a directory entry names a base record in use (its sequence number) that holds no $FILE_NAME at all
+	 * (the extension record that held its names was lost: the list repair leaves the file without them).  Another system
+	 * cannot open such a file or directory.  Counted in @fatal; NGC_FSCK_DROP_STALE adds the entry's key - a whole copy of
+	 * the $FILE_NAME - to the record again (@restored_names names).
+	 */
+	unsigned int nameless, restored_names;
+	/*
 	 * Entries that name a record by one of its names but that a lookup does not reach (out of key order, or in a block no node
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
@@ -138,7 +145,7 @@ struct ngc_fsck_res {
 /* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
 #define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks + \
 							(r)->outside_subtrees + (r)->rebuild_fatal + (r)->bad_alists + \
-							(r)->orphan_exts + (r)->past_extents)
+							(r)->orphan_exts + (r)->past_extents + (r)->nameless)
 /* ... or no damage and duplicate names, node splits cut short or unmarked index blocks (not damage, repaired by the same run). */
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
 				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \
