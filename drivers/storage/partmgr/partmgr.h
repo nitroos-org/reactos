@@ -268,6 +268,28 @@ VerifyIrpInBufferSize(
     return TRUE;
 }
 
+/* The partition's length as one value: IOCTL_DISK_GROW_PARTITION changes it while reads and writes run */
+FORCEINLINE
+UINT64
+PartMgrPartitionLength(
+    _In_ PPARTITION_EXTENSION PartExt)
+{
+    return (UINT64)InterlockedCompareExchange64((volatile LONG64 *)&PartExt->PartitionLength, 0, 0);
+}
+
+/* A transfer of Length bytes at the partition's Offset stays inside the partition (one that ends at its last byte included) */
+FORCEINLINE
+BOOLEAN
+PartMgrInsidePartition(
+    _In_ PPARTITION_EXTENSION PartExt,
+    _In_ LONGLONG Offset,
+    _In_ UINT64 Length)
+{
+    UINT64 partLength = PartMgrPartitionLength(PartExt);
+
+    return Offset >= 0 && (UINT64)Offset <= partLength && Length <= partLength - (UINT64)Offset;
+}
+
 FORCEINLINE
 VOID
 PartMgrAcquireLayoutLock(

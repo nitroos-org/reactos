@@ -800,6 +800,12 @@ PartitionHandleDeviceControl(
                 break;
             }
 
+            // a verify of sectors past the partition's end would verify those of what follows it
+            if (!PartMgrInsidePartition(partExt, verifyInfo->StartingOffset.QuadPart, verifyInfo->Length))
+            {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
             // Partition device should just adjust the starting offset
             verifyInfo->StartingOffset.QuadPart += partExt->StartingOffset;
             return ForwardIrpAndForget(DeviceObject, Irp);
