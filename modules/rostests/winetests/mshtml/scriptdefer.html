@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<script src="plainscript.js" onload="parent.script_defer_loaded('plain onload ' + window.plain_ran)"></script>
+<script defer src="deferscript.js" onload="parent.script_defer_loaded('deferred onload ' + window.deferred_ran)"></script>
+<script>parent.script_defer_log('inline');</script>
+</head>
+<body>
+<div id="x"></div>
+<script>parent.script_defer_log('body');</script>
+</body>
+</html>

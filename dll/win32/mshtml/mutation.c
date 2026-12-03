@@ -300,6 +300,8 @@ static nsresult run_end_load(HTMLDocumentNode *This, nsISupports *arg1, nsISuppo
         return NS_OK;
     IHTMLWindow2_AddRef(&window->base.IHTMLWindow2_iface);
 
+    run_deferred_scripts(window);
+
     if(This == doc_obj->doc_node) {
         /*
          * This should be done in the worker thread that parses HTML,

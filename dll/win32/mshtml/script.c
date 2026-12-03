@@ -860,12 +860,12 @@ static ScriptHost *create_script_host(HTMLInnerWindow *window, const GUID *guid)
     return ret;
 }
 
-static void dispatch_script_readystatechange_event(HTMLScriptElement *script)
+static void dispatch_script_readystatechange_event(HTMLScriptElement *script, READYSTATE readystate)
 {
     DOMEvent *event;
     HRESULT hres;
 
-    if(script->readystate != READYSTATE_LOADED ||
+    if(readystate != READYSTATE_LOADED ||
        dispex_compat_mode(&script->element.node.event_target.dispex) < COMPAT_MODE_IE10) {
         hres = create_document_event(script->element.node.doc, EVENTID_READYSTATECHANGE, &event);
         if(SUCCEEDED(hres)) {
@@ -874,7 +874,7 @@ static void dispatch_script_readystatechange_event(HTMLScriptElement *script)
         }
     }
 
-    if(script->readystate == READYSTATE_LOADED) {
+    if(readystate == READYSTATE_LOADED) {
         hres = create_document_event(script->element.node.doc, EVENTID_LOAD, &event);
         if(SUCCEEDED(hres)) {
             dispatch_event(&script->element.node.event_target, event);
@@ -896,7 +896,15 @@ static void fire_readystatechange_proc(event_task_t *_task)
         return;
 
     task->elem->pending_readystatechange_event = FALSE;
-    dispatch_script_readystatechange_event(task->elem);
+    dispatch_script_readystatechange_event(task->elem, task->elem->readystate);
+}
+
+/* The 'loaded' event is dispatched for the state it was raised for, after the script ran. */
+static void fire_script_loaded_proc(event_task_t *_task)
+{
+    fire_readystatechange_task_t *task = (fire_readystatechange_task_t*)_task;
+
+    dispatch_script_readystatechange_event(task->elem, READYSTATE_LOADED);
 }
 
 static void fire_readystatechange_task_destr(event_task_t *_task)
@@ -908,11 +916,28 @@ static void fire_readystatechange_task_destr(event_task_t *_task)
 
 static void set_script_elem_readystate(HTMLScriptElement *script_elem, READYSTATE readystate)
 {
+    BOOL ie11 = dispex_compat_mode(&script_elem->element.node.event_target.dispex) >= COMPAT_MODE_IE11;
+
     script_elem->readystate = readystate;
 
-    if(readystate != READYSTATE_LOADED &&
-       dispex_compat_mode(&script_elem->element.node.event_target.dispex) >= COMPAT_MODE_IE11)
+    if(readystate != READYSTATE_LOADED && ie11)
         return;
+
+    if(readystate == READYSTATE_LOADED && ie11) {
+        fire_readystatechange_task_t *task = malloc(sizeof(*task));
+
+        if(!task)
+            return;
+
+        /* Only the load event is left in this mode. It follows the script's evaluation, no matter
+         * in which callback the script was downloaded. */
+        script_elem->pending_readystatechange_event = FALSE;
+        IHTMLScriptElement_AddRef(&script_elem->IHTMLScriptElement_iface);
+        task->elem = script_elem;
+        push_event_task(&task->header, script_elem->element.node.doc->window, fire_script_loaded_proc,
+                        fire_readystatechange_task_destr, script_elem->element.node.doc->window->task_magic);
+        return;
+    }
 
     if(readystate != READYSTATE_INTERACTIVE) {
         if(!script_elem->element.node.doc->window->parser_callback_cnt) {
@@ -935,7 +960,7 @@ static void set_script_elem_readystate(HTMLScriptElement *script_elem, READYSTAT
                 script_elem->pending_readystatechange_event = TRUE;
         }else {
             script_elem->pending_readystatechange_event = FALSE;
-            dispatch_script_readystatechange_event(script_elem);
+            dispatch_script_readystatechange_event(script_elem, readystate);
         }
     }
 }
@@ -1132,8 +1157,10 @@ static HRESULT ScriptBSC_start_binding(BSCallback *bsc)
         }
     }
 
-    /* FIXME: We should find a better to decide if 'loading' state is supposed to be used by the protocol. */
-    if(This->scheme == URL_SCHEME_HTTPS || This->scheme == URL_SCHEME_HTTP)
+    /* FIXME: We should find a better to decide if 'loading' state is supposed to be used by the protocol.
+     * In the IE11 mode the state is not visible, but the 'load' event follows from 'loaded' for every protocol. */
+    if(This->scheme == URL_SCHEME_HTTPS || This->scheme == URL_SCHEME_HTTP ||
+       dispex_compat_mode(&This->script_elem->element.node.event_target.dispex) >= COMPAT_MODE_IE11)
         set_script_elem_readystate(This->script_elem, READYSTATE_LOADING);
 
     return S_OK;
@@ -1477,7 +1504,29 @@ static ScriptHost *get_elem_script_host(HTMLInnerWindow *window, HTMLScriptEleme
     return get_script_host(window, &guid);
 }
 
-void doc_insert_script(HTMLInnerWindow *window, HTMLScriptElement *script_elem, BOOL from_parser)
+/* An external script of the page with the defer attribute waits until the parser is done. */
+static BOOL is_deferred_script(HTMLScriptElement *script_elem)
+{
+    nsAString src_str;
+    cpp_bool defer = FALSE;
+    const PRUnichar *src;
+    BOOL ret = FALSE;
+    nsresult nsres;
+
+    if(!script_elem->nsscript || NS_FAILED(nsIDOMHTMLScriptElement_GetDefer(script_elem->nsscript, &defer)) || !defer)
+        return FALSE;
+
+    nsAString_Init(&src_str, NULL);
+    nsres = nsIDOMHTMLScriptElement_GetSrc(script_elem->nsscript, &src_str);
+    if(NS_SUCCEEDED(nsres)) {
+        nsAString_GetData(&src_str, &src);
+        ret = *src != 0;
+    }
+    nsAString_Finish(&src_str);
+    return ret;
+}
+
+static void insert_script(HTMLInnerWindow *window, HTMLScriptElement *script_elem, BOOL from_parser)
 {
     ScriptHost *script_host;
     BOOL is_complete = FALSE;
@@ -1500,6 +1549,37 @@ void doc_insert_script(HTMLInnerWindow *window, HTMLScriptElement *script_elem, 
 
     if(is_complete)
         set_script_elem_readystate(script_elem, READYSTATE_COMPLETE);
+}
+
+void doc_insert_script(HTMLInnerWindow *window, HTMLScriptElement *script_elem, BOOL from_parser)
+{
+    if(from_parser && !script_elem->parsed && !script_elem->binding && is_deferred_script(script_elem)) {
+        script_queue_entry_t *entry = malloc(sizeof(*entry));
+
+        if(entry) {
+            TRACE("deferring script %p\n", script_elem);
+            IHTMLScriptElement_AddRef(&script_elem->IHTMLScriptElement_iface);
+            entry->script = script_elem;
+            list_add_tail(&window->deferred_scripts, &entry->entry);
+            return;
+        }
+    }
+
+    insert_script(window, script_elem, from_parser);
+}
+
+void run_deferred_scripts(HTMLInnerWindow *window)
+{
+    script_queue_entry_t *entry;
+
+    while(!list_empty(&window->deferred_scripts)) {
+        entry = LIST_ENTRY(list_head(&window->deferred_scripts), script_queue_entry_t, entry);
+        list_remove(&entry->entry);
+        if(!entry->script->parsed)
+            insert_script(window, entry->script, TRUE);
+        IHTMLScriptElement_Release(&entry->script->IHTMLScriptElement_iface);
+        free(entry);
+    }
 }
 
 IDispatch *script_parse_event(HTMLInnerWindow *window, LPCWSTR text)
@@ -1989,6 +2069,14 @@ void release_script_hosts(HTMLInnerWindow *window)
 
     while(!list_empty(&window->script_queue)) {
         queue_iter = LIST_ENTRY(list_head(&window->script_queue), script_queue_entry_t, entry);
+
+        list_remove(&queue_iter->entry);
+        IHTMLScriptElement_Release(&queue_iter->script->IHTMLScriptElement_iface);
+        free(queue_iter);
+    }
+
+    while(!list_empty(&window->deferred_scripts)) {
+        queue_iter = LIST_ENTRY(list_head(&window->deferred_scripts), script_queue_entry_t, entry);
 
         list_remove(&queue_iter->entry);
         IHTMLScriptElement_Release(&queue_iter->script->IHTMLScriptElement_iface);

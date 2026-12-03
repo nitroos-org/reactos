@@ -1767,6 +1767,48 @@ async_test("script_load", function() {
     external.writeStream("simple", "ready_states += 'exec,';");
 });
 
+/* External scripts of a parsed document: the load event follows the evaluation of the script and a script
+ * with the defer attribute waits for the end of the parser. */
+async_test("script_defer", function() {
+    var v = document.documentMode;
+    if(v < 11) {
+        next_test();
+        return;
+    }
+
+    var iframe = document.createElement("iframe"), log = [], pending = 2, done = false;
+    var base = location.href.substr(0, location.href.lastIndexOf("/") + 1);
+
+    window.script_defer_log = function(s) { log.push(s); };
+    window.script_defer_loaded = function(s) {
+        log.push(s);
+        if(--pending)
+            return;
+        guard(script_defer_check)();
+    };
+
+    var script_defer_check = function() {
+        if(done)
+            return;
+        done = true;
+
+        var deferred = log.indexOf("deferred x=true");
+        ok(deferred !== -1, "deferred script did not find the body: " + log.join(","));
+        ok(log.indexOf("inline") !== -1 && log.indexOf("inline") < deferred, "inline script not before the deferred one: " + log.join(","));
+        ok(log.indexOf("body") !== -1 && log.indexOf("body") < deferred, "body script not before the deferred one: " + log.join(","));
+        ok(log.indexOf("plain onload 1") !== -1, "load event of the plain script before it ran: " + log.join(","));
+        ok(log.indexOf("deferred onload 1") !== -1, "load event of the deferred script missing or before it ran: " + log.join(","));
+        next_test();
+    };
+
+    /* scriptdefer.html is in the IE11 mode on its own */
+    iframe.src = base + "scriptdefer.html";
+    document.body.appendChild(iframe);
+
+    /* the events are part of what is tested: do not wait for them forever */
+    window.setTimeout(guard(script_defer_check), 3000);
+});
+
 sync_test("location", function() {
     var v = document.documentMode;
     document.body.innerHTML = '<a name="testanchor">test</a>';
