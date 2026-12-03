@@ -1436,3 +1436,81 @@ START_TEST(ApiInformation)
 
     RELEASE(statics);
 }
+
+/* ---- every registered activatable class ---- */
+
+/* The classes of the system that the registry (boot/bootdata/hivesft.inf, and the Wow6432Node copies in hivesft_amd64.inf for
+ * 32-bit processes; Windows.Foundation.Uri by the DllRegisterServer of iertutil.dll) names and a DLL of the tree answers. Each
+ * must activate in the view of the process that runs the test, so a 32-bit build of this file checks the 32-bit view. */
+static const WCHAR *const RegisteredClasses[] =
+{
+    L"Windows.Data.Json.JsonArray",
+    L"Windows.Data.Json.JsonError",
+    L"Windows.Data.Json.JsonObject",
+    L"Windows.Data.Json.JsonValue",
+    L"Windows.Foundation.Metadata.ApiInformation",
+    L"Windows.Foundation.PropertyValue",
+    L"Windows.Foundation.Uri",
+    L"Windows.Globalization.ApplicationLanguages",
+    L"Windows.Globalization.GeographicRegion",
+    L"Windows.Globalization.Language",
+    L"Windows.Management.Deployment.PackageManager",
+    L"Windows.Networking.Connectivity.NetworkInformation",
+    L"Windows.Security.Authentication.OnlineId.OnlineIdServiceTicketRequest",
+    L"Windows.Security.Authentication.OnlineId.OnlineIdSystemAuthenticator",
+    L"Windows.System.DispatcherQueue",
+    L"Windows.System.DispatcherQueueController",
+    L"Windows.System.Profile.PlatformDiagnosticsAndUsageDataSettings",
+    L"Windows.System.UserProfile.GlobalizationPreferences",
+    L"Windows.UI.Composition.Compositor",
+    L"Windows.UI.Composition.Core.CompositorController",
+    L"Windows.UI.Composition.Interactions.InteractionTracker",
+    L"Windows.UI.Composition.Interactions.VisualInteractionSource",
+    L"Windows.UI.ViewManagement.UISettings",
+};
+
+/* Classes that must NOT be registered: windows.data.pdf.dll answers its class with E_NOTIMPL only, and the other two names
+ * exist in no DLL. */
+static const WCHAR *const UnregisteredClasses[] =
+{
+    L"Windows.Data.Pdf.PdfDocument",
+    L"Windows.Globalization.NoSuchClass",
+    L"Nitro.NoSuchNamespace.NoSuchClass",
+};
+
+START_TEST(ActivatableClasses)
+{
+    HSTRING name;
+    void *obj;
+    HRESULT hr;
+    size_t i;
+
+    if (!Init())
+    {
+        skip("combase.dll has no Windows Runtime activation\n");
+        return;
+    }
+
+    for (i = 0; i < ARRAYSIZE(RegisteredClasses); i++)
+    {
+        obj = NULL;
+        name = Str(RegisteredClasses[i]);
+        hr = pRoGetActivationFactory(name, &IID_IAF, &obj);
+        pWindowsDeleteString(name);
+        ok(hr == S_OK, "%ls: RoGetActivationFactory returned 0x%08lx\n", RegisteredClasses[i], hr);
+        ok(hr != S_OK || obj != NULL, "%ls: no factory\n", RegisteredClasses[i]);
+        if (obj)
+            RELEASE(obj);
+    }
+
+    for (i = 0; i < ARRAYSIZE(UnregisteredClasses); i++)
+    {
+        obj = (void *)(ULONG_PTR)0x1234;
+        name = Str(UnregisteredClasses[i]);
+        hr = pRoGetActivationFactory(name, &IID_IAF, &obj);
+        pWindowsDeleteString(name);
+        ok(hr == REGDB_E_CLASSNOTREG, "%ls: RoGetActivationFactory returned 0x%08lx, expected 0x%08lx\n",
+           UnregisteredClasses[i], hr, (HRESULT)REGDB_E_CLASSNOTREG);
+        ok(obj == NULL || obj == (void *)(ULONG_PTR)0x1234, "%ls: factory %p returned on failure\n", UnregisteredClasses[i], obj);
+    }
+}
