@@ -33,6 +33,7 @@ UDFEjectReqWaiter(
 {
     PUDFEjectWaitContext WC = (PUDFEjectWaitContext)Context;
     PVCB Vcb;
+    PERESOURCE VcbResource;
     OSSTATUS RC = STATUS_SUCCESS;
     OSSTATUS WRC;
     LARGE_INTEGER delay;
@@ -68,6 +69,11 @@ UDFEjectReqWaiter(
 
     // Drain out Event Queue
     Vcb = WC->Vcb;
+    // the finally below releases this resource: computed here so that the
+    // finally has no temporary of its own (with GCC on i386 a temporary of a
+    // _SEH2_FINALLY could take the stack slot of Vcb, which the next round
+    // of the loop reads)
+    VcbResource = &(Vcb->VCBResource);
     TargetDevObj = Vcb->TargetDeviceObject;
     UseEvent = Vcb->UseEvent;
     if(UseEvent) {
@@ -653,7 +659,7 @@ try_exit:   NOTHING;
 
             if(VcbAcquired) {
                 VcbAcquired = FALSE;
-                UDFReleaseResource(&(Vcb->VCBResource));
+                UDFReleaseResource(VcbResource);
             }
 
 /*            if(WC) {
