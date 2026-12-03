@@ -2759,6 +2759,22 @@ static NTSTATUS NgCleanupGated(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         }
         else
         {
+            /*
+             * The last handle of a stream whose data is resident in its file record hands the data it wrote through the
+             * cache to the file system now: a change of the record in memory, no device write, no commit.  A cached write
+             * put the new size into the record at once, and the volume's next commit (the metadata flusher, any flush on
+             * the volume) carries it; left to the lazy writer behind the deferred close, the data could miss that commit,
+             * and a power cut then left the file at its size with zero bytes.  Now size and data go out together.  After
+             * the handle was counted out: a delete of the file that races this close is not refused for it; what the
+             * flush holds (the stream's core inode, during the record change) a delete at the last cleanup waits for
+             * (NgUnlinkLastName).  Non-resident streams keep the deferred close (their data is written by the lazy writer,
+             * at the latest once it is 5 s old): closing them does not wait for a device write.
+             */
+            if (Last && Fcb->SectionObjectPointers.SharedCacheMap && (Fcb->Stat.flags & NGC_ATTR_RESIDENT))
+            {
+                IO_STATUS_BLOCK Iosb;
+                NgFlushStream(Fcb, &Iosb);
+            }
             CcUninitializeCacheMap(FileObject, NULL, NULL);
         }
     }
