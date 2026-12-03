@@ -4563,6 +4563,35 @@ static int ntfs_non_resident_attr_expand(struct ntfs_inode *ni, const s64 newsiz
 		}
 
 		/*
+		 * The new clusters are merged into the run list at the allocated
+		 * size, so the run list must not map clusters past it.  Extents
+		 * that do (an extension record written for a growth whose base
+		 * record, which holds the sizes, was not) make the merge refuse
+		 * the overlap when the allocated size falls on a run boundary.
+		 * When it falls inside a run, the merge splices the new clusters
+		 * in and the vcns after them map clusters that earlier vcns of
+		 * the attribute use.  $DATA is not checked: delayed allocation
+		 * keeps runs past the allocated size in memory.
+		 */
+		if (ni->type != AT_DATA) {
+			s64 alloc_vcn = ntfs_bytes_to_cluster(vol, ni->allocated_size);
+
+			for (rl = ni->runlist.rl; rl->length; rl++) {
+				if (rl->lcn < 0 || rl->vcn + rl->length <= alloc_vcn)
+					continue;
+				ntfs_error(sb,
+					"Inode %llu attribute 0x%x is corrupt: its extents map vcns 0x%llx-0x%llx, past its allocated size of 0x%llx clusters",
+					(unsigned long long)base_ni->mft_no,
+					le32_to_cpu(ni->type),
+					(long long)max(rl->vcn, alloc_vcn),
+					(long long)(rl->vcn + rl->length - 1),
+					(long long)alloc_vcn);
+				NVolSetErrors(vol);
+				return -EIO;
+			}
+		}
+
+		/*
 		 * If we extend $DATA attribute on NTFS 3+ volume, we can add
 		 * sparse runs instead of real allocation of clusters.
 		 */
