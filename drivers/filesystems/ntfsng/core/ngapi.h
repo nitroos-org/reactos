@@ -106,8 +106,22 @@ struct ngc_dirent {
 	unsigned short short_name[12];   /* the 8.3 name of this link in this directory, if any */
 	unsigned int short_len;
 	unsigned int reparse_tag;
+	unsigned long long index_ref;    /* the file reference the index entry holds (record and sequence number) */
 };
 typedef int (*ngc_dirent_t)(void *ctx, const struct ngc_dirent *e);
+/* Not entries: fn(ctx, NGC_DIRENT_ASK) asks whether the caller wants to let its lock of the core go (non-zero: yes);
+ * fn(ctx, NGC_DIRENT_GAP) is that gap: nothing of the directory is held then; fn lets the lock go, takes it again and
+ * returns non-zero if the volume went away meanwhile (the listing then ends with -ENODEV, dir not touched again). */
+#define NGC_DIRENT_ASK ((const struct ngc_dirent *)1)
+#define NGC_DIRENT_GAP ((const struct ngc_dirent *)2)
+/*
+ * Calls fn for each entry of dir.  The index is walked into a private list first, then each entry gets its stat.  Every
+ * so many entries of both the walk and the stats it asks fn for a gap (fn stays called with the caller's lock held
+ * otherwise); dir must stay referenced across the gaps.  After a gap the walk goes on after the last key it took
+ * (collation order): a name present for the whole listing is listed exactly once; names added or removed meanwhile may
+ * or may not be.  An entry whose stat is taken after a gap may name a file that was deleted meanwhile, whose record
+ * another file may hold by then: st is then that file's (st.mft_ref differs from index_ref, the file the entry named).
+ */
 int ngc_readdir_full(ngc_vol *v, ngc_node *dir, ngc_dirent_t fn, void *ctx);
 int ngc_streams(ngc_node *n, ngc_stream_t fn, void *ctx);
 /* Reads [off, off+len) through the private page cache; bytes past EOF are zero.  Returns bytes copied or <0. */
