@@ -155,11 +155,13 @@ PTCP_PCB    LibTCPListen(PCONNECTION_ENDPOINT Connection, UINT Backlog);
 VOID        LibTCPClaimPendingAccept(PCONNECTION_ENDPOINT Listener);
 err_t       LibTCPSend(PCONNECTION_ENDPOINT Connection, void *const dataptr, const u32_t len, ULONG *sent, const int safe, PTDI_BUCKET Bucket,
                        PULONG LoopTicket, const int Urgent);
-/* The urgent data of the peer. LibTCPReceiveUrgent takes the byte out of the slot (STATUS_SUCCESS, *Received 1) or, with no
-   byte there, queues Bucket as the waiting receive (STATUS_PENDING); a connection that cannot get any is completed with
-   STATUS_SUCCESS and no byte. LibTCPTakeUrgent is for the urgent event (core lock held) */
-NTSTATUS    LibTCPReceiveUrgent(PCONNECTION_ENDPOINT Connection, PUCHAR Byte, PULONG Received, PTDI_BUCKET Bucket);
-BOOLEAN     LibTCPTakeUrgent(PTCP_PCB pcb, PUCHAR Byte);
+/* The urgent data of the peer. LibTCPReceiveUrgent takes the urgent bytes out of the queue of the pcb into Buffer
+   (NITRO_OOB_ENTRY records when it holds one or more, else one byte: nitrotdi.h; STATUS_SUCCESS, *Received the bytes
+   written) or, with none there, queues Bucket as the waiting receive (STATUS_PENDING); a connection that cannot get any
+   is completed with STATUS_SUCCESS and no byte. LibTCPTakeUrgent is for the urgent event (core lock held): it returns the
+   bytes written to Buffer, 0 when the queue is empty */
+NTSTATUS    LibTCPReceiveUrgent(PCONNECTION_ENDPOINT Connection, PUCHAR Buffer, ULONG BufferLength, PULONG Received, PTDI_BUCKET Bucket);
+ULONG       LibTCPTakeUrgent(PTCP_PCB pcb, PUCHAR Buffer, ULONG BufferLength);
 /* SO_OOBINLINE: the urgent byte stays in the stream */
 void        LibTCPSetOobInline(PCONNECTION_ENDPOINT Connection, BOOLEAN Inline);
 err_t       LibTCPConnect(PCONNECTION_ENDPOINT Connection, const ip_addr_t *ipaddr, const u16_t port);

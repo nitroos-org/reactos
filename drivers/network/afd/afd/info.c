@@ -65,11 +65,11 @@ AfdGetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     case AFD_INFO_NITRO_OOB_PENDING:
         /* Urgent data waits to be read with recv(MSG_OOB) (SIOCATMARK is FALSE then) */
-        InfoReq->Information.Boolean = (FCB->OobValid && !FCB->OobInline) ? TRUE : FALSE;
+        InfoReq->Information.Boolean = (FCB->OobCount != 0 && !FCB->OobInline) ? TRUE : FALSE;
         break;
 
     case AFD_INFO_RECEIVE_CONTENT_SIZE:
-        InfoReq->Information.Ulong = FCB->Recv.Content - FCB->Recv.BytesUsed;
+        InfoReq->Information.Ulong = AfdRecvUnread(FCB);
         /* A queued zero-length datagram counts as one byte, as on Windows */
         if (InfoReq->Information.Ulong == 0 &&
             (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) &&
@@ -271,8 +271,8 @@ AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 if (FCB->SharedData.State == SOCKET_STATE_CONNECTED)
                 {
                     Status = AfdApplyOobInline(FCB);
-                    if (!FCB->OobInline)
-                        AfdPostOobReceive(FCB);
+                    AfdPostOobReceive(FCB);
+                    AfdOobModeChanged(FCB);
                 }
                 else if (FCB->SharedData.State == SOCKET_STATE_LISTENING)
                 {

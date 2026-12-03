@@ -10,13 +10,19 @@
  *
  * The urgent pointer names the byte after the urgent byte (the BSD reading, RFC 6093). Of these rows only the ones that
  * ws2_32_winetest sock checks too (recv(MSG_OOB) gives the byte, SIOCATMARK FALSE while it waits and TRUE after it is
- * read, the select exception) are known from a Windows run; the others check that this stack loses no data and stops
- * reporting what cannot be read.
+ * read, the select exception) and the ones marked "Windows, measured" (Windows Server 2022, loopback: several urgent
+ * bytes, SO_OOBINLINE after arrival, a blocking recv(MSG_OOB) with no urgent data, a blocking send(MSG_OOB) of more than
+ * the buffer, one recv across the mark) are known from a Windows run; the others check that this stack loses no data and
+ * stops reporting what cannot be read. The IPv6 rows are the IPv4 rows on ::1 (the Windows rows are IPv4).
  */
 
 #include "ws2_32.h"
 
 #define WAIT_MS 5000
+
+#ifndef ARRAY_SIZE
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#endif
 
 static BOOL MakeListener(int Family, SOCKET *Listener, struct sockaddr_storage *Addr, int *AddrLen, BOOL Inline)
 {
@@ -482,16 +488,18 @@ static void TestUrgentBehindFullWindow(void)
     closesocket(Server);
 }
 
-/* Three urgent bytes before the reader looks: the stream keeps exactly its own bytes, and urgent data is there */
-static void TestSeveralUrgent(void)
+/* Three urgent bytes before the reader looks: the stream keeps exactly its own bytes, and every urgent byte is read,
+ * in order (Windows, measured: oob 'ABC', stream '123') */
+static void TestSeveralUrgent(int Family)
 {
     SOCKET Client, Server;
     char Buffer[16], Byte;
     int Count, Urgent = 0;
+    char Oob[8] = "";
 
-    if (!MakePair(AF_INET, &Client, &Server))
+    if (!MakePair(Family, &Client, &Server))
     {
-        ok(0, "no connection, error %d\n", WSAGetLastError());
+        ok(0, "family %d: no connection, error %d\n", Family, WSAGetLastError());
         return;
     }
     send(Client, "1", 1, 0);
@@ -504,19 +512,344 @@ static void TestSeveralUrgent(void)
     send(Client, "C", 1, MSG_OOB);
     Sleep(300);
 
-    while (WaitException(Server, 200) == 1 && Urgent < 4)
+    while (Urgent < 4)
     {
         Byte = 0;
         Count = RecvOob(Server, &Byte);
-        ok(Count == 1 && Byte >= 'A' && Byte <= 'C', "recv(MSG_OOB) %d '%c' (error %d)\n", Count, Byte, WSAGetLastError());
         if (Count != 1)
             break;
-        Urgent++;
+        Oob[Urgent++] = Byte;
     }
-    ok(Urgent >= 1, "no urgent byte\n");
+    Oob[Urgent] = 0;
+    ok(Urgent == 3 && !strcmp(Oob, "ABC"), "family %d: urgent bytes %d '%s' (error %d)\n", Family, Urgent, Oob,
+       WSAGetLastError());
+    ok(WaitException(Server, 0) == 0, "family %d: exception after every urgent byte was read\n", Family);
+    shutdown(Client, SD_SEND);
     Count = RecvStream(Server, Buffer, sizeof(Buffer), 1000);
-    ok(Count == 3 && !memcmp(Buffer, "123", 3), "stream %d bytes '%.*s'\n", Count, Count, Buffer);
-    trace("%d urgent bytes of 3 read\n", Urgent);
+    ok(Count == 3 && !memcmp(Buffer, "123", 3), "family %d: stream %d bytes '%.*s'\n", Family, Count, Count, Buffer);
+    closesocket(Client);
+    closesocket(Server);
+}
+
+/* Urgent bytes one after the other, more than the transport keeps for the reader: none is lost, in order */
+static void TestManyUrgent(int Family)
+{
+    SOCKET Client, Server;
+    char Byte, Got[64];
+    int i, Count, Urgent = 0;
+    char Expected[64];
+
+    if (!MakePair(Family, &Client, &Server))
+    {
+        ok(0, "family %d: no connection, error %d\n", Family, WSAGetLastError());
+        return;
+    }
+    for (i = 0; i < 40; i++)
+    {
+        char Data = (char)('a' + i % 26), Urgent1 = (char)('A' + i % 26);
+
+        Expected[i] = Urgent1;
+        send(Client, &Data, 1, 0);
+        send(Client, &Urgent1, 1, MSG_OOB);
+        Sleep(20);
+    }
+    Expected[40] = 0;
+    Sleep(300);
+    while (Urgent < 60 && (Count = RecvOob(Server, &Byte)) == 1)
+        Got[Urgent++] = Byte;
+    Got[Urgent] = 0;
+    ok(Urgent == 40 && !strcmp(Got, Expected), "family %d: %d urgent bytes of 40: '%s'\n", Family, Urgent, Got);
+    closesocket(Client);
+    closesocket(Server);
+}
+
+/* SO_OOBINLINE switched on after the urgent bytes arrived: they are in the stream where they came (Windows, measured:
+ * 'ab' Y 'cd' reads as 'abYcd') */
+static void TestInlineAfterArrival(int Family)
+{
+    static const struct
+    {
+        const char *Name;
+        const char *Parts[6]; /* a part with a leading '!' is sent with MSG_OOB */
+        const char *Expected;
+    } Rows[] =
+    {
+        { "middle", { "ab", "!Y", "cd", NULL }, "abYcd" },
+        { "end", { "ab", "!Y", NULL }, "abY" },
+        { "start", { "!Y", "ab", NULL }, "Yab" },
+        { "two", { "a", "!X", "b", "!Z", "c", NULL }, "aXbZc" },
+    };
+    unsigned int Row;
+
+    for (Row = 0; Row < ARRAY_SIZE(Rows); Row++)
+    {
+        SOCKET Client, Server;
+        BOOL On = TRUE;
+        char Buffer[16];
+        int Count, Part, Want = (int)strlen(Rows[Row].Expected);
+
+        if (!MakePair(Family, &Client, &Server))
+        {
+            ok(0, "family %d: no connection, error %d\n", Family, WSAGetLastError());
+            return;
+        }
+        for (Part = 0; Rows[Row].Parts[Part]; Part++)
+        {
+            const char *Text = Rows[Row].Parts[Part];
+
+            if (Text[0] == '!')
+                ok(send(Client, Text + 1, 1, MSG_OOB) == 1, "send(MSG_OOB) failed %d\n", WSAGetLastError());
+            else
+                ok(send(Client, Text, (int)strlen(Text), 0) == (int)strlen(Text), "send failed %d\n", WSAGetLastError());
+            Sleep(50);
+        }
+        Sleep(300);
+        ok(!setsockopt(Server, SOL_SOCKET, SO_OOBINLINE, (char *)&On, sizeof(On)), "SO_OOBINLINE failed\n");
+        shutdown(Client, SD_SEND);
+        memset(Buffer, 0, sizeof(Buffer));
+        Count = RecvStream(Server, Buffer, Want, 2000);
+        ok(Count == Want && !memcmp(Buffer, Rows[Row].Expected, Want), "family %d, %s: stream %d bytes '%.*s', want '%s'\n",
+           Family, Rows[Row].Name, Count, Count, Buffer, Rows[Row].Expected);
+        Count = RecvStream(Server, Buffer, 1, 300);
+        ok(Count == 0, "family %d, %s: %d bytes more\n", Family, Rows[Row].Name, Count);
+        closesocket(Client);
+        closesocket(Server);
+    }
+}
+
+/* The urgent byte in the middle of a stream much longer than the receive window, SO_OOBINLINE switched on after it was sent
+ * (the bytes before it may not have reached the socket's buffer yet): every byte comes in order, whatever the size of the
+ * reads */
+static void TestInlineLargeStream(int Family)
+{
+    static const int ReadSizes[] = { 131072, 997 };
+    const int Before = 50000, After = 49999, Total = Before + 1 + After;
+    unsigned int Row;
+
+    for (Row = 0; Row < ARRAY_SIZE(ReadSizes); Row++)
+    {
+        SOCKET Client, Server;
+        BOOL On = TRUE;
+        char *Data, *Got;
+        int i, Count, Got_ = 0, Bad = -1;
+        DWORD Start;
+
+        if (!MakePair(Family, &Client, &Server))
+        {
+            ok(0, "family %d: no connection, error %d\n", Family, WSAGetLastError());
+            return;
+        }
+        Data = HeapAlloc(GetProcessHeap(), 0, Total);
+        Got = HeapAlloc(GetProcessHeap(), 0, Total + 1);
+        for (i = 0; i < Total; i++)
+            Data[i] = (char)(i * 13 + (i >> 8));
+        Data[Before] = 'Y';
+
+        ok(send(Client, Data, Before, 0) == Before, "send failed %d\n", WSAGetLastError());
+        ok(send(Client, "Y", 1, MSG_OOB) == 1, "send(MSG_OOB) failed %d\n", WSAGetLastError());
+        ok(send(Client, Data + Before + 1, After, 0) == After, "send failed %d\n", WSAGetLastError());
+        shutdown(Client, SD_SEND);
+        Sleep(500);
+        ok(!setsockopt(Server, SOL_SOCKET, SO_OOBINLINE, (char *)&On, sizeof(On)), "SO_OOBINLINE failed\n");
+
+        Start = GetTickCount();
+        while (Got_ < Total + 1 && GetTickCount() - Start < 20000)
+        {
+            Count = recv(Server, Got + Got_, ReadSizes[Row] < Total + 1 - Got_ ? ReadSizes[Row] : Total + 1 - Got_, 0);
+            if (Count <= 0)
+                break;
+            Got_ += Count;
+        }
+        for (i = 0; i < Got_ && i < Total && Bad < 0; i++)
+            if (Got[i] != Data[i])
+                Bad = i;
+        ok(Got_ == Total && Bad < 0, "family %d, reads of %d: %d bytes of %d, first difference at %d\n", Family,
+           ReadSizes[Row], Got_, Total, Bad);
+        HeapFree(GetProcessHeap(), 0, Data);
+        HeapFree(GetProcessHeap(), 0, Got);
+        closesocket(Client);
+        closesocket(Server);
+    }
+}
+
+/* One recv across the mark returns the stream without the urgent byte (Windows, measured: 'ab' X 'cd' reads 'abcd', not at
+ * the mark before or after) */
+static void TestRecvAcrossMark(int Family)
+{
+    SOCKET Client, Server;
+    char Buffer[16];
+    int Count;
+
+    if (!MakePair(Family, &Client, &Server))
+    {
+        ok(0, "family %d: no connection, error %d\n", Family, WSAGetLastError());
+        return;
+    }
+    send(Client, "ab", 2, 0);
+    send(Client, "X", 1, MSG_OOB);
+    send(Client, "cd", 2, 0);
+    Sleep(300);
+    ok(!AtMark(Server), "family %d: at the mark before the read\n", Family);
+    memset(Buffer, 0, sizeof(Buffer));
+    Count = recv(Server, Buffer, sizeof(Buffer) - 1, 0);
+    ok(Count == 4 && !memcmp(Buffer, "abcd", 4), "family %d: recv %d bytes '%s'\n", Family, Count, Buffer);
+    ok(!AtMark(Server), "family %d: at the mark after the read\n", Family);
+    closesocket(Client);
+    closesocket(Server);
+}
+
+typedef struct _URG_LATE_SENDER
+{
+    SOCKET Socket;
+    char Byte;
+} URG_LATE_SENDER;
+
+static DWORD WINAPI LateUrgentSend(LPVOID Param)
+{
+    URG_LATE_SENDER *Sender = Param;
+
+    Sleep(500);
+    send(Sender->Socket, &Sender->Byte, 1, MSG_OOB);
+    return 0;
+}
+
+/* A blocking recv(MSG_OOB) with no urgent data waits for it, and does not read the stream instead (Windows, measured:
+ * with 3 normal bytes waiting it blocks the 2 s of the receive timeout and fails with WSAETIMEDOUT, reading nothing) */
+static void TestBlockingOobRecv(int Family)
+{
+    SOCKET Client, Server;
+    char Buffer[16];
+    DWORD Timeout = 1500, Start, Elapsed;
+    int Count, Error;
+    URG_LATE_SENDER Sender;
+    HANDLE Thread;
+
+    if (!MakePair(Family, &Client, &Server))
+    {
+        ok(0, "family %d: no connection, error %d\n", Family, WSAGetLastError());
+        return;
+    }
+    send(Client, "abc", 3, 0);
+    Sleep(200);
+    ok(!setsockopt(Server, SOL_SOCKET, SO_RCVTIMEO, (char *)&Timeout, sizeof(Timeout)), "SO_RCVTIMEO failed\n");
+    Start = GetTickCount();
+    Count = recv(Server, Buffer, sizeof(Buffer), MSG_OOB);
+    Error = WSAGetLastError();
+    Elapsed = GetTickCount() - Start;
+    ok(Count == SOCKET_ERROR && Error == WSAETIMEDOUT, "family %d: blocking recv(MSG_OOB) %d, error %d, after %lu ms\n",
+       Family, Count, Error, Elapsed);
+    ok(Elapsed >= 1000, "family %d: it returned after %lu ms\n", Family, Elapsed);
+    /* The stream is still there */
+    Count = RecvStream(Server, Buffer, 3, WAIT_MS);
+    ok(Count == 3 && !memcmp(Buffer, "abc", 3), "family %d: stream %d bytes '%.*s'\n", Family, Count, Count, Buffer);
+
+    /* An urgent byte that comes while it waits ends the wait */
+    Timeout = WAIT_MS;
+    setsockopt(Server, SOL_SOCKET, SO_RCVTIMEO, (char *)&Timeout, sizeof(Timeout));
+    Sender.Socket = Client;
+    Sender.Byte = 'U';
+    Thread = CreateThread(NULL, 0, LateUrgentSend, &Sender, 0, NULL);
+    Start = GetTickCount();
+    Buffer[0] = 0;
+    Count = recv(Server, Buffer, sizeof(Buffer), MSG_OOB);
+    Error = WSAGetLastError();
+    Elapsed = GetTickCount() - Start;
+    ok(Count == 1 && Buffer[0] == 'U', "family %d: recv(MSG_OOB) %d '%c' (error %d) after %lu ms\n", Family, Count, Buffer[0],
+       Error, Elapsed);
+    ok(Elapsed < 3000, "family %d: it took %lu ms\n", Family, Elapsed);
+    WaitForSingleObject(Thread, WAIT_MS);
+    CloseHandle(Thread);
+    closesocket(Client);
+    closesocket(Server);
+}
+
+/* An overlapped WSASend with MSG_OOB of more than the send buffer completes with all of it (the peer reads while it
+ * is pending), the last byte is urgent */
+static void TestOverlappedOobSend(int Family)
+{
+    SOCKET Client, Server;
+    const int Total = 200 * 1024;
+    char *Data, *Got, Byte = 0;
+    WSAOVERLAPPED Overlapped;
+    WSABUF Buffer;
+    DWORD Sent = 0, Flags = 0;
+    int Count, i, Bad = -1, Result;
+
+    if (!MakePair(Family, &Client, &Server))
+    {
+        ok(0, "family %d: no connection, error %d\n", Family, WSAGetLastError());
+        return;
+    }
+    Data = HeapAlloc(GetProcessHeap(), 0, Total);
+    Got = HeapAlloc(GetProcessHeap(), 0, Total);
+    for (i = 0; i < Total; i++)
+        Data[i] = (char)(i * 11 + (i >> 8));
+    Data[Total - 1] = 'U';
+
+    ZeroMemory(&Overlapped, sizeof(Overlapped));
+    Overlapped.hEvent = WSACreateEvent();
+    Buffer.buf = Data;
+    Buffer.len = Total;
+    Result = WSASend(Client, &Buffer, 1, &Sent, MSG_OOB, &Overlapped, NULL);
+    ok(Result == 0 || WSAGetLastError() == WSA_IO_PENDING, "family %d: WSASend(MSG_OOB) failed %d\n", Family,
+       WSAGetLastError());
+    Count = RecvStream(Server, Got, Total - 1, 20000);
+    ok(Count == Total - 1, "family %d: stream %d bytes of %d\n", Family, Count, Total - 1);
+    for (i = 0; i < Count && Bad < 0; i++)
+        if (Got[i] != Data[i])
+            Bad = i;
+    ok(Bad < 0, "family %d: stream differs at %d\n", Family, Bad);
+    ok(WSAGetOverlappedResult(Client, &Overlapped, &Sent, TRUE, &Flags) && Sent == (DWORD)Total,
+       "family %d: overlapped send completed with %lu of %d bytes (error %d)\n", Family, Sent, Total, WSAGetLastError());
+    ok(WaitException(Server, WAIT_MS) == 1, "family %d: no exception for the urgent byte\n", Family);
+    Count = RecvOob(Server, &Byte);
+    ok(Count == 1 && Byte == 'U', "family %d: recv(MSG_OOB) %d '%c' (error %d)\n", Family, Count, Byte, WSAGetLastError());
+    Count = RecvStream(Server, Got, 1, 300);
+    ok(Count == 0, "family %d: %d stream bytes after the urgent byte\n", Family, Count);
+
+    WSACloseEvent(Overlapped.hEvent);
+    HeapFree(GetProcessHeap(), 0, Data);
+    HeapFree(GetProcessHeap(), 0, Got);
+    closesocket(Client);
+    closesocket(Server);
+}
+
+/* A blocking send(MSG_OOB) of more than the send buffer, the peer not reading: it takes all of it (Windows, measured:
+ * 204800 of 204800) and the last byte is the urgent one */
+static void TestBlockingOobSend(int Family)
+{
+    SOCKET Client, Server;
+    const int Total = 200 * 1024;
+    char *Data, *Got, Byte = 0;
+    DWORD Timeout = 10000;
+    int Count, Sent, i, Bad = -1;
+
+    if (!MakePair(Family, &Client, &Server))
+    {
+        ok(0, "family %d: no connection, error %d\n", Family, WSAGetLastError());
+        return;
+    }
+    Data = HeapAlloc(GetProcessHeap(), 0, Total);
+    Got = HeapAlloc(GetProcessHeap(), 0, Total);
+    for (i = 0; i < Total; i++)
+        Data[i] = (char)(i * 7 + (i >> 9));
+    Data[Total - 1] = 'U';
+    setsockopt(Client, SOL_SOCKET, SO_SNDTIMEO, (char *)&Timeout, sizeof(Timeout));
+    Sent = send(Client, Data, Total, MSG_OOB);
+    ok(Sent == Total, "family %d: send(%d, MSG_OOB) returned %d (error %d)\n", Family, Total, Sent, WSAGetLastError());
+    if (Sent > 0)
+    {
+        Count = RecvStream(Server, Got, Sent - 1, 20000);
+        ok(Count == Sent - 1, "family %d: stream %d bytes of %d\n", Family, Count, Sent - 1);
+        for (i = 0; i < Count && Bad < 0; i++)
+            if (Got[i] != Data[i])
+                Bad = i;
+        ok(Bad < 0, "family %d: stream differs at %d\n", Family, Bad);
+        Count = RecvOob(Server, &Byte);
+        ok(Count == 1 && Byte == 'U', "family %d: recv(MSG_OOB) %d '%c' (error %d)\n", Family, Count, Byte, WSAGetLastError());
+    }
+    HeapFree(GetProcessHeap(), 0, Data);
+    HeapFree(GetProcessHeap(), 0, Got);
     closesocket(Client);
     closesocket(Server);
 }
@@ -586,6 +919,44 @@ static void TestCloseWithUrgent(void)
     ok(Failed == 0, "%d of 200 connections failed\n", Failed);
 }
 
+/* A reset discards the stream that was not read; with SO_OOBINLINE switched on after an urgent byte arrived, that byte is
+ * part of the stream and goes with it: the next recv reports the reset (this stack's rule for the unread stream, not a
+ * Windows row) */
+static void TestInlineThenReset(int Family)
+{
+    SOCKET Client, Server;
+    struct linger Linger = { 1, 0 };
+    BOOL On = TRUE;
+    DWORD Timeout = 2000;
+    u_long Unread = 12345;
+    char Buffer[16];
+    int Count, Error;
+
+    if (!MakePair(Family, &Client, &Server))
+    {
+        ok(0, "family %d: no connection, error %d\n", Family, WSAGetLastError());
+        return;
+    }
+    send(Client, "ab", 2, 0);
+    Sleep(50);
+    send(Client, "Y", 1, MSG_OOB);
+    Sleep(50);
+    send(Client, "cd", 2, 0);
+    Sleep(300);
+    ok(!setsockopt(Server, SOL_SOCKET, SO_OOBINLINE, (char *)&On, sizeof(On)), "SO_OOBINLINE failed\n");
+    setsockopt(Client, SOL_SOCKET, SO_LINGER, (char *)&Linger, sizeof(Linger));
+    closesocket(Client);
+    Sleep(500);
+    ok(!ioctlsocket(Server, FIONREAD, &Unread) && Unread == 0, "family %d: FIONREAD %lu after the reset\n", Family, Unread);
+    setsockopt(Server, SOL_SOCKET, SO_RCVTIMEO, (char *)&Timeout, sizeof(Timeout));
+    memset(Buffer, 0, sizeof(Buffer));
+    Count = recv(Server, Buffer, sizeof(Buffer) - 1, 0);
+    Error = WSAGetLastError();
+    ok(Count == SOCKET_ERROR && Error == WSAECONNRESET, "family %d: recv after the reset %d '%s', error %d\n", Family, Count,
+       Count > 0 ? Buffer : "", Error);
+    closesocket(Server);
+}
+
 START_TEST(urgent)
 {
     WSADATA Wsa;
@@ -608,7 +979,27 @@ START_TEST(urgent)
     TestInlineSwitch();
     TestLongUrgentSend();
     TestUrgentBehindFullWindow();
-    TestSeveralUrgent();
+    TestSeveralUrgent(AF_INET);
+    TestManyUrgent(AF_INET);
+    TestInlineAfterArrival(AF_INET);
+    TestInlineLargeStream(AF_INET);
+    TestRecvAcrossMark(AF_INET);
+    TestBlockingOobRecv(AF_INET);
+    TestBlockingOobSend(AF_INET);
+    TestOverlappedOobSend(AF_INET);
+    TestInlineThenReset(AF_INET);
+    if (Ipv6SocketsOn())
+    {
+        TestInlineThenReset(AF_INET6);
+        TestSeveralUrgent(AF_INET6);
+        TestManyUrgent(AF_INET6);
+        TestInlineAfterArrival(AF_INET6);
+        TestInlineLargeStream(AF_INET6);
+        TestRecvAcrossMark(AF_INET6);
+        TestBlockingOobRecv(AF_INET6);
+        TestBlockingOobSend(AF_INET6);
+        TestOverlappedOobSend(AF_INET6);
+    }
     TestEventOob();
     TestCloseWithUrgent();
 

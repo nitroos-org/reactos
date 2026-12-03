@@ -131,7 +131,20 @@ tcp_urg_extract(struct tcp_pcb *pcb)
   if (pcb->urg_flags & TCP_URG_INLINE) {
     return;
   }
-  pcb->oob_byte = ((u8_t *)q->payload)[off];
+  if (pcb->oob_cnt == TCP_URG_QUEUE) {
+    /* nobody reads them: the oldest goes */
+    u8_t i;
+    for (i = 1; i < TCP_URG_QUEUE; i++) {
+      pcb->oob_byte[i - 1] = pcb->oob_byte[i];
+      pcb->oob_pos[i - 1] = pcb->oob_pos[i];
+    }
+    pcb->oob_cnt--;
+  }
+  pcb->oob_byte[pcb->oob_cnt] = ((u8_t *)q->payload)[off];
+  /* the stream bytes before it: the data bytes before it, less the urgent bytes taken out of the stream before */
+  pcb->oob_pos[pcb->oob_cnt] = (pcb->rcv_up - pcb->rcv_data0) - pcb->urg_removed;
+  pcb->oob_cnt++;
+  pcb->urg_removed++;
   if (off + 1 < q->len) {
     MEMMOVE((u8_t *)q->payload + off, (u8_t *)q->payload + off + 1, (size_t)(q->len - off - 1));
   }
@@ -142,7 +155,6 @@ tcp_urg_extract(struct tcp_pcb *pcb)
       break;
     }
   }
-  pcb->urg_flags |= TCP_URG_OOB;
   recv_urg = 1;
   tcp_recved(pcb, 1);
 }
@@ -392,6 +404,22 @@ tcp_input(struct pbuf *p, struct netif *inp)
        for the active PCBs. */
     pcb = tcp_tw_find(ip_current_dest_addr(), tcphdr->dest, ip_current_src_addr(), tcphdr->src,
                       netif_get_index(ip_data.current_input_netif));
+#ifdef LWIP_HOOK_TCP_SYN_REOPEN
+    /* NitroOS: a plain SYN over IPv6 that meets the TIME-WAIT of its 4-tuple (or the record of one that ended)
+       may reopen it. 1: the SYN is dropped; 2: the TIME-WAIT ended, the SYN goes on to the listeners */
+    if (ip_current_is_v6() && flags == TCP_SYN) {
+      switch (LWIP_HOOK_TCP_SYN_REOPEN(pcb, tcphdr)) {
+        case 1:
+          pbuf_free(p);
+          return;
+        case 2:
+          pcb = NULL;
+          break;
+        default:
+          break;
+      }
+    }
+#endif /* LWIP_HOOK_TCP_SYN_REOPEN */
     if (pcb != NULL) {
       LWIP_ASSERT("tcp_input: TIME-WAIT pcb->state == TIME-WAIT", pcb->state == TIME_WAIT);
       LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_input: packed for TIME_WAITing connection.\n"));
@@ -810,6 +838,17 @@ tcp_listen_input(struct tcp_pcb_listen *pcb)
 #endif
     if (pcb->accepts_pending >= pcb->backlog) {
       LWIP_DEBUGF(TCP_DEBUG, ("tcp_listen_input: listen backlog exceeded for port %"U16_F"\n", tcphdr->dest));
+#ifdef NITRO_TCP_SYN_RST_RETRIES
+      /* NitroOS: an IPv4 SYN from this machine that finds no room is answered with a reset (the hook of
+         ip/lwip_glue/tcp.c, LibTCPFullListenerSyn): the connecting side sends it again a few times and then
+         fails with WSAECONNREFUSED. An IPv6 one is answered the same way, as it would otherwise be dropped,
+         sent again until the connect times out (21 s, WSAETIMEDOUT) and dropped each time */
+      if (IP_IS_V6(ip_current_dest_addr()) &&
+          (ip_addr_isloopback(ip_current_dest_addr()) || ip_addr_eq(ip_current_src_addr(), ip_current_dest_addr()))) {
+        tcp_rst_netif(ip_data.current_input_netif, ackno, seqno + tcplen, ip_current_dest_addr(),
+                      ip_current_src_addr(), tcphdr->dest, tcphdr->src);
+      }
+#endif
       return;
     }
 #endif /* TCP_LISTEN_BACKLOG */
@@ -836,6 +875,7 @@ tcp_listen_input(struct tcp_pcb_listen *pcb)
     npcb->remote_port = tcphdr->src;
     npcb->state = SYN_RCVD;
     npcb->rcv_nxt = seqno + 1;
+    npcb->rcv_data0 = npcb->rcv_nxt;
     npcb->rcv_ann_right_edge = npcb->rcv_nxt;
     iss = tcp_next_iss(npcb);
     npcb->snd_wl2 = iss;
@@ -1038,6 +1078,7 @@ tcp_process(struct tcp_pcb *pcb)
       if ((flags & TCP_ACK) && (flags & TCP_SYN)
           && (ackno == pcb->lastack + 1)) {
         pcb->rcv_nxt = seqno + 1;
+        pcb->rcv_data0 = pcb->rcv_nxt;
         pcb->rcv_ann_right_edge = pcb->rcv_nxt;
         pcb->lastack = ackno;
         pcb->snd_wnd = tcphdr->wnd;

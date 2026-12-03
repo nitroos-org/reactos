@@ -285,10 +285,12 @@ MsafdSendStreamWhole(
     _In_ BOOLEAN Overlapped)
 {
     /* An overlapped send completes whole on Windows whether or not the socket is in non-blocking
-     * mode; a plain send on a non-blocking socket takes what fits */
+     * mode; a plain send on a non-blocking socket takes what fits. A send with MSG_OOB too (measured on Windows:
+     * 204800 of 204800 with the peer not reading): AFD makes the last byte of the whole send the urgent one, the
+     * pieces before it go out as part of the stream */
     return Socket->SharedData->SocketType == SOCK_STREAM &&
            (Overlapped || !Socket->SharedData->NonBlocking) &&
-           !(iFlags & (MSG_OOB | MSG_PARTIAL));
+           !(iFlags & MSG_PARTIAL);
 }
 
 /* The buffers of a send that are left after Sent bytes of the Total. Returns the new count. */

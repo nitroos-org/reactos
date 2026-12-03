@@ -25,6 +25,20 @@
 #define TCP_SOCKET_NITRO_OOBINLINE          0x4E540002
 
 /*
+ * A TDI_RECEIVE_EXPEDITED receive whose buffer holds one NITRO_OOB_ENTRY or more gets the urgent bytes the connection has
+ * taken out of the stream, oldest first, as many as fit and are there: Information is the number of bytes of entries.
+ * Pos is the number of bytes of the stream (urgent bytes not counted) that came before the urgent byte, so that a byte
+ * can be put back into the stream where it was (SO_OOBINLINE switched on after it arrived). A buffer of less than one
+ * entry gets the oldest urgent byte alone, as a single byte.
+ */
+typedef struct _NITRO_OOB_ENTRY
+{
+    ULONG Pos;
+    UCHAR Byte;
+    UCHAR Reserved[3];
+} NITRO_OOB_ENTRY, *PNITRO_OOB_ENTRY;
+
+/*
  * SO_OOBINLINE of a listening stream socket, set by AFD on its listen connection file object the same way: the
  * connections the listener takes from then on keep the urgent byte in the stream from their first segment, before
  * they are accepted (an urgent byte that arrives before accept() is then not taken out of the stream).

@@ -112,6 +112,7 @@ extern void func_connectcycle(void);
 extern void func_ephport(void);
 extern void func_ephportremote(void);
 extern void func_timewait(void);
+extern void func_timewaitmirror(void);
 extern void func_transmitfile(void);
 extern void func_WSAAsync(void);
 extern void func_WSAEnumNameSpaceProviders(void);
@@ -237,6 +238,7 @@ const struct test winetest_testlist[] =
     { "ephport", func_ephport },
     { "ephportremote", func_ephportremote },
     { "timewait", func_timewait },
+    { "timewaitmirror", func_timewaitmirror },
     { "transmitfile", func_transmitfile },
     { "WSAAsync", func_WSAAsync },
     { "WSAEnumNameSpaceProviders", func_WSAEnumNameSpaceProviders },

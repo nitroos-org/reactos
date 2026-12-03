@@ -28,6 +28,8 @@
 /* A SYN can reopen a connection in TIME-WAIT (ip/lwip_glue/tcp.c) */
 #define LWIP_HOOK_FILENAME              "lwip_hooks.h"
 #define LWIP_HOOK_IP4_INPUT(p, inp)     LibTCPReopenTimeWait(p, inp)
+/* The same for IPv6, in tcp_input: the hook sees the verified segment, with the TIME-WAIT PCB of its 4-tuple (or none) */
+#define LWIP_HOOK_TCP_SYN_REOPEN(pcb, tcphdr) LibTCPReopenTimeWait6(pcb, tcphdr)
 /* The room a listener's owner stated takes effect before the next SYN is looked at */
 #define LWIP_HOOK_TCP_LISTEN_SYN(lpcb)  LibTCPApplyListenRoom(lpcb)
 #define LWIP_HOOK_TCP_ISN(local_ip, local_port, remote_ip, remote_port) \

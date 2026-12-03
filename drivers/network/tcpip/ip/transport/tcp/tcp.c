@@ -768,8 +768,9 @@ NTSTATUS TCPReceiveData
 
     if (ReceiveFlags & TDI_RECEIVE_EXPEDITED)
     {
-        /* The urgent byte of the peer: the one byte the buffer holds. It never comes from the queue of
-           the stream (lwIP took it out of it), and a second request waits behind the first */
+        /* The urgent bytes of the peer, as many as the buffer holds (one byte, or records with their position in
+           the stream: nitrotdi.h). They never come from the queue of the stream (lwIP took them out of it), and a
+           second request waits behind the first */
         if (DataLen == 0 || !IsListEmpty(&Connection->OobRequest))
         {
             ExFreeToNPagedLookasideList(&TdiBucketLookasideList, Bucket);
@@ -782,7 +783,7 @@ NTSTATUS TCPReceiveData
         {
             ULONG UrgentReceived;
 
-            Status = LibTCPReceiveUrgent(Connection, DataBuffer, &UrgentReceived, Bucket);
+            Status = LibTCPReceiveUrgent(Connection, DataBuffer, DataLen, &UrgentReceived, Bucket);
             if (Status != STATUS_PENDING)
                 ExFreeToNPagedLookasideList(&TdiBucketLookasideList, Bucket);
 

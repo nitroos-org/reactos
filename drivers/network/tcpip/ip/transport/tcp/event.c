@@ -308,26 +308,31 @@ TCPUrgEventHandler(void *arg, PTCP_PCB pcb)
     PIRP Irp;
     PUCHAR RecvBuffer;
     UINT RecvLen;
-    UCHAR Byte;
+    ULONG Taken;
 
     if (!Connection)
         return;
 
     LockObject(Connection);
 
-    if (!IsListEmpty(&Connection->OobRequest) && LibTCPTakeUrgent(pcb, &Byte))
+    if (!IsListEmpty(&Connection->OobRequest))
     {
-        Entry = RemoveHeadList(&Connection->OobRequest);
+        Entry = Connection->OobRequest.Flink;
         Bucket = CONTAINING_RECORD(Entry, TDI_BUCKET, Entry);
 
         Irp = Bucket->Request.RequestContext;
         NdisQueryBuffer(Irp->MdlAddress, &RecvBuffer, &RecvLen);
-        RecvBuffer[0] = Byte;
 
-        Bucket->Status = STATUS_SUCCESS;
-        Bucket->Information = 1;
+        Taken = LibTCPTakeUrgent(pcb, RecvBuffer, RecvLen);
+        if (Taken != 0)
+        {
+            RemoveEntryList(Entry);
 
-        CompleteBucket(Connection, Bucket, FALSE);
+            Bucket->Status = STATUS_SUCCESS;
+            Bucket->Information = Taken;
+
+            CompleteBucket(Connection, Bucket, FALSE);
+        }
     }
 
     UnlockObject(Connection);
