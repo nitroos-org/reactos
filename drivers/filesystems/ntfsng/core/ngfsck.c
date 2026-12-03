@@ -41,6 +41,12 @@ int kshim_dev_rw(struct block_device *b, int write, u64 off, void *buf, size_t l
 #define NGF_CHUNK (256u << 10)
 #define NGF_MAX_REPORT 12
 #define NGF_MAX_STALE 65536	/* stale names, orphans, lost index blocks recorded for a repair (more: nothing is repaired) */
+/* Whether a base's attribute list on the medium names an extension record (ngf_ext_listing). */
+#define NGF_EXT_LISTED		0	/* the list names it (or not judged) */
+#define NGF_EXT_UNLISTED	1	/* not named by the list (or no list): an orphan extension, freed */
+#define NGF_EXT_UNDECIDED	2	/* not named, and it holds an attribute the list knows nowhere: left, read-only */
+#define NGF_EXT_NAME		3	/* the list cannot be read and it holds a $FILE_NAME: left, read-only */
+#define NGF_EXT_ADOPT		4	/* the list cannot be read: taken for the list written again */
 /*
  * The rebuild of a directory index from the file records (ngf_rebuild): off in this release.  A directory whose index
  * structure is damaged beyond the exact repairs, or whose duplicate name has no exact removal, is reported (the finding names
@@ -101,7 +107,8 @@ struct ngf {
 	unsigned int nrbd;
 	bool rbd_lost;
 	/* Attribute lists (ngf_alists): extension records (base, record), base records with a list, the lists that do not match. */
-	struct ngf_ext { u64 base, no; u16 bseq; u16 pad[3]; } *ext;	/* bseq: the base's sequence number the extension names */
+	/* bseq: the base's sequence number the extension names; st: whether its base's list names it (NGF_EXT_*, ngf_ext_listing) */
+	struct ngf_ext { u64 base, no; u16 bseq; u8 st; u8 pad0; u16 pad[2]; } *ext;
 	unsigned int next, maxext;
 	u64 *alb;
 	unsigned int nalb, maxalb;
@@ -739,14 +746,21 @@ static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 		if (a->type == AT_REPARSE_POINT)
 			f->r->reparse++;
 		if (f->names_on && a->type == AT_FILE_NAME && !a->non_resident) {
-			/* Every name, in the base record or (with an attribute list) in an extension record: kept for the base. */
+			/*
+			 * Every name, in the base record or in an extension record: kept for the base.  One from an extension record
+			 * is marked with it (seen = its number + 1): it counts only if the base's list names that record
+			 * (ngf_names_unlisted, after pass 1).
+			 */
 			u32 vo = le16_to_cpu(a->data.resident.value_offset), vl = le32_to_cpu(a->data.resident.value_length);
 			u64 base = MREF_LE(m->base_mft_record) ? MREF_LE(m->base_mft_record) : mft_no;
 			if (vo <= alen && vl <= alen - vo && vl >= sizeof(struct file_name_attr) && base < f->nrec) {
 				struct file_name_attr *fn = (struct file_name_attr *)((u8 *)a + vo);
 				if (vl >= sizeof(*fn) + 2u * fn->file_name_length) {
 					u64 p = MREF_LE(fn->parent_directory);
+					u32 n0 = f->nnames;
 					ngf_name_add(f, (u32)base, ngf_fnhash(fn), p < f->nrec ? (u32)p : 0);
+					if (base != mft_no && f->nnames == n0 + 1)
+						f->names[n0].seen = (u32)mft_no + 1;
 				}
 			}
 		}
@@ -2990,6 +3004,7 @@ static void ngf_alist_note(struct ngf *f, u64 no, struct mft_record *m)
 		}
 		f->ext[f->next].base = MREF_LE(m->base_mft_record);
 		f->ext[f->next].bseq = MSEQNO_LE(m->base_mft_record);
+		f->ext[f->next].st = NGF_EXT_LISTED;	/* until ngf_ext_listing judges it */
 		f->ext[f->next++].no = no;
 		return;
 	}
@@ -3020,9 +3035,24 @@ static void ngf_orphan_exts(struct ngf *f)
 	for (i = 0; i < f->next; i++) {
 		u64 base = f->ext[i].base, no = f->ext[i].no;
 		u16 bs = f->ext[i].bseq ? f->ext[i].bseq : 0xffff;
-		if (base < f->nrec && f->seq[base] && bs == f->seq[base])
-			continue;
-		ngf_fatal(f, "record %llu: extension of free record %llu", no, base);
+		if (base < f->nrec && f->seq[base] && bs == f->seq[base]) {
+			/* A base in use: the extension is the file's only if its list names it (ngf_ext_listing). */
+			if (f->ext[i].st == NGF_EXT_UNDECIDED) {
+				ngf_fatal(f, "record %llu: extension of record %llu, whose attribute list does not name it, holds an "
+					  "attribute the list knows nowhere: not freed", no, base);
+				continue;
+			}
+			if (f->ext[i].st == NGF_EXT_NAME) {
+				ngf_fatal(f, "record %llu: the attribute list of record %llu cannot be read and this extension holds a name: "
+					  "not decided whether it is the file's", no, base);
+				continue;
+			}
+			if (f->ext[i].st != NGF_EXT_UNLISTED)
+				continue;
+			ngf_fatal(f, "record %llu: extension of record %llu, whose attribute list does not name it (left over)", no, base);
+		} else {
+			ngf_fatal(f, "record %llu: extension of free record %llu", no, base);
+		}
 		f->r->orphan_exts++;
 		if (ngf_grow((void **)&f->oext, &f->maxoext, f->noext, sizeof(u64), NGF_MAX_STALE))
 			f->oext[f->noext++] = no;
@@ -3152,6 +3182,187 @@ static int ngf_ale_list(const u8 *v, u32 vlen, struct ngf_ale *e, int cap)
 #define NGF_AL_MAXENT	1024	/* attributes of one base record judged */
 
 /*
+ * The value of base record @m's $ATTRIBUTE_LIST as on the medium (resident, or read from its clusters), allocated, its length
+ * in *@vlen; NULL when it has none (*@has 0) or it cannot be read (*@has 1).
+ */
+static u8 *ngf_list_val(struct ngf *f, struct mft_record *m, u32 *vlen, int *has)
+{
+	u32 rs = f->vol->mft_record_size, used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
+	u8 *val = NULL;
+	*has = 0;
+	*vlen = 0;
+	while (used <= rs && ofs <= used && used - ofs >= 8) {
+		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
+		u32 alen = le32_to_cpu(a->length);
+		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
+			break;
+		if (a->type == AT_ATTRIBUTE_LIST) {
+			*has = 1;
+			if (!a->non_resident) {
+				*vlen = le32_to_cpu(a->data.resident.value_length);
+				if (le16_to_cpu(a->data.resident.value_offset) + *vlen <= alen && (val = kvmalloc(*vlen + 1, GFP_KERNEL)))
+					memcpy(val, (u8 *)a + le16_to_cpu(a->data.resident.value_offset), *vlen);
+			} else {
+				size_t cnt = 0;
+				struct runlist_element *rl = ntfs_mapping_pairs_decompress(f->vol, a, NULL, &cnt);
+				u64 ds = le64_to_cpu(a->data.non_resident.data_size);
+				if (!IS_ERR(rl) && ds <= (256u << 10) && (val = kvmalloc(ds + 1, GFP_KERNEL)) &&
+				    ngf_read_rl(f, rl, 0, val, (u32)ds)) {
+					kvfree(val);
+					val = NULL;
+				}
+				if (!IS_ERR(rl))
+					kvfree(rl);
+				*vlen = (u32)ds;
+			}
+			break;
+		}
+		ofs += alen;
+	}
+	return val;
+}
+
+/*
+ * Whether base record @m's attribute list on the medium names record @x: 1 it does, 0 it does not (or there is no list), -1
+ * the list cannot be read or does not parse.  @e: room for NGF_AL_MAXENT entries.
+ */
+static int ngf_list_names(struct ngf *f, struct mft_record *m, u64 x, struct ngf_ale *e)
+{
+	u32 vlen;
+	int has, n, k;
+	u8 *val = ngf_list_val(f, m, &vlen, &has);
+	if (!has)
+		return 0;
+	n = val ? ngf_ale_list(val, vlen, e, NGF_AL_MAXENT) : -1;
+	kvfree(val);
+	if (n < 0)
+		return -1;
+	for (k = 0; k < n; k++)
+		if (MREF(e[k].mref) == x)
+			return 1;
+	return 0;
+}
+
+/*
+ * After pass 1, for every extension record whose base is in use with the sequence number it names: whether the base's list on
+ * the medium names it (st).  Only a record the list names is part of the file (what the core follows): an extension of a base
+ * with no list, or one its list does not name, is left over (a rename or a growth torn between records: the base record and
+ * its list are one state, the extension another).  Its attributes are not the base's: its names are not counted for it
+ * (ngf_names_unlisted), the list is not written again with it (ngf_al_expected), and it is freed as an orphan extension when
+ * nothing of it is lost by that: every attribute but a $FILE_NAME it holds is one the list places in another record (a stale
+ * copy).  Else (it holds an attribute the list knows nowhere) it is left and the volume stays read-only.  A list that cannot be
+ * read or does not parse (a torn list: its new cluster not written) names nothing: the extensions that name the base are taken
+ * (the list is written again from them) unless one holds a $FILE_NAME - a name only the list could tell live from stale (a
+ * rename torn across records): then nothing is decided and the file stays read-only.
+ */
+static int ngf_ext_cmp(const void *x, const void *y);
+static void ngf_ext_listing(struct ngf *f)
+{
+	u32 rs = f->vol->mft_record_size;
+	u8 *b = kvmalloc(rs, GFP_KERNEL), *xr = kvmalloc(rs, GFP_KERNEL), *val = NULL;
+	struct ngf_ale *le = kvmalloc(2 * NGF_AL_MAXENT * sizeof(*le), GFP_KERNEL), *xe = le ? le + NGF_AL_MAXENT : NULL;
+	unsigned int i = 0, j;
+	if (!b || !xr || !le) {
+		f->al_lost = true;	/* not judged: no list is written again in this run */
+		goto out;
+	}
+	if (f->next > 1)
+		ngf_sort(f->ext, f->next, sizeof(*f->ext), ngf_ext_cmp);
+	while (i < f->next) {
+		u64 base = f->ext[i].base;
+		struct mft_record *m = (struct mft_record *)b;
+		u32 vlen = 0;
+		int has = 0, nl = -1;
+		for (j = i; j < f->next && f->ext[j].base == base; j++)
+			;
+		if (base >= f->nrec || !f->seq[base] || ngf_rec_read(f, base, b) || MREF_LE(m->base_mft_record)) {
+			i = j;		/* a free base (ngf_orphan_exts), or not read now: not judged here */
+			continue;
+		}
+		kvfree(val);
+		val = ngf_list_val(f, m, &vlen, &has);
+		if (has)
+			nl = val ? ngf_ale_list(val, vlen, le, NGF_AL_MAXENT) : -1;
+		for (; i < j; i++) {
+			struct ngf_ext *x = &f->ext[i];
+			struct mft_record *xm = (struct mft_record *)xr;
+			int k, a, nx;
+			bool named = false, other = false, fname = false;
+			if (x->bseq && x->bseq != f->seq[base])
+				continue;	/* names another use of the record: ngf_orphan_exts */
+			if (x->no >= f->nrec || ngf_rec_read(f, x->no, xr) || !(xm->flags & MFT_RECORD_IN_USE))
+				continue;	/* not judged */
+			nx = ngf_ale_rec(xm, rs, MK_MREF(x->no, le16_to_cpu(xm->sequence_number)), xe, 0, NGF_AL_MAXENT);
+			if (nx < 0)
+				continue;
+			for (k = 0; has && nl > 0 && k < nl && !named; k++)
+				named = MREF(le[k].mref) == x->no;
+			if (named)
+				continue;
+			for (a = 0; a < nx; a++) {
+				if (xe[a].type == le32_to_cpu(AT_FILE_NAME)) {
+					fname = true;
+					continue;
+				}
+				/* Placed by the list in another record (same type, name and lowest VCN): a stale copy. */
+				for (k = 0; has && nl > 0 && k < nl; k++)
+					if (le[k].type == xe[a].type && le[k].nlen == xe[a].nlen && le[k].lvcn == xe[a].lvcn &&
+					    (!le[k].nlen || !memcmp(le[k].name, xe[a].name, 2u * le[k].nlen)))
+						break;
+				if (!has || nl <= 0 || k == nl)
+					other = true;
+			}
+			if (has && nl < 0)
+				x->st = fname ? NGF_EXT_NAME : NGF_EXT_ADOPT;
+			else if (!has)
+				x->st = NGF_EXT_UNLISTED;	/* no list: the base holds the whole file, nothing of it is here */
+			else
+				x->st = other ? NGF_EXT_UNDECIDED : NGF_EXT_UNLISTED;
+		}
+	}
+out:
+	kvfree(val);
+	kvfree(le);
+	kvfree(xr);
+	kvfree(b);
+}
+
+/*
+ * Names pass 1 took from extension records (seen = the extension's number + 1 until here) count for their base only when the
+ * extension is part of the file (ngf_ext_listing): the others are dropped; seen is 0 again for the directory pass.
+ */
+static void ngf_names_unlisted(struct ngf *f)
+{
+	u8 *unl;
+	u32 i, k = 0, dropped = 0;
+	if (!f->names_on)
+		return;
+	unl = kvzalloc(f->nrec / 8 + 1, GFP_KERNEL);
+	if (!unl) {
+		f->names_on = false;
+		return;
+	}
+	for (i = 0; i < f->next; i++)
+		if (f->ext[i].st == NGF_EXT_UNLISTED || f->ext[i].st == NGF_EXT_UNDECIDED || f->ext[i].st == NGF_EXT_NAME)
+			if (f->ext[i].no < f->nrec)
+				sbit(unl, f->ext[i].no);
+	for (i = 0; i < f->nnames; i++) {
+		u32 src = f->names[i].seen;
+		if (src && src - 1 < f->nrec && tbit(unl, src - 1)) {
+			dropped++;
+			continue;
+		}
+		f->names[k] = f->names[i];
+		f->names[k++].seen = 0;
+	}
+	f->nnames = k;
+	kvfree(unl);
+	if (dropped)
+		printk(KERN_WARNING "CHECK: %u names in extension records their base's attribute list does not name: not the file's names\n",
+		       dropped);
+}
+
+/*
  * The attributes of base record @no (its record, fixups applied, in @base) and of every extension record in use that names
  * it with its sequence number, sorted as an attribute list, into @e; the extension records are read into @xb (one record each).
  * Count, or -1 (too many, unreadable).
@@ -3178,6 +3389,8 @@ static int ngf_al_expected(struct ngf *f, u64 no, struct mft_record *base, u8 *x
 			return -1;
 		if (x >= f->nrec || !f->seq[x])
 			continue;	/* not in use: not an extension of this base record (any more) */
+		if (f->ext[i].st != NGF_EXT_LISTED && f->ext[i].st != NGF_EXT_ADOPT)
+			continue;	/* not named by the list on the medium: not the file's (ngf_ext_listing) */
 		rerr = ngf_rec_read(f, x, (u8 *)m);
 		if (rerr && rerr != -ENOENT)
 			return -1;	/* a record that cannot be read now is not judged absent: the list is not judged */
@@ -3713,19 +3926,22 @@ static void ngf_ext_free(struct ngf *f, u64 no)
 		u16 bseq = MSEQNO_LE(m->base_mft_record);
 		u8 *b = kvmalloc(rs, GFP_KERNEL);
 		struct mft_record *bm = (struct mft_record *)b;
-		bool live = !b || base >= f->nrec;
-		if (b && base < f->nrec) {
+		struct ngf_ale *le = kvmalloc(NGF_AL_MAXENT * sizeof(*le), GFP_KERNEL);
+		bool live = !b || !le || base >= f->nrec;
+		if (b && le && base < f->nrec) {
 			int e = ngf_rec_read(f, base, b);
 			if (e && e != -ENOENT)
 				live = true;	/* unreadable now: not judged, left */
 			else if (!e && (bm->flags & MFT_RECORD_IN_USE) && !MREF_LE(bm->base_mft_record) &&
 				 (!bseq || le16_to_cpu(bm->sequence_number) == bseq))
-				live = true;
+				/* In use: live unless its list on the medium does not name this record (or it has none). */
+				live = ngf_list_names(f, bm, no, le) != 0;
 		}
+		kvfree(le);
 		kvfree(b);
 		if (live) {
-			printk(KERN_ERR "CHECK (repair): record %llu: its base record %llu is in use (or could not be read): left alone\n",
-			       no, base);
+			printk(KERN_ERR "CHECK (repair): record %llu: its base record %llu is in use and its list names it (or could not be "
+			       "read): left alone\n", no, base);
 			goto unlock;
 		}
 		m->flags &= ~MFT_RECORD_IN_USE;
@@ -3745,9 +3961,10 @@ out:
 	kvfree(rec);
 	if (done) {
 		f->r->freed_exts++;
-		printk(KERN_WARNING "CHECK (repair): record %llu: an extension of a free record, marked not in use\n", no);
+		printk(KERN_WARNING "CHECK (repair): record %llu: an orphan extension record (its base free, or its base's list does "
+		       "not name it), marked not in use\n", no);
 	} else {
-		ngf_rfail(f, "record %llu: an extension of a free record could not be marked not in use", no);
+		ngf_rfail(f, "record %llu: an orphan extension record could not be marked not in use", no);
 	}
 }
 
@@ -4458,7 +4675,14 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 		long long ps0, ps1;
 		long pn0, pn1;
 		ngos_time(&ps0, &pn0);
-		/* Pass 1 gathered every record's names: sorted and indexed by record for the directory pass. */
+		/*
+		 * Pass 1 gathered every record's names: those of extension records their base's list does not name dropped
+		 * (ngf_ext_listing), then sorted and indexed by record for the directory pass.
+		 */
+		if (pass == 2) {
+			ngf_ext_listing(&f);
+			ngf_names_unlisted(&f);
+		}
 		if (pass == 2 && f.names_on)
 			ngf_names_index(&f);
 		/*
