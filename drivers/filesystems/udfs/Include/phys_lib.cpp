@@ -520,6 +520,12 @@ UDFTWrite(
 #endif //_BROWSE_UDF_
             retry = UDF_WRITE_MAX_RETRY;
 retry_1:
+            // a write lies on the volume: block numbers recorded on the
+            // medium can point anywhere
+            if((uint64)rLba + BCount > (uint64)Vcb->LastPossibleLBA + 1) {
+                UDFPrint(("write beyond the volume %x (%x)\n", rLba, BCount));
+                try_return(RC = STATUS_DISK_CORRUPT_ERROR);
+            }
             RC = UDFPrepareForWriteOperation(Vcb, rLba, BCount);
             if(!OS_SUCCESS(RC)) {
                 UDFPrint(("prepare failed\n"));
@@ -548,6 +554,11 @@ retry_1:
             BCount = RelocExtent->extLength>>Vcb->BlockSizeBits;
             retry = UDF_WRITE_MAX_RETRY;
 retry_2:
+            if((uint64)rLba + BCount > (uint64)Vcb->LastPossibleLBA + 1) {
+                UDFPrint(("write beyond the volume %x (%x) (2)\n", rLba, BCount));
+                RC = STATUS_DISK_CORRUPT_ERROR;
+                break;
+            }
             RC = UDFPrepareForWriteOperation(Vcb, rLba, BCount);
             if(!OS_SUCCESS(RC)) {
                 UDFPrint(("prepare failed (2)\n"));

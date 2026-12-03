@@ -523,6 +523,8 @@ typedef struct _UDF_ALLOCATION_CACHE_ITEM {
 #define UDF_MAX_SPARING_PACKET_LENGTH 256   // blocks; 16 or 32 on real media
 #define UDF_MAX_ALLOC_EXTENT_CHAIN  256     // extents of allocation descriptors of one entry
 #define UDF_MAX_DIRECTORY_SIZE      (64*1024*1024)  // bytes of file identifiers in one directory
+#define UDF_MAX_LVID_LENGTH         (64*1024)   // bytes read of a logical volume integrity extent
+#define UDF_MAX_FILE_SET_CHAIN      256     // file set descriptors followed through nextExt
 
 #define UDF_NO_EXTENT_MAP           ((PEXTENT_MAP)(ULONG_PTR)~0ULL)
 

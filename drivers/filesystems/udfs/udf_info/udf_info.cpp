@@ -205,15 +205,15 @@ UDFDecompressUnicode(
         if(!buff) goto return_empty_str;
         UName->Buffer = buff;
 
-        // Loop through all the bytes.
-        while (byteIndex < Length) {
+        // Loop through all the whole characters (an odd last byte of a
+        // damaged name is not read).
+        while (byteIndex + 1 < Length) {
             // Move the first byte to the high bits of the unicode char.
             *buff = ((*_CS0) << 8) | (*(_CS0+1));
             _CS0+=2;
             byteIndex+=2;
             unicodeIndex++;
             buff++;
-            ASSERT(byteIndex <= Length);
         }
         break;
     }
@@ -3636,8 +3636,10 @@ UDFLoadVAT(
     lb_addr VatFELoc;
     OSSTATUS status;
     PUDF_FILE_INFO VatFileInfo;
-    uint32 len, i=0, j, to_read;
+    uint32 len, i=0, j, to_read = 0;
     uint32 Offset, hdrOffset;
+    int64 FileSize;
+    uint64 VatSize;
     SIZE_T ReadBytes;
     uint32 root;
     uint16 PartNum;
@@ -3683,80 +3685,103 @@ retry_load_vat:
         Vcb->VatFileInfo = NULL;
         return status;
     }
-    len = (uint32)UDFGetFileSize(VatFileInfo);
+    // The VAT has one entry per block of the medium after its header (at most
+    // 64 KiB); the in-memory table has one entry per block of the medium.
+    VatSize = ((uint64)Vcb->LastPossibleLBA + 1) * sizeof(uint32);
+    FileSize = UDFGetFileSize(VatFileInfo);
+    if(VatSize > MAXULONG ||
+       FileSize <= 0 ||
+       (uint64)FileSize > VatSize + 0x10000 ||
+       root > Vcb->NWA ||
+       Vcb->NWA > Vcb->LastPossibleLBA) {
+        UDFPrint(("bad VAT size or location\n"));
+        status = STATUS_FILE_CORRUPT_ERROR;
+        goto err_vat_15;
+    }
+    len = (uint32)FileSize;
     if(Vcb->Partitions[PartNdx].PartitionType == UDF_VIRTUAL_MAP15) {
-        // load Vat 1.50 header
         UDFPrint(("Load VAT 1.50\n"));
-        VirtualAllocationTable15* Buf;
-        if(((icbtag*)(VatFileInfo->Dloc->FileEntry+1))->fileType != UDF_FILE_TYPE_VAT15) {
+        if(((icbtag*)(VatFileInfo->Dloc->FileEntry+1))->fileType != UDF_FILE_TYPE_VAT15 ||
+           len < sizeof(VirtualAllocationTable15)) {
             status = STATUS_FILE_CORRUPT_ERROR;
             goto err_vat_15;
         }
-        Buf = (VirtualAllocationTable15*)MyAllocatePool__(NonPagedPool, sizeof(VirtualAllocationTable15));
-        if(!Buf) {
-err_vat_15_2:
-            status = STATUS_INSUFFICIENT_RESOURCES;
-err_vat_15:
-            UDFCloseFile__(Vcb, VatFileInfo);
-            UDFCleanUpFile__(Vcb, VatFileInfo);
-            MyFreePool__(VatFileInfo);
-            Vcb->VatFileInfo = NULL;
-            return status;
-        }
-        Offset = 0;
-        to_read =
-        hdrOffset = len - sizeof(VirtualAllocationTable15);
-        MyFreePool__(Buf);
-
-        Vcb->minUDFReadRev  =
-        Vcb->minUDFWriteRev =
-        Vcb->maxUDFWriteRev = 0x0150;
-
-        Vcb->numFiles =
-        Vcb->numDirs  = -1;
-
     } else
     if(Vcb->Partitions[PartNdx].PartitionType == UDF_VIRTUAL_MAP20) {
-        // load Vat 2.00 header
         UDFPrint(("Load VAT 2.00\n"));
-        VirtualAllocationTable20* Buf;
-        if(((icbtag*)(VatFileInfo->Dloc->FileEntry+1))->fileType != UDF_FILE_TYPE_VAT20) {
+        if(((icbtag*)(VatFileInfo->Dloc->FileEntry+1))->fileType != UDF_FILE_TYPE_VAT20 ||
+           len < sizeof(VirtualAllocationTable20)) {
             status = STATUS_FILE_CORRUPT_ERROR;
             goto err_vat_15;
         }
-        Buf = (VirtualAllocationTable20*)MyAllocatePool__(NonPagedPool, sizeof(VirtualAllocationTable20));
-        if(!Buf) goto err_vat_15_2;
-        Offset = Buf->lengthHeader;
-        to_read = len - Offset;
-        hdrOffset = 0;
-        MyFreePool__(Buf);
-
-        Vcb->minUDFReadRev  = Buf->minReadRevision;
-        Vcb->minUDFWriteRev = Buf->minWriteRevision;
-        Vcb->maxUDFWriteRev = Buf->maxWriteRevision;
-
-        Vcb->numFiles = Buf->numFIDSFiles;
-        Vcb->numDirs  = Buf->numFIDSDirectories;
-
     } else {
         // unknown (or wrong) VAT format
         UDFPrint(("unknown (or wrong) VAT format\n"));
         status = STATUS_FILE_CORRUPT_ERROR;
-        goto err_vat_15;
+err_vat_15:
+        UDFCloseFile__(Vcb, VatFileInfo);
+        UDFCleanUpFile__(Vcb, VatFileInfo);
+        MyFreePool__(VatFileInfo);
+        Vcb->VatFileInfo = NULL;
+        return status;
     }
     // read VAT & remember old version
-    Vcb->Vat = (uint32*)DbgAllocatePool(NonPagedPool, (Vcb->LastPossibleLBA+1)*sizeof(uint32) );
+    Vcb->Vat = (uint32*)DbgAllocatePool(NonPagedPool, (SIZE_T)VatSize);
     if(!Vcb->Vat) {
-        goto err_vat_15_2;
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto err_vat_15;
     }
     // store base version of VAT in memory
     VatOldData = (int8*)DbgAllocatePool(PagedPool, len);
     if(!VatOldData) {
         DbgFreePool(Vcb->Vat);
         Vcb->Vat = NULL;
-        goto err_vat_15_2;
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto err_vat_15;
     }
     status = UDFReadFile__(Vcb, VatFileInfo, 0, len, FALSE, VatOldData, &ReadBytes);
+    if(OS_SUCCESS(status) && ReadBytes != len)
+        status = STATUS_FILE_CORRUPT_ERROR;
+    if(OS_SUCCESS(status)) {
+        // the header, read from the VAT itself
+        if(Vcb->Partitions[PartNdx].PartitionType == UDF_VIRTUAL_MAP15) {
+            Offset = 0;
+            to_read =
+            hdrOffset = len - sizeof(VirtualAllocationTable15);
+
+            Vcb->minUDFReadRev  =
+            Vcb->minUDFWriteRev =
+            Vcb->maxUDFWriteRev = 0x0150;
+
+            Vcb->numFiles =
+            Vcb->numDirs  = -1;
+        } else {
+            VirtualAllocationTable20* Hdr = (VirtualAllocationTable20*)VatOldData;
+            Offset = Hdr->lengthHeader;
+            hdrOffset = 0;
+            if(Offset < sizeof(VirtualAllocationTable20) || Offset > len) {
+                status = STATUS_FILE_CORRUPT_ERROR;
+            } else {
+                to_read = len - Offset;
+
+                Vcb->minUDFReadRev  = Hdr->minReadRevision;
+                Vcb->minUDFWriteRev = Hdr->minWriteRevision;
+                Vcb->maxUDFWriteRev = Hdr->maxWriteRevision;
+
+                Vcb->numFiles = Hdr->numFIDSFiles;
+                Vcb->numDirs  = Hdr->numFIDSDirectories;
+            }
+        }
+        // the entries fit in the in-memory table, and each one that is used
+        // maps to a block on the medium
+        if(OS_SUCCESS(status) && to_read > VatSize)
+            status = STATUS_FILE_CORRUPT_ERROR;
+        for(i=0; OS_SUCCESS(status) && i < to_read/sizeof(uint32); i++) {
+            j = ((uint32*)(VatOldData+Offset))[i];
+            if(j != UDF_VAT_FREE_ENTRY && j > Vcb->LastPossibleLBA - root)
+                status = STATUS_FILE_CORRUPT_ERROR;
+        }
+    }
     if(!OS_SUCCESS(status)) {
         UDFCloseFile__(Vcb, VatFileInfo);
         UDFCleanUpFile__(Vcb, VatFileInfo);
@@ -3781,8 +3806,8 @@ err_vat_15:
         Vcb->CDR_Mode = TRUE;
         len = Vcb->VatCount;
         RtlFillMemory(&(Vcb->Vat[Vcb->NWA-root]), (Vcb->LastPossibleLBA-Vcb->NWA+1)*sizeof(uint32), 0xff);
-        // sync VAT and FSBM
-        for(i=0; i<len; i++) {
+        // sync VAT and FSBM (the bitmap ends at LastPossibleLBA)
+        for(i=0; i<len && i <= Vcb->LastPossibleLBA - root; i++) {
             if(Vcb->Vat[i] == UDF_VAT_FREE_ENTRY) {
                 UDFSetFreeBit(Vcb->FSBM_Bitmap, root+i);
             }
@@ -5530,8 +5555,10 @@ UDFConvertFEToExtended(
     ExFileEntry->uniqueID = FileEntry->uniqueID;
     ExFileEntry->lengthExtendedAttr = FileEntry->lengthExtendedAttr;
     ExFileEntry->lengthAllocDescs = FileEntry->lengthAllocDescs;
+    // the cached entry holds the header and the extended attributes only
+    // (FileEntryLen): the allocation descriptors are built again when the
+    // entry is written
     RtlCopyMemory(ExFileEntry+1, FileEntry+1, FileEntry->lengthExtendedAttr);
-    RtlCopyMemory((int8*)(ExFileEntry+1)+FileEntry->lengthExtendedAttr, (int8*)(ExFileEntry+1)+FileEntry->lengthExtendedAttr, FileEntry->lengthAllocDescs);
 
     if((((PFILE_ENTRY)(FileInfo->Dloc->FileEntry))->icbTag.flags & ICB_FLAG_ALLOC_MASK) == ICB_FLAG_AD_IN_ICB) {
 
