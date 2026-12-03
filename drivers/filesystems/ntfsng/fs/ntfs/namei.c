@@ -935,6 +935,17 @@ search:
 		goto err_out;
 
 	err = ntfs_index_remove(dir_ni, fn, le32_to_cpu(actx->attr->data.resident.value_length));
+	if (err == -ENOENT) {
+		/*
+		 * The directory's index has no entry for this name: one of a Win32 / DOS pair split by a cut or by another system
+		 * (the other name's entry was found, or the delete would not have got here).  Removing that entry is all the index
+		 * removal would have done: go on and remove the name from the file, so that the delete finishes instead of failing
+		 * at close after it was reported done.
+		 */
+		ntfs_warning(sb, "Directory %llu has no index entry for a name of file %llu: removing the name only",
+			     (unsigned long long)dir_ni->mft_no, (unsigned long long)ni->mft_no);
+		err = 0;
+	}
 	if (err)
 		goto err_out;
 
