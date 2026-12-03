@@ -2175,7 +2175,8 @@ xHalIoSetPartitionInformation(IN PDEVICE_OBJECT DeviceObject,
     ULONG BufferSize;
     ULONG i = 0;
     ULONG Entry;
-    ULONG TableCount = 0;
+    ULONG TableCount = 0, t;
+    PULONGLONG TableOffsets;
     PPARTITION_DESCRIPTOR PartitionDescriptor;
     BOOLEAN IsPrimary = TRUE, IsEzDrive = FALSE;
     PVOID MbrBuffer;
@@ -2201,6 +2202,16 @@ xHalIoSetPartitionInformation(IN PDEVICE_OBJECT DeviceObject,
     /* Allocate our partition buffer */
     Buffer = ExAllocatePoolWithTag(NonPagedPoolCacheAligned, PAGE_SIZE, TAG_FILE_SYSTEM);
     if (!Buffer) return STATUS_INSUFFICIENT_RESOURCES;
+
+    /* The offsets of the tables read: a table is read once (as IoReadPartitionTable does) */
+    TableOffsets = ExAllocatePoolWithTag(PagedPool,
+                                         MAX_PARTITION_TABLES * sizeof(ULONGLONG),
+                                         TAG_FILE_SYSTEM);
+    if (!TableOffsets)
+    {
+        ExFreePoolWithTag(Buffer, TAG_FILE_SYSTEM);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     /* Initialize the event we'll use and loop partitions */
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
@@ -2251,8 +2262,8 @@ xHalIoSetPartitionInformation(IN PDEVICE_OBJECT DeviceObject,
             break;
         }
 
-        /* Count the tables read */
-        TableCount++;
+        /* Count the tables read and remember where this one is */
+        TableOffsets[TableCount++] = Offset.QuadPart;
 
         /* Get the partition descriptors and loop them */
         PartitionDescriptor = (PPARTITION_DESCRIPTOR)&Buffer[PARTITION_TABLE_OFFSET];
@@ -2324,9 +2335,9 @@ xHalIoSetPartitionInformation(IN PDEVICE_OBJECT DeviceObject,
             {
                 ULONGLONG NextOffset;
 
-                /* Get the offset, relative to the extended partition. The walk ends after
-                   as many tables as IoReadPartitionTable reads at most (a chain that comes
-                   back to a table it read is followed only that far) */
+                /* Get the offset, relative to the extended partition. The walk ends where
+                   IoReadPartitionTable's ends: after 128 tables, or at a table read already
+                   (a partition counted twice would be written to) */
                 NextOffset = UInt32x32To64(GET_STARTING_SECTOR(PartitionDescriptor),
                                            SectorSize);
                 if ((NextOffset > MAX_DISK_OFFSET - (ULONGLONG)VolumeOffset.QuadPart) ||
@@ -2337,6 +2348,15 @@ xHalIoSetPartitionInformation(IN PDEVICE_OBJECT DeviceObject,
                     break;
                 }
                 NextOffset += VolumeOffset.QuadPart;
+                for (t = 0; t < TableCount; t++)
+                {
+                    if (TableOffsets[t] == NextOffset) break;
+                }
+                if (t < TableCount)
+                {
+                    Entry = NUM_PARTITION_TABLE_ENTRIES + 1;
+                    break;
+                }
 
                 /* Update the partition offset */
                 Offset.QuadPart = NextOffset;
@@ -2360,6 +2380,7 @@ xHalIoSetPartitionInformation(IN PDEVICE_OBJECT DeviceObject,
     } while (i < PartitionNumber);
 
     /* Everything done, cleanup */
+    ExFreePoolWithTag(TableOffsets, TAG_FILE_SYSTEM);
     if (Buffer) ExFreePoolWithTag(Buffer, TAG_FILE_SYSTEM);
     return Status;
 }
