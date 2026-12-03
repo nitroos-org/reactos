@@ -1218,6 +1218,9 @@ iput_out:
 	return ret;
 }
 
+/* The largest $AttrDef a mount reads (see load_and_init_attrdef). */
+#define NTFS_ATTRDEF_MAX	(64U * 1024)
+
 /*
  * load_and_init_attrdef - load the attribute definitions table for a volume
  * @vol:	ntfs super block describing device whose attrdef to load
@@ -1243,10 +1246,19 @@ static bool load_and_init_attrdef(struct ntfs_volume *vol)
 		goto failed;
 	}
 	NInoSetSparseDisabled(NTFS_I(ino));
-	/* FILE_AttrDef must hold at least one entry and fit inside 31 bits. */
+	/*
+	 * FILE_AttrDef must hold at least one entry, and no more than a table of definitions can be: it is read whole into
+	 * memory at mount, so a damaged or crafted size would have the mount allocate up to 2 GiB.  The table of a formatted
+	 * volume is 2,560 bytes (16 definitions of 160); 64 KiB leaves room for 409.
+	 */
 	i_size = i_size_read(ino);
-	if (i_size < (s64)sizeof(struct attr_def) || i_size > 0x7fffffff)
+	if (i_size < (s64)sizeof(struct attr_def))
 		goto iput_failed;
+	if (i_size > NTFS_ATTRDEF_MAX) {
+		ntfs_error(sb, "$AttrDef is %lld bytes, more than an attribute definition table can be (%u): not mounted.",
+			   (long long)i_size, NTFS_ATTRDEF_MAX);
+		goto iput_failed;
+	}
 	vol->attrdef = kvzalloc(i_size, GFP_NOFS);
 	if (!vol->attrdef)
 		goto iput_failed;
