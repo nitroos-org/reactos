@@ -1727,6 +1727,49 @@ try_exit:   NOTHING;
 } // end UDFIsPathnameValid()
 
 /*
+    The purge of delayed-close files and the verify that precede a volume
+    lock. They need a try/finally (to release VCBResource), which is kept in
+    its own function: with GCC on i386 the finally of a _SEH2_TRY block is
+    laid out in the function and left through an asm-level return, so the
+    compiler may reuse the stack slot of any local for a temporary of the
+    finally; UDFLockVolume read its Vcb back as &Vcb->VCBResource.
+*/
+static
+DECLSPEC_NOINLINE
+VOID
+UDFLockVolumePurgeAndVerify(
+    IN PtrUDFIrpContext IrpContext,
+    IN PVCB Vcb
+    )
+{
+    BOOLEAN VcbAcquired = FALSE;
+
+    _SEH2_TRY {
+
+        if(!(Vcb->VCBFlags & UDF_VCB_FLAGS_RAW_DISK))
+            UDFCloseAllSystemDelayedInDir(Vcb, Vcb->RootDirFCB->FileInfo);
+#ifdef UDF_DELAYED_CLOSE
+        UDFCloseAllDelayed(Vcb);
+#endif //UDF_DELAYED_CLOSE
+
+        //  Acquire exclusive access to the Vcb.
+        UDFAcquireResourceExclusive(&(Vcb->VCBResource), TRUE );
+        VcbAcquired = TRUE;
+
+        //  Verify the Vcb.
+        UDFVerifyVcb( IrpContext, Vcb );
+
+    } _SEH2_FINALLY {
+
+        //  Release the Vcb.
+        if(VcbAcquired) {
+            UDFReleaseResource( &(Vcb->VCBResource) );
+            VcbAcquired = FALSE;
+        }
+    } _SEH2_END;
+} // end UDFLockVolumePurgeAndVerify()
+
+/*
     This routine performs the lock volume operation.  It is responsible for
     either completing of enqueuing the input Irp.
 Arguments:
@@ -1774,50 +1817,9 @@ UDFLockVolume(
 
     UDFNotifyVolumeEvent(IrpSp->FileObject, FSRTL_VOLUME_LOCK);
 
-    _SEH2_TRY {
-
-        if(!(Vcb->VCBFlags & UDF_VCB_FLAGS_RAW_DISK))
-            UDFCloseAllSystemDelayedInDir(Vcb, Vcb->RootDirFCB->FileInfo);
-#ifdef UDF_DELAYED_CLOSE
-        UDFCloseAllDelayed(Vcb);
-#endif //UDF_DELAYED_CLOSE
-
-        //  Acquire exclusive access to the Vcb.
-        UDFAcquireResourceExclusive(&(Vcb->VCBResource), TRUE );
-        VcbAcquired = TRUE;
-
-        //  Verify the Vcb.
-        UDFVerifyVcb( IrpContext, Vcb );
-
-        //  If the volume is already locked then complete with success if this file
-        //  object has the volume locked, fail otherwise.
-/*        if (Vcb->VCBFlags & UDF_VCB_FLAGS_VOLUME_LOCKED) {
-
-            if (Vcb->VolumeLockFileObject == IrpSp->FileObject) {
-                RC = STATUS_SUCCESS;
-            } else {
-                RC = STATUS_ACCESS_DENIED;
-            }
-        //  If the open count for the volume is greater than 1 then this request
-        //  will fail.
-        } else if (Vcb->VCBOpenCount > UDF_RESIDUAL_REFERENCE+1) {
-            RC = STATUS_ACCESS_DENIED;
-        //  We will try to get rid of all of the user references.  If there is only one
-        //  remaining after the purge then we can allow the volume to be locked.
-        } else {
-            // flush system cache
-            UDFReleaseResource( &(Vcb->VCBResource) );
-            VcbAcquired = FALSE;
-        }*/
-
-    } _SEH2_FINALLY {
-
-        //  Release the Vcb.
-        if(VcbAcquired) {
-            UDFReleaseResource( &(Vcb->VCBResource) );
-            VcbAcquired = FALSE;
-        }
-    } _SEH2_END;
+    // the purge and the verify run in their own function: see
+    // UDFLockVolumePurgeAndVerify()
+    UDFLockVolumePurgeAndVerify(IrpContext, Vcb);
 
     UDFAcquireResourceExclusive(&(Vcb->VCBResource), TRUE );
     VcbAcquired = TRUE;
