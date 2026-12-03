@@ -311,14 +311,37 @@ UDFReadFileEntry(
     )
 {
     OSSTATUS status;
+    uint32 HdrLen, EALen, ADLen;
+    uint64 InfoLen;
+    uint16 AllocMode;
 
     if(!OS_SUCCESS(status = UDFReadTagged(Vcb, (int8*)FileEntry,
                          UDFPartLbaToPhys(Vcb,&(Icb->extLocation)),
                          Icb->extLocation.logicalBlockNum,
                          Ident))) return status;
-    if((FileEntry->descTag.tagIdent != TID_FILE_ENTRY) &&
-       (FileEntry->descTag.tagIdent != TID_EXTENDED_FILE_ENTRY)) {
+    if(FileEntry->descTag.tagIdent == TID_FILE_ENTRY) {
+        HdrLen = sizeof(FILE_ENTRY);
+        EALen = FileEntry->lengthExtendedAttr;
+        ADLen = FileEntry->lengthAllocDescs;
+        InfoLen = FileEntry->informationLength;
+        AllocMode = FileEntry->icbTag.flags & ICB_FLAG_ALLOC_MASK;
+    } else if(FileEntry->descTag.tagIdent == TID_EXTENDED_FILE_ENTRY) {
+        PEXTENDED_FILE_ENTRY ExFileEntry = (PEXTENDED_FILE_ENTRY)FileEntry;
+        HdrLen = sizeof(EXTENDED_FILE_ENTRY);
+        EALen = ExFileEntry->lengthExtendedAttr;
+        ADLen = ExFileEntry->lengthAllocDescs;
+        InfoLen = ExFileEntry->informationLength;
+        AllocMode = ExFileEntry->icbTag.flags & ICB_FLAG_ALLOC_MASK;
+    } else {
         UDFPrint(("  Not a FileEntry (lbn=%x, tag=%x)\n", Icb->extLocation.logicalBlockNum, FileEntry->descTag.tagIdent));
+        return STATUS_FILE_CORRUPT_ERROR;
+    }
+    // The entry, its extended attributes and its allocation descriptors (or
+    // the data recorded in the entry) are one logical block at most.
+    if(EALen > Vcb->LBlockSize - HdrLen ||
+       ADLen > Vcb->LBlockSize - HdrLen - EALen ||
+       (AllocMode == ICB_FLAG_AD_IN_ICB && InfoLen > ADLen)) {
+        UDFPrint(("  Bad FileEntry lengths (lbn=%x, ea=%x, ad=%x)\n", Icb->extLocation.logicalBlockNum, EALen, ADLen));
         return STATUS_FILE_CORRUPT_ERROR;
     }
     return STATUS_SUCCESS;
@@ -1073,8 +1096,9 @@ UDFLoadExtInfo(
     FExtInfo->Mapping = UDFReadMappingFromXEntry(Vcb, fe_loc->extLocation.partitionReferenceNum,
                                        (tag*)fe, &(FExtInfo->Offset), AExtInfo);
     if(!(FExtInfo->Mapping)) {
+        // the allocation descriptors were refused (or could not be stored)
         if(!(FExtInfo->Offset))
-            return STATUS_UNSUCCESSFUL;
+            return STATUS_FILE_CORRUPT_ERROR;
         TmpExt.extLength = fe_loc->extLength;
         TmpExt.extLocation = UDFPartLbaToPhys(Vcb, &(fe_loc->extLocation));
         if(TmpExt.extLocation == LBA_OUT_OF_EXTENT)
