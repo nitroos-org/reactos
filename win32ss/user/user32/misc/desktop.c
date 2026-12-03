@@ -197,11 +197,9 @@ RealSystemParametersInfoA(UINT uiAction,
            /* The structure of Windows Vista and later is the old one plus the padded border at its end */
            BOOL Vista = pnclma->cbSize == sizeof(NONCLIENTMETRICSA) + sizeof(int);
 
+           /* A size that is neither fails without touching the last error */
            if(pnclma->cbSize != sizeof(NONCLIENTMETRICSA) && !Vista)
-           {
-               SetLastError(ERROR_INVALID_PARAMETER);
                return FALSE;
-           }
            nclmwv.iPaddedBorderWidth = 0;
            nclmwv.Base.cbSize = Vista ? sizeof(nclmwv) : sizeof(NONCLIENTMETRICSW);
 
@@ -370,7 +368,13 @@ RealSystemParametersInfoW(UINT uiAction,
 
     case SPI_GETNONCLIENTMETRICS:
       {
-          BOOL Ret = NtUserSystemParametersInfo(uiAction, uiParam, pvParam, fWinIni);
+          BOOL Ret;
+
+          /* A size below the structure of Windows 2000 fails and leaves the last error as it is (a size of 0
+             is what older programs pass: it is still accepted) */
+          if (uiParam != 0 && uiParam < sizeof(NONCLIENTMETRICSW)) return FALSE;
+
+          Ret = NtUserSystemParametersInfo(uiAction, uiParam, pvParam, fWinIni);
 
           /* The structure of Windows Vista and later ends with the padded border, which win32k does not know
              (it copies its own structure over the first part, cbSize included): the padded border is the one of

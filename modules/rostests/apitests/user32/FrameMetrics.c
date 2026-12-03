@@ -72,6 +72,39 @@ test_ncm_ansi(int Frame)
     ok(Ncm.iPaddedBorderWidth == (int)0xcccccccc, "the 340 byte call wrote past its structure\n");
 }
 
+/* The last error after the calls, and the sizes of the Unicode structure that fail */
+static void
+test_ncm_sizes(void)
+{
+    static const UINT AnsiSizes[] = { 340, 344, 348 };
+    static const UINT WideSizes[] = { 340, 344, 348 };
+    BYTE Buffer[512];
+    BOOL Ret;
+    UINT i;
+
+    for (i = 0; i < RTL_NUMBER_OF(AnsiSizes); i++)
+    {
+        memset(Buffer, 0xcc, sizeof(Buffer));
+        *(UINT *)Buffer = AnsiSizes[i];
+        SetLastError(0xdead);
+        Ret = SystemParametersInfoA(SPI_GETNONCLIENTMETRICS, AnsiSizes[i], Buffer, 0);
+        /* neither the success nor the failure touches the last error */
+        ok(Ret == (AnsiSizes[i] != 348), "ANSI %u bytes: returned %d\n", AnsiSizes[i], Ret);
+        ok(GetLastError() == 0xdead, "ANSI %u bytes: last error %lu\n", AnsiSizes[i], GetLastError());
+    }
+
+    for (i = 0; i < RTL_NUMBER_OF(WideSizes); i++)
+    {
+        memset(Buffer, 0xcc, sizeof(Buffer));
+        *(UINT *)Buffer = WideSizes[i];
+        SetLastError(0xdead);
+        Ret = SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, WideSizes[i], Buffer, 0);
+        ok(!Ret, "Unicode %u bytes: returned %d\n", WideSizes[i], Ret);
+        ok(GetLastError() == 0xdead, "Unicode %u bytes: last error %lu\n", WideSizes[i], GetLastError());
+        ok(*(UINT *)Buffer == WideSizes[i] && Buffer[4] == 0xcc, "Unicode %u bytes: the structure was written\n", WideSizes[i]);
+    }
+}
+
 static void
 test_adjust_rect(int Frame, int Caption)
 {
@@ -162,8 +195,14 @@ test_ncm(int Frame)
 START_TEST(FrameMetrics)
 {
     HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
-    int Frame = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-    int Caption = GetSystemMetrics(SM_CYCAPTION);
+    int Frame;
+    int Caption;
+
+    /* first: the measured rows start with the first call of the program */
+    test_ncm_sizes();
+
+    Frame = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+    Caption =GetSystemMetrics(SM_CYCAPTION);
 
     trace("SM_CXFRAME %d, SM_CYFRAME %d, SM_CXPADDEDBORDER %d, SM_CYCAPTION %d, SM_CXEDGE %d\n", GetSystemMetrics(SM_CXFRAME),
           GetSystemMetrics(SM_CYFRAME), GetSystemMetrics(SM_CXPADDEDBORDER), Caption, GetSystemMetrics(SM_CXEDGE));

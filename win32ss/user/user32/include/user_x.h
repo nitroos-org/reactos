@@ -89,7 +89,11 @@ static __inline void LoadUserApiHook()
        (gpsi->dwSRVIFlags & SRVINFO_APIHOOK) &&
        !RtlIsThreadWithinLoaderCallout())
    {
+      /* The caller's API did not fail or succeed because a hook module loaded: its last error stays as it was */
+      ULONG LastError = NtCurrentTeb()->LastErrorValue;
+
       NtUserCallNoParam(NOPARAM_ROUTINE_LOADUSERAPIHOOK);
+      NtCurrentTeb()->LastErrorValue = LastError;
    }
 }
 
