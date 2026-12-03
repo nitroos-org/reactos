@@ -3437,6 +3437,32 @@ static bool ngf_dos_partner(struct mft_record *m, u32 rs, struct file_name_attr 
 	return dos && !win;
 }
 
+/*
+ * Whether attribute @x of an extension record of base record @m (@rs bytes) is an extent of the directory's $I30 index allocation
+ * that lies wholly at or past the allocated size the base record's first extent gives (a leftover of a larger index: the base and
+ * its list are one state and do not reach it).  Taken only when the cluster map was checked: its clusters then become leaks the
+ * next run frees, and a cluster another record maps is a cross-link the check reports first.
+ */
+static bool ngf_ext_past_end(struct ngf *f, struct mft_record *m, u32 rs, const struct ngf_ale *x)
+{
+	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
+	if (!f->ref || f->r->clusters_skipped || x->type != le32_to_cpu(AT_INDEX_ALLOCATION) || x->nlen != 4 ||
+	    memcmp(x->name, I30, 8) || x->hvcn < 0 || x->lvcn <= 0)
+		return false;
+	while (used <= rs && ofs <= used && used - ofs >= 8) {
+		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
+		u32 alen = le32_to_cpu(a->length);
+		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
+			break;
+		if (a->type == AT_INDEX_ALLOCATION && a->non_resident && a->name_length == 4 && alen >= 64 &&
+		    le16_to_cpu(a->name_offset) + 8u <= alen && !memcmp((u8 *)a + le16_to_cpu(a->name_offset), I30, 8) &&
+		    !a->data.non_resident.lowest_vcn)
+			return (u64)x->lvcn >= le64_to_cpu(a->data.non_resident.allocated_size) >> f->vol->cluster_size_bits;
+		ofs += alen;
+	}
+	return false;
+}
+
 static int ngf_ext_cmp(const void *x, const void *y);
 static void ngf_ext_listing(struct ngf *f)
 {
@@ -3491,6 +3517,9 @@ static void ngf_ext_listing(struct ngf *f)
 					if (le[k].type == xe[a].type && le[k].nlen == xe[a].nlen && le[k].lvcn == xe[a].lvcn &&
 					    (!le[k].nlen || !memcmp(le[k].name, xe[a].name, 2u * le[k].nlen)))
 						break;
+				/* ... or a directory index's extent wholly at or past the size the base gives it: nothing of the file. */
+				if (has && nl > 0 && k == nl && ngf_ext_past_end(f, m, rs, &xe[a]))
+					continue;
 				if (!has || nl <= 0 || k == nl)
 					other = true;
 			}
