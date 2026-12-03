@@ -3,6 +3,7 @@ list(APPEND SOURCE
     GptVolumes.c
     ExtendVolume.c
     GrowPartition.c
+    PartitionBounds.c
     StorDeviceNumber.c
     VolumeOffline.c)
 
