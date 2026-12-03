@@ -1922,8 +1922,17 @@ out:
 	} else if (done) {
 		r->repair_errors++;
 	} else {
-		printk(KERN_WARNING "CHECK (repair): directory %llu: duplicate name of record %llu left (in the root or a node)\n",
+		/*
+		 * A copy in the root or in a node over a subtree that holds entries: no exact removal.  The directory is rebuilt
+		 * from the file records at the end of this run (ngf_drop_stale), which leaves every name once.
+		 */
+		unsigned int k;
+		printk(KERN_WARNING "CHECK (repair): directory %llu: duplicate name of record %llu in the root or a node: the directory is rebuilt\n",
 		       d->dir, (unsigned long long)MREF_LE(d->mref));
+		for (k = 0; k < f->nrbd && f->rbd[k] != d->dir; k++)
+			;
+		if (k == f->nrbd && f->nrbd < ARRAY_SIZE(f->rbd))
+			f->rbd[f->nrbd++] = d->dir;
 	}
 }
 
@@ -3545,6 +3554,9 @@ static void ngf_drop_stale(struct ngf *f)
 	for (i = 0; i < f->ndups && !r->repair_errors; i++)
 		if (!f->dups[i].done)
 			ngf_drop_dup(f, &f->dups[i], NGF_DUP_NODES);
+	/* The directories where a copy could not be removed exactly: rebuilt from the records (the caller checks again). */
+	if (f->nrbd && !r->repair_errors)
+		ngf_rebuild(f);
 }
 
 /*
