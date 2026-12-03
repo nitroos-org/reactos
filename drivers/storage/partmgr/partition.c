@@ -800,8 +800,49 @@ PartitionHandleDeviceControl(
                 break;
             }
 
+            // a verify of sectors past the partition's end would verify those of what follows it
+            if (!PartMgrInsidePartition(partExt, verifyInfo->StartingOffset.QuadPart, verifyInfo->Length))
+            {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
             // Partition device should just adjust the starting offset
             verifyInfo->StartingOffset.QuadPart += partExt->StartingOffset;
+            return ForwardIrpAndForget(DeviceObject, Irp);
+        }
+        case IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES:
+        {
+            // the ranges (a trim's, as btrfs sends) are the partition's; the disk below takes them as its own, so
+            // they are moved to the partition's place and must lie inside it. "The entire data set" would be the
+            // whole disk there: refused on a partition
+            PDEVICE_MANAGE_DATA_SET_ATTRIBUTES dsm = Irp->AssociatedIrp.SystemBuffer;
+            ULONG inLength = ioStack->Parameters.DeviceIoControl.InputBufferLength;
+            PDEVICE_DATA_SET_RANGE ranges;
+            ULONG count, i;
+
+            if (!dsm || inLength < sizeof(*dsm) || dsm->DataSetRangesOffset > inLength ||
+                dsm->DataSetRangesLength > inLength - dsm->DataSetRangesOffset ||
+                (dsm->DataSetRangesOffset & (sizeof(LONGLONG) - 1)) ||
+                dsm->DataSetRangesLength % sizeof(DEVICE_DATA_SET_RANGE) ||
+                (dsm->Flags & DEVICE_DSM_FLAG_ENTIRE_DATA_SET_RANGE))
+            {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            ranges = (PDEVICE_DATA_SET_RANGE)((PUCHAR)dsm + dsm->DataSetRangesOffset);
+            count = dsm->DataSetRangesLength / sizeof(DEVICE_DATA_SET_RANGE);
+            for (i = 0; i < count; i++)
+            {
+                if (!PartMgrInsidePartition(partExt, ranges[i].StartingOffset, ranges[i].LengthInBytes))
+                    break;
+            }
+            if (i < count)
+            {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            for (i = 0; i < count; i++)
+                ranges[i].StartingOffset += partExt->StartingOffset;
             return ForwardIrpAndForget(DeviceObject, Irp);
         }
         case IOCTL_DISK_UPDATE_PROPERTIES:

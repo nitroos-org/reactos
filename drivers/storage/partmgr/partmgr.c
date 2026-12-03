@@ -1605,7 +1605,7 @@ FdoIoctlDiskGrowPartition(
 
         if (pe->StartingOffset == (UINT64)start && pe->PartitionLength == (UINT64)(oldEnd - start))
         {
-            pe->PartitionLength = newLen;
+            InterlockedExchange64((volatile LONG64 *)&pe->PartitionLength, (LONG64)newLen);
             // kept for the notification after the layout lock goes, when a removal may run
             if (pe->IsEnumerated)
             {
@@ -2205,6 +2205,23 @@ PartMgrReadWrite(
                 Irp->IoStatus.Status = STATUS_DEVICE_NOT_READY;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
                 return STATUS_DEVICE_NOT_READY;
+            }
+        }
+
+        // the disk below knows only the whole disk: a transfer that leaves the partition would read or write
+        // whatever follows it (the next partition). Refused with the status the disk class driver gives a
+        // transfer outside its partition (DiskReadWriteVerification); a transfer that ends at the partition's
+        // last byte goes on
+        {
+            PIO_STACK_LOCATION ioStack = IoGetCurrentIrpStackLocation(Irp);
+
+            if (!PartMgrInsidePartition(partExt, ioStack->Parameters.Read.ByteOffset.QuadPart,
+                                        ioStack->Parameters.Read.Length))
+            {
+                Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+                Irp->IoStatus.Information = 0;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return STATUS_INVALID_PARAMETER;
             }
         }
         stats = &partExt->IoStats;
