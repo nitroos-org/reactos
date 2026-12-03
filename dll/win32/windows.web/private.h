@@ -1,6 +1,7 @@
 /* WinRT Windows.Web Implementation
  *
  * Copyright (C) 2024 Mohamad Al-Jaf
+ * Copyright (C) 2026 Tomas Srnka
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -22,10 +23,13 @@
 
 #include <stdarg.h>
 #include <errno.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define COBJMACROS
 #include "windef.h"
 #include "winbase.h"
+#include "winerror.h"
 #include "winstring.h"
 
 #include "activation.h"
@@ -37,11 +41,45 @@
 #define WIDL_using_Windows_Data_Json
 #include "windows.data.json.h"
 
+#ifndef ARRAY_SIZE
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#endif
+
+/* Nesting limit of a parsed or stringified document: the documented internal limit of 1024 nested objects
+ * (JsonErrorStatus.ImplementationLimit); a deeper document is refused, a cycle of containers is cut */
+#define JSON_MAX_DEPTH 1024
+
 extern IActivationFactory *json_array_factory;
 extern IActivationFactory *json_object_factory;
 extern IActivationFactory *json_value_factory;
 
+/* growing UTF-16 buffer the Stringify methods write into */
+struct strbuf
+{
+    WCHAR *str;
+    UINT32 len;
+    UINT32 capacity;
+};
+
+void strbuf_free( struct strbuf *buf );
+HRESULT strbuf_append( struct strbuf *buf, const WCHAR *str, UINT32 len );
+HRESULT strbuf_append_char( struct strbuf *buf, WCHAR chr );
+HRESULT strbuf_to_hstring( struct strbuf *buf, HSTRING *out );
+HRESULT json_append_string( struct strbuf *buf, const WCHAR *str, UINT32 len );
+HRESULT json_stringify_value( IJsonValue *value, struct strbuf *buf, UINT32 depth );
+
 HRESULT json_array_push( IJsonArray *iface, IJsonValue *value );
+BOOL json_array_is_ours( IJsonArray *iface );
+HRESULT json_array_stringify( IJsonArray *iface, struct strbuf *buf, UINT32 depth );
+
+HRESULT json_object_set( IJsonObject *iface, HSTRING name, IJsonValue *value );
+BOOL json_object_is_ours( IJsonObject *iface );
+HRESULT json_object_stringify( IJsonObject *iface, struct strbuf *buf, UINT32 depth );
+
+/* shared IInspectable implementations */
+HRESULT json_get_iids( const IID *iids, ULONG count, ULONG *iid_count, IID **out );
+HRESULT json_get_class_name( const WCHAR *name, HSTRING *class_name );
+HRESULT json_get_trust_level( TrustLevel *trust_level );
 
 #define DEFINE_IINSPECTABLE_( pfx, iface_type, impl_type, impl_from, iface_mem, expr )             \
     static inline impl_type *impl_from( iface_type *iface )                                        \

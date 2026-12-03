@@ -1,6 +1,7 @@
 /* WinRT Windows.Web Implementation
  *
  * Copyright (C) 2024 Mohamad Al-Jaf
+ * Copyright (C) 2026 Tomas Srnka
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -24,6 +25,38 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(web);
 
+HRESULT json_get_iids( const IID *iids, ULONG count, ULONG *iid_count, IID **out )
+{
+    IID *copy;
+
+    if (!iid_count || !out) return E_POINTER;
+
+    /* the caller frees the array with CoTaskMemFree */
+    if (!(copy = CoTaskMemAlloc( count * sizeof(*copy) )))
+    {
+        *iid_count = 0;
+        *out = NULL;
+        return E_OUTOFMEMORY;
+    }
+    memcpy( copy, iids, count * sizeof(*copy) );
+    *iid_count = count;
+    *out = copy;
+    return S_OK;
+}
+
+HRESULT json_get_class_name( const WCHAR *name, HSTRING *class_name )
+{
+    if (!class_name) return E_POINTER;
+    return WindowsCreateString( name, wcslen( name ), class_name );
+}
+
+HRESULT json_get_trust_level( TrustLevel *trust_level )
+{
+    if (!trust_level) return E_POINTER;
+    *trust_level = BaseTrust;
+    return S_OK;
+}
+
 HRESULT WINAPI DllCanUnloadNow(void)
 {
     return S_FALSE;
@@ -35,21 +68,32 @@ HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID riid, void **out )
     return CLASS_E_CLASSNOTAVAILABLE;
 }
 
+static BOOL is_class( HSTRING classid, const WCHAR *name )
+{
+    HSTRING_HEADER header;
+    HSTRING ref;
+    INT32 order;
+
+    if (FAILED(WindowsCreateStringReference( name, wcslen( name ), &header, &ref ))) return FALSE;
+    if (FAILED(WindowsCompareStringOrdinal( classid, ref, &order ))) return FALSE;
+    return !order;
+}
+
 HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **factory )
 {
-    const WCHAR *buffer = WindowsGetStringRawBuffer( classid, NULL );
+    IActivationFactory *found = NULL;
 
     TRACE( "class %s, factory %p.\n", debugstr_hstring( classid ), factory );
 
+    if (!factory) return E_POINTER;
     *factory = NULL;
+    if (!classid) return E_INVALIDARG;
 
-    if (!wcscmp( buffer, RuntimeClass_Windows_Data_Json_JsonArray ))
-        IActivationFactory_QueryInterface( json_array_factory, &IID_IActivationFactory, (void **)factory );
-    if (!wcscmp( buffer, RuntimeClass_Windows_Data_Json_JsonObject ))
-        IActivationFactory_QueryInterface( json_object_factory, &IID_IActivationFactory, (void **)factory );
-    if (!wcscmp( buffer, RuntimeClass_Windows_Data_Json_JsonValue ))
-        IActivationFactory_QueryInterface( json_value_factory, &IID_IActivationFactory, (void **)factory );
+    if (is_class( classid, RuntimeClass_Windows_Data_Json_JsonArray )) found = json_array_factory;
+    else if (is_class( classid, RuntimeClass_Windows_Data_Json_JsonObject )) found = json_object_factory;
+    else if (is_class( classid, RuntimeClass_Windows_Data_Json_JsonValue )) found = json_value_factory;
 
-    if (*factory) return S_OK;
-    return CLASS_E_CLASSNOTAVAILABLE;
+    if (!found) return CLASS_E_CLASSNOTAVAILABLE;
+    IActivationFactory_QueryInterface( found, &IID_IActivationFactory, (void **)factory );
+    return S_OK;
 }
