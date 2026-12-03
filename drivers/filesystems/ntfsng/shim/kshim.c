@@ -1264,6 +1264,13 @@ static unsigned long kshim_icache_unused_limit(void)
 	if (!lim) {
 		unsigned long l = ngos_physical_pages() / 64;
 		lim = l > 32768 ? 32768 : l < 4096 ? 4096 : l;
+		/*
+		 * The cache is nonpaged pool, and on a 32-bit system that is at most 128 MB for everyone, whatever the RAM: two
+		 * volumes at 12,288 unused inodes each (a 3 GB machine) held 58 MB of it and made creates fail.  The smallest
+		 * limit there.
+		 */
+		if (sizeof(void *) == 4)
+			lim = 4096;
 	}
 	return lim;
 }
@@ -1287,6 +1294,9 @@ unsigned long kshim_pc_soft_limit(void)
 	if (!lim) {
 		unsigned long l = ngos_physical_pages() / 16;
 		lim = l > 24576 ? 24576 : l < 1024 ? 1024 : l;
+		/* 32-bit: at most 32 MB of the (at most 128 MB) nonpaged pool, as for the unused inodes above */
+		if (sizeof(void *) == 4 && lim > 8192)
+			lim = 8192;
 	}
 	return lim;
 }

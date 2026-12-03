@@ -5017,11 +5017,21 @@ out:
 /*
  * A full volume makes the core's index code fail to move an attribute in or out of its MFT
  * record with -EPERM ("cannot be resident/non-resident"); for a name operation that means no
- * space, not access denied.
+ * space, not access denied.  The same -EPERM comes from a failed memory allocation inside that
+ * code: on a volume with room (free clusters not committed to anything, at least NGC_INDEX_ROOM)
+ * it is reported as no memory, so a volume that is not full never answers "disk full".
  */
-static int ngc_index_errno(int err)
+#define NGC_INDEX_ROOM 1024	/* clusters */
+static int ngc_index_errno(ngc_vol *v, int err)
 {
-	return err == -EPERM ? -ENOSPC : err;
+	struct ntfs_volume *vol = NTFS_SB(v->sb);
+
+	if (err != -EPERM)
+		return err;
+	if (NVolFreeClusterKnown(vol) &&
+	    atomic64_read(&vol->free_clusters) - atomic64_read(&vol->dirty_clusters) >= NGC_INDEX_ROOM)
+		return -ENOMEM;
+	return -ENOSPC;
 }
 
 /*
@@ -5090,7 +5100,7 @@ static int ngc_create_impl(ngc_vol *v, ngc_node *dirn, const unsigned short *nam
 		ngc_strip_wsl_eas(d->d_inode);
 		*out = (ngc_node *)d->d_inode;	/* the new inode's reference from new_inode() */
 	}
-	err = ngc_index_errno(err);
+	err = ngc_index_errno(v, err);
 	ngc_freedentry(d);
 	return err;
 }
@@ -5189,7 +5199,7 @@ static int ngc_rename_impl(ngc_vol *v, ngc_node *odirn, const unsigned short *on
 	ngc_sdc_drop(v, NTFS_I((struct inode *)n)->mft_no);
 	if (target)
 		ngc_sdc_drop(v, NTFS_I((struct inode *)target)->mft_no);
-	return ngc_index_errno(err);
+	return ngc_index_errno(v, err);
 }
 
 static int ngc_link_impl(ngc_vol *v, ngc_node *n, ngc_node *ndirn, const unsigned short *nname, unsigned int nlen)
@@ -5215,7 +5225,7 @@ static int ngc_link_impl(ngc_vol *v, ngc_node *n, ngc_node *ndirn, const unsigne
 		ngc_freedentry(IS_ERR(nd) ? NULL : nd);
 		return err;
 	}
-	err = ngc_index_errno(ndir->i_op->link(od, ndir, nd));
+	err = ngc_index_errno(v, ndir->i_op->link(od, ndir, nd));
 	/* The core took a reference for the new dentry (ihold); our dentries hold none. */
 	if (!err)
 		iput(vi);
