@@ -14,6 +14,7 @@ extern void func_Language(void);
 extern void func_OnlineIdServiceTicketRequest(void);
 extern void func_PropertyValue(void);
 extern void func_ApiInformation(void);
+extern void func_ActivatableClasses(void);
 
 const struct test winetest_testlist[] =
 {
@@ -23,5 +24,6 @@ const struct test winetest_testlist[] =
     { "OnlineIdServiceTicketRequest", func_OnlineIdServiceTicketRequest },
     { "PropertyValue", func_PropertyValue },
     { "ApiInformation", func_ApiInformation },
+    { "ActivatableClasses", func_ActivatableClasses },
     { 0, 0 }
 };
