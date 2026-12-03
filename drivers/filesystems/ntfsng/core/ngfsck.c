@@ -41,6 +41,12 @@ int kshim_dev_rw(struct block_device *b, int write, u64 off, void *buf, size_t l
 #define NGF_CHUNK (256u << 10)
 #define NGF_MAX_REPORT 12
 #define NGF_MAX_STALE 65536	/* stale names, orphans, lost index blocks recorded for a repair (more: nothing is repaired) */
+/*
+ * The rebuild of a directory index from the file records (ngf_rebuild): off in this release.  A directory whose index
+ * structure is damaged beyond the exact repairs, or whose duplicate name has no exact removal, is reported (the finding names
+ * the directory) and keeps the volume read-only; chkdsk names it as what blocks.
+ */
+#define NGF_REBUILD 0
 
 struct ngf {
 	struct ntfs_volume *vol;
@@ -104,6 +110,9 @@ struct ngf {
 	unsigned int nbadal, maxbadal;
 	u64 *cpast;		/* directories whose index allocation is mapped past its size, to cut (see past_extents) */
 	unsigned int ncpast, maxcpast;
+	char pend[128];		/* the finding reported last, not yet counted by a repairable class (ngf_settle) */
+	unsigned int pend_sum;
+	bool pend_on;
 	u64 fdir[16];		/* directories where a repair of this run failed: not written again in this run (ngf_dir_fail) */
 	unsigned int nfdir;
 	bool fdir_all;		/* more of them than fdir holds: no directory is written again in this run */
@@ -341,6 +350,9 @@ static void ngf_empty_leaf(struct ngf *f, u64 dir, s64 node, u64 bn)
 static void ngf_rebuild_mark(struct ngf *f, u64 dir)
 {
 	unsigned int i;
+	/* The rebuild off: the finding is damage no repair covers (ngf_settle names it), the volume stays read-only. */
+	if (!NGF_REBUILD)
+		return;
 	f->r->rebuild_fatal++;
 	for (i = 0; i < f->nrbd; i++)
 		if (f->rbd[i] == dir)
@@ -440,10 +452,29 @@ struct ngf_stale {
 	u8 key[];
 };
 
+/* The findings a repair covers (NGC_FSCK_NAMES_ONLY): each is counted by its class right after its ngf_fatal. */
+static unsigned int ngf_rsum(const struct ngc_fsck_res *r)
+{
+	return r->stale_entries + r->orphans + r->lost_iblocks + r->outside_subtrees + r->rebuild_fatal + r->bad_alists +
+	       r->orphan_exts + r->past_extents;
+}
+
+/*
+ * The finding reported last: if no repairable class counted it before the next finding (or the end of the check), no repair
+ * covers it, and the first such one is what blocks (bwhy).
+ */
+static void ngf_settle(struct ngf *f)
+{
+	if (f->pend_on && ngf_rsum(f->r) == f->pend_sum && !f->r->bwhy[0])
+		strscpy(f->r->bwhy, f->pend, sizeof(f->r->bwhy));
+	f->pend_on = false;
+}
+
 static void ngf_fatal(struct ngf *f, const char *fmt, ...)
 {
 	va_list ap;
 	char line[160];
+	ngf_settle(f);
 	f->r->fatal++;
 	va_start(ap, fmt);
 	vsnprintf(line, sizeof(line), fmt, ap);
@@ -452,6 +483,11 @@ static void ngf_fatal(struct ngf *f, const char *fmt, ...)
 		printk(KERN_ERR "CHECK: %s\n", line);
 	if (!f->r->why[0])
 		strscpy(f->r->why, line, sizeof(f->r->why));
+	if (!f->r->bwhy[0]) {
+		strscpy(f->pend, line, sizeof(f->pend));
+		f->pend_sum = ngf_rsum(f->r);
+		f->pend_on = true;
+	}
 }
 
 /*
@@ -2008,6 +2044,12 @@ out:
 		 * from the file records at the end of this run (ngf_drop_stale), which leaves every name once.
 		 */
 		unsigned int k;
+		if (!NGF_REBUILD) {
+			/* The rebuild off: left (a lookup finds the record either way); reported as not corrected. */
+			printk(KERN_WARNING "CHECK (repair): directory %llu: duplicate name of record %llu in the root or a node: no exact removal, left\n",
+			       d->dir, (unsigned long long)MREF_LE(d->mref));
+			return;
+		}
 		printk(KERN_WARNING "CHECK (repair): directory %llu: duplicate name of record %llu in the root or a node: the directory is rebuilt\n",
 		       d->dir, (unsigned long long)MREF_LE(d->mref));
 		for (k = 0; k < f->nrbd && f->rbd[k] != d->dir; k++)
@@ -4589,6 +4631,7 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 			ngf_leak(&f, "clusters %llu+%llu used in $Bitmap, referenced by no record", first, run);
 		}
 	}
+	ngf_settle(&f);
 	if (!err && (fix & NGC_FSCK_DROP_STALE))
 		ngf_drop_stale(&f);
 	if (!err && (fix & (NGC_FSCK_FIX | NGC_FSCK_MARKS)))

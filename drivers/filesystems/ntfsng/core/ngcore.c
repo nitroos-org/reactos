@@ -241,7 +241,10 @@ static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, s
 			v->stale = 1;
 		} else if (r->fatal) {
 			v->damaged = 1;
-			snprintf(v->why, sizeof(v->why), "the consistency check found %u errors, first: %s", r->fatal, r->why);
+			/* Named: the first finding no repair covers (the others would be repaired), else the first finding. */
+			snprintf(v->why, sizeof(v->why), "the consistency check found %u errors, %s: %s", r->fatal,
+				 r->bwhy[0] ? "not repairable" : "first", r->bwhy[0] ? r->bwhy : r->why);
+			printk(KERN_ERR "CHECK: not repaired: %s\n", r->bwhy[0] ? r->bwhy : r->why);
 		}
 	}
 	kfree(r);
@@ -6031,7 +6034,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	out->index_clusters = r->index_clusters;
 	out->replayed = v->jv ? v->jv->replayed : 0;
 	memcpy(out->pass_ms, r->pass_ms, sizeof(out->pass_ms));
-	strscpy(out->why, r->why, sizeof(out->why));
+	strscpy(out->why, r->bwhy[0] ? r->bwhy : r->why, sizeof(out->why));
 	/*
 	 * A repair that failed is what blocks: it is named first (the finding it was repairing is still there, the check after it
 	 * names that one in the log).  After a repair that ran, the first finding left is one no repair covers.
@@ -6181,7 +6184,8 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 	if (rwhy[0])
 		snprintf(v->why, sizeof(v->why), "a repair failed: %s", rwhy);
 	else if (r && r->fatal)
-		snprintf(v->why, sizeof(v->why), "the consistency check found %u errors, first: %s", r->fatal, r->why);
+		snprintf(v->why, sizeof(v->why), "the consistency check found %u errors, %s: %s", r->fatal,
+			 r->bwhy[0] ? "not repairable" : "first", r->bwhy[0] ? r->bwhy : r->why);
 	else
 		snprintf(v->why, sizeof(v->why), "records or clusters in use that their bitmap marks free could not be marked (%d, %u)",
 			 err, r ? r->repair_errors : 0);

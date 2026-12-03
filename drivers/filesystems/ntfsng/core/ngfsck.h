@@ -116,6 +116,7 @@ struct ngc_fsck_res {
 	unsigned int nhomeless;
 	char why[128];		/* the first fatal finding */
 	char rwhy[128];		/* the first repair that failed (counted in @repair_errors): what it was repairing, the error */
+	char bwhy[128];		/* the first finding of damage that no repair covers (what keeps the volume read-only) */
 };
 
 /* ngc_fsck_ex @fix bits */
