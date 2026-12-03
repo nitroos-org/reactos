@@ -257,7 +257,8 @@ ULONG inline MyReallocPool__(PCHAR addr, ULONG len, PCHAR *pnewaddr, ULONG newle
         newaddr = (PCHAR)MyAllocatePool__(NonPagedPool,_newlen);
 #endif //TRACK_SYS_ALLOC_CALLERS
         if (!newaddr) {
-            __debugbreak();
+            // not a debug break: sizes come from the medium, and the
+            // callers handle the failure
             *pnewaddr = addr;
             return 0;
         }

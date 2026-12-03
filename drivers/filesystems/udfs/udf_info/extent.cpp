@@ -47,8 +47,13 @@ UDFExtentOffsetToLba(
         if(!l) {
             if(Index) (*Index) = j-1;
             if(Flags) {
-                Extent--;
-                (*Flags) = (Extent->extLength >> 30);
+                // the type of the last extent, if the mapping has one
+                if(j) {
+                    Extent--;
+                    (*Flags) = (Extent->extLength >> 30);
+                } else {
+                    (*Flags) = EXTENT_NOT_RECORDED_NOT_ALLOCATED;
+                }
             }
             return LBA_OUT_OF_EXTENT;
         }
@@ -287,6 +292,22 @@ UDFMergeMappings(
 } // end UDFMergeMappings()
 
 /*
+    This routine checks that a recorded or allocated extent (physical start,
+    length in bytes) ends on the medium.
+ */
+static
+BOOLEAN
+UDFExtentOnMedium(
+    IN PVCB Vcb,
+    IN uint32 Lba,
+    IN uint32 Length
+    )
+{
+    return ((uint64)Lba + (((uint64)Length + Vcb->BlockSize - 1) >> Vcb->BlockSizeBits) <=
+            (uint64)Vcb->LastPossibleLBA + 1);
+} // end UDFExtentOnMedium()
+
+/*
     This routine appends mapping Extent2 to *Extent (both non-empty arrays).
     On failure *Extent is left as it was and FALSE is returned.
  */
@@ -453,7 +474,8 @@ UDFShortAllocDescToMapping(
             //       That strange implementation records bogus extLocation in terminal entries
             if(type != EXTENT_NOT_RECORDED_NOT_ALLOCATED && len) {
                 Part[i].extLocation = UDFPartLbaToPhys(Vcb, &locAddr);
-                if(Part[i].extLocation == LBA_OUT_OF_EXTENT) {
+                if(Part[i].extLocation == LBA_OUT_OF_EXTENT ||
+                   !UDFExtentOnMedium(Vcb, Part[i].extLocation, Part[i].extLength & UDF_EXTENT_LENGTH_MASK)) {
                     UDFPrint(("bad address (2)\n"));
                     MyFreePool__(Part);
                     goto error;
@@ -561,7 +583,8 @@ UDFLongAllocDescToMapping(
             //       That strange implementation records bogus extLocation in terminal entries
             if(type != EXTENT_NOT_RECORDED_NOT_ALLOCATED && len) {
                 Part[i].extLocation = UDFPartLbaToPhys(Vcb,&(AllocDesc[i].extLocation));
-                if(Part[i].extLocation == LBA_OUT_OF_EXTENT) {
+                if(Part[i].extLocation == LBA_OUT_OF_EXTENT ||
+                   !UDFExtentOnMedium(Vcb, Part[i].extLocation, Part[i].extLength & UDF_EXTENT_LENGTH_MASK)) {
                     UDFPrint(("bad address (2)\n"));
                     MyFreePool__(Part);
                     goto error;
@@ -665,7 +688,8 @@ UDFExtAllocDescToMapping(
             //       That strange implementation records bogus extLocation in terminal entries
             if(type != EXTENT_NOT_RECORDED_NOT_ALLOCATED && len) {
                 Part[i].extLocation = UDFPartLbaToPhys(Vcb,&(AllocDesc[i].extLocation));
-                if(Part[i].extLocation == LBA_OUT_OF_EXTENT) {
+                if(Part[i].extLocation == LBA_OUT_OF_EXTENT ||
+                   !UDFExtentOnMedium(Vcb, Part[i].extLocation, Part[i].extLength & UDF_EXTENT_LENGTH_MASK)) {
                     UDFPrint(("bad address (2)\n"));
                     MyFreePool__(Part);
                     goto error;

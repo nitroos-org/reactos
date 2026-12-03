@@ -2058,7 +2058,7 @@ WCacheReadBlocks__(
     }
     // check if we try to access beyond cached area
     if((Lba < Cache->FirstLba) ||
-       (Lba + BCount - 1 > Cache->LastLba)) {
+       ((uint64)Lba + BCount - 1 > Cache->LastLba)) {
         status = Cache->ReadProc(Context, Buffer, BCount, Lba, ReadBytes, 0);
         if(!OS_SUCCESS(status)) {
             status = WCacheRaiseIoError(Cache, Context, status, Lba, BCount, Buffer, WCACHE_R_OP, NULL);
@@ -2331,7 +2331,7 @@ WCacheWriteBlocks__(
     }
     // check if we try to access beyond cached area
     if((Lba < Cache->FirstLba) ||
-       (Lba + BCount - 1 > Cache->LastLba)) {
+       ((uint64)Lba + BCount - 1 > Cache->LastLba)) {
         return STATUS_INVALID_PARAMETER;
     }
     if(!CachedOnly) {
@@ -2910,7 +2910,7 @@ WCacheFlushBlocks__(
 
     // check if we try to access beyond cached area
     if((Lba < Cache->FirstLba) ||
-       (Lba+BCount-1 > Cache->LastLba)) {
+       ((uint64)Lba+BCount-1 > Cache->LastLba)) {
         UDFPrint(("LBA %#x (%x) is beyond cacheable area\n", Lba, BCount));
         BrutePoint();
         status = STATUS_INVALID_PARAMETER;
@@ -3136,7 +3136,7 @@ WCacheIsCached__(
 
     // check if we try to access beyond cached area
     if((Lba < Cache->FirstLba) ||
-       (Lba + BCount - 1 > Cache->LastLba)) {
+       ((uint64)Lba + BCount - 1 > Cache->LastLba)) {
         return FALSE;
     }
 

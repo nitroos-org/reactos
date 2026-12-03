@@ -788,6 +788,10 @@ UDFGetDstring(
 {
     uint32 len = Dest[Length-1];
 
+    // the recorded length is the last byte of the field and counts the
+    // bytes before it
+    if(len > Length-1)
+        len = Length-1;
     UDFDecompressUnicode(UName, Dest, len, NULL);
     return;
 } // end UDFGetDstring()
@@ -1261,6 +1265,18 @@ UDFLoadLogicalVolInt(
     // walk through all sectors inside LogicalVolumeIntegrityDesc
     while(loc.extLength) {
         UDFPrint(("UDF: Reading LVID @%x (%x)\n", loc.extLocation, loc.extLength));
+        // only the first descriptor of the extent is used: read at most
+        // UDF_MAX_LVID_LENGTH bytes (whole blocks) of it, and write back
+        // the same length later
+        if(loc.extLength > UDF_MAX_LVID_LENGTH)
+            loc.extLength = UDF_MAX_LVID_LENGTH;
+        // and of it only what lies on the medium
+        if(loc.extLocation > Vcb->LastPossibleLBA) {
+            UDFPrint(("UDF: LVID beyond the medium\n"));
+            break;
+        }
+        if((uint64)loc.extLength > (((uint64)Vcb->LastPossibleLBA - loc.extLocation + 1) << Vcb->BlockSizeBits))
+            loc.extLength = (uint32)(((uint64)Vcb->LastPossibleLBA - loc.extLocation + 1) << Vcb->BlockSizeBits);
         len = max(loc.extLength, Vcb->BlockSize);
         Buf = (int8*)MyAllocatePool__(NonPagedPool,len);
         if(!Buf)
@@ -1325,6 +1341,22 @@ exit_with_err:
             continue;
         }
         // process last LVID
+        // the free space table (numOfPartitions entries per table, two
+        // tables) and the implementation use area lie in the buffer, and
+        // there is no more than one table entry per partition map
+        if(Vcb->LVid->numOfPartitions > Vcb->PartitionMaps ||
+           Vcb->LVid->lengthOfImpUse < sizeof(LogicalVolIntegrityDescImpUse) ||
+           (uint64)sizeof(LogicalVolIntegrityDesc) +
+               (uint64)Vcb->LVid->numOfPartitions * 2 * sizeof(uint32) +
+               (uint64)Vcb->LVid->lengthOfImpUse > len) {
+            UDFPrint(("UDF: bad LVID lengths\n"));
+            // the descriptor is dropped and the volume is not written
+            Vcb->VCBFlags |= UDF_VCB_FLAGS_VOLUME_READ_ONLY;
+            Vcb->UserFSFlags |= UDF_USER_FS_FLAGS_MEDIA_DEFECT_RO;
+            Vcb->LVid = NULL;
+            RC = STATUS_DISK_CORRUPT_ERROR;
+            goto exit_with_err;
+        }
         Vcb->origIntegrityType =
             Vcb->IntegrityType = Vcb->LVid->integrityType;
         Vcb->LVid_loc = loc;
@@ -1591,6 +1623,25 @@ UDFLoadBogusLogicalVol(
 } // end UDFLoadBogusLogicalVol()
 
 /*
+    This routine returns the partition length as recorded in its partition
+    descriptor (PartitionLen is limited to the medium).
+ */
+static
+uint32
+UDFPartLenRecorded(
+    IN PVCB Vcb,
+    IN uint32 PartNum
+    )
+{
+    uint32 i;
+    for(i=PartNum; i<Vcb->PartitionMaps; i++) {
+        if(Vcb->Partitions[i].PartitionNum == PartNum)
+            return Vcb->Partitions[i].PartitionLenRecorded;
+    }
+    return 0;
+} // end UDFPartLenRecorded()
+
+/*
     This routine adds given Bitmap to existing one
  */
 OSSTATUS
@@ -1621,6 +1672,13 @@ UDFAddXSpaceBitmap(
     i=UDFPartStart(Vcb, PartNum);
     flags = bm->extLength >> 30;
     if(!flags /*|| flags == EXTENT_NOT_RECORDED_ALLOCATED*/) {
+        // a bitmap holds one bit per logical block of the partition after
+        // its descriptor: the extent is not longer than that (plus a block)
+        if(Length < sizeof(SPACE_BITMAP_DESC) ||
+           Length > sizeof(SPACE_BITMAP_DESC) + (((uint64)UDFPartLenRecorded(Vcb, PartNum) + 7) >> 3) + Vcb->LBlockSize) {
+            UDFPrint(("UDFAddXSpaceBitmap: bad bitmap length %x\n", Length));
+            return STATUS_DISK_CORRUPT_ERROR;
+        }
         tmp = (int8*)DbgAllocatePool(NonPagedPool, max(Length, Vcb->BlockSize));
         if(!tmp) return STATUS_INSUFFICIENT_RESOURCES;
         locAddr.partitionReferenceNum = (uint16)PartNum;
@@ -1632,7 +1690,8 @@ err_addxsbm_1:
             DbgFreePool(tmp);
             return status;
         }
-        if(Ident != TID_SPACE_BITMAP_DESC) {
+        if(Ident != TID_SPACE_BITMAP_DESC ||
+           (uint64)lba + (((uint64)Length + Vcb->BlockSize - 1) >> Vcb->BlockSizeBits) > (uint64)Vcb->LastPossibleLBA + 1) {
             status = STATUS_DISK_CORRUPT_ERROR;
             goto err_addxsbm_1;
         }
@@ -1641,7 +1700,17 @@ err_addxsbm_1:
         if(!OS_SUCCESS(status = UDFReadData(Vcb, FALSE, ((uint64)lba)<<Vcb->BlockSizeBits, Length, FALSE, tmp, &ReadBytes)))
             goto err_addxsbm_1;
         UDFRegisterFsStructure(Vcb, lba, Length);
-        lim = min(i + ((lim2 = ((PSPACE_BITMAP_DESC)tmp)->numOfBits) << Vcb->LB2B_Bits), Vcb->FSBM_BitCount);
+        lim2 = ((PSPACE_BITMAP_DESC)tmp)->numOfBits;
+        // the bits lie in the bytes read and describe the partition only
+        // (as recorded; marking stops at the end of the in-memory bitmap)
+        if(ReadBytes != Length ||
+           lim2 > (Length - sizeof(SPACE_BITMAP_DESC)) * 8 ||
+           lim2 > UDFPartLenRecorded(Vcb, PartNum)) {
+            UDFPrint(("UDFAddXSpaceBitmap: bad numOfBits %x\n", lim2));
+            status = STATUS_DISK_CORRUPT_ERROR;
+            goto err_addxsbm_1;
+        }
+        lim = min(i + (lim2 << Vcb->LB2B_Bits), Vcb->FSBM_BitCount);
         tmp_bm = tmp + sizeof(SPACE_BITMAP_DESC);
         j = 0;
         for(;(l = UDFGetBitmapLen((uint32*)tmp_bm, j, lim2)) && (i<lim);) {
@@ -1719,6 +1788,12 @@ UDFVerifyXSpaceBitmap(
 //    i=UDFPartStart(Vcb, PartNum);
     flags = bm->extLength >> 30;
     if(!flags /*|| flags == EXTENT_NOT_RECORDED_ALLOCATED*/) {
+        // the same bound as in UDFAddXSpaceBitmap()
+        if(Length < sizeof(SPACE_BITMAP_DESC) ||
+           Length > sizeof(SPACE_BITMAP_DESC) + (((uint64)UDFPartLenRecorded(Vcb, PartNum) + 7) >> 3) + Vcb->LBlockSize) {
+            UDFPrint((" UDFVerifyXSpaceBitmap: bad bitmap length %x\n", Length));
+            return STATUS_DISK_CORRUPT_ERROR;
+        }
         tmp = (int8*)DbgAllocatePool(NonPagedPool, max(Length, Vcb->BlockSize));
         if(!tmp) return STATUS_INSUFFICIENT_RESOURCES;
         locAddr.partitionReferenceNum = (uint16)PartNum;
@@ -1731,7 +1806,8 @@ err_vfyxsbm_1:
             return status;
         }
         UDFPrint((" BM Lba %x\n", lba));
-        if(Ident != TID_SPACE_BITMAP_DESC) {
+        if(Ident != TID_SPACE_BITMAP_DESC ||
+           (uint64)lba + (((uint64)Length + Vcb->BlockSize - 1) >> Vcb->BlockSizeBits) > (uint64)Vcb->LastPossibleLBA + 1) {
             status = STATUS_DISK_CORRUPT_ERROR;
             goto err_vfyxsbm_1;
         }
@@ -2062,8 +2138,16 @@ UDFLoadPartDesc(
             Vcb->Partitions[i].PartitionNum, (p->partitionNumber) ));
         if(Vcb->Partitions[i].PartitionNum == (p->partitionNumber)) {
             Found = TRUE;
+            // the partition starts on the medium; its length is limited to
+            // the end of the medium (in logical blocks)
+            if((uint64)p->partitionStartingLocation + Vcb->FirstLBA > Vcb->LastPossibleLBA) {
+                UDFPrint(("Partition starts beyond the medium\n"));
+                return STATUS_DISK_CORRUPT_ERROR;
+            }
             Vcb->Partitions[i].PartitionRoot = p->partitionStartingLocation + Vcb->FirstLBA;
-            Vcb->Partitions[i].PartitionLen = p->partitionLength;
+            Vcb->Partitions[i].PartitionLenRecorded = p->partitionLength;
+            Vcb->Partitions[i].PartitionLen = (uint32)min((uint64)p->partitionLength,
+                ((uint64)Vcb->LastPossibleLBA - Vcb->Partitions[i].PartitionRoot + 1) >> Vcb->LB2B_Bits);
             Vcb->Partitions[i].UspaceBitmap = 0xFFFFFFFF;
             Vcb->Partitions[i].FspaceBitmap = 0xFFFFFFFF;
             Vcb->Partitions[i].AccessType = p->accessType;
@@ -2167,9 +2251,10 @@ UDFVerifyPartDesc(
             Found = TRUE;
             if(Vcb->Partitions[i].PartitionRoot != p->partitionStartingLocation + Vcb->FirstLBA)
                 return STATUS_DISK_CORRUPT_ERROR;
+            // the same limit as in UDFLoadPartDesc()
             if(Vcb->Partitions[i].PartitionLen !=
-                min(p->partitionLength,
-                    Vcb->LastPossibleLBA - Vcb->Partitions[i].PartitionRoot)) /* sectors */
+                (uint32)min((uint64)p->partitionLength,
+                    ((uint64)Vcb->LastPossibleLBA - Vcb->Partitions[i].PartitionRoot + 1) >> Vcb->LB2B_Bits))
                 return STATUS_DISK_CORRUPT_ERROR;
 //            Vcb->Partitions[i].UspaceBitmap = 0xFFFFFFFF;
 //            Vcb->Partitions[i].FspaceBitmap = 0xFFFFFFFF;
@@ -2766,12 +2851,21 @@ UDFFindLastFileSet(
     uint32 locExt = UDFPartLbaToPhys(Vcb, Addr);
     uint16 Ident;
     uint32 relPrevExt, prevExt;
+    uint32 count = 0;
 
     relPrevExt, prevExt = NULL;
     FileSetDesc->nextExt.extLength = 1;  // ;)
     // walk through FileSet chain
     // we've just pre-init'd extent length to read 1st FileSet
     while(FileSetDesc->nextExt.extLength) {
+        // a descriptor that names itself or a chain longer than any volume
+        // records is refused
+        if(count++ >= UDF_MAX_FILE_SET_CHAIN ||
+           (prevExt && locExt == prevExt)) {
+            UDFPrint(("UDF: file set descriptor chain too long\n"));
+            FileSetDesc->nextExt.extLength = 0;
+            return STATUS_DISK_CORRUPT_ERROR;
+        }
         status = UDFReadTagged(Vcb, (int8*)FileSetDesc, locExt, relLocExt, &Ident);
         if(!OS_SUCCESS(status)) {
             FileSetDesc->nextExt.extLength = 0;
@@ -2887,6 +2981,15 @@ UDFLoadSparingTable(
             UDFPrint(("    too many Sparing Tables\n"));
             break;
         }
+        // the table lies on the medium (it is read here and written back in
+        // place)
+        if((uint64)SparTableLoc + BC > (uint64)Vcb->LastPossibleLBA + 1) {
+            UDFPrint((" sparing table @%x beyond the medium\n", SparTableLoc));
+            MyFreePool__(RelocMap);
+            Vcb->SparingCount = 0;
+            MyFreePool__(SparTable);
+            return STATUS_DISK_CORRUPT_ERROR;
+        }
         status = UDFReadSectors(Vcb, FALSE, SparTableLoc, 1, FALSE, (int8*)SparTable, &ReadBytes);
         // tag should be set to TID_UNUSED_DESC
         if(OS_SUCCESS(status) && (SparTable->descTag.tagIdent == TID_UNUSED_DESC)) {
@@ -2911,6 +3014,19 @@ UDFLoadSparingTable(
                     SparTableLoc, BC2
                     ));
                 continue;
+            }
+            // every packet the table relocates to lies on the medium
+            for(n=0; n<SparTable->reallocationTableLen; n++) {
+                if((uint64)((PSPARING_MAP)(SparTable+1))[n].mappedLocation + PartMap->packetLength >
+                   (uint64)Vcb->LastPossibleLBA + 1)
+                    break;
+            }
+            if(n < SparTable->reallocationTableLen) {
+                UDFPrint((" sparing table @%x points beyond the medium\n", SparTableLoc));
+                MyFreePool__(RelocMap);
+                Vcb->SparingCount = 0;
+                MyFreePool__(SparTable);
+                return STATUS_DISK_CORRUPT_ERROR;
             }
             // process sparing table
             NewSize = sizeof(SparingEntry)*SparTable->reallocationTableLen;
