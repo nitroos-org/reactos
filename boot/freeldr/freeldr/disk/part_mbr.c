@@ -146,7 +146,8 @@ DiskGetMbrPartitionEntry(
     PPARTITION_TABLE_ENTRY PartitionTableEntry;
     ULONG ExtendedPartitionNumber;
     ULONG ExtendedPartitionOffset;
-    ULONG Index;
+    ULONG RecordSectors[127];
+    ULONG Index, Seen;
     ULONG CurrentPartitionNumber;
 
     ASSERT(SectorSize >= 512);
@@ -193,6 +194,10 @@ DiskGetMbrPartitionEntry(
      */
     ExtendedPartitionOffset = 0;
 
+    /* The chain of extended boot records is limited to 127 records */
+    if (ExtendedPartitionNumber >= 127)
+        return FALSE;
+
     for (Index = 0; Index <= ExtendedPartitionNumber; Index++)
     {
         PPARTITION_TABLE_ENTRY ExtendedPartitionTableEntry;
@@ -203,6 +208,9 @@ DiskGetMbrPartitionEntry(
             return FALSE;
 
         /* Adjust the relative starting sector of the partition */
+        if (ExtendedPartitionTableEntry->SectorCountBeforePartition >
+            (MAXULONG - ExtendedPartitionOffset))
+            return FALSE;
         ExtendedPartitionTableEntry->SectorCountBeforePartition += ExtendedPartitionOffset;
         if (ExtendedPartitionOffset == 0)
         {
@@ -210,6 +218,17 @@ DiskGetMbrPartitionEntry(
             ExtendedPartitionOffset = ExtendedPartitionTableEntry->SectorCountBeforePartition;
         }
         SectorCountBeforePartition = ExtendedPartitionTableEntry->SectorCountBeforePartition;
+
+        /* A record must not be the MBR or one read already on the way (a chain that comes back).
+           Records whose chain is not in disk order are valid */
+        if (SectorCountBeforePartition == 0)
+            return FALSE;
+        for (Seen = 0; Seen < Index; Seen++)
+        {
+            if (RecordSectors[Seen] == SectorCountBeforePartition)
+                return FALSE;
+        }
+        RecordSectors[Index] = SectorCountBeforePartition;
 
         /* Read the partition boot record */
         if (!DiskReadBootRecord(DriveNumber, SectorCountBeforePartition, &MasterBootRecord))
