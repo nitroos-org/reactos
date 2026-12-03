@@ -57,12 +57,10 @@ NTAPI
 BootAnimTickProgressBar(
     _In_ ULONG SubPercentTimes100);
 
-CODE_SEG("INIT")
 VOID
 NTAPI
 InbvRotBarInit(VOID);
 
-CODE_SEG("INIT")
 VOID
 NTAPI
 DisplayBootBitmap(

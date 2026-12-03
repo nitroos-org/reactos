@@ -438,7 +438,7 @@ InbvRotationThread(
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
-CODE_SEG("INIT")
+/* Not in INIT: DisplayBootBitmap, which the display filter calls after boot, can call it. */
 VOID
 NTAPI
 InbvRotBarInit(VOID)
@@ -448,7 +448,11 @@ InbvRotBarInit(VOID)
 }
 #endif // INBV_ROTBAR_IMPLEMENTED
 
-CODE_SEG("INIT")
+/*
+ * Not in INIT, and neither is DisplayBootBitmap: the filter stays installed until the first string that is not a dot is
+ * displayed, and a boot application (autochk) may display it after the initialization code has been freed, or while
+ * it is being freed (phase 1 waits only 5 seconds for the session manager).
+ */
 static
 VOID
 NTAPI
@@ -502,7 +506,6 @@ IsXmasTime(VOID)
 
 #endif // REACTOS_FANCY_BOOT
 
-CODE_SEG("INIT")
 VOID
 NTAPI
 DisplayBootBitmap(
