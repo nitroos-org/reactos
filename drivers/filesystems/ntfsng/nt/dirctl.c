@@ -93,20 +93,55 @@ typedef struct _NG_SNAP
 {
     PNG_VCB Vcb;
     PNG_CCB Ccb;
+    ULONG Yields;                   /* gaps in which CoreLock was let go */
     BOOLEAN IsRoot;
     BOOLEAN Failed;
+    BOOLEAN Dismounted;
 } NG_SNAP;
 
 static int NgSnapFill(void *Context, const struct ngc_dirent *D)
 {
     NG_SNAP *Snap = Context;
     PNG_CCB Ccb = Snap->Ccb;
-    BOOLEAN IsDot = D->is_dot != 0;
-    unsigned int Len = D->len;
+    PNG_VCB Vcb = Snap->Vcb;
+    BOOLEAN IsDot;
+    unsigned int Len;
     PNG_DIRENT Entry;
 
+    /*
+     * The snapshot of a big directory takes seconds (60,000 long names: the walk of the index alone 3 to 4 s, its blocks
+     * read from the device); with CoreLock held for all of it the cache's paging writes, the flusher and every commit of
+     * the volume waited as long, so under a listing loop the data of closed files stayed unwritten for a minute.  The
+     * core asks between pieces of the walk and of the stats whether to let the lock go (NGC_DIRENT_ASK): yes when
+     * another request waits for it, at the outermost hold only; a listing nobody waits for keeps it.  In the gap
+     * (NGC_DIRENT_GAP) the resource is handed to that waiter and this thread queues behind the ones there are.  The
+     * directory stays referenced by its FCB (this handle is open); a dismount that ran meanwhile (a removal: a listing
+     * is not under the create gate) ends the listing.
+     */
+    if (D == NGC_DIRENT_ASK)
+        return Vcb->CoreDepth == 1 && ExGetExclusiveWaiterCount(&Vcb->CoreLock) != 0;
+    if (D == NGC_DIRENT_GAP)
+    {
+        NgReleaseCore(Vcb);     /* with the inode cache trim of the end of a query */
+        NgAcquireCore(Vcb);
+        Snap->Yields++;
+        if (Vcb->Dismounted || !Vcb->Core)
+        {
+            Snap->Dismounted = TRUE;
+            return 1;
+        }
+        return 0;
+    }
+    IsDot = D->is_dot != 0;
+    Len = D->len;
     /* The root of an NT volume has no "." and ".." entries. */
     if (IsDot && Snap->IsRoot)
+        return 0;
+    /*
+     * After a gap an entry may name a file that was deleted meanwhile; if its record holds another file by then, the stat
+     * is that file's: the name is left out (it was not there for the whole listing).  Before any gap nothing changes.
+     */
+    if (Snap->Yields && !IsDot && (D->index_ref >> 48) && D->st.mft_ref != D->index_ref)
         return 0;
     /*
      * The core reads the inode of every entry whose state it does not have, and an inode it has read stays in the
@@ -497,15 +532,19 @@ static NTSTATUS NgQueryDirectory(PIRP Irp, PIO_STACK_LOCATION Stack, PNG_VCB Vcb
         Snap.Ccb = Ccb;
         Snap.IsRoot = Fcb->IsRoot;
         Snap.Failed = FALSE;
+        Snap.Dismounted = FALSE;
+        Snap.Yields = 0;
         NG_SHARED_HOLD Hold;
         NgAcquireCoreShared(Vcb, &Hold);
         Err = NgEnsureNode(Fcb);
         if (!Err)
             Err = ngc_readdir_full(Vcb->Core, Fcb->Node, NgSnapFill, &Snap);
         NgReleaseCoreShared(Vcb, &Hold);
-        if (Err || Snap.Failed)
+        if (Err || Snap.Failed || Snap.Dismounted)
         {
             NgFreeDirSnapshot(Ccb);
+            if (Snap.Dismounted)
+                return STATUS_VOLUME_DISMOUNTED;
             return Err ? NgErrnoToStatus(Err) : STATUS_INSUFFICIENT_RESOURCES;
         }
         Ccb->Enumerated = TRUE;

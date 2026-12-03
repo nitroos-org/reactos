@@ -1551,15 +1551,35 @@ static struct ngc_rawent *ngc_rawlist_add(struct ngc_rawlist *l, const u16 *name
 	return r;
 }
 
-static int ngc_dirwalk(struct ntfs_inode *ndir, struct ngc_rawlist *list)
+/* Raw entries of the walk, and entries of the stat loop, between two questions whether the caller wants a gap */
+#define NGC_WALK_ASK_EVERY 128
+#define NGC_STAT_ASK_EVERY 64
+/* The largest key of a directory index: a $FILE_NAME attribute with a 255-character name */
+#define NGC_DIRKEY_MAX (sizeof(struct file_name_attr) + 255 * sizeof(__le16))
+
+/*
+ * Walks the index of directory ndir into list, in collation order.  With fngap, every NGC_WALK_ASK_EVERY entries it asks
+ * fngap whether the caller wants to let its lock go (ngc_readdir_full); if so it keeps the key of the last entry it took,
+ * lets the index and the directory's record go, calls fngap for the gap and looks the key up again: the walk goes on with
+ * the first entry that collates after it, whatever was added or removed meanwhile.  -ENODEV: the volume went away
+ * during a gap (ndir is not touched again).
+ */
+static int ngc_dirwalk(struct ntfs_inode *ndir, struct ngc_rawlist *list, ngc_dirent_t fngap, void *arg)
 {
 	struct ntfs_volume *vol = ndir->vol;
 	struct ntfs_index_context *ictx;
 	struct ntfs_attr_search_ctx *ctx;
 	struct index_root *ir;
 	struct index_entry *ie;
+	void *key = NULL;
+	unsigned int since = 0;
 	int err = 0;
 
+	if (fngap) {
+		key = kmalloc(NGC_DIRKEY_MAX, GFP_NOFS);
+		if (!key)
+			return -ENOMEM;
+	}
 	mutex_lock_nested(&ndir->mrec_lock, NTFS_INODE_MUTEX_PARENT);
 	ictx = ntfs_index_ctx_get(ndir, I30, 4);
 	ctx = ictx ? ntfs_attr_get_search_ctx(ndir, NULL) : NULL;
@@ -1619,6 +1639,40 @@ static int ngc_dirwalk(struct ntfs_inode *ndir, struct ngc_rawlist *list)
 		r->size = le64_to_cpu(fn->data_size);
 		r->alloc = le64_to_cpu(fn->allocated_size);
 		r->dos = 0;
+		if (key && ++since >= NGC_WALK_ASK_EVERY) {
+			unsigned int klen = le16_to_cpu(ie->key_length);
+
+			since = 0;
+			if (klen <= NGC_DIRKEY_MAX && fngap(arg, NGC_DIRENT_ASK)) {
+				int lerr;
+
+				memcpy(key, &ie->key, klen);
+				ntfs_index_ctx_put(ictx);
+				ictx = NULL;
+				mutex_unlock(&ndir->mrec_lock);
+				if (fngap(arg, NGC_DIRENT_GAP)) {
+					kfree(key);
+					ngc_rawlist_free(list);
+					return -ENODEV;
+				}
+				mutex_lock_nested(&ndir->mrec_lock, NTFS_INODE_MUTEX_PARENT);
+				ictx = ntfs_index_ctx_get(ndir, I30, 4);
+				if (!ictx) {
+					err = -ENOMEM;
+					goto out;
+				}
+				/* The entry after the key: the key itself if it is still there was taken already */
+				lerr = ntfs_index_lookup(key, klen, ictx);
+				if (lerr && lerr != -ENOENT) {
+					err = lerr;
+					goto out;
+				}
+				ie = ictx->entry;
+				if (!lerr || (ie->flags & INDEX_ENTRY_END))
+					ie = ntfs_index_next(ie, ictx);
+				continue;
+			}
+		}
 		ie = ntfs_index_next(ie, ictx);
 	}
 	if (IS_ERR(ie))
@@ -1627,6 +1681,7 @@ out:
 	if (ictx)
 		ntfs_index_ctx_put(ictx);
 	mutex_unlock(&ndir->mrec_lock);
+	kfree(key);
 	if (err)
 		ngc_rawlist_free(list);
 	return err;
@@ -1649,7 +1704,7 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 	if (!S_ISDIR(dir->i_mode))
 		return -ENOTDIR;
 	t0 = ngos_ticks();
-	err = ngc_dirwalk(ndir, &rl);
+	err = ngc_dirwalk(ndir, &rl, fn, arg);
 	n = rl.n;
 	ngos_prof(NGP_DIRWALK, t0, (unsigned long long)n);
 	if (err)
@@ -1712,6 +1767,11 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 		ngc_node *cn;
 		bool done;
 		int gerr;
+		/* Nothing is held between two entries but dir's reference: a gap if the caller wants one */
+		if (k && !(k % NGC_STAT_ASK_EVERY) && fn(arg, NGC_DIRENT_ASK) && fn(arg, NGC_DIRENT_GAP)) {
+			err = -ENODEV;
+			break;
+		}
 		if (x->name_type == FILE_NAME_DOS || MREF(x->mref) == FILE_root)
 			continue;
 		if (MREF(x->mref) < FILE_first_user && !NVolShowSystemFiles(vol))
@@ -1721,6 +1781,7 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 		memset(&e, 0, sizeof(e));
 		e.name = x->name;
 		e.len = x->name_len;
+		e.index_ref = x->mref;
 		if (x->dos) {
 			struct ngc_rawent *d = &R(x->dos - 1);
 			e.short_len = min_t(unsigned int, d->name_len, 12);
