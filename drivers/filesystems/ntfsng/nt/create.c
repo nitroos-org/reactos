@@ -2227,7 +2227,12 @@ BOOLEAN NTAPI NgFastQueryOpen(PIRP Irp, PFILE_NETWORK_OPEN_INFORMATION Query, PD
 /*
  * How long the last cleanup of a delete-pending file waits for the unlocked paging transfers of its named streams to end
  * before it gives the delete up (a transfer ends by itself: a device transfer and CoreLock), and for a reference on a stream
- * inode that no transfer explains.
+ * inode that no transfer explains.  Each limit is on the time that passed (KeQueryInterruptTime), not on a count of delays: a
+ * 1 ms delay lasts a clock tick (about 15.6 ms).  A wait can pass its limit by one tick, so the longest wait of one last cleanup
+ * is 100 ms (the closing wait before the stream check in NgCleanupGated) + 5000 + 200 + 100 ms (NgUnlinkLastName) plus four
+ * ticks, about 5.46 s, plus the time to get CoreLock back after each wait.  Held meanwhile:
+ * CreateGate shared and the file's main resource exclusive (a rename, volume lock, dismount or query-remove that asks for the
+ * gate exclusive waits as long); not CoreLock, and FcbListLock only for a look at the stream FCBs.
  */
 #define NG_DELETE_TRANSFER_WAIT_MS 5000
 #define NG_DELETE_REFERENCE_WAIT_MS 200
@@ -2238,18 +2243,17 @@ BOOLEAN NTAPI NgFastQueryOpen(PIRP Irp, PFILE_NETWORK_OPEN_INFORMATION Query, PD
  * A named stream of record MftNo other than Self whose data is being written by an unlocked paging transfer (NgPagingWrite)
  * holds a reference on its attribute inode from ngc_dio_begin to ngc_dio_end, while its handle may be gone long since (the close of
  * the handle itself writes the stream's dirty data when the cache manager does not leave it to the lazy writer, and a lazy write
- * of a closed stream does it as well): the core cannot free the record meanwhile (ngc_unlink_busy).  Waits up to SliceMs for each of
- * those transfers to end (DioInflight is 0 once its reference is back); TRUE when there was one.  The caller holds no CoreLock:
- * the transfer needs it to end (ngc_dio_end).
+ * of a closed stream does it as well): the core cannot free the record meanwhile (ngc_unlink_busy).  Waits until Deadline
+ * (interrupt time, 100 ns) at the latest for those transfers to end (DioInflight is 0 once its reference is back); TRUE when
+ * there was one.  The caller holds no CoreLock: the transfer needs it to end (ngc_dio_end).
  */
-static BOOLEAN NgWaitStreamTransfers(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, ULONG SliceMs)
+static BOOLEAN NgWaitStreamTransfers(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, ULONGLONG Deadline)
 {
     PNG_FCB Found[8];
     ULONG Count = 0, i;
     PLIST_ENTRY Entry, Head = NgFcbBucket(Vcb, MftNo);
     LARGE_INTEGER Slice;
 
-    Slice.QuadPart = -(LONGLONG)SliceMs * 10000;
     KeAcquireGuardedMutex(&Vcb->FcbListLock);
     for (Entry = Head->Flink; Entry != Head && Count < RTL_NUMBER_OF(Found); Entry = Entry->Flink)
     {
@@ -2268,6 +2272,7 @@ static BOOLEAN NgWaitStreamTransfers(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self,
         {
             KIRQL Irql;
             BOOLEAN Idle;
+            ULONGLONG Now;
             KeAcquireSpinLock(&F->DioLock, &Irql);
             Idle = F->DioInflight == 0;
             if (!Idle)
@@ -2275,6 +2280,11 @@ static BOOLEAN NgWaitStreamTransfers(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self,
             KeReleaseSpinLock(&F->DioLock, Irql);
             if (Idle)
                 break;
+            /* One deadline for all the streams: the time left, not a slice per stream */
+            Now = KeQueryInterruptTime();
+            if (Now >= Deadline)
+                break;
+            Slice.QuadPart = -(LONGLONG)(Deadline - Now);
             if (KeWaitForSingleObject(&F->DioEvent, Executive, KernelMode, FALSE, &Slice) == STATUS_TIMEOUT)
                 break;
         }
@@ -2299,10 +2309,12 @@ static BOOLEAN NgWaitStreamsClosing(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, 
 {
     PLIST_ENTRY Entry, Head = NgFcbBucket(Vcb, MftNo);
     LARGE_INTEGER OneMs;
-    ULONG Waited;
+    BOOLEAN Waited = FALSE;
+    /* Bounded by the time that passed, not by counting delays: a 1 ms delay lasts a clock tick (about 15.6 ms) */
+    ULONGLONG Deadline = KeQueryInterruptTime() + (ULONGLONG)MaxMs * 10000;
 
     OneMs.QuadPart = -10000;
-    for (Waited = 0; Waited < MaxMs; Waited++)
+    for (;;)
     {
         BOOLEAN Closing = FALSE, Open = FALSE;
 
@@ -2319,11 +2331,12 @@ static BOOLEAN NgWaitStreamsClosing(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, 
                 Open = TRUE;
         }
         KeReleaseGuardedMutex(&Vcb->FcbListLock);
-        if (!Closing || Open)
+        if (!Closing || Open || KeQueryInterruptTime() >= Deadline)
             break;
         KeDelayExecutionThread(KernelMode, FALSE, &OneMs);
+        Waited = TRUE;
     }
-    return Waited != 0;
+    return Waited;
 }
 
 /*
@@ -2338,13 +2351,17 @@ static BOOLEAN NgWaitStreamsClosing(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, 
  */
 static int NgUnlinkLastName(PNG_VCB Vcb, PNG_FCB Fcb, ngc_node *Dir)
 {
-    ULONG TransferMs = 0, SleepMs = 0, ClosingMs = 0;
+    /* Time spent in each kind of wait, interrupt time (100 ns): each is bounded by what passed, not by counting delays */
+    ULONGLONG TransferSpent = 0, ReferenceSpent = 0, ClosingSpent = 0;
+    const ULONGLONG TransferMax = NG_DELETE_TRANSFER_WAIT_MS * 10000ULL, ReferenceMax = NG_DELETE_REFERENCE_WAIT_MS * 10000ULL,
+                    ClosingMax = NG_DELETE_CLOSING_WAIT_MS * 10000ULL;
     int Err;
 
     for (;;)
     {
         struct ngc_stat Now;
         BOOLEAN StreamsOpen = FALSE, Waited;
+        ULONGLONG Start;
 
         ngc_stat(Fcb->Node, &Now);
         /* The last name of a file whose named stream is open or being opened stays. */
@@ -2355,19 +2372,20 @@ static int NgUnlinkLastName(PNG_VCB Vcb, PNG_FCB Fcb, ngc_node *Dir)
         }
         else
             Err = ngc_unlink(Vcb->Core, Dir, Fcb->DelName, Fcb->DelNameLength, Fcb->Node);
-        if (Err != -NGC_EBUSY || Vcb->CoreDepth != 1 || TransferMs >= NG_DELETE_TRANSFER_WAIT_MS ||
-            SleepMs >= NG_DELETE_REFERENCE_WAIT_MS || ClosingMs >= NG_DELETE_CLOSING_WAIT_MS)
+        if (Err != -NGC_EBUSY || Vcb->CoreDepth != 1 || TransferSpent >= TransferMax ||
+            ReferenceSpent >= ReferenceMax || ClosingSpent >= ClosingMax)
             break;
         NgReleaseCore(Vcb);
+        Start = KeQueryInterruptTime();
         if (StreamsOpen)
         {
             /* A stream handle that is being closed: its cleanup counts it out in a moment.  An open one stays (Waited FALSE). */
-            Waited = NgWaitStreamsClosing(Vcb, Fcb->MftNo, Fcb, NG_DELETE_CLOSING_WAIT_MS);
-            ClosingMs += NG_DELETE_CLOSING_WAIT_MS / 4;
+            Waited = NgWaitStreamsClosing(Vcb, Fcb->MftNo, Fcb, (ULONG)((ClosingMax - ClosingSpent + 9999) / 10000));
+            ClosingSpent += KeQueryInterruptTime() - Start;
         }
-        else if (NgWaitStreamTransfers(Vcb, Fcb->MftNo, Fcb, 50))
+        else if (NgWaitStreamTransfers(Vcb, Fcb->MftNo, Fcb, Start + min(50 * 10000ULL, TransferMax - TransferSpent)))
         {
-            TransferMs += 50;
+            TransferSpent += KeQueryInterruptTime() - Start;
             Waited = TRUE;
         }
         else
@@ -2376,7 +2394,7 @@ static int NgUnlinkLastName(PNG_VCB Vcb, PNG_FCB Fcb, ngc_node *Dir)
             LARGE_INTEGER OneMs;
             OneMs.QuadPart = -10000;
             KeDelayExecutionThread(KernelMode, FALSE, &OneMs);
-            SleepMs++;
+            ReferenceSpent += KeQueryInterruptTime() - Start;
             Waited = TRUE;
         }
         NgAcquireCore(Vcb);
