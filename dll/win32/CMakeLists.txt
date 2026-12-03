@@ -332,6 +332,7 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     add_subdirectory(windows.security.authentication.onlineid)
     add_subdirectory(windows.system.profile.platformdiagnosticsandusagedatasettings)
     add_subdirectory(windows.ui)
+    add_subdirectory(windows.web)
 endif()
 
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x601)
