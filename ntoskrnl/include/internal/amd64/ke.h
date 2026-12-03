@@ -490,11 +490,13 @@ KiSetTrapContext(
     _In_ PCONTEXT Context,
     _In_ KPROCESSOR_MODE RequestorMode);
 
-// Exits to user mode, only restores the trap frame, zeroes the non-volatile registers
+// Exits to user mode at the callback dispatcher with a copy of the trap frame on top of
+// the (already switched) initial stack, zeroes the other registers; interrupts disabled
 DECLSPEC_NORETURN
 VOID
 KiUserCallbackExit(
-    _In_ PKTRAP_FRAME TrapFrame);
+    _In_ PKTRAP_FRAME TrapFrame,
+    _In_ ULONG_PTR InitialStack);
 
 DECLSPEC_NORETURN
 VOID

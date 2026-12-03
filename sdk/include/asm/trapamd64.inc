@@ -326,10 +326,31 @@ kernel_mode_entry:
 ENDM
 
 /*
+ * MakeUserRipReturnable - the user mode return address in Reg (64-bit code) becomes one that
+ * sysretq and iretq take. A context (NtSetContextThread, NtContinue, a new thread's) can hold
+ * any value there, and both instructions fault on a non-canonical one BEFORE they leave kernel
+ * mode, after swapgs (iretq on Intel and AMD, sysretq on Intel): the fault handler then runs on
+ * the user's stack (sysretq) or GS. A non-canonical address gets bits 63:47 set: an address in
+ * the kernel half, which the processor takes, and whose first fetch in user mode faults: the
+ * thread gets an access violation it can handle.
+ */
+MACRO(MakeUserRipReturnable, Reg, Scratch)
+    LOCAL RipIsCanonical
+    mov Scratch, Reg
+    sar Scratch, 47
+    inc Scratch
+    cmp Scratch, 1
+    jbe RipIsCanonical
+    mov Scratch, HEX(0FFFF800000000000)
+    or Reg, Scratch
+RipIsCanonical:
+ENDM
+
+/*
  *  ExitTrap - Restore registers and free stack space
  */
 MACRO(ExitTrap, Flags)
-    LOCAL kernel_mode_return
+    LOCAL kernel_mode_return, compat_mode_rip, user_rip_ready
 
     ASSERT_TRAP_FRAME_IRQL_VALID rbp
 
@@ -371,6 +392,18 @@ MACRO(ExitTrap, Flags)
 
     /* Load the user hardware breakpoints */
     RestoreUserDebugRegisters rbp, rax, eax
+
+    /* The return address must be one iretq takes (see MakeUserRipReturnable): in 64-bit code a
+       canonical one; compatibility mode code uses 32 bits of it (the 4 GB segment limit) */
+    mov rax, [rbp + KTRAP_FRAME_Rip]
+    cmp word ptr [rbp + KTRAP_FRAME_SegCs], (KGDT64_R3_CODE or RPL_MASK)
+    jne compat_mode_rip
+    MakeUserRipReturnable rax, rcx
+    jmp user_rip_ready
+compat_mode_rip:
+    mov eax, eax
+user_rip_ready:
+    mov [rbp + KTRAP_FRAME_Rip], rax
 
     /* Swap gs to user mode */
     swapgs

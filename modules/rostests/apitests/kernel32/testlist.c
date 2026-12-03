@@ -104,6 +104,7 @@ extern void func_OmahaExports(void);
 extern void func_DeleteTimerQueueEx(void);
 extern void func_DeriveCapabilitySidsFromName(void);
 extern void func_CallbackCompletion(void);
+extern void func_CallbackContextRead(void);
 extern void func_GetAppContainerNamedObjectPath(void);
 extern void func_CompareObjectHandles(void);
 extern void func_PrivateNamespaceSecurity(void);
@@ -229,6 +230,7 @@ extern void func_MultiByteToWideChar(void);
 extern void func_MupQueryFailure(void);
 extern void func_NamedPipeInstanceReuse(void);
 extern void func_NamedPipeListenCancel(void);
+extern void func_NonCanonicalContext(void);
 extern void func_PartialContext(void);
 extern void func_Placeholder(void);
 extern void func_PageTargetsFlag(void);
@@ -428,6 +430,7 @@ const struct test winetest_testlist[] =
     { "DeleteTimerQueueEx",          func_DeleteTimerQueueEx },
     { "DeriveCapabilitySidsFromName", func_DeriveCapabilitySidsFromName },
     { "CallbackCompletion", func_CallbackCompletion },
+    { "CallbackContextRead", func_CallbackContextRead },
     { "GetAppContainerNamedObjectPath", func_GetAppContainerNamedObjectPath },
     { "CompareObjectHandles", func_CompareObjectHandles },
     { "PrivateNamespaceSecurity", func_PrivateNamespaceSecurity },
@@ -553,6 +556,7 @@ const struct test winetest_testlist[] =
     { "MupQueryFailure",             func_MupQueryFailure },
     { "NamedPipeInstanceReuse",     func_NamedPipeInstanceReuse },
     { "NamedPipeListenCancel",      func_NamedPipeListenCancel },
+    { "NonCanonicalContext",        func_NonCanonicalContext },
     { "PartialContext",             func_PartialContext },
     { "Placeholder",                func_Placeholder },
     { "PageTargetsFlag",            func_PageTargetsFlag },

@@ -1176,8 +1176,11 @@ NoUserApcPending:
     lea rdx, [rsp + MAX_SYSCALL_PARAM_SIZE]
     RestoreUserDebugRegisters rdx, rcx, ecx
 
-    /* Prepare user mode return address (rcx) and eflags (r11) for sysret */
+    /* Prepare user mode return address (rcx) and eflags (r11) for sysret. A context write can
+       put any value into the Rip of the trap frame: make it one sysretq takes (on Intel a
+       non-canonical one faults in kernel mode, on the user stack, see MakeUserRipReturnable) */
     mov rcx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rip]
+    MakeUserRipReturnable rcx, r11
     mov r11, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_EFlags]
 
     /* Load user mode stack (It was copied to the trap frame) */

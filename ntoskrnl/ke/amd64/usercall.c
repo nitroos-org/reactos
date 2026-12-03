@@ -169,7 +169,6 @@ KiUserModeCallout(
 {
     PKTHREAD CurrentThread;
     PKTRAP_FRAME TrapFrame;
-    KTRAP_FRAME CallbackTrapFrame;
     PKIPCR Pcr;
     ULONG_PTR InitialStack;
     NTSTATUS Status;
@@ -208,28 +207,23 @@ KiUserModeCallout(
     /* Set the new callback stack */
     CurrentThread->CallbackStack = CalloutFrame;
 
-    /* Disable interrupts so we can fill the NPX State */
+    /* Disable interrupts for the stack switch. They stay disabled until the
+       callback's trap frame is in place: a context request (a special APC)
+       reads the trap frame of the thread's initial stack */
     _disable();
 
     /* Set the stack address */
     CurrentThread->InitialStack = (PVOID)InitialStack;
 
-    /* Copy the trap frame to the new location */
-    CallbackTrapFrame = *TrapFrame;
-
     /* Get PCR */
     Pcr = (PKIPCR)KeGetPcr();
 
-    /* Set user-mode dispatcher address as EIP */
+    /* Switch the kernel stack for the next kernel entry */
     Pcr->TssBase->Rsp0 = InitialStack;
     Pcr->Prcb.RspBase = InitialStack;
-    CallbackTrapFrame.Rip = (ULONG_PTR)KeUserCallbackDispatcher;
 
-    /* Bring interrupts back */
-    _enable();
-
-    /* Exit to user-mode */
-    KiUserCallbackExit(&CallbackTrapFrame);
+    /* Exit to user-mode at the dispatcher, with a copy of the trap frame on the new stack */
+    KiUserCallbackExit(TrapFrame, InitialStack);
 }
 
 VOID
@@ -423,10 +417,9 @@ NtCallbackReturn(
     CurrentThread->TrapFrame = TrapFrame;
     CurrentThread->CallbackStack = (PVOID)CalloutFrame->CallbackStack;
 
-    /* Bring interrupts back */
-    _enable();
-
-    /* Now switch back to the old stack */
+    /* Now switch back to the old stack. Interrupts stay disabled until the
+       stack is the one the initial stack and trap frame describe again:
+       KiCallbackReturn enables them with its return */
     KiCallbackReturn(CalloutFrame, CallbackStatus);
 }
 

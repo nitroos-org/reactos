@@ -98,6 +98,7 @@ list(APPEND SOURCE
     DeleteTimerQueueEx.c
     DeriveCapabilitySidsFromName.c
     CallbackCompletion.c
+    CallbackContextRead.c
     GetAppContainerNamedObjectPath.c
     CompareObjectHandles.c
     PrivateNamespaceSecurity.c
@@ -224,6 +225,7 @@ list(APPEND SOURCE
     MultiByteToWideChar.c
     MupQueryFailure.c
     NamedPipeInstanceReuse.c
+    NonCanonicalContext.c
     NamedPipeListenCancel.c
     PerformanceCounter.c
     Pipes.c
