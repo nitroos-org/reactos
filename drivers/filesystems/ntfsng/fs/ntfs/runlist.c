@@ -878,6 +878,15 @@ struct runlist_element *ntfs_mapping_pairs_decompress(const struct ntfs_volume *
 			ntfs_error(vol->sb, "VCN overflow in mapping pairs array.");
 			goto err_out;
 		}
+		/*
+		 * The end of every run must also be a byte offset: the readers
+		 * shift a run's end vcn by the cluster size bits, and a hole
+		 * (which no volume size bounds) ending past that wraps it.
+		 */
+		if (unlikely(vcn > (S64_MAX >> vol->cluster_size_bits))) {
+			ntfs_error(vol->sb, "VCN beyond the largest byte offset in mapping pairs array.");
+			goto err_out;
+		}
 
 		/*
 		 * There might be no lcn change at all, as is the case for
