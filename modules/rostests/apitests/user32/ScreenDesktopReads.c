@@ -228,6 +228,9 @@ START_TEST(ScreenDesktopReads)
      * windows on it (WS_CLIPCHILDREN), so where a window covers the screen it draws nothing, before the switch as
      * after it. What a DC could draw before, it must draw again after the switch back. Each route has a rectangle
      * of its own (what one route drew must not be what another one reads back), in a colour that is not the mark.
+     * The rectangle of the probe is the one the mark goes into after the switch back: a window that covers one part
+     * of the screen and not another (the console window of the program that runs the test covers the top left) must
+     * not make the probe pass where the mark fails. A DC that is clipped to nothing says so in the trace.
      */
     {
         HBRUSH hbrProbe = CreateSolidBrush(PROBE_COLOR);
@@ -235,11 +238,15 @@ START_TEST(ScreenDesktopReads)
 
         for (i = 0; i < 4; i++)
         {
-            RECT rcProbe = { 300 + 60 * i, 400, 340 + 60 * i, 440 };
+            RECT rcProbe = { 300 + 60 * i, 300, 340 + 60 * i, 340 };
+            RECT rcClip = { 0 };
+            int iClip = GetClipBox(held[i].hdcHeld, &rcClip);
 
             FillRect(held[i].hdcHeld, &rcProbe, hbrProbe);
             GdiFlush();
             s_bCanDraw[i] = GetPixel(hdcRead, rcProbe.left + 20, rcProbe.top + 20) == PROBE_COLOR;
+            trace("%s: clip box type %d (%ld,%ld)-(%ld,%ld), draws before the switch: %d\n",
+                  held[i].name, iClip, rcClip.left, rcClip.top, rcClip.right, rcClip.bottom, s_bCanDraw[i]);
         }
         ReleaseDC(NULL, hdcRead);
         DeleteObject(hbrProbe);
