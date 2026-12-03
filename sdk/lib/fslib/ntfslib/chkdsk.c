@@ -335,7 +335,8 @@ NtfsChkdsk(
     Refused = (FixErrors && (R.Fatal || (R.Flags & NG_CHK_REFUSED))) ? TRUE : FALSE;
 
     if (Problems == 0 && FixErrors &&
-        (R.StaleRemoved || R.Reconnected || R.ReplacedIndexBlocks || R.MovedToFound || R.DuplicatesRemoved))
+        (R.StaleRemoved || R.Reconnected || R.ReplacedIndexBlocks || R.MovedToFound || R.DuplicatesRemoved ||
+         (R.Flags & NG_CHK_CHANGED)))
     {
         NCK_OUT("Windows has made corrections to the file system.\nNo further action is required.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_CORRECTED;
