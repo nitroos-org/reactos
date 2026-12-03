@@ -1350,6 +1350,9 @@ exit_with_err:
                (uint64)Vcb->LVid->numOfPartitions * 2 * sizeof(uint32) +
                (uint64)Vcb->LVid->lengthOfImpUse > len) {
             UDFPrint(("UDF: bad LVID lengths\n"));
+            // the descriptor is dropped and the volume is not written
+            Vcb->VCBFlags |= UDF_VCB_FLAGS_VOLUME_READ_ONLY;
+            Vcb->UserFSFlags |= UDF_USER_FS_FLAGS_MEDIA_DEFECT_RO;
             Vcb->LVid = NULL;
             RC = STATUS_DISK_CORRUPT_ERROR;
             goto exit_with_err;
@@ -1620,6 +1623,25 @@ UDFLoadBogusLogicalVol(
 } // end UDFLoadBogusLogicalVol()
 
 /*
+    This routine returns the partition length as recorded in its partition
+    descriptor (PartitionLen is limited to the medium).
+ */
+static
+uint32
+UDFPartLenRecorded(
+    IN PVCB Vcb,
+    IN uint32 PartNum
+    )
+{
+    uint32 i;
+    for(i=PartNum; i<Vcb->PartitionMaps; i++) {
+        if(Vcb->Partitions[i].PartitionNum == PartNum)
+            return Vcb->Partitions[i].PartitionLenRecorded;
+    }
+    return 0;
+} // end UDFPartLenRecorded()
+
+/*
     This routine adds given Bitmap to existing one
  */
 OSSTATUS
@@ -1653,7 +1675,7 @@ UDFAddXSpaceBitmap(
         // a bitmap holds one bit per logical block of the partition after
         // its descriptor: the extent is not longer than that (plus a block)
         if(Length < sizeof(SPACE_BITMAP_DESC) ||
-           Length > sizeof(SPACE_BITMAP_DESC) + ((UDFPartLen(Vcb, PartNum) + 7) >> 3) + Vcb->LBlockSize) {
+           Length > sizeof(SPACE_BITMAP_DESC) + (((uint64)UDFPartLenRecorded(Vcb, PartNum) + 7) >> 3) + Vcb->LBlockSize) {
             UDFPrint(("UDFAddXSpaceBitmap: bad bitmap length %x\n", Length));
             return STATUS_DISK_CORRUPT_ERROR;
         }
@@ -1680,9 +1702,10 @@ err_addxsbm_1:
         UDFRegisterFsStructure(Vcb, lba, Length);
         lim2 = ((PSPACE_BITMAP_DESC)tmp)->numOfBits;
         // the bits lie in the bytes read and describe the partition only
+        // (as recorded; marking stops at the end of the in-memory bitmap)
         if(ReadBytes != Length ||
            lim2 > (Length - sizeof(SPACE_BITMAP_DESC)) * 8 ||
-           lim2 > UDFPartLen(Vcb, PartNum)) {
+           lim2 > UDFPartLenRecorded(Vcb, PartNum)) {
             UDFPrint(("UDFAddXSpaceBitmap: bad numOfBits %x\n", lim2));
             status = STATUS_DISK_CORRUPT_ERROR;
             goto err_addxsbm_1;
@@ -1767,7 +1790,7 @@ UDFVerifyXSpaceBitmap(
     if(!flags /*|| flags == EXTENT_NOT_RECORDED_ALLOCATED*/) {
         // the same bound as in UDFAddXSpaceBitmap()
         if(Length < sizeof(SPACE_BITMAP_DESC) ||
-           Length > sizeof(SPACE_BITMAP_DESC) + ((UDFPartLen(Vcb, PartNum) + 7) >> 3) + Vcb->LBlockSize) {
+           Length > sizeof(SPACE_BITMAP_DESC) + (((uint64)UDFPartLenRecorded(Vcb, PartNum) + 7) >> 3) + Vcb->LBlockSize) {
             UDFPrint((" UDFVerifyXSpaceBitmap: bad bitmap length %x\n", Length));
             return STATUS_DISK_CORRUPT_ERROR;
         }
@@ -2122,6 +2145,7 @@ UDFLoadPartDesc(
                 return STATUS_DISK_CORRUPT_ERROR;
             }
             Vcb->Partitions[i].PartitionRoot = p->partitionStartingLocation + Vcb->FirstLBA;
+            Vcb->Partitions[i].PartitionLenRecorded = p->partitionLength;
             Vcb->Partitions[i].PartitionLen = (uint32)min((uint64)p->partitionLength,
                 ((uint64)Vcb->LastPossibleLBA - Vcb->Partitions[i].PartitionRoot + 1) >> Vcb->LB2B_Bits);
             Vcb->Partitions[i].UspaceBitmap = 0xFFFFFFFF;

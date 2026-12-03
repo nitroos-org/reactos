@@ -91,6 +91,7 @@ typedef struct _UDFPartMap
     uint16  PartitionType;
     uint16  PartitionNum;
     uint16  VolumeSeqNum;
+    uint32  PartitionLenRecorded; // as recorded (PartitionLen is limited to the medium)
 } UDFPartMap, *PUDFPartMap;
 
 
