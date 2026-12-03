@@ -3409,6 +3409,20 @@ static void ngf_alists(struct ngf *f)
 				f->al_lost = true;
 			continue;
 		}
+		if (!bad && k < 0) {
+			/*
+			 * The list matches its records, and an attribute's extents do not match its allocation in a way no repair
+			 * covers (past the size of anything but an index allocation, a gap, short in an attribute that is not an
+			 * index allocation): reported, nothing written; the core stays away from it (badal).
+			 */
+			ngf_fatal(f, "record %llu: an attribute's extents do not match its allocation (not an index allocation cut short "
+				  "or mapped past its size): not repaired", no);
+			if (ngf_grow((void **)&f->badal, &f->maxbadal, f->nbadal, sizeof(u64), NGF_MAX_STALE))
+				f->badal[f->nbadal++] = no;
+			else
+				f->al_lost = true;
+			continue;
+		}
 		if (bad)
 			ngf_fatal(f, "record %llu: its attribute list does not match its records", no);
 		else
