@@ -383,6 +383,25 @@ PNG_FCB NgFindFcb(PNG_VCB Vcb, ULONGLONG MftNo)
     return Found;
 }
 
+/*
+ * TRUE when a named-stream FCB of record MftNo other than Self has an open handle that does not share delete (caller holds
+ * FcbListLock).  Deleting the file deletes its streams: Windows refuses an open of the file that asks DELETE (for a delete on
+ * close or a disposition) with a sharing violation while a handle of one of its named streams was opened without
+ * FILE_SHARE_DELETE, and accepts it when every such handle shares delete (measured on the reference).
+ */
+static BOOLEAN NgStreamsDenyDeleteLocked(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self)
+{
+    PLIST_ENTRY Entry, Head = NgFcbBucket(Vcb, MftNo);
+    for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
+    {
+        PNG_FCB F = CONTAINING_RECORD(Entry, NG_FCB, HashLinks);
+        if (F != Self && F->MftNo == MftNo && F->Stream.Length && F->OpenHandles &&
+            F->ShareAccess.SharedDelete < F->ShareAccess.OpenCount)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 /* TRUE when a named-stream FCB of record MftNo other than Self has a handle or a create in progress. */
 static BOOLEAN NgStreamsInUseLocked(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self)
 {
@@ -1862,6 +1881,10 @@ walked:
         if (NT_SUCCESS(Status) && Fcb->OpenHandles && Added)
             Status = IoCheckShareAccess(Effective | Added, Stack->Parameters.Create.ShareAccess, FileObject,
                                         &Fcb->ShareAccess, FALSE);
+        /* An open of the file for DELETE: every open handle of its named streams must share delete (NgStreamsDenyDeleteLocked) */
+        if (NT_SUCCESS(Status) && !Fcb->Stream.Length && ((Effective | Added) & DELETE) &&
+            NgStreamsDenyDeleteLocked(Vcb, Fcb->MftNo, Fcb))
+            Status = STATUS_SHARING_VIOLATION;
         if (NT_SUCCESS(Status))
         {
             if (Fcb->OpenHandles)
