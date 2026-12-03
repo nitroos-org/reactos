@@ -32,6 +32,7 @@
 #define CLASS_OBJECT L"Windows.Data.Json.JsonObject"
 #define CLASS_ARRAY L"Windows.Data.Json.JsonArray"
 #define CLASS_VALUE L"Windows.Data.Json.JsonValue"
+#define CLASS_ERROR L"Windows.Data.Json.JsonError"
 
 static BOOL Inited;
 static BOOL Available;
@@ -64,6 +65,29 @@ static WCHAR *dup_text(HSTRING str, UINT32 *plen)
     return copy;
 }
 
+static IJsonObjectStatics *ObjectStatics;
+static IJsonArrayStatics *ArrayStatics;
+static IJsonValueStatics2 *Statics2;
+static IJsonErrorStatics2 *ErrorStatics;
+
+static void *class_statics(const WCHAR *cls, REFIID iid)
+{
+    IActivationFactory *factory = NULL;
+    void *statics = NULL;
+    HSTRING name = mkstrz(cls);
+    HRESULT hr = RoGetActivationFactory(name, &IID_IActivationFactory, (void **)&factory);
+
+    WindowsDeleteString(name);
+    ok(hr == S_OK, "%ls: RoGetActivationFactory returned %lx\n", cls, hr);
+    if (factory)
+    {
+        hr = IActivationFactory_QueryInterface(factory, iid, &statics);
+        ok(hr == S_OK, "%ls: QueryInterface of the statics returned %lx\n", cls, hr);
+        IActivationFactory_Release(factory);
+    }
+    return statics;
+}
+
 static BOOL Init(void)
 {
     HSTRING cls;
@@ -90,6 +114,14 @@ static BOOL Init(void)
     IActivationFactory_Release(factory);
     ok(hr == S_OK, "QueryInterface(IJsonValueStatics) returned %lx\n", hr);
     Available = hr == S_OK;
+    if (Available)
+    {
+        ObjectStatics = class_statics(CLASS_OBJECT, &IID_IJsonObjectStatics);
+        ArrayStatics = class_statics(CLASS_ARRAY, &IID_IJsonArrayStatics);
+        Statics2 = class_statics(CLASS_VALUE, &IID_IJsonValueStatics2);
+        ErrorStatics = class_statics(CLASS_ERROR, &IID_IJsonErrorStatics2);
+        Available = ObjectStatics && ArrayStatics && Statics2 && ErrorStatics;
+    }
     return Available;
 }
 
@@ -210,7 +242,7 @@ static void expect_text(IJsonValue *value, const WCHAR *expected, int line)
 
 START_TEST(Activation)
 {
-    static const WCHAR *classes[] = { CLASS_OBJECT, CLASS_ARRAY, CLASS_VALUE };
+    static const WCHAR *classes[] = { CLASS_OBJECT, CLASS_ARRAY, CLASS_VALUE, CLASS_ERROR };
     IInspectable *inspectable;
     IActivationFactory *factory;
     IJsonObject *object;
@@ -268,7 +300,7 @@ START_TEST(Activation)
     ok(hr == S_OK, "RoActivateInstance(JsonObject) returned %lx\n", hr);
     if (hr == S_OK)
     {
-        static const IID *object_iids[] = { &IID_IJsonObject, &IID_IJsonValue, &IID_IMap_HSTRING_IJsonValue,
+        static const IID *object_iids[] = { &IID_IJsonObject, &IID_IJsonValue, &IID_IJsonObjectWithDefaultValues, &IID_IMap_HSTRING_IJsonValue,
                                             &IID_IIterable_IKeyValuePair_HSTRING_IJsonValue, &IID_IStringable,
                                             &IID_IAgileObject, &IID_IInspectable, &IID_IUnknown };
         for (i = 0; i < ARRAYSIZE(object_iids); i++)
@@ -295,7 +327,7 @@ START_TEST(Activation)
         iids = NULL;
         count = 0;
         hr = IInspectable_GetIids(inspectable, &count, &iids);
-        ok(hr == S_OK && count == 5 && iids, "JsonObject GetIids returned %lx, %lu\n", hr, count);
+        ok(hr == S_OK && count == 6 && iids, "JsonObject GetIids returned %lx, %lu\n", hr, count);
         CoTaskMemFree(iids);
         trust = 99;
         hr = IInspectable_GetTrustLevel(inspectable, &trust);
@@ -1527,6 +1559,53 @@ static UINT32 next_random(void)
     return Rng;
 }
 
+/* JsonObject.Parse/TryParse and JsonArray.Parse/TryParse agree with JsonValue.Parse: they accept exactly the documents
+ * of their own type, and refuse every other one with the same codes */
+static void check_typed_parse(HSTRING str, HRESULT value_hr, IJsonValue *value, UINT32 round)
+{
+    IJsonObjectStatics *ostat = ObjectStatics;
+    IJsonArrayStatics *astat = ArrayStatics;
+    JsonValueType type = JsonValueType_Null;
+    IJsonObject *object = NULL;
+    IJsonArray *array = NULL;
+    boolean ok_flag = 3;
+    HRESULT hr;
+
+    if (SUCCEEDED(value_hr))
+        IJsonValue_get_ValueType(value, &type);
+
+    hr = IJsonObjectStatics_Parse(ostat, str, &object);
+    if (SUCCEEDED(value_hr) && type == JsonValueType_Object)
+        ok(hr == S_OK && object, "round %lu: JsonObject.Parse returned %lx\n", round, hr);
+    else
+        ok(hr == (SUCCEEDED(value_hr) ? WEB_E_INVALID_JSON_STRING : value_hr) && !object, "round %lu: JsonObject.Parse returned %lx, value parse %lx\n", round, hr, value_hr);
+    if (object)
+        IJsonObject_Release(object);
+
+    object = NULL;
+    hr = IJsonObjectStatics_TryParse(ostat, str, &object, &ok_flag);
+    ok(hr == S_OK && (ok_flag == (SUCCEEDED(value_hr) && type == JsonValueType_Object)) && (!!object == !!ok_flag),
+       "round %lu: JsonObject.TryParse %lx %d %p\n", round, hr, ok_flag, object);
+    if (object)
+        IJsonObject_Release(object);
+
+    hr = IJsonArrayStatics_Parse(astat, str, &array);
+    if (SUCCEEDED(value_hr) && type == JsonValueType_Array)
+        ok(hr == S_OK && array, "round %lu: JsonArray.Parse returned %lx\n", round, hr);
+    else
+        ok(hr == (SUCCEEDED(value_hr) ? WEB_E_INVALID_JSON_STRING : value_hr) && !array, "round %lu: JsonArray.Parse returned %lx, value parse %lx\n", round, hr, value_hr);
+    if (array)
+        IJsonArray_Release(array);
+
+    array = NULL;
+    ok_flag = 3;
+    hr = IJsonArrayStatics_TryParse(astat, str, &array, &ok_flag);
+    ok(hr == S_OK && (ok_flag == (SUCCEEDED(value_hr) && type == JsonValueType_Array)) && (!!array == !!ok_flag),
+       "round %lu: JsonArray.TryParse %lx %d %p\n", round, hr, ok_flag, array);
+    if (array)
+        IJsonArray_Release(array);
+}
+
 START_TEST(Mutation)
 {
     static const WCHAR pieces[] = L"[]{},:\"\\/ \t\r\n-+.eE0123456789abcdefnulltruefalse\u00e9";
@@ -1591,6 +1670,7 @@ START_TEST(Mutation)
 
         str = mkstr(buffer, len);
         hr = IJsonValueStatics_Parse(Statics, str, &value);
+        check_typed_parse(str, hr, value, round);
         if (SUCCEEDED(hr))
         {
             accepted++;
@@ -1633,4 +1713,272 @@ START_TEST(Mutation)
 
     trace("mutation rounds %u: %u accepted, %u rejected\n", rounds, accepted, rejected);
     ok(accepted > 100 && rejected > 100, "the mutations are not mixed enough: %u accepted, %u rejected\n", accepted, rejected);
+}
+
+START_TEST(NewInterfaces)
+{
+    IJsonObject *object = NULL, *dflt_object = NULL;
+    IJsonArray *array = NULL;
+    IJsonValue *value = NULL, *null_value = NULL;
+    boolean flag;
+    HSTRING str, out;
+    HRESULT hr;
+    UINT32 i;
+
+    REQUIRE_CLASSES();
+
+    /* JsonObject.Parse / TryParse */
+    str = mkstrz(L" {\"a\":[1,2],\"b\":{\"c\":true}} ");
+    hr = IJsonObjectStatics_Parse(ObjectStatics, str, &object);
+    ok(hr == S_OK && object, "JsonObject.Parse returned %lx\n", hr);
+    if (object)
+    {
+        IJsonValue *as_value = NULL;
+        IJsonObject_QueryInterface(object, &IID_IJsonValue, (void **)&as_value);
+        expect_text(as_value, L"{\"a\":[1,2],\"b\":{\"c\":true}}", __LINE__);
+        IJsonValue_Release(as_value);
+        IJsonObject_Release(object);
+    }
+    hr = IJsonObjectStatics_Parse(ObjectStatics, str, NULL);
+    ok(hr == E_POINTER, "JsonObject.Parse(NULL result) returned %lx\n", hr);
+    hr = IJsonObjectStatics_Parse(ObjectStatics, NULL, &object);
+    ok(hr == WEB_E_INVALID_JSON_STRING && !object, "JsonObject.Parse(NULL) returned %lx\n", hr);
+    WindowsDeleteString(str);
+
+    /* a document of another type is not a JsonObject, and not a JsonArray */
+    str = mkstrz(L"[1]");
+    hr = IJsonObjectStatics_Parse(ObjectStatics, str, &object);
+    ok(hr == WEB_E_INVALID_JSON_STRING && !object, "JsonObject.Parse of an array returned %lx\n", hr);
+    flag = TRUE;
+    hr = IJsonObjectStatics_TryParse(ObjectStatics, str, &object, &flag);
+    ok(hr == S_OK && !flag && !object, "JsonObject.TryParse of an array returned %lx %d\n", hr, flag);
+    hr = IJsonArrayStatics_Parse(ArrayStatics, str, &array);
+    ok(hr == S_OK && array, "JsonArray.Parse returned %lx\n", hr);
+    if (array)
+    {
+        double d = 0;
+        hr = IJsonArray_GetNumberAt(array, 0, &d);
+        ok(hr == S_OK && d == 1.0, "GetNumberAt %lx\n", hr);
+        IJsonArray_Release(array);
+    }
+    WindowsDeleteString(str);
+    str = mkstrz(L"{}");
+    hr = IJsonArrayStatics_Parse(ArrayStatics, str, &array);
+    ok(hr == WEB_E_INVALID_JSON_STRING && !array, "JsonArray.Parse of an object returned %lx\n", hr);
+    flag = TRUE;
+    hr = IJsonArrayStatics_TryParse(ArrayStatics, str, &array, &flag);
+    ok(hr == S_OK && !flag && !array, "JsonArray.TryParse of an object returned %lx %d\n", hr, flag);
+    hr = IJsonObjectStatics_TryParse(ObjectStatics, str, &object, &flag);
+    ok(hr == S_OK && flag && object, "JsonObject.TryParse of {} returned %lx %d\n", hr, flag);
+    if (object)
+        IJsonObject_Release(object);
+    hr = IJsonObjectStatics_TryParse(ObjectStatics, str, NULL, &flag);
+    ok(hr == E_POINTER, "TryParse(NULL result) returned %lx\n", hr);
+    hr = IJsonArrayStatics_TryParse(ArrayStatics, str, &array, NULL);
+    ok(hr == E_POINTER, "TryParse(NULL succeeded) returned %lx\n", hr);
+    hr = IJsonArrayStatics_Parse(ArrayStatics, str, NULL);
+    ok(hr == E_POINTER, "JsonArray.Parse(NULL result) returned %lx\n", hr);
+    WindowsDeleteString(str);
+
+    /* every malformed document fails through the typed statics with the code of JsonValue.Parse */
+    for (i = 0; i < ARRAYSIZE(Malformed); i++)
+    {
+        IJsonObject *o = (IJsonObject *)(ULONG_PTR)1;
+        IJsonArray *a = (IJsonArray *)(ULONG_PTR)1;
+
+        str = mkstrz(Malformed[i].input);
+        hr = IJsonObjectStatics_Parse(ObjectStatics, str, &o);
+        ok(hr == Malformed[i].hr && !o, "row %lu '%ls': JsonObject.Parse returned %lx\n", i, Malformed[i].input, hr);
+        hr = IJsonArrayStatics_Parse(ArrayStatics, str, &a);
+        ok(hr == Malformed[i].hr && !a, "row %lu '%ls': JsonArray.Parse returned %lx\n", i, Malformed[i].input, hr);
+        flag = TRUE;
+        hr = IJsonObjectStatics_TryParse(ObjectStatics, str, &o, &flag);
+        ok(hr == S_OK && !flag && !o, "row %lu: JsonObject.TryParse %lx\n", i, hr);
+        hr = IJsonArrayStatics_TryParse(ArrayStatics, str, &a, &flag);
+        ok(hr == S_OK && !flag && !a, "row %lu: JsonArray.TryParse %lx\n", i, hr);
+        WindowsDeleteString(str);
+    }
+
+    /* JsonValue.CreateNullValue */
+    hr = IJsonValueStatics2_CreateNullValue(Statics2, NULL);
+    ok(hr == E_POINTER, "CreateNullValue(NULL) returned %lx\n", hr);
+    hr = IJsonValueStatics2_CreateNullValue(Statics2, &null_value);
+    ok(hr == S_OK && null_value, "CreateNullValue returned %lx\n", hr);
+    if (null_value)
+    {
+        JsonValueType type = 99;
+        hr = IJsonValue_get_ValueType(null_value, &type);
+        ok(hr == S_OK && type == JsonValueType_Null, "ValueType %lx %d\n", hr, type);
+        expect_text(null_value, L"null", __LINE__);
+    }
+
+    /* the default-value getters of JsonObject */
+    hr = parse(L"{\"s\":\"text\",\"n\":3.5,\"b\":true,\"o\":{\"x\":1},\"a\":[7],\"z\":null}", &value);
+    ok(hr == S_OK, "Parse returned %lx\n", hr);
+    if (value)
+    {
+        IJsonObjectWithDefaultValues *dv = NULL;
+        IJsonObject *top = object_of(value);
+
+        hr = IJsonObject_QueryInterface(top, &IID_IJsonObjectWithDefaultValues, (void **)&dv);
+        ok(hr == S_OK && dv, "QueryInterface(IJsonObjectWithDefaultValues) returned %lx\n", hr);
+        dflt_object = new_object();
+        array = new_array();
+        if (dv)
+        {
+            HSTRING name, dstr = mkstrz(L"fallback");
+            IJsonValue *got = NULL;
+            double d = 0;
+            boolean b = 3;
+            IJsonObject *go = NULL;
+            IJsonArray *ga = NULL;
+
+            /* present: the member, whatever the default */
+            name = mkstrz(L"s");
+            out = NULL;
+            hr = IJsonObjectWithDefaultValues_GetNamedStringOrDefault(dv, name, dstr, &out);
+            ok(hr == S_OK && out && !wcscmp(WindowsGetStringRawBuffer(out, NULL), L"text"), "GetNamedStringOrDefault %lx\n", hr);
+            WindowsDeleteString(out);
+            hr = IJsonObjectWithDefaultValues_GetNamedNumberOrDefault(dv, name, 9.0, &d);
+            ok(hr == E_ILLEGAL_METHOD_CALL, "GetNamedNumberOrDefault of a string member returned %lx\n", hr);
+            hr = IJsonObjectWithDefaultValues_GetNamedValueOrDefault(dv, name, null_value, &got);
+            ok(hr == S_OK && got && got != null_value, "GetNamedValueOrDefault of a member %lx\n", hr);
+            if (got)
+                IJsonValue_Release(got);
+            WindowsDeleteString(name);
+
+            name = mkstrz(L"n");
+            hr = IJsonObjectWithDefaultValues_GetNamedNumberOrDefault(dv, name, 9.0, &d);
+            ok(hr == S_OK && d == 3.5, "GetNamedNumberOrDefault %lx %f\n", hr, d);
+            WindowsDeleteString(name);
+            name = mkstrz(L"b");
+            hr = IJsonObjectWithDefaultValues_GetNamedBooleanOrDefault(dv, name, FALSE, &b);
+            ok(hr == S_OK && b == TRUE, "GetNamedBooleanOrDefault %lx %d\n", hr, b);
+            WindowsDeleteString(name);
+            name = mkstrz(L"o");
+            hr = IJsonObjectWithDefaultValues_GetNamedObjectOrDefault(dv, name, dflt_object, &go);
+            ok(hr == S_OK && go && go != dflt_object, "GetNamedObjectOrDefault %lx\n", hr);
+            if (go)
+                IJsonObject_Release(go);
+            WindowsDeleteString(name);
+            name = mkstrz(L"a");
+            hr = IJsonObjectWithDefaultValues_GetNamedArrayOrDefault(dv, name, array, &ga);
+            ok(hr == S_OK && ga && ga != array, "GetNamedArrayOrDefault %lx\n", hr);
+            if (ga)
+                IJsonArray_Release(ga);
+            WindowsDeleteString(name);
+
+            /* missing: the default, a reference to the very same object */
+            name = mkstrz(L"missing");
+            out = NULL;
+            hr = IJsonObjectWithDefaultValues_GetNamedStringOrDefault(dv, name, dstr, &out);
+            ok(hr == S_OK && out && !wcscmp(WindowsGetStringRawBuffer(out, NULL), L"fallback"), "default string %lx\n", hr);
+            WindowsDeleteString(out);
+            out = (HSTRING)(ULONG_PTR)1;
+            hr = IJsonObjectWithDefaultValues_GetNamedStringOrDefault(dv, name, NULL, &out);
+            ok(hr == S_OK && !out, "NULL default string %lx %p\n", hr, out);
+            hr = IJsonObjectWithDefaultValues_GetNamedNumberOrDefault(dv, name, 9.0, &d);
+            ok(hr == S_OK && d == 9.0, "default number %lx %f\n", hr, d);
+            hr = IJsonObjectWithDefaultValues_GetNamedBooleanOrDefault(dv, name, TRUE, &b);
+            ok(hr == S_OK && b == TRUE, "default boolean %lx %d\n", hr, b);
+            go = NULL;
+            hr = IJsonObjectWithDefaultValues_GetNamedObjectOrDefault(dv, name, dflt_object, &go);
+            ok(hr == S_OK && go == dflt_object, "default object %lx %p\n", hr, go);
+            if (go)
+                IJsonObject_Release(go);
+            ga = NULL;
+            hr = IJsonObjectWithDefaultValues_GetNamedArrayOrDefault(dv, name, array, &ga);
+            ok(hr == S_OK && ga == array, "default array %lx %p\n", hr, ga);
+            if (ga)
+                IJsonArray_Release(ga);
+            got = NULL;
+            hr = IJsonObjectWithDefaultValues_GetNamedValueOrDefault(dv, name, null_value, &got);
+            ok(hr == S_OK && got == null_value, "default value %lx %p\n", hr, got);
+            if (got)
+                IJsonValue_Release(got);
+            hr = IJsonObjectWithDefaultValues_GetNamedValueOrDefault(dv, name, null_value, NULL);
+            ok(hr == E_POINTER, "NULL result returned %lx\n", hr);
+            WindowsDeleteString(name);
+
+            /* a member of another type is an error, not the default */
+            name = mkstrz(L"a");
+            go = NULL;
+            hr = IJsonObjectWithDefaultValues_GetNamedObjectOrDefault(dv, name, dflt_object, &go);
+            ok(hr == E_ILLEGAL_METHOD_CALL && !go, "array member as object returned %lx\n", hr);
+            WindowsDeleteString(name);
+            name = mkstrz(L"z");
+            hr = IJsonObjectWithDefaultValues_GetNamedBooleanOrDefault(dv, name, TRUE, &b);
+            ok(hr == E_ILLEGAL_METHOD_CALL, "null member as boolean returned %lx\n", hr);
+            WindowsDeleteString(name);
+            WindowsDeleteString(dstr);
+            IJsonObjectWithDefaultValues_Release(dv);
+        }
+        IJsonObject_Release(top);
+        IJsonValue_Release(value);
+    }
+    if (dflt_object)
+        IJsonObject_Release(dflt_object);
+    if (array)
+        IJsonArray_Release(array);
+    if (null_value)
+        IJsonValue_Release(null_value);
+
+    /* JsonError.GetJsonStatus */
+    {
+        static const struct { HRESULT hr; JsonErrorStatus status; } rows[] =
+        {
+            { WEB_E_INVALID_JSON_STRING, JsonErrorStatus_InvalidJsonString },
+            { WEB_E_INVALID_JSON_NUMBER, JsonErrorStatus_InvalidJsonNumber },
+            { WEB_E_JSON_VALUE_NOT_FOUND, JsonErrorStatus_JsonValueNotFound },
+            { S_OK, JsonErrorStatus_Unknown },
+            { E_FAIL, JsonErrorStatus_Unknown },
+            { E_ILLEGAL_METHOD_CALL, JsonErrorStatus_Unknown },
+            { E_BOUNDS, JsonErrorStatus_Unknown },
+            { (HRESULT)0x83750006, JsonErrorStatus_Unknown },
+            { (HRESULT)0x8375000a, JsonErrorStatus_Unknown },
+        };
+        JsonErrorStatus status;
+        IActivationFactory *factory = NULL;
+        IInspectable *inspectable = (IInspectable *)(ULONG_PTR)1;
+
+        for (i = 0; i < ARRAYSIZE(rows); i++)
+        {
+            status = 99;
+            hr = IJsonErrorStatics2_GetJsonStatus(ErrorStatics, rows[i].hr, &status);
+            ok(hr == S_OK && status == rows[i].status, "GetJsonStatus(%lx) returned %lx, %d\n", rows[i].hr, hr, status);
+        }
+        hr = IJsonErrorStatics2_GetJsonStatus(ErrorStatics, WEB_E_INVALID_JSON_STRING, NULL);
+        ok(hr == E_POINTER, "GetJsonStatus(NULL) returned %lx\n", hr);
+        ok(JsonErrorStatus_Unknown == 0 && JsonErrorStatus_InvalidJsonString == 1 && JsonErrorStatus_InvalidJsonNumber == 2 &&
+           JsonErrorStatus_JsonValueNotFound == 3 && JsonErrorStatus_ImplementationLimit == 4, "documented values\n");
+
+        /* the errors this DLL returns map to their members */
+        hr = parse(L"[1,", &value);
+        status = 99;
+        IJsonErrorStatics2_GetJsonStatus(ErrorStatics, hr, &status);
+        ok(status == JsonErrorStatus_InvalidJsonString, "status of a bad string %d\n", status);
+        hr = parse(L"1e999", &value);
+        IJsonErrorStatics2_GetJsonStatus(ErrorStatics, hr, &status);
+        ok(status == JsonErrorStatus_InvalidJsonNumber, "status of a bad number %d\n", status);
+        object = new_object();
+        if (object)
+        {
+            HSTRING name = mkstrz(L"none");
+            double d;
+            hr = IJsonObject_GetNamedNumber(object, name, &d);
+            IJsonErrorStatics2_GetJsonStatus(ErrorStatics, hr, &status);
+            ok(status == JsonErrorStatus_JsonValueNotFound, "status of a missing value %d\n", status);
+            WindowsDeleteString(name);
+            IJsonObject_Release(object);
+        }
+
+        /* a static class has no instance */
+        {
+            HSTRING cls = mkstrz(CLASS_ERROR);
+            hr = RoActivateInstance(cls, &inspectable);
+            WindowsDeleteString(cls);
+            ok(FAILED(hr), "RoActivateInstance(JsonError) returned %lx\n", hr);
+            (void)factory;
+        }
+    }
 }
