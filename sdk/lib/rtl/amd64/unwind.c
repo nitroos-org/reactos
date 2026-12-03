@@ -1585,6 +1585,31 @@ RtlGetCallersAddress(
     return;
 }
 
+/* Whether a function's own unwind data has a machine frame (UWOP_PUSH_MACHFRAME): only the entries and exits that
+   run on a trap frame have one. It is the first operation of their prolog (offset 0), so it applies wherever the
+   function stopped */
+static
+BOOLEAN
+RtlpHasMachineFrame(
+    _In_ ULONG64 ImageBase,
+    _In_ PRUNTIME_FUNCTION FunctionEntry)
+{
+    PUNWIND_INFO UnwindInfo;
+    ULONG i;
+
+    if (FunctionEntry->UnwindData & RUNTIME_FUNCTION_INDIRECT)
+        return FALSE;
+
+    UnwindInfo = RVA(ImageBase, FunctionEntry->UnwindData);
+    for (i = 0; i < UnwindInfo->CountOfCodes; i += UnwindOpSlots(UnwindInfo->UnwindCode[i]))
+    {
+        if (UnwindInfo->UnwindCode[i].UnwindOp == UWOP_PUSH_MACHFRAME)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
 /* The walk of a context request (a special APC that runs on the thread's own stack) up to the thread's trap frame.
    It is right only if every function on the way has unwind data for the instruction it was stopped at. A function
    stopped where its unwind data does not describe the stack takes the wrong slots for its return address and its
@@ -1617,7 +1642,7 @@ RtlpCaptureNonVolatileContextPointers(
     /* Capture the current context */
     RtlCaptureContext(&Context);
 
-    do
+    for (;;)
     {
         /* Every step reads the stack at rsp and above, and goes up the stack (callers and interrupted
            kernel code lie above): a walk that left the stack or turned back is not the thread's */
@@ -1643,11 +1668,22 @@ RtlpCaptureNonVolatileContextPointers(
                              &EstablisherFrame,
                              NonvolatileContextPointers);
 
-            /* No check of EstablisherFrame here: a thread stopped by an interrupt
-               in an epilog after it popped its frame register (on the ret of a
-               GCC frame function) gets the frame register's restored value, the
-               caller's, which can be anything, also 0. The walk does not use it;
-               the last frame's is checked below */
+            /* The walk ends at the frame that holds the trap frame: the function with the machine frame
+               (the system call entry, the trap and interrupt entries, the exits that run on the trap frame)
+               whose frame starts at the target frame or above it. Unwinding it loads the trap frame's Rip and
+               Rsp, and those are whatever the thread's context was set to: a kernel half Rip and an Rsp on
+               the kernel stack are accepted from user mode. The walk must not take a step from them (a step
+               reads the stack where the chosen function's unwind data says, which can be above the end of
+               the stack, or at the restored user Rbp), so it does not look at them before it stops.
+               A kernel mode interrupt frame on the way lies below the target frame. The establisher frame of
+               any other step is not used to stop: a thread stopped by an interrupt in an epilog after it
+               popped its frame register (on the ret of a GCC frame function) gets the frame register's
+               restored value, the caller's, which can be anything (the user's Rbp in a system call) */
+            if (((EstablisherFrame >= TargetFrame) || (PreviousRsp >= TargetFrame)) &&
+                RtlpHasMachineFrame(ImageBase, FunctionEntry))
+            {
+                break;
+            }
         }
         else
         {
@@ -1655,11 +1691,16 @@ RtlpCaptureNonVolatileContextPointers(
             Context.Rsp += 8;
         }
 
-        /* Continue until we reach user mode */
-    } while ((LONG64)Context.Rip < 0);
+        /* User mode reached before the trap frame: the walk is not the thread's */
+        if ((LONG64)Context.Rip >= 0)
+        {
+            RtlZeroMemory(NonvolatileContextPointers, sizeof(*NonvolatileContextPointers));
+            return FALSE;
+        }
+    }
 
     /* The walk must have ended at the trap frame */
-    if ((EstablisherFrame < TargetFrame) || (Context.Rip != TrapRip) || (Context.Rsp != TrapRsp))
+    if ((Context.Rip != TrapRip) || (Context.Rsp != TrapRsp))
     {
         RtlZeroMemory(NonvolatileContextPointers, sizeof(*NonvolatileContextPointers));
         return FALSE;
