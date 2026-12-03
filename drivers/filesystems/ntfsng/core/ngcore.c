@@ -224,7 +224,7 @@ static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, s
 		 * lookup reads whose bit is clear is marked before the volume goes read-write whatever ended the last session, as
 		 * unmarked records and clusters are: the next index allocation would hand it out again over its entries.
 		 */
-		if (NGC_FSCK_REPAIRABLE(r) && (v->may_repair || r->unmarked_iblocks || r->empty_leaves)) {
+		if (NGC_FSCK_REPAIRABLE(r) && (v->may_repair || r->unmarked_iblocks || r->empty_leaves || r->past_bits)) {
 			/*
 			 * Only names that do not match the records (an entry naming a record not in use, in use for another
 			 * file, or without such a name; a record in use that no entry names): a cut inside an in-place pass
@@ -5972,7 +5972,8 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 				if (!err)
 					err = ngc_rehome(v, r);
 				if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
-				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts || r->cut_pasts) {
+				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts || r->cut_pasts ||
+				    r->cleared_bits) {
 					int e;
 					v->stale_removed += r->dropped_entries;
 					v->reconnected += r->reconnected;
@@ -6020,7 +6021,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	/* What a repair found in use but free in its bitmap (only a repair counts it apart from the errors) is a problem it corrected. */
 	/* Duplicate names are reported with the problems that are not damage (chkdsk /F removes them). */
 	out->leaks = r->leaks + r->unmarked_records + (r->unmarked_clusters ? 1 : 0) + r->dup_entries + r->unreach_entries +
-		     r->unmarked_iblocks + r->empty_leaves;
+		     r->unmarked_iblocks + r->empty_leaves + r->past_bits;
 	out->leaked_records = r->leaked_records;
 	out->fixed_records = r->fixed_records;
 	out->dirs_skipped = r->dirs_skipped;
@@ -6146,7 +6147,8 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		rehomed += r->nhomeless;
 		dups += r->dropped_dups;
 		if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
-		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts || r->cut_pasts) {
+		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts || r->cut_pasts ||
+		    r->cleared_bits) {
 			/* Additions (and the removals of a complete run) are committed even when a later step failed. */
 			int e = ngc_commit(v);
 			if (!err)

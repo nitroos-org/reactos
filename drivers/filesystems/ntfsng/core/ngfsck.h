@@ -107,6 +107,13 @@ struct ngc_fsck_res {
 	 */
 	unsigned int past_extents, cut_pasts;
 	/*
+	 * Index bitmaps that mark blocks at or past the end of their directory's index allocation (an allocation cut short by a
+	 * repair whose bitmap is not in the same record, or by a cut): the core never reads those blocks, another system that
+	 * enumerates the blocks by the bitmap fails on them.  Not counted in @fatal; NGC_FSCK_DROP_STALE clears those bits
+	 * (@cleared_bits directories), at every mount that finds them.
+	 */
+	unsigned int past_bits, cleared_bits;
+	/*
 	 * Entries that name a record by one of its names but that a lookup does not reach (out of key order, or in a block no node
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
@@ -135,7 +142,7 @@ struct ngc_fsck_res {
 /* ... or no damage and duplicate names, node splits cut short or unmarked index blocks (not damage, repaired by the same run). */
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
 				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \
-						  (r)->unmarked_iblocks || (r)->empty_leaves)))
+						  (r)->unmarked_iblocks || (r)->empty_leaves || (r)->past_bits)))
 
 /* 0 when the check ran (r->fatal says whether the volume is damaged); a negative errno if it could not run. */
 int ngc_fsck(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_res *r);

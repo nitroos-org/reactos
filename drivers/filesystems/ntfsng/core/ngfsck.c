@@ -120,6 +120,9 @@ struct ngf {
 	char pend[128];		/* the finding reported last, not yet counted by a repairable class (ngf_settle) */
 	unsigned int pend_sum;
 	bool pend_on;
+	u64 *pbd;		/* directories whose index bitmap marks blocks past the allocation (see past_bits) */
+	unsigned int npbd, maxpbd;
+	bool pbd_lost;
 	u64 fdir[16];		/* directories where a repair of this run failed: not written again in this run (ngf_dir_fail) */
 	unsigned int nfdir;
 	bool fdir_all;		/* more of them than fdir holds: no directory is written again in this run */
@@ -333,6 +336,32 @@ static void ngf_node_rec(struct ngf *f, u64 dir, u64 node)
 }
 
 /* A node entry of block @node whose subtree (VCN @vcn) is outside the allocation (see outside_subtrees): damage, recorded. */
+static bool ngf_grow(void **p, unsigned int *max, unsigned int n, size_t size, unsigned int cap);
+static inline int tbit(const u8 *m, u64 i);
+
+/*
+ * Directory @dir's index bitmap (@bits, @blen bytes) for an index of @nblk blocks: the bits set at or past @nblk (see past_bits),
+ * reported and recorded for the repair.
+ */
+static void ngf_past_bits(struct ngf *f, u64 dir, const u8 *bits, u32 blen, u64 nblk)
+{
+	u64 b, n = 0;
+	for (b = nblk; b < (u64)blen * 8; b++)
+		n += tbit(bits, b);
+	if (!n)
+		return;
+	f->r->past_bits++;
+	if (f->r->past_bits <= NGF_MAX_REPORT)
+		printk(KERN_WARNING "CHECK (bitmap): directory %llu: its index bitmap marks %llu blocks at or past the end of the index "
+		       "allocation (%llu blocks)\n", dir, n, nblk);
+	if (!(f->fix & NGC_FSCK_DROP_STALE))
+		return;
+	if (ngf_grow((void **)&f->pbd, &f->maxpbd, f->npbd, sizeof(u64), NGF_MAX_STALE))
+		f->pbd[f->npbd++] = dir;
+	else
+		f->pbd_lost = true;
+}
+
 static void ngf_outside(struct ngf *f, u64 dir, u64 node, s64 vcn)
 {
 	ngf_fatal(f, "directory %llu: node block %llu points at index block VCN %lld, outside the index allocation", dir, node, vcn);
@@ -1680,6 +1709,7 @@ static void ngf_dir_core(struct ngf *f, u64 dir)
 			walked = true;
 			goto out;
 		}
+		ngf_past_bits(f, dir, bits, (u32)bsize, (u64)(size / ibs));
 		/*
 		 * The allocation's whole run list (its extents can be in extension records too), so that its blocks are read straight
 		 * from the device as for any other directory: one call per block through the page cache costs several times more.
@@ -1864,6 +1894,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 			kvfree(rl);
 			return;
 		}
+		ngf_past_bits(f, dir, bits, blen, size / ibs);
 		limit = size;
 		for (pos = 0; limit >= ibs && pos <= limit - ibs; pos += ibs) {
 			struct index_block *ib = (struct index_block *)f->ib;
@@ -2605,6 +2636,56 @@ static void ngf_mark_iblock(struct ngf *f, u64 dir, u64 bn)
 	r->marked_iblocks++;
 	printk(KERN_WARNING "CHECK (repair): directory %llu: index block %llu marked in use in the index $BITMAP\n", dir,
 	       (unsigned long long)bn);
+}
+
+/*
+ * Clears the bits of directory @dir's index bitmap at and past the end of its index allocation (see past_bits), through the
+ * core's attribute inodes (as ngf_mark_iblock).  The blocks there do not exist: nothing a lookup reads changes.
+ */
+static void ngf_clear_past_bits(struct ngf *f, u64 dir)
+{
+	struct ngc_fsck_res *r = f->r;
+	struct inode *vi = ntfs_iget(f->vol->sb, dir), *bm, *ia;
+	struct ntfs_inode *ni;
+	u8 *bits = NULL;
+	s64 bsize = 0, nblk = -1, b;
+	int done = 0;
+	if (IS_ERR(vi)) {
+		ngf_rfail(f, "directory %llu: could not be opened to clear its index bitmap past the end (%ld)", dir, PTR_ERR(vi));
+		return;
+	}
+	ni = NTFS_I(vi);
+	mutex_lock(&ni->mrec_lock);
+	ia = ntfs_index_iget(vi, I30, 4);
+	if (!IS_ERR_OR_NULL(ia)) {
+		if (ni->itype.index.block_size)
+			nblk = i_size_read(ia) / ni->itype.index.block_size;
+		iput(ia);
+	}
+	bm = ntfs_attr_iget(vi, AT_BITMAP, I30, 4);
+	if (!IS_ERR_OR_NULL(bm) && nblk >= 0) {
+		bsize = i_size_read(bm);
+		bits = bsize > 0 && bsize <= 65536 ? kvmalloc(bsize, GFP_KERNEL) : NULL;
+		if (bits && ntfs_inode_attr_pread(bm, 0, bsize, bits) == bsize) {
+			for (b = nblk; b < bsize * 8; b++)
+				bits[b >> 3] &= (u8)~(1u << (b & 7));
+			/* From the byte of the first bit past the end: the bytes before it are not changed. */
+			done = ntfs_inode_attr_pwrite(bm, nblk >> 3, bsize - (nblk >> 3), bits + (nblk >> 3), false) ==
+			       bsize - (nblk >> 3);
+		}
+	}
+	if (!IS_ERR_OR_NULL(bm))
+		iput(bm);
+	mutex_unlock(&ni->mrec_lock);
+	iput(vi);
+	kvfree(bits);
+	if (!done) {
+		ngf_rfail(f, "directory %llu: its index bitmap past the end of the allocation could not be cleared", dir);
+		return;
+	}
+	r->cleared_bits++;
+	printk(KERN_WARNING "CHECK (repair): directory %llu: its index bitmap cleared past the end of the allocation (%lld blocks)\n",
+	       dir, (long long)nblk);
 }
 
 /*
@@ -3491,6 +3572,45 @@ static int ngf_al_expected(struct ngf *f, u64 no, struct mft_record *base, u8 *x
 }
 
 /*
+ * The $I30 $BITMAP of the directory whose base record is @base (@rs bytes), for an index allocation cut to @have bytes: 0 when
+ * it is resident there (with @fix, every bit of a block at or past the new end cleared), -1 when it is not (or the block size is
+ * not known).
+ */
+static int ngf_cut_bits(u8 *base, u32 rs, u64 have, bool fix)
+{
+	struct mft_record *m = (struct mft_record *)base;
+	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset), ibs = 0;
+	struct attr_record *bmp = NULL;
+	u64 b;
+	while (used <= rs && ofs <= used && used - ofs >= 8) {
+		struct attr_record *a = (struct attr_record *)(base + ofs);
+		u32 alen = le32_to_cpu(a->length);
+		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
+			break;
+		if (a->name_length == 4 && le16_to_cpu(a->name_offset) + 8u <= alen &&
+		    !memcmp((u8 *)a + le16_to_cpu(a->name_offset), I30, 8) && !a->non_resident) {
+			u32 vo = le16_to_cpu(a->data.resident.value_offset), vl = le32_to_cpu(a->data.resident.value_length);
+			if (vo <= alen && vl <= alen - vo) {
+				if (a->type == AT_INDEX_ROOT && vl >= sizeof(struct index_root))
+					ibs = le32_to_cpu(((struct index_root *)((u8 *)a + vo))->index_block_size);
+				else if (a->type == AT_BITMAP)
+					bmp = a;
+			}
+		}
+		ofs += alen;
+	}
+	if (!bmp || ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
+		return -1;
+	if (fix) {
+		u8 *bits = (u8 *)bmp + le16_to_cpu(bmp->data.resident.value_offset);
+		u32 vl = le32_to_cpu(bmp->data.resident.value_length);
+		for (b = have / ibs; b < (u64)vl * 8; b++)
+			bits[b >> 3] &= (u8)~(1u << (b & 7));
+	}
+	return 0;
+}
+
+/*
  * The non-resident attributes among @e (@n entries, sorted as an attribute list): their extents must run from VCN 0 without a
  * gap or overlap up to the end of the allocation the first extent gives.  0: they do.  1: one ends short (its last extent was
  * lost with the record that held it); with @fix the first extent's sizes are cut to what the extents map, the data that is gone
@@ -3542,6 +3662,13 @@ static int ngf_al_short(struct ngf *f, struct ngf_ale *e, int n, u8 *base, u32 r
 					    (u8 *)first < base || (u8 *)first >= base + rs ||
 					    (first->flags & (ATTR_COMPRESSION_MASK | ATTR_IS_SPARSE)))
 						return -1;
+					/*
+					 * The index's $BITMAP loses the blocks past the new end with it (another system enumerates the
+					 * blocks by the bitmap and fails on one past the allocation): in the same record write when it
+					 * is resident in this base record; else the next check finds the bits past the end and clears
+					 * them through the core (past_bits).
+					 */
+					ngf_cut_bits(base, rs, have, fix);
 					if (!res)
 						res = 1;
 					if (fix) {
@@ -4277,6 +4404,8 @@ static void ngf_drop_stale(struct ngf *f)
 		return;
 	if (f->umib_lost || (f->umib ? f->numib : 0) != r->unmarked_iblocks)
 		return;
+	if (f->pbd_lost || f->npbd != r->past_bits)
+		return;
 	if (f->outn_lost || ((r->outside_subtrees || r->empty_leaves) && !f->noutn))
 		return;
 	/*
@@ -4294,6 +4423,9 @@ static void ngf_drop_stale(struct ngf *f)
 	} while (0)
 	for (i = 0; i < f->numib; i++)
 		NGF_STEP(f->umib[i][0], ngf_mark_iblock(f, f->umib[i][0], f->umib[i][1]));
+	/* Bits past the end of an index allocation: no block there, nothing an index write could take; cleared. */
+	for (i = 0; i < f->npbd; i++)
+		NGF_STEP(f->pbd[i], ngf_clear_past_bits(f, f->pbd[i]));
 	/*
 	 * Then the subtrees outside the allocation (a lookup that descends there fails) and the empty leaves are cut out of their
 	 * nodes, and the names that went with them are entered again once no node points outside (below, with the lookups' tree
@@ -4974,6 +5106,7 @@ out:
 	kvfree(f.badal);
 	kvfree(f.oext);
 	kvfree(f.cpast);
+	kvfree(f.pbd);
 	ngf_ow_bufs_free(&f);
 	kvfree(f.dent);
 	kvfree(f.names);
