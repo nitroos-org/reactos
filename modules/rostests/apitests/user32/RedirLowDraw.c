@@ -338,6 +338,7 @@ START_TEST(RedirLowDraw)
     MSG msg;
     DWORD Wait, Code = 1;
     COLORREF c;
+    BOOL bSurfaces = FALSE;
 
     if (winetest_get_mainargs(&Argv) >= 4 && !strcmp(Argv[2], "child"))
     {
@@ -383,6 +384,19 @@ START_TEST(RedirLowDraw)
     Pump(100);
     c = ScreenPixel(OUTSIDE_X, OUTSIDE_Y);
     trace("before the child: A shows %08lx (C's colour is %08lx)\n", c, CCOLOUR);
+
+    /* Whether windows have surfaces here (PrintWindow with PW_RENDERFULLCONTENT works exactly then, for C that nobody drew into): without them what is uncovered gets WM_PAINT */
+    {
+        HDC hdcScreen = GetDC(NULL), hdcMem = CreateCompatibleDC(hdcScreen);
+        HBITMAP hbm = CreateCompatibleBitmap(hdcScreen, 8, 8), hbmOld = SelectObject(hdcMem, hbm);
+
+        bSurfaces = PrintWindow(hwndC, hdcMem, 2);
+        SelectObject(hdcMem, hbmOld);
+        DeleteObject(hbm);
+        DeleteDC(hdcMem);
+        ReleaseDC(NULL, hdcScreen);
+        trace("windows have surfaces: %d\n", bSurfaces);
+    }
 
     if (!LoweredToken(&Low))
     {
@@ -441,11 +455,17 @@ START_TEST(RedirLowDraw)
         DestroyWindow(hwndX);
         Pump(300);
         c = ScreenPixel(OUTSIDE_X, OUTSIDE_Y);
-        ok(c == ACOLOUR, "A where it was covered and uncovered again: %08lx, expected the child's draw, %08lx\n", c, ACOLOUR);
-        ok(g_cPaintA == cPaintBefore, "A got %ld WM_PAINT for the cover and uncover, expected none\n", g_cPaintA - cPaintBefore);
+        if (bSurfaces)
+        {
+            ok(c == ACOLOUR, "A where it was covered and uncovered again: %08lx, expected the child's draw, %08lx\n", c, ACOLOUR);
+            ok(g_cPaintA == cPaintBefore, "A got %ld WM_PAINT for the cover and uncover, expected none\n", g_cPaintA - cPaintBefore);
+        }
     }
 
+    /* From now on A answers WM_PAINT with its colour (without surfaces it must paint what the cover and uncover left blank) */
     g_bRepaint = TRUE;
+    RedrawWindow(hwndA, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+    Pump(100);
 
     /*
      * PrintWindow with PW_RENDERFULLCONTENT (2) of a window that has a surface works (window C, nobody drew into it:
@@ -543,8 +563,11 @@ START_TEST(RedirLowDraw)
             DestroyWindow(hwndX);
             Pump(300);
             c = ScreenPixel(BX + BW / 2, BY + BH / 2);
-            ok(c == BCOLOUR, "B (held DC) after it was covered and uncovered: %08lx, expected %08lx\n", c, BCOLOUR);
-            ok(g_cPaintB == cPaintBefore, "B got %ld WM_PAINT for the cover and uncover, expected none\n", g_cPaintB - cPaintBefore);
+            if (bSurfaces)
+            {
+                ok(c == BCOLOUR, "B (held DC) after it was covered and uncovered: %08lx, expected %08lx\n", c, BCOLOUR);
+                ok(g_cPaintB == cPaintBefore, "B got %ld WM_PAINT for the cover and uncover, expected none\n", g_cPaintB - cPaintBefore);
+            }
         }
         else if (hwndB)
         {
