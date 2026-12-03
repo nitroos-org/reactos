@@ -510,8 +510,13 @@ BOOLEAN NgMarkDeletePending(PNG_VCB Vcb, PNG_FCB Fcb, BOOLEAN CheckStreams)
 {
     BOOLEAN Ok;
     KeAcquireGuardedMutex(&Vcb->FcbListLock);
-    /* Open named streams that share delete do not refuse it: the delete waits for their last handle (NgCleanupGated) */
-    Ok = !CheckStreams || !NgStreamsDenyDeleteLocked(Vcb, Fcb->MftNo, Fcb);
+    /*
+     * Open named streams of a file that share delete do not refuse it: the delete waits for their last handle (NgCleanupGated).
+     * A directory's delete is not deferred that way, so a named stream of a directory that has a handle or a create in
+     * progress still refuses it, as before: accepted, the delete would be given up at the directory's last cleanup.
+     */
+    Ok = !CheckStreams || !(Fcb->IsDirectory ? NgStreamsInUseLocked(Vcb, Fcb->MftNo, Fcb)
+                                             : NgStreamsDenyDeleteLocked(Vcb, Fcb->MftNo, Fcb));
     if (Ok)
         Fcb->DeletePending = TRUE;
     KeReleaseGuardedMutex(&Vcb->FcbListLock);
