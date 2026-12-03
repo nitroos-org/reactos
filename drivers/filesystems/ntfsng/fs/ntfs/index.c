@@ -2303,9 +2303,75 @@ struct index_entry *ntfs_index_next(struct index_entry *ie, struct ntfs_index_co
 		}
 	}
 
-	/* return NULL if stuck at end of a block */
-	if (next && (next->flags & INDEX_ENTRY_END))
+	/*
+	 * An END entry below the root is the end of a block with nothing left in it: a leaf with no entry (an empty leaf is a
+	 * valid index state: chkdsk and other systems accept it, and a cut plus another system's session can leave one) or a
+	 * node whose children were all empty.  Go on upward to the entry that follows that subtree, through any chain of such
+	 * blocks; only the END of the root ends the index.
+	 */
+	while (next && !IS_ERR(next) && (next->flags & INDEX_ENTRY_END) && !ictx->is_in_root)
+		next = ntfs_index_walk_up(next, ictx);
+	if (next && !IS_ERR(next) && (next->flags & INDEX_ENTRY_END))
 		next = NULL;
 
 	return next;
+}
+
+/*
+ * ntfs_index_is_empty - whether the index @name of @ni holds no entry with a key
+ *
+ * True for a root with its END entry alone, and also for an index whose blocks are all empty leaves (or nodes of them only): a
+ * directory in that state has no name and is empty.  Returns 1 empty, 0 not, or a negative error.  The caller holds
+ * @ni->mrec_lock, as for any walk of the index.
+ */
+int ntfs_index_is_empty(struct ntfs_inode *ni, __le16 *name, u32 name_len)
+{
+	struct ntfs_volume *vol = ni->vol;
+	struct ntfs_index_context *ictx;
+	struct ntfs_attr_search_ctx *ctx;
+	struct index_root *ir;
+	struct index_entry *ie;
+	int ret;
+
+	ictx = ntfs_index_ctx_get(ni, name, name_len);
+	if (!ictx)
+		return -ENOMEM;
+	ctx = ntfs_attr_get_search_ctx(ni, NULL);
+	if (!ctx) {
+		ntfs_index_ctx_put(ictx);
+		return -ENOMEM;
+	}
+	if (ntfs_attr_lookup(AT_INDEX_ROOT, name, name_len, CASE_SENSITIVE, 0, NULL, 0, ctx)) {
+		ntfs_attr_put_search_ctx(ctx);
+		ntfs_index_ctx_put(ictx);
+		return -EIO;
+	}
+	ir = (struct index_root *)((u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset));
+	ictx->ir = ir;
+	ictx->actx = ctx;
+	ictx->parent_vcn[ictx->pindex] = VCN_INDEX_ROOT_PARENT;
+	ictx->is_in_root = true;
+	ictx->parent_pos[ictx->pindex] = 0;
+	ictx->block_size = le32_to_cpu(ir->index_block_size);
+	if (ictx->block_size < NTFS_BLOCK_SIZE) {
+		ret = -EIO;
+		goto out;
+	}
+	ictx->vcn_size_bits = vol->cluster_size <= ictx->block_size ? vol->cluster_size_bits : NTFS_BLOCK_SIZE_BITS;
+	ictx->cr = ir->collation_rule;
+	ie = (struct index_entry *)((u8 *)&ir->index + le32_to_cpu(ir->index.entries_offset));
+	if (ie->flags & INDEX_ENTRY_NODE) {
+		ictx->ia_ni = ntfs_ia_open(ictx, ictx->idx_ni);
+		if (!ictx->ia_ni) {
+			ret = -EIO;
+			goto out;
+		}
+		ie = ntfs_index_walk_down(ie, ictx);
+	}
+	if (ie && !IS_ERR(ie) && (ie->flags & INDEX_ENTRY_END))
+		ie = ntfs_index_next(ie, ictx);
+	ret = IS_ERR(ie) ? PTR_ERR(ie) : !ie;
+out:
+	ntfs_index_ctx_put(ictx);
+	return ret;
 }
