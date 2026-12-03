@@ -142,10 +142,61 @@ static int read_rec(struct ngj_vol *jv, u64 no, u8 *r)
 
 static int pow2(u64 x) { return x && !(x & (x - 1)); }
 
+/* Clusters [@lcn, @lcn + @len) and [@l2, @l2 + @n2) share one. */
+static int overlap(u64 lcn, u64 len, u64 l2, u64 n2)
+{
+	return lcn < l2 + n2 && l2 < lcn + len;
+}
+
+/*
+ * Every run of $LogFile (where the session writes its slots, header and mark on every commit) lies inside the volume
+ * (which lies inside the device: checked before) and not over the boot sectors, the first records of $MFT, the runs
+ * record 0 gives $MFT (when it can be read) or $MFTMirr.  -ERANGE when one does not: the journal is refused and the
+ * volume stays read-only (ngc_mount_pass), as a run that points elsewhere would have every commit overwrite it.
+ */
+static int lf_runs_safe(struct ngj_vol *jv, const struct ngj_run *lr, int n, u64 vol_clusters, u8 *r)
+{
+	struct ngj_run *mr = kmalloc(NGJ_MAXRUNS * sizeof(*mr), GFP_KERNEL);
+	u64 boot = (8192 + jv->cluster - 1) / jv->cluster;
+	u64 first = (16ULL * jv->recsz + jv->cluster - 1) / jv->cluster;
+	u64 mirr = (4ULL * jv->recsz + jv->cluster - 1) / jv->cluster;
+	int nm = 0, err = 0;
+	u8 *a;
+
+	if (!mr)
+		return -ENOMEM;
+	if (!read_rec(jv, 0, r) && (a = find_attr(r, jv->recsz, AT_DATA_T)) && a[8])
+		nm = decode_runs(a, g32(a + 4), mr, NGJ_MAXRUNS);
+	for (int i = 0; i < n && !err; i++) {
+		u64 lcn = (u64)lr[i].lcn, len = (u64)lr[i].len;
+		if (lr[i].lcn < 0)
+			continue;
+		if (lcn > vol_clusters || len > vol_clusters - lcn) {
+			printk(KERN_ERR "journal: $LogFile run at cluster %llu (%llu clusters) is past the end of the volume (%llu clusters)\n",
+			       lcn, len, vol_clusters);
+			err = -ERANGE;
+		} else if (overlap(lcn, len, 0, boot) || overlap(lcn, len, jv->mft_lcn, first) ||
+			   overlap(lcn, len, jv->mirr_lcn, mirr)) {
+			printk(KERN_ERR "journal: $LogFile run at cluster %llu (%llu clusters) lies over the boot sectors, $MFT or $MFTMirr\n",
+			       lcn, len);
+			err = -ERANGE;
+		}
+		for (int j = 0; j < nm && !err; j++)
+			if (mr[j].lcn >= 0 && overlap(lcn, len, (u64)mr[j].lcn, (u64)mr[j].len)) {
+				printk(KERN_ERR "journal: $LogFile run at cluster %llu (%llu clusters) lies over $MFT (cluster %llu)\n",
+				       lcn, len, (u64)mr[j].lcn);
+				err = -ERANGE;
+			}
+	}
+	kfree(mr);
+	return err;
+}
+
 int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv)
 {
 	u8 *bs = kmalloc(4096, GFP_KERNEL), *r = NULL, *a;
 	int err = -EINVAL, spc;
+	u64 vol_clusters;
 	s8 cpr;
 	memset(jv, 0, sizeof(*jv));
 	jv->osdev = osdev;
@@ -178,6 +229,14 @@ int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv)
 	    jv->recsz < 1024 || jv->recsz > 4096 || jv->recsz % devsec ||
 	    jv->mft_lcn >= size / jv->cluster || jv->mirr_lcn >= size / jv->cluster)
 		goto out;
+	/* A volume that claims more sectors than its device has: nothing of it is written (ngc_mount_pass keeps it read-only). */
+	if (g64(bs + 0x28) > size / jv->bps) {
+		printk(KERN_ERR "journal: the boot sector says %llu sectors, the device has %llu: the volume is larger than its partition\n",
+		       g64(bs + 0x28), size / jv->bps);
+		err = -ERANGE;
+		goto out;
+	}
+	vol_clusters = g64(bs + 0x28) * jv->bps / jv->cluster;
 	r = kmalloc(jv->recsz, GFP_KERNEL);
 	if (!r) {
 		err = -ENOMEM;
@@ -195,6 +254,11 @@ int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv)
 		u64 lfsize = g64(a + 0x30);
 		if (n <= 0 || (jv->cluster > KJ_PAGE && jv->cluster % KJ_PAGE) || (jv->cluster < KJ_PAGE && KJ_PAGE % jv->cluster))
 			goto out;
+		/* @a points into @r, which the check reads record 0 into: the size is taken first. */
+		err = lf_runs_safe(jv, lr, n, vol_clusters, r);
+		if (err)
+			goto out;
+		err = -EINVAL;
 		jv->lf_pages = lfsize / KJ_PAGE;
 		/* Runs in pages: a page must not straddle two runs (clusters below 4 KiB need contiguous runs). */
 		for (int i = 0; i < n && jv->next < NGJ_MAXRUNS; i++) {

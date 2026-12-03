@@ -19,12 +19,16 @@
  * magic of the ntfs record header being processed with "BAAD" (in memory only!)
  * and abort processing.
  *
- * Return 0 on success and -EINVAL on error ("BAAD" magic will be present).
+ * Return 0 on success and -EINVAL on error ("BAAD" magic will be present
+ * after an incomplete transfer).
  *
- * NOTE: We consider the absence / invalidity of an update sequence array to
- * mean that the structure is not protected at all and hence doesn't need to
- * be fixed up. Thus, we return success and not failure in this case. This is
- * in contrast to pre_write_mst_fixup(), see below.
+ * NOTE: an update sequence array that is absent or malformed (odd or too small
+ * an offset, a count that does not match @size, an array past the buffer, or a
+ * @size that is no multiple of the sector) is an error too: every structure
+ * read through here is protected, and a caller that takes success for "the
+ * record is intact" would otherwise use data that was never fixed up.  The
+ * magic is left as it is (callers that ignore the result keep seeing the
+ * record they read).
  */
 int post_read_mst_fixup(struct ntfs_record *b, const u32 size)
 {
@@ -40,7 +44,7 @@ int post_read_mst_fixup(struct ntfs_record *b, const u32 size)
 	    usa_ofs < sizeof(struct ntfs_record) ||
 	    usa_ofs + (usa_count + 1) * 2 > size ||
 	    (size >> NTFS_BLOCK_SIZE_BITS) != usa_count)
-		return 0;
+		return -EINVAL;
 	/* Position of usn in update sequence array. */
 	usa_pos = (u16 *)b + usa_ofs/sizeof(u16);
 	/*

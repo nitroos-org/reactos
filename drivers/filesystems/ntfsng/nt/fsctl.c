@@ -274,11 +274,13 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     PVPB Vpb = Stack->Parameters.MountVolume.Vpb;
     DISK_GEOMETRY Geometry;
     PARTITION_INFORMATION PartInfo;
+    GET_LENGTH_INFORMATION LengthInfo;
     PDEVICE_OBJECT Vdo = NULL;
     PNG_VCB Vcb;
     PUCHAR Boot;
     ULONG SectorSize = 512, i;
     ULONGLONG Size = 0, BootSectors;
+    USHORT BootBps;
     NTSTATUS Status;
     const char *WhyRo = NULL;
     BOOLEAN Removable, NoFlush;
@@ -292,7 +294,12 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     {
         SectorSize = Geometry.BytesPerSector;
     }
-    if (NT_SUCCESS(NgDeviceIoctl(Target, IOCTL_DISK_GET_PARTITION_INFO, &PartInfo, sizeof(PartInfo))))
+    /* The device's length bounds the volume (ngc_mount) and every transfer (NgDevInside).  IOCTL_DISK_GET_PARTITION_INFO
+     * answers only on MBR disks: on a GPT disk the length came from the boot sector being checked against it. */
+    if (NT_SUCCESS(NgDeviceIoctl(Target, IOCTL_DISK_GET_LENGTH_INFO, &LengthInfo, sizeof(LengthInfo))) &&
+        LengthInfo.Length.QuadPart > 0)
+        Size = LengthInfo.Length.QuadPart;
+    else if (NT_SUCCESS(NgDeviceIoctl(Target, IOCTL_DISK_GET_PARTITION_INFO, &PartInfo, sizeof(PartInfo))))
         Size = PartInfo.PartitionLength.QuadPart;
 
     Boot = ExAllocatePoolWithTag(NonPagedPool, 4096, TAG_NTFSNG);
@@ -311,6 +318,7 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         Size = (*(ULONGLONG UNALIGNED *)(Boot + 0x28) + 1) * *(USHORT UNALIGNED *)(Boot + 0x0b);
     }
     BootSectors = *(ULONGLONG UNALIGNED *)(Boot + 0x28);
+    BootBps = *(USHORT UNALIGNED *)(Boot + 0x0b);
     ExFreePoolWithTag(Boot, TAG_NTFSNG);
     /*
      * Device I/O carries SL_OVERRIDE_VERIFY_VOLUME (the core cannot stop half way through an
@@ -321,12 +329,18 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 (Vpb->RealDevice && (Vpb->RealDevice->Characteristics & FILE_REMOVABLE_MEDIA));
 
     /* The page index is 32 bits, so a byte offset at or above 16 TiB (2^32 pages of 4 KiB) wraps.
-     * Refuse such a volume rather than alias its block-device and file I/O onto low offsets. */
-    if (Size >= NGC_MAX_DEVICE_BYTES)
+     * Refuse a VOLUME that large (its boot sector, with its backup copy) rather than alias its block-device
+     * and file I/O onto low offsets.  The device may be larger (a small volume in a partition of 16 TiB or
+     * more): its length bounds the volume and every transfer only up to the limit, below which every offset
+     * of an accepted volume lies. */
+    if (BootSectors >= NGC_MAX_DEVICE_BYTES / SectorSize ||
+        (BootSectors + 1) * BootBps >= NGC_MAX_DEVICE_BYTES)
     {
-        DPRINT1("ntfsng: volume of %I64u bytes is 16 TiB or larger, not mounting (32-bit page index)\n", Size);
+        DPRINT1("ntfsng: volume of %I64u sectors is 16 TiB or larger, not mounting (32-bit page index)\n", BootSectors);
         return STATUS_UNRECOGNIZED_VOLUME;
     }
+    if (Size > NGC_MAX_DEVICE_BYTES - SectorSize)
+        Size = NGC_MAX_DEVICE_BYTES - SectorSize;
 
     Status = IoCreateDevice(NgGlobal.DriverObject, sizeof(NG_VCB), NULL, FILE_DEVICE_DISK_FILE_SYSTEM,
                             0, FALSE, &Vdo);
@@ -367,6 +381,7 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     NgAcquireCore(Vcb);
     NoFlush = !NG_FORCE_READ_ONLY && !Removable && !NgFlushUsable(Target);
     NgDevSetFua(Target, !NoFlush && !Removable && NgFuaUsable(Target));
+    NgDevSetSize(Target, Size);
     Err = ngc_mount(Target, Size, SectorSize, !NG_FORCE_READ_ONLY && !Removable && !NoFlush, &Vcb->Core, &WhyRo);
     if (!Err && Removable && !NG_FORCE_READ_ONLY)
         WhyRo = "removable media";
@@ -1253,7 +1268,11 @@ static NTSTATUS NgExtendVolume(PNG_VCB Vcb, PNG_FCB Fcb, PIRP Irp, PIO_STACK_LOC
     if (!Vcb->Core || Vcb->RawWritten)
         Err = -NGC_EROFS;
     else
+    {
+        /* The device grew: transfers may reach its new end (the extend writes the boot sector copy there). */
+        NgDevSetSize(Vcb->StorageDevice, min((ULONGLONG)Length.Length.QuadPart, NGC_MAX_DEVICE_BYTES - Vcb->SectorSize));
         Err = ngc_extend(Vcb->Core, (unsigned long long)Sectors - 1, (unsigned long long)Length.Length.QuadPart);
+    }
     if (Vcb->Core)
     {
         struct ngc_ntfsdata d;

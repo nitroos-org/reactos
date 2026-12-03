@@ -373,6 +373,10 @@ do_next_tag:
 		if (dp_addr == dp_sb_start)
 			goto return_overflow;
 
+		/* A phrase token is two bytes: both inside the sub-block (the loop checked one). */
+		if (cb + 1 >= cb_sb_end)
+			goto return_overflow;
+
 		/*
 		 * Determine the number of bytes to go back (p) and the number
 		 * of bytes to copy (l). We use an optimized algorithm in which

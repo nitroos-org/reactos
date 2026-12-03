@@ -51,10 +51,13 @@ static int ntfs_index_entry_inconsistent(const struct ntfs_volume *vol,
 				return -EIO;
 			}
 		} else {
-			if (ie->data.vi.data_length &&
-			    ((le16_to_cpu(ie->data.vi.data_offset) +
-			      le16_to_cpu(ie->data.vi.data_length)) >
-			     le16_to_cpu(ie->length))) {
+			/*
+			 * Every view-index entry, also one without data: its data_offset is read by the callers (the $SII
+			 * lookup reads a descriptor header there), so it may not point past the entry.
+			 */
+			if ((le16_to_cpu(ie->data.vi.data_offset) +
+			     le16_to_cpu(ie->data.vi.data_length)) >
+			    le16_to_cpu(ie->length)) {
 				ntfs_error(vol->sb,
 					"Data overflow from index entry in inode %lld\n",
 					(long long)inum);

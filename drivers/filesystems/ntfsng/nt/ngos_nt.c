@@ -329,6 +329,7 @@ typedef struct _NG_DEVST
     volatile LONG Flushed;
     volatile LONG NPend;        /* writes started and not yet drained (all threads) */
     volatile LONG DeferFailed;  /* a file-data write that completed later failed: the volume takes no more writes until the next mount */
+    volatile LONG64 Size;       /* the device's length in bytes as the mount (or an extend) found it; 0: not known */
     struct _NG_PEND *Pend[NG_PEND_MAX];
 } NG_DEVST;
 
@@ -371,6 +372,32 @@ VOID NgDevSetFua(PDEVICE_OBJECT Device, BOOLEAN Fua)
     InterlockedExchange(&St->Dirty, 1);
     InterlockedExchange(&St->Fua, Fua ? 1 : 0);
     InterlockedExchange(&St->DeferFailed, 0);
+}
+
+/* At mount, and after an extend: the device's length, which every transfer of this driver stays inside. */
+VOID NgDevSetSize(PDEVICE_OBJECT Device, ULONGLONG Size)
+{
+    NG_DEVST *St = NgDevStFind(Device, TRUE);
+
+    if (St)
+        InterlockedExchange64(&St->Size, (LONG64)Size);
+}
+
+/*
+ * A transfer of @len bytes at @off lies inside the device.  The layer below may not bound it (a partition's length is
+ * only what the partition manager says it is), and a volume whose boot sector or runs point past its device must not
+ * reach what follows the device on the same disk.  A device whose length is not known (the table of NG_DEVST is full)
+ * is not bounded here.
+ */
+BOOLEAN NgDevInside(PDEVICE_OBJECT Device, ULONGLONG off, ULONGLONG len)
+{
+    NG_DEVST *St = NgDevStFind(Device, FALSE);
+    ULONGLONG Size = St ? (ULONGLONG)InterlockedCompareExchange64(&St->Size, 0, 0) : 0;
+
+    if (!Size || (off <= Size && len <= Size - off))
+        return TRUE;
+    DPRINT1("ntfsng: transfer at %I64u len %I64u past the end of the device (%I64u bytes) refused\n", off, len, Size);
+    return FALSE;
 }
 
 int ngos_dev_fua(void *dev)
@@ -491,6 +518,8 @@ int ngos_dev_write_start(void *dev, unsigned long long off, void *buf, unsigned 
 
     if (!St)
         return 1;
+    if (!NgDevInside(Device, off, len))
+        return -1;
     P = ExAllocatePoolWithTag(NonPagedPool, sizeof(*P), TAG_NTFSNG);
     if (!P)
         return 1;
@@ -567,6 +596,8 @@ static int NgDevIo(UCHAR Major, PDEVICE_OBJECT Device, unsigned long long off, v
      */
     if ((Flags & NG_IO_SKIP_CLEAN) && Major == IRP_MJ_FLUSH_BUFFERS && St && St->Dirty == St->Flushed)
         return 0;
+    if (Major != IRP_MJ_FLUSH_BUFFERS && !NgDevInside(Device, off, len))
+        return -1;
 
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
     Offset.QuadPart = (LONGLONG)off;
@@ -667,6 +698,10 @@ static int NgDevWriteWave(PDEVICE_OBJECT Dev, const NG_WR *W, ULONG N, BOOLEAN W
 
     if (St && St->NPend && NgDevDrainOwn(St))
         return -1;
+    /* Nothing of a transfer that leaves the device is sent. */
+    for (i = 0; i < N; i++)
+        if (!NgDevInside(Dev, W[i].Off, W[i].Len))
+            return -1;
     for (Base = 0; Base < N && !Err; Base += Count)
     {
         Count = min(N - Base, (ULONG)NG_IOV_WAVE);
