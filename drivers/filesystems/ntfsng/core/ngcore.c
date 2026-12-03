@@ -3787,9 +3787,24 @@ static int ngc_get_security_uncached(ngc_vol *v, ngc_node *n, void **out, unsign
 	key.security_id = cpu_to_le32(secid);
 	err = ntfs_index_lookup(&key, sizeof(key), icx);
 	if (!err) {
-		struct ngc_sd_hdr *h = (struct ngc_sd_hdr *)((u8 *)icx->entry + le16_to_cpu(icx->entry->data.vi.data_offset));
-		off = le64_to_cpu(h->offset);
-		l = le32_to_cpu(h->length);
+		/*
+		 * The entry's data (an $SDS header: id, offset, length) must lie inside the entry and be a whole header: an entry
+		 * whose data_offset points past it would have the header read from beyond the index block (or the record), and
+		 * the entry check does not bound data_offset when data_length is 0.  It must also carry the id looked up.
+		 */
+		struct index_entry *ie = icx->entry;
+		u32 doff = le16_to_cpu(ie->data.vi.data_offset), dlen = le16_to_cpu(ie->data.vi.data_length);
+		if (dlen < sizeof(struct ngc_sd_hdr) || doff + sizeof(struct ngc_sd_hdr) > le16_to_cpu(ie->length)) {
+			err = -EIO;
+		} else {
+			struct ngc_sd_hdr *h = (struct ngc_sd_hdr *)((u8 *)ie + doff);
+			if (le32_to_cpu(h->security_id) != secid)
+				err = -EIO;
+			off = le64_to_cpu(h->offset);
+			l = le32_to_cpu(h->length);
+		}
+		if (err)
+			ntfs_warning(vol->sb, "$Secure: the $SII entry of security id %u is damaged: the descriptor is not read", secid);
 	}
 	ntfs_index_ctx_put(icx);
 	mutex_unlock(&sni->mrec_lock);
@@ -3800,10 +3815,20 @@ static int ngc_get_security_uncached(ngc_vol *v, ngc_node *n, void **out, unsign
 	sds = ntfs_attr_iget(vol->secure_ino, AT_DATA, ngc_sds, 4);
 	if (IS_ERR(sds))
 		return PTR_ERR(sds);
-	buf = kmalloc(l, GFP_NOFS);
+	/* Zeroed, and a short read is an error: no byte that was not read from $SDS reaches a caller. */
+	buf = kzalloc(l, GFP_NOFS);
 	r = buf ? ngc_read((ngc_node *)sds, off, l, buf, 0) : -ENOMEM;
 	iput(sds);
+	if (r >= 0 && r != l)
+		r = -EIO;
+	/* The $SDS entry's own header must be the one the $SII entry describes: the same id and length. */
+	if (r >= 0 && (le32_to_cpu(((struct ngc_sd_hdr *)buf)->security_id) != secid ||
+		       le32_to_cpu(((struct ngc_sd_hdr *)buf)->length) != l))
+		r = -EIO;
 	if (r < 0) {
+		if (r == -EIO)
+			ntfs_warning(vol->sb, "$Secure: the $SDS entry of security id %u at %llu (%u bytes) is short or damaged",
+				     secid, (unsigned long long)off, l);
 		kfree(buf);
 		return (int)r;
 	}
