@@ -9,6 +9,8 @@ list(APPEND SOURCE
     hardware.c
     licence.c
     performance.c
+    remote.c
+    remotelogic.c
     smbios.c
     startrec.c
     sysdm.c

@@ -1,6 +1,10 @@
 
+include_directories(${REACTOS_SOURCE_DIR}/dll/cpl/sysdm)
+
 list(APPEND SOURCE
     StartupRecovery.c
+    RemoteLogic.c
+    ${REACTOS_SOURCE_DIR}/dll/cpl/sysdm/remotelogic.c
     testlist.c)
 
 add_executable(sysdm_apitest ${SOURCE})
