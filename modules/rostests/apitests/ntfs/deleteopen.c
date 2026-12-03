@@ -274,6 +274,86 @@ static VOID TestDeleteFileWithShareDelete(VOID)
     }
 }
 
+/*
+ * Not measured on Windows: a DIRECTORY with a named stream whose handle is open.  The delete of the directory is refused with a
+ * sharing violation whatever the stream's share mode (RemoveDirectory, and a disposition through an open for DELETE), the
+ * directory stays, and it can be removed once the stream handle is closed.  This pins the refusal: a delete accepted here
+ * would be given up at the directory's last cleanup (the deferred delete is for files only).
+ */
+static VOID TestDirectoryWithOpenStream(VOID)
+{
+    static const struct { DWORD Share; PCSTR Name; } Shares[] =
+    {
+        { 0, "none" },
+        { FILE_SHARE_DELETE, "delete" },
+        { FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, "all" },
+    };
+    WCHAR Dir[MAX_PATH], Stream[MAX_PATH];
+    ULONG s, Op;
+
+    NtPath(Dir, L"delopendir");
+    _snwprintf(Stream, MAX_PATH - 1, L"%ls:s", Dir);
+    Stream[MAX_PATH - 1] = 0;
+    for (s = 0; s < RTL_NUMBER_OF(Shares); s++)
+    {
+        for (Op = 0; Op < 2; Op++)
+        {
+            PCSTR Tag = Op ? "dir DISP" : "dir RD";
+            HANDLE H, D;
+            DWORD Done, Err;
+            BOOL Ok;
+
+            if (!CreateDirectoryW(Dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+            {
+                skip("%s %s: cannot make the directory %lu\n", Tag, Shares[s].Name, GetLastError());
+                continue;
+            }
+            H = CreateFileW(Stream, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            if (H == INVALID_HANDLE_VALUE)
+            {
+                skip("%s %s: cannot make the directory's stream %lu\n", Tag, Shares[s].Name, GetLastError());
+                RemoveDirectoryW(Dir);
+                continue;
+            }
+            WriteFile(H, "stream", 6, &Done, NULL);
+            CloseHandle(H);
+            H = CreateFileW(Stream, GENERIC_READ | GENERIC_WRITE, Shares[s].Share, NULL, OPEN_EXISTING, 0, NULL);
+            ok(H != INVALID_HANDLE_VALUE, "%s %s: stream open failed %lu\n", Tag, Shares[s].Name, GetLastError());
+            if (H == INVALID_HANDLE_VALUE)
+                continue;
+            SetLastError(0xdeadbeef);
+            if (Op == 0)
+            {
+                Ok = RemoveDirectoryW(Dir);
+                Err = GetLastError();
+            }
+            else
+            {
+                FILE_DISPOSITION_INFORMATION Disp = { TRUE };
+                IO_STATUS_BLOCK Iosb;
+                NTSTATUS Status = STATUS_UNSUCCESSFUL;
+                D = CreateFileW(Dir, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS, NULL);
+                Err = GetLastError();
+                if (D != INVALID_HANDLE_VALUE)
+                {
+                    Status = NtSetInformationFile(D, &Iosb, &Disp, sizeof(Disp), FileDispositionInformation);
+                    Err = Status == STATUS_SHARING_VIOLATION ? ERROR_SHARING_VIOLATION : RtlNtStatusToDosError(Status);
+                    CloseHandle(D);
+                }
+                Ok = NT_SUCCESS(Status);
+            }
+            ok(!Ok, "%s %s: the delete of the directory succeeded\n", Tag, Shares[s].Name);
+            ok(Ok || Err == ERROR_SHARING_VIOLATION, "%s %s: error %lu, expected 32\n", Tag, Shares[s].Name, Err);
+            CloseHandle(H);
+            ok(GetFileAttributesW(Dir) != INVALID_FILE_ATTRIBUTES, "%s %s: the directory is gone after the stream closed\n",
+               Tag, Shares[s].Name);
+            ok(RemoveDirectoryW(Dir), "%s %s: RemoveDirectory after the stream closed failed %lu\n", Tag, Shares[s].Name,
+               GetLastError());
+        }
+    }
+}
+
 START_TEST(NtfsDeleteOpenStream)
 {
     if (!NtInit("NtfsDeleteOpenStream"))
@@ -282,5 +362,6 @@ START_TEST(NtfsDeleteOpenStream)
     TestStreamWithShareDelete();
     TestDeferredDeleteWithDirtyStream();
     TestDeleteFileWithShareDelete();
+    TestDirectoryWithOpenStream();
     NtCleanup();
 }
