@@ -484,7 +484,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		kfree(v->jv);
 		v->jv = NULL;
 	} else if (jerr0 == -ERANGE) {
-		/* The volume is larger than its device (ngj_probe): read-only below, nothing of the journal is written. */
+		/* The volume is larger than its device, or $LogFile lies outside it or over its metadata: read-only below. */
 		kfree(v->jv);
 		v->jv = NULL;
 	} else {
@@ -532,12 +532,15 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	 * A boot sector that claims more than the device has (a partition shrunk without its file system, a damaged or crafted
 	 * boot sector): every "inside the volume" bound of the core (runs, the allocator, $MFT) would reach past the device,
 	 * into whatever follows it on the disk.  Read-only, not refused: reads past the device fail (the partition manager and
-	 * NgDevInside refuse them), so what lies inside it can still be read and copied off.
+	 * NgDevInside refuse them), so what lies inside it can still be read and copied off.  A $LogFile outside the volume or
+	 * over its metadata (ngj_probe: -ERANGE) is the same: the journal would write its slots there on every commit.
 	 */
 	if (want_rw) {
 		u64 bs_sectors = ngc_boot_sectors(v);
 		if (((u64)vol->nr_clusters << vol->cluster_size_bits) > size || (bs_sectors && bs_sectors > size / vol->sector_size))
 			outside = "the boot sector says the volume is larger than its partition: what lies past the partition's end is not this volume's";
+		else if (jerr0 == -ERANGE)
+			outside = "$LogFile lies outside the volume or over its boot sectors, $MFT or $MFTMirr: the journal would write there";
 	}
 	if (want_rw) {
 		/* Our journal clears the dirty flag in the write pass: in the check pass it only marks an unclean shutdown. */
