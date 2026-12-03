@@ -73,6 +73,34 @@
 #define IDS_STARTREC_ESP_MISSING           154
 #define IDS_STARTREC_ESP_NOTSAVED          155
 #define IDS_STARTREC_ESP_AMBIGUOUS         156
+#define IDS_REMOTE_TITLE                   160
+#define IDS_REMOTE_FAILED                  161
+#define IDS_REMOTE_NO_MESSAGE              162
+
+/* Propsheet - remote */
+#define IDD_PROPPAGEREMOTE         1600
+#define IDC_REMOTE_FRAME_SHORT     1601
+#define IDC_REMOTE_NOT_INSTALLED   1602
+#define IDC_REMOTE_UNAVAILABLE     1603
+#define IDC_REMOTE_FEATURES        1604
+#define IDC_REMOTE_UNKNOWN         1605
+#define IDC_REMOTE_REFRESH         1606
+#define IDC_REMOTE_FRAME_TALL      1607
+#define IDC_REMOTE_STATE_ON        1608
+#define IDC_REMOTE_STATE_OFF       1609
+#define IDC_REMOTE_STATE_MIXED     1610
+#define IDC_REMOTE_ALLOW           1611
+#define IDC_REMOTE_DENY            1612
+#define IDC_REMOTE_SHADOW          1613
+#define IDC_REMOTE_NOTE            1614
+#define IDC_REMOTE_FRAME_CONNECT   1615
+#define IDC_REMOTE_NAME_LABEL      1616
+#define IDC_REMOTE_NAME            1617
+#define IDC_REMOTE_PORT_LABEL      1618
+#define IDC_REMOTE_PORT            1619
+#define IDC_REMOTE_WHO             1620
+#define IDC_REMOTE_CERT_LABEL      1621
+#define IDC_REMOTE_CERT            1622
 
 /* Propsheet - general */
 #define IDD_PROPPAGEGENERAL  100

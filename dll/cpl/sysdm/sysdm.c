@@ -186,6 +186,7 @@ SystemApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam)
     hNetIdDll = AddNetIdPage(&psh);
     InitPropSheetPage(&psh, IDD_PROPPAGEHARDWARE, HardwarePageProc);
     InitPropSheetPage(&psh, IDD_PROPPAGEADVANCED, AdvancedPageProc);
+    InitPropSheetPage(&psh, IDD_PROPPAGEREMOTE, RemotePageProc);
 
     /* Load additional pages provided by shell extensions */
     hpsxa = SHCreatePropSheetExtArray(HKEY_LOCAL_MACHINE, REGSTR_PATH_CONTROLSFOLDER TEXT("\\System"), MAX_SYSTEM_PAGES - psh.nPages);

@@ -8,9 +8,11 @@
 #include <apitest.h>
 
 extern void func_StartupRecovery(void);
+extern void func_RemoteLogic(void);
 
 const struct test winetest_testlist[] =
 {
+    { "RemoteLogic", func_RemoteLogic },
     { "StartupRecovery", func_StartupRecovery },
 
     { 0, 0 }

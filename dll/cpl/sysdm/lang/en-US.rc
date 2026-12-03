@@ -62,6 +62,37 @@ BEGIN
     PUSHBUTTON "E&rror Reporting", IDC_ERRORREPORT, 170, 192, 80, 15
 END
 
+IDD_PROPPAGEREMOTE DIALOGEX 0, 0, 256, 218
+STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Remote"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    GROUPBOX "Remote Desktop", IDC_REMOTE_FRAME_SHORT, 6, 7, 244, 56
+    LTEXT "The Remote Desktop server is not installed on this computer.", IDC_REMOTE_NOT_INSTALLED, 14, 20, 228, 16
+    LTEXT "The Remote Desktop server is not available for 32-bit editions.", IDC_REMOTE_UNAVAILABLE, 14, 20, 228, 16
+    PUSHBUTTON "&Open Features...", IDC_REMOTE_FEATURES, 14, 40, 80, 15
+    LTEXT "The state of Remote Desktop could not be read.", IDC_REMOTE_UNKNOWN, 14, 20, 228, 16
+    PUSHBUTTON "&Refresh", IDC_REMOTE_REFRESH, 14, 40, 50, 15
+
+    GROUPBOX "Remote Desktop", IDC_REMOTE_FRAME_TALL, 6, 7, 244, 114
+    LTEXT "Remote Desktop is on. Other computers can connect to this one.", IDC_REMOTE_STATE_ON, 14, 19, 228, 18
+    LTEXT "Remote Desktop is off. No other computer can connect to this one.", IDC_REMOTE_STATE_OFF, 14, 19, 228, 18
+    LTEXT "Remote Desktop is partly on: its service, its start type and its firewall rule do not agree. Choose an option and click Apply.", IDC_REMOTE_STATE_MIXED, 14, 19, 228, 18
+    AUTORADIOBUTTON "&Allow remote connections to this computer", IDC_REMOTE_ALLOW, 14, 41, 228, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&Do not allow remote connections to this computer", IDC_REMOTE_DENY, 14, 54, 228, 10
+    AUTOCHECKBOX "Allow an Administrator to connect while another user is signed in at the console, and see and control that user's session without consent", IDC_REMOTE_SHADOW, 14, 70, 228, 28, BS_MULTILINE | WS_TABSTOP
+    LTEXT "Only an Administrator can change these settings. Nothing changes until you click Apply.", IDC_REMOTE_NOTE, 14, 102, 228, 18
+
+    GROUPBOX "To connect", IDC_REMOTE_FRAME_CONNECT, 6, 126, 244, 88
+    LTEXT "Computer name:", IDC_REMOTE_NAME_LABEL, 14, 139, 62, 8
+    LTEXT "", IDC_REMOTE_NAME, 80, 139, 162, 8
+    LTEXT "Port:", IDC_REMOTE_PORT_LABEL, 14, 150, 62, 8
+    LTEXT "", IDC_REMOTE_PORT, 80, 150, 162, 8
+    LTEXT "Only members of the Administrators group can connect, and the account must have a password.", IDC_REMOTE_WHO, 14, 162, 228, 18
+    LTEXT "Certificate (SHA-256):", IDC_REMOTE_CERT_LABEL, 14, 180, 100, 8
+    EDITTEXT IDC_REMOTE_CERT, 14, 189, 228, 22, ES_MULTILINE | ES_READONLY | WS_TABSTOP
+END
+
 IDD_SYSSETTINGS DIALOGEX 0, 0, 221, 106
 STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "System Settings"
@@ -349,6 +380,9 @@ END
 STRINGTABLE
 BEGIN
     IDS_CPLSYSTEMNAME "System"
+    IDS_REMOTE_TITLE "System Properties"
+    IDS_REMOTE_FAILED "Remote Desktop was not changed. The control tool said:\n\n%s\n\nOnly an Administrator can change this setting."
+    IDS_REMOTE_NO_MESSAGE "(no message)"
     IDS_STARTREC_ESP_DENIED "The boot settings are on the EFI system partition of this computer. Only an administrator can read and change them."
     IDS_STARTREC_ESP_MISSING "The boot settings file (freeldr.ini) was not found on the EFI system partition of the system disk."
     IDS_STARTREC_ESP_AMBIGUOUS "More than one EFI system partition of the system disk holds a freeldr.ini, and Windows cannot tell which of them this computer starts from. The boot settings are not shown and nothing is changed."
