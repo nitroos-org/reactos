@@ -186,6 +186,8 @@ VOID NgPrintLockStats(PNG_VCB Vcb)
     DPRINT1("ntfsng: FastIoQueryOpen: %ld answered, %ld left to the ordinary open\n", NgGlobal.FastQueryHits, NgGlobal.FastQueryMisses);
     DPRINT1("ntfsng: paging writes: %lu with the transfer outside CoreLock, %lu under it, %lu written again\n",
             Vcb->DioWrites, Vcb->DioFallbacks, Vcb->DioRedone);
+    DPRINT1("ntfsng: deletes at the last close: %ld waits for a stream reference, %ld given up (the file stayed)\n",
+            Vcb->DeleteWaits, Vcb->DeleteDropped);
     DPRINT1("ntfsng: gap zero fill: %lu pieces written outside CoreLock\n", Vcb->DioZeroPieces);
     DPRINT1("ntfsng: paging and non-cached reads: %lu with the transfer outside CoreLock, %lu under it\n",
             Vcb->DioReads, Vcb->DioReadFallbacks);

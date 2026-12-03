@@ -13,6 +13,7 @@ list(APPEND SOURCE
     reparse.c
     special.c
     streams.c
+    streamdelete.c
     twin.c
     util.c
     volume.c)
