@@ -536,12 +536,10 @@ BOOLEAN NgMarkDeletePending(PNG_VCB Vcb, PNG_FCB Fcb, BOOLEAN CheckStreams)
     BOOLEAN Ok;
     KeAcquireGuardedMutex(&Vcb->FcbListLock);
     /*
-     * Open named streams of a file that share delete do not refuse it: the delete waits for their last handle (NgCleanupGated).
-     * A directory's delete is not deferred that way, so a named stream of a directory that has a handle or a create in
-     * progress still refuses it, as before: accepted, the delete would be given up at the directory's last cleanup.
+     * Open named streams of a file or a directory that share delete do not refuse it: the delete waits for their last handle
+     * (NgCleanupGated), as on Windows for both.
      */
-    Ok = !CheckStreams || !(Fcb->IsDirectory ? NgStreamsInUseLocked(Vcb, Fcb->MftNo, Fcb)
-                                             : NgStreamsDenyDeleteLocked(Vcb, Fcb->MftNo, Fcb));
+    Ok = !CheckStreams || !NgStreamsDenyDeleteLocked(Vcb, Fcb->MftNo, Fcb);
     if (Ok)
         Fcb->DeletePending = TRUE;
     KeReleaseGuardedMutex(&Vcb->FcbListLock);
@@ -2808,6 +2806,30 @@ static NTSTATUS NgCleanupGated(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 NgFlushStream(Fcb, &Iosb);
             }
             CcUninitializeCacheMap(FileObject, NULL, NULL);
+        }
+    }
+    /*
+     * A directory whose named stream has a handle: its delete waits for the last one, as a file's does above (on Windows
+     * both are deferred).  A POSIX delete (RemoveDirectoryW asks for one) removes the name now.
+     */
+    if (Delete && Fcb->IsDirectory)
+    {
+        BOOLEAN Deferred = FALSE;
+        NgWaitStreamsClosing(Vcb, Fcb->MftNo, Fcb, NG_DELETE_CLOSING_WAIT_MS);
+        KeAcquireGuardedMutex(&Vcb->FcbListLock);
+        if (NgStreamsOpenLocked(Vcb, Fcb->MftNo, Fcb))
+        {
+            Fcb->DeferredDelete = TRUE;
+            InterlockedIncrement(&Fcb->RefCount);
+            InterlockedIncrement(&Vcb->DeferredDeletes);
+            Deferred = TRUE;
+        }
+        KeReleaseGuardedMutex(&Vcb->FcbListLock);
+        if (Deferred)
+        {
+            Delete = FALSE;
+            if (Posix && !Fcb->Orphan)
+                NgPosixUnlink(Fcb);
         }
     }
     /* A file in $Extend\$Deleted stays delete pending, whatever kept it there (the next mount removes it). */
