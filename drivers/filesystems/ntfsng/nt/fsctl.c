@@ -359,6 +359,11 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     Vdo->AlignmentRequirement = Target->AlignmentRequirement;
     Vdo->SectorSize = (USHORT)SectorSize;
 
+#if DBG
+    /* Test only (the service key, read at each mount): every Nth stage of the index order refused (the operation ends the period
+     * and runs again), every Nth in-place pass with stages failing once after its first round (the pass is retried). */
+    ngc_set_journal_order_test(NgReadDword(&NgGlobal.RegPath, L"JournalStageRefuse"), NgReadDword(&NgGlobal.RegPath, L"JournalRetryFault"));
+#endif
     NgAcquireCore(Vcb);
     NoFlush = !NG_FORCE_READ_ONLY && !Removable && !NgFlushUsable(Target);
     NgDevSetFua(Target, !NoFlush && !Removable && NgFuaUsable(Target));

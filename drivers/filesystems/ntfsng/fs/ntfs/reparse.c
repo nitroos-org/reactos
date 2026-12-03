@@ -603,11 +603,9 @@ static int remove_reparse_index(struct inode *rp, struct ntfs_index_context *xr,
 	key.reparse_tag = *preparse_tag;
 	/* danger on processors which require proper alignment! */
 	memcpy(&key.file_id, &file_id, 8);
-	if (!ntfs_index_lookup(&key, sizeof(struct reparse_index_key), xr)) {
-		err = ntfs_index_rm(xr);
-		if (err)
-			ret = err;
-	}
+	err = ntfs_index_rm_key(xr, &key, sizeof(struct reparse_index_key));
+	if (err)
+		ret = err;
 	return ret;
 }
 

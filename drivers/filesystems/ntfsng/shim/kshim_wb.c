@@ -11,6 +11,7 @@ int kshim_dev_rw(struct block_device *b, int write, u64 off, void *buf, size_t l
 int kshim_inodes_snapshot(struct super_block *sb, struct inode ***out);
 bool kshim_sb_dirty(struct super_block *sb);
 extern unsigned long long kshim_dirty_gen;
+extern unsigned long long kshim_dirty_new;
 bool kshim_sb_dirty_full(struct super_block *sb);
 
 static unsigned long long kshim_dirty_gen_read(void)
@@ -229,16 +230,21 @@ unsigned long kshim_counter_syncs, kshim_counter_sync_skips;
 int kshim_sync(struct super_block *sb)
 {
 	int pass, err = 0, any = 1;
+	/* read before the generation: a dirtying after this read changes the generation too (kshim.c, kshim_dirty_bump) */
+	unsigned long long dn = __atomic_load_n(&kshim_dirty_new, __ATOMIC_SEQ_CST);
 	kshim_counter_syncs++;
 	if (kshim_sb_known_clean(sb)) {
 		kshim_counter_sync_skips++;
 		kshim_check_skip(sb);
+		sb->s_bdev->kshim_dirty_base = dn;	/* nothing dirty: whatever is dirtied from here on is counted */
 		return 0;
 	}
 	for (pass = 0; pass < 8 && any; pass++) {
 		struct inode **v;
 		unsigned long long gen = kshim_dirty_gen_read();
-		int n = kshim_inodes_snapshot(sb, &v);
+		int n;
+		dn = __atomic_load_n(&kshim_dirty_new, __ATOMIC_SEQ_CST);
+		n = kshim_inodes_snapshot(sb, &v);
 		any = 0;
 		if (n < 0)
 			return n;
@@ -266,6 +272,7 @@ int kshim_sync(struct super_block *sb)
 			/* This pass found nothing dirty: so would every sync until something is dirtied again. */
 			sb->kshim_clean_gen = gen;
 			sb->kshim_clean_valid = 1;
+			sb->s_bdev->kshim_dirty_base = dn;	/* every dirtying since the pass began is counted from here */
 		}
 	}
 	if (!err && any && kshim_sb_dirty(sb))

@@ -87,6 +87,9 @@ struct ntfs_index_context {
 	u32 block_size;
 	u8 vcn_size_bits;
 	bool sync_write;
+	bool in_takeout;	/* inside ntfs_ih_takeout: a key is out of the index until it is added again */
+	bool may_retry;		/* the caller looks the key up again on -EAGAIN (ntfs_index_remove) */
+	u8 presplits;		/* leaves split ahead of a takeout in this removal (ntfs_index_rm) */
 };
 
 int ntfs_index_root_inconsistent(struct ntfs_volume *vol,
@@ -108,6 +111,7 @@ int ntfs_index_lookup(const void *key, const u32 key_len,
 void ntfs_index_entry_mark_dirty(struct ntfs_index_context *ictx);
 int ntfs_index_add_filename(struct ntfs_inode *ni, struct file_name_attr *fn, u64 mref);
 int ntfs_index_remove(struct ntfs_inode *ni, const void *key, const u32 keylen);
+int ntfs_index_rm_key(struct ntfs_index_context *icx, const void *key, const u32 keylen);
 struct ntfs_inode *ntfs_ia_open(struct ntfs_index_context *icx, struct ntfs_inode *ni);
 struct index_entry *ntfs_index_walk_down(struct index_entry *ie, struct ntfs_index_context *ictx);
 struct index_entry *ntfs_index_next(struct index_entry *ie, struct ntfs_index_context *ictx);

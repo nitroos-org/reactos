@@ -111,10 +111,7 @@ static int remove_object_id_index(struct ntfs_inode *ni, struct ntfs_index_conte
 	if (size != sizeof(struct guid))
 		return -ENODATA;
 
-	if (!ntfs_index_lookup(&key, sizeof(struct object_id_index_key), xo))
-		return ntfs_index_rm(xo);
-
-	return 0;
+	return ntfs_index_rm_key(xo, &key, sizeof(struct object_id_index_key));
 }
 
 /*
