@@ -713,7 +713,10 @@ typedef struct _EXT_AD { /* ECMA 167 4/14.14.3 */
     uint32 recordedLength;
     uint32 informationLength;
     lb_addr extLocation;
+    uint8 impUse[2];
 } EXT_AD, *PEXT_AD;
+
+C_ASSERT(sizeof(EXT_AD) == 20);
 
 typedef EXT_AD ext_ad;
 
