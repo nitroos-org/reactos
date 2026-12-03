@@ -208,6 +208,7 @@ list(APPEND SOURCE
     wincodec.idl
     wincodecsdk.idl
     windows.foundation.collections.idl
+    windows.data.json.idl
     windows.devices.geolocation.idl
     windows.devices.input.idl
     windows.foundation.idl

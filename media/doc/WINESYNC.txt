@@ -297,6 +297,7 @@ dll/win32/webservices         # Synced to Wine-11.21 (with its winetest and sdk/
 dll/win32/wer                 # Forked at Wine-11.19 (the report functions check their arguments the way Windows does, a lock covers the submissions); later Wine versions are merged by hand
 dll/win32/wevtapi             # Forked at Wine-11.19 (the classic logs are channels, the rest fails cleanly)
 dll/win32/windows.data.pdf     # ReactOS original (no Wine source): export surface of the Windows 10 DLL, every renderer entry point fails with E_NOTIMPL
+dll/win32/windows.web         # Synced to Wine-11.23+ (master 7736055841885e460a84012193d799a8fd3be713; with its winetest and sdk/include/psdk/windows.data.json.idl); extended by hand (Windows.Data.Json parser, Stringify, collection interfaces)
 dll/win32/windowscodecs       # Synced to Wine-10.0
 dll/win32/windowscodecsext    # Synced to Wine-11.21
 dll/win32/wing32              # Synced to Wine-11.21
