@@ -934,13 +934,16 @@ search:
 	if (err)
 		goto err_out;
 
-	err = ntfs_index_remove(dir_ni, fn, le32_to_cpu(actx->attr->data.resident.value_length));
+	/* Only this file's own entry: one found by the name but naming another file is not removed (ntfs_index_remove_ref). */
+	err = ntfs_index_remove_ref(dir_ni, fn, le32_to_cpu(actx->attr->data.resident.value_length),
+				    MK_MREF(ni->mft_no, ni->seq_no));
 	if (err == -ENOENT) {
 		/*
-		 * The directory's index has no entry for this name: one of a Win32 / DOS pair split by a cut or by another system
-		 * (the other name's entry was found, or the delete would not have got here).  Removing that entry is all the index
-		 * removal would have done: go on and remove the name from the file, so that the delete finishes instead of failing
-		 * at close after it was reported done.
+		 * The directory's index has no entry of this file for this name: one of a Win32 / DOS pair split by a cut or by
+		 * another system (the other name's entry was found, or the delete would not have got here), possibly with another
+		 * file carrying the lost name since.  Removing this file's entry is all the index removal would have done: go on
+		 * and remove the name from the file, so that the delete finishes instead of failing at close after it was reported
+		 * done.
 		 */
 		ntfs_warning(sb, "Directory %llu has no index entry for a name of file %llu: removing the name only",
 			     (unsigned long long)dir_ni->mft_no, (unsigned long long)ni->mft_no);
@@ -1233,7 +1236,8 @@ static int __ntfs_link(struct ntfs_inode *ni, struct ntfs_inode *dir_ni,
 	if (err) {
 		ntfs_error(sb, "Failed to add FILE_NAME attribute.\n");
 		/* Try to remove just added attribute from index. */
-		if (ntfs_index_remove(dir_ni, fn, fn_len))
+		if (ntfs_index_remove_ref(dir_ni, fn, fn_len,
+					  MK_MREF(ni->mft_no, le16_to_cpu(ni_mrec->sequence_number))))
 			goto rollback_failed;
 		goto err_out;
 	}

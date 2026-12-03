@@ -2981,7 +2981,55 @@ err_out:
 	return ret;
 }
 
-int ntfs_index_remove(struct ntfs_inode *dir_ni, const void *key, const u32 keylen)
+/*
+ * The entry @icx found for @key is file @mref's own entry of that name: 0, or -ENOENT (with a warning) when it is not
+ * (ntfs_index_remove_ref says which entries are a file's own).
+ */
+static int ntfs_index_entry_own(struct ntfs_inode *dir_ni, struct ntfs_index_context *icx, const void *key, u64 mref)
+{
+	if (MREF_LE(icx->entry->data.dir.indexed_file) != MREF(mref)) {
+		ntfs_warning(dir_ni->vol->sb,
+			     "Directory %llu: the entry of a name of file %llu names file %llu: left alone",
+			     (unsigned long long)dir_ni->mft_no, (unsigned long long)MREF(mref),
+			     (unsigned long long)MREF_LE(icx->entry->data.dir.indexed_file));
+		return -ENOENT;
+	}
+	if ((icx->entry->key.file_name.file_name_type == FILE_NAME_DOS) !=
+	    (((const struct file_name_attr *)key)->file_name_type == FILE_NAME_DOS)) {
+		/*
+		 * This record, but on the other side of the 8.3 line: exactly one of the entry and the name is an 8.3-only (DOS)
+		 * name.  That is another name of the same file (a hard link in this directory named like this file's lost 8.3
+		 * alias, or the reverse), not this name's entry: left for that name.  POSIX, Win32 and Win32+DOS count as the same
+		 * name against each other: their types may differ between attribute and entry (an 8.3 name added later changes the
+		 * two separately; another system may type them differently).
+		 */
+		ntfs_warning(dir_ni->vol->sb,
+			     "Directory %llu: the entry of a name of file %llu is another of its names (namespace %u, not %u): left alone",
+			     (unsigned long long)dir_ni->mft_no, (unsigned long long)MREF(mref),
+			     icx->entry->key.file_name.file_name_type,
+			     ((const struct file_name_attr *)key)->file_name_type);
+		return -ENOENT;
+	}
+	if (MSEQNO_LE(icx->entry->data.dir.indexed_file) != MSEQNO(mref))
+		/*
+		 * This record with another sequence number: a stale entry of an earlier use of the record (or a damaged one).
+		 * The record's only live owner is this file, so the entry goes with it; left behind it would name a free record,
+		 * and an unrelated file once the record's sequence number came round to it.
+		 */
+		ntfs_warning(dir_ni->vol->sb,
+			     "Directory %llu: the entry of a name of file %llu has sequence %u, the file %u: removed",
+			     (unsigned long long)dir_ni->mft_no, (unsigned long long)MREF(mref),
+			     MSEQNO_LE(icx->entry->data.dir.indexed_file), MSEQNO(mref));
+	return 0;
+}
+
+/*
+ * The one removal loop of ntfs_index_remove and ntfs_index_remove_ref, so that the two cannot drift apart: the entry of @key
+ * is looked up and removed, and looked up again whenever ntfs_index_rm asks for it (-EAGAIN: may_retry, a leaf split ahead of
+ * a takeout).  With @mref, only that file's own entry (ntfs_index_entry_own, tested again after every new lookup): another
+ * entry is -ENOENT, quietly (the caller says what it does then).
+ */
+static int ntfs_index_remove_entry(struct ntfs_inode *dir_ni, const void *key, const u32 keylen, const u64 *mref)
 {
 	int ret = 0;
 	struct ntfs_index_context *icx;
@@ -2995,6 +3043,11 @@ int ntfs_index_remove(struct ntfs_inode *dir_ni, const void *key, const u32 keyl
 		ret = ntfs_index_lookup(key, keylen, icx);
 		if (ret)
 			goto err_out;
+		if (mref) {
+			ret = ntfs_index_entry_own(dir_ni, icx, key, *mref);
+			if (ret)
+				goto err_out;
+		}
 
 		ret = ntfs_index_rm(icx);
 		if (ret && ret != -EAGAIN)
@@ -3012,8 +3065,32 @@ int ntfs_index_remove(struct ntfs_inode *dir_ni, const void *key, const u32 keyl
 	return 0;
 err_out:
 	ntfs_index_ctx_put(icx);
-	ntfs_error(dir_ni->vol->sb, "Delete failed");
+	if (!mref)
+		ntfs_error(dir_ni->vol->sb, "Delete failed");
 	return ret;
+}
+
+/*
+ * ntfs_index_remove_ref - remove the directory entry of @key only if it names file @mref
+ *
+ * A directory index holds one entry per key, and the key is the name alone: an entry found by key may belong to another file
+ * when this file's own entry is missing (a Win32 / 8.3 pair split by a cut or another system, then another file given a name
+ * equal to the lost one).  Removing it would take another file's name away.  So an entry naming another RECORD than @mref's
+ * counts as no entry for this name: -ENOENT, nothing removed.  So does an entry naming @mref's record when exactly one of its
+ * key and @key is an 8.3-only (DOS) name: that is another name of the same file, e.g. a hard link named like the file's lost
+ * 8.3 alias.  POSIX, Win32 and Win32+DOS are the same name against each other (their types can differ between a name's
+ * attribute and its entry).  An entry naming @mref's record on the same side with another sequence number is a stale entry of
+ * that record, whose only live owner is this file: it is removed (with a warning).  Otherwise as ntfs_index_remove, through
+ * the same loop (ntfs_index_remove_entry).  @key is a $FILE_NAME value.
+ */
+int ntfs_index_remove_ref(struct ntfs_inode *dir_ni, const void *key, const u32 keylen, u64 mref)
+{
+	return ntfs_index_remove_entry(dir_ni, key, keylen, &mref);
+}
+
+int ntfs_index_remove(struct ntfs_inode *dir_ni, const void *key, const u32 keylen)
+{
+	return ntfs_index_remove_entry(dir_ni, key, keylen, NULL);
 }
 
 /*

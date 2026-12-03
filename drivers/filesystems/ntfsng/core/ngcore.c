@@ -4966,7 +4966,7 @@ static int ngc_add_short_name_impl(ngc_vol *v, ngc_node *dirn, ngc_node *n, cons
 		goto out;
 	err = ntfs_attr_add(ni, AT_FILE_NAME, AT_UNNAMED, 0, (u8 *)dfn, dfn_len);
 	if (err) {
-		ntfs_index_remove(dir_ni, dfn, dfn_len);
+		ntfs_index_remove_ref(dir_ni, dfn, dfn_len, mref);
 		goto out;
 	}
 	mrec = map_mft_record(ni);
@@ -4983,7 +4983,7 @@ static int ngc_add_short_name_impl(ngc_vol *v, ngc_node *dirn, ngc_node *n, cons
 			/* Undo: the long name stays POSIX, the DOS name goes again. */
 			struct ntfs_attr_search_ctx *dctx;
 			ngc_set_fn_type(ni, dir_ni, lfn, lfn_len, mref, lfn->file_name_type);
-			ntfs_index_remove(dir_ni, dfn, dfn_len);
+			ntfs_index_remove_ref(dir_ni, dfn, dfn_len, mref);
 			dctx = ntfs_attr_get_search_ctx(ni, NULL);
 			while (dctx && !ntfs_attr_lookup(AT_FILE_NAME, AT_UNNAMED, 0, CASE_SENSITIVE, 0, NULL, 0, dctx)) {
 				if (!dctx->attr->non_resident && ngc_fn(dctx)->file_name_type == FILE_NAME_DOS) {
