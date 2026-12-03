@@ -5962,12 +5962,12 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 		if (fix && rw && !v->damaged && !NVolErrors(vol)) {
 			/* As ngc_mark_unmarked: additions first, a second run for the removals after moves into \found.000. */
 			int run;
-			for (run = 0; !err && run < 4; run++) {
+			for (run = 0; !err && run < 6; run++) {
 				err = ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_DROP_STALE);
 				if (!err)
 					err = ngc_rehome(v, r);
 				if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
-				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt) {
+				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists) {
 					int e;
 					v->stale_removed += r->dropped_entries;
 					v->reconnected += r->reconnected;
@@ -5978,7 +5978,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 						err = e;
 				}
 				/* After a rebuild, moves into \found.000 or lost blocks written again empty: another run. */
-				if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks)
+				if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists)
 					break;
 			}
 			if (!err)
@@ -6115,7 +6115,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 	 * commit after a failure holds is additions only.  Orphans that go into \found.000 are moved here; the removals then
 	 * come in a second run.  Whether it all worked is decided by the check after it (NGC_FSCK_FIX run below: no damage).
 	 */
-	for (run = 0; !err && stale && run < 4; run++) {
+	for (run = 0; !err && stale && run < 6; run++) {
 		err = ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_DROP_STALE);
 		if (!err && (r->repair_errors || (r->fatal && !NGC_FSCK_NAMES_ONLY(r))))
 			err = -EIO;
@@ -6127,7 +6127,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		rehomed += r->nhomeless;
 		dups += r->dropped_dups;
 		if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
-		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt) {
+		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists) {
 			/* Additions (and the removals of a complete run) are committed even when a later step failed. */
 			int e = ngc_commit(v);
 			if (!err)
@@ -6136,7 +6136,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		if (err && !r->repair_errors)
 			r->repair_errors = 1;
 		/* After a rebuild, moves into \found.000 or lost blocks written again empty (maybe an empty leaf): another run. */
-		if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks)
+		if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists)
 			break;
 	}
 	if (!err)

@@ -93,6 +93,14 @@ struct ngf {
 	u64 rbd[64];		/* directories to rebuild (ngf_rebuild_mark) */
 	unsigned int nrbd;
 	bool rbd_lost;
+	/* Attribute lists (ngf_alists): extension records (base, record), base records with a list, the lists that do not match. */
+	struct ngf_ext { u64 base, no; } *ext;
+	unsigned int next, maxext;
+	u64 *alb;
+	unsigned int nalb, maxalb;
+	bool al_lost;
+	u64 *badal;
+	unsigned int nbadal, maxbadal;
 	/*
 	 * Duplicate names: the entries of the directory being walked that name a record by one of its names (hash, reference),
 	 * sorted at the end of the directory: two equal ones are the same name of the same record twice (a split whose old block
@@ -505,6 +513,30 @@ static int ngf_read_rl(struct ngf *f, struct runlist_element *rl, u64 off, u8 *b
 			if (err)
 				return err;
 		}
+		pos += n;
+	}
+	return 0;
+}
+
+/* Writes @len bytes at @off of a non-resident stream with run list @rl, straight to the device (no holes).  0 or -errno. */
+static int ngf_write_rl(struct ngf *f, struct runlist_element *rl, u64 off, u8 *buf, u32 len)
+{
+	struct ntfs_volume *vol = f->vol;
+	u64 pos = off, end = off + len;
+	while (pos < end) {
+		s64 vcn = (s64)(pos >> vol->cluster_size_bits);
+		u64 run_end, n;
+		int err;
+		while (rl && rl->length && rl->vcn + rl->length <= vcn)
+			rl++;
+		if (!rl || !rl->length || rl->vcn > vcn || rl->lcn < 0)
+			return -EINVAL;
+		run_end = (u64)(rl->vcn + rl->length) << vol->cluster_size_bits;
+		n = min_t(u64, run_end, end) - pos;
+		err = kshim_dev_rw(f->b, 1, ((u64)rl->lcn << vol->cluster_size_bits) +
+				   (pos - ((u64)rl->vcn << vol->cluster_size_bits)), buf + (pos - off), (size_t)n);
+		if (err)
+			return err;
 		pos += n;
 	}
 	return 0;
@@ -2797,6 +2829,433 @@ static void ngf_readd(struct ngf *f, struct ngf_stale *s)
 	}
 }
 
+/* Room for one more element in the array *@p (*@max elements of @size bytes, @n used; at most @cap).  false: none. */
+static bool ngf_grow(void **p, unsigned int *max, unsigned int n, size_t size, unsigned int cap)
+{
+	unsigned int m;
+	void *q;
+	if (n < *max)
+		return true;
+	m = *max ? 2 * *max : 256;
+	if (m > cap)
+		m = cap;
+	if (n >= m)
+		return false;
+	q = kvmalloc((size_t)m * size, GFP_KERNEL);
+	if (!q)
+		return false;
+	if (*p)
+		memcpy(q, *p, (size_t)n * size);
+	kvfree(*p);
+	*p = q;
+	*max = m;
+	return true;
+}
+
+/* Pass 1: an extension record (its base) or a base record with an attribute list, for ngf_alists. */
+static void ngf_alist_note(struct ngf *f, u64 no, struct mft_record *m)
+{
+	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
+	if (MREF_LE(m->base_mft_record)) {
+		if (!ngf_grow((void **)&f->ext, &f->maxext, f->next, sizeof(*f->ext), 1u << 22)) {
+			f->al_lost = true;
+			return;
+		}
+		f->ext[f->next].base = MREF_LE(m->base_mft_record);
+		f->ext[f->next++].no = no;
+		return;
+	}
+	while (ofs <= used && used - ofs >= 8) {
+		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
+		u32 alen = le32_to_cpu(a->length);
+		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
+			return;
+		if (a->type == AT_ATTRIBUTE_LIST) {
+			if (!ngf_grow((void **)&f->alb, &f->maxalb, f->nalb, sizeof(*f->alb), 1u << 22)) {
+				f->al_lost = true;
+				return;
+			}
+			f->alb[f->nalb++] = no;
+			return;
+		}
+		ofs += alen;
+	}
+}
+
+static int ngf_ext_cmp(const void *x, const void *y)
+{
+	const struct ngf_ext *a = x, *b = y;
+	if (a->base != b->base)
+		return a->base < b->base ? -1 : 1;
+	return a->no < b->no ? -1 : a->no > b->no;
+}
+
+/* Record @no read raw (as the check reads $MFT), fixups applied, into @buf.  0 or -errno. */
+static int ngf_rec_read(struct ngf *f, u64 no, u8 *buf)
+{
+	struct ntfs_inode *mni = NTFS_I(f->vol->mft_ino);
+	u32 rs = f->vol->mft_record_size;
+	int err;
+	down_read(&mni->runlist.lock);
+	err = ngf_read_rl(f, mni->runlist.rl, no * rs, buf, rs);
+	up_read(&mni->runlist.lock);
+	if (err)
+		return err;
+	if (!ntfs_is_file_record(((struct mft_record *)buf)->magic) || post_read_mst_fixup((struct ntfs_record *)buf, rs))
+		return -EIO;
+	return 0;
+}
+
+/* One attribute list entry, as listed or as an attribute of a record. */
+struct ngf_ale {
+	u32 type;
+	u8 nlen;
+	u16 inst;
+	s64 lvcn;
+	u64 mref;
+	const u8 *name;
+};
+
+/*
+ * The order of an attribute list: type, name, lowest VCN; then record and instance (several attributes of one type, name and
+ * VCN - the names of a file - are listed in record order), so that two lists of the same entries sort the same.
+ */
+static int ngf_ale_cmp(const void *x, const void *y)
+{
+	const struct ngf_ale *a = x, *b = y;
+	int c = 0;
+	if (a->type != b->type)
+		return a->type < b->type ? -1 : 1;
+	if (a->nlen && b->nlen)
+		c = memcmp(a->name, b->name, 2u * min(a->nlen, b->nlen));
+	if (c)
+		return c;
+	if (a->nlen != b->nlen)
+		return a->nlen < b->nlen ? -1 : 1;
+	if (a->lvcn != b->lvcn)
+		return a->lvcn < b->lvcn ? -1 : 1;
+	if (MREF(a->mref) != MREF(b->mref))
+		return MREF(a->mref) < MREF(b->mref) ? -1 : 1;
+	return a->inst < b->inst ? -1 : a->inst > b->inst;
+}
+
+/* The attributes of record @m (reference @mref) but its attribute list, appended to @e (@n used, @cap).  New count, or -1. */
+static int ngf_ale_rec(struct mft_record *m, u32 rs, u64 mref, struct ngf_ale *e, int n, int cap)
+{
+	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
+	while (used <= rs && ofs <= used && used - ofs >= 8) {
+		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
+		u32 alen = le32_to_cpu(a->length);
+		if (a->type == AT_END)
+			return n;
+		if (alen < 24 || (alen & 7) || alen > used - ofs ||
+		    (a->name_length && le16_to_cpu(a->name_offset) + 2u * a->name_length > alen))
+			return -1;
+		if (a->type != AT_ATTRIBUTE_LIST) {
+			if (n >= cap)
+				return -1;
+			e[n].type = le32_to_cpu(a->type);
+			e[n].nlen = a->name_length;
+			e[n].inst = le16_to_cpu(a->instance);
+			e[n].lvcn = a->non_resident ? (s64)le64_to_cpu(a->data.non_resident.lowest_vcn) : 0;
+			e[n].mref = mref;
+			e[n].name = (u8 *)a + le16_to_cpu(a->name_offset);
+			n++;
+		}
+		ofs += alen;
+	}
+	return -1;
+}
+
+/* The entries of an attribute list value @v (@vlen bytes) into @e (@cap).  Count, or -1 when it does not parse. */
+static int ngf_ale_list(const u8 *v, u32 vlen, struct ngf_ale *e, int cap)
+{
+	u32 o = 0;
+	int n = 0;
+	while (o < vlen) {
+		const struct attr_list_entry *le = (const struct attr_list_entry *)(v + o);
+		u32 l;
+		if (vlen - o < offsetof(struct attr_list_entry, name) || n >= cap)
+			return -1;
+		l = le16_to_cpu(le->length);
+		if (l < offsetof(struct attr_list_entry, name) || (l & 7) || l > vlen - o ||
+		    le->name_offset + 2u * le->name_length > l)
+			return -1;
+		e[n].type = le32_to_cpu(le->type);
+		e[n].nlen = le->name_length;
+		e[n].inst = le16_to_cpu(le->instance);
+		e[n].lvcn = (s64)le64_to_cpu(le->lowest_vcn);
+		e[n].mref = le64_to_cpu(le->mft_reference);
+		e[n].name = v + o + le->name_offset;
+		n++;
+		o += l;
+	}
+	return n;
+}
+
+#define NGF_AL_MAXEXT	64	/* extension records of one base record judged */
+#define NGF_AL_MAXENT	1024	/* attributes of one base record judged */
+
+/*
+ * The attributes of base record @no (its record, fixups applied, in @base) and of every extension record in use that names
+ * it with its sequence number, sorted as an attribute list, into @e; the extension records are read into @xb (one record each).
+ * Count, or -1 (too many, unreadable).
+ */
+static int ngf_al_expected(struct ngf *f, u64 no, struct mft_record *base, u8 *xb, struct ngf_ale *e)
+{
+	u32 rs = f->vol->mft_record_size;
+	u16 seq = le16_to_cpu(base->sequence_number);
+	unsigned int lo = 0, hi = f->next, i, nx = 0;
+	int n;
+	n = ngf_ale_rec(base, rs, MK_MREF(no, seq), e, 0, NGF_AL_MAXENT);
+	while (lo < hi) {
+		unsigned int mid = (lo + hi) / 2;
+		if (f->ext[mid].base < no)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	for (i = lo; n >= 0 && i < f->next && f->ext[i].base == no; i++) {
+		struct mft_record *m = (struct mft_record *)(xb + (size_t)nx * rs);
+		u64 x = f->ext[i].no;
+		if (nx >= NGF_AL_MAXEXT)
+			return -1;
+		if (x >= f->nrec || !f->seq[x] || ngf_rec_read(f, x, (u8 *)m) || !(m->flags & MFT_RECORD_IN_USE) ||
+		    MREF_LE(m->base_mft_record) != no || MSEQNO_LE(m->base_mft_record) != seq)
+			continue;	/* not an extension of this base record (any more) */
+		n = ngf_ale_rec(m, rs, MK_MREF(x, le16_to_cpu(m->sequence_number)), e, n, NGF_AL_MAXENT);
+		nx++;
+	}
+	if (n > 1)
+		ngf_sort(e, n, sizeof(*e), ngf_ale_cmp);
+	return n;
+}
+
+/*
+ * After pass 1: every base record with an attribute list, judged against its records (see bad_alists).  A list that does not
+ * parse, names a record that is not an extension of this one (or not in use, or another sequence number), or does not list
+ * exactly the attributes of the base and extension records, is damage the repair writes again (ngf_alist_fix).
+ */
+static void ngf_alists(struct ngf *f)
+{
+	struct ntfs_volume *vol = f->vol;
+	u32 rs = vol->mft_record_size;
+	u8 *base = kvmalloc(rs, GFP_KERNEL), *xb = kvmalloc((size_t)NGF_AL_MAXEXT * rs, GFP_KERNEL), *val = NULL;
+	struct ngf_ale *e = kvmalloc(2 * NGF_AL_MAXENT * sizeof(*e), GFP_KERNEL);
+	unsigned int i;
+	if (f->next > 1)
+		ngf_sort(f->ext, f->next, sizeof(*f->ext), ngf_ext_cmp);
+	for (i = 0; base && xb && e && !f->al_lost && i < f->nalb; i++) {
+		u64 no = f->alb[i];
+		struct mft_record *m = (struct mft_record *)base;
+		u32 used, ofs, vlen = 0;
+		int nx, nl = -1, k;
+		bool bad;
+		if (no >= f->nrec || !tbit(f->ok, no) || ngf_rec_read(f, no, base))
+			continue;
+		used = le32_to_cpu(m->bytes_in_use);
+		ofs = le16_to_cpu(m->attrs_offset);
+		kvfree(val);
+		val = NULL;
+		while (used <= rs && ofs <= used && used - ofs >= 8) {
+			struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
+			u32 alen = le32_to_cpu(a->length);
+			if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
+				break;
+			if (a->type == AT_ATTRIBUTE_LIST) {
+				if (!a->non_resident) {
+					vlen = le32_to_cpu(a->data.resident.value_length);
+					if (le16_to_cpu(a->data.resident.value_offset) + vlen <= alen && (val = kvmalloc(vlen + 1, GFP_KERNEL)))
+						memcpy(val, (u8 *)a + le16_to_cpu(a->data.resident.value_offset), vlen);
+				} else {
+					size_t cnt = 0;
+					struct runlist_element *rl = ntfs_mapping_pairs_decompress(vol, a, NULL, &cnt);
+					u64 ds = le64_to_cpu(a->data.non_resident.data_size);
+					if (!IS_ERR(rl) && ds <= (256u << 10) && (val = kvmalloc(ds + 1, GFP_KERNEL)) &&
+					    ngf_read_rl(f, rl, 0, val, (u32)ds)) {
+						kvfree(val);
+						val = NULL;
+					}
+					if (!IS_ERR(rl))
+						kvfree(rl);
+					vlen = (u32)ds;
+				}
+				break;
+			}
+			ofs += alen;
+		}
+		nx = ngf_al_expected(f, no, m, xb, e);
+		if (nx < 0)
+			continue;	/* too large or unreadable here: not judged */
+		if (val)
+			nl = ngf_ale_list(val, vlen, e + NGF_AL_MAXENT, NGF_AL_MAXENT);
+		if (nl > 1)
+			ngf_sort(e + NGF_AL_MAXENT, nl, sizeof(*e), ngf_ale_cmp);
+		bad = nl != nx;
+		for (k = 0; !bad && k < nx; k++) {
+			const struct ngf_ale *a = &e[k], *b = &e[NGF_AL_MAXENT + k];
+			bad = ngf_ale_cmp(a, b) || a->mref != b->mref || a->inst != b->inst;
+		}
+		if (!bad)
+			continue;
+		ngf_fatal(f, "record %llu: its attribute list does not match its records", no);
+		f->r->bad_alists++;
+		if ((f->fix & NGC_FSCK_DROP_STALE) && ngf_grow((void **)&f->badal, &f->maxbadal, f->nbadal, sizeof(u64), NGF_MAX_STALE))
+			f->badal[f->nbadal++] = no;
+		else if (f->fix & NGC_FSCK_DROP_STALE)
+			f->al_lost = true;
+	}
+	if (!base || !xb || !e)
+		f->al_lost = true;
+	kvfree(val);
+	kvfree(e);
+	kvfree(xb);
+	kvfree(base);
+}
+
+/*
+ * Writes the attribute list of base record @no again from its records: the entries of ngf_al_expected, as a resident
+ * $ATTRIBUTE_LIST in the base record (its instance kept; a non-resident list's clusters become a leak the next run frees).
+ * Through the $MFT page cache, as the core formats a record (the journal holds it as any record write); first in its run,
+ * before anything opens the file.  Needs the room in the base record.
+ */
+static void ngf_alist_fix(struct ngf *f, u64 no)
+{
+	struct ntfs_volume *vol = f->vol;
+	struct ngc_fsck_res *r = f->r;
+	u32 rs = vol->mft_record_size;
+	struct inode *mvi = vol->mft_ino;
+	struct folio *folio;
+	u8 *rec = kvmalloc(rs, GFP_KERNEL), *xb = kvmalloc((size_t)NGF_AL_MAXEXT * rs, GFP_KERNEL), *val = NULL, *addr;
+	struct ngf_ale *e = kvmalloc(NGF_AL_MAXENT * sizeof(*e), GFP_KERNEL);
+	struct mft_record *m = (struct mft_record *)rec;
+	u32 used, ofs, vlen = 0, alen = 0, aofs = 0, nalen, o;
+	int n = 0, k, done = 0;
+	__le16 inst = 0;
+	if (!rec || !xb || !e)
+		goto out;
+	folio = read_mapping_folio(mvi->i_mapping, NTFS_MFT_NR_TO_PIDX(vol, no), NULL);
+	if (IS_ERR(folio))
+		goto out;
+	folio_lock(folio);
+	addr = kmap_local_folio(folio, 0);
+	memcpy(rec, addr + NTFS_MFT_NR_TO_POFS(vol, no), rs);
+	if (!ntfs_is_file_record(m->magic) || post_read_mst_fixup((struct ntfs_record *)rec, rs) ||
+	    !(m->flags & MFT_RECORD_IN_USE) || MREF_LE(m->base_mft_record))
+		goto unlock;
+	n = ngf_al_expected(f, no, m, xb, e);
+	if (n <= 0)
+		goto unlock;
+	for (k = 0; k < n; k++)
+		vlen += (offsetof(struct attr_list_entry, name) + 2u * e[k].nlen + 7) & ~7u;
+	val = kvzalloc(vlen, GFP_KERNEL);
+	if (!val)
+		goto unlock;
+	for (k = 0, o = 0; k < n; k++) {
+		struct attr_list_entry *le = (struct attr_list_entry *)(val + o);
+		u32 l = (offsetof(struct attr_list_entry, name) + 2u * e[k].nlen + 7) & ~7u;
+		le->type = cpu_to_le32(e[k].type);
+		le->length = cpu_to_le16(l);
+		le->name_length = e[k].nlen;
+		le->name_offset = offsetof(struct attr_list_entry, name);
+		le->lowest_vcn = cpu_to_le64(e[k].lvcn);
+		le->mft_reference = cpu_to_le64(e[k].mref);
+		le->instance = cpu_to_le16(e[k].inst);
+		if (e[k].nlen)
+			memcpy(le->name, e[k].name, 2u * e[k].nlen);
+		o += l;
+	}
+	used = le32_to_cpu(m->bytes_in_use);
+	ofs = le16_to_cpu(m->attrs_offset);
+	while (used <= rs && ofs <= used && used - ofs >= 8) {
+		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
+		u32 l = le32_to_cpu(a->length);
+		if (a->type == AT_END || l < 24 || (l & 7) || l > used - ofs)
+			break;
+		if (a->type == AT_ATTRIBUTE_LIST) {
+			aofs = ofs;
+			alen = l;
+			inst = a->instance;
+			break;
+		}
+		ofs += l;
+	}
+	if (!alen)
+		goto unlock;
+	if (((struct attr_record *)(rec + aofs))->non_resident) {
+		/*
+		 * A non-resident list stays so: its clusters get the entries (straight to the device: nothing else holds them),
+		 * and only when its size changes the record does (sizes in place, the record does not grow).
+		 */
+		struct attr_record *a = (struct attr_record *)(rec + aofs);
+		size_t cnt = 0;
+		struct runlist_element *rl = ntfs_mapping_pairs_decompress(vol, a, NULL, &cnt);
+		u64 asz = le64_to_cpu(a->data.non_resident.allocated_size);
+		u32 wlen = (vlen + vol->cluster_size - 1) & ~(vol->cluster_size - 1);
+		u8 *w = !IS_ERR(rl) && vlen <= asz && wlen <= asz ? kvzalloc(wlen, GFP_KERNEL) : NULL;
+		int werr = -EIO;
+		if (w) {
+			memcpy(w, val, vlen);
+			werr = ngf_write_rl(f, rl, 0, w, wlen);
+			kvfree(w);
+		}
+		if (!IS_ERR(rl))
+			kvfree(rl);
+		if (werr)
+			goto unlock;
+		if (le64_to_cpu(a->data.non_resident.data_size) == vlen &&
+		    le64_to_cpu(a->data.non_resident.initialized_size) == vlen) {
+			done = 1;
+			goto unlock;
+		}
+		a->data.non_resident.data_size = cpu_to_le64(vlen);
+		a->data.non_resident.initialized_size = cpu_to_le64(vlen);
+		goto write;
+	}
+	nalen = (0x18 + vlen + 7) & ~7u;	/* a resident attribute header is 0x18 bytes, its value after it */
+	if (used - alen + nalen > le32_to_cpu(m->bytes_allocated))
+		goto unlock;	/* no room: left (reported) */
+	{
+		struct attr_record *a = (struct attr_record *)(rec + aofs);
+		memmove(rec + aofs + nalen, rec + aofs + alen, used - aofs - alen);
+		memset(a, 0, nalen);
+		a->type = AT_ATTRIBUTE_LIST;
+		a->length = cpu_to_le32(nalen);
+		a->non_resident = 0;
+		a->name_length = 0;
+		a->name_offset = cpu_to_le16(0x18);
+		a->flags = 0;
+		a->instance = inst;
+		a->data.resident.value_length = cpu_to_le32(vlen);
+		a->data.resident.value_offset = cpu_to_le16(0x18);
+		memcpy((u8 *)a + 0x18, val, vlen);
+		m->bytes_in_use = cpu_to_le32(used - alen + nalen);
+	}
+write:
+	if (!pre_write_mst_fixup((struct ntfs_record *)rec, rs)) {
+		memcpy(addr + NTFS_MFT_NR_TO_POFS(vol, no), rec, rs);
+		ntfs_mft_mark_dirty(folio);
+		done = 1;
+	}
+unlock:
+	kunmap_local(addr);
+	folio_unlock(folio);
+	folio_put(folio);
+out:
+	kvfree(val);
+	kvfree(e);
+	kvfree(xb);
+	kvfree(rec);
+	if (done) {
+		r->fixed_alists++;
+		printk(KERN_WARNING "CHECK (repair): record %llu: its attribute list written again from its records (%d attributes)\n",
+		       no, n);
+	} else {
+		r->repair_errors++;
+		printk(KERN_ERR "CHECK (repair): record %llu: its attribute list could not be written again\n", no);
+	}
+}
+
 /*
  * Empties the $I30 index of directory @vi (its record lock held): the root becomes an empty small index (its collation and
  * block geometry kept) and every bit of the index $BITMAP is cleared.  The allocation keeps its clusters; its blocks are free
@@ -2978,8 +3437,16 @@ static void ngf_drop_stale(struct ngf *f)
 	unsigned int i, nra = 0;
 	/*
 	 * A directory whose index structure is damaged is rebuilt from the file records first, alone in its run: every name in it
-	 * comes back from the records, so nothing else found in it is to be repaired before the check after the rebuild.
+	 * comes back from the records, so nothing else found in it is to be repaired before the check after the rebuild.  Before
+	 * even that, attribute lists that do not match their records are written again: no file can be opened before.
 	 */
+	if (r->bad_alists) {
+		if (!NGC_FSCK_REPAIRABLE(r) || f->al_lost || f->nbadal != r->bad_alists)
+			return;
+		for (i = 0; i < f->nbadal && !r->repair_errors; i++)
+			ngf_alist_fix(f, f->badal[i]);
+		return;		/* the caller checks again */
+	}
 	if (r->rebuild_dirs) {
 		if (NGC_FSCK_REPAIRABLE(r) && !f->rbd_lost && f->nrbd == r->rebuild_dirs)
 			ngf_rebuild(f);
@@ -3518,8 +3985,10 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 						continue;
 					}
 					r->inuse++;
-					if (ngf_record(&f, no, m))
+					if (ngf_record(&f, no, m)) {
 						sbit(f.ok, no);
+						ngf_alist_note(&f, no, m);
+					}
 					if (MREF_LE(m->base_mft_record)) {
 						u64 base = MREF_LE(m->base_mft_record);
 						r->ext_records++;
@@ -3565,6 +4034,9 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 		ngos_time(&ps1, &pn1);
 		r->pass_ms[pass] = (unsigned int)((ps1 - ps0) * 1000 + (pn1 - pn0) / 1000000);
 	}
+	/* Attribute lists against the records they describe. */
+	if (!err && r->fatal <= 1000)
+		ngf_alists(&f);
 	/*
 	 * Orphans: a base record in use (and valid) whose names are known, that no directory entry names.  Only when every
 	 * directory index was walked (one that was skipped could hold its name).  A rename between directories, a delete or a
@@ -3637,6 +4109,9 @@ out:
 	kvfree(f.trims);
 	kvfree(f.umib);
 	kvfree(f.outn);
+	kvfree(f.ext);
+	kvfree(f.alb);
+	kvfree(f.badal);
 	ngf_ow_bufs_free(&f);
 	kvfree(f.dent);
 	kvfree(f.names);
