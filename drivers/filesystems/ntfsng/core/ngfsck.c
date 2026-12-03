@@ -3286,6 +3286,42 @@ static int ngf_name_entered(struct ngf *f, u64 base, struct file_name_attr *fn, 
 	return res;
 }
 
+/*
+ * Whether the WIN32 name @fn (an extension's) is the long name the DOS name of base record @m (@rs bytes) belongs to: the base
+ * holds a DOS-namespace name in @fn's directory and no WIN32 (or WIN32+DOS) name there.  A DOS name never stands without its
+ * WIN32 partner in the same directory, so that partner is the file's live name; a rename leaves its record a whole pair in the
+ * new directory, never a DOS name alone.
+ */
+static bool ngf_dos_partner(struct mft_record *m, u32 rs, struct file_name_attr *fn)
+{
+	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
+	bool dos = false, win = false;
+	if (fn->file_name_type != FILE_NAME_WIN32)
+		return false;
+	while (used <= rs && ofs <= used && used - ofs >= 8) {
+		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
+		u32 alen = le32_to_cpu(a->length), vo, vl;
+		struct file_name_attr *bn;
+		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
+			break;
+		ofs += alen;
+		if (a->type != AT_FILE_NAME || a->non_resident)
+			continue;
+		vo = le16_to_cpu(a->data.resident.value_offset);
+		vl = le32_to_cpu(a->data.resident.value_length);
+		if (vo > alen || vl > alen - vo || vl < sizeof(*bn))
+			continue;
+		bn = (struct file_name_attr *)((u8 *)a + vo);
+		if (MREF_LE(bn->parent_directory) != MREF_LE(fn->parent_directory))
+			continue;
+		if (bn->file_name_type == FILE_NAME_DOS)
+			dos = true;
+		else if (bn->file_name_type == FILE_NAME_WIN32 || bn->file_name_type == FILE_NAME_WIN32_AND_DOS)
+			win = true;
+	}
+	return dos && !win;
+}
+
 static int ngf_ext_cmp(const void *x, const void *y);
 static void ngf_ext_listing(struct ngf *f)
 {
@@ -3359,7 +3395,8 @@ static void ngf_ext_listing(struct ngf *f)
 					vl = le32_to_cpu(ar->data.resident.value_length);
 					if (ar->non_resident || vo > le32_to_cpu(ar->length) || vl > le32_to_cpu(ar->length) - vo ||
 					    vl < sizeof(struct file_name_attr) ||
-					    ngf_name_entered(f, base, (struct file_name_attr *)((u8 *)ar + vo), vl) != 1)
+					    (ngf_name_entered(f, base, (struct file_name_attr *)((u8 *)ar + vo), vl) != 1 &&
+					     !ngf_dos_partner(m, rs, (struct file_name_attr *)((u8 *)ar + vo))))
 						x->st = NGF_EXT_NAME;
 				}
 			} else if (!has)
