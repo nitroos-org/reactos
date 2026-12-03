@@ -130,8 +130,8 @@ endif()
 set(USE_DUMMY_PSEH FALSE CACHE BOOL
 "Whether to disable PSEH support.")
 
-set(DLL_EXPORT_VERSION "0x502" CACHE STRING
-"The NT version the user mode DLLs target.")
+set(DLL_EXPORT_VERSION "0x601" CACHE STRING
+"The NT version the user mode DLLs target (default 0x601, the version the product ships; 0x502 and 0x600 stay supported as lower targets).")
 
 if(BUILD_WOW64_ENABLED AND NOT MSVC)
     set(_syswow64_default ON)
