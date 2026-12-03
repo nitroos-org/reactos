@@ -146,8 +146,8 @@ DiskGetMbrPartitionEntry(
     PPARTITION_TABLE_ENTRY PartitionTableEntry;
     ULONG ExtendedPartitionNumber;
     ULONG ExtendedPartitionOffset;
-    ULONG PreviousSectorCount;
-    ULONG Index;
+    ULONG RecordSectors[127];
+    ULONG Index, Seen;
     ULONG CurrentPartitionNumber;
 
     ASSERT(SectorSize >= 512);
@@ -198,7 +198,6 @@ DiskGetMbrPartitionEntry(
     if (ExtendedPartitionNumber >= 127)
         return FALSE;
 
-    PreviousSectorCount = 0;
     for (Index = 0; Index <= ExtendedPartitionNumber; Index++)
     {
         PPARTITION_TABLE_ENTRY ExtendedPartitionTableEntry;
@@ -220,10 +219,16 @@ DiskGetMbrPartitionEntry(
         }
         SectorCountBeforePartition = ExtendedPartitionTableEntry->SectorCountBeforePartition;
 
-        /* Each record must lie after the one that links to it */
-        if (SectorCountBeforePartition <= PreviousSectorCount)
+        /* A record must not be the MBR or one read already on the way (a chain that comes back).
+           Records whose chain is not in disk order are valid */
+        if (SectorCountBeforePartition == 0)
             return FALSE;
-        PreviousSectorCount = SectorCountBeforePartition;
+        for (Seen = 0; Seen < Index; Seen++)
+        {
+            if (RecordSectors[Seen] == SectorCountBeforePartition)
+                return FALSE;
+        }
+        RecordSectors[Index] = SectorCountBeforePartition;
 
         /* Read the partition boot record */
         if (!DiskReadBootRecord(DriveNumber, SectorCountBeforePartition, &MasterBootRecord))
