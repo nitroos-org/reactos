@@ -226,6 +226,7 @@ list(APPEND SOURCE
     MupQueryFailure.c
     NamedPipeInstanceReuse.c
     NonCanonicalContext.c
+    KernelAddressContext.c
     NamedPipeListenCancel.c
     PerformanceCounter.c
     Pipes.c
