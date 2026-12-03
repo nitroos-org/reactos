@@ -1301,7 +1301,8 @@ UDFBuildExtAllocDescs(
         BufOffs = 0;
         TagLoc = prevTagLoc = 0;
         // calculate the space available for EXT_ADs in each block
-        ac = (LBS - (sizeof(ALLOC_EXT_DESC) + sizeof(EXT_AD))) & ~(sizeof(EXT_AD)-1);
+        // (an EXT_AD is 20 bytes: round by division, not by a power-of-two mask)
+        ac = ((LBS - (sizeof(ALLOC_EXT_DESC) + sizeof(EXT_AD))) / sizeof(EXT_AD)) * sizeof(EXT_AD);
         // calculate actual AllocSequence length (in LBlocks)
         len -= sizeof(EXT_AD);
         NewLen = ( ((j - len + ac - 1) / ac) << LBSh) + len + sizeof(EXT_AD);
@@ -1360,7 +1361,7 @@ UDFBuildExtAllocDescs(
                 UDFPhysLbaToPart(Vcb, PartNum,
                     UDFExtentOffsetToLba(Vcb, AllocExtent->Mapping, ExtOffs + BufOffs + 2*sizeof(EXT_AD)-1, NULL, NULL, NULL, NULL) );
             ((PEXT_AD)((*Buff)+BufOffs))->extLocation.partitionReferenceNum = (uint16)PartNum;
-            BufOffs = (BufOffs + 2*sizeof(EXT_AD) - 1) & ~(sizeof(EXT_AD)-1) ;
+            BufOffs = ((BufOffs + 2*sizeof(EXT_AD) - 1) / sizeof(EXT_AD)) * sizeof(EXT_AD);
             // init AllocDesc
             ( (PALLOC_EXT_DESC) ((*Buff)+BufOffs))->lengthAllocDescs = len2;
             ( (PALLOC_EXT_DESC) ((*Buff)+BufOffs))->previousAllocExtLocation = prevTagLoc;
