@@ -293,4 +293,10 @@ FsRecLoadFileSystem(
     IN PWCHAR DriverServiceName
 );
 
+BOOLEAN
+NTAPI
+FsRecIsServiceDisabled(
+    IN PCWSTR DriverServiceName
+);
+
 #endif /* _FS_REC_H */

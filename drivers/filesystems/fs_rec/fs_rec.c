@@ -18,6 +18,55 @@ PKEVENT FsRecLoadSync;
 
 /* FUNCTIONS ****************************************************************/
 
+/*
+ * Tells whether the service of a file system driver is disabled (Start = 4).
+ * The recognizers of the file systems that are not mounted by default ask this
+ * before every mount, so that a volume of such a file system stays RAW until
+ * the service is given another start type; the driver is not loaded for it.
+ */
+BOOLEAN
+NTAPI
+FsRecIsServiceDisabled(IN PCWSTR DriverServiceName)
+{
+    UNICODE_STRING KeyName, ValueName = RTL_CONSTANT_STRING(L"Start");
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION Value = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
+    HANDLE KeyHandle;
+    ULONG Length;
+    NTSTATUS Status;
+    BOOLEAN Disabled = FALSE;
+
+    PAGED_CODE();
+
+    RtlInitUnicodeString(&KeyName, DriverServiceName);
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+    Status = ZwOpenKey(&KeyHandle, KEY_QUERY_VALUE, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = ZwQueryValueKey(KeyHandle,
+                             &ValueName,
+                             KeyValuePartialInformation,
+                             Value,
+                             sizeof(Buffer),
+                             &Length);
+    if (NT_SUCCESS(Status) &&
+        Value->Type == REG_DWORD &&
+        Value->DataLength == sizeof(ULONG) &&
+        *(PULONG)Value->Data == SERVICE_DISABLED)
+    {
+        Disabled = TRUE;
+    }
+
+    ZwClose(KeyHandle);
+    return Disabled;
+}
+
 NTSTATUS
 NTAPI
 FsRecLoadFileSystem(IN PDEVICE_OBJECT DeviceObject,
