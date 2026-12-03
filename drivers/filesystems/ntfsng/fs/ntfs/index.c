@@ -2578,8 +2578,15 @@ descend:
 		goto descend;
 
 	if (ntfs_ih_zero_entry(&ib->index)) {
-		ret = -EIO;
-		ntfs_error(icx->idx_ni->vol->sb, "Empty index block");
+		/*
+		 * The successor's leaf holds no entry: an empty leaf, which our driver does not leave but another system or a cut
+		 * can.  Drop that leaf from the tree first, as when a leaf loses its last entry (its parent's key goes where
+		 * ntfs_index_rm_leaf puts it), then the caller looks the key up again (-EAGAIN) and removes it from the tree as it is
+		 * then.  Every round drops one empty leaf, so the retries end.
+		 */
+		ret = ntfs_index_rm_leaf(icx);
+		if (!ret)
+			ret = -EAGAIN;
 		goto out;
 	}
 
@@ -3110,10 +3117,11 @@ struct index_entry *ntfs_index_next(struct index_entry *ie, struct ntfs_index_co
 	}
 
 	/*
-	 * An END entry below the root is the end of a block with nothing left in it: a leaf with no entry (an empty leaf is a
-	 * valid index state: chkdsk and other systems accept it, and a cut plus another system's session can leave one) or a
-	 * node whose children were all empty.  Go on upward to the entry that follows that subtree, through any chain of such
-	 * blocks; only the END of the root ends the index.
+	 * An END entry below the root is the end of a block with nothing left in it: a leaf with no entry, or a node whose
+	 * children were all empty.  That is NOT a valid index: Windows' chkdsk reports an empty leaf as an index error, and our
+	 * driver must never leave one.  But a cut plus another system's session can leave one, and the names after it must not
+	 * vanish from our listing: go on upward to the entry that follows that subtree, through any chain of such blocks; only
+	 * the END of the root ends the index.
 	 */
 	while (next && !IS_ERR(next) && (next->flags & INDEX_ENTRY_END) && !ictx->is_in_root)
 		next = ntfs_index_walk_up(next, ictx);
@@ -3126,8 +3134,9 @@ struct index_entry *ntfs_index_next(struct index_entry *ie, struct ntfs_index_co
 /*
  * ntfs_index_is_empty - whether the index @name of @ni holds no entry with a key
  *
- * True for a root with its END entry alone, and also for an index whose blocks are all empty leaves (or nodes of them only): a
- * directory in that state has no name and is empty.  Returns 1 empty, 0 not, or a negative error.  The caller holds
+ * True for a root with its END entry alone, and also for an index whose blocks are all empty leaves (or nodes of them only;
+ * an index error our driver never leaves, but one another system or a cut can): a directory in that state has no name and is
+ * empty.  Returns 1 empty, 0 not, or a negative error.  The caller holds
  * @ni->mrec_lock, as for any walk of the index.
  */
 int ntfs_index_is_empty(struct ntfs_inode *ni, __le16 *name, u32 name_len)

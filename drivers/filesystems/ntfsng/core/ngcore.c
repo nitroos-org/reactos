@@ -5224,22 +5224,25 @@ static int ngc_link_impl(ngc_vol *v, ngc_node *n, ngc_node *ndirn, const unsigne
 	return err;
 }
 
-static int ngc_any_entry(void *ctx, const unsigned short *name, unsigned int len, unsigned long long ino, unsigned int t)
-{
-	(void)ino; (void)t;
-	if ((len == 1 && name[0] == '.') || (len == 2 && name[0] == '.' && name[1] == '.'))
-		return 0;
-	*(int *)ctx = 1;
-	return 1;
-}
-
-/* 1 if the directory has no entries besides . and .., 0 if it has, <0 on error. */
+/* 1 if the directory's index holds no entry with a key, 0 if it does, <0 on error. */
 static int ngc_dir_empty_impl(ngc_vol *v, ngc_node *dirn)
 {
+	struct ntfs_inode *ni = NTFS_I((struct inode *)dirn);
+	int r;
+	(void)v;
 	if (S_ISLNK(((struct inode *)dirn)->i_mode))
-		return ngc_record_is_dir(NTFS_I((struct inode *)dirn)) ? 1 : -ENOTDIR;
-	int any = 0, err = ngc_readdir(v, dirn, ngc_any_entry, &any);
-	return err < 0 ? err : !any;
+		return ngc_record_is_dir(ni) ? 1 : -ENOTDIR;
+	if (!S_ISDIR(((struct inode *)dirn)->i_mode))
+		return -ENOTDIR;
+	/*
+	 * The same test as the unlink makes (fs/ntfs/dir.c ntfs_check_empty_dir): any entry with a key in the index, past empty
+	 * leaves, an 8.3-only name included.  A listing does not show an 8.3-only entry, so a test by listing could call a directory
+	 * empty that the unlink then refuses: the delete was reported done and the directory stayed.
+	 */
+	mutex_lock_nested(&ni->mrec_lock, NTFS_INODE_MUTEX_PARENT);
+	r = ntfs_index_is_empty(ni, I30, 4);
+	mutex_unlock(&ni->mrec_lock);
+	return r;
 }
 
 /* $Extend\$Deleted (see ngapi.h). */
