@@ -27,6 +27,7 @@
 #include "ntfs/mft.h"
 #include "ntfs/runlist.h"
 #include "ntfs/bitmap.h"
+#include "ntfs/lcnalloc.h"
 #include "ntfs/dir.h"
 #include "ntfs/index.h"
 #include "ntfs/collate.h"
@@ -101,6 +102,8 @@ struct ngf {
 	bool al_lost;
 	u64 *badal;
 	unsigned int nbadal, maxbadal;
+	u64 *cpast;		/* directories whose index allocation is mapped past its size, to cut (see past_extents) */
+	unsigned int ncpast, maxcpast;
 	u64 *oext;		/* orphan extension records (see orphan_exts) */
 	unsigned int noext, maxoext;
 	bool oext_lost;
@@ -3120,7 +3123,20 @@ static int ngf_al_short(struct ngf *f, struct ngf_ale *e, int n, u8 *base, u32 r
 			if (i == j && first) {
 				u64 alloc = le64_to_cpu(first->data.non_resident.allocated_size);
 				u64 have = (u64)next << f->vol->cluster_size_bits;
+				if (have > alloc) {
+					/*
+					 * The extents map clusters PAST the allocated size (a growth torn between records: the
+					 * extension with the new runs reached the medium, the base record's sizes did not).  Only for
+					 * a directory's index allocation, and only cut by ngf_cut_past after ngf_past_exact.
+					 */
+					if (e[k].type != le32_to_cpu(AT_INDEX_ALLOCATION) ||
+					    (first->flags & (ATTR_COMPRESSION_MASK | ATTR_IS_SPARSE)) || (res && res != 2))
+						return -1;
+					res = 2;
+				}
 				if (have < alloc) {
+					if (res == 2)
+						return -1;
 					/*
 					 * Cut only a directory's index allocation: what it held comes back from the file records (the
 					 * names repair, the rebuild), nothing of a file is in it.  A file's data or any other attribute
@@ -3146,6 +3162,69 @@ static int ngf_al_short(struct ngf *f, struct ngf_ale *e, int n, u8 *base, u32 r
 		k = j;
 	}
 	return res;
+}
+
+/*
+ * A directory whose index allocation's extents map clusters past its allocated size (ngf_al_short 2): whether cutting the
+ * mapping back to the size is exact.  It is when the cluster map was checked (so no other record maps those clusters: that
+ * would be a cross-link, damage that keeps the repair off) and the index's own $BITMAP marks no block at or past the size (no
+ * block there is in use for the index).  @e: the record's attributes (ngf_al_expected).  NULL, or why not.
+ */
+static const char *ngf_past_exact(struct ngf *f, struct ngf_ale *e, int n)
+{
+	struct attr_record *alloc_a = NULL, *bmp_a = NULL, *root_a = NULL;
+	u64 alloc, nblk, b;
+	u32 ibs = 0, blen;
+	u8 *bits = NULL;
+	const char *why = NULL;
+	int k;
+	if (!f->ref || f->r->clusters_skipped)
+		return "the cluster map was not checked";
+	for (k = 0; k < n; k++) {
+		if (e[k].nlen != 4 || memcmp(e[k].name, I30, 8))
+			continue;
+		if (e[k].type == le32_to_cpu(AT_INDEX_ALLOCATION) && !e[k].lvcn)
+			alloc_a = e[k].a;
+		else if (e[k].type == le32_to_cpu(AT_BITMAP))
+			bmp_a = e[k].a;
+		else if (e[k].type == le32_to_cpu(AT_INDEX_ROOT))
+			root_a = e[k].a;
+	}
+	if (!alloc_a || !bmp_a || !root_a || root_a->non_resident ||
+	    le32_to_cpu(root_a->data.resident.value_length) < sizeof(struct index_root))
+		return "the index attributes are not all there";
+	ibs = le32_to_cpu(((struct index_root *)((u8 *)root_a + le16_to_cpu(root_a->data.resident.value_offset)))->index_block_size);
+	if (ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
+		return "the index block size is not valid";
+	alloc = le64_to_cpu(alloc_a->data.non_resident.allocated_size);
+	nblk = alloc / ibs;
+	if (!bmp_a->non_resident) {
+		blen = le32_to_cpu(bmp_a->data.resident.value_length);
+		bits = (u8 *)bmp_a + le16_to_cpu(bmp_a->data.resident.value_offset);
+		for (b = nblk; b < (u64)blen * 8; b++)
+			if (tbit(bits, b))
+				return "the index bitmap marks a block past the size";
+		return NULL;
+	}
+	{
+		size_t cnt = 0;
+		struct runlist_element *rl = ntfs_mapping_pairs_decompress(f->vol, bmp_a, NULL, &cnt);
+		u64 bsz = le64_to_cpu(bmp_a->data.non_resident.data_size);
+		if (IS_ERR(rl) || bsz > 65536)
+			why = "the index bitmap cannot be read";
+		else if (!(bits = kvmalloc(bsz + 1, GFP_KERNEL)) || ngf_read_rl(f, rl, 0, bits, (u32)bsz))
+			why = "the index bitmap cannot be read";
+		else
+			for (b = nblk; b < bsz * 8; b++)
+				if (tbit(bits, b)) {
+					why = "the index bitmap marks a block past the size";
+					break;
+				}
+		if (!IS_ERR(rl))
+			kvfree(rl);
+		kvfree(bits);
+	}
+	return why;
 }
 
 /*
@@ -3217,6 +3296,21 @@ static void ngf_alists(struct ngf *f)
 		k = ngf_al_short(f, e, nx, base, rs, false);
 		if (!bad && !k)
 			continue;
+		if (!bad && k == 2) {
+			/* An index allocation mapped past its size (see past_extents): cut only where that is exact. */
+			const char *why = ngf_past_exact(f, e, nx);
+			if (why) {
+				ngf_fatal(f, "directory %llu: its index allocation's extents map clusters past its size, not cut: %s", no, why);
+				continue;
+			}
+			ngf_fatal(f, "directory %llu: its index allocation's extents map clusters past its size (a growth torn between records)", no);
+			f->r->past_extents++;
+			if (ngf_grow((void **)&f->cpast, &f->maxcpast, f->ncpast, sizeof(u64), NGF_MAX_STALE))
+				f->cpast[f->ncpast++] = no;
+			else
+				f->al_lost = true;
+			continue;
+		}
 		if (bad)
 			ngf_fatal(f, "record %llu: its attribute list does not match its records", no);
 		else
@@ -3291,7 +3385,7 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 	k = ngf_al_short(f, e, n, rec, rs, true);
 	if (k < 0)
 		goto unlock;
-	changed = k > 0;
+	changed = k == 1;	/* 2 (mapped past the size) is ngf_cut_past's, not this record's */
 	for (k = 0; k < n; k++)
 		vlen += (offsetof(struct attr_list_entry, name) + 2u * e[k].nlen + 7) & ~7u;
 	val = kvzalloc(vlen, GFP_KERNEL);
@@ -3430,6 +3524,56 @@ out:
 		r->repair_errors++;
 		printk(KERN_ERR "CHECK (repair): record %llu: its attribute list could not be written again\n", no);
 	}
+}
+
+/*
+ * The index allocation of directory @dir cut back to its allocated size (see past_extents; ngf_past_exact said it is exact):
+ * through the core, as its own shrink does - the whole run list mapped, the clusters at and past the size freed in $Bitmap,
+ * the run list truncated there and the mapping pairs written again over the base and extension records.
+ */
+static void ngf_cut_past(struct ngf *f, u64 dir)
+{
+	struct ntfs_volume *vol = f->vol;
+	struct ngc_fsck_res *r = f->r;
+	struct inode *vi = ntfs_iget(vol->sb, dir), *ia;
+	struct ntfs_inode *ni, *ani;
+	struct ntfs_attr_search_ctx *ctx;
+	s64 first, freed = 0;
+	int err = -EIO;
+	if (IS_ERR(vi)) {
+		r->repair_errors++;
+		return;
+	}
+	ni = NTFS_I(vi);
+	mutex_lock(&ni->mrec_lock);
+	ia = ntfs_index_iget(vi, I30, 4);
+	if (!IS_ERR(ia)) {
+		ani = NTFS_I(ia);
+		first = (s64)(ani->allocated_size >> vol->cluster_size_bits);
+		down_write(&ani->runlist.lock);
+		err = ntfs_attr_map_whole_runlist(ani);
+		if (!err) {
+			ctx = ntfs_attr_get_search_ctx(ni, NULL);
+			freed = ctx ? ntfs_cluster_free(ani, first, -1, ctx) : -ENOMEM;
+			if (ctx)
+				ntfs_attr_put_search_ctx(ctx);
+			err = freed < 0 ? (int)freed : ntfs_rl_truncate_nolock(vol, &ani->runlist, first);
+			if (!err)
+				err = ntfs_attr_update_mapping_pairs_locked(ani, 0, ani);
+		}
+		up_write(&ani->runlist.lock);
+		iput(ia);
+	}
+	mutex_unlock(&ni->mrec_lock);
+	iput(vi);
+	if (err) {
+		r->repair_errors++;
+		printk(KERN_ERR "CHECK (repair): directory %llu: its index allocation could not be cut back to its size (%d)\n", dir, err);
+		return;
+	}
+	r->cut_pasts++;
+	printk(KERN_WARNING "CHECK (repair): directory %llu: its index allocation cut back to its size, %lld clusters past it freed\n",
+	       dir, (long long)freed);
 }
 
 /*
@@ -3682,13 +3826,16 @@ static void ngf_drop_stale(struct ngf *f)
 	 * comes back from the records, so nothing else found in it is to be repaired before the check after the rebuild.  Before
 	 * even that, attribute lists that do not match their records are written again: no file can be opened before.
 	 */
-	if (r->bad_alists || r->orphan_exts) {
-		if (!NGC_FSCK_REPAIRABLE(r) || f->al_lost || f->nbadal != r->bad_alists || f->oext_lost || f->noext != r->orphan_exts)
+	if (r->bad_alists || r->orphan_exts || r->past_extents) {
+		if (!NGC_FSCK_REPAIRABLE(r) || f->al_lost || f->nbadal != r->bad_alists || f->oext_lost || f->noext != r->orphan_exts ||
+		    f->ncpast != r->past_extents)
 			return;
 		for (i = 0; i < f->noext && !r->repair_errors; i++)
 			ngf_ext_free(f, f->oext[i]);
 		for (i = 0; i < f->nbadal && !r->repair_errors; i++)
 			ngf_alist_fix(f, f->badal[i]);
+		for (i = 0; i < f->ncpast && !r->repair_errors; i++)
+			ngf_cut_past(f, f->cpast[i]);
 		return;		/* the caller checks again */
 	}
 	if (r->rebuild_dirs) {
@@ -4370,6 +4517,7 @@ out:
 	kvfree(f.alb);
 	kvfree(f.badal);
 	kvfree(f.oext);
+	kvfree(f.cpast);
 	ngf_ow_bufs_free(&f);
 	kvfree(f.dent);
 	kvfree(f.names);

@@ -100,6 +100,13 @@ struct ngc_fsck_res {
 	 */
 	unsigned int orphan_exts, freed_exts;
 	/*
+	 * Index allocations mapped past their size: a directory whose $INDEX_ALLOCATION extents map clusters past its allocated
+	 * size (a growth torn between records: the extension record with the new runs reached the medium, the base record's sizes
+	 * and the index's bitmap did not), where cutting is exact (the cluster map checked, no index block past the size in use).
+	 * Counted in @fatal; NGC_FSCK_DROP_STALE cuts the mapping back to the size and frees the clusters past it (@cut_pasts).
+	 */
+	unsigned int past_extents, cut_pasts;
+	/*
 	 * Entries that name a record by one of its names but that a lookup does not reach (out of key order, or in a block no node
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
@@ -122,7 +129,7 @@ struct ngc_fsck_res {
 /* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
 #define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks + \
 							(r)->outside_subtrees + (r)->rebuild_fatal + (r)->bad_alists + \
-							(r)->orphan_exts)
+							(r)->orphan_exts + (r)->past_extents)
 /* ... or no damage and duplicate names, node splits cut short or unmarked index blocks (not damage, repaired by the same run). */
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
 				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \
