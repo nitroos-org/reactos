@@ -292,6 +292,37 @@ CheckRead(
     ExFreePool(Layout);
 }
 
+/* Counts the logical drives returned (type 0x83, not the primary partition), whatever their offsets */
+static
+VOID
+CheckCount(
+    _In_ PCSTR Name,
+    _In_ ULONG ExpectedLogical,
+    _In_ ULONG MaxReads)
+{
+    PDRIVE_LAYOUT_INFORMATION Layout = NULL;
+    NTSTATUS Status;
+    ULONG i, Logical = 0;
+
+    ReadCount = 0;
+    Status = IoReadPartitionTable(FakeDisk, SECTOR_SIZE, FALSE, &Layout);
+    ok(ReadCount <= MaxReads, "%s: %lu reads of the disk, at most %lu expected\n", Name, ReadCount, MaxReads);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status) || !Layout)
+        return;
+    for (i = 0; i < Layout->PartitionCount && i < 4 * MAX_TABLES_READ; i++)
+    {
+        PPARTITION_INFORMATION Info = &Layout->PartitionEntry[i];
+        if (Info->PartitionType == 0x83 &&
+            Info->StartingOffset.QuadPart != (LONGLONG)PRIMARY_START * SECTOR_SIZE)
+        {
+            Logical++;
+        }
+    }
+    ok(Logical == ExpectedLogical, "%s: %lu logical drives, expected %lu\n", Name, Logical, ExpectedLogical);
+    ExFreePool(Layout);
+}
+
 static
 VOID
 CheckControl(
@@ -361,15 +392,37 @@ START_TEST(IoPartitionTable)
     CheckRead("container points at the previous table", FALSE, 2, READS_WITH_SLACK);
     CheckRead("container points at the previous table, recognized", TRUE, 2, READS_WITH_SLACK);
 
-    /* A partition entry of an extended boot record that does not fit in the extended partition */
+    /* A logical drive that ends past the extended partition (tables rounded to cylinders by older
+       partitioners): it and the drives after it are still returned, as before the bound */
+    BuildChain(3);
+    FindTable(EXTENDED_START)->Length[0] = LOGICAL_SPAN - 1 + 63;
+    FindTable(EXTENDED_START + 2 * LOGICAL_SPAN)->Length[0] = LOGICAL_SPAN - 1 + 63;
+    CheckCount("logical drives past their span and past the extended partition", 3, READS_WITH_SLACK);
+
+    /* A partition entry far outside the extended partition does not end the walk either */
     BuildChain(3);
     FindTable(EXTENDED_START + LOGICAL_SPAN)->Length[0] = 0xFFFFF000;
-    CheckRead("entry outside the extended partition", FALSE, 1, READS_WITH_SLACK);
+    CheckCount("entry outside the extended partition", 3, READS_WITH_SLACK);
 
-    /* A container entry that leaves the extended partition */
+    /* A chain whose records are not in disk order: second record last on the disk, third first */
+    BuildChain(3);
+    Table = FindTable(EXTENDED_START);
+    SetEntry(Table, 1, 0x05, 2 * LOGICAL_SPAN, LOGICAL_SPAN);
+    Table = FindTable(EXTENDED_START + 2 * LOGICAL_SPAN);
+    SetEntry(Table, 1, 0x05, LOGICAL_SPAN, LOGICAL_SPAN);
+    Table = FindTable(EXTENDED_START + LOGICAL_SPAN);
+    SetEntry(Table, 1, 0, 0, 0);
+    CheckCount("records not in disk order", 3, READS_WITH_SLACK);
+
+    /* A container entry that points past the end of the disk ends the walk there */
     BuildChain(3);
     FindTable(EXTENDED_START + LOGICAL_SPAN)->Start[1] = 0xFFFFFF00;
-    CheckRead("container outside the extended partition", FALSE, 1, READS_WITH_SLACK);
+    CheckCount("container past the end of the disk", 2, READS_WITH_SLACK);
+
+    /* Three records in a loop: each table is read once */
+    BuildChain(3);
+    SetEntry(FindTable(EXTENDED_START + 2 * LOGICAL_SPAN), 1, 0x05, 0, LOGICAL_SPAN);
+    CheckCount("three records in a loop", 3, 8);
 
     /* More tables than the limit: the chain is cut after MAX_TABLES_READ tables, MBR included */
     BuildChain(200);
