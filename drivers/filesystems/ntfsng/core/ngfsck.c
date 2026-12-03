@@ -3874,8 +3874,8 @@ static void ngf_alists(struct ngf *f)
 			 * covers (past the size of anything but an index allocation, a gap, short in an attribute that is not an
 			 * index allocation): reported, nothing written; the core stays away from it (badal).
 			 */
-			ngf_fatal(f, "record %llu: an attribute's extents do not match its size (not an index allocation): not repaired",
-				  no);
+			ngf_fatal(f, "record %llu: an attribute's extents have a gap, or do not match its size where no cut is exact: "
+				  "not repaired", no);
 			if (ngf_grow((void **)&f->badal, &f->maxbadal, f->nbadal, sizeof(u64), NGF_MAX_STALE))
 				f->badal[f->nbadal++] = no;
 			else
