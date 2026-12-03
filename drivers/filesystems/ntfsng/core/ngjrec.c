@@ -178,6 +178,13 @@ int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv)
 	    jv->recsz < 1024 || jv->recsz > 4096 || jv->recsz % devsec ||
 	    jv->mft_lcn >= size / jv->cluster || jv->mirr_lcn >= size / jv->cluster)
 		goto out;
+	/* A volume that claims more sectors than its device has: nothing of it is written (ngc_mount_pass keeps it read-only). */
+	if (g64(bs + 0x28) > size / jv->bps) {
+		printk(KERN_ERR "journal: the boot sector says %llu sectors, the device has %llu: the volume is larger than its partition\n",
+		       g64(bs + 0x28), size / jv->bps);
+		err = -ERANGE;
+		goto out;
+	}
 	r = kmalloc(jv->recsz, GFP_KERNEL);
 	if (!r) {
 		err = -ENOMEM;

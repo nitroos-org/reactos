@@ -425,6 +425,8 @@ void ngc_umount(ngc_vol *v, int discard);
 enum { NGC_PASS_RO, NGC_PASS_CHECK, NGC_PASS_WRITE };
 #define NGC_NEED_WRITE_PASS 1
 
+static u64 ngc_boot_sectors(struct ngc_vol *v);
+
 /*
  * One mount of the volume.  NGC_PASS_CHECK recovers the journal into the overlay only (nothing is
  * written), mounts read-only and runs the consistency check on that view.  A damaged volume stays
@@ -440,6 +442,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	struct ngc_vol *v;
 	struct ntfs_volume *vol;
 	int err, jrec = NGJ_NONE, want_rw = pass != NGC_PASS_RO, jerr0, big_sectors = 0;
+	const char *outside = NULL;
 	u64 jseq = 0;
 
 	*out = NULL;
@@ -478,6 +481,10 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		}
 	} else if (jerr0 == -EIO || jerr0 == -ENOMEM) {
 		jrec = NGJ_UNREAD;
+		kfree(v->jv);
+		v->jv = NULL;
+	} else if (jerr0 == -ERANGE) {
+		/* The volume is larger than its device (ngj_probe): read-only below, nothing of the journal is written. */
 		kfree(v->jv);
 		v->jv = NULL;
 	} else {
@@ -521,6 +528,17 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	b->bd_super = v->sb;
 	v->sb->s_flags |= SB_ACTIVE;
 	*why_ro = want_rw ? NULL : big_sectors ? "sectors larger than 512 bytes (the journal needs 512)" : "read-only requested";
+	/*
+	 * A boot sector that claims more than the device has (a partition shrunk without its file system, a damaged or crafted
+	 * boot sector): every "inside the volume" bound of the core (runs, the allocator, $MFT) would reach past the device,
+	 * into whatever follows it on the disk.  Read-only, not refused: reads past the device fail (the partition manager and
+	 * NgDevInside refuse them), so what lies inside it can still be read and copied off.
+	 */
+	if (want_rw) {
+		u64 bs_sectors = ngc_boot_sectors(v);
+		if (((u64)vol->nr_clusters << vol->cluster_size_bits) > size || (bs_sectors && bs_sectors > size / vol->sector_size))
+			outside = "the boot sector says the volume is larger than its partition: what lies past the partition's end is not this volume's";
+	}
 	if (want_rw) {
 		/* Our journal clears the dirty flag in the write pass: in the check pass it only marks an unclean shutdown. */
 		int ours = jrec == NGJ_CLEAN, dirty = !!(vol->vol_flags & VOLUME_IS_DIRTY);
@@ -553,7 +571,9 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		if ((v->jv && v->jv->mark) || b->jnl)
 			need_write = 1;
 		/* The core's own remount checks run in ntfs_reconfigure; these add what it skips. */
-		if (jrec == NGJ_REPAIR)
+		if (outside)
+			*why_ro = outside;
+		else if (jrec == NGJ_REPAIR)
 			*why_ro = "the journal says the volume needs repair (core errors, or metadata written in place without it)";
 		else if (jrec == NGJ_UNREAD)
 			*why_ro = "the journal could not be read (device error, a damaged $LogFile record, or no memory)";
@@ -580,10 +600,11 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 				printk(KERN_WARNING "dirty flag without a journal of ours: $LogFile clean, consistency check passed, the write pass clears the flag\n");
 		}
 		/*
-		 * The journal demands a repair, or cannot say whether one is needed: read-only for good, as a
-		 * volume the check found damaged, so a system volume still boots (read-only, with a notice).
+		 * The journal demands a repair, or cannot say whether one is needed, or the volume reaches past its
+		 * device: read-only for good, as a volume the check found damaged, so a system volume still boots
+		 * (read-only, with a notice).
 		 */
-		if (jrec == NGJ_REPAIR || jrec == NGJ_UNREAD) {
+		if (jrec == NGJ_REPAIR || jrec == NGJ_UNREAD || outside) {
 			v->damaged = 1;
 			snprintf(v->why, sizeof(v->why), "%s", *why_ro);
 			*why_ro = v->why;
