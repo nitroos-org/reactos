@@ -1370,6 +1370,57 @@ HalpIsValidPartitionEntry(
     return TRUE;
 }
 
+/*
+ * Limits of the walk over the chain of tables of an extended partition.
+ * The first table is the MBR, the others are the extended boot records.
+ * Each table holds NUM_PARTITION_TABLE_ENTRIES entries; the layout buffer
+ * (which starts at 2 KB and doubles) never has to grow past the last size
+ * below.
+ */
+#define MAX_PARTITION_TABLES        128
+#define MAX_LAYOUT_BUFFER_SIZE      0x8000
+#define MAX_DISK_OFFSET             ((ULONGLONG)-1)
+
+C_ASSERT(sizeof(DRIVE_LAYOUT_INFORMATION) +
+         (MAX_PARTITION_TABLES * NUM_PARTITION_TABLE_ENTRIES *
+          sizeof(PARTITION_INFORMATION)) <= MAX_LAYOUT_BUFFER_SIZE);
+
+/*
+ * Checks that an entry of an extended boot record lies inside the extended
+ * partition [ExtendedStart, ExtendedEnd) (byte offsets). Partition entries
+ * are relative to their own table, container entries to the extended
+ * partition. All the arithmetic is checked for overflow.
+ */
+static BOOLEAN
+HalpIsEntryInsideExtended(
+    _In_ PPARTITION_DESCRIPTOR Entry,
+    _In_ ULONGLONG TableOffset,
+    _In_ ULONGLONG ExtendedStart,
+    _In_ ULONGLONG ExtendedEnd,
+    _In_ ULONG SectorSize)
+{
+    ULONGLONG Base, Start, Length;
+
+    PAGED_CODE();
+
+    /* Unused partitions are considered valid */
+    if (Entry->PartitionType == PARTITION_ENTRY_UNUSED)
+        return TRUE;
+
+    Base = IsContainerPartition(Entry->PartitionType) ? ExtendedStart : TableOffset;
+    Start = UInt32x32To64(GET_STARTING_SECTOR(Entry), SectorSize);
+    Length = UInt32x32To64(GET_PARTITION_LENGTH(Entry), SectorSize);
+
+    if (Start > MAX_DISK_OFFSET - Base)
+        return FALSE;
+    Start += Base;
+
+    if (Length > MAX_DISK_OFFSET - Start)
+        return FALSE;
+
+    return (Start >= ExtendedStart) && ((Start + Length) <= ExtendedEnd);
+}
+
 static VOID
 HalpCalculateChsValues(
     _In_ PLARGE_INTEGER PartitionOffset,
@@ -1678,6 +1729,8 @@ xHalIoReadPartitionTable(IN PDEVICE_OBJECT DeviceObject,
     DISK_GEOMETRY_EX DiskGeometryEx;
     LONGLONG EndSector, MaxSector, StartOffset;
     LARGE_INTEGER Offset, VolumeOffset;
+    ULONGLONG CurrentOffset, ExtendedEnd = 0;
+    LONG TableFirstEntry = -1;
     BOOLEAN IsPrimary = TRUE, IsEzDrive = FALSE, MbrFound = FALSE;
     BOOLEAN IsValid, IsEmpty = TRUE;
     PVOID MbrBuffer;
@@ -1802,6 +1855,7 @@ xHalIoReadPartitionTable(IN PDEVICE_OBJECT DeviceObject,
 
         /* Start looping partitions */
         j++;
+        TableFirstEntry = i;
         DPRINT("FSTUB: Partition Table %d:\n", j);
         for (Entry = 1, k = 0; Entry <= NUM_PARTITION_TABLE_ENTRIES; Entry++, PartitionDescriptor++)
         {
@@ -1831,6 +1885,19 @@ xHalIoReadPartitionTable(IN PDEVICE_OBJECT DeviceObject,
                                             MaxSector)) && (j == 0))
             {
                 /* It's invalid, so fail */
+                IsValid = FALSE;
+                break;
+            }
+
+            /* The entries of the extended boot records must lie inside the extended partition */
+            if ((j > 0) && !HalpIsEntryInsideExtended(PartitionDescriptor,
+                                                      Offset.QuadPart,
+                                                      VolumeOffset.QuadPart,
+                                                      ExtendedEnd,
+                                                      SectorSize))
+            {
+                DPRINT1("FSTUB: Entry %d of partition table %d is outside the extended partition\n",
+                        Entry, j);
                 IsValid = FALSE;
                 break;
             }
@@ -1879,6 +1946,14 @@ xHalIoReadPartitionTable(IN PDEVICE_OBJECT DeviceObject,
                  (++i * sizeof(PARTITION_INFORMATION))) >
                 BufferSize)
             {
+                /* Never grow the buffer past the size the table limit needs */
+                if (BufferSize >= MAX_LAYOUT_BUFFER_SIZE)
+                {
+                    --i;
+                    IsValid = FALSE;
+                    break;
+                }
+
                 /* Allocate a new buffer that's twice as big */
                 DriveLayoutInfo = ExAllocatePoolWithTag(NonPagedPool,
                                                         BufferSize << 1,
@@ -1973,11 +2048,17 @@ xHalIoReadPartitionTable(IN PDEVICE_OBJECT DeviceObject,
         if (!IsValid)
         {
             /* We did, so break out of the loop minus one entry */
+            if (j > 0)
+            {
+                /* The entries of an invalid extended boot record are dropped */
+                i = TableFirstEntry;
+            }
             j--;
             break;
         }
 
-        /* Reset the offset */
+        /* Reset the offset, remembering where this table was */
+        CurrentOffset = Offset.QuadPart;
         Offset.QuadPart = 0;
 
         /* Go back to the descriptor array and loop it */
@@ -1987,20 +2068,47 @@ xHalIoReadPartitionTable(IN PDEVICE_OBJECT DeviceObject,
             /* Check if this is a container partition, since we skipped them */
             if (IsContainerPartition(PartitionDescriptor->PartitionType))
             {
-                /* Get its offset */
-                Offset.QuadPart = VolumeOffset.QuadPart +
-                                  UInt32x32To64(
-                                     GET_STARTING_SECTOR(PartitionDescriptor),
-                                     SectorSize);
+                ULONGLONG NextOffset, ContainerLength;
 
-                /* If this is a primary partition, this is the volume offset */
-                if (IsPrimary) VolumeOffset = Offset;
+                /* Get its offset and length, the offset is relative to the extended partition */
+                NextOffset = UInt32x32To64(GET_STARTING_SECTOR(PartitionDescriptor),
+                                           SectorSize);
+                ContainerLength = UInt32x32To64(GET_PARTITION_LENGTH(PartitionDescriptor),
+                                                SectorSize);
+                if (NextOffset > MAX_DISK_OFFSET - (ULONGLONG)VolumeOffset.QuadPart)
+                    break;
+                NextOffset += VolumeOffset.QuadPart;
 
-                /* Also update the maximum sector */
-                MaxSector = GET_PARTITION_LENGTH(PartitionDescriptor);
-                DPRINT1("FSTUB: MaxSector now = %I64d\n", MaxSector);
+                if (IsPrimary)
+                {
+                    /* This is the extended partition: the volume offset, and the end of the walk */
+                    if (ContainerLength > MAX_DISK_OFFSET - NextOffset)
+                        break;
+                    VolumeOffset.QuadPart = NextOffset;
+                    ExtendedEnd = NextOffset + ContainerLength;
+
+                    /* Also update the maximum sector */
+                    MaxSector = GET_PARTITION_LENGTH(PartitionDescriptor);
+                    DPRINT1("FSTUB: MaxSector now = %I64d\n", MaxSector);
+                }
+                else if ((NextOffset <= CurrentOffset) ||
+                         (NextOffset > ExtendedEnd) ||
+                         ((ExtendedEnd - NextOffset) < InputSize))
+                {
+                    /* The next table must be after this one and inside the extended partition */
+                    DPRINT1("FSTUB: Partition table %d links to an invalid table, stopping\n", j);
+                    break;
+                }
+
+                Offset.QuadPart = NextOffset;
                 break;
             }
+        }
+
+        /* Don't follow the chain past the limit */
+        if (j + 1 >= MAX_PARTITION_TABLES)
+        {
+            Offset.QuadPart = 0;
         }
 
         /* Loop the next partitions, which are not primary anymore */
@@ -2103,6 +2211,8 @@ xHalIoSetPartitionInformation(IN PDEVICE_OBJECT DeviceObject,
     ULONG BufferSize;
     ULONG i = 0;
     ULONG Entry;
+    ULONG TableCount = 0;
+    ULONGLONG CurrentOffset, ExtendedEnd = 0;
     PPARTITION_DESCRIPTOR PartitionDescriptor;
     BOOLEAN IsPrimary = TRUE, IsEzDrive = FALSE;
     PVOID MbrBuffer;
@@ -2178,6 +2288,10 @@ xHalIoSetPartitionInformation(IN PDEVICE_OBJECT DeviceObject,
             break;
         }
 
+        /* Count the tables read, and remember where this one is */
+        TableCount++;
+        CurrentOffset = Offset.QuadPart;
+
         /* Get the partition descriptors and loop them */
         PartitionDescriptor = (PPARTITION_DESCRIPTOR)&Buffer[PARTITION_TABLE_OFFSET];
         for (Entry = 1; Entry <= NUM_PARTITION_TABLE_ENTRIES; Entry++, PartitionDescriptor++)
@@ -2246,10 +2360,42 @@ xHalIoSetPartitionInformation(IN PDEVICE_OBJECT DeviceObject,
             /* Check if this was a container partition (we skipped these) */
             if (IsContainerPartition(PartitionDescriptor->PartitionType))
             {
+                ULONGLONG NextOffset, ContainerLength;
+
+                /* Get the offset and length, relative to the extended partition */
+                NextOffset = UInt32x32To64(GET_STARTING_SECTOR(PartitionDescriptor),
+                                           SectorSize);
+                ContainerLength = UInt32x32To64(GET_PARTITION_LENGTH(PartitionDescriptor),
+                                                SectorSize);
+                if ((NextOffset > MAX_DISK_OFFSET - (ULONGLONG)VolumeOffset.QuadPart) ||
+                    (TableCount >= MAX_PARTITION_TABLES))
+                {
+                    /* Treat it as the end of the chain */
+                    Entry = NUM_PARTITION_TABLE_ENTRIES + 1;
+                    break;
+                }
+                NextOffset += VolumeOffset.QuadPart;
+
+                if (IsPrimary)
+                {
+                    if (ContainerLength > MAX_DISK_OFFSET - NextOffset)
+                    {
+                        Entry = NUM_PARTITION_TABLE_ENTRIES + 1;
+                        break;
+                    }
+                    ExtendedEnd = NextOffset + ContainerLength;
+                }
+                else if ((NextOffset <= CurrentOffset) ||
+                         (NextOffset > ExtendedEnd) ||
+                         ((ExtendedEnd - NextOffset) < BufferSize))
+                {
+                    /* The next table must be after this one and inside the extended partition */
+                    Entry = NUM_PARTITION_TABLE_ENTRIES + 1;
+                    break;
+                }
+
                 /* Update the partition offset */
-                Offset.QuadPart = VolumeOffset.QuadPart +
-                                  GET_STARTING_SECTOR(PartitionDescriptor) *
-                                  SectorSize;
+                Offset.QuadPart = NextOffset;
 
                 /* If this was the primary partition, update the volume too */
                 if (IsPrimary) VolumeOffset = Offset;
