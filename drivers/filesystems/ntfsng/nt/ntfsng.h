@@ -330,6 +330,7 @@ typedef struct _NG_CCB
     BOOLEAN Orphaned;               /* the name this handle was opened by was removed by a POSIX delete while it stayed open:
                                        Path names the file in $Extend\$Deleted; a rename or disposition is refused */
     BOOLEAN AppendOnly;             /* opened with FILE_APPEND_DATA but not FILE_WRITE_DATA */
+    BOOLEAN ShareDelete;            /* opened with FILE_SHARE_DELETE (create.c NgStreamsDenyDeleteLocked) */
     BOOLEAN ReparseIndex;           /* opened as "$Extend\$Reparse:$R:$INDEX_ALLOCATION": only FileReparsePointInformation queries */
     BOOLEAN RpiStarted;             /* such a handle has returned an entry: the key of the last one is below */
     ULONG RpiTag;
