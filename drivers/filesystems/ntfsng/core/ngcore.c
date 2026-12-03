@@ -1632,6 +1632,7 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 		struct inode *child;
 		ngc_node *cn;
 		bool done;
+		int gerr;
 		if (x->name_type == FILE_NAME_DOS || MREF(x->mref) == FILE_root)
 			continue;
 		if (MREF(x->mref) < FILE_first_user && !NVolShowSystemFiles(vol))
@@ -1674,7 +1675,8 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 		child = kshim_icache_peek(dir->i_sb, na.mft_no, ntfs_test_inode, &na);
 		done = child ? ngc_stat_lite(child, &e.st) : ngc_stc_lookup(v, x->mref, &e.st);
 		kshim_icache_unlock();
-		if (!done && !ngc_iget(v, na.mft_no, &cn)) {
+		gerr = done ? 0 : ngc_iget(v, na.mft_no, &cn);
+		if (!done && !gerr) {
 			ngc_stat(cn, &e.st);
 			if (e.st.file_attributes & 0x400) {
 				void *data;
@@ -1687,6 +1689,11 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 			}
 			ngc_put(cn);
 			done = true;
+		}
+		if (!done && gerr == -ENOMEM) {
+			/* Out of memory is not an unreadable inode: the listing fails instead of showing guessed values. */
+			err = -ENOMEM;
+			break;
 		}
 		if (!done) {
 			/* An unreadable inode: what its index entry says. */
@@ -1709,7 +1716,7 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 done:
 	kfree(r);
 	kfree(names);
-	return 0;
+	return err;
 }
 
 int ngc_streams(ngc_node *n, ngc_stream_t fn, void *arg)
