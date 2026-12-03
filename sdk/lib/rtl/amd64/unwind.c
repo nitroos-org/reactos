@@ -1585,29 +1585,49 @@ RtlGetCallersAddress(
     return;
 }
 
+/* The walk of a context request (a special APC that runs on the thread's own stack) up to the thread's trap frame.
+   It is right only if every function on the way has unwind data for the instruction it was stopped at. A function
+   stopped where its unwind data does not describe the stack takes the wrong slots for its return address and its
+   saved registers, and the walk goes on from there: it ends somewhere else than at the trap frame, or reads off the
+   stack. The register slots of such a walk are kernel stack contents: a read would return them and a write would
+   store the requester's values into them. So the walk is used only if every step stays on the thread's stack and it
+   ends at the machine frame of the trap frame: there the unwind yields the trap frame's Rip and Rsp. */
 static
-VOID
+BOOLEAN
 RtlpCaptureNonVolatileContextPointers(
     _Out_ PKNONVOLATILE_CONTEXT_POINTERS NonvolatileContextPointers,
-    _In_ ULONG64 TargetFrame)
+    _In_ ULONG64 TargetFrame,
+    _In_ ULONG64 TrapRip,
+    _In_ ULONG64 TrapRsp)
 {
     CONTEXT Context;
     PRUNTIME_FUNCTION FunctionEntry;
     ULONG64 ImageBase;
     PVOID HandlerData;
-    ULONG64 EstablisherFrame;
+    ULONG64 EstablisherFrame = 0;
+    ULONG64 PreviousRsp = 0;
+    ULONG_PTR StackLow, StackHigh;
 
     /* Zero out the nonvolatile context pointers */
     RtlZeroMemory(NonvolatileContextPointers, sizeof(*NonvolatileContextPointers));
+
+    /* The stack this runs on: the thread's kernel stack */
+    RtlpGetStackLimits(&StackLow, &StackHigh);
 
     /* Capture the current context */
     RtlCaptureContext(&Context);
 
     do
     {
-        /* Make sure nothing fishy is going on. Currently this is for kernel mode only. */
-        ASSERT((LONG64)Context.Rip < 0);
-        ASSERT((LONG64)Context.Rsp < 0);
+        /* Every step reads the stack at rsp and above, and goes up the stack (callers and interrupted
+           kernel code lie above): a walk that left the stack or turned back is not the thread's */
+        if ((Context.Rsp < StackLow) || (Context.Rsp >= StackHigh) || (Context.Rsp & 7) ||
+            (Context.Rsp <= PreviousRsp))
+        {
+            RtlZeroMemory(NonvolatileContextPointers, sizeof(*NonvolatileContextPointers));
+            return FALSE;
+        }
+        PreviousRsp = Context.Rsp;
 
         /* Look up the function entry */
         FunctionEntry = RtlLookupFunctionEntry(Context.Rip, &ImageBase, NULL);
@@ -1638,8 +1658,14 @@ RtlpCaptureNonVolatileContextPointers(
         /* Continue until we reach user mode */
     } while ((LONG64)Context.Rip < 0);
 
-    /* If the caller did the right thing, we should get past the target frame */
-    ASSERT(EstablisherFrame >= TargetFrame);
+    /* The walk must have ended at the trap frame */
+    if ((EstablisherFrame < TargetFrame) || (Context.Rip != TrapRip) || (Context.Rsp != TrapRsp))
+    {
+        RtlZeroMemory(NonvolatileContextPointers, sizeof(*NonvolatileContextPointers));
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 /* A saved XMM register is 16 bytes at a 16 byte aligned address. A pointer that is NULL or not aligned is not such
@@ -1670,13 +1696,33 @@ RtlpSetSavedXmm(
 VOID
 RtlGetUnwindContext(
     _Out_ PCONTEXT Context,
-    _In_ DWORD64 TargetFrame)
+    _In_ DWORD64 TargetFrame,
+    _In_ DWORD64 TrapRip,
+    _In_ DWORD64 TrapRsp)
 {
     KNONVOLATILE_CONTEXT_POINTERS ContextPointers;
     ULONG ContextFlags = Context->ContextFlags & ~CONTEXT_AMD64;
 
-    /* Capture pointers to the non-volatiles up to the target frame */
-    RtlpCaptureNonVolatileContextPointers(&ContextPointers, TargetFrame);
+    /* Capture pointers to the non-volatiles up to the target frame. A walk that did not reach it gives no
+       values: the registers read as zero, not as whatever the stack holds where it went */
+    if (!RtlpCaptureNonVolatileContextPointers(&ContextPointers, TargetFrame, TrapRip, TrapRsp))
+    {
+        if (ContextFlags & CONTEXT_INTEGER)
+        {
+            Context->Rbx = 0;
+            Context->Rsi = 0;
+            Context->Rdi = 0;
+            Context->R12 = 0;
+            Context->R13 = 0;
+            Context->R14 = 0;
+            Context->R15 = 0;
+        }
+        if (ContextFlags & CONTEXT_FLOATING_POINT)
+        {
+            RtlZeroMemory(&Context->Xmm6, 10 * sizeof(M128A));
+        }
+        return;
+    }
 
     /* Copy the nonvolatiles from the captured locations */
     if (ContextFlags & CONTEXT_INTEGER)
@@ -1707,13 +1753,17 @@ RtlGetUnwindContext(
 VOID
 RtlSetUnwindContext(
     _In_ PCONTEXT Context,
-    _In_ DWORD64 TargetFrame)
+    _In_ DWORD64 TargetFrame,
+    _In_ DWORD64 TrapRip,
+    _In_ DWORD64 TrapRsp)
 {
     KNONVOLATILE_CONTEXT_POINTERS ContextPointers;
     ULONG ContextFlags = Context->ContextFlags & ~CONTEXT_AMD64;
 
-    /* Capture pointers to the non-volatiles up to the target frame */
-    RtlpCaptureNonVolatileContextPointers(&ContextPointers, TargetFrame);
+    /* Capture pointers to the non-volatiles up to the target frame. A walk that did not reach it has no
+       slots of the thread's registers: nothing is stored */
+    if (!RtlpCaptureNonVolatileContextPointers(&ContextPointers, TargetFrame, TrapRip, TrapRsp))
+        return;
 
     /* Copy the nonvolatiles to the captured locations */
     if (ContextFlags & CONTEXT_INTEGER)

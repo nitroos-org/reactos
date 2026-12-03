@@ -397,10 +397,14 @@ KeTrapFrameToContext(IN PKTRAP_FRAME TrapFrame,
     if (OldIrql < APC_LEVEL) KeLowerIrql(OldIrql);
 }
 
+/* The walk up to the trap frame is used only if it ends at the trap frame's Rip and Rsp
+   (sdk/lib/rtl/amd64/unwind.c); otherwise the non-volatile registers read as zero */
 VOID
 RtlGetUnwindContext(
     _Out_ PCONTEXT Context,
-    _In_ DWORD64 TargetFrame);
+    _In_ DWORD64 TargetFrame,
+    _In_ DWORD64 TrapRip,
+    _In_ DWORD64 TrapRsp);
 
 VOID
 KiGetTrapContextInternal(
@@ -416,13 +420,16 @@ KiGetTrapContextInternal(
     TargetFrame = (ULONG64)TrapFrame - MAX_SYSCALL_PARAM_SIZE;
 
     /* Get the nonvolatiles on the stack */
-    RtlGetUnwindContext(Context, TargetFrame);
+    RtlGetUnwindContext(Context, TargetFrame, TrapFrame->Rip, TrapFrame->Rsp);
 }
 
+/* As RtlGetUnwindContext: nothing is stored unless the walk ends at the trap frame */
 VOID
 RtlSetUnwindContext(
     _In_ PCONTEXT Context,
-    _In_ DWORD64 TargetFrame);
+    _In_ DWORD64 TargetFrame,
+    _In_ DWORD64 TrapRip,
+    _In_ DWORD64 TrapRsp);
 
 VOID
 KiSetTrapContextInternal(
@@ -443,5 +450,6 @@ KiSetTrapContextInternal(
     TargetFrame = (ULONG64)TrapFrame - MAX_SYSCALL_PARAM_SIZE ;
 
     /* Set the nonvolatiles on the stack */
-    RtlSetUnwindContext(Context, TargetFrame);
+    /* (the walk reads the trap frame's machine frame: Rip and Rsp as just set) */
+    RtlSetUnwindContext(Context, TargetFrame, TrapFrame->Rip, TrapFrame->Rsp);
 }
