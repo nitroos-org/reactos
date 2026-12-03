@@ -16,6 +16,7 @@
 #include "lcnalloc.h"
 #include "mft.h"
 #include "ntfs.h"
+#include "index.h"
 
 /*
  * ntfs_mft_record_check - Check the consistency of an MFT record
@@ -2720,6 +2721,9 @@ mft_rec_already_initialized:
 		*ni_mrec = (*ni)->mrec;
 	if (!forced_reserved_record)
 		ntfs_dec_free_mft_records(vol, 1);
+	/* A new extension record of the root directory: written in the pass before the record or list that names it. */
+	if (base_ni)
+		ntfs_index_new_mft_record(base_ni, bit);
 	return 0;
 undo_data_init:
 	write_lock_irqsave(&mft_ni->size_lock, flags);

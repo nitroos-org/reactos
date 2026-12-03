@@ -27,6 +27,7 @@
 #include "mft.h"
 #include "ntfs.h"
 #include "iomap.h"
+#include "index.h"
 
 __le16 AT_UNNAMED[] = { cpu_to_le16('\0') };
 
@@ -2034,6 +2035,9 @@ int ntfs_attr_make_non_resident(struct ntfs_inode *ni, const u32 data_size)
 					err);
 			goto folio_err_out;
 		}
+		/* The clusters of a root directory's attribute list made non-resident: new, before the record that names them. */
+		if (ni->type == AT_ATTRIBUTE_LIST && NInoAttr(ni))
+			ntfs_index_new_runs(ni->ext.base_ntfs_ino, rl);
 	} else {
 		rl = NULL;
 		folio = NULL;
@@ -4679,6 +4683,9 @@ static int ntfs_non_resident_attr_expand(struct ntfs_inode *ni, const s64 newsiz
 				if (IS_ERR(rl))
 					return PTR_ERR(rl);
 			}
+			/* New clusters of a root directory's attribute list: before the record that names them. */
+			if (ni->type == AT_ATTRIBUTE_LIST && NInoAttr(ni))
+				ntfs_index_new_runs(ni->ext.base_ntfs_ino, rl);
 		}
 
 		if (!NInoCompressed(ni)) {

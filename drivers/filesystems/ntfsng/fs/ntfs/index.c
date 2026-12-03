@@ -646,6 +646,79 @@ static bool ntfs_index_ordered(struct ntfs_index_context *icx)
 	return icx->idx_ni->mft_no == FILE_root && icx->name_len == 4 && !memcmp(icx->name, I30, 4 * sizeof(__le16));
 }
 
+/* The device offset of MFT record @mft_no ($MFT's run list as mapped now), or -1. */
+s64 ntfs_index_mft_dev(struct ntfs_volume *vol, u64 mft_no)
+{
+	return ntfs_index_dev(vol, NTFS_I(vol->mft_ino), mft_no << vol->mft_record_size_bits);
+}
+
+/*
+ * Space the root directory @base got in this transaction for its own records: a new extension record, or new clusters of its
+ * attribute list.  Nothing on the medium references it yet, so it is written in the pass's first group (KJ_ORD_NEW, the class
+ * of a new index block), before the base record or list that names it is written (the second reviewer's EARLY-FINDING-8 for a
+ * root with extension records).  A class merge keeps KJ_ORD_NEW for it when the root's records are classed later in the same
+ * stage (ntfs_index_order).  Only the ordered index's directory; @dev < 0 (not mapped): nothing.
+ */
+void ntfs_index_new_space(struct ntfs_inode *base, s64 dev, u32 len)
+{
+	struct block_device *b = base->vol->sb->s_bdev;
+
+	if (!b->jnl || base->mft_no != FILE_root || dev < 0 || !len)
+		return;
+	/*
+	 * Not every caller is inside an index operation that reserved hint entries (a record of the root can grow for another
+	 * attribute): take the entries here; without memory the space goes unordered, counted as an index change outside the order.
+	 */
+	if (kshim_jnl_order_reserve(b, (u32)(((u64)dev % KJ_PAGE + len + KJ_PAGE - 1) / KJ_PAGE))) {
+		kshim_jnl_order_unsafe(b);
+		return;
+	}
+	kshim_jnl_order(b, (u64)dev, len, KJ_ORD_NEW, 0, FILE_root);
+}
+
+/*
+ * A new extension record @mft_no of the root directory @base.  The record itself is new space (ntfs_index_new_space).  It may lie
+ * in $MFT space allocated in this same transaction: then a reader can map it only once $MFT's own run list is on the medium,
+ * which $MFT's base record (record 0) and its extension records hold.  Those are otherwise written in the pass's final group,
+ * after the root's record that names the new record (the second reviewer's sysroot rows: "record N in the attribute list of 5
+ * bad").  So they take the new space's class too and go in the first group: what they add only makes new records mappable,
+ * which nothing names yet.  Not when $MFT has a non-resident attribute list: its clusters have no image in a stage, and record 0
+ * must not go ahead of its own list (the second reviewer's EARLY-FINDING-9); then they stay in the final group, as before.
+ */
+void ntfs_index_new_mft_record(struct ntfs_inode *base, u64 mft_no)
+{
+	struct ntfs_volume *vol = base->vol;
+	struct ntfs_inode *mft_ni = NTFS_I(vol->mft_ino);
+
+	if (base->mft_no != FILE_root || !vol->sb->s_bdev->jnl)
+		return;
+	ntfs_index_new_space(base, ntfs_index_mft_dev(vol, mft_no), vol->mft_record_size);
+	if (NInoAttrList(mft_ni) && NInoAttrListNonResident(mft_ni))
+		return;
+	ntfs_index_new_space(base, ntfs_index_mft_dev(vol, FILE_MFT), vol->mft_record_size);
+	if (!mutex_trylock(&mft_ni->extent_lock)) {
+		kshim_jnl_order_unsafe(vol->sb->s_bdev);
+		return;
+	}
+	for (int i = 0; mft_ni->nr_extents > 0 && i < mft_ni->nr_extents; i++)
+		ntfs_index_new_space(base, ntfs_index_mft_dev(vol, mft_ni->ext.extent_ntfs_inos[i]->mft_no),
+				     vol->mft_record_size);
+	mutex_unlock(&mft_ni->extent_lock);
+}
+
+/* ntfs_index_new_space for every allocated run of @rl. */
+void ntfs_index_new_runs(struct ntfs_inode *base, const struct runlist_element *rl)
+{
+	struct ntfs_volume *vol = base->vol;
+
+	if (base->mft_no != FILE_root || !rl)
+		return;
+	for (; rl->length; rl++)
+		if (rl->lcn >= 0)
+			for (s64 c = 0; c < rl->length; c++)
+				ntfs_index_new_space(base, (rl->lcn + c) << vol->cluster_size_bits, vol->cluster_size);
+}
+
 #define NTFS_INDEX_RECORDS 40
 static int ntfs_index_records(struct ntfs_index_context *icx, struct ntfs_inode **out, int max);
 static struct inode *ntfs_index_list(struct ntfs_inode *base);
@@ -817,7 +890,24 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 	n = kshim_jnl_order_ranges(b, dir, NULL, NULL, 0);
 	off = kmalloc_array(n ? n : 1, sizeof(*off), GFP_NOFS);
 	len = kmalloc_array(n ? n : 1, sizeof(*len), GFP_NOFS);
-	nr = ntfs_index_records(icx, recs, NTFS_INDEX_RECORDS);
+	nr = ntfs_index_records(icx, recs, NTFS_INDEX_RECORDS - 8);
+	/*
+	 * $MFT's record 0 and extension records as image sources too, from their in-memory copies: they carry classes when the
+	 * root got a new extension record (ntfs_index_new_mft_record), and $MFT's page cache holds them only as last written,
+	 * without the run list that maps the new record.  Not classed otherwise, and then not used.
+	 */
+	if (icx->idx_ni->mft_no == FILE_root) {
+		struct ntfs_inode *mft_ni = NTFS_I(vol->mft_ino);
+
+		if (!(NInoAttrList(mft_ni) && NInoAttrListNonResident(mft_ni))) {
+			recs[nr++] = mft_ni;
+			if (mutex_trylock(&mft_ni->extent_lock)) {
+				for (int i = 0; mft_ni->nr_extents > 0 && i < mft_ni->nr_extents && nr < NTFS_INDEX_RECORDS; i++)
+					recs[nr++] = mft_ni->ext.extent_ntfs_inos[i];
+				mutex_unlock(&mft_ni->extent_lock);
+			}
+		}
+	}
 	rimg = kmalloc_array(nr ? nr : 1, rs, GFP_NOFS);
 	if (!off || !len || !rimg) {
 		ret = -ENOMEM;
