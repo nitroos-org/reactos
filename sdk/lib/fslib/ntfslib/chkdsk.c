@@ -358,10 +358,21 @@ NtfsChkdsk(
         NCK_OUT("Windows found problems with the file system.\nRun CHKDSK with the /F (fix) option to correct these.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
+    else if ((R.Fatal || Refused) && (R.Flags & (NG_CHK_CHANGED | NG_CHK_STALE_REMOVED)))
+    {
+        /* A repair wrote (this check, or when the volume was mounted) and something is left that it could not repair. */
+        NCK_OUT("Windows made corrections to the file system, but found problems that CHKDSK cannot repair.\n"
+                "The volume is read-only.\n");
+        if (R.Why[0])
+            NCK_OUT("What blocks the repair: %s.\n", R.Why);
+        *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
+    }
     else if (R.Fatal || Refused)
     {
         NCK_OUT("Windows found problems with the file system that CHKDSK cannot repair.\n"
                 "Nothing was changed, and the volume is read-only.\n");
+        if (R.Fatal && R.Why[0])
+            NCK_OUT("What blocks the repair: %s.\n", R.Why);
         /* Read-only for a reason the check does not report as an error of its own ($MFTMirr, $LogFile): say which. */
         if (!R.Fatal && R.Why[0] && (R.Flags & NG_CHK_READONLY))
             NCK_OUT("Reason: %s.\n", R.Why);
