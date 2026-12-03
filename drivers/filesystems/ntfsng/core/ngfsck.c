@@ -90,6 +90,9 @@ struct ngf {
 				   block or -1: the root) */
 	unsigned int noutn;
 	bool outn_lost;
+	u64 rbd[64];		/* directories to rebuild (ngf_rebuild_mark) */
+	unsigned int nrbd;
+	bool rbd_lost;
 	/*
 	 * Duplicate names: the entries of the directory being walked that name a record by one of its names (hash, reference),
 	 * sorted at the end of the directory: two equal ones are the same name of the same record twice (a split whose old block
@@ -312,6 +315,29 @@ static void ngf_empty_leaf(struct ngf *f, u64 dir, s64 node, u64 bn)
 		printk(KERN_WARNING "CHECK (empty leaf): directory %llu: index block %llu is a leaf with no entry\n", dir, bn);
 	ngf_node_rec(f, dir, (u64)node);
 }
+
+/*
+ * A directory whose index structure is damaged in a way no exact repair covers (see rebuild_dirs): recorded for the rebuild
+ * (at most NGF_MAX_REBUILD directories per check; more: none is rebuilt).
+ */
+#define NGF_MAX_REBUILD 64
+static void ngf_rebuild_mark(struct ngf *f, u64 dir)
+{
+	unsigned int i;
+	f->r->rebuild_fatal++;
+	for (i = 0; i < f->nrbd; i++)
+		if (f->rbd[i] == dir)
+			return;
+	f->r->rebuild_dirs++;
+	if (f->nrbd >= NGF_MAX_REBUILD) {
+		f->rbd_lost = true;
+		return;
+	}
+	f->rbd[f->nrbd++] = dir;
+}
+
+/* A finding of damage to directory @dir's index structure: reported as damage and recorded for the rebuild. */
+#define ngf_struct(f, dir, ...) do { ngf_fatal(f, __VA_ARGS__); ngf_rebuild_mark(f, dir); } while (0)
 
 /* Hash of what an index entry and the $FILE_NAME it copies have in common: parent reference, namespace, the name. */
 static u32 ngf_fnhash(const struct file_name_attr *fn)
@@ -654,7 +680,7 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 {
 	u32 ofs = le32_to_cpu(ih->entries_offset), end = le32_to_cpu(ih->index_length);
 	if (end > room || ofs > end) {
-		ngf_fatal(f, "directory %llu: index header out of bounds", dir);
+		ngf_struct(f, dir, "directory %llu: index header out of bounds", dir);
 		return;
 	}
 	while (ofs + sizeof(struct index_entry_header) <= end) {
@@ -663,7 +689,7 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 		u64 t;
 		u16 s;
 		if (len < sizeof(struct index_entry_header) || ofs + len > end) {
-			ngf_fatal(f, "directory %llu: index entry at %u has length %u", dir, ofs, len);
+			ngf_struct(f, dir, "directory %llu: index entry at %u has length %u", dir, ofs, len);
 			return;
 		}
 		if (ie->flags & INDEX_ENTRY_END)
@@ -1226,8 +1252,8 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 						return false;
 				}
 			} else if ((inuse || (f->ow_um && bn < rd->nblk)) && tbit(f->ow_rb, bn)) {
-				ngf_fatal(f, "directory %llu: index block %llu is the subtree of two node entries (the index is damaged)",
-					  dir, (unsigned long long)bn);
+				ngf_struct(f, dir, "directory %llu: index block %llu is the subtree of two node entries (the index is damaged)",
+					   dir, (unsigned long long)bn);
 				rd->twice = true;
 			}
 		}
@@ -1473,7 +1499,7 @@ static void ngf_dir_core(struct ngf *f, u64 dir)
 		if (!bits || ntfs_inode_attr_pread(bm, 0, bsize, bits) != bsize)
 			goto out;
 		if ((u64)bsize * 8 < (u64)(size / ibs)) {
-			ngf_fatal(f, "directory %llu: index bitmap of %lld bytes too small for %lld bytes of index", dir, bsize, size);
+			ngf_struct(f, dir, "directory %llu: index bitmap of %lld bytes too small for %lld bytes of index", dir, bsize, size);
 			walked = true;
 			goto out;
 		}
@@ -1569,7 +1595,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 			struct index_root *ir = (struct index_root *)((u8 *)a + le16_to_cpu(a->data.resident.value_offset));
 			u32 vlen = le32_to_cpu(a->data.resident.value_length);
 			if (vlen < sizeof(*ir)) {
-				ngf_fatal(f, "directory %llu: $INDEX_ROOT too small", dir);
+				ngf_struct(f, dir, "directory %llu: $INDEX_ROOT too small", dir);
 				return;
 			}
 			ibs = le32_to_cpu(ir->index_block_size);
@@ -1598,7 +1624,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		u64 asize = le64_to_cpu(alloc->data.non_resident.allocated_size);
 		struct runlist_element *rl;
 		if (size > asize) {
-			ngf_fatal(f, "directory %llu: index data size %llu beyond its allocation %llu", dir, size, asize);
+			ngf_struct(f, dir, "directory %llu: index data size %llu beyond its allocation %llu", dir, size, asize);
 			return;
 		}
 		if (le64_to_cpu(alloc->data.non_resident.highest_vcn) + 1 < (s64)(asize >> vol->cluster_size_bits)) {
@@ -1608,7 +1634,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		}
 		/* Only blocks whose bit is set in the index $BITMAP are in use; freed blocks keep stale entries. */
 		if (!bmp) {
-			ngf_fatal(f, "directory %llu: $INDEX_ALLOCATION without $BITMAP", dir);
+			ngf_struct(f, dir, "directory %llu: $INDEX_ALLOCATION without $BITMAP", dir);
 			return;
 		}
 		if (!bmp->non_resident) {
@@ -1633,7 +1659,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 				if (rerr == -ENOMEM)
 					ngf_skip(f, dir);
 				else
-					ngf_fatal(f, "directory %llu: index $BITMAP %s", dir, ngf_rerr(rerr));
+					ngf_struct(f, dir, "directory %llu: index $BITMAP %s", dir, ngf_rerr(rerr));
 				return;
 			}
 			kvfree(brl);
@@ -1647,7 +1673,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		}
 		/* Every index block needs a bit, as the core requires when it loads the index. */
 		if ((u64)blen * 8 < size / ibs) {
-			ngf_fatal(f, "directory %llu: index bitmap of %u bytes too small for %llu bytes of index", dir, blen, size);
+			ngf_struct(f, dir, "directory %llu: index bitmap of %u bytes too small for %llu bytes of index", dir, blen, size);
 			if (bmp->non_resident)
 				kfree(bits);
 			kvfree(rl);
@@ -1662,7 +1688,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 				continue;
 			rerr = ngf_read_rl(f, rl, pos, f->ib, ibs);
 			if (rerr) {
-				ngf_fatal(f, "directory %llu: index block at %llu %s", dir, pos, ngf_rerr(rerr));
+				ngf_struct(f, dir, "directory %llu: index block at %llu %s", dir, pos, ngf_rerr(rerr));
 				break;
 			}
 			if (!ntfs_is_indx_record(ib->magic)) {
@@ -2748,12 +2774,194 @@ static void ngf_readd(struct ngf *f, struct ngf_stale *s)
 	}
 }
 
+/*
+ * Empties the $I30 index of directory @vi (its record lock held): the root becomes an empty small index (its collation and
+ * block geometry kept) and every bit of the index $BITMAP is cleared.  The allocation keeps its clusters; its blocks are free
+ * and the core's next index write takes them again from the first.  0 or -errno.
+ */
+static int ngf_rebuild_reset(struct inode *vi)
+{
+	struct ntfs_inode *ni = NTFS_I(vi);
+	struct ntfs_attr_search_ctx *ctx = ntfs_attr_get_search_ctx(ni, NULL);
+	struct inode *bm;
+	struct index_root *ir;
+	struct index_entry_header *end;
+	const u32 nsize = sizeof(struct index_root) + sizeof(struct index_entry_header);
+	int err = -EIO;
+	if (!ctx)
+		return -ENOMEM;
+	if (ntfs_attr_lookup(AT_INDEX_ROOT, I30, 4, CASE_SENSITIVE, 0, NULL, 0, ctx) || ctx->attr->non_resident ||
+	    le32_to_cpu(ctx->attr->data.resident.value_length) < sizeof(struct index_root) ||
+	    ntfs_resident_attr_value_resize(ctx->mrec, ctx->attr, nsize))
+		goto out;
+	ir = (struct index_root *)((u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset));
+	ir->index.entries_offset = cpu_to_le32(sizeof(struct index_header));
+	ir->index.index_length = cpu_to_le32(sizeof(struct index_header) + sizeof(struct index_entry_header));
+	ir->index.allocated_size = ir->index.index_length;
+	ir->index.flags = SMALL_INDEX;
+	memset(ir->index.reserved, 0, sizeof(ir->index.reserved));
+	end = (struct index_entry_header *)((u8 *)&ir->index + sizeof(struct index_header));
+	memset(end, 0, sizeof(*end));
+	end->length = cpu_to_le16(sizeof(struct index_entry_header));
+	end->flags = INDEX_ENTRY_END;
+	ni->data_size = nsize;
+	ni->initialized_size = nsize;
+	ni->allocated_size = (nsize + 7) & ~7;
+	NInoClearIndexAllocPresent(ni);
+	mark_mft_record_dirty(ctx->ntfs_ino);
+	err = 0;
+out:
+	ntfs_attr_put_search_ctx(ctx);
+	if (err)
+		return err;
+	bm = ntfs_attr_iget(vi, AT_BITMAP, I30, 4);
+	if (!IS_ERR_OR_NULL(bm)) {
+		s64 bsize = i_size_read(bm);
+		u8 *z = bsize > 0 && bsize <= 65536 ? kvzalloc(bsize, GFP_KERNEL) : NULL;
+		if (!z || ntfs_inode_attr_pwrite(bm, 0, bsize, z, false) != bsize)
+			err = -EIO;
+		kvfree(z);
+		iput(bm);
+	}
+	return err;
+}
+
+/*
+ * The rebuild (see rebuild_dirs): the index of every directory recorded is emptied, then ONE pass over $MFT (raw reads, as the
+ * check's) enters through the core every $FILE_NAME of a record in use (base or extension: the names of an extension belong to
+ * its base record, which must be in use with that sequence number) whose parent is one of them with its current sequence
+ * number: every namespace, every hard link.  Constant memory: the names go in as they are read.  A name another record already
+ * holds in that directory (two records in use claiming one name): the later record goes into @homeless (the caller moves it,
+ * with all its names, into \found.000).  Nothing else is repaired in this run; the caller commits and checks again.  The file
+ * records are not changed, only the directories' indexes: a rebuild cut short leaves an index the next check rebuilds again.
+ */
+static void ngf_rebuild(struct ngf *f)
+{
+	struct ntfs_volume *vol = f->vol;
+	struct ngc_fsck_res *r = f->r;
+	struct ntfs_inode *mni = NTFS_I(vol->mft_ino);
+	u32 rs = vol->mft_record_size;
+	struct inode *dvi[NGF_MAX_REBUILD];
+	unsigned int nadd[NGF_MAX_REBUILD];
+	unsigned int i, j, nd = 0;
+	u64 c;
+	int err = 0;
+	/* Every directory must open, with its index attributes, before any is emptied. */
+	for (i = 0; i < f->nrbd; i++) {
+		struct inode *vi = ntfs_iget(vol->sb, f->rbd[i]);
+		if (IS_ERR(vi) || !S_ISDIR(vi->i_mode)) {
+			if (!IS_ERR(vi))
+				iput(vi);
+			printk(KERN_ERR "CHECK (rebuild): directory %llu cannot be opened: not rebuilt\n", f->rbd[i]);
+			err = -EIO;
+			break;
+		}
+		dvi[nd] = vi;
+		nadd[nd++] = 0;
+	}
+	for (i = 0; !err && i < nd; i++) {
+		mutex_lock(&NTFS_I(dvi[i])->mrec_lock);
+		err = ngf_rebuild_reset(dvi[i]);
+		mutex_unlock(&NTFS_I(dvi[i])->mrec_lock);
+		if (err)
+			printk(KERN_ERR "CHECK (rebuild): directory %llu: its index could not be emptied (%d)\n", f->rbd[i], err);
+	}
+	for (c = 0; !err && c < f->nrec; c += NGF_CHUNK / rs) {
+		u64 n = min_t(u64, NGF_CHUNK / rs, f->nrec - c), k;
+		down_read(&mni->runlist.lock);
+		err = ngf_read_rl(f, mni->runlist.rl, c * rs, f->chunk, (u32)(n * rs));
+		up_read(&mni->runlist.lock);
+		for (k = 0; !err && k < n; k++) {
+			u64 no = c + k, base;
+			struct mft_record *m = (struct mft_record *)f->rec;
+			u32 used, ofs;
+			u16 bseq;
+			if (!f->seq[no])
+				continue;
+			memcpy(f->rec, f->chunk + k * rs, rs);
+			if (!ntfs_is_file_record(m->magic) || !(m->flags & MFT_RECORD_IN_USE) ||
+			    post_read_mst_fixup((struct ntfs_record *)m, rs))
+				continue;
+			base = MREF_LE(m->base_mft_record) ? MREF_LE(m->base_mft_record) : no;
+			bseq = MREF_LE(m->base_mft_record) ? MSEQNO_LE(m->base_mft_record) : le16_to_cpu(m->sequence_number);
+			if (base >= f->nrec || !f->seq[base] || (bseq ? bseq : 0xffff) != f->seq[base])
+				continue;
+			used = le32_to_cpu(m->bytes_in_use);
+			ofs = le16_to_cpu(m->attrs_offset);
+			while (!err && ofs <= used && used <= rs && used - ofs >= 8) {
+				struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
+				u32 alen = le32_to_cpu(a->length), vlen, voff;
+				struct file_name_attr *fn;
+				u64 p;
+				if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
+					break;
+				ofs += alen;
+				if (a->type != AT_FILE_NAME || a->non_resident)
+					continue;
+				vlen = le32_to_cpu(a->data.resident.value_length);
+				voff = le16_to_cpu(a->data.resident.value_offset);
+				fn = (struct file_name_attr *)((u8 *)a + voff);
+				if (voff + vlen > alen || vlen < sizeof(*fn) || vlen < sizeof(*fn) + 2u * fn->file_name_length)
+					continue;
+				p = MREF_LE(fn->parent_directory);
+				for (j = 0; j < nd && f->rbd[j] != p; j++)
+					;
+				if (j == nd || p >= f->nrec ||
+				    (MSEQNO_LE(fn->parent_directory) && MSEQNO_LE(fn->parent_directory) != f->seq[p]))
+					continue;
+				mutex_lock(&NTFS_I(dvi[j])->mrec_lock);
+				err = ntfs_index_add_filename(NTFS_I(dvi[j]), fn, MK_MREF(base, bseq));
+				mutex_unlock(&NTFS_I(dvi[j])->mrec_lock);
+				if (err == -EEXIST) {
+					/* Another record holds the name here: this one goes into \found.000 with all its names. */
+					unsigned int h;
+					err = 0;
+					for (h = 0; h < r->nhomeless && r->homeless[h] != base; h++)
+						;
+					if (h == r->nhomeless) {
+						if (r->nhomeless >= NGC_FSCK_MAX_HOMELESS) {
+							err = -ENOSPC;
+							break;
+						}
+						r->homeless[r->nhomeless++] = base;
+						printk(KERN_WARNING "CHECK (rebuild): directory %llu: record %llu: its name is taken by another file (moved to a found directory)\n",
+						       p, base);
+					}
+				} else if (!err) {
+					nadd[j]++;
+				}
+			}
+		}
+	}
+	for (i = 0; i < nd; i++) {
+		if (!err)
+			printk(KERN_WARNING "CHECK (rebuild): directory %llu: index rebuilt from the file records, %u names\n", f->rbd[i],
+			       nadd[i]);
+		iput(dvi[i]);
+	}
+	if (err) {
+		printk(KERN_ERR "CHECK (rebuild): failed (%d)\n", err);
+		r->repair_errors++;
+		return;
+	}
+	r->rebuilt = nd;
+}
+
 static void ngf_drop_stale(struct ngf *f)
 {
 	struct ntfs_volume *vol = f->vol;
 	struct ngc_fsck_res *r = f->r;
 	struct ngf_stale **ra = NULL;
 	unsigned int i, nra = 0;
+	/*
+	 * A directory whose index structure is damaged is rebuilt from the file records first, alone in its run: every name in it
+	 * comes back from the records, so nothing else found in it is to be repaired before the check after the rebuild.
+	 */
+	if (r->rebuild_dirs) {
+		if (NGC_FSCK_REPAIRABLE(r) && !f->rbd_lost && f->nrbd == r->rebuild_dirs)
+			ngf_rebuild(f);
+		return;
+	}
 	if (!NGC_FSCK_REPAIRABLE(r) || f->stale_lost || f->nstale != r->stale_entries || f->orph_lost || f->norph != r->orphans ||
 	    f->lostib_lost || f->nlostib != r->lost_iblocks)
 		return;

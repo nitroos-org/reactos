@@ -77,6 +77,14 @@ struct ngc_fsck_res {
 	 */
 	unsigned int empty_leaves, dropped_leaves;
 	/*
+	 * Directories whose index STRUCTURE is damaged in a way no exact repair covers (a block two node entries point at, an
+	 * index header or entry out of bounds, index attributes whose sizes do not agree, an index block that cannot be read):
+	 * @rebuild_dirs directories, @rebuild_fatal findings (counted in @fatal).  NGC_FSCK_DROP_STALE rebuilds their indexes from
+	 * the file records (every $FILE_NAME naming the directory) and does nothing else in that run: @rebuilt directories; the
+	 * caller checks again.  A name another file already holds: the record goes into @homeless.
+	 */
+	unsigned int rebuild_dirs, rebuild_fatal, rebuilt;
+	/*
 	 * Entries that name a record by one of its names but that a lookup does not reach (out of key order, or in a block no node
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
@@ -98,7 +106,7 @@ struct ngc_fsck_res {
 
 /* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
 #define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks + \
-							(r)->outside_subtrees)
+							(r)->outside_subtrees + (r)->rebuild_fatal)
 /* ... or no damage and duplicate names, node splits cut short or unmarked index blocks (not damage, repaired by the same run). */
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
 				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \

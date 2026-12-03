@@ -234,9 +234,9 @@ static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, s
 			 */
 			printk(KERN_WARNING "CHECK: %u stale directory entries, %u orphan records, %u lost index blocks, %u duplicate names, "
 			       "%u entries out of reach of a lookup, %u index blocks in use but free in their bitmap, %u subtrees outside the "
-			       "index allocation, %u empty leaves: repaired before the volume goes read-write\n",
+			       "index allocation, %u empty leaves, %u directories to rebuild: repaired before the volume goes read-write\n",
 			       r->stale_entries, r->orphans, r->lost_iblocks, r->dup_entries, r->unreach_entries, r->unmarked_iblocks,
-			       r->outside_subtrees, r->empty_leaves);
+			       r->outside_subtrees, r->empty_leaves, r->rebuild_dirs);
 			v->stale = 1;
 		} else if (r->fatal) {
 			v->damaged = 1;
@@ -5967,7 +5967,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 				if (!err)
 					err = ngc_rehome(v, r);
 				if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
-				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves) {
+				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt) {
 					int e;
 					v->stale_removed += r->dropped_entries;
 					v->reconnected += r->reconnected;
@@ -5977,8 +5977,8 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 					if (!err)
 						err = e;
 				}
-				/* After moves into \found.000 or lost blocks written again empty: another run. */
-				if (!r->nhomeless && !r->replaced_iblocks)
+				/* After a rebuild, moves into \found.000 or lost blocks written again empty: another run. */
+				if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks)
 					break;
 			}
 			if (!err)
@@ -6127,7 +6127,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		rehomed += r->nhomeless;
 		dups += r->dropped_dups;
 		if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
-		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves) {
+		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt) {
 			/* Additions (and the removals of a complete run) are committed even when a later step failed. */
 			int e = ngc_commit(v);
 			if (!err)
@@ -6135,8 +6135,8 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		}
 		if (err && !r->repair_errors)
 			r->repair_errors = 1;
-		/* After moves into \found.000 or lost blocks written again empty (maybe an empty leaf): another run. */
-		if (!r->nhomeless && !r->replaced_iblocks)
+		/* After a rebuild, moves into \found.000 or lost blocks written again empty (maybe an empty leaf): another run. */
+		if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks)
 			break;
 	}
 	if (!err)
