@@ -218,12 +218,20 @@ BOOLEAN ChewSerialInsert(PCHEW_SERIAL_QUEUE Queue, PLIST_ENTRY Entry)
 
 BOOLEAN ChewSerialInsertTicket(PCHEW_SERIAL_QUEUE Queue, PLIST_ENTRY Entry, PULONG Ticket)
 {
+    return ChewSerialInsertLimit(Queue, Entry, Ticket, Queue->Limit);
+}
+
+BOOLEAN ChewSerialInsertLimit(PCHEW_SERIAL_QUEUE Queue, PLIST_ENTRY Entry, PULONG Ticket, ULONG Limit)
+{
     KIRQL OldIrql;
     BOOLEAN Start = FALSE;
 
+    if (Limit > Queue->Limit)
+        Limit = Queue->Limit;
+
     KeAcquireSpinLock(&Queue->Lock, &OldIrql);
 
-    if (Queue->Closed || Queue->Count >= Queue->Limit)
+    if (Queue->Closed || Queue->Count >= Limit)
     {
         KeReleaseSpinLock(&Queue->Lock, OldIrql);
         return FALSE;
