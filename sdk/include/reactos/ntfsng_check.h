@@ -43,6 +43,7 @@
 #define NG_CHK_REFUSED        0x100   /* a repair was asked for and not done */
 #define NG_CHK_STALE_ONLY     0x200   /* the only damage the check found is names that do not match the records (StaleEntries) */
 #define NG_CHK_STALE_REMOVED  0x400   /* such names were repaired (by this check, or when the volume was mounted) */
+#define NG_CHK_CHANGED        0x800   /* a repair wrote changes (this check, or when the volume was mounted), whatever it could not repair */
 
 typedef struct _NG_CHECK_REQUEST
 {

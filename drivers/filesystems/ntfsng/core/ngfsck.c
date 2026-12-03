@@ -104,6 +104,9 @@ struct ngf {
 	unsigned int nbadal, maxbadal;
 	u64 *cpast;		/* directories whose index allocation is mapped past its size, to cut (see past_extents) */
 	unsigned int ncpast, maxcpast;
+	u64 fdir[16];		/* directories where a repair of this run failed: not written again in this run (ngf_dir_fail) */
+	unsigned int nfdir;
+	bool fdir_all;		/* more of them than fdir holds: no directory is written again in this run */
 	u64 *oext;		/* orphan extension records (see orphan_exts) */
 	unsigned int noext, maxoext;
 	bool oext_lost;
@@ -449,6 +452,50 @@ static void ngf_fatal(struct ngf *f, const char *fmt, ...)
 		printk(KERN_ERR "CHECK: %s\n", line);
 	if (!f->r->why[0])
 		strscpy(f->r->why, line, sizeof(f->r->why));
+}
+
+/*
+ * A repair that failed: counted in repair_errors, reported, and the first one kept in rwhy (what the mount log and chkdsk name
+ * as what blocks).  The repairs of other files go on (each one is complete or not done); the removals wait (ngf_drop_stale).
+ */
+static void ngf_rfail(struct ngf *f, const char *fmt, ...)
+{
+	va_list ap;
+	char line[160];
+	f->r->repair_errors++;
+	va_start(ap, fmt);
+	vsnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	if (f->r->repair_errors <= NGF_MAX_REPORT)
+		printk(KERN_ERR "CHECK (repair): %s\n", line);
+	if (!f->r->rwhy[0])
+		strscpy(f->r->rwhy, line, sizeof(f->r->rwhy));
+}
+
+/* At most this many failed repairs in a run: then the run stops (a failure that repeats for every file: memory, the device). */
+#define NGF_MAX_RFAIL 8
+
+static void ngf_dir_fail(struct ngf *f, u64 dir)
+{
+	unsigned int i;
+	for (i = 0; i < f->nfdir; i++)
+		if (f->fdir[i] == dir)
+			return;
+	if (f->nfdir < ARRAY_SIZE(f->fdir))
+		f->fdir[f->nfdir++] = dir;
+	else
+		f->fdir_all = true;
+}
+
+static bool ngf_dir_failed(struct ngf *f, u64 dir)
+{
+	unsigned int i;
+	if (f->fdir_all)
+		return true;
+	for (i = 0; i < f->nfdir; i++)
+		if (f->fdir[i] == dir)
+			return true;
+	return false;
 }
 
 static void ngf_leak(struct ngf *f, const char *fmt, ...)
@@ -1953,7 +2000,8 @@ out:
 		printk(KERN_WARNING "CHECK (repair): directory %llu: the copy of record %llu's name a lookup does not reach removed\n",
 		       d->dir, (unsigned long long)MREF_LE(d->mref));
 	} else if (done) {
-		r->repair_errors++;
+		ngf_rfail(f, "directory %llu: the copy of record %llu's name a lookup does not reach could not be removed (%d)",
+			  d->dir, (unsigned long long)MREF_LE(d->mref), err);
 	} else {
 		/*
 		 * A copy in the root or in a node over a subtree that holds entries: no exact removal.  The directory is rebuilt
@@ -2422,7 +2470,7 @@ static void ngf_replace_iblock(struct ngf *f, u64 dir, u64 pos)
 	u32 ibs = 0, eo;
 	s64 vcn, done = -EIO;
 	if (IS_ERR(vi)) {
-		r->repair_errors++;
+		ngf_rfail(f, "directory %llu: could not be opened to write its lost index block again (%ld)", dir, PTR_ERR(vi));
 		return;
 	}
 	ni = NTFS_I(vi);
@@ -2458,9 +2506,7 @@ static void ngf_replace_iblock(struct ngf *f, u64 dir, u64 pos)
 	mutex_unlock(&ni->mrec_lock);
 	iput(vi);
 	if (done != (s64)ibs || !ibs) {
-		printk(KERN_ERR "CHECK (repair): directory %llu: the lost index block at %llu could not be written again (%lld)\n",
-		       dir, pos, (long long)done);
-		r->repair_errors++;
+		ngf_rfail(f, "directory %llu: the lost index block at %llu could not be written again (%lld)", dir, pos, (long long)done);
 		return;
 	}
 	r->replaced_iblocks++;
@@ -2480,7 +2526,8 @@ static void ngf_mark_iblock(struct ngf *f, u64 dir, u64 bn)
 	u8 byte;
 	int done = 0;
 	if (IS_ERR(vi)) {
-		r->repair_errors++;
+		ngf_rfail(f, "directory %llu: could not be opened to mark index block %llu in use (%ld)", dir, (unsigned long long)bn,
+			  PTR_ERR(vi));
 		return;
 	}
 	ni = NTFS_I(vi);
@@ -2496,9 +2543,7 @@ static void ngf_mark_iblock(struct ngf *f, u64 dir, u64 bn)
 	mutex_unlock(&ni->mrec_lock);
 	iput(vi);
 	if (!done) {
-		r->repair_errors++;
-		printk(KERN_ERR "CHECK (repair): directory %llu: index block %llu could not be marked in use\n", dir,
-		       (unsigned long long)bn);
+		ngf_rfail(f, "directory %llu: index block %llu could not be marked in use", dir, (unsigned long long)bn);
 		return;
 	}
 	r->marked_iblocks++;
@@ -2523,7 +2568,8 @@ static void ngf_trim_node(struct ngf *f, struct ngf_trim *t)
 	u32 ibs, ofs, end, len, elen;
 	int done = 0;
 	if (IS_ERR(vi)) {
-		r->repair_errors++;
+		ngf_rfail(f, "directory %llu: could not be opened to trim node block %llu (%ld)", t->dir, (unsigned long long)t->bn,
+			  PTR_ERR(vi));
 		return;
 	}
 	ni = NTFS_I(vi);
@@ -2574,9 +2620,7 @@ out:
 		printk(KERN_WARNING "CHECK (repair): directory %llu: node block %llu trimmed as its split would have (a node split cut short)\n",
 		       t->dir, (unsigned long long)t->bn);
 	} else {
-		r->repair_errors++;
-		printk(KERN_ERR "CHECK (repair): directory %llu: node block %llu could not be trimmed\n", t->dir,
-		       (unsigned long long)t->bn);
+		ngf_rfail(f, "directory %llu: node block %llu could not be trimmed", t->dir, (unsigned long long)t->bn);
 	}
 }
 
@@ -2659,7 +2703,7 @@ static void ngf_cut_node(struct ngf *f, u64 dir, u64 node, struct ngf_stale **ra
 	s64 size, bsize;
 	bool root = node == ~0ULL, leafify = false;
 	if (IS_ERR(vi)) {
-		r->repair_errors++;
+		ngf_rfail(f, "directory %llu: could not be opened to cut node %lld (%ld)", dir, (long long)node, PTR_ERR(vi));
 		return;
 	}
 	ni = NTFS_I(vi);
@@ -2833,9 +2877,8 @@ out:
 			printk(KERN_WARNING "CHECK (repair): directory %llu: node %lld: %u subtrees outside the index allocation and %d empty leaves cut out\n",
 			       dir, (long long)node, nout, nfb);
 	} else {
-		r->repair_errors++;
-		printk(KERN_ERR "CHECK (repair): directory %llu: node %lld: its subtrees outside the index allocation or empty leaves could not be cut out\n",
-		       dir, (long long)node);
+		ngf_rfail(f, "directory %llu: node %lld: its subtrees outside the index allocation or empty leaves could not be cut out",
+			  dir, (long long)node);
 	}
 }
 
@@ -2848,7 +2891,8 @@ static void ngf_readd(struct ngf *f, struct ngf_stale *s)
 	struct ntfs_index_context *icx;
 	int err = -ENOMEM;
 	if (IS_ERR(vi)) {
-		r->repair_errors++;
+		ngf_rfail(f, "directory %llu: could not be opened to enter the name of record %llu again (%ld)", s->dir,
+			  (unsigned long long)MREF_LE(s->mref), PTR_ERR(vi));
 		return;
 	}
 	ni = NTFS_I(vi);
@@ -2865,9 +2909,8 @@ static void ngf_readd(struct ngf *f, struct ngf_stale *s)
 	mutex_unlock(&ni->mrec_lock);
 	iput(vi);
 	if (err) {
-		r->repair_errors++;
-		printk(KERN_ERR "CHECK (repair): directory %llu: the name of record %llu that went with a cut could not be entered again (%d)\n",
-		       s->dir, (unsigned long long)MREF_LE(s->mref), err);
+		ngf_rfail(f, "directory %llu: the name of record %llu that went with a cut could not be entered again (%d)",
+			  s->dir, (unsigned long long)MREF_LE(s->mref), err);
 	}
 }
 
@@ -3534,8 +3577,7 @@ out:
 		printk(KERN_WARNING "CHECK (repair): record %llu: its attribute list written again from its records (%d attributes)\n",
 		       no, n);
 	} else {
-		r->repair_errors++;
-		printk(KERN_ERR "CHECK (repair): record %llu: its attribute list could not be written again\n", no);
+		ngf_rfail(f, "record %llu: its attribute list could not be written again", no);
 	}
 }
 
@@ -3554,7 +3596,7 @@ static void ngf_cut_past(struct ngf *f, u64 dir)
 	s64 first, freed = 0;
 	int err = -EIO;
 	if (IS_ERR(vi)) {
-		r->repair_errors++;
+		ngf_rfail(f, "directory %llu: could not be opened to cut its index allocation back (%ld)", dir, PTR_ERR(vi));
 		return;
 	}
 	ni = NTFS_I(vi);
@@ -3580,8 +3622,7 @@ static void ngf_cut_past(struct ngf *f, u64 dir)
 	mutex_unlock(&ni->mrec_lock);
 	iput(vi);
 	if (err) {
-		r->repair_errors++;
-		printk(KERN_ERR "CHECK (repair): directory %llu: its index allocation could not be cut back to its size (%d)\n", dir, err);
+		ngf_rfail(f, "directory %llu: its index allocation could not be cut back to its size (%d)", dir, err);
 		return;
 	}
 	r->cut_pasts++;
@@ -3650,8 +3691,7 @@ out:
 		f->r->freed_exts++;
 		printk(KERN_WARNING "CHECK (repair): record %llu: an extension of a free record, marked not in use\n", no);
 	} else {
-		f->r->repair_errors++;
-		printk(KERN_ERR "CHECK (repair): record %llu: an extension of a free record could not be marked not in use\n", no);
+		ngf_rfail(f, "record %llu: an extension of a free record could not be marked not in use", no);
 	}
 }
 
@@ -3821,8 +3861,8 @@ static void ngf_rebuild(struct ngf *f)
 		iput(dvi[i]);
 	}
 	if (err) {
-		printk(KERN_ERR "CHECK (rebuild): failed (%d)\n", err);
-		r->repair_errors++;
+		ngf_rfail(f, "the index rebuild of %u directories (directory %llu first) from the file records failed (%d)", f->nrbd,
+			  f->rbd[0], err);
 		return;
 	}
 	r->rebuilt = nd;
@@ -3843,11 +3883,15 @@ static void ngf_drop_stale(struct ngf *f)
 		if (!NGC_FSCK_REPAIRABLE(r) || f->al_lost || f->nbadal != r->bad_alists || f->oext_lost || f->noext != r->orphan_exts ||
 		    f->ncpast != r->past_extents)
 			return;
-		for (i = 0; i < f->noext && !r->repair_errors; i++)
+		/*
+		 * Each of these writes one file's records and is complete or not done: one that fails does not stop the others
+		 * (that file is then what the check after the repair finds and names).
+		 */
+		for (i = 0; i < f->noext && r->repair_errors < NGF_MAX_RFAIL; i++)
 			ngf_ext_free(f, f->oext[i]);
-		for (i = 0; i < f->nbadal && !r->repair_errors; i++)
+		for (i = 0; i < f->nbadal && r->repair_errors < NGF_MAX_RFAIL; i++)
 			ngf_alist_fix(f, f->badal[i]);
-		for (i = 0; i < f->ncpast && !r->repair_errors; i++)
+		for (i = 0; i < f->ncpast && r->repair_errors < NGF_MAX_RFAIL; i++)
 			ngf_cut_past(f, f->cpast[i]);
 		return;		/* the caller checks again */
 	}
@@ -3877,8 +3921,21 @@ static void ngf_drop_stale(struct ngf *f)
 		return;
 	if (f->outn_lost || ((r->outside_subtrees || r->empty_leaves) && !f->noutn))
 		return;
-	for (i = 0; i < f->numib && !r->repair_errors; i++)
-		ngf_mark_iblock(f, f->umib[i][0], f->umib[i][1]);
+	/*
+	 * Each step below writes one directory.  One that fails marks its directory (ngf_dir_fail): nothing more is written there
+	 * in this run (an index block whose mark failed could be allocated again over its entries), and the other directories go
+	 * on; the removals then wait (no removal in a run where an addition failed).  NGF_FAILED_AT: the step for @d failed.
+	 */
+#define NGF_STEP(d, call) do {								\
+		unsigned int e0_ = r->repair_errors;					\
+		if (r->repair_errors < NGF_MAX_RFAIL && !ngf_dir_failed(f, (d))) {	\
+			call;								\
+			if (r->repair_errors != e0_)					\
+				ngf_dir_fail(f, (d));					\
+		}									\
+	} while (0)
+	for (i = 0; i < f->numib; i++)
+		NGF_STEP(f->umib[i][0], ngf_mark_iblock(f, f->umib[i][0], f->umib[i][1]));
 	/*
 	 * Then the subtrees outside the allocation (a lookup that descends there fails) and the empty leaves are cut out of their
 	 * nodes, and the names that went with them are entered again once no node points outside (below, with the lookups' tree
@@ -3887,36 +3944,48 @@ static void ngf_drop_stale(struct ngf *f)
 	if (f->noutn) {
 		ra = kvmalloc(NGF_MAX_STALE * sizeof(*ra), GFP_KERNEL);
 		if (!ra) {
-			r->repair_errors++;
+			ngf_rfail(f, "no memory for the names to enter again");
 			return;
 		}
 	}
-	for (i = 0; i < f->noutn && !r->repair_errors; i++)
-		ngf_cut_node(f, f->outn[i][0], f->outn[i][1], ra, &nra);
-	for (i = 0; i < f->ntrims && !r->repair_errors; i++)
-		ngf_trim_node(f, &f->trims[i]);
-	for (i = 0; i < f->nlostib && !r->repair_errors; i++)
-		ngf_replace_iblock(f, f->lostib[i][0], f->lostib[i][1]);
-	for (i = 0; i < nra && !r->repair_errors; i++)
-		ngf_readd(f, ra[i]);
+	for (i = 0; i < f->noutn; i++)
+		NGF_STEP(f->outn[i][0], ngf_cut_node(f, f->outn[i][0], f->outn[i][1], ra, &nra));
+	for (i = 0; i < f->ntrims; i++)
+		NGF_STEP(f->trims[i].dir, ngf_trim_node(f, &f->trims[i]));
+	for (i = 0; i < f->nlostib; i++)
+		NGF_STEP(f->lostib[i][0], ngf_replace_iblock(f, f->lostib[i][0], f->lostib[i][1]));
+	/* A name not entered again here is a record no entry names: the check after the repair finds it (nothing is lost). */
+	for (i = 0; i < nra; i++)
+		NGF_STEP(ra[i]->dir, ngf_readd(f, ra[i]));
 	while (nra)
 		kfree(ra[--nra]);
 	kvfree(ra);
-	for (i = 0; i < f->ndups && !r->repair_errors; i++)
-		ngf_drop_dup(f, &f->dups[i], NGF_DUP_EARLY);
-	for (i = 0; i < f->norph && !r->repair_errors; i++)
+	for (i = 0; i < f->ndups; i++)
+		NGF_STEP(f->dups[i].dir, ngf_drop_dup(f, &f->dups[i], NGF_DUP_EARLY));
+	/* An orphan touches the directories its names say: ngf_reconnect leaves it when one of them failed. */
+	for (i = 0; i < f->norph && r->repair_errors < NGF_MAX_RFAIL; i++)
 		ngf_reconnect(f, f->orph[i]);
+#undef NGF_STEP
 	/* Orphans that go into \found.000 are moved by the caller first; the removals wait for the next run. */
 	if (r->repair_errors || r->nhomeless)
 		return;
-	for (i = 0; i < f->nstale && !r->repair_errors; i++) {
+	/*
+	 * A removal that fails ends the removals in that directory only (each removal loses nothing: the entry names no record of
+	 * that name); the other directories' go on.  The check after the repair finds what is left and names it.
+	 */
+	for (i = 0; i < f->nstale && r->repair_errors < NGF_MAX_RFAIL; i++) {
 		struct ngf_stale *s = f->stale[i];
-		struct inode *vi = ntfs_iget(vol->sb, s->dir);
+		struct inode *vi;
 		struct ntfs_inode *ni;
 		int err;
+		if (ngf_dir_failed(f, s->dir))
+			continue;
+		vi = ntfs_iget(vol->sb, s->dir);
 		if (IS_ERR(vi)) {
-			r->repair_errors++;
-			break;
+			ngf_rfail(f, "directory %llu: could not be opened to remove the entry naming record %llu (%ld)", s->dir,
+				  (unsigned long long)MREF_LE(s->mref), PTR_ERR(vi));
+			ngf_dir_fail(f, s->dir);
+			continue;
 		}
 		ni = NTFS_I(vi);
 		mutex_lock(&ni->mrec_lock);
@@ -3929,10 +3998,10 @@ static void ngf_drop_stale(struct ngf *f)
 		}
 		iput(vi);
 		if (err) {
-			printk(KERN_ERR "CHECK (repair): directory %llu: the entry naming record %llu could not be removed (%d)\n",
-			       s->dir, (unsigned long long)MREF_LE(s->mref), err);
-			r->repair_errors++;
-			break;
+			ngf_rfail(f, "directory %llu: the entry naming record %llu could not be removed (%d)", s->dir,
+				  (unsigned long long)MREF_LE(s->mref), err);
+			ngf_dir_fail(f, s->dir);
+			continue;
 		}
 		r->dropped_entries++;
 		if (r->dropped_entries <= NGF_MAX_REPORT)
@@ -3977,7 +4046,7 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 	u64 mref;
 	int err = 0;
 	if (IS_ERR(vi)) {
-		r->repair_errors++;
+		ngf_rfail(f, "record %llu could not be opened to enter it in its directory again (%ld)", no, PTR_ERR(vi));
 		return;
 	}
 	ni = NTFS_I(vi);
@@ -4006,6 +4075,10 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 	iput(vi);
 	if (!err && !nn)
 		err = -ENOENT;
+	/* A directory where a repair of this run failed is not written again in this run (what it holds is not known). */
+	for (k = 0; !err && k < nn; k++)
+		if (ngf_dir_failed(f, MREF_LE(((struct file_name_attr *)(names + k * slot))->parent_directory)))
+			err = -EAGAIN;
 	if (!err) {
 		/* st[k]: 0 goes in, 1 is there, 2 its directory is gone, 3 taken by another file. */
 		for (k = 0; k < nn; k++) {
@@ -4089,6 +4162,7 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 		pvi = ntfs_iget(vol->sb, p);
 		if (IS_ERR(pvi)) {
 			err = PTR_ERR(pvi);
+			ngf_dir_fail(f, p);
 			break;
 		}
 		pni = NTFS_I(pvi);
@@ -4096,11 +4170,12 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 		err = ntfs_index_add_filename(pni, fn, mref);
 		mutex_unlock(&pni->mrec_lock);
 		iput(pvi);
+		if (err)
+			ngf_dir_fail(f, p);
 	}
 	kvfree(names);
 	if (err) {
-		printk(KERN_ERR "CHECK (repair): record %llu could not be entered in its directory again (%d)\n", no, err);
-		r->repair_errors++;
+		ngf_rfail(f, "record %llu could not be entered in its directory again (%d)", no, err);
 		return;
 	}
 	r->reconnected++;
@@ -4133,7 +4208,7 @@ static void ngf_repair(struct ngf *f)
 			if (!tbit(f->unmrec, i))
 				continue;
 			if (ntfs_bitmap_set_bit(vol->mftbmp_ino, (s64)i)) {
-				r->repair_errors++;
+				ngf_rfail(f, "record %llu could not be marked in use in $MFT:$BITMAP", (unsigned long long)i);
 				break;
 			}
 			ntfs_dec_free_mft_records(vol, 1);
@@ -4153,7 +4228,8 @@ static void ngf_repair(struct ngf *f)
 			}
 			if (run) {
 				if (ntfs_bitmap_set_run(vol->lcnbmp_ino, (s64)first, (s64)run)) {
-					r->repair_errors++;
+					ngf_rfail(f, "clusters %llu+%llu could not be marked in use in $Bitmap",
+						  (unsigned long long)first, (unsigned long long)run);
 					break;
 				}
 				ntfs_dec_free_clusters(vol, (s64)run);
@@ -4173,7 +4249,7 @@ static void ngf_repair(struct ngf *f)
 			if (!tbit(f->leakrec, i))
 				continue;
 			if (ntfs_bitmap_clear_bit(vol->mftbmp_ino, (s64)i)) {
-				r->repair_errors++;
+				ngf_rfail(f, "record %llu could not be freed in $MFT:$BITMAP", (unsigned long long)i);
 				break;
 			}
 			ntfs_inc_free_mft_records(vol, 1);
@@ -4199,7 +4275,8 @@ static void ngf_repair(struct ngf *f)
 		}
 		if (run) {
 			if (ntfs_bitmap_clear_run(vol->lcnbmp_ino, (s64)first, (s64)run)) {
-				r->repair_errors++;
+				ngf_rfail(f, "clusters %llu+%llu could not be freed in $Bitmap", (unsigned long long)first,
+					  (unsigned long long)run);
 				break;
 			}
 			ntfs_drain_clusters(vol, (s64)first, (s64)run);

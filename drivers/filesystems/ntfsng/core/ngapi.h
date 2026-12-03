@@ -359,6 +359,7 @@ void ngc_write_stats(unsigned long *writes, unsigned long long *bytes, unsigned 
 #define NGC_CHK_REFUSED 0x100		/* a repair was asked for and not done (damage, read-only, or cluster map not checked) */
 #define NGC_CHK_STALE_ONLY 0x200	/* the only damage found is stale names (ngfsck.h) */
 #define NGC_CHK_STALE_REMOVED 0x400	/* stale names were removed (by this check, or at the mount) */
+#define NGC_CHK_CHANGED 0x800		/* a repair wrote changes (by this check, or at the mount), whatever else it could not repair */
 struct ngc_check {
 	unsigned long long records, inuse, dirs, ientries, clusters, leaked_clusters, fixed_clusters;
 	unsigned int fatal, leaks, leaked_records, fixed_records, dirs_skipped, clusters_skipped, ms, repair_errors;

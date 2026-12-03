@@ -115,6 +115,7 @@ struct ngc_fsck_res {
 	unsigned long long homeless[NGC_FSCK_MAX_HOMELESS];
 	unsigned int nhomeless;
 	char why[128];		/* the first fatal finding */
+	char rwhy[128];		/* the first repair that failed (counted in @repair_errors): what it was repairing, the error */
 };
 
 /* ngc_fsck_ex @fix bits */

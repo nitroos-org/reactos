@@ -94,6 +94,7 @@ struct ngc_vol {
 	unsigned int replaced_iblocks;  /* lost index blocks written again empty on this mount, the same */
 	unsigned int rehomed;           /* orphans moved into \found.000 on this mount, the same */
 	unsigned int dups_removed;      /* duplicate names removed on this mount, the same */
+	unsigned int repair_commits;    /* commits of a repair that wrote on this mount (any class, also one that then failed) */
 	struct kj_brange bmr[KJ_BM_MAX];	/* scratch of ngc_jnl_bitmaps (volume lock) */
 	/*
 	 * the order of index moves (ngc_index_prepare, ngc_stage_retry): writebacks and periods ended for stage room, operations
@@ -5929,6 +5930,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	struct ntfs_volume *vol = NTFS_SB(v->sb);
 	struct ngc_fsck_res *r;
 	int err = 0, rw = !sb_rdonly(v->sb), fix = !!(flags & NGC_CHECK_FIX);
+	char rwhy[sizeof(r->rwhy)] = "";
 	memset(out, 0, sizeof(*out));
 	ngc_nc_free(v);		/* a repair may change any directory */
 	if (!rw)
@@ -5976,7 +5978,12 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 					e = ngc_commit(v);
 					if (!err)
 						err = e;
+					if (!e)
+						v->repair_commits++;
 				}
+				/* The first repair that failed: what blocks (the check below starts afresh). */
+				if (r->rwhy[0] && !rwhy[0])
+					strscpy(rwhy, r->rwhy, sizeof(rwhy));
 				/* After a rebuild, moves into \found.000 or lost blocks written again empty: another run. */
 				if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts && !r->cut_pasts)
 					break;
@@ -5994,9 +6001,11 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	out->dups_removed = v->dups_removed;
 	if (v->stale_removed || v->reconnected || v->replaced_iblocks || v->rehomed || v->dups_removed)
 		out->flags |= NGC_CHK_STALE_REMOVED;
+	if (v->repair_commits)
+		out->flags |= NGC_CHK_CHANGED;
 	/* A check with repair reports what was repaired once (chkdsk /F, autochk); a check without repair only shows it. */
 	if (fix && !err)
-		v->stale_removed = v->reconnected = v->replaced_iblocks = v->rehomed = v->dups_removed = 0;
+		v->stale_removed = v->reconnected = v->replaced_iblocks = v->rehomed = v->dups_removed = v->repair_commits = 0;
 	out->records = r->records;
 	out->inuse = r->inuse;
 	out->dirs = r->dirs;
@@ -6023,6 +6032,12 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	out->replayed = v->jv ? v->jv->replayed : 0;
 	memcpy(out->pass_ms, r->pass_ms, sizeof(out->pass_ms));
 	strscpy(out->why, r->why, sizeof(out->why));
+	/*
+	 * A repair that failed is what blocks: it is named first (the finding it was repairing is still there, the check after it
+	 * names that one in the log).  After a repair that ran, the first finding left is one no repair covers.
+	 */
+	if (rwhy[0] && (r->fatal || r->repair_errors))
+		snprintf(out->why, sizeof(out->why), "a repair failed: %s", rwhy);
 	/* A volume kept read-only for a reason the check does not see itself ($MFTMirr, $LogFile...): that reason. */
 	if (!r->fatal && !rw && v->why[0])
 		strscpy(out->why, v->why, sizeof(out->why));
@@ -6054,7 +6069,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 				if (e)
 					printk(KERN_ERR "CHECK: could not keep the damaged volume dirty (%d)\n", e);
 				v->damaged = 1;
-				snprintf(v->why, sizeof(v->why), "a requested consistency check found %u errors, first: %s", r->fatal, r->why);
+				snprintf(v->why, sizeof(v->why), "a requested consistency check found %u errors, first: %s", r->fatal, out->why);
 				v->sb->s_flags |= SB_RDONLY;
 				out->flags |= NGC_CHK_NOW_READONLY | NGC_CHK_DAMAGED | NGC_CHK_READONLY;
 			}
@@ -6110,6 +6125,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 	struct ngc_fsck_res *r = kzalloc(sizeof(*r), GFP_KERNEL);
 	unsigned int dropped = 0, reconnected = 0, replaced = 0, rehomed = 0, dups = 0;
 	int err = r ? 0 : -ENOMEM, run;
+	char rwhy[sizeof(r->rwhy)] = "";
 	/*
 	 * The repair adds before it removes and removes nothing in a run that could not add everything (ngf_drop_stale): what a
 	 * commit after a failure holds is additions only.  Orphans that go into \found.000 are moved here; the removals then
@@ -6132,7 +6148,11 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 			int e = ngc_commit(v);
 			if (!err)
 				err = e;
+			if (!e)
+				v->repair_commits++;
 		}
+		if (r->rwhy[0] && !rwhy[0])
+			strscpy(rwhy, r->rwhy, sizeof(rwhy));
 		if (err && !r->repair_errors)
 			r->repair_errors = 1;
 		/* After a rebuild, moves into \found.000 or lost blocks written again empty (maybe an empty leaf): another run. */
@@ -6157,7 +6177,10 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 			return 0;
 		}
 	}
-	if (r && r->fatal)
+	/* What blocks: the first repair that failed, else the first finding the repair does not cover (the check after it). */
+	if (rwhy[0])
+		snprintf(v->why, sizeof(v->why), "a repair failed: %s", rwhy);
+	else if (r && r->fatal)
 		snprintf(v->why, sizeof(v->why), "the consistency check found %u errors, first: %s", r->fatal, r->why);
 	else
 		snprintf(v->why, sizeof(v->why), "records or clusters in use that their bitmap marks free could not be marked (%d, %u)",
