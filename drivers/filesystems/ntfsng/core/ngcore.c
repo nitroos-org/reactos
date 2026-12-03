@@ -1287,6 +1287,7 @@ static void ngc_stat_impl(ngc_node *n, struct ngc_stat *st)
 	st->is_link = S_ISLNK(bvi->i_mode);
 	if (st->is_link && vi == bvi)
 		st->is_dir = ngc_record_is_dir(bni);
+	if (!NInoNonResident(ni) && !st->is_dir) st->flags |= NGC_ATTR_RESIDENT;
 	if (NInoCompressed(ni)) st->flags |= NGC_ATTR_COMPRESSED;
 	if (NInoSparse(ni)) st->flags |= NGC_ATTR_SPARSE;
 	if (NInoEncrypted(ni)) st->flags |= NGC_ATTR_ENCRYPTED;

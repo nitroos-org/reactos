@@ -383,6 +383,85 @@ PNG_FCB NgFindFcb(PNG_VCB Vcb, ULONGLONG MftNo)
     return Found;
 }
 
+/*
+ * TRUE when a named-stream FCB of record MftNo other than Self has an open handle that does not share delete (caller holds
+ * FcbListLock).  Deleting the file deletes its streams: Windows refuses an open of the file that asks DELETE (for a delete on
+ * close or a disposition) with a sharing violation while a handle of one of its named streams was opened without
+ * FILE_SHARE_DELETE, and accepts it when every such handle shares delete (measured on the reference).
+ */
+static BOOLEAN NgStreamsDenyDeleteLocked(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self)
+{
+    PLIST_ENTRY Entry, Head = NgFcbBucket(Vcb, MftNo);
+    for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
+    {
+        PNG_FCB F = CONTAINING_RECORD(Entry, NG_FCB, HashLinks);
+        if (F != Self && F->MftNo == MftNo && F->Stream.Length && F->OpenHandles &&
+            F->ShareAccess.SharedDelete < F->ShareAccess.OpenCount)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/*
+ * As NgStreamsDenyDeleteLocked, for an open through one name of the file (parent ParentMftNo, Name): only a stream handle
+ * opened through that same name and without FILE_SHARE_DELETE refuses it.  Windows refuses DeleteFile, a rename and an open
+ * for DELETE of the name the stream was opened by, and allows them for another hard link of the file (measured).
+ */
+static BOOLEAN NgStreamsDenyDeleteByNameLocked(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, ULONGLONG ParentMftNo,
+                                              const WCHAR *Name, USHORT NameLength)
+{
+    PLIST_ENTRY Entry, Head = NgFcbBucket(Vcb, MftNo), C;
+    for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
+    {
+        PNG_FCB F = CONTAINING_RECORD(Entry, NG_FCB, HashLinks);
+        if (F == Self || F->MftNo != MftNo || !F->Stream.Length || !F->OpenHandles)
+            continue;
+        for (C = F->CcbList.Flink; C != &F->CcbList; C = C->Flink)
+        {
+            PNG_CCB Ccb = CONTAINING_RECORD(C, NG_CCB, FcbLinks);
+            if (!Ccb->ShareDelete && Ccb->ParentMftNo == ParentMftNo && Ccb->NameLength == NameLength &&
+                RtlEqualMemory(Ccb->Name, Name, NameLength * sizeof(WCHAR)))
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* TRUE when a named-stream FCB of record MftNo other than Self has an open handle (caller holds FcbListLock). */
+static BOOLEAN NgStreamsOpenLocked(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self)
+{
+    PLIST_ENTRY Entry, Head = NgFcbBucket(Vcb, MftNo);
+    for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
+    {
+        PNG_FCB F = CONTAINING_RECORD(Entry, NG_FCB, HashLinks);
+        if (F != Self && F->MftNo == MftNo && F->Stream.Length && F->OpenHandles)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/*
+ * The last handle of a named stream of record MftNo (Self) was counted out: the file's FCB whose delete waits for that
+ * (DeferredDelete) when no other named stream of the record has a handle any more, its flag taken (the caller now owns the
+ * FCB's reference and deletes it); NULL otherwise.  Caller holds FcbListLock, the hold in which it counted the handle out.
+ */
+static PNG_FCB NgTakeDeferredDeleteLocked(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self)
+{
+    PLIST_ENTRY Entry, Head = NgFcbBucket(Vcb, MftNo);
+    for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
+    {
+        PNG_FCB F = CONTAINING_RECORD(Entry, NG_FCB, HashLinks);
+        if (F->MftNo == MftNo && !F->Stream.Length && F->DeferredDelete)
+        {
+            if (NgStreamsOpenLocked(Vcb, MftNo, Self))
+                return NULL;
+            F->DeferredDelete = FALSE;
+            return F;
+        }
+    }
+    return NULL;
+}
+
 /* TRUE when a named-stream FCB of record MftNo other than Self has a handle or a create in progress. */
 static BOOLEAN NgStreamsInUseLocked(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self)
 {
@@ -404,8 +483,9 @@ static BOOLEAN NgStreamsInUseLocked(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self)
  * it FALSE, and one that holds a stream inode it has not published yet makes the core refuse the
  * unlink.  Nothing is marked deleted here: a parked FCB gets its node again if the unlink fails or
  * does not happen, and NgDeleteStreams follows an unlink that freed the record.
+ * ForDelete: the file's delete is pending (NgRetireStreamsForDelete), so only handles count, not creates in progress.
  */
-BOOLEAN NgRetireStreams(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, BOOLEAN Retire)
+static BOOLEAN NgRetireStreamsEx(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, BOOLEAN Retire, BOOLEAN ForDelete)
 {
     PNG_FCB Found[32];
     ULONG Count, i;
@@ -418,7 +498,7 @@ BOOLEAN NgRetireStreams(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, BOOLEAN Reti
         Count = 0;
         More = FALSE;
         KeAcquireGuardedMutex(&Vcb->FcbListLock);
-        Busy = NgStreamsInUseLocked(Vcb, MftNo, Self);
+        Busy = ForDelete ? NgStreamsOpenLocked(Vcb, MftNo, Self) : NgStreamsInUseLocked(Vcb, MftNo, Self);
         for (Entry = Head->Flink; Retire && !Busy && Entry != Head; Entry = Entry->Flink)
         {
             PNG_FCB F = CONTAINING_RECORD(Entry, NG_FCB, HashLinks);
@@ -442,20 +522,43 @@ BOOLEAN NgRetireStreams(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, BOOLEAN Reti
     if (Busy || !Retire)
         return !Busy;
     KeAcquireGuardedMutex(&Vcb->FcbListLock);
-    Busy = NgStreamsInUseLocked(Vcb, MftNo, Self);
+    Busy = ForDelete ? NgStreamsOpenLocked(Vcb, MftNo, Self) : NgStreamsInUseLocked(Vcb, MftNo, Self);
     KeReleaseGuardedMutex(&Vcb->FcbListLock);
     return !Busy;
 }
 
+BOOLEAN NgRetireStreams(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, BOOLEAN Retire)
+{
+    return NgRetireStreamsEx(Vcb, MftNo, Self, Retire, FALSE);
+}
+
 /*
- * Sets Fcb's delete pending unless CheckStreams and a named stream of its record has a handle or a
- * create in progress: one FcbListLock hold, the one a stream create counts its handle under.
+ * NgRetireStreams for the delete of the file of record MftNo (Self, its delete pending): a named stream with a handle keeps it
+ * (the delete waits for that handle); a create of a stream in progress does not.  Its last check, under FcbListLock, finds the
+ * delete pending, or after the unlink its stream FCB deleted (NgDeleteStreams), and it fails with STATUS_DELETE_PENDING (on
+ * Windows an open of a stream of a delete-pending file fails the same way, error 5).  So it is neither waited for nor a reason
+ * to give the delete up: a stream of creates that each fail at once would otherwise keep the delete from ever being done.  A
+ * stream inode such a create holds in an FCB it listed is given back like any other (Retire), under CoreLock.
+ */
+static BOOLEAN NgRetireStreamsForDelete(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, BOOLEAN Retire)
+{
+    return NgRetireStreamsEx(Vcb, MftNo, Self, Retire, TRUE);
+}
+
+/*
+ * Sets Fcb's delete pending unless CheckStreams and a named stream of its record has a handle that does not
+ * share delete: one FcbListLock hold, the one a stream create counts its handle under.  A stream create in
+ * progress meets the pending delete at its last check (STATUS_DELETE_PENDING).
  */
 BOOLEAN NgMarkDeletePending(PNG_VCB Vcb, PNG_FCB Fcb, BOOLEAN CheckStreams)
 {
     BOOLEAN Ok;
     KeAcquireGuardedMutex(&Vcb->FcbListLock);
-    Ok = !CheckStreams || !NgStreamsInUseLocked(Vcb, Fcb->MftNo, Fcb);
+    /*
+     * Open named streams of a file or a directory that share delete do not refuse it: the delete waits for their last handle
+     * (NgCleanupGated), as on Windows for both.
+     */
+    Ok = !CheckStreams || !NgStreamsDenyDeleteLocked(Vcb, Fcb->MftNo, Fcb);
     if (Ok)
         Fcb->DeletePending = TRUE;
     KeReleaseGuardedMutex(&Vcb->FcbListLock);
@@ -1761,6 +1864,7 @@ walked:
     }
     Ccb->DeleteOnClose = Ccb->OpenedDeleteOnClose = (Options & FILE_DELETE_ON_CLOSE) != 0;
     Ccb->AppendOnly = (Effective & FILE_APPEND_DATA) && !(Effective & FILE_WRITE_DATA);
+    Ccb->ShareDelete = (Stack->Parameters.Create.ShareAccess & FILE_SHARE_DELETE) != 0;
     Ccb->Granted = Effective;
     Ccb->ReparseIndex = IndexOpen;
     if (Fcb->DeletePending)
@@ -1862,6 +1966,14 @@ walked:
         if (NT_SUCCESS(Status) && Fcb->OpenHandles && Added)
             Status = IoCheckShareAccess(Effective | Added, Stack->Parameters.Create.ShareAccess, FileObject,
                                         &Fcb->ShareAccess, FALSE);
+        /*
+         * An open of the file for DELETE: every open handle of its named streams opened through the same name must share delete
+         * (NgStreamsDenyDeleteByNameLocked); an open without a name of its own (by id) checks all of them.
+         */
+        if (NT_SUCCESS(Status) && !Fcb->Stream.Length && ((Effective | Added) & DELETE) &&
+            (Ccb->NameLength ? NgStreamsDenyDeleteByNameLocked(Vcb, Fcb->MftNo, Fcb, Ccb->ParentMftNo, Ccb->Name, Ccb->NameLength)
+                             : NgStreamsDenyDeleteLocked(Vcb, Fcb->MftNo, Fcb)))
+            Status = STATUS_SHARING_VIOLATION;
         if (NT_SUCCESS(Status))
         {
             if (Fcb->OpenHandles)
@@ -2227,7 +2339,12 @@ BOOLEAN NTAPI NgFastQueryOpen(PIRP Irp, PFILE_NETWORK_OPEN_INFORMATION Query, PD
 /*
  * How long the last cleanup of a delete-pending file waits for the unlocked paging transfers of its named streams to end
  * before it gives the delete up (a transfer ends by itself: a device transfer and CoreLock), and for a reference on a stream
- * inode that no transfer explains.
+ * inode that no transfer explains.  Each limit is on the time that passed (KeQueryInterruptTime), not on a count of delays: a
+ * 1 ms delay lasts a clock tick (about 15.6 ms).  A wait can pass its limit by one tick, so the longest wait of one last cleanup
+ * is 100 ms (the closing wait before the stream check in NgCleanupGated) + 5000 + 200 + 100 ms (NgUnlinkLastName) plus four
+ * ticks, about 5.46 s, plus the time to get CoreLock back after each wait.  Held meanwhile:
+ * CreateGate shared and the file's main resource exclusive (a rename, volume lock, dismount or query-remove that asks for the
+ * gate exclusive waits as long); not CoreLock, and FcbListLock only for a look at the stream FCBs.
  */
 #define NG_DELETE_TRANSFER_WAIT_MS 5000
 #define NG_DELETE_REFERENCE_WAIT_MS 200
@@ -2238,18 +2355,17 @@ BOOLEAN NTAPI NgFastQueryOpen(PIRP Irp, PFILE_NETWORK_OPEN_INFORMATION Query, PD
  * A named stream of record MftNo other than Self whose data is being written by an unlocked paging transfer (NgPagingWrite)
  * holds a reference on its attribute inode from ngc_dio_begin to ngc_dio_end, while its handle may be gone long since (the close of
  * the handle itself writes the stream's dirty data when the cache manager does not leave it to the lazy writer, and a lazy write
- * of a closed stream does it as well): the core cannot free the record meanwhile (ngc_unlink_busy).  Waits up to SliceMs for each of
- * those transfers to end (DioInflight is 0 once its reference is back); TRUE when there was one.  The caller holds no CoreLock:
- * the transfer needs it to end (ngc_dio_end).
+ * of a closed stream does it as well): the core cannot free the record meanwhile (ngc_unlink_busy).  Waits until Deadline
+ * (interrupt time, 100 ns) at the latest for those transfers to end (DioInflight is 0 once its reference is back); TRUE when
+ * there was one.  The caller holds no CoreLock: the transfer needs it to end (ngc_dio_end).
  */
-static BOOLEAN NgWaitStreamTransfers(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, ULONG SliceMs)
+static BOOLEAN NgWaitStreamTransfers(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, ULONGLONG Deadline)
 {
     PNG_FCB Found[8];
     ULONG Count = 0, i;
     PLIST_ENTRY Entry, Head = NgFcbBucket(Vcb, MftNo);
     LARGE_INTEGER Slice;
 
-    Slice.QuadPart = -(LONGLONG)SliceMs * 10000;
     KeAcquireGuardedMutex(&Vcb->FcbListLock);
     for (Entry = Head->Flink; Entry != Head && Count < RTL_NUMBER_OF(Found); Entry = Entry->Flink)
     {
@@ -2268,6 +2384,7 @@ static BOOLEAN NgWaitStreamTransfers(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self,
         {
             KIRQL Irql;
             BOOLEAN Idle;
+            ULONGLONG Now;
             KeAcquireSpinLock(&F->DioLock, &Irql);
             Idle = F->DioInflight == 0;
             if (!Idle)
@@ -2275,6 +2392,11 @@ static BOOLEAN NgWaitStreamTransfers(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self,
             KeReleaseSpinLock(&F->DioLock, Irql);
             if (Idle)
                 break;
+            /* One deadline for all the streams: the time left, not a slice per stream */
+            Now = KeQueryInterruptTime();
+            if (Now >= Deadline)
+                break;
+            Slice.QuadPart = -(LONGLONG)(Deadline - Now);
             if (KeWaitForSingleObject(&F->DioEvent, Executive, KernelMode, FALSE, &Slice) == STATUS_TIMEOUT)
                 break;
         }
@@ -2287,22 +2409,23 @@ static BOOLEAN NgWaitStreamTransfers(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self,
  * A named stream of record MftNo other than Self whose last handle is being closed counts as open until its cleanup has counted
  * the handle out, which comes after the cleanup got the stream's resource and before the data of the cache map was written
  * (NgCleanupGated): a delete of the file that comes in meanwhile finds the stream open, and a delete-on-close handle of the file
- * that is cleaned up then gives its delete up, which nobody sees.  Waits, up to MaxMs, while every open handle of the streams that have one is
- * in its cleanup; a handle that is not closing (an open stream: the delete is refused, as before) ends the wait at once.
- * A create of a stream that is in progress (Opening) is waited for the same way: it passed its first check before the delete
- * was accepted, and its last check, under FcbListLock, finds the file's delete pending and fails (STATUS_DELETE_PENDING) as long
- * as the delete is not given up; given up at once, the delete was dropped and that create opened the stream of a file that
- * DeleteFile had reported deleted.
- * TRUE when it waited.  The caller holds no CoreLock: the cleanups and the creates need it.
+ * would defer its delete to that handle.  Waits, up to MaxMs, while every open handle of the streams that have one is in its
+ * cleanup; a handle that is not closing (an open stream: the delete is deferred to it) ends the wait at once.  A create of a
+ * stream that is in progress (Opening) is not waited for: the file's delete is pending, and the create's last check, under
+ * FcbListLock, finds that (or the stream FCB deleted, NgDeleteStreams) and fails with STATUS_DELETE_PENDING, so it never adds a
+ * handle the delete would wait for (NgRetireStreamsForDelete).  TRUE when it waited.  The caller holds no CoreLock: the
+ * cleanups need it.
  */
 static BOOLEAN NgWaitStreamsClosing(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, ULONG MaxMs)
 {
     PLIST_ENTRY Entry, Head = NgFcbBucket(Vcb, MftNo);
     LARGE_INTEGER OneMs;
-    ULONG Waited;
+    BOOLEAN Waited = FALSE;
+    /* Bounded by the time that passed, not by counting delays: a 1 ms delay lasts a clock tick (about 15.6 ms) */
+    ULONGLONG Deadline = KeQueryInterruptTime() + (ULONGLONG)MaxMs * 10000;
 
     OneMs.QuadPart = -10000;
-    for (Waited = 0; Waited < MaxMs; Waited++)
+    for (;;)
     {
         BOOLEAN Closing = FALSE, Open = FALSE;
 
@@ -2310,20 +2433,21 @@ static BOOLEAN NgWaitStreamsClosing(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, 
         for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
         {
             PNG_FCB F = CONTAINING_RECORD(Entry, NG_FCB, HashLinks);
-            if (F == Self || F->MftNo != MftNo || !F->Stream.Length || (!F->OpenHandles && !F->Opening))
+            if (F == Self || F->MftNo != MftNo || !F->Stream.Length || !F->OpenHandles)
                 continue;
-            /* every handle in its cleanup; a stream with only creates in progress counts as closing too */
+            /* every handle in its cleanup */
             if (F->CleaningUp >= F->OpenHandles)
                 Closing = TRUE;
             else
                 Open = TRUE;
         }
         KeReleaseGuardedMutex(&Vcb->FcbListLock);
-        if (!Closing || Open)
+        if (!Closing || Open || KeQueryInterruptTime() >= Deadline)
             break;
         KeDelayExecutionThread(KernelMode, FALSE, &OneMs);
+        Waited = TRUE;
     }
-    return Waited != 0;
+    return Waited;
 }
 
 /*
@@ -2338,36 +2462,41 @@ static BOOLEAN NgWaitStreamsClosing(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self, 
  */
 static int NgUnlinkLastName(PNG_VCB Vcb, PNG_FCB Fcb, ngc_node *Dir)
 {
-    ULONG TransferMs = 0, SleepMs = 0, ClosingMs = 0;
+    /* Time spent in each kind of wait, interrupt time (100 ns): each is bounded by what passed, not by counting delays */
+    ULONGLONG TransferSpent = 0, ReferenceSpent = 0, ClosingSpent = 0;
+    const ULONGLONG TransferMax = NG_DELETE_TRANSFER_WAIT_MS * 10000ULL, ReferenceMax = NG_DELETE_REFERENCE_WAIT_MS * 10000ULL,
+                    ClosingMax = NG_DELETE_CLOSING_WAIT_MS * 10000ULL;
     int Err;
 
     for (;;)
     {
         struct ngc_stat Now;
         BOOLEAN StreamsOpen = FALSE, Waited;
+        ULONGLONG Start;
 
         ngc_stat(Fcb->Node, &Now);
-        /* The last name of a file whose named stream is open or being opened stays. */
-        if (Now.nlink <= 1 && !NgRetireStreams(Vcb, Fcb->MftNo, Fcb, TRUE))
+        /* The last name of a file whose named stream has a handle stays (a create of one in progress fails). */
+        if (Now.nlink <= 1 && !NgRetireStreamsForDelete(Vcb, Fcb->MftNo, Fcb, TRUE))
         {
             StreamsOpen = TRUE;
             Err = -NGC_EBUSY;
         }
         else
             Err = ngc_unlink(Vcb->Core, Dir, Fcb->DelName, Fcb->DelNameLength, Fcb->Node);
-        if (Err != -NGC_EBUSY || Vcb->CoreDepth != 1 || TransferMs >= NG_DELETE_TRANSFER_WAIT_MS ||
-            SleepMs >= NG_DELETE_REFERENCE_WAIT_MS || ClosingMs >= NG_DELETE_CLOSING_WAIT_MS)
+        if (Err != -NGC_EBUSY || Vcb->CoreDepth != 1 || TransferSpent >= TransferMax ||
+            ReferenceSpent >= ReferenceMax || ClosingSpent >= ClosingMax)
             break;
         NgReleaseCore(Vcb);
+        Start = KeQueryInterruptTime();
         if (StreamsOpen)
         {
             /* A stream handle that is being closed: its cleanup counts it out in a moment.  An open one stays (Waited FALSE). */
-            Waited = NgWaitStreamsClosing(Vcb, Fcb->MftNo, Fcb, NG_DELETE_CLOSING_WAIT_MS);
-            ClosingMs += NG_DELETE_CLOSING_WAIT_MS / 4;
+            Waited = NgWaitStreamsClosing(Vcb, Fcb->MftNo, Fcb, (ULONG)((ClosingMax - ClosingSpent + 9999) / 10000));
+            ClosingSpent += KeQueryInterruptTime() - Start;
         }
-        else if (NgWaitStreamTransfers(Vcb, Fcb->MftNo, Fcb, 50))
+        else if (NgWaitStreamTransfers(Vcb, Fcb->MftNo, Fcb, Start + min(50 * 10000ULL, TransferMax - TransferSpent)))
         {
-            TransferMs += 50;
+            TransferSpent += KeQueryInterruptTime() - Start;
             Waited = TRUE;
         }
         else
@@ -2376,7 +2505,7 @@ static int NgUnlinkLastName(PNG_VCB Vcb, PNG_FCB Fcb, ngc_node *Dir)
             LARGE_INTEGER OneMs;
             OneMs.QuadPart = -10000;
             KeDelayExecutionThread(KernelMode, FALSE, &OneMs);
-            SleepMs++;
+            ReferenceSpent += KeQueryInterruptTime() - Start;
             Waited = TRUE;
         }
         NgAcquireCore(Vcb);
@@ -2506,6 +2635,45 @@ VOID NgSetDeletePending(PNG_FCB Fcb, PNG_CCB Ccb)
     }
 }
 
+/*
+ * The delete of a file that waited for the last handle of its named streams (DeferredDelete), done by the cleanup of that
+ * handle once it has let go of its own stream's resource (the caller holds CreateGate shared, nothing else).  Base is the
+ * file's FCB with the reference the defer took, given back here.  A delete that cannot be done leaves the trace of
+ * NgDeleteNow (a "delete of ... failed" line and DeleteDropped).
+ */
+static VOID NgFinishDeferredDelete(PNG_VCB Vcb, PNG_FCB Base)
+{
+    BOOLEAN Again = FALSE;
+
+    ExAcquireResourceExclusiveLite(Base->Header.Resource, TRUE);
+    if (Base->DeletePending && !Base->Deleted)
+    {
+        /*
+         * No stream handle is added meanwhile (the file's delete is pending: a create of a stream fails, see
+         * NgRetireStreamsForDelete), and none was left when this delete was taken (NgTakeDeferredDeleteLocked).  Should one
+         * be there all the same, the delete waits for that handle again instead of being given up: checked in the FcbListLock
+         * hold a stream's cleanup counts its handle out in, so that cleanup finds the delete waiting.
+         */
+        KeAcquireGuardedMutex(&Vcb->FcbListLock);
+        if (NgStreamsOpenLocked(Vcb, Base->MftNo, Base))
+        {
+            Base->DeferredDelete = TRUE;
+            Again = TRUE;
+        }
+        KeReleaseGuardedMutex(&Vcb->FcbListLock);
+        if (!Again && NT_SUCCESS(NgDeleteNow(Base, FALSE)) &&
+            (Base->SectionObjectPointers.SharedCacheMap || Base->SectionObjectPointers.DataSectionObject))
+        {
+            NgPurgeFrom(Base, 0);
+        }
+    }
+    ExReleaseResourceLite(Base->Header.Resource);
+    if (Again)
+        return;     /* the reference and the count stay with the delete that waits */
+    InterlockedDecrement(&Vcb->DeferredDeletes);
+    NgDereferenceFcb(Base);
+}
+
 static NTSTATUS NgCleanupGated(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
     PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation(Irp)->FileObject;
@@ -2513,6 +2681,7 @@ static NTSTATUS NgCleanupGated(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     PNG_CCB Ccb = FileObject->FsContext2;
     PNG_VCB Vcb = DeviceObject->DeviceExtension;
     BOOLEAN Last, Delete, Posix = FALSE, DeferPurge = FALSE;
+    PNG_FCB DeferredBase = NULL;
 
     if (Fcb->IsDirectory && Vcb->NotifySync && Ccb)
         FsRtlNotifyCleanup(Vcb->NotifySync, &Vcb->DirNotifyList, Ccb);
@@ -2536,8 +2705,13 @@ static NTSTATUS NgCleanupGated(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     }
     KeAcquireGuardedMutex(&Vcb->FcbListLock);
     IoRemoveShareAccess(FileObject, &Fcb->ShareAccess);
+    if (Ccb)
+        Ccb->ShareDelete = TRUE;    /* the handle is closed: its share mode no longer refuses a delete (it stays listed until its close) */
     Last = (--Fcb->OpenHandles == 0);
     InterlockedDecrement(&Fcb->CleaningUp);
+    /* The last stream handle of a file whose delete waits for it: this cleanup does the delete at its end */
+    if (Last && Fcb->Stream.Length)
+        DeferredBase = NgTakeDeferredDeleteLocked(Vcb, Fcb->MftNo, Fcb);
     KeReleaseGuardedMutex(&Vcb->FcbListLock);
     Delete = Last && Fcb->DeletePending && !Fcb->Deleted;
     /* Other handles stay open: the POSIX delete removes the name now (info.c); the last cleanup frees the file. */
@@ -2568,15 +2742,39 @@ static NTSTATUS NgCleanupGated(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             }
             NgReleaseCore(Vcb);
             if (LastLink)
-                NgWaitStreamsClosing(Vcb, Fcb->MftNo, Fcb, NG_DELETE_CLOSING_WAIT_MS);
-            if (LastLink && !NgRetireStreams(Vcb, Fcb->MftNo, Fcb, FALSE))
             {
-                /* A named stream is open: the delete would be refused, so the file and its cached data stay. */
-                DPRINT1("ntfsng: delete of %I64x at last close refused, a named stream is open\n", Fcb->MftNo);
-                InterlockedIncrement(&Vcb->DeleteDropped);
-                Fcb->DeletePending = FALSE;
-                Delete = FALSE;
-                LastLink = FALSE;
+                BOOLEAN Deferred = FALSE;
+                NgWaitStreamsClosing(Vcb, Fcb->MftNo, Fcb, NG_DELETE_CLOSING_WAIT_MS);
+                /*
+                 * A named stream has a handle: the delete waits for the last one of them (DeferredDelete, as on Windows: the
+                 * file is delete-pending until the last handle of the file or of one of its streams closes).  The FCB stays
+                 * listed and referenced; opens of the file and of its streams fail with STATUS_DELETE_PENDING meanwhile.
+                 * Checked in the FcbListLock hold a stream's cleanup counts its handle out in (NgTakeDeferredDeleteLocked), and
+                 * a create of a stream counts its handle in only if the delete is not pending: so the delete is either done
+                 * now or by the last of the handles seen here.  A create in progress is no reason to wait (it fails).
+                 */
+                KeAcquireGuardedMutex(&Vcb->FcbListLock);
+                if (NgStreamsOpenLocked(Vcb, Fcb->MftNo, Fcb))
+                {
+                    Fcb->DeferredDelete = TRUE;
+                    InterlockedIncrement(&Fcb->RefCount);
+                    InterlockedIncrement(&Vcb->DeferredDeletes);
+                    Deferred = TRUE;
+                }
+                KeReleaseGuardedMutex(&Vcb->FcbListLock);
+                if (Deferred)
+                {
+                    Delete = FALSE;
+                    LastLink = FALSE;
+                    /*
+                     * A POSIX delete (DeleteFileW asks for one) removes the name now, as on Windows, where the name is gone at
+                     * once while a handle of a named stream stays open: the record moves to $Extend\$Deleted (NgPosixUnlink)
+                     * and the deferred delete frees it there at the last stream handle's close (or the next mount does, after
+                     * a crash).
+                     */
+                    if (Posix && !Fcb->Orphan)
+                        NgPosixUnlink(Fcb);
+                }
             }
         }
         if (Delete && (Fcb->Stream.Length || LastLink))
@@ -2612,7 +2810,47 @@ static NTSTATUS NgCleanupGated(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         }
         else
         {
+            /*
+             * The last handle of a stream whose data is resident in its file record hands the data it wrote through the
+             * cache to the file system now: a change of the record in memory, no device write, no commit.  A cached write
+             * put the new size into the record at once, and the volume's next commit (the metadata flusher, any flush on
+             * the volume) carries it; left to the lazy writer behind the deferred close, the data could miss that commit,
+             * and a power cut then left the file at its size with zero bytes.  Now size and data go out together.  After
+             * the handle was counted out: a delete of the file that races this close is not refused for it; what the
+             * flush holds (the stream's core inode, during the record change) a delete at the last cleanup waits for
+             * (NgUnlinkLastName).  Non-resident streams keep the deferred close (their data is written by the lazy writer,
+             * at the latest once it is 5 s old): closing them does not wait for a device write.
+             */
+            if (Last && Fcb->SectionObjectPointers.SharedCacheMap && (Fcb->Stat.flags & NGC_ATTR_RESIDENT))
+            {
+                IO_STATUS_BLOCK Iosb;
+                NgFlushStream(Fcb, &Iosb);
+            }
             CcUninitializeCacheMap(FileObject, NULL, NULL);
+        }
+    }
+    /*
+     * A directory whose named stream has a handle: its delete waits for the last one, as a file's does above (on Windows
+     * both are deferred).  A POSIX delete (RemoveDirectoryW asks for one) removes the name now.
+     */
+    if (Delete && Fcb->IsDirectory)
+    {
+        BOOLEAN Deferred = FALSE;
+        NgWaitStreamsClosing(Vcb, Fcb->MftNo, Fcb, NG_DELETE_CLOSING_WAIT_MS);
+        KeAcquireGuardedMutex(&Vcb->FcbListLock);
+        if (NgStreamsOpenLocked(Vcb, Fcb->MftNo, Fcb))
+        {
+            Fcb->DeferredDelete = TRUE;
+            InterlockedIncrement(&Fcb->RefCount);
+            InterlockedIncrement(&Vcb->DeferredDeletes);
+            Deferred = TRUE;
+        }
+        KeReleaseGuardedMutex(&Vcb->FcbListLock);
+        if (Deferred)
+        {
+            Delete = FALSE;
+            if (Posix && !Fcb->Orphan)
+                NgPosixUnlink(Fcb);
         }
     }
     /* A file in $Extend\$Deleted stays delete pending, whatever kept it there (the next mount removes it). */
@@ -2667,6 +2905,8 @@ static NTSTATUS NgCleanupGated(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     }
     ExReleaseResourceLite(Fcb->Header.Resource);
     FileObject->Flags |= FO_CLEANUP_COMPLETE;
+    if (DeferredBase)
+        NgFinishDeferredDelete(Vcb, DeferredBase);
     return STATUS_SUCCESS;
 }
 

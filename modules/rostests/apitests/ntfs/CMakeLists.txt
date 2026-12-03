@@ -4,6 +4,7 @@ list(APPEND SOURCE
     attrs.c
     bigdir.c
     delete.c
+    deleteopen.c
     dirgrow.c
     flushhome.c
     inherit.c

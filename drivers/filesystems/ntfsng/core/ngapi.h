@@ -37,6 +37,7 @@ typedef struct ngc_node ngc_node;    /* a referenced fs/ntfs VFS inode */
 #define NGC_ATTR_SPARSE 2
 #define NGC_ATTR_ENCRYPTED 4
 #define NGC_ATTR_NOWRITE 8      /* compressed, encrypted, WOF or sparse: the driver does not write it */
+#define NGC_ATTR_RESIDENT 16    /* the stream's data is resident in its file record */
 
 struct ngc_stat {
 	unsigned long long mft_ref;      /* MFT number | sequence << 48 */
