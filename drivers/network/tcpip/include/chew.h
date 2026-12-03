@@ -85,6 +85,12 @@ BOOLEAN ChewSerialInsert(PCHEW_SERIAL_QUEUE Queue, PLIST_ENTRY Entry);
 BOOLEAN ChewSerialInsertTicket(PCHEW_SERIAL_QUEUE Queue, PLIST_ENTRY Entry, PULONG Ticket);
 
 /**
+ * As ChewSerialInsertTicket, with a limit of its own for this entry (at most the queue's): the entry is refused when
+ * the queue already holds Limit entries. Ticket may be NULL.
+ */
+BOOLEAN ChewSerialInsertLimit(PCHEW_SERIAL_QUEUE Queue, PLIST_ENTRY Entry, PULONG Ticket, ULONG Limit);
+
+/**
  * Refuses further entries, waits until the worker has handled every queued
  * entry and no longer touches the queue, then frees the work item. Called at
  * PASSIVE_LEVEL; calling it again does nothing.

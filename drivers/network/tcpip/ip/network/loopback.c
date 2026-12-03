@@ -10,12 +10,34 @@
 
 #include "precomp.h"
 
+#include "lwip/tcpip.h"
+#include "lwip/priv/tcp_priv.h"
+
 PIP_INTERFACE Loopback = NULL;
 
 /* Looped TCP segments and UDP datagrams are received one at a time, in the order they were sent */
 static CHEW_SERIAL_QUEUE LoopQueue;
 
+/* What the queue holds. A full queue loses nothing of TCP's: both ends are on this machine, so a TCP segment with data
+ * that finds LOOP_QUEUE_LIMIT entries waiting is refused (ERR_MEM): lwIP keeps it unsent and the worker has the refused
+ * connections send again when the queue has drained to half (LoopKickSenders). Dropping it instead, as a wire would, made
+ * the sender back its retransmission timer off; with many senders of small segments their retransmissions met the queue
+ * full again (after a timeout a sender may send a whole loopback MSS, 16K segments of one byte, at once) until the 19 s
+ * limit on unacknowledged data reset the connection, and a dropped reset left the peer waiting forever. TCP segments
+ * without data (acknowledgements, SYN, FIN, resets) may use LOOP_QUEUE_RESERVE more entries, so they are not lost to
+ * data; one found the whole queue full is refused too. Other datagrams (UDP, ICMP) are dropped at LOOP_QUEUE_LIMIT, as
+ * before. Memory: at most LOOP_QUEUE_LIMIT datagrams of up to the loopback MTU (16K) and LOOP_QUEUE_RESERVE TCP headers */
 #define LOOP_QUEUE_LIMIT 1024
+#define LOOP_QUEUE_RESERVE 4096
+
+/* A TCP segment with data was refused: set by the sender (core lock held), taken by the worker */
+static volatile LONG LoopRefused;
+/* Where the next round of LoopKickSenders starts, so that no connection is always last */
+static ULONG LoopKickStart;
+
+#define LOOP_OTHER    0
+#define LOOP_TCP_DATA 1
+#define LOOP_TCP_CTRL 2
 
 /* TCP fast path (on from the registration of the adapter to its removal): a TCP datagram lwIP sends to the loopback netif is copied
    once into a pbuf and goes on LoopQueue as it is. The worker gives it to lwIP, without the two NDIS
@@ -123,6 +145,71 @@ VOID LoopPassiveWorkItem(
   ExFreePool(Item);
 }
 
+/* What a fast-path datagram is (LOOP_OTHER, LOOP_TCP_DATA, LOOP_TCP_CTRL), from its IPv4 or IPv6 header */
+static ULONG LoopClassify(
+  struct pbuf *p)
+{
+  UCHAR h[60];
+  UINT IpLen, Length, TcpLen;
+  u16_t Got = pbuf_copy_partial(p, h, sizeof(h), 0);
+
+  if (Got < 20)
+    return LOOP_OTHER;
+
+  if ((h[0] & 0xF0) == 0x40)
+  {
+    IpLen = (h[0] & 0x0F) * 4;
+    if (h[9] != IPPROTO_TCP || IpLen < 20 || Got < IpLen + 20)
+      return LOOP_OTHER;
+    Length = ((h[2] << 8) | h[3]) - IpLen;
+  }
+  else if ((h[0] & 0xF0) == 0x60)
+  {
+    /* lwIP sends TCP over IPv6 with no extension header */
+    IpLen = 40;
+    if (h[6] != IPPROTO_TCP || Got < IpLen + 20)
+      return LOOP_OTHER;
+    Length = (h[4] << 8) | h[5];
+  }
+  else
+  {
+    return LOOP_OTHER;
+  }
+
+  TcpLen = (h[IpLen + 12] >> 4) * 4;
+  return Length > TcpLen ? LOOP_TCP_DATA : LOOP_TCP_CTRL;
+}
+
+/* On the worker, holding no lock: the connections whose segments were refused send again (lwIP's tcp_output for those
+   with TF_NAGLEMEMERR, as tcp_txnow does), starting one connection further each round so that the room left is shared */
+static VOID LoopKickSenders(VOID)
+{
+  struct tcp_pcb *pcb;
+  ULONG Count, Start, i;
+
+  InterlockedExchange(&LoopRefused, 0);
+
+  LOCK_TCPIP_CORE();
+  for (Count = 0, pcb = tcp_active_pcbs; pcb != NULL; pcb = pcb->next)
+    Count++;
+  if (Count)
+  {
+    Start = LoopKickStart++ % Count;
+    /* Two passes: from the start to the end, then from the head to the start. tcp_output does not change the list */
+    for (i = 0, pcb = tcp_active_pcbs; pcb != NULL; pcb = pcb->next, i++)
+    {
+      if (i >= Start && (pcb->flags & TF_NAGLEMEMERR))
+        tcp_output(pcb);
+    }
+    for (i = 0, pcb = tcp_active_pcbs; pcb != NULL && i < Start; pcb = pcb->next, i++)
+    {
+      if (pcb->flags & TF_NAGLEMEMERR)
+        tcp_output(pcb);
+    }
+  }
+  UNLOCK_TCPIP_CORE();
+}
+
 /* On the worker: a fast-path datagram enters lwIP as LibIPInsertPacket would put it there */
 static VOID LoopInputPbuf(
   PLOOP_ITEM Item)
@@ -158,6 +245,11 @@ VOID LoopPassiveWorker(
   /* An IPv6 datagram (::1) may have left UDP datagrams for the sockets (udp6.c) */
   if (Pbuf)
     UDP6DeliverDeferred();
+
+  /* Refused segments go out once there is room for them again. A refusal happens with LOOP_QUEUE_LIMIT entries
+     queued, so this worker always comes past half of that afterwards */
+  if (LoopRefused && LoopQueue.Count <= LOOP_QUEUE_LIMIT / 2 && !LoopClosing)
+    LoopKickSenders();
 }
 
 BOOLEAN LoopTransmitPbuf(
@@ -167,9 +259,10 @@ BOOLEAN LoopTransmitPbuf(
  * ARGUMENTS:
  *   p = The complete datagram, IP header first; it stays the caller's
  * RETURNS:
- *   FALSE if the copy could not be allocated (the caller tries again later),
- *   TRUE when it is queued, or dropped as LoopTransmit drops a packet when
- *   the queue is full
+ *   FALSE if the copy could not be allocated, or a TCP segment found the
+ *   queue full (the caller tries again later: lwIP keeps the segment),
+ *   TRUE when it is queued, or another datagram is dropped as LoopTransmit
+ *   drops a packet when the queue is full
  * NOTES:
  *   Under the lwIP core lock (lwIP's output). lwIP keeps p for retransmission
  *   and ip4_input moves the payload of what it is given, so it gets a copy
@@ -178,6 +271,7 @@ BOOLEAN LoopTransmitPbuf(
   struct pbuf *q;
   PLOOP_ITEM Item;
   ULONG Ticket;
+  ULONG Kind = LoopClassify(p);
 
   q = pbuf_clone(PBUF_RAW, PBUF_RAM, p);
   if (!q)
@@ -191,10 +285,16 @@ BOOLEAN LoopTransmitPbuf(
   }
 
   Item->Pbuf = q;
-  if (!ChewSerialInsertTicket(&LoopQueue, &Item->ListEntry, &Ticket))
+  if (!ChewSerialInsertLimit(&LoopQueue, &Item->ListEntry, &Ticket,
+                             Kind == LOOP_TCP_CTRL ? LOOP_QUEUE_LIMIT + LOOP_QUEUE_RESERVE : LOOP_QUEUE_LIMIT))
   {
     pbuf_free(q);
     ExFreeToNPagedLookasideList(&LoopPbufItems, Item);
+    if (Kind == LOOP_OTHER)
+      return TRUE;
+    /* lwIP keeps the segment (TF_NAGLEMEMERR): the worker has the connection send it when there is room */
+    InterlockedExchange(&LoopRefused, 1);
+    return FALSE;
   }
   else
   {
@@ -319,7 +419,7 @@ VOID LoopTransmit(
                is dropped. Everything else in a work item of its own */
             if (PacketLength >= 10 && (PacketBuffer[0] & 0xF0) == 0x40 &&
                 (PacketBuffer[9] == IPPROTO_TCP || PacketBuffer[9] == IPPROTO_UDP))
-                Queued = ChewSerialInsert(&LoopQueue, &Item->ListEntry);
+                Queued = ChewSerialInsertLimit(&LoopQueue, &Item->ListEntry, NULL, LOOP_QUEUE_LIMIT);
             else
                 Queued = ChewCreate(LoopPassiveWorkItem, Item);
 
@@ -357,7 +457,7 @@ NDIS_STATUS LoopRegisterAdapter(
 
   TI_DbgPrint(MID_TRACE, ("Called.\n"));
 
-  if (!ChewSerialInit(&LoopQueue, LoopPassiveWorker, LOOP_QUEUE_LIMIT))
+  if (!ChewSerialInit(&LoopQueue, LoopPassiveWorker, LOOP_QUEUE_LIMIT + LOOP_QUEUE_RESERVE))
     return NDIS_STATUS_RESOURCES;
 
   KeInitializeSpinLock(&LoopWaitLock);
