@@ -5967,7 +5967,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 				if (!err)
 					err = ngc_rehome(v, r);
 				if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
-				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists) {
+				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts) {
 					int e;
 					v->stale_removed += r->dropped_entries;
 					v->reconnected += r->reconnected;
@@ -5978,7 +5978,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 						err = e;
 				}
 				/* After a rebuild, moves into \found.000 or lost blocks written again empty: another run. */
-				if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists)
+				if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts)
 					break;
 			}
 			if (!err)
@@ -6127,7 +6127,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		rehomed += r->nhomeless;
 		dups += r->dropped_dups;
 		if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
-		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists) {
+		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts) {
 			/* Additions (and the removals of a complete run) are committed even when a later step failed. */
 			int e = ngc_commit(v);
 			if (!err)
@@ -6136,7 +6136,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		if (err && !r->repair_errors)
 			r->repair_errors = 1;
 		/* After a rebuild, moves into \found.000 or lost blocks written again empty (maybe an empty leaf): another run. */
-		if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists)
+		if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts)
 			break;
 	}
 	if (!err)

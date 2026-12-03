@@ -93,6 +93,13 @@ struct ngc_fsck_res {
 	 */
 	unsigned int bad_alists, fixed_alists;
 	/*
+	 * Orphan extension records: an extension record in use whose base record is not in use or is in use for another file (a
+	 * cut kept the extension and lost its base, or the base was freed and used again).  Nothing reaches it.  Counted in @fatal;
+	 * NGC_FSCK_DROP_STALE marks it not in use (@freed_exts): its $MFT:$BITMAP bit and its clusters are then leaks the next run
+	 * frees.
+	 */
+	unsigned int orphan_exts, freed_exts;
+	/*
 	 * Entries that name a record by one of its names but that a lookup does not reach (out of key order, or in a block no node
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
@@ -114,7 +121,8 @@ struct ngc_fsck_res {
 
 /* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
 #define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks + \
-							(r)->outside_subtrees + (r)->rebuild_fatal + (r)->bad_alists)
+							(r)->outside_subtrees + (r)->rebuild_fatal + (r)->bad_alists + \
+							(r)->orphan_exts)
 /* ... or no damage and duplicate names, node splits cut short or unmarked index blocks (not damage, repaired by the same run). */
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
 				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \

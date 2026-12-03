@@ -101,6 +101,9 @@ struct ngf {
 	bool al_lost;
 	u64 *badal;
 	unsigned int nbadal, maxbadal;
+	u64 *oext;		/* orphan extension records (see orphan_exts) */
+	unsigned int noext, maxoext;
+	bool oext_lost;
 	/*
 	 * Duplicate names: the entries of the directory being walked that name a record by one of its names (hash, reference),
 	 * sorted at the end of the directory: two equal ones are the same name of the same record twice (a split whose old block
@@ -1542,6 +1545,12 @@ static void ngf_dir_core(struct ngf *f, u64 dir)
 	if (large) {
 		if (ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
 			goto out;
+		/* The core refuses (and reports an error) an index allocation without its bitmap: damage of the structure. */
+		if (!ntfs_attr_exist(dni, AT_BITMAP, I30, 4) || !ntfs_attr_exist(dni, AT_INDEX_ALLOCATION, I30, 4)) {
+			ngf_struct(f, dir, "directory %llu: a large index without its $INDEX_ALLOCATION or $BITMAP", dir);
+			walked = true;
+			goto out;
+		}
 		ia = ntfs_index_iget(dvi, I30, 4);
 		if (IS_ERR(ia))
 			goto out;
@@ -1668,8 +1677,16 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		/*
 		 * With an attribute list the index root, the allocation or its bitmap may live in an extension record: the
 		 * directory is walked through the core, whose attribute lookup follows the list (what the base record above held of
-		 * the root was not judged: the walk starts over).
+		 * the root was not judged: the walk starts over).  Not when that list does not match its records (ngf_alists):
+		 * the core would fail on it; the directory is not walked until the repair has written the list again.
 		 */
+		unsigned int i;
+		for (i = 0; i < f->nbadal && f->badal[i] != dir; i++)
+			;
+		if (i < f->nbadal || f->al_lost) {
+			ngf_skip(f, dir);
+			return;
+		}
 		ngf_dir_core(f, dir);
 		return;
 	}
@@ -2923,6 +2940,8 @@ struct ngf_ale {
 	s64 lvcn;
 	u64 mref;
 	const u8 *name;
+	s64 hvcn;		/* of a record's attribute: its highest VCN (-1: resident) */
+	struct attr_record *a;	/* of a record's attribute: the attribute */
 };
 
 /*
@@ -2969,6 +2988,8 @@ static int ngf_ale_rec(struct mft_record *m, u32 rs, u64 mref, struct ngf_ale *e
 			e[n].lvcn = a->non_resident ? (s64)le64_to_cpu(a->data.non_resident.lowest_vcn) : 0;
 			e[n].mref = mref;
 			e[n].name = (u8 *)a + le16_to_cpu(a->name_offset);
+			e[n].hvcn = a->non_resident ? (s64)le64_to_cpu(a->data.non_resident.highest_vcn) : -1;
+			e[n].a = a;
 			n++;
 		}
 		ofs += alen;
@@ -3041,6 +3062,57 @@ static int ngf_al_expected(struct ngf *f, u64 no, struct mft_record *base, u8 *x
 }
 
 /*
+ * The non-resident attributes among @e (@n entries, sorted as an attribute list): their extents must run from VCN 0 without a
+ * gap or overlap up to the end of the allocation the first extent gives.  0: they do.  1: one ends short (its last extent was
+ * lost with the record that held it); with @fix the first extent's sizes are cut to what the extents map, the data that is gone
+ * with them (it must be in the base record @base, @rs bytes; neither compressed nor sparse).  -1: anything else (a gap).
+ */
+static int ngf_al_short(struct ngf *f, struct ngf_ale *e, int n, u8 *base, u32 rs, bool fix)
+{
+	int k = 0, res = 0;
+	while (k < n) {
+		int j = k, i;
+		s64 next = 0;
+		struct attr_record *first = NULL;
+		while (j < n && e[j].type == e[k].type && e[j].nlen == e[k].nlen &&
+		       (!e[k].nlen || !memcmp(e[j].name, e[k].name, 2u * e[k].nlen)))
+			j++;
+		if (e[k].hvcn >= 0) {
+			for (i = k; i < j; i++) {
+				if (e[i].hvcn < e[i].lvcn || e[i].lvcn != next) {
+					res = -1;
+					break;
+				}
+				if (!e[i].lvcn)
+					first = e[i].a;
+				next = e[i].hvcn + 1;
+			}
+			if (i == j && first) {
+				u64 alloc = le64_to_cpu(first->data.non_resident.allocated_size);
+				u64 have = (u64)next << f->vol->cluster_size_bits;
+				if (have < alloc) {
+					if ((u8 *)first < base || (u8 *)first >= base + rs ||
+					    (first->flags & (ATTR_COMPRESSION_MASK | ATTR_IS_SPARSE)))
+						return -1;
+					if (!res)
+						res = 1;
+					if (fix) {
+						first->data.non_resident.allocated_size = cpu_to_le64(have);
+						if (le64_to_cpu(first->data.non_resident.data_size) > have)
+							first->data.non_resident.data_size = cpu_to_le64(have);
+						if (le64_to_cpu(first->data.non_resident.initialized_size) >
+						    le64_to_cpu(first->data.non_resident.data_size))
+							first->data.non_resident.initialized_size = first->data.non_resident.data_size;
+					}
+				}
+			}
+		}
+		k = j;
+	}
+	return res;
+}
+
+/*
  * After pass 1: every base record with an attribute list, judged against its records (see bad_alists).  A list that does not
  * parse, names a record that is not an extension of this one (or not in use, or another sequence number), or does not list
  * exactly the attributes of the base and extension records, is damage the repair writes again (ngf_alist_fix).
@@ -3105,13 +3177,19 @@ static void ngf_alists(struct ngf *f)
 			const struct ngf_ale *a = &e[k], *b = &e[NGF_AL_MAXENT + k];
 			bad = ngf_ale_cmp(a, b) || a->mref != b->mref || a->inst != b->inst;
 		}
-		if (!bad)
+		/* ... and every attribute's extents must reach the end of its allocation (an extent lost with its record). */
+		k = ngf_al_short(f, e, nx, base, rs, false);
+		if (!bad && !k)
 			continue;
-		ngf_fatal(f, "record %llu: its attribute list does not match its records", no);
+		if (bad)
+			ngf_fatal(f, "record %llu: its attribute list does not match its records", no);
+		else
+			ngf_fatal(f, "record %llu: an attribute's extents end before its allocation (an extent record was lost)", no);
 		f->r->bad_alists++;
-		if ((f->fix & NGC_FSCK_DROP_STALE) && ngf_grow((void **)&f->badal, &f->maxbadal, f->nbadal, sizeof(u64), NGF_MAX_STALE))
+		/* Listed even without a repair: the walk keeps the core away from such a directory (ngf_dir). */
+		if (ngf_grow((void **)&f->badal, &f->maxbadal, f->nbadal, sizeof(u64), NGF_MAX_STALE))
 			f->badal[f->nbadal++] = no;
-		else if (f->fix & NGC_FSCK_DROP_STALE)
+		else
 			f->al_lost = true;
 	}
 	if (!base || !xb || !e)
@@ -3140,6 +3218,7 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 	struct mft_record *m = (struct mft_record *)rec;
 	u32 used, ofs, vlen = 0, alen = 0, aofs = 0, nalen, o;
 	int n = 0, k, done = 0;
+	bool changed = false;
 	__le16 inst = 0;
 	if (!rec || !xb || !e)
 		goto out;
@@ -3155,6 +3234,11 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 	n = ngf_al_expected(f, no, m, xb, e);
 	if (n <= 0)
 		goto unlock;
+	/* An attribute whose last extents were lost: its sizes cut to what its extents map (in the base record). */
+	k = ngf_al_short(f, e, n, rec, rs, true);
+	if (k < 0)
+		goto unlock;
+	changed = k > 0;
 	for (k = 0; k < n; k++)
 		vlen += (offsetof(struct attr_list_entry, name) + 2u * e[k].nlen + 7) & ~7u;
 	val = kvzalloc(vlen, GFP_KERNEL);
@@ -3214,6 +3298,8 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 			goto unlock;
 		if (le64_to_cpu(a->data.non_resident.data_size) == vlen &&
 		    le64_to_cpu(a->data.non_resident.initialized_size) == vlen) {
+			if (changed)
+				goto write;
 			done = 1;
 			goto unlock;
 		}
@@ -3262,6 +3348,51 @@ out:
 	} else {
 		r->repair_errors++;
 		printk(KERN_ERR "CHECK (repair): record %llu: its attribute list could not be written again\n", no);
+	}
+}
+
+/*
+ * An orphan extension record (see orphan_exts) marked not in use, through the $MFT page cache as ngf_alist_fix writes; still
+ * an extension record of a free base (it may have become another file's meanwhile: then it is left).
+ */
+static void ngf_ext_free(struct ngf *f, u64 no)
+{
+	struct ntfs_volume *vol = f->vol;
+	u32 rs = vol->mft_record_size;
+	struct folio *folio = read_mapping_folio(vol->mft_ino->i_mapping, NTFS_MFT_NR_TO_PIDX(vol, no), NULL);
+	u8 *rec = kvmalloc(rs, GFP_KERNEL), *addr;
+	struct mft_record *m = (struct mft_record *)rec;
+	int done = 0;
+	if (IS_ERR(folio) || !rec) {
+		if (!IS_ERR(folio))
+			folio_put(folio);
+		goto out;
+	}
+	folio_lock(folio);
+	addr = kmap_local_folio(folio, 0);
+	memcpy(rec, addr + NTFS_MFT_NR_TO_POFS(vol, no), rs);
+	if (ntfs_is_file_record(m->magic) && !post_read_mst_fixup((struct ntfs_record *)rec, rs) &&
+	    (m->flags & MFT_RECORD_IN_USE) && MREF_LE(m->base_mft_record)) {
+		m->flags &= ~MFT_RECORD_IN_USE;
+		/* A free record names no base: the $MFT writeback skips an extension record whose base it has not loaded. */
+		m->base_mft_record = 0;
+		if (!pre_write_mst_fixup((struct ntfs_record *)rec, rs)) {
+			memcpy(addr + NTFS_MFT_NR_TO_POFS(vol, no), rec, rs);
+			ntfs_mft_mark_dirty(folio);
+			done = 1;
+		}
+	}
+	kunmap_local(addr);
+	folio_unlock(folio);
+	folio_put(folio);
+out:
+	kvfree(rec);
+	if (done) {
+		f->r->freed_exts++;
+		printk(KERN_WARNING "CHECK (repair): record %llu: an extension of a free record, marked not in use\n", no);
+	} else {
+		f->r->repair_errors++;
+		printk(KERN_ERR "CHECK (repair): record %llu: an extension of a free record could not be marked not in use\n", no);
 	}
 }
 
@@ -3449,9 +3580,11 @@ static void ngf_drop_stale(struct ngf *f)
 	 * comes back from the records, so nothing else found in it is to be repaired before the check after the rebuild.  Before
 	 * even that, attribute lists that do not match their records are written again: no file can be opened before.
 	 */
-	if (r->bad_alists) {
-		if (!NGC_FSCK_REPAIRABLE(r) || f->al_lost || f->nbadal != r->bad_alists)
+	if (r->bad_alists || r->orphan_exts) {
+		if (!NGC_FSCK_REPAIRABLE(r) || f->al_lost || f->nbadal != r->bad_alists || f->oext_lost || f->noext != r->orphan_exts)
 			return;
+		for (i = 0; i < f->noext && !r->repair_errors; i++)
+			ngf_ext_free(f, f->oext[i]);
 		for (i = 0; i < f->nbadal && !r->repair_errors; i++)
 			ngf_alist_fix(f, f->badal[i]);
 		return;		/* the caller checks again */
@@ -3933,6 +4066,12 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 		/* Pass 1 gathered every record's names: sorted and indexed by record for the directory pass. */
 		if (pass == 2 && f.names_on)
 			ngf_names_index(&f);
+		/*
+		 * Attribute lists against the records they describe, before the directory pass: a directory with an attribute
+		 * list is walked through the core, which must not meet a list that names records it cannot follow.
+		 */
+		if (pass == 2 && r->fatal <= 1000)
+			ngf_alists(&f);
 		for (i = 0; i < f.nrec; i += NGF_CHUNK / rs) {
 			u64 n = min_t(u64, NGF_CHUNK / rs, f.nrec - i), k;
 			/* Passes 0 and 2 need only chunks with records marked in use; pass 1 reads everything. */
@@ -4004,8 +4143,15 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 					if (MREF_LE(m->base_mft_record)) {
 						u64 base = MREF_LE(m->base_mft_record);
 						r->ext_records++;
-						if (base >= f.nrec || !f.seq[base])
+						if (base >= f.nrec || !f.seq[base] ||
+						    (MSEQNO_LE(m->base_mft_record) ? MSEQNO_LE(m->base_mft_record) : 0xffff) != f.seq[base]) {
 							ngf_fatal(&f, "record %llu: extension of free record %llu", no, base);
+							r->orphan_exts++;
+							if (ngf_grow((void **)&f.oext, &f.maxoext, f.noext, sizeof(u64), NGF_MAX_STALE))
+								f.oext[f.noext++] = no;
+							else
+								f.oext_lost = true;
+						}
 					}
 					continue;
 				}
@@ -4046,9 +4192,6 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 		ngos_time(&ps1, &pn1);
 		r->pass_ms[pass] = (unsigned int)((ps1 - ps0) * 1000 + (pn1 - pn0) / 1000000);
 	}
-	/* Attribute lists against the records they describe. */
-	if (!err && r->fatal <= 1000)
-		ngf_alists(&f);
 	/*
 	 * Orphans: a base record in use (and valid) whose names are known, that no directory entry names.  Only when every
 	 * directory index was walked (one that was skipped could hold its name).  A rename between directories, a delete or a
@@ -4124,6 +4267,7 @@ out:
 	kvfree(f.ext);
 	kvfree(f.alb);
 	kvfree(f.badal);
+	kvfree(f.oext);
 	ngf_ow_bufs_free(&f);
 	kvfree(f.dent);
 	kvfree(f.names);
