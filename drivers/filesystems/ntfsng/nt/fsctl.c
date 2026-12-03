@@ -280,6 +280,7 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     PUCHAR Boot;
     ULONG SectorSize = 512, i;
     ULONGLONG Size = 0, BootSectors;
+    USHORT BootBps;
     NTSTATUS Status;
     const char *WhyRo = NULL;
     BOOLEAN Removable, NoFlush;
@@ -317,6 +318,7 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         Size = (*(ULONGLONG UNALIGNED *)(Boot + 0x28) + 1) * *(USHORT UNALIGNED *)(Boot + 0x0b);
     }
     BootSectors = *(ULONGLONG UNALIGNED *)(Boot + 0x28);
+    BootBps = *(USHORT UNALIGNED *)(Boot + 0x0b);
     ExFreePoolWithTag(Boot, TAG_NTFSNG);
     /*
      * Device I/O carries SL_OVERRIDE_VERIFY_VOLUME (the core cannot stop half way through an
@@ -327,12 +329,18 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 (Vpb->RealDevice && (Vpb->RealDevice->Characteristics & FILE_REMOVABLE_MEDIA));
 
     /* The page index is 32 bits, so a byte offset at or above 16 TiB (2^32 pages of 4 KiB) wraps.
-     * Refuse such a volume rather than alias its block-device and file I/O onto low offsets. */
-    if (Size >= NGC_MAX_DEVICE_BYTES)
+     * Refuse a VOLUME that large (its boot sector, with its backup copy) rather than alias its block-device
+     * and file I/O onto low offsets.  The device may be larger (a small volume in a partition of 16 TiB or
+     * more): its length bounds the volume and every transfer only up to the limit, below which every offset
+     * of an accepted volume lies. */
+    if (BootSectors >= NGC_MAX_DEVICE_BYTES / SectorSize ||
+        (BootSectors + 1) * BootBps >= NGC_MAX_DEVICE_BYTES)
     {
-        DPRINT1("ntfsng: volume of %I64u bytes is 16 TiB or larger, not mounting (32-bit page index)\n", Size);
+        DPRINT1("ntfsng: volume of %I64u sectors is 16 TiB or larger, not mounting (32-bit page index)\n", BootSectors);
         return STATUS_UNRECOGNIZED_VOLUME;
     }
+    if (Size > NGC_MAX_DEVICE_BYTES - SectorSize)
+        Size = NGC_MAX_DEVICE_BYTES - SectorSize;
 
     Status = IoCreateDevice(NgGlobal.DriverObject, sizeof(NG_VCB), NULL, FILE_DEVICE_DISK_FILE_SYSTEM,
                             0, FALSE, &Vdo);
@@ -1262,7 +1270,7 @@ static NTSTATUS NgExtendVolume(PNG_VCB Vcb, PNG_FCB Fcb, PIRP Irp, PIO_STACK_LOC
     else
     {
         /* The device grew: transfers may reach its new end (the extend writes the boot sector copy there). */
-        NgDevSetSize(Vcb->StorageDevice, (ULONGLONG)Length.Length.QuadPart);
+        NgDevSetSize(Vcb->StorageDevice, min((ULONGLONG)Length.Length.QuadPart, NGC_MAX_DEVICE_BYTES - Vcb->SectorSize));
         Err = ngc_extend(Vcb->Core, (unsigned long long)Sectors - 1, (unsigned long long)Length.Length.QuadPart);
     }
     if (Vcb->Core)
