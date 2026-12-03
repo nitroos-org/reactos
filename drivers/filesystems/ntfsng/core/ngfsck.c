@@ -3254,6 +3254,38 @@ static int ngf_list_names(struct ngf *f, struct mft_record *m, u64 x, struct ngf
  * (the list is written again from them) unless one holds a $FILE_NAME - a name only the list could tell live from stale (a
  * rename torn across records): then nothing is decided and the file stays read-only.
  */
+/*
+ * Whether the $FILE_NAME @fn (@len bytes) is entered: its parent directory (in use with the sequence number it names) holds an
+ * entry with that key naming record @base.  1 yes, 0 no, -1 not known (the directory not in use or not readable).  A lookup
+ * through the core, as the repair's (ngf_reconnect).
+ */
+static int ngf_name_entered(struct ngf *f, u64 base, struct file_name_attr *fn, u32 len)
+{
+	u64 p = MREF_LE(fn->parent_directory);
+	struct inode *pvi;
+	struct ntfs_index_context *icx;
+	int res = -1;
+	if (p >= f->nrec || !f->seq[p] || !tbit(f->isdir, p) ||
+	    (MSEQNO_LE(fn->parent_directory) && MSEQNO_LE(fn->parent_directory) != f->seq[p]))
+		return -1;
+	pvi = ntfs_iget(f->vol->sb, p);
+	if (IS_ERR(pvi))
+		return -1;
+	mutex_lock(&NTFS_I(pvi)->mrec_lock);
+	icx = ntfs_index_ctx_get(NTFS_I(pvi), I30, 4);
+	if (icx) {
+		int e = ntfs_index_lookup(fn, len, icx);
+		if (!e)
+			res = MREF_LE(icx->entry->data.dir.indexed_file) == base;
+		else if (e == -ENOENT)
+			res = 0;
+		ntfs_index_ctx_put(icx);
+	}
+	mutex_unlock(&NTFS_I(pvi)->mrec_lock);
+	iput(pvi);
+	return res;
+}
+
 static int ngf_ext_cmp(const void *x, const void *y);
 static void ngf_ext_listing(struct ngf *f)
 {
@@ -3311,9 +3343,26 @@ static void ngf_ext_listing(struct ngf *f)
 				if (!has || nl <= 0 || k == nl)
 					other = true;
 			}
-			if (has && nl < 0)
-				x->st = fname ? NGF_EXT_NAME : NGF_EXT_ADOPT;
-			else if (!has)
+			if (has && nl < 0) {
+				/*
+				 * The list cannot be read.  A name in the extension is taken only if its directory holds an entry
+				 * with that name naming the base (the index says it is live: a list grown in place whose new
+				 * cluster did not reach the medium, the name's entry did); a name no entry holds is not decided.
+				 */
+				x->st = NGF_EXT_ADOPT;
+				for (a = 0; fname && a < nx && x->st == NGF_EXT_ADOPT; a++) {
+					struct attr_record *ar = xe[a].a;
+					u32 vo, vl;
+					if (xe[a].type != le32_to_cpu(AT_FILE_NAME))
+						continue;
+					vo = le16_to_cpu(ar->data.resident.value_offset);
+					vl = le32_to_cpu(ar->data.resident.value_length);
+					if (ar->non_resident || vo > le32_to_cpu(ar->length) || vl > le32_to_cpu(ar->length) - vo ||
+					    vl < sizeof(struct file_name_attr) ||
+					    ngf_name_entered(f, base, (struct file_name_attr *)((u8 *)ar + vo), vl) != 1)
+						x->st = NGF_EXT_NAME;
+				}
+			} else if (!has)
 				x->st = NGF_EXT_UNLISTED;	/* no list: the base holds the whole file, nothing of it is here */
 			else
 				x->st = other ? NGF_EXT_UNDECIDED : NGF_EXT_UNLISTED;
