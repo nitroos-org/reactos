@@ -131,21 +131,18 @@ __fastcall UDFMergeMappings(IN PEXTENT_MAP Extent,
 // build file mapping according to ShortAllocDesc (SHORT_AD) array
 PEXTENT_MAP UDFShortAllocDescToMapping(IN PVCB Vcb,
                                       IN uint32 PartNum,
-                                      IN PLONG_AD AllocDesc,
+                                      IN PSHORT_AD AllocDesc,
                                       IN uint32 AllocDescLength,
-                                      IN uint32 SubCallCount,
                                       OUT PEXTENT_INFO AllocLoc);
 // build file mapping according to LongAllocDesc (LONG_AD) array
 PEXTENT_MAP UDFLongAllocDescToMapping(IN PVCB Vcb,
                                       IN PLONG_AD AllocDesc,
                                       IN uint32 AllocDescLength,
-                                      IN uint32 SubCallCount,
                                       OUT PEXTENT_INFO AllocLoc);
 // build file mapping according to ExtendedAllocDesc (EXT_AD) array
 PEXTENT_MAP UDFExtAllocDescToMapping(IN PVCB Vcb,
-                                      IN PLONG_AD AllocDesc,
+                                      IN PEXT_AD AllocDesc,
                                       IN uint32 AllocDescLength,
-                                      IN uint32 SubCallCount,
                                       OUT PEXTENT_INFO AllocLoc);
 // build file mapping according to (Extended)FileEntry
 PEXTENT_MAP UDFReadMappingFromXEntry(IN PVCB Vcb,
