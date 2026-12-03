@@ -4032,8 +4032,13 @@ MiMapViewOfSectionCommon(
     }
 
 #ifdef _WIN64
-    /* AT_ROUND_TO_PAGE (MEM_DOS_LIM) is for 32-bit processes on a 32-bit system only (Wine's tests) */
-    if (IsEx && (AllocationType & MEM_DOS_LIM)) return STATUS_INVALID_PARAMETER;
+    /*
+     * AT_ROUND_TO_PAGE (MEM_DOS_LIM) is refused with a plain STATUS_INVALID_PARAMETER at every
+     * address for every user-mode caller of a 64-bit system, 32-bit programs (through the WoW64
+     * layer) included, before any address check. Kernel-mode callers keep the flag.
+     */
+    if ((AllocationType & MEM_DOS_LIM) && (IsEx || (PreviousMode != KernelMode)))
+        return STATUS_INVALID_PARAMETER;
 #endif
 
     /* A placeholder is replaced on pages, at its own address (AT_ROUND_TO_PAGE has no meaning there) */
