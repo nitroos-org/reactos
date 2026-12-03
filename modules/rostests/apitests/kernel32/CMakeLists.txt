@@ -225,6 +225,7 @@ list(APPEND SOURCE
     MultiByteToWideChar.c
     MupQueryFailure.c
     NamedPipeInstanceReuse.c
+    NonCanonicalContext.c
     NamedPipeListenCancel.c
     PerformanceCounter.c
     Pipes.c
