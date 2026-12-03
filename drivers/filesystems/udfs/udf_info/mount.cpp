@@ -1379,18 +1379,33 @@ UDFLoadLogicalVol(
     )
 {
     LogicalVolDesc *lvd = (LogicalVolDesc *)Buf;
-    uint16 i, offset;
+    uint32 i, offset;
+    uint32 mapTableLength, numPartitionMaps, mapLength;
     uint8 type;
     OSSTATUS status = STATUS_SUCCESS;
     UDFPrint(("UDF: LogicalVolDesc\n"));
+    // The descriptor and its partition map table are in the one block read
+    // into Buf (Vcb->BlockSize bytes). Every map is at least 6 bytes long.
+    if(Vcb->BlockSize <= sizeof(LogicalVolDesc))
+        return STATUS_DISK_CORRUPT_ERROR;
+    mapTableLength = lvd->mapTableLength;
+    numPartitionMaps = lvd->numPartitionMaps;
+    if(mapTableLength > Vcb->BlockSize - sizeof(LogicalVolDesc) ||
+       !numPartitionMaps ||
+       numPartitionMaps > UDF_MAX_PARTITION_MAPS ||
+       numPartitionMaps > mapTableLength / sizeof(GenericPartitionMap1)) {
+        UDFPrint(("UDF: bad partition map table: %x maps, %x bytes\n", numPartitionMaps, mapTableLength));
+        return STATUS_DISK_CORRUPT_ERROR;
+    }
     // Validate partition map counter
     if(!(Vcb->Partitions)) {
-        Vcb->PartitionMaps = lvd->numPartitionMaps;
-        Vcb->Partitions = (PUDFPartMap)MyAllocatePool__(NonPagedPool, sizeof(UDFPartMap) * Vcb->PartitionMaps );
+        Vcb->PartitionMaps = numPartitionMaps;
+        Vcb->Partitions = (PUDFPartMap)MyAllocatePool__(NonPagedPool, sizeof(UDFPartMap) * numPartitionMaps);
         if(!Vcb->Partitions)
             return STATUS_INSUFFICIENT_RESOURCES;
+        RtlZeroMemory(Vcb->Partitions, sizeof(UDFPartMap) * numPartitionMaps);
     } else {
-        if(Vcb->PartitionMaps != lvd->numPartitionMaps)
+        if(Vcb->PartitionMaps != numPartitionMaps)
             return STATUS_DISK_CORRUPT_ERROR;
     }
     UDFPrint(("UDF: volDescSeqNum = %x\n", lvd->volDescSeqNum));
@@ -1421,12 +1436,23 @@ UDFLoadLogicalVol(
     UDFPrint(("UDF: numPartitionMaps = %x\n", lvd->numPartitionMaps));
     // walk through all available part maps
     for (i=0,offset=0;
-         i<Vcb->PartitionMaps && offset<lvd->mapTableLength;
-         i++,offset+=((GenericPartitionMap *)( ((uint8*)(lvd+1))+offset) )->partitionMapLength)
+         i<numPartitionMaps && offset<mapTableLength;
+         i++,offset+=mapLength)
     {
         GenericPartitionMap* gpm = (GenericPartitionMap *)(((uint8*)(lvd+1))+offset);
+        // every map lies inside the table and is at least as long as its type requires
+        if(mapTableLength - offset < sizeof(GenericPartitionMap))
+            return STATUS_DISK_CORRUPT_ERROR;
+        mapLength = gpm->partitionMapLength;
         type = gpm->partitionMapType;
-        UDFPrint(("Partition (%d) type %x, len %x\n", i, type, gpm->partitionMapLength));
+        UDFPrint(("Partition (%d) type %x, len %x\n", i, type, mapLength));
+        if(mapLength > mapTableLength - offset ||
+           mapLength < sizeof(GenericPartitionMap) ||
+           (type == PARTITION_MAP_TYPE_1 && mapLength < sizeof(GenericPartitionMap1)) ||
+           (type == PARTITION_MAP_TYPE_2 && mapLength < sizeof(UdfPartitionMap2))) {
+            UDFPrint(("UDF: bad partition map length %x at %x\n", mapLength, offset));
+            return STATUS_DISK_CORRUPT_ERROR;
+        }
         if(type == PARTITION_MAP_TYPE_1)
         {
             GenericPartitionMap1 *gpm1 = (GenericPartitionMap1 *)(((uint8*)(lvd+1))+offset);

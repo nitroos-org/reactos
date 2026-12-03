@@ -516,6 +516,9 @@ typedef struct _UDF_ALLOCATION_CACHE_ITEM {
 #define UDF_MAX_LVID_CHAIN_LENGTH   1024
 #define UDF_LVID_TTL                1024
 
+// Limits for lengths and counts read from the medium
+#define UDF_MAX_PARTITION_MAPS      64      // UDF volumes use 1 or 2
+
 #define UDF_NO_EXTENT_MAP           ((PEXTENT_MAP)(ULONG_PTR)~0ULL)
 
 #define UDF_FLUSH_FLAGS_LITE        (0x80000000)
