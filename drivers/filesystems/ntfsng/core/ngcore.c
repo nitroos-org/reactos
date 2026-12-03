@@ -3742,6 +3742,7 @@ static int ngc_get_security_uncached(ngc_vol *v, ngc_node *n, void **out, unsign
 	struct sii_index_key key;
 	struct inode *sds;
 	u32 secid = 0, l = 0;
+	bool damaged = false;
 	u64 off = 0;
 	s64 size;
 	void *sd;
@@ -3795,42 +3796,53 @@ static int ngc_get_security_uncached(ngc_vol *v, ngc_node *n, void **out, unsign
 		struct index_entry *ie = icx->entry;
 		u32 doff = le16_to_cpu(ie->data.vi.data_offset), dlen = le16_to_cpu(ie->data.vi.data_length);
 		if (dlen < sizeof(struct ngc_sd_hdr) || doff + sizeof(struct ngc_sd_hdr) > le16_to_cpu(ie->length)) {
-			err = -EIO;
+			damaged = true;
 		} else {
 			struct ngc_sd_hdr *h = (struct ngc_sd_hdr *)((u8 *)ie + doff);
 			if (le32_to_cpu(h->security_id) != secid)
-				err = -EIO;
+				damaged = true;
 			off = le64_to_cpu(h->offset);
 			l = le32_to_cpu(h->length);
 		}
-		if (err)
-			ntfs_warning(vol->sb, "$Secure: the $SII entry of security id %u is damaged: the descriptor is not read", secid);
 	}
 	ntfs_index_ctx_put(icx);
 	mutex_unlock(&sni->mrec_lock);
+	if (err == -EIO) {
+		/* $SII itself is damaged where the id is (an entry the index check refuses): the same as a damaged entry */
+		damaged = true;
+		err = 0;
+	}
 	if (err)
 		return err == -ENOENT ? 0 : err;
-	if (l < sizeof(struct ngc_sd_hdr) + 20 || l > 0x10000)
-		return -EIO;
+	/*
+	 * A damaged $SII or $SDS entry: the file gets no descriptor from $Secure, so the caller gives it the default one, as for
+	 * a descriptor that is read but invalid (SYSTEM and Administrators full control, nobody else).  An administrator can
+	 * then read, delete or re-secure the file (a new descriptor gets a new, valid $Secure entry); a standard user stays
+	 * denied.  Refusing every open instead left a file nobody could reach: the check has no $Secure repair.
+	 */
+	if (damaged || l < sizeof(struct ngc_sd_hdr) + 20 || l > 0x10000) {
+		ntfs_warning(vol->sb, "$Secure: the $SII entry of security id %u (record %llu) is damaged: the default descriptor is used",
+			     secid, (unsigned long long)ni->mft_no);
+		return 0;
+	}
 	sds = ntfs_attr_iget(vol->secure_ino, AT_DATA, ngc_sds, 4);
 	if (IS_ERR(sds))
 		return PTR_ERR(sds);
-	/* Zeroed, and a short read is an error: no byte that was not read from $SDS reaches a caller. */
+	/* Zeroed, and a short read is never used: no byte that was not read from $SDS reaches a caller. */
 	buf = kzalloc(l, GFP_NOFS);
 	r = buf ? ngc_read((ngc_node *)sds, off, l, buf, 0) : -ENOMEM;
 	iput(sds);
-	if (r >= 0 && r != l)
-		r = -EIO;
-	/* The $SDS entry's own header must be the one the $SII entry describes: the same id and length. */
-	if (r >= 0 && (le32_to_cpu(((struct ngc_sd_hdr *)buf)->security_id) != secid ||
-		       le32_to_cpu(((struct ngc_sd_hdr *)buf)->length) != l))
-		r = -EIO;
 	if (r < 0) {
-		if (r == -EIO)
-			ntfs_warning(vol->sb, "$Secure: the $SDS entry of security id %u at %llu (%u bytes) is short or damaged",
-				     secid, (unsigned long long)off, l);
 		kfree(buf);
-		return (int)r;
+		return (int)r;		/* a device error or no memory: the read fails, as any other */
+	}
+	/* Short, or not the entry the $SII entry describes (the same id and length): damaged, the default descriptor as above. */
+	if (r != l || le32_to_cpu(((struct ngc_sd_hdr *)buf)->security_id) != secid ||
+	    le32_to_cpu(((struct ngc_sd_hdr *)buf)->length) != l) {
+		ntfs_warning(vol->sb, "$Secure: the $SDS entry of security id %u at %llu (%u bytes, record %llu) is short or damaged: "
+			     "the default descriptor is used", secid, (unsigned long long)off, l, (unsigned long long)ni->mft_no);
+		kfree(buf);
+		return 0;
 	}
 	memmove(buf, buf + sizeof(struct ngc_sd_hdr), l - sizeof(struct ngc_sd_hdr));
 	*out = buf;
