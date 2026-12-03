@@ -33,6 +33,7 @@ typedef enum _DCFLAGS
     DC_SHAREACCESS       = 0x4000,
     DC_REDIR_ATTRDIRTY   = 0x10000, /* NitroOS: the surface changed (GreRedirBindDC); brushes to realize again */
     DC_BLINDED           = 0x20000, /* NitroOS: a primitive is running on a blank surface instead of the screen (DC_vBlindOnScreen) */
+    DC_REDIR_MIRROR      = 0x40000, /* NitroOS: a screen DC of a window whose process has a higher integrity level: what it draws is copied into that window's surface too (GreRedirBindLowDC) */
 #if DBG
     DC_PREPARED          = 0x8000
 #endif
@@ -139,9 +140,10 @@ typedef struct _DC
   POINTL      ptlDoBanding;
   HWND        hwndGlass;  /* the window of a DC that draws to a glass window (glassblt.c), else NULL */
   RECTL       rclGlass;   /* that window's rectangle on the screen */
-  PVOID       pvRedir;    /* while fs & DC_REDIRECTION: the redirection record of the window (ntuser/redir.c) */
+  PVOID       pvRedir;    /* while fs & (DC_REDIRECTION | DC_REDIR_MIRROR): the redirection record of the window (ntuser/redir.c) */
   RECTL       rclRedirDraw; /* device rectangle of the primitive being drawn into that surface */
-  POINTL      ptlRedirScreen; /* while fs & DC_REDIRECTION: where the surface's pixel 0, 0 is on the screen */
+  POINTL      ptlRedirScreen; /* while fs & (DC_REDIRECTION | DC_REDIR_MIRROR): where the surface's pixel 0, 0 is on the screen */
+  RECTL       rclMirrorWant; /* DC_REDIR_MIRROR: where the primitive being drawn meant to draw, before the DC's clip (device rectangle; empty: reads only) */
   ULONGLONG   ullScreenDesk; /* DCTYPE_DIRECT: serial number of the desktop whose screen the program got this DC for (UserDesktopScreenId); 0 = the system's, -1 = got by a thread without a desktop */
 } DC;
 
@@ -159,6 +161,10 @@ typedef struct _DC
 #define REDIRBIND_OK    0   /* bound as asked */
 #define REDIRBIND_BUSY  1   /* the DC is locked by another process for now: binding unchanged */
 #define REDIRBIND_GONE  2   /* the DC handle is no longer valid (or not a window DC) */
+/* The DC draws on the screen as ever (it reads the screen); what it draws is copied into the record's surface too (redir.c UserRedirMirrorDrawn) */
+#define DC_REDIR_TRACKS(pdc) (((pdc)->fs & (DC_REDIRECTION | DC_REDIR_MIRROR)) && (pdc)->pvRedir)
+ULONG NTAPI GreRedirBindLowDC(_In_ HDC hdc, _In_opt_ PVOID pvRedir, _In_ LONG x, _In_ LONG y);
+VOID NTAPI GreRedirMirrorDrawn(_In_ PDC pdc);
 BOOL NTAPI GreRedirSetDCOrg(_In_ HDC hdc, _In_ LONG x, _In_ LONG y, _In_opt_ PRECTL prcl);
 VOID NTAPI GreRedirSetScreenOrg(_In_ HDC hdc, _In_ LONG x, _In_ LONG y);
 ULONG NTAPI GreRedirBindDC(_In_ HDC hdc, _In_opt_ PVOID pvRedir, _In_opt_ struct _SURFACE *psurf, _Out_ PVOID *ppvOld);
@@ -188,6 +194,11 @@ BOOL NTAPI GreRedirClearRect(_In_ struct _SURFACE *psurf, _In_ LONG cx, _In_ LON
 BOOL NTAPI GreRedirLoadFromDC(_In_ struct _SURFACE *psurfDst, _In_ HDC hdcSrc, _In_ LONG xSrc, _In_ LONG ySrc, _In_ const RECTL *prclDst, _Out_ PBOOL pbAlpha, _Out_ PBOOL pbCopied);
 /* ntuser/redir.c */
 VOID FASTCALL UserRedirMarkDirty(_In_ PVOID pvRedir, _In_opt_ const RECTL *prcl);
+/* The surface of a mirror DC's window (a reference for the caller, UserRedirMirrorEnd); FALSE: the window has none now */
+BOOL FASTCALL UserRedirMirrorBegin(_In_ PVOID pvRedir, _Out_ struct _SURFACE **ppsurf);
+VOID FASTCALL UserRedirMirrorEnd(_In_ struct _SURFACE *psurf);
+/* A lower-level thread drew here (screen coordinates) where the window's visible region does not reach, or where the surface was not copied */
+VOID FASTCALL UserRedirMirrorUncertain(_In_ PVOID pvRedir, _In_ const RECTL *prcSurface);
 /* ntuser/desktop.c: the desktop is not the one that has the input (so its screen is not what the monitor shows) */
 BOOL FASTCALL UserDesktopLacksInput(_In_ ULONGLONG ullDesk);
 ULONGLONG FASTCALL UserDesktopScreenId(_In_opt_ struct _DESKTOP *pdesk);
@@ -310,7 +321,7 @@ DC_vRedirAddDrawn(PDC pdc, const RECTL *prcl)
 {
     RECTL rc;
 
-    if (!(pdc->fs & DC_REDIRECTION) || !pdc->pvRedir)
+    if (!DC_REDIR_TRACKS(pdc))
         return;
     rc = *prcl;
     RECTL_vMakeWellOrdered(&rc);
@@ -334,11 +345,11 @@ DC_vRedirAddInclusive(PDC pdc, const RECTL *prcl, LONG lInflate)
     RECTL rc;
     LONGLONG l, t, r, b;
 
-    if (!(pdc->fs & DC_REDIRECTION) || !pdc->pvRedir)
+    if (!DC_REDIR_TRACKS(pdc))
         return;
     rc = *prcl;
     RECTL_vMakeWellOrdered(&rc);
-    l = (LONGLONG)rc.left - lInflate;
+    l =(LONGLONG)rc.left - lInflate;
     t = (LONGLONG)rc.top - lInflate;
     r = (LONGLONG)rc.right + lInflate + 1;
     b = (LONGLONG)rc.bottom + lInflate + 1;
@@ -375,7 +386,7 @@ DC_vRedirAddPoints(PDC pdc, const POINTL *ppt, ULONG cpt)
     RECTL rc;
     ULONG i;
 
-    if (!(pdc->fs & DC_REDIRECTION) || !pdc->pvRedir || !cpt)
+    if (!DC_REDIR_TRACKS(pdc) || !cpt)
         return;
     rc.left = rc.right = ppt[0].x;
     rc.top = rc.bottom = ppt[0].y;

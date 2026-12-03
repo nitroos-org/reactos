@@ -44,6 +44,9 @@
 
 /* A repaints when it is asked to once its content is there, as an application does that draws from a compositor on demand */
 static BOOL g_bRepaint;
+/* WM_PAINT messages that A and the window B of the held-DC rows got (B never paints, A paints nothing until g_bRepaint) */
+static HWND g_hwndA, g_hwndB;
+static LONG g_cPaintA, g_cPaintB;
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
@@ -61,6 +64,22 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPar
             }
             return 1;
         case WM_PAINT:
+            if (hwnd == g_hwndA)
+                g_cPaintA++;
+            else if (hwnd == g_hwndB)
+                g_cPaintB++;
+            if (GetWindowLongW(hwnd, GWL_USERDATA) > 1)
+            {
+                /* The cover windows: their colour */
+                PAINTSTRUCT ps;
+                HBRUSH hbr = CreateSolidBrush(GetWindowLongW(hwnd, GWL_USERDATA));
+                HDC hdc = BeginPaint(hwnd, &ps);
+
+                FillRect(hdc, &ps.rcPaint, hbr);
+                EndPaint(hwnd, &ps);
+                DeleteObject(hbr);
+                return 0;
+            }
             if (GetWindowLongW(hwnd, GWL_USERDATA) == 1 && g_bRepaint)
             {
                 PAINTSTRUCT ps;
@@ -159,6 +178,42 @@ static HWND ShowPopup(HWND hwndOwner)
     return hwnd;
 }
 
+/* Window B of the held-DC rows */
+#define BX 520
+#define BY 40
+#define BW 200
+#define BH 120
+#define BCOLOUR RGB(0x20, 0xC0, 0x20)
+
+/*
+ * Child (Low) of the held-DC rows: argv[3] = hwnd of B (decimal), which is hidden. It takes a DC of B now and keeps it, shows a small
+ * window that tells the parent it has it, waits until B is shown (the parent paints it meanwhile and its window gets a surface),
+ * then draws through the DC it took while B was hidden.
+ */
+static void ChildHold(HWND hwndB)
+{
+    HDC hdc = GetDC(hwndB);
+    HBRUSH hbr = CreateSolidBrush(BCOLOUR);
+    HWND hwndReady;
+    DWORD Start = GetTickCount();
+    RECT rc;
+
+    ok(hdc != NULL, "child: GetDC of the hidden window failed (%lu)\n", GetLastError());
+    hwndReady = CreateWindowExW(0, L"STATIC", L"RLDREADY", WS_POPUP | WS_VISIBLE, 0, 0, 8, 8, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    while (!IsWindowVisible(hwndB) && GetTickCount() - Start < 20000)
+        Pump(20);
+    Pump(600);
+    if (hdc)
+    {
+        GetClientRect(hwndB, &rc);
+        FillRect(hdc, &rc, hbr);
+        ReleaseDC(hwndB, hdc);
+    }
+    DeleteObject(hbr);
+    if (hwndReady)
+        DestroyWindow(hwndReady);
+}
+
 /* Child (Low): argv[3] = hwnd of A (decimal) */
 static void Child(HWND hwndA)
 {
@@ -200,6 +255,52 @@ static BOOL LoweredToken(PHANDLE Out)
     return Ret;
 }
 
+/* Starts a copy of this program as the Low child in the given mode on a window; FALSE (skipped) when that is not possible */
+static BOOL StartChild(HANDLE Low, const WCHAR *Mode, HWND hwnd, PROCESS_INFORMATION *Pi)
+{
+    WCHAR Path[MAX_PATH], Command[MAX_PATH * 2];
+    STARTUPINFOW Startup = {sizeof(Startup)};
+
+    GetModuleFileNameW(NULL, Path, _countof(Path));
+    StringCchPrintfW(Command, _countof(Command), L"\"%s\" RedirLowDraw %s %lu", Path, Mode, (ULONG)(ULONG_PTR)hwnd);
+    Startup.dwFlags = STARTF_USESTDHANDLES;
+    Startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    Startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    Startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    return CreateProcessAsUserW(Low, Path, Command, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, Pi);
+}
+
+/* Waits for the child to finish (dispatching messages) and returns its exit code, or 0xFFFF when it did not finish */
+static DWORD WaitChild(PROCESS_INFORMATION *Pi)
+{
+    DWORD Wait, Code = 1;
+    MSG msg;
+
+    for (;;)
+    {
+        Wait = MsgWaitForMultipleObjects(1, &Pi->hProcess, FALSE, 30000, QS_ALLINPUT);
+        if (Wait == WAIT_OBJECT_0 + 1)
+        {
+            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+                DispatchMessageW(&msg);
+            continue;
+        }
+        break;
+    }
+    if (Wait != WAIT_OBJECT_0)
+    {
+        TerminateProcess(Pi->hProcess, 1);
+        Code = 0xFFFF;
+    }
+    else
+    {
+        GetExitCodeProcess(Pi->hProcess, &Code);
+    }
+    CloseHandle(Pi->hProcess);
+    CloseHandle(Pi->hThread);
+    return Code;
+}
+
 static DWORD LevelOf(void)
 {
     BYTE Buffer[256];
@@ -228,7 +329,7 @@ START_TEST(RedirLowDraw)
 {
     char **Argv;
     WNDCLASSW wc = { 0 };
-    HWND hwndC, hwndA, hwndP;
+    HWND hwndC, hwndA, hwndP, hwndB;
     HANDLE Low = NULL;
     WCHAR Path[MAX_PATH], Command[MAX_PATH * 2];
     STARTUPINFOW Startup = {sizeof(Startup)};
@@ -237,10 +338,16 @@ START_TEST(RedirLowDraw)
     MSG msg;
     DWORD Wait, Code = 1;
     COLORREF c;
+    BOOL bSurfaces = FALSE;
 
     if (winetest_get_mainargs(&Argv) >= 4 && !strcmp(Argv[2], "child"))
     {
         Child((HWND)(ULONG_PTR)strtoul(Argv[3], NULL, 10));
+        return;
+    }
+    if (winetest_get_mainargs(&Argv) >= 4 && !strcmp(Argv[2], "hold"))
+    {
+        ChildHold((HWND)(ULONG_PTR)strtoul(Argv[3], NULL, 10));
         return;
     }
 
@@ -258,6 +365,7 @@ START_TEST(RedirLowDraw)
     SetWindowLongW(hwndC, GWL_USERDATA, CCOLOUR);
     hwndA = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"A", WS_POPUP | WS_VISIBLE, AX, AY, AW, AH, NULL, NULL, wc.hInstance, NULL);
     ok(hwndC && hwndA, "windows not created\n");
+    g_hwndA = hwndA;
     if (hwndA)
         SetWindowLongW(hwndA, GWL_USERDATA, 1);   /* A: answers WM_PAINT with its colour once g_bRepaint is set */
     if (!hwndC || !hwndA)
@@ -276,6 +384,19 @@ START_TEST(RedirLowDraw)
     Pump(100);
     c = ScreenPixel(OUTSIDE_X, OUTSIDE_Y);
     trace("before the child: A shows %08lx (C's colour is %08lx)\n", c, CCOLOUR);
+
+    /* Whether windows have surfaces here (PrintWindow with PW_RENDERFULLCONTENT works exactly then, for C that nobody drew into): without them what is uncovered gets WM_PAINT */
+    {
+        HDC hdcScreen = GetDC(NULL), hdcMem = CreateCompatibleDC(hdcScreen);
+        HBITMAP hbm = CreateCompatibleBitmap(hdcScreen, 8, 8), hbmOld = SelectObject(hdcMem, hbm);
+
+        bSurfaces = PrintWindow(hwndC, hdcMem, 2);
+        SelectObject(hdcMem, hbmOld);
+        DeleteObject(hbm);
+        DeleteDC(hdcMem);
+        ReleaseDC(NULL, hdcScreen);
+        trace("windows have surfaces: %d\n", bSurfaces);
+    }
 
     if (!LoweredToken(&Low))
     {
@@ -313,9 +434,38 @@ START_TEST(RedirLowDraw)
     CloseHandle(Pi.hThread);
     Pump(200);
 
-    g_bRepaint = TRUE;
     c = ScreenPixel(OUTSIDE_X, OUTSIDE_Y);
     ok(c == ACOLOUR, "A after the child drew: %08lx, expected %08lx\n", c, ACOLOUR);
+
+    /*
+     * What the child drew stays when the window is covered and uncovered, with no WM_PAINT (A still paints nothing): the
+     * draw is in the window's surface too (a Low-integrity draw behaves like an equal-integrity one, as measured)
+     */
+    {
+        HWND hwndX;
+        LONG cPaintBefore = g_cPaintA;
+
+        hwndX = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"X", WS_POPUP | WS_VISIBLE, AX + AW - 80, AY + AH - 80, 160, 160,
+                                NULL, NULL, wc.hInstance, NULL);
+        SetWindowLongW(hwndX, GWL_USERDATA, CCOLOUR);
+        RedrawWindow(hwndX, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+        Pump(300);
+        c = ScreenPixel(OUTSIDE_X, OUTSIDE_Y);
+        ok(c == CCOLOUR, "the cover window is not on the screen: %08lx\n", c);
+        DestroyWindow(hwndX);
+        Pump(300);
+        c = ScreenPixel(OUTSIDE_X, OUTSIDE_Y);
+        if (bSurfaces)
+        {
+            ok(c == ACOLOUR, "A where it was covered and uncovered again: %08lx, expected the child's draw, %08lx\n", c, ACOLOUR);
+            ok(g_cPaintA == cPaintBefore, "A got %ld WM_PAINT for the cover and uncover, expected none\n", g_cPaintA - cPaintBefore);
+        }
+    }
+
+    /* From now on A answers WM_PAINT with its colour (without surfaces it must paint what the cover and uncover left blank) */
+    g_bRepaint = TRUE;
+    RedrawWindow(hwndA, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+    Pump(100);
 
     /*
      * PrintWindow with PW_RENDERFULLCONTENT (2) of a window that has a surface works (window C, nobody drew into it:
@@ -369,6 +519,63 @@ START_TEST(RedirLowDraw)
     if (hwndP)
         DestroyWindow(hwndP);
     Pump(200);
+
+    /*
+     * A DC that the Low process took while window B was hidden, and holds: B is shown and painted afterwards (its window gets
+     * a surface now), then the process draws through that DC. The draw is on the screen and stays after a cover and uncover.
+     */
+    {
+        PROCESS_INFORMATION PiHold;
+        HWND hwndReady = NULL, hwndX;
+        DWORD Start, Failures;
+        LONG cPaintBefore;
+
+        hwndB = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"B", WS_POPUP, BX, BY, BW, BH, NULL, NULL, wc.hInstance, NULL);
+        g_hwndB = hwndB;
+        ok(hwndB != NULL, "CreateWindowExW of B failed (%lu)\n", GetLastError());
+        if (hwndB && StartChild(Low, L"hold", hwndB, &PiHold))
+        {
+            Start = GetTickCount();
+            while (!(hwndReady = FindWindowW(L"STATIC", L"RLDREADY")) && GetTickCount() - Start < 20000)
+                Pump(20);
+            ok(hwndReady != NULL, "the child did not take its DC of the hidden window\n");
+            ShowWindow(hwndB, SW_SHOWNA);
+            Pump(200);
+            /* B's own first DC: its surface */
+            hdc = GetDC(hwndB);
+            if (hdc)
+            {
+                PatBlt(hdc, 0, 0, 2, 2, BLACKNESS);
+                ReleaseDC(hwndB, hdc);
+            }
+            Failures = WaitChild(&PiHold);
+            ok(Failures == 0, "the child of the held DC reported %lu failures\n", Failures);
+            Pump(200);
+            c = ScreenPixel(BX + BW / 2, BY + BH / 2);
+            ok(c == BCOLOUR, "B after the held DC drew: %08lx, expected %08lx\n", c, BCOLOUR);
+
+            cPaintBefore = g_cPaintB;
+            hwndX = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"X", WS_POPUP | WS_VISIBLE, BX + BW / 2 - 40, BY + BH / 2 - 30, 80, 60,
+                                    NULL, NULL, wc.hInstance, NULL);
+            SetWindowLongW(hwndX, GWL_USERDATA, CCOLOUR);
+            RedrawWindow(hwndX, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+            Pump(300);
+            DestroyWindow(hwndX);
+            Pump(300);
+            c = ScreenPixel(BX + BW / 2, BY + BH / 2);
+            if (bSurfaces)
+            {
+                ok(c == BCOLOUR, "B (held DC) after it was covered and uncovered: %08lx, expected %08lx\n", c, BCOLOUR);
+                ok(g_cPaintB == cPaintBefore, "B got %ld WM_PAINT for the cover and uncover, expected none\n", g_cPaintB - cPaintBefore);
+            }
+        }
+        else if (hwndB)
+        {
+            skip("CreateProcessAsUser failed (%lu)\n", GetLastError());
+        }
+        if (hwndB)
+            DestroyWindow(hwndB);
+    }
 
 cleanup:
     if (Low)

@@ -31,6 +31,7 @@ typedef struct tagDCE
     struct _MONITOR* pMonitor;
     BOOL         bGlass;     /* the DC was last set up for a glass window (glassblt.c) */
     PVOID        pRedir;     /* redirection record the DC is bound to (redir.c), or NULL */
+    PVOID        pRedirLow;  /* record the DC mirrors into (a screen DC of a thread of a lower level; the DC holds the reference), or NULL */
     ULONG        RedirFlags; /* DCE_REDIR_* */
     struct _CLS *pclsClassDC; /* the class whose class DC (pdce) this is, or NULL: DceFreeDCE clears that pointer */
 } DCE, *PDCE;
@@ -40,6 +41,7 @@ typedef struct tagDCE
 #define DCE_REDIR_VISSTALE  0x0002
 #define DCE_REDIR_TRIED     0x0004  /* tried by the frame timer in this round (DceRedirRetryAll) */
 #define DCE_REDIR_SCROLLED  0x0008  /* scrolled (ScrollDC, ScrollWindowEx) since it was got: its release is a scroll (redir.c) */
+#define DCE_REDIR_LOWER     0x0010  /* got by a thread of a lower integrity level than its window's process: mirrors into the window's surface when it has one */
 
 /* internal DCX flags, see psdk/winuser.h for the rest */
 #define DCX_DCEEMPTY        0x00000800

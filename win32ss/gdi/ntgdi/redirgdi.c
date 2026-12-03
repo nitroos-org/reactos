@@ -491,3 +491,106 @@ GreRedirLoadFromDC(
     *pbCopied = bRet;
     return bRet;
 }
+
+/* A mirror DC copies at most this many clip rectangles of a primitive; with more, what it drew counts as not copied */
+#define REDIR_MIRROR_RECTS 64
+
+/*
+ * End of a drawing primitive of a mirror DC: the screen DC of a window whose process has a higher integrity level (the
+ * lower thread keeps drawing and reading on the screen as it always did). What the primitive wrote on the screen, inside
+ * the DC's own clip (pdc->co: the window's visible region cut by the DC's clip, where the primitive could write), is copied
+ * from the screen into the window's surface at the same place, so the surface shows what the window shows there and an
+ * uncovering of the window brings the draw back. Called from DC_vFinishBlit with the device lock held, the pointer still
+ * removed for the DC's own rectangle.
+ *
+ * Reads: nothing of the surface is given to the caller. Writes: only pixels inside pdc->co (the DC's reach on the screen)
+ * and inside the surface, taken from the screen where the window is.
+ * Where the DC's visible region does not hold the whole drawn rectangle (covered by other windows, clipped by children),
+ * that part was not drawn on the screen and is not in the surface: it is recorded in the window's record as uncertain,
+ * and its uncovering is not shown from the surface (redir.c).
+ */
+VOID
+NTAPI
+GreRedirMirrorDrawn(
+    _In_ PDC pdc)
+{
+    PPDEVOBJ ppdev = pdc->ppdev;
+    SURFACE *psurfScreen;
+    PSURFACE psurf;
+    RECTL rcWnd, rc, rcVis, rcUnc;
+    const RECTL *prcl;
+    ULONG i, cRects;
+    EXLATEOBJ exlo;
+    BOOL bFull;
+
+    psurfScreen = ppdev ? ppdev->pSurface : NULL;
+    if (!psurfScreen || pdc->dclevel.pSurface != psurfScreen || !pdc->prgnVis)
+        return;
+    if (!UserRedirMirrorBegin(pdc->pvRedir, &psurf))
+        return;
+
+    /* The window rectangle on the screen: where USER put the surface's pixel 0, 0 for this DC, and the surface's size */
+    rcWnd.left = pdc->ptlRedirScreen.x;
+    rcWnd.top = pdc->ptlRedirScreen.y;
+    rcWnd.right = (LONG)min((LONGLONG)rcWnd.left + psurf->SurfObj.sizlBitmap.cx, (LONGLONG)MAXLONG);
+    rcWnd.bottom = (LONG)min((LONGLONG)rcWnd.top + psurf->SurfObj.sizlBitmap.cy, (LONGLONG)MAXLONG);
+
+    /*
+     * Where the primitive meant to draw (before the clip) must lie in the DC's visible region (stored relative to the DC
+     * origin), one rectangle, or it did not all reach the screen: those places are recorded, also when nothing of it was
+     * drawn (the window is covered there).
+     */
+    rcVis = pdc->prgnVis->rdh.rcBound;
+    RECTL_vOffsetRect(&rcVis, pdc->ptlDCOrig.x, pdc->ptlDCOrig.y);
+    if (RECTL_bIntersectRect(&rcUnc, &pdc->rclMirrorWant, &rcWnd))
+    {
+        bFull = pdc->prgnVis->rdh.nCount == 1 &&
+                rcUnc.left >= rcVis.left && rcUnc.top >= rcVis.top && rcUnc.right <= rcVis.right && rcUnc.bottom <= rcVis.bottom;
+        RECTL_vOffsetRect(&rcUnc, -rcWnd.left, -rcWnd.top);
+        if (!bFull)
+            UserRedirMirrorUncertain(pdc->pvRedir, &rcUnc);
+    }
+    else
+    {
+        RECTL_vSetEmptyRect(&rcUnc);
+    }
+
+    /* What was written on the screen goes into the surface */
+    rc = pdc->rclRedirDraw;
+    if (!RECTL_bIntersectRect(&rc, &rc, &rcWnd))
+        goto Done;
+
+    cRects = pdc->co.RectCount;
+    prcl = pdc->co.Rects;
+    if (!prcl || cRects == 0 || pdc->co.iDComplexity == DC_TRIVIAL)
+        goto Done;
+    if (cRects > REDIR_MIRROR_RECTS)
+    {
+        /* Too many pieces to copy one by one: what was written is not in the surface */
+        rcUnc = rc;
+        RECTL_vOffsetRect(&rcUnc, -rcWnd.left, -rcWnd.top);
+        UserRedirMirrorUncertain(pdc->pvRedir, &rcUnc);
+        goto Done;
+    }
+
+    MouseSafetyOnDrawStart(ppdev, rc.left, rc.top, rc.right, rc.bottom);
+    EXLATEOBJ_vInitialize(&exlo, psurfScreen->ppal, psurf->ppal, 0, 0, 0);
+    for (i = 0; i < cRects; i++)
+    {
+        RECTL rcPiece, rcDst;
+        POINTL ptlSrc;
+
+        if (!RECTL_bIntersectRect(&rcPiece, &prcl[i], &rc))
+            continue;
+        rcDst = rcPiece;
+        RECTL_vOffsetRect(&rcDst, -rcWnd.left, -rcWnd.top);
+        ptlSrc.x = rcPiece.left;
+        ptlSrc.y = rcPiece.top;
+        EngCopyBits(&psurf->SurfObj, &psurfScreen->SurfObj, NULL, &exlo.xlo, &rcDst, &ptlSrc);
+    }
+    EXLATEOBJ_vCleanup(&exlo);
+    MouseSafetyOnDrawEnd(ppdev);
+
+Done:
+    UserRedirMirrorEnd(psurf);
+}

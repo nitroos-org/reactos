@@ -109,6 +109,7 @@ DceAllocDCE(PWND Window OPTIONAL, DCE_TYPE Type)
   pDce->ppiOwner = NULL;
   pDce->bGlass = FALSE;
   pDce->pRedir = NULL;
+  pDce->pRedirLow = NULL;
   pDce->RedirFlags = 0;
   pDce->pclsClassDC = NULL;
 
@@ -381,6 +382,9 @@ DceRedirBind(PDCE Dce, PVOID pRedir)
       return FALSE;
    }
    DceRedirSetRetry(Dce, FALSE);
+   /* A DC bound to a surface does not mirror (GreRedirBindDC ended that binding) */
+   if (pRedir)
+      Dce->pRedirLow = NULL;
    if (Dce->pRedir != pRedir)
    {
       if (pRedir)
@@ -392,6 +396,72 @@ DceRedirBind(PDCE Dce, PVOID pRedir)
       Dce->RedirFlags |= DCE_REDIR_VISSTALE;
    }
    return TRUE;
+}
+
+/*
+ * The DC of a thread of a lower integrity level than its window's process stays a screen DC; bound to the window's
+ * record (pRedir, NULL to end it) it copies what its primitives draw into the window's surface (redirgdi.c
+ * GreRedirMirrorDrawn). The DC holds the reference to the record, the DCE only remembers which one it is. FALSE: the DC
+ * is held by another process for now (or is bound to a surface): nothing changed.
+ */
+static BOOL
+DceRedirBindLow(PDCE Dce, PVOID pRedir)
+{
+   LONG x = 0, y = 0;
+   ULONG Status;
+
+   if (!pRedir && !Dce->pRedirLow)
+      return TRUE;
+   if (pRedir)
+   {
+      PWND Root = UserRedirWindow(pRedir);
+
+      if (!Root)
+         return FALSE;
+      x = Root->rcWindow.left;
+      y = Root->rcWindow.top;
+   }
+   Status = GreRedirBindLowDC(Dce->hDC, pRedir, x, y);
+   /* A DC that is gone mirrors nothing */
+   if (Status == REDIRBIND_GONE && !pRedir)
+      Status = REDIRBIND_OK;
+   if (Status != REDIRBIND_OK)
+      return FALSE;
+   Dce->pRedirLow = pRedir;
+   return TRUE;
+}
+
+/*
+ * A record was made for the top-level window Root: the DCs that threads of a lower level hold of it or of its children
+ * (taken while it had no surface: hidden, not painted yet) mirror into it from now on. FALSE: one could not be bound.
+ */
+BOOL
+FASTCALL
+DceRedirAttachLow(PVOID pRedir, PWND Root)
+{
+   PLIST_ENTRY ListEntry;
+   PDCE Dce;
+   BOOL bRet = TRUE;
+
+   for (ListEntry = LEDce.Flink; ListEntry != &LEDce; ListEntry = ListEntry->Flink)
+   {
+      PWND Top;
+
+      Dce = CONTAINING_RECORD(ListEntry, DCE, List);
+      if (!(Dce->RedirFlags & DCE_REDIR_LOWER) || Dce->pRedirLow || Dce->pRedir ||
+          (Dce->DCXFlags & (DCX_DCEEMPTY | DCX_INDESTROY)) || !Dce->pwndOrg)
+      {
+         continue;
+      }
+      Top = Dce->pwndOrg;
+      while (Top->spwndParent && !UserIsDesktopWindow(Top->spwndParent))
+         Top = Top->spwndParent;
+      if (Top != Root)
+         continue;
+      if (!DceRedirBindLow(Dce, pRedir))
+         bRet = FALSE;
+   }
+   return bRet;
 }
 
 /* The record's window lets go of its surface: every DC on it draws on the screen again */
@@ -406,6 +476,9 @@ DceRedirUnbindAll(PVOID pRedir)
    {
       Dce = CONTAINING_RECORD(ListEntry, DCE, List);
       ListEntry = ListEntry->Flink;
+      /* A DC that mirrors into it stops (one that cannot be changed now keeps the record alive and is changed at its next GetDC) */
+      if (Dce->pRedirLow == pRedir)
+         DceRedirBindLow(Dce, NULL);
       if (Dce->pRedir != pRedir)
          continue;
       if (!DceRedirBind(Dce, NULL))
@@ -499,6 +572,13 @@ DceReleaseDC(DCE* dce, BOOL EndPaint)
          DceRedirBind(dce, NULL);
    }
    dce->RedirFlags &= ~DCE_REDIR_SCROLLED;
+   /* A cache DC that mirrored lets go of its window's surface too, and is a plain DC the next time */
+   if (dce->DCXFlags & DCX_CACHE)
+   {
+      if (dce->pRedirLow)
+         DceRedirBindLow(dce, NULL);
+      dce->RedirFlags &= ~DCE_REDIR_LOWER;
+   }
 
    /* The clip region (the update region of a paint) goes first: the visible region restored below must not keep
     * it, or what the owner draws through a held CS_OWNDC / CS_CLASSDC DC after a paint reaches only the part
@@ -858,19 +938,39 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
    if (IntGdiSetHookFlags(Dce->hDC, DCHF_VALIDATEVISRGN)) bUpdateVisRgn = TRUE;
 
    /* A DC of a redirected window draws into its top-level window's surface (redir.c) */
-   if (gRedirOn || Dce->pRedir)
+   if (gRedirOn || Dce->pRedir || Dce->pRedirLow)
    {
       PWND RedirRoot = UserRedirRootFor(Wnd);
-      PVOID pRedir;
+      PWND LowRoot = NULL;
+      PVOID pRedir = NULL, pLow = NULL;
 
-      /* A thread of a lower integrity level than the window's process draws on the screen: the window has no surface from now on */
-      if (RedirRoot && !UserRedirMayReach(RedirRoot) && UserRedirSameDesktop(RedirRoot))
+      /* The top-level window of Wnd, when a thread of a lower integrity level than its process (same desktop) takes the DC */
+      if (gRedirOn && Wnd)
       {
-         UserRedirLowerDraw(RedirRoot);
-         RedirRoot = NULL;
+         PWND Top = Wnd;
+         while (Top->spwndParent && !UserIsDesktopWindow(Top->spwndParent))
+            Top = Top->spwndParent;
+         if (Top->spwndParent && !UserIsDesktopWindow(Top) && !UserIsMessageWindow(Top) &&
+             UserRedirSameDesktop(Top) && !UserRedirMayReach(Top))
+         {
+            LowRoot = Top;
+         }
       }
-      /* A thread of another desktop, or of a lower integrity level than the window's process, draws and reads as without redirection: never through the window's surface */
-      pRedir = (RedirRoot && UserRedirMayReach(RedirRoot)) ? UserRedirGet(RedirRoot) : NULL;
+
+      if (LowRoot)
+      {
+         /*
+          * Such a thread never reaches the surface: its DC is a screen DC, it draws and reads what the screen shows. The
+          * window keeps its surface, and the DC copies what it draws into it (DceRedirBindLow, redirgdi.c).
+          */
+         if (RedirRoot == LowRoot)
+            pLow = UserRedirGet(RedirRoot);
+      }
+      else
+      {
+         /* A thread of another desktop draws and reads as without redirection: never through the window's surface */
+         pRedir = (RedirRoot && UserRedirMayReach(RedirRoot)) ? UserRedirGet(RedirRoot) : NULL;
+      }
 
       /* Not eligible now (hidden, layered, glass): a surface it had no longer holds what it shows */
       if (!RedirRoot && Wnd)
@@ -881,12 +981,24 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
          UserRedirDetachWindow(Top);
       }
 
+      /* A DC is bound to a surface or mirrors into one, not both */
+      if (Dce->pRedirLow && Dce->pRedirLow != pLow)
+         DceRedirBindLow(Dce, NULL);
+      if (LowRoot)
+         Dce->RedirFlags |= DCE_REDIR_LOWER;
+      else
+         Dce->RedirFlags &= ~DCE_REDIR_LOWER;
+
       /* Still bound to another surface (its DC is held elsewhere): it draws nothing this time, not at a wrong place */
       if ((Dce->pRedir != pRedir || (Dce->RedirFlags & DCE_REDIR_RETRY)) &&
           !DceRedirBind(Dce, pRedir) && Dce->pRedir != pRedir)
       {
          bRedirLost = TRUE;
       }
+
+      /* Mirrors into the surface of its window, or (the DC cannot be bound now) the window gives up its surface for good */
+      if (pLow && !DceRedirBindLow(Dce, pLow))
+         UserRedirLowerDraw(LowRoot);
       /* Bound otherwise since its region was computed (here or when its window let go of its surface) */
       if (Dce->RedirFlags & DCE_REDIR_VISSTALE)
       {
@@ -1300,6 +1412,17 @@ DceResetActiveDCEs(PWND Window)
          /* Where the surface of a redirected DC is on the screen now (GetRandomRgn SYSRGN) */
          dc->ptlRedirScreen.x = RootX;
          dc->ptlRedirScreen.y = RootY;
+         /* A DC that mirrors into the window's surface stays a screen DC: only where the surface is, for the copy */
+         if (pDCE->pRedirLow)
+         {
+            PWND MirrorRoot = UserRedirWindow(pDCE->pRedirLow);
+
+            if (MirrorRoot)
+            {
+               dc->ptlRedirScreen.x = MirrorRoot->rcWindow.left;
+               dc->ptlRedirScreen.y = MirrorRoot->rcWindow.top;
+            }
+         }
          DC_UnlockDc(dc);
 
          DceUpdateVisRgn(pDCE, CurrentWindow, pDCE->DCXFlags);

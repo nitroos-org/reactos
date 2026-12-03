@@ -13,8 +13,11 @@
  * (up to a quarter of RAM, at most 256 MB per session) do not fit the 32-bit kernel address space.
  *
  * Not redirected: the desktop window, message-only windows, hidden windows, windows past the memory
- * budget, layered windows and glass windows (NitroSetWindowGlass), and windows that a process of a lower
- * integrity level has taken a DC of (UserRedirLowerDraw). They draw on the screen as always.
+ * budget, layered windows and glass windows (NitroSetWindowGlass), and windows whose DC a process of a lower
+ * integrity level took while that DC could not be made to copy into the surface (UserRedirLowerDraw, rare). They
+ * draw on the screen as always. A process of a lower integrity level gets a screen DC of a window of a higher
+ * one (it reads and draws what the screen shows): what that DC draws is copied from the screen into the window's
+ * surface after each primitive (GreRedirMirrorDrawn).
  *
  * Composition of layered and glass windows (gRedirCompose; formerly redirection level 2) is not
  * part of the behaviour yet: the code below that does it is kept for that work and is not reached (its
@@ -71,6 +74,7 @@ typedef struct _REDIR
     SIZE_T cjBits;
     KSPIN_LOCK DirtyLock;
     REDIR_DIRTY DirtyRects; /* what DCs drew since the last present (surface coordinates), DirtyLock */
+    REDIR_DIRTY LowCov;     /* where a mirror DC (a thread of a lower level) drew without the surface getting it (surface coordinates), DirtyLock */
     LONGLONG LastScroll;    /* performance counter at the last ScrollWindowEx release (USER lock) */
     LONGLONG HoldUntil;     /* during a burst of scrolls, releases present the window once per frame, until this time (USER lock) */
     LONGLONG LastPresent;   /* performance counter at the last present of a burst by a release (USER lock) */
@@ -114,6 +118,9 @@ static PSURFACE gRedirFB;               /* frame buffer of the compose passes (U
 /* Records whose last reference a DC dropped without the USER lock: the frame timer frees them */
 static LIST_ENTRY gRedirDeferred = { &gRedirDeferred, &gRedirDeferred };
 static KSPIN_LOCK gRedirDeferLock;
+
+static VOID RedirMarkLower(PWND Root);
+static PREGION RedirLowCovSplit(PREDIR r, PWND Root, PREGION Part);
 
 #define REDIR_MAX_SIDE      16384
 #define REDIR_FRAME_100NS   (16 * 10000)
@@ -743,9 +750,15 @@ UserRedirGet(PWND Root)
     if (r)
     {
         PSURFACE psurfOld = r->psurf;
+        KIRQL OldIrql;
 
         gRedirBytes += cjNew - r->cjBits;
+        /* A mirror DC (GDI, no USER lock) takes the surface under this lock; a resize repaints all of the window, so the
+           places a lower thread drew without the surface are not kept */
+        KeAcquireSpinLock(&r->DirtyLock, &OldIrql);
         r->psurf = psurf;
+        r->LowCov.c = 0;
+        KeReleaseSpinLock(&r->DirtyLock, OldIrql);
         r->cx = cx;
         r->cy = cy;
         r->cjBits = cjNew;
@@ -785,6 +798,9 @@ UserRedirGet(PWND Root)
     gRedirBytes += cjNew;
     gRedirCreated++;
     RedirSeed(r, Root);
+    /* DCs that threads of a lower level hold of this window (taken before it had a surface) copy what they draw into it */
+    if (!DceRedirAttachLow(r, Root))
+        RedirMarkLower(Root);
     return r;
 }
 
@@ -1398,6 +1414,17 @@ RedirPresentRect(PREDIR r, const REDIR_DIRTY *pd)
             REGION_UnlockRgn(RgnUpdate);
         }
     }
+    if (!pd)
+    {
+        /* Where a thread of a lower level drew without the surface getting it: the window paints it */
+        PREGION RgnCov = RedirLowCovSplit(r, Root, Rgn);
+
+        if (RgnCov)
+        {
+            IntInvalidateWindows(Root, RgnCov, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+            REGION_Delete(RgnCov);
+        }
+    }
     if (pd)
     {
         /* Only what was drawn: the rectangles (their bounding box if the region cannot be made) */
@@ -1447,15 +1474,25 @@ RedirPresentDirty(PREDIR r)
 
 /*
  * A thread of a lower integrity level than the window's process takes a DC of the top-level window Root (windc.c).
- * Such a thread never reaches the surface (UserRedirMayReach): it draws on the screen through the window's visible
- * region. What it draws is then not in the surface, which goes on holding what the window showed (or the screen
- * where the window was when the surface was made) while the screen shows more, and every later uncovering of the
- * window (a popup that closes, a window moved away) brings the old picture back, over what the process drew.
- * Chromium and Electron do exactly this: their sandboxed GPU process presents the page into the browser's window.
- * From now on the window is not redirected: what the medium-integrity thread drew into the surface and is not
- * on the screen yet is shown, the surface goes, and the window is painted as without surfaces (what is uncovered
- * gets WM_PAINT). Without the mark (no atom, no memory) the window only loses its surface now.
+ * Such a thread never reaches the surface (UserRedirMayReach): its DC is a screen DC, it draws and reads on the screen
+ * through the window's visible region, as without surfaces. What it draws is not in the surface by itself, which would
+ * go on holding what the window showed while the screen shows more, and every later uncovering of the window (a popup
+ * that closes, a window moved away) would bring the old picture back, over what the process drew. Chromium and
+ * Electron do exactly this: their sandboxed GPU process presents the page into the browser's window.
+ *
+ * The window keeps its surface: the DC is bound to the window's record as a mirror (windc.c, GreRedirBindLowDC), and
+ * every drawing primitive of it copies what it wrote on the screen into the surface (UserRedirMirrorBegin/Uncertain,
+ * GreRedirMirrorDrawn). Only when that cannot be done (the DC is held locked by another process), UserRedirLowerDraw is
+ * the fallback: what the medium-integrity thread drew into the surface and is not on the screen yet is shown, the
+ * surface goes, and the window is painted as without surfaces (what is uncovered gets WM_PAINT), for good.
  */
+static VOID
+RedirMarkLower(PWND Root)
+{
+    if (AtomRedirLow && Root && !UserGetProp(Root, AtomRedirLow, TRUE))
+        UserSetProp(Root, AtomRedirLow, (HANDLE)1, TRUE);
+}
+
 VOID
 FASTCALL
 UserRedirLowerDraw(PWND Root)
@@ -1470,8 +1507,143 @@ UserRedirLowerDraw(PWND Root)
         RedirPresentDirty(r);
         UserRedirDetachWindow(Root);
     }
-    if (AtomRedirLow && !UserGetProp(Root, AtomRedirLow, TRUE))
-        UserSetProp(Root, AtomRedirLow, (HANDLE)1, TRUE);
+    RedirMarkLower(Root);
+}
+
+/*
+ * GDI (no USER lock, the DC and the device lock held): the surface of the record a mirror DC is bound to, with a reference
+ * of its own for the caller (UserRedirMirrorEnd). FALSE: the window has no surface now.
+ */
+BOOL
+FASTCALL
+UserRedirMirrorBegin(PVOID pv, PSURFACE *ppsurf)
+{
+    PREDIR r = pv;
+    PSURFACE psurf;
+    KIRQL OldIrql;
+
+    *ppsurf = NULL;
+    if (!r || r->Magic != REDIR_MAGIC)
+    {
+        ASSERT(FALSE);
+        return FALSE;
+    }
+    KeAcquireSpinLock(&r->DirtyLock, &OldIrql);
+    psurf = r->pwnd ? r->psurf : NULL;
+    if (psurf)
+        GDIOBJ_vReferenceObjectByPointer(&psurf->BaseObject);
+    KeReleaseSpinLock(&r->DirtyLock, OldIrql);
+    *ppsurf = psurf;
+    return psurf != NULL;
+}
+
+VOID
+FASTCALL
+UserRedirMirrorEnd(PSURFACE psurf)
+{
+    GDIOBJ_vDereferenceObject(&psurf->BaseObject);
+}
+
+/*
+ * GDI: a mirror DC drew in prcl (surface coordinates) where the surface was not given what it drew: where its visible
+ * region does not hold the drawn rectangle (covered, clipped by children), or beyond what one primitive copies. What
+ * is shown of the window there from its surface may be older than the screen was: not shown from it when it is
+ * uncovered (RedirLowCovSplit), the window gets WM_PAINT for it.
+ */
+VOID
+FASTCALL
+UserRedirMirrorUncertain(PVOID pv, const RECTL *prcl)
+{
+    PREDIR r = pv;
+    RECTL rc;
+    KIRQL OldIrql;
+
+    if (!r || r->Magic != REDIR_MAGIC)
+    {
+        ASSERT(FALSE);
+        return;
+    }
+    rc = *prcl;
+    RECTL_vMakeWellOrdered(&rc);
+    rc.left = max(rc.left, 0);
+    rc.top = max(rc.top, 0);
+    rc.right = min(rc.right, r->cx);
+    rc.bottom = min(rc.bottom, r->cy);
+    if (rc.left >= rc.right || rc.top >= rc.bottom)
+        return;
+    KeAcquireSpinLock(&r->DirtyLock, &OldIrql);
+    RedirDirtyAdd(&r->LowCov, &rc);
+    KeReleaseSpinLock(&r->DirtyLock, OldIrql);
+}
+
+/*
+ * Part (screen coordinates, USER lock) is about to be shown from the window's surface. What of it a mirror DC drew without
+ * the surface getting it (LowCov) is taken out of Part and returned (screen coordinates; NULL when there is none), for
+ * the caller to leave to WM_PAINT. The marks lose what lies in Part: the window paints all of it.
+ */
+static PREGION
+RedirLowCovSplit(PREDIR r, PWND Root, PREGION Part)
+{
+    REDIR_DIRTY Cov, New;
+    PREGION RgnAll, RgnCov, RgnRem, Tmp;
+    KIRQL OldIrql;
+    ULONG i;
+
+    if (r->LowCov.c == 0)
+        return NULL;
+    KeAcquireSpinLock(&r->DirtyLock, &OldIrql);
+    Cov = r->LowCov;
+    KeReleaseSpinLock(&r->DirtyLock, OldIrql);
+
+    /* All the marks, in screen coordinates */
+    RgnAll = IntSysCreateRectpRgn(0, 0, 0, 0);
+    if (!RgnAll)
+        return NULL;
+    for (i = 0; i < Cov.c; i++)
+    {
+        RECTL rc = Cov.arc[i];
+
+        RECTL_vOffsetRect(&rc, Root->rcWindow.left, Root->rcWindow.top);
+        Tmp = IntSysCreateRectpRgnIndirect(&rc);
+        if (!Tmp)
+            continue;
+        IntGdiCombineRgn(RgnAll, RgnAll, Tmp, RGN_OR);
+        REGION_Delete(Tmp);
+    }
+    RgnCov = IntSysCreateRectpRgn(0, 0, 0, 0);
+    RgnRem = IntSysCreateRectpRgn(0, 0, 0, 0);
+    if (!RgnCov || !RgnRem ||
+        IntGdiCombineRgn(RgnCov, RgnAll, Part, RGN_AND) <= NULLREGION)
+    {
+        /* None of it is shown now */
+        if (RgnCov)
+            REGION_Delete(RgnCov);
+        if (RgnRem)
+            REGION_Delete(RgnRem);
+        REGION_Delete(RgnAll);
+        return NULL;
+    }
+    /* What of the marks stays: what is not in Part (the window paints what Part shows of it) */
+    if (IntGdiCombineRgn(RgnRem, RgnAll, Part, RGN_DIFF) != ERROR)
+    {
+        RtlZeroMemory(&New, sizeof(New));
+        for (i = 0; i < RgnRem->rdh.nCount; i++)
+        {
+            RECTL rc = RgnRem->Buffer[i];
+
+            RECTL_vOffsetRect(&rc, -Root->rcWindow.left, -Root->rcWindow.top);
+            RedirDirtyAdd(&New, &rc);
+        }
+        /* Only if the list is as it was read (a draw that came meanwhile keeps its mark) */
+        KeAcquireSpinLock(&r->DirtyLock, &OldIrql);
+        if (r->LowCov.c == Cov.c && RtlEqualMemory(r->LowCov.arc, Cov.arc, Cov.c * sizeof(RECTL)))
+            r->LowCov = New;
+        KeReleaseSpinLock(&r->DirtyLock, OldIrql);
+    }
+    IntGdiCombineRgn(Part, Part, RgnCov, RGN_DIFF);
+    REGION_Delete(RgnRem);
+    REGION_Delete(RgnAll);
+    return RgnCov;
 }
 
 /* The top-level window Wnd is one that a process of a lower integrity level has drawn into (UserRedirLowerDraw): it has no surface and never will */
@@ -1813,6 +1985,13 @@ UserRedirExpose(PWND DesktopWnd, PREGION RgnScreen)
                     IntGdiCombineRgn(Part, Part, RgnUpdate, RGN_DIFF);
                     REGION_UnlockRgn(RgnUpdate);
                 }
+            }
+            /* Where a thread of a lower level drew without the surface getting it: not shown from it, left in RgnScreen for WM_PAINT */
+            {
+                PREGION RgnCov = RedirLowCovSplit(r, Child, Part);
+
+                if (RgnCov)
+                    REGION_Delete(RgnCov);
             }
             if (REGION_Complexity(Part) > NULLREGION)
             {
