@@ -1659,7 +1659,7 @@ UDFAddXSpaceBitmap(
     OSSTATUS status;
     uint16 Ident;
     uint32 flags;
-    SIZE_T Length;
+    SIZE_T Length, ReadLength;
     SIZE_T ReadBytes;
     BOOLEAN bit_set;
 
@@ -1679,7 +1679,10 @@ UDFAddXSpaceBitmap(
             UDFPrint(("UDFAddXSpaceBitmap: bad bitmap length %x\n", Length));
             return STATUS_DISK_CORRUPT_ERROR;
         }
-        tmp = (int8*)DbgAllocatePool(NonPagedPool, max(Length, Vcb->BlockSize));
+        // only the part that covers the partition on the medium is read
+        ReadLength = (SIZE_T)min((uint64)Length,
+            sizeof(SPACE_BITMAP_DESC) + (((uint64)UDFPartLen(Vcb, PartNum) + 7) >> 3) + Vcb->LBlockSize);
+        tmp = (int8*)DbgAllocatePool(NonPagedPool, max(ReadLength, Vcb->BlockSize));
         if(!tmp) return STATUS_INSUFFICIENT_RESOURCES;
         locAddr.partitionReferenceNum = (uint16)PartNum;
         locAddr.logicalBlockNum = bm->extPosition;
@@ -1691,25 +1694,27 @@ err_addxsbm_1:
             return status;
         }
         if(Ident != TID_SPACE_BITMAP_DESC ||
-           (uint64)lba + (((uint64)Length + Vcb->BlockSize - 1) >> Vcb->BlockSizeBits) > (uint64)Vcb->LastPossibleLBA + 1) {
+           (uint64)lba + (((uint64)ReadLength + Vcb->BlockSize - 1) >> Vcb->BlockSizeBits) > (uint64)Vcb->LastPossibleLBA + 1) {
             status = STATUS_DISK_CORRUPT_ERROR;
             goto err_addxsbm_1;
         }
         UDFRegisterFsStructure(Vcb, lba, Vcb->BlockSize);
-        // read the whole Bitmap
-        if(!OS_SUCCESS(status = UDFReadData(Vcb, FALSE, ((uint64)lba)<<Vcb->BlockSizeBits, Length, FALSE, tmp, &ReadBytes)))
+        // read the Bitmap (the part on the medium)
+        if(!OS_SUCCESS(status = UDFReadData(Vcb, FALSE, ((uint64)lba)<<Vcb->BlockSizeBits, ReadLength, FALSE, tmp, &ReadBytes)))
             goto err_addxsbm_1;
-        UDFRegisterFsStructure(Vcb, lba, Length);
+        UDFRegisterFsStructure(Vcb, lba, ReadLength);
         lim2 = ((PSPACE_BITMAP_DESC)tmp)->numOfBits;
-        // the bits lie in the bytes read and describe the partition only
-        // (as recorded; marking stops at the end of the in-memory bitmap)
-        if(ReadBytes != Length ||
+        // the bits lie in the recorded bitmap and describe the partition only
+        // (as recorded); only the bits that were read are used, and marking
+        // stops at the end of the in-memory bitmap
+        if(ReadBytes != ReadLength ||
            lim2 > (Length - sizeof(SPACE_BITMAP_DESC)) * 8 ||
            lim2 > UDFPartLenRecorded(Vcb, PartNum)) {
             UDFPrint(("UDFAddXSpaceBitmap: bad numOfBits %x\n", lim2));
             status = STATUS_DISK_CORRUPT_ERROR;
             goto err_addxsbm_1;
         }
+        lim2 = (uint32)min((uint64)lim2, ((uint64)ReadLength - sizeof(SPACE_BITMAP_DESC)) * 8);
         lim = min(i + (lim2 << Vcb->LB2B_Bits), Vcb->FSBM_BitCount);
         tmp_bm = tmp + sizeof(SPACE_BITMAP_DESC);
         j = 0;
@@ -1794,6 +1799,9 @@ UDFVerifyXSpaceBitmap(
             UDFPrint((" UDFVerifyXSpaceBitmap: bad bitmap length %x\n", Length));
             return STATUS_DISK_CORRUPT_ERROR;
         }
+        // only the part that covers the partition on the medium is read
+        Length = (uint32)min((uint64)Length,
+            sizeof(SPACE_BITMAP_DESC) + (((uint64)UDFPartLen(Vcb, PartNum) + 7) >> 3) + Vcb->LBlockSize);
         tmp = (int8*)DbgAllocatePool(NonPagedPool, max(Length, Vcb->BlockSize));
         if(!tmp) return STATUS_INSUFFICIENT_RESOURCES;
         locAddr.partitionReferenceNum = (uint16)PartNum;

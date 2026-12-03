@@ -331,9 +331,58 @@ UDFAppendMapping(
 } // end UDFAppendMapping()
 
 /*
+    This routine adds the PartCount extents of Part (terminated, allocated
+    for PartCap entries) to the mapping of an entry being built: *Extent
+    holds *Count extents and room for *Cap entries. The room grows by
+    doubling (linear copying in total), and an entry has at most
+    UDF_MAX_ENTRY_EXTENTS extents. Part is consumed (kept or freed); on
+    failure *Extent is left as it was.
+ */
+static
+BOOLEAN
+UDFAddMappingPart(
+    IN OUT PEXTENT_MAP* Extent,
+    IN OUT uint32* Count,
+    IN OUT uint32* Cap,
+    IN PEXTENT_MAP Part,
+    IN uint32 PartCount,
+    IN uint32 PartCap
+    )
+{
+    PEXTENT_MAP NewExt;
+    uint32 NewCap;
+
+    if((uint64)*Count + PartCount > UDF_MAX_ENTRY_EXTENTS) {
+        UDFPrint(("too many extents in one entry\n"));
+        MyFreePool__(Part);
+        return FALSE;
+    }
+    if(!*Extent) {
+        *Extent = Part;
+        *Count = PartCount;
+        *Cap = PartCap;
+        return TRUE;
+    }
+    if(*Count + PartCount + 1 > *Cap) {
+        NewCap = max(*Count + PartCount + 1, min(*Cap * 2, UDF_MAX_ENTRY_EXTENTS + 1));
+        if(!MyReallocPool__((int8*)(*Extent), *Cap * sizeof(EXTENT_MAP), (int8**)(&NewExt), NewCap * sizeof(EXTENT_MAP))) {
+            MyFreePool__(Part);
+            return FALSE;
+        }
+        *Extent = NewExt;
+        *Cap = NewCap;
+    }
+    RtlCopyMemory(&((*Extent)[*Count]), Part, (PartCount + 1) * sizeof(EXTENT_MAP));
+    *Count += PartCount;
+    MyFreePool__(Part);
+    return TRUE;
+} // end UDFAddMappingPart()
+
+/*
     This routine reads the next extent of allocation descriptors of a file
     (an Allocation Extent Descriptor followed by descriptors). The extent is
-    at most one logical block long (UDF 2.3.11), it must not be an extent
+    at most UDF_MAX_ALLOC_EXTENT_LENGTH bytes (or one logical block when
+    that is larger) long, it must not be an extent
     already read for this file (AllocLoc->Mapping holds the file entry and
     each allocation extent read so far), and the chain is limited to
     UDF_MAX_ALLOC_EXTENT_CHAIN extents. The extent is added to
@@ -359,7 +408,8 @@ UDFReadNextAllocExtent(
     OSSTATUS status;
 
     *NextAllocDesc = NULL;
-    if(Length < sizeof(ALLOC_EXT_DESC) || Length > Vcb->LBlockSize ||
+    if(Length < sizeof(ALLOC_EXT_DESC) ||
+       Length > max(Vcb->LBlockSize, UDF_MAX_ALLOC_EXTENT_LENGTH) ||
        Lba == LBA_OUT_OF_EXTENT) {
         UDFPrint(("bad allocation extent @%x, len %x\n", Lba, Length));
         return STATUS_FILE_CORRUPT_ERROR;
@@ -432,6 +482,7 @@ UDFShortAllocDescToMapping(
 {
     uint32 i, lim, len, type;
     PEXTENT_MAP Extent = NULL, Part;
+    uint32 ExtentCount = 0, ExtentCap = 0;
     PALLOC_EXT_DESC NextAllocDesc = NULL, Buf;
     lb_addr locAddr;
     uint32 ChainLength = 0;
@@ -495,15 +546,8 @@ UDFShortAllocDescToMapping(
         Part[i].extLength = 0;
         Part[i].extLocation = 0;
 
-        if(!Extent) {
-            Extent = Part;
-        } else {
-            if(!UDFAppendMapping(&Extent, Part)) {
-                MyFreePool__(Part);
-                goto error;
-            }
-            MyFreePool__(Part);
-        }
+        if(!UDFAddMappingPart(&Extent, &ExtentCount, &ExtentCap, Part, i, lim + 1))
+            goto error;
         if(!next)
             break;
         if(!OS_SUCCESS(UDFReadNextAllocExtent(Vcb, NextLba, NextLen, &ChainLength, AllocLoc, &Buf)))
@@ -547,6 +591,7 @@ UDFLongAllocDescToMapping(
 {
     uint32 i, lim, len, type;
     PEXTENT_MAP Extent = NULL, Part;
+    uint32 ExtentCount = 0, ExtentCap = 0;
     PALLOC_EXT_DESC NextAllocDesc = NULL, Buf;
     uint32 ChainLength = 0;
     uint32 NextLba = LBA_OUT_OF_EXTENT, NextLen = 0;
@@ -604,15 +649,8 @@ UDFLongAllocDescToMapping(
         Part[i].extLength = 0;
         Part[i].extLocation = 0;
 
-        if(!Extent) {
-            Extent = Part;
-        } else {
-            if(!UDFAppendMapping(&Extent, Part)) {
-                MyFreePool__(Part);
-                goto error;
-            }
-            MyFreePool__(Part);
-        }
+        if(!UDFAddMappingPart(&Extent, &ExtentCount, &ExtentCap, Part, i, lim + 1))
+            goto error;
         if(!next)
             break;
         if(!OS_SUCCESS(UDFReadNextAllocExtent(Vcb, NextLba, NextLen, &ChainLength, AllocLoc, &Buf)))
@@ -649,6 +687,7 @@ UDFExtAllocDescToMapping(
 {
     uint32 i, lim, len, type;
     PEXTENT_MAP Extent = NULL, Part;
+    uint32 ExtentCount = 0, ExtentCap = 0;
     PALLOC_EXT_DESC NextAllocDesc = NULL, Buf;
     uint32 ChainLength = 0;
     uint32 NextLba = LBA_OUT_OF_EXTENT, NextLen = 0;
@@ -709,15 +748,8 @@ UDFExtAllocDescToMapping(
         Part[i].extLength = 0;
         Part[i].extLocation = 0;
 
-        if(!Extent) {
-            Extent = Part;
-        } else {
-            if(!UDFAppendMapping(&Extent, Part)) {
-                MyFreePool__(Part);
-                goto error;
-            }
-            MyFreePool__(Part);
-        }
+        if(!UDFAddMappingPart(&Extent, &ExtentCount, &ExtentCap, Part, i, lim + 1))
+            goto error;
         if(!next)
             break;
         if(!OS_SUCCESS(UDFReadNextAllocExtent(Vcb, NextLba, NextLen, &ChainLength, AllocLoc, &Buf)))
@@ -1269,7 +1301,8 @@ UDFBuildExtAllocDescs(
         BufOffs = 0;
         TagLoc = prevTagLoc = 0;
         // calculate the space available for EXT_ADs in each block
-        ac = (LBS - (sizeof(ALLOC_EXT_DESC) + sizeof(EXT_AD))) & ~(sizeof(EXT_AD)-1);
+        // (an EXT_AD is 20 bytes: round by division, not by a power-of-two mask)
+        ac = ((LBS - (sizeof(ALLOC_EXT_DESC) + sizeof(EXT_AD))) / sizeof(EXT_AD)) * sizeof(EXT_AD);
         // calculate actual AllocSequence length (in LBlocks)
         len -= sizeof(EXT_AD);
         NewLen = ( ((j - len + ac - 1) / ac) << LBSh) + len + sizeof(EXT_AD);
@@ -1328,7 +1361,7 @@ UDFBuildExtAllocDescs(
                 UDFPhysLbaToPart(Vcb, PartNum,
                     UDFExtentOffsetToLba(Vcb, AllocExtent->Mapping, ExtOffs + BufOffs + 2*sizeof(EXT_AD)-1, NULL, NULL, NULL, NULL) );
             ((PEXT_AD)((*Buff)+BufOffs))->extLocation.partitionReferenceNum = (uint16)PartNum;
-            BufOffs = (BufOffs + 2*sizeof(EXT_AD) - 1) & ~(sizeof(EXT_AD)-1) ;
+            BufOffs = ((BufOffs + 2*sizeof(EXT_AD) - 1) / sizeof(EXT_AD)) * sizeof(EXT_AD);
             // init AllocDesc
             ( (PALLOC_EXT_DESC) ((*Buff)+BufOffs))->lengthAllocDescs = len2;
             ( (PALLOC_EXT_DESC) ((*Buff)+BufOffs))->previousAllocExtLocation = prevTagLoc;
