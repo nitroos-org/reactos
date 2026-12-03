@@ -47,7 +47,7 @@ static VOID KaPart(LPTHREAD_START_ROUTINE Routine, BOOLEAN KernelRip, DWORD Expe
     CONTEXT Original, Changed, Read;
     HANDLE Thread;
     DWORD Wait, ExitCode = 0;
-    BOOL Suspended;
+    BOOL Suspended, Restored;
 
     KaStop = 0;
     ResetEvent(KaGo);
@@ -101,12 +101,22 @@ static VOID KaPart(LPTHREAD_START_ROUTINE Routine, BOOLEAN KernelRip, DWORD Expe
 
     /* The thread's own context back: it goes on where it was */
     Original.ContextFlags = CONTEXT_FULL;
-    ok(SetThreadContext(Thread, &Original), "%s: SetThreadContext (restore) failed: %lu\n", Part, GetLastError());
+    Restored = SetThreadContext(Thread, &Original);
+    ok(Restored, "%s: SetThreadContext (restore) failed: %lu\n", Part, GetLastError());
     RtlZeroMemory(&Read, sizeof(Read));
     Read.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
     ok(GetThreadContext(Thread, &Read), "%s: GetThreadContext failed: %lu\n", Part, GetLastError());
+    Restored = Restored && Read.Rip == Original.Rip && Read.Rsp == Original.Rsp;
     ok(Read.Rip == Original.Rip && Read.Rsp == Original.Rsp, "%s: the thread's Rip/Rsp were not put back\n", Part);
     ok(Read.Rbx == Original.Rbx && Read.R15 == Original.R15, "%s: the thread's Rbx/R15 were not put back\n", Part);
+
+    /* A thread still holding the kernel address would fault in user mode and take the test down
+       with it: end it instead of letting it run, the failure is reported above */
+    if (!Restored)
+    {
+        TerminateThread(Thread, ExpectExit);
+        Suspended = FALSE;
+    }
 
     if (Suspended)
         ResumeThread(Thread);
