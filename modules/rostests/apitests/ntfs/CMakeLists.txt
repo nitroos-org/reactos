@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     access.c
     attrs.c
+    bigdir.c
     delete.c
     flushhome.c
     inherit.c

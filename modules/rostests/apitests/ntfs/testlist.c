@@ -12,6 +12,7 @@ extern void func_NtfsAccess(void);
 extern void func_NtfsAllInformation(void);
 extern void func_NtfsArchiveAttribute(void);
 extern void func_NtfsBackup(void);
+extern void func_NtfsBigDirectory(void);
 extern void func_NtfsCreate(void);
 extern void func_NtfsCreateDeletePool(void);
 extern void func_NtfsDelete(void);
@@ -56,6 +57,7 @@ const struct test winetest_testlist[] =
     { "NtfsAllInformation", func_NtfsAllInformation },
     { "NtfsArchiveAttribute", func_NtfsArchiveAttribute },
     { "NtfsBackup", func_NtfsBackup },
+    { "NtfsBigDirectory", func_NtfsBigDirectory },
     { "NtfsCreate", func_NtfsCreate },
     { "NtfsCreateDeletePool", func_NtfsCreateDeletePool },
     { "NtfsDelete", func_NtfsDelete },

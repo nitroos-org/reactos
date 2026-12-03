@@ -87,8 +87,11 @@ static PVOID NgArenaAlloc(PNG_CCB Ccb, ULONG Size)
     return P;
 }
 
+#define NG_SNAP_TRIM_EVERY 256
+
 typedef struct _NG_SNAP
 {
+    PNG_VCB Vcb;
     PNG_CCB Ccb;
     BOOLEAN IsRoot;
     BOOLEAN Failed;
@@ -105,6 +108,15 @@ static int NgSnapFill(void *Context, const struct ngc_dirent *D)
     /* The root of an NT volume has no "." and ".." entries. */
     if (IsDot && Snap->IsRoot)
         return 0;
+    /*
+     * The core reads the inode of every entry whose state it does not have, and an inode it has read stays in the
+     * inode cache (nonpaged pool, 2.6 KB or more each) until the cache is trimmed, which happens when CoreLock is
+     * released at the end of the query: a listing of 50,000 names held 130 MB of it and, on a 32-bit system whose
+     * nonpaged pool is 190 MB, ran it out.  Trim every 256 entries instead, so the listing holds the cache's own
+     * limit and a few hundred inodes at most.  Only at the outermost hold (the trim is the one the release would do).
+     */
+    if (Ccb->EntryCount && !(Ccb->EntryCount % NG_SNAP_TRIM_EVERY) && Snap->Vcb->CoreDepth == 1)
+        ngc_icache_trim(Snap->Vcb->Core);
     if (Ccb->EntryCount == Ccb->EntryCapacity)
     {
         ULONG Cap = Ccb->EntryCapacity ? Ccb->EntryCapacity * 2 : 64;
@@ -481,6 +493,7 @@ static NTSTATUS NgQueryDirectory(PIRP Irp, PIO_STACK_LOCATION Stack, PNG_VCB Vcb
     {
         NG_SNAP Snap;
         NgFreeDirSnapshot(Ccb);
+        Snap.Vcb = Vcb;
         Snap.Ccb = Ccb;
         Snap.IsRoot = Fcb->IsRoot;
         Snap.Failed = FALSE;
