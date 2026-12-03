@@ -1005,7 +1005,12 @@ out:
 			private->curr_pos = actor->pos;
 			private->end_in_iterate = true;
 		}
-		err = 0;
+		/*
+		 * An index block that cannot be read stays an error for the caller (the listing fails with an I/O error), instead
+		 * of an end of the directory that hides every name after it.
+		 */
+		if (err != -EIO)
+			err = 0;
 	}
 	ntfs_index_ctx_put(ictx);
 	kfree(name);

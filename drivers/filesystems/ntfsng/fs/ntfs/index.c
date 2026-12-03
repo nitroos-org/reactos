@@ -3032,7 +3032,7 @@ static struct index_entry *ntfs_index_walk_up(struct index_entry *ie,
 					&ictx->ir->index,
 					ictx->parent_pos[ictx->pindex]);
 			else
-				entry = NULL;
+				entry = ERR_PTR(-EIO);
 		} else {
 			/* up into non-root node */
 			vcn = ictx->parent_vcn[ictx->pindex];
@@ -3041,7 +3041,15 @@ static struct index_entry *ntfs_index_walk_up(struct index_entry *ie,
 					&ictx->ib->index,
 					ictx->parent_pos[ictx->pindex]);
 			} else
-				entry = NULL;
+				entry = ERR_PTR(-EIO);
+		}
+		/*
+		 * A block (or the root) that cannot be read is an error, not the end of the index: the names beyond it would
+		 * otherwise vanish from a listing, and a directory whose only names lie beyond it would be judged empty and freed.
+		 */
+		if (IS_ERR(entry)) {
+			ictx->entry = NULL;
+			return entry;
 		}
 		ictx->entry = entry;
 	} while (entry && (ictx->pindex > 0) &&
