@@ -118,6 +118,7 @@ typedef struct _NG_VCB
     ULONG DioReads, DioReadFallbacks;   /* paging and non-cached reads with / without the transfer outside CoreLock */
     LONG DeleteWaits;               /* times a last-cleanup delete dropped CoreLock to wait for a reference on a stream inode (NgUnlinkLastName) */
     LONG DeleteDropped;             /* deletes accepted and given up at the last cleanup (the file stays; each one has a "delete of ... failed" line) */
+    LONG DeferredDeletes;           /* files whose delete waits for the last handle of one of their named streams (FCB DeferredDelete) */
     KGUARDED_MUTEX FcbListLock;     /* guarded mutex: it holds off special kernel APCs without the CR8 raise and lower of a fast mutex */
     LIST_ENTRY FcbList;
     /* The same FCBs by MFT record number (NgFcbBucket): every lookup by record walks one short chain, not the whole list
@@ -266,6 +267,9 @@ typedef struct _NG_FCB
     ULONG GroupSeq;                 /* Vcb->GroupSeq after this stream's last write of a group commit (CoreLock); 0: none */
     BOOLEAN UserSetWriteTime;       /* LastWriteTime set through FileBasicInformation: keep it */
     BOOLEAN DeletePending;          /* unlink at the last cleanup */
+    BOOLEAN DeferredDelete;         /* the file's last handle is gone with its delete pending while a handle of a named stream
+                                       stays open: the last cleanup of the record's last stream handle deletes it (NgCleanupGated);
+                                       holds a reference on this FCB, set and taken under FcbListLock */
     BOOLEAN Deleted;                /* unlinked: paging writes are dropped */
     BOOLEAN Orphan;                 /* POSIX delete (FileDispositionInformationEx) of the last name while other handles
                                        stay open: the name moved to $Extend\$Deleted, data and cache stay for those

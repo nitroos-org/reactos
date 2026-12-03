@@ -663,7 +663,7 @@ static BOOLEAN NgUnlockVolume(PNG_VCB Vcb, PFILE_OBJECT FileObject)
 static NTSTATUS NgDismountMount(PNG_VCB Vcb, BOOLEAN Removal, PBOOLEAN Dropped)
 {
     PNG_FCB *List = NULL;
-    ULONG Count = 0, Capacity, i;
+    ULONG Count = 0, Capacity, i, DeferredDropped;
     PLIST_ENTRY Entry;
     BOOLEAN Discard;
     PVPB NewVpb;
@@ -730,14 +730,34 @@ static NTSTATUS NgDismountMount(PNG_VCB Vcb, BOOLEAN Removal, PBOOLEAN Dropped)
         List = NULL;
     }
     Count = 0;
+    DeferredDropped = 0;
     for (Entry = Vcb->FcbList.Flink; Entry != &Vcb->FcbList; Entry = Entry->Flink)
     {
         PNG_FCB F = CONTAINING_RECORD(Entry, NG_FCB, VcbLinks);
         F->Header.IsFastIoPossible = FastIoIsNotPossible;
-        InterlockedIncrement(&F->RefCount);
+        /*
+         * A delete that waits for the last handle of a named stream (create.c, DeferredDelete) does not outlive the volume:
+         * it is given up (the file stays, as after a power cut before that handle closed) and its reference becomes the
+         * reference of this list.
+         */
+        if (F->DeferredDelete)
+        {
+            F->DeferredDelete = FALSE;
+            InterlockedDecrement(&Vcb->DeferredDeletes);
+            InterlockedIncrement(&Vcb->DeleteDropped);
+            DeferredDropped++;
+        }
+        else
+            InterlockedIncrement(&F->RefCount);
         List[Count++] = F;
     }
     KeReleaseGuardedMutex(&Vcb->FcbListLock);
+    if (DeferredDropped)
+        DPRINT1("ntfsng: volume %08lx: %lu deletes that waited for a named stream's last handle given up at the dismount\n",
+                Vcb->Vpb->SerialNumber, DeferredDropped);
+#if DBG
+    DPRINT1("ntfsng: volume %08lx: deferred deletes left at the dismount: %ld\n", Vcb->Vpb->SerialNumber, Vcb->DeferredDeletes);
+#endif
     for (i = 0; i < Count; i++)
     {
         if (List[i]->SectionObjectPointers.DataSectionObject || List[i]->SectionObjectPointers.SharedCacheMap)

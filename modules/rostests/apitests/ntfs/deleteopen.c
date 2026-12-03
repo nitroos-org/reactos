@@ -97,10 +97,153 @@ static VOID TestStreamWithoutShareDelete(VOID)
     }
 }
 
+static BOOL Listed(PCWSTR Path)
+{
+    WIN32_FIND_DATAW Fd;
+    HANDLE F = FindFirstFileW(Path, &Fd);
+    if (F == INVALID_HANDLE_VALUE)
+        return FALSE;
+    FindClose(F);
+    return TRUE;
+}
+
+/* The state of the file: "gone" (not listed, open fails 2), "pending" (listed, open fails 5) or "open" (opens) */
+static PCSTR FileState(VOID)
+{
+    HANDLE H = CreateFileW(DoFile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD Err = GetLastError();
+    if (H != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(H);
+        return "open";
+    }
+    if (Err == ERROR_ACCESS_DENIED && Listed(DoFile))
+        return "pending";
+    if (Err == ERROR_FILE_NOT_FOUND && !Listed(DoFile))
+        return "gone";
+    return "other";
+}
+
+/*
+ * With FILE_SHARE_DELETE on the stream (share "delete" or all three): a delete on close (DOC) and a disposition (DISP) are
+ * accepted; the file is delete-pending (still listed, an open fails with error 5) from the disposition, or from the close of
+ * the DOC handle, until the last handle of the file or of its stream closes, and is gone then.  Both close orders.
+ */
+static VOID TestStreamWithShareDelete(VOID)
+{
+    static const struct { DWORD Share; PCSTR Name; } Shares[] =
+    {
+        { FILE_SHARE_DELETE, "delete" },
+        { FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, "all" },
+    };
+    ULONG s, Op, Order;
+
+    for (s = 0; s < RTL_NUMBER_OF(Shares); s++)
+    {
+        for (Op = 1; Op < 3; Op++)
+        {
+            for (Order = 0; Order < 2; Order++)
+            {
+                PCSTR Tag = Op == 1 ? "DOC" : "DISP", Before = Order ? "H first" : "op first";
+                HANDLE H, D;
+                BOOL Ok = TRUE;
+
+                if (!MakeFileWithStream(L"delopen.txt"))
+                {
+                    skip("%s %s %s: cannot make the file\n", Tag, Shares[s].Name, Before);
+                    continue;
+                }
+                H = CreateFileW(DoStream, GENERIC_READ | GENERIC_WRITE, Shares[s].Share, NULL, OPEN_EXISTING, 0, NULL);
+                ok(H != INVALID_HANDLE_VALUE, "%s %s %s: stream open failed %lu\n", Tag, Shares[s].Name, Before, GetLastError());
+                if (H == INVALID_HANDLE_VALUE)
+                    continue;
+                D = CreateFileW(DoFile, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                                Op == 1 ? FILE_FLAG_DELETE_ON_CLOSE : 0, NULL);
+                ok(D != INVALID_HANDLE_VALUE, "%s %s %s: the open for DELETE failed %lu\n", Tag, Shares[s].Name, Before, GetLastError());
+                if (D == INVALID_HANDLE_VALUE)
+                {
+                    CloseHandle(H);
+                    DeleteFileW(DoFile);
+                    continue;
+                }
+                if (Op == 2)
+                {
+                    FILE_DISPOSITION_INFORMATION Disp = { TRUE };
+                    IO_STATUS_BLOCK Iosb;
+                    NTSTATUS Status = NtSetInformationFile(D, &Iosb, &Disp, sizeof(Disp), FileDispositionInformation);
+                    Ok = NT_SUCCESS(Status);
+                    ok(Ok, "DISP %s %s: the disposition failed 0x%08lx\n", Shares[s].Name, Before, Status);
+                    ok(!strcmp(FileState(), "pending"), "DISP %s %s: after the disposition: %s, expected pending\n",
+                       Shares[s].Name, Before, FileState());
+                }
+                if (Order == 0)
+                {
+                    CloseHandle(D);
+                    ok(!strcmp(FileState(), Ok ? "pending" : "open"), "%s %s %s: after the delete handle closed: %s\n", Tag,
+                       Shares[s].Name, Before, FileState());
+                    CloseHandle(H);
+                }
+                else
+                {
+                    CloseHandle(H);
+                    ok(!strcmp(FileState(), Op == 1 ? "open" : "pending"), "%s %s %s: after the stream handle closed: %s\n", Tag,
+                       Shares[s].Name, Before, FileState());
+                    CloseHandle(D);
+                }
+                ok(!strcmp(FileState(), Ok ? "gone" : "open"), "%s %s %s: after the last close: %s, expected gone\n", Tag,
+                   Shares[s].Name, Before, FileState());
+                DeleteFileW(DoFile);
+            }
+        }
+    }
+}
+
+/*
+ * Not a Windows row: the stream handle wrote 256 KB that is still in the cache when it closes, after the file's delete-on-close
+ * handle: the deferred delete meets the stream's data being written (by the close or by the lazy writer later) and still
+ * removes the file.
+ */
+static VOID TestDeferredDeleteWithDirtyStream(VOID)
+{
+    static CHAR Data[256 * 1024];
+    HANDLE H, D;
+    DWORD Done, Tries;
+    BOOL Gone = FALSE;
+
+    memset(Data, 'd', sizeof(Data));
+    if (!MakeFileWithStream(L"delopen.txt"))
+    {
+        skip("dirty stream: cannot make the file\n");
+        return;
+    }
+    H = CreateFileW(DoStream, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                    OPEN_EXISTING, 0, NULL);
+    ok(H != INVALID_HANDLE_VALUE, "dirty stream: stream open failed %lu\n", GetLastError());
+    if (H == INVALID_HANDLE_VALUE)
+        return;
+    D = CreateFileW(DoFile, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    ok(D != INVALID_HANDLE_VALUE, "dirty stream: the delete-on-close open failed %lu\n", GetLastError());
+    ok(WriteFile(H, Data, sizeof(Data), &Done, NULL) && Done == sizeof(Data), "dirty stream: write failed %lu\n", GetLastError());
+    if (D != INVALID_HANDLE_VALUE)
+        CloseHandle(D);
+    CloseHandle(H);
+    for (Tries = 0; Tries < 20 && !Gone; Tries++)
+    {
+        Gone = !strcmp(FileState(), "gone");
+        if (!Gone)
+            Sleep(100);
+    }
+    ok(Gone, "dirty stream: the file is %s after the last close, expected gone\n", FileState());
+    DeleteFileW(DoFile);
+}
+
 START_TEST(NtfsDeleteOpenStream)
 {
     if (!NtInit("NtfsDeleteOpenStream"))
         return;
     TestStreamWithoutShareDelete();
+    TestStreamWithShareDelete();
+    TestDeferredDeleteWithDirtyStream();
     NtCleanup();
 }
