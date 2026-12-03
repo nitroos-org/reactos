@@ -383,6 +383,8 @@ extern NG_GLOBAL NgGlobal;
 #define NG_FORCE_READ_ONLY 0
 #endif
 VOID NgDevSetFua(PDEVICE_OBJECT Device, BOOLEAN Fua);
+VOID NgDevSetSize(PDEVICE_OBJECT Device, ULONGLONG Size);
+BOOLEAN NgDevInside(PDEVICE_OBJECT Device, ULONGLONG off, ULONGLONG len);
 
 /* ntoskrnl (ReactOS): the last close of a file may leave its dirty data to the lazy writer.  Safe here: the
  * FCB (SectionObjectPointers, lazy write context) lives until the cached file object is closed, which the

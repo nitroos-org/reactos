@@ -274,6 +274,7 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     PVPB Vpb = Stack->Parameters.MountVolume.Vpb;
     DISK_GEOMETRY Geometry;
     PARTITION_INFORMATION PartInfo;
+    GET_LENGTH_INFORMATION LengthInfo;
     PDEVICE_OBJECT Vdo = NULL;
     PNG_VCB Vcb;
     PUCHAR Boot;
@@ -292,7 +293,12 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     {
         SectorSize = Geometry.BytesPerSector;
     }
-    if (NT_SUCCESS(NgDeviceIoctl(Target, IOCTL_DISK_GET_PARTITION_INFO, &PartInfo, sizeof(PartInfo))))
+    /* The device's length bounds the volume (ngc_mount) and every transfer (NgDevInside).  IOCTL_DISK_GET_PARTITION_INFO
+     * answers only on MBR disks: on a GPT disk the length came from the boot sector being checked against it. */
+    if (NT_SUCCESS(NgDeviceIoctl(Target, IOCTL_DISK_GET_LENGTH_INFO, &LengthInfo, sizeof(LengthInfo))) &&
+        LengthInfo.Length.QuadPart > 0)
+        Size = LengthInfo.Length.QuadPart;
+    else if (NT_SUCCESS(NgDeviceIoctl(Target, IOCTL_DISK_GET_PARTITION_INFO, &PartInfo, sizeof(PartInfo))))
         Size = PartInfo.PartitionLength.QuadPart;
 
     Boot = ExAllocatePoolWithTag(NonPagedPool, 4096, TAG_NTFSNG);
@@ -367,6 +373,7 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     NgAcquireCore(Vcb);
     NoFlush = !NG_FORCE_READ_ONLY && !Removable && !NgFlushUsable(Target);
     NgDevSetFua(Target, !NoFlush && !Removable && NgFuaUsable(Target));
+    NgDevSetSize(Target, Size);
     Err = ngc_mount(Target, Size, SectorSize, !NG_FORCE_READ_ONLY && !Removable && !NoFlush, &Vcb->Core, &WhyRo);
     if (!Err && Removable && !NG_FORCE_READ_ONLY)
         WhyRo = "removable media";
@@ -1253,7 +1260,11 @@ static NTSTATUS NgExtendVolume(PNG_VCB Vcb, PNG_FCB Fcb, PIRP Irp, PIO_STACK_LOC
     if (!Vcb->Core || Vcb->RawWritten)
         Err = -NGC_EROFS;
     else
+    {
+        /* The device grew: transfers may reach its new end (the extend writes the boot sector copy there). */
+        NgDevSetSize(Vcb->StorageDevice, (ULONGLONG)Length.Length.QuadPart);
         Err = ngc_extend(Vcb->Core, (unsigned long long)Sectors - 1, (unsigned long long)Length.Length.QuadPart);
+    }
     if (Vcb->Core)
     {
         struct ngc_ntfsdata d;

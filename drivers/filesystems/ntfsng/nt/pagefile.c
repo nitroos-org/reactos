@@ -48,6 +48,8 @@ static NTSTATUS NgPagingDevIo(PNG_VCB Vcb, PFILE_OBJECT PagingFile, UCHAR Major,
     /* Paging I/O cannot wait for the core lock: a transfer issued before a verify completes still goes out. */
     if (Vcb->WrongMedia)
         return STATUS_FILE_INVALID;
+    if (!NgDevInside(Target, Dev, Length))
+        return STATUS_INVALID_PARAMETER;
     Irp = MmPagerInjectPagingAllocationFailure(PagingFile) ? NULL : IoAllocateIrp(Target->StackSize, FALSE);
     if (Irp && (MdlOffset || Length != MmGetMdlByteCount(Mdl)))
     {
