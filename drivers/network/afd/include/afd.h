@@ -533,6 +533,7 @@ VOID AfdPostOobReceive(PAFD_FCB FCB);
 ULONG AfdRecvUnread(PAFD_FCB FCB);
 VOID AfdOobModeChanged(PAFD_FCB FCB);
 VOID AfdOobFree(PAFD_FCB FCB);
+VOID AfdOobDiscardInline(PAFD_FCB FCB);
 
 NTSTATUS NTAPI
 AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STACK_LOCATION IrpSp, BOOLEAN Short);

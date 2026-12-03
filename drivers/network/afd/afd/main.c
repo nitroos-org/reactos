@@ -1144,6 +1144,7 @@ AfdMarkConnectionAborted(PAFD_FCB FCB, BOOLEAN Unread)
     FCB->SendClosed = TRUE;
     FCB->Recv.Content = 0;
     FCB->Recv.BytesUsed = 0;
+    AfdOobDiscardInline(FCB);
     FCB->LastReceiveStatus = STATUS_CONNECTION_ABORTED;
     FCB->PollState &= ~AFD_EVENT_RECEIVE;
     FCB->PollState |= AFD_EVENT_ABORT | AFD_EVENT_SEND;
@@ -1296,6 +1297,7 @@ AfdDisconnect(PDEVICE_OBJECT DeviceObject, PIRP Irp,
             /* Discard any pending data */
             FCB->Recv.Content = 0;
             FCB->Recv.BytesUsed = 0;
+            AfdOobDiscardInline(FCB);
 
             /* Set a successful receive status to indicate a shutdown on overread */
             FCB->LastReceiveStatus = STATUS_SUCCESS;

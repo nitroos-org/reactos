@@ -919,6 +919,44 @@ static void TestCloseWithUrgent(void)
     ok(Failed == 0, "%d of 200 connections failed\n", Failed);
 }
 
+/* A reset discards the stream that was not read; with SO_OOBINLINE switched on after an urgent byte arrived, that byte is
+ * part of the stream and goes with it: the next recv reports the reset (this stack's rule for the unread stream, not a
+ * Windows row) */
+static void TestInlineThenReset(int Family)
+{
+    SOCKET Client, Server;
+    struct linger Linger = { 1, 0 };
+    BOOL On = TRUE;
+    DWORD Timeout = 2000;
+    u_long Unread = 12345;
+    char Buffer[16];
+    int Count, Error;
+
+    if (!MakePair(Family, &Client, &Server))
+    {
+        ok(0, "family %d: no connection, error %d\n", Family, WSAGetLastError());
+        return;
+    }
+    send(Client, "ab", 2, 0);
+    Sleep(50);
+    send(Client, "Y", 1, MSG_OOB);
+    Sleep(50);
+    send(Client, "cd", 2, 0);
+    Sleep(300);
+    ok(!setsockopt(Server, SOL_SOCKET, SO_OOBINLINE, (char *)&On, sizeof(On)), "SO_OOBINLINE failed\n");
+    setsockopt(Client, SOL_SOCKET, SO_LINGER, (char *)&Linger, sizeof(Linger));
+    closesocket(Client);
+    Sleep(500);
+    ok(!ioctlsocket(Server, FIONREAD, &Unread) && Unread == 0, "family %d: FIONREAD %lu after the reset\n", Family, Unread);
+    setsockopt(Server, SOL_SOCKET, SO_RCVTIMEO, (char *)&Timeout, sizeof(Timeout));
+    memset(Buffer, 0, sizeof(Buffer));
+    Count = recv(Server, Buffer, sizeof(Buffer) - 1, 0);
+    Error = WSAGetLastError();
+    ok(Count == SOCKET_ERROR && Error == WSAECONNRESET, "family %d: recv after the reset %d '%s', error %d\n", Family, Count,
+       Count > 0 ? Buffer : "", Error);
+    closesocket(Server);
+}
+
 START_TEST(urgent)
 {
     WSADATA Wsa;
@@ -949,8 +987,10 @@ START_TEST(urgent)
     TestBlockingOobRecv(AF_INET);
     TestBlockingOobSend(AF_INET);
     TestOverlappedOobSend(AF_INET);
+    TestInlineThenReset(AF_INET);
     if (Ipv6SocketsOn())
     {
+        TestInlineThenReset(AF_INET6);
         TestSeveralUrgent(AF_INET6);
         TestManyUrgent(AF_INET6);
         TestInlineAfterArrival(AF_INET6);

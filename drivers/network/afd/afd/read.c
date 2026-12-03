@@ -178,6 +178,7 @@ static VOID HandleReceiveComplete( PAFD_FCB FCB, NTSTATUS Status, ULONG_PTR Info
         {
             FCB->Recv.Content = 0;
             FCB->Recv.BytesUsed = 0;
+            AfdOobDiscardInline(FCB);
         }
         FCB->TdiReceiveClosed = TRUE;
     }
@@ -427,6 +428,7 @@ VOID AfdCompleteReceiveShutdown( PAFD_FCB FCB ) {
     /* Discard what has not been read */
     FCB->Recv.Content = 0;
     FCB->Recv.BytesUsed = 0;
+    AfdOobDiscardInline(FCB);
     FCB->PollState &= ~AFD_EVENT_RECEIVE;
 
     /* The receive in flight, if any, ends by itself and its data is discarded (see AfdDisconnect) */
@@ -482,6 +484,16 @@ AfdOobFree(PAFD_FCB FCB)
     FCB->OobQueue = NULL;
     FCB->OobCount = 0;
     FCB->OobCapacity = 0;
+}
+
+/* The stream is discarded (a reset, an abort, shutdown of the receive side): with SO_OOBINLINE the urgent bytes that wait
+ * in the queue are part of it and go too (else a read after a reset would return one of them). Without the option they
+ * stay for recv(MSG_OOB). The socket state lock is held */
+VOID
+AfdOobDiscardInline(PAFD_FCB FCB)
+{
+    if (FCB->OobInline)
+        FCB->OobCount = 0;
 }
 
 /* The oldest urgent byte goes to the first buffer of the request that has room (a peek leaves it in the queue). The
