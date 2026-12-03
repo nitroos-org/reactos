@@ -6,6 +6,7 @@ spec2def(windows.web.dll windows.web.spec)
 list(APPEND SOURCE
     main.c
     json_array.c
+    json_error.c
     json_object.c
     json_value.c
     ${CMAKE_CURRENT_BINARY_DIR}/windows.web_stubs.c

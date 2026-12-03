@@ -1132,6 +1132,7 @@ static const IVector_IJsonValueVtbl json_array_vector_vtbl =
 struct json_array_statics
 {
     IActivationFactory IActivationFactory_iface;
+    IJsonArrayStatics IJsonArrayStatics_iface;
     LONG ref;
 };
 
@@ -1152,6 +1153,13 @@ static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID 
         IsEqualGUID( iid, &IID_IActivationFactory ))
     {
         *out = &impl->IActivationFactory_iface;
+        IInspectable_AddRef( *out );
+        return S_OK;
+    }
+
+    if (IsEqualGUID( iid, &IID_IJsonArrayStatics ))
+    {
+        *out = &impl->IJsonArrayStatics_iface;
         IInspectable_AddRef( *out );
         return S_OK;
     }
@@ -1179,10 +1187,13 @@ static ULONG WINAPI factory_Release( IActivationFactory *iface )
 
 static HRESULT WINAPI factory_GetIids( IActivationFactory *iface, ULONG *iid_count, IID **iids )
 {
-    IID list = IID_IActivationFactory;
+    IID list[2];
 
     TRACE( "iface %p, iid_count %p, iids %p.\n", iface, iid_count, iids );
-    return json_get_iids( &list, 1, iid_count, iids );
+
+    list[0] = IID_IActivationFactory;
+    list[1] = IID_IJsonArrayStatics;
+    return json_get_iids( list, ARRAY_SIZE(list), iid_count, iids );
 }
 
 static HRESULT WINAPI factory_GetRuntimeClassName( IActivationFactory *iface, HSTRING *class_name )
@@ -1232,9 +1243,72 @@ static const struct IActivationFactoryVtbl factory_vtbl =
     factory_ActivateInstance,
 };
 
+DEFINE_IINSPECTABLE( json_array_statics, IJsonArrayStatics, struct json_array_statics, IActivationFactory_iface )
+
+/* the text must be a JSON array, any other document is not a JsonArray */
+static HRESULT parse_array( HSTRING input, IJsonArray **result )
+{
+    JsonValueType type;
+    IJsonValue *value;
+    HRESULT hr;
+
+    if (FAILED(hr = json_parse( input, &value ))) return hr;
+    if (SUCCEEDED(hr = IJsonValue_get_ValueType( value, &type )))
+        hr = type == JsonValueType_Array ? IJsonValue_GetArray( value, result ) : WEB_E_INVALID_JSON_STRING;
+    IJsonValue_Release( value );
+    return hr;
+}
+
+static HRESULT WINAPI json_array_statics_Parse( IJsonArrayStatics *iface, HSTRING input, IJsonArray **result )
+{
+    TRACE( "iface %p, input %s, result %p.\n", iface, debugstr_hstring( input ), result );
+
+    if (!result) return E_POINTER;
+    *result = NULL;
+    if (!input) return WEB_E_INVALID_JSON_STRING;
+    return parse_array( input, result );
+}
+
+static HRESULT WINAPI json_array_statics_TryParse( IJsonArrayStatics *iface, HSTRING input, IJsonArray **result,
+                                                   boolean *succeeded )
+{
+    HRESULT hr;
+
+    TRACE( "iface %p, input %s, result %p, succeeded %p.\n", iface, debugstr_hstring( input ), result, succeeded );
+
+    if (!result || !succeeded) return E_POINTER;
+    *result = NULL;
+    *succeeded = FALSE;
+    if (!input) return S_OK;
+
+    hr = parse_array( input, result );
+    if (SUCCEEDED(hr))
+    {
+        *succeeded = TRUE;
+        return S_OK;
+    }
+    /* a malformed document is not an error here, running out of memory is */
+    return hr == E_OUTOFMEMORY ? hr : S_OK;
+}
+
+static const struct IJsonArrayStaticsVtbl json_array_statics_vtbl =
+{
+    json_array_statics_QueryInterface,
+    json_array_statics_AddRef,
+    json_array_statics_Release,
+    /* IInspectable methods */
+    json_array_statics_GetIids,
+    json_array_statics_GetRuntimeClassName,
+    json_array_statics_GetTrustLevel,
+    /* IJsonArrayStatics methods */
+    json_array_statics_Parse,
+    json_array_statics_TryParse,
+};
+
 static struct json_array_statics json_array_statics =
 {
     {&factory_vtbl},
+    {&json_array_statics_vtbl},
     1,
 };
 

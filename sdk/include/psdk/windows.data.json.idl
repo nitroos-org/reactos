@@ -27,9 +27,11 @@ import "windowscontracts.idl";
 import "windows.foundation.idl";
 
 namespace Windows.Data.Json {
+    typedef enum JsonErrorStatus JsonErrorStatus; /* ReactOS: local addition */
     typedef enum JsonValueType JsonValueType;
 
     interface IJsonArray;
+    interface IJsonErrorStatics2; /* ReactOS: local addition */
     interface IJsonArrayStatics;
     interface IJsonObject;
     interface IJsonObjectStatics;
@@ -39,6 +41,7 @@ namespace Windows.Data.Json {
     interface IJsonValueStatics2;
 
     runtimeclass JsonArray;
+    runtimeclass JsonError; /* ReactOS: local addition */
     runtimeclass JsonObject;
     runtimeclass JsonValue;
 
@@ -128,11 +131,95 @@ namespace Windows.Data.Json {
         HRESULT CreateStringValue([in] HSTRING input, [out, retval] Windows.Data.Json.JsonValue **value);
     }
 
+    /* ReactOS: local additions (not in Wine). The interface identifiers are those published in Microsoft's
+     * windows-rs repository (see media/doc/WINESYNC.txt); the methods are written from the public documentation of
+     * the Windows.Data.Json namespace. Wine only forward-declares these interfaces. */
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Data.Json.JsonArray),
+        uuid(db1434a9-e164-499f-93e2-8a8f49bb90ba)
+    ]
+    interface IJsonArrayStatics : IInspectable
+    {
+        HRESULT Parse([in] HSTRING input, [out, retval] Windows.Data.Json.JsonArray **result);
+        HRESULT TryParse([in] HSTRING input, [out] Windows.Data.Json.JsonArray **result, [out, retval] boolean *succeeded);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Data.Json.JsonObject),
+        uuid(2289f159-54de-45d8-abcc-22603fa066a0)
+    ]
+    interface IJsonObjectStatics : IInspectable
+    {
+        HRESULT Parse([in] HSTRING input, [out, retval] Windows.Data.Json.JsonObject **result);
+        HRESULT TryParse([in] HSTRING input, [out] Windows.Data.Json.JsonObject **result, [out, retval] boolean *succeeded);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Data.Json.JsonObject),
+        uuid(d960d2a2-b7f0-4f00-8e44-d82cf415ea13)
+    ]
+    interface IJsonObjectWithDefaultValues : IInspectable
+        requires Windows.Data.Json.IJsonValue
+    {
+        HRESULT GetNamedValueOrDefault([in] HSTRING name, [in] Windows.Data.Json.JsonValue *default_value, [out, retval] Windows.Data.Json.JsonValue **value);
+        HRESULT GetNamedObjectOrDefault([in] HSTRING name, [in] Windows.Data.Json.JsonObject *default_value, [out, retval] Windows.Data.Json.JsonObject **value);
+        HRESULT GetNamedStringOrDefault([in] HSTRING name, [in] HSTRING default_value, [out, retval] HSTRING *value);
+        HRESULT GetNamedArrayOrDefault([in] HSTRING name, [in] Windows.Data.Json.JsonArray *default_value, [out, retval] Windows.Data.Json.JsonArray **value);
+        HRESULT GetNamedNumberOrDefault([in] HSTRING name, [in] DOUBLE default_value, [out, retval] DOUBLE *value);
+        HRESULT GetNamedBooleanOrDefault([in] HSTRING name, [in] boolean default_value, [out, retval] boolean *value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Data.Json.JsonValue),
+        uuid(1d9ecbe4-3fe8-4335-8392-93d8e36865f0)
+    ]
+    interface IJsonValueStatics2 : IInspectable
+    {
+        HRESULT CreateNullValue([out, retval] Windows.Data.Json.JsonValue **result);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Data.Json.JsonError),
+        uuid(404030da-87d0-436c-83ab-fc7b12c0cc26)
+    ]
+    interface IJsonErrorStatics2 : IInspectable
+    {
+        HRESULT GetJsonStatus([in] INT32 hresult, [out, retval] Windows.Data.Json.JsonErrorStatus *status);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0)
+    ]
+    enum JsonErrorStatus
+    {
+        Unknown             = 0,
+        InvalidJsonString   = 1,
+        InvalidJsonNumber   = 2,
+        JsonValueNotFound   = 3,
+        ImplementationLimit = 4,
+    };
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        static(Windows.Data.Json.IJsonErrorStatics2, Windows.Foundation.UniversalApiContract, 1.0),
+        threading(both)
+    ]
+    runtimeclass JsonError
+    {
+    }
+
     [
         activatable(Windows.Foundation.UniversalApiContract, 1.0),
         contract(Windows.Foundation.UniversalApiContract, 1.0),
         marshaling_behavior(agile),
-        /* static(Windows.Data.Json.IJsonArrayStatics, Windows.Foundation.UniversalApiContract, 1.0), */
+        static(Windows.Data.Json.IJsonArrayStatics, Windows.Foundation.UniversalApiContract, 1.0), /* ReactOS: enabled */
         threading(both)
     ]
     runtimeclass JsonArray
@@ -148,7 +235,7 @@ namespace Windows.Data.Json {
         activatable(Windows.Foundation.UniversalApiContract, 1.0),
         contract(Windows.Foundation.UniversalApiContract, 1.0),
         marshaling_behavior(agile),
-        /* static(Windows.Data.Json.IJsonObjectStatics, Windows.Foundation.UniversalApiContract, 1.0), */
+        static(Windows.Data.Json.IJsonObjectStatics, Windows.Foundation.UniversalApiContract, 1.0), /* ReactOS: enabled */
         threading(both)
     ]
     runtimeclass JsonObject
@@ -157,7 +244,7 @@ namespace Windows.Data.Json {
         interface Windows.Data.Json.IJsonValue;
         interface Windows.Foundation.Collections.IMap<HSTRING, Windows.Data.Json.IJsonValue *>;
         interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.Data.Json.IJsonValue *> *>;
-        /* [contract(Windows.Foundation.UniversalApiContract, 1.0)] interface Windows.Data.Json.IJsonObjectWithDefaultValues; */
+        [contract(Windows.Foundation.UniversalApiContract, 1.0)] interface Windows.Data.Json.IJsonObjectWithDefaultValues; /* ReactOS: enabled */
         [contract(Windows.Foundation.UniversalApiContract, 1.0)] interface Windows.Foundation.IStringable;
     }
 
@@ -165,7 +252,7 @@ namespace Windows.Data.Json {
         contract(Windows.Foundation.UniversalApiContract, 1.0),
         marshaling_behavior(agile),
         static(Windows.Data.Json.IJsonValueStatics, Windows.Foundation.UniversalApiContract, 1.0),
-        /* static(Windows.Data.Json.IJsonValueStatics2, Windows.Foundation.UniversalApiContract, 1.0), */
+        static(Windows.Data.Json.IJsonValueStatics2, Windows.Foundation.UniversalApiContract, 1.0), /* ReactOS: enabled */
         threading(both)
     ]
     runtimeclass JsonValue

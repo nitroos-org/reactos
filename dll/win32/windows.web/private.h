@@ -52,6 +52,9 @@
 extern IActivationFactory *json_array_factory;
 extern IActivationFactory *json_object_factory;
 extern IActivationFactory *json_value_factory;
+extern IActivationFactory *json_error_factory;
+
+HRESULT json_parse( HSTRING string, IJsonValue **value );
 
 /* growing UTF-16 buffer the Stringify methods write into */
 struct strbuf

@@ -48,6 +48,7 @@ struct json_value_statics
 {
     IActivationFactory IActivationFactory_iface;
     IJsonValueStatics IJsonValueStatics_iface;
+    IJsonValueStatics2 IJsonValueStatics2_iface;
     LONG ref;
 };
 
@@ -79,6 +80,13 @@ static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID 
         return S_OK;
     }
 
+    if (IsEqualGUID( iid, &IID_IJsonValueStatics2 ))
+    {
+        *out = &impl->IJsonValueStatics2_iface;
+        IInspectable_AddRef( *out );
+        return S_OK;
+    }
+
     FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
     *out = NULL;
     return E_NOINTERFACE;
@@ -102,7 +110,7 @@ static ULONG WINAPI factory_Release( IActivationFactory *iface )
 
 static HRESULT WINAPI factory_GetIids( IActivationFactory *iface, ULONG *iid_count, IID **iids )
 {
-    static const IID *list[] = { &IID_IActivationFactory, &IID_IJsonValueStatics };
+    static const IID *list[] = { &IID_IActivationFactory, &IID_IJsonValueStatics, &IID_IJsonValueStatics2 };
     IID copy[ARRAY_SIZE(list)];
     ULONG i;
 
@@ -889,7 +897,7 @@ static HRESULT parse_json_value( struct json_parser *json, IJsonValue **value )
     return S_OK;
 }
 
-static HRESULT parse_json( HSTRING string, IJsonValue **value )
+HRESULT json_parse( HSTRING string, IJsonValue **value )
 {
     struct json_parser json;
     UINT32 len;
@@ -921,7 +929,7 @@ static HRESULT WINAPI json_value_statics_Parse( IJsonValueStatics *iface, HSTRIN
     *value = NULL;
     if (!input) return WEB_E_INVALID_JSON_STRING;
 
-    if (SUCCEEDED(hr = parse_json( input, value )))
+    if (SUCCEEDED(hr = json_parse( input, value )))
         TRACE( "created IJsonValue %p.\n", *value );
 
     return hr;
@@ -938,7 +946,7 @@ static HRESULT WINAPI json_value_statics_TryParse( IJsonValueStatics *iface, HST
     *succeeded = FALSE;
     if (!input) return S_OK;
 
-    hr = parse_json( input, result );
+    hr = json_parse( input, result );
     if (SUCCEEDED(hr))
     {
         *succeeded = TRUE;
@@ -1000,6 +1008,35 @@ static HRESULT WINAPI json_value_statics_CreateStringValue( IJsonValueStatics *i
     return S_OK;
 }
 
+DEFINE_IINSPECTABLE( json_value_statics2, IJsonValueStatics2, struct json_value_statics, IActivationFactory_iface )
+
+static HRESULT WINAPI json_value_statics2_CreateNullValue( IJsonValueStatics2 *iface, IJsonValue **result )
+{
+    struct json_value *impl;
+    HRESULT hr;
+
+    TRACE( "iface %p, result %p\n", iface, result );
+
+    if (!result) return E_POINTER;
+    if (FAILED(hr = json_value_create( JsonValueType_Null, &impl ))) return hr;
+
+    *result = &impl->IJsonValue_iface;
+    return S_OK;
+}
+
+static const struct IJsonValueStatics2Vtbl json_value_statics2_vtbl =
+{
+    json_value_statics2_QueryInterface,
+    json_value_statics2_AddRef,
+    json_value_statics2_Release,
+    /* IInspectable methods */
+    json_value_statics2_GetIids,
+    json_value_statics2_GetRuntimeClassName,
+    json_value_statics2_GetTrustLevel,
+    /* IJsonValueStatics2 methods */
+    json_value_statics2_CreateNullValue,
+};
+
 static const struct IJsonValueStaticsVtbl json_value_statics_vtbl =
 {
     json_value_statics_QueryInterface,
@@ -1021,6 +1058,7 @@ static struct json_value_statics json_value_statics =
 {
     {&factory_vtbl},
     {&json_value_statics_vtbl},
+    {&json_value_statics2_vtbl},
     1,
 };
 
