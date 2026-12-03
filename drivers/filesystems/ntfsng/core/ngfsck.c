@@ -1256,6 +1256,29 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 					   dir, (unsigned long long)bn);
 				rd->twice = true;
 			}
+		} else if ((ie->flags & INDEX_ENTRY_NODE) && len >= sizeof(struct index_entry_header) + 8) {
+			/*
+			 * A subtree no lookup reaches is not walked, but an enumeration still goes into it: an empty leaf there ends a
+			 * listing early (the end entry after a copy of the parent's separator, its range empty).  Reported and cut.
+			 */
+			s64 vcn = ngf_ie_vcn(ie, len);
+			u64 bn = vcn < 0 ? ~0ULL : ((u64)vcn << rd->vbits) / rd->ibs;
+			u8 *buf;
+			if (ngf_rd_inuse(rd, bn)) {
+				if (!f->ow_buf[depth + 1])
+					f->ow_buf[depth + 1] = kvmalloc(65536, GFP_KERNEL);
+				buf = f->ow_buf[depth + 1];
+				if (!buf)
+					return false;
+				if (!ngf_rd_block(f, rd, bn, buf)) {
+					struct index_header *ch = &((struct index_block *)buf)->index;
+					if (!(ch->flags & INDEX_NODE) &&
+					    le32_to_cpu(ch->entries_offset) + sizeof(struct index_entry_header) <= le32_to_cpu(ch->index_length) &&
+					    le32_to_cpu(ch->index_length) <= rd->ibs - offsetof(struct index_block, index) &&
+					    (((struct index_entry *)((u8 *)ch + le32_to_cpu(ch->entries_offset)))->flags & INDEX_ENTRY_END))
+						ngf_empty_leaf(f, dir, node, bn);
+				}
+			}
 		}
 		if (last)
 			break;
