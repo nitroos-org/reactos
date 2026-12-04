@@ -133,6 +133,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ke/KeDpc.c
     ntos_ke/KeDpcBound.c
     ntos_ke/KeEvent.c
+    ntos_ke/KeEventStackLifetime.c
     ntos_ke/KeFastFail.c
     ntos_ke/KeGeneralProtection.c
     ntos_ke/KeFloatPointState.c
