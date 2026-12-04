@@ -903,6 +903,24 @@ VOID NtfsPrintFile(PNTFS_INDEX_ENTRY IndexEntry)
 }
 #endif
 
+/*
+ * An index entry at Entry, Remaining bytes before the end of its block: its header lies inside, its length is at least
+ * a header and does not pass the end, and an entry other than the last holds its whole file name.  A zero length
+ * would never move the walk on, and a length past the end would read beyond the block.
+ */
+static BOOLEAN
+NtfsIndexEntryValid(PNTFS_INDEX_ENTRY Entry, ULONG_PTR Remaining)
+{
+    if (Remaining < FIELD_OFFSET(NTFS_INDEX_ENTRY, FileName) ||
+        Entry->Length < FIELD_OFFSET(NTFS_INDEX_ENTRY, FileName) || Entry->Length > Remaining)
+        return FALSE;
+    if (Entry->Flags & NTFS_INDEX_ENTRY_END)
+        return TRUE;
+    return Entry->Length >= FIELD_OFFSET(NTFS_INDEX_ENTRY, FileName.FileName) &&
+           Entry->Length - FIELD_OFFSET(NTFS_INDEX_ENTRY, FileName.FileName) >=
+               Entry->FileName.FileNameLength * sizeof(WCHAR);
+}
+
 static BOOLEAN
 NtfsCompareFileName(
     _In_ PCCH FileName,
@@ -1000,14 +1018,20 @@ NtfsFindMftRecord(
 
         NtfsReadAttribute(Volume, IndexRootCtx, 0, IndexRecord, IndexRootSize);
         IndexRoot = (PNTFS_INDEX_ROOT)IndexRecord;
-        IndexEntry = (PNTFS_INDEX_ENTRY)((PCHAR)&IndexRoot->IndexHeader + IndexRoot->IndexHeader.EntriesOffset);
         /* Index root is always resident. */
         IndexEntryEnd = (PNTFS_INDEX_ENTRY)(IndexRecord + IndexRootCtx->Record.Resident.ValueLength);
         NtfsReleaseAttributeContext(IndexRootCtx);
+        /* The entries start inside the value (a larger offset ends the walk before it starts) */
+        if (IndexRootSize < sizeof(NTFS_INDEX_ROOT) ||
+            IndexRoot->IndexHeader.EntriesOffset > IndexRootSize - FIELD_OFFSET(NTFS_INDEX_ROOT, IndexHeader))
+            IndexEntry = IndexEntryEnd;
+        else
+            IndexEntry = (PNTFS_INDEX_ENTRY)((PCHAR)&IndexRoot->IndexHeader + IndexRoot->IndexHeader.EntriesOffset);
 
         TRACE("IndexRecordSize: %x IndexBlockSize: %x\n", Volume->IndexRecordSize, IndexRoot->IndexBlockSize);
 
         while (IndexEntry < IndexEntryEnd &&
+               NtfsIndexEntryValid(IndexEntry, (PCHAR)IndexEntryEnd - (PCHAR)IndexEntry) &&
                !(IndexEntry->Flags & NTFS_INDEX_ENTRY_END))
         {
             if (NtfsCompareFileName(FileName, FileNameLen, IndexEntry))
@@ -1118,6 +1142,7 @@ NtfsFindMftRecord(
                 IndexEntryEnd = (PNTFS_INDEX_ENTRY)(IndexRecord + IndexBlockSize);
 
                 while (IndexEntry < IndexEntryEnd &&
+                       NtfsIndexEntryValid(IndexEntry, (PCHAR)IndexEntryEnd - (PCHAR)IndexEntry) &&
                        !(IndexEntry->Flags & NTFS_INDEX_ENTRY_END))
                 {
                     if (NtfsCompareFileName(FileName, FileNameLen, IndexEntry))
