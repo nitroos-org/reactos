@@ -639,7 +639,15 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			*why_ro = dirty ? "volume is marked dirty and its $LogFile was not shut down cleanly (needs chkdsk)" :
 				"$LogFile was not shut down cleanly";
 		else if (pass == NGC_PASS_CHECK)
-			*why_ro = ngc_mount_check(v, vol, b, need_write || dirty);
+			/*
+			 * A volume this driver did not close cleanly, or that something wrote since (no header of ours and no
+			 * clean-close stamp matching $Volume: another system wrote it last, maybe a tool cleared its dirty flag
+			 * afterwards, or the volume was never mounted here) is checked as after an unclean end: the check runs
+			 * whatever the size of $MFT.  After our own clean close, with nothing written since, the stamp spares that
+			 * check (it costs about a second per 100,000 files).
+			 */
+			*why_ro = ngc_mount_check(v, vol, b, need_write || dirty ||
+						 (jrec == NGJ_NONE && !(v->jv && v->jv->closed_clean)));
 		if (!*why_ro && pass == NGC_PASS_CHECK && (v->unmarked || v->stale)) {
 			/* The bits are set (and stale names removed) once the volume is writable (ngc_mount), always through the write pass. */
 			*marks = v->stale ? 2 : 1;
