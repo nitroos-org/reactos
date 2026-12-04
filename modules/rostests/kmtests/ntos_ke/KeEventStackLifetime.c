@@ -121,6 +121,194 @@ WaiterThread(
     }
 }
 
+/*
+ * The late owner: a helper thread waits on the owner's event (it is in the wait list), the setter sets
+ * (odd rounds) or pulses (even rounds) it, and the owner itself arrives late: it reads the signal state
+ * without the dispatcher lock, as a lock-free wait does, and when it finds the event signaled it is done
+ * with it and fills it with a pattern. The signaller must not touch the event after a thread could see it
+ * signaled, so the pattern must stay intact, and the helper must be released by the set or the pulse.
+ */
+#define LATE_SECONDS 10
+#define LATE_PATTERN 0xA5
+
+typedef struct _LATE_STATE
+{
+    PKEVENT volatile Event;
+    volatile LONG Armed;
+    volatile LONG Go;
+    volatile LONG SetterDone;
+    volatile LONG HelperDone;
+    volatile LONG Rounds;
+    volatile LONG SeenOnSet;
+    volatile LONG SeenOnPulse;
+    volatile LONG Corrupted;
+    volatile LONG Lost;
+    /* the owner stops first, at the start of a round; the helper and the setter only once it has stopped */
+    volatile LONG Stop;
+    volatile LONG StopHelpers;
+} LATE_STATE;
+
+static LATE_STATE Late;
+
+static KSTART_ROUTINE LateIpiThread;
+static
+VOID
+NTAPI
+LateIpiThread(
+    _In_ PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+    while (!Late.Stop)
+        KeIpiGenericCall(IpiWorker, 0);
+}
+
+static KSTART_ROUTINE LateHelperThread;
+static
+VOID
+NTAPI
+LateHelperThread(
+    _In_ PVOID Context)
+{
+    LARGE_INTEGER Timeout;
+    NTSTATUS Status;
+    LONG Round;
+
+    UNREFERENCED_PARAMETER(Context);
+    Timeout.QuadPart = -5LL * 10 * 1000 * 1000;
+    for (Round = 1; ; Round++)
+    {
+        while (Late.Armed != Round)
+        {
+            if (Late.StopHelpers)
+                return;
+            YieldProcessor();
+        }
+        Status = KeWaitForSingleObject(Late.Event, Executive, KernelMode, FALSE, &Timeout);
+        if (Status != STATUS_WAIT_0)
+            InterlockedIncrement(&Late.Lost);
+        InterlockedExchange(&Late.HelperDone, Round);
+    }
+}
+
+static KSTART_ROUTINE LateSetterThread;
+static
+VOID
+NTAPI
+LateSetterThread(
+    _In_ PVOID Context)
+{
+    LONG Round;
+
+    KeSetSystemAffinityThread((KAFFINITY)(ULONG_PTR)Context);
+    for (Round = 1; ; Round++)
+    {
+        PKEVENT Event;
+
+        while (Late.Go != Round)
+        {
+            if (Late.StopHelpers)
+                return;
+            YieldProcessor();
+        }
+        Event = Late.Event;
+        if (Round & 1)
+            KeSetEvent(Event, IO_NO_INCREMENT, FALSE);
+        else
+            KePulseEvent(Event, IO_NO_INCREMENT, FALSE);
+        InterlockedExchange(&Late.SetterDone, Round);
+    }
+}
+
+static KSTART_ROUTINE LateOwnerThread;
+static
+VOID
+NTAPI
+LateOwnerThread(
+    _In_ PVOID Context)
+{
+    LONG Round;
+
+    KeSetSystemAffinityThread((KAFFINITY)(ULONG_PTR)Context);
+    for (Round = 1; !Late.Stop; Round++)
+    {
+        KEVENT Event;
+        volatile UCHAR *Bytes = (volatile UCHAR *)&Event;
+        volatile LONG *State = &Event.Header.SignalState;
+        PLIST_ENTRY volatile *Head = &Event.Header.WaitListHead.Flink;
+        BOOLEAN Seen = FALSE;
+        ULONG i;
+
+        KeInitializeEvent(&Event, NotificationEvent, FALSE);
+        Late.Event = &Event;
+        InterlockedExchange(&Late.Armed, Round);
+        /* the helper is in the wait list */
+        while (*Head == &Event.Header.WaitListHead)
+            YieldProcessor();
+        InterlockedExchange(&Late.Go, Round);
+        while (Late.SetterDone != Round)
+        {
+            if (*State != 0)
+            {
+                Seen = TRUE;
+                break;
+            }
+        }
+        if (Seen)
+        {
+            /* taken: the owner is done with the event, what the frame holds next is not an event */
+            for (i = 0; i < sizeof(Event); i++)
+                Bytes[i] = LATE_PATTERN;
+            InterlockedIncrement((Round & 1) ? &Late.SeenOnSet : &Late.SeenOnPulse);
+        }
+        while (Late.SetterDone != Round)
+            YieldProcessor();
+        while (Late.HelperDone != Round)
+            YieldProcessor();
+        if (Seen)
+        {
+            for (i = 0; i < sizeof(Event); i++)
+            {
+                if (Bytes[i] != LATE_PATTERN)
+                {
+                    InterlockedIncrement(&Late.Corrupted);
+                    break;
+                }
+            }
+        }
+        Late.Rounds = Round;
+    }
+}
+
+static
+VOID
+TestLateOwner(VOID)
+{
+    PKTHREAD Owner, Setter, Helper, Ipi;
+    LARGE_INTEGER Timeout;
+
+    RtlZeroMemory((PVOID)&Late, sizeof(Late));
+    Setter = KmtStartThread(LateSetterThread, (PVOID)(ULONG_PTR)2);
+    Helper = KmtStartThread(LateHelperThread, NULL);
+    Owner = KmtStartThread(LateOwnerThread, (PVOID)(ULONG_PTR)1);
+    Ipi = KmtStartThread(LateIpiThread, NULL);
+
+    Timeout.QuadPart = -(LONGLONG)LATE_SECONDS * 10 * 1000 * 1000;
+    KeDelayExecutionThread(KernelMode, FALSE, &Timeout);
+
+    InterlockedExchange(&Late.Stop, 1);
+    KmtFinishThread(Owner, NULL);
+    KmtFinishThread(Ipi, NULL);
+    InterlockedExchange(&Late.StopHelpers, 1);
+    KmtFinishThread(Helper, NULL);
+    KmtFinishThread(Setter, NULL);
+
+    trace("late owner: %ld rounds, signaled state seen in %ld sets and %ld pulses\n",
+          Late.Rounds, Late.SeenOnSet, Late.SeenOnPulse);
+    ok(Late.Rounds > 0, "No round ran\n");
+    ok(Late.Corrupted == 0, "The signaller wrote the event after it was seen signaled (%ld rounds)\n", Late.Corrupted);
+    ok(Late.Lost == 0, "The helper was not released by the set or the pulse (%ld rounds)\n", Late.Lost);
+}
+
 START_TEST(KeEventStackLifetime)
 {
     PKTHREAD Waiters[MAX_PAIRS] = { NULL };
@@ -164,5 +352,7 @@ START_TEST(KeEventStackLifetime)
 
     trace("%lu pairs, %ld rounds\n", PairCount, Total);
     ok(Total > 0, "No round ran\n");
+
+    TestLateOwner();
     ok_irql(PASSIVE_LEVEL);
 }
