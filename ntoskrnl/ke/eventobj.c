@@ -185,12 +185,21 @@ KeSetEvent(IN PKEVENT Event,
     /* Save the Previous State */
     PreviousState = Event->Header.SignalState;
 
-    /* Set the Event to Signaled */
-    Event->Header.SignalState = 1;
-
-    /* Check if the event just became signaled now, and it has waiters */
-    if (!(PreviousState) && !(IsListEmpty(&Event->Header.WaitListHead)))
+    /*
+     * A thread that finds a signaled notification event takes it without the dispatcher lock and
+     * may return, and free an event on its stack, as soon as the signal state is written. With
+     * nobody waiting, that write is therefore the last access to the event.
+     */
+    if (PreviousState || IsListEmpty(&Event->Header.WaitListHead))
     {
+        KeMemoryBarrierWithoutFence();
+        Event->Header.SignalState = 1;
+    }
+    else
+    {
+        /* Set the Event to Signaled: the waiters are still in the list, so none of them can have returned */
+        Event->Header.SignalState = 1;
+
         /* Check the type of event */
         if (Event->Header.Type == EventNotificationObject)
         {
