@@ -380,12 +380,20 @@ NtfsChkdsk(
         if (!R.Fatal && R.Why[0] && (R.Flags & NG_CHK_READONLY))
             NCK_OUT("Reason: %s.\n", R.Why);
         /*
-         * Only names that do not match their records, and the repair did not complete: one repair records a bounded number of
-         * names and moves a bounded number of files, so another run continues where it stopped.
+         * Only names that do not match their records, and the repair did not complete.  Not "every file can be read": a
+         * directory whose index or list is damaged may not list all its files.  Another run helps only when this one stopped
+         * at a limit, not when a repair failed or was refused (then the same blocker stays).
          */
         if (R.Fatal && (R.Flags & NG_CHK_STALE_ONLY))
-            NCK_OUT("The damage is in directory names only; every file can still be read.  One repair handles at most\n"
-                    "65536 names: run CHKDSK /F again until it reports no problems.\n");
+        {
+            NCK_OUT("The damage found is in directory names and the records they point to; the file data was not changed.\n"
+                    "Until it is repaired some files may not be found under all of their names.\n");
+            if (R.RepairErrors)
+                NCK_OUT("A repair failed: running CHKDSK /F again will not change this while the blocker above remains.\n");
+            else
+                NCK_OUT("One repair handles at most 65536 names: run CHKDSK /F again.  If it names the same blocker again,\n"
+                        "running it more often will not change it.\n");
+        }
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
     else if (!(R.Flags & (NG_CHK_REPAIRED | NG_CHK_STALE_REMOVED)))
