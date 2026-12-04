@@ -1622,7 +1622,20 @@ static int ngc_dirwalk(struct ntfs_inode *ndir, struct ngc_rawlist *list, ngc_di
 		ie = ntfs_index_next(ie, ictx);
 	while (ie && !IS_ERR(ie)) {
 		struct file_name_attr *fn = &ie->key.file_name;
-		struct ngc_rawent *r = ngc_rawlist_add(list, (const u16 *)fn->file_name, fn->file_name_length);
+		struct ngc_rawent *r;
+		/*
+		 * No index holds more entries than its root and its allocation have room for entry headers.  Index blocks whose
+		 * entries point at the same child blocks are walked once per pointer, so a few such blocks give a walk without
+		 * practical end, every entry of which takes nonpaged memory: such an index is corrupt.
+		 */
+		if ((u64)list->n >= (vol->mft_record_size + (u64)(ictx->ia_ni ? max_t(s64, ictx->ia_ni->data_size, 0) : 0)) /
+				    sizeof(struct index_entry_header)) {
+			ntfs_error(vol->sb, "Directory %llu: its index gives more entries than it can hold (blocks reached twice)",
+				   (unsigned long long)ndir->mft_no);
+			err = -EIO;
+			goto out;
+		}
+		r = ngc_rawlist_add(list, (const u16 *)fn->file_name, fn->file_name_length);
 		if (!r) {
 			err = -ENOMEM;
 			goto out;
