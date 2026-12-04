@@ -602,6 +602,9 @@ static void ngf_unmarked(struct ngf *f, const char *fmt, ...)
 static inline int tbit(const u8 *m, u64 i) { return (m[i >> 3] >> (i & 7)) & 1; }
 static inline void sbit(u8 *m, u64 i) { m[i >> 3] |= (u8)(1u << (i & 7)); }
 
+/* The bounded accessors: every on-disk structure parsed below goes through them (ngfsck_acc.h). */
+#include "ngfsck_acc.h"
+
 /* Whether block @bn of the directory being walked is an unmarked index block the walk reached (in use). */
 static bool ngf_ow_um(struct ngf *f, u64 bn)
 {
@@ -760,21 +763,15 @@ static void ngf_runs(struct ngf *f, u64 mft_no, struct attr_record *a)
 static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 {
 	struct ntfs_volume *vol = f->vol;
-	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
-	if (ntfs_mft_record_check(vol, m, mft_no) || used > vol->mft_record_size || ofs > used) {
+	u32 used, ofs;
+	struct attr_record *a;
+	bool bad;
+	if (ntfs_mft_record_check(vol, m, mft_no) || !ngf_rec_hdr(m, vol->mft_record_size, &used, &ofs)) {
 		ngf_fatal(f, "record %llu: corrupt header", mft_no);
 		return false;
 	}
-	while (used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 alen;
-		if (a->type == AT_END)
-			return true;
-		alen = le32_to_cpu(a->length);
-		if (alen < 24 || (alen & 7) || alen > used - ofs) {
-			ngf_fatal(f, "record %llu: attribute at %u has length %u", mft_no, ofs, alen);
-			return false;
-		}
+	/* Every attribute through ngf_attr_next: header, name, value or mapping pairs offset inside the record. */
+	while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
 		if (a->type == AT_REPARSE_POINT)
 			f->r->reparse++;
 		if (f->names_on && a->type == AT_FILE_NAME && !a->non_resident) {
@@ -783,36 +780,26 @@ static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 			 * is marked with it (seen = its number + 1): it counts only if the base's list names that record
 			 * (ngf_names_unlisted, after pass 1).
 			 */
-			u32 vo = le16_to_cpu(a->data.resident.value_offset), vl = le32_to_cpu(a->data.resident.value_length);
+			u32 vl;
+			struct file_name_attr *fn = (struct file_name_attr *)ngf_res_val(a, &vl);
 			u64 base = MREF_LE(m->base_mft_record) ? MREF_LE(m->base_mft_record) : mft_no;
-			if (vo <= alen && vl <= alen - vo && vl >= sizeof(struct file_name_attr) && base < f->nrec) {
-				struct file_name_attr *fn = (struct file_name_attr *)((u8 *)a + vo);
-				if (vl >= sizeof(*fn) + 2u * fn->file_name_length) {
-					u64 p = MREF_LE(fn->parent_directory);
-					u32 n0 = f->nnames;
-					ngf_name_add(f, (u32)base, ngf_fnhash(fn), p < f->nrec ? (u32)p : 0);
-					if (base != mft_no && f->nnames == n0 + 1)
-						f->names[n0].seen = (u32)mft_no + 1;
-				}
+			if (ngf_fn_ok(fn, vl) && base < f->nrec) {
+				u64 p = MREF_LE(fn->parent_directory);
+				u32 n0 = f->nnames;
+				ngf_name_add(f, (u32)base, ngf_fnhash(fn), p < f->nrec ? (u32)p : 0);
+				if (base != mft_no && f->nnames == n0 + 1)
+					f->names[n0].seen = (u32)mft_no + 1;
 			}
 		}
-		if (a->non_resident) {
-			if (alen < 64 || le16_to_cpu(a->data.non_resident.mapping_pairs_offset) >= alen) {
-				ngf_fatal(f, "record %llu: non-resident attribute at %u is truncated", mft_no, ofs);
-				return false;
-			}
+		if (a->non_resident)
 			ngf_runs(f, mft_no, a);
-		} else {
-			u32 vo = le16_to_cpu(a->data.resident.value_offset), vl = le32_to_cpu(a->data.resident.value_length);
-			if (vo > alen || vl > alen - vo) {
-				ngf_fatal(f, "record %llu: resident value at %u overruns its attribute", mft_no, ofs);
-				return false;
-			}
-		}
-		ofs += alen;
 	}
-	ngf_fatal(f, "record %llu: no end marker", mft_no);
-	return false;
+	if (bad) {
+		ngf_fatal(f, "record %llu: attribute at %u is malformed (its length, name, value or mapping pairs lie outside it)",
+			  mft_no, ofs);
+		return false;
+	}
+	return true;
 }
 
 static bool ngf_reach(struct ngf *f, struct index_entry *want, u32 want_ofs);
@@ -868,17 +855,18 @@ static void ngf_nameless_add(struct ngf *f, u64 dir, struct index_entry *ie, u64
 static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 room)
 {
 	u32 ofs = le32_to_cpu(ih->entries_offset), end = le32_to_cpu(ih->index_length);
-	if (end > room || ofs > end) {
+	if (!ngf_ih_ok(ih, room)) {
 		ngf_struct(f, dir, "directory %llu: index header out of bounds", dir);
 		return;
 	}
-	while (ofs + sizeof(struct index_entry_header) <= end) {
-		struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
-		u32 len = le16_to_cpu(ie->length);
+	for (;;) {
+		u32 len;
+		struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
 		u64 t;
 		u16 s;
-		if (len < sizeof(struct index_entry_header) || ofs + len > end) {
-			ngf_struct(f, dir, "directory %llu: index entry at %u has length %u", dir, ofs, len);
+		if (!ie) {
+			ngf_struct(f, dir, "directory %llu: index entry at %u lies outside its block (or its key outside the entry)", dir,
+				   ofs);
 			return;
 		}
 		if (ie->flags & INDEX_ENTRY_END)
@@ -983,7 +971,7 @@ static struct index_header *ngf_child(struct ngf *f, struct index_entry *ie, s64
 	vcn = (s64)le64_to_cpu(*(__le64 *)((u8 *)ie + len - 8));
 	if (vcn < 0)
 		return NULL;
-	bn = ((u64)vcn << dv->vcn_shift) / dv->ibs;
+	bn = ngf_vcn_bn(vcn, dv->vcn_shift, dv->ibs);
 	if (bn >= dv->nblk || !dv->blk[bn])
 		return NULL;
 	*bnp = (s64)bn;
@@ -1006,20 +994,19 @@ static bool ngf_reach(struct ngf *f, struct index_entry *want, u32 want_ofs)
 	for (depth = 0; ih && depth < 32; depth++) {
 		u32 ofs = le32_to_cpu(ih->entries_offset), end = le32_to_cpu(ih->index_length);
 		struct index_header *next = NULL;
-		if (end > room || ofs > end)
+		if (!ngf_ih_ok(ih, room))
 			return false;
-		while (ofs + sizeof(struct index_entry_header) <= end) {
-			struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
-			u32 len = le16_to_cpu(ie->length), kl = le16_to_cpu(ie->key_length);
+		for (;;) {
+			u32 len, kl;
+			struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
 			int c;
-			if (len < sizeof(struct index_entry_header) || ofs + len > end)
+			if (!ie)
 				return false;
+			kl = le16_to_cpu(ie->key_length);
 			if (ie->flags & INDEX_ENTRY_END) {
 				next = ngf_child(f, ie, &node);
 				break;
 			}
-			if (kl > len - sizeof(struct index_entry_header))
-				return false;
 			c = ntfs_collate(f->vol, dv->cr, &want->key, klen, &ie->key, kl);
 			if (c == -EINVAL)
 				return true;	/* cannot judge: taken as reachable */
@@ -1059,27 +1046,26 @@ static void ngf_dir_free(struct ngf_dirv *dv)
 static struct ngf_dirv *ngf_dir_load(struct ngf *f, struct mft_record *m)
 {
 	struct ntfs_volume *vol = f->vol;
-	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset), ibs = 0, blen = 0;
-	struct attr_record *alloc = NULL, *bmp = NULL;
+	u32 used, ofs, ibs = 0, blen = 0;
+	struct attr_record *alloc = NULL, *bmp = NULL, *a;
 	struct ngf_dirv *dv;
 	struct runlist_element *rl;
 	u8 *bits = NULL, *bbuf = NULL;
 	size_t cnt = 0;
 	u64 size, bn;
+	bool bad;
+	if (!ngf_rec_hdr(m, vol->mft_record_size, &used, &ofs))
+		return NULL;
 	dv = kzalloc(sizeof(*dv), GFP_KERNEL);
 	if (!dv)
 		return NULL;
-	while (ofs <= used && used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 alen = le32_to_cpu(a->length);
-		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
-			break;
+	while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
 		if (a->type == AT_ATTRIBUTE_LIST)
 			goto fail;
 		if (a->name_length == 4 && a->type == AT_INDEX_ROOT && !a->non_resident) {
-			struct index_root *ir = (struct index_root *)((u8 *)a + le16_to_cpu(a->data.resident.value_offset));
-			u32 vlen = le32_to_cpu(a->data.resident.value_length);
-			if (vlen < sizeof(*ir) || le16_to_cpu(a->data.resident.value_offset) + vlen > alen)
+			u32 vlen;
+			struct index_root *ir = (struct index_root *)ngf_res_val(a, &vlen);
+			if (vlen < sizeof(*ir))
 				goto fail;
 			dv->root = &ir->index;
 			dv->root_room = vlen - offsetof(struct index_root, index);
@@ -1092,9 +1078,8 @@ static struct ngf_dirv *ngf_dir_load(struct ngf *f, struct mft_record *m)
 		} else if (a->name_length == 4 && a->type == AT_BITMAP) {
 			bmp = a;
 		}
-		ofs += alen;
 	}
-	if (!dv->root || dv->cr != COLLATION_FILE_NAME)
+	if (bad || !dv->root || dv->cr != COLLATION_FILE_NAME)
 		goto fail;
 	if (!alloc)
 		return dv;		/* the root holds the whole index */
@@ -1147,8 +1132,14 @@ static struct ngf_dirv *ngf_dir_load(struct ngf *f, struct mft_record *m)
 			kvfree(rl);
 			goto fail;
 		}
-		if (!ntfs_is_indx_record(((struct index_block *)b)->magic) || post_read_mst_fixup((struct ntfs_record *)b, ibs)) {
-			kvfree(b);	/* a lost block: reported by ngf_dir; it holds no names */
+		/*
+		 * Held only when its header lies inside the block (ngf_ib_ok after the fixups): every reader of a held block (the
+		 * walk, the half-split matcher, ngf_reach) then reads entries inside it.  Anything else is not held: a lost block,
+		 * reported by ngf_dir; it holds no names.
+		 */
+		if (!ntfs_is_indx_record(((struct index_block *)b)->magic) || post_read_mst_fixup((struct ntfs_record *)b, ibs) ||
+		    !ngf_ib_ok((struct index_block *)b, ibs)) {
+			kvfree(b);
 			continue;
 		}
 		dv->blk[bn] = b;
@@ -1203,15 +1194,16 @@ static int ngf_rd_block(struct ngf *f, struct ngf_rd *rd, u64 bn, u8 *buf)
 			return 1;
 		if (rd->dv->blk[bn]) {
 			memcpy(buf, rd->dv->blk[bn], rd->ibs);
-			return 0;
+			/* Fixups applied when it was loaded; its header is checked again here as on every other path. */
+			return ngf_ib_ok(ib, rd->ibs) ? 0 : 1;
 		}
 		/* Not loaded: its bit is clear (or it is a lost block): read from the device (an unmarked block). */
 		if (!rd->dv->rl || ngf_read_rl(f, rd->dv->rl, (u64)pos, buf, rd->ibs))
 			return 1;
 	} else if (rd->rl ? ngf_read_rl(f, rd->rl, (u64)pos, buf, rd->ibs) : ntfs_inode_attr_pread(rd->ia, pos, rd->ibs, buf) != rd->ibs)
 		return -EIO;
-	if (!ntfs_is_indx_record(ib->magic) || post_read_mst_fixup((struct ntfs_record *)ib, rd->ibs) ||
-	    le32_to_cpu(ib->index.index_length) > rd->ibs - offsetof(struct index_block, index))
+	/* Every source: INDX magic, fixups, and a header whose entries lie inside the block (ngf_ib_ok). */
+	if (!ntfs_is_indx_record(ib->magic) || post_read_mst_fixup((struct ntfs_record *)ib, rd->ibs) || !ngf_ib_ok(ib, rd->ibs))
 		return 1;
 	return 0;
 }
@@ -1270,12 +1262,12 @@ static bool ngf_ow_half_split(struct ngf *f, struct ngf_rd *rd, u64 dir, struct 
 	u64 xbn;
 	bool same = false;
 	s64 mvcn;
-	while (ofs + sizeof(struct index_entry_header) <= end) {
-		struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
-		u32 len = le16_to_cpu(ie->length);
-		if (len < sizeof(struct index_entry_header) || ofs + len > end || (ie->flags & INDEX_ENTRY_END))
+	for (;;) {
+		u32 len;
+		struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
+		if (!ie || (ie->flags & INDEX_ENTRY_END))
 			return false;
-		if (le16_to_cpu(ie->key_length) <= len - sizeof(struct index_entry_header) && ngf_kcmp(f, rd->cr, ie, hi) >= 0) {
+		if (ngf_kcmp(f, rd->cr, ie, hi) >= 0) {
 			/* The separator copy: the parent's separator itself (equal key, the same record). */
 			if (ngf_kcmp(f, rd->cr, ie, hi) || ie->data.dir.indexed_file != hi->data.dir.indexed_file)
 				return false;
@@ -1286,7 +1278,7 @@ static bool ngf_ow_half_split(struct ngf *f, struct ngf_rd *rd, u64 dir, struct 
 		ofs += len;
 	}
 	mvcn = m ? ngf_ie_vcn(m, le16_to_cpu(m->length)) : -1;
-	xbn = sib_vcn < 0 ? ~0ULL : ((u64)sib_vcn << rd->vbits) / rd->ibs;
+	xbn = ngf_vcn_bn(sib_vcn, rd->vbits, rd->ibs);
 	if (mvcn < 0 || !ngf_rd_inuse(rd, xbn))
 		return false;
 	xb = kvmalloc(rd->ibs, GFP_KERNEL);
@@ -1294,16 +1286,16 @@ static bool ngf_ow_half_split(struct ngf *f, struct ngf_rd *rd, u64 dir, struct 
 		return false;
 	if (ngf_rd_block(f, rd, xbn, xb))
 		goto out;
+	/* ngf_rd_block returned 0: the sibling's header lies inside its block (ngf_ib_ok), whatever the source. */
 	xh = &((struct index_block *)xb)->index;
 	xo = le32_to_cpu(xh->entries_offset);
 	xend = le32_to_cpu(xh->index_length);
 	ofs = mofs + le16_to_cpu(m->length);
 	/* The entries after the separator and the new node's entries, one by one, end entries included. */
-	while (ofs + sizeof(struct index_entry_header) <= end && xo + sizeof(struct index_entry_header) <= xend) {
-		struct index_entry *a = (struct index_entry *)((u8 *)ih + ofs), *b = (struct index_entry *)((u8 *)xh + xo);
-		u32 al = le16_to_cpu(a->length), bl = le16_to_cpu(b->length);
-		if (al < sizeof(struct index_entry_header) + 8 || bl < sizeof(struct index_entry_header) + 8 || ofs + al > end ||
-		    xo + bl > xend || !(a->flags & INDEX_ENTRY_NODE) || !(b->flags & INDEX_ENTRY_NODE) ||
+	for (;;) {
+		u32 al, bl;
+		struct index_entry *a = ngf_ie_at(ih, ofs, end, &al), *b = ngf_ie_at(xh, xo, xend, &bl);
+		if (!a || !b || !(a->flags & INDEX_ENTRY_NODE) || !(b->flags & INDEX_ENTRY_NODE) ||
 		    ngf_ie_vcn(a, al) != ngf_ie_vcn(b, bl))
 			break;
 		/*
@@ -1358,20 +1350,19 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 	bool trim = false, mx_in = false, good;
 	if (depth > 32)
 		return false;
-	if (end > room || ofs > end)
+	if (!ngf_ih_ok(ih, room))
 		return true;		/* reported by the walk of the entries */
 	if (node >= 0 && hi && sib_vcn >= 0 && !f->trim_cur && (ih->flags & INDEX_NODE))
 		trim = ngf_ow_half_split(f, rd, dir, ih, node, hi, sib_vcn);
-	while (ofs + sizeof(struct index_entry_header) <= end) {
-		struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
-		u32 len = le16_to_cpu(ie->length), kl = le16_to_cpu(ie->key_length);
+	for (;;) {
+		u32 len;
+		struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
 		const struct index_entry *clo, *chi;
-		bool last = !!(ie->flags & INDEX_ENTRY_END), moved = trim && ofs == f->trim_ofs;
+		bool last, moved = trim && ofs == f->trim_ofs;
 		s64 nsib = -1;
-		if (len < sizeof(struct index_entry_header) || ofs + len > end)
-			return true;
-		if (!last && kl > len - sizeof(struct index_entry_header))
-			return true;
+		if (!ie)
+			return true;	/* reported by the walk of the entries */
+		last = !!(ie->flags & INDEX_ENTRY_END);
 		if (moved)
 			last = true;	/* the trimmed node: the separator's subtree becomes the end entry's, the rest is gone */
 		/*
@@ -1392,10 +1383,10 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 				mx = ie;
 				mx_in = good;
 			}
-			if (ofs + len + sizeof(struct index_entry_header) <= end) {
-				struct index_entry *nx = (struct index_entry *)((u8 *)ie + len);
-				u32 nl = le16_to_cpu(nx->length);
-				if (nl >= sizeof(struct index_entry_header) && ofs + len + nl <= end)
+			{
+				u32 nl;
+				struct index_entry *nx = ngf_ie_at(ih, ofs + len, end, &nl);
+				if (nx)
 					nsib = ngf_ie_vcn(nx, nl);
 			}
 		} else {
@@ -1408,7 +1399,7 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 		if ((ie->flags & INDEX_ENTRY_NODE) && len >= sizeof(struct index_entry_header) + 8 &&
 		    (good || !clo || !chi || (last && clo == mx && mx_in) || ngf_kcmp(f, rd->cr, clo, chi) < 0)) {
 			s64 vcn = ngf_ie_vcn(ie, len);
-			u64 bn = vcn < 0 ? ~0ULL : ((u64)vcn << rd->vbits) / rd->ibs;
+			u64 bn = ngf_vcn_bn(vcn, rd->vbits, rd->ibs);
 			bool inuse = ngf_rd_inuse(rd, bn);
 			/* At or past the end of the allocation: no block there (the record that extended it was lost). */
 			if (node >= 0 && vcn >= 0 && bn >= rd->nblk && (rd->bits || rd->dv))
@@ -1452,10 +1443,7 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 				if (inuse || !e) {
 					struct index_header *ch = &((struct index_block *)buf)->index;
 					sbit(f->ow_rb, bn);
-					if (!e && !(ch->flags & INDEX_NODE) &&
-					    le32_to_cpu(ch->entries_offset) + sizeof(struct index_entry_header) <= le32_to_cpu(ch->index_length) &&
-					    le32_to_cpu(ch->index_length) <= rd->ibs - offsetof(struct index_block, index) &&
-					    (((struct index_entry *)((u8 *)ch + le32_to_cpu(ch->entries_offset)))->flags & INDEX_ENTRY_END))
+					if (!e && ngf_leaf_noentry(ch, rd->ibs))
 						ngf_empty_leaf(f, dir, node, bn);
 					if (!e && !ngf_ow_node(f, rd, dir, &((struct index_block *)buf)->index,
 							       rd->ibs - offsetof(struct index_block, index), (s64)bn, clo, chi, nsib,
@@ -1473,7 +1461,7 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 			 * listing early (the end entry after a copy of the parent's separator, its range empty).  Reported and cut.
 			 */
 			s64 vcn = ngf_ie_vcn(ie, len);
-			u64 bn = vcn < 0 ? ~0ULL : ((u64)vcn << rd->vbits) / rd->ibs;
+			u64 bn = ngf_vcn_bn(vcn, rd->vbits, rd->ibs);
 			u8 *buf;
 			if (ngf_rd_inuse(rd, bn)) {
 				if (!f->ow_buf[depth + 1])
@@ -1483,10 +1471,7 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 					return false;
 				if (!ngf_rd_block(f, rd, bn, buf)) {
 					struct index_header *ch = &((struct index_block *)buf)->index;
-					if (!(ch->flags & INDEX_NODE) &&
-					    le32_to_cpu(ch->entries_offset) + sizeof(struct index_entry_header) <= le32_to_cpu(ch->index_length) &&
-					    le32_to_cpu(ch->index_length) <= rd->ibs - offsetof(struct index_block, index) &&
-					    (((struct index_entry *)((u8 *)ch + le32_to_cpu(ch->entries_offset)))->flags & INDEX_ENTRY_END))
+					if (ngf_leaf_noentry(ch, rd->ibs))
 						ngf_empty_leaf(f, dir, node, bn);
 				}
 			}
@@ -1584,26 +1569,25 @@ static bool ngf_ow_reach(struct ngf *f, u32 ofs)
 static void ngf_ow_raw(struct ngf *f, u64 dir, struct mft_record *m)
 {
 	struct ntfs_volume *vol = f->vol;
-	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset), blen = 0, rroom = 0;
-	struct attr_record *alloc = NULL, *bmp = NULL;
+	u32 used, ofs, blen = 0, rroom = 0;
+	struct attr_record *alloc = NULL, *bmp = NULL, *a;
 	struct index_header *rih = NULL;
 	struct ngf_rd rd = { 0 };
 	struct runlist_element *rl = NULL;
 	u8 *bbuf = NULL;
 	size_t cnt = 0;
-	while (ofs <= used && used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 alen = le32_to_cpu(a->length);
-		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
-			break;
+	bool bad;
+	if (!ngf_rec_hdr(m, vol->mft_record_size, &used, &ofs))
+		return;
+	while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
 		if (a->type == AT_ATTRIBUTE_LIST) {
 			f->ow_deferred = true;	/* walked by ngf_dir_core */
 			return;
 		}
 		if (a->name_length == 4 && a->type == AT_INDEX_ROOT && !a->non_resident) {
-			struct index_root *ir = (struct index_root *)((u8 *)a + le16_to_cpu(a->data.resident.value_offset));
-			u32 vlen = le32_to_cpu(a->data.resident.value_length);
-			if (vlen < sizeof(*ir) || le16_to_cpu(a->data.resident.value_offset) + vlen > alen)
+			u32 vlen;
+			struct index_root *ir = (struct index_root *)ngf_res_val(a, &vlen);
+			if (vlen < sizeof(*ir))
 				return;
 			rih = &ir->index;
 			rroom = vlen - offsetof(struct index_root, index);
@@ -1616,14 +1600,15 @@ static void ngf_ow_raw(struct ngf *f, u64 dir, struct mft_record *m)
 		} else if (a->name_length == 4 && a->type == AT_BITMAP) {
 			bmp = a;
 		}
-		ofs += alen;
 	}
-	if (!rih)
+	if (bad || !rih)
 		return;
 	if (alloc) {
 		u64 size = le64_to_cpu(alloc->data.non_resident.data_size);
+		/* Sizes from disk capped by the volume: the walk's per-block bitmaps are sized from it. */
 		if (!bmp || rd.ibs < 512 || rd.ibs > 65536 || (rd.ibs & (rd.ibs - 1)) ||
 		    size > le64_to_cpu(alloc->data.non_resident.allocated_size) ||
+		    size > ((u64)vol->nr_clusters << vol->cluster_size_bits) ||
 		    le64_to_cpu(alloc->data.non_resident.highest_vcn) + 1 <
 		    (s64)(le64_to_cpu(alloc->data.non_resident.allocated_size) >> vol->cluster_size_bits))
 			return;
@@ -1704,8 +1689,11 @@ static void ngf_dir_core(struct ngf *f, u64 dir)
 	mutex_lock(&dni->mrec_lock);
 	ctx = ntfs_attr_get_search_ctx(dni, NULL);
 	if (ctx && !ntfs_attr_lookup(AT_INDEX_ROOT, I30, 4, CASE_SENSITIVE, 0, NULL, 0, ctx) && !ctx->attr->non_resident) {
+		u32 alen = le32_to_cpu(ctx->attr->length), vo = le16_to_cpu(ctx->attr->data.resident.value_offset);
 		rlen = le32_to_cpu(ctx->attr->data.resident.value_length);
-		root = rlen >= sizeof(struct index_root) ? kmalloc(rlen, GFP_KERNEL) : NULL;
+		/* The value inside its attribute (subtraction form), and no more than a record holds. */
+		root = rlen >= sizeof(struct index_root) && vo <= alen && rlen <= alen - vo && alen <= vol->mft_record_size ?
+		       kmalloc(rlen, GFP_KERNEL) : NULL;
 		if (root)
 			memcpy(root, (u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset), rlen);
 	}
@@ -1814,27 +1802,23 @@ out:
 static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 {
 	struct ntfs_volume *vol = f->vol;
-	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
+	u32 used, ofs;
 	u32 ibs = 0, blen = 0;
 	int rerr;
-	struct attr_record *alloc = NULL, *bmp = NULL;
+	struct attr_record *alloc = NULL, *bmp = NULL, *a;
 	u8 *bits = NULL;
-	bool alist = false;
-	/* Pass 1 validated this record; the length test only keeps a bug elsewhere from looping. */
-	while (ofs <= used && used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 alen = le32_to_cpu(a->length);
-		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
-			break;
+	bool alist = false, bad;
+	/* Pass 1 validated this record (f->ok); walked again through the accessors all the same. */
+	if (!ngf_rec_hdr(m, vol->mft_record_size, &used, &ofs))
+		return;
+	while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
 		if (a->type == AT_ATTRIBUTE_LIST)
 			alist = true;	/* sorts before every index attribute: known before any of them is met */
-		if (alist) {
-			ofs += alen;
+		if (alist)
 			continue;
-		}
 		if (a->name_length == 4 && a->type == AT_INDEX_ROOT && !a->non_resident) {
-			struct index_root *ir = (struct index_root *)((u8 *)a + le16_to_cpu(a->data.resident.value_offset));
-			u32 vlen = le32_to_cpu(a->data.resident.value_length);
+			u32 vlen;
+			struct index_root *ir = (struct index_root *)ngf_res_val(a, &vlen);
 			if (vlen < sizeof(*ir)) {
 				ngf_struct(f, dir, "directory %llu: $INDEX_ROOT too small", dir);
 				return;
@@ -1848,8 +1832,9 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		} else if (a->name_length == 4 && a->type == AT_BITMAP) {
 			bmp = a;
 		}
-		ofs += alen;
 	}
+	if (bad)
+		return;		/* pass 1 reported it; never parsed further */
 	if (alist) {
 		/*
 		 * With an attribute list the index root, the allocation or its bitmap may live in an extension record: the
@@ -2051,11 +2036,12 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, int round)
 	mutex_lock(&ni->mrec_lock);
 	ctx = ntfs_attr_get_search_ctx(ni, NULL);
 	while (ctx && !ntfs_attr_lookup(AT_FILE_NAME, NULL, 0, 0, 0, NULL, 0, ctx)) {
-		struct file_name_attr *fn = (struct file_name_attr *)((u8 *)ctx->attr +
-						le16_to_cpu(ctx->attr->data.resident.value_offset));
-		u32 l = sizeof(*fn) + 2u * fn->file_name_length;
-		if (ctx->attr->non_resident || l > le32_to_cpu(ctx->attr->data.resident.value_length) ||
-		    MREF_LE(fn->parent_directory) != d->dir || ngf_fnhash(fn) != d->h)
+		u32 vl, l;
+		struct file_name_attr *fn = (struct file_name_attr *)ngf_ctx_val(ctx->attr, vol->mft_record_size, &vl);
+		if (!fn || !ngf_fn_ok(fn, vl))
+			continue;
+		l = sizeof(*fn) + 2u * fn->file_name_length;
+		if (MREF_LE(fn->parent_directory) != d->dir || ngf_fnhash(fn) != d->h)
 			continue;
 		key = kmalloc(l, GFP_KERNEL);
 		if (key) {
@@ -2159,23 +2145,24 @@ static int ngf_pred_find(struct inode *ia, const u8 *bits, s64 bsize, s64 size, 
 	struct index_block *lb = (struct index_block *)lbuf;
 	int depth;
 	for (depth = 0; depth < 32 && cvcn >= 0; depth++) {
-		s64 cpos = cvcn << vbits;
-		u64 cbn = (u64)(cpos / ibs);
+		s64 cpos;
+		u64 cbn;
 		struct index_header *ih = &lb->index;
 		u32 ofs, end, last = 0;
 		bool have = false;
-		if (cpos % ibs || cpos + ibs > size || cbn >= (u64)bsize * 8 || !tbit(bits, cbn) ||
+		if (!ngf_vcn_pos(cvcn, vbits, ibs, size, &cpos))
+			return 0;
+		cbn = (u64)(cpos / ibs);
+		if (cbn >= (u64)bsize * 8 || !tbit(bits, cbn) ||
 		    ntfs_inode_attr_pread(ia, cpos, ibs, lbuf) != ibs || !ntfs_is_indx_record(lb->magic) ||
-		    post_read_mst_fixup((struct ntfs_record *)lb, ibs))
+		    post_read_mst_fixup((struct ntfs_record *)lb, ibs) || !ngf_ib_ok(lb, ibs))
 			return 0;
 		ofs = le32_to_cpu(ih->entries_offset);
 		end = le32_to_cpu(ih->index_length);
-		if (end > ibs - offsetof(struct index_block, index) || ofs > end)
-			return 0;
-		while (ofs + sizeof(struct index_entry_header) <= end) {
-			struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
-			u32 len = le16_to_cpu(ie->length);
-			if (len < sizeof(struct index_entry_header) || ofs + len > end)
+		for (;;) {
+			u32 len;
+			struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
+			if (!ie)
 				return 0;
 			if (ie->flags & INDEX_ENTRY_END) {
 				if (!(ih->flags & INDEX_NODE)) {
@@ -2195,8 +2182,6 @@ static int ngf_pred_find(struct inode *ia, const u8 *bits, s64 bsize, s64 size, 
 			have = true;
 			ofs += len;
 		}
-		if (ofs + sizeof(struct index_entry_header) > end)
-			return 0;
 	}
 	return 0;
 }
@@ -2212,19 +2197,19 @@ static int ngf_subtree_empty(struct inode *ia, const u8 *bits, s64 bsize, s64 si
 	struct index_block *b = (struct index_block *)buf;
 	int n;
 	for (n = 0; n < 32 && cvcn >= 0; n++) {
-		s64 cpos = cvcn << vbits;
-		u64 cbn = (u64)(cpos / ibs);
+		s64 cpos;
+		u64 cbn;
 		struct index_entry *ie;
 		u32 len;
-		if (cpos % ibs || cpos + ibs > size || cbn >= (u64)bsize * 8 || !tbit(bits, cbn) ||
-		    ntfs_inode_attr_pread(ia, cpos, ibs, buf) != ibs || !ntfs_is_indx_record(b->magic) ||
-		    post_read_mst_fixup((struct ntfs_record *)b, ibs) ||
-		    le32_to_cpu(b->index.entries_offset) + sizeof(struct index_entry_header) > le32_to_cpu(b->index.index_length) ||
-		    le32_to_cpu(b->index.index_length) > ibs - offsetof(struct index_block, index))
+		if (!ngf_vcn_pos(cvcn, vbits, ibs, size, &cpos))
 			return 0;
-		ie = (struct index_entry *)((u8 *)&b->index + le32_to_cpu(b->index.entries_offset));
-		len = le16_to_cpu(ie->length);
-		if (!(ie->flags & INDEX_ENTRY_END))
+		cbn = (u64)(cpos / ibs);
+		if (cbn >= (u64)bsize * 8 || !tbit(bits, cbn) ||
+		    ntfs_inode_attr_pread(ia, cpos, ibs, buf) != ibs || !ntfs_is_indx_record(b->magic) ||
+		    post_read_mst_fixup((struct ntfs_record *)b, ibs) || !ngf_ib_ok(b, ibs))
+			return 0;
+		ie = ngf_ie_at(&b->index, le32_to_cpu(b->index.entries_offset), le32_to_cpu(b->index.index_length), &len);
+		if (!ie || !(ie->flags & INDEX_ENTRY_END))
 			return 0;
 		bns[n] = cbn;
 		if (!(b->index.flags & INDEX_NODE))
@@ -2302,20 +2287,19 @@ static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 
 		if ((u64)(pos / ibs) >= (u64)bsize * 8 || !tbit(bits, (u64)(pos / ibs)))
 			continue;
 		if (ntfs_inode_attr_pread(ia, pos, ibs, buf) != ibs || !ntfs_is_indx_record(ib->magic) ||
-		    post_read_mst_fixup((struct ntfs_record *)ib, ibs) || !(ih->flags & INDEX_NODE))
+		    post_read_mst_fixup((struct ntfs_record *)ib, ibs) || !ngf_ib_ok(ib, ibs) || !(ih->flags & INDEX_NODE))
 			continue;
 		ofs = le32_to_cpu(ih->entries_offset);
 		end = le32_to_cpu(ih->index_length);
-		if (end > ibs - offsetof(struct index_block, index) || ofs > end)
-			continue;
-		while (ofs + sizeof(struct index_entry_header) <= end) {
-			struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
-			u32 len = le16_to_cpu(ie->length), kl = le16_to_cpu(ie->key_length);
+		for (;;) {
+			u32 len, kl;
+			struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
 			s64 cvcn;
 			u64 bns[32];
 			int nb;
-			if (len < sizeof(struct index_entry_header) + 8 || ofs + len > end || (ie->flags & INDEX_ENTRY_END))
+			if (!ie || len < sizeof(struct index_entry_header) + 8 || (ie->flags & INDEX_ENTRY_END))
 				break;
+			kl = le16_to_cpu(ie->key_length);
 			if (!(ie->flags & INDEX_ENTRY_NODE) || ie->data.dir.indexed_file != mref ||
 			    ((s64)le64_to_cpu(ib->index_block_vcn) == skip_vcn && ofs == skip_ofs) ||
 			    kl < sizeof(struct file_name_attr) || kl > len - sizeof(struct index_entry_header) - 8 ||
@@ -2339,8 +2323,13 @@ static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 
 				u8 ne[1024];
 				if (!pred_ok)
 					break;
+				/*
+				 * The node grows by the predecessor's length: bounded by the block's real room (never by the
+				 * allocated_size on the medium alone, which a damaged block can claim larger than the block).
+				 */
+				u32 room = min_t(u32, ibs - offsetof(struct index_block, index), le32_to_cpu(ih->allocated_size));
 				if (!ngf_pred_find(ia, bits, bsize, size, ibs, vbits, cvcn, cbuf, &lpos, &pofs, &plen) || lpos == pos ||
-				    plen + 8 > sizeof(ne) || end - len + plen + 8 > le32_to_cpu(ih->allocated_size))
+				    plen > sizeof(ne) - 8 || !ngf_ih_grow_ok(room, end, len, plen + 8))
 					break;
 				nlen = ngf_pred_entry(ne, (struct index_entry *)((u8 *)&((struct index_block *)cbuf)->index + pofs),
 						      plen, cvcn);
@@ -2414,18 +2403,24 @@ static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 
 		ctx = ntfs_attr_get_search_ctx(dni, NULL);
 		if (!ctx || ntfs_attr_lookup(AT_INDEX_ROOT, I30, 4, CASE_SENSITIVE, 0, NULL, 0, ctx) || ctx->attr->non_resident)
 			break;
-		ir = (struct index_root *)((u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset));
 		vlen = le32_to_cpu(ctx->attr->data.resident.value_length);
+		/* The value inside its attribute (subtraction form), the attribute inside a record. */
+		if (le32_to_cpu(ctx->attr->length) > dni->vol->mft_record_size ||
+		    le16_to_cpu(ctx->attr->data.resident.value_offset) > le32_to_cpu(ctx->attr->length) ||
+		    vlen > le32_to_cpu(ctx->attr->length) - le16_to_cpu(ctx->attr->data.resident.value_offset))
+			break;
+		ir = (struct index_root *)((u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset));
 		ih = &ir->index;
 		ofs = le32_to_cpu(ih->entries_offset);
 		end = le32_to_cpu(ih->index_length);
-		if (vlen < sizeof(*ir) || end > vlen - offsetof(struct index_root, index) || ofs > end)
+		if (vlen < sizeof(*ir) || !ngf_ih_ok(ih, vlen - offsetof(struct index_root, index)))
 			break;
-		while (ofs + sizeof(struct index_entry_header) <= end) {
-			struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
-			u32 len = le16_to_cpu(ie->length), kl = le16_to_cpu(ie->key_length), nsize;
-			if (len < sizeof(struct index_entry_header) + 8 || ofs + len > end || (ie->flags & INDEX_ENTRY_END))
+		for (;;) {
+			u32 len, kl, nsize;
+			struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
+			if (!ie || len < sizeof(struct index_entry_header) + 8 || (ie->flags & INDEX_ENTRY_END))
 				break;
+			kl = le16_to_cpu(ie->key_length);
 			if (!(ie->flags & INDEX_ENTRY_NODE) || ie->data.dir.indexed_file != mref || (s64)ofs == skip_ofs ||
 			    kl < sizeof(struct file_name_attr) || kl > len - sizeof(struct index_entry_header) - 8 ||
 			    kl < sizeof(struct file_name_attr) + 2u * ie->key.file_name.file_name_length ||
@@ -2538,17 +2533,16 @@ static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mre
 		if ((u64)(pos / ibs) >= (u64)bsize * 8 || !tbit(bits, (u64)(pos / ibs)))
 			continue;
 		if (ntfs_inode_attr_pread(ia, pos, ibs, buf) != ibs || !ntfs_is_indx_record(ib->magic) ||
-		    post_read_mst_fixup((struct ntfs_record *)ib, ibs))
+		    post_read_mst_fixup((struct ntfs_record *)ib, ibs) || !ngf_ib_ok(ib, ibs))
 			continue;
 		ofs = le32_to_cpu(ih->entries_offset);
 		end = le32_to_cpu(ih->index_length);
-		if (end > ibs - offsetof(struct index_block, index) || ofs > end)
-			continue;
-		while (ofs + sizeof(struct index_entry_header) <= end) {
-			struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
-			u32 len = le16_to_cpu(ie->length), kl = le16_to_cpu(ie->key_length);
-			if (len < sizeof(struct index_entry_header) || ofs + len > end || (ie->flags & INDEX_ENTRY_END))
+		for (;;) {
+			u32 len, kl;
+			struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
+			if (!ie || (ie->flags & INDEX_ENTRY_END))
 				break;
+			kl = le16_to_cpu(ie->key_length);
 			if (!(ie->flags & INDEX_ENTRY_NODE) && ie->data.dir.indexed_file == mref &&
 			    !((s64)le64_to_cpu(ib->index_block_vcn) == skip && ofs == skip_ofs) &&
 			    kl >= sizeof(struct file_name_attr) && kl <= len - sizeof(struct index_entry_header) &&
@@ -2752,23 +2746,20 @@ static void ngf_trim_node(struct ngf *f, struct ngf_trim *t)
 	buf = kvmalloc(ibs, GFP_KERNEL);
 	ib = (struct index_block *)buf;
 	if (!buf || ntfs_inode_attr_pread(ia, (s64)(t->bn * ibs), ibs, buf) != ibs || !ntfs_is_indx_record(ib->magic) ||
-	    post_read_mst_fixup((struct ntfs_record *)ib, ibs))
+	    post_read_mst_fixup((struct ntfs_record *)ib, ibs) || !ngf_ib_ok(ib, ibs))
 		goto out;
 	ih = &ib->index;
 	end = le32_to_cpu(ih->index_length);
-	if (end > ibs - offsetof(struct index_block, index) || t->ofs < le32_to_cpu(ih->entries_offset) ||
-	    t->ofs + sizeof(struct index_entry_header) > end)
-		goto out;
-	ie = (struct index_entry *)((u8 *)ih + t->ofs);
-	len = le16_to_cpu(ie->length);
-	if (t->ofs + len > end || (ie->flags & INDEX_ENTRY_END) || ngf_ie_vcn(ie, len) != t->cvcn)
+	/* The entry at t->ofs, found by walking from the first entry (an entry boundary, not just an offset inside). */
+	for (ofs = le32_to_cpu(ih->entries_offset); ofs < t->ofs; ofs += len)
+		if (!(ie = ngf_ie_at(ih, ofs, end, &len)) || (ie->flags & INDEX_ENTRY_END))
+			goto out;
+	ie = ngf_ie_at(ih, t->ofs, end, &len);
+	if (ofs != t->ofs || !ie || (ie->flags & INDEX_ENTRY_END) || ngf_ie_vcn(ie, len) != t->cvcn)
 		goto out;
 	/* The end entry after it. */
-	for (ofs = t->ofs, e = ie; ; ofs += elen, e = (struct index_entry *)((u8 *)ih + ofs)) {
-		if (ofs + sizeof(struct index_entry_header) > end)
-			goto out;
-		elen = le16_to_cpu(e->length);
-		if (elen < sizeof(struct index_entry_header) || ofs + elen > end)
+	for (ofs = t->ofs; ; ofs += elen) {
+		if (!(e = ngf_ie_at(ih, ofs, end, &elen)))
 			goto out;
 		if (e->flags & INDEX_ENTRY_END)
 			break;
@@ -2835,18 +2826,16 @@ static bool ngf_readd_keep(struct ngf_stale **ra, unsigned int *nra, u64 dir, co
 static bool ngf_leaf_empty(struct inode *ia, const u8 *bits, s64 bsize, s64 size, u32 ibs, u8 vbits, s64 vcn, u8 *cbuf, u64 *bnp)
 {
 	struct index_header *h = &((struct index_block *)cbuf)->index;
-	s64 pos = vcn << vbits;
+	s64 pos;
 	u64 bn;
-	if (vcn < 0 || pos % ibs || pos + (s64)ibs > size)
+	if (!ngf_vcn_pos(vcn, vbits, ibs, size, &pos))
 		return false;
 	bn = (u64)(pos / ibs);
 	if (bn >= (u64)bsize * 8 || !tbit(bits, bn) || ntfs_inode_attr_pread(ia, pos, ibs, cbuf) != ibs ||
-	    !ntfs_is_indx_record(((struct index_block *)cbuf)->magic) || post_read_mst_fixup((struct ntfs_record *)cbuf, ibs) ||
-	    (h->flags & INDEX_NODE) || le32_to_cpu(h->index_length) > ibs - offsetof(struct index_block, index) ||
-	    le32_to_cpu(h->entries_offset) + sizeof(struct index_entry_header) > le32_to_cpu(h->index_length))
+	    !ntfs_is_indx_record(((struct index_block *)cbuf)->magic) || post_read_mst_fixup((struct ntfs_record *)cbuf, ibs))
 		return false;
 	*bnp = bn;
-	return !!(((struct index_entry *)((u8 *)h + le32_to_cpu(h->entries_offset)))->flags & INDEX_ENTRY_END);
+	return ngf_leaf_noentry(h, ibs);
 }
 
 /*
@@ -2906,7 +2895,10 @@ static void ngf_cut_node(struct ngf *f, u64 dir, u64 node, struct ngf_stale **ra
 		if (!ctx || ntfs_attr_lookup(AT_INDEX_ROOT, I30, 4, CASE_SENSITIVE, 0, NULL, 0, ctx) || ctx->attr->non_resident)
 			goto out;
 		vlen = le32_to_cpu(ctx->attr->data.resident.value_length);
-		if (vlen < sizeof(struct index_root) || vlen > 65536)
+		/* The value inside its attribute (subtraction form), the attribute inside a record. */
+		if (vlen < sizeof(struct index_root) || le32_to_cpu(ctx->attr->length) > f->vol->mft_record_size ||
+		    le16_to_cpu(ctx->attr->data.resident.value_offset) > le32_to_cpu(ctx->attr->length) ||
+		    vlen > le32_to_cpu(ctx->attr->length) - le16_to_cpu(ctx->attr->data.resident.value_offset))
 			goto out;
 		memcpy(buf, (u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset), vlen);
 		ntfs_attr_put_search_ctx(ctx);
@@ -2927,18 +2919,19 @@ static void ngf_cut_node(struct ngf *f, u64 dir, u64 node, struct ngf_stale **ra
 	}
 	ofs = le32_to_cpu(ih->entries_offset);
 	end = le32_to_cpu(ih->index_length);
-	if (!(ih->flags & INDEX_NODE) || end > room || ofs > end)
+	if (!(ih->flags & INDEX_NODE) || !ngf_ih_ok(ih, room))
 		goto out;
 	o = ofs;
-	while (ofs + sizeof(struct index_entry_header) <= end) {
-		struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
-		u32 len = le16_to_cpu(ie->length);
+	for (;;) {
+		u32 len;
+		struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
 		s64 vcn;
 		bool outside;
-		if (len < sizeof(struct index_entry_header) + 8 || ofs + len > end || !(ie->flags & INDEX_ENTRY_NODE))
+		if (!ie || !(ie->flags & INDEX_ENTRY_NODE))
 			goto out;
 		vcn = ngf_ie_vcn(ie, len);
-		outside = vcn >= 0 && (vcn << vbits) + (s64)ibs > size;
+		/* Its block reaches past the end of the allocation (no shift of the on-disk VCN that can overflow). */
+		outside = vcn >= 0 && (size < (s64)ibs || vcn > ((size - (s64)ibs) >> vbits));
 		if (outside) {
 			nout++;
 		} else if (ngf_leaf_empty(ia, bits, bsize, size, ibs, vbits, vcn, cbuf, &cbn)) {
@@ -3011,8 +3004,9 @@ static void ngf_cut_node(struct ngf *f, u64 dir, u64 node, struct ngf_stale **ra
 		oh->allocated_size = oh->index_length;
 		done = -EIO;
 		ctx = ntfs_attr_get_search_ctx(ni, NULL);
+		u32 cvl;
 		if (ctx && !ntfs_attr_lookup(AT_INDEX_ROOT, I30, 4, CASE_SENSITIVE, 0, NULL, 0, ctx) && !ctx->attr->non_resident &&
-		    le32_to_cpu(ctx->attr->data.resident.value_length) == vlen &&
+		    ngf_ctx_val(ctx->attr, f->vol->mft_record_size, &cvl) && cvl == vlen &&
 		    !memcmp((u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset), buf, vlen) &&
 		    !ntfs_resident_attr_value_resize(ctx->mrec, ctx->attr, nsize)) {
 			memcpy((u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset), out, nsize);
@@ -3111,7 +3105,9 @@ static bool ngf_grow(void **p, unsigned int *max, unsigned int n, size_t size, u
 /* Pass 1: an extension record (its base) or a base record with an attribute list, for ngf_alists. */
 static void ngf_alist_note(struct ngf *f, u64 no, struct mft_record *m)
 {
-	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
+	u32 used, ofs;
+	struct attr_record *a;
+	bool bad;
 	if (MREF_LE(m->base_mft_record)) {
 		if (!ngf_grow((void **)&f->ext, &f->maxext, f->next, sizeof(*f->ext), 1u << 22)) {
 			f->al_lost = true;
@@ -3123,11 +3119,9 @@ static void ngf_alist_note(struct ngf *f, u64 no, struct mft_record *m)
 		f->ext[f->next++].no = no;
 		return;
 	}
-	while (ofs <= used && used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 alen = le32_to_cpu(a->length);
-		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
-			return;
+	if (!ngf_rec_hdr(m, f->vol->mft_record_size, &used, &ofs))
+		return;
+	while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
 		if (a->type == AT_ATTRIBUTE_LIST) {
 			if (!ngf_grow((void **)&f->alb, &f->maxalb, f->nalb, sizeof(*f->alb), 1u << 22)) {
 				f->al_lost = true;
@@ -3136,7 +3130,6 @@ static void ngf_alist_note(struct ngf *f, u64 no, struct mft_record *m)
 			f->alb[f->nalb++] = no;
 			return;
 		}
-		ofs += alen;
 	}
 }
 
@@ -3198,6 +3191,15 @@ static int ngf_rec_read(struct ngf *f, u64 no, u8 *buf)
 		return -ENOENT;		/* not a FILE record (never written, or a record slot of nothing) */
 	if (post_read_mst_fixup((struct ntfs_record *)buf, rs))
 		return -EIO;		/* a FILE record that cannot be read: not judged */
+	/* Not in use: the header only (no caller reads an attribute of a record that is not in use). */
+	if (!(((struct mft_record *)buf)->flags & MFT_RECORD_IN_USE))
+		return 0;
+	/*
+	 * In use: parsed by its caller only when pass 1 accepted it (a record pass 1 rejected is never parsed again) and when its
+	 * attributes, as read now, all pass the accessors up to the end marker (it may have changed since pass 1).
+	 */
+	if ((no < f->nrec && !tbit(f->ok, no)) || !ngf_rec_valid((struct mft_record *)buf, rs))
+		return -EIO;
 	return 0;
 }
 
@@ -3239,15 +3241,12 @@ static int ngf_ale_cmp(const void *x, const void *y)
 /* The attributes of record @m (reference @mref) but its attribute list, appended to @e (@n used, @cap).  New count, or -1. */
 static int ngf_ale_rec(struct mft_record *m, u32 rs, u64 mref, struct ngf_ale *e, int n, int cap)
 {
-	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
-	while (used <= rs && ofs <= used && used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 alen = le32_to_cpu(a->length);
-		if (a->type == AT_END)
-			return n;
-		if (alen < 24 || (alen & 7) || alen > used - ofs ||
-		    (a->name_length && le16_to_cpu(a->name_offset) + 2u * a->name_length > alen))
-			return -1;
+	u32 used, ofs;
+	struct attr_record *a;
+	bool bad;
+	if (!ngf_rec_hdr(m, rs, &used, &ofs))
+		return -1;
+	while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
 		if (a->type != AT_ATTRIBUTE_LIST) {
 			if (n >= cap)
 				return -1;
@@ -3261,9 +3260,8 @@ static int ngf_ale_rec(struct mft_record *m, u32 rs, u64 mref, struct ngf_ale *e
 			e[n].a = a;
 			n++;
 		}
-		ofs += alen;
 	}
-	return -1;
+	return bad ? -1 : n;
 }
 
 /* The entries of an attribute list value @v (@vlen bytes) into @e (@cap).  Count, or -1 when it does not parse. */
@@ -3301,21 +3299,23 @@ static int ngf_ale_list(const u8 *v, u32 vlen, struct ngf_ale *e, int cap)
  */
 static u8 *ngf_list_val(struct ngf *f, struct mft_record *m, u32 *vlen, int *has)
 {
-	u32 rs = f->vol->mft_record_size, used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
+	u32 rs = f->vol->mft_record_size, used, ofs;
 	u8 *val = NULL;
+	struct attr_record *a;
+	bool bad;
 	*has = 0;
 	*vlen = 0;
-	while (used <= rs && ofs <= used && used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 alen = le32_to_cpu(a->length);
-		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
-			break;
+	/* Any record walked here: its header and attributes through the accessors (it may not have passed pass 1). */
+	if (!ngf_rec_hdr(m, rs, &used, &ofs))
+		return NULL;
+	while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
 		if (a->type == AT_ATTRIBUTE_LIST) {
 			*has = 1;
 			if (!a->non_resident) {
-				*vlen = le32_to_cpu(a->data.resident.value_length);
-				if (le16_to_cpu(a->data.resident.value_offset) + *vlen <= alen && (val = kvmalloc(*vlen + 1, GFP_KERNEL)))
-					memcpy(val, (u8 *)a + le16_to_cpu(a->data.resident.value_offset), *vlen);
+				/* The value lies inside its attribute (ngf_attr_next): at most a record's size. */
+				u8 *v = ngf_res_val(a, vlen);
+				if ((val = kvmalloc((size_t)*vlen + 1, GFP_KERNEL)))
+					memcpy(val, v, *vlen);
 			} else {
 				size_t cnt = 0;
 				struct runlist_element *rl = ntfs_mapping_pairs_decompress(f->vol, a, NULL, &cnt);
@@ -3331,7 +3331,6 @@ static u8 *ngf_list_val(struct ngf *f, struct mft_record *m, u32 *vlen, int *has
 			}
 			break;
 		}
-		ofs += alen;
 	}
 	return val;
 }
@@ -3409,24 +3408,19 @@ static int ngf_name_entered(struct ngf *f, u64 base, struct file_name_attr *fn, 
  */
 static bool ngf_dos_partner(struct mft_record *m, u32 rs, struct file_name_attr *fn)
 {
-	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
-	bool dos = false, win = false;
-	if (fn->file_name_type != FILE_NAME_WIN32)
+	u32 used, ofs;
+	struct attr_record *a;
+	bool dos = false, win = false, bad;
+	if (fn->file_name_type != FILE_NAME_WIN32 || !ngf_rec_hdr(m, rs, &used, &ofs))
 		return false;
-	while (used <= rs && ofs <= used && used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 alen = le32_to_cpu(a->length), vo, vl;
+	while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
+		u32 vl;
 		struct file_name_attr *bn;
-		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
-			break;
-		ofs += alen;
 		if (a->type != AT_FILE_NAME || a->non_resident)
 			continue;
-		vo = le16_to_cpu(a->data.resident.value_offset);
-		vl = le32_to_cpu(a->data.resident.value_length);
-		if (vo > alen || vl > alen - vo || vl < sizeof(*bn))
+		bn = (struct file_name_attr *)ngf_res_val(a, &vl);
+		if (!ngf_fn_ok(bn, vl))
 			continue;
-		bn = (struct file_name_attr *)((u8 *)a + vo);
 		if (MREF_LE(bn->parent_directory) != MREF_LE(fn->parent_directory))
 			continue;
 		if (bn->file_name_type == FILE_NAME_DOS)
@@ -3434,7 +3428,7 @@ static bool ngf_dos_partner(struct mft_record *m, u32 rs, struct file_name_attr 
 		else if (bn->file_name_type == FILE_NAME_WIN32 || bn->file_name_type == FILE_NAME_WIN32_AND_DOS)
 			win = true;
 	}
-	return dos && !win;
+	return !bad && dos && !win;
 }
 
 /*
@@ -3445,21 +3439,17 @@ static bool ngf_dos_partner(struct mft_record *m, u32 rs, struct file_name_attr 
  */
 static bool ngf_ext_past_end(struct ngf *f, struct mft_record *m, u32 rs, const struct ngf_ale *x)
 {
-	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
+	u32 used, ofs;
+	struct attr_record *a;
+	bool bad;
 	if (!f->ref || f->r->clusters_skipped || x->type != le32_to_cpu(AT_INDEX_ALLOCATION) || x->nlen != 4 ||
-	    memcmp(x->name, I30, 8) || x->hvcn < 0 || x->lvcn <= 0)
+	    memcmp(x->name, I30, 8) || x->hvcn < 0 || x->lvcn <= 0 || !ngf_rec_hdr(m, rs, &used, &ofs))
 		return false;
-	while (used <= rs && ofs <= used && used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 alen = le32_to_cpu(a->length);
-		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
-			break;
-		if (a->type == AT_INDEX_ALLOCATION && a->non_resident && a->name_length == 4 && alen >= 64 &&
-		    le16_to_cpu(a->name_offset) + 8u <= alen && !memcmp((u8 *)a + le16_to_cpu(a->name_offset), I30, 8) &&
-		    !a->data.non_resident.lowest_vcn)
+	while ((a = ngf_attr_next(m, used, &ofs, &bad)))
+		/* ngf_attr_next: the 8-byte name lies inside the attribute. */
+		if (a->type == AT_INDEX_ALLOCATION && a->non_resident && a->name_length == 4 &&
+		    !memcmp((u8 *)a + le16_to_cpu(a->name_offset), I30, 8) && !a->data.non_resident.lowest_vcn)
 			return (u64)x->lvcn >= le64_to_cpu(a->data.non_resident.allocated_size) >> f->vol->cluster_size_bits;
-		ofs += alen;
-	}
 	return false;
 }
 
@@ -3642,27 +3632,23 @@ static int ngf_al_expected(struct ngf *f, u64 no, struct mft_record *base, u8 *x
 static int ngf_cut_bits(u8 *base, u32 rs, u64 have, bool fix)
 {
 	struct mft_record *m = (struct mft_record *)base;
-	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset), ibs = 0;
-	struct attr_record *bmp = NULL;
+	u32 used, ofs, ibs = 0;
+	struct attr_record *bmp = NULL, *a;
 	u64 b;
-	while (used <= rs && ofs <= used && used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)(base + ofs);
-		u32 alen = le32_to_cpu(a->length);
-		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
-			break;
-		if (a->name_length == 4 && le16_to_cpu(a->name_offset) + 8u <= alen &&
-		    !memcmp((u8 *)a + le16_to_cpu(a->name_offset), I30, 8) && !a->non_resident) {
-			u32 vo = le16_to_cpu(a->data.resident.value_offset), vl = le32_to_cpu(a->data.resident.value_length);
-			if (vo <= alen && vl <= alen - vo) {
-				if (a->type == AT_INDEX_ROOT && vl >= sizeof(struct index_root))
-					ibs = le32_to_cpu(((struct index_root *)((u8 *)a + vo))->index_block_size);
-				else if (a->type == AT_BITMAP)
-					bmp = a;
-			}
+	bool bad;
+	if (!ngf_rec_hdr(m, rs, &used, &ofs))
+		return -1;
+	while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
+		if (a->name_length == 4 && !memcmp((u8 *)a + le16_to_cpu(a->name_offset), I30, 8) && !a->non_resident) {
+			u32 vl;
+			u8 *v = ngf_res_val(a, &vl);
+			if (a->type == AT_INDEX_ROOT && vl >= sizeof(struct index_root))
+				ibs = le32_to_cpu(((struct index_root *)v)->index_block_size);
+			else if (a->type == AT_BITMAP)
+				bmp = a;
 		}
-		ofs += alen;
 	}
-	if (!bmp || ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
+	if (bad || !bmp || ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
 		return -1;
 	if (fix) {
 		u8 *bits = (u8 *)bmp + le16_to_cpu(bmp->data.resident.value_offset);
@@ -3691,7 +3677,8 @@ static int ngf_al_short(struct ngf *f, struct ngf_ale *e, int n, u8 *base, u32 r
 			j++;
 		if (e[k].hvcn >= 0) {
 			for (i = k; i < j; i++) {
-				if (e[i].hvcn < e[i].lvcn || e[i].lvcn != next) {
+				/* VCNs from disk: no extent past the volume's clusters (the byte count below cannot wrap). */
+				if (e[i].hvcn < e[i].lvcn || e[i].lvcn != next || e[i].hvcn >= f->vol->nr_clusters) {
 					res = -1;
 					break;
 				}
@@ -3835,36 +3822,11 @@ static void ngf_alists(struct ngf *f)
 		bool bad;
 		if (no >= f->nrec || !tbit(f->ok, no) || ngf_rec_read(f, no, base))
 			continue;
-		used = le32_to_cpu(m->bytes_in_use);
-		ofs = le16_to_cpu(m->attrs_offset);
 		kvfree(val);
-		val = NULL;
-		while (used <= rs && ofs <= used && used - ofs >= 8) {
-			struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-			u32 alen = le32_to_cpu(a->length);
-			if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
-				break;
-			if (a->type == AT_ATTRIBUTE_LIST) {
-				if (!a->non_resident) {
-					vlen = le32_to_cpu(a->data.resident.value_length);
-					if (le16_to_cpu(a->data.resident.value_offset) + vlen <= alen && (val = kvmalloc(vlen + 1, GFP_KERNEL)))
-						memcpy(val, (u8 *)a + le16_to_cpu(a->data.resident.value_offset), vlen);
-				} else {
-					size_t cnt = 0;
-					struct runlist_element *rl = ntfs_mapping_pairs_decompress(vol, a, NULL, &cnt);
-					u64 ds = le64_to_cpu(a->data.non_resident.data_size);
-					if (!IS_ERR(rl) && ds <= (256u << 10) && (val = kvmalloc(ds + 1, GFP_KERNEL)) &&
-					    ngf_read_rl(f, rl, 0, val, (u32)ds)) {
-						kvfree(val);
-						val = NULL;
-					}
-					if (!IS_ERR(rl))
-						kvfree(rl);
-					vlen = (u32)ds;
-				}
-				break;
-			}
-			ofs += alen;
+		/* The list's value through ngf_list_val (accessors; a resident value inside its attribute, a non-resident one capped). */
+		{
+			int has;
+			val = ngf_list_val(f, m, &vlen, &has);
 		}
 		nx = ngf_al_expected(f, no, m, xb, e);
 		if (nx < 0)
@@ -3975,8 +3937,10 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 	folio_lock(folio);
 	addr = kmap_local_folio(folio, 0);
 	memcpy(rec, addr + NTFS_MFT_NR_TO_POFS(vol, no), rs);
+	/* As ngf_rec_read: a record pass 1 rejected, or one that does not validate whole now, is not parsed. */
 	if (!ntfs_is_file_record(m->magic) || post_read_mst_fixup((struct ntfs_record *)rec, rs) ||
-	    !(m->flags & MFT_RECORD_IN_USE) || MREF_LE(m->base_mft_record))
+	    !(m->flags & MFT_RECORD_IN_USE) || MREF_LE(m->base_mft_record) || no >= f->nrec || !tbit(f->ok, no) ||
+	    !ngf_rec_valid(m, rs))
 		goto unlock;
 	n = ngf_al_expected(f, no, m, xb, e);
 	if (n <= 0)
@@ -4005,20 +3969,21 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 			memcpy(le->name, e[k].name, 2u * e[k].nlen);
 		o += l;
 	}
-	used = le32_to_cpu(m->bytes_in_use);
-	ofs = le16_to_cpu(m->attrs_offset);
-	while (used <= rs && ofs <= used && used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 l = le32_to_cpu(a->length);
-		if (a->type == AT_END || l < 24 || (l & 7) || l > used - ofs)
-			break;
-		if (a->type == AT_ATTRIBUTE_LIST) {
-			aofs = ofs;
-			alen = l;
-			inst = a->instance;
-			break;
+	if (!ngf_rec_hdr(m, rs, &used, &ofs))
+		goto unlock;
+	{
+		struct attr_record *a;
+		u32 at = ofs;
+		bool bad;
+		while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
+			if (a->type == AT_ATTRIBUTE_LIST) {
+				aofs = at;
+				alen = le32_to_cpu(a->length);
+				inst = a->instance;
+				break;
+			}
+			at = ofs;
 		}
-		ofs += l;
 	}
 	if (!alen)
 		goto unlock;
@@ -4083,7 +4048,12 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 	}
 resident:
 	nalen = (0x18 + vlen + 7) & ~7u;	/* a resident attribute header is 0x18 bytes, its value after it */
-	if (used - alen + nalen > le32_to_cpu(m->bytes_allocated))
+	/*
+	 * Room: bounded by the record buffer's real size (@rs), never by the bytes_allocated on the medium alone, which a damaged
+	 * record can claim larger than the record.  used - alen >= 0: the list attribute lies inside the bytes in use.
+	 */
+	if (vlen > rs || used - alen > min_t(u32, rs, le32_to_cpu(m->bytes_allocated)) ||
+	    nalen > min_t(u32, rs, le32_to_cpu(m->bytes_allocated)) - (used - alen))
 		goto unlock;	/* no room: left (reported) */
 	{
 		struct attr_record *a = (struct attr_record *)(rec + aofs);
@@ -4355,22 +4325,21 @@ static void ngf_rebuild(struct ngf *f)
 			bseq = MREF_LE(m->base_mft_record) ? MSEQNO_LE(m->base_mft_record) : le16_to_cpu(m->sequence_number);
 			if (base >= f->nrec || !f->seq[base] || (bseq ? bseq : 0xffff) != f->seq[base])
 				continue;
-			used = le32_to_cpu(m->bytes_in_use);
-			ofs = le16_to_cpu(m->attrs_offset);
-			while (!err && ofs <= used && used <= rs && used - ofs >= 8) {
-				struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-				u32 alen = le32_to_cpu(a->length), vlen, voff;
+			/* A record pass 1 rejected is never parsed again; the others through the accessors. */
+			if (!tbit(f->ok, no) || !ngf_rec_hdr(m, rs, &used, &ofs))
+				continue;
+			for (;;) {
+				bool bad;
+				struct attr_record *a = err ? NULL : ngf_attr_next(m, used, &ofs, &bad);
+				u32 vlen;
 				struct file_name_attr *fn;
 				u64 p;
-				if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
+				if (!a)
 					break;
-				ofs += alen;
 				if (a->type != AT_FILE_NAME || a->non_resident)
 					continue;
-				vlen = le32_to_cpu(a->data.resident.value_length);
-				voff = le16_to_cpu(a->data.resident.value_offset);
-				fn = (struct file_name_attr *)((u8 *)a + voff);
-				if (voff + vlen > alen || vlen < sizeof(*fn) || vlen < sizeof(*fn) + 2u * fn->file_name_length)
+				fn = (struct file_name_attr *)ngf_res_val(a, &vlen);
+				if (!ngf_fn_ok(fn, vlen))
 					continue;
 				p = MREF_LE(fn->parent_directory);
 				for (j = 0; j < nd && f->rbd[j] != p; j++)
@@ -4447,8 +4416,12 @@ static void ngf_name_restore(struct ngf *f, struct ngf_stale *s)
 		goto unlock;
 	}
 	while (!ntfs_attr_lookup(AT_FILE_NAME, NULL, 0, 0, 0, NULL, 0, ctx)) {
-		struct file_name_attr *fn = (struct file_name_attr *)((u8 *)ctx->attr +
-						le16_to_cpu(ctx->attr->data.resident.value_offset));
+		u32 vl;
+		struct file_name_attr *fn = (struct file_name_attr *)ngf_ctx_val(ctx->attr, f->vol->mft_record_size, &vl);
+		if (!fn || !ngf_fn_ok(fn, vl)) {
+			held = 1;	/* a name that does not parse: nothing is added beside it */
+			continue;
+		}
 		if (fn->parent_directory == key->parent_directory && fn->file_name_type == key->file_name_type &&
 		    fn->file_name_length == key->file_name_length &&
 		    !memcmp(fn->file_name, key->file_name, 2u * key->file_name_length))
@@ -4684,13 +4657,13 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 		err = -ENOMEM;
 	} else {
 		while (!ntfs_attr_lookup(AT_FILE_NAME, NULL, 0, 0, 0, NULL, 0, ctx)) {
-			struct file_name_attr *fn = (struct file_name_attr *)((u8 *)ctx->attr +
-							le16_to_cpu(ctx->attr->data.resident.value_offset));
-			u32 l = sizeof(*fn) + 2u * fn->file_name_length;
-			if (nn == NGF_MAX_RECNAMES || ctx->attr->non_resident || l > le32_to_cpu(ctx->attr->data.resident.value_length)) {
+			u32 vl, l;
+			struct file_name_attr *fn = (struct file_name_attr *)ngf_ctx_val(ctx->attr, vol->mft_record_size, &vl);
+			if (nn == NGF_MAX_RECNAMES || !fn || !ngf_fn_ok(fn, vl)) {
 				err = -E2BIG;
 				break;
 			}
+			l = sizeof(*fn) + 2u * fn->file_name_length;	/* <= slot: a name of at most 255 characters */
 			memcpy(names + nn * slot, fn, l);
 			nlen[nn++] = l;
 		}
@@ -5126,6 +5099,11 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 					}
 					continue;
 				}
+				/* A directory record pass 1 rejected is not parsed again: not walked, its children not judged. */
+				if (tbit(f.isdir, no) && !MREF_LE(m->base_mft_record) && !tbit(f.ok, no)) {
+					ngf_skip(&f, no);
+					continue;
+				}
 				if (tbit(f.isdir, no) && !MREF_LE(m->base_mft_record)) {
 					unsigned int twice0;
 					r->dirs++;
@@ -5289,13 +5267,13 @@ int ngc_fsck_rehome(struct ntfs_volume *vol, unsigned long long no, unsigned lon
 	} else {
 		/* The record's names now say @dir: changed in place in the record (resident, same size), copied for the index. */
 		while (!ntfs_attr_lookup(AT_FILE_NAME, NULL, 0, 0, 0, NULL, 0, ctx)) {
-			struct file_name_attr *fn = (struct file_name_attr *)((u8 *)ctx->attr +
-							le16_to_cpu(ctx->attr->data.resident.value_offset));
-			u32 l = sizeof(*fn) + 2u * fn->file_name_length;
-			if (nn == NGF_MAX_RECNAMES || ctx->attr->non_resident || l > le32_to_cpu(ctx->attr->data.resident.value_length)) {
+			u32 vl, l;
+			struct file_name_attr *fn = (struct file_name_attr *)ngf_ctx_val(ctx->attr, vol->mft_record_size, &vl);
+			if (nn == NGF_MAX_RECNAMES || !fn || !ngf_fn_ok(fn, vl)) {
 				err = -E2BIG;
 				break;
 			}
+			l = sizeof(*fn) + 2u * fn->file_name_length;	/* <= slot: a name of at most 255 characters */
 			fn->parent_directory = MK_LE_MREF(dir, dir_seq);
 			mark_mft_record_dirty(ctx->ntfs_ino);
 			memcpy(names + nn++ * slot, fn, l);
