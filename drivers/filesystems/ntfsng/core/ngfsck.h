@@ -71,6 +71,14 @@ struct ngc_fsck_res {
 	 */
 	unsigned int outside_subtrees, cut_outside;
 	/*
+	 * Stale pointers (counted in @outside_subtrees too): an index block two node entries name, a leaf whose keys all lie in
+	 * the range of one of them and none in the other's (a split or a merge half done, a block freed and used again): the other
+	 * is stale.  @two_parent_cut such entries were cut out as subtrees outside are (the block stays where its keys belong); an
+	 * end entry that is its node's only entry goes with that node (the entry naming the node goes, the empty node is freed).
+	 * The directory's names are judged in the next run.  Two parents that the keys do not decide stay damage (rebuild_dirs).
+	 */
+	unsigned int two_parent_stale, two_parent_cut;
+	/*
 	 * Empty leaves: an index block a node entry points at (on the path of a lookup) that is a leaf with no entry.  Valid for a
 	 * lookup, but an enumeration that meets one stops, and other checkers count it as an error.  Not counted in @fatal; the
 	 * repair (NGC_FSCK_DROP_STALE, at every mount that finds one) cuts the node entry that points at it as for a subtree

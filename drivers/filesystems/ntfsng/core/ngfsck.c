@@ -163,6 +163,16 @@ struct ngf {
 	struct ngf_owbad { s64 node; u32 ofs; u32 pad; } *ow_bad;
 	unsigned int ow_nbad, ow_maxbad;
 	/*
+	 * Blocks two node entries point at (ngf_ow_twice): per block, the first node entry the walk came by (its node, -1 the root;
+	 * the VCN it names; whether it is the end entry and the only entry of its node) and how the block's keys lay against that
+	 * entry's range (1 all inside, -1 all outside, 0 neither or not a leaf).  tps: the stale node entries decided (the entry
+	 * of @node naming @vcn; @freebn a node left with no entry by the cut, freed; @tvcn the block it named), for ngf_cut_node.
+	 */
+	struct ngf_owfp { s64 node; s64 vcn; s8 st; u8 endonly; u8 pad[6]; } *ow_fp;
+	struct ngf_tps { u64 dir; s64 node; s64 vcn; s64 freebn; s64 tvcn; } *tps;
+	unsigned int ntps, maxtps;
+	bool tps_lost;
+	/*
 	 * Node splits cut short (ngf_ow_half_split): in the directory being walked, the entries of block trim_bn from trim_ofs on
 	 * are the moved ones (not judged: the trim removes them); with a repair each is recorded in trims.
 	 */
@@ -1319,6 +1329,88 @@ static int ngf_kcmp(struct ngf *f, __le32 cr, const struct index_entry *a, const
 	return c == -EINVAL ? 0x7fffffff : c;
 }
 
+/* The $I30 collation of the walk, for ngf_leaf_side (acc). */
+struct ngf_kctx { struct ngf *f; __le32 cr; };
+static int ngf_kcmp_cb(void *ctx, const struct index_entry *a, const struct index_entry *b)
+{
+	struct ngf_kctx *k = ctx;
+	return ngf_kcmp(k->f, k->cr, a, b);
+}
+
+/* Where the keys of leaf block @ih lie against the range after @lo and before @hi, by the walk's collation (ngf_leaf_side). */
+static int ngf_ow_side(struct ngf *f, __le32 cr, struct index_header *ih, u32 ibs, const struct index_entry *lo,
+		       const struct index_entry *hi)
+{
+	struct ngf_kctx k = { f, cr };
+	return ngf_leaf_side(ih, ibs, lo, hi, ngf_kcmp_cb, &k);
+}
+
+/*
+ * Block @bn (VCN @vcn), a leaf, is the subtree of a second node entry: the end entry of node @node when @endonly says it is the
+ * node's only entry, else an entry of it, whose range puts the block's keys on side @st (ngf_leaf_side); the first entry the
+ * walk came by is in f->ow_fp[bn].  When one of the two holds every key of the block and the other none, the other is a stale
+ * pointer (a split or a merge half done, a block freed and used again elsewhere): which one is decided by the keys alone.  It is
+ * recorded to be cut (ngf_cut_node: its name entered again); the end entry that is a node's only entry cannot go alone: the
+ * entry naming that node goes, and the node, then empty, is freed.  true: decided (and recorded, with a repair).
+ */
+static bool ngf_ow_twice(struct ngf *f, u64 dir, u64 bn, s64 vcn, s64 node, bool endonly, int st)
+{
+	struct ngf_owfp *fp;
+	s64 snode, svcn, freebn = -1, stnode;
+	int stale;
+	bool send;
+	if (!f->ow_fp || bn >= f->ow_nblk)
+		return false;
+	fp = &f->ow_fp[bn];
+	stale = ngf_two_parent_stale(fp->st, st);
+	if (!stale)
+		return false;
+	if (stale == 2) {
+		snode = node;
+		send = endonly;
+	} else {
+		snode = fp->node;
+		send = fp->endonly;
+	}
+	svcn = vcn;
+	stnode = snode;
+	if (send) {
+		/* The stale entry is its node's only one: the entry naming that node (its first parent) goes, the node is freed. */
+		if (snode < 0 || (u64)snode >= f->ow_nblk || !tbit(f->ow_rb, (u64)snode))
+			return false;
+		freebn = snode;
+		svcn = f->ow_fp[snode].vcn;
+		snode = f->ow_fp[snode].node;
+	}
+	ngf_fatal(f, "directory %llu: index block %llu is the subtree of two node entries; the one in node %lld is stale (the block's "
+		  "keys lie outside its range)", dir, (unsigned long long)bn, (long long)stnode);
+	f->r->outside_subtrees++;
+	f->r->two_parent_stale++;
+	if (!(f->fix & NGC_FSCK_DROP_STALE))
+		return true;
+	if (!ngf_grow((void **)&f->tps, &f->maxtps, f->ntps, sizeof(*f->tps), NGF_MAX_STALE)) {
+		f->tps_lost = true;
+		return true;
+	}
+	f->tps[f->ntps].dir = dir;
+	f->tps[f->ntps].node = snode;
+	f->tps[f->ntps].vcn = svcn;
+	f->tps[f->ntps].freebn = freebn;
+	f->tps[f->ntps++].tvcn = vcn;
+	ngf_node_rec(f, dir, (u64)snode);
+	return true;
+}
+
+/* The stale entry recorded for node @node of directory @dir that names @vcn (ngf_ow_twice), or NULL. */
+static struct ngf_tps *ngf_tps_of(struct ngf *f, u64 dir, s64 node, s64 vcn)
+{
+	unsigned int i;
+	for (i = 0; i < f->ntps; i++)
+		if (f->tps[i].dir == dir && f->tps[i].node == node && f->tps[i].vcn == vcn)
+			return &f->tps[i];
+	return NULL;
+}
+
 /* The child VCN of node entry @ie (@len bytes), or -1. */
 static s64 ngf_ie_vcn(const struct index_entry *ie, u32 len)
 {
@@ -1533,6 +1625,14 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 				if (inuse || !e) {
 					struct index_header *ch = &((struct index_block *)buf)->index;
 					sbit(f->ow_rb, bn);
+					/* The first entry that names this block, and where the block's keys lie against its range. */
+					if (f->ow_fp && bn < f->ow_nblk) {
+						f->ow_fp[bn].node = node;
+						f->ow_fp[bn].vcn = vcn;
+						f->ow_fp[bn].endonly = (ie->flags & INDEX_ENTRY_END) &&
+								       ofs == le32_to_cpu(ih->entries_offset);
+						f->ow_fp[bn].st = e ? 0 : ngf_ow_side(f, rd->cr, ch, rd->ibs, clo, chi);
+					}
 					if (!e && ngf_leaf_noentry(ch, rd->ibs))
 						ngf_empty_leaf(f, dir, node, bn);
 					if (!e && !ngf_ow_node(f, rd, dir, &((struct index_block *)buf)->index,
@@ -1541,9 +1641,17 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 						return false;
 				}
 			} else if ((inuse || (f->ow_um && bn < rd->nblk)) && tbit(f->ow_rb, bn)) {
-				ngf_struct(f, dir, "directory %llu: index block %llu is the subtree of two node entries (the index is damaged)",
-					   dir, (unsigned long long)bn);
-				rd->twice = true;
+				/* A second entry names it: decided by the keys when they lie wholly inside one range and outside the other. */
+				int st = 0;
+				if (!f->ow_buf[depth + 1])
+					f->ow_buf[depth + 1] = kvmalloc(65536, GFP_KERNEL);
+				if (f->ow_buf[depth + 1] && !ngf_rd_block(f, rd, bn, f->ow_buf[depth + 1]))
+					st = ngf_ow_side(f, rd->cr, &((struct index_block *)f->ow_buf[depth + 1])->index, rd->ibs, clo, chi);
+				if (!ngf_ow_twice(f, dir, bn, vcn, node, (ie->flags & INDEX_ENTRY_END) &&
+						  ofs == le32_to_cpu(ih->entries_offset), st))
+					ngf_struct(f, dir, "directory %llu: index block %llu is the subtree of two node entries (the index is damaged)",
+						   dir, (unsigned long long)bn);
+				rd->twice = true;	/* either way its names are not judged in this run */
 			}
 		} else if ((ie->flags & INDEX_ENTRY_NODE) && len >= sizeof(struct index_entry_header) + 8) {
 			/*
@@ -1586,9 +1694,11 @@ static void ngf_ow_free(struct ngf *f)
 	kvfree(f->ow_rb);
 	kvfree(f->ow_um);
 	kvfree(f->ow_bad);
+	kvfree(f->ow_fp);
 	f->ow_rb = NULL;
 	f->ow_um = NULL;
 	f->ow_bad = NULL;
+	f->ow_fp = NULL;
 	f->ow_nbad = f->ow_maxbad = 0;
 	f->ow_nblk = 0;
 	f->ow_on = false;
@@ -1621,6 +1731,8 @@ static void ngf_ow_walk(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 		ngf_ow_free(f);
 		return;
 	}
+	/* No memory for it: a two-parent block is not decided (damage, as before). */
+	f->ow_fp = f->ow_nblk ? kvzalloc(f->ow_nblk * sizeof(*f->ow_fp), GFP_KERNEL) : NULL;
 	f->trim_cur = false;
 	if (!ngf_ow_node(f, rd, dir, rih, rroom, -1, NULL, NULL, -1, 0)) {
 		ngf_ow_free(f);
@@ -3003,7 +3115,7 @@ static void ngf_cut_node(struct ngf *f, u64 dir, u64 node, struct ngf_stale **ra
 	struct ntfs_attr_search_ctx *ctx = NULL;
 	struct index_header *ih, *oh;
 	u8 *buf = NULL, *out = NULL, *cbuf = NULL, *bits = NULL, vbits;
-	u32 ibs, ofs, end, o, lastk = 0, ncut = 0, nout = 0, vlen = 0, room;
+	u32 ibs, ofs, end, o, lastk = 0, ncut = 0, nout = 0, ntp = 0, vlen = 0, room;
 	u64 fb[64], cbn;
 	int nfb = 0, done = 0;
 	s64 size, bsize;
@@ -3085,6 +3197,30 @@ static void ngf_cut_node(struct ngf *f, u64 dir, u64 node, struct ngf_stale **ra
 				goto out;
 			fb[nfb++] = cbn;
 			outside = true;
+		} else if (ngf_tps_of(f, dir, (s64)node, vcn)) {
+			/* A stale pointer to a block another entry holds (ngf_ow_twice): the entry goes, the block stays. */
+			struct ngf_tps *tp = ngf_tps_of(f, dir, (s64)node, vcn);
+			if (tp->freebn >= 0) {
+				/* The node it names must still be an empty node whose end entry names the block: then it is freed. */
+				s64 pos;
+				u32 l0;
+				struct index_header *nh = &((struct index_block *)cbuf)->index;
+				struct index_entry *e0;
+				if (!ngf_vcn_pos(vcn, vbits, ibs, size, &pos) || (u64)(pos / ibs) != (u64)tp->freebn ||
+				    ntfs_inode_attr_pread(ia, pos, ibs, cbuf) != ibs || !ntfs_is_indx_record(((struct index_block *)cbuf)->magic) ||
+				    post_read_mst_fixup((struct ntfs_record *)cbuf, ibs) || !ngf_ib_ok((struct index_block *)cbuf, ibs) ||
+				    !(nh->flags & INDEX_NODE) ||
+				    !(e0 = ngf_ie_at(nh, le32_to_cpu(nh->entries_offset), le32_to_cpu(nh->index_length), &l0)) ||
+				    !(e0->flags & INDEX_ENTRY_END) || ngf_ie_vcn(e0, l0) != tp->tvcn)
+					goto out;
+				if ((u64)tp->freebn < (u64)bsize * 8 && tbit(bits, (u64)tp->freebn)) {
+					if (nfb >= (int)ARRAY_SIZE(fb))
+						goto out;
+					fb[nfb++] = (u64)tp->freebn;
+				}
+			}
+			ntp++;
+			outside = true;
 		}
 		if (ie->flags & INDEX_ENTRY_END) {
 			if (outside && !lastk && root) {
@@ -3103,7 +3239,7 @@ static void ngf_cut_node(struct ngf *f, u64 dir, u64 node, struct ngf_stale **ra
 				struct index_entry *p;
 				u32 plen;
 				if (!lastk) {
-					if (nout)
+					if (nout || ntp)
 						goto out;
 					nfb--;		/* an empty leaf under a block node with nothing else: left */
 					printk(KERN_WARNING "CHECK (repair): directory %llu: an empty leaf under node block %llu, its only subtree, left\n",
@@ -3183,6 +3319,11 @@ out:
 	if (done > 0) {
 		if (nout)
 			r->cut_outside++;
+		if (ntp) {
+			r->two_parent_cut += ntp;
+			printk(KERN_WARNING "CHECK (repair): directory %llu: node %lld: %u stale pointers to blocks other entries hold cut out\n",
+			       dir, (long long)node, ntp);
+		}
 		r->dropped_leaves += nfb;
 		if (ncut)
 			printk(KERN_WARNING "CHECK (repair): directory %llu: node %lld: %u subtrees outside the index allocation and %d empty leaves cut out\n",
@@ -5439,6 +5580,7 @@ out:
 	kvfree(f.lostib);
 	kvfree(f.dups);
 	kvfree(f.trims);
+	kvfree(f.tps);
 	kvfree(f.umib);
 	kvfree(f.outn);
 	kvfree(f.ext);

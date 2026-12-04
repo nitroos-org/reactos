@@ -223,4 +223,50 @@ static inline bool ngf_fn_same(const struct file_name_attr *a, const struct file
 	       a->file_name_length == b->file_name_length && !memcmp(a->file_name, b->file_name, 2u * a->file_name_length);
 }
 
+/* A collation of two index entries' keys: <0, 0, >0, or NGF_KCMP_BAD when it cannot tell. */
+#define NGF_KCMP_BAD 0x7fffffff
+typedef int (*ngf_kcmp_fn)(void *ctx, const struct index_entry *a, const struct index_entry *b);
+
+/*
+ * How the keys of the leaf @ih (in a block of @ibs bytes) lie against the range after @lo and before @hi (NULL: open), by @cmp:
+ * 1 every key inside, -1 every key outside, 0 some of each, no key, a node, a header or entry outside the block, or a key that
+ * does not collate.
+ */
+static inline int ngf_leaf_side(struct index_header *ih, u32 ibs, const struct index_entry *lo, const struct index_entry *hi,
+				ngf_kcmp_fn cmp, void *ctx)
+{
+	u32 ofs = le32_to_cpu(ih->entries_offset), end = le32_to_cpu(ih->index_length), nin = 0, nout = 0;
+	if ((ih->flags & INDEX_NODE) || ibs <= offsetof(struct index_block, index) ||
+	    !ngf_ih_ok(ih, ibs - offsetof(struct index_block, index)))
+		return 0;
+	for (;;) {
+		u32 len;
+		struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
+		int a, b;
+		if (!ie)
+			return 0;
+		if (ie->flags & INDEX_ENTRY_END)
+			break;
+		a = lo ? cmp(ctx, ie, lo) : 1;
+		b = hi ? cmp(ctx, ie, hi) : -1;
+		if (a == NGF_KCMP_BAD || b == NGF_KCMP_BAD)
+			return 0;
+		if (a > 0 && b < 0)
+			nin++;
+		else
+			nout++;
+		ofs += len;
+	}
+	return nin && !nout ? 1 : nout && !nin ? -1 : 0;
+}
+
+/*
+ * A block two node entries name: @first and @second are where its keys lie against each entry's range (ngf_leaf_side).  2: the
+ * second entry is stale (every key in the first's range, none in the second's); 1: the first is; 0: not decided.
+ */
+static inline int ngf_two_parent_stale(int first, int second)
+{
+	return first == 1 && second == -1 ? 2 : first == -1 && second == 1 ? 1 : 0;
+}
+
 #endif
