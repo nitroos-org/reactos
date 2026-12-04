@@ -1,0 +1,177 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * ngfsck_acc.h - the bounded accessors of the consistency check and its repairs (ngfsck.c).
+ *
+ * Every on-disk structure the check and the repair parse goes through these: each length, offset and count is checked against
+ * its container BEFORE it is used, by subtraction from the container's size (never a sum of two on-disk values, which can wrap).
+ * A structure one of them refuses is not parsed any further by its caller.  They depend on the on-disk layout only (no state of
+ * the check), so that a test can call them on a buffer it builds (test/ngfsck_acc_test.c).
+ */
+#ifndef NGFSCK_ACC_H
+#define NGFSCK_ACC_H
+
+/* A record header (fixups applied, @rs bytes): the bytes in use inside the record and the first attribute inside them. */
+static inline bool ngf_rec_hdr(const struct mft_record *m, u32 rs, u32 *used, u32 *first)
+{
+	u32 u = le32_to_cpu(m->bytes_in_use), o = le16_to_cpu(m->attrs_offset);
+	if (u > rs || o > u || o < sizeof(struct mft_record) || (o & 7))
+		return false;
+	*used = u;
+	*first = o;
+	return true;
+}
+
+/*
+ * The attribute at *@ofs of a record whose first @used bytes are in use (ngf_rec_hdr): NULL at the end marker (*@bad false) or
+ * when anything of it lies outside the record (*@bad true); else the attribute, whose header, name and value (resident) or
+ * mapping pairs offset (non-resident) lie inside its own length, and *@ofs moved past it.
+ */
+static inline struct attr_record *ngf_attr_next(const struct mft_record *m, u32 used, u32 *ofs, bool *bad)
+{
+	struct attr_record *a;
+	u32 alen;
+	*bad = true;
+	if (*ofs > used || used - *ofs < 8)
+		return NULL;
+	a = (struct attr_record *)((u8 *)m + *ofs);
+	if (a->type == AT_END) {
+		*bad = false;
+		return NULL;
+	}
+	alen = le32_to_cpu(a->length);
+	if (alen < 24 || (alen & 7) || alen > used - *ofs)
+		return NULL;
+	if (a->name_length && (le16_to_cpu(a->name_offset) > alen || 2u * a->name_length > alen - le16_to_cpu(a->name_offset)))
+		return NULL;
+	if (a->non_resident) {
+		if (alen < 64 || le16_to_cpu(a->data.non_resident.mapping_pairs_offset) >= alen)
+			return NULL;
+	} else {
+		u32 vo = le16_to_cpu(a->data.resident.value_offset), vl = le32_to_cpu(a->data.resident.value_length);
+		if (vo > alen || vl > alen - vo)
+			return NULL;
+	}
+	*ofs += alen;
+	*bad = false;
+	return a;
+}
+
+/* The value of a resident attribute ngf_attr_next returned, and its length in *@vl. */
+static inline u8 *ngf_res_val(struct attr_record *a, u32 *vl)
+{
+	*vl = le32_to_cpu(a->data.resident.value_length);
+	return (u8 *)a + le16_to_cpu(a->data.resident.value_offset);
+}
+
+/*
+ * The value of a resident attribute the core's attribute lookup returned (the core bounds an attribute's length and name inside
+ * its record, not a resident value): NULL unless the value lies inside the attribute and the attribute inside @rs bytes.
+ */
+static inline u8 *ngf_ctx_val(struct attr_record *a, u32 rs, u32 *vl)
+{
+	u32 alen = le32_to_cpu(a->length), vo = le16_to_cpu(a->data.resident.value_offset);
+	*vl = le32_to_cpu(a->data.resident.value_length);
+	if (a->non_resident || alen > rs || vo > alen || *vl > alen - vo)
+		return NULL;
+	return (u8 *)a + vo;
+}
+
+/* A $FILE_NAME (an attribute value or an index key) of @len bytes: its name inside @len. */
+static inline bool ngf_fn_ok(const struct file_name_attr *fn, u32 len)
+{
+	return len >= sizeof(*fn) && fn->file_name_length <= (len - sizeof(*fn)) / 2;
+}
+
+/*
+ * An index header with @room bytes after its start (the rest of the root's value, or of the block): its entries start after the
+ * header, end inside @room, and leave room for the end entry.  Its allocated_size is never trusted as a bound: @room is.
+ */
+static inline bool ngf_ih_ok(const struct index_header *ih, u32 room)
+{
+	u32 eo = le32_to_cpu(ih->entries_offset), il = le32_to_cpu(ih->index_length);
+	return il <= room && eo <= il && eo >= sizeof(struct index_header) && il - eo >= sizeof(struct index_entry_header);
+}
+
+/*
+ * The index entry at @ofs of entries ending at @end (both from an ngf_ih_ok header): NULL unless its length lies inside
+ * [@ofs, @end), its key inside its length, and a node entry's subnode VCN after the key; *@len its length.
+ */
+static inline struct index_entry *ngf_ie_at(const struct index_header *ih, u32 ofs, u32 end, u32 *len)
+{
+	struct index_entry *ie;
+	u32 l, kl;
+	if (ofs > end || end - ofs < sizeof(struct index_entry_header))
+		return NULL;
+	ie = (struct index_entry *)((u8 *)ih + ofs);
+	l = le16_to_cpu(ie->length);
+	kl = le16_to_cpu(ie->key_length);
+	if (l < sizeof(struct index_entry_header) || l > end - ofs || kl > l - sizeof(struct index_entry_header))
+		return NULL;
+	if ((ie->flags & INDEX_ENTRY_NODE) && (l < sizeof(struct index_entry_header) + 8 ||
+					       kl > l - sizeof(struct index_entry_header) - 8))
+		return NULL;
+	*len = l;
+	return ie;
+}
+
+/*
+ * A subnode VCN from disk to the byte position of its block in an allocation of @size bytes (@ibs-byte blocks, a VCN is
+ * 1 << @vbits bytes): false unless the block lies wholly inside the allocation (no shift or sum that can overflow).
+ */
+static inline bool ngf_vcn_pos(s64 vcn, u8 vbits, u32 ibs, s64 size, s64 *pos)
+{
+	if (vcn < 0 || size < (s64)ibs || vcn > ((size - ibs) >> vbits))
+		return false;
+	*pos = vcn << vbits;
+	return !(*pos % ibs);
+}
+
+/* A subnode VCN from disk to its block number (@ibs-byte blocks), or ~0 when it is negative or the shift would overflow. */
+static inline u64 ngf_vcn_bn(s64 vcn, u8 vbits, u32 ibs)
+{
+	if (vcn < 0 || (u64)vcn > (~0ULL >> vbits))
+		return ~0ULL;
+	return ((u64)vcn << vbits) / ibs;
+}
+
+/* A whole record (fixups applied, @rs bytes): its header and every attribute up to the end marker pass the accessors. */
+static inline bool ngf_rec_valid(const struct mft_record *m, u32 rs)
+{
+	u32 used, ofs;
+	bool bad;
+	if (!ngf_rec_hdr(m, rs, &used, &ofs))
+		return false;
+	while (ngf_attr_next(m, used, &ofs, &bad))
+		;
+	return !bad;
+}
+
+/* A leaf index block's header (in a block of @ibs bytes) whose first entry is the end entry: an empty leaf. */
+static inline bool ngf_leaf_noentry(const struct index_header *ih, u32 ibs)
+{
+	u32 len;
+	struct index_entry *ie;
+	if ((ih->flags & INDEX_NODE) || ibs <= offsetof(struct index_block, index) ||
+	    !ngf_ih_ok(ih, ibs - offsetof(struct index_block, index)))
+		return false;
+	ie = ngf_ie_at(ih, le32_to_cpu(ih->entries_offset), le32_to_cpu(ih->index_length), &len);
+	return ie && (ie->flags & INDEX_ENTRY_END);
+}
+
+/* An index block (fixups applied) of @ibs bytes: INDX magic and a header inside the block. */
+static inline bool ngf_ib_ok(const struct index_block *ib, u32 ibs)
+{
+	return ntfs_is_indx_record(ib->magic) && ibs > offsetof(struct index_block, index) &&
+	       ngf_ih_ok(&ib->index, ibs - offsetof(struct index_block, index));
+}
+
+/*
+ * Room left in an index node of @room bytes (min of the block's real room and the allocated_size it claims) for replacing an
+ * entry of @len bytes by one of @nlen bytes in entries ending at @end: true when the grown entries fit (no sum that can wrap).
+ */
+static inline bool ngf_ih_grow_ok(u32 room, u32 end, u32 len, u32 nlen)
+{
+	return len <= end && end - len <= room && nlen <= room - (end - len);
+}
+
+#endif
