@@ -1788,8 +1788,21 @@ const DEVVTBL* NtfsMount(ULONG DeviceId)
     }
 
     //
-    // Calculate cluster size and MFT record size
+    // Calculate cluster size and MFT record size.  The sizes divide and bound every read below: a sector
+    // of 256..4096 bytes, a cluster of 1..128 sectors and records of 512 bytes..64 KiB, all powers of two,
+    // or the volume is not mounted (a damaged boot sector gives an error, not a division by zero).
     //
+    if (Volume->BootSector.BytesPerSector < 256 || Volume->BootSector.BytesPerSector > 4096 ||
+        (Volume->BootSector.BytesPerSector & (Volume->BootSector.BytesPerSector - 1)) ||
+        Volume->BootSector.SectorsPerCluster == 0 || Volume->BootSector.SectorsPerCluster > 128 ||
+        (Volume->BootSector.SectorsPerCluster & (Volume->BootSector.SectorsPerCluster - 1)) ||
+        Volume->BootSector.ClustersPerMftRecord == 0 || Volume->BootSector.ClustersPerMftRecord < -16 ||
+        Volume->BootSector.ClustersPerIndexRecord == 0 || Volume->BootSector.ClustersPerIndexRecord < -16)
+    {
+        FileSystemError("The NTFS boot sector is damaged (sector, cluster or record size).");
+        FrLdrTempFree(Volume, TAG_NTFS_VOLUME);
+        return NULL;
+    }
     Volume->ClusterSize = Volume->BootSector.SectorsPerCluster * Volume->BootSector.BytesPerSector;
     if (Volume->BootSector.ClustersPerMftRecord > 0)
         Volume->MftRecordSize = Volume->BootSector.ClustersPerMftRecord * Volume->ClusterSize;
@@ -1799,6 +1812,16 @@ const DEVVTBL* NtfsMount(ULONG DeviceId)
         Volume->IndexRecordSize = Volume->BootSector.ClustersPerIndexRecord * Volume->ClusterSize;
     else
         Volume->IndexRecordSize = 1 << (-Volume->BootSector.ClustersPerIndexRecord);
+    if (Volume->MftRecordSize < 512 || Volume->MftRecordSize > 0x10000 ||
+        (Volume->MftRecordSize & (Volume->MftRecordSize - 1)) ||
+        Volume->IndexRecordSize < 512 || Volume->IndexRecordSize > 0x10000 ||
+        (Volume->IndexRecordSize & (Volume->IndexRecordSize - 1)) ||
+        Volume->MftRecordSize < Volume->BootSector.BytesPerSector)
+    {
+        FileSystemError("The NTFS boot sector is damaged (record size).");
+        FrLdrTempFree(Volume, TAG_NTFS_VOLUME);
+        return NULL;
+    }
 
     TRACE("ClusterSize: 0x%x\n", Volume->ClusterSize);
     TRACE("ClustersPerMftRecord: %d\n", Volume->BootSector.ClustersPerMftRecord);
