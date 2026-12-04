@@ -11,4 +11,8 @@ HKLM,"SYSTEM\CurrentControlSet\Services\ntfsng","ImagePath",0x00020000,"system32
 HKLM,"SYSTEM\CurrentControlSet\Services\ntfsng","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\ntfsng","Type",0x00010001,0x00000002
 
+; Setup formats and fills btrfs partitions: btrfs is mounted here although the installed
+; system does not mount it by default (btrfs_reg.inf).
+HKLM,"SYSTEM\CurrentControlSet\Services\btrfs","Start",0x00010001,0x00000003
+
 ; EOF

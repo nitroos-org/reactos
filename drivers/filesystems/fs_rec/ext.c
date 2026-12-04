@@ -48,6 +48,10 @@ FsRecExtFsControl(IN PDEVICE_OBJECT DeviceObject,
             /* Assume failure */
             Status = STATUS_UNRECOGNIZED_VOLUME;
 
+            /* Not mounted by default: the volume stays RAW while the service is disabled */
+            if (FsRecIsServiceDisabled(L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Ext2fs"))
+                break;
+
             /* Get the device object and request the sector size */
             MountDevice = Stack->Parameters.MountVolume.DeviceObject;
             if (FsRecGetDeviceSectorSize(MountDevice, &SectorSize))
