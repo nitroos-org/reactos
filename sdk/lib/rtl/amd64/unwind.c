@@ -391,7 +391,10 @@ GetXmmReg(PCONTEXT Context, BYTE Reg)
 }
 
 /* Checks for a jmp that can end an epilog: a direct jmp out of the function,
-   or a jmp through [rip + disp32] as calls through an import table compile to.
+   a jmp through [rip + disp32] as calls through an import table compile to,
+   or an indirect jmp with a REX.W prefix (a tail call through a register or
+   a memory operand: the compiler adds REX.W to it to mark the end of an
+   epilog; GCC emits "rex.W jmp rax" after the epilog's pops).
    CodeEntry is the entry whose range holds the code, which differs from
    FunctionEntry in a part of the function that has an indirect entry */
 static
@@ -422,11 +425,17 @@ RtlpIsEpilogJump(
                  ((TargetRva >= CodeEntry->BeginAddress) && (TargetRva < CodeEntry->EndAddress)));
     }
 
-    /* Other indirect forms are also switch table jumps of a function body */
     *IsDirect = FALSE;
     if ((InstrPtr[0] & 0xF0) == 0x40)
+    {
         Prefix = 1;
 
+        /* jmp r/m64 (FF /4) with REX.W, any operand form */
+        if ((InstrPtr[0] & 0x08) && (InstrPtr[1] == 0xFF) && (((InstrPtr[2] >> 3) & 7) == 4))
+            return TRUE;
+    }
+
+    /* Other indirect forms (without REX.W) are also switch table jumps of a function body */
     return (InstrPtr[Prefix] == 0xFF) && (InstrPtr[Prefix + 1] == 0x25);
 }
 

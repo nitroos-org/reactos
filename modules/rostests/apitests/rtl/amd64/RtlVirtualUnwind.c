@@ -957,6 +957,9 @@ static VOID Test_EpilogTailCall(VOID)
     static const UCHAR RexJmpRip[] = { 0x48, 0xFF, 0x25, 0x00, 0x01, 0x00, 0x00 };
     static const UCHAR JmpReg[] = { 0xFF, 0xE0 };
     static const UCHAR JmpMem[] = { 0xFF, 0x20 };
+    static const UCHAR RexWJmpReg[] = { 0x48, 0xFF, 0xE0 };
+    static const UCHAR RexWBJmpReg[] = { 0x49, 0xFF, 0xE1 };
+    static const UCHAR RexWJmpMem[] = { 0x48, 0xFF, 0x60, 0x38 };
 
     /* jmp to a function at 0x800 */
     *(LONG *)&Jmp[1] = 0x800 - (EPILOG_END + 5);
@@ -971,6 +974,17 @@ static VOID Test_EpilogTailCall(VOID)
 
     SetupEpilogFunction(RexJmpRip, sizeof(RexJmpRip), UNW_FLAG_EHANDLER);
     CheckEpilogUnwind(EPILOG_END + sizeof(RexJmpRip), "rex jmp [rip+disp32]", FALSE);
+
+    /* A tail call through a register or its memory with REX.W, as GCC ends an epilog with
+       ("pop rbx; rex.W jmp rax"); not measured on Windows */
+    SetupEpilogFunction(RexWJmpReg, sizeof(RexWJmpReg), UNW_FLAG_EHANDLER);
+    CheckEpilogUnwind(EPILOG_END + sizeof(RexWJmpReg), "rex.W jmp rax", FALSE);
+
+    SetupEpilogFunction(RexWBJmpReg, sizeof(RexWBJmpReg), UNW_FLAG_EHANDLER);
+    CheckEpilogUnwind(EPILOG_END + sizeof(RexWBJmpReg), "rex.WB jmp r9", FALSE);
+
+    SetupEpilogFunction(RexWJmpMem, sizeof(RexWJmpMem), UNW_FLAG_EHANDLER);
+    CheckEpilogUnwind(EPILOG_END + sizeof(RexWJmpMem), "rex.W jmp [rax+disp8]", FALSE);
 
     /* A jmp back into the function is a branch in the body, not an epilog */
     *(LONG *)&Jmp[1] = 0x06 - (EPILOG_END + 5);
