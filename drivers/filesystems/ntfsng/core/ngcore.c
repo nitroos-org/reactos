@@ -92,7 +92,10 @@ struct ngc_vol {
 	unsigned int stale_removed;     /* stale names removed on this mount (at the mount and by checks): reported by ngc_check */
 	unsigned int reconnected;       /* orphan records entered again in their directories on this mount, the same */
 	unsigned int replaced_iblocks;  /* lost index blocks written again empty on this mount, the same */
-	unsigned int rehomed;           /* orphans moved into \found.000 on this mount, the same */
+	unsigned int rehomed;           /* orphans moved into a found directory on this mount, the same */
+	unsigned int found_n;           /* the found directory this mount's repair created: found.(found_n - 1); 0 none yet */
+	unsigned long long found_no;    /* its record number and sequence number (one of that name made by anyone else: not it) */
+	unsigned short found_seq;
 	unsigned int dups_removed;      /* duplicate names removed on this mount, the same */
 	unsigned int repair_commits;    /* commits of a repair that wrote on this mount (any class, also one that then failed) */
 	struct kj_brange bmr[KJ_BM_MAX];	/* scratch of ngc_jnl_bitmaps (volume lock) */
@@ -5892,39 +5895,123 @@ int ngc_readdir_full(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, void *arg)
 }
 
 /*
+ * The descriptor of a found directory the repair creates, self-relative: owner Administrators, group SYSTEM, a protected DACL
+ * (nothing inherited from the root) granting full control to SYSTEM and Administrators, inherited by the files and directories
+ * in it (object and container inherit); nobody else.  The files moved there keep their own descriptors.
+ */
+static const u8 ngc_found_sd[] = {
+	/* header: revision 1, control SE_SELF_RELATIVE | SE_DACL_PROTECTED | SE_DACL_PRESENT, owner 20, group 36, no SACL, DACL 48 */
+	1, 0, 0x04, 0x90, 20, 0, 0, 0, 36, 0, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0,
+	/* owner S-1-5-32-544 (Administrators) */
+	1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 0x02, 0, 0,
+	/* group S-1-5-18 (SYSTEM) */
+	1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0,
+	/* DACL: revision 2, size 52, 2 ACEs */
+	2, 0, 52, 0, 2, 0, 0, 0,
+	/* allowed, OBJECT_INHERIT | CONTAINER_INHERIT, 20 bytes, FILE_ALL_ACCESS 0x001F01FF, S-1-5-18 */
+	0, 0x03, 20, 0, 0xFF, 0x01, 0x1F, 0x00, 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0,
+	/* allowed, OBJECT_INHERIT | CONTAINER_INHERIT, 24 bytes, FILE_ALL_ACCESS, S-1-5-32-544 */
+	0, 0x03, 24, 0, 0xFF, 0x01, 0x1F, 0x00, 1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 0x02, 0, 0,
+};
+
+#define NGC_FOUND_MAX 1000
+/* found.NNN for @n (0 .. NGC_FOUND_MAX - 1) in @name (9 characters). */
+static void ngc_found_name(unsigned short *name, unsigned int n)
+{
+	static const char p[] = "found.";
+	unsigned int i;
+	for (i = 0; i < 6; i++)
+		name[i] = p[i];
+	name[6] = '0' + n / 100;
+	name[7] = '0' + n / 10 % 10;
+	name[8] = '0' + n % 10;
+}
+
+/*
+ * The found directory of this mount's repair (*@out, referenced): the one it created already, else a new one - found.NNN with
+ * the first NNN under which the root holds nothing (a directory or file of that name, whoever made it, is never used: its
+ * descriptor is not the repair's), created with ngc_found_sd.  0 or -errno (-ENOSPC: no free found.NNN).
+ */
+static int ngc_found_dir(ngc_vol *v, ngc_node **out)
+{
+	unsigned short name[9];
+	ngc_node *root = ngc_root(v), *d = NULL;
+	unsigned int n;
+	int err = -ENOSPC;
+	*out = NULL;
+	if (!root)
+		return -EIO;
+	if (v->found_n) {
+		ngc_found_name(name, v->found_n - 1);
+		err = ngc_lookup(v, root, name, 9, &d, NULL, NULL);
+		if (!err && (NTFS_I((struct inode *)d)->mft_no != v->found_no || NTFS_I((struct inode *)d)->seq_no != v->found_seq ||
+			     !S_ISDIR(((struct inode *)d)->i_mode))) {
+			ngc_put(d);
+			err = -ESTALE;	/* not the one it made (it cannot have changed under the volume lock): not used */
+		}
+		ngc_put(root);
+		if (!err)
+			*out = d;
+		return err;
+	}
+	for (n = 0; n < NGC_FOUND_MAX; n++) {
+		ngc_found_name(name, n);
+		err = ngc_lookup(v, root, name, 9, &d, NULL, NULL);
+		if (!err) {
+			ngc_put(d);	/* there already: not the repair's */
+			err = -ENOSPC;
+			continue;
+		}
+		if (err != -ENOENT)
+			break;
+		err = ngc_create(v, root, name, 9, 1, &d);
+		if (err)
+			break;
+		err = ngc_set_security(v, d, ngc_found_sd, sizeof(ngc_found_sd));
+		if (err) {
+			/* Made, without its descriptor: the default one applies (SYSTEM and Administrators); not used for files. */
+			ngc_put(d);
+			break;
+		}
+		v->found_n = n + 1;
+		v->found_no = NTFS_I((struct inode *)d)->mft_no;
+		v->found_seq = NTFS_I((struct inode *)d)->seq_no;
+		printk(KERN_WARNING "CHECK (repair): found directory \\found.%03u created for files that cannot go back\n", n);
+		*out = d;
+		break;
+	}
+	ngc_put(root);
+	return err;
+}
+
+/*
  * Orphans that cannot go back under their own names (r->homeless, from a run with NGC_FSCK_DROP_STALE: their directory is not
  * in use, created in the same pass and its record never reached the disk; or another file took the name while they were named
- * by nothing) go into \found.000 (made if it is not there): their names are kept, their parent becomes that directory.
- * Nothing is freed.  0 or a negative errno; the caller commits.
+ * by nothing) go into the found directory of this mount's repair (ngc_found_dir): their names are kept where free there (else
+ * another name, ngc_fsck_rehome), their parent becomes that directory.  Nothing is freed.  Each record moves whole or not at
+ * all; one that cannot is skipped (the others still move: progress) and the first error is returned.  The caller commits.
  */
-static const unsigned short ngc_found_name[] = { 'f', 'o', 'u', 'n', 'd', '.', '0', '0', '0' };
 static int ngc_rehome(ngc_vol *v, struct ngc_fsck_res *r)
 {
 	struct ntfs_volume *vol = NTFS_SB(v->sb);
-	ngc_node *root, *d = NULL;
-	unsigned int i;
-	int err;
+	ngc_node *d = NULL;
+	unsigned int i, moved = 0;
+	int err, first = 0;
 	if (!r->nhomeless)
 		return 0;
-	root = ngc_root(v);
-	if (!root)
-		return -EIO;
-	err = ngc_lookup(v, root, ngc_found_name, ARRAY_SIZE(ngc_found_name), &d, NULL, NULL);
-	if (err == -ENOENT)
-		err = ngc_create(v, root, ngc_found_name, ARRAY_SIZE(ngc_found_name), 1, &d);
-	ngc_put(root);
+	err = ngc_found_dir(v, &d);
 	if (err)
 		return err;
-	if (!S_ISDIR(((struct inode *)d)->i_mode)) {
-		ngc_put(d);
-		return -ENOTDIR;
-	}
-	for (i = 0; !err && i < r->nhomeless; i++)
+	for (i = 0; i < r->nhomeless; i++) {
 		err = ngc_fsck_rehome(vol, r->homeless[i], NTFS_I((struct inode *)d)->mft_no, NTFS_I((struct inode *)d)->seq_no);
+		if (!err)
+			moved++;
+		else if (!first)
+			first = err;
+	}
 	ngc_put(d);
-	if (!err)
-		v->rehomed += r->nhomeless;
-	return err;
+	v->rehomed += moved;
+	return first;
 }
 
 /* FSCTL_NG_CHECK (see ngapi.h): the volume lock is held. */
@@ -5965,7 +6052,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 		out->stale = r->stale_entries + r->orphans + r->lost_iblocks + r->outside_subtrees;
 		/* A repair on a writable volume: repair the names, commit, and check (and repair the leaks) again. */
 		if (fix && rw && !v->damaged && !NVolErrors(vol)) {
-			/* As ngc_mark_unmarked: additions first, a second run for the removals after moves into \found.000. */
+			/* As ngc_mark_unmarked: additions first, a second run for the removals after moves into a found directory. */
 			int run;
 			for (run = 0; !err && run < 6; run++) {
 				err = ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_DROP_STALE);
@@ -5988,7 +6075,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 				/* The first repair that failed: what blocks (the check below starts afresh). */
 				if (r->rwhy[0] && !rwhy[0])
 					strscpy(rwhy, r->rwhy, sizeof(rwhy));
-				/* After a rebuild, moves into \found.000 or lost blocks written again empty: another run. */
+				/* After a rebuild, moves into a found directory or lost blocks written again empty: another run. */
 				if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts && !r->cut_pasts)
 					break;
 			}
@@ -6132,15 +6219,19 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 	char rwhy[sizeof(r->rwhy)] = "";
 	/*
 	 * The repair adds before it removes and removes nothing in a run that could not add everything (ngf_drop_stale): what a
-	 * commit after a failure holds is additions only.  Orphans that go into \found.000 are moved here; the removals then
+	 * commit after a failure holds is additions only.  Orphans that go into a found directory are moved here; the removals then
 	 * come in a second run.  Whether it all worked is decided by the check after it (NGC_FSCK_FIX run below: no damage).
 	 */
 	for (run = 0; !err && stale && run < 6; run++) {
 		err = ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_DROP_STALE);
-		if (!err && (r->repair_errors || (r->fatal && !NGC_FSCK_NAMES_ONLY(r))))
-			err = -EIO;
+		/*
+		 * The orphans listed move even when another repair of this run failed (each moves whole or not at all), so that
+		 * every mount makes progress on them; then a failed repair ends the runs.
+		 */
 		if (!err)
 			err = ngc_rehome(v, r);
+		if (!err && (r->repair_errors || (r->fatal && !NGC_FSCK_NAMES_ONLY(r))))
+			err = -EIO;
 		dropped += r->dropped_entries;
 		reconnected += r->reconnected;
 		replaced += r->replaced_iblocks;
@@ -6160,7 +6251,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 			strscpy(rwhy, r->rwhy, sizeof(rwhy));
 		if (err && !r->repair_errors)
 			r->repair_errors = 1;
-		/* After a rebuild, moves into \found.000 or lost blocks written again empty (maybe an empty leaf): another run. */
+		/* After a rebuild, moves into a found directory or lost blocks written again empty (maybe an empty leaf): another run. */
 		if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts && !r->cut_pasts)
 			break;
 	}
@@ -6175,7 +6266,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 			v->replaced_iblocks = replaced;
 			v->dups_removed = dups;
 			printk(KERN_WARNING "CHECK (repair at mount): %u lost index blocks written again empty, %u stale directory entries removed, "
-			       "%u duplicate names removed, %u orphan records entered again, %u moved into \\found.000, %u records marked in "
+			       "%u duplicate names removed, %u orphan records entered again, %u moved into a found directory, %u records marked in "
 			       "use in $MFT:$BITMAP, %llu clusters in $Bitmap, %u records and %llu clusters freed, %u ms\n", replaced, dropped,
 			       dups, reconnected, rehomed, r->marked_records, r->marked_clusters, r->fixed_records, r->fixed_clusters, r->ms);
 			kfree(r);

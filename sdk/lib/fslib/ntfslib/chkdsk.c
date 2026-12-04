@@ -316,7 +316,9 @@ NtfsChkdsk(
     if (R.Reconnected)
         NCK_OUT("%lu file records that no index entry named were entered again in their directories.\n", R.Reconnected);
     if (R.MovedToFound)
-        NCK_OUT("%lu file records that could not go back under their own name were moved into \\found.000.\n", R.MovedToFound);
+        NCK_OUT("%lu file records that could not go back under their own name were moved into a new folder \\found.NNN\n"
+                "in the root (only SYSTEM and Administrators have access to it; a name already there gets a number added).\n",
+                R.MovedToFound);
     if (R.LeakedRecords)
     {
         NCK_OUT("\nFree space marked as allocated in the master file table (MFT) bitmap.\n");
@@ -378,13 +380,12 @@ NtfsChkdsk(
         if (!R.Fatal && R.Why[0] && (R.Flags & NG_CHK_READONLY))
             NCK_OUT("Reason: %s.\n", R.Why);
         /*
-         * Only names that do not match their records, and the repair did not complete: what it refuses on (a FILE named
-         * found.000 where it moves nameless files, more names than one run records) is something the user can change.
+         * Only names that do not match their records, and the repair did not complete: one repair records a bounded number of
+         * names and moves a bounded number of files, so another run continues where it stopped.
          */
         if (R.Fatal && (R.Flags & NG_CHK_STALE_ONLY))
-            NCK_OUT("The damage is in directory names only; every file can still be read.  If the root folder holds a\n"
-                    "file (not a folder) named found.000, rename or move it, then run CHKDSK /F again.  One repair handles\n"
-                    "at most 65536 names: run CHKDSK /F again until it reports no problems.\n");
+            NCK_OUT("The damage is in directory names only; every file can still be read.  One repair handles at most\n"
+                    "65536 names: run CHKDSK /F again until it reports no problems.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
     else if (!(R.Flags & (NG_CHK_REPAIRED | NG_CHK_STALE_REMOVED)))

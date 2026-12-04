@@ -4335,7 +4335,7 @@ out:
  * its base record, which must be in use with that sequence number) whose parent is one of them with its current sequence
  * number: every namespace, every hard link.  Constant memory: the names go in as they are read.  A name another record already
  * holds in that directory (two records in use claiming one name): the later record goes into @homeless (the caller moves it,
- * with all its names, into \found.000).  Nothing else is repaired in this run; the caller commits and checks again.  The file
+ * with all its names, into a found directory).  Nothing else is repaired in this run; the caller commits and checks again.  The file
  * records are not changed, only the directories' indexes: a rebuild cut short leaves an index the next check rebuilds again.
  */
 static void ngf_rebuild(struct ngf *f)
@@ -4415,7 +4415,7 @@ static void ngf_rebuild(struct ngf *f)
 				err = ntfs_index_add_filename(NTFS_I(dvi[j]), fn, MK_MREF(base, bseq));
 				mutex_unlock(&NTFS_I(dvi[j])->mrec_lock);
 				if (err == -EEXIST) {
-					/* Another record holds the name here: this one goes into \found.000 with all its names. */
+					/* Another record holds the name here: this one goes into a found directory with all its names. */
 					unsigned int h;
 					err = 0;
 					for (h = 0; h < r->nhomeless && r->homeless[h] != base; h++)
@@ -4626,7 +4626,7 @@ static void ngf_drop_stale(struct ngf *f)
 	for (i = 0; i < f->nnless; i++)
 		NGF_STEP(f->nless[i]->dir, ngf_name_restore(f, f->nless[i]));
 #undef NGF_STEP
-	/* Orphans that go into \found.000 are moved by the caller first; the removals wait for the next run. */
+	/* Orphans that go into a found directory are moved by the caller first; the removals wait for the next run. */
 	if (r->repair_errors || r->nhomeless)
 		return;
 	/*
@@ -4689,7 +4689,7 @@ static void ngf_drop_stale(struct ngf *f)
  * state after one whose record did; a hard link whose entry was lost).  Per name: an entry for this record is already there:
  * nothing to do; a stale entry has the key (it names a record not in use, or of another sequence number): it is removed and
  * this record's entry goes in; another file's entry has the key: taken; the directory is not a directory in use: gone.  A
- * record with no name that can go back (all gone or taken) is listed for \found.000 (the caller moves it); a record with some
+ * record with no name that can go back (all gone or taken) is listed for a found directory (the caller moves it); a record with some
  * names there or going back and others that cannot is reported and the repair counts as failed (the volume stays read-only).
  */
 #define NGF_MAX_RECNAMES 64
@@ -4772,7 +4772,7 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 				/*
 				 * The name is there.  A stale entry (it names a record that is not in use, or in use for another
 				 * file under another sequence number) does not keep the orphan out: it is removed here and the
-				 * orphan's own entry goes in below.  Any other entry: the name is taken (\found.000).
+				 * orphan's own entry goes in below.  Any other entry: the name is taken (a found directory).
 				 */
 				__le64 m = icx->entry->data.dir.indexed_file;
 				u64 t = MREF_LE(m);
@@ -4816,18 +4816,19 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 		} else if (!npresent && (dead || taken)) {
 			/*
 			 * A record named by nothing, one of whose names cannot go back (its directory is gone, or another file took
-			 * the name; a Win32 name taken while its DOS alias is free counts): the whole record goes into \found.000
+			 * the name; a Win32 name taken while its DOS alias is free counts): the whole record goes into a found directory
 			 * under its names, rather than under some of them in its old directory.
 			 */
 			if (r->nhomeless >= NGC_FSCK_MAX_HOMELESS) {
-				err = -ENOSPC;
+				/* More than one run lists: left as it is (nothing written for it), for the next run. */
+				r->homeless_more++;
 			} else {
 				r->homeless[r->nhomeless++] = no;
-				kvfree(names);
 				printk(KERN_WARNING "CHECK (repair): record %llu: %s (moved to a found directory)\n", no,
 				       taken ? "its name is taken by another file" : "its directory is not in use");
-				return;
 			}
+			kvfree(names);
+			return;
 		} else if (dead || taken) {
 			/* Some names are there or can go back, others cannot: reported, not decided here. */
 			printk(KERN_ERR "CHECK (repair): record %llu: %u of its names cannot go back (directory gone %u, taken %u)\n",
@@ -5331,27 +5332,144 @@ out:
 	return err;
 }
 
+/* Whether $FILE_NAME @fn (@l bytes) is free in directory @dni (locked): no entry collates equal to it.  1 free, 0 taken, -errno. */
+static int ngf_name_free(struct ntfs_inode *dni, const struct file_name_attr *fn, u32 l)
+{
+	struct ntfs_index_context *icx = ntfs_index_ctx_get(dni, I30, 4);
+	int e;
+	if (!icx)
+		return -ENOMEM;
+	e = ntfs_index_lookup(fn, l, icx);
+	ntfs_index_ctx_put(icx);
+	return e == -ENOENT ? 1 : e ? e : 0;
+}
+
+/*
+ * Another name for $FILE_NAME @fn (in a slot of 255 characters) whose name is taken in the found directory: the name, '.', the
+ * record number @no (and '-' @a when @a > 0), the name cut so that the whole fits 255 characters; a name that was also the DOS
+ * alias (Win32 and DOS) becomes Win32 only.  Returns its length in bytes.
+ */
+#define NGF_FOUND_TRIES 16
+static u32 ngf_found_rename(struct file_name_attr *fn, u64 no, unsigned int a)
+{
+	char sfx[32];
+	int sl = a ? snprintf(sfx, sizeof(sfx), ".%llu-%u", (unsigned long long)no, a) :
+		     snprintf(sfx, sizeof(sfx), ".%llu", (unsigned long long)no);
+	u32 keep = min_t(u32, fn->file_name_length, 255u - (u32)sl), i;
+	for (i = 0; i < (u32)sl; i++)
+		fn->file_name[keep + i] = cpu_to_le16(sfx[i]);
+	fn->file_name_length = (u8)(keep + sl);
+	if (fn->file_name_type == FILE_NAME_WIN32_AND_DOS)
+		fn->file_name_type = FILE_NAME_WIN32;
+	return sizeof(*fn) + 2u * fn->file_name_length;
+}
+
+/*
+ * The record part of ngc_fsck_rehome (@ni locked): @write false checks that the record holds exactly the @nn names copied
+ * (@names, in that order) and that every renamed one (@st 1) is in the base record with room for its new length; @write true
+ * then gives each kept name its place (@tgt: parent, and the new name for a renamed one) and removes the dropped DOS aliases
+ * (@st 2).  0 or -errno (with @write false nothing is written).
+ */
+static int ngf_rehome_record(struct ntfs_volume *vol, struct ntfs_inode *ni, const u8 *names, const u32 *nlen, const u8 *tgt,
+			     const u32 *tlen, const u8 *st, u32 nn, u32 slot, bool write)
+{
+	struct ntfs_attr_search_ctx *ctx = ntfs_attr_get_search_ctx(ni, NULL);
+	u32 k = 0, grow = 0, room = 0;
+	int err = 0;
+	if (!ctx)
+		return -ENOMEM;
+	while (!err && !ntfs_attr_lookup(AT_FILE_NAME, NULL, 0, 0, 0, NULL, 0, ctx)) {
+		u32 vl;
+		struct file_name_attr *fn = (struct file_name_attr *)ngf_ctx_val(ctx->attr, vol->mft_record_size, &vl);
+		if (!write) {
+			/* The same name as copied, in the same order. */
+			if (k == nn || !fn || !ngf_fn_ok(fn, vl) || !ngf_fn_same(fn, (const struct file_name_attr *)(names + k * slot))) {
+				err = -ESTALE;
+				break;
+			}
+			if (st[k] == 1) {
+				u32 alen = le32_to_cpu(ctx->attr->length);
+				u32 nalen = (le16_to_cpu(ctx->attr->data.resident.value_offset) + tlen[k] + 7) & ~7u;
+				struct mft_record *m = ctx->mrec;
+				if (ctx->ntfs_ino != ni) {
+					err = -EOPNOTSUPP;	/* a name in an extension record is not renamed here */
+					break;
+				}
+				room = le32_to_cpu(m->bytes_allocated) - le32_to_cpu(m->bytes_in_use);
+				if (nalen > alen)
+					grow += nalen - alen;
+			}
+			k++;
+			continue;
+		}
+		if (k == nn) {
+			err = -ESTALE;
+			break;
+		}
+		if (st[k] == 0) {
+			fn->parent_directory = ((const struct file_name_attr *)(tgt + k * slot))->parent_directory;
+			mark_mft_record_dirty(ctx->ntfs_ino);
+		} else if (st[k] == 1) {
+			err = ntfs_resident_attr_value_resize(ctx->mrec, ctx->attr, tlen[k]);
+			if (!err) {
+				memcpy((u8 *)ctx->attr + le16_to_cpu(ctx->attr->data.resident.value_offset), tgt + k * slot, tlen[k]);
+				mark_mft_record_dirty(ctx->ntfs_ino);
+			}
+		}
+		k++;
+	}
+	if (!err && k != nn)
+		err = -ESTALE;
+	if (!err && !write && grow > room)
+		err = -ENOSPC;
+	/* The dropped DOS aliases: each found again by its exact key (its parent was not changed above) and removed. */
+	for (k = 0; !err && write && k < nn; k++) {
+		bool found = false;
+		if (st[k] != 2)
+			continue;
+		ntfs_attr_reinit_search_ctx(ctx);
+		while (!ntfs_attr_lookup(AT_FILE_NAME, NULL, 0, 0, 0, NULL, 0, ctx)) {
+			u32 vl;
+			struct file_name_attr *fn = (struct file_name_attr *)ngf_ctx_val(ctx->attr, vol->mft_record_size, &vl);
+			if (fn && ngf_fn_ok(fn, vl) && ngf_fn_same(fn, (const struct file_name_attr *)(names + k * slot))) {
+				err = ntfs_attr_record_rm(ctx);
+				if (!err)
+					mark_mft_record_dirty(ctx->ntfs_ino);
+				found = true;
+				break;
+			}
+		}
+		if (!found && !err)
+			err = -ESTALE;
+	}
+	ntfs_attr_put_search_ctx(ctx);
+	return err;
+}
+
 int ngc_fsck_rehome(struct ntfs_volume *vol, unsigned long long no, unsigned long long dir, unsigned short dir_seq)
 {
-	struct inode *vi = ntfs_iget(vol->sb, no), *dvi;
-	struct ntfs_inode *ni, *dni;
+	struct inode *vi = ntfs_iget(vol->sb, no), *dvi = NULL;
+	struct ntfs_inode *ni, *dni = NULL;
 	struct ntfs_attr_search_ctx *ctx;
 	const u32 slot = (sizeof(struct file_name_attr) + 2 * 255 + 7) & ~7u;
-	u8 *names;
-	u32 nn = 0, k;
+	u8 *names, *tgt;
+	u32 nn = 0, k, nlen[NGF_MAX_RECNAMES], tlen[NGF_MAX_RECNAMES];
+	u8 st[NGF_MAX_RECNAMES];	/* 0 kept, 1 renamed (taken in @dir), 2 a DOS alias dropped (taken in @dir) */
 	u64 mref;
 	int err = 0;
 	if (IS_ERR(vi))
 		return PTR_ERR(vi);
 	ni = NTFS_I(vi);
 	mref = MK_MREF(no, ni->seq_no);
-	names = kvmalloc(NGF_MAX_RECNAMES * slot, GFP_KERNEL);
+	/* names: the record's names as they are; tgt: each as it goes into @dir (parent @dir, maybe another name). */
+	names = kvmalloc(2 * NGF_MAX_RECNAMES * slot, GFP_KERNEL);
+	tgt = names + NGF_MAX_RECNAMES * slot;
 	mutex_lock(&ni->mrec_lock);
 	ctx = names ? ntfs_attr_get_search_ctx(ni, NULL) : NULL;
 	if (!ctx) {
 		err = -ENOMEM;
 	} else {
-		/* The record's names now say @dir: changed in place in the record (resident, same size), copied for the index. */
+		/* Copied only: nothing is written before every name has its place (below). */
 		while (!ntfs_attr_lookup(AT_FILE_NAME, NULL, 0, 0, 0, NULL, 0, ctx)) {
 			u32 vl, l;
 			struct file_name_attr *fn = (struct file_name_attr *)ngf_ctx_val(ctx->attr, vol->mft_record_size, &vl);
@@ -5360,33 +5478,97 @@ int ngc_fsck_rehome(struct ntfs_volume *vol, unsigned long long no, unsigned lon
 				break;
 			}
 			l = sizeof(*fn) + 2u * fn->file_name_length;	/* <= slot: a name of at most 255 characters */
-			fn->parent_directory = MK_LE_MREF(dir, dir_seq);
-			mark_mft_record_dirty(ctx->ntfs_ino);
-			memcpy(names + nn++ * slot, fn, l);
+			memcpy(names + nn * slot, fn, l);
+			memcpy(tgt + nn * slot, fn, l);
+			((struct file_name_attr *)(tgt + nn * slot))->parent_directory = MK_LE_MREF(dir, dir_seq);
+			nlen[nn] = l;
+			tlen[nn] = l;
+			st[nn++] = 0;
 		}
 		ntfs_attr_put_search_ctx(ctx);
 	}
 	mutex_unlock(&ni->mrec_lock);
-	iput(vi);
 	if (!err && !nn)
 		err = -ENOENT;
-	if (err) {
-		kvfree(names);
-		return err;
-	}
-	dvi = ntfs_iget(vol->sb, dir);
+	dvi = err ? NULL : ntfs_iget(vol->sb, dir);
 	if (IS_ERR(dvi)) {
-		kvfree(names);
-		return PTR_ERR(dvi);
+		err = PTR_ERR(dvi);
+		dvi = NULL;
 	}
-	dni = NTFS_I(dvi);
-	mutex_lock(&dni->mrec_lock);
-	for (k = 0; !err && k < nn; k++)
-		err = ntfs_index_add_filename(dni, (struct file_name_attr *)(names + k * slot), mref);
-	mutex_unlock(&dni->mrec_lock);
-	iput(dvi);
+	/*
+	 * 1. Every name's place in @dir, decided before anything is written: free there (no entry collates equal to it, nor to
+	 * another name of this record going there), or another name: the name, '.', the record number (and '-' and a count when
+	 * that is taken too), Win32 namespace; a DOS alias that is taken is dropped (its long name stays the file's name).
+	 * No place for a name after NGF_FOUND_TRIES other names: refused, nothing written.
+	 */
+	if (!err) {
+		dni = NTFS_I(dvi);
+		mutex_lock(&dni->mrec_lock);
+		for (k = 0; !err && k < nn; k++) {
+			struct file_name_attr *t = (struct file_name_attr *)(tgt + k * slot);
+			unsigned int a;
+			for (a = 0; !err; a++) {
+				int fr = ngf_name_free(dni, t, tlen[k]);
+				u32 j;
+				if (fr < 0) {
+					err = fr;
+					break;
+				}
+				for (j = 0; fr && j < k; j++)
+					if (st[j] != 2 && !ntfs_collate(vol, COLLATION_FILE_NAME, t, tlen[k], tgt + j * slot, tlen[j]))
+						fr = 0;
+				if (fr)
+					break;
+				if (t->file_name_type == FILE_NAME_DOS) {
+					st[k] = 2;
+					break;
+				}
+				if (a == NGF_FOUND_TRIES) {
+					err = -EEXIST;
+					break;
+				}
+				memcpy(t, names + k * slot, nlen[k]);
+				t->parent_directory = MK_LE_MREF(dir, dir_seq);
+				tlen[k] = ngf_found_rename(t, no, a);
+				st[k] = 1;
+			}
+		}
+		mutex_unlock(&dni->mrec_lock);
+	}
+	/*
+	 * 2. The record: checked whole before it is written (the same names as copied; a renamed name in the base record, with
+	 * room for it), then each name's parent (and new name) written, then the dropped DOS aliases removed.  A cut after this
+	 * leaves names that say @dir without their entries: the next check enters them again there (they are free: 1.).
+	 */
+	if (!err) {
+		mutex_lock(&ni->mrec_lock);
+		err = ngf_rehome_record(vol, ni, names, nlen, tgt, tlen, st, nn, slot, false);
+		if (!err)
+			err = ngf_rehome_record(vol, ni, names, nlen, tgt, tlen, st, nn, slot, true);
+		mutex_unlock(&ni->mrec_lock);
+		if (!err)
+			mark_inode_dirty(vi);
+	}
+	/* 3. The entries in @dir, one per name kept. */
+	if (!err) {
+		mutex_lock(&dni->mrec_lock);
+		for (k = 0; !err && k < nn; k++)
+			if (st[k] != 2)
+				err = ntfs_index_add_filename(dni, (struct file_name_attr *)(tgt + k * slot), mref);
+		mutex_unlock(&dni->mrec_lock);
+	}
+	if (dvi)
+		iput(dvi);
+	iput(vi);
+	if (!err) {
+		u32 ren = 0, drop = 0;
+		for (k = 0; k < nn; k++) {
+			ren += st[k] == 1;
+			drop += st[k] == 2;
+		}
+		printk(KERN_WARNING "CHECK (repair): record %llu moved into directory %llu (%u names, %u renamed, %u DOS aliases dropped: taken there)\n",
+		       no, dir, nn, ren, drop);
+	}
 	kvfree(names);
-	if (!err)
-		printk(KERN_WARNING "CHECK (repair): record %llu moved into directory %llu\n", no, dir);
 	return err;
 }

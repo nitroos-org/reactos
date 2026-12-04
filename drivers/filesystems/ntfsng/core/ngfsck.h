@@ -36,8 +36,9 @@ struct ngc_fsck_res {
 	/*
 	 * Orphans that cannot go back under their own names: their directory is not a directory in use (created in the same pass,
 	 * its record did not reach the disk), or the name is taken there by another file: not entered again by
-	 * NGC_FSCK_DROP_STALE but listed here (at most NGC_FSCK_MAX_HOMELESS: more and the repair counts as failed) for the caller
-	 * to move into a found directory (ngc_fsck_rehome).
+	 * NGC_FSCK_DROP_STALE but listed here for the caller to move into a found directory (ngc_fsck_rehome).  At most
+	 * NGC_FSCK_MAX_HOMELESS per run: the others are counted in @homeless_more and left as they are (not a failure) for the next
+	 * run, which lists them once these are moved.
 	 */
 	/*
 	 * Duplicate names: one name of one record in two entries of a directory (one of them out of key order: a split whose
@@ -125,9 +126,9 @@ struct ngc_fsck_res {
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
 	unsigned int unreach_entries;
-#define NGC_FSCK_MAX_HOMELESS 64
+#define NGC_FSCK_MAX_HOMELESS 1024
 	unsigned long long homeless[NGC_FSCK_MAX_HOMELESS];
-	unsigned int nhomeless;
+	unsigned int nhomeless, homeless_more;
 	char why[128];		/* the first fatal finding */
 	char rwhy[128];		/* the first repair that failed (counted in @repair_errors): what it was repairing, the error */
 	char bwhy[128];		/* the first finding of damage that no repair covers (what keeps the volume read-only) */
@@ -162,8 +163,10 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 
 /*
  * Moves orphan record @no (listed in homeless[] by a run with NGC_FSCK_DROP_STALE) into directory @dir (record and sequence
- * number): every $FILE_NAME of the record gets @dir as its parent and an entry in @dir.  0, or a negative errno (-EEXIST: a
- * name already there).  The caller holds the volume lock and commits.
+ * number): every $FILE_NAME of the record gets @dir as its parent and an entry in @dir, under its own name where that is free
+ * there, else under the name plus '.' and the record number (a DOS alias taken there is dropped).  Every name's place is decided
+ * before anything is written: a record that cannot move whole is not written at all (-EEXIST no free name, -ENOSPC no room in
+ * the record for a longer name, -ESTALE the record changed).  The caller holds the volume lock and commits.
  */
 int ngc_fsck_rehome(struct ntfs_volume *vol, unsigned long long no, unsigned long long dir, unsigned short dir_seq);
 
