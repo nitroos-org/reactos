@@ -28,6 +28,7 @@
 #include "ntfs/runlist.h"
 #include "ntfs/bitmap.h"
 #include "ngfsck.h"
+#include "ngfsck_acc.h"
 #include <ngos.h>
 
 int kshim_dev_rw(struct block_device *b, int write, u64 off, void *buf, size_t len);
@@ -190,7 +191,7 @@ static void ngf_runs(struct ngf *f, u64 mft_no, struct attr_record *a)
 			ngf_fatal(f, "record %llu: runs reference more clusters than the volume has", mft_no);
 			break;
 		}
-		if (r->lcn + r->length > vol->nr_clusters) {
+		if (r->lcn > vol->nr_clusters || r->length > vol->nr_clusters - r->lcn) {
 			ngf_fatal(f, "record %llu: run %lld+%lld past the end of the volume", mft_no, r->lcn, r->length);
 			continue;
 		}
@@ -230,57 +231,45 @@ static void ngf_runs(struct ngf *f, u64 mft_no, struct attr_record *a)
 static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 {
 	struct ntfs_volume *vol = f->vol;
-	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
-	if (ntfs_mft_record_check(vol, m, mft_no) || used > vol->mft_record_size || ofs > used) {
+	u32 used, ofs, at;
+	struct attr_record *a;
+	bool bad;
+	if (ntfs_mft_record_check(vol, m, mft_no) || !ngf_rec_hdr(m, vol->mft_record_size, &used, &ofs)) {
 		ngf_fatal(f, "record %llu: corrupt header", mft_no);
 		return false;
 	}
-	while (used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 alen;
-		if (a->type == AT_END)
-			return true;
-		alen = le32_to_cpu(a->length);
-		if (alen < 24 || (alen & 7) || alen > used - ofs) {
-			ngf_fatal(f, "record %llu: attribute at %u has length %u", mft_no, ofs, alen);
-			return false;
-		}
+	for (at = ofs; (a = ngf_attr_next(m, used, &ofs, &bad)); at = ofs) {
 		if (a->type == AT_REPARSE_POINT)
 			f->r->reparse++;
-		if (a->non_resident) {
-			if (alen < 64 || le16_to_cpu(a->data.non_resident.mapping_pairs_offset) >= alen) {
-				ngf_fatal(f, "record %llu: non-resident attribute at %u is truncated", mft_no, ofs);
-				return false;
-			}
+		if (a->non_resident)
 			ngf_runs(f, mft_no, a);
-		} else {
-			u32 vo = le16_to_cpu(a->data.resident.value_offset), vl = le32_to_cpu(a->data.resident.value_length);
-			if (vo > alen || vl > alen - vo) {
-				ngf_fatal(f, "record %llu: resident value at %u overruns its attribute", mft_no, ofs);
-				return false;
-			}
-		}
-		ofs += alen;
 	}
-	ngf_fatal(f, "record %llu: no end marker", mft_no);
-	return false;
+	if (bad) {
+		if (used - at < 8)
+			ngf_fatal(f, "record %llu: no end marker", mft_no);
+		else
+			ngf_fatal(f, "record %llu: attribute at %u lies outside the record (length %u)", mft_no, at,
+				  le32_to_cpu(((struct attr_record *)((u8 *)m + at))->length));
+		return false;
+	}
+	return true;
 }
 
 /* One index entry list (in the root or in an index block): every entry must name an in-use record. */
 static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 room)
 {
 	u32 ofs = le32_to_cpu(ih->entries_offset), end = le32_to_cpu(ih->index_length);
-	if (end > room || ofs > end) {
+	if (!ngf_ih_ok(ih, room)) {
 		ngf_fatal(f, "directory %llu: index header out of bounds", dir);
 		return;
 	}
-	while (ofs + sizeof(struct index_entry_header) <= end) {
-		struct index_entry *ie = (struct index_entry *)((u8 *)ih + ofs);
-		u32 len = le16_to_cpu(ie->length);
+	for (;;) {
+		u32 len;
+		struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
 		u64 t;
 		u16 s;
-		if (len < sizeof(struct index_entry_header) || ofs + len > end) {
-			ngf_fatal(f, "directory %llu: index entry at %u has length %u", dir, ofs, len);
+		if (!ie) {
+			ngf_fatal(f, "directory %llu: index entry at %u lies outside its index or has no end entry", dir, ofs);
 			return;
 		}
 		if (ie->flags & INDEX_ENTRY_END)
@@ -300,23 +289,21 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 {
 	struct ntfs_volume *vol = f->vol;
-	u32 used = le32_to_cpu(m->bytes_in_use), ofs = le16_to_cpu(m->attrs_offset);
+	u32 used, ofs;
 	u32 ibs = 0, blen = 0;
 	int rerr;
-	struct attr_record *alloc = NULL, *bmp = NULL;
+	struct attr_record *alloc = NULL, *bmp = NULL, *a;
 	u8 *bits = NULL;
-	bool alist = false;
-	/* Pass 1 validated this record; the length test only keeps a bug elsewhere from looping. */
-	while (ofs <= used && used - ofs >= 8) {
-		struct attr_record *a = (struct attr_record *)((u8 *)m + ofs);
-		u32 alen = le32_to_cpu(a->length);
-		if (a->type == AT_END || alen < 24 || (alen & 7) || alen > used - ofs)
-			break;
+	bool alist = false, bad;
+	/* Pass 1 validated this record (only those reach here); the accessors still bound every field read below. */
+	if (!ngf_rec_hdr(m, vol->mft_record_size, &used, &ofs))
+		return;
+	while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
 		if (a->type == AT_ATTRIBUTE_LIST)
 			alist = true;
 		if (a->name_length == 4 && a->type == AT_INDEX_ROOT && !a->non_resident) {
-			struct index_root *ir = (struct index_root *)((u8 *)a + le16_to_cpu(a->data.resident.value_offset));
-			u32 vlen = le32_to_cpu(a->data.resident.value_length);
+			u32 vlen;
+			struct index_root *ir = (struct index_root *)ngf_res_val(a, &vlen);
 			if (vlen < sizeof(*ir)) {
 				ngf_fatal(f, "directory %llu: $INDEX_ROOT too small", dir);
 				return;
@@ -329,7 +316,6 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		} else if (a->name_length == 4 && a->type == AT_BITMAP) {
 			bmp = a;
 		}
-		ofs += alen;
 	}
 	if (alist && (!alloc || !bmp)) {
 		/* With an attribute list the allocation or its bitmap may live in an extension record. */
@@ -345,7 +331,10 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 			ngf_fatal(f, "directory %llu: index data size %llu beyond its allocation %llu", dir, size, asize);
 			return;
 		}
-		if (le64_to_cpu(alloc->data.non_resident.highest_vcn) + 1 < (s64)(asize >> vol->cluster_size_bits)) {
+		s64 hv = (s64)le64_to_cpu(alloc->data.non_resident.highest_vcn);
+		u64 nv = asize >> vol->cluster_size_bits;
+		/* hv + 1 < nv, without the sum (hv is from disk). */
+		if (nv && (hv < 0 || (u64)hv < nv - 1)) {
 			/* The allocation continues in extension records: its blocks are not walked here. */
 			f->r->dirs_skipped++;
 			return;
@@ -356,8 +345,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 			return;
 		}
 		if (!bmp->non_resident) {
-			bits = (u8 *)bmp + le16_to_cpu(bmp->data.resident.value_offset);
-			blen = le32_to_cpu(bmp->data.resident.value_length);
+			bits = ngf_res_val(bmp, &blen);	/* inside the attribute: ngf_attr_next */
 		} else {
 			struct runlist_element *brl;
 			u64 bsz = le64_to_cpu(bmp->data.non_resident.data_size);

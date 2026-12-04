@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * ngfsck_acc_test.c - unit test of the consistency check's bounded accessors (core/ngfsck_acc.h), run on the build host:
+ *
+ *   gcc -O1 -Wall -Werror -D__KERNEL__ -I drivers/filesystems/ntfsng/shim/include -I drivers/filesystems/ntfsng/fs \
+ *       -I drivers/filesystems/ntfsng/core -o ngfsck_acc_test drivers/filesystems/ntfsng/test/ngfsck_acc_test.c && ./ngfsck_acc_test
+ *
+ * Each case builds a record, an index header or an entry in a buffer, with one field set to a hostile value, and checks that the
+ * accessor refuses it (and accepts the well-formed one).  Exit status 0 when every case passes.
+ */
+#include <stdio.h>
+#include <string.h>
+#include "ntfs/layout.h"
+#include "ngfsck_acc.h"
+
+static int fails, cases;
+
+#define CHECK(cond, what) do { cases++; if (!(cond)) { fails++; printf("FAIL %s:%d %s\n", __FILE__, __LINE__, what); } } while (0)
+
+#define RS 1024u
+#define IBS 4096u
+
+static u8 rec[RS];
+
+/* A record: header, $STANDARD_INFORMATION (resident, 72 bytes), $FILE_NAME (resident), $ATTRIBUTE_LIST (resident), end. */
+static u32 build_record(void)
+{
+	struct mft_record *m = (struct mft_record *)rec;
+	struct attr_record *a;
+	struct file_name_attr *fn;
+	u32 o = 56;
+	memset(rec, 0, sizeof(rec));
+	m->magic = magic_FILE;
+	m->attrs_offset = cpu_to_le16(o);
+	m->flags = MFT_RECORD_IN_USE;
+	m->bytes_allocated = cpu_to_le32(RS);
+	/* $STANDARD_INFORMATION */
+	a = (struct attr_record *)(rec + o);
+	a->type = AT_STANDARD_INFORMATION;
+	a->length = cpu_to_le32(24 + 72);
+	a->data.resident.value_offset = cpu_to_le16(24);
+	a->data.resident.value_length = cpu_to_le32(72);
+	o += 24 + 72;
+	/* $FILE_NAME "ab" */
+	a = (struct attr_record *)(rec + o);
+	a->type = AT_FILE_NAME;
+	a->length = cpu_to_le32((24 + sizeof(*fn) + 4 + 7) & ~7u);
+	a->data.resident.value_offset = cpu_to_le16(24);
+	a->data.resident.value_length = cpu_to_le32(sizeof(*fn) + 4);
+	fn = (struct file_name_attr *)((u8 *)a + 24);
+	fn->file_name_length = 2;
+	o += le32_to_cpu(a->length);
+	/* $ATTRIBUTE_LIST, resident, 32 bytes */
+	a = (struct attr_record *)(rec + o);
+	a->type = AT_ATTRIBUTE_LIST;
+	a->length = cpu_to_le32(24 + 32);
+	a->data.resident.value_offset = cpu_to_le16(24);
+	a->data.resident.value_length = cpu_to_le32(32);
+	o += 24 + 32;
+	*(__le32 *)(rec + o) = AT_END;
+	o += 8;
+	m->bytes_in_use = cpu_to_le32(o);
+	return o;
+}
+
+/* The attribute of type @t in the built record. */
+static struct attr_record *attr_of(__le32 t)
+{
+	u32 o = 56;
+	for (;;) {
+		struct attr_record *a = (struct attr_record *)(rec + o);
+		if (a->type == t)
+			return a;
+		o += le32_to_cpu(a->length);
+	}
+}
+
+static void test_records(void)
+{
+	struct mft_record *m = (struct mft_record *)rec;
+	struct attr_record *a;
+	u32 used = 0, ofs = 0, vl;
+	bool bad;
+	int n = 0;
+
+	build_record();
+	CHECK(ngf_rec_valid(m, RS), "a well-formed record is valid");
+	CHECK(ngf_rec_hdr(m, RS, &used, &ofs), "a well-formed header");
+	while ((a = ngf_attr_next(m, used, &ofs, &bad)))
+		n++;
+	CHECK(n == 3 && !bad, "three attributes, then the end marker");
+
+	/* A resident $ATTRIBUTE_LIST whose value_length is 0xFFFFFFFF (value_offset + value_length wraps). */
+	build_record();
+	attr_of(AT_ATTRIBUTE_LIST)->data.resident.value_length = cpu_to_le32(0xFFFFFFFFu);
+	CHECK(!ngf_rec_valid(m, RS), "list value_length 0xFFFFFFFF refused");
+	CHECK(!ngf_ctx_val(attr_of(AT_ATTRIBUTE_LIST), RS, &vl), "the core-side value accessor refuses it too");
+	build_record();
+	attr_of(AT_ATTRIBUTE_LIST)->data.resident.value_offset = cpu_to_le16(0xFFFF);
+	CHECK(!ngf_rec_valid(m, RS), "value_offset past the attribute refused");
+	build_record();
+	attr_of(AT_ATTRIBUTE_LIST)->data.resident.value_length = cpu_to_le32(33);
+	CHECK(!ngf_rec_valid(m, RS), "a value one byte past its attribute refused");
+
+	/* Attribute lengths. */
+	build_record();
+	attr_of(AT_FILE_NAME)->length = cpu_to_le32(0);
+	CHECK(!ngf_rec_valid(m, RS), "attribute length 0 refused");
+	build_record();
+	attr_of(AT_FILE_NAME)->length = cpu_to_le32(0xFFFFFFF8u);
+	CHECK(!ngf_rec_valid(m, RS), "attribute length 0xFFFFFFF8 refused");
+	build_record();
+	attr_of(AT_FILE_NAME)->length = cpu_to_le32(le32_to_cpu(attr_of(AT_FILE_NAME)->length) + 4);
+	CHECK(!ngf_rec_valid(m, RS), "attribute length not a multiple of 8 refused");
+
+	/* Names. */
+	build_record();
+	attr_of(AT_FILE_NAME)->name_length = 255;
+	attr_of(AT_FILE_NAME)->name_offset = cpu_to_le16(24);
+	CHECK(!ngf_rec_valid(m, RS), "a name past its attribute refused");
+
+	/* Non-resident: mapping pairs offset. */
+	build_record();
+	a = attr_of(AT_ATTRIBUTE_LIST);
+	a->non_resident = 1;
+	CHECK(!ngf_rec_valid(m, RS), "a non-resident attribute shorter than its header refused");
+
+	/* The header. */
+	build_record();
+	m->bytes_in_use = cpu_to_le32(RS + 8);
+	CHECK(!ngf_rec_valid(m, RS), "bytes_in_use past the record refused");
+	build_record();
+	m->attrs_offset = cpu_to_le16(0xFFF8);
+	CHECK(!ngf_rec_valid(m, RS), "attrs_offset past the bytes in use refused");
+	build_record();
+	m->attrs_offset = cpu_to_le16(8);
+	CHECK(!ngf_rec_valid(m, RS), "attrs_offset inside the header refused");
+	build_record();
+	*(__le32 *)(rec + le32_to_cpu(m->bytes_in_use) - 8) = AT_STANDARD_INFORMATION;
+	CHECK(!ngf_rec_valid(m, RS), "no end marker refused");
+
+	/* $FILE_NAME values and keys. */
+	{
+		struct file_name_attr fn = { 0 };
+		fn.file_name_length = 255;
+		CHECK(!ngf_fn_ok(&fn, sizeof(fn) + 2), "a name longer than its value refused");
+		CHECK(ngf_fn_ok(&fn, sizeof(fn) + 510), "a 255-character name in its value");
+		CHECK(!ngf_fn_ok(&fn, 4), "a value shorter than a $FILE_NAME refused");
+	}
+}
+
+static u8 blk[IBS];
+
+/* An index block: header, one leaf entry with a 0x52-byte key, the end entry. */
+static struct index_header *build_block(void)
+{
+	struct index_block *ib = (struct index_block *)blk;
+	struct index_header *ih = &ib->index;
+	struct index_entry *ie;
+	u32 o = sizeof(struct index_header);
+	memset(blk, 0, sizeof(blk));
+	ib->magic = magic_INDX;
+	ih->entries_offset = cpu_to_le32(o);
+	ie = (struct index_entry *)((u8 *)ih + o);
+	ie->length = cpu_to_le16(0x68);
+	ie->key_length = cpu_to_le16(0x52);
+	o += 0x68;
+	ie = (struct index_entry *)((u8 *)ih + o);
+	ie->length = cpu_to_le16(sizeof(struct index_entry_header));
+	ie->flags = INDEX_ENTRY_END;
+	o += sizeof(struct index_entry_header);
+	ih->index_length = cpu_to_le32(o);
+	ih->allocated_size = cpu_to_le32(IBS - offsetof(struct index_block, index));
+	return ih;
+}
+
+static void test_index(void)
+{
+	struct index_header *ih;
+	struct index_entry *ie;
+	u32 room = IBS - offsetof(struct index_block, index), len, end;
+
+	ih = build_block();
+	CHECK(ngf_ib_ok((struct index_block *)blk, IBS), "a well-formed block");
+	end = le32_to_cpu(ih->index_length);
+	ie = ngf_ie_at(ih, le32_to_cpu(ih->entries_offset), end, &len);
+	CHECK(ie && len == 0x68, "its first entry");
+	ie = ngf_ie_at(ih, le32_to_cpu(ih->entries_offset) + len, end, &len);
+	CHECK(ie && (ie->flags & INDEX_ENTRY_END), "its end entry");
+	CHECK(!ngf_leaf_noentry(ih, IBS), "a leaf with an entry is not empty");
+
+	/* A block whose index_length is 0xFFFFFFF0 (e.g. the held-whole sibling block of a node split cut short). */
+	ih = build_block();
+	ih->index_length = cpu_to_le32(0xFFFFFFF0u);
+	CHECK(!ngf_ib_ok((struct index_block *)blk, IBS), "block index_length 0xFFFFFFF0 refused");
+	CHECK(!ngf_ih_ok(ih, room), "the header accessor refuses it");
+	ih = build_block();
+	ih->entries_offset = cpu_to_le32(0xFFFFFFF0u);
+	CHECK(!ngf_ih_ok(ih, room), "entries_offset past index_length refused");
+	ih = build_block();
+	ih->entries_offset = cpu_to_le32(8);
+	CHECK(!ngf_ih_ok(ih, room), "entries_offset inside the header refused");
+	ih = build_block();
+	ih->index_length = cpu_to_le32(room + 8);
+	CHECK(!ngf_ih_ok(ih, room), "index_length one entry past the block refused");
+	ih = build_block();
+	((struct index_block *)blk)->magic = magic_FILE;
+	CHECK(!ngf_ib_ok((struct index_block *)blk, IBS), "no INDX magic refused");
+
+	/* Entries. */
+	ih = build_block();
+	end = le32_to_cpu(ih->index_length);
+	ie = (struct index_entry *)((u8 *)ih + le32_to_cpu(ih->entries_offset));
+	ie->length = cpu_to_le16(0);
+	CHECK(!ngf_ie_at(ih, le32_to_cpu(ih->entries_offset), end, &len), "entry length 0 refused");
+	ie->length = cpu_to_le16(0xFFF8);
+	CHECK(!ngf_ie_at(ih, le32_to_cpu(ih->entries_offset), end, &len), "entry length past the entries refused");
+	ie->length = cpu_to_le16(0x68);
+	ie->key_length = cpu_to_le16(0x60);
+	CHECK(!ngf_ie_at(ih, le32_to_cpu(ih->entries_offset), end, &len), "a key past its entry refused");
+	ie->key_length = cpu_to_le16(0x52);
+	ie->flags = INDEX_ENTRY_NODE;
+	CHECK(!ngf_ie_at(ih, le32_to_cpu(ih->entries_offset), end, &len), "a node entry whose VCN overlaps its key refused");
+	CHECK(!ngf_ie_at(ih, 0xFFFFFFF8u, end, &len), "an entry offset that would wrap refused");
+	CHECK(!ngf_ie_at(ih, end - 8, end, &len), "an entry header past the entries refused");
+
+	/* An empty leaf. */
+	ih = build_block();
+	ie = (struct index_entry *)((u8 *)ih + le32_to_cpu(ih->entries_offset));
+	ie->length = cpu_to_le16(sizeof(struct index_entry_header));
+	ie->key_length = 0;
+	ie->flags = INDEX_ENTRY_END;
+	ih->index_length = cpu_to_le32(le32_to_cpu(ih->entries_offset) + sizeof(struct index_entry_header));
+	CHECK(ngf_leaf_noentry(ih, IBS), "an empty leaf");
+	ih->index_length = cpu_to_le32(0xFFFFFFF0u);
+	CHECK(!ngf_leaf_noentry(ih, IBS), "an empty-leaf test on a bad header is false");
+}
+
+static void test_grow_and_vcns(void)
+{
+	u32 room = IBS - offsetof(struct index_block, index);
+	s64 pos;
+
+	/* allocated_size 0xFFFFFFFF on the medium: the room is the block's, not that value. */
+	u32 r2 = room < 0xFFFFFFFFu ? room : 0xFFFFFFFFu;
+	CHECK(!ngf_ih_grow_ok(r2, room - 16, 24, 1024), "a predecessor that does not fit the block refused");
+	CHECK(ngf_ih_grow_ok(r2, 200, 24, 104), "a predecessor that fits");
+	CHECK(!ngf_ih_grow_ok(r2, 16, 24, 8), "an entry longer than the entries refused");
+	CHECK(!ngf_ih_grow_ok(r2, 200, 24, 0xFFFFFFF0u), "a grown length that would wrap refused");
+
+	CHECK(!ngf_vcn_pos(-1, 12, IBS, 1 << 20, &pos), "a negative VCN refused");
+	CHECK(!ngf_vcn_pos(1LL << 60, 12, IBS, 1 << 20, &pos), "a VCN whose shift overflows refused");
+	CHECK(!ngf_vcn_pos(256, 12, IBS, 1 << 20, &pos), "a VCN at the end of the allocation refused");
+	CHECK(ngf_vcn_pos(255, 12, IBS, 1 << 20, &pos) && pos == 255 << 12, "the last block");
+	CHECK(!ngf_vcn_pos(0, 12, IBS, 100, &pos), "an allocation smaller than a block refused");
+	CHECK(ngf_vcn_bn(1LL << 62, 12, IBS) == ~0ULL, "a block number whose shift overflows refused");
+	CHECK(ngf_vcn_bn(-5, 12, IBS) == ~0ULL, "a negative block number refused");
+	CHECK(ngf_vcn_bn(3, 12, IBS) == 3, "VCN 3 of 4 KiB blocks is block 3");
+}
+
+int main(void)
+{
+	test_records();
+	test_index();
+	test_grow_and_vcns();
+	printf("ngfsck_acc_test: %d cases, %d failed\n", cases, fails);
+	return fails != 0;
+}
