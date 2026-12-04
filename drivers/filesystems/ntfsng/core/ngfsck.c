@@ -3828,8 +3828,12 @@ static int ngf_al_short(struct ngf *f, struct ngf_ale *e, int n, u8 *base, u32 r
 			j++;
 		if (e[k].hvcn >= 0) {
 			for (i = k; i < j; i++) {
-				/* VCNs from disk: no extent past the volume's clusters (the byte count below cannot wrap). */
-				if (e[i].hvcn < e[i].lvcn || e[i].lvcn != next || e[i].hvcn >= f->vol->nr_clusters) {
+				/*
+				 * VCNs from disk: bounded so that the byte count below cannot wrap.  Not by the volume's clusters: a VCN
+				 * is a place in the attribute, and a sparse or compressed one maps VCNs far past the volume's size.
+				 */
+				if (e[i].hvcn < e[i].lvcn || e[i].lvcn != next ||
+				    (u64)e[i].hvcn >= (~0ULL >> 1) >> f->vol->cluster_size_bits) {
 					res = -1;
 					break;
 				}
