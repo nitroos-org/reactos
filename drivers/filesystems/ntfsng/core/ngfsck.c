@@ -32,6 +32,7 @@
 #include "ntfs/index.h"
 #include "ntfs/collate.h"
 #include "ngfsck.h"
+#include "ngfsck_acc.h"	/* the bounded accessors: every on-disk structure parsed here goes through them */
 #include <ngos.h>
 
 int kshim_dev_rw(struct block_device *b, int write, u64 off, void *buf, size_t len);
@@ -83,9 +84,13 @@ struct ngf {
 	 * seen); sorted by record after pass 1, nstart[rec] .. nstart[rec + 1] are a record's names.  seen = a reachable
 	 * directory entry with that name was found.  named = any of the record's names was seen.  names_on false when there is no
 	 * memory (or more than NGF_MAX_NAMES names): then neither a name a record does not carry nor a missing name is looked for.
+	 * key: the offset in nkey of the name's whole key (ngf_key_put: parent reference, namespace, length, name); the hash is
+	 * only a filter, an entry is the name only if its key equals this key byte for byte (ngf_fn_key_eq).
 	 */
-	struct ngf_name { u32 rec, h, parent; u32 seen; } *names;
+	struct ngf_name { u32 rec, h, parent; u32 seen; u32 key; } *names;
 	u32 nnames, maxnames;
+	u8 *nkey;		/* the names' keys, packed (see key above) */
+	u32 nkeylen, maxnkey;
 	u32 *nstart;
 	bool names_on;
 	u8 *named;
@@ -133,14 +138,15 @@ struct ngf {
 	unsigned int noext, maxoext;
 	bool oext_lost;
 	/*
-	 * Duplicate names: the entries of the directory being walked that name a record by one of its names (hash, reference),
-	 * sorted at the end of the directory: two equal ones are the same name of the same record twice (a split whose old block
+	 * Duplicate names: the entries of the directory being walked that name a record by one of its names (the name's slot in
+	 * names, whose key the entry's key equals byte for byte; reference), sorted at the end of the directory: two equal ones are
+	 * the same name of the same record twice, never two names whose hashes collide (a split whose old block
 	 * was not trimmed yet: one copy out of order).  Not damage; recorded for the repair (ngf_drop_dups).
 	 */
-	struct ngf_dent { u32 h; u32 pad; __le64 mref; } *dent;
+	struct ngf_dent { u32 h; u32 key; __le64 mref; } *dent;	/* key: the name's key in nkey (its first equal one) */
 	unsigned int ndent, maxdent;
 	bool dent_lost;
-	struct ngf_dup { u64 dir; __le64 mref; u32 h; u32 done; } *dups;
+	struct ngf_dup { u64 dir; __le64 mref; u32 key; u32 done; } *dups;	/* key: in nkey, the exact name to remove */
 	unsigned int ndups;
 	bool dups_lost;
 	struct ngf_dirv *dv;	/* the directory being walked, whole (NULL: reachability judged by the ordered walk, ow_*) */
@@ -215,13 +221,15 @@ static int ngf_dent_cmp(const void *a, const void *b)
 	const struct ngf_dent *x = a, *y = b;
 	if (x->h != y->h)
 		return x->h < y->h ? -1 : 1;
+	if (x->key != y->key)
+		return x->key < y->key ? -1 : 1;
 	if (x->mref != y->mref)
 		return le64_to_cpu(x->mref) < le64_to_cpu(y->mref) ? -1 : 1;
 	return 0;
 }
 
 /* One named entry of the directory being walked. */
-static void ngf_dent_add(struct ngf *f, u32 h, __le64 mref)
+static void ngf_dent_add(struct ngf *f, u32 h, u32 key, __le64 mref)
 {
 	if (f->dent_lost)
 		return;
@@ -239,12 +247,12 @@ static void ngf_dent_add(struct ngf *f, u32 h, __le64 mref)
 		f->maxdent = n;
 	}
 	f->dent[f->ndent].h = h;
-	f->dent[f->ndent].pad = 0;
+	f->dent[f->ndent].key = key;
 	f->dent[f->ndent++].mref = mref;
 }
 
-/* A copy of a name to remove (ngf_drop_dup), recorded only for a repair. */
-static void ngf_dup_add(struct ngf *f, u64 dir, __le64 mref, u32 h)
+/* A copy of a name to remove (ngf_drop_dup), recorded only for a repair: @key the name's whole key in nkey. */
+static void ngf_dup_add(struct ngf *f, u64 dir, __le64 mref, u32 key)
 {
 	if (!(f->fix & NGC_FSCK_DROP_STALE))
 		return;
@@ -255,7 +263,7 @@ static void ngf_dup_add(struct ngf *f, u64 dir, __le64 mref, u32 h)
 	f->dups[f->ndups].dir = dir;
 	f->dups[f->ndups].mref = mref;
 	f->dups[f->ndups].done = 0;
-	f->dups[f->ndups++].h = h;
+	f->dups[f->ndups++].key = key;
 }
 
 /* End of a directory: equal neighbours after sorting are duplicate names. */
@@ -280,7 +288,7 @@ static void ngf_dent_done(struct ngf *f, u64 dir)
 			f->dups[f->ndups].dir = dir;
 			f->dups[f->ndups].mref = f->dent[i].mref;
 			f->dups[f->ndups].done = 0;
-			f->dups[f->ndups++].h = f->dent[i].h;
+			f->dups[f->ndups++].key = f->dent[i].key;
 		}
 	}
 	f->ndent = 0;
@@ -407,27 +415,38 @@ static void ngf_rebuild_mark(struct ngf *f, u64 dir)
 /* A finding of damage to directory @dir's index structure: reported as damage and recorded for the rebuild. */
 #define ngf_struct(f, dir, ...) do { ngf_fatal(f, __VA_ARGS__); ngf_rebuild_mark(f, dir); } while (0)
 
-/* Hash of what an index entry and the $FILE_NAME it copies have in common: parent reference, namespace, the name. */
-static u32 ngf_fnhash(const struct file_name_attr *fn)
+/*
+ * At most this many names are kept (20 bytes each: 160 MB), and their keys in at most NGF_MAX_NKEY bytes; more and the name
+ * checks are left out.
+ */
+#define NGF_MAX_NAMES (8u << 20)
+#define NGF_MAX_NKEY (256u << 20)
+
+/* The packed key at offset @off of nkey (ngf_key_pack). */
+static inline const u8 *ngf_key(struct ngf *f, u32 off)
 {
-	const u8 *p = (const u8 *)&fn->parent_directory;
-	u32 h = 2166136261u, i;
-	for (i = 0; i < sizeof(fn->parent_directory); i++)
-		h = (h ^ p[i]) * 16777619u;
-	h = (h ^ fn->file_name_type) * 16777619u;
-	h = (h ^ fn->file_name_length) * 16777619u;
-	p = (const u8 *)fn->file_name;
-	for (i = 0; i < 2u * fn->file_name_length; i++)
-		h = (h ^ p[i]) * 16777619u;
-	return h;
+	return f->nkey + off;
 }
 
-/* At most this many names are kept (16 bytes each: 128 MB); more and the name checks are left out. */
-#define NGF_MAX_NAMES (8u << 20)
-
-/* One $FILE_NAME of record @rec (pass 1). */
-static void ngf_name_add(struct ngf *f, u32 rec, u32 h, u32 parent)
+/* One $FILE_NAME @fn (passed ngf_fn_ok) of record @rec (pass 1): its hash, its whole key and its parent. */
+static void ngf_name_add(struct ngf *f, u32 rec, const struct file_name_attr *fn, u32 parent)
 {
+	u32 kl = NGF_KEY_LEN(fn->file_name_length);
+	if (!f->names_on)
+		return;
+	if (f->maxnkey - f->nkeylen < kl) {
+		u32 n = f->maxnkey ? 2 * f->maxnkey : (64u << 10);
+		u8 *p = n <= NGF_MAX_NKEY ? kvmalloc(n, GFP_KERNEL) : NULL;
+		if (!p) {
+			f->names_on = false;	/* not judged at all rather than judged on half the names */
+			return;
+		}
+		if (f->nkey)
+			memcpy(p, f->nkey, f->nkeylen);
+		kvfree(f->nkey);
+		f->nkey = p;
+		f->maxnkey = n;
+	}
 	if (f->nnames == f->maxnames) {
 		u32 n = f->maxnames ? 2 * f->maxnames : 4096;
 		struct ngf_name *p = n <= NGF_MAX_NAMES ? kvmalloc((size_t)n * sizeof(*p), GFP_KERNEL) : NULL;
@@ -442,9 +461,32 @@ static void ngf_name_add(struct ngf *f, u32 rec, u32 h, u32 parent)
 		f->maxnames = n;
 	}
 	f->names[f->nnames].rec = rec;
-	f->names[f->nnames].h = h;
+	f->names[f->nnames].h = ngf_fnhash(fn);
 	f->names[f->nnames].parent = parent;
+	f->names[f->nnames].key = f->nkeylen;
 	f->names[f->nnames++].seen = 0;
+	f->nkeylen += ngf_key_pack(fn, f->nkey + f->nkeylen);
+}
+
+/*
+ * The slot of record @t's name whose key equals $FILE_NAME @fn's (passed ngf_fn_ok), the hash @h only a filter: in *@canon the
+ * first such slot (the name's identity), the returned one unseen if one is (a record may carry the same name twice); 0 none,
+ * else slot + 1.
+ */
+static u32 ngf_name_find(struct ngf *f, u64 t, const struct file_name_attr *fn, u32 h, u32 *canon)
+{
+	u32 first, end, k, hit = 0;
+	first = f->nstart[t];
+	end = f->nstart[t + 1];
+	for (k = first; k < end; k++) {
+		if (f->names[k].h != h || !ngf_fn_key_eq(fn, ngf_key(f, f->names[k].key)))
+			continue;
+		if (!hit)
+			*canon = k;
+		if (!hit || (f->names[hit - 1].seen && !f->names[k].seen))
+			hit = k + 1;
+	}
+	return hit;
 }
 
 static int ngf_name_cmp(const void *a, const void *b)
@@ -601,9 +643,6 @@ static void ngf_unmarked(struct ngf *f, const char *fmt, ...)
 
 static inline int tbit(const u8 *m, u64 i) { return (m[i >> 3] >> (i & 7)) & 1; }
 static inline void sbit(u8 *m, u64 i) { m[i >> 3] |= (u8)(1u << (i & 7)); }
-
-/* The bounded accessors: every on-disk structure parsed below goes through them (ngfsck_acc.h). */
-#include "ngfsck_acc.h"
 
 /* Whether block @bn of the directory being walked is an unmarked index block the walk reached (in use). */
 static bool ngf_ow_um(struct ngf *f, u64 bn)
@@ -786,7 +825,7 @@ static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 			if (ngf_fn_ok(fn, vl) && base < f->nrec) {
 				u64 p = MREF_LE(fn->parent_directory);
 				u32 n0 = f->nnames;
-				ngf_name_add(f, (u32)base, ngf_fnhash(fn), p < f->nrec ? (u32)p : 0);
+				ngf_name_add(f, (u32)base, fn, p < f->nrec ? (u32)p : 0);
 				if (base != mft_no && f->nnames == n0 + 1)
 					f->names[n0].seen = (u32)mft_no + 1;
 			}
@@ -897,7 +936,7 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 			 * directory or another name) is a stale name too: a rename whose two index blocks did not both reach the
 			 * disk leaves the file under its old and its new name, with one $FILE_NAME.
 			 */
-			u32 klen = le16_to_cpu(ie->key_length), first, end, k, hit = 0;
+			u32 klen = le16_to_cpu(ie->key_length), first, end, hit = 0;
 			struct file_name_attr *fn = &ie->key.file_name;
 			ngf_names_of(f, t, &first, &end);
 			if (first == end && t >= 24 && s && s == f->seq[t] && tbit(f->ok, t) && klen >= sizeof(*fn) &&
@@ -913,10 +952,9 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 			    klen < sizeof(*fn) + 2u * fn->file_name_length) {
 				sbit(f->named, t);	/* not judged (no names known, or a key that is not a name) */
 			} else {
-				u32 h = ngf_fnhash(fn);
-				for (k = first; k < end && !hit; k++)
-					if (f->names[k].h == h)
-						hit = k + 1;
+				/* The record's name whose whole key this key is (the hash only picks the candidates). */
+				u32 h = ngf_fnhash(fn), canon = 0;
+				hit = ngf_name_find(f, t, fn, h, &canon);
 				if (hit && (f->ow_on ? !ngf_ow_reach(f, ofs) : f->dv && !ngf_reach(f, ie, ofs))) {
 					/*
 					 * A name of the record that a lookup does not reach: it does not count as naming it (if no
@@ -927,11 +965,11 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 					if (f->r->unreach_entries <= NGF_MAX_REPORT)
 						printk(KERN_WARNING "CHECK (unreachable): directory %llu: entry naming record %llu is out of reach of a lookup\n",
 						       dir, t);
-					ngf_dup_add(f, dir, ie->data.dir.indexed_file, h);
+					ngf_dup_add(f, dir, ie->data.dir.indexed_file, f->names[canon].key);
 				} else if (hit) {
 					sbit(f->named, t);
 					f->names[hit - 1].seen = 1;
-					ngf_dent_add(f, h, ie->data.dir.indexed_file);
+					ngf_dent_add(f, h, f->names[canon].key, ie->data.dir.indexed_file);
 				} else {
 					ngf_fatal(f, "directory %llu: entry names record %llu, which has no such name", dir, t);
 					f->r->stale_entries++;
@@ -1268,8 +1306,12 @@ static bool ngf_ow_half_split(struct ngf *f, struct ngf_rd *rd, u64 dir, struct 
 		if (!ie || (ie->flags & INDEX_ENTRY_END))
 			return false;
 		if (ngf_kcmp(f, rd->cr, ie, hi) >= 0) {
-			/* The separator copy: the parent's separator itself (equal key, the same record). */
-			if (ngf_kcmp(f, rd->cr, ie, hi) || ie->data.dir.indexed_file != hi->data.dir.indexed_file)
+			/*
+			 * The separator copy: the parent's separator itself (the same record, and the same key byte for byte, not
+			 * only collation-equal; both keys lie inside their entries: ngf_ie_at).
+			 */
+			if (ngf_kcmp(f, rd->cr, ie, hi) || ie->data.dir.indexed_file != hi->data.dir.indexed_file ||
+			    ie->key_length != hi->key_length || memcmp(&ie->key, &hi->key, le16_to_cpu(ie->key_length)))
 				return false;
 			m = ie;
 			mofs = ofs;
@@ -1970,16 +2012,30 @@ static void ngf_reconnect(struct ngf *f, u64 no);
 #define NGF_DUP_EARLY	0
 #define NGF_DUP_LEAVES	1
 #define NGF_DUP_NODES	2
-static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip, u32 skip_ofs);
-static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_vcn, u32 skip_ofs,
-			      bool pred_ok);
-static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_ofs, bool pred_ok);
+/* The scanners below remove only an entry naming @mref whose whole key equals @key (ngf_fn_same), never one with an equal hash. */
+static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, const struct file_name_attr *key, s64 skip,
+			   u32 skip_ofs);
+static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, const struct file_name_attr *key,
+			      s64 skip_vcn, u32 skip_ofs, bool pred_ok);
+static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, const struct file_name_attr *key,
+			      s64 skip_ofs, bool pred_ok);
 
 /*
  * Removes from directory @dni (locked by the caller) the entry with key @key that names exactly @mref (record and sequence
  * number): looked up through the core and removed there; when a lookup does not reach it (out of key order, a block no node
  * points to), found by scanning the blocks.  0, or -errno (-ENOENT / -ESTALE: not there).
  */
+/*
+ * Whether index entry @e (one the core's lookup returned: it matched by collation, which can call two different keys equal) has
+ * exactly the key @fn (passed ngf_fn_ok): its key inside the entry, every byte of the name's key equal.
+ */
+static bool ngf_ie_same(const struct index_entry *e, const struct file_name_attr *fn)
+{
+	u32 el = le16_to_cpu(e->length), ekl = le16_to_cpu(e->key_length);
+	return el >= sizeof(struct index_entry_header) && ekl <= el - sizeof(struct index_entry_header) &&
+	       ngf_fn_ok(&e->key.file_name, ekl) && ngf_fn_same(&e->key.file_name, fn);
+}
+
 static int ngf_rm_key(struct inode *dvi, struct ntfs_inode *dni, const void *key, u32 klen, __le64 mref)
 {
 	struct ntfs_index_context *icx = ntfs_index_ctx_get(dni, I30, 4);
@@ -1988,7 +2044,9 @@ static int ngf_rm_key(struct inode *dvi, struct ntfs_inode *dni, const void *key
 		err = ntfs_index_lookup(key, klen, icx);
 		if (err)
 			break;
-		if (icx->entry->data.dir.indexed_file != mref) {
+		/* The entry the lookup lands on is removed only if it is this one: it names exactly @mref by exactly @key. */
+		if (icx->entry->data.dir.indexed_file != mref || !ngf_fn_ok((const struct file_name_attr *)key, klen) ||
+		    !ngf_ie_same(icx->entry, key)) {
 			err = -ESTALE;
 			break;
 		}
@@ -2003,14 +2061,15 @@ static int ngf_rm_key(struct inode *dvi, struct ntfs_inode *dni, const void *key
 		mark_mft_record_dirty(icx->actx->ntfs_ino);
 	if (icx)
 		ntfs_index_ctx_put(icx);
-	if (err == -ENOENT || err == -ESTALE) {
-		u32 h = ngf_fnhash((const struct file_name_attr *)key);
-		int rm = ngf_scan_remove(dvi, dni, mref, h, -2, 0);
+	if ((err == -ENOENT || err == -ESTALE) && ngf_fn_ok((const struct file_name_attr *)key, klen)) {
+		/* Only an entry naming exactly @mref by exactly this key (ngf_fn_same) is removed; none such: nothing is. */
+		const struct file_name_attr *k = key;
+		int rm = ngf_scan_remove(dvi, dni, mref, k, -2, 0);
 		/* Not in a leaf: an entry of a node or of the index root (it carries a subtree: replaced, see ngf_drop_node_copy). */
 		if (!rm)
-			rm = ngf_drop_node_copy(dvi, dni, mref, h, -2, 0, true);
+			rm = ngf_drop_node_copy(dvi, dni, mref, k, -2, 0, true);
 		if (!rm)
-			rm = ngf_drop_root_copy(dvi, dni, mref, h, -1, true);
+			rm = ngf_drop_root_copy(dvi, dni, mref, k, -1, true);
 		err = rm > 0 ? 0 : rm < 0 ? rm : err;
 	}
 	return err;
@@ -2028,7 +2087,7 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, int round)
 	u32 klen = 0, reach_ofs = 0;
 	s64 reach = -2;
 	int err = -ENOENT, done = 0;
-	/* The key: the record's $FILE_NAME in this directory with this hash. */
+	/* The key: the record's $FILE_NAME whose whole key is the duplicate's (parent, namespace, name: never a hash). */
 	vi = ntfs_iget(vol->sb, MREF_LE(d->mref));
 	if (IS_ERR(vi))
 		goto out;
@@ -2041,7 +2100,7 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, int round)
 		if (!fn || !ngf_fn_ok(fn, vl))
 			continue;
 		l = sizeof(*fn) + 2u * fn->file_name_length;
-		if (MREF_LE(fn->parent_directory) != d->dir || ngf_fnhash(fn) != d->h)
+		if (MREF_LE(fn->parent_directory) != d->dir || !ngf_fn_key_eq(fn, ngf_key(f, d->key)))
 			continue;
 		key = kmalloc(l, GFP_KERNEL);
 		if (key) {
@@ -2065,7 +2124,9 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, int round)
 	mutex_lock(&dni->mrec_lock);
 	/* Where a lookup finds it: the root (-1) or the VCN of a block. */
 	icx = ntfs_index_ctx_get(dni, I30, 4);
-	if (icx && !ntfs_index_lookup(key, klen, icx) && icx->entry->data.dir.indexed_file == d->mref) {
+	/* The copy kept: the entry a lookup lands on, if it names exactly this record by exactly this key. */
+	if (icx && !ntfs_index_lookup(key, klen, icx) && icx->entry->data.dir.indexed_file == d->mref &&
+	    ngf_ie_same(icx->entry, key)) {
 		reach = icx->is_in_root ? -1 : (s64)le64_to_cpu(icx->ib->index_block_vcn);
 		reach_ofs = icx->is_in_root ? (u32)((u8 *)icx->entry - (u8 *)&icx->ir->index) :
 					      (u32)((u8 *)icx->entry - (u8 *)&icx->ib->index);
@@ -2079,11 +2140,11 @@ static void ngf_drop_dup(struct ngf *f, struct ngf_dup *d, int round)
 		return;
 	}
 	if (reach != -2) {
-		err = ngf_scan_remove(dvi, dni, d->mref, d->h, reach, reach_ofs);
+		err = ngf_scan_remove(dvi, dni, d->mref, key, reach, reach_ofs);
 		if (!err && round == NGF_DUP_NODES)
-			err = ngf_drop_node_copy(dvi, dni, d->mref, d->h, reach, reach_ofs, false);
+			err = ngf_drop_node_copy(dvi, dni, d->mref, key, reach, reach_ofs, false);
 		if (!err && round == NGF_DUP_NODES)
-			err = ngf_drop_root_copy(dvi, dni, d->mref, d->h, reach == -1 ? (s64)reach_ofs : -1, false);
+			err = ngf_drop_root_copy(dvi, dni, d->mref, key, reach == -1 ? (s64)reach_ofs : -1, false);
 		done = err != 0;
 		if (err > 0)
 			err = 0;
@@ -2259,8 +2320,8 @@ static int ngf_pred_cut(struct inode *ia, u8 *lbuf, u32 ibs, s64 lpos, u32 pofs,
 	return 1;
 }
 
-static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_vcn, u32 skip_ofs,
-			      bool pred_ok)
+static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, const struct file_name_attr *key,
+			      s64 skip_vcn, u32 skip_ofs, bool pred_ok)
 {
 	struct inode *ia, *bm = NULL;
 	u8 *buf = NULL, *cbuf = NULL, *bits = NULL;
@@ -2304,7 +2365,7 @@ static int ngf_drop_node_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 
 			    ((s64)le64_to_cpu(ib->index_block_vcn) == skip_vcn && ofs == skip_ofs) ||
 			    kl < sizeof(struct file_name_attr) || kl > len - sizeof(struct index_entry_header) - 8 ||
 			    kl < sizeof(struct file_name_attr) + 2u * ie->key.file_name.file_name_length ||
-			    ngf_fnhash(&ie->key.file_name) != h) {
+			    !ngf_fn_same(&ie->key.file_name, key)) {
 				ofs += len;
 				continue;
 			}
@@ -2367,12 +2428,13 @@ out:
 
 /*
  * As ngf_drop_node_copy for a copy that is an entry of the index root (another system split the untrimmed old block of a split
- * of the root): an entry of the $INDEX_ROOT that names @mref by a name of hash @h, other than the one a lookup reached
+ * of the root): an entry of the $INDEX_ROOT that names @mref by exactly the name @key, other than the one a lookup reached
  * (@skip_ofs bytes into the root's index header, -1: the reached copy is not in the root), whose subtree is a leaf block in use
  * with no entry, is cut out of the root (the resident value shrinks, as the core does when the root loses entries) and the
  * empty leaf is freed in the index $BITMAP.  1 removed, 0 none, -errno.
  */
-static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip_ofs, bool pred_ok)
+static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, const struct file_name_attr *key,
+			      s64 skip_ofs, bool pred_ok)
 {
 	struct ntfs_attr_search_ctx *ctx = NULL;
 	struct inode *ia, *bm = NULL;
@@ -2424,7 +2486,7 @@ static int ngf_drop_root_copy(struct inode *dvi, struct ntfs_inode *dni, __le64 
 			if (!(ie->flags & INDEX_ENTRY_NODE) || ie->data.dir.indexed_file != mref || (s64)ofs == skip_ofs ||
 			    kl < sizeof(struct file_name_attr) || kl > len - sizeof(struct index_entry_header) - 8 ||
 			    kl < sizeof(struct file_name_attr) + 2u * ie->key.file_name.file_name_length ||
-			    ngf_fnhash(&ie->key.file_name) != h || (pass && (ofs != cofs ||
+			    !ngf_fn_same(&ie->key.file_name, key) || (pass && (ofs != cofs ||
 			    (s64)le64_to_cpu(*(__le64 *)((u8 *)ie + len - 8)) != cvcn))) {
 				ofs += len;
 				continue;
@@ -2503,12 +2565,13 @@ out:
 }
 
 /*
- * Removes from directory @dni (locked) the first leaf entry, in a block marked in use, that names @mref with a key of hash
- * @h, other than the entry @skip_ofs bytes into the index header of the block at VCN @skip (the copy a lookup reaches, which
+ * Removes from directory @dni (locked) the first leaf entry, in a block marked in use, that names @mref by exactly the
+ * name @key (every byte of the key), other than the entry @skip_ofs bytes into the index header of the block at VCN @skip (the copy a lookup reaches, which
  * can share its block with the other: two keys out of order in one leaf); written through the core.  1 removed, 0 none
  * found, -EIO.
  */
-static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, u32 h, s64 skip, u32 skip_ofs)
+static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mref, const struct file_name_attr *key, s64 skip,
+			   u32 skip_ofs)
 {
 	struct inode *ia, *bm = NULL;
 	u8 *buf = NULL, *bits = NULL;
@@ -2547,7 +2610,7 @@ static int ngf_scan_remove(struct inode *dvi, struct ntfs_inode *dni, __le64 mre
 			    !((s64)le64_to_cpu(ib->index_block_vcn) == skip && ofs == skip_ofs) &&
 			    kl >= sizeof(struct file_name_attr) && kl <= len - sizeof(struct index_entry_header) &&
 			    kl >= sizeof(struct file_name_attr) + 2u * ie->key.file_name.file_name_length &&
-			    ngf_fnhash(&ie->key.file_name) == h) {
+			    ngf_fn_same(&ie->key.file_name, key)) {
 				memmove(ie, (u8 *)ie + len, end - ofs - len);
 				ih->index_length = cpu_to_le32(end - len);
 				done = pre_write_mst_fixup((struct ntfs_record *)ib, ibs) ? -EIO :
@@ -2792,16 +2855,12 @@ static bool ngf_names_record(struct ngf *f, const struct index_entry *ie, u32 le
 	const struct file_name_attr *fn = &ie->key.file_name;
 	u64 t = MREF_LE(ie->data.dir.indexed_file);
 	u16 s = MSEQNO_LE(ie->data.dir.indexed_file);
-	u32 kl = le16_to_cpu(ie->key_length), first, end, k, h;
+	u32 kl = le16_to_cpu(ie->key_length), canon;
 	if (!f->names_on || t >= f->nrec || !f->seq[t] || (s && s != f->seq[t]) || kl < sizeof(*fn) ||
 	    kl > len - sizeof(struct index_entry_header) - 8 || kl < sizeof(*fn) + 2u * fn->file_name_length)
 		return false;
-	h = ngf_fnhash(fn);
-	ngf_names_of(f, t, &first, &end);
-	for (k = first; k < end; k++)
-		if (f->names[k].h == h)
-			return true;
-	return false;
+	/* One of the record's names exactly (whole key), not one whose hash is equal. */
+	return ngf_name_find(f, t, fn, ngf_fnhash(fn), &canon) != 0;
 }
 
 /* Keeps node entry @ie of directory @dir in @ra (at most NGF_MAX_STALE) to be entered again.  false: no room, no memory. */
@@ -3065,8 +3124,11 @@ static void ngf_readd(struct ngf *f, struct ngf_stale *s)
 	icx = ntfs_index_ctx_get(ni, I30, 4);
 	if (icx) {
 		err = ntfs_index_lookup(s->key, s->keylen, icx);
+		/* There already only if the entry names exactly this record by exactly this key (not a collation-equal one). */
 		if (!err)
-			err = icx->entry->data.dir.indexed_file == s->mref ? 0 : -EEXIST;
+			err = icx->entry->data.dir.indexed_file == s->mref &&
+			      ngf_fn_ok((struct file_name_attr *)s->key, s->keylen) &&
+			      ngf_ie_same(icx->entry, (struct file_name_attr *)s->key) ? 0 : -EEXIST;
 		ntfs_index_ctx_put(icx);
 		if (err == -ENOENT)
 			err = ntfs_index_add_filename(ni, (struct file_name_attr *)s->key, le64_to_cpu(s->mref));
@@ -3370,7 +3432,8 @@ static int ngf_list_names(struct ngf *f, struct mft_record *m, u64 x, struct ngf
  */
 /*
  * Whether the $FILE_NAME @fn (@len bytes) is entered: its parent directory (in use with the sequence number it names) holds an
- * entry with that key naming record @base.  1 yes, 0 no, -1 not known (the directory not in use or not readable).  A lookup
+ * entry with exactly that key naming record @base.  1 yes, 0 no, -1 not known (the directory not in use or not readable, or
+ * an entry of @base whose key is only collation-equal).  A lookup
  * through the core, as the repair's (ngf_reconnect).
  */
 static int ngf_name_entered(struct ngf *f, u64 base, struct file_name_attr *fn, u32 len)
@@ -3389,8 +3452,9 @@ static int ngf_name_entered(struct ngf *f, u64 base, struct file_name_attr *fn, 
 	icx = ntfs_index_ctx_get(NTFS_I(pvi), I30, 4);
 	if (icx) {
 		int e = ntfs_index_lookup(fn, len, icx);
+		/* Entered: an entry of this record with exactly this key; this record under a collation-equal key: not known (-1). */
 		if (!e)
-			res = MREF_LE(icx->entry->data.dir.indexed_file) == base;
+			res = MREF_LE(icx->entry->data.dir.indexed_file) != base ? 0 : ngf_ie_same(icx->entry, fn) ? 1 : -1;
 		else if (e == -ENOENT)
 			res = 0;
 		ntfs_index_ctx_put(icx);
@@ -3528,7 +3592,7 @@ static void ngf_ext_listing(struct ngf *f)
 					vo = le16_to_cpu(ar->data.resident.value_offset);
 					vl = le32_to_cpu(ar->data.resident.value_length);
 					if (ar->non_resident || vo > le32_to_cpu(ar->length) || vl > le32_to_cpu(ar->length) - vo ||
-					    vl < sizeof(struct file_name_attr) ||
+					    !ngf_fn_ok((struct file_name_attr *)((u8 *)ar + vo), vl) ||
 					    (ngf_name_entered(f, base, (struct file_name_attr *)((u8 *)ar + vo), vl) != 1 &&
 					     !ngf_dos_partner(m, rs, (struct file_name_attr *)((u8 *)ar + vo))))
 						x->st = NGF_EXT_NAME;
@@ -3817,7 +3881,7 @@ static void ngf_alists(struct ngf *f)
 	for (i = 0; base && xb && e && !f->al_lost && i < f->nalb; i++) {
 		u64 no = f->alb[i];
 		struct mft_record *m = (struct mft_record *)base;
-		u32 used, ofs, vlen = 0;
+		u32 vlen = 0;
 		int nx, nl = -1, k;
 		bool bad;
 		if (no >= f->nrec || !tbit(f->ok, no) || ngf_rec_read(f, no, base))
@@ -4422,9 +4486,7 @@ static void ngf_name_restore(struct ngf *f, struct ngf_stale *s)
 			held = 1;	/* a name that does not parse: nothing is added beside it */
 			continue;
 		}
-		if (fn->parent_directory == key->parent_directory && fn->file_name_type == key->file_name_type &&
-		    fn->file_name_length == key->file_name_length &&
-		    !memcmp(fn->file_name, key->file_name, 2u * key->file_name_length))
+		if (ngf_fn_same(fn, key))
 			held = 1;
 	}
 	ntfs_attr_put_search_ctx(ctx);
@@ -4640,7 +4702,7 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 	struct ntfs_attr_search_ctx *ctx;
 	const u32 slot = (sizeof(struct file_name_attr) + 2 * 255 + 7) & ~7u;
 	u8 *names = NULL, st[NGF_MAX_RECNAMES];
-	u32 nlen[NGF_MAX_RECNAMES], nn = 0, k, nadd = 0, npresent = 0, dead = 0, taken = 0;
+	u32 nlen[NGF_MAX_RECNAMES], nn = 0, k, nadd = 0, npresent = 0, dead = 0, taken = 0, odd = 0;
 	u64 mref;
 	int err = 0;
 	if (IS_ERR(vi)) {
@@ -4678,7 +4740,7 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 		if (ngf_dir_failed(f, MREF_LE(((struct file_name_attr *)(names + k * slot))->parent_directory)))
 			err = -EAGAIN;
 	if (!err) {
-		/* st[k]: 0 goes in, 1 is there, 2 its directory is gone, 3 taken by another file. */
+		/* st[k]: 0 goes in, 1 is there, 2 its directory is gone, 3 taken by another file, 4 its entry's key differs. */
 		for (k = 0; k < nn; k++) {
 			struct file_name_attr *fn = (struct file_name_attr *)(names + k * slot);
 			u64 p = MREF_LE(fn->parent_directory);
@@ -4699,9 +4761,13 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 			if (icx && ntfs_index_lookup(fn, nlen[k], icx)) {
 				ntfs_index_ctx_put(icx);	/* not there: goes in */
 				icx = NULL;
-			} else if (icx && MREF_LE(icx->entry->data.dir.indexed_file) == no) {
-				st[k] = 1;	/* this name of this record is there */
+			} else if (icx && MREF_LE(icx->entry->data.dir.indexed_file) == no && ngf_ie_same(icx->entry, fn)) {
+				st[k] = 1;	/* this name of this record is there (exactly this key) */
 				npresent++;
+			} else if (icx && MREF_LE(icx->entry->data.dir.indexed_file) == no) {
+				/* This record under a key only collation-equal to this name: not decided here (reported below). */
+				st[k] = 4;
+				odd++;
 			} else if (icx) {
 				/*
 				 * The name is there.  A stale entry (it names a record that is not in use, or in use for another
@@ -4711,12 +4777,27 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 				__le64 m = icx->entry->data.dir.indexed_file;
 				u64 t = MREF_LE(m);
 				u16 s = MSEQNO_LE(m);
+				/*
+				 * The stale entry is removed by ITS key (the lookup matched by collation: its key can differ from
+				 * this name, e.g. in case), copied while the lookup holds it; ngf_rm_key removes only that key
+				 * naming exactly @m.
+				 */
+				u32 el = le16_to_cpu(icx->entry->length), ekl = le16_to_cpu(icx->entry->key_length);
+				void *sk = NULL;
+				if (el >= sizeof(struct index_entry_header) && ekl <= el - sizeof(struct index_entry_header) &&
+				    ngf_fn_ok(&icx->entry->key.file_name, ekl)) {
+					sk = kmalloc(ekl, GFP_KERNEL);
+					if (sk)
+						memcpy(sk, &icx->entry->key.file_name, ekl);
+				}
 				ntfs_index_ctx_put(icx);
 				icx = NULL;
-				if (t < f->nrec && (!f->seq[t] || (s && s != f->seq[t])) &&
-				    !ngf_rm_key(pvi, NTFS_I(pvi), fn, nlen[k], m)) {
+				if (sk && t < f->nrec && (!f->seq[t] || (s && s != f->seq[t])) &&
+				    !ngf_rm_key(pvi, NTFS_I(pvi), sk, ekl, m)) {
+					kfree(sk);
 					r->dropped_entries++;
 				} else {
+					kfree(sk);
 					st[k] = 3;
 					taken++;
 				}
@@ -4728,7 +4809,11 @@ static void ngf_reconnect(struct ngf *f, u64 no)
 			if (!st[k])
 				nadd++;
 		}
-		if (!npresent && (dead || taken)) {
+		if (odd) {
+			/* Its entry and its name differ in more than collation sees (case, namespace): not decided, reported. */
+			printk(KERN_ERR "CHECK (repair): record %llu: %u of its names have an entry of it whose key differs\n", no, odd);
+			err = -EEXIST;
+		} else if (!npresent && (dead || taken)) {
 			/*
 			 * A record named by nothing, one of whose names cannot go back (its directory is gone, or another file took
 			 * the name; a Win32 name taken while its DOS alias is free counts): the whole record goes into \found.000
@@ -5226,6 +5311,7 @@ out:
 	ngf_ow_bufs_free(&f);
 	kvfree(f.dent);
 	kvfree(f.names);
+	kvfree(f.nkey);
 	kvfree(f.nstart);
 	kvfree(f.named);
 	kvfree(f.skipped);

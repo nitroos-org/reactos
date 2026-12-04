@@ -258,11 +258,53 @@ static void test_grow_and_vcns(void)
 	CHECK(ngf_vcn_bn(3, 12, IBS) == 3, "VCN 3 of 4 KiB blocks is block 3");
 }
 
+/* A $FILE_NAME of @name (ASCII) in directory record 5 sequence 5, namespace @type, in @buf. */
+static struct file_name_attr *build_name(u8 *buf, const char *name, u8 type)
+{
+	struct file_name_attr *fn = (struct file_name_attr *)buf;
+	u32 i, n = strlen(name);
+	memset(buf, 0, sizeof(*fn) + 2 * n);
+	fn->parent_directory = cpu_to_le64(5 | (5ULL << 48));
+	fn->file_name_type = type;
+	fn->file_name_length = n;
+	for (i = 0; i < n; i++)
+		fn->file_name[i] = cpu_to_le16(name[i]);
+	return fn;
+}
+
+/* Identity of a name by its whole key, the hash only a filter. */
+static void test_keys(void)
+{
+	u8 b1[600], b2[600], b3[600], pk[NGF_KEY_MAX];
+	struct file_name_attr *x = build_name(b1, "a9t4y", FILE_NAME_WIN32);
+	struct file_name_attr *y = build_name(b2, "bh2md", FILE_NAME_WIN32);
+	struct file_name_attr *z = build_name(b3, "a9t4y", FILE_NAME_WIN32);
+
+	/* Two different names in one directory whose 32-bit hashes are equal: taken for one, a clean volume went read-only. */
+	CHECK(ngf_fnhash(x) == ngf_fnhash(y), "a9t4y and bh2md in record 5 have the same hash");
+	CHECK(!ngf_fn_same(x, y), "two names with the same hash are not the same name");
+	CHECK(ngf_fn_same(x, z), "the same name is the same name");
+	CHECK(ngf_key_pack(x, pk) == NGF_KEY_LEN(5), "a packed key is 10 + 2 * length bytes");
+	CHECK(ngf_fn_key_eq(x, pk), "a name equals its own packed key");
+	CHECK(!ngf_fn_key_eq(y, pk), "a name with the same hash does not equal the packed key");
+	z->file_name_type = FILE_NAME_DOS;
+	CHECK(!ngf_fn_key_eq(z, pk) && !ngf_fn_same(x, z), "another namespace is another name");
+	z->file_name_type = FILE_NAME_WIN32;
+	z->parent_directory = cpu_to_le64(5 | (6ULL << 48));
+	CHECK(!ngf_fn_key_eq(z, pk) && !ngf_fn_same(x, z), "another parent sequence number is another name");
+	build_name(b3, "a9t4", FILE_NAME_WIN32);
+	CHECK(!ngf_fn_key_eq(z, pk) && !ngf_fn_same(x, z), "a prefix is another name");
+	build_name(b3, "a9t4Y", FILE_NAME_WIN32);
+	CHECK(!ngf_fn_key_eq(z, pk), "case differs: another key");
+	CHECK(NGF_KEY_MAX == 520, "the longest key fits NGF_KEY_MAX");
+}
+
 int main(void)
 {
 	test_records();
 	test_index();
 	test_grow_and_vcns();
+	test_keys();
 	printf("ngfsck_acc_test: %d cases, %d failed\n", cases, fails);
 	return fails != 0;
 }

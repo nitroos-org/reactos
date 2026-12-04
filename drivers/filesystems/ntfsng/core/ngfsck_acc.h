@@ -174,4 +174,53 @@ static inline bool ngf_ih_grow_ok(u32 room, u32 end, u32 len, u32 nlen)
 	return len <= end && end - len <= room && nlen <= room - (end - len);
 }
 
+/*
+ * Hash of what an index entry and the $FILE_NAME it copies have in common: parent reference, namespace, the name.  32 bits:
+ * different names can have the same hash (test/ngfsck_acc_test.c has two), so it only picks candidates; a name is matched by
+ * its whole key (ngf_fn_key_eq, ngf_fn_same).
+ */
+static inline u32 ngf_fnhash(const struct file_name_attr *fn)
+{
+	const u8 *p = (const u8 *)&fn->parent_directory;
+	u32 h = 2166136261u, i;
+	for (i = 0; i < sizeof(fn->parent_directory); i++)
+		h = (h ^ p[i]) * 16777619u;
+	h = (h ^ fn->file_name_type) * 16777619u;
+	h = (h ^ fn->file_name_length) * 16777619u;
+	p = (const u8 *)fn->file_name;
+	for (i = 0; i < 2u * fn->file_name_length; i++)
+		h = (h ^ p[i]) * 16777619u;
+	return h;
+}
+
+/*
+ * A name's whole key, packed: what an index entry's key and the $FILE_NAME it copies have in common, the identity of a name in a
+ * directory: the parent reference (8 bytes as on disk), the namespace, the length in characters, the name.  @fn has passed
+ * ngf_fn_ok.  Its length in bytes is NGF_KEY_LEN(@fn->file_name_length), at most NGF_KEY_MAX.
+ */
+#define NGF_KEY_LEN(n) (10u + 2u * (n))
+#define NGF_KEY_MAX NGF_KEY_LEN(255)
+static inline u32 ngf_key_pack(const struct file_name_attr *fn, u8 *out)
+{
+	memcpy(out, &fn->parent_directory, 8);
+	out[8] = fn->file_name_type;
+	out[9] = fn->file_name_length;
+	memcpy(out + 10, fn->file_name, 2u * fn->file_name_length);
+	return NGF_KEY_LEN(fn->file_name_length);
+}
+
+/* Whether $FILE_NAME @fn (it passed ngf_fn_ok) is the name of packed key @pk: every byte of the key equal (never a hash). */
+static inline bool ngf_fn_key_eq(const struct file_name_attr *fn, const u8 *pk)
+{
+	return !memcmp(pk, &fn->parent_directory, 8) && pk[8] == fn->file_name_type && pk[9] == fn->file_name_length &&
+	       !memcmp(pk + 10, fn->file_name, 2u * fn->file_name_length);
+}
+
+/* Whether two $FILE_NAMEs (both passed ngf_fn_ok) are the same name: parent reference, namespace, length and name equal. */
+static inline bool ngf_fn_same(const struct file_name_attr *a, const struct file_name_attr *b)
+{
+	return !memcmp(&a->parent_directory, &b->parent_directory, 8) && a->file_name_type == b->file_name_type &&
+	       a->file_name_length == b->file_name_length && !memcmp(a->file_name, b->file_name, 2u * a->file_name_length);
+}
+
 #endif
