@@ -90,9 +90,10 @@ struct ngc_fsck_res {
 	 * attributes of the base record and of the extension records that name it as their base (a cut that kept the records but
 	 * not the list's own clusters, or kept a list naming an extension record the cut did not keep).  The core cannot open such
 	 * a file.  Counted in @fatal; NGC_FSCK_DROP_STALE writes the list again from the records (resident, in the base record):
-	 * @fixed_alists.
+	 * @fixed_alists.  @sd_replaced of them named a $SECURITY_DESCRIPTOR no record holds any more (lost with a record): the
+	 * file reads with the default descriptor (SYSTEM and Administrators; a directory's is inherited by new children).
 	 */
-	unsigned int bad_alists, fixed_alists;
+	unsigned int bad_alists, fixed_alists, sd_replaced;
 	/*
 	 * Orphan extension records: an extension record in use whose base record is not in use or is in use for another file (a
 	 * cut kept the extension and lost its base, or the base was freed and used again).  Nothing reaches it.  Counted in @fatal;

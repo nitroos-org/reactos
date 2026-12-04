@@ -4030,7 +4030,7 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 	struct mft_record *m = (struct mft_record *)rec;
 	u32 used, ofs, vlen = 0, alen = 0, aofs = 0, nalen, o;
 	int n = 0, k, done = 0;
-	bool changed = false;
+	bool changed = false, sd_lost = false;
 	__le16 inst = 0;
 	if (!rec || !xb || !e)
 		goto out;
@@ -4048,6 +4048,25 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 	n = ngf_al_expected(f, no, m, xb, e);
 	if (n <= 0)
 		goto unlock;
+	/*
+	 * Whether the list names a $SECURITY_DESCRIPTOR that no record holds now (it was in a record that was lost): the file then
+	 * reads with the default descriptor (said below, when the list is written).
+	 */
+	{
+		int has, on, j;
+		u32 ovl = 0;
+		u8 *ov = ngf_list_val(f, m, &ovl, &has);
+		struct ngf_ale *oe = ov ? kvmalloc(NGF_AL_MAXENT * sizeof(*oe), GFP_KERNEL) : NULL;
+		on = oe ? ngf_ale_list(ov, ovl, oe, NGF_AL_MAXENT) : 0;
+		for (j = 0; j < on; j++)
+			if (oe[j].type == le32_to_cpu(AT_SECURITY_DESCRIPTOR))
+				sd_lost = true;
+		for (j = 0; sd_lost && j < n; j++)
+			if (e[j].type == le32_to_cpu(AT_SECURITY_DESCRIPTOR))
+				sd_lost = false;
+		kvfree(oe);
+		kvfree(ov);
+	}
 	/* An attribute whose last extents were lost: its sizes cut to what its extents map (in the base record). */
 	k = ngf_al_short(f, e, n, rec, rs, true);
 	if (k < 0)
@@ -4193,6 +4212,12 @@ out:
 		r->fixed_alists++;
 		printk(KERN_WARNING "CHECK (repair): record %llu: its attribute list written again from its records (%d attributes)\n",
 		       no, n);
+		if (sd_lost) {
+			r->sd_replaced++;
+			printk(KERN_WARNING "CHECK (repair): record %llu: its security descriptor was in a record that was lost: the default "
+			       "descriptor replaces it (SYSTEM and Administrators only; a directory passes it on to what is created in it)\n",
+			       no);
+		}
 	} else {
 		ngf_rfail(f, "record %llu: its attribute list could not be written again", no);
 	}
