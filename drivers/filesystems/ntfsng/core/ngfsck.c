@@ -530,6 +530,7 @@ struct ngf_stale {
 	u64 dir;
 	__le64 mref;		/* what the entry names, record and sequence number as on disk */
 	u32 keylen;
+	u32 amb;		/* a lost long name (ngf_longname_add) that another entry could be too: not given back */
 	u8 key[];
 };
 
@@ -864,16 +865,25 @@ static void ngf_stale_add(struct ngf *f, u64 dir, struct index_entry *ie)
 	s->dir = dir;
 	s->mref = ie->data.dir.indexed_file;
 	s->keylen = klen;
+	s->amb = 0;
 	memcpy(s->key, &ie->key, klen);
 	f->stale[f->nstale++] = s;
 }
 
-/* An entry naming a record that holds no $FILE_NAME (see nameless): reported, and its key kept for the repair. */
-static void ngf_nameless_add(struct ngf *f, u64 dir, struct index_entry *ie, u64 t)
+/*
+ * An entry naming a record that holds no $FILE_NAME (see nameless), or (@lng) a record whose long name in this directory was lost
+ * while its DOS alias stayed (ngf_long_lost): reported, and its key kept for the repair (ngf_name_restore).  Two entries that
+ * could each be the lost long name of one record: neither is given back (amb), the volume stays read-only for it.
+ */
+static void ngf_nameless_add(struct ngf *f, u64 dir, struct index_entry *ie, u64 t, bool lng)
 {
-	u32 klen = le16_to_cpu(ie->key_length);
+	u32 klen = le16_to_cpu(ie->key_length), i;
 	struct ngf_stale *s;
-	ngf_fatal(f, "directory %llu: entry names record %llu, which holds no name (its names were lost with a record)", dir, t);
+	if (lng)
+		ngf_fatal(f, "directory %llu: entry names record %llu by a long name the record lost (its DOS name here stands alone)",
+			  dir, t);
+	else
+		ngf_fatal(f, "directory %llu: entry names record %llu, which holds no name (its names were lost with a record)", dir, t);
 	f->r->nameless++;
 	if (!(f->fix & NGC_FSCK_DROP_STALE) || f->nless_lost)
 		return;
@@ -886,8 +896,37 @@ static void ngf_nameless_add(struct ngf *f, u64 dir, struct index_entry *ie, u64
 	s->dir = dir;
 	s->mref = ie->data.dir.indexed_file;
 	s->keylen = klen;
+	s->amb = 0;
 	memcpy(s->key, &ie->key, klen);
+	for (i = 0; lng && i < f->nnless; i++)
+		if (f->nless[i]->dir == dir && MREF_LE(f->nless[i]->mref) == t)
+			f->nless[i]->amb = s->amb = 1;
 	f->nless[f->nnless++] = s;
+}
+
+/*
+ * Whether entry key @fn (Win32 namespace, a whole $FILE_NAME of directory @dir) naming record @t of its sequence number is the
+ * record's long name lost with an extension record: the record (validated) holds a DOS-namespace name in @dir and no Win32 (or
+ * Win32 and DOS) name there.  A DOS alias never stands without its long name in its directory (both are written together, in
+ * one record, by every create and rename), so the long name is the file's live name; the entry holds it whole.
+ */
+static bool ngf_long_lost(struct ngf *f, u64 t, u16 s, u64 dir, const struct file_name_attr *fn)
+{
+	u32 first = f->nstart[t], end = f->nstart[t + 1], k;
+	bool dos = false;
+	if (fn->file_name_type != FILE_NAME_WIN32 || MREF_LE(fn->parent_directory) != dir || !s || s != f->seq[t] ||
+	    !tbit(f->ok, t))
+		return false;
+	for (k = first; k < end; k++) {
+		u8 type = ngf_key(f, f->names[k].key)[8];
+		if (f->names[k].parent != dir)
+			continue;
+		if (type == FILE_NAME_DOS)
+			dos = true;
+		else if (type == FILE_NAME_WIN32 || type == FILE_NAME_WIN32_AND_DOS)
+			return false;
+	}
+	return dos;
 }
 
 /* One index entry list (in the root or in an index block): every entry must name an in-use record. */
@@ -947,7 +986,7 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 				 * $FILE_NAME of this directory) names it: its names were in an extension record that was lost.
 				 */
 				sbit(f->named, t);
-				ngf_nameless_add(f, dir, ie, t);
+				ngf_nameless_add(f, dir, ie, t, false);
 			} else if (first == end || klen < sizeof(*fn) || klen > len - sizeof(struct index_entry_header) ||
 			    klen < sizeof(*fn) + 2u * fn->file_name_length) {
 				sbit(f->named, t);	/* not judged (no names known, or a key that is not a name) */
@@ -970,6 +1009,14 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 					sbit(f->named, t);
 					f->names[hit - 1].seen = 1;
 					ngf_dent_add(f, h, f->names[canon].key, ie->data.dir.indexed_file);
+				} else if (ngf_long_lost(f, t, s, dir, fn) &&
+					   (f->ow_on ? ngf_ow_reach(f, ofs) : !f->dv || ngf_reach(f, ie, ofs))) {
+					/*
+					 * Not stale: the record's long name, lost with an extension record while its DOS alias here
+					 * stayed; a lookup reaches the entry.  Given back from the entry, never removed.
+					 */
+					sbit(f->named, t);
+					ngf_nameless_add(f, dir, ie, t, true);
 				} else {
 					ngf_fatal(f, "directory %llu: entry names record %llu, which has no such name", dir, t);
 					f->r->stale_entries++;
@@ -2915,6 +2962,7 @@ static bool ngf_readd_keep(struct ngf_stale **ra, unsigned int *nra, u64 dir, co
 	s->dir = dir;
 	s->mref = ie->data.dir.indexed_file;
 	s->keylen = kl;
+	s->amb = 0;
 	memcpy(s->key, &ie->key, kl);
 	ra[(*nra)++] = s;
 	return true;
@@ -4517,17 +4565,32 @@ static void ngf_rebuild(struct ngf *f)
  * Gives record @s->mref, which holds no $FILE_NAME, the name its entry in directory @s->dir has: the entry's key is a whole copy
  * of the $FILE_NAME (parent, times, sizes, flags, namespace, name).  As the core's link does (ntfs_attr_add, the link count),
  * without touching the index (the entry is there).  A key the record already holds (a second entry of the same name) is skipped.
+ * A record that holds names (the long name lost beside its DOS alias, ngf_long_lost) gets the name only if that is still so now:
+ * a Win32 key, a DOS name of the record in @s->dir and no Win32 (or Win32 and DOS) name there.  The link count: the record's
+ * names that are not DOS aliases, at least (a count that still includes the lost name is not raised).
  */
 static void ngf_name_restore(struct ngf *f, struct ngf_stale *s)
 {
 	struct ngc_fsck_res *r = f->r;
 	u64 no = MREF_LE(s->mref);
-	struct inode *vi = ntfs_iget(f->vol->sb, no);
+	struct inode *vi;
 	struct ntfs_inode *ni;
 	struct ntfs_attr_search_ctx *ctx;
 	struct file_name_attr *key = (struct file_name_attr *)s->key;
 	struct mft_record *m;
 	int err = 0, held = 0;
+	u32 names = 0, links = 0;
+	bool dos_here = false, win_here = false;
+	if (s->amb) {
+		ngf_rfail(f, "record %llu: more than one entry in directory %llu could be its lost long name: none given back", no,
+			  s->dir);
+		return;
+	}
+	if (s->keylen < sizeof(*key) || !ngf_fn_ok(key, s->keylen)) {
+		ngf_rfail(f, "record %llu: the entry in directory %llu does not hold a whole name", no, s->dir);
+		return;
+	}
+	vi = ntfs_iget(f->vol->sb, no);
 	if (IS_ERR(vi)) {
 		ngf_rfail(f, "record %llu: could not be opened to give it its name again (%ld)", no, PTR_ERR(vi));
 		return;
@@ -4552,8 +4615,17 @@ static void ngf_name_restore(struct ngf *f, struct ngf_stale *s)
 		}
 		if (ngf_fn_same(fn, key))
 			held = 1;
+		names++;
+		links += fn->file_name_type != FILE_NAME_DOS;
+		if (MREF_LE(fn->parent_directory) == s->dir) {
+			dos_here |= fn->file_name_type == FILE_NAME_DOS;
+			win_here |= fn->file_name_type == FILE_NAME_WIN32 || fn->file_name_type == FILE_NAME_WIN32_AND_DOS;
+		}
 	}
 	ntfs_attr_put_search_ctx(ctx);
+	/* A record with names: only the long name of a DOS alias that stands alone here (checked again now). */
+	if (names && (key->file_name_type != FILE_NAME_WIN32 || !dos_here || win_here))
+		held = 1;
 	if (held)
 		goto unlock;
 	err = ntfs_attr_add(ni, AT_FILE_NAME, AT_UNNAMED, 0, (u8 *)key, sizeof(*key) + 2u * key->file_name_length);
@@ -4562,8 +4634,9 @@ static void ngf_name_restore(struct ngf *f, struct ngf_stale *s)
 		if (IS_ERR(m)) {
 			err = PTR_ERR(m);
 		} else {
-			if (key->file_name_type != FILE_NAME_DOS)
-				m->link_count = cpu_to_le16(le16_to_cpu(m->link_count) + 1);
+			links += key->file_name_type != FILE_NAME_DOS;
+			if (le16_to_cpu(m->link_count) < links)
+				m->link_count = cpu_to_le16(links);
 			mark_mft_record_dirty(ni);
 			unmap_mft_record(ni);
 		}
