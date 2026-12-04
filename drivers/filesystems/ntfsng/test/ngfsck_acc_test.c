@@ -311,6 +311,21 @@ static int cmp_names(void *ctx, const struct index_entry *a, const struct index_
 	return x->file_name_length < y->file_name_length ? -1 : x->file_name_length > y->file_name_length;
 }
 
+/* As cmp_names, but a key equal to the name @ctx (ASCII) does not collate (the core's collation returning -EINVAL). */
+static int cmp_bad_on(void *ctx, const struct index_entry *a, const struct index_entry *b)
+{
+	const char *bad = ctx;
+	const struct file_name_attr *x = &a->key.file_name;
+	u32 i;
+	if (x->file_name_length == strlen(bad)) {
+		for (i = 0; i < x->file_name_length && le16_to_cpu(x->file_name[i]) == (u8)bad[i]; i++)
+			;
+		if (i == x->file_name_length)
+			return NGF_KCMP_BAD;
+	}
+	return cmp_names(NULL, a, b);
+}
+
 /* An index entry holding the key @name (alone, in @buf). */
 static struct index_entry *build_key(u8 *buf, const char *name)
 {
@@ -383,6 +398,11 @@ static void test_two_parents(void)
 	ih = build_leaf(keys, 3);
 	((struct index_entry *)((u8 *)ih + sizeof(struct index_header)))->length = cpu_to_le16(0xFFF8);
 	CHECK(ngf_leaf_side(ih, IBS, lo1, hi1, cmp_names, NULL) == 0, "an entry past its block is not decided");
+	/* A key the collation cannot place (NGF_KCMP_BAD from either bound): not decided, whatever the other keys say. */
+	ih = build_leaf(keys, 3);
+	CHECK(ngf_leaf_side(ih, IBS, lo1, hi1, cmp_bad_on, (void *)"NT3REN-6") == 0, "a key that does not collate: not decided");
+	CHECK(ngf_leaf_side(ih, IBS, lo2, hi2, cmp_bad_on, (void *)"NT3REN-6") == 0, "the same against the other range: not decided");
+	CHECK(ngf_leaf_side(ih, IBS, lo1, hi1, cmp_bad_on, (void *)"NOT-IN-LEAF") == 1, "the bad key absent: decided as before");
 }
 
 int main(void)

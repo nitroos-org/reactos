@@ -168,8 +168,9 @@ struct ngf {
 	 * entry's range (1 all inside, -1 all outside, 0 neither or not a leaf).  tps: the stale node entries decided (the entry
 	 * of @node naming @vcn; @freebn a node left with no entry by the cut, freed; @tvcn the block it named), for ngf_cut_node.
 	 */
-	struct ngf_owfp { s64 node; s64 vcn; s8 st; u8 endonly; u8 pad[6]; } *ow_fp;
-	struct ngf_tps { u64 dir; s64 node; s64 vcn; s64 freebn; s64 tvcn; } *tps;
+	/* ofs: the entry's offset in its node's index header (two entries of one node can name the same block). */
+	struct ngf_owfp { s64 node; s64 vcn; s8 st; u8 endonly; u8 pad[2]; u32 ofs; } *ow_fp;
+	struct ngf_tps { u64 dir; s64 node; s64 vcn; s64 freebn; s64 tvcn; u32 ofs; u32 pad; } *tps;
 	unsigned int ntps, maxtps;
 	bool tps_lost;
 	/*
@@ -1353,12 +1354,13 @@ static int ngf_ow_side(struct ngf *f, __le32 cr, struct index_header *ih, u32 ib
  * recorded to be cut (ngf_cut_node: its name entered again); the end entry that is a node's only entry cannot go alone: the
  * entry naming that node goes, and the node, then empty, is freed.  true: decided (and recorded, with a repair).
  */
-static bool ngf_ow_twice(struct ngf *f, u64 dir, u64 bn, s64 vcn, s64 node, bool endonly, int st)
+static bool ngf_ow_twice(struct ngf *f, u64 dir, u64 bn, s64 vcn, s64 node, bool endonly, int st, u32 ofs)
 {
 	struct ngf_owfp *fp;
 	s64 snode, svcn, freebn = -1, stnode;
 	int stale;
 	bool send;
+	u32 sofs;
 	if (!f->ow_fp || bn >= f->ow_nblk)
 		return false;
 	fp = &f->ow_fp[bn];
@@ -1368,9 +1370,11 @@ static bool ngf_ow_twice(struct ngf *f, u64 dir, u64 bn, s64 vcn, s64 node, bool
 	if (stale == 2) {
 		snode = node;
 		send = endonly;
+		sofs = ofs;
 	} else {
 		snode = fp->node;
 		send = fp->endonly;
+		sofs = fp->ofs;
 	}
 	svcn = vcn;
 	stnode = snode;
@@ -1380,6 +1384,7 @@ static bool ngf_ow_twice(struct ngf *f, u64 dir, u64 bn, s64 vcn, s64 node, bool
 			return false;
 		freebn = snode;
 		svcn = f->ow_fp[snode].vcn;
+		sofs = f->ow_fp[snode].ofs;
 		snode = f->ow_fp[snode].node;
 	}
 	ngf_fatal(f, "directory %llu: index block %llu is the subtree of two node entries; the one in node %lld is stale (the block's "
@@ -1396,17 +1401,23 @@ static bool ngf_ow_twice(struct ngf *f, u64 dir, u64 bn, s64 vcn, s64 node, bool
 	f->tps[f->ntps].node = snode;
 	f->tps[f->ntps].vcn = svcn;
 	f->tps[f->ntps].freebn = freebn;
+	f->tps[f->ntps].ofs = sofs;
+	f->tps[f->ntps].pad = 0;
 	f->tps[f->ntps++].tvcn = vcn;
 	ngf_node_rec(f, dir, (u64)snode);
 	return true;
 }
 
-/* The stale entry recorded for node @node of directory @dir that names @vcn (ngf_ow_twice), or NULL. */
-static struct ngf_tps *ngf_tps_of(struct ngf *f, u64 dir, s64 node, s64 vcn)
+/*
+ * The stale entry recorded for node @node of directory @dir that names @vcn at offset @ofs of the node's index header
+ * (ngf_ow_twice), or NULL.  By its offset too: the entry that holds the block's keys can be in the same node and name the same
+ * block, and it stays.
+ */
+static struct ngf_tps *ngf_tps_of(struct ngf *f, u64 dir, s64 node, s64 vcn, u32 ofs)
 {
 	unsigned int i;
 	for (i = 0; i < f->ntps; i++)
-		if (f->tps[i].dir == dir && f->tps[i].node == node && f->tps[i].vcn == vcn)
+		if (f->tps[i].dir == dir && f->tps[i].node == node && f->tps[i].vcn == vcn && f->tps[i].ofs == ofs)
 			return &f->tps[i];
 	return NULL;
 }
@@ -1632,6 +1643,7 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 						f->ow_fp[bn].endonly = (ie->flags & INDEX_ENTRY_END) &&
 								       ofs == le32_to_cpu(ih->entries_offset);
 						f->ow_fp[bn].st = e ? 0 : ngf_ow_side(f, rd->cr, ch, rd->ibs, clo, chi);
+						f->ow_fp[bn].ofs = ofs;
 					}
 					if (!e && ngf_leaf_noentry(ch, rd->ibs))
 						ngf_empty_leaf(f, dir, node, bn);
@@ -1648,7 +1660,7 @@ static bool ngf_ow_node(struct ngf *f, struct ngf_rd *rd, u64 dir, struct index_
 				if (f->ow_buf[depth + 1] && !ngf_rd_block(f, rd, bn, f->ow_buf[depth + 1]))
 					st = ngf_ow_side(f, rd->cr, &((struct index_block *)f->ow_buf[depth + 1])->index, rd->ibs, clo, chi);
 				if (!ngf_ow_twice(f, dir, bn, vcn, node, (ie->flags & INDEX_ENTRY_END) &&
-						  ofs == le32_to_cpu(ih->entries_offset), st))
+						  ofs == le32_to_cpu(ih->entries_offset), st, ofs))
 					ngf_struct(f, dir, "directory %llu: index block %llu is the subtree of two node entries (the index is damaged)",
 						   dir, (unsigned long long)bn);
 				rd->twice = true;	/* either way its names are not judged in this run */
@@ -3197,9 +3209,12 @@ static void ngf_cut_node(struct ngf *f, u64 dir, u64 node, struct ngf_stale **ra
 				goto out;
 			fb[nfb++] = cbn;
 			outside = true;
-		} else if (ngf_tps_of(f, dir, (s64)node, vcn)) {
-			/* A stale pointer to a block another entry holds (ngf_ow_twice): the entry goes, the block stays. */
-			struct ngf_tps *tp = ngf_tps_of(f, dir, (s64)node, vcn);
+		} else if (ngf_tps_of(f, dir, (s64)node, vcn, ofs)) {
+			/*
+			 * A stale pointer to a block another entry holds (ngf_ow_twice): the entry goes, the block stays.  Only the
+			 * entry at the offset the walk recorded: another entry of this node may name the same block and hold its keys.
+			 */
+			struct ngf_tps *tp = ngf_tps_of(f, dir, (s64)node, vcn, ofs);
 			if (tp->freebn >= 0) {
 				/* The node it names must still be an empty node whose end entry names the block: then it is freed. */
 				s64 pos;
