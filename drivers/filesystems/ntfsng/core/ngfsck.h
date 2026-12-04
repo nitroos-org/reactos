@@ -18,6 +18,11 @@ struct ngc_fsck_res {
 	 */
 	unsigned int unmarked_records, marked_records;
 	unsigned long long unmarked_clusters, marked_clusters;
+	/*
+	 * The same name of the same record twice in one directory (an index split whose old block was not trimmed when nothing
+	 * replays it): not damage.  A repair removes the copy a lookup does not reach (NGC_FSCK_FIX, NGC_FSCK_DROP_DUPS).
+	 */
+	unsigned int dup_entries, dropped_dups;
 	char why[128];		/* the first fatal finding */
 };
 
@@ -26,6 +31,7 @@ struct ngc_fsck_res {
 #define NGC_FSCK_MARKS		2	/* set the bits of what is unmarked, leave the leaks */
 #define NGC_FSCK_DEFER_MARKS	4	/* count what is unmarked without repairing it and without calling it damage: the caller
 					   repairs it once the volume is writable (the mount-time check of the read-only pass) */
+#define NGC_FSCK_DROP_DUPS	8	/* remove the copies of duplicate names a lookup does not reach (NGC_FSCK_FIX does too) */
 
 /* 0 when the check ran (r->fatal says whether the volume is damaged); a negative errno if it could not run. */
 int ngc_fsck(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_res *r);

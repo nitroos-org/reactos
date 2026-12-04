@@ -36,6 +36,18 @@ enum { KJ_ST_ACTIVE = 1, KJ_ST_COMMITTED = 2, KJ_ST_UNJOURNALED = 3, KJ_ST_ERROR
  * stays read-only instead of writing over a volume whose last session is still in our journal.  Written in the window of the
  * first COMMITTED header that needs it (before that header's flush), cleared with the header page when the journal is retired.
  */
+/*
+ * A retired header page (0xff: nothing to act on) carries in its last 32 bytes the stamp of the clean close that retired it:
+ * KJ_CLEAN_MAGIC, the volume serial, the update sequence number of $Volume on disk then, the rest 0xff, a CRC-32 of the first
+ * 28 bytes.  The header itself stays 0xff (no driver acts on it).  A mount that finds the stamp with $Volume still carrying that
+ * number knows that nothing wrote the volume since this driver closed it cleanly: another driver that mounts it read-write
+ * rewrites $Volume (the dirty flag), and one that resets the log overwrites the page.
+ */
+#define KJ_CLEAN_MAGIC "NGCLEAN1"
+#define KJ_CLEAN_OFF (KJ_PAGE - 32)
+void kj_clean_fill(u8 *page, u64 serial, u16 vol_usn);
+int kj_clean_valid(const u8 *page, u64 serial, u16 *vol_usn);
+
 #define KJ_MARK_PAGE 2
 #define KJ_MARK_MAGIC "NTFSNGM1"
 struct kj_mark {

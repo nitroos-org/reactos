@@ -86,6 +86,8 @@ struct ngc_vol {
 	int checked;                    /* the mount-time consistency check ran to its verdict */
 	int unmarked;                   /* it found records or clusters in use that their bitmap marks free (no damage else):
 					   the write pass sets those bits (ngc_mark_unmarked) */
+	int dups;                       /* after an unclean end it found names twice in a directory: the write pass removes
+					   the copies a lookup does not reach (ngc_mark_unmarked) */
 	struct kj_brange bmr[KJ_BM_MAX];	/* scratch of ngc_jnl_bitmaps (volume lock) */
 	/*
 	 * the order of index moves (ngc_index_prepare, ngc_stage_retry): writebacks and periods ended for stage room, operations
@@ -209,6 +211,17 @@ static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, s
 			printk(KERN_WARNING "CHECK: %u records and %llu clusters in use are free in their bitmaps: marked in use before the volume goes read-write\n",
 			       r->unmarked_records, r->unmarked_clusters);
 			v->unmarked = 1;
+		}
+		/*
+		 * The same name twice in a directory: what an index split cut short leaves when nothing replays it (the old block
+		 * still holds the moved names, out of key order).  Lookups find one copy; deleting the file through it would leave
+		 * the other naming a free record.  After an unclean end, or when another system wrote the volume last, the write
+		 * pass removes the other copy before anything else runs.
+		 */
+		if (!r->fatal && r->dup_entries && unclean) {
+			printk(KERN_WARNING "CHECK: %u names twice in a directory: the copies a lookup does not reach are removed before the volume goes read-write\n",
+			       r->dup_entries);
+			v->dups = 1;
 		}
 		if (r->fatal) {
 			v->damaged = 1;
@@ -590,10 +603,21 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			*why_ro = dirty ? "volume is marked dirty and its $LogFile was not shut down cleanly (needs chkdsk)" :
 				"$LogFile was not shut down cleanly";
 		else if (pass == NGC_PASS_CHECK)
-			*why_ro = ngc_mount_check(v, vol, b, need_write || dirty);
-		if (!*why_ro && pass == NGC_PASS_CHECK && v->unmarked) {
-			/* The bits are set once the volume is writable (ngc_mount), always through the write pass. */
-			*marks = 1;
+			/*
+			 * A volume this driver did not close cleanly, or that something wrote since (no header of ours and no
+			 * clean-close stamp matching $Volume: another system wrote it last, maybe a tool cleared its dirty flag
+			 * afterwards, or the volume was never mounted here) is checked as after an unclean end: the check runs
+			 * whatever the size of $MFT, and names it finds twice are removed.  After our own clean close, with
+			 * nothing written since, the stamp spares that check (it costs about a second per 100,000 files).
+			 */
+			*why_ro = ngc_mount_check(v, vol, b, need_write || dirty ||
+						 (jrec == NGJ_NONE && !(v->jv && v->jv->closed_clean)));
+		if (!*why_ro && pass == NGC_PASS_CHECK && (v->unmarked || v->dups)) {
+			/*
+			 * The bits are set (and the duplicate names removed) once the volume is writable (ngc_mount), always
+			 * through the write pass.
+			 */
+			*marks = (v->unmarked ? 1 : 0) | (v->dups ? 2 : 0);
 			need_write = 1;
 		}
 		if (!*why_ro && foreign && pass == NGC_PASS_CHECK) {
@@ -700,7 +724,7 @@ fail:
 	return err;
 }
 
-static int ngc_mark_unmarked(ngc_vol *v);
+static int ngc_mark_unmarked(ngc_vol *v, int marks);
 
 int ngc_mount(void *osdev, unsigned long long size, unsigned int sector_size, int want_rw,
 		ngc_vol **out, const char **why_ro)
@@ -713,7 +737,7 @@ int ngc_mount(void *osdev, unsigned long long size, unsigned int sector_size, in
 		return err;
 	err = ngc_mount_pass(osdev, size, sector_size, NGC_PASS_WRITE, out, why_ro, &was_dirty, &marks);
 	/* Before anything can allocate: what the check found in use but free in its bitmap is marked in use. */
-	if (!err && marks && *out && !sb_rdonly((*out)->sb) && ngc_mark_unmarked(*out))
+	if (!err && marks && *out && !sb_rdonly((*out)->sb) && ngc_mark_unmarked(*out, marks))
 		*why_ro = (*out)->why;
 	/*
 	 * A real dirty flag the disk carried (see ngc_mount_pass) is a request for autochk, as on Windows: the checks
@@ -5881,7 +5905,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	out->fixed_clusters = r->fixed_clusters;
 	out->fatal = r->fatal;
 	/* What a repair found in use but free in its bitmap (only a repair counts it apart from the errors) is a problem it corrected. */
-	out->leaks = r->leaks + r->unmarked_records + (r->unmarked_clusters ? 1 : 0);
+	out->leaks = r->leaks + r->unmarked_records + (r->unmarked_clusters ? 1 : 0) + r->dup_entries;
 	out->leaked_records = r->leaked_records;
 	out->fixed_records = r->fixed_records;
 	out->dirs_skipped = r->dirs_skipped;
@@ -5930,7 +5954,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 			}
 		} else {
 			int e = 0;
-			if (r->fixed_clusters || r->fixed_records || r->marked_records || r->marked_clusters) {
+			if (r->fixed_clusters || r->fixed_records || r->marked_records || r->marked_clusters || r->dropped_dups) {
 				e = ngc_commit(v);
 				if (!e)
 					out->flags |= NGC_CHK_REPAIRED;
@@ -5969,18 +5993,19 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
  * a leak a later check frees.  Cost: one more consistency check (bounded as the mount-time check: at most 4M records, the
  * cluster map only up to 16 MB of bitmap) plus one commit, paid only at a mount that found the state.  A repair that fails,
  * or damage found this time, leaves the volume dirty and read-only, as the mount-time check does for damage.
+ * With @marks & 2 (names twice in a directory after an unclean end) the same run removes the copies a lookup does not reach.
  */
-static int ngc_mark_unmarked(ngc_vol *v)
+static int ngc_mark_unmarked(ngc_vol *v, int marks)
 {
 	struct ntfs_volume *vol = NTFS_SB(v->sb);
 	struct ngc_fsck_res *r = kzalloc(sizeof(*r), GFP_KERNEL);
-	int err = r ? ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_MARKS) : -ENOMEM;
+	int err = r ? ngc_fsck_ex(vol, v->bdev, r, NGC_FSCK_MARKS | ((marks & 2) ? NGC_FSCK_DROP_DUPS : 0)) : -ENOMEM;
 	if (!err && !r->fatal && !r->repair_errors) {
-		if (r->marked_records || r->marked_clusters)
+		if (r->marked_records || r->marked_clusters || r->dropped_dups)
 			err = ngc_commit(v);
 		if (!err) {
-			printk(KERN_WARNING "CHECK (repair at mount): %u records marked in use in $MFT:$BITMAP, %llu clusters in $Bitmap, %u ms\n",
-			       r->marked_records, r->marked_clusters, r->ms);
+			printk(KERN_WARNING "CHECK (repair at mount): %u records marked in use in $MFT:$BITMAP, %llu clusters in $Bitmap, "
+			       "%u duplicate names removed, %u ms\n", r->marked_records, r->marked_clusters, r->dropped_dups, r->ms);
 			kfree(r);
 			return 0;
 		}

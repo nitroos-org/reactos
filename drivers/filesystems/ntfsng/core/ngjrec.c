@@ -639,6 +639,15 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 	res = NGJ_NONE;
 	memcpy(&h, pg, sizeof(h));
 	memcpy(&rd.hx, pg + KJ_HDRX_OFF, sizeof(rd.hx));
+	if (memcmp(h.magic, KJ_MAGIC, 8) && !jv->mark) {
+		/* Retired: our clean-close stamp, and $Volume still carrying its number, says nothing wrote the volume since. */
+		u16 susn, usn;
+		if (kj_clean_valid(pg, jv->serial, &susn) && !vol_usn(jv, pg, &usn) && usn == susn) {
+			jv->closed_clean = 1;
+			printk(KERN_WARNING "journal: closed cleanly by this driver, nothing written since ($Volume usn %u)\n", usn);
+		}
+		goto out;
+	}
 	if (memcmp(h.magic, KJ_MAGIC, 8) || (h.version != KJ_VERSION && h.version != KJ_VERSION_AREA) ||
 	    h.hdr_crc != kj_crc32(0, &h, offsetof(struct kj_hdr, hdr_crc)) ||
 	    ((u64)h.serial_hi << 32 | h.serial_lo) != jv->serial || h.page_size != KJ_PAGE)
