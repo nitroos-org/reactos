@@ -93,6 +93,7 @@ KMT_TESTFUNC Test_KeDbgPrintIrql;
 KMT_TESTFUNC Test_KeDpc;
 KMT_TESTFUNC Test_KeDpcBound;
 KMT_TESTFUNC Test_KeEvent;
+KMT_TESTFUNC Test_KeEventStackLifetime;
 KMT_TESTFUNC Test_KeFastFail;
 KMT_TESTFUNC Test_KeGeneralProtection;
 KMT_TESTFUNC Test_KeFloatPointState;
@@ -286,6 +287,7 @@ const KMT_TEST TestList[] =
     { "KeDpc",                              Test_KeDpc },
     { "KeDpcBound",                         Test_KeDpcBound },
     { "KeEvent",                            Test_KeEvent },
+    { "KeEventStackLifetime",               Test_KeEventStackLifetime },
     { "-KeFastFail",                        Test_KeFastFail },
     { "-KeGeneralProtection",               Test_KeGeneralProtection },
     { "KeFloatPointState",                  Test_KeFloatPointState },

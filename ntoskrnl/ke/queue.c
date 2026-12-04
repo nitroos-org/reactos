@@ -632,7 +632,8 @@ KiSignalWaitPacket(IN PKWAIT_BLOCK WaitBlock)
     ASSERT(WaitBlock->WaitType == KI_WAIT_PACKET);
     ASSERT(Packet->State == KWaitPacketArmed);
     ASSERT(Object->Header.Type != MutantObject);
-    ASSERT(Object->Header.SignalState > 0);
+    /* KeSetEvent and KePulseEvent release a notification event's waiters before (or without) publishing its state */
+    ASSERT((Object->Header.SignalState > 0) || (Object->Header.Type == EventNotificationObject));
 
     RemoveEntryList(&WaitBlock->WaitListEntry);
     KiSatisfyNonMutantWait(Object);
