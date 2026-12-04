@@ -85,11 +85,24 @@ KePulseEvent(IN PKEVENT Event,
     /* Check if we are non-signaled and we have stuff in the Wait Queue */
     if (!PreviousState && !IsListEmpty(&Event->Header.WaitListHead))
     {
-        /* Set the Event to Signaled */
-        Event->Header.SignalState = 1;
+        if (Event->Header.Type == EventNotificationObject)
+        {
+            /*
+             * Release the threads that wait now without ever publishing the signal state: a thread
+             * that is not in the list takes a signaled notification event without the dispatcher lock,
+             * so it would return on the transient state, and could free the event while it is still
+             * used below.
+             */
+            KxUnwaitThread(&Event->Header, Increment);
+        }
+        else
+        {
+            /* Set the Event to Signaled */
+            Event->Header.SignalState = 1;
 
-        /* Wake the Event */
-        KiWaitTest(&Event->Header, Increment);
+            /* Wake the Event */
+            KiWaitTest(&Event->Header, Increment);
+        }
     }
 
     /* Unsignal it */
@@ -197,17 +210,24 @@ KeSetEvent(IN PKEVENT Event,
     }
     else
     {
-        /* Set the Event to Signaled: the waiters are still in the list, so none of them can have returned */
-        Event->Header.SignalState = 1;
-
         /* Check the type of event */
         if (Event->Header.Type == EventNotificationObject)
         {
-            /* Unwait the thread */
+            /*
+             * Unwait every waiter first and publish the signal state last: a thread that is not in the
+             * list (the event's owner, arriving late) would otherwise take the event without the lock
+             * and could free it while the list is still walked. Unwaited threads do not run before the
+             * dispatcher lock is released, and the store comes before that.
+             */
             KxUnwaitThread(&Event->Header, Increment);
+            KeMemoryBarrierWithoutFence();
+            Event->Header.SignalState = 1;
         }
         else
         {
+            /* Set the Event to Signaled: a synchronization event is never taken without the lock */
+            Event->Header.SignalState = 1;
+
             /* Otherwise unwait the thread and unsignal the event */
             KxUnwaitThreadForEvent(Event, Increment);
         }
