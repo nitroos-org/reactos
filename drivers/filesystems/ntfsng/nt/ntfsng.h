@@ -377,6 +377,9 @@ typedef struct _NG_GLOBAL
     BOOLEAN Disable8dot3;          /* NtfsDisable8dot3NameCreation == 1: no short names for new names */
     FAST_MUTEX VcbListLock;
     LIST_ENTRY VcbList;
+    /* FSCTL_NG_CHECK NG_CHECK_REPAIR_MOUNT: the storage device whose next mount may remove stale names (compared only,
+     * never dereferenced; under VcbListLock).  A repair the user asked for (chkdsk /F on a volume kept read-only). */
+    PDEVICE_OBJECT RepairMountDevice;
 } NG_GLOBAL;
 
 extern NG_GLOBAL NgGlobal;

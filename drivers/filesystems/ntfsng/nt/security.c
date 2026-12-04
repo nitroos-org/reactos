@@ -11,21 +11,25 @@
 #include <debug.h>
 
 /*
- * A file without a usable descriptor (none of its own, no $Secure entry, or an invalid one) is
- * treated as owned by the administrators, with only SYSTEM and the administrators allowed in.
+ * A file without a usable descriptor (none of its own, no $Secure entry, or an invalid one, e.g.
+ * lost with an extension record) is treated as owned by the administrators, with only SYSTEM and
+ * the administrators allowed in.  For a directory both entries are inherited by what is created
+ * in it (object and container inherit), so that a directory that lost its descriptor keeps
+ * passing a closed one to new children instead of none (the creator's default).
  */
-static NTSTATUS NgDefaultSecurity(PSECURITY_DESCRIPTOR *Out)
+static NTSTATUS NgDefaultSecurity(BOOLEAN Directory, PSECURITY_DESCRIPTOR *Out)
 {
     SECURITY_DESCRIPTOR Abs;
     UCHAR AclBuffer[sizeof(ACL) + 2 * (sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE)];
     PACL Dacl = (PACL)AclBuffer;
     ULONG Len = 0;
+    UCHAR Inherit = Directory ? (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : 0;
     PSECURITY_DESCRIPTOR Rel;
     NTSTATUS Status;
 
     RtlCreateAcl(Dacl, sizeof(AclBuffer), ACL_REVISION);
-    RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeLocalSystemSid);
-    RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeAliasAdminsSid);
+    RtlAddAccessAllowedAceEx(Dacl, ACL_REVISION, Inherit, FILE_ALL_ACCESS, SeExports->SeLocalSystemSid);
+    RtlAddAccessAllowedAceEx(Dacl, ACL_REVISION, Inherit, FILE_ALL_ACCESS, SeExports->SeAliasAdminsSid);
     RtlCreateSecurityDescriptor(&Abs, SECURITY_DESCRIPTOR_REVISION);
     RtlSetOwnerSecurityDescriptor(&Abs, SeExports->SeAliasAdminsSid, FALSE);
     RtlSetGroupSecurityDescriptor(&Abs, SeExports->SeLocalSystemSid, FALSE);
@@ -50,19 +54,23 @@ NTSTATUS NgReadSecurity(PNG_VCB Vcb, ngc_node *Node, PSECURITY_DESCRIPTOR *Out)
     void *Raw = NULL;
     unsigned int Len = 0;
     PSECURITY_DESCRIPTOR Sd;
+    struct ngc_stat St;
+    BOOLEAN Dir;
     int Err;
 
     *Out = NULL;
+    ngc_stat(Node, &St);
+    Dir = St.is_dir ? TRUE : FALSE;
     Err = ngc_get_security(Vcb->Core, Node, &Raw, &Len);
     if (Err)
         return NgErrnoToStatus(Err);
     if (!Raw)
-        return NgDefaultSecurity(Out);
+        return NgDefaultSecurity(Dir, Out);
     if (!RtlValidRelativeSecurityDescriptor(Raw, Len, 0))
     {
         ngc_free(Raw);
         DPRINT1("ntfsng: invalid security descriptor, using the default\n");
-        return NgDefaultSecurity(Out);
+        return NgDefaultSecurity(Dir, Out);
     }
     {
         /* SeAccessCheck dereferences the owner SID; a descriptor without one (some Windows-written
@@ -72,7 +80,7 @@ NTSTATUS NgReadSecurity(PNG_VCB Vcb, ngc_node *Node, PSECURITY_DESCRIPTOR *Out)
         if (!NT_SUCCESS(RtlGetOwnerSecurityDescriptor(Raw, &Owner, &Defaulted)) || !Owner)
         {
             ngc_free(Raw);
-            return NgDefaultSecurity(Out);
+            return NgDefaultSecurity(Dir, Out);
         }
     }
     Sd = ExAllocatePoolWithTag(PagedPool, Len, TAG_NTFSNG);

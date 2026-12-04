@@ -174,4 +174,99 @@ static inline bool ngf_ih_grow_ok(u32 room, u32 end, u32 len, u32 nlen)
 	return len <= end && end - len <= room && nlen <= room - (end - len);
 }
 
+/*
+ * Hash of what an index entry and the $FILE_NAME it copies have in common: parent reference, namespace, the name.  32 bits:
+ * different names can have the same hash (test/ngfsck_acc_test.c has two), so it only picks candidates; a name is matched by
+ * its whole key (ngf_fn_key_eq, ngf_fn_same).
+ */
+static inline u32 ngf_fnhash(const struct file_name_attr *fn)
+{
+	const u8 *p = (const u8 *)&fn->parent_directory;
+	u32 h = 2166136261u, i;
+	for (i = 0; i < sizeof(fn->parent_directory); i++)
+		h = (h ^ p[i]) * 16777619u;
+	h = (h ^ fn->file_name_type) * 16777619u;
+	h = (h ^ fn->file_name_length) * 16777619u;
+	p = (const u8 *)fn->file_name;
+	for (i = 0; i < 2u * fn->file_name_length; i++)
+		h = (h ^ p[i]) * 16777619u;
+	return h;
+}
+
+/*
+ * A name's whole key, packed: what an index entry's key and the $FILE_NAME it copies have in common, the identity of a name in a
+ * directory: the parent reference (8 bytes as on disk), the namespace, the length in characters, the name.  @fn has passed
+ * ngf_fn_ok.  Its length in bytes is NGF_KEY_LEN(@fn->file_name_length), at most NGF_KEY_MAX.
+ */
+#define NGF_KEY_LEN(n) (10u + 2u * (n))
+#define NGF_KEY_MAX NGF_KEY_LEN(255)
+static inline u32 ngf_key_pack(const struct file_name_attr *fn, u8 *out)
+{
+	memcpy(out, &fn->parent_directory, 8);
+	out[8] = fn->file_name_type;
+	out[9] = fn->file_name_length;
+	memcpy(out + 10, fn->file_name, 2u * fn->file_name_length);
+	return NGF_KEY_LEN(fn->file_name_length);
+}
+
+/* Whether $FILE_NAME @fn (it passed ngf_fn_ok) is the name of packed key @pk: every byte of the key equal (never a hash). */
+static inline bool ngf_fn_key_eq(const struct file_name_attr *fn, const u8 *pk)
+{
+	return !memcmp(pk, &fn->parent_directory, 8) && pk[8] == fn->file_name_type && pk[9] == fn->file_name_length &&
+	       !memcmp(pk + 10, fn->file_name, 2u * fn->file_name_length);
+}
+
+/* Whether two $FILE_NAMEs (both passed ngf_fn_ok) are the same name: parent reference, namespace, length and name equal. */
+static inline bool ngf_fn_same(const struct file_name_attr *a, const struct file_name_attr *b)
+{
+	return !memcmp(&a->parent_directory, &b->parent_directory, 8) && a->file_name_type == b->file_name_type &&
+	       a->file_name_length == b->file_name_length && !memcmp(a->file_name, b->file_name, 2u * a->file_name_length);
+}
+
+/* A collation of two index entries' keys: <0, 0, >0, or NGF_KCMP_BAD when it cannot tell. */
+#define NGF_KCMP_BAD 0x7fffffff
+typedef int (*ngf_kcmp_fn)(void *ctx, const struct index_entry *a, const struct index_entry *b);
+
+/*
+ * How the keys of the leaf @ih (in a block of @ibs bytes) lie against the range after @lo and before @hi (NULL: open), by @cmp:
+ * 1 every key inside, -1 every key outside, 0 some of each, no key, a node, a header or entry outside the block, or a key that
+ * does not collate.
+ */
+static inline int ngf_leaf_side(struct index_header *ih, u32 ibs, const struct index_entry *lo, const struct index_entry *hi,
+				ngf_kcmp_fn cmp, void *ctx)
+{
+	u32 ofs = le32_to_cpu(ih->entries_offset), end = le32_to_cpu(ih->index_length), nin = 0, nout = 0;
+	if ((ih->flags & INDEX_NODE) || ibs <= offsetof(struct index_block, index) ||
+	    !ngf_ih_ok(ih, ibs - offsetof(struct index_block, index)))
+		return 0;
+	for (;;) {
+		u32 len;
+		struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
+		int a, b;
+		if (!ie)
+			return 0;
+		if (ie->flags & INDEX_ENTRY_END)
+			break;
+		a = lo ? cmp(ctx, ie, lo) : 1;
+		b = hi ? cmp(ctx, ie, hi) : -1;
+		if (a == NGF_KCMP_BAD || b == NGF_KCMP_BAD)
+			return 0;
+		if (a > 0 && b < 0)
+			nin++;
+		else
+			nout++;
+		ofs += len;
+	}
+	return nin && !nout ? 1 : nout && !nin ? -1 : 0;
+}
+
+/*
+ * A block two node entries name: @first and @second are where its keys lie against each entry's range (ngf_leaf_side).  2: the
+ * second entry is stale (every key in the first's range, none in the second's); 1: the first is; 0: not decided.
+ */
+static inline int ngf_two_parent_stale(int first, int second)
+{
+	return first == 1 && second == -1 ? 2 : first == -1 && second == 1 ? 1 : 0;
+}
+
 #endif

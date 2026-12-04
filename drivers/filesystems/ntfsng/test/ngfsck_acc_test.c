@@ -258,11 +258,160 @@ static void test_grow_and_vcns(void)
 	CHECK(ngf_vcn_bn(3, 12, IBS) == 3, "VCN 3 of 4 KiB blocks is block 3");
 }
 
+/* A $FILE_NAME of @name (ASCII) in directory record 5 sequence 5, namespace @type, in @buf. */
+static struct file_name_attr *build_name(u8 *buf, const char *name, u8 type)
+{
+	struct file_name_attr *fn = (struct file_name_attr *)buf;
+	u32 i, n = strlen(name);
+	memset(buf, 0, sizeof(*fn) + 2 * n);
+	fn->parent_directory = cpu_to_le64(5 | (5ULL << 48));
+	fn->file_name_type = type;
+	fn->file_name_length = n;
+	for (i = 0; i < n; i++)
+		fn->file_name[i] = cpu_to_le16(name[i]);
+	return fn;
+}
+
+/* Identity of a name by its whole key, the hash only a filter. */
+static void test_keys(void)
+{
+	u8 b1[600], b2[600], b3[600], pk[NGF_KEY_MAX];
+	struct file_name_attr *x = build_name(b1, "a9t4y", FILE_NAME_WIN32);
+	struct file_name_attr *y = build_name(b2, "bh2md", FILE_NAME_WIN32);
+	struct file_name_attr *z = build_name(b3, "a9t4y", FILE_NAME_WIN32);
+
+	/* Two different names in one directory whose 32-bit hashes are equal: taken for one, a clean volume went read-only. */
+	CHECK(ngf_fnhash(x) == ngf_fnhash(y), "a9t4y and bh2md in record 5 have the same hash");
+	CHECK(!ngf_fn_same(x, y), "two names with the same hash are not the same name");
+	CHECK(ngf_fn_same(x, z), "the same name is the same name");
+	CHECK(ngf_key_pack(x, pk) == NGF_KEY_LEN(5), "a packed key is 10 + 2 * length bytes");
+	CHECK(ngf_fn_key_eq(x, pk), "a name equals its own packed key");
+	CHECK(!ngf_fn_key_eq(y, pk), "a name with the same hash does not equal the packed key");
+	z->file_name_type = FILE_NAME_DOS;
+	CHECK(!ngf_fn_key_eq(z, pk) && !ngf_fn_same(x, z), "another namespace is another name");
+	z->file_name_type = FILE_NAME_WIN32;
+	z->parent_directory = cpu_to_le64(5 | (6ULL << 48));
+	CHECK(!ngf_fn_key_eq(z, pk) && !ngf_fn_same(x, z), "another parent sequence number is another name");
+	build_name(b3, "a9t4", FILE_NAME_WIN32);
+	CHECK(!ngf_fn_key_eq(z, pk) && !ngf_fn_same(x, z), "a prefix is another name");
+	build_name(b3, "a9t4Y", FILE_NAME_WIN32);
+	CHECK(!ngf_fn_key_eq(z, pk), "case differs: another key");
+	CHECK(NGF_KEY_MAX == 520, "the longest key fits NGF_KEY_MAX");
+}
+
+/* Entries' keys compared by name, code unit by code unit (the test's stand-in for the $I30 collation). */
+static int cmp_names(void *ctx, const struct index_entry *a, const struct index_entry *b)
+{
+	const struct file_name_attr *x = &a->key.file_name, *y = &b->key.file_name;
+	u32 i, n = x->file_name_length < y->file_name_length ? x->file_name_length : y->file_name_length;
+	(void)ctx;
+	for (i = 0; i < n; i++)
+		if (le16_to_cpu(x->file_name[i]) != le16_to_cpu(y->file_name[i]))
+			return le16_to_cpu(x->file_name[i]) < le16_to_cpu(y->file_name[i]) ? -1 : 1;
+	return x->file_name_length < y->file_name_length ? -1 : x->file_name_length > y->file_name_length;
+}
+
+/* As cmp_names, but a key equal to the name @ctx (ASCII) does not collate (the core's collation returning -EINVAL). */
+static int cmp_bad_on(void *ctx, const struct index_entry *a, const struct index_entry *b)
+{
+	const char *bad = ctx;
+	const struct file_name_attr *x = &a->key.file_name;
+	u32 i;
+	if (x->file_name_length == strlen(bad)) {
+		for (i = 0; i < x->file_name_length && le16_to_cpu(x->file_name[i]) == (u8)bad[i]; i++)
+			;
+		if (i == x->file_name_length)
+			return NGF_KCMP_BAD;
+	}
+	return cmp_names(NULL, a, b);
+}
+
+/* An index entry holding the key @name (alone, in @buf). */
+static struct index_entry *build_key(u8 *buf, const char *name)
+{
+	struct index_entry *ie = (struct index_entry *)buf;
+	u32 kl = sizeof(struct file_name_attr) + 2 * strlen(name);
+	memset(buf, 0, 16);
+	build_name((u8 *)&ie->key.file_name, name, FILE_NAME_WIN32);
+	ie->key_length = cpu_to_le16(kl);
+	ie->length = cpu_to_le16((16 + kl + 7) & ~7u);
+	return ie;
+}
+
+/* A leaf block holding the keys @names (sorted), then the end entry. */
+static struct index_header *build_leaf(const char *const *names, int n)
+{
+	struct index_block *ib = (struct index_block *)blk;
+	struct index_header *ih = &ib->index;
+	u32 o = sizeof(struct index_header);
+	int i;
+	memset(blk, 0, sizeof(blk));
+	ib->magic = magic_INDX;
+	ih->entries_offset = cpu_to_le32(o);
+	for (i = 0; i < n; i++) {
+		struct index_entry *ie = build_key((u8 *)ih + o, names[i]);
+		o += le16_to_cpu(ie->length);
+	}
+	((struct index_entry *)((u8 *)ih + o))->length = cpu_to_le16(sizeof(struct index_entry_header));
+	((struct index_entry *)((u8 *)ih + o))->flags = INDEX_ENTRY_END;
+	o += sizeof(struct index_entry_header);
+	ih->index_length = cpu_to_le32(o);
+	ih->allocated_size = cpu_to_le32(IBS - offsetof(struct index_block, index));
+	return ih;
+}
+
+/*
+ * A block two node entries name: a leaf whose keys lie wholly in one entry's range and wholly outside the other's decides which
+ * entry is stale; anything else is not decided.  (The shape of a split or a merge half done: a block freed and used again.)
+ */
+static void test_two_parents(void)
+{
+	static const char *const keys[] = { "NT3REN-549931", "NT3REN-6", "NUOLPL~1.I7Q" };
+	u8 l1[600], h1[600], l2[600], h2[600];
+	struct index_entry *lo1 = build_key(l1, "NT3REN-546263"), *hi1 = build_key(h1, "NVE-AR~1");
+	struct index_entry *lo2 = build_key(l2, "XZGIU_~1.I0Y"), *hi2 = build_key(h2, "X~~UBS~1");
+	struct index_header *ih = build_leaf(keys, 3);
+	int in, out;
+
+	in = ngf_leaf_side(ih, IBS, lo1, hi1, cmp_names, NULL);
+	out = ngf_leaf_side(ih, IBS, lo2, hi2, cmp_names, NULL);
+	CHECK(in == 1, "every key inside the true parent's range");
+	CHECK(out == -1, "every key outside the stale parent's range");
+	CHECK(ngf_two_parent_stale(in, out) == 2, "the second parent is the stale one");
+	CHECK(ngf_two_parent_stale(out, in) == 1, "the first parent is the stale one");
+	CHECK(ngf_leaf_side(ih, IBS, NULL, hi1, cmp_names, NULL) == 1, "open lower bound");
+	CHECK(ngf_leaf_side(ih, IBS, lo2, NULL, cmp_names, NULL) == -1, "open upper bound, keys below it");
+	/* A key on the bound is not inside (the separator itself is in the parent). */
+	CHECK(ngf_leaf_side(ih, IBS, build_key(l2, "NT3REN-549931"), hi1, cmp_names, NULL) == 0, "a key equal to the lower bound: mixed");
+	/* Keys on both sides of a bound: not decided. */
+	CHECK(ngf_leaf_side(ih, IBS, lo1, build_key(h2, "NT3REN-7"), cmp_names, NULL) == 0, "keys on both sides: mixed");
+	CHECK(ngf_two_parent_stale(1, 0) == 0 && ngf_two_parent_stale(0, -1) == 0 && ngf_two_parent_stale(1, 1) == 0 &&
+	      ngf_two_parent_stale(-1, -1) == 0, "both inside, both outside, or mixed: not decided");
+	/* A node, an empty leaf, a header out of its block: 0. */
+	ih->flags |= INDEX_NODE;
+	CHECK(ngf_leaf_side(ih, IBS, lo1, hi1, cmp_names, NULL) == 0, "a node is not decided");
+	ih = build_leaf(keys, 0);
+	CHECK(ngf_leaf_side(ih, IBS, lo1, hi1, cmp_names, NULL) == 0, "an empty leaf is not decided");
+	ih = build_leaf(keys, 3);
+	ih->index_length = cpu_to_le32(0xFFFFFFF0u);
+	CHECK(ngf_leaf_side(ih, IBS, lo1, hi1, cmp_names, NULL) == 0, "a header past its block is not decided");
+	ih = build_leaf(keys, 3);
+	((struct index_entry *)((u8 *)ih + sizeof(struct index_header)))->length = cpu_to_le16(0xFFF8);
+	CHECK(ngf_leaf_side(ih, IBS, lo1, hi1, cmp_names, NULL) == 0, "an entry past its block is not decided");
+	/* A key the collation cannot place (NGF_KCMP_BAD from either bound): not decided, whatever the other keys say. */
+	ih = build_leaf(keys, 3);
+	CHECK(ngf_leaf_side(ih, IBS, lo1, hi1, cmp_bad_on, (void *)"NT3REN-6") == 0, "a key that does not collate: not decided");
+	CHECK(ngf_leaf_side(ih, IBS, lo2, hi2, cmp_bad_on, (void *)"NT3REN-6") == 0, "the same against the other range: not decided");
+	CHECK(ngf_leaf_side(ih, IBS, lo1, hi1, cmp_bad_on, (void *)"NOT-IN-LEAF") == 1, "the bad key absent: decided as before");
+}
+
 int main(void)
 {
 	test_records();
 	test_index();
 	test_grow_and_vcns();
+	test_keys();
+	test_two_parents();
 	printf("ngfsck_acc_test: %d cases, %d failed\n", cases, fails);
 	return fails != 0;
 }

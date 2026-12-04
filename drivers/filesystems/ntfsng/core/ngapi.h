@@ -77,7 +77,12 @@ typedef int (*ngc_stream_t)(void *ctx, const unsigned short *name, unsigned int 
 		unsigned long long size, unsigned long long alloc);
 
 int ngc_init(void);
-/* Mounts; with want_rw the volume goes read-write unless policy refuses (*why_ro says why). */
+/*
+ * Mounts; with want_rw the volume goes read-write unless policy refuses (*why_ro says why).  want_rw NGC_MOUNT_REPAIR: as
+ * read-write, and a volume whose only damage is stale directory entries is repaired even when it is not marked dirty (a
+ * repair the user asked for: chkdsk /F).
+ */
+#define NGC_MOUNT_REPAIR 2
 int ngc_mount(void *osdev, unsigned long long size, unsigned int sector_size, int want_rw,
 		ngc_vol **out, const char **why_ro);
 /* Unmounts; with discard nothing of the mounted state is written (the disk was rewritten behind it). */
@@ -352,6 +357,9 @@ void ngc_write_stats(unsigned long *writes, unsigned long long *bytes, unsigned 
 #define NGC_CHK_DIRTY_CLEARED 0x40	/* VOLUME_IS_DIRTY was cleared */
 #define NGC_CHK_NOW_READONLY 0x80	/* damage found with NGC_CHECK_FIX: the volume was made read-only */
 #define NGC_CHK_REFUSED 0x100		/* a repair was asked for and not done (damage, read-only, or cluster map not checked) */
+#define NGC_CHK_STALE_ONLY 0x200	/* the only damage found is stale names (ngfsck.h) */
+#define NGC_CHK_STALE_REMOVED 0x400	/* stale names were removed (by this check, or at the mount) */
+#define NGC_CHK_CHANGED 0x800		/* a repair wrote changes (by this check, or at the mount), whatever else it could not repair */
 struct ngc_check {
 	unsigned long long records, inuse, dirs, ientries, clusters, leaked_clusters, fixed_clusters;
 	unsigned int fatal, leaks, leaked_records, fixed_records, dirs_skipped, clusters_skipped, ms, repair_errors;
@@ -362,6 +370,12 @@ struct ngc_check {
 	unsigned long long total_clusters, free_clusters;
 	unsigned long long ext_records, reparse, sys_clusters, log_clusters, index_clusters;
 	char why[128];
+	unsigned int stale;		/* stale names and orphan records found (counted in fatal) */
+	unsigned int stale_removed;	/* stale names removed by this check and at the mount of the volume */
+	unsigned int reconnected;	/* orphan records entered again in their directories, the same */
+	unsigned int replaced_iblocks;	/* lost index blocks written again as empty leaf blocks, the same */
+	unsigned int rehomed;		/* orphans whose own directory is not in use, moved into a found directory, the same */
+	unsigned int dups_removed;	/* copies of a name that a lookup does not reach (duplicate names) removed, the same */
 };
 int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out);
 

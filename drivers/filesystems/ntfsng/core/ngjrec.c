@@ -599,6 +599,62 @@ int ngj_clear_foreign_dirty(void *osdev, u64 size, unsigned int devsec)
 }
 
 /*
+ * A volume without a journal of ours whose $Volume copies differ only by VOLUME_IS_DIRTY and the update sequence number: what a
+ * crash between the two writes of ngj_clear_foreign_dirty leaves (the primary cleared and flushed, the mirror not).  The core's
+ * $MFTMirr check would keep such a volume read-only for good: nothing of ours repairs a mirror mismatch.  When the primary
+ * checks out and both copies are the same record apart from that flag and the update sequence, the primary is the one to keep:
+ * with @write it is written over the mirror (and flushed), otherwise it is shown in the mirror's place through the read-only
+ * overlay (the caller's check pass then sees a consistent pair and goes on to the write pass).  Any other difference is left to
+ * the core (read-only, as before).  1 when the pair was made (or shown) consistent, 0 when there was nothing to do or it is
+ * not this case, -errno on a failed read or write.
+ */
+int ngj_foreign_pair(struct ngj_vol *jv, int write)
+{
+	u32 rs = jv->recsz;
+	u64 po = jv->mft_lcn * jv->cluster + 3 * rs, mo = jv->mirr_lcn * jv->cluster + 3 * rs;
+	u8 *rp = kmalloc(rs, GFP_KERNEL), *rm = kmalloc(rs, GFP_KERNEL), *a = kmalloc(rs, GFP_KERNEL), *b = kmalloc(rs, GFP_KERNEL);
+	u8 *va, *vb;
+	int err = -ENOMEM;
+	u16 uo, uc;
+	if (!rp || !rm || !a || !b)
+		goto out;
+	err = -EIO;
+	if (dread(jv, po, rp, rs) || dread(jv, mo, rm, rs))
+		goto out;
+	err = 0;
+	if (!memcmp(rp, rm, rs))
+		goto out;
+	memcpy(a, rp, rs);
+	memcpy(b, rm, rs);
+	if (unfix(a, rs) || unfix(b, rs))
+		goto out;		/* a torn copy: not this case */
+	uo = g16(a + 4);
+	uc = g16(a + 6);
+	if (uo != g16(b + 4) || uc != g16(b + 6))
+		goto out;
+	memset(a + uo, 0, 2u * uc);	/* the update sequence arrays differ by construction */
+	memset(b + uo, 0, 2u * uc);
+	va = find_attr(a, rs, AT_VOLINFO_T);
+	vb = find_attr(b, rs, AT_VOLINFO_T);
+	if (!va || !vb || va - a != vb - b || va[8] || g32(va + 0x10) < 12 || g16(va + 0x14) + 12u > g32(va + 4))
+		goto out;
+	va[g16(va + 0x14) + 10] &= ~VOL_DIRTY;
+	vb[g16(vb + 0x14) + 10] &= ~VOL_DIRTY;
+	if (memcmp(a, b, rs))
+		goto out;		/* another difference: left to the core */
+	if (write)
+		err = dwrite(jv, mo, rp, rs) || ngos_dev_flush(jv->osdev) ? -EIO : 1;
+	else
+		err = show_bytes(jv, mo, rp, rs) ? -EIO : 1;
+out:
+	kfree(rp);
+	kfree(rm);
+	kfree(a);
+	kfree(b);
+	return err;
+}
+
+/*
  * Returns NGJ_NONE (no journal of ours: the caller's usual dirty-volume policy applies), NGJ_UNREAD
  * (the log or $Volume could not be read, or no memory: whether a journal is pending is unknown),
  * NGJ_CLEAN (consistent after an optional replay; dirty flag cleared when @write) or

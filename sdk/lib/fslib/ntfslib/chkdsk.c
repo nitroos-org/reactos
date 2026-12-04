@@ -230,11 +230,17 @@ NtfsChkdsk(
 
     NtQuerySystemTime(&Start);
 
-    /* chkdsk -f on a volume that is mounted read-only but not damaged: mount it again, which replays the journal. */
+    /*
+     * chkdsk -f on a volume that is mounted read-only but not damaged: mount it again, which replays the journal.  One that
+     * is read-only because its only damage is stale names (directory entries naming file records not in use): ask the
+     * driver to remove them at the next mount, and mount it again.
+     */
     if (FixErrors)
     {
         Status = NckCheck(Volume, NG_CHECK_QUERY, &R);
-        if (NT_SUCCESS(Status) && (R.Flags & NG_CHK_READONLY) && !(R.Flags & NG_CHK_DAMAGED))
+        if (NT_SUCCESS(Status) && (R.Flags & NG_CHK_READONLY) &&
+            (!(R.Flags & NG_CHK_DAMAGED) ||
+             (NT_SUCCESS(NckCheck(Volume, NG_CHECK_REPAIR_MOUNT, &R)) && (R.Flags & NG_CHK_STALE_ONLY))))
         {
             NckRemount(DriveRoot, &Volume);
             if (!Volume)
@@ -299,6 +305,20 @@ NtfsChkdsk(
     {
         NCK_OUT("\nErrors found: %lu. First: %s.\n", R.Fatal, R.Why);
     }
+    if (R.StaleRemoved || R.Reconnected || R.ReplacedIndexBlocks || R.MovedToFound || R.DuplicatesRemoved)
+        NCK_OUT("\n");
+    if (R.DuplicatesRemoved)
+        NCK_OUT("%lu index entries that repeated a name out of order were removed.\n", R.DuplicatesRemoved);
+    if (R.ReplacedIndexBlocks)
+        NCK_OUT("%lu index blocks that were lost were written again empty.\n", R.ReplacedIndexBlocks);
+    if (R.StaleRemoved)
+        NCK_OUT("%lu index entries that named no file record of that name were removed.\n", R.StaleRemoved);
+    if (R.Reconnected)
+        NCK_OUT("%lu file records that no index entry named were entered again in their directories.\n", R.Reconnected);
+    if (R.MovedToFound)
+        NCK_OUT("%lu file records that could not go back under their own name were moved into a new folder \\found.NNN\n"
+                "in the root (only SYSTEM and Administrators have access to it; a name already there gets a number added).\n",
+                R.MovedToFound);
     if (R.LeakedRecords)
     {
         NCK_OUT("\nFree space marked as allocated in the master file table (MFT) bitmap.\n");
@@ -316,7 +336,22 @@ NtfsChkdsk(
     Fixed = (R.Flags & NG_CHK_REPAIRED) ? TRUE : FALSE;
     Refused = (FixErrors && (R.Fatal || (R.Flags & NG_CHK_REFUSED))) ? TRUE : FALSE;
 
-    if (Problems == 0)
+    if (Problems == 0 && FixErrors &&
+        (R.StaleRemoved || R.Reconnected || R.ReplacedIndexBlocks || R.MovedToFound || R.DuplicatesRemoved ||
+         (R.Flags & NG_CHK_CHANGED)))
+    {
+        NCK_OUT("Windows has made corrections to the file system.\nNo further action is required.\n");
+        *ExitStatus = (ULONG)NTFSCHK_STATUS_CORRECTED;
+        Success = TRUE;
+    }
+    else if (Problems == 0 && (R.Flags & NG_CHK_READONLY) && R.Why[0])
+    {
+        /* Nothing the check sees, but the driver keeps the volume read-only for a reason of its own. */
+        NCK_OUT("Windows has scanned the file system and found no problems.\n"
+                "The volume is read-only: %s.\n", R.Why);
+        *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
+    }
+    else if (Problems == 0)
     {
         NCK_OUT("Windows has scanned the file system and found no problems.\nNo further action is required.\n");
         Success = TRUE;
@@ -326,10 +361,49 @@ NtfsChkdsk(
         NCK_OUT("Windows found problems with the file system.\nRun CHKDSK with the /F (fix) option to correct these.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
+    else if ((R.Fatal || Refused) && (R.Flags & (NG_CHK_CHANGED | NG_CHK_STALE_REMOVED)))
+    {
+        /* A repair wrote (this check, or when the volume was mounted) and something is left that it could not repair. */
+        NCK_OUT("Windows made corrections to the file system, but found problems that CHKDSK cannot repair.\n"
+                "The volume is read-only.\n");
+        if (R.Why[0])
+            NCK_OUT("What blocks the repair: %s.\n", R.Why);
+        *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
+    }
     else if (R.Fatal || Refused)
     {
         NCK_OUT("Windows found problems with the file system that CHKDSK cannot repair.\n"
                 "Nothing was changed, and the volume is read-only.\n");
+        if (R.Fatal && R.Why[0])
+            NCK_OUT("What blocks the repair: %s.\n", R.Why);
+        /* Read-only for a reason the check does not report as an error of its own ($MFTMirr, $LogFile): say which. */
+        if (!R.Fatal && R.Why[0] && (R.Flags & NG_CHK_READONLY))
+            NCK_OUT("Reason: %s.\n", R.Why);
+        /*
+         * Only names that do not match their records, and the repair did not complete.  Not "every file can be read": a
+         * directory whose index or list is damaged may not list all its files.  Another run helps only when this one stopped
+         * at a limit, not when a repair failed or was refused (then the same blocker stays).
+         */
+        if (R.Fatal && (R.Flags & NG_CHK_STALE_ONLY))
+        {
+            NCK_OUT("The damage found is in directory names and the records they point to; the file data was not changed.\n"
+                    "Until it is repaired some files may not be found under all of their names.\n");
+            if (R.RepairErrors)
+                NCK_OUT("A repair failed: running CHKDSK /F again will not change this while the blocker above remains.\n");
+            else
+                NCK_OUT("One repair handles at most 65536 names: run CHKDSK /F again.  If it names the same blocker again,\n"
+                        "running it more often will not change it.\n");
+        }
+        *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
+    }
+    else if (!(R.Flags & (NG_CHK_REPAIRED | NG_CHK_STALE_REMOVED)))
+    {
+        /*
+         * Problems that are not damage yet were found and none of them could be corrected (a name repeated where the repair
+         * could not take it out).  Deleting such a file can leave the other copy naming a free record: not called harmless.
+         */
+        NCK_OUT("Windows found problems with the file system that CHKDSK did not correct.\n"
+                "The volume stays writable for now; a file listed twice should not be deleted until they are corrected.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
     else

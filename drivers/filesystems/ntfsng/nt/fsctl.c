@@ -382,7 +382,18 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     NoFlush = !NG_FORCE_READ_ONLY && !Removable && !NgFlushUsable(Target);
     NgDevSetFua(Target, !NoFlush && !Removable && NgFuaUsable(Target));
     NgDevSetSize(Target, Size);
-    Err = ngc_mount(Target, Size, SectorSize, !NG_FORCE_READ_ONLY && !Removable && !NoFlush, &Vcb->Core, &WhyRo);
+    {
+        int WantRw = !NG_FORCE_READ_ONLY && !Removable && !NoFlush;
+        /* chkdsk /F asked for a repair of this device's volume (NgCheckVolume): this mount may remove stale names. */
+        ExAcquireFastMutex(&NgGlobal.VcbListLock);
+        if (WantRw && NgGlobal.RepairMountDevice == Target)
+        {
+            WantRw = NGC_MOUNT_REPAIR;
+            NgGlobal.RepairMountDevice = NULL;
+        }
+        ExReleaseFastMutex(&NgGlobal.VcbListLock);
+        Err = ngc_mount(Target, Size, SectorSize, WantRw, &Vcb->Core, &WhyRo);
+    }
     if (!Err && Removable && !NG_FORCE_READ_ONLY)
         WhyRo = "removable media";
     if (!Err && NoFlush)
@@ -1571,7 +1582,8 @@ static NTSTATUS NgCheckVolume(PNG_VCB Vcb, PNG_FCB Fcb, PFILE_OBJECT FileObject,
         return STATUS_BUFFER_TOO_SMALL;
     Version = In->Version;
     Flags = In->Flags;
-    if (Version != NG_CHECK_VERSION || (Flags & ~(NG_CHECK_FIX | NG_CHECK_QUERY)))
+    if (Version != NG_CHECK_VERSION || (Flags & ~(NG_CHECK_FIX | NG_CHECK_QUERY | NG_CHECK_REPAIR_MOUNT)) ||
+        ((Flags & NG_CHECK_REPAIR_MOUNT) && (Flags & (NG_CHECK_FIX | NG_CHECK_QUERY))))
         return STATUS_INVALID_PARAMETER;
     C = ExAllocatePoolWithTag(PagedPool, sizeof(*C), TAG_NTFSNG);
     if (!C)
@@ -1583,7 +1595,16 @@ static NTSTATUS NgCheckVolume(PNG_VCB Vcb, PNG_FCB Fcb, PFILE_OBJECT FileObject,
         ExFreePoolWithTag(C, TAG_NTFSNG);
         return STATUS_VOLUME_DISMOUNTED;
     }
-    Err = ngc_check(Vcb->Core, Flags, C);
+    /* NG_CHECK_REPAIR_MOUNT runs the plain check: the repair itself is the next mount's (ngc_mount, NGC_MOUNT_REPAIR). */
+    Err = ngc_check(Vcb->Core, Flags & ~NG_CHECK_REPAIR_MOUNT, C);
+    if (!Err && (Flags & NG_CHECK_REPAIR_MOUNT) && (C->flags & NGC_CHK_READONLY) && (C->flags & NGC_CHK_STALE_ONLY))
+    {
+        ExAcquireFastMutex(&NgGlobal.VcbListLock);
+        NgGlobal.RepairMountDevice = Vcb->StorageDevice;
+        ExReleaseFastMutex(&NgGlobal.VcbListLock);
+        DPRINT1("ntfsng: volume %08lx: the next mount removes %u stale directory entries (repair asked for)\n",
+                Vcb->Vpb->SerialNumber, C->stale);
+    }
     ngc_volinfo(Vcb->Core, &Vcb->Info);
     if (!Err && (C->flags & NGC_CHK_NOW_READONLY))
     {
@@ -1627,6 +1648,12 @@ static NTSTATUS NgCheckVolume(PNG_VCB Vcb, PNG_FCB Fcb, PFILE_OBJECT FileObject,
         Out->IndexClusters = C->index_clusters;
         RtlCopyMemory(Out->Why, C->why, sizeof(Out->Why));
         Out->Why[sizeof(Out->Why) - 1] = 0;
+        Out->StaleEntries = C->stale;
+        Out->StaleRemoved = C->stale_removed;
+        Out->Reconnected = C->reconnected;
+        Out->ReplacedIndexBlocks = C->replaced_iblocks;
+        Out->MovedToFound = C->rehomed;
+        Out->DuplicatesRemoved = C->dups_removed;
         Irp->IoStatus.Information = sizeof(*Out);
         if (C->flags & NGC_CHK_NOW_READONLY)
             NgReportDamage(Vcb, C->why, TRUE);
