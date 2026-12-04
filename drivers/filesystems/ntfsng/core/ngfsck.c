@@ -169,7 +169,7 @@ struct ngf {
 	bool trim_cur;
 	s64 trim_bn;
 	u32 trim_ofs;
-	struct ngf_trim { u64 dir; u64 bn; u32 ofs; u32 pad; s64 cvcn; } *trims;
+	struct ngf_trim { u64 dir; u64 bn; u32 ofs; u32 pad; s64 cvcn, svcn; } *trims;	/* svcn: the new node (sibling) */
 	unsigned int ntrims;
 	bool trims_lost;
 	s64 cur_node;		/* where the entries ngf_entries walks are: -1 the index root, else the block number */
@@ -1374,6 +1374,7 @@ out:
 			f->trims[f->ntrims].bn = (u64)node;
 			f->trims[f->ntrims].ofs = mofs;
 			f->trims[f->ntrims].pad = 0;
+			f->trims[f->ntrims].svcn = sib_vcn;
 			f->trims[f->ntrims++].cvcn = mvcn;
 		}
 	}
@@ -2792,7 +2793,7 @@ static void ngf_trim_node(struct ngf *f, struct ngf_trim *t)
 	struct index_block *ib;
 	struct index_header *ih;
 	struct index_entry *ie, *e;
-	u8 *buf = NULL;
+	u8 *buf = NULL, *xbuf = NULL;
 	u32 ibs, ofs, end, len, elen;
 	int done = 0;
 	if (IS_ERR(vi)) {
@@ -2820,6 +2821,43 @@ static void ngf_trim_node(struct ngf *f, struct ngf_trim *t)
 	ie = ngf_ie_at(ih, t->ofs, end, &len);
 	if (ofs != t->ofs || !ie || (ie->flags & INDEX_ENTRY_END) || ngf_ie_vcn(ie, len) != t->cvcn)
 		goto out;
+	/*
+	 * The entries after it still equal the new node's one by one (key bytes, record reference, subtree), and the old node's
+	 * end entry has the subtree of the new node's entry at that place: read again now, as the check saw it
+	 * (ngf_ow_half_split), so that the trim removes only copies.
+	 */
+	{
+		s64 spos;
+		u32 xo, xend, al, bl;
+		struct index_header *xh;
+		struct index_entry *a, *b;
+		bool same = false;
+		xbuf = kvmalloc(ibs, GFP_KERNEL);
+		if (!xbuf || !ngf_vcn_pos(t->svcn, ni->itype.index.vcn_size_bits, ibs, i_size_read(ia), &spos) ||
+		    ntfs_inode_attr_pread(ia, spos, ibs, xbuf) != ibs || !ntfs_is_indx_record(((struct index_block *)xbuf)->magic) ||
+		    post_read_mst_fixup((struct ntfs_record *)xbuf, ibs) || !ngf_ib_ok((struct index_block *)xbuf, ibs))
+			goto out;
+		xh = &((struct index_block *)xbuf)->index;
+		xo = le32_to_cpu(xh->entries_offset);
+		xend = le32_to_cpu(xh->index_length);
+		for (ofs = t->ofs + len; ; ofs += al, xo += bl) {
+			a = ngf_ie_at(ih, ofs, end, &al);
+			b = ngf_ie_at(xh, xo, xend, &bl);
+			if (!a || !b || !(a->flags & INDEX_ENTRY_NODE) || !(b->flags & INDEX_ENTRY_NODE) ||
+			    ngf_ie_vcn(a, al) != ngf_ie_vcn(b, bl))
+				break;
+			if (a->flags & INDEX_ENTRY_END) {
+				same = true;
+				break;
+			}
+			if ((b->flags & INDEX_ENTRY_END) || a->key_length != b->key_length ||
+			    a->data.dir.indexed_file != b->data.dir.indexed_file ||
+			    memcmp(&a->key, &b->key, le16_to_cpu(a->key_length)))
+				break;
+		}
+		if (!same)
+			goto out;
+	}
 	/* The end entry after it. */
 	for (ofs = t->ofs; ; ofs += elen) {
 		if (!(e = ngf_ie_at(ih, ofs, end, &elen)))
@@ -2840,6 +2878,7 @@ out:
 	mutex_unlock(&ni->mrec_lock);
 	iput(vi);
 	kvfree(buf);
+	kvfree(xbuf);
 	if (done > 0) {
 		r->trimmed_nodes++;
 		printk(KERN_WARNING "CHECK (repair): directory %llu: node block %llu trimmed as its split would have (a node split cut short)\n",
