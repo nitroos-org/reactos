@@ -37,8 +37,16 @@ static bool ntfs_check_restart_page_header(struct inode *vi,
 	 */
 	logfile_system_page_size = le32_to_cpu(rp->system_page_size);
 	logfile_log_page_size = le32_to_cpu(rp->log_page_size);
+	/*
+	 * Nor larger than 64 KiB: the whole restart page is copied into a
+	 * buffer of the system page size, and a page modified by chkdsk
+	 * without an update sequence array skips the check below that
+	 * otherwise limits the size through usa_count.
+	 */
 	if (logfile_system_page_size < NTFS_BLOCK_SIZE ||
 			logfile_log_page_size < NTFS_BLOCK_SIZE ||
+			logfile_system_page_size > 0x10000 ||
+			logfile_log_page_size > 0x10000 ||
 			logfile_system_page_size &
 			(logfile_system_page_size - 1) ||
 			!is_power_of_2(logfile_log_page_size)) {
