@@ -351,6 +351,47 @@ static inline const struct file_name_attr *ngf_dent_key(struct ngf *f, const str
 	return (const struct file_name_attr *)(f->dkey + d->key);
 }
 
+/* Swaps two elements of @size bytes. */
+static void ngf_swap(u8 *a, u8 *b, size_t size)
+{
+	while (size--) {
+		u8 t = *a;
+		*a++ = *b;
+		*b++ = t;
+	}
+}
+
+/*
+ * Heapsort: the check sorts one entry per name of a directory (hundreds of thousands), at every mount; the shim's sort() is an
+ * insertion sort, quadratic, meant for the core's short arrays.  O(n log n), in place, no allocation.
+ */
+static void ngf_sort(void *base, size_t num, size_t size, int (*cmp)(const void *, const void *))
+{
+	u8 *b = base;
+	size_t start, end, root, child;
+	if (num < 2)
+		return;
+	for (start = num / 2; start-- > 0;) {
+		for (root = start; (child = 2 * root + 1) < num; root = child) {
+			if (child + 1 < num && cmp(b + child * size, b + (child + 1) * size) < 0)
+				child++;
+			if (cmp(b + root * size, b + child * size) >= 0)
+				break;
+			ngf_swap(b + root * size, b + child * size, size);
+		}
+	}
+	for (end = num - 1; end > 0; end--) {
+		ngf_swap(b, b + end * size, size);
+		for (root = 0; (child = 2 * root + 1) < end; root = child) {
+			if (child + 1 < end && cmp(b + child * size, b + (child + 1) * size) < 0)
+				child++;
+			if (cmp(b + root * size, b + child * size) >= 0)
+				break;
+			ngf_swap(b + root * size, b + child * size, size);
+		}
+	}
+}
+
 static int ngf_dent_cmp(const void *a, const void *b)
 {
 	const struct ngf_dent *x = a, *y = b;
@@ -369,7 +410,7 @@ static void ngf_dent_done(struct ngf *f, u64 dir)
 {
 	unsigned int i, j;
 	if (!f->dent_lost && f->ndent > 1) {
-		sort(f->dent, f->ndent, sizeof(*f->dent), ngf_dent_cmp, NULL);
+		ngf_sort(f->dent, f->ndent, sizeof(*f->dent), ngf_dent_cmp);
 		for (i = 1; i < f->ndent; i++) {
 			bool same = false;
 			for (j = i; j-- > 0 && !ngf_dent_cmp(&f->dent[j], &f->dent[i]) && !same;)
