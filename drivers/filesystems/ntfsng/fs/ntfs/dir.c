@@ -90,6 +90,7 @@ u64 ntfs_lookup_inode_by_name(struct ntfs_inode *dir_ni, const __le16 *uname,
 	struct folio *folio;
 	u8 *kaddr = NULL;
 	struct ntfs_name *name = NULL;
+	int depth = 1;
 
 	/* Get hold of the mft record for the directory. */
 	m = map_mft_record(dir_ni);
@@ -517,7 +518,17 @@ found_it2:
 				dir_ni->mft_no);
 			goto unm_err_out;
 		}
-		/* Child node present, descend into it. */
+		/*
+		 * Child node present, descend into it.  No index is deeper
+		 * than the index code itself walks; a block whose child is
+		 * itself or an ancestor would otherwise be descended forever.
+		 */
+		if (++depth >= MAX_PARENT_VCN) {
+			ntfs_error(sb,
+				"Index of directory inode 0x%llx is over %d levels deep (a block is its own descendant).",
+				dir_ni->mft_no, MAX_PARENT_VCN);
+			goto unm_err_out;
+		}
 		old_vcn = vcn;
 		vcn = le64_to_cpup((__le64 *)((u8 *)ie +
 				le16_to_cpu(ie->length) - 8));
