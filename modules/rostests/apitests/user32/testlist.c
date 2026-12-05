@@ -219,6 +219,7 @@ extern void func_SwitchToThisWindow(void);
 extern void func_SysCommandHidden(void);
 extern void func_SystemParametersInfo(void);
 extern void func_SystemMenu(void);
+extern void func_TimerPublishRace(void);
 extern void func_TrackMouseEvent(void);
 extern void func_TrackPopupMenuEx(void);
 extern void func_UnicodeToAnsiMessage(void);
@@ -473,6 +474,7 @@ const struct test winetest_testlist[] =
     { "SysCommandHidden", func_SysCommandHidden },
     { "SystemMenu", func_SystemMenu },
     { "SystemParametersInfo", func_SystemParametersInfo },
+    { "TimerPublishRace", func_TimerPublishRace },
     { "TrackMouseEvent", func_TrackMouseEvent },
     { "TrackPopupMenuEx", func_TrackPopupMenuEx },
     { "UnicodeToAnsiMessage", func_UnicodeToAnsiMessage },
