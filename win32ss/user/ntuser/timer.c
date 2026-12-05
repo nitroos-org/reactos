@@ -62,7 +62,9 @@ CreateTimer(VOID)
   if (Ret)
   {
      UserHMSetHandle(Ret, Handle);
-     InsertTailList(&TimersListHead, &Ret->ptmrList);
+     /* Not in TimersListHead yet: the raw input thread walks that list without the user lock
+        (ProcessTimers), so the caller links the timer only once it is complete, under TimerLock */
+     InitializeListHead(&Ret->ptmrList);
   }
 
   return Ret;
@@ -293,11 +295,20 @@ IntSetTimer( PWND Window,
      pTmr->pfn     = TimerFunc;
      pTmr->nID     = IDEvent;
      pTmr->flags   = Type|TMRF_INIT;
+
+     /* Publish the timer only now. Linked before its fields were set, a timer that the raw input
+        thread saw in two passes (the creating thread preempted in between) had cmsCountdown < 0
+        and pti == NULL, and ProcessTimers read pti->TIF_flags through the NULL pointer. */
+     TimerEnterExclusive();
+     InsertTailList(&TimersListHead, &pTmr->ptmrList);
+     TimerLeave();
   }
   else
   {
+     TimerEnterExclusive();
      pTmr->cmsCountdown = Elapse;
      pTmr->cmsRate = Elapse;
+     TimerLeave();
   }
 
   ASSERT(MasterTimer != NULL);
