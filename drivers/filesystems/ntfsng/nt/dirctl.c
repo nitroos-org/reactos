@@ -186,6 +186,77 @@ static int NgSnapFill(void *Context, const struct ngc_dirent *D)
     return 0;
 }
 
+/* Does the (upcased) search expression name one entry: no wildcard, not "." or "..", a length a name can have? */
+static BOOLEAN NgPatternIsExact(PCUNICODE_STRING Pattern)
+{
+    USHORT i, N = Pattern->Length / sizeof(WCHAR);
+
+    if (!N || N > 255)
+        return FALSE;
+    for (i = 0; i < N; i++)
+    {
+        WCHAR c = Pattern->Buffer[i];
+        if (c == L'*' || c == L'?' || c == L'<' || c == L'>' || c == L'"')
+            return FALSE;
+    }
+    return !(N == 1 && Pattern->Buffer[0] == L'.') && !(N == 2 && Pattern->Buffer[0] == L'.' && Pattern->Buffer[1] == L'.');
+}
+
+/*
+ * The snapshot of a search for one name without wildcards (FindFirstFile of a path: `if exist`, `del name`, a stat of
+ * a program): the entry comes from a lookup in the index instead of a listing of the whole directory, whose cost grows
+ * with the directory (a directory of 100,000 names: 2.4 s per search, the whole index and the record of every file
+ * read again).  The lookup matches the name or the 8.3 name of a file without regard to case, as the matcher of the
+ * listing does with this expression; the entry is the file's long name in this directory (the one equal to the
+ * expression when it has several), its 8.3 name there and its state, as the listing gives them, so the matcher below
+ * keeps or drops it as it would have in the full listing.  Caller holds CoreLock (shared) and has the directory's node.
+ */
+static int NgSnapExact(PNG_VCB Vcb, PNG_FCB Fcb, PCUNICODE_STRING Pattern, NG_SNAP *Snap)
+{
+    struct ngc_dirent D;
+    ngc_node *Node;
+    unsigned short Real[256], Long[256];
+    unsigned int RealLen = 0, LongLen = 0;
+    unsigned long long Dir = Fcb->Stat.mft_ref;
+    int Err;
+
+    Err = ngc_lookup(Vcb->Core, Fcb->Node, Pattern->Buffer, Pattern->Length / sizeof(WCHAR), &Node, Real, &RealLen);
+    if (Err == -NGC_ENOENT)
+        return 0;
+    if (Err)
+        return Err;
+    RtlZeroMemory(&D, sizeof(D));
+    ngc_stat(Node, &D.st);
+    Err = ngc_long_name_in(Node, Dir, Real, RealLen, Long, &LongLen);
+    if (Err == -NGC_ENOENT)
+    {
+        /* No long name of it here: only a DOS name could have led to it, which the listing never shows alone. */
+        ngc_put(Node);
+        return 0;
+    }
+    if (!Err)
+        Err = ngc_short_name(Node, Dir, D.short_name, &D.short_len);
+    if (!Err && (D.st.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+    {
+        void *Data;
+        unsigned int Len;
+        if (!ngc_get_reparse(Node, &Data, &Len))
+        {
+            if (Len >= sizeof(ULONG))
+                D.reparse_tag = *(ULONG *)Data;
+            ngc_free(Data);
+        }
+    }
+    ngc_put(Node);
+    if (Err)
+        return Err;
+    D.name = Long;
+    D.len = LongLen;
+    D.index_ref = D.st.mft_ref;
+    NgSnapFill(Snap, &D);
+    return 0;
+}
+
 /*
  * NgMatchExpression: does Name match Expr (Expr already upcased, Name upcased per character)?
  * Semantics as documented for FsRtlIsNameInExpression: '*' any run, '?' one character,
@@ -537,7 +608,9 @@ static NTSTATUS NgQueryDirectory(PIRP Irp, PIO_STACK_LOCATION Stack, PNG_VCB Vcb
         NG_SHARED_HOLD Hold;
         NgAcquireCoreShared(Vcb, &Hold);
         Err = NgEnsureNode(Fcb);
-        if (!Err)
+        if (!Err && !Ccb->PatternIsStar && NgPatternIsExact(&Ccb->Pattern))
+            Err = NgSnapExact(Vcb, Fcb, &Ccb->Pattern, &Snap);
+        else if (!Err)
             Err = ngc_readdir_full(Vcb->Core, Fcb->Node, NgSnapFill, &Snap);
         NgReleaseCoreShared(Vcb, &Hold);
         if (Err || Snap.Failed || Snap.Dismounted)
