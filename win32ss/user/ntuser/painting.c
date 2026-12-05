@@ -1853,7 +1853,18 @@ IntFlashWindowEx(PWND pWnd, PFLASHWINFO pfwi)
 
    if ( pfwi->dwFlags == FLASHW_STOP || pfwi->dwFlags & FLASHW_CAPTION )
    {
+      USER_REFERENCE_ENTRY Ref;
+      BOOL Destroyed;
+
+      /* The send leaves the user lock while the window's thread runs (another thread's window, or a call
+         back into user mode): the window can be destroyed and freed meanwhile, with its property list. Keep
+         the object and stop here if it went: no property or timer may be set on a destroyed window. */
+      UserRefObjectCo(pWnd, &Ref);
       co_IntSendMessage(UserHMGetHandle(pWnd), WM_NCACTIVATE, Activate, 0);
+      Destroyed = !!(pWnd->state & WNDS_DESTROYED);
+      UserDerefObjectCo(pWnd);
+      if (Destroyed)
+         return Ret;
    }
 
    // FIXME: Check for a Stop Sign here.

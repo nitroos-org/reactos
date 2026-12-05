@@ -650,6 +650,25 @@ VOID ControlChannelFree(
 }
 
 
+/* The SubProcessTag of the calling thread's TEB, NULL without a TEB or when reading it faults.
+ * A function of its own on purpose: with the _SEH2 block inside FileOpenAddress, GCC (i386, -O2, PSEH3) dropped
+ * the test of TCPFindLocalAddress6's result there, and every bind to a specific IPv6 address failed */
+static DECLSPEC_NOINLINE PVOID AddrGetSubProcessTag(VOID)
+{
+    PVOID volatile Tag = NULL;
+
+    _SEH2_TRY {
+        PTEB Teb = PsGetCurrentThreadTeb();
+
+        if (Teb != NULL)
+            Tag = Teb->SubProcessTag;
+    } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+        Tag = NULL;
+    } _SEH2_END;
+
+    return Tag;
+}
+
 /*
  * FUNCTION: Open an address file object
  * ARGUMENTS:
@@ -711,15 +730,7 @@ NTSTATUS FileOpenAddress(
   AddrFile->RawPrivileged = TRUE;
   AddrFile->ProcessId = PsGetCurrentProcessId();
 
-  _SEH2_TRY {
-      PTEB Teb;
-
-      Teb = PsGetCurrentThreadTeb();
-      if (Teb != NULL)
-         AddrFile->SubProcessTag = Teb->SubProcessTag;
-  } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
-      AddrFile->SubProcessTag = 0;
-  } _SEH2_END;
+  AddrFile->SubProcessTag = AddrGetSubProcessTag();
 
   KeQuerySystemTime(&AddrFile->CreationTime);
 

@@ -50,6 +50,7 @@ list(APPEND SOURCE
     EnumDisplaySettings.c
     EnumDisplaySettingsThreads.c
     ExitWindowsEx.c
+    FlashWindowDestroyRace.c
     FrameChangedClient.c
     FrameMetrics.c
     FramelessCaptionDrag.c
@@ -188,8 +189,10 @@ list(APPEND SOURCE
     SuspendResumeNotification.c
     SwitchToThisWindow.c
     SysCommandHidden.c
+    SysTimerDispatch.c
     SystemMenu.c
     SystemParametersInfo.c
+    TimerLifetime.c
     TimerPublishRace.c
     TrackMouseEvent.c
     TrackPopupMenuEx.c

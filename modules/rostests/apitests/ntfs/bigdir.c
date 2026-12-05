@@ -109,3 +109,122 @@ START_TEST(NtfsBigDirectory)
     NtCleanup();
     trace("Removing the directory took %lu ms\n", GetTickCount() - Tick);
 }
+
+#define SEARCH_FILES 80000
+
+/* Searches for "Dir\Name" (no wildcard): TRUE and the entry when one is found; FALSE with the error otherwise. */
+static BOOLEAN SearchOne(PCWSTR Dir, PCWSTR Name, WIN32_FIND_DATAW *Find, PULONG Error)
+{
+    WCHAR Spec[MAX_PATH];
+    HANDLE Search;
+
+    _snwprintf(Spec, MAX_PATH - 1, L"%ls\\%ls", Dir, Name);
+    Spec[MAX_PATH - 1] = UNICODE_NULL;
+    Search = FindFirstFileW(Spec, Find);
+    if (Search == INVALID_HANDLE_VALUE)
+    {
+        *Error = GetLastError();
+        return FALSE;
+    }
+    /* one name, one entry */
+    ok(!FindNextFileW(Search, Find) && GetLastError() == ERROR_NO_MORE_FILES,
+       "%ls: a second entry, or error %lu\n", Name, GetLastError());
+    FindClose(Search);
+    *Error = 0;
+    return TRUE;
+}
+
+/*
+ * A search for one name without wildcards (FindFirstFile of a path: cmd's `if exist` and `del`, a program's stat) took a
+ * snapshot of the whole directory before it matched the name: a cost that grows with the directory and, once its index
+ * and its files' records no longer fit the caches (between 60,000 and 80,000 long names), 1 to 3 s per search.  It is a
+ * lookup now.  First what such a search returns (the name as stored, also when asked by another case or by the 8.3 name;
+ * a directory; nothing for an absent name), then 40 searches in a directory of 80,000 names, which took 40 s or more and
+ * must take a few hundred milliseconds at most.
+ */
+START_TEST(NtfsBigDirectorySearch)
+{
+    WCHAR Dir[MAX_PATH], Path[MAX_PATH], Name[64], Short[14];
+    WIN32_FIND_DATAW Find;
+    HANDLE File;
+    ULONG i, Error, Found, Missed;
+    DWORD Tick, Took;
+
+    if (!NtInit("NtfsBigDirectorySearch"))
+        return;
+
+    /* what one search returns */
+    NtPath(Dir, L"small");
+    ok(CreateDirectoryW(Dir, NULL), "CreateDirectory: %lu\n", GetLastError());
+    _snwprintf(Path, MAX_PATH - 1, L"%ls\\A Long File Name.txt", Dir);
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "CreateFile: %lu\n", GetLastError());
+    if (File != INVALID_HANDLE_VALUE)
+        CloseHandle(File);
+    _snwprintf(Path, MAX_PATH - 1, L"%ls\\Sub Directory", Dir);
+    ok(CreateDirectoryW(Path, NULL), "CreateDirectory: %lu\n", GetLastError());
+
+    ok(SearchOne(Dir, L"A Long File Name.txt", &Find, &Error), "exact name: error %lu\n", Error);
+    ok(!wcscmp(Find.cFileName, L"A Long File Name.txt"), "exact name: found %ls\n", Find.cFileName);
+    Short[0] = UNICODE_NULL;
+    wcsncpy(Short, Find.cAlternateFileName, 13);
+    Short[13] = UNICODE_NULL;
+    ok(SearchOne(Dir, L"a long FILE name.TXT", &Find, &Error), "other case: error %lu\n", Error);
+    ok(!wcscmp(Find.cFileName, L"A Long File Name.txt"), "other case: found %ls\n", Find.cFileName);
+    if (Short[0])
+    {
+        ok(SearchOne(Dir, Short, &Find, &Error), "8.3 name %ls: error %lu\n", Short, Error);
+        ok(!wcscmp(Find.cFileName, L"A Long File Name.txt"), "8.3 name %ls: found %ls\n", Short, Find.cFileName);
+        ok(!wcscmp(Find.cAlternateFileName, Short), "8.3 name %ls: alternate %ls\n", Short, Find.cAlternateFileName);
+    }
+    else
+    {
+        skip("No 8.3 name on this volume\n");
+    }
+    ok(SearchOne(Dir, L"sub directory", &Find, &Error), "directory: error %lu\n", Error);
+    ok(!wcscmp(Find.cFileName, L"Sub Directory") && (Find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY),
+       "directory: found %ls attributes %lx\n", Find.cFileName, Find.dwFileAttributes);
+    ok(!SearchOne(Dir, L"absent.txt", &Find, &Error) && Error == ERROR_FILE_NOT_FOUND, "absent name: error %lu\n", Error);
+
+    /* the cost in a big directory */
+    NtPath(Dir, L"big");
+    ok(CreateDirectoryW(Dir, NULL), "CreateDirectory: %lu\n", GetLastError());
+    Tick = GetTickCount();
+    for (i = 0; i < SEARCH_FILES; i++)
+    {
+        _snwprintf(Path, MAX_PATH - 1, L"%ls\\long_file_name_for_the_index_test_%lu.txt", Dir, i);
+        Path[MAX_PATH - 1] = UNICODE_NULL;
+        File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (File == INVALID_HANDLE_VALUE)
+        {
+            skip("Creating file %lu: error %lu\n", i, GetLastError());
+            NtCleanup();
+            return;
+        }
+        CloseHandle(File);
+    }
+    trace("%d files created in %lu ms\n", SEARCH_FILES, GetTickCount() - Tick);
+
+    Found = Missed = 0;
+    Tick = GetTickCount();
+    for (i = 0; i < 20; i++)
+    {
+        _snwprintf(Name, RTL_NUMBER_OF(Name) - 1, L"long_file_name_for_the_index_test_%lu.txt", 1000 + i * 3989);
+        Name[RTL_NUMBER_OF(Name) - 1] = UNICODE_NULL;
+        if (SearchOne(Dir, Name, &Find, &Error) && !wcscmp(Find.cFileName, Name))
+            Found++;
+        _snwprintf(Name, RTL_NUMBER_OF(Name) - 1, L"no_such_name_%lu.txt", i);
+        Name[RTL_NUMBER_OF(Name) - 1] = UNICODE_NULL;
+        if (!SearchOne(Dir, Name, &Find, &Error) && Error == ERROR_FILE_NOT_FOUND)
+            Missed++;
+    }
+    Took = GetTickCount() - Tick;
+    ok(Found == 20, "%lu of 20 present names found\n", Found);
+    ok(Missed == 20, "%lu of 20 absent names not found\n", Missed);
+    ok(Took < 5000, "40 searches in a directory of %d names took %lu ms (expected well under 5 s)\n", SEARCH_FILES, Took);
+    trace("40 searches took %lu ms\n", Took);
+
+    Tick = GetTickCount();
+    NtCleanup();
+    trace("Removing the directories took %lu ms\n", GetTickCount() - Tick);
+}
