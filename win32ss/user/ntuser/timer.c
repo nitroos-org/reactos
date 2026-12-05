@@ -572,16 +572,21 @@ DestroyTimersForWindow(PTHREADINFO pti, PWND Window)
    PTIMER pTmr;
    BOOL TimersRemoved = FALSE;
 
+   UNREFERENCED_PARAMETER(pti);
+
    if (Window == NULL)
       return FALSE;
 
+   /* Every timer of the window goes with it, whichever thread set it: a system timer another thread set on the
+      window (FlashWindowEx, mouse hover) belongs to that thread and kept a pointer to the freed window until
+      that thread ended (posted with what the freed memory held, matched by a later window at that address) */
    TimerEnterExclusive();
    pLE = TimersListHead.Flink;
    while(pLE != &TimersListHead)
    {
       pTmr = CONTAINING_RECORD(pLE, TIMER, ptmrList);
       pLE = pLE->Flink; /* get next timer list entry before current timer is removed */
-      if ((pTmr) && (pTmr->pti == pti) && (pTmr->pWnd == Window))
+      if ((pTmr) && (pTmr->pWnd == Window))
       {
          TimersRemoved = RemoveTimer(pTmr);
       }
