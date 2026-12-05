@@ -1,0 +1,95 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     DispatchMessage of WM_SYSTIMER messages whose system timer is not (or no longer) there
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *
+ * Not measured on Windows: a robustness contract of win32k. The caret's system timer posts WM_SYSTIMER to this
+ * thread; the test dispatches that message as it came, and copies of it whose timer does not exist (another id,
+ * no window, after the caret is gone). The genuine one is handled, the others must do nothing, and the system
+ * keeps running. WM_SYSTIMER is the private message 0x118.
+ */
+
+#include "precomp.h"
+
+#ifndef WM_SYSTIMER
+#define WM_SYSTIMER 0x0118
+#endif
+
+/* Wait up to Ms for a WM_SYSTIMER of Window and take it out of the queue without dispatching it */
+static BOOL TakeSysTimer(HWND Window, MSG *Out, DWORD Ms)
+{
+    DWORD End = GetTickCount() + Ms;
+    MSG Msg;
+
+    while ((LONG)(End - GetTickCount()) > 0)
+    {
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+        {
+            if (Msg.message == WM_SYSTIMER && Msg.hwnd == Window)
+            {
+                *Out = Msg;
+                return TRUE;
+            }
+            if (Msg.message != WM_SYSTIMER)
+                DispatchMessageW(&Msg);
+        }
+        MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
+    }
+    return FALSE;
+}
+
+START_TEST(SysTimerDispatch)
+{
+    HWND Window;
+    MSG Genuine, Copy;
+    LRESULT Ret;
+    UINT Blink;
+
+    Window = CreateWindowExW(0, L"STATIC", L"SysTimerDispatch", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                             10, 10, 200, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    ok(Window != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
+    if (!Window)
+        return;
+    SetForegroundWindow(Window);
+    SetFocus(Window);
+
+    Blink = GetCaretBlinkTime();
+    ok(CreateCaret(Window, NULL, 2, 12), "CreateCaret failed: %lu\n", GetLastError());
+    ok(ShowCaret(Window), "ShowCaret failed: %lu\n", GetLastError());
+
+    if (!TakeSysTimer(Window, &Genuine, max(Blink, 100) * 4 + 1000))
+    {
+        skip("no WM_SYSTIMER of the caret arrived\n");
+        DestroyCaret();
+        DestroyWindow(Window);
+        return;
+    }
+    ok(Genuine.lParam != 0, "WM_SYSTIMER without a routine\n");
+
+    /* The message as it came: its timer exists */
+    Ret = DispatchMessageW(&Genuine);
+    ok(Ret == 0, "DispatchMessage returned %Id\n", Ret);
+
+    /* Copies that no timer of this thread posted */
+    Copy = Genuine;
+    Copy.wParam = Genuine.wParam ^ 0x5A5A;
+    Ret = DispatchMessageW(&Copy);
+    ok(Ret == 0, "another id: DispatchMessage returned %Id\n", Ret);
+
+    Copy = Genuine;
+    Copy.hwnd = NULL;
+    Ret = DispatchMessageW(&Copy);
+    ok(Ret == 0, "no window: DispatchMessage returned %Id\n", Ret);
+
+    /* The caret and its timer are gone */
+    ok(DestroyCaret(), "DestroyCaret failed: %lu\n", GetLastError());
+    Ret = DispatchMessageW(&Genuine);
+    ok(Ret == 0, "after DestroyCaret: DispatchMessage returned %Id\n", Ret);
+
+    /* Timers of this thread still work */
+    ok(SetTimer(Window, 3, 20, NULL) == 3, "SetTimer failed: %lu\n", GetLastError());
+    ok(KillTimer(Window, 3), "KillTimer failed: %lu\n", GetLastError());
+
+    DestroyWindow(Window);
+}

@@ -188,6 +188,7 @@ list(APPEND SOURCE
     SuspendResumeNotification.c
     SwitchToThisWindow.c
     SysCommandHidden.c
+    SysTimerDispatch.c
     SystemMenu.c
     SystemParametersInfo.c
     TimerLifetime.c

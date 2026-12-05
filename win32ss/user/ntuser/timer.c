@@ -137,49 +137,35 @@ FASTCALL
 FindSystemTimer(PMSG pMsg)
 {
   PLIST_ENTRY pLE;
-  PTIMER pTmr = NULL;
+  PTIMER pTmr;
+  PTIMER Found = NULL;
+  PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+  BOOLEAN Truncated = FALSE;
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-  if (PsGetCurrentProcess()->Wow64Process)
-  {
-    /* MSG32 carries only the low half of the kernel timer routine. Resolve
-     * that token against this thread's system timer, never against a user
-     * timer or the last unrelated entry in the list. */
-    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-    PTIMER Found = NULL;
-    TimerEnterExclusive();
-    for (pLE = TimersListHead.Flink; pLE != &TimersListHead; pLE = pLE->Flink)
-    {
-      pTmr = CONTAINING_RECORD(pLE, TIMER, ptmrList);
-      if ((pTmr->flags & TMRF_SYSTEM) && pTmr->pti == pti &&
-          pTmr->nID == pMsg->wParam &&
-          (pTmr->pWnd ? UserHMGetHandle(pTmr->pWnd) : NULL) == pMsg->hwnd &&
-          PtrToUlong(pTmr->pfn) == (ULONG)pMsg->lParam)
-      {
-        Found = pTmr;
-        break;
-      }
-    }
-    TimerLeave();
-    return Found;
-  }
+  /* MSG32 carries only the low half of the kernel timer routine */
+  Truncated = (PsGetCurrentProcess()->Wow64Process != NULL);
 #endif
 
+  /* The system timer of this thread that posted this very message (routine, id and window), or none. A message
+     whose timer is gone (killed, or removed with its window) or that no timer of this thread posted matches
+     nothing: the loop used to return the last entry of the list then, an unrelated timer. */
   TimerEnterExclusive();
-  pLE = TimersListHead.Flink;
-  while (pLE != &TimersListHead)
+  for (pLE = TimersListHead.Flink; pLE != &TimersListHead; pLE = pLE->Flink)
   {
     pTmr = CONTAINING_RECORD(pLE, TIMER, ptmrList);
-
-    if ( pMsg->lParam == (LPARAM)pTmr->pfn &&
-         (pTmr->flags & TMRF_SYSTEM) )
-       break;
-
-    pLE = pLE->Flink;
+    if ((pTmr->flags & TMRF_SYSTEM) && pTmr->pti == pti &&
+        pTmr->nID == pMsg->wParam &&
+        (pTmr->pWnd ? UserHMGetHandle(pTmr->pWnd) : NULL) == pMsg->hwnd &&
+        (Truncated ? PtrToUlong(pTmr->pfn) == (ULONG)pMsg->lParam : (LPARAM)pTmr->pfn == pMsg->lParam))
+    {
+      Found = pTmr;
+      break;
+    }
   }
   TimerLeave();
 
-  return pTmr;
+  return Found;
 }
 
 BOOL
