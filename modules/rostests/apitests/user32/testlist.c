@@ -78,6 +78,7 @@ extern void func_EnumDisplaySettings(void);
 extern void func_EnumDisplaySettingsThreads(void);
 extern void func_EndTask(void);
 extern void func_ExitWindowsEx(void);
+extern void func_FlashWindowDestroyRace(void);
 extern void func_FrameChangedClient(void);
 extern void func_FrameMetrics(void);
 extern void func_FramelessCaptionDrag(void);
@@ -335,6 +336,7 @@ const struct test winetest_testlist[] =
     { "EnumDisplaySettingsThreads", func_EnumDisplaySettingsThreads },
     { "EndTask", func_EndTask },
     { "ExitWindowsEx", func_ExitWindowsEx },
+    { "FlashWindowDestroyRace", func_FlashWindowDestroyRace },
     { "FrameChangedClient", func_FrameChangedClient },
     { "FrameMetrics", func_FrameMetrics },
     { "FramelessCaptionDrag", func_FramelessCaptionDrag },
