@@ -190,6 +190,7 @@ list(APPEND SOURCE
     SysCommandHidden.c
     SystemMenu.c
     SystemParametersInfo.c
+    TimerLifetime.c
     TimerPublishRace.c
     TrackMouseEvent.c
     TrackPopupMenuEx.c
