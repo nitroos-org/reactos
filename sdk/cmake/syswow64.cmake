@@ -166,6 +166,19 @@ function(setup_syswow64)
     # the 32-bit guest tree is configured later in a separate cmake run: hand it the same build time
     list(APPEND _args -DNITRO_STABLE_BUILD_ID=${NITRO_STABLE_BUILD_ID} -DSOURCE_DATE_EPOCH=$ENV{SOURCE_DATE_EPOCH})
 
+    # ... and the same version and product strings (sdk/include/reactos/version.cmake), so that the 32-bit files show
+    # what the 64-bit ones show (cmd ver, About, the release row of WMI). NITRO_SHA as this tree worked it out; the
+    # title and the notice already expanded (an @NAME@ in the initial cache would be read as a variable reference).
+    # Through the initial cache: the values have spaces.
+    set(_cache_args
+        -DNO_REACTOS_BUILDNO:BOOL=${NO_REACTOS_BUILDNO}
+        -DNITRO_SHA:STRING=${NITRO_SHA}
+        -DNITRO_TITLE_TEMPLATE:STRING=${NITRO_TITLE}
+        -DNITRO_NOTICE:STRING=${NITRO_NOTICE})
+    foreach(_var NITRO_VERSION NITRO_UPSTREAM_SHA NITRO_RELEASE_URL_BASE NITRO_NAME NITRO_SUPPORT_URL NITRO_ISSUES_URL)
+        list(APPEND _cache_args "-D${_var}:STRING=$CACHE{${_var}}")
+    endforeach()
+
     # symbols: the 32-bit files get PDB files with the same settings, written into pdb/syswow64 of this build. The image time
     # stamp is not passed (the nested configuration derives the same one from SOURCE_DATE_EPOCH or the commit date), unless it
     # was given explicitly.
@@ -186,6 +199,7 @@ function(setup_syswow64)
         PREFIX ${_guest_dir}-ep
         BINARY_DIR ${_guest_dir}
         CMAKE_ARGS ${_args}
+        CMAKE_CACHE_ARGS ${_cache_args}
         BUILD_COMMAND ${CMAKE_COMMAND} --build ${_guest_dir} --target syswow64_guest
         BUILD_ALWAYS TRUE
         INSTALL_COMMAND ${CMAKE_COMMAND} -E true
