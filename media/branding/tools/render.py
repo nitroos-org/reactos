@@ -336,7 +336,7 @@ def welcome_title():
     paste(img, Image.fromarray(a, 'RGBA'), (430, -30))
     paste(img, mark(56), (14, 11))
     wm = wordmark(h=42); paste(img, wm, (82, 8))
-    text(img, (84, 69), 'an unofficial build based on ReactOS', 13, 450, C('slate', 255))
+    text(img, (84, 69), 'an open-source Windows-compatible system built on ReactOS', 13, 450, C('slate', 255))
     write_like(p, ob, rows24(img), preview=img)
 
 def shutdown_flag():
