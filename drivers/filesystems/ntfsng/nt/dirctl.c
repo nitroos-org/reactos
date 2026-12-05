@@ -210,7 +210,12 @@ static BOOLEAN NgPatternIsExact(PCUNICODE_STRING Pattern)
  * listing does with this expression; the entry is the file's long name in this directory (the one equal to the
  * expression when it has several), its 8.3 name there and its state, as the listing gives them, so the matcher below
  * keeps or drops it as it would have in the full listing.  Caller holds CoreLock (shared) and has the directory's node.
+ * NG_SNAP_LIST: the lookup cannot give the listing's answer, the caller lists the directory instead: a lookup error
+ * (a junction's own handle lists as empty; an unreadable record is listed with what its index entry says), or a file
+ * with several long names and an 8.3 name here (the listing pairs the 8.3 name only with the long name of the Win32
+ * namespace, which the lookup does not tell).  The listing never shows the volume's metafiles (records 0 to 15).
  */
+#define NG_SNAP_LIST 1
 static int NgSnapExact(PNG_VCB Vcb, PNG_FCB Fcb, PCUNICODE_STRING Pattern, NG_SNAP *Snap)
 {
     struct ngc_dirent D;
@@ -224,9 +229,14 @@ static int NgSnapExact(PNG_VCB Vcb, PNG_FCB Fcb, PCUNICODE_STRING Pattern, NG_SN
     if (Err == -NGC_ENOENT)
         return 0;
     if (Err)
-        return Err;
+        return NG_SNAP_LIST;
     RtlZeroMemory(&D, sizeof(D));
     ngc_stat(Node, &D.st);
+    if ((D.st.mft_ref & 0xFFFFFFFFFFFFULL) < 16)
+    {
+        ngc_put(Node);
+        return 0;
+    }
     Err = ngc_long_name_in(Node, Dir, Real, RealLen, Long, &LongLen);
     if (Err == -NGC_ENOENT)
     {
@@ -248,8 +258,8 @@ static int NgSnapExact(PNG_VCB Vcb, PNG_FCB Fcb, PCUNICODE_STRING Pattern, NG_SN
         }
     }
     ngc_put(Node);
-    if (Err)
-        return Err;
+    if (Err || (D.short_len && D.st.nlink > 1))
+        return NG_SNAP_LIST;
     D.name = Long;
     D.len = LongLen;
     D.index_ref = D.st.mft_ref;
@@ -611,6 +621,8 @@ static NTSTATUS NgQueryDirectory(PIRP Irp, PIO_STACK_LOCATION Stack, PNG_VCB Vcb
         if (!Err && !Ccb->PatternIsStar && NgPatternIsExact(&Ccb->Pattern))
             Err = NgSnapExact(Vcb, Fcb, &Ccb->Pattern, &Snap);
         else if (!Err)
+            Err = NG_SNAP_LIST;
+        if (Err == NG_SNAP_LIST)
             Err = ngc_readdir_full(Vcb->Core, Fcb->Node, NgSnapFill, &Snap);
         NgReleaseCoreShared(Vcb, &Hold);
         if (Err || Snap.Failed || Snap.Dismounted)
