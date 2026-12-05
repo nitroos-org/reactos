@@ -4365,11 +4365,12 @@ WSPSetSockOpt(
 
     /* IPV6_V6ONLY on an IPv4 socket (see WSPGetSockOpt): the value is kept with the socket and reads back,
      * and it can only be set before the socket is bound (WSAEINVAL after: measured on Windows Server 2022,
-     * sock.c rows 6595-6629). It changes nothing for an IPv4 socket. */
+     * sock.c rows 6595-6629). It changes nothing for an IPv4 socket. The value is a DWORD: a shorter one is
+     * WSAEFAULT (Windows 10, one byte on a stream socket), as the helper answered before the option was kept here. */
     if (level == IPPROTO_IPV6 && optname == IPV6_V6ONLY &&
         Socket->SharedData->AddressFamily == AF_INET)
     {
-        if (optlen < (INT)sizeof(BOOLEAN))
+        if (optlen < (INT)sizeof(DWORD))
         {
             if (lpErrno) *lpErrno = WSAEFAULT;
             return SOCKET_ERROR;
@@ -4379,8 +4380,7 @@ WSPSetSockOpt(
             if (lpErrno) *lpErrno = WSAEINVAL;
             return SOCKET_ERROR;
         }
-        Socket->SharedData->Ipv4V6OnlyOff =
-            ((optlen >= (INT)sizeof(DWORD)) ? (*(DWORD *)optval == 0) : (*(BOOLEAN *)optval == 0)) ? 1 : 0;
+        Socket->SharedData->Ipv4V6OnlyOff = (*(DWORD *)optval == 0) ? 1 : 0;
         return NO_ERROR;
     }
 

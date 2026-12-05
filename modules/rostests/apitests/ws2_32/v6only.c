@@ -9,9 +9,11 @@
  * Firefox's HTTP/3 uses, asks every UDP socket for it and gave up on the WSAEINVAL ReactOS used
  * to return ("failed to initialize socket ... os error 10022").
  *
- * setsockopt(IPV6_V6ONLY) on an IPv4 socket is not refused either (Windows 10 oracle probe, datagram and stream
- * sockets): a DWORD of 0 or 1 is accepted and has no effect, a request one byte long fails with WSAEFAULT (probed on a
- * stream socket).
+ * setsockopt(IPV6_V6ONLY) on an IPv4 socket that is not bound is not refused either (Windows 10 oracle probe,
+ * datagram and stream sockets, neither bound): a DWORD of 0 or 1 is accepted, a request one byte long fails with
+ * WSAEFAULT (probed on a stream socket). On a stream socket the value that was set reads back, and once the socket is
+ * bound a set fails and the value stays 1 (ws2_32_winetest sock.c, test_ipv6only, which passes on Windows Server 2022).
+ * Not measured, so not checked here: the read back, a one byte request and a set after the bind on a datagram socket.
  */
 
 #include "ws2_32.h"
@@ -35,29 +37,66 @@ static void CheckV6Only(SOCKET s, const char *What)
        "%s: wrote past the first byte: %02x %02x %02x\n", What, Value[1], Value[2], Value[3]);
 }
 
-/* setsockopt on an IPv4 socket: accepted and ignored, WSAEFAULT for a request that is too short */
+static int SetV6Only(SOCKET s, DWORD Value)
+{
+    return setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&Value, sizeof(Value));
+}
+
+static int GetV6Only(SOCKET s)
+{
+    BYTE Value[4];
+    int Len = sizeof(Value);
+
+    memset(Value, 0xcc, sizeof(Value));
+    if (getsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (char *)Value, &Len) != 0)
+        return -WSAGetLastError();
+    return Value[0];
+}
+
+/* setsockopt on an IPv4 socket that is not bound: a DWORD of 0 or 1 is accepted */
 static void CheckSetV6Only(SOCKET s, const char *What)
 {
-    DWORD On = 1, Off = 0;
-    BYTE Short = 1;
-    BYTE Value[4];
-    int Len = sizeof(Value), Result;
+    int Result;
 
-    Result = setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&On, sizeof(On));
+    Result = SetV6Only(s, 1);
     ok(Result == 0, "%s: setsockopt(IPV6_V6ONLY, 1) failed: %d\n", What, WSAGetLastError());
-    Result = setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&Off, sizeof(Off));
+    Result = SetV6Only(s, 0);
     ok(Result == 0, "%s: setsockopt(IPV6_V6ONLY, 0) failed: %d\n", What, WSAGetLastError());
+}
 
-    /* it has no effect: an IPv4 socket is still "v6 only" afterwards */
-    memset(Value, 0xcc, sizeof(Value));
-    Result = getsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (char *)Value, &Len);
-    ok(Result == 0 && Value[0] == 1, "%s: after setsockopt(0): %d, value %02x\n", What, Result, Value[0]);
+/* a stream socket: the value reads back, one byte is WSAEFAULT, no change after the bind */
+static void CheckStreamV6Only(SOCKET s)
+{
+    struct sockaddr_in Addr;
+    BYTE Short = 1;
+    int Result;
 
-    SetLastError(0xdeadbeef);
+    CheckSetV6Only(s, "tcp");
+    Result = GetV6Only(s);
+    ok(Result == 0, "tcp: after setsockopt(0): %d\n", Result);
+    Result = SetV6Only(s, 1);
+    ok(Result == 0, "tcp: setsockopt(IPV6_V6ONLY, 1) failed: %d\n", WSAGetLastError());
+    Result = GetV6Only(s);
+    ok(Result == 1, "tcp: after setsockopt(1): %d\n", Result);
+
     WSASetLastError(0);
     Result = setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&Short, sizeof(Short));
-    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEFAULT, "%s: setsockopt(IPV6_V6ONLY, one byte): %d, error %d\n",
-       What, Result, WSAGetLastError());
+    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEFAULT, "tcp: setsockopt(IPV6_V6ONLY, one byte): %d, error %d\n",
+       Result, WSAGetLastError());
+    Result = GetV6Only(s);
+    ok(Result == 1, "tcp: after the one byte request: %d\n", Result);
+
+    memset(&Addr, 0, sizeof(Addr));
+    Addr.sin_family = AF_INET;
+    Addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Result = bind(s, (struct sockaddr *)&Addr, sizeof(Addr));
+    ok(Result == 0, "tcp: bind failed: %d\n", WSAGetLastError());
+    if (Result != 0)
+        return;
+    Result = SetV6Only(s, 0);
+    ok(Result == SOCKET_ERROR, "tcp: setsockopt(IPV6_V6ONLY, 0) after the bind succeeded\n");
+    Result = GetV6Only(s);
+    ok(Result == 1, "tcp: after the bind: %d\n", Result);
 }
 
 START_TEST(v6only)
@@ -80,6 +119,13 @@ START_TEST(v6only)
         Result = bind(Udp, (struct sockaddr *)&Addr, sizeof(Addr));
         ok(Result == 0, "bind failed: %d\n", WSAGetLastError());
         CheckV6Only(Udp, "bound");
+        closesocket(Udp);
+    }
+
+    Udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    ok(Udp != INVALID_SOCKET, "socket failed: %d\n", WSAGetLastError());
+    if (Udp != INVALID_SOCKET)
+    {
         CheckSetV6Only(Udp, "udp");
         closesocket(Udp);
     }
@@ -90,7 +136,7 @@ START_TEST(v6only)
         ok(Tcp != INVALID_SOCKET, "socket failed: %d\n", WSAGetLastError());
         if (Tcp != INVALID_SOCKET)
         {
-            CheckSetV6Only(Tcp, "tcp");
+            CheckStreamV6Only(Tcp);
             closesocket(Tcp);
         }
     }
