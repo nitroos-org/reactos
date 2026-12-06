@@ -14,6 +14,7 @@ extern void func_versionconflict(void);
 extern void func_manifestcompat(void);
 extern void func_procparamflags(void);
 extern void func_sysmain(void);
+extern void func_versionlayer(void);
 extern void func_versionlie(void);
 extern void func_versionmatrix(void);
 
@@ -30,6 +31,7 @@ const struct test winetest_testlist[] =
     { "manifestcompat", func_manifestcompat },
     { "procparamflags", func_procparamflags },
     { "sysmain", func_sysmain },
+    { "versionlayer", func_versionlayer },
     { "versionlie", func_versionlie },
     { "versionmatrix", func_versionmatrix },
     { 0, 0 }
