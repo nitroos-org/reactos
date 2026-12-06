@@ -202,11 +202,47 @@ HostNormalizeExt(const CHAR_INFO *Cells, CONSOLE_EXT_CELL *Ext, SIZE_T Count)
     }
 }
 
+/*
+ * Gives a screen buffer the size Width x Height with a window of the same size. The buffer cannot be made
+ * smaller than its window, and the window cannot be larger than the buffer: a console starts as 120 columns by 30
+ * rows (view) of a larger buffer, so the order matters. The window first shrinks to what fits both the old
+ * buffer and the new size, then the buffer is set, then the window takes the new size.
+ */
+static BOOL
+HostSetBufferAndWindow(HANDLE Output, SHORT Width, SHORT Height)
+{
+    CONSOLE_SCREEN_BUFFER_INFO Info;
+    SMALL_RECT Window;
+    COORD Size;
+    BOOL Result;
+
+    Window.Left = Window.Top = 0;
+    Window.Right = Width - 1;
+    Window.Bottom = Height - 1;
+    Size.X = Width;
+    Size.Y = Height;
+
+    if (GetConsoleScreenBufferInfo(Output, &Info))
+    {
+        SMALL_RECT Fit = Window;
+
+        if (Fit.Right >= Info.dwSize.X)
+            Fit.Right = Info.dwSize.X - 1;
+        if (Fit.Bottom >= Info.dwSize.Y)
+            Fit.Bottom = Info.dwSize.Y - 1;
+        SetConsoleWindowInfo(Output, TRUE, &Fit);
+    }
+    else
+        SetConsoleWindowInfo(Output, TRUE, &Window);
+
+    Result = SetConsoleScreenBufferSize(Output, Size);
+    SetConsoleWindowInfo(Output, TRUE, &Window);
+    return Result;
+}
+
 static BOOL
 HostResize(HOST *Host, SHORT Width, SHORT Height)
 {
-    SMALL_RECT Window;
-    COORD Size;
     CHAR_INFO *Previous, *Current;
     CONSOLE_EXT_CELL *PreviousExt, *CurrentExt;
     SIZE_T Count;
@@ -227,13 +263,7 @@ HostResize(HOST *Host, SHORT Width, SHORT Height)
         return FALSE;
     }
 
-    Window.Left = Window.Top = 0;
-    Window.Right = Width - 1;
-    Window.Bottom = Height - 1;
-    Size.X = Width;
-    Size.Y = Height;
-    SetConsoleWindowInfo(Host->ConsoleOut, TRUE, &Window);
-    if (!SetConsoleScreenBufferSize(Host->ConsoleOut, Size))
+    if (!HostSetBufferAndWindow(Host->ConsoleOut, Width, Height))
     {
         HeapFree(GetProcessHeap(), 0, Previous);
         HeapFree(GetProcessHeap(), 0, Current);
@@ -241,16 +271,13 @@ HostResize(HOST *Host, SHORT Width, SHORT Height)
         HeapFree(GetProcessHeap(), 0, CurrentExt);
         return FALSE;
     }
-    SetConsoleWindowInfo(Host->ConsoleOut, TRUE, &Window);
     {
         /* A client's own active screen buffer follows the terminal size too */
         HANDLE Active = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
                                     FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
         if (Active != INVALID_HANDLE_VALUE)
         {
-            SetConsoleWindowInfo(Active, TRUE, &Window);
-            SetConsoleScreenBufferSize(Active, Size);
-            SetConsoleWindowInfo(Active, TRUE, &Window);
+            HostSetBufferAndWindow(Active, Width, Height);
             CloseHandle(Active);
         }
     }

@@ -2179,6 +2179,13 @@ GreCreateFrameRgn(
     return hrgnFrame;
 }
 
+static
+BOOL
+REGION_bSetFromRectList(
+    _Inout_ PREGION prgn,
+    _In_reads_(cRects) const RECT *prcUser,
+    _In_ ULONG cRects);
+
 BOOL
 FASTCALL
 REGION_bXformRgn(
@@ -2203,7 +2210,8 @@ REGION_bXformRgn(
         if (pmx->flAccel & XFORM_UNITY)
         {
             /* Just offset the region */
-            return REGION_bOffsetRgn(prgn, (pmx->fxDx + 8) / 16, (pmx->fxDy + 8) / 16);
+            /* (28.4 fixed point, rounded: a shift rounds a negative offset the same way as a positive one) */
+            return REGION_bOffsetRgn(prgn, (pmx->fxDx + 8) >> 4, (pmx->fxDy + 8) >> 4);
         }
         else
         {
@@ -2229,33 +2237,14 @@ REGION_bXformRgn(
                 NT_ASSERT(FALSE);
             }
 
-            /* Reset bounds */
-            RECTL_vSetEmptyRect(&prgn->rdh.rcBound);
-
-            /* Loop all rects in the region */
+            /* Make the rects well-ordered after the xform */
             for (i = 0; i < prgn->rdh.nCount; i++)
-            {
-                /* Make sure the rect is well-ordered after the xform */
                 RECTL_vMakeWellOrdered(&prgn->Buffer[i]);
 
-                /* Update bounds */
-                if (!RECTL_bUnionRect(&prgn->rdh.rcBound,
-                                 &prgn->rdh.rcBound,
-                                 &prgn->Buffer[i]))
-                {
-                    DPRINT1("NULL Set in Union Rects\n");
-                    return FALSE;
-                }
-            }
-
-            /* Loop all rects in the region */
-            for (i = 0; i < prgn->rdh.nCount - 1; i++)
-            {
-                NT_ASSERT(prgn->Buffer[i].top <= prgn->Buffer[i].bottom);
-                NT_ASSERT(prgn->Buffer[i + 1].top >= prgn->Buffer[i].top);
-            }
-
-            return TRUE;
+            /* A negative scale reverses the order of the bands and of the rects of a band, and a
+             * small one can make a rect empty: build the region again, which drops empty rects,
+             * puts the rest in band order and sets the bounds */
+            return REGION_bSetFromRectList(prgn, (const RECT*)prgn->Buffer, prgn->rdh.nCount);
         }
     }
     else
@@ -4373,21 +4362,24 @@ NtGdiExtCreateRegion(
             XFORMOBJ_vInit(&xo, &matrix);
             ret = XFORMOBJ_iSetXform(&xo, (XFORML*)&SafeXform);
 
-            /* Check for error */
-            if (ret != DDI_ERROR)
+            if (ret == DDI_ERROR)
             {
-                /* Apply the coordinate transformation on the rects. A list that held
-                   rectangles but no valid one gives an empty region, which has
-                   nothing to transform (before, it carried the count of the list). */
-                if (((Region->rdh.nCount == 0) && (nCount != 0)) ||
-                    XFORMOBJ_bApplyXform(&xo,
-                                         XF_LTOL,
-                                         Region->rdh.nCount * 2,
-                                         Region->Buffer,
-                                         Region->Buffer))
-                {
-                    Status = STATUS_SUCCESS;
-                }
+                /* A transform that is not invertible (all zero, for one) flattens every
+                   shape: the region is empty */
+                EMPTY_REGION(Region);
+                Status = STATUS_SUCCESS;
+            }
+            else if (Region->rdh.nCount == 0)
+            {
+                /* An empty region (an empty list, or one without a valid rectangle) has
+                   nothing to transform */
+                Status = STATUS_SUCCESS;
+            }
+            else if (REGION_bXformRgn(Region, &matrix))
+            {
+                /* The rectangles are transformed like the ones of a clip region: a mirror
+                   keeps them in order, a rotation or shear gives the transformed shape */
+                Status = STATUS_SUCCESS;
             }
         }
     }

@@ -940,16 +940,24 @@ CheckCloseWithInheritingChild(PCWSTR ExePath)
     CloseHandle(OutWrite);
 }
 
-/* A pseudoconsole created larger than any monitor-derived console window. */
+/*
+ * A pseudoconsole created larger than any monitor-derived console window, or wider than the 120 columns a new
+ * console starts with and lower than its 30 rows (a terminal panel of a maximized window).
+ */
 static VOID
-CheckLargeCreate(PCWSTR ExePath)
+CheckLargeCreate(PCWSTR ExePath, SHORT Columns, SHORT Rows)
 {
     HANDLE InRead = NULL, InWrite = NULL, OutRead = NULL, OutWrite = NULL;
     PROCESS_INFORMATION Child;
     WCHAR Command[MAX_PATH * 2];
-    COORD Size = {250, 70};
+    CHAR Expected[64];
+    COORD Size;
     PVOID Pty = NULL;
     HRESULT Status;
+
+    Size.X = Columns;
+    Size.Y = Rows;
+    StringCchPrintfA(Expected, sizeof(Expected), "SIZE=%dx%d,BUF=%dx%d", Columns, Rows, Columns, Rows);
 
     if (!CreatePipe(&InRead, &InWrite, NULL, 0) || !CreatePipe(&OutRead, &OutWrite, NULL, 0))
     {
@@ -957,20 +965,20 @@ CheckLargeCreate(PCWSTR ExePath)
         return;
     }
     Status = CreatePty(Size, InRead, OutWrite, 0, &Pty);
-    ok(Status == S_OK, "CreatePseudoConsole(250x70) failed: %08lx\n", Status);
+    ok(Status == S_OK, "CreatePseudoConsole(%dx%d) failed: %08lx\n", Columns, Rows, Status);
     if (Status == S_OK)
     {
         StringCchPrintfW(Command, _countof(Command), L"\"%ls\" ConPty helper-size", ExePath);
         if (SpawnWithPty(Pty, Command, FALSE, &Child))
         {
-            ok(WaitForText(OutRead, "SIZE=250x70,BUF=250x70", 10000),
-               "A pseudoconsole created as 250x70 does not report a 250x70 window and buffer\n");
+            ok(WaitForText(OutRead, Expected, 10000),
+               "A pseudoconsole created as %dx%d does not report a window and buffer of that size\n", Columns, Rows);
             WaitForSingleObject(Child.hProcess, 5000);
             CloseHandle(Child.hThread);
             CloseHandle(Child.hProcess);
         }
         else
-            ok(FALSE, "CreateProcess with the 250x70 pseudoconsole failed: %lu\n", GetLastError());
+            ok(FALSE, "CreateProcess with the %dx%d pseudoconsole failed: %lu\n", Columns, Rows, GetLastError());
         ClosePty(Pty);
     }
     CloseHandle(InRead);
@@ -1860,7 +1868,9 @@ START_TEST(ConPty)
         CheckSession(TRUE);
         CheckForgedRequests();
         CheckCloseWithInheritingChild(ExePath);
-        CheckLargeCreate(ExePath);
+        CheckLargeCreate(ExePath, 250, 70);
+        CheckLargeCreate(ExePath, 237, 12);
+        CheckLargeCreate(ExePath, 130, 25);
         CheckHelperOutput(ExePath, "helper-emoji", "EM:\xF0\x9F\x98\x80:END",
                           "A character outside the BMP (U+1F600) did not reach the terminal as one UTF-8 sequence");
         CheckKeyTranslation(ExePath);

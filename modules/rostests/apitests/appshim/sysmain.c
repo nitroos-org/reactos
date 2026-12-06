@@ -21,14 +21,17 @@ static BOOL real_windows_is_1809(void)
     return pRtlGetVersion && pRtlGetVersion(&Info) == 0 && (Info.dwMajorVersion > 10 || (Info.dwMajorVersion == 10 && Info.dwBuildNumber >= PROBE_BUILD));
 }
 
-static DWORD run_path(PCWSTR Path)
+static DWORD run_path_arg(PCWSTR Path, PCWSTR Arg)
 {
-    WCHAR Command[MAX_PATH + 4];
+    WCHAR Command[2 * MAX_PATH + 8];
     STARTUPINFOW Startup = { sizeof(Startup) };
     PROCESS_INFORMATION Process;
     DWORD Code = 0xdeadbeef;
 
-    swprintf(Command, ARRAYSIZE(Command), L"\"%ls\"", Path);
+    if (Arg)
+        swprintf(Command, ARRAYSIZE(Command), L"\"%ls\" \"%ls\"", Path, Arg);
+    else
+        swprintf(Command, ARRAYSIZE(Command), L"\"%ls\"", Path);
 
     if (!CreateProcessW(Path, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process))
     {
@@ -46,6 +49,11 @@ static DWORD run_path(PCWSTR Path)
     CloseHandle(Process.hThread);
     CloseHandle(Process.hProcess);
     return Code;
+}
+
+static DWORD run_path(PCWSTR Path)
+{
+    return run_path_arg(Path, NULL);
 }
 
 /* The path of a file next to this program */
@@ -74,7 +82,7 @@ static DWORD run_probe(PCWSTR Name)
 }
 
 /* The database matches a program by its file name as well: run a copy of the probe that has the name of the program */
-static DWORD run_as_name(PCWSTR Name, PCWSTR AsName)
+static DWORD run_as_name_arg(PCWSTR Name, PCWSTR AsName, PCWSTR Arg)
 {
     WCHAR Source[MAX_PATH], Dir[MAX_PATH], Target[MAX_PATH];
     DWORD Code = 0xdeadbeef;
@@ -93,10 +101,15 @@ static DWORD run_as_name(PCWSTR Name, PCWSTR AsName)
         RemoveDirectoryW(Dir);
         return Code;
     }
-    Code = run_path(Target);
+    Code = run_path_arg(Target, Arg);
     DeleteFileW(Target);
     RemoveDirectoryW(Dir);
     return Code;
+}
+
+static DWORD run_as_name(PCWSTR Name, PCWSTR AsName)
+{
+    return run_as_name_arg(Name, AsName, NULL);
 }
 
 START_TEST(sysmain)
@@ -131,6 +144,21 @@ START_TEST(sysmain)
         ok(Code == PROBE_ALL, "Firefox 158 sees 0x%lx of the checks, expected 0x%x\n", Code, PROBE_ALL);
         Code = run_as_name(L"appshim_sysmain_firefox115.exe", L"firefox.exe");
         ok(Code == 0, "Firefox 115 sees 0x%lx of the checks, expected none\n", Code);
+
+        /*
+         * The layer the database gives Firefox describes Firefox only: a program Firefox starts keeps the real answer
+         * (the probe, started with an argument, starts the program of that name and returns its exit code)
+         */
+        if (real_windows_is_1809())
+        {
+            WCHAR Other[MAX_PATH];
+
+            if (sibling_path(L"appshim_sysmain_other.exe", Other, ARRAYSIZE(Other)))
+            {
+                Code = run_as_name_arg(L"appshim_sysmain_firefox115.exe", L"firefox.exe", Other);
+                ok(Code == PROBE_ALL, "A program started by Firefox 115 sees 0x%lx of the checks, expected 0x%x (the real version)\n", Code, PROBE_ALL);
+            }
+        }
     }
     else
         skip("The real version shows through on Windows\n");

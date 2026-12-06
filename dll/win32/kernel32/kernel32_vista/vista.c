@@ -513,7 +513,11 @@ GetFileBandwidthReservation(IN HANDLE hFile,
 
 
 /*
- * @unimplemented
+ * @implemented
+ *
+ * The file is opened by NtCreateFile with FILE_OPEN_BY_FILE_ID: the "name" is the identifier itself
+ * (8 bytes for a file ID, 16 bytes for an object ID or an extended file ID), relative to the volume
+ * (or directory) handle.
  */
 HANDLE
 WINAPI
@@ -524,8 +528,76 @@ OpenFileById(IN HANDLE hFile,
              IN LPSECURITY_ATTRIBUTES lpSecurityAttributes  OPTIONAL,
              IN DWORD dwFlags)
 {
-    UNIMPLEMENTED;
-    return INVALID_HANDLE_VALUE;
+    ULONG Options;
+    HANDLE Handle;
+    NTSTATUS Status;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    UNICODE_STRING Identifier;
+
+    if (!lpFileID)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    switch (lpFileID->Type)
+    {
+        case FileIdType:
+            Identifier.Length = sizeof(lpFileID->FileId);
+            Identifier.Buffer = (PWSTR)&lpFileID->FileId;
+            break;
+
+        case ObjectIdType:
+        case ExtendedFileIdType:
+            Identifier.Length = sizeof(GUID);
+            Identifier.Buffer = (PWSTR)&lpFileID->ObjectId;
+            break;
+
+        default:
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return INVALID_HANDLE_VALUE;
+    }
+    Identifier.MaximumLength = Identifier.Length;
+
+    Options = FILE_OPEN_BY_FILE_ID;
+    if (dwFlags & FILE_FLAG_BACKUP_SEMANTICS)
+        Options |= FILE_OPEN_FOR_BACKUP_INTENT;
+    else
+        Options |= FILE_NON_DIRECTORY_FILE;
+    if (dwFlags & FILE_FLAG_NO_BUFFERING)
+        Options |= FILE_NO_INTERMEDIATE_BUFFERING;
+    if (!(dwFlags & FILE_FLAG_OVERLAPPED))
+        Options |= FILE_SYNCHRONOUS_IO_NONALERT;
+    if (dwFlags & FILE_FLAG_RANDOM_ACCESS)
+        Options |= FILE_RANDOM_ACCESS;
+    if (dwFlags & FILE_FLAG_SEQUENTIAL_SCAN)
+        Options |= FILE_SEQUENTIAL_ONLY;
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &Identifier,
+                               (lpSecurityAttributes && lpSecurityAttributes->bInheritHandle) ? OBJ_INHERIT : 0,
+                               hFile,
+                               lpSecurityAttributes ? lpSecurityAttributes->lpSecurityDescriptor : NULL);
+
+    Status = NtCreateFile(&Handle,
+                          dwDesiredAccess | SYNCHRONIZE,
+                          &ObjectAttributes,
+                          &IoStatusBlock,
+                          NULL,
+                          dwFlags & FILE_ATTRIBUTE_VALID_FLAGS,
+                          dwShareMode,
+                          FILE_OPEN,
+                          Options,
+                          NULL,
+                          0);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    return Handle;
 }
 
 

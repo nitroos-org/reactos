@@ -18,7 +18,25 @@ static BOOL AtLeast1809(DWORD Major, DWORD Minor, DWORD Build)
     return Major > 10 || (Major == 10 && (Minor > 0 || Build >= PROBE_BUILD));
 }
 
-int main(void)
+/* With a program name as the argument: start that program, wait for it and return its exit code */
+static int RunChild(PCSTR Path)
+{
+    char Command[2 * MAX_PATH + 4];
+    STARTUPINFOA Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+    DWORD Code = 0xdeadbeef;
+
+    snprintf(Command, sizeof(Command), "\"%s\"", Path);
+    if (!CreateProcessA(Path, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process))
+        return 0x100;
+    if (WaitForSingleObject(Process.hProcess, 60000) == WAIT_OBJECT_0)
+        GetExitCodeProcess(Process.hProcess, &Code);
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+    return (int)Code;
+}
+
+int main(int argc, char **argv)
 {
     HMODULE Ntdll = GetModuleHandleW(L"ntdll.dll");
     HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll");
@@ -31,6 +49,9 @@ int main(void)
     DWORD Size = sizeof(Build), Mask = 0;
     HKEY Key;
     int Exit = 0;
+
+    if (argc > 1)
+        return RunChild(argv[1]);
 
     /* Without a manifest naming Windows 10, GetVersionExW says 6.2 on Windows 10; the probe has one */
     if (GetVersionExW((OSVERSIONINFOW *)&Info))
