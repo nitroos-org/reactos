@@ -706,6 +706,93 @@ test_ACListISF_FILESYSDIRS()
     test_ExpectFolders(EnumStr, pidlDiskRoot, Buffer, CheckLast | IgnoreFiles | IgnoreHidden);
 }
 
+// CAutoComplete walks the list on a worker thread (Next) while its window thread starts the next
+// walk (Reset, Expand) every time the stem of the typed text changes
+struct ACLIST_THREAD_DATA
+{
+    IEnumString *pEnum;
+    volatile LONG Stop;
+    LONG Fetched;
+    LONG Empty;
+};
+
+static DWORD WINAPI ACListWorkerProc(LPVOID pParam)
+{
+    ACLIST_THREAD_DATA *pData = (ACLIST_THREAD_DATA *)pParam;
+    CCoInit init;
+
+    while (!pData->Stop)
+    {
+        LPOLESTR pszItem = NULL;
+        ULONG cGot = 0;
+        HRESULT hr = pData->pEnum->Next(1, &pszItem, &cGot);
+        if (hr == S_OK)
+        {
+            pData->Fetched++;
+            if (!pszItem || !pszItem[0])
+                pData->Empty++;
+            CoTaskMemFree(pszItem);
+        }
+        else
+        {
+            Sleep(0);
+        }
+    }
+    return 0;
+}
+
+static void
+test_ACListISF_Threads()
+{
+    CComPtr<IACList2> ACList;
+    HRESULT hr = CoCreateInstance(CLSID_ACListISF, NULL, CLSCTX_ALL, IID_PPV_ARG(IACList2, &ACList));
+    ok_hr(hr, S_OK);
+    if (!SUCCEEDED(hr))
+    {
+        skip("CoCreateInstance failed\n");
+        return;
+    }
+
+    CComPtr<IEnumString> EnumStr;
+    ok_hr(hr = ACList->QueryInterface(IID_IEnumString, (void**)&EnumStr), S_OK);
+    if (!SUCCEEDED(hr))
+    {
+        skip("QueryInterface failed\n");
+        return;
+    }
+
+    WCHAR Windows[MAX_PATH], Root[4];
+    GetSystemWindowsDirectoryW(Windows, _ARRAYSIZE(Windows));
+    StringCchCatW(Windows, _ARRAYSIZE(Windows), L"\\");
+    StringCchCopyNW(Root, _ARRAYSIZE(Root), Windows, 3);
+
+    ACLIST_THREAD_DATA Data = { EnumStr, 0, 0, 0 };
+    HANDLE hThread = CreateThread(NULL, 0, ACListWorkerProc, &Data, 0, NULL);
+    ok(hThread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    if (!hThread)
+        return;
+
+    // Start new walks as fast as the typed text would, while the worker thread is inside Next.
+    // Before the list was guarded, Next found its shell folder released (a crash in Next)
+    DWORD dwEnd = GetTickCount() + 3000;
+    ULONG cRounds = 0;
+    while ((LONG)(dwEnd - GetTickCount()) > 0)
+    {
+        EnumStr->Reset();
+        ACList->Expand((cRounds & 1) ? Root : Windows);
+        cRounds++;
+    }
+
+    InterlockedExchange(&Data.Stop, 1);
+    ok(WaitForSingleObject(hThread, 60000) == WAIT_OBJECT_0, "The worker thread did not finish\n");
+    CloseHandle(hThread);
+
+    trace("%lu Expand calls, %ld items listed meanwhile\n", cRounds, Data.Fetched);
+    ok(cRounds > 1, "Only %lu rounds\n", cRounds);
+    ok(Data.Fetched > 0, "No item was listed\n");
+    ok(Data.Empty == 0, "%ld empty items\n", Data.Empty);
+}
+
 static void GetEnvStatus()
 {
     RTL_OSVERSIONINFOEXW rtlinfo = {0};
@@ -741,4 +828,5 @@ START_TEST(ACListISF)
     test_ACListISF_FAVORITES();
     test_ACListISF_FILESYSONLY();
     test_ACListISF_FILESYSDIRS();
+    test_ACListISF_Threads();
 }
