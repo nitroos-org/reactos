@@ -2022,6 +2022,13 @@ static INT LISTVIEW_ProcessLetterKeys(LISTVIEW_INFO *infoPtr, WPARAM charCode, L
     if (nItem != -1)
         LISTVIEW_KeySelection(infoPtr, nItem, 0);
 
+#ifdef __REACTOS__
+    /* The search above can take longer than KEY_DELAY (the text of 100,000 items is fetched from the application):
+       the keys typed meanwhile wait in the queue and would each start a new search string. The time that counts
+       is the time when this search is over. */
+    infoPtr->lastKeyPressTimestamp = GetTickCount();
+#endif
+
     return 0;
 }
 
