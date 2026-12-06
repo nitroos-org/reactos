@@ -9,6 +9,7 @@
 
 #include "pci.h"
 
+#include <ndk/exfuncs.h>
 #include <stdio.h>
 
 #define NDEBUG
@@ -362,6 +363,31 @@ PciCreateHardwareIDsString(PUNICODE_STRING HardwareIDs,
 }
 
 
+/*
+ * Did the system start through UEFI firmware? (SystemBootEnvironmentInformation,
+ * the value GetFirmwareType returns.) Only the firmware type of the record is
+ * read; the structure is the Vista definition.
+ */
+static
+BOOLEAN
+PciIsUefiBoot(VOID)
+{
+    struct
+    {
+        GUID BootIdentifier;
+        ULONG FirmwareType;     /* 1 BIOS, 2 UEFI */
+        ULONGLONG BootFlags;
+    } BootInfo;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&BootInfo, sizeof(BootInfo));
+    Status = ZwQuerySystemInformation(SystemBootEnvironmentInformation,
+                                      &BootInfo,
+                                      sizeof(BootInfo),
+                                      NULL);
+    return NT_SUCCESS(Status) && (BootInfo.FirmwareType == 2);
+}
+
 NTSTATUS
 PciCreateCompatibleIDsString(PUNICODE_STRING CompatibleIDs,
                              PPCI_DEVICE Device)
@@ -403,6 +429,20 @@ PciCreateCompatibleIDsString(PUNICODE_STRING CompatibleIDs,
                        L"PCI\\VEN_%04X",
                        Device->PciConfig.VendorID);
     Index++;
+
+    /*
+     * A display adapter of a UEFI boot that no driver matches by its own IDs: the framebuffer the firmware set
+     * up is served by lfbmp.sys, which ranks below every driver of the adapter but above the generic VGA
+     * class ID (the VBE miniport needs a VGA BIOS, which a UEFI boot does not have).
+     */
+    if ((Device->PciConfig.BaseClass == PCI_CLASS_DISPLAY_CTLR) &&
+        ((Device->PciConfig.SubClass == PCI_SUBCLASS_VID_VGA_CTLR) ||
+         (Device->PciConfig.SubClass == PCI_SUBCLASS_VID_XGA_CTLR)) &&
+        PciIsUefiBoot())
+    {
+        Index += _swprintf(&Buffer[Index], L"PCI\\UEFI_FRAMEBUFFER");
+        Index++;
+    }
 
     Index += _swprintf(&Buffer[Index],
                        L"PCI\\CC_%02X%02X%02X",
