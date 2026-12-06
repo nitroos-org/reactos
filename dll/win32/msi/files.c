@@ -1216,6 +1216,15 @@ UINT ACTION_PatchFiles( MSIPACKAGE *package )
 
         if (msi_is_global_assembly( comp ) || !patch->path) continue;
 
+        /* a file that InstallFiles did not write (an older copy stays in place,
+           or the file is another variant of a shared component) is not patched */
+        if (patch->File->state == msifs_skipped || patch->File->state == msifs_present ||
+            patch->File->state == msifs_hashmatch)
+        {
+            TRACE("file %s not installed, not patching\n", debugstr_w(patch->File->File));
+            continue;
+        }
+
         rc = patch_file( package, patch );
         if (rc && !(patch->Attributes & msidbPatchAttributesNonVital))
         {
