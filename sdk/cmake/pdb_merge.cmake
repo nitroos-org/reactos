@@ -11,6 +11,19 @@ foreach(_v HOST_LIST OUT)
     endif()
 endforeach()
 
+# Images that have no PDB by design (resource-only, prebuilt ...): -DNONE_LIST=<file of "name|reason" lines>. They are not
+# "missing".
+set(_none_names "")
+if(DEFINED NONE_LIST AND EXISTS "${NONE_LIST}")
+    file(STRINGS "${NONE_LIST}" _none_lines)
+    foreach(_line ${_none_lines})
+        if(_line MATCHES "^([^|]+)\\|")
+            string(TOLOWER "${CMAKE_MATCH_1}" _n)
+            list(APPEND _none_names "${_n}")
+        endif()
+    endforeach()
+endif()
+
 file(STRINGS "${HOST_LIST}" _host_lines)
 set(_out "")
 foreach(_line ${_host_lines})
@@ -43,7 +56,12 @@ if(DEFINED GUEST_LIST AND DEFINED GUEST_FILES AND EXISTS "${GUEST_LIST}" AND EXI
         if(_have_${_img})
             string(APPEND _out "${_img}|${_pdb_of_${_img}}\n")
         else()
-            string(APPEND _missing "${_dir}/${_name}\n")
+            string(TOLOWER "${_name}" _lname)
+            # list(FIND): the script runs without a policy setting, IN_LIST would be read as a variable name
+            list(FIND _none_names "${_lname}" _none_at)
+            if(_none_at LESS 0)
+                string(APPEND _missing "${_dir}/${_name}\n")
+            endif()
         endif()
     endforeach()
 endif()

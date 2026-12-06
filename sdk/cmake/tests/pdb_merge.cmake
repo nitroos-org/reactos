@@ -40,6 +40,17 @@ expect_file("${WORK}/all.txt"
     "/b/dll/win32/kernel32/kernel32.dll|/b/pdb/dll/win32/kernel32/kernel32.pdb\n/g/dll/win32/kernel32/kernel32.dll|/b/pdb/syswow64/dll/win32/kernel32/kernel32.pdb\n/g/dll/keyboard/kbdus.dll|/b/pdb/syswow64/dll/keyboard/kbdus.pdb\n")
 expect_file("${WORK}/all.txt.missing" "SysWOW64/lonely.dll\n")
 
+# images that have no PDB by design are not missing (name compared without regard to case); others still are
+file(WRITE "${WORK}/staged2.txt"
+    "SysWOW64|kernel32.dll|/g/dll/win32/kernel32/kernel32.dll\n"
+    "SysWOW64|lonely.dll|/g/dll/lonely/lonely.dll\n"
+    "SysWOW64|TzRes.dll|/g/dll/win32/tzres/tzres.dll\n"
+    "SysWOW64|libgallium_wgl.dll|/g/dll/3rdparty/mesa3d/libgallium_wgl.dll\n")
+file(WRITE "${WORK}/none.txt" "tzres.dll|resource-only\nlibgallium_wgl.dll|prebuilt\n")
+run(${CMAKE_COMMAND} -DHOST_LIST=${WORK}/host.txt -DGUEST_LIST=${WORK}/guest.txt -DGUEST_FILES=${WORK}/staged2.txt
+    -DNONE_LIST=${WORK}/none.txt -DOUT=${WORK}/all2.txt -P ${MERGE})
+expect_file("${WORK}/all2.txt.missing" "SysWOW64/lonely.dll\n")
+
 # without a guest build the list is the host's
 run(${CMAKE_COMMAND} -DHOST_LIST=${WORK}/host.txt -DOUT=${WORK}/host-only.txt -P ${MERGE})
 expect_file("${WORK}/host-only.txt" "/b/dll/win32/kernel32/kernel32.dll|/b/pdb/dll/win32/kernel32/kernel32.pdb\n")

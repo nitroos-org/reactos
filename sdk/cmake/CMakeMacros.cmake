@@ -655,6 +655,14 @@ function(add_importlibs _module)
     endforeach()
 endfunction()
 
+# Images of the installation medium that have no PDB by design (NITRO_PDB_PUBLICS): a resource-only image has no code to
+# describe, a prebuilt one is not built here. REASON is one word, e.g. resource-only or prebuilt. The manifest of the
+# symbols package names them, and the list of images without a PDB (pdb_merge.cmake) leaves them out.
+# Usage: nitro_pdb_none(<file name of the image, as installed> <reason>)
+function(nitro_pdb_none NAME REASON)
+    set_property(GLOBAL APPEND PROPERTY NITRO_PDB_NONE_LIST "${NAME}|${REASON}")
+endfunction()
+
 # Some helper lists
 list(APPEND VALID_MODULE_TYPES kernel kerneldll kernelmodedriver kmdfdriver wdmdriver nativecui nativedll win32cui win32gui win32dll win32ocx cpl module)
 list(APPEND KERNEL_MODULE_TYPES kernel kerneldll kernelmodedriver kmdfdriver wdmdriver)

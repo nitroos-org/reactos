@@ -86,6 +86,11 @@ endif()
 
 set_entrypoint(ucrtbase __acrt_DllMain 12)
 
+# PDB with the public symbols (NITRO_PDB_PUBLICS): this image is linked here, not through set_module_type
+if(COMMAND nitro_user_pdb_publics)
+    nitro_user_pdb_publics(ucrtbase)
+endif()
+
 target_link_libraries(ucrtbase
     ucrt
     msvcrt_shared
