@@ -10,6 +10,10 @@ add_library(win32u MODULE
     ${CMAKE_CURRENT_BINARY_DIR}/win32u.def)
 
 set_module_type(win32u module)
+# PDB with the public symbols (NITRO_PDB_PUBLICS): the type "module" does not get one from set_module_type
+if(COMMAND nitro_user_pdb_publics)
+    nitro_user_pdb_publics(win32u)
+endif()
 add_dependencies(win32u psdk)
 add_cd_file(TARGET win32u DESTINATION reactos/system32 FOR all)
 

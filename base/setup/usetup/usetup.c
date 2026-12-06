@@ -3752,7 +3752,7 @@ CompDrawList(PCOMPONENTS_STATE S, const ULONG *Visible, ULONG VisibleCount, ULON
         CompNarrow(Wide[0] ? Wide : S->Desc[i].Id, Name, sizeof(Name));
         Size[0] = '\0';
         if (S->SizesKnown)
-            CompFormatSize(S->OwnBytes[i], Size, sizeof(Size));
+            CompFormatSize(ComponentsInstalledBytes(S, i), Size, sizeof(Size));
         RtlStringCbPrintfA(Line, sizeof(Line), " [%c] %-40s %12s", (Selected & (1UL << i)) ? 'x' : ' ', Name, Size);
         CompRow((SHORT)(COMP_LIST_TOP + Row), Line, n == Cursor);
     }

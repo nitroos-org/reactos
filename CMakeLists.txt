@@ -449,10 +449,18 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
             string(APPEND _pdb_lines "$<TARGET_FILE:${_m}>|${_pdb_dir}/$<TARGET_FILE_BASE_NAME:${_m}>.pdb\n")
         endforeach()
         file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/pdb_modules.txt CONTENT "${_pdb_lines}")
+        # Images of the medium that have no PDB by design (nitro_pdb_none): "name|reason" lines
+        get_property(_pdb_none GLOBAL PROPERTY NITRO_PDB_NONE_LIST)
+        set(_pdb_none_lines "")
+        foreach(_entry ${_pdb_none})
+            string(APPEND _pdb_none_lines "${_entry}\n")
+        endforeach()
+        file(WRITE ${CMAKE_BINARY_DIR}/pdb_none.txt "${_pdb_none_lines}")
         # The list of the images of the medium: this build's and, with SYSWOW64, the 32-bit files of SysWOW64 (the nested build
         # lists every module it could build; only the files it staged count)
         set(_pdb_all_list ${CMAKE_BINARY_DIR}/pdb_modules_all.txt)
-        set(_pdb_merge_args -DHOST_LIST=${CMAKE_BINARY_DIR}/pdb_modules.txt -DOUT=${_pdb_all_list})
+        set(_pdb_merge_args -DHOST_LIST=${CMAKE_BINARY_DIR}/pdb_modules.txt -DOUT=${_pdb_all_list}
+            -DNONE_LIST=${CMAKE_BINARY_DIR}/pdb_none.txt)
         set(_pdb_guest_target "")
         if(SYSWOW64 AND NOT SYSWOW64_GUEST)
             list(APPEND _pdb_merge_args
@@ -464,6 +472,7 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
             COMMAND ${CMAKE_COMMAND} ${_pdb_merge_args} -P ${REACTOS_SOURCE_DIR}/sdk/cmake/pdb_merge.cmake
             COMMAND ${CMAKE_COMMAND}
                 -DLIST=${_pdb_all_list}
+                -DNONE_LIST=${CMAKE_BINARY_DIR}/pdb_none.txt
                 -DPDB_ROOT=${REACTOS_BINARY_DIR}/pdb
                 -DOUT=${REACTOS_BINARY_DIR}/pdb/MANIFEST.txt
                 -P ${REACTOS_SOURCE_DIR}/sdk/cmake/pdb_manifest.cmake
