@@ -1533,7 +1533,6 @@ SetMessageExtraInfo(
   return NtUserxSetMessageExtraInfo(lParam);
 }
 
-#if DBG
 LONG FASTCALL
 IntSwallowedFaultFilter(
     _In_ PCSTR Kind,
@@ -1568,7 +1567,6 @@ IntSwallowedFaultFilter(
              Kind, Detail, Record->ExceptionCode, Address, Module, Image);
     return EXCEPTION_EXECUTE_HANDLER;
 }
-#endif
 
 /*
  * A fault inside a dialog procedure is not caught here: it goes on to the handlers of the thread and, if there is none,
