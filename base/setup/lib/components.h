@@ -67,6 +67,10 @@ typedef struct _COMPONENTS_STATE
     PULONG FileMask;
     PULONGLONG FileBytes;
     ULONGLONG OwnBytes[COMPONENT_MAX];  /* bytes of all files that belong to component i */
+    ULONGLONG ExtraBytes[COMPONENT_MAX];/* "ExtraBytes" of components.inf: what a component takes on the disk once Setup
+                                           has installed its package, besides the package files themselves (the
+                                           cabinet holds an installer package, not the files it installs); counts
+                                           only if the component has files on the medium */
     ULONG GlobCount;                    /* the file patterns of every component, for ComponentsAddFile */
     PCWSTR Glob[COMPONENT_GLOB_MAX];
     UCHAR GlobOwner[COMPONENT_GLOB_MAX];
@@ -258,12 +262,27 @@ ComponentsAddFile(
     _In_ ULONGLONG Bytes);
 
 /* Bytes that are not installed when only the components in Selected are: the files of every component that exists
- * in this edition and is not in Selected (a file shared by two components counts once). */
+ * in this edition and is not in Selected (a file shared by two components counts once), and the ExtraBytes of each
+ * such component that has files. */
 ULONGLONG
 NTAPI
 ComponentsBytesLeftOut(
     _In_ PCOMPONENTS_STATE State,
     _In_ ULONG Selected);
+
+/* What component i takes on the disk: its files on the medium and, if it has any, its ExtraBytes */
+ULONGLONG
+NTAPI
+ComponentsInstalledBytes(
+    _In_ PCOMPONENTS_STATE State,
+    _In_ ULONG Index);
+
+/* The value of an "ExtraBytes" key: decimal digits only, at most 2^40 (1 TB); anything else is not a size (FALSE) */
+BOOLEAN
+NTAPI
+ComponentParseBytes(
+    _In_ PCWSTR Text,
+    _Out_ PULONGLONG Bytes);
 
 /* The profile and the selection chosen on the page: becomes the selection of the installation (the same state as an
  * answer file leaves: resolved, logged, file filter built). Returns TRUE if anything is left out or the profile is

@@ -93,6 +93,7 @@
 @ stdcall ComponentsToggle(long ptr long long long ptr ptr ptr)
 @ stdcall ComponentsApplicableMask(long ptr)
 @ stdcall -ret64 ComponentsBytesLeftOut(ptr long)
+@ stdcall -ret64 ComponentsInstalledBytes(ptr long)
 @ stdcall ComponentsSetChoice(ptr long long)
 @ stdcall ComponentsProfileSelection(ptr long)
 @ stdcall ComponentsGetText(ptr long wstr ptr long)

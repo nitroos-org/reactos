@@ -439,7 +439,48 @@ ComponentsBytesLeftOut(
         if (State->FileMask[i] & Off)
             Total += State->FileBytes[i];
     }
+    for (i = 0; i < State->Count; ++i)
+    {
+        if ((Off & (1UL << i)) && State->OwnBytes[i])
+            Total += State->ExtraBytes[i];
+    }
     return Total;
+}
+
+ULONGLONG
+NTAPI
+ComponentsInstalledBytes(
+    _In_ PCOMPONENTS_STATE State,
+    _In_ ULONG Index)
+{
+    return State->OwnBytes[Index] + (State->OwnBytes[Index] ? State->ExtraBytes[Index] : 0);
+}
+
+BOOLEAN
+NTAPI
+ComponentParseBytes(
+    _In_ PCWSTR Text,
+    _Out_ PULONGLONG Bytes)
+{
+    ULONGLONG Value = 0;
+
+    *Bytes = 0;
+    while (*Text == L' ' || *Text == L'\t')
+        ++Text;
+    if (*Text < L'0' || *Text > L'9')
+        return FALSE;
+    for (; *Text >= L'0' && *Text <= L'9'; ++Text)
+    {
+        Value = Value * 10 + (*Text - L'0');
+        if (Value > (1ULL << 40))
+            return FALSE;
+    }
+    while (*Text == L' ' || *Text == L'\t')
+        ++Text;
+    if (*Text)
+        return FALSE;
+    *Bytes = Value;
+    return TRUE;
 }
 
 
@@ -601,6 +642,11 @@ ComponentsLoad(
         }
         Desc->Depends = ReadIdMask(State, Desc->Id, L"Depends");
         Desc->Conflicts = ReadIdMask(State, Desc->Id, L"Conflicts");
+
+        /* Written by the build from the installer package the medium carries (0 or absent: the files are the size) */
+        Value = GetKeyField(State->Inf, Desc->Id, L"ExtraBytes", 1);
+        if (Value && !ComponentParseBytes(Value, &State->ExtraBytes[i]))
+            State->ExtraBytes[i] = 0;
 
         /* The file patterns of every component, for the sizes (ComponentsAddFile) */
         if (Desc->Applicable)

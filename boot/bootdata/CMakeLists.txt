@@ -4,8 +4,34 @@ add_subdirectory(packages)
 # Setup settings file
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/txtsetup.sif DESTINATION reactos NO_CAB FOR bootcd regtest)
 
-# Optional components (read by setup only when the answer file has a [Components] section)
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/components.inf DESTINATION reactos NO_CAB FOR bootcd regtest)
+# Optional components (read by setup only when the answer file has a [Components] section).
+# The installed size of PowerShell 7 (the cabinet holds only the MSI, Setup installs it) is read from the MSI that
+# base/applications/featmgr stages (same script, same pin; the script downloads the MSI if it is not there yet, the
+# order of the two directories does not matter), so the number cannot go stale when the package changes. Without a
+# staged MSI or without 7-Zip the component has no files or no installed size: 0.
+set(POWERSHELL7_INSTALLED_BYTES 0)
+if(ARCH STREQUAL "amd64")
+    option(FEATMGR_PS7_PREINSTALL "amd64: bundle the PowerShell 7 MSI in the image and install it during setup (downloaded at configure)" ON)
+    set(_ps7_script ${CMAKE_SOURCE_DIR}/base/applications/featmgr/payload/powershell-7/stage-powershell7.sh)
+    if(FEATMGR_PS7_PREINSTALL AND EXISTS ${_ps7_script})
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_ps7_script})
+        execute_process(
+            COMMAND bash ${_ps7_script} --installed-bytes
+            RESULT_VARIABLE _ps7_rc
+            OUTPUT_VARIABLE _ps7_out
+            ERROR_VARIABLE _ps7_err)
+        string(STRIP "${_ps7_out}" _ps7_out)
+        string(REGEX MATCH "[0-9]+$" _ps7_bytes "${_ps7_out}")
+        if(_ps7_rc EQUAL 0 AND _ps7_bytes)
+            set(POWERSHELL7_INSTALLED_BYTES ${_ps7_bytes})
+            message(STATUS "PowerShell 7: installed size ${POWERSHELL7_INSTALLED_BYTES} bytes (read from the MSI)")
+        else()
+            message(STATUS "PowerShell 7: no installed size for the component page (rc=${_ps7_rc}): ${_ps7_err}")
+        endif()
+    endif()
+endif()
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/components.inf ${CMAKE_CURRENT_BINARY_DIR}/components.inf @ONLY)
+add_cd_file(FILE ${CMAKE_CURRENT_BINARY_DIR}/components.inf DESTINATION reactos NO_CAB FOR bootcd regtest)
 
 add_custom_target(converted_caroots_inf DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/caroots.inf)
 utf16le_convert(${CMAKE_CURRENT_SOURCE_DIR}/caroots.inf ${CMAKE_CURRENT_BINARY_DIR}/caroots.inf)

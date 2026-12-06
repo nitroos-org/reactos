@@ -422,6 +422,34 @@ Test_Sizes(void)
     /* the component of another edition is never "left out" */
     ok(ComponentsBytesLeftOut(&s, 0x7) == 0, "other edition\n");
 
+    /* an installer package: the files it installs are not on the medium, the build writes their size (ExtraBytes) */
+    s.ExtraBytes[0] = 7000;
+    s.ExtraBytes[1] = 0;
+    s.ExtraBytes[2] = 123456;       /* no files and not in this edition: never counted */
+    ok(ComponentsInstalledBytes(&s, 0) == 5700 + 7000, "wow64 installed: %I64u\n", ComponentsInstalledBytes(&s, 0));
+    ok(ComponentsInstalledBytes(&s, 1) == 1700, "accessories has no extra: %I64u\n", ComponentsInstalledBytes(&s, 1));
+    ok(ComponentsInstalledBytes(&s, 2) == 0, "no files, no extra: %I64u\n", ComponentsInstalledBytes(&s, 2));
+    ok(ComponentsBytesLeftOut(&s, 0x3) == 0, "everything on, extra: nothing left out\n");
+    ok(ComponentsBytesLeftOut(&s, 0x1) == 1000 + 700, "accessories off, extra of wow64 stays: %I64u\n", ComponentsBytesLeftOut(&s, 0x1));
+    ok(ComponentsBytesLeftOut(&s, 0x2) == 5000 + 700 + 7000, "wow64 off with its extra: %I64u\n", ComponentsBytesLeftOut(&s, 0x2));
+    ok(ComponentsBytesLeftOut(&s, 0x0) == 6700 + 7000, "both off: %I64u\n", ComponentsBytesLeftOut(&s, 0x0));
+    ok(ComponentsBytesLeftOut(&s, 0x7) == 0, "other edition, extra: %I64u\n", ComponentsBytesLeftOut(&s, 0x7));
+    s.ExtraBytes[0] = 0;
+
+    /* the value of the key */
+    {
+        ULONGLONG b = 99;
+
+        ok(ComponentParseBytes(L"297258944", &b) && b == 297258944, "plain number: %I64u\n", b);
+        ok(ComponentParseBytes(L" 12 ", &b) && b == 12, "blanks around: %I64u\n", b);
+        ok(ComponentParseBytes(L"0", &b) && b == 0, "zero\n");
+        ok(!ComponentParseBytes(L"", &b) && b == 0, "empty\n");
+        ok(!ComponentParseBytes(L"@VALUE@", &b) && b == 0, "an unexpanded placeholder\n");
+        ok(!ComponentParseBytes(L"12x", &b), "trailing text\n");
+        ok(!ComponentParseBytes(L"-5", &b), "a sign\n");
+        ok(!ComponentParseBytes(L"99999999999999999999999", &b), "too big\n");
+    }
+
     /* more files than the first allocation */
     for (i = 0; i < 2000; ++i)
         ComponentsAddFile(&s, L"SysWOW64\\x.dll", 1);
