@@ -44,6 +44,124 @@ static NTSTATUS OpenPackageDirectory(ULONG Session, ACCESS_MASK Access, PHANDLE 
     return pOpenDirectory(Handle, Access, &Attributes);
 }
 
+#define OTHER_PACKAGE L"S-1-15-2-3832788584-2518241925-2067964933-4005320318-1370276574-3608861722-327331118"
+
+/* tries to make \Sessions\<n>\AppContainerNamedObjects\<OTHER_PACKAGE> with the thread token as it is now */
+static NTSTATUS MakeOtherPackageDirectory(ULONG Session)
+{
+    WCHAR Path[256];
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES Attributes;
+    HANDLE Directory = NULL;
+    NTSTATUS Status;
+
+    StringCchPrintfW(Path, ARRAYSIZE(Path), L"\\Sessions\\%lu\\AppContainerNamedObjects\\%s", Session, OTHER_PACKAGE);
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtCreateDirectoryObject(&Directory, DIRECTORY_QUERY | DIRECTORY_TRAVERSE, &Attributes);
+    if (NT_SUCCESS(Status))
+        NtClose(Directory);
+    return Status;
+}
+
+/* the thread runs with Token (a primary or impersonation token, duplicated here) for MakeOtherPackageDirectory */
+static NTSTATUS MakeOtherPackageDirectoryAs(ULONG Session, HANDLE Token)
+{
+    HANDLE Impersonation = NULL;
+    NTSTATUS Status = STATUS_UNSUCCESSFUL;
+
+    if (!DuplicateTokenEx(Token, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenImpersonation, &Impersonation))
+    {
+        trace("DuplicateTokenEx failed with %lu\n", GetLastError());
+        return STATUS_UNSUCCESSFUL;
+    }
+    if (SetThreadToken(NULL, Impersonation))
+    {
+        Status = MakeOtherPackageDirectory(Session);
+        RevertToSelf();
+    }
+    else
+        trace("SetThreadToken failed with %lu\n", GetLastError());
+    CloseHandle(Impersonation);
+    return Status;
+}
+
+/*
+ * Who may make a package directory of their own in \Sessions\<n>\AppContainerNamedObjects before the real token of
+ * the package is made: the user of the session may (it has the access to the parent that Windows gives it, and it
+ * is the one who makes the tokens), a process of a lower integrity level, a restricted token and a token in an
+ * AppContainer may not.
+ */
+static void test_who_may_make_a_package_directory(ULONG Session, PFN_CreateAppContainerToken pCreate, PSID Package)
+{
+    SECCAPS Caps;
+    HANDLE Process = NULL, Low = NULL, Restricted = NULL, AppContainer = NULL;
+    SID_AND_ATTRIBUTES Everyone;
+    TOKEN_MANDATORY_LABEL Label;
+    PSID EveryoneSid = NULL, LowSid = NULL;
+    SID_IDENTIFIER_AUTHORITY WorldAuthority = {SECURITY_WORLD_SID_AUTHORITY};
+    SID_IDENTIFIER_AUTHORITY LabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+    NTSTATUS Status;
+
+    Status = MakeOtherPackageDirectory(Session);
+    ok(Status == STATUS_SUCCESS, "the user of the session cannot make a package directory: 0x%lx\n", Status);
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &Process))
+    {
+        skip("OpenProcessToken failed with %lu\n", GetLastError());
+        return;
+    }
+
+    /* low integrity level */
+    if (DuplicateTokenEx(Process, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenImpersonation, &Low) &&
+        AllocateAndInitializeSid(&LabelAuthority, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &LowSid))
+    {
+        Label.Label.Sid = LowSid;
+        Label.Label.Attributes = SE_GROUP_INTEGRITY;
+        if (SetTokenInformation(Low, TokenIntegrityLevel, &Label, sizeof(Label)))
+        {
+            Status = MakeOtherPackageDirectoryAs(Session, Low);
+            ok(Status == STATUS_ACCESS_DENIED, "a low integrity level token made a package directory: 0x%lx\n", Status);
+        }
+        else
+            skip("SetTokenInformation failed with %lu\n", GetLastError());
+    }
+    else
+        skip("no low integrity level token: %lu\n", GetLastError());
+
+    /* restricted token: the restricting SID (Everyone) has no right to make anything there */
+    if (AllocateAndInitializeSid(&WorldAuthority, 1, SECURITY_WORLD_RID, 0, 0, 0, 0, 0, 0, 0, &EveryoneSid))
+    {
+        Everyone.Sid = EveryoneSid;
+        Everyone.Attributes = 0;
+        if (CreateRestrictedToken(Process, 0, 0, NULL, 0, NULL, 1, &Everyone, &Restricted))
+        {
+            Status = MakeOtherPackageDirectoryAs(Session, Restricted);
+            ok(Status == STATUS_ACCESS_DENIED, "a restricted token made a package directory: 0x%lx\n", Status);
+        }
+        else
+            skip("CreateRestrictedToken failed with %lu\n", GetLastError());
+    }
+
+    /* a token in an AppContainer (of the first package) */
+    memset(&Caps, 0, sizeof(Caps));
+    Caps.AppContainerSid = Package;
+    if (pCreate(NULL, &Caps, &AppContainer))
+    {
+        Status = MakeOtherPackageDirectoryAs(Session, AppContainer);
+        ok(Status == STATUS_ACCESS_DENIED, "an AppContainer token made a package directory: 0x%lx\n", Status);
+    }
+    else
+        skip("CreateAppContainerToken failed with %lu\n", GetLastError());
+
+    if (AppContainer) CloseHandle(AppContainer);
+    if (Restricted) CloseHandle(Restricted);
+    if (Low) CloseHandle(Low);
+    if (EveryoneSid) FreeSid(EveryoneSid);
+    if (LowSid) FreeSid(LowSid);
+    CloseHandle(Process);
+}
+
 START_TEST(CreateAppContainerToken)
 {
     PFN_CreateAppContainerToken pCreate;
@@ -142,6 +260,8 @@ START_TEST(CreateAppContainerToken)
     ok(Status == STATUS_OBJECT_NAME_NOT_FOUND, "the directory stays after the last token is closed: 0x%lx\n", Status);
     if (NT_SUCCESS(Status))
         CloseHandle(Directory);
+
+    test_who_may_make_a_package_directory(Session, pCreate, Package);
 
 Close:
     if (Token1)
