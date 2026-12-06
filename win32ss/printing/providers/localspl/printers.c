@@ -1597,9 +1597,19 @@ Failure:
 }
 
 static DWORD
-_LocalOpenPrintServerHandle(PHANDLE phPrinter)
+_LocalOpenPrintServerHandle(PHANDLE phPrinter, PPRINTER_DEFAULTSW pDefault)
 {
     PLOCAL_HANDLE pHandle;
+
+    // A print server handle has no "use" right: a caller that asks for printer use access and for no
+    // server or administrative right at all is refused, as Windows refuses it (access denied).
+    // Callers without a PRINTER_DEFAULTS structure, or with other rights, are not affected.
+    if (pDefault &&
+        (pDefault->DesiredAccess & PRINTER_ACCESS_USE) &&
+        !(pDefault->DesiredAccess & (SERVER_ACCESS_ADMINISTER | SERVER_ACCESS_ENUMERATE | PRINTER_ACCESS_ADMINISTER)))
+    {
+        return ERROR_ACCESS_DENIED;
+    }
 
     // Create a new generic handle.
     pHandle = DllAllocSplMem(sizeof(LOCAL_HANDLE));
@@ -1746,6 +1756,7 @@ LocalOpenPrinter(PWSTR lpPrinterName, HANDLE* phPrinter, PPRINTER_DEFAULTSW pDef
     PWSTR pwszFirstParameter = NULL;
     PWSTR pwszSecondParameter;
     WCHAR wszComputerName[MAX_COMPUTERNAME_LENGTH + 1];
+    BOOL bServerHandleRequest = FALSE;
 
     TRACE("LocalOpenPrinter(%S, %p, %p)\n", lpPrinterName, phPrinter, pDefault);
 
@@ -1755,7 +1766,8 @@ LocalOpenPrinter(PWSTR lpPrinterName, HANDLE* phPrinter, PPRINTER_DEFAULTSW pDef
     if (!lpPrinterName)
     {
         // The caller wants a Print Server handle and provided a NULL string.
-        dwErrorCode = _LocalOpenPrintServerHandle(phPrinter);
+        bServerHandleRequest = TRUE;
+        dwErrorCode = _LocalOpenPrintServerHandle(phPrinter, pDefault);
         goto Cleanup;
     }
 
@@ -1794,7 +1806,8 @@ LocalOpenPrinter(PWSTR lpPrinterName, HANDLE* phPrinter, PPRINTER_DEFAULTSW pDef
         {
             // The caller wants a Print Server handle and provided a string like:
             //    "\\COMPUTERNAME"
-            dwErrorCode = _LocalOpenPrintServerHandle(phPrinter);
+            bServerHandleRequest = TRUE;
+            dwErrorCode = _LocalOpenPrintServerHandle(phPrinter, pDefault);
             goto Cleanup;
         }
 
@@ -1869,6 +1882,12 @@ Cleanup:
         DllFreeSplMem(pwszFirstParameter);
 
     SetLastError(dwErrorCode);
+
+    // A refused print server handle ends the routing: the other providers must not turn the
+    // access denied into "invalid printer name".
+    if (bServerHandleRequest && dwErrorCode == ERROR_ACCESS_DENIED)
+        return ROUTER_STOP_ROUTING;
+
     return (dwErrorCode == ERROR_SUCCESS);
 }
 
