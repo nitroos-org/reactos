@@ -194,4 +194,5 @@ extern SPIVALUES gspv;
 extern BOOL g_PaintDesktopVersion;
 
 BOOL InitSysParams();
+VOID UserRemakeWallpaper(VOID);
 #define SPITESTPREF(x) (gspv.dwUserPrefMask & x ? 1 : 0)

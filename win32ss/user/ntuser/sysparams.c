@@ -685,17 +685,14 @@ IntStretchWallpaper(
     _In_ PWND pwndDesktop,
     _In_ HBITMAP hBitmap);
 
+static UINT_PTR SpiLoadWallpaper(VOID);
+
 static
 UINT_PTR
 SpiSetWallpaper(PVOID pvParam, FLONG fl)
 {
     UNICODE_STRING ustr;
-    WCHAR awc[MAX_PATH];
     BOOL bResult;
-    HBITMAP hbmp, hOldBitmap;
-    SURFACE *psurfBmp;
-    ULONG ulTile, ulStyle;
-    ULONG dwLastError;
 
     REQ_INTERACTIVE_WINSTA(ERROR_REQUIRES_INTERACTIVE_WINDOWSTATION);
 
@@ -736,6 +733,21 @@ SpiSetWallpaper(PVOID pvParam, FLONG fl)
     {
         SpiStoreSz(KEY_DESKTOP, L"Wallpaper", gspv.awcWallpaper);
     }
+
+    return SpiLoadWallpaper();
+}
+
+/* Loads the picture named in gspv.awcWallpaper, in the mode of the registry, and makes it the wallpaper */
+static
+UINT_PTR
+SpiLoadWallpaper(VOID)
+{
+    UNICODE_STRING ustr;
+    WCHAR awc[MAX_PATH];
+    HBITMAP hbmp, hOldBitmap;
+    SURFACE *psurfBmp;
+    ULONG ulTile, ulStyle;
+    ULONG dwLastError;
 
     /* Got a filename? */
     if (gspv.awcWallpaper[0] != 0)
@@ -836,6 +848,25 @@ SpiSetWallpaper(PVOID pvParam, FLONG fl)
 
 
     return (UINT_PTR)KEY_DESKTOP;
+}
+
+/*
+ * A wallpaper that is stretched (stretch, fit, fill) is a copy made for the size of the screen at the time it was
+ * set: after a change of the display mode it is made again for the new size, or the part of the screen outside the
+ * old size is never painted.
+ */
+VOID
+UserRemakeWallpaper(VOID)
+{
+    if (!gspv.hbmWallpaper || gspv.awcWallpaper[0] == 0)
+        return;
+
+    if (gspv.WallpaperMode != wmStretch &&
+        gspv.WallpaperMode != wmFit &&
+        gspv.WallpaperMode != wmFill)
+        return;
+
+    SpiLoadWallpaper();
 }
 
 static BOOL

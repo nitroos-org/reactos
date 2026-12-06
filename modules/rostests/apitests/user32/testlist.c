@@ -141,6 +141,7 @@ extern void func_WmCharAnsi(void);
 extern void func_KeyboardLLHook(void);
 extern void func_WallpaperAccess(void);
 extern void func_WallpaperBitmaps(void);
+extern void func_WallpaperModeChange(void);
 extern void func_LoadImage(void);
 extern void func_LoadImageGCC(void);
 extern void func_LoadImagePngIcon(void);
@@ -401,6 +402,7 @@ const struct test winetest_testlist[] =
     { "LoadImageGCC", func_LoadImageGCC },
     { "WallpaperAccess", func_WallpaperAccess },
     { "WallpaperBitmaps", func_WallpaperBitmaps },
+    { "WallpaperModeChange", func_WallpaperModeChange },
     { "LoadImagePngIcon", func_LoadImagePngIcon },
     { "LookupIconIdFromDirectoryEx", func_LookupIconIdFromDirectoryEx },
     { "MenuItemData", func_MenuItemData },

@@ -1029,6 +1029,10 @@ UserChangeDisplaySettings(
 
         //co_IntShowDesktop(pdesk, ppdev->gdiinfo.ulHorzRes, ppdev->gdiinfo.ulVertRes);
 
+        /* The desktop window has its new size now (WM_DISPLAYCHANGE): a stretched wallpaper is made for it */
+        if (lResult == DISP_CHANGE_SUCCESSFUL)
+            UserRemakeWallpaper();
+
         UserRedrawDesktop();
     }
 
