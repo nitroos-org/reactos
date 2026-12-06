@@ -3,6 +3,7 @@ spec2def(appxdeploymentclient.dll appxdeploymentclient.spec)
 
 list(APPEND SOURCE
     main.c
+    appservice.c
     ${CMAKE_CURRENT_BINARY_DIR}/appxdeploymentclient_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/appxdeploymentclient.def)
 

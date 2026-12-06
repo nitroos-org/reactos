@@ -15,6 +15,7 @@
  */
 
 #include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #define WIN32_NO_STATUS
 #include <windef.h>
@@ -273,6 +274,89 @@ typedef struct _BASEP_SECURITY_CAPABILITIES
 } BASEP_SECURITY_CAPABILITIES, *PBASEP_SECURITY_CAPABILITIES;
 
 #ifdef KERNELBASE_NT6_NTDLL
+#ifndef STATUS_OBJECT_NAME_COLLISION
+#define STATUS_OBJECT_NAME_COLLISION ((NTSTATUS)0xC0000035)
+#endif
+
+#define BASEP_DIRECTORY_QUERY               0x0001
+#define BASEP_DIRECTORY_TRAVERSE            0x0002
+#define BASEP_DIRECTORY_CREATE_OBJECT       0x0004
+#define BASEP_DIRECTORY_CREATE_SUBDIRECTORY 0x0008
+#define BASEP_DIRECTORY_OPEN_ACCESS \
+    (BASEP_DIRECTORY_QUERY | BASEP_DIRECTORY_TRAVERSE | BASEP_DIRECTORY_CREATE_OBJECT | \
+     BASEP_DIRECTORY_CREATE_SUBDIRECTORY)
+
+/*
+ * Opens the named object directory of an AppContainer, \Sessions\<n>\AppContainerNamedObjects\<package SID>, and
+ * makes it when it does not exist (a named object directory exists while a handle to it is open, and the token keeps
+ * one). The descriptor has the entries of the directory of a package on Windows Server 2022 (measured, the
+ * package's own entries and the low mandatory label) and, so that the program that makes the token can use the
+ * directory too, the user of the token. The system groups of the session that the measured directory has are
+ * left out: nothing here runs as them. Returns NULL when there is none to keep (a session without the parent
+ * directory, a token that cannot be read, no right to make it): the token then has no directory, as before.
+ */
+static
+HANDLE
+BasepCreateAppContainerDirectory(
+    _In_ HANDLE Token,
+    _In_ PSID PackageSid)
+{
+    union { TOKEN_USER User; BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } UserInfo;
+    WCHAR Sddl[512], Path[256];
+    PWSTR PackageString = NULL, UserString = NULL;
+    PSECURITY_DESCRIPTOR Descriptor = NULL;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES Attributes;
+    HANDLE Directory = NULL;
+    DWORD Size, Session;
+    NTSTATUS Status;
+
+    if (!IsAppContainerSid(PackageSid) || !ProcessIdToSessionId(GetCurrentProcessId(), &Session))
+        return NULL;
+
+    if (!GetTokenInformation(Token, TokenUser, &UserInfo, sizeof(UserInfo), &Size))
+        return NULL;
+
+    if (!ConvertSidToStringSidW(PackageSid, &PackageString))
+        return NULL;
+    if (!ConvertSidToStringSidW(UserInfo.User.User.Sid, &UserString))
+        goto Quit;
+
+    if ((_snwprintf(Sddl, ARRAYSIZE(Sddl),
+                    L"D:(A;;0xf000f;;;%s)(A;OICIIO;GA;;;%s)(A;;0xf000f;;;SY)(A;;0xf000f;;;%s)(A;OICIIO;GA;;;%s)"
+                    L"S:(ML;;NW;;;LW)",
+                    UserString, UserString, PackageString, PackageString) < 0) ||
+        (_snwprintf(Path, ARRAYSIZE(Path), L"\\Sessions\\%lu\\AppContainerNamedObjects\\%s",
+                    Session, PackageString) < 0))
+    {
+        goto Quit;
+    }
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(Sddl, SDDL_REVISION_1, &Descriptor, NULL))
+        goto Quit;
+
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, Descriptor);
+    Status = NtCreateDirectoryObject(&Directory, DELETE | READ_CONTROL | WRITE_DAC | WRITE_OWNER |
+                                     BASEP_DIRECTORY_OPEN_ACCESS, &Attributes);
+    if (Status == STATUS_OBJECT_NAME_COLLISION)
+    {
+        /* Another token of the package keeps it: open it */
+        Attributes.SecurityDescriptor = NULL;
+        Status = NtOpenDirectoryObject(&Directory, BASEP_DIRECTORY_OPEN_ACCESS, &Attributes);
+    }
+    if (!NT_SUCCESS(Status))
+        Directory = NULL;
+
+Quit:
+    if (Descriptor)
+        LocalFree(Descriptor);
+    if (UserString)
+        LocalFree(UserString);
+    LocalFree(PackageString);
+    return Directory;
+}
+
 /*
  * @implemented
  *
@@ -280,10 +364,12 @@ typedef struct _BASEP_SECURITY_CAPABILITIES
  * AppContainer SID of SecurityCapabilities and holds its capabilities (Chromium's sandbox builds its renderer
  * tokens with it). The kernel checks the SIDs.
  *
- * Windows also creates the AppContainer's named object directory (\Sessions\<n>\AppContainerNamedObjects\<SID>)
- * and its links and hands them to the token; that is not done here: AppContainer processes keep using the session's
- * named objects, and no access is checked against the AppContainer (as before AppContainer tokens existed).
- * The error codes for bad arguments are not measured on Windows.
+ * Like Windows it also makes the AppContainer's named object directory (\Sessions\<n>\AppContainerNamedObjects\
+ * <SID>) and hands it to the token, which keeps it for as long as it exists (Adobe Acrobat opens it after it has
+ * made the token and does not start without it). Its links are not made, and a process in the AppContainer
+ * still makes its named objects where every process does.
+ * Not measured on Windows: which part makes the directory (the descriptor of the directory of a package is), the
+ * error codes for bad arguments.
  */
 BOOL
 WINAPI
@@ -292,7 +378,7 @@ CreateAppContainerToken(
     _In_ PBASEP_SECURITY_CAPABILITIES SecurityCapabilities,
     _Out_ PHANDLE OutToken)
 {
-    HANDLE Token = TokenHandle, OwnToken = NULL, NewToken = NULL;
+    HANDLE Token = TokenHandle, OwnToken = NULL, NewToken = NULL, Directory;
     NTSTATUS Status;
 
     if (!SecurityCapabilities || !OutToken)
@@ -312,6 +398,7 @@ CreateAppContainerToken(
         Token = OwnToken;
     }
 
+    Directory = BasepCreateAppContainerDirectory(Token, SecurityCapabilities->AppContainerSid);
     Status = NtCreateLowBoxToken(&NewToken,
                                  Token,
                                  TOKEN_ALL_ACCESS,
@@ -319,8 +406,10 @@ CreateAppContainerToken(
                                  SecurityCapabilities->AppContainerSid,
                                  SecurityCapabilities->CapabilityCount,
                                  SecurityCapabilities->Capabilities,
-                                 0,
-                                 NULL);
+                                 Directory ? 1 : 0,
+                                 Directory ? &Directory : NULL);
+    if (Directory)
+        NtClose(Directory);
     if (OwnToken)
         NtClose(OwnToken);
     if (!NT_SUCCESS(Status))

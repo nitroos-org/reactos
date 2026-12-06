@@ -27,6 +27,9 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(appx);
 
+/* appservice.c: Windows.ApplicationModel.AppService.AppServiceConnection */
+HRESULT appservice_get_activation_factory(const WCHAR *name, IActivationFactory **out);
+
 static const WCHAR class_name[] = L"Windows.Management.Deployment.PackageManager";
 /* What Windows answers for the collection that a FindPackages* call returns */
 static const WCHAR packages_class_name[] = L"Windows.Foundation.Collections.IVector`1<Windows.ApplicationModel.Package>";
@@ -1573,8 +1576,10 @@ HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **out
         return E_POINTER;
     *out = NULL;
 
-    if (!name || _wcsicmp(name, class_name) != 0)
+    if (!name)
         return CLASS_E_CLASSNOTAVAILABLE;
+    if (_wcsicmp(name, class_name) != 0)
+        return appservice_get_activation_factory(name, out);
 
     *out = &factory.IActivationFactory_iface;
     InterlockedIncrement(&factory.ref);
