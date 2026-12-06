@@ -15,7 +15,8 @@
 #include "apphelp.h"
 #include "shimeng.h"
 
-
+#define GPLK_USER                   1
+#define GPLK_MACHINE                2
 
 FARPROC WINAPI StubGetProcAddress(HINSTANCE hModule, LPCSTR lpProcName);
 BOOL WINAPI SE_IsShimDll(PVOID BaseAddress);
@@ -488,12 +489,88 @@ static VOID SeiSetLayerEnvVar(LPCWSTR wszLayer)
 
 #define MAX_LAYER_LENGTH            256
 
-/* Translate all Exe and Layer entries to Shims, and propagate all layers */
-static VOID SeiBuildShimRefArray(HSDB hsdb, SDBQUERYRESULT* pQuery, PARRAY pShimRef, PFLAGINFO pFlagInfo)
+/* Is the layer Name one of the blank or tab separated names in List? A leading '!' or '#' of the list is skipped */
+static BOOL SeiLayerInList(LPCWSTR List, LPCWSTR Name)
+{
+    SIZE_T NameLen = wcslen(Name);
+
+    if (!List || !NameLen)
+        return FALSE;
+
+    while (*List == L'!' || *List == L'#' || *List == L' ' || *List == L'\t')
+        List++;
+
+    while (*List)
+    {
+        SIZE_T Len = wcscspn(List, L" \t");
+
+        if (Len == NameLen && !_wcsnicmp(List, Name, Len))
+            return TRUE;
+
+        List += Len;
+        while (*List == L' ' || *List == L'\t')
+            List++;
+    }
+    return FALSE;
+}
+
+/*
+ * A layer a user chose for the program (the Compatibility tab, or __COMPAT_LAYER) is passed on to the programs it
+ * starts. A layer the database assigns to one program by itself is not: it describes that program only.
+ * ChosenLayers holds the names the user chose for ProcessImage and the environment.
+ */
+static BOOL SeiIsLayerChosen(LPCWSTR ChosenLayers, LPCWSTR LayerName)
+{
+    return SeiLayerInList(ChosenLayers, LayerName);
+}
+
+/* The layers set for the image in the registry (machine, then user) and in the environment of this process */
+static VOID SeiGetChosenLayers(LPCWSTR ProcessImage, PWSTR Buffer, SIZE_T BufferChars)
+{
+    static const UNICODE_STRING EnvKey = RTL_CONSTANT_STRING(L"__COMPAT_LAYER");
+    UNICODE_STRING EnvValue;
+    DWORD Bytes, Chars = 0;
+    WCHAR Registry[MAX_LAYER_LENGTH];
+
+    Buffer[0] = UNICODE_NULL;
+
+    if (ProcessImage)
+    {
+        /* The image name the loader hands over is an NT path */
+        if (!wcsncmp(ProcessImage, L"\\??\\", 4))
+            ProcessImage += 4;
+
+        Bytes = sizeof(Registry);
+        Registry[0] = UNICODE_NULL;
+        if (SdbGetPermLayerKeys(ProcessImage, Registry, &Bytes, GPLK_MACHINE | GPLK_USER) && Bytes)
+        {
+            Registry[ARRAYSIZE(Registry) - 1] = UNICODE_NULL;
+            if (SUCCEEDED(StringCchCopyW(Buffer, BufferChars, Registry)))
+                Chars = wcslen(Buffer);
+        }
+    }
+
+    if (Chars + 2 < BufferChars)
+    {
+        if (Chars)
+            Buffer[Chars++] = L' ';
+        RtlInitEmptyUnicodeString(&EnvValue, Buffer + Chars, (USHORT)((BufferChars - Chars - 1) * sizeof(WCHAR)));
+        if (NT_SUCCESS(RtlQueryEnvironmentVariable_U(NULL, &EnvKey, &EnvValue)))
+            Buffer[Chars + EnvValue.Length / sizeof(WCHAR)] = UNICODE_NULL;
+        else
+            Buffer[Chars ? Chars - 1 : 0] = UNICODE_NULL;
+    }
+}
+
+/* Translate all Exe and Layer entries to Shims, and propagate the layers the user chose */
+static VOID SeiBuildShimRefArray(LPCWSTR ProcessImage, HSDB hsdb, SDBQUERYRESULT* pQuery, PARRAY pShimRef, PFLAGINFO pFlagInfo)
 {
     WCHAR wszLayerEnvVar[MAX_LAYER_LENGTH] = { 0 };
+    WCHAR wszChosen[2 * MAX_LAYER_LENGTH + 2];
     BOOL HaveVersionLie = FALSE;
     DWORD n;
+
+    SeiGetChosenLayers(ProcessImage, wszChosen, ARRAYSIZE(wszChosen));
 
     for (n = 0; n < pQuery->dwExeCount; ++n)
     {
@@ -547,12 +624,15 @@ static VOID SeiBuildShimRefArray(HSDB hsdb, SDBQUERYRESULT* pQuery, PARRAY pShim
             {
                 HRESULT hr;
                 SeiDbgPrint(SEI_MSG, NULL, "ShimInfo(Layer(%S))\n", LayerName);
-                if (wszLayerEnvVar[0])
-                    StringCchCatW(wszLayerEnvVar, ARRAYSIZE(wszLayerEnvVar), L" ");
-                hr = StringCchCatW(wszLayerEnvVar, ARRAYSIZE(wszLayerEnvVar), LayerName);
-                if (!SUCCEEDED(hr))
+                if (SeiIsLayerChosen(wszChosen, LayerName))
                 {
-                    SHIMENG_FAIL("Unable to append %S\n", LayerName);
+                    if (wszLayerEnvVar[0])
+                        StringCchCatW(wszLayerEnvVar, ARRAYSIZE(wszLayerEnvVar), L" ");
+                    hr = StringCchCatW(wszLayerEnvVar, ARRAYSIZE(wszLayerEnvVar), LayerName);
+                    if (!SUCCEEDED(hr))
+                    {
+                        SHIMENG_FAIL("Unable to append %S\n", LayerName);
+                    }
                 }
             }
 
@@ -1285,7 +1365,7 @@ VOID SeiInit(LPCWSTR ProcessImage, HSDB hsdb, SDBQUERYRESULT* pQuery, BOOLEAN Pr
     */
 
     SeiDbgPrint(SEI_MSG, NULL, "ShimInfo(ExePath(%S))\n", ProcessImage);
-    SeiBuildShimRefArray(hsdb, pQuery, &ShimRefArray, &ShimFlags);
+    SeiBuildShimRefArray(ProcessImage, hsdb, pQuery, &ShimRefArray, &ShimFlags);
     if (ShimFlags.AppCompatFlags.QuadPart)
     {
         SeiDbgPrint(SEI_MSG, NULL, "Using KERNEL apphack flags 0x%llx\n", ShimFlags.AppCompatFlags.QuadPart);
