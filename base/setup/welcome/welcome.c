@@ -461,6 +461,24 @@ AddNewTopicEx(
     return pTopic;
 }
 
+/**
+ * @brief
+ * Tells whether this program runs from an optical disc (the installation
+ * disc, where it is started as setup.exe) and not from an installed system.
+ **/
+static BOOL
+IsRunningFromCD(VOID)
+{
+    TCHAR szPath[MAX_PATH];
+
+    if (!GetModuleFileName(NULL, szPath, ARRAYSIZE(szPath)))
+        return FALSE;
+    if (!szPath[0] || (szPath[1] != _T(':')) || (szPath[2] != _T('\\')))
+        return FALSE;
+    szPath[3] = 0;
+    return (GetDriveType(szPath) == DRIVE_CDROM);
+}
+
 static VOID
 LoadLocalizedResourcesInternal(VOID)
 {
@@ -469,9 +487,18 @@ LoadLocalizedResourcesInternal(VOID)
     UINT i;
     LPTSTR lpszCommand, lpszAction;
     TOPIC newTopic, *pTopic;
+    TCHAR szInstallerPath[MAX_PATH];
+    BOOL bFromCD = IsRunningFromCD();
 
     for (i = 0; i < MAX_NUMBER_INTERNAL_TOPICS; ++i)
     {
+        /*
+         * The topic that browses the disc only makes sense on the disc:
+         * on an installed system it would show the system drive.
+         */
+        if ((i == 1) && !bFromCD)
+            continue;
+
         lpszCommand = NULL, lpszAction = NULL;
 
         /* Retrieve the information */
@@ -489,6 +516,14 @@ LoadLocalizedResourcesInternal(VOID)
         if (*newTopic.szCommand)
         {
             lpszCommand = newTopic.szCommand;
+
+            /* No installer to start on an installed system: no topic for it */
+            if (!bFromCD && !_tcsicmp(newTopic.szCommand, TEXT("reactos.exe")) &&
+                !ExpandInstallerPath(newTopic.szCommand, szInstallerPath, ARRAYSIZE(szInstallerPath)))
+            {
+                continue;
+            }
+
             if (!LoadString(hInstance, IDS_TOPIC_CMD_ARGS0 + i, newTopic.szArgs, ARRAYSIZE(newTopic.szArgs)))
                 *newTopic.szArgs = 0;
         }

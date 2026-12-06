@@ -56,6 +56,7 @@ private:
     DWORD m_dwFlags;
     PVOID m_UserData;
     HMENU m_hmenu;
+    BOOL  m_hmenuOwned; /* the band destroys m_hmenu (SetMenu without SMSET_DONTOWN) */
     HWND  m_menuOwner;
 
     BOOL m_useBigIcons;

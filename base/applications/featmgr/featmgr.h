@@ -313,6 +313,9 @@ int    FmCompEnum(FM_COMPONENT **outArr);          /* every component of the fil
 void   FmCompFree(FM_COMPONENT *arr);
 BOOL   FmCompDetect(const FM_COMPONENT *c);        /* TRUE: installed (DetectReg or DetectFile holds, and so does that of every Also= piece of this build) */
 BOOL   FmCompDetectOne(const FM_COMPONENT *c);     /* the component's own rule only (no Also= pieces) */
+/* A product of that display name (prefix) that is installed at some other place: its Uninstall key (either registry
+ * view) has an InstallLocation that exists. TRUE and dir/ver filled for the most recently written one. */
+BOOL   FmFindExistingInstall(LPCWSTR name, WCHAR *dir, size_t dirCch, WCHAR *ver, size_t verCch);
 /* Also=<id>: the next piece of a multi-package component. TRUE and *next filled when c names one that this build's
  * architecture lists (Arch=); a piece without a detect rule or with a missing section ends the chain (FALSE). */
 BOOL   FmCompNext(const FM_COMPONENT *c, FM_COMPONENT *next);

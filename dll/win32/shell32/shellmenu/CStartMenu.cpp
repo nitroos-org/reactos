@@ -321,7 +321,8 @@ private:
                 {
                     UpdateSettingsMenu(mii.hSubMenu);
 
-                    hr = pShellMenu->SetMenu(mii.hSubMenu, NULL, SMSET_BOTTOM);
+                    /* the submenu belongs to the menu it is in, not to this band */
+                    hr = pShellMenu->SetMenu(mii.hSubMenu, NULL, SMSET_BOTTOM | SMSET_DONTOWN);
                     if (FAILED_UNEXPECTEDLY(hr))
                         return hr;
                 }
@@ -332,7 +333,7 @@ private:
                 MENUITEMINFOW mii = { sizeof(mii), MIIM_SUBMENU };
                 if (GetMenuItemInfoW(psmd->hmenu, psmd->uId, FALSE, &mii))
                 {
-                    hr = pShellMenu->SetMenu(mii.hSubMenu, NULL, SMSET_BOTTOM);
+                    hr = pShellMenu->SetMenu(mii.hSubMenu, NULL, SMSET_BOTTOM | SMSET_DONTOWN);
                     if (FAILED_UNEXPECTEDLY(hr))
                         return hr;
                 }
@@ -342,9 +343,9 @@ private:
         if (FAILED(hr))
             return hr;
 
-        hr = pShellMenu->QueryInterface(iid, pv);
-        pShellMenu.Detach();
-        return hr;
+        /* The caller gets its own reference from QueryInterface; ours goes with pShellMenu (a Detach here kept one
+         * reference for ever: every submenu of the Start menu that was opened stayed alive with its toolbar and fonts) */
+        return pShellMenu->QueryInterface(iid, pv);
     }
 
     INT CSIDLFromID(UINT uId) const

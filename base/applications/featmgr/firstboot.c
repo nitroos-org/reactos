@@ -5,7 +5,8 @@
  *              Default=1 entries of components.ini, in file order: PowerShell 7, Firefox, .NET Framework 4.8, plus the catalog entries with FirstBootDefault=1: the AAC decoder) with the "Installing additional
  *              components" window. Started by a HKLM Run entry. It runs to completion once and records the result;
  *              it never blocks logon (it is its own process), waits quietly and without a window while there is no
- *              network, and comes back at the next logon. Switch it off: HKLM\SOFTWARE\ReactOS\Nitro\Featmgr
+ *              network, and comes back at the next logon. A program the user installed at another place is left alone
+ *              (its installer would update that copy in place). Switch it off: HKLM\SOFTWARE\ReactOS\Nitro\Featmgr
  *              AutoInstall=0 (DWORD) or delete the Run value "NitroComponents".
  * COPYRIGHT:   Copyright 2026 Tomas Srnka
  */
@@ -118,7 +119,7 @@ static int NeededJobs(FM_JOB *jobs, int max, LPWSTR probeUrl, DWORD cch, LPCWSTR
     FM_FEATURE *feats;
     WCHAR hostProbe[512];
     int n, i, k = 0, nf = FmEnumFeatures(&feats);
-    WCHAR leftOut[64];
+    WCHAR leftOut[64], other[MAX_PATH], otherVer[64];
     probeUrl[0] = L'\0';
     hostProbe[0] = L'\0';
     /* catalog entries that ask for it ([Feature] FirstBootDefault=1: the AAC decoder, a hosted pack): first, they are small.
@@ -157,6 +158,13 @@ static int NeededJobs(FM_JOB *jobs, int max, LPWSTR probeUrl, DWORD cch, LPCWSTR
             continue;
         }
         if (FmCompDetect(&arr[i])) { FmLogLine(logFile, L"%s: already installed", arr[i].Id); continue; }
+        /* a copy the user installed at another place is theirs: the installer of the default would update it in place */
+        if (FmFindExistingInstall(arr[i].Name, other, ARRAYSIZE(other), otherVer, ARRAYSIZE(otherVer)))
+        {
+            FmLogLine(logFile, L"%s: already installed at %s%s%s%s, left alone", arr[i].Id, other,
+                      otherVer[0] ? L" (version " : L"", otherVer, otherVer[0] ? L")" : L"");
+            continue;
+        }
         if (!FmFindFeature(arr[i].Id, &f)) { FmLogLine(logFile, L"%s: no catalog entry, skipped", arr[i].Id); continue; }
         ZeroMemory(&jobs[k], sizeof(jobs[k]));
         StringCchCopyW(jobs[k].id, FM_MAX_ID, arr[i].Id);
