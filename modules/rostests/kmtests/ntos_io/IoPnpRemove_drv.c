@@ -4,12 +4,15 @@
  * PURPOSE:     IoPnpRemove test driver: a PnP driver deletes its last device in IRP_MN_REMOVE_DEVICE
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
  *
- * The driver reports a root device (IoReportDetectedDevice) from a work item, after its DriverEntry
- * has returned without a device (so it is a PnP driver), and attaches its device on top of it. The
- * user-mode part disables the device. While the driver handles IRP_MN_REMOVE_DEVICE it detaches and
- * deletes its only device and then goes on running in its dispatch routine, as drivers do: its Unload
- * routine must not have run yet. The PnP manager unloads the driver after the request has returned.
- * The progress is written to the service key (Reported, Removed, Unloaded) for the user-mode part.
+ * The driver reports two root devices (IoReportDetectedDevice) from a work item, after its DriverEntry
+ * has returned without a device (so it is a PnP driver), and attaches its own devices on top of them:
+ * two devices on the first one (the driver is in that stack twice), one on the second. The user-mode
+ * part disables the two devices one after the other. While the driver handles IRP_MN_REMOVE_DEVICE it
+ * detaches and deletes its device and then goes on running in its dispatch routine, as drivers do: its
+ * Unload routine must not have run yet. The removal of the first stack leaves the driver a device in
+ * the other stack, so it must stay loaded; the PnP manager unloads it after the removal of the second
+ * stack has returned. The progress is written to the service key (Reported, Removed0, Removed1,
+ * Unloaded) for the user-mode part.
  */
 
 #include <kmt_test.h>
@@ -17,14 +20,21 @@
 #define NDEBUG
 #include <debug.h>
 
+#define TEST_STACKS 2
+
+typedef struct _TEST_DEVICE_EXTENSION
+{
+    PDEVICE_OBJECT LowerDevice;
+    ULONG Stack;
+    BOOLEAN Top;
+} TEST_DEVICE_EXTENSION, *PTEST_DEVICE_EXTENSION;
+
 static PDRIVER_OBJECT TestDriver;
-static PDEVICE_OBJECT Fdo;
-static PDEVICE_OBJECT LowerDevice;
 static UNICODE_STRING ServiceKey;
 static WCHAR ServiceKeyBuffer[256];
 static WORK_QUEUE_ITEM ReportItem;
 static volatile LONG InRemove;
-static volatile LONG RemoveSeen;
+static volatile LONG RemovedStacks;
 static volatile LONG UnloadRan;
 
 static DRIVER_DISPATCH TestPassDown;
@@ -56,45 +66,81 @@ WriteServiceValue(
     ZwClose(Key);
 }
 
+/* Creates a device of this driver and attaches it on top of Target */
+static
+PDEVICE_OBJECT
+AttachTestDevice(
+    _In_ PDEVICE_OBJECT Target,
+    _In_ ULONG Stack,
+    _In_ BOOLEAN Top)
+{
+    PTEST_DEVICE_EXTENSION Extension;
+    PDEVICE_OBJECT Device;
+    NTSTATUS Status;
+
+    Status = IoCreateDevice(TestDriver, sizeof(*Extension), NULL, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &Device);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return NULL;
+
+    Extension = Device->DeviceExtension;
+    Extension->Stack = Stack;
+    Extension->Top = Top;
+    Extension->LowerDevice = IoAttachDeviceToDeviceStack(Device, Target);
+    ok(Extension->LowerDevice != NULL, "IoAttachDeviceToDeviceStack failed\n");
+    if (!Extension->LowerDevice)
+    {
+        IoDeleteDevice(Device);
+        return NULL;
+    }
+
+    Device->Flags &= ~DO_DEVICE_INITIALIZING;
+    return Device;
+}
+
+static
+BOOLEAN
+ReportStack(
+    _In_ ULONG Stack)
+{
+    PDEVICE_OBJECT Pdo = NULL;
+    PDEVICE_OBJECT Device;
+    NTSTATUS Status;
+
+    Status = IoReportDetectedDevice(TestDriver, InterfaceTypeUndefined, -1, -1, NULL, NULL, FALSE, &Pdo);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status) || !Pdo)
+        return FALSE;
+
+    /* The first stack has two devices of this driver */
+    Device = AttachTestDevice(Pdo, Stack, Stack != 0);
+    if (!Device)
+        return FALSE;
+    if (Stack == 0 && !AttachTestDevice(Device, Stack, TRUE))
+        return FALSE;
+
+    return TRUE;
+}
+
 static
 VOID
 NTAPI
 ReportWorker(
     _In_ PVOID Context)
 {
-    PDEVICE_OBJECT Pdo = NULL;
-    PDEVICE_OBJECT Device;
-    NTSTATUS Status;
+    ULONG Stack;
 
     UNREFERENCED_PARAMETER(Context);
 
-    Status = IoReportDetectedDevice(TestDriver, InterfaceTypeUndefined, -1, -1, NULL, NULL, FALSE, &Pdo);
-    ok_eq_hex(Status, STATUS_SUCCESS);
-    if (!NT_SUCCESS(Status) || !Pdo)
+    for (Stack = 0; Stack < TEST_STACKS; Stack++)
     {
-        WriteServiceValue(L"Reported", 2);
-        return;
+        if (!ReportStack(Stack))
+        {
+            WriteServiceValue(L"Reported", 2);
+            return;
+        }
     }
 
-    Status = IoCreateDevice(TestDriver, 0, NULL, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &Device);
-    ok_eq_hex(Status, STATUS_SUCCESS);
-    if (!NT_SUCCESS(Status))
-    {
-        WriteServiceValue(L"Reported", 2);
-        return;
-    }
-
-    LowerDevice = IoAttachDeviceToDeviceStack(Device, Pdo);
-    ok(LowerDevice != NULL, "IoAttachDeviceToDeviceStack failed\n");
-    if (!LowerDevice)
-    {
-        IoDeleteDevice(Device);
-        WriteServiceValue(L"Reported", 2);
-        return;
-    }
-
-    Fdo = Device;
-    Device->Flags &= ~DO_DEVICE_INITIALIZING;
     WriteServiceValue(L"Reported", 1);
 }
 
@@ -105,7 +151,7 @@ TestAddDevice(
     _In_ PDRIVER_OBJECT DriverObject,
     _In_ PDEVICE_OBJECT PhysicalDeviceObject)
 {
-    /* The device of this driver is reported by the driver itself */
+    /* The devices of this driver are reported by the driver itself */
     UNREFERENCED_PARAMETER(DriverObject);
     UNREFERENCED_PARAMETER(PhysicalDeviceObject);
     return STATUS_UNSUCCESSFUL;
@@ -118,9 +164,9 @@ TestPassDown(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PIRP Irp)
 {
-    UNREFERENCED_PARAMETER(DeviceObject);
+    PTEST_DEVICE_EXTENSION Extension = DeviceObject->DeviceExtension;
 
-    if (!LowerDevice)
+    if (!Extension || !Extension->LowerDevice)
     {
         Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -128,7 +174,7 @@ TestPassDown(
     }
 
     IoSkipCurrentIrpStackLocation(Irp);
-    return IoCallDriver(LowerDevice, Irp);
+    return IoCallDriver(Extension->LowerDevice, Irp);
 }
 
 static
@@ -138,11 +184,11 @@ TestPower(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PIRP Irp)
 {
-    UNREFERENCED_PARAMETER(DeviceObject);
+    PTEST_DEVICE_EXTENSION Extension = DeviceObject->DeviceExtension;
 
     PoStartNextPowerIrp(Irp);
     IoSkipCurrentIrpStackLocation(Irp);
-    return PoCallDriver(LowerDevice, Irp);
+    return PoCallDriver(Extension->LowerDevice, Irp);
 }
 
 static
@@ -153,7 +199,11 @@ TestPnp(
     _In_ PIRP Irp)
 {
     PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
-    PDEVICE_OBJECT Lower = LowerDevice;
+    PTEST_DEVICE_EXTENSION Extension = DeviceObject->DeviceExtension;
+    PDEVICE_OBJECT Lower = Extension->LowerDevice;
+    ULONG Stack = Extension->Stack;
+    BOOLEAN Top = Extension->Top;
+    LONG Removed;
     NTSTATUS Status;
 
     switch (IoStack->MinorFunction)
@@ -177,22 +227,25 @@ TestPnp(
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
 
-    InterlockedExchange(&InRemove, 1);
+    InterlockedIncrement(&InRemove);
 
+    /* In the first stack the lower device of this driver deletes itself in here */
     IoSkipCurrentIrpStackLocation(Irp);
     Status = IoCallDriver(Lower, Irp);
 
+    Extension->LowerDevice = NULL;
     IoDetachDevice(Lower);
-    LowerDevice = NULL;
-    Fdo = NULL;
     IoDeleteDevice(DeviceObject);
 
-    /* The driver has no device now, and it is still running here */
-    ok(!UnloadRan, "The driver was unloaded inside IoDeleteDevice while it handled IRP_MN_REMOVE_DEVICE\n");
+    /* The device is deleted, and the driver is still running here */
+    ok(!UnloadRan, "The driver was unloaded inside IoDeleteDevice while it handled IRP_MN_REMOVE_DEVICE (stack %lu)\n", Stack);
 
-    InterlockedExchange(&RemoveSeen, 1);
-    InterlockedExchange(&InRemove, 0);
-    WriteServiceValue(L"Removed", 1);
+    if (Top)
+    {
+        Removed = InterlockedIncrement(&RemovedStacks);
+        WriteServiceValue(Stack ? L"Removed1" : L"Removed0", (ULONG)Removed);
+    }
+    InterlockedDecrement(&InRemove);
     return Status;
 }
 
@@ -240,7 +293,10 @@ TestUnload(
     UNREFERENCED_PARAMETER(DriverObject);
 
     ok(!InRemove, "Unload runs while the driver handles IRP_MN_REMOVE_DEVICE\n");
+    ok(RemovedStacks == TEST_STACKS, "Unload runs while the driver has a device in a stack (%ld of %d removed)\n",
+       RemovedStacks, TEST_STACKS);
     InterlockedExchange(&UnloadRan, 1);
 
-    WriteServiceValue(L"Unloaded", RemoveSeen ? 1 : 2);
+    /* 1: after the last removal had returned; 2: inside a removal or with a stack left */
+    WriteServiceValue(L"Unloaded", (!InRemove && RemovedStacks == TEST_STACKS) ? 1 : 2);
 }

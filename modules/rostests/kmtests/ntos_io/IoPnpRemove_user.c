@@ -4,10 +4,12 @@
  * PURPOSE:     IoPnpRemove test, user-mode part
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
  *
- * iopnpremove_drv.sys reports a root device and attaches its own device to it. This part disables
- * that device: the PnP manager sends IRP_MN_REMOVE_DEVICE, the driver deletes its only device while it
- * handles the request and checks that it was not unloaded meanwhile. Then the driver must be unloaded
- * (the PnP manager unloads a PnP driver which has no device left after IRP_MN_REMOVE_DEVICE).
+ * iopnpremove_drv.sys reports two root devices and attaches its own devices to them (two on the first
+ * one). This part disables them one after the other: the PnP manager sends IRP_MN_REMOVE_DEVICE, the
+ * driver deletes its devices of that stack while it handles the request and checks that it was not
+ * unloaded meanwhile. After the first stack the driver still has a device and must stay loaded; after
+ * the second it must be unloaded (the PnP manager unloads a PnP driver which has no device left after
+ * IRP_MN_REMOVE_DEVICE).
  * One run per boot for now: the driver object of the driver, which the service manager started, stays
  * after that unload, so the service counts as running and cannot be started again.
  */
@@ -62,7 +64,8 @@ ClearValues(VOID)
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, SERVICE_KEY, 0, KEY_SET_VALUE, &Key) != ERROR_SUCCESS)
         return;
     RegDeleteValueW(Key, L"Reported");
-    RegDeleteValueW(Key, L"Removed");
+    RegDeleteValueW(Key, L"Removed0");
+    RegDeleteValueW(Key, L"Removed1");
     RegDeleteValueW(Key, L"Unloaded");
     RegCloseKey(Key);
 }
@@ -108,11 +111,43 @@ FindDevice(
     return Found;
 }
 
-START_TEST(IoPnpRemove)
+/*
+ * Disables one present device of the driver. The driver numbers the removed stacks (Removed0/Removed1 =
+ * 1 for the first one, 2 for the second): returns the highest number, once it is Expected or after 10 s.
+ */
+static
+DWORD
+DisableOneDevice(
+    _In_ DWORD Expected)
 {
     DEVINST DevInst;
     CONFIGRET Cr;
-    DWORD Error, Value, Tries;
+    DWORD Tries, Removed = 0;
+
+    /* The PnP manager starts the reported devices in the background */
+    for (Tries = 0; Tries < 100 && !FindDevice(&DevInst); Tries++)
+        Sleep(100);
+    if (!ok(Tries < 100, "No present device of the driver found\n"))
+        return 0;
+
+    Cr = CM_Disable_DevNode(DevInst, 0);
+    ok_eq_int(Cr, CR_SUCCESS);
+    if (Cr != CR_SUCCESS)
+        return 0;
+
+    for (Tries = 0; Tries <= 100; Tries++)
+    {
+        Removed = max(ReadValue(L"Removed0"), ReadValue(L"Removed1"));
+        if (Removed >= Expected)
+            break;
+        Sleep(100);
+    }
+    return Removed;
+}
+
+START_TEST(IoPnpRemove)
+{
+    DWORD Error, Value;
 
     ClearValues();
 
@@ -126,28 +161,20 @@ START_TEST(IoPnpRemove)
     if (Value != 1)
         goto Cleanup;
 
-    /* The PnP manager starts the reported device in the background */
-    for (Tries = 0; Tries < 100 && !FindDevice(&DevInst); Tries++)
-        Sleep(100);
-    if (!ok(Tries < 100, "The reported device was not found\n"))
-        goto Cleanup;
-
-    Cr = CM_Disable_DevNode(DevInst, 0);
-    ok_eq_int(Cr, CR_SUCCESS);
-    if (Cr != CR_SUCCESS)
-        goto Cleanup;
-
-    Value = WaitForValue(L"Removed", 10000);
+    /* The first removal leaves the driver a device in the other stack: it stays loaded */
+    Value = DisableOneDevice(1);
     ok_eq_ulong(Value, 1UL);
+    if (Value != 1)
+        goto Cleanup;
+    Sleep(500);
+    ok_eq_ulong(ReadValue(L"Unloaded"), 0UL);
 
-    /* Unloaded = 1: after the removal, as the PnP manager does it; 2: before the removal had returned */
+    Value = DisableOneDevice(2);
+    ok_eq_ulong(Value, 2UL);
+
+    /* Unloaded = 1: after the last removal, as the PnP manager does it; 2: inside a removal */
     Value = WaitForValue(L"Unloaded", 10000);
     ok_eq_ulong(Value, 1UL);
-
-    /* Remove the disabled device again where the system supports it (not a part of the test) */
-    Cr = CM_Uninstall_DevNode(DevInst, 0);
-    if (Cr != CR_SUCCESS)
-        trace("CM_Uninstall_DevNode returned %lu\n", Cr);
 
 Cleanup:
     /* Stopping fails when the PnP manager has unloaded the driver already */
