@@ -406,6 +406,8 @@ SysWOW64/hh.exe
 SysWOW64/mshta.exe
 SysWOW64/mspaint.exe
 SysWOW64/winver.exe
+# The banner pictures of the About box (shell32, winver) and of the logon and setup pages.
+SysWOW64/rosbrand.dll
 SysWOW64/write.exe
 
 # Common DLLs of 32-bit programs: ATL, ACL editor, shell and common helpers, TAPI, RAS, smart card, WER, ETW, fonts.
