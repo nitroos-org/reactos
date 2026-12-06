@@ -16,6 +16,7 @@ list(APPEND SOURCE
     shdocvw.c
     shell32.c
     windows_storage.c
+    winrt_appservice.c
     winrt_packagemanager.c
     winrt_composition.c
     winrt_profile.c
