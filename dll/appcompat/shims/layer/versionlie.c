@@ -31,6 +31,8 @@ typedef struct VersionLieInfo
     PCWSTR pszProductName;
     DWORD dwRegMajorVersion;    /* CurrentMajorVersionNumber, 0: the value does not exist */
     DWORD dwRegMinorVersion;    /* CurrentMinorVersionNumber */
+    /* The build number is the one this system reports (dwBuildNumber and FullVersion are filled in when the shim attaches) */
+    BOOL bSystemBuild;
 } VersionLieInfo;
 
 #define REG_NT6(Ver, Name)      .pszCurrentVersion = L##Ver, .pszProductName = L##Name
@@ -63,10 +65,32 @@ VersionLieInfo g_Win7SP1 = { 0x1db10106, 6, 1, 7601, VER_PLATFORM_WIN32_NT, 1, 0
 VersionLieInfo g_Win8RTM = { 0x23f00206, 6, 2, 9200, VER_PLATFORM_WIN32_NT, 0, 0, REG_NT6("6.2", "Windows 8 Pro") };
 VersionLieInfo g_Win81RTM = { 0x25800306, 6, 3, 9600, VER_PLATFORM_WIN32_NT, 0, 0, REG_NT6("6.3", "Windows 8.1 Pro") };
 
-VersionLieInfo g_Win10RTM = { 0x47ba000a, 10, 0, 18362, VER_PLATFORM_WIN32_NT, 0, 0, REG_NT10("6.3", "Windows 10 Pro") };
+/* Windows 10 is the system's own identity: the build is not a second constant that can drift from the system's */
+VersionLieInfo g_Win10RTM = { 0, 10, 0, 0, VER_PLATFORM_WIN32_NT, 0, 0, REG_NT10("6.3", "Windows 10 Pro"), .bSystemBuild = TRUE };
 
 VersionLieInfo g_Win2k16RTM = { 0x3fab000a, 10, 0, 16299, VER_PLATFORM_WIN32_NT, 0, 0, REG_NT10("6.3", "Windows Server 2016 Standard") };
 VersionLieInfo g_Win2k19RTM = { 0x4563000a, 10, 0, 17763, VER_PLATFORM_WIN32_NT, 0, 0, REG_NT10("6.3", "Windows Server 2019 Standard") };
+
+/*
+ * A lie that follows the system takes the build number RtlGetVersion reports, once, before any of its hooks is
+ * in place. GetVersion packs it the way the constants above do: build, minor, major.
+ */
+static BOOL ResolveSystemBuild(VersionLieInfo* pFake)
+{
+    RTL_OSVERSIONINFOW Real;
+
+    if (!pFake->bSystemBuild || pFake->dwBuildNumber)
+        return TRUE;
+
+    RtlZeroMemory(&Real, sizeof(Real));
+    Real.dwOSVersionInfoSize = sizeof(Real);
+    if (!NT_SUCCESS(RtlGetVersion(&Real)))
+        return FALSE;
+
+    pFake->dwBuildNumber = Real.dwBuildNumber;
+    pFake->FullVersion = (Real.dwBuildNumber << 16) | (pFake->dwMinorVersion << 8) | pFake->dwMajorVersion;
+    return TRUE;
+}
 
 /* Fill the OSVERSIONINFO[EX][W|A] struct with the info from the generic VersionLieInfo */
 

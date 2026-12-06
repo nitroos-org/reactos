@@ -663,7 +663,7 @@
              Qt 6 programs choose the Windows 10 layer themselves. -->
 
         <!-- Sysinternals DebugView 5.x (the GUI and the console program, 32 and 64 bit) stops at start with "requires Windows 10
-             version 1809 (build 17763)" below that. WIN10RTM reports 10.0 build 18362, which is above the limit (measured with 5.02) -->
+             version 1809 (build 17763)" below that. WIN10RTM reports the build of the system itself (19045 today), which is above the limit (measured with 5.02) -->
         <EXE NAME="*" APP_NAME="Sysinternals DebugView 5 and later" VENDOR="Sysinternals">
             <MATCHING_FILE NAME="*">
                 <COMPANY_NAME>Sysinternals</COMPANY_NAME>
