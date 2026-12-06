@@ -498,7 +498,7 @@ IopUnloadDriverIfUnused(IN PDRIVER_OBJECT DriverObject)
     }
 
     /* The driver is still handling IRP_MN_REMOVE_DEVICE: the PnP manager unloads it afterwards */
-    if (DriverObject->Flags & DRVO_PNP_REMOVE_IN_PROGRESS)
+    if (PiIsDriverInRemoveRequest(DriverObject))
     {
         DPRINT("'%wZ' is handling IRP_MN_REMOVE_DEVICE, unload deferred\n", &DriverObject->DriverName);
         return;
@@ -523,8 +523,12 @@ IopUnloadDriverIfUnused(IN PDRIVER_OBJECT DriverObject)
 
     DPRINT1("Unloading driver '%wZ' (automatic)\n", &DriverObject->DriverName);
 
-    /* Set the unload invoked flag (atomically: the PnP manager may clear its own flag meanwhile) */
-    InterlockedOr((PLONG)&DriverObject->Flags, DRVO_UNLOAD_INVOKED);
+    /*
+     * Set the unload invoked flag. Atomically, and only one caller goes on: the PnP manager (after a
+     * removal) and the last dereference of a device on another thread may get here at the same time.
+     */
+    if (InterlockedOr((PLONG)&DriverObject->Flags, DRVO_UNLOAD_INVOKED) & DRVO_UNLOAD_INVOKED)
+        return;
 
     /* Unload it */
     DriverObject->DriverUnload(DriverObject);
