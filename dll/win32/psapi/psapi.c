@@ -60,6 +60,7 @@ FindDeviceDriver(IN PVOID ImageBase,
         }
 
         /* Query information */
+        RequiredSize = 0;
         Status = NtQuerySystemInformation(SystemModuleInformation, Information, Size, &RequiredSize);
         if (!NT_SUCCESS(Status))
         {
@@ -73,8 +74,8 @@ FindDeviceDriver(IN PVOID ImageBase,
                 return FALSE;
             }
 
-            /* Try again with the required size */
-            Size = RequiredSize;
+            /* Try again with the required size, which has to be larger: never ask again with the same size */
+            Size = (RequiredSize > Size) ? RequiredSize : Size + sizeof(RTL_PROCESS_MODULE_INFORMATION);
             continue;
         }
 
@@ -315,6 +316,7 @@ EnumDeviceDrivers(LPVOID *lpImageBase,
         }
 
         /* Query information */
+        Count = 0;
         Status = NtQuerySystemInformation(SystemModuleInformation, Information, Size, &Count);
         /* In case of an error */
         if (!NT_SUCCESS(Status))
@@ -331,17 +333,22 @@ EnumDeviceDrivers(LPVOID *lpImageBase,
                 return FALSE;
             }
 
-            /* Compute new size length */
+            /* Compute new size length: the array starts at the aligned offset, not right behind the count
+             * (8 bytes into the structure on a 64-bit system) */
             ASSERT(Size >= sizeof(RTL_PROCESS_MODULES));
             NewSize *= sizeof(RTL_PROCESS_MODULE_INFORMATION);
-            NewSize += sizeof(ULONG);
+            NewSize += FIELD_OFFSET(RTL_PROCESS_MODULES, Modules);
             ASSERT(NewSize >= sizeof(RTL_PROCESS_MODULES));
-            /* Check whether it is really bigger - otherwise, leave */
-            if (NewSize < Size)
+            /* The size the system reports is authoritative when it is larger */
+            if (Count > NewSize)
             {
-                ASSERT(NewSize > Size);
-                SetLastError(RtlNtStatusToDosError(STATUS_INFO_LENGTH_MISMATCH));
-                return FALSE;
+                NewSize = Count;
+            }
+            /* The list can also grow between two calls: ask for one more module than the count read, so that a
+             * buffer that was too small once is never asked for again with the same size */
+            if (NewSize <= Size)
+            {
+                NewSize = Size + sizeof(RTL_PROCESS_MODULE_INFORMATION);
             }
 
             /* Loop again with that new buffer */
