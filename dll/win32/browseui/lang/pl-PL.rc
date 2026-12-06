@@ -337,6 +337,7 @@ BEGIN
     IDS_SEARCHINVALID "Folder '%1' jest nieprawidłowy."
     IDS_SEARCH_FOLDER "Trwa wyszukiwanie... %s"
     IDS_SEARCH_FILES_FOUND "Znaleziono: %u plików"
+    IDS_SEARCH_FILE_FOUND "Znaleziono: 1 plik"
     IDS_SEARCH_OPEN_FOLDER "O&twórz folder zawierający"
     IDS_COL_NAME "Nazwa"
     IDS_COL_LOCATION "W folderze"

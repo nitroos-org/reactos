@@ -346,6 +346,7 @@ BEGIN
     IDS_SEARCHINVALID "'%1' n'est pas un dossier valide."
     IDS_SEARCH_FOLDER "Recherche de %s en cours"
     IDS_SEARCH_FILES_FOUND "%u fichiers trouvés"
+    IDS_SEARCH_FILE_FOUND "1 fichier trouvé"
     IDS_SEARCH_OPEN_FOLDER "Ouvrir le &dossier parent"
     IDS_COL_NAME "Nom"
     IDS_COL_LOCATION "Dans le dossier"

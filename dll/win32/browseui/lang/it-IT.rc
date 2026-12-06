@@ -328,6 +328,7 @@ BEGIN
     IDS_SEARCHINVALID "'%1' non è una cartella valida."
     IDS_SEARCH_FOLDER "Sto cercando %s"
     IDS_SEARCH_FILES_FOUND "trovati %u file"
+    IDS_SEARCH_FILE_FOUND "trovato 1 file"
     IDS_SEARCH_OPEN_FOLDER "Open Containing &Folder"
     IDS_COL_NAME "Nome"
     IDS_COL_LOCATION "In Folder"

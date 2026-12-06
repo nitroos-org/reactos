@@ -336,6 +336,7 @@ BEGIN
     IDS_SEARCHINVALID "'%1' não é uma pasta válida."
     IDS_SEARCH_FOLDER "A procurar %s"
     IDS_SEARCH_FILES_FOUND "%u ficheiros encontrados"
+    IDS_SEARCH_FILE_FOUND "1 ficheiro encontrado"
     IDS_SEARCH_OPEN_FOLDER "Abrir &pasta de destino"
     IDS_COL_NAME "Nome"
     IDS_COL_LOCATION "na pasta"
