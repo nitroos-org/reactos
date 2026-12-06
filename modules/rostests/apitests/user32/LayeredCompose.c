@@ -595,6 +595,138 @@ static void Test_GlassBlackFill(void)
     FreeLibrary(hDwm);
 }
 
+/*
+ * A glass popup shown, and a layered window given UpdateLayeredWindow content, on a desktop that does not have the input
+ * take no snapshot of the screen then: the screen shows another desktop, which a program of this one must not read
+ * (blind DCs). The other desktop shows red while they are shown and green from then on until the switch. Once their
+ * desktop has the input, their transparent parts must not show the red. (They show the green: neither window erases,
+ * so after the switch the screen under them still holds the last picture of the other desktop, and that is what the
+ * snapshot taken then reads. That is not a snapshot taken on a desktop without the input, so it is not checked here.)
+ */
+static HDESK g_hDeskOther;
+static HANDLE g_hevReady, g_hevGo, g_hevDone;
+static COLORREF g_cGlass, g_cLayered, g_cControl;
+static BOOL g_bOtherOk;
+
+static DWORD WINAPI OtherDesktopThread(PVOID Param)
+{
+    HRESULT (WINAPI *pExtend)(HWND, const LC_MARGINS *) = Param;
+    LC_MARGINS Glass = { -1, -1, -1, -1 };
+    BLENDFUNCTION Blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    POINT Pos = { 330, 100 }, Src = { 0, 0 };
+    SIZE Size = { 150, 100 };
+    HWND hBack, hGlass, hLayered;
+    HDC hdc, hdcWnd;
+    HBITMAP hbm;
+    DWORD *Bits = NULL;
+    int i;
+
+    if (!SetThreadDesktop(g_hDeskOther))
+    {
+        SetEvent(g_hevReady);
+        return 0;
+    }
+    hBack = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"LcBlue", L"", WS_POPUP | WS_VISIBLE,
+                            50, 50, 500, 350, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    hGlass = CreateTop(L"LcNone", 0, FALSE);
+    hLayered = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"LcNone", L"", WS_POPUP,
+                               Pos.x, Pos.y, Size.cx, Size.cy, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    /* All of it transparent: what shows is the backdrop */
+    hbm = MakeDib(&hdc, 0, GR_CX, GR_CY, &Bits);
+    g_bOtherOk = hBack && hGlass && hLayered && hbm && pExtend(hGlass, &Glass) == S_OK;
+    ShowWindow(hGlass, SW_SHOWNOACTIVATE);
+    ShowWindow(hLayered, SW_SHOWNOACTIVATE);
+    UpdateLayeredWindow(hLayered, NULL, &Pos, &Size, hdc, &Src, 0, &Blend, ULW_ALPHA);
+    Pump();
+    SetEvent(g_hevReady);
+
+    /* This desktop has the input now: wait until the screen shows it (its window below, outside the two windows) */
+    WaitForSingleObject(g_hevGo, 10000);
+    for (i = 0; i < 50; i++)
+    {
+        Pump();
+        g_cControl = ScreenPixel(60, 60);
+        if (Near(g_cControl, RGB(0, 0, 200)))
+            break;
+    }
+    hdcWnd = GetDC(hGlass);
+    BitBlt(hdcWnd, 0, 0, GR_CX, GR_CY, hdc, 0, 0, SRCCOPY);
+    ReleaseDC(hGlass, hdcWnd);
+    UpdateLayeredWindow(hLayered, NULL, &Pos, &Size, hdc, &Src, 0, &Blend, ULW_ALPHA);
+    Pump();
+    g_cGlass = ScreenPixel(100 + 5, 100 + 5);
+    g_cLayered = ScreenPixel(Pos.x + Size.cx / 2, Pos.y + Size.cy / 2);
+    SetEvent(g_hevDone);
+
+    DestroyWindow(hLayered);
+    DestroyWindow(hGlass);
+    DestroyWindow(hBack);
+    DeleteDC(hdc);
+    DeleteObject(hbm);
+    return 0;
+}
+
+static void Test_GlassOtherDesktop(void)
+{
+    HRESULT (WINAPI *pExtend)(HWND, const LC_MARGINS *);
+    HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
+    HDESK hDeskOld = GetThreadDesktop(GetCurrentThreadId());
+    HWND hBack, hGreen;
+    HANDLE hThread;
+    BOOL bSwitched;
+
+    pExtend = hDwm ? (PVOID)GetProcAddress(hDwm, "DwmExtendFrameIntoClientArea") : NULL;
+    g_hDeskOther = CreateDesktopW(L"LcGlassOther", NULL, NULL, 0, GENERIC_ALL, NULL);
+    if (!pExtend || !g_hDeskOther)
+    {
+        skip("no DwmExtendFrameIntoClientArea or no second desktop (%lu)\n", GetLastError());
+        if (g_hDeskOther)
+            CloseDesktop(g_hDeskOther);
+        if (hDwm)
+            FreeLibrary(hDwm);
+        return;
+    }
+    hBack = CreateBack();
+    Pump();
+    g_hevReady = CreateEventW(NULL, FALSE, FALSE, NULL);
+    g_hevGo = CreateEventW(NULL, FALSE, FALSE, NULL);
+    g_hevDone = CreateEventW(NULL, FALSE, FALSE, NULL);
+    g_cGlass = g_cLayered = g_cControl = CLR_INVALID;
+    hThread = CreateThread(NULL, 0, OtherDesktopThread, pExtend, 0, NULL);
+    ok(WaitForSingleObject(g_hevReady, 10000) == WAIT_OBJECT_0, "the other desktop's windows did not come up\n");
+    /* What this desktop shows changes from red to green before the switch */
+    hGreen = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"LcGreen", L"", WS_POPUP | WS_VISIBLE,
+                             50, 50, 500, 350, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    UpdateWindow(hGreen);
+    Pump();
+    bSwitched = SwitchDesktop(g_hDeskOther);
+    SetEvent(g_hevGo);
+    ok(WaitForSingleObject(g_hevDone, 10000) == WAIT_OBJECT_0, "the other desktop's thread did not finish\n");
+    if (bSwitched)
+        SwitchDesktop(hDeskOld);
+    WaitForSingleObject(hThread, 10000);
+    CloseHandle(hThread);
+    if (!bSwitched || !g_bOtherOk || !Near(g_cControl, RGB(0, 0, 200)))
+    {
+        skip("SwitchDesktop, the windows on the other desktop or its picture failed (%d, %d, 0x%06lx)\n", bSwitched, g_bOtherOk, g_cControl);
+    }
+    else
+    {
+        ok(!Near(g_cGlass, RGB(200, 0, 0)), "glass popup shown on a desktop without the input shows what the other desktop showed then: 0x%06lx\n", g_cGlass);
+        ok(!Near(g_cLayered, RGB(200, 0, 0)), "layered window updated on a desktop without the input shows what the other desktop showed then: 0x%06lx\n", g_cLayered);
+        trace("after the switch: glass 0x%06lx, layered 0x%06lx\n", g_cGlass, g_cLayered);
+    }
+    Pump();
+    DestroyWindow(hGreen);
+    DestroyWindow(hBack);
+    CloseHandle(g_hevReady);
+    CloseHandle(g_hevGo);
+    CloseHandle(g_hevDone);
+    CloseDesktop(g_hDeskOther);
+    g_hDeskOther = NULL;
+    FreeLibrary(hDwm);
+}
+
 /* PrintWindow of a layered window gives its own content, not the blend */
 static void Test_PrintLayered(void)
 {
@@ -996,6 +1128,7 @@ START_TEST(LayeredCompose)
     Test_GlassReshow(FALSE);
     Test_GlassReshow(TRUE);
     Test_GlassBlackFill();
+    Test_GlassOtherDesktop();
     Test_PrintLayered();
     Test_HitTest();
     Test_UlwSourceRange();
