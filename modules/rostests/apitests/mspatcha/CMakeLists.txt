@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     mspatcha.c
     pe32.c
+    pe32_code.c
     window.c
     testlist.c)
 
