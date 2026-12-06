@@ -532,8 +532,21 @@ static BOOL pe32_normalize(BYTE *buf, size_t size, ULONG flags, ULONG base, ULON
  *   - the relocation table itself: every address in it is moved, the entries are put
  *     in order and the blocks are made again (one per 4 KiB page, padded to an even
  *     number of entries with a zero entry) from the start of the old table. The new
- *     table can be longer than the old one up to the end of the raw data of the section;
- *     if it is shorter the old bytes stay after it.
+ *     table can be longer than the old one: it is cut at the end of the raw data of the
+ *     section, in the middle of a block if need be (rows: armsvc.exe); if it is shorter
+ *     the old bytes stay after it.
+ *  Calls and jumps are left alone (rows: the real patches of Adobe Reader, found by the
+ *  differences to the output of Windows) when
+ *   - the instruction overlaps a relocated field (it is data: a pointer table),
+ *   - it ends at the virtual size of its section,
+ *   - its end is in the first bytes of a span and the target in the last bytes of the span
+ *     before it, and both ranges overlap in the new file by at most 0x1000 bytes,
+ *   - the target is below the first point and below the new address of the first point: this
+ *     one is only tried after the walk without it did not give the CRC (the rule is a guess
+ *     from one file and is wrong for another);
+ *  and for the bytes EB 0F 8x the walk goes on at the 0F, so that the conditional jump there is
+ *  found (EB 0F is a short jump of two bytes, but the walk of Windows does not skip the 0F
+ *  in this case; the other displacements are skipped).
  *  A span of the table (from one point to the next) in which the new file has less room
  *  than the old one by more than a limit is not used for calls and jumps; no limit and a
  *  limit of 4 KiB are tried in this order, the first one for which the CRC of the new file is
@@ -561,8 +574,54 @@ struct rift_ctx
     const struct rift_point *point;
     size_t count;
     UINT64 max_overlap;     /* see rift_usable() */
+    unsigned flags;         /* RIFT_* */
+    BYTE *reloc_bits;       /* one bit per RVA: the first byte of a relocated 32-bit field (RIFT_RELOC_SKIP) */
+    UINT32 reloc_bits_size;
 };
 
+#define RIFT_RELOC_SKIP 1   /* do not move a call or jump that overlaps a relocated field */
+#define RIFT_EB_JCC     2   /* a short jump EB followed by 0F 8x: the walk goes on at the 0F */
+#define RIFT_P0NEW      4   /* no move of a target below the first point and below its new address */
+#define RIFT_SEC_END    8   /* no move of a call or jump that ends at the end of the virtual size of its section */
+#define RIFT_SMALL_OV   16  /* no move of a jump from the first bytes of a span to the last bytes of the span before it, if
+                             * both ranges overlap in the new file by a few bytes */
+
+struct rift_reloc_mark
+{
+    struct rift_ctx *r;
+    const struct pe32_view *v;
+};
+
+
+/* The span of an old address: index of the greatest point at or below it, or -1 */
+static ptrdiff_t rift_span(const struct rift_ctx *r, UINT32 rva)
+{
+    size_t lo = 0, hi = r->count;
+
+    while (lo < hi)
+    {
+        size_t mid = lo + (hi - lo) / 2;
+
+        if (r->point[mid].old_pos <= rva)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return (ptrdiff_t)lo - 1;
+}
+
+/* Do a site in the first bytes of a span and a target in the last bytes of the span before overlap in the new file
+ * by at most 0x1000 bytes */
+static BOOL rift_small_overlap(const struct rift_ctx *r, UINT32 site_end, UINT32 target)
+{
+    ptrdiff_t i = rift_span(r, site_end), j = rift_span(r, target);
+    INT64 ov;
+
+    if (i < 1 || j != i - 1)
+        return FALSE;
+    ov = (INT64)r->point[j].new_pos + (INT64)r->point[i].old_pos - r->point[j].old_pos - r->point[i].new_pos;
+    return ov > 0 && ov <= 0x1000 && target + ov >= r->point[i].old_pos && site_end - r->point[i].old_pos < ov;
+}
 
 /* Is the span of an old address usable for calls and jumps: it must not overlap the next span in the new
  * file by more than a limit (the limits are tried one after the other, see pe32_rift_transform) */
@@ -999,6 +1058,30 @@ static unsigned x86_length(const BYTE *p, size_t avail, unsigned *rel)
     return (unsigned)i;
 }
 
+static void rift_mark_reloc(void *ctx, size_t entry_off, UINT32 page)
+{
+    struct rift_reloc_mark *m = ctx;
+    UINT32 entry = pe_get16(m->v->buf + entry_off), rva = page + (entry & 0xfff);
+
+    if ((entry >> 12) == 3 && rva / 8 < m->r->reloc_bits_size)
+        m->r->reloc_bits[rva / 8] |= 1 << (rva & 7);
+}
+
+static BOOL rift_reloc_overlap(const struct rift_ctx *r, UINT32 first, UINT32 count)
+{
+    UINT32 rva;
+
+    for (rva = first >= 3 ? first - 3 : 0; rva < first + count; ++rva)
+    {
+        if (rva / 8 < r->reloc_bits_size && (r->reloc_bits[rva / 8] & (1 << (rva & 7))))
+        {
+            if (rva + 4 > first)
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT32 image_size, BOOL e8_translated)
 {
     unsigned s;
@@ -1008,6 +1091,7 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
         const BYTE *sh = v->buf + v->sec + 40 * s;
         UINT32 va = pe_get32(sh + 12), raw_size = pe_get32(sh + 16), raw_ptr = pe_get32(sh + 20);
         UINT32 flags = pe_get32(sh + 36), i;
+        UINT32 vsize_lim = pe_get32(sh + 8);
         BYTE *code;
 
         if (!(flags & 0x20000020) || raw_ptr > v->size || raw_size > v->size - raw_ptr)
@@ -1026,12 +1110,20 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
                 ++i;
                 continue;
             }
+            if ((r->flags & RIFT_EB_JCC) && code[i] == 0xeb && length == 2 && raw_size - i >= 4
+                && code[i + 1] == 0x0f && code[i + 2] >= 0x80 && code[i + 2] <= 0x8f)
+                length = 1;
             if (rel)
             {
                 site = va + i;
                 target = site + length + pe_get32(code + i + rel);
                 if (!(e8_translated && code[i + rel - 1] == 0xe8) && target < image_size && pe32_in_code(v, target)
-                    && rift_usable(r, target) && rift_usable(r, site))
+                    && rift_usable(r, target) && rift_usable(r, site)
+                    && !((r->flags & RIFT_RELOC_SKIP) && rift_reloc_overlap(r, site, length))
+                    && !((r->flags & RIFT_SMALL_OV) && rift_small_overlap(r, site + length, target))
+                    && !((r->flags & RIFT_SEC_END) && i + length >= vsize_lim)
+                    && !((r->flags & RIFT_P0NEW) && r->count && target < r->point[0].old_pos
+                        && target < r->point[0].new_pos))
                 {
                     pe_put32(code + i + rel, pe_get32(code + i + rel) + rift_shift(r, target)
                         - rift_shift(r, site + length));
@@ -1048,9 +1140,20 @@ static BOOL stream_has_e8(const BYTE *stream, size_t size)
     return stream != NULL && size >= 4 && (pe_get16(stream + 2) & 0x8000);
 }
 
-/* The limits on the overlap of a span (see above), tried in this order until the CRC of the result is right */
-static const UINT64 rift_max_overlap[] = { ~(UINT64)0, 0x1000 };
-#define RIFT_VARIANTS (sizeof(rift_max_overlap) / sizeof(rift_max_overlap[0]))
+#define RIFT_DEFAULT (RIFT_RELOC_SKIP | RIFT_EB_JCC | RIFT_SEC_END | RIFT_SMALL_OV)
+
+/* The rules of the walk and the limit on the overlap of a span (see rift_usable), tried in this order until
+ * the CRC of the result is right */
+static const struct { UINT64 max_overlap; unsigned flags; } rift_variants[] =
+{
+    { ~(UINT64)0, RIFT_DEFAULT },
+    { ~(UINT64)0, 0 },
+    { ~(UINT64)0, RIFT_DEFAULT | RIFT_P0NEW },
+    { 0x1000, RIFT_DEFAULT },
+    { 0x1000, 0 },
+    { 0x1000, RIFT_DEFAULT | RIFT_P0NEW },
+};
+#define RIFT_VARIANTS (sizeof(rift_variants) / sizeof(rift_variants[0]))
 
 /* Move the addresses of the (normalized) old file to the new file, see above */
 static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point *points, size_t point_count,
@@ -1069,13 +1172,27 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
 
     r.point = points;
     r.count = point_count;
-    r.max_overlap = rift_max_overlap[variant];
+    r.max_overlap = rift_variants[variant].max_overlap;
+    r.flags = rift_variants[variant].flags;
+    r.reloc_bits_size = (pe_get32(buf + v.opt + 56) + 7) / 8 + 1;
+    r.reloc_bits = calloc(1, r.reloc_bits_size);
+    if (r.reloc_bits == NULL)
+        return FALSE;
+    {
+        struct rift_reloc_mark m;
+
+        m.r = &r;
+        m.v = &v;
+        pe32_walk_relocs(&v, rift_mark_reloc, &m);
+    }
     p.v = &v;
     p.r = &r;
     p.base = pe_get32(buf + v.opt + 28);
     p.image_size = pe_get32(buf + v.opt + 56);
 
     rift_calls(&v, &r, p.image_size, e8_translated);
+    free(r.reloc_bits);
+    r.reloc_bits = NULL;
     pe32_walk_relocs(&v, rift_pointer_entry, &p);
     rift_exports(&v, &r);
     rift_imports(&v, &r);
