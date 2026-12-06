@@ -440,6 +440,67 @@ static BOOL install_wine_gecko(void)
 
     return ret;
 }
+#else /* !__REACTOS__ */
+/* NitroOS: the engine is an optional feature (Wine Gecko, installed through Features on demand). The first time a program
+ * needs it and it is not there, ask the user once whether to install it: optfeatures.exe /need:wine-gecko shows the question,
+ * downloads and installs both packages of this system (the 32-bit one for a 32-bit program on a 64-bit system) and returns.
+ * Nothing is downloaded without the user saying yes, and nothing is asked in a process that has no visible desktop (a service). */
+static BOOL install_wine_gecko(void)
+{
+    static const WCHAR argsW[] = L" /need:wine-gecko";
+    USEROBJECTFLAGS uof;
+    PROCESS_INFORMATION pi;
+    STARTUPINFOW si;
+    WCHAR app[MAX_PATH], *cmd;
+    BOOL wow64 = FALSE, ret;
+    HWINSTA winsta = GetProcessWindowStation();
+    DWORD setup = 0, size = sizeof(setup);
+    UINT len;
+
+    /* nothing is asked while the system is being installed */
+    if(!RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\Setup", L"SystemSetupInProgress", RRF_RT_REG_DWORD, NULL, &setup, &size) && setup)
+    {
+        TRACE("system setup in progress, not offering the engine\n");
+        return FALSE;
+    }
+
+    if(!winsta || !GetUserObjectInformationW(winsta, UOI_FLAGS, &uof, sizeof(uof), NULL) || !(uof.dwFlags & WSF_VISIBLE))
+    {
+        TRACE("no visible window station, not offering the engine\n");
+        return FALSE;
+    }
+
+    /* the installer is a native program: a 32-bit process on a 64-bit system reaches it through Sysnative */
+    IsWow64Process(GetCurrentProcess(), &wow64);
+    len = GetWindowsDirectoryW(app, ARRAY_SIZE(app));
+    if(!len || len + 32 > ARRAY_SIZE(app))
+        return FALSE;
+    wcscpy(app + len, wow64 ? L"\\Sysnative\\optfeatures.exe" : L"\\System32\\optfeatures.exe");
+
+    cmd = malloc((wcslen(app) + 3 + ARRAY_SIZE(argsW)) * sizeof(WCHAR));
+    if(!cmd)
+        return FALSE;
+    cmd[0] = '"';
+    wcscpy(cmd + 1, app);
+    wcscat(cmd, L"\"");
+    wcscat(cmd, argsW);
+
+    TRACE("starting %s\n", debugstr_w(cmd));
+
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    ret = CreateProcessW(app, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    free(cmd);
+    if(ret) {
+        CloseHandle(pi.hThread);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(pi.hProcess);
+    }else {
+        WARN("could not start the installer, error %lu\n", GetLastError());
+    }
+
+    return ret;
+}
 #endif /* !__REACTOS__ */
 
 static void set_environment(LPCWSTR gre_path)
@@ -784,7 +845,9 @@ static CRITICAL_SECTION_DEBUG cs_load_gecko_dbg =
 };
 static CRITICAL_SECTION cs_load_gecko = { &cs_load_gecko_dbg, -1, 0, 0, 0, 0 };
 
-BOOL load_gecko(void)
+/* offer: the caller is a program that needs the engine now (a browser control is being created), so the user may be
+ * asked to install it. DllInstall, which setup runs for this DLL, must never ask. */
+static BOOL load_gecko_engine(BOOL offer)
 {
     BOOL ret = FALSE;
 
@@ -815,8 +878,11 @@ BOOL load_gecko(void)
                !(gecko_path = find_wine_gecko_unix(L"\\\\?\\unix/usr/share/wine/gecko/" GECKO_DIR_NAME)))
            && !(gecko_path = find_wine_gecko_unix(L"\\\\?\\unix/opt/wine/gecko/" GECKO_DIR_NAME))
            && install_wine_gecko())
-#endif
             gecko_path = find_wine_gecko_reg();
+#else
+        if(!(gecko_path = find_wine_gecko_reg()) && offer && install_wine_gecko())
+            gecko_path = find_wine_gecko_reg();
+#endif
 
         if(gecko_path) {
             ret = load_xul(gecko_path);
@@ -832,6 +898,11 @@ BOOL load_gecko(void)
     LeaveCriticalSection(&cs_load_gecko);
 
     return ret;
+}
+
+BOOL load_gecko(void)
+{
+    return load_gecko_engine(FALSE);
 }
 
 void *nsalloc(size_t size)
@@ -2302,7 +2373,7 @@ HRESULT create_gecko_browser(HTMLDocumentObj *doc, GeckoBrowser **_ret)
     GeckoBrowser *ret;
     HRESULT hres;
 
-    if(!load_gecko())
+    if(!load_gecko_engine(TRUE))
         return CLASS_E_CLASSNOTAVAILABLE;
 
     ret = calloc(1, sizeof(GeckoBrowser));

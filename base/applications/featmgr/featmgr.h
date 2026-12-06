@@ -396,6 +396,7 @@ typedef struct _FM_UIRESULT { int ok, failed, cancelled; BOOL reboot; WCHAR firs
 int    FmRunJobsUI(HWND owner, const FM_JOB *jobs, int n, DWORD flags, LPCWSTR logFile, FM_UIRESULT *res);
 int    FmFeatTreeMain(HINSTANCE hInst, LPCWSTR cmd, int nShow);    /* "Turn NitroOS features on or off" */
 int    FmFirstBootMain(HINSTANCE hInst, LPCWSTR cmd);              /* optfeatures /firstboot */
+int    FmNeedMain(HINSTANCE hInst, LPCWSTR cmd);                   /* optfeatures /need:<id>: ask, then install one feature a program needs */
 void   FmLogLine(LPCWSTR logFile, LPCWSTR fmt, ...);               /* UTC-stamped line appended to logFile */
 BOOL   FmGetLogDir(LPWSTR buf, DWORD cch);                         /* %SystemRoot%\Featmgr\Logs (created) */
 
