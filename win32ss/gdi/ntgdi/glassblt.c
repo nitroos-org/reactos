@@ -18,6 +18,9 @@
  * The snapshot is taken at the first such copy after the window's rectangle changed,
  * and dropped when the window is shown, hidden or destroyed.
  *
+ * A fill with black on such a window (the way programs clear a sheet of glass: black that GDI draws there has alpha 0
+ * and is transparent with the Desktop Window Manager) draws the snapshot instead (GlassBackdropFill).
+ *
  * UpdateLayeredWindow(ULW_ALPHA) has the same need: each call replaces the content of
  * the window, blended once with what is below it, not with what the window showed after
  * the previous call. It takes the same snapshot (GlassBackdropPrepare, before the window
@@ -331,6 +334,79 @@ GlassBlendSource(
     *(PPALETTE *)&psurfOut->ppal = psurfSrc->ppal;
     GDIOBJ_vReferenceObjectByPointer(&psurfOut->ppal->BaseObject);
 
+    *ppsurfOut = psurfOut;
+    return TRUE;
+}
+
+/*
+ * A fill with black (PatBlt with a black solid brush, or BLACKNESS) on the DC of a glass window: the destination
+ * rectangle (screen coordinates). With the Desktop Window Manager what GDI draws into a sheet of glass has alpha 0, and
+ * black with alpha 0 is transparent, so programs clear such a window with a black brush (Firefox does, after it shows a
+ * panel again and before it copies the panel's pixels). Returns TRUE with a surface of the size of the destination that
+ * holds the snapshot of what is below it, to be copied instead of the fill, with no colour translation; release it
+ * with GlassBlendDone. Taking the snapshot here, when there is none yet, also keeps the black out of it.
+ */
+BOOL
+NTAPI
+GlassBackdropFill(
+    PDC pdc,
+    SURFACE *psurfDest,
+    const RECTL *prcDest,
+    SURFACE **ppsurfOut)
+{
+    LONG cx = prcDest->right - prcDest->left, cy = prcDest->bottom - prcDest->top;
+    PGLASS_BACKDROP pbk;
+    SURFACE *psurfBk = NULL, *psurfOut;
+    HBITMAP hbmOut;
+    SIZEL sizl;
+    RECTL rcOut;
+    POINTL ptlSrc;
+    BOOL bOk;
+
+    if (!gGlassInit || !pdc->hwndGlass || cx <= 0 || cy <= 0 || !GlassIsBgr32(psurfDest, FALSE) ||
+        prcDest->left < pdc->rclGlass.left || prcDest->top < pdc->rclGlass.top ||
+        prcDest->right > pdc->rclGlass.right || prcDest->bottom > pdc->rclGlass.bottom)
+    {
+        return FALSE;
+    }
+
+    ExAcquireFastMutex(&gGlassLock);
+    pbk = GlassGetBackdrop(pdc->hwndGlass, &pdc->rclGlass, pdc->ppdev, psurfDest);
+    if (pbk)
+        psurfBk = SURFACE_ShareLockSurface(pbk->hbm);
+    if (!psurfBk)
+    {
+        ExReleaseFastMutex(&gGlassLock);
+        return FALSE;
+    }
+
+    sizl.cx = cx;
+    sizl.cy = cy;
+    hbmOut = EngCreateBitmap(sizl, 0, BMF_32BPP, BMF_TOPDOWN | BMF_NOZEROINIT, NULL);
+    psurfOut = hbmOut ? SURFACE_ShareLockSurface(hbmOut) : NULL;
+    if (!psurfOut)
+    {
+        if (hbmOut)
+            EngDeleteSurface((HSURF)hbmOut);
+        SURFACE_ShareUnlockSurface(psurfBk);
+        ExReleaseFastMutex(&gGlassLock);
+        return FALSE;
+    }
+
+    rcOut.left = rcOut.top = 0;
+    rcOut.right = cx;
+    rcOut.bottom = cy;
+    ptlSrc.x = prcDest->left - pbk->rcWnd.left;
+    ptlSrc.y = prcDest->top - pbk->rcWnd.top;
+    bOk = EngCopyBits(&psurfOut->SurfObj, &psurfBk->SurfObj, NULL, NULL, &rcOut, &ptlSrc);
+    SURFACE_ShareUnlockSurface(psurfBk);
+    ExReleaseFastMutex(&gGlassLock);
+
+    if (!bOk)
+    {
+        GlassBlendDone(psurfOut);
+        return FALSE;
+    }
     *ppsurfOut = psurfOut;
     return TRUE;
 }
