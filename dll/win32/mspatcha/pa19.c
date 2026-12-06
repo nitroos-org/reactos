@@ -1062,6 +1062,7 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
     struct rift_collect c;
     UINT32 rva, dsize;
     size_t dir, i, j, w, room;
+    BYTE *tmp;
 
     if (!points || !pe32_open(buf, size, &v) || v.opt_size < 60)
         return TRUE;
@@ -1093,7 +1094,15 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
     pe32_walk_relocs(&v, rift_collect_entry, &c);
     qsort(c.list, c.count, sizeof(*c.list), compare_rift_reloc);
 
+    /* the new table may be longer than the old one: it is cut at the end of the raw data of the section,
+     * in the middle of a block if need be */
     room = pe32_raw_room(&v, rva, dir);
+    tmp = malloc(c.count * 12 + 16);
+    if (tmp == NULL)
+    {
+        free(c.list);
+        return FALSE;
+    }
     w = 0;
     for (i = 0; i < c.count; i = j)
     {
@@ -1102,20 +1111,19 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
 
         for (j = i; j < c.count && (c.list[j].site & ~0xfffu) == page; ++j)
             ++n;
-        /* the new table may be longer than the old one, up to the end of the raw data of the section */
-        if (room - w < 8 + ((n + 1) & ~(size_t)1) * 2)
-            break;
         w += 8;
         for (; i < j; ++i, w += 2)
-            pe_put16(buf + dir + w, ((UINT32)c.list[i].type << 12) | (c.list[i].site & 0xfff));
+            pe_put16(tmp + w, ((UINT32)c.list[i].type << 12) | (c.list[i].site & 0xfff));
         if (n & 1)
         {
-            pe_put16(buf + dir + w, 0);
+            pe_put16(tmp + w, 0);
             w += 2;
         }
-        pe_put32(buf + dir + header, page);
-        pe_put32(buf + dir + header + 4, (UINT32)(w - header));
+        pe_put32(tmp + header, page);
+        pe_put32(tmp + header + 4, (UINT32)(w - header));
     }
+    memcpy(buf + dir, tmp, w < room ? w : room);
+    free(tmp);
     free(c.list);
     return TRUE;
 }
