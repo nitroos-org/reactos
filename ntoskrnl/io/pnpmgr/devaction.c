@@ -1794,6 +1794,136 @@ PiStartDeviceFinal(
     return STATUS_SUCCESS;
 }
 
+#define TAG_PNP_REMOVE_DRIVERS 'dRpP'
+#define PI_REMOVE_DRIVERS_INLINE 8
+
+/*
+ * The drivers of a device stack to which IRP_MN_REMOVE_DEVICE is being sent. While such a request is on
+ * the list, IoDeleteDevice does not unload its drivers (a driver deletes its last device while it handles
+ * the request and goes on running in its dispatch routine). A driver which is in two requests at once
+ * (stacks which share a filter or a function driver, removed by two threads) stays protected until the
+ * last of them has returned; one in a stack twice is listed twice.
+ */
+typedef struct _PI_REMOVE_DRIVERS
+{
+    LIST_ENTRY ListEntry;
+    ULONG Count;
+    PDRIVER_OBJECT *Drivers;
+    PDRIVER_OBJECT Inline[PI_REMOVE_DRIVERS_INLINE];
+} PI_REMOVE_DRIVERS, *PPI_REMOVE_DRIVERS;
+
+static LIST_ENTRY PiRemoveDriversList = { &PiRemoveDriversList, &PiRemoveDriversList };
+static KSPIN_LOCK PiRemoveDriversLock;
+
+/* TRUE while IRP_MN_REMOVE_DEVICE is being sent to a stack with a device of the driver */
+BOOLEAN
+PiIsDriverInRemoveRequest(
+    _In_ PDRIVER_OBJECT DriverObject)
+{
+    PLIST_ENTRY entry;
+    BOOLEAN found = FALSE;
+    KIRQL oldIrql;
+    ULONG i;
+
+    KeAcquireSpinLock(&PiRemoveDriversLock, &oldIrql);
+    for (entry = PiRemoveDriversList.Flink; entry != &PiRemoveDriversList && !found; entry = entry->Flink)
+    {
+        PPI_REMOVE_DRIVERS request = CONTAINING_RECORD(entry, PI_REMOVE_DRIVERS, ListEntry);
+
+        for (i = 0; i < request->Count; i++)
+        {
+            if (request->Drivers[i] == DriverObject)
+            {
+                found = TRUE;
+                break;
+            }
+        }
+    }
+    KeReleaseSpinLock(&PiRemoveDriversLock, oldIrql);
+
+    return found;
+}
+
+/*
+ * Before IRP_MN_REMOVE_DEVICE goes to a device stack: the drivers of the stack are referenced and the
+ * request goes on the list, so that a driver which deletes its last device while it handles the request
+ * is not unloaded under its own dispatch routine. Stacks of up to PI_REMOVE_DRIVERS_INLINE devices need no
+ * memory; for a taller one without memory the lowest PI_REMOVE_DRIVERS_INLINE drivers are protected.
+ */
+static
+VOID
+PiMarkStackDriversForRemove(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Out_ PPI_REMOVE_DRIVERS Request)
+{
+    PDEVICE_OBJECT current;
+    ULONG count = 0, capacity;
+    KIRQL oldIrql;
+
+    Request->Count = 0;
+    Request->Drivers = Request->Inline;
+    capacity = PI_REMOVE_DRIVERS_INLINE;
+
+    oldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
+    for (current = DeviceObject; current; current = current->AttachedDevice)
+        count++;
+    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, oldIrql);
+
+    if (count > PI_REMOVE_DRIVERS_INLINE)
+    {
+        PDRIVER_OBJECT *drivers = ExAllocatePoolWithTag(NonPagedPool, count * sizeof(*drivers), TAG_PNP_REMOVE_DRIVERS);
+        if (drivers)
+        {
+            Request->Drivers = drivers;
+            capacity = count;
+        }
+    }
+
+    /* The stack does not grow while it is removed; if it did, at most capacity drivers */
+    oldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
+    for (current = DeviceObject; current && Request->Count < capacity; current = current->AttachedDevice)
+    {
+        ObReferenceObject(current->DriverObject);
+        Request->Drivers[Request->Count++] = current->DriverObject;
+    }
+
+    KeAcquireSpinLockAtDpcLevel(&PiRemoveDriversLock);
+    InsertTailList(&PiRemoveDriversList, &Request->ListEntry);
+    KeReleaseSpinLockFromDpcLevel(&PiRemoveDriversLock);
+    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, oldIrql);
+}
+
+/*
+ * After IRP_MN_REMOVE_DEVICE has returned: the drivers of the request which have no device left now, and
+ * are not in another request still being sent, are unloaded, as the PnP manager does after a driver has
+ * handled the request.
+ */
+static
+VOID
+PiUnloadStackDriversAfterRemove(
+    _Inout_ PPI_REMOVE_DRIVERS Request)
+{
+    KIRQL oldIrql;
+    ULONG i;
+
+    KeAcquireSpinLock(&PiRemoveDriversLock, &oldIrql);
+    RemoveEntryList(&Request->ListEntry);
+    KeReleaseSpinLock(&PiRemoveDriversLock, oldIrql);
+
+    /* All unloads first: the references keep the driver objects of the request alive meanwhile */
+    for (i = 0; i < Request->Count; i++)
+    {
+        if (!Request->Drivers[i]->DeviceObject)
+            IopUnloadDriverIfUnused(Request->Drivers[i]);
+    }
+
+    for (i = 0; i < Request->Count; i++)
+        ObDereferenceObject(Request->Drivers[i]);
+
+    if (Request->Drivers != Request->Inline)
+        ExFreePoolWithTag(Request->Drivers, TAG_PNP_REMOVE_DRIVERS);
+}
+
 /* PUBLIC FUNCTIONS **********************************************************/
 
 /**
@@ -1864,7 +1994,14 @@ PiIrpSendRemoveCheckVpb(
     PVOID info;
     IO_STACK_LOCATION stack = {.MajorFunction = IRP_MJ_PNP, .MinorFunction = MinorFunction};
 
-    return IopSynchronousCall(targetDevice, &stack, &info);
+    if (MinorFunction != IRP_MN_REMOVE_DEVICE)
+        return IopSynchronousCall(targetDevice, &stack, &info);
+
+    PI_REMOVE_DRIVERS request;
+    PiMarkStackDriversForRemove(DeviceObject, &request);
+    NTSTATUS status = IopSynchronousCall(targetDevice, &stack, &info);
+    PiUnloadStackDriversAfterRemove(&request);
+    return status;
 }
 
 NTSTATUS

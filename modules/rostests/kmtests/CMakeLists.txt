@@ -271,6 +271,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/IoDeviceObject_user.c
     ntos_io/IoDriverEntryFail_user.c
     ntos_io/IoIs32bitProcess_user.c
+    ntos_io/IoPnpRemove_user.c
     ntos_io/IoReadWrite_user.c
     ntos_kd/NtSystemDebugControl.c
     ntos_ke/KeSystemCall32_user.c
@@ -306,7 +307,7 @@ endif()
 add_executable(kmtest ${KMTEST_SOURCE})
 set_module_type(kmtest win32cui)
 target_link_libraries(kmtest ${PSEH_LIB})
-add_importlibs(kmtest fltlib advapi32 ws2_32 msvcrt kernel32 ntdll)
+add_importlibs(kmtest fltlib advapi32 setupapi ws2_32 msvcrt kernel32 ntdll)
 target_compile_definitions(kmtest PRIVATE KMT_USER_MODE NTDDI_VERSION=NTDDI_WS03SP1)
 #add_pch(kmtest include/kmt_test.h)
 add_rostests_file(TARGET kmtest)
@@ -326,6 +327,7 @@ add_dependencies(kmtest_drivers
     iohelper_drv
     iois32bitprocess_drv
     iois32bitprocess_client
+    iopnpremove_drv
     ioreadwrite_drv
     kernel32_drv
     rdbssloop_drv

@@ -69,6 +69,20 @@ target_compile_definitions(iohelper_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET iohelper_drv)
 
 #
+# IoPnpRemove: a PnP driver which deletes its last device in IRP_MN_REMOVE_DEVICE
+#
+list(APPEND IOPNPREMOVE_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    IoPnpRemove_drv.c)
+
+add_library(iopnpremove_drv MODULE ${IOPNPREMOVE_DRV_SOURCE})
+set_module_type(iopnpremove_drv kernelmodedriver)
+target_link_libraries(iopnpremove_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(iopnpremove_drv ntoskrnl hal)
+target_compile_definitions(iopnpremove_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET iopnpremove_drv)
+
+#
 # IoIs32bitProcess
 #
 list(APPEND IOIS32BITPROCESS_DRV_SOURCE

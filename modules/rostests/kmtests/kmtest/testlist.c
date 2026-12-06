@@ -33,6 +33,7 @@ KMT_TESTFUNC Test_IoCreateFileEx;
 KMT_TESTFUNC Test_IoDeviceObject;
 KMT_TESTFUNC Test_IoDriverEntryFail;
 KMT_TESTFUNC Test_IoIs32bitProcess;
+KMT_TESTFUNC Test_IoPnpRemove;
 KMT_TESTFUNC Test_IoReadWrite;
 KMT_TESTFUNC Test_MmContiguousStandby;
 KMT_TESTFUNC Test_MmMapLockedPagesProcessExit;
@@ -96,6 +97,7 @@ const KMT_TEST TestList[] =
     { "IoDeviceObject",               Test_IoDeviceObject },
     { "IoDriverEntryFail",            Test_IoDriverEntryFail },
     { "IoIs32bitProcess",             Test_IoIs32bitProcess },
+    { "IoPnpRemove",                  Test_IoPnpRemove },
     { "IoReadWrite",                  Test_IoReadWrite },
     { "KeTrapFrame",                  Test_KeTrapFrame },
     { "KeProfile",                    Test_KeProfile },

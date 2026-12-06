@@ -979,6 +979,20 @@ IopUnloadDevice(
     IN PDEVICE_OBJECT DeviceObject
 );
 
+//
+// The PnP manager is sending IRP_MN_REMOVE_DEVICE to a device stack with a device of this driver:
+// an automatic unload waits until the request has returned
+//
+BOOLEAN
+PiIsDriverInRemoveRequest(
+    _In_ PDRIVER_OBJECT DriverObject);
+
+VOID
+NTAPI
+IopUnloadDriverIfUnused(
+    IN PDRIVER_OBJECT DriverObject
+);
+
 PDEVICE_OBJECT
 NTAPI
 IopGetDeviceAttachmentBase(
