@@ -936,17 +936,19 @@ Return Value:
     WdfIoQueuePurge(deviceExtension->SerialIOQueue, WDF_NO_EVENT_CALLBACK, WDF_NO_CONTEXT);
     WdfIoQueuePurge(deviceExtension->CreateQueue, WDF_NO_EVENT_CALLBACK, WDF_NO_CONTEXT);
 
-    // Close the IoTarget so that we are sure there are no outstanding I/Os in the stack.
-    if (deviceExtension->IoTarget)
-    {
-        WdfIoTargetClose(deviceExtension->IoTarget);
-    }
-
-    // Release the device
+    // Release the device. This has to be sent through the IoTarget, so it comes before the target is closed:
+    // a release sent to a closed target fails, the port driver keeps the device claimed, and the device cannot
+    // be claimed again when it is enabled after a disable.
     if (!deviceExtension->SurpriseRemoved)
     {
         status = DeviceClaimRelease(deviceExtension, TRUE);  //status is mainly for debugging. we don't really care.
         UNREFERENCED_PARAMETER(status);             //defensive coding, avoid PREFAST warning.
+    }
+
+    // Close the IoTarget so that we are sure there are no outstanding I/Os in the stack.
+    if (deviceExtension->IoTarget)
+    {
+        WdfIoTargetClose(deviceExtension->IoTarget);
     }
 
     // Be sure to flush the DPCs as the READ/WRITE timer routine may still be running

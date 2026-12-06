@@ -20,6 +20,9 @@ LfbMp.Display_CopyFiles = 11
 
 [StdMfg]
 %LfbMp.DeviceDesc% = LfbMp,FIRMWARE_FRAMEBUFFER
+; a PCI display adapter without a driver of its own on a UEFI boot (the PCI bus driver adds this
+; compatible ID only then, below every ID of a real driver and above the generic VGA class ID)
+%LfbMp.DeviceDesc% = LfbMp,PCI\UEFI_FRAMEBUFFER
 
 ;---------------------------- FIRMWARE FRAMEBUFFER DRIVER ----------------------------
 

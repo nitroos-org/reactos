@@ -204,6 +204,26 @@ EngpHaveDisplayDriverDevice(VOID)
     return bFound;
 }
 
+/* Is a fallback device registered already? */
+static
+BOOLEAN
+EngpHaveFallbackDevice(VOID)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice;
+    BOOLEAN bFound = FALSE;
+
+    EngAcquireSemaphoreShared(ghsemGraphicsDeviceList);
+    for (pGraphicsDevice = gpGraphicsDeviceFirst;
+         pGraphicsDevice && !bFound;
+         pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice)
+    {
+        bFound = pGraphicsDevice->bFallbackDevice;
+    }
+    EngReleaseSemaphore(ghsemGraphicsDeviceList);
+
+    return bFound;
+}
+
 /*
  * The virtual graphics device of a session without the console: no device object, the
  * built-in headless driver, one mode. It is the primary device of the session.
@@ -382,6 +402,11 @@ EngpUpdateGraphicsDeviceList(VOID)
         if ((iPass == 1) && !gbBaseVideo && EngpHaveDisplayDriverDevice())
             break;
 
+        /* All fallback devices show the same firmware framebuffer (the adapter of a PCI display
+         * and the device of the firmware itself): one of them is enough */
+        if ((iPass == 1) && EngpHaveFallbackDevice())
+            break;
+
         for (iDevNum = 0; iDevNum <= ulMaxObjectNumber; iDevNum++)
         {
             /* Create the adapter's key name */
@@ -425,6 +450,7 @@ EngpUpdateGraphicsDeviceList(VOID)
                 pGraphicsDevice->bFallbackDevice = TRUE;
                 ERR("No display driver for the display hardware: using %S (%S), the framebuffer the firmware set up\n",
                     awcDeviceName, pGraphicsDevice->pwszDescription);
+                break;
             }
         }
     }

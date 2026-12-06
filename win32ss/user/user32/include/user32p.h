@@ -90,14 +90,11 @@ VOID FASTCALL MessageCleanup(VOID);
 
 /*
  * Exception filter of the places that swallow a fault raised by a procedure that something else supplied (dialog,
- * timer, hook and user API hook procedures). It always returns EXCEPTION_EXECUTE_HANDLER; on checked builds it first
- * prints one line naming the process, the module and the address of the fault and the kind of callback.
+ * timer, hook and user API hook procedures). It always returns EXCEPTION_EXECUTE_HANDLER; it first prints one line
+ * naming the process, the module and the address of the fault and the kind of callback (on every build: a fault that
+ * is swallowed must name itself in a stress run of a release build too).
  */
-#if DBG
 LONG FASTCALL IntSwallowedFaultFilter(PCSTR Kind, ULONG Detail, PEXCEPTION_POINTERS ExceptionInfo);
-#else
-#define IntSwallowedFaultFilter(Kind, Detail, ExceptionInfo) EXCEPTION_EXECUTE_HANDLER
-#endif
 
 /* definitions for misc.c */
 VOID WINAPI UserSetLastError(IN DWORD dwErrCode);

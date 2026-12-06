@@ -4,6 +4,10 @@
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\FIRMWARE_FRAMEBUFFER","Service",0x00000000,"lfbmp"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\FIRMWARE_FRAMEBUFFER","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
 
+; a PCI display adapter without a driver of its own: the PCI bus driver reports this compatible ID on a UEFI boot only
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#UEFI_FRAMEBUFFER","Service",0x00000000,"lfbmp"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#UEFI_FRAMEBUFFER","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
+
 HKLM,"SYSTEM\CurrentControlSet\Services\lfbmp","ErrorControl",0x00010001,0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Services\lfbmp","Group",0x00000000,"Video"
 HKLM,"SYSTEM\CurrentControlSet\Services\lfbmp","ImagePath",0x00020000,"system32\drivers\lfbmp.sys"

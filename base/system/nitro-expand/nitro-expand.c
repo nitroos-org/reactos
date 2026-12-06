@@ -595,10 +595,20 @@ ServiceMain(DWORD argc, LPWSTR *argv)
 
     if (MarkerPresent())
     {
-        /* Once: the marker goes first, so that a crash cannot repeat a half-done growth */
-        DeleteMarker();
+        /*
+         * The marker goes after the work has succeeded, so that a cut in between leaves it for the next
+         * start. Every step is idempotent (a finished growth reports nothing to do, a partition that is
+         * grown but whose file system is not gets the file system extended).
+         */
         Say(L"first boot: ExpandStorage marker found, expanding the system volume");
-        DoExpand(NULL);
+        if (DoExpand(NULL) == 0)
+        {
+            DeleteMarker();
+        }
+        else
+        {
+            Say(L"the growth did not finish: the marker stays, the next start tries again");
+        }
     }
 
     g_Status.dwCurrentState = SERVICE_STOPPED;

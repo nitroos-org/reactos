@@ -1041,6 +1041,27 @@ FstubReadPartitionTableEFI(IN PDISK_INFORMATION Disk,
         return Status;
     }
 
+    /*
+     * A disk that was made larger after the table was written still carries the old backup header, which is
+     * no longer in the last sector, and a usable range that ends where the disk used to end. Report the
+     * range of the disk as it is now (what a rewrite of the table writes); nothing is written here. The
+     * partitions already in the table all lie below the old end.
+     */
+    if (!ReadBackupTable &&
+        (EfiHeader->AlternateLBA < Disk->SectorCount - 1ULL))
+    {
+        ULONGLONG NewLastUsableLBA;
+
+        NewLastUsableLBA = Disk->SectorCount - 2ULL -
+                           ((ULONGLONG)EfiHeader->NumberOfEntries * PARTITION_ENTRY_SIZE) / Disk->SectorSize;
+        if (NewLastUsableLBA > EfiHeader->LastUsableLBA)
+        {
+            DPRINT("EFI::Disk is larger than the table says, usable range now ends at %I64x (was %I64x)\n",
+                   NewLastUsableLBA, EfiHeader->LastUsableLBA);
+            EfiHeader->LastUsableLBA = NewLastUsableLBA;
+        }
+    }
+
     /* Backup the number of entries and the usable range, will be used later on */
     NumberOfEntries = EfiHeader->NumberOfEntries;
     FirstUsableLBA = EfiHeader->FirstUsableLBA;
