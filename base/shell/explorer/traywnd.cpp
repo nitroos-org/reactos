@@ -2735,6 +2735,14 @@ ChangePos:
         return SendMessageW(m_Rebar, uMsg, wParam, lParam);
     }
 
+    LRESULT OnTimeChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        /* The system time or the time zone changed: the clock redraws at once and restarts its minute timer */
+        if (m_TrayNotify)
+            ::SendMessageW(m_TrayNotify, uMsg, wParam, lParam);
+        return 0;
+    }
+
     LRESULT OnNcHitTest(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         RECT rcClient;
@@ -3621,6 +3629,7 @@ HandleTrayContextMenu:
         MESSAGE_HANDLER(WM_MOUSEACTIVATE, OnMouseActivate)
         MESSAGE_HANDLER(WM_CTLCOLORBTN, OnCtlColorBtn)
         MESSAGE_HANDLER(WM_SYSCOLORCHANGE, OnSysColorChange)
+        MESSAGE_HANDLER(WM_TIMECHANGE, OnTimeChange)
         MESSAGE_HANDLER(WM_MOVING, OnMoving)
         MESSAGE_HANDLER(WM_SIZING, OnSizing)
         MESSAGE_HANDLER(WM_WINDOWPOSCHANGING, OnWindowPosChanging)
