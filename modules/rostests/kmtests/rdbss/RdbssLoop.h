@@ -76,6 +76,8 @@ typedef struct _LOOPRDR_OPTIONS
 #define LOOPRDR_OPT_NO_INTERNAL_INFO 0x80 /* fail FileInternalInformation queries */
 #define LOOPRDR_OPT_PAGING_FAULTS   0x100 /* with FAULTS: also fail 1 in 64 paging reads/writes */
 #define LOOPRDR_OPT_SLOW_FLUSH      0x200 /* MRxFlush waits 500 ms (RDBSS holds the FCB exclusive) */
+#define LOOPRDR_OPT_BAD_COUNT       0x400 /* a successful read or write (not paging I/O) reports one byte more than
+                                            was asked for, as a faulty or hostile server could */
 
 /* IOCTL_LOOPRDR_GET_COUNTERS output: live objects as seen by the
  * mini-redirector (created minus finalized) and operation counts */
@@ -124,6 +126,7 @@ typedef struct _LOOPRDR_COUNTERS
     LONG LocksPendingCancelled;
     LONG LocksPendingTimedOut;
     LONG LocksPendingNow;   /* waiting in the mini-redirector right now */
+    LONG BadCounts;         /* reads and writes answered with a count above the request */
 } LOOPRDR_COUNTERS, *PLOOPRDR_COUNTERS;
 
 #endif /* _RDBSSLOOP_H_ */

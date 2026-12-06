@@ -1381,6 +1381,13 @@ LoopDoReadWrite(
     }
 
     RxContext->IoStatusBlock.Information = NT_SUCCESS(Status) ? IoStatus.Information : 0;
+
+    /* LOOPRDR_OPT_BAD_COUNT: a server that reports more bytes than were asked for */
+    if (NT_SUCCESS(Status) && !Paging && BooleanFlagOn(LoopOptions, LOOPRDR_OPT_BAD_COUNT))
+    {
+        RxContext->IoStatusBlock.Information = (ULONG_PTR)LowIo->ParamsFor.ReadWrite.ByteCount + 1;
+        CountUp(BadCounts);
+    }
     return Status;
 }
 
