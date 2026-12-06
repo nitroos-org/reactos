@@ -883,7 +883,7 @@ IoVerifyVolume(IN PDEVICE_OBJECT DeviceObject,
     PIRP Irp;
     NTSTATUS Status, VpbStatus;
     PDEVICE_OBJECT FileSystemDeviceObject;
-    PVPB Vpb, NewVpb;
+    PVPB Vpb, NewVpb = NULL;
     //BOOLEAN WasNotMounted = TRUE;
 
     /* Wait on the device lock */
