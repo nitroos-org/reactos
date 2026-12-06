@@ -522,6 +522,79 @@ static void Test_GlassReshow(BOOL bPaintMsg)
     FreeLibrary(hDwm);
 }
 
+/*
+ * A glass popup cleared with a black brush before its content is copied (Firefox does it when it shows a panel again):
+ * black that GDI draws into a sheet of glass has alpha 0 and is transparent with the Desktop Window Manager
+ * (DwmExtendFrameIntoClientArea), so the cleared window shows what is below it, and so does its margin after the copy.
+ * Also a fill with BLACKNESS, and a black fill larger than the window. Windows: verify on the reference.
+ */
+static void Test_GlassBlackFill(void)
+{
+    HRESULT (WINAPI *pExtend)(HWND, const LC_MARGINS *);
+    LC_MARGINS Glass = { -1, -1, -1, -1 }, NoGlass = { 0, 0, 0, 0 };
+    HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
+    HWND hBack, hWnd;
+    HDC hdc, hdcWnd;
+    HBITMAP hbm;
+    DWORD *Bits = NULL;
+    COLORREF c;
+    RECT rc = { 0, 0, GR_CX, GR_CY }, rcBig = { -50, -50, GR_CX + 50, GR_CY + 50 };
+    int Round, x, y;
+
+    pExtend = hDwm ? (PVOID)GetProcAddress(hDwm, "DwmExtendFrameIntoClientArea") : NULL;
+    if (!pExtend)
+    {
+        skip("DwmExtendFrameIntoClientArea is not available\n");
+        return;
+    }
+    hBack = CreateBack();
+    hWnd = CreateTop(L"LcNone", 0, FALSE);
+    ok(pExtend(hWnd, &Glass) == S_OK, "DwmExtendFrameIntoClientArea failed\n");
+    hbm = MakeDib(&hdc, 0, GR_CX, GR_CY, &Bits);
+    for (y = GR_MARGIN; Bits && y < GR_CY - GR_MARGIN; y++)
+        for (x = GR_MARGIN; x < GR_CX - GR_MARGIN; x++)
+            Bits[y * GR_CX + x] = 0xFFFFFFFF;
+
+    for (Round = 1; Round <= 3; Round++)
+    {
+        ShowWindow(hWnd, SW_SHOWNOACTIVATE);
+        Pump();
+        hdcWnd = GetDC(hWnd);
+        if (Round == 1)
+            FillRect(hdcWnd, &rc, GetStockObject(BLACK_BRUSH));
+        else if (Round == 2)
+            PatBlt(hdcWnd, 0, 0, GR_CX, GR_CY, BLACKNESS);
+        else
+            FillRect(hdcWnd, &rcBig, GetStockObject(BLACK_BRUSH));
+        c = ScreenPixel(100 + GR_CX / 2, 100 + GR_CY / 2);
+        ok(Near(c, RGB(200, 0, 0)), "round %d: glass popup cleared with black: 0x%06lx, expected what is below (200,0,0)\n", Round, c);
+        BitBlt(hdcWnd, 0, 0, GR_CX, GR_CY, hdc, 0, 0, SRCCOPY);
+        ReleaseDC(hWnd, hdcWnd);
+        c = ScreenPixel(100 + 5, 100 + 5);
+        ok(Near(c, RGB(200, 0, 0)), "round %d: margin of the glass popup: 0x%06lx, expected what is below (200,0,0)\n", Round, c);
+        c = ScreenPixel(100 + GR_CX / 2, 100 + GR_CY / 2);
+        ok(Near(c, RGB(255, 255, 255)), "round %d: card of the glass popup: 0x%06lx, expected white\n", Round, c);
+        ShowWindow(hWnd, SW_HIDE);
+        Pump();
+    }
+
+    /* Not glass: black is black */
+    ok(pExtend(hWnd, &NoGlass) == S_OK, "DwmExtendFrameIntoClientArea failed\n");
+    ShowWindow(hWnd, SW_SHOWNOACTIVATE);
+    Pump();
+    hdcWnd = GetDC(hWnd);
+    FillRect(hdcWnd, &rc, GetStockObject(BLACK_BRUSH));
+    ReleaseDC(hWnd, hdcWnd);
+    c = ScreenPixel(100 + GR_CX / 2, 100 + GR_CY / 2);
+    ok(Near(c, RGB(0, 0, 0)), "a window that is not glass cleared with black: 0x%06lx, expected black\n", c);
+
+    DestroyWindow(hWnd);
+    DestroyWindow(hBack);
+    DeleteDC(hdc);
+    DeleteObject(hbm);
+    FreeLibrary(hDwm);
+}
+
 /* PrintWindow of a layered window gives its own content, not the blend */
 static void Test_PrintLayered(void)
 {
@@ -922,6 +995,7 @@ START_TEST(LayeredCompose)
     Test_GlassFollows();
     Test_GlassReshow(FALSE);
     Test_GlassReshow(TRUE);
+    Test_GlassBlackFill();
     Test_PrintLayered();
     Test_HitTest();
     Test_UlwSourceRange();
