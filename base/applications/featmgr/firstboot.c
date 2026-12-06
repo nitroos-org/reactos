@@ -321,3 +321,73 @@ int FmFirstBootMain(HINSTANCE hInst, LPCWSTR cmd)
     ShowFirstBootNotices(log);
     return rc;
 }
+
+/* optfeatures /need:<id>: a program asked for an optional feature that is not installed (today: mshtml and Wine Gecko, when a
+ * program embeds the browser control). Ask once, with the size of the download; on Yes the "Installing additional components"
+ * window installs it and the program carries on when this process ends. Exit code 0: installed (or already there),
+ * 1: the install failed, 2: the user said no or cancelled, 3: this user cannot install (not an administrator), 4: unknown feature. */
+int FmNeedMain(HINSTANCE hInst, LPCWSTR cmd)
+{
+    WCHAR id[FM_MAX_ID], text[900], log[MAX_PATH];
+    FM_FEATURE f;
+    FM_COMPONENT c;
+    FM_JOB job;
+    FM_UIRESULT res;
+    LPCWSTR p = cmd ? wcsstr(cmd, L"/need:") : NULL;
+    size_t n;
+    int rc;
+
+    (void)hInst;
+    if (!p) return 4;
+    p += 6;
+    n = wcscspn(p, L" \t\"");
+    if (!n || n >= ARRAYSIZE(id)) return 4;
+    wcsncpy(id, p, n);
+    id[n] = L'\0';
+    log[0] = L'\0';
+    if (FmGetLogDir(log, ARRAYSIZE(log))) StringCchCatW(log, ARRAYSIZE(log), L"\\need.log");
+
+    if (!FmFindFeature(id, &f))
+    {
+        FmLogLine(log, L"need %s: no such feature", id);
+        return 4;
+    }
+    if (f.State == FM_STATE_ENABLED)
+    {
+        FmLogLine(log, L"need %s: already installed", id);
+        return 0;
+    }
+    if (!IsAdmin())
+    {
+        StringCchPrintfW(text, ARRAYSIZE(text),
+            L"A program needs the optional feature \"%s\", which is not installed.\n\nOnly an administrator can install it "
+            L"(Turn NitroOS features on or off).", f.Name);
+        MessageBoxW(NULL, text, L"Optional feature needed", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        FmLogLine(log, L"need %s: this user is not an administrator", id);
+        return 3;
+    }
+
+    StringCchPrintfW(text, ARRAYSIZE(text), L"A program needs the optional feature \"%s\", which is not installed.\n\n", f.Name);
+    if (!_wcsicmp(f.Provider, L"component") && FmCompLoad(f.Id, &c) && c.Size)
+    {
+        WCHAR tmp[120];
+        StringCchPrintfW(tmp, ARRAYSIZE(tmp), L"Installing it downloads about %I64u MB from the internet.\n\n",
+                         (FmCompTotalSize(&c) + (1u << 20) - 1) >> 20);
+        StringCchCatW(text, ARRAYSIZE(text), tmp);
+    }
+    StringCchCatW(text, ARRAYSIZE(text), L"Install it now?");
+    if (MessageBoxW(NULL, text, L"Optional feature needed", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES)
+    {
+        FmLogLine(log, L"need %s: declined", id);
+        return 2;
+    }
+
+    ZeroMemory(&job, sizeof(job));
+    StringCchCopyW(job.id, FM_MAX_ID, f.Id);
+    StringCchCopyW(job.name, FM_MAX_NAME, f.Name);
+    job.action = FM_JOB_INSTALL;
+    ZeroMemory(&res, sizeof(res));
+    rc = FmRunJobsUI(NULL, &job, 1, FM_UI_AUTOCLOSE, log, &res);
+    FmLogLine(log, L"need %s: result %d (%s)", id, rc, res.firstError);
+    return rc == 0 ? 0 : (rc == 2 ? 2 : 1);
+}

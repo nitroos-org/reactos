@@ -1458,6 +1458,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmd, int nShow)
     /* optfeatures /firstboot: the first-boot component installer (Run value NitroComponents) */
     if (lpCmd && wcsstr(lpCmd, L"/firstboot"))
         return FmFirstBootMain(hInst, lpCmd);
+    /* optfeatures /need:<id>: a program needs this feature; ask, then install it (mshtml and the browser engine) */
+    if (lpCmd && wcsstr(lpCmd, L"/need:"))
+        return FmNeedMain(hInst, lpCmd);
     /* no switch of the classic list: "Turn NitroOS features on or off", the tree of features */
     if (!(lpCmd && (wcsstr(lpCmd, L"/software") || wcsstr(lpCmd, L"/addbucket") || wcsstr(lpCmd, L"/classic") ||
                     wcsstr(lpCmd, L"/select:") || wcsstr(lpCmd, L"/search:") || wcsstr(lpCmd, L"/source:") || wcsstr(lpCmd, L"/category:"))))
