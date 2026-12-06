@@ -729,7 +729,21 @@ VersionLieInfo g_Win7SP1 = { 0x1db10106, 6, 1, 7601, VER_PLATFORM_WIN32_NT, 1, 0
 VersionLieInfo g_Win8RTM = { 0x23f00206, 6, 2, 9200, VER_PLATFORM_WIN32_NT, 0, 0, .pszCurrentVersion = L"6.2" };
 VersionLieInfo g_Win81RTM = { 0x25800306, 6, 3, 9600, VER_PLATFORM_WIN32_NT, 0, 0, .pszCurrentVersion = L"6.3" };
 
-VersionLieInfo g_Win10RTM = { 0x47ba000a, 10, 0, 18362, VER_PLATFORM_WIN32_NT, 0, 0, .pszCurrentVersion = L"6.3", .dwRegMajorVersion = 10 };
+/* ReactOS: the Windows 10 lie reports the build of the system itself, filled in by follow_system_build() */
+VersionLieInfo g_Win10RTM = { 0x0000000a, 10, 0, 0, VER_PLATFORM_WIN32_NT, 0, 0, .pszCurrentVersion = L"6.3", .dwRegMajorVersion = 10 };
+
+static void follow_system_build(VersionLieInfo* info)
+{
+    RTL_OSVERSIONINFOEXW real = { sizeof(real) };
+    LONG (WINAPI* pRtlGetVersion)(RTL_OSVERSIONINFOEXW*) =
+        (PVOID)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlGetVersion");
+
+    if (pRtlGetVersion && pRtlGetVersion(&real) == 0)
+    {
+        info->dwBuildNumber = real.dwBuildNumber;
+        info->FullVersion = (real.dwBuildNumber << 16) | (info->dwMinorVersion << 8) | info->dwMajorVersion;
+    }
+}
 
 VersionLieInfo g_Win2k16RTM = { 0x3fab000a, 10, 0, 16299, VER_PLATFORM_WIN32_NT, 0, 0, .pszCurrentVersion = L"6.3", .dwRegMajorVersion = 10 };
 VersionLieInfo g_Win2k19RTM = { 0x4563000a, 10, 0, 17763, VER_PLATFORM_WIN32_NT, 0, 0, .pszCurrentVersion = L"6.3", .dwRegMajorVersion = 10 };
@@ -869,6 +883,7 @@ START_TEST(versionlie)
     run_test("Win7SP1VersionLie", &g_Win7SP1);    /* ReactOS specific. Windows does not have this version lie */
     run_test("Win8RTMVersionLie", &g_Win8RTM);
     run_test("Win81RTMVersionLie", &g_Win81RTM);
+    follow_system_build(&g_Win10RTM);
     run_test("Win10RTMVersionLie", &g_Win10RTM);    /* ReactOS specific. Windows does not have this version lie */
     run_test("Win2k16RTMVersionLie", &g_Win2k16RTM);    /* ReactOS specific. Windows does not have this version lie */
     run_test("Win2k19RTMVersionLie", &g_Win2k19RTM);    /* ReactOS specific. Windows does not have this version lie */

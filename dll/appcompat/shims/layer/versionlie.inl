@@ -191,6 +191,8 @@ LONG WINAPI SHIM_OBJ_NAME(APIHook_RegGetValueW)(HKEY hKey, LPCWSTR lpSubKey, LPC
 
 BOOL WINAPI SHIM_OBJ_NAME(Notify)(DWORD fdwReason, PVOID ptr)
 {
+    if (fdwReason == SHIM_NOTIFY_ATTACH && !ResolveSystemBuild(&VERSION_INFO))
+        return FALSE;
     if (fdwReason == SHIM_NOTIFY_ATTACH && VERSION_INFO.wServicePackMajor)
     {
         static CONST WCHAR szServicePack[] = {'S','e','r','v','i','c','e',' ','P','a','c','k',' ','%','u',0};

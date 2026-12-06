@@ -14,6 +14,7 @@ list(APPEND SOURCE
     versionmatrix.c
     procparamflags.c
     versionlie.c
+    versionlayer.c
     verifyversion.c
     testlist.c
     appshim_apitest.h
@@ -73,7 +74,13 @@ set_module_type(appshim_manifestver_vista_win10 win32cui)
 add_importlibs(appshim_manifestver_vista_win10 msvcrt kernel32 ntdll)
 add_rostests_file(TARGET appshim_manifestver_vista_win10)
 
-add_dependencies(appshim_apitest appshim_sysmain_probe appshim_sysmain_other
+# What a program under the Windows 10 layers is told about the build (versionlayer.c); the manifest names Windows 10
+add_executable(appshim_vl_probe versionlayer_probe.c vermatrix_w10.rc)
+set_module_type(appshim_vl_probe win32cui)
+add_importlibs(appshim_vl_probe advapi32 msvcrt kernel32 ntdll)
+add_rostests_file(TARGET appshim_vl_probe)
+
+add_dependencies(appshim_apitest appshim_vl_probe appshim_sysmain_probe appshim_sysmain_other
                  appshim_sysmain_firefox158 appshim_sysmain_firefox115 ${NETFX_PROBES}
                  appshim_manifestver_none appshim_manifestver_vista
                  appshim_manifestver_span appshim_manifestver_vista_win10)
