@@ -100,6 +100,7 @@ list(APPEND SOURCE
     CallbackCompletion.c
     CallbackContextRead.c
     GetAppContainerNamedObjectPath.c
+    CreateAppContainerToken.c
     CompareObjectHandles.c
     PrivateNamespaceSecurity.c
     PrivateNamespaceBoundary.c

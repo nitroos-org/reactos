@@ -106,6 +106,7 @@ extern void func_DeriveCapabilitySidsFromName(void);
 extern void func_CallbackCompletion(void);
 extern void func_CallbackContextRead(void);
 extern void func_GetAppContainerNamedObjectPath(void);
+extern void func_CreateAppContainerToken(void);
 extern void func_CompareObjectHandles(void);
 extern void func_PrivateNamespaceSecurity(void);
 extern void func_PrivateNamespaceBoundary(void);
@@ -434,6 +435,7 @@ const struct test winetest_testlist[] =
     { "CallbackCompletion", func_CallbackCompletion },
     { "CallbackContextRead", func_CallbackContextRead },
     { "GetAppContainerNamedObjectPath", func_GetAppContainerNamedObjectPath },
+    { "CreateAppContainerToken", func_CreateAppContainerToken },
     { "CompareObjectHandles", func_CompareObjectHandles },
     { "PrivateNamespaceSecurity", func_PrivateNamespaceSecurity },
     { "PrivateNamespaceBoundary", func_PrivateNamespaceBoundary },
