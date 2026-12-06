@@ -42,6 +42,7 @@ CMenuBand::CMenuBand() :
     m_childBand(NULL),
     m_parentBand(NULL),
     m_hmenu(NULL),
+    m_hmenuOwned(TRUE),
     m_menuOwner(NULL),
     m_useBigIcons(FALSE),
     m_topLevelWindow(NULL),
@@ -64,7 +65,7 @@ CMenuBand::~CMenuBand()
     delete m_staticToolbar;
     delete m_SFToolbar;
 
-    if (m_hmenu)
+    if (m_hmenu && m_hmenuOwned)
         DestroyMenu(m_hmenu);
 }
 
@@ -128,11 +129,13 @@ HRESULT STDMETHODCALLTYPE  CMenuBand::SetMenu(
 
     if (m_hmenu && m_hmenu != hmenu)
     {
-        DestroyMenu(m_hmenu);
+        if (m_hmenuOwned)
+            DestroyMenu(m_hmenu);
         m_hmenu = NULL;
     }
 
     m_hmenu = hmenu;
+    m_hmenuOwned = !(dwFlags & SMSET_DONTOWN);
     m_menuOwner = hwnd;
 
     if (m_hmenu && m_staticToolbar == NULL)
