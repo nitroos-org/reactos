@@ -1330,17 +1330,45 @@ IntPatBlt(
 
     if (DC_IS_SCREEN(pdc))
     {
-        ret = IntEngBitBltAvoidPointer(pdc,
-                                       &psurf->SurfObj,
-                                       NULL,
-                                       NULL,
-                                       NULL,
-                                       &DestRect,
-                                       NULL,
-                                       NULL,
-                                       &pebo->BrushObject,
-                                       &BrushOrigin,
-                                       WIN32_ROP3_TO_ENG_ROP4(dwRop3));
+        ROP4 rop4 = WIN32_ROP3_TO_ENG_ROP4(dwRop3);
+        SURFACE *psurfGlass = NULL;
+        POINTL ptlGlass = { 0, 0 };
+        RECTL rcGlass;
+
+        /* Black on a glass window is transparent: what is below the window is drawn instead (glassblt.c). The DC
+           draws only inside the window: the part of the fill outside its rectangle is not drawn either way. */
+        if (pdc->hwndGlass &&
+            (rop4 == ROP4_BLACKNESS || (rop4 == ROP4_PATCOPY && pebo->BrushObject.iSolidColor == 0)) &&
+            RECTL_bIntersectRect(&rcGlass, &DestRect, &pdc->rclGlass) &&
+            GlassBackdropFill(pdc, psurf, &rcGlass, &psurfGlass))
+        {
+            ret = IntEngBitBltAvoidPointer(pdc,
+                                           &psurf->SurfObj,
+                                           &psurfGlass->SurfObj,
+                                           NULL,
+                                           &gexloTrivial.xlo,
+                                           &rcGlass,
+                                           &ptlGlass,
+                                           NULL,
+                                           &pebo->BrushObject,
+                                           &BrushOrigin,
+                                           ROP4_SRCCOPY);
+            GlassBlendDone(psurfGlass);
+        }
+        else
+        {
+            ret = IntEngBitBltAvoidPointer(pdc,
+                                           &psurf->SurfObj,
+                                           NULL,
+                                           NULL,
+                                           NULL,
+                                           &DestRect,
+                                           NULL,
+                                           NULL,
+                                           &pebo->BrushObject,
+                                           &BrushOrigin,
+                                           rop4);
+        }
     }
     else
     {
