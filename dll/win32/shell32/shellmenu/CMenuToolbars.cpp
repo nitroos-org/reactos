@@ -1385,6 +1385,23 @@ static BOOL IsPidlPrograms(LPCITEMIDLIST pidlTarget)
     return (lstrcmpiW(szTarget, szPath) == 0);
 }
 
+// A folder's desktop.ini is a settings file of the shell, never a menu entry. It is hidden and system, so the
+// enumeration leaves it out; one that lost its attributes (copied by a tool that does not keep them) is left out here.
+static BOOL IsDesktopIniItem(IShellFolder *pFolder, LPCITEMIDLIST pidl)
+{
+    STRRET sr;
+    WCHAR szName[MAX_PATH];
+
+    SFGAOF attrs = SFGAO_FOLDER;
+    if (FAILED(pFolder->GetAttributesOf(1, &pidl, &attrs)) || (attrs & SFGAO_FOLDER))
+        return FALSE;
+    if (FAILED(pFolder->GetDisplayNameOf(pidl, SHGDN_FORPARSING | SHGDN_INFOLDER, &sr)))
+        return FALSE;
+    if (FAILED(StrRetToBufW(&sr, pidl, szName, _countof(szName))))
+        return FALSE;
+    return !lstrcmpiW(szName, L"desktop.ini");
+}
+
 HRESULT CMenuSFToolbar::FillToolbar(BOOL clearFirst)
 {
     HRESULT hr;
@@ -1400,7 +1417,11 @@ HRESULT CMenuSFToolbar::FillToolbar(BOOL clearFirst)
     hr = eidl->Next(1, &item, NULL);
     while (hr == S_OK)
     {
-        if (m_menuBand->_CallCBWithItemPidl(item, 0x10000000, 0, 0) == S_FALSE)
+        if (IsDesktopIniItem(m_shellFolder, item))
+        {
+            CoTaskMemFree(item);
+        }
+        else if (m_menuBand->_CallCBWithItemPidl(item, 0x10000000, 0, 0) == S_FALSE)
         {
             DPA_AppendPtr(dpaSort, item);
         }
