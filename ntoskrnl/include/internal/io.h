@@ -979,6 +979,18 @@ IopUnloadDevice(
     IN PDEVICE_OBJECT DeviceObject
 );
 
+//
+// ReactOS-private driver object flag: the PnP manager is sending IRP_MN_REMOVE_DEVICE to a device
+// stack with a device of this driver; an automatic unload waits until the request has returned
+//
+#define DRVO_PNP_REMOVE_IN_PROGRESS 0x80000000
+
+VOID
+NTAPI
+IopUnloadDriverIfUnused(
+    IN PDRIVER_OBJECT DriverObject
+);
+
 PDEVICE_OBJECT
 NTAPI
 IopGetDeviceAttachmentBase(

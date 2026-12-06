@@ -1794,6 +1794,81 @@ PiStartDeviceFinal(
     return STATUS_SUCCESS;
 }
 
+#define TAG_PNP_REMOVE_DRIVERS 'dRpP'
+
+/*
+ * Before IRP_MN_REMOVE_DEVICE goes to a device stack: the drivers of the stack get
+ * DRVO_PNP_REMOVE_IN_PROGRESS and a reference, so that a driver which deletes its last device while it
+ * handles the request is not unloaded under its own dispatch routine (IoDeleteDevice unloads a PnP
+ * driver which has no device left). A driver which is marked already (it has two devices in the
+ * stack) is taken once. Returns a NULL-terminated array, or NULL without memory (then the request
+ * goes as before).
+ */
+static
+PDRIVER_OBJECT*
+PiMarkStackDriversForRemove(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PDEVICE_OBJECT current;
+    PDRIVER_OBJECT *drivers;
+    ULONG count = 0, n = 0;
+    KIRQL oldIrql;
+
+    oldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
+    for (current = DeviceObject; current; current = current->AttachedDevice)
+        count++;
+    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, oldIrql);
+
+    drivers = ExAllocatePoolWithTag(NonPagedPool, (count + 1) * sizeof(*drivers), TAG_PNP_REMOVE_DRIVERS);
+    if (!drivers)
+        return NULL;
+
+    /* The stack may have grown meanwhile: at most count drivers */
+    oldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
+    for (current = DeviceObject; current && n < count; current = current->AttachedDevice)
+    {
+        PDRIVER_OBJECT driver = current->DriverObject;
+
+        if (driver->Flags & DRVO_PNP_REMOVE_IN_PROGRESS)
+            continue;
+
+        InterlockedOr((PLONG)&driver->Flags, (LONG)DRVO_PNP_REMOVE_IN_PROGRESS);
+        ObReferenceObject(driver);
+        drivers[n++] = driver;
+    }
+    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, oldIrql);
+
+    drivers[n] = NULL;
+    return drivers;
+}
+
+/*
+ * After IRP_MN_REMOVE_DEVICE has returned: the drivers marked by PiMarkStackDriversForRemove which have
+ * no device left now are unloaded, as the PnP manager does after a driver has handled the request.
+ */
+static
+VOID
+PiUnloadStackDriversAfterRemove(
+    _In_opt_ PDRIVER_OBJECT *Drivers)
+{
+    ULONG i;
+
+    if (!Drivers)
+        return;
+
+    for (i = 0; Drivers[i]; i++)
+    {
+        InterlockedAnd((PLONG)&Drivers[i]->Flags, (LONG)~DRVO_PNP_REMOVE_IN_PROGRESS);
+
+        if (!Drivers[i]->DeviceObject)
+            IopUnloadDriverIfUnused(Drivers[i]);
+
+        ObDereferenceObject(Drivers[i]);
+    }
+
+    ExFreePoolWithTag(Drivers, TAG_PNP_REMOVE_DRIVERS);
+}
+
 /* PUBLIC FUNCTIONS **********************************************************/
 
 /**
@@ -1864,7 +1939,13 @@ PiIrpSendRemoveCheckVpb(
     PVOID info;
     IO_STACK_LOCATION stack = {.MajorFunction = IRP_MJ_PNP, .MinorFunction = MinorFunction};
 
-    return IopSynchronousCall(targetDevice, &stack, &info);
+    if (MinorFunction != IRP_MN_REMOVE_DEVICE)
+        return IopSynchronousCall(targetDevice, &stack, &info);
+
+    PDRIVER_OBJECT *drivers = PiMarkStackDriversForRemove(DeviceObject);
+    NTSTATUS status = IopSynchronousCall(targetDevice, &stack, &info);
+    PiUnloadStackDriversAfterRemove(drivers);
+    return status;
 }
 
 NTSTATUS
