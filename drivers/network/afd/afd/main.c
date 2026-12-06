@@ -684,6 +684,10 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                                                           TAG_AFD_TRANSPORT_ADDRESS);
 
         if( !FCB->TdiDeviceName.Buffer ) {
+            /* Give back the reference taken on the creating process above: left alone, the process
+             * could never be deleted after it exited (it stays a zombie for the life of the system) */
+            if (FCB->OwnerProcess)
+                ObDereferenceObject(FCB->OwnerProcess);
             ExFreePoolWithTag(FCB, TAG_AFD_FCB);
             AFD_DbgPrint(MID_TRACE,("Could not copy target string\n"));
             Irp->IoStatus.Status = STATUS_NO_MEMORY;
@@ -720,6 +724,8 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         {
             ExFreePoolWithTag(FCB->TdiDeviceName.Buffer, TAG_AFD_TRANSPORT_ADDRESS);
         }
+        if (FCB->OwnerProcess)
+            ObDereferenceObject(FCB->OwnerProcess);
         ExFreePoolWithTag(FCB, TAG_AFD_FCB);
         FileObject->FsContext = NULL;
     }

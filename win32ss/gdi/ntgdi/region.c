@@ -404,6 +404,7 @@ typedef struct
 typedef struct _EDGE_TABLE_ENTRY
 {
     INT ymax;             /* ycoord at which we exit this edge. */
+    INT ytop;             /* scanline at which we enter this edge */
     BRESINFO bres;        /* Bresenham info to run the edge     */
     struct _EDGE_TABLE_ENTRY *next;       /* Next in the list     */
     struct _EDGE_TABLE_ENTRY *back;       /* For insertion sort   */
@@ -2945,82 +2946,150 @@ REGION_bOffsetRgn(
 }
 
 /***********************************************************************
- *     REGION_InsertEdgeInET
+ *     REGION_SortEdges
  *
- *     Insert the given edge into the edge table.
- *     First we must find the correct bucket in the
- *     Edge table, then find the right slot in the
- *     bucket.  Finally, we can insert it.
+ *     Sorts a list of edges (linked by next) by the scanline they start
+ *     at, then by their starting x coordinate: a stable merge sort,
+ *     O(n log n) in time, no memory besides the list itself.
+ *     Edges with equal keys keep their order in the list.
  *
  */
 static
-VOID
+EDGE_TABLE_ENTRY *
 FASTCALL
-REGION_InsertEdgeInET(
-    EDGE_TABLE *ET,
-    EDGE_TABLE_ENTRY *ETE,
-    INT scanline,
-    SCANLINE_LISTBLOCK **SLLBlock,
-    INT *iSLLBlock)
+REGION_SortEdges(
+    EDGE_TABLE_ENTRY *list)
 {
-    EDGE_TABLE_ENTRY *start, *prev;
-    SCANLINE_LIST *pSLL, *pPrevSLL;
-    SCANLINE_LISTBLOCK *tmpSLLBlock;
+    EDGE_TABLE_ENTRY *p, *q, *e, *tail;
+    ULONG width, merges, psize, qsize, i;
 
-    /* Find the right bucket to put the edge into */
-    pPrevSLL = &ET->scanlines;
-    pSLL = pPrevSLL->next;
-    while (pSLL && (pSLL->scanline < scanline))
+    if (!list)
+        return NULL;
+
+    for (width = 1;; width *= 2)
     {
-        pPrevSLL = pSLL;
-        pSLL = pSLL->next;
+        p = list;
+        list = NULL;
+        tail = NULL;
+        merges = 0;
+
+        while (p)
+        {
+            merges++;
+
+            /* q starts the second run, at most width entries behind p */
+            q = p;
+            psize = 0;
+            for (i = 0; i < width && q; i++)
+            {
+                psize++;
+                q = q->next;
+            }
+            qsize = width;
+
+            /* Merge the two runs */
+            while (psize > 0 || (qsize > 0 && q))
+            {
+                if (psize == 0)
+                {
+                    e = q;
+                    q = q->next;
+                    qsize--;
+                }
+                else if (qsize == 0 || !q)
+                {
+                    e = p;
+                    p = p->next;
+                    psize--;
+                }
+                else if (p->ytop < q->ytop ||
+                         (p->ytop == q->ytop && p->bres.minor_axis <= q->bres.minor_axis))
+                {
+                    e = p;
+                    p = p->next;
+                    psize--;
+                }
+                else
+                {
+                    e = q;
+                    q = q->next;
+                    qsize--;
+                }
+
+                if (tail)
+                    tail->next = e;
+                else
+                    list = e;
+                tail = e;
+            }
+
+            p = q;
+        }
+
+        tail->next = NULL;
+
+        if (merges <= 1)
+            return list;
     }
+}
 
-    /* Reassign pSLL (pointer to SCANLINE_LIST) if necessary */
-    if ((!pSLL) || (pSLL->scanline > scanline))
+/***********************************************************************
+ *     REGION_BuildET
+ *
+ *     Builds the buckets of the edge table (one SCANLINE_LIST per
+ *     scanline at which an edge is entered) from a sorted list of edges.
+ *     Returns FALSE when a block of buckets cannot be allocated.
+ *
+ */
+static
+BOOL
+FASTCALL
+REGION_BuildET(
+    EDGE_TABLE *ET,
+    EDGE_TABLE_ENTRY *sorted,
+    SCANLINE_LISTBLOCK *pSLLBlock)
+{
+    SCANLINE_LIST *pSLL, *pPrevSLL = &ET->scanlines;
+    SCANLINE_LISTBLOCK *tmpSLLBlock;
+    EDGE_TABLE_ENTRY *run, *last;
+    INT iSLLBlock = 0;
+
+    while (sorted)
     {
-        if (*iSLLBlock > SLLSPERBLOCK-1)
+        /* The run of edges that start at the same scanline */
+        run = sorted;
+        last = run;
+        while (last->next && last->next->ytop == run->ytop)
+            last = last->next;
+        sorted = last->next;
+        last->next = NULL;
+
+        if (iSLLBlock > SLLSPERBLOCK-1)
         {
             tmpSLLBlock = ExAllocatePoolWithTag(PagedPool,
                                                 sizeof(SCANLINE_LISTBLOCK),
                                                 TAG_REGION);
             if (tmpSLLBlock == NULL)
             {
-                DPRINT1("REGION_InsertEdgeInETL(): Can't alloc SLLB\n");
-                /* FIXME: Free resources? */
-                return;
+                DPRINT1("REGION_BuildET(): Can't alloc SLLB\n");
+                return FALSE;
             }
 
-            (*SLLBlock)->next = tmpSLLBlock;
+            pSLLBlock->next = tmpSLLBlock;
             tmpSLLBlock->next = (SCANLINE_LISTBLOCK *)NULL;
-            *SLLBlock = tmpSLLBlock;
-            *iSLLBlock = 0;
+            pSLLBlock = tmpSLLBlock;
+            iSLLBlock = 0;
         }
 
-        pSLL = &((*SLLBlock)->SLLs[(*iSLLBlock)++]);
-
-        pSLL->next = pPrevSLL->next;
-        pSLL->edgelist = (EDGE_TABLE_ENTRY *)NULL;
+        pSLL = &pSLLBlock->SLLs[iSLLBlock++];
+        pSLL->scanline = run->ytop;
+        pSLL->edgelist = run;
+        pSLL->next = NULL;
         pPrevSLL->next = pSLL;
+        pPrevSLL = pSLL;
     }
 
-    pSLL->scanline = scanline;
-
-    /* Now insert the edge in the right bucket */
-    prev = (EDGE_TABLE_ENTRY *)NULL;
-    start = pSLL->edgelist;
-    while (start && (start->bres.minor_axis < ETE->bres.minor_axis))
-    {
-        prev = start;
-        start = start->next;
-    }
-
-    ETE->next = start;
-
-    if (prev)
-        prev->next = ETE;
-    else
-        pSLL->edgelist = ETE;
+    return TRUE;
 }
 
 /***********************************************************************
@@ -3315,7 +3384,7 @@ REGION_PtsToRegion(
  *
  */
 static
-VOID
+BOOL
 FASTCALL
 REGION_CreateETandAET(
     const ULONG *Count,
@@ -3329,7 +3398,7 @@ REGION_CreateETandAET(
     const POINT *top, *bottom;
     const POINT *PrevPt, *CurrPt, *EndPt;
     INT poly, count;
-    INT iSLLBlock = 0;
+    EDGE_TABLE_ENTRY *pList = NULL;
     LONGLONG dy;
 
     /* Initialize the Active Edge Table */
@@ -3383,11 +3452,12 @@ REGION_CreateETandAET(
                 dy = (LONGLONG)bottom->y - top->y;
                 BRESINITPGONSTRUCT(dy, top->x, bottom->x, pETEs->bres);
 
-                REGION_InsertEdgeInET(ET,
-                                      pETEs,
-                                      top->y,
-                                      &pSLLBlock,
-                                      &iSLLBlock);
+                pETEs->ytop = top->y;
+
+                /* Collect the edges in the reverse of their order: the sort is stable and the edges that start
+                   at the same place were always entered last first */
+                pETEs->next = pList;
+                pList = pETEs;
 
                 if (PrevPt->y > ET->ymax)
                     ET->ymax = PrevPt->y;
@@ -3399,6 +3469,9 @@ REGION_CreateETandAET(
             PrevPt = CurrPt;
         }
     }
+
+    /* Put the edges into the buckets of the edge table, sorted by the scanline they enter at, then by x */
+    return REGION_BuildET(ET, REGION_SortEdges(pList), pSLLBlock);
 }
 
 BOOL
@@ -3468,7 +3541,8 @@ REGION_SetPolyPolygonRgn(
     }
 
     pts = FirstPtBlock.pts;
-    REGION_CreateETandAET(pcPoints, cPolygons, ppt, &ET, &AET, pETEs, &SLLBlock);
+    if (!REGION_CreateETandAET(pcPoints, cPolygons, ppt, &ET, &AET, pETEs, &SLLBlock))
+        goto Cleanup;
     pSLL = ET.scanlines.next;
     curPtBlock = &FirstPtBlock;
 

@@ -9013,6 +9013,40 @@ RxLowIoNotifyChangeDirectoryCompletion(
 }
 
 /*
+ * The byte count a mini-redirector reports for a read or a write comes from a remote server. A successful
+ * request that reports more than its size must never go on to the I/O manager (a buffered request would
+ * copy that many bytes), and the sanity checks at the end of the request stop the system on it. Such a
+ * completion fails the request instead (STATUS_UNEXPECTED_NETWORK_ERROR, no bytes), in every build.
+ * With ExactCount (an asynchronous write, where the end of the request insists on it) a success whose
+ * count is not the one given to the mini-redirector is refused the same way.
+ */
+static
+VOID
+RxpCheckLowIoByteCount(
+    _In_ PRX_CONTEXT RxContext,
+    _In_ ULONG RequestLength,
+    _In_ BOOLEAN ExactCount,
+    _Inout_ NTSTATUS *Status)
+{
+    ULONG_PTR Information = RxContext->IoStatusBlock.Information;
+    ULONG LowIoLength = RxContext->LowIoContext.ParamsFor.ReadWrite.ByteCount;
+
+    if (!NT_SUCCESS(*Status))
+    {
+        return;
+    }
+
+    if (Information > RequestLength || (ExactCount && Information != LowIoLength))
+    {
+        DPRINT1("The mini-redirector reported %Iu bytes for a request of %lu bytes (RX_CONTEXT %p, operation %u), the request fails\n",
+                Information, RequestLength, RxContext, RxContext->LowIoContext.Operation);
+        RxContext->IoStatusBlock.Information = 0;
+        RxContext->IoStatusBlock.Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+        *Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+    }
+}
+
+/*
  * @implemented
  */
 NTSTATUS
@@ -9066,6 +9100,9 @@ RxLowIoReadShellCompletion(
 
     Irp = RxContext->CurrentIrp;
     PagingIo = BooleanFlagOn(Irp->Flags, IRP_PAGING_IO);
+
+    /* The count comes from the server: never more than the read asked for */
+    RxpCheckLowIoByteCount(RxContext, RxContext->CurrentIrpSp->Parameters.Read.Length, FALSE, &Status);
 
     /* Set IRP information from the RX_CONTEXT status block */
     Irp->IoStatus.Information = RxContext->IoStatusBlock.Information;
@@ -9213,6 +9250,14 @@ RxLowIoWriteShellCompletion(
     DPRINT("In %p, Status: %lx, Information: %lx\n", RxContext, Status, RxContext->IoStatusBlock.Information);
 
     Irp = RxContext->CurrentIrp;
+
+    /* The count comes from the server: never more than the write asked for, and for an asynchronous write
+     * (see the end of this function) exactly what the mini-redirector was asked to write */
+    RxpCheckLowIoByteCount(RxContext,
+                           RxContext->CurrentIrpSp->Parameters.Write.Length,
+                           !BooleanFlagOn(RxContext->LowIoContext.Flags, LOWIO_CONTEXT_FLAG_SYNCCALL) &&
+                           !BooleanFlagOn(RxContext->FlagsForLowIo, RXCONTEXT_FLAG4LOWIO_PIPE_OPERATION),
+                           &Status);
 
     /* Set IRP information from the RX_CONTEXT status block */
     Irp->IoStatus.Information = RxContext->IoStatusBlock.Information;

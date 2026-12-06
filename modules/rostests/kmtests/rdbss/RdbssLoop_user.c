@@ -3354,6 +3354,117 @@ START_TEST(RdbssDupComplete)
     LoopTearDown(&Before);
 }
 
+/* A server that reports more bytes than a read or a write asked for: the request fails (an unexpected network
+ * error, no bytes) instead of stopping the system on RDBSS's sanity checks, for synchronous and asynchronous
+ * requests; the handle and the share go on working */
+START_TEST(RdbssBadCount)
+{
+    POOL_SUM Before;
+    WCHAR U[MAX_PATH];
+    HANDLE H, Ho;
+    PUCHAR Data;
+    DWORD Done, Err;
+    LOOPRDR_COUNTERS C;
+    OVERLAPPED Ov;
+    BOOL Ret;
+
+    if (!LoopSetUp(&Before))
+        return;
+
+    Data = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READWRITE);
+    if (Data == NULL)
+        return;
+    Fill(Data, 4096, 9);
+
+    /* Unbuffered handles: every read and write is a low I/O submission */
+    LoopOptions(0, 0);
+    H = CreateFileW(P(U, TRUE, L"badcount.bin"), GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_NO_BUFFERING, NULL);
+    ok(H != INVALID_HANDLE_VALUE, "create: %lu\n", GetLastError());
+    if (H != INVALID_HANDLE_VALUE)
+    {
+        /* Control: the same requests succeed with a server that tells the truth */
+        Done = 0;
+        ok(WriteFile(H, Data, 4096, &Done, NULL) && Done == 4096, "write: %lu, %lu bytes\n", GetLastError(), Done);
+        SetFilePointer(H, 0, NULL, FILE_BEGIN);
+        Done = 0;
+        ok(ReadFile(H, Data, 4096, &Done, NULL) && Done == 4096, "read: %lu, %lu bytes\n", GetLastError(), Done);
+
+        LoopOptions(0, LOOPRDR_OPT_BAD_COUNT);
+        SetFilePointer(H, 0, NULL, FILE_BEGIN);
+        Done = 0xDEAD;
+        SetLastError(0);
+        Ret = ReadFile(H, Data, 4096, &Done, NULL);
+        Err = GetLastError();
+        ok(!Ret, "a read answered with too many bytes succeeded (%lu bytes)\n", Done);
+        ok(Err == ERROR_UNEXP_NET_ERR, "read error %lu, expected %d\n", Err, ERROR_UNEXP_NET_ERR);
+        SetFilePointer(H, 0, NULL, FILE_BEGIN);
+        Done = 0xDEAD;
+        SetLastError(0);
+        Ret = WriteFile(H, Data, 4096, &Done, NULL);
+        Err = GetLastError();
+        ok(!Ret, "a write answered with too many bytes succeeded (%lu bytes)\n", Done);
+        ok(Err == ERROR_UNEXP_NET_ERR, "write error %lu, expected %d\n", Err, ERROR_UNEXP_NET_ERR);
+
+        LoopOptions(0, 0);
+        SetFilePointer(H, 0, NULL, FILE_BEGIN);
+        Done = 0;
+        ok(ReadFile(H, Data, 4096, &Done, NULL) && Done == 4096, "read after: %lu, %lu bytes\n", GetLastError(), Done);
+        CloseHandle(H);
+    }
+
+    /* The same with asynchronous requests, completed late from a worker */
+    LoopOptions(0, LOOPRDR_OPT_BAD_COUNT | LOOPRDR_OPT_LATE | LOOPRDR_OPT_ASYNC_LOWIO);
+    Ho = CreateFileW(P(U, TRUE, L"badcount.bin"), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                     FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, NULL);
+    ok(Ho != INVALID_HANDLE_VALUE, "open overlapped: %lu\n", GetLastError());
+    if (Ho != INVALID_HANDLE_VALUE)
+    {
+        RtlZeroMemory(&Ov, sizeof(Ov));
+        Ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+
+        Done = 0xDEAD;
+        SetLastError(0);
+        Ret = ReadFile(Ho, Data, 4096, NULL, &Ov);
+        Err = GetLastError();
+        if (!Ret && Err == ERROR_IO_PENDING)
+        {
+            ok(WaitForSingleObject(Ov.hEvent, 30000) == WAIT_OBJECT_0, "async read never completed\n");
+            Ret = GetOverlappedResult(Ho, &Ov, &Done, FALSE);
+            Err = GetLastError();
+        }
+        ok(!Ret, "an async read answered with too many bytes succeeded (%lu bytes)\n", Done);
+        ok(Err == ERROR_UNEXP_NET_ERR, "async read error %lu, expected %d\n", Err, ERROR_UNEXP_NET_ERR);
+
+        ResetEvent(Ov.hEvent);
+        Ov.Offset = 0;
+        Ov.OffsetHigh = 0;
+        Done = 0xDEAD;
+        SetLastError(0);
+        Ret = WriteFile(Ho, Data, 4096, NULL, &Ov);
+        Err = GetLastError();
+        if (!Ret && Err == ERROR_IO_PENDING)
+        {
+            ok(WaitForSingleObject(Ov.hEvent, 30000) == WAIT_OBJECT_0, "async write never completed\n");
+            Ret = GetOverlappedResult(Ho, &Ov, &Done, FALSE);
+            Err = GetLastError();
+        }
+        ok(!Ret, "an async write answered with too many bytes succeeded (%lu bytes)\n", Done);
+        ok(Err == ERROR_UNEXP_NET_ERR, "async write error %lu, expected %d\n", Err, ERROR_UNEXP_NET_ERR);
+
+        CloseHandle(Ov.hEvent);
+        CloseHandle(Ho);
+    }
+
+    LoopOptions(FCB_ALL_CACHE, 0);
+    LoopCounters(&C);
+    trace("reads and writes answered with a count above the request: %ld\n", C.BadCounts);
+    ok(C.BadCounts >= 4, "only %ld bad counts were reported\n", C.BadCounts);
+    DeleteFileW(P(U, TRUE, L"badcount.bin"));
+    VirtualFree(Data, 0, MEM_RELEASE);
+
+    LoopTearDown(&Before);
+}
+
 /* Runs "cmd /c copy /y From To" and returns its exit code */
 static
 DWORD
