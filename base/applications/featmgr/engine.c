@@ -2457,8 +2457,9 @@ static BOOL ShellDefaultsId(LPCWSTR id)
  * updated that one (the Mozilla MSI runs Mozilla's installer, which reuses the folder of the Firefox it finds: an ESR
  * in C:\FF64 becomes the new release in place). Look in the Uninstall keys (both registry views) for a product whose
  * DisplayName starts with the component's name and whose InstallLocation exists; the most recently written key wins,
- * it is the one the installer has just touched. */
-static BOOL FindExistingInstall(LPCWSTR name, WCHAR *dir, size_t dirCch, WCHAR *ver, size_t verCch)
+ * it is the one the installer has just touched. Also asked before an install (here and by the first-boot installer):
+ * a copy that the user installed elsewhere is not installed over. */
+BOOL FmFindExistingInstall(LPCWSTR name, WCHAR *dir, size_t dirCch, WCHAR *ver, size_t verCch)
 {
     static const REGSAM views[] = { KEY_WOW64_64KEY, KEY_WOW64_32KEY };
     static const WCHAR UNINST[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
@@ -2538,6 +2539,24 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
         hr = CheckSoftwareDiskSpace(f, log, FALSE);
         if (FAILED(hr)) return hr;
         if (nat ? !FmNativePlan(f, &c) : !FmCompLoad(f->Id, &c)) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        if (!nat && (c.DetectReg[0] || c.DetectFile[0]) && !FmCompDetectOne(&c))
+        {
+            /* The product is installed somewhere else (a copy the user installed by hand). Its installer would
+             * update that copy in place (Mozilla's does), which is not what was asked and not ours to touch: do not run it. */
+            WCHAR other[MAX_PATH], otherVer[64], vtxt[96];
+
+            if (FmFindExistingInstall(f->Name, other, ARRAYSIZE(other), otherVer, ARRAYSIZE(otherVer)))
+            {
+                vtxt[0] = L'\0';
+                if (otherVer[0]) StringCchPrintfW(vtxt, ARRAYSIZE(vtxt), L" (version %s)", otherVer);
+                LOGF(log, L"  '%s' is installed at %s%s, not at %s: the installer is not run over it\n",
+                     f->Id, other, vtxt, c.DetectFile[0] ? c.DetectFile : c.DetectReg);
+                SetLastMsg(L"%s is already installed at %s%s. It was not changed: the installer would have updated that copy "
+                           L"instead of installing a second one. Remove that copy first if you want %s at the standard place.",
+                           f->Name, other, vtxt, f->Name);
+                return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+            }
+        }
         hr = FmCompDownload(&c, compFile, ARRAYSIZE(compFile), log);
         if (FAILED(hr))
         {
@@ -2640,7 +2659,7 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
         if (pathBefore) HeapFree(GetProcessHeap(), 0, pathBefore);
         LOGF(log, L"error: installer for '%s' reported success (exit code 0) but it is not installed: %s %s not found\n",
              f->Id, c.DetectFile[0] ? L"file" : L"registry value", c.DetectFile[0] ? c.DetectFile : c.DetectReg);
-        if (FindExistingInstall(f->Name, other, ARRAYSIZE(other), otherVer, ARRAYSIZE(otherVer)))
+        if (FmFindExistingInstall(f->Name, other, ARRAYSIZE(other), otherVer, ARRAYSIZE(otherVer)))
         {
             /* not a lost install: the installer found a copy of the product and worked on that one */
             WCHAR vtxt[96];
