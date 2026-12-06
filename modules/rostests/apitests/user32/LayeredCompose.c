@@ -440,6 +440,88 @@ static void Test_GlassFollows(void)
     FreeLibrary(hDwm);
 }
 
+/*
+ * A glass popup (a Firefox panel) that is shown, drawn, hidden and shown again: every time its transparent margin shows
+ * what is below the window and not black. The pixels are premultiplied ARGB: a margin of alpha 0 and a card of opaque
+ * white.
+ */
+#define GR_CX 200
+#define GR_CY 150
+#define GR_MARGIN 20
+
+static HDC g_hdcGlassSrc;
+
+/* Paints the glass content with a copy from the DIB into the DC of WM_PAINT; the class has a black brush, erased by default */
+static LRESULT CALLBACK GlassPaintProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    if (Msg == WM_PAINT)
+    {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hWnd, &ps);
+
+        BitBlt(hdc, 0, 0, GR_CX, GR_CY, g_hdcGlassSrc, 0, 0, SRCCOPY);
+        EndPaint(hWnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+static void Test_GlassReshow(BOOL bPaintMsg)
+{
+    HRESULT (WINAPI *pExtend)(HWND, const LC_MARGINS *);
+    LC_MARGINS Glass = { -1, -1, -1, -1 };
+    HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
+    HWND hBack, hWnd;
+    HDC hdc, hdcWnd;
+    HBITMAP hbm;
+    DWORD *Bits = NULL;
+    COLORREF c;
+    int Round, x, y;
+
+    pExtend = hDwm ? (PVOID)GetProcAddress(hDwm, "DwmExtendFrameIntoClientArea") : NULL;
+    if (!pExtend)
+    {
+        skip("DwmExtendFrameIntoClientArea is not available\n");
+        return;
+    }
+    hBack = CreateBack();
+    hWnd = CreateTop(bPaintMsg ? L"LcGlassPaint" : L"LcNone", 0, FALSE);
+    ok(pExtend(hWnd, &Glass) == S_OK, "DwmExtendFrameIntoClientArea failed\n");
+    hbm = MakeDib(&hdc, 0, GR_CX, GR_CY, &Bits);
+    g_hdcGlassSrc = hdc;
+    for (y = GR_MARGIN; Bits && y < GR_CY - GR_MARGIN; y++)
+        for (x = GR_MARGIN; x < GR_CX - GR_MARGIN; x++)
+            Bits[y * GR_CX + x] = 0xFFFFFFFF;
+
+    for (Round = 1; Round <= 4; Round++)
+    {
+        ShowWindow(hWnd, SW_SHOWNOACTIVATE);
+        Pump();
+        if (!bPaintMsg)
+        {
+            hdcWnd = GetDC(hWnd);
+            BitBlt(hdcWnd, 0, 0, GR_CX, GR_CY, hdc, 0, 0, SRCCOPY);
+            ReleaseDC(hWnd, hdcWnd);
+            Pump();
+        }
+        c = ScreenPixel(100 + 5, 100 + 5);
+        ok(Near(c, RGB(200, 0, 0)), "paint %d, round %d: margin of the glass popup: 0x%06lx, expected what is below (200,0,0)\n", bPaintMsg, Round, c);
+        c = ScreenPixel(100 + GR_CX / 2, 100 + GR_CY / 2);
+        ok(Near(c, RGB(255, 255, 255)), "paint %d, round %d: card of the glass popup: 0x%06lx, expected white\n", bPaintMsg, Round, c);
+        ShowWindow(hWnd, SW_HIDE);
+        Pump();
+        c = ScreenPixel(100 + GR_CX / 2, 100 + GR_CY / 2);
+        ok(Near(c, RGB(200, 0, 0)), "paint %d, round %d: after hiding the glass popup: 0x%06lx, expected what is below (200,0,0)\n", bPaintMsg, Round, c);
+    }
+
+    DestroyWindow(hWnd);
+    DestroyWindow(hBack);
+    g_hdcGlassSrc = NULL;
+    DeleteDC(hdc);
+    DeleteObject(hbm);
+    FreeLibrary(hDwm);
+}
+
 /* PrintWindow of a layered window gives its own content, not the blend */
 static void Test_PrintLayered(void)
 {
@@ -827,6 +909,10 @@ START_TEST(LayeredCompose)
         wc.hInstance = GetModuleHandleW(NULL);
         wc.lpszClassName = L"LcNone";
         RegisterClassW(&wc);
+        wc.lpfnWndProc = GlassPaintProc;
+        wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+        wc.lpszClassName = L"LcGlassPaint";
+        RegisterClassW(&wc);
     }
 
     Test_LayeredUnset();
@@ -834,6 +920,8 @@ START_TEST(LayeredCompose)
     Test_AlphaAndKey();
     Test_UlwFollows();
     Test_GlassFollows();
+    Test_GlassReshow(FALSE);
+    Test_GlassReshow(TRUE);
     Test_PrintLayered();
     Test_HitTest();
     Test_UlwSourceRange();
