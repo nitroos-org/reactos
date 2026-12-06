@@ -647,7 +647,9 @@ DWORD WINAPI CFindFolder::SearchThreadProc(LPVOID lpParameter)
     data->pFindFolder->NotifyConnections(DISPID_SEARCHCOMPLETE);
 
     CStringW status;
-    status.Format(IDS_SEARCH_FILES_FOUND, uTotalFound);
+    /* "1 file found": a language that has no singular text keeps the plural one */
+    if (uTotalFound != 1 || !status.LoadString(_AtlBaseModule.GetResourceInstance(), IDS_SEARCH_FILE_FOUND))
+        status.Format(IDS_SEARCH_FILES_FOUND, uTotalFound);
     PostUpdate(WM_SEARCH_UPDATE_STATUS, status.GetBuffer(), *data);
     ::SendMessageW(data->hwnd, WM_SEARCH_FINISHED, data->SearchId, 0);
 
