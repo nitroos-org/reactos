@@ -915,6 +915,19 @@ WriteOwnerSettings(WCHAR * OwnerName,
                          (wcslen(OwnerOrganization) + 1) * sizeof(WCHAR));
 
     RegCloseKey(hKey);
+
+    /* A 32-bit program (the About box of SysWOW64's winver) reads the 32-bit view, which is Wow6432Node on a
+       WoW64 system and the same key elsewhere (not fatal: the name is only shown) */
+    if (res == ERROR_SUCCESS &&
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion", 0,
+                      KEY_SET_VALUE | KEY_WOW64_32KEY, &hKey) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hKey, L"RegisteredOwner", 0, REG_SZ, (LPBYTE)OwnerName,
+                       (wcslen(OwnerName) + 1) * sizeof(WCHAR));
+        RegSetValueExW(hKey, L"RegisteredOrganization", 0, REG_SZ, (LPBYTE)OwnerOrganization,
+                       (wcslen(OwnerOrganization) + 1) * sizeof(WCHAR));
+        RegCloseKey(hKey);
+    }
     return (res == ERROR_SUCCESS);
 }
 

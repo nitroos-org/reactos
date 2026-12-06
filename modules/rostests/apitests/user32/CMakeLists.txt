@@ -113,6 +113,7 @@ list(APPEND SOURCE
     KeyboardLLHook.c
     WallpaperAccess.c
     WallpaperBitmaps.c
+    WallpaperModeChange.c
     LayeredCompose.c
     LoadImage.c
     LoadImageGCC.c

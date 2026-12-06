@@ -1176,15 +1176,8 @@ InstallConfiguredFeatures(VOID)
             UnattendLog(L"[Features] \"%s\" is not a feature name: skipped", tok);
             continue;
         }
-        {
-            WCHAR szWin[MAX_PATH];
-
-            /* the output of the feature manager goes to <windir>\Panther\feature-<name>.log */
-            if (!GetWindowsDirectoryW(szWin, _countof(szWin)))
-                szWin[0] = UNICODE_NULL;
-            StringCchPrintfW(szCmd, _countof(szCmd), L"cmd.exe /c featmgr.exe /enable %s > \"%s\\Panther\\feature-%s.log\" 2>&1",
-                             tok, szWin, tok);
-        }
+        /* the feature manager runs without a console window; its output goes to <windir>\Panther\feature-<name>.log */
+        StringCchPrintfW(szCmd, _countof(szCmd), L"featmgr.exe /enable %s", tok);
         {
             WCHAR szComp[64];
 
@@ -1196,7 +1189,12 @@ InstallConfiguredFeatures(VOID)
             }
         }
         UnattendLog(L"installing feature \"%s\"", tok);
-        hr = RunCommandAndWait(szCmd);
+        {
+            WCHAR szLogName[80];
+
+            StringCchPrintfW(szLogName, _countof(szLogName), L"feature-%s.log", tok);
+            hr = RunCommandHiddenAndWait(szCmd, szLogName);
+        }
         if (SUCCEEDED(hr))
         {
             UnattendLog(L"feature \"%s\" installed", tok);

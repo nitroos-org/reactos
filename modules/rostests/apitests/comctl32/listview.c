@@ -65,6 +65,96 @@ static void PressEnter(HWND hwndLV, BYTE Modifier)
     SetKeyboardState(Saved);
 }
 
+#define TYPE_AHEAD_ITEMS    600
+
+static BOOL g_TypeAheadDone;
+
+/* The text of an item is asked from the application, as Explorer does for a folder; every answer takes a moment */
+static LRESULT CALLBACK TypeAheadParentProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    static WCHAR szText[32];
+
+    if (uMsg == WM_NOTIFY && ((NMHDR *)lParam)->code == LVN_GETDISPINFOW)
+    {
+        NMLVDISPINFOW *pdi = (NMLVDISPINFOW *)lParam;
+
+        if (pdi->item.mask & LVIF_TEXT)
+        {
+            Sleep(1);
+            wsprintfW(szText, L"item%03d", pdi->item.iItem);
+            pdi->item.pszText = szText;
+        }
+        return 0;
+    }
+    if (uMsg == WM_APP)
+    {
+        g_TypeAheadDone = TRUE;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+/* Keys typed fast while an earlier search is still running belong to the same search string */
+static void TestTypeAhead(HWND hwndParent)
+{
+    static const WCHAR szTyped[] = L"item590";
+    HWND hwndLV;
+    LVITEMW item = { 0 };
+    MSG msg;
+    DWORD dwStart;
+    UINT i;
+    int iFocus;
+
+    hwndLV = CreateWindowExW(0, WC_LISTVIEWW, NULL, WS_CHILD | WS_VISIBLE | LVS_REPORT,
+                             0, 0, 280, 280, hwndParent, (HMENU)2, GetModuleHandleW(NULL), NULL);
+    ok(hwndLV != NULL, "type-ahead list-view not created\n");
+    if (!hwndLV)
+        return;
+
+    {
+        LVCOLUMNW col = { LVCF_WIDTH, 0, 200 };
+        SendMessageW(hwndLV, LVM_INSERTCOLUMNW, 0, (LPARAM)&col);
+    }
+    item.mask = LVIF_TEXT;
+    item.pszText = LPSTR_TEXTCALLBACKW;
+    for (i = 0; i < TYPE_AHEAD_ITEMS; i++)
+    {
+        item.iItem = i;
+        SendMessageW(hwndLV, LVM_INSERTITEMW, 0, (LPARAM)&item);
+    }
+    item.mask = LVIF_STATE;
+    item.iItem = 0;
+    item.stateMask = LVIS_FOCUSED | LVIS_SELECTED;
+    item.state = LVIS_FOCUSED | LVIS_SELECTED;
+    SendMessageW(hwndLV, LVM_SETITEMSTATE, 0, (LPARAM)&item);
+
+    /* all keys are in the queue at once, as typed ahead of a slow search */
+    for (i = 0; szTyped[i]; i++)
+        PostMessageW(hwndLV, WM_CHAR, szTyped[i], 1);
+    g_TypeAheadDone = FALSE;
+    PostMessageW(hwndParent, WM_APP, 0, 0);
+
+    dwStart = GetTickCount();
+    while (!g_TypeAheadDone && GetTickCount() - dwStart < 60000)
+    {
+        if (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        else
+        {
+            Sleep(10);
+        }
+    }
+    ok(g_TypeAheadDone, "the typed keys were not processed\n");
+
+    iFocus = (int)SendMessageW(hwndLV, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_FOCUSED);
+    ok(iFocus == 590, "typing \"item590\" focused item %d, expected 590\n", iFocus);
+
+    DestroyWindow(hwndLV);
+}
+
 START_TEST(listviewv6)
 {
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
@@ -135,5 +225,18 @@ START_TEST(listviewv6)
     ok(g_Activate.uKeyFlags == LVKF_ALT, "Alt+Enter: uKeyFlags 0x%x\n", g_Activate.uKeyFlags);
 
     DestroyWindow(hwndParent);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+
+    wc.lpfnWndProc = TypeAheadParentProc;
+    wc.lpszClassName = L"ListViewTypeAheadParent";
+    RegisterClassW(&wc);
+    hwndParent = CreateWindowExW(0, wc.lpszClassName, L"listview", WS_OVERLAPPEDWINDOW,
+                                 0, 0, 300, 300, NULL, NULL, wc.hInstance, NULL);
+    ok(hwndParent != NULL, "type-ahead parent window not created\n");
+    if (hwndParent)
+    {
+        TestTypeAhead(hwndParent);
+        DestroyWindow(hwndParent);
+    }
     UnregisterClassW(wc.lpszClassName, wc.hInstance);
 }

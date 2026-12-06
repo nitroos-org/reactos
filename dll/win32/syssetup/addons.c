@@ -26,6 +26,7 @@ typedef struct _ADDON_INSTALL_DATA
     PCWSTR FeatmgrPkg;     /* RAPPS catalog package the feature manager installs when the local file is missing or failed */
     DWORD Flags;
     PCWSTR Component;      /* optional component (components.inf id): not installed when setup left it out */
+    PCWSTR LogName;        /* file in <windir>\Panther that keeps the output of the (windowless) installer */
 } ADDON_INSTALL_DATA, *PADDON_INSTALL_DATA;
 typedef const ADDON_INSTALL_DATA* PCADDON_INSTALL_DATA;
 
@@ -46,9 +47,10 @@ static const ADDON_INSTALL_DATA Addons[] = {
      * (powershell-7.txt), and records the install so that it shows as installed and can be repaired or removed.
      * The format string has no %s: the path is only the "is the MSI in this image" test. */
     {L"PowerShell 7", L"%SystemRoot%\\Featmgr\\Payload\\powershell-7\\PowerShell-x64.msi",
-     L"featmgr.exe /enable powershell-7", NULL, ADDON_KEEP_FILE_QUIET, L"powershell7"},
+     L"featmgr.exe /enable powershell-7", NULL, ADDON_KEEP_FILE_QUIET, L"powershell7",
+     L"feature-powershell-7.log"},
 #endif
-    {NULL, NULL, NULL, NULL, 0, NULL}
+    {NULL, NULL, NULL, NULL, 0, NULL, NULL}
 };
 
 HRESULT
@@ -74,6 +76,64 @@ RunCommandAndWait(
     }
 
     return HRESULT_FROM_WIN32(GetLastError());
+}
+
+/*
+ * Run a console program without a console window (the installer's finish page is on the screen and a window of the
+ * feature manager behind it is only noise) and keep what it prints in <windir>\Panther\<pszLogName>.
+ */
+HRESULT
+RunCommandHiddenAndWait(
+    _In_ PWCHAR Command,
+    _In_ PCWSTR pszLogName)
+{
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    WCHAR szLog[MAX_PATH];
+    HANDLE hLog = INVALID_HANDLE_VALUE;
+    DWORD ExitCode = 0;
+    HRESULT hr;
+
+    if (GetWindowsDirectoryW(szLog, ARRAYSIZE(szLog)) &&
+        SUCCEEDED(StringCchCatW(szLog, ARRAYSIZE(szLog), L"\\Panther")))
+    {
+        CreateDirectoryW(szLog, NULL);
+        if (SUCCEEDED(StringCchCatW(szLog, ARRAYSIZE(szLog), L"\\")) &&
+            SUCCEEDED(StringCchCatW(szLog, ARRAYSIZE(szLog), pszLogName)))
+        {
+            hLog = CreateFileW(szLog, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        }
+    }
+
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    if (hLog != INVALID_HANDLE_VALUE)
+    {
+        si.dwFlags |= STARTF_USESTDHANDLES;
+        si.hStdInput = NULL;
+        si.hStdOutput = hLog;
+        si.hStdError = hLog;
+    }
+
+    if (CreateProcessW(NULL, Command, NULL, NULL, hLog != INVALID_HANDLE_VALUE,
+                       CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+    {
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &ExitCode);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        hr = (ExitCode == 0) ? S_OK : HRESULT_FROM_WIN32(ExitCode);
+    }
+    else
+    {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+    }
+
+    if (hLog != INVALID_HANDLE_VALUE)
+        CloseHandle(hLog);
+    return hr;
 }
 
 BOOL DoesFileExist(
@@ -127,7 +187,10 @@ InstallAddon(
     if (!SUCCEEDED(hr))
         goto done;
 
-    hr = RunCommandAndWait(Command);
+    if (pInstallData->LogName)
+        hr = RunCommandHiddenAndWait(Command, pInstallData->LogName);
+    else
+        hr = RunCommandAndWait(Command);
     if (SUCCEEDED(hr))
     {
         /* We successfully installed the addon locally! Try removing it from disk and finish. */
@@ -162,7 +225,14 @@ featmgr_install:
     if (!SUCCEEDED(hr))
         goto done;
 
-    hr = RunCommandAndWait(Command);
+    {
+        WCHAR szLogName[MAX_PATH];
+
+        /* no console window of the feature manager over the installer's pages; its output is kept */
+        hr = StringCchPrintfW(szLogName, ARRAYSIZE(szLogName), L"feature-install-%s.log", pInstallData->FeatmgrPkg);
+        if (SUCCEEDED(hr))
+            hr = RunCommandHiddenAndWait(Command, szLogName);
+    }
 
 done:
     if ((pInstallData->Flags & ADDON_KEEP_FILE_QUIET) && FAILED(hr))

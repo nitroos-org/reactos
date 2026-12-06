@@ -77,6 +77,11 @@ HRESULT
 RunCommandAndWait(
     _In_ PWCHAR Command);
 
+HRESULT
+RunCommandHiddenAndWait(
+    _In_ PWCHAR Command,
+    _In_ PCWSTR pszLogName);
+
 /* install */
 
 BOOL
