@@ -324,7 +324,8 @@ IntUpdateLayeredWindowI( PWND pWnd,
     * and then the blend falls back to the snapshot, which must be taken before the window moves onto the screen
     */
    if ((!Redirect || !UserRedirLayeredHasSize(pWnd, Window.right - Window.left, Window.bottom - Window.top)) &&
-       (info->dwFlags & ULW_ALPHA) && info->hdcSrc && (pWnd->style & WS_VISIBLE) && !(pWnd->style & WS_CHILD))
+       (info->dwFlags & ULW_ALPHA) && info->hdcSrc && (pWnd->style & WS_VISIBLE) && !(pWnd->style & WS_CHILD) &&
+       pWnd->head.rpdesk == gpdeskInputDesktop)
    {
       NewRect = Window;
       UseBackdrop = GlassBackdropPrepare(UserHMGetHandle(pWnd), (PRECTL)&NewRect);
@@ -394,7 +395,8 @@ IntUpdateLayeredWindowI( PWND pWnd,
       DIBSECTION dibs;
 
       /* Level 2, no surface after all (no memory): a snapshot taken now, as without composition */
-      if (Redirect && !UseBackdrop && (info->dwFlags & ULW_ALPHA) && (pWnd->style & WS_VISIBLE) && !(pWnd->style & WS_CHILD))
+      if (Redirect && !UseBackdrop && (info->dwFlags & ULW_ALPHA) && (pWnd->style & WS_VISIBLE) && !(pWnd->style & WS_CHILD) &&
+          pWnd->head.rpdesk == gpdeskInputDesktop)
       {
          NewRect = pWnd->rcWindow;
          UseBackdrop = GlassBackdropPrepare(UserHMGetHandle(pWnd), (PRECTL)&NewRect);

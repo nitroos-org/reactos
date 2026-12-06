@@ -2205,9 +2205,11 @@ co_WinPosSetWindowPosEx(
        * A glass window that is shown takes its snapshot of the screen now, before it is visible: what the screen
        * shows at its first paint is not always what was behind it (a popup shown again has its old content
        * cleared there), and that would become the backdrop of every blend.
+       * Only on the desktop that has the input: the screen shows another desktop otherwise (the logon or the
+       * elevation prompt), which a program of this one must not read (dclife.c, blind DCs).
        */
       if ((WinPos.flags & SWP_SHOWWINDOW) && !(WinPos.flags & SWP_HIDEWINDOW) && !(Window->style & WS_CHILD) &&
-          UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE))
+          Window->head.rpdesk == gpdeskInputDesktop && UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE))
       {
          GlassBackdropPrepare(UserHMGetHandle(Window), (PRECTL)&Window->rcWindow);
       }

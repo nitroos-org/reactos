@@ -15,8 +15,9 @@
  * of a 32 bpp DIB section onto its DC that has pixels with alpha below 255 is blended
  * over a snapshot of the screen as it was before the window drew anything, not over
  * the previous contents of the window, so that repeated paints do not accumulate.
- * The snapshot is taken at the first such copy after the window's rectangle changed,
- * and dropped when the window is shown, hidden or destroyed.
+ * The snapshot is taken when the window is shown, before it is visible (on the desktop
+ * that has the input), or else at the first such copy after the window's rectangle
+ * changed, and dropped when the window is hidden or destroyed.
  *
  * A fill with black on such a window (the way programs clear a sheet of glass: black that GDI draws there has alpha 0
  * and is transparent with the Desktop Window Manager) draws the snapshot instead (GlassBackdropFill).
