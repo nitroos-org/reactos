@@ -1215,6 +1215,8 @@ VOID NTAPI TiUnload(
 
     /* Shutdown transport level protocol subsystems */
     TCPShutdown();
+    /* lwIP has stopped: no sender can reach the loopback item pool any more */
+    LoopFreeItemPool();
     UDPShutdown();
     RawIPShutdown();
     ICMPShutdown();

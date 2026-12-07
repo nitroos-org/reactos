@@ -43,4 +43,7 @@ NDIS_STATUS LoopRegisterAdapter(
 NDIS_STATUS LoopUnregisterAdapter(
     PLAN_ADAPTER Adapter);
 
+/* After LoopUnregisterAdapter and TCPShutdown: deletes the pool of the fast-path items */
+VOID LoopFreeItemPool(VOID);
+
 /* EOF */
