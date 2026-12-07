@@ -62,7 +62,9 @@ DoMount(PCWSTR Path)
                                   ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME, 0, NULL, NULL);
         if (Error != ERROR_SUCCESS)
         {
-            ShowError(Path, L"The disc image could not be mounted.", Error);
+            ShowError(Path, Error == ERROR_INVALID_PARAMETER ?
+                      L"The disc image cannot be mounted from this location. Copy it to a disk of this computer and try again." :
+                      L"The disc image could not be mounted.", Error);
             CloseHandle(Disk);
             return 1;
         }
