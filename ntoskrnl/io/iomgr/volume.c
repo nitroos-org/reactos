@@ -33,20 +33,17 @@ NTAPI
 IopDecrementDeviceObjectRef(IN PDEVICE_OBJECT DeviceObject,
                             IN BOOLEAN UnloadIfUnused)
 {
-    KIRQL OldIrql;
-
-    /* Acquire lock */
-    OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
     ASSERT(DeviceObject->ReferenceCount > 0);
 
-    if (--DeviceObject->ReferenceCount > 0)
+    /*
+     * Interlocked: the opens and the closes of files change the count without a lock
+     * (IopCheckDeviceAndDriver, IopDereferenceDeviceObject); a change under the database
+     * lock alone would lose theirs.
+     */
+    if (InterlockedDecrement(&DeviceObject->ReferenceCount) > 0)
     {
-        KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
         return;
     }
-
-    /* Release lock */
-    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
 
     /* Here, DO is not referenced any longer, check if we have to unload it */
     if (UnloadIfUnused || IoGetDevObjExtension(DeviceObject)->ExtensionFlags &
@@ -381,7 +378,7 @@ IopShutdownBaseFileSystems(IN PLIST_ENTRY ListHead)
         DeviceObject = IoGetAttachedDevice(DeviceObject);
 
         ObReferenceObject(DeviceObject);
-        IopInterlockedIncrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+        InterlockedIncrement(&DeviceObject->ReferenceCount);
 
         /* Build the shutdown IRP and call the driver */
         Irp = IoBuildSynchronousFsdRequest(IRP_MJ_SHUTDOWN,
@@ -622,8 +619,12 @@ IopMountVolume(IN PDEVICE_OBJECT DeviceObject,
             /* Save registration operations */
             RegistrationOps = IopFsRegistrationOps;
 
-            /* Release locks */
-            IopInterlockedIncrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+            /*
+             * Release locks. The device keeps a reference during the mount: interlocked, as the
+             * opens and the closes of files change the count without a lock, and dropped with
+             * IopDereferenceDeviceObject, which deletes the device if it was deleted meanwhile.
+             */
+            InterlockedIncrement(&DeviceObject->ReferenceCount);
             ExReleaseResourceLite(&IopDatabaseResource);
 
             /* Call the driver */
@@ -640,7 +641,7 @@ IopMountVolume(IN PDEVICE_OBJECT DeviceObject,
             }
 
             ExAcquireResourceSharedLite(&IopDatabaseResource, TRUE);
-            IopInterlockedDecrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+            IopDereferenceDeviceObject(DeviceObject, FALSE);
 
             /* Check if mounting was successful */
             if (NT_SUCCESS(Status))
@@ -675,7 +676,7 @@ IopMountVolume(IN PDEVICE_OBJECT DeviceObject,
                 if (Status == STATUS_FS_DRIVER_REQUIRED)
                 {
                     /* We need to release the lock */
-                    IopInterlockedIncrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+                    InterlockedIncrement(&DeviceObject->ReferenceCount);
                     ExReleaseResourceLite(&IopDatabaseResource);
 
                     /* Release the device lock if we're holding it */
@@ -691,7 +692,7 @@ IopMountVolume(IN PDEVICE_OBJECT DeviceObject,
                     IopLoadFileSystemDriver(ParentFsDeviceObject);
 
                     /* Drop the reference that kept the device while the lock was released */
-                    IopInterlockedDecrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+                    IopDereferenceDeviceObject(DeviceObject, FALSE);
 
                     /* Check if the device isn't already locked */
                     if (!DeviceIsLocked)
@@ -1074,7 +1075,7 @@ IoRegisterFileSystem(IN PDEVICE_OBJECT DeviceObject)
     KeLeaveCriticalRegion();
 
     /* Ensure driver won't be unloaded */
-    IopInterlockedIncrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+    InterlockedIncrement(&DeviceObject->ReferenceCount);
 }
 
 /*
@@ -1107,7 +1108,7 @@ IoUnregisterFileSystem(IN PDEVICE_OBJECT DeviceObject)
     KeLeaveCriticalRegion();
 
     /* Decrease reference count to allow unload */
-    IopInterlockedDecrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+    InterlockedDecrement(&DeviceObject->ReferenceCount);
 }
 
 /*
