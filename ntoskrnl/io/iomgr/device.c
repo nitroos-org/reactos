@@ -53,7 +53,29 @@ IopDeleteDevice(IN PVOID ObjectBody)
 {
     PDEVICE_OBJECT DeviceObject = ObjectBody;
     PDEVICE_NODE DeviceNode = IopGetDeviceNode(DeviceObject);
+    PVPB Vpb;
+    KIRQL OldIrql;
     PAGED_CODE();
+
+    /*
+     * The volume parameter block of the device (IoCreateDevice made one for a disk,
+     * a CD-ROM or a tape, a file system may have swapped in another one at a
+     * dismount) goes with the device, unless a file system still has a volume
+     * mounted on it or somebody still references it.
+     */
+    IoAcquireVpbSpinLock(&OldIrql);
+    Vpb = DeviceObject->Vpb;
+    if (Vpb && (Vpb->RealDevice == DeviceObject) && !Vpb->ReferenceCount &&
+        !(Vpb->Flags & (VPB_MOUNTED | VPB_PERSISTENT)))
+    {
+        DeviceObject->Vpb = NULL;
+    }
+    else
+    {
+        Vpb = NULL;
+    }
+    IoReleaseVpbSpinLock(OldIrql);
+    if (Vpb) ExFreePool(Vpb);
 
     /* Cleanup and free the device node */
     if (DeviceNode)
