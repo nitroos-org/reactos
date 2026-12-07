@@ -368,6 +368,66 @@ static void TestEndedThreads(void)
         pRevert(Handle);
 }
 
+static HANDLE g_EndedHandle;
+
+static DWORD WINAPI JoinKeepHandle(PVOID Context)
+{
+    DWORD Index = 0;
+
+    g_EndedHandle = pSet(L"Games", &Index);
+    return 0;
+}
+
+/* a thread that ended inside a task: its handle answers a query and one revert, a priority is refused with 87 (peer rows) */
+static void TestEndedThreadHandle(void)
+{
+    HANDLE Thread = CreateThread(NULL, 0, JoinKeepHandle, NULL, 0, NULL);
+    ULONG Value = 0;
+
+    WaitForSingleObject(Thread, 10000);
+    CloseHandle(Thread);
+    ok(g_EndedHandle != NULL, "the thread was refused a task: %lu\n", GetLastError());
+    if (!g_EndedHandle)
+        return;
+    ok(Call(pQuery(g_EndedHandle, &Value)), "query of the handle of an ended thread: %lu\n", g_Error);
+    ok(!Call(pPriority(g_EndedHandle, 0)) && g_Error == ERROR_INVALID_PARAMETER,
+       "priority of the handle of an ended thread: error %lu\n", g_Error);
+    ok(!Call(pPriority(g_EndedHandle, 5)) && g_Error == ERROR_INVALID_PARAMETER,
+       "a priority out of range for the handle of an ended thread: error %lu\n", g_Error);
+    ok(Call(pRevert(g_EndedHandle)), "revert of the handle of an ended thread: %lu\n", g_Error);
+    ok(!Call(pRevert(g_EndedHandle)) && g_Error == ERROR_INVALID_HANDLE, "second revert: error %lu\n", g_Error);
+}
+
+/* a revert of a handle that is no task: TRUE for a pseudo handle and for a handle the process owns, 6 for a value that is no handle */
+static void TestRevertOfOtherHandles(void)
+{
+    HANDLE Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    DWORD Index = 0;
+    HANDLE Task;
+    LONG i;
+
+    for (i = -6; i <= -1; i++)
+        ok(Call(pRevert((HANDLE)(LONG_PTR)i)), "revert of the pseudo handle %ld: error %lu\n", i, g_Error);
+    ok(Event != NULL, "event: %lu\n", GetLastError());
+    if (Event)
+        ok(Call(pRevert(Event)), "revert of an event handle: error %lu\n", g_Error);
+    ok(!Call(pRevert(NULL)) && g_Error == ERROR_INVALID_HANDLE, "revert of NULL: error %lu\n", g_Error);
+    ok(!Call(pRevert((HANDLE)(ULONG_PTR)0x3fff4)) && g_Error == ERROR_INVALID_HANDLE, "revert of an unused value: error %lu\n", g_Error);
+
+    /* the pseudo handle of the thread does not end the thread's own task */
+    Task = SetTask(L"Games", &Index);
+    ok(Task != NULL, "Games: %lu\n", g_Error);
+    if (Task)
+    {
+        ok(Call(pRevert((HANDLE)(LONG_PTR)-2)), "revert of the thread pseudo handle inside a task: error %lu\n", g_Error);
+        Index = 0;
+        ok(!SetTask(L"Games", &Index) && g_Error == ERROR_THREAD_ALREADY_IN_TASK, "still in the task: error %lu\n", g_Error);
+        ok(Call(pRevert(Task)), "revert of the task: error %lu\n", g_Error);
+    }
+    if (Event)
+        CloseHandle(Event);
+}
+
 /* the thread ordering groups fail as a group (ERROR_SERVICE_DISABLED on Windows Server 2022), they do not stop the process */
 static void TestOrderingGroups(HMODULE Avrt)
 {
@@ -473,6 +533,8 @@ START_TEST(AvrtScheduler)
     TestRegistration();
     TestMax();
     TestEndedThreads();
+    TestEndedThreadHandle();
+    TestRevertOfOtherHandles();
     TestSharedTask();
     TestOrderingGroups(Avrt);
     if (MakeCustomTasks())

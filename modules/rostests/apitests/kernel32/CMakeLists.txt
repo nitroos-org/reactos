@@ -240,6 +240,7 @@ list(APPEND SOURCE
     ReparseFollow.c
     PrivMoveFileIdentityW.c
     ProcessAffinity.c
+    ProcessorFeatures.c
     ProcessorNumber.c
     ProcessInformation.c
     ProcessMitigationPolicy.c

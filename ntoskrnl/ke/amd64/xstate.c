@@ -310,6 +310,22 @@ KiInitializeXStateConfiguration(
         KeBugCheck(MULTIPROCESSOR_CONFIGURATION_NOT_SUPPORTED);
     }
 
+    /* The vector instruction sets run only when their state is enabled in XCR0. A processor (or a virtual machine
+       that hides XSAVE but not AVX) can report them in CPUID without it, and a program that takes its AVX path on
+       such a report gets an invalid opcode fault. Report only what the processor can execute. */
+    if (ProcessorNumber == 0)
+    {
+        ULONG64 Enabled = SharedUserData->XState.EnabledFeatures;
+        BOOLEAN Avx, Avx2, Avx512;
+
+        Avx = (KeFeatureBits & KF_AVX) && ((Enabled & XSTATE_MASK_AVX) == XSTATE_MASK_AVX);
+        Avx2 = Avx && (KeFeatureBits & KF_AVX2);
+        Avx512 = Avx && (KeFeatureBits & KF_AVX512F) && ((Enabled & XSTATE_MASK_AVX512) == XSTATE_MASK_AVX512);
+        SharedUserData->ProcessorFeatures[PF_AVX_INSTRUCTIONS_AVAILABLE] = Avx;
+        SharedUserData->ProcessorFeatures[PF_AVX2_INSTRUCTIONS_AVAILABLE] = Avx2;
+        SharedUserData->ProcessorFeatures[PF_AVX512F_INSTRUCTIONS_AVAILABLE] = Avx512;
+    }
+
     /* Now that we have set everything up, query CPUID again to get the required
        size based on components enabled in XCR0 */
     CPUID_EXTENDED_STATE_MAIN_LEAF_REGS ExtStateMain;
