@@ -1047,6 +1047,7 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
      the allocation (remote out-of-bounds read). */
   if (IPPacket->TotalSize < IPPacket->HeaderSize + sizeof(UDP_HEADER)) {
     TI_DbgPrint(MIN_TRACE, ("Truncated UDP datagram received.\n"));
+    IP4_COUNT(UdpInErrors);
     return;
   }
 
@@ -1058,6 +1059,7 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
   if ((i < sizeof(UDP_HEADER)) || (i > IPPacket->TotalSize - IPPacket->HeaderSize)) {
     /* Incorrect or damaged packet received, discard it */
     TI_DbgPrint(MIN_TRACE, ("Incorrect or damaged UDP packet received.\n"));
+    IP4_COUNT(UdpInErrors);
     return;
   }
 
@@ -1070,6 +1072,7 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
   if (i != DH2N(0x0000FFFF) && UDPHeader->Checksum != 0)
   {
       TI_DbgPrint(MIN_TRACE, ("Bad checksum on packet received.\n"));
+      IP4_COUNT(UdpInErrors);
       return;
   }
 
@@ -1086,6 +1089,8 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
                              IPPROTO_UDP,
                              &SearchContext);
   if (AddrFile) {
+    IP4_COUNT(UdpInDatagrams);
+
     /* Broadcast and multicast datagrams reach every socket bound to the port. A unicast one
        reaches a single socket, as on Windows where several may share a port: the one bound
        to the destination address itself rather than the wildcard, the latest bound among
@@ -1162,6 +1167,8 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
        or multicast one, ICMPPortUnreachable decides) */
     TI_DbgPrint(MID_TRACE, ("Cannot deliver IPv4 UDP datagram to address (0x%X).\n",
       DN2H(DstAddress->Address.IPv4Address)));
+
+    IP4_COUNT(UdpNoPorts);
 
     ICMPPortUnreachable(Interface, IPPacket, UDPHeader);
   }

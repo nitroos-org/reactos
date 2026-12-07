@@ -439,6 +439,66 @@ typedef struct _TCP_IPV6_STATS
     ULONG IcmpOut[256];
 } TCP_IPV6_STATS, *PTCP_IPV6_STATS;
 
+/* Non public TOIID: the counters of the IPv4 path (what GetIpStatistics, GetTcpStatistics, GetUdpStatistics and
+   GetIcmpStatistics report, and netstat -s prints), as one TCP_IPV4_STATS asked of CL_NL_ENTITY instance 0. They
+   count the IPv4, TCP, UDP and ICMP traffic of the stack since it started (the TCP counters leave out what the
+   IPv6 path counted); TcpCurrEstab and TcpNumConns are the IPv4 connections of the moment */
+#define IP_IPV4_STATS_ENTRY_ID          0x11C
+
+typedef struct _TCP_IPV4_STATS
+{
+    ULONG IpInReceives;
+    ULONG IpInHdrErrors;
+    ULONG IpInAddrErrors;
+    ULONG IpForwDatagrams;
+    ULONG IpInUnknownProtos;
+    ULONG IpInDiscards;
+    ULONG IpInDelivers;
+    ULONG IpOutRequests;
+    ULONG IpOutDiscards;
+    ULONG IpOutNoRoutes;
+    ULONG IpReasmReqds;
+    ULONG IpReasmOks;
+    ULONG IpReasmFails;
+    ULONG IpFragOks;
+    ULONG IpFragFails;
+    ULONG IpFragCreates;
+    ULONG TcpActiveOpens;
+    ULONG TcpPassiveOpens;
+    ULONG TcpAttemptFails;
+    ULONG TcpEstabResets;
+    ULONG TcpCurrEstab;
+    ULONG TcpInSegs;
+    ULONG TcpOutSegs;
+    ULONG TcpRetransSegs;
+    ULONG TcpInErrs;
+    ULONG TcpOutRsts;
+    ULONG TcpNumConns;
+    ULONG UdpInDatagrams;
+    ULONG UdpNoPorts;
+    ULONG UdpInErrors;
+    ULONG UdpOutDatagrams;
+    ULONG IcmpInMsgs;
+    ULONG IcmpInErrors;
+    ULONG IcmpInDestUnreachs;
+    ULONG IcmpInTimeExcds;
+    ULONG IcmpInParmProbs;
+    ULONG IcmpInSrcQuenchs;
+    ULONG IcmpInRedirects;
+    ULONG IcmpInEchos;
+    ULONG IcmpInEchoReps;
+    ULONG IcmpInTimestamps;
+    ULONG IcmpInTimestampReps;
+    ULONG IcmpInAddrMasks;
+    ULONG IcmpInAddrMaskReps;
+    ULONG IcmpOutMsgs;
+    ULONG IcmpOutErrors;
+    ULONG IcmpOutDestUnreachs;
+    ULONG IcmpOutTimeExcds;
+    ULONG IcmpOutEchos;
+    ULONG IcmpOutEchoReps;
+} TCP_IPV4_STATS, *PTCP_IPV4_STATS;
+
 /* Non public TOIID: the row of an IPv6 TCP socket (an AF_INET6 one, dual stack ones too), asked of its transport
    entity (CO_TL_ENTITY) as the IPv4 rows are; an entity of an IPv4 socket has none. The layout of
    MIB_TCP6ROW_OWNER_PID: the IPv4 side of a dual stack socket as ::ffff:a.b.c.d, ports in network order */

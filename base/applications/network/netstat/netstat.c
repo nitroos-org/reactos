@@ -384,20 +384,41 @@ VOID ShowEthernetStatistics(VOID)
 
         if ((dwRetVal = GetIfTable(pIfTable, &dwSize, 0)) == NO_ERROR)
         {
+            MIB_IFROW Sum;
+            DWORD i;
+
+            /* The counters of every interface but the loopback one (it carries nothing the network sees; netstat
+               printed only the first row of the table, which may be that one).
+               VERIFY ON ORACLE: whether Windows adds the loopback interface to these totals: netstat -e on a
+               machine with one NIC while a loopback-only transfer runs, against GetIfTable of the NIC alone */
+            ZeroMemory(&Sum, sizeof(Sum));
+            for (i = 0; i < pIfTable->dwNumEntries; i++)
+            {
+                const MIB_IFROW *Row = &pIfTable->table[i];
+
+                if (Row->dwType == MIB_IF_TYPE_LOOPBACK)
+                    continue;
+                Sum.dwInOctets += Row->dwInOctets;
+                Sum.dwOutOctets += Row->dwOutOctets;
+                Sum.dwInUcastPkts += Row->dwInUcastPkts;
+                Sum.dwOutUcastPkts += Row->dwOutUcastPkts;
+                Sum.dwInNUcastPkts += Row->dwInNUcastPkts;
+                Sum.dwOutNUcastPkts += Row->dwOutNUcastPkts;
+                Sum.dwInDiscards += Row->dwInDiscards;
+                Sum.dwOutDiscards += Row->dwOutDiscards;
+                Sum.dwInErrors += Row->dwInErrors;
+                Sum.dwOutErrors += Row->dwOutErrors;
+                Sum.dwInUnknownProtos += Row->dwInUnknownProtos;
+            }
+
             ConResPuts(StdOut, IDS_ETHERNET_INTERFACE_STAT);
             ConResPuts(StdOut, IDS_ETHERNET_THEADER);
-            ConResPrintf(StdOut, IDS_ETHERNET_BYTES,
-                pIfTable->table[0].dwInOctets, pIfTable->table[0].dwOutOctets);
-            ConResPrintf(StdOut, IDS_ETHERNET_UNICAST_PACKET,
-                pIfTable->table[0].dwInUcastPkts, pIfTable->table[0].dwOutUcastPkts);
-            ConResPrintf(StdOut, IDS_ETHERNET_NON_UNICAST_PACKET,
-                pIfTable->table[0].dwInNUcastPkts, pIfTable->table[0].dwOutNUcastPkts);
-            ConResPrintf(StdOut, IDS_ETHERNET_DISCARD,
-                pIfTable->table[0].dwInDiscards, pIfTable->table[0].dwOutDiscards);
-            ConResPrintf(StdOut, IDS_ETHERNET_ERROR,
-                pIfTable->table[0].dwInErrors, pIfTable->table[0].dwOutErrors);
-            ConResPrintf(StdOut, IDS_ETHERNET_UNKNOWN,
-                pIfTable->table[0].dwInUnknownProtos);
+            ConResPrintf(StdOut, IDS_ETHERNET_BYTES, Sum.dwInOctets, Sum.dwOutOctets);
+            ConResPrintf(StdOut, IDS_ETHERNET_UNICAST_PACKET, Sum.dwInUcastPkts, Sum.dwOutUcastPkts);
+            ConResPrintf(StdOut, IDS_ETHERNET_NON_UNICAST_PACKET, Sum.dwInNUcastPkts, Sum.dwOutNUcastPkts);
+            ConResPrintf(StdOut, IDS_ETHERNET_DISCARD, Sum.dwInDiscards, Sum.dwOutDiscards);
+            ConResPrintf(StdOut, IDS_ETHERNET_ERROR, Sum.dwInErrors, Sum.dwOutErrors);
+            ConResPrintf(StdOut, IDS_ETHERNET_UNKNOWN, Sum.dwInUnknownProtos);
         }
         else
         {

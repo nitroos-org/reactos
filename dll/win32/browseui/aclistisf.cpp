@@ -220,10 +220,12 @@ STDMETHODIMP CACListISF::Next(ULONG celt, LPOLESTR *rgelt, ULONG *pceltFetched)
     if (pceltFetched)
         *pceltFetched = 0;
 
-    if (!m_pEnumIDList)
+    CComCritSecLock<CComAutoCriticalSection> lock(m_Lock);
+
+    if (!m_pEnumIDList || !m_pShellFolder)
     {
         NextLocation();
-        if (!m_pEnumIDList)
+        if (!m_pEnumIDList || !m_pShellFolder)
             return S_FALSE;
     }
 
@@ -281,6 +283,8 @@ STDMETHODIMP CACListISF::Reset()
 {
     TRACE("(%p)\n", this);
 
+    CComCritSecLock<CComAutoCriticalSection> lock(m_Lock);
+
     m_iNextLocation = LT_DIRECTORY;
     m_szRawPath = L"";
 
@@ -321,6 +325,8 @@ STDMETHODIMP CACListISF::Clone(IEnumString **ppOut)
 STDMETHODIMP CACListISF::Expand(LPCOLESTR pszExpand)
 {
     TRACE("(%p, %ls)\n", this, pszExpand);
+
+    CComCritSecLock<CComAutoCriticalSection> lock(m_Lock);
 
     m_szRawPath = pszExpand;
     m_iNextLocation = LT_DIRECTORY;
@@ -395,6 +401,7 @@ STDMETHODIMP CACListISF::GetOptions(DWORD* pdwFlag)
 STDMETHODIMP CACListISF::SetOwner(IUnknown *punkOwner)
 {
     TRACE("(%p, %p)\n", this, punkOwner);
+    CComCritSecLock<CComAutoCriticalSection> lock(m_Lock);
     m_pBrowserService.Release();
     punkOwner->QueryInterface(IID_PPV_ARG(IBrowserService, &m_pBrowserService));
     return S_OK;
@@ -414,6 +421,7 @@ STDMETHODIMP CACListISF::GetClassID(CLSID *pClassID)
 STDMETHODIMP CACListISF::Initialize(PCIDLIST_ABSOLUTE pidl)
 {
     TRACE("(%p, %p)\n", this, pidl);
+    CComCritSecLock<CComAutoCriticalSection> lock(m_Lock);
     m_pidlCurDir.Free();
     if (!pidl)
         return S_OK;
@@ -444,6 +452,7 @@ STDMETHODIMP CACListISF::SetDirectory(LPCWSTR pwzPath)
         ERR("Out of memory\n");
         return E_OUTOFMEMORY;
     }
+    CComCritSecLock<CComAutoCriticalSection> lock(m_Lock);
     m_pidlCurDir.Attach(pidl);
     return S_OK;
 }

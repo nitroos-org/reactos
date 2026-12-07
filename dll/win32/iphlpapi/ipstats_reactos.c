@@ -150,90 +150,6 @@ tdiGetMibForIpEntity(
     return Status;
 }
 
-static NTSTATUS
-tdiGetMibForTcpEntity(
-  _In_ HANDLE tcpFile,
-  _In_ TDIEntityID *ent,
-  _Out_ MIB_TCPSTATS *entry)
-{
-    TCP_REQUEST_QUERY_INFORMATION_EX req = TCP_REQUEST_QUERY_INFORMATION_INIT;
-    NTSTATUS Status;
-    DWORD returnSize;
-
-    ZeroMemory(entry, sizeof(*entry));
-
-    TRACE("TdiGetMibForTcpEntity(tcpFile 0x%p, entityId 0x%x)\n",
-          tcpFile, ent->tei_instance);
-
-    req.ID.toi_class                = INFO_CLASS_PROTOCOL;
-    req.ID.toi_type                 = INFO_TYPE_PROVIDER;
-    req.ID.toi_id                   = TCP_MIB_STAT_ID;
-    req.ID.toi_entity               = *ent;
-
-    Status = DeviceIoControl(tcpFile,
-                             IOCTL_TCP_QUERY_INFORMATION_EX,
-                             &req,
-                             sizeof(req),
-                             entry,
-                             sizeof(*entry),
-                             &returnSize,
-                             NULL);
-
-    TRACE("TdiGetMibForTcpEntity() => status = 0x%08lx, entry = {\n"
-           "  dwInSegs ............. %lu\n"
-           "  dwOutSegs ............ %lu\n"
-           "  dwNumConns ........... %lu\n"
-           "}\n",
-          Status,
-          entry->dwInSegs,
-          entry->dwOutSegs,
-          entry->dwNumConns);
-
-    return Status;
-}
-
-static NTSTATUS
-tdiGetMibForUdpEntity(
-  _In_ HANDLE tcpFile,
-  _In_ TDIEntityID *ent,
-  _Out_ MIB_UDPSTATS *entry)
-{
-    TCP_REQUEST_QUERY_INFORMATION_EX req = TCP_REQUEST_QUERY_INFORMATION_INIT;
-    NTSTATUS Status;
-    DWORD returnSize;
-
-    ZeroMemory(entry, sizeof(*entry));
-
-    TRACE("TdiGetMibForUdpEntity(tcpFile 0x%p, entityId 0x%x)\n",
-          tcpFile, ent->tei_instance);
-
-    req.ID.toi_class                = INFO_CLASS_PROTOCOL;
-    req.ID.toi_type                 = INFO_TYPE_PROVIDER;
-    req.ID.toi_id                   = UDP_MIB_STAT_ID;
-    req.ID.toi_entity               = *ent;
-
-    Status = DeviceIoControl(tcpFile,
-                             IOCTL_TCP_QUERY_INFORMATION_EX,
-                             &req,
-                             sizeof(req),
-                             entry,
-                             sizeof(*entry),
-                             &returnSize,
-                             NULL);
-
-    TRACE("TdiGetMibForUdpEntity() => status = 0x%08lx, entry = {\n"
-           "  dwInDatagrams ....... %lu\n"
-           "  dwOutDatagrams ...... %lu\n"
-           "  dwNumAddrs .......... %lu\n"
-           "}\n",
-          Status,
-          entry->dwInDatagrams,
-          entry->dwOutDatagrams,
-          entry->dwNumAddrs);
-
-    return Status;
-}
-
 NTSTATUS tdiGetRoutesForIpEntity
 ( HANDLE tcpFile, TDIEntityID *ent, IPRouteEntry **routes, PDWORD numRoutes ) {
     NTSTATUS status = STATUS_SUCCESS;
@@ -291,130 +207,65 @@ DWORD getInterfaceStatsByIndex(DWORD index, PMIB_IFROW entry)
     return ERROR_INVALID_PARAMETER;
 }
 
+/* The counters of the IPv4 path (IP_IPV4_STATS_ENTRY_ID, mibinfo.c in tcpip.sys) */
+static BOOL getIpv4Counters(HANDLE tcpFile, TCP_IPV4_STATS *counters)
+{
+  PVOID blob = NULL;
+  DWORD size = 0;
+  BOOL result = FALSE;
+  NTSTATUS status;
+
+  status = tdiGetSetOfThings(tcpFile, INFO_CLASS_PROTOCOL, INFO_TYPE_PROVIDER, IP_IPV4_STATS_ENTRY_ID,
+                             CL_NL_ENTITY, 0, 0, 1, &blob, &size);
+  if (!NT_SUCCESS(status) || !blob)
+    return FALSE;
+
+  if (size >= sizeof(*counters))
+  {
+    memcpy(counters, blob, sizeof(*counters));
+    result = TRUE;
+  }
+  tdiFreeThingSet(blob);
+  return result;
+}
+
 DWORD getICMPStats(MIB_ICMP *stats)
 {
-  FILE *fp;
+  HANDLE tcpFile;
+  TCP_IPV4_STATS c;
+  BOOL ok = FALSE;
 
   if (!stats)
     return ERROR_INVALID_PARAMETER;
 
   memset(stats, 0, sizeof(MIB_ICMP));
-  /* get most of these stats from /proc/net/snmp, no error if can't */
-  fp = fopen("/proc/net/snmp", "r");
-  if (fp) {
-    const char hdr[] = "Icmp:";
-    char buf[512] = { 0 }, *ptr;
-
-    do {
-      ptr = fgets(buf, sizeof(buf), fp);
-    } while (ptr && _strnicmp(buf, hdr, sizeof(hdr) - 1));
-    if (ptr) {
-      /* last line was a header, get another */
-      ptr = fgets(buf, sizeof(buf), fp);
-      if (ptr && _strnicmp(buf, hdr, sizeof(hdr) - 1) == 0) {
-        char *endPtr;
-
-        ptr += sizeof(hdr);
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwMsgs = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwErrors = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwDestUnreachs = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwTimeExcds = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwParmProbs = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwSrcQuenchs = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwRedirects = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwEchoReps = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwTimestamps = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwTimestampReps = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwAddrMasks = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpInStats.dwAddrMaskReps = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwMsgs = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwErrors = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwDestUnreachs = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwTimeExcds = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwParmProbs = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwSrcQuenchs = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwRedirects = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwEchoReps = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwTimestamps = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwTimestampReps = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwAddrMasks = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-        if (ptr && *ptr) {
-          stats->stats.icmpOutStats.dwAddrMaskReps = strtoul(ptr, &endPtr, 10);
-          ptr = endPtr;
-        }
-      }
-    }
-    fclose(fp);
+  if (NT_SUCCESS(openTcpFile(&tcpFile, FILE_READ_ATTRIBUTES)))
+  {
+    ok = getIpv4Counters(tcpFile, &c);
+    closeTcpFile(tcpFile);
   }
+  if (!ok)
+    return ERROR_NOT_SUPPORTED;
+
+  stats->stats.icmpInStats.dwMsgs = c.IcmpInMsgs;
+  stats->stats.icmpInStats.dwErrors = c.IcmpInErrors;
+  stats->stats.icmpInStats.dwDestUnreachs = c.IcmpInDestUnreachs;
+  stats->stats.icmpInStats.dwTimeExcds = c.IcmpInTimeExcds;
+  stats->stats.icmpInStats.dwParmProbs = c.IcmpInParmProbs;
+  stats->stats.icmpInStats.dwSrcQuenchs = c.IcmpInSrcQuenchs;
+  stats->stats.icmpInStats.dwRedirects = c.IcmpInRedirects;
+  stats->stats.icmpInStats.dwEchos = c.IcmpInEchos;
+  stats->stats.icmpInStats.dwEchoReps = c.IcmpInEchoReps;
+  stats->stats.icmpInStats.dwTimestamps = c.IcmpInTimestamps;
+  stats->stats.icmpInStats.dwTimestampReps = c.IcmpInTimestampReps;
+  stats->stats.icmpInStats.dwAddrMasks = c.IcmpInAddrMasks;
+  stats->stats.icmpInStats.dwAddrMaskReps = c.IcmpInAddrMaskReps;
+  stats->stats.icmpOutStats.dwMsgs = c.IcmpOutMsgs;
+  stats->stats.icmpOutStats.dwErrors = c.IcmpOutErrors;
+  stats->stats.icmpOutStats.dwDestUnreachs = c.IcmpOutDestUnreachs;
+  stats->stats.icmpOutStats.dwTimeExcds = c.IcmpOutTimeExcds;
+  stats->stats.icmpOutStats.dwEchos = c.IcmpOutEchos;
+  stats->stats.icmpOutStats.dwEchoReps = c.IcmpOutEchoReps;
   return NO_ERROR;
 }
 
@@ -423,6 +274,7 @@ DWORD getIPStats(
     _Out_ PMIB_IPSTATS pStats)
 {
     TDIEntityID ent;
+    TCP_IPV4_STATS Counters;
     NTSTATUS Status;
 
     ent.tei_entity = CL_NL_ENTITY;
@@ -433,6 +285,27 @@ DWORD getIPStats(
     if (!NT_SUCCESS(Status))
         return RtlNtStatusToDosError(Status);
 
+    /* what tcpip.sys counted: datagrams in, up to the upper layers, out, and the errors and discards */
+    if (getIpv4Counters(TcpFile, &Counters))
+    {
+        pStats->dwInReceives = Counters.IpInReceives;
+        pStats->dwInHdrErrors = Counters.IpInHdrErrors;
+        pStats->dwInAddrErrors = Counters.IpInAddrErrors;
+        pStats->dwForwDatagrams = Counters.IpForwDatagrams;
+        pStats->dwInUnknownProtos = Counters.IpInUnknownProtos;
+        pStats->dwInDiscards = Counters.IpInDiscards;
+        pStats->dwInDelivers = Counters.IpInDelivers;
+        pStats->dwOutRequests = Counters.IpOutRequests;
+        pStats->dwOutDiscards = Counters.IpOutDiscards;
+        pStats->dwOutNoRoutes = Counters.IpOutNoRoutes;
+        pStats->dwReasmReqds = Counters.IpReasmReqds;
+        pStats->dwReasmOks = Counters.IpReasmOks;
+        pStats->dwReasmFails = Counters.IpReasmFails;
+        pStats->dwFragOks = Counters.IpFragOks;
+        pStats->dwFragFails = Counters.IpFragFails;
+        pStats->dwFragCreates = Counters.IpFragCreates;
+    }
+
     return NO_ERROR;
 }
 
@@ -440,17 +313,27 @@ DWORD getTCPStats(
     _In_ HANDLE TcpFile,
     _Out_ MIB_TCPSTATS *pStats)
 {
-    TDIEntityID ent;
-    NTSTATUS Status;
+    TCP_IPV4_STATS Counters;
 
-    ent.tei_entity = CO_TL_ENTITY;
-    ent.tei_instance = 0;
+    ZeroMemory(pStats, sizeof(*pStats));
+    if (!getIpv4Counters(TcpFile, &Counters))
+        return ERROR_NOT_SUPPORTED;
 
-    Status = tdiGetMibForTcpEntity(TcpFile, &ent, pStats);
-
-    if (!NT_SUCCESS(Status))
-        return RtlNtStatusToDosError(Status);
-
+    /* lwIP's retransmission timer is the Van Jacobson one; the connection limit is dynamic (-1).
+       VERIFY ON ORACLE: the dwRtoMin and dwRtoMax of GetTcpStatistics (netstat -s does not print them): left 0 */
+    pStats->dwRtoAlgorithm = MIB_TCP_RTO_VANJ;
+    pStats->dwMaxConn = (DWORD)-1;
+    pStats->dwActiveOpens = Counters.TcpActiveOpens;
+    pStats->dwPassiveOpens = Counters.TcpPassiveOpens;
+    pStats->dwAttemptFails = Counters.TcpAttemptFails;
+    pStats->dwEstabResets = Counters.TcpEstabResets;
+    pStats->dwCurrEstab = Counters.TcpCurrEstab;
+    pStats->dwInSegs = Counters.TcpInSegs;
+    pStats->dwOutSegs = Counters.TcpOutSegs;
+    pStats->dwRetransSegs = Counters.TcpRetransSegs;
+    pStats->dwInErrs = Counters.TcpInErrs;
+    pStats->dwOutRsts = Counters.TcpOutRsts;
+    pStats->dwNumConns = Counters.TcpNumConns;
     return NO_ERROR;
 }
 
@@ -458,17 +341,17 @@ DWORD getUDPStats(
     _In_ HANDLE TcpFile,
     _Out_ MIB_UDPSTATS *pStats)
 {
-    TDIEntityID ent;
-    NTSTATUS Status;
+    TCP_IPV4_STATS Counters;
 
-    ent.tei_entity = CL_TL_ENTITY;
-    ent.tei_instance = 0;
+    ZeroMemory(pStats, sizeof(*pStats));
+    if (!getIpv4Counters(TcpFile, &Counters))
+        return ERROR_NOT_SUPPORTED;
 
-    Status = tdiGetMibForUdpEntity(TcpFile, &ent, pStats);
-
-    if (!NT_SUCCESS(Status))
-        return RtlNtStatusToDosError(Status);
-
+    pStats->dwInDatagrams = Counters.UdpInDatagrams;
+    pStats->dwNoPorts = Counters.UdpNoPorts;
+    pStats->dwInErrors = Counters.UdpInErrors;
+    pStats->dwOutDatagrams = Counters.UdpOutDatagrams;
+    pStats->dwNumAddrs = getNumUdpEntries();
     return NO_ERROR;
 }
 

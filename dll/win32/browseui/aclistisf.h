@@ -51,6 +51,10 @@ private:
     CComPtr<IShellFolder> m_pShellFolder;
     CComPtr<IBrowserService> m_pBrowserService;
 
+    // CAutoComplete enumerates on a worker thread (Next) while its window thread starts the next
+    // enumeration (Reset, Expand): this lock keeps those calls from changing the location under one another
+    CComAutoCriticalSection m_Lock;
+
 public:
     CACListISF();
     ~CACListISF();

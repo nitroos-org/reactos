@@ -48,6 +48,7 @@ extern void func_NotifyIpv6(void);
 extern void func_NotifyRouteChange2(void);
 extern void func_NotifyStableUnicastIpAddressTable(void);
 extern void func_PortProxy(void);
+extern void func_ProtocolStatistics(void);
 extern void func_IpReleaseAddress(void);
 extern void func_LeaseRenew(void);
 extern void func_SendARP(void);
@@ -103,6 +104,7 @@ const struct test winetest_testlist[] =
     { "NotifyIpv6",                 func_NotifyIpv6 },
     { "NotifyRouteChange2",         func_NotifyRouteChange2 },
     { "PortProxy",                  func_PortProxy },
+    { "ProtocolStatistics",         func_ProtocolStatistics },
     { "NotifyStableUnicastIpAddressTable", func_NotifyStableUnicastIpAddressTable },
     { "IpReleaseAddress",           func_IpReleaseAddress },
     { "LeaseRenew",                 func_LeaseRenew },

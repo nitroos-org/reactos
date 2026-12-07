@@ -725,6 +725,30 @@ static void window_frame(struct window *w, const struct scene *scene, BOOL flush
     window_read(w, out, FALSE);
 }
 
+/* check_pair for the pictures of two windows. The screen shows a presented frame some time after Present returns,
+ * and two reads in a row that are equal do not prove that the frame is final: a read that happened to fall in
+ * between showed a frame without its last text line, or the frame before, and the screen had the right picture
+ * a moment later (about 1 run in 200 of the whole test on a busy box). So a difference is read again, up to 3 s,
+ * and only a difference that stays is a failure: two renderings that differ stay different. */
+static void window_pair(struct window *a, struct window *b, const char *what, unsigned int frame, int w, int h,
+        int min_drawn)
+{
+    DWORD start = GetTickCount();
+    int first = compare(held, flushed, w * h), diff = first;
+
+    while (diff && (LONG)(GetTickCount() - start) < 3000)
+    {
+        Sleep(100);
+        window_read(a, held, FALSE);
+        window_read(b, flushed, FALSE);
+        diff = compare(held, flushed, w * h);
+    }
+    if (first)
+        trace("%s, frame %u: the first read differed in %d pixels; %d after %lu ms\n", what, frame, first, diff,
+                GetTickCount() - start);
+    check_pair(what, frame, w, h, min_drawn);
+}
+
 static void test_window_scene(struct window *a, struct window *b, const struct scene *scene)
 {
     unsigned int frame;
@@ -735,7 +759,7 @@ static void test_window_scene(struct window *a, struct window *b, const struct s
     {
         window_frame(a, scene, FALSE, held);
         window_frame(b, scene, TRUE, flushed);
-        check_pair(name, frame, WIDTH, HEIGHT, scene->min_drawn);
+        window_pair(a, b, name, frame, WIDTH, HEIGHT, scene->min_drawn);
         /* Another frame in between: the next read cannot see this one */
         window_marker(a, held, name);
         window_marker(b, flushed, name);
@@ -773,11 +797,11 @@ static void test_window_resize(struct window *a, struct window *b)
         window_frame(a, &scene_mixed_s, FALSE, held);
         window_frame(b, &scene_mixed_s, TRUE, flushed);
         sprintf(name, "window resize %dx%d", sizes[i][0], sizes[i][1]);
-        check_pair(name, i + 1, sizes[i][0], sizes[i][1], 1500);
+        window_pair(a, b, name, i + 1, sizes[i][0], sizes[i][1], 1500);
         /* The same size again, the runs are cached now */
         window_frame(a, &scene_mixed_s, FALSE, held);
         window_frame(b, &scene_mixed_s, TRUE, flushed);
-        check_pair(name, i + 11, sizes[i][0], sizes[i][1], 1500);
+        window_pair(a, b, name, i + 11, sizes[i][0], sizes[i][1], 1500);
     }
 }
 
@@ -790,7 +814,7 @@ static void test_window_recreate(struct window *a, struct window *b)
     {
         window_frame(a, &scene_text_s, FALSE, held);
         window_frame(b, &scene_text_s, TRUE, flushed);
-        check_pair("window recreate", frame, WIDTH, HEIGHT, scene_text_s.min_drawn);
+        window_pair(a, b, "window recreate", frame, WIDTH, HEIGHT, scene_text_s.min_drawn);
         ID2D1HwndRenderTarget_Release(a->rt);
         ID2D1HwndRenderTarget_Release(b->rt);
         a->rt = b->rt = NULL;
