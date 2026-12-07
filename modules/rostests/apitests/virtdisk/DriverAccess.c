@@ -307,6 +307,32 @@ START_TEST(DriverAccess)
         }
     }
 
+    /* 4. A drive attached with ATTACH_FLAG_DETACH_ON_CLOSE goes with the control handle that attached it */
+    if (FileA != INVALID_HANDLE_VALUE)
+    {
+        HANDLE Second = OpenControl();
+        ATTACH_PARAMETERS Attach;
+        DWORD Bytes;
+
+        ok(Second != INVALID_HANDLE_VALUE, "second control handle: %lu\n", GetLastError());
+        ZeroMemory(&Attach, sizeof(Attach));
+        Attach.Mount.FileHandle = (ULONG64)(LONG_PTR)FileA;
+        Attach.AttachFlags = ATTACH_FLAG_DETACH_ON_CLOSE;
+        Letter = 0;
+        ok(DeviceIoControl(Second, IOCTL_VCDROM_ATTACH_IMAGE, &Attach, sizeof(Attach), &Letter, sizeof(Letter), &Bytes, NULL),
+           "attach: %lu\n", GetLastError());
+        if (Letter != 0)
+        {
+            ok_int(FirstByte(Letter), 'A');
+            CloseHandle(Second);
+            Second = INVALID_HANDLE_VALUE;
+            ok_int(FirstByte(Letter), -1);
+            ok(DriveIoctl(Letter, IOCTL_STORAGE_EJECT_MEDIA) != ERROR_SUCCESS, "the drive is still there after the close\n");
+        }
+        if (Second != INVALID_HANDLE_VALUE)
+            CloseHandle(Second);
+    }
+
     if (FileA != INVALID_HANDLE_VALUE)
         CloseHandle(FileA);
     CloseHandle(Control);
