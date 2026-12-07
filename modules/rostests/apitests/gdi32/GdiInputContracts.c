@@ -159,6 +159,68 @@ static void test_realization_cache(HDC dc)
        "GetRealizationInfo with a font that is in no cache entry changed the shared font cache\n");
 }
 
+static void test_rle_absolute_run(void)
+{
+    struct
+    {
+        BITMAPINFOHEADER header;
+        RGBQUAD colors[256];
+    } info = { { sizeof(BITMAPINFOHEADER), 300, 1, 1, 8, BI_RLE8 } };
+    BITMAPINFO dest = { { sizeof(BITMAPINFOHEADER), 300, -1, 1, 32, BI_RGB } };
+    BYTE rle[266];
+    HDC dc = CreateCompatibleDC(NULL);
+    UINT *bits = NULL;
+    HBITMAP bitmap, old_bitmap;
+    UINT x, red = 0, white = 0;
+    INT lines;
+
+    bitmap = CreateDIBSection(dc, &dest, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    if (!dc || !bitmap || !bits)
+    {
+        skip("Could not prepare a DIB section\n");
+        if (bitmap) DeleteObject(bitmap);
+        if (dc) DeleteDC(dc);
+        return;
+    }
+    old_bitmap = SelectObject(dc, bitmap);
+
+    /* An absolute run of 255 pixels (255 bytes of index 1, one padding byte), a jump of 20 pixels (they stay as they
+       were), a run of 25 pixels, end of bitmap */
+    memset(rle, 0, sizeof(rle));
+    rle[0] = 0;
+    rle[1] = 255;
+    memset(&rle[2], 1, 255);
+    rle[258] = 0;
+    rle[259] = 2;
+    rle[260] = 20;
+    rle[261] = 0;
+    rle[262] = 25;
+    rle[263] = 1;
+    rle[264] = 0;
+    rle[265] = 1;
+    info.header.biSizeImage = sizeof(rle);
+    info.header.biClrUsed = 256;
+    info.colors[1].rgbRed = 255;
+
+    memset(bits, 0xff, 300 * sizeof(*bits));
+    lines = SetDIBitsToDevice(dc, 0, 0, 300, 1, 0, 0, 0, 1, rle, (BITMAPINFO *)&info, DIB_RGB_COLORS);
+    GdiFlush();
+    ok(lines == 1, "SetDIBitsToDevice returned %d\n", lines);
+    for (x = 0; x < 300; x++)
+    {
+        if ((bits[x] & 0xffffff) == 0xff0000)
+            red++;
+        else if ((bits[x] & 0xffffff) == 0xffffff)
+            white++;
+    }
+    ok(red == 280, "RLE8 with a run of 255 pixels painted %u pixels, not 280\n", red);
+    ok(white == 20, "RLE8 jump after a run of 255 pixels left %u pixels untouched, not 20\n", white);
+
+    SelectObject(dc, old_bitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+}
+
 static void test_batch(HDC dc)
 {
     PTEB teb = NtCurrentTeb();
@@ -323,6 +385,7 @@ START_TEST(GdiInputContracts)
     test_fonts(dc);
     test_textout_norect();
     test_realization_cache(dc);
+    test_rle_absolute_run();
     test_batch(dc);
     test_eng();
     test_process_lifetime();
