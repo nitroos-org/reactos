@@ -67,6 +67,66 @@ static void test_fonts(HDC dc)
        "RemoveFontResource accepted a nonterminated name list\n");
 }
 
+/* Counts the pixels of a 32 bit DIB section that are not the given color */
+static UINT count_other(const UINT *bits, UINT count, UINT color)
+{
+    UINT i, n = 0;
+
+    for (i = 0; i < count; i++)
+        if ((bits[i] & 0xffffff) != color)
+            n++;
+    return n;
+}
+
+static void test_textout_norect(void)
+{
+    BITMAPINFO info = { { sizeof(BITMAPINFOHEADER), 120, -40, 1, 32, BI_RGB } };
+    const WCHAR text[] = L"WWWWWWWW";
+    const RECT tiny = { 0, 0, 1, 1 };
+    HDC dc = CreateCompatibleDC(NULL);
+    UINT *bits = NULL;
+    HBITMAP bitmap, old_bitmap;
+    HFONT font, old_font;
+    UINT plain, clipped;
+
+    bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    if (!dc || !bitmap || !bits)
+    {
+        skip("Could not prepare a DIB section\n");
+        if (bitmap) DeleteObject(bitmap);
+        if (dc) DeleteDC(dc);
+        return;
+    }
+    old_bitmap = SelectObject(dc, bitmap);
+    font = CreateFontW(20, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Tahoma");
+    old_font = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(0, 0, 0));
+
+    PatBlt(dc, 0, 0, 120, 40, WHITENESS);
+    GdiFlush();
+    NtGdiExtTextOutW(dc, 2, 2, 0, NULL, text, 8, NULL, 0);
+    GdiFlush();
+    plain = count_other(bits, 120 * 40, 0xffffff);
+    ok(plain > 50, "Text without a rectangle drew %u pixels\n", plain);
+
+    /* The rectangle of the call before is on the same place of the kernel stack, so the two calls follow each other with
+       nothing in between: with no rectangle there is none to clip to (the one pixel of the first call may be drawn) */
+    PatBlt(dc, 0, 0, 120, 40, WHITENESS);
+    GdiFlush();
+    NtGdiExtTextOutW(dc, 2, 2, ETO_CLIPPED, &tiny, text, 8, NULL, 0);
+    NtGdiExtTextOutW(dc, 2, 2, ETO_CLIPPED, NULL, text, 8, NULL, 0);
+    clipped = count_other(bits, 120 * 40, 0xffffff);
+    ok(clipped >= plain && clipped <= plain + 1,
+       "Clipped text without a rectangle drew %u pixels, not %u\n", clipped, plain);
+
+    SelectObject(dc, old_font);
+    DeleteObject(font);
+    SelectObject(dc, old_bitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+}
+
 static void test_batch(HDC dc)
 {
     PTEB teb = NtCurrentTeb();
@@ -229,6 +289,7 @@ START_TEST(GdiInputContracts)
     old_font = SelectObject(dc, font);
     test_sizes(dc);
     test_fonts(dc);
+    test_textout_norect();
     test_batch(dc);
     test_eng();
     test_process_lifetime();
