@@ -141,6 +141,9 @@ VOID NTAPI IPTimeoutDpcFn(PKDPC Dpc,
 
     /* A multicast list that could not be applied (queueing failed, the adapter was resetting) */
     LanMulticastTick();
+
+    /* The next address probe or announcement of an interface */
+    IPAcdTick();
 }
 
 
@@ -354,12 +357,64 @@ VOID IPAddInterfaceRoute( PIP_INTERFACE IF ) {
 
     NBDereferenceNeighbor(NCE);
 
-    /* Send a gratuitous ARP packet to update the route caches of
-     * other computers */
+    /* Check that nobody else on the link has the address, then announce it to update the neighbor caches of
+     * other computers: a bare gratuitous ARP on a foreign network would poison the entry of the real owner */
     if (IF != Loopback)
-       ARPTransmit(NULL, NULL, IF);
+       IPAcdStart(IF);
 
     TCPUpdateInterfaceIPInformation(IF);
+}
+
+/* Starts the address probes and the announcement of the IPv4 address of an interface (RFC 5227; Windows does so
+ * after every link up and when an address is added). The steps are sent by IPAcdTick, one a second. A reply to a
+ * probe is not acted on yet: what Windows does on a conflict is not recorded. */
+VOID IPAcdStart(PIP_INTERFACE IF)
+{
+    IPv4_RAW_ADDRESS Address;
+
+    if (!IF || IF == Loopback || IF->Unicast.Type != IP_ADDRESS_V4)
+        return;
+
+    Address = IF->Unicast.Address.IPv4Address;
+    if (Address == 0 || (((PUCHAR)&Address)[0] == 127))
+        return;
+
+    IF->AcdAddress = Address;
+    InterlockedExchange(&IF->AcdSteps, ACD_PROBES + 1);
+}
+
+/* Once a second (IPTimeoutDpcFn, DISPATCH_LEVEL): the next probe, or the announcement after the last one. The
+ * interface list lock keeps the interfaces alive; ARP requests are sent with the neighbor table locks held as well */
+VOID IPAcdTick(VOID)
+{
+    PLIST_ENTRY Entry;
+    PIP_INTERFACE IF;
+    KIRQL OldIrql;
+    LONG Steps;
+
+    TcpipAcquireSpinLock(&InterfaceListLock, &OldIrql);
+    for (Entry = InterfaceListHead.Flink; Entry != &InterfaceListHead; Entry = Entry->Flink)
+    {
+        IF = CONTAINING_RECORD(Entry, IP_INTERFACE, ListEntry);
+
+        Steps = IF->AcdSteps;
+        if (Steps <= 0)
+            continue;
+
+        /* The address went away or changed: its own start (if any) has set a new sequence */
+        if (IF->Unbound || IF->Unicast.Type != IP_ADDRESS_V4 || IF->Unicast.Address.IPv4Address != IF->AcdAddress)
+        {
+            InterlockedExchange(&IF->AcdSteps, 0);
+            continue;
+        }
+
+        if (Steps > 1)
+            ARPTransmitProbe(IF, IF->AcdAddress);
+        else
+            ARPTransmitGratuitous(IF, IF->AcdAddress);
+        InterlockedDecrement(&IF->AcdSteps);
+    }
+    TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
 }
 
 /* The neighbor entry (the stack answers for the address: ARP, the local sender) and the on-link route of an additional

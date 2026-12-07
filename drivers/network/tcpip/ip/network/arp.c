@@ -214,6 +214,37 @@ BOOLEAN ARPTransmitGratuitous(PIP_INTERFACE Interface, IPv4_RAW_ADDRESS Address)
 }
 
 
+BOOLEAN ARPTransmitProbe(PIP_INTERFACE Interface, IPv4_RAW_ADDRESS Address)
+/*
+ * FUNCTION: Asks whether anybody on the link has an address (RFC 5227): a request for it from 0.0.0.0, so that the
+ *           neighbour caches of the others learn nothing from it
+ */
+{
+    PNDIS_PACKET NdisPacket;
+    IPv4_RAW_ADDRESS Unspecified = 0;
+
+    NdisPacket = PrepareARPPacket(
+        Interface,
+        WN2H(0x0001),                    /* FIXME: Ethernet only */
+        (USHORT)ETYPE_IPv4,              /* Protocol type */
+        (UCHAR)Interface->AddressLength, /* Hardware address length */
+        4,                               /* Protocol address length */
+        Interface->Address,              /* Sender's (local) hardware address */
+        &Unspecified,                    /* Sender's (local) protocol address: none yet */
+        NULL,                            /* Target's (remote) hardware address */
+        &Address,                        /* Target's (remote) protocol address */
+        ARP_OPCODE_REQUEST);
+
+    if (!NdisPacket)
+        return FALSE;
+
+    PC(NdisPacket)->DLComplete = ARPTransmitComplete;
+    (*Interface->Transmit)(Interface->Context, NdisPacket, 0, NULL, LAN_PROTO_ARP);
+
+    return TRUE;
+}
+
+
 VOID ARPReceive(
     PVOID Context,
     PIP_PACKET Packet)

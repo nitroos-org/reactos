@@ -1296,6 +1296,9 @@ VOID ReconfigureAdapterWorker(PVOID Context)
         Success = TRUE;
         if (ResetEnd || ReconfigureContext.State != Adapter->State)
         {
+            /* A link that comes up (not the end of a reset, which leaves the state as it was) probes for its address */
+            BOOLEAN LinkUp = ReconfigureContext.State == LAN_STATE_STARTED && Adapter->State != LAN_STATE_STARTED;
+
             Adapter->CompletingReset = (ReconfigureContext.State == Adapter->State);
             Success = ReconfigureAdapter(&ReconfigureContext);
             /* the link went up or down: the usable addresses changed */
@@ -1303,6 +1306,9 @@ VOID ReconfigureAdapterWorker(PVOID Context)
             /* a link that came up announces its IPv4 groups again (Windows Server 2022 does at once, peer capture) */
             if (Success && ReconfigureContext.State == LAN_STATE_STARTED && Adapter->Context)
                 IGMPInterfaceRefresh(((PIP_INTERFACE)Adapter->Context)->Index);
+            /* and probes for its IPv4 address again (RFC 5227; Windows sends three probes and an announcement at every link up) */
+            if (Success && LinkUp && Adapter->Context)
+                IPAcdStart((PIP_INTERFACE)Adapter->Context);
         }
 
         TcpipAcquireSpinLock(&Adapter->ReconfigureLock, &OldIrql);

@@ -836,6 +836,9 @@ InitThreadCallback(PETHREAD Thread)
         ASSERT(Process->UniqueProcessId != gpidLogon);
         ptiCurrent->ppi->hdeskStartup = hDesk;
         ptiCurrent->ppi->rpdeskStartup = pdesk;
+
+        /* The process holds its desktop now: what CreateProcess kept open for it is not needed any more */
+        IntReleaseStartupDesktopPin(Process->UniqueProcessId);
     }
 
     if (ptiCurrent->ppi->hdeskStartup != NULL)
