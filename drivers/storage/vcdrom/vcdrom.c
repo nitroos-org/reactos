@@ -145,10 +145,18 @@ NTSTATUS
 NTAPI
 VcdHandle(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
-    /* CREATE and CLOSE always succeed */
-    ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    /* CREATE of the device itself and CLOSE succeed; the devices have no names below them */
+    if (Stack->MajorFunction == IRP_MJ_CREATE && Stack->FileObject != NULL &&
+        (Stack->FileObject->FileName.Length != 0 || Stack->FileObject->RelatedFileObject != NULL))
+    {
+        Status = STATUS_OBJECT_PATH_NOT_FOUND;
+    }
+    ViSetIoStatus(Status, 0, Irp);
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 /*
@@ -1774,10 +1782,15 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     DriverObject->MajorFunction[IRP_MJ_READ] = VcdRead;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = VcdDeviceControl;
 
-    /* The control device receives the private IOCTLs; an open with a name below it is checked like an open of it */
+    /*
+     * The control device receives the private IOCTLs. It is not a CD-ROM device: a CD-ROM device has a volume
+     * parameter block, so an open of it mounts a file system (RAW at least) that then takes the cleanup of the
+     * handle for itself, and the drives attached with ATTACH_FLAG_DETACH_ON_CLOSE would never go. An open with a
+     * name below it is checked like an open of it.
+     */
     RtlInitUnicodeString(&DeviceName, L"\\Device\\VirtualCdRom");
     Status = IoCreateDevice(DriverObject, sizeof(DEVICE_EXTENSION), &DeviceName,
-                            FILE_DEVICE_CD_ROM, FILE_READ_ONLY_DEVICE | FILE_DEVICE_SECURE_OPEN, FALSE, &DeviceObject);
+                            FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &DeviceObject);
     if (!NT_SUCCESS(Status))
     {
         return Status;
