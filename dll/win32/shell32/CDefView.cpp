@@ -3734,6 +3734,25 @@ HRESULT CDefView::SaveItemPositions(IPropertyBag *pPB)
     return SHPropertyBag_WriteStream(pPB, name, pStream);
 }
 
+// A saved child pidl is usable only when its item list ends inside the cb bytes that were read: every item must
+// end inside the buffer and the list must end with the zero terminator exactly at its end. Walks the bytes with
+// bounds, before ILGetSize may follow any size field of a damaged value.
+static BOOL IsSavedPidlWithinBounds(const BYTE *pb, UINT cb)
+{
+    UINT off = 0;
+    while (cb - off >= sizeof(USHORT))
+    {
+        USHORT cbItem;
+        memcpy(&cbItem, pb + off, sizeof(cbItem));
+        if (cbItem == 0)
+            return off + sizeof(USHORT) == cb;
+        if (cbItem < sizeof(USHORT) || cbItem > cb - off)
+            return FALSE;
+        off += cbItem;
+    }
+    return FALSE;
+}
+
 // Put the desktop icons back where the user left them (free positions only, never with Auto Arrange)
 void CDefView::RestoreItemPositions()
 {
@@ -3758,12 +3777,14 @@ void CDefView::RestoreItemPositions()
         PERSISTITEMPOSENTRY entry;
         if (FAILED(Read(pS, &entry, sizeof(entry))) || entry.cbPidl < sizeof(USHORT) || entry.cbPidl > 0x1000)
             break;
-        // Room for a terminator of our own: a damaged value must not make ILGetSize read past the buffer
+        // Room for a terminator of our own, and the item list is walked with bounds before ILGetSize sees it:
+        // a damaged value must not make anything read past the buffer
         PITEMID_CHILD pidl = (PITEMID_CHILD)SHAlloc(entry.cbPidl + sizeof(USHORT));
         if (!pidl)
             break;
         memset((LPBYTE)pidl + entry.cbPidl, 0, sizeof(USHORT));
-        if (SUCCEEDED(Read(pS, pidl, entry.cbPidl)) && ILGetSize(pidl) == entry.cbPidl)
+        if (SUCCEEDED(Read(pS, pidl, entry.cbPidl)) &&
+            IsSavedPidlWithinBounds((const BYTE *)pidl, entry.cbPidl) && ILGetSize(pidl) == entry.cbPidl)
         {
             int iItem = LV_FindItemByPidl(pidl);
             if (iItem >= 0)
