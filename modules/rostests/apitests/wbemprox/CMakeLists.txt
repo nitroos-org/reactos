@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    AmendedQualifiers.c
     StandardCimv2.c
     Win32_Process.c
     testlist.c)

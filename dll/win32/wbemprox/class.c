@@ -451,6 +451,7 @@ struct class_object
     UINT index_method;
     UINT index_property;
     struct record *record; /* uncommitted instance */
+    BOOL amended;          /* read with WBEM_FLAG_USE_AMENDED_QUALIFIERS */
 };
 
 static inline struct class_object *impl_from_IWbemClassObject(
@@ -516,9 +517,13 @@ static HRESULT WINAPI class_object_GetQualifierSet(
 {
     struct class_object *co = impl_from_IWbemClassObject( iface );
 
+    HRESULT hr;
+
     TRACE("%p, %p\n", iface, ppQualSet);
 
-    return WbemQualifierSet_create( co->name, NULL, (void **)ppQualSet );
+    hr = WbemQualifierSet_create( co->name, NULL, (void **)ppQualSet );
+    if (hr == S_OK) qualifier_set_set_amended( *ppQualSet, co->amended );
+    return hr;
 }
 
 static HRESULT record_get_value( const struct record *record, UINT index, VARIANT *var, CIMTYPE *type )
@@ -883,9 +888,13 @@ static HRESULT WINAPI class_object_GetPropertyQualifierSet(
 {
     struct class_object *co = impl_from_IWbemClassObject( iface );
 
+    HRESULT hr;
+
     TRACE("%p, %s, %p\n", iface, debugstr_w(wszProperty), ppQualSet);
 
-    return WbemQualifierSet_create( co->name, wszProperty, (void **)ppQualSet );
+    hr = WbemQualifierSet_create( co->name, wszProperty, (void **)ppQualSet );
+    if (hr == S_OK) qualifier_set_set_amended( *ppQualSet, co->amended );
+    return hr;
 }
 
 static HRESULT WINAPI class_object_Clone(
@@ -1362,6 +1371,12 @@ static const IWbemClassObjectVtbl class_object_vtbl =
     class_object_GetMethodOrigin
 };
 
+/* the qualifier sets of this object return the localized qualifiers as well */
+void class_object_set_amended( IWbemClassObject *iface )
+{
+    if (iface && iface->lpVtbl == &class_object_vtbl) impl_from_IWbemClassObject( iface )->amended = TRUE;
+}
+
 HRESULT create_class_object( const WCHAR *name, IEnumWbemClassObject *iter, UINT index,
                              struct record *record, IWbemClassObject **obj )
 {
@@ -1385,6 +1400,7 @@ HRESULT create_class_object( const WCHAR *name, IEnumWbemClassObject *iter, UINT
     co->index_method   = 0;
     co->index_property = 0;
     co->record         = record;
+    co->amended        = FALSE;
     if (iter) IEnumWbemClassObject_AddRef( iter );
 
     *obj = &co->IWbemClassObject_iface;

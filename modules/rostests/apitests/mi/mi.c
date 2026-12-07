@@ -715,6 +715,80 @@ static void test_schema(MI_Application *app)
     session.ft->Close(&session, NULL, NULL);
 }
 
+/* Get-CimClass -Amended: the localized qualifiers (Values of DriveType) come only with the flag */
+static void check_drivetype_values(MI_Class *cls, BOOL amended)
+{
+    MI_QualifierSet qs;
+    MI_Type type = 0, qtype = 0;
+    MI_Uint32 flags = 0, index = 0, qflags = 0, qindex = 0;
+    MI_Boolean exists = MI_FALSE;
+    MI_Value value, qvalue;
+    MI_Result res;
+
+    memset(&qs, 0, sizeof(qs));
+    res = cls->ft->GetElement(cls, L"DriveType", &value, &exists, &type, NULL, &qs, &flags, &index);
+    ok(res == MI_RESULT_OK, "GetElement(DriveType) returned %d\n", res);
+    if (res) return;
+    ok(has_qualifier(&qs, L"read"), "DriveType has no read qualifier\n");
+    memset(&qvalue, 0, sizeof(qvalue));
+    res = qs.ft->GetQualifier(&qs, L"Values", &qtype, &qflags, &qvalue, &qindex);
+    if (!amended)
+    {
+        ok(res != MI_RESULT_OK, "Values present without the flag\n");
+        return;
+    }
+    ok(res == MI_RESULT_OK, "GetQualifier(Values) returned %d\n", res);
+    if (res) return;
+    ok(qtype == MI_STRINGA, "Values type %d\n", qtype);
+    ok(qflags & MI_FLAG_TRANSLATABLE, "Values flags %#x are not Translatable\n", qflags);
+    ok(qvalue.stringa.size == 7, "Values has %u strings\n", qvalue.stringa.size);
+    if (qtype == MI_STRINGA && qvalue.stringa.size == 7)
+    {
+        ok(!wcscmp(qvalue.stringa.data[0], L"Unknown"), "first value %ls\n", qvalue.stringa.data[0]);
+        ok(!wcscmp(qvalue.stringa.data[3], L"Local Disk"), "fourth value %ls\n", qvalue.stringa.data[3]);
+        ok(!wcscmp(qvalue.stringa.data[6], L"RAM Disk"), "last value %ls\n", qvalue.stringa.data[6]);
+    }
+}
+
+static void test_amended(MI_Application *app)
+{
+    MI_Session session = MI_SESSION_NULL;
+    MI_Operation op = MI_OPERATION_NULL;
+    MI_Instance *ext = NULL;
+    MI_Class *cls = NULL;
+    MI_Result res;
+    BOOL seen;
+    UINT count;
+
+    res = app->ft->NewSession(app, NULL, NULL, NULL, NULL, &ext, &session);
+    ok(res == MI_RESULT_OK, "NewSession returned %d\n", res);
+    if (res) return;
+
+    session.ft->GetClass(&session, 0, NULL, L"root/cimv2", L"Win32_LogicalDisk", NULL, &op);
+    res = pull_classes(&op, &count, L"Win32_LogicalDisk", &seen, NULL, &cls);
+    ok(res == MI_RESULT_OK && cls, "GetClass(Win32_LogicalDisk) result %d\n", res);
+    op.ft->Close(&op);
+    if (cls)
+    {
+        check_drivetype_values(cls, FALSE);
+        cls->ft->Delete(cls);
+    }
+
+    cls = NULL;
+    memset(&op, 0, sizeof(op));
+    session.ft->GetClass(&session, MI_OPERATIONFLAGS_LOCALIZED_QUALIFIERS, NULL, L"root/cimv2", L"Win32_LogicalDisk",
+                         NULL, &op);
+    res = pull_classes(&op, &count, L"Win32_LogicalDisk", &seen, NULL, &cls);
+    ok(res == MI_RESULT_OK && cls, "GetClass(Win32_LogicalDisk, localized) result %d\n", res);
+    op.ft->Close(&op);
+    if (cls)
+    {
+        check_drivetype_values(cls, TRUE);
+        cls->ft->Delete(cls);
+    }
+    session.ft->Close(&session, NULL, NULL);
+}
+
 /* a method of the instances does not run on "the first instance of the class"; a class a namespace does not
  * have is an invalid class */
 static void test_method_scope(MI_Application *app)
@@ -1594,6 +1668,7 @@ START_TEST(mi)
     test_filtered_enumeration(&app);
     test_associations(&app);
     test_schema(&app);
+    test_amended(&app);
     test_method_scope(&app);
     test_concurrent_enumeration(&app);
     test_callback_lifetime(&app);

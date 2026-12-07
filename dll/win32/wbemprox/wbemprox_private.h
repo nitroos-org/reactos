@@ -313,6 +313,10 @@ BOOL match_row( const struct table *, UINT, const struct expr *, enum fill_statu
 BOOL resize_table( struct table *, UINT, UINT ) DECLSPEC_HIDDEN;
 struct array *new_string_array( UINT, const WCHAR ** ) DECLSPEC_HIDDEN;
 UINT get_synth_qualifiers( const WCHAR *, const WCHAR *, BOOL, const WCHAR **, VARIANT *, UINT ) DECLSPEC_HIDDEN;
+UINT get_amended_qualifier_names( const WCHAR *, const WCHAR *, const WCHAR **, UINT ) DECLSPEC_HIDDEN;
+HRESULT get_amended_qualifier( const WCHAR *, const WCHAR *, const WCHAR *, VARIANT *, LONG * ) DECLSPEC_HIDDEN;
+void class_object_set_amended( IWbemClassObject * ) DECLSPEC_HIDDEN;
+void qualifier_set_set_amended( IWbemQualifierSet *, BOOL ) DECLSPEC_HIDDEN;
 BOOL get_param_info( const WCHAR *, const WCHAR *, int *, UINT * ) DECLSPEC_HIDDEN;
 HRESULT WbemQualifierSet_create_method( const WCHAR *, const WCHAR *, LPVOID * ) DECLSPEC_HIDDEN;
 #endif
