@@ -458,7 +458,8 @@ IntGdiCreateMaskFromRLE(
 #define MASK_LINE(_y) (bTopDown ? (_y) : (Height - 1 - (_y)))
     SURFOBJ* SurfObj;
     UINT i = 0;
-    BYTE Data, NumPixels, ToSkip;
+    BYTE Data, NumPixels;
+    UINT ToSkip; /* up to 256: an absolute run of 255 pixels is padded to 256 bytes */
 
     ASSERT((Compression == BI_RLE8) || (Compression == BI_RLE4));
 
@@ -537,7 +538,7 @@ IntGdiCreateMaskFromRLE(
 
         if ((i + ToSkip) > BitsSize)
             goto done;
-        ToSkip = (ToSkip + 1) & ~1;
+        ToSkip = (ToSkip + 1) & ~1u;
 
         if ((x + NumPixels) > Width)
             NumPixels = Width - x;

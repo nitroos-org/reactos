@@ -1296,19 +1296,26 @@ NtGdiGetRealizationInfo(
             return FALSE;
         }
      }
-     do
+     /* The shared cache entries are only updated for a font handle the caller can lock: a handle of nothing, of
+        another process or of another kind of object never matches (hf is NULL for the entries that are not used) */
+     pTextObj = hf ? TEXTOBJ_LockText(hf) : NULL;
+     if (pTextObj != NULL)
      {
-        if (GdiHandleTable->cfPublic[i].hf == hf)
+        do
         {
-           GdiHandleTable->cfPublic[i].iTechnology = ri.iTechnology;
-           GdiHandleTable->cfPublic[i].iUniq = ri.iUniq;
-           GdiHandleTable->cfPublic[i].dwUnknown = ri.dwUnknown;
-           GdiHandleTable->cfPublic[i].dwCFCount = GdiHandleTable->dwCFCount;
-           GdiHandleTable->cfPublic[i].fl |= CFONT_REALIZATION;
+           if (GdiHandleTable->cfPublic[i].hf == hf)
+           {
+              GdiHandleTable->cfPublic[i].iTechnology = ri.iTechnology;
+              GdiHandleTable->cfPublic[i].iUniq = ri.iUniq;
+              GdiHandleTable->cfPublic[i].dwUnknown = ri.dwUnknown;
+              GdiHandleTable->cfPublic[i].dwCFCount = GdiHandleTable->dwCFCount;
+              GdiHandleTable->cfPublic[i].fl |= CFONT_REALIZATION;
+           }
+           i++;
         }
-        i++;
+        while ( i < GDI_CFONT_MAX );
+        TEXTOBJ_UnlockText(pTextObj);
      }
-     while ( i < GDI_CFONT_MAX );
   }
   return Ret;
 }

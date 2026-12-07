@@ -29,6 +29,7 @@ KMT_TESTFUNC Test_ExInterlockedIpi;
 KMT_TESTFUNC Test_ExAllocatePool2;
 KMT_TESTFUNC Test_ExLookasideListEx;
 KMT_TESTFUNC Test_ExPoolCacheAligned;
+KMT_TESTFUNC Test_ExPoolCacheAlignedBench;
 KMT_TESTFUNC Test_ExPools;
 KMT_TESTFUNC Test_ExStubHit;
 KMT_TESTFUNC Test_ProbeCapture;
@@ -123,6 +124,7 @@ KMT_TESTFUNC Test_MmContiguousAlign;
 KMT_TESTFUNC Test_MmContiguousExhaust;
 KMT_TESTFUNC Test_MmContiguousStandby;
 KMT_TESTFUNC Test_MmFaultFileHeld;
+KMT_TESTFUNC Test_MmFreeListChurn;
 KMT_TESTFUNC Test_MmOomRetry;
 KMT_TESTFUNC Test_MmSection;
 KMT_TESTFUNC Test_MmSectionNonFile;
@@ -222,6 +224,7 @@ const KMT_TEST TestList[] =
     { "ExAllocatePool2",                    Test_ExAllocatePool2 },
     { "ExLookasideListEx",                  Test_ExLookasideListEx },
     { "ExPoolCacheAligned",                 Test_ExPoolCacheAligned },
+    { "-ExPoolCacheAlignedBench",           Test_ExPoolCacheAlignedBench },
     { "ExPools",                            Test_ExPools },
     { "ExStubHit",                          Test_ExStubHit },
     { "ProbeCapture",                       Test_ProbeCapture },
@@ -321,6 +324,7 @@ const KMT_TEST TestList[] =
     { "MmContiguousExhaust",                Test_MmContiguousExhaust },
     { "-MmContiguousStandby",               Test_MmContiguousStandby },
     { "MmFaultFileHeld",                    Test_MmFaultFileHeld },
+    { "MmFreeListChurn",                    Test_MmFreeListChurn },
     { "MmOomRetry",                         Test_MmOomRetry },
     { "MmSection",                          Test_MmSection },
     { "MmSectionNonFile",                   Test_MmSectionNonFile },

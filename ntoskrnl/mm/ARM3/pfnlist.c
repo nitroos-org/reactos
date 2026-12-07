@@ -714,7 +714,12 @@ MiRemoveZeroPage(IN ULONG Color)
     return PageIndex;
 }
 
-/* Set when boot is done with the free lists (the zero page thread starts): freed pages go to the head */
+/*
+ * Set when boot is done with the free lists (the zero page thread starts): freed pages go to the head.
+ * It is set once, under the PFN lock, and never cleared: nothing re-enters the boot ordering (there is no
+ * hibernate/resume and no memory hot-add path). Pages freed before it was set (the discarded INIT sections)
+ * stay at the tail of both lists, behind the pages pushed afterwards, which every consumer accepts.
+ */
 BOOLEAN MiFreeListLifo;
 
 VOID
@@ -727,6 +732,7 @@ MiInsertPageInFreeList(IN PFN_NUMBER PageFrameIndex)
     ULONG Color;
     PMMPFN Blink;
     PMMCOLOR_TABLES ColorTable;
+    BOOLEAN Lifo;
 
     /* Make sure the page index is valid */
     MI_ASSERT_PFN_LOCK_HELD();
@@ -755,6 +761,14 @@ MiInsertPageInFreeList(IN PFN_NUMBER PageFrameIndex)
         MiReleasePfnPageFileSlot(Pfn1);
     }
 
+    /*
+     * Read the flag once, here, after the slot release above (which may drop the PFN lock): the global and
+     * the colored list must be linked the same way, both at the head or both at the tail, or the zero page
+     * thread's check that both lists start with the same page bugchecks.
+     */
+    MI_ASSERT_PFN_LOCK_HELD();
+    Lifo = MiFreeListLifo;
+
     /* Get the free page list and increment its count */
     ListHead = &MmFreePageListHead;
     ASSERT_LIST_INVARIANT(ListHead);
@@ -766,7 +780,7 @@ MiInsertPageInFreeList(IN PFN_NUMBER PageFrameIndex)
      * virtual machine backed by the host), where the tail holds memory that was never touched since
      * boot. Boot itself appends, so that the first pages handed out keep the boot order.
      */
-    if (MiFreeListLifo)
+    if (Lifo)
     {
         PFN_NUMBER Flink = ListHead->Flink;
 
@@ -778,6 +792,7 @@ MiInsertPageInFreeList(IN PFN_NUMBER PageFrameIndex)
         else
             ListHead->Blink = PageFrameIndex;
         ASSERT_LIST_INVARIANT(ListHead);
+        ASSERT(MmFreePageListHead.Flink == PageFrameIndex);
         goto ListLinked;
     }
 
@@ -822,7 +837,7 @@ ListLinked:
 
     /* Get the first page on the color list */
     ColorTable = &MmFreePagesByColor[FreePageList][Color];
-    if (MiFreeListLifo)
+    if (Lifo)
     {
         /* At the head, as on the global list (the zero page thread expects the same first page on both) */
         PFN_NUMBER Flink = ColorTable->Flink;
@@ -835,6 +850,10 @@ ListLinked:
         else
             ColorTable->Blink = Pfn1;
         ColorTable->Count++;
+
+        /* The page is the first of both lists: what the zero page thread relies on */
+        ASSERT(ColorTable->Flink == PageFrameIndex);
+        ASSERT(MmFreePageListHead.Flink == PageFrameIndex);
         goto ColorLinked;
     }
     if (ColorTable->Flink == LIST_HEAD)

@@ -8640,12 +8640,12 @@ NtGdiExtTextOutW(
         }
     }
 
-    /* Finally call the internal routine */
+    /* Finally call the internal routine: without a rectangle there is none to pass (SafeRect was not set) */
     Result = GreExtTextOutW(hDC,
                             XStart,
                             YStart,
                             fuOptions,
-                            &SafeRect,
+                            UnsafeRect ? &SafeRect : NULL,
                             SafeString,
                             Count,
                             SafeDx,

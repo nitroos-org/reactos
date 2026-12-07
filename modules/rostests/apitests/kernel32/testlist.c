@@ -248,6 +248,7 @@ extern void func_MoveFileReparse(void);
 extern void func_ReparseFollow(void);
 extern void func_PrivMoveFileIdentityW(void);
 extern void func_ProcessAffinity(void);
+extern void func_ProcessorFeatures(void);
 extern void func_ProcessorNumber(void);
 extern void func_ProcessInformation(void);
 extern void func_AdvapiModules(void);
@@ -581,6 +582,7 @@ const struct test winetest_testlist[] =
     { "PssSnapshot",                 func_PssSnapshot },
     { "ProcThreadMitigation",        func_ProcThreadMitigation },
     { "ProcessAffinity",             func_ProcessAffinity },
+    { "ProcessorFeatures",           func_ProcessorFeatures },
     { "ProcessorNumber",             func_ProcessorNumber },
     { "ProcessInformation",         func_ProcessInformation },
     { "QueryCycleTime",              func_QueryCycleTime },

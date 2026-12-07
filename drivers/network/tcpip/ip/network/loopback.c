@@ -219,6 +219,10 @@ static VOID LoopInputPbuf(
 
   ExFreeToNPagedLookasideList(&LoopPbufItems, Item);
 
+  /* netif->input is tcpip_input. With LWIP_TCPIP_CORE_LOCKING_INPUT = 1 (lwipopts.h) it runs ip_input under the core
+     lock, and ip_input consumes p on every path and returns ERR_OK in this tree, so p is freed here only for an error
+     that left it unconsumed. The free relies on that: if the input mode or what ip_input returns is ever changed,
+     recheck this line, because a consumed p freed here is a double free */
   if (LoopClosing || !netif || netif->input(p, netif) != ERR_OK)
     pbuf_free(p);
 }
@@ -272,6 +276,11 @@ BOOLEAN LoopTransmitPbuf(
   PLOOP_ITEM Item;
   ULONG Ticket;
   ULONG Kind = LoopClassify(p);
+
+  /* The adapter is being removed: the queue is closed and the item pool goes away after lwIP has stopped (LoopFreeItemPool).
+     A sender that got past the LoopFastPath test still comes here; its datagram is dropped */
+  if (LoopClosing)
+    return TRUE;
 
   q = pbuf_clone(PBUF_RAW, PBUF_RAM, p);
   if (!q)
@@ -507,7 +516,7 @@ NDIS_STATUS LoopRegisterAdapter(
 
   /* Last: the fast path needs the interface's netif */
   LoopFastPath = TRUE;
-  DbgPrint("TCPIP: loopback fast path on\n");
+  TI_DbgPrint(MIN_TRACE, ("TCPIP: loopback fast path on\n"));
 
   TI_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 
@@ -537,13 +546,10 @@ NDIS_STATUS LoopUnregisterAdapter(
 
       IPUnregisterInterface(Loopback);
       ChewSerialRundown(&LoopQueue);
-      /* The worker has done everything that was queued, and completed the sends that waited for it */
+      /* The worker has done everything that was queued, and completed the sends that waited for it. The item pool
+         stays: lwIP still runs, and a sender that is already inside LoopTransmitPbuf may take an item from it
+         (LoopFreeItemPool deletes it once lwIP has stopped) */
       ASSERT(LoopWaiterCount == 0);
-      if (LoopPbufItemsReady)
-      {
-        ExDeleteNPagedLookasideList(&LoopPbufItems);
-        LoopPbufItemsReady = FALSE;
-      }
       IPDestroyInterface(Loopback);
       Loopback = NULL;
     }
@@ -551,4 +557,19 @@ NDIS_STATUS LoopUnregisterAdapter(
   TI_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 
   return NDIS_STATUS_SUCCESS;
+}
+
+
+VOID LoopFreeItemPool(VOID)
+/*
+ * FUNCTION: Deletes the pool of the fast-path items
+ * NOTES:
+ *   After LoopUnregisterAdapter and TCPShutdown: nothing sends through lwIP any more
+ */
+{
+  if (LoopPbufItemsReady)
+  {
+    ExDeleteNPagedLookasideList(&LoopPbufItems);
+    LoopPbufItemsReady = FALSE;
+  }
 }

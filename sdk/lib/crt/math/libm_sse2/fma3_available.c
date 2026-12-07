@@ -51,6 +51,18 @@ int __cdecl _set_FMA3_enable(int flag)
 
 int __fma3_lib_init(void);
 
+/* XGETBV with ECX = 0 (XCR0), as an instruction: the compiler intrinsic needs -mxsave */
+static unsigned long long fma3_read_xcr0(void)
+{
+#ifdef __GNUC__
+    unsigned int lo, hi;
+    __asm__ __volatile__(".byte 0x0f, 0x01, 0xd0" : "=a"(lo), "=d"(hi) : "c"(0));
+    return ((unsigned long long)hi << 32) | lo;
+#else
+    return _xgetbv(0);
+#endif
+}
+
 _CRTALLOC(".CRT$XIC") static _PIFV init_fma3 = __fma3_lib_init;
 
 int __fma3_lib_init(void)
@@ -59,7 +71,13 @@ int __fma3_lib_init(void)
 
     __fma3_is_available = 0;
     __cpuid(CPUID, 1);
-    if (CPUID[2] & (1 << 12)) {
+    /* FMA3 code is VEX encoded: besides the FMA bit the processor needs AVX, the operating system must have turned
+       on XSAVE (OSXSAVE) and the XMM and YMM state must be enabled in XCR0. A processor or virtual machine can
+       report FMA without that, and the FMA3 routines then fail with an invalid opcode fault. */
+    if ((CPUID[2] & (1 << 12)) &&   /* FMA */
+        (CPUID[2] & (1 << 27)) &&   /* OSXSAVE */
+        (CPUID[2] & (1 << 28)) &&   /* AVX */
+        ((fma3_read_xcr0() & 6) == 6)) {  /* XMM and YMM state */
         __fma3_is_available = 1;
     }
 

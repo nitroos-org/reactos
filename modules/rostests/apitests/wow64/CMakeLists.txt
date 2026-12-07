@@ -34,10 +34,10 @@ add_wow64_apitest(kernel32
     Wow64Console FindFirstStream ProcThreadMitigation RegisterWait QueueUserWorkItem ResolveDelayLoadedAPI InterlockedPushListSListEx
     ConsoleCsrRequests ConsoleVirtualTerminal ConsoleCP ConsoleBufferSwitch ConsoleCreateRace ConsoleOrphanChild ConsoleInheritForeign UnbufferedReadLimit ConsoleViewFollow
     ConsoleWriteLatency SetConsoleWindowInfo WerRegisterMemoryFile GetTempFileNameUnique MapViewOfFileBase ProtectViewRange ProtectViewShapes
-    CancelIoEx ReadDirectoryChanges GetTimeZoneInformationForYear PhysicallyInstalledMemory SystemFirmware)
+    CancelIoEx ReadDirectoryChanges GetTimeZoneInformationForYear PhysicallyInstalledMemory SystemFirmware ProcessorFeatures)
 # ConsoleCaret, ConsoleCtrlEventRace, ConsoleCtrlHandler and ConsoleDisplayMode also call user32/gdi32: kernel32_apitest only
 add_wow64_apitest(ntdll StackOverflowDispatch FaultContext NtRaiseHardErrorMode RtlCriticalSectionTimeout
-    Wow64Continue ThreadDebugRegisters Wow64ServiceArguments Wow64FloatState Wow64QuerySystemTime NtAccessCheckByType NtAccessCheckByTypeResultList Wow64SystemRangeStart Wow64HandleInformation Wow64QueryVirtualMemory NtQueryVirtualMemoryRegion Wow64PowerInformation Wow64QueryInformationProcess Wow64QueryInformationClasses Wow64FailedOpenHandle NtOpenKey NtOpenKeyEx NtQueryKey NtQueryValueKey NtRegistryServices NtOpenSubKeysRace
+    Wow64Continue ThreadDebugRegisters Wow64ServiceArguments Wow64FloatState FpuStateSwitch Wow64QuerySystemTime NtAccessCheckByType NtAccessCheckByTypeResultList Wow64SystemRangeStart Wow64HandleInformation Wow64QueryVirtualMemory NtQueryVirtualMemoryRegion Wow64PowerInformation Wow64QueryInformationProcess Wow64QueryInformationClasses Wow64FailedOpenHandle NtOpenKey NtOpenKeyEx NtQueryKey NtQueryValueKey NtRegistryServices NtOpenSubKeysRace
     RtlDetermineDosPathNameType RtlUnicodeStringToAnsiString StackOverflow StackOverflowThread StackDeepRecursion SystemCallStubs
     Wow64SystemProcessInformation NtSetInformationFile NtQueryInformationFile NtQueryVolumeInformationFile NtQueryDirectoryFile
     NtFlushBuffersFile NtFsControlFilePipe DefineDosDevice
@@ -69,10 +69,10 @@ if(ARCH STREQUAL "i386")
     set_module_type(wow64_gui_load win32cui)
     add_importlibs(wow64_gui_load msvcrt kernel32)
 
-    add_asm_files(wow64_continue_asm ../ntdll/i386/Wow64Continue.S ../ntdll/i386/StackOverflowDispatch.S ../ntdll/i386/FaultContext.S)
+    add_asm_files(wow64_continue_asm ../ntdll/i386/Wow64Continue.S ../ntdll/i386/StackOverflowDispatch.S ../ntdll/i386/FaultContext.S ../ntdll/i386/FpuStateSwitch.S)
     target_sources(ntdll_wow64_apitest PRIVATE ${wow64_continue_asm})
 elseif(ARCH STREQUAL "amd64")
-    add_asm_files(wow64_continue_asm ../ntdll/amd64/Wow64Continue.S ../ntdll/amd64/StackOverflowDispatch.S ../ntdll/amd64/FaultContext.S)
+    add_asm_files(wow64_continue_asm ../ntdll/amd64/Wow64Continue.S ../ntdll/amd64/StackOverflowDispatch.S ../ntdll/amd64/FaultContext.S ../ntdll/amd64/FpuStateSwitch.S)
     target_sources(ntdll_wow64_apitest PRIVATE ${wow64_continue_asm})
 endif()
 

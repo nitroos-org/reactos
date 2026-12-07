@@ -98,8 +98,13 @@ KiInitializeContextThread(IN PKTHREAD Thread,
         /* Tell the thread it will run in User Mode */
         Thread->PreviousMode = UserMode;
 
-        /* Set the Thread's NPX State */
-        Thread->NpxState = SharedUserData->XState.EnabledFeatures;
+        /* Set the Thread's NPX State: the features the context switch saves and restores. Without XSAVE the
+           configuration enables nothing, but the x87 and SSE state is still the thread's own: it is switched
+           with FXSAVE/FXRSTOR then (KiSaveXState, KiRestoreXState), from the 512-byte legacy area */
+        if (KeFeatureBits & KF_XSTATE)
+            Thread->NpxState = SharedUserData->XState.EnabledFeatures;
+        else
+            Thread->NpxState = XSTATE_MASK_LEGACY;
         Thread->Header.NpxIrql = PASSIVE_LEVEL;
 
         /* Make sure, we have control registers, disable debug registers */
