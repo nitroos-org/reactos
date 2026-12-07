@@ -1,5 +1,8 @@
 
+include_directories(${REACTOS_SOURCE_DIR}/drivers/storage/vcdrom)
+
 list(APPEND SOURCE
+    DriverAccess.c
     IsoMount.c
     testlist.c)
 
