@@ -1107,6 +1107,13 @@ LoopCreate(
     CountUp(Fobxs);
 
     RxContext->Create.ReturnedCreateInformation = (ULONG)Information;
+
+    /* LOOPRDR_OPT_SCRIBBLE_CREATE: a mini-redirector that writes to the IRP field RDBSS keeps its cookie in */
+    if (BooleanFlagOn(LoopOptions, LOOPRDR_OPT_SCRIBBLE_CREATE))
+    {
+        RxContext->CurrentIrp->IoStatus.Information = 0x5C5C5C5C;
+        CountUp(ScribbledCreates);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -1430,6 +1437,18 @@ LoopAsyncWorker(
     }
 
     RxContext->IoStatusBlock.Status = LoopDoReadWrite(RxContext);
+
+    /* LOOPRDR_OPT_BAD_RETRY: STATUS_RETRY for a request that was submitted asynchronously (synchronous ones are
+     * reissued by RDBSS by design and would loop here) */
+    if (NT_SUCCESS(RxContext->IoStatusBlock.Status) && BooleanFlagOn(LoopOptions, LOOPRDR_OPT_BAD_RETRY) &&
+        !BooleanFlagOn(RxContext->LowIoContext.Flags, LOWIO_CONTEXT_FLAG_SYNCCALL) &&
+        !BooleanFlagOn(RxContext->LowIoContext.ParamsFor.ReadWrite.Flags, LOWIO_READWRITEFLAG_PAGING_IO))
+    {
+        RxContext->IoStatusBlock.Status = STATUS_RETRY;
+        RxContext->IoStatusBlock.Information = 0;
+        CountUp(BadRetries);
+    }
+
     if (Item->Late)
     {
         CountUp(LateCompletions);
@@ -1465,6 +1484,24 @@ LoopAsyncWorker(
     ExFreePoolWithTag(Item, LOOP_TAG);
     CountUp(AsyncCompletions);
     CountDown(PendingAsync);
+
+    /* LOOPRDR_OPT_BAD_CONTEXT: a completion call for something that is not an RX_CONTEXT (zeroed memory: its node
+     * type is 0), which RDBSS must refuse before it touches anything else; the real completion follows */
+    if (BooleanFlagOn(LoopOptions, LOOPRDR_OPT_BAD_CONTEXT))
+    {
+        PVOID Fake = ExAllocatePoolWithTag(NonPagedPool, 4096, LOOP_TAG);
+
+        if (Fake != NULL)
+        {
+            RtlZeroMemory(Fake, 4096);
+            if (RxLowIoCompletion(Fake) == STATUS_INVALID_PARAMETER)
+            {
+                CountUp(BadContextRefused);
+            }
+            ExFreePoolWithTag(Fake, LOOP_TAG);
+        }
+    }
+
     RxLowIoCompletion(RxContext);
 }
 

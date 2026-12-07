@@ -552,6 +552,12 @@ static inline int kshim_dw(struct block_device *b, u64 off, void *buf, unsigned 
 {
 	return b->kshim_wt_fua ? ngos_dev_write_fua(b->osdev, off, buf, len) : ngos_dev_write(b->osdev, off, buf, len);
 }
+/* The errno of a failed ngos_dev_read: a read the stack could not take for want of memory is ENOMEM, not an I/O error */
+static inline int kshim_dev_read_err(int r)
+{
+	return r == NGOS_DEV_NOMEM ? -ENOMEM : -EIO;
+}
+
 /* Sector-granular read-modify-write for a write that does not start or end on a sector boundary. */
 static int kshim_dev_write_rmw(struct block_device *b, u64 off, const u8 *buf, size_t len)
 {
@@ -565,7 +571,8 @@ static int kshim_dev_write_rmw(struct block_device *b, u64 off, const u8 *buf, s
 		size_t in = off - base, n;
 		if (in || len < bs) {
 			n = min_t(size_t, bs - in, len);
-			err = ngos_dev_read(b->osdev, base, sec, bs) ? -EIO : 0;
+			err = ngos_dev_read(b->osdev, base, sec, bs);
+			err = err ? kshim_dev_read_err(err) : 0;
 			if (!err) {
 				kshim_jnl_patch(b, 0, base, sec, bs);
 				memcpy(sec + in, buf, n);
@@ -605,7 +612,8 @@ static int kshim_dev_read_bounce(struct block_device *b, u64 off, u8 *buf, size_
 		u64 base = off & ~(u64)(bs - 1);
 		size_t in = off - base, span = min_t(size_t, (in + len + bs - 1) & ~(size_t)(bs - 1), cap);
 		size_t n = min_t(size_t, span - in, len);
-		err = ngos_dev_read(b->osdev, base, sec, (unsigned int)span) ? -EIO : 0;
+		err = ngos_dev_read(b->osdev, base, sec, (unsigned int)span);
+		err = err ? kshim_dev_read_err(err) : 0;
 		if (!err)
 			memcpy(buf, sec + in, n);
 		off += n; buf += n; len -= n;
@@ -692,8 +700,10 @@ static int kshim_dev_rw_do(struct block_device *b, int write, u64 off, void *buf
 		int err = kshim_dev_read_bounce(b, off, buf, len);
 		if (err)
 			return err;
-	} else if (ngos_dev_read(b->osdev, off, buf, (unsigned int)len)) {
-		return -EIO;
+	} else {
+		int r = ngos_dev_read(b->osdev, off, buf, (unsigned int)len);
+		if (r)
+			return kshim_dev_read_err(r);
 	}
 	kshim_jnl_patch(b, 0, off, buf, len);
 	return 0;

@@ -879,7 +879,7 @@ LsapCreateDbObject(IN PLSA_DB_OBJECT ParentObject,
     NewObject->Trusted = Trusted;
 
     if (ParentObject != NULL)
-        ParentObject->RefCount++;
+        InterlockedIncrement((PLONG)&ParentObject->RefCount);
 
     *DbObject = NewObject;
 
@@ -992,7 +992,7 @@ LsapOpenDbObject(IN PLSA_DB_OBJECT ParentObject,
     NewObject->Trusted = Trusted;
 
     if (ParentObject != NULL)
-        ParentObject->RefCount++;
+        InterlockedIncrement((PLONG)&ParentObject->RefCount);
 
     *DbObject = NewObject;
 
@@ -1051,9 +1051,9 @@ LsapCloseDbObject(PLSA_DB_OBJECT DbObject)
     PLSA_DB_OBJECT ParentObject = NULL;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    DbObject->RefCount--;
-
-    if (DbObject->RefCount > 0)
+    /* Two handles of one client can close their objects at the same time and both drop a reference of the policy
+       object: the count changes atomically, and the caller that takes it to zero is the one that frees the object */
+    if (InterlockedDecrement((PLONG)&DbObject->RefCount) > 0)
         return STATUS_SUCCESS;
 
     if (DbObject->KeyHandle != NULL)
@@ -1112,7 +1112,14 @@ LsapDeleteDbObjectKey(IN PLSA_DB_OBJECT DbObject)
         if (Status == STATUS_NO_MORE_ENTRIES)
             Status = STATUS_SUCCESS;
 
-        LsapRegDeleteKey(DbObject->KeyHandle);
+        /* A key that could not be emptied or deleted stays, and so does the object that holds it open: the caller
+           still owns the object and decides what to do (its handle stays valid) */
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Status = LsapRegDeleteKey(DbObject->KeyHandle);
+        if (!NT_SUCCESS(Status))
+            return Status;
 
         NtClose(DbObject->KeyHandle);
         DbObject->KeyHandle = NULL;
@@ -1137,7 +1144,10 @@ LsapDeleteDbObjectKeepHandle(IN PLSA_DB_OBJECT DbObject)
     if (DbObject->RefCount != 1)
         return STATUS_INVALID_PARAMETER;
 
+    /* The key could not be deleted: the object is still a live object of the database, with a valid handle */
     Status = LsapDeleteDbObjectKey(DbObject);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     DbObject->Signature = LSAP_DB_DELETED_SIGNATURE;
 
@@ -1189,12 +1199,18 @@ LsapDeleteDbObject(IN PLSA_DB_OBJECT DbObject)
     PLSA_DB_OBJECT ParentObject = NULL;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    DbObject->RefCount--;
-
-    if (DbObject->RefCount > 0)
+    /* Objects that are still open below this one keep it (and its key): the caller's reference goes, nothing else */
+    if (DbObject->RefCount > 1)
+    {
+        InterlockedDecrement((PLONG)&DbObject->RefCount);
         return STATUS_SUCCESS;
+    }
 
+    /* The key could not be deleted: the object is NOT freed, the caller still owns it and closes it as usual (it
+       was freed here, and the caller closed it again or left its handle with the RPC runtime) */
     Status = LsapDeleteDbObjectKey(DbObject);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     if (DbObject->ParentObject != NULL)
         ParentObject = DbObject->ParentObject;

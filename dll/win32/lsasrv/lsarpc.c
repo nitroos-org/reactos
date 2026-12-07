@@ -3689,8 +3689,10 @@ LsarRemoveAccountRights(
     if (AllRights != FALSE)
     {
         /* All rights: the list is not looked at and the account goes */
+        /* A failed delete leaves the object to the caller: it is closed at done */
         Status = LsapDeleteDbObject(AccountObject);
-        AccountObject = NULL;
+        if (NT_SUCCESS(Status))
+            AccountObject = NULL;
         goto done;
     }
 
@@ -3824,7 +3826,8 @@ LsarRemoveAccountRights(
         if (Changed && LsarpAccountHasNoRights(AccountObject))
         {
             Status = LsapDeleteDbObject(AccountObject);
-            AccountObject = NULL;
+            if (NT_SUCCESS(Status))
+                AccountObject = NULL;
         }
     }
 

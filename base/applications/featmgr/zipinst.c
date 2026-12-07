@@ -175,6 +175,18 @@ out:
     return ok;
 }
 
+/* The same two operations for the engine (a catalog [Path] section): add a folder to the machine PATH unless an entry
+ * names it, and take out exactly the text that was appended. */
+BOOL FmMachinePathAdd(LPCWSTR entry, DWORD *added, LPWSTR text, DWORD cchText)
+{
+    return PathAdd(entry, added, text, cchText);
+}
+
+BOOL FmMachinePathRemove(LPCWSTR text)
+{
+    return PathRemove(text);
+}
+
 static void NotifyEnvironment(void)
 {
     DWORD_PTR res;

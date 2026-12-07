@@ -362,6 +362,8 @@ LPCWSTR FmNativeSilentSwitches(int type);
 int    FmNativeUninstallMain(int argc, WCHAR **argv);  /* featmgr /nat-uninstall <regname|-> <name> <tag> */
 int    FmNativeInstallMain(int argc, WCHAR **argv);    /* featmgr /nat-install <id> <file>  (natgen.c, featmgr.exe only) */
 int    FmZipMain(int argc, WCHAR **argv);              /* featmgr /zip-install <id> <zip> | /zip-uninstall <id>  (zipinst.c, featmgr.exe only) */
+BOOL   FmMachinePathAdd(LPCWSTR entry, DWORD *added, LPWSTR text, DWORD cchText);   /* machine PATH: add a folder (zipinst.c) */
+BOOL   FmMachinePathRemove(LPCWSTR text);              /* ...and take out the exact text that was added */
 BOOL   FmCompFilePath(LPWSTR out, DWORD cch);          /* the component list (components.ini) */
 /* The RAPPS online catalog, fetched by featmgr itself: the same address rapps used (rappmgr2.cab), certificate-pinned, the
  * entries (*.txt) extracted into %SystemRoot%\Featmgr\RappsDb\appdb. */

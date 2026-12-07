@@ -522,6 +522,16 @@ int ntfs_sync_mft_mirror(struct ntfs_volume *vol, const u64 mft_no,
 	} else {
 		ntfs_error(vol->sb, "I/O error while writing mft mirror record 0x%llx!", mft_no);
 err_out:
+		if (err == -ENOMEM) {
+			/*
+			 * A shortage of memory is not damage: the mirror copy is stale until the record is written again, which
+			 * the callers do (write_mft_record_nolock redirties it) and which the next consistency point repeats.
+			 */
+			ntfs_error(vol->sb,
+				"Not enough memory to synchronize $MFTMirr (error code %i).  The record is written again later.",
+				err);
+			return err;
+		}
 		ntfs_error(vol->sb,
 			"Failed to synchronize $MFTMirr (error code %i).  Volume will be left marked dirty on umount.  Run chkdsk on the partition after umounting to correct this.",
 			err);
@@ -632,10 +642,14 @@ int write_mft_record_nolock(struct ntfs_inode *ni, struct mft_record *m, int syn
 	}
 	kunmap_local(kaddr);
 	if (unlikely(err)) {
-		/* I/O error during writing.  This is really bad! */
-		ntfs_error(vol->sb,
-			"I/O error while writing mft record 0x%llx!  Marking base inode as bad.  You should unmount the volume and run chkdsk.",
-			ni->mft_no);
+		/*
+		 * I/O error during writing.  This is really bad!  Not for a shortage of memory: that is retried below, and a
+		 * report that asks for chkdsk would be read by the core as damage (ngc_core_error marks the volume).
+		 */
+		if (err != -ENOMEM)
+			ntfs_error(vol->sb,
+				"I/O error while writing mft record 0x%llx!  Marking base inode as bad.  You should unmount the volume and run chkdsk.",
+				ni->mft_no);
 		goto err_out;
 	}
 done:

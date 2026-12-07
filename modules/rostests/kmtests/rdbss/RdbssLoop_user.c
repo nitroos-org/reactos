@@ -3465,6 +3465,135 @@ START_TEST(RdbssBadCount)
     LoopTearDown(&Before);
 }
 
+/* Waits for an overlapped request and returns its result (Done: the byte count, the error in *Err) */
+static
+BOOL
+FinishOverlapped(
+    _In_ HANDLE H,
+    _In_ OVERLAPPED *Ov,
+    _In_ BOOL Ret,
+    _Out_ PDWORD Done,
+    _Out_ PDWORD Err)
+{
+    *Done = 0xDEAD;
+    *Err = GetLastError();
+    if (!Ret && *Err == ERROR_IO_PENDING)
+    {
+        ok(WaitForSingleObject(Ov->hEvent, 30000) == WAIT_OBJECT_0, "async request never completed\n");
+        Ret = GetOverlappedResult(H, Ov, Done, FALSE);
+        *Err = GetLastError();
+    }
+    return Ret;
+}
+
+/*
+ * Answers of a mini-redirector that RDBSS used to stop the system on and now refuses or survives: STATUS_RETRY for a
+ * request that cannot be reissued (the request fails, an unexpected network error), a create whose handler wrote to
+ * the field RDBSS keeps its cookie in (the create works), and a completion call for something that is not an
+ * RX_CONTEXT (refused; the real completion follows and the request finishes)
+ */
+START_TEST(RdbssBadAnswer)
+{
+    POOL_SUM Before;
+    WCHAR U[MAX_PATH];
+    HANDLE H, Ho;
+    PUCHAR Data;
+    DWORD Done, Err;
+    LOOPRDR_COUNTERS C;
+    OVERLAPPED Ov;
+    BOOL Ret;
+    ULONG i;
+
+    if (!LoopSetUp(&Before))
+        return;
+
+    Data = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READWRITE);
+    if (Data == NULL)
+        return;
+    Fill(Data, 4096, 11);
+
+    /* 1. a handler that scribbles on IoStatus.Information of the create */
+    LoopOptions(0, LOOPRDR_OPT_SCRIBBLE_CREATE);
+    for (i = 0; i < 4; ++i)
+    {
+        H = CreateFileW(P(U, TRUE, L"badanswer.bin"), GENERIC_READ | GENERIC_WRITE, 0, NULL, i ? OPEN_EXISTING : CREATE_ALWAYS,
+                        FILE_FLAG_NO_BUFFERING, NULL);
+        ok(H != INVALID_HANDLE_VALUE, "create %lu with a scribbling handler: %lu\n", i, GetLastError());
+        if (H != INVALID_HANDLE_VALUE)
+        {
+            Done = 0;
+            ok(WriteFile(H, Data, 4096, &Done, NULL) && Done == 4096, "write after the scribbled create: %lu, %lu bytes\n",
+               GetLastError(), Done);
+            CloseHandle(H);
+        }
+    }
+    LoopOptions(0, 0);
+
+    /* 2. a bad pointer in front of every asynchronous completion; the requests still finish */
+    LoopOptions(0, LOOPRDR_OPT_BAD_CONTEXT | LOOPRDR_OPT_LATE | LOOPRDR_OPT_ASYNC_LOWIO);
+    Ho = CreateFileW(P(U, TRUE, L"badanswer.bin"), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                     FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, NULL);
+    ok(Ho != INVALID_HANDLE_VALUE, "open overlapped: %lu\n", GetLastError());
+    if (Ho != INVALID_HANDLE_VALUE)
+    {
+        RtlZeroMemory(&Ov, sizeof(Ov));
+        Ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+        for (i = 0; i < 8; ++i)
+        {
+            ResetEvent(Ov.hEvent);
+            Ov.Offset = Ov.OffsetHigh = 0;
+            Ret = FinishOverlapped(Ho, &Ov, ReadFile(Ho, Data, 4096, NULL, &Ov), &Done, &Err);
+            ok(Ret && Done == 4096, "async read %lu after a refused bad completion: %d, error %lu, %lu bytes\n", i, Ret, Err, Done);
+        }
+        CloseHandle(Ov.hEvent);
+        CloseHandle(Ho);
+    }
+    LoopOptions(0, 0);
+
+    /* 3. STATUS_RETRY for asynchronous requests: they fail, the handle goes on working */
+    LoopOptions(0, LOOPRDR_OPT_BAD_RETRY | LOOPRDR_OPT_LATE | LOOPRDR_OPT_ASYNC_LOWIO);
+    Ho = CreateFileW(P(U, TRUE, L"badanswer.bin"), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                     FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, NULL);
+    ok(Ho != INVALID_HANDLE_VALUE, "open overlapped: %lu\n", GetLastError());
+    if (Ho != INVALID_HANDLE_VALUE)
+    {
+        RtlZeroMemory(&Ov, sizeof(Ov));
+        Ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+
+        ResetEvent(Ov.hEvent);
+        Ret = FinishOverlapped(Ho, &Ov, ReadFile(Ho, Data, 4096, NULL, &Ov), &Done, &Err);
+        ok(!Ret, "an async read answered STATUS_RETRY succeeded (%lu bytes)\n", Done);
+        ok(Err == ERROR_UNEXP_NET_ERR, "async read error %lu, expected %d\n", Err, ERROR_UNEXP_NET_ERR);
+
+        ResetEvent(Ov.hEvent);
+        Ov.Offset = Ov.OffsetHigh = 0;
+        Ret = FinishOverlapped(Ho, &Ov, WriteFile(Ho, Data, 4096, NULL, &Ov), &Done, &Err);
+        ok(!Ret, "an async write answered STATUS_RETRY succeeded (%lu bytes)\n", Done);
+        ok(Err == ERROR_UNEXP_NET_ERR, "async write error %lu, expected %d\n", Err, ERROR_UNEXP_NET_ERR);
+
+        LoopOptions(0, LOOPRDR_OPT_LATE | LOOPRDR_OPT_ASYNC_LOWIO);
+        ResetEvent(Ov.hEvent);
+        Ov.Offset = Ov.OffsetHigh = 0;
+        Ret = FinishOverlapped(Ho, &Ov, ReadFile(Ho, Data, 4096, NULL, &Ov), &Done, &Err);
+        ok(Ret && Done == 4096, "async read after the refused STATUS_RETRY: %d, error %lu, %lu bytes\n", Ret, Err, Done);
+
+        CloseHandle(Ov.hEvent);
+        CloseHandle(Ho);
+    }
+
+    LoopOptions(FCB_ALL_CACHE, 0);
+    LoopCounters(&C);
+    trace("scribbled creates %ld, bad completion pointers refused %ld, STATUS_RETRY answers %ld\n",
+          C.ScribbledCreates, C.BadContextRefused, C.BadRetries);
+    ok(C.ScribbledCreates >= 4, "only %ld creates scribbled\n", C.ScribbledCreates);
+    ok(C.BadContextRefused >= 8, "only %ld bad completion pointers were refused\n", C.BadContextRefused);
+    ok(C.BadRetries >= 2, "only %ld STATUS_RETRY answers\n", C.BadRetries);
+    DeleteFileW(P(U, TRUE, L"badanswer.bin"));
+    VirtualFree(Data, 0, MEM_RELEASE);
+
+    LoopTearDown(&Before);
+}
+
 /* Runs "cmd /c copy /y From To" and returns its exit code */
 static
 DWORD

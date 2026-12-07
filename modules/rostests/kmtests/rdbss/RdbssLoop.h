@@ -78,6 +78,12 @@ typedef struct _LOOPRDR_OPTIONS
 #define LOOPRDR_OPT_SLOW_FLUSH      0x200 /* MRxFlush waits 500 ms (RDBSS holds the FCB exclusive) */
 #define LOOPRDR_OPT_BAD_COUNT       0x400 /* a successful read or write (not paging I/O) reports one byte more than
                                             was asked for, as a faulty or hostile server could */
+#define LOOPRDR_OPT_BAD_RETRY       0x800 /* a successful asynchronous read or write (not paging I/O) is answered
+                                            STATUS_RETRY, which RDBSS cannot honour at that point */
+#define LOOPRDR_OPT_SCRIBBLE_CREATE 0x1000 /* MRxCreate overwrites IoStatus.Information of the create IRP, which
+                                            RDBSS reserves for itself */
+#define LOOPRDR_OPT_BAD_CONTEXT     0x2000 /* with LATE or ASYNC_LOWIO: before the real completion, call
+                                            RxLowIoCompletion with a pointer that is not an RX_CONTEXT */
 
 /* IOCTL_LOOPRDR_GET_COUNTERS output: live objects as seen by the
  * mini-redirector (created minus finalized) and operation counts */
@@ -127,6 +133,9 @@ typedef struct _LOOPRDR_COUNTERS
     LONG LocksPendingTimedOut;
     LONG LocksPendingNow;   /* waiting in the mini-redirector right now */
     LONG BadCounts;         /* reads and writes answered with a count above the request */
+    LONG BadRetries;        /* asynchronous reads and writes answered STATUS_RETRY */
+    LONG ScribbledCreates;  /* creates that overwrote IoStatus.Information */
+    LONG BadContextRefused; /* RxLowIoCompletion calls with a bad pointer that RDBSS refused */
 } LOOPRDR_COUNTERS, *PLOOPRDR_COUNTERS;
 
 #endif /* _RDBSSLOOP_H_ */

@@ -14,6 +14,7 @@
 #include <ntsecapi.h>
 #include <ndk/extypes.h>
 #include <ndk/exfuncs.h>
+#include <ndk/cmfuncs.h>
 
 #ifndef SECRET_ALL_ACCESS
 #define SECRET_SET_VALUE    0x00000001
@@ -376,9 +377,169 @@ static VOID TestDeleteCycles(VOID)
     ok(After < Before + 20, "lsass.exe has %lu handles after 200 create/close/open/delete cycles, had %lu\n", After, Before);
 }
 
+/*
+ * The registry key of a secret that cannot be deleted: a key below one of its attribute keys makes the delete of the
+ * attribute key fail with STATUS_CANNOT_DELETE (the real condition, nothing is simulated). The secret's key then stays,
+ * its handle stays valid and closes once (before the fix the object was freed while the handle still pointed to it),
+ * and when the cause is gone the delete works. The same through
+ * LsaStorePrivateData with no data, which deletes the secret as well.
+ */
+#define BLOCKER_PATH L"SECURITY\\Policy\\Secrets\\" NAME_A L"\\CurrentValue"
+
+/* HKLM\SECURITY is open to SYSTEM only: an administrator reaches it as a backup operator (both privileges, and the
+   backup/restore open option), which is the documented way and what Windows allows */
+static LONG OpenSecurityKey(DWORD Access, PHKEY Key)
+{
+    HANDLE Token;
+    struct
+    {
+        DWORD PrivilegeCount;
+        LUID_AND_ATTRIBUTES Privileges[2];
+    } Request;
+
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &Token))
+    {
+        Request.PrivilegeCount = 2;
+        Request.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        Request.Privileges[1].Attributes = SE_PRIVILEGE_ENABLED;
+        if (LookupPrivilegeValueW(NULL, L"SeBackupPrivilege", &Request.Privileges[0].Luid) &&
+            LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &Request.Privileges[1].Luid))
+        {
+            AdjustTokenPrivileges(Token, FALSE, (PTOKEN_PRIVILEGES)&Request, 0, NULL, NULL);
+            trace("backup/restore privileges: adjust error %lu\n", GetLastError());
+        }
+        CloseHandle(Token);
+    }
+    return RegCreateKeyExW(HKEY_LOCAL_MACHINE, BLOCKER_PATH, 0, NULL, REG_OPTION_BACKUP_RESTORE, Access, NULL, Key, NULL);
+}
+
+static BOOL AddBlocker(VOID)
+{
+    HKEY Attribute, Blocker;
+    LONG Error;
+
+    Error = OpenSecurityKey(KEY_CREATE_SUB_KEY, &Attribute);
+    if (Error != ERROR_SUCCESS)
+    {
+        skip("the key of the secret cannot be opened (%ld): this account cannot make its delete fail\n", Error);
+        return FALSE;
+    }
+    Error = RegCreateKeyExW(Attribute, L"Blocker", 0, NULL, REG_OPTION_BACKUP_RESTORE, KEY_ALL_ACCESS, NULL, &Blocker, NULL);
+    ok(Error == ERROR_SUCCESS, "cannot create the blocking key: %ld\n", Error);
+    if (Error == ERROR_SUCCESS)
+        RegCloseKey(Blocker);
+    RegCloseKey(Attribute);
+    return Error == ERROR_SUCCESS;
+}
+
+static VOID RemoveBlocker(VOID)
+{
+    HKEY Attribute, Blocker;
+
+    if (OpenSecurityKey(KEY_CREATE_SUB_KEY, &Attribute) == ERROR_SUCCESS)
+    {
+        /* opened again with the backup/restore option and deleted through its handle: RegDeleteKey would open it
+           without the option and be refused */
+        if (RegCreateKeyExW(Attribute, L"Blocker", 0, NULL, REG_OPTION_BACKUP_RESTORE, DELETE, NULL, &Blocker,
+                            NULL) == ERROR_SUCCESS)
+        {
+            NtDeleteKey(Blocker);
+            RegCloseKey(Blocker);
+        }
+        RegCloseKey(Attribute);
+    }
+}
+
+static VOID TestDeleteFails(VOID)
+{
+    static const WCHAR Value[] = L"value-that-must-survive";
+    LSA_HANDLE Policy, Secret, Again = NULL;
+    LSA_UNICODE_STRING Key;
+    PLSA_UNICODE_STRING Stored = NULL;
+    BOOL Match;
+    UINT i;
+    NTSTATUS Status;
+
+    Policy = OpenPolicy();
+    if (!Policy)
+        return;
+
+    /* normal path first: create, delete through the handle, gone */
+    Secret = CreateSecret(Policy, NAME_A, Value);
+    if (!Secret)
+    {
+        LsaClose(Policy);
+        return;
+    }
+
+    if (!AddBlocker())
+    {
+        LsaDelete(Secret);
+        LsaClose(Policy);
+        return;
+    }
+
+    for (i = 0; i < 3; i++)
+    {
+        Status = LsaDelete(Secret);
+        ok(Status == STATUS_CANNOT_DELETE, "LsaDelete with a blocked key returned 0x%08lx\n", Status);
+        /* the key delete is not atomic (other attributes of the secret may be gone already), so the value need not
+           read back: the handle must still be an object that answers */
+        Status = ReadsAs(Secret, Value, &Match);
+        ok(Status != STATUS_INVALID_HANDLE, "the handle of the secret is not valid after the failed delete: 0x%08lx\n", Status);
+    }
+
+    /* the other way to delete a secret: no data in LsaStorePrivateData */
+    InitString(&Key, NAME_A);
+    Status = LsaStorePrivateData(Policy, &Key, NULL);
+    ok(Status == STATUS_CANNOT_DELETE, "LsaStorePrivateData(NULL) with a blocked key returned 0x%08lx\n", Status);
+    for (i = 0; i < 3; i++)
+    {
+        Stored = NULL;
+        Status = LsaRetrievePrivateData(Policy, &Key, &Stored);
+        ok(Status != STATUS_INVALID_HANDLE, "LsaRetrievePrivateData after the failed LsaStorePrivateData: 0x%08lx\n", Status);
+        if (Stored)
+            LsaFreeMemory(Stored);
+    }
+    Status = ReadsAs(Secret, Value, &Match);
+    ok(Status != STATUS_INVALID_HANDLE, "the handle of the secret is not valid after the failed LsaStorePrivateData: 0x%08lx\n",
+       Status);
+
+    /* the handle of the secret whose delete failed closes, and a second open handle of the same secret stays usable */
+    Status = LsaOpenSecret(Policy, &Key, SECRET_ALL_ACCESS, &Again);
+    ok(Status == STATUS_SUCCESS, "LsaOpenSecret 0x%08lx\n", Status);
+    Status = LsaClose(Secret);
+    ok(Status == STATUS_SUCCESS, "LsaClose of the secret whose delete failed: 0x%08lx\n", Status);
+    if (Again)
+    {
+        Status = ReadsAs(Again, Value, &Match);
+        ok(Status != STATUS_INVALID_HANDLE, "the second handle is not valid: 0x%08lx\n", Status);
+    }
+
+    /* the cause is gone: the delete works, through the handle and through LsaStorePrivateData */
+    RemoveBlocker();
+    if (Again)
+    {
+        Status = LsaDelete(Again);
+        ok(Status == STATUS_SUCCESS, "LsaDelete after the blocker was removed: 0x%08lx\n", Status);
+    }
+    ExpectGone(NAME_A);
+
+    Secret = CreateSecret(Policy, NAME_A, Value);
+    if (Secret)
+    {
+        LsaClose(Secret);
+        Status = LsaStorePrivateData(Policy, &Key, NULL);
+        ok(Status == STATUS_SUCCESS, "LsaStorePrivateData(NULL) of an unblocked secret returned 0x%08lx\n", Status);
+        ExpectGone(NAME_A);
+    }
+    LsaClose(Policy);
+}
+
 START_TEST(LsaDeleteHandle)
 {
     TestDeletedHandle();
     TestKinds();
     TestDeleteCycles();
+    TestDeleteFails();
 }
