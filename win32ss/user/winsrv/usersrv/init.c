@@ -119,6 +119,31 @@ CreateSystemThreads(PVOID pParam)
     return 0;
 }
 
+/*
+ * Waits for the power request event of win32k and has win32k deploy the
+ * power callouts (for instance the broadcast of WM_TIMECHANGE after the system
+ * time was set) that a system or non-GUI thread queued for us.
+ */
+static
+ULONG
+NTAPI
+PowerRequestThread(PVOID pParam)
+{
+    UNREFERENCED_PARAMETER(pParam);
+
+    for (;;)
+    {
+        NTSTATUS Status = NtWaitForSingleObject(ghPowerRequestEvent, FALSE, NULL);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        NtUserCallNoParam(NOPARAM_ROUTINE_USERPWRCALLOUTWORKER);
+    }
+
+    RtlExitUserThread(0);
+    return 0;
+}
+
 /* API_NUMBER: UserpCreateSystemThreads */
 CSR_API(SrvCreateSystemThreads)
 {
@@ -245,6 +270,7 @@ UserClientConnect(IN PCSR_PROCESS CsrProcess,
 CSR_SERVER_DLL_INIT(UserServerDllInitialization)
 {
     NTSTATUS Status;
+    HANDLE hPowerThread;
 
     /* Initialize the memory */
     UserServerHeap = RtlGetProcessHeap();
@@ -304,6 +330,22 @@ CSR_SERVER_DLL_INIT(UserServerDllInitialization)
         DPRINT1("NtUserInitialize failed with Status 0x%08x\n", Status);
         return Status;
     }
+
+    /* Start the thread that serves the power callouts of win32k */
+    Status = RtlCreateUserThread(NtCurrentProcess(),
+                                 NULL,
+                                 FALSE,
+                                 0,
+                                 0,
+                                 0,
+                                 PowerRequestThread,
+                                 NULL,
+                                 &hPowerThread,
+                                 NULL);
+    if (NT_SUCCESS(Status))
+        NtClose(hPowerThread);
+    else
+        DPRINT1("Power request thread creation failed with Status 0x%08x\n", Status);
 
     /* All done */
     return STATUS_SUCCESS;

@@ -126,6 +126,7 @@ extern void func_WmDdeml(void);
 extern void func_WmDde(void);
 extern void func_WmMenuDragIme(void);
 extern void func_WmPointerMessages(void);
+extern void func_WmTimeChange(void);
 extern void func_InitializeLpkHooks(void);
 extern void func_InputDesktopDeleted(void);
 extern void func_InputDesktopRouting(void);
@@ -385,6 +386,7 @@ const struct test winetest_testlist[] =
     { "WmDde", func_WmDde },
     { "WmMenuDragIme", func_WmMenuDragIme },
     { "WmPointerMessages", func_WmPointerMessages },
+    { "WmTimeChange", func_WmTimeChange },
     { "InitializeLpkHooks", func_InitializeLpkHooks },
     { "InputDesktopDeleted", func_InputDesktopDeleted },
     { "InputDesktopRouting", func_InputDesktopRouting },

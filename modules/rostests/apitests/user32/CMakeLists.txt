@@ -97,6 +97,7 @@ list(APPEND SOURCE
     WmDde.c
     WmMenuDragIme.c
     WmPointerMessages.c
+    WmTimeChange.c
     InitializeLpkHooks.c
     InputDesktopDeleted.c
     InputDesktopRouting.c
