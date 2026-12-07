@@ -45,6 +45,7 @@ list(APPEND SOURCE
     NotifyIpv6.c
     NotifyRouteChange2.c
     PortProxy.c
+    ProtocolStatistics.c
     IpReleaseAddress.c
     LeaseRenew.c
     NotifyStableUnicastIpAddressTable.c
