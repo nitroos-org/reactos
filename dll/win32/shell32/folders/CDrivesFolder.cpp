@@ -442,6 +442,17 @@ HRESULT CALLBACK DrivesContextMenuCallback(IShellFolder *psf,
             }
         }
 
+        if (nStringID == IDS_CANTLOCKVOLUME && wParam == CMDID_EJECT && nDriveType == DRIVE_CDROM)
+        {
+            /* A disc that cannot be locked has files or folders open: say so in words a user can act on */
+            WCHAR szInUse[256];
+            if (LoadStringW(shell32_hInstance, IDS_CANTEJECTINUSE, szInUse, _countof(szInUse)))
+            {
+                MessageBoxW(hwnd, szInUse, NULL, MB_ICONERROR);
+                nStringID = 0;
+            }
+        }
+
         if (nStringID != 0)
         {
             /* show error message */
