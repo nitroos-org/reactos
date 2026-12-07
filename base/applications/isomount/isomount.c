@@ -104,6 +104,7 @@ DoUnmount(PCWSTR Path)
     if (Error != ERROR_SUCCESS)
     {
         ShowError(Path, Error == ERROR_BUSY ? L"The drive is in use. Close the files on it and try again." :
+                  Error == ERROR_ACCESS_DENIED ? L"This disc image was mounted by another user. Only that user, or an administrator, can eject it." :
                   L"The disc image could not be ejected.", Error);
         return 1;
     }

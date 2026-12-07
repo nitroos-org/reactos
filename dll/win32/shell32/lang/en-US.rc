@@ -974,6 +974,7 @@ BEGIN
     IDS_CANTSHOWPROPERTIES "Unable to show properties (Error Code: %lu)."
     IDS_CANTDISCONNECT "Unable to disconnect (Error Code: %lu)."
     IDS_CANTEJECTINUSE "The disc cannot be ejected because it is in use.\n\nClose the programs and windows that are using the disc, and then try again."
+    IDS_CANTEJECTOTHERUSER "This disc was mounted by another user.\n\nOnly that user, or an administrator, can eject it."
     IDS_NONE "(None)"
 
     IDS_EXPAND "Exp&and"

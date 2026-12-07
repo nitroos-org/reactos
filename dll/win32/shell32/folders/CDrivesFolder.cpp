@@ -442,13 +442,20 @@ HRESULT CALLBACK DrivesContextMenuCallback(IShellFolder *psf,
             }
         }
 
-        if (nStringID == IDS_CANTLOCKVOLUME && wParam == CMDID_EJECT && nDriveType == DRIVE_CDROM)
+        if (wParam == CMDID_EJECT && nDriveType == DRIVE_CDROM &&
+            (nStringID == IDS_CANTLOCKVOLUME ||
+             (nStringID == IDS_CANTEJECTMEDIA && dwError == ERROR_ACCESS_DENIED)))
         {
-            /* A disc that cannot be locked has files or folders open: say so in words a user can act on */
-            WCHAR szInUse[256];
-            if (LoadStringW(shell32_hInstance, IDS_CANTEJECTINUSE, szInUse, _countof(szInUse)))
+            /*
+             * A disc that cannot be locked has files or folders open. A disc that refuses the eject itself
+             * belongs to another user (a mounted disc image can be removed only by the user who mounted it
+             * or by an administrator). Say so in words a user can act on.
+             */
+            WCHAR szText[256];
+            UINT nTextID = (nStringID == IDS_CANTLOCKVOLUME) ? IDS_CANTEJECTINUSE : IDS_CANTEJECTOTHERUSER;
+            if (LoadStringW(shell32_hInstance, nTextID, szText, _countof(szText)))
             {
-                MessageBoxW(hwnd, szInUse, NULL, MB_ICONERROR);
+                MessageBoxW(hwnd, szText, NULL, MB_ICONERROR);
                 nStringID = 0;
             }
         }
