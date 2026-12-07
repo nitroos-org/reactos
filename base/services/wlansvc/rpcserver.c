@@ -13,11 +13,14 @@
 //#define GET_IF_ENTRY2_IMPLEMENTED 1
 
 LIST_ENTRY WlanSvcHandleListHead;
+/* Calls of different clients run on different RPC threads: the list is changed and walked under this lock */
+static CRITICAL_SECTION WlanSvcHandleListLock;
 
 DWORD WINAPI RpcThreadRoutine(LPVOID lpParameter)
 {
     RPC_STATUS Status;
 
+    InitializeCriticalSection(&WlanSvcHandleListLock);
     InitializeListHead(&WlanSvcHandleListHead);
 
     Status = RpcServerUseProtseqEpW(L"ncalrpc", 20, L"wlansvc", NULL);
@@ -49,6 +52,7 @@ PWLANSVCHANDLE WlanSvcGetHandleEntry(LPWLANSVC_RPC_HANDLE ClientHandle)
     PLIST_ENTRY CurrentEntry;
     PWLANSVCHANDLE lpWlanSvcHandle;
 
+    EnterCriticalSection(&WlanSvcHandleListLock);
     CurrentEntry = WlanSvcHandleListHead.Flink;
     while (CurrentEntry != &WlanSvcHandleListHead)
     {
@@ -58,8 +62,12 @@ PWLANSVCHANDLE WlanSvcGetHandleEntry(LPWLANSVC_RPC_HANDLE ClientHandle)
         CurrentEntry = CurrentEntry->Flink;
 
         if (lpWlanSvcHandle == (PWLANSVCHANDLE) ClientHandle)
+        {
+            LeaveCriticalSection(&WlanSvcHandleListLock);
             return lpWlanSvcHandle;
+        }
     }
+    LeaveCriticalSection(&WlanSvcHandleListLock);
 
     return NULL;
 }
@@ -88,7 +96,9 @@ DWORD _RpcOpenHandle(
     lpWlanSvcHandle->dwClientVersion = dwClientVersion;
     *pdwNegotiatedVersion = dwClientVersion;
 
+    EnterCriticalSection(&WlanSvcHandleListLock);
     InsertTailList(&WlanSvcHandleListHead, &lpWlanSvcHandle->WlanSvcHandleListEntry);
+    LeaveCriticalSection(&WlanSvcHandleListLock);
     *phClientHandle = lpWlanSvcHandle;
 
     return ERROR_SUCCESS;
@@ -99,14 +109,19 @@ DWORD _RpcCloseHandle(
 {
     PWLANSVCHANDLE lpWlanSvcHandle;
 
+    /* Look up, unlink and free under one hold of the lock: two closes of the same handle (or a close and a call) must
+       not both find the entry */
+    EnterCriticalSection(&WlanSvcHandleListLock);
     lpWlanSvcHandle = WlanSvcGetHandleEntry(*phClientHandle);
     if (!lpWlanSvcHandle)
     {
+        LeaveCriticalSection(&WlanSvcHandleListLock);
         return ERROR_INVALID_HANDLE;
     }
 
     RemoveEntryList(&lpWlanSvcHandle->WlanSvcHandleListEntry);
     HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
+    LeaveCriticalSection(&WlanSvcHandleListLock);
 
     /* The handle is in/out: clearing it ends the context of the RPC runtime. Left as it was, the runtime kept a pointer
        to the freed entry, and a handle that another client gets later at the same place was also this client's. */
