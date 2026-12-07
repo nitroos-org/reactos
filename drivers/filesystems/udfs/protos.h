@@ -1092,6 +1092,10 @@ extern BOOLEAN UDFDismountVcb (
     IN PVCB Vcb,
     IN BOOLEAN VcbAcquired);
 
+extern VOID UDFQueueTeardown(VOID);
+
+extern VOID NTAPI UDFTeardownThread(IN PVOID Context);
+
 extern NTSTATUS UDFCompareVcb(IN PVCB OldVcb,
                               IN PVCB NewVcb,
                               IN BOOLEAN PhysicalOnly);
