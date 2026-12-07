@@ -557,8 +557,17 @@ UDFMountVolume(
         VcbAcquired = TRUE;
 
         // Let's reference the Vpb to make sure we are the one to
-        // have the last dereference.
-        Vcb->Vpb->ReferenceCount ++;
+        // have the last dereference. Under the VPB spinlock: the I/O
+        // manager may drop references of earlier opens on this VPB at the
+        // same time, and a change of the count outside the lock can get
+        // lost against theirs.
+        {
+            KIRQL VpbIrql;
+
+            IoAcquireVpbSpinLock(&VpbIrql);
+            Vcb->Vpb->ReferenceCount ++;
+            IoReleaseVpbSpinLock(VpbIrql);
+        }
 
         Vcb->MediaChangeCount = MediaChangeCount;
         Vcb->FsDeviceType = FsDeviceType;

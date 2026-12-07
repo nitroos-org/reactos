@@ -968,10 +968,19 @@ Return Value:
 
         //
         //  Let's reference the Vpb to make sure we are the one to
-        //  have the last dereference.
+        //  have the last dereference. Under the Vpb spinlock: the I/O
+        //  manager may drop references of earlier opens on this Vpb at the
+        //  same time, and a change of the count outside the lock can get
+        //  lost against theirs.
         //
 
-        Vcb->Vpb->ReferenceCount += 1;
+        {
+            KIRQL SavedIrql;
+
+            IoAcquireVpbSpinLock( &SavedIrql );
+            Vcb->Vpb->ReferenceCount += 1;
+            IoReleaseVpbSpinLock( SavedIrql );
+        }
 
         //
         //  Clear the verify bit for the start of mount.
