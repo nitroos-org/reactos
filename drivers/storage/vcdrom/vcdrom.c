@@ -1015,12 +1015,13 @@ ViQueryImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
 }
 
 static NTSTATUS
-ViGetDriveGeometry(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+ViGetDriveGeometry(PDEVICE_OBJECT DeviceObject, PIRP Irp, BOOLEAN Extended)
 {
     PDISK_GEOMETRY DiskGeo;
     PIO_STACK_LOCATION Stack;
     PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
     LONGLONG Sectors;
+    ULONG Length;
 
     ExAcquireFastMutex(&DeviceExtension->Lock);
     Sectors = (DeviceExtension->VolumeObject != NULL) ? (DeviceExtension->VolumeSize.QuadPart >> VCD_SECTOR_SHIFT) : -1;
@@ -1037,9 +1038,10 @@ ViGetDriveGeometry(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         return ViVerifyVolume(DeviceObject, Irp);
     }
 
-    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(DISK_GEOMETRY))
+    Length = Extended ? FIELD_OFFSET(DISK_GEOMETRY_EX, Data) : sizeof(DISK_GEOMETRY);
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < Length)
     {
-        return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, sizeof(DISK_GEOMETRY), Irp);
+        return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, Length, Irp);
     }
 
     DiskGeo = Irp->AssociatedIrp.SystemBuffer;
@@ -1049,8 +1051,13 @@ ViGetDriveGeometry(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     DiskGeo->SectorsPerTrack = (ULONG)Sectors;
     DiskGeo->Cylinders.QuadPart = 1;
     DiskGeo->TracksPerCylinder = 1;
+    if (Extended)
+    {
+        /* The size lets a file system see the whole disc when the lead-out of the TOC wraps (over 256 minutes) */
+        ((PDISK_GEOMETRY_EX)DiskGeo)->DiskSize.QuadPart = Sectors << VCD_SECTOR_SHIFT;
+    }
 
-    return ViSetIoStatus(STATUS_SUCCESS, sizeof(DISK_GEOMETRY), Irp);
+    return ViSetIoStatus(STATUS_SUCCESS, Length, Irp);
 }
 
 static NTSTATUS
@@ -1495,6 +1502,8 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         /* Now, IOCTLs we have to handle as class driver; none of them on the control device */
         case IOCTL_DISK_GET_DRIVE_GEOMETRY:
         case IOCTL_CDROM_GET_DRIVE_GEOMETRY:
+        case IOCTL_DISK_GET_DRIVE_GEOMETRY_EX:
+        case IOCTL_CDROM_GET_DRIVE_GEOMETRY_EX:
         case IOCTL_DISK_CHECK_VERIFY:
         case IOCTL_CDROM_CHECK_VERIFY:
         case IOCTL_STORAGE_CHECK_VERIFY:
@@ -1518,7 +1527,12 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             {
                 case IOCTL_DISK_GET_DRIVE_GEOMETRY:
                 case IOCTL_CDROM_GET_DRIVE_GEOMETRY:
-                    Status = ViGetDriveGeometry(DeviceObject, Irp);
+                    Status = ViGetDriveGeometry(DeviceObject, Irp, FALSE);
+                    break;
+
+                case IOCTL_DISK_GET_DRIVE_GEOMETRY_EX:
+                case IOCTL_CDROM_GET_DRIVE_GEOMETRY_EX:
+                    Status = ViGetDriveGeometry(DeviceObject, Irp, TRUE);
                     break;
 
                 case IOCTL_DISK_CHECK_VERIFY:
