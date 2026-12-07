@@ -436,12 +436,33 @@ NtGdiEllipse(
 
         DC_vPrepareDCsForBlit(dc, &RectBounds, NULL, NULL);
 
-        ret = bRot ? TRUE : IntFillEllipse( dc,
-                              CenterX - RadiusX,
-                              CenterY - RadiusY,
-                              RadiusX*2, // Width
-                              RadiusY*2, // Height
-                              &tmpFillBrushObj);
+        if (bRot)
+        {
+            ret = TRUE;
+        }
+        else if (((pbrush->flAttrs & BR_IS_NULL) || (pbrush->ulPenStyle & PS_STYLE_MASK) == PS_NULL) &&
+                 RectBounds.right - RectBounds.left >= 5 && RectBounds.bottom - RectBounds.top >= 5 &&
+                 RectBounds.right - RectBounds.left <= 16384 && RectBounds.bottom - RectBounds.top <= 16384)
+        {
+            /* With a null pen Windows fills the ellipse of the box without its last column and row. Measured for boxes
+               up to 3000 pixels. Windows fills far larger boxes in its own way (nothing, or one pixel, where the true
+               ellipse covers the window): those keep the old fill (verify on oracle) */
+            ret = IntFillEllipseNoPen( dc,
+                                       RectBounds.left,
+                                       RectBounds.top,
+                                       RectBounds.right - RectBounds.left,
+                                       RectBounds.bottom - RectBounds.top,
+                                       &tmpFillBrushObj);
+        }
+        else
+        {
+            ret = IntFillEllipse( dc,
+                                  CenterX - RadiusX,
+                                  CenterY - RadiusY,
+                                  RadiusX*2, // Width
+                                  RadiusY*2, // Height
+                                  &tmpFillBrushObj);
+        }
         BRUSH_ShareUnlockBrush(pFillBrushObj);
 
         if (ret && !bStroke)

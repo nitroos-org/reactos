@@ -1594,6 +1594,103 @@ app_fill_ellipse(DC *g, Rect r, PBRUSH pbrush)
     return app_ring_big(g, r, pbrush, 0, 0, FALSE, FALSE, FALSE, 0, 0);
 }
 
+/* The slack of the ellipse of the fill below, measured on Windows: the pixels it fills are those whose centres lie in the
+   ellipse of the semi axes (a, b) of the pixel centres of the box, a little enlarged: a (1 + K) + KX, b (1 + K) + KY.
+   Fitted to the rows of a 100 x 80 box (exactly: all 79 rows) and of 1496, 1500 and 1920 wide boxes (about 0.03 % of the
+   pixels differ: one pixel on one in seven rows). Not measured: boxes under 100 pixels other than that one. */
+#define APP_NOPEN_K     0.00015
+#define APP_NOPEN_KX    0.05
+#define APP_NOPEN_KY    0.11
+
+/* An ellipse drawn with a null pen: Windows fills the ellipse of the pixels of the box without its last column and its last
+   row (the box (0, 0, 100, 80) fills columns 0..98 and rows 0..78, 6025 pixels; the rows are those of a 99 x 79 ellipse). The
+   box is r (x, y, width, height, as the pen would have drawn it). One rectangle per run of equal rows. The floating point
+   work is inside a saved FPU state: the ellipse callers hold none. */
+static
+int
+FASTCALL
+app_fill_ellipse_nopen(DC *g, Rect r, PBRUSH pbrush)
+{
+    KFLOATING_SAVE fpsave;
+    LONGLONG wl, wt, wr, wb, y, y0, y1;
+    LONGLONG runy = 0, rows = 0, runx0 = 0, runx1 = 0;
+    double a, b, cx, cy, A, B;
+    int result = 1;
+    LONGLONG nw = (LONGLONG)r.width - 1, nh = (LONGLONG)r.height - 1;
+
+    if (nw < 1 || nh < 1)
+        return 1;
+
+    if (!app_visible_window(g, &wl, &wt, &wr, &wb))
+    {
+        EngSetLastError(ERROR_INVALID_HANDLE);
+        return 0;
+    }
+
+    if (!NT_SUCCESS(KeSaveFloatingPointState(&fpsave)))
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
+
+    a = (double)(nw - 1) / 2.0;
+    b = (double)(nh - 1) / 2.0;
+    cx = (double)r.x + a;
+    cy = (double)r.y + b;
+    A = a * (1.0 + APP_NOPEN_K) + APP_NOPEN_KX;
+    B = b * (1.0 + APP_NOPEN_K) + APP_NOPEN_KY;
+
+    y0 = r.y;
+    y1 = (LONGLONG)r.y + nh - 1;
+    if (y0 < wt) y0 = wt;
+    if (y1 > wb - 1) y1 = wb - 1;
+
+    for (y = y0; y <= y1 + 1; y++)
+    {
+        LONGLONG x0 = 0, x1 = -1;
+
+        if (y <= y1)
+        {
+            double dy = ((double)y - cy) / B;
+            double k = 1.0 - dy * dy;
+
+            if (k >= 0.0)
+            {
+                double h = A * sqrt(k);
+                double d0 = ceil(cx - h - 1e-9), d1 = floor(cx + h + 1e-9);
+
+                if (d0 <= d1 && d0 > -4611686018427387904.0 && d1 < 4611686018427387904.0)
+                {
+                    x0 = (LONGLONG)d0;
+                    x1 = (LONGLONG)d1;
+                    if (x0 < wl) x0 = wl;
+                    if (x1 > wr - 1) x1 = wr - 1;
+                }
+            }
+        }
+
+        if (rows != 0 && (y > y1 || x0 != runx0 || x1 != runx1))
+        {
+            /* the run of equal rows ends */
+            result &= app_fill_rect(g, rect((int)runx0, (int)runy, (int)(runx1 - runx0 + 1), (int)rows), pbrush, FALSE);
+            rows = 0;
+        }
+        if (y <= y1 && x0 <= x1)
+        {
+            if (rows == 0)
+            {
+                runy = y;
+                runx0 = x0;
+                runx1 = x1;
+            }
+            rows++;
+        }
+    }
+
+    KeRestoreFloatingPointState(&fpsave);
+    return result;
+}
+
 int
 FASTCALL
 app_fill_arc(DC *g, Rect r, int start_angle, int end_angle, PBRUSH pbrush, BOOL Chord)
@@ -1784,6 +1881,21 @@ IntFillEllipse( PDC dc,
                 PBRUSH pbrush)
 {
     return (BOOL)app_fill_ellipse(dc, rect( XLeft, YLeft, Width, Height), pbrush);
+}
+
+/* The fill of an ellipse drawn with a null pen: the box is the one of the call (Width and Height as the pen would have
+   covered them), the ellipse is the one Windows fills (see app_fill_ellipse_nopen). The caller keeps the ordinary fill for
+   boxes under 5 pixels (not measured). */
+BOOL
+FASTCALL
+IntFillEllipseNoPen( PDC dc,
+                     INT XLeft,
+                     INT YLeft,
+                     INT Width,
+                     INT Height,
+                     PBRUSH pbrush)
+{
+    return (BOOL)app_fill_ellipse_nopen(dc, rect( XLeft, YLeft, Width, Height), pbrush);
 }
 
 BOOL

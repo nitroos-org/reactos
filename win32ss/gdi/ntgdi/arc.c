@@ -114,6 +114,33 @@ IntArcLine(PDC dc,
                         ROP2_TO_MIX(pdcattr->jROP2));
 }
 
+/* Where the ray from the centre of the box through the radial point (px, py) leaves the ellipse of the box. Windows draws the
+   radial lines of a Pie and the line of a Chord to these points on the ellipse, not to the radial points the caller gave
+   (which can lie far outside the ellipse, or inside it). The coordinates are truncated downwards (measured: a normal Pie
+   differs from Windows in 194 pixels with this, 475 with the lines to the radial points, 323 with the points rounded to the
+   nearest). The radial point is kept when it is the centre. FPU state: the caller's. */
+static
+VOID
+FASTCALL
+IntArcRayEnd(const RECTL *pBox, LONG CenterX, LONG CenterY, LONG px, LONG py, LONGLONG *pX, LONGLONG *pY)
+{
+    double a = ((double)pBox->right - (double)pBox->left) / 2.0;
+    double b = ((double)pBox->bottom - (double)pBox->top) / 2.0;
+    double dx = (double)px - (double)CenterX;
+    double dy = (double)py - (double)CenterY;
+    double q, k;
+
+    *pX = px;
+    *pY = py;
+    if (!(a > 0.0) || !(b > 0.0) || (dx == 0.0 && dy == 0.0))
+        return;
+
+    q = (dx * dx) / (a * a) + (dy * dy) / (b * b);
+    k = 1.0 / sqrt(q);
+    *pX = (LONGLONG)floor((double)CenterX + dx * k);
+    *pY = (LONGLONG)floor((double)CenterY + dy * k);
+}
+
 static
 BOOL
 FASTCALL
@@ -322,17 +349,29 @@ IntArc( DC *dc,
     }
     else if (arctype == GdiTypePie)
     {
+        LONGLONG sx, sy, ex, ey;
+
+        /* The radial lines end on the ellipse, where the rays through the radial points leave it */
+        IntArcRayEnd(&RectBounds, CenterX, CenterY, RectSEpts.left, RectSEpts.top, &sx, &sy);
+        IntArcRayEnd(&RectBounds, CenterX, CenterY, RectSEpts.right, RectSEpts.bottom, &ex, &ey);
         ret = ret && IntArcLine(dc, psurf, pdcattr, &RectBounds,
                                 (LONGLONG)CenterX + dc->ptlDCOrig.x, (LONGLONG)CenterY + dc->ptlDCOrig.y,
-                                (LONGLONG)RectSEpts.left + dc->ptlDCOrig.x, (LONGLONG)RectSEpts.top + dc->ptlDCOrig.y);
+                                sx + dc->ptlDCOrig.x, sy + dc->ptlDCOrig.y);
         ret = ret && IntArcLine(dc, psurf, pdcattr, &RectBounds,
-                                (LONGLONG)RectSEpts.right + dc->ptlDCOrig.x, (LONGLONG)RectSEpts.bottom + dc->ptlDCOrig.y,
+                                ex + dc->ptlDCOrig.x, ey + dc->ptlDCOrig.y,
                                 (LONGLONG)CenterX + dc->ptlDCOrig.x, (LONGLONG)CenterY + dc->ptlDCOrig.y);
     }
     if (!bStroke && arctype == GdiTypeChord)
+    {
+        LONGLONG sx, sy, ex, ey;
+
+        /* The chord joins the points where the rays through the radial points leave the ellipse */
+        IntArcRayEnd(&RectBounds, CenterX, CenterY, RectSEpts.left, RectSEpts.top, &sx, &sy);
+        IntArcRayEnd(&RectBounds, CenterX, CenterY, RectSEpts.right, RectSEpts.bottom, &ex, &ey);
         ret = ret && IntArcLine(dc, psurf, pdcattr, &RectBounds,
-                                (LONGLONG)RectSEpts.right + dc->ptlDCOrig.x, (LONGLONG)RectSEpts.bottom + dc->ptlDCOrig.y,
-                                (LONGLONG)RectSEpts.left + dc->ptlDCOrig.x, (LONGLONG)RectSEpts.top + dc->ptlDCOrig.y);
+                                ex + dc->ptlDCOrig.x, ey + dc->ptlDCOrig.y,
+                                sx + dc->ptlDCOrig.x, sy + dc->ptlDCOrig.y);
+    }
 
     pbrPen->lWidth = PenOrigWidth;
     PEN_ShareUnlockPen(pbrPen);

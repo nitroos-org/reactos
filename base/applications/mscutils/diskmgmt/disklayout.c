@@ -135,6 +135,8 @@ DlFromDriver(const DRIVE_LAYOUT_INFORMATION_EX *Driver, ULONGLONG DiskLength, UL
             Out->GptId = In->Gpt.PartitionId;
             Out->GptAttributes = In->Gpt.Attributes;
             memcpy(Out->GptName, In->Gpt.Name, sizeof(Out->GptName));
+            Out->InTable = TRUE;
+            Out->TableSlot = i;
         }
         Out->Offset = (ULONGLONG)In->StartingOffset.QuadPart;
         Out->Length = (ULONGLONG)In->PartitionLength.QuadPart;
@@ -149,6 +151,21 @@ DlCompareEntries(const void *a, const void *b)
     const DL_ENTRY *x = *(const DL_ENTRY * const *)a, *y = *(const DL_ENTRY * const *)b;
 
     return (x->Offset > y->Offset) - (x->Offset < y->Offset);
+}
+
+/* The order of the entries of a GPT: those that were read from the table keep their places (the place of a partition in the
+   table is its partition number, and a table need not be in the order of the offsets, Setup writes the existing entries
+   first), the entries made since follow in the order of their offsets. */
+static int
+DlCompareGptEntries(const void *a, const void *b)
+{
+    const DL_ENTRY *x = *(const DL_ENTRY * const *)a, *y = *(const DL_ENTRY * const *)b;
+
+    if (x->InTable != y->InTable)
+        return x->InTable ? -1 : 1;
+    if (x->InTable && x->TableSlot != y->TableSlot)
+        return (x->TableSlot > y->TableSlot) ? 1 : -1;
+    return DlCompareEntries(a, b);
 }
 
 static VOID
@@ -212,7 +229,7 @@ DlToDriver(const DL_LAYOUT *Layout, PULONG Size)
     {
         for (i = 0; i < Layout->Count; i++)
             Sorted[SortedCount++] = &Layout->Entry[i];
-        qsort(Sorted, SortedCount, sizeof(Sorted[0]), DlCompareEntries);
+        qsort(Sorted, SortedCount, sizeof(Sorted[0]), DlCompareGptEntries);
         /* a spare, empty entry so that deleting the last partition still rewrites the table; a full table has no room for one */
         Total = SortedCount + (SortedCount < (Layout->MaxGptEntries ? Layout->MaxGptEntries : 128) ? 1 : 0);
     }
