@@ -393,7 +393,7 @@ ViMountHandle(PDEVICE_OBJECT DeviceObject, ULONG64 UserHandle, KPROCESSOR_MODE M
               PCWSTR Path, USHORT PathLength, ULONG Flags)
 {
     NTSTATUS Status;
-    PFILE_OBJECT File;
+    PFILE_OBJECT File, CopiedFile;
     HANDLE KernelHandle, SystemProcess;
 
     Status = ObReferenceObjectByHandle((HANDLE)(ULONG_PTR)UserHandle, FILE_READ_DATA,
@@ -420,6 +420,27 @@ ViMountHandle(PDEVICE_OBJECT DeviceObject, ULONG64 UserHandle, KPROCESSOR_MODE M
     ZwClose(SystemProcess);
     if (!NT_SUCCESS(Status))
     {
+        ObDereferenceObject(File);
+        return Status;
+    }
+
+    /*
+     * The caller's handle value was checked above and copied just now: another thread of the caller can
+     * close it and open something else under the same value in between. The copy has to lead to the file
+     * object that was checked (and that passed the access check), or nothing is mounted.
+     */
+    Status = ObReferenceObjectByHandle(KernelHandle, 0, *IoFileObjectType, KernelMode, (PVOID *)&CopiedFile, NULL);
+    if (NT_SUCCESS(Status))
+    {
+        if (CopiedFile != File)
+        {
+            Status = STATUS_INVALID_HANDLE;
+        }
+        ObDereferenceObject(CopiedFile);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        ZwClose(KernelHandle);
         ObDereferenceObject(File);
         return Status;
     }
