@@ -937,7 +937,7 @@ IopParseDevice(IN PVOID ParseObject,
                 Vpb = OpenPacket->RelatedFileObject->Vpb;
 
                 /* Reference it */
-                InterlockedIncrement((PLONG)&Vpb->ReferenceCount);
+                IopInterlockedIncrementUlong(LockQueueIoVpbLock, &Vpb->ReferenceCount);
 
                 /* Check if we were given a specific top level device to use */
                 if (OpenPacket->InternalFlags & IOP_USE_TOP_LEVEL_DEVICE_HINT)
@@ -1641,7 +1641,7 @@ IopParseDevice(IN PVOID ParseObject,
 
         /* And re-associate with the actual one */
         Vpb = FileObject->Vpb;
-        if (Vpb) InterlockedIncrement((PLONG)&Vpb->ReferenceCount);
+        if (Vpb) IopInterlockedIncrementUlong(LockQueueIoVpbLock, &Vpb->ReferenceCount);
     }
 
     /* Make sure we are not using a dummy */
@@ -1877,8 +1877,12 @@ IopDeleteFile(IN PVOID ObjectBody)
         Vpb = FileObject->Vpb;
         if ((Vpb) && !(FileObject->Flags & FO_DIRECT_DEVICE_OPEN))
         {
-            /* Dereference the VPB before the close */
-            InterlockedDecrement((PLONG)&Vpb->ReferenceCount);
+            /*
+             * Dereference the VPB before the close. Under the VPB lock, as every other change of the count: the
+             * mounts, the opens and the file systems change it with a plain increment or decrement under that
+             * lock, and an interlocked change without it can get lost against theirs on another processor.
+             */
+            IopInterlockedDecrementUlong(LockQueueIoVpbLock, &Vpb->ReferenceCount);
         }
 
         /* Check if the FS will never disappear by itself */
@@ -3866,7 +3870,7 @@ IoCreateStreamFileObjectEx(IN PFILE_OBJECT FileObject OPTIONAL,
     if (DeviceObject->Vpb)
     {
         /* Reference it */
-         InterlockedIncrement((PLONG)&DeviceObject->Vpb->ReferenceCount);
+         IopInterlockedIncrementUlong(LockQueueIoVpbLock, &DeviceObject->Vpb->ReferenceCount);
     }
 
     /* Check if the caller wants the handle */
@@ -3959,7 +3963,7 @@ IoCreateStreamFileObjectLite(IN PFILE_OBJECT FileObject OPTIONAL,
     if (DeviceObject->Vpb)
     {
         /* Reference it */
-         InterlockedIncrement((PLONG)&DeviceObject->Vpb->ReferenceCount);
+         IopInterlockedIncrementUlong(LockQueueIoVpbLock, &DeviceObject->Vpb->ReferenceCount);
     }
 
     /* Return the file object */
