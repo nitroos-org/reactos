@@ -295,6 +295,7 @@ list(APPEND SOURCE
     RtlNullAcl.c
     RtlStringSdBounds.c
     FaultContext.c
+    FpuStateSwitch.c
     PageFaultAddress.c
     SectionFaultCost.c
     SectionPageLeak.c
@@ -333,6 +334,7 @@ if(ARCH STREQUAL "i386")
         i386/NtCreateThread.S
         i386/StackOverflowDispatch.S
         i386/FaultContext.S
+        i386/FpuStateSwitch.S
     )
 elseif(ARCH STREQUAL "amd64")
     add_asm_files(ntdll_apitest_asm
@@ -342,6 +344,7 @@ elseif(ARCH STREQUAL "amd64")
         amd64/NtCreateThread.S
         amd64/StackOverflowDispatch.S
         amd64/FaultContext.S
+        amd64/FpuStateSwitch.S
         amd64/BadSegmentFault.S
         amd64/RtlUnwindExConsolidate.S
     )
