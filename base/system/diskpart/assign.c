@@ -19,7 +19,8 @@ assign_main(
     PWSTR pszSuffix = NULL;
     WCHAR DriveLetter = UNICODE_NULL;
     INT i, nExclusive = 0;
-    BOOL bResult;
+    BOOL bResult, bMount = FALSE;
+    WCHAR szMountPath[MAX_PATH];
     BOOLEAN bNoErr = ArgsHaveNoErr(argc, argv);
 
     DPRINT1("assign_main()\n");
@@ -48,8 +49,14 @@ assign_main(
         }
         else if (HasPrefix(argv[i], L"mount=", &pszSuffix))
         {
-            DPRINT("Mount\n", pszSuffix);
-            return RefuseUnsupportedOption(L"MOUNT");
+            /* mount=<path>: a folder (an empty one on an NTFS volume) that the volume is mounted at, as well as its letter */
+            if (!NormalizeMountPath(pszSuffix, szMountPath, ARRAYSIZE(szMountPath)))
+            {
+                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
+                return EXIT_CMD_FAILED;
+            }
+            bMount = TRUE;
+            nExclusive++;
         }
         else if (_wcsicmp(argv[i], L"noerr") == 0)
         {
@@ -77,6 +84,19 @@ assign_main(
     DPRINT1("VolumeName: %S\n", CurrentVolume->VolumeName);
     DPRINT1("DeviceName: %S\n", CurrentVolume->DeviceName);
     DPRINT1("DriveLetter: %C\n", CurrentVolume->DriveLetter);
+
+    if (bMount)
+    {
+        /* the folder must exist and be empty (the mount point function checks it); an error is not measured on
+           Windows: the failing level here is the invalid-argument one (VERIFY ON ORACLE) */
+        if (!SetVolumeMountPointW(szMountPath, CurrentVolume->VolumeName))
+        {
+            ConResPuts(StdOut, IDS_ASSIGN_FAIL);
+            return FAIL_LEVEL(bNoErr, TRUE, EXIT_CMD_FAILED);
+        }
+        ConResPuts(StdOut, IDS_ASSIGN_SUCCESS);
+        return EXIT_SUCCESS;
+    }
 
     if (DriveLetter != UNICODE_NULL)
     {

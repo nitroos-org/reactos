@@ -173,6 +173,8 @@
 #define IDS_ONLINE_OFFLINE_FAILED      4607
 #define IDS_HELP_OFFLINE_VOLUME        4608
 #define IDS_HELP_ONLINE_VOLUME         4609
+#define IDS_REMOVE_DISMOUNT_SUCCESS    4610
+#define IDS_REMOVE_PATH_NOT_FOUND      4611
 
 #define IDS_STATUS_YES                      31
 #define IDS_STATUS_NO                       32
