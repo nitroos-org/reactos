@@ -154,6 +154,7 @@ WSPSocket(int AddressFamily,
             UnmapViewOfFile(SharedData);
             SharedData = NULL;
             NtClose(UlongToHandle(lpProtocolInfo->dwServiceFlags3));
+            NtClose(UlongToHandle(lpProtocolInfo->dwServiceFlags4));
             Status = WSAENOBUFS;
             goto error;
         }
@@ -533,9 +534,14 @@ error:
 
     if( SharedData )
     {
-        /* the copy of the state of the socket this one was to be a duplicate of */
+        /*
+         * the copy of the state of the socket this one was to be a duplicate of. The two handles of the
+         * protocol information were made for this process by WSPDuplicateSocket and belong to the socket
+         * this call was to create: with no socket they are closed, the endpoint handle too
+         */
         HeapFree(GlobalHeap, 0, SharedData);
         NtClose(UlongToHandle(lpProtocolInfo->dwServiceFlags3));
+        NtClose(UlongToHandle(lpProtocolInfo->dwServiceFlags4));
     }
     else
     {
@@ -2438,6 +2444,10 @@ WSPAccept(
 
         if (Status)
         {
+            /* The call fails, so nobody is given the accepted socket: close it */
+            INT CloseError;
+
+            WSPCloseSocket(AcceptSocket, &CloseError);
             if (lpErrno) *lpErrno = Status;
             return INVALID_SOCKET;
         }
@@ -5459,6 +5469,15 @@ MsafdAdoptInheritedSocket(SOCKET Handle)
 
     if (Existing)
     {
+        /* The helper made a context for this copy: its close notification gives it back */
+        if (Socket->HelperContext && (Socket->HelperEvents & WSH_NOTIFY_CLOSE))
+        {
+            Socket->HelperData->WSHNotify(Socket->HelperContext,
+                                          INVALID_SOCKET,
+                                          NULL,
+                                          NULL,
+                                          WSH_NOTIFY_CLOSE);
+        }
         HeapFree(GlobalHeap, 0, Socket->SharedData);
         HeapFree(GlobalHeap, 0, Socket);
         return Existing;

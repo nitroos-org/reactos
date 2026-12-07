@@ -124,6 +124,7 @@ KMT_TESTFUNC Test_MmContiguousAlign;
 KMT_TESTFUNC Test_MmContiguousExhaust;
 KMT_TESTFUNC Test_MmContiguousStandby;
 KMT_TESTFUNC Test_MmFaultFileHeld;
+KMT_TESTFUNC Test_MmFreeListChurn;
 KMT_TESTFUNC Test_MmOomRetry;
 KMT_TESTFUNC Test_MmSection;
 KMT_TESTFUNC Test_MmSectionNonFile;
@@ -323,6 +324,7 @@ const KMT_TEST TestList[] =
     { "MmContiguousExhaust",                Test_MmContiguousExhaust },
     { "-MmContiguousStandby",               Test_MmContiguousStandby },
     { "MmFaultFileHeld",                    Test_MmFaultFileHeld },
+    { "MmFreeListChurn",                    Test_MmFreeListChurn },
     { "MmOomRetry",                         Test_MmOomRetry },
     { "MmSection",                          Test_MmSection },
     { "MmSectionNonFile",                   Test_MmSectionNonFile },

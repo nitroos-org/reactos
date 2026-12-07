@@ -44,6 +44,32 @@ C_ASSERT(MI_ZERO_STEP_PAGES <= MI_ZERO_PTES);
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+#if DBG
+/*
+ * Debug builds: when the thread has nothing to do, the counts of the colored free and zeroed lists must add
+ * up to the totals of the global lists (every insert and removal keeps both in step under the PFN lock).
+ * This runs about once a second on an idle system, so a soak ends with it having checked the lists many times.
+ */
+static
+VOID
+MiCheckColoredFreeCounts(VOID)
+{
+    KIRQL OldIrql;
+    PFN_NUMBER FreeCount = 0, ZeroedCount = 0;
+    ULONG Color;
+
+    OldIrql = MiAcquirePfnLock();
+    for (Color = 0; Color < MmSecondaryColors; Color++)
+    {
+        FreeCount += MmFreePagesByColor[FreePageList][Color].Count;
+        ZeroedCount += MmFreePagesByColor[ZeroedPageList][Color].Count;
+    }
+    ASSERT(FreeCount == MmFreePageListHead.Total);
+    ASSERT(ZeroedCount == MmZeroedPageListHead.Total);
+    MiReleasePfnLock(OldIrql);
+}
+#endif
+
 VOID
 NTAPI
 MiFindInitializationCode(OUT PVOID *StartVa,
@@ -166,6 +192,10 @@ MmZeroPageThread(VOID)
                 MiInsertPageInList(&MmZeroedPageListHead, PageIndex);
             }
         }
+
+#if DBG
+        MiCheckColoredFreeCounts();
+#endif
 
         /* The PFN lock is not held here: wait for a freed page (the event is set only while
            fewer zeroed pages are ready than the target, see MiInsertPageInFreeList) or for
