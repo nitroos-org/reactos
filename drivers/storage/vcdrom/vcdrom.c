@@ -279,6 +279,38 @@ ViReleaseImage(PDEVICE_EXTENSION DeviceExtension)
     }
 }
 
+/*
+ * cdfs or udfs still has a live volume on the drive: one that was not locked and dismounted first (a dismount of
+ * cdfs swaps in a fresh VPB; udfs keeps its VPB locked until the locking handle goes). Deleting the drive then would
+ * strand that volume: no request reaches the file system again, so it never dismounts, and its memory (megabytes of
+ * cache for a UDF volume) stays allocated until restart. RAW is not counted: it goes with its last handle by itself.
+ */
+static BOOLEAN
+ViLiveVolume(PDEVICE_OBJECT DeviceObject)
+{
+    static const UNICODE_STRING Raw = RTL_CONSTANT_STRING(L"\\FileSystem\\RAW");
+    PDEVICE_OBJECT FileSystem = NULL;
+    BOOLEAN Live;
+    KIRQL Irql;
+
+    IoAcquireVpbSpinLock(&Irql);
+    if (DeviceObject->Vpb != NULL && BooleanFlagOn(DeviceObject->Vpb->Flags, VPB_MOUNTED) &&
+        !BooleanFlagOn(DeviceObject->Vpb->Flags, VPB_LOCKED) && DeviceObject->Vpb->DeviceObject != NULL)
+    {
+        FileSystem = DeviceObject->Vpb->DeviceObject;
+        ObReferenceObject(FileSystem);
+    }
+    IoReleaseVpbSpinLock(Irql);
+
+    if (FileSystem == NULL)
+    {
+        return FALSE;
+    }
+    Live = !RtlEqualUnicodeString(&FileSystem->DriverObject->DriverName, (PUNICODE_STRING)&Raw, TRUE);
+    ObDereferenceObject(FileSystem);
+    return Live;
+}
+
 /* Removes the drive entirely: the letter, the image, the device. Caller holds ViMutex or is unloading. */
 static NTSTATUS
 ViDeleteDevice(PDEVICE_OBJECT DeviceObject)
@@ -1477,6 +1509,12 @@ ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         return ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
     }
 
+    if (DeviceExtension->AutoRemove && ViLiveVolume(DeviceObject))
+    {
+        /* Lock and dismount the volume first (the shell and DetachVirtualDisk do) */
+        return ViSetIoStatus(STATUS_DEVICE_BUSY, 0, Irp);
+    }
+
     SetFlag(DeviceObject->Flags, DO_VERIFY_VOLUME);
 
     if (DeviceExtension->AutoRemove)
@@ -1752,7 +1790,18 @@ VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             DeviceExtension = CONTAINING_RECORD(Entry, DEVICE_EXTENSION, DriveLink);
             if (DeviceExtension->Owner == File)
             {
-                ViDeleteDevice(DeviceExtension->DeviceObject);
+                DeviceExtension->Owner = NULL;
+                if (ViLiveVolume(DeviceExtension->DeviceObject))
+                {
+                    /* The media goes, the drive stays empty: the file system finds the media gone at its next
+                     * request and dismounts, then an eject removes the drive. At most one drive per letter. */
+                    SetFlag(DeviceExtension->DeviceObject->Flags, DO_VERIFY_VOLUME);
+                    ViReleaseImage(DeviceExtension);
+                }
+                else
+                {
+                    ViDeleteDevice(DeviceExtension->DeviceObject);
+                }
             }
         }
         ViReleaseDrives();
