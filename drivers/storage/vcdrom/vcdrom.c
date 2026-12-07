@@ -29,6 +29,13 @@
 /* Largest image: its sector count has to fit the 32-bit fields of the CD structures */
 #define VCD_MAX_SECTORS  0x7FFFFFFFULL
 #define VCD_MAX_PATH_BYTES (255 * sizeof(WCHAR))
+/*
+ * The drive letter links are made in the global namespace: a link made through \??\ lands in the device
+ * map of the caller, which can be the one of its logon session and then goes away at the log off, while the
+ * drive stays. VCD_LETTER_INDEX is the position of the letter in the name.
+ */
+#define VCD_LETTER_PREFIX L"\\GLOBAL??\\"
+#define VCD_LETTER_INDEX  10
 
 typedef struct _DEVICE_EXTENSION
 {
@@ -40,7 +47,7 @@ typedef struct _DEVICE_EXTENSION
     HANDLE ImageHandle;
     LARGE_INTEGER VolumeSize;
     ULONG ChangeCount;
-    /* The drive letter link name, \??\X: */
+    /* The drive letter link name, \GLOBAL??\X: */
     UNICODE_STRING GlobalName;
     UNICODE_STRING ImageName;
     ULONG Flags;
@@ -248,7 +255,7 @@ ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, WCHAR *Effecti
 
     ViInitializeDeviceExtension(LocalDeviceObject, FALSE);
     DeviceExtension = LocalDeviceObject->DeviceExtension;
-    Status = ViAllocateUnicodeString(sizeof(L"\\??\\X:") + sizeof(WCHAR), &DeviceExtension->GlobalName);
+    Status = ViAllocateUnicodeString(sizeof(VCD_LETTER_PREFIX L"X:") + sizeof(WCHAR), &DeviceExtension->GlobalName);
     if (!NT_SUCCESS(Status))
     {
         IoDeleteDevice(LocalDeviceObject);
@@ -263,10 +270,10 @@ ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, WCHAR *Effecti
         DriveLetter[2] = UNICODE_NULL;
 
         DeviceExtension->GlobalName.Length = 0;
-        RtlAppendUnicodeToString(&DeviceExtension->GlobalName, L"\\??\\");
+        RtlAppendUnicodeToString(&DeviceExtension->GlobalName, VCD_LETTER_PREFIX);
         RtlAppendUnicodeToString(&DeviceExtension->GlobalName, DriveLetter);
 
-        /* A letter is free when its link cannot be opened */
+        /* A letter is free when no link of that name can be opened, in the global names or in the caller's own */
         InitializeObjectAttributes(&ObjectAttributes, &DeviceExtension->GlobalName,
                                    OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
         Status = ZwOpenSymbolicLinkObject(&LinkHandle, GENERIC_READ, &ObjectAttributes);
@@ -275,6 +282,23 @@ ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, WCHAR *Effecti
             ZwClose(LinkHandle);
             Status = STATUS_OBJECT_NAME_EXISTS;
             continue;
+        }
+
+        {
+            WCHAR UserName[] = L"\\??\\X:";
+            UNICODE_STRING UserLink;
+
+            UserName[4] = CurLetter;
+            RtlInitUnicodeString(&UserLink, UserName);
+            InitializeObjectAttributes(&ObjectAttributes, &UserLink,
+                                       OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+            Status = ZwOpenSymbolicLinkObject(&LinkHandle, GENERIC_READ, &ObjectAttributes);
+            if (NT_SUCCESS(Status))
+            {
+                ZwClose(LinkHandle);
+                Status = STATUS_OBJECT_NAME_EXISTS;
+                continue;
+            }
         }
 
         Status = IoCreateSymbolicLink(&DeviceExtension->GlobalName, &DeviceName);
@@ -802,7 +826,7 @@ ViFindLetter(PDRIVER_OBJECT DriverObject, PFILE_OBJECT File)
              DeviceExtension->VolumeObject->FsContext == File->FsContext &&
              DeviceExtension->VolumeObject->Vpb == File->Vpb))
         {
-            Letter = DeviceExtension->GlobalName.Buffer[4];
+            Letter = DeviceExtension->GlobalName.Buffer[VCD_LETTER_INDEX];
         }
         ExReleaseFastMutex(&DeviceExtension->Lock);
     }
@@ -1208,8 +1232,8 @@ ViEnumerateDrives(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         {
             continue;
         }
-        /* \??\X: -> X */
-        DrivesList->Drives[DrivesList->Count++] = DeviceExtension->GlobalName.Buffer[4];
+        /* \GLOBAL??\X: -> X */
+        DrivesList->Drives[DrivesList->Count++] = DeviceExtension->GlobalName.Buffer[VCD_LETTER_INDEX];
     }
     ExReleaseFastMutex(&ViMutex);
 
