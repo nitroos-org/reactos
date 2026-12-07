@@ -274,46 +274,84 @@ i8042PowerWorkItem(
 	}
 }
 
-/* Return TRUE if it was a power key */
-static BOOLEAN
+/*
+ * Take the power, sleep and wake key entries out of the keyboard buffer: they are not input for the
+ * class driver, they are reported through the system button interface. Every entry of the buffer is
+ * looked at (not only the last one: a break code that arrives before the DPC runs hides the make code
+ * in front of it), the other entries move up, and nothing is read when the buffer is empty
+ * (a DPC that a finished keyboard command queued finds no key).
+ */
+static VOID
 HandlePowerKeys(
 	IN PI8042_KEYBOARD_EXTENSION DeviceExtension)
 {
+	PPORT_DEVICE_EXTENSION PortDeviceExtension = DeviceExtension->Common.PortDeviceExtension;
 	PKEYBOARD_INPUT_DATA InputData;
-	ULONG KeyPress;
+	ULONG KeyPress, Pressed = 0, LastPressed = 0;
+	ULONG Read, Write;
+	KIRQL Irql;
 
-	InputData = DeviceExtension->KeyboardBuffer + DeviceExtension->KeysInBuffer - 1;
-	if (!(InputData->Flags & KEY_E0))
-		return FALSE;
+	/* The interrupt is not connected yet: nothing was stored */
+	if (!PortDeviceExtension->HighestDIRQLInterrupt)
+		return;
 
-	switch (InputData->MakeCode)
+	Irql = KeAcquireInterruptSpinLock(PortDeviceExtension->HighestDIRQLInterrupt);
+	for (Read = Write = 0; Read < DeviceExtension->KeysInBuffer; Read++)
 	{
-		case KEYBOARD_POWER_CODE:
-			KeyPress = SYS_BUTTON_POWER;
-			break;
-		case KEYBOARD_SLEEP_CODE:
-			KeyPress = SYS_BUTTON_SLEEP;
-			break;
-		case KEYBOARD_WAKE_CODE:
-			KeyPress = SYS_BUTTON_WAKE;
-			break;
-		default:
-			return FALSE;
-	}
+		InputData = DeviceExtension->KeyboardBuffer + Read;
+		KeyPress = 0;
+		if (InputData->Flags & KEY_E0)
+		{
+			switch (InputData->MakeCode)
+			{
+				case KEYBOARD_POWER_CODE:
+					KeyPress = SYS_BUTTON_POWER;
+					break;
+				case KEYBOARD_SLEEP_CODE:
+					KeyPress = SYS_BUTTON_SLEEP;
+					break;
+				case KEYBOARD_WAKE_CODE:
+					KeyPress = SYS_BUTTON_WAKE;
+					break;
+				default:
+					break;
+			}
+		}
 
-    if (InputData->Flags & KEY_BREAK)
-		/* We already took care of the key press */
-		return TRUE;
+		if (KeyPress != 0)
+		{
+			/* A break code needs no work, the press was taken care of */
+			if (!(InputData->Flags & KEY_BREAK))
+			{
+				Pressed |= KeyPress;
+				LastPressed = KeyPress;
+			}
+			continue;
+		}
+
+		if (Write != Read)
+			DeviceExtension->KeyboardBuffer[Write] = *InputData;
+		Write++;
+	}
+	if (Write != DeviceExtension->KeysInBuffer)
+	{
+		DeviceExtension->KeysInBuffer = Write;
+		if (Write == 0)
+			DeviceExtension->KeyComplete = FALSE;
+	}
+	KeReleaseInterruptSpinLock(PortDeviceExtension->HighestDIRQLInterrupt, Irql);
+
+	if (Pressed == 0)
+		return;
 
 	/* Our work can only be done at passive level, so use a workitem */
-	DeviceExtension->NewCaps |= KeyPress;
-	InterlockedExchange((PLONG)&DeviceExtension->LastPowerKey, KeyPress);
+	DeviceExtension->NewCaps |= Pressed;
+	InterlockedExchange((PLONG)&DeviceExtension->LastPowerKey, LastPressed);
 	IoQueueWorkItem(
 		DeviceExtension->PowerWorkItem,
 		&i8042PowerWorkItem,
 		DelayedWorkQueue,
 		DeviceExtension);
-	return TRUE;
 }
 
 static VOID NTAPI
@@ -337,11 +375,7 @@ i8042KbdDpcRoutine(
 	DeviceExtension = DeferredContext;
 	PortDeviceExtension = DeviceExtension->Common.PortDeviceExtension;
 
-	if (HandlePowerKeys(DeviceExtension))
-	{
-		DeviceExtension->KeyComplete = FALSE;
-		return;
-	}
+	HandlePowerKeys(DeviceExtension);
 
 	i8042PacketDpc(PortDeviceExtension);
 	if (!DeviceExtension->KeyComplete)
