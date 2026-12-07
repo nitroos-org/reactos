@@ -1388,6 +1388,9 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_CDROM_GET_LAST_SESSION:
         case IOCTL_STORAGE_EJECT_MEDIA:
         case IOCTL_CDROM_EJECT_MEDIA:
+        case IOCTL_STORAGE_MEDIA_REMOVAL:
+        case IOCTL_DISK_MEDIA_REMOVAL:
+        case IOCTL_CDROM_MEDIA_REMOVAL:
         case IOCTL_STORAGE_LOAD_MEDIA:
             if (DeviceExtension->IsControl)
             {
@@ -1424,6 +1427,13 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 case IOCTL_STORAGE_EJECT_MEDIA:
                 case IOCTL_CDROM_EJECT_MEDIA:
                     Status = ViEjectMedia(DeviceObject, Irp);
+                    break;
+
+                case IOCTL_STORAGE_MEDIA_REMOVAL:
+                case IOCTL_DISK_MEDIA_REMOVAL:
+                case IOCTL_CDROM_MEDIA_REMOVAL:
+                    /* The shell asks to allow the removal before it ejects: nothing here locks a disc in */
+                    Status = ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
                     break;
 
                 default: /* IOCTL_STORAGE_LOAD_MEDIA: mount again what the drive had before */
