@@ -253,6 +253,62 @@ CreateDuplicate(VOID)
     return s;
 }
 
+/* Handles that a failed create from duplicate information left open in this process (see CreateDuplicateRefused) */
+static LONG LeakedHandles, TamperedCreates;
+
+static
+SOCKET
+CreateDuplicateRefused(VOID)
+{
+    /*
+     * A create from duplicate information that fails after the provider copied the shared state: the shared
+     * state of the duplicate says an address family no provider has, so the helper lookup refuses it. The two
+     * handles WSADuplicateSocket made for this process belong to the socket that was not created, so none of
+     * them may stay open. The family is put back before the source is closed.
+     */
+    WSAPROTOCOL_INFOW Info;
+    SOCKET Source, s = INVALID_SOCKET;
+    DWORD Before = 0, After = 0;
+
+    GetProcessHandleCount(GetCurrentProcess(), &Before);
+    Source = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (Source == INVALID_SOCKET)
+        return INVALID_SOCKET;
+    if (WSADuplicateSocketW(Source, GetCurrentProcessId(), &Info) == 0)
+    {
+        PINT View = MapViewOfFile(UlongToPtr(Info.dwServiceFlags3), FILE_MAP_ALL_ACCESS, 0, 0, 64);
+
+        if (View)
+        {
+            /* State, then AddressFamily, SocketType, Protocol of the shared state: find the three */
+            ULONG i;
+            PINT Family = NULL;
+
+            for (i = 0; i < 8; i++)
+            {
+                if (View[i] == AF_INET && View[i + 1] == SOCK_STREAM && View[i + 2] == IPPROTO_TCP)
+                {
+                    Family = &View[i];
+                    break;
+                }
+            }
+            if (Family)
+            {
+                *Family = 0x7e57;
+                TamperedCreates++;
+                s = WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &Info, 0, 0);
+                *Family = AF_INET;
+            }
+            UnmapViewOfFile(View);
+        }
+    }
+    closesocket(Source);
+    GetProcessHandleCount(GetCurrentProcess(), &After);
+    if (After > Before)
+        LeakedHandles += After - Before;
+    return s;
+}
+
 /*
  * The handle table that ws2help keeps for the sockets of a process has a fixed number of buckets, and a bucket
  * allocates its hash table (and grows it when two handles of the bucket collide) the first time a socket handle
@@ -393,6 +449,13 @@ START_TEST(wspsocketfail)
     /* Creates that succeed: the raw protocol a standard user may open, and a duplicate of a socket */
     Row("standard user ICMP raw socket", CreateIcmpRaw, TRUE, TRUE);
     Row("socket from duplicate information", CreateDuplicate, TRUE, FALSE);
+    /* A create from duplicate information that fails: its handles are given back */
+    LeakedHandles = 0;
+    TamperedCreates = 0;
+    Row("refused socket from duplicate information", CreateDuplicateRefused, FALSE, FALSE);
+    ok(TamperedCreates >= ITERATIONS, "only %ld creates were made from altered duplicate information\n", TamperedCreates);
+    /* a handle left per create would be 648 here; a few come from the first creates (lazily opened handles) */
+    ok(LeakedHandles < 10, "refused duplicate creates left %ld handles open\n", LeakedHandles);
 
     WSACleanup();
 }
