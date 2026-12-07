@@ -715,6 +715,28 @@ BOOL
 IsVolumeOffline(
     _In_ PCWSTR pszVolumeName);
 
+/* online.c: the access paths of a volume as a multi string (free with HeapFree), NULL if unreadable */
+PWSTR
+GetVolumeAccessPaths(
+    _In_ PCWSTR pszVolumeName);
+
+/* online.c: "X:\" */
+BOOLEAN
+IsDriveRootPath(
+    _In_ PCWSTR pszPath);
+
+/* online.c: the mount= argument as a folder path ending in a backslash */
+BOOLEAN
+NormalizeMountPath(
+    _In_ PCWSTR pszArg,
+    _Out_writes_(cchPath) PWSTR pszPath,
+    _In_ SIZE_T cchPath);
+
+/* online.c: lock, dismount and take offline; 0 or the Win32 error (a volume in use is left alone) */
+DWORD
+DismountAndOfflineVolume(
+    _In_ PCWSTR pszVolumeName);
+
 /* partlist.c */
 #ifdef DUMP_PARTITION_TABLE
 VOID

@@ -47,6 +47,120 @@ IsVolumeOffline(
     return bOffline;
 }
 
+/*
+ * The access paths of a volume (drive letter and mounted folders) as the multi string that
+ * GetVolumePathNamesForVolumeNameW returns; free it with HeapFree. NULL when they cannot be read.
+ */
+PWSTR
+GetVolumeAccessPaths(
+    _In_ PCWSTR pszVolumeName)
+{
+    DWORD dwChars = 256, dwNeeded = 0;
+    INT nTry;
+    PWSTR pszPaths;
+
+    for (nTry = 0; nTry < 3; nTry++)
+    {
+        pszPaths = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (dwChars + 2) * sizeof(WCHAR));
+        if (pszPaths == NULL)
+            return NULL;
+        if (GetVolumePathNamesForVolumeNameW(pszVolumeName, pszPaths, dwChars, &dwNeeded))
+            return pszPaths;
+        HeapFree(GetProcessHeap(), 0, pszPaths);
+        /* the size comes from the system, but a runaway value is not followed */
+        if (GetLastError() != ERROR_MORE_DATA || dwNeeded <= dwChars || dwNeeded > 0x10000)
+            return NULL;
+        dwChars = dwNeeded;
+    }
+    return NULL;
+}
+
+/* "X:\": the drive letter form of an access path */
+BOOLEAN
+IsDriveRootPath(
+    _In_ PCWSTR pszPath)
+{
+    return iswalpha(pszPath[0]) && pszPath[1] == L':' && pszPath[2] == L'\\' && pszPath[3] == UNICODE_NULL;
+}
+
+/*
+ * The mount= argument of ASSIGN and REMOVE as the folder path the mount point functions take (ends with a
+ * backslash). FALSE for an empty or too long argument and for a drive letter root ("D:", "D:\"): that is the
+ * LETTER= form, not a folder.
+ */
+BOOLEAN
+NormalizeMountPath(
+    _In_ PCWSTR pszArg,
+    _Out_writes_(cchPath) PWSTR pszPath,
+    _In_ SIZE_T cchPath)
+{
+    SIZE_T Length = wcslen(pszArg);
+
+    if (Length == 0 || Length + 2 > cchPath || Length + 2 > MAX_PATH)
+        return FALSE;
+    StringCchCopyW(pszPath, cchPath, pszArg);
+    if (pszPath[Length - 1] != L'\\')
+        StringCchCatW(pszPath, cchPath, L"\\");
+    return !IsDriveRootPath(pszPath);
+}
+
+/*
+ * Dismounts the file system of a volume and takes the volume offline, so that nothing mounts it again
+ * (the volume is locked first: one that is in use is not dismounted). Returns 0 or the Win32 error.
+ */
+DWORD
+DismountAndOfflineVolume(
+    _In_ PCWSTR pszVolumeName)
+{
+    HANDLE hVolume;
+    DWORD dwBytes, dwError = ERROR_SUCCESS;
+    BOOL bLocked;
+
+    hVolume = OpenVolumeDevice(pszVolumeName, GENERIC_READ | GENERIC_WRITE);
+    if (hVolume == INVALID_HANDLE_VALUE)
+        return GetLastError();
+
+    bLocked = DeviceIoControl(hVolume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &dwBytes, NULL);
+    if (!bLocked)
+    {
+        /* in use: left as it is */
+        dwError = GetLastError();
+    }
+    else if (!DeviceIoControl(hVolume, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &dwBytes, NULL) ||
+             !DeviceIoControl(hVolume, IOCTL_VOLUME_OFFLINE, NULL, 0, NULL, 0, &dwBytes, NULL))
+    {
+        dwError = GetLastError();
+    }
+
+    if (bLocked)
+        DeviceIoControl(hVolume, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, &dwBytes, NULL);
+    CloseHandle(hVolume);
+    return dwError;
+}
+
+/*
+ * A volume that was opened while it was offline got the RAW file system, which stays mounted when the
+ * volume comes online. If no file system recognizes the volume now, dismount that one (the volume is locked
+ * first, so a volume in use is left as it is), and the next open mounts the right file system.
+ */
+static VOID
+RemountVolumeIfUnrecognized(
+    _In_ HANDLE hVolume,
+    _In_ PCWSTR pszVolumeName)
+{
+    DWORD dwBytes;
+
+    if (GetVolumeInformationW(pszVolumeName, NULL, 0, NULL, NULL, NULL, NULL, 0) ||
+        GetLastError() != ERROR_UNRECOGNIZED_VOLUME)
+        return;
+
+    if (DeviceIoControl(hVolume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &dwBytes, NULL))
+    {
+        DeviceIoControl(hVolume, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &dwBytes, NULL);
+        DeviceIoControl(hVolume, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, &dwBytes, NULL);
+    }
+}
+
 /* Whether the volume can be reached by any path: a drive letter or a mounted folder (the offline command refuses these) */
 static BOOL
 VolumeHasAccessPath(
@@ -118,6 +232,8 @@ SetVolumeOffline(
             CloseHandle(hVolume);
         return FAIL_LEVEL(bNoErr, TRUE, EXIT_CMD_FAILED);
     }
+    if (!bOffline)
+        RemountVolumeIfUnrecognized(hVolume, CurrentVolume->VolumeName);
     CloseHandle(hVolume);
 
     ConResPuts(StdOut, bOffline ? IDS_OFFLINE_VOLUME_SUCCESS : IDS_ONLINE_VOLUME_SUCCESS);

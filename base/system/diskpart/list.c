@@ -392,6 +392,7 @@ PrintVolume(
     BOOL bOffline = FALSE;
     WCHAR szSizeBuffer[8];
     INT nVolumeType, nVolumeStatus;
+    PWSTR pszPaths, pszPath;
 
     if (VolumeEntry->VolumeType != VOLUME_TYPE_PARTITION)
     {
@@ -470,6 +471,18 @@ PrintVolume(
                  szSizeBuffer,
                  szStatusBuffer,
                  szInfoBuffer);
+
+    /* the folders the volume is mounted at, one line each under the row (as Windows Server 2022 lists them; the letter is in the Ltr column) */
+    pszPaths = GetVolumeAccessPaths(VolumeEntry->VolumeName);
+    if (pszPaths != NULL)
+    {
+        for (pszPath = pszPaths; *pszPath != UNICODE_NULL; pszPath += wcslen(pszPath) + 1)
+        {
+            if (!IsDriveRootPath(pszPath))
+                ConPrintf(StdOut, L"    %s\n", pszPath);
+        }
+        HeapFree(GetProcessHeap(), 0, pszPaths);
+    }
 }
 
 
