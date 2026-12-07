@@ -292,7 +292,7 @@ KeUserModeCallback(
 
         /* Make sure it's all writable */
         ProbeForWrite(CalloutFrame,
-                      sizeof(PUCALLOUT_FRAME) + ArgumentLength,
+                      sizeof(UCALLOUT_FRAME) + ArgumentLength,
                       sizeof(PVOID));
 
         /* Copy the buffer into the stack */
