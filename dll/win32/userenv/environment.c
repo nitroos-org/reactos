@@ -25,6 +25,7 @@
  */
 
 #include "precomp.h"
+#include <ntsecapi.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -514,6 +515,37 @@ IsLocalSystemToken(HANDLE hToken)
 }
 
 
+/* A LocalAlloc'ed copy of the name of the workgroup or domain the computer belongs to, NULL if it has none */
+static
+PWSTR
+GetPrimaryDomainName(VOID)
+{
+    LSA_OBJECT_ATTRIBUTES ObjectAttributes;
+    LSA_HANDLE PolicyHandle;
+    PPOLICY_PRIMARY_DOMAIN_INFO DomainInfo = NULL;
+    PWSTR Copy = NULL;
+
+    ZeroMemory(&ObjectAttributes, sizeof(ObjectAttributes));
+    if (!NT_SUCCESS(LsaOpenPolicy(NULL, &ObjectAttributes, POLICY_VIEW_LOCAL_INFORMATION, &PolicyHandle)))
+        return NULL;
+
+    if (NT_SUCCESS(LsaQueryInformationPolicy(PolicyHandle, PolicyPrimaryDomainInformation, (PVOID*)&DomainInfo)) &&
+        DomainInfo != NULL)
+    {
+        if (DomainInfo->Name.Buffer != NULL && DomainInfo->Name.Length != 0)
+        {
+            Copy = LocalAlloc(LPTR, DomainInfo->Name.Length + sizeof(WCHAR));
+            if (Copy != NULL)
+                CopyMemory(Copy, DomainInfo->Name.Buffer, DomainInfo->Name.Length);
+        }
+        LsaFreeMemory(DomainInfo);
+    }
+
+    LsaClose(PolicyHandle);
+    return Copy;
+}
+
+
 /* A LocalAlloc'ed copy of a variable of an environment block, NULL if it has none */
 static
 PWSTR
@@ -857,7 +889,12 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
      * and we stop here, otherwise continue setting the user-specific variables.
      */
     if (hToken == NULL)
+    {
+        /* A block that does not inherit names SYSTEM as the user on Windows (measured on Windows Server 2022) */
+        if (!bInherit)
+            SetUserEnvironmentVariable(Environment, L"USERNAME", L"SYSTEM", FALSE);
         return TRUE;
+    }
 
     /*
      * The hive of the user is loaded only while the user has a profile loaded. As on Windows, a token whose
@@ -919,6 +956,38 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
                              &lpUserName,
                              &lpDomainName))
     {
+        /* LocalSystem is the computer on Windows: USERNAME is the computer name with a dollar sign and
+         * USERDOMAIN the workgroup or domain name (measured on Windows Server 2022 for a LocalSystem
+         * service, a LocalSystem task and CreateEnvironmentBlock with the LocalSystem token) */
+        if (IsLocalSystemToken(hToken))
+        {
+            PWSTR lpComputer;
+            PWSTR lpPrimary = GetPrimaryDomainName();
+            DWORD cchComputer = MAX_COMPUTERNAME_LENGTH + 2;
+
+            lpComputer = LocalAlloc(LPTR, cchComputer * sizeof(WCHAR));
+            if (lpComputer != NULL)
+            {
+                cchComputer = MAX_COMPUTERNAME_LENGTH + 1;
+                if (GetComputerNameW(lpComputer, &cchComputer) && cchComputer != 0)
+                {
+                    lpComputer[cchComputer] = L'$';
+                    lpComputer[cchComputer + 1] = UNICODE_NULL;
+                    LocalFree(lpUserName);
+                    lpUserName = lpComputer;
+                }
+                else
+                {
+                    LocalFree(lpComputer);
+                }
+            }
+            if (lpPrimary != NULL)
+            {
+                LocalFree(lpDomainName);
+                lpDomainName = lpPrimary;
+            }
+        }
+
         /* Set 'USERNAME' variable */
         SetUserEnvironmentVariable(Environment,
                                    L"USERNAME",

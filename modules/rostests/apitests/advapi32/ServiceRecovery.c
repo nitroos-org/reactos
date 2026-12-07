@@ -111,6 +111,24 @@ static void WhoAmIMode(PCSTR File)
     }
 }
 
+/* Mode "envdump FILE": the recovery command writes USERNAME and USERPROFILE of its environment into a file */
+static void EnvDumpMode(PCSTR File)
+{
+    CHAR Name[128] = "", Profile[MAX_PATH] = "", Text[2 * MAX_PATH] = "";
+    DWORD Written;
+    HANDLE hFile;
+
+    GetEnvironmentVariableA("USERNAME", Name, sizeof(Name));
+    GetEnvironmentVariableA("USERPROFILE", Profile, sizeof(Profile));
+    StringCchPrintfA(Text, sizeof(Text), "%s\n%s\n", Name, Profile);
+    hFile = CreateFileA(File, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        WriteFile(hFile, Text, lstrlenA(Text), &Written, NULL);
+        CloseHandle(hFile);
+    }
+}
+
 /*** Tester part of the test ***/
 
 typedef struct _SVC
@@ -620,6 +638,51 @@ static void TestRunCommandAccount(void)
     LocalFree(Sa.lpSecurityDescriptor);
 }
 
+/* The recovery command of a LocalSystem service has the environment of LocalSystem, not of the Default user */
+static void TestRunCommandEnvironment(void)
+{
+    SVC Svc;
+    SERVICE_STATUS_PROCESS Status;
+    SC_ACTION Actions[1] = { { SC_ACTION_RUN_COMMAND, 200 } };
+    WCHAR Exe[MAX_PATH], Dir[MAX_PATH], File[MAX_PATH], Command[3 * MAX_PATH];
+    CHAR Text[2 * MAX_PATH] = "", *Profile;
+    SIZE_T Length;
+
+    if (!GetTempPathW(_countof(Dir), Dir) || !GetModuleFileNameW(NULL, Exe, _countof(Exe)))
+    {
+        skip("No temporary path\n");
+        return;
+    }
+    StringCchPrintfW(File, _countof(File), L"%lssvcenv%lu.txt", Dir, GetCurrentProcessId());
+    DeleteFileW(File);
+    StringCchPrintfW(Command, _countof(Command), L"\"%ls\" ServiceRecovery envdump \"%ls\"", Exe, File);
+
+    if (!CreateTestService(&Svc))
+    {
+        skip("Cannot create the service: %lu\n", GetLastError());
+        return;
+    }
+    SetActions(&Svc, 3600, Command, 1, Actions);
+    if (StartAndWait(&Svc, &Status))
+    {
+        Crash(&Svc);
+        WaitFileText(File, 20000);
+        ok(ReadText(File, Text, sizeof(Text)), "The recovery command did not run\n");
+        trace("recovery command environment '%s'\n", Text);
+        Profile = strchr(Text, '\n');
+        ok(Profile != NULL, "The recovery command wrote no environment\n");
+        if (Profile)
+        {
+            *Profile++ = 0;
+            Length = strlen(Text);
+            ok(Length > 1 && Text[Length - 1] == '$', "USERNAME is '%s', expected the computer name and a dollar sign\n", Text);
+            ok(strstr(Profile, "systemprofile") != NULL, "USERPROFILE is '%s', expected the profile of LocalSystem\n", Profile);
+        }
+    }
+    DestroyTestService(&Svc);
+    DeleteFileW(File);
+}
+
 /* A service that is marked for delete and then crashes has no failure actions: no command runs */
 static void TestDeletedServiceCrash(void)
 {
@@ -679,6 +742,11 @@ START_TEST(ServiceRecovery)
         WhoAmIMode(argv[3]);
         return;
     }
+    if (argc >= 4 && !strcmp(argv[2], "envdump"))
+    {
+        EnvDumpMode(argv[3]);
+        return;
+    }
     if (argc >= 3)
     {
         WCHAR Name[64];
@@ -705,5 +773,6 @@ START_TEST(ServiceRecovery)
     TestResetPeriod();
     TestRunCommand();
     TestRunCommandAccount();
+    TestRunCommandEnvironment();
     TestDeletedServiceCrash();
 }

@@ -2590,7 +2590,15 @@ ChangePos:
     LRESULT OnEndSession(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         if (wParam)
+        {
             SaveState();
+            /* Winlogon ends this process after the notification, and the global atoms of the DDE service
+             * names (Folders, Progman, Shell and the per-process names) outlive it: they belong to the window
+             * station, which stays for the next logon */
+#if !WIN7_COMPAT_MODE
+            _ShellDDEInit(FALSE);
+#endif
+        }
         return 0;
     }
 

@@ -2520,9 +2520,22 @@ ScmProcessServiceFailure(PSERVICE Service, PSERVICE_IMAGE Image, PLIST_ENTRY pLo
             }
             else if (Action.Type == SC_ACTION_RUN_COMMAND)
             {
-                /* The environment of a service account needs its profile, which goes with the image */
-                if (!CreateEnvironmentBlock(&pContext->lpEnvironment, pContext->hToken, pContext->hToken == NULL))
+                /* The environment of a service account needs its profile, which goes with the image.
+                 * A LocalSystem service has no logon token: its command gets the environment of the
+                 * token of this process, as ScmStartUserModeService does for the service itself */
+                HANDLE hSystemToken = NULL;
+
+                if (pContext->hToken == NULL &&
+                    !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &hSystemToken))
+                    hSystemToken = NULL;
+
+                if (!CreateEnvironmentBlock(&pContext->lpEnvironment,
+                                            pContext->hToken != NULL ? pContext->hToken : hSystemToken,
+                                            pContext->hToken == NULL))
                     pContext->lpEnvironment = NULL;
+
+                if (hSystemToken != NULL)
+                    CloseHandle(hSystemToken);
             }
         }
 
