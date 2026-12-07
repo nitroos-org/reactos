@@ -542,6 +542,24 @@ test_ExtraDirectories(
                            ((Case->Extras & IL_EXTRA_LOADCFG) ? IL_LOADCFG_SIZE : 0),
                        "extra %lu: LOAD_CONFIG size 0x%lx\n", Index,
                        Nt64->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG].Size);
+
+                    if (!(Case->Extras & IL_EXTRA_TLS))
+                    {
+                        /* The process starts at mscoree!_CorExeMain, and that is the start address of its main
+                           thread, not the (stub) entry in the headers */
+                        PVOID Start = NULL;
+                        MEMORY_BASIC_INFORMATION Mbi;
+                        NTSTATUS Status = NtQueryInformationThread(ProcessInfo.hThread,
+                                                                   ThreadQuerySetWin32StartAddress,
+                                                                   &Start, sizeof(Start), NULL);
+
+                        ok(Status == STATUS_SUCCESS, "extra %lu: NtQueryInformationThread returned 0x%08lx\n", Index, Status);
+                        ok(Start != (PVOID)((PUCHAR)Base + Nt64->OptionalHeader.AddressOfEntryPoint),
+                           "extra %lu: the main thread's Win32 start address %p is the entry of the headers\n", Index, Start);
+                        ok(VirtualQueryEx(ProcessInfo.hProcess, Start, &Mbi, sizeof(Mbi)) == sizeof(Mbi) &&
+                           Mbi.Type == MEM_IMAGE && Mbi.AllocationBase != Base,
+                           "extra %lu: the main thread's Win32 start address %p is not in another image\n", Index, Start);
+                    }
                 }
                 else
                 {

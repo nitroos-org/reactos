@@ -3684,6 +3684,12 @@ LdrpInitializeProcess(IN PCONTEXT Context,
 #elif defined(_M_IX86)
             Context->Eax = (ULONG_PTR)CorExeMain;
 #endif
+            /* The start address the main thread reports is the entry the process really starts at, not the
+             * header's (the image base when the header has none). Best effort: a failure changes nothing else. */
+            NtSetInformationThread(NtCurrentThread(),
+                                   ThreadQuerySetWin32StartAddress,
+                                   &CorExeMain,
+                                   sizeof(CorExeMain));
         }
     }
 
