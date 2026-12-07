@@ -86,7 +86,9 @@ static UCHAR NgLockCategory(VOID)
 {
     PIRP Top = IoGetTopLevelIrp();
     PIO_STACK_LOCATION Stack;
-    if ((ULONG_PTR)Top <= FSRTL_MAX_TOP_LEVEL_IRP_FLAG)
+    /* The top-level pointer is not always an IRP: another file system (a CD file system reading a disc
+     * image stored here) leaves a pointer to its own thread context */
+    if ((ULONG_PTR)Top <= FSRTL_MAX_TOP_LEVEL_IRP_FLAG || Top->Type != IO_TYPE_IRP)
         return NG_LOCK_NO_IRP;
     Stack = IoGetCurrentIrpStackLocation(Top);
     if (Top->Flags & IRP_PAGING_IO)
