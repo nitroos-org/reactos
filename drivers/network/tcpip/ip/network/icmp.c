@@ -66,10 +66,13 @@ VOID ICMPReceive(
     TI_DbgPrint(DEBUG_ICMP, ("ICMPReceive: Size (%d) HeaderSize (%d) Type (%d) Code (%d) Checksum (0x%x)\n",
         IPPacket->TotalSize, IPPacket->HeaderSize, ICMPHeader->Type, ICMPHeader->Code, ICMPHeader->Checksum));
 
+    IP4_COUNT(IcmpInMsgs);
+
     /* Discard too short packets */
     if (DataSize < sizeof(ICMP_HEADER))
     {
         TI_DbgPrint(DEBUG_ICMP, ("Packet doesn't fit ICMP header. Discarded\n"));
+        IP4_COUNT(IcmpInErrors);
         return;
     }
 
@@ -77,8 +80,11 @@ VOID ICMPReceive(
     if (!IPv4CorrectChecksum(IPPacket->Data, DataSize))
     {
         TI_DbgPrint(DEBUG_ICMP, ("Bad ICMP checksum. Packet discarded\n"));
+        IP4_COUNT(IcmpInErrors);
         return;
     }
+
+    IP4_COUNT_ICMP(In, ICMPHeader->Type);
 
     RawIpReceive(Interface, IPPacket);
 

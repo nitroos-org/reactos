@@ -381,8 +381,13 @@ VOID ProcessFragment(
       (MoreFragments && ((IPPacket->TotalSize - IPPacket->HeaderSize) & 7) != 0))
   {
     TI_DbgPrint(MIN_TRACE, ("Dropping malformed, oversized or misaligned IP fragment.\n"));
+    IP4_COUNT(InHdrErrors);
     return;
   }
+
+  /* A piece of a datagram that is put together here (a whole datagram takes the same way through below) */
+  if (MoreFragments || FragFirst != 0)
+    IP4_COUNT(ReasmReqds);
 
   /* Check if we already have an reassembly structure for this datagram */
   IPDR = GetReassemblyInfo(IPPacket, &OldIrql);
@@ -610,8 +615,14 @@ VOID ProcessFragment(
     FreeIPDR(IPDR);
 
     if (!Success)
+    {
       /* Not enough free resources, discard the packet */
+      IP4_COUNT(ReasmFails);
       return;
+    }
+
+    if (MoreFragments || FragFirst != 0)
+      IP4_COUNT(ReasmOks);
 
     DISPLAY_IP_PACKET(&Datagram);
 
@@ -691,6 +702,7 @@ VOID IPDatagramReassemblyTimeout(
            TcpipReleaseSpinLockFromDpcLevel(&CurrentIPDR->Lock);
            RemoveEntryList(CurrentEntry);
            InterlockedDecrement(&ReassemblyCount);
+           IP4_COUNT(ReasmFails);
            FreeIPDR(CurrentIPDR);
        }
        else
@@ -719,6 +731,8 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
 
     TI_DbgPrint(DEBUG_IP, ("Received IPv4 datagram.\n"));
 
+    IP4_COUNT(InReceives);
+
     /* Read in the first IP header byte for size information */
     BytesCopied = CopyPacketToBuffer((PCHAR)&FirstByte,
                                      IPPacket->NdisPacket,
@@ -728,6 +742,7 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
     {
         TI_DbgPrint(MIN_TRACE, ("Failed to copy in first byte\n"));
         /* Discard packet */
+        IP4_COUNT(InHdrErrors);
         return;
     }
 
@@ -739,6 +754,7 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
         TI_DbgPrint(MIN_TRACE, ("Datagram received with incorrect header size (%d).\n",
 	      IPPacket->HeaderSize));
         /* Discard packet */
+        IP4_COUNT(InHdrErrors);
         return;
     }
 
@@ -750,6 +766,7 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
     {
         TI_DbgPrint(MIN_TRACE, ("No resources to allocate header\n"));
         /* Discard packet */
+        IP4_COUNT(InDiscards);
         return;
     }
 
@@ -763,6 +780,7 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
     {
         TI_DbgPrint(MIN_TRACE, ("Failed to copy in header\n"));
         /* Discard packet */
+        IP4_COUNT(InHdrErrors);
         return;
     }
 
@@ -771,6 +789,7 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
         TI_DbgPrint(MIN_TRACE, ("Datagram received with bad checksum. Checksum field (0x%X)\n",
 	      WN2H(((PIPv4_HEADER)IPPacket->Header)->Checksum)));
         /* Discard packet */
+        IP4_COUNT(InHdrErrors);
         return;
     }
 
@@ -792,6 +811,7 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
         TI_DbgPrint(MIN_TRACE, ("IP total length (%d) exceeds delivered length; discarding.\n",
                                 IPPacket->TotalSize));
         /* Discard packet */
+        IP4_COUNT(InHdrErrors);
         return;
     }
 

@@ -323,6 +323,28 @@ VOID IPDispatchProtocol(
     PIP_INTERFACE Interface,
     PIP_PACKET IPPacket);
 
+/* The IPv4, UDP and ICMP counters of IP_IPV4_STATS_ENTRY_ID (mibinfo.c). Every IPv4 datagram passes the receive
+   and send routines of this driver, lwIP's TCP included, so they are counted here; ICMP by message type */
+#define IP4_ICMP_TYPES 19
+
+typedef struct _IP4_COUNTERS
+{
+    volatile LONG InReceives, InHdrErrors, InDiscards, InUnknownProtos, InDelivers;
+    volatile LONG OutRequests, OutDiscards;
+    volatile LONG ReasmReqds, ReasmOks, ReasmFails;
+    volatile LONG FragOks, FragFails, FragCreates;
+    volatile LONG UdpInDatagrams, UdpNoPorts, UdpInErrors, UdpOutDatagrams;
+    volatile LONG IcmpInMsgs, IcmpInErrors, IcmpOutMsgs;
+    volatile LONG IcmpIn[IP4_ICMP_TYPES], IcmpOut[IP4_ICMP_TYPES];
+} IP4_COUNTERS;
+
+extern IP4_COUNTERS Ip4Counters;
+
+#define IP4_COUNT(Field) ((VOID)InterlockedIncrement(&Ip4Counters.Field))
+#define IP4_COUNT_ADD(Field, Count) ((VOID)InterlockedExchangeAdd(&Ip4Counters.Field, (LONG)(Count)))
+#define IP4_COUNT_ICMP(Direction, Type) \
+    do { if ((Type) < IP4_ICMP_TYPES) InterlockedIncrement(&Ip4Counters.Icmp##Direction[(Type)]); } while (0)
+
 VOID IPRegisterProtocol(
     UINT ProtocolNumber,
     IP_PROTOCOL_HANDLER Handler);

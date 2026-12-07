@@ -9,6 +9,7 @@
  */
 
 #include "precomp.h"
+#include <icmp.h>
 
 BOOLEAN PrepareNextFragment(PIPFRAGMENT_CONTEXT IFC);
 NTSTATUS IPSendFragment(PNDIS_PACKET NdisPacket,
@@ -155,6 +156,7 @@ NTSTATUS SendFragments(
     PVOID Data;
     UINT BufferSize = PathMTU, InSize;
     PCHAR InData;
+    ULONG Fragments = 0;
 
     TI_DbgPrint(MAX_TRACE, ("Called. IPPacket (0x%X)  NCE (0x%X)  PathMTU (%d).\n",
         IPPacket, NCE, PathMTU));
@@ -203,6 +205,8 @@ NTSTATUS SendFragments(
 
     while (PrepareNextFragment(IFC))
     {
+        Fragments++;
+
         /* Wait for this fragment's own completion, not the last one's (the event is a
            notification event); it may complete before IPSendFragment returns */
         KeClearEvent(&IFC->Event);
@@ -221,11 +225,48 @@ NTSTATUS SendFragments(
             break;
     }
 
+    if (!NT_SUCCESS(NdisStatus))
+        IP4_COUNT(OutDiscards);
+    if (Fragments > 1)
+    {
+        /* A datagram that went out in pieces (or failed on the way) */
+        if (NT_SUCCESS(NdisStatus))
+        {
+            IP4_COUNT(FragOks);
+            IP4_COUNT_ADD(FragCreates, Fragments);
+        }
+        else
+        {
+            IP4_COUNT(FragFails);
+        }
+    }
+
     FreeNdisPacket(IFC->NdisPacket);
     ExFreePoolWithTag(IFC, IFC_TAG);
     IPPacket->Free(IPPacket);
 
     return NdisStatus;
+}
+
+/* The counters of a datagram that is sent (every IPv4 datagram of this computer passes IPSendDatagram, TCP's too) */
+static VOID CountSentDatagram(PIP_PACKET IPPacket)
+{
+    PIPv4_HEADER Header = IPPacket->Header;
+
+    if (IPPacket->Type != IP_ADDRESS_V4 || Header == NULL)
+        return;
+
+    IP4_COUNT(OutRequests);
+    if (Header->Protocol == IPPROTO_UDP)
+    {
+        IP4_COUNT(UdpOutDatagrams);
+    }
+    else if (Header->Protocol == IPPROTO_ICMP)
+    {
+        IP4_COUNT(IcmpOutMsgs);
+        if (IPPacket->Data != NULL && IPPacket->TotalSize >= IPPacket->HeaderSize + sizeof(ICMP_HEADER))
+            IP4_COUNT_ICMP(Out, ((PICMP_HEADER)IPPacket->Data)->Type);
+    }
 }
 
 NTSTATUS IPSendDatagram(PIP_PACKET IPPacket, PNEIGHBOR_CACHE_ENTRY NCE)
@@ -248,6 +289,8 @@ NTSTATUS IPSendDatagram(PIP_PACKET IPPacket, PNEIGHBOR_CACHE_ENTRY NCE)
 
     DISPLAY_IP_PACKET(IPPacket);
 
+    CountSentDatagram(IPPacket);
+
     /* Fetch path MTU now, because it may change */
     PathMTU = NCE->Interface->MTU;
     TI_DbgPrint(MID_TRACE,("PathMTU: %d\n", PathMTU));
@@ -256,6 +299,7 @@ NTSTATUS IPSendDatagram(PIP_PACKET IPPacket, PNEIGHBOR_CACHE_ENTRY NCE)
        reads the addresses, then the link information) */
     if (PathMTU == 0)
     {
+        IP4_COUNT(OutDiscards);
         IPPacket->Free(IPPacket);
         return STATUS_NETWORK_UNREACHABLE;
     }

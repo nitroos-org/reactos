@@ -360,6 +360,10 @@ TCPQueryIpv6Nd(PVOID Out, ULONG OutSize);
 ULONG
 TCPQueryIpv6Stats(PVOID Out, ULONG OutSize);
 
+/* The IP_IPV4_STATS_ENTRY_ID answer (mibinfo.c); same convention */
+ULONG
+TCPQueryIpv4Stats(PVOID Out, ULONG OutSize);
+
 /* The IPv6 route table (route6.c): the IP_IPV6_ROUTE_ENTRY_ID answer (same convention), IOCTL_IP6_ROUTE_CONFIG,
    and the routes of an interface that goes (core lock held, before netif_remove) */
 ULONG

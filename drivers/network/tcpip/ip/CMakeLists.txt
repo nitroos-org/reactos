@@ -33,6 +33,7 @@ list(APPEND SOURCE
     transport/tcp/ifcfg.c
     transport/tcp/if6.c
     transport/tcp/iid6.c
+    transport/tcp/mibinfo.c
     transport/tcp/nd6info.c
     transport/tcp/persist6.c
     transport/tcp/rdnss6.c

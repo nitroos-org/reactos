@@ -144,6 +144,10 @@ VOID NTAPI IPTimeoutDpcFn(PKDPC Dpc,
 }
 
 
+VOID DefaultProtocolHandler(
+    PIP_INTERFACE Interface,
+    PIP_PACKET IPPacket);
+
 VOID IPDispatchProtocol(
     PIP_INTERFACE Interface,
     PIP_PACKET IPPacket)
@@ -176,14 +180,25 @@ VOID IPDispatchProtocol(
 
     /* NitroOS inbound filter: the one place every complete received datagram passes */
     if (!NITROFW_INBOUND_OK(Interface, IPPacket, Protocol))
+    {
+        IP4_COUNT(InDiscards);
         return;
+    }
 
     NBResetNeighborTimeout(&SrcAddress);
 
     if (Protocol < IP_PROTOCOL_TABLE_SIZE)
     {
+       /* A protocol nobody registered is counted by the default handler */
+       if (ProtocolTable[Protocol] != DefaultProtocolHandler)
+           IP4_COUNT(InDelivers);
+
        /* Call the appropriate protocol handler */
        (*ProtocolTable[Protocol])(Interface, IPPacket);
+    }
+    else
+    {
+       IP4_COUNT(InUnknownProtos);
     }
 }
 
@@ -508,6 +523,7 @@ VOID DefaultProtocolHandler(
 			    "discarded.\n", Interface));
 
     Interface->Stats.InDiscardedUnknownProto++;
+    IP4_COUNT(InUnknownProtos);
 }
 
 

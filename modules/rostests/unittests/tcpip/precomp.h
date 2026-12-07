@@ -32,6 +32,7 @@ typedef struct _NPAGED_LOOKASIDE_LIST {
 #define PAGED_CODE()
 #define TI_DbgPrint(Level, Args)
 #define DISPLAY_IP_PACKET(Packet)
+#define IP4_COUNT(Field) ((void)0)
 #define NonPagedPool 0
 #define PACKET_BUFFER_TAG 'pbPI'
 #define WN2H(w) ((USHORT)((((w) & 0xFF) << 8) | (((w) >> 8) & 0xFF)))
