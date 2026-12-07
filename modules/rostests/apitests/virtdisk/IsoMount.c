@@ -658,3 +658,57 @@ START_TEST(MountCycles)
     DeleteFileW(Path);
     HeapFree(GetProcessHeap(), 0, Iso);
 }
+
+/*
+ * The sequence the shell runs for "Eject" on a drive: lock, dismount, allow removal, eject. It stops at the
+ * first request that fails; the "allow removal" request was refused by the driver, so no eject from Explorer worked.
+ */
+START_TEST(ShellEject)
+{
+    BYTE *Iso;
+    DWORD Size, Error, Bytes;
+    WCHAR Path[MAX_PATH], Dev[8];
+    HANDLE Disk = NULL, Volume;
+    WCHAR Letter;
+    PREVENT_MEDIA_REMOVAL Removal;
+
+    Iso = BuildIso(&Size);
+    if (Iso == NULL || !WriteImage(Iso, Size, Path))
+    {
+        skip("cannot write the image\n");
+        return;
+    }
+
+    Error = OpenIso(Path, &Disk);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        goto Cleanup;
+    Error = AttachPermanent(Disk);
+    ok_dec(Error, ERROR_SUCCESS);
+    Letter = (Error == ERROR_SUCCESS) ? DriveOf(Disk) : 0;
+    if (Letter == 0)
+    {
+        CloseHandle(Disk);
+        goto Cleanup;
+    }
+
+    wsprintfW(Dev, L"\\\\.\\%c:", Letter);
+    Volume = CreateFileW(Dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    ok(Volume != INVALID_HANDLE_VALUE, "open %S: %lu\n", Dev, GetLastError());
+    if (Volume != INVALID_HANDLE_VALUE)
+    {
+        ok(DeviceIoControl(Volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL), "lock: %lu\n", GetLastError());
+        ok(DeviceIoControl(Volume, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL), "dismount: %lu\n", GetLastError());
+        Removal.PreventMediaRemoval = FALSE;
+        ok(DeviceIoControl(Volume, IOCTL_STORAGE_MEDIA_REMOVAL, &Removal, sizeof(Removal), NULL, 0, &Bytes, NULL),
+           "allow removal: %lu\n", GetLastError());
+        ok(DeviceIoControl(Volume, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &Bytes, NULL), "eject: %lu\n", GetLastError());
+        CloseHandle(Volume);
+    }
+    ok(!DriveExists(Letter), "drive %c: is still there after the eject\n", Letter);
+    CloseHandle(Disk);
+
+Cleanup:
+    DeleteFileW(Path);
+    HeapFree(GetProcessHeap(), 0, Iso);
+}
