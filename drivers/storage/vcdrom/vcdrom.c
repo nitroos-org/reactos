@@ -315,9 +315,14 @@ ViInstallImage(PDEVICE_OBJECT DeviceObject, PFILE_OBJECT File, HANDLE KernelHand
         return STATUS_INVALID_DEVICE_REQUEST;
     }
 
-    /* A regular file on a local file system, never a device, a share or a drive of this driver */
+    /*
+     * A regular file on a local file system (also on a disc: an image can be read from a CD or DVD),
+     * never a device, a share or a drive of this driver (checked below)
+     */
     FsDevice = IoGetRelatedDeviceObject(File);
-    if (FsDevice == NULL || FsDevice->DeviceType != FILE_DEVICE_DISK_FILE_SYSTEM)
+    if (FsDevice == NULL ||
+        (FsDevice->DeviceType != FILE_DEVICE_DISK_FILE_SYSTEM &&
+         FsDevice->DeviceType != FILE_DEVICE_CD_ROM_FILE_SYSTEM))
     {
         return STATUS_INVALID_PARAMETER;
     }
