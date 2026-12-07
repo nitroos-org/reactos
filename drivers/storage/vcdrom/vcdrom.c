@@ -59,6 +59,8 @@ typedef struct _DEVICE_EXTENSION
     /* Created by IOCTL_VCDROM_ATTACH_IMAGE: ejecting removes the drive */
     BOOLEAN AutoRemove;
     BOOLEAN Dying;
+    /* The owner's handle went while a file system had the volume mounted: the sweep removes the drive (under ViMutex) */
+    BOOLEAN RemovePending;
     /* Control file object whose cleanup removes the drive (compared only, never dereferenced) */
     PFILE_OBJECT Owner;
     /* The user who made the drive (NULL: made by the system or not known); only that user or an administrator can remove it */
@@ -86,6 +88,11 @@ static ULONG ViDevicesCount;
  */
 static LIST_ENTRY ViDrives;
 static PDEVICE_OBJECT ViControlDevice;
+/* The sweep thread (ViSweepDrives): woken when a drive gets RemovePending, then once a second while one is left */
+static KEVENT ViSweepEvent;
+static PKTHREAD ViSweepThread;
+static volatile BOOLEAN ViSweepStop;
+#define VCD_SWEEP_BATCH 16
 
 static VOID
 ViAcquireDrives(VOID)
@@ -421,6 +428,18 @@ ViLiveVolume(PDEVICE_OBJECT DeviceObject)
     return Live;
 }
 
+static BOOLEAN
+ViVpbLocked(PDEVICE_OBJECT DeviceObject)
+{
+    BOOLEAN Locked;
+    KIRQL Irql;
+
+    IoAcquireVpbSpinLock(&Irql);
+    Locked = (DeviceObject->Vpb != NULL && BooleanFlagOn(DeviceObject->Vpb->Flags, VPB_LOCKED));
+    IoReleaseVpbSpinLock(Irql);
+    return Locked;
+}
+
 /* Removes the drive entirely: the letter, the image, the device. Caller holds ViMutex or is unloading. */
 static NTSTATUS
 ViDeleteDevice(PDEVICE_OBJECT DeviceObject)
@@ -463,11 +482,134 @@ ViDeleteDevice(PDEVICE_OBJECT DeviceObject)
     return Status;
 }
 
+/*
+ * What the shell does before it ejects, done by the system for a drive of its own: open the volume, lock it,
+ * dismount it. The lock fails while any handle of the volume is open: the next pass of the sweep tries again.
+ * The name is the one of the drive device, never one a caller gave.
+ */
+static VOID
+ViDismountVolume(PDEVICE_OBJECT DeviceObject)
+{
+    ULONG_PTR NameBuffer[(sizeof(OBJECT_NAME_INFORMATION) + 64 * sizeof(WCHAR)) / sizeof(ULONG_PTR)];
+    POBJECT_NAME_INFORMATION Name = (POBJECT_NAME_INFORMATION)NameBuffer;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatus;
+    HANDLE Volume;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = ObQueryNameString(DeviceObject, Name, sizeof(NameBuffer), &Length);
+    if (!NT_SUCCESS(Status) || Name->Name.Length == 0)
+    {
+        return;
+    }
+    InitializeObjectAttributes(&ObjectAttributes, &Name->Name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = ZwOpenFile(&Volume, SYNCHRONIZE | FILE_READ_DATA, &ObjectAttributes, &IoStatus,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT);
+    if (!NT_SUCCESS(Status))
+    {
+        return;
+    }
+    Status = ZwFsControlFile(Volume, NULL, NULL, NULL, &IoStatus, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0);
+    if (NT_SUCCESS(Status))
+    {
+        ZwFsControlFile(Volume, NULL, NULL, NULL, &IoStatus, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0);
+    }
+    ZwClose(Volume);
+}
+
+/*
+ * A drive attached with ATTACH_FLAG_DETACH_ON_CLOSE loses its media when the owner's handle goes. When a file
+ * system still has a volume mounted on it, nothing would remove the drive afterwards: no request reaches the
+ * volume once its handles are closed (the handles of an exiting process close after the control handle), so it
+ * never dismounts, and the drive, the volume and its cache stay allocated until restart, one set per attach.
+ * The sweep removes such a drive once its volume can go: it dismounts the volume when no handle of it is left,
+ * then deletes the drive. The dismount and the open are requests to the file system that can come back into
+ * this driver, so they are sent without ViMutex.
+ */
+static VOID
+NTAPI
+ViSweepDrives(PVOID Context)
+{
+    PDEVICE_OBJECT Batch[VCD_SWEEP_BATCH];
+    PDEVICE_EXTENSION DeviceExtension;
+    LARGE_INTEGER Interval;
+    PLIST_ENTRY Entry;
+    BOOLEAN Pending = FALSE;
+    ULONG Count, i;
+
+    UNREFERENCED_PARAMETER(Context);
+    Interval.QuadPart = -10000000LL;
+    for (;;)
+    {
+        KeWaitForSingleObject(&ViSweepEvent, Executive, KernelMode, FALSE, Pending ? &Interval : NULL);
+        if (ViSweepStop)
+        {
+            break;
+        }
+
+        Count = 0;
+        Pending = FALSE;
+        ViAcquireDrives();
+        for (Entry = ViDrives.Flink; Entry != &ViDrives; Entry = Entry->Flink)
+        {
+            DeviceExtension = CONTAINING_RECORD(Entry, DEVICE_EXTENSION, DriveLink);
+            if (!DeviceExtension->RemovePending)
+            {
+                continue;
+            }
+            if (Count == VCD_SWEEP_BATCH)
+            {
+                Pending = TRUE;
+                break;
+            }
+            ObReferenceObject(DeviceExtension->DeviceObject);
+            Batch[Count++] = DeviceExtension->DeviceObject;
+        }
+        ViReleaseDrives();
+
+        for (i = 0; i < Count; i++)
+        {
+            DeviceExtension = Batch[i]->DeviceExtension;
+            if (ViLiveVolume(Batch[i]))
+            {
+                ViDismountVolume(Batch[i]);
+            }
+            ViAcquireDrives();
+            /* An eject or the unload may have removed it meanwhile */
+            if (DeviceExtension->RemovePending && !DeviceExtension->Dying)
+            {
+                /* A volume somebody else holds locked is his to dismount: wait for the lock to go */
+                if (ViLiveVolume(Batch[i]) || ViVpbLocked(Batch[i]))
+                {
+                    Pending = TRUE;
+                }
+                else
+                {
+                    ViDeleteDevice(Batch[i]);
+                }
+            }
+            ViReleaseDrives();
+            ObDereferenceObject(Batch[i]);
+        }
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
 VOID
 NTAPI
 VcdUnload(PDRIVER_OBJECT DriverObject)
 {
     PDEVICE_EXTENSION DeviceExtension;
+
+    if (ViSweepThread != NULL)
+    {
+        ViSweepStop = TRUE;
+        KeSetEvent(&ViSweepEvent, IO_NO_INCREMENT, FALSE);
+        KeWaitForSingleObject(ViSweepThread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(ViSweepThread);
+        ViSweepThread = NULL;
+    }
 
     ViAcquireDrives();
     while (!IsListEmpty(&ViDrives))
@@ -1935,6 +2077,7 @@ VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     PLIST_ENTRY Entry, Next;
     PDEVICE_EXTENSION DeviceExtension;
     PFILE_OBJECT File = IoGetCurrentIrpStackLocation(Irp)->FileObject;
+    BOOLEAN Sweep = FALSE;
 
     DeviceExtension = DeviceObject->DeviceExtension;
     if (DeviceExtension->IsControl && File != NULL)
@@ -1949,10 +2092,12 @@ VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 DeviceExtension->Owner = NULL;
                 if (ViLiveVolume(DeviceExtension->DeviceObject))
                 {
-                    /* The media goes, the drive stays empty: the file system finds the media gone at its next
-                     * request and dismounts, then an eject removes the drive. At most one drive per letter. */
+                    /* The media goes at once (open handles get the media-gone errors), the drive stays empty
+                     * until the sweep can dismount the volume, then it goes (ViSweepDrives) */
                     SetFlag(DeviceExtension->DeviceObject->Flags, DO_VERIFY_VOLUME);
                     ViReleaseImage(DeviceExtension);
+                    DeviceExtension->RemovePending = TRUE;
+                    Sweep = TRUE;
                 }
                 else
                 {
@@ -1961,6 +2106,10 @@ VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             }
         }
         ViReleaseDrives();
+        if (Sweep)
+        {
+            KeSetEvent(&ViSweepEvent, IO_NO_INCREMENT, FALSE);
+        }
     }
 
     ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
@@ -1976,9 +2125,12 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     UNICODE_STRING DeviceName;
     PDEVICE_OBJECT DeviceObject;
     PDEVICE_EXTENSION DeviceExtension;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE Thread;
 
     KeInitializeMutex(&ViMutex, 0);
     InitializeListHead(&ViDrives);
+    KeInitializeEvent(&ViSweepEvent, SynchronizationEvent, FALSE);
 
     DriverObject->DriverUnload = VcdUnload;
     DriverObject->MajorFunction[IRP_MJ_CREATE] = VcdHandle;
@@ -2018,6 +2170,24 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     }
     ClearFlag(DeviceObject->Flags, DO_DEVICE_INITIALIZING);
     ViControlDevice = DeviceObject;
+
+    /* Without the sweep a drive whose owner went with a volume mounted stays empty until an eject */
+    InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = PsCreateSystemThread(&Thread, SYNCHRONIZE, &ObjectAttributes, NULL, NULL, ViSweepDrives, NULL);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ObReferenceObjectByHandle(Thread, SYNCHRONIZE, *PsThreadType, KernelMode, (PVOID *)&ViSweepThread,
+                                           NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            ViSweepThread = NULL;
+        }
+        ZwClose(Thread);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("No sweep thread: %lx\n", Status);
+    }
 
     /* Images that were set up to be mounted at every start */
     ViLoadImagesFromRegistry(DriverObject, RegistryPath);

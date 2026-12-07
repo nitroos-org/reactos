@@ -470,7 +470,7 @@ START_TEST(UdfRemoval)
     {
         HANDLE Second = INVALID_HANDLE_VALUE;
 
-        switch (i % 3)
+        switch (i % 4)
         {
             case 0: /* the shell's way while the volume is mounted */
                 Error = Attach(Control, Path, 0, &Letter);
@@ -502,6 +502,36 @@ START_TEST(UdfRemoval)
                            GetLastError());
                         CloseHandle(File);
                     }
+                }
+                break;
+
+            case 3: /* the order of an exiting process: the attaching handle closes first, then a file read through
+                     * the cache and a directory search; nobody ejects: the drive and its volume go by themselves */
+                Second = CreateFileW(L"\\\\.\\VirtualCdRom", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                     OPEN_EXISTING, 0, NULL);
+                Error = (Second == INVALID_HANDLE_VALUE) ? GetLastError() :
+                        Attach(Second, Path, ATTACH_FLAG_DETACH_ON_CLOSE, &Letter);
+                if (Error == ERROR_SUCCESS)
+                {
+                    WCHAR Pattern[8];
+                    WIN32_FIND_DATAW Found;
+                    HANDLE Search;
+
+                    ok(ReadHello(Letter), "cycle %lu: HELLO.TXT does not read back\n", i);
+                    File = OpenHello(Letter);
+                    ok(File != INVALID_HANDLE_VALUE, "cycle %lu: open %lu\n", i, GetLastError());
+                    wsprintfW(Pattern, L"%c:\\*", Letter);
+                    Search = FindFirstFileW(Pattern, &Found);
+                    ok(Search != INVALID_HANDLE_VALUE, "cycle %lu: search %lu\n", i, GetLastError());
+                    CloseHandle(Second);
+                    Second = INVALID_HANDLE_VALUE;
+                    if (Search != INVALID_HANDLE_VALUE)
+                        FindClose(Search);
+                    if (File != INVALID_HANDLE_VALUE)
+                        CloseHandle(File);
+                    for (k = 0; k < 100 && DriveExists(Letter); k++)
+                        Sleep(100);
+                    ok(!DriveExists(Letter), "cycle %lu: drive %c: stayed after its handles went\n", i, Letter);
                 }
                 break;
 
