@@ -3138,6 +3138,150 @@ static HRESULT ApplyRegistrySection(const FM_FEATURE *f, HKEY state, FILE *log)
     return hr;
 }
 
+/* [Path] Dir<N>=<folder>: folders that go on the machine PATH while the feature is enabled, as an installer puts a
+ * command-line tool within reach of every command prompt opened afterwards. Only what is really added is recorded
+ * (PathUndo), so a folder that was on the PATH before stays when the feature goes. The entry is a full path (or starts
+ * with a %VAR%) without ';' or '"': the PATH is one string and a separator in it would add more than the manifest names. */
+static HRESULT ApplyPathSection(const FM_FEATURE *f, HKEY state, FILE *log)
+{
+    WCHAR *sect, *p;
+    HRESULT hr = S_OK;
+    BOOL any = FALSE;
+
+    sect = ReadSection(f->ManifestPath, L"Path");
+    if (!sect) return S_OK;
+    for (p = sect; *p; p += wcslen(p) + 1)
+    {
+        WCHAR *eq = wcschr(p, L'='), text[MAX_PATH * 2];
+        DWORD added = 0;
+
+        if (!eq || !eq[1]) continue;
+        eq++;
+        if (wcspbrk(eq, L";\"") ||
+            !(eq[0] == L'%' || (((eq[0] >= L'A' && eq[0] <= L'Z') || (eq[0] >= L'a' && eq[0] <= L'z')) && eq[1] == L':' && eq[2] == L'\\')))
+        {
+            LOGF(log, L"  ERROR: [Path] entry is not a full folder name: %s\n", eq);
+            hr = E_INVALIDARG;
+            break;
+        }
+        if (!FmMachinePathAdd(eq, &added, text, ARRAYSIZE(text)))
+        {
+            LOGF(log, L"  ERROR: cannot add %s to the machine PATH\n", eq);
+            hr = E_FAIL;
+            break;
+        }
+        if (added)
+        {
+            MultiSzAppend(state, L"PathUndo", text);
+            LOGF(log, L"  path: added %s\n", text);
+            any = TRUE;
+        }
+        else
+            LOGF(log, L"  path: %s is on the PATH already\n", eq);
+    }
+    HeapFree(GetProcessHeap(), 0, sect);
+    if (any)
+    {
+        /* the hint "open a new terminal" (FmTakePathChange) and the broadcast that makes explorer re-read the environment */
+        g_PathChanged = TRUE;
+        StringCchCopyW(g_PathChangedName, ARRAYSIZE(g_PathChangedName), f->Name[0] ? f->Name : f->Id);
+        NotifyEnvironmentChanged();
+    }
+    return hr;
+}
+
+/* TRUE when featmgr runs as a person (not as LocalSystem, LocalService or NetworkService, which have no user session of
+ * their own: setup and services). */
+static BOOL RunsAsUser(void)
+{
+    static const WELL_KNOWN_SID_TYPE sysSids[] = { WinLocalSystemSid, WinLocalServiceSid, WinNetworkServiceSid };
+    HANDLE tok;
+    BYTE buf[SECURITY_MAX_SID_SIZE + 16], sid[SECURITY_MAX_SID_SIZE];
+    DWORD n = sizeof(buf), sn;
+    BOOL user = FALSE;
+    UINT i;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return FALSE;
+    if (GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &n))
+    {
+        PSID me = ((PTOKEN_USER)buf)->User.Sid;
+        user = TRUE;
+        for (i = 0; i < ARRAYSIZE(sysSids); i++)
+        {
+            sn = sizeof(sid);
+            if (CreateWellKnownSid(sysSids[i], NULL, (PSID)sid, &sn) && EqualSid(me, (PSID)sid)) user = FALSE;
+        }
+    }
+    CloseHandle(tok);
+    return user;
+}
+
+/* [Session] Start<N>=<command line>: programs of the feature that run in the session of whoever is signed in (a [Registry]
+ * Run entry starts them at the next sign-in only). Started here, in the session of the person who turns the feature on, so
+ * that the feature works at once; not waited for, not part of the rollback (a program that does not start is logged, the
+ * feature stays enabled and the Run entry starts it at the next sign-in). The program is given as for a hook: a full path
+ * to an existing file, no search path. Not started when featmgr runs as a system account (setup, first boot, a service). */
+static void StartSessionPrograms(const FM_FEATURE *f, FILE *log)
+{
+    WCHAR *sect, *p, sysdir[MAX_PATH];
+
+    sect = ReadSection(f->ManifestPath, L"Session");
+    if (!sect) return;
+    if (!RunsAsUser())
+    {
+        LOGF(log, L"  session: not started (featmgr runs as a system account); the next sign-in starts it\n");
+        HeapFree(GetProcessHeap(), 0, sect);
+        return;
+    }
+    if (!GetSystemDirectoryW(sysdir, ARRAYSIZE(sysdir)))
+    {
+        HeapFree(GetProcessHeap(), 0, sect);
+        return;
+    }
+    for (p = sect; *p; p += wcslen(p) + 1)
+    {
+        WCHAR *eq = wcschr(p, L'='), cmd[1024], prog[MAX_PATH];
+        STARTUPINFOW si;
+        PROCESS_INFORMATION pi;
+
+        if (!eq || !eq[1]) continue;
+        if (!ExpandEnvironmentStringsW(eq + 1, cmd, ARRAYSIZE(cmd)) || wcslen(cmd) >= ARRAYSIZE(cmd) - 1 ||
+            !HookProgram(cmd, prog, ARRAYSIZE(prog)))
+        {
+            LOGF(log, L"  session: not started, the program is not an existing file given by its full path: %s\n", eq + 1);
+            continue;
+        }
+        /* the program gets NUL for its standard handles: it must not keep featmgr's redirected output open */
+        {
+            SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+            HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                     OPEN_EXISTING, 0, NULL);
+            BOOL started;
+
+            ZeroMemory(&si, sizeof(si));
+            si.cb = sizeof(si);
+            if (nul != INVALID_HANDLE_VALUE)
+            {
+                si.dwFlags = STARTF_USESTDHANDLES;
+                si.hStdInput = si.hStdOutput = si.hStdError = nul;
+            }
+            started = CreateProcessW(prog, cmd, NULL, NULL, nul != INVALID_HANDLE_VALUE, CREATE_NO_WINDOW, NULL, sysdir,
+                                     &si, &pi);
+            if (nul != INVALID_HANDLE_VALUE)
+                CloseHandle(nul);
+            if (started)
+            {
+                LOGF(log, L"  session: started %s (pid %lu)\n", cmd, pi.dwProcessId);
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+            }
+            else
+                LOGF(log, L"  session: cannot start %s (%lu)\n", cmd, GetLastError());
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, sect);
+}
+
 static HRESULT FmEnableInner(LPCWSTR id, FILE *log);
 
 /* Scoop (and anything that sets [Install] RequireNtfs=<path>) needs an NTFS volume: it builds
@@ -3677,6 +3821,7 @@ static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
     RegDeleteValueW(state, L"RegUndo");
     RegDeleteValueW(state, L"Backups");
     RegDeleteValueW(state, L"Services");
+    RegDeleteValueW(state, L"PathUndo");
 
     /* payload files (a hosted pack: each one checked against its pinned hash where it lands) */
     hosted = HostedPack(&f);
@@ -3720,6 +3865,10 @@ static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
     hr = ApplyRegistrySection(&f, state, log);
     if (FAILED(hr)) goto done;
 
+    /* folders on the machine PATH */
+    hr = ApplyPathSection(&f, state, log);
+    if (FAILED(hr)) goto done;
+
     /* driver/service registration (after files + registry, so the image exists) */
     sect = ReadSection(f.ManifestPath, L"Service");
     if (sect)
@@ -3740,6 +3889,9 @@ static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
     hr = RunHook(f.ManifestPath, L"Enable", log);
     if (FAILED(hr)) goto done;
     if (hr == S_FALSE) { hr = S_OK; hookRan = FALSE; }
+
+    /* programs that run in the signed-in session (after the hook: the agent of a feature needs what the hook set up) */
+    StartSessionPrograms(&f, log);
 
     UtcNow(now, 32);
     SetStateSz(state, L"State", L"Enabled");
@@ -3780,10 +3932,23 @@ static BOOL HasBackup(const WCHAR *baks, LPCWSTR dest)
  * restore any backed-up originals. Used by disable and by enable rollback. */
 static void RevertState(HKEY state, FILE *log)
 {
-    WCHAR *files, *undo, *baks, *p;
+    WCHAR *files, *undo, *baks, *p, *paths;
 
     /* unregister services first: the driver image must not be in use when deleted */
     RemoveRecordedServices(state, log);
+
+    /* the PATH folders this feature added (the exact text it appended; a folder that was there before stays) */
+    paths = MultiSzRead(state, L"PathUndo");
+    if (paths)
+    {
+        for (p = paths; *p; p += wcslen(p) + 1)
+        {
+            LOGF(log, L"  path: removing %s\n", p);
+            FmMachinePathRemove(p);
+        }
+        HeapFree(GetProcessHeap(), 0, paths);
+        NotifyEnvironmentChanged();
+    }
 
     /* revert registry */
     undo = MultiSzRead(state, L"RegUndo");
@@ -3901,6 +4066,7 @@ static void RevertState(HKEY state, FILE *log)
     RegDeleteValueW(state, L"RegUndo");
     RegDeleteValueW(state, L"Backups");
     RegDeleteValueW(state, L"Services");
+    RegDeleteValueW(state, L"PathUndo");
 }
 
 static HRESULT DisableOne(LPCWSTR id, DWORD flags, FILE *log)
