@@ -60,6 +60,22 @@ check_localsystem_profile_variables(void)
     ExpandEnvironmentStringsW(L"%SystemRoot%\\TEMP", Expected, ARRAYSIZE(Expected));
     check_service_variable(L"TEMP", Expected);
     check_service_variable(L"TMP", Expected);
+
+    /* LocalSystem is the computer: USERNAME is the computer name and a dollar sign, USERDOMAIN the workgroup
+     * or domain name (measured on Windows Server 2022) */
+    dwSize = ARRAYSIZE(Profile);
+    if (GetComputerNameW(Profile, &dwSize))
+    {
+        StringCchCatW(Profile, ARRAYSIZE(Profile), L"$");
+        check_service_variable(L"USERNAME", Profile);
+    }
+    else
+    {
+        service_ok(FALSE, "GetComputerNameW failed: %lu\n", GetLastError());
+    }
+    dwSize = GetEnvironmentVariableW(L"USERDOMAIN", Expected, ARRAYSIZE(Expected));
+    service_ok(dwSize != 0 && dwSize < ARRAYSIZE(Expected) && _wcsicmp(Expected, L"NT AUTHORITY") != 0,
+               "USERDOMAIN is '%S'\n", dwSize ? Expected : L"(none)");
 }
 
 

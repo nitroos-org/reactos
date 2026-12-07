@@ -4,6 +4,7 @@
 
 extern void func_AppContainerProfile(void);
 extern void func_AppContainerRegisterSid(void);
+extern void func_CreateEnvironmentBlockNull(void);
 extern void func_DeleteProfile(void);
 extern void func_DeriveAppContainerSid(void);
 extern void func_GetProfileDirs(void);
@@ -19,6 +20,7 @@ const struct test winetest_testlist[] =
 {
     { "AppContainerProfile", func_AppContainerProfile },
     { "AppContainerRegisterSid", func_AppContainerRegisterSid },
+    { "CreateEnvironmentBlockNull", func_CreateEnvironmentBlockNull },
     { "DeleteProfile", func_DeleteProfile },
     { "DeriveAppContainerSid", func_DeriveAppContainerSid },
     { "GetProfileDirs", func_GetProfileDirs },
