@@ -400,13 +400,16 @@ ViReleaseImage(PDEVICE_EXTENSION DeviceExtension)
  * cdfs or udfs still has a live volume on the drive: one that was not locked and dismounted first (a dismount of
  * cdfs swaps in a fresh VPB; udfs keeps its VPB locked until the locking handle goes). Deleting the drive then would
  * strand that volume: no request reaches the file system again, so it never dismounts, and its memory (megabytes of
- * cache for a UDF volume) stays allocated until restart. RAW is not counted: it goes with its last handle by itself.
+ * cache for a UDF volume) stays allocated until restart. RAW goes with its last handle by itself, so it is counted
+ * only with IdleRaw and only when no file is open on it: a verify mounts RAW on a drive whose media went away
+ * without any open, and nothing would ever close it.
  */
 static BOOLEAN
-ViLiveVolume(PDEVICE_OBJECT DeviceObject)
+ViLiveVolume(PDEVICE_OBJECT DeviceObject, BOOLEAN IdleRaw)
 {
     static const UNICODE_STRING Raw = RTL_CONSTANT_STRING(L"\\FileSystem\\RAW");
     PDEVICE_OBJECT FileSystem = NULL;
+    ULONG References = 0;
     BOOLEAN Live;
     KIRQL Irql;
 
@@ -415,6 +418,7 @@ ViLiveVolume(PDEVICE_OBJECT DeviceObject)
         !BooleanFlagOn(DeviceObject->Vpb->Flags, VPB_LOCKED) && DeviceObject->Vpb->DeviceObject != NULL)
     {
         FileSystem = DeviceObject->Vpb->DeviceObject;
+        References = DeviceObject->Vpb->ReferenceCount;
         ObReferenceObject(FileSystem);
     }
     IoReleaseVpbSpinLock(Irql);
@@ -423,7 +427,8 @@ ViLiveVolume(PDEVICE_OBJECT DeviceObject)
     {
         return FALSE;
     }
-    Live = !RtlEqualUnicodeString(&FileSystem->DriverObject->DriverName, (PUNICODE_STRING)&Raw, TRUE);
+    Live = !RtlEqualUnicodeString(&FileSystem->DriverObject->DriverName, (PUNICODE_STRING)&Raw, TRUE) ||
+           (IdleRaw && References == 0);
     ObDereferenceObject(FileSystem);
     return Live;
 }
@@ -438,6 +443,61 @@ ViVpbLocked(PDEVICE_OBJECT DeviceObject)
     Locked = (DeviceObject->Vpb != NULL && BooleanFlagOn(DeviceObject->Vpb->Flags, VPB_LOCKED));
     IoReleaseVpbSpinLock(Irql);
     return Locked;
+}
+
+/*
+ * A drive about to go must not get a volume mounted after the check that it has none: an open of the drive
+ * (a directory listing, a read) that is already past the device checks of the I/O manager mounts it, the
+ * deleted drive then holds a volume that no request reaches any more, and the drive, its VPB and the volume
+ * stay allocated until restart. VPB_REMOVE_PENDING makes the I/O manager refuse every later mount; a mount
+ * that is already running holds the device lock. With Wait, the caller waits for it to end (only a caller
+ * that holds no lock and is not inside a request of a file system may: the mount and the verify, which hold
+ * the device lock, wait for the file system's resources); without, FALSE tells that one is running.
+ */
+static BOOLEAN
+ViBlockMounts(PDEVICE_OBJECT DeviceObject, BOOLEAN Wait)
+{
+    BOOLEAN Idle = TRUE;
+    KIRQL Irql;
+
+    if (Wait)
+    {
+        /* Holding the device lock: no mount and no verify runs, the VPB is the one that stays */
+        KeWaitForSingleObject(&DeviceObject->DeviceLock, Executive, KernelMode, FALSE, NULL);
+    }
+
+    IoAcquireVpbSpinLock(&Irql);
+    if (DeviceObject->Vpb != NULL)
+    {
+        SetFlag(DeviceObject->Vpb->Flags, VPB_REMOVE_PENDING);
+    }
+    IoReleaseVpbSpinLock(Irql);
+
+    if (Wait)
+    {
+        KeSetEvent(&DeviceObject->DeviceLock, IO_NO_INCREMENT, FALSE);
+    }
+    else
+    {
+        /* Read after the flag is set: a mount that takes the device lock later sees the flag and does not mount,
+         * and a verify that replaces the VPB later passes the flag on to the new one (IoVerifyVolume) */
+        Idle = (KeReadStateEvent(&DeviceObject->DeviceLock) != 0);
+    }
+    return Idle;
+}
+
+/* The drive stays after all: it can be mounted again */
+static VOID
+ViAllowMounts(PDEVICE_OBJECT DeviceObject)
+{
+    KIRQL Irql;
+
+    IoAcquireVpbSpinLock(&Irql);
+    if (DeviceObject->Vpb != NULL)
+    {
+        ClearFlag(DeviceObject->Vpb->Flags, VPB_REMOVE_PENDING);
+    }
+    IoReleaseVpbSpinLock(Irql);
 }
 
 /* Removes the drive entirely: the letter, the image, the device. Caller holds ViMutex or is unloading. */
@@ -480,6 +540,27 @@ ViDeleteDevice(PDEVICE_OBJECT DeviceObject)
 
     IoDeleteDevice(DeviceObject);
     return Status;
+}
+
+/*
+ * The drive goes when no volume can be left on it: none is mounted, none is being mounted. Otherwise the media
+ * goes at once (open handles get the media-gone errors) and the sweep removes the drive once the volume is down
+ * (ViSweepDrives). Caller holds ViMutex.
+ */
+static VOID
+ViRemoveDrive(PDEVICE_OBJECT DeviceObject)
+{
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
+    if (ViBlockMounts(DeviceObject, FALSE) && !ViLiveVolume(DeviceObject, TRUE))
+    {
+        ViDeleteDevice(DeviceObject);
+        return;
+    }
+    SetFlag(DeviceObject->Flags, DO_VERIFY_VOLUME);
+    ViReleaseImage(DeviceExtension);
+    DeviceExtension->RemovePending = TRUE;
+    KeSetEvent(&ViSweepEvent, IO_NO_INCREMENT, FALSE);
 }
 
 /*
@@ -571,7 +652,10 @@ ViSweepDrives(PVOID Context)
         for (i = 0; i < Count; i++)
         {
             DeviceExtension = Batch[i]->DeviceExtension;
-            if (ViLiveVolume(Batch[i]))
+            /* No lock held here: wait out a mount that is still running (a file system may also have swapped in
+             * a VPB of its own at a dismount, which then gets the flag too) */
+            ViBlockMounts(Batch[i], TRUE);
+            if (ViLiveVolume(Batch[i], TRUE))
             {
                 ViDismountVolume(Batch[i]);
             }
@@ -580,7 +664,7 @@ ViSweepDrives(PVOID Context)
             if (DeviceExtension->RemovePending && !DeviceExtension->Dying)
             {
                 /* A volume somebody else holds locked is his to dismount: wait for the lock to go */
-                if (ViLiveVolume(Batch[i]) || ViVpbLocked(Batch[i]))
+                if (ViLiveVolume(Batch[i], TRUE) || ViVpbLocked(Batch[i]))
                 {
                     Pending = TRUE;
                 }
@@ -1799,7 +1883,6 @@ ViGetImagePath(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 static NTSTATUS
 ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
-    NTSTATUS Status = STATUS_SUCCESS;
     PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
 
     if (DeviceExtension->IsControl)
@@ -1807,7 +1890,7 @@ ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         return ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
     }
 
-    if (DeviceExtension->AutoRemove && ViLiveVolume(DeviceObject))
+    if (DeviceExtension->AutoRemove && ViLiveVolume(DeviceObject, FALSE))
     {
         /* Lock and dismount the volume first (the shell and DetachVirtualDisk do) */
         return ViSetIoStatus(STATUS_DEVICE_BUSY, 0, Irp);
@@ -1819,9 +1902,26 @@ ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     {
         /* A mounted image goes away with its drive letter */
         ViAcquireDrives();
-        Status = ViDeleteDevice(DeviceObject);
+        if (DeviceExtension->Dying)
+        {
+            ViReleaseDrives();
+            return ViSetIoStatus(STATUS_DEVICE_DOES_NOT_EXIST, 0, Irp);
+        }
+        if (!ViBlockMounts(DeviceObject, FALSE) || ViLiveVolume(DeviceObject, FALSE))
+        {
+            /* Mounted, or being mounted, since the check above: refused as above (a drive the sweep is to
+             * remove keeps refusing mounts) */
+            if (!DeviceExtension->RemovePending)
+            {
+                ViAllowMounts(DeviceObject);
+            }
+            ViReleaseDrives();
+            return ViSetIoStatus(STATUS_DEVICE_BUSY, 0, Irp);
+        }
+        /* At once, or by the sweep when an idle RAW volume is left */
+        ViRemoveDrive(DeviceObject);
         ViReleaseDrives();
-        return ViSetIoStatus(Status, 0, Irp);
+        return ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
     }
 
     /* The drive stays, the image can be mounted again (IOCTL_STORAGE_LOAD_MEDIA) */
@@ -1927,7 +2027,16 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 break;
             }
             ViAcquireDrives();
-            Status = ViDeleteDevice(DeviceObject);
+            if (DeviceExtension->Dying)
+            {
+                Status = STATUS_DEVICE_DOES_NOT_EXIST;
+            }
+            else
+            {
+                /* With a volume still on it, the drive goes once the volume is down */
+                ViRemoveDrive(DeviceObject);
+                Status = STATUS_SUCCESS;
+            }
             ViReleaseDrives();
             ViSetIoStatus(Status, 0, Irp);
             break;
@@ -2077,7 +2186,6 @@ VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     PLIST_ENTRY Entry, Next;
     PDEVICE_EXTENSION DeviceExtension;
     PFILE_OBJECT File = IoGetCurrentIrpStackLocation(Irp)->FileObject;
-    BOOLEAN Sweep = FALSE;
 
     DeviceExtension = DeviceObject->DeviceExtension;
     if (DeviceExtension->IsControl && File != NULL)
@@ -2090,26 +2198,10 @@ VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             if (DeviceExtension->Owner == File)
             {
                 DeviceExtension->Owner = NULL;
-                if (ViLiveVolume(DeviceExtension->DeviceObject))
-                {
-                    /* The media goes at once (open handles get the media-gone errors), the drive stays empty
-                     * until the sweep can dismount the volume, then it goes (ViSweepDrives) */
-                    SetFlag(DeviceExtension->DeviceObject->Flags, DO_VERIFY_VOLUME);
-                    ViReleaseImage(DeviceExtension);
-                    DeviceExtension->RemovePending = TRUE;
-                    Sweep = TRUE;
-                }
-                else
-                {
-                    ViDeleteDevice(DeviceExtension->DeviceObject);
-                }
+                ViRemoveDrive(DeviceExtension->DeviceObject);
             }
         }
         ViReleaseDrives();
-        if (Sweep)
-        {
-            KeSetEvent(&ViSweepEvent, IO_NO_INCREMENT, FALSE);
-        }
     }
 
     ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
