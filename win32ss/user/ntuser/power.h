@@ -60,6 +60,10 @@ NTSTATUS
 NTAPI
 IntWin32PowerManagementCleanup(VOID);
 
+BOOL
+NTAPI
+IntUserPowerCalloutWorker(VOID);
+
 NTSTATUS
 NTAPI
 IntHandlePowerEvent(

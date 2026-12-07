@@ -256,8 +256,9 @@ NtUserCreateAcceleratorTable(
           Entries, EntriesCount);
     UserEnterExclusive();
 
+    /* The size of the table is a 32-bit quantity: reject a count that cannot fit it, as on a 32-bit system */
     if (Entries == NULL || EntriesCount == 0 ||
-        EntriesCount > MAXULONG_PTR / sizeof(*Entries))
+        EntriesCount > MAXULONG / sizeof(*Entries))
     {
         goto Exit; // Return NULL
     }

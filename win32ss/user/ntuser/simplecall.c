@@ -62,6 +62,10 @@ NtUserCallNoParam(DWORD Routine)
 
     TRACE("Enter NtUserCallNoParam\n");
 
+    /* The power callout worker takes the USER lock itself */
+    if (Routine == NOPARAM_ROUTINE_USERPWRCALLOUTWORKER)
+        return IntUserPowerCalloutWorker();
+
     /* Read-only routines only need a shared lock; the rest stay exclusive */
     switch (Routine)
     {

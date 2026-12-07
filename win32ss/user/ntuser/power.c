@@ -174,12 +174,19 @@ IntDeployPowerCallout(VOID)
      * would never get signaled...
      */
 
-    /* Deploy all the pending power callouts to the appropriate callout workers */
-    IntAcquirePowerCalloutLock();
-    for (pWin32PwrCallout = IntGetNextPowerCallout(NULL);
-         pWin32PwrCallout != NULL;
-         pWin32PwrCallout = IntGetNextPowerCallout(pWin32PwrCallout))
+    /*
+     * Deploy all the pending power callouts to the appropriate callout workers.
+     * A worker can call back into a window procedure of this thread, so the
+     * queue lock is not held while a callout is handled.
+     */
+    for (;;)
     {
+        IntAcquirePowerCalloutLock();
+        pWin32PwrCallout = IntGetNextPowerCallout(NULL);
+        IntReleasePowerCalloutLock();
+        if (pWin32PwrCallout == NULL)
+            break;
+
         if (pWin32PwrCallout->Type == POWER_CALLOUT_EVENT)
         {
             IntHandlePowerEventWorker(&pWin32PwrCallout->Params);
@@ -193,8 +200,6 @@ IntDeployPowerCallout(VOID)
         ExFreePoolWithTag(pWin32PwrCallout, USERTAG_POWER);
     }
 
-    /* Release what we locked */
-    IntReleasePowerCalloutLock();
     UserLeave();
 }
 
@@ -307,6 +312,28 @@ IntInitWin32PowerManagement(
 
 /**
  * @brief
+ * Deploys the power callouts that were queued for CSRSS because the
+ * thread that raised them could not handle them itself (a system thread,
+ * an attached thread or a thread without USER state). Called by the power
+ * request thread of the Client/Server subsystem after it was woken.
+ *
+ * @return
+ * TRUE if the caller is CSRSS and the queue was processed, FALSE otherwise.
+ */
+BOOL
+NTAPI
+IntUserPowerCalloutWorker(VOID)
+{
+    /* Only the Client/Server subsystem may ask for this */
+    if (!gpepCSRSS || PsGetCurrentProcess() != gpepCSRSS || !gpPowerCalloutMutexLock)
+        return FALSE;
+
+    IntDeployPowerCallout();
+    return TRUE;
+}
+
+/**
+ * @brief
  * Cleanup procedure that frees all the allocated resources by
  * the power manager. It is triggered during Win32k subsystem unloading.
  */
@@ -326,9 +353,7 @@ IntWin32PowerManagementCleanup(VOID)
      * apart during Win32k cleanup, so future power callouts would not
      * be allowed anyway, therefore we are safe.
      */
-    for (pWin32PwrCallout = IntGetNextPowerCallout(NULL);
-         pWin32PwrCallout != NULL;
-         pWin32PwrCallout = IntGetNextPowerCallout(pWin32PwrCallout))
+    while ((pWin32PwrCallout = IntGetNextPowerCallout(NULL)) != NULL)
     {
         ExFreePoolWithTag(pWin32PwrCallout, USERTAG_POWER);
     }

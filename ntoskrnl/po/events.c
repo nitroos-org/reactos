@@ -51,6 +51,24 @@ PoNotifySystemTimeSet(VOID)
 
         /* Lower IRQL back */
         KeLowerIrql(OldIrql);
+
+        /*
+         * Let Win32k broadcast WM_TIMECHANGE to the windows. The callout
+         * runs at passive level in the context of the thread that set the time.
+         * Win32k can be a session image, which is only mapped in a session that
+         * loaded it: a system thread (the time zone work item) or a process
+         * without a session must not call into it. The clock then follows
+         * within a minute as before. Each session broadcasts to its own windows.
+         */
+        if ((OldIrql == PASSIVE_LEVEL) &&
+            (!MmIsWin32kASessionImage() || MmIsWin32kLoadedInCurrentSession()))
+        {
+            WIN32_POWEREVENT_PARAMETERS Parameters;
+
+            Parameters.EventNumber = PsW32SystemTime;
+            Parameters.Code = 0;
+            PopEventCallout(&Parameters);
+        }
     }
 }
 
