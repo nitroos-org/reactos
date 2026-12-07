@@ -177,6 +177,10 @@ IntResolveDesktop(
     OUT HWINSTA* phWinSta,
     OUT HDESK* phDesktop);
 
+/* The startup desktop of a new process is held open from CreateProcess until the process has connected to it */
+VOID IntPinStartupDesktop(_In_ PEPROCESS Process);
+VOID IntReleaseStartupDesktopPin(_In_ HANDLE ProcessId);
+
 NTSTATUS FASTCALL
 IntValidateDesktopHandle(
    HDESK Desktop,

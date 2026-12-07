@@ -486,9 +486,24 @@ NtUserNotifyProcessCreate(
     ULONG  dwUnknown,
     ULONG  CreateFlags)
 {
-    // STUB;
-    TRACE("NtUserNotifyProcessCreate is UNIMPLEMENTED\n");
-    return FALSE;
+    PEPROCESS Process;
+    NTSTATUS Status;
+
+    /* Only csrss, while it creates a process for its client, may ask: it keeps the desktop the new process was
+       started on open until the process has connected to it (IntPinStartupDesktop) */
+    if (PsGetCurrentProcess() != gpepCSRSS)
+        return FALSE;
+
+    Status = PsLookupProcessByProcessId(NewProcessId, &Process);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    UserEnterExclusive();
+    IntPinStartupDesktop(Process);
+    UserLeave();
+
+    ObDereferenceObject(Process);
+    return TRUE;
 }
 
 NTSTATUS
