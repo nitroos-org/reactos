@@ -151,18 +151,53 @@ VcdHandle(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     return STATUS_SUCCESS;
 }
 
-/* Remembers the user of the calling thread as the owner of the drive */
+/*
+ * The token that acts for the calling thread, or NULL. A thread that impersonates at the identification level
+ * (or anonymously) holds a token that only names its user: it cannot act as that user, so it decides nothing
+ * here (it is neither the owner of a drive nor an administrator).
+ */
+static PACCESS_TOKEN
+ViCallerToken(PSECURITY_SUBJECT_CONTEXT Subject)
+{
+    if (Subject->ClientToken != NULL)
+    {
+        return (Subject->ImpersonationLevel >= SecurityImpersonation) ? Subject->ClientToken : NULL;
+    }
+    return Subject->PrimaryToken;
+}
+
+/* Is the calling thread an administrator (the Administrators group enabled in the token that acts for it)? */
+static BOOLEAN
+ViCallerIsAdmin(VOID)
+{
+    SECURITY_SUBJECT_CONTEXT Subject;
+    PACCESS_TOKEN Token;
+    BOOLEAN Admin;
+
+    SeCaptureSubjectContext(&Subject);
+    SeLockSubjectContext(&Subject);
+    Token = ViCallerToken(&Subject);
+    Admin = (Token != NULL) && SeTokenIsAdmin(Token);
+    SeUnlockSubjectContext(&Subject);
+    SeReleaseSubjectContext(&Subject);
+
+    return Admin;
+}
+
+/* Remembers the user of the calling thread as the owner of the drive (none: only an administrator controls it) */
 static VOID
 ViCaptureOwner(PDEVICE_EXTENSION DeviceExtension)
 {
     SECURITY_SUBJECT_CONTEXT Subject;
+    PACCESS_TOKEN Token;
     PTOKEN_USER User = NULL;
     PSID Sid;
     ULONG Length;
 
     SeCaptureSubjectContext(&Subject);
     SeLockSubjectContext(&Subject);
-    if (NT_SUCCESS(SeQueryInformationToken(SeQuerySubjectContextToken(&Subject), TokenUser, (PVOID *)&User)))
+    Token = ViCallerToken(&Subject);
+    if (Token != NULL && NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID *)&User)))
     {
         Length = RtlLengthSid(User->User.Sid);
         Sid = ExAllocatePoolWithTag(PagedPool, Length, VCD_TAG);
@@ -191,8 +226,8 @@ ViMayControl(PDEVICE_EXTENSION DeviceExtension)
 
     SeCaptureSubjectContext(&Subject);
     SeLockSubjectContext(&Subject);
-    Token = SeQuerySubjectContextToken(&Subject);
-    if (NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID *)&User)))
+    Token = ViCallerToken(&Subject);
+    if (Token != NULL && NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID *)&User)))
     {
         /* The lock keeps the owner from being freed under the comparison (the removal of the drive) */
         ExAcquireFastMutex(&DeviceExtension->Lock);
@@ -200,7 +235,7 @@ ViMayControl(PDEVICE_EXTENSION DeviceExtension)
         ExReleaseFastMutex(&DeviceExtension->Lock);
         ExFreePool(User);
     }
-    if (!Allowed)
+    if (!Allowed && Token != NULL)
     {
         Allowed = SeTokenIsAdmin(Token);
     }
@@ -351,7 +386,7 @@ ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, WCHAR *Effecti
     }
 
     Status = IoCreateDevice(DriverObject, sizeof(DEVICE_EXTENSION), &DeviceName,
-                            FILE_DEVICE_CD_ROM, FILE_READ_ONLY_DEVICE | FILE_REMOVABLE_MEDIA,
+                            FILE_DEVICE_CD_ROM, FILE_READ_ONLY_DEVICE | FILE_REMOVABLE_MEDIA | FILE_DEVICE_SECURE_OPEN,
                             FALSE, &LocalDeviceObject);
     if (!NT_SUCCESS(Status))
     {
@@ -901,6 +936,15 @@ ViCreateDevice(PDEVICE_OBJECT ControlObject, PIRP Irp)
         return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, sizeof(WCHAR), Irp);
     }
 
+    /*
+     * An empty drive holds a drive letter of the global namespace for nothing; mounting an image needs no empty
+     * drive (IOCTL_VCDROM_ATTACH_IMAGE makes its own). Creating one is for administrators.
+     */
+    if (Irp->RequestorMode != KernelMode && !ViCallerIsAdmin())
+    {
+        return ViSetIoStatus(STATUS_ACCESS_DENIED, 0, Irp);
+    }
+
     ViAcquireDrives();
     Status = ViCreateDriveLetter(ControlObject->DriverObject, 0, &Letter, &DeviceObject);
     if (NT_SUCCESS(Status))
@@ -978,6 +1022,15 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
     if ((Params->AttachFlags & ~ATTACH_FLAG_DETACH_ON_CLOSE) != 0)
     {
         return ViSetIoStatus(STATUS_INVALID_PARAMETER, 0, Irp);
+    }
+    /*
+     * The links are global: a letter of the caller's choice could be one that a program or a service of another
+     * user expects to find a disk of its own at later. Choosing the letter is for administrators; anybody else gets
+     * the first free one.
+     */
+    if (Params->Letter != 0 && Irp->RequestorMode != KernelMode && !ViCallerIsAdmin())
+    {
+        return ViSetIoStatus(STATUS_ACCESS_DENIED, 0, Irp);
     }
 
     ViAcquireDrives();
@@ -1713,10 +1766,10 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     DriverObject->MajorFunction[IRP_MJ_READ] = VcdRead;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = VcdDeviceControl;
 
-    /* The control device receives the private IOCTLs */
+    /* The control device receives the private IOCTLs; an open with a name below it is checked like an open of it */
     RtlInitUnicodeString(&DeviceName, L"\\Device\\VirtualCdRom");
     Status = IoCreateDevice(DriverObject, sizeof(DEVICE_EXTENSION), &DeviceName,
-                            FILE_DEVICE_CD_ROM, FILE_READ_ONLY_DEVICE, FALSE, &DeviceObject);
+                            FILE_DEVICE_CD_ROM, FILE_READ_ONLY_DEVICE | FILE_DEVICE_SECURE_OPEN, FALSE, &DeviceObject);
     if (!NT_SUCCESS(Status))
     {
         return Status;
