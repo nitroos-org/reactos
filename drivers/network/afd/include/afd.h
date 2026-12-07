@@ -158,6 +158,8 @@ typedef struct _AFD_TDI_OBJECT_QELT {
     UINT Seq;
     PTDI_CONNECTION_INFORMATION ConnInfo;
     AFD_TDI_OBJECT Object;
+    /* Given to a wait for a connection: the next wait is offered another connection when there is one */
+    BOOLEAN Offered;
 } AFD_TDI_OBJECT_QELT, *PAFD_TDI_OBJECT_QELT;
 
 typedef struct _AFD_IN_FLIGHT_REQUEST {
