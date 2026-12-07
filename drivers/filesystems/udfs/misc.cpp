@@ -2237,6 +2237,17 @@ UDFReleaseVCB(
         BrutePoint();
     }*/
 
+    // Before the resources are deleted: UDFCleanupVCB frees the cache of file
+    // entries under DlocResource
+    _SEH2_TRY {
+        UDFPrint(("UDF: Cleanup VCB\n"));
+        ASSERT(IsListEmpty(&(Vcb->NextNotifyIRP)));
+        FsRtlNotifyUninitializeSync(&(Vcb->NotifyIRPMutex));
+        UDFCleanupVCB(Vcb);
+    } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+        BrutePoint();
+    } _SEH2_END;
+
     _SEH2_TRY {
         UDFPrint(("UDF: Delete resources\n"));
         UDFDeleteResource(&(Vcb->VCBResource));
@@ -2248,15 +2259,6 @@ UDFReleaseVCB(
         UDFDeleteResource(&(Vcb->FlushResource));
         UDFDeleteResource(&(Vcb->PreallocResource));
         UDFDeleteResource(&(Vcb->IoResource));
-    } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
-        BrutePoint();
-    } _SEH2_END;
-
-    _SEH2_TRY {
-        UDFPrint(("UDF: Cleanup VCB\n"));
-        ASSERT(IsListEmpty(&(Vcb->NextNotifyIRP)));
-        FsRtlNotifyUninitializeSync(&(Vcb->NotifyIRPMutex));
-        UDFCleanupVCB(Vcb);
     } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
         BrutePoint();
     } _SEH2_END;
