@@ -549,9 +549,14 @@ ViMountHandle(PDEVICE_OBJECT DeviceObject, ULONG64 UserHandle, KPROCESSOR_MODE M
     return Status;
 }
 
-/* Mounts an image by name, for the persistent mounts of the registry (system context, no caller) */
+/*
+ * Mounts an image by name: the persistent mounts of the registry (system context, no caller), and the
+ * reload of an ejected image. The name of a reload is the path a caller gave at the mount, which is only
+ * a text: it is opened with the access checks of the calling thread (CallerAccess), so that nobody reads
+ * through the drive a file that he cannot open himself.
+ */
 static NTSTATUS
-ViMountPath(PDEVICE_OBJECT DeviceObject, PUNICODE_STRING Image, ULONG Flags)
+ViMountPath(PDEVICE_OBJECT DeviceObject, PUNICODE_STRING Image, ULONG Flags, BOOLEAN CallerAccess)
 {
     NTSTATUS Status;
     HANDLE ImgHandle;
@@ -559,7 +564,9 @@ ViMountPath(PDEVICE_OBJECT DeviceObject, PUNICODE_STRING Image, ULONG Flags)
     IO_STATUS_BLOCK IoStatus;
     OBJECT_ATTRIBUTES ObjectAttributes;
 
-    InitializeObjectAttributes(&ObjectAttributes, Image, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    InitializeObjectAttributes(&ObjectAttributes, Image,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE | (CallerAccess ? OBJ_FORCE_ACCESS_CHECK : 0),
+                               NULL, NULL);
     Status = ZwCreateFile(&ImgHandle, FILE_READ_DATA | SYNCHRONIZE, &ObjectAttributes,
                           &IoStatus, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
                           FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
@@ -636,7 +643,7 @@ ViLoadImagesFromRegistry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPa
         ExReleaseFastMutex(&ViMutex);
         if (NT_SUCCESS(Status))
         {
-            Status = ViMountPath(DeviceObject, &ResString, 0);
+            Status = ViMountPath(DeviceObject, &ResString, 0, FALSE);
             if (!NT_SUCCESS(Status))
             {
                 ExAcquireFastMutex(&ViMutex);
@@ -1388,8 +1395,11 @@ ViRemountMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         return ViSetIoStatus(Status, 0, Irp);
     }
 
-    /* The file is opened again with the access of the system: only an image the drive had before */
-    Status = ViMountPath(DeviceObject, &Image, DeviceExtension->Flags);
+    /*
+     * The name is the path given at the mount, not proof of what was mounted: open it with the access of the
+     * caller, never with the access of the system (a user could name a file he cannot read)
+     */
+    Status = ViMountPath(DeviceObject, &Image, DeviceExtension->Flags, TRUE);
     ViFreeUnicodeString(&Image);
 
     return ViSetIoStatus(Status, 0, Irp);
