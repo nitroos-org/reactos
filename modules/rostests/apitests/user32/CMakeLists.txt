@@ -220,6 +220,7 @@ list(APPEND SOURCE
     DialogProcException.c
     CreateDesktopEx.c
     DesktopHeapLeak.c
+    DesktopChildStart.c
     DesktopLabels.c
     DesktopViewNoAddressSpace.c
     DesktopHandleNoProcessInfo.c
