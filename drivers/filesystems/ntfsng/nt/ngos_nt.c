@@ -605,7 +605,7 @@ static int NgDevIo(UCHAR Major, PDEVICE_OBJECT Device, unsigned long long off, v
                                         Major == IRP_MJ_FLUSH_BUFFERS ? 0 : len,
                                         Major == IRP_MJ_FLUSH_BUFFERS ? NULL : &Offset, &Iosb);
     if (!Irp)
-        return NG_DEV_NOT_SENT;
+        return Major == IRP_MJ_READ ? NGOS_DEV_NOMEM : NG_DEV_NOT_SENT;
     /* No SL_WRITE_THROUGH: durability comes from the flushes at each commit (and FUA is not honoured everywhere). */
     IoGetNextIrpStackLocation(Irp)->Flags |= SL_OVERRIDE_VERIFY_VOLUME;
     if ((Flags & NG_IO_WRITE_THROUGH) || Fua)
@@ -639,6 +639,10 @@ static int NgDevIo(UCHAR Major, PDEVICE_OBJECT Device, unsigned long long off, v
             return 0;
         DPRINT1("ntfsng: device %s at %I64u len %u failed 0x%lx\n",
                 Major == IRP_MJ_READ ? "read" : Major == IRP_MJ_WRITE ? "write" : "flush", off, len, Status);
+        /* A read that the stack could not build for want of memory is not a failed medium: the caller can fail its
+           request with ENOMEM and the volume stays as it is */
+        if (Major == IRP_MJ_READ && (Status == STATUS_INSUFFICIENT_RESOURCES || Status == STATUS_NO_MEMORY))
+            return NGOS_DEV_NOMEM;
         return -1;
     }
     return 0;

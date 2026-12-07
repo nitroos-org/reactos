@@ -38,6 +38,11 @@ int ngos_low_memory(void);
 void ngos_low_memory_init(void);	/* once, at PASSIVE_LEVEL, from DriverEntry */
 void ngos_time(long long *sec, long *nsec);
 
+/*
+ * ngos_dev_read: 0, or NGOS_DEV_NOMEM when no request could be built or the storage stack refused it for want of
+ * resources (the read can be repeated and is no sign of damage), or another nonzero value for a device failure.
+ */
+#define NGOS_DEV_NOMEM (-12)
 int ngos_dev_read(void *dev, unsigned long long off, void *buf, unsigned int len);
 int ngos_dev_write(void *dev, unsigned long long off, void *buf, unsigned int len);
 int ngos_dev_flush(void *dev);
