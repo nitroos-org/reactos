@@ -416,6 +416,8 @@ IopEditDeviceList(IN PDRIVER_OBJECT DriverObject,
 
 /* ReactOS-private: the device attached on top of a deleted device was told (FastIoDetachDevice) */
 #define DOE_DETACH_NOTIFIED 0x80000000
+/* ReactOS-private: a deleted device was taken off its driver's list and lost its keep-alive reference */
+#define DOE_DELETE_DONE     0x40000000
 
 /*
  * A deleted device which still has a device attached on top of it: the driver of that device is asked to
@@ -482,6 +484,15 @@ IopUnloadDevice(IN PDEVICE_OBJECT DeviceObject)
             DPRINT("Device object still has %d references\n", DeviceObject->ReferenceCount);
             return;
         }
+
+        /*
+         * IoDeleteDevice and the last dereference may both get here: IoDeleteDevice sets
+         * DOE_DELETE_PENDING and then reads the reference count, the dereference drops the count and
+         * then reads the flag. Only one of them deletes the device: twice would take it off the list
+         * twice and drop the keep-alive reference twice.
+         */
+        if (InterlockedOr((PLONG)&ThisExtension->ExtensionFlags, DOE_DELETE_DONE) & DOE_DELETE_DONE)
+            return;
 
         /* Check if we have a Security Descriptor */
         if (DeviceObject->SecurityDescriptor)
