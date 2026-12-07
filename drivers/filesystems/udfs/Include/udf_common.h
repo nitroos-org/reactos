@@ -604,6 +604,10 @@ typedef struct _UDFData {
     BOOLEAN                     ReduceDelayedClose;
     BOOLEAN                     ReduceDirDelayedClose;
 
+    // teardown of volumes whose media went away (UDFQueueTeardown): a
+    // system thread of the driver waits for this event
+    KEVENT                      TeardownEvent;
+
     ULONG                       CPU_Count;
     LARGE_INTEGER               UDFLargeZero;
 

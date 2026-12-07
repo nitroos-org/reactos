@@ -154,6 +154,7 @@ UDFCommonClose(
 
 //    BOOLEAN                 CompleteIrp = TRUE;
     BOOLEAN                 PostRequest = FALSE;
+    _SEH2_VOLATILE BOOLEAN  QueueTeardown = FALSE;
 
 #ifdef UDF_DBG
     UNICODE_STRING          CurName;
@@ -261,6 +262,12 @@ UDFCommonClose(
         // operation can run until Vcb release.
         InterlockedDecrement((PLONG)&(Fcb->CcbCount));
 
+        // The last references of a volume whose media went away are the closes
+        // of its files: each one asks for a teardown pass (UDFQueueTeardown).
+        // The flags are read here, while the Vcb surely exists.
+        QueueTeardown = ((Vcb->VCBFlags & UDF_VCB_FLAGS_BEING_DISMOUNTED) ||
+                         !(Vcb->VCBFlags & UDF_VCB_FLAGS_VOLUME_MOUNTED)) ? TRUE : FALSE;
+
         UDFInterlockedDecrement((PLONG)&(Vcb->VCBOpenCount));
         if(PtrIrpContext->IrpContextFlags & UDF_IRP_CONTEXT_READ_ONLY)
             UDFInterlockedDecrement((PLONG)&(Vcb->VCBOpenCountRO));
@@ -348,6 +355,10 @@ try_exit: NOTHING;
         }
         if(AcquiredGD) {
             UDFReleaseResource(&(UDFGlobalData.GlobalDataResource));
+        }
+
+        if(QueueTeardown) {
+            UDFQueueTeardown();
         }
 
         // Post IRP if required

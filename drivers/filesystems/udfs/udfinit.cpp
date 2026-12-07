@@ -186,6 +186,11 @@ DriverEntry(
             UDFGlobalData.DirDelayedCloseCount = 0;
 #endif //UDF_DELAYED_CLOSE
 
+            // set by UDFQueueTeardown; the thread is started at the end
+            KeInitializeEvent( &UDFGlobalData.TeardownEvent,
+                               SynchronizationEvent,
+                               FALSE );
+
             // we should have the registry data (if any), allocate zone memory ...
             //  This is an example of when FSD implementations __try to pre-allocate
             //  some fixed amount of memory to avoid internal fragmentation and/or waiting
@@ -354,6 +359,27 @@ DriverEntry(
 
             }
 #endif
+            // The thread that frees volumes whose media went away. It is
+            // started last: nothing after this point can fail, so it never
+            // outlives a driver that failed to load. A request queued before
+            // it runs finds the event set. Without it such volumes stay
+            // allocated, as they did before the thread existed.
+            {
+                HANDLE TeardownThread;
+
+                if (NT_SUCCESS(PsCreateSystemThread(&TeardownThread,
+                                                    THREAD_ALL_ACCESS,
+                                                    NULL,
+                                                    NULL,
+                                                    NULL,
+                                                    UDFTeardownThread,
+                                                    NULL))) {
+                    ZwClose(TeardownThread);
+                } else {
+                    UDFPrint(("UDF: no teardown thread\n"));
+                }
+            }
+
             RC = STATUS_SUCCESS;
 
         } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {

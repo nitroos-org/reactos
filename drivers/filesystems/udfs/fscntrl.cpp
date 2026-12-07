@@ -639,7 +639,7 @@ try_raw_mount:
                     MyFreePool__(Vcb->VolIdent.Buffer);
                 Vcb->VolIdent.Buffer = (PWCHAR)MyAllocatePool__(NonPagedPool, sizeof(UDF_BLANK_VOLUME_LABEL));
                 if(!Vcb->VolIdent.Buffer)
-                    try_return(STATUS_INSUFFICIENT_RESOURCES);
+                    try_return(RC = STATUS_INSUFFICIENT_RESOURCES);
                 RtlCopyMemory(Vcb->VolIdent.Buffer, UDF_BLANK_VOLUME_LABEL, sizeof(UDF_BLANK_VOLUME_LABEL));
 
                 RC = UDFBlankMount(Vcb);
@@ -751,7 +751,13 @@ try_raw_mount:
             KeSetEvent(UDFGlobalData.MountEvent, 0, FALSE);
         }
 
-        //  The new mount is complete.
+        //  The new mount is complete. Remove the extra reference to the target
+        //  device that the I/O manager took on behalf of the file system for
+        //  the mount (as cdfs and fastfat do): the Vcb holds its own one from
+        //  UDFInitializeVCB() until UDFReleaseVCB(). Kept, it would keep the
+        //  device object of every drive that ever had a UDF volume from being
+        //  freed.
+        ObDereferenceObject(TargetDeviceObject);
         UDFReleaseResource( &(Vcb->VCBResource) );
         VcbAcquired = FALSE;
         Vcb = NULL;

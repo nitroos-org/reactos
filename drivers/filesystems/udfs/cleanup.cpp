@@ -148,6 +148,7 @@ UDFCommonCleanup(
     BOOLEAN                 CanWait = FALSE;
 #endif // UDF_DBG
     BOOLEAN                 ForcedCleanUp = FALSE;
+    _SEH2_VOLATILE BOOLEAN  QueueTeardown = FALSE;
 
     PUDF_FILE_INFO          NextFileInfo = NULL;
 #ifdef UDF_DBG
@@ -184,6 +185,10 @@ UDFCommonCleanup(
 #endif // UDF_DBG
         UDFAcquireResourceShared(&(Vcb->VCBResource), TRUE);
         AcquiredVcb = TRUE;
+        // Once the handles of a volume whose media went away are gone, the cache
+        // of its files can be purged and the volume freed (UDFQueueTeardown)
+        QueueTeardown = ((Vcb->VCBFlags & UDF_VCB_FLAGS_BEING_DISMOUNTED) ||
+                         !(Vcb->VCBFlags & UDF_VCB_FLAGS_VOLUME_MOUNTED)) ? TRUE : FALSE;
         // Steps we shall take at this point are:
         // (a) Acquire the file (FCB) exclusively
         // (b) Flush file data to disk
@@ -672,6 +677,10 @@ try_exit: NOTHING;
         if(AcquiredVcb) {
             UDFReleaseResource(&(Vcb->VCBResource));
             AcquiredVcb = FALSE;
+        }
+
+        if(QueueTeardown) {
+            UDFQueueTeardown();
         }
 
         if (!_SEH2_AbnormalTermination()) {

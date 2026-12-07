@@ -342,6 +342,8 @@ try_exit: NOTHING;
             UDFPrint(("UDFVerifyVolume: clear UDF_VCB_FLAGS_VOLUME_MOUNTED\n"));
             Vcb->VCBFlags &= ~UDF_VCB_FLAGS_VOLUME_MOUNTED;
             Vcb->WriteSecurity = FALSE;
+            // nothing else would free the volume: see UDFQueueTeardown()
+            UDFQueueTeardown();
 //            ASSERT(!(Vcb->EjectWaiter));
             if(Vcb->EjectWaiter) {
                 UDFReleaseResource(&(Vcb->VCBResource));
@@ -700,6 +702,147 @@ UDFCheckForDismount(
 
     return VcbPresent;
 } // end UDFCheckForDismount()
+
+/*
+    A volume whose media went away (a verify found no disc or another disc) is
+    no longer mounted, and the I/O manager never sends it a request of its own
+    again. Nothing would free it: the files that were closed while it was
+    mounted wait in the delayed close queue, the cache keeps the file objects of
+    cached files, and the close of a file does not look whether its volume can
+    go. This is true for every removable medium, not only for a virtual drive.
+
+    UDFQueueTeardown asks for a pass of UDFTeardownThread, which does for such
+    volumes what a volume lock does (close the delayed files, purge the cache)
+    and then dismounts every volume that has no references left. The pass runs
+    outside of any request of the volume: the callers still use the Vcb, and
+    UDFReleaseVCB waits for the posted requests of the volume.
+
+    The pass runs in a system thread of the driver, never in a thread of the
+    system work queues. It must wait for GlobalDataResource, and a mount holds
+    that resource exclusively while it sends requests to the CD-ROM driver,
+    which completes them in a work item of the delayed work queue. A pass that
+    waited in a delayed worker took one worker per queued pass away from that
+    queue until the mount was done, and the mount could not be done without a
+    free delayed worker: the work queue deadlocked. Here a waiting pass blocks
+    nothing but its own thread, and requests queued meanwhile only leave the
+    event set, so they cost one more pass and no thread.
+
+    Callable at any IRQL up to DISPATCH_LEVEL, with or without resources held.
+*/
+VOID
+UDFQueueTeardown(VOID)
+{
+    KeSetEvent(&UDFGlobalData.TeardownEvent, IO_NO_INCREMENT, FALSE);
+} // end UDFQueueTeardown()
+
+static
+BOOLEAN
+UDFIsVcbGoing(
+    IN PVCB Vcb
+    )
+{
+    return ((Vcb->VCBFlags & UDF_VCB_FLAGS_BEING_DISMOUNTED) ||
+            !(Vcb->VCBFlags & UDF_VCB_FLAGS_VOLUME_MOUNTED)) ? TRUE : FALSE;
+}
+
+static
+VOID
+UDFTeardownPass(VOID)
+{
+    UDFIrpContext IrpContext;
+    PLIST_ENTRY Link;
+    PVCB Vcb;
+    LARGE_INTEGER Delay;
+    ULONG Pass;
+    BOOLEAN Waiting;
+
+    // UDFCheckForDismount reads the major function and the target device only
+    RtlZeroMemory(&IrpContext, sizeof(IrpContext));
+    IrpContext.MajorFunction = IRP_MJ_CLOSE;
+
+    FsRtlEnterFileSystem();
+    // The closes that the purge causes are posted, as they are under a volume lock
+    IoSetTopLevelIrp((PIRP)FSRTL_FSP_TOP_LEVEL_IRP);
+
+    for (Pass = 0; ; Pass++) {
+
+        // Shared global access keeps every Vcb of the list in place: only an
+        // exclusive owner deletes one
+        UDFAcquireResourceShared(&(UDFGlobalData.GlobalDataResource), TRUE);
+        for (Link = UDFGlobalData.VCBQueue.Flink;
+             Link != &(UDFGlobalData.VCBQueue);
+             Link = Link->Flink) {
+
+            Vcb = CONTAINING_RECORD(Link, VCB, NextVCB);
+            UDFAcquireResourceExclusive(&(Vcb->VCBResource), TRUE);
+            if (!UDFIsVcbGoing(Vcb) ||
+                (Vcb->VCBFlags & UDF_VCB_FLAGS_BEING_DISMOUNTED)) {
+                UDFReleaseResource(&(Vcb->VCBResource));
+                continue;
+            }
+            Vcb->VCBFlags |= UDF_VCB_FLAGS_NO_DELAYED_CLOSE;
+            UDFReleaseResource(&(Vcb->VCBResource));
+
+            if (!(Vcb->VCBFlags & UDF_VCB_FLAGS_RAW_DISK) &&
+                Vcb->RootDirFCB && Vcb->RootDirFCB->FileInfo) {
+                UDFCloseAllSystemDelayedInDir(Vcb, Vcb->RootDirFCB->FileInfo);
+            }
+#ifdef UDF_DELAYED_CLOSE
+            UDFCloseAllDelayed(Vcb);
+#endif //UDF_DELAYED_CLOSE
+        }
+        UDFReleaseResource(&(UDFGlobalData.GlobalDataResource));
+
+        UDFAcquireResourceExclusive(&(UDFGlobalData.GlobalDataResource), TRUE);
+        UDFScanForDismountedVcb(&IrpContext);
+
+        // A volume that still waits only for references of the I/O manager (a
+        // create that is being sent back for a reparse) is looked at again
+        Waiting = FALSE;
+        for (Link = UDFGlobalData.VCBQueue.Flink;
+             Link != &(UDFGlobalData.VCBQueue);
+             Link = Link->Flink) {
+
+            Vcb = CONTAINING_RECORD(Link, VCB, NextVCB);
+            if (UDFIsVcbGoing(Vcb) && (Vcb->VCBOpenCount <= UDF_RESIDUAL_REFERENCE)) {
+                Waiting = TRUE;
+            }
+        }
+        UDFReleaseResource(&(UDFGlobalData.GlobalDataResource));
+
+        if (!Waiting || (Pass >= 50)) {
+            break;
+        }
+        Delay.QuadPart = -100 * 10000; // 100 ms
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
+
+    IoSetTopLevelIrp(NULL);
+    FsRtlExitFileSystem();
+} // end UDFTeardownPass()
+
+/*
+    The teardown thread (started by DriverEntry, it lives as long as the
+    driver, which does not unload). Every UDFQueueTeardown since the start of
+    the last pass leaves the event set and asks for one more pass.
+*/
+VOID
+NTAPI
+UDFTeardownThread(
+    IN PVOID Context
+    )
+{
+    UNREFERENCED_PARAMETER(Context);
+
+    for (;;) {
+        KeWaitForSingleObject(&UDFGlobalData.TeardownEvent,
+                              Executive,
+                              KernelMode,
+                              FALSE,
+                              NULL);
+        UDFTeardownPass();
+    }
+} // end UDFTeardownThread()
 
 
 /*
