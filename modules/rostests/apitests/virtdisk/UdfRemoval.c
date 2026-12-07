@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A UDF volume goes with its drive, whichever way the drive is removed
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The image is a minimal UDF 1.02 volume (ECMA-167 descriptors, one file) built here, so that udfs mounts it.
  * The drive is removed while the volume is mounted: the shell's way (lock, dismount, eject), by closing the control
