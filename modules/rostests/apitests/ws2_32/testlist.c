@@ -5,6 +5,7 @@
 extern void func_abortiveclose(void);
 extern void func_accept(void);
 extern void func_acceptname(void);
+extern void func_acceptthreads(void);
 extern void func_loopbackalias(void);
 extern void func_loopbackecho(void);
 extern void func_acceptclose(void);
@@ -131,6 +132,7 @@ const struct test winetest_testlist[] =
     { "abortiveclose", func_abortiveclose },
     { "accept", func_accept },
     { "acceptname", func_acceptname },
+    { "acceptthreads", func_acceptthreads },
     { "loopbackalias", func_loopbackalias },
     { "loopbackecho", func_loopbackecho },
     { "acceptclose", func_acceptclose },
