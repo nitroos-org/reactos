@@ -697,6 +697,15 @@ START_TEST(ShellEject)
     ok(Volume != INVALID_HANDLE_VALUE, "open %S: %lu\n", Dev, GetLastError());
     if (Volume != INVALID_HANDLE_VALUE)
     {
+        /* The file systems take the size of the disc from here when the table of contents wraps (a disc over 2.3 GB) */
+        DISK_GEOMETRY_EX Geometry;
+
+        ZeroMemory(&Geometry, sizeof(Geometry));
+        ok(DeviceIoControl(Volume, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, NULL, 0, &Geometry, sizeof(Geometry), &Bytes, NULL),
+           "geometry ex: %lu\n", GetLastError());
+        ok_dec(Geometry.Geometry.BytesPerSector, SECTOR);
+        ok(Geometry.DiskSize.QuadPart == (LONGLONG)(Size & ~(SECTOR - 1)), "disk size %I64d, image %lu\n",
+           Geometry.DiskSize.QuadPart, Size);
         ok(DeviceIoControl(Volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL), "lock: %lu\n", GetLastError());
         ok(DeviceIoControl(Volume, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL), "dismount: %lu\n", GetLastError());
         Removal.PreventMediaRemoval = FALSE;
