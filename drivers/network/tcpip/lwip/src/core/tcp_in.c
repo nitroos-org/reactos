@@ -1330,6 +1330,91 @@ tcp_oos_insert_segment(struct tcp_seg *cseg, struct tcp_seg *next)
   }
   cseg->next = next;
 }
+
+#ifdef TCP_OOSEQ_CACHE
+/**
+ * NitroOS: queue the incoming out-of-order segment behind the last segment of ooseq, from the totals the pcb holds,
+ * without a walk of the queue. It does what the walk of tcp_receive does for a segment that starts behind the last
+ * one: the last segment is trimmed where it overlaps, the copy of the incoming segment is added and cut (FIN removed) where
+ * it reaches past the receive window, and the SACK block of the run it joins is reported.
+ *
+ * Called from tcp_receive() when pcb->ooseq_cached is set, ooseq is not empty, the segment starts behind the start of
+ * the last segment and the last segment has no FIN.
+ *
+ * @return 0 when the segment would pass a limit of the queue: nothing was changed, the caller takes the general
+ *         path (which also trims the queue to the limits); 1 when the segment was handled
+ */
+static u8_t
+tcp_oos_append(struct tcp_pcb *pcb, struct tcp_seg *in)
+{
+  struct tcp_seg *last = pcb->ooseq_last;
+  struct tcp_seg *cseg;
+  u32_t bytes = pcb->ooseq_bytes;
+  u32_t pbufs = pcb->ooseq_pbufs;
+  u32_t run = pcb->ooseq_run;
+  u32_t in_bytes = in->p->tot_len;
+  u32_t in_pbufs = pbuf_clen(in->p);
+
+  /* the limits are checked on the sums with the new segment (trimming the last segment can only make them smaller) */
+  if (bytes + in_bytes > TCP_OOSEQ_BYTES_LIMIT(pcb) ||
+      pbufs + in_pbufs > TCP_OOSEQ_PBUFS_LIMIT(pcb)) {
+    return 0;
+  }
+
+  cseg = tcp_seg_copy(in);
+  if (cseg == NULL) {
+    /* as in the walk: nothing is queued */
+    return 1;
+  }
+  cseg->next = NULL;
+
+  if (TCP_SEQ_GT(last->tcphdr->seqno + last->len, seqno)) {
+    /* We need to trim the last segment. */
+    u32_t old_bytes = last->p->tot_len;
+    u32_t old_pbufs = pbuf_clen(last->p);
+
+    last->len = (u16_t)(seqno - last->tcphdr->seqno);
+    pbuf_realloc(last->p, last->len);
+    bytes -= old_bytes - last->p->tot_len;
+    pbufs -= old_pbufs - pbuf_clen(last->p);
+  }
+  if (last->tcphdr->seqno + last->len != seqno) {
+    /* a hole in front of the new segment: a new block starts with it */
+    run = seqno;
+  }
+  last->next = cseg;
+
+  /* check if the remote side overruns our receive window (the same step, in the same place, as the walk) */
+  if (TCP_SEQ_GT((u32_t)tcplen + seqno, pcb->rcv_nxt + (u32_t)pcb->rcv_wnd)) {
+    if (TCPH_FLAGS(cseg->tcphdr) & TCP_FIN) {
+      /* Must remove the FIN from the header as we're trimming that byte of sequence-space from the packet */
+      TCPH_FLAGS_SET(cseg->tcphdr, TCPH_FLAGS(cseg->tcphdr) & ~TCP_FIN);
+    }
+    /* Adjust length of segment to fit in the window. */
+    cseg->len = (u16_t)(pcb->rcv_nxt + pcb->rcv_wnd - seqno);
+    pbuf_realloc(cseg->p, cseg->len);
+    tcplen = TCP_TCPLEN(cseg);
+    LWIP_ASSERT("tcp_receive: segment not trimmed correctly to rcv_wnd",
+                (seqno + tcplen) == (pcb->rcv_nxt + pcb->rcv_wnd));
+    /* the totals count the trimmed copy */
+    in_bytes = cseg->p->tot_len;
+    in_pbufs = pbuf_clen(cseg->p);
+  }
+
+#if LWIP_TCP_SACK_OUT
+  if (pcb->flags & TF_SACK) {
+    /* the walk reports the block up to the end of the (trimmed) copy */
+    tcp_add_sack(pcb, run, seqno + cseg->len);
+  }
+#endif /* LWIP_TCP_SACK_OUT */
+
+  pcb->ooseq_last = cseg;
+  pcb->ooseq_bytes = bytes + in_bytes;
+  pcb->ooseq_pbufs = pbufs + in_pbufs;
+  pcb->ooseq_run = run;
+  return 1;
+}
+#endif /* TCP_OOSEQ_CACHE */
 #endif /* TCP_QUEUE_OOSEQ */
 
 /** Remove segments from a list if the incoming ACK acknowledges them */
@@ -1798,6 +1883,9 @@ tcp_receive(struct tcp_pcb *pcb)
            - FIN has been received or
            - inseq overlaps with ooseq */
         if (pcb->ooseq != NULL) {
+#ifdef TCP_OOSEQ_CACHE
+          pcb->ooseq_cached = 0;
+#endif /* TCP_OOSEQ_CACHE */
           if (TCPH_FLAGS(inseg.tcphdr) & TCP_FIN) {
             LWIP_DEBUGF(TCP_INPUT_DEBUG,
                         ("tcp_receive: received in-order FIN, binning ooseq queue\n"));
@@ -1888,6 +1976,9 @@ tcp_receive(struct tcp_pcb *pcb)
 #if TCP_QUEUE_OOSEQ
         /* We now check if we have segments on the ->ooseq queue that
            are now in sequence. */
+#ifdef TCP_OOSEQ_CACHE
+        pcb->ooseq_cached = 0;
+#endif /* TCP_OOSEQ_CACHE */
         while (pcb->ooseq != NULL &&
                pcb->ooseq->tcphdr->seqno == pcb->rcv_nxt) {
 
@@ -1963,6 +2054,9 @@ tcp_receive(struct tcp_pcb *pcb)
 
       } else {
         /* We get here if the incoming segment is out-of-sequence. */
+#ifdef TCP_OOSEQ_CACHE
+        u8_t oos_cached_done = 0;
+#endif /* TCP_OOSEQ_CACHE */
 
 #if TCP_QUEUE_OOSEQ
         /* The segment start was checked against the receive window, but its
@@ -1979,6 +2073,21 @@ tcp_receive(struct tcp_pcb *pcb)
         }
         tcplen = TCP_TCPLEN(&inseg);
 
+#ifdef TCP_OOSEQ_CACHE
+        if (pcb->ooseq != NULL && pcb->ooseq_cached &&
+            TCP_SEQ_GT(seqno, pcb->ooseq_last->tcphdr->seqno) &&
+            (TCPH_FLAGS(pcb->ooseq_last->tcphdr) & TCP_FIN) == 0 &&
+            tcp_oos_append(pcb, &inseg)) {
+          /* queued behind the last segment from the totals; no walk, no limit check needed */
+          oos_cached_done = 1;
+        } else {
+          /* the general path changes the queue anywhere; the limit check below sums it up again */
+          pcb->ooseq_cached = 0;
+        }
+        if (oos_cached_done) {
+          /* nothing more to do for the queue */
+        } else
+#endif /* TCP_OOSEQ_CACHE */
         /* We queue the segment on the ->ooseq queue. */
         if (pcb->ooseq == NULL) {
           pcb->ooseq = tcp_seg_copy(&inseg);
@@ -2161,9 +2270,17 @@ tcp_receive(struct tcp_pcb *pcb)
 #endif /* LWIP_TCP_SACK_OUT */
         }
 #if defined(TCP_OOSEQ_BYTES_LIMIT) || defined(TCP_OOSEQ_PBUFS_LIMIT)
+#ifdef TCP_OOSEQ_CACHE
+        if (!oos_cached_done)
+#endif /* TCP_OOSEQ_CACHE */
         {
           /* Check that the data on ooseq doesn't exceed one of the limits
              and throw away everything above that limit. */
+#ifdef TCP_OOSEQ_CACHE
+          /* the same walk sums the queue for the pcb (see tcp_oos_append), unless it is cut */
+          u32_t cache_run = 0;
+          u8_t cache_ok = 1;
+#endif /* TCP_OOSEQ_CACHE */
 #ifdef TCP_OOSEQ_BYTES_LIMIT
           const u32_t ooseq_max_blen = TCP_OOSEQ_BYTES_LIMIT(pcb);
           u32_t ooseq_blen = 0;
@@ -2176,6 +2293,11 @@ tcp_receive(struct tcp_pcb *pcb)
           for (next = pcb->ooseq; next != NULL; prev = next, next = next->next) {
             struct pbuf *p = next->p;
             int stop_here = 0;
+#ifdef TCP_OOSEQ_CACHE
+            if (prev == NULL || prev->tcphdr->seqno + prev->len != next->tcphdr->seqno) {
+              cache_run = next->tcphdr->seqno;
+            }
+#endif /* TCP_OOSEQ_CACHE */
 #ifdef TCP_OOSEQ_BYTES_LIMIT
             ooseq_blen += p->tot_len;
             if (ooseq_blen > ooseq_max_blen) {
@@ -2204,9 +2326,21 @@ tcp_receive(struct tcp_pcb *pcb)
                 /* just dump 'next' and everything after it */
                 prev->next = NULL;
               }
+#ifdef TCP_OOSEQ_CACHE
+              cache_ok = 0;
+#endif /* TCP_OOSEQ_CACHE */
               break;
             }
           }
+#ifdef TCP_OOSEQ_CACHE
+          if (cache_ok && prev != NULL) {
+            pcb->ooseq_last = prev;
+            pcb->ooseq_bytes = ooseq_blen;
+            pcb->ooseq_pbufs = ooseq_qlen;
+            pcb->ooseq_run = cache_run;
+            pcb->ooseq_cached = 1;
+          }
+#endif /* TCP_OOSEQ_CACHE */
         }
 #endif /* TCP_OOSEQ_BYTES_LIMIT || TCP_OOSEQ_PBUFS_LIMIT */
 #endif /* TCP_QUEUE_OOSEQ */

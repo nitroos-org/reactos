@@ -376,6 +376,17 @@ struct tcp_pcb {
   struct tcp_seg *unacked;  /* Sent but unacknowledged segments. */
 #if TCP_QUEUE_OOSEQ
   struct tcp_seg *ooseq;    /* Received out of sequence segments. */
+#if defined(TCP_OOSEQ_BYTES_LIMIT) && defined(TCP_OOSEQ_PBUFS_LIMIT)
+  /* NitroOS: what the limit check of tcp_receive would sum up, so that a segment that goes behind the last one is queued
+     without walking the queue. Valid only while ooseq_cached is set; every other change of the queue clears it, and the next
+     segment that arrives out of order sums the queue once and sets it again. */
+#define TCP_OOSEQ_CACHE 1
+  struct tcp_seg *ooseq_last; /* the last segment of ooseq */
+  u32_t ooseq_bytes;        /* the tot_len of the pbufs of ooseq */
+  u32_t ooseq_pbufs;        /* the number of pbufs of ooseq (pbuf_clen) */
+  u32_t ooseq_run;          /* where the last block of contiguous segments of ooseq starts (the left edge of its SACK) */
+  u8_t ooseq_cached;
+#endif /* TCP_OOSEQ_BYTES_LIMIT && TCP_OOSEQ_PBUFS_LIMIT */
 #endif /* TCP_QUEUE_OOSEQ */
 
   struct pbuf *refused_data; /* Data previously received but not yet taken by upper layer */

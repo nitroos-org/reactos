@@ -2674,6 +2674,9 @@ tcp_free_ooseq(struct tcp_pcb *pcb)
   if (pcb->ooseq) {
     tcp_segs_free(pcb->ooseq);
     pcb->ooseq = NULL;
+#ifdef TCP_OOSEQ_CACHE
+    pcb->ooseq_cached = 0;
+#endif /* TCP_OOSEQ_CACHE */
 #if LWIP_TCP_SACK_OUT
     memset(pcb->rcv_sacks, 0, sizeof(pcb->rcv_sacks));
 #endif /* LWIP_TCP_SACK_OUT */
