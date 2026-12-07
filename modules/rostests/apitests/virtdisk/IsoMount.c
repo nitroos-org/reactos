@@ -15,6 +15,9 @@
 #include <psapi.h>
 #include <initguid.h>
 #include <virtdisk.h>
+#include <sddl.h>
+#include <aclapi.h>
+#include <vcdioctl.h>
 
 #define SECTOR 2048
 #define LBA_PT_L 18
@@ -839,6 +842,261 @@ START_TEST(ShellEject)
     CloseHandle(Disk);
 
 Cleanup:
+    DeleteFileW(Path);
+    HeapFree(GetProcessHeap(), 0, Iso);
+}
+
+static BOOL IsAdmin(void);
+
+/*
+ * A token for the same session that stands for somebody else: the caller's user SID (and, unless KeepAdmins, the
+ * Administrators group) only deny. Returned as an impersonation token for SetThreadToken, NULL on failure.
+ */
+static HANDLE OtherToken(BOOL KeepAdmins)
+{
+    HANDLE Process = NULL, Restricted = NULL, Impersonation = NULL;
+    BYTE UserBuffer[256];
+    PTOKEN_USER User = (PTOKEN_USER)UserBuffer;
+    SID_AND_ATTRIBUTES Disable[2];
+    PSID Admins = NULL;
+    SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+    DWORD Length;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &Process))
+        return NULL;
+    if (GetTokenInformation(Process, TokenUser, UserBuffer, sizeof(UserBuffer), &Length) &&
+        AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &Admins))
+    {
+        Disable[0].Sid = User->User.Sid;
+        Disable[0].Attributes = 0;
+        Disable[1].Sid = Admins;
+        Disable[1].Attributes = 0;
+        /* Only SIDs the token has: Administrators for an administrator */
+        if (CreateRestrictedToken(Process, 0, (KeepAdmins || !IsAdmin()) ? 1 : 2, Disable, 0, NULL, 0, NULL, &Restricted))
+        {
+            DuplicateTokenEx(Restricted, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenImpersonation, &Impersonation);
+            CloseHandle(Restricted);
+        }
+    }
+    if (Admins != NULL)
+        FreeSid(Admins);
+    CloseHandle(Process);
+    return Impersonation;
+}
+
+/* What Token (NULL: the caller itself) may do on drive Letter: open TEST_NAME, list the root, open the drive */
+static void TryDrive(HANDLE Token, WCHAR Letter, BOOL *Open, BOOL *List, BOOL *Raw, DWORD *OpenError)
+{
+    WCHAR Path[MAX_PATH];
+    WIN32_FIND_DATAW Find;
+    HANDLE Handle;
+
+    *Open = *List = *Raw = FALSE;
+    *OpenError = ERROR_INVALID_HANDLE;
+    if (Token != NULL && !SetThreadToken(NULL, Token))
+        return;
+    wsprintfW(Path, L"%c:\\" L"HELLO.TXT", Letter);
+    Handle = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    *OpenError = (Handle == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
+    if ((*Open = (Handle != INVALID_HANDLE_VALUE)))
+        CloseHandle(Handle);
+    wsprintfW(Path, L"%c:\\*", Letter);
+    Handle = FindFirstFileW(Path, &Find);
+    if ((*List = (Handle != INVALID_HANDLE_VALUE)))
+        FindClose(Handle);
+    wsprintfW(Path, L"\\\\.\\%c:", Letter);
+    Handle = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if ((*Raw = (Handle != INVALID_HANDLE_VALUE)))
+        CloseHandle(Handle);
+    if (Token != NULL)
+        RevertToSelf();
+}
+
+/* Does the DACL of drive Letter grant anything to Everyone, Users or Authenticated Users, and to the caller? */
+static BOOL DriveDacl(WCHAR Letter, BOOL *Public, BOOL *Caller)
+{
+    WCHAR Path[8];
+    HANDLE Handle, Process;
+    PACL Dacl = NULL;
+    PSECURITY_DESCRIPTOR Sd = NULL;
+    BYTE UserBuffer[256], Sid[SECURITY_MAX_SID_SIZE];
+    PTOKEN_USER User = (PTOKEN_USER)UserBuffer;
+    DWORD Length, i, Size;
+    static const WELL_KNOWN_SID_TYPE PublicSids[] = { WinWorldSid, WinBuiltinUsersSid, WinAuthenticatedUserSid };
+
+    *Public = *Caller = FALSE;
+    wsprintfW(Path, L"\\\\.\\%c:", Letter);
+    Handle = CreateFileW(Path, READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (Handle == INVALID_HANDLE_VALUE)
+        return FALSE;
+    if (GetSecurityInfo(Handle, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &Dacl, NULL, &Sd) != ERROR_SUCCESS)
+    {
+        CloseHandle(Handle);
+        return FALSE;
+    }
+    CloseHandle(Handle);
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Process))
+    {
+        LocalFree(Sd);
+        return FALSE;
+    }
+    GetTokenInformation(Process, TokenUser, UserBuffer, sizeof(UserBuffer), &Length);
+    CloseHandle(Process);
+    for (i = 0; Dacl != NULL && i < Dacl->AceCount; i++)
+    {
+        PACCESS_ALLOWED_ACE Ace;
+        DWORD k;
+
+        if (!GetAce(Dacl, i, (PVOID *)&Ace) || Ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE)
+            continue;
+        if (EqualSid((PSID)&Ace->SidStart, User->User.Sid))
+            *Caller = TRUE;
+        for (k = 0; k < ARRAYSIZE(PublicSids); k++)
+        {
+            Size = sizeof(Sid);
+            if (CreateWellKnownSid(PublicSids[k], NULL, Sid, &Size) && EqualSid((PSID)&Ace->SidStart, Sid))
+                *Public = TRUE;
+        }
+    }
+    if (Dacl == NULL)
+        *Public = TRUE;     /* a NULL DACL grants everything to everybody */
+    LocalFree(Sd);
+    return TRUE;
+}
+
+static BOOL IsAdmin(void)
+{
+    SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+    PSID Admins;
+    BOOL Member = FALSE;
+
+    if (AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &Admins))
+    {
+        CheckTokenMembership(NULL, Admins, &Member);
+        FreeSid(Admins);
+    }
+    return Member;
+}
+
+/*
+ * A mounted disc is the business of the user who mounted it. Without a descriptor for AttachVirtualDisk the drive is
+ * for that user, the administrators and the system: somebody else can neither open a file of the disc, nor list it,
+ * nor read the drive. A descriptor given to AttachVirtualDisk is the one the drive gets. The letter itself is global
+ * (visible to every session and user), as the letters of disks are.
+ */
+START_TEST(DriveSecurity)
+{
+    BYTE *Iso;
+    DWORD Size, Error, OpenError, Bytes;
+    WCHAR Path[MAX_PATH], Letter;
+    HANDLE Disk = NULL, Other, AdminNotOwner, Control;
+    BOOL Open, List, Raw, Public, Caller;
+    PSECURITY_DESCRIPTOR Sd;
+    struct
+    {
+        ATTACH_PARAMETERS Params;
+        BYTE Garbage[64];
+    } Bad;
+
+    Iso = BuildIso(&Size);
+    if (Iso == NULL || !WriteImage(Iso, Size, Path))
+    {
+        skip("cannot write the image\n");
+        return;
+    }
+    Other = OtherToken(FALSE);
+    ok(Other != NULL, "no token for another user: %lu\n", GetLastError());
+    AdminNotOwner = IsAdmin() ? OtherToken(TRUE) : NULL;
+
+    /* No descriptor: the caller, the administrators, the system */
+    Error = OpenIso(Path, &Disk);
+    ok_dec(Error, ERROR_SUCCESS);
+    Error = (Error == ERROR_SUCCESS) ? AttachPermanent(Disk) : Error;
+    ok_dec(Error, ERROR_SUCCESS);
+    Letter = (Error == ERROR_SUCCESS) ? DriveOf(Disk) : 0;
+    if (Letter != 0)
+    {
+        ok(DriveDacl(Letter, &Public, &Caller), "cannot read the descriptor of %c:\n", Letter);
+        ok(!Public, "the drive grants access to everybody\n");
+        ok(Caller, "the drive grants nothing to the user who mounted it\n");
+
+        TryDrive(NULL, Letter, &Open, &List, &Raw, &OpenError);
+        ok(Open && List && Raw, "the user who mounted it: open %d (%lu) list %d drive %d\n", Open, OpenError, List, Raw);
+        if (Other != NULL)
+        {
+            TryDrive(Other, Letter, &Open, &List, &Raw, &OpenError);
+            ok(!Open && !List && !Raw, "another user: open %d list %d drive %d\n", Open, List, Raw);
+            ok_dec(OpenError, ERROR_ACCESS_DENIED);
+            /* The letter is global */
+            if (SetThreadToken(NULL, Other))
+            {
+                ok(DriveExists(Letter), "another user does not see %c:\n", Letter);
+                RevertToSelf();
+            }
+        }
+        if (AdminNotOwner != NULL)
+        {
+            TryDrive(AdminNotOwner, Letter, &Open, &List, &Raw, &OpenError);
+            ok(Open && List && Raw, "an administrator: open %d (%lu) list %d drive %d\n", Open, OpenError, List, Raw);
+        }
+        else
+        {
+            skip("not an administrator\n");
+        }
+        ok_dec(DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0), ERROR_SUCCESS);
+    }
+    if (Disk != NULL)
+        CloseHandle(Disk);
+
+    /* The caller's descriptor: here one that lets everybody read */
+    Disk = NULL;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;FA;;;WD)", SDDL_REVISION_1, &Sd, NULL))
+    {
+        Error = OpenIso(Path, &Disk);
+        ok_dec(Error, ERROR_SUCCESS);
+        Error = (Error == ERROR_SUCCESS) ? AttachVirtualDisk(Disk, Sd, ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY |
+                                                             ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME, 0, NULL, NULL)
+                                         : Error;
+        ok_dec(Error, ERROR_SUCCESS);
+        Letter = (Error == ERROR_SUCCESS) ? DriveOf(Disk) : 0;
+        if (Letter != 0)
+        {
+            ok(DriveDacl(Letter, &Public, &Caller) && Public, "the descriptor given was not applied\n");
+            if (Other != NULL)
+            {
+                TryDrive(Other, Letter, &Open, &List, &Raw, &OpenError);
+                ok(Open && List, "another user with access granted: open %d (%lu) list %d\n", Open, OpenError, List);
+            }
+            ok_dec(DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0), ERROR_SUCCESS);
+        }
+        if (Disk != NULL)
+            CloseHandle(Disk);
+        LocalFree(Sd);
+    }
+
+    /* The driver checks what follows the parameters: garbage is no descriptor */
+    Control = CreateFileW(L"\\\\.\\VirtualCdRom", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (Control != INVALID_HANDLE_VALUE)
+    {
+        HANDLE File = CreateFileW(Path, FILE_READ_DATA, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        WCHAR Got = 0;
+
+        memset(&Bad, 0x5A, sizeof(Bad));
+        ZeroMemory(&Bad.Params, sizeof(Bad.Params));
+        Bad.Params.Mount.FileHandle = (ULONG64)(LONG_PTR)File;
+        SetLastError(0xdeadbeef);
+        ok(!DeviceIoControl(Control, IOCTL_VCDROM_ATTACH_IMAGE, &Bad, sizeof(Bad), &Got, sizeof(Got), &Bytes, NULL),
+           "a garbage descriptor was taken (drive %c:)\n", Got ? Got : L'-');
+        ok_dec(GetLastError(), ERROR_INVALID_SECURITY_DESCR);
+        if (File != INVALID_HANDLE_VALUE)
+            CloseHandle(File);
+        CloseHandle(Control);
+    }
+
+    if (Other != NULL)
+        CloseHandle(Other);
+    if (AdminNotOwner != NULL)
+        CloseHandle(AdminNotOwner);
     DeleteFileW(Path);
     HeapFree(GetProcessHeap(), 0, Iso);
 }
