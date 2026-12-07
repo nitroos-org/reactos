@@ -593,7 +593,11 @@ Return Value:
                 Thread = PsGetCurrentThread();
                 RealDevice = IoGetDeviceToVerify( Thread );
 
-                NT_ASSERT( RealDevice != NULL );
+                //
+                //  A user-induced error that is not a verify request (a read of an
+                //  offline volume) leaves no device to verify: the real device of
+                //  the volume, taken below, is used then.
+                //
             }
 
             //
