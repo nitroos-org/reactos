@@ -225,7 +225,13 @@ typedef struct _IP_INTERFACE {
     UCHAR Ip6DadSet;              /* Ip6DadTransmits was set (otherwise 1) */
     UCHAR Ip6DadTransmits;        /* duplicate address detection probes per address */
     BOOLEAN McastListSet;         /* A multicast list was asked for with IPv6 off the adapters (if6.c, core lock) */
+    /* IPv4 address conflict detection (RFC 5227), driven by IPAcdTick once a second */
+    volatile LONG AcdSteps;       /* ACD_STEPS to go: the last one announces, the ones before probe; 0 idle */
+    IPv4_RAW_ADDRESS AcdAddress;  /* The address being probed for: the sequence ends if Unicast is another one */
 } IP_INTERFACE, *PIP_INTERFACE;
+
+/* Address probes (from 0.0.0.0, a second apart) sent before an address is announced, as RFC 5227 and Windows do */
+#define ACD_PROBES  3
 
 /* The MTU IPv4 uses on an interface that knows its link MTU: the one set by hand when it is lower */
 FORCEINLINE
@@ -288,6 +294,11 @@ VOID IPAddInterfaceRoute(
 
 VOID IPRemoveInterfaceRoute(
     PIP_INTERFACE IF);
+
+VOID IPAcdStart(
+    PIP_INTERFACE IF);
+
+VOID IPAcdTick(VOID);
 
 VOID IPAddNteRoute(
     PIP_INTERFACE IF,
