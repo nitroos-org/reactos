@@ -57,6 +57,8 @@ typedef struct _DEVICE_EXTENSION
     BOOLEAN Dying;
     /* Control file object whose cleanup removes the drive (compared only, never dereferenced) */
     PFILE_OBJECT Owner;
+    /* The user who made the drive (NULL: made by the system or not known); only that user or an administrator can remove it */
+    PSID OwnerSid;
 } DEVICE_EXTENSION, *PDEVICE_EXTENSION;
 
 /* Taken from CDFS */
@@ -122,6 +124,65 @@ VcdHandle(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     return STATUS_SUCCESS;
 }
 
+/* Remembers the user of the calling thread as the owner of the drive */
+static VOID
+ViCaptureOwner(PDEVICE_EXTENSION DeviceExtension)
+{
+    SECURITY_SUBJECT_CONTEXT Subject;
+    PTOKEN_USER User = NULL;
+    PSID Sid;
+    ULONG Length;
+
+    SeCaptureSubjectContext(&Subject);
+    SeLockSubjectContext(&Subject);
+    if (NT_SUCCESS(SeQueryInformationToken(SeQuerySubjectContextToken(&Subject), TokenUser, (PVOID *)&User)))
+    {
+        Length = RtlLengthSid(User->User.Sid);
+        Sid = ExAllocatePoolWithTag(PagedPool, Length, VCD_TAG);
+        if (Sid != NULL)
+        {
+            RtlCopySid(Length, Sid, User->User.Sid);
+            DeviceExtension->OwnerSid = Sid;
+        }
+        ExFreePool(User);
+    }
+    SeUnlockSubjectContext(&Subject);
+    SeReleaseSubjectContext(&Subject);
+}
+
+/*
+ * May the calling thread remove or change this drive? The user who made it, and an administrator, may.
+ * Anybody else may read the disc, but not take it away from the user who mounted it.
+ */
+static BOOLEAN
+ViMayControl(PDEVICE_EXTENSION DeviceExtension)
+{
+    SECURITY_SUBJECT_CONTEXT Subject;
+    PACCESS_TOKEN Token;
+    PTOKEN_USER User = NULL;
+    BOOLEAN Allowed = FALSE;
+
+    SeCaptureSubjectContext(&Subject);
+    SeLockSubjectContext(&Subject);
+    Token = SeQuerySubjectContextToken(&Subject);
+    if (NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID *)&User)))
+    {
+        /* The lock keeps the owner from being freed under the comparison (the removal of the drive) */
+        ExAcquireFastMutex(&DeviceExtension->Lock);
+        Allowed = DeviceExtension->OwnerSid != NULL && RtlEqualSid(DeviceExtension->OwnerSid, User->User.Sid);
+        ExReleaseFastMutex(&DeviceExtension->Lock);
+        ExFreePool(User);
+    }
+    if (!Allowed)
+    {
+        Allowed = SeTokenIsAdmin(Token);
+    }
+    SeUnlockSubjectContext(&Subject);
+    SeReleaseSubjectContext(&Subject);
+
+    return Allowed;
+}
+
 /* Drops the media: the image reference and handle go, the drive stays */
 static VOID
 ViReleaseImage(PDEVICE_EXTENSION DeviceExtension)
@@ -172,6 +233,11 @@ ViDeleteDevice(PDEVICE_OBJECT DeviceObject)
     ViFreeUnicodeString(&DeviceExtension->GlobalName);
     ExAcquireFastMutex(&DeviceExtension->Lock);
     ViFreeUnicodeString(&DeviceExtension->ImageName);
+    if (DeviceExtension->OwnerSid != NULL)
+    {
+        ExFreePoolWithTag(DeviceExtension->OwnerSid, VCD_TAG);
+        DeviceExtension->OwnerSid = NULL;
+    }
     ExReleaseFastMutex(&DeviceExtension->Lock);
 
     IoDeleteDevice(DeviceObject);
@@ -795,6 +861,7 @@ ViCreateDevice(PDEVICE_OBJECT ControlObject, PIRP Irp)
     {
         return ViSetIoStatus(Status, 0, Irp);
     }
+    ViCaptureOwner(DeviceObject->DeviceExtension);
 
     *(WCHAR *)Irp->AssociatedIrp.SystemBuffer = Letter;
     return ViSetIoStatus(STATUS_SUCCESS, sizeof(WCHAR), Irp);
@@ -889,6 +956,7 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
         {
             DeviceExtension = DeviceObject->DeviceExtension;
             DeviceExtension->AutoRemove = TRUE;
+            ViCaptureOwner(DeviceExtension);
             if (Params->AttachFlags & ATTACH_FLAG_DETACH_ON_CLOSE)
             {
                 DeviceExtension->Owner = Stack->FileObject;
@@ -1332,6 +1400,25 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     DeviceExtension = DeviceObject->DeviceExtension;
     Stack = IoGetCurrentIrpStackLocation(Irp);
 
+    /* What removes a disc or changes it is for the user who mounted it, and for administrators */
+    switch (Stack->Parameters.DeviceIoControl.IoControlCode)
+    {
+        case IOCTL_VCDROM_DELETE_DRIVE:
+        case IOCTL_VCDROM_MOUNT_IMAGE:
+        case IOCTL_STORAGE_EJECT_MEDIA:
+        case IOCTL_CDROM_EJECT_MEDIA:
+        case IOCTL_STORAGE_LOAD_MEDIA:
+            if (!DeviceExtension->IsControl && !ViMayControl(DeviceExtension))
+            {
+                Status = ViSetIoStatus(STATUS_ACCESS_DENIED, 0, Irp);
+                goto Complete;
+            }
+            break;
+
+        default:
+            break;
+    }
+
     switch (Stack->Parameters.DeviceIoControl.IoControlCode)
     {
         /* First of all, our private IOCTLs */
@@ -1488,6 +1575,7 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
     }
 
+Complete:
     /* Depending on the failure code, we may force a verify */
     if (!NT_SUCCESS(Status) && Status != STATUS_VERIFY_REQUIRED)
     {
