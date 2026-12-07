@@ -4661,8 +4661,14 @@ NtGdiGetRegionData(
     }
 
     /* Calculate the region sizes */
-    cjRects = prgn->rdh.nCount * sizeof(RECT);
-    cjSize = cjRects + sizeof(RGNDATAHEADER);
+    if (!NT_SUCCESS(RtlULongMult(prgn->rdh.nCount, sizeof(RECT), &cjRects)) ||
+        !NT_SUCCESS(RtlULongAdd(cjRects, sizeof(RGNDATAHEADER), &cjSize)))
+    {
+        /* The data of such a region cannot be described by a size */
+        REGION_UnlockRgn(prgn);
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
 
     /* Check if region data is requested */
     if (lpRgnData)
