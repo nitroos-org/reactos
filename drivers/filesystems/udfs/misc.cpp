@@ -1652,6 +1652,10 @@ read_reg:
     // Mark the fact that this VCB structure is initialized.
     Vcb->VCBFlags |= UDF_VCB_FLAGS_VCB_INITIALIZED;
 
+    // The Vcb sends requests to the device until UDFReleaseVCB, also after the
+    // device was deleted (its media went away): keep the device object until then
+    ObReferenceObject(Vcb->TargetDeviceObject);
+
     RC = STATUS_SUCCESS;
 
 try_exit:   NOTHING;
@@ -2133,12 +2137,60 @@ UDFGetCfgParameter(
 
 } // end UDFGetCfgParameter()
 
+/*
+    The Vcb is being deleted and still names a VPB. UDFDismountVcb clears
+    Vcb->Vpb when it hands the VPB back to the I/O manager; a VPB that is left
+    here is no longer the one of the device (the I/O manager swapped in a new one
+    when a verify found the media gone, or UDFDismountVcb did), and nobody but
+    this file system frees it: the I/O manager frees only the VPB of a device.
+    Free it when no reference is left but ours (or none: UDFDismountVcb may have
+    dropped ours already). If somebody else still holds one, drop ours and leave
+    the VPB to the last holder.
+*/
+static
+VOID
+UDFReleaseVpb(
+    PVCB  Vcb
+    )
+{
+    PVPB Vpb = Vcb->Vpb;
+    KIRQL SavedIrql;
+    BOOLEAN Free = FALSE;
+
+    if(!Vpb) {
+        return;
+    }
+    Vcb->Vpb = NULL;
+
+    IoAcquireVpbSpinLock(&SavedIrql);
+    if(Vpb->RealDevice && (Vpb->RealDevice->Vpb == Vpb)) {
+        // Still the VPB of the device: the I/O manager owns it
+        UDFPrint(("UDFReleaseVpb: %x is the device's VPB, kept\n", Vpb));
+    } else {
+        // Nothing may reach the deleted volume through it any more
+        Vpb->Flags &= ~VPB_MOUNTED;
+        Vpb->DeviceObject = NULL;
+        if(Vpb->ReferenceCount > 1) {
+            Vpb->ReferenceCount--;
+        } else {
+            Vpb->ReferenceCount = 0;
+            Free = TRUE;
+        }
+    }
+    IoReleaseVpbSpinLock(SavedIrql);
+
+    if(Free) {
+        ExFreePool(Vpb);
+    }
+} // end UDFReleaseVpb()
+
 VOID
 UDFReleaseVCB(
     PVCB  Vcb
     )
 {
     LARGE_INTEGER delay;
+    PDEVICE_OBJECT TargetDeviceObject;
     UDFPrint(("UDFReleaseVCB\n"));
 
     delay.QuadPart = -500000; // 0.05 sec
@@ -2209,12 +2261,22 @@ UDFReleaseVCB(
         BrutePoint();
     } _SEH2_END;
 
+    UDFReleaseVpb(Vcb);
+
+    // Taken in UDFInitializeVCB(); read the pointer first, the Vcb is the
+    // extension of the volume device deleted below
+    TargetDeviceObject = Vcb->TargetDeviceObject;
+
     _SEH2_TRY {
         UDFPrint(("UDF: Delete DO\n"));
         IoDeleteDevice(Vcb->VCBDeviceObject);
     } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
         BrutePoint();
     } _SEH2_END;
+
+    if(TargetDeviceObject) {
+        ObDereferenceObject(TargetDeviceObject);
+    }
 
 } // end UDFReleaseVCB()
 
