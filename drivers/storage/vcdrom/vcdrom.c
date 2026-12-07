@@ -899,6 +899,8 @@ VcdRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
     if (File == NULL)
     {
+        /* A user-induced error: the file system needs to know which device to verify */
+        IoSetHardErrorOrVerifyDevice(Irp, DeviceObject);
         Status = ViSetIoStatus(STATUS_NO_MEDIA_IN_DEVICE, 0, Irp);
         goto Done;
     }
@@ -1235,7 +1237,7 @@ ViCheckVerify(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     if (BooleanFlagOn(DeviceObject->Flags, DO_VERIFY_VOLUME) &&
         !BooleanFlagOn(Stack->Flags, SL_OVERRIDE_VERIFY_VOLUME))
     {
-        return ViSetIoStatus(STATUS_VERIFY_REQUIRED, 0, Irp);
+        return ViVerifyVolume(DeviceObject, Irp);
     }
 
     /* The change count only when the caller has room for it */
