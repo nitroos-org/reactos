@@ -659,6 +659,127 @@ START_TEST(MountCycles)
     HeapFree(GetProcessHeap(), 0, Iso);
 }
 
+/* Outstanding allocations of pool tag Tag (as it lies in memory), or -1 when the system does not tell */
+static LONG PoolTagOutstanding(const char *Tag)
+{
+    typedef struct
+    {
+        union { UCHAR Tag[4]; ULONG TagUlong; };
+        ULONG PagedAllocs, PagedFrees;
+        SIZE_T PagedUsed;
+        ULONG NonPagedAllocs, NonPagedFrees;
+        SIZE_T NonPagedUsed;
+    } TAG_INFO;
+    typedef LONG (NTAPI *PFN_QUERY)(ULONG, PVOID, ULONG, PULONG);
+    PFN_QUERY Query = (PFN_QUERY)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation");
+    ULONG Size = 1 << 20, Returned, Count, i;
+    BYTE *Buffer = HeapAlloc(GetProcessHeap(), 0, Size);
+    LONG Result = -1;
+
+    /* SystemPoolTagInformation: a count, then the entries aligned like a pointer */
+    if (Buffer != NULL && Query != NULL && Query(22, Buffer, Size, &Returned) >= 0)
+    {
+        TAG_INFO *Info = (TAG_INFO *)(Buffer + sizeof(SIZE_T));
+
+        Count = *(ULONG *)Buffer;
+        Result = 0;
+        for (i = 0; i < Count; i++)
+        {
+            if (memcmp(Info[i].Tag, Tag, 4) == 0)
+            {
+                Result = (LONG)(Info[i].PagedAllocs - Info[i].PagedFrees + Info[i].NonPagedAllocs - Info[i].NonPagedFrees);
+            }
+        }
+    }
+    if (Buffer != NULL)
+        HeapFree(GetProcessHeap(), 0, Buffer);
+    return Result;
+}
+
+/*
+ * An eject sent straight to a drive while a file of its disc is open (the owner of the drive may send it) is
+ * refused: removing the drive then would leave the cdfs volume allocated until restart, as no request would reach
+ * it again. cdfs keeps the table of contents of each volume ('Cdtc') until the volume goes, so its count shows what
+ * is left. (Not 'Cdvp': the spare VPB cdfs swaps in at a dismount becomes the device's and is not freed with it.)
+ * The detach after the file is closed removes the drive and the volume.
+ */
+START_TEST(DriveRemoval)
+{
+    BYTE *Iso;
+    DWORD Size, Error, Bytes, i;
+    WCHAR Path[MAX_PATH], Dev[8], FilePath[MAX_PATH];
+    LONG Before, After = -1;
+
+    Iso = BuildIso(&Size);
+    if (Iso == NULL || !WriteImage(Iso, Size, Path))
+    {
+        skip("cannot write the image\n");
+        return;
+    }
+    Before = PoolTagOutstanding("Cdtc");
+    if (Before < 0)
+    {
+        skip("no pool tag information\n");
+        goto Cleanup;
+    }
+
+    for (i = 0; i < 3; i++)
+    {
+        HANDLE Disk = NULL, Volume, File;
+        WCHAR Letter;
+
+        Error = OpenIso(Path, &Disk);
+        ok_dec(Error, ERROR_SUCCESS);
+        if (Error != ERROR_SUCCESS)
+            break;
+        Error = AttachPermanent(Disk);
+        ok_dec(Error, ERROR_SUCCESS);
+        Letter = (Error == ERROR_SUCCESS) ? DriveOf(Disk) : 0;
+        if (Letter == 0)
+        {
+            CloseHandle(Disk);
+            break;
+        }
+
+        wsprintfW(FilePath, L"%c:\\" L"HELLO.TXT", Letter);
+        File = CreateFileW(FilePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        ok(File != INVALID_HANDLE_VALUE, "open %S: %lu\n", FilePath, GetLastError());
+        wsprintfW(Dev, L"\\\\.\\%c:", Letter);
+        Volume = CreateFileW(Dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        ok(Volume != INVALID_HANDLE_VALUE, "open %S: %lu\n", Dev, GetLastError());
+        if (Volume != INVALID_HANDLE_VALUE)
+        {
+            SetLastError(0xdeadbeef);
+            ok(!DeviceIoControl(Volume, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &Bytes, NULL),
+               "an eject with a file open removed the drive\n");
+            ok_dec(GetLastError(), ERROR_BUSY);
+            CloseHandle(Volume);
+        }
+        ok(DriveExists(Letter), "drive %c: is gone\n", Letter);
+        if (File != INVALID_HANDLE_VALUE)
+            CloseHandle(File);
+
+        Error = DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+        ok_dec(Error, ERROR_SUCCESS);
+        ok(!DriveExists(Letter), "drive %c: is still there after the detach\n", Letter);
+        CloseHandle(Disk);
+    }
+
+    /* The volumes go when their last reference goes: give them a moment */
+    for (i = 0; i < 50; i++)
+    {
+        After = PoolTagOutstanding("Cdtc");
+        if (After <= Before)
+            break;
+        Sleep(100);
+    }
+    ok(After <= Before, "cdfs volumes left behind: 'Cdtc' outstanding %ld -> %ld\n", Before, After);
+
+Cleanup:
+    DeleteFileW(Path);
+    HeapFree(GetProcessHeap(), 0, Iso);
+}
+
 /*
  * The sequence the shell runs for "Eject" on a drive: lock, dismount, allow removal, eject. It stops at the
  * first request that fails; the "allow removal" request was refused by the driver, so no eject from Explorer worked.

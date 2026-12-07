@@ -8,6 +8,7 @@ extern void func_DamagedIso(void);
 extern void func_AttachDetach(void);
 extern void func_MountCycles(void);
 extern void func_ShellEject(void);
+extern void func_DriveRemoval(void);
 
 const struct test winetest_testlist[] =
 {
@@ -17,5 +18,6 @@ const struct test winetest_testlist[] =
     { "AttachDetach", func_AttachDetach },
     { "MountCycles", func_MountCycles },
     { "ShellEject", func_ShellEject },
+    { "DriveRemoval", func_DriveRemoval },
     { 0, 0 }
 };
