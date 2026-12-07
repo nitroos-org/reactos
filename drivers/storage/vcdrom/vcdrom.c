@@ -752,7 +752,7 @@ static NTSTATUS
 ViReadFile(PFILE_OBJECT File, PMDL Mdl, PLARGE_INTEGER Offset, ULONG Length, PIO_STATUS_BLOCK IoStatusBlock)
 {
     KEVENT Event;
-    PIRP LowerIrp;
+    PIRP LowerIrp, TopLevel;
     PIO_STACK_LOCATION Stack;
     PDEVICE_OBJECT DeviceObject;
 
@@ -782,9 +782,17 @@ ViReadFile(PFILE_OBJECT File, PMDL Mdl, PLARGE_INTEGER Offset, ULONG Length, PIO
 
     IoStatusBlock->Status = STATUS_PENDING;
     IoStatusBlock->Information = 0;
+    /*
+     * The thread usually comes from the file system of the disc (CDFS, UDFS), which has set the top-level IRP
+     * to a context of its own. The file system of the image must not take that for its own request or for a
+     * recursive one of its own: it gets the thread as a top-level caller, and the value comes back afterwards.
+     */
+    TopLevel = IoGetTopLevelIrp();
+    IoSetTopLevelIrp(NULL);
     (VOID)IoCallDriver(DeviceObject, LowerIrp);
     /* Always wait: the completion signals the event (and the status block) in every case */
     KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+    IoSetTopLevelIrp(TopLevel);
 
     return IoStatusBlock->Status;
 }
