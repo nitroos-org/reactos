@@ -333,6 +333,33 @@ UDFExceptionFilter(
     return(ReturnCode);
 } // end UDFExceptionFilter()
 
+/*
+    The device of a hard error when no thread names one. Not every error the
+    user can cause reaches us from a request that named the device (the
+    storage driver calls IoSetHardErrorOrVerifyDevice for the requests it
+    fails, but the volume also fails requests on its own state, and an error
+    can come from a request of another thread). Like cdfs for a verify: the
+    real device of the volume the request was sent to, if it was sent to one.
+*/
+static
+PDEVICE_OBJECT
+UDFHardErrorDevice(
+    PtrUDFIrpContext PtrIrpContext
+    )
+{
+    PDEVICE_OBJECT VolumeDevice = PtrIrpContext->TargetDeviceObject;
+    PVCB Vcb;
+
+    if (!VolumeDevice || UDFIsFSDevObj(VolumeDevice)) {
+        return NULL;
+    }
+    Vcb = (PVCB)VolumeDevice->DeviceExtension;
+    if (!Vcb || (Vcb->NodeIdentifier.NodeType != UDF_NODE_TYPE_VCB) || !Vcb->Vpb) {
+        return NULL;
+    }
+    return Vcb->Vpb->RealDevice;
+} // end UDFHardErrorDevice()
+
 
 /*************************************************************************
 *
@@ -443,7 +470,9 @@ UDFExceptionHandler(
                 Device = IoGetDeviceToVerify( PsGetCurrentThread() );
                 IoSetDeviceToVerify( PsGetCurrentThread(), NULL );
 
-                ASSERT( Device != NULL );
+                if (Device == NULL) {
+                    Device = UDFHardErrorDevice( PtrIrpContext );
+                }
 
                 //  Let's not BugCheck just because the driver screwed up.
                 if (Device == NULL) {
@@ -502,7 +531,9 @@ UDFExceptionHandler(
 
                 Thread = PsGetCurrentThread();
                 Device = IoGetDeviceToVerify( Thread );
-                ASSERT( Device != NULL );
+                if (Device == NULL) {
+                    Device = UDFHardErrorDevice( PtrIrpContext );
+                }
 
                 //  Let's not BugCheck just because the driver screwed up.
                 if (Device == NULL) {
