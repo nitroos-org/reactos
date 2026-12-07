@@ -386,7 +386,7 @@ DetachVirtualDisk(
 {
     HANDLE Control, Volume;
     WCHAR Letter, Path[8];
-    DWORD Error, Bytes;
+    DWORD Error, Bytes, Tries;
 
     if (!IsKnownDisk(VirtualDiskHandle) || Flags != DETACH_VIRTUAL_DISK_FLAG_NONE)
     {
@@ -421,9 +421,23 @@ DetachVirtualDisk(
         return Error;
     }
 
-    if (!DeviceIoControl(Volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL))
+    /* A file system closes the files of a walk a little later (udfs: up to a few seconds), give it 3 s */
+    for (Tries = 0;; Tries++)
     {
+        if (DeviceIoControl(Volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL))
+        {
+            Error = ERROR_SUCCESS;
+            break;
+        }
         Error = GetLastError();
+        if (Tries == 12 || (Error != ERROR_ACCESS_DENIED && Error != ERROR_SHARING_VIOLATION))
+        {
+            break;
+        }
+        Sleep(250);
+    }
+    if (Error != ERROR_SUCCESS)
+    {
         /* A drive without a file system on it cannot be locked and has no files open */
         if (Error != ERROR_INVALID_FUNCTION && Error != ERROR_NOT_READY && Error != ERROR_UNRECOGNIZED_VOLUME)
         {
