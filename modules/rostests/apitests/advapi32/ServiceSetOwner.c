@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     SetServiceObjectSecurity: which owners a caller may set
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every row is a measurement on Windows Server 2022 (build 20348) with a scratch service. A standard user that
  * holds WRITE_OWNER may set its own user and nothing else; an administrator may set any SID; the token of an

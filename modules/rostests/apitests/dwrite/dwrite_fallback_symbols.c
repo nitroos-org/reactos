@@ -4,7 +4,7 @@
  * PURPOSE:     System font fallback maps symbols that applications put in their user interface (Chrome draws
  *              U+21E5 RIGHTWARDS ARROW TO BAR, the Tab key, in the omnibox hint) to an installed font that has
  *              a glyph for them
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

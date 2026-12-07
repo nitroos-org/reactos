@@ -6,7 +6,7 @@
  *              drag messages (DROPSTRUCT), WM_IME_CONTROL / WM_IME_REQUEST / WM_IME_NOTIFY / WM_IME_SYSTEM and
  *              WM_COPYGLOBALDATA (a global block of wParam bytes). Each arrives at a window procedure with its
  *              record intact, in every process flavour, and a record the procedure changes comes back.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

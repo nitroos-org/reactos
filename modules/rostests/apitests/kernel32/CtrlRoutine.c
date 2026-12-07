@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for the kernel32 export CtrlRoutine, the thread routine that dispatches a console control event
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The MSYS2 and Cygwin runtimes look it up with GetProcAddress and start it in another process with
  * CreateRemoteThread to deliver Ctrl+C there; the parameter is the control event.

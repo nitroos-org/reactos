@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for GetIconInfoExA and GetIconInfoExW
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The results were measured on Windows 10 22H2 (x64 and x86). On x64 the ANSI version cuts the module
  * name after its first character (a defect that x86 does not have); only the first character and what follows

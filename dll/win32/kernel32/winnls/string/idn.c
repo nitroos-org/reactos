@@ -4,7 +4,7 @@
  * PURPOSE:     IdnToAscii, IdnToUnicode and IdnToNameprepUnicode: the checks of the arguments and the
  *              conversion of NUL terminated strings of Windows around the conversions of Wine (IdnToAscii.c,
  *              IdnToUnicode.c, nameprep.c)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define WIN32_NO_STATUS

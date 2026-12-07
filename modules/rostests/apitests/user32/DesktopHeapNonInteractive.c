@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The heap of a desktop of a non-interactive window station holds 900 windows
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The desktop of a service (Service-0x0-3e7$\Default) is on a non-interactive window station and
  * its heap is shared by every process that runs there: 768 KB on Windows x64, 512 KB on x86.

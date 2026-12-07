@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The root descriptor of the SECURITY hive and of the user's hive goes with the hive file:
  *              save the hive, load the file at another place, read the root's descriptor there
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A loaded hive root reports its own descriptor when it has one; without one, NitroOS reports the
  * policy descriptor of the place it is loaded at (HKLM\<name>: the hive-root one, Users read). So the

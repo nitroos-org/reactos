@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     OpenThreadToken without OpenAsSelf from a thread that impersonates at the identification level
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022 (a Low child that impersonates a higher token of its user: the impersonation comes out at the
  * identification level): OpenThreadToken(OpenAsSelf FALSE) of the thread's own token fails with

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     RtlConvertDeviceFamilyInfoToString: names and size handling, measured on Windows 10 22H2 (19045)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Sizes are bytes with the terminator; "Windows.Desktop" is 32, "Unknown" 16. A buffer that is too small gives
  * STATUS_BUFFER_TOO_SMALL, both sizes set, nothing written.

@@ -4,7 +4,7 @@
  * PURPOSE:     CreateEnvironmentBlock adds the values of the user's 'Volatile Environment\<session id>' key, the
  *              session being the one of the token: this is where SESSIONNAME (Console for the console session)
  *              comes from for a program started by the logon.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected rows are what Windows Server 2022 does (measured with a throw-away copy of the system, values written
  * under HKCU\Volatile Environment of the console user): a REG_SZ value of the key of the token's session is a variable of

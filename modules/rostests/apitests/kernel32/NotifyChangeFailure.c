@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test ReadDirectoryChangesW when the directory's notification state cannot be allocated
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Debug builds of the kernel cannot allocate the notification state of a directory whose name ends in
  * FsRtlDbgFailNotify (FsRtlNotifyFullChangeDirectory raises then, as it does when the paged pool is short). A watch of

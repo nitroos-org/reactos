@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     NtRaiseHardError returns at once when the process or the thread asks for no critical-error UI
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The loader's "Entry Point Not Found" box is a hard error. A program that sets SEM_FAILCRITICALERRORS,
  * for the process (SetErrorMode) or for one thread (SetThreadErrorMode, which the .NET runtime uses around

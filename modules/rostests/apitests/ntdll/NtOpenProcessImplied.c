@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The rights that a process handle carries in addition to the rights that were asked for
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022 (build 20348), OpenProcess on the own process for every combination of the 14 rights that are
  * specific to a process, and for the generic rights; the granted mask is read with NtQueryObject:

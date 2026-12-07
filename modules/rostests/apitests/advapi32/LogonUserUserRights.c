@@ -4,7 +4,7 @@
  * PURPOSE:     A logon token carries the privileges granted to the user account itself (not only the
  *              ones of its groups). OpenSSH's sshd runs under an account with SeAssignPrimaryToken,
  *              SeTcb and SeIncreaseQuota granted so.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Not checked on the Windows 10 oracle: it would change the LSA policy there.
  */

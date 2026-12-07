@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS TCP/IP driver
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Stable random IPv6 interface identifiers (RFC 7217) for link-local and SLAAC addresses
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /*

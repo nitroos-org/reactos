@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for ResolveDelayLoadedAPI / LdrResolveDelayLoadedAPI
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * PowerShell's getfilesiginforedist.dll imports ResolveDelayLoadedAPI from
  * api-ms-win-core-delayload-l1-1-1.dll; without it the loader's "Entry Point Not Found" box blocked

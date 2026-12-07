@@ -5,7 +5,7 @@
  *              system reports them for the loopback interface and an Ethernet adapter; and, while IPv6 is off on
  *              the adapters (Tcpip6\Parameters\DisabledComponents with 0x10),
  *              that only the loopback interface has IPv6 (the stack itself is always up)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

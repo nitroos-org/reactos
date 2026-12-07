@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     A root added to (or removed from) the machine's Root store is seen by the chain engines that exist already
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The default chain engines of a process live as long as the process and hold the system stores they opened for the
  * first chain. A program that builds a chain, adds a root to LocalMachine\Root (X509Store.Add of .NET, certutil -addstore)

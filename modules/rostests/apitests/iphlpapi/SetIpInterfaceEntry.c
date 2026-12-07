@@ -7,7 +7,7 @@
  *              a change, the fields the documentation lists as ignored are ignored, the active store writes no
  *              persistent value and the persistent store writes the adapter's values (which a restart reads: the
  *              reboot row is a separate run of the guest tool). Everything is put back.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "Ipv6Common.h"

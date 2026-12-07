@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     CopyFile2, the Windows 8 file copy with a progress callback
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /* INCLUDES *****************************************************************/

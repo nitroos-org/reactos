@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for uiautomationcore!UiaDisconnectAllProviders (Windows 8 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (x64 and WOW64): the call returns S_OK, also when it is repeated and when no provider
  * exists. A node that a client got for a window of another thread is disconnected by it: the provider is asked no

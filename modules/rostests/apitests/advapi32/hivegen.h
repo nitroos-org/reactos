@@ -5,7 +5,7 @@
  *              hive of a format ReactOS does not write itself (1.5 with big
  *              data values). Portable C: also built on a build host to check
  *              its output against cmlib.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The layout follows the public "Windows registry file format specification"
  * by Maxim Suhanov (github.com/msuhanov/regf): base block, one hive bin, cells

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     How deep child windows nest: CreateWindowEx and SetParent at the limit, moved subtrees, a tree at
  *              the limit moved, redrawn and destroyed, windows of two threads in one chain
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (64 and 32 bit alike): a window is at most 50 levels below the desktop (a top-level
  * window is level 1). The 50th child created below each other (level 51) fails with ERROR_INVALID_PARAMETER, and so

@@ -5,7 +5,7 @@
  *              PolylineTo and PolyBezierTo start at it and end at the last point; the width of a pen is in logical
  *              units and the mapping mode and the world transform scale it (lines, arcs, ellipses, round rectangles,
  *              polygons, rectangles and stroked paths)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values were measured on Windows 10 (build 19045) with the same drawing code: horizontal and
  * vertical lines of 80 device pixels in a 256x256 32 bpp DIB, the pen thickness counted in the middle column / row.

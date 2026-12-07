@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Opening registry keys, creating subkeys and setting values with restricted and write restricted tokens
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The rows were measured on Windows Server 2022 (10.0.20348) by an administrator who impersonates each token and opens
  * HKLM\SOFTWARE\<test key>\<key> (RegOpenKeyEx with every mask below, RegOpenKeyEx(KEY_CREATE_SUB_KEY) and RegCreateKeyEx,

@@ -13,7 +13,7 @@
  *              - NEW_CREDENTIALS does not check the password;
  *              - LimitBlankPasswordUse 0: the empty password logs on (BATCH and SERVICE: 1385, no right);
  *              - UF_PASSWD_NOTREQD on an account with a password changes nothing: wrong and empty give 1326.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

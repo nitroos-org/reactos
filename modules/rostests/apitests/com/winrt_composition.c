@@ -2,7 +2,7 @@
  * PROJECT:         ReactOS API Tests
  * LICENSE:         LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:         Tests for the Windows.UI.Composition WinRT classes Compositor and CompositorController
- * COPYRIGHT:       Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:       Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Only documented behaviour is checked, so the test holds on Windows 10 too (it was not run there: the lane's one
  * oracle probe measured the class registrations instead). On this system the members of ICompositor are still

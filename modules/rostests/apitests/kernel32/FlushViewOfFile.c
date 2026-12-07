@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     FlushViewOfFile writes the data written through a live view to the file
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Documented contract: FlushViewOfFile writes the dirty pages of the range of the view to the file (FlushFileBuffers
  * then makes them durable).  After it returns, a NON-CACHED read through another handle (FILE_FLAG_NO_BUFFERING:

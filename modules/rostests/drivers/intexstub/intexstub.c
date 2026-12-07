@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS test suite
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Pass-through function driver for QEMU's "edu" PCI test device (1234:11e8)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * It does nothing with the device. Binding it makes the PnP manager assign and translate
  * the device's resources (a device without a function driver gets none), so that the

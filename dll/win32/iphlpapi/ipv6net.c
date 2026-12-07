@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS IP Helper API
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     IPv6 neighbours, routes, best route and statistics from the stack's IPv6 state
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "iphlpapi_private.h"

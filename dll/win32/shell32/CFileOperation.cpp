@@ -2,7 +2,7 @@
  * PROJECT:     shell32
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     IFileOperation implementation
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Operations are queued by RenameItem, MoveItem, CopyItem, DeleteItem and NewItem and run in order by
  * PerformOperations, which calls the progress sinks around each one. The file system work is done by the

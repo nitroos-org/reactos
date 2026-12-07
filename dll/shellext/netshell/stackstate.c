@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Shell
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     What the TCP/IP stack does on a connection (the TCP/IPv4 and TCP/IPv6 rows of its component list)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Its own file: GetAdaptersAddresses needs winsock2.h, and the precompiled header of netshell has winsock.h.
  */

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Raising the working set minimum of the caller's own process: allowed when the token holds
  *              SeIncreaseWorkingSetPrivilege (enabled or not) or has SeIncreaseQuotaPrivilege enabled
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022 (rows measured with SetProcessWorkingSetSizeEx under a thread token): a standard user whose token
  * lists SeIncreaseWorkingSetPrivilege with attributes 0 raises the minimum to 8 MB and to 200 MB, with the hard-limit flags

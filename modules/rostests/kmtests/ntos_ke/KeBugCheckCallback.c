@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Kernel-Mode Test Suite test for a bug check callback
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <kmt_test.h>

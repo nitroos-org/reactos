@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Tests for CM_Get_DevNode_PropertyW (cfgmgr32.dll)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The types, the return codes and the outputs on failure were measured on Windows 10 22H2. The devnodes differ from
  * system to system, so the values are compared with what the older calls of cfgmgr32 return for the same devnode.

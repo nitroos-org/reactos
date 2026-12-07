@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Windows.System.Profile.PlatformDiagnosticsAndUsageDataSettings
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The WinRT class that reports the diagnostic data collection level of the system
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * PowerShell 7 asks this class, through RoGetActivationFactory, whether it may collect
  * diagnostics before it starts its telemetry. This system has no telemetry consent: the class

@@ -6,7 +6,7 @@
  *              each has its own, or it was cached already (Qt resolves one host from two threads at once).
  *              ws2_32_apitest gaiconcurrent [rounds [threads]]: the default is a short run, a soak takes
  *              several hundred rounds.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

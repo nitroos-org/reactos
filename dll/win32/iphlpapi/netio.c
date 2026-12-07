@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The Vista interface and address tables (NETIO): GetIfTable2, GetIpInterfaceTable,
  *              GetUnicastIpAddressTable, GetAnycastIpAddressTable, the interface name and luid conversions
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "iphlpapi_private.h"

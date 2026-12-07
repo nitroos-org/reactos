@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for the check of the Winsock catalog the IPv6 upgrade (UpgradeNetworkCatalog) makes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The six MSAFD entries of nettcpip.inf share one provider id, so the upgrade has to look at the address family and
  * the protocol of the entry in a key as well: a catalog in which an LSP was moved to the top (the base entries are

@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for d3d12.dll: the library loads, it has the exports of Windows 10, and without
  *              a Direct3D 12 adapter D3D12CreateDevice fails with DXGI_ERROR_UNSUPPORTED
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expectations are those of Windows 10 22H2. The machine that they were measured on has an adapter
  * (the Basic Render Driver), where D3D12CreateDevice succeeds, and the test then skips what depends on

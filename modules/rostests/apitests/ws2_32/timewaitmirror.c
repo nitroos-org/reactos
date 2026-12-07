@@ -4,7 +4,7 @@
  * PURPOSE:     A connect whose ports mirror those of a connection that this machine holds in TIME-WAIT
  *              (the new client uses the old server's port and connects to the old client's port) connects
  *              at once, over IPv4 and over IPv6 alike. The IPv6 part runs only while the stack takes IPv6 sockets
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

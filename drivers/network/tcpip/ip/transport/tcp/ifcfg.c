@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS TCP/IP driver
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Per-interface parameters of IPv4 and IPv6 (IOCTL_IP_INTERFACE_CONFIG, SetIpInterfaceEntry)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /*

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The table of user handles of a session holds more than 4096 entries
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows has 65536 user handles per session and a quota of 10000 per process. The table of a session used to hold
  * 4096 entries: one process taking 3960 objects left every other process without a window, a menu or a hook.

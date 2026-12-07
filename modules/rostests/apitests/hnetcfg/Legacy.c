@@ -4,7 +4,7 @@
  * PURPOSE:     The legacy firewall automation objects of hnetcfg.dll (INetFwMgr, INetFwProfile,
  *              AuthorizedApplications, GloballyOpenPorts, Services): entries become rules of INetFwPolicy2
  *              and are listed and removed through the collections
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

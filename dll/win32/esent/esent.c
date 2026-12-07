@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS esent.dll (stub module)
  * LICENSE:     LGPL-2.1+ (https://spdx.org/licenses/LGPL-2.1+)
  * PURPOSE:     The few esent exports that return a real error instead of the generic stub result
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * There is no ESE engine here: no instance, no session and no database can exist. These are the
  * Unicode entry points that msedge.dll (WebView2 runtime) delay-loads. A caller that checks the

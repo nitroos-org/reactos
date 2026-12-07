@@ -6,7 +6,7 @@
  *              own manifest names Windows 8.1 (6.3.9600) or Windows 10 (the real version); without a supportedOS its PE
  *              header OS version counts; a supportedOS beats the header; an embedded manifest beats a sidecar one.
  *              RtlGetVersion, RtlVerifyVersionInfo, RtlGetNtVersionNumbers and KUSER_SHARED_DATA never lie.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <windows.h>

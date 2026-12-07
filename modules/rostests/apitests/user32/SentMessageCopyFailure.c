@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test a message sent by another thread when the receiver cannot copy its lParam
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The lParam of a message another thread sends (WM_GETTEXT here) is a kernel buffer of the sender, which can be
  * gone when the window procedure returns. The receiving thread gives the window procedure a copy of its own. When

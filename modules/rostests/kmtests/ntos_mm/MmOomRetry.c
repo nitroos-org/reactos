@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Bounded out-of-memory page-fault retry (T16 kernel robustness)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * A thread that faults out of memory while holding a lock the balancer needs
  * can only spin: it must not wait for the balancer (CORE-20761). That spin used

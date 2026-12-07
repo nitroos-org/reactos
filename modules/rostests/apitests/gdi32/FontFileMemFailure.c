@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test AddFontResourceEx when the bookkeeping of the font file's mapping cannot be allocated
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Debug builds of win32k cannot allocate the structure that keeps the mapping of a font file whose name ends in
  * GdiDbgFailFontMem.ttf, as when the paged pool is short. Adding a private copy of arial.ttf under such a name must

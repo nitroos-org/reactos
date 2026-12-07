@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Windows Runtime type resolution (wintypes.dll)
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     RoResolveNamespace: the Windows Runtime metadata file of a namespace
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The .NET Framework binds a Windows Runtime type (an assembly reference with
  * ContentType=WindowsRuntime) by asking RoResolveNamespace for the metadata files of the

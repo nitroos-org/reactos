@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for NormalizeString and IsNormalizedString of kernel32, and for the nameprep of IdnToNameprepUnicode
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Everything was measured on Windows 10 22H2 (x64 and x86 alike). Windows normalizes with the data of Unicode 11.0.
  * The table-driven rows are single strings, the length and the error of every way to call the functions. The sweeps

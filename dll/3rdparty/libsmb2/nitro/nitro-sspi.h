@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The SSPI authentication backend of libsmb2 (internal interface; called from lib/libsmb2.c, lib/init.c)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #ifndef NITRO_LIBSMB2_SSPI_H

@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Private namespace with a restrictive security descriptor, as the .NET Framework CLR creates
  *              for its IPC block (Cor_CLR_WRITER): a second process must be able to find and open it
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The creator gives the namespace a DACL that allows only DIRECTORY_CREATE_OBJECT to Administrators and the
  * performance groups.  On Windows

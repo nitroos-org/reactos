@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1+ (https://spdx.org/licenses/LGPL-2.1+)
  * PURPOSE:     Contract test: IOCTL_TCP_SET_INFORMATION_EX whose BufferSize names more option bytes than
  *              the input holds is refused with STATUS_INVALID_PARAMETER before any handler reads them.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

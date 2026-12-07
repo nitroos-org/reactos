@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for MEM_WRITE_WATCH, GetWriteWatch and ResetWriteWatch under concurrency
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A write to a watched page must be reported by the next GetWriteWatch, whatever else the process does at the
  * same time: other threads reading the page while it is being mapped, the page being trimmed and mapped again,

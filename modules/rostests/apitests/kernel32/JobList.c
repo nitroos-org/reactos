@@ -4,7 +4,7 @@
  * PURPOSE:     PROC_THREAD_ATTRIBUTE_JOB_LIST: the child is a member of the job from creation;
  *              the Chromium sandbox's attribute list (handle list, job list, child process policy)
  *              and the primary token assigned to the suspended target (ProcessAccessToken)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Chromium's sandbox passes the target job with this attribute and frees the
  * target's resources when the job completion port reports the process gone, so a

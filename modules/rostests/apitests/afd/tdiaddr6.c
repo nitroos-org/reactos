@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     The address conversions between Winsock socket addresses and TDI transport addresses of
  *              <tdiaddr.h> (IPv6 and the IPv4 mapped ones): a round trip, and every length that does not fit.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

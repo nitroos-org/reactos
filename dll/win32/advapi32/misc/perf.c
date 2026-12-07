@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     LGPL-2.1+ (https://spdx.org/licenses/LGPL-2.1+)
  * PURPOSE:     advapi32.dll Performance Counters provider API (PerfLib V2, provider side)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * There are no counter consumers in this system (no PerfQueryCounterData backend), so a provider
  * only keeps its own bookkeeping: counter set templates and counter set instances live in the

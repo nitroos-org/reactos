@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     asprintf() for libsmb2 (replaces upstream include/asprintf.h, which carries no licence notice)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #ifndef NITRO_LIBSMB2_ASPRINTF_H

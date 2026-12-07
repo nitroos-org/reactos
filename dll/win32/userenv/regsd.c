@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The control flags of the security descriptors of the system hive keys, on an older install
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows 10 holds the roots of the SYSTEM and SOFTWARE hives, and the keys below that carry a copy of their
  * DACL, with SE_DACL_AUTO_INHERITED (SDDL "AI"), most of them also protected ("PAI"); a few keys carry neither

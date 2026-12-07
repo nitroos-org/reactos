@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The receive window of a TCP connection closes when the application does not read, and
  *              reading reopens it; SO_RCVBUF sets its size
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Recorded on Windows 10 22H2 (loopback, a non-blocking sender of 4K sends, a receiver that never reads):
  *   default SO_RCVBUF reads 65536 (accepted socket too); the sender is stopped by WSAEWOULDBLOCK after 2.7-2.9 MB

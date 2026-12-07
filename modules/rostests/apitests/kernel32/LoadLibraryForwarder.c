@@ -6,7 +6,7 @@
  *              NULL with the loader's error, again and again, the module
  *              lists hold no stale entry, and a process whose own imports
  *              fail this way ends with the loader's status
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

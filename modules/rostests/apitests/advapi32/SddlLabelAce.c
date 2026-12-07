@@ -4,7 +4,7 @@
  * PURPOSE:     ConvertSecurityDescriptorToStringSecurityDescriptor prints a mandatory label ACE as
  *              (ML;flags;NW|NR|NX;;;LW|ME|HI|SI) and the label is part of the SACL part of the string, also when
  *              only LABEL_SECURITY_INFORMATION is requested
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The strings are the ones Windows Server 2022 (build 20348) prints for the labels of the objects it makes
  * (GetSecurityInfo + ConvertSecurityDescriptorToStringSecurityDescriptor, LABEL_SECURITY_INFORMATION).

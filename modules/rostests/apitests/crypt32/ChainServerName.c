@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The server name check of the SSL chain policy: IP addresses, dNSName entries and the common name
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The rows are the ones measured with the same certificates and the same calls on Windows Server 2022 (every
  * expected value below is the Windows result): a server name that is an IP address matches an iPAddress entry of

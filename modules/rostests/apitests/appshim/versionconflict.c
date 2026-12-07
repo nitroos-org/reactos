@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS apphelp shim tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Two version layers at once: the first one answers every question about the version
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The test starts itself as a child under the layers named in __COMPAT_LAYER. A child under two version
  * layers has to tell what a child under the first of them alone tells, in every call that reports the version.

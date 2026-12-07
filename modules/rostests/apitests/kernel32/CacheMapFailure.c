@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test cached file I/O when the cache manager cannot create the section of a file
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Debug builds of the kernel do not create the cache section of a file whose name ends in
  * CcDbgFailSection.tmp (as when the paged pool is short). Cached reads and writes of such a file must fail

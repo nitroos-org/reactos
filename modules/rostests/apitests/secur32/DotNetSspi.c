@@ -6,7 +6,7 @@
  *              Negotiate. The calls and flags follow dotnet/runtime, NegotiateAuthenticationPal.Windows.cs:
  *              explicit credentials through SspiEncodeStringsAsAuthIdentity (opaque identity), the data messages as
  *              EncryptMessage on TOKEN + DATA + PADDING and DecryptMessage on STREAM + DATA.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Expected values: a value measured on Windows is named with its source in the table next to its use; a value taken
  * from what the .NET source relies on is marked ".NET relies"; a value nobody measured is marked VERIFY ON PEER with

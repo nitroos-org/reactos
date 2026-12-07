@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     NotifyServiceStatusChange: what only the service control manager can tell
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Rows (Windows Server 2022, measured earlier): a RUNNING waiter on a service that runs for a very short time gets its
  * notification; SERVICE_NOTIFY_DELETE_PENDING on a service handle returns 0 and is delivered when DeleteService is called;

@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS win32k
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Redirection surfaces of windows: allocation and presentation on the screen (GDI side)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * With window redirection (ntuser/redir.c, amd64), a top-level window draws into a 32 bpp surface of its own,
  * the size of its window rectangle. Its DCs select that surface (GreRedirBindDC, dclife.c) and what the

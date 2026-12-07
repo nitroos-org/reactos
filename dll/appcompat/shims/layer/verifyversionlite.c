@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS 'Layers' Shim library
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     VerifyVersionInfoLite shim
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define WIN32_NO_STATUS

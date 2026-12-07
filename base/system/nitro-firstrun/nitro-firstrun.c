@@ -19,7 +19,7 @@
  *   file and its folder still are that way and does nothing otherwise. The registry is not read: while the
  *   registry access control is only audited, any user could write there. A name is a catalog name (letters,
  *   digits, '-', '_', '.') and never reaches a shell: featmgr.exe is started directly, by its full path.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include <stdio.h>

@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The pipe of an RPC endpoint: the first instance is made as the first instance, a name another user
  *              made first is not joined, and the SecurityDescriptor of RpcServerUseProtseqEp is the pipe's
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Documentation (RpcServerUseProtseqEp): "SecurityDescriptor: pointer to a SECURITY_DESCRIPTOR ... if NULL the
  * system default"; RPC_S_DUPLICATE_ENDPOINT "the endpoint is a duplicate"; RPC_S_INVALID_SECURITY_DESC "security

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion "CurrentVersion" and its companions
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows 8.1 and Windows 10 22H2 store "6.3" in CurrentVersion (the real version is in
  * CurrentMajorVersionNumber/CurrentMinorVersionNumber, 10 and 0 on Windows 10). Installers compare

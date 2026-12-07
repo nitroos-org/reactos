@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for advapi32!QuerySecurityAccessMask and SetSecurityAccessMask
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The results are those of Windows 10 22H2 (x64 and x86). The rows are single bits and typical sets; the checksum
  * covers every combination of the nine low bits with and without the backup bit.

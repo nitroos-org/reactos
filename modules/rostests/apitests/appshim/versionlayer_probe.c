@@ -4,7 +4,7 @@
  * PURPOSE:     Every way a program can learn the Windows build: one line per question, for versionlayer.c.
  *              The manifest names Windows 10, so without a layer the version APIs answer with the real version.
  *              Writes the lines to the file named by argv[1].
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <windows.h>

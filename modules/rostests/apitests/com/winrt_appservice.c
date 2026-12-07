@@ -2,7 +2,7 @@
  * PROJECT:         ReactOS API Tests
  * LICENSE:         LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:         Tests for the Windows.ApplicationModel.AppService.AppServiceConnection WinRT class
- * COPYRIGHT:       Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:       Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The class has to activate, take the names of an app service and a package family, and answer OpenAsync
  * with an operation that has completed with the documented status AppNotInstalled when the package is not

@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for NtSetIoCompletionEx (packet taken from an IoCompletionReserve) and the full-width
  *              CompletionInformation of NtSetIoCompletion
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (19045), x64 and x86 (WOW64) with the same results:
  *  - A reserve is one packet. While its packet is queued, in any port, a second call with the reserve is

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     The options a socket from accept() or AcceptEx takes from its listener, and the SO_KEEPALIVE and SO_DONTROUTE answers
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every expected value is what Windows Server 2022 (20348, x64 and x86) answered when this file was built with -DWINREF_PROBE and
  * run there (loopback only, nothing else touched):

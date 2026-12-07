@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for the undocumented wintrust export WTHelperGetFileHash
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * PowerShell's getfilesiginforedist.dll imports WTHelperGetFileHash. When the export is missing
  * the loader raises its modal "Entry Point Not Found" hard error and the 32-bit pwsh stops at the

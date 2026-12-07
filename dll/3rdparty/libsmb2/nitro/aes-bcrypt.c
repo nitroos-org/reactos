@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     AES-128-CCM (SMB 3.x encryption) and AES-128-CMAC (SMB 3.x signing) for libsmb2 through bcrypt
  *              (built when NITRO_SMB2_BCRYPT_AES is set, see CMakeLists.txt)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /*

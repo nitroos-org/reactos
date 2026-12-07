@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     AppContainer SID registration (the moniker of an AppContainer SID), exported by kernelbase as on
  *              Windows 8 and later
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows keeps the moniker (the AppContainer name) and the display name of every registered AppContainer SID in
  * the user's registry, under HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\

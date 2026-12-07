@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for ImageList_WriteEx of comctl32 version 6
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *              The first test (test_wine_case) is from Wine, dlls/comctl32/tests/imagelist.c
  *
  * The results of the argument and failure tests were measured on Windows Server 2008 R2 and Windows 10 22H2. ReactOS

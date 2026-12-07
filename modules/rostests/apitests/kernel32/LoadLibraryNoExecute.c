@@ -4,7 +4,7 @@
  * PURPOSE:     LoadLibraryExW with LOAD_LIBRARY_AS_IMAGE_RESOURCE and LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE never
  *              runs the file (no imports, no DllMain), tags the module handle like Windows, and gives the
  *              resource functions a handle they can use. Expected values were measured on Windows 10 22H2.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

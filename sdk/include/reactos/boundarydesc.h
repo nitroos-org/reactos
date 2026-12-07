@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS headers
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The layout of a boundary descriptor between kernel32 and the private namespace system calls
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The layout is ours (the one Windows passes to NtCreatePrivateNamespace is not documented): one block, no pointers
  * (so a WoW64 caller passes it as it is), a header and then entries, each a multiple of 4 bytes long. kernel32's

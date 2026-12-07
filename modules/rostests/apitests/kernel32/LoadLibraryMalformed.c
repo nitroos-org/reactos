@@ -4,7 +4,7 @@
  * PURPOSE:     Malformed PE files on no-execute loads and on relocating loads, and file names longer than the
  *              loader's name buffers, fail cleanly instead of reading or writing out of bounds.
  *              Expected values were measured on Windows 10 22H2.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

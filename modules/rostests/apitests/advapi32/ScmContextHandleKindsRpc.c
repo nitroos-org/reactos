@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Raw calls of every service control manager function that takes a context handle, for
  *              ScmContextHandleKinds
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The context handles of the interface are not typed (SC_RPC_HANDLE is the type of the manager and the service
  * handle, SC_RPC_LOCK and SC_NOTIFY_RPC_HANDLE are plain context handles too). advapi32 never passes a handle where

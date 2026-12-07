@@ -4,7 +4,7 @@
  * PURPOSE:     Service control manager: every function that takes a context handle refuses a handle of another kind
  *              (manager, service, lock, notification registration), changes nothing, and the four handles still
  *              work afterwards
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The context handles of the interface are not typed by the RPC runtime, so a client can pass any of them to any
  * function (ScmContextHandleKindsRpc.c calls the interface directly, with the arguments of an ordinary call). The

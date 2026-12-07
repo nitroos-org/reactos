@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     LocalFileTimeToLocalSystemTime, LocalSystemTimeToLocalFileTime, SystemTimeToTzSpecificLocalTimeEx
  *              and TzSpecificLocalTimeToSystemTimeEx (Windows 10 1709 and later for the first two)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (x64 and x86):
  *  - LocalFileTimeToLocalSystemTime and LocalSystemTimeToLocalFileTime ignore the time zone (it may be NULL) and convert

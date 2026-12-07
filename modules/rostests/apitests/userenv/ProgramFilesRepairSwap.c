@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The one-time Program Files repair is not redirected by a directory swapped for a junction
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The repair (SecureSystemDirectories, as winlogon runs it as SYSTEM, once while its log does not exist) walks
  * Program Files and gives every object that still has the volume root's Authenticated Users entry its folder's

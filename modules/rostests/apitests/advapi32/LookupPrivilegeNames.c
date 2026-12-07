@@ -5,7 +5,7 @@
  *              of the documented list: the numbers 2 to 36, among them SeTrustedCredManAccessPrivilege (31),
  *              SeRelabelPrivilege (32), SeIncreaseWorkingSetPrivilege (33) and
  *              SeDelegateSessionUserImpersonatePrivilege (36), and no other
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The numbers, names and display names were measured on Windows Server 2022 (build 20348, English).
  */

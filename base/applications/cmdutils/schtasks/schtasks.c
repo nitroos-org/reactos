@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Scheduled tasks command
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     schtasks /create /delete /run /end /change /query on the Task Scheduler 2.0 COM API
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The output formats of /query (TABLE, LIST, CSV, with and without /v and /nh) and the messages
  * follow what Windows 10 22H2 prints, measured with read-only queries.

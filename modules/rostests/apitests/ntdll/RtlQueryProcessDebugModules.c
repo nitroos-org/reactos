@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     RtlQueryProcessDebugInformation reports the 32-bit modules of a WOW64 target
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The module list a 64-bit caller gets for a 32-bit process was measured on Windows 10 22H2:
  * the native walk of the 64-bit PEB gives the native ntdll and the wow64 support DLLs, and the

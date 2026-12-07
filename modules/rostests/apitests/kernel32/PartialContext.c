@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     NtContinue and RtlRestoreContext with a context that names only some register groups
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A context captured with RtlCaptureContext (or built by InitializeContext, for the extended state) gets known
  * values in registers of every group and a subset of the groups in its ContextFlags. NtContinue and

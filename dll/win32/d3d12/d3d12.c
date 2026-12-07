@@ -4,7 +4,7 @@
  * PURPOSE:     d3d12.dll for the export levels that have no Direct3D 12 (below Windows 10): the
  *              library loads, so that a module that imports D3D12CreateDevice can be loaded, and the
  *              device is not there, as on Windows 10 without an adapter that supports Direct3D 12.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * What Windows 10 22H2 does, as measured there, with the arguments that these functions check:
  *  - D3D12CreateDevice: a minimum feature level below 11_0 is E_INVALIDARG and *ppDevice is NULL. With a

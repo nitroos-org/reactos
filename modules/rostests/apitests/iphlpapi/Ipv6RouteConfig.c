@@ -6,7 +6,7 @@
  *              its prefix makes a neighbour entry for its next hop, or for the destination of an on-link route),
  *              announced by NotifyRouteChange2, changed, removed, and gone when its lifetime ends. Invalid requests
  *              fail without a change. Without IPv6 the request is not supported.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "Ipv6Common.h"

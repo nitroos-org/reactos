@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for _dpcomp and _except1 of ucrtbase
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The values were measured on Windows 10 22H2 (x64 and x86). Firefox imports _dpcomp (isgreater() and the
  * other comparison macros call it), LibreOffice imports _except1 on i386.

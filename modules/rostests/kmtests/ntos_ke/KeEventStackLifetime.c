@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Kernel-Mode Test Suite: an event on the waiter's stack may be gone as soon as its wait returns
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The usual way to wait for another thread is an event on the waiter's stack: the waiter returns from the
  * function that owns it as soon as KeWaitForSingleObject returns, and the setter must not touch the event

@@ -4,7 +4,7 @@
  * PURPOSE:     The built-in NTLMSSP engine of libsmb2 is not built on NitroOS (the client authenticates through
  *              SSPI, nitro/sspi.c). The server side of lib/libsmb2.c still refers to it: these stand-ins make
  *              every server session setup fail. The DLL does not export the server API.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "config.h"

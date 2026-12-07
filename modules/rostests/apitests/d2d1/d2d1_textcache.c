@@ -4,7 +4,7 @@
  * PURPOSE:     Direct2D text drawn again by a render target (same run, same place, other brush, other transform,
  *              after many other runs) gives the pixels a new render target gives for a single draw, and a shape
  *              drawn after text is not changed by the text drawn before it
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

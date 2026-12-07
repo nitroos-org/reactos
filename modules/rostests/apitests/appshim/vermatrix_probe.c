@@ -4,7 +4,7 @@
  * PURPOSE:     What this process is told about the Windows version, by every API that answers it.
  *              Writes one line to the file named by argv[1]; the manifest and PE header of the
  *              build of this probe decide the answers (see versionmatrix.c).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 #include <windows.h>
 #include <stdio.h>

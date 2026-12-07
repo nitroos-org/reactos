@@ -5,7 +5,7 @@
  *              AF_INET6 takes a complete TA_IP6_ADDRESS to the transport (which refuses it while it has no IPv6
  *              sockets: a defined error, never success with the switch off), and an address that is not complete
  *              for its type, or longer than what was supplied, is refused by AFD itself.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

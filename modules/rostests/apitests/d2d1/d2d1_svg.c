@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     ID2D1DeviceContext5::CreateSvgDocument returns a real SVG document: the root <svg> element,
  *              the tree (append, insert, replace, remove), attributes, text, FindElementById, viewport size
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Interface ids and vtable order come from reactos/d2d1_svg.h (microsoft/windows-rs only). Cases
  * that are not measured on Windows (NULL arguments, error codes of invalid trees) are marked and

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Clipping and text output with coordinates at the ends of the INT range
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values were measured on Windows 10 22H2 x64 (2026-11-04).
  * Windows keeps clip coordinates in a 28-bit space [-2^27, 2^27 - 1]:

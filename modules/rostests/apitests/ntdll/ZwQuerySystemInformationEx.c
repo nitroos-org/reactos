@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for ZwQuerySystemInformationEx: the same function as NtQuerySystemInformationEx in user mode
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * Measured on Windows 10 22H2 (19045), x64 and x86 under WOW64: both names are one address; class 181
  * (SystemSupportedProcessorArchitectures) takes the process handle as its input.

@@ -15,7 +15,7 @@
  *                X  SetWorldTransform (translation)  N  SetWorldTransform (identity)  Y  MWT_IDENTITY
  *                M n  ModifyWorldTransform MWT_LEFTMULTIPLY (translation / identity)
  *                l r  SetLayout RTL / 0       S R  SaveDC / RestoreDC(-1)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

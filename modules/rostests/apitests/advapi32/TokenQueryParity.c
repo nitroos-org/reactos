@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     GetTokenInformation, PrivilegeCheck, IsTokenRestricted and CreateRestrictedToken(LUA_TOKEN)
  *              against Windows 10 22H2 (see the ntdll test NtTokenQueryParity for the measurements)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Built for amd64 and i386; the i386 build also runs under WoW64, where PrivilegeCheck,
  * IsTokenRestricted and several classes used to fail.

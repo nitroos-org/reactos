@@ -8,7 +8,7 @@
  *              IOCTL_DELETE_IP_ADDRESS) stay denied to non-admins.
  *              Defensive test only; the privileged requests use deliberately
  *              invalid/nonexistent targets so they never change system state.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

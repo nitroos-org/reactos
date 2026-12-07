@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS NT Layer DLL
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Capability security identifiers derived from a name (Windows 8 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /* INCLUDES *******************************************************************/

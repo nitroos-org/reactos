@@ -8,7 +8,7 @@
  *              These contract tests assert the write path rejects a
  *              non-user-writable destination cleanly (FALSE, no bugcheck) and
  *              that a legitimate RECT destination still succeeds.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "../win32nt.h"

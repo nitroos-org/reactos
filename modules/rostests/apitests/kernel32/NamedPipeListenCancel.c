@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for pending ConnectNamedPipe requests that end while clients connect
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A pending ConnectNamedPipe (FSCTL_PIPE_LISTEN) ends in one of several ways: a client
  * connects, the server disconnects or closes the instance, the request is cancelled,

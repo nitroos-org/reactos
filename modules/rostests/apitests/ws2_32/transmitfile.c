@@ -4,7 +4,7 @@
  * PURPOSE:     TransmitFile and TransmitPackets (WSAID_TRANSMITFILE, WSAID_TRANSMITPACKETS):
  *              the pointers, a transfer over the loopback, head and tail buffers, the start in
  *              the file, overlapped completion (event, completion port), TF_DISCONNECT
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

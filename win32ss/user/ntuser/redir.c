@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS win32k
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Redirected window surfaces (fes/2026-11-09-win32k-redirected-window-surfaces.md)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * On amd64 every eligible top-level window draws into a surface of its own (its DCs and its children's DCs
  * select it, in window coordinates), and what it drew there is copied onto the screen through the window's

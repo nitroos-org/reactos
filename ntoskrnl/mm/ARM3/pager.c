@@ -8,7 +8,7 @@
  *              P1 thread with cluster writes), automatic trimming from the
  *              balancer, slot reclaim and the SystemMemoryListInformation
  *              commands
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /*

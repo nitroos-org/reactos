@@ -7,7 +7,7 @@
  *              MAXLONG met "% cStyles" with cStyles == 0, and a user style whose segments add up to 2^32 was a
  *              division by zero. Every call must return at once, and the pixels on the surface must be those of the
  *              whole line (position, error term and dash phase as if the line had been stepped from its start).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

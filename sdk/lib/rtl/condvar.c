@@ -4,7 +4,7 @@
  * PURPOSE:           Condition Variable Routines
  * PROGRAMMERS:       Thomas Weidenmueller <w3seek@reactos.com>
  *                    Stephan A. Rüger
- *                    Tomas Srnka <tomas.srnka@e2b.dev>
+ *                    Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /* NOTE: A sleeping thread puts a wait entry on its stack into a FIFO list that hangs off the

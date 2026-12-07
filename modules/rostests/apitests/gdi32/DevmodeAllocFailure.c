@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test EnumDisplaySettings when the display mode list cannot be allocated
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every EnumDisplaySettings call rebuilds the device's mode list. Each row makes one allocation of that rebuild
  * fail (the buffer for the driver's modes, the per-driver copy, the index): the call must fail cleanly, and the

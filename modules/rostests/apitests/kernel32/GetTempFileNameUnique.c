@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test the name GetTempFileNameW makes from a number the caller gives
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * With a uUnique whose low 16 bits are not 0 GetTempFileNameW creates no file, returns the low 16 bits and the name made
  * of the directory, the prefix (at most three characters), those bits in hex and ".tmp". With low 16 bits that are 0

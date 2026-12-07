@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS PSDK
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     DHCPv6 client API (dhcpcsvc6.dll), as documented in the Windows SDK reference
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #ifndef _DHCPV6CSDK_

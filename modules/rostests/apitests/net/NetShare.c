@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS net.exe Tests
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
  * PURPOSE:     Tests which NET SHARE arguments the command takes and which it answers with its usage text
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The command prints its usage text and exits with 1 before it asks the Server service; any other answer comes from
  * the service (or from the command after it asked) and ends with 0 or 2. The test looks at the exit code only, so it

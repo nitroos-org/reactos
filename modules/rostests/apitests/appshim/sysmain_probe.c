@@ -2,7 +2,7 @@
  * PROJECT:     appshim_apitest
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Reports which Windows version this process sees; the exit code is a bit mask
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <windows.h>

@@ -7,7 +7,7 @@
  *              stack, multicast groups with the loop, and the IPv6 UDP table. Runs only while the stack takes
  *              IPv6 datagram sockets; the Windows answers marked VERIFY ON ORACLE
  *              in the code are this stack's, not measured on Windows.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

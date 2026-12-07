@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Service SIDs: the SID of a service, and the services that exist, shared by
  *              the LSA (name and SID lookups) and MSV1_0 (the logon of NT SERVICE\<service>)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Include after the NT and Win32 registry headers. The functions are static inline: each
  * module that includes this file has its own copy and none warns when it uses only some of them.

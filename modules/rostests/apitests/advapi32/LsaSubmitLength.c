@@ -4,7 +4,7 @@
  * PURPOSE:     The LSA authentication port takes a submit buffer / authentication information of at most
  *              1 MiB (1048576 bytes) in LsaCallAuthenticationPackage and in LsaLogonUser, and answers
  *              STATUS_INVALID_PARAMETER at once for one byte more, without reading the caller's memory
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (build 20348): lengths of 1048576 are accepted (LsaLogonUser: the logon of a user
  * that does not exist is STATUS_NO_SUCH_USER or STATUS_LOGON_FAILURE; LsaCallAuthenticationPackage with a

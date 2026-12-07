@@ -4,7 +4,7 @@
  * PURPOSE:     MUP test driver: a UNC provider, registered by device object
  *              (\Device\<name> becomes a link to \Device\Mup\;<name>) and by name,
  *              receives the opens of \Device\Mup\;<name>\... without the prefix
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <kmt_test.h>

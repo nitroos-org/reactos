@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS System Control Panel Applet
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Remote tab: switch for the optional Remote Desktop server
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The server is an optional feature (package "nitro-rdp", installed through Features). This tab changes nothing by itself:
  * every change is made by running the package's own control tool, %ProgramFiles%\NitroRdp\nrdpctl.exe, with the same

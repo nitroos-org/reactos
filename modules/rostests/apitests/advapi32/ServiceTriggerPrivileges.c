@@ -4,7 +4,7 @@
  * PURPOSE:     SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO and SERVICE_CONFIG_TRIGGER_INFO of
  *              QueryServiceConfig2 and ChangeServiceConfig2, the owner of the service database lock,
  *              and the size of EnumDependentServices
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * It creates services of its own, and runs on Windows.
  */

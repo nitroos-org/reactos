@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Which directories LoadLibraryEx searches for a library and for its dependency, per flag
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Rows measured on Windows Server 2022. ll_search_lib.dll imports ll_search_dep.dll; copies of the dependency lie in
  * the application directory, next to the library that is loaded, in the current directory and in a directory added

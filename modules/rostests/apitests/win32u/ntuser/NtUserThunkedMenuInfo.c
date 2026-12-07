@@ -7,7 +7,7 @@
  *              kernel pointer into a MENU (spwndNotify / hWnd) or to leak one
  *              back to user mode (spwndNotify / lpstr), while legitimate
  *              menu-info set/get keeps working unchanged.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "../win32nt.h"

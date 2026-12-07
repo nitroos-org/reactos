@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for NtRegisterThreadTerminatePort: the port's reference and message when the thread ends
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A thread that registered a termination port holds a reference on the port until it ends;
  * its exit sends the port one LPC_CLIENT_DIED message and drops the reference. The second

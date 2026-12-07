@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Network List Manager
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The COM class NetworkListManager (INetworkListManager) of Windows Vista and later
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Qt 5.15 (Qt5Network.dll) creates a NetworkListManager when a QNetworkAccessManager starts a request and
  * calls GetNetworkConnections on it. With the class not registered CoCreateInstance fails with

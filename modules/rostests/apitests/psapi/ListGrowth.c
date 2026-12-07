@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for the lists of a 32-bit process that change while psapi reads them (a 64-bit caller)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The code of psapi is compiled into this test, with the reading of the target replaced by a script, so that a list
  * grows between the call that counts and the call that fills, which a real process does not do on demand. The

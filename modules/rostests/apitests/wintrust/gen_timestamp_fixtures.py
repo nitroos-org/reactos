@@ -2,7 +2,7 @@
 # PROJECT:     ReactOS API tests
 # LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
 # PURPOSE:     Generates timestamp_fixtures.h for the wintrust time stamp test
-# COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+# COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
 #
 # Usage: gen_timestamp_fixtures.py OUT_HEADER
 #

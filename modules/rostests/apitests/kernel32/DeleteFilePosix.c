@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     DeleteFile with POSIX semantics (FileDispositionInformationEx), Windows 10 behaviour
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows 10 DeleteFileW asks for FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS |
  * FILE_DISPOSITION_FORCE_IMAGE_SECTION_CHECK: the name goes when its handle closes, even while other

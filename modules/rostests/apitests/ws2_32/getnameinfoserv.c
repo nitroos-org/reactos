@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     The service part of getnameinfo: the port number, or the name from the services file.
  *              It was left empty, so OpenSSH for Windows logged and tracked every peer as "port 0".
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows 10 22H2 does.
  */

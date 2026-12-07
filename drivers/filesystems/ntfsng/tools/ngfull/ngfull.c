@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS NTFS-NG file system driver
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Guest-side check that a failed extend on a full volume costs no disk writes and changes nothing
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * usage: ngfull DIR [ATTEMPTS [PAUSE_MS [COMFLAG [FREECL]]]]
  *   Makes DIR with a 64 KB nonresident file F (pattern), a 100-byte resident file G and a filler that takes

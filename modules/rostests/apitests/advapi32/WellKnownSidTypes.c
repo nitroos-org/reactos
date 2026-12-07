@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     CreateWellKnownSid builds every type, IsWellKnownSid knows the account types
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The rows were measured on Windows Server 2022 (build 20348) that is not joined to a domain: every type from
  * WinNullSid (0) to 110, with and without a domain SID, a too small buffer, and IsWellKnownSid of every built SID.

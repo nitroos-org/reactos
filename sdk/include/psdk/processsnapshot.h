@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS SDK
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Process snapshotting (PssCaptureSnapshot and friends) of Windows 8.1 and later
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #pragma once

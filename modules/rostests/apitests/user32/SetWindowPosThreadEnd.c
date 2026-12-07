@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A program that ends inside the WM_NCCALCSIZE of a SetWindowPos, or inside the paint of the
  *              parent that a child shown at its creation asks for, leaves no region object behind
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The count of region objects comes from a Debug build of win32k (GDI_DBG_ESCAPE_REGION_COUNT in
  * win32ss/gdi/ntgdi/region.h); on other builds the test is skipped.

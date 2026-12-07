@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS DirectComposition
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Windows.UI.Composition: present the visual tree of a DesktopWindowTarget into its window
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Without a desktop compositor (window surfaces at redirection level 0) the visual tree is drawn into the window
  * itself, the way the DirectComposition device draws composition swap chains (device.c). The tree under the

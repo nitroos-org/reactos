@@ -4,7 +4,7 @@
  * PURPOSE:     GetPhysicalCursorPos, SetPhysicalCursorPos, LogicalToPhysicalPoint,
  *              PhysicalToLogicalPoint, WindowFromPhysicalPoint, GetUnpredictedMessagePos,
  *              IsTopLevelWindow and GetTopLevelWindow
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * This system has one DPI for every window and does not scale for a process, so a physical
  * coordinate is the logical one, which is what Windows 10 answers at 100 percent scaling. What

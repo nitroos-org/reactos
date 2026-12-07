@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The SHA/HMAC interface libsmb2 calls (USHA* and hmac*), implemented with bcrypt in nitro/crypto.c.
  *              Replaces upstream lib/sha.h and its RFC 4634 code, which carry no licence notice.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #ifndef NITRO_LIBSMB2_SHA_H

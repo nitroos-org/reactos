@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A thread whose context gets an instruction pointer the processor cannot return
  *              to faults in user mode, can handle that, and the system keeps running
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The kernel returns to user mode through the trap frame's Rip with sysretq (system calls) or
  * iretq (interrupts, exceptions, NtContinue). A context written with NtContinue or

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     IoIs32bitProcess test client: sends the requests of the test from its own process
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * Built for i386 and run on a 64-bit system, this is a WoW64 process: IoIs32bitProcess must be TRUE for every
  * request it sends. kmtest.exe loads the driver and runs this (see IoIs32bitProcess_user.c); the exit code is

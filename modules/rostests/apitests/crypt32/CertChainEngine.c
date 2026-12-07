@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for the CERT_CHAIN_ENGINE_CONFIG structure versions of CertCreateCertificateChainEngine
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The structure has three versions: up to CycleDetectionModulus, with hExclusiveRoot and
  * hExclusiveTrustedPeople (Windows 7), and with dwExclusiveFlags as well (Windows 8 and later,

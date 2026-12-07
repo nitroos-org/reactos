@@ -6,7 +6,7 @@
  *              applies it again when the adapter starts: the reboot and adapter restart checks are run outside this
  *              test), one of the active store is not; a change of a persistent entry is written, a removal takes it
  *              out of both stores.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "Ipv6Common.h"

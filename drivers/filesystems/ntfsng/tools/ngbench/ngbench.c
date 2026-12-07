@@ -4,7 +4,7 @@
  * PURPOSE:     File system benchmark: small-file create/delete, sequential and random I/O,
  *              directory listing and parallel readers; ops/s and MB/s per workload, plus the
  *              ntfsng CoreLock statistics of each workload when the volume is ntfsng
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <windows.h>

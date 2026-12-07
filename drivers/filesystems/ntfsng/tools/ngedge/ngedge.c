@@ -4,7 +4,7 @@
  * PURPOSE:     Guest-side reproducers for edge cases of the driver: renames into a subtree,
  *              deletes with open streams, concurrent queries and size changes, cached and
  *              non-cached writers on one file, parallel metadata traffic, record reuse
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * usage: ngedge DIR TEST [ARG]
  *   TEST: rename-subtree | rename-cycle | delete-open-stream | dir-async | size-race | cache-mix | parallel

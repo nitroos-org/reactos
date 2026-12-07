@@ -4,7 +4,7 @@
  * PURPOSE:     The first use of secur32 in a process from many threads at once: every thread finds the NTLM and
  *              Negotiate packages (the packages are loaded once, and a thread that comes while they are being loaded
  *              waits for them), and every package is listed once. Run it as the first test of its process.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

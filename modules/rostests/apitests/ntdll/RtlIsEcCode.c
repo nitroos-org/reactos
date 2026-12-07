@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for ntdll!RtlIsEcCode and its kernel32 forwarder
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The Visual C++ 14.4x runtime (vcruntime140_1.dll) imports RtlIsEcCode from kernel32.dll.
  * Windows 10 22H2 before the servicing update that added it exports it from neither DLL, and a

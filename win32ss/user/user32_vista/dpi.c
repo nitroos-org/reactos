@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     DPI functions for user32 and user32_vista.
  * COPYRIGHT:   Copyright 2024 Carl Bialorucki <cbialo2@outlook.com>
- *              Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *              Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The values of the awareness contexts and the way a thread and a process hold one follow
  * Wine's win32u (dlls/win32u/sysparams.c, window.c: Copyright 1994 Alexandre Julliard,

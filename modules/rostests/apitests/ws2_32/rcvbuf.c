@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     SO_RCVBUF / SO_SNDBUF accept-and-read-back contract
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows treats SO_RCVBUF / SO_SNDBUF as advisory hints: setsockopt accepts
  * the value and getsockopt reads it back (possibly rounded up), it is never

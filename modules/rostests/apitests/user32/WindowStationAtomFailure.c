@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test CreateWindowStation when the window station's atom table cannot be created
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Debug builds of win32k give a new window station whose name ends in WinStaDbgFailAtoms no atom table, as when the
  * pool is short. CreateWindowStation must fail for such a name, every time, and work for another name afterwards.

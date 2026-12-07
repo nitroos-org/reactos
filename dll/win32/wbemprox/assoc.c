@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS WMI provider (wbemprox)
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     ASSOCIATORS OF and REFERENCES OF queries
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * An association class is a table whose reference properties hold the object paths of the
  * two instances it links (Win32_SystemProcesses links Win32_ComputerSystem and Win32_Process).

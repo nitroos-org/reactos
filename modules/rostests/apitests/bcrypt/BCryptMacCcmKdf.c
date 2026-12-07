@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for AES-CMAC, AES-GMAC, AES-CCM, AES-GCM call chaining and the SP800-108 counter KDF of bcrypt
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Known answers (the value of every row is public, none comes from this implementation):
  *  - AES-CMAC: NIST SP 800-38B appendix D.1 to D.3 (AES-128, -192, -256; messages of 0, 16, 40 and 64 bytes);

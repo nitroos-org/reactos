@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     schannel offers the protocols of an input SECBUFFER_APPLICATION_PROTOCOLS buffer in the ALPN extension
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Expected values measured on Windows Server 2022 (x64 and x86, probe schalpn, no network): the first
  * InitializeSecurityContext call of a client with a list for ProtoNegoExt ALPN (2) sends the extension 16 with the

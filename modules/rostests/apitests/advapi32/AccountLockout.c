@@ -19,7 +19,7 @@
  *              - the built-in Administrator counts and shows UF_LOCKOUT, but its logons are not refused.
  *              - the opt-in policy "Allow Administrator account lockout" (KB5020282, here Lsa\AllowAdministratorLockout,
  *                default off) locks it out for the network logons only (documented, not measurable on this build).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

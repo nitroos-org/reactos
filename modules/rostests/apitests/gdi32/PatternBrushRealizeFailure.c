@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test PatBlt with a hatch brush whose pattern cannot be realized
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A hatch or pattern brush is realized for the format of the target the first time it draws; the Debug-only escape
  * 0x7FFE4252 of win32k makes the next realization of the calling thread fail, as when its bitmap cannot be allocated.

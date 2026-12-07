@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     DefWindowProc(WM_SETCURSOR) of a child window whose parent destroys the child when it is asked first
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * DefWindowProc of a child window gives WM_SETCURSOR to the parent first (documented: "DefWindowProc passes the
  * WM_SETCURSOR message to a parent window before processing"). A parent that destroys the child at that moment and

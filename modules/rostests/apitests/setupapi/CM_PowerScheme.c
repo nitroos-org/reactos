@@ -3,7 +3,7 @@
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Tests for the power scheme calls of cfgmgr32.dll (CM_Apply_PowerScheme and the like) and
  *              CMP_RegisterServiceNotification
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows 10 22H2 (x64 and x86) answers CR_CALL_NOT_IMPLEMENTED to the power scheme calls whatever they are given,
  * and CR_SUCCESS to CMP_RegisterServiceNotification. The numbers of arguments are those of the x86 versions, which

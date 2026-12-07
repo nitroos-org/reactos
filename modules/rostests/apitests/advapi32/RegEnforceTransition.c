@@ -4,7 +4,7 @@
  * PURPOSE:     Registry key security, the switch to enforcement: what a boot that enforces reports about
  *              the check of the machine hives' stored descriptors, and the marker that says enforcement
  *              has protected them since (a NitroOS mechanism, no Windows counterpart)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The behaviour across boots (descriptors a standard user stored while an earlier boot did not enforce are
  * replaced at the first boot that enforces; the value RegistryAclMode of an earlier kernel is deleted and has

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS IP Helper API
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The IPv6 neighbours, routes and counters of the stack (ipv6net.c)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #ifndef IPV6NET_H

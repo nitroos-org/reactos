@@ -7,7 +7,7 @@
  *              (IOCTL_NITROFW_GET_STATUS) and takes it away (IOCTL_NITROFW_CLEAR_POLICY).
  *              Loopback is never filtered: what a rule does to a packet from another host is a lab row (a NIC and a
  *              second machine), see the evidence of the ticket; here only the contract and the loopback pass.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

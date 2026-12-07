@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS win32k
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Saved bits of windows of a class with CS_SAVEBITS
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A top-level window of a class with CS_SAVEBITS (menus, tooltips, drop-down lists; toolkits register their
  * own popup windows with it too) saves what the screen shows under it when it is shown. When it is hidden,

@@ -7,7 +7,7 @@
  *              Written for the registry ACL enforcement track: where the kernel does not yet store or
  *              enforce key security descriptors the checks are marked todo_ros, so the gap is
  *              documented without breaking runs.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The tests are split by what they touch:
  *   RegSecurityDump       read-only: prints the SDDL of the keys below (diagnostics, never fails)

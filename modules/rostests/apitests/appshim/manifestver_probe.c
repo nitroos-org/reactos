@@ -4,7 +4,7 @@
  * PURPOSE:     Reports the Windows version this process sees via GetVersion and RtlGetVersion
  *              (and checks RtlGetNtVersionNumbers agrees).
  *              Exit code = (gvMajor<<24)|(gvMinor<<16)|(rtlMajor<<8)|rtlMinor.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 #include <windows.h>
 #include <stdio.h>

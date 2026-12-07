@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     IoIs32bitProcess test, user-mode part
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * IoIs32bitProcess(Irp) is decided by the process the request comes from, not by what the request carries:
  * TRUE for every request of a WoW64 process (synchronous handle with no event, overlapped handle with an

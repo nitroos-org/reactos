@@ -5,7 +5,7 @@
  *              Windows exchanges (measured on Windows Server 2022 and Windows 10 22H2 with an SSPI-only probe), with the
  *              same statuses, shapes and context attributes; malformed and altered tokens get the statuses Windows
  *              gives them; sign and seal work after the exchange.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

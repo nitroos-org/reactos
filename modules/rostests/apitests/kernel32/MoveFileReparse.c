@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     MoveFileExW and boot-time renames and deletes of a junction or symbolic link act on the link,
  *              not on what it points to
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * "MoveFileReparse" tests the immediate renames and queues renames and deletes for the next boot
  * (MOVEFILE_DELAY_UNTIL_REBOOT). "MoveFileReparse stage2" is run after that reboot and checks what the

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test select() with 65 to 1024 sockets in its sets
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * An application may define FD_SETSIZE larger than the 64 Winsock was built with and pass sets with
  * any number of sockets: select() takes the count the set carries (Windows Server 2022 selected 1000

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     WdfClassModule test, user-mode part: the loader's record of a class lives as long as a client is bound
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Uses the class library and the client drivers of WdfClassUnlink (wdfclassunlink_lib.sys, class "KmtUnl";
  * wdfclassunlink_drv.sys and wdfclassunlink_anchor.sys, two copies of one client). The loader makes a record

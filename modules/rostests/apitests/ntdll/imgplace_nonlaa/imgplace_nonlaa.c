@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Helper of the ImagePlacement test: an executable linked without LARGEADDRESSAWARE. A 64-bit process
  *              of that kind keeps what the system places for it below 2 GB. The exit code is a mask of failed checks.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <stdio.h>

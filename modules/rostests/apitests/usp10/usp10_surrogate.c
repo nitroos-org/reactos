@@ -5,7 +5,7 @@
  *              was shaped past the end of an internal buffer (a corrupted heap on x86). The expected glyph counts
  *              and clusters were measured on Windows Server 2022: one glyph per pair; in a right-to-left run the
  *              cluster numbers count from the end.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <windows.h>

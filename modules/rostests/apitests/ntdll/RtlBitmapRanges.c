@@ -4,7 +4,7 @@
  * PURPOSE:     Tests for the bitmap functions of ntdll that the ReactOS headers do not declare as functions:
  *              RtlSetBit, RtlClearBit, RtlCopyBitMap, the *InRange counters, the interlocked bit runs, and
  *              the 64-bit bitmap functions of x64 ntdll (Rtl*BitEx)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

@@ -12,7 +12,7 @@
  *              NTLM exchange: signing and sealing take unique sequence numbers, verification of random signatures
  *              never succeeds, every other call ends in a status of its own or the busy status; (b) a server context
  *              in the middle of reassembling a token: pieces and whole tokens from all threads.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

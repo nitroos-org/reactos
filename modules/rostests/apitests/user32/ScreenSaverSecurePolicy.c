@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1+ (https://spdx.org/licenses/LGPL-2.1+)
  * PURPOSE:     SPI_SETSCREENSAVESECURE while the user policy ScreenSaverIsSecure is set
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022: with a policy value (REG_DWORD 0 measured, any value) SPI_SETSCREENSAVESECURE fails with
  * ERROR_ACCESS_DISABLED_BY_POLICY (1260); SPI_GETSCREENSAVESECURE is not changed by the policy, it returns the user's

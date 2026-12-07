@@ -4,7 +4,7 @@
  * PURPOSE:     The enhanced key usage extension of the CA certificates (and the root) of a chain counts for the requested usage:
  *              a certificate that does not allow it makes itself and everything below it not valid for the usage
  *              (rows measured on Windows Server 2022). The certificates are made in memory; the chain engine has a root store of its own.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

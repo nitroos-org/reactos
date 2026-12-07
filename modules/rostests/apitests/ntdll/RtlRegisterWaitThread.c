@@ -3,7 +3,7 @@
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Registered waits for the same handle, one after the other, run their
  *              WT_EXECUTEINWAITTHREAD callbacks on the same wait thread
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A wait that was just cancelled may still be on its wait thread when the next wait for the same
  * handle is registered. The wait threads of a process are shared (up to 63 waits to a thread), so

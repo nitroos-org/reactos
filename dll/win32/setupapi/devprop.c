@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Setup API
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Device class and device interface properties (DEVPROPKEY)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Two kinds of property are read here, from the registry, the way SetupDiGetDevicePropertyW reads the properties of a
  * device: those of a device setup class (the class key under Control\Class) and those of a device interface (the

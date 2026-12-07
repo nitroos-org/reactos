@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     WdfClassBind test, user-mode part: a KMDF client whose class extension cannot be loaded
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * wdfclassbind_drv.sys binds to class extensions in its DriverEntry (see WdfClassBind_drv.c): one whose
  * service, KmtNoClass0101, has an image that does not exist, one with no service at all, and the first

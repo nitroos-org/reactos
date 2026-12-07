@@ -7,7 +7,7 @@
  *              (read-only: no row was added there): a NULL row or one without a family is ERROR_INVALID_PARAMETER,
  *              then the interface is looked for (unknown luid ERROR_NOT_FOUND, unknown index ERROR_FILE_NOT_FOUND),
  *              then the prefix length and the next hop are checked. The rest follows the documentation.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "Ipv6Common.h"

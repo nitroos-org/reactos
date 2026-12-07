@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Child process of the "cookie" test: writes the security cookies it sees to a file
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * loadconfig_cookie_exe.exe <file> static : own cookie, loadconfig_cookie1.dll (imported statically) and
  *                                           loadconfig_cookie4.dll (delay load)

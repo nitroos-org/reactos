@@ -5,7 +5,7 @@
  *              (irpcss_server_revoke) is revoked through its own context handle and its own cookie only: a cookie
  *              of another registration with a handle that stands for a different one is refused, and both
  *              registrations still work
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The running object table is reached through the entry points combase exports for ole32 (InternalIrot*), the
  * class objects through the client stub of rpcss's irpcss interface. What Windows does with a cookie that does not

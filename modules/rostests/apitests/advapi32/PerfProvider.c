@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for the PerfLib V2 provider API: PerfStartProvider(Ex), PerfStopProvider,
  *              PerfSetCounterSetInfo, PerfCreateInstance, PerfSetCounterRefValue, PerfDeleteInstance
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Checks marked "winref10" were measured on Windows 10 22H2 (build 19045). The rest follows the
  * documented behaviour and is only checked on ReactOS.

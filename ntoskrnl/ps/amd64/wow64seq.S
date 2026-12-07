@@ -4,7 +4,7 @@
  * PURPOSE:     The kernel's copy of the wow64cpu sequences a context request completes or restarts
  *              (sdk/include/reactos/wow64cpuseq.inc): data, never run. psctx.c compares the code at the
  *              addresses a WoW64 process publishes with it.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <asm.inc>

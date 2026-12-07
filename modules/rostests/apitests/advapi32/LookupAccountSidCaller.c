@@ -4,7 +4,7 @@
  * PURPOSE:     LookupAccountSid names the account of the caller a user account even when it is a
  *              well-known one (SYSTEM looking up S-1-5-18), and the other well-known SIDs groups.
  *              OpenSSH for Windows checks that its own account is a user account.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows 10 22H2 does, as an administrator and as SYSTEM.
  */

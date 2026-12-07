@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for IOCTL_DISK_PERFORMANCE on \\.\PhysicalDrive0
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expectations were measured on Windows 10 22H2 with a read-only query of \\.\PhysicalDrive0: the record
  * is DISK_PERFORMANCE (88 bytes on x64), "Partmgr " names the manager, times are in units of 100 ns, and a

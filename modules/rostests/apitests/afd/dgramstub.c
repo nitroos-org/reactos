@@ -13,7 +13,7 @@
  *              - closing a socket waits for every datagram in the transport,
  *                not only for the last one sent;
  *              - the inline completion path of the real transport is intact.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

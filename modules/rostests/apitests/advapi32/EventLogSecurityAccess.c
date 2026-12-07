@@ -5,7 +5,7 @@
  *              ERROR_PRIVILEGE_NOT_HELD (measured on Windows Server 2022, standard user). The other
  *              logs stay open to it. Documentation: "Event Logging Security",
  *              https://learn.microsoft.com/windows/win32/eventlog/event-logging-security
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The ANSI entry points answer as the wide ones (measured on Windows Server 2022, standard user: 1314 for
  *              Security in any letter case, success for Application and System).

@@ -5,7 +5,7 @@
  *              between runs on the same disks, and the order is the one of Windows Server 2022 (one disk and one
  *              CD-ROM drive: the CD-ROM volume is volume 0): CD-ROM volumes, partition volumes, removable volumes
  *              (read-only command only)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

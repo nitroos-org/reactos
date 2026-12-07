@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     CreateAppContainerToken (kernelbase) makes the named object directory of the package and keeps it
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A program that makes an AppContainer token with CreateAppContainerToken finds the named object directory of
  * the package, \Sessions\<n>\AppContainerNamedObjects\<package SID>, afterwards (Adobe Acrobat opens it after it

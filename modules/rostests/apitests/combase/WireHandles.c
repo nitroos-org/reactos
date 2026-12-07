@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for the HMONITOR_User*, HRGN_User* and *_User*64 wire handle helpers and the
  *              CStdStubBuffer exports of combase.dll (and the ole32.dll forwards to them)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (x64 and x86): ole32 forwards these names to combase; HMONITOR and HRGN
  * marshal exactly like HWND; the *64 helpers of the plain handle types are the same code as the 32 ones

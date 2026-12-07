@@ -7,7 +7,7 @@
  *              (SE_DACL_AUTO_INHERITED), the change is propagated to the existing subkeys, and keys
  *              created below carry only inherited ACEs. A key nobody set the DACL of reports the
  *              ACEs it inherited as inherited too.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Writes only a scratch key (and three subkeys) under HKCU\Software, deleted at the end.
  */

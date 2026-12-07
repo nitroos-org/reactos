@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A recv returns what is queued (up to its buffer), and an echo exchange of a
  *              program that sends 64 KB and then reads what is ready does not fall behind
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (loopback): with 64 KB queued a recv with a 64 KB buffer returns
  * 64 KB, and a 64 MB echo exchange that sends 64 KB and then does one recv of what is ready

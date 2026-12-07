@@ -4,7 +4,7 @@
  * PURPOSE:     The performance counter from the time stamp counter, computed the
  *              same way by the HAL (KeQueryPerformanceCounter) and by user mode
  *              (ntdll, kernel32) from the QPC fields of the shared user data
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #pragma once

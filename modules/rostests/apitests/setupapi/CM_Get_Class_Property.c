@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Tests for CM_Get_Class_PropertyW and CM_Get_Class_Property_Keys (cfgmgr32.dll)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The return codes and types were measured on Windows 10 22H2 (x64 and x86) for the System, Disk drives and Keyboards
  * classes. The values are compared with what the older calls give for the same class. Windows keeps more properties

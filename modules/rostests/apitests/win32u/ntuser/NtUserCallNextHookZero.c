@@ -12,7 +12,7 @@
  *              mode, so this is a functional regression contract: the hook
  *              dispatch path still works end-to-end after the zero-init change
  *              (install hook, fire CBT events, hook is called, no crash).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "../win32nt.h"

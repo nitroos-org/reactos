@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS NT User Mode Library
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     RtlInitBarrier, RtlBarrier and RtlDeleteBarrier: the synchronization barrier of Windows 8 and later
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Behaviour measured on Windows 10 22H2 (x64 and x86), as seen through EnterSynchronizationBarrier:
  *  - the thread that arrives last gets TRUE, every other thread FALSE, and the barrier is ready for the next phase;

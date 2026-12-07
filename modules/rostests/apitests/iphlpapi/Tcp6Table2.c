@@ -5,7 +5,7 @@
  *              GetExtendedTcpTable(AF_INET6) lists (Windows 10: a listener on ::1 is a row in state LISTEN with the
  *              owner and the port in network order, remote address ::, and a loopback connection is two ESTABLISHED
  *              rows); the sizes are asked for with a NULL table; without IPv6 the table is empty
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "Ipv6Common.h"

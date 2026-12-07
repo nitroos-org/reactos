@@ -8,7 +8,7 @@
  *              PROCESS_TERMINATE. obcbcheck.exe sees the result in the access of
  *              the handles it opens and duplicates. Lines "OBCBTEST: ..." go to
  *              the debugger; the order of the callbacks is checked there.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include <ntddk.h>

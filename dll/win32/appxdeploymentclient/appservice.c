@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS AppXDeploymentClient
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The Windows.ApplicationModel.AppService.AppServiceConnection WinRT class, for a system without packages
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A program that wants to talk to the app service of an installed package (the Adobe Acrobat Reader
  * uninstaller starts a helper that does, to clear the notifications of the package) activates this class,

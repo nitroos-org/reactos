@@ -11,7 +11,7 @@
  *              The expected statuses are those of Windows Server 2022 (10.0.20348), measured with the same cases on a peer
  *              (NTLM and Negotiate): the cases that start with UNOFFERED set a flag in the AUTHENTICATE that the NEGOTIATE
  *              did not ask for.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

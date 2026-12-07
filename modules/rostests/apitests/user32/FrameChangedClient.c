@@ -7,7 +7,7 @@
  *              border-wide strips of the client of a window away from the origin were erased
  *              without a WM_PAINT. The frame change of a child erases nothing of its
  *              parent.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

@@ -9,7 +9,7 @@
  *              over the loopback interface ERROR_INVALID_NETNAME). Router advertisement routes (the default route and the
  *              on-link prefixes) are NetMgmt routes this stack adds; its network had none there. Without IPv6 the table
  *              is empty and no IPv6 destination has a route.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "Ipv6Common.h"

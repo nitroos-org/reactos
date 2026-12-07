@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A process that never got win32k process info can hold a desktop handle and exit
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A child created with an inherited desktop handle, or given one with DuplicateHandle, and ended before it
  * ran (or in its first instants) has no win32k process info when its handle table is closed. Closing the

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS NT User Mode Library
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Windows Notification Facility, partial: user-mode change subscriptions
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * PARTIAL WNF. The kernel only answers NtQueryWnfStateData (ntoskrnl/ex/wnf.c) and nothing is ever
  * published, so a subscription never sees a change. What Windows 10 22H2 does at subscribe time was

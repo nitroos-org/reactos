@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for CreateDispatcherQueueController and Windows.System.DispatcherQueue (CoreMessaging.dll)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The documented contract (dispatcherqueue.h, Windows.System.DispatcherQueue*): a controller owns a
  * queue bound to one thread, either the calling thread (which must pump window messages) or a dedicated

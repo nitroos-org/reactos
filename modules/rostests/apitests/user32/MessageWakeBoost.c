@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test the priority boost of a thread woken by a posted message
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A thread blocked in GetMessage and woken by a posted message runs with a priority boost of 2 on Windows,
  * one more than a thread woken by SetEvent (EVENT_INCREMENT, 1); Windows 10 measured 8 and 7 at base 6.

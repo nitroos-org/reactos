@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Network Configuration
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The properties page of "Internet Protocol Version 6 (TCP/IPv6)" in a connection's property list
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The notify object of the MS_TCPIP6 component (Ndi\ClsId in nettcpip.inf). Its page has the controls of the page of
  * Windows: obtain the IPv6 address automatically, or use the following address (address, subnet prefix length, default

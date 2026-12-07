@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS user32
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     RegisterPowerSettingNotification and UnregisterPowerSettingNotification (Vista and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (interactive session, a probe that registers a hidden window for each setting and
  * pumps its messages): every registration answers a handle, also for a NULL or the desktop window and for flags

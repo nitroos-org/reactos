@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS NT User Mode Library
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Asking whether an API set contract is known (Windows 8 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * After ApiSetQueryApiSetPresence of Wine's ntdll (dlls/ntdll/loader.c), with the answers of Windows 10 that
  * Wine's test for it records. The contracts are the table that the loader resolves with, for the versions of

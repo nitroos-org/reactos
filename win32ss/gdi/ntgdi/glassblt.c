@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS win32k
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Per-pixel alpha for GDI output to "glass" windows
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Programs written for the Desktop Window Manager (Firefox and Chromium popups, shaped
  * by DwmExtendFrameIntoClientArea) draw premultiplied ARGB with an ordinary BitBlt of a

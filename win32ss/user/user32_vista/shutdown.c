@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS user32 - shutdown block reasons
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy and ShutdownBlockReasonQuery
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The reason of a window is kept in this process, in a list that is trimmed of destroyed
  * windows whenever one of the functions runs; nothing else on this system reads the reasons,

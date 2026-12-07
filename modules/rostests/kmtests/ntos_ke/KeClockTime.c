@@ -4,7 +4,7 @@
  * PURPOSE:     Test that the tick count, interrupt time and system time keep pace
  *              with the performance counter, also across clock interrupts that
  *              could not be delivered
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <kmt_test.h>

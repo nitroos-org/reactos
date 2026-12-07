@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for SetCredentialsAttributesA/W (secur32, also exported by sspicli)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * msquic.dll imports SetCredentialsAttributesW from Secur32.dll. Everything is bound at run time, so
  * the program also runs where the function is absent. The expected values are those of Windows 10

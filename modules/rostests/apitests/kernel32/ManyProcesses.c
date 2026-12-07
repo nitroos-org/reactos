@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test that more than 512 processes can be alive at the same time
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every process maps the same pages of ntdll.dll and kernel32.dll, and the memory manager counts the
  * mappings of a section page. That count used to be 9 bits wide, and the 512th process to touch a shared

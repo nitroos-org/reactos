@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS NT User Mode Library
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Process placeholder compatibility mode (Windows 10 1803 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The mode tells the file system how a process sees cloud file placeholders. There are no placeholders here, so
  * the mode is only kept and reported, as Windows does: the process starts in PHCM_APPLICATION_DEFAULT, a mode up

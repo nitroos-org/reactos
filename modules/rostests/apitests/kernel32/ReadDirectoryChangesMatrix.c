@@ -7,7 +7,7 @@
  *              documented ones of ReadDirectoryChangesW; every file system has to agree (FAT == NTFS).
  *              Every cell watches through a directory handle of its own and makes its change while its read is
  *              pending, so the changes of one cell cannot be returned to the read of the next.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

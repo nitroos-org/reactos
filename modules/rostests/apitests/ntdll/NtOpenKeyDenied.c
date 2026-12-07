@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test registry opens that the key's descriptor denies
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A volatile key whose DACL grants everybody KEY_READ only. Several threads open it for KEY_SET_VALUE
  * (denied: STATUS_ACCESS_DENIED every time) and for KEY_READ (granted) in turns; the key stays usable

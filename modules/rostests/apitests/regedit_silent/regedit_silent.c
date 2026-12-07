@@ -4,7 +4,7 @@
  * PURPOSE:     regedit.exe /s: an import that cannot be done (missing file, malformed file, unknown root key,
  *              key name that cannot be opened) shows no window, ends within a few seconds and ends with
  *              exit code 0, and the keys after the refused one are still imported (measured on Windows)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #ifdef KB_STANDALONE

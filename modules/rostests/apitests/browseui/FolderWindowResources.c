@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test that opening and closing folder windows does not leak GDI/USER objects in the shell
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * ShellExecute "open" and "explore" on a folder open a folder window in the shell process, on a thread of
  * its own. On Windows 10 22H2 the shell's GDI and USER object counts stay flat over 50 such windows opened

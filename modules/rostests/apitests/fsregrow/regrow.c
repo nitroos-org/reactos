@@ -6,7 +6,7 @@
  *              with and without memory pressure.  Runs on any file system: the directory comes from
  *              FSREGROW_DIR (default C:\fsregrow); FSREGROW_ITER sets the rounds per variant (default 12);
  *              FSREGROW_PRESSURE=1 runs a thread that keeps emptying the working set and touching memory.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #ifdef FSREGROW_STANDALONE

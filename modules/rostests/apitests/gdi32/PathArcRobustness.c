@@ -5,7 +5,7 @@
  *              checked build, no fault, no call that does not come back. A call may fail or draw nothing; what it must
  *              not do is take the system down. The world matrix of the user mode DC_ATTR is writable by the process:
  *              whatever it holds, the calls return.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

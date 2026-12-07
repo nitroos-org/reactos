@@ -5,7 +5,7 @@
  *              is rendered by the FreeType anti-aliased bitmap path; the mono renderer in front of it used
  *              to allocate its worker and pool (about 17 KB) and return without freeing them, so a program
  *              drawing a few thousand lines of text with Direct2D or DirectWrite ran out of memory.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

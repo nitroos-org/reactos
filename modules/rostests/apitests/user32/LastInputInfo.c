@@ -4,7 +4,7 @@
  * PURPOSE:     GetLastInputInfo moves after injected input (SendInput key / mouse / unicode, keybd_event,
  *              mouse_event) and does not move after SetCursorPos or a posted message. Windows Server 2022
  *              rows measured in kbatch8 (evidence kbatch8-20261123/results/li-*).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

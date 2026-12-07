@@ -6,7 +6,7 @@
  *              CoCreateInstance, a PNG decode, RICHEDIT50W from msftedit, and
  *              (at export level 0x600) the Direct3D 11 DLLs. The same source
  *              runs as a native and as a PE32 binary under WoW64.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

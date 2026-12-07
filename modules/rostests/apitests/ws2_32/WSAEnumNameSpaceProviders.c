@@ -3,7 +3,7 @@
  * LICENSE:     LGPLv2.1+ - See COPYING.LIB in the top level directory
  * PURPOSE:     Test for WSAEnumNameSpaceProviders{A,W} and for the query sets
  *              WSALookupServiceBeginW accepts (NLA / NS_ALL with no class id)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

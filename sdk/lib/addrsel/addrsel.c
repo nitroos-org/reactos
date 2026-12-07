@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     RFC 6724 pieces shared by the stack and user mode: the prefix policy table, scopes, the common
  *              prefix length and source address selection
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /* Linked into tcpip.sys and into user-mode modules: base types only, no Win32 or kernel calls (memcpy and memset,

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Architecture specific source file to hold multiprocessor functions
  * COPYRIGHT:   Copyright 2023 Justin Miller <justin.miller@reactos.org>
- *              Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *              Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /* INCLUDES *****************************************************************/

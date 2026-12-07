@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A process of a lower integrity level reads of a window what the screen shows, not what the window's
  *              surface holds where it is covered (window surfaces on amd64)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * This process (Medium or above) shows window A, partly covered by window B (both of this process, topmost). It reads
  * the covered point itself through GetDC(A): with surfaces that is A's own colour (recorded, nothing asserted: on i386

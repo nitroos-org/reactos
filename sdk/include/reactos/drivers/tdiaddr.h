@@ -4,7 +4,7 @@
  * PURPOSE:     Address conversions between Winsock socket addresses and TDI transport addresses (IPv4 and
  *              IPv6), without any dependency on the pool or the heap: usable from AFD, from Winsock providers
  *              and from tests. Needs <tdi.h> (TA_IP6_ADDRESS, TDI_ADDRESS_IP6) to be included first.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every length that comes in is treated as attacker controlled: nothing is read or written beyond the
  * lengths the caller states, and a result is only produced for a complete address.

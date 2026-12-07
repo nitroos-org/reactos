@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Every display mode the adapters list can be set and left again, while windows are drawn
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A mode change creates a new device for the display driver, sets the new mode, maps the frame buffer,
  * and then asserts the mode once more on the device that stays. A miniport that moves its frame buffer

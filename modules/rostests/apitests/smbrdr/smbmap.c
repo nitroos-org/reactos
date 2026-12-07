@@ -4,7 +4,7 @@
  * PURPOSE:     smbmap: maps a drive letter of the caller's logon session to an SMB share
  *              through the mini-redirector, the way a network provider will (test tool:
  *              there is no network provider and no 'net use' for SMB yet)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /*

@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 1993 Robert J. Amstadt
  *              Copyright 1996 Marcus Meissner
  *              Copyright 2004 Jon Griffiths
- *              Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *              Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The functions follow LoadStringW and LoadStringA of Wine's kernelbase (dlls/kernelbase/string.c).
  */

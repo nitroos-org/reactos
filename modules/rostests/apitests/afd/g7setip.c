@@ -5,7 +5,7 @@
  *              the request they read (none at all, or a few bytes) are refused with
  *              STATUS_INVALID_PARAMETER; a well-formed request for an interface that does not exist is
  *              read and answered with another status.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

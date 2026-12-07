@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Desktop window APIs and window classes of threads on a desktop that is not the input desktop
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * "The desktop window" (NULL parent, top-level tests, EnumWindows, HWND_MESSAGE) means the
  * desktop of the calling thread or of the window, not the desktop on the screen. ReactOS used

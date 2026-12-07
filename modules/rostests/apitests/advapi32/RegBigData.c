@@ -11,7 +11,7 @@
  *              the same for the 1.3 hive of the same values), and values that
  *              change, are saved, deleted and loaded again keep their data
  *              and leave no cell behind.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The 1.5 hive is written by the test (hivegen.h, after the public format
  * description; no binary file). Needs the backup and restore privileges

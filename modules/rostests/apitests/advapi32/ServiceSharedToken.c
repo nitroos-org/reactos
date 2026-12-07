@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test the token of a process that hosts several services (SERVICE_WIN32_SHARE_PROCESS)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Expected values measured on Windows Server 2022 (two scratch services in one process of my own, LocalService
  * and LocalSystem, both start orders): the token has the service SIDs of ALL services of the process whose

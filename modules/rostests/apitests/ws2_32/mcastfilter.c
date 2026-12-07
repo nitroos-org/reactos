@@ -5,7 +5,7 @@
  *              MCAST_BLOCK_SOURCE, MCAST_UNBLOCK_SOURCE, MCAST_JOIN_SOURCE_GROUP, MCAST_LEAVE_SOURCE_GROUP,
  *              IP_ADD/DROP_MEMBERSHIP, IP_ADD/DROP_SOURCE_MEMBERSHIP, IP_BLOCK/UNBLOCK_SOURCE, IPV6_ADD/DROP_MEMBERSHIP,
  *              SIOCSMSFILTER/SIOCGMSFILTER and SIO_SET/GET_MULTICAST_FILTER, IPv4 and IPv6
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every answer is compared with what Windows Server 2022 gave for the same request (64 and 32 bit identical;
  * mcastfilter.inc, from the probe of evidence v6mld2-20261116), except the limits listed in Differs. The sources

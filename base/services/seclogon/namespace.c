@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Secondary Logon Service
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
  * PURPOSE:     The named-object directories of the caller's session for the logon of a new process
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A program started for another account in a session other than 0 resolves its unqualified and Local\ names
  * to \Sessions\<n>\BaseNamedObjects, and the names of its packages to \Sessions\<n>\AppContainerNamedObjects.

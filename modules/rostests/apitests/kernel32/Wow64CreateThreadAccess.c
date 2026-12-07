@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later
  * PURPOSE:     Thread-creation access contract for the WoW64 NtCreateThread thunk (T104)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The WoW64 NtCreateThread thunk creates the native thread with THREAD_ALL_ACCESS
  * for its own setup, then returns a guest handle with the caller's requested

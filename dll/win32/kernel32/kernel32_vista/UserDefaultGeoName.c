@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     GetUserDefaultGeoName (Windows 10)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * After GetUserDefaultGeoName of Wine's kernelbase (dlls/kernelbase/locale.c). The name is the one that the user
  * set (the value Name under Control Panel\International\Geo, an ISO 3166 code or a United Nations region such as

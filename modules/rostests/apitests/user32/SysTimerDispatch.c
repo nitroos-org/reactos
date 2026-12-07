@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     DispatchMessage of WM_SYSTIMER messages whose system timer is not (or no longer) there
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Not measured on Windows: a robustness contract of win32k. The caret's system timer posts WM_SYSTIMER to this
  * thread; the test dispatches that message as it came, and copies of it whose timer does not exist (another id,

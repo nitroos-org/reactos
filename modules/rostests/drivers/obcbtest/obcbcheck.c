@@ -5,7 +5,7 @@
  *              access of the handles it gets and says PASS or FAIL.
  *                obcbcheck stripped   callbacks A and B are registered
  *                obcbcheck full       no callbacks: everything asked for is granted
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #define WIN32_NO_STATUS

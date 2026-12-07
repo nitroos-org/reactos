@@ -4,7 +4,7 @@
  * PURPOSE:     Which sockets may bind a port that others hold: SO_REUSEADDR,
  *              SO_EXCLUSIVEADDRUSE, a specific address against the wildcard,
  *              and what live connections do (and do not) hold
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

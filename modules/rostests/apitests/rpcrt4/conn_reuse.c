@@ -17,7 +17,7 @@
  *                used again: the call succeeds on a new one.
  *              The server of most tests lives in this process; the one of the last test is a child process of this
  *              test ("conn_reuse server ...") that is ended and started again.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

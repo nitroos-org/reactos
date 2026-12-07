@@ -4,7 +4,7 @@
  * PURPOSE:     Non-blocking connect to a loopback listener and to a closed loopback port: the immediate
  *              WSAEWOULDBLOCK, the select / WSAPoll / WSAEventSelect / WSAAsyncSelect notifications, the error
  *              codes they carry, SO_ERROR. Expected values were measured on Windows 10 22H2 (nbprobe).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

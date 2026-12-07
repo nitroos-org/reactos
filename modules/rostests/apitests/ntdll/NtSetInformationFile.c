@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for NtSetInformationFile
  * COPYRIGHT:   Copyright 2019 Thomas Faber (thomas.faber@reactos.org)
- *              Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ *              Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

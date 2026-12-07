@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test WM_DDE_DATA without a data handle between two processes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A DDE server tells a client of a warm link that an item changed with a WM_DDE_DATA whose data handle is NULL. Posted
  * to another process, the message goes through win32k's DDE post hook, which gets no data from user32 for it. A copy

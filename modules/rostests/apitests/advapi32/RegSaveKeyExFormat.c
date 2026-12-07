@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     RegSaveKeyEx: the format flags (measured on Windows Server 2022: 1 writes a hive of format 1.3, 2 a hive
  *              of format 1.5, every other value is ERROR_INVALID_PARAMETER)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

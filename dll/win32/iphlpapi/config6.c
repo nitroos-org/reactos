@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     IPv6 address and route configuration: Create/Set/DeleteUnicastIpAddressEntry for AF_INET6,
  *              InitializeIpForwardEntry, Create/Set/Delete/GetIpForwardEntry2
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /*

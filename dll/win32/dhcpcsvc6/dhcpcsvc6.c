@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS DHCPv6 client API
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     dhcpcsvc6.dll: Dhcpv6CApiInitialize/Cleanup, Dhcpv6RequestParams, prefix delegation stubs
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /*

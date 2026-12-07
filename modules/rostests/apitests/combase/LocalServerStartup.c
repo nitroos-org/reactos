@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test that a client of a local (EXE) COM server is given the class soon after the server registers it
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Edge Update (Omaha) starts its update service and then activates a class that the service serves. COM
  * starts the server, finds the class missing and asks again: a fixed pause of one second between the asks,

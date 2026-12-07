@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Entity references in attribute values: the DOM and SAX of msxml3 and msxml6, and xmllite reading
  *              the document from a stream that returns a few bytes per Read
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022 (probes on the reference): "&lt;" and "&gt;" in an attribute value are expanded by
  * DOMDocument30/60 and SAXXMLReader30/60; xmllite reads the document whole whatever number of bytes the stream

@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     strcpy_s of ntdll
  * COPYRIGHT:   Copyright 2000 Francois Gouget
- *              Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *              Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * After strcpy_s of Wine's ntdll (dlls/ntdll/string.c). The results, including the byte of the destination
  * that is zeroed when the string does not fit, are the ones of ntdll on Windows Server 2008 R2 (measured).

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     IP and UDP socket options of a datagram socket, and the WSASendMsg extension function
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The results are those of Windows 10 22H2 (measured on the oracle VM): what was set is read back, an option
  * that was not set reads as its default, and WSASendMsg is handed out by SIO_GET_EXTENSION_FUNCTION_POINTER.

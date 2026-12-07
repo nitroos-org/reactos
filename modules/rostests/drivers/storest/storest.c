@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS test suite
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Virtual Storport miniport with a RAM disk, that calls the Storport routines under test
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * One disk (path 0, target 0, LUN 0). The vendor CDB 0xC0 is a control command: its second byte
  * selects what the miniport calls, the data buffer carries the result back (see storest.h).

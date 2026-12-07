@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     RpcBindingSetAuthInfo of bindings of ncalrpc and ncacn_np: the status for authentication services and levels
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected statuses are those of Windows Server 2022 (x64 and x86), probe rpcauth: no server is needed, the
  * status is given when the authentication is set. On ncalrpc Windows takes NTLM and the default service only:

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for SetProcessWorkingSetSize / GetProcessWorkingSetSize and the native quota limits
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The results were measured on Windows 10 22H2 (x64): a minimum below 20 pages is raised to 20 pages
  * (the maximum is raised with it, status STATUS_WORKING_SET_LIMIT_RANGE), a minimum above the maximum is

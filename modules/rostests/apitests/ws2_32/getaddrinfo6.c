@@ -4,7 +4,7 @@
  * PURPOSE:     getaddrinfo with and without IPv6 on the stack (Tcpip6\Parameters\DisabledComponents): the answers of a system
  *              without IPv6 while it is off, and the order, flags and error codes Windows 10 22H2 gives for the
  *              names that mean this machine, numeric IPv6 addresses and AI_ADDRCONFIG while it is on
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

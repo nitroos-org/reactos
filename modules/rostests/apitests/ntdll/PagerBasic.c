@@ -4,7 +4,7 @@
  * PURPOSE:     NitroPager P0: private pages paged out on request (EmptyWorkingSet,
  *              flush modified list, purge standby list) come back with their data,
  *              protection, commit charge and slot accounting intact
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS WinSock 2 API
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     WSAPoll
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *              Based on WSAPoll in Wine's ws2_32 (dlls/ws2_32/socket.c),
  *              Copyright 1993,1994,1996 John Brezak, Erik Bos, Alex Korobka,
  *              Copyright 2001 Stefan Leichter, Copyright 2020 Zebediah Figura

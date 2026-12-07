@@ -7,7 +7,7 @@
  *              descriptor (NO_PROPAGATE_INHERIT_ACE), mandatory integrity (Low tokens), handle duplication
  *              with more access, a create that opens an existing key, the WoW64 view, backup/restore
  *              opens without the privilege or at identification level
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Runs as an administrator (the "standard user" rows impersonate the process token with Administrators
  * deny-only and no privileges, as RegSecurityEnforce does). The rows assert the enforced results (there is no

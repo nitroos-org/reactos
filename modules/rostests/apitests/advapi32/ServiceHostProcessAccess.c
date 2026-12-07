@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     An elevated administrator may open every service host (svchost.exe) for the limited query right and
  *              for nothing more; a standard user may open none
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022 (measured, own throw-away overlay, 2026-11-27): the process descriptor of every service
  * host of LocalService, NetworkService and LocalSystem lists an entry for the Administrators (0x1400 or 0x121411)

@@ -5,7 +5,7 @@
  *              install) a default web browser, then writes the full set of
  *              default-browser associations and Default-Programs capability
  *              keys.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <windows.h>

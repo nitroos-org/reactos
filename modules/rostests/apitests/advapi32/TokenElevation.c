@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for TokenElevationType, TokenElevation, TokenLinkedToken and the other NT 6 token classes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * ReactOS has no UAC split token, so it answers as Windows does with UAC off (EnableLUA = 0, measured on
  * Windows 10 22H2, x64 and WoW64): TokenElevationTypeDefault, no linked token (ERROR_NO_SUCH_LOGON_SESSION),

@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for FlsGetValue2 (kernel32, forwarded by kernelbase) and for twinapi.appcore's
  *              RegisterAppStateChangeNotification / UnregisterAppStateChangeNotification
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * FlsGetValue2 is exported by Windows 11 and later (Windows 10 22H2, measured: neither kernel32 nor kernelbase has it),
  * so what is tested is what the function is for: the value of the fiber local storage slot, without touching the last

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Timers created while the system's timer pass runs often in between (SetTimer/KillTimer under preemption)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The system's timer pass (raw input thread, every 10 ms) walks the timer list without the window manager's lock.
  * A thread that creates timers in a loop is preempted again and again by a time-critical thread that spins for

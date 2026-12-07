@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     CompareStringW / CompareStringEx: the result for two strings does not depend on a start the two
  *              strings have in common, whatever the flags, and equal strings are equal at every length
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The comparison skips the characters both strings start with (a fast path for equal strings). The expected values
  * are what the same comparison gives for the strings without the common start, so this holds for the old code too.

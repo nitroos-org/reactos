@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for NtSaveMergedKeys: the result, and the lock order of the two key control blocks
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * CmSaveMergedKeys held the hash locks of both keys shared, in the order of its arguments.  Creating or deleting a
  * subkey takes the locks of the key and the new subkey exclusively in the order of their buckets, so a save whose

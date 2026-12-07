@@ -5,7 +5,7 @@
  *              token of a LOGON32_LOGON_NETWORK_CLEARTEXT logon: Windows makes the process token
  *              from it when its level is impersonation or above, and fails with
  *              ERROR_BAD_IMPERSONATION_LEVEL below
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows 10 22H2 does. The tokens are copies of the caller's own, which
  * need no assignment privilege.

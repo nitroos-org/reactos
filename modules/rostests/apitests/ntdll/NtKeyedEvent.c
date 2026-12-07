@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for NtWaitForKeyedEvent and NtReleaseKeyedEvent: a timeout that races a release
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A release that has paired with a waiter must make that waiter succeed, even when the
  * waiter's own timeout expired at the same moment. The pair then agrees on the outcome:

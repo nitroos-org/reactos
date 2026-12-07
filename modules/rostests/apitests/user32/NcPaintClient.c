@@ -4,7 +4,7 @@
  * PURPOSE:     A program that draws its own title bar makes the client area cover the caption
  *              (WM_NCCALCSIZE). Drawing the caption bar of the window must not paint over what the program
  *              shows there: the caption is not part of the non-client area any more.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

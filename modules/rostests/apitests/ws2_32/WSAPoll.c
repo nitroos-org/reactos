@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for WSAPoll
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *              Ported from Wine's dlls/ws2_32/tests/sock.c (test_WSAPoll and its helpers),
  *              Copyright 2002 Martin Wilck, 2005 Chris Morgan, 2020 Zebediah Figura for CodeWeavers,
  *              and other Wine contributors

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Windows.UI
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The WinRT class Windows.UI.ViewManagement.UISettings
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Qt 6.8 (qwindows.dll) creates a UISettings through C++/WinRT to read the system colours. When the class
  * is not registered C++/WinRT throws hresult_class_not_registered, nothing catches it and the application

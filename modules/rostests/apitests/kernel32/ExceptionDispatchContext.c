@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The context of a thread that raises hardware exceptions in a loop, read and written while
  *              it is suspended: a write is never lost and the thread never runs on a half written frame
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A thread writes to address 0x10 in a loop; a vectored handler skips the instruction. The test
  * suspends it, reads its context and, when the thread is at the faulting instruction, moves it to a

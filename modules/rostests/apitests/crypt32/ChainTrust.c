@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for the trust of certificate chains: usage properties, partial chains
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * A root may be trusted for some purposes only: its CERT_ENHKEY_USAGE_PROP_ID property in the
  * store lists them (the code signing roots of the AuthRoot store are restricted this way). A

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Seed marker of the LocalMachine Root store: shared by setup (syssetup) and
  *              the NitroCertSeed boot service, which skips its store opens when it matches
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The marker is the REG_BINARY value SeedMarker of
  * HKLM\SYSTEM\CurrentControlSet\Services\NitroCertSeed. It records what the built-in root

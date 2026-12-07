@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS IP Helper API
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Destination address ordering (RFC 6724) with the Windows prefix policy table: the engine
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "addrsort.h"

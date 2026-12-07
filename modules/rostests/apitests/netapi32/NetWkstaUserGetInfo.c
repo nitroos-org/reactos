@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS netapi32.dll API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for NetWkstaUserGetInfo: a user logon gets its names, a service logon gets none
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022: NetWkstaUserGetInfo (level 0 and 1) fails with
  * ERROR_NO_SUCH_LOGON_SESSION (1312) in a service that runs as a virtual account, as

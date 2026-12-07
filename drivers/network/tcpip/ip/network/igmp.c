@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     IGMP host side (RFC 3376 IGMPv3, with RFC 2236 IGMPv2 and RFC 1112 IGMPv1 compatibility): membership
  *              reports for the IPv4 groups the sockets of this computer joined
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /*

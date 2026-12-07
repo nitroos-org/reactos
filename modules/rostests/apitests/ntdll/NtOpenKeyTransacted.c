@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for NtOpenKeyTransacted, NtOpenKeyTransactedEx and NtCreateKeyTransacted of ntdll
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (19045), x64 and 32-bit under WOW64 (arguments only; no transaction is ever created):
  *  - The three functions are exported by ntdll as real system calls.

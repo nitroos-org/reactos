@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     WdfClassUnlink class library: a class extension of the class "KmtUnl" that really binds clients
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A driver that registers itself as the class library of "KmtUnl" (service KmtUnl0101) the way a class
  * extension does. Each client that binds gets a small block of pool, freed when it unbinds. The numbers of

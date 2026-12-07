@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     InitializeSynchronizationBarrier (Windows 8 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (x64 and x86): a thread count below 1 or a spin count below -1 gives FALSE and leaves
  * the last error alone; a NULL barrier gives FALSE with ERROR_INVALID_PARAMETER. -1 asks for the default spin count.

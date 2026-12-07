@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for BCryptDeriveKey over an ECDH secret: every KDF, its parameters and its status codes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values were measured on Windows 10 22H2 (x64 and x86, identical). Each case is called twice,
  * once with a NULL output buffer (the size query) and once with an output buffer prefilled with 0xAA.

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for CS_SAVEBITS: what a hidden popup covered is back on the screen at once
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A popup window of a class with CS_SAVEBITS saves the screen under it when it is shown. When it is hidden
  * the saved pixels go back at once, before the window below (owned by a thread that does not run its message

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test text measurement when a FreeType allocation fails
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * For every installed scalable font face, row n makes the n+1-th FreeType allocation of a GetTextExtentPoint32
  * call and GetGlyphOutline calls for glyphs with many points, in a new font size, fail (the Debug-only escape

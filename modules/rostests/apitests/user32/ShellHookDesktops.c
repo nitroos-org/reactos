@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Shell hook windows of several desktops: an entry goes with its window whichever thread
  *              registers or destroys it, and the list is only changed under the lock that guards it
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The lists are checked by a Debug build of win32k (GDI_DBG_ESCAPE_SHELL_HOOK_CHECK in
  * win32ss/user/ntuser/win32.h): it returns the number of problems found in them since boot. On other

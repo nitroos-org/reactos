@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     What the clipboard keeps in paged pool: data a call could not hand to the clipboard goes back,
  *              the clipboard refuses what it may not hold, and what it drops is given back
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The rows count the paged pool of the system (SystemPerformanceInformation). Windows is not measured here:
  * the limit below is this system's own (it keeps its clipboard data in paged pool).

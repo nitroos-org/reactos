@@ -7,7 +7,7 @@
  *              written, an I/O read into paged-out memory (MDL write lock), and
  *              a race of protect (incl. PAGE_GUARD)/decommit/recommit/fault/
  *              process exit against EmptyWorkingSet, flush and purge
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <kmt_test.h>

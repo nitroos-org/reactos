@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for RtlGetSystemTimePrecise and RtlGetInterruptTimePrecise of ntdll
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (19045), x64 and x86 (WOW64), 10 MHz performance counter:
  *  - RtlGetSystemTimePrecise() returns the system time in 100 ns units since 1601; it is never before the

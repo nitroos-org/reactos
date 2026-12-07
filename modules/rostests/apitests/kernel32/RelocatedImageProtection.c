@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Page protection of the sections of an image, mapped at its preferred base or relocated
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows gives a code section (execute+read) PAGE_EXECUTE_READ whether or not the image was relocated; the loader
  * raises the protection for the fix-ups and restores the section protection afterwards. Hooking libraries (the

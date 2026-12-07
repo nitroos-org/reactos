@@ -5,7 +5,7 @@
  *              datagrams, TCP segments and connections and ICMPv6 messages by type (Windows 10: echo request 128 and
  *              reply 129 count in and out over the loopback, not forwarding (2), hop limit 128, reassembly timeout 60).
  *              Without IPv6 the ICMP statistics are written as zeros (they were left unwritten).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "Ipv6Common.h"

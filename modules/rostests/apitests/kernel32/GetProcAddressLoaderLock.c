@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     GetProcAddress of a loaded, initialised module does not wait for the loader lock
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A program that calls GetProcAddress with one of its own locks held, while another thread holds the loader lock
  * and waits for that lock in code of the program that the loader calls (a DLL load notification, a hook of the

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A program that runs with the API set schema of Windows 10 (the manifest says so) and checks that
  *              every contract that ApiSetQueryApiSetPresenceEx reports can be loaded by that name
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The exit code is the number of contracts that are reported but not loadable. It is started by the test
  * ApiSetQueryApiSetPresence of ntdll_apitest.

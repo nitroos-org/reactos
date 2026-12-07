@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The attributes of a group that CreateRestrictedToken made deny-only
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (build 20348) with the token of an administrator: Everyone and Users (attributes 0x7)
  * and Administrators (0xf) become exactly SE_GROUP_USE_FOR_DENY_ONLY (0x10), also the mandatory and owner bits go,

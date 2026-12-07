@@ -5,7 +5,7 @@
  *              runs while B (and C, which B imports) are mapped but not yet initialized. NTDLL_LOADINIT_MODE:
  *              ll = LoadLibrary(B), gpa = GetModuleHandle(B) + GetProcAddress(B), lln = LoadLibrary(N), a module
  *              that is not mapped yet and imports B
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "loadinit.h"

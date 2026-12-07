@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A program that ends inside the paint of a RedrawWindow, an erase or a PrintWindow leaves no region
  *              object behind (a logoff ends every program of the session wherever it is)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The count of region objects comes from a Debug build of win32k (GDI_DBG_ESCAPE_REGION_COUNT in
  * win32ss/gdi/ntgdi/region.h); on other builds the test is skipped.

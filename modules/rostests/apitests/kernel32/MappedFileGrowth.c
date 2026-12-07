@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Data written through mapped views past the valid data length, then cached writes and size changes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on FAT32 and NTFS volumes of Windows Server 2008 R2 and Windows 10 22H2 (x64 and WOW64): every byte
  * written through a view stays readable, and a file that is cut and grown again reads zero in the grown range.

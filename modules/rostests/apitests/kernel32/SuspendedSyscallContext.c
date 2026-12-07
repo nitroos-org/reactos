@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The context of a suspended 32-bit thread that makes system calls in a loop can
  *              always be read and written, and the thread resumes with what was read or written
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A thread calls a system call through the i386 ntdll stub in a loop and keeps a value in EBX,
  * its complement in EDI and the value again in the low dword of XMM7; after every call it checks

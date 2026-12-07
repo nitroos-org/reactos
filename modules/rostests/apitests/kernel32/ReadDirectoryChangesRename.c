@@ -6,7 +6,7 @@
  *              directly followed by its NEW_NAME record, and the records of one read have to be linked
  *              by NextEntryOffset up to the last returned byte. Changes made while no read is pending
  *              are returned by the next read, also when an earlier read took buffered changes.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

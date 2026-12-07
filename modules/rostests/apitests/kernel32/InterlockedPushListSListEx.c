@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for InterlockedPushListSListEx (kernel32) / RtlInterlockedPushListSListEx (ntdll)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * msquic.dll imports InterlockedPushListSListEx from KERNEL32.dll; without it the loader failed the
  * load. Windows 10 22H2 exports it from kernel32 (a forwarder to ntdll's Rtl function) and ntdll.

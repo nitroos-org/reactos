@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     getsockopt and setsockopt(IPPROTO_IPV6, IPV6_V6ONLY) on an IPv4 socket
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows 10 22H2 answers success for an AF_INET UDP socket, bound or not, and writes the first
  * byte of the buffer as 1 (the rest of a larger buffer is left alone). Rust's quinn-udp, which

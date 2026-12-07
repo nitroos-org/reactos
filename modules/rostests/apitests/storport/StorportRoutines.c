@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Storport routines a miniport calls: busy, pause, resume, registry, synchronization,
  *              performance counter, event log, unit attributes, state change
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The miniport is modules/rostests/drivers/storest, a virtual miniport with a RAM disk that the test
  * installs as a root-enumerated device. Its control commands (vendor CDB 0xC0, sent as SCSI pass

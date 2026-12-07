@@ -4,7 +4,7 @@
  * PURPOSE:     The name of the LSA secret that holds a service account's password (_SC_<service>)
  *              is no password: nobody, an unprivileged user included, gets a logon as the account
  *              with it. Only the service control manager reads the secret.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Not checked on the Windows 10 oracle: it would write an LSA secret there.
  */

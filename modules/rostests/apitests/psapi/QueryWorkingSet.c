@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for psapi!QueryWorkingSet (NtQueryVirtualMemory, MemoryWorkingSetInformation)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The results were measured on Windows 10 22H2 (a 64-bit process, and a 32-bit one under WOW64): a buffer smaller
  * than the list fails with ERROR_BAD_LENGTH and leaves the number of entries in it, the list has one entry per

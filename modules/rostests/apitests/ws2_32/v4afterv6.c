@@ -4,7 +4,7 @@
  * PURPOSE:     IPv4 sockets around IPv6 addresses: a failed bind of an IPv6 address leaves an IPv4 socket that binds
  *              and works as any other (UDP receives, TCP accepts), and the stated length of an IPv4 address does
  *              not change a bind, however long it is
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

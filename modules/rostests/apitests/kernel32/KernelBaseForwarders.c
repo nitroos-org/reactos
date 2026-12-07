@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for the kernelbase.dll exports that forward to kernel32.dll and ntdll.dll
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows' kernelbase.dll exports names that live in kernel32.dll or ntdll.dll here. Programs that bind them
  * through kernelbase.dll (or an api-ms-win-core-* contract that maps there) must get the very function the

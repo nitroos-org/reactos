@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     A child process uses the socket it inherited through CreateProcess, as OpenSSH's sshd-session
  *              does with its connection: the socket calls must work on a handle this process did not create
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows 10 22H2 does. The child is this program, started with the test
  * name inheritedsocketchild and the socket handle in the environment; it reports through its exit code (a bit per failed check).

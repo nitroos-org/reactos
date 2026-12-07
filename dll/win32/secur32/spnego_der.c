@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS secur32
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     SPNEGO (RFC 4178, [MS-SPNG]) token codec: a bounded DER reader and writer
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Written from RFC 4178 (the ASN.1 module of section 4), RFC 2743 3.1 (the framing of the first token),
  * X.690 (DER) and [MS-SPNG] 2.2 (NegTokenInit2). Rules of this decoder, for the reviewer:

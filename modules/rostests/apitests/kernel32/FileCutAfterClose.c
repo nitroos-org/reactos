@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A file written and closed, reopened and cut in the middle of a page keeps the bytes before the cut
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The close leaves the dirty data to the lazy writer (the cache map is kept); the cut then purges from the
  * file size, which is not page aligned, and must not drop the page that holds the last kept bytes.

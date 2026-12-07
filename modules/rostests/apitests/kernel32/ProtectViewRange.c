@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     VirtualProtect of a range that begins before a view of a section
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The range [a free page, the first page of a view] overlaps the view only. VirtualProtect must refuse it (the
  * range does not lie in one allocation) and leave the view as it was; the kernel must not look for the start

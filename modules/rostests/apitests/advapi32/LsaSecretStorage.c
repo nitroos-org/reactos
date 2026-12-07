@@ -5,7 +5,7 @@
  *              machine, a machine account style name, plain), through LsaStorePrivateData and through the
  *              secret object functions (rotation of the old value, the times, deletion); and the values are
  *              not kept as plaintext in the registry
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Not run on the Windows 10 oracle: it writes LSA secrets there. The values are made up at run time and
  * never printed (only lengths and status codes are).

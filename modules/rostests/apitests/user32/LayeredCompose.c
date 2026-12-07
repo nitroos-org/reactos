@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Layered and glass windows on the screen: alpha, colour key, UpdateLayeredWindow, what is below
  *              changing, PrintWindow, hit testing (window redirection levels 0, 1 and 2)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expectations are those of Windows 10 with the Desktop Window Manager (measured on the oracle 2026-11-09,
  * W3 and W4, where noted). NitroOS redirects top-level windows on amd64 (level 1) and not on i386 (level 0); it

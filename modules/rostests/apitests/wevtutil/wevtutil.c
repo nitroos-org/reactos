@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for wevtutil.exe: install and uninstall of a manifest, enum-logs, enum-publishers,
  *              get-log and query-events, and what wevtapi shows of the installed publisher and channels
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected output, the exit codes and the registry that wevtutil im writes are those that Windows 10 22H2
  * has (the test passes there). The test manifest is installed, looked at and removed again; nothing stays.

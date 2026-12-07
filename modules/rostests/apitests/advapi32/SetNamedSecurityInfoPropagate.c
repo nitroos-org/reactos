@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     SetNamedSecurityInfo / SetSecurityInfo propagate inheritable ACEs to existing children
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Microsoft Learn, SetNamedSecurityInfoW, Remarks: "the system automatically propagates any inheritable access
  * control entries (ACEs) to existing child objects, according to the ACE inheritance rules". A tree of files and

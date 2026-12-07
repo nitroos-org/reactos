@@ -8,7 +8,7 @@
  *              nobadmin = LocalSystem with Administrators deny-only; std / stdnet = interactive / network
  *              logon of a standard user; restr = std with the restricting SIDs Everyone and Users;
  *              anon = the anonymous token; lsvc / nsvc = LocalService / NetworkService.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define MGR_ALL "CONNECT CREATE_SERVICE ENUMERATE_SERVICE LOCK QUERY_LOCK_STATUS MODIFY_BOOT_CONFIG DELETE READ_CONTROL WRITE_DAC MAXIMUM_ALLOWED GENERIC_READ GENERIC_WRITE GENERIC_EXECUTE GENERIC_ALL ALL_ACCESS"

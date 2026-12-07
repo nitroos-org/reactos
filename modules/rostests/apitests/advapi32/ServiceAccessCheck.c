@@ -4,7 +4,7 @@
  * PURPOSE:     The service controller checks the caller's token against the descriptor of the
  *              manager or of the service when a handle is opened, and every operation checks the
  *              right it needs against what the handle was granted.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected results were measured on Windows Server 2022 (build 20348) with the same callers
  * (LogonUser of a scratch standard user and a scratch administrator, LocalService, NetworkService,

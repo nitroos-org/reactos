@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Guest-side checks that the features ntfsng does not implement fail with their
  *              documented status, change nothing, and leave the volume usable
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * usage: ngfail DIR [SPARSEFILE COMPRESSEDFILE]
  *   DIR is created.  SPARSEFILE and COMPRESSEDFILE are existing sparse and compressed files (made

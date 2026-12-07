@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     tcpip lets go of an adapter that NDIS unbinds while traffic uses it
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A fake miniport (fakempt, fakemp with its link up, as a root device: ROOT\FAKEMPT) is bound to tcpip with a
  * static address, and is removed and brought back (a reenumeration of the root) again and again

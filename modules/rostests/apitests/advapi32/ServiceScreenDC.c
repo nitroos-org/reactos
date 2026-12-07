@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test that a service in session 0 can draw on and read back its screen DCs and a window
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A service has no console: its desktop is never the input desktop and the display it sees is a memory display that
  * no monitor shows. Its screen DCs must work all the same (GetDC(NULL), GetWindowDC and GetDC of the desktop window,

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS CoreMessaging
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Binary interface of the Windows.System.DispatcherQueue classes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * From the published Windows Runtime metadata (sdk/include/psdk/windows.system.idl, windows.foundation.idl,
  * asyncinfo.idl): the C binding widl would generate, written out because these IDL files are not compiled

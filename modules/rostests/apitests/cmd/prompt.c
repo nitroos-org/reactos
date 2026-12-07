@@ -7,7 +7,7 @@
  *              answers "no", and nothing waits for a key that nobody can press. Every started
  *              program is bounded by a timeout and ended, with everything it started, when it
  *              runs longer. The expected values were measured on Windows Server 2022 (10.0.20348).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

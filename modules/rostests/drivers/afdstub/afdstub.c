@@ -7,7 +7,7 @@
  *              cancelled, on request of the test. The real transports
  *              complete every send inside the call, so AFD's handling of a
  *              send that is still in the transport never runs against them.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include <ntddk.h>

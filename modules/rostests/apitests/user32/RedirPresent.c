@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     What a window draws through its DC is on the screen when the DC is released or the paint ends, for each
  *              kind of primitive, and nothing else of the window is copied there (window redirection: amd64; none on i386)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * At level 0 a window draws on the screen. At levels 1 and 2 (amd64) it draws into its surface, and what each
  * primitive wrote is copied to the screen at ReleaseDC/EndPaint. Windows 10 with the Desktop Window Manager shows

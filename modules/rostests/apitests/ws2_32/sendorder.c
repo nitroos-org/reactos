@@ -6,7 +6,7 @@
  *              complete through an event, a completion port or a completion routine. (A send whose bytes went out
  *              while the window counted them for a request after it waited for ever, and so did every send behind
  *              it; a send queued while the window had room passed one that waited for room.)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows Server 2022 does (every send completes, the peer gets every byte in order).
  */

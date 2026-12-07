@@ -2,7 +2,7 @@
 # PROJECT:     ReactOS API tests
 # LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
 # PURPOSE:     Generates usage_fixtures.h for the crypt32 ChainTrust test
-# COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+# COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
 #
 # Usage: gen_usage_fixtures.py OUT_HEADER
 #

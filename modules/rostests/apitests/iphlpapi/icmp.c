@@ -3,7 +3,7 @@
  * LICENSE:         LGPLv2.1+ - See COPYING.LIB in the top level directory
  * PURPOSE:         Tests for ICMP functions
  * PROGRAMMERS:     Tim Crawford
- *                  Tomas Srnka (tomas.srnka@e2b.dev)
+ *                  Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include <apitest.h>

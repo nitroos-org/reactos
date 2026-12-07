@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The first call of a delay-loaded function keeps its floating point arguments
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The delay-load stub calls the helper, which loads the DLL and resolves the import; the helper (and the hooks
  * it calls) may use xmm0-xmm3, which carry the first four floating point arguments on x64. The notify hook

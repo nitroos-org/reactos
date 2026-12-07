@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     NtRestoreKey and NtReplaceKey: statuses, REG_WHOLE_HIVE_VOLATILE, the kinds of key a replace accepts.
  *              The expected results are those measured on Windows Server 2022 on scratch keys and hives.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

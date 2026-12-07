@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS propsys
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     VariantCompare
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every rule below was measured on Windows Server 2008 R2 and Windows 10 (x86 and x64) by running
  * VariantCompare on grids of variants; none of it comes from Windows code.

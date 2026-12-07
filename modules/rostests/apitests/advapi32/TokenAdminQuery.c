@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The descriptor of a token whose DACL derives from the default DACL: (A;;TOKEN_QUERY;;;BA) follows
  *              unless the default DACL has an entry for the Administrators; a descriptor given by the caller stays
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Rows measured on Windows Server 2022 (build 20348), a process whose own token's default DACL was changed with
  * SetTokenInformation(TokenDefaultDacl), the token of its child and of DuplicateTokenEx read with

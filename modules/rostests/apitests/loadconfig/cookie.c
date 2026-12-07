@@ -4,7 +4,7 @@
  * PURPOSE:     The security cookie the loader makes for every image that has a slot for one: the executable, a DLL
  *              imported statically, a DLL found by LoadLibrary, one loaded by delay load, one loaded by a forwarder,
  *              one without an entry point; not the default, not shared by two images or two processes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Child processes (loadconfig_cookie_exe.exe) write what they see to a file; this test reads the files.
  * 20 processes load loadconfig_cookie2.dll 100 times each: the 2000 cookies are all different. The old recipe made

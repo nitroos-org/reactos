@@ -6,7 +6,7 @@
  *              one suite each (openssl s_server -www -cipher ...), named by SCHANNEL_ATTR_HOST and SCHANNEL_ATTR_PORTS
  *              (one port per case, see Cases); without them the test is skipped. Windows Server 2022 rows are in the
  *              evidence of kbatch8.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define SECURITY_WIN32

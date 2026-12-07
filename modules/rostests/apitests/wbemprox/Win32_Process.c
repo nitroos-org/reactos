@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Win32_Process as a standard user: times and creation date of processes the user cannot open
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * On Windows the WMI provider runs with its own privileges, so a standard user still gets CreationDate,
  * KernelModeTime and the memory counters of SYSTEM processes. Clients such as btop4win depend on it: for a

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test the limits of select(): 65535 sockets in one set, counts and pointers that are not real
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * Measured on Windows Server 2022 (sets of one socket repeated, the count the caller gives):
  * 65535 in a set works, 65536 or more in ANY set (also 0xFFFFFFFF, also three sets of 65536) is WSAENOBUFS

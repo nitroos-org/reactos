@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for NtFlushBuffersFileEx and ZwFlushBuffersFileEx (Windows 8 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * Every expected value was measured on Windows 10 22H2 (19045), x64 and x86 under WOW64, on an NTFS volume:
  * - the flags are not checked, any value is accepted on a file;

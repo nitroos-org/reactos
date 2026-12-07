@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     DeleteFile on a file that a process has mapped: refused for as long as a view exists, whether the view
  *              is of a data or of an image section, whatever the share mode, and also when only the view is left
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expectations were measured with the same code on Windows Server 2022 (10.0.20348, NTFS): ERROR_ACCESS_DENIED
  * (5) for every data view, read-only or writable, opened with any share mode and with the file or the mapping handle

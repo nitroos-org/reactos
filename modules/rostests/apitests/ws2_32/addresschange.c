@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     SIO_ADDRESS_LIST_CHANGE (blocking, non-blocking with FD_ADDRESS_LIST_CHANGE, overlapped)
  *              and SIO_ADDRESS_LIST_QUERY
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

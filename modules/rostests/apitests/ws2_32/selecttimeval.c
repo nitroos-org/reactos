@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for select() and WSAPoll time-out values (negative, overflowing, tv_usec >= 1000000)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows computes the select() time-out as the signed 64-bit sum tv_sec * 1000000 + tv_usec
  * microseconds and never rejects it: a sum <= 0 does not wait (curl's "no time-out" value

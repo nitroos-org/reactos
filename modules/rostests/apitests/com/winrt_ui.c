@@ -2,7 +2,7 @@
  * PROJECT:         ReactOS API Tests
  * LICENSE:         LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:         Tests for the Windows.UI.ViewManagement.UISettings WinRT class
- * COPYRIGHT:       Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:       Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Qt 6.8 creates a UISettings with C++/WinRT and asks it for colours; without the class it dies with an
  * unhandled hresult_class_not_registered.

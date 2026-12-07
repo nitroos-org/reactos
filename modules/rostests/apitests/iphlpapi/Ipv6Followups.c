@@ -13,7 +13,7 @@
  *                (Windows: a default route of a metric 25 interface is 25 in GetIpForwardTable, 0 in the row; the
  *                routes the stack makes carry a metric below the interface's, which is 0 in the row), and a route made
  *                with a metric reads back with it
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "Ipv6Common.h"
