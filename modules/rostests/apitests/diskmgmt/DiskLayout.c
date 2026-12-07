@@ -421,6 +421,59 @@ Test_GptDriver(VOID)
     HeapFree(GetProcessHeap(), 0, Layout);
 }
 
+/* A table whose entries are not in the order of their offsets (Setup writes the existing entries first, the new ones after):
+   a change keeps the place of every entry that is in the table, so the partition numbers stay; a new entry follows them. */
+static VOID
+Test_GptKeepsSlots(VOID)
+{
+    PDL_LAYOUT Layout = NewLayout(DM_STYLE_GPT, 4096);
+    PDL_LAYOUT Copy = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
+    PDRIVE_LAYOUT_INFORMATION_EX Driver, Again;
+    PARTITION_INFORMATION_EX Tmp;
+    ULONG Size;
+    ULONGLONG Late, Early;
+
+    ok_int(DlCreateReserved(Layout, &TestId), DL_OK);
+    ok_int(Make(Layout, DL_NEW_PRIMARY, 33, 100), DL_OK);
+    ok_int(Make(Layout, DL_NEW_PRIMARY, 200, 100), DL_OK);
+    Driver = DlToDriver(Layout, &Size);
+    ok(Driver != NULL, "DlToDriver failed\n");
+    if (Driver)
+    {
+        /* the entry at the highest offset becomes the first entry of the table */
+        Tmp = Driver->PartitionEntry[0];
+        Driver->PartitionEntry[0] = Driver->PartitionEntry[2];
+        Driver->PartitionEntry[2] = Tmp;
+        Late = (ULONGLONG)Driver->PartitionEntry[0].StartingOffset.QuadPart;
+        Early = (ULONGLONG)Driver->PartitionEntry[1].StartingOffset.QuadPart;
+        ok(Late > Early, "the table is in the order of the offsets\n");
+        ok(DlFromDriver(Driver, 4096 * MiB, 512, Copy), "DlFromDriver failed\n");
+        ok_int(Copy->Count, 3);
+
+        /* a change, and a new entry between the others */
+        ok_int(Make(Copy, DL_NEW_PRIMARY, 400, 100), DL_OK);
+        Again = DlToDriver(Copy, &Size);
+        ok(Again != NULL, "DlToDriver failed with the changed table\n");
+        if (Again)
+        {
+            ok_int(Again->PartitionCount, 5);   /* four partitions and the spare entry */
+            ok(Again->PartitionEntry[0].StartingOffset.QuadPart == (LONGLONG)Late, "first entry moved from %I64u to %I64d\n",
+               Late, Again->PartitionEntry[0].StartingOffset.QuadPart);
+            ok(Again->PartitionEntry[1].StartingOffset.QuadPart == (LONGLONG)Early, "second entry moved from %I64u to %I64d\n",
+               Early, Again->PartitionEntry[1].StartingOffset.QuadPart);
+            ok(Again->PartitionEntry[2].StartingOffset.QuadPart == Driver->PartitionEntry[2].StartingOffset.QuadPart,
+               "third entry moved\n");
+            ok(Again->PartitionEntry[3].StartingOffset.QuadPart == (LONGLONG)(400 * MiB), "new entry not last: %I64d\n",
+               Again->PartitionEntry[3].StartingOffset.QuadPart);
+            ok_int(Again->PartitionEntry[4].Gpt.PartitionType.Data1, 0);
+            HeapFree(GetProcessHeap(), 0, Again);
+        }
+        HeapFree(GetProcessHeap(), 0, Driver);
+    }
+    HeapFree(GetProcessHeap(), 0, Copy);
+    HeapFree(GetProcessHeap(), 0, Layout);
+}
+
 static VOID
 Test_Types(VOID)
 {
@@ -619,6 +672,7 @@ START_TEST(DiskLayout)
     Test_Gpt();
     Test_Driver();
     Test_GptDriver();
+    Test_GptKeepsSlots();
     Test_Types();
     Test_Legacy();
     Test_Limits();

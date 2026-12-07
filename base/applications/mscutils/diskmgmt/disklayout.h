@@ -39,6 +39,8 @@ typedef struct _DL_ENTRY
     ULONGLONG Length;       /* bytes */
     ULONG Number;           /* partition number the driver gave; 0 when the partition is new */
     ULONG Slot;             /* MBR primary table slot, 0..3 */
+    BOOL InTable;           /* GPT: the entry was read from the table (TableSlot is its place in it) */
+    ULONG TableSlot;        /* GPT: index of the entry in the layout the driver gave */
     UCHAR MbrType;
     BOOL Active;
     BOOL Logical;           /* MBR: a logical drive in the extended partition */
