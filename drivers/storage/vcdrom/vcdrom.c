@@ -65,6 +65,10 @@ typedef struct _DEVICE_EXTENSION
     PFILE_OBJECT Owner;
     /* The user who made the drive (NULL: made by the system or not known); only that user or an administrator can remove it */
     PSID OwnerSid;
+    /* The logon session of the owner, and whether the owner was an administrator: the drives of anybody else go
+     * when that session ends (ViSessionEnded) */
+    LUID OwnerLogon;
+    BOOLEAN OwnerAdmin;
     /* Entry in ViDrives (drives only, under ViMutex) */
     LIST_ENTRY DriveLink;
 } DEVICE_EXTENSION, *PDEVICE_EXTENSION;
@@ -74,10 +78,11 @@ typedef struct _DEVICE_EXTENSION
 #define TOC_LAST_TRACK 0xaa
 
 /*
- * Serializes the creation and the removal of drives and the walks over the device list. It is held across
- * file I/O (the image is checked, flushed and closed under it), so it is a kernel mutex and not a fast mutex:
- * a fast mutex raises the IRQL to APC_LEVEL, where the special kernel APC that completes a request that was
- * not finished at once can never run, and the thread would wait for it for ever.
+ * Serializes the creation and the removal of drives and the walks over the device list. No file I/O on an image
+ * is done under it (the image is checked and flushed before it is taken, and closed after it is released:
+ * ViReleaseDrives), but the removal of a drive deletes its letter and asks the file system about its volume, so it
+ * is a kernel mutex and not a fast mutex: a fast mutex raises the IRQL to APC_LEVEL, where the special kernel APC
+ * that completes a request that was not finished at once can never run.
  */
 static KMUTEX ViMutex;
 static ULONG ViDevicesCount;
@@ -94,16 +99,76 @@ static PKTHREAD ViSweepThread;
 static volatile BOOLEAN ViSweepStop;
 #define VCD_SWEEP_BATCH 16
 
+/*
+ * Images taken out of drives while ViMutex was held: they are closed after it is released. The close of an image
+ * is a request to the file system that holds it (cleanup, close), which may take long (a slow or a stalled device):
+ * every attach, removal and enumeration, and the sweep, would wait for it.
+ */
+typedef struct _VI_CLOSE
+{
+    struct _VI_CLOSE *Next;
+    PFILE_OBJECT File;
+    HANDLE Handle;
+} VI_CLOSE, *PVI_CLOSE;
+static PVI_CLOSE ViCloses;
+static KSPIN_LOCK ViClosesLock;
+/* The drives a non-administrator may have at the same time: the letters are global and shared by all users */
+#define VCD_MAX_USER_DRIVES 4
+/* Logon sessions that ended, for the sweep thread (ViSessionEnded) */
+typedef struct _VI_SESSION_END
+{
+    struct _VI_SESSION_END *Next;
+    LUID Logon;
+} VI_SESSION_END, *PVI_SESSION_END;
+static PVI_SESSION_END ViSessionEnds;
+
 static VOID
 ViAcquireDrives(VOID)
 {
     KeWaitForSingleObject(&ViMutex, Executive, KernelMode, FALSE, NULL);
 }
 
+static BOOLEAN
+ViHoldsDrives(VOID)
+{
+    return KeReadStateMutex(&ViMutex) <= 0 && ViMutex.OwnerThread == KeGetCurrentThread();
+}
+
+static VOID
+ViCloseImage(PFILE_OBJECT File, HANDLE Handle)
+{
+    if (File != NULL)
+    {
+        ObDereferenceObject(File);
+    }
+    if (Handle != NULL)
+    {
+        ZwClose(Handle);
+    }
+}
+
 static VOID
 ViReleaseDrives(VOID)
 {
+    PVI_CLOSE Close, Next;
+    KIRQL Irql;
+
     KeReleaseMutex(&ViMutex, FALSE);
+    if (ViHoldsDrives())
+    {
+        /* Still held (taken twice by this thread): the outer release closes them */
+        return;
+    }
+    KeAcquireSpinLock(&ViClosesLock, &Irql);
+    Close = ViCloses;
+    ViCloses = NULL;
+    KeReleaseSpinLock(&ViClosesLock, Irql);
+    for (; Close != NULL; Close = Next)
+    {
+        Next = Close->Next;
+        ViCloseImage(Close->File, Close->Handle);
+        ExFreePoolWithTag(Close, VCD_TAG);
+    }
 }
 
 static NTSTATUS
@@ -171,81 +236,172 @@ VcdHandle(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 }
 
 /*
- * The token that acts for the calling thread, or NULL. A thread that impersonates at the identification level
- * (or anonymously) holds a token that only names its user: it cannot act as that user, so it decides nothing
- * here (it is neither the owner of a drive nor an administrator).
+ * The token that acts for the thread that sent the request, referenced (ObDereferenceObject), or NULL. That is the
+ * thread of the IRP, not the thread that runs this routine: a driver above (a file system that forwards an eject of
+ * its volume) may pass the request on from a worker thread of the system, whose token would be the system's. A
+ * thread that impersonates at the identification level (or anonymously) holds a token that only names its user: it
+ * cannot act as that user, so it decides nothing here (it is neither the owner of a drive nor an administrator).
  */
 static PACCESS_TOKEN
-ViCallerToken(PSECURITY_SUBJECT_CONTEXT Subject)
+ViReferenceRequestorToken(PIRP Irp)
 {
-    if (Subject->ClientToken != NULL)
-    {
-        return (Subject->ImpersonationLevel >= SecurityImpersonation) ? Subject->ClientToken : NULL;
-    }
-    return Subject->PrimaryToken;
-}
-
-/* Is the calling thread an administrator (the Administrators group enabled in the token that acts for it)? */
-static BOOLEAN
-ViCallerIsAdmin(VOID)
-{
-    SECURITY_SUBJECT_CONTEXT Subject;
+    PETHREAD Thread = (Irp != NULL && Irp->Tail.Overlay.Thread != NULL) ? Irp->Tail.Overlay.Thread : PsGetCurrentThread();
+    PEPROCESS Process = (Irp != NULL && Irp->Tail.Overlay.Thread != NULL) ? IoGetRequestorProcess(Irp) : NULL;
+    SECURITY_IMPERSONATION_LEVEL Level;
+    BOOLEAN CopyOnOpen, EffectiveOnly;
     PACCESS_TOKEN Token;
-    BOOLEAN Admin;
 
-    SeCaptureSubjectContext(&Subject);
-    SeLockSubjectContext(&Subject);
-    Token = ViCallerToken(&Subject);
-    Admin = (Token != NULL) && SeTokenIsAdmin(Token);
-    SeUnlockSubjectContext(&Subject);
-    SeReleaseSubjectContext(&Subject);
-
-    return Admin;
+    Token = PsReferenceImpersonationToken(Thread, &CopyOnOpen, &EffectiveOnly, &Level);
+    if (Token != NULL)
+    {
+        if (Level >= SecurityImpersonation)
+        {
+            return Token;
+        }
+        PsDereferenceImpersonationToken(Token);
+        return NULL;
+    }
+    return PsReferencePrimaryToken(Process != NULL ? Process : PsGetCurrentProcess());
 }
 
-/* Remembers the user of the calling thread as the owner of the drive (none: only an administrator controls it) */
-static VOID
-ViCaptureOwner(PDEVICE_EXTENSION DeviceExtension)
+/* What the driver needs to know about the sender of a request */
+typedef struct _VI_CALLER
 {
-    SECURITY_SUBJECT_CONTEXT Subject;
+    /* The user (paged pool, VCD_TAG), or NULL when the token acts for nobody */
+    PSID Sid;
+    /* Its logon session */
+    LUID Logon;
+    /* The Administrators group is enabled in the token */
+    BOOLEAN Admin;
+    /* A restricted token, or one below the medium integrity level (an AppContainer token is at low) */
+    BOOLEAN Sandboxed;
+} VI_CALLER, *PVI_CALLER;
+
+/*
+ * Is the token restricted, below the medium integrity level, or an AppContainer token? The integrity level is not
+ * one of the token's groups: it is read with the token information class, through a kernel handle (the routine
+ * for drivers that takes the token object does not know the class).
+ */
+static BOOLEAN
+ViTokenIsSandboxed(PACCESS_TOKEN Token)
+{
+    static SID_IDENTIFIER_AUTHORITY LabelAuthority = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+    union
+    {
+        TOKEN_MANDATORY_LABEL Label;
+        UCHAR Buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    } Integrity;
+    ULONG AppContainer = 0, Length;
+    HANDLE Handle;
+    PISID Sid;
+
+    if (SeTokenIsRestricted(Token))
+    {
+        return TRUE;
+    }
+    /* A token that cannot be read is taken as the less trusted one */
+    if (!NT_SUCCESS(ObOpenObjectByPointer(Token, OBJ_KERNEL_HANDLE, NULL, TOKEN_QUERY, *SeTokenObjectType,
+                                          KernelMode, &Handle)))
+    {
+        return TRUE;
+    }
+    if (!NT_SUCCESS(ZwQueryInformationToken(Handle, TokenIntegrityLevel, &Integrity, sizeof(Integrity), &Length)) ||
+        !NT_SUCCESS(ZwQueryInformationToken(Handle, TokenIsAppContainer, &AppContainer, sizeof(AppContainer),
+                                            &Length)))
+    {
+        ZwClose(Handle);
+        return TRUE;
+    }
+    ZwClose(Handle);
+
+    Sid = Integrity.Label.Label.Sid;
+    if (AppContainer != 0 || Sid == NULL || !RtlValidSid(Sid) || Sid->SubAuthorityCount != 1 ||
+        RtlCompareMemory(&Sid->IdentifierAuthority, &LabelAuthority, sizeof(LabelAuthority)) != sizeof(LabelAuthority) ||
+        Sid->SubAuthority[0] < SECURITY_MANDATORY_MEDIUM_RID)
+    {
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* Fills Caller for the sender of Irp; free with ViReleaseCaller */
+static NTSTATUS
+ViQueryCaller(PIRP Irp, PVI_CALLER Caller)
+{
     PACCESS_TOKEN Token;
     PTOKEN_USER User = NULL;
-    PSID Sid;
     ULONG Length;
+    NTSTATUS Status = STATUS_SUCCESS;
 
-    SeCaptureSubjectContext(&Subject);
-    SeLockSubjectContext(&Subject);
-    Token = ViCallerToken(&Subject);
-    if (Token != NULL && NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID *)&User)))
+    RtlZeroMemory(Caller, sizeof(*Caller));
+    Token = ViReferenceRequestorToken(Irp);
+    if (Token == NULL)
+    {
+        Caller->Sandboxed = TRUE;
+        return STATUS_SUCCESS;
+    }
+    Caller->Admin = SeTokenIsAdmin(Token);
+    Caller->Sandboxed = ViTokenIsSandboxed(Token);
+    Status = SeQueryAuthenticationIdToken(Token, &Caller->Logon);
+    if (NT_SUCCESS(Status))
+    {
+        Status = SeQueryInformationToken(Token, TokenUser, (PVOID *)&User);
+    }
+    if (NT_SUCCESS(Status))
     {
         Length = RtlLengthSid(User->User.Sid);
-        Sid = ExAllocatePoolWithTag(PagedPool, Length, VCD_TAG);
-        if (Sid != NULL)
+        Caller->Sid = ExAllocatePoolWithTag(PagedPool, Length, VCD_TAG);
+        if (Caller->Sid != NULL)
         {
-            RtlCopySid(Length, Sid, User->User.Sid);
-            DeviceExtension->OwnerSid = Sid;
+            RtlCopySid(Length, Caller->Sid, User->User.Sid);
+        }
+        else
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
         }
         ExFreePool(User);
     }
-    SeUnlockSubjectContext(&Subject);
-    SeReleaseSubjectContext(&Subject);
+    ObDereferenceObject(Token);
+    return Status;
+}
+
+static VOID
+ViReleaseCaller(PVI_CALLER Caller)
+{
+    if (Caller->Sid != NULL)
+    {
+        ExFreePoolWithTag(Caller->Sid, VCD_TAG);
+        Caller->Sid = NULL;
+    }
+}
+
+/* Is the sender of Irp an administrator (the Administrators group enabled in the token that acts for it)? */
+static BOOLEAN
+ViCallerIsAdmin(PIRP Irp)
+{
+    PACCESS_TOKEN Token = ViReferenceRequestorToken(Irp);
+    BOOLEAN Admin;
+
+    Admin = (Token != NULL) && SeTokenIsAdmin(Token);
+    if (Token != NULL)
+    {
+        ObDereferenceObject(Token);
+    }
+    return Admin;
 }
 
 /*
- * May the calling thread remove or change this drive? The user who made it, and an administrator, may.
+ * May the sender of Irp remove or change this drive? The user who made it, and an administrator, may.
  * Anybody else may read the disc, but not take it away from the user who mounted it.
  */
 static BOOLEAN
-ViMayControl(PDEVICE_EXTENSION DeviceExtension)
+ViMayControl(PDEVICE_EXTENSION DeviceExtension, PIRP Irp)
 {
-    SECURITY_SUBJECT_CONTEXT Subject;
     PACCESS_TOKEN Token;
     PTOKEN_USER User = NULL;
     BOOLEAN Allowed = FALSE;
 
-    SeCaptureSubjectContext(&Subject);
-    SeLockSubjectContext(&Subject);
-    Token = ViCallerToken(&Subject);
+    Token = ViReferenceRequestorToken(Irp);
     if (Token != NULL && NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID *)&User)))
     {
         /* The lock keeps the owner from being freed under the comparison (the removal of the drive) */
@@ -258,48 +414,35 @@ ViMayControl(PDEVICE_EXTENSION DeviceExtension)
     {
         Allowed = SeTokenIsAdmin(Token);
     }
-    SeUnlockSubjectContext(&Subject);
-    SeReleaseSubjectContext(&Subject);
-
+    if (Token != NULL)
+    {
+        ObDereferenceObject(Token);
+    }
     return Allowed;
 }
 
 /*
- * The descriptor of a drive that a user attached without giving one: the disc is for that user, the administrators
- * and the system. Nobody else may open the drive, nor anything on it (the drive is FILE_DEVICE_SECURE_OPEN, and the
- * I/O manager checks traverse access on a CD-ROM device for every open of a file on its volume). A caller that acts
- * for nobody (an identification-level token) gets no entry of its own. Free with ExFreePoolWithTag(VCD_TAG).
+ * The descriptor of a drive that a user attached without giving one: the disc is for that user (UserSid), the
+ * administrators and the system. Nobody else may open the drive, nor anything on it (the drive is
+ * FILE_DEVICE_SECURE_OPEN, and the I/O manager checks traverse access on a CD-ROM device for every open of a file on
+ * its volume). Free with ExFreePoolWithTag(VCD_TAG).
  */
 static NTSTATUS
-ViDefaultDescriptor(PSECURITY_DESCRIPTOR *Descriptor)
+ViDefaultDescriptor(PSID UserSid, PSECURITY_DESCRIPTOR *Descriptor)
 {
-    SECURITY_SUBJECT_CONTEXT Subject;
-    PACCESS_TOKEN Token;
-    PTOKEN_USER User = NULL;
     PSECURITY_DESCRIPTOR Sd;
     PACL Dacl;
     ULONG DaclLength;
     NTSTATUS Status;
 
     *Descriptor = NULL;
-    SeCaptureSubjectContext(&Subject);
-    SeLockSubjectContext(&Subject);
-    Token = ViCallerToken(&Subject);
-    if (Token != NULL && !NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID *)&User)))
-    {
-        User = NULL;
-    }
-    SeUnlockSubjectContext(&Subject);
-    SeReleaseSubjectContext(&Subject);
-
     DaclLength = sizeof(ACL) + 3 * FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) +
                  RtlLengthSid(SeExports->SeLocalSystemSid) + RtlLengthSid(SeExports->SeAliasAdminsSid) +
-                 (User != NULL ? RtlLengthSid(User->User.Sid) : 0);
+                 (UserSid != NULL ? RtlLengthSid(UserSid) : 0);
     Sd = ExAllocatePoolWithTag(PagedPool, sizeof(SECURITY_DESCRIPTOR) + DaclLength, VCD_TAG);
     if (Sd == NULL)
     {
-        Status = STATUS_INSUFFICIENT_RESOURCES;
-        goto Done;
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
     Dacl = (PACL)((PUCHAR)Sd + sizeof(SECURITY_DESCRIPTOR));
     Status = RtlCreateSecurityDescriptor(Sd, SECURITY_DESCRIPTOR_REVISION);
@@ -309,23 +452,17 @@ ViDefaultDescriptor(PSECURITY_DESCRIPTOR *Descriptor)
         Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeLocalSystemSid);
     if (NT_SUCCESS(Status))
         Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeAliasAdminsSid);
-    if (NT_SUCCESS(Status) && User != NULL)
-        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, User->User.Sid);
+    if (NT_SUCCESS(Status) && UserSid != NULL)
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, UserSid);
     if (NT_SUCCESS(Status))
         Status = RtlSetDaclSecurityDescriptor(Sd, TRUE, Dacl, FALSE);
     if (!NT_SUCCESS(Status))
     {
         ExFreePoolWithTag(Sd, VCD_TAG);
-        goto Done;
+        return Status;
     }
     *Descriptor = Sd;
-
-Done:
-    if (User != NULL)
-    {
-        ExFreePool(User);
-    }
-    return Status;
+    return STATUS_SUCCESS;
 }
 
 /*
@@ -366,6 +503,12 @@ ViCaptureCallerDescriptor(PIRP Irp, PSECURITY_DESCRIPTOR *Descriptor)
         ExFreePoolWithTag(Captured, VCD_TAG);
         return NT_SUCCESS(Status) ? STATUS_SUCCESS : Status;
     }
+    /* A NULL DACL would open the drive, and what is on it, to everybody */
+    if (Dacl == NULL)
+    {
+        ExFreePoolWithTag(Captured, VCD_TAG);
+        return STATUS_INVALID_SECURITY_DESCR;
+    }
     *Descriptor = Captured;
     return STATUS_SUCCESS;
 }
@@ -386,14 +529,28 @@ ViReleaseImage(PDEVICE_EXTENSION DeviceExtension)
     ++DeviceExtension->ChangeCount;
     ExReleaseFastMutex(&DeviceExtension->Lock);
 
-    if (File != NULL)
+    if (File == NULL && Handle == NULL)
     {
-        ObDereferenceObject(File);
+        return;
     }
-    if (Handle != NULL)
+    if (ViHoldsDrives())
     {
-        ZwClose(Handle);
+        PVI_CLOSE Close = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Close), VCD_TAG);
+        KIRQL Irql;
+
+        /* Without memory for the note, the close is done here, under the lock, as it always was */
+        if (Close != NULL)
+        {
+            Close->File = File;
+            Close->Handle = Handle;
+            KeAcquireSpinLock(&ViClosesLock, &Irql);
+            Close->Next = ViCloses;
+            ViCloses = Close;
+            KeReleaseSpinLock(&ViClosesLock, Irql);
+            return;
+        }
     }
+    ViCloseImage(File, Handle);
 }
 
 /*
@@ -614,7 +771,9 @@ ViSweepDrives(PVOID Context)
     PDEVICE_OBJECT Batch[VCD_SWEEP_BATCH];
     PDEVICE_EXTENSION DeviceExtension;
     LARGE_INTEGER Interval;
-    PLIST_ENTRY Entry;
+    PLIST_ENTRY Entry, NextEntry;
+    PVI_SESSION_END Ended, NextEnded;
+    KIRQL Irql;
     BOOLEAN Pending = FALSE;
     ULONG Count, i;
 
@@ -626,6 +785,30 @@ ViSweepDrives(PVOID Context)
         if (ViSweepStop)
         {
             break;
+        }
+
+        /* The drives of non-administrators whose logon session ended go (at once, or by the pass below) */
+        KeAcquireSpinLock(&ViClosesLock, &Irql);
+        Ended = ViSessionEnds;
+        ViSessionEnds = NULL;
+        KeReleaseSpinLock(&ViClosesLock, Irql);
+        for (; Ended != NULL; Ended = NextEnded)
+        {
+            NextEnded = Ended->Next;
+            ViAcquireDrives();
+            for (Entry = ViDrives.Flink; Entry != &ViDrives; Entry = NextEntry)
+            {
+                NextEntry = Entry->Flink;
+                DeviceExtension = CONTAINING_RECORD(Entry, DEVICE_EXTENSION, DriveLink);
+                if (DeviceExtension->OwnerSid != NULL && !DeviceExtension->OwnerAdmin &&
+                    !DeviceExtension->RemovePending && RtlEqualLuid(&DeviceExtension->OwnerLogon, &Ended->Logon))
+                {
+                    DeviceExtension->Owner = NULL;
+                    ViRemoveDrive(DeviceExtension->DeviceObject);
+                }
+            }
+            ViReleaseDrives();
+            ExFreePoolWithTag(Ended, VCD_TAG);
         }
 
         Count = 0;
@@ -679,11 +862,49 @@ ViSweepDrives(PVOID Context)
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
+/*
+ * A logon session ended (its last token went: the user logged off, or a process that ran with a logon of its own
+ * ended). The drives that a non-administrator attached in it go: a drive letter is global, and nobody else would
+ * remove them. Called by the security reference monitor from a worker thread with its database lock held, where
+ * nothing may be done that touches a token: the sweep thread does the removal.
+ */
+static NTSTATUS
+NTAPI
+ViSessionEnded(PLUID LogonId)
+{
+    PVI_SESSION_END Ended;
+    KIRQL Irql;
+
+    Ended = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Ended), VCD_TAG);
+    if (Ended == NULL)
+    {
+        /* The drives then stay until their owner or an administrator removes them */
+        DPRINT1("No memory to note the end of logon session %lx:%lx\n", LogonId->HighPart, LogonId->LowPart);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Ended->Logon = *LogonId;
+    KeAcquireSpinLock(&ViClosesLock, &Irql);
+    Ended->Next = ViSessionEnds;
+    ViSessionEnds = Ended;
+    KeReleaseSpinLock(&ViClosesLock, Irql);
+    KeSetEvent(&ViSweepEvent, IO_NO_INCREMENT, FALSE);
+    return STATUS_SUCCESS;
+}
+
 VOID
 NTAPI
 VcdUnload(PDRIVER_OBJECT DriverObject)
 {
     PDEVICE_EXTENSION DeviceExtension;
+    PVI_SESSION_END Ended;
+
+    SeUnregisterLogonSessionTerminatedRoutine(ViSessionEnded);
+    while (ViSessionEnds != NULL)
+    {
+        Ended = ViSessionEnds;
+        ViSessionEnds = Ended->Next;
+        ExFreePoolWithTag(Ended, VCD_TAG);
+    }
 
     if (ViSweepThread != NULL)
     {
@@ -718,7 +939,7 @@ VcdUnload(PDRIVER_OBJECT DriverObject)
  */
 static NTSTATUS
 ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, PSECURITY_DESCRIPTOR Descriptor,
-                    WCHAR *EffectiveLetter, PDEVICE_OBJECT *DeviceObject)
+                    PVI_CALLER Owner, WCHAR *EffectiveLetter, PDEVICE_OBJECT *DeviceObject)
 {
     SECURITY_INFORMATION DaclOnly = DACL_SECURITY_INFORMATION;
     NTSTATUS Status;
@@ -791,6 +1012,22 @@ ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, PSECURITY_DESC
         IoDeleteDevice(LocalDeviceObject);
         return Status;
     }
+    /* The owner is known before anybody can reach the drive by its letter */
+    if (Owner != NULL && Owner->Sid != NULL)
+    {
+        ULONG Length = RtlLengthSid(Owner->Sid);
+
+        DeviceExtension->OwnerSid = ExAllocatePoolWithTag(PagedPool, Length, VCD_TAG);
+        if (DeviceExtension->OwnerSid == NULL)
+        {
+            ViFreeUnicodeString(&DeviceExtension->GlobalName);
+            IoDeleteDevice(LocalDeviceObject);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        RtlCopySid(Length, DeviceExtension->OwnerSid, Owner->Sid);
+        DeviceExtension->OwnerLogon = Owner->Logon;
+        DeviceExtension->OwnerAdmin = Owner->Admin;
+    }
 
     Status = STATUS_INSUFFICIENT_RESOURCES;
     for (CurLetter = First; CurLetter <= Last; CurLetter++)
@@ -844,47 +1081,55 @@ ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, PSECURITY_DESC
         }
     }
 
-    /* No letter */
+    /* No letter: the one asked for is taken, or none is left */
     ViFreeUnicodeString(&DeviceExtension->GlobalName);
+    if (DeviceExtension->OwnerSid != NULL)
+    {
+        ExFreePoolWithTag(DeviceExtension->OwnerSid, VCD_TAG);
+        DeviceExtension->OwnerSid = NULL;
+    }
     IoDeleteDevice(LocalDeviceObject);
-    return STATUS_INSUFFICIENT_RESOURCES;
+    return (Requested != 0) ? STATUS_OBJECT_NAME_COLLISION : STATUS_INSUFFICIENT_RESOURCES;
 }
 
 /*
- * Puts the image behind File into the drive. KernelHandle (a handle in the system handle table)
- * and the reference on File are consumed on success only.
+ * Checks the image behind File (KernelHandle is a handle of it in the system handle table) and returns its size.
+ * This is file I/O on a file the caller chose (a query, and a flush of what is cached): never under ViMutex.
  */
 static NTSTATUS
-ViInstallImage(PDEVICE_OBJECT DeviceObject, PFILE_OBJECT File, HANDLE KernelHandle,
-               PCWSTR Path, USHORT PathLength, ULONG Flags)
+ViCheckImage(PDRIVER_OBJECT DriverObject, PFILE_OBJECT File, HANDLE KernelHandle, PLARGE_INTEGER Size)
 {
     NTSTATUS Status;
     IO_STATUS_BLOCK IoStatus;
     FILE_STANDARD_INFORMATION FileStdInfo;
-    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
     PDEVICE_OBJECT FsDevice;
-    UNICODE_STRING Name;
-
-    if (DeviceExtension->IsControl)
-    {
-        return STATUS_INVALID_DEVICE_REQUEST;
-    }
 
     /*
      * A regular file on a local file system (also on a disc: an image can be read from a CD or DVD),
-     * never a device, a share or a drive of this driver (checked below)
+     * never a device, a share, a whole volume or a drive of this driver (checked below)
      */
     FsDevice = IoGetRelatedDeviceObject(File);
     if (FsDevice == NULL ||
         (FsDevice->DeviceType != FILE_DEVICE_DISK_FILE_SYSTEM &&
-         FsDevice->DeviceType != FILE_DEVICE_CD_ROM_FILE_SYSTEM))
+         FsDevice->DeviceType != FILE_DEVICE_CD_ROM_FILE_SYSTEM) ||
+        (File->FileName.Length == 0 && File->RelatedFileObject == NULL))
     {
         return STATUS_INVALID_PARAMETER;
     }
     if (File->Vpb != NULL && File->Vpb->RealDevice != NULL &&
-        File->Vpb->RealDevice->DriverObject == DeviceObject->DriverObject)
+        File->Vpb->RealDevice->DriverObject == DriverObject)
     {
         return STATUS_NOT_SUPPORTED;
+    }
+
+    /*
+     * Nothing may change the image while a file system has it mounted: the file system reads the same sectors more
+     * than once and keeps what it read. The file object the drive keeps must not let others write (its share
+     * mode then keeps every later open for write out, with a sharing violation), and must not write itself.
+     */
+    if (File->SharedWrite || File->WriteAccess)
+    {
+        return STATUS_SHARING_VIOLATION;
     }
 
     Status = ZwQueryInformationFile(KernelHandle, &IoStatus, &FileStdInfo,
@@ -901,9 +1146,8 @@ ViInstallImage(PDEVICE_OBJECT DeviceObject, PFILE_OBJECT File, HANDLE KernelHand
     }
 
     /*
-     * The reads below are paging reads that go around the file's cache: what a writer just
-     * wrote (a download that finished a moment ago) has to be on the disk before the first one.
-     * The share mode of the open keeps writers out from now on.
+     * The reads of the drive are paging reads that go around the file's cache: what a writer
+     * wrote before the open (a download that finished a moment ago) has to be on the disk first.
      */
     if (File->SectionObjectPointer != NULL && File->SectionObjectPointer->SharedCacheMap != NULL)
     {
@@ -914,20 +1158,42 @@ ViInstallImage(PDEVICE_OBJECT DeviceObject, PFILE_OBJECT File, HANDLE KernelHand
         }
     }
 
+    /* Whole sectors only */
+    Size->QuadPart = FileStdInfo.EndOfFile.QuadPart & ~((LONGLONG)VCD_SECTOR_SIZE - 1);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * Puts the image behind File, checked by ViCheckImage, into the drive. KernelHandle (a handle in the system handle
+ * table) and the reference on File are consumed on success only. No I/O: also under ViMutex.
+ */
+static NTSTATUS
+ViInstallImage(PDEVICE_OBJECT DeviceObject, PFILE_OBJECT File, HANDLE KernelHandle, LARGE_INTEGER Size,
+               PCWSTR Path, USHORT PathLength, ULONG Flags)
+{
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    UNICODE_STRING Name;
+
+    if (DeviceExtension->IsControl)
+    {
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+
     if (PathLength > VCD_MAX_PATH_BYTES || (PathLength & 1))
     {
         PathLength = 0;
     }
 
     ExAcquireFastMutex(&DeviceExtension->Lock);
-    if (DeviceExtension->Dying || DeviceExtension->VolumeObject != NULL)
+    /* A drive on its way out (the sweep removes it) takes no new media either */
+    if (DeviceExtension->Dying || DeviceExtension->RemovePending || DeviceExtension->VolumeObject != NULL)
     {
         ExReleaseFastMutex(&DeviceExtension->Lock);
-        return DeviceExtension->Dying ? STATUS_DEVICE_DOES_NOT_EXIST : STATUS_DEVICE_NOT_READY;
+        return (DeviceExtension->Dying || DeviceExtension->RemovePending) ? STATUS_DEVICE_DOES_NOT_EXIST :
+                                                                           STATUS_DEVICE_NOT_READY;
     }
 
-    /* Whole sectors only */
-    DeviceExtension->VolumeSize.QuadPart = FileStdInfo.EndOfFile.QuadPart & ~((LONGLONG)VCD_SECTOR_SIZE - 1);
+    DeviceExtension->VolumeSize = Size;
     DeviceExtension->VolumeObject = File;
     DeviceExtension->ImageHandle = KernelHandle;
     DeviceExtension->Flags = Flags & (MOUNT_FLAG_SUPP_UDF | MOUNT_FLAG_SUPP_JOLIET);
@@ -947,15 +1213,20 @@ ViInstallImage(PDEVICE_OBJECT DeviceObject, PFILE_OBJECT File, HANDLE KernelHand
     return STATUS_SUCCESS;
 }
 
-/* Mounts the image of a handle that the caller gave us (access check against the caller's mode) */
+/*
+ * Takes the image of a handle that the caller gave us (access check against the caller's mode): a reference on its
+ * file object and a kernel handle of it, checked by ViCheckImage. Release both with ViCloseImage. Not under ViMutex.
+ */
 static NTSTATUS
-ViMountHandle(PDEVICE_OBJECT DeviceObject, ULONG64 UserHandle, KPROCESSOR_MODE Mode,
-              PCWSTR Path, USHORT PathLength, ULONG Flags)
+ViOpenUserImage(PDRIVER_OBJECT DriverObject, ULONG64 UserHandle, KPROCESSOR_MODE Mode,
+                PFILE_OBJECT *ImageFile, PHANDLE ImageHandle, PLARGE_INTEGER Size)
 {
     NTSTATUS Status;
     PFILE_OBJECT File, CopiedFile;
     HANDLE KernelHandle, SystemProcess;
 
+    *ImageFile = NULL;
+    *ImageHandle = NULL;
     Status = ObReferenceObjectByHandle((HANDLE)(ULONG_PTR)UserHandle, FILE_READ_DATA,
                                        *IoFileObjectType, Mode, (PVOID *)&File, NULL);
     if (!NT_SUCCESS(Status))
@@ -998,6 +1269,10 @@ ViMountHandle(PDEVICE_OBJECT DeviceObject, ULONG64 UserHandle, KPROCESSOR_MODE M
         }
         ObDereferenceObject(CopiedFile);
     }
+    if (NT_SUCCESS(Status))
+    {
+        Status = ViCheckImage(DriverObject, File, KernelHandle, Size);
+    }
     if (!NT_SUCCESS(Status))
     {
         ZwClose(KernelHandle);
@@ -1005,11 +1280,30 @@ ViMountHandle(PDEVICE_OBJECT DeviceObject, ULONG64 UserHandle, KPROCESSOR_MODE M
         return Status;
     }
 
-    Status = ViInstallImage(DeviceObject, File, KernelHandle, Path, PathLength, Flags);
+    *ImageFile = File;
+    *ImageHandle = KernelHandle;
+    return STATUS_SUCCESS;
+}
+
+/* Mounts the image of a handle that the caller gave us into an existing drive (IOCTL_VCDROM_MOUNT_IMAGE) */
+static NTSTATUS
+ViMountHandle(PDEVICE_OBJECT DeviceObject, ULONG64 UserHandle, KPROCESSOR_MODE Mode,
+              PCWSTR Path, USHORT PathLength, ULONG Flags)
+{
+    NTSTATUS Status;
+    PFILE_OBJECT File;
+    HANDLE KernelHandle;
+    LARGE_INTEGER Size;
+
+    Status = ViOpenUserImage(DeviceObject->DriverObject, UserHandle, Mode, &File, &KernelHandle, &Size);
     if (!NT_SUCCESS(Status))
     {
-        ZwClose(KernelHandle);
-        ObDereferenceObject(File);
+        return Status;
+    }
+    Status = ViInstallImage(DeviceObject, File, KernelHandle, Size, Path, PathLength, Flags);
+    if (!NT_SUCCESS(Status))
+    {
+        ViCloseImage(File, KernelHandle);
     }
     return Status;
 }
@@ -1028,6 +1322,7 @@ ViMountPath(PDEVICE_OBJECT DeviceObject, PUNICODE_STRING Image, ULONG Flags, BOO
     PFILE_OBJECT File;
     IO_STATUS_BLOCK IoStatus;
     OBJECT_ATTRIBUTES ObjectAttributes;
+    LARGE_INTEGER Size;
 
     InitializeObjectAttributes(&ObjectAttributes, Image,
                                OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE | (CallerAccess ? OBJ_FORCE_ACCESS_CHECK : 0),
@@ -1048,11 +1343,14 @@ ViMountPath(PDEVICE_OBJECT DeviceObject, PUNICODE_STRING Image, ULONG Flags, BOO
         return Status;
     }
 
-    Status = ViInstallImage(DeviceObject, File, ImgHandle, Image->Buffer, Image->Length, Flags);
+    Status = ViCheckImage(DeviceObject->DriverObject, File, ImgHandle, &Size);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ViInstallImage(DeviceObject, File, ImgHandle, Size, Image->Buffer, Image->Length, Flags);
+    }
     if (!NT_SUCCESS(Status))
     {
-        ZwClose(ImgHandle);
-        ObDereferenceObject(File);
+        ViCloseImage(File, ImgHandle);
     }
     return Status;
 }
@@ -1105,7 +1403,7 @@ ViLoadImagesFromRegistry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPa
 
         ViAcquireDrives();
         /* Images an administrator configured for every boot: the I/O manager's default, readable by all, as before */
-        Status = ViCreateDriveLetter(DriverObject, Letter[0], NULL, &Effective, &DeviceObject);
+        Status = ViCreateDriveLetter(DriverObject, Letter[0], NULL, NULL, &Effective, &DeviceObject);
         ViReleaseDrives();
         if (NT_SUCCESS(Status))
         {
@@ -1330,6 +1628,7 @@ ViCreateDevice(PDEVICE_OBJECT ControlObject, PIRP Irp)
     PIO_STACK_LOCATION Stack;
     PDEVICE_OBJECT DeviceObject;
     WCHAR Letter = 0;
+    VI_CALLER Caller;
 
     Stack = IoGetCurrentIrpStackLocation(Irp);
     if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(WCHAR))
@@ -1341,20 +1640,22 @@ ViCreateDevice(PDEVICE_OBJECT ControlObject, PIRP Irp)
      * An empty drive holds a drive letter of the global namespace for nothing; mounting an image needs no empty
      * drive (IOCTL_VCDROM_ATTACH_IMAGE makes its own). Creating one is for administrators.
      */
-    if (Irp->RequestorMode != KernelMode && !ViCallerIsAdmin())
+    if (Irp->RequestorMode != KernelMode && !ViCallerIsAdmin(Irp))
     {
         return ViSetIoStatus(STATUS_ACCESS_DENIED, 0, Irp);
     }
 
+    Status = ViQueryCaller(Irp, &Caller);
+    if (!NT_SUCCESS(Status))
+    {
+        ViReleaseCaller(&Caller);
+        return ViSetIoStatus(Status, 0, Irp);
+    }
     ViAcquireDrives();
     /* An administrator's empty drive for the legacy tools: the I/O manager's default, readable by all, as before */
-    Status = ViCreateDriveLetter(ControlObject->DriverObject, 0, NULL, &Letter, &DeviceObject);
-    if (NT_SUCCESS(Status))
-    {
-        /* Under the lock: once it is released, the drive can be removed and freed */
-        ViCaptureOwner(DeviceObject->DeviceExtension);
-    }
+    Status = ViCreateDriveLetter(ControlObject->DriverObject, 0, NULL, &Caller, &Letter, &DeviceObject);
     ViReleaseDrives();
+    ViReleaseCaller(&Caller);
     if (!NT_SUCCESS(Status))
     {
         return ViSetIoStatus(Status, 0, Irp);
@@ -1408,9 +1709,15 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
     PDEVICE_OBJECT DeviceObject = NULL;
     PATTACH_PARAMETERS Params;
     PDEVICE_EXTENSION DeviceExtension;
-    PFILE_OBJECT AlreadyFile;
+    PFILE_OBJECT File = NULL;
+    HANDLE KernelHandle = NULL;
+    LARGE_INTEGER Size;
     PSECURITY_DESCRIPTOR CallerDescriptor = NULL, DefaultDescriptor = NULL;
     WCHAR Letter = 0;
+    VI_CALLER Caller;
+    PLIST_ENTRY Entry;
+    ULONG Count, Leaving, Tries;
+    LARGE_INTEGER Wait;
 
     Stack = IoGetCurrentIrpStackLocation(Irp);
     if (Stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(ATTACH_PARAMETERS))
@@ -1431,57 +1738,121 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
      * user expects to find a disk of its own at later. Choosing the letter is for administrators; anybody else gets
      * the first free one.
      */
-    if (Params->Letter != 0 && Irp->RequestorMode != KernelMode && !ViCallerIsAdmin())
+    Status = ViQueryCaller(Irp, &Caller);
+    if (!NT_SUCCESS(Status))
     {
-        return ViSetIoStatus(STATUS_ACCESS_DENIED, 0, Irp);
+        goto Done;
+    }
+    if (Irp->RequestorMode != KernelMode)
+    {
+        /*
+         * A sandboxed caller (a restricted token, a low integrity level, an AppContainer) does not make global drive
+         * letters, nor a disc that the same user's other programs would then trust; neither does a caller that acts
+         * for nobody. Administrators included: the sandbox is meant to hold for them too.
+         */
+        if (Caller.Sandboxed || Caller.Sid == NULL)
+        {
+            Status = STATUS_ACCESS_DENIED;
+            goto Done;
+        }
+        if (Params->Letter != 0 && !Caller.Admin)
+        {
+            Status = STATUS_ACCESS_DENIED;
+            goto Done;
+        }
+        /* The drives of a non-administrator go when the logon session ends (ViSessionEnded) */
+        if (!Caller.Admin)
+        {
+            Status = SeMarkLogonSessionForTerminationNotification(&Caller.Logon);
+            if (!NT_SUCCESS(Status))
+            {
+                goto Done;
+            }
+        }
     }
 
     /* The caller's descriptor for the drive, or the default one: the disc is not for other users */
     Status = ViCaptureCallerDescriptor(Irp, &CallerDescriptor);
     if (!NT_SUCCESS(Status))
     {
-        return ViSetIoStatus(Status, 0, Irp);
+        goto Done;
     }
     if (CallerDescriptor == NULL)
     {
-        Status = ViDefaultDescriptor(&DefaultDescriptor);
+        Status = ViDefaultDescriptor(Caller.Sid, &DefaultDescriptor);
         if (!NT_SUCCESS(Status))
         {
-            return ViSetIoStatus(Status, 0, Irp);
+            goto Done;
         }
     }
 
-    ViAcquireDrives();
-    /* One image is one drive: the file is in use already */
-    Status = ObReferenceObjectByHandle((HANDLE)(ULONG_PTR)Params->Mount.FileHandle, FILE_READ_DATA,
-                                       *IoFileObjectType, Irp->RequestorMode, (PVOID *)&AlreadyFile, NULL);
-    if (NT_SUCCESS(Status))
+    /* The file is taken and checked (file I/O) before ViMutex */
+    Status = ViOpenUserImage(ControlObject->DriverObject, Params->Mount.FileHandle, Irp->RequestorMode,
+                             &File, &KernelHandle, &Size);
+    if (!NT_SUCCESS(Status))
     {
-        if (ViFindLetter(ControlObject->DriverObject, AlreadyFile) != 0)
+        goto Done;
+    }
+
+    ViAcquireDrives();
+    /*
+     * The letters are global and few: a user who is not an administrator has at most VCD_MAX_USER_DRIVES drives
+     * at a time, also those on their way out, which still hold their letter (and which a user could otherwise keep
+     * there with an open handle of the volume). Those that the sweep is removing get two seconds to go.
+     */
+    for (Tries = 0; NT_SUCCESS(Status) && Irp->RequestorMode != KernelMode && !Caller.Admin; Tries++)
+    {
+        Count = Leaving = 0;
+        for (Entry = ViDrives.Flink; Entry != &ViDrives; Entry = Entry->Flink)
         {
-            Status = STATUS_SHARING_VIOLATION;
+            DeviceExtension = CONTAINING_RECORD(Entry, DEVICE_EXTENSION, DriveLink);
+            if (DeviceExtension->OwnerSid != NULL && RtlEqualSid(DeviceExtension->OwnerSid, Caller.Sid))
+            {
+                Count++;
+                Leaving += DeviceExtension->RemovePending ? 1 : 0;
+            }
         }
-        ObDereferenceObject(AlreadyFile);
+        if (Count < VCD_MAX_USER_DRIVES)
+        {
+            break;
+        }
+        if (Leaving == 0 || Tries == 8)
+        {
+            Status = STATUS_QUOTA_EXCEEDED;
+            break;
+        }
+        ViReleaseDrives();
+        KeSetEvent(&ViSweepEvent, IO_NO_INCREMENT, FALSE);
+        Wait.QuadPart = -2500000LL;
+        KeDelayExecutionThread(KernelMode, FALSE, &Wait);
+        ViAcquireDrives();
+    }
+    /* One image is one drive: the file is in use already */
+    if (NT_SUCCESS(Status) && ViFindLetter(ControlObject->DriverObject, File) != 0)
+    {
+        Status = STATUS_SHARING_VIOLATION;
     }
     if (NT_SUCCESS(Status))
     {
         Status = ViCreateDriveLetter(ControlObject->DriverObject, (WCHAR)RtlUpcaseUnicodeChar(Params->Letter),
                                      CallerDescriptor != NULL ? CallerDescriptor : DefaultDescriptor,
-                                     &Letter, &DeviceObject);
+                                     &Caller, &Letter, &DeviceObject);
     }
     if (NT_SUCCESS(Status))
     {
-        Status = ViMountHandle(DeviceObject, Params->Mount.FileHandle, Irp->RequestorMode,
-                               Params->Mount.Path, Params->Mount.Length, Params->Mount.Flags);
+        Status = ViInstallImage(DeviceObject, File, KernelHandle, Size,
+                                Params->Mount.Path, Params->Mount.Length, Params->Mount.Flags);
         if (!NT_SUCCESS(Status))
         {
             ViDeleteDevice(DeviceObject);
         }
         else
         {
+            /* The drive has the image now */
+            File = NULL;
+            KernelHandle = NULL;
             DeviceExtension = DeviceObject->DeviceExtension;
             DeviceExtension->AutoRemove = TRUE;
-            ViCaptureOwner(DeviceExtension);
             if (Params->AttachFlags & ATTACH_FLAG_DETACH_ON_CLOSE)
             {
                 DeviceExtension->Owner = Stack->FileObject;
@@ -1490,6 +1861,12 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
     }
     ViReleaseDrives();
 
+Done:
+    if (File != NULL || KernelHandle != NULL)
+    {
+        ViCloseImage(File, KernelHandle);
+    }
+    ViReleaseCaller(&Caller);
     /* The drive keeps a copy of its own */
     if (CallerDescriptor != NULL)
     {
@@ -1935,6 +2312,15 @@ ViRemountMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     UNICODE_STRING Image;
     PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
 
+    /*
+     * The open below is checked against the thread that runs here: for a request of a program that a driver
+     * above passed on from another thread (a worker of the system), that would not be the program's access
+     */
+    if (Irp->RequestorMode != KernelMode && Irp->Tail.Overlay.Thread != PsGetCurrentThread())
+    {
+        return ViSetIoStatus(STATUS_ACCESS_DENIED, 0, Irp);
+    }
+
     ExAcquireFastMutex(&DeviceExtension->Lock);
     Status = ViAllocateUnicodeString(DeviceExtension->ImageName.MaximumLength, &Image);
     if (NT_SUCCESS(Status))
@@ -1977,7 +2363,7 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_STORAGE_EJECT_MEDIA:
         case IOCTL_CDROM_EJECT_MEDIA:
         case IOCTL_STORAGE_LOAD_MEDIA:
-            if (!DeviceExtension->IsControl && !ViMayControl(DeviceExtension))
+            if (!DeviceExtension->IsControl && !ViMayControl(DeviceExtension, Irp))
             {
                 Status = ViSetIoStatus(STATUS_ACCESS_DENIED, 0, Irp);
                 goto Complete;
@@ -2222,6 +2608,7 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     KeInitializeMutex(&ViMutex, 0);
     InitializeListHead(&ViDrives);
     KeInitializeEvent(&ViSweepEvent, SynchronizationEvent, FALSE);
+    KeInitializeSpinLock(&ViClosesLock);
 
     DriverObject->DriverUnload = VcdUnload;
     DriverObject->MajorFunction[IRP_MJ_CREATE] = VcdHandle;
@@ -2278,6 +2665,15 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("No sweep thread: %lx\n", Status);
+    }
+    else
+    {
+        /* The drives of non-administrators go with their logon session (the sweep thread removes them) */
+        Status = SeRegisterLogonSessionTerminatedRoutine(ViSessionEnded);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("No logon session notification: %lx\n", Status);
+        }
     }
 
     /* Images that were set up to be mounted at every start */
