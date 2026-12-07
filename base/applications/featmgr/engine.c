@@ -2360,41 +2360,92 @@ static HRESULT BuildSoftwareCommands(const FM_FEATURE *f, LPWSTR inst, LPWSTR un
  * failure itself is only a bare "exit code 1", so refuse early with a clear message instead. */
 #define SW_DISK_FACTOR 6
 
-/* S_OK: enough space (or the size is unknown); ERROR_DISK_FULL: not enough. */
+/* An optional number of an entry: [Source] NeedFreeBytes / NeedCommitBytes of a catalog manifest (components.ini carries the same
+ * keys in the entry's section). Plain decimal bytes; anything else counts as absent. */
+static ULONGLONG ManifestBytes(const FM_FEATURE *f, LPCWSTR key)
+{
+    WCHAR sz[40];
+    PWSTR end;
+    ULONGLONG v;
+
+    GetPrivateProfileStringW(L"Source", key, L"", sz, ARRAYSIZE(sz), f->ManifestPath);
+    if (!sz[0]) return 0;
+    v = _wcstoui64(sz, &end, 10);
+    return *end ? 0 : v;
+}
+
+/* S_OK: enough space and commit (or nothing is known about the entry); ERROR_DISK_FULL: not enough free disk space;
+ * ERROR_COMMITMENT_LIMIT: not enough commit headroom. The free-space rule is the larger of SW_DISK_FACTOR x the package size and the
+ * entry's own NeedFreeBytes (the .NET Framework installer needs about 1.8 GB for a 116 MB package); NeedCommitBytes is compared with
+ * the commit that is still available (commit limit = RAM + page files, minus what is charged now). */
 static HRESULT CheckSoftwareDiskSpace(const FM_FEATURE *f, FILE *log, BOOL failedAlready)
 {
-    WCHAR sz[40], sys[MAX_PATH], root[4];
+    WCHAR sys[MAX_PATH], root[4];
     ULARGE_INTEGER avail, total, freeAll;
-    ULONGLONG pkg, need;
+    ULONGLONG pkg = 0, need = 0, needFree = 0, needCommit = 0;
     PWSTR end;
+    WCHAR sz[40];
+    MEMORYSTATUSEX ms;
 
     if (!_wcsicmp(f->Provider, L"component"))
     {
         FM_COMPONENT c;
-        pkg = FmCompLoad(f->Id, &c) ? c.Size : 0;
-        if (!pkg) return S_OK;
+        if (FmCompLoad(f->Id, &c))
+        {
+            pkg = c.Size;
+            needFree = c.NeedFree;
+            needCommit = c.NeedCommit;
+        }
     }
     else
     {
         GetPrivateProfileStringW(L"Source", L"SizeBytes", L"", sz, ARRAYSIZE(sz), f->ManifestPath);
-        if (!sz[0]) return S_OK;
-        pkg = _wcstoui64(sz, &end, 10);
-        if (!pkg || *end) return S_OK;
+        if (sz[0])
+        {
+            pkg = _wcstoui64(sz, &end, 10);
+            if (*end) pkg = 0;
+        }
+        needFree = ManifestBytes(f, L"NeedFreeBytes");
+        needCommit = ManifestBytes(f, L"NeedCommitBytes");
     }
     if (pkg > ((ULONGLONG)-1) / SW_DISK_FACTOR) need = (ULONGLONG)-1;
     else need = pkg * SW_DISK_FACTOR;
-    if (!GetSystemDirectoryW(sys, MAX_PATH) || sys[1] != L':') return S_OK;
-    root[0] = sys[0]; root[1] = L':'; root[2] = L'\\'; root[3] = L'\0';
-    if (!GetDiskFreeSpaceExW(root, &avail, &total, &freeAll)) return S_OK;
-    if (avail.QuadPart >= need) return S_OK;
-    LOGF(log, L"error: not enough disk space on %.2s for '%s': %I64u MB free, about %I64u MB needed%s\n",
-         root, f->Id, avail.QuadPart >> 20, need >> 20,
-         failedAlready ? L" (the installer probably ran out of space)" : L"");
-    SetLastMsg(L"Not enough disk space on %.2s to install '%s': %I64u MB free, about %I64u MB needed "
-               L"(download, installer cache and installed files). Free up space on the system volume and try again. "
-               L"On a small test volume, a large page file (system-managed size = RAM size) can use most of it.",
-               root, f->Id, avail.QuadPart >> 20, need >> 20);
-    return HRESULT_FROM_WIN32(ERROR_DISK_FULL);
+    if (needFree > need) need = needFree;
+
+    if (need && GetSystemDirectoryW(sys, MAX_PATH) && sys[1] == L':')
+    {
+        root[0] = sys[0]; root[1] = L':'; root[2] = L'\\'; root[3] = L'\0';
+        if (GetDiskFreeSpaceExW(root, &avail, &total, &freeAll) && avail.QuadPart < need)
+        {
+            LOGF(log, L"error: not enough disk space on %.2s for '%s': %I64u MB free, about %I64u MB needed%s\n",
+                 root, f->Id, avail.QuadPart >> 20, need >> 20,
+                 failedAlready ? L" (the installer probably ran out of space)" : L"");
+            SetLastMsg(L"Not enough disk space on %.2s to install '%s': %I64u MB free, about %I64u MB needed "
+                       L"(download, installer cache and installed files). Free up space on the system volume and try again. "
+                       L"On a small test volume, a large page file (system-managed size = RAM size) can use most of it.",
+                       root, f->Id, avail.QuadPart >> 20, need >> 20);
+            return HRESULT_FROM_WIN32(ERROR_DISK_FULL);
+        }
+    }
+
+    if (needCommit)
+    {
+        ZeroMemory(&ms, sizeof(ms));
+        ms.dwLength = sizeof(ms);
+        if (GlobalMemoryStatusEx(&ms) && ms.ullAvailPageFile < needCommit)
+        {
+            LOGF(log, L"error: not enough memory (commit) for '%s': %I64u MB available of %I64u MB (RAM + page file), "
+                      L"about %I64u MB needed%s\n",
+                 f->Id, ms.ullAvailPageFile >> 20, ms.ullTotalPageFile >> 20, needCommit >> 20,
+                 failedAlready ? L" (the installer probably ran out of memory)" : L"");
+            SetLastMsg(L"Not enough memory to install '%s': %I64u MB of commit (RAM plus page file) are available, about %I64u MB are "
+                       L"needed while the installer runs (the whole limit is %I64u MB). Add RAM or enlarge the page file "
+                       L"(a larger page file also needs free space on the system volume), restart, and try again.",
+                       f->Id, ms.ullAvailPageFile >> 20, needCommit >> 20, ms.ullTotalPageFile >> 20);
+            return HRESULT_FROM_WIN32(ERROR_COMMITMENT_LIMIT);
+        }
+    }
+    return S_OK;
 }
 
 /* Name the step for the status line: what is downloaded (the manifest's [Source] Artifact and
@@ -2684,8 +2735,11 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
     {
         if (pathBefore) HeapFree(GetProcessHeap(), 0, pathBefore);
         LOGF(log, L"error: installer for '%s' failed (exit code %lu)\n", f->Id, code);
-        if (comp && FAILED(CheckSoftwareDiskSpace(f, log, TRUE)))
-            return HRESULT_FROM_WIN32(ERROR_DISK_FULL);
+        if (comp)
+        {
+            HRESULT hrSpace = CheckSoftwareDiskSpace(f, log, TRUE);
+            if (FAILED(hrSpace)) return hrSpace;
+        }
         SetLastMsg(L"The %s installer for '%s' failed (exit code %lu).\n\n%s",
                    f->Provider, f->Id, code, g_Tail);
         if (scoopFresh && uninst[0])

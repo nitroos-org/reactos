@@ -302,6 +302,8 @@ typedef struct _FM_COMPONENT
     WCHAR    Install[1024];
     WCHAR    Uninstall[1024];    /* the .amd64 / .x86 line of this build, else Uninstall */
     ULONGLONG Size;
+    ULONGLONG NeedFree;          /* NeedFreeBytes: free bytes the system volume needs before the install runs (0 = only the package-size rule) */
+    ULONGLONG NeedCommit;        /* NeedCommitBytes: commit (RAM + page file, not yet charged) the install needs while it runs (0 = not checked) */
     BOOL     Default;            /* installed by the first-boot installer */
     BOOL     ArchOk;             /* Arch= lists this build's architecture */
     ULONGLONG MaxSize;           /* > 0: the download is aborted once it is larger (hosted packs: the pinned size) */
