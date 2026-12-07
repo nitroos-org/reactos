@@ -344,6 +344,13 @@ BOOL WINAPI AvRevertMmThreadCharacteristics(HANDLE AvrtHandle)
 
     if (!task)
     {
+        /* Windows accepts any handle the process owns here (a pseudo handle, an event, a thread), and only a value that is no
+         * handle at all gets ERROR_INVALID_HANDLE (measured on Windows Server 2022). Nothing is closed or changed for such a
+         * handle: whether Windows closes it is not measured. */
+        DWORD flags;
+
+        if (((LONG_PTR)AvrtHandle >= -6 && (LONG_PTR)AvrtHandle <= -1) || GetHandleInformation(AvrtHandle, &flags))
+            return TRUE;
         SetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
@@ -369,6 +376,12 @@ BOOL WINAPI AvSetMmThreadPriority(HANDLE AvrtHandle, AVRT_PRIORITY prio)
     }
     else if (prio < AVRT_PRIORITY_VERYLOW || prio > AVRT_PRIORITY_CRITICAL)
     {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        ret = FALSE;
+    }
+    else if (WaitForSingleObject(task->Thread, 0) == WAIT_OBJECT_0)
+    {
+        /* the thread of the task has ended: the handle stays valid for a query and a revert, a priority has no thread to go to */
         SetLastError(ERROR_INVALID_PARAMETER);
         ret = FALSE;
     }
