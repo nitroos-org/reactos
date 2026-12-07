@@ -309,10 +309,12 @@ AttachVirtualDisk(
     _In_opt_ PATTACH_VIRTUAL_DISK_PARAMETERS Parameters,
     _In_opt_ LPOVERLAPPED Overlapped)
 {
-    ATTACH_PARAMETERS Attach;
+    PATTACH_PARAMETERS Attach;
     HANDLE Control;
     WCHAR Letter = 0;
-    DWORD Bytes, Error;
+    DWORD Bytes, Error, SdLength = 0;
+    SECURITY_DESCRIPTOR_CONTROL SdControl;
+    DWORD SdRevision;
 
     if (!IsKnownDisk(VirtualDiskHandle) || (Flags & ~0x3F) != 0 ||
         (Parameters != NULL && Parameters->Version != ATTACH_VIRTUAL_DISK_VERSION_1))
@@ -330,27 +332,71 @@ AttachVirtualDisk(
         return ERROR_NOT_SUPPORTED;
     }
 
+    /*
+     * The descriptor for the drive goes to the driver after the parameters, in self-relative form. Without one the
+     * driver gives the drive to the calling user, the administrators and the system only.
+     */
+    if (SecurityDescriptor != NULL)
+    {
+        if (!IsValidSecurityDescriptor(SecurityDescriptor) ||
+            !GetSecurityDescriptorControl(SecurityDescriptor, &SdControl, &SdRevision))
+        {
+            return ERROR_INVALID_PARAMETER;
+        }
+        if (SdControl & SE_SELF_RELATIVE)
+        {
+            SdLength = GetSecurityDescriptorLength(SecurityDescriptor);
+        }
+        else if (!MakeSelfRelativeSD(SecurityDescriptor, NULL, &SdLength) && GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        {
+            return ERROR_INVALID_PARAMETER;
+        }
+        if (SdLength == 0 || SdLength > VCD_MAX_SD_LENGTH)
+        {
+            return ERROR_INVALID_PARAMETER;
+        }
+    }
+    Attach = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Attach) + SdLength);
+    if (Attach == NULL)
+    {
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (SdLength != 0)
+    {
+        if (SdControl & SE_SELF_RELATIVE)
+        {
+            CopyMemory(Attach + 1, SecurityDescriptor, SdLength);
+        }
+        else if (!MakeSelfRelativeSD(SecurityDescriptor, Attach + 1, &SdLength))
+        {
+            HeapFree(GetProcessHeap(), 0, Attach);
+            return ERROR_INVALID_PARAMETER;
+        }
+    }
+
     Control = OpenControl();
     if (Control == INVALID_HANDLE_VALUE)
     {
         Error = GetLastError();
+        HeapFree(GetProcessHeap(), 0, Attach);
         return (Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND) ? ERROR_FILE_NOT_FOUND : Error;
     }
 
-    ZeroMemory(&Attach, sizeof(Attach));
-    Attach.Mount.FileHandle = (ULONG64)(LONG_PTR)VirtualDiskHandle;
+    Attach->Mount.FileHandle = (ULONG64)(LONG_PTR)VirtualDiskHandle;
     if (!(Flags & ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME))
     {
-        Attach.AttachFlags |= ATTACH_FLAG_DETACH_ON_CLOSE;
+        Attach->AttachFlags |= ATTACH_FLAG_DETACH_ON_CLOSE;
     }
 
-    if (!DeviceIoControl(Control, IOCTL_VCDROM_ATTACH_IMAGE, &Attach, sizeof(Attach),
+    if (!DeviceIoControl(Control, IOCTL_VCDROM_ATTACH_IMAGE, Attach, sizeof(*Attach) + SdLength,
                          &Letter, sizeof(Letter), &Bytes, NULL))
     {
         Error = GetLastError();
+        HeapFree(GetProcessHeap(), 0, Attach);
         CloseHandle(Control);
         return Error;
     }
+    HeapFree(GetProcessHeap(), 0, Attach);
 
     if (Flags & ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME)
     {

@@ -21,6 +21,10 @@
 
 #include "vcdioctl.h"
 
+/* Exported by the kernel (and documented), but not declared by the headers the driver uses */
+NTKERNELAPI NTSTATUS NTAPI ObSetSecurityObjectByPointer(PVOID Object, SECURITY_INFORMATION SecurityInformation,
+                                                        PSECURITY_DESCRIPTOR SecurityDescriptor);
+
 #define VCD_TAG ' dCV'
 
 /* A drive is a CD: the sector size is always 2048 bytes */
@@ -253,6 +257,112 @@ ViMayControl(PDEVICE_EXTENSION DeviceExtension)
     return Allowed;
 }
 
+/*
+ * The descriptor of a drive that a user attached without giving one: the disc is for that user, the administrators
+ * and the system. Nobody else may open the drive, nor anything on it (the drive is FILE_DEVICE_SECURE_OPEN, and the
+ * I/O manager checks traverse access on a CD-ROM device for every open of a file on its volume). A caller that acts
+ * for nobody (an identification-level token) gets no entry of its own. Free with ExFreePoolWithTag(VCD_TAG).
+ */
+static NTSTATUS
+ViDefaultDescriptor(PSECURITY_DESCRIPTOR *Descriptor)
+{
+    SECURITY_SUBJECT_CONTEXT Subject;
+    PACCESS_TOKEN Token;
+    PTOKEN_USER User = NULL;
+    PSECURITY_DESCRIPTOR Sd;
+    PACL Dacl;
+    ULONG DaclLength;
+    NTSTATUS Status;
+
+    *Descriptor = NULL;
+    SeCaptureSubjectContext(&Subject);
+    SeLockSubjectContext(&Subject);
+    Token = ViCallerToken(&Subject);
+    if (Token != NULL && !NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID *)&User)))
+    {
+        User = NULL;
+    }
+    SeUnlockSubjectContext(&Subject);
+    SeReleaseSubjectContext(&Subject);
+
+    DaclLength = sizeof(ACL) + 3 * FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) +
+                 RtlLengthSid(SeExports->SeLocalSystemSid) + RtlLengthSid(SeExports->SeAliasAdminsSid) +
+                 (User != NULL ? RtlLengthSid(User->User.Sid) : 0);
+    Sd = ExAllocatePoolWithTag(PagedPool, sizeof(SECURITY_DESCRIPTOR) + DaclLength, VCD_TAG);
+    if (Sd == NULL)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Done;
+    }
+    Dacl = (PACL)((PUCHAR)Sd + sizeof(SECURITY_DESCRIPTOR));
+    Status = RtlCreateSecurityDescriptor(Sd, SECURITY_DESCRIPTOR_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateAcl(Dacl, DaclLength, ACL_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeLocalSystemSid);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeAliasAdminsSid);
+    if (NT_SUCCESS(Status) && User != NULL)
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, User->User.Sid);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetDaclSecurityDescriptor(Sd, TRUE, Dacl, FALSE);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Sd, VCD_TAG);
+        goto Done;
+    }
+    *Descriptor = Sd;
+
+Done:
+    if (User != NULL)
+    {
+        ExFreePool(User);
+    }
+    return Status;
+}
+
+/*
+ * The descriptor the caller of IOCTL_VCDROM_ATTACH_IMAGE gave after the parameters (AttachVirtualDisk's
+ * SecurityDescriptor), checked and copied out of the request; NULL if none was given or it has no DACL to apply.
+ * Free with ExFreePoolWithTag(VCD_TAG).
+ */
+static NTSTATUS
+ViCaptureCallerDescriptor(PIRP Irp, PSECURITY_DESCRIPTOR *Descriptor)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    ULONG Length = Stack->Parameters.DeviceIoControl.InputBufferLength - sizeof(ATTACH_PARAMETERS);
+    PSECURITY_DESCRIPTOR Given = (PUCHAR)Irp->AssociatedIrp.SystemBuffer + sizeof(ATTACH_PARAMETERS);
+    PSECURITY_DESCRIPTOR Captured;
+    BOOLEAN Present, Defaulted;
+    PACL Dacl;
+    NTSTATUS Status;
+
+    *Descriptor = NULL;
+    if (Length == 0)
+    {
+        return STATUS_SUCCESS;
+    }
+    /* The request buffer is the system's copy: no other thread changes it under the checks */
+    if (Length > VCD_MAX_SD_LENGTH || !RtlValidRelativeSecurityDescriptor(Given, Length, 0))
+    {
+        return STATUS_INVALID_SECURITY_DESCR;
+    }
+    Captured = ExAllocatePoolWithTag(PagedPool, Length, VCD_TAG);
+    if (Captured == NULL)
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlCopyMemory(Captured, Given, Length);
+    Status = RtlGetDaclSecurityDescriptor(Captured, &Present, &Dacl, &Defaulted);
+    if (!NT_SUCCESS(Status) || !Present)
+    {
+        ExFreePoolWithTag(Captured, VCD_TAG);
+        return NT_SUCCESS(Status) ? STATUS_SUCCESS : Status;
+    }
+    *Descriptor = Captured;
+    return STATUS_SUCCESS;
+}
+
 /* Drops the media: the image reference and handle go, the drive stays */
 static VOID
 ViReleaseImage(PDEVICE_EXTENSION DeviceExtension)
@@ -377,9 +487,15 @@ VcdUnload(PDRIVER_OBJECT DriverObject)
  * Creates a drive device with a drive letter. Requested is the letter wanted, or 0 for the
  * first free one from D: upwards. Caller holds ViMutex.
  */
+/*
+ * Makes a drive with a letter. Descriptor (optional) supplies the DACL of the drive; it is set before the letter
+ * exists, so nobody can open the drive under the default descriptor of the I/O manager in between.
+ */
 static NTSTATUS
-ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, WCHAR *EffectiveLetter, PDEVICE_OBJECT *DeviceObject)
+ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, PSECURITY_DESCRIPTOR Descriptor,
+                    WCHAR *EffectiveLetter, PDEVICE_OBJECT *DeviceObject)
 {
+    SECURITY_INFORMATION DaclOnly = DACL_SECURITY_INFORMATION;
     NTSTATUS Status;
     HANDLE LinkHandle;
     WCHAR First, Last, CurLetter, DriveLetter[3];
@@ -435,6 +551,15 @@ ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, WCHAR *Effecti
 
     ViInitializeDeviceExtension(LocalDeviceObject, FALSE);
     DeviceExtension = LocalDeviceObject->DeviceExtension;
+    if (Descriptor != NULL)
+    {
+        Status = ObSetSecurityObjectByPointer(LocalDeviceObject, DaclOnly, Descriptor);
+        if (!NT_SUCCESS(Status))
+        {
+            IoDeleteDevice(LocalDeviceObject);
+            return Status;
+        }
+    }
     Status = ViAllocateUnicodeString(sizeof(VCD_LETTER_PREFIX L"X:") + sizeof(WCHAR), &DeviceExtension->GlobalName);
     if (!NT_SUCCESS(Status))
     {
@@ -754,7 +879,8 @@ ViLoadImagesFromRegistry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPa
         }
 
         ViAcquireDrives();
-        Status = ViCreateDriveLetter(DriverObject, Letter[0], &Effective, &DeviceObject);
+        /* Images an administrator configured for every boot: the I/O manager's default, readable by all, as before */
+        Status = ViCreateDriveLetter(DriverObject, Letter[0], NULL, &Effective, &DeviceObject);
         ViReleaseDrives();
         if (NT_SUCCESS(Status))
         {
@@ -996,7 +1122,8 @@ ViCreateDevice(PDEVICE_OBJECT ControlObject, PIRP Irp)
     }
 
     ViAcquireDrives();
-    Status = ViCreateDriveLetter(ControlObject->DriverObject, 0, &Letter, &DeviceObject);
+    /* An administrator's empty drive for the legacy tools: the I/O manager's default, readable by all, as before */
+    Status = ViCreateDriveLetter(ControlObject->DriverObject, 0, NULL, &Letter, &DeviceObject);
     if (NT_SUCCESS(Status))
     {
         /* Under the lock: once it is released, the drive can be removed and freed */
@@ -1057,6 +1184,7 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
     PATTACH_PARAMETERS Params;
     PDEVICE_EXTENSION DeviceExtension;
     PFILE_OBJECT AlreadyFile;
+    PSECURITY_DESCRIPTOR CallerDescriptor = NULL, DefaultDescriptor = NULL;
     WCHAR Letter = 0;
 
     Stack = IoGetCurrentIrpStackLocation(Irp);
@@ -1083,6 +1211,21 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
         return ViSetIoStatus(STATUS_ACCESS_DENIED, 0, Irp);
     }
 
+    /* The caller's descriptor for the drive, or the default one: the disc is not for other users */
+    Status = ViCaptureCallerDescriptor(Irp, &CallerDescriptor);
+    if (!NT_SUCCESS(Status))
+    {
+        return ViSetIoStatus(Status, 0, Irp);
+    }
+    if (CallerDescriptor == NULL)
+    {
+        Status = ViDefaultDescriptor(&DefaultDescriptor);
+        if (!NT_SUCCESS(Status))
+        {
+            return ViSetIoStatus(Status, 0, Irp);
+        }
+    }
+
     ViAcquireDrives();
     /* One image is one drive: the file is in use already */
     Status = ObReferenceObjectByHandle((HANDLE)(ULONG_PTR)Params->Mount.FileHandle, FILE_READ_DATA,
@@ -1098,6 +1241,7 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
     if (NT_SUCCESS(Status))
     {
         Status = ViCreateDriveLetter(ControlObject->DriverObject, (WCHAR)RtlUpcaseUnicodeChar(Params->Letter),
+                                     CallerDescriptor != NULL ? CallerDescriptor : DefaultDescriptor,
                                      &Letter, &DeviceObject);
     }
     if (NT_SUCCESS(Status))
@@ -1120,6 +1264,16 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
         }
     }
     ViReleaseDrives();
+
+    /* The drive keeps a copy of its own */
+    if (CallerDescriptor != NULL)
+    {
+        ExFreePoolWithTag(CallerDescriptor, VCD_TAG);
+    }
+    if (DefaultDescriptor != NULL)
+    {
+        ExFreePoolWithTag(DefaultDescriptor, VCD_TAG);
+    }
 
     if (!NT_SUCCESS(Status))
     {

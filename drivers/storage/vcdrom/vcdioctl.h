@@ -41,6 +41,13 @@ typedef struct _ATTACH_PARAMETERS
     WCHAR Letter;           /* 0: the first free letter from D: */
 } ATTACH_PARAMETERS, *PATTACH_PARAMETERS;
 
+/*
+ * A self-relative security descriptor may follow ATTACH_PARAMETERS in the input buffer (all the bytes after the
+ * structure, at most VCD_MAX_SD_LENGTH). Its DACL becomes the DACL of the drive. Without one, the drive is for the
+ * user who attached it, the administrators and the system only.
+ */
+#define VCD_MAX_SD_LENGTH 0x10000
+
 /* The drive goes away when the handle of the control device that attached it is closed */
 #define ATTACH_FLAG_DETACH_ON_CLOSE 0x1
 
