@@ -512,8 +512,8 @@ IopRaiseHardError(IN PVOID NormalContext,
 
     UNIMPLEMENTED;
 
-    /* FIXME: UNIMPLEMENTED */
-    Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
+    /* FIXME: no pop-up yet. Complete the request with the error that the
+     * driver stored in it, as for a pop-up that the user cancelled. */
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_DISK_INCREMENT);
 }
@@ -668,8 +668,12 @@ IoRaiseHardError(IN PIRP Irp,
     PETHREAD Thread = Irp->Tail.Overlay.Thread;
     PKAPC ErrorApc;
 
-    /* Don't do anything if hard errors are disabled on the thread */
-    if (Thread->HardErrorsAreDisabled)
+    /* Don't do anything if hard errors are disabled on the thread, or for a
+     * mount, verify or paging request: the thread waits for those with
+     * normal kernel APCs disabled, so the APC below would never run and the
+     * request would never complete */
+    if (Thread->HardErrorsAreDisabled ||
+        (Irp->Flags & (IRP_MOUNT_COMPLETION | IRP_PAGING_IO)))
     {
         /* Complete the request */
         Irp->IoStatus.Information = 0;
@@ -677,9 +681,9 @@ IoRaiseHardError(IN PIRP Irp,
         return;
     }
 
-    // TODO: In case we were called in the context of a paging I/O or for
-    // a synchronous operation, that happens with APCs disabled, queue the
-    // hard-error call for later processing (see also IofCompleteRequest).
+    // TODO: Other synchronous operations that wait with APCs disabled
+    // should queue the hard-error call for later processing too (see also
+    // IofCompleteRequest).
 
     /* Setup an APC and queue it to deal with the error (see OSR documentation) */
     ErrorApc = ExAllocatePoolWithTag(NonPagedPool, sizeof(*ErrorApc), TAG_APC);
