@@ -400,16 +400,17 @@ ViReleaseImage(PDEVICE_EXTENSION DeviceExtension)
  * cdfs or udfs still has a live volume on the drive: one that was not locked and dismounted first (a dismount of
  * cdfs swaps in a fresh VPB; udfs keeps its VPB locked until the locking handle goes). Deleting the drive then would
  * strand that volume: no request reaches the file system again, so it never dismounts, and its memory (megabytes of
- * cache for a UDF volume) stays allocated until restart. RAW goes with its last handle by itself, so it is counted
- * only with IdleRaw and only when no file is open on it: a verify mounts RAW on a drive whose media went away
- * without any open, and nothing would ever close it.
+ * cache for a UDF volume) stays allocated until restart. RAW is counted only with Raw (the removal and the sweep; an
+ * eject goes on with a RAW volume, which can be the one of the caller's own handle): a verify mounts RAW on a drive
+ * whose media went away without any open, and an open that fails on RAW drops its VPB reference only after RAW
+ * looked whether it can go, so a RAW volume can be left idle with nothing that would ever close it. The sweep
+ * dismounts it as any other volume.
  */
 static BOOLEAN
-ViLiveVolume(PDEVICE_OBJECT DeviceObject, BOOLEAN IdleRaw)
+ViLiveVolume(PDEVICE_OBJECT DeviceObject, BOOLEAN Raw)
 {
-    static const UNICODE_STRING Raw = RTL_CONSTANT_STRING(L"\\FileSystem\\RAW");
+    static const UNICODE_STRING RawName = RTL_CONSTANT_STRING(L"\\FileSystem\\RAW");
     PDEVICE_OBJECT FileSystem = NULL;
-    ULONG References = 0;
     BOOLEAN Live;
     KIRQL Irql;
 
@@ -418,7 +419,6 @@ ViLiveVolume(PDEVICE_OBJECT DeviceObject, BOOLEAN IdleRaw)
         !BooleanFlagOn(DeviceObject->Vpb->Flags, VPB_LOCKED) && DeviceObject->Vpb->DeviceObject != NULL)
     {
         FileSystem = DeviceObject->Vpb->DeviceObject;
-        References = DeviceObject->Vpb->ReferenceCount;
         ObReferenceObject(FileSystem);
     }
     IoReleaseVpbSpinLock(Irql);
@@ -427,8 +427,7 @@ ViLiveVolume(PDEVICE_OBJECT DeviceObject, BOOLEAN IdleRaw)
     {
         return FALSE;
     }
-    Live = !RtlEqualUnicodeString(&FileSystem->DriverObject->DriverName, (PUNICODE_STRING)&Raw, TRUE) ||
-           (IdleRaw && References == 0);
+    Live = Raw || !RtlEqualUnicodeString(&FileSystem->DriverObject->DriverName, (PUNICODE_STRING)&RawName, TRUE);
     ObDereferenceObject(FileSystem);
     return Live;
 }
@@ -1918,7 +1917,7 @@ ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             ViReleaseDrives();
             return ViSetIoStatus(STATUS_DEVICE_BUSY, 0, Irp);
         }
-        /* At once, or by the sweep when an idle RAW volume is left */
+        /* At once, or by the sweep when a RAW volume is left */
         ViRemoveDrive(DeviceObject);
         ViReleaseDrives();
         return ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
