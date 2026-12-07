@@ -1,0 +1,1521 @@
+/*
+ * PROJECT:     Virtual CD-ROM class driver
+ * LICENSE:     GPL-2.0-or-later (see COPYING in the top level directory)
+ * PURPOSE:     Serves an ISO image file as a read-only CD-ROM drive with a drive letter
+ * COPYRIGHT:   Copyright 2012 Pierre Schweitzer <pierre@reactos.org>
+ *              Reworked for use as the system's ISO mount driver
+ *
+ * The control device \Device\VirtualCdRom takes the private IOCTLs of vcdioctl.h. Every
+ * drive is a device \Device\VirtualCdRomN with a drive letter link. The image is held through
+ * a kernel handle and a file object reference taken from a handle that the caller opened with
+ * its own rights; nothing is ever opened by name on behalf of a caller.
+ */
+
+#include <ntddk.h>
+#include <ntifs.h>
+#include <ntdddisk.h>
+#include <ntddcdrm.h>
+
+#define NDEBUG
+#include <debug.h>
+
+#include "vcdioctl.h"
+
+#define VCD_TAG ' dCV'
+
+/* A drive is a CD: the sector size is always 2048 bytes */
+#define VCD_SECTOR_SIZE  2048
+#define VCD_SECTOR_SHIFT 11
+/* Largest image: its sector count has to fit the 32-bit fields of the CD structures */
+#define VCD_MAX_SECTORS  0x7FFFFFFFULL
+#define VCD_MAX_PATH_BYTES (255 * sizeof(WCHAR))
+
+typedef struct _DEVICE_EXTENSION
+{
+    PDEVICE_OBJECT DeviceObject;
+    /* Protects VolumeObject, ImageHandle, VolumeSize, ChangeCount, ImageName, Dying */
+    FAST_MUTEX Lock;
+    /* The ISO: a counted reference and a kernel handle that keeps the file open (no cleanup IRP) */
+    PFILE_OBJECT VolumeObject;
+    HANDLE ImageHandle;
+    LARGE_INTEGER VolumeSize;
+    ULONG ChangeCount;
+    /* The drive letter link name, \??\X: */
+    UNICODE_STRING GlobalName;
+    UNICODE_STRING ImageName;
+    ULONG Flags;
+    BOOLEAN IsControl;
+    /* Created by IOCTL_VCDROM_ATTACH_IMAGE: ejecting removes the drive */
+    BOOLEAN AutoRemove;
+    BOOLEAN Dying;
+    /* Control file object whose cleanup removes the drive (compared only, never dereferenced) */
+    PFILE_OBJECT Owner;
+} DEVICE_EXTENSION, *PDEVICE_EXTENSION;
+
+/* Taken from CDFS */
+#define TOC_DATA_TRACK 0x04
+#define TOC_LAST_TRACK 0xaa
+
+/* Serializes the creation and the removal of drives and the walks over the device list */
+static FAST_MUTEX ViMutex;
+static ULONG ViDevicesCount;
+
+static NTSTATUS
+ViAllocateUnicodeString(USHORT BufferLength, PUNICODE_STRING UnicodeString)
+{
+    PVOID Buffer;
+
+    Buffer = ExAllocatePoolWithTag(NonPagedPool, BufferLength, VCD_TAG);
+    UnicodeString->Length = 0;
+    UnicodeString->MaximumLength = (Buffer != NULL) ? BufferLength : 0;
+    UnicodeString->Buffer = Buffer;
+
+    return (Buffer != NULL) ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
+}
+
+static VOID
+ViFreeUnicodeString(PUNICODE_STRING UnicodeString)
+{
+    if (UnicodeString->Buffer != NULL)
+    {
+        ExFreePoolWithTag(UnicodeString->Buffer, VCD_TAG);
+        UnicodeString->Buffer = NULL;
+    }
+
+    UnicodeString->Length = 0;
+    UnicodeString->MaximumLength = 0;
+}
+
+static NTSTATUS
+ViSetIoStatus(NTSTATUS Status, ULONG_PTR Information, PIRP Irp)
+{
+    Irp->IoStatus.Information = Information;
+    Irp->IoStatus.Status = Status;
+    return Status;
+}
+
+static VOID
+ViInitializeDeviceExtension(PDEVICE_OBJECT DeviceObject, BOOLEAN IsControl)
+{
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
+    RtlZeroMemory(DeviceExtension, sizeof(*DeviceExtension));
+    DeviceExtension->DeviceObject = DeviceObject;
+    DeviceExtension->IsControl = IsControl;
+    ExInitializeFastMutex(&DeviceExtension->Lock);
+}
+
+NTSTATUS
+NTAPI
+VcdHandle(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    /* CREATE and CLOSE always succeed */
+    ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+/* Drops the media: the image reference and handle go, the drive stays */
+static VOID
+ViReleaseImage(PDEVICE_EXTENSION DeviceExtension)
+{
+    PFILE_OBJECT File;
+    HANDLE Handle;
+
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    File = DeviceExtension->VolumeObject;
+    Handle = DeviceExtension->ImageHandle;
+    DeviceExtension->VolumeObject = NULL;
+    DeviceExtension->ImageHandle = NULL;
+    DeviceExtension->VolumeSize.QuadPart = 0;
+    ++DeviceExtension->ChangeCount;
+    ExReleaseFastMutex(&DeviceExtension->Lock);
+
+    if (File != NULL)
+    {
+        ObDereferenceObject(File);
+    }
+    if (Handle != NULL)
+    {
+        ZwClose(Handle);
+    }
+}
+
+/* Removes the drive entirely: the letter, the image, the device. Caller holds ViMutex or is unloading. */
+static NTSTATUS
+ViDeleteDevice(PDEVICE_OBJECT DeviceObject)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    if (DeviceExtension->Dying)
+    {
+        ExReleaseFastMutex(&DeviceExtension->Lock);
+        return STATUS_DEVICE_DOES_NOT_EXIST;
+    }
+    DeviceExtension->Dying = TRUE;
+    ExReleaseFastMutex(&DeviceExtension->Lock);
+
+    if (DeviceExtension->GlobalName.Buffer != NULL)
+    {
+        Status = IoDeleteSymbolicLink(&DeviceExtension->GlobalName);
+    }
+    ViReleaseImage(DeviceExtension);
+    ViFreeUnicodeString(&DeviceExtension->GlobalName);
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    ViFreeUnicodeString(&DeviceExtension->ImageName);
+    ExReleaseFastMutex(&DeviceExtension->Lock);
+
+    IoDeleteDevice(DeviceObject);
+    return Status;
+}
+
+VOID
+NTAPI
+VcdUnload(PDRIVER_OBJECT DriverObject)
+{
+    PDEVICE_OBJECT DeviceObject, NextDevice;
+
+    ExAcquireFastMutex(&ViMutex);
+    for (DeviceObject = DriverObject->DeviceObject; DeviceObject != NULL; DeviceObject = NextDevice)
+    {
+        NextDevice = DeviceObject->NextDevice;
+        ViDeleteDevice(DeviceObject);
+    }
+    ExReleaseFastMutex(&ViMutex);
+}
+
+/*
+ * Creates a drive device with a drive letter. Requested is the letter wanted, or 0 for the
+ * first free one from D: upwards. Caller holds ViMutex.
+ */
+static NTSTATUS
+ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, WCHAR *EffectiveLetter, PDEVICE_OBJECT *DeviceObject)
+{
+    NTSTATUS Status;
+    HANDLE LinkHandle;
+    WCHAR First, Last, CurLetter, DriveLetter[3];
+    WCHAR NameBuffer[64];
+    PDEVICE_OBJECT LocalDeviceObject = NULL;
+    PDEVICE_EXTENSION DeviceExtension;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING DeviceCount, DeviceName;
+    WCHAR CountBuffer[16];
+
+    *DeviceObject = NULL;
+
+    if (Requested != 0)
+    {
+        if (Requested < L'A' || Requested > L'Z')
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+        First = Last = Requested;
+    }
+    else
+    {
+        First = L'D';
+        Last = L'Z';
+    }
+
+    RtlInitEmptyUnicodeString(&DeviceName, NameBuffer, sizeof(NameBuffer));
+    RtlInitEmptyUnicodeString(&DeviceCount, CountBuffer, sizeof(CountBuffer));
+
+    Status = RtlIntegerToUnicodeString(ViDevicesCount++, 10, &DeviceCount);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+    Status = RtlAppendUnicodeToString(&DeviceName, L"\\Device\\VirtualCdRom");
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+    Status = RtlAppendUnicodeStringToString(&DeviceName, &DeviceCount);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    Status = IoCreateDevice(DriverObject, sizeof(DEVICE_EXTENSION), &DeviceName,
+                            FILE_DEVICE_CD_ROM, FILE_READ_ONLY_DEVICE | FILE_REMOVABLE_MEDIA,
+                            FALSE, &LocalDeviceObject);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    ViInitializeDeviceExtension(LocalDeviceObject, FALSE);
+    DeviceExtension = LocalDeviceObject->DeviceExtension;
+    Status = ViAllocateUnicodeString(sizeof(L"\\??\\X:") + sizeof(WCHAR), &DeviceExtension->GlobalName);
+    if (!NT_SUCCESS(Status))
+    {
+        IoDeleteDevice(LocalDeviceObject);
+        return Status;
+    }
+
+    Status = STATUS_INSUFFICIENT_RESOURCES;
+    for (CurLetter = First; CurLetter <= Last; CurLetter++)
+    {
+        DriveLetter[0] = CurLetter;
+        DriveLetter[1] = L':';
+        DriveLetter[2] = UNICODE_NULL;
+
+        DeviceExtension->GlobalName.Length = 0;
+        RtlAppendUnicodeToString(&DeviceExtension->GlobalName, L"\\??\\");
+        RtlAppendUnicodeToString(&DeviceExtension->GlobalName, DriveLetter);
+
+        /* A letter is free when its link cannot be opened */
+        InitializeObjectAttributes(&ObjectAttributes, &DeviceExtension->GlobalName,
+                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+        Status = ZwOpenSymbolicLinkObject(&LinkHandle, GENERIC_READ, &ObjectAttributes);
+        if (NT_SUCCESS(Status))
+        {
+            ZwClose(LinkHandle);
+            Status = STATUS_OBJECT_NAME_EXISTS;
+            continue;
+        }
+
+        Status = IoCreateSymbolicLink(&DeviceExtension->GlobalName, &DeviceName);
+        if (NT_SUCCESS(Status))
+        {
+            *EffectiveLetter = CurLetter;
+            ClearFlag(LocalDeviceObject->Flags, DO_DEVICE_INITIALIZING);
+            /* No caching, the FS gets MDLs */
+            SetFlag(LocalDeviceObject->Flags, DO_DIRECT_IO);
+            *DeviceObject = LocalDeviceObject;
+            return STATUS_SUCCESS;
+        }
+    }
+
+    /* No letter */
+    ViFreeUnicodeString(&DeviceExtension->GlobalName);
+    IoDeleteDevice(LocalDeviceObject);
+    return STATUS_INSUFFICIENT_RESOURCES;
+}
+
+/*
+ * Puts the image behind File into the drive. KernelHandle (a handle in the system handle table)
+ * and the reference on File are consumed on success only.
+ */
+static NTSTATUS
+ViInstallImage(PDEVICE_OBJECT DeviceObject, PFILE_OBJECT File, HANDLE KernelHandle,
+               PCWSTR Path, USHORT PathLength, ULONG Flags)
+{
+    NTSTATUS Status;
+    IO_STATUS_BLOCK IoStatus;
+    FILE_STANDARD_INFORMATION FileStdInfo;
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    PDEVICE_OBJECT FsDevice;
+    UNICODE_STRING Name;
+
+    if (DeviceExtension->IsControl)
+    {
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+
+    /* A regular file on a local file system, never a device, a share or a drive of this driver */
+    FsDevice = IoGetRelatedDeviceObject(File);
+    if (FsDevice == NULL || FsDevice->DeviceType != FILE_DEVICE_DISK_FILE_SYSTEM)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (File->Vpb != NULL && File->Vpb->RealDevice != NULL &&
+        File->Vpb->RealDevice->DriverObject == DeviceObject->DriverObject)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    Status = ZwQueryInformationFile(KernelHandle, &IoStatus, &FileStdInfo,
+                                    sizeof(FileStdInfo), FileStandardInformation);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+    if (FileStdInfo.Directory ||
+        FileStdInfo.EndOfFile.QuadPart < VCD_SECTOR_SIZE ||
+        (FileStdInfo.EndOfFile.QuadPart >> VCD_SECTOR_SHIFT) > VCD_MAX_SECTORS)
+    {
+        return STATUS_UNRECOGNIZED_MEDIA;
+    }
+
+    /*
+     * The reads below are paging reads that go around the file's cache: what a writer just
+     * wrote (a download that finished a moment ago) has to be on the disk before the first one.
+     * The share mode of the open keeps writers out from now on.
+     */
+    if (File->SectionObjectPointer != NULL && File->SectionObjectPointer->SharedCacheMap != NULL)
+    {
+        CcFlushCache(File->SectionObjectPointer, NULL, 0, &IoStatus);
+        if (!NT_SUCCESS(IoStatus.Status))
+        {
+            return IoStatus.Status;
+        }
+    }
+
+    if (PathLength > VCD_MAX_PATH_BYTES || (PathLength & 1))
+    {
+        PathLength = 0;
+    }
+
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    if (DeviceExtension->Dying || DeviceExtension->VolumeObject != NULL)
+    {
+        ExReleaseFastMutex(&DeviceExtension->Lock);
+        return DeviceExtension->Dying ? STATUS_DEVICE_DOES_NOT_EXIST : STATUS_DEVICE_NOT_READY;
+    }
+
+    /* Whole sectors only */
+    DeviceExtension->VolumeSize.QuadPart = FileStdInfo.EndOfFile.QuadPart & ~((LONGLONG)VCD_SECTOR_SIZE - 1);
+    DeviceExtension->VolumeObject = File;
+    DeviceExtension->ImageHandle = KernelHandle;
+    DeviceExtension->Flags = Flags & (MOUNT_FLAG_SUPP_UDF | MOUNT_FLAG_SUPP_JOLIET);
+    ++DeviceExtension->ChangeCount;
+    /* The first access makes the file system mount */
+    SetFlag(DeviceObject->Flags, DO_VERIFY_VOLUME);
+
+    ViFreeUnicodeString(&DeviceExtension->ImageName);
+    if (PathLength != 0 && NT_SUCCESS(ViAllocateUnicodeString(PathLength, &DeviceExtension->ImageName)))
+    {
+        Name.Buffer = (PWSTR)Path;
+        Name.Length = Name.MaximumLength = PathLength;
+        RtlCopyUnicodeString(&DeviceExtension->ImageName, &Name);
+    }
+    ExReleaseFastMutex(&DeviceExtension->Lock);
+
+    return STATUS_SUCCESS;
+}
+
+/* Mounts the image of a handle that the caller gave us (access check against the caller's mode) */
+static NTSTATUS
+ViMountHandle(PDEVICE_OBJECT DeviceObject, ULONG64 UserHandle, KPROCESSOR_MODE Mode,
+              PCWSTR Path, USHORT PathLength, ULONG Flags)
+{
+    NTSTATUS Status;
+    PFILE_OBJECT File;
+    HANDLE KernelHandle, SystemProcess;
+
+    Status = ObReferenceObjectByHandle((HANDLE)(ULONG_PTR)UserHandle, FILE_READ_DATA,
+                                       *IoFileObjectType, Mode, (PVOID *)&File, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    /*
+     * A handle of our own keeps the file open after the caller's handle is closed. It is a copy of the
+     * caller's handle with the same access: a new handle made from the file object would query the
+     * file's security descriptor from the file system while attached to the system process.
+     */
+    Status = ObOpenObjectByPointer(PsInitialSystemProcess, OBJ_KERNEL_HANDLE, NULL, PROCESS_DUP_HANDLE,
+                                   *PsProcessType, KernelMode, &SystemProcess);
+    if (!NT_SUCCESS(Status))
+    {
+        ObDereferenceObject(File);
+        return Status;
+    }
+    Status = ZwDuplicateObject(NtCurrentProcess(), (HANDLE)(ULONG_PTR)UserHandle, SystemProcess,
+                               &KernelHandle, 0, OBJ_KERNEL_HANDLE, DUPLICATE_SAME_ACCESS);
+    ZwClose(SystemProcess);
+    if (!NT_SUCCESS(Status))
+    {
+        ObDereferenceObject(File);
+        return Status;
+    }
+
+    Status = ViInstallImage(DeviceObject, File, KernelHandle, Path, PathLength, Flags);
+    if (!NT_SUCCESS(Status))
+    {
+        ZwClose(KernelHandle);
+        ObDereferenceObject(File);
+    }
+    return Status;
+}
+
+/* Mounts an image by name, for the persistent mounts of the registry (system context, no caller) */
+static NTSTATUS
+ViMountPath(PDEVICE_OBJECT DeviceObject, PUNICODE_STRING Image, ULONG Flags)
+{
+    NTSTATUS Status;
+    HANDLE ImgHandle;
+    PFILE_OBJECT File;
+    IO_STATUS_BLOCK IoStatus;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+
+    InitializeObjectAttributes(&ObjectAttributes, Image, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwCreateFile(&ImgHandle, FILE_READ_DATA | SYNCHRONIZE, &ObjectAttributes,
+                          &IoStatus, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
+                          FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    Status = ObReferenceObjectByHandle(ImgHandle, FILE_READ_DATA, *IoFileObjectType, KernelMode,
+                                       (PVOID *)&File, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        ZwClose(ImgHandle);
+        return Status;
+    }
+
+    Status = ViInstallImage(DeviceObject, File, ImgHandle, Image->Buffer, Image->Length, Flags);
+    if (!NT_SUCCESS(Status))
+    {
+        ZwClose(ImgHandle);
+        ObDereferenceObject(File);
+    }
+    return Status;
+}
+
+static VOID
+ViLoadImagesFromRegistry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
+{
+    WCHAR Letter[2];
+    WCHAR PathBuffer[100], ResBuffer[255];
+    PWSTR Registry;
+
+    /* The path of the service key: it has to be NUL terminated for the query */
+    Registry = ExAllocatePoolWithTag(PagedPool, RegistryPath->Length + sizeof(WCHAR), VCD_TAG);
+    if (Registry == NULL)
+    {
+        return;
+    }
+    RtlCopyMemory(Registry, RegistryPath->Buffer, RegistryPath->Length);
+    Registry[RegistryPath->Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    /* Parameters\DeviceX\IMAGE = path: create drive X and mount that image */
+    for (Letter[0] = L'A', Letter[1] = UNICODE_NULL; Letter[0] <= L'Z'; ++Letter[0])
+    {
+        NTSTATUS Status;
+        UNICODE_STRING Path, ResString;
+        RTL_QUERY_REGISTRY_TABLE QueryTable[3];
+        PDEVICE_OBJECT DeviceObject;
+        WCHAR Effective;
+
+        RtlZeroMemory(PathBuffer, sizeof(PathBuffer));
+        RtlInitEmptyUnicodeString(&Path, PathBuffer, sizeof(PathBuffer) - sizeof(WCHAR));
+        RtlAppendUnicodeToString(&Path, L"Parameters\\Device");
+        RtlAppendUnicodeToString(&Path, Letter);
+
+        RtlZeroMemory(ResBuffer, sizeof(ResBuffer));
+        RtlInitEmptyUnicodeString(&ResString, ResBuffer, sizeof(ResBuffer) - sizeof(WCHAR));
+
+        RtlZeroMemory(&QueryTable[0], sizeof(QueryTable));
+        QueryTable[0].Name = Path.Buffer;
+        QueryTable[0].Flags = RTL_QUERY_REGISTRY_SUBKEY;
+        QueryTable[1].Name = L"IMAGE";
+        QueryTable[1].Flags = RTL_QUERY_REGISTRY_DIRECT;
+        QueryTable[1].EntryContext = &ResString;
+
+        Status = RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, Registry, QueryTable, NULL, NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            continue;
+        }
+
+        ExAcquireFastMutex(&ViMutex);
+        Status = ViCreateDriveLetter(DriverObject, Letter[0], &Effective, &DeviceObject);
+        ExReleaseFastMutex(&ViMutex);
+        if (NT_SUCCESS(Status))
+        {
+            Status = ViMountPath(DeviceObject, &ResString, 0);
+            if (!NT_SUCCESS(Status))
+            {
+                ExAcquireFastMutex(&ViMutex);
+                ViDeleteDevice(DeviceObject);
+                ExReleaseFastMutex(&ViMutex);
+            }
+        }
+    }
+
+    ExFreePoolWithTag(Registry, VCD_TAG);
+}
+
+static NTSTATUS
+ViVerifyVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    SetFlag(DeviceObject->Flags, DO_VERIFY_VOLUME);
+
+    Irp->IoStatus.Information = 0;
+    Irp->IoStatus.Status = STATUS_VERIFY_REQUIRED;
+
+    IoSetHardErrorOrVerifyDevice(Irp, DeviceObject);
+
+    return STATUS_VERIFY_REQUIRED;
+}
+
+/*
+ * Reads from the image the way the memory manager reads a page: a paging read on the file object,
+ * waited for in this thread. The status and the byte count come from the file system.
+ */
+static NTSTATUS
+ViReadFile(PFILE_OBJECT File, PMDL Mdl, PLARGE_INTEGER Offset, ULONG Length, PIO_STATUS_BLOCK IoStatusBlock)
+{
+    KEVENT Event;
+    PIRP LowerIrp;
+    PIO_STACK_LOCATION Stack;
+    PDEVICE_OBJECT DeviceObject;
+
+    DeviceObject = IoGetRelatedDeviceObject(File);
+    LowerIrp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
+    if (LowerIrp == NULL)
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+
+    LowerIrp->RequestorMode = KernelMode;
+    LowerIrp->UserIosb = IoStatusBlock;
+    LowerIrp->MdlAddress = Mdl;
+    LowerIrp->Flags = IRP_NOCACHE | IRP_PAGING_IO | IRP_SYNCHRONOUS_PAGING_IO;
+    LowerIrp->UserEvent = &Event;
+    LowerIrp->UserBuffer = (PVOID)((ULONG_PTR)Mdl->StartVa + Mdl->ByteOffset);
+    LowerIrp->Tail.Overlay.OriginalFileObject = File;
+    LowerIrp->Tail.Overlay.Thread = PsGetCurrentThread();
+
+    Stack = IoGetNextIrpStackLocation(LowerIrp);
+    Stack->MajorFunction = IRP_MJ_READ;
+    Stack->FileObject = File;
+    Stack->Parameters.Read.Length = Length;
+    Stack->Parameters.Read.ByteOffset.QuadPart = Offset->QuadPart;
+
+    IoStatusBlock->Status = STATUS_PENDING;
+    IoStatusBlock->Information = 0;
+    (VOID)IoCallDriver(DeviceObject, LowerIrp);
+    /* Always wait: the completion signals the event (and the status block) in every case */
+    KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+
+    return IoStatusBlock->Status;
+}
+
+/* Hides the UDF or the Joliet descriptors of a hybrid disc from the file systems, when asked */
+static VOID
+ViSuppressDescriptors(PDEVICE_EXTENSION DeviceExtension, PUCHAR Buffer, ULONGLONG FirstSector, ULONG Sectors)
+{
+    ULONG i;
+
+    for (i = 0; i < Sectors && (FirstSector + i) < 0x20; i++)
+    {
+        PUCHAR Sector = Buffer + (i << VCD_SECTOR_SHIFT);
+
+        /* NSR0x of UDF becomes NSR00 */
+        if (BooleanFlagOn(DeviceExtension->Flags, MOUNT_FLAG_SUPP_UDF) &&
+            Sector[0] == 0 && Sector[1] == 'N' && Sector[2] == 'S' && Sector[3] == 'R' && Sector[4] == '0')
+        {
+            Sector[5] = '0';
+        }
+
+        /* The supplementary descriptor of Joliet loses its CD001 */
+        if (BooleanFlagOn(DeviceExtension->Flags, MOUNT_FLAG_SUPP_JOLIET) &&
+            Sector[0] == 2 && Sector[1] == 'C' && Sector[2] == 'D' && Sector[3] == '0' &&
+            Sector[4] == '0' && Sector[5] == '1')
+        {
+            Sector[5] = '0';
+        }
+    }
+}
+
+NTSTATUS
+NTAPI
+VcdRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    NTSTATUS Status;
+    IO_STATUS_BLOCK IoStatus;
+    PIO_STACK_LOCATION Stack;
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    PFILE_OBJECT File;
+    LARGE_INTEGER Offset, Size;
+    ULONG Length;
+    PUCHAR Buffer;
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    Offset = Stack->Parameters.Read.ByteOffset;
+    Length = Stack->Parameters.Read.Length;
+
+    if (DeviceExtension->IsControl)
+    {
+        Status = ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
+        goto Done;
+    }
+
+    /* Take our own reference on the image: an eject meanwhile cannot free it under this read */
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    File = DeviceExtension->VolumeObject;
+    Size = DeviceExtension->VolumeSize;
+    if (File != NULL)
+    {
+        ObReferenceObject(File);
+    }
+    ExReleaseFastMutex(&DeviceExtension->Lock);
+
+    if (File == NULL)
+    {
+        Status = ViSetIoStatus(STATUS_NO_MEDIA_IN_DEVICE, 0, Irp);
+        goto Done;
+    }
+
+    /* A mounted file system reads with the verify override */
+    if (BooleanFlagOn(DeviceObject->Flags, DO_VERIFY_VOLUME) &&
+        !BooleanFlagOn(Stack->Flags, SL_OVERRIDE_VERIFY_VOLUME))
+    {
+        ObDereferenceObject(File);
+        Status = ViVerifyVolume(DeviceObject, Irp);
+        goto Done;
+    }
+
+    if (Length == 0)
+    {
+        Status = ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
+    }
+    else if (Irp->MdlAddress == NULL || Irp->MdlAddress->ByteCount < Length)
+    {
+        Status = ViSetIoStatus(STATUS_INVALID_PARAMETER, 0, Irp);
+    }
+    else if (Offset.QuadPart < 0 || (Offset.QuadPart & (VCD_SECTOR_SIZE - 1)) != 0 ||
+             (Length & (VCD_SECTOR_SIZE - 1)) != 0)
+    {
+        /* Not a whole number of sectors */
+        Status = ViSetIoStatus(STATUS_INVALID_PARAMETER, 0, Irp);
+    }
+    else if (Offset.QuadPart >= Size.QuadPart || (ULONGLONG)Length > (ULONGLONG)(Size.QuadPart - Offset.QuadPart))
+    {
+        /* Past the end of the disc */
+        Status = ViSetIoStatus(STATUS_NONEXISTENT_SECTOR, 0, Irp);
+    }
+    else
+    {
+        Status = ViReadFile(File, Irp->MdlAddress, &Offset, Length, &IoStatus);
+        if (NT_SUCCESS(Status))
+        {
+            Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+            if (Buffer == NULL)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                ViSetIoStatus(Status, 0, Irp);
+            }
+            else
+            {
+                /* A short read (a file that shrank): the rest of the sectors is zeros */
+                if (IoStatus.Information < Length)
+                {
+                    RtlZeroMemory(Buffer + IoStatus.Information, Length - IoStatus.Information);
+                }
+                if (DeviceExtension->Flags != 0)
+                {
+                    ViSuppressDescriptors(DeviceExtension, Buffer,
+                                          (ULONGLONG)Offset.QuadPart >> VCD_SECTOR_SHIFT, Length >> VCD_SECTOR_SHIFT);
+                }
+                ViSetIoStatus(STATUS_SUCCESS, Length, Irp);
+            }
+        }
+        else
+        {
+            ViSetIoStatus(Status, 0, Irp);
+        }
+    }
+
+    ObDereferenceObject(File);
+
+Done:
+    IoCompleteRequest(Irp, IO_DISK_INCREMENT);
+    return Status;
+}
+
+static NTSTATUS
+ViCreateDevice(PDEVICE_OBJECT ControlObject, PIRP Irp)
+{
+    NTSTATUS Status;
+    PIO_STACK_LOCATION Stack;
+    PDEVICE_OBJECT DeviceObject;
+    WCHAR Letter = 0;
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(WCHAR))
+    {
+        return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, sizeof(WCHAR), Irp);
+    }
+
+    ExAcquireFastMutex(&ViMutex);
+    Status = ViCreateDriveLetter(ControlObject->DriverObject, 0, &Letter, &DeviceObject);
+    ExReleaseFastMutex(&ViMutex);
+    if (!NT_SUCCESS(Status))
+    {
+        return ViSetIoStatus(Status, 0, Irp);
+    }
+
+    *(WCHAR *)Irp->AssociatedIrp.SystemBuffer = Letter;
+    return ViSetIoStatus(STATUS_SUCCESS, sizeof(WCHAR), Irp);
+}
+
+/*
+ * The letter of the drive that serves File: the same file object, or another open of the same
+ * file (same FCB on the same volume). 0 if none. Caller holds ViMutex.
+ */
+static WCHAR
+ViFindLetter(PDRIVER_OBJECT DriverObject, PFILE_OBJECT File)
+{
+    PDEVICE_OBJECT CurrentDO;
+    PDEVICE_EXTENSION DeviceExtension;
+    WCHAR Letter = 0;
+
+    for (CurrentDO = DriverObject->DeviceObject; CurrentDO != NULL && Letter == 0; CurrentDO = CurrentDO->NextDevice)
+    {
+        DeviceExtension = CurrentDO->DeviceExtension;
+        if (DeviceExtension->IsControl || DeviceExtension->GlobalName.Buffer == NULL)
+        {
+            continue;
+        }
+
+        ExAcquireFastMutex(&DeviceExtension->Lock);
+        if (DeviceExtension->VolumeObject == File ||
+            (DeviceExtension->VolumeObject != NULL &&
+             DeviceExtension->VolumeObject->FsContext != NULL &&
+             DeviceExtension->VolumeObject->FsContext == File->FsContext &&
+             DeviceExtension->VolumeObject->Vpb == File->Vpb))
+        {
+            Letter = DeviceExtension->GlobalName.Buffer[4];
+        }
+        ExReleaseFastMutex(&DeviceExtension->Lock);
+    }
+
+    return Letter;
+}
+
+static NTSTATUS
+ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
+{
+    NTSTATUS Status;
+    PIO_STACK_LOCATION Stack;
+    PDEVICE_OBJECT DeviceObject = NULL;
+    PATTACH_PARAMETERS Params;
+    PDEVICE_EXTENSION DeviceExtension;
+    PFILE_OBJECT AlreadyFile;
+    WCHAR Letter = 0;
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    if (Stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(ATTACH_PARAMETERS))
+    {
+        return ViSetIoStatus(STATUS_INFO_LENGTH_MISMATCH, 0, Irp);
+    }
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(WCHAR))
+    {
+        return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, sizeof(WCHAR), Irp);
+    }
+    Params = Irp->AssociatedIrp.SystemBuffer;
+    if ((Params->AttachFlags & ~ATTACH_FLAG_DETACH_ON_CLOSE) != 0)
+    {
+        return ViSetIoStatus(STATUS_INVALID_PARAMETER, 0, Irp);
+    }
+
+    ExAcquireFastMutex(&ViMutex);
+    /* One image is one drive: the file is in use already */
+    Status = ObReferenceObjectByHandle((HANDLE)(ULONG_PTR)Params->Mount.FileHandle, FILE_READ_DATA,
+                                       *IoFileObjectType, Irp->RequestorMode, (PVOID *)&AlreadyFile, NULL);
+    if (NT_SUCCESS(Status))
+    {
+        if (ViFindLetter(ControlObject->DriverObject, AlreadyFile) != 0)
+        {
+            Status = STATUS_SHARING_VIOLATION;
+        }
+        ObDereferenceObject(AlreadyFile);
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Status = ViCreateDriveLetter(ControlObject->DriverObject, (WCHAR)RtlUpcaseUnicodeChar(Params->Letter),
+                                     &Letter, &DeviceObject);
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Status = ViMountHandle(DeviceObject, Params->Mount.FileHandle, Irp->RequestorMode,
+                               Params->Mount.Path, Params->Mount.Length, Params->Mount.Flags);
+        if (!NT_SUCCESS(Status))
+        {
+            ViDeleteDevice(DeviceObject);
+        }
+        else
+        {
+            DeviceExtension = DeviceObject->DeviceExtension;
+            DeviceExtension->AutoRemove = TRUE;
+            if (Params->AttachFlags & ATTACH_FLAG_DETACH_ON_CLOSE)
+            {
+                DeviceExtension->Owner = Stack->FileObject;
+            }
+        }
+    }
+    ExReleaseFastMutex(&ViMutex);
+
+    if (!NT_SUCCESS(Status))
+    {
+        return ViSetIoStatus(Status, 0, Irp);
+    }
+
+    *(WCHAR *)Irp->AssociatedIrp.SystemBuffer = Letter;
+    return ViSetIoStatus(STATUS_SUCCESS, sizeof(WCHAR), Irp);
+}
+
+static NTSTATUS
+ViQueryImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
+{
+    NTSTATUS Status;
+    PFILE_OBJECT File;
+    PIO_STACK_LOCATION Stack;
+    PQUERY_IMAGE_PARAMETERS Params;
+    WCHAR Letter = 0;
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    if (Stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(QUERY_IMAGE_PARAMETERS))
+    {
+        return ViSetIoStatus(STATUS_INFO_LENGTH_MISMATCH, 0, Irp);
+    }
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(WCHAR))
+    {
+        return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, sizeof(WCHAR), Irp);
+    }
+    Params = Irp->AssociatedIrp.SystemBuffer;
+
+    Status = ObReferenceObjectByHandle((HANDLE)(ULONG_PTR)Params->FileHandle, 0, *IoFileObjectType,
+                                       Irp->RequestorMode, (PVOID *)&File, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        return ViSetIoStatus(Status, 0, Irp);
+    }
+
+    ExAcquireFastMutex(&ViMutex);
+    Letter = ViFindLetter(ControlObject->DriverObject, File);
+    ExReleaseFastMutex(&ViMutex);
+    ObDereferenceObject(File);
+
+    if (Letter == 0)
+    {
+        return ViSetIoStatus(STATUS_NOT_FOUND, 0, Irp);
+    }
+    *(WCHAR *)Irp->AssociatedIrp.SystemBuffer = Letter;
+    return ViSetIoStatus(STATUS_SUCCESS, sizeof(WCHAR), Irp);
+}
+
+static NTSTATUS
+ViGetDriveGeometry(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PDISK_GEOMETRY DiskGeo;
+    PIO_STACK_LOCATION Stack;
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    LONGLONG Sectors;
+
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    Sectors = (DeviceExtension->VolumeObject != NULL) ? (DeviceExtension->VolumeSize.QuadPart >> VCD_SECTOR_SHIFT) : -1;
+    ExReleaseFastMutex(&DeviceExtension->Lock);
+    if (Sectors < 0)
+    {
+        return ViSetIoStatus(STATUS_NO_MEDIA_IN_DEVICE, 0, Irp);
+    }
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    if (BooleanFlagOn(DeviceObject->Flags, DO_VERIFY_VOLUME) &&
+        !BooleanFlagOn(Stack->Flags, SL_OVERRIDE_VERIFY_VOLUME))
+    {
+        return ViVerifyVolume(DeviceObject, Irp);
+    }
+
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(DISK_GEOMETRY))
+    {
+        return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, sizeof(DISK_GEOMETRY), Irp);
+    }
+
+    DiskGeo = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(DiskGeo, sizeof(*DiskGeo));
+    DiskGeo->MediaType = RemovableMedia;
+    DiskGeo->BytesPerSector = VCD_SECTOR_SIZE;
+    DiskGeo->SectorsPerTrack = (ULONG)Sectors;
+    DiskGeo->Cylinders.QuadPart = 1;
+    DiskGeo->TracksPerCylinder = 1;
+
+    return ViSetIoStatus(STATUS_SUCCESS, sizeof(DISK_GEOMETRY), Irp);
+}
+
+static NTSTATUS
+ViCheckVerify(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack;
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    ULONG ChangeCount;
+    BOOLEAN HasMedia;
+
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    HasMedia = (DeviceExtension->VolumeObject != NULL);
+    ChangeCount = DeviceExtension->ChangeCount;
+    ExReleaseFastMutex(&DeviceExtension->Lock);
+    if (!HasMedia)
+    {
+        return ViSetIoStatus(STATUS_NO_MEDIA_IN_DEVICE, 0, Irp);
+    }
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    if (BooleanFlagOn(DeviceObject->Flags, DO_VERIFY_VOLUME) &&
+        !BooleanFlagOn(Stack->Flags, SL_OVERRIDE_VERIFY_VOLUME))
+    {
+        return ViSetIoStatus(STATUS_VERIFY_REQUIRED, 0, Irp);
+    }
+
+    /* The change count only when the caller has room for it */
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ULONG))
+    {
+        *(PULONG)Irp->AssociatedIrp.SystemBuffer = ChangeCount;
+        return ViSetIoStatus(STATUS_SUCCESS, sizeof(ULONG), Irp);
+    }
+
+    return ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
+}
+
+static ULONG
+ViComputeAddress(ULONG Address)
+{
+    UCHAR Local[4];
+
+    /* Convert LBA to MSF */
+    Local[0] = 0;
+    Local[1] = (UCHAR)(Address / 4500);
+    Local[2] = (UCHAR)(Address % 4500 / 75);
+    Local[3] = (UCHAR)(Address + 108 * Local[1] - 75 * Local[2]);
+
+    return *(ULONG *)(&Local[0]);
+}
+
+static VOID
+ViFillInTrackData(PTRACK_DATA TrackData, UCHAR Control, UCHAR Adr, UCHAR TrackNumber, ULONG Address)
+{
+    TrackData->Reserved = 0;
+    TrackData->Reserved1 = 0;
+    TrackData->Control = Control & 0xF;
+    TrackData->Adr = Adr;
+    TrackData->TrackNumber = TrackNumber;
+    *(ULONG *)(&TrackData->Address[0]) = ViComputeAddress(Address);
+}
+
+static NTSTATUS
+ViGetSectors(PDEVICE_EXTENSION DeviceExtension, PULONG Sectors)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    if (DeviceExtension->VolumeObject == NULL)
+    {
+        Status = STATUS_NO_MEDIA_IN_DEVICE;
+    }
+    else
+    {
+        *Sectors = (ULONG)(DeviceExtension->VolumeSize.QuadPart >> VCD_SECTOR_SHIFT);
+    }
+    ExReleaseFastMutex(&DeviceExtension->Lock);
+    return Status;
+}
+
+static VOID
+ViFillToc(PCDROM_TOC Toc, ULONG Sectors)
+{
+    Toc->Length[0] = 0;
+    Toc->Length[1] = 8;
+    Toc->FirstTrack = 1;
+    Toc->LastTrack = 1;
+    /* An ISO file is a single data track with a 2 s gap */
+    ViFillInTrackData(Toc->TrackData, TOC_DATA_TRACK, ADR_NO_MODE_INFORMATION, 1, 150);
+    ViFillInTrackData(&Toc->TrackData[1], TOC_DATA_TRACK, ADR_NO_MODE_INFORMATION, TOC_LAST_TRACK, Sectors + 150);
+}
+
+static NTSTATUS
+ViReadToc(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    NTSTATUS Status;
+    ULONG Sectors;
+    PIO_STACK_LOCATION Stack;
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
+    Status = ViGetSectors(DeviceExtension, &Sectors);
+    if (!NT_SUCCESS(Status))
+    {
+        return ViSetIoStatus(Status, 0, Irp);
+    }
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    if (BooleanFlagOn(DeviceObject->Flags, DO_VERIFY_VOLUME) &&
+        !BooleanFlagOn(Stack->Flags, SL_OVERRIDE_VERIFY_VOLUME))
+    {
+        return ViVerifyVolume(DeviceObject, Irp);
+    }
+
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(CDROM_TOC))
+    {
+        return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, sizeof(CDROM_TOC), Irp);
+    }
+
+    RtlZeroMemory(Irp->AssociatedIrp.SystemBuffer, sizeof(CDROM_TOC));
+    ViFillToc(Irp->AssociatedIrp.SystemBuffer, Sectors);
+
+    return ViSetIoStatus(STATUS_SUCCESS, sizeof(CDROM_TOC), Irp);
+}
+
+static NTSTATUS
+ViReadTocEx(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    NTSTATUS Status;
+    ULONG Sectors;
+    PIO_STACK_LOCATION Stack;
+    CDROM_READ_TOC_EX TocEx;
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
+    Status = ViGetSectors(DeviceExtension, &Sectors);
+    if (!NT_SUCCESS(Status))
+    {
+        return ViSetIoStatus(Status, 0, Irp);
+    }
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    if (BooleanFlagOn(DeviceObject->Flags, DO_VERIFY_VOLUME) &&
+        !BooleanFlagOn(Stack->Flags, SL_OVERRIDE_VERIFY_VOLUME))
+    {
+        return ViVerifyVolume(DeviceObject, Irp);
+    }
+
+    if (Stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(CDROM_READ_TOC_EX))
+    {
+        return ViSetIoStatus(STATUS_INFO_LENGTH_MISMATCH, sizeof(CDROM_READ_TOC_EX), Irp);
+    }
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < MAXIMUM_CDROM_SIZE)
+    {
+        return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, MAXIMUM_CDROM_SIZE, Irp);
+    }
+
+    /* The input and the output share one buffer: keep a copy of the request */
+    RtlCopyMemory(&TocEx, Irp->AssociatedIrp.SystemBuffer, sizeof(TocEx));
+    if ((TocEx.Reserved1 != 0) || (TocEx.Reserved2 != 0) || (TocEx.Reserved3 != 0))
+    {
+        return ViSetIoStatus(STATUS_INVALID_PARAMETER, 0, Irp);
+    }
+
+    if (((TocEx.Format == CDROM_READ_TOC_EX_FORMAT_SESSION) ||
+         (TocEx.Format == CDROM_READ_TOC_EX_FORMAT_PMA) ||
+         (TocEx.Format == CDROM_READ_TOC_EX_FORMAT_ATIP)) &&
+        TocEx.SessionTrack != 0)
+    {
+        return ViSetIoStatus(STATUS_INVALID_PARAMETER, 0, Irp);
+    }
+
+    if ((TocEx.Format != CDROM_READ_TOC_EX_FORMAT_TOC) &&
+        (TocEx.Format != CDROM_READ_TOC_EX_FORMAT_FULL_TOC) &&
+        (TocEx.Format != CDROM_READ_TOC_EX_FORMAT_CDTEXT) &&
+        (TocEx.Format != CDROM_READ_TOC_EX_FORMAT_SESSION) &&
+        (TocEx.Format != CDROM_READ_TOC_EX_FORMAT_PMA) &&
+        (TocEx.Format != CDROM_READ_TOC_EX_FORMAT_ATIP))
+    {
+        return ViSetIoStatus(STATUS_INVALID_PARAMETER, 0, Irp);
+    }
+
+    RtlZeroMemory(Irp->AssociatedIrp.SystemBuffer, MAXIMUM_CDROM_SIZE);
+    ViFillToc(Irp->AssociatedIrp.SystemBuffer, Sectors);
+
+    return ViSetIoStatus(STATUS_SUCCESS, sizeof(CDROM_TOC), Irp);
+}
+
+static NTSTATUS
+ViGetLastSession(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    NTSTATUS Status;
+    ULONG Sectors;
+    PIO_STACK_LOCATION Stack;
+    PCDROM_TOC_SESSION_DATA Toc;
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
+    Status = ViGetSectors(DeviceExtension, &Sectors);
+    if (!NT_SUCCESS(Status))
+    {
+        return ViSetIoStatus(Status, 0, Irp);
+    }
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    if (BooleanFlagOn(DeviceObject->Flags, DO_VERIFY_VOLUME) &&
+        !BooleanFlagOn(Stack->Flags, SL_OVERRIDE_VERIFY_VOLUME))
+    {
+        return ViVerifyVolume(DeviceObject, Irp);
+    }
+
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(CDROM_TOC_SESSION_DATA))
+    {
+        return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, sizeof(CDROM_TOC_SESSION_DATA), Irp);
+    }
+
+    Toc = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(Toc, sizeof(*Toc));
+    Toc->Length[0] = 0;
+    Toc->Length[1] = 8;
+    Toc->FirstCompleteSession = 1;
+    Toc->LastCompleteSession = 1;
+    ViFillInTrackData(Toc->TrackData, TOC_DATA_TRACK, ADR_NO_MODE_INFORMATION, 1, 150);
+
+    return ViSetIoStatus(STATUS_SUCCESS, sizeof(CDROM_TOC_SESSION_DATA), Irp);
+}
+
+static NTSTATUS
+ViEnumerateDrives(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PDRIVES_LIST DrivesList;
+    PIO_STACK_LOCATION Stack;
+    PDEVICE_OBJECT CurrentDO;
+    PDEVICE_EXTENSION DeviceExtension;
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(DRIVES_LIST))
+    {
+        return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, sizeof(DRIVES_LIST), Irp);
+    }
+
+    DrivesList = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(DrivesList, sizeof(*DrivesList));
+
+    ExAcquireFastMutex(&ViMutex);
+    for (CurrentDO = DeviceObject->DriverObject->DeviceObject; CurrentDO != NULL; CurrentDO = CurrentDO->NextDevice)
+    {
+        DeviceExtension = CurrentDO->DeviceExtension;
+        if (DeviceExtension->IsControl || DeviceExtension->GlobalName.Buffer == NULL ||
+            DrivesList->Count >= RTL_NUMBER_OF(DrivesList->Drives))
+        {
+            continue;
+        }
+        /* \??\X: -> X */
+        DrivesList->Drives[DrivesList->Count++] = DeviceExtension->GlobalName.Buffer[4];
+    }
+    ExReleaseFastMutex(&ViMutex);
+
+    return ViSetIoStatus(STATUS_SUCCESS, sizeof(DRIVES_LIST), Irp);
+}
+
+static NTSTATUS
+ViGetImagePath(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PIMAGE_PATH ImagePath;
+    PIO_STACK_LOCATION Stack;
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(IMAGE_PATH))
+    {
+        return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, sizeof(IMAGE_PATH), Irp);
+    }
+
+    ImagePath = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(ImagePath, sizeof(*ImagePath));
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    ImagePath->Mounted = (DeviceExtension->VolumeObject != NULL);
+    if (DeviceExtension->ImageName.Length != 0 && DeviceExtension->ImageName.Length <= VCD_MAX_PATH_BYTES)
+    {
+        ImagePath->Length = DeviceExtension->ImageName.Length;
+        RtlCopyMemory(ImagePath->Path, DeviceExtension->ImageName.Buffer, DeviceExtension->ImageName.Length);
+    }
+    ExReleaseFastMutex(&DeviceExtension->Lock);
+
+    return ViSetIoStatus(STATUS_SUCCESS, sizeof(IMAGE_PATH), Irp);
+}
+
+static NTSTATUS
+ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
+    if (DeviceExtension->IsControl)
+    {
+        return ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
+    }
+
+    SetFlag(DeviceObject->Flags, DO_VERIFY_VOLUME);
+
+    if (DeviceExtension->AutoRemove)
+    {
+        /* A mounted image goes away with its drive letter */
+        ExAcquireFastMutex(&ViMutex);
+        Status = ViDeleteDevice(DeviceObject);
+        ExReleaseFastMutex(&ViMutex);
+        return ViSetIoStatus(Status, 0, Irp);
+    }
+
+    /* The drive stays, the image can be mounted again (IOCTL_STORAGE_LOAD_MEDIA) */
+    ViReleaseImage(DeviceExtension);
+    return ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
+}
+
+static NTSTATUS
+ViRemountMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    NTSTATUS Status;
+    UNICODE_STRING Image;
+    PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    Status = ViAllocateUnicodeString(DeviceExtension->ImageName.MaximumLength, &Image);
+    if (NT_SUCCESS(Status))
+    {
+        RtlCopyUnicodeString(&Image, &DeviceExtension->ImageName);
+    }
+    ExReleaseFastMutex(&DeviceExtension->Lock);
+    if (!NT_SUCCESS(Status))
+    {
+        return ViSetIoStatus(Status, 0, Irp);
+    }
+
+    /* The file is opened again with the access of the system: only an image the drive had before */
+    Status = ViMountPath(DeviceObject, &Image, DeviceExtension->Flags);
+    ViFreeUnicodeString(&Image);
+
+    return ViSetIoStatus(Status, 0, Irp);
+}
+
+NTSTATUS
+NTAPI
+VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    NTSTATUS Status;
+    PIO_STACK_LOCATION Stack;
+    PMOUNT_PARAMETERS MountParameters;
+    PDEVICE_EXTENSION DeviceExtension;
+
+    DeviceExtension = DeviceObject->DeviceExtension;
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+
+    switch (Stack->Parameters.DeviceIoControl.IoControlCode)
+    {
+        /* First of all, our private IOCTLs */
+        case IOCTL_VCDROM_CREATE_DRIVE:
+            if (!DeviceExtension->IsControl)
+            {
+                Status = ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
+                break;
+            }
+            Status = ViCreateDevice(DeviceObject, Irp);
+            break;
+
+        case IOCTL_VCDROM_ATTACH_IMAGE:
+            if (!DeviceExtension->IsControl)
+            {
+                Status = ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
+                break;
+            }
+            Status = ViAttachImage(DeviceObject, Irp);
+            break;
+
+        case IOCTL_VCDROM_QUERY_IMAGE:
+            if (!DeviceExtension->IsControl)
+            {
+                Status = ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
+                break;
+            }
+            Status = ViQueryImage(DeviceObject, Irp);
+            break;
+
+        case IOCTL_VCDROM_DELETE_DRIVE:
+            /* Never the control device itself */
+            if (DeviceExtension->IsControl)
+            {
+                Status = ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
+                break;
+            }
+            ExAcquireFastMutex(&ViMutex);
+            Status = ViDeleteDevice(DeviceObject);
+            ExReleaseFastMutex(&ViMutex);
+            ViSetIoStatus(Status, 0, Irp);
+            break;
+
+        case IOCTL_VCDROM_MOUNT_IMAGE:
+            if (DeviceExtension->IsControl)
+            {
+                Status = ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
+                break;
+            }
+            if (Stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(MOUNT_PARAMETERS))
+            {
+                Status = ViSetIoStatus(STATUS_INFO_LENGTH_MISMATCH, 0, Irp);
+                break;
+            }
+            MountParameters = Irp->AssociatedIrp.SystemBuffer;
+            Status = ViMountHandle(DeviceObject, MountParameters->FileHandle, Irp->RequestorMode,
+                                   MountParameters->Path, MountParameters->Length, MountParameters->Flags);
+            ViSetIoStatus(Status, 0, Irp);
+            break;
+
+        case IOCTL_VCDROM_ENUMERATE_DRIVES:
+            Status = ViEnumerateDrives(DeviceObject, Irp);
+            break;
+
+        case IOCTL_VCDROM_GET_IMAGE_PATH:
+            if (DeviceExtension->IsControl)
+            {
+                Status = ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
+                break;
+            }
+            Status = ViGetImagePath(DeviceObject, Irp);
+            break;
+
+        /* Now, IOCTLs we have to handle as class driver; none of them on the control device */
+        case IOCTL_DISK_GET_DRIVE_GEOMETRY:
+        case IOCTL_CDROM_GET_DRIVE_GEOMETRY:
+        case IOCTL_DISK_CHECK_VERIFY:
+        case IOCTL_CDROM_CHECK_VERIFY:
+        case IOCTL_CDROM_READ_TOC:
+        case IOCTL_CDROM_READ_TOC_EX:
+        case IOCTL_CDROM_GET_LAST_SESSION:
+        case IOCTL_STORAGE_EJECT_MEDIA:
+        case IOCTL_CDROM_EJECT_MEDIA:
+        case IOCTL_STORAGE_LOAD_MEDIA:
+            if (DeviceExtension->IsControl)
+            {
+                Status = ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
+                break;
+            }
+
+            switch (Stack->Parameters.DeviceIoControl.IoControlCode)
+            {
+                case IOCTL_DISK_GET_DRIVE_GEOMETRY:
+                case IOCTL_CDROM_GET_DRIVE_GEOMETRY:
+                    Status = ViGetDriveGeometry(DeviceObject, Irp);
+                    break;
+
+                case IOCTL_DISK_CHECK_VERIFY:
+                case IOCTL_CDROM_CHECK_VERIFY:
+                    Status = ViCheckVerify(DeviceObject, Irp);
+                    break;
+
+                case IOCTL_CDROM_READ_TOC:
+                    Status = ViReadToc(DeviceObject, Irp);
+                    break;
+
+                case IOCTL_CDROM_READ_TOC_EX:
+                    Status = ViReadTocEx(DeviceObject, Irp);
+                    break;
+
+                case IOCTL_CDROM_GET_LAST_SESSION:
+                    Status = ViGetLastSession(DeviceObject, Irp);
+                    break;
+
+                case IOCTL_STORAGE_EJECT_MEDIA:
+                case IOCTL_CDROM_EJECT_MEDIA:
+                    Status = ViEjectMedia(DeviceObject, Irp);
+                    break;
+
+                default: /* IOCTL_STORAGE_LOAD_MEDIA: mount again what the drive had before */
+                    ExAcquireFastMutex(&DeviceExtension->Lock);
+                    Status = (DeviceExtension->ImageName.Buffer == NULL || DeviceExtension->VolumeObject != NULL) ?
+                             STATUS_SUCCESS : STATUS_PENDING;
+                    ExReleaseFastMutex(&DeviceExtension->Lock);
+                    if (Status == STATUS_PENDING)
+                    {
+                        Status = ViRemountMedia(DeviceObject, Irp);
+                    }
+                    else
+                    {
+                        ViSetIoStatus(Status, 0, Irp);
+                    }
+                    break;
+            }
+            break;
+
+        default:
+            Status = ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
+            DPRINT1("IOCTL: %x not supported\n", Stack->Parameters.DeviceIoControl.IoControlCode);
+            break;
+    }
+
+    /* Depending on the failure code, we may force a verify */
+    if (!NT_SUCCESS(Status) && Status != STATUS_VERIFY_REQUIRED)
+    {
+        if (Status == STATUS_DEVICE_NOT_READY || Status == STATUS_IO_TIMEOUT ||
+            Status == STATUS_MEDIA_WRITE_PROTECTED || Status == STATUS_NO_MEDIA_IN_DEVICE ||
+            Status == STATUS_UNRECOGNIZED_MEDIA || Status == STATUS_WRONG_VOLUME)
+        {
+            IoSetHardErrorOrVerifyDevice(Irp, DeviceObject);
+        }
+    }
+
+    IoCompleteRequest(Irp, IO_DISK_INCREMENT);
+
+    return Status;
+}
+
+/* The control handle of a process that attached with ATTACH_FLAG_DETACH_ON_CLOSE is closed: its drives go */
+NTSTATUS
+NTAPI
+VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PDEVICE_OBJECT CurrentDO, NextDO;
+    PDEVICE_EXTENSION DeviceExtension;
+    PFILE_OBJECT File = IoGetCurrentIrpStackLocation(Irp)->FileObject;
+
+    DeviceExtension = DeviceObject->DeviceExtension;
+    if (DeviceExtension->IsControl && File != NULL)
+    {
+        ExAcquireFastMutex(&ViMutex);
+        for (CurrentDO = DeviceObject->DriverObject->DeviceObject; CurrentDO != NULL; CurrentDO = NextDO)
+        {
+            NextDO = CurrentDO->NextDevice;
+            DeviceExtension = CurrentDO->DeviceExtension;
+            if (!DeviceExtension->IsControl && DeviceExtension->Owner == File)
+            {
+                ViDeleteDevice(CurrentDO);
+            }
+        }
+        ExReleaseFastMutex(&ViMutex);
+    }
+
+    ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
+{
+    NTSTATUS Status;
+    UNICODE_STRING DeviceName;
+    PDEVICE_OBJECT DeviceObject;
+    PDEVICE_EXTENSION DeviceExtension;
+
+    ExInitializeFastMutex(&ViMutex);
+
+    DriverObject->DriverUnload = VcdUnload;
+    DriverObject->MajorFunction[IRP_MJ_CREATE] = VcdHandle;
+    DriverObject->MajorFunction[IRP_MJ_CLOSE] = VcdHandle;
+    DriverObject->MajorFunction[IRP_MJ_CLEANUP] = VcdCleanup;
+    DriverObject->MajorFunction[IRP_MJ_READ] = VcdRead;
+    DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = VcdDeviceControl;
+
+    /* The control device receives the private IOCTLs */
+    RtlInitUnicodeString(&DeviceName, L"\\Device\\VirtualCdRom");
+    Status = IoCreateDevice(DriverObject, sizeof(DEVICE_EXTENSION), &DeviceName,
+                            FILE_DEVICE_CD_ROM, FILE_READ_ONLY_DEVICE, FALSE, &DeviceObject);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    ViInitializeDeviceExtension(DeviceObject, TRUE);
+    DeviceExtension = DeviceObject->DeviceExtension;
+
+    Status = ViAllocateUnicodeString(sizeof(L"\\??\\VirtualCdRom") + sizeof(WCHAR), &DeviceExtension->GlobalName);
+    if (NT_SUCCESS(Status))
+    {
+        RtlAppendUnicodeToString(&DeviceExtension->GlobalName, L"\\??\\VirtualCdRom");
+        Status = IoCreateSymbolicLink(&DeviceExtension->GlobalName, &DeviceName);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        ViFreeUnicodeString(&DeviceExtension->GlobalName);
+        IoDeleteDevice(DeviceObject);
+        return Status;
+    }
+    ClearFlag(DeviceObject->Flags, DO_DEVICE_INITIALIZING);
+
+    /* Images that were set up to be mounted at every start */
+    ViLoadImagesFromRegistry(DriverObject, RegistryPath);
+
+    return STATUS_SUCCESS;
+}
