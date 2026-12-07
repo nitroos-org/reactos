@@ -485,14 +485,21 @@ START_TEST(UdfRemoval)
                         Attach(Second, Path, ATTACH_FLAG_DETACH_ON_CLOSE, &Letter);
                 if (Error == ERROR_SUCCESS)
                 {
-                    ReadHello(Letter);
+                    /* Nothing of the file is read before the media goes: the read below goes through the cache, and
+                     * the paging read under it fails. The error comes back to the caller as it is. */
                     File = OpenHello(Letter);
                     ok(File != INVALID_HANDLE_VALUE, "cycle %lu: open %lu\n", i, GetLastError());
                     CloseHandle(Second);
                     Second = INVALID_HANDLE_VALUE;
                     if (File != INVALID_HANDLE_VALUE)
                     {
-                        ReadFile(File, &Bytes, sizeof(Bytes), &Bytes, NULL);
+                        BYTE Data[512];
+
+                        SetLastError(0xdeadbeef);
+                        ok(!ReadFile(File, Data, sizeof(Data), &Bytes, NULL),
+                           "cycle %lu: the file reads after the media went\n", i);
+                        ok(GetLastError() == ERROR_NOT_READY, "cycle %lu: read after the media went: %lu\n", i,
+                           GetLastError());
                         CloseHandle(File);
                     }
                 }
