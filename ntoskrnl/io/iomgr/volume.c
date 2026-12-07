@@ -979,6 +979,13 @@ IoVerifyVolume(IN PDEVICE_OBJECT DeviceObject,
             IoAcquireVpbSpinLock(&OldIrql);
             VpbFree = (Vpb && (Vpb->RealDevice == DeviceObject) && !Vpb->ReferenceCount &&
                        !(Vpb->Flags & (VPB_MOUNTED | VPB_LOCKED | VPB_PERSISTENT)));
+            /*
+             * A device that is being removed refuses mounts (VPB_REMOVE_PENDING):
+             * the fresh VPB keeps refusing them, as the VPBs that the file
+             * systems swap in do. Without, the mount below would put a volume
+             * on a device that goes, where no request reaches it any more.
+             */
+            if (Vpb) DeviceObject->Vpb->Flags |= (Vpb->Flags & VPB_REMOVE_PENDING);
             IoReleaseVpbSpinLock(OldIrql);
             /* The file system may have allocated it with a tag of its own */
             if (VpbFree) ExFreePool(Vpb);
