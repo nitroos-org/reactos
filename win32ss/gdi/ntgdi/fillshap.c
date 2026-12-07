@@ -436,7 +436,7 @@ NtGdiEllipse(
 
         DC_vPrepareDCsForBlit(dc, &RectBounds, NULL, NULL);
 
-        if (bRot)
+        if (bStroke)
         {
             ret = TRUE;
         }
@@ -1116,7 +1116,7 @@ IntRoundRect(
         RtlCopyMemory(&brushTemp, pbrFill, sizeof(brushTemp));
         brushTemp.ptOrigin.x += RectBounds.left - Left;
         brushTemp.ptOrigin.y += RectBounds.top - Top;
-        ret = bRot ? TRUE : IntFillRoundRect( dc,
+        ret = bStroke ? TRUE : IntFillRoundRect( dc,
                                 RectBounds.left,
                                 RectBounds.top,
                                 RectBounds.right,
