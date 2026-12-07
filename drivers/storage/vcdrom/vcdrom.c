@@ -65,9 +65,26 @@ typedef struct _DEVICE_EXTENSION
 #define TOC_DATA_TRACK 0x04
 #define TOC_LAST_TRACK 0xaa
 
-/* Serializes the creation and the removal of drives and the walks over the device list */
-static FAST_MUTEX ViMutex;
+/*
+ * Serializes the creation and the removal of drives and the walks over the device list. It is held across
+ * file I/O (the image is checked, flushed and closed under it), so it is a kernel mutex and not a fast mutex:
+ * a fast mutex raises the IRQL to APC_LEVEL, where the special kernel APC that completes a request that was
+ * not finished at once can never run, and the thread would wait for it for ever.
+ */
+static KMUTEX ViMutex;
 static ULONG ViDevicesCount;
+
+static VOID
+ViAcquireDrives(VOID)
+{
+    KeWaitForSingleObject(&ViMutex, Executive, KernelMode, FALSE, NULL);
+}
+
+static VOID
+ViReleaseDrives(VOID)
+{
+    KeReleaseMutex(&ViMutex, FALSE);
+}
 
 static NTSTATUS
 ViAllocateUnicodeString(USHORT BufferLength, PUNICODE_STRING UnicodeString)
@@ -250,13 +267,13 @@ VcdUnload(PDRIVER_OBJECT DriverObject)
 {
     PDEVICE_OBJECT DeviceObject, NextDevice;
 
-    ExAcquireFastMutex(&ViMutex);
+    ViAcquireDrives();
     for (DeviceObject = DriverObject->DeviceObject; DeviceObject != NULL; DeviceObject = NextDevice)
     {
         NextDevice = DeviceObject->NextDevice;
         ViDeleteDevice(DeviceObject);
     }
-    ExReleaseFastMutex(&ViMutex);
+    ViReleaseDrives();
 }
 
 /*
@@ -638,17 +655,17 @@ ViLoadImagesFromRegistry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPa
             continue;
         }
 
-        ExAcquireFastMutex(&ViMutex);
+        ViAcquireDrives();
         Status = ViCreateDriveLetter(DriverObject, Letter[0], &Effective, &DeviceObject);
-        ExReleaseFastMutex(&ViMutex);
+        ViReleaseDrives();
         if (NT_SUCCESS(Status))
         {
             Status = ViMountPath(DeviceObject, &ResString, 0, FALSE);
             if (!NT_SUCCESS(Status))
             {
-                ExAcquireFastMutex(&ViMutex);
+                ViAcquireDrives();
                 ViDeleteDevice(DeviceObject);
-                ExReleaseFastMutex(&ViMutex);
+                ViReleaseDrives();
             }
         }
     }
@@ -861,9 +878,9 @@ ViCreateDevice(PDEVICE_OBJECT ControlObject, PIRP Irp)
         return ViSetIoStatus(STATUS_BUFFER_TOO_SMALL, sizeof(WCHAR), Irp);
     }
 
-    ExAcquireFastMutex(&ViMutex);
+    ViAcquireDrives();
     Status = ViCreateDriveLetter(ControlObject->DriverObject, 0, &Letter, &DeviceObject);
-    ExReleaseFastMutex(&ViMutex);
+    ViReleaseDrives();
     if (!NT_SUCCESS(Status))
     {
         return ViSetIoStatus(Status, 0, Irp);
@@ -934,7 +951,7 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
         return ViSetIoStatus(STATUS_INVALID_PARAMETER, 0, Irp);
     }
 
-    ExAcquireFastMutex(&ViMutex);
+    ViAcquireDrives();
     /* One image is one drive: the file is in use already */
     Status = ObReferenceObjectByHandle((HANDLE)(ULONG_PTR)Params->Mount.FileHandle, FILE_READ_DATA,
                                        *IoFileObjectType, Irp->RequestorMode, (PVOID *)&AlreadyFile, NULL);
@@ -970,7 +987,7 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
             }
         }
     }
-    ExReleaseFastMutex(&ViMutex);
+    ViReleaseDrives();
 
     if (!NT_SUCCESS(Status))
     {
@@ -1008,9 +1025,9 @@ ViQueryImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
         return ViSetIoStatus(Status, 0, Irp);
     }
 
-    ExAcquireFastMutex(&ViMutex);
+    ViAcquireDrives();
     Letter = ViFindLetter(ControlObject->DriverObject, File);
-    ExReleaseFastMutex(&ViMutex);
+    ViReleaseDrives();
     ObDereferenceObject(File);
 
     if (Letter == 0)
@@ -1305,7 +1322,7 @@ ViEnumerateDrives(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     DrivesList = Irp->AssociatedIrp.SystemBuffer;
     RtlZeroMemory(DrivesList, sizeof(*DrivesList));
 
-    ExAcquireFastMutex(&ViMutex);
+    ViAcquireDrives();
     for (CurrentDO = DeviceObject->DriverObject->DeviceObject; CurrentDO != NULL; CurrentDO = CurrentDO->NextDevice)
     {
         DeviceExtension = CurrentDO->DeviceExtension;
@@ -1317,7 +1334,7 @@ ViEnumerateDrives(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         /* \GLOBAL??\X: -> X */
         DrivesList->Drives[DrivesList->Count++] = DeviceExtension->GlobalName.Buffer[VCD_LETTER_INDEX];
     }
-    ExReleaseFastMutex(&ViMutex);
+    ViReleaseDrives();
 
     return ViSetIoStatus(STATUS_SUCCESS, sizeof(DRIVES_LIST), Irp);
 }
@@ -1365,9 +1382,9 @@ ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     if (DeviceExtension->AutoRemove)
     {
         /* A mounted image goes away with its drive letter */
-        ExAcquireFastMutex(&ViMutex);
+        ViAcquireDrives();
         Status = ViDeleteDevice(DeviceObject);
-        ExReleaseFastMutex(&ViMutex);
+        ViReleaseDrives();
         return ViSetIoStatus(Status, 0, Irp);
     }
 
@@ -1473,9 +1490,9 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 Status = ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
                 break;
             }
-            ExAcquireFastMutex(&ViMutex);
+            ViAcquireDrives();
             Status = ViDeleteDevice(DeviceObject);
-            ExReleaseFastMutex(&ViMutex);
+            ViReleaseDrives();
             ViSetIoStatus(Status, 0, Irp);
             break;
 
@@ -1628,7 +1645,7 @@ VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     DeviceExtension = DeviceObject->DeviceExtension;
     if (DeviceExtension->IsControl && File != NULL)
     {
-        ExAcquireFastMutex(&ViMutex);
+        ViAcquireDrives();
         for (CurrentDO = DeviceObject->DriverObject->DeviceObject; CurrentDO != NULL; CurrentDO = NextDO)
         {
             NextDO = CurrentDO->NextDevice;
@@ -1638,7 +1655,7 @@ VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 ViDeleteDevice(CurrentDO);
             }
         }
-        ExReleaseFastMutex(&ViMutex);
+        ViReleaseDrives();
     }
 
     ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
@@ -1655,7 +1672,7 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     PDEVICE_OBJECT DeviceObject;
     PDEVICE_EXTENSION DeviceExtension;
 
-    ExInitializeFastMutex(&ViMutex);
+    KeInitializeMutex(&ViMutex, 0);
 
     DriverObject->DriverUnload = VcdUnload;
     DriverObject->MajorFunction[IRP_MJ_CREATE] = VcdHandle;
