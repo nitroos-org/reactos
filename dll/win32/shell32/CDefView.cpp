@@ -98,6 +98,29 @@ struct PERSISTCLASSICVIEWSTATE
     FOLDERSETTINGS FolderSettings;
 };
 
+/*
+ * Free icon positions of the desktop, kept in the view state property bag under
+ * "NitroItemPos<width>x<height>(<monitors>)". Private to this shell, it is not the
+ * format of the Windows "ItemPos" value. The header is followed by Count records,
+ * each a PERSISTITEMPOSENTRY followed by cbPidl bytes of the child pidl.
+ */
+struct PERSISTITEMPOS
+{
+    static const UINT SIG = ('N' << 0) | ('I' << 8) | ('P' << 16) | ('1' << 24);
+    static const UINT MAXCOUNT = 4096;
+    UINT Signature;
+    UINT Count;
+};
+
+struct PERSISTITEMPOSENTRY
+{
+    LONG x;
+    LONG y;
+    UINT cbPidl;
+};
+
+static const WCHAR g_ItemPosName[] = L"NitroItemPos";
+
 static UINT
 GetContextMenuFlags(IShellBrowser *pSB, SFGAOF sfgao)
 {
@@ -283,6 +306,7 @@ private:
     // ms: what comes within an interval is kept (the latest PIDL of every item) and shown together at its end
     HDPA                      m_PendingUpdates;
     bool                      m_UpdateTimerOn;
+    bool                      m_RestoreItemPositionsPending;
 
     CLSID m_Category;
     BOOL  m_Destroyed;
@@ -366,6 +390,9 @@ public:
     HRESULT GetDefaultViewStream(DWORD Stgm, IStream **ppStream);
     HRESULT LoadViewState();
     HRESULT SaveViewState(IStream *pStream);
+    HRESULT SaveItemPositions(IPropertyBag *pPB);
+    void RestoreItemPositions();
+    void SaveDesktopViewState();
     void UpdateFolderViewFlags();
     UINT GetItemActivateFlags();
 
@@ -636,6 +663,7 @@ CDefView::CDefView() :
     m_HasCutItems(false),
     m_PendingUpdates(NULL),
     m_UpdateTimerOn(false),
+    m_RestoreItemPositionsPending(false),
     m_Destroyed(FALSE)
 {
     ZeroMemory(&m_FolderSettings, sizeof(m_FolderSettings));
@@ -911,7 +939,7 @@ BOOL CDefView::CreateList()
     TRACE("%p\n", this);
 
     dwStyle = WS_TABSTOP | WS_VISIBLE | WS_CHILDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN |
-              LVS_SHAREIMAGELISTS | LVS_EDITLABELS | LVS_AUTOARRANGE; // FIXME: Remove LVS_AUTOARRANGE when the view is able to save ItemPos
+              LVS_SHAREIMAGELISTS | LVS_EDITLABELS;
     dwExStyle = (m_FolderSettings.fFlags & FWF_NOCLIENTEDGE) ? 0 : WS_EX_CLIENTEDGE;
     ListExStyle = LVS_EX_INFOTIP | LVS_EX_LABELTIP;
 
@@ -923,6 +951,7 @@ BOOL CDefView::CreateList()
     }
     else
     {
+        dwStyle |= LVS_AUTOARRANGE; // FIXME: Remove when folder views are able to save ItemPos (the desktop does)
         dwStyle |= LVS_SHOWSELALWAYS; // MSDN says FWF_SHOWSELALWAYS is deprecated, always turn on for folders
         dwStyle |= (m_FolderSettings.fFlags & FWF_ALIGNLEFT) ? LVS_ALIGNLEFT : LVS_ALIGNTOP;
 #if 0 // FIXME: Temporarily disabled until ListView is fixed (CORE-19624, CORE-19818)
@@ -1667,6 +1696,9 @@ HRESULT CDefView::FillList(BOOL IsRefreshCommand)
         }
     }
     _Sort(sortCol);
+    // The list view arranges all icons again when it paints for the first time after the items were added:
+    // the positions are put back from the first NM_CUSTOMDRAW after that (see OnNotify)
+    m_RestoreItemPositionsPending = IsDesktop();
 
     if (m_viewinfo_data.hbmBack)
     {
@@ -2720,18 +2752,21 @@ LRESULT CDefView::OnCommand(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHand
             break;
         case FCIDM_SHVIEW_SNAPTOGRID:
             m_ListView.Arrange(LVA_SNAPTOGRID);
+            SaveDesktopViewState();
             break;
         case FCIDM_SHVIEW_ALIGNTOGRID:
             if (_GetSnapToGrid() == S_OK)
                 m_ListView.SetExtendedListViewStyle(0, LVS_EX_SNAPTOGRID);
             else
                 ArrangeGrid();
+            SaveDesktopViewState();
             break;
         case FCIDM_SHVIEW_AUTOARRANGE:
             if (GetAutoArrange() == S_OK)
                 m_ListView.ModifyStyle(LVS_AUTOARRANGE, 0);
             else
                 AutoArrange();
+            SaveDesktopViewState();
             break;
         case FCIDM_SHVIEW_SELECTALL:
             if (_DoFolderViewCB(SFVM_CANSELECTALL, 0, 0) != S_FALSE)
@@ -2826,6 +2861,12 @@ LRESULT CDefView::OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
             break;
         case NM_CUSTOMDRAW:
             TRACE("-- NM_CUSTOMDRAW %p\n", this);
+            if (m_RestoreItemPositionsPending && lpnmh->hwndFrom == m_ListView.m_hWnd &&
+                ((LPNMCUSTOMDRAW)lParam)->dwDrawStage == CDDS_PREPAINT)
+            {
+                m_RestoreItemPositionsPending = false;
+                RestoreItemPositions();
+            }
             return CDRF_DODEFAULT;
         case NM_RELEASEDCAPTURE:
             TRACE("-- NM_RELEASEDCAPTURE %p\n", this);
@@ -3540,8 +3581,11 @@ HRESULT CDefView::LoadViewState()
         hrColumns = LoadColumnsStream(cols, pS);
     }
     m_FolderSettings.ViewMode = cvs.FolderSettings.ViewMode;
-    m_FolderSettings.fFlags &= ~cvs.VALIDFWF;
-    m_FolderSettings.fFlags |= cvs.FolderSettings.fFlags & cvs.VALIDFWF;
+    UINT validfwf = cvs.VALIDFWF;
+    if (fallback && IsDesktop())
+        validfwf &= ~(FWF_AUTOARRANGE | FWF_SNAPTOGRID); // Nothing saved for the desktop yet, keep what the shell asked for
+    m_FolderSettings.fFlags &= ~validfwf;
+    m_FolderSettings.fFlags |= cvs.FolderSettings.fFlags & validfwf;
     if (SUCCEEDED(hrColumns))
     {
         BOOL failed = FALSE;
@@ -3609,17 +3653,8 @@ HRESULT CDefView::SaveViewState(IStream *pStream)
         pStream = cols.Count ? SHCreateMemStream((LPBYTE)&cols, cbColumns) : NULL;
         if (!pStream || FAILED(SHPropertyBag_WriteStream(pPB, L"ColInfo", pStream)))
             SHPropertyBag_Delete(pPB, L"ColInfo");
-#if 0 // TODO
-        WCHAR name[MAX_PATH];
-        memcpy(name, L"ItemPos", sizeof(L"ItemPos"));
-        if (SHGetPerScreenResName(name + 7, _countof(name) - 7, 0))
-        {
-            if (GetAutoArrange() == S_FALSE)
-                // TODO: Save listview item positions
-            else
-                SHPropertyBag_Delete(pPB, name);
-        }
-#endif
+        if (IsDesktop())
+            SaveItemPositions(pPB);
         pPB->Release();
     }
     else if (SUCCEEDED(hr = (m_pShellBrowser ? m_pShellBrowser->GetViewStateStream(STGM_WRITE, &pStream) : E_UNEXPECTED)))
@@ -3636,6 +3671,116 @@ HRESULT CDefView::SaveViewState(IStream *pStream)
     if (pStream)
         pStream->Release();
     return hr;
+}
+
+static BOOL GetItemPosName(WCHAR *name, UINT cch)
+{
+    const UINT cchBase = _countof(g_ItemPosName) - 1;
+    if (cch <= cchBase)
+        return FALSE;
+    memcpy(name, g_ItemPosName, cchBase * sizeof(WCHAR));
+    return SHGetPerScreenResName(name + cchBase, cch - cchBase, 0) > 0;
+}
+
+// Save the icon positions of the desktop for the current screen resolution (only free positions are kept)
+HRESULT CDefView::SaveItemPositions(IPropertyBag *pPB)
+{
+    WCHAR name[MAX_PATH];
+    if (!GetItemPosName(name, _countof(name)))
+        return E_FAIL;
+
+    INT cItems = m_ListView.m_hWnd ? m_ListView.GetItemCount() : 0;
+    if (GetAutoArrange() == S_OK || cItems <= 0 || (UINT)cItems > PERSISTITEMPOS::MAXCOUNT)
+    {
+        SHPropertyBag_Delete(pPB, name);
+        return S_FALSE;
+    }
+
+    SIZE_T cb = sizeof(PERSISTITEMPOS);
+    for (INT i = 0; i < cItems; ++i)
+    {
+        PCUITEMID_CHILD pidl = _PidlByItem(i);
+        if (pidl)
+            cb += sizeof(PERSISTITEMPOSENTRY) + ILGetSize(pidl);
+    }
+    LPBYTE pb = (LPBYTE)SHAlloc(cb);
+    if (!pb)
+        return E_OUTOFMEMORY;
+
+    PERSISTITEMPOS *pHeader = (PERSISTITEMPOS *)pb;
+    pHeader->Signature = PERSISTITEMPOS::SIG;
+    pHeader->Count = 0;
+    SIZE_T off = sizeof(PERSISTITEMPOS);
+    for (INT i = 0; i < cItems; ++i)
+    {
+        PCUITEMID_CHILD pidl = _PidlByItem(i);
+        POINT pt;
+        if (!pidl || !m_ListView.GetItemPosition(i, &pt))
+            continue;
+        PERSISTITEMPOSENTRY *pEntry = (PERSISTITEMPOSENTRY *)(pb + off);
+        pEntry->x = pt.x;
+        pEntry->y = pt.y;
+        pEntry->cbPidl = ILGetSize(pidl);
+        memcpy(pEntry + 1, pidl, pEntry->cbPidl);
+        off += sizeof(*pEntry) + pEntry->cbPidl;
+        pHeader->Count++;
+    }
+
+    CComPtr<IStream> pStream;
+    pStream.Attach(SHCreateMemStream(pb, (UINT)off));
+    SHFree(pb);
+    if (!pStream)
+        return E_OUTOFMEMORY;
+    return SHPropertyBag_WriteStream(pPB, name, pStream);
+}
+
+// Put the desktop icons back where the user left them (free positions only, never with Auto Arrange)
+void CDefView::RestoreItemPositions()
+{
+    WCHAR name[MAX_PATH];
+    CComPtr<IPropertyBag> pPB;
+    CComPtr<IStream> pS;
+    PERSISTITEMPOS header;
+
+    if (!IsDesktop() || !m_ListView.m_hWnd || GetAutoArrange() == S_OK)
+        return;
+    if (!GetItemPosName(name, _countof(name)) ||
+        FAILED(IUnknown_QueryServicePropertyBag(m_pShellBrowser, SHGVSPB_FOLDER, IID_PPV_ARG(IPropertyBag, &pPB))) ||
+        FAILED(SHPropertyBag_ReadStream(pPB, name, &pS)) ||
+        FAILED(Read(pS, &header, sizeof(header))) ||
+        header.Signature != PERSISTITEMPOS::SIG || header.Count > PERSISTITEMPOS::MAXCOUNT)
+    {
+        return;
+    }
+
+    for (UINT i = 0; i < header.Count; ++i)
+    {
+        PERSISTITEMPOSENTRY entry;
+        if (FAILED(Read(pS, &entry, sizeof(entry))) || entry.cbPidl < sizeof(USHORT) || entry.cbPidl > 0x1000)
+            break;
+        // Room for a terminator of our own: a damaged value must not make ILGetSize read past the buffer
+        PITEMID_CHILD pidl = (PITEMID_CHILD)SHAlloc(entry.cbPidl + sizeof(USHORT));
+        if (!pidl)
+            break;
+        memset((LPBYTE)pidl + entry.cbPidl, 0, sizeof(USHORT));
+        if (SUCCEEDED(Read(pS, pidl, entry.cbPidl)) && ILGetSize(pidl) == entry.cbPidl)
+        {
+            int iItem = LV_FindItemByPidl(pidl);
+            if (iItem >= 0)
+            {
+                POINT pt = { entry.x, entry.y };
+                m_ListView.SetItemPosition(iItem, &pt);
+            }
+        }
+        SHFree(pidl);
+    }
+}
+
+// The desktop is not saved when it is closed (the shell may be killed), so save after each change of the layout
+void CDefView::SaveDesktopViewState()
+{
+    if (IsDesktop() && !SHRestricted(REST_NOSAVESET))
+        SaveViewState();
 }
 
 HRESULT WINAPI CDefView::SaveViewState()
@@ -4856,6 +5001,7 @@ HRESULT WINAPI CDefView::Drop(IDataObject* pDataObject, DWORD grfKeyState, POINT
             }
         }
         m_ListView.SetRedraw(TRUE);
+        SaveDesktopViewState();
     }
     else if (m_pCurDropTarget)
     {

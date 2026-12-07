@@ -373,7 +373,21 @@ i8042KbdDpcRoutine(
 	ASSERT(KeGetCurrentIrql() == Irql);
 
 	Irql = KeAcquireInterruptSpinLock(PortDeviceExtension->HighestDIRQLInterrupt);
+	if (KeysTransferred > KeysInBufferCopy)
+		KeysTransferred = KeysInBufferCopy;
 	DeviceExtension->KeysInBuffer -= KeysTransferred;
+	/*
+	 * Keys that arrived while the class callback ran were appended behind the
+	 * ones handed over. Move them to the start of the buffer, the next run
+	 * sends from there; otherwise it would send the old keys again and lose
+	 * the new ones.
+	 */
+	if (KeysTransferred != 0 && DeviceExtension->KeysInBuffer != 0)
+	{
+		RtlMoveMemory(DeviceExtension->KeyboardBuffer,
+		              DeviceExtension->KeyboardBuffer + KeysTransferred,
+		              DeviceExtension->KeysInBuffer * sizeof(KEYBOARD_INPUT_DATA));
+	}
 	KeReleaseInterruptSpinLock(PortDeviceExtension->HighestDIRQLInterrupt, Irql);
 }
 
@@ -910,6 +924,15 @@ i8042KbdInterruptService(
 			default:
 				break;
 		}
+	}
+
+	/* The buffer is full: there is no slot to write to */
+	if (DeviceExtension->KeysInBuffer >= PortDeviceExtension->Settings.KeyboardDataQueueSize)
+	{
+		WARN_(I8042PRT, "Keyboard buffer overflow\n");
+		DeviceExtension->KeyboardScanState = Normal;
+		KeInsertQueueDpc(&DeviceExtension->DpcKeyboard, NULL, NULL);
+		return TRUE;
 	}
 
 	/* Update InputData */
