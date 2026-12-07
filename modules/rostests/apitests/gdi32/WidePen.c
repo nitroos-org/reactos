@@ -882,6 +882,94 @@ static void test_WindowDC(void)
     }
 }
 
+/* A filled shape with a wide pen has no pixel of the background inside it that is cut off from the outside: the fill and
+   the stroke of the outline meet (Ellipse, RoundRect, Pie and Chord, pens of 2 to 5 pixels; Windows leaves none) */
+static BYTE g_seen[DIMS * DIMS];
+static int g_stack[DIMS * DIMS];
+
+static int EnclosedBackground(void)
+{
+    int sp = 0, i, n = 0;
+
+    ZeroMemory(g_seen, sizeof(g_seen));
+    for (i = 0; i < DIMS * DIMS; i++)
+    {
+        int x = i % DIMS, y = i / DIMS;
+
+        if ((x == 0 || y == 0 || x == DIMS - 1 || y == DIMS - 1) && (g_bits[i] & 0xFFFFFF) == 0xFFFFFF)
+        {
+            g_seen[i] = 1;
+            g_stack[sp++] = i;
+        }
+    }
+    while (sp)
+    {
+        int p = g_stack[--sp], x = p % DIMS, y = p / DIMS, k;
+        int nb[4] = { x > 0 ? p - 1 : -1, x < DIMS - 1 ? p + 1 : -1, y > 0 ? p - DIMS : -1, y < DIMS - 1 ? p + DIMS : -1 };
+
+        for (k = 0; k < 4; k++)
+        {
+            if (nb[k] >= 0 && !g_seen[nb[k]] && (g_bits[nb[k]] & 0xFFFFFF) == 0xFFFFFF)
+            {
+                g_seen[nb[k]] = 1;
+                g_stack[sp++] = nb[k];
+            }
+        }
+    }
+    for (i = 0; i < DIMS * DIMS; i++)
+        if (!g_seen[i] && (g_bits[i] & 0xFFFFFF) == 0xFFFFFF)
+            n++;
+    return n;
+}
+
+static void test_Pinholes(void)
+{
+    static const char *names[4] = { "Ellipse", "RoundRect", "Pie", "Chord" };
+    int shape, w, sz, off, total = 0, bad = 0, cases = 0;
+
+    for (shape = 0; shape < 4; shape++)
+    {
+        for (w = 2; w <= 5; w++)
+        {
+            for (sz = 9; sz < 200; sz += 7)
+            {
+                for (off = 0; off < 2; off++)
+                {
+                    HPEN pen = CreatePen(PS_SOLID, w, RGB(0, 255, 0));
+                    HBRUSH brush = CreateSolidBrush(RGB(255, 0, 0));
+                    HGDIOBJ oldPen = SelectObject(g_dc, pen), oldBrush = SelectObject(g_dc, brush);
+                    int l = 20 + off, t = 25, r = l + sz, b = t + sz * 3 / 4 + 3, holes;
+
+                    Clear();
+                    switch (shape)
+                    {
+                        case 0: Ellipse(g_dc, l, t, r, b); break;
+                        case 1: RoundRect(g_dc, l, t, r, b, sz / 2, sz / 3); break;
+                        case 2: Pie(g_dc, l, t, r, b, l + sz / 3, b, r, t + (b - t) / 3); break;
+                        default: Chord(g_dc, l, t, r, b, l + sz / 3, b, r, t + (b - t) / 3); break;
+                    }
+                    GdiFlush();
+                    holes = EnclosedBackground();
+                    cases++;
+                    if (holes)
+                    {
+                        bad++;
+                        total += holes;
+                        if (bad <= 10)
+                            ok(0, "%s pen %d size %d offset %d: %d background pixels inside the shape\n",
+                               names[shape], w, sz, off, holes);
+                    }
+                    SelectObject(g_dc, oldPen);
+                    SelectObject(g_dc, oldBrush);
+                    DeleteObject(pen);
+                    DeleteObject(brush);
+                }
+            }
+        }
+    }
+    ok(bad == 0, "%d of %d shapes have %d background pixels inside\n", bad, cases, total);
+}
+
 START_TEST(WidePen)
 {
     BITMAPINFO bi;
@@ -908,6 +996,7 @@ START_TEST(WidePen)
     test_ShapeWidths();
     test_ShapePlacement();
     test_WindowDC();
+    test_Pinholes();
 
     SelectObject(g_dc, g_bmpOld);
     DeleteObject(g_bmp);

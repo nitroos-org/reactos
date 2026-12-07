@@ -3355,7 +3355,8 @@ PATH_IsShapeStroked(DC *dc, PBRUSH pbrLine)
     return PATH_IsWidePen(dc, pbrLine);
 }
 
-/* Draws a shape as a path: fills it (only under a rotation: the box fill of the caller is right without one) and
+/* Draws a shape as a path: fills it (the callers do not fill the box of a shape that is stroked: the fill of the path lies
+   under the stroke, which is centred on the path, so no pixel between the two is left out) and
    strokes it with the pen of the DC (nothing for a null pen). The coordinates are the logical ones of the call. For PATH_SHAPE_ROUNDRECT p1
    and p2 are the width and height of the corner ellipse; for PATH_SHAPE_ARC p1,p2 is the start and p3,p4 the end point.
    bRot is PATH_IsWorldRotated of the caller. The DC does not hold an open path. */
@@ -3418,8 +3419,8 @@ PATH_DrawShape(
         PBRUSH pbrLine = dc->dclevel.pbrLine;
 
         ret = TRUE;
-        /* The fill of a rotated shape is the path (the box fill of the callers is axis-aligned) */
-        if (bRot && pbrFill && !(pbrFill->flAttrs & BR_IS_NULL) &&
+        /* The fill of a stroked shape is the path: a box fill and a stroke of a pen of 2 or 3 pixels left pixels between them */
+        if (pbrFill && !(pbrFill->flAttrs & BR_IS_NULL) &&
             (iShape != PATH_SHAPE_ARC || arctype == GdiTypeChord || arctype == GdiTypePie))
         {
             /* The region is made of lines */

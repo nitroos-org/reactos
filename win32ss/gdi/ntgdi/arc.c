@@ -304,7 +304,7 @@ IntArc( DC *dc,
 
     dc->ptlDrawShift = dc->ptlDCOrig;
 
-    if (((arctype == GdiTypePie) || (arctype == GdiTypeChord)) && !bRot)
+    if (((arctype == GdiTypePie) || (arctype == GdiTypeChord)) && !bStroke)
     {
         ret = IntFillArc( dc,
               RectBounds.left,
