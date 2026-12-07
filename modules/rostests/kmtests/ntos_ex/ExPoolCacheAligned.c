@@ -186,15 +186,25 @@ Bench(
     }
 }
 
-START_TEST(ExPoolCacheAligned)
+/* The micro benchmark alone (hidden: informational, not part of the functional test) */
+START_TEST(ExPoolCacheAlignedBench)
 {
-    ULONG Align = KeGetRecommendedSharedDataAlignment();
-    PVOID Buffer, Buffer2;
-
     Bench(NonPagedPool, "NonPagedPool");
     Bench(PagedPool, "PagedPool");
     Bench(NonPagedPoolCacheAligned, "NonPagedPoolCacheAligned");
     Bench(PagedPoolCacheAligned, "PagedPoolCacheAligned");
+}
+
+/*
+ * The blocks of the sweeps below carry the tag "CAln" (TAG_CALIGN). With special pool configured for that tag
+ * (HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management: PoolTag REG_DWORD 0x70536D4B,
+ * SpecialPoolTags REG_SZ "CAln") a cache-aligned request must still return an aligned block (special pool
+ * refuses these types, so the pool serves them from a page).
+ */
+START_TEST(ExPoolCacheAligned)
+{
+    ULONG Align = KeGetRecommendedSharedDataAlignment();
+    PVOID Buffer, Buffer2;
 
     trace("Recommended shared data alignment: %lu\n", Align);
     ok(Align >= 16 && (Align & (Align - 1)) == 0, "Bad alignment %lu\n", Align);

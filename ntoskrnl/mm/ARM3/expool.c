@@ -2059,8 +2059,17 @@ ExpAllocateCacheAligned(IN ULONG OriginalType,
     // Worst case the leading piece is Align + POOL_BLOCK_SIZE bytes (a piece of
     // exactly one block cannot exist, as it could not hold a free list entry).
     // If that does not fit in a pool page, use a whole page: page aligned.
+    // (A page is a big pool allocation: ExAllocatePoolWithQuotaTag does not
+    // charge quota for it, as for every request above POOL_MAX_ALLOC.)
     //
-    if (NumberOfBytes + Align + POOL_BLOCK_SIZE > POOL_MAX_ALLOC)
+    // The same for a tag that special pool selects for the block the carve
+    // would allocate: a special pool block has no pool header to carve and is
+    // not cache line aligned (special pool refuses the cache-aligned types),
+    // so the page, which is aligned, serves the request instead.
+    //
+    if ((NumberOfBytes + Align + POOL_BLOCK_SIZE > POOL_MAX_ALLOC) ||
+        ((ExpPoolFlags & POOL_FLAG_SPECIAL_POOL) &&
+         MmUseSpecialPool(NumberOfBytes + Align + POOL_BLOCK_SIZE, Tag)))
         return ExAllocatePoolWithTag(OriginalType, PAGE_SIZE, Tag);
 
     InnerType = OriginalType & ~CACHE_ALIGNED_POOL_MASK;
@@ -2070,7 +2079,8 @@ ExpAllocateCacheAligned(IN ULONG OriginalType,
     if (!Buffer) return NULL;
 
     //
-    // Special pool blocks have no pool header and cannot be carved
+    // Special pool was ruled out above; should the patterns have changed in
+    // between, a special pool block has no pool header and cannot be carved
     //
     if ((ExpPoolFlags & POOL_FLAG_SPECIAL_POOL) && MmIsSpecialPoolAddress(Buffer))
         return Buffer;
