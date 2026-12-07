@@ -117,6 +117,7 @@ wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nSh
     int argc;
     PWSTR *argv;
     WCHAR Full[MAX_PATH];
+    DWORD Length;
     int Result = 2;
 
     argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -126,9 +127,12 @@ wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nSh
         return 2;
     }
 
-    if (GetFullPathNameW(argv[2], ARRAYSIZE(Full), Full, NULL) == 0)
+    /* A result as long as the buffer or longer is the size it would need: Full holds nothing usable then */
+    Length = GetFullPathNameW(argv[2], ARRAYSIZE(Full), Full, NULL);
+    if (Length == 0 || Length >= ARRAYSIZE(Full))
     {
-        ShowError(argv[2], L"The path is not valid.", GetLastError());
+        ShowError(argv[2], L"The path is not valid.", Length == 0 ? GetLastError() : ERROR_FILENAME_EXCED_RANGE);
+        LocalFree(argv);
         return 2;
     }
 
