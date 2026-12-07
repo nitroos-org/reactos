@@ -69,4 +69,20 @@ typedef struct _IMAGE_PATH
     USHORT Mounted;
 } IMAGE_PATH, *PIMAGE_PATH;
 
+/*
+ * A 32-bit caller (WoW64 passes these buffers on unchanged) and the 64-bit driver must see the same layout. The
+ * Windows ABI aligns a 64-bit member to 8 bytes on x86 too (the compilers of the tree target it: MinGW and MSVC);
+ * a compiler that did not would fail here.
+ */
+C_ASSERT(FIELD_OFFSET(MOUNT_PARAMETERS, Path) == 8);
+C_ASSERT(FIELD_OFFSET(MOUNT_PARAMETERS, Length) == 518);
+C_ASSERT(FIELD_OFFSET(MOUNT_PARAMETERS, Flags) == 520);
+C_ASSERT(sizeof(MOUNT_PARAMETERS) == 528);
+C_ASSERT(FIELD_OFFSET(ATTACH_PARAMETERS, AttachFlags) == 528);
+C_ASSERT(FIELD_OFFSET(ATTACH_PARAMETERS, Letter) == 532);
+C_ASSERT(sizeof(ATTACH_PARAMETERS) == 536);
+C_ASSERT(sizeof(QUERY_IMAGE_PARAMETERS) == 8);
+C_ASSERT(sizeof(DRIVES_LIST) == 54);
+C_ASSERT(sizeof(IMAGE_PATH) == 514);
+
 #endif
