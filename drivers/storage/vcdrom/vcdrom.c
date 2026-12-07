@@ -59,6 +59,8 @@ typedef struct _DEVICE_EXTENSION
     PFILE_OBJECT Owner;
     /* The user who made the drive (NULL: made by the system or not known); only that user or an administrator can remove it */
     PSID OwnerSid;
+    /* Entry in ViDrives (drives only, under ViMutex) */
+    LIST_ENTRY DriveLink;
 } DEVICE_EXTENSION, *PDEVICE_EXTENSION;
 
 /* Taken from CDFS */
@@ -73,6 +75,13 @@ typedef struct _DEVICE_EXTENSION
  */
 static KMUTEX ViMutex;
 static ULONG ViDevicesCount;
+/*
+ * The drives that are not being removed, under ViMutex. The driver never walks DriverObject->DeviceObject:
+ * a removed drive stays in that list until its last reference goes, and the I/O manager then unlinks and
+ * frees it without any lock of this driver.
+ */
+static LIST_ENTRY ViDrives;
+static PDEVICE_OBJECT ViControlDevice;
 
 static VOID
 ViAcquireDrives(VOID)
@@ -129,6 +138,7 @@ ViInitializeDeviceExtension(PDEVICE_OBJECT DeviceObject, BOOLEAN IsControl)
     DeviceExtension->DeviceObject = DeviceObject;
     DeviceExtension->IsControl = IsControl;
     ExInitializeFastMutex(&DeviceExtension->Lock);
+    InitializeListHead(&DeviceExtension->DriveLink);
 }
 
 NTSTATUS
@@ -242,6 +252,13 @@ ViDeleteDevice(PDEVICE_OBJECT DeviceObject)
     DeviceExtension->Dying = TRUE;
     ExReleaseFastMutex(&DeviceExtension->Lock);
 
+    /* Out of the list of drives: the device object can be freed by the I/O manager once its last reference goes */
+    if (!DeviceExtension->IsControl)
+    {
+        RemoveEntryList(&DeviceExtension->DriveLink);
+        InitializeListHead(&DeviceExtension->DriveLink);
+    }
+
     if (DeviceExtension->GlobalName.Buffer != NULL)
     {
         Status = IoDeleteSymbolicLink(&DeviceExtension->GlobalName);
@@ -265,13 +282,18 @@ VOID
 NTAPI
 VcdUnload(PDRIVER_OBJECT DriverObject)
 {
-    PDEVICE_OBJECT DeviceObject, NextDevice;
+    PDEVICE_EXTENSION DeviceExtension;
 
     ViAcquireDrives();
-    for (DeviceObject = DriverObject->DeviceObject; DeviceObject != NULL; DeviceObject = NextDevice)
+    while (!IsListEmpty(&ViDrives))
     {
-        NextDevice = DeviceObject->NextDevice;
-        ViDeleteDevice(DeviceObject);
+        DeviceExtension = CONTAINING_RECORD(ViDrives.Flink, DEVICE_EXTENSION, DriveLink);
+        ViDeleteDevice(DeviceExtension->DeviceObject);
+    }
+    if (ViControlDevice != NULL)
+    {
+        ViDeleteDevice(ViControlDevice);
+        ViControlDevice = NULL;
     }
     ViReleaseDrives();
 }
@@ -391,6 +413,7 @@ ViCreateDriveLetter(PDRIVER_OBJECT DriverObject, WCHAR Requested, WCHAR *Effecti
             ClearFlag(LocalDeviceObject->Flags, DO_DEVICE_INITIALIZING);
             /* No caching, the FS gets MDLs */
             SetFlag(LocalDeviceObject->Flags, DO_DIRECT_IO);
+            InsertTailList(&ViDrives, &DeviceExtension->DriveLink);
             *DeviceObject = LocalDeviceObject;
             return STATUS_SUCCESS;
         }
@@ -880,12 +903,16 @@ ViCreateDevice(PDEVICE_OBJECT ControlObject, PIRP Irp)
 
     ViAcquireDrives();
     Status = ViCreateDriveLetter(ControlObject->DriverObject, 0, &Letter, &DeviceObject);
+    if (NT_SUCCESS(Status))
+    {
+        /* Under the lock: once it is released, the drive can be removed and freed */
+        ViCaptureOwner(DeviceObject->DeviceExtension);
+    }
     ViReleaseDrives();
     if (!NT_SUCCESS(Status))
     {
         return ViSetIoStatus(Status, 0, Irp);
     }
-    ViCaptureOwner(DeviceObject->DeviceExtension);
 
     *(WCHAR *)Irp->AssociatedIrp.SystemBuffer = Letter;
     return ViSetIoStatus(STATUS_SUCCESS, sizeof(WCHAR), Irp);
@@ -898,14 +925,16 @@ ViCreateDevice(PDEVICE_OBJECT ControlObject, PIRP Irp)
 static WCHAR
 ViFindLetter(PDRIVER_OBJECT DriverObject, PFILE_OBJECT File)
 {
-    PDEVICE_OBJECT CurrentDO;
+    PLIST_ENTRY Entry;
     PDEVICE_EXTENSION DeviceExtension;
     WCHAR Letter = 0;
 
-    for (CurrentDO = DriverObject->DeviceObject; CurrentDO != NULL && Letter == 0; CurrentDO = CurrentDO->NextDevice)
+    UNREFERENCED_PARAMETER(DriverObject);
+
+    for (Entry = ViDrives.Flink; Entry != &ViDrives && Letter == 0; Entry = Entry->Flink)
     {
-        DeviceExtension = CurrentDO->DeviceExtension;
-        if (DeviceExtension->IsControl || DeviceExtension->GlobalName.Buffer == NULL)
+        DeviceExtension = CONTAINING_RECORD(Entry, DEVICE_EXTENSION, DriveLink);
+        if (DeviceExtension->GlobalName.Buffer == NULL)
         {
             continue;
         }
@@ -1310,8 +1339,10 @@ ViEnumerateDrives(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
     PDRIVES_LIST DrivesList;
     PIO_STACK_LOCATION Stack;
-    PDEVICE_OBJECT CurrentDO;
+    PLIST_ENTRY Entry;
     PDEVICE_EXTENSION DeviceExtension;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
 
     Stack = IoGetCurrentIrpStackLocation(Irp);
     if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(DRIVES_LIST))
@@ -1323,10 +1354,10 @@ ViEnumerateDrives(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     RtlZeroMemory(DrivesList, sizeof(*DrivesList));
 
     ViAcquireDrives();
-    for (CurrentDO = DeviceObject->DriverObject->DeviceObject; CurrentDO != NULL; CurrentDO = CurrentDO->NextDevice)
+    for (Entry = ViDrives.Flink; Entry != &ViDrives; Entry = Entry->Flink)
     {
-        DeviceExtension = CurrentDO->DeviceExtension;
-        if (DeviceExtension->IsControl || DeviceExtension->GlobalName.Buffer == NULL ||
+        DeviceExtension = CONTAINING_RECORD(Entry, DEVICE_EXTENSION, DriveLink);
+        if (DeviceExtension->GlobalName.Buffer == NULL ||
             DrivesList->Count >= RTL_NUMBER_OF(DrivesList->Drives))
         {
             continue;
@@ -1638,7 +1669,7 @@ NTSTATUS
 NTAPI
 VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
-    PDEVICE_OBJECT CurrentDO, NextDO;
+    PLIST_ENTRY Entry, Next;
     PDEVICE_EXTENSION DeviceExtension;
     PFILE_OBJECT File = IoGetCurrentIrpStackLocation(Irp)->FileObject;
 
@@ -1646,13 +1677,13 @@ VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     if (DeviceExtension->IsControl && File != NULL)
     {
         ViAcquireDrives();
-        for (CurrentDO = DeviceObject->DriverObject->DeviceObject; CurrentDO != NULL; CurrentDO = NextDO)
+        for (Entry = ViDrives.Flink; Entry != &ViDrives; Entry = Next)
         {
-            NextDO = CurrentDO->NextDevice;
-            DeviceExtension = CurrentDO->DeviceExtension;
-            if (!DeviceExtension->IsControl && DeviceExtension->Owner == File)
+            Next = Entry->Flink;
+            DeviceExtension = CONTAINING_RECORD(Entry, DEVICE_EXTENSION, DriveLink);
+            if (DeviceExtension->Owner == File)
             {
-                ViDeleteDevice(CurrentDO);
+                ViDeleteDevice(DeviceExtension->DeviceObject);
             }
         }
         ViReleaseDrives();
@@ -1673,6 +1704,7 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     PDEVICE_EXTENSION DeviceExtension;
 
     KeInitializeMutex(&ViMutex, 0);
+    InitializeListHead(&ViDrives);
 
     DriverObject->DriverUnload = VcdUnload;
     DriverObject->MajorFunction[IRP_MJ_CREATE] = VcdHandle;
@@ -1706,6 +1738,7 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
         return Status;
     }
     ClearFlag(DeviceObject->Flags, DO_DEVICE_INITIALIZING);
+    ViControlDevice = DeviceObject;
 
     /* Images that were set up to be mounted at every start */
     ViLoadImagesFromRegistry(DriverObject, RegistryPath);
