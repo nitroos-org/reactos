@@ -145,8 +145,16 @@ IopCheckVpbMounted(IN POPEN_PACKET OpenPacket,
         Vpb->ReferenceCount++;
     }
 
-    /* Release the lock and return the VPB */
+    /* Release the lock */
     IoReleaseVpbSpinLock(OldIrql);
+
+    /*
+     * A locked volume fails the open: drop the reference IopParseDevice took on
+     * the device, as the mount failure above does. Kept, it would keep the
+     * device from ever being deleted.
+     */
+    if (!Vpb) IopDereferenceDeviceObject(DeviceObject, FALSE);
+
     return Vpb;
 }
 
@@ -682,6 +690,9 @@ IopMountVolume(IN PDEVICE_OBJECT DeviceObject,
                     /* Load the FS */
                     IopLoadFileSystemDriver(ParentFsDeviceObject);
 
+                    /* Drop the reference that kept the device while the lock was released */
+                    IopInterlockedDecrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+
                     /* Check if the device isn't already locked */
                     if (!DeviceIsLocked)
                     {
@@ -884,6 +895,8 @@ IoVerifyVolume(IN PDEVICE_OBJECT DeviceObject,
     NTSTATUS Status, VpbStatus;
     PDEVICE_OBJECT FileSystemDeviceObject;
     PVPB Vpb, NewVpb = NULL;
+    BOOLEAN VpbFree;
+    KIRQL OldIrql;
     //BOOLEAN WasNotMounted = TRUE;
 
     /* Wait on the device lock */
@@ -950,9 +963,25 @@ IoVerifyVolume(IN PDEVICE_OBJECT DeviceObject,
     if (Status == STATUS_WRONG_VOLUME)
     {
         /* Create a VPB */
+        Vpb = DeviceObject->Vpb;
         VpbStatus = IopCreateVpb(DeviceObject);
         if (NT_SUCCESS(VpbStatus))
         {
+            /*
+             * The VPB that was replaced goes now if nobody uses it: not
+             * mounted, not locked and not referenced, as when the file system
+             * swapped in a fresh one while it dismounted the old volume (cdfs
+             * and fastfat do so when files are still open). Nobody would free
+             * it later: the I/O manager frees a VPB only on its last
+             * dereference, and this one has no reference left.
+             */
+            IoAcquireVpbSpinLock(&OldIrql);
+            VpbFree = (Vpb && (Vpb->RealDevice == DeviceObject) && !Vpb->ReferenceCount &&
+                       !(Vpb->Flags & (VPB_MOUNTED | VPB_LOCKED | VPB_PERSISTENT)));
+            IoReleaseVpbSpinLock(OldIrql);
+            /* The file system may have allocated it with a tag of its own */
+            if (VpbFree) ExFreePool(Vpb);
+
             PoVolumeDevice(DeviceObject);
 
             /* Mount it */
