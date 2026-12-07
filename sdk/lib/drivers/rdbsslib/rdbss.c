@@ -1982,7 +1982,13 @@ RxCollapseOrCreateSrvOpen(
             RxContext->CurrentIrp->IoStatus.Information = 0xABCDEF;
             /* Inform the mini-rdr we're handling a create */
             MINIRDR_CALL(Status, RxContext, capFcb->MRxDispatch, MRxCreate, (RxContext));
-            ASSERT(RxContext->CurrentIrp->IoStatus.Information == 0xABCDEF);
+            /* The mini-redirector changed what is RDBSS's: reported, not fatal. The field is set again from the
+             * returned create information below, before anything reads it, so continuing uses nothing the
+             * mini-redirector wrote */
+            if (RxContext->CurrentIrp->IoStatus.Information != 0xABCDEF)
+            {
+                DPRINT1("The mini-redirector changed IoStatus.Information of the create (RX_CONTEXT %p)\n", RxContext);
+            }
 
             DPRINT("MRxCreate returned: %x\n", Status);
             if (Status == STATUS_SUCCESS)
@@ -2171,6 +2177,8 @@ RxCommonCleanup(
     /* In case it was already orphaned */
     if (BooleanFlagOn(Fcb->FcbState, FCB_STATE_ORPHANED))
     {
+        /* RDBSS's own create path raises UncleanCount (once per successful open, in RxCreateFromNetRoot) and this
+         * function lowers it (once per file object: FO_CLEANUP_COMPLETE above); no answer of a mini-redirector changes it */
         ASSERT(Fcb->UncleanCount != 0);
         InterlockedDecrement((volatile long *)&Fcb->UncleanCount);
 
@@ -2182,6 +2190,7 @@ RxCommonCleanup(
         /* Inform mini-rdr */
         MINIRDR_CALL(Status, Context, Fcb->MRxDispatch, MRxCleanupFobx, (Context));
 
+        /* The same for UncleanFobxCount: raised by RxCreateFromNetRoot, lowered here, never by the mini-redirector's call above */
         ASSERT(Fobx->SrvOpen->UncleanFobxCount != 0);
         --Fobx->SrvOpen->UncleanFobxCount;
 
@@ -2351,7 +2360,8 @@ RxCommonCleanup(
             }
         }
 
-        /* We have to still be there! */
+        /* We have to still be there! (RDBSS's own create path raises the count, once per successful open, and this
+         * function lowers it, once per file object: no answer of a mini-redirector changes it) */
         ASSERT(Fcb->UncleanCount != 0);
         InterlockedDecrement((volatile long *)&Fcb->UncleanCount);
 
@@ -2363,6 +2373,7 @@ RxCommonCleanup(
         /* Inform mini-rdr about ongoing cleanup */
         MINIRDR_CALL(Status, Context, Fcb->MRxDispatch, MRxCleanupFobx, (Context));
 
+        /* The same for UncleanFobxCount: raised by RxCreateFromNetRoot, lowered here, never by the mini-redirector's call above */
         ASSERT(Fobx->SrvOpen->UncleanFobxCount != 0);
         --Fobx->SrvOpen->UncleanFobxCount;
 
@@ -8474,9 +8485,15 @@ RxLowIoCompletion(
 {
     NTSTATUS Status;
 
-    DPRINT("RxLowIoCompletion(%p) Status: %lx\n", RxContext, RxContext->IoStatusBlock.Status);
+    /* The pointer comes from the mini-redirector: a pointer that is not an RX_CONTEXT is refused (the request it
+     * meant stays pending at the mini-redirector, which is its bug) instead of stopping the system */
+    if (RxContext == NULL || NodeType(RxContext) != RDBSS_NTC_RX_CONTEXT)
+    {
+        DPRINT1("RxLowIoCompletion called with %p, which is not an RX_CONTEXT\n", RxContext);
+        return STATUS_INVALID_PARAMETER;
+    }
 
-    ASSERT(NodeType(RxContext) == RDBSS_NTC_RX_CONTEXT);
+    DPRINT("RxLowIoCompletion(%p) Status: %lx\n", RxContext, RxContext->IoStatusBlock.Status);
 
     /* One completion per submission. A second one (a mini-redirector that
      * completes twice) would complete the IRP twice or wake a waiter that
@@ -8831,6 +8848,7 @@ RxLowIoLockControlShellCompletion(
             break;
 
         default:
+            /* The operation was set by RxLowIoLockControlShell before the request went out: no answer changes it */
             ASSERT(FALSE);
             break;
     }
@@ -9117,6 +9135,7 @@ RxLowIoReadShellCompletion(
     }
 
     LowIoContext = &RxContext->LowIoContext;
+    /* The MDL was locked by RxLowIoSubmit before the request went to the mini-redirector; its answer does not touch it */
     ASSERT(RxLowIoIsBufferLocked(LowIoContext));
 
     /* Check broken cases that should never happen */
@@ -9125,6 +9144,8 @@ RxLowIoReadShellCompletion(
     {
         if (BooleanFlagOn(RxContext->FlagsForLowIo, RXCONTEXT_FLAG4LOWIO_THIS_READ_ENLARGED))
         {
+            /* Nothing in the tree sets RXCONTEXT_FLAG4LOWIO_THIS_READ_ENLARGED (no read is ever enlarged): the
+             * answer of a mini-redirector cannot make this branch run */
             ASSERT(FALSE);
             return STATUS_RETRY;
         }
@@ -9136,17 +9157,20 @@ RxLowIoReadShellCompletion(
             if (BooleanFlagOn(Fcb->FcbState, FCB_STATE_FILE_IS_DISK_COMPRESSED) ||
                 BooleanFlagOn(Fcb->FcbState, FCB_STATE_FILE_IS_BUF_COMPRESSED))
             {
+                /* No code of RDBSS sets these FcbState bits (compression and shadowing are not implemented): they
+                 * are set by a mini-redirector that breaks the FcbState contract, not by an answer to a request */
                 ASSERT(FALSE);
             }
         }
 
         if (BooleanFlagOn(Fcb->FcbState, FCB_STATE_FILE_IS_SHADOWED))
         {
+            /* As above: nothing in RDBSS sets FCB_STATE_FILE_IS_SHADOWED */
             ASSERT(FALSE);
         }
     }
 
-    /* Readahead should go through Cc and not finish here */
+    /* Readahead should go through Cc and not finish here. Nothing in the tree sets RXCONTEXT_FLAG4LOWIO_READAHEAD */
     ASSERT(!BooleanFlagOn(RxContext->FlagsForLowIo, RXCONTEXT_FLAG4LOWIO_READAHEAD));
 
     /* If it's sync, RxCommonRead will finish the work - nothing to do here */
@@ -9192,8 +9216,20 @@ RxLowIoReadShellCompletion(
     }
 
     /* Final sanity checks */
-    ASSERT(Status != STATUS_RETRY);
+    /* The mini-redirector answered STATUS_RETRY to an asynchronous read: the request cannot be reissued here, the FCB
+     * and paging resources it holds were released above, so the request fails (the status is the mini-redirector's
+     * answer, it cannot be known to be a mistake of RDBSS) */
+    if (Status == STATUS_RETRY)
+    {
+        DPRINT1("The mini-redirector answered STATUS_RETRY to an asynchronous read (RX_CONTEXT %p), the request fails\n", RxContext);
+        RxContext->IoStatusBlock.Information = 0;
+        RxContext->IoStatusBlock.Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+        Irp->IoStatus.Information = 0;
+        Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+    }
+    /* RxpCheckLowIoByteCount above refused a count over the length: nothing a mini-redirector answers reaches this */
     ASSERT(Irp->IoStatus.Information <= Stack->Parameters.Read.Length);
+    /* The major function is the one of the IRP that RDBSS dispatched to RxCommonRead, never the mini-redirector's */
     ASSERT(RxContext->MajorFunction == IRP_MJ_READ);
 
     return Status;
@@ -9215,6 +9251,7 @@ RxLowIoWriteShell(
 
     Fcb = (PFCB)RxContext->pFcb;
 
+    /* Before the request goes out, so no answer is involved: nothing in RDBSS sets the compressed FcbState bits */
     ASSERT(!BooleanFlagOn(Fcb->FcbState, FCB_STATE_FILE_IS_BUF_COMPRESSED) &&
            !BooleanFlagOn(Fcb->FcbState, FCB_STATE_FILE_IS_DISK_COMPRESSED));
 
@@ -9263,6 +9300,7 @@ RxLowIoWriteShellCompletion(
     Irp->IoStatus.Information = RxContext->IoStatusBlock.Information;
 
     LowIoContext = &RxContext->LowIoContext;
+    /* The MDL was locked by RxLowIoSubmit before the request went to the mini-redirector; its answer does not touch it */
     ASSERT(RxLowIoIsBufferLocked(LowIoContext));
 
     /* Perform a few sanity checks */
@@ -9271,10 +9309,13 @@ RxLowIoWriteShellCompletion(
     {
         if (BooleanFlagOn(RxContext->FlagsForLowIo, RXCONTEXT_FLAG4LOWIO_THIS_IO_BUFFERED))
         {
+            /* No code of RDBSS sets the compressed FcbState bits (not implemented): a mini-redirector that sets them
+             * breaks the FcbState contract, it is not an answer to a request */
             ASSERT(!BooleanFlagOn(Fcb->FcbState, FCB_STATE_FILE_IS_BUF_COMPRESSED) &&
                    !BooleanFlagOn(Fcb->FcbState, FCB_STATE_FILE_IS_DISK_COMPRESSED));
         }
 
+        /* As above: nothing in RDBSS sets FCB_STATE_FILE_IS_SHADOWED */
         ASSERT(!BooleanFlagOn(Fcb->FcbState, FCB_STATE_FILE_IS_SHADOWED));
     }
 
@@ -9293,6 +9334,7 @@ RxLowIoWriteShellCompletion(
         /* We only succeed if we wrote what was asked for */
         if (NT_SUCCESS(Status) && !BooleanFlagOn(RxContext->FlagsForLowIo, RXCONTEXT_FLAG4LOWIO_PIPE_OPERATION))
         {
+            /* RxpCheckLowIoByteCount (exact count for an asynchronous write) turned any other count into a failure above */
             ASSERT(Irp->IoStatus.Information == LowIoContext->ParamsFor.ReadWrite.ByteCount);
         }
 
@@ -9364,8 +9406,19 @@ RxLowIoWriteShellCompletion(
         }
 
         /* Final sanity checks */
-        ASSERT(Status != STATUS_RETRY);
+        /* STATUS_RETRY from the mini-redirector for an asynchronous write: the FCB and paging resources are released
+         * above, so the write cannot be reissued, it fails (the shell of a read does the same) */
+        if (Status == STATUS_RETRY)
+        {
+            DPRINT1("The mini-redirector answered STATUS_RETRY to an asynchronous write (RX_CONTEXT %p), the request fails\n", RxContext);
+            RxContext->IoStatusBlock.Information = 0;
+            RxContext->IoStatusBlock.Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+            Irp->IoStatus.Information = 0;
+            Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+        }
+        /* RxpCheckLowIoByteCount above refused a count over the length: nothing a mini-redirector answers reaches this */
         ASSERT((Status != STATUS_SUCCESS) || (Irp->IoStatus.Information <= Stack->Parameters.Write.Length));
+        /* The major function is the one of the IRP that RDBSS dispatched to RxCommonWrite, never the mini-redirector's */
         ASSERT(RxContext->MajorFunction == IRP_MJ_WRITE);
 
         if (BooleanFlagOn(RxContext->FlagsForLowIo, RXCONTEXT_FLAG4LOWIO_PIPE_OPERATION))

@@ -2255,6 +2255,9 @@ RxDereference(
 
     Node = (PNODE_TYPE_AND_SIZE)Instance;
     RefCount = InterlockedDecrement((volatile long *)&Node->NodeReferenceCount);
+    /* As RxpDereferenceNetFcb: references of these nodes (SRV_OPEN, FOBX, V_NET_ROOT, ...) are paired by RDBSS's own
+     * paths, no answer of a mini-redirector releases one; a count below zero stays a stop (the node would be freed
+     * under the other users) */
     ASSERT(RefCount >= 0);
 
     /* Trace refcount */
@@ -5530,7 +5533,7 @@ RxLowIoCompletionTail(
     }
     else
     {
-        /* Sanity check: we had known operation */
+        /* Sanity check: we had known operation (set by RxInitializeLowIoContext in RDBSS, never by an answer) */
         ASSERT(Operation < LOWIO_OP_MAXIMUM);
     }
 
@@ -5589,7 +5592,8 @@ RxLowIoPopulateFsctlInfo(
         return STATUS_SUCCESS;
     }
 
-    /* Only IN/OUT remain */
+    /* Only IN/OUT remain (the method is two bits: METHOD_BUFFERED and METHOD_NEITHER returned above, so this holds
+     * for every control code, from a caller or not) */
     ASSERT(Method == METHOD_IN_DIRECT || Method == METHOD_OUT_DIRECT);
 
     /* Use system buffer for input */
@@ -5640,6 +5644,7 @@ RxLowIoSubmit(
         case LOWIO_OP_WRITE:
             /* Check that the parameters were properly set by caller
              * See comment in RxInitializeLowIoContext()
+             * (both are RDBSS's own: the callers are RxCommonRead and RxCommonWrite, the request is not out yet)
              */
             ASSERT(LowIoContext->ParamsFor.ReadWrite.ByteOffset != 0xFFFFFFEE);
             ASSERT(LowIoContext->ParamsFor.ReadWrite.ByteCount != 0xEEEEEEEE);
@@ -5704,7 +5709,9 @@ RxLowIoSubmit(
             break;
 
         default:
-            ASSERT(FALSE);
+            /* An operation RDBSS did not initialise: nothing has been sent, the request is refused (it stopped the
+             * system although nothing is damaged by refusing it) */
+            DPRINT1("RxLowIoSubmit: unknown operation %u (RX_CONTEXT %p), the request is refused\n", Operation, RxContext);
             Status = STATUS_INVALID_PARAMETER;
             break;
     }
@@ -6258,6 +6265,9 @@ RxpDereferenceNetFcb(
     ASSERT(NodeTypeIsFcb(Fcb));
 
     NewCount = InterlockedDecrement((volatile long *)&Fcb->NodeReferenceCount);
+    /* The references of an FCB are taken and released in pairs by RDBSS's own create, close and finalize paths, none
+     * on the strength of a mini-redirector's answer. A count below zero is such a path releasing twice; continuing
+     * would let the FCB be finalized while another path still uses it, so this stays a stop */
     ASSERT(NewCount >= 0);
 
     PRINT_REF_COUNT(NETFCB, NewCount);

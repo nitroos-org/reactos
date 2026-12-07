@@ -50,6 +50,7 @@ KMT_TESTFUNC Test_RdbssLoopStress;
 KMT_TESTFUNC Test_RdbssRaces;
 KMT_TESTFUNC Test_RdbssDupComplete;
 KMT_TESTFUNC Test_RdbssBadCount;
+KMT_TESTFUNC Test_RdbssBadAnswer;
 KMT_TESTFUNC Test_RdbssHostile;
 KMT_TESTFUNC Test_RdbssLockTorture;
 KMT_TESTFUNC Test_RdbssCopy;
@@ -118,6 +119,7 @@ const KMT_TEST TestList[] =
     { "-RdbssRaces",                  Test_RdbssRaces },
     { "-RdbssDupComplete",            Test_RdbssDupComplete },
     { "-RdbssBadCount",               Test_RdbssBadCount },
+    { "-RdbssBadAnswer",              Test_RdbssBadAnswer },
     { "-RdbssHostile",                Test_RdbssHostile },
     { "-RdbssLockTorture",            Test_RdbssLockTorture },
     { "-RdbssCopy",                   Test_RdbssCopy },
