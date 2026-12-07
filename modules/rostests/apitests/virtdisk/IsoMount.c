@@ -1,0 +1,660 @@
+/*
+ * PROJECT:     ReactOS api tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Mounting an ISO image as a virtual CD drive through the virtual disk API
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *
+ * The images are built here (ISO 9660 level 1 with one file), so the test needs no files. The
+ * API rows follow the public documentation of OpenVirtualDisk, AttachVirtualDisk and
+ * DetachVirtualDisk; what the documentation leaves open is not tested.
+ */
+
+#include <apitest.h>
+#include <winbase.h>
+#include <winioctl.h>
+#include <psapi.h>
+#include <initguid.h>
+#include <virtdisk.h>
+
+#define SECTOR 2048
+#define LBA_PT_L 18
+#define LBA_PT_M 19
+#define LBA_ROOT 20
+#define LBA_FILE 21
+#define FILE_SIZE 300000
+#define TEST_NAME "HELLO.TXT"
+
+static void Put733(BYTE *p, DWORD v)
+{
+    p[0] = (BYTE)v; p[1] = (BYTE)(v >> 8); p[2] = (BYTE)(v >> 16); p[3] = (BYTE)(v >> 24);
+    p[4] = (BYTE)(v >> 24); p[5] = (BYTE)(v >> 16); p[6] = (BYTE)(v >> 8); p[7] = (BYTE)v;
+}
+
+static void Put723(BYTE *p, WORD v)
+{
+    p[0] = (BYTE)v; p[1] = (BYTE)(v >> 8); p[2] = (BYTE)(v >> 8); p[3] = (BYTE)v;
+}
+
+/* One directory record, returns its length */
+static DWORD PutRecord(BYTE *p, DWORD Lba, DWORD Size, BYTE Flags, const char *Name, DWORD NameLen)
+{
+    DWORD Len = 33 + NameLen;
+
+    if (Len & 1)
+        Len++;
+    memset(p, 0, Len);
+    p[0] = (BYTE)Len;
+    Put733(p + 2, Lba);
+    Put733(p + 10, Size);
+    p[18] = 126; p[19] = 1; p[20] = 1;
+    p[25] = Flags;
+    Put723(p + 28, 1);
+    p[32] = (BYTE)NameLen;
+    memcpy(p + 33, Name, NameLen);
+    return Len;
+}
+
+static BYTE PatternAt(DWORD Offset)
+{
+    return (BYTE)(Offset * 7 + 13);
+}
+
+/* A valid image: a PVD, a root directory and TEST_NAME with a known pattern */
+static BYTE *BuildIso(DWORD *pSize)
+{
+    DWORD Sectors = LBA_FILE + (FILE_SIZE + SECTOR - 1) / SECTOR + 2;
+    BYTE *Iso = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Sectors * SECTOR);
+    BYTE *Pvd, *Dir, *Pt;
+    DWORD i, Off;
+
+    if (Iso == NULL)
+        return NULL;
+
+    Pvd = Iso + 16 * SECTOR;
+    Pvd[0] = 1; memcpy(Pvd + 1, "CD001", 5); Pvd[6] = 1;
+    memset(Pvd + 8, ' ', 64);
+    memcpy(Pvd + 40, "NITROTEST", 9);
+    Put733(Pvd + 80, Sectors);
+    Put723(Pvd + 120, 1);
+    Put723(Pvd + 124, 1);
+    Put723(Pvd + 128, SECTOR);
+    Put733(Pvd + 132, 10);
+    *(DWORD *)(Pvd + 140) = LBA_PT_L;
+    Pvd[148] = 0; Pvd[149] = 0; Pvd[150] = 0; Pvd[151] = LBA_PT_M;
+    PutRecord(Pvd + 156, LBA_ROOT, SECTOR, 2, "\0", 1);
+    Pvd[156] = 34;
+    memset(Pvd + 190, ' ', 813 - 190);
+    for (i = 0; i < 4; i++)
+    {
+        memset(Pvd + 813 + i * 17, '0', 16);
+    }
+    memcpy(Pvd + 813, "2026010100000000", 16);
+    memcpy(Pvd + 830, "2026010100000000", 16);
+    Pvd[881] = 1;
+
+    Iso[17 * SECTOR] = 255; memcpy(Iso + 17 * SECTOR + 1, "CD001", 5); Iso[17 * SECTOR + 6] = 1;
+
+    /* Path tables: the root only */
+    Pt = Iso + LBA_PT_L * SECTOR;
+    Pt[0] = 1; *(DWORD *)(Pt + 2) = LBA_ROOT; Pt[6] = 1; Pt[7] = 0;
+    Pt = Iso + LBA_PT_M * SECTOR;
+    Pt[0] = 1; Pt[2] = 0; Pt[3] = 0; Pt[4] = 0; Pt[5] = LBA_ROOT; Pt[6] = 0; Pt[7] = 1;
+
+    Dir = Iso + LBA_ROOT * SECTOR;
+    Off = PutRecord(Dir, LBA_ROOT, SECTOR, 2, "\0", 1);
+    Off += PutRecord(Dir + Off, LBA_ROOT, SECTOR, 2, "\1", 1);
+    PutRecord(Dir + Off, LBA_FILE, FILE_SIZE, 0, TEST_NAME ";1", sizeof(TEST_NAME ";1") - 1);
+
+    for (i = 0; i < FILE_SIZE; i++)
+        Iso[LBA_FILE * SECTOR + i] = PatternAt(i);
+
+    *pSize = Sectors * SECTOR;
+    return Iso;
+}
+
+static BOOL WriteImage(const BYTE *Data, DWORD Size, WCHAR *Path)
+{
+    WCHAR Dir[MAX_PATH];
+    HANDLE File;
+    DWORD Written;
+
+    GetTempPathW(MAX_PATH, Dir);
+    if (!GetTempFileNameW(Dir, L"vdk", 0, Path))
+        return FALSE;
+    /* The name has to end in .iso only for the automatic type, the tests give the type */
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    if (!WriteFile(File, Data, Size, &Written, NULL) || Written != Size)
+    {
+        CloseHandle(File);
+        return FALSE;
+    }
+    CloseHandle(File);
+    return TRUE;
+}
+
+static DWORD OpenIso(PCWSTR Path, PHANDLE Disk)
+{
+    VIRTUAL_STORAGE_TYPE Type;
+
+    Type.DeviceId = VIRTUAL_STORAGE_TYPE_DEVICE_ISO;
+    Type.VendorId = VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT;
+    return OpenVirtualDisk(&Type, Path, VIRTUAL_DISK_ACCESS_ATTACH_RO | VIRTUAL_DISK_ACCESS_GET_INFO |
+                           VIRTUAL_DISK_ACCESS_DETACH, OPEN_VIRTUAL_DISK_FLAG_NONE, NULL, Disk);
+}
+
+static DWORD AttachPermanent(HANDLE Disk)
+{
+    return AttachVirtualDisk(Disk, NULL, ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY |
+                             ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME, 0, NULL, NULL);
+}
+
+static WCHAR DriveOf(HANDLE Disk)
+{
+    WCHAR Path[16];
+    ULONG Size = sizeof(Path);
+
+    if (GetVirtualDiskPhysicalPath(Disk, &Size, Path) != ERROR_SUCCESS)
+        return 0;
+    return Path[4];
+}
+
+static BOOL DriveExists(WCHAR Letter)
+{
+    WCHAR Root[4] = { Letter, L':', L'\\', 0 };
+
+    return GetDriveTypeW(Root) == DRIVE_CDROM;
+}
+
+/* Reads TEST_NAME from the drive and compares it to the pattern; returns the number of bytes that matched or -1 */
+static LONG ReadAndCheck(WCHAR Letter)
+{
+    WCHAR Path[MAX_PATH];
+    HANDLE File;
+    BYTE Buffer[8192];
+    DWORD Read, Total = 0, i;
+
+    wsprintfW(Path, L"%c:\\" L"HELLO.TXT", Letter);
+    File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+    {
+        trace("open of %S failed, error %lu\n", Path, GetLastError());
+        return -1;
+    }
+    while (ReadFile(File, Buffer, sizeof(Buffer), &Read, NULL) && Read != 0)
+    {
+        for (i = 0; i < Read; i++)
+        {
+            if (Buffer[i] != PatternAt(Total + i))
+            {
+                CloseHandle(File);
+                return -2;
+            }
+        }
+        Total += Read;
+    }
+    CloseHandle(File);
+    return (LONG)Total;
+}
+
+START_TEST(OpenValidation)
+{
+    VIRTUAL_STORAGE_TYPE Type;
+    HANDLE Disk = INVALID_HANDLE_VALUE;
+    WCHAR Path[MAX_PATH];
+    BYTE *Iso;
+    DWORD Size, Error;
+    OPEN_VIRTUAL_DISK_PARAMETERS Params;
+
+    Type.DeviceId = VIRTUAL_STORAGE_TYPE_DEVICE_ISO;
+    Type.VendorId = VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT;
+
+    /* NULL pointers and bad masks, flags and versions: ERROR_INVALID_PARAMETER (documented) */
+    Error = OpenVirtualDisk(NULL, L"x.iso", VIRTUAL_DISK_ACCESS_ATTACH_RO, 0, NULL, &Disk);
+    ok_dec(Error, ERROR_INVALID_PARAMETER);
+    Error = OpenVirtualDisk(&Type, NULL, VIRTUAL_DISK_ACCESS_ATTACH_RO, 0, NULL, &Disk);
+    ok_dec(Error, ERROR_INVALID_PARAMETER);
+    Error = OpenVirtualDisk(&Type, L"x.iso", 0x80000000, 0, NULL, &Disk);
+    ok_dec(Error, ERROR_INVALID_PARAMETER);
+    Error = OpenVirtualDisk(&Type, L"x.iso", VIRTUAL_DISK_ACCESS_ATTACH_RO, 0x100, NULL, &Disk);
+    ok_dec(Error, ERROR_INVALID_PARAMETER);
+    ZeroMemory(&Params, sizeof(Params));
+    Params.Version = (OPEN_VIRTUAL_DISK_VERSION)7;
+    Error = OpenVirtualDisk(&Type, L"x.iso", VIRTUAL_DISK_ACCESS_ATTACH_RO, 0, &Params, &Disk);
+    ok_dec(Error, ERROR_INVALID_PARAMETER);
+
+    /* A file that is not there */
+    Error = OpenVirtualDisk(&Type, L"C:\\no\\such\\file.iso", VIRTUAL_DISK_ACCESS_ATTACH_RO, 0, NULL, &Disk);
+    ok(Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND, "missing file: %lu\n", Error);
+
+    /* Another type has no provider */
+    Type.DeviceId = VIRTUAL_STORAGE_TYPE_DEVICE_VHDX;
+    Error = OpenVirtualDisk(&Type, L"x.vhdx", VIRTUAL_DISK_ACCESS_ATTACH_RO, 0, NULL, &Disk);
+    ok_hex(Error, 0xC03A0014);
+    Type.DeviceId = VIRTUAL_STORAGE_TYPE_DEVICE_ISO;
+
+    Iso = BuildIso(&Size);
+    if (Iso == NULL || !WriteImage(Iso, Size, Path))
+    {
+        skip("cannot write the image\n");
+        return;
+    }
+
+    /* A valid image opens and the handle closes */
+    Disk = NULL;
+    Error = OpenIso(Path, &Disk);
+    ok_dec(Error, ERROR_SUCCESS);
+    ok(Disk != NULL && Disk != INVALID_HANDLE_VALUE, "handle %p\n", Disk);
+    if (Error == ERROR_SUCCESS)
+    {
+        HANDLE Second = NULL;
+        HANDLE Writer;
+
+        /* The file cannot be changed while it is open as a virtual disk */
+        Writer = CreateFileW(Path, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        ok(Writer == INVALID_HANDLE_VALUE, "the image was opened for writing\n");
+        if (Writer != INVALID_HANDLE_VALUE)
+            CloseHandle(Writer);
+
+        /* ... but a second reader (another open of the same image) is fine */
+        Error = OpenIso(Path, &Second);
+        ok_dec(Error, ERROR_SUCCESS);
+        if (Error == ERROR_SUCCESS)
+            CloseHandle(Second);
+        CloseHandle(Disk);
+    }
+
+    /* Not attached: no physical path */
+    Error = OpenIso(Path, &Disk);
+    if (Error == ERROR_SUCCESS)
+    {
+        WCHAR Phys[16];
+        ULONG PhysSize = sizeof(Phys);
+
+        Error = GetVirtualDiskPhysicalPath(Disk, &PhysSize, Phys);
+        ok(Error != ERROR_SUCCESS, "a disk that is not attached has a path\n");
+        /* Attach flags: an ISO needs READ_ONLY, and reserved and unknown flags are refused */
+        Error = AttachVirtualDisk(Disk, NULL, ATTACH_VIRTUAL_DISK_FLAG_NONE, 0, NULL, NULL);
+        ok_dec(Error, ERROR_INVALID_PARAMETER);
+        Error = AttachVirtualDisk(Disk, NULL, 0x40 | ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY, 0, NULL, NULL);
+        ok_dec(Error, ERROR_INVALID_PARAMETER);
+        Error = AttachVirtualDisk(Disk, NULL, ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY | ATTACH_VIRTUAL_DISK_FLAG_NO_LOCAL_HOST,
+                                  0, NULL, NULL);
+        ok_dec(Error, ERROR_INVALID_PARAMETER);
+        Error = AttachVirtualDisk(INVALID_HANDLE_VALUE, NULL, ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY, 0, NULL, NULL);
+        ok_dec(Error, ERROR_INVALID_PARAMETER);
+        /* Nothing was attached by the failed calls */
+        ok(DriveOf(Disk) == 0, "a failed attach left a drive\n");
+        CloseHandle(Disk);
+    }
+
+    DeleteFileW(Path);
+    HeapFree(GetProcessHeap(), 0, Iso);
+}
+
+typedef struct _DAMAGE
+{
+    const char *Name;
+    DWORD Kind;
+} DAMAGE;
+
+enum
+{
+    DM_TRUNC_ODD, DM_TOO_SMALL, DM_NO_VSD, DM_ROOT_PAST_END, DM_ROOT_GARBAGE, DM_FILE_PAST_END,
+    DM_ROOT_HUGE, DM_DIR_LOOP, DM_PVD_ZERO_BLOCK, DM_PVD_HUGE_SIZE, DM_PT_PAST_END, DM_RECORD_ZERO_LEN,
+    DM_NAME_LEN_PAST, DM_RANDOM_PVD, DM_COUNT
+};
+
+static const char *DamageNames[DM_COUNT] =
+{
+    "size not a multiple of 2048", "smaller than 34 KB", "no volume descriptor", "root extent past the end",
+    "root directory is garbage", "file extent past the end and size 4 GB", "root size 4 GB",
+    "directory that contains itself", "block size 0", "volume size 4G sectors", "path table past the end",
+    "record of length 0", "name length past the record", "random PVD"
+};
+
+START_TEST(DamagedIso)
+{
+    BYTE *Valid, *Iso;
+    DWORD Size, d, Error, ImageSize;
+    WCHAR Path[MAX_PATH];
+    HANDLE Disk;
+    DWORD Attached = 0, Refused = 0;
+
+    Valid = BuildIso(&Size);
+    if (Valid == NULL)
+    {
+        skip("no memory\n");
+        return;
+    }
+    Iso = HeapAlloc(GetProcessHeap(), 0, Size);
+
+    for (d = 0; d < DM_COUNT; d++)
+    {
+        BYTE *Dir, *Pvd;
+        DWORD Rec;
+        DWORD Expect = ERROR_SUCCESS;
+
+        memcpy(Iso, Valid, Size);
+        ImageSize = Size;
+        Dir = Iso + LBA_ROOT * SECTOR;
+        Pvd = Iso + 16 * SECTOR;
+
+        switch (d)
+        {
+            case DM_TRUNC_ODD: ImageSize = Size - 100; Expect = ERROR_FILE_CORRUPT; break;
+            case DM_TOO_SMALL: ImageSize = 16 * SECTOR; Expect = ERROR_FILE_CORRUPT; break;
+            case DM_NO_VSD: ZeroMemory(Iso + 16 * SECTOR, 2 * SECTOR); Expect = ERROR_FILE_CORRUPT; break;
+            case DM_ROOT_PAST_END: Put733(Pvd + 156 + 2, 0x00FFFFFF); break;
+            case DM_ROOT_GARBAGE:
+                for (Rec = 0; Rec < SECTOR; Rec++)
+                    Dir[Rec] = (BYTE)(Rec * 131 + 7);
+                break;
+            case DM_FILE_PAST_END:
+                Put733(Dir + 68 + 2, 0x7FFFFFF0);
+                Put733(Dir + 68 + 10, 0xFFFFFFFF);
+                break;
+            case DM_ROOT_HUGE: Put733(Pvd + 156 + 10, 0xFFFFFFFF); break;
+            case DM_DIR_LOOP:
+                /* the file record becomes a directory whose extent is the root */
+                Dir[68 + 25] = 2;
+                Put733(Dir + 68 + 2, LBA_ROOT);
+                Put733(Dir + 68 + 10, SECTOR);
+                break;
+            case DM_PVD_ZERO_BLOCK: Put723(Pvd + 128, 0); break;
+            case DM_PVD_HUGE_SIZE: Put733(Pvd + 80, 0xFFFFFFFF); break;
+            case DM_PT_PAST_END: Put733(Pvd + 132, 0xFFFFF000); *(DWORD *)(Pvd + 140) = 0x0FFFFFFF; break;
+            case DM_RECORD_ZERO_LEN: Dir[68] = 0; Dir[0] = 0; break;
+            case DM_NAME_LEN_PAST: Dir[68 + 32] = 250; break;
+            case DM_RANDOM_PVD:
+                for (Rec = 8; Rec < 2048; Rec++)
+                    Pvd[Rec] = (BYTE)(Rec * 2654435761u >> 11);
+                break;
+        }
+
+        if (!WriteImage(Iso, ImageSize, Path))
+        {
+            skip("cannot write the image\n");
+            continue;
+        }
+
+        Disk = NULL;
+        Error = OpenIso(Path, &Disk);
+        if (Expect != ERROR_SUCCESS)
+        {
+            ok(Error == Expect, "%s: open returned %lu, expected %lu\n", DamageNames[d], Error, Expect);
+            if (Error == ERROR_SUCCESS)
+                CloseHandle(Disk);
+            else
+                Refused++;
+        }
+        else
+        {
+            ok(Error == ERROR_SUCCESS, "%s: open returned %lu\n", DamageNames[d], Error);
+            if (Error == ERROR_SUCCESS)
+            {
+                Error = AttachPermanent(Disk);
+                ok_dec(Error, ERROR_SUCCESS);
+                if (Error == ERROR_SUCCESS)
+                {
+                    WCHAR Letter = DriveOf(Disk);
+                    WCHAR Pattern[MAX_PATH];
+                    WIN32_FIND_DATAW Find;
+                    HANDLE Search;
+                    DWORD Depth;
+                    LONG Got;
+
+                    Attached++;
+                    ok(Letter != 0, "%s: no drive\n", DamageNames[d]);
+                    /* Whatever the file system makes of it, it answers and nothing hangs or crashes */
+                    wsprintfW(Pattern, L"%c:\\*", Letter);
+                    Search = FindFirstFileW(Pattern, &Find);
+                    if (Search != INVALID_HANDLE_VALUE)
+                    {
+                        while (FindNextFileW(Search, &Find))
+                            ;
+                        FindClose(Search);
+                    }
+                    Got = ReadAndCheck(Letter);
+                    trace("%s: list %s, read %ld\n", DamageNames[d], Search != INVALID_HANDLE_VALUE ? "ok" : "failed", Got);
+                    if (d == DM_DIR_LOOP)
+                    {
+                        WCHAR Deep[MAX_PATH];
+                        DWORD Attr;
+
+                        lstrcpyW(Deep, Pattern);
+                        Deep[3] = 0;
+                        for (Depth = 0; Depth < 40; Depth++)
+                            lstrcatW(Deep, L"HELLO.TXT\\");
+                        Attr = GetFileAttributesW(Deep);
+                        trace("loop path attributes %lx error %lu\n", Attr, GetLastError());
+                    }
+                    /* Open handles from the walk are closed: the detach works */
+                    Error = DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+                    ok(Error == ERROR_SUCCESS, "%s: detach returned %lu\n", DamageNames[d], Error);
+                    ok(!DriveExists(Letter), "%s: the drive is still there\n", DamageNames[d]);
+                }
+                CloseHandle(Disk);
+            }
+        }
+        DeleteFileW(Path);
+    }
+
+    trace("damaged images: %lu refused by OpenVirtualDisk, %lu attached and walked\n", Refused, Attached);
+    HeapFree(GetProcessHeap(), 0, Iso);
+    HeapFree(GetProcessHeap(), 0, Valid);
+}
+
+START_TEST(AttachDetach)
+{
+    BYTE *Iso;
+    DWORD Size, Error;
+    WCHAR Path[MAX_PATH], Phys[16];
+    HANDLE Disk = NULL, Second = NULL, Open;
+    WCHAR Letter;
+    ULONG PhysSize;
+    WCHAR Probe[MAX_PATH];
+    LONG Got;
+    WCHAR All[256];
+    ULONG AllSize;
+
+    Iso = BuildIso(&Size);
+    if (Iso == NULL || !WriteImage(Iso, Size, Path))
+    {
+        skip("cannot write the image\n");
+        return;
+    }
+
+    Error = OpenIso(Path, &Disk);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        goto Cleanup;
+
+    Error = AttachPermanent(Disk);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+    {
+        CloseHandle(Disk);
+        goto Cleanup;
+    }
+
+    /* The path of the physical device: too small a buffer reports the size */
+    PhysSize = 4;
+    Error = GetVirtualDiskPhysicalPath(Disk, &PhysSize, Phys);
+    ok_dec(Error, ERROR_INSUFFICIENT_BUFFER);
+    ok_dec(PhysSize, 14);
+    PhysSize = sizeof(Phys);
+    Error = GetVirtualDiskPhysicalPath(Disk, &PhysSize, Phys);
+    ok_dec(Error, ERROR_SUCCESS);
+    Letter = Phys[4];
+    ok(Phys[0] == L'\\' && Phys[1] == L'\\' && Phys[2] == L'.' && Phys[3] == L'\\' && Phys[5] == L':',
+       "path %S\n", Phys);
+
+    /* A CD-ROM drive with the image in it */
+    ok(DriveExists(Letter), "drive %c: is not a CD-ROM\n", Letter);
+    {
+        WCHAR Root[4] = { Letter, L':', L'\\', 0 };
+        WCHAR Label[MAX_PATH], Fs[MAX_PATH];
+        DWORD Flags;
+
+        BOOL InfoOk = GetVolumeInformationW(Root, Label, MAX_PATH, NULL, NULL, &Flags, Fs, MAX_PATH);
+        DWORD InfoError = GetLastError();
+
+        ok(InfoOk, "volume info %lu\n", InfoError);
+        ok(!lstrcmpW(Label, L"NITROTEST"), "label %S\n", Label);
+        ok(Flags & FILE_READ_ONLY_VOLUME, "flags %lx\n", Flags);
+    }
+
+    /* The data reads back exactly */
+    Got = ReadAndCheck(Letter);
+    ok(Got == FILE_SIZE, "read %ld bytes, expected %d\n", Got, FILE_SIZE);
+
+    /* Read-only */
+    wsprintfW(Probe, L"%c:\\new.txt", Letter);
+    Open = CreateFileW(Probe, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    ok(Open == INVALID_HANDLE_VALUE, "a file was created on the disc\n");
+    if (Open != INVALID_HANDLE_VALUE)
+        CloseHandle(Open);
+    wsprintfW(Probe, L"%c:\\HELLO.TXT", Letter);
+    Open = CreateFileW(Probe, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    ok(Open == INVALID_HANDLE_VALUE, "the disc file opened for writing\n");
+    if (Open != INVALID_HANDLE_VALUE)
+        CloseHandle(Open);
+
+    /* The same image is one drive */
+    Error = OpenIso(Path, &Second);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = AttachPermanent(Second);
+        ok_dec(Error, ERROR_SHARING_VIOLATION);
+        /* The same drive is found through the second open */
+        ok(DriveOf(Second) == Letter, "second open finds drive %c\n", DriveOf(Second));
+        CloseHandle(Second);
+    }
+
+    /* It is in the list of the attached disks */
+    AllSize = sizeof(All);
+    Error = GetAllAttachedVirtualDiskPhysicalPaths(&AllSize, All);
+    ok_dec(Error, ERROR_SUCCESS);
+    {
+        PWSTR p;
+        BOOL Found = FALSE;
+
+        for (p = All; *p; p += lstrlenW(p) + 1)
+            if (p[4] == Letter)
+                Found = TRUE;
+        ok(Found, "drive %c: is not in the list\n", Letter);
+    }
+
+    /* A file open on the disc keeps the drive: the detach fails cleanly and the drive stays */
+    Open = CreateFileW(Probe, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    ok(Open != INVALID_HANDLE_VALUE, "open on the disc: %lu\n", GetLastError());
+    Error = DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+    ok(Error != ERROR_SUCCESS, "detach with an open file succeeded\n");
+    trace("detach with an open file: %lu\n", Error);
+    ok(DriveExists(Letter), "the drive went away with a file open\n");
+    {
+        BYTE Buffer[16];
+        DWORD Read;
+
+        ok(ReadFile(Open, Buffer, sizeof(Buffer), &Read, NULL) && Read == sizeof(Buffer),
+           "read after the failed detach: %lu\n", GetLastError());
+    }
+    CloseHandle(Open);
+
+    /* Closed: now it goes */
+    Error = DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+    ok_dec(Error, ERROR_SUCCESS);
+    ok(!DriveExists(Letter), "the drive is still there\n");
+    PhysSize = sizeof(Phys);
+    Error = GetVirtualDiskPhysicalPath(Disk, &PhysSize, Phys);
+    ok(Error != ERROR_SUCCESS, "path of a detached disk\n");
+    Error = DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+    ok(Error != ERROR_SUCCESS, "second detach succeeded\n");
+    CloseHandle(Disk);
+
+    /* The image can be deleted now */
+    ok(DeleteFileW(Path), "the image is still in use: %lu\n", GetLastError());
+
+Cleanup:
+    DeleteFileW(Path);
+    HeapFree(GetProcessHeap(), 0, Iso);
+}
+
+#define WARMUP_CYCLES 3
+
+START_TEST(MountCycles)
+{
+    BYTE *Iso;
+    DWORD Size, Error, i, Failures = 0;
+    WCHAR Path[MAX_PATH];
+    PERFORMANCE_INFORMATION Before, After;
+    DWORD HandlesBefore, HandlesAfter;
+
+    Iso = BuildIso(&Size);
+    if (Iso == NULL || !WriteImage(Iso, Size, Path))
+    {
+        skip("cannot write the image\n");
+        return;
+    }
+
+    for (i = 0; i < WARMUP_CYCLES + 50; i++)
+    {
+        HANDLE Disk = NULL;
+        WCHAR Letter;
+        LONG Got;
+
+        /* The first cycles load the shell and the registry keys once: measure after them */
+        if (i == WARMUP_CYCLES)
+        {
+            GetPerformanceInfo(&Before, sizeof(Before));
+            GetProcessHandleCount(GetCurrentProcess(), &HandlesBefore);
+        }
+
+        Error = OpenIso(Path, &Disk);
+        if (Error != ERROR_SUCCESS)
+        {
+            Failures++;
+            continue;
+        }
+        Error = AttachPermanent(Disk);
+        if (Error != ERROR_SUCCESS)
+        {
+            trace("cycle %lu: attach %lu\n", i, Error);
+            Failures++;
+            CloseHandle(Disk);
+            continue;
+        }
+        Letter = DriveOf(Disk);
+        Got = (Letter != 0) ? ReadAndCheck(Letter) : -1;
+        if (Got != FILE_SIZE)
+        {
+            trace("cycle %lu: read %ld\n", i, Got);
+            Failures++;
+        }
+        Error = DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+        if (Error != ERROR_SUCCESS || (Letter != 0 && DriveExists(Letter)))
+        {
+            trace("cycle %lu: detach %lu\n", i, Error);
+            Failures++;
+        }
+        CloseHandle(Disk);
+    }
+    ok(Failures == 0, "%lu failures in %d cycles\n", Failures, WARMUP_CYCLES + 50);
+
+    GetPerformanceInfo(&After, sizeof(After));
+    GetProcessHandleCount(GetCurrentProcess(), &HandlesAfter);
+    trace("handles %lu -> %lu, system handles %lu -> %lu, nonpaged pages %lu -> %lu, commit %lu -> %lu\n",
+          HandlesBefore, HandlesAfter, Before.HandleCount, After.HandleCount,
+          (DWORD)Before.KernelNonpaged, (DWORD)After.KernelNonpaged,
+          (DWORD)Before.CommitTotal, (DWORD)After.CommitTotal);
+    ok(HandlesAfter <= HandlesBefore + 1, "process handles %lu -> %lu\n", HandlesBefore, HandlesAfter);
+    ok(After.HandleCount <= Before.HandleCount + 20, "system handles %lu -> %lu\n", Before.HandleCount, After.HandleCount);
+    ok(After.KernelNonpaged <= Before.KernelNonpaged + 64, "nonpaged pages %lu -> %lu\n",
+       (DWORD)Before.KernelNonpaged, (DWORD)After.KernelNonpaged);
+
+    DeleteFileW(Path);
+    HeapFree(GetProcessHeap(), 0, Iso);
+}

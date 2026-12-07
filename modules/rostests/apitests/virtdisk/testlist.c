@@ -1,0 +1,17 @@
+
+#define STANDALONE
+#include <apitest.h>
+
+extern void func_OpenValidation(void);
+extern void func_DamagedIso(void);
+extern void func_AttachDetach(void);
+extern void func_MountCycles(void);
+
+const struct test winetest_testlist[] =
+{
+    { "OpenValidation", func_OpenValidation },
+    { "DamagedIso", func_DamagedIso },
+    { "AttachDetach", func_AttachDetach },
+    { "MountCycles", func_MountCycles },
+    { 0, 0 }
+};
