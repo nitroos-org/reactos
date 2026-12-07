@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS NTFS-NG file system driver
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Guest-side file system workload with a verifying model and a manifest
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * ngstress: a C file system workload (the Go workloads need Win7 APIs that some builds lack).
  * Whole-file writes, shrinks, renames, deletes and directories under -root, every read verified

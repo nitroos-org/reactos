@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Directed test of P4 commit accounting (pageable private commitment)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * pagercommit.exe [x=MB] [y=MB] [y2=MB] [r=MB] [ph=MB] [pf=MB] [path=C:\pctest.sys] [pfhelper=EXE]
  * pagercommit.exe mkpf [pf=MB] [path=...]   create the paging file only (a WoW64 process cannot:

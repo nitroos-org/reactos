@@ -4,7 +4,7 @@
  * PURPOSE:     LSA object handles: the handle of an object that LsaDelete deleted is not valid any more (not even
  *              when another object is created afterwards), and a handle of the wrong kind (policy where a secret
  *              is expected and the other way round) is refused and left usable
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Not run on the Windows 10 oracle: it creates LSA secrets there. What Windows answers to a deleted handle is not
  * recorded: verify on the Windows reference (the rows use the public API only).

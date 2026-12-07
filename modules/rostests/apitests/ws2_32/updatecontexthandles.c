@@ -4,7 +4,7 @@
  * PURPOSE:     Socket handles kept by msafd: connect, ConnectEx and AcceptEx (with the
  *              SO_UPDATE_*_CONTEXT setsockopt) followed by closesocket must not close or leak a
  *              handle that is not the socket's own. Windows keeps no such handles at all.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

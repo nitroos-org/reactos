@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     USER objects a process leaves behind do not keep its win32k process record alive
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A process that exits with menus, an accelerator table, a cursor, hooks or windows still in place has
  * them destroyed by win32k's process and thread cleanup. Each of these objects holds the process record

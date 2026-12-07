@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS DirectComposition
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Windows.UI.Composition object model (stage 2): visual tree, brushes, clip, CPU test renderer
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The tree of a DesktopWindowTarget is drawn into its window on commit by the CPU renderer (present.c). One struct
  * cobj serves every class: a table maps interface IIDs to the embedded interface slots a class implements.

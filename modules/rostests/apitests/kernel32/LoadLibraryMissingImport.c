@@ -5,7 +5,7 @@
  *              resolved fails with ERROR_MOD_NOT_FOUND / ERROR_PROC_NOT_FOUND
  *              and never raises a hard error (no "Unable To Locate Component"
  *              dialog that blocks the calling thread)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

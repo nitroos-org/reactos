@@ -3,7 +3,7 @@
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Processor freeze support for x86 and x64
  * COPYRIGHT:   Copyright 2023-2024 Timo Kreuzer <timo.kreuzer@reactos.org>
- *              Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *              Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /* INCLUDES *******************************************************************/

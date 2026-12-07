@@ -9,7 +9,7 @@
  *
  *              What Windows does with a raw NTLM token in pieces, and with a piece that ends inside the header, was not
  *              measured: those rows are marked VERIFY ON PEER and their expected values are isolated in one table.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

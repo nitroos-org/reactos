@@ -4,7 +4,7 @@
  * PURPOSE:     Tests for systeminfo.exe: field names and order of the TABLE, LIST and CSV outputs
  *              (as measured on the Windows 10 22H2 reference system), plausibility of the values,
  *              option errors
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

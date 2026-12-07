@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test win32k robustness to path allocation failures
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Each row makes one allocation of a new path fail (the path object, its point array or its flag array) inside
  * one call: the call must fail with ERROR_NOT_ENOUGH_MEMORY or succeed without the failed part, and the DC must

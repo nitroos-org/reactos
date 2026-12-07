@@ -2,7 +2,7 @@
  * PROJECT:     shell32
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     IApplicationActivationManager implementation
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * There are no packaged (UWP) apps here. The one app that callers activate is the Windows
  * Settings app: a browser's "Make default" button asks it for its "Default apps" page

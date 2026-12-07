@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for the request flows of the HTTP Server API (versions 1.0 and 2.0) against a loopback client
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every expectation was measured on Windows 10 22H2 with http.sys (x64): URL registration results, the match order
  * of the prefixes, the layout of the request buffer, the completion packets of overlapped calls on a request queue

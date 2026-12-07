@@ -5,7 +5,7 @@
  *              RegLoadKeyW: each is either refused as corrupt or loads repaired,
  *              and then every key, value, class and descriptor reads back, keys
  *              are deleted and created, and the hive unloads.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The hives are made by the test: a small tree is saved with RegSaveKeyW and
  * one recipe at a time changes a field of a cell of the file (no binary files).

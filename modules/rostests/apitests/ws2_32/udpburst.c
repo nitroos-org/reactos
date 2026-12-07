@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Default receive buffer of a UDP socket: SO_RCVBUF and how much of a burst is kept
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (build 19045, 2026-11-07): the default SO_RCVBUF of a UDP socket is 65536,
  * and datagrams are kept while the bytes already queued are below it (the datagram that crosses the

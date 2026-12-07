@@ -2,7 +2,7 @@
  * PROJECT:     appshim_apitest
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Tests for the AddProcessParametersFlags shim: only allowlisted bits may reach Params->Flags
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <ntstatus.h>

@@ -6,7 +6,7 @@
  *              with a new diskpart process.
  *              Needs a scratch disk: the number of a blank disk in the environment variable DISKPART_SCRATCH_DISK.
  *              It is converted and cleaned; without the variable, or when the disk has a partition, the test is skipped.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

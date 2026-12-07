@@ -4,7 +4,7 @@
  * PURPOSE:     Tests for the Windows Runtime classes Windows.Networking.Connectivity.NetworkInformation,
  *              Windows.Security.Authentication.OnlineId.OnlineIdSystemAuthenticator (and its ticket request) and
  *              Windows.Globalization.Language
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The interface IIDs and the member order are those of the public Windows Runtime IDL of Wine
  * (include/windows.networking.connectivity.idl, windows.security.authentication.onlineid.idl, windows.globalization.idl).

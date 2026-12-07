@@ -4,7 +4,7 @@
  * PURPOSE:     GetIpStatistics, GetTcpStatistics, GetUdpStatistics and GetIcmpStatistics count the traffic of the
  *              IPv4 path (netstat -s prints them): the counters grow when datagrams, connections and echo requests
  *              go over the loopback address
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

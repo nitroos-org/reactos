@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     IsApiSetImplemented, the api-ms-win-core-apiquery contract (Windows 8 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * After IsApiSetImplemented of Wine's kernelbase (dlls/kernelbase/loader.c). The question goes to
  * ApiSetQueryApiSetPresenceEx of ntdll, which is looked up when it is asked: a system without it knows no API set.

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for D3DKMTCheckOcclusion without a display miniport (basic render)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Expected answers were measured on Windows 10 22H2 in an interactive session: the result depends only
  * on whether the handle names a window. The same executable runs on Windows and on ReactOS.

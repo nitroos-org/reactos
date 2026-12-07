@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
  * PURPOSE:     The service's helper in another session: gives and takes back the window station and desktop entries
  *              of a secondary logon there (see SeclHelperMain in desktop.c)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Started by the Secondary Logon service as SYSTEM, on the Winlogon desktop of the session. It makes no window and
  * runs no message loop. Its exit code is the result.

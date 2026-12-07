@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     FlashWindowEx from one thread on windows that another thread destroys meanwhile
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Not measured on Windows: a robustness contract of win32k. FlashWindowEx with FLASHW_CAPTION sends
  * WM_NCACTIVATE to the window's thread and waits; that thread destroys its window in the meantime. The system must

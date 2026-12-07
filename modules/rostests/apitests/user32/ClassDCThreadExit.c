@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The class DC of a CS_CLASSDC class works after the window that had it was destroyed and after the
  *              thread that created the class's first window ended
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A class DC belongs to the thread of the window it was made for. When that window is destroyed the DC goes to the
  * DC cache and is freed when the thread ends, while the class lives on in the process. Windows of the class made

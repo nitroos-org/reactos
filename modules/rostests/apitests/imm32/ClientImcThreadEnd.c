@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The client data of a thread's input context is balanced by ImmLockIMC/ImmUnlockIMC and freed when the thread ends
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every GUI thread has a default input context; imm32 keeps its client data (CLIENTIMC) and the input context memory
  * in the process heap and frees them when the thread ends. A lock of the client data that is never given back keeps

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A breakpoint in a process whose loader module list does not come back to its head is delivered
  *              to the process's handler, and the process can be ended
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * When a kernel debugger is enabled, the kernel pages in the debug and exception directories of the
  * process's modules before a user mode breakpoint (amd64), walking the loader's module list, which is

@@ -9,7 +9,7 @@
  *              granted they succeed; a Deny right of the logon type fails it with 1385 even for an allowed account
  *              (SeDenyNetworkLogonRight also stops NETWORK_CLEARTEXT, SeDenyInteractiveLogonRight also UNLOCK);
  *              NEW_CREDENTIALS checks neither the user nor the password and gives a primary token of the caller's user.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

@@ -3,7 +3,7 @@
  * LICENSE:     BSD - See COPYING.ARM in the top level directory
  * FILE:        drivers/filesystems/npfs/dirctl.c
  * PURPOSE:     Directory control: listing the pipes of \Device\NamedPipe\
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /* INCLUDES *******************************************************************/

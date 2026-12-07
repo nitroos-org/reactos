@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The function device of an HD Audio codec needs no driver and raises no New Hardware wizard
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * hdaudbus creates a function device HDAUDIO\FUNC_01&VEN_...&DEV_... for every audio codec and offers
  * HDAUDIO\FUNC_01 as its compatible ID. There is no function driver, so machine.inf binds that ID to

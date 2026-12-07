@@ -6,7 +6,7 @@
  *              SecurityInformation returns, the rights a query needs, what a set changes (generic
  *              rights, control bits, NULL DACL, owner and group rules, SACL and label parts, last
  *              write time, change notification, no propagation to subkeys).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Reads only existing keys (READ_CONTROL opens) and writes only a volatile scratch key (and one
  * volatile child) under HKCU\Software, deleted at the end. Tokens for the owner rules are

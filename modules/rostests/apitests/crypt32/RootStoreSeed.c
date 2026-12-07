@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The LocalMachine Root store is filled in the registry by setup/boot, not by crypt32
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * crypt32 imports its built-in roots into HKLM\SOFTWARE\Microsoft\SystemCertificates\Root\Certificates
  * when the Root store is opened and the registry lacks one. A standard user's first open would then

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for FindNLSString (the LCID form), the flags and locale names of FindNLSStringEx and
  *              CompareStringEx, LCIDToLocaleName for LOCALE_NEUTRAL and the custom range, IsNLSDefinedString
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every row is a measurement on Windows Server 2022 (build 20348). Calling FindNLSString used to raise an
  * exception: the export was a stub.

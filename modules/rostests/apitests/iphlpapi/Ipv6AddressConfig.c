@@ -8,7 +8,7 @@
  *              GetBestRoute2 choose for its prefix (not with skip-as-source), can be bound; it changes, goes when its
  *              valid lifetime ends, and is removed. Invalid requests fail without a change, the address slots of an
  *              interface run out. Without IPv6 the request is not supported.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "Ipv6Common.h"

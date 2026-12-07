@@ -6,7 +6,7 @@
  *              overflowed and INT_MIN / -1 was a kernel divide error) and stepped along the outline of the whole
  *              box (a box of 2^27 pixels took minutes). Every call must return at once, draw only what lies in the
  *              view, and leave the DC usable.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

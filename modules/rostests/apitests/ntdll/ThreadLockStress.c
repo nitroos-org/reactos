@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Stress of the scheduler paths that take a thread's lock while other processors wake it
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Pairs of threads wake each other through semaphores and events (the unwait and deferred-ready path that takes the
  * woken thread's lock), while other threads query their base priority (NtQueryInformationThread, which locks the

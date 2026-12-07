@@ -11,7 +11,7 @@
  *              A secret made during setup is marked (FromSetup) and replaced at the first normal boot: the mark
  *              is gone when this test runs. Without an Ethernet adapter that is up (no network adapter, no
  *              link) the address checks are skipped; one that is up without a link-local address after 20 s fails.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

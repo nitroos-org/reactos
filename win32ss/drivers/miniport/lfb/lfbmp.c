@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Firmware Framebuffer Miniport Driver
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Display through the framebuffer the firmware left set up (UEFI GOP)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A machine started through the UEFI boot loader may have no display device
  * our other miniports can program: no VGA BIOS (so no VBE), and either a

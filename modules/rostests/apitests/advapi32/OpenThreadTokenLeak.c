@@ -4,7 +4,7 @@
  * PURPOSE:     OpenThreadToken on an impersonating thread does not leak handles or token objects,
  *              with OpenAsSelf both ways and for both kinds of impersonation (SetThreadToken,
  *              and a named pipe client, whose token the thread opens copy-on-open)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

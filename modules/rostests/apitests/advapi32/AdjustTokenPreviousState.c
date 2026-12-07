@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The previous state AdjustTokenGroups and AdjustTokenPrivileges return
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 with a LocalSystem own-process service that has an unrestricted service SID (the
  * group NT SERVICE\<name>, attributes 0xe, which may be disabled), 64 and 32 bit:

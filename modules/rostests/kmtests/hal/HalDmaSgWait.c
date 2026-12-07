@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Kernel-Mode Test Suite test for scatter/gather requests that wait for map registers
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A 32-bit PCI scatter/gather bus master on a system with memory above 4 GB takes its map registers
  * from a master adapter of the HAL. A request that finds none waits, and the callback of

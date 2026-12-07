@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for DCompositionCreateDevice and the IDCompositionDevice it makes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The device of DCompositionCreateDevice (with no DXGI device, as a software renderer calls it) makes one
  * target per window and layer, visuals that form a tree, and shows a composition swap chain set as content

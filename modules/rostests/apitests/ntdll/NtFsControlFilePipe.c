@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for the named pipe file system controls FSCTL_PIPE_IMPERSONATE and
  *              FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

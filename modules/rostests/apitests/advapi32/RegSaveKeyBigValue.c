@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     RegSaveKeyEx of a key with a value of 1 MiB or more: the standard format (a hive of format 1.3, whose cell
  *              holds 1048572 bytes at most) fails with ERROR_NO_SYSTEM_RESOURCES (rows measured on Windows Server 2022)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

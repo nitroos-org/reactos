@@ -5,7 +5,7 @@
  *              active frame: the default WM_NCPAINT draws the sizing border of the others as inactive.
  *              A window flashed active by FlashWindowEx keeps the active frame while it is not the active
  *              window; a window made active on a background queue, without a flash, stays visually inactive.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     WSAEventSelect on UDP sockets: only the selected events are reported, FD_WRITE is
  *              signalled once a socket is bound, FD_CONNECT and FD_WRITE on every connect
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

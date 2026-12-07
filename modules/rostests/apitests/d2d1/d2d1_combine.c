@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     ID2D1Geometry::CombineWithGeometry: union, intersect, xor and exclude of rectangles,
  *              rounded rectangles, ellipses, paths, transformed geometries and geometry groups
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS CoreMessaging
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     CreateDispatcherQueueController and the Windows.System.DispatcherQueue classes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A dispatcher queue runs work items on one thread, in priority order, when that thread dispatches window
  * messages. This follows the documented contract (dispatcherqueue.h, Windows.System.DispatcherQueue*); the

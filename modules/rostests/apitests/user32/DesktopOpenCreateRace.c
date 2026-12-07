@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Opening desktops by name while other threads create and close desktops
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A new desktop is linked into the list of its window station before its desktop information exists. The lookup of
  * a desktop by name walks that list: it must not meet a desktop that is not complete, and must not walk the list while

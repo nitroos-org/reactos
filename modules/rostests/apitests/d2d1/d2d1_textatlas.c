@@ -5,7 +5,7 @@
  *              a flush: runs with other brushes, antialias modes, transforms and clips between them, other draws
  *              between them, more runs than a glyph atlas holds, runs too large for one, a brush changed or
  *              released before the frame ends
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

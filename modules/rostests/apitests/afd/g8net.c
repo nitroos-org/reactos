@@ -9,7 +9,7 @@
  *              - ICMP echo requests from many threads, timed out or answered, all complete
  *              - SendARP from many threads all complete, the system stays usable
  *              - the TCP and UDP tables answer for any entity instance while sockets come and go
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

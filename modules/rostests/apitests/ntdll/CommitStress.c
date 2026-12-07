@@ -4,7 +4,7 @@
  * PURPOSE:     An application that commits until the system says no: the failure is
  *              STATUS_COMMITMENT_LIMIT, everything committed can be used, and the system
  *              carries on once it is released
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

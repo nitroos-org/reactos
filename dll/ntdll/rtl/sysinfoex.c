@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS NT User Mode Library
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     NtQuerySystemInformationEx (Windows 7 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The kernel has no such service, so this answers in user mode. The only class that has an answer is
  * SystemSupportedProcessorArchitectures, which is what IsWow64Process2 style callers and Wine's ntdll

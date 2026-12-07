@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Color Management (mscms.dll)
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Windows Color System default-profile queries (Wcs*)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Written from the public documentation of the icm.h API and from answers measured on Windows 10 22H2
  * (build 19045, a machine without a display association list): see

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS SDK
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Random bytes from the system generator for native programs and static libraries
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Setup and the file system formatters are native programs without advapi32, so they cannot call
  * RtlGenRandom (SystemFunction036). This asks the system generator in ksecdd.sys the way advapi32 does

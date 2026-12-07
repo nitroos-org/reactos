@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     A small hand-made DLL image for the no-execute load tests:
  *              .idata (an import, and DllMain returning a chosen value), .rsrc (RT_STRING, RT_RCDATA), .reloc
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 #ifndef NOEXECUTEPE_H
 #define NOEXECUTEPE_H

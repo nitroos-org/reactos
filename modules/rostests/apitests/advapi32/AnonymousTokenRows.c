@@ -4,7 +4,7 @@
  * PURPOSE:     GetTokenInformation rows of the anonymous logon token (ImpersonateAnonymousToken), measured on
  *              Windows Server 2022: TokenOrigin is 0:0, TokenDefaultDacl has Everyone and ANONYMOUS LOGON
  *              with 0x000F01FF each. Documentation: GetTokenInformation, TOKEN_ORIGIN, TOKEN_DEFAULT_DACL.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

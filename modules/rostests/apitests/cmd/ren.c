@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for the cmd.exe ren command: full and relative source paths, a destination that must be a
  *              bare name, wildcards in the source and in the destination mask
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected results were measured with the ren of Windows 10 22H2 (build 19045). ren cut the source path
  * with an unterminated strncpy, so "ren C:\dir\name new" failed with error 123 whenever the stack held

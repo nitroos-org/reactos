@@ -6,7 +6,7 @@
  *              (SEC_E_INVALID_HANDLE), and another AUTHENTICATE, even a good one, gets SEC_E_OUT_OF_SEQUENCE. Cases: the
  *              MIC of the AUTHENTICATE altered (the logon itself succeeds before the MIC is checked), and a wrong
  *              password followed by the right one for the same CHALLENGE.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

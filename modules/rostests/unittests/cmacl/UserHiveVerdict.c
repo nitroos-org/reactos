@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS unit tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The kernel's verdict on a stored key descriptor of a per-user hive (ntoskrnl/config/cmaclsd.c)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /*

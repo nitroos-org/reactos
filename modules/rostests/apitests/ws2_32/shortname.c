@@ -4,7 +4,7 @@
  * PURPOSE:     A socket address shorter than the generic sockaddr is refused with WSAEFAULT by bind,
  *              connect, WSAConnect, sendto and WSASendTo, for stream and datagram sockets (measured on
  *              Windows 10 22H2, name lengths 8, 12 and 15); the socket stays usable
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "ws2_32.h"

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     Cancelling an overlapped stream send
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows 10 22H2 (loopback, SO_SNDBUF 0, a receiver that does not read, 32 MB sends that stay pending):
  * CancelIoEx on the pending send completes it with WSA_OPERATION_ABORTED and 0 bytes, and the transport

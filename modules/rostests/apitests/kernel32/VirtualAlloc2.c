@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for VirtualAlloc2 and VirtualAlloc2FromApp: argument checks, address requirements, error codes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Cygwin reserves its thread stacks with VirtualAlloc2 and an address requirement and stops at start without it.
  * The expected results are those of Windows 10 22H2 (amd64).

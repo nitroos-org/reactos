@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The security descriptor calls behind PowerShell's Get-Acl, with a timeout guard
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Get-Acl on a file stopped the 32-bit pwsh under WoW64. The cause was elsewhere (wintrust lacked
  * WTHelperGetFileHash, see WTHelperGetFileHash.c), but the whole call sequence is kept here: size

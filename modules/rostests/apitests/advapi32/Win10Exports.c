@@ -4,7 +4,7 @@
  * PURPOSE:     Tests for the small exports of advapi32 of Windows 10: IsValidRelativeSecurityDescriptor,
  *              RegDisablePredefinedCacheEx, TreeSetNamedSecurityInfoA, EventWriteStartScenario,
  *              EventWriteEndScenario and FreeEncryptedFileMetadata
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The results are those of Windows 10 22H2 (x64 and x86).
  */

@@ -15,7 +15,7 @@
  *              extra bytes (the fix never rejects legitimate menus), and normal
  *              menu-window create/destroy (WM_NCCREATE..WM_NCDESTROY, valid
  *              context) stays functional.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "../win32nt.h"

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Private namespaces are isolated by their boundary descriptor
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Microsoft Learn ("Object Namespaces", CreatePrivateNamespaceW, AddIntegrityLabelToBoundaryDescriptor): a namespace
  * is identified by its name and its boundary (the same name with other boundaries is another namespace); it can be

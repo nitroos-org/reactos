@@ -19,7 +19,7 @@
  *
  * Windows has no such step; diskpart EXTEND and Disk Management are its manual
  * path, so this is off for normal installs (no marker, no change).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include <stdarg.h>

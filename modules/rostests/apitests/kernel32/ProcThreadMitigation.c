@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY in an attribute list
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Expectations were measured on Windows Server 2008 R2 (6.1.7601) and Windows 10 22H2:
  * a list entry is a DWORD on Windows 7 and may also be a DWORD64 from Windows 8 on and

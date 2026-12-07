@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.0-or-later (https://spdx.org/licenses/LGPL-2.0-or-later)
  * PURPOSE:     GetModuleHandle / LdrGetDllHandleEx: a full path of a loaded module is answered from the loaded
  *              list, without file system access
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The no-I/O check renames the DLL file while it is mapped: the loader list still holds the old path, which no
  * longer exists on disk, so only a lookup that does not probe the file system can still find the module.

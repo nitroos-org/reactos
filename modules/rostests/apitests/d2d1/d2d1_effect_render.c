@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Direct2D built-in effects: property defaults and ranges, and DrawImage of effect graphs
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected pixels are those a Windows 10 22H2 (19045) machine renders for the same effect graphs on a 16x16
  * B8G8R8A8 premultiplied target (see the d2deffects evidence), with a tolerance of 2 per channel for the filtering.

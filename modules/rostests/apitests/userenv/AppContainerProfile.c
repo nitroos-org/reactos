@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for userenv!CreateAppContainerProfile, DeleteAppContainerProfile, GetAppContainerFolderPath and
  *              GetAppContainerRegistryLocation (Windows 8 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The create and delete round trips change the state of the user (registry keys and folders under Packages, all
  * removed again, and a canary file in LOCALAPPDATA and in Packages). On ReactOS they always run; on Windows they

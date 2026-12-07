@@ -21,7 +21,7 @@
  *              asserts rejection without a bugcheck; positive controls confirm
  *              that legitimate menus / message windows / normal windows still work.
  *
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "../win32nt.h"

@@ -2,7 +2,7 @@
 # PROJECT:     ReactOS Color Management (mscms.dll)
 # LICENSE:     CC0-1.0 (the generator and the profile it writes are dedicated to the public domain)
 # PURPOSE:     Write sRGB_Color_Space_Profile.icm: a small ICC v2.1 matrix/TRC display profile for sRGB
-# COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+# COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
 #
 # Provenance: every number below comes from public standards, nothing is copied from another profile.
 #  - transfer curve: the sRGB EOTF of IEC 61966-2-1 (linear toe 12.92, offset 0.055, exponent 2.4),

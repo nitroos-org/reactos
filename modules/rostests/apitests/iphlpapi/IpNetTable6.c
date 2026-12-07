@@ -5,7 +5,7 @@
  *              stack's cache and the multicast groups it receives as Windows 10 does (oracle probe: the Permanent
  *              33-33-... entries, Stale/Reachable neighbours with their Ethernet address, rows sorted by interface and
  *              address), without IPv6 the table is empty
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "Ipv6Common.h"

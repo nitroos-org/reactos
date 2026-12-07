@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     IoPnpRemove test driver: a PnP driver deletes its last device in IRP_MN_REMOVE_DEVICE
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The driver reports two root devices (IoReportDetectedDevice) from a work item, after its DriverEntry
  * has returned without a device (so it is a PnP driver), and attaches its own devices on top of them:

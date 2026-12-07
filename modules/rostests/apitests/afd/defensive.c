@@ -13,7 +13,7 @@
  *              ordinary loopback TCP/UDP I/O keeps working.
  *              Also covers T124: a datagram send completes the request that
  *              issued it, also when a neighbouring send was cancelled.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

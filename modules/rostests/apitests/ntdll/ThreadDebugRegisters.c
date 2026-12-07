@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for hardware breakpoints set on a thread that has not started yet (x64 and WoW64)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A thread created suspended can be given debug registers before it runs, and then runs with the breakpoint
  * armed. Measured on Windows 10 22H2, x64 and WOW64 processes: a write breakpoint set that way hits in the new

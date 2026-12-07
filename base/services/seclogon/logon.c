@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Secondary Logon Service
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
  * PURPOSE:     The lifetime of a secondary logon: what was given to it is taken back when its last process is gone
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The program of a secondary logon gets entries for its logon SID in the named-object directories of its session,
  * in the DACL of the window station and the desktop it runs on, and a loaded profile. Many programs are launchers:

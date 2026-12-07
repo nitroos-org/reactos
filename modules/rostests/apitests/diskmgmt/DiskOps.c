@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Live test of the writer of Disk Management on a scratch disk
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The test changes a disk, so it runs only when the environment variable DISKMGMT_TEST_DISK names the number
  * of an empty scratch disk (no partitions) that does not hold the running system. Without it the test only

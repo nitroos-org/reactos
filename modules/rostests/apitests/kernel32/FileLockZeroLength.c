@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Byte-range locks of length zero: LockFileEx grants them, they never conflict with another lock and
  *              never block a read or a write, and UnlockFileEx finds them by their exact offset
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expectations were measured with the same code on Windows Server 2022 (10.0.20348, NTFS): a zero length lock is
  * granted, it sits between two bytes (see Conflicts) and is found again by its exact offset.

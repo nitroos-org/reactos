@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS DCOM launcher
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Start the service that hosts a COM class (AppID LocalService) for the activating client
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A COM class whose AppID has a LocalService value runs in that service. On Windows the client needs no
  * right on the service: the DCOM launcher (LocalSystem) starts it. The activating process (combase) asks

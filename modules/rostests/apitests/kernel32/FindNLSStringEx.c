@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for FindNLSStringEx (Windows Vista and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The .NET runtime uses it for culture-aware IndexOf, StartsWith and EndsWith when it has no ICU. The vectors
  * stay with matches as long as the value, which is what a sliding comparison and Windows agree on.

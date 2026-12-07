@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for kernel32!ProcessIdToSessionId: the session query needs PROCESS_QUERY_LIMITED_INFORMATION and no more
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022: for a process whose DACL grants everybody only PROCESS_QUERY_LIMITED_INFORMATION and
  * SYNCHRONIZE, a standard user's OpenProcess(PROCESS_QUERY_INFORMATION) fails with ERROR_ACCESS_DENIED and

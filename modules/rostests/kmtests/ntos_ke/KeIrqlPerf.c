@@ -4,7 +4,7 @@
  * PURPOSE:     Cost of IRQL changes (amd64: CR8 accesses) and of the lock
  *              primitives built on them. Timing only: it reports numbers and
  *              checks that the IRQL is restored; it never fails on speed.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <kmt_test.h>

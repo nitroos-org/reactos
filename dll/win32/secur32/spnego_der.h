@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     SPNEGO (RFC 4178, [MS-SPNG]) token codec: a bounded DER reader and writer for NegTokenInit,
  *              NegTokenInit2 and NegTokenResp. No Windows types and no allocation: it builds on Linux too (fuzzing).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #ifndef SPNEGO_DER_H

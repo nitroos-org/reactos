@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for GetIpNetEntry2, ResolveIpNetEntry2 and the thread compartment calls
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * msquic.dll imports GetIpNetEntry2, ResolveIpNetEntry2 and SetCurrentThreadCompartmentId from
  * IPHLPAPI.DLL. The expected values were probed on Windows 10 22H2 (x64, native and as a 32-bit

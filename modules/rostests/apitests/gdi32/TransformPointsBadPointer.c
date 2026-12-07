@@ -4,7 +4,7 @@
  * PURPOSE:     LPtoDP / DPtoLP with a pointer that is NULL or cannot be read or written: a DC whose
  *              transform is the identity answers TRUE without looking at the pointer, every other DC
  *              fails the call (FALSE, no last error); results measured on Windows Server 2022
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Traverse checks of restricted tokens: object directories and a file path
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (10.0.20348) as an administrator. A token with SeChangeNotifyPrivilege (bypass traverse
  * checking) is not checked for traversing at all. A token without it is: the directory's descriptor is checked for the traverse

@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for D3D11 shared resources: legacy handles, NT handles, IDXGIKeyedMutex, two processes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * "Measured" below means measured on Windows 10 22H2 (19045), device from D3D11CreateDevice(HARDWARE) on the
  * Basic Render Driver, with a probe of our own (evidence d3dshare-20261110):

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for InitializeContext, CopyContext, the XState functions and the ideal processor
  *              functions with PROCESSOR_NUMBER (all Windows 7 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The CONTEXT_EX types are declared here because the headers show them for Windows 7 only.
  */

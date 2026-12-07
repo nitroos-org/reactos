@@ -4,7 +4,7 @@
  * PURPOSE:     Names with many A and AAAA records: DnsQuery_A / DnsQuery_W, getaddrinfo, gethostbyname and
  *              GetAddrInfoExW return every address of the answer, in the order of the answer, whether the answer
  *              came in one UDP datagram or (truncated) over TCP
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Needs a DNS server that the machine uses and that answers names of the form cnt<A>x<B>.<anything> with A
  * records 192.0.2.1 ... (the n-th is 192.0.2.n, last byte modulo 250) and B AAAA records 2001:db8::1 ... (the

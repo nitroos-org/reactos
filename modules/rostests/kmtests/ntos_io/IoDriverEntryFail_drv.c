@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     IoDriverEntryFail test driver: a driver whose DriverEntry fails
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * DriverEntry counts its runs in the value RunCount of its own service key (read by IoDriverEntryFail_user.c)
  * and fails. A driver that fails its DriverEntry is not left loaded, so the next start must run it again.

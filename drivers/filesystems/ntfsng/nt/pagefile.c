@@ -4,7 +4,7 @@
  * PURPOSE:     Paging file: Mm's page reads and writes go straight to the clusters of the
  *              preallocated file, without the core, the volume lock or memory allocation
  *              beyond the device request itself.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ntfsng.h"

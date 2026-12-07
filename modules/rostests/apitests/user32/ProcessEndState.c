@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     A GUI process ended while its thread is inside a menu, a modal loop or another state leaves no
  *              win32k process record behind
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Each child process makes a window and puts its thread into one state (a popup menu of TrackPopupMenu, the
  * menu bar, a modal dialog, a message box, a tooltip, DragDetect, the move loop, the capture, a message loop

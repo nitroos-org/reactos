@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for the I/O and file system control codes a 32-bit process sends to drivers
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The same source runs as a native executable and, built for i386, as a WoW64 process. Every result is
  * traced on a line that starts with "IOCL"; the lines of the two runs must be identical. A code that the

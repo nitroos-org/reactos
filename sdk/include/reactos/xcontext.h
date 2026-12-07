@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Extended (XSTATE) context: the CONTEXT_EX layout and the ntdll functions that handle it
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The PSDK headers show CONTEXT_EX to kernel mode only, so the user mode code that needs it uses these names for the
  * same layout.

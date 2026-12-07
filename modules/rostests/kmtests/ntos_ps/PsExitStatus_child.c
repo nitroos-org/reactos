@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     PsExitStatus test child: a process with a thread that exits by itself
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * psexitstatus_child <sleep|exitprocess|exitthread> <event handle> <code>
  * It starts one thread that returns 0 (ExitThread(0)); the test driver holds that thread in its exit. Then the

@@ -4,7 +4,7 @@
  * PURPOSE:         Test spoiling of StaticUnicodeString by CreateProcessA,
  *                  CreateProcessW on DOS, 16-bit, foreign-machine and invalid images
  * PROGRAMMERS:     Mark Jansen
- *                  Tomas Srnka <tomas.srnka@e2b.dev>
+ *                  Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

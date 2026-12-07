@@ -6,7 +6,7 @@
  *              logon" gives 1907 (ERROR_PASSWORD_MUST_CHANGE) for INTERACTIVE, NETWORK, BATCH, SERVICE, UNLOCK and
  *              NETWORK_CLEARTEXT (NEW_CREDENTIALS does not look at the account and succeeds); a disabled account
  *              gives 1331 (ERROR_ACCOUNT_DISABLED) for the same types; a wrong password gives 1326.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

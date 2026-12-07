@@ -4,7 +4,7 @@
  * PURPOSE:     Tests for the audit category lookups of advapi32: AuditEnumerateCategories,
  *              AuditEnumerateSubCategories, AuditLookupCategoryName[AW], AuditLookupSubCategoryName[AW],
  *              AuditLookupCategoryIdFromCategoryGuid, AuditLookupCategoryGuidFromCategoryId, AuditFree
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The results are those of Windows 10 22H2 (build 19045, x64 and x86), as an administrator and with a filtered token.
  */

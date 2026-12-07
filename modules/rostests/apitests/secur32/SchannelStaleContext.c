@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     schannel entry points given a context handle that is gone or never was
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Expected values measured on Windows Server 2022 (x64 and x86): a deleted, a zeroed and a made-up handle give
  * SEC_E_INVALID_HANDLE from QueryContextAttributes, EncryptMessage and DecryptMessage; DeleteSecurityContext of a

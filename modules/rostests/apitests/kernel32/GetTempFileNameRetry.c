@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test GetTempFileNameW when the first names it tries cannot be created
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * GetTempFileNameW with uUnique 0 tries one number after the other until it can create the file. Files for the next
  * numbers are created first, so that its first tries fail; the name it returns must still be the directory, the

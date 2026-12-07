@@ -14,7 +14,7 @@
  *              valid extended SET must keep working. (The bound itself is
  *              enforced in-kernel by IntSetMenuInfo and is exercised, not
  *              triggered, here - following the no-weaponized-PoC convention.)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "../win32nt.h"

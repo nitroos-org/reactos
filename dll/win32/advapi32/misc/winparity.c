@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Exports of the advapi32.dll of Windows 10 that were missing: relative security descriptors,
  *              ControlServiceEx, LsaLookupSids2, and a few small ones
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The results were measured on Windows 10 22H2 (build 19045), x64 and x86; each function says what it does the
  * same way and where it differs.

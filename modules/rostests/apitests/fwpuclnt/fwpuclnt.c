@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for fwpuclnt.dll: engine session, transactions, enumeration, lookups, application identifiers
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values were measured on Windows Server 2022 (build 20348, x64 and WOW64) with the same checks:
  * the test only opens a session, begins and aborts transactions, enumerates and looks up by random keys; it never

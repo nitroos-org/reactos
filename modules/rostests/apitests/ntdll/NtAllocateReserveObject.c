@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for NtAllocateReserveObject and the reserve handle of NtQueueApcThreadEx of ntdll
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (19045), x64 and x86 (WOW64) with the same results:
  *  - NtAllocateReserveObject(&h, NULL, 0) is STATUS_SUCCESS and makes an object of the type "UserApcReserve", type 1 an

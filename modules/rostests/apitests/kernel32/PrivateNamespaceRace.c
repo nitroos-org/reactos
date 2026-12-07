@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     A private namespace never exists with another descriptor than its final one
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The name of a namespace follows from its boundary, so anyone can look for it while it is being created.
  * A second thread of the same user spins on OpenPrivateNamespace (MAXIMUM_ALLOWED) for the boundary of the

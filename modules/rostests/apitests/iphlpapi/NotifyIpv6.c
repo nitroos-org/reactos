@@ -5,7 +5,7 @@
  *              the initial notification (one per address family: two for AF_UNSPEC where there is IPv6, as Windows 10 does,
  *              oracle probe), no call without a change, the registration of an address family sees the changes of that
  *              family only, and an AF_UNSPEC registration still sees the IPv4 changes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "Ipv6Common.h"

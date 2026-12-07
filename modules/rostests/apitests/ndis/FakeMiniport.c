@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     NDIS request serialization and abort on reset, halt and remove, with a fake miniport
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The fake miniport (modules/rostests/drivers/fakemp, in a serialized and a deserialized build) is
  * a root-enumerated device the test creates itself. NDIS requests come from the protocol side

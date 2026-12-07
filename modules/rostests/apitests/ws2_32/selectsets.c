@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test select() with more sockets in its sets than FD_SETSIZE
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * An application may define a larger FD_SETSIZE and pass sets that hold more sockets than 64.
  * Whatever select() does with them, it must not depend on which set the extra socket is in:

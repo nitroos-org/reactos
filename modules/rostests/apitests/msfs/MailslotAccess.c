@@ -5,7 +5,7 @@
  *              Server 2022: a client open is refused with ERROR_ACCESS_DENIED when the DACL grants the caller
  *              nothing, also to the owner for anything but READ_CONTROL and WRITE_DAC; the descriptor of a mailslot
  *              made without one is the token's default; GetSecurityInfo and SetSecurityInfo work on a mailslot)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

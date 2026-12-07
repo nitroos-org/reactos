@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Kernel
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Windows Notification Facility, partial: NtQueryWnfStateData only
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * PARTIAL WNF. There is no state-name store, no publisher and no subscription machinery in the
  * kernel; nothing is ever published. NtQueryWnfStateData answers like Windows 10 22H2 does for the

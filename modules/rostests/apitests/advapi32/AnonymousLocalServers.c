@@ -5,7 +5,7 @@
  *              (measured on Windows Server 2022: OpenEventLog of Application, System and Security fails with 5,
  *              EnumPrinters of the local printers fails with 16385, OpenPrinter fails with 5).
  *              Documentation: ImpersonateAnonymousToken, OpenEventLog, EnumPrinters, OpenPrinter.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Clearing a log is not tested: it needs an open log, which the anonymous caller does not get.
  */

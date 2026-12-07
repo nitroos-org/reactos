@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test PolyBezierTo in an open path that has no entry yet
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The figure starts at the current position: a MOVETO there, then the control and end points as BEZIERTO.
  * Before the fix the kernel copied one point more than it had (read past its buffer) and the figure started at

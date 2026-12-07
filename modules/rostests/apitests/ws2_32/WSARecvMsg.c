@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for the WSARecvMsg extension function
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * WSARecvMsg is not exported by ws2_32: it is found with
  * SIO_GET_EXTENSION_FUNCTION_POINTER(WSAID_WSARECVMSG). Chrome's UDP sockets do that on every

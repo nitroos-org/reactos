@@ -6,7 +6,7 @@
  *              built file to names no module exports, so loading it fails and
  *              the loader must report BOTH names (and not the third, resolved
  *              import, DbgPrint). The driver never gets to run.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include <ntddk.h>

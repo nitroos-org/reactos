@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     IOCTL_DISK_SET_CACHE_INFORMATION on \\.\PhysicalDrive0: the write cache that the drive reports as
  *              changeable can be switched off and on again
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * classpnp reports StorageDeviceWriteCacheProperty's WriteCacheChangeable from MODE SENSE, so a drive that says
  * "changeable" has to accept the MODE SELECT behind IOCTL_DISK_SET_CACHE_INFORMATION. The cache is put back as it was.

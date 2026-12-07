@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Every locale name of the kernel32 locale data resolves through LocaleNameToLCID and GetLocaleInfoEx
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The names come from the locale resources of kernel32 (the same enumeration that EnumSystemLocalesEx is built on,
  * but without its filter). Windows 10 does not know some of them: GetLocaleInfoEx fails with ERROR_INVALID_PARAMETER

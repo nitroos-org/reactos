@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     The interface and address queries of Winsock work for a thread of Low integrity
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The queries of the stack (WSAIoctl SIO_GET_INTERFACE_LIST and SIO_ADDRESS_LIST_QUERY) opened \Device\Tcp for read and
  * write data. A Low integrity token cannot write an object that has no label (no-write-up), so the interface list failed

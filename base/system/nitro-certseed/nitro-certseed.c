@@ -21,7 +21,7 @@
  * Windows has the roots in the hive from setup; the roots here come from the same
  * built-in list crypt32 imports (the AuthRoot entries of caroots.inf and csroots.inf plus
  * the Microsoft roots built into crypt32), so this adds no certificate data.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include <stdarg.h>

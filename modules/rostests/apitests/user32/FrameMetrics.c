@@ -5,7 +5,7 @@
  *              that tells it. Programs that draw their own title bar (Firefox, Chromium) take the margins of
  *              the client area from these metrics, so a metric that does not match the frame leaves a strip
  *              of the window that nobody paints.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

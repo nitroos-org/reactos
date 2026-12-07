@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS WoW64
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Guest LPC to the LSA authentication port (LsaRegisterLogonProcess, LsaLogonUser)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * LPC messages carry the pointers and structure layouts of the sender, and lsass is a native
  * process. A guest connects only to \LsaAuthenticationPort, and each request for which a

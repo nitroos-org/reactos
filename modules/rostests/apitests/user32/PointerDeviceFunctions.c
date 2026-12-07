@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for GetPointerDeviceOrientation and GetPointerDeviceInputSpace
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (x64 and x86) on a machine without touch screen or pen: whatever the
  * handle and the buffer, the answer is ERROR_INVALID_HANDLE. Skipped where a pointer device exists.

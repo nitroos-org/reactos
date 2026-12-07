@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Which process access right NtOpenProcessToken / OpenProcessToken needs
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (10.0.20348), as an elevated administrator, a filtered administrator and a standard user,
  * against a child of the caller (same user), a child of another user, and system processes (smss, wininit, services, lsass,

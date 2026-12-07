@@ -7,7 +7,7 @@
  *              converts it to the caller's read-only user-mode view of the heap
  *              (or NULL). This test asserts the returned value is never a
  *              kernel-space pointer, while the class lookup still resolves.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "../win32nt.h"

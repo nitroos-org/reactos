@@ -6,7 +6,7 @@
  *              intact, and a record the procedure changes comes back to the sender, in every process flavour.
  *              A 32-bit process under WoW64 used to get ERROR_CALL_NOT_IMPLEMENTED for all of them whenever
  *              the message went through win32k (SendMessageTimeout, a send to another thread, DefWindowProc).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

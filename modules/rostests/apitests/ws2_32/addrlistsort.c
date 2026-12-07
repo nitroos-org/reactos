@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     SIO_ADDRESS_LIST_SORT (the destination ordering of RFC 6724 on a socket) and the order getaddrinfo
  *              gives for this machine: loopback destinations only, so the answer does not depend on the network
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

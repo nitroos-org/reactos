@@ -5,7 +5,7 @@
  *              exchange the three messages for a local account, the server checks the response through the local
  *              security authority (a network logon), gets the token of the client, impersonates it, and both sides
  *              sign and seal. A wrong password, an unknown user, an altered message and a replayed message are refused.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

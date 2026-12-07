@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     CryptStringToBinary with CRYPT_STRING_STRICT, which OpenSSH for Windows passes to decode the
  *              file descriptor state it hands to its child (a refused flag made the child use garbage)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The expected values are what Windows 10 22H2 does.
  */

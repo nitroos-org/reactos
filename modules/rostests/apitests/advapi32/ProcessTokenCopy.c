@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Who may give a process a primary token: ProcessAccessToken, the ReactOS-private
  *              ProcessRosAccessTokenCopy and CreateProcessAsUser, for callers and targets of different kinds
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (64 and 32 bit alike, as the administrator over a remote shell):
  * - ProcessAccessToken with an unused primary token: a child created suspended that never ran takes it; a child

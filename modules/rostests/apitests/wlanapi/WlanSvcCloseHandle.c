@@ -4,7 +4,7 @@
  * PURPOSE:     The WLAN service ends the context handle of a client when it closes it: the handle that the call
  *              hands back is NULL. Left as it was, the RPC runtime kept a pointer to the freed entry, and a client
  *              handle that is made later at the same place was the old handle too.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * What Windows hands back is not recorded: verify on the Windows reference.
  */

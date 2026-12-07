@@ -4,7 +4,7 @@
  * PURPOSE:     MFTRegister / MFTEnumEx registration of an AAC decoder transform, and, when the optional
  *              "AAC audio decoder" feature (aac-lc: LC only, or aac: LC + HE-AAC + HE-AAC v2) is turned on, the
  *              behaviour of CLSID_CMSAACDecMFT
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Part 1 always runs: it registers a throw-away transform the way the AAC feature registers its own (category
  * MFT_CATEGORY_AUDIO_DECODER, input MFAudioFormat_AAC, output PCM and Float, MFT_ENUM_FLAG_SYNCMFT) and checks that

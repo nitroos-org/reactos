@@ -4,7 +4,7 @@
  * PURPOSE:     root\StandardCimv2: the network classes (MSFT_NetTCPConnection, MSFT_NetUDPEndpoint,
  *              MSFT_NetIPAddress, MSFT_NetIPInterface, MSFT_NetRoute, MSFT_NetAdapter and
  *              MSFT_DNSClientServerAddress), read only, from the IP helper API
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The property names, types, order and the key encodings follow the schema and the instances measured on
  * Windows 10 22H2 (scv2_tables.h is generated from that capture). A property that Windows leaves NULL

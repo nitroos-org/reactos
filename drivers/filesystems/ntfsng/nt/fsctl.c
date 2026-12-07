@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS NTFS-NG file system driver
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     IRP_MJ_FILE_SYSTEM_CONTROL: mount, verify, volume FSCTLs
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ntfsng.h"

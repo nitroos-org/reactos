@@ -4,7 +4,7 @@
  * PURPOSE:     The descriptor of the token that a process gets from CreateProcessAsUser: made from the token itself
  *              (its default DACL), with the query right of the Administrators last, whether the handle has
  *              TOKEN_DUPLICATE or not
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022 (build 20348, measured): the first process of a secondary logon of a standard user has the token
  * descriptor O:<user>G:<group>D:(A;;all;;;<user>)(A;;all;;;SY)(A;;RC|query...;;;<logon SID>)(A;;TOKEN_QUERY;;;BA): the

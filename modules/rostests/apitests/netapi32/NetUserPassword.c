@@ -4,7 +4,7 @@
  * PURPOSE:     Every way of setting the password of an existing local account replaces the hashes that the
  *              logon checks: afterwards the new password is accepted and the previous ones are refused, by the
  *              NTLM package (a loopback exchange of this process) and by LogonUser.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

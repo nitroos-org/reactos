@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for SCSI and ATA pass-through requests of 32-bit processes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The same source runs as a native 64-bit executable and, built for i386, as a WoW64 process (where the
  * 32-bit headers are 12 (SCSI) or 8 (ATA) bytes smaller and every offset behind them moves). It sends

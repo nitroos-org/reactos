@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for RegisterSuspendResumeNotification and UnregisterSuspendResumeNotification (Windows 8 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The results were measured on Windows 10 22H2 (x64 and WOW64): the flags are DEVICE_NOTIFY_WINDOW_HANDLE (0) or
  * DEVICE_NOTIFY_CALLBACK (2), the recipient is not looked at when the registration is made, and a registration

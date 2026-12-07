@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Reads of \\.\PhysicalDrive0 into buffers that start at any offset of a page give the same bytes and the full
  *              length as a read into an aligned buffer
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * classpnp splits a request into pieces when the port driver reports too little memory (InitLowMemRetry); a buffer
  * that does not start on a sector boundary of its page used to make a piece that is not a whole number of sectors and

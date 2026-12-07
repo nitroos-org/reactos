@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     A stack overflow on a worker thread is raised again after the guard pages are armed again
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A language runtime that catches a stack overflow (the JVM, for instance) protects the lowest pages
  * of the stack itself, as guard pages, takes the overflow exception, lets the program unwind, and arms

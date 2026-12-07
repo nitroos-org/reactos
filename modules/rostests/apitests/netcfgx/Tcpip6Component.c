@@ -4,7 +4,7 @@
  * PURPOSE:     The protocol components of a connection (INetCfg): one TCP/IPv4 and one TCP/IPv6, and the page of
  *              TCP/IPv6 applying through the stores netsh uses. The page is driven the way a user does: its controls
  *              are filled and OK is pressed, then INetCfg::Apply makes the change
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

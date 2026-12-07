@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     VirtualAlloc2, VirtualAlloc2FromApp, MapViewOfFile3, MapViewOfFileNuma2 and UnmapViewOfFile2
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Cygwin (sshfs-win, git for Windows' ssh, MSYS2) reserves its thread stacks with VirtualAlloc2 and an address
  * requirement and aborts at start when KernelBase.dll does not export it. V8 (Chrome, Electron) reserves its

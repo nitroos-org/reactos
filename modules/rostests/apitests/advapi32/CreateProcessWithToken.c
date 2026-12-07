@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     CreateProcessWithTokenW starts the process with the token it is given, not as the caller
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (10.0.20348.587), from an administrator and from a standard user:
  * - dwLogonFlags other than LOGON_WITH_PROFILE (1) and LOGON_NETCREDENTIALS_ONLY (2): FALSE, 87, before anything else;

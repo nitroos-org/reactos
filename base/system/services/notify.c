@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Service Control Manager
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Event log of service state changes for NotifyServiceStatusChange
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The service control manager keeps the last SCM_NOTIFY_RING events: every state a service reported
  * (a state that lasts less than the poll interval of a client is still in the log), the

@@ -7,7 +7,7 @@
  *              fully outside, one pixel, one row, with horizontal edges, convex, concave or self-intersecting, both
  *              fill modes. The fill steps its edges to the first row inside the clip bounds instead of through every
  *              row of the polygon, so a polygon that reaches far past the surface must still draw what is inside.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

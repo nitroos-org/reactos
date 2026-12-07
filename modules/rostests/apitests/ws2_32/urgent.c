@@ -6,7 +6,7 @@
  *              listener has the option and the byte arrives before accept(); a long urgent send, urgent data
  *              behind a full receive window, several urgent bytes in a row, peek, and connections closed with
  *              urgent data in flight. No byte of the stream may be lost or added.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The urgent pointer names the byte after the urgent byte (the BSD reading, RFC 6093). Of these rows only the ones that
  * ws2_32_winetest sock checks too (recv(MSG_OOB) gives the byte, SIOCATMARK FALSE while it waits and TRUE after it is

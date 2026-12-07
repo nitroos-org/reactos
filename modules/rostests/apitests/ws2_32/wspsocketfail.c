@@ -7,7 +7,7 @@
  *              is a double free: this does not depend on what the heap does about it). The standard user is a
  *              token of this process with Administrators, LocalSystem, LocalService and NetworkService made
  *              deny-only, impersonated while the raw socket is asked for.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

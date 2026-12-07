@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS NT User Mode Library
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Small Rtl functions that ntdll exports on Windows 8 and later
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Behaviour, including the answers to inputs a caller should not pass, measured on Windows 10 22H2 (x64 and x86).
  */

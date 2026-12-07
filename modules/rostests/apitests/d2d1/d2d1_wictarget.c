@@ -4,7 +4,7 @@
  * PURPOSE:     A Direct2D render target on a WIC bitmap draws over the pixels that the bitmap
  *              already holds: pixels a draw does not cover stay as they were, and changes made to
  *              the bitmap between two draws are kept
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     WdfClassBind test driver: a KMDF client that binds to class extensions that cannot be loaded
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * DriverEntry binds three times and records what each bind returned in values of its own service key
  * (BindStatus1..3, read by WdfClassBind_user.c):

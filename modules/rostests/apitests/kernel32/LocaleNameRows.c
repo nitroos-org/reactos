@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Every locale name and LCID of the recorded rows of the reference: LocaleNameToLCID, IsValidLocaleName,
  *              ResolveLocaleName, GetLocaleInfoEx, LCIDToLocaleName, IsValidLocale and EnumSystemLocalesEx
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The rows are in LocaleNameRows.h: the output of our own probe on the Windows Server 2022 reference (API results only).
  * English name, LOCALE_ILANGUAGE and code page of the names are compared and counted, but a difference is not a failure:

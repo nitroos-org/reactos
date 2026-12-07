@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     D3DKMT calls that cross the 32-bit to 64-bit win32k boundary under WoW64
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The native win32k has no display-driver adapter interface, so every D3DKMT call that would reach a
  * miniport answers STATUS_PROCEDURE_NOT_FOUND and gdi32 falls back to its own software adapter. A 32-bit

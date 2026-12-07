@@ -7,7 +7,7 @@
  *              test SeAccessCheckDifferentialFull runs the whole matrix and only prints the
  *              results (a hash per section and the rows of the first descriptors), so that
  *              the output of two kernels can be compared byte for byte.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <kmt_test.h>

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Derived locale fields (default code pages, abbreviations, OpenType tag) of the locales added in round 5, and the font signature of every locale
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The expected values were measured on Windows 10 22H2 (build 19045) with GetLocaleInfoEx. The first five rows
  * (en-US, de-DE, ja-JP, ru-RU, ar-SA) are older locales that were measured with them as a control.

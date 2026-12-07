@@ -3,7 +3,7 @@
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Tests for CM_Get_Device_Interface_PropertyW, ..._Property_KeysW, CM_Open_Device_Interface_KeyW and
  *              CM_Delete_Device_Interface_KeyW (cfgmgr32.dll)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The return codes were measured on Windows 10 22H2 (x64 and x86), for the interface of the first disk or keyboard of
  * the system and for names made from it. Windows keeps more properties of an interface than ReactOS does, so the

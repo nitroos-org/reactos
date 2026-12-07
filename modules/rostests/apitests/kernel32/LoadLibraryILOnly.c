@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for LoadLibraryExW of an IL-only .NET assembly built for any CPU (a PE32 file)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A 64-bit runtime (CoreCLR) loads such an assembly with LoadLibraryExW and reads it as data. Windows loads it in a
  * 64-bit process with its headers rewritten to PE32+ (the machine stays i386), without relocating it, snapping its

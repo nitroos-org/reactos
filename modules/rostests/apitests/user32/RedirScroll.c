@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     What a window shows after ScrollWindowEx and ScrollDC is the same with and without window redirection
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A pattern that depends on the pixel position is painted into a popup window (and a child window of it). The
  * window is scrolled, the exposed part is painted again, and the result is compared pixel by pixel with a model

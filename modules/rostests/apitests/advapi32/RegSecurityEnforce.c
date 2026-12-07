@@ -4,7 +4,7 @@
  * PURPOSE:     Registry key access as the kernel enforces it, for a standard
  *              user and for restricted tokens: the keys a standard user must not write, what it may
  *              read, HKCU, backup/restore opens, OWNER RIGHTS on a key
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Where an expected value was measured on Windows 10 22H2 (registry ACL design 2.2, the restricted-token
  * measurements of the CryptAcquireContext work) the row says "measured" and asserts that value. Every other

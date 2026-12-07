@@ -5,7 +5,7 @@
  *              refused connect) fail with WSAENOTCONN, with a length of one byte and with a length of zero.
  *              recv() returned WSAEINVAL; Oracle Net (lsnrctl start of Oracle Database 21c XE) reads the
  *              socket after a refused connect.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows 10 22H2 returns (checked on the reference machine).
  */

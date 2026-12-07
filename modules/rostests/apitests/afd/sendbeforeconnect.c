@@ -4,7 +4,7 @@
  * PURPOSE:     A send on a stream socket that is not connected yet fails, and the connect that
  *              follows still completes (a checked AFD asserted that the send window did not
  *              exist when the connection was made, and the failed send had allocated it)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

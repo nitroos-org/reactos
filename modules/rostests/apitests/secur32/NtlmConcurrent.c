@@ -6,7 +6,7 @@
  *              with the default credentials. Every call must succeed and every CHALLENGE must offer the local call:
  *              the RPC connections of the process to the LSA share one association group, so a context handle
  *              made on one connection is valid on the others.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

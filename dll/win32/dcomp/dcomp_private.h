@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS DirectComposition
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     C declarations of the DirectComposition interfaces dcomp.dll implements
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The SDK has no dcomp.h. The vtables follow the documented interfaces in the order a C++ compiler for
  * Windows lays them out: of an overloaded pair, the one declared second in the C++ header comes first.

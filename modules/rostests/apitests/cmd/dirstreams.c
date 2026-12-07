@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for the cmd.exe dir /r command: the streams of a file named with a path
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * dir /r asked for the streams of a file by the bare name found in the listed directory, so it showed them only
  * when the directory was the current one. Windows 10 22H2 lists them for an absolute path, a relative one, a

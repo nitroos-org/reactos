@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for advapi32!ControlServiceExW (information level 1, with SERVICE_CONTROL_INTERROGATE)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The errors and the results are those of Windows 10 22H2 (x64 and x86). Only the interrogate control is sent, which
  * changes nothing of the service.

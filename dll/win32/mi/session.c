@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Management Infrastructure client (mi.dll)
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     MI_Session and MI_Operation over IWbemServices
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every operation runs on its own worker thread (in the COM multithreaded
  * apartment): it connects to the namespace with IWbemLocator, runs the WMI call

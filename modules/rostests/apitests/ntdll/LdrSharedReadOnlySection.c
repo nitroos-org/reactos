@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.0-or-later (https://spdx.org/licenses/LGPL-2.0-or-later)
  * PURPOSE:     A DLL with a read-only shared section must load at a base other than its preferred one
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Qt6Core.dll has such a section (.qtmimed). Its view is not copy-on-write, so the loader cannot make it
  * writable; relocating the image used to fail with STATUS_SECTION_PROTECTION because it tried.

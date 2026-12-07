@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     When the status block of a cancelled completion-port request is written
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expectations were taken from Windows 10 22H2 (x86 and x64). A request that has no event, no APC
  * routine and an overlapped context, on a handle associated with a completion port, is "port only".

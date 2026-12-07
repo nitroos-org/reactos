@@ -5,7 +5,7 @@
  *              WSA_FLAG_NO_HANDLE_INHERIT, including the socket WSASocketW makes from the
  *              WSAPROTOCOL_INFO of WSADuplicateSocket. A socket in a PROC_THREAD_ATTRIBUTE_HANDLE_LIST
  *              must be accepted by CreateProcess (OpenSSH's sshd passes its connection to sshd-session so).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows 10 22H2 does.
  */

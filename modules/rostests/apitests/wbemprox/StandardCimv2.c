@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The WMI namespace root\StandardCimv2: the network classes of the NetTCPIP provider
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are the ones measured on Windows 10 22H2: property names and types, the
  * "++"-separated keys (shifted by 10 characters for the address, interface and route classes), the class

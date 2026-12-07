@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test the errors of WSAEventSelect and WSAEnumNetworkEvents for event handles that are not events
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * Windows 10: a handle that is not an event (a mutex, INVALID_HANDLE_VALUE, a handle that is not open) gives
  * WSAENOTSOCK from both. A NULL event with events to report gives WSAEINVAL from WSAEventSelect, and

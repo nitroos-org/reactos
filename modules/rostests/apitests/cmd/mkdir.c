@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for the cmd.exe md command: several new levels at once, also behind a \\?\ prefix
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * md walks up the path one component at a time when the whole path cannot be created. It started with the
  * first component of \\?\C:\dir\sub and \\server\share\dir\sub, which are not directories, and gave up: an

@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     A port held in TIME-WAIT towards one server must stay usable for a connect to another server,
  *              for IPv4 and IPv6 alike
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A connection is identified by its four values: a local port that is in TIME-WAIT towards one remote endpoint is free
  * for a connect to any other. Windows 10 22H2 (the row recorded in ephport.c, IPv4): a loop of connects to one loopback

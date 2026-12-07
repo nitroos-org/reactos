@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     SetWindowPos/MoveWindow, EDIT WM_UNDO, WM_MDICREATE and WM_HELP leave the last error alone, as
  *              Windows 10 does (oracle probe 2026-11-12). Each call is preceded by SetLastError(0xDEADBEEF).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

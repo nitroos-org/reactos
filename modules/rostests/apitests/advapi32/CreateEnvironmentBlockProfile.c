@@ -4,7 +4,7 @@
  * PURPOSE:     CreateEnvironmentBlock for the token of a user whose profile is not loaded: it succeeds
  *              with the system variables, USERNAME, USERDOMAIN and the default profile as USERPROFILE.
  *              OpenSSH for Windows (sshd) builds its sessions' environment so before it loads any profile.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows 10 22H2 does.
  */

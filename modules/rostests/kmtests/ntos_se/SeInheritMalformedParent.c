@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     SeAssignSecurity with a parent (or a kernel caller's explicit) DACL that RtlValidAcl would refuse
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The parent descriptor of SeAssignSecurity can come from the disk (a file created in a directory whose
  * descriptor a file system read and did not validate again), and a kernel-mode caller's explicit descriptor is

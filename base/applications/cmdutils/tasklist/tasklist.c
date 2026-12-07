@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Displays a list of currently running processes on the computer.
  * COPYRIGHT:   Copyright 2021 He Yang <1160386205@qq.com>
- *              Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *              Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "tasklist.h"

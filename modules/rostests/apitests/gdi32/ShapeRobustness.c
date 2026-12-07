@@ -6,7 +6,7 @@
  *              cannot be built. The calls must return promptly, leave the DC and its path usable, and (where the result
  *              is defined) draw what they should. They used to stall for seconds or minutes, halt a Debug build
  *              (assertions in the region code) or divide by zero in the kernel.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

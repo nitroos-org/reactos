@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 2000 Alexandre Julliard
  *              Copyright 2000 Jon Griffiths
  *              Copyright 2003 Thomas Mertes
- *              Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *              Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * After dlls/ntdll/string.c, wcstring.c, printf.c and misc.c of Wine. Like ntdll on Windows, these functions
  * return the error and never call an invalid-parameter handler.

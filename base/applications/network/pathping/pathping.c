@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS pathping utility
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Trace the route to a host (ICMP echo with a growing TTL), then measure the loss at each hop
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The first phase finds the routers on the path with echo requests of TTL 1, 2, 3... The second phase sends
  * -q echo requests (spaced -p milliseconds apart) at every hop, with the TTL of the hop, and reports the loss

@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Following symbolic links in the object manager: names relative to a RootDirectory handle,
  *              loops, link data that cannot be followed, deleting a link and not its target
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Functional tests only. A symbolic link is created with CreateSymbolicLinkW (or by hand with
  * FSCTL_SET_REPARSE_POINT) and opened again with NtOpenFile: the open has to give the target, or fail with a

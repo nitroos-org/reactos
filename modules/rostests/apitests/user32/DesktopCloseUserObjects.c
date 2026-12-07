@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Closing a desktop frees its windows, also after the desktop was the input desktop
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The desktop window and the message window of a desktop belong to CSRSS (the desktop thread)
  * and go away with the desktop. ReactOS kept the desktop window of every desktop that had been

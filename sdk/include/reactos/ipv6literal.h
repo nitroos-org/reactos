@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     IPv6 addresses in text form, and the names of the "<address>.ipv6-literal.net" form (the name
  *              Windows clients use to give an IPv6 address where only a host name fits, e.g. in a UNC path)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Used by ws2_32 (GetAddrInfoW and its relatives) and dnsapi (DnsQuery_W): both answer such a name from the name
  * itself, without a DNS query. The includer provides the Windows and NT type declarations (RtlIpv6StringToAddressW

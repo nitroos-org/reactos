@@ -5,7 +5,7 @@
  *              that are accepted and the ones that are not, the answers of the families and flags. Every expectation
  *              was measured on Windows Server 2022 (21H2, build 20348); the same rows pass on it. No answer of a
  *              name of this form depends on the network (nothing is asked for it).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /* The Vista+ address info types are hidden from the 0x502 headers this module is built with */

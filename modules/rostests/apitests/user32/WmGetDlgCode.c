@@ -4,7 +4,7 @@
  * PURPOSE:     WM_GETDLGCODE, WM_NEXTDLGCTL and WM_PARENTNOTIFY reach win32k (SCROLLBAR and DefWindowProc
  *              windows) and come back with the right result and an untouched last error in every process
  *              flavour. A 32-bit process under WoW64 used to get -1 and ERROR_CALL_NOT_IMPLEMENTED.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

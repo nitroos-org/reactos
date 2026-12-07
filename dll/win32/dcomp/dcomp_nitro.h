@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS DirectComposition
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Nitro-private interfaces of the Windows.UI.Composition objects in dcomp.dll (not Windows API)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * INitroDrawingSurfaceInterop has the six methods of the documented ICompositionDrawingSurfaceInterop with the
  * documented signatures (learn.microsoft.com). Its own IID is OURS and nothing running on Windows asks for it; the

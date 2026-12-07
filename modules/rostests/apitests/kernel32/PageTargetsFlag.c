@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     PAGE_TARGETS_INVALID / PAGE_TARGETS_NO_UPDATE (0x40000000) in VirtualAlloc, VirtualAlloc2, VirtualProtect
  *              and MapViewOfFile3
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * V8 (Node.js, Chrome, Electron) asks for PAGE_EXECUTE_READ|PAGE_TARGETS_INVALID and
  * PAGE_EXECUTE_READWRITE|PAGE_TARGETS_INVALID on every executable commit on Windows 10, and aborts when the call

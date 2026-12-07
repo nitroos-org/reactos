@@ -4,7 +4,7 @@
  * PURPOSE:     DefWindowProc(WM_CANCELMODE), EnableWindow and SetWindowLong(GWL_STYLE, WS_CHILD) leave the last
  *              error alone when no menu is involved. WebView2 (Chromium, EmbeddedBrowserWebView.dll) takes
  *              ERROR_INVALID_MENU_HANDLE left behind by them as a failure of its controller creation.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

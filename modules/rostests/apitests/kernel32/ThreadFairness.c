@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test that more CPU-bound threads of one priority than processors share the processors evenly
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * N + 1 spinner threads of the same priority run on the N processors of the machine. When a ready thread
  * waits only on the ready list of the processor it was given to, two of them share one processor for good

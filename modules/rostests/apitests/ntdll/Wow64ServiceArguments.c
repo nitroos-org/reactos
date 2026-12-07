@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     System services whose WoW64 thunks take counts and pointers from the argument list
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The same PE32 file runs on i386 and under WoW64, where the thunks read the arguments once
  * and check them. Well-formed calls must give the results the i386 kernel gives, and the

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A key is opened for CREATE_SUB_KEY by callers below its mandatory label only when Windows allows it
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The rows are those of Windows Server 2022: the key's DACL grants Everyone everything, its label is none, Low,
  * Medium or High (no-write-up), and the caller is a thread impersonating a copy of the process token with the

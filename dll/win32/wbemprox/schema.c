@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS WMI provider (wbemprox)
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Namespaces, class hierarchy and property order of the Windows schema
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The provider keeps one table per class. This file adds what WMI clients expect
  * around those tables: the namespaces (root, root\cimv2, root\default,

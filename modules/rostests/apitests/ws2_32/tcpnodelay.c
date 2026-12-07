@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     getsockopt(IPPROTO_TCP, TCP_NODELAY): the value setsockopt stored, as a one byte BOOLEAN
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows 10 22H2 does: success with a one byte result (also for a
  * larger buffer, the bytes after it are left alone), the value 0 by default, setsockopt reads the

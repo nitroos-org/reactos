@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     NTFS: after FlushFileBuffers the file's MFT record on the disk itself holds its size, data and names
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A reader that does not replay the file system's journal (a boot loader, another system, an offline tool) sees only
  * what is written in place.  Right after each flush the test reads the file's base MFT record through the open volume

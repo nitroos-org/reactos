@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test TrackPopupMenu when a window procedure callback of the popup's creation cannot be made
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The popup window of a menu gets its menu state in its WM_NCCREATE, through the user-mode window procedure of the
  * menu class. Row n makes the n+1-th window procedure callback buffer of the thread fail (the Debug-only escape

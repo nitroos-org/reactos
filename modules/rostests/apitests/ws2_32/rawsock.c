@@ -8,7 +8,7 @@
  *              Expected values are Windows Server 2022 and Windows 10 22H2 answers (evidence v6raw-20261116). The
  *              standard user is a token of this process with Administrators, LocalSystem, LocalService and
  *              NetworkService made deny-only, impersonated while the sockets are made and used.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

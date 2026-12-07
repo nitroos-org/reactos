@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     SetParent when the hide it does first moves the new parent below the window
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * SetParent(W, P) hides W first, which sends WM_SHOWWINDOW to W's procedure. Here that procedure moves P (a
  * top-level window, which keeps its style) below C, a child of W. Measured on Windows Server 2022 (64 and 32 bit):

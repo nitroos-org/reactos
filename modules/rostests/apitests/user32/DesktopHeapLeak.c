@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Creating and closing desktops any number of times does not exhaust the desktop heap
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every desktop has a heap of its own in session space. The heap goes away with the desktop,
  * when its last handle is closed: Windows creates and closes desktops without a limit. ReactOS

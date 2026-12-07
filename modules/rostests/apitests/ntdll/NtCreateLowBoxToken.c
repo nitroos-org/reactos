@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for NtCreateLowBoxToken and the AppContainer token information classes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * From the documented contract (CreateAppContainerToken, NtCreateLowBoxToken, TOKEN_INFORMATION_CLASS):
  *  - the new token is a copy of the existing one that belongs to the AppContainer of the package SID:

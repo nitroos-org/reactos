@@ -4,7 +4,7 @@
  * PURPOSE:     Self-relative security descriptors with a present NULL DACL or NULL SACL
  *              (SE_xACL_PRESENT, offset 0) and the other offset checks of
  *              RtlValidRelativeSecurityDescriptor
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The expected values were measured on Windows 10 22H2.
  */

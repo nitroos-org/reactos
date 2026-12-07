@@ -5,7 +5,7 @@
  *              ObGetFilterVersion, and the dispatch of the pre and post operation
  *              callbacks around handle creation and duplication of processes and
  *              threads (the object types Windows lets drivers filter besides desktops).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * Semantics from the WDK reference of ObRegisterCallbacks: registrations are
  * ordered by altitude (a decimal string), pre-operation callbacks run from the

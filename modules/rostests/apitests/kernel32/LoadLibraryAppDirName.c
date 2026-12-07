@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A library named like a system library that is not a known DLL is taken from the application directory
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 with two copies of a test library named dbghelp.dll (not a known DLL there) and
  * imagehlp.dll (a known DLL), in the directory of a 32-bit and of a 64-bit program: LoadLibrary by the bare name and

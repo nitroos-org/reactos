@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     MapViewOfFileEx and the other calls that take a base address: every 64 KB boundary is a valid base
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022 (measured, 64-bit and 32-bit callers) maps a view of a file or of the paging file at any
  * address that is a multiple of 64 KB that is free, ERROR_MAPPED_ALIGNMENT (1132) for one that is not, and

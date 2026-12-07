@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     InitializeContext, CopyContext and the XState functions (Windows 7 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Thin wrappers around the Rtl*ExtendedContext functions of ntdll, as in Wine's kernelbase. The x87 and SSE state
  * (features 0 and 1) lives in the CONTEXT itself, the features from 2 up in the XSTATE area behind the XCONTEXT_EX.

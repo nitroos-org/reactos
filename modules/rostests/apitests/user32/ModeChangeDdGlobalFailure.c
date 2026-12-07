@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test a display mode change when the new device's DirectDraw state cannot be allocated
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A mode change creates a new device (PDEV) for the display driver; the Debug-only escape 0x7FFE4444 of win32k makes
  * the allocation of the DirectDraw state of the next device the calling thread creates fail. Such a mode change must

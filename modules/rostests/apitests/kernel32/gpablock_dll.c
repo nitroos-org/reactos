@@ -4,7 +4,7 @@
  * PURPOSE:     Helper DLL for GetProcAddressLoaderLock: its DLL_PROCESS_ATTACH and DLL_PROCESS_DETACH say that they
  *              entered and wait (the loader lock held by the loading or unloading thread) until the test lets them go;
  *              it exports a plain function and forwarders to a loaded module and to a module that is not loaded
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <windows.h>

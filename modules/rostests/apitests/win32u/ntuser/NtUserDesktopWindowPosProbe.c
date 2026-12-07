@@ -4,7 +4,7 @@
  * PURPOSE:     ASTRA8-FU contract test: DesktopWindowProc must not dereference an
  *              unprobed user pointer for WM_WINDOWPOSCHANGING. A bad lParam must
  *              fail gracefully instead of faulting in the kernel.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "../win32nt.h"

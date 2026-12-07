@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS net.exe Tests
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
  * PURPOSE:     Tests the exit codes and the error text of net.exe for commands that fail, and for a few that succeed
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * Every case asks for something that does not exist (a user, a group, a service, a share, a message number made up
  * for this test) or gives a wrong option, so no case changes the system. The expected values were measured on

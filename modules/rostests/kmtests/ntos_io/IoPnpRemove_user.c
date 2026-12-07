@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     IoPnpRemove test, user-mode part
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * iopnpremove_drv.sys reports two root devices and attaches its own devices to them (two on the first
  * one). This part disables them one after the other: the PnP manager sends IRP_MN_REMOVE_DEVICE, the

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS shdocvw
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     IAttachmentExecute (CLSID_AttachmentServices): Mark-of-the-Web
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Behaviour measured on Windows 10 22H2 (see the apitest for the cases):
  *  - Save() writes the "Zone.Identifier" alternate data stream of the local

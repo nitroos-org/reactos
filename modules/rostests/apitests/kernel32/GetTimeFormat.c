@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for GetTimeFormatW: TIME_FORCE24HOURFORMAT, TIME_NOSECONDS and TIME_NOTIMEMARKER with the
  *              locale default format and explicit formats that contain the time marker
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * Every expected string was measured on Windows 10 22H2 (build 19045, x64) with a probe that calls GetTimeFormatW.
  * Note that TIME_FORCE24HOURFORMAT does not remove the marker of the locale format: en-US shows "13:45 PM" with

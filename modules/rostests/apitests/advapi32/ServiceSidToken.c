@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test the token of a service that sets a service SID type and required privileges
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Expected values measured on Windows Server 2022 (scratch services, own process, LocalService and
  * NetworkService): a service SID type adds NT SERVICE\<name> (S-1-5-80-<SHA-1 of the upper-case name>)

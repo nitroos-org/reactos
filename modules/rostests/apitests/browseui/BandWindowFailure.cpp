@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Bands whose windows cannot be created fail their SetSite and close without a crash
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * When USER objects cannot be made (the desktop heap or the process's USER handle quota is used up),
  * CreateWindowEx fails. The address band then has no edit box, and the menu band has no toolbar: SetSite must

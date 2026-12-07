@@ -11,7 +11,7 @@
  *              what shows the decision of the port.
  *              The same cases in the calling process (an administrator, without SeTcbPrivilege): LsaRegisterLogonProcess
  *              is refused, LsaConnectUntrusted works, and LogonUser still works for such a caller.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * "LsaTrustedClientToken probe" prints the statuses of LsaRegisterLogonProcess and LsaConnectUntrusted for the cases of
  * the token of the calling process (no user is created, nothing is changed) for a run on Windows.

@@ -15,7 +15,7 @@
  *              interactive menu-selection (which is what would dereference the
  *              stale index and bugcheck an unfixed build); the in-kernel clamp
  *              is what makes that later selection safe.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "../win32nt.h"

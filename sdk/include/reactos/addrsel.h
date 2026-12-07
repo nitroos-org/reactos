@@ -4,7 +4,7 @@
  * PURPOSE:     RFC 6724 pieces shared by the stack (tcpip.sys source address selection) and user mode
  *              (iphlpapi: GetBestRoute2, CreateSortedAddressPairs): the prefix policy table, scopes, the common
  *              prefix length and source address selection
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #ifndef ADDRSEL_H

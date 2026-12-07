@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for ReOpenFile: argument checks, access and sharing, FILE_FLAG_* options, other object types
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values were measured on Windows Server 2022 (x64 and WOW64) with a probe that acts only on
  * files, directories and pipes it creates. Windows 10 was not measured.

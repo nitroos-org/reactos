@@ -2,7 +2,7 @@
 PROJECT:     ReactOS tools
 LICENSE:     MIT (https://spdx.org/licenses/MIT)
 PURPOSE:     Script to generate csroots.inf, the code signing roots of the Microsoft Trusted Root Program
-COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
 
 caroots.inf (update_caroots.py) holds the roots Mozilla trusts for TLS. Code signing certificates
 chain to roots of their own that are not in that set (Mozilla's program covers TLS and e-mail only),

@@ -2,7 +2,7 @@
  * PROJECT:     Disk Management
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Editing a partition layout in memory (no system calls, shared with the apitest)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The rules (one mebibyte of alignment, the unused first and last mebibyte of an MBR disk, the boot record
  * sector of every logical drive taking the mebibyte in front of it, the fourth volume becoming an extended

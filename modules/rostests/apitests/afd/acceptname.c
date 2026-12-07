@@ -7,7 +7,7 @@
  *              to a concrete address and the listener itself are unchanged.
  *              (ws2_32_apitest acceptname checks the same through Winsock, with
  *              values recorded on Windows 10 22H2; this IOCTL is ReactOS-specific.)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS DirectComposition
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Windows.UI.Composition graphics device and drawing surfaces (stage 3): D3D11 textures drawn by D2D
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A CompositionGraphicsDevice wraps the app's ID3D11Device (or an IDXGIDevice of it) and an ID2D1Device made
  * from it. A CompositionDrawingSurface is a BGRA premultiplied D3D11 texture. BeginDraw hands the caller what

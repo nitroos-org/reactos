@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     TCP_NODELAY reaches the connection whenever it was set: before connect (on an unbound socket, on a bound
  *              one), after connect, on a listener before and after listen (the accepted connection has it), IPv4 and IPv6
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Two one byte sends follow each other. With Nagle's algorithm the second waits for the acknowledgement of the first,
  * which the receiver delays (lwIP: its 250 ms timer; Linux and Windows: up to 40 / 200 ms): it arrives 40 ms or more

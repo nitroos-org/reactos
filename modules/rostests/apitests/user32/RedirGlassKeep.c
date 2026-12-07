@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A call that does not change the glass state of a window keeps what the window drew
  *              (window redirection: amd64; none on i386)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * dwmapi's DwmExtendFrameIntoClientArea marks a window as glass through the private user32 export
  * NitroSetWindowGlass, and programs such as Firefox call it again and again. At levels 1 and 2 a window keeps

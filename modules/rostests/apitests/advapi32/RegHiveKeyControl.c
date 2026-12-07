@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The DACL control flags of the system hive keys are those of Windows 10 22H2
  *              (SE_DACL_PROTECTED and SE_DACL_AUTO_INHERITED, read with READ_CONTROL)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Expected flags were read from Windows 10 22H2 (the 64-bit view: a 32-bit caller asks for it, SOFTWARE is Wow6432Node else). A key the system lacks (service keys, Wow6432Node) is skipped.
  */

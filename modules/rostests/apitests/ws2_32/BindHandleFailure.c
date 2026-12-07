@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test a datagram socket whose bind fails after AFD opened its address file
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Debug builds of AFD cannot open the handle of the address file of a bind to 127.0.0.1 port 47061 (as when the
  * handle table of the process cannot grow); the address file is opened and the socket's receive started before.

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A DLL with a LOAD_CONFIG whose security cookie the loader has to make (see cookie.c)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * One source for several DLLs (loadconfig_cookie1 .. 4); each exports its own function so that a program can import
  * them statically, by delay load, or find them with LoadLibrary. loadconfig_cookie3 has no entry point at all.

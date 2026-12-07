@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS user profile library
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     AppContainer security identifiers
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The identifier of an AppContainer is derived from its name: the name is converted to lower case and hashed
  * with SHA-256 over its UTF-16 little-endian bytes, and the first seven 32-bit words of the hash follow the

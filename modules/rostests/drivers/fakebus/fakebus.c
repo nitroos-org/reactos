@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS test suite
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Fake bus driver: a root-enumerated device that reports two child devices
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The children are raw devices (no driver). Their PDOs stay when the bus is removed, as the PDOs
  * of a PCI bus do, and are reported again when the bus is started again.

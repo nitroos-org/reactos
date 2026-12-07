@@ -5,7 +5,7 @@
  *              view of its data is refused the classic delete and the POSIX delete that asks for the image check
  *              (what DeleteFile asks for) with ERROR_ACCESS_DENIED; without a view both work
  *              (the expected values are the ones measured on Windows Server 2022, NTFS)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

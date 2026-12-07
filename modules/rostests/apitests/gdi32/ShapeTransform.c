@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Polygon and Rectangle draw the same pixels wherever the DC places them: mapping modes, viewport and
  *              window origins, flipped axes, a world transform, a window DC with a frame, cosmetic and wide pens
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Each case places a shape on fixed device pixels (the logical points come from DPtoLP of a scratch DC with the same
  * setup, the device points the drawing must hit from LPtoDP of the same), draws it through the DC under test and

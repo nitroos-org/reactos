@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Raw calls to the service control manager's RPC interface, for NotifyServiceScm
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The context handles of the interface are not typed (SC_RPC_HANDLE, SC_RPC_LOCK and SC_NOTIFY_RPC_HANDLE are plain
  * context handles), so a client can pass any of them where another kind is expected. advapi32 never does; these

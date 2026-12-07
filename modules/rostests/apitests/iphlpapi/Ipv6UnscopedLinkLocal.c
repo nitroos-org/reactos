@@ -8,7 +8,7 @@
  *              three against the machine's own link-local address (no peer needed) and compares each with the scoped
  *              form. It needs exactly one adapter with a link-local address and skips otherwise; the two-adapter rows
  *              (the lowest metric wins, a peer on the other link) need a peer on each link and are in the harness.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

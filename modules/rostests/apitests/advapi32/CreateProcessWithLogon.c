@@ -5,7 +5,7 @@
  *              another user gets a window on the interactive desktop (WinSta0\Default), a console program
  *              runs, with LOGON_WITH_PROFILE the child's HKEY_CURRENT_USER is its own loaded hive, a wrong
  *              password fails with ERROR_LOGON_FAILURE
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The test is run by an administrator from the interactive desktop. The child is this program with
  * "child gui" or "child console"; it reports through its exit code: 0 for the GUI child when everything

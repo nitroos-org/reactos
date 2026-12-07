@@ -7,7 +7,7 @@
  *              address reaches the stack, which says no (a defined error) until it takes IPv6 sockets.
  *              The Winsock helper (wshtcpip) is tested directly: socket address kinds, the wildcard address
  *              and the refusal of an IPv6 socket.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

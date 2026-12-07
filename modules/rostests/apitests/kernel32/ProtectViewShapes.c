@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     VirtualProtect over a range that does not lie inside one allocation
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022 (measured, 64-bit and 32-bit callers) refuses with STATUS_CONFLICTING_ADDRESSES and
  * changes nothing for every range [the last page of A, the first page of B]

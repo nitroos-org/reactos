@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test the result of CoCreateInstance when the in-process server of a class cannot be loaded
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The Click-To-Run service asks for the InfoPath MIME filter, whose server it cannot load, and takes the
  * failure as "not available" only for the loader's error. COM returns the Win32 error of the failed load as an

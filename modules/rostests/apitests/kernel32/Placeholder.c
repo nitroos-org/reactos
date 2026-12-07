@@ -4,7 +4,7 @@
  * PURPOSE:     Placeholder memory (Windows 10 1803 and later): VirtualAlloc2 with MEM_RESERVE_PLACEHOLDER and
  *              MEM_REPLACE_PLACEHOLDER, VirtualFree with MEM_PRESERVE_PLACEHOLDER and MEM_COALESCE_PLACEHOLDERS,
  *              MapViewOfFile3 with MEM_REPLACE_PLACEHOLDER and UnmapViewOfFile2 with MEM_PRESERVE_PLACEHOLDER
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * V8 (Chrome, Electron) uses exactly these calls when kernelbase exports VirtualAlloc2, MapViewOfFile3 and
  * UnmapViewOfFile2. The error codes are those of Windows 10 as Wine's kernelbase and ntdll tests record them.

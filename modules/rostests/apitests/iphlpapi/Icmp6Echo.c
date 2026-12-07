@@ -4,7 +4,7 @@
  * PURPOSE:     Icmp6SendEcho2: echoes to ::1 (synchronous, with an event, data echoed back, no options, the hop
  *              limit), a destination without a route, Icmp6ParseReplies. Without IPv6 Icmp6CreateFile fails and
  *              the test is skipped. Answers marked VERIFY ON ORACLE are this stack's.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

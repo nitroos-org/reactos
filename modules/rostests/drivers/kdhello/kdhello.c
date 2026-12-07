@@ -4,7 +4,7 @@
  * PURPOSE:     Minimal WDM driver to practise kernel debugging on: DriverEntry,
  *              an unload routine, a ping IOCTL, DbgPrint and a deliberate bug
  *              check. Plain WDM, so the same file also builds with the WDK.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <ntddk.h>

@@ -4,7 +4,7 @@
  * PURPOSE:     MSXML3 schema cache: adding a loaded schema document whose XML declaration names
  *              a different encoding than the in-memory text (Click-to-Run/App-V does this with an
  *              encoding="utf-16" schema resource) must succeed.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

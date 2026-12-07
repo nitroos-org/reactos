@@ -6,7 +6,7 @@
  *              empty AUTHENTICATE and the server gets a copy of the client's token (no response is computed or
  *              checked). A context that no client on this machine bound, a context of another process, a reused
  *              context and a NEGOTIATE of another machine never give a token.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

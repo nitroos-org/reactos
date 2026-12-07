@@ -5,7 +5,7 @@
  *              (CREATE_ALWAYS, SetEndOfFile) must succeed at once, never with ERROR_USER_MAPPED_FILE.
  *              Runs on any file system: the directory comes from UMAPPED_DIR (default C:\\umapped), the
  *              rounds per thread from UMAPPED_ITER (default 300).  Run with 1 and with 8 threads.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

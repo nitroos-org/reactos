@@ -2,7 +2,7 @@
  * PROJECT:     Disk Management
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The actions of the window: which menu items exist and when they are enabled, and what each one runs
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The menus, their order and the enable rules follow Disk Management on Windows Server 2008 R2.
  */

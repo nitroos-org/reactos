@@ -4,7 +4,7 @@
  * PURPOSE:     connect() on a stream socket that is connecting, connected, listening or whose connect failed.
  *              Qt asks a non-blocking socket whether it is connected by connecting it again and loops
  *              while it gets WSAEINVAL; Windows answers WSAEISCONN (connected) or WSAEALREADY (connecting)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

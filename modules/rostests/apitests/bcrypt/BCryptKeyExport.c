@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for bcrypt key handles: algorithm name property and export blob types
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (x64 and WOW64). CryptExportPublicKeyInfoFromBCryptKeyHandle has to tell
  * RSA, ECC and symmetric keys apart, and exporting a key as the blob of another kind of key must not

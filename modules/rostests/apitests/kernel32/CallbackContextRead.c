@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The context of a thread that enters and leaves user mode callbacks in a loop is
  *              always a context of that thread
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A thread owns a window and moves it in a loop (the kernel calls its window procedure back for
  * the messages of the move) while it also takes messages that a second thread sends it, so it

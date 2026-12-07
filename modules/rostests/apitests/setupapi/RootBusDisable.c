@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Disable and re-enable a root-enumerated bus device that has children
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The bus is a fake bus driver (modules/rostests/drivers/fakebus) as a root device the test
  * creates itself. It reports two raw child devices, and keeps their PDOs when it is removed.

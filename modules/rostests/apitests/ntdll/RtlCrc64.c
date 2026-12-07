@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for RtlCrc64 of ntdll
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every expected value was measured on Windows 10 22H2 (19045), x64 and x86 (WOW64): the function is the
  * CRC-64/NVME (reflected, polynomial 0xAD93D23594C93659, register started as the complement of the initial CRC,

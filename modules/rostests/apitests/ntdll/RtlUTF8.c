@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for RtlUnicodeToUTF8N and RtlUTF8ToUnicodeN, which Windows 7 and later export from ntdll
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The vectors are the ones of Wine's ntdll rtlstr test, which passes on Windows 10; the whole of the test ran on
  * Windows Server 2008 R2 and Windows 10 22H2 as well.

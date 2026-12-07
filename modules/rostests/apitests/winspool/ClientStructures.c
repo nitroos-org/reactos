@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Print Spooler DLL API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The information structures a client gets from the spooler: the strings point into the buffer
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The calls that hang a 32-bit program on a 64-bit system when the spooler hands it structures in its own pointer
  * size (a pointer built from half of a 64-bit offset is dereferenced by the next call: GetPrinterDriver, then

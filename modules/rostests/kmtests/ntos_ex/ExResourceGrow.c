@@ -15,7 +15,7 @@
  *              processor, so a sharer switched away while holding it makes
  *              the pest spin forever (the test then times out).
  *              Hidden test: run with "kmtest.exe ExResourceGrow"
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <kmt_test.h>

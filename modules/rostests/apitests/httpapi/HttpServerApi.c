@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for the HTTP Server API version 2.0 entry points of httpapi.dll
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (x64 and WOW64). LibreOffice (mergedlo.dll) imports five of them.
  * ReactOS serves them from an in-process HTTP server (no http.sys), see HttpServerFlow for the request flows.

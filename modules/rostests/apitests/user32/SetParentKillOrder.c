@@ -12,7 +12,7 @@
  *              with that parent fail with ERROR_INVALID_PARAMETER, MoveWindow works, GetFocus is NULL and
  *              GetCapture is still the child; after the CHILD's process ended the parent works normally and
  *              the capture is gone.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Usage: user32_apitest SetParentKillOrder [iterations [order]]   order: 0 parent first, 1 child first, 2 both
  */

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
  * PURPOSE:     advapi32.dll Event tracing stubs
  * COPYRIGHT:   Copyright 2017 Mark Jansen (mark.jansen@reactos.org)
- *              Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ *              Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <advapi32.h>

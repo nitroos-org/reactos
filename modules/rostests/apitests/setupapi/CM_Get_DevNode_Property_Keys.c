@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Tests for CM_Get_DevNode_Property_Keys and CM_Get_DevNode_Property_Keys_Ex (cfgmgr32.dll)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The return codes were measured on Windows 10 22H2 (x64 and x86). The devnodes and their properties differ from
  * system to system (Windows keeps many more in its property store), so the lists are compared with what

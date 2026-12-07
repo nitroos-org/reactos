@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Sparse Prototype PTE store of very large reserved sections: per-process and system-wide
  *              shares of its address range, failed populates, a leaked chunk
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The limits asserted here belong to this implementation (the range of the store is 1 TB, a process may hold a
  * quarter of it, sixteen 8 TB sections); Windows' own limits were not measured, so this test is for ReactOS and

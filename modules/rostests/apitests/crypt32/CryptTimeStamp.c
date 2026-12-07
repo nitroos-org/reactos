@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for crypt32!CryptRetrieveTimeStamp and CryptVerifyTimeStampSignature
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (x64 and WOW64). LibreOffice (mergedlo.dll) imports both functions.
  * Only the parameter checks are tested: retrieving a time stamp needs a time stamping server.

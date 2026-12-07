@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS DHCP client service
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     DHCPv6 client (RFC 8415): names shared by the client, the IP Helper and dhcpcsvc6.dll
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #pragma once

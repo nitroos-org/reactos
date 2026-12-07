@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Management Infrastructure client (mi.dll)
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     MI_Value, MI_Instance, MI_Class, qualifier and parameter sets
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "mi_private.h"

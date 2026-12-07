@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests that the user's choice of handler (UserChoice) wins over the machine wide
  *              default for URL protocols and file extensions (AssocQueryString, FindExecutable)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows 10 only honours a UserChoice that carries a valid "Hash" (written by the shell, not by a program),
  * so this test, which writes plain UserChoice values, only runs on ReactOS.

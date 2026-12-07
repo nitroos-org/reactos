@@ -4,7 +4,7 @@
  * PURPOSE:     Direct2D fills with an opaque and a translucent solid colour, on one brush whose colour and opacity
  *              change between the fills, give the pixels of single draws (opaque fills drawn without blending
  *              must not change a translucent fill that is held back with them)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

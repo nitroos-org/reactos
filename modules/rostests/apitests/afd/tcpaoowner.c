@@ -6,7 +6,7 @@
  *              Another account's process and a restricted token are refused; the owner's own process, another
  *              process of the same user and an administrator are not; setsockopt on the own socket works; the
  *              public tables (entity list, the socket's row) stay readable for everybody.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * Two test accounts. The owner child (account A) binds a UDP socket on loopback and publishes its entity instance
  * through a file; the other children (account B; account A; account A with a restricted token) and this process

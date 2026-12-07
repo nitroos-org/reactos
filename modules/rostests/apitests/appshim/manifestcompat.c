@@ -3,7 +3,7 @@
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     A process is told the version Windows 10 tells it: a manifest that names Windows 10 sees 10.0
  *              from GetVersion(), one that does not sees 6.2; RtlGetVersion() always sees the real 10.0.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <windows.h>

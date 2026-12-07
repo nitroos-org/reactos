@@ -2,7 +2,7 @@
  * PROJECT:     Disk Management
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The writer: changes disks, partitions and volumes (no user interface)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Only documented interfaces: the drive layout control codes, the volume control codes, the mount point
  * functions of kernel32 and the format functions of fmifs, so that the program is the same on Windows.

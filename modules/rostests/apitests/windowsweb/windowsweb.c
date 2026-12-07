@@ -4,7 +4,7 @@
  * PURPOSE:     Tests for the Windows Runtime classes Windows.Data.Json.JsonObject, JsonArray and JsonValue
  *              (windows.web.dll): parsing and stringifying, numbers, strings, malformed documents, the collection
  *              interfaces, error codes, a loop over mutated documents
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The interfaces, their IIDs and the member order are those of the public Windows Runtime IDL of Wine
  * (include/windows.data.json.idl); the contract is the public documentation of the Windows.Data.Json namespace on

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     What a debugger of a 32-bit program asks under WoW64: selector entries and the debug classes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022, a 32-bit program (probes on the reference): GetThreadSelectorEntry gives the flat code
  * (0x20-0x23) and data (0x28-0x2b) descriptors, the descriptor of the thread's 32-bit TEB (0x50-0x53, limit 0xfff),

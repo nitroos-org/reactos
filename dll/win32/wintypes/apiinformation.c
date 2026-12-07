@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Windows.Foundation.Metadata.ApiInformation: the statics that tell an application which
  *              Windows Runtime types, members and API contracts this system has
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Interface id and member order of IApiInformationStatics: microsoft/windows-rs (MIT),
  * crates/libs/windows/src/Windows/Foundation/Metadata/mod.rs (IApiInformationStatics_Vtbl).

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test cached file writes when the memory manager gets no rmap entry from the pool
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Debug builds of the kernel make the pages of a file whose name ends in MmDbgFailRmap.tmp resident while the pool
  * gives the thread no rmap entry (as when nonpaged pool is short). A page that becomes part of the file's section

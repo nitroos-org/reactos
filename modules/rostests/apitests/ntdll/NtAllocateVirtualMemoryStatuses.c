@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     NtAllocateVirtualMemory(MEM_RESERVE): the statuses for ZeroBits and for requests that cannot fit
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The values are those of Windows Server 2022 (64-bit process): a region larger than the range ZeroBits allows
  * is STATUS_INVALID_PARAMETER, a region that fills that range up to the lowest user address finds no address

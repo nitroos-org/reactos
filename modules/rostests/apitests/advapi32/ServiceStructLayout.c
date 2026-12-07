@@ -4,7 +4,7 @@
  * PURPOSE:     Layout of the structures the service control manager returns with pointer members:
  *              EnumServicesStatus(Ex), EnumDependentServices, QueryServiceConfig2 and
  *              QueryServiceLockStatus, as seen by 32-bit callers on a 64-bit system
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Everything but the part that is guarded by is_reactos() only reads, so the test can be run on Windows.
  */

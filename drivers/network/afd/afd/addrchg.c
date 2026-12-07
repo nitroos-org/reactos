@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS ancillary function driver
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Requests for the next change of the address list, kept pending in the driver
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * msafd (misc/addrchg.c) learns of an address change from the TCP/IP driver. A request of SIO_ADDRESS_LIST_CHANGE that
  * the caller made with an OVERLAPPED and no completion routine must complete through the completion port of the socket

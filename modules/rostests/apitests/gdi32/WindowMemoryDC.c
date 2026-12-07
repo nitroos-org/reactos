@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The same GDI call draws the same pixels into a window DC and into a memory DC: Arc, Pie and Chord
  *              (hatch brushes, negative coordinates, rotation) and dashed lines at 45 degrees
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Each case is drawn into a DIB section through a memory DC and into a popup window and a child window (their DC
  * origins on the screen are not multiples of 8 and differ in x - y) through the window DCs; the window picture is read

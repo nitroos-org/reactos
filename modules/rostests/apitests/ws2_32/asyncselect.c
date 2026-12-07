@@ -4,7 +4,7 @@
  * PURPOSE:     WSAAsyncSelect read loop of the kind Qt runs: a message for FD_READ, one read, the selection
  *              cancelled with (0, 0) and made again when the program gets to it. Whatever the server sent has
  *              to arrive: an FD_READ that is lost while data waits stalls the program for good.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

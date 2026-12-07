@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Windows Filtering Platform: management data types (written from the public documentation of fwpmtypes.h)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Only the types of the management functions that fwpuclnt.dll exports and that are in common use are here.
  * The provider context, layer, net event and IPsec types are declared opaque.

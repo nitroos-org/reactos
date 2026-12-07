@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for the multimedia class scheduler calls of avrt.dll (measured on Windows Server 2022)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * https://learn.microsoft.com/windows/win32/procthread/multimedia-class-scheduler-service
  * The task table is the registry key SystemProfile\Tasks; the priority a Medium or High task gives a thread is not

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     PsExitStatus test, user-mode part: the exit status of a process whose last thread exits by itself
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * A child (psexitstatus_child.exe) starts a thread that returns 0. The driver holds that thread in its exit,
  * before it is counted out of the process, so it is the last thread of the child to exit. Then:

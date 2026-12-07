@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     GetDialogDpiChangeBehavior, SetDialogDpiChangeBehavior,
  *              GetDialogControlDpiChangeBehavior and SetDialogControlDpiChangeBehavior
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Nothing here changes the DPI of a window, so the behaviours are only state, kept in a window
  * property (which goes away with the window). Everything else was measured on Windows 10 22H2

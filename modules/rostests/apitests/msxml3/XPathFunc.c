@@ -5,7 +5,7 @@
  *              extension namespace urn:schemas-microsoft-com:xslt) must parse and evaluate.
  *              Click-to-Run/App-V selects its opaque directories with it, and its failure made
  *              the App-V virtual process creation (and so every Office start) fail.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

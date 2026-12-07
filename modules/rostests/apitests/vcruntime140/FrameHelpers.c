@@ -4,7 +4,7 @@
  * PURPOSE:     Tests for the helper exports of vcruntime140 that programs import: __FrameUnwindFilter,
  *              __C_specific_handler_noexcept, __vcrt_GetModuleFileNameW, __vcrt_GetModuleHandleW and
  *              __vcrt_LoadLibraryExW
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The values were measured on Windows 10 22H2 with the Visual C++ redistributable (x64 and x86). LibreOffice
  * imports __FrameUnwindFilter, the JDK the others.

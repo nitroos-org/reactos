@@ -5,7 +5,7 @@
  *              CNAME records (the last one of a chain), as on Windows 10 and Server 2022; the name itself when it
  *              is no alias; nothing without the flag. The name comes with the answer: a name answered on this
  *              machine (this machine's name, a row of the hosts file) needs no DNS server for it.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The names of this machine are checked first, with the time of every call: they are answered at once whether or
  * not a DNS server can be reached (a lookup that asks an unreachable server waits for its timeouts, 30 s). With

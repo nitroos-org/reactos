@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Random bytes for the kernel's own secrets (image security cookies, UUID node and sequence,
  *              the registry ACL generation): from the system generator once it is there, else from the processor
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The system generator is in ksecdd.sys, a boot driver. It registers itself here (ExRegisterRandomProvider) after
  * its first seed, so every consumer that runs later draws from it. Before that (the images loaded ahead of it, the

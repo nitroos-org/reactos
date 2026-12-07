@@ -5,7 +5,7 @@
  *              leaves them NULL (GUI child of a console parent, USESTDHANDLES without handle
  *              inheritance, DETACHED_PROCESS), explicit handle lists, and the call sequence of
  *              Rust's std::process::Command
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows 10 22H2 does. The parent gives itself real console
  * standard handles (CONIN$/CONOUT$) so the result does not depend on how the test is run. The

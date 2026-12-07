@@ -4,7 +4,7 @@
  * PURPOSE:     A run shaped with fNoGlyphIndex holds characters, not glyph indices: Uniscribe must not
  *              apply the font's GPOS lookups (keyed by glyph index) to it. Windows Server 2022: the advances
  *              of ScriptShape + ScriptPlace with fNoGlyphIndex are the GetCharWidth32 advances.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <windows.h>

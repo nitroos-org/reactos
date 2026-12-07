@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     TerminateProcess ends a process whatever its threads are doing
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * TerminateProcess always completes: a thread blocked in any kind of wait or pending I/O is
  * interrupted, and a thread that is ready to run but starved by CPU-bound threads of a higher priority

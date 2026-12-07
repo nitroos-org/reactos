@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for the validation of Authenticode time stamps by WinVerifyTrust
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A signature made with a certificate that has since expired stays valid when it carries a time
  * stamp of the time it was made, a PKCS #9 countersignature or an RFC 3161 token. That time stamp is

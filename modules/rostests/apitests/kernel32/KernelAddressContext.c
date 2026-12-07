@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The context of a thread whose instruction pointer or stack pointer was set to a
  *              kernel address still reads and writes its non-volatile registers
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * SetThreadContext keeps a canonical kernel half Rip or Rsp of a 64-bit thread in its trap frame
  * (the thread faults in user mode on its return). The non-volatile registers of a context are found

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS System Control Panel Applet
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Remote tab: reading the output of "nrdpctl status" and choosing what the page shows and does
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Plain C on purpose (no window, no process, no registry): the API test compiles this file as it is.
  */

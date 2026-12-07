@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test that a wait which is satisfied at once does not cost the thread its time slice
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A worker thread loops on a wait that never blocks (a signaled event or semaphore, a mutex it owns,
  * a timeout of 0, alertable variants, multiple objects, a delay that is already due) plus a little work,

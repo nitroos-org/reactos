@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Secondary Logon Service
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
  * PURPOSE:     Access to the window station and the desktop for the logon of a new process
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The process of another user is started on the window station and desktop of the caller. The new logon
  * session is not in the DACL of the window station and the desktop, so the process could not create a

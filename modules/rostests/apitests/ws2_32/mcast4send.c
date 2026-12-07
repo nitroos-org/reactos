@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     Sending to an IPv4 multicast group: IP_MULTICAST_TTL, IP_MULTICAST_LOOP and IP_MULTICAST_IF (defaults,
  *              values, errors), the local copy of a group's datagram and the neighbour entry of the group
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected answers are those of Windows Server 2022 (peer probe, 64 bit). Windows applies IP_MULTICAST_LOOP to
  * the receiving socket: a sender with the option off still reaches a joined socket of this computer, a receiver

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     LsaRemoveAccountRights: an account that is not there, the last right, all rights, rights not held
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every row is a measurement on Windows Server 2022 (build 20348), with a scratch SID that no account has.
  * Removing a right of an account that is not there faulted in lsass; removing a privilege that is not the last

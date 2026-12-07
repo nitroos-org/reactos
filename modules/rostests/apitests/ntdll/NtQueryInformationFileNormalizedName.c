@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     FileNormalizedNameInformation (class 48) reaches every file system: it answers without
  *              harm, a short buffer is not written beyond, a success gives the path of the file
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * "ntdll_apitest NtQueryInformationFileNormalizedName <path>..." also runs on the files and directories
  * named (a CD-ROM, an UDF, ext2 or btrfs volume of the system under test). Without a path the Windows

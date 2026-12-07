@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     TOKEN_IS_FILTERED and TOKEN_SANDBOX_INERT of tokens made by CreateRestrictedToken
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (10.0.20348), as an administrator, as a standard user and as SYSTEM, on the flags of
  * TokenAccessInformation (0x800 filtered, 0x40 sandbox inert, 0x10 restricted, 0x8 write restricted), on TokenHasRestrictions

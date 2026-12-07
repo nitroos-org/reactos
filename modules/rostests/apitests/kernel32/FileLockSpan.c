@@ -5,7 +5,7 @@
  *              refused when either range stops it; a waiting LockFileEx ends with its own handle
  *              (STATUS_RANGE_NOT_LOCKED) and is granted when the handle that blocks it is closed
  *              (the expected values are the ones measured on Windows Server 2022, NTFS)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

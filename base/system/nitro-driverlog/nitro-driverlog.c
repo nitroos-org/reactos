@@ -15,7 +15,7 @@
  *      /c  clear both logs after printing them
  *   With neither /i nor /s both are printed. Exit code 0 when something was
  *   printed or the logs are empty, 1 for a usage or registry error.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include <stdio.h>

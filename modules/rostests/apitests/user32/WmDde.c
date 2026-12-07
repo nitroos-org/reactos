@@ -4,7 +4,7 @@
  * PURPOSE:     Raw DDE (WM_DDE_*) between two processes: initiate, execute, poke, request/data, advise, ack,
  *              terminate. The parent is the client, a copy of the program the server. The packed lParam of
  *              PackDDElParam, the global blocks and the acknowledgements of win32k's DDE hooks must arrive as sent.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

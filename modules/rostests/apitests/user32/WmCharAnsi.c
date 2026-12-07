@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     WM_CHAR through the ANSI and the Unicode message functions, and SendInput(KEYEVENTF_UNICODE) into windows of both kinds
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The rows of the posted messages were measured on Windows Server 2022 (x64 and WOW64, code page 1252) with a program that
  * posts WM_CHAR to its own windows and retrieves it with PeekMessageA and PeekMessageW. The SendInput rows could not be

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Tests for CM_MapCrToWin32Err and CM_MapCrToSpErr (cfgmgr32.dll)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The tables were measured on Windows 10 22H2 (x64 and x86) for every code from 0 to 0x3c and a few beyond. A code
  * that has no entry gives the default the caller passes, which is how the entries below are listed.

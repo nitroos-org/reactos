@@ -4,7 +4,7 @@
  * PURPOSE:     The nonpaged receive windows of stream sockets are bounded: by a global budget (the nonpaged
  *              pool they take stays under it however many sockets there are) and charged to the process that
  *              owns the socket (its nonpaged pool quota), and given back when the sockets close.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

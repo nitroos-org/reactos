@@ -8,7 +8,7 @@
  *              SEC_E_OUT_OF_SEQUENCE; the next unchanged message verifies. With more than one part wrong the
  *              version comes first, then the checksum (measured the same way). Before the exchange is complete
  *              there is no key: signing and sealing calls fail with SEC_E_INVALID_HANDLE (measured the same way).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

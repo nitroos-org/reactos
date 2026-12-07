@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for kernelbase.dll: it loads under that name and has the interrupt time functions
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The MSYS2 and Cygwin runtimes load KernelBase.dll and call these functions at start (clock_gettime); without
  * them they stop with a fatal error, which on ReactOS turned into an endless loop in their lazy loader.

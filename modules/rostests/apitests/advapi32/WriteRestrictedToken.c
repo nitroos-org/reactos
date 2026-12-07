@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Access checks of a restricted and of a write restricted token (CreateRestrictedToken with WRITE_RESTRICTED)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected rows were measured on Windows Server 2022 (10.0.20348) with AccessCheck and the generic mappings of a
  * file, a registry key and an event, for a token without privileges (CreateRestrictedToken(DISABLE_MAX_PRIVILEGE) of

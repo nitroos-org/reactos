@@ -4,7 +4,7 @@
  * PURPOSE:     Tests for the DPI functions of user32: DPI awareness of a process, a thread and a window,
  *              GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
  *              AdjustWindowRectExForDpi and the conversions of points
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expectations were measured on Windows 10 22H2 (x64 and WOW64). The process awareness can be set
  * once, so what depends on it runs in fresh processes of the helper user32_apitest_dpi.exe.

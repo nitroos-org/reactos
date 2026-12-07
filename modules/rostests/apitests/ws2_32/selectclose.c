@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test that a select() without a time-out comes back when its socket is closed by another thread
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * Windows 10: a select() that waits for a socket that another thread closes returns 1 with the socket in the
  * read set (or in the except set), as it does when only the except set holds it; a socket that is only in the

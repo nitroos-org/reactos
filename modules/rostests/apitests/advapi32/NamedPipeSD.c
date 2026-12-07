@@ -4,7 +4,7 @@
  * PURPOSE:     Contract tests for CreateNamedPipeW with a security descriptor
  *              (T90: a mandatory-label SACL needs no SeSecurityPrivilege;
  *               an audit SACL still does)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

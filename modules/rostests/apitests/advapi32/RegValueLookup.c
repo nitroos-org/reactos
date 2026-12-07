@@ -4,7 +4,7 @@
  * PURPOSE:         Values found by name in keys with many values (a table of the names is kept per key), through
  *                  sets, deletes, name case, names that are and are not stored compressed; RegEnumValueA and
  *                  RegQueryValueExA against the wide functions
- * COPYRIGHT:     Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:     Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

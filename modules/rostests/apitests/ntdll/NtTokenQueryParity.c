@@ -6,7 +6,7 @@
  *              TokenAppContainerSid (31), TokenAppContainerNumber (32), TokenIsRestricted (40),
  *              TokenProcessTrustLevel (41), the WoW64 services NtPrivilegeCheck and
  *              NtCompareTokens, and NtFilterToken with LUA_TOKEN
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expectations were measured on Windows 10 22H2 (build 19045), x64 native and 32-bit under
  * WOW64, with an elevated administrator's token (tqprobe, evidence/token-query-parity).

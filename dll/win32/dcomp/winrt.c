@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS DirectComposition
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Windows.UI.Composition WinRT classes: activation, Compositor, CompositorController, VisualInteractionSource, ExpressionAnimation, InteractionTracker (stages 1-3)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows registers Windows.UI.Composition.Compositor and Windows.UI.Composition.Core.CompositorController
  * with dcomp.dll as their server (measured in the registry of Windows 10 22H2), so the classes live here.

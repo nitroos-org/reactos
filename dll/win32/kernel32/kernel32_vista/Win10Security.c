@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     AddScopedPolicyIDAce, GetAppContainerAce and CheckTokenCapability
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Behaviour measured on Windows 10 22H2 (x64 and x86). Windows' kernel32 exports these through the contract
  * api-ms-win-security-base-l1-2-x, which maps to kernel32 here.

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The token of an own-process service: NT AUTHORITY\SERVICE, owner, default DACL and the descriptor of the token
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Expected values measured on Windows Server 2022 (scratch own-process services of my own; 32 and 64 bit alike):
  *  - LocalSystem without a service SID runs with the token of the service controller: no NT AUTHORITY\SERVICE, owner the

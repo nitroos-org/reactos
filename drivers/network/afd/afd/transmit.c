@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS ancillary function driver
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The request that stands for an overlapped TransmitFile or TransmitPackets of msafd
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * msafd (misc/transmit.c) does an overlapped TransmitFile in a worker thread with ordinary sends. The caller's
  * CancelIoEx(socket, &ov) looks for a request of the socket with that OVERLAPPED, and there was none: the transfer

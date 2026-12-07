@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     AccessCheck of restricted and write restricted tokens against descriptors with an OWNER RIGHTS ACE
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Every row is a measurement on Windows Server 2022 (build 20348): the token of the caller made with
  * CreateRestrictedToken, a descriptor whose owner is the user of the token, a generic mapping of read 1, write 2,

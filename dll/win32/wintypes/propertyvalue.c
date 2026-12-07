@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Windows.Foundation.PropertyValue: the boxed-value factory (IPropertyValueStatics) and the
  *              objects it creates (IPropertyValue plus IReference<T> / IReferenceArray<T>)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Interface ids and member order: the public Windows Runtime documentation (learn.microsoft.com,
  * Windows.Foundation.IPropertyValue, IPropertyValueStatics, IReference<T>, IReferenceArray<T>) and the

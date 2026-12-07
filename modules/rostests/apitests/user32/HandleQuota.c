@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     A process holds at most GDIProcessHandleQuota GDI and USERProcessHandleQuota USER objects
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (both values 10000 in HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\
  * Windows; one process, a second process started while it is at the limit):

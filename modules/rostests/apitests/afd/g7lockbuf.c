@@ -6,7 +6,7 @@
  *              first buffer are given back; a send of several valid buffers arrives whole. Bind and
  *              connect (stream and datagram) with an address shorter than its type needs fail and
  *              leave the socket usable.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

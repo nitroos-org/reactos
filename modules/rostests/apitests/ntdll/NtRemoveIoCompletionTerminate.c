@@ -4,7 +4,7 @@
  * PURPOSE:     A thread blocked in NtRemoveIoCompletion(Ex) is terminated while a completion is posted: the entry is
  *              never lost, whatever carried it (NtSetIoCompletion packet, overlapped I/O, wait completion packet,
  *              IoCompletionReserve), and the object that carried it can be used again
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The waiter hands the removal global output buffers, so a write-back the kernel does for a thread that dies on the
  * way out is seen. Every race ends with the entry in exactly one place: in those buffers (the waiter was given it

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Task Scheduler 2.0 service: who may do what, and what it refuses
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The tests talk to the Schedule service with the RPC stubs, as taskschd.dll does, so that
  * the checks of the service are tested and not the ones of the client library. The cases:

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Handle churn with access checks on many named objects of one type while other threads set their security
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The object manager's per-type object locks (4 slots by object address) are taken when a handle is created or
  * closed and when a security descriptor is referenced or replaced. Worker threads open, duplicate and close handles

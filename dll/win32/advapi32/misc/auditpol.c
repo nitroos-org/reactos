@@ -4,7 +4,7 @@
  * PURPOSE:     Security audit policy category tables: AuditEnumerateCategories, AuditEnumerateSubCategories,
  *              AuditLookupCategoryName[AW], AuditLookupSubCategoryName[AW], AuditLookupCategoryIdFromCategoryGuid,
  *              AuditLookupCategoryGuidFromCategoryId, AuditFree
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * These are lookups in the fixed table of audit categories and subcategories (the GUIDs are documented, the
  * names, their order and the error codes were measured on Windows 10 22H2, build 19045, x64 and x86, as an

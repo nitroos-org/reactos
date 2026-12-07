@@ -6,7 +6,7 @@
  *              ::ffff:a.b.c.d on a dual stack socket, and the IPv6 forms of WSAAddressToString and
  *              WSAStringToAddress. Runs only while the stack takes IPv6 sockets;
  *              the error codes asserted only as "not success" are to be verified on Windows.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"

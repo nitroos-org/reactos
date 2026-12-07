@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     A device that reports PSSpecifiedStencilRefSupported can create a shader that writes SV_StencilRef
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A pixel shader that writes SV_StencilRef is shader model 5, so a device below feature level 11_0 cannot
  * create it. ID3D11Device::CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2) used to report the driver's

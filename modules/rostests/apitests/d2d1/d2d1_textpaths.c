@@ -6,7 +6,7 @@
  *              the same window), gradient and bitmap brushes, DPI 120 and 144, a multithreaded factory, DXGI
  *              surface render targets and device contexts on an application bitmap, render targets released in
  *              the middle of a frame. Every picture is compared with the same draws followed by a flush each.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

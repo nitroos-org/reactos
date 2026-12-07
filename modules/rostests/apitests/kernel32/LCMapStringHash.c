@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for LCMapStringEx(LCMAP_HASH) (Windows Vista and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The .NET runtime without ICU hashes every culture-aware string with LCMapStringEx(LCMAP_HASH | flags), 32-bit
  * output. The hash values are process-local; the contract tested here was taken from Windows 10 22H2: the

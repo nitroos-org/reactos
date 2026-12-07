@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for the SPC_INDIRECT_DATA_CONTENT decoder (OID 1.3.6.1.4.1.311.2.1.4)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The Authenticode content of a signed PE file or catalog is a SpcIndirectDataContent. crypt32 has no builtin
  * decoder for it: wintrust registers one (CryptDllDecodeObject, WVTAsn1SpcIndirectDataContentDecode, under

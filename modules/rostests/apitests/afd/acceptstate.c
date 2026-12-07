@@ -12,7 +12,7 @@
  *              socket options set is still fresh and is accepted. Two
  *              listeners that accept into each other from two threads fail
  *              the requests; they must not deadlock on each other's lock.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

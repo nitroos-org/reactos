@@ -1,6 +1,6 @@
 /*
  * Copyright 2020 Nikolay Sivov for CodeWeavers
- * Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public

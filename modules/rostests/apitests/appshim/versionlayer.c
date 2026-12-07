@@ -5,7 +5,7 @@
  *              registry value that answers it; the Server 2016 and 2019 layers keep their own builds.
  *              The child (appshim_vl_probe.exe, manifest: Windows 10) runs without a layer and under each
  *              layer named in __COMPAT_LAYER.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <windows.h>

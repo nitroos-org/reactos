@@ -4,7 +4,7 @@
  * PURPOSE:     A window that a process of a lower integrity level draws into keeps showing what that process drew
  *              when something that covered it goes away; a per-pixel-alpha popup over it has the window behind its
  *              transparent margin, not what lies below the window (window surfaces on amd64)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Chromium and Electron present the page of a browser window from a sandboxed process of low integrity level, and
  * their menus are layered popups with a transparent margin that the browser process presents with

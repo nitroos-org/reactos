@@ -5,7 +5,7 @@
  *              fixed point (the coordinates shifted up by 4 bits), which overflowed 32 bits and divided
  *              INT_MIN by -1 (a kernel divide error). The calls must return, flatten to a polyline that
  *              runs from the first to the last point, and leave the DC usable.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

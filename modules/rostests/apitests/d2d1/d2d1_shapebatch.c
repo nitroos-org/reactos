@@ -4,7 +4,7 @@
  * PURPOSE:     Direct2D fills and strokes of ellipses, rounded rectangles and paths with a solid brush on a DC
  *              render target: held back draws give the same pixels as single draws for opaque shapes, and
  *              the same pixels up to blend rounding for translucent ones
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #define COBJMACROS

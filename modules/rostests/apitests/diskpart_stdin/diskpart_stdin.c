@@ -4,7 +4,7 @@
  * PURPOSE:     diskpart.exe with its standard input redirected from a file, a pipe and an empty
  *              source: it must read the commands, answer them and leave at the end of the input
  *              (read-only commands only)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

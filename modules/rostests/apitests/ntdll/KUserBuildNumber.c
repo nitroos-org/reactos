@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     KUSER_SHARED_DATA.NtBuildNumber (0x7ffe0260) matches the build RtlGetVersion and the PEB report
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The word holds the plain build number (19045 on the Windows 10 identity), without any checked/free flag bits.
  * The page is mapped at the same address for 32-bit processes, so the same check runs for x64, WoW64 and i386.

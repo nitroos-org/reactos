@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     A stretched wallpaper covers the whole screen after the display mode changes to a larger one
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A wallpaper in the stretch style is a copy made for the size of the screen when it is set. After a change to a
  * larger mode, the part of the screen outside the old size was never painted (it stayed as the mode change left it).

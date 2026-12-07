@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A module that is mapped but whose DllMain has not run yet, reached from an earlier DllMain
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * ntdll_loadinit_p imports ntdll_loadinit_a and then ntdll_loadinit_b, and B imports ntdll_loadinit_c, so loading P
  * maps all of them and runs the DllMains in the order A, C, B, P. A's DllMain reaches B while B and C are mapped

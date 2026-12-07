@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Kernel
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Write watch: VirtualAlloc(MEM_WRITE_WATCH), GetWriteWatch and ResetWriteWatch
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A private allocation made with MEM_WRITE_WATCH keeps one bit per page: the page was written since the allocation or
  * since the bit was last reset. Writes are seen as faults. While a page of such an allocation is mapped, its PTE does

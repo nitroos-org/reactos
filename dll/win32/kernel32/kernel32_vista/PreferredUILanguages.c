@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The preferred user interface languages of the process (Windows 7 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The list is kept for the process and handed back by GetProcessPreferredUILanguages, and GetThreadPreferredUILanguages
  * puts it first in the list of the thread. Nothing loads resources by it yet: the resource loader does not look

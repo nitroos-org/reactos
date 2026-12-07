@@ -6,7 +6,7 @@
  *              an event or a completion port (OpenSSH's sshd-session treats a short completion as a
  *              broken assumption and loses the rest of the data). An overlapped WSASend completes whole
  *              also on a socket in non-blocking mode (FIONBIO) and with SO_SNDBUF 0.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows 10 22H2 does.
  */

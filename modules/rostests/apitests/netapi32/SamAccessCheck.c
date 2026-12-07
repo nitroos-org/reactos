@@ -5,7 +5,7 @@
  *              the domain, the user, the group or the alias when a handle is opened, and every operation checks
  *              the right it needs against what the handle was granted. A standard user can neither create
  *              accounts, nor change group memberships, nor reset another account's password.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected results (SamAccessCheck.inc) were measured on Windows Server 2022 (build 20348) with the same
  * callers (LogonUser of a scratch standard user and a scratch administrator, LocalService, NetworkService, an

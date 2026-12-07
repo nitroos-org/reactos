@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for SetVolumeMountPointW and DeleteVolumeMountPointW
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected error codes were measured on Windows Server 2008 R2 with a probe that called both functions
  * on two scratch NTFS volumes and a FAT32 volume; the folder that is not there and the letter in use with a

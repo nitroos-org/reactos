@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     WdfClassUnlink test, user-mode part: a client that really binds to a class library and unbinds
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * wdfclassunlink_lib.sys is a class library (class "KmtUnl", service KmtUnl0101) and wdfclassunlink_drv.sys a
  * client of the KMDF library that binds to it in DriverEntry and unbinds when it unloads, as usbxhci does

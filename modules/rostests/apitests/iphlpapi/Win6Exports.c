@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     iphlpapi exports of Windows Vista and later that Oracle XE's orahasgen.dll imports:
  *              ConvertIpv4MaskToLength, GetTcpTable2, GetTcp6Table2 and the unicast address entry functions
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 /*

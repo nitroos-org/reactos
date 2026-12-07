@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for ECC public key blobs: a point that is not on the curve is not a key
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A public key of a peer arrives as a blob (BCRYPT_ECCPUBLIC_BLOB) and goes straight into
  * BCryptSecretAgreement or a signature check. Importing a point that is not on the curve (or the point

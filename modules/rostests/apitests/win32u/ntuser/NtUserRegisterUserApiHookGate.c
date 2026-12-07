@@ -10,7 +10,7 @@
  *              (LocalSystem, SeTcb) - never an ordinary process. An unprivileged
  *              caller must be denied with ERROR_ACCESS_DENIED, with no hook
  *              registered and no cross-process injection.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "../win32nt.h"

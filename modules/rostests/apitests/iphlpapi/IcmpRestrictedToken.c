@@ -4,7 +4,7 @@
  * PURPOSE:     A token whose only restricting SID is the restricted code SID (RC): it opens \Device\Ip and
  *              \Device\Ip6 for read and execute, which is what IcmpCreateFile needs, and nothing wider; the TCP,
  *              UDP and raw IP devices stay closed to it
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022 (measured, the same program on the reference): with such a token \Device\Ip and \Device\Ip6
  * open for 0x1200a9 and for FILE_READ_DATA | SYNCHRONIZE (0x100001) and fail with STATUS_ACCESS_DENIED for

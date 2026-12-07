@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     Explicit handle inheritance, including concurrent parent changes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The two-handle exclusion scenario complements Wine's kernel32 process test
  * (Eric Pouech, Dmitry Timoshkov, Michael Mueller). The child signals events and

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for large MEM_RESERVE reservations and the 128 TiB user address range of 64-bit processes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * MariaDB's InnoDB reserves its whole potential buffer pool (8 TiB) with one VirtualAlloc(MEM_RESERVE)
  * and commits pieces of it. The expected results are those of Windows 10 22H2 (amd64): the user range

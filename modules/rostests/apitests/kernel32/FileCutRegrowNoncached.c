@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     After a cut in the middle of cached dirty data, a regrow and a non-cached rewrite, every reader gets
  *              the rewritten data
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A file is written non-cached, then changed through the cache in two places of one 256 KB range (the dirty data
  * stays in the cache, nothing waits for the lazy writer): around a block X and a few blocks above it.  The file is

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A polygon region of a few points very far apart does not take the paged pool of the session
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The scan conversion of a polygon buffers two points for every row it crosses. A triangle that spans 2^28 rows
  * asked for gigabytes of paged pool and, on a machine with a small pool, took all of it: every other call of the

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The mandatory labels of the interactive window station and its desktops
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (an administrator on the console, GetSecurityInfo with LABEL_SECURITY_INFORMATION,
  * the ACE read directly): WinSta0 and the Default desktop carry one label ACE, Low (S-1-16-4096), policy NO_WRITE_UP,

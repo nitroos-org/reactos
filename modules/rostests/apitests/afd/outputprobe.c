@@ -9,7 +9,7 @@
  *              Also: connect and disconnect on a socket with connect and
  *              disconnect data/options set (the completion used to copy the
  *              options from a NULL buffer).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

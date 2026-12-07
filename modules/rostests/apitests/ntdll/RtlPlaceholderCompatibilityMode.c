@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for RtlQueryProcessPlaceholderCompatibilityMode and RtlSetProcessPlaceholderCompatibilityMode
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows 10 1803 and later; PowerShell's FileSystem provider calls them. Measured on Windows 10 22H2: a process
  * starts in PHCM_APPLICATION_DEFAULT, modes 0 to 3 are taken and the previous one returned, others are refused.

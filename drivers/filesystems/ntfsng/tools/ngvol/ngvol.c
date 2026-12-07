@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS NTFS-NG file system driver
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Guest-side checks of volume lock, dismount and volume-handle writes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * usage: ngvol X   (X: a mounted data volume with no other open files; one NGV: line per check,
  *                   NGV:DONE pass=N fail=M at the end; INFO lines record behaviour without a verdict)

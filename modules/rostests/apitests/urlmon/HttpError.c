@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     URLDownloadToFile of an HTTP error status fails and leaves no file
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (build 19045, 2026-11-07) against a local HTTP server:
  * 200 -> S_OK and the file, 404 -> INET_E_OBJECT_NOT_FOUND (0x800c0006) and no file,

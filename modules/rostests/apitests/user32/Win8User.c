@@ -4,7 +4,7 @@
  * PURPOSE:     Tests for the Windows 8 pointer, input source, touch hit testing, auto rotation,
  *              suspend and resume notification, coalescable timer, window band and window
  *              feedback functions of user32
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values were measured on Windows 10 (build 19045, a machine without touch screen
  * or pen). Everything that depends on touch, pen or messages that ReactOS does not send is left

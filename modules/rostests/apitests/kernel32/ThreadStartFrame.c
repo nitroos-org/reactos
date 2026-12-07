@@ -4,7 +4,7 @@
  * PURPOSE:     A thread starts in ntdll!RtlUserThreadStart, which calls kernel32's thread start (Windows'
  *              BaseThreadInitThunk), which calls the start routine: the stack a
  *              debugger or a stack walker sees
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

@@ -4,7 +4,7 @@
  * PURPOSE:     Tests for GetPhysicalCursorPos, SetPhysicalCursorPos, LogicalToPhysicalPoint,
  *              PhysicalToLogicalPoint, WindowFromPhysicalPoint, GetUnpredictedMessagePos,
  *              GetSystemDpiForProcess, IsTopLevelWindow and GetTopLevelWindow
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The results were measured on Windows 10 22H2 (x64 and x86) at 100 percent scaling, in the
  * interactive session, for every DPI awareness of the thread. Where a window of another

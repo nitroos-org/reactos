@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The root of the system volume is protected and auto-inherited
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (NTFS): the descriptor of C:\ has the control bits SE_DACL_PROTECTED and
  * SE_DACL_AUTO_INHERITED (D:PAI), so that what is created below it carries the auto-inherited mark and

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Lifetime of window timers: creation while the timers run, timers of a window that is gone, timers
  *              set on the windows of a thread that is ending
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Not measured on Windows: these are robustness tests of win32k (the system must keep running) plus one observable
  * (no WM_SYSTIMER names a window after it is destroyed). Verify on the reference before relying on more.

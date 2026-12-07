@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test the result of a message whose window procedure callback cannot be made
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The Debug-only escape 0x7FFE4342 of win32k makes the n+1-th window procedure callback buffer of the calling thread
  * fail (a message with an lParam buffer). Such a message must get the result that fails it:

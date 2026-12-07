@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Test for CoGetSystemWow64DirectoryW of ole32.dll
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (x64 and x86 callers): CoGetSystemWow64DirectoryW(buffer, 260) fills the
  * buffer and returns 19, the length of "C:\Windows\SysWOW64", like GetSystemWow64DirectoryW.

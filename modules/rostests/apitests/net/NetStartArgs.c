@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS net.exe Tests
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
  * PURPOSE:     NET START hands the service its own name and the arguments typed after it, nothing else
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The test registers a service whose image is this executable. The service records the vector it
  * gets in ServiceMain into a file; the test starts it with net.exe and checks the vector: the service name

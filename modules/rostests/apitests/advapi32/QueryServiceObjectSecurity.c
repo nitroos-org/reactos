@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for QueryServiceObjectSecurity: a NULL buffer asks for the size, the size is the length of the
  *              descriptor
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * WinFsp registers its driver service and then queries the security descriptor of the service with a NULL buffer to
  * find out the size; without that the registration of the WinFsp network provider (DllRegisterServer, done by the

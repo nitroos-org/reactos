@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS delayimport Library
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     The entry of the delay-load helper keeps the floating point argument registers
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The stub that dlltool generates for a delay-imported DLL saves rcx, rdx, r8 and r9 around its call to
  * __delayLoadHelper2, but not xmm0-xmm3. Those registers carry the first four arguments of a delay-loaded

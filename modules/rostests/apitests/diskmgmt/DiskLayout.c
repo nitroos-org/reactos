@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Tests for the layout arithmetic of the writer of Disk Management
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected numbers were measured with diskpart on Windows Server 2008 R2 (the same volume manager
  * as Disk Management) on blank 4 GiB and 20 GiB disks, so that the test passes on Windows as well.

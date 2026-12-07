@@ -2,7 +2,7 @@
  * PROJECT:     NitroOS tcpip
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Interface type (LAN / wireless / remote access) of an adapter, for the inbound filter
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Needs ntddndis.h (NDIS_MEDIUM, NDIS_PHYSICAL_MEDIUM) and reactos/nitrofw.h (NITROFW_IFTYPE_*) first.
  * Kept in a header of its own so that the user-mode unit test compiles the same rule.

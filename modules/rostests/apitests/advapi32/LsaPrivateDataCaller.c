@@ -6,7 +6,7 @@
  *              any access (even none), an administrator whose token is not elevated and a standard user are
  *              refused through every handle they can open; the value of a machine secret ("M$") is never
  *              returned
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected statuses were measured on Windows Server 2022 (build 20348) with the same three callers.
  * Run as an elevated administrator. The scratch user and secrets are made up and removed by the test; the

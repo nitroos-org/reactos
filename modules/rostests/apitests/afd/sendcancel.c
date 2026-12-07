@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     LGPL-2.1+ (https://spdx.org/licenses/LGPL-2.1+)
  * PURPOSE:     IOCTL_AFD_SEND cancelled while it waits for the transport
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Three whole (AFD_SEND_WHOLE) overlapped sends of 16 MB, 3000 and 4000 bytes on a connection whose receiver does
  * not read: none can complete. One of them is cancelled. It completes with STATUS_CANCELLED and no bytes; the bytes of

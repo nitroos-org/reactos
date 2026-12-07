@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Management Infrastructure client (mi.dll)
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     MI_Application, option containers, utilities and the client function table
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The MI client API of Windows (mi.h) implemented locally on top of the WMI COM
  * stack (IWbemLocator/IWbemServices from wbemprox). Only local sessions are

@@ -4,7 +4,7 @@
  * PURPOSE:     What a thread running as a restricted token (restricting SIDs: Everyone, Users and the
  *              logon SID, as the sandboxes of web browsers make them) can do with its own token, and
  *              that it can acquire a verify-context crypto provider
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"

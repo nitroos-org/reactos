@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     GetDiskSpaceInformationA and GetDiskSpaceInformationW (Windows 10 1809 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 (x64 and x86, an NTFS volume). The result is an HRESULT. The path names a directory of the
  * volume (a drive root, a directory, "C:" for the current directory of the drive, "\" or "."); a NULL path is the

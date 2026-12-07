@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     A thread of one desktop reads and draws nothing of a window of another desktop through its DC or
  *              PrintWindow (window surfaces on amd64 keep a window's pixels while its desktop is not on the screen)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A window is created on a second desktop of the window station (not the input desktop) by a thread of that
  * desktop and paints itself one colour. This thread, of the input desktop, takes DCs of it: GetPixel and BitBlt

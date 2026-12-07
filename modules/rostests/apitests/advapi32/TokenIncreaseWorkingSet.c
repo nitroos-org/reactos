@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     SeIncreaseWorkingSetPrivilege is in the token of a standard user and of an elevated administrator,
  *              disabled, and SeDelegateSessionUserImpersonatePrivilege is in neither
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Windows Server 2022 (measured with a scratch standard user and a scratch administrator made by NetUserAdd and
  * logged on with LogonUser, 2026-11-26): the token of the standard user lists SeChangeNotifyPrivilege (enabled) and

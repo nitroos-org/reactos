@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     DiscardVirtualMemory (Windows 8.1 and later)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * After DiscardVirtualMemory of Wine's kernelbase (dlls/kernelbase/memory.c). Windows 10 checks the range first
  * (measured): whole pages only, and every page committed and writable.

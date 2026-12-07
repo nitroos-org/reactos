@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     SetParent on a window that belongs to another process. WebView2 hosting does this: the host
  *              process re-parents the window of the browser process into its own window.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Not verified on a Windows oracle: it follows the documented behaviour (SetParent returns the previous
  * parent and re-parents the window, whichever process owns it).

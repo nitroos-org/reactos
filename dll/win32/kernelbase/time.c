@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Interrupt time functions that Windows exports from kernelbase and not from kernel32
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The MSYS2 and Cygwin runtimes load these three at start (clock_gettime) and abort with a fatal error when
  * KernelBase.dll does not provide them.

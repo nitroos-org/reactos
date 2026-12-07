@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Guest-side checker: verifies files against ntfs-3g reference manifests,
  *              lists directory trees and named streams through the Win32 API
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * usage: ngchk auto MANIFESTDIR OUTDIR | ngchk wait FILE SECONDS
  *   For every drive D: to Z: whose volume serial has MANIFESTDIR\<serial>.manifest,

@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     CreateProcessAsUser and NtSetInformationProcess(ProcessAccessToken) for every combination of token
  *              type, impersonation level and the handle rights TOKEN_QUERY, TOKEN_DUPLICATE, TOKEN_ASSIGN_PRIMARY
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values were measured on Windows Server 2022 (64 and 32 bit alike), for the administrator (no
  * SeAssignPrimaryTokenPrivilege), a standard user, and a LocalSystem service with the privilege as it has it

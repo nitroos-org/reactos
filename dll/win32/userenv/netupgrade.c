@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS system libraries
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The IPv6 transport and Winsock catalog entries on an install that predates them
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A new install gets the Tcpip6 transport (Services\Tcpip6\Parameters\WinSock, its name in
  * Winsock\Parameters\Transports) and the AF_INET6 entries of the Winsock protocol catalog from nettcpip.inf.

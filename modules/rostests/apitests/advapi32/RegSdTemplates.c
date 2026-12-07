@@ -4,7 +4,7 @@
  * PURPOSE:     The registry security descriptors setup, the hive maker and the profile code build
  *              (<reactos/regacl_sd.h>): each is a valid descriptor, and its SDDL text and control
  *              flags are the Windows 10 ones for the hive roots and override keys
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected strings were read from Windows 10 22H2 (SDDL of the keys, READ_CONTROL access).
  * Windows also marks a NULL SACL present on these keys (S:AINO_ACCESS_CONTROL): the control flags here

@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Creating and destroying windows with an EDIT or COMBOBOX child does not leak USER objects
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The per-process quota is 10000 USER objects. Windows returns every object of a window to
  * the pool when the window is destroyed. ReactOS added a CallProc to the EDIT class for every

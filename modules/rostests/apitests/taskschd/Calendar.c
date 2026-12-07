@@ -4,7 +4,7 @@
  * PURPOSE:     Task Scheduler 2.0: weekly, monthly and monthly day-of-week triggers (stored as
  *              registered, next run times, firing) and the triggers it keeps but never runs
  *              (idle, event, session state change)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected run times are those the schedule gives by the calendar (start boundaries on the
  * local clock, weeks counted from the Sunday of the start's week), worked out on the side.

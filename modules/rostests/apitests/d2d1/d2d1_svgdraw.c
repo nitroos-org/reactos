@@ -3,7 +3,7 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     ID2D1DeviceContext5::DrawSvgDocument: path data, fill rules, opacity, viewBox and
  *              preserveAspectRatio, drawn on a bitmap target and through a command list
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected pixels follow from the W3C SVG 1.1 maths (path data grammar and arc rules, appendix F;
  * viewBox / preserveAspectRatio, section 7.8; fill-rule and fill-opacity, chapter 11), sampled well inside or

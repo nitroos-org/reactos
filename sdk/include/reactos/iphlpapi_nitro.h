@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS IP Helper API
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Private iphlpapi exports of the IPv6 configuration for route.exe and netsh (ifmon.dll)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #ifndef __IPHLPAPI_NITRO_H__

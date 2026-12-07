@@ -2,7 +2,7 @@
  * PROJECT:     shell32
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     ICustomDestinationList and IObjectCollection (jump list) implementation
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * ReactOS has no taskbar jump list UI, so the destination list validates its arguments and
  * the transaction order, hands out empty "removed destinations" arrays and discards what the

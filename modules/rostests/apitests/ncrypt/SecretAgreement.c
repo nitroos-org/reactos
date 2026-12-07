@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for NCryptSecretAgreement, NCryptDeriveKey, NCryptTranslateHandle and NCryptCreateClaim
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 with the Microsoft Software Key Storage Provider (x64): the agreement of two
  * ECDH P-256 keys that were generated there and exported (the blobs below) and what NCryptDeriveKey derives

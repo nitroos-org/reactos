@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test for the bitness of the process of an IL-only .NET executable (AnyCPU, Prefer32Bit, x86)
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * An AnyCPU .NET executable is a PE32 file whose COM descriptor says IL-only, without requiring or preferring 32 bits.
  * 64-bit Windows starts it as a 64-bit process: the image information has ComPlusNativeReady set (and still says

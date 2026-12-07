@@ -13,7 +13,7 @@
  *              one stays, deprecated. With UseTemporaryAddresses = 0 there is none. Without a router advertisement
  *              that forms an address (no router, no network adapter, IPv6 off) the checks are skipped.
  *              Optional: IPV6TEMP_PEER and IPV6TEMP_PORT (environment) name a TCP server to connect to.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

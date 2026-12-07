@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS Windows Runtime metadata (rometadata.dll)
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     MetaDataGetDispenser, the entry point of the metadata reader
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Microsoft.WindowsAppRuntime.dll (the Windows App SDK runtime, which PowerToys and every other
  * WinUI 3 application loads first) imports MetaDataGetDispenser from rometadata.dll. Without the

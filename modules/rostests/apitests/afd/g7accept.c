@@ -4,7 +4,7 @@
  * PURPOSE:     Contract test: a super accept (AcceptEx) request on a socket that is not listening is
  *              refused at once (STATUS_INVALID_PARAMETER, WSAEINVAL through AcceptEx, as on Windows)
  *              instead of waiting for ever; a listening socket still accepts.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@e2b.dev)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  */
 
 #include "precomp.h"

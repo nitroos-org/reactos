@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     GetModuleHandle(Ex) does not wait for the loader lock
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on a Windows Server 2022 (10.0.20348) with the same logic: while another thread holds the loader
  * lock, every variant below returns at once (the control that asks for the lock itself waits). Windows 10 was

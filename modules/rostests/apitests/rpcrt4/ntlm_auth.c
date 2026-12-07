@@ -7,7 +7,7 @@
  *              logged on user (a same-machine local call), a wrong password, and the refusal of a caller without
  *              authentication by an RPC_IF_ALLOW_SECURE_ONLY interface.
  *              The server and the clients live in this process; the account is a local one made for the test.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

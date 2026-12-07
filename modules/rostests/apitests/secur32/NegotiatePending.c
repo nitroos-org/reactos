@@ -12,7 +12,7 @@
  *              (private bytes of the process); the same after the completing piece was refused; 10000 abandoned
  *              contexts deleted one by one leave the private bytes flat; the statuses of the announced lengths at and
  *              above the limit; a token delivered a byte at a time still completes.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include <apitest.h>

@@ -6,7 +6,7 @@
  *              context to the routine (documented behaviour of the Winsock overlapped functions).
  *              The TNS listener of Oracle Database keeps a pointer there, and its first send on an
  *              accepted connection failed (TNS-12571) because the value was used as an event handle.
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what the Winsock documentation states for Windows.
  */

@@ -4,7 +4,7 @@
  * PURPOSE:     Reverse lookups of IPv6 addresses (PTR records under ip6.arpa): getnameinfo, GetNameInfoW and
  *              gethostbyaddr with AF_INET6, against a name server that is part of the test (loopback, IPv4 and IPv6
  *              transport). The test points the name server list of an adapter at it (registry, restored at the end).
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "ws2_32.h"
