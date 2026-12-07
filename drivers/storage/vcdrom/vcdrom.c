@@ -1360,6 +1360,8 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_CDROM_GET_DRIVE_GEOMETRY:
         case IOCTL_DISK_CHECK_VERIFY:
         case IOCTL_CDROM_CHECK_VERIFY:
+        case IOCTL_STORAGE_CHECK_VERIFY:
+        case IOCTL_STORAGE_CHECK_VERIFY2:
         case IOCTL_CDROM_READ_TOC:
         case IOCTL_CDROM_READ_TOC_EX:
         case IOCTL_CDROM_GET_LAST_SESSION:
@@ -1381,6 +1383,8 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
                 case IOCTL_DISK_CHECK_VERIFY:
                 case IOCTL_CDROM_CHECK_VERIFY:
+                case IOCTL_STORAGE_CHECK_VERIFY:
+                case IOCTL_STORAGE_CHECK_VERIFY2:
                     Status = ViCheckVerify(DeviceObject, Irp);
                     break;
 
