@@ -12,6 +12,7 @@
 
 INT APIENTRY NtGdiAddFontResourceW(PCWCH, ULONG, ULONG, FLONG, DWORD, const DESIGNVECTOR *);
 BOOL APIENTRY NtGdiRemoveFontResourceW(PCWCH, ULONG, ULONG, ULONG, DWORD, const DESIGNVECTOR *);
+BOOL APIENTRY NtGdiGetRealizationInfo(HDC, PREALIZATION_INFO, HFONT);
 
 static void test_sizes(HDC dc)
 {
@@ -125,6 +126,37 @@ static void test_textout_norect(void)
     SelectObject(dc, old_bitmap);
     DeleteObject(bitmap);
     DeleteDC(dc);
+}
+
+static void test_realization_cache(HDC dc)
+{
+    PGDI_SHARED_HANDLE_TABLE table = NtCurrentTeb()->ProcessEnvironmentBlock->GdiSharedHandleTable;
+    REALIZATION_INFO info;
+    CFONT saved[GDI_CFONT_MAX];
+    HFONT font = GetCurrentObject(dc, OBJ_FONT);
+    BOOL wow64 = FALSE;
+    BOOL (WINAPI *pIsWow64Process)(HANDLE, PBOOL) =
+        (void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "IsWow64Process");
+
+    if (pIsWow64Process)
+        pIsWow64Process(GetCurrentProcess(), &wow64);
+    if (!table || wow64)
+    {
+        skip("The shared font cache is not mapped in this layout\n");
+        return;
+    }
+
+    memcpy(saved, table->cfPublic, sizeof(saved));
+    ok(NtGdiGetRealizationInfo(dc, &info, NULL), "GetRealizationInfo failed\n");
+    ok(!memcmp(saved, table->cfPublic, sizeof(saved)),
+       "GetRealizationInfo without a font handle changed the shared font cache\n");
+    ok(NtGdiGetRealizationInfo(dc, &info, (HFONT)(ULONG_PTR)0x00123456),
+       "GetRealizationInfo with a bogus handle failed\n");
+    ok(!memcmp(saved, table->cfPublic, sizeof(saved)),
+       "GetRealizationInfo with a bogus handle changed the shared font cache\n");
+    ok(NtGdiGetRealizationInfo(dc, &info, font), "GetRealizationInfo with the font failed\n");
+    ok(!memcmp(saved, table->cfPublic, sizeof(saved)),
+       "GetRealizationInfo with a font that is in no cache entry changed the shared font cache\n");
 }
 
 static void test_batch(HDC dc)
@@ -290,6 +322,7 @@ START_TEST(GdiInputContracts)
     test_sizes(dc);
     test_fonts(dc);
     test_textout_norect();
+    test_realization_cache(dc);
     test_batch(dc);
     test_eng();
     test_process_lifetime();
