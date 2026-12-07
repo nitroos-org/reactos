@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     AppContainerRegisterSid.c
     AppContainerProfile.c
+    CreateEnvironmentBlockNull.c
     DeleteProfile.c
     DeriveAppContainerSid.c
     GetProfileDirs.c
