@@ -29,6 +29,7 @@ PrintUsage(int type)
         _ftprintf(stdout, _T("vcdcli usage:\n"));
         _ftprintf(stdout, _T("\tlist [/a]: list all the virtual drives\n"));
         _ftprintf(stdout, _T("\tcreate: create a virtual drive\n"));
+        _ftprintf(stdout, _T("\tattach path [/u] [/j]: create a virtual drive with the first free letter and mount the image;\n\t\teject X then removes the drive\n"));
         _ftprintf(stdout, _T("\tmount X path: mount path image on X virtual drive\n"));
         _ftprintf(stdout, _T("\tremount X: remount image on X virtual drive\n"));
         _ftprintf(stdout, _T("\tremount X: remount image on X virtual drive\n"));
@@ -333,6 +334,71 @@ _tmain(int argc, const TCHAR *argv[])
 
         CloseHandle(hDev);
     }
+    else if (_tcscmp(argv[1], _T("attach")) == 0)
+    {
+        DWORD i;
+        HANDLE hFile;
+        TCHAR szFull[MAX_PATH];
+        UNICODE_STRING NtPathName;
+        ATTACH_PARAMETERS Attach;
+        WCHAR Letter = 0;
+
+        if (argc < 3)
+        {
+            PrintUsage(0);
+            return 1;
+        }
+
+        /* The image, opened with our own rights */
+        hFile = CreateFile(argv[2], FILE_READ_DATA, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hFile == INVALID_HANDLE_VALUE)
+        {
+            _ftprintf(stderr, _T("Failed to open file: %lu\n"), GetLastError());
+            return 1;
+        }
+
+        ZeroMemory(&Attach, sizeof(Attach));
+        if (GetFullPathName(argv[2], MAX_PATH, szFull, NULL) != 0 &&
+            RtlDosPathNameToNtPathName_U(szFull, &NtPathName, NULL, NULL))
+        {
+            Attach.Mount.Length = (USHORT)Min(NtPathName.Length, 254 * sizeof(WCHAR));
+            RtlCopyMemory(Attach.Mount.Path, NtPathName.Buffer, Attach.Mount.Length);
+            RtlFreeHeap(RtlGetProcessHeap(), 0, NtPathName.Buffer);
+        }
+        Attach.Mount.FileHandle = (ULONG64)(LONG_PTR)hFile;
+        for (i = 3; i < (DWORD)argc; ++i)
+        {
+            if (_tcscmp(argv[i], _T("/u")) == 0)
+            {
+                Attach.Mount.Flags |= MOUNT_FLAG_SUPP_UDF;
+            }
+            else if (_tcscmp(argv[i], _T("/j")) == 0)
+            {
+                Attach.Mount.Flags |= MOUNT_FLAG_SUPP_JOLIET;
+            }
+        }
+
+        hDev = OpenMaster();
+        if (hDev == INVALID_HANDLE_VALUE)
+        {
+            _ftprintf(stderr, _T("Failed to open VCD: %x\n"), GetLastError());
+            CloseHandle(hFile);
+            return 1;
+        }
+
+        Res = DeviceIoControl(hDev, IOCTL_VCDROM_ATTACH_IMAGE, &Attach, sizeof(Attach), &Letter, sizeof(Letter), &BytesRead, NULL);
+        if (!Res)
+        {
+            _ftprintf(stderr, _T("Failed to attach %s: %lu\n"), argv[2], GetLastError());
+            CloseHandle(hDev);
+            CloseHandle(hFile);
+            return 1;
+        }
+
+        _ftprintf(stdout, _T("%s attached as %c:\n"), argv[2], Letter);
+        CloseHandle(hDev);
+        CloseHandle(hFile);
+    }
     else if (_tcscmp(argv[1], _T("mount")) == 0)
     {
         DWORD i;
@@ -420,8 +486,8 @@ _tmain(int argc, const TCHAR *argv[])
             return 1;
         }
 
-        /* We have to release image now, the driver will attempt to open it */
-        CloseHandle(hFile);
+        /* The driver takes the image from our handle: we can read it, so it may be mounted */
+        MountParams.FileHandle = (ULONG64)(LONG_PTR)hFile;
 
         /* Issue the mount IOCTL */
         Res = DeviceIoControl(hDev, IOCTL_VCDROM_MOUNT_IMAGE, &MountParams, sizeof(MountParams), NULL, 0, &BytesRead, NULL);
@@ -429,8 +495,10 @@ _tmain(int argc, const TCHAR *argv[])
         {
             _ftprintf(stderr, _T("Failed to mount %s on %c: %x\n"), argv[3], Letter, GetLastError());
             CloseHandle(hDev);
+            CloseHandle(hFile);
             return 1;
         }
+        CloseHandle(hFile);
 
         /* Pretty print in case of a success */
         _ftprintf(stdout, _T("%s mounted on %c\n"), argv[3], Letter);
@@ -445,7 +513,7 @@ _tmain(int argc, const TCHAR *argv[])
             if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, szBuffer, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_CREATE_SUB_KEY | KEY_SET_VALUE, NULL, &hKey, NULL) == ERROR_SUCCESS)
             {
                 /* Set the image path */
-                _tcsncpy(szBuffer, MountParams.Path, MountParams.Length);
+                _tcsncpy(szBuffer, MountParams.Path, MountParams.Length / sizeof(TCHAR));
                 szBuffer[MountParams.Length / sizeof(TCHAR)] = 0;
                 RegSetValueExW(hKey, _T("IMAGE"), 0, REG_SZ, (BYTE *)szBuffer, MountParams.Length);
 

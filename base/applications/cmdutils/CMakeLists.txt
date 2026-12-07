@@ -32,6 +32,7 @@ add_subdirectory(tasklist)
 add_subdirectory(timeout)
 add_subdirectory(tree)
 add_subdirectory(typeperf)
+add_subdirectory(vcdcli)
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     add_subdirectory(wevtutil) # imports wevtapi
 endif()

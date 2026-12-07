@@ -411,6 +411,11 @@ HRESULT CALLBACK DrivesContextMenuCallback(IShellFolder *psf,
                 if (DoEjectDrive(physical, nDriveType, &nStringID))
                 {
                     SHChangeNotify(SHCNE_MEDIAREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, wszBuf, NULL);
+                    /* A mounted disc image goes with its drive: the drive itself is gone then */
+                    if (nDriveType == DRIVE_CDROM && GetDriveTypeW(szDrive) == DRIVE_NO_ROOT_DIR)
+                    {
+                        SHChangeNotify(SHCNE_DRIVEREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, wszBuf, NULL);
+                    }
                 }
                 else
                 {
