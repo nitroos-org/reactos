@@ -186,17 +186,18 @@ DbgLookupDHPDEV(DHPDEV dhpdev)
 #endif
 
 #if DBG
+static
 INT
-FASTCALL
-PDEVOBJ_iDbgArmDdGlobalFailure(
+PDEVOBJ_iDbgArmFailure(
     _In_reads_bytes_opt_(cjIn) PVOID pvIn,
-    _In_ INT cjIn)
+    _In_ INT cjIn,
+    _Out_ PBOOLEAN pbArmed,
+    _Out_ PBOOLEAN pbFired)
 {
-    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
     LONG lArm;
     INT iRet;
 
-    if (!pti || !pvIn || cjIn != sizeof(LONG))
+    if (!pvIn || cjIn != sizeof(LONG))
         return -1;
 
     _SEH2_TRY
@@ -211,10 +212,36 @@ PDEVOBJ_iDbgArmDdGlobalFailure(
     _SEH2_END;
 
     /* Returns 2 when a failure was injected since the previous arming, else 1 */
-    iRet = pti->bDbgDdGlobalFailFired ? 2 : 1;
-    pti->bDbgDdGlobalFailFired = FALSE;
-    pti->bDbgDdGlobalFailArmed = (lArm >= 0);
+    iRet = *pbFired ? 2 : 1;
+    *pbFired = FALSE;
+    *pbArmed = (lArm >= 0);
     return iRet;
+}
+
+INT
+FASTCALL
+PDEVOBJ_iDbgArmDdGlobalFailure(
+    _In_reads_bytes_opt_(cjIn) PVOID pvIn,
+    _In_ INT cjIn)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (!pti)
+        return -1;
+    return PDEVOBJ_iDbgArmFailure(pvIn, cjIn, &pti->bDbgDdGlobalFailArmed, &pti->bDbgDdGlobalFailFired);
+}
+
+INT
+FASTCALL
+PDEVOBJ_iDbgArmDdEnableFailure(
+    _In_reads_bytes_opt_(cjIn) PVOID pvIn,
+    _In_ INT cjIn)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (!pti)
+        return -1;
+    return PDEVOBJ_iDbgArmFailure(pvIn, cjIn, &pti->bDbgDdEnableFailArmed, &pti->bDbgDdEnableFailFired);
 }
 
 static
@@ -233,8 +260,26 @@ PDEVOBJ_bDbgFailDdGlobal(VOID)
     return TRUE;
 }
 #define PDEVOBJ_DBG_FAIL_DDGLOBAL() PDEVOBJ_bDbgFailDdGlobal()
+
+static
+BOOL
+PDEVOBJ_bDbgFailDdEnable(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (!pti || !pti->bDbgDdEnableFailArmed)
+        return FALSE;
+
+    /* One failure per arming */
+    pti->bDbgDdEnableFailArmed = FALSE;
+    pti->bDbgDdEnableFailFired = TRUE;
+    ERR("Injected PDEV DirectDraw enable failure\n");
+    return TRUE;
+}
+#define PDEVOBJ_DBG_FAIL_DDENABLE() PDEVOBJ_bDbgFailDdEnable()
 #else
 #define PDEVOBJ_DBG_FAIL_DDGLOBAL() FALSE
+#define PDEVOBJ_DBG_FAIL_DDENABLE() FALSE
 #endif
 
 PPDEVOBJ
@@ -725,6 +770,8 @@ PDEVOBJ_Create(
     if (!ppdev)
     {
         ERR("failed to allocate a PDEV\n");
+        /* no PDEV holds the driver yet: give back the reference the load took */
+        EngUnloadImage(pldev);
         return NULL;
     }
 
@@ -782,8 +829,8 @@ PDEVOBJ_Create(
     if (!PDEVOBJ_bEnablePDEV(ppdev, pdm, NULL))
     {
         ERR("Failed to enable PDEV!\n");
+        /* the release of the last reference unloads the driver of the PDEV (ppdev->pldev) */
         PDEVOBJ_vRelease(ppdev);
-        EngUnloadImage(pldev);
         return NULL;
     }
 
@@ -796,16 +843,14 @@ PDEVOBJ_Create(
     {
         ERR("Failed to create surface\n");
         PDEVOBJ_vRelease(ppdev);
-        EngUnloadImage(pldev);
         return NULL;
     }
 
     /* Enable DirectDraw */
-    if (!PDEVOBJ_bEnableDirectDraw(ppdev))
+    if (PDEVOBJ_DBG_FAIL_DDENABLE() || !PDEVOBJ_bEnableDirectDraw(ppdev))
     {
         ERR("Failed to enable DirectDraw\n");
         PDEVOBJ_vRelease(ppdev);
-        EngUnloadImage(pldev);
         return NULL;
     }
 

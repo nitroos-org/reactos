@@ -15,12 +15,22 @@
 
 /* Debug builds of win32k only, see GDI_DBG_ESCAPE_FAIL_PDEV_DDGLOBAL in win32ss/gdi/eng/pdevobj.h */
 #define ESCAPE_FAIL_PDEV_DDGLOBAL 0x7FFE4444
+/* the same for enabling DirectDraw on the new device, after the driver enabled it (GDI_DBG_ESCAPE_FAIL_PDEV_DDENABLE) */
+#define ESCAPE_FAIL_PDEV_DDENABLE 0x7FFE4445
+/* the sum of the reference counts of the loaded display drivers (GDI_DBG_ESCAPE_LDEV_REFS) */
+#define ESCAPE_LDEV_REFS 0x7FFE4C52
 #define ROUNDS 3
 
 static INT
-ArmFailure(LONG lArm)
+ArmFailure(DWORD Escape, LONG lArm)
 {
-    return ExtEscape(NULL, ESCAPE_FAIL_PDEV_DDGLOBAL, sizeof(lArm), (LPCSTR)&lArm, 0, NULL);
+    return ExtEscape(NULL, Escape, sizeof(lArm), (LPCSTR)&lArm, 0, NULL);
+}
+
+static INT
+DriverRefs(void)
+{
+    return ExtEscape(NULL, ESCAPE_LDEV_REFS, 0, NULL, 0, NULL);
 }
 
 static BOOL
@@ -56,6 +66,11 @@ START_TEST(ModeChangeDdGlobalFailure)
     LONG lRet;
     INT iRet;
     ULONG Round;
+    char **argv;
+    int argc = winetest_get_mainargs(&argv);
+    /* "global" or "enable" as the second argument runs only the rounds of that failure */
+    ULONG RoundsGlobal = (argc >= 3 && !strcmp(argv[2], "enable")) ? 0 : ROUNDS;
+    ULONG RoundsEnable = (argc >= 3 && !strcmp(argv[2], "global")) ? 0 : ROUNDS;
 
     Cur.dmSize = sizeof(Cur);
     ok(EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &Cur), "EnumDisplaySettingsW failed: %lu\n", GetLastError());
@@ -78,20 +93,51 @@ START_TEST(ModeChangeDdGlobalFailure)
         return;
     }
 
-    iRet = ArmFailure(-1);
+    iRet = ArmFailure(ESCAPE_FAIL_PDEV_DDGLOBAL, -1);
     if (iRet != 1 && iRet != 2)
     {
         skip("No DirectDraw state failure injection (not a Debug build of win32k): %d\n", iRet);
         return;
     }
 
-    for (Round = 0; Round < ROUNDS; Round++)
+    /* The failed device creation gives back everything it took, among it the reference to the display driver that
+       the load of the driver for the new device added: the count is the same after every failed mode change. */
+    for (Round = 0; Round < RoundsGlobal; Round++)
     {
-        ok(ArmFailure(0) == 1, "round %lu: arming failed\n", Round);
+        INT RefsBefore = DriverRefs(), RefsAfter;
+
+        ok(RefsBefore > 0, "round %lu: no driver reference count: %d\n", Round, RefsBefore);
+        ok(ArmFailure(ESCAPE_FAIL_PDEV_DDGLOBAL, 0) == 1, "round %lu: arming failed\n", Round);
         lRet = SetMode(&Other);
-        ok(ArmFailure(-1) == 2, "round %lu: no failure was injected\n", Round);
+        ok(ArmFailure(ESCAPE_FAIL_PDEV_DDGLOBAL, -1) == 2, "round %lu: no failure was injected\n", Round);
         ok(lRet != DISP_CHANGE_SUCCESSFUL, "round %lu: the mode change succeeded\n", Round);
         ok(IsCurrent(&Cur), "round %lu: the mode is not the one before\n", Round);
+        RefsAfter = DriverRefs();
+        ok(RefsAfter == RefsBefore, "round %lu: driver references %d before, %d after the failed mode change\n",
+           Round, RefsBefore, RefsAfter);
+    }
+
+    /* The device can also fail after the driver enabled it: it is released once, and the driver with it */
+    iRet = ArmFailure(ESCAPE_FAIL_PDEV_DDENABLE, -1);
+    if (iRet != 1 && iRet != 2)
+    {
+        skip("No DirectDraw enable failure injection: %d\n", iRet);
+    }
+    else
+    {
+        for (Round = 0; Round < RoundsEnable; Round++)
+        {
+            INT RefsBefore = DriverRefs(), RefsAfter;
+
+            ok(ArmFailure(ESCAPE_FAIL_PDEV_DDENABLE, 0) == 1, "round %lu: arming failed\n", Round);
+            lRet = SetMode(&Other);
+            ok(ArmFailure(ESCAPE_FAIL_PDEV_DDENABLE, -1) == 2, "round %lu: no failure was injected\n", Round);
+            ok(lRet != DISP_CHANGE_SUCCESSFUL, "round %lu: the mode change succeeded\n", Round);
+            ok(IsCurrent(&Cur), "round %lu: the mode is not the one before\n", Round);
+            RefsAfter = DriverRefs();
+            ok(RefsAfter == RefsBefore, "round %lu: driver references %d before, %d after the failed mode change\n",
+               Round, RefsBefore, RefsAfter);
+        }
     }
 
     /* Without a failure */
