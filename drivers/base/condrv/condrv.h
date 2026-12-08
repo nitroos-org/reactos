@@ -19,6 +19,17 @@
 #define CD_MAX_STREAM       (64 * 1024 * 1024)  /* bytes in the input or the output stream of one request */
 #define CD_MAX_SERVER_MSG   0x2000              /* bytes of the "server" extended attribute */
 
+/*
+ * Client buffers that waiting requests keep locked and mapped into system
+ * space, all servers together. A request beyond it is refused, so clients
+ * whose server does not read cannot use up system address space or memory.
+ */
+#ifdef _WIN64
+#define CD_MAX_HELD_BYTES   (256 * 1024 * 1024)
+#else
+#define CD_MAX_HELD_BYTES   (96 * 1024 * 1024)
+#endif
+
 /* File kinds (FsContext->Kind); the values are the CD_NITRO_KIND_* ones */
 #define CD_KIND_SERVER      CD_NITRO_KIND_SERVER
 #define CD_KIND_REFERENCE   CD_NITRO_KIND_REFERENCE
@@ -90,6 +101,7 @@ typedef struct _CD_MESSAGE
     PCD_FILE CreateFile;
     NTSTATUS Status;
     ULONG_PTR Information;
+    ULONG HeldBytes;            /* counted against CD_MAX_HELD_BYTES until the message ends */
     ULONG InCount;
     ULONG OutCount;
     PCD_SEGMENT In;
@@ -115,6 +127,8 @@ VOID CdInitializeMessages(VOID);
 PCD_MESSAGE CdAllocateMessage(_In_ PCD_SERVER Server, _In_ ULONG Function,
                               _In_ ULONG InCount, _In_ ULONG OutCount, _In_ ULONG InlineSize);
 VOID CdReleaseMessage(_In_ PCD_MESSAGE Message);
+BOOLEAN CdHoldBytes(_In_ ULONG Bytes);
+VOID CdReleaseBytes(_In_ ULONG Bytes);
 NTSTATUS CdLockUserBuffer(_In_ PCD_SEGMENT Segment, _In_ PVOID Buffer, _In_ ULONG Size,
                           _In_ KPROCESSOR_MODE Mode, _In_ LOCK_OPERATION Operation);
 NTSTATUS CdSubmitMessage(_In_ PCD_MESSAGE Message, _In_opt_ PCD_FILE File, _In_ BOOLEAN StampCaller);

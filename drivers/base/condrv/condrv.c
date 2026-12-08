@@ -830,22 +830,31 @@ CdDispatchReadWrite(
             break;
     }
 
-    if (Length > CD_MAX_STREAM)
+    if (Length > CD_MAX_STREAM || (Length && !Irp->MdlAddress))
         return CdCompleteIrp(Irp, STATUS_INVALID_PARAMETER, 0);
-
-    if (Length)
-    {
-        if (!Irp->MdlAddress)
-            return CdCompleteIrp(Irp, STATUS_INVALID_PARAMETER, 0);
-        Va = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
-        if (!Va)
-            return CdCompleteIrp(Irp, STATUS_INSUFFICIENT_RESOURCES, 0);
-    }
 
     Message = CdAllocateMessage(File->Server, Function,
                                 Function == CONSOLE_IO_RAW_WRITE, Function == CONSOLE_IO_RAW_READ, 0);
     if (!Message)
         return CdCompleteIrp(Irp, STATUS_INSUFFICIENT_RESOURCES, 0);
+
+    /* The buffer stays locked and mapped while the request waits */
+    if (!CdHoldBytes(Length))
+    {
+        CdReleaseMessage(Message);
+        return CdCompleteIrp(Irp, STATUS_INSUFFICIENT_RESOURCES, 0);
+    }
+    Message->HeldBytes = Length;
+
+    if (Length)
+    {
+        Va = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+        if (!Va)
+        {
+            CdReleaseMessage(Message);
+            return CdCompleteIrp(Irp, STATUS_INSUFFICIENT_RESOURCES, 0);
+        }
+    }
 
     /* The I/O manager owns the MDL of the request: the segment only borrows it */
     if (Function == CONSOLE_IO_RAW_WRITE)
@@ -865,6 +874,29 @@ CdDispatchReadWrite(
     return CdSubmitMessage(Message, File, TRUE);
 }
 
+/* Size and address of one CD_IO_BUFFER of a request (the I/O manager's copy of it) */
+static
+ULONG
+CdUserBuffer(
+    _In_ PUCHAR Entry,
+    _In_ BOOLEAN Is32,
+    _Out_opt_ PVOID *Data)
+{
+#ifdef _WIN64
+    if (Is32)
+    {
+        if (Data)
+            *Data = ULongToPtr(((CD_IO_BUFFER32 *)Entry)->Buffer);
+        return ((CD_IO_BUFFER32 *)Entry)->Size;
+    }
+#else
+    UNREFERENCED_PARAMETER(Is32);
+#endif
+    if (Data)
+        *Data = ((PCD_IO_BUFFER)Entry)->Buffer;
+    return ((PCD_IO_BUFFER)Entry)->Size;
+}
+
 /* IOCTL_CONDRV_ISSUE_USER_IO: a console API call of a client */
 static
 NTSTATUS
@@ -877,7 +909,7 @@ CdIssueUserIo(
     PUCHAR Buffer = Irp->AssociatedIrp.SystemBuffer;
     PFILE_OBJECT ClientObject = NULL;
     PCD_FILE Target = File;
-    PCD_MESSAGE Message;
+    PCD_MESSAGE Message = NULL;
     HANDLE Client = NULL;
     ULONG InCount = 0, OutCount = 0, Header = 0, EntrySize = 0, i;
     ULONG InSize = 0, OutSize = 0;
@@ -934,6 +966,22 @@ CdIssueUserIo(
         }
     }
 
+    /* The sizes first: nothing is locked for a request that is refused */
+    for (i = 0; i < InCount + OutCount; i++)
+    {
+        ULONG Size = CdUserBuffer(Buffer + Header + i * EntrySize, Is32, NULL);
+
+        if (i < InCount ? (Size > CD_MAX_STREAM - InSize) : (Size > CD_MAX_STREAM - OutSize))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Fail;
+        }
+        if (i < InCount)
+            InSize += Size;
+        else
+            OutSize += Size;
+    }
+
     Message = CdAllocateMessage(File->Server, CONSOLE_IO_USER_DEFINED, InCount, OutCount, 0);
     if (!Message)
     {
@@ -941,42 +989,25 @@ CdIssueUserIo(
         goto Fail;
     }
 
+    /* The buffers stay locked and mapped while the request waits */
+    if (!CdHoldBytes(InSize + OutSize))
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Fail;
+    }
+    Message->HeldBytes = InSize + OutSize;
+
     for (i = 0; i < InCount + OutCount; i++)
     {
-        PUCHAR Entry = Buffer + Header + i * EntrySize;
         PVOID Data;
-        ULONG Size;
+        ULONG Size = CdUserBuffer(Buffer + Header + i * EntrySize, Is32, &Data);
         BOOLEAN Input = (i < InCount);
-
-#ifdef _WIN64
-        if (Is32)
-        {
-            Size = ((CD_IO_BUFFER32 *)Entry)->Size;
-            Data = ULongToPtr(((CD_IO_BUFFER32 *)Entry)->Buffer);
-        }
-        else
-#endif
-        {
-            Size = ((PCD_IO_BUFFER)Entry)->Size;
-            Data = ((PCD_IO_BUFFER)Entry)->Buffer;
-        }
-
-        if (Input ? (Size > CD_MAX_STREAM - InSize) : (Size > CD_MAX_STREAM - OutSize))
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            goto Fail;
-        }
 
         Status = CdLockUserBuffer(Input ? &Message->In[i] : &Message->Out[i - InCount],
                                   Data, Size, Irp->RequestorMode,
                                   Input ? IoReadAccess : IoWriteAccess);
         if (!NT_SUCCESS(Status))
             goto Fail;
-
-        if (Input)
-            InSize += Size;
-        else
-            OutSize += Size;
     }
 
     Message->Descriptor.InputSize = InSize;

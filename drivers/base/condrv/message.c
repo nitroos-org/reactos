@@ -77,10 +77,47 @@ static DRIVER_CANCEL CdCancelReadIrp;
 static LARGE_INTEGER CdNextIdentifier = { { 1, 0 } };
 static KSPIN_LOCK CdIdentifierLock;
 
+/* Bytes of client buffers held by requests that have not ended (CD_MAX_HELD_BYTES) */
+static LONG CdHeldBytes;
+
 VOID
 CdInitializeMessages(VOID)
 {
     KeInitializeSpinLock(&CdIdentifierLock);
+}
+
+BOOLEAN
+CdHoldBytes(
+    _In_ ULONG Bytes)
+{
+    LONG Old;
+
+    if (!Bytes)
+        return TRUE;
+    if (Bytes > CD_MAX_HELD_BYTES)
+        return FALSE;
+
+    do
+    {
+        Old = *(volatile LONG *)&CdHeldBytes;
+        if ((ULONG)Old > CD_MAX_HELD_BYTES - Bytes)
+            return FALSE;
+    } while (InterlockedCompareExchange(&CdHeldBytes, Old + (LONG)Bytes, Old) != Old);
+
+    return TRUE;
+}
+
+VOID
+CdReleaseBytes(
+    _In_ ULONG Bytes)
+{
+    LONG Left;
+
+    if (!Bytes)
+        return;
+    Left = InterlockedExchangeAdd(&CdHeldBytes, -(LONG)Bytes) - (LONG)Bytes;
+    ASSERT(Left >= 0);
+    DBG_UNREFERENCED_LOCAL_VARIABLE(Left);
 }
 
 PCD_MESSAGE
@@ -163,6 +200,9 @@ CdFinishMessage(
         Irp->IoStatus.Information = NT_SUCCESS(Message->Status) ? Message->Information : 0;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
     }
+
+    /* The client buffers are unlocked (ours above, the I/O manager's with the request) */
+    CdReleaseBytes(Message->HeldBytes);
 
     CdDereferenceServer(Message->Server);
     ExFreePoolWithTag(Message, CD_MSG_TAG);
@@ -367,10 +407,22 @@ CdDeliverLocked(
     if (!ReadIrp)
         return NULL;
 
+    /*
+     * The server's buffer is mapped only now: READ_IO requests that wait
+     * hold no system address space. The I/O manager unmaps it with the
+     * completion. Without a mapping the message waits for the next READ_IO.
+     */
+    Va = MmGetSystemAddressForMdlSafe(ReadIrp->MdlAddress, NormalPagePriority);
+    if (!Va)
+    {
+        ReadIrp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
+        ReadIrp->IoStatus.Information = 0;
+        return ReadIrp;
+    }
+
     Message = CONTAINING_RECORD(Server->Queue.Flink, CD_MESSAGE, Link);
     Stack = IoGetCurrentIrpStackLocation(ReadIrp);
     Length = Stack->Parameters.DeviceIoControl.OutputBufferLength;
-    Va = ReadIrp->Tail.Overlay.DriverContext[0];
 
     CdWriteDescriptor(Server, Va, &Message->Descriptor, &DescriptorSize);
     Copy = min(Message->Descriptor.InputSize, Length - DescriptorSize);
@@ -1027,7 +1079,6 @@ CdServerReadIo(
     ULONG DescriptorSize;
     LIST_ENTRY Irps;
     NTSTATUS Status;
-    PVOID Va;
     PIRP ReadIrp;
     KIRQL OldIrql;
 
@@ -1055,12 +1106,7 @@ CdServerReadIo(
     if (OutputLength < DescriptorSize || !Irp->MdlAddress)
         return STATUS_BUFFER_TOO_SMALL;
 
-    Va = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
-    if (!Va)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
     InitializeListHead(&Irps);
-    Irp->Tail.Overlay.DriverContext[0] = Va;
 
     KeAcquireSpinLock(&Server->Lock, &OldIrql);
     if (Server->Dead)
