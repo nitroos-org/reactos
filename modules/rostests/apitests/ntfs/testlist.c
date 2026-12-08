@@ -49,6 +49,7 @@ extern void func_NtfsTraverse(void);
 extern void func_NtfsTwinHandles(void);
 extern void func_NtfsVolumeAttributes(void);
 extern void func_NtfsVolumeData(void);
+extern void func_NtfsVolumeDismountCycles(void);
 extern void func_NtfsVolumeLabel(void);
 extern void func_NtfsVolumeLabelReboot(void);
 extern void func_NtfsVolumeLock(void);
@@ -97,6 +98,7 @@ const struct test winetest_testlist[] =
     { "NtfsTwinHandles", func_NtfsTwinHandles },
     { "NtfsVolumeAttributes", func_NtfsVolumeAttributes },
     { "NtfsVolumeData", func_NtfsVolumeData },
+    { "NtfsVolumeDismountCycles", func_NtfsVolumeDismountCycles },
     { "NtfsVolumeLabel", func_NtfsVolumeLabel },
     { "NtfsVolumeLabelReboot", func_NtfsVolumeLabelReboot },
     { "NtfsVolumeLock", func_NtfsVolumeLock },

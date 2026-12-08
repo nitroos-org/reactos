@@ -320,8 +320,151 @@ PNG_FCB NgAllocateFcb(PNG_VCB Vcb)
     Fcb->Header.IsFastIoPossible = FastIoIsQuestionable;
     Fcb->Vcb = Vcb;
     Fcb->RefCount = 1;
+    NgPinVcb(Vcb);
     InterlockedIncrement(&NgGlobal.FcbLive);
     return Fcb;
+}
+
+VOID NgPinVcb(PNG_VCB Vcb)
+{
+    InterlockedIncrement(&Vcb->Pins);
+}
+
+/*
+ * A dismounted volume with no pin left is deleted: its VPB (the one the storage device lost when the volume was
+ * dismounted) and its volume device go.  No pin means that the last file object is closed and the last request is
+ * out of the dispatch, and nothing can find the volume again: the storage device has another VPB, which new opens
+ * use.  What can still reach it is an open that found the old VPB before the dismount and is on its way (it holds
+ * a reference of the VPB, takes the volume device from it, and drops the reference after its create failed), or
+ * is finishing.  The VPB's reference count says so: the volume's own reference (taken at the mount) is the only one
+ * left when none is.  The volume device then goes with the VPB; until then NgTryReapVcb leaves the volume to
+ * the zombie list.  Called by the one that holds Reaping, with none of the volume's locks held.
+ */
+static BOOLEAN NgReapVcb(PNG_VCB Vcb)
+{
+    PVPB Vpb = Vcb->Vpb;
+    PDEVICE_OBJECT Vdo = Vcb->VolumeDevice;
+    BOOLEAN Free;
+    KIRQL Irql;
+
+    IoAcquireVpbSpinLock(&Irql);
+    Free = Vcb->VpbSwapped && !Vcb->Pins && Vpb->ReferenceCount == 1 && !(Vpb->Flags & VPB_PERSISTENT);
+    if (Free)
+        Vpb->ReferenceCount = 0;
+    IoReleaseVpbSpinLock(Irql);
+    if (!Free)
+        return FALSE;
+    /*
+     * Without a tag: the VPB is the one the storage device had at the mount, which the I/O manager allocated, or
+     * another file system that dismounted the device before swapped in with its own tag (FAT, CDFS, UDFS, btrfs).
+     * IopDeleteDevice frees a VPB of unknown origin the same way.
+     */
+    ExFreePool(Vpb);
+    if (Vcb->PagingReserveIrp)
+        IoFreeIrp(Vcb->PagingReserveIrp);
+    if (Vcb->PagingReserveMdl)
+        IoFreeMdl(Vcb->PagingReserveMdl);
+    FsRtlNotifyUninitializeSync(&Vcb->NotifySync);
+    FsRtlDeleteTunnelCache(&Vcb->Tunnel);
+    ExDeleteResourceLite(&Vcb->CoreLock);
+    ExDeleteResourceLite(&Vcb->CreateGate);
+    ExDeleteResourceLite(&Vcb->NotifyPathLock);
+    ExDeleteNPagedLookasideList(&Vcb->DioBounce);
+    /* The reference the I/O manager took on the storage device for the mount (IopMountVolume) goes with the volume. */
+    ObDereferenceObject(Vcb->StorageDevice);
+    IoDeleteDevice(Vdo);
+    return TRUE;
+}
+
+/* Tries again for the volumes on the zombie list, until none is left or they stay for about 20 s (an open that never ends). */
+static BOOLEAN NgReapZombies(VOID)
+{
+    LIST_ENTRY Local;
+    PLIST_ENTRY Entry;
+    BOOLEAN Left;
+
+    InitializeListHead(&Local);
+    ExAcquireFastMutex(&NgGlobal.VcbListLock);
+    while (!IsListEmpty(&NgGlobal.Zombies))
+        InsertTailList(&Local, RemoveHeadList(&NgGlobal.Zombies));
+    ExReleaseFastMutex(&NgGlobal.VcbListLock);
+    while (!IsListEmpty(&Local))
+    {
+        PNG_VCB Vcb;
+
+        Entry = RemoveHeadList(&Local);
+        Vcb = CONTAINING_RECORD(Entry, NG_VCB, GlobalLinks);
+        if (InterlockedCompareExchange(&Vcb->Reaping, 1, 0) == 0)
+        {
+            if (NgReapVcb(Vcb))
+                continue;
+            InterlockedExchange(&Vcb->Reaping, 0);
+        }
+        ExAcquireFastMutex(&NgGlobal.VcbListLock);
+        InsertTailList(&NgGlobal.Zombies, Entry);
+        ExReleaseFastMutex(&NgGlobal.VcbListLock);
+    }
+    ExAcquireFastMutex(&NgGlobal.VcbListLock);
+    Left = !IsListEmpty(&NgGlobal.Zombies);
+    ExReleaseFastMutex(&NgGlobal.VcbListLock);
+    return Left;
+}
+
+static VOID NTAPI NgZombieWork(PDEVICE_OBJECT DeviceObject, PVOID Context)
+{
+    LARGE_INTEGER Delay;
+    ULONG Tries;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+    UNREFERENCED_PARAMETER(Context);
+    Delay.QuadPart = -500000;           /* 50 ms */
+    for (;;)
+    {
+        for (Tries = 0; Tries < 400; Tries++)
+        {
+            if (!NgReapZombies())
+                break;
+            KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+        }
+        InterlockedExchange(&NgGlobal.ZombieQueued, 0);
+        /* One added meanwhile (it saw the item queued) is not lost; the ones that stayed for the whole time wait for the next. */
+        if (Tries >= 400 || !NgReapZombies() || InterlockedCompareExchange(&NgGlobal.ZombieQueued, 1, 0) != 0)
+            break;
+    }
+}
+
+/* The last pin of a volume is gone (or the work item looks again): delete it if nothing reaches it, else leave it to the work item. */
+static VOID NgTryReapVcb(PNG_VCB Vcb)
+{
+    BOOLEAN Add;
+
+    if (InterlockedCompareExchange(&Vcb->Reaping, 1, 0) != 0)
+        return;
+    /* A volume on the zombie list (or taken off it by the work item for a look) is deleted by the work item only, which
+     * holds it off every list then: deleted here, it would stay linked.  Zombie is read after Reaping is taken. */
+    if (!Vcb->Zombie && NgReapVcb(Vcb))
+        return;
+    ExAcquireFastMutex(&NgGlobal.VcbListLock);
+    Add = !Vcb->Zombie;
+    if (Add)
+    {
+        Vcb->Zombie = TRUE;
+        InsertTailList(&NgGlobal.Zombies, &Vcb->GlobalLinks);
+    }
+    ExReleaseFastMutex(&NgGlobal.VcbListLock);
+    InterlockedExchange(&Vcb->Reaping, 0);
+    if (NgGlobal.ZombieItem && InterlockedCompareExchange(&NgGlobal.ZombieQueued, 1, 0) == 0)
+        IoQueueWorkItem(NgGlobal.ZombieItem, NgZombieWork, DelayedWorkQueue, NULL);
+}
+
+VOID NgUnpinVcb(PNG_VCB Vcb)
+{
+    if (InterlockedDecrement(&Vcb->Pins) == 0)
+    {
+        /* Pins reach 0 only once the mount's own pin is dropped, which the dismount does last. */
+        ASSERT(Vcb->Dismounted && !Vcb->Core);
+        NgTryReapVcb(Vcb);
+    }
 }
 
 /*
@@ -528,6 +671,8 @@ VOID NgDereferenceFcb(PNG_FCB Fcb)
     ExDeleteResourceLite(&Fcb->PagingWriteLock);
     InterlockedDecrement(&NgGlobal.FcbLive);
     ExFreePoolWithTag(Fcb, TAG_NTFSNG);
+    /* After the free, the last thing of this function that touches the volume: the last pin deletes it. */
+    NgUnpinVcb(Vcb);
 }
 
 /* EA writes are not implemented. */
@@ -778,7 +923,7 @@ static NTSTATUS NgMediumGone(PNG_VCB Vcb, PIRP Irp, PIO_STACK_LOCATION Stack)
  * The single dispatch entry: enters the file system, measures stack use and
  * completes the IRP with the handler's status (handlers never pend).
  */
-static NTSTATUS NTAPI NgDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+static NTSTATUS NgDispatchRequest(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
     UCHAR Major = Stack->MajorFunction;
@@ -873,6 +1018,24 @@ out:
     return Status;
 }
 
+/*
+ * The request holds a pin on its volume from its start to after its last use of it: the last pin of a dismounted
+ * volume deletes the volume (NgReapVcb), and the close of the last file object is such a request.
+ */
+static NTSTATUS NTAPI NgDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PNG_VCB Vcb;
+    NTSTATUS Status;
+
+    if (DeviceObject == NgGlobal.ControlDevice)
+        return NgDispatchRequest(DeviceObject, Irp);
+    Vcb = DeviceObject->DeviceExtension;
+    NgPinVcb(Vcb);
+    Status = NgDispatchRequest(DeviceObject, Irp);
+    NgUnpinVcb(Vcb);
+    return Status;
+}
+
 /* Reads a REG_DWORD from the service key; 0 if it is absent. */
 ULONG NgReadDword(PUNICODE_STRING KeyPath, PCWSTR Name)
 {
@@ -912,6 +1075,7 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING Registry
     ngos_low_memory_init();
     ExInitializeFastMutex(&NgGlobal.VcbListLock);
     InitializeListHead(&NgGlobal.VcbList);
+    InitializeListHead(&NgGlobal.Zombies);
 #if DBG
     {
         LARGE_INTEGER F, P0, P1, Delay;
@@ -1013,6 +1177,8 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING Registry
     if (!NT_SUCCESS(Status))
         return Status;
     NgGlobal.DriverObject = DriverObject;
+    /* Without the work item (no memory) a dismounted volume that an open on its way still reaches stays, as it did before. */
+    NgGlobal.ZombieItem = IoAllocateWorkItem(NgGlobal.ControlDevice);
 
     for (i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; i++)
     {

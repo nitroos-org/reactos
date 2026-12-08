@@ -274,6 +274,7 @@ static NTSTATUS NgOpenVolume(PNG_VCB Vcb, PFILE_OBJECT FileObject, PIO_STACK_LOC
             ExDeleteResourceLite(&Fcb->PagingIoResource);
             ExDeleteResourceLite(&Fcb->PagingWriteLock);
             ExFreePoolWithTag(Fcb, TAG_NTFSNG);
+            NgUnpinVcb(Vcb);
             KeAcquireGuardedMutex(&Vcb->FcbListLock);
             Fcb = Vcb->VolumeFcb;
         }

@@ -284,6 +284,7 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     NTSTATUS Status;
     const char *WhyRo = NULL;
     BOOLEAN Removable, NoFlush;
+    KIRQL Irql;
     int Err;
 
     if (DeviceObject != NgGlobal.ControlDevice)
@@ -352,6 +353,7 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     Vcb->VolumeDevice = Vdo;
     Vcb->StorageDevice = Target;
     Vcb->Vpb = Vpb;
+    Vcb->Pins = 1;      /* the mount's: dropped by the dismount, the last one deletes the volume */
     Vcb->SectorSize = SectorSize;
     Vcb->Removable = Removable;
     Vcb->BootSectors = BootSectors;
@@ -446,6 +448,14 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         return STATUS_UNRECOGNIZED_VOLUME;
     }
 
+    /*
+     * The volume holds a reference of its own on its VPB, as the other file systems do: the opens and the closes of
+     * files change the count too, and with a reference of ours nobody else frees the VPB after a dismount swapped it
+     * off the device, so that the volume can free it when its last file is closed (NgReapVcb).
+     */
+    IoAcquireVpbSpinLock(&Irql);
+    Vpb->ReferenceCount++;
+    IoReleaseVpbSpinLock(Irql);
     Vpb->DeviceObject = Vdo;
     Vpb->SerialNumber = (ULONG)Vcb->Info.serial;
     Vpb->VolumeLabelLength = (USHORT)(min(Vcb->Info.label_len, MAXIMUM_VOLUME_LABEL_LENGTH / sizeof(WCHAR)) * sizeof(WCHAR));
@@ -661,9 +671,6 @@ static BOOLEAN NgUnlockVolume(PNG_VCB Vcb, PFILE_OBJECT FileObject)
     return Held;
 }
 
-/* The I/O manager frees a VPB that lost its last reference with this tag (TAG_VPB). */
-#define NG_TAG_VPB ' BPV'
-
 /*
  * Dismounts the volume, with the create gate held exclusive.  The volume is flushed unless the lock
  * holder already wrote the disk directly, the core is unmounted, and the storage device gets a new
@@ -833,6 +840,7 @@ static NTSTATUS NgDismountMount(PNG_VCB Vcb, BOOLEAN Removal, PBOOLEAN Dropped)
     {
         Vcb->Vpb->RealDevice->Vpb = NewVpb;
         NewVpb = NULL;
+        Vcb->VpbSwapped = TRUE;
     }
     IoReleaseVpbSpinLock(Irql);
     if (NewVpb)
@@ -841,6 +849,8 @@ static NTSTATUS NgDismountMount(PNG_VCB Vcb, BOOLEAN Removal, PBOOLEAN Dropped)
             (Dropped && *Dropped) ? " (its storage device is removed; changes not written back are lost)" :
             Removal ? " (its storage device is removed)" :
             Vcb->RawWritten ? " (written directly by the lock holder: mounted state dropped)" : "");
+    /* The mount is over: the volume goes with its last file object (NgReapVcb).  The caller's request still holds a pin. */
+    NgUnpinVcb(Vcb);
     return STATUS_SUCCESS;
 }
 
