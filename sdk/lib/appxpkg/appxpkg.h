@@ -121,6 +121,10 @@ void hasher_abort(struct hasher *h);
 #define APPXPKG_E_PATH_TRAILING         20  /* a segment that ends with '.' or ' ' */
 #define APPXPKG_E_PATH_DEVICE           21  /* a segment that names a DOS device (CON, NUL, COM1, LPT1.txt, ...) */
 
+/* sets of file names */
+#define APPXPKG_E_DUPLICATE_NAME        30  /* two names equal without case */
+#define APPXPKG_E_FILE_IS_DIRECTORY     31  /* a name is also a directory of another ("a" and "a\b") */
+
 #define APPXPKG_MAX_PATH                2048
 #define APPXPKG_MAX_SEGMENT             255
 
@@ -134,6 +138,17 @@ DWORD appxpkg_part_to_path(const char *name, DWORD len, WCHAR *out, DWORD *out_l
  * the package directory): a refusal refuses the whole package. Reads only the string: the service checks the
  * worker's names again with this function. */
 DWORD appxpkg_check_path(const WCHAR *path, DWORD len);
+
+struct appxpkg_path
+{
+    const WCHAR *path;
+    DWORD len;
+};
+
+/* The names of one package directory must stay apart on the file system: no two equal without case and no name
+ * that is also a directory of another. Case is folded as the file system does: RtlUpcaseUnicodeChar on every
+ * UTF-16 unit. *FIRST and *SECOND (optional) receive the indexes of a refused pair. Reads only the strings. */
+DWORD appxpkg_check_unique(const struct appxpkg_path *paths, DWORD count, DWORD *first, DWORD *second);
 
 
 #endif /* APPXPKG_H */

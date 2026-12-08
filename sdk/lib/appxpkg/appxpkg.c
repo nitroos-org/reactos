@@ -1521,3 +1521,75 @@ DWORD appxpkg_check_path(const WCHAR *path, DWORD len)
     }
     return APPXPKG_OK;
 }
+
+/* Names compared as the file system compares them. RtlUpcaseUnicodeChar reads the case table of the system's NLS
+ * data (media/nls/l_intl.nls, sdk/lib/rtl/nls.c RtlpUpcaseUnicodeChar); it gives, for every UTF-16 unit, the same
+ * upper case as the $UpCase table the tree's NTFS format writes (sdk/lib/fslib/ntfslib/data.h UPCASE_TABLE). */
+struct folded
+{
+    const WCHAR *s;
+    DWORD len, index;
+};
+
+static int __cdecl compare_folded(const void *a, const void *b)
+{
+    const struct folded *x = a, *y = b;
+    DWORD i, n = min(x->len, y->len);
+
+    for (i = 0; i < n; i++)
+        if (x->s[i] != y->s[i]) return x->s[i] < y->s[i] ? -1 : 1;
+    return (x->len > y->len) - (x->len < y->len);
+}
+
+DWORD appxpkg_check_unique(const struct appxpkg_path *paths, DWORD count, DWORD *first, DWORD *second)
+{
+    struct folded *sorted, key;
+    ULONGLONG total = 0;
+    WCHAR *pool, *p;
+    DWORD i, j, status = APPXPKG_OK;
+
+    if (count < 2) return APPXPKG_OK;
+    for (i = 0; i < count; i++) total += paths[i].len;
+    if (total > ((size_t)-1) / sizeof(WCHAR) / 2 || count > ((size_t)-1) / sizeof(*sorted) / 2)
+        return APPXPKG_E_NO_MEMORY;
+    if (!(sorted = malloc(count * sizeof(*sorted)))) return APPXPKG_E_NO_MEMORY;
+    if (!(pool = malloc(total ? (size_t)total * sizeof(WCHAR) : 1)))
+    {
+        free(sorted);
+        return APPXPKG_E_NO_MEMORY;
+    }
+    for (i = 0, p = pool; i < count; i++)
+    {
+        sorted[i].s = p;
+        sorted[i].len = paths[i].len;
+        sorted[i].index = i;
+        for (j = 0; j < paths[i].len; j++) *p++ = RtlUpcaseUnicodeChar(paths[i].path[j]);
+    }
+    qsort(sorted, count, sizeof(*sorted), compare_folded);
+    for (i = 1; i < count && !status; i++)
+    {
+        if (compare_folded(&sorted[i - 1], &sorted[i])) continue;
+        status = APPXPKG_E_DUPLICATE_NAME;
+        if (first) *first = min(sorted[i - 1].index, sorted[i].index);
+        if (second) *second = max(sorted[i - 1].index, sorted[i].index);
+    }
+    /* every directory of every name: is it a name too? */
+    for (i = 0; i < count && !status; i++)
+    {
+        for (j = 0; j < sorted[i].len && !status; j++)
+        {
+            struct folded *found;
+
+            if (sorted[i].s[j] != '\\') continue;
+            key.s = sorted[i].s;
+            key.len = j;
+            if (!(found = bsearch(&key, sorted, count, sizeof(*sorted), compare_folded))) continue;
+            status = APPXPKG_E_FILE_IS_DIRECTORY;
+            if (first) *first = found->index;
+            if (second) *second = sorted[i].index;
+        }
+    }
+    free(pool);
+    free(sorted);
+    return status;
+}
