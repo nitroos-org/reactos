@@ -119,6 +119,7 @@ endif()
 
 add_pch(ntdll include/ntdll.h "${PCH_SKIP_SOURCE}")
 add_dependencies(ntdll ntstatus asm)
+nitro_pdb_types(ntdll ${CMAKE_CURRENT_SOURCE_DIR}/pdbtypes.c)
 add_message_rc_deps(def/ntdll.rc ntstatus)
 add_cd_file(TARGET ntdll DESTINATION reactos/system32 NO_CAB FOR all)
 

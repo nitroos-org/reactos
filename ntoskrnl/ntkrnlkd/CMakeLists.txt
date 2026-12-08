@@ -44,6 +44,7 @@ target_link_libraries(ntkrnlkd ntoskrnl_vista cportlib csq ${PSEH_LIB} arbiter c
 add_importlibs(ntkrnlkd hal kdcom bootvid)
 add_pch(ntkrnlkd ${REACTOS_SOURCE_DIR}/ntoskrnl/include/ntoskrnl.h "${NTKRNLKD_PCH_SKIP_SOURCE}")
 add_dependencies(ntkrnlkd psdk asm)
+nitro_pdb_types(ntkrnlkd ${REACTOS_SOURCE_DIR}/ntoskrnl/pdbtypes.c)
 
 # In the cabinet (installed to system32 with the other files), not on the media on its own: nothing in txtsetup.sif
 add_cd_file(TARGET ntkrnlkd DESTINATION reactos/system32 FOR all)

@@ -441,6 +441,12 @@ if(NITRO_PDB_PUBLICS)
         string(REPLACE "," ";" NITRO_PDB_USER_LIST "${NITRO_PDB_USER_MODULES}")
     endif()
     message(STATUS "NITRO_PDB_PUBLICS: PDB publics for kernel-mode images, linker ${_nitro_ld_version}, image time stamp ${NITRO_PDB_TIMESTAMP_VALUE}, user-mode: ${NITRO_PDB_USER_MODULES}")
+    # the type information of the symbols package (nitro_pdb_types) is written by a Python 3 tool; the build itself does not need Python
+    find_program(NITRO_PYTHON NAMES python3 python)
+    if(NOT NITRO_PYTHON)
+        message(WARNING "NITRO_PDB_PUBLICS: no Python 3 found: ninja nitro_symbols will fail at the type information step (sdk/tools/pdbtypes)")
+        set(NITRO_PYTHON ${CMAKE_COMMAND} -E false)
+    endif()
     file(MAKE_DIRECTORY ${NITRO_PDB_DIR})
 endif()
 
@@ -467,6 +473,37 @@ function(nitro_user_pdb_publics MODULE)
         VERBATIM)
     set_property(TARGET ${MODULE} APPEND PROPERTY LINK_DEPENDS
         $<TARGET_PROPERTY:native-pefixup,IMPORTED_LOCATION> $<TARGET_PROPERTY:native-pdbfix,IMPORTED_LOCATION>)
+endfunction()
+
+# Type information for the PDB of MODULE (symbols package only: ninja nitro_symbols). SOURCE is a file that includes the
+# headers of the module; it is compiled with the definitions, include directories and options of MODULE plus DWARF, and
+# sdk/tools/pdbtypes turns that DWARF into the type records and the global variable symbols of a copy of the module's PDB
+# (pdb-types/<directory of the module>/<module>.pdb), which the package takes in place of the PDB of the link. Nothing of
+# this is part of "all": the images and the PDBs of the link do not change.
+function(nitro_pdb_types MODULE SOURCE)
+    if(NOT NITRO_PDB_PUBLICS)
+        return()
+    endif()
+    set(_lib ${MODULE}_pdbtypes)
+    add_library(${_lib} OBJECT EXCLUDE_FROM_ALL ${SOURCE})
+    target_compile_definitions(${_lib} PRIVATE $<TARGET_PROPERTY:${MODULE},COMPILE_DEFINITIONS>)
+    target_include_directories(${_lib} PRIVATE $<TARGET_PROPERTY:${MODULE},INCLUDE_DIRECTORIES>)
+    target_compile_options(${_lib} PRIVATE $<TARGET_PROPERTY:${MODULE},COMPILE_OPTIONS>
+        -g -gdwarf-4 -fno-eliminate-unused-debug-types -fno-eliminate-unused-debug-symbols -Wno-unused-function)
+    # the generated headers of the module exist once the module is built
+    add_dependencies(${_lib} ${MODULE})
+    file(RELATIVE_PATH _rel "${REACTOS_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set(_out "${REACTOS_BINARY_DIR}/pdb-types/${_rel}/$<TARGET_FILE_BASE_NAME:${MODULE}>.pdb")
+    set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/${MODULE}_pdbtypes.stamp")
+    add_custom_command(OUTPUT ${_stamp}
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${REACTOS_BINARY_DIR}/pdb-types/${_rel}"
+        COMMAND ${NITRO_PYTHON} ${REACTOS_SOURCE_DIR}/sdk/tools/pdbtypes/pdbtypes.py --stats ${_out}.txt
+                $<TARGET_OBJECTS:${_lib}> "${NITRO_PDB_DIR}/${_rel}/$<TARGET_FILE_BASE_NAME:${MODULE}>.pdb" ${_out}
+        COMMAND ${CMAKE_COMMAND} -E touch ${_stamp}
+        DEPENDS ${_lib} ${MODULE} $<TARGET_OBJECTS:${_lib}> ${REACTOS_SOURCE_DIR}/sdk/tools/pdbtypes/pdbtypes.py
+        VERBATIM)
+    add_custom_target(${MODULE}_pdbtypes_pdb DEPENDS ${_stamp})
+    set_property(GLOBAL APPEND PROPERTY NITRO_PDB_TYPES_TARGETS ${MODULE}_pdbtypes_pdb)
 endfunction()
 
 set(CMAKE_C_COMPILE_OBJECT "<CMAKE_C_COMPILER> <DEFINES> ${_compress_debug_sections_flag} <INCLUDES> <FLAGS> -o <OBJECT> -c <SOURCE>")

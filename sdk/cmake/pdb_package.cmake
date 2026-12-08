@@ -1,7 +1,11 @@
 # NITRO_PDB_PUBLICS: the symbols package of a build.
 # Run with -DMANIFEST=<pdb/MANIFEST.txt> -DLIST=<file of "image|pdb" lines> -DPDB_ROOT=<the pdb directory>
 #          -DOUT=<directory for the package> -DNAME=<name of the package> -DEPOCH=<seconds, time of the files in the archives>
-#          -DFORMATS=<list of: zip, tar.xz>
+#          -DFORMATS=<list of: zip, tar.xz> [-DTYPES_ROOT=<directory of the PDBs with type information>]
+#
+# A PDB that has a copy with type information under TYPES_ROOT (same relative path as below PDB_ROOT, written by
+# sdk/tools/pdbtypes; same GUID and age) goes into the store in place of the PDB of the link, and the package's manifest gives
+# that file's size and SHA-256.
 #
 # Writes <OUT>/<NAME>/ with
 #   MANIFEST.txt   the manifest of the build (image, size, time stamp, PDB, GUID, age, hashes, keys)
@@ -43,11 +47,14 @@ foreach(_pair ${_pairs})
 endforeach()
 
 file(STRINGS "${MANIFEST}" _rows)
+set(_manifest_out "")
+set(_ntyped 0)
 set(_n 0)
 set(_bytes_pdb 0)
 set(_bytes_img 0)
 foreach(_row ${_rows})
     if(_row MATCHES "^#" OR _row STREQUAL "")
+        string(APPEND _manifest_out "${_row}\n")
         continue()
     endif()
     string(REPLACE "\t" ";" _c "${_row}")
@@ -67,7 +74,19 @@ foreach(_row ${_rows})
         message(FATAL_ERROR "pdb_package: no image for ${_pdbrel}")
     endif()
     list(GET _img_paths ${_idx} _imgpath)
-    configure_file("${PDB_ROOT}/${_pdbrel}" "${_root}/store/${_pdbkey}/${_pdbname}" COPYONLY)
+    set(_pdbsrc "${PDB_ROOT}/${_pdbrel}")
+    if(DEFINED TYPES_ROOT AND EXISTS "${TYPES_ROOT}/${_pdbrel}")
+        # the copy with type information: the manifest row gives its size and hash
+        set(_pdbsrc "${TYPES_ROOT}/${_pdbrel}")
+        file(SIZE "${_pdbsrc}" _psize)
+        file(SHA256 "${_pdbsrc}" _psha)
+        list(REMOVE_AT _c 8 9)
+        list(INSERT _c 8 "${_psize}" "${_psha}")
+        string(REPLACE ";" "\t" _row "${_c}")
+        math(EXPR _ntyped "${_ntyped} + 1")
+    endif()
+    string(APPEND _manifest_out "${_row}\n")
+    configure_file("${_pdbsrc}" "${_root}/store/${_pdbkey}/${_pdbname}" COPYONLY)
     configure_file("${_imgpath}" "${_root}/store/${_install}/${_imgkey}/${_install}" COPYONLY)
     # a debugger asks for the name the loader gave the module: the kernel booted with /KERNEL=ntkrnlkd.exe lists halmp.dll and
     # kdcomkit.dll, a default boot hal.dll and kdcom.dll, so the image is also stored under the name it has in the build
@@ -79,10 +98,12 @@ foreach(_row ${_rows})
     math(EXPR _bytes_pdb "${_bytes_pdb} + ${_psize}")
     math(EXPR _bytes_img "${_bytes_img} + ${_isize}")
 endforeach()
-configure_file("${MANIFEST}" "${_root}/MANIFEST.txt" COPYONLY)
+file(WRITE "${_root}/MANIFEST.txt" "${_manifest_out}")
 
 file(WRITE "${_root}/README.txt" "NitroOS symbols: ${NAME}
-${_n} images with their PDB files (public symbols: function and variable names, no types, no line numbers).
+${_n} images with their PDB files (public symbols: function and variable names; no line numbers). ${_ntyped} PDB files also
+have type information (structures, unions, enumerations, typedefs and global variables: dt, ?? and the debugger extensions
+that read fields by name), generated from the DWARF of the same build.
 
 store/ is a symbol store. Point the debugger at it:
   .sympath srv*C:\\symbols\\${NAME}\\store           (WinDbg, kd, cdb: a local directory)
