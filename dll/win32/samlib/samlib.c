@@ -1591,6 +1591,10 @@ SamQueryDisplayInformation(IN SAM_HANDLE DomainHandle,
         (SortedBuffer == NULL))
         return STATUS_INVALID_PARAMETER;
 
+    /* The stub fills the buffer of its out parameter through the pointers that it finds in it: a buffer that holds
+       what the stack held before makes the call fail with an access violation, in one process and not in another */
+    RtlZeroMemory(&LocalBuffer, sizeof(LocalBuffer));
+
     RpcTryExcept
     {
         Status = SamrQueryDisplayInformation3((SAMPR_HANDLE)DomainHandle,
