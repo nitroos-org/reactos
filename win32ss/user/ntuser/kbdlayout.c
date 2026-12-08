@@ -1092,12 +1092,15 @@ KbdRebaseTables(
         goto Quit;
     }
 
-    /* WCH_LGTR and WCH_DEAD refer to these tables */
-    if ((bLigature && !pTbl->pLigature) || (bDead && !pTbl->pDeadKey))
+    /* WCH_LGTR refers to the ligature table. WCH_DEAD refers to the dead key table, but a layout
+     * may have dead keys and no table (kbdal): the translation checks pDeadKey before it uses it */
+    if (bLigature && !pTbl->pLigature)
     {
-        ERR("The layout uses WCH_LGTR/WCH_DEAD without the table\n");
+        ERR("The layout uses WCH_LGTR without the table\n");
         goto Quit;
     }
+    if (bDead && !pTbl->pDeadKey)
+        WARN("The layout uses WCH_DEAD without the table\n");
 
     if (pNls && !KbdCheckNls(&v, pNls))
         goto Quit;
