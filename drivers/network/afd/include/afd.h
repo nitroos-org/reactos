@@ -350,7 +350,7 @@ AfdBindSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
 /* connect.c */
 
-NTSTATUS MakeSocketIntoConnection(PAFD_FCB FCB, BOOL Receive);
+NTSTATUS MakeSocketIntoConnection(PAFD_FCB FCB, BOOL Receive, BOOL Accepted);
 /* Posts a TDI receive into the receive window at Buffer (read.c) */
 NTSTATUS AfdTdiReceiveWindow(PAFD_FCB FCB, PCHAR Buffer, UINT Length);
 /* Receive window of Size bytes: nonpaged (charged to the owner's quota and to the global budget) when

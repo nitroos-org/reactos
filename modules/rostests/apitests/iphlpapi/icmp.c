@@ -747,6 +747,87 @@ quit:
         IcmpCloseHandle(hIcmp);
 }
 
+/*
+ * An echo request with the "don't fragment" flag that is larger than the interface's MTU is not sent and not
+ * fragmented: IcmpSendEcho returns 0 with the error IP_PACKET_TOO_BIG. A request that fits goes out (measured on
+ * Windows 10 against the default gateway: MTU 1500, payload 1472 sent, 1473 refused).
+ */
+static
+void
+test_IcmpDontFragment(void)
+{
+    static UCHAR Adapters[32768];
+    static UCHAR Data[2000], Reply[sizeof(ICMP_ECHO_REPLY) + sizeof(Data) + 64];
+    PIP_ADAPTER_ADDRESSES_LH Adapter;
+    IP_OPTION_INFORMATION Options;
+    ULONG Size = sizeof(Adapters), Error;
+    IPAddr Gateway = 0;
+    ULONG Mtu = 0;
+    HANDLE hIcmp;
+    DWORD Ret;
+    ULONG Fits;
+
+    Error = GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS, NULL, (PIP_ADAPTER_ADDRESSES)Adapters, &Size);
+    /* (GetAdaptersAddresses fills the Vista layout when the gateways are asked for) */
+    ok(Error == NO_ERROR, "GetAdaptersAddresses: %lu\n", Error);
+    if (Error != NO_ERROR)
+        return;
+    for (Adapter = (PIP_ADAPTER_ADDRESSES_LH)Adapters; Adapter && !Gateway; Adapter = Adapter->Next)
+    {
+        PIP_ADAPTER_GATEWAY_ADDRESS_LH Entry = Adapter->FirstGatewayAddress;
+
+        if (Adapter->OperStatus != IfOperStatusUp || !Entry || !Entry->Address.lpSockaddr ||
+            Entry->Address.lpSockaddr->sa_family != AF_INET)
+            continue;
+        Gateway = ((PSOCKADDR_IN)Entry->Address.lpSockaddr)->sin_addr.S_un.S_addr;
+        Mtu = Adapter->Mtu;
+    }
+    if (!Gateway || Mtu < 576 || Mtu > sizeof(Data) - 400)
+    {
+        skip("no interface with a default gateway (MTU %lu)\n", Mtu);
+        return;
+    }
+
+    hIcmp = IcmpCreateFile();
+    ok(hIcmp != INVALID_HANDLE_VALUE, "IcmpCreateFile: %lu\n", GetLastError());
+    if (hIcmp == INVALID_HANDLE_VALUE)
+        return;
+    memset(Data, 'a', sizeof(Data));
+    memset(&Options, 0, sizeof(Options));
+    Options.Ttl = 64;
+    Options.Flags = IP_FLAG_DF;
+    Fits = Mtu - 20 - 8;
+
+    /* One byte more than fits: refused at once, and with a short time-out too (nothing is waited for) */
+    SetLastError(0xDEADBEEF);
+    Ret = IcmpSendEcho(hIcmp, Gateway, Data, (WORD)(Fits + 1), &Options, Reply, sizeof(Reply), 1000);
+    ok(Ret == 0, "DF, %lu bytes: %lu replies\n", Fits + 1, Ret);
+    ok(GetLastError() == IP_PACKET_TOO_BIG, "DF, %lu bytes: error %lu\n", Fits + 1, GetLastError());
+    SetLastError(0xDEADBEEF);
+    Ret = IcmpSendEcho(hIcmp, Gateway, Data, (WORD)(Mtu + 400), &Options, Reply, sizeof(Reply), 1000);
+    ok(Ret == 0, "DF, %lu bytes: %lu replies\n", Mtu + 400, Ret);
+    ok(GetLastError() == IP_PACKET_TOO_BIG, "DF, %lu bytes: error %lu\n", Mtu + 400, GetLastError());
+
+    /* The largest that fits is sent: a reply, or a time-out, but not the refusal */
+    SetLastError(0xDEADBEEF);
+    Ret = IcmpSendEcho(hIcmp, Gateway, Data, (WORD)Fits, &Options, Reply, sizeof(Reply), 1000);
+    ok(Ret == 1 || GetLastError() != IP_PACKET_TOO_BIG, "DF, %lu bytes: %lu replies, error %lu\n", Fits, Ret,
+       GetLastError());
+
+    /* Without the flag a larger request is sent (and cut into fragments on the way out) */
+    SetLastError(0xDEADBEEF);
+    Ret = IcmpSendEcho(hIcmp, Gateway, Data, (WORD)(Fits + 1), NULL, Reply, sizeof(Reply), 1000);
+    ok(Ret == 1 || GetLastError() != IP_PACKET_TOO_BIG, "no DF, %lu bytes: %lu replies, error %lu\n", Fits + 1, Ret,
+       GetLastError());
+
+    /* A request with the flag that fits is answered on the loopback interface too */
+    SetLastError(0xDEADBEEF);
+    Ret = IcmpSendEcho(hIcmp, 0x0100007f, Data, 1000, &Options, Reply, sizeof(Reply), 3000);
+    ok(Ret == 1, "DF, loopback, 1000 bytes: %lu replies, error %lu\n", Ret, GetLastError());
+
+    IcmpCloseHandle(hIcmp);
+}
+
 START_TEST(icmp)
 {
     HMODULE hIphlpapi = GetModuleHandleW(L"iphlpapi.dll");
@@ -766,4 +847,5 @@ START_TEST(icmp)
     test_IcmpSendEcho2();
     test_IcmpSendEcho2Ex();
     test_IcmpSendEcho2Alignment();
+    test_IcmpDontFragment();
 }

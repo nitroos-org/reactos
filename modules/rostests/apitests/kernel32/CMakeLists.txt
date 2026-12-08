@@ -21,6 +21,7 @@ list(APPEND SOURCE
     Wow64RemoteThread.c
     Wow64ThreadApc.c
     Wow64ThreadSegments.c
+    Wow64ThreadInitialContext.c
     Wow64Threads.c
     Wow64ThreadAddressCost.c
     Wow64ThreadNativeStack.c

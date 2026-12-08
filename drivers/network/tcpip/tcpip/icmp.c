@@ -660,6 +660,7 @@ DispEchoRequest(
 
     AddrFile->TTL = SavedTtl;
     AddrFile->DF = SavedDf;
+    AddrFile->DfRefuseOversize = SavedDf != 0;
     AddrFile->ReceiveDatagramHandlerContext = SendContext;
     AddrFile->ReceiveDatagramHandler = ReceiveDatagram;
     AddrFile->RegisteredReceiveDatagramHandler = TRUE;
@@ -690,6 +691,18 @@ DispEchoRequest(
         ExFreePoolWithTag(SendContext, OUT_DATA_TAG);
 
         TI_DbgPrint(DEBUG_ICMP, ("Failed to send a datagram: 0x%x\n", Status));
+
+        if (Status == STATUS_INVALID_BUFFER_SIZE)
+        {
+            /* "Don't fragment" and larger than the interface: the call fails with IP_PACKET_TOO_BIG, which the caller
+               reads from the status of the reply it finds when there is no reply (as for a time-out) */
+            UINT32 ReplySize = IcmpReplySize(Wow64);
+
+            RtlZeroMemory(Irp->AssociatedIrp.SystemBuffer, ReplySize);
+            ((PICMP_ECHO_REPLY)Irp->AssociatedIrp.SystemBuffer)->Status = IP_PACKET_TOO_BIG;
+            Irp->IoStatus.Information = ReplySize;
+            return STATUS_SUCCESS;
+        }
         return Status;
     }
 

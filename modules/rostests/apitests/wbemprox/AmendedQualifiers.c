@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Values of Win32_LogicalDisk.DriveType as measured on Windows 10 22H2: seven strings, flavor Translatable.
- * Without the flag the property has no Values qualifier.
+ * Without the flag the property has no Values qualifier. A ValueMap qualifier is there with or without the flag.
  */
 
 #include <apitest.h>
@@ -199,15 +199,12 @@ CheckQualifier(IWbemClassObject *Class, const WCHAR *Member, const WCHAR *Name, 
 
     VariantInit(&Value);
     hr = IWbemQualifierSet_Get(Qualifiers, Name, 0, &Value, &Flavor);
-    if (!Amended)
+    if (!Amended && ExpectedFlavor == TEXT_FLAVOR)
     {
-        /* Description and Values are absent without the flag; whether Windows returns a ValueMap to a plain read
-         * was not measured, so it is not checked */
-        if (ExpectedFlavor == TEXT_FLAVOR)
-        {
-            ok(hr == WBEM_E_NOT_FOUND, "%ls.%ls plain: Get returned 0x%08lx\n", Member ? Member : L"(class)", Name, hr);
-            ok(!HasName(Qualifiers, Name), "%ls.%ls plain: in the names\n", Member ? Member : L"(class)", Name);
-        }
+        /* Description and Values are absent without the flag; a ValueMap is returned to a plain read as well
+         * (measured on Windows 10 22H2) */
+        ok(hr == WBEM_E_NOT_FOUND, "%ls.%ls plain: Get returned 0x%08lx\n", Member ? Member : L"(class)", Name, hr);
+        ok(!HasName(Qualifiers, Name), "%ls.%ls plain: in the names\n", Member ? Member : L"(class)", Name);
         if (hr == S_OK) VariantClear(&Value);
     }
     else

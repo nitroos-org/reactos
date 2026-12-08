@@ -278,7 +278,7 @@ WarmSocketForConnection(PAFD_FCB FCB) {
 }
 
 NTSTATUS
-MakeSocketIntoConnection(PAFD_FCB FCB, BOOL Receive) {
+MakeSocketIntoConnection(PAFD_FCB FCB, BOOL Receive, BOOL Accepted) {
     NTSTATUS Status = STATUS_SUCCESS;
 
     ASSERT(!FCB->Recv.Window);
@@ -333,7 +333,9 @@ MakeSocketIntoConnection(PAFD_FCB FCB, BOOL Receive) {
     /* The urgent byte of the peer, if one comes, has a receive to complete */
     AfdPostOobReceive(FCB);
 
-   FCB->PollState |= AFD_EVENT_CONNECT | AFD_EVENT_SEND;
+   /* A socket that was accepted never connected: a selection of FD_CONNECT is not answered, only FD_WRITE
+    * (measured on Windows 10). A socket that connected reports both. */
+   FCB->PollState |= Accepted ? AFD_EVENT_SEND : (AFD_EVENT_CONNECT | AFD_EVENT_SEND);
    FCB->PollStatus[FD_CONNECT_BIT] = STATUS_SUCCESS;
    FCB->PollStatus[FD_WRITE_BIT] = STATUS_SUCCESS;
    PollReeval( FCB->DeviceExt, FCB->FileObject );
@@ -488,7 +490,7 @@ StreamSocketConnectComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     }
 
     if( NT_SUCCESS(Status) ) {
-        Status = MakeSocketIntoConnection(FCB, TRUE);
+        Status = MakeSocketIntoConnection(FCB, TRUE, FALSE);
 
         if( !NT_SUCCESS(Status) ) {
             goto end;

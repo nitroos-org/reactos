@@ -412,6 +412,17 @@ NTSTATUS RawIPSendDatagram(
         }
     }
 
+    /* An echo request with "don't fragment" that does not fit the interface is not sent, and not cut into fragments
+       either (measured on Windows 10: IcmpSendEcho fails with IP_PACKET_TOO_BIG for a payload of 1473 bytes on an MTU
+       of 1500, the request of 1472 goes out) */
+    if (AddrFile->DfRefuseOversize && NCE->Interface->MTU != 0 &&
+        sizeof(IPv4_HEADER) + (ULONG64)DataSize > NCE->Interface->MTU)
+    {
+        UnlockObject(AddrFile);
+        NBDereferenceNeighbor(NCE);
+        return STATUS_INVALID_BUFFER_SIZE;
+    }
+
     Status = BuildRawIpPacket( AddrFile,
                                &Packet,
                                &RemoteAddress,

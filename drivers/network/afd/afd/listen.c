@@ -81,7 +81,7 @@ static NTSTATUS SatisfyAccept(PAFD_DEVICE_EXTENSION DeviceExt,
     if( !FCB->RemoteAddress )
         Status = STATUS_NO_MEMORY;
     else
-        Status = MakeSocketIntoConnection(FCB, !SuperAccept);
+        Status = MakeSocketIntoConnection(FCB, !SuperAccept, TRUE);
 
     if (NT_SUCCESS(Status))
         Status = TdiBuildConnectionInfo(&FCB->ConnectCallInfo, FCB->RemoteAddress);

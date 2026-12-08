@@ -723,6 +723,7 @@ NTSTATUS FileOpenAddress(
   /* Set our default options */
   AddrFile->TTL = 128;
   AddrFile->DF = 0;
+  AddrFile->DfRefuseOversize = FALSE;
   AddrFile->BCast = 1;
   AddrFile->HeaderIncl = 1;
   /* The stack's own address files (the ICMP echo of IOCTL_ICMP_ECHO_REQUEST) are privileged; an open from outside
