@@ -155,6 +155,7 @@ list(APPEND SOURCE
     GetFileType.c
     GetFinalPathNameByHandle.c
     GetUserDefaultGeoName.c
+    DefaultCalendarDates.c
     GetLocaleInfo.c
     IsNLSDefinedString.c
     GetLogicalProcessorInformationEx.c

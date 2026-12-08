@@ -104,6 +104,145 @@ static DWORD NLS_GetTwoDigitYearMax(CALID Calendar)
     }
 }
 
+/* The Persian (Solar Hijri) and the Thai Buddhist calendar, which a locale has as its default calendar
+ * (LOCALE_ICALENDARTYPE) and which the date formats of GetDateFormat follow.
+ *
+ * Both are computed from public rules, with no table:
+ * - Thai Buddhist: the Gregorian month and day, the year is the Gregorian year plus 543 (the Buddhist Era counts
+ *   from 543 B.C.; Thailand has begun its year on 1 January since 1941, and the calendar is used so for every year).
+ * - Persian: a year has twelve months, six of 31 days, five of 30, and a last one of 29 days, or 30 in a leap year.
+ *   A year is a leap year when its remainder modulo 33 is one of 1, 5, 9, 13, 17, 22, 26 and 30 (the 33-year rule,
+ *   described in the Wikipedia article "Solar Hijri calendar", section "Leap years", and in the sources it cites).
+ *   Year 1400 began on 21 March 2021 (Nowruz of that year), which fixes the count of days. The rule agrees with the
+ *   observed calendar for the years 1178 to 1633 of the calendar that it was derived for; this code does not claim
+ *   more. Um al-Qura (ar-SA) is not implemented: it needs a table of month lengths. */
+#define NLS_CAL_PERSIAN 22
+
+/* The days of the proleptic Gregorian calendar since 1970-01-01 (the civil date algorithm of Howard Hinnant, public
+ * domain, "chrono-Compatible Low-Level Date Algorithms") */
+static LONG NLS_DaysFromCivil(LONG Year, LONG Month, LONG Day)
+{
+    LONG Era, YearOfEra, DayOfYear, DayOfEra;
+
+    Year -= Month <= 2;
+    Era = (Year >= 0 ? Year : Year - 399) / 400;
+    YearOfEra = Year - Era * 400;
+    DayOfYear = (153 * (Month + (Month > 2 ? -3 : 9)) + 2) / 5 + Day - 1;
+    DayOfEra = YearOfEra * 365 + YearOfEra / 4 - YearOfEra / 100 + DayOfYear;
+    return Era * 146097 + DayOfEra - 719468;
+}
+
+/* The number of leap years among the Persian years 1 to Year, Year >= 0 */
+static LONG NLS_PersianLeapYears(LONG Year)
+{
+    static const BYTE LeapRemainders[] = { 1, 5, 9, 13, 17, 22, 26, 30 };
+    LONG Count = (Year / 33) * ARRAYSIZE(LeapRemainders);
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(LeapRemainders); i++)
+    {
+        if (LeapRemainders[i] <= Year % 33)
+            Count++;
+    }
+    return Count;
+}
+
+/* The day (since 1970-01-01) of 1 Farvardin of a Persian year */
+static LONG NLS_PersianYearStart(LONG Year)
+{
+    return NLS_DaysFromCivil(2021, 3, 21) + 365 * (Year - 1400) + NLS_PersianLeapYears(Year - 1) -
+           NLS_PersianLeapYears(1399);
+}
+
+/* The date of a Gregorian day in the default calendar of a locale (Calendar is 22 or 7); FALSE when it has none of
+ * those, or for a day the calendar does not reach (the Persian calendar begins on 22 March 622) */
+static BOOL NLS_ConvertToCalendar(CALID Calendar, const SYSTEMTIME *Time, WORD *Year, WORD *Month, WORD *Day)
+{
+    LONG DayNumber, PersianYear, DayOfYear;
+
+    if (Calendar == CAL_THAI)
+    {
+        *Year = Time->wYear + 543;
+        *Month = Time->wMonth;
+        *Day = Time->wDay;
+        return TRUE;
+    }
+    if (Calendar != NLS_CAL_PERSIAN || Time->wYear < 623)
+        return FALSE;
+
+    DayNumber = NLS_DaysFromCivil(Time->wYear, Time->wMonth, Time->wDay);
+    PersianYear = 1400 + (DayNumber - NLS_PersianYearStart(1400)) * 100 / 36524;
+    while (NLS_PersianYearStart(PersianYear) > DayNumber)
+        PersianYear--;
+    while (NLS_PersianYearStart(PersianYear + 1) <= DayNumber)
+        PersianYear++;
+
+    DayOfYear = DayNumber - NLS_PersianYearStart(PersianYear);
+    *Year = (WORD)PersianYear;
+    if (DayOfYear < 186)
+    {
+        *Month = (WORD)(DayOfYear / 31 + 1);
+        *Day = (WORD)(DayOfYear % 31 + 1);
+    }
+    else
+    {
+        *Month = (WORD)(7 + (DayOfYear - 186) / 30);
+        *Day = (WORD)((DayOfYear - 186) % 30 + 1);
+    }
+    return TRUE;
+}
+
+/* The strings of the date formats and names of the Persian calendar of fa-IR and the Thai Buddhist calendar of
+ * th-TH as Windows 10 gives them (measured), where the locale data (CLDR) differs: the formats a date is shown
+ * in, the name of the calendar and its era */
+static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE Type)
+{
+    static const WCHAR PersianEra[] = { 0x0647, '.', 0x0634, 0 };
+    static const WCHAR ThaiName[] = { 0x0E1E, 0x0E38, 0x0E17, 0x0E18, 0x0E28, 0x0E31, 0x0E01, 0x0E23, 0x0E32, 0x0E0A, 0 };
+    static const WCHAR LongDayFirst[] = { 'd', 'd', 'd', 'd', ',', ' ', 'd', ' ', 'M', 'M', 'M', 'M', ' ', 'y', 'y', 'y', 'y', 0 };
+    static const WCHAR ShortDayFirst[] = { 'd', 'd', '/', 'M', 'M', '/', 'y', 'y', 'y', 'y', 0 };
+    static const WCHAR PersianYearMonth[] = { 'M', 'M', 'M', 'M', ',', ' ', 'y', 'y', 'y', 'y', 0 };
+    static const WCHAR ThaiLong[] = { 'd', ' ', 'M', 'M', 'M', 'M', ' ', 'y', 'y', 'y', 'y', 0 };
+    /* Tuesday and Sunday of the Persian calendar; the other days are the locale's */
+    static const WCHAR PersianTuesday[] = { 0x0633, 0x0647, 0x00A0, 0x0634, 0x0646, 0x0628, 0x0647, 0 };
+    static const WCHAR PersianSunday[] = { 0x064A, 0x0643, 0x0634, 0x0646, 0x0628, 0x0647, 0 };
+    /* The day names of the Thai calendar, Monday first: without the word for "day" that the locale's names begin with */
+    static const WCHAR *const ThaiDays[7] =
+    {
+        L"\x0E08\x0E31\x0E19\x0E17\x0E23\x0E4C",
+        L"\x0E2D\x0E31\x0E07\x0E04\x0E32\x0E23",
+        L"\x0E1E\x0E38\x0E18",
+        L"\x0E1E\x0E24\x0E2B\x0E31\x0E2A\x0E1A\x0E14\x0E35",
+        L"\x0E28\x0E38\x0E01\x0E23\x0E4C",
+        L"\x0E40\x0E2A\x0E32\x0E23\x0E4C",
+        L"\x0E2D\x0E32\x0E17\x0E34\x0E15\x0E22\x0E4C",
+    };
+
+    if (LANGIDFROMLCID(Lcid) == MAKELANGID(LANG_FARSI, SUBLANG_DEFAULT) && Cal == NLS_CAL_PERSIAN)
+    {
+        switch (Type)
+        {
+            case CAL_SERASTRING:  return PersianEra;
+            case CAL_SSHORTDATE:  return ShortDayFirst;
+            case CAL_SLONGDATE:   return LongDayFirst;
+            case CAL_SYEARMONTH:  return PersianYearMonth;
+            case CAL_SDAYNAME2:   return PersianTuesday;
+            case CAL_SDAYNAME7:   return PersianSunday;
+        }
+    }
+    else if (LANGIDFROMLCID(Lcid) == MAKELANGID(LANG_THAI, SUBLANG_DEFAULT) && Cal == CAL_THAI)
+    {
+        switch (Type)
+        {
+            case CAL_SCALNAME:    return ThaiName;
+            case CAL_SLONGDATE:   return ThaiLong;
+        }
+        if (Type >= CAL_SDAYNAME1 && Type <= CAL_SDAYNAME7)
+            return ThaiDays[Type - CAL_SDAYNAME1];
+    }
+    return NULL;
+}
+
 /* Calendar data of the locales (calendar_data.c) */
 
 static const NLS_CAL_ROW *NLS_FindCalRow(const NLS_CAL_ROW *Rows, ULONG Count, DWORD Key)
@@ -590,6 +729,11 @@ static INT NLS_GetDateTimeFormatW(LCID lcid, DWORD dwFlags,
   BOOL bSkipping = FALSE; /* Skipping text around marker? */
   BOOL bDropSpaces = FALSE; /* Dropping the spaces after a leading marker that is not shown? */
   BOOL d_dd_formatted = FALSE; /* previous formatted part was for d or dd */
+#ifdef __REACTOS__
+  CALID convCal = 0; /* The default calendar of the locale when the date is shown in it (Persian, Thai Buddhist) */
+  WCHAR calFormat[80];
+  WORD convYear = 0, convMonth = 0, convDay = 0;
+#endif
 
   /* Verify our arguments */
   if ((cchOut && !lpStr) || !(node = NLS_GetFormats(lcid, dwFlags)))
@@ -632,6 +776,29 @@ static INT NLS_GetDateTimeFormatW(LCID lcid, DWORD dwFlags,
     /* Use the appropriate default format */
     if (dwFlags & DATE_DATEVARSONLY)
     {
+#ifdef __REACTOS__
+      /* A locale whose default calendar is the Persian or the Thai Buddhist one shows its dates in it, in the
+       * date formats of that calendar (measured on Windows 10 for the short and the long date) */
+      if (!(dwFlags & DATE_USE_ALT_CALENDAR) &&
+          (PRIMARYLANGID(LANGIDFROMLCID(lcid)) == LANG_FARSI || PRIMARYLANGID(LANGIDFROMLCID(lcid)) == LANG_THAI))
+      {
+        DWORD calType = (dwFlags & DATE_YEARMONTH) ? CAL_SYEARMONTH :
+                        (dwFlags & DATE_LONGDATE) ? CAL_SLONGDATE : CAL_SSHORTDATE;
+        DWORD defaultCal = 0;
+
+        if (GetLocaleInfoW(lcid, LOCALE_RETURN_NUMBER | LOCALE_ICALENDARTYPE, (LPWSTR)&defaultCal,
+                           sizeof(DWORD) / sizeof(WCHAR)) &&
+            (defaultCal == NLS_CAL_PERSIAN || defaultCal == CAL_THAI) &&
+            GetCalendarInfoW(lcid, defaultCal, calType, calFormat, ARRAY_SIZE(calFormat), NULL))
+        {
+          lpFormat = calFormat;
+          convCal = defaultCal;
+        }
+      }
+      if (convCal)
+        ;
+      else
+#endif
       if (dwFlags & DATE_YEARMONTH)
         lpFormat = GetYearMonth(node);
       else if (dwFlags & DATE_LONGDATE)
@@ -674,6 +841,11 @@ static INT NLS_GetDateTimeFormatW(LCID lcid, DWORD dwFlags,
         goto invalid_parameter;
     }
   }
+
+#ifdef __REACTOS__
+  if (convCal && !NLS_ConvertToCalendar(convCal, lpTime, &convYear, &convMonth, &convDay))
+    convCal = 0;
+#endif
 
   /* Format the output */
   while (*lpFormat)
@@ -728,19 +900,44 @@ static INT NLS_GetDateTimeFormatW(LCID lcid, DWORD dwFlags,
       switch(fmtChar)
       {
       case 'd':
+#ifdef __REACTOS__
+        if (convCal && count >= 4)
+        {
+          /* The day names of the calendar */
+          if (!GetCalendarInfoW(lcid, convCal, CAL_SDAYNAME1 + (lpTime->wDayOfWeek + 6) % 7, buff, ARRAY_SIZE(buff), NULL))
+            buff[0] = '\0';
+          szAdd = buff[0] ? buff : NULL;
+          break;
+        }
+#endif
         if (count >= 4)
           szAdd = GetLongDay(node, (lpTime->wDayOfWeek + 6) % 7);
         else if (count == 3)
           szAdd = GetShortDay(node, (lpTime->wDayOfWeek + 6) % 7);
         else
         {
+#ifdef __REACTOS__
+          dwVal = convCal ? convDay : lpTime->wDay;
+#else
           dwVal = lpTime->wDay;
+#endif
           szAdd = buff;
           d_dd_formatted = TRUE;
         }
         break;
 
       case 'M':
+#ifdef __REACTOS__
+        if (convCal && count >= 3)
+        {
+          /* The month names of the calendar */
+          if (!GetCalendarInfoW(lcid, convCal, (count >= 4 ? CAL_SMONTHNAME1 : CAL_SABBREVMONTHNAME1) + convMonth - 1,
+                                buff, ARRAY_SIZE(buff), NULL))
+            buff[0] = '\0';
+          szAdd = buff[0] ? buff : NULL;
+          break;
+        }
+#endif
         if (count >= 4)
         {
           LPCWSTR genitive = GetGenitiveMonth(node, lpTime->wMonth - 1);
@@ -794,7 +991,11 @@ static INT NLS_GetDateTimeFormatW(LCID lcid, DWORD dwFlags,
           szAdd = GetShortMonth(node, lpTime->wMonth - 1);
         else
         {
+#ifdef __REACTOS__
+          dwVal = convCal ? convMonth : lpTime->wMonth;
+#else
           dwVal = lpTime->wMonth;
+#endif
           szAdd = buff;
         }
         break;
@@ -824,6 +1025,23 @@ static INT NLS_GetDateTimeFormatW(LCID lcid, DWORD dwFlags,
             }
             SetLastError(ERROR_INVALID_PARAMETER);
             return 0;
+        }
+#endif
+#ifdef __REACTOS__
+        if (convCal)
+        {
+          if (count >= 4)
+          {
+            count = 4;
+            dwVal = convYear;
+          }
+          else
+          {
+            count = count > 2 ? 2 : count;
+            dwVal = convYear % 100;
+          }
+          szAdd = buff;
+          break;
         }
 #endif
         if (count >= 4)
@@ -864,6 +1082,16 @@ static INT NLS_GetDateTimeFormatW(LCID lcid, DWORD dwFlags,
                 szAdd = buff;
                 break;
             }
+        }
+#endif
+#ifdef __REACTOS__
+        if (convCal)
+        {
+          /* The era of the calendar, as for gg; g alone is the era too */
+          if (!GetCalendarInfoW(lcid, convCal, CAL_SERASTRING, buff, ARRAY_SIZE(buff), NULL))
+            buff[0] = '\0';
+          szAdd = buff[0] ? buff : NULL;
+          break;
         }
 #endif
         if (count == 2)
@@ -2598,6 +2826,12 @@ int WINAPI GetCalendarInfoW(LCID Locale, CALID Calendar, CALTYPE CalType,
     if (!(IS_LCID_JAPANESE(Locale) && Calendar == CAL_JAPAN))
     {
         const WCHAR *Value;
+
+        if (!(CalType & CAL_RETURN_NUMBER) &&
+            (Value = NLS_GetMeasuredCalendarString(Locale, Calendar, calinfo)) != NULL)
+        {
+            return NLS_ReturnCalendarString(Value, lpCalData, cchData);
+        }
 
         if (calinfo == CAL_ICALINTVALUE)
         {
