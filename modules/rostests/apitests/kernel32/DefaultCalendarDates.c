@@ -370,6 +370,59 @@ TestThaiDayNames(void)
     }
 }
 
+/* The day names of the Thai Buddhist (7) and the Persian (22) calendar for locales that have them and that do not
+ * (measured on Windows 10: the Gregorian calendar is taken by all three locales; 7 by th-TH only, 22 by fa-IR only;
+ * the others fail with ERROR_INVALID_PARAMETER). Not measured: the other calendars, the other calendar types, the
+ * other locales */
+static void
+TestCalendarIds(void)
+{
+    static const struct
+    {
+        LCID Lcid;
+        CALID Calendar;
+        BOOL Accepted;
+    } Rows[] =
+    {
+        { 0x0409, 1, TRUE }, { 0x0409, 7, FALSE }, { 0x0409, 22, FALSE },
+        { LCID_FA_IR, 1, TRUE }, { LCID_FA_IR, 7, FALSE }, { LCID_FA_IR, 22, TRUE },
+        { LCID_TH_TH, 1, TRUE }, { LCID_TH_TH, 7, TRUE }, { LCID_TH_TH, 22, FALSE },
+    };
+    WCHAR Buffer[80];
+    UINT Row, i;
+    int Result;
+
+    for (Row = 0; Row < ARRAYSIZE(Rows); Row++)
+    {
+        for (i = 0; i < 7; i++)
+        {
+            SetLastError(0xdeadbeef);
+            Buffer[0] = UNICODE_NULL;
+            Result = GetCalendarInfoW(Rows[Row].Lcid, Rows[Row].Calendar, CAL_SABBREVDAYNAME1 + i, Buffer,
+                                      ARRAYSIZE(Buffer), NULL);
+            if (Rows[Row].Accepted)
+                ok(Result != 0, "lcid 0x%04lx calendar %lu CAL_SABBREVDAYNAME%u: failed, error %lu\n", Rows[Row].Lcid,
+                   Rows[Row].Calendar, i + 1, GetLastError());
+            else
+                ok(Result == 0 && GetLastError() == ERROR_INVALID_PARAMETER,
+                   "lcid 0x%04lx calendar %lu CAL_SABBREVDAYNAME%u: %d, error %lu, expected error 87\n",
+                   Rows[Row].Lcid, Rows[Row].Calendar, i + 1, Result, GetLastError());
+
+            SetLastError(0xdeadbeef);
+            Buffer[0] = UNICODE_NULL;
+            Result = GetCalendarInfoW(Rows[Row].Lcid, Rows[Row].Calendar, CAL_SDAYNAME1 + i, Buffer,
+                                      ARRAYSIZE(Buffer), NULL);
+            if (Rows[Row].Accepted)
+                ok(Result != 0, "lcid 0x%04lx calendar %lu CAL_SDAYNAME%u: failed, error %lu\n", Rows[Row].Lcid,
+                   Rows[Row].Calendar, i + 1, GetLastError());
+            else
+                ok(Result == 0 && GetLastError() == ERROR_INVALID_PARAMETER,
+                   "lcid 0x%04lx calendar %lu CAL_SDAYNAME%u: %d, error %lu, expected error 87\n",
+                   Rows[Row].Lcid, Rows[Row].Calendar, i + 1, Result, GetLastError());
+        }
+    }
+}
+
 START_TEST(DefaultCalendarDates)
 {
     if (!HasDefaultCalendar(LCID_FA_IR, 22) || !HasDefaultCalendar(LCID_TH_TH, 7))
@@ -384,4 +437,5 @@ START_TEST(DefaultCalendarDates)
     TestPersianNowruz();
     TestThai();
     TestThaiDayNames();
+    TestCalendarIds();
 }
