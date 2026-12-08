@@ -145,7 +145,10 @@ FUNC InternalDispatchException
        a record that user mode raises again for the second chance carries the
        address it was given. Debug services keep the address after the int3. */
     cmp dword ptr [rcx + EXCEPTION_RECORD_ExceptionCode], STATUS_BREAKPOINT
+    je InternalDispatchExceptionIsInt3
+    cmp dword ptr [rcx + EXCEPTION_RECORD_ExceptionCode], KI_EXCEPTION_WX86_BREAKPOINT
     jne InternalDispatchExceptionAddressSet
+InternalDispatchExceptionIsInt3:
     test edx, edx
     jz InternalDispatchExceptionAddressSet
     cmp r9, BREAKPOINT_BREAK
@@ -243,8 +246,18 @@ KiDebugTrapOrFaultKMode:
        exception reports EFLAGS without TF and a debugger that wants another step sets it again */
     and dword ptr [rbp + KTRAP_FRAME_EFlags], NOT EFLAGS_TF_MASK
 
+    /* A step in 32-bit code is reported to a debugger as STATUS_WX86_SINGLE_STEP */
+    cmp word ptr [rbp + KTRAP_FRAME_SegCs], (KGDT64_R3_CMCODE or RPL_MASK)
+    je KiDebugTrapOrFaultWx86
+
     /* Dispatch the exception */
     DispatchException STATUS_SINGLE_STEP, 0, 0, 0, 0
+
+    /* Return */
+    ExitTrap TF_SAVE_ALL
+
+KiDebugTrapOrFaultWx86:
+    DispatchException KI_EXCEPTION_WX86_SINGLE_STEP, 0, 0, 0, 0
 
     /* Return */
     ExitTrap TF_SAVE_ALL
@@ -293,8 +306,18 @@ FUNC KiBreakpointTrap
     sti
 
 KiBreakpointTrapKMode:
+    /* An int3 in 32-bit code is reported to a debugger as STATUS_WX86_BREAKPOINT */
+    cmp word ptr [rbp + KTRAP_FRAME_SegCs], (KGDT64_R3_CMCODE or RPL_MASK)
+    je KiBreakpointTrapWx86
+
     /* Dispatch the exception. Like Windows x64, int3 has one parameter */
     DispatchException STATUS_BREAKPOINT, 1, BREAKPOINT_BREAK, 0, 0
+
+    /* Return */
+    ExitTrap TF_SAVE_ALL
+
+KiBreakpointTrapWx86:
+    DispatchException KI_EXCEPTION_WX86_BREAKPOINT, 1, BREAKPOINT_BREAK, 0, 0
 
     /* Return */
     ExitTrap TF_SAVE_ALL

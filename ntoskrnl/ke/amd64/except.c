@@ -459,6 +459,29 @@ KiIsDepEnabled(VOID)
     return Process->Pcb.Flags.ExecuteDisable;
 }
 
+/*
+ * Sends an exception to the debug port. An int3 or a single step in 32-bit code (Wx86) reaches the
+ * debugger as STATUS_WX86_BREAKPOINT or STATUS_WX86_SINGLE_STEP, as on Windows; the record that the
+ * handlers of the thread and the kernel debugger see keeps the usual code.
+ */
+static
+BOOLEAN
+KiForwardExceptionToDebugPort(
+    _In_ PEXCEPTION_RECORD ExceptionRecord,
+    _In_ BOOLEAN Wx86,
+    _In_ BOOLEAN SecondChance)
+{
+    EXCEPTION_RECORD Record;
+
+    if (!Wx86)
+        return DbgkForwardException(ExceptionRecord, TRUE, SecondChance);
+
+    Record = *ExceptionRecord;
+    Record.ExceptionCode = (ExceptionRecord->ExceptionCode == STATUS_BREAKPOINT) ?
+                           STATUS_WX86_BREAKPOINT : STATUS_WX86_SINGLE_STEP;
+    return DbgkForwardException(&Record, TRUE, SecondChance);
+}
+
 VOID
 NTAPI
 KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
@@ -469,6 +492,20 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
 {
     CONTEXT Context;
     BOOLEAN Guarded = FALSE;
+    BOOLEAN Wx86 = FALSE;
+
+    /* The traps of an int3 and of a single step in 32-bit code pass an internal code (user mode cannot raise
+       one: KiRaiseException removes the internal bit). From here on it is the usual code */
+    if (ExceptionRecord->ExceptionCode == KI_EXCEPTION_WX86_BREAKPOINT)
+    {
+        ExceptionRecord->ExceptionCode = STATUS_BREAKPOINT;
+        Wx86 = TRUE;
+    }
+    else if (ExceptionRecord->ExceptionCode == KI_EXCEPTION_WX86_SINGLE_STEP)
+    {
+        ExceptionRecord->ExceptionCode = STATUS_SINGLE_STEP;
+        Wx86 = TRUE;
+    }
 
     /* Increase number of Exception Dispatches */
     KeGetCurrentPrcb()->KeExceptionDispatchCount++;
@@ -603,7 +640,7 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
             if (PsGetCurrentProcess()->DebugPort)
             {
                 KiLeaveDispatchRegion();
-                if (DbgkForwardException(ExceptionRecord, TRUE, FALSE)) return;
+                if (KiForwardExceptionToDebugPort(ExceptionRecord, Wx86, FALSE)) return;
                 KeEnterGuardedRegion();
             }
 
@@ -620,7 +657,7 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
         }
 
         /* Try second chance */
-        if (DbgkForwardException(ExceptionRecord, TRUE, TRUE))
+        if (KiForwardExceptionToDebugPort(ExceptionRecord, Wx86, TRUE))
         {
             /* Handled, get out */
             return;

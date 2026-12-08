@@ -30,6 +30,11 @@
 #define CHILD_EXIT_CODE 0x7a
 
 typedef BOOL (WINAPI *PWOW64GETTHREADCONTEXT)(HANDLE, PWOW64_CONTEXT);
+typedef BOOL (WINAPI *PWOW64SETTHREADCONTEXT)(HANDLE, const WOW64_CONTEXT *);
+
+/* What a 64-bit debugger gets for an int3 and for a single step in 32-bit code (the reference measured) */
+#define STATUS_WX86_SINGLE_STEP_CODE 0x4000001e
+#define STATUS_WX86_BREAKPOINT_CODE  0x4000001f
 
 typedef struct
 {
@@ -84,6 +89,34 @@ static BOOL ReadPc(DWORD ThreadId, BOOL Wow64Target, ULONG_PTR *Pc)
     return Ret;
 }
 
+#ifdef _M_AMD64
+/* Sets the trap flag in the 32-bit context of the target's thread: its next instruction ends in a single step */
+static BOOL StepWow64Thread(DWORD ThreadId)
+{
+    HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll");
+    PWOW64GETTHREADCONTEXT pWow64GetThreadContext = (PWOW64GETTHREADCONTEXT)GetProcAddress(Kernel32, "Wow64GetThreadContext");
+    PWOW64SETTHREADCONTEXT pWow64SetThreadContext = (PWOW64SETTHREADCONTEXT)GetProcAddress(Kernel32, "Wow64SetThreadContext");
+    HANDLE Thread;
+    WOW64_CONTEXT Context;
+    BOOL Ret = FALSE;
+
+    if (!pWow64GetThreadContext || !pWow64SetThreadContext)
+        return FALSE;
+    Thread = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, ThreadId);
+    if (!Thread)
+        return FALSE;
+    memset(&Context, 0, sizeof(Context));
+    Context.ContextFlags = WOW64_CONTEXT_CONTROL;
+    if (pWow64GetThreadContext(Thread, &Context))
+    {
+        Context.EFlags |= 0x100;
+        Ret = pWow64SetThreadContext(Thread, &Context);
+    }
+    CloseHandle(Thread);
+    return Ret;
+}
+#endif
+
 static void TakeChance(const DEBUG_EVENT *Event, HANDLE Process, BOOL Wow64Target, CHANCE *Chance)
 {
     const EXCEPTION_RECORD *Record = &Event->u.Exception.ExceptionRecord;
@@ -110,7 +143,7 @@ static void TestBreak(const WCHAR *Target, BOOL Int3, BOOL Wow64Target, BOOL Che
     DEBUG_EVENT Event;
     CHANCE First = {0}, Second = {0};
     DWORD Initial = Wow64Target ? 2 : 1, Skipped = 0, ExitCode = 0, Events = 0;
-    BOOL Ended = FALSE;
+    BOOL Ended = FALSE, ExpectStep = FALSE, Stepped = FALSE;
 
     StringCbPrintfW(CommandLine, sizeof(CommandLine), L"\"%ls\" DebugSecondChanceBreak child-%ls", Target,
                     Int3 ? L"int3" : L"raise");
@@ -138,14 +171,31 @@ static void TestBreak(const WCHAR *Target, BOOL Int3, BOOL Wow64Target, BOOL Che
         {
             DWORD Code = Event.u.Exception.ExceptionRecord.ExceptionCode;
 
-            if (Code != EXCEPTION_BREAKPOINT && Code != 0x4000001f)
+            if (ExpectStep)
+            {
+                /* The step that the trap flag set after the loader's breakpoint of a 32-bit target */
+                ExpectStep = FALSE;
+                ok(Code == STATUS_WX86_SINGLE_STEP_CODE, "%s: step reported as %lx\n", What, Code);
+                ok(Event.u.Exception.dwFirstChance, "%s: step not first chance\n", What);
+            }
+            else if (Code != EXCEPTION_BREAKPOINT && Code != STATUS_WX86_BREAKPOINT_CODE)
             {
                 ok(0, "%s: exception %lx at %p\n", What, Code, Event.u.Exception.ExceptionRecord.ExceptionAddress);
                 Continue = DBG_EXCEPTION_NOT_HANDLED;
             }
             else if (Event.u.Exception.dwFirstChance && Skipped < Initial)
             {
-                /* The loader's own breakpoint(s) */
+                /* The loader's own breakpoint(s): of a 32-bit target the native loader's (a 64-bit address, the
+                   usual code), then the 32-bit loader's, which is code in 32-bit mode */
+#ifdef _M_AMD64
+                if (Wow64Target && Skipped == 1)
+                {
+                    ok(Code == STATUS_WX86_BREAKPOINT_CODE, "%s: the 32-bit loader's breakpoint reported as %lx\n",
+                       What, Code);
+                    if (StepWow64Thread(Event.dwThreadId))
+                        ExpectStep = Stepped = TRUE;
+                }
+#endif
                 Skipped++;
             }
             else if (Event.u.Exception.dwFirstChance)
@@ -179,6 +229,14 @@ static void TestBreak(const WCHAR *Target, BOOL Int3, BOOL Wow64Target, BOOL Che
         TerminateProcess(ProcessInfo.hProcess, 1);
     ok(First.Seen, "%s: no first-chance breakpoint\n", What);
     ok(Second.Seen, "%s: no second-chance breakpoint\n", What);
+    if (Wow64Target)
+    {
+        ok(Stepped, "%s: could not set the trap flag\n", What);
+        /* The int3 of 32-bit code, as the loader's one. The code of a raised breakpoint and of the second chance
+           was not measured: either is accepted */
+        if (Int3 && First.Seen)
+            ok(First.Code == STATUS_WX86_BREAKPOINT_CODE, "%s: int3 reported as %lx\n", What, First.Code);
+    }
     ok(!Ended || ExitCode == CHILD_EXIT_CODE, "%s: exit code %lx\n", What, ExitCode);
 
     if (First.Seen && Second.Seen)
