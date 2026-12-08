@@ -249,6 +249,14 @@ if(ARCH STREQUAL "i386")
     if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
         add_compile_options(-momit-leaf-frame-pointer)
     endif()
+    # PSEH3 marks _SEH3$_PreventInlining as returns_twice. With that attribute in a function, the control dependence
+    # DCE of GCC 8 (-O2, -Os) removes tests of call results that follow the _SEH2_TRY (a live branch and the cleanup
+    # behind it). Leave dead code elimination of that kind off for GCC on i386; amd64 uses native SEH.
+    # Not in Debug: it is built at -O1, which keeps those tests, and without the dead code gone GCC reports false
+    # "used uninitialized" errors there (-Werror).
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+        add_compile_options(-fno-tree-dce)
+    endif()
 elseif(ARCH STREQUAL "amd64")
     if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
         add_compile_options(-mpreferred-stack-boundary=4)
