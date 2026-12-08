@@ -89,6 +89,7 @@ extern void func_eventhandle(void);
 extern void func_selectsets(void);
 extern void func_selectlimits(void);
 extern void func_selectmany(void);
+extern void func_selectsendfull(void);
 extern void func_shutdownrecv(void);
 extern void func_sotimeout(void);
 extern void func_socketscale(void);
@@ -217,6 +218,7 @@ const struct test winetest_testlist[] =
     { "selectsets", func_selectsets },
     { "selectlimits", func_selectlimits },
     { "selectmany", func_selectmany },
+    { "selectsendfull", func_selectsendfull },
     { "shutdownrecv", func_shutdownrecv },
     { "sotimeout", func_sotimeout },
     { "socketscale", func_socketscale },

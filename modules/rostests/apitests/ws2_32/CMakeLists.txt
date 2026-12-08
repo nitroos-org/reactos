@@ -87,6 +87,7 @@ list(APPEND SOURCE
     selectsets.c
     selectlimits.c
     selectmany.c
+    selectsendfull.c
     shutdownrecv.c
     sotimeout.c
     socketscale.c
