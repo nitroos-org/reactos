@@ -1821,8 +1821,15 @@ RtlpPageHeapAllocate(IN PVOID HeapPtr,
         RtlpDphVerifyIntegrity(DphRoot);
     }
 
+    /* Calculate the actual user size. The block keeps the alignment that a normal heap gives: kernel32
+       takes a pointer with bit 3 set for a local/global memory handle on amd64 */
+    if (DphRoot->HeapFlags & HEAP_NO_ALIGNMENT)
+        UserActualSize = Size;
+    else
+        UserActualSize = ROUND_UP(Size, MEMORY_ALLOCATION_ALIGNMENT);
+
     /* Calculate sizes */
-    AccessSize = ROUND_UP(Size + sizeof(DPH_BLOCK_INFORMATION), PAGE_SIZE);
+    AccessSize = ROUND_UP(UserActualSize + sizeof(DPH_BLOCK_INFORMATION), PAGE_SIZE);
     AllocateSize = AccessSize + PAGE_SIZE;
 
     // FIXME: Move RtlpDphAllocateNode(DphRoot) to this place
@@ -1871,12 +1878,6 @@ RtlpPageHeapAllocate(IN PVOID HeapPtr,
         RtlpDphRemoveFromAvailableList(DphRoot, AvailableNode);
         BusyNode = AvailableNode;
     }
-
-    /* Calculate actual user size  */
-    if (DphRoot->HeapFlags & HEAP_NO_ALIGNMENT)
-        UserActualSize = Size;
-    else
-        UserActualSize = ROUND_UP(Size, 8);
 
     /* Set up the block */
     BusyNode->nVirtualAccessSize = AccessSize;
