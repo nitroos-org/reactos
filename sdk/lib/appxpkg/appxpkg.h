@@ -107,12 +107,33 @@ void hasher_abort(struct hasher *h);
 #define APPXPKG_E_NAME_ESCAPE           2   /* '%' not followed by two hexadecimal digits */
 #define APPXPKG_E_NAME_ENCODING         3   /* not UTF-8, or a NUL */
 #define APPXPKG_E_NAME_SEPARATOR        4   /* a literal '\', or '/' or '\' escaped (%2F, %5C) */
+/* file names (relative paths, '\'-separated) */
+#define APPXPKG_E_PATH_LENGTH           10  /* more than APPXPKG_MAX_PATH units */
+#define APPXPKG_E_PATH_ABSOLUTE         11  /* starts with '\' (also \\?\, \\.\ and UNC forms) */
+#define APPXPKG_E_PATH_DRIVE            12  /* starts with a drive, "X:" */
+#define APPXPKG_E_PATH_CONTROL          13  /* a character below U+0020 */
+#define APPXPKG_E_PATH_STREAM           14  /* a ':' (a stream name) */
+#define APPXPKG_E_PATH_RESERVED_CHAR    15  /* one of < > " | ? * or '/' */
+#define APPXPKG_E_PATH_ENCODING         16  /* a surrogate that is not part of a pair */
+#define APPXPKG_E_PATH_EMPTY_SEGMENT    17  /* an empty name, or two separators in a row, or one at the end */
+#define APPXPKG_E_PATH_SEGMENT_LENGTH   18  /* a segment of more than APPXPKG_MAX_SEGMENT units */
+#define APPXPKG_E_PATH_DOT_SEGMENT      19  /* a segment "." or ".." */
+#define APPXPKG_E_PATH_TRAILING         20  /* a segment that ends with '.' or ' ' */
+#define APPXPKG_E_PATH_DEVICE           21  /* a segment that names a DOS device (CON, NUL, COM1, LPT1.txt, ...) */
+
+#define APPXPKG_MAX_PATH                2048
+#define APPXPKG_MAX_SEGMENT             255
 
 /* Decodes the zip name NAME (LEN bytes, an OPC part name without its leading '/') into the file name it stands for:
  * every %XX replaced by its byte, the bytes read as UTF-8 (no NUL), '/' made '\'. OUT receives the UTF-16 name and
  * a terminating NUL; it must hold LEN + 1 units. *OUT_LEN: the length without the NUL. The name is not checked
  * against the path rules here (appxpkg_check_path does that). */
 DWORD appxpkg_part_to_path(const char *name, DWORD len, WCHAR *out, DWORD *out_len);
+
+/* The rule for every file name of a package and every file a manifest names (PATH, LEN UTF-16 units, relative to
+ * the package directory): a refusal refuses the whole package. Reads only the string: the service checks the
+ * worker's names again with this function. */
+DWORD appxpkg_check_path(const WCHAR *path, DWORD len);
 
 
 #endif /* APPXPKG_H */

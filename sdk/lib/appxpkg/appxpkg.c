@@ -1437,3 +1437,87 @@ DWORD appxpkg_part_to_path(const char *name, DWORD len, WCHAR *out, DWORD *out_l
     *out_len = o;
     return APPXPKG_OK;
 }
+
+/* ---- paths ----
+ *
+ * A file of a package is created below the package directory under its name, and nowhere else: the name is
+ * relative (no root, no drive, no device or UNC prefix), has no stream (':'), no segment "." or "..", and no segment
+ * the file system would read as another name (a trailing '.' or ' ' is dropped by the Win32 layer) or as a device. */
+
+ULONG NTAPI RtlIsDosDeviceName_U(PCWSTR name);
+WCHAR NTAPI RtlUpcaseUnicodeChar(WCHAR c);
+
+/* The device names of every directory, compared without case on the part of the segment before its first '.'
+ * without the spaces at its end: CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM and LPT with a digit (0-9 and the
+ * superscripts 1, 2, 3, which Windows counts as digits). ntdll's RtlIsDosDeviceName_U is asked as well, so the
+ * two never disagree. */
+static BOOL is_device_name(const WCHAR *seg, DWORD len)
+{
+    static const char *const names[] = { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" };
+    static const char *const numbered[] = { "COM", "LPT" };
+    WCHAR copy[APPXPKG_MAX_SEGMENT + 1];
+    DWORD base = 0, i, k;
+
+    while (base < len && seg[base] != '.') base++;
+    while (base && seg[base - 1] == ' ') base--;
+    for (k = 0; k < sizeof(names) / sizeof(names[0]); k++)
+    {
+        if (strlen(names[k]) != base) continue;
+        for (i = 0; i < base && RtlUpcaseUnicodeChar(seg[i]) == (BYTE)names[k][i]; i++) ;
+        if (i == base) return TRUE;
+    }
+    if (base == 4 && ((seg[3] >= '0' && seg[3] <= '9') || seg[3] == 0xb9 || seg[3] == 0xb2 || seg[3] == 0xb3))
+    {
+        for (k = 0; k < sizeof(numbered) / sizeof(numbered[0]); k++)
+        {
+            for (i = 0; i < 3 && RtlUpcaseUnicodeChar(seg[i]) == (BYTE)numbered[k][i]; i++) ;
+            if (i == 3) return TRUE;
+        }
+    }
+    if (len > APPXPKG_MAX_SEGMENT) return TRUE;
+    memcpy(copy, seg, len * sizeof(WCHAR));
+    copy[len] = 0;
+    return RtlIsDosDeviceName_U(copy) != 0;
+}
+
+DWORD appxpkg_check_path(const WCHAR *path, DWORD len)
+{
+    DWORD start = 0, i;
+
+    if (len > APPXPKG_MAX_PATH) return APPXPKG_E_PATH_LENGTH;
+    if (len && path[0] == '\\') return APPXPKG_E_PATH_ABSOLUTE;
+    if (len >= 2 && path[1] == ':') return APPXPKG_E_PATH_DRIVE;
+    for (i = 0; i <= len; i++)
+    {
+        const WCHAR *seg;
+        DWORD seg_len;
+
+        if (i < len && path[i] != '\\')
+        {
+            WCHAR c = path[i];
+
+            if (c < 0x20) return APPXPKG_E_PATH_CONTROL;
+            if (c == ':') return APPXPKG_E_PATH_STREAM;
+            if (c == '<' || c == '>' || c == '"' || c == '|' || c == '?' || c == '*' || c == '/')
+                return APPXPKG_E_PATH_RESERVED_CHAR;
+            if (c >= 0xdc00 && c <= 0xdfff) return APPXPKG_E_PATH_ENCODING;
+            if (c >= 0xd800 && c <= 0xdbff)
+            {
+                if (i + 1 == len || path[i + 1] < 0xdc00 || path[i + 1] > 0xdfff) return APPXPKG_E_PATH_ENCODING;
+                i++;
+            }
+            continue;
+        }
+        /* the end of a segment */
+        seg = path + start;
+        seg_len = i - start;
+        if (!seg_len) return APPXPKG_E_PATH_EMPTY_SEGMENT;
+        if (seg_len > APPXPKG_MAX_SEGMENT) return APPXPKG_E_PATH_SEGMENT_LENGTH;
+        if ((seg_len == 1 && seg[0] == '.') || (seg_len == 2 && seg[0] == '.' && seg[1] == '.'))
+            return APPXPKG_E_PATH_DOT_SEGMENT;
+        if (is_device_name(seg, seg_len)) return APPXPKG_E_PATH_DEVICE;
+        if (seg[seg_len - 1] == '.' || seg[seg_len - 1] == ' ') return APPXPKG_E_PATH_TRAILING;
+        start = i + 1;
+    }
+    return APPXPKG_OK;
+}
