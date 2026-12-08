@@ -2323,6 +2323,15 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
                 }
                 PATH_InitGdiPath(pStrokes[numStrokes - 1]);
                 pStrokes[numStrokes - 1]->state = PATH_Open;
+                {
+                    /* The stroke has at most the points up to the next PT_MOVETO: one allocation instead of one for
+                       every doubling (a failure only leaves the growth to PATH_AddEntry) */
+                    INT k, cnt = 1;
+
+                    for (k = i + 1; k < flat_path->numEntriesUsed && flat_path->pFlags[k] != PT_MOVETO; k++)
+                        cnt++;
+                    PATH_ReserveEntries(pStrokes[numStrokes - 1], cnt);
+                }
             case PT_LINETO:
             case (PT_LINETO | PT_CLOSEFIGURE):
                 point.x = flat_path->pPoints[i].x;
@@ -2369,6 +2378,8 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
     {
         INT nStroke = pStrokes[i]->numEntriesUsed;
         BOOL bClosedStroke = (pStrokes[i]->pFlags[nStroke - 1] & PT_CLOSEFIGURE) != 0;
+        double thetaCarry = 0.0;
+        BOOL bHaveCarry = FALSE;
 
         /* A closed figure that ends on its first point (an ellipse, a rectangle or a polygon built that way): the
            repeated point has no segment of its own. Counted, it makes the join at the start a zero-length one and the
@@ -2392,9 +2403,18 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
         pUpPath->state = PATH_Open;
         PATH_InitGdiPath(pDownPath);
         pDownPath->state = PATH_Open;
+        /* A vertex adds up to three points to a side (the Bezier of a round join) */
+        if (nStroke < (INT)(MAXLONG / 8))
+        {
+            PATH_ReserveEntries(pUpPath, 3 * nStroke + 4);
+            PATH_ReserveEntries(pDownPath, 3 * nStroke + 4);
+        }
 
         for (j = 0; j < nStroke; j++)
         {
+            BOOL bCarry = bHaveCarry;
+
+            bHaveCarry = FALSE;
             /* Beginning or end of the path if not closed */
             if (!bClosedStroke && (j == 0 || j == nStroke - 1))
             {
@@ -2456,6 +2476,7 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
                 INT previous, next;
                 double xa, ya, xb, yb, xo, yo;
                 double alpha, theta, miterWidth;
+                double cosA, sinA, cosB, sinB;
                 DWORD _joint = joint;
                 POINT pt;
                 PPATH pInsidePath, pOutsidePath;
@@ -2480,8 +2501,15 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
                 ya = pStrokes[i]->pPoints[previous].y;
                 xb = pStrokes[i]->pPoints[next].x;
                 yb = pStrokes[i]->pPoints[next].y;
-                theta = atan2(yo - ya, xo - xa);
-                alpha = atan2(yb - yo, xb - xo) - theta;
+                /* The direction into this vertex is the direction out of the one before it, from the same points
+                   (the same value, so it is taken from there) */
+                if (bCarry && j > 0)
+                    theta = thetaCarry;
+                else
+                    theta = atan2(yo - ya, xo - xa);
+                thetaCarry = atan2(yb - yo, xb - xo);
+                bHaveCarry = TRUE;
+                alpha = thetaCarry - theta;
                 if (alpha > 0) alpha -= M_PI;
                 else alpha += M_PI;
                 if (_joint == PS_JOIN_MITER && eMiterLimit < fabs(1 / sin(alpha / 2)))
@@ -2502,27 +2530,32 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
                 {
                     continue;
                 }
+                /* The two directions of the pen that the points of the join are made of, computed once */
+                cosA = cos(theta + M_PI_2);
+                sinA = sin(theta + M_PI_2);
+                cosB = cos(M_PI_2 + alpha + theta);
+                sinB = sin(M_PI_2 + alpha + theta);
                 /* Inside angle points */
                 if (alpha > 0)
                 {
-                    pt.x = xo - round(penWidthIn * cos(theta + M_PI_2));
-                    pt.y = yo - round(penWidthIn * sin(theta + M_PI_2));
+                    pt.x = xo - round(penWidthIn * cosA);
+                    pt.y = yo - round(penWidthIn * sinA);
                 }
                 else
                 {
-                    pt.x = xo + round(penWidthIn * cos(theta + M_PI_2));
-                    pt.y = yo + round(penWidthIn * sin(theta + M_PI_2));
+                    pt.x = xo + round(penWidthIn * cosA);
+                    pt.y = yo + round(penWidthIn * sinA);
                 }
                 PATH_AddEntry(pInsidePath, &pt, PT_LINETO);
                 if (alpha > 0)
                 {
-                    pt.x = xo + round(penWidthIn * cos(M_PI_2 + alpha + theta));
-                    pt.y = yo + round(penWidthIn * sin(M_PI_2 + alpha + theta));
+                    pt.x = xo + round(penWidthIn * cosB);
+                    pt.y = yo + round(penWidthIn * sinB);
                 }
                 else
                 {
-                    pt.x = xo - round(penWidthIn * cos(M_PI_2 + alpha + theta));
-                    pt.y = yo - round(penWidthIn * sin(M_PI_2 + alpha + theta));
+                    pt.x = xo - round(penWidthIn * cosB);
+                    pt.y = yo - round(penWidthIn * sinB);
                 }
                 PATH_AddEntry(pInsidePath, &pt, PT_LINETO);
                 /* Outside angle point */
@@ -2537,24 +2570,24 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
                     case PS_JOIN_BEVEL :
                         if (alpha > 0)
                         {
-                            pt.x = xo + round(penWidthOut * cos(theta + M_PI_2));
-                            pt.y = yo + round(penWidthOut * sin(theta + M_PI_2));
+                            pt.x = xo + round(penWidthOut * cosA);
+                            pt.y = yo + round(penWidthOut * sinA);
                         }
                         else
                         {
-                            pt.x = xo - round(penWidthOut * cos(theta + M_PI_2));
-                            pt.y = yo - round(penWidthOut * sin(theta + M_PI_2));
+                            pt.x = xo - round(penWidthOut * cosA);
+                            pt.y = yo - round(penWidthOut * sinA);
                         }
                         PATH_AddEntry(pOutsidePath, &pt, PT_LINETO);
                         if (alpha > 0)
                         {
-                            pt.x = xo - round(penWidthOut * cos(M_PI_2 + alpha + theta));
-                            pt.y = yo - round(penWidthOut * sin(M_PI_2 + alpha + theta));
+                            pt.x = xo - round(penWidthOut * cosB);
+                            pt.y = yo - round(penWidthOut * sinB);
                         }
                         else
                         {
-                            pt.x = xo + round(penWidthOut * cos(M_PI_2 + alpha + theta));
-                            pt.y = yo + round(penWidthOut * sin(M_PI_2 + alpha + theta));
+                            pt.x = xo + round(penWidthOut * cosB);
+                            pt.y = yo + round(penWidthOut * sinB);
                         }
                         PATH_AddEntry(pOutsidePath, &pt, PT_LINETO);
                         break;
@@ -2562,13 +2595,13 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
                     default :
                         if (alpha > 0)
                         {
-                            pt.x = xo + round(penWidthOut * cos(theta + M_PI_2));
-                            pt.y = yo + round(penWidthOut * sin(theta + M_PI_2));
+                            pt.x = xo + round(penWidthOut * cosA);
+                            pt.y = yo + round(penWidthOut * sinA);
                         }
                         else
                         {
-                            pt.x = xo - round(penWidthOut * cos(theta + M_PI_2));
-                            pt.y = yo - round(penWidthOut * sin(theta + M_PI_2));
+                            pt.x = xo - round(penWidthOut * cosA);
+                            pt.y = yo - round(penWidthOut * sinA);
                         }
                         PATH_AddEntry(pOutsidePath, &pt, PT_BEZIERTO);
                         pt.x = xo + round(penWidthOut * cos(theta + alpha / 2));
@@ -2576,19 +2609,20 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
                         PATH_AddEntry(pOutsidePath, &pt, PT_BEZIERTO);
                         if (alpha > 0)
                         {
-                            pt.x = xo - round(penWidthOut * cos(M_PI_2 + alpha + theta));
-                            pt.y = yo - round(penWidthOut * sin(M_PI_2 + alpha + theta));
+                            pt.x = xo - round(penWidthOut * cosB);
+                            pt.y = yo - round(penWidthOut * sinB);
                         }
                         else
                         {
-                            pt.x = xo + round(penWidthOut * cos(M_PI_2 + alpha + theta));
-                            pt.y = yo + round(penWidthOut * sin(M_PI_2 + alpha + theta));
+                            pt.x = xo + round(penWidthOut * cosB);
+                            pt.y = yo + round(penWidthOut * sinB);
                         }
                         PATH_AddEntry(pOutsidePath, &pt, PT_BEZIERTO);
                         break;
                 }
             }
         }
+        PATH_ReserveEntries(pNewPath, pNewPath->numEntriesUsed + pUpPath->numEntriesUsed + pDownPath->numEntriesUsed);
         type = add_points( pNewPath, pUpPath->pPoints, pUpPath->numEntriesUsed, PT_LINETO );
         if (type)
         {
