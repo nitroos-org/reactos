@@ -13,6 +13,7 @@
 #include <linux/poison.h>
 #include <linux/proc_fs.h>
 #include <linux/debugfs.h>
+#include "ondisk.h"
 
 
 /*
@@ -938,6 +939,13 @@ static int load_superblock(journal_t *journal)
         return err;
 
     sb = journal->j_superblock;
+
+    /* the log's first and last blocks come from the disk: the wrap of the
+       log position subtracts one from the other */
+    if (!jbd_log_range_ok(be32_to_cpu(sb->s_first), be32_to_cpu(sb->s_maxlen), journal->j_maxlen)) {
+        printk(KERN_WARNING "JBD: invalid journal log range\n");
+        return -EINVAL;
+    }
 
     journal->j_tail_sequence = be32_to_cpu(sb->s_sequence);
     journal->j_tail = be32_to_cpu(sb->s_start);

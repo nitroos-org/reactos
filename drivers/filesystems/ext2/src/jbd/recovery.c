@@ -23,6 +23,7 @@
 #include <linux/errno.h>
 #include <linux/slab.h>
 #endif
+#include "ondisk.h"
 
 /*
  * Maintain information about the progress of the recovery job, so that
@@ -571,12 +572,17 @@ failed:
 static int scan_revoke_records(journal_t *journal, struct buffer_head *bh,
                                tid_t sequence, struct recovery_info *info)
 {
-    journal_revoke_header_t *header;
     int offset, max;
+    uint32_t count;
 
-    header = (journal_revoke_header_t *) bh->b_data;
     offset = sizeof(journal_revoke_header_t);
-    max = be32_to_cpu(header->r_count);
+
+    /* r_count (in the journal_revoke_header_t), the bytes of the record,
+       comes from the disk: it must lie in the block the loop below reads, as
+       later Linux jbd2 checks it */
+    if (!jbd_revoke_count_ok(bh->b_data, journal->j_blocksize, &count))
+        return -EINVAL;
+    max = (int)count;
 
     while (offset < max) {
         unsigned long blocknr;
