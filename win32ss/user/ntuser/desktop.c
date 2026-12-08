@@ -4984,26 +4984,31 @@ static LONG gDesktopPinNotify;
 VOID
 IntReleaseStartupDesktopPin(_In_ HANDLE ProcessId)
 {
-    PLIST_ENTRY Entry;
-    PDESKTOP_PIN Pin = NULL;
+    PLIST_ENTRY Entry, Next;
+    PDESKTOP_PIN Pin;
+    LIST_ENTRY Found;
     KIRQL OldIrql;
 
+    InitializeListHead(&Found);
+
+    /* Every pin of the process (a second notification for the same process id adds another) */
     KeAcquireSpinLock(&gDesktopPinLock, &OldIrql);
-    for (Entry = gDesktopPins.Flink; Entry != &gDesktopPins; Entry = Entry->Flink)
+    for (Entry = gDesktopPins.Flink; Entry != &gDesktopPins; Entry = Next)
     {
         PDESKTOP_PIN Item = CONTAINING_RECORD(Entry, DESKTOP_PIN, Entry);
 
+        Next = Entry->Flink;
         if (Item->ProcessId == ProcessId)
         {
             RemoveEntryList(&Item->Entry);
-            Pin = Item;
-            break;
+            InsertTailList(&Found, &Item->Entry);
         }
     }
     KeReleaseSpinLock(&gDesktopPinLock, OldIrql);
 
-    if (Pin)
+    while (!IsListEmpty(&Found))
     {
+        Pin = CONTAINING_RECORD(RemoveHeadList(&Found), DESKTOP_PIN, Entry);
         ObCloseHandle(Pin->hDesktop, KernelMode);
         ExFreePoolWithTag(Pin, USERTAG_DESKTOPPIN);
     }
@@ -5129,7 +5134,10 @@ IntPinStartupDesktop(_In_ PEPROCESS Process)
         {
             PPROCESSINFO ppiParent = PsGetProcessWin32Process(Parent);
 
-            if (ppiParent && ppiParent->rpdeskStartup == DesktopObject)
+            /* The process id may have been reused: the real parent is older than the new process */
+            if (PsGetProcessCreateTimeQuadPart(Parent) > PsGetProcessCreateTimeQuadPart(Process))
+                Held = FALSE;
+            else if (ppiParent && ppiParent->rpdeskStartup == DesktopObject)
                 Held = TRUE;
             else
                 Held = ObFindHandleForObject(Parent, DesktopObject, ExDesktopObjectType, NULL, &hInParent);
@@ -5162,6 +5170,12 @@ IntPinStartupDesktop(_In_ PEPROCESS Process)
     KeAcquireSpinLock(&gDesktopPinLock, &OldIrql);
     InsertTailList(&gDesktopPins, &Pin->Entry);
     KeReleaseSpinLock(&gDesktopPinLock, OldIrql);
+
+    /* A process that ended between the lookup and the insert has had its notification already: nobody else
+       gives this pin back. The exit flag is set before the notification runs, so either the notification finds
+       the pin or this finds the flag. */
+    if (PsGetProcessExitProcessCalled(Process))
+        IntReleaseStartupDesktopPin(PsGetProcessId(Process));
 }
 
 /* EOF */
