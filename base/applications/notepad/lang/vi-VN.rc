@@ -181,7 +181,7 @@ Hãy đóng một hoặc nhiều ứng dụng để tăng dung lượng bộ nh�
     STRING_CR "Mac (CR)"
     STRING_LINE_COLUMN "Dòng %d, cột %d"
     STRING_PRINTERROR "Không thể in tệp '%s'.\n\nHãy đảm bảo rằng máy in đã được bật và được cấu hình đúng cách."
-    STRING_DEFAULTFONT "Lucida Console"
+    STRING_DEFAULTFONT "Cascadia Mono"
     STRING_LINE_NUMBER_OUT_OF_RANGE "Số dòng được chỉ định nằm ngoài phạm vi."
     STRING_NOWPRINTING "Đang in trang..."
     STRING_PRINTCANCELING "Tiến trình in đang được hủy bỏ..."
