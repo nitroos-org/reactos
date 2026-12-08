@@ -1211,6 +1211,152 @@ START_TEST(LifetimeWindowListExitLeak)
 }
 
 /*
+ * MetricsListExitLeak: SystemParametersInfo(SPI_SETNONCLIENTMETRICS) walks the top-level windows of the desktop
+ * and lays each one out again. A thread whose window ends the thread while it handles that (WM_NCCALCSIZE) lost
+ * the window list with it: Uswl must not grow by one block per thread. The metrics are set to the values they
+ * have.
+ */
+static volatile LONG gMelArmed;
+
+static LRESULT CALLBACK MelWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (gMelArmed && msg == WM_NCCALCSIZE && wParam)
+        ExitThread(0x77);
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static DWORD WINAPI MelThread(LPVOID Param)
+{
+    NONCLIENTMETRICSW ncm = { sizeof(ncm) };
+    HWND hwnd = CreateWindowExW(0, L"MelClass", L"mel", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 200, 150, NULL, NULL,
+                                ghInst, NULL);
+
+    ClPump();
+    if (hwnd && SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
+    {
+        InterlockedExchange(&gMelArmed, 1);
+        SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
+        InterlockedExchange(&gMelArmed, 0);
+    }
+    DestroyWindow(hwnd);
+    return 1;
+}
+
+START_TEST(LifetimeMetricsListExitLeak)
+{
+    enum { N = 40 };
+    WNDCLASSW wc = { 0 };
+    ULONG Tag = TAG4("Uswl");
+    int i, Ended = 0;
+    LONG Before, After;
+
+    ClRegister();
+    wc.lpfnWndProc = MelWndProc;
+    wc.hInstance = ghInst;
+    wc.lpszClassName = L"MelClass";
+    RegisterClassW(&wc);
+    Before = ClPoolLive(Tag);
+    for (i = 0; i < N; i++)
+    {
+        DWORD Code = 0;
+        HANDLE h = CreateThread(NULL, 0, MelThread, NULL, 0, NULL);
+        if (!h)
+            continue;
+        ok(ClWait(h, 10000), "thread %d did not end\n", i);
+        GetExitCodeThread(h, &Code);
+        if (Code == 0x77)
+            Ended++;
+        CloseHandle(h);
+    }
+    ClSleepPump(300);
+    After = ClPoolLive(Tag);
+    trace("%d of %d threads ended inside WM_NCCALCSIZE, Uswl live blocks %ld -> %ld\n", Ended, N, Before, After);
+    ok(Ended == N, "only %d of %d threads ended inside the message\n", Ended, N);
+    if (Before < 0 || After < 0)
+        skip("no pool tag information\n");
+    else
+        ok(After - Before < N / 2, "Uswl grew by %ld blocks for %d threads\n", After - Before, Ended);
+    UnregisterClassW(L"MelClass", ghInst);
+}
+
+/*
+ * DebugHookCopyExitLeak: CallNextHookEx from a WH_DEBUG procedure hands the next WH_DEBUG procedure a kernel
+ * copy of the structure the first one describes. A thread that ends inside the next procedure lost the copy
+ * with it: the hook pool (Usho) must not grow by one block per thread.
+ */
+static volatile LONG gDhcArmed;
+
+static LRESULT CALLBACK DhcOlderHook(int code, WPARAM wParam, LPARAM lParam)
+{
+    if (gDhcArmed && wParam == WH_GETMESSAGE)
+        ExitThread(0x77);
+    return CallNextHookEx(NULL, code, wParam, lParam);
+}
+
+static LRESULT CALLBACK DhcNewerHook(int code, WPARAM wParam, LPARAM lParam)
+{
+    return CallNextHookEx(NULL, code, wParam, lParam);
+}
+
+static LRESULT CALLBACK DhcGetMsgHook(int code, WPARAM wParam, LPARAM lParam)
+{
+    return CallNextHookEx(NULL, code, wParam, lParam);
+}
+
+static DWORD WINAPI DhcThread(LPVOID Param)
+{
+    MSG msg;
+    DWORD Tid = GetCurrentThreadId();
+    HWND hwnd = CreateWindowExW(0, CL_CLASS, L"dhc", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL, ghInst, NULL);
+
+    if (!hwnd ||
+        !SetWindowsHookExW(WH_GETMESSAGE, DhcGetMsgHook, NULL, Tid) ||
+        !SetWindowsHookExW(WH_DEBUG, DhcOlderHook, NULL, Tid) ||
+        !SetWindowsHookExW(WH_DEBUG, DhcNewerHook, NULL, Tid))
+        return 2;
+    PostMessageW(hwnd, WM_USER, 0, 0);
+    InterlockedExchange(&gDhcArmed, 1);
+    PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE);
+    InterlockedExchange(&gDhcArmed, 0);
+    DestroyWindow(hwnd);
+    return 1;
+}
+
+START_TEST(LifetimeDebugHookCopyExitLeak)
+{
+    enum { N = 40 };
+    ULONG Tag = TAG4("Usho");
+    int i, Ended = 0, Failed = 0;
+    LONG Before, After;
+
+    ClRegister();
+    Before = ClPoolLive(Tag);
+    for (i = 0; i < N; i++)
+    {
+        DWORD Code = 0;
+        HANDLE h = CreateThread(NULL, 0, DhcThread, NULL, 0, NULL);
+        if (!h)
+            continue;
+        ok(ClWait(h, 10000), "thread %d did not end\n", i);
+        GetExitCodeThread(h, &Code);
+        if (Code == 0x77)
+            Ended++;
+        else if (Code == 2)
+            Failed++;
+        CloseHandle(h);
+    }
+    ClSleepPump(300);
+    After = ClPoolLive(Tag);
+    trace("%d of %d threads ended inside the debug hook (%d could not set the hooks), Usho live blocks %ld -> %ld\n",
+          Ended, N, Failed, Before, After);
+    ok(Ended == N, "only %d of %d threads ended inside the hook\n", Ended, N);
+    if (Before < 0 || After < 0)
+        skip("no pool tag information\n");
+    else
+        ok(After - Before < N / 2, "Usho grew by %ld blocks for %d threads\n", After - Before, Ended);
+}
+
+/*
  * BroadcastListExitLeak: a thread broadcasts a message (BroadcastSystemMessage with BSF_QUERY to the
  * applications, to all desktops, and SendNotifyMessage to HWND_BROADCAST) and its own top-level window ends the
  * thread when it gets it (the thread's own windows get it at once, in the thread). The window list of the

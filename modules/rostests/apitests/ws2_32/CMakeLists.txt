@@ -14,6 +14,7 @@ list(APPEND SOURCE
     connectbyname.c
     connectbylist.c
     asyncselect.c
+    eventselectconnect.c
     backlog.c
     basehandle.c
     backlogrefuse.c

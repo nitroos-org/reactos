@@ -287,6 +287,7 @@ list(APPEND SOURCE
     UnalignedDiskRead.c
     TerminateProcess.c
     ThreadContextNpx.c
+    ThreadFloatContext.c
     ThreadContextObjects.c
     ThreadFairness.c
     ThreadGroupAffinity.c

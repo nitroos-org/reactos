@@ -875,6 +875,7 @@ SpiNotifyNCMetricsChanged(VOID)
     PWND pwndDesktop, pwndCurrent;
     HWND *ahwnd;
     USER_REFERENCE_ENTRY Ref;
+    USER_HELD_POOL_ENTRY HeldList;
     int i;
 
     /* The metrics are global: re-layout the windows on the screen (input desktop) */
@@ -885,6 +886,10 @@ SpiNotifyNCMetricsChanged(VOID)
     ahwnd = IntWinListChildren(pwndDesktop);
     if(!ahwnd)
         return FALSE;
+
+    /* The list is kept across the callbacks of the window changes: the exit cleanup frees it
+       if this thread ends inside one */
+    UserHoldPoolCo(ahwnd, USERTAG_WINDOWLIST, &HeldList);
 
     for (i = 0; ahwnd[i]; i++)
     {
@@ -901,7 +906,7 @@ SpiNotifyNCMetricsChanged(VOID)
         UserDerefObjectCo(pwndCurrent);
     }
 
-    ExFreePoolWithTag(ahwnd, USERTAG_WINDOWLIST);
+    UserFreePoolCo(&HeldList);
 
     return TRUE;
 }
