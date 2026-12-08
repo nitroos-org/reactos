@@ -245,6 +245,13 @@ CdtCurrentOutRoutine(
 }
 
 NTSTATUS
+CdtCurrentInRoutine(
+    _Inout_ PTEST_ASYNC Async)
+{
+    return CdtOpen(L"\\Device\\ConDrv\\CurrentIn", NULL, FILE_READ_ATTRIBUTES, 0, NULL, 0, &Async->Handle);
+}
+
+NTSTATUS
 CdtWriteRoutine(
     _Inout_ PTEST_ASYNC Async)
 {

@@ -61,7 +61,7 @@ TestWrongObjects(
     Status = CdtOpen(L"", Server->Server, GENERIC_READ, 0, NULL, 0, &Handle);
     ok_hex(Status, STATUS_NOT_FOUND);
     Status = CdtOpen(L"\\NoSuchObject", Server->Server, GENERIC_READ, 0, NULL, 0, &Handle);
-    ok_hex(Status, STATUS_OBJECT_NAME_NOT_FOUND);
+    ok_hex(Status, STATUS_NOT_FOUND);
     Status = CdtOpen(L"\\Device\\ConDrv\\Connect", NULL, GENERIC_READ, 0, NULL, 0, &Handle);
     ok_hex(Status, STATUS_INVALID_PARAMETER);
 
@@ -274,6 +274,73 @@ TestClientRequests(
     CloseHandle(Event);
 }
 
+/*
+ * Names below \Device\ConDrv opened for FILE_READ_ATTRIBUTES, with the
+ * statuses measured on Windows 10 19041 from a process with and without a
+ * console.
+ */
+static
+VOID
+TestNames(
+    _In_ PTEST_SERVER Server,
+    _In_ BOOLEAN Attached)
+{
+    static const struct
+    {
+        PCWSTR Name;
+        NTSTATUS Attached;
+        NTSTATUS NotAttached;
+    } Rows[] =
+    {
+        { L"\\Device\\ConDrv\\Console", STATUS_INVALID_PARAMETER, STATUS_INVALID_HANDLE },
+        { L"\\Device\\ConDrv\\Server", STATUS_SUCCESS, STATUS_SUCCESS },
+        { L"\\Device\\ConDrv\\Input", STATUS_SUCCESS, STATUS_INVALID_HANDLE },
+        { L"\\Device\\ConDrv\\Output", STATUS_SUCCESS, STATUS_INVALID_HANDLE },
+        { L"\\Device\\ConDrv\\NoSuchName", STATUS_NOT_FOUND, STATUS_NOT_FOUND },
+        { L"\\Device\\ConDrv\\CurrentIn", STATUS_SUCCESS, STATUS_INVALID_HANDLE },
+        { L"\\Device\\ConDrv\\CurrentOut", STATUS_SUCCESS, STATUS_INVALID_HANDLE },
+    };
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(Rows); i++)
+    {
+        TEST_MESSAGE Message;
+        TEST_ASYNC Async;
+        NTSTATUS Status;
+
+        /* An attached CONIN$ / CONOUT$ asks the server, which this test plays */
+        if (Attached && wcsstr(Rows[i].Name, L"Current"))
+        {
+            memset(&Async, 0, sizeof(Async));
+            Async.Routine = wcsstr(Rows[i].Name, L"CurrentOut") ? CdtCurrentOutRoutine : CdtCurrentInRoutine;
+            CdtStartAsync(&Async);
+            Status = CdtReadIo(Server->Server, NULL, &Message, sizeof(Message), CDT_TIMEOUT, NULL);
+            ok(NT_SUCCESS(Status) && Message.Descriptor.Function == CONSOLE_IO_CREATE_OBJECT,
+               "%S: 0x%lx function %lu\n", Rows[i].Name, Status, Message.Descriptor.Function);
+            if (NT_SUCCESS(Status))
+                CdtComplete(Server->Server, &Message.Descriptor.Identifier, STATUS_SUCCESS, 0x99, NULL, 0, 0);
+            Status = CdtWaitAsync(&Async, CDT_TIMEOUT);
+            ok(Status == Rows[i].Attached, "%S: 0x%lx\n", Rows[i].Name, Status);
+            if (Async.Handle)
+            {
+                NtClose(Async.Handle);
+                /* Its CLOSE_OBJECT; nobody waits for the answer */
+                CdtReadIo(Server->Server, NULL, &Message, sizeof(Message), CDT_TIMEOUT, NULL);
+            }
+            continue;
+        }
+
+        {
+            HANDLE Handle;
+            Status = CdtOpen(Rows[i].Name, NULL, FILE_READ_ATTRIBUTES, 0, NULL, 0, &Handle);
+            ok(Status == (Attached ? Rows[i].Attached : Rows[i].NotAttached), "%S %s: 0x%lx\n",
+               Rows[i].Name, Attached ? "attached" : "not attached", Status);
+            if (NT_SUCCESS(Status))
+                NtClose(Handle);
+        }
+    }
+}
+
 /* A process with no connection: CONIN$ fails, and so does I/O through an unconnected handle */
 static
 VOID
@@ -283,6 +350,8 @@ TestNotAttached(
     HANDLE Handle, Output;
     IO_STATUS_BLOCK IoStatus;
     NTSTATUS Status;
+
+    TestNames(Server, FALSE);
 
     Status = CdtOpen(L"\\Device\\ConDrv\\CurrentIn", NULL, GENERIC_READ, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0, &Handle);
     ok_hex(Status, STATUS_INVALID_HANDLE);
@@ -386,8 +455,27 @@ TestDeadServer(VOID)
 
     ok_long(WaitForSingleObject(Event, CDT_TIMEOUT), WAIT_OBJECT_0);
     ok_hex(Pending.Status, STATUS_PIPE_DISCONNECTED);
+
+    /* Windows 10 19041 (measured): after its host is gone a client's writes, reads and console calls fail
+     * with STATUS_PIPE_DISCONNECTED (ERROR_PIPE_NOT_CONNECTED), a read at once; the client is not ended */
     Status = NtWriteFile(Output, NULL, NULL, NULL, &IoStatus, "x", 1, NULL, NULL);
     ok_hex(Status, STATUS_PIPE_DISCONNECTED);
+    Status = NtReadFile(Input, NULL, NULL, NULL, &IoStatus, Buffer, sizeof(Buffer), &Offset, NULL);
+    ok_hex(Status, STATUS_PIPE_DISCONNECTED);
+    {
+        struct { CD_USER_DEFINED_IO Io; CD_IO_BUFFER More[1]; } Call;
+        ULONG Message[3] = { 0x01000001, 4, 0 };
+
+        Call.Io.Client = Output;
+        Call.Io.InputCount = 1;
+        Call.Io.OutputCount = 1;
+        Call.Io.Buffers[0].Buffer = Message;
+        Call.Io.Buffers[0].Size = sizeof(Message);
+        Call.More[0].Buffer = &Message[2];
+        Call.More[0].Size = sizeof(ULONG);
+        Status = CdtIoctl(Connection, IOCTL_CONDRV_ISSUE_USER_IO, &Call, sizeof(Call), NULL, 0, NULL);
+        ok_hex(Status, STATUS_PIPE_DISCONNECTED);
+    }
     Status = CdtOpen(L"\\Reference", Connection, GENERIC_READ, 0, NULL, 0, &Handle);
     ok_hex(Status, STATUS_PIPE_DISCONNECTED);
     Status = CdtIoctl(Connection, IOCTL_CONDRV_NITRO_QUERY_OBJECT, NULL, 0, &Info, sizeof(Info), NULL);
@@ -426,6 +514,7 @@ START_TEST(MalformedInput)
     Status = CdtOpen(L"\\Output", Connection, GENERIC_WRITE, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0, &Output);
     ok_hex(Status, STATUS_SUCCESS);
 
+    TestNames(&Server, TRUE);
     TestWrongObjects(&Server, Connection);
     TestServerRequests(&Server, Output);
     TestClientRequests(&Server, Connection);

@@ -333,6 +333,42 @@ CdCreatePlainClient(
     return STATUS_SUCCESS;
 }
 
+/* \Device\ConDrv\Input and \Output: the standard handles of the console the caller is attached to */
+static
+NTSTATUS
+CdCreateCallerClient(
+    _In_ ULONG Kind,
+    _In_ PFILE_OBJECT FileObject)
+{
+    PCD_CONNECTION Connection;
+    PCD_FILE File;
+    NTSTATUS Status;
+
+    /* Windows: STATUS_INVALID_HANDLE from a process without a console */
+    Connection = CdFindCallerConnection();
+    if (!Connection)
+        return STATUS_INVALID_HANDLE;
+
+    File = CdAllocateFile(Kind, Connection->Server);
+    if (!File)
+    {
+        CdDereferenceConnection(Connection);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    File->Connection = Connection;
+
+    Status = CdAddClient(Connection->Server);
+    if (!NT_SUCCESS(Status))
+    {
+        CdFreeFile(File);
+        return Status;
+    }
+    File->CountsAsClient = TRUE;
+
+    FileObject->FsContext = File;
+    return STATUS_SUCCESS;
+}
+
 static
 NTSTATUS
 CdCreateConnection(
@@ -561,7 +597,9 @@ CdDispatchCreate(
     {
         ULONG Kind = CdNameIs(Name, L"\\Input") ? CD_KIND_INPUT : CD_KIND_OUTPUT;
 
-        if (!Related || (Related->Kind != CD_KIND_SERVER && Related->Kind != CD_KIND_CONNECTION))
+        if (!Related)
+            Status = CdCreateCallerClient(Kind, FileObject);
+        else if (Related->Kind != CD_KIND_SERVER && Related->Kind != CD_KIND_CONNECTION)
             Status = STATUS_INVALID_PARAMETER;
         else
             Status = CdCreatePlainClient(Kind, FileObject, Related);
@@ -572,9 +610,19 @@ CdDispatchCreate(
                                                     : CD_IO_OBJECT_TYPE_CURRENT_OUTPUT;
         Status = CdCreateObject(Irp, Stack, Type, Related, &Submitted);
     }
+    else if (CdNameIs(Name, L"\\Console"))
+    {
+        PCD_CONNECTION Connection = CdFindCallerConnection();
+
+        /* Windows: STATUS_INVALID_PARAMETER from a console process, STATUS_INVALID_HANDLE otherwise */
+        Status = Connection ? STATUS_INVALID_PARAMETER : STATUS_INVALID_HANDLE;
+        if (Connection)
+            CdDereferenceConnection(Connection);
+    }
     else
     {
-        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+        /* Windows: names the driver does not have are STATUS_NOT_FOUND */
+        Status = STATUS_NOT_FOUND;
     }
 
     /* A submitted message completes the IRP itself, whatever the outcome */

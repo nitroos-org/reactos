@@ -53,11 +53,11 @@ TestDevice(VOID)
     ok(Pid == GetCurrentProcessId(), "pid %Iu\n", Pid);
     ok(Information == sizeof(Pid), "information %Iu\n", Information);
 
-    /* Names the driver does not have */
+    /* Names the driver does not have (Windows: STATUS_NOT_FOUND) */
     Status = CdtOpen(L"\\Device\\ConDrv\\NoSuchObject", NULL, GENERIC_READ, 0, NULL, 0, &Handle);
-    ok_hex(Status, STATUS_OBJECT_NAME_NOT_FOUND);
+    ok_hex(Status, STATUS_NOT_FOUND);
     Status = CdtOpen(L"\\Device\\ConDrv", NULL, GENERIC_READ, 0, NULL, 0, &Handle);
-    ok_hex(Status, STATUS_OBJECT_NAME_NOT_FOUND);
+    ok_hex(Status, STATUS_NOT_FOUND);
 
     /* The UIAccess request is accepted */
     Status = CdtIoctl(Server.Server, IOCTL_CONDRV_ALLOW_VIA_UIACCESS, NULL, 0, NULL, 0, NULL);

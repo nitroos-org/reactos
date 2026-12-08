@@ -66,6 +66,7 @@ NTSTATUS CdtConnectRoutine(_Inout_ PTEST_ASYNC Async);
 NTSTATUS CdtWriteRoutine(_Inout_ PTEST_ASYNC Async);
 NTSTATUS CdtReadRoutine(_Inout_ PTEST_ASYNC Async);
 NTSTATUS CdtCurrentOutRoutine(_Inout_ PTEST_ASYNC Async);
+NTSTATUS CdtCurrentInRoutine(_Inout_ PTEST_ASYNC Async);
 NTSTATUS CdtConnect(_In_ PTEST_SERVER Server, _In_ HANDLE Root, _In_ ULONG_PTR Process,
                     _In_ ULONG_PTR Input, _In_ ULONG_PTR Output, _Out_ PHANDLE Connection);
 
