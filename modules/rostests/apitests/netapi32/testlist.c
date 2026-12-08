@@ -19,6 +19,7 @@ extern void func_NetLocalGroupServiceMember(void);
 extern void func_NetLocalGroupUnknownMember(void);
 extern void func_NetScheduleJob(void);
 extern void func_NetServerGetInfo(void);
+extern void func_NetUserFlags(void);
 extern void func_NetUserPassword(void);
 extern void func_NetShare(void);
 extern void func_NetWkstaUserGetInfo(void);
@@ -38,6 +39,7 @@ const struct test winetest_testlist[] =
     { "NetScheduleJob", func_NetScheduleJob },
     { "NetServerGetInfo", func_NetServerGetInfo },
     { "NetShare", func_NetShare },
+    { "NetUserFlags", func_NetUserFlags },
     { "NetUserPassword", func_NetUserPassword },
     { "NetWkstaUserGetInfo", func_NetWkstaUserGetInfo },
     { "SamAccessCheck", func_SamAccessCheck },

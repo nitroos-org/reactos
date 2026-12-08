@@ -12,6 +12,7 @@ list(APPEND SOURCE
     NetScheduleJob.c
     NetServerGetInfo.c
     NetShare.c
+    NetUserFlags.c
     NetUserPassword.c
     NetWkstaUserGetInfo.c
     SamAccessCheck.c
