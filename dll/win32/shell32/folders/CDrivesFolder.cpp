@@ -688,6 +688,52 @@ class CDrivesFolderEnum :
         END_COM_MAP()
 };
 
+/*
+ * The drop target of the My Computer folder itself (not of one of its drives): nothing can be dropped
+ * on the folder, so every drag over it is refused and a drop does nothing.
+ */
+class CDrivesDropTarget :
+    public CComObjectRootEx<CComMultiThreadModelNoCS>,
+    public IDropTarget
+{
+    public:
+        // *** IDropTarget methods ***
+        STDMETHODIMP DragEnter(IDataObject *pDataObject, DWORD dwKeyState, POINTL pt, DWORD *pdwEffect) override
+        {
+            if (!pdwEffect)
+                return E_INVALIDARG;
+            *pdwEffect = DROPEFFECT_NONE;
+            return S_OK;
+        }
+
+        STDMETHODIMP DragOver(DWORD dwKeyState, POINTL pt, DWORD *pdwEffect) override
+        {
+            if (!pdwEffect)
+                return E_INVALIDARG;
+            *pdwEffect = DROPEFFECT_NONE;
+            return S_OK;
+        }
+
+        STDMETHODIMP DragLeave() override
+        {
+            return S_OK;
+        }
+
+        STDMETHODIMP Drop(IDataObject *pDataObject, DWORD dwKeyState, POINTL pt, DWORD *pdwEffect) override
+        {
+            if (!pdwEffect)
+                return E_INVALIDARG;
+            *pdwEffect = DROPEFFECT_NONE;
+            return S_OK;
+        }
+
+        DECLARE_NOT_AGGREGATABLE(CDrivesDropTarget)
+
+        BEGIN_COM_MAP(CDrivesDropTarget)
+        COM_INTERFACE_ENTRY_IID(IID_IDropTarget, IDropTarget)
+        END_COM_MAP()
+};
+
 /***********************************************************************
 *   IShellFolder [MyComputer] implementation
 */
@@ -978,8 +1024,7 @@ HRESULT WINAPI CDrivesFolder::CreateViewObject(HWND hwndOwner, REFIID riid, LPVO
 
     if (IsEqualIID(riid, IID_IDropTarget))
     {
-        WARN("IDropTarget not implemented\n");
-        hr = E_NOTIMPL;
+        hr = ShellObjectCreator<CDrivesDropTarget>(riid, ppvOut);
     }
     else if (IsEqualIID(riid, IID_IContextMenu))
     {
