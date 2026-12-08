@@ -664,11 +664,36 @@ ConDllInitialize(IN ULONG Reason,
         DPRINT("Using existing console: 0x%p\n", Parameters->ConsoleHandle);
     }
 
+    /*
+     * A console of the console driver (a pseudoconsole whose host speaks the
+     * driver protocol, or the console of such a parent): the handle we were
+     * given is a reference to it, and the process connects through the
+     * driver. consrv still learns about the process, as about one without a
+     * console. A CSR console handle never takes this path.
+     */
+    if (ConDrvIsConsoleFile(Parameters->ConsoleHandle))
+    {
+        HANDLE Reference = Parameters->ConsoleHandle;
+
+        Parameters->ConsoleHandle = NULL;
+        if (ConnectInfo.IsConsoleApp)
+        {
+            /* Reads name the executable for its aliases and history */
+            InitExeName();
+            Status = ConDrvConnect(Reference, TRUE);
+            if (!NT_SUCCESS(Status))
+                DPRINT1("Connecting to the console failed (Status 0x%08lx)\n", Status);
+        }
+        NtClose(Reference);
+        ConnectInfo.IsConsoleApp = FALSE;
+    }
+
     /* Do nothing if this is not a console app... */
     if (!ConnectInfo.IsConsoleApp)
     {
         /* Do not inherit the parent's console if we are not a console app */
-        Parameters->ConsoleHandle = NULL;
+        if (!ConDrvAttached)
+            Parameters->ConsoleHandle = NULL;
 
         /*
          * A console handle only means something to a process connected to
@@ -686,8 +711,8 @@ ConDllInitialize(IN ULONG Reason,
             Parameters->StandardError = NULL;
     }
 
-    /* Now use the proper console handle */
-    ConnectInfo.ConsoleStartInfo.ConsoleHandle = Parameters->ConsoleHandle;
+    /* Now use the proper console handle (consrv knows nothing of the driver's) */
+    ConnectInfo.ConsoleStartInfo.ConsoleHandle = ConDrvAttached ? NULL : Parameters->ConsoleHandle;
 
     /* Initialize the console dispatchers */
     ConnectInfo.CtrlRoutine = ConsoleGetCtrlRoutine();

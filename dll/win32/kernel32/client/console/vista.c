@@ -35,7 +35,7 @@ GetConsoleHistoryInfo(PCONSOLE_HISTORY_INFO lpConsoleHistoryInfo)
         return FALSE;
     }
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetHistory),
                         sizeof(*HistoryInfoRequest));
@@ -74,7 +74,7 @@ SetConsoleHistoryInfo(IN PCONSOLE_HISTORY_INFO lpConsoleHistoryInfo)
     HistoryInfoRequest->NumberOfHistoryBuffers = lpConsoleHistoryInfo->NumberOfHistoryBuffers;
     HistoryInfoRequest->dwFlags                = lpConsoleHistoryInfo->dwFlags;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetHistory),
                         sizeof(*HistoryInfoRequest));

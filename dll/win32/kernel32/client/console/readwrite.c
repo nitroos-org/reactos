@@ -174,7 +174,7 @@ IntReadConsole(IN HANDLE hConsoleInput,
 */
 
     /* Call the server */
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepReadConsole),
                         sizeof(*ReadConsoleRequest));
@@ -240,7 +240,8 @@ IntGetConsoleInput(IN HANDLE hConsoleInput,
     PCONSOLE_GETINPUT GetInputRequest = &ApiMessage.Data.GetInputRequest;
     PCSR_CAPTURE_BUFFER CaptureBuffer = NULL;
 
-    if (!IsConsoleHandle(hConsoleInput))
+    /* A console of the console driver has ordinary file handles */
+    if (!IsConsoleHandle(hConsoleInput) && !ConDrvAttached)
     {
         _SEH2_TRY
         {
@@ -296,7 +297,7 @@ IntGetConsoleInput(IN HANDLE hConsoleInput,
     }
 
     /* Call the server */
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetConsoleInput),
                         sizeof(*GetInputRequest));
@@ -414,7 +415,7 @@ IntReadConsoleOutput(IN HANDLE hConsoleOutput,
     }
 
     /* Call the server */
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepReadConsoleOutput),
                         sizeof(*ReadOutputRequest));
@@ -550,7 +551,7 @@ IntReadConsoleOutputCode(IN HANDLE hConsoleOutput,
     }
 
     /* Call the server */
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepReadConsoleOutputString),
                         sizeof(*ReadOutputCodeRequest));
@@ -670,7 +671,7 @@ IntWriteConsole(IN HANDLE hConsoleOutput,
     }
 
     /* Call the server */
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepWriteConsole),
                         sizeof(*WriteConsoleRequest));
@@ -773,7 +774,7 @@ IntWriteConsoleInput(IN HANDLE hConsoleInput,
     }
 
     /* Call the server */
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepWriteConsoleInput),
                         sizeof(*WriteInputRequest));
@@ -936,7 +937,7 @@ IntWriteConsoleOutput(IN HANDLE hConsoleOutput,
     _SEH2_END;
 
     /* Call the server */
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepWriteConsoleOutput),
                         sizeof(*WriteOutputRequest));
@@ -1068,7 +1069,7 @@ IntWriteConsoleOutputCode(IN HANDLE hConsoleOutput,
     }
 
     /* Call the server */
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepWriteConsoleOutputString),
                         sizeof(*WriteOutputCodeRequest));
@@ -1131,7 +1132,7 @@ IntFillConsoleOutputCode(IN HANDLE hConsoleOutput,
     FillOutputRequest->NumCodes = nLength;
 
     /* Call the server */
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepFillConsoleOutput),
                         sizeof(*FillOutputRequest));
