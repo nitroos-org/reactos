@@ -46,7 +46,10 @@ static void ext4_free_blocks(void *icb, struct inode *inode,
 	ext4_fsblk_t block, int count, int flags)
 {
 	Ext2FreeBlock((PEXT2_IRP_CONTEXT)icb, inode->i_sb->s_priv, (ULONG)block, count);
-	inode->i_blocks -= count * (inode->i_sb->s_blocksize >> 9);
+	if (inode->i_blocks >= count * (inode->i_sb->s_blocksize >> 9))
+		inode->i_blocks -= count * (inode->i_sb->s_blocksize >> 9);
+	else
+		inode->i_blocks = 0;
 	return;
 }
 
@@ -875,7 +878,8 @@ static int ext4_xattr_write_to_disk(struct ext4_xattr_ref *xattr_ref)
 		xattr_ref->block_bh = NULL;
 		xattr_ref->block_loaded = FALSE;
 		xattr_ref->inode_ref->Inode.i_file_acl = 0;
-		xattr_ref->inode_ref->Inode.i_blocks -= xattr_ref->fs->BlockSize >> 9;
+		if (xattr_ref->inode_ref->Inode.i_blocks >= (xattr_ref->fs->BlockSize >> 9))
+			xattr_ref->inode_ref->Inode.i_blocks -= xattr_ref->fs->BlockSize >> 9;
 		xattr_ref->IsOnDiskInodeDirty = TRUE;
 	}
 
