@@ -1226,7 +1226,7 @@ NtUserLoadKeyboardLayoutEx(
 {
     HKL hRetKL;
     WCHAR Buffer[KL_NAMELENGTH];
-    UNICODE_STRING uszSafeKLID;
+    UNICODE_STRING uszSafeKLID, uszKLID;
     PWINSTATION_OBJECT pWinSta;
     HANDLE hSafeFile;
 
@@ -1245,9 +1245,11 @@ NtUserLoadKeyboardLayoutEx(
     RtlInitEmptyUnicodeString(&uszSafeKLID, Buffer, sizeof(Buffer));
     _SEH2_TRY
     {
-        ProbeForRead(puszKLID, sizeof(*puszKLID), 1);
-        ProbeForRead(puszKLID->Buffer, sizeof(puszKLID->Length), 1);
-        RtlCopyUnicodeString(&uszSafeKLID, puszKLID);
+        /* Read the string descriptor once, and probe the buffer it describes in full:
+           the copy below must not read Buffer or Length from user memory again */
+        uszKLID = ProbeForReadUnicodeString(puszKLID);
+        ProbeForRead(uszKLID.Buffer, uszKLID.Length, 1);
+        RtlCopyUnicodeString(&uszSafeKLID, &uszKLID);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
