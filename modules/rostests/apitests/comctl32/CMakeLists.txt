@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     ../include/msgtrace.c
     button.c
+    DestroyNotifications.c
     exports.c
     ImageListWriteEx.c
     imagelist.c
