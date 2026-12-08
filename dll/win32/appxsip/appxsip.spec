@@ -1,0 +1,8 @@
+@ stdcall AppxSipIsFileSupported(ptr ptr)
+@ stdcall AppxSipGetSignedDataMsg(ptr ptr long ptr ptr)
+@ stdcall AppxSipPutSignedDataMsg(ptr long ptr long ptr)
+@ stdcall AppxSipCreateIndirectData(ptr ptr ptr)
+@ stdcall AppxSipVerifyIndirectData(ptr ptr)
+@ stdcall AppxSipRemoveSignedDataMsg(ptr long)
+@ stdcall -private DllRegisterServer()
+@ stdcall -private DllUnregisterServer()

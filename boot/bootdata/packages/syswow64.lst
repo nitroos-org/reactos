@@ -73,6 +73,7 @@ SysWOW64/mssip32.dll
 SysWOW64/msisip.dll
 SysWOW64/pwrshplugin.dll
 SysWOW64/pwrshsip.dll
+SysWOW64/appxsip.dll
 SysWOW64/mscat32.dll
 SysWOW64/softpub.dll
 SysWOW64/dbghelp.dll
