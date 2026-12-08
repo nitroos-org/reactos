@@ -17,6 +17,10 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Windows Vista and later; userenv imports them from advapi32_vista */
+LSTATUS WINAPI RegCopyTreeW(_In_ HKEY, _In_opt_ LPCWSTR, _In_ HKEY);
+LONG WINAPI RegDeleteTreeW(HKEY hKey, LPCWSTR lpSubKey);
+
 /* FUNCTIONS ***************************************************************/
 
 BOOL
@@ -472,6 +476,304 @@ done:
     if (hKey)
         RegCloseKey(hKey);
     HeapFree(GetProcessHeap(), 0, pUser);
+    return bRet;
+}
+
+/*
+ * A logon whose profile cannot be loaded ends in a temporary profile (measured on Windows 10: a missing
+ * or unreadable hive file, or a missing profile directory, while the profile list names the profile):
+ * the entry of the account is kept under the name "<SID>.bak", a fresh copy of the default profile is
+ * made in "TEMP" (a numbered name when that exists) and described by a new entry, and the old profile
+ * directory is not touched. The temporary entry and directory are removed at logoff
+ * (UnloadUserProfile), the ".bak" entry stays. The State values are the measured ones.
+ */
+#define PROFILE_STATE_TEMP_PROFILE  0x4A04
+#define PROFILE_STATE_BACKUP_FLAG   0x8000
+
+#define PROFILELIST_KEY  L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
+
+/* Copy the profile list entry pszFrom to pszTo (which must not exist), set and clear bits of its State, remove pszFrom */
+static
+DWORD
+MoveProfileListKey(
+    _In_ PCWSTR pszFrom,
+    _In_ PCWSTR pszTo,
+    _In_ DWORD dwSetState,
+    _In_ DWORD dwClearState)
+{
+    HKEY hList = NULL, hSrc = NULL, hDst = NULL;
+    DWORD dwError, dwDisposition, dwState = 0, dwLength, dwType;
+
+    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE, PROFILELIST_KEY, 0, KEY_ALL_ACCESS, &hList);
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    dwError = RegOpenKeyExW(hList, pszFrom, 0, KEY_READ, &hSrc);
+    if (dwError != ERROR_SUCCESS)
+        goto done;
+
+    dwError = RegCreateKeyExW(hList, pszTo, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL,
+                              &hDst, &dwDisposition);
+    if (dwError != ERROR_SUCCESS)
+        goto done;
+    if (dwDisposition != REG_CREATED_NEW_KEY)
+    {
+        dwError = ERROR_ALREADY_EXISTS;
+        goto done;
+    }
+
+    dwError = RegCopyTreeW(hSrc, NULL, hDst);
+    if (dwError == ERROR_SUCCESS)
+    {
+        dwLength = sizeof(dwState);
+        if (RegQueryValueExW(hDst, L"State", NULL, &dwType, (PBYTE)&dwState, &dwLength) != ERROR_SUCCESS ||
+            dwType != REG_DWORD)
+            dwState = 0;
+        dwState = (dwState & ~dwClearState) | dwSetState;
+        dwError = RegSetValueExW(hDst, L"State", 0, REG_DWORD, (PBYTE)&dwState, sizeof(dwState));
+    }
+    if (dwError != ERROR_SUCCESS)
+    {
+        /* nothing was removed yet: drop the half-made copy */
+        RegCloseKey(hDst);
+        hDst = NULL;
+        RegDeleteTreeW(hList, pszTo);
+        goto done;
+    }
+
+    RegCloseKey(hSrc);
+    hSrc = NULL;
+    dwError = RegDeleteTreeW(hList, pszFrom);
+    RegFlushKey(hList);
+
+done:
+    if (hSrc)
+        RegCloseKey(hSrc);
+    if (hDst)
+        RegCloseKey(hDst);
+    if (hList)
+        RegCloseKey(hList);
+    return dwError;
+}
+
+static
+BOOL
+ReadProfileImagePath(
+    _In_ PCWSTR pszKeyName,
+    _Out_writes_(cchPath) PWSTR pszPath,
+    _In_ DWORD cchPath)
+{
+    WCHAR szKey[MAX_PATH];
+    HKEY hKey;
+    DWORD dwLength = (cchPath - 1) * sizeof(WCHAR), dwType;
+    BOOL bRet = FALSE;
+
+    if (FAILED(StringCchPrintfW(szKey, ARRAYSIZE(szKey), PROFILELIST_KEY L"\\%s", pszKeyName)))
+        return FALSE;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szKey, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return FALSE;
+    if (RegQueryValueExW(hKey, L"ProfileImagePath", NULL, &dwType, (PBYTE)pszPath, &dwLength) == ERROR_SUCCESS &&
+        (dwType == REG_SZ || dwType == REG_EXPAND_SZ))
+    {
+        pszPath[dwLength / sizeof(WCHAR)] = UNICODE_NULL;
+        bRet = TRUE;
+    }
+    RegCloseKey(hKey);
+    return bRet;
+}
+
+/*
+ * No hive file, or one of zero bytes. Windows loads a zero-byte hive as an empty one and goes on; a session
+ * here cannot run on an empty HKCU yet (the window system finds no cursor and the logon ends), so such a file
+ * is treated like a missing one.
+ */
+static
+BOOL
+HiveFileMissingOrEmpty(
+    _In_ PCWSTR pszPath)
+{
+    WIN32_FILE_ATTRIBUTE_DATA Data;
+
+    if (!GetFileAttributesExW(pszPath, GetFileExInfoStandard, &Data))
+        return TRUE;
+
+    return Data.nFileSizeHigh == 0 && Data.nFileSizeLow == 0;
+}
+
+/* Is there an entry that an earlier temporary profile put aside ("<SID>.bak")? */
+static
+BOOL
+ProfileBackupEntryExists(
+    _In_ PCWSTR pszSidString)
+{
+    WCHAR szName[MAX_PATH], szPath[MAX_PATH];
+
+    return SUCCEEDED(StringCchPrintfW(szName, ARRAYSIZE(szName), L"%s.bak", pszSidString)) &&
+           ReadProfileImagePath(szName, szPath, ARRAYSIZE(szPath));
+}
+
+/* Put the account's entry aside as "<SID>.bak" (a numbered name when that is taken by another profile) */
+static
+DWORD
+BackupProfileListEntry(
+    _In_ PCWSTR pszSidString,
+    _Out_writes_(cchBak) PWSTR pszBakName,
+    _In_ DWORD cchBak)
+{
+    WCHAR szPath[MAX_PATH], szBakPath[MAX_PATH];
+    HKEY hList;
+    DWORD dwError;
+    UINT i;
+
+    pszBakName[0] = UNICODE_NULL;
+
+    /* The entry was put aside by the temporary profile of an earlier logon and has not come back: it stays where it is */
+    if (!ProfileListEntryExists(pszSidString))
+        return ERROR_SUCCESS;
+
+    if (FAILED(StringCchPrintfW(pszBakName, cchBak, L"%s.bak", pszSidString)))
+        return ERROR_BUFFER_OVERFLOW;
+
+    for (i = 1; ; i++)
+    {
+        if (!ReadProfileImagePath(pszBakName, szBakPath, ARRAYSIZE(szBakPath)))
+            break; /* the name is free */
+
+        /* The same profile already has its ".bak": nothing is lost when the entry only goes away */
+        if (ReadProfileImagePath(pszSidString, szPath, ARRAYSIZE(szPath)) && !_wcsicmp(szPath, szBakPath))
+        {
+            dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE, PROFILELIST_KEY, 0, KEY_ALL_ACCESS, &hList);
+            if (dwError == ERROR_SUCCESS)
+            {
+                dwError = RegDeleteTreeW(hList, pszSidString);
+                RegCloseKey(hList);
+            }
+            return dwError;
+        }
+
+        if (i >= 1000 || FAILED(StringCchPrintfW(pszBakName, cchBak, L"%s.bak.%03u", pszSidString, i)))
+            return ERROR_ALREADY_EXISTS;
+    }
+
+    return MoveProfileListKey(pszSidString, pszBakName, PROFILE_STATE_BACKUP_FLAG, 0);
+}
+
+/*
+ * Make the temporary profile of the account: put its entry aside, copy the default profile into "TEMP".
+ * pszHivePath receives the path of the new hive file. Returns a Win32 error.
+ */
+static
+DWORD
+StartTemporaryProfile(
+    _In_ HANDLE hToken,
+    _In_ PCWSTR pszSidString,
+    _Out_writes_(cchHivePath) PWSTR pszHivePath,
+    _In_ DWORD cchHivePath)
+{
+    WCHAR szBak[MAX_PATH], szDir[MAX_PATH];
+    PTOKEN_USER pUser = NULL;
+    DWORD dwLength = 0, dwError;
+    HKEY hList;
+
+    GetTokenInformation(hToken, TokenUser, NULL, 0, &dwLength);
+    if (dwLength == 0)
+        return GetLastError();
+    pUser = HeapAlloc(GetProcessHeap(), 0, dwLength);
+    if (!pUser)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    if (!GetTokenInformation(hToken, TokenUser, pUser, dwLength, &dwLength))
+    {
+        dwError = GetLastError();
+        goto done;
+    }
+
+    dwError = BackupProfileListEntry(pszSidString, szBak, ARRAYSIZE(szBak));
+    if (dwError != ERROR_SUCCESS)
+        goto done;
+
+    if (!CreateUserProfileExW(pUser->User.Sid, L"TEMP", NULL, szDir, ARRAYSIZE(szDir), FALSE))
+    {
+        dwError = GetLastError();
+        if (dwError == ERROR_SUCCESS)
+            dwError = ERROR_INTERNAL_ERROR;
+
+        /* Give the entry back: remove what was made, move the ".bak" entry to its name */
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, PROFILELIST_KEY, 0, KEY_ALL_ACCESS, &hList) == ERROR_SUCCESS)
+        {
+            RegDeleteTreeW(hList, pszSidString);
+            RegCloseKey(hList);
+        }
+        if (szBak[0] != UNICODE_NULL)
+            MoveProfileListKey(szBak, pszSidString, 0, PROFILE_STATE_BACKUP_FLAG);
+        goto done;
+    }
+
+    if (FAILED(StringCchPrintfW(pszHivePath, cchHivePath, L"%s\\ntuser.dat", szDir)))
+        dwError = ERROR_BUFFER_OVERFLOW;
+    else
+        dwError = ERROR_SUCCESS;
+
+done:
+    HeapFree(GetProcessHeap(), 0, pUser);
+    return dwError;
+}
+
+/* After the temporary profile is loaded: its State, and the notice that the user's session shows */
+static
+VOID
+MarkTemporaryProfile(
+    _In_ PCWSTR pszSidString,
+    _In_ LPPROFILEINFOW lpProfileInfo)
+{
+    WCHAR szKey[MAX_PATH];
+    HKEY hKey, hRun;
+    DWORD dwValue;
+    static const WCHAR szNotice[] = L"%SystemRoot%\\system32\\profnotice.exe";
+
+    if (SUCCEEDED(StringCchPrintfW(szKey, ARRAYSIZE(szKey), PROFILELIST_KEY L"\\%s", pszSidString)) &&
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, szKey, 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        dwValue = PROFILE_STATE_TEMP_PROFILE;
+        RegSetValueExW(hKey, L"State", 0, REG_DWORD, (PBYTE)&dwValue, sizeof(dwValue));
+        dwValue = 0;
+        RegSetValueExW(hKey, L"Flags", 0, REG_DWORD, (PBYTE)&dwValue, sizeof(dwValue));
+        RegCloseKey(hKey);
+    }
+
+    /* The notice is a program of the user's own session, started with the shell: the logon does not wait for it */
+    if (!(lpProfileInfo->dwFlags & PI_NOUI) && lpProfileInfo->hProfile &&
+        RegCreateKeyExW(lpProfileInfo->hProfile, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, NULL,
+                        REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, NULL, &hRun, NULL) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hRun, L"TemporaryProfileNotice", 0, REG_EXPAND_SZ, (PBYTE)szNotice, sizeof(szNotice));
+        RegCloseKey(hRun);
+    }
+}
+
+/* Is the entry of this account the one of a temporary profile whose directory is a "TEMP" one? (what logoff removes) */
+static
+BOOL
+IsTemporaryProfileEntry(
+    _In_ PCWSTR pszSidString)
+{
+    WCHAR szPath[MAX_PATH], szKey[MAX_PATH];
+    HKEY hKey;
+    DWORD dwState = 0, dwLength = sizeof(dwState), dwType;
+    PCWSTR pszLeaf;
+    BOOL bRet = FALSE;
+
+    if (FAILED(StringCchPrintfW(szKey, ARRAYSIZE(szKey), PROFILELIST_KEY L"\\%s", pszSidString)) ||
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, szKey, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return FALSE;
+    if (RegQueryValueExW(hKey, L"State", NULL, &dwType, (PBYTE)&dwState, &dwLength) == ERROR_SUCCESS &&
+        dwType == REG_DWORD && dwState == PROFILE_STATE_TEMP_PROFILE &&
+        ReadProfileImagePath(pszSidString, szPath, ARRAYSIZE(szPath)))
+    {
+        pszLeaf = wcsrchr(szPath, L'\\');
+        pszLeaf = pszLeaf ? pszLeaf + 1 : szPath;
+        bRet = !_wcsnicmp(pszLeaf, L"TEMP", 4);
+    }
+    RegCloseKey(hKey);
     return bRet;
 }
 
@@ -2535,6 +2837,7 @@ LoadUserProfileW(
     HANDLE hProfileMutex = NULL;
     DWORD dwError = MAXDWORD;
     BOOL bLoaded;
+    BOOL bTemporary = FALSE;
     BOOL ret = FALSE;
 
     DPRINT("LoadUserProfileW(%p %p)\n", hToken, lpProfileInfo);
@@ -2613,7 +2916,7 @@ LoadUserProfileW(
             WCHAR szHive[MAX_PATH];
 
             if (SUCCEEDED(StringCchPrintfW(szHive, ARRAYSIZE(szHive), L"%s\\ntuser.dat", szUserHivePath)) &&
-                GetFileAttributesW(szHive) != INVALID_FILE_ATTRIBUTES &&
+                !HiveFileMissingOrEmpty(szHive) &&
                 !ProfileListEntryExists(SidString.Buffer))
             {
                 DPRINT1("Profile list entry of %S is missing, hive exists\n", SidString.Buffer);
@@ -2624,6 +2927,22 @@ LoadUserProfileW(
         /* Create user hive name */
         StringCbCatW(szUserHivePath, sizeof(szUserHivePath), L"\\ntuser.dat");
         DPRINT("szUserHivePath: %S\n", szUserHivePath);
+
+        /* The profile list names this account's profile but its hive file (or its directory) is gone:
+           a temporary profile, the old directory stays as it is */
+        if (!lpProfileInfo->lpProfilePath &&
+            HiveFileMissingOrEmpty(szUserHivePath) &&
+            (ProfileListEntryExists(SidString.Buffer) || ProfileBackupEntryExists(SidString.Buffer)))
+        {
+            DPRINT1("The hive %S is missing but the profile is listed: temporary profile\n", szUserHivePath);
+            dwError = StartTemporaryProfile(hToken, SidString.Buffer, szUserHivePath, ARRAYSIZE(szUserHivePath));
+            if (dwError != ERROR_SUCCESS)
+            {
+                DPRINT1("StartTemporaryProfile() failed (Error %lu)\n", dwError);
+                goto cleanup;
+            }
+            bTemporary = TRUE;
+        }
 
         /* Create user profile directory if needed */
         if (GetFileAttributesW(szUserHivePath) == INVALID_FILE_ATTRIBUTES)
@@ -2675,6 +2994,24 @@ LoadUserProfileW(
 
         bLoaded = (dwError == ERROR_SUCCESS);
 
+        /* A hive that cannot be loaded (damaged file): a temporary profile, the old files stay as they are */
+        if (dwError != ERROR_SUCCESS && dwError != ERROR_SHARING_VIOLATION && !bTemporary &&
+            !lpProfileInfo->lpProfilePath && ProfileListEntryExists(SidString.Buffer))
+        {
+            DPRINT1("RegLoadKeyW(%S) failed (Error %lu): temporary profile\n", szUserHivePath, dwError);
+            if (StartTemporaryProfile(hToken, SidString.Buffer, szUserHivePath,
+                                      ARRAYSIZE(szUserHivePath)) == ERROR_SUCCESS)
+            {
+                bTemporary = TRUE;
+                if (AcquireRemoveRestorePrivilege(TRUE))
+                {
+                    dwError = RegLoadKeyW(HKEY_USERS, SidString.Buffer, szUserHivePath);
+                    AcquireRemoveRestorePrivilege(FALSE);
+                    bLoaded = (dwError == ERROR_SUCCESS);
+                }
+            }
+        }
+
         /* HACK: Do not fail if the profile has already been loaded! */
         if (dwError == ERROR_SHARING_VIOLATION)
             dwError = ERROR_SUCCESS;
@@ -2718,6 +3055,9 @@ LoadUserProfileW(
         DPRINT1("IncrementRefCount() failed (Error %ld)\n", dwError);
         goto cleanup;
     }
+
+    if (bTemporary)
+        MarkTemporaryProfile(SidString.Buffer, lpProfileInfo);
 
     ret = TRUE;
 
@@ -2890,8 +3230,9 @@ UnloadUserProfile(
             goto cleanup;
         }
 
-        /* Delete a guest profile */
-        if (dwState & 0x80) // PROFILE_GUEST_USER
+        /* Delete a guest profile, and a temporary one (its entry and its "TEMP" directory; the ".bak" entry stays) */
+        if ((dwState & 0x80) || // PROFILE_GUEST_USER
+            (dwState == PROFILE_STATE_TEMP_PROFILE && IsTemporaryProfileEntry(SidString.Buffer)))
         {
             if (!DeleteProfileW(SidString.Buffer, NULL, NULL))
             {
