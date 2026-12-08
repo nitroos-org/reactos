@@ -345,12 +345,17 @@ BOOL WINAPI AvRevertMmThreadCharacteristics(HANDLE AvrtHandle)
     if (!task)
     {
         /* Windows accepts any handle the process owns here (a pseudo handle, an event, a thread), and only a value that is no
-         * handle at all gets ERROR_INVALID_HANDLE (measured on Windows Server 2022). Nothing is closed or changed for such a
-         * handle: whether Windows closes it is not measured. */
+         * handle at all gets ERROR_INVALID_HANDLE (measured on Windows Server 2022). A plain handle of the process is
+         * closed and the call succeeds (measured on Windows 10 with an event); a pseudo handle has nothing to close. */
         DWORD flags;
 
-        if (((LONG_PTR)AvrtHandle >= -6 && (LONG_PTR)AvrtHandle <= -1) || GetHandleInformation(AvrtHandle, &flags))
+        if ((LONG_PTR)AvrtHandle >= -6 && (LONG_PTR)AvrtHandle <= -1)
             return TRUE;
+        if (GetHandleInformation(AvrtHandle, &flags))
+        {
+            CloseHandle(AvrtHandle);
+            return TRUE;
+        }
         SetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }

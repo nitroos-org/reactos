@@ -14,6 +14,11 @@
 #include <initguid.h>
 #include <wbemcli.h>
 
+/* flavors as Windows returns them: Values is Translatable and propagated to derived classes, a ValueMap is
+ * propagated-origin and propagated to derived classes */
+#define TEXT_FLAVOR 0x82
+#define MAP_FLAVOR  0x22
+
 static const WCHAR *ExpectedValues[] =
 {
     L"Unknown", L"No Root Directory", L"Removable Disk", L"Local Disk", L"Network Drive", L"Compact Disc",
@@ -173,6 +178,177 @@ TestAmended(IWbemServices *Services)
     SysFreeString(Name);
 }
 
+/* a qualifier of a class (Member NULL) or of a property: its string, or its string array, and its flavor */
+static
+void
+CheckQualifier(IWbemClassObject *Class, const WCHAR *Member, const WCHAR *Name, LONG ExpectedFlavor,
+               const WCHAR *Text, const WCHAR *const *Items, ULONG Count, BOOL Amended)
+{
+    IWbemQualifierSet *Qualifiers = NULL;
+    VARIANT Value;
+    LONG Flavor = -1;
+    HRESULT hr;
+
+    if (Member)
+        hr = IWbemClassObject_GetPropertyQualifierSet(Class, Member, &Qualifiers);
+    else
+        hr = IWbemClassObject_GetQualifierSet(Class, &Qualifiers);
+    ok(hr == S_OK, "%ls.%ls: qualifier set: 0x%08lx\n", Member ? Member : L"(class)", Name, hr);
+    if (hr != S_OK)
+        return;
+
+    VariantInit(&Value);
+    hr = IWbemQualifierSet_Get(Qualifiers, Name, 0, &Value, &Flavor);
+    if (!Amended)
+    {
+        /* Description and Values are absent without the flag; whether Windows returns a ValueMap to a plain read
+         * was not measured, so it is not checked */
+        if (ExpectedFlavor == TEXT_FLAVOR)
+        {
+            ok(hr == WBEM_E_NOT_FOUND, "%ls.%ls plain: Get returned 0x%08lx\n", Member ? Member : L"(class)", Name, hr);
+            ok(!HasName(Qualifiers, Name), "%ls.%ls plain: in the names\n", Member ? Member : L"(class)", Name);
+        }
+        if (hr == S_OK) VariantClear(&Value);
+    }
+    else
+    {
+        ok(hr == S_OK, "%ls.%ls: Get returned 0x%08lx\n", Member ? Member : L"(class)", Name, hr);
+        ok(HasName(Qualifiers, Name), "%ls.%ls: not in the names\n", Member ? Member : L"(class)", Name);
+        if (hr == S_OK)
+        {
+            ok(Flavor == ExpectedFlavor, "%ls.%ls: flavor 0x%lx, expected 0x%lx\n",
+               Member ? Member : L"(class)", Name, Flavor, ExpectedFlavor);
+            if (Text)
+            {
+                ok(V_VT(&Value) == VT_BSTR && !wcscmp(V_BSTR(&Value), Text), "%ls.%ls: text %ls\n",
+                   Member ? Member : L"(class)", Name, V_VT(&Value) == VT_BSTR ? V_BSTR(&Value) : L"(not a string)");
+            }
+            else if (V_VT(&Value) == (VT_BSTR | VT_ARRAY))
+            {
+                LONG Lower, Upper, i;
+
+                SafeArrayGetLBound(V_ARRAY(&Value), 1, &Lower);
+                SafeArrayGetUBound(V_ARRAY(&Value), 1, &Upper);
+                ok((ULONG)(Upper - Lower + 1) == Count, "%ls.%ls: %ld items, expected %lu\n",
+                   Member ? Member : L"(class)", Name, Upper - Lower + 1, Count);
+                for (i = Lower; i <= Upper && (ULONG)(i - Lower) < Count; i++)
+                {
+                    BSTR Item = NULL;
+                    hr = SafeArrayGetElement(V_ARRAY(&Value), &i, &Item);
+                    ok(hr == S_OK && Item && !wcscmp(Item, Items[i - Lower]), "%ls.%ls: item %ld is %ls\n",
+                       Member ? Member : L"(class)", Name, i, Item ? Item : L"(null)");
+                    SysFreeString(Item);
+                }
+            }
+            else
+                ok(0, "%ls.%ls: type 0x%x\n", Member ? Member : L"(class)", Name, V_VT(&Value));
+        }
+    }
+    VariantClear(&Value);
+    IWbemQualifierSet_Release(Qualifiers);
+}
+
+/* Windows returns a descriptive text as the Description qualifier of an amended class and property; this
+ * provider has none on purpose, so the qualifier is not found, amended read or not */
+static
+void
+CheckNoDescription(IWbemClassObject *Class, const WCHAR *Member)
+{
+    IWbemQualifierSet *Qualifiers = NULL;
+    HRESULT hr;
+
+    if (Member)
+        hr = IWbemClassObject_GetPropertyQualifierSet(Class, Member, &Qualifiers);
+    else
+        hr = IWbemClassObject_GetQualifierSet(Class, &Qualifiers);
+    ok(hr == S_OK, "%ls: qualifier set: 0x%08lx\n", Member ? Member : L"(class)", hr);
+    if (hr != S_OK)
+        return;
+    hr = IWbemQualifierSet_Get(Qualifiers, L"Description", 0, NULL, NULL);
+    ok(hr == WBEM_E_NOT_FOUND, "%ls: Get(Description) returned 0x%08lx\n", Member ? Member : L"(class)", hr);
+    ok(!HasName(Qualifiers, L"Description"), "%ls: Description in the names\n", Member ? Member : L"(class)");
+    IWbemQualifierSet_Release(Qualifiers);
+}
+
+static const WCHAR *const ServiceStartMode[] = { L"Boot", L"System", L"Auto", L"Manual", L"Disabled" };
+static const WCHAR *const ServiceState[] =
+{
+    L"Stopped", L"Start Pending", L"Stop Pending", L"Running", L"Continue Pending", L"Pause Pending", L"Paused",
+    L"Unknown",
+};
+static const WCHAR *const ServiceStatus[] =
+{
+    L"OK", L"Error", L"Degraded", L"Unknown", L"Pred Fail", L"Starting", L"Stopping", L"Service", L"Stressed",
+    L"NonRecover", L"No Contact", L"Lost Comm",
+};
+static const WCHAR *const ProcessExecutionState[] =
+{
+    L"Unknown", L"Other", L"Ready", L"Running", L"Blocked", L"Suspended Blocked", L"Suspended Ready",
+    L"Terminated", L"Stopped", L"Growing",
+};
+static const WCHAR *const DiskAccess[] = { L"Unknown", L"Readable", L"Writeable", L"Read/Write Supported", L"Write Once" };
+static const WCHAR *const DiskStatusInfoMap[] = { L"1", L"2", L"3", L"4", L"5" };
+
+static
+void
+TestClasses(IWbemServices *Services, BOOL Amended)
+{
+    IWbemClassObject *Class = NULL;
+    BSTR Name;
+    HRESULT hr;
+
+    Name = SysAllocString(L"Win32_LogicalDisk");
+    hr = IWbemServices_GetObject(Services, Name, Amended ? WBEM_FLAG_USE_AMENDED_QUALIFIERS : 0, NULL, &Class, NULL);
+    SysFreeString(Name);
+    ok(hr == S_OK, "GetObject(Win32_LogicalDisk) failed: 0x%08lx\n", hr);
+    if (Class)
+    {
+        CheckNoDescription(Class, NULL);
+        CheckNoDescription(Class, L"DriveType");
+        CheckNoDescription(Class, L"FileSystem");
+        CheckQualifier(Class, L"Access", L"Values", TEXT_FLAVOR, NULL, DiskAccess, ARRAY_SIZE(DiskAccess), Amended);
+        CheckQualifier(Class, L"StatusInfo", L"ValueMap", MAP_FLAVOR, NULL, DiskStatusInfoMap,
+                       ARRAY_SIZE(DiskStatusInfoMap), Amended);
+        CheckQualifier(Class, L"Status", L"ValueMap", MAP_FLAVOR, NULL, ServiceStatus, ARRAY_SIZE(ServiceStatus),
+                       Amended);
+        IWbemClassObject_Release(Class);
+    }
+
+    Class = NULL;
+    Name = SysAllocString(L"Win32_Service");
+    hr = IWbemServices_GetObject(Services, Name, Amended ? WBEM_FLAG_USE_AMENDED_QUALIFIERS : 0, NULL, &Class, NULL);
+    SysFreeString(Name);
+    ok(hr == S_OK, "GetObject(Win32_Service) failed: 0x%08lx\n", hr);
+    if (Class)
+    {
+        CheckQualifier(Class, L"StartMode", L"Values", TEXT_FLAVOR, NULL, ServiceStartMode, ARRAY_SIZE(ServiceStartMode),
+                       Amended);
+        CheckQualifier(Class, L"StartMode", L"ValueMap", MAP_FLAVOR, NULL, ServiceStartMode,
+                       ARRAY_SIZE(ServiceStartMode), Amended);
+        CheckQualifier(Class, L"State", L"Values", TEXT_FLAVOR, NULL, ServiceState, ARRAY_SIZE(ServiceState), Amended);
+        CheckQualifier(Class, L"State", L"ValueMap", MAP_FLAVOR, NULL, ServiceState, ARRAY_SIZE(ServiceState), Amended);
+        CheckQualifier(Class, L"Status", L"ValueMap", MAP_FLAVOR, NULL, ServiceStatus, ARRAY_SIZE(ServiceStatus),
+                       Amended);
+        CheckNoDescription(Class, L"State");
+        IWbemClassObject_Release(Class);
+    }
+
+    Class = NULL;
+    Name = SysAllocString(L"Win32_Process");
+    hr = IWbemServices_GetObject(Services, Name, Amended ? WBEM_FLAG_USE_AMENDED_QUALIFIERS : 0, NULL, &Class, NULL);
+    SysFreeString(Name);
+    ok(hr == S_OK, "GetObject(Win32_Process) failed: 0x%08lx\n", hr);
+    if (Class)
+    {
+        CheckQualifier(Class, L"ExecutionState", L"Values", TEXT_FLAVOR, NULL, ProcessExecutionState,
+                       ARRAY_SIZE(ProcessExecutionState), Amended);
+        CheckQualifier(Class, L"Status", L"ValueMap", MAP_FLAVOR, NULL, ServiceStatus, ARRAY_SIZE(ServiceStatus),
+                       Amended);
+        CheckNoDescription(Class, L"ProcessId");
+        IWbemClassObject_Release(Class);
+    }
+}
+
 START_TEST(AmendedQualifiers)
 {
     IWbemLocator *Locator = NULL;
@@ -199,6 +375,8 @@ START_TEST(AmendedQualifiers)
     if (hr == S_OK)
     {
         TestAmended(Services);
+        TestClasses(Services, FALSE);
+        TestClasses(Services, TRUE);
         IWbemServices_Release(Services);
     }
     IWbemLocator_Release(Locator);
