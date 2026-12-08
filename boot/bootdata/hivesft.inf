@@ -1438,6 +1438,8 @@ HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes","Segoe MDL2 
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes","Segoe Fluent Icons",0x00000000,"Nitro Caption Icons"
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes","Calibri",0x00000000,"Carlito"
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes","Cambria",0x00000000,"Caladea"
+; Windows monospace face name -> Cascadia Mono (Consolas is not shipped; Lucida Console and Courier New are untouched)
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes","Consolas",0x00000000,"Cascadia Mono"
 ; East Asian proportional face names (Windows and common legacy names) -> Noto Sans SC / Noto Sans KR
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes","Batang",0x00000000,"Noto Sans KR"
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes","DLCMingBold",0x00000000,"Noto Sans SC"
@@ -1640,6 +1642,13 @@ HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink","Courier
 	"NotoEmoji-Regular.ttf,Noto Emoji",\
 	"freesans.ttf,FreeSans"
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink","Lucida Console",0x00010000,\
+	"cour.ttf,Courier New",\
+	"NotoSansSC-Regular.otf,Noto Sans SC",\
+	"NotoSansKR-Regular.otf,Noto Sans KR",\
+	"NotoSansSymbols2-Regular.ttf,Noto Sans Symbols 2",\
+	"NotoEmoji-Regular.ttf,Noto Emoji",\
+	"freesans.ttf,FreeSans"
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink","Cascadia Mono",0x00010000,\
 	"cour.ttf,Courier New",\
 	"NotoSansSC-Regular.otf,Noto Sans SC",\
 	"NotoSansKR-Regular.otf,Noto Sans KR",\

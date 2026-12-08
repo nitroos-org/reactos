@@ -11,6 +11,29 @@
 #include "svchlp.h"
 
 /*
+ * A service of LocalService or NetworkService cannot report through the pipe of the tester (it gives those
+ * accounts no access): the checks count their failures, and the service ends with that number as its
+ * service-specific exit code, which the tester reads.
+ */
+static LONG ServiceFailures;
+
+static void
+service_checked(int cnd, const char *msg, ...)
+{
+    va_list valist;
+    char buf[512];
+
+    va_start(valist, msg);
+    StringCbVPrintfA(buf, sizeof(buf), msg, valist);
+    va_end(valist);
+
+    if (!cnd)
+        InterlockedIncrement(&ServiceFailures);
+    (service_ok)(cnd, "%s", buf);
+}
+#define service_ok service_checked
+
+/*
  * A LocalSystem service runs with LocalSystem's own profile in its environment.
  * Measured on Windows Server 2022: USERPROFILE C:\Windows\system32\config\systemprofile,
  * APPDATA and LOCALAPPDATA its AppData\Roaming and AppData\Local, TEMP and TMP %SystemRoot%\TEMP.
@@ -32,12 +55,76 @@ check_service_variable(PCWSTR Name, PCWSTR Expected)
     service_ok(_wcsicmp(LongValue, LongExpected) == 0, "%S is '%S', expected '%S'\n", Name, Value, Expected);
 }
 
+/* The account of the service: its user is one of the well-known SIDs */
+static BOOL
+service_runs_as(WELL_KNOWN_SID_TYPE Type)
+{
+    BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    HANDLE hToken;
+    DWORD dwSize;
+    BOOL Result = FALSE;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken))
+        return FALSE;
+    if (GetTokenInformation(hToken, TokenUser, Buffer, sizeof(Buffer), &dwSize))
+        Result = IsWellKnownSid(((PTOKEN_USER)Buffer)->User.Sid, Type);
+    CloseHandle(hToken);
+    return Result;
+}
+
+/*
+ * LocalService and NetworkService blocks (measured on Windows Server 2022): no HOMEDRIVE and HOMEPATH;
+ * NetworkService is the computer as LocalSystem is: USERNAME is the computer name and a dollar sign,
+ * USERDOMAIN the workgroup or domain name; LocalService stays LOCAL SERVICE of NT AUTHORITY.
+ */
+static void
+check_service_account_variables(BOOL NetworkService)
+{
+    WCHAR Value[MAX_PATH] = L"";
+    DWORD dwSize, dwLength = ARRAYSIZE(Value);
+
+    service_ok(GetEnvironmentVariableW(L"HOMEDRIVE", Value, ARRAYSIZE(Value)) == 0,
+               "HOMEDRIVE is set to '%S'\n", Value);
+    Value[0] = UNICODE_NULL;
+    service_ok(GetEnvironmentVariableW(L"HOMEPATH", Value, ARRAYSIZE(Value)) == 0,
+               "HOMEPATH is set to '%S'\n", Value);
+    Value[0] = UNICODE_NULL;
+
+    if (NetworkService)
+    {
+        if (GetComputerNameW(Value, &dwLength))
+        {
+            StringCchCatW(Value, ARRAYSIZE(Value), L"$");
+            check_service_variable(L"USERNAME", Value);
+        }
+        dwSize = GetEnvironmentVariableW(L"USERDOMAIN", Value, ARRAYSIZE(Value));
+        service_ok(dwSize != 0 && dwSize < ARRAYSIZE(Value) && _wcsicmp(Value, L"NT AUTHORITY") != 0,
+                   "USERDOMAIN is '%S'\n", dwSize ? Value : L"(none)");
+    }
+    else
+    {
+        check_service_variable(L"USERNAME", L"LOCAL SERVICE");
+        check_service_variable(L"USERDOMAIN", L"NT AUTHORITY");
+    }
+}
+
 static void
 check_localsystem_profile_variables(void)
 {
     WCHAR Profile[MAX_PATH], Expected[MAX_PATH];
     DWORD dwSize = ARRAYSIZE(Profile);
     HANDLE hToken;
+
+    if (service_runs_as(WinLocalServiceSid))
+    {
+        check_service_account_variables(FALSE);
+        return;
+    }
+    if (service_runs_as(WinNetworkServiceSid))
+    {
+        check_service_account_variables(TRUE);
+        return;
+    }
 
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken))
     {
@@ -97,6 +184,11 @@ report_service_status(DWORD dwCurrentState,
     status.dwWaitHint      = dwWaitHint;
 
     status.dwServiceSpecificExitCode = 0;
+    if (dwCurrentState == SERVICE_STOPPED && ServiceFailures != 0)
+    {
+        status.dwWin32ExitCode = ERROR_SERVICE_SPECIFIC_ERROR;
+        status.dwServiceSpecificExitCode = ServiceFailures;
+    }
     status.dwCheckPoint              = 0;
 
     if ( (dwCurrentState == SERVICE_START_PENDING) ||
@@ -252,14 +344,16 @@ my_test_server(PCSTR service_nameA,
         return;
     }
 
-    /* First create ourselves as a service running in the default LocalSystem account */
+    /* Create ourselves as a service running in the account of the test: the default LocalSystem
+     * account (param NULL), or the account named by param */
     hService = register_service_exW(hSC, L"ServiceEnv", service_nameW, NULL,
                                     SERVICE_ALL_ACCESS,
-                                    SERVICE_WIN32_OWN_PROCESS | SERVICE_INTERACTIVE_PROCESS,
+                                    param ? SERVICE_WIN32_OWN_PROCESS
+                                          : SERVICE_WIN32_OWN_PROCESS | SERVICE_INTERACTIVE_PROCESS,
                                     SERVICE_DEMAND_START,
                                     SERVICE_ERROR_IGNORE,
                                     NULL, NULL, NULL,
-                                    NULL, NULL);
+                                    param, NULL);
     if (!hService)
     {
         skip("CreateServiceW failed with error %lu!\n", GetLastError());
@@ -282,6 +376,8 @@ my_test_server(PCSTR service_nameA,
     } while (res && ServiceStatus.dwCurrentState != SERVICE_STOPPED);
     ok(res, "QueryServiceStatus failed: %lu\n", GetLastError());
     ok(ServiceStatus.dwCurrentState == SERVICE_STOPPED, "ServiceStatus.dwCurrentState = %lx\n", ServiceStatus.dwCurrentState);
+    ok(ServiceStatus.dwWin32ExitCode == NO_ERROR, "the service reported %lu failed checks (exit code %lu)\n",
+       ServiceStatus.dwServiceSpecificExitCode, ServiceStatus.dwWin32ExitCode);
 
     /* Be sure the service is really stopped */
     res = ControlService(hService, SERVICE_CONTROL_STOP, &ServiceStatus);
@@ -291,6 +387,18 @@ my_test_server(PCSTR service_nameA,
     {
         skip("ControlService failed with error %lu!\n", GetLastError());
         goto Cleanup;
+    }
+
+    /* A service that could not reach the pipe leaves the pipe thread waiting for a client: be that client */
+    if (param)
+    {
+        HANDLE hPipe;
+        WCHAR PipeName[100];
+
+        StringCbPrintfW(PipeName, sizeof(PipeName), L"\\\\.\\pipe\\%ls_pipe", service_nameW);
+        hPipe = CreateFileW(PipeName, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hPipe != INVALID_HANDLE_VALUE)
+            CloseHandle(hPipe);
     }
 
 #if 0
@@ -366,7 +474,9 @@ START_TEST(ServiceEnv)
     Teb = NtCurrentTeb();
     ok(Teb->SubProcessTag == 0, "SubProcessTag is defined: %p\n", Teb->SubProcessTag);
 
-    /* We are started as the real test */
+    /* We are started as the real test: a service of LocalSystem, of LocalService and of NetworkService */
     test_runner(my_test_server, NULL);
+    test_runner(my_test_server, L"NT AUTHORITY\\LocalService");
+    test_runner(my_test_server, L"NT AUTHORITY\\NetworkService");
     // trace("Returned from test_runner\n");
 }

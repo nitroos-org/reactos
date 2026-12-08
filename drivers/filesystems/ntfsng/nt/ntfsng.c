@@ -86,7 +86,9 @@ static UCHAR NgLockCategory(VOID)
 {
     PIRP Top = IoGetTopLevelIrp();
     PIO_STACK_LOCATION Stack;
-    if ((ULONG_PTR)Top <= FSRTL_MAX_TOP_LEVEL_IRP_FLAG)
+    /* The top-level pointer is not always an IRP: another file system (a CD file system reading a disc
+     * image stored here) leaves a pointer to its own thread context */
+    if ((ULONG_PTR)Top <= FSRTL_MAX_TOP_LEVEL_IRP_FLAG || Top->Type != IO_TYPE_IRP)
         return NG_LOCK_NO_IRP;
     Stack = IoGetCurrentIrpStackLocation(Top);
     if (Top->Flags & IRP_PAGING_IO)
@@ -248,7 +250,7 @@ static VOID NgStackScan(ULONG_PTR Low, UCHAR Major)
 {
 #if DBG
     ULONG_PTR High, L2, P;
-    ULONG Used;
+    ULONG Used, Old;
     if (!Low)
         return;
     IoGetStackLimits(&L2, &High);
@@ -258,12 +260,16 @@ static VOID NgStackScan(ULONG_PTR Low, UCHAR Major)
         if (*(volatile ULONG *)P != NG_STACK_FILL)
             break;
     Used = (ULONG)(High - P);
-    if (Used > NgGlobal.MaxStackUsed)
+    /* requests run on several threads at once: a deeper reading must not be overwritten by a shallower one */
+    while (Used > (Old = NgGlobal.MaxStackUsed))
     {
-        NgGlobal.MaxStackUsed = Used;
-        NgGlobal.MaxStackMajor = Major;
-        DPRINT1("ntfsng: stack: new max %lu bytes of %lu (IRP_MJ 0x%x)\n",
-                Used, (ULONG)(High - Low), Major);
+        if (InterlockedCompareExchange((volatile LONG *)&NgGlobal.MaxStackUsed, (LONG)Used, (LONG)Old) == (LONG)Old)
+        {
+            NgGlobal.MaxStackMajor = Major;
+            DPRINT1("ntfsng: stack: new max %lu bytes of %lu (IRP_MJ 0x%x)\n",
+                    Used, (ULONG)(High - Low), Major);
+            break;
+        }
     }
 #else
     UNREFERENCED_PARAMETER(Low);
@@ -275,11 +281,19 @@ static VOID NgStackScan(ULONG_PTR Low, UCHAR Major)
 VOID NgStackSample(VOID)
 {
     ULONG_PTR Low, High, Here = (ULONG_PTR)&Low;
+    ULONG Depth, Old;
     IoGetStackLimits(&Low, &High);
-    if (Here > Low && Here <= High && (ULONG)(High - Here) > NgGlobal.MaxStackAtIo)
+    if (Here <= Low || Here > High)
+        return;
+    /* the device reads of unlocked transfers come from several threads at once: keep the deepest reading */
+    Depth = (ULONG)(High - Here);
+    while (Depth > (Old = NgGlobal.MaxStackAtIo))
     {
-        NgGlobal.MaxStackAtIo = (ULONG)(High - Here);
-        DPRINT1("ntfsng: stack: core at device read %lu bytes deep\n", NgGlobal.MaxStackAtIo);
+        if (InterlockedCompareExchange((volatile LONG *)&NgGlobal.MaxStackAtIo, (LONG)Depth, (LONG)Old) == (LONG)Old)
+        {
+            DPRINT1("ntfsng: stack: core at device read %lu bytes deep\n", Depth);
+            break;
+        }
     }
 }
 #endif

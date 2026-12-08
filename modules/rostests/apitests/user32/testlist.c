@@ -65,6 +65,7 @@ extern void func_EditInk(void);
 extern void func_desktop(void);
 extern void func_DesktopHeapNonInteractive(void);
 extern void func_DesktopOtherThreadApis(void);
+extern void func_ClipboardCopyLifetime(void);
 extern void func_ClipboardFormatListener(void);
 extern void func_ClipboardInteractiveRows(void);
 extern void func_ClipboardSetData(void);
@@ -153,6 +154,7 @@ extern void func_MenuItemData(void);
 extern void func_MenuPopupCallbackFailure(void);
 extern void func_ModeChangeDdGlobalFailure(void);
 extern void func_MenuProcessExit(void);
+extern void func_MenuTwoProcesses(void);
 extern void func_MenuTwoThreads(void);
 extern void func_MenuUI(void);
 extern void func_MessageStateAnalyzer(void);
@@ -330,6 +332,7 @@ const struct test winetest_testlist[] =
     { "DesktopHeapNonInteractive", func_DesktopHeapNonInteractive },
     { "DesktopOtherThreadApis", func_DesktopOtherThreadApis },
     { "ClipboardFormatListener", func_ClipboardFormatListener },
+    { "ClipboardCopyLifetime", func_ClipboardCopyLifetime },
     { "ClipboardInteractiveRows", func_ClipboardInteractiveRows },
     { "ClipboardSetData", func_ClipboardSetData },
     { "ClipboardMedBatch", func_ClipboardMedBatch },
@@ -417,6 +420,7 @@ const struct test winetest_testlist[] =
     { "MenuPopupCallbackFailure", func_MenuPopupCallbackFailure },
     { "ModeChangeDdGlobalFailure", func_ModeChangeDdGlobalFailure },
     { "MenuProcessExit", func_MenuProcessExit },
+    { "MenuTwoProcesses", func_MenuTwoProcesses },
     { "MenuTwoThreads", func_MenuTwoThreads },
     { "MenuUI", func_MenuUI },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },

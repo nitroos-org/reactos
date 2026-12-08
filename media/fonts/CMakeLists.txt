@@ -13,6 +13,8 @@ list(APPEND FONT_FILES
     Carlito-BoldItalic.ttf
     Carlito-Italic.ttf
     Carlito-Regular.ttf
+    CascadiaMono-Bold.ttf
+    CascadiaMono-Regular.ttf
     comic.ttf
     comicbd.ttf
     cour.ttf
@@ -85,7 +87,7 @@ endforeach(item)
 
 # Licence texts of the open fonts added for script coverage; the OFL and the Apache licence require them to travel with the fonts.
 # The file names are unique because setup copies files by their source name.
-foreach(item Selawik Carlito Caladea NotoSansCJK NotoSansSymbols2 NotoEmoji)
+foreach(item Selawik Carlito Caladea CascadiaMono NotoSansCJK NotoSansSymbols2 NotoEmoji)
     add_cd_file(FILE "${CMAKE_CURRENT_SOURCE_DIR}/doc/${item}/${item}-LICENSE.txt" DESTINATION reactos/3rdParty FOR all)
 endforeach(item)
 add_cd_file(FILE "${CMAKE_CURRENT_SOURCE_DIR}/doc/Fonts-SOURCES.txt" DESTINATION reactos/3rdParty FOR all)

@@ -1,4 +1,4 @@
-include_directories(${REACTOS_SOURCE_DIR}/modules/rosapps/drivers/vcdrom)
+include_directories(${REACTOS_SOURCE_DIR}/drivers/storage/vcdrom)
 
 list(APPEND SOURCE
     vcdcontroltool.c)

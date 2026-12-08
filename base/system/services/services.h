@@ -342,7 +342,21 @@ ScmReadFailureActions(HKEY hServiceKey,
 DWORD ScmInitializeSecurity(VOID);
 VOID ScmShutdownSecurity(VOID);
 
+/* The descriptor of the service control manager: read and replaced with the lock */
 extern PSECURITY_DESCRIPTOR pScmManagerSD;
+
+VOID ScmLockManagerSD(VOID);
+VOID ScmUnlockManagerSD(VOID);
+
+/* Stores pSecurityDescriptor as the descriptor of the service control manager (the registry), not in memory */
+DWORD
+ScmStoreManagerSD(
+    _In_ PSECURITY_DESCRIPTOR pSecurityDescriptor);
+
+/* Replaces the descriptor in memory (the caller holds the lock); the old one is freed */
+VOID
+ScmReplaceManagerSD(
+    _In_ PSECURITY_DESCRIPTOR pSecurityDescriptor);
 
 DWORD
 ScmCreateDefaultServiceSD(

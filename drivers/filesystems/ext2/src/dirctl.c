@@ -842,7 +842,8 @@ Ext2QueryDirectory (IN PEXT2_IRP_CONTEXT IrpContext)
                 RecLen = ext3_rec_len_from_disk(pDir->rec_len);
             }
 
-            if (!pDir->inode || pDir->inode >= INODES_COUNT) {
+            /* inode numbers run from 1 to s_inodes_count, the last one included */
+            if (!pDir->inode || pDir->inode > INODES_COUNT) {
                 goto ProcessNextEntry;
             }
 

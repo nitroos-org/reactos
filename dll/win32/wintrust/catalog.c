@@ -87,6 +87,7 @@ struct cryptcat
     WCHAR *filename;
     DWORD open_flags;
     DWORD version;
+    BOOL valid; /* the file held a catalog when it was opened */
     CRYPTCATSTORE store;
     struct catattr **attrs;
     DWORD attr_count, attr_cap;
@@ -683,6 +684,7 @@ HANDLE WINAPI CryptCATOpen(WCHAR *filename, DWORD flags, HCRYPTPROV hProv,
     cc->open_flags = flags;
     cc->filename = strdupW_(filename);
     cc->version = dwPublicVersion == CRYPTCAT_VERSION_2 ? CRYPTCAT_VERSION_2 : CRYPTCAT_VERSION_1;
+    cc->valid = valid;
     if (!cc->filename)
     {
         CryptMsgClose(hmsg);
@@ -717,6 +719,21 @@ HANDLE WINAPI CryptCATOpen(WCHAR *filename, DWORD flags, HCRYPTPROV hProv,
     cc->magic = CRYPTCAT_MAGIC;
     SetLastError(ERROR_SUCCESS);
     return cc;
+}
+
+/* TRUE if the file holds a catalog that can be read: CryptCATOpen takes any file, the one with no catalog in it
+ * has no members and no attributes. On failure the last error is the one of the open (the file is missing,
+ * ...) or ERROR_BAD_FORMAT. */
+BOOL WINTRUST_IsCatalogFile(const WCHAR *filename)
+{
+    HANDLE cat = CryptCATOpen((WCHAR *)filename, CRYPTCAT_OPEN_EXISTING, 0, 0, 0);
+    BOOL valid;
+
+    if (cat == INVALID_HANDLE_VALUE) return FALSE;
+    valid = ((struct cryptcat *)cat)->valid;
+    CryptCATClose(cat);
+    if (!valid) SetLastError(ERROR_BAD_FORMAT);
+    return valid;
 }
 
 /***********************************************************************

@@ -23,6 +23,7 @@
 #include <linux/errno.h>
 #include <linux/slab.h>
 #endif
+#include "ondisk.h"
 
 /*
  * Maintain information about the progress of the recovery job, so that
@@ -449,6 +450,20 @@ static int do_one_pass(journal_t *journal,
                     J_ASSERT(obh != NULL);
                     blocknr = be32_to_cpu(tag->t_blocknr);
 
+                    /* the tag's block number comes from the disk: a block
+                       of the device (block 0 is journaled too: it holds the
+                       superblock with 4 KiB blocks) */
+                    {
+                        ULONGLONG blocks = (ULONGLONG)journal->j_fs_dev->bd_part.PartitionLength.QuadPart /
+                                           journal->j_blocksize;
+                        if ((ULONGLONG)blocknr >= blocks) {
+                            printk(KERN_ERR "JBD: tag block %lu beyond the volume\n", blocknr);
+                            success = -EIO;
+                            brelse(obh);
+                            goto skip_write;
+                        }
+                    }
+
                     /* If the block has been
                      * revoked, then we're all done
                      * here. */
@@ -478,8 +493,11 @@ static int do_one_pass(journal_t *journal,
                     lock_buffer(nbh);
                     memcpy(nbh->b_data, obh->b_data,
                            journal->j_blocksize);
+                    /* an escaped block began with the journal magic, which
+                       the log copy has zeroed: put it back in the block being
+                       restored (nbh), not in the descriptor block (bh) */
                     if (flags & JFS_FLAG_ESCAPE) {
-                        *((__be32 *)bh->b_data) =
+                        *((__be32 *)nbh->b_data) =
                             cpu_to_be32(JFS_MAGIC_NUMBER);
                     }
 
@@ -571,12 +589,17 @@ failed:
 static int scan_revoke_records(journal_t *journal, struct buffer_head *bh,
                                tid_t sequence, struct recovery_info *info)
 {
-    journal_revoke_header_t *header;
     int offset, max;
+    uint32_t count;
 
-    header = (journal_revoke_header_t *) bh->b_data;
     offset = sizeof(journal_revoke_header_t);
-    max = be32_to_cpu(header->r_count);
+
+    /* r_count (in the journal_revoke_header_t), the bytes of the record,
+       comes from the disk: it must lie in the block the loop below reads, as
+       later Linux jbd2 checks it */
+    if (!jbd_revoke_count_ok(bh->b_data, journal->j_blocksize, &count))
+        return -EINVAL;
+    max = (int)count;
 
     while (offset < max) {
         unsigned long blocknr;

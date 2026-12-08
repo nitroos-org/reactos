@@ -139,6 +139,8 @@ typedef struct _ADDRESS_FILE {
                                              connections may still hold the object */
     UCHAR TTL;                            /* Time to live stored in packets sent from this address file */
     UINT DF;                              /* Don't fragment */
+    BOOLEAN DfRefuseOversize;             /* An ICMP echo request with DF: a datagram larger than the interface MTU
+                                             is not sent (STATUS_INVALID_BUFFER_SIZE) instead of being fragmented */
     UINT BCast;                           /* Receive broadcast packets */
     UINT HeaderIncl;                      /* Include header in RawIP packets */
     DATAGRAM_COMPLETION_ROUTINE Complete; /* Completion routine for delete request */

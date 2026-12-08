@@ -20,6 +20,8 @@ HANDLE WINAPI GdiConvertEnhMetaFile(HANDLE);
 HANDLE WINAPI GdiCreateLocalEnhMetaFile(HANDLE);
 HANDLE WINAPI GdiCreateLocalMetaFilePict(HANDLE);
 
+static VOID IntOwnPurge(VOID);
+
 
 /*
  * @implemented
@@ -28,7 +30,12 @@ BOOL
 WINAPI
 OpenClipboard(HWND hWndNewOwner)
 {
-    return NtUserOpenClipboard(hWndNewOwner, 0);
+    BOOL ret = NtUserOpenClipboard(hWndNewOwner, 0);
+
+    /* the blocks of data that another process took off the clipboard are the system's to free */
+    if (ret)
+        IntOwnPurge();
+    return ret;
 }
 
 /*
@@ -154,7 +161,11 @@ RegisterClipboardFormatW(LPCWSTR lpszFormat)
    in this process GetClipboardData hands the same handle back (the clipboard holds a copy for other processes),
    the block is freed when another block is put into the same format and when the process empties the clipboard
    (measured on Windows Server 2022). The kernel's handle of the copy tells whether the clipboard still holds
-   what this process put there. */
+   what this process put there.
+   The copies GetClipboardData makes of data it has to copy (another process's data, a format made from
+   another one) are kept in the same table, one per format: while the clipboard holds the same data the call
+   returns the same copy instead of making a new one, and the copy is freed when the clipboard's data of that
+   format is another one at a later call, and when the process empties the clipboard. */
 #define MAX_OWN_DATA 48
 static struct { UINT fmt; HANDLE hKernel; HANDLE hLocal; } g_OwnData[MAX_OWN_DATA];
 static LONG g_OwnLock;
@@ -163,6 +174,22 @@ static VOID IntOwnLock(VOID) { while (InterlockedExchange(&g_OwnLock, 1)) Sleep(
 static VOID IntOwnUnlock(VOID) { InterlockedExchange(&g_OwnLock, 0); }
 
 /* a block the application may have freed against the rules: never trust it blindly */
+static BOOL
+IntOwnBlockIsValid(HANDLE hLocal)
+{
+    BOOL fValid = FALSE;
+
+    _SEH2_TRY
+    {
+        fValid = hLocal && GlobalFlags(hLocal) != GMEM_INVALID_HANDLE;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    _SEH2_END;
+    return fValid;
+}
+
 static VOID
 IntFreeOwnBlock(HANDLE hLocal)
 {
@@ -177,11 +204,13 @@ IntFreeOwnBlock(HANDLE hLocal)
     _SEH2_END;
 }
 
-static VOID
-IntOwnRecord(UINT fmt, HANDLE hKernel, HANDLE hLocal)
+/* FALSE when the table has no room for a new format */
+static BOOL
+IntOwnTryRecord(UINT fmt, HANDLE hKernel, HANDLE hLocal)
 {
     int i, iFree = -1;
     HANDLE hOld = NULL;
+    BOOL fRecorded = TRUE;
 
     IntOwnLock();
     for (i = 0; i < MAX_OWN_DATA; i++)
@@ -203,10 +232,24 @@ IntOwnRecord(UINT fmt, HANDLE hKernel, HANDLE hLocal)
         g_OwnData[iFree].hKernel = hKernel;
         g_OwnData[iFree].hLocal = hLocal;
     }
+    else
+        fRecorded = FALSE;
 done:
     IntOwnUnlock();
     if (hOld)
         IntFreeOwnBlock(hOld);
+    return fRecorded;
+}
+
+static VOID
+IntOwnRecord(UINT fmt, HANDLE hKernel, HANDLE hLocal)
+{
+    /* no room: the entries of data the clipboard does not hold any more make room */
+    if (!IntOwnTryRecord(fmt, hKernel, hLocal))
+    {
+        IntOwnPurge();
+        IntOwnTryRecord(fmt, hKernel, hLocal);
+    }
 }
 
 static HANDLE
@@ -246,6 +289,56 @@ IntOwnFreeAll(VOID)
     IntOwnUnlock();
     for (i = 0; i < n; i++)
         IntFreeOwnBlock(ah[i]);
+}
+
+/* Frees the blocks whose data the clipboard no longer holds: another process emptied the clipboard or put other
+   data in the format, and the system freed what it had of this process's block (measured on Windows Server 2022).
+   Only an answer of the kernel that the handle is not clipboard data counts; a refusal for any other reason
+   (access to the window station, a job limit) leaves the entries alone. */
+static VOID
+IntOwnPurge(VOID)
+{
+    int i, j, n = 0;
+    UINT afmt[MAX_OWN_DATA];
+    HANDLE ahKernel[MAX_OWN_DATA], ahLocal[MAX_OWN_DATA];
+    DWORD cb;
+
+    IntOwnLock();
+    for (i = 0; i < MAX_OWN_DATA; i++)
+    {
+        if (g_OwnData[i].hLocal)
+        {
+            afmt[n] = g_OwnData[i].fmt;
+            ahKernel[n] = g_OwnData[i].hKernel;
+            ahLocal[n++] = g_OwnData[i].hLocal;
+        }
+    }
+    IntOwnUnlock();
+
+    for (i = 0; i < n; i++)
+    {
+        BOOL fGone = FALSE;
+
+        if (NtUserCreateLocalMemHandle(ahKernel[i], NULL, 0, &cb) != STATUS_INVALID_HANDLE)
+            continue;
+
+        /* still the entry that was looked at? (another thread may have replaced it) */
+        IntOwnLock();
+        for (j = 0; j < MAX_OWN_DATA; j++)
+        {
+            if (g_OwnData[j].hLocal == ahLocal[i] && g_OwnData[j].fmt == afmt[i] &&
+                g_OwnData[j].hKernel == ahKernel[i])
+            {
+                g_OwnData[j].hLocal = NULL;
+                g_OwnData[j].hKernel = NULL;
+                fGone = TRUE;
+                break;
+            }
+        }
+        IntOwnUnlock();
+        if (fGone)
+            IntFreeOwnBlock(ahLocal[i]);
+    }
 }
 
 /* The metafile formats (CF_ENHMETAFILE, CF_METAFILEPICT and their DSP variants). Like the memory blocks above
@@ -579,11 +672,13 @@ GetClipboardData(UINT uFormat)
     PVOID pData = NULL;
     DWORD cbData = 0;
     GETCLIPBDATA gcd;
+    HANDLE hKernelData;
 
     RtlZeroMemory(&gcd, sizeof(gcd));
     hData = NtUserGetClipboardData(uFormat, &gcd);
     if (!hData)
         return NULL;
+    hKernelData = hData;
 
     switch (uFormat)
     {
@@ -600,7 +695,8 @@ GetClipboardData(UINT uFormat)
 
         /* what this process put there itself comes back as it was put (same handle) */
         hOwn = (gcd.uFmtRet == uFormat) ? IntOwnFind(uFormat, hData) : NULL;
-        if (hOwn)
+        /* a block the application freed against the rules is not handed out again */
+        if (hOwn && IntOwnBlockIsValid(hOwn))
             return hOwn;
 
         NtUserCreateLocalMemHandle(hData, NULL, 0, &cbData);
@@ -611,6 +707,10 @@ GetClipboardData(UINT uFormat)
         pData = hGlobal;
         NtUserCreateLocalMemHandle(hData, pData, cbData, NULL);
         hData = hGlobal;
+
+        /* the copy belongs to the system: kept for the next call while the clipboard holds this data */
+        if (gcd.uFmtRet == uFormat)
+            IntOwnRecord(uFormat, hKernelData, hGlobal);
     }
 
     if (gcd.uFmtRet != uFormat)
@@ -658,7 +758,10 @@ GetClipboardData(UINT uFormat)
 
             scd.fGlobalHandle = TRUE;
             hMem = NtUserConvertMemHandle(pData, GlobalSize(hData));
-            NtUserSetClipboardData(uFormat, hMem, &scd);
+            /* the block handed out is the system's copy of what the clipboard holds in this format now: the
+               next call finds it by the kernel's handle of what was stored */
+            if (NtUserSetClipboardData(uFormat, hMem, &scd) == hMem && hMem)
+                IntOwnRecord(uFormat, hMem, hData);
         }
         else if (hData)
             NtUserSetClipboardData(uFormat, hData, &scd);

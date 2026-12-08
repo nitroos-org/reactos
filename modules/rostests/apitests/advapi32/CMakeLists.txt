@@ -185,6 +185,7 @@ list(APPEND SOURCE
     ServiceFailureActions.c
     ServiceRecovery.c
     ServiceScreenDC.c
+    ServiceManagerSecurity.c
     ServiceSetOwner.c
     ServiceSid.c
     ServiceVirtualAccount.c

@@ -471,8 +471,17 @@ PerformMount(VOID)
         hLet = OpenLetter(wMountLetter);
         if (hLet != INVALID_HANDLE_VALUE)
         {
-            /* And issue the mount IOCTL */
-            Res = DeviceIoControl(hLet, IOCTL_VCDROM_MOUNT_IMAGE, &MountParams, sizeof(MountParams), NULL, 0, &BytesRead, NULL);
+            /* The driver takes the image from a handle that we open with our own rights */
+            HANDLE hImage = CreateFileW(szFileName, FILE_READ_DATA, FILE_SHARE_READ, NULL,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            Res = FALSE;
+            if (hImage != INVALID_HANDLE_VALUE)
+            {
+                MountParams.FileHandle = (ULONG64)(LONG_PTR)hImage;
+                /* And issue the mount IOCTL */
+                Res = DeviceIoControl(hLet, IOCTL_VCDROM_MOUNT_IMAGE, &MountParams, sizeof(MountParams), NULL, 0, &BytesRead, NULL);
+                CloseHandle(hImage);
+            }
 
             CloseHandle(hLet);
 
@@ -485,7 +494,7 @@ PerformMount(VOID)
                 wsprintf(szKeyName, L"SYSTEM\\CurrentControlSet\\Services\\Vcdrom\\Parameters\\Device%c", wMountLetter);
                 if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, szKeyName, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_CREATE_SUB_KEY | KEY_SET_VALUE, NULL, &hKey, NULL) == ERROR_SUCCESS)
                 {
-                    wcsncpy(szKeyName, MountParams.Path, MountParams.Length);
+                    wcsncpy(szKeyName, MountParams.Path, MountParams.Length / sizeof(WCHAR));
                     szKeyName[MountParams.Length / sizeof(WCHAR)] = 0;
                     RegSetValueExW(hKey, L"IMAGE", 0, REG_SZ, (BYTE *)szKeyName, MountParams.Length);
 

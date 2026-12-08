@@ -95,6 +95,7 @@ SysWOW64/cabinet.dll
 SysWOW64/mspatcha.dll
 SysWOW64/sxs.dll
 SysWOW64/odbccp32.dll
+SysWOW64/virtdisk.dll
 SysWOW64/wtsapi32.dll
 SysWOW64/normaliz.dll
 SysWOW64/ole32.dll

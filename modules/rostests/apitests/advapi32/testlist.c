@@ -196,6 +196,7 @@ extern void func_ServiceEnv(void);
 extern void func_ServiceFailureActions(void);
 extern void func_ServiceRecovery(void);
 extern void func_ServiceScreenDC(void);
+extern void func_ServiceManagerSecurity(void);
 extern void func_ServiceSetOwner(void);
 extern void func_ServiceSid(void);
 extern void func_ServiceVirtualAccount(void);
@@ -445,6 +446,7 @@ const struct test winetest_testlist[] =
     { "ServiceFailureActions", func_ServiceFailureActions },
     { "ServiceRecovery", func_ServiceRecovery },
     { "ServiceScreenDC", func_ServiceScreenDC },
+    { "ServiceManagerSecurity", func_ServiceManagerSecurity },
     { "ServiceSetOwner", func_ServiceSetOwner },
     { "ServiceSid", func_ServiceSid },
     { "ServiceVirtualAccount", func_ServiceVirtualAccount },

@@ -187,7 +187,7 @@ public:
         NOTIFY_CODE_HANDLER(TTN_SHOW, OnTooltipShow)
     END_MSG_MAP()
 
-    void Initialize(HWND hWndParent, CBalloonQueue * queue);
+    BOOL Initialize(HWND hWndParent, CBalloonQueue * queue);
 };
 
 
@@ -1255,7 +1255,7 @@ LRESULT CNotifyToolbar::OnTooltipShow(INT uCode, LPNMHDR hdr, BOOL& bHandled)
     return 0;
 }
 
-void CNotifyToolbar::Initialize(HWND hWndParent, CBalloonQueue * queue)
+BOOL CNotifyToolbar::Initialize(HWND hWndParent, CBalloonQueue * queue)
 {
     m_BalloonQueue = queue;
 
@@ -1267,7 +1267,9 @@ void CNotifyToolbar::Initialize(HWND hWndParent, CBalloonQueue * queue)
     // HACK & FIXME: CORE-18016
     HWND hwnd = CToolbar::Create(hWndParent, styles);
     m_hWnd = NULL;
-    SubclassWindow(hwnd);
+    // The window could not be created (the desktop heap or the memory is short): nothing to subclass
+    if (!hwnd || !SubclassWindow(hwnd))
+        return FALSE;
 
     // Force the toolbar tooltips window to always show tooltips even if not foreground
     HWND tooltipsWnd = (HWND)SendMessageW(TB_GETTOOLTIPS);
@@ -1284,6 +1286,7 @@ void CNotifyToolbar::Initialize(HWND hWndParent, CBalloonQueue * queue)
     RefreshToolbarMetrics(TRUE);
 
     SetButtonSize(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+    return TRUE;
 }
 
 void CNotifyToolbar::RefreshToolbarMetrics(BOOL bForceRefresh = FALSE)
@@ -1336,7 +1339,9 @@ LRESULT CSysPagerWnd::OnEraseBackground(UINT uMsg, WPARAM wParam, LPARAM lParam,
 
 LRESULT CSysPagerWnd::OnCreate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
-    Toolbar.Initialize(m_hWnd, &m_BalloonQueue);
+    // No toolbar, no tray: the window is not made (WM_CREATE returns -1). Nothing else is set up yet.
+    if (!Toolbar.Initialize(m_hWnd, &m_BalloonQueue))
+        return -1;
     CIconWatcher::Initialize(m_hWnd);
 
     HWND hWndTop = GetAncestor(m_hWnd, GA_ROOT);
@@ -1370,7 +1375,9 @@ LRESULT CSysPagerWnd::OnCreate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bH
 LRESULT CSysPagerWnd::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
     m_BalloonQueue.Deinit();
-    CIconWatcher::Uninitialize();
+    // The window of a pager whose toolbar could not be made never started the icon watcher
+    if (Toolbar.m_hWnd)
+        CIconWatcher::Uninitialize();
     return TRUE;
 }
 

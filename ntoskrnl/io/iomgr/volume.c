@@ -33,20 +33,17 @@ NTAPI
 IopDecrementDeviceObjectRef(IN PDEVICE_OBJECT DeviceObject,
                             IN BOOLEAN UnloadIfUnused)
 {
-    KIRQL OldIrql;
-
-    /* Acquire lock */
-    OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
     ASSERT(DeviceObject->ReferenceCount > 0);
 
-    if (--DeviceObject->ReferenceCount > 0)
+    /*
+     * Interlocked: the opens and the closes of files change the count without a lock
+     * (IopCheckDeviceAndDriver, IopDereferenceDeviceObject); a change under the database
+     * lock alone would lose theirs.
+     */
+    if (InterlockedDecrement(&DeviceObject->ReferenceCount) > 0)
     {
-        KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
         return;
     }
-
-    /* Release lock */
-    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
 
     /* Here, DO is not referenced any longer, check if we have to unload it */
     if (UnloadIfUnused || IoGetDevObjExtension(DeviceObject)->ExtensionFlags &
@@ -145,8 +142,16 @@ IopCheckVpbMounted(IN POPEN_PACKET OpenPacket,
         Vpb->ReferenceCount++;
     }
 
-    /* Release the lock and return the VPB */
+    /* Release the lock */
     IoReleaseVpbSpinLock(OldIrql);
+
+    /*
+     * A locked volume fails the open: drop the reference IopParseDevice took on
+     * the device, as the mount failure above does. Kept, it would keep the
+     * device from ever being deleted.
+     */
+    if (!Vpb) IopDereferenceDeviceObject(DeviceObject, FALSE);
+
     return Vpb;
 }
 
@@ -373,7 +378,7 @@ IopShutdownBaseFileSystems(IN PLIST_ENTRY ListHead)
         DeviceObject = IoGetAttachedDevice(DeviceObject);
 
         ObReferenceObject(DeviceObject);
-        IopInterlockedIncrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+        InterlockedIncrement(&DeviceObject->ReferenceCount);
 
         /* Build the shutdown IRP and call the driver */
         Irp = IoBuildSynchronousFsdRequest(IRP_MJ_SHUTDOWN,
@@ -614,8 +619,12 @@ IopMountVolume(IN PDEVICE_OBJECT DeviceObject,
             /* Save registration operations */
             RegistrationOps = IopFsRegistrationOps;
 
-            /* Release locks */
-            IopInterlockedIncrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+            /*
+             * Release locks. The device keeps a reference during the mount: interlocked, as the
+             * opens and the closes of files change the count without a lock, and dropped with
+             * IopDereferenceDeviceObject, which deletes the device if it was deleted meanwhile.
+             */
+            InterlockedIncrement(&DeviceObject->ReferenceCount);
             ExReleaseResourceLite(&IopDatabaseResource);
 
             /* Call the driver */
@@ -632,7 +641,7 @@ IopMountVolume(IN PDEVICE_OBJECT DeviceObject,
             }
 
             ExAcquireResourceSharedLite(&IopDatabaseResource, TRUE);
-            IopInterlockedDecrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+            IopDereferenceDeviceObject(DeviceObject, FALSE);
 
             /* Check if mounting was successful */
             if (NT_SUCCESS(Status))
@@ -667,7 +676,7 @@ IopMountVolume(IN PDEVICE_OBJECT DeviceObject,
                 if (Status == STATUS_FS_DRIVER_REQUIRED)
                 {
                     /* We need to release the lock */
-                    IopInterlockedIncrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+                    InterlockedIncrement(&DeviceObject->ReferenceCount);
                     ExReleaseResourceLite(&IopDatabaseResource);
 
                     /* Release the device lock if we're holding it */
@@ -681,6 +690,9 @@ IopMountVolume(IN PDEVICE_OBJECT DeviceObject,
 
                     /* Load the FS */
                     IopLoadFileSystemDriver(ParentFsDeviceObject);
+
+                    /* Drop the reference that kept the device while the lock was released */
+                    IopDereferenceDeviceObject(DeviceObject, FALSE);
 
                     /* Check if the device isn't already locked */
                     if (!DeviceIsLocked)
@@ -884,6 +896,9 @@ IoVerifyVolume(IN PDEVICE_OBJECT DeviceObject,
     NTSTATUS Status, VpbStatus;
     PDEVICE_OBJECT FileSystemDeviceObject;
     PVPB Vpb, NewVpb = NULL;
+    BOOLEAN VpbReuse;
+    ULONG RemovePending;
+    KIRQL OldIrql;
     //BOOLEAN WasNotMounted = TRUE;
 
     /* Wait on the device lock */
@@ -949,8 +964,50 @@ IoVerifyVolume(IN PDEVICE_OBJECT DeviceObject,
     /* Check if we had the wrong volume or didn't mount at all */
     if (Status == STATUS_WRONG_VOLUME)
     {
-        /* Create a VPB */
-        VpbStatus = IopCreateVpb(DeviceObject);
+        /*
+         * The device needs a VPB that no volume uses. One that nobody uses
+         * (not mounted, not locked, not referenced, as when the file system
+         * swapped in a fresh one while it dismounted the old volume: cdfs and
+         * fastfat do so when files are still open) is cleared and used again,
+         * in place: it is never freed here. Class drivers and partmgr read
+         * DeviceObject->Vpb and its flags without the VPB lock (any driver
+         * may), so a VPB taken off the device and freed here could be read
+         * after the free. A VPB still in use stays with its owner and the
+         * device gets a fresh one.
+         */
+        IoAcquireVpbSpinLock(&OldIrql);
+        Vpb = DeviceObject->Vpb;
+        VpbReuse = (Vpb && (Vpb->RealDevice == DeviceObject) && !Vpb->ReferenceCount &&
+                    !(Vpb->Flags & (VPB_MOUNTED | VPB_LOCKED | VPB_PERSISTENT)));
+        /* Read now: a VPB in use may go with its owner once the lock is released */
+        RemovePending = Vpb ? (Vpb->Flags & VPB_REMOVE_PENDING) : 0;
+        if (VpbReuse)
+        {
+            /* A device that is being removed keeps refusing mounts (VPB_REMOVE_PENDING) */
+            Vpb->Flags &= VPB_REMOVE_PENDING;
+            Vpb->DeviceObject = NULL;
+            Vpb->SerialNumber = 0;
+            Vpb->VolumeLabelLength = 0;
+            RtlZeroMemory(Vpb->VolumeLabel, sizeof(Vpb->VolumeLabel));
+        }
+        IoReleaseVpbSpinLock(OldIrql);
+        VpbStatus = STATUS_SUCCESS;
+        if (!VpbReuse)
+        {
+            VpbStatus = IopCreateVpb(DeviceObject);
+            if (NT_SUCCESS(VpbStatus) && RemovePending)
+            {
+                /*
+                 * A device that is being removed refuses mounts: the fresh VPB
+                 * keeps refusing them, as the VPBs that the file systems swap
+                 * in do. Without, the mount below would put a volume on a
+                 * device that goes, where no request reaches it any more.
+                 */
+                IoAcquireVpbSpinLock(&OldIrql);
+                DeviceObject->Vpb->Flags |= RemovePending;
+                IoReleaseVpbSpinLock(OldIrql);
+            }
+        }
         if (NT_SUCCESS(VpbStatus))
         {
             PoVolumeDevice(DeviceObject);
@@ -1045,7 +1102,7 @@ IoRegisterFileSystem(IN PDEVICE_OBJECT DeviceObject)
     KeLeaveCriticalRegion();
 
     /* Ensure driver won't be unloaded */
-    IopInterlockedIncrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+    InterlockedIncrement(&DeviceObject->ReferenceCount);
 }
 
 /*
@@ -1078,7 +1135,7 @@ IoUnregisterFileSystem(IN PDEVICE_OBJECT DeviceObject)
     KeLeaveCriticalRegion();
 
     /* Decrease reference count to allow unload */
-    IopInterlockedDecrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+    InterlockedDecrement(&DeviceObject->ReferenceCount);
 }
 
 /*

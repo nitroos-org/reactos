@@ -499,19 +499,49 @@ SetSystemEnvironment(PWSTR* Environment)
 }
 
 
-/* TRUE when the token's user is LocalSystem */
+/* TRUE when the token's user is the well-known account Type */
 static
 BOOL
-IsLocalSystemToken(HANDLE hToken)
+IsTokenOfAccount(HANDLE hToken, WELL_KNOWN_SID_TYPE Type)
 {
     PSID Sid = GetUserSid(hToken);
     BOOL Result;
 
     if (Sid == NULL)
         return FALSE;
-    Result = IsWellKnownSid(Sid, WinLocalSystemSid);
+    Result = IsWellKnownSid(Sid, Type);
     LocalFree(Sid);
     return Result;
+}
+
+/* TRUE when the token's user is LocalSystem */
+static
+BOOL
+IsLocalSystemToken(HANDLE hToken)
+{
+    return IsTokenOfAccount(hToken, WinLocalSystemSid);
+}
+
+/*
+ * TRUE when the token's user is one of the accounts of the services (LocalSystem, LocalService, NetworkService):
+ * their blocks have no HOMEDRIVE and HOMEPATH
+ */
+static
+BOOL
+IsServiceAccountToken(HANDLE hToken)
+{
+    return IsLocalSystemToken(hToken) ||
+           IsTokenOfAccount(hToken, WinLocalServiceSid) ||
+           IsTokenOfAccount(hToken, WinNetworkServiceSid);
+}
+
+/* TRUE when the token's user is named as the computer: LocalSystem and NetworkService */
+static
+BOOL
+IsComputerAccountToken(HANDLE hToken)
+{
+    return IsLocalSystemToken(hToken) ||
+           IsTokenOfAccount(hToken, WinNetworkServiceSid);
 }
 
 
@@ -927,10 +957,10 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
         // are not set by userenv.dll in Windows... See r68284 / CORE-9875
         // FIXME2: This is done by msgina.dll !!
 
-        /* At least <drive letter>:<path>. LocalSystem has no HOMEDRIVE and HOMEPATH, as before this
-         * block named its own profile and as on Windows (measured on Windows Server 2022: unset for
-         * a LocalSystem service and task and for CreateEnvironmentBlock with the LocalSystem token) */
-        if (Length > MinLen && !IsLocalSystemToken(hToken))
+        /* At least <drive letter>:<path>. The accounts of the services have no HOMEDRIVE and HOMEPATH,
+         * as on Windows (measured on Windows Server 2022: unset for a LocalSystem, LocalService and
+         * NetworkService service and task; LocalSystem also for CreateEnvironmentBlock with its token) */
+        if (Length > MinLen && !IsServiceAccountToken(hToken))
         {
             /* Set 'HOMEDRIVE' variable */
             StringCchCopyNW(szValue, ARRAYSIZE(Buffer), Buffer, MinLen);
@@ -956,10 +986,11 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
                              &lpUserName,
                              &lpDomainName))
     {
-        /* LocalSystem is the computer on Windows: USERNAME is the computer name with a dollar sign and
-         * USERDOMAIN the workgroup or domain name (measured on Windows Server 2022 for a LocalSystem
-         * service, a LocalSystem task and CreateEnvironmentBlock with the LocalSystem token) */
-        if (IsLocalSystemToken(hToken))
+        /* LocalSystem and NetworkService are the computer on Windows: USERNAME is the computer name with
+         * a dollar sign and USERDOMAIN the workgroup or domain name (measured on Windows Server 2022 for
+         * a LocalSystem and a NetworkService service and task, and for CreateEnvironmentBlock with the
+         * LocalSystem token) */
+        if (IsComputerAccountToken(hToken))
         {
             PWSTR lpComputer;
             PWSTR lpPrimary = GetPrimaryDomainName();

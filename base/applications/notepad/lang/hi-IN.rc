@@ -181,7 +181,7 @@ BEGIN
     STRING_CR "Mac (CR)"
     STRING_LINE_COLUMN "लाइन%d, स्तंभ%d"
     STRING_PRINTERROR "फ़ाइल '%s' मुद्रित नहीं कर सकता।\n\n सुनिश्चित करें कि प्रिंटर चालू है और ठीक से कॉन्फ़िगर किया गया है।"
-    STRING_DEFAULTFONT "Lucida Console"
+    STRING_DEFAULTFONT "Cascadia Mono"
     STRING_LINE_NUMBER_OUT_OF_RANGE "The specified line number is out of range."
     STRING_NOWPRINTING "Now printing page..."
     STRING_PRINTCANCELING "The print job is being canceled..."

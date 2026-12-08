@@ -35,6 +35,7 @@ list(APPEND SOURCE
     desktop.c
     DesktopHeapNonInteractive.c
     DesktopOtherThreadApis.c
+    ClipboardCopyLifetime.c
     ClipboardFormatListener.c
     ClipboardInteractiveRows.c
     ClipboardSetData.c
@@ -124,6 +125,7 @@ list(APPEND SOURCE
     MenuPopupCallbackFailure.c
     ModeChangeDdGlobalFailure.c
     MenuProcessExit.c
+    MenuTwoProcesses.c
     MenuTwoThreads.c
     MenuUI.c
     MessageStateAnalyzer.c

@@ -7485,10 +7485,14 @@ static void test_WSAPoll(void)
     fdWrite = setup_connector_socket(&address, len, TRUE);
     POLL_CLEAR();
     POLL_SET(fdWrite, POLLIN | POLLOUT);
-    poll_timeout = 2000;
+    /* The refusal is reported after the stack's SYN retries, about 2.0 s here and 2.04 s on Windows Server 2022: a
+     * poll of 2 s ends just before it, and the socket error reads 0 then. WSAPoll reports a refused connect as
+     * POLLWRNORM | POLLHUP | POLLERR (measured on Windows 10 22H2) */
+    poll_timeout = 5000;
     ret = pWSAPoll(fds, ix, poll_timeout);
-todo_wine
-    ok(ret == 0, "expected 0, got %d\n", ret);
+    ok(ret == 1, "expected 1, got %d\n", ret);
+    ok(POLL_ISSET(fdWrite, POLLWRNORM | POLLHUP | POLLERR), "fdWrite socket events incorrect\n");
+    poll_timeout = 2000;
     len = sizeof(id);
     id = 0xdeadbeef;
     err = getsockopt(fdWrite, SOL_SOCKET, SO_ERROR, (char*)&id, &len);

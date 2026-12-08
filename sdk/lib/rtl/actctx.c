@@ -14,6 +14,12 @@
 
 /* Based on Wine 3.2-37c98396 */
 #ifdef __REACTOS__
+#if !DBG
+/* The trace messages of this file are for debugging it: a release build prints none. Every process that
+ * loads a module printed one to its debugger for each lookup (a 32-bit program under a 64-bit debugger:
+ * more than a hundred messages before its entry point), Windows prints none. */
+#define WINE_NO_TRACE_MSGS
+#endif
 #include <stdlib.h>
 
 #include <rtl.h>

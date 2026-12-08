@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A class object read with WBEM_FLAG_USE_AMENDED_QUALIFIERS returns the Values of the enumerated properties next
- * to their ValueMap. Windows keeps them in the ms_409 namespace. The lists below are the interface strings
+ * to their ValueMap; a plain read returns the ValueMap only. Windows keeps the localized ones in the ms_409 namespace. The lists below are the interface strings
  * Windows returns for these enumerations (what a program compares a property value against), in the order and with
  * the flavor measured: Values is Translatable and propagated to derived classes, ValueMap is propagated-origin and
  * propagated to derived classes. There is no Description qualifier here on purpose: Windows returns a descriptive
@@ -130,8 +130,10 @@ static const WCHAR *const process_executionstate_values[] =
     L"Terminated", L"Stopped", L"Growing",
 };
 
-#define VALUES_ROW(c, m, v) { c, m, L"Values", FLAVOR_TEXT, v, ARRAY_SIZE(v) }
-#define MAP_ROW(c, m, v) { c, m, L"ValueMap", FLAVOR_MAP, v, ARRAY_SIZE(v) }
+/* Values is only for a class object read with the amended flag; a ValueMap is there on a plain read too
+ * (measured on Windows 10 22H2) */
+#define VALUES_ROW(c, m, v) { c, m, L"Values", FLAVOR_TEXT, FALSE, v, ARRAY_SIZE(v) }
+#define MAP_ROW(c, m, v) { c, m, L"ValueMap", FLAVOR_MAP, TRUE, v, ARRAY_SIZE(v) }
 
 #define DISK L"Win32_LogicalDisk"
 #define SERVICE L"Win32_Service"
@@ -144,6 +146,7 @@ static const struct
     const WCHAR *member;
     const WCHAR *name;
     LONG flavor;
+    BOOL plain; /* also returned to a read without WBEM_FLAG_USE_AMENDED_QUALIFIERS */
     const WCHAR *const *values;
     UINT count;
 }
@@ -174,8 +177,10 @@ amended_qualifiers[] =
     MAP_ROW( PROCESS, L"Status", status_map ),
 };
 
-/* the names of the amended qualifiers of a property */
-UINT get_amended_qualifier_names( const WCHAR *classname, const WCHAR *member, const WCHAR **names, UINT max )
+/* the names of the localized qualifiers of a property: all of them for an amended class object, the ones a plain
+ * read returns otherwise */
+UINT get_amended_qualifier_names( const WCHAR *classname, const WCHAR *member, BOOL amended, const WCHAR **names,
+                                  UINT max )
 {
     UINT i, count = 0;
 
@@ -184,14 +189,15 @@ UINT get_amended_qualifier_names( const WCHAR *classname, const WCHAR *member, c
     {
         if (wcsicmp( amended_qualifiers[i].class, classname ) || wcsicmp( amended_qualifiers[i].member, member ))
             continue;
+        if (!amended && !amended_qualifiers[i].plain) continue;
         if (count < max) names[count] = amended_qualifiers[i].name;
         count++;
     }
     return count;
 }
 
-HRESULT get_amended_qualifier( const WCHAR *classname, const WCHAR *member, const WCHAR *name, VARIANT *ret,
-                               LONG *flavor )
+HRESULT get_amended_qualifier( const WCHAR *classname, const WCHAR *member, const WCHAR *name, BOOL amended,
+                               VARIANT *ret, LONG *flavor )
 {
     UINT i, j;
 
@@ -202,6 +208,7 @@ HRESULT get_amended_qualifier( const WCHAR *classname, const WCHAR *member, cons
 
         if (wcsicmp( amended_qualifiers[i].class, classname ) || wcsicmp( amended_qualifiers[i].member, member ) ||
             wcsicmp( amended_qualifiers[i].name, name )) continue;
+        if (!amended && !amended_qualifiers[i].plain) continue;
         if (ret)
         {
             if (!(sa = SafeArrayCreateVector( VT_BSTR, 0, amended_qualifiers[i].count ))) return E_OUTOFMEMORY;

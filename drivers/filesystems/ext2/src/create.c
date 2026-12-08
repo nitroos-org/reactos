@@ -81,6 +81,8 @@ Ext2FollowLink (
     PEXT2_MCB       Target = NULL;
 
     USHORT          i;
+    uint32_t        LinkLen = 0;
+    int             FastLink;
 
     _SEH2_TRY {
 
@@ -93,16 +95,24 @@ Ext2FollowLink (
             _SEH2_LEAVE;
         }
 
+        /* the target's length is the inode's size, from the disk: a fast link
+           (no blocks but an EA block) lies in i_block, a slow one in one block */
+        FastLink = ext2_symlink_is_fast(Mcb->Inode.i_blocks, Mcb->Inode.i_file_acl, BLOCK_SIZE);
+        if (!ext2_symlink_len_ok(Mcb->Inode.i_size, FastLink, BLOCK_SIZE, &LinkLen)) {
+            DEBUG(DL_ERR, ("Ext2FollowLink: invalid link size %I64xh\n", (ULONGLONG)Mcb->Inode.i_size));
+            _SEH2_LEAVE;
+        }
+
         /* read the symlink target path */
-        if (!Mcb->Inode.i_blocks) {
+        if (FastLink) {
 
             OemName.Buffer = (PUCHAR) (&Mcb->Inode.i_block[0]);
-            OemName.Length = (USHORT)Mcb->Inode.i_size;
+            OemName.Length = (USHORT)LinkLen;
             OemName.MaximumLength = OemName.Length + 1;
 
         } else {
 
-            OemName.Length = (USHORT)Mcb->Inode.i_size;
+            OemName.Length = (USHORT)LinkLen;
             OemName.MaximumLength = OemName.Length + 1;
             OemName.Buffer = Ext2AllocatePool(PagedPool,
                                               OemName.MaximumLength,
@@ -119,7 +129,7 @@ Ext2FollowLink (
                          Vcb,
                          Mcb,
                          OemName.Buffer,
-                         (ULONG)(Mcb->Inode.i_size),
+                         LinkLen,
                          NULL);
             if (!NT_SUCCESS(Status)) {
                 _SEH2_LEAVE;

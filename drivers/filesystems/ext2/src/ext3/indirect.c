@@ -178,8 +178,13 @@ Ext2GetBlock(
                 goto errorout;
             }
         } else {
-            /* check the block is valid or not */
-            if (BlockArray[0] >= TOTAL_BLOCKS) {
+            /* the block number comes from the disk: 0 is a hole, anything
+               else a block of the volume after the first data block (which
+               holds the superblock) */
+            if (BlockArray[0] != 0 &&
+                !ext2_block_in_volume(BlockArray[0],
+                                      le32_to_cpu(SUPER_BLOCK->s_first_data_block),
+                                      TOTAL_BLOCKS)) {
                 DbgBreak();
                 Status = STATUS_DISK_CORRUPT_ERROR;
                 goto errorout;
@@ -188,7 +193,9 @@ Ext2GetBlock(
 
         *Block = BlockArray[0];
         for (i=1; i < SizeArray; i++) {
-            if (BlockArray[i] == BlockArray[i-1] + 1) {
+            /* a run of following blocks ends with the volume */
+            if (BlockArray[i] == BlockArray[i-1] + 1 &&
+                BlockArray[i] != 0 && (ULONGLONG)BlockArray[i] < TOTAL_BLOCKS) {
                 *Number = *Number + 1;
             } else {
                 break;
@@ -198,8 +205,11 @@ Ext2GetBlock(
 
     } else if (Layer <= 3) {
 
-        /* check the block is valid or not */
-        if (BlockArray[0] == 0 || BlockArray[0] >= TOTAL_BLOCKS) {
+        /* the index block's number comes from the disk: a block of the
+           volume after the first data block */
+        if (!ext2_block_in_volume(BlockArray[0],
+                                  le32_to_cpu(SUPER_BLOCK->s_first_data_block),
+                                  TOTAL_BLOCKS)) {
             DbgBreak();
             Status = STATUS_DISK_CORRUPT_ERROR;
             goto errorout;
@@ -1083,8 +1093,9 @@ Ext2TruncateIndirectFast(
     Ext2ClearAllExtents(&Mcb->MetaExts);
     ClearFlag(Mcb->Flags, MCB_ZONE_INITED);
 
-    /* clear inode blocks & sizes */
-    Mcb->Inode.i_blocks = 0;
+    /* clear inode blocks & sizes: the inode keeps its EA block, which
+       i_blocks counts too */
+    Mcb->Inode.i_blocks = Mcb->Inode.i_file_acl ? (BLOCK_SIZE >> 9) : 0;
     Mcb->Inode.i_size = 0;
     memset(&Mcb->Inode.i_block[0], 0, sizeof(__u32) * 15);
 

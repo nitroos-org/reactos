@@ -25,6 +25,13 @@ static VOID Wow64ResetInitialState(WOW64_CONTEXT *Context)
 {
     /* The flags read back as Windows does: no NT, no IOPL (Windows 10 22H2: 0x202 for kernel32's) */
     Context->EFlags = (Context->EFlags & WOW64_EFLAGS_USER_SANITIZE) | 0x202;
+    /* The selectors of the 32-bit environment, which a thread that has not run reads back (measured on
+     * Windows 10 22H2: CS 0x23, DS, ES, GS and SS 0x2b, FS 0x53). They are the ones the thread runs with
+     * (Wow64CpuToContext), whatever the creating CONTEXT holds: the native i386 values of kernel32's
+     * start context (0x18/0x20/0x38, GS 0) are not selectors of this environment. */
+    Context->SegCs = 0x23;
+    Context->SegSs = Context->SegDs = Context->SegEs = Context->SegGs = 0x2b;
+    Context->SegFs = 0x53;
     Context->Dr0 = Context->Dr1 = Context->Dr2 = Context->Dr3 = 0;
     Context->Dr6 = Context->Dr7 = 0;
     RtlZeroMemory(&Context->FloatSave, sizeof(Context->FloatSave));
@@ -47,7 +54,12 @@ NTSTATUS Wow64CreateThread(HANDLE *Handle, ACCESS_MASK Access,
     TEB Teb;
     TEB32 Teb32;
     ULONG_PTR Peb32;
-    SIZE_T Size = 1024 * 1024, Zero = 0;
+    /* The native stack shares the guest's 2 or 4 GiB with the guest stacks, so every megabyte of it
+     * shortens the thread count of a 32-bit program. What the layer needs on it, measured: a nested window callback 3.4 to 3.8 KiB and win32k
+     * stops the nesting at 11 to 18 levels (70 KiB at the deepest measured, with a chain of hooks); a nested APC 3.1 KiB,
+     * which only the stack limits (115 levels in 384 KiB, 322 in the 1 MiB it had); the largest frame
+     * of a thunk is 12 KiB. Nested sends and exceptions take none. */
+    SIZE_T Size = 384 * 1024, Zero = 0;
     PVOID ContextAddress, Guard;
     ULONG OldProtect;
     HANDLE Thread = NULL;

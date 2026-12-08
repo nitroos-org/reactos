@@ -179,7 +179,7 @@ BEGIN
     STRING_CR "Mac (CR)"
     STRING_LINE_COLUMN "%d. Satır, %d. Sütun"
     STRING_PRINTERROR """%s"" dosyası yazdırılamıyor.\n\nYazıcının, açık olduğundan ve doğru yapılandırıldığından emin olunuz."
-    STRING_DEFAULTFONT "Lucida Console"
+    STRING_DEFAULTFONT "Cascadia Mono"
     STRING_LINE_NUMBER_OUT_OF_RANGE "Belirtilen satır numarası aralık dışındadır."
     STRING_NOWPRINTING "Yazdırılıyor..."
     STRING_PRINTCANCELING "Yazdırma işi iptal ediliyor..."

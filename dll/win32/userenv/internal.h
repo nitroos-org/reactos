@@ -63,7 +63,8 @@ typedef enum _PROFILE_DIR_KIND
     ProfileDirRoot,         /* the root of the system volume */
     ProfileDirConfig,       /* Windows\System32\config: SYSTEM and Administrators only */
     ProfileDirBootFile,     /* A boot file in the root of the system partition: Users read only */
-    ProfileDirUser      /* The profile of a user: SYSTEM, Administrators and that user */
+    ProfileDirUser,     /* The profile of a user: SYSTEM, Administrators and that user */
+    ProfileDirSystemProfile /* The profile of LocalSystem: SYSTEM and Administrators only */
 } PROFILE_DIR_KIND;
 
 VOID

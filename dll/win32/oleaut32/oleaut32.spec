@@ -413,6 +413,10 @@
 442 stdcall RegisterTypeLibForUser(ptr wstr wstr)
 443 stdcall UnRegisterTypeLibForUser(ptr long long long long)
 
+@ stdcall -arch=win64 BSTR_UserFree64(ptr ptr) BSTR_UserFree
+@ stdcall -arch=win64 BSTR_UserMarshal64(ptr ptr ptr) BSTR_UserMarshal
+@ stdcall -arch=win64 BSTR_UserSize64(ptr long ptr) BSTR_UserSize
+@ stdcall -arch=win64 BSTR_UserUnmarshal64(ptr ptr ptr) BSTR_UserUnmarshal
 @ stdcall -private DllCanUnloadNow()
 @ stdcall -private DllGetClassObject(ptr ptr ptr)
 @ stdcall -private DllRegisterServer()

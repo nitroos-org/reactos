@@ -529,6 +529,7 @@ DispEchoRequest(
     PICMP_PACKET_CONTEXT SendContext;
     LARGE_INTEGER RequestTimeout;
     UINT8 SavedTtl;
+    UINT SavedDf;
     BOOLEAN Wow64;
 
     TI_DbgPrint(DEBUG_ICMP, ("About to send datagram, OutputBufferLength: %u, SystemBuffer: %p\n", OutputBufferLength, Irp->AssociatedIrp.SystemBuffer));
@@ -650,12 +651,16 @@ DispEchoRequest(
     ((PICMP_HEADER)Buffer)->Checksum = IPv4Checksum(Buffer, RequestSize, 0);
     /* Without options (IcmpSendEcho with NULL RequestOptions) the TTL is the default, not 0. */
     SavedTtl = Request->HasOptions ? Request->Ttl : 128;
+    /* The request shares its buffer with the reply, which is cleared below: the flag is read first */
+    SavedDf = (Request->HasOptions && (Request->Flags & IP_FLAG_DF)) ? 1 : 0;
 
     RtlZeroMemory(Irp->AssociatedIrp.SystemBuffer, OutputBufferLength);
 
     LockObject(AddrFile);
 
     AddrFile->TTL = SavedTtl;
+    AddrFile->DF = SavedDf;
+    AddrFile->DfRefuseOversize = SavedDf != 0;
     AddrFile->ReceiveDatagramHandlerContext = SendContext;
     AddrFile->ReceiveDatagramHandler = ReceiveDatagram;
     AddrFile->RegisteredReceiveDatagramHandler = TRUE;
@@ -686,6 +691,18 @@ DispEchoRequest(
         ExFreePoolWithTag(SendContext, OUT_DATA_TAG);
 
         TI_DbgPrint(DEBUG_ICMP, ("Failed to send a datagram: 0x%x\n", Status));
+
+        if (Status == STATUS_INVALID_BUFFER_SIZE)
+        {
+            /* "Don't fragment" and larger than the interface: the call fails with IP_PACKET_TOO_BIG, which the caller
+               reads from the status of the reply it finds when there is no reply (as for a time-out) */
+            UINT32 ReplySize = IcmpReplySize(Wow64);
+
+            RtlZeroMemory(Irp->AssociatedIrp.SystemBuffer, ReplySize);
+            ((PICMP_ECHO_REPLY)Irp->AssociatedIrp.SystemBuffer)->Status = IP_PACKET_TOO_BIG;
+            Irp->IoStatus.Information = ReplySize;
+            return STATUS_SUCCESS;
+        }
         return Status;
     }
 

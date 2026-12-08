@@ -26,6 +26,7 @@ typedef IO_STACK_LOCATION EXTENDED_IO_STACK_LOCATION, *PEXTENDED_IO_STACK_LOCATI
 #include <linux/ext3_fs.h>
 #include <linux/ext3_fs_i.h>
 #include <linux/ext4.h>
+#include "ondisk.h"
 
 /* DEBUG ****************************************************************/
 #if DBG
@@ -1742,21 +1743,25 @@ Ext2TruncateExtent(
 // generic.c
 //
 
+/* the high words of the block counts are only there with the 64bit
+   feature (Linux ext4_blocks_count and the like) */
+#define EXT3_SB_64BIT(es) ((le32_to_cpu((es)->s_feature_incompat) & EXT4_FEATURE_INCOMPAT_64BIT) != 0)
+
 static inline ext3_fsblk_t ext3_blocks_count(struct ext3_super_block *es)
 {
-    return ((ext3_fsblk_t)le32_to_cpu(es->s_blocks_count_hi) << 32) |
+    return (EXT3_SB_64BIT(es) ? (ext3_fsblk_t)le32_to_cpu(es->s_blocks_count_hi) << 32 : 0) |
            le32_to_cpu(es->s_blocks_count);
 }
 
 static inline ext3_fsblk_t ext3_r_blocks_count(struct ext3_super_block *es)
 {
-    return ((ext3_fsblk_t)le32_to_cpu(es->s_r_blocks_count_hi) << 32) |
+    return (EXT3_SB_64BIT(es) ? (ext3_fsblk_t)le32_to_cpu(es->s_r_blocks_count_hi) << 32 : 0) |
            le32_to_cpu(es->s_r_blocks_count);
 }
 
 static inline ext3_fsblk_t ext3_free_blocks_count(struct ext3_super_block *es)
 {
-    return ((ext3_fsblk_t)le32_to_cpu(es->s_free_blocks_count_hi) << 32) |
+    return (EXT3_SB_64BIT(es) ? (ext3_fsblk_t)le32_to_cpu(es->s_free_blocks_count_hi) << 32 : 0) |
            le32_to_cpu(es->s_free_blocks_count);
 }
 
@@ -1863,6 +1868,9 @@ Ext2PutGroup(IN PEXT2_VCB Vcb);
 
 VOID
 Ext2DropBH(IN PEXT2_VCB Vcb);
+
+VOID
+Ext2DropUnusedBH(IN PEXT2_VCB Vcb);
 
 NTSTATUS
 Ext2FlushVcb(IN PEXT2_VCB Vcb);

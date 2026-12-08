@@ -428,6 +428,25 @@ ScmAccessCheckClient(
 }
 
 
+/* AccessCheck of the RPC client against the descriptor of the service control manager, which can be replaced */
+static DWORD
+ScmAccessCheckManager(
+    _In_ DWORD dwDesiredAccess,
+    _Out_ PDWORD pdwGrantedAccess)
+{
+    DWORD dwError;
+
+    ScmLockManagerSD();
+    dwError = ScmAccessCheckClient(pScmManagerSD,
+                                   dwDesiredAccess,
+                                   &ScmManagerMapping,
+                                   pdwGrantedAccess);
+    ScmUnlockManagerSD();
+
+    return dwError;
+}
+
+
 /*
  * The access check at handle open ("Service Security and Access Rights": OpenSCManager and OpenService check
  * the requested rights against the descriptor of the service control manager or of the service). The
@@ -450,18 +469,12 @@ ScmCheckAccess(SC_HANDLE Handle,
            Windows: 5, not the 1314 of a caller who may connect but lacks SeSecurityPrivilege) */
         if (dwDesiredAccess & ACCESS_SYSTEM_SECURITY)
         {
-            dwError = ScmAccessCheckClient(pScmManagerSD,
-                                           SC_MANAGER_CONNECT,
-                                           &ScmManagerMapping,
-                                           &dwGranted);
+            dwError = ScmAccessCheckManager(SC_MANAGER_CONNECT, &dwGranted);
             if (dwError != ERROR_SUCCESS)
                 return dwError;
         }
 
-        dwError = ScmAccessCheckClient(pScmManagerSD,
-                                       dwDesiredAccess,
-                                       &ScmManagerMapping,
-                                       &dwGranted);
+        dwError = ScmAccessCheckManager(dwDesiredAccess, &dwGranted);
         if (dwError != ERROR_SUCCESS)
             return dwError;
 
@@ -1791,12 +1804,13 @@ RQueryServiceObjectSecurity(
                                       DesiredAccess))
             return ERROR_ACCESS_DENIED;
 
-        /* The descriptor of the service control manager does not change after the start */
+        ScmLockManagerSD();
         Status = RtlQuerySecurityObject(pScmManagerSD,
                                         dwSecurityInformation,
                                         (PSECURITY_DESCRIPTOR)lpSecurityDescriptor,
                                         cbBufSize,
                                         &dwBytesNeeded);
+        ScmUnlockManagerSD();
         if (NT_SUCCESS(Status))
         {
             *pcbBytesNeeded = dwBytesNeeded;
@@ -1883,7 +1897,8 @@ RQueryServiceObjectSecurity(
 static
 VOID
 ScmMapGenericAcl(
-    _Inout_opt_ PACL pAcl)
+    _Inout_opt_ PACL pAcl,
+    _In_ PGENERIC_MAPPING pMapping)
 {
     PACE_HEADER pAce;
     ULONG i;
@@ -1899,8 +1914,89 @@ ScmMapGenericAcl(
         /* Every ACE type keeps its access mask right after the header */
         if (!(pAce->AceFlags & INHERIT_ONLY_ACE) &&
             pAce->AceSize >= sizeof(ACE_HEADER) + sizeof(ACCESS_MASK))
-            RtlMapGenericMask((PACCESS_MASK)(pAce + 1), &ScmServiceMapping);
+            RtlMapGenericMask((PACCESS_MASK)(pAce + 1), pMapping);
     }
+}
+
+
+/*
+ * SetServiceObjectSecurity on a handle of the service control manager: the descriptor is replaced
+ * (and stored) as for a service, with the manager's own rights. The caller has checked the access
+ * the handle needs for the parts that are set.
+ */
+static
+DWORD
+ScmSetManagerObjectSecurity(
+    _In_ DWORD dwSecurityInformation,
+    _In_ PSECURITY_DESCRIPTOR pNewSD)
+{
+    PSECURITY_DESCRIPTOR pWorkSD = NULL;
+    PACL pAcl = NULL;
+    BOOLEAN bPresent = FALSE, bDefaulted;
+    NTSTATUS Status;
+    DWORD dwLength;
+    DWORD dwError;
+
+    /* The owner a caller may give is the same as for a service */
+    if (dwSecurityInformation & OWNER_SECURITY_INFORMATION)
+    {
+        PSID pNewOwner = NULL;
+
+        RtlGetOwnerSecurityDescriptor(pNewSD, &pNewOwner, &bDefaulted);
+        if (!ScmCallerMayOwn(pNewOwner))
+            return ERROR_INVALID_OWNER;
+    }
+
+    if (dwSecurityInformation & DACL_SECURITY_INFORMATION)
+    {
+        if (NT_SUCCESS(RtlGetDaclSecurityDescriptor(pNewSD, &bPresent, &pAcl, &bDefaulted)) && bPresent)
+            ScmMapGenericAcl(pAcl, &ScmManagerMapping);
+    }
+    if (dwSecurityInformation & SACL_SECURITY_INFORMATION)
+    {
+        pAcl = NULL;
+        bPresent = FALSE;
+        if (NT_SUCCESS(RtlGetSaclSecurityDescriptor(pNewSD, &bPresent, &pAcl, &bDefaulted)) && bPresent)
+            ScmMapGenericAcl(pAcl, &ScmManagerMapping);
+    }
+
+    ScmLockManagerSD();
+
+    /* The change is made on a copy; the descriptor in use is replaced only when the copy is stored */
+    dwLength = RtlLengthSecurityDescriptor(pScmManagerSD);
+    pWorkSD = RtlAllocateHeap(RtlGetProcessHeap(), 0, dwLength);
+    if (pWorkSD == NULL)
+    {
+        dwError = ERROR_OUTOFMEMORY;
+        goto done;
+    }
+    RtlCopyMemory(pWorkSD, pScmManagerSD, dwLength);
+
+    Status = RtlSetSecurityObject(dwSecurityInformation,
+                                  pNewSD,
+                                  &pWorkSD,
+                                  &ScmManagerMapping,
+                                  NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        dwError = RtlNtStatusToDosError(Status);
+        goto done;
+    }
+
+    dwError = ScmStoreManagerSD(pWorkSD);
+    if (dwError != ERROR_SUCCESS)
+        goto done;
+
+    ScmReplaceManagerSD(pWorkSD);
+    pWorkSD = NULL;
+
+done:
+    ScmUnlockManagerSD();
+
+    if (pWorkSD != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, pWorkSD);
+
+    return dwError;
 }
 
 
@@ -1913,7 +2009,8 @@ RSetServiceObjectSecurity(
     LPBYTE lpSecurityDescriptor,
     DWORD dwSecurityDescriptorSize)
 {
-    PSERVICE_HANDLE hSvc;
+    PMANAGER_HANDLE hMgr;
+    PSERVICE_HANDLE hSvc = NULL;
     PSERVICE lpService;
     ACCESS_MASK DesiredAccess = 0;
     HANDLE hToken = NULL;
@@ -1924,8 +2021,11 @@ RSetServiceObjectSecurity(
 
     DPRINT("RSetServiceObjectSecurity() called\n");
 
-    hSvc = ScmGetServiceFromHandle(hService);
-    if (hSvc == NULL)
+    /* A handle of the service control manager or of a service */
+    hMgr = ScmGetServiceManagerFromHandle(hService);
+    if (hMgr == NULL)
+        hSvc = ScmGetServiceFromHandle(hService);
+    if (hMgr == NULL && hSvc == NULL)
     {
         DPRINT1("Invalid service handle\n");
         return ERROR_INVALID_HANDLE;
@@ -1972,12 +2072,16 @@ RSetServiceObjectSecurity(
             return ERROR_INVALID_PARAMETER;
     }
 
-    if (!RtlAreAllAccessesGranted(hSvc->Handle.GrantedAccess,
+    if (!RtlAreAllAccessesGranted(hMgr != NULL ? hMgr->Handle.GrantedAccess : hSvc->Handle.GrantedAccess,
                                   DesiredAccess))
     {
-        DPRINT1("Insufficient access rights! 0x%lx\n", hSvc->Handle.GrantedAccess);
+        DPRINT1("Insufficient access rights!\n");
         return ERROR_ACCESS_DENIED;
     }
+
+    if (hMgr != NULL)
+        return ScmSetManagerObjectSecurity(dwSecurityInformation,
+                                           (PSECURITY_DESCRIPTOR)lpSecurityDescriptor);
 
     lpService = hSvc->ServiceEntry;
     if (lpService == NULL)
@@ -2015,14 +2119,14 @@ RSetServiceObjectSecurity(
         PACL pAcl = NULL;
         BOOLEAN bPresent = FALSE, bDefaulted;
         if (NT_SUCCESS(RtlGetDaclSecurityDescriptor((PSECURITY_DESCRIPTOR)lpSecurityDescriptor, &bPresent, &pAcl, &bDefaulted)) && bPresent)
-            ScmMapGenericAcl(pAcl);
+            ScmMapGenericAcl(pAcl, &ScmServiceMapping);
     }
     if (dwSecurityInformation & SACL_SECURITY_INFORMATION)
     {
         PACL pAcl = NULL;
         BOOLEAN bPresent = FALSE, bDefaulted;
         if (NT_SUCCESS(RtlGetSaclSecurityDescriptor((PSECURITY_DESCRIPTOR)lpSecurityDescriptor, &bPresent, &pAcl, &bDefaulted)) && bPresent)
-            ScmMapGenericAcl(pAcl);
+            ScmMapGenericAcl(pAcl, &ScmServiceMapping);
     }
 
     /* Build the new security descriptor */
@@ -2493,10 +2597,7 @@ RNotifyBootConfigStatus(
 
     /* "This function call requires the caller's token to have permission to acquire the
        SC_MANAGER_MODIFY_BOOT_CONFIG access right" (NotifyBootConfigStatus) */
-    dwError = ScmAccessCheckClient(pScmManagerSD,
-                                   SC_MANAGER_MODIFY_BOOT_CONFIG,
-                                   &ScmManagerMapping,
-                                   &dwGranted);
+    dwError = ScmAccessCheckManager(SC_MANAGER_MODIFY_BOOT_CONFIG, &dwGranted);
     if (dwError != ERROR_SUCCESS)
         return dwError;
 

@@ -65,19 +65,20 @@ void service_process(BOOL (*start_service)(PCSTR, PCWSTR), int argc, char** argv
     MultiByteToWideChar(CP_ACP, 0, service_nameA, -1, service_nameW, _countof(service_nameW));
     StringCbPrintfW(named_pipe_name, sizeof(named_pipe_name), L"\\\\.\\pipe\\%ls_pipe", service_nameW);
 
+    /*
+     * A service whose account the pipe of the tester gives no access (LocalService, NetworkService) cannot report
+     * through it: it runs anyway, and the writes to the pipe fail.
+     */
     res = WaitNamedPipeW(named_pipe_name, NMPWAIT_USE_DEFAULT_WAIT);
-    if (!res)
-        return;
-
-    hClientPipe = CreateFileW(named_pipe_name, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hClientPipe == INVALID_HANDLE_VALUE)
-        return;
+    if (res)
+        hClientPipe = CreateFileW(named_pipe_name, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 
     service_trace("Service process starting...\n");
     res = start_service(service_nameA, service_nameW);
     service_trace("Service process stopped.\n");
 
-    CloseHandle(hClientPipe);
+    if (hClientPipe != INVALID_HANDLE_VALUE)
+        CloseHandle(hClientPipe);
 }
 
 

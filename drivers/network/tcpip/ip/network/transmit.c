@@ -113,6 +113,11 @@ BOOLEAN PrepareNextFragment(
             FragOfs &= ~IPv4_MF_MASK;
 
         Header = IFC->Header;
+        /* A datagram that goes out whole keeps the "don't fragment" flag its sender set (an echo request of ping -f).
+           The header still has the flags of the datagram while its first fragment is built; the fragments of a
+           datagram that is cut have none, as before. */
+        if (IFC->Position == 0 && !MoreFragments && (WN2H(Header->FlagsFragOfs) & IPv4_DF_MASK))
+            FragOfs |= IPv4_DF_MASK;
         Header->FlagsFragOfs = WH2N(FragOfs);
         Header->TotalLength = WH2N((USHORT)(DataSize + IFC->HeaderSize));
 

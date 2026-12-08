@@ -64,8 +64,9 @@ NTSTATUS AddGenericHeaderIPv4(
     IPHeader->TotalLength = WH2N((USHORT)IPPacket->TotalSize);
     /* Identification */
     IPHeader->Id = (USHORT)Random();
-    /* One fragment at offset 0 */
-    IPHeader->FlagsFragOfs = 0;
+    /* One fragment at offset 0, with the "don't fragment" flag when the address file asks for it (IP_DONTFRAGMENT,
+       or the flag of an echo request): a datagram that fits the interface goes out with it set */
+    IPHeader->FlagsFragOfs = AddrFile->DF ? WH2N(IPv4_DF_MASK) : 0;
     /* Time-to-Live */
     IPHeader->Ttl = AddrFile->TTL;
     /* Protocol */
@@ -306,7 +307,8 @@ RawIpQueueEchoOnNeighbour(PIP_PACKET Packet, PNEIGHBOR_CACHE_ENTRY NCE, PIP_ADDR
     GetDataPtr(NdisPacket, 0, &Data, &InSize);
     RtlCopyMemory(Data, Packet->Header, Packet->TotalSize);
     Header = (PIPv4_HEADER)Data;
-    Header->FlagsFragOfs = 0;
+    /* one fragment within the MTU: it keeps the "don't fragment" flag of the datagram */
+    Header->FlagsFragOfs &= WH2N(IPv4_DF_MASK);
     Header->TotalLength = WH2N((USHORT)Packet->TotalSize);
     Header->Checksum = 0;
     Header->Checksum = (USHORT)IPv4Checksum(Header, Packet->HeaderSize, 0);
@@ -408,6 +410,17 @@ NTSTATUS RawIPSendDatagram(
             UnlockObject(AddrFile);
             return STATUS_INVALID_PARAMETER;
         }
+    }
+
+    /* An echo request with "don't fragment" that does not fit the interface is not sent, and not cut into fragments
+       either (measured on Windows 10: IcmpSendEcho fails with IP_PACKET_TOO_BIG for a payload of 1473 bytes on an MTU
+       of 1500, the request of 1472 goes out) */
+    if (AddrFile->DfRefuseOversize && NCE->Interface->MTU != 0 &&
+        sizeof(IPv4_HEADER) + (ULONG64)DataSize > NCE->Interface->MTU)
+    {
+        UnlockObject(AddrFile);
+        NBDereferenceNeighbor(NCE);
+        return STATUS_INVALID_BUFFER_SIZE;
     }
 
     Status = BuildRawIpPacket( AddrFile,

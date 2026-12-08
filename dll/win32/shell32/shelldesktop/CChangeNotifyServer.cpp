@@ -185,6 +185,22 @@ BOOL CChangeNotifyServer::RemoveItemsByProcess(DWORD dwUserPID)
     return bFound;
 }
 
+// Is the path on a disc whose content cannot change (a CD or DVD, or a mounted disc image, read-only)?
+static BOOL
+IsOnReadOnlyDisc(LPCWSTR pszPath)
+{
+    if (PathGetDriveNumberW(pszPath) < 0)
+        return FALSE;
+
+    WCHAR szRoot[4] = { pszPath[0], L':', L'\\', UNICODE_NULL };
+    if (GetDriveTypeW(szRoot) != DRIVE_CDROM)
+        return FALSE;
+
+    DWORD dwFlags = 0;
+    return GetVolumeInformationW(szRoot, NULL, 0, NULL, NULL, &dwFlags, NULL, 0) &&
+           (dwFlags & FILE_READ_ONLY_VOLUME);
+}
+
 // create a CDirectoryWatcher from a REGENTRY
 static CDirectoryWatcher *
 CreateDirectoryWatcherFromRegEntry(LPREGENTRY pRegEntry)
@@ -196,6 +212,11 @@ CreateDirectoryWatcherFromRegEntry(LPREGENTRY pRegEntry)
     WCHAR szPath[MAX_PATH];
     LPITEMIDLIST pidl = (LPITEMIDLIST)((LPBYTE)pRegEntry + pRegEntry->ibPidl);
     if (!SHGetPathFromIDListW(pidl, szPath) || !PathIsDirectoryW(szPath))
+        return NULL;
+
+    // Nothing on a read-only disc changes while it is in the drive (the media events say when it is replaced).
+    // A watch would keep a handle open on the disc, and the disc could not be ejected with its folder open.
+    if (IsOnReadOnlyDisc(szPath))
         return NULL;
 
     // create a CDirectoryWatcher

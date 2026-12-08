@@ -53,6 +53,10 @@ OpenBuiltinDomain(IN SAM_HANDLE ServerHandle,
                   IN ULONG DesiredAccess,
                   OUT SAM_HANDLE *DomainHandle);
 
+ULONG
+GetAccountFlags(IN ULONG AccountControl,
+                IN PACL Dacl);
+
 NET_API_STATUS
 BuildSidFromSidAndRid(IN PSID SrcSid,
                       IN ULONG RelativeId,

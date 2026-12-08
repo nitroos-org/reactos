@@ -332,7 +332,7 @@ static const struct
     { "RDeleteService",                   KIND_SERVICE,                ERROR_INVALID_HANDLE, CaseDelete },
     { "RLockServiceDatabase",             KIND_MANAGER,                ERROR_INVALID_HANDLE, CaseLock },
     { "RQueryServiceObjectSecurity",      KIND_MANAGER | KIND_SERVICE, ERROR_INVALID_HANDLE, CaseQuerySecurity },
-    { "RSetServiceObjectSecurity",        KIND_SERVICE,                ERROR_INVALID_HANDLE, CaseSetSecurity },
+    { "RSetServiceObjectSecurity",        KIND_MANAGER | KIND_SERVICE, ERROR_INVALID_HANDLE, CaseSetSecurity },
     { "RQueryServiceStatus",              KIND_SERVICE,                ERROR_INVALID_HANDLE, CaseQueryStatus },
     { "RUnlockServiceDatabase",           KIND_LOCK,                   ERROR_INVALID_SERVICE_LOCK, CaseUnlock },
     { "RChangeServiceConfigW",            KIND_SERVICE,                ERROR_INVALID_HANDLE, CaseChangeConfig },
