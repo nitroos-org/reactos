@@ -788,7 +788,61 @@ AfdCleanupSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     /* A TransmitFile whose worker is gone (its process ended) */
     AfdCompleteTransmitHolds( FCB );
 
+    AfdHoldCloseForSend( FCB );
+
     return UnlockAndMaybeComplete(FCB, STATUS_SUCCESS, Irp, 0);
+}
+
+static VOID NTAPI
+CloseDrainWorker(PDEVICE_OBJECT DeviceObject, PVOID Context)
+{
+    PAFD_FCB FCB = Context;
+    PFILE_OBJECT FileObject = FCB->FileObject;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    /* The last reference: the close request follows, which frees the socket (and this work item) */
+    ObDereferenceObject(FileObject);
+}
+
+/* A stream socket that is closed while its send window still holds bytes (a send that cannot wait completes
+ * as soon as the window has them) keeps its file object until the transport has taken every byte: closing at
+ * once would cancel the send that the transport holds and drop the window, and the peer would get the stream
+ * cut short, yet ended in order. The close is not delayed for the caller. The state lock is held */
+VOID
+AfdHoldCloseForSend(PAFD_FCB FCB)
+{
+    if (FCB->CloseDrain ||
+        (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) ||
+        FCB->SharedData.State != SOCKET_STATE_CONNECTED ||
+        FCB->ConnectionAborted ||
+        !FCB->Connection.Object ||
+        FCB->Send.BytesUsed == 0)
+        return;
+
+    /* closesocket asks for a graceful disconnect before it closes the handle, which sets SendClosed: the end of the
+     * stream is held back until the transport has the window (RetryDisconnectCompletion), so that is held for here too.
+     * An abortive one drops what is queued, as it should */
+    if (FCB->SendClosed && !(FCB->DisconnectPending && !(FCB->DisconnectFlags & TDI_DISCONNECT_ABORT)))
+        return;
+
+    FCB->CloseDrainWorkItem = IoAllocateWorkItem(FCB->FileObject->DeviceObject);
+    if (!FCB->CloseDrainWorkItem)
+        return;
+
+    ObReferenceObject(FCB->FileObject);
+    FCB->CloseDrain = TRUE;
+}
+
+/* The transport has taken the whole window, or can take no more of it (the connection failed). The state lock is held */
+VOID
+AfdReleaseCloseHold(PAFD_FCB FCB)
+{
+    if (!FCB->CloseDrain)
+        return;
+
+    FCB->CloseDrain = FALSE;
+    IoQueueWorkItem(FCB->CloseDrainWorkItem, CloseDrainWorker, DelayedWorkQueue, FCB);
 }
 
 /* Called with the state lock held. A cancel does not dequeue a request the
@@ -913,6 +967,9 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     if (FCB->AcceptWorkItem)
         IoFreeWorkItem(FCB->AcceptWorkItem);
+
+    if (FCB->CloseDrainWorkItem)
+        IoFreeWorkItem(FCB->CloseDrainWorkItem);
 
     if( FCB->EventSelect )
         ObDereferenceObject( FCB->EventSelect );
