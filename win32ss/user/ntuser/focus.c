@@ -1145,6 +1145,19 @@ co_IntSetForegroundAndFocusWindow(
    PrevForegroundQueue = IntGetFocusMessageQueue(); // Use this active desktop.
    pti = PsGetCurrentThreadWin32Thread();
 
+   /* A menu that a thread of the same process tracks stays the foreground: SetForegroundWindow of any thread of that
+      process (the menu's own thread too) fails and the menu goes on (measured on Windows 10). A thread of another
+      process is held back by IsFGLocked. */
+   if (Wnd && !MouseActivate && pti && PrevForegroundQueue && PrevForegroundQueue->spwndActive)
+   {
+      /* The thread of the foreground window is the thread that tracks the menu */
+      PTHREADINFO ptiMenu = PrevForegroundQueue->spwndActive->head.pti;
+
+      if (ptiMenu != Wnd->head.pti && ptiMenu->ppi == pti->ppi &&
+          !(ptiMenu->TIF_flags & TIF_INCLEANUP) && ptiMenu->fMenuInsideLoop)
+         return FALSE;
+   }
+
    if (Wnd && PrevForegroundQueue)
    {  // Same Window Q as foreground just do active.
       if (Wnd->head.pti->MessageQueue == PrevForegroundQueue)
