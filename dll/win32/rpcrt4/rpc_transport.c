@@ -90,6 +90,8 @@ typedef struct _RpcConnection_np
 #ifdef __REACTOS__
     HANDLE read_closed_event;
     PSECURITY_DESCRIPTOR security_descriptor;   /* of the endpoint (the listener only), self-relative; NULL = default */
+    HANDLE anchor;                              /* the listener only: the first instance of the endpoint's pipe, never
+                                                   connected; the instances for the clients are made through it */
 #endif
 } RpcConnection_np;
 
@@ -423,6 +425,38 @@ static RPC_STATUS rpcrt4_copy_pipe_descriptor(const void *descriptor, PSECURITY_
 }
 #endif
 
+#ifdef __REACTOS__
+/*
+ * One more instance of the endpoint's pipe, for the next client: made relative to the anchor, a server end of the pipe,
+ * with an empty name. The pipe file system takes the server end as the right to make it and does not ask the pipe's
+ * descriptor, which grants FILE_CREATE_PIPE_INSTANCE only to the Administrators and the server's user (nobody else
+ * may serve this endpoint's clients): a server whose restricting SIDs are not granted it (a sandbox) still serves
+ * more than one client. On failure INVALID_HANDLE_VALUE and the last error.
+ */
+static HANDLE rpcrt4_create_pipe_instance(HANDLE anchor)
+{
+    UNICODE_STRING name = { 0, 0, NULL };
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io_status;
+    LARGE_INTEGER timeout;
+    HANDLE pipe;
+    NTSTATUS status;
+
+    InitializeObjectAttributes(&attr, &name, 0, anchor, NULL);
+    timeout.QuadPart = -5000 * 10000LL;
+    status = NtCreateNamedPipeFile(&pipe, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &attr, &io_status,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN_IF, 0,
+                                   FILE_PIPE_TYPE_MESSAGE, FILE_PIPE_MESSAGE_MODE, FILE_PIPE_QUEUE_OPERATION,
+                                   ~0u, RPC_MAX_PACKET_SIZE, RPC_MAX_PACKET_SIZE, &timeout);
+    if (status != STATUS_SUCCESS)
+    {
+        SetLastError(RtlNtStatusToDosError(status));
+        return INVALID_HANDLE_VALUE;
+    }
+    return pipe;
+}
+#endif
+
 /* first: the first instance of the endpoint's pipe. It must be the first: when the name exists already, somebody
  * else made it before this server, and joining it would hand this server's clients to that process (and let it
  * impersonate them), whoever it is. */
@@ -440,6 +474,18 @@ static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn, BOOL first)
     TRACE("listening on %s\n", connection->listen_pipe);
 
 #ifdef __REACTOS__
+    /* A later instance: through the anchor */
+    if (!first && connection->anchor)
+    {
+        connection->pipe = rpcrt4_create_pipe_instance(connection->anchor);
+        if (connection->pipe == INVALID_HANDLE_VALUE)
+        {
+            WARN("no further instance of %s: error %ld\n", connection->listen_pipe, GetLastError());
+            return RPC_S_CANT_CREATE_ENDPOINT;
+        }
+        return RPC_S_OK;
+    }
+
     /* The descriptor the program gave the endpoint, else the default one */
     if (connection->security_descriptor)
         PipeSecDesc = connection->security_descriptor;
@@ -495,6 +541,26 @@ static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn, BOOL first)
             return RPC_S_CANT_CREATE_ENDPOINT;
         }
     }
+
+#ifdef __REACTOS__
+    /*
+     * The first instance is the anchor: disconnected, so that no client is put through to it, and kept while the
+     * endpoint exists. The instance for the first client is made through it as the later ones are.
+     */
+    if (first)
+    {
+        DisconnectNamedPipe(connection->pipe);
+        connection->anchor = connection->pipe;
+        connection->pipe = rpcrt4_create_pipe_instance(connection->anchor);
+        if (connection->pipe == INVALID_HANDLE_VALUE)
+        {
+            WARN("no instance of %s through its first: error %ld\n", connection->listen_pipe, GetLastError());
+            CloseHandle(connection->anchor);
+            connection->anchor = 0;
+            return RPC_S_CANT_CREATE_ENDPOINT;
+        }
+    }
+#endif
 
     return RPC_S_OK;
 }
@@ -946,6 +1012,11 @@ static int rpcrt4_conn_np_close(RpcConnection *conn)
     {
         free(connection->security_descriptor);
         connection->security_descriptor = NULL;
+    }
+    if (connection->anchor)
+    {
+        CloseHandle(connection->anchor);
+        connection->anchor = 0;
     }
 #endif
     return 0;
