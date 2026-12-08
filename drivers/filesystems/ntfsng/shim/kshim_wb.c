@@ -188,6 +188,7 @@ int write_inode_now(struct inode *i, int sync)
 	i->i_state &= ~I_DIRTY_PAGES;
 	if (kshim_mapping_dirty(i->i_mapping)) {
 		i->i_state |= I_DIRTY_PAGES;
+		kshim_wb_note(i);
 		kshim_dirty_bump();
 	}
 	if (i->i_state & (I_DIRTY_SYNC | I_DIRTY_DATASYNC)) {
