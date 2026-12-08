@@ -195,6 +195,49 @@ static __inline int ext4_ext_header_ok(const void* hdr, uint32_t avail, int dept
     return 1;
 }
 
+#define EXT4_ONDISK_EXT_INIT_MAX_LEN 32768      /* above: an unwritten extent of (ee_len - 32768) blocks */
+
+/*
+ * The entries of an extent node whose header ext4_ext_header_ok accepted, as
+ * Linux checks them (ext4_valid_extent_entries): an index node (depth > 0)
+ * has at least one entry, each pointing to a block of the volume, in strictly
+ * ascending logical order; a leaf's extents have a length, lie in the volume,
+ * do not wrap the logical block space, and neither overlap nor go back.
+ */
+static __inline int ext4_ext_entries_ok(const void* hdr, int depth, uint64_t first_data_block,
+                                        uint64_t blocks_count)
+{
+    const uint8_t* e = (const uint8_t*)hdr + EXT4_ONDISK_EXT_HDR_SIZE;
+    uint32_t entries = ext2_ondisk_le16((const uint8_t*)hdr + 2), i;
+    uint64_t next = 0;      /* the first logical block the next entry may start at */
+
+    for (i = 0; i < entries; i++, e += EXT4_ONDISK_EXT_ENTRY_SIZE) {
+        uint32_t lblk = ext2_ondisk_le32(e);
+        uint64_t pblk;
+
+        if (lblk < next)
+            return 0;
+
+        if (depth > 0) {
+            pblk = ext2_ondisk_le32(e + 4) | ((uint64_t)ext2_ondisk_le16(e + 8) << 32);
+            if (!ext2_block_in_volume(pblk, first_data_block, blocks_count))
+                return 0;
+            next = (uint64_t)lblk + 1;
+        } else {
+            uint32_t len = ext2_ondisk_le16(e + 4);
+            if (len > EXT4_ONDISK_EXT_INIT_MAX_LEN)
+                len -= EXT4_ONDISK_EXT_INIT_MAX_LEN;
+            pblk = ext2_ondisk_le32(e + 8) | ((uint64_t)ext2_ondisk_le16(e + 6) << 32);
+            if (len == 0 || (uint64_t)lblk + len > 0x100000000ull ||
+                !ext2_blocks_in_volume(pblk, len, first_data_block, blocks_count))
+                return 0;
+            next = (uint64_t)lblk + len;
+        }
+    }
+
+    return depth == 0 || entries > 0;
+}
+
 /* ---- symbolic links ------------------------------------------------------ */
 
 #define EXT2_ONDISK_FAST_LINK_MAX   60          /* bytes of i_block */

@@ -419,6 +419,20 @@ static int __ext4_ext_check(const char *function, unsigned int line,
 		goto corrupted;
 	}
 
+	/* the entries come from the disk too: blocks of the volume, in order
+	   (an empty root, which the driver itself leaves while it rewrites the
+	   tree, is not refused; an empty index node read from the disk is) */
+	{
+		PEXT2_VCB vcb = inode->i_sb->s_priv;
+		if (!ext4_ext_entries_ok(eh, depth,
+					 le32_to_cpu(vcb->SuperBlock->s_first_data_block),
+					 ext3_blocks_count(vcb->SuperBlock)) &&
+		    !(eh == ext_inode_hdr(inode) && eh->eh_entries == 0)) {
+			error_msg = "invalid extent entries";
+			goto corrupted;
+		}
+	}
+
 	tail = find_ext4_extent_tail(eh);
 	if (tail->et_checksum != ext4_ext_block_csum(inode, eh)) {
 		ext_debug("Warning: extent checksum damaged? tail->et_checksum = "
@@ -2412,7 +2426,12 @@ int ext4_ext_get_blocks(void *icb, handle_t *handle, struct inode *inode, ext4_f
 	 * this situations is possible, though, _during_ tree modification
 	 * this is why assert can't be put in ext4_ext_find_extent()
 	 */
-	BUG_ON(path[depth].p_ext == NULL && depth != 0);
+	/* an empty leaf under an index node comes from the disk: an error, as
+	   in Linux (ext4_ext_map_blocks), not an assertion */
+	if (path[depth].p_ext == NULL && depth != 0) {
+		err = -EIO;
+		goto out2;
+	}
 
 	if ((ex = path[depth].p_ext)) {
 		ext4_lblk_t ee_block = le32_to_cpu(ex->ee_block);
