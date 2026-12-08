@@ -876,16 +876,23 @@ static inline void dx_set_limit (struct dx_entry *entries, unsigned value)
     ((struct dx_countlimit *) entries)->limit = cpu_to_le16(value);
 }
 
+/* with metadata_csum an index block ends with a struct dx_tail (8 bytes) the
+   entries leave room for (Linux dx_root_limit / dx_node_limit) */
+static inline unsigned dx_tail_size (struct inode *dir)
+{
+    return EXT3_HAS_RO_COMPAT_FEATURE(dir->i_sb, EXT2_ONDISK_RO_COMPAT_METADATA_CSUM) ? 8 : 0;
+}
+
 static inline unsigned dx_root_limit (struct inode *dir, unsigned infosize)
 {
     unsigned entry_space = dir->i_sb->s_blocksize - EXT3_DIR_REC_LEN(1) -
-                           EXT3_DIR_REC_LEN(2) - infosize;
+                           EXT3_DIR_REC_LEN(2) - infosize - dx_tail_size(dir);
     return 0? 20: entry_space / sizeof(struct dx_entry);
 }
 
 static inline unsigned dx_node_limit (struct inode *dir)
 {
-    unsigned entry_space = dir->i_sb->s_blocksize - EXT3_DIR_REC_LEN(0);
+    unsigned entry_space = dir->i_sb->s_blocksize - EXT3_DIR_REC_LEN(0) - dx_tail_size(dir);
     return 0? 22: entry_space / sizeof(struct dx_entry);
 }
 
