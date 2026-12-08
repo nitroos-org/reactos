@@ -33,6 +33,7 @@ list(APPEND SOURCE
     DcAttrPool.c
     DevmodeAllocFailure.c
     DPtoLP.c
+    EllipseThin.c
     EngAcquireSemaphore.c
     EngCreateSemaphore.c
     EngReleaseSemaphore.c

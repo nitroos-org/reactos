@@ -158,5 +158,7 @@ VOID FASTCALL IntStretchHazard(const RECTL *prclDest, const RECTL *prclSrc, RECT
 BOOL FASTCALL IntFillEllipse( PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush);
 BOOL FASTCALL IntFillEllipseNoPen( PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush);
 BOOL FASTCALL IntDrawEllipse( PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush, INT wy);
+BOOL FASTCALL IntCanDrawThinEllipse( INT Width, INT Height);
+BOOL FASTCALL IntDrawThinEllipse( PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush);
 BOOL FASTCALL IntFillRoundRect( PDC dc, INT Left, INT Top, INT Right, INT Bottom, INT Wellipse, INT Hellipse, PBRUSH pbrush);
 BOOL FASTCALL IntDrawRoundRect( PDC dc, INT Left, INT Top, INT Right, INT Bottom, INT Wellipse, INT Hellipse, PBRUSH pbrush, INT wy);
