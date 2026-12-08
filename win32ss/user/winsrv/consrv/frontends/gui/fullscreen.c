@@ -32,13 +32,67 @@ EnterFullScreen(PGUI_CONSOLE_DATA GuiData)
     // DevMode.dmBitsPerPel = 32;
     DevMode.dmFields     = DM_DISPLAYFIXEDOUTPUT | /* DM_DISPLAYFLAGS | DM_BITSPERPEL | */ DM_PELSWIDTH | DM_PELSHEIGHT;
 
-    return (ChangeDisplaySettingsW(&DevMode, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL);
+    /*
+     * A display that has no such mode (a firmware framebuffer, or any driver with one mode) keeps the mode
+     * it has, and the console still goes full screen in it (the window is centred on a black backdrop,
+     * see ShowBackdrop): a refused mode change is not a refused full screen.
+     */
+    ChangeDisplaySettingsW(&DevMode, CDS_FULLSCREEN);
+    return TRUE;
 }
 
 VOID
 LeaveFullScreen(PGUI_CONSOLE_DATA GuiData)
 {
     ChangeDisplaySettingsW(NULL, CDS_RESET);
+}
+
+/*
+ * A display that has no mode of the console's size keeps its mode, and the console window, which is as big
+ * as its text grid, does not cover the screen. A black window behind the console covers the rest, and the
+ * console window is centred on it (see ResizeConWnd).
+ */
+#define GUI_BACKDROP_CLASS  L"ConsoleFullScreenBackdrop"
+
+static VOID
+ShowBackdrop(PGUI_CONSOLE_DATA GuiData)
+{
+    static BOOL ClassRegistered = FALSE;
+
+    if (!ClassRegistered)
+    {
+        WNDCLASSEXW WndClass;
+
+        RtlZeroMemory(&WndClass, sizeof(WndClass));
+        WndClass.cbSize = sizeof(WndClass);
+        WndClass.lpszClassName = GUI_BACKDROP_CLASS;
+        WndClass.lpfnWndProc = DefWindowProcW;
+        WndClass.hInstance = ConSrvDllInstance;
+        WndClass.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+        ClassRegistered = (RegisterClassExW(&WndClass) != 0);
+    }
+
+    if (GuiData->hBackdrop)
+        DestroyWindow(GuiData->hBackdrop);
+    /* Not owned by the console window: an owned window stays above its owner */
+    GuiData->hBackdrop = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                         GUI_BACKDROP_CLASS, NULL,
+                                         WS_POPUP,
+                                         0, 0,
+                                         GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
+                                         NULL, NULL, ConSrvDllInstance, NULL);
+    if (GuiData->hBackdrop)
+        ShowWindow(GuiData->hBackdrop, SW_SHOWNA);
+}
+
+static VOID
+HideBackdrop(PGUI_CONSOLE_DATA GuiData)
+{
+    if (GuiData->hBackdrop)
+    {
+        DestroyWindow(GuiData->hBackdrop);
+        GuiData->hBackdrop = NULL;
+    }
 }
 
 
@@ -94,6 +148,9 @@ SwitchFullScreen(PGUI_CONSOLE_DATA GuiData, BOOL FullScreen)
             GuiData->ActiveBuffer->OldViewSize = GuiData->ActiveBuffer->ViewSize;
             // GuiData->ActiveBuffer->OldScreenBufferSize = GuiData->ActiveBuffer->ScreenBufferSize;
 
+            /* Cover what the console window does not (created before the window goes topmost, so below it) */
+            ShowBackdrop(GuiData);
+
             /* Change the window styles */
             SetWindowLongPtr(GuiData->hWindow, GWL_STYLE,
                              WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
@@ -129,6 +186,7 @@ SwitchFullScreen(PGUI_CONSOLE_DATA GuiData, BOOL FullScreen)
         SendMessageW(GuiData->hWindow, WM_SYSCOMMAND, SC_MINIMIZE, 0);
 
         /* Restore windowing mode */
+        HideBackdrop(GuiData);
         LeaveFullScreen(GuiData);
 
         /* Save the new state */
