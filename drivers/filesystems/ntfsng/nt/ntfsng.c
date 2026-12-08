@@ -354,7 +354,12 @@ static BOOLEAN NgReapVcb(PNG_VCB Vcb)
     IoReleaseVpbSpinLock(Irql);
     if (!Free)
         return FALSE;
-    ExFreePoolWithTag(Vpb, NG_TAG_VPB);
+    /*
+     * Without a tag: the VPB is the one the storage device had at the mount, which the I/O manager allocated, or
+     * another file system that dismounted the device before swapped in with its own tag (FAT, CDFS, UDFS, btrfs).
+     * IopDeleteDevice frees a VPB of unknown origin the same way.
+     */
+    ExFreePool(Vpb);
     if (Vcb->PagingReserveIrp)
         IoFreeIrp(Vcb->PagingReserveIrp);
     if (Vcb->PagingReserveMdl)
