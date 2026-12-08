@@ -428,10 +428,10 @@ static RPC_STATUS rpcrt4_copy_pipe_descriptor(const void *descriptor, PSECURITY_
 #ifdef __REACTOS__
 /*
  * One more instance of the endpoint's pipe, for the next client: made relative to the anchor, a server end of the pipe,
- * with an empty name. The pipe file system takes the server end as the right to make it and does not ask the pipe's
- * descriptor, which grants FILE_CREATE_PIPE_INSTANCE only to the Administrators and the server's user (nobody else
- * may serve this endpoint's clients): a server whose restricting SIDs are not granted it (a sandbox) still serves
- * more than one client. On failure INVALID_HANDLE_VALUE and the last error.
+ * with an empty name. The pipe file system makes it for the process that made the anchor (that process is the right;
+ * a handle of the anchor in another process makes nothing) and does not ask the pipe's descriptor, which grants
+ * FILE_CREATE_PIPE_INSTANCE only to the Administrators and the server's user (nobody else may serve this endpoint's
+ * clients): a server whose restricting SIDs are not granted it (a sandbox) still serves more than one client. On failure INVALID_HANDLE_VALUE and the last error.
  */
 static HANDLE rpcrt4_create_pipe_instance(HANDLE anchor)
 {
