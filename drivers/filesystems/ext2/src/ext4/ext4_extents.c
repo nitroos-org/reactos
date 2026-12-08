@@ -406,20 +406,16 @@ static int __ext4_ext_check(const char *function, unsigned int line,
 	int max = 0;
 #endif
 
-	if (eh->eh_magic != EXT4_EXT_MAGIC) {
-		error_msg = "invalid magic";
-		goto corrupted;
-	}
-	if (le16_to_cpu(eh->eh_depth) != depth) {
-		error_msg = "unexpected eh_depth";
-		goto corrupted;
-	}
-	if (eh->eh_max == 0) {
-		error_msg = "invalid eh_max";
-		goto corrupted;
-	}
-	if (eh->eh_entries > eh->eh_max) {
-		error_msg = "invalid eh_entries";
+	/*
+	 * The header's counts come from the disk: eh_max entries (and the tail
+	 * after them) must fit the node, i_block for the root in the inode and a
+	 * block below it, and eh_entries must not exceed eh_max; the depth is the
+	 * one expected here, at most 5.
+	 */
+	if (!ext4_ext_header_ok(eh, eh == ext_inode_hdr(inode) ?
+				sizeof(EXT4_I(inode)->i_block) : inode->i_sb->s_blocksize,
+				depth)) {
+		error_msg = "invalid extent header";
 		goto corrupted;
 	}
 
@@ -652,6 +648,12 @@ ext4_find_extent(struct inode *inode, ext4_lblk_t block,
 	int ret;
 
 	eh = ext_inode_hdr(inode);
+
+	/* the root's header (and so the depth sizing the path) comes from the
+	   inode on disk: check it before it is used, as the nodes below it */
+	if (ext4_ext_check_inode(inode))
+		return ERR_PTR(-EIO);
+
 	depth = ext_depth(inode);
 
 	if (path) {
