@@ -534,6 +534,7 @@ cpp_quote("#ifndef SKIP_TYPE_DECLS")
   typedef struct { ipe_t e; int x; } ipb_t;
   typedef struct { int a; int b; } ips_t;
   typedef [switch_type(int)] union { [case(0)] int ua; [case(1)] hyper uh; [default] ; } ipun_t;
+  typedef [range(0, 1000)] int ipr_t;
 cpp_quote("#endif")
 
   int inparam_bogus_struct([in] ipb_t *s);
@@ -548,5 +549,8 @@ cpp_quote("#endif")
   int inparam_union([in] int n, [in, switch_is(n)] ipun_t *u);
   int inparam_array_form_bogus([in] int n, [in, size_is(n)] ipe_t a[*]);
   int inparam_array_form_cvarray([in] int n, [in] int l, [in, size_is(n), length_is(l)] int a[*]);
+  /* a reference to a range-limited integer (the plug and play service's PNP_PROP_SIZE *pulLength) */
+  int inparam_range([in] ipr_t *p);
+  int inparam_inout_range([in, out] ipr_t *p);
   unsigned int get_inparam_frees(void);
 }

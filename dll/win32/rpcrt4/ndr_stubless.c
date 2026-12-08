@@ -1151,7 +1151,9 @@ LONG_PTR WINAPI ndr_stubless_client_call( unsigned int index, void **args, void 
  * FC_BOGUS_STRUCT, FC_CVARRAY, FC_BOGUS_ARRAY and the two union types always
  * allocate the block (the memory layout differs from the wire layout, so the
  * request buffer is never used in place; NdrEncapsulatedUnionUnmarshall and
- * NdrNonEncapsulatedUnionUnmarshall allocate whenever *ppMemory is NULL). All other types (FC_STRUCT, FC_CARRAY, strings, ...)
+ * NdrNonEncapsulatedUnionUnmarshall allocate whenever *ppMemory is NULL). The same holds for a reference to a
+ * range type (FC_RANGE: NdrRangeUnmarshall allocates whenever *ppMemory is NULL), which is how an [in, out]
+ * pointer to a range-limited integer reaches the server. All other types (FC_STRUCT, FC_CARRAY, strings, ...)
  * may point straight into the request buffer and are left alone, as are
  * context handles and user marshalled types. As a second guard a pointer inside
  * the request buffer is never freed. If this guess is ever wrong the result is
@@ -1168,6 +1170,7 @@ static BOOL stub_owns_in_block(const MIDL_STUB_MESSAGE *pStubMsg, PARAM_ATTRIBUT
     switch (*pTypeFormat)
     {
     case FC_BOGUS_STRUCT:
+    case FC_RANGE:
         if (!attr.IsSimpleRef)
             return FALSE;
         break;
