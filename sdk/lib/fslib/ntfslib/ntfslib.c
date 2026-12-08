@@ -104,9 +104,11 @@ ComputeLayout(IN ULONG ClusterSize)
     ULONG     C;
     ULONGLONG Lcn;
 
-    // The records and their update sequence arrays are built for 512-byte sectors
-    if (Bps != 512)
+    // Sectors of 512 bytes to 4 KiB: an MFT record is 1 KiB or one sector, and
+    // an index record (4 KiB) holds at least one sector
+    if (Bps < 512 || Bps > INDEX_RECORD_SIZE || (Bps & (Bps - 1)) != 0)
         return STATUS_INVALID_PARAMETER;
+    LAYOUT.MftRecordSize = max(1024, Bps);
 
     VolumeBytes   = DISK_LEN->Length.QuadPart;
     VolumeSectors = VolumeBytes / Bps;

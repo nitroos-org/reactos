@@ -195,7 +195,7 @@ MkInit(OUT MK_REC *Rec,
        IN  ULONG   RecordNumber,
        IN  USHORT  Flags)
 {
-    USHORT UsaCount = (USHORT)(MFT_RECORD_SIZE / BYTES_PER_SECTOR + 1);
+    USHORT UsaCount = (USHORT)(MFT_RECORD_SIZE / USA_STRIDE + 1);
 
     RtlZeroMemory(Buf, MFT_RECORD_SIZE);
     Rec->Buf        = Buf;
@@ -207,14 +207,14 @@ MkInit(OUT MK_REC *Rec,
     WR64(Buf, 0x08, 0);                               /* $LogFile LSN */
     WR16(Buf, 0x10, RECORD_SEQUENCE(RecordNumber));   /* sequence number */
     WR16(Buf, 0x12, 1);                               /* hard link count */
-    WR16(Buf, 0x14, 0x38);                            /* first attribute offset */
+    WR16(Buf, 0x14, MFT_ATTR_OFFSET);                 /* first attribute offset */
     WR16(Buf, 0x16, Flags);
     WR32(Buf, 0x1C, MFT_RECORD_SIZE);                 /* allocated size */
     WR64(Buf, 0x20, 0);                               /* base record */
     WR16(Buf, 0x28, 0);                               /* next attr id (set at finalize) */
     WR32(Buf, 0x2C, RecordNumber);                    /* this record number */
 
-    Rec->Offset = 0x38;
+    Rec->Offset = MFT_ATTR_OFFSET;
 }
 
 static
@@ -344,7 +344,7 @@ MkFinalize(IN MK_REC *Rec)
     WR16(Buf, UsaOff, USN_VALUE);
     for (Sector = 0; Sector + 1 < UsaCount; Sector++)
     {
-        PBYTE Tail = Buf + (Sector + 1) * BYTES_PER_SECTOR - 2;
+        PBYTE Tail = Buf + (Sector + 1) * USA_STRIDE - 2;
 
         WR16(Buf, UsaOff + (Sector + 1) * 2, RD16(Tail, 0));
         WR16(Tail, 0, USN_VALUE);
@@ -656,13 +656,13 @@ VOID
 MkIndxFixup(IN OUT PBYTE Blk,
             IN     ULONG BlkSize)
 {
-    USHORT UsaCount = (USHORT)(BlkSize / BYTES_PER_SECTOR + 1);
+    USHORT UsaCount = (USHORT)(BlkSize / USA_STRIDE + 1);
     ULONG  Sector;
 
     WR16(Blk, 0x28, USN_VALUE);
     for (Sector = 0; Sector + 1 < UsaCount; Sector++)
     {
-        PBYTE Tail = Blk + (Sector + 1) * BYTES_PER_SECTOR - 2;
+        PBYTE Tail = Blk + (Sector + 1) * USA_STRIDE - 2;
 
         WR16(Blk, 0x28 + (Sector + 1) * 2, RD16(Tail, 0));
         WR16(Tail, 0, USN_VALUE);
@@ -678,7 +678,7 @@ MkViewIndxBlock(OUT PBYTE                Blk,
 {
     ULONG  P;
     ULONG  Index;
-    USHORT UsaCount = (USHORT)(INDEX_RECORD_SIZE / BYTES_PER_SECTOR + 1);
+    USHORT UsaCount = (USHORT)(INDEX_RECORD_SIZE / USA_STRIDE + 1);
 
     RtlZeroMemory(Blk, INDEX_RECORD_SIZE);
     RtlCopyMemory(Blk + 0x00, "INDX", 4);
@@ -729,7 +729,7 @@ MkRootIndxBlock(OUT PBYTE        Blk,
 {
     ULONG  P;
     ULONG  Index;
-    USHORT UsaCount = (USHORT)(INDEX_RECORD_SIZE / BYTES_PER_SECTOR + 1);
+    USHORT UsaCount = (USHORT)(INDEX_RECORD_SIZE / USA_STRIDE + 1);
 
     RtlZeroMemory(Blk, INDEX_RECORD_SIZE);
     RtlCopyMemory(Blk + 0x00, "INDX", 4);

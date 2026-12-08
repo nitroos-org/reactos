@@ -95,8 +95,18 @@
 
 /* MFT / RECORD DEFINES ******************************************************/
 
-#define MFT_RECORD_SIZE    1024
+// An MFT record is 1 KiB, or one sector where sectors are larger (4 KiB on a
+// 4Kn disk); computed by ComputeLayout(). Index records are 4 KiB.
+#define MFT_RECORD_SIZE    (LAYOUT.MftRecordSize)
 #define INDEX_RECORD_SIZE  4096
+
+// The update sequence array protects the last two bytes of every 512 bytes of
+// a record, whatever the sector size.
+#define USA_STRIDE         512
+
+// The first attribute of an MFT record follows its update sequence array
+// (at 0x30), 8-byte aligned: 0x38 for 1 KiB records, 0x48 for 4 KiB ones.
+#define MFT_ATTR_OFFSET    ((0x30 + 2 * (MFT_RECORD_SIZE / USA_STRIDE + 1) + 7) & ~7u)
 
 // Count of MFT records materialized during format (the 16 reserved system records).
 #define MFT_RESERVED_RECORDS  16
@@ -218,6 +228,7 @@ typedef struct _NTFS_LAYOUT
     ULONGLONG  TotalSectors;      // Value recorded in the boot sector (volume sectors - 1)
     ULONGLONG  ClusterCount;
 
+    ULONG      MftRecordSize;           // Bytes: max(1 KiB, sector size)
     CHAR       ClustersPerMftRecord;    // Signed, boot-sector encoding
     CHAR       ClustersPerIndexRecord;  // Signed, boot-sector encoding
     BYTE       IndexRootBlocksPerIndexRecord;  // $INDEX_ROOT encoding: clusters, or 512-byte blocks below a cluster
