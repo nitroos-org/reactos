@@ -256,11 +256,19 @@ typedef struct _FILE_OBJECT_EXTENSION
  * BOOLEAN
  * IopIsValidPhysicalDeviceObject(
  *   IN PDEVICE_OBJECT PhysicalDeviceObject);
+ *
+ * A PDO is one that has been handed to the PnP manager (in a bus relations list, by
+ * IoReportDetectedDevice, or as the root): it has a device node. The WDK calls a PDO
+ * "uninitialized" only when it was never returned to PnP. DNF_ENUMERATED is not part of
+ * the test: it only says whether the bus reported the PDO in its LAST enumeration, and a
+ * PDO the bus no longer reports (surprise removal in progress) stays a valid PDO until it
+ * is deleted. Its device node lives until the last reference to the PDO goes.
  */
 #define IopIsValidPhysicalDeviceObject(PhysicalDeviceObject)                                                            \
-        (((PEXTENDED_DEVOBJ_EXTENSION)PhysicalDeviceObject) &&                                                          \
-        (((PEXTENDED_DEVOBJ_EXTENSION)PhysicalDeviceObject->DeviceObjectExtension)->DeviceNode) &&                      \
-        (((PEXTENDED_DEVOBJ_EXTENSION)PhysicalDeviceObject->DeviceObjectExtension)->DeviceNode->Flags & DNF_ENUMERATED))
+        ((PhysicalDeviceObject) &&                                                                                      \
+        (((PEXTENDED_DEVOBJ_EXTENSION)(PhysicalDeviceObject)->DeviceObjectExtension)->DeviceNode) &&                    \
+        !(((PEXTENDED_DEVOBJ_EXTENSION)(PhysicalDeviceObject)->DeviceObjectExtension)->DeviceNode->Flags &              \
+          DNF_LEGACY_RESOURCE_DEVICENODE))
 
 //
 // Device List Operations
