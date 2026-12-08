@@ -2213,6 +2213,12 @@ co_WinPosSetWindowPosEx(
       {
          GlassBackdropPrepare(UserHMGetHandle(Window), (PRECTL)&Window->rcWindow);
       }
+      /* A glass window that is hidden takes no snapshot until it is shown */
+      else if ((WinPos.flags & SWP_HIDEWINDOW) && !(WinPos.flags & SWP_SHOWWINDOW) &&
+               UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE))
+      {
+         GlassBackdropHide(UserHMGetHandle(Window));
+      }
    }
 
    if (WinPos.flags & SWP_HIDEWINDOW)

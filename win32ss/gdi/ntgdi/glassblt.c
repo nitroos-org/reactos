@@ -39,7 +39,7 @@ typedef struct _GLASS_BACKDROP
     LIST_ENTRY Entry;
     HWND hwnd;
     RECTL rcWnd;        /* the window, in screen coordinates */
-    HBITMAP hbm;        /* BMF_32BPP, the size of rcWnd, top-down */
+    HBITMAP hbm;        /* BMF_32BPP, the size of rcWnd, top-down; NULL for a mark that the window is hidden */
 } GLASS_BACKDROP, *PGLASS_BACKDROP;
 
 static LIST_ENTRY gGlassList = { &gGlassList, &gGlassList };
@@ -59,7 +59,8 @@ VOID
 GlassFreeEntry(PGLASS_BACKDROP pbk)
 {
     RemoveEntryList(&pbk->Entry);
-    EngDeleteSurface((HSURF)pbk->hbm);
+    if (pbk->hbm)
+        EngDeleteSurface((HSURF)pbk->hbm);
     ExFreePoolWithTag(pbk, GLASS_TAG);
 }
 
@@ -84,6 +85,64 @@ GlassBackdropDrop(HWND hwnd)
         }
     }
     ExReleaseFastMutex(&gGlassLock);
+}
+
+/*
+ * The glass window is hidden: its snapshot is dropped, and a mark takes its place until the window is shown (or
+ * destroyed, or no longer glass), so that a blend onto its DC in between (a program that keeps its DC and
+ * copies to the hidden window) does not take a snapshot of the screen that the next show drops again.
+ */
+VOID
+NTAPI
+GlassBackdropHide(HWND hwnd)
+{
+    PLIST_ENTRY pe;
+    PGLASS_BACKDROP pbk;
+    ULONG cEntries = 0;
+
+    if (!gGlassInit)
+        return;
+
+    ExAcquireFastMutex(&gGlassLock);
+    for (pe = gGlassList.Flink; pe != &gGlassList; pe = pe->Flink)
+    {
+        pbk = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
+        if (pbk->hwnd == hwnd)
+        {
+            GlassFreeEntry(pbk);
+            break;
+        }
+    }
+    for (pe = gGlassList.Flink; pe != &gGlassList; pe = pe->Flink)
+        cEntries++;
+    if (cEntries >= GLASS_MAX_ENTRIES)
+        GlassFreeEntry(CONTAINING_RECORD(gGlassList.Blink, GLASS_BACKDROP, Entry));
+
+    pbk = ExAllocatePoolWithTag(PagedPool, sizeof(*pbk), GLASS_TAG);
+    if (pbk)
+    {
+        RtlZeroMemory(pbk, sizeof(*pbk));
+        pbk->hwnd = hwnd;
+        InsertHeadList(&gGlassList, &pbk->Entry);
+    }
+    ExReleaseFastMutex(&gGlassLock);
+}
+
+/* Called with the lock held: the window is marked as hidden by GlassBackdropHide */
+static
+BOOL
+GlassIsHidden(HWND hwnd)
+{
+    PLIST_ENTRY pe;
+
+    for (pe = gGlassList.Flink; pe != &gGlassList; pe = pe->Flink)
+    {
+        PGLASS_BACKDROP pbk = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
+
+        if (pbk->hwnd == hwnd)
+            return pbk->hbm == NULL;
+    }
+    return FALSE;
 }
 
 /* 32 bpp, bytes B, G, R and a fourth one: the screen (device managed, no bits to read), and a DIB section */
@@ -126,6 +185,12 @@ GlassGetBackdrop(
     for (pe = gGlassList.Flink; pe != &gGlassList; pe = pe->Flink)
     {
         PGLASS_BACKDROP p = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
+        if (p->hwnd == hwnd && p->hbm == NULL)
+        {
+            /* The mark of a hidden window: this caller wants a snapshot anyway (GlassBlendSource does not ask) */
+            GlassFreeEntry(p);
+            break;
+        }
         cEntries++;
         if (p->hwnd == hwnd)
         {
@@ -282,6 +347,12 @@ GlassBlendSource(
         return FALSE;
 
     ExAcquireFastMutex(&gGlassLock);
+    /* A hidden window shows nothing: the copy is drawn as it is, and no snapshot is taken that the next show drops */
+    if (GlassIsHidden(pdc->hwndGlass))
+    {
+        ExReleaseFastMutex(&gGlassLock);
+        return FALSE;
+    }
     pbk = GlassGetBackdrop(pdc->hwndGlass, &pdc->rclGlass, pdc->ppdev, psurfDest);
     if (pbk)
         psurfBk = SURFACE_ShareLockSurface(pbk->hbm);
@@ -372,6 +443,11 @@ GlassBackdropFill(
     }
 
     ExAcquireFastMutex(&gGlassLock);
+    if (GlassIsHidden(pdc->hwndGlass))
+    {
+        ExReleaseFastMutex(&gGlassLock);
+        return FALSE;
+    }
     pbk = GlassGetBackdrop(pdc->hwndGlass, &pdc->rclGlass, pdc->ppdev, psurfDest);
     if (pbk)
         psurfBk = SURFACE_ShareLockSurface(pbk->hbm);
@@ -485,7 +561,7 @@ GlassBackdropCopyTo(
     {
         PGLASS_BACKDROP pbk = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
 
-        if (pbk->hwnd == hwnd && RtlEqualMemory(&pbk->rcWnd, prcWnd, sizeof(RECTL)))
+        if (pbk->hwnd == hwnd && pbk->hbm && RtlEqualMemory(&pbk->rcWnd, prcWnd, sizeof(RECTL)))
         {
             SURFACE *psurfBk = SURFACE_ShareLockSurface(pbk->hbm);
 
