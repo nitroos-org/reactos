@@ -2313,6 +2313,7 @@ NetUserAdd(LPCWSTR servername,
     SAM_HANDLE UserHandle = NULL;
     ULONG GrantedAccess;
     ULONG RelativeId;
+    PUSER_CONTROL_INFORMATION ControlInfo = NULL;
     NET_API_STATUS ApiStatus = NERR_Success;
     NTSTATUS Status = STATUS_SUCCESS;
 
@@ -2388,6 +2389,28 @@ NetUserAdd(LPCWSTR servername,
     if (ApiStatus != NERR_Success)
     {
         ERR("SetUserInfo failed (Status %lu)\n", ApiStatus);
+        goto done;
+    }
+
+    /* Flags that name no account type (the usual UF_SCRIPT alone) leave the account the normal one it was created as */
+    Status = SamQueryInformationUser(UserHandle, UserControlInformation, (PVOID *)&ControlInfo);
+    if (NT_SUCCESS(Status))
+    {
+        if (!(ControlInfo->UserAccountControl & (USER_TEMP_DUPLICATE_ACCOUNT |
+                                                 USER_NORMAL_ACCOUNT |
+                                                 USER_INTERDOMAIN_TRUST_ACCOUNT |
+                                                 USER_WORKSTATION_TRUST_ACCOUNT |
+                                                 USER_SERVER_TRUST_ACCOUNT)))
+        {
+            ControlInfo->UserAccountControl |= USER_NORMAL_ACCOUNT;
+            Status = SamSetInformationUser(UserHandle, UserControlInformation, ControlInfo);
+        }
+        SamFreeMemory(ControlInfo);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("Setting the account type failed (Status %08lx)\n", Status);
+        ApiStatus = NetpNtStatusToApiStatus(Status);
         goto done;
     }
 
