@@ -591,6 +591,13 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			outside = "the boot sector says the volume is larger than its partition: what lies past the partition's end is not this volume's";
 		else if (jerr0 == -ERANGE)
 			outside = "$LogFile lies outside the volume or over its boot sectors, $MFT or $MFTMirr: the journal would write there";
+		/*
+		 * MFT records smaller than a device sector (1 KiB records on a 4 KiB-sector disk): the journal cannot hold them
+		 * (ngj_probe refuses it) and every record write would go in place, two records per sector, unjournaled.  Read-only,
+		 * as all such volumes were before the journal took sectors larger than 512 bytes.
+		 */
+		else if (vol->mft_record_size < sector_size)
+			outside = "MFT records smaller than the device sector: the journal cannot hold them";
 	}
 	if (want_rw) {
 		/* Our journal clears the dirty flag in the write pass: in the check pass it only marks an unclean shutdown. */
