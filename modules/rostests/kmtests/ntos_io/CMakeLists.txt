@@ -83,6 +83,20 @@ target_compile_definitions(iopnpremove_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET iopnpremove_drv)
 
 #
+# IoPnpGoneChild: PnP calls on a child PDO that its bus no longer reports
+#
+list(APPEND IOPNPGONECHILD_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    IoPnpGoneChild_drv.c)
+
+add_library(iopnpgonechild_drv MODULE ${IOPNPGONECHILD_DRV_SOURCE})
+set_module_type(iopnpgonechild_drv kernelmodedriver)
+target_link_libraries(iopnpgonechild_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(iopnpgonechild_drv ntoskrnl hal)
+target_compile_definitions(iopnpgonechild_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET iopnpgonechild_drv)
+
+#
 # IoIs32bitProcess
 #
 list(APPEND IOIS32BITPROCESS_DRV_SOURCE

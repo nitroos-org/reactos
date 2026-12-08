@@ -273,6 +273,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/IoDeviceObject_user.c
     ntos_io/IoDriverEntryFail_user.c
     ntos_io/IoIs32bitProcess_user.c
+    ntos_io/IoPnpGoneChild_user.c
     ntos_io/IoPnpRemove_user.c
     ntos_io/IoReadWrite_user.c
     ntos_kd/NtSystemDebugControl.c
@@ -329,6 +330,7 @@ add_dependencies(kmtest_drivers
     iohelper_drv
     iois32bitprocess_drv
     iois32bitprocess_client
+    iopnpgonechild_drv
     iopnpremove_drv
     ioreadwrite_drv
     kernel32_drv
