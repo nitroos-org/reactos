@@ -192,6 +192,16 @@ static const PROFILE_ACE UserAces[] =
     {WinNullSid, FILE_ALL_ACCESS, OI_CI},
 };
 
+/*
+ * The profile of LocalSystem (Windows Server 2022 reference: SYSTEM and Administrators only, protected): not the
+ * entries of system32\config that a copy would inherit, with the creator-owner entry among them
+ */
+static const PROFILE_ACE SystemProfileAces[] =
+{
+    {WinLocalSystemSid, FILE_ALL_ACCESS, OI_CI},
+    {WinBuiltinAdministratorsSid, FILE_ALL_ACCESS, OI_CI},
+};
+
 /* FUNCTIONS ***************************************************************/
 
 /* The SID of an entry, copied to pBuffer (cbBuffer bytes); NULL (last error set) when it cannot be made */
@@ -315,6 +325,11 @@ BuildProfileDescriptor(
             }
             pAces = UserAces;
             cAces = ARRAYSIZE(UserAces);
+            break;
+
+        case ProfileDirSystemProfile:
+            pAces = SystemProfileAces;
+            cAces = ARRAYSIZE(SystemProfileAces);
             break;
 
         default:

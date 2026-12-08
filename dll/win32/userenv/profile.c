@@ -953,15 +953,19 @@ CopySystemProfile(
         goto done;
     }
 
-    /* Create the profile directory if it does not exist yet */
-    // FIXME: Security!
-    if (!CreateDirectoryW(szProfilePath, NULL))
+    /*
+     * Create the profile directory if it does not exist yet: for SYSTEM and the Administrators only, as on Windows;
+     * what is copied into it inherits that. One that is there already gets the same if it is not protected.
+     */
+    if (!CreateSecuredProfileDir(szProfilePath, ProfileDirSystemProfile, NULL))
     {
         if (GetLastError() != ERROR_ALREADY_EXISTS)
         {
             DPRINT1("Failed to create the profile directory (Error %lu)\n", GetLastError());
             goto done;
         }
+
+        SecureExistingProfileDirectory(szProfilePath, ProfileDirSystemProfile, NULL, TRUE);
     }
 
     /* Get the path of the default profile */
