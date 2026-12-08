@@ -8,6 +8,33 @@ else()
     set(IDL_FLAGS -b ${ARCH}-x-y -nostdinc)
 endif()
 
+# widl cannot write a dependency file, so find the files that an IDL file pulls in with #include "..." or import "..."
+# (nested as well) when they sit next to it, and let the generated output depend on them. The list is made when CMake
+# configures: a newly added include is noticed at the next configure.
+function(get_idl_local_includes _out _idl)
+    get_filename_component(_idl ${_idl} ABSOLUTE)
+    set(_todo ${_idl})
+    set(_seen ${_idl})
+    set(_found)
+    while(_todo)
+        list(POP_FRONT _todo _cur)
+        get_filename_component(_dir ${_cur} DIRECTORY)
+        file(STRINGS ${_cur} _lines REGEX "^[ \t]*(#[ \t]*include|import)[ \t]+\"[^\"]+\"")
+        foreach(_line IN LISTS _lines)
+            string(REGEX REPLACE "^[^\"]*\"([^\"]+)\".*$" "\\1" _inc "${_line}")
+            get_filename_component(_path "${_dir}/${_inc}" ABSOLUTE)
+            if(EXISTS ${_path} AND NOT _path IN_LIST _seen)
+                list(APPEND _seen ${_path})
+                list(APPEND _found ${_path})
+                if(_path MATCHES "\\.idl$")
+                    list(APPEND _todo ${_path})
+                endif()
+            endif()
+        endforeach()
+    endwhile()
+    set(${_out} ${_found} PARENT_SCOPE)
+endfunction()
+
 function(add_typelib)
     get_includes(INCLUDES)
     get_defines(DEFINES)
@@ -19,10 +46,11 @@ function(add_typelib)
             set(IDL_FLAGS ${IDL_FLAGS} --oldtlb)
         endif()
         get_filename_component(NAME ${FILE} NAME_WE)
+        get_idl_local_includes(__idl_deps ${FILE})
         add_custom_command(
             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${NAME}.tlb
             COMMAND native-widl ${INCLUDES} ${LIBS} ${DEFINES} ${IDL_FLAGS} -t -o ${CMAKE_CURRENT_BINARY_DIR}/${NAME}.tlb ${CMAKE_CURRENT_SOURCE_DIR}/${FILE}
-            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${FILE} native-widl)
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${FILE} ${__idl_deps} native-widl)
         list(APPEND OBJECTS ${CMAKE_CURRENT_BINARY_DIR}/${NAME}.tlb)
     endforeach()
 endfunction()
@@ -33,10 +61,11 @@ function(add_idl_headers TARGET)
     foreach(FILE ${ARGN})
         get_filename_component(NAME ${FILE} NAME_WLE)
         set(HEADER ${CMAKE_CURRENT_BINARY_DIR}/${NAME}.h)
+        get_idl_local_includes(__idl_deps ${FILE})
         add_custom_command(
             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${NAME}.h
             COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Oicf -h -o ${CMAKE_CURRENT_BINARY_DIR}/${NAME}.h ${FILE}
-            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${FILE} native-widl
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${FILE} ${__idl_deps} native-widl
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
         list(APPEND HEADERS ${HEADER})
     endforeach()
@@ -61,13 +90,14 @@ function(add_rpcproxy_files)
             endif()
         endif()
         list(APPEND IDLS ${FILE})
-        list(APPEND IDL_DEPS ${CMAKE_CURRENT_SOURCE_DIR}/${FILE} ${EXTRA_DEP})
+        get_idl_local_includes(__idl_deps ${FILE})
+        list(APPEND IDL_DEPS ${CMAKE_CURRENT_SOURCE_DIR}/${FILE} ${EXTRA_DEP} ${__idl_deps})
         add_custom_command(
             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_p.c ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_p.h
             # We generate the two files in two passes because WIDL accepts only one custom file name as output
             COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Oicf -p -o ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_p.c -H ${NAME}_p.h ${FILE}
             COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Oicf -h -o ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_p.h ${FILE}
-            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${FILE} ${EXTRA_DEP} native-widl
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${FILE} ${EXTRA_DEP} ${__idl_deps} native-widl
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
@@ -96,12 +126,13 @@ function(add_rpc_files __type)
     foreach(FILE ${ARGN})
         get_filename_component(__name ${FILE} NAME_WLE)
         set(__name ${__name}${__suffix})
+        get_idl_local_includes(__idl_deps ${FILE})
         add_custom_command(
             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${__name}.c ${CMAKE_CURRENT_BINARY_DIR}/${__name}.h
             # We generate the two files in two passes because WIDL accepts only one custom file name as output
             COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Oicf ${__additional_flags} ${__server_client} -o ${CMAKE_CURRENT_BINARY_DIR}/${__name}.c -H ${__name}.h ${FILE}
             COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Oicf ${__additional_flags} -h -o ${CMAKE_CURRENT_BINARY_DIR}/${__name}.h ${FILE}
-            DEPENDS ${FILE} native-widl
+            DEPENDS ${FILE} ${__idl_deps} native-widl
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 endfunction()
@@ -136,12 +167,13 @@ function(add_rpc_file __type __idl_file)
     endif()
     get_filename_component(__name ${__idl_file} NAME_WE)
     set(__name ${__name}${__suffix})
+    get_idl_local_includes(__idl_deps ${__idl_file})
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${__name}.c ${CMAKE_CURRENT_BINARY_DIR}/${__name}.h
         # We generate the two files in two passes because WIDL accepts only one custom file name as output
         COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} ${__additional_flags} ${__server_client} -o ${CMAKE_CURRENT_BINARY_DIR}/${__name}.c -H ${__name}.h ${__idl_file}
         COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} ${__additional_flags} -h -o ${CMAKE_CURRENT_BINARY_DIR}/${__name}.h ${__idl_file}
-        DEPENDS ${__idl_file} native-widl
+        DEPENDS ${__idl_file} ${__idl_deps} native-widl
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endfunction()
 
@@ -150,10 +182,11 @@ function(generate_idl_iids)
         get_includes(INCLUDES)
         get_defines(DEFINES)
         get_filename_component(NAME ${IDL_FILE} NAME_WE)
+        get_idl_local_includes(__idl_deps ${IDL_FILE})
         add_custom_command(
             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_i.c
             COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Os -u -o ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_i.c ${IDL_FILE}
-            DEPENDS ${IDL_FILE} native-widl
+            DEPENDS ${IDL_FILE} ${__idl_deps} native-widl
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 endfunction()
@@ -191,10 +224,11 @@ function(add_idl_reg_scripts TARGET TYPE)
     set(IDL_REGTARGETNAME ${TARGET}${__suffix})
     foreach(IDL_FILE ${ARGN})
         get_filename_component(NAME ${IDL_FILE} NAME_WE)
+        get_idl_local_includes(__idl_deps ${IDL_FILE})
         add_custom_command(
             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${NAME}${__suffix}.res
             COMMAND native-widl ${INCLUDES} ${DEFINES} ${LIBS} ${IDL_FLAGS} -Oicf ${IDL_REGFLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/${NAME}${__suffix}.res ${IDL_FILE}
-            DEPENDS ${IDL_FILE} native-widl
+            DEPENDS ${IDL_FILE} ${__idl_deps} native-widl
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
         set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/${NAME}${__suffix}.res PROPERTIES
             GENERATED TRUE EXTERNAL_OBJECT TRUE)
