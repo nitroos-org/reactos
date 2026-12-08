@@ -3521,6 +3521,17 @@ REGION_FreeEdges(
     ExFreePoolWithTag(pETEs, TAG_REGION);
 }
 
+/* Gives back the kept buffer when the driver is unloaded */
+VOID
+NTAPI
+REGION_FreeEdgeCache(VOID)
+{
+    PVOID pv = InterlockedExchangePointer(&gpvEdgeCache, NULL);
+
+    if (pv != NULL)
+        ExFreePoolWithTag(pv, TAG_REGION);
+}
+
 BOOL
 FASTCALL
 REGION_SetPolyPolygonRgn(

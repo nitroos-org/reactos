@@ -74,6 +74,10 @@ REGION_bXformRgn(
     _Inout_ PREGION prgn,
     _In_ PMATRIX pmx);
 
+VOID
+NTAPI
+REGION_FreeEdgeCache(VOID);
+
 BOOL
 FASTCALL
 REGION_SetPolyPolygonRgn(

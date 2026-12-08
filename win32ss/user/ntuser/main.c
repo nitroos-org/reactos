@@ -1169,6 +1169,7 @@ DriverUnload(IN PDRIVER_OBJECT DriverObject)
     // TODO: Do more cleanup!
 
     FreeFontSupport();
+    REGION_FreeEdgeCache();
     ResetCsrApiPort();
     ResetCsrProcess();
     IntWin32PowerManagementCleanup();
