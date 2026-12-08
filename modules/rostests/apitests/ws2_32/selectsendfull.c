@@ -115,6 +115,20 @@ static void test_SelectDriven(void)
     closesocket(Server);
 }
 
+/* After a send that succeeded (Sent bytes, or -1 for none): sends until the next failure; returns the bytes taken */
+static long Reblock(SOCKET Client, const char *Buffer, int Sent)
+{
+    long Bytes = 0;
+    int Result = Sent;
+
+    while (Result >= 0 && Bytes <= CAP)
+    {
+        Bytes += Result;
+        Result = send(Client, Buffer, CHUNK, 0);
+    }
+    return Bytes;
+}
+
 /* Sends until one fails: select, WSAPoll and FD_WRITE say not writable; after the peer has read it all, they say writable */
 static void test_FailedSend(void)
 {
@@ -147,15 +161,34 @@ static void test_FailedSend(void)
         return;
     }
 
+    /* The peer's window can open on its own while it does not read: a socket reported writable is then writable
+     * for real, so the send that follows must succeed */
     for (i = 0; i < 3; i++)
     {
         Result = SelectWrite(Client, 0);
-        ok(Result == 0, "select(write, 0 s) after the failed send: %d\n", Result);
+        if (Result != 0)
+        {
+            Result = send(Client, Buffer, CHUNK, 0);
+            ok(Result >= 0, "select(write, 0 s) reported the socket writable, but a send fails (%d)\n", WSAGetLastError());
+            Bytes += Reblock(Client, Buffer, Result);
+        }
     }
     Result = SelectWrite(Client, 1);
-    ok(Result == 0, "select(write, 1 s) after the failed send: %d\n", Result);
+    if (Result != 0)
+    {
+        Result = send(Client, Buffer, CHUNK, 0);
+        ok(Result >= 0, "select(write, 1 s) reported the socket writable, but a send fails (%d)\n", WSAGetLastError());
+        Bytes += Reblock(Client, Buffer, Result);
+    }
     Result = PollWrite(Client, 0);
-    ok(Result == 0 || (Result == -1 && !pWSAPoll), "WSAPoll(POLLWRNORM) after the failed send: %d\n", Result);
+    if (Result > 0)
+    {
+        Result = send(Client, Buffer, CHUNK, 0);
+        ok(Result >= 0, "WSAPoll(POLLWRNORM) reported the socket writable, but a send fails (%d)\n", WSAGetLastError());
+        Bytes += Reblock(Client, Buffer, Result);
+    }
+    else
+        ok(Result == 0 || (Result == -1 && !pWSAPoll), "WSAPoll(POLLWRNORM) after the failed send: %d\n", Result);
     Result = send(Client, Buffer, CHUNK, 0);
     Error = WSAGetLastError();
     ok(Result < 0 && Error == WSAEWOULDBLOCK, "another send: %d, error %d\n", Result, Error);
@@ -165,7 +198,15 @@ static void test_FailedSend(void)
     ok(Result == 0, "WSAEventSelect failed: %d\n", WSAGetLastError());
     /* (a first FD_WRITE of the registration, if any, was for a writable socket: not for this one) */
     Result = WSAWaitForMultipleEvents(1, &Event, FALSE, 500, FALSE);
-    ok(Result == WSA_WAIT_TIMEOUT, "FD_WRITE signalled while the peer does not read: %d\n", Result);
+    if (Result != WSA_WAIT_TIMEOUT)
+    {
+        /* The peer's window can open on its own while it does not read: FD_WRITE is then right if a send succeeds */
+        ok(Result == WSA_WAIT_EVENT_0, "wait for FD_WRITE: %d\n", Result);
+        Result = send(Client, Buffer, CHUNK, 0);
+        ok(Result >= 0, "FD_WRITE signalled while the peer does not read, and a send fails (%d)\n", WSAGetLastError());
+        Bytes += Reblock(Client, Buffer, Result);
+        WSAResetEvent(Event);
+    }
 
     /* The peer reads everything that was sent */
     ioctlsocket(Server, FIONBIO, &NonBlocking);
