@@ -11,7 +11,9 @@
  * the same status as a PE file signed with the same certificate; signed with the root trusted = success; any changed
  * byte the signature covers = TRUST_E_BAD_DIGEST; a zip that is not a package, or a truncated or broken container =
  * TRUST_E_SUBJECT_FORM_UNKNOWN. Where the status Windows returns for a case is not documented, the expectation
- * says so (VERIFY ON ORACLE).
+ * says so (VERIFY ON ORACLE). Measured on Windows 10 19045 with a hand-made package: unsigned 0x800B0100, last
+ * bytes cut, directory offset or entry count changed, signature part without PKCX or not the last part 0x800B0003,
+ * bytes appended after the end record or a payload byte changed 0x80096010.
  */
 
 #include <apitest.h>
@@ -580,13 +582,16 @@ static void TestForm(DWORD Form, const char *ExtraName, const void *Extra, DWORD
         }
     }
 
-    /* structural damage: not a package any more (VERIFY ON ORACLE: the exact status Windows returns) */
+    /* structural damage: not a package any more */
     Res = VerifyChanged(Signed, Len, Len, 0, Len - 10);
     ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: last 10 bytes cut: 0x%08lx\n", What, Res);
     Res = VerifyChanged(Signed, Len, Len, 0, Len / 2);
     ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: cut in half: 0x%08lx\n", What, Res);
+    /* bytes after the end record: still a package, but they are not signed */
     Res = VerifyChanged(Signed, Len, Len, 0, Len + 7);
-    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: bytes after the end record: 0x%08lx\n", What, Res);
+    ok(Res == TRUST_E_BAD_DIGEST, "%s: bytes after the end record: 0x%08lx\n", What, Res);
+    Res = VerifyChanged(Signed, Len, Len, 0, Len + 10);
+    ok(Res == TRUST_E_BAD_DIGEST, "%s: 10 bytes after the end record: 0x%08lx\n", What, Res);
     Res = VerifyChanged(Signed, Len, Len - 22 + 19, 0x40, Len);
     if (Form & FORM_ZIP64)
         /* the classic record's offset no longer says "in the zip64 record" nor repeats it */
@@ -595,7 +600,7 @@ static void TestForm(DWORD Form, const char *ExtraName, const void *Extra, DWORD
         ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: directory offset outside the file: 0x%08lx\n", What, Res);
 
     /* the signature itself: a changed byte of the PKCS #7 (in the signature value at its end) is a bad signature,
-     * the PKCX header changed means no signature */
+     * a signature part without its PKCX header is not a package */
     Res = VerifyChanged(Signed, Len, Dir - 40, 0x01, Len);
     ok(Res != 0 && Res != PeStatus, "%s: signature byte: 0x%08lx\n", What, Res);
     {
@@ -604,7 +609,7 @@ static void TestForm(DWORD Form, const char *ExtraName, const void *Extra, DWORD
         ok(!memcmp(Signed + Sig, "PK\3\4", 4) && !memcmp(Signed + Sig + 30, "AppxSignature.p7x", 17),
            "%s: no signature record at %lu\n", What, Sig);
         Res = VerifyChanged(Signed, Len, Sig + 30 + 17 + 3, 0x01, Len);
-        ok(Res == TRUST_E_NOSIGNATURE, "%s: PKCX header: 0x%08lx\n", What, Res);
+        ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: PKCX header: 0x%08lx\n", What, Res);
     }
 
     /* signing again replaces the signature and gives the same digests */
@@ -861,7 +866,7 @@ static void TestBadLayouts(LONG PeStatus)
     ok(Verify(Path) == PeStatus, "layout base: 0x%08lx\n", Verify(Path));
     Dir = FindDirectory(Signed, Len);
 
-    /* the signature part is not the last part: refused (the signature cannot be found) */
+    /* the signature part is not the last part: not a package (Windows: 0x800B0003) */
     SigLen = *(const DWORD *)(Signed + Pkg.DirOffset + 18);
     memcpy(Bad, Parts, sizeof(Parts));
     Bad[4] = Bad[3];
@@ -871,7 +876,7 @@ static void TestBadLayouts(LONG PeStatus)
     BuildPackage(&Moved, Bad, 5, FORM_PLAIN);
     ok(WriteData(Path, Moved.Data, Moved.Len), "write failed\n");
     Res = Verify(Path);
-    ok(Res == TRUST_E_NOSIGNATURE, "signature not last: 0x%08lx\n", Res);
+    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "signature not last: 0x%08lx\n", Res);
     FreePackage(&Moved);
 
     /* two parts whose names differ in case only */
@@ -895,7 +900,7 @@ static void TestBadLayouts(LONG PeStatus)
         ok(WriteData(Path, Copy, Pkg.Len + 4), "write failed\n");
         /* the directory and the end record moved by 4 bytes, the offsets in them did not: not a package */
         Res = Verify(Path);
-        ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN || Res == TRUST_E_NOSIGNATURE, "gap: 0x%08lx\n", Res);
+        ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "gap: 0x%08lx\n", Res);
         HeapFree(GetProcessHeap(), 0, Copy);
     }
 
@@ -907,11 +912,348 @@ static void TestBadLayouts(LONG PeStatus)
     ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "name length: 0x%08lx\n", Res);
     /* an entry's offset beyond the file */
     Res = VerifyChanged(Signed, Len, Dir + 45, 0x70, Len);
-    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN || Res == TRUST_E_NOSIGNATURE, "entry offset: 0x%08lx\n", Res);
+    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "entry offset: 0x%08lx\n", Res);
 
     DeleteFileW(Path);
     HeapFree(GetProcessHeap(), 0, Signed);
     FreePackage(&Pkg);
+}
+
+/* ---- refusals: every malformed container is refused, never accepted and never a crash ---- */
+
+static void Put16(BYTE *p, WORD v) { p[0] = (BYTE)v; p[1] = (BYTE)(v >> 8); }
+static void Put32(BYTE *p, DWORD v) { Put16(p, (WORD)v); Put16(p + 2, (WORD)(v >> 16)); }
+static void Put64(BYTE *p, ULONGLONG v) { Put32(p, (DWORD)v); Put32(p + 4, (DWORD)(v >> 32)); }
+
+/* the directory entry of part I */
+static DWORD DirEntry(const PACKAGE *Pkg, DWORD I)
+{
+    DWORD Pos = Pkg->DirOffset;
+
+    while (I--)
+        Pos += 46 + *(const WORD *)(Pkg->Data + Pos + 28) + *(const WORD *)(Pkg->Data + Pos + 30) +
+               *(const WORD *)(Pkg->Data + Pos + 32);
+    return Pos;
+}
+
+/* recognition and WinVerifyTrust of the bytes; the subject GUID if recognised */
+static LONG Check(const BYTE *Data, DWORD Len, BOOL *Recognised)
+{
+    WCHAR Path[MAX_PATH];
+    GUID Subject;
+    LONG Res = -1;
+
+    *Recognised = FALSE;
+    MakePath(Path, L"appx-refusal.msix");
+    if (!WriteData(Path, Data, Len))
+        return Res;
+    *Recognised = CryptSIPRetrieveSubjectGuid(Path, NULL, &Subject);
+    Res = Verify(Path);
+    DeleteFileW(Path);
+    return Res;
+}
+
+static void ExpectNotPackage(const BYTE *Data, DWORD Len, const char *What)
+{
+    BOOL Recognised;
+    LONG Res = Check(Data, Len, &Recognised);
+
+    ok(!Recognised, "%s: recognised as a package\n", What);
+    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: 0x%08lx\n", What, Res);
+}
+
+/* a copy of the package with one change made by the caller */
+static BYTE *Copy(const PACKAGE *Pkg)
+{
+    BYTE *Data = HeapAlloc(GetProcessHeap(), 0, Pkg->Len + 16);
+
+    if (Data)
+        memcpy(Data, Pkg->Data, Pkg->Len);
+    return Data;
+}
+
+/* the SIP's create function on the bytes: digests to sign */
+static BOOL CreateDigests(const BYTE *Data, DWORD Len, DWORD *Error)
+{
+    WCHAR Path[MAX_PATH];
+    SIP_DISPATCH_INFO Sip = { sizeof(Sip) };
+    SIP_SUBJECTINFO Info = { sizeof(Info) };
+    GUID Subject = PackageSubject;
+    BYTE Buffer[2048];
+    DWORD Size = sizeof(Buffer);
+    BOOL Ret = FALSE;
+
+    *Error = 0;
+    MakePath(Path, L"appx-create.msix");
+    if (!WriteData(Path, Data, Len) || !CryptSIPLoad(&Subject, 0, &Sip))
+    {
+        *Error = GetLastError();
+        DeleteFileW(Path);
+        return FALSE;
+    }
+    Info.pgSubjectType = &Subject;
+    Info.pwsFileName = Path;
+    Info.DigestAlgorithm.pszObjId = (LPSTR)szOID_NIST_sha256;
+    SetLastError(0xdeadbeef);
+    Ret = Sip.pfCreate(&Info, &Size, (SIP_INDIRECT_DATA *)Buffer);
+    *Error = GetLastError();
+    DeleteFileW(Path);
+    return Ret;
+}
+
+static void TestRefusals(void)
+{
+    PART Parts[8];
+    PACKAGE Plain, Zip64, Desc, Deflated, Pkg;
+    DWORD Count = StandardParts(Parts, NULL, NULL, 0), Err, E, Map;
+    BYTE *Data;
+    BOOL Recognised;
+    LONG Res;
+
+    BuildPackage(&Plain, Parts, Count, FORM_PLAIN);
+    BuildPackage(&Zip64, Parts, Count, FORM_ZIP64);
+    BuildPackage(&Desc, Parts, Count, FORM_DESCRIPTOR);
+    BuildPackage(&Deflated, Parts, Count, FORM_DEFLATE);
+
+    /* the unchanged packages are packages without a signature */
+    Res = Check(Plain.Data, Plain.Len, &Recognised);
+    ok(Recognised && Res == TRUST_E_NOSIGNATURE, "plain: %d, 0x%08lx\n", Recognised, Res);
+    Res = Check(Zip64.Data, Zip64.Len, &Recognised);
+    ok(Recognised && Res == TRUST_E_NOSIGNATURE, "zip64: %d, 0x%08lx\n", Recognised, Res);
+
+    /* counts and sizes of the end records */
+    if ((Data = Copy(&Plain)))
+    {
+        Put16(Data + Plain.Len - 22 + 8, (WORD)(Count + 1));
+        Put16(Data + Plain.Len - 22 + 10, (WORD)(Count + 1));
+        ExpectNotPackage(Data, Plain.Len, "entry count + 1");
+        Put16(Data + Plain.Len - 22 + 8, 0xffff);
+        Put16(Data + Plain.Len - 22 + 10, 0xffff);
+        ExpectNotPackage(Data, Plain.Len, "entry count 0xffff without zip64");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Put32(Data + Plain.Len - 22 + 12, 0xffffffff);
+        ExpectNotPackage(Data, Plain.Len, "directory size 0xffffffff without zip64");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Put16(Data + Plain.Len - 22 + 4, 1);
+        ExpectNotPackage(Data, Plain.Len, "disk number 1");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Put16(Data + Plain.Len - 2, 1);
+        ExpectNotPackage(Data, Plain.Len, "comment length past the end");
+        HeapFree(GetProcessHeap(), 0, Data);
+    }
+    if ((Data = Copy(&Zip64)))
+    {
+        static const ULONGLONG Counts[] = { 0x100000004ull, 0xffffffffffffffffull, 0x100001ull };
+
+        for (E = 0; E < ARRAYSIZE(Counts); E++)
+        {
+            memcpy(Data, Zip64.Data, Zip64.Len);
+            Put64(Data + Zip64.End64Offset + 24, Counts[E]);
+            Put64(Data + Zip64.End64Offset + 32, Counts[E]);
+            ExpectNotPackage(Data, Zip64.Len, "zip64 entry count");
+        }
+        memcpy(Data, Zip64.Data, Zip64.Len);
+        Put64(Data + Zip64.End64Offset + 24, Count + 1);
+        ExpectNotPackage(Data, Zip64.Len, "zip64 entry counts differ");
+        memcpy(Data, Zip64.Data, Zip64.Len);
+        Put64(Data + Zip64.End64Offset + 40, 0x8000000000000000ull);
+        ExpectNotPackage(Data, Zip64.Len, "zip64 directory size 2^63");
+        memcpy(Data, Zip64.Data, Zip64.Len);
+        Put64(Data + Zip64.End64Offset + 48, 0xfffffffffffffff0ull);
+        ExpectNotPackage(Data, Zip64.Len, "zip64 directory offset near 2^64");
+        memcpy(Data, Zip64.Data, Zip64.Len);
+        Put64(Data + Zip64.End64Offset + 4, 0xffffffffffffffffull);
+        ExpectNotPackage(Data, Zip64.Len, "zip64 record size 2^64 - 1");
+        memcpy(Data, Zip64.Data, Zip64.Len);
+        Put64(Data + Zip64.Len - 22 - 20 + 8, Zip64.Len);
+        ExpectNotPackage(Data, Zip64.Len, "zip64 locator past the end");
+        memcpy(Data, Zip64.Data, Zip64.Len);
+        Put64(Data + Zip64.Len - 22 - 20 + 8, 0);
+        ExpectNotPackage(Data, Zip64.Len, "zip64 locator at 0");
+        memcpy(Data, Zip64.Data, Zip64.Len);
+        Put32(Data + Zip64.Len - 22 - 20 + 16, 2);
+        ExpectNotPackage(Data, Zip64.Len, "zip64 locator: two disks");
+        HeapFree(GetProcessHeap(), 0, Data);
+    }
+
+    /* directory entries and local headers */
+    if ((Data = Copy(&Plain)))
+    {
+        Put32(Data + DirEntry(&Plain, 0) + 20, 0xffffffff);
+        ExpectNotPackage(Data, Plain.Len, "zip64 size marker without a zip64 field");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Put32(Data + DirEntry(&Plain, 1) + 42, 0);
+        ExpectNotPackage(Data, Plain.Len, "two entries at offset 0 (overlapping)");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Put32(Data + DirEntry(&Plain, 1) + 42, Plain.Header[0] + 10);
+        ExpectNotPackage(Data, Plain.Len, "entry inside the previous record");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Put32(Data + DirEntry(&Plain, 0) + 42, 0xfffffff0);
+        ExpectNotPackage(Data, Plain.Len, "entry offset near 4 GB");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Put32(Data + DirEntry(&Plain, 0) + 20, Plain.DataLen[0] + 1);
+        Put32(Data + Plain.Header[0] + 18, Plain.DataLen[0] + 1);
+        ExpectNotPackage(Data, Plain.Len, "compressed size runs into the next record");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Put16(Data + DirEntry(&Plain, 3) + 28, 0xffff);
+        ExpectNotPackage(Data, Plain.Len, "name length past the directory");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Put16(Data + DirEntry(&Plain, 0) + 30, 8);
+        ExpectNotPackage(Data, Plain.Len, "extra field runs into the next entry");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Data[Plain.Header[P_BLOCKMAP] + 30 + 15] = 'L';
+        ExpectNotPackage(Data, Plain.Len, "local name differs from the directory's");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Put16(Data + Plain.Header[P_HELLO] + 8, 8);
+        ExpectNotPackage(Data, Plain.Len, "local method differs from the directory's");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Data[Plain.Header[P_HELLO] + 14] ^= 1;
+        ExpectNotPackage(Data, Plain.Len, "local CRC differs from the directory's");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Data[Plain.Header[P_HELLO] + 30] = 0;
+        Data[DirEntry(&Plain, P_HELLO) + 46] = 0;
+        ExpectNotPackage(Data, Plain.Len, "name with a null character");
+        memcpy(Data, Plain.Data, Plain.Len);
+        Data[DirEntry(&Plain, 3)] = 'Q';
+        ExpectNotPackage(Data, Plain.Len, "directory entry signature");
+        HeapFree(GetProcessHeap(), 0, Data);
+    }
+    if ((Data = Copy(&Desc)))
+    {
+        /* the data descriptor of hello.txt: after its data, "PK\7\x08", CRC, sizes */
+        DWORD D = Desc.DataOffset[P_HELLO] + Desc.DataLen[P_HELLO];
+
+        ok(!memcmp(Data + D, "PK\7\x08", 4), "no data descriptor at %lu\n", D);
+        Data[D + 4] ^= 1;
+        ExpectNotPackage(Data, Desc.Len, "data descriptor CRC");
+        memcpy(Data, Desc.Data, Desc.Len);
+        Put32(Data + D + 12, Desc.DataLen[P_HELLO] + 1);
+        ExpectNotPackage(Data, Desc.Len, "data descriptor size");
+        memcpy(Data, Desc.Data, Desc.Len);
+        Data[D] = 'Q';
+        ExpectNotPackage(Data, Desc.Len, "data descriptor signature");
+        HeapFree(GetProcessHeap(), 0, Data);
+    }
+
+    /* names: footprint parts are found by their exact name, every name is unique ignoring case */
+    {
+        PART Two[8];
+
+        memcpy(Two, Parts, sizeof(Parts));
+        Two[4] = Two[3];
+        Two[3] = Two[2];
+        BuildPackage(&Pkg, Two, 5, FORM_PLAIN);
+        ExpectNotPackage(Pkg.Data, Pkg.Len, "two block maps");
+        FreePackage(&Pkg);
+        Two[3].Name = "APPXBLOCKMAP.XML";
+        BuildPackage(&Pkg, Two, 5, FORM_PLAIN);
+        ExpectNotPackage(Pkg.Data, Pkg.Len, "a second block map in other case");
+        FreePackage(&Pkg);
+        memcpy(Two, Parts, sizeof(Parts));
+        Two[P_BLOCKMAP].Name = "appxblockmap.xml";
+        BuildPackage(&Pkg, Two, 4, FORM_PLAIN);
+        ExpectNotPackage(Pkg.Data, Pkg.Len, "block map in other case only");
+        FreePackage(&Pkg);
+        /* the signature part last, as it has to be, but not a signature */
+        memcpy(Two, Parts, sizeof(Parts));
+        Two[4].Name = "AppxSignature.p7x";
+        Two[4].Data = (const BYTE *)"PKC";
+        Two[4].Len = 3;
+        BuildPackage(&Pkg, Two, 5, FORM_PLAIN);
+        ExpectNotPackage(Pkg.Data, Pkg.Len, "signature part of 3 bytes");
+        FreePackage(&Pkg);
+        Two[4].Data = (const BYTE *)"PKCY and something";
+        Two[4].Len = 18;
+        BuildPackage(&Pkg, Two, 5, FORM_PLAIN);
+        ExpectNotPackage(Pkg.Data, Pkg.Len, "signature part without PKCX");
+        FreePackage(&Pkg);
+    }
+
+    /* bytes after an unsigned package: a package, not signed */
+    if ((Data = Copy(&Plain)))
+    {
+        memset(Data + Plain.Len, 0, 10);
+        Res = Check(Data, Plain.Len + 10, &Recognised);
+        ok(Recognised && Res == TRUST_E_NOSIGNATURE, "unsigned, 10 bytes appended: %d, 0x%08lx\n", Recognised, Res);
+        HeapFree(GetProcessHeap(), 0, Data);
+    }
+
+    /* footprint parts that cannot be read: a package, but no digests are made for it (signing fails) */
+    Map = P_BLOCKMAP;
+    ok(Deflated.Data[Deflated.Header[Map] + 8] == 8, "the block map is not deflated\n");
+    ok(CreateDigests(Deflated.Data, Deflated.Len, &Err), "digests of the deflated package: error 0x%08lx\n", Err);
+    if ((Data = Copy(&Deflated)))
+    {
+        static const int Delta[] = { -1, 1, 1000 };
+
+        for (E = 0; E < ARRAYSIZE(Delta); E++)
+        {
+            /* the inflated size differs from the declared one: more data than declared, or less */
+            memcpy(Data, Deflated.Data, Deflated.Len);
+            Put32(Data + Deflated.Header[Map] + 22, strlen(BlockMap) + Delta[E]);
+            Put32(Data + DirEntry(&Deflated, Map) + 24, strlen(BlockMap) + Delta[E]);
+            ok(!CreateDigests(Data, Deflated.Len, &Err) && Err == ERROR_BAD_FORMAT,
+               "inflated size %+d: error 0x%08lx\n", Delta[E], Err);
+        }
+        /* a stream that ends early: the compressed size cut, the next record moved accordingly is not possible,
+         * so the stream is damaged instead */
+        memcpy(Data, Deflated.Data, Deflated.Len);
+        Data[Deflated.DataOffset[Map]] ^= 0xff;
+        ok(!CreateDigests(Data, Deflated.Len, &Err), "damaged deflate stream: digests made\n");
+        memcpy(Data, Deflated.Data, Deflated.Len);
+        Put16(Data + Deflated.Header[Map] + 8, 12);
+        Put16(Data + DirEntry(&Deflated, Map) + 10, 12);
+        ok(!CreateDigests(Data, Deflated.Len, &Err) && Err == ERROR_BAD_FORMAT, "method 12: error 0x%08lx\n", Err);
+        memcpy(Data, Deflated.Data, Deflated.Len);
+        Put16(Data + Deflated.Header[Map] + 6, 1);
+        Put16(Data + DirEntry(&Deflated, Map) + 8, 1);
+        ok(!CreateDigests(Data, Deflated.Len, &Err) && Err == ERROR_BAD_FORMAT, "encrypted: error 0x%08lx\n", Err);
+        HeapFree(GetProcessHeap(), 0, Data);
+    }
+
+    /* files that are not packages at all are not read through */
+    {
+        WCHAR Path[MAX_PATH];
+        HANDLE File;
+        LARGE_INTEGER Size;
+        GUID Subject;
+        DWORD Start;
+        BOOL Ret;
+
+        MakePath(Path, L"appx-empty.msix");
+        ok(WriteData(Path, NULL, 0), "write failed\n");
+        ok(Verify(Path) == TRUST_E_SUBJECT_FORM_UNKNOWN, "empty file: 0x%08lx\n", Verify(Path));
+        DeleteFileW(Path);
+        MakePath(Path, L"appx-short.msix");
+        ok(WriteData(Path, Plain.Data + Plain.Len - 21, 21), "write failed\n");
+        ok(Verify(Path) == TRUST_E_SUBJECT_FORM_UNKNOWN, "21 bytes: 0x%08lx\n", Verify(Path));
+        DeleteFileW(Path);
+        ok(Verify(Dir) != 0, "a directory verified\n");
+
+        MakePath(Path, L"appx-large.bin");
+        File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        ok(File != INVALID_HANDLE_VALUE, "create failed\n");
+        Size.QuadPart = 64 * 1024 * 1024;
+        Ret = SetFilePointerEx(File, Size, NULL, FILE_BEGIN) && SetEndOfFile(File);
+        CloseHandle(File);
+        if (Ret)
+        {
+            Start = GetTickCount();
+            SetLastError(0xdeadbeef);
+            Ret = CryptSIPRetrieveSubjectGuid(Path, NULL, &Subject);
+            ok(!Ret && GetLastError() == (DWORD)TRUST_E_SUBJECT_FORM_UNKNOWN, "64 MB file: %d, error 0x%08lx\n", Ret,
+               GetLastError());
+            ok(GetTickCount() - Start < 5000, "64 MB file: %lu ms\n", GetTickCount() - Start);
+        }
+        else
+            skip("cannot make a 64 MB file\n");
+        DeleteFileW(Path);
+    }
+
+    FreePackage(&Plain);
+    FreePackage(&Zip64);
+    FreePackage(&Desc);
+    FreePackage(&Deflated);
 }
 
 /* The status of a PE file signed with the same certificate: what an Authenticode file gets with this root */
@@ -982,6 +1324,7 @@ START_TEST(AppxSip)
     TestForm(FORM_PLAIN, "AppxMetadata/AppxBundleManifest.xml", BundleManifest, sizeof(BundleManifest) - 1, Untrusted,
              "bundle");
     TestBadLayouts(Untrusted);
+    TestRefusals();
 
     /* the root trusted: trusted */
     Root = OpenRoot();
