@@ -541,8 +541,8 @@ NpCreateExistingNamedPipe(IN PNP_FCB Fcb,
     if (ThroughServerEnd)
     {
         /*
-         * An instance made relative to a server end of this pipe (see NpFsdCreateNamedPipe): the server end is the
-         * right to make it, the pipe's descriptor is not looked at. The new handle gets the rights of a server end,
+         * An instance made relative to a server end of this pipe by the process that made that server end (see
+         * NpFsdCreateNamedPipe): that is the right to make it, the pipe's descriptor is not looked at. The new handle gets the rights of a server end,
          * reading and writing the pipe, and nothing that changes the pipe (its descriptor, its owner) or that the
          * descriptor would have to grant (MAXIMUM_ALLOWED).
          */
@@ -654,6 +654,7 @@ Granted:
     if (!NT_SUCCESS(IoStatus.Status)) return IoStatus;
 
     Ccb->ServerProcessId = PsGetProcessId(Process);
+    Ccb->ServerProcessCreateTime = PsGetProcessCreateTimeQuadPart(Process);
 
     IoStatus.Status = NpCancelWaiter(&NpVcb->WaitQueue,
                                      &Fcb->FullName,
@@ -905,6 +906,7 @@ NpCreateNewNamedPipe(IN PNP_DCB Dcb,
     }
 
     Ccb->ServerProcessId = PsGetProcessId(Process);
+    Ccb->ServerProcessCreateTime = PsGetProcessCreateTimeQuadPart(Process);
 
     SecurityContext = &AccessState->SubjectSecurityContext;
     SeLockSubjectContext(SecurityContext);
@@ -998,17 +1000,25 @@ NpFsdCreateNamedPipe(IN PDEVICE_OBJECT DeviceObject,
         ULONG RelatedEnd;
 
         /*
-         * An empty name relative to a server end of a pipe: a further instance of that pipe, for its server. Having
-         * a server end is the right to make one (it is made by the pipe's creator, or handed on by it, as a
-         * duplicate or an inherited handle); the pipe's descriptor, which decides for an instance made by name, is
-         * not asked. A NitroOS extension: the RPC runtime makes the instances of an endpoint so, also when its
-         * token's restricting SIDs are not granted FILE_CREATE_PIPE_INSTANCE. Any other name or a client end as
-         * the root stays STATUS_OBJECT_NAME_INVALID.
+         * An empty name relative to a server end of a pipe: a further instance of that pipe, for the process that
+         * made that server end. That process is the right to make one; the pipe's descriptor, which decides for an
+         * instance made by name, is not asked. A NitroOS extension: the RPC runtime makes the instances of an
+         * endpoint so, also when its token's restricting SIDs are not granted FILE_CREATE_PIPE_INSTANCE.
+         * The root is a file object, referenced by the object manager without asking the caller's handle for any
+         * access: a handle of any rights (even none) to a server end handed to, or inherited by, another process
+         * must not make a full server end there, so only the process that made the root instance (its id and its
+         * creation time: ids are reused) may. That is the process of the request (IoGetRequestorProcess: the
+         * thread's process, or the process it is attached to); a kernel-mode
+         * request from a system thread is the System process and passes only for a root the System process made.
+         * Any other process, any other name, or a client end as the root stays STATUS_OBJECT_NAME_INVALID.
          */
         if ((FileName.Length == 0) &&
             (NpDecodeFileObject(RelatedFileObject, NULL, &RelatedCcb, &RelatedEnd) == NPFS_NTC_CCB) &&
             (RelatedEnd == FILE_PIPE_SERVER_END) &&
-            (RelatedCcb->FileObject[FILE_PIPE_SERVER_END] == RelatedFileObject))
+            (RelatedCcb->FileObject[FILE_PIPE_SERVER_END] == RelatedFileObject) &&
+            (Process != NULL) &&
+            (RelatedCcb->ServerProcessId == PsGetProcessId(Process)) &&
+            (RelatedCcb->ServerProcessCreateTime == PsGetProcessCreateTimeQuadPart(Process)))
         {
             IoStatus = NpCreateExistingNamedPipe(RelatedCcb->Fcb,
                                                  FileObject,
