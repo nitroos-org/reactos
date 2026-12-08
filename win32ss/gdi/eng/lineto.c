@@ -11,6 +11,42 @@
 #define NDEBUG
 #include <debug.h>
 
+/* The most segments a user style has (NtGdiExtCreatePen refuses more) */
+#define MAX_PEN_STYLES 16
+
+/*
+ * The segments of a user style are units of three pixels along the axis the line steps, as the built-in dash
+ * styles are; those are stored in pixels already. Returns the segments to step with: the pen's own for a
+ * built-in style, otherwise a scaled copy in paulStyles (a segment that does not fit in 32 bits stays at the
+ * largest value). A user style of one segment is that many pixels drawn and the same number skipped. The
+ * return value is the number of segments.
+ */
+static ULONG
+GetPenStyles(PBRUSH pbrush, ULONG *paulStyles, PULONG *ppulStyles)
+{
+    ULONG i, cStyles = pbrush->dwStyleCount;
+
+    if (cStyles == 0 || (pbrush->flAttrs & BR_IS_DEFAULTSTYLE))
+    {
+        *ppulStyles = pbrush->pStyle;
+        return cStyles;
+    }
+
+    for (i = 0; i < cStyles && i < MAX_PEN_STYLES; i++)
+    {
+        ULONGLONG ull = (ULONGLONG)pbrush->pStyle[i] * 3;
+
+        paulStyles[i] = (ull > MAXULONG) ? MAXULONG : (ULONG)ull;
+    }
+    if (cStyles == 1)
+    {
+        paulStyles[1] = paulStyles[0];
+        cStyles = 2;
+    }
+    *ppulStyles = paulStyles;
+    return cStyles;
+}
+
 static void FASTCALL
 TranslateRects(RECT_ENUM *RectEnum, POINTL* Translate)
 {
@@ -102,14 +138,19 @@ HandleStyles(
     PULONG piStyle)
 {
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
-    PULONG pulStyles = pebo->pbrush->pStyle;
-    ULONG iStyle, cStyles = pebo->pbrush->dwStyleCount;
+    ULONG aulStyles[MAX_PEN_STYLES];
+    PULONG pulStyles;
+    ULONG iStyle, cStyles = GetPenStyles(pebo->pbrush, aulStyles, &pulStyles);
     LONG diStyle, offStyle, lStyleMax;
 
     if (cStyles > 0)
     {
-        ULONG ulStyleSize = pebo->pbrush->ulStyleSize;
+        ULONG ulStyleSize = 0, i;
         ULONGLONG remain;
+
+        /* (the sum of the segments in use, which wraps around 2^32 as before) */
+        for (i = 0; i < cStyles; i++)
+            ulStyleSize += pulStyles[i];
 
         /* The line functions step along x unless deltax < deltay: the style counts the same axis (at a 45 degree
            line it counted y, so the dashes started and ended where x == y only: another place in a window DC) */
@@ -189,8 +230,9 @@ NWtoSE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     RECT_ENUM RectEnum;
     ULONG Pixel = pbo->iSolidColor;
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
-    PULONG pulStyles = pebo->pbrush->pStyle;
-    ULONG iStyle, cStyles = pebo->pbrush->dwStyleCount;
+    ULONG aulStyles[MAX_PEN_STYLES];
+    PULONG pulStyles;
+    ULONG iStyle, cStyles = GetPenStyles(pebo->pbrush, aulStyles, &pulStyles);
     LONG lStyleMax;
 
     lStyleMax = HandleStyles(pbo, Translate, x, y, deltax, deltay, 1, 1, iFirst, &iStyle);
@@ -274,8 +316,9 @@ SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     RECT_ENUM RectEnum;
     ULONG Pixel = pbo->iSolidColor;
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
-    PULONG pulStyles = pebo->pbrush->pStyle;
-    ULONG iStyle, cStyles = pebo->pbrush->dwStyleCount;
+    ULONG aulStyles[MAX_PEN_STYLES];
+    PULONG pulStyles;
+    ULONG iStyle, cStyles = GetPenStyles(pebo->pbrush, aulStyles, &pulStyles);
     LONG lStyleMax;
 
     lStyleMax = HandleStyles(pbo, Translate, x, y, deltax, deltay, 1, -1, iFirst, &iStyle);
@@ -358,8 +401,9 @@ NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     RECT_ENUM RectEnum;
     ULONG Pixel = pbo->iSolidColor;
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
-    PULONG pulStyles = pebo->pbrush->pStyle;
-    ULONG iStyle, cStyles = pebo->pbrush->dwStyleCount;
+    ULONG aulStyles[MAX_PEN_STYLES];
+    PULONG pulStyles;
+    ULONG iStyle, cStyles = GetPenStyles(pebo->pbrush, aulStyles, &pulStyles);
     LONG lStyleMax;
 
     lStyleMax = HandleStyles(pbo, Translate, x, y, deltax, deltay, -1, 1, iFirst, &iStyle);
@@ -442,8 +486,9 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     RECT_ENUM RectEnum;
     ULONG Pixel = pbo->iSolidColor;
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
-    PULONG pulStyles = pebo->pbrush->pStyle;
-    ULONG iStyle, cStyles = pebo->pbrush->dwStyleCount;
+    ULONG aulStyles[MAX_PEN_STYLES];
+    PULONG pulStyles;
+    ULONG iStyle, cStyles = GetPenStyles(pebo->pbrush, aulStyles, &pulStyles);
     LONG lStyleMax;
 
     lStyleMax = HandleStyles(pbo, Translate, x, y, deltax, deltay, -1, -1, iFirst, &iStyle);

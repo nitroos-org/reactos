@@ -87,10 +87,12 @@ IntGdiExtCreatePen(
     HPEN hPen;
     PBRUSH pbrushPen;
     static ULONG aulStyleAlternate[] = { 1, 1 };
-    static ULONG aulStyleDash[] = { 6, 2 };
-    static ULONG aulStyleDot[] = { 1, 1 };
-    static ULONG aulStyleDashDot[] = { 3, 2, 1, 2 };
-    static ULONG aulStyleDashDotDot[] = { 3, 1, 1, 1, 1, 1 };
+    /* The built-in dash styles in pixels along the stepping axis: their segments are units of three pixels (as
+       those of a user style, which the line rasteriser scales), PS_ALTERNATE is a single pixel each */
+    static ULONG aulStyleDash[] = { 18, 6 };
+    static ULONG aulStyleDot[] = { 3, 3 };
+    static ULONG aulStyleDashDot[] = { 9, 6, 3, 6 };
+    static ULONG aulStyleDashDotDot[] = { 9, 3, 3, 3, 3, 3 };
     ULONG i;
 
     dwWidth = abs(dwWidth);
