@@ -28,6 +28,118 @@ typedef struct {
 C_ASSERT(sizeof(KBDTABLE_MULTI) == 4 + KBDTABLE_MULTI_MAX * 72);
 C_ASSERT(sizeof(KBDTABLE_MULTI_EX32) == sizeof(KBDTABLE_MULTI) + MAX_LAYOUT_FILENAME * sizeof(WCHAR) + KBDTABLE_MULTI_MAX * 8);
 
+/* A 32-bit user32 cannot load the layout DLLs (64-bit images for the 64-bit win32k). It calls
+   NtUserLoadKeyboardLayoutEx without a file and with table offset 0, and names the DLL in
+   KBDTABLE_MULTI_EX.szRealDllName. Here the native DLL is loaded the way the 64-bit user32 does it:
+   the "real" DLL it may redirect to is followed, the offsets of the main and NLS tables are taken
+   from KbdLayerDescriptor / KbdNlsLayerDescriptor, and the file is opened for win32k. */
+typedef PVOID (WINAPI *PFN_KBD_DESCRIPTOR)(VOID);
+typedef BOOL (WINAPI *PFN_KBD_REALDLL)(ULONG, PWSTR, PVOID, PVOID);
+typedef BOOL (WINAPI *PFN_KBD_REALDLL_NT4)(PWSTR);
+
+static BOOL KbdValidDllName(const WCHAR *Name)
+{
+    SIZE_T i;
+    for (i = 0; i < MAX_LAYOUT_FILENAME && Name[i]; i++)
+        if (Name[i] == L'\\' || Name[i] == L'/' || Name[i] == L':') return FALSE;
+    return i > 0 && i < MAX_LAYOUT_FILENAME;
+}
+
+/* Path = <SystemRoot>\System32\<Name>, zero-terminated */
+static BOOL KbdSystemPath(WCHAR *Path, SIZE_T cchPath, const WCHAR *Name)
+{
+    UNICODE_STRING Us;
+    RtlInitEmptyUnicodeString(&Us, Path, (USHORT)((cchPath - 1) * sizeof(WCHAR)));
+    if (!KbdValidDllName(Name) ||
+        !NT_SUCCESS(RtlAppendUnicodeToString(&Us, SharedUserData->NtSystemRoot)) ||
+        !NT_SUCCESS(RtlAppendUnicodeToString(&Us, L"\\System32\\")) ||
+        !NT_SUCCESS(RtlAppendUnicodeToString(&Us, Name)))
+        return FALSE;
+    Path[Us.Length / sizeof(WCHAR)] = UNICODE_NULL;
+    return TRUE;
+}
+
+static PVOID KbdLoadNative(const WCHAR *Name, WCHAR *Path, SIZE_T cchPath)
+{
+    UNICODE_STRING Us;
+    PVOID Base = NULL;
+    if (!KbdSystemPath(Path, cchPath, Name))
+        return NULL;
+    RtlInitUnicodeString(&Us, Path);
+    return NT_SUCCESS(LdrLoadDll(NULL, NULL, &Us, &Base)) ? Base : NULL;
+}
+
+static PVOID KbdProc(PVOID Base, PCSTR Name)
+{
+    ANSI_STRING As;
+    PVOID Proc = NULL;
+    RtlInitAnsiString(&As, Name);
+    return NT_SUCCESS(LdrGetProcedureAddress(Base, &As, 0, &Proc)) ? Proc : NULL;
+}
+
+static HANDLE KbdOpenNativeLayout(const WCHAR *DllName, ULONG Klid, PULONG OffTable)
+{
+    WCHAR Path[MAX_PATH], RealName[MAX_PATH];
+    PVOID Base, RealBase;
+    PFN_KBD_DESCRIPTOR Main, Nls;
+    PFN_KBD_REALDLL Real;
+    PFN_KBD_REALDLL_NT4 RealNT4;
+    UNICODE_STRING NtPath;
+    OBJECT_ATTRIBUTES Oa;
+    IO_STATUS_BLOCK Iosb;
+    HANDLE File = NULL;
+    INT_PTR MainOff = 0, NlsOff = 0;
+    BOOL Ok = FALSE;
+
+    Base = KbdLoadNative(DllName, Path, ARRAYSIZE(Path));
+    if (!Base)
+        return NULL;
+    /* The layout DLL code can fault */
+    _SEH2_TRY
+    {
+        if (_wcsicmp(DllName, L"kbdus.dll") != 0)
+        {
+            Real = (PFN_KBD_REALDLL)KbdProc(Base, "KbdLayerRealDllFile");
+            RealNT4 = (PFN_KBD_REALDLL_NT4)KbdProc(Base, "KbdLayerRealDllFileNT4");
+            RealName[0] = UNICODE_NULL;
+            if ((Real && Real(Klid, RealName, NULL, NULL)) || (RealNT4 && RealNT4(RealName)))
+            {
+                RealName[MAX_PATH - 1] = UNICODE_NULL;
+                RealBase = KbdLoadNative(RealName, Path, ARRAYSIZE(Path));
+                if (RealBase)
+                {
+                    LdrUnloadDll(Base);
+                    Base = RealBase;
+                }
+                else if (!KbdSystemPath(Path, ARRAYSIZE(Path), DllName))
+                {
+                    _SEH2_LEAVE;
+                }
+            }
+        }
+        Main = (PFN_KBD_DESCRIPTOR)KbdProc(Base, "KbdLayerDescriptor");
+        Nls = (PFN_KBD_DESCRIPTOR)KbdProc(Base, "KbdNlsLayerDescriptor");
+        if (Main)
+            MainOff = (PBYTE)Main() - (PBYTE)Base;
+        if (Nls)
+            NlsOff = (PBYTE)Nls() - (PBYTE)Base;
+        Ok = MainOff > 0 && MainOff <= MAXWORD && NlsOff >= 0 && NlsOff <= MAXWORD;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { Ok = FALSE; }
+    _SEH2_END;
+    LdrUnloadDll(Base);
+    if (!Ok || !RtlDosPathNameToNtPathName_U(Path, &NtPath, NULL, NULL))
+        return NULL;
+    InitializeObjectAttributes(&Oa, &NtPath, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(NtOpenFile(&File, FILE_GENERIC_READ, &Oa, &Iosb, FILE_SHARE_READ,
+                               FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE)))
+        File = NULL;
+    RtlFreeUnicodeString(&NtPath);
+    if (File)
+        *OffTable = MAKELONG(MainOff, NlsOff);
+    return File;
+}
+
 /* The handle table holds fewer than 0x8000 objects, which bounds any HIMC list. */
 #define HIMC_LIST_MAX 0x10000
 
@@ -173,6 +285,34 @@ ULONG_PTR Wow64WinUserImeService(ULONG Number, ULONG *a)
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { }
             _SEH2_END;
+        }
+        /* No file and offset 0, with a DLL name: the 32-bit user32 asks for the native layout DLL */
+        if (a[0] == 0 && a[1] == 0 && pMulti == &Multi && Multi.szRealDllName[0])
+        {
+            HANDLE File;
+            ULONG Off = 0, Klid = 0;
+            HKL Ret;
+            WCHAR KlidText[KL_NAMELENGTH] = { 0 };
+            UNICODE_STRING KlidStr;
+            Multi.szRealDllName[MAX_LAYOUT_FILENAME - 1] = UNICODE_NULL;
+            Multi.Multi.nTables = 0;
+            if (Valid)
+            {
+                _SEH2_TRY { RtlCopyMemory(KlidText, Id.Buffer, min(Id.Length, (KL_NAMELENGTH - 1) * sizeof(WCHAR))); }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { KlidText[0] = UNICODE_NULL; }
+                _SEH2_END;
+                RtlInitUnicodeString(&KlidStr, KlidText);
+                RtlUnicodeStringToInteger(&KlidStr, 16, &Klid);
+            }
+            File = KbdOpenNativeLayout(Multi.szRealDllName, Klid, &Off);
+            if (!File)
+            {
+                NtCurrentTeb()->LastErrorValue = ERROR_MOD_NOT_FOUND;
+                return 0;
+            }
+            Ret = NtUserLoadKeyboardLayoutEx(File, Off, &Multi, H(3), Valid ? &Id : NULL, a[5], a[6]);
+            NtClose(File);
+            return HandleToUlong(Ret);
         }
         /* An unreadable ID goes down as NULL so the kernel validates Flags before it faults on the ID. */
         return HandleToUlong(NtUserLoadKeyboardLayoutEx(H(0), a[1], pMulti, H(3), Valid ? &Id : NULL, a[5], a[6]));

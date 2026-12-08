@@ -1231,6 +1231,63 @@ IntLoadKeyboardLayoutFile(
     return IntLoadKeyboardLayoutTablesAndFile(szDllName, pszKLID, pFlags, pOffTable, pMulti);
 }
 
+#ifndef _WIN64
+/**
+ * @brief
+ * A 32-bit process on a 64-bit system cannot load the layout DLLs, which are 64-bit images for
+ * the 64-bit win32k. It passes the name of the DLL instead (no file, table offset 0), and the
+ * WoW64 layer loads the native DLL, finds the tables and passes the file to win32k.
+ **/
+static BOOL
+IntIsWow64(VOID)
+{
+    BOOL bWow64 = FALSE;
+    return IsWow64Process(GetCurrentProcess(), &bWow64) && bWow64;
+}
+
+static HKL
+IntLoadKeyboardLayoutWow64(
+    _In_opt_ HKL hklUnload,
+    _Inout_updates_z_(KL_NAMELENGTH) PWSTR pszKLID,
+    _In_ LANGID wLangID,
+    _In_ UINT Flags,
+    _In_ BOOL bForce)
+{
+    KBDTABLE_MULTI_EX multi;
+    DWORD dwNewKL = 0;
+    UINT uFlags = Flags;
+    HKL hNewKL = NULL;
+    UNICODE_STRING ustrKLID;
+
+    ZeroMemory(&multi, sizeof(multi));
+    if (IntGetKeyboardDllName(multi.szRealDllName, _countof(multi.szRealDllName), pszKLID,
+                              KL_NAMELENGTH, wLangID, &uFlags, &dwNewKL))
+    {
+        RtlInitUnicodeString(&ustrKLID, pszKLID);
+        hNewKL = NtUserLoadKeyboardLayoutEx(NULL, 0, &multi, hklUnload, &ustrKLID, dwNewKL, uFlags);
+    }
+
+    if (!hNewKL && (bForce || (Flags & KLF_FORCE)) && wcscmp(pszKLID, L"00000409") != 0)
+    {
+        /* Fallback to English */
+        uFlags = Flags & ~KLF_SUBSTITUTE_OK;
+        StringCchCopyW(pszKLID, KL_NAMELENGTH, L"00000409");
+        ZeroMemory(&multi, sizeof(multi));
+        if (IntGetKeyboardDllName(multi.szRealDllName, _countof(multi.szRealDllName), pszKLID,
+                                  KL_NAMELENGTH, wLangID, &uFlags, &dwNewKL))
+        {
+            RtlInitUnicodeString(&ustrKLID, pszKLID);
+            hNewKL = NtUserLoadKeyboardLayoutEx(NULL, 0, &multi, hklUnload, &ustrKLID, dwNewKL, uFlags);
+        }
+    }
+
+    if (hNewKL)
+        CliImmInitializeHotKeys(SETIMEHOTKEY_ADD, UlongToHandle(dwNewKL));
+
+    return hNewKL;
+}
+#endif
+
 /*
  * @implemented
  */
@@ -1251,6 +1308,11 @@ IntLoadKeyboardLayout(
 
     if (FAILED(StringCbCopyW(szKLID, sizeof(szKLID), pwszKLID)))
         return NULL;
+
+#ifndef _WIN64
+    if (IntIsWow64())
+        return IntLoadKeyboardLayoutWow64(hklUnload, szKLID, wLangID, Flags, bForce);
+#endif
 
     /* Load keyboard layout file(s) */
     hFile = IntLoadKeyboardLayoutFile(szKLID, _countof(szKLID), wLangID,
