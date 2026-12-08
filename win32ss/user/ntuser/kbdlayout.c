@@ -2208,7 +2208,7 @@ NtUserLoadKeyboardLayoutEx(
 {
     HKL hRetKL = NULL;
     WCHAR Buffer[KL_NAMELENGTH];
-    UNICODE_STRING uszSafeKLID;
+    UNICODE_STRING uszSafeKLID, uszKLID;
     PWINSTATION_OBJECT pWinSta = NULL;
     HANDLE hKernelFile = NULL; /* Local kernel handle duplicated from hFile */
     HANDLE ahKernelAuxFile[KBDTABLE_MULTI_MAX] = { NULL }; /* Ditto, for the aux files */
@@ -2230,9 +2230,11 @@ NtUserLoadKeyboardLayoutEx(
     /* Read from paramters */
     _SEH2_TRY
     {
-        ProbeForRead(puszKLID, sizeof(*puszKLID), 1);
-        ProbeForRead(puszKLID->Buffer, sizeof(puszKLID->Length), 1); /* FIXME */
-        RtlCopyUnicodeString(&uszSafeKLID, puszKLID);
+        /* Read the string descriptor once, and probe the buffer it describes in full:
+           the copy below must not read Buffer or Length from user memory again */
+        uszKLID = ProbeForReadUnicodeString(puszKLID);
+        ProbeForRead(uszKLID.Buffer, uszKLID.Length, 1);
+        RtlCopyUnicodeString(&uszSafeKLID, &uszKLID);
         if (pMulti)
         {
             ProbeForRead(pMulti, sizeof(*pMulti), 1);
