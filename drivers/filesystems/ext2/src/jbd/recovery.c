@@ -479,8 +479,11 @@ static int do_one_pass(journal_t *journal,
                     lock_buffer(nbh);
                     memcpy(nbh->b_data, obh->b_data,
                            journal->j_blocksize);
+                    /* an escaped block began with the journal magic, which
+                       the log copy has zeroed: put it back in the block being
+                       restored (nbh), not in the descriptor block (bh) */
                     if (flags & JFS_FLAG_ESCAPE) {
-                        *((__be32 *)bh->b_data) =
+                        *((__be32 *)nbh->b_data) =
                             cpu_to_be32(JFS_MAGIC_NUMBER);
                     }
 
