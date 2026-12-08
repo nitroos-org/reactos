@@ -133,12 +133,8 @@ typedef struct _CD_IO_SERVER_INFORMATION
  * non-Microsoft use). Not part of the server protocol; used by kernel32 only.
  *
  * IOCTL_CONDRV_NITRO_QUERY_OBJECT: on any ConDrv handle; output CD_NITRO_OBJECT_INFO.
- * IOCTL_CONDRV_NITRO_GET_INPUT_EVENT: on a client handle; output a HANDLE (in the
- *   caller's table, SYNCHRONIZE only) to the event the server signals while
- *   console input is available. STATUS_NOT_FOUND if the server set none.
  */
 #define IOCTL_CONDRV_NITRO_QUERY_OBJECT     CTL_CODE(FILE_DEVICE_CONSOLE, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_CONDRV_NITRO_GET_INPUT_EVENT  CTL_CODE(FILE_DEVICE_CONSOLE, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* CD_NITRO_OBJECT_INFO.Kind */
 #define CD_NITRO_KIND_SERVER     1

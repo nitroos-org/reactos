@@ -1152,54 +1152,6 @@ CdQueryObject(
 
 static
 NTSTATUS
-CdGetInputEvent(
-    _In_ PCD_FILE File,
-    _Inout_ PIRP Irp,
-    _In_ PIO_STACK_LOCATION Stack)
-{
-    PCD_SERVER Server = File->Server;
-    ULONG Needed = sizeof(HANDLE);
-    PKEVENT Event;
-    HANDLE Handle;
-    NTSTATUS Status;
-    KIRQL OldIrql;
-
-#ifdef _WIN64
-    if (IoIs32bitProcess(Irp))
-        Needed = sizeof(ULONG);
-#endif
-    if (!Irp->AssociatedIrp.SystemBuffer ||
-        Stack->Parameters.DeviceIoControl.OutputBufferLength < Needed)
-    {
-        return STATUS_BUFFER_TOO_SMALL;
-    }
-
-    KeAcquireSpinLock(&Server->Lock, &OldIrql);
-    Event = Server->InputEvent;
-    if (Event)
-        ObReferenceObject(Event);
-    KeReleaseSpinLock(&Server->Lock, OldIrql);
-    if (!Event)
-        return STATUS_NOT_FOUND;
-
-    /* The client may only wait on it */
-    Status = ObOpenObjectByPointer(Event,
-                                   Irp->RequestorMode == KernelMode ? OBJ_KERNEL_HANDLE : 0,
-                                   NULL, SYNCHRONIZE, *ExEventObjectType, KernelMode, &Handle);
-    ObDereferenceObject(Event);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    if (Needed == sizeof(ULONG))
-        *(PULONG)Irp->AssociatedIrp.SystemBuffer = HandleToULong(Handle);
-    else
-        *(PHANDLE)Irp->AssociatedIrp.SystemBuffer = Handle;
-    Irp->IoStatus.Information = Needed;
-    return STATUS_SUCCESS;
-}
-
-static
-NTSTATUS
 NTAPI
 CdDispatchDeviceControl(
     _In_ PDEVICE_OBJECT DeviceObject,
@@ -1259,12 +1211,6 @@ CdDispatchDeviceControl(
 
         case IOCTL_CONDRV_NITRO_QUERY_OBJECT:
             Status = CdQueryObject(File, Irp, Stack);
-            return CdCompleteIrp(Irp, Status, Irp->IoStatus.Information);
-
-        case IOCTL_CONDRV_NITRO_GET_INPUT_EVENT:
-            if (!CdIsClientKind(File->Kind))
-                return CdCompleteIrp(Irp, STATUS_INVALID_DEVICE_REQUEST, 0);
-            Status = CdGetInputEvent(File, Irp, Stack);
             return CdCompleteIrp(Irp, Status, Irp->IoStatus.Information);
 
         /* Full-screen display, the broker and the legacy pipe are not provided */

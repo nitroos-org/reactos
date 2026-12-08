@@ -39,8 +39,6 @@ TestWrongObjects(
     ok_hex(Status, STATUS_INVALID_DEVICE_REQUEST);
     Status = CdtIoctl(Server->Reference, IOCTL_CONDRV_ISSUE_USER_IO, &Io, sizeof(Io), NULL, 0, NULL);
     ok_hex(Status, STATUS_INVALID_DEVICE_REQUEST);
-    Status = CdtIoctl(Server->Server, IOCTL_CONDRV_NITRO_GET_INPUT_EVENT, NULL, 0, &Handle, sizeof(Handle), NULL);
-    ok_hex(Status, STATUS_INVALID_DEVICE_REQUEST);
 
     /* Unknown and unsupported control codes */
     Status = CdtIoctl(Server->Server, CTL_CODE(FILE_DEVICE_CONSOLE, 0x7ff, METHOD_NEITHER, FILE_ANY_ACCESS),
@@ -250,26 +248,6 @@ TestClientRequests(
     ok_hex(Status, STATUS_INVALID_HANDLE);
     CloseHandle(ReadPipe);
     CloseHandle(WritePipe);
-
-    /* No input event was refused; this server has one */
-    {
-        HANDLE Wait = NULL;
-        Status = CdtIoctl(Connection, IOCTL_CONDRV_NITRO_GET_INPUT_EVENT, NULL, 0, &Wait, sizeof(Wait), NULL);
-        ok_hex(Status, STATUS_SUCCESS);
-        ok(Wait != NULL && Wait != Server->InputEvent, "handle %p\n", Wait);
-        if (Wait)
-        {
-            /* Only good for waiting */
-            ok(!SetEvent(Wait), "SetEvent worked\n");
-            ok_long(GetLastError(), ERROR_ACCESS_DENIED);
-            SetEvent(Server->InputEvent);
-            ok_long(WaitForSingleObject(Wait, 0), WAIT_OBJECT_0);
-            ResetEvent(Server->InputEvent);
-            CloseHandle(Wait);
-        }
-        Status = CdtIoctl(Connection, IOCTL_CONDRV_NITRO_GET_INPUT_EVENT, NULL, 0, &Wait, 1, NULL);
-        ok_hex(Status, STATUS_BUFFER_TOO_SMALL);
-    }
 
     CloseHandle(Event);
 }
