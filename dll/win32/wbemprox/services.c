@@ -592,13 +592,17 @@ static HRESULT WINAPI wbem_services_GetObject(
     TRACE("%p, %s, 0x%08x, %p, %p, %p\n", iface, debugstr_w(strObjectPath), lFlags,
           pCtx, ppObject, ppCallResult);
 
-    if (lFlags) FIXME("unsupported flags 0x%08x\n", lFlags);
+    if (lFlags & ~WBEM_FLAG_USE_AMENDED_QUALIFIERS) FIXME("unsupported flags 0x%08x\n", lFlags);
 
     if (!strObjectPath || !strObjectPath[0])
         return create_class_object( NULL, NULL, 0, NULL, ppObject );
 
 #ifdef __REACTOS__
-    return get_object_ns( impl_from_IWbemServices( iface )->ns, strObjectPath, ppObject );
+    {
+        HRESULT hr = get_object_ns( impl_from_IWbemServices( iface )->ns, strObjectPath, ppObject );
+        if (hr == S_OK && (lFlags & WBEM_FLAG_USE_AMENDED_QUALIFIERS)) class_object_set_amended( *ppObject );
+        return hr;
+    }
 #else
     return get_object( strObjectPath, ppObject );
 #endif

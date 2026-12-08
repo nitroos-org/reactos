@@ -780,7 +780,14 @@ struct class_cache
 {
     UINT count, size;
     struct mi_class_data **items;
+    LONG wbem_flags; /* flags of the GetObject calls that read the classes */
 };
+
+/* Get-CimClass -Amended: the localized qualifiers (Description, Values) come with the class */
+static LONG class_wbem_flags(const struct mi_operation *op)
+{
+    return (op->flags & MI_OPERATIONFLAGS_LOCALIZED_QUALIFIERS) ? WBEM_FLAG_USE_AMENDED_QUALIFIERS : 0;
+}
 
 #define MAX_CLASS_DEPTH 16
 
@@ -857,7 +864,7 @@ static struct mi_class_data *get_class_data(struct class_cache *cache, IWbemServ
         return cache->items[i];
     }
     if (!(bname = SysAllocString(name))) return NULL;
-    if (SUCCEEDED(IWbemServices_GetObject(services, bname, 0, NULL, &obj, NULL)) && obj)
+    if (SUCCEEDED(IWbemServices_GetObject(services, bname, cache->wbem_flags, NULL, &obj, NULL)) && obj)
     {
         cls = convert_class(obj, ns, server, services, cache, depth);
         IWbemClassObject_Release(obj);
@@ -1385,12 +1392,14 @@ static void run_enum_classes(struct mi_operation *op, IWbemServices *services, c
     BOOL oom = FALSE;
 
     memset(&cache, 0, sizeof(cache));
+    cache.wbem_flags = class_wbem_flags(op);
     if (op->class_name && !(super = SysAllocString(op->class_name)))
     {
         op_complete(op, MI_RESULT_SERVER_LIMITS_EXCEEDED, E_OUTOFMEMORY, NULL);
         return;
     }
-    hr = IWbemServices_CreateClassEnum(services, super, WBEM_FLAG_DEEP | WBEM_FLAG_FORWARD_ONLY, NULL, &enumerator);
+    hr = IWbemServices_CreateClassEnum(services, super, WBEM_FLAG_DEEP | WBEM_FLAG_FORWARD_ONLY | cache.wbem_flags,
+                                       NULL, &enumerator);
     SysFreeString(super);
     if (FAILED(hr))
     {
@@ -1592,7 +1601,7 @@ static void run_operation(struct mi_operation *op)
 
     case OP_GET_CLASS:
         str = SysAllocString(op->class_name);
-        hr = IWbemServices_GetObject(services, str, 0, NULL, &obj, NULL);
+        hr = IWbemServices_GetObject(services, str, class_wbem_flags(op), NULL, &obj, NULL);
         if (FAILED(hr)) op_complete(op, hresult_to_mi(hr), hr, NULL);
         else
         {
@@ -1601,6 +1610,7 @@ static void run_operation(struct mi_operation *op)
             MI_Class *cls;
 
             memset(&cache, 0, sizeof(cache));
+            cache.wbem_flags = class_wbem_flags(op);
             data = convert_class(obj, op->nameSpace, server, services, &cache, 0);
             cls = data ? class_create(data) : NULL;
             class_data_release(data);

@@ -41,6 +41,7 @@ struct qualifier_set
     WCHAR *member;
 #ifdef __REACTOS__
     BOOL method;
+    BOOL amended;
 #endif
 };
 
@@ -229,6 +230,8 @@ static HRESULT WINAPI qualifier_set_Get(
             }
             return S_OK;
         }
+        if (set->amended && !set->method &&
+            get_amended_qualifier( set->class, set->member, wszName, pVal, plFlavor ) == S_OK) return S_OK;
         return hr;
     }
 #endif
@@ -315,6 +318,24 @@ static HRESULT WINAPI qualifier_set_GetNames(
             VARIANT svalues[8];
             UINT k, n = min( get_synth_qualifiers( set->class, set->member, set->method, snames, svalues,
                                                    ARRAY_SIZE(snames) ), ARRAY_SIZE(snames) );
+            for (k = 0; k < n; k++)
+            {
+                ULONG m;
+                for (m = 0; m < count; m++) if (!wcsicmp( names[m], snames[k] )) break;
+                if (m < count) continue;
+                if (count == size)
+                {
+                    size = size ? size * 2 : 8;
+                    tmp = names ? heap_realloc( names, size * sizeof(*names) ) : heap_alloc( size * sizeof(*names) );
+                    if (!tmp) break;
+                    names = tmp;
+                }
+                if ((names[count] = SysAllocString( snames[k] ))) count++;
+            }
+            /* and the localized ones of an amended class object */
+            n = set->amended && !set->method ?
+                min( get_amended_qualifier_names( set->class, set->member, snames, ARRAY_SIZE(snames) ),
+                     ARRAY_SIZE(snames) ) : 0;
             for (k = 0; k < n; k++)
             {
                 ULONG m;
@@ -416,6 +437,7 @@ HRESULT WbemQualifierSet_create( const WCHAR *class, const WCHAR *member, LPVOID
     set->refs = 1;
 #ifdef __REACTOS__
     set->method = FALSE;
+    set->amended = FALSE;
 #endif
 
     *ppObj = &set->IWbemQualifierSet_iface;
@@ -425,6 +447,11 @@ HRESULT WbemQualifierSet_create( const WCHAR *class, const WCHAR *member, LPVOID
 }
 
 #ifdef __REACTOS__
+void qualifier_set_set_amended( IWbemQualifierSet *iface, BOOL amended )
+{
+    if (iface && iface->lpVtbl == &qualifier_set_vtbl) impl_from_IWbemQualifierSet( iface )->amended = amended;
+}
+
 HRESULT WbemQualifierSet_create_method( const WCHAR *class, const WCHAR *method, LPVOID *ppObj )
 {
     HRESULT hr;
