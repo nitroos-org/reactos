@@ -2322,6 +2322,7 @@ Ext2InitializeVcb( IN PEXT2_IRP_CONTEXT IrpContext,
     ULONG                       ChangeCount = 0, features;
     CC_FILE_SIZES               FileSizes;
     int                         i, has_huge_files;
+    struct ext2_ondisk_geometry Geometry;
 
     BOOLEAN                     VcbResourceInitialized = FALSE;
     BOOLEAN                     NotifySyncInitialized = FALSE;
@@ -2352,13 +2353,34 @@ Ext2InitializeVcb( IN PEXT2_IRP_CONTEXT IrpContext,
             Vcb->IsExt3fs = TRUE;
         }
 
-        /* check block size */
-        Vcb->BlockSize  = (EXT2_MIN_BLOCK_SIZE << sb->s_log_block_size);
         /* we cannot handle volume with block size bigger than 64k */
-        if (Vcb->BlockSize > EXT2_MAX_USER_BLKSIZE) {
+        if (sb->s_log_block_size > EXT2_ONDISK_MAX_LOG_BLOCK) {
             Status = STATUS_UNRECOGNIZED_VOLUME;
             _SEH2_LEAVE;
         }
+
+        /*
+         * The geometry everything below is computed from (block size and
+         * shift, inode size, groups and their descriptor blocks) comes from
+         * the superblock: take it only through the bounded reader.
+         */
+        RtlZeroMemory(&Geometry, sizeof(Geometry));
+        Geometry.log_block_size = sb->s_log_block_size;
+        Geometry.blocks_per_group = sb->s_blocks_per_group;
+        Geometry.inodes_per_group = sb->s_inodes_per_group;
+        Geometry.first_data_block = sb->s_first_data_block;
+        Geometry.inode_size = sb->s_inode_size;
+        Geometry.desc_size = FlagOn(sb->s_feature_incompat, EXT4_FEATURE_INCOMPAT_64BIT) ?
+                             sb->s_desc_size : EXT4_MIN_DESC_SIZE;
+        Geometry.blocks_count = ext3_blocks_count(sb);
+        if (!ext2_geometry_ok(&Geometry, MAXULONG / sizeof(struct ext3_gd))) {
+            DEBUG(DL_ERR, ("Ext2InitializeVcb: invalid geometry in the superblock\n"));
+            Status = STATUS_DISK_CORRUPT_ERROR;
+            _SEH2_LEAVE;
+        }
+
+        /* check block size */
+        Vcb->BlockSize  = Geometry.block_size;
 
         if (Vcb->BlockSize >= PAGE_SIZE) {
             Vcb->IoUnitBits = PAGE_SHIFT;
@@ -2411,11 +2433,8 @@ Ext2InitializeVcb( IN PEXT2_IRP_CONTEXT IrpContext,
         Vcb->RealDevice = Vpb->RealDevice;
         Vpb->DeviceObject = VolumeDevice;
 
-        /* set inode size */
-        Vcb->InodeSize = (ULONG)sb->s_inode_size;
-        if (Vcb->InodeSize == 0) {
-            Vcb->InodeSize = EXT2_GOOD_OLD_INODE_SIZE;
-        }
+        /* set inode size (0 is the old fixed size) */
+        Vcb->InodeSize = Geometry.inode_size;
 
         /* initialize inode lookaside list */
         ExInitializeNPagedLookasideList(&(Vcb->InodeLookasideList),
@@ -2661,8 +2680,7 @@ Ext2InitializeVcb( IN PEXT2_IRP_CONTEXT IrpContext,
 
             ASSERT(BLOCK_BITS == Ext2Log2(BLOCK_SIZE));
 
-            Vcb->sbi.s_groups_count = (ULONG)(ext3_blocks_count(sb) - sb->s_first_data_block +
-                                              sb->s_blocks_per_group - 1) / sb->s_blocks_per_group;
+            Vcb->sbi.s_groups_count = Geometry.groups_count;
 
             Vcb->max_data_blocks = 0;
             for (i = 0; i < EXT2_BLOCK_TYPES; i++) {
@@ -2676,8 +2694,9 @@ Ext2InitializeVcb( IN PEXT2_IRP_CONTEXT IrpContext,
             }
         }
 
-        Vcb->sbi.s_gdb_count = (Vcb->sbi.s_groups_count + Vcb->sbi.s_desc_per_block - 1) /
-                               Vcb->sbi.s_desc_per_block;
+        /* the same descriptor size as the geometry was checked with */
+        ASSERT(Vcb->sbi.s_desc_per_block == Geometry.desc_per_block);
+        Vcb->sbi.s_gdb_count = Geometry.gdb_count;
         /* load all gorup desc */
         if (!Ext2LoadGroup(Vcb)) {
             Status = STATUS_UNSUCCESSFUL;

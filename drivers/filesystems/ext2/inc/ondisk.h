@@ -1,0 +1,219 @@
+/*
+ * COPYRIGHT:        See COPYRIGHT.TXT
+ * PROJECT:          Ext2 File System Driver for WinNT/2K/XP
+ * FILE:             ondisk.h
+ * PURPOSE:          Bounded readers of on-disk structures
+ *
+ * Every length, offset and count below comes from the disk. Each is compared
+ * with what is left of its container, by one subtraction or a division of
+ * values already known to be in range, before it is used: no sum or product of
+ * two disk values is formed before it is known not to wrap. The functions use
+ * only fixed-size integers and the documented on-disk layouts, so that they can
+ * be built and tested outside the kernel.
+ */
+
+#ifndef _EXT2_ONDISK_H_
+#define _EXT2_ONDISK_H_
+
+#include <stdint.h>
+
+/* The checks return nonzero when the structure may be used. */
+
+/* ---- superblock geometry ------------------------------------------------ */
+
+#define EXT2_ONDISK_MIN_LOG_BLOCK   0           /* 1 KiB */
+#define EXT2_ONDISK_MAX_LOG_BLOCK   6           /* 64 KiB, the largest block this driver handles */
+#define EXT2_ONDISK_OLD_INODE_SIZE  128
+
+struct ext2_ondisk_geometry {
+    /* from the superblock */
+    uint32_t log_block_size;
+    uint32_t blocks_per_group;
+    uint32_t inodes_per_group;
+    uint32_t first_data_block;
+    uint32_t inode_size;            /* 0: the old fixed size */
+    uint32_t desc_size;             /* group descriptor size in use (32, or the 64-bit size) */
+    uint64_t blocks_count;
+    /* computed on success */
+    uint32_t block_size;
+    uint32_t block_bits;
+    uint32_t inodes_per_block;
+    uint32_t desc_per_block;
+    uint32_t groups_count;
+    uint32_t gdb_count;             /* blocks of group descriptors */
+};
+
+/*
+ * The geometry the mount computes from the superblock, checked as Linux
+ * checks it (ext4_fill_super): the block size shift at most 6, the inode size
+ * a power of two between 128 and the block size, a group's blocks and inodes
+ * each fit one bitmap block, the data starts inside the volume, and the group
+ * and descriptor-block counts fit 32 bits (the descriptor table is sized from
+ * gdb_count; max_table_entry is how many entries that table may have).
+ */
+static __inline int ext2_geometry_ok(struct ext2_ondisk_geometry* g, uint32_t max_table_entries)
+{
+    uint64_t groups;
+    uint32_t bits;
+
+    if (g->log_block_size > EXT2_ONDISK_MAX_LOG_BLOCK)
+        return 0;
+
+    g->block_bits = 10 + g->log_block_size;
+    g->block_size = (uint32_t)1 << g->block_bits;
+    bits = g->block_size * 8;
+
+    if (g->inode_size == 0)
+        g->inode_size = EXT2_ONDISK_OLD_INODE_SIZE;
+
+    if (g->inode_size < EXT2_ONDISK_OLD_INODE_SIZE || (g->inode_size & (g->inode_size - 1)) != 0 ||
+        g->inode_size > g->block_size)
+        return 0;
+
+    g->inodes_per_block = g->block_size / g->inode_size;
+
+    if (g->blocks_per_group == 0 || g->blocks_per_group > bits)
+        return 0;
+
+    if (g->inodes_per_group < g->inodes_per_block || g->inodes_per_group > bits)
+        return 0;
+
+    if (g->desc_size == 0 || g->desc_size > g->block_size)
+        return 0;
+
+    g->desc_per_block = g->block_size / g->desc_size;
+
+    if (g->first_data_block >= g->blocks_count)
+        return 0;
+
+    /* blocks after the first data block, rounded up to whole groups, without an addition of disk values */
+    groups = (g->blocks_count - g->first_data_block - 1) / g->blocks_per_group + 1;
+
+    if (groups > UINT32_MAX)
+        return 0;
+
+    g->groups_count = (uint32_t)groups;
+    g->gdb_count = (g->groups_count - 1) / g->desc_per_block + 1;
+
+    if (g->gdb_count > max_table_entries)
+        return 0;
+
+    return 1;
+}
+
+/* ---- extent tree --------------------------------------------------------- */
+
+#define EXT4_ONDISK_EXT_MAGIC       0xF30A
+#define EXT4_ONDISK_EXT_HDR_SIZE    12          /* struct ext4_extent_header */
+#define EXT4_ONDISK_EXT_ENTRY_SIZE  12          /* struct ext4_extent, struct ext4_extent_idx */
+#define EXT4_ONDISK_MAX_DEPTH       5
+
+static __inline uint16_t ext2_ondisk_le16(const void* p)
+{
+    const uint8_t* b = (const uint8_t*)p;
+    return (uint16_t)(b[0] | (b[1] << 8));
+}
+
+static __inline uint32_t ext2_ondisk_le32(const void* p)
+{
+    const uint8_t* b = (const uint8_t*)p;
+    return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+}
+
+static __inline uint32_t ext2_ondisk_be32(const void* p)
+{
+    const uint8_t* b = (const uint8_t*)p;
+    return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | (uint32_t)b[3];
+}
+
+/*
+ * An extent header at the start of avail bytes (60 for the root in the inode,
+ * a block for the nodes below it): the magic, a nonzero eh_max whose entries
+ * fit what follows the header, eh_entries at most eh_max, and the depth at
+ * most 5. depth < 0: any depth; otherwise the depth this node must have.
+ */
+static __inline int ext4_ext_header_ok(const void* hdr, uint32_t avail, int depth)
+{
+    uint16_t magic, entries, max, d;
+
+    if (avail < EXT4_ONDISK_EXT_HDR_SIZE)
+        return 0;
+
+    magic = ext2_ondisk_le16((const uint8_t*)hdr + 0);
+    entries = ext2_ondisk_le16((const uint8_t*)hdr + 2);
+    max = ext2_ondisk_le16((const uint8_t*)hdr + 4);
+    d = ext2_ondisk_le16((const uint8_t*)hdr + 6);
+
+    if (magic != EXT4_ONDISK_EXT_MAGIC)
+        return 0;
+
+    if (max == 0 || max > (avail - EXT4_ONDISK_EXT_HDR_SIZE) / EXT4_ONDISK_EXT_ENTRY_SIZE)
+        return 0;
+
+    if (entries > max)
+        return 0;
+
+    if (d > EXT4_ONDISK_MAX_DEPTH || (depth >= 0 && d != (uint16_t)depth))
+        return 0;
+
+    return 1;
+}
+
+/* ---- symbolic links ------------------------------------------------------ */
+
+#define EXT2_ONDISK_FAST_LINK_MAX   60          /* bytes of i_block */
+#define EXT2_ONDISK_PATH_MAX        4096
+
+/*
+ * The length of a link target: a fast link (target kept in i_block, no data
+ * blocks) is shorter than i_block; a slow link is shorter than one block and
+ * than a path. i_size is the inode's 64-bit size. *len is the target length.
+ */
+static __inline int ext2_symlink_len_ok(uint64_t i_size, int fast, uint32_t block_size, uint32_t* len)
+{
+    if (i_size == 0)
+        return 0;
+
+    if (fast) {
+        if (i_size >= EXT2_ONDISK_FAST_LINK_MAX)
+            return 0;
+    } else {
+        if (i_size >= block_size || i_size >= EXT2_ONDISK_PATH_MAX)
+            return 0;
+    }
+
+    *len = (uint32_t)i_size;
+    return 1;
+}
+
+/* ---- journal ------------------------------------------------------------- */
+
+#define JBD_ONDISK_REVOKE_HDR_SIZE  16          /* journal_header_t + r_count */
+
+/* A revoke block of blocksize bytes: r_count (big endian, at offset 12) is
+ * the bytes used, header included, and lies in the block. */
+static __inline int jbd_revoke_count_ok(const void* block, uint32_t blocksize, uint32_t* count)
+{
+    uint32_t c;
+
+    if (blocksize < JBD_ONDISK_REVOKE_HDR_SIZE)
+        return 0;
+
+    c = ext2_ondisk_be32((const uint8_t*)block + 12);
+
+    if (c < JBD_ONDISK_REVOKE_HDR_SIZE || c > blocksize)
+        return 0;
+
+    *count = c;
+    return 1;
+}
+
+/* The journal's extent from its superblock: the log starts after the
+ * superblock (s_first >= 1), before its end (s_first < s_maxlen), and the end
+ * lies in the journal inode's blocks. */
+static __inline int jbd_log_range_ok(uint32_t s_first, uint32_t s_maxlen, uint32_t journal_blocks)
+{
+    return s_first >= 1 && s_first < s_maxlen && s_maxlen <= journal_blocks;
+}
+
+#endif /* _EXT2_ONDISK_H_ */

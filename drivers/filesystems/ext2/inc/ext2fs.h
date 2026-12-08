@@ -26,6 +26,7 @@ typedef IO_STACK_LOCATION EXTENDED_IO_STACK_LOCATION, *PEXTENDED_IO_STACK_LOCATI
 #include <linux/ext3_fs.h>
 #include <linux/ext3_fs_i.h>
 #include <linux/ext4.h>
+#include "ondisk.h"
 
 /* DEBUG ****************************************************************/
 #if DBG
