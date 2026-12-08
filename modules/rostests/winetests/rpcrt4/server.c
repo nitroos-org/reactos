@@ -173,6 +173,8 @@ static int (__cdecl *inparam_carray)(int n, int *a);
 static int (__cdecl *inparam_union)(int n, ipun_t *u);
 static int (__cdecl *inparam_array_form_bogus)(int n, ipe_t *a);
 static int (__cdecl *inparam_array_form_cvarray)(int n, int l, int *a);
+static int (__cdecl *inparam_range)(ipr_t *p);
+static int (__cdecl *inparam_inout_range)(ipr_t *p);
 static unsigned int (__cdecl *get_inparam_frees)(void);
 
 #define SERVER_FUNCTIONS \
@@ -292,6 +294,8 @@ static unsigned int (__cdecl *get_inparam_frees)(void);
     X(inparam_union) \
     X(inparam_array_form_bogus) \
     X(inparam_array_form_cvarray) \
+    X(inparam_range) \
+    X(inparam_inout_range) \
     X(get_inparam_frees)
 
 /* type check statements generated in header file */
@@ -1289,6 +1293,18 @@ int __cdecl s_inparam_array_form_cvarray(int n, int l, int *a)
     int i, sum = 0;
     for (i = 0; i < l; i++) sum += a[i];
     return sum;
+}
+
+int __cdecl s_inparam_range(ipr_t *p)
+{
+    return *p;
+}
+
+int __cdecl s_inparam_inout_range(ipr_t *p)
+{
+    int ret = *p;
+    *p = ret + 1;
+    return ret;
 }
 
 unsigned int __cdecl s_get_inparam_frees(void)
@@ -2312,6 +2328,35 @@ static void test_inparam_free_count(void)
         ok(frees == N, "array form conformant varying array: %u frees for %d calls\n", frees, N);
     else
         trace("mixed array form conformant varying array: %u frees for %d calls\n", frees, N);
+
+    {
+        ipr_t r = 41;
+
+        base = get_inparam_frees();
+        for (i = 0; i < N; i++)
+        {
+            ret = inparam_range(&r);
+            ok(ret == 41, "got %d\n", ret);
+        }
+        frees = get_inparam_frees() - base;
+        if (interp_interface)
+            ok(frees == N, "range reference: %u frees for %d calls\n", frees, N);
+        else
+            trace("mixed range reference: %u frees for %d calls\n", frees, N);
+
+        base = get_inparam_frees();
+        for (i = 0; i < N; i++)
+        {
+            ret = inparam_inout_range(&r);
+            ok(ret == 41 + i, "got %d\n", ret);
+        }
+        ok(r == 41 + N, "got %d\n", r);
+        frees = get_inparam_frees() - base;
+        if (interp_interface)
+            ok(frees == N, "in,out range reference: %u frees for %d calls\n", frees, N);
+        else
+            trace("mixed in,out range reference: %u frees for %d calls\n", frees, N);
+    }
 
     base = get_inparam_frees();
     for (i = 0; i < N; i++)

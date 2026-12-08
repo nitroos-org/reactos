@@ -366,8 +366,9 @@ static BOOL ReadHello(WCHAR Letter)
     return Ok;
 }
 
-/* Outstanding allocations of pool tag Tag (as it lies in memory), or -1 when the system does not tell */
-static LONG Outstanding(const char *Tag)
+/* Outstanding allocations of pool tag Tag (as it lies in memory), or all allocations since the system started
+ * (Total), or -1 when the system does not tell */
+static LONG PoolTagCount(const char *Tag, BOOL Total)
 {
     typedef struct
     {
@@ -391,11 +392,21 @@ static LONG Outstanding(const char *Tag)
         Result = 0;
         for (i = 0; i < Count; i++)
             if (memcmp(Info[i].Tag, Tag, 4) == 0)
-                Result = (LONG)(Info[i].PagedAllocs - Info[i].PagedFrees + Info[i].NonPagedAllocs - Info[i].NonPagedFrees);
+            {
+                if (Total)
+                    Result = (LONG)(Info[i].PagedAllocs + Info[i].NonPagedAllocs);
+                else
+                    Result = (LONG)(Info[i].PagedAllocs - Info[i].PagedFrees + Info[i].NonPagedAllocs - Info[i].NonPagedFrees);
+            }
     }
     if (Buffer != NULL)
         HeapFree(GetProcessHeap(), 0, Buffer);
     return Result;
+}
+
+static LONG Outstanding(const char *Tag)
+{
+    return PoolTagCount(Tag, FALSE);
 }
 
 static const char *Tags[] = { "WCbf", "WCfr", "DWNz", "Devi", "VPB " };
@@ -571,6 +582,129 @@ START_TEST(UdfRemoval)
     for (k = 0; k < TAG_COUNT; k++)
         trace("'%s' outstanding %ld -> %ld\n", Tags[k], Before[k], After[k]);
 
+Close:
+    CloseHandle(Control);
+Cleanup:
+    DeleteFileW(Path);
+}
+
+#define REMOUNTS 100
+
+static const char *RemountTags[] = { "DWNf", "DWNz", "WCbf", "WCfr", "Devi", "VPB " };
+#define REMOUNT_TAG_COUNT (sizeof(RemountTags) / sizeof(RemountTags[0]))
+
+/* A volume that stays in its drive but is dismounted is mounted again by the next access: every round makes a
+ * new udfs volume and the old one goes with its last handle. Nothing of a round stays allocated. */
+START_TEST(UdfRemount)
+{
+    WCHAR Path[MAX_PATH], Letter, Root[4] = { 0, L':', L'\\', 0 }, FsName[16];
+    LONG Before[REMOUNT_TAG_COUNT], After[REMOUNT_TAG_COUNT], MountsBefore = -1;
+    DWORD Error, Bytes, i, k, Done = 0;
+    HANDLE Control, Volume;
+    BOOL Ok;
+
+    if (!WriteUdf(Path))
+    {
+        skip("cannot write the image\n");
+        return;
+    }
+    Control = CreateFileW(L"\\\\.\\VirtualCdRom", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (Control == INVALID_HANDLE_VALUE)
+    {
+        skip("no virtual CD-ROM driver (%lu)\n", GetLastError());
+        goto Cleanup;
+    }
+
+    Error = Attach(Control, Path, 0, &Letter);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS || Letter == 0)
+        goto Close;
+    Root[0] = Letter;
+    FsName[0] = 0;
+    if (!ReadHello(Letter) || !GetVolumeInformationW(Root, NULL, 0, NULL, NULL, NULL, FsName, ARRAYSIZE(FsName)) ||
+        wcsncmp(FsName, L"UDF", 3))
+    {
+        skip("the image was not mounted by udfs (%S)\n", FsName);
+        RemoveDrive(Letter);
+        goto Close;
+    }
+
+    /* The first rounds set up what the file system keeps for good (its caches, the worker threads) */
+    for (i = 0; i < 4 + REMOUNTS; i++)
+    {
+        if (i == 4)
+        {
+            Sleep(500);
+            for (k = 0; k < REMOUNT_TAG_COUNT; k++)
+                Before[k] = Outstanding(RemountTags[k]);
+            if (Before[0] < 0)
+            {
+                skip("no pool tag information\n");
+                goto Remove;
+            }
+            /* udfs allocates one 'DWNz' buffer for every volume it mounts */
+            MountsBefore = PoolTagCount("DWNz", TRUE);
+        }
+        Volume = OpenDrive(Letter);
+        if (Volume == INVALID_HANDLE_VALUE)
+        {
+            ok(0, "round %lu: open volume %lu\n", i, GetLastError());
+            continue;
+        }
+        /* The file system holds the files of the last round for a moment after their handles are closed */
+        for (k = 0; k < 50; k++)
+        {
+            Ok = DeviceIoControl(Volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL);
+            if (Ok)
+                break;
+            Sleep(100);
+        }
+        ok(Ok, "round %lu: lock %lu\n", i, GetLastError());
+        if (Ok)
+        {
+            Ok = DeviceIoControl(Volume, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL);
+            ok(Ok, "round %lu: dismount %lu\n", i, GetLastError());
+            DeviceIoControl(Volume, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL);
+        }
+        CloseHandle(Volume);
+        ok(ReadHello(Letter), "round %lu: HELLO.TXT does not read back after the remount\n", i);
+        if (i >= 4)
+            Done++;
+    }
+    ok(Done == REMOUNTS, "%lu of %d rounds\n", Done, REMOUNTS);
+
+    if (MountsBefore >= 0)
+    {
+        LONG Mounts = PoolTagCount("DWNz", TRUE) - MountsBefore;
+
+        trace("%ld volumes mounted in %d rounds\n", Mounts, REMOUNTS);
+        ok(Mounts >= REMOUNTS, "only %ld volumes mounted in %d rounds\n", Mounts, REMOUNTS);
+    }
+
+    if (Before[0] >= 0)
+    {
+        /* The old volumes go when their last reference goes: give them a moment */
+        for (i = 0; i < 50; i++)
+        {
+            Ok = TRUE;
+            for (k = 0; k < REMOUNT_TAG_COUNT; k++)
+            {
+                After[k] = Outstanding(RemountTags[k]);
+                /* Some slack for the rest of the system, far below one per round */
+                if (After[k] > Before[k] + 4)
+                    Ok = FALSE;
+            }
+            if (Ok)
+                break;
+            Sleep(100);
+        }
+        for (k = 0; k < REMOUNT_TAG_COUNT; k++)
+            trace("'%s' outstanding %ld -> %ld\n", RemountTags[k], Before[k], After[k]);
+        ok(Ok, "allocations left behind by %d remounts\n", REMOUNTS);
+    }
+
+Remove:
+    RemoveDrive(Letter);
 Close:
     CloseHandle(Control);
 Cleanup:
