@@ -876,16 +876,23 @@ static inline void dx_set_limit (struct dx_entry *entries, unsigned value)
     ((struct dx_countlimit *) entries)->limit = cpu_to_le16(value);
 }
 
+/* with metadata_csum an index block ends with a struct dx_tail (8 bytes) the
+   entries leave room for (Linux dx_root_limit / dx_node_limit) */
+static inline unsigned dx_tail_size (struct inode *dir)
+{
+    return EXT3_HAS_RO_COMPAT_FEATURE(dir->i_sb, EXT2_ONDISK_RO_COMPAT_METADATA_CSUM) ? 8 : 0;
+}
+
 static inline unsigned dx_root_limit (struct inode *dir, unsigned infosize)
 {
     unsigned entry_space = dir->i_sb->s_blocksize - EXT3_DIR_REC_LEN(1) -
-                           EXT3_DIR_REC_LEN(2) - infosize;
+                           EXT3_DIR_REC_LEN(2) - infosize - dx_tail_size(dir);
     return 0? 20: entry_space / sizeof(struct dx_entry);
 }
 
 static inline unsigned dx_node_limit (struct inode *dir)
 {
-    unsigned entry_space = dir->i_sb->s_blocksize - EXT3_DIR_REC_LEN(0);
+    unsigned entry_space = dir->i_sb->s_blocksize - EXT3_DIR_REC_LEN(0) - dx_tail_size(dir);
     return 0? 22: entry_space / sizeof(struct dx_entry);
 }
 
@@ -1210,6 +1217,13 @@ int ext3_htree_next_block(struct ext2_icb *icb, struct inode *dir,
         brelse (p->bh);
         p->bh = bh;
         p->at = p->entries = ((struct dx_node *) bh->b_data)->entries;
+        /* the node's count and limit come from the disk: the walk above
+           steps through count entries of this block */
+        if (!ext2_dx_countlimit_ok(dx_get_count(p->entries), dx_get_limit(p->entries),
+                                   dx_node_limit(dir))) {
+            ext3_warning(dir->i_sb, __FUNCTION__, "dx entry: bad count or limit in a node");
+            return ERR_BAD_DX_DIR;
+        }
     }
     return 1;
 }
@@ -1466,7 +1480,10 @@ struct buffer_head *
         top = (struct ext3_dir_entry_2 *) ((char *) de + sb->s_blocksize -
                                            EXT3_DIR_REC_LEN(0));
         for (; de < top; de = ext3_next_entry(de))
-            if (ext3_match (namelen, name, de)) {
+            /* the name (name_len from the disk) must lie in the block too */
+            if (ext2_dirent_name_in((uint32_t)((char *)de - bh->b_data), de->name_len,
+                                    (uint32_t)sb->s_blocksize) &&
+                ext3_match (namelen, name, de)) {
                 if (!ext3_check_dir_entry("ext3_find_entry",
                                           dir, de, bh,
                                           (block<<EXT3_BLOCK_SIZE_BITS(sb))
@@ -2113,18 +2130,19 @@ static inline int search_dirblock(struct buffer_head * bh,
                                   struct ext3_dir_entry_2 ** res_dir)
 {
     struct ext3_dir_entry_2 * de;
-    char * dlimit;
+    uint32_t blocksize = (uint32_t)dir->i_sb->s_blocksize;
     int de_len;
     const char *name = dentry->d_name.name;
     int namelen = dentry->d_name.len;
 
     de = (struct ext3_dir_entry_2 *) bh->b_data;
-    dlimit = bh->b_data + dir->i_sb->s_blocksize;
-    while ((char *) de < dlimit) {
+    /* rec_len comes from the disk: read an entry only while its header lies
+       in the block, and compare its name only while the name does */
+    while (ext2_dirent_hdr_in((uint32_t)((char *)de - bh->b_data), blocksize)) {
         /* this code is executed quadratically often */
         /* do minimal checking `by hand' */
 
-        if ((char *) de + namelen <= dlimit &&
+        if (ext2_dirent_name_in((uint32_t)((char *)de - bh->b_data), de->name_len, blocksize) &&
                 ext3_match (namelen, name, de)) {
             /* found a match - just to be sure, do a full check */
             if (!ext3_check_dir_entry("ext3_find_entry",

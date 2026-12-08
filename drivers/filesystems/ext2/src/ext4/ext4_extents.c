@@ -406,21 +406,31 @@ static int __ext4_ext_check(const char *function, unsigned int line,
 	int max = 0;
 #endif
 
-	if (eh->eh_magic != EXT4_EXT_MAGIC) {
-		error_msg = "invalid magic";
+	/*
+	 * The header's counts come from the disk: eh_max entries (and the tail
+	 * after them) must fit the node, i_block for the root in the inode and a
+	 * block below it, and eh_entries must not exceed eh_max; the depth is the
+	 * one expected here, at most 5.
+	 */
+	if (!ext4_ext_header_ok(eh, eh == ext_inode_hdr(inode) ?
+				sizeof(EXT4_I(inode)->i_block) : inode->i_sb->s_blocksize,
+				depth)) {
+		error_msg = "invalid extent header";
 		goto corrupted;
 	}
-	if (le16_to_cpu(eh->eh_depth) != depth) {
-		error_msg = "unexpected eh_depth";
-		goto corrupted;
-	}
-	if (eh->eh_max == 0) {
-		error_msg = "invalid eh_max";
-		goto corrupted;
-	}
-	if (eh->eh_entries > eh->eh_max) {
-		error_msg = "invalid eh_entries";
-		goto corrupted;
+
+	/* the entries come from the disk too: blocks of the volume, in order
+	   (an empty root, which the driver itself leaves while it rewrites the
+	   tree, is not refused; an empty index node read from the disk is) */
+	{
+		PEXT2_VCB vcb = inode->i_sb->s_priv;
+		if (!ext4_ext_entries_ok(eh, depth,
+					 le32_to_cpu(vcb->SuperBlock->s_first_data_block),
+					 ext3_blocks_count(vcb->SuperBlock)) &&
+		    !(eh == ext_inode_hdr(inode) && eh->eh_entries == 0)) {
+			error_msg = "invalid extent entries";
+			goto corrupted;
+		}
 	}
 
 	tail = find_ext4_extent_tail(eh);
@@ -652,6 +662,12 @@ ext4_find_extent(struct inode *inode, ext4_lblk_t block,
 	int ret;
 
 	eh = ext_inode_hdr(inode);
+
+	/* the root's header (and so the depth sizing the path) comes from the
+	   inode on disk: check it before it is used, as the nodes below it */
+	if (ext4_ext_check_inode(inode))
+		return ERR_PTR(-EIO);
+
 	depth = ext_depth(inode);
 
 	if (path) {
@@ -2410,7 +2426,12 @@ int ext4_ext_get_blocks(void *icb, handle_t *handle, struct inode *inode, ext4_f
 	 * this situations is possible, though, _during_ tree modification
 	 * this is why assert can't be put in ext4_ext_find_extent()
 	 */
-	BUG_ON(path[depth].p_ext == NULL && depth != 0);
+	/* an empty leaf under an index node comes from the disk: an error, as
+	   in Linux (ext4_ext_map_blocks), not an assertion */
+	if (path[depth].p_ext == NULL && depth != 0) {
+		err = -EIO;
+		goto out2;
+	}
 
 	if ((ex = path[depth].p_ext)) {
 		ext4_lblk_t ee_block = le32_to_cpu(ex->ee_block);

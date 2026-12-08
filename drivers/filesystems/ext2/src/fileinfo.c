@@ -2055,6 +2055,22 @@ Ext2DeleteFile(
                 }
             }
 
+            /* the inode's EA block goes with it (Linux ext4_xattr_delete_inode):
+               a block shared with other inodes loses this inode's reference,
+               this inode's own block is freed. Dropping every item and writing
+               the EAs back does both; a block that does not check out is left
+               alone, as Linux does not free it either */
+            if (Mcb->Inode.i_file_acl) {
+                struct ext4_xattr_ref xattr_ref;
+                if (ext4_fs_get_xattr_ref(IrpContext, Vcb, Mcb, &xattr_ref) == 0) {
+                    ext4_xattr_purge_items(&xattr_ref);
+                    xattr_ref.dirty = TRUE;
+                    if (ext4_fs_put_xattr_ref(&xattr_ref) != 0) {
+                        DEBUG(DL_ERR, ("Ext2DeleteFile: EA block of %wZ not released\n", &Mcb->FullName));
+                    }
+                }
+            }
+
             /* set delete time and free the inode */
             KeQuerySystemTime(&SysTime);
             Mcb->Inode.i_nlink = 0;

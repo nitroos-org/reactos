@@ -88,6 +88,63 @@ Ext2SaveSuper(
 }
 
 
+/*
+ * The mount took the volume's geometry from these superblock fields through
+ * the bounded reader (Ext2InitializeVcb), and BLOCK_BITS, INODES_PER_GROUP and
+ * BLOCKS_PER_GROUP read them from the superblock in memory. A superblock read
+ * again from the disk (after the journal replayed a copy of it) keeps the
+ * mounted values, as Linux keeps using the geometry it checked at mount;
+ * read-only compatible features it supports may only be added.
+ */
+static BOOLEAN
+Ext2KeepMountedGeometry(
+    IN PEXT2_SUPER_BLOCK    Now,
+    IN PEXT2_SUPER_BLOCK    Mounted
+)
+{
+    BOOLEAN Changed = FALSE;
+
+#define EXT2_KEEP(f) if (Now->f != Mounted->f) { Now->f = Mounted->f; Changed = TRUE; }
+    EXT2_KEEP(s_inodes_count);
+    EXT2_KEEP(s_blocks_count);
+    EXT2_KEEP(s_blocks_count_hi);
+    EXT2_KEEP(s_first_data_block);
+    EXT2_KEEP(s_log_block_size);
+    EXT2_KEEP(s_obso_log_frag_size);
+    EXT2_KEEP(s_blocks_per_group);
+    EXT2_KEEP(s_obso_frags_per_group);
+    EXT2_KEEP(s_inodes_per_group);
+    EXT2_KEEP(s_rev_level);
+    EXT2_KEEP(s_first_ino);
+    EXT2_KEEP(s_inode_size);
+    EXT2_KEEP(s_desc_size);
+    EXT2_KEEP(s_first_meta_bg);
+#undef EXT2_KEEP
+
+    /* Linux sets some read-only compatible features as it goes (large_file
+       when a file passes 2 GiB, dir_nlink) and journals the superblock with
+       them: keep the mounted ones and take the added ones this driver
+       supports, so that the superblock saved after recovery keeps them */
+    {
+        __le32 RoCompat = Mounted->s_feature_ro_compat |
+                          (Now->s_feature_ro_compat & EXT4_FEATURE_RO_COMPAT_SUPP);
+        if (Now->s_feature_ro_compat != RoCompat) {
+            Now->s_feature_ro_compat = RoCompat;
+            Changed = TRUE;
+        }
+    }
+
+    /* the needs-recovery flag is the one incompatible feature that may change */
+    if ((Now->s_feature_incompat & ~EXT3_FEATURE_INCOMPAT_RECOVER) !=
+        (Mounted->s_feature_incompat & ~EXT3_FEATURE_INCOMPAT_RECOVER)) {
+        Now->s_feature_incompat = (Mounted->s_feature_incompat & ~EXT3_FEATURE_INCOMPAT_RECOVER) |
+                                  (Now->s_feature_incompat & EXT3_FEATURE_INCOMPAT_RECOVER);
+        Changed = TRUE;
+    }
+
+    return Changed;
+}
+
 BOOLEAN
 Ext2RefreshSuper (
     IN PEXT2_IRP_CONTEXT    IrpContext,
@@ -96,21 +153,36 @@ Ext2RefreshSuper (
 {
     LONGLONG        offset;
     IO_STATUS_BLOCK iosb;
+    PEXT2_SUPER_BLOCK Mounted;
+    BOOLEAN         rc;
+
+    Mounted = Ext2AllocatePool(PagedPool, SUPER_BLOCK_SIZE, EXT2_SB_MAGIC);
+    if (!Mounted) {
+        return FALSE;
+    }
+    RtlCopyMemory(Mounted, Vcb->SuperBlock, SUPER_BLOCK_SIZE);
 
     offset = (LONGLONG) SUPER_BLOCK_OFFSET;
-    if (!CcCopyRead(
+    rc = CcCopyRead(
                 Vcb->Volume,
                 (PLARGE_INTEGER)&offset,
                 SUPER_BLOCK_SIZE,
                 TRUE,
                 (PVOID)Vcb->SuperBlock,
-                &iosb )) {
+                &iosb );
+
+    if (!rc || !NT_SUCCESS(iosb.Status)) {
+        /* keep the superblock the volume was mounted with */
+        RtlCopyMemory(Vcb->SuperBlock, Mounted, SUPER_BLOCK_SIZE);
+        Ext2FreePool(Mounted, EXT2_SB_MAGIC);
         return FALSE;
     }
 
-    if (!NT_SUCCESS(iosb.Status)) {
-        return FALSE;
+    if (Ext2KeepMountedGeometry(Vcb->SuperBlock, Mounted)) {
+        DEBUG(DL_ERR, ("Ext2RefreshSuper: the superblock read again changes the mounted geometry; "
+                       "the mounted values are kept\n"));
     }
+    Ext2FreePool(Mounted, EXT2_SB_MAGIC);
 
     /* reload root inode */
     if (Vcb->McbTree) {
@@ -265,12 +337,22 @@ Ext2LoadGroup(IN PEXT2_VCB Vcb)
 VOID
 Ext2DropBH(IN PEXT2_VCB Vcb)
 {
-    struct ext3_sb_info *sbi = &Vcb->sbi;
-
     /* do nothing if Vcb is not initialized yet */
     if (!IsFlagOn(Vcb->Flags, VCB_INITIALIZED))
         return;
 
+    Ext2DropUnusedBH(Vcb);
+}
+
+/*
+ * Free the group descriptor buffer heads and the unused buffer heads, which
+ * keep their blocks pinned in the volume's cache. The caller holds s_gd_lock;
+ * the buffer heads must be set up (Ext2DropBH checks the Vcb is mounted, and
+ * journal recovery calls this during the mount).
+ */
+VOID
+Ext2DropUnusedBH(IN PEXT2_VCB Vcb)
+{
     _SEH2_TRY {
 
         /* acquire bd lock to avoid bh creation */
@@ -469,8 +551,10 @@ void Ext2DecodeInode(struct inode *dst, struct ext3_inode *src)
     dst->i_dtime = src->i_dtime;
     dst->i_blocks = ext3_inode_blocks(src, dst);
     memcpy(&dst->i_block[0], &src->i_block[0], sizeof(__u32) * 15);
-    if (EXT3_HAS_RO_COMPAT_FEATURE(dst->i_sb,
-                                   EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE))
+    /* every inode above 128 bytes has i_extra_isize (Linux ext4_iget reads it
+       whatever the features): Linux writes it on ext3 volumes too, places the
+       inode's EAs after it, and Ext2EncodeInode writes it back */
+    if (((PEXT2_VCB)dst->i_sb->s_priv)->InodeSize > EXT2_GOOD_OLD_INODE_SIZE)
         dst->i_extra_isize = src->i_extra_isize;
     else
         dst->i_extra_isize = 0;
@@ -613,7 +697,19 @@ Ext2LoadInodeXattr(IN PEXT2_VCB Vcb,
 		return FALSE;
 	}
 
-	Ext2EncodeInode(InodeXattr, Inode);
+	/* InodeXattr holds Vcb->InodeSize bytes (the inode lookaside list),
+	   and Ext2EncodeInode stores the whole struct ext3_inode, i_extra_isize
+	   at byte 128 too: a smaller inode is encoded through a full copy and
+	   only its own bytes are copied back, as Ext2SaveInode does */
+	if (Vcb->InodeSize < sizeof(struct ext3_inode)) {
+		struct ext3_inode ext3i = {0};
+
+		RtlCopyMemory(&ext3i, InodeXattr, Vcb->InodeSize);
+		Ext2EncodeInode(&ext3i, Inode);
+		RtlCopyMemory(InodeXattr, &ext3i, Vcb->InodeSize);
+	} else {
+		Ext2EncodeInode(InodeXattr, Inode);
+	}
 	return TRUE;
 }
 
@@ -628,8 +724,11 @@ Ext2SaveInodeXattr(IN PEXT2_IRP_CONTEXT IrpContext,
 	ULONG               InodeSize = Vcb->InodeSize;
 	BOOLEAN             rc = 0;
 
-	/* There is no way to put EA information in such a small inode */
-	if (InodeSize == EXT2_GOOD_OLD_INODE_SIZE)
+	uint32_t            HdrOff, Area;
+
+	/* There is no way to put EA information in such a small inode, nor
+	   where i_extra_isize leaves no EA area in it */
+	if (ext4_xattr_ibody_area(InodeSize, Inode->i_extra_isize, &HdrOff, &Area) <= 0)
 		return FALSE;
 
 	DEBUG(DL_INF, ("Ext2SaveInodeXattr: Saving Inode %xh: Mode=%xh Size=%xh\n",
@@ -642,9 +741,9 @@ Ext2SaveInodeXattr(IN PEXT2_IRP_CONTEXT IrpContext,
 
 	rc = Ext2SaveBuffer(IrpContext,
 									Vcb,
-									Offset + EXT2_GOOD_OLD_INODE_SIZE + Inode->i_extra_isize,
-									InodeSize - EXT2_GOOD_OLD_INODE_SIZE - Inode->i_extra_isize,
-									(char *)InodeXattr + EXT2_GOOD_OLD_INODE_SIZE + Inode->i_extra_isize);
+									Offset + HdrOff,
+									Area,
+									(char *)InodeXattr + HdrOff);
 
 	if (rc && IsFlagOn(Vcb->Flags, VCB_FLOPPY_DISK)) {
 		Ext2StartFloppyFlushDpc(Vcb, NULL, NULL);
@@ -1094,19 +1193,30 @@ Again:
 	    }
     }
 
-    if (ext4_free_blks_count(sb, gd)) {
+    if (Group == Vcb->sbi.s_groups_count - 1) {
 
-        if (Group == Vcb->sbi.s_groups_count - 1) {
+        Length = (ULONG)(TOTAL_BLOCKS % BLOCKS_PER_GROUP);
 
-            Length = (ULONG)(TOTAL_BLOCKS % BLOCKS_PER_GROUP);
-
-            /* s_blocks_count is integer multiple of s_blocks_per_group */
-            if (Length == 0) {
-                Length = BLOCKS_PER_GROUP;
-            }
-        } else {
+        /* s_blocks_count is integer multiple of s_blocks_per_group */
+        if (Length == 0) {
             Length = BLOCKS_PER_GROUP;
         }
+    } else {
+        Length = BLOCKS_PER_GROUP;
+    }
+
+    /* the bitmap comes from the disk: a group whose bitmap does not mark its
+       own bitmaps and inode table in use is not allocated from (Linux
+       ext4_valid_block_bitmap), or new data would overwrite them */
+    if (!ext2_block_bitmap_ok(bh->b_data, Length,
+                              EXT2_FIRST_DATA_BLOCK + (ULONGLONG)Group * BLOCKS_PER_GROUP,
+                              ext4_block_bitmap(sb, gd), ext4_inode_bitmap(sb, gd),
+                              ext4_inode_table(sb, gd), Vcb->sbi.s_itb_per_group)) {
+        DEBUG(DL_ERR, ("Ext2NewBlock: block bitmap of group %u does not mark its metadata\n", Group));
+        Length = 0;
+    }
+
+    if (Length != 0 && ext4_free_blks_count(sb, gd)) {
 
         /* initialize bitmap buffer */
         RtlInitializeBitMap(&BlockBitmap, (PULONG)bh->b_data, Length);
@@ -1272,6 +1382,15 @@ Again:
         /* check the block is valid or not */
         if (bitmap_blk >= TOTAL_BLOCKS) {
             DbgBreak();
+            Status = STATUS_DISK_CORRUPT_ERROR;
+            goto errorout;
+        }
+
+        /* the blocks to free come from a map on the disk: never the group's
+           own bitmaps or inode table (Linux: "freeing blocks in system zone") */
+        if (ext2_range_hits_group_meta(Block, Number, bitmap_blk, ext4_inode_bitmap(sb, gd),
+                                       ext4_inode_table(sb, gd), Vcb->sbi.s_itb_per_group)) {
+            DEBUG(DL_ERR, ("Ext2FreeBlock: %xh+%u is group %u's metadata, not freed\n", Block, Number, Group));
             Status = STATUS_DISK_CORRUPT_ERROR;
             goto errorout;
         }

@@ -43,6 +43,9 @@ Ext2LoadInternalJournal(
     if (!Ext2LoadInode(Vcb, &Jcb->Inode)) {
         DbgBreak();
         Ext2FreeMcb(Vcb, Jcb);
+        /* freed: the caller takes NULL as "no journal" (it would use and
+           free the Mcb again otherwise) */
+        Jcb = NULL;
         goto errorout;
     }
 
@@ -154,6 +157,13 @@ Ext2RecoverJournal(
         ClearLongFlag(
             Vcb->SuperBlock->s_feature_incompat,
             EXT3_FEATURE_INCOMPAT_RECOVER );
+        /* the replay leaves unused buffer heads that keep the blocks it wrote
+           pinned, the superblock's block among them, and the reaper does not
+           see a volume that is still being mounted: release them, or the
+           exclusive pin Ext2SaveSuper takes on the superblock waits forever */
+        ExAcquireResourceExclusiveLite(&Vcb->sbi.s_gd_lock, TRUE);
+        Ext2DropUnusedBH(Vcb);
+        ExReleaseResourceLite(&Vcb->sbi.s_gd_lock);
         Ext2SaveSuper(IrpContext, Vcb);
         sync_blockdev(bd);
         ClearLongFlag(Vcb->Flags, VCB_JOURNAL_RECOVER);

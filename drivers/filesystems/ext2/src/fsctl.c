@@ -1441,10 +1441,19 @@ Ext2GetReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
             _SEH2_LEAVE;
         }
 
-        OemNameLength = (ULONG)Mcb->Inode.i_size;
-        if (OemNameLength > USHRT_MAX) {
-            Status = STATUS_INVALID_PARAMETER;
-            _SEH2_LEAVE;
+        /* the target's length is the inode's size, from the disk (the old
+           16-bit check let 0xFFFF through to a buffer of 0x10000 bytes
+           whose 16-bit maximum length wrapped to 0) */
+        {
+            uint32_t LinkLen;
+
+            if (!ext2_symlink_len_ok(Mcb->Inode.i_size,
+                                     ext2_symlink_is_fast(Mcb->Inode.i_blocks, Mcb->Inode.i_file_acl, BLOCK_SIZE),
+                                     BLOCK_SIZE, &LinkLen)) {
+                Status = STATUS_FILE_CORRUPT_ERROR;
+                _SEH2_LEAVE;
+            }
+            OemNameLength = (int)LinkLen;
         }
         OemName.Length = (USHORT)OemNameLength;
         OemName.MaximumLength = OemNameLength + 1;
@@ -1455,6 +1464,8 @@ Ext2GetReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
             Status = STATUS_INSUFFICIENT_RESOURCES;
             _SEH2_LEAVE;
         }
+        /* pool is not zeroed: nothing but the link's bytes reaches the caller */
+        RtlZeroMemory(OemNameBuffer, OemName.MaximumLength);
 
         Status = Ext2ReadSymlink(IrpContext,
                                  Vcb,
@@ -1463,6 +1474,9 @@ Ext2GetReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
                                  OemNameLength,
                                  &BytesRead
                                 );
+        if (!NT_SUCCESS(Status)) {
+            _SEH2_LEAVE;
+        }
         OemName.Buffer[OemName.Length] = '\0';
         for (i = 0;i < OemName.Length;i++) {
             if (OemName.Buffer[i] == '/') {
@@ -1530,8 +1544,9 @@ Ext2WriteSymlink (
 
     if (Size >= EXT2_LINKLEN_IN_INODE) {
 
-        /* initialize inode i_block[] */
-        if (0 == Mcb->Inode.i_blocks) {
+        /* initialize inode i_block[] (a fast link's: its EA block does not
+           count as data) */
+        if (ext2_symlink_is_fast(Mcb->Inode.i_blocks, Mcb->Inode.i_file_acl, BLOCK_SIZE)) {
             memset(Data, 0, EXT2_LINKLEN_IN_INODE);
             ClearFlag(Mcb->Inode.i_flags, EXT4_EXTENTS_FL);
             Ext2SaveInode(IrpContext, Vcb, &Mcb->Inode);
@@ -1546,8 +1561,9 @@ Ext2WriteSymlink (
 
     } else {
 
-        /* free inode blocks before writing in line */
-        if (Mcb->Inode.i_blocks) {
+        /* free inode blocks before writing in line (a slow link's data
+           block, never the EA block nor a fast link's text taken as a map) */
+        if (!ext2_symlink_is_fast(Mcb->Inode.i_blocks, Mcb->Inode.i_file_acl, BLOCK_SIZE)) {
             LARGE_INTEGER Zero = {0, 0};
             Ext2TruncateFile(IrpContext, Vcb, Mcb, &Zero);
         }
@@ -1760,7 +1776,8 @@ Ext2TruncateSymlink(
     ULONG    len = (ULONG)Mcb->Inode.i_size;
     LARGE_INTEGER NewSize;
 
-    if (len < EXT2_LINKLEN_IN_INODE && !Mcb->Inode.i_blocks) {
+    if (len < EXT2_LINKLEN_IN_INODE &&
+        ext2_symlink_is_fast(Mcb->Inode.i_blocks, Mcb->Inode.i_file_acl, BLOCK_SIZE)) {
 
         RtlZeroMemory(data + Size, EXT2_LINKLEN_IN_INODE - Size);
         Mcb->Inode.i_size = Size;
