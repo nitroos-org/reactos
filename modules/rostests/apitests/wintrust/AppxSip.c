@@ -143,10 +143,7 @@ static void BuildPackage(PACKAGE *Pkg, const PART *Parts, DWORD Count, DWORD For
             (PackedLen[i] = Deflate(Parts[i].Data, Parts[i].Len, Packed[i], sizeof(Packed[i]))))
             Method[i] = 8;
         if (!Method[i])
-        {
-            memcpy(Packed[i], Parts[i].Data, Parts[i].Len);
             PackedLen[i] = Parts[i].Len;
-        }
 
         Pkg->Header[i] = Pkg->Len;
         Add(Pkg, "PK\3\4", 4);
@@ -163,7 +160,8 @@ static void BuildPackage(PACKAGE *Pkg, const PART *Parts, DWORD Count, DWORD For
         Add(Pkg, Parts[i].Name, strlen(Parts[i].Name));
         Pkg->DataOffset[i] = Pkg->Len;
         Pkg->DataLen[i] = PackedLen[i];
-        Add(Pkg, Packed[i], PackedLen[i]);
+        /* stored parts are taken as they are: a part may be larger than the deflate buffer */
+        Add(Pkg, Method[i] ? Packed[i] : Parts[i].Data, PackedLen[i]);
         if (Flags)
         {
             Add(Pkg, "PK\7\x08", 4);
@@ -473,9 +471,15 @@ static LONG Verify(const WCHAR *Path)
     return Ret;
 }
 
+/* While a bundle is tested, the .msix names below become .msixbundle: the name decides the kind (Windows 10) */
+static BOOL BundleNames;
+
 static void MakePath(WCHAR *Path, const WCHAR *Name)
 {
-    wsprintfW(Path, L"%ls\\%ls", Dir, Name);
+    DWORD Len = wcslen(Name);
+
+    wsprintfW(Path, L"%ls\\%ls%ls", Dir, Name,
+              (BundleNames && Len >= 5 && !wcscmp(Name + Len - 5, L".msix")) ? L"bundle" : L"");
 }
 
 /* Writes the package and signs it; returns the signed bytes */
@@ -1417,6 +1421,328 @@ static HCERTSTORE OpenRoot(void)
     return CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"Root");
 }
 
+/* Recognition by the file name (Windows 10, measured: the handler is chosen by the name, .appx, .msix, .appxbundle,
+ * .msixbundle; a handle without a name is not recognised, 0x800B0003). The same signed bytes under other names. The
+ * statuses for a trailing dot or space, a stream name and a PE file under a package name are ours (not measured). */
+static void TestNames(LONG Untrusted)
+{
+    static const struct
+    {
+        const WCHAR *Name;
+        BOOL Ours;
+    }
+    Names[] =
+    {
+        { L"appx-n.msix", TRUE }, { L"appx-n.MSIX", TRUE }, { L"appx-n.Appx", TRUE }, { L"appx-n.zip", FALSE },
+        { L"appx-n", FALSE }, { L"appx-n.msix.txt", FALSE }, { L"appx-n.msixbundle", FALSE },
+        { L"appx-n.appxbundle", FALSE },
+    };
+    static const WCHAR *Aliases[] = { L"appx-n.msix.", L"appx-n.msix " };
+    static const WCHAR *Streams[] = { L"appx-n.msix:s", L"appx-n.bin:s.msix" };
+    PART Parts[8];
+    PACKAGE Pkg, Bundle;
+    DWORD Count, Len = 0, i;
+    BYTE *Signed;
+    WCHAR Path[MAX_PATH], Alias[MAX_PATH], Self[MAX_PATH];
+    LONG Res;
+    GUID Subject;
+    BOOL Ret;
+    HANDLE File;
+
+    Count = StandardParts(Parts, NULL, NULL, 0);
+    BuildPackage(&Pkg, Parts, Count, FORM_TOOL);
+    Signed = MakeSigned(&Pkg, L"appx-n.msix", &Len);
+    MakePath(Path, L"appx-n.msix");
+    DeleteFileW(Path);
+    if (!Signed)
+    {
+        FreePackage(&Pkg);
+        return;
+    }
+    for (i = 0; i < ARRAYSIZE(Names); i++)
+    {
+        MakePath(Path, Names[i].Name);
+        ok(WriteData(Path, Signed, Len), "%ls: write failed\n", Names[i].Name);
+        SetLastError(0xdeadbeef);
+        Ret = CryptSIPRetrieveSubjectGuid(Path, NULL, &Subject);
+        ok(Ret == Names[i].Ours, "%ls: recognised %d, error 0x%08lx\n", Names[i].Name, Ret, GetLastError());
+        if (Ret)
+            ok(IsEqualGUID(&Subject, &PackageSubject), "%ls: not the package subject\n", Names[i].Name);
+        else
+            ok(GetLastError() == (DWORD)TRUST_E_SUBJECT_FORM_UNKNOWN, "%ls: error 0x%08lx\n", Names[i].Name,
+               GetLastError());
+        Res = Verify(Path);
+        ok(Res == (Names[i].Ours ? Untrusted : TRUST_E_SUBJECT_FORM_UNKNOWN), "%ls: 0x%08lx\n", Names[i].Name, Res);
+        DeleteFileW(Path);
+    }
+
+    /* a handle without a name */
+    MakePath(Path, L"appx-n.msix");
+    ok(WriteData(Path, Signed, Len), "write failed\n");
+    File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "open failed, error 0x%08lx\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = CryptSIPRetrieveSubjectGuid(NULL, File, &Subject);
+    ok(!Ret && GetLastError() == (DWORD)TRUST_E_SUBJECT_FORM_UNKNOWN, "handle only: %d, error 0x%08lx\n", Ret,
+       GetLastError());
+    CloseHandle(File);
+
+    /* the same file reached through a name with a trailing dot or space: not a package name */
+    for (i = 0; i < ARRAYSIZE(Aliases); i++)
+    {
+        MakePath(Alias, Aliases[i]);
+        File = CreateFileW(Alias, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (File == INVALID_HANDLE_VALUE)
+        {
+            skip("%ls does not open the file, error 0x%08lx\n", Aliases[i], GetLastError());
+            continue;
+        }
+        CloseHandle(File);
+        Ret = CryptSIPRetrieveSubjectGuid(Alias, NULL, &Subject);
+        ok(!Ret, "%ls: recognised\n", Aliases[i]);
+        Res = Verify(Alias);
+        ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%ls: 0x%08lx\n", Aliases[i], Res);
+    }
+    DeleteFileW(Path);
+
+    /* the package in a named stream: not a package name either */
+    for (i = 0; i < ARRAYSIZE(Streams); i++)
+    {
+        WCHAR Base[MAX_PATH];
+
+        MakePath(Alias, Streams[i]);
+        wcscpy(Base, Alias);
+        *wcsrchr(Base, L':') = 0;
+        if (!WriteData(Alias, Signed, Len))
+        {
+            skip("%ls: no named streams here, error 0x%08lx\n", Streams[i], GetLastError());
+            DeleteFileW(Base);
+            continue;
+        }
+        Ret = CryptSIPRetrieveSubjectGuid(Alias, NULL, &Subject);
+        ok(!Ret, "%ls: recognised\n", Streams[i]);
+        Res = Verify(Alias);
+        ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%ls: 0x%08lx\n", Streams[i], Res);
+        DeleteFileW(Base);
+    }
+
+    /* a PE file under a package name is a PE file: the same status as under its own name */
+    GetModuleFileNameW(NULL, Self, ARRAYSIZE(Self));
+    MakePath(Path, L"appx-pe.msix");
+    if (CopyFileW(Self, Path, FALSE))
+    {
+        Res = Verify(Path);
+        ok(Res == TRUST_E_NOSIGNATURE, "unsigned PE named .msix: 0x%08lx\n", Res);
+        ok(SignFile(Path, CALG_SHA_256) == S_OK, "cannot sign the PE named .msix\n");
+        Res = Verify(Path);
+        ok(Res == Untrusted, "signed PE named .msix: 0x%08lx, expected 0x%08lx\n", Res, Untrusted);
+    }
+    else
+        skip("cannot copy %ls\n", Self);
+    DeleteFileW(Path);
+
+    /* a bundle is recognised under a bundle name only */
+    Count = StandardParts(Parts, "AppxMetadata/AppxBundleManifest.xml", BundleManifest, sizeof(BundleManifest) - 1);
+    BuildPackage(&Bundle, Parts, Count, FORM_PLAIN);
+    MakePath(Path, L"appx-n.msixbundle");
+    ok(WriteData(Path, Bundle.Data, Bundle.Len), "write failed\n");
+    Ret = CryptSIPRetrieveSubjectGuid(Path, NULL, &Subject);
+    ok(Ret && IsEqualGUID(&Subject, &BundleSubject), "bundle named .msixbundle: %d\n", Ret);
+    ok(Verify(Path) == TRUST_E_NOSIGNATURE, "unsigned bundle: 0x%08lx\n", Verify(Path));
+    DeleteFileW(Path);
+    MakePath(Path, L"appx-n.msix");
+    ok(WriteData(Path, Bundle.Data, Bundle.Len), "write failed\n");
+    ok(!CryptSIPRetrieveSubjectGuid(Path, NULL, &Subject), "bundle named .msix: recognised\n");
+    ok(Verify(Path) == TRUST_E_SUBJECT_FORM_UNKNOWN, "bundle named .msix: 0x%08lx\n", Verify(Path));
+    DeleteFileW(Path);
+    FreePackage(&Bundle);
+
+    HeapFree(GetProcessHeap(), 0, Signed);
+    FreePackage(&Pkg);
+}
+
+/* Expands $F (the manifest's File element), $N (the block map namespace), $H (the SHA-256 method), $M (the manifest's
+ * hash), $S (its size) in TEMPLATE into the block map */
+static void ExpandBlockMap(const char *Template)
+{
+    char Hash[64], Size[16], *Out = BlockMap;
+    const char *p;
+
+    Sha256Base64(Manifest, sizeof(Manifest) - 1, Hash, sizeof(Hash));
+    sprintf(Size, "%u", (unsigned)(sizeof(Manifest) - 1));
+    for (p = Template; *p; p++)
+    {
+        const char *With = NULL;
+
+        if (*p == '$')
+        {
+            switch (p[1])
+            {
+            case 'F': With = "<File Name=\"AppxManifest.xml\" Size=\"$S\" LfhSize=\"46\"><Block Hash=\"$M\"/></File>"; break;
+            case 'N': With = "http://schemas.microsoft.com/appx/2010/blockmap"; break;
+            case 'H': With = "http://www.w3.org/2001/04/xmlenc#sha256"; break;
+            case 'M': With = Hash; break;
+            case 'S': With = Size; break;
+            }
+        }
+        if (!With)
+        {
+            *Out++ = *p;
+            continue;
+        }
+        p++;
+        if (With[0] == '<')
+        {
+            /* the File element has its own $S and $M */
+            const char *q;
+
+            for (q = With; *q; q++)
+            {
+                if (*q == '$' && q[1] == 'S') { strcpy(Out, Size); Out += strlen(Size); q++; }
+                else if (*q == '$' && q[1] == 'M') { strcpy(Out, Hash); Out += strlen(Hash); q++; }
+                else *Out++ = *q;
+            }
+        }
+        else
+        {
+            strcpy(Out, With);
+            Out += strlen(With);
+        }
+    }
+    *Out = 0;
+}
+
+/* The block map is read as XML 1.0 in UTF-8 with namespaces: the forms a conforming reader takes for the manifest's
+ * entry are a package (unsigned here); a block map such a reader refuses, or reads differently, is not a package */
+static void TestReader(void)
+{
+    static const struct
+    {
+        BOOL Good;
+        const char *Text, *What;
+    }
+    Rows[] =
+    {
+        { TRUE, "<BlockMap xmlns=\"$N\" HashMethod=\"$H\">$F</BlockMap>", "no declaration" },
+        { TRUE, "\xef\xbb\xbf<?xml version='1.0' encoding='utf-8' standalone='no'?><BlockMap xmlns='$N' HashMethod='$H'>$F</BlockMap>",
+          "byte order mark, single quotes" },
+        { TRUE, "<b:BlockMap xmlns:b=\"$N\" HashMethod=\"$H\"><b:File Name=\"AppxManifest.xml\" Size=\"$S\" LfhSize=\"46\">"
+                "<b:Block Hash=\"$M\"/></b:File></b:BlockMap>", "prefixed names" },
+        { TRUE, "<BlockMap xmlns=\"$N\" xmlns:e=\"urn:example:ext\" HashMethod=\"$H\"><File Name=\"AppxManifest.xml\" Size=\"$S\" "
+                "LfhSize=\"46\"><Block Hash=\"$M\"/><e:Extra Hash=\"x\"/></File></BlockMap>", "extension element" },
+        { TRUE, "<!-- c --><BlockMap xmlns=\"$N\" HashMethod=\"$H\"><?tool x?><File Name=\"&#x41;ppxManifest.xml\" "
+                "Size=\"$S\" LfhSize=\"46\"><Block Hash=\"$M\"/></File></BlockMap>", "comment, instruction, reference" },
+        { FALSE, "<BlockMap xmlns=\"$N\" HashMethod=\"$H\"><o:File xmlns:o=\"urn:other\" Name=\"AppxManifest.xml\" "
+                 "Size=\"$S\" LfhSize=\"46\"><o:Block Hash=\"$M\"/></o:File></BlockMap>", "manifest entry in another namespace" },
+        { FALSE, "<BlockMap HashMethod=\"$H\">$F</BlockMap>", "no namespace" },
+        { FALSE, "<BlockMap xmlns=\"urn:other\" HashMethod=\"$H\">$F</BlockMap>", "root in another namespace" },
+        { FALSE, "<b:BlockMap HashMethod=\"$H\">$F</b:BlockMap>", "prefix not declared" },
+        { FALSE, "<?xml version=\"1.0\" encoding=\"UTF-16\"?><BlockMap xmlns=\"$N\" HashMethod=\"$H\">$F</BlockMap>",
+          "declared UTF-16" },
+        { FALSE, "<?xml version=\"1.1\"?><BlockMap xmlns=\"$N\" HashMethod=\"$H\">$F</BlockMap>", "version 1.1" },
+        { FALSE, "<!-- c --><?xml version=\"1.0\"?><BlockMap xmlns=\"$N\" HashMethod=\"$H\">$F</BlockMap>",
+          "declaration not at the start" },
+        { FALSE, "<!-- \xc0\xaf --><BlockMap xmlns=\"$N\" HashMethod=\"$H\">$F</BlockMap>", "invalid UTF-8" },
+        { FALSE, "<BlockMap xmlns=\"$N\" HashMethod=\"$H\" Other=\"&#1;\">$F</BlockMap>", "reference to a control character" },
+        { FALSE, "<BlockMap xmlns=\"$N\" HashMethod=\"$H\" Other=\"a\x01z\">$F</BlockMap>", "control character" },
+        { FALSE, "<!-- a -- b --><BlockMap xmlns=\"$N\" HashMethod=\"$H\">$F</BlockMap>", "double hyphen in a comment" },
+        { FALSE, "<BlockMap xmlns=\"$N\"HashMethod=\"$H\">$F</BlockMap>", "attributes not separated" },
+        { FALSE, "<BlockMap xmlns=\"$N\" xmlns:e=\"urn:a b\" HashMethod=\"$H\">$F</BlockMap>", "space in a namespace name" },
+        { FALSE, "<BlockMap xmlns=\"$N\" HashMethod=\"$H\"><File Name=\"AppxManifest.xml\" Size=\"$S\" LfhSize=\"46\" "
+                 "e:a=\"1\" f:a=\"2\" xmlns:e=\"urn:x\" xmlns:f=\"urn:x\"><Block Hash=\"$M\"/></File></BlockMap>",
+          "one attribute twice through two prefixes" },
+        { FALSE, "<BlockMap xmlns=\"$N\" HashMethod=\"$H\"><File Name=\"AppxManifest.xml\" Size=\"$S\" LfhSize=\"46\">"
+                 "<Block Hash=\"$M\"/><Block Hash=\"$M\"/></File></BlockMap>", "a block too many" },
+    };
+    PART Parts[8];
+    PACKAGE Pkg;
+    DWORD Count, i;
+    BOOL Recognised;
+    LONG Res;
+
+    for (i = 0; i < ARRAYSIZE(Rows); i++)
+    {
+        ExpandBlockMap(Rows[i].Text);
+        Count = StandardParts(Parts, NULL, NULL, 0);
+        BuildPackage(&Pkg, Parts, Count, FORM_PLAIN);
+        if (Rows[i].Good)
+        {
+            Res = Check(Pkg.Data, Pkg.Len, &Recognised);
+            ok(Recognised && Res == TRUST_E_NOSIGNATURE, "%s: recognised %d, 0x%08lx\n", Rows[i].What, Recognised, Res);
+        }
+        else
+            ExpectNotPackage(Pkg.Data, Pkg.Len, Rows[i].What);
+        FreePackage(&Pkg);
+    }
+    MakeBlockMap();
+}
+
+/* A manifest of more than one block: a hash for every 64 KB block and for the short last one, in order. Sizes: two
+ * blocks and a short one, exactly one block. A missing, extra, swapped or wrong block hash is not a package. */
+static void TestBigManifest(void)
+{
+    static const DWORD Sizes[] = { 2 * 65536 + 77, 65536 };
+    static const char *Cases[] = { "good", "last hash wrong", "a hash missing", "a hash too many", "hashes swapped" };
+    static char Map[1024];
+    char Hash[3][64];
+    PART Parts[8];
+    PACKAGE Pkg;
+    DWORD s, c, b, Blocks, Count;
+    BOOL Recognised;
+    LONG Res;
+    char *Big;
+
+    for (s = 0; s < ARRAYSIZE(Sizes); s++)
+    {
+        if (!(Big = HeapAlloc(GetProcessHeap(), 0, Sizes[s])))
+            return;
+        /* the test manifest, then a comment that fills the rest */
+        memcpy(Big, Manifest, sizeof(Manifest) - 1);
+        memcpy(Big + sizeof(Manifest) - 1, "<!--", 4);
+        memset(Big + sizeof(Manifest) + 3, 'x', Sizes[s] - (sizeof(Manifest) - 1) - 7);
+        memcpy(Big + Sizes[s] - 3, "-->", 3);
+        Blocks = (Sizes[s] + 65535) / 65536;
+        for (b = 0; b < Blocks; b++)
+            Sha256Base64(Big + b * 65536, min(65536, Sizes[s] - b * 65536), Hash[b], sizeof(Hash[b]));
+        for (c = 0; c < ARRAYSIZE(Cases); c++)
+        {
+            char *p = Map;
+
+            p += sprintf(p, "<BlockMap xmlns=\"http://schemas.microsoft.com/appx/2010/blockmap\" "
+                            "HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">"
+                            "<File Name=\"AppxManifest.xml\" Size=\"%lu\" LfhSize=\"46\">", Sizes[s]);
+            for (b = 0; b < Blocks; b++)
+            {
+                DWORD k = b;
+
+                if (c == 2 && b == Blocks - 1) break;
+                if (c == 4 && Blocks > 1) k = b < 2 ? 1 - b : b;
+                p += sprintf(p, "<Block Hash=\"%s\"/>", (c == 1 && b == Blocks - 1) ? "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" : Hash[k]);
+            }
+            if (c == 3)
+                p += sprintf(p, "<Block Hash=\"%s\"/>", Hash[0]);
+            strcpy(p, "</File></BlockMap>");
+            if (c == 4 && Blocks == 1)
+                continue;
+            strcpy(BlockMap, Map);
+            Count = StandardParts(Parts, NULL, NULL, 0);
+            Parts[P_MANIFEST].Data = (const BYTE *)Big;
+            Parts[P_MANIFEST].Len = Sizes[s];
+            BuildPackage(&Pkg, Parts, Count, s ? FORM_PLAIN : FORM_TOOL);
+            Res = Check(Pkg.Data, Pkg.Len, &Recognised);
+            if (!c)
+                ok(Recognised && Res == TRUST_E_NOSIGNATURE, "manifest of %lu bytes: recognised %d, 0x%08lx\n",
+                   Sizes[s], Recognised, Res);
+            else
+                ok(!Recognised && Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "manifest of %lu bytes, %s: %d, 0x%08lx\n",
+                   Sizes[s], Cases[c], Recognised, Res);
+            FreePackage(&Pkg);
+        }
+        HeapFree(GetProcessHeap(), 0, Big);
+    }
+    MakeBlockMap();
+}
+
 START_TEST(AppxSip)
 {
     HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
@@ -1463,8 +1789,13 @@ START_TEST(AppxSip)
     TestForm(FORM_DESCRIPTOR | FORM_DEFLATE, NULL, NULL, 0, Untrusted, "descriptors+deflate");
     TestForm(FORM_TOOL, "AppxMetadata/CodeIntegrity.cat", CodeIntegrity, sizeof(CodeIntegrity), Untrusted,
              "with CodeIntegrity.cat");
+    BundleNames = TRUE;
     TestForm(FORM_PLAIN, "AppxMetadata/AppxBundleManifest.xml", BundleManifest, sizeof(BundleManifest) - 1, Untrusted,
              "bundle");
+    BundleNames = FALSE;
+    TestNames(Untrusted);
+    TestReader();
+    TestBigManifest();
     TestBadLayouts(Untrusted);
     TestRefusals();
     TestBlockMap(Untrusted);
