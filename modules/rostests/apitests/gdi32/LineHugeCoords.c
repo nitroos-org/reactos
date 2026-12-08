@@ -627,6 +627,38 @@ static void test_DashUnits(void)
     }
 }
 
+/* A line far longer than the surface still draws its visible part with LineTo and with a Polyline of two points
+   (every end point up to 16 million steps): one pixel in each column of the 256 x 256 surface */
+static void test_LongLineVisible(void)
+{
+    static const LONG ns[] = { 400000, 500000, 1000000, 2000000, 4000000, 8000000, 16000000 };
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(0, 0, 0)), old = SelectObject(g_dc, pen);
+    int i;
+
+    for (i = 0; i < (int)_countof(ns); i++)
+    {
+        POINT pt[2];
+        BOOL ret;
+        int ink;
+
+        Clear();
+        MoveToEx(g_dc, 0, 0, NULL);
+        ret = LineTo(g_dc, ns[i], ns[i] / 2);
+        ink = CountInk();
+        ok(ret, "LineTo(%ld) failed\n", ns[i]);
+        ok(ink == DIMS, "LineTo(%ld): %d pixels, expected %d\n", ns[i], ink, DIMS);
+
+        Clear();
+        pt[0].x = 0; pt[0].y = 0; pt[1].x = ns[i]; pt[1].y = ns[i] / 2;
+        ret = Polyline(g_dc, pt, 2);
+        ink = CountInk();
+        ok(ret, "Polyline(%ld) failed\n", ns[i]);
+        ok(ink == DIMS, "Polyline(%ld): %d pixels, expected %d\n", ns[i], ink, DIMS);
+    }
+    SelectObject(g_dc, old);
+    DeleteObject(pen);
+}
+
 START_TEST(LineHugeCoords)
 {
     BITMAPINFO bi;
@@ -650,6 +682,7 @@ START_TEST(LineHugeCoords)
     SetROP2(g_dc, R2_COPYPEN);
 
     test_DashUnits();
+    test_LongLineVisible();
     test_OrdinaryLines();
     test_ExactPixels();
     test_ExactPixelsFar();
