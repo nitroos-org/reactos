@@ -79,7 +79,7 @@ static void RefLine(LONG x1, LONG y1, LONG x2, LONG y2, const PENDEF *pd, BYTE *
     int k;
 
     for (k = 0; k < pd->cStyles; k++)
-        size += pd->aStyles[k];
+        size += 3 * (LONGLONG)pd->aStyles[k];
     if (D == 0)
         return;
     a = bX ? x1 : y1; sa = bX ? sx : sy;        /* the axis that counts */
@@ -103,7 +103,7 @@ static void RefLine(LONG x1, LONG y1, LONG x2, LONG y2, const PENDEF *pd, BYTE *
             if (q < 0) q += size;
             for (k = 0; k < pd->cStyles; k++)
             {
-                cum += pd->aStyles[k];
+                cum += 3 * (LONGLONG)pd->aStyles[k];
                 if (q < cum)
                     break;
             }
@@ -543,6 +543,90 @@ static void test_ScreenDC(void)
     ReleaseDC(NULL, hdc);
 }
 
+/* The segments of a built-in or user style of a cosmetic pen are units of three pixels, counted along the axis
+   the line steps (x for a horizontal line, at 1:2 and at 45 degrees), the pattern starting at the first point */
+static BOOL ColumnHasInk(int x)
+{
+    int y;
+
+    for (y = 0; y < DIMS; y++)
+        if ((g_bits[y * DIMS + x] & 0xFFFFFF) != 0xFFFFFF)
+            return TRUE;
+    return FALSE;
+}
+
+static void test_DashUnits(void)
+{
+    static const LONG lines[3][4] = { { 10, 50, 230, 50 }, { 10, 20, 230, 130 }, { 10, 10, 200, 200 } };
+    static const struct
+    {
+        const char *name;
+        int style;          /* PS_* of a CreatePen pen, or -1 for a user style */
+        int cStyles;
+        DWORD aStyles[4];
+        int cRuns;          /* the pattern in pixels: on, off, on, off ... */
+        int aRuns[6];
+        int total;          /* ink in a 220 pixel horizontal line */
+    } pens[] =
+    {
+        { "PS_DASH", PS_DASH, 0, { 0 }, 2, { 18, 6 }, 166 },
+        { "PS_DOT", PS_DOT, 0, { 0 }, 2, { 3, 3 }, 111 },
+        { "PS_DASHDOT", PS_DASHDOT, 0, { 0 }, 4, { 9, 6, 3, 6 }, 112 },
+        { "PS_DASHDOTDOT", PS_DASHDOTDOT, 0, { 0 }, 6, { 9, 3, 3, 3, 3, 3 }, 139 },
+        { "us{3,2}", -1, 2, { 3, 2 }, 2, { 9, 6 }, 135 },
+        { "us{1,1,4,2}", -1, 4, { 1, 1, 4, 2 }, 4, { 3, 3, 12, 6 }, 138 },
+        { "us{5}", -1, 1, { 5 }, 2, { 15, 15 }, 115 },
+    };
+    LOGBRUSH lb = { BS_SOLID, RGB(0, 0, 0), 0 };
+    int ip, il, x;
+
+    for (ip = 0; ip < (int)_countof(pens); ip++)
+    {
+        HPEN pen, old;
+
+        if (pens[ip].style >= 0)
+            pen = CreatePen(pens[ip].style, 1, RGB(0, 0, 0));
+        else
+            pen = ExtCreatePen(PS_COSMETIC | PS_USERSTYLE, 1, &lb, pens[ip].cStyles, pens[ip].aStyles);
+        old = SelectObject(g_dc, pen);
+        for (il = 0; il < 3; il++)
+        {
+            int size = 0, k, bad = 0, ink = 0;
+
+            for (k = 0; k < pens[ip].cRuns; k++)
+                size += pens[ip].aRuns[k];
+            Clear();
+            MoveToEx(g_dc, lines[il][0], lines[il][1], NULL);
+            LineTo(g_dc, lines[il][2], lines[il][3]);
+            GdiFlush();
+            for (x = lines[il][0]; x < lines[il][0] + 110; x++)
+            {
+                int q = (x - lines[il][0]) % size, c = 0;
+                BOOL on;
+
+                for (k = 0; k < pens[ip].cRuns; k++)
+                {
+                    c += pens[ip].aRuns[k];
+                    if (q < c)
+                        break;
+                }
+                on = !(k & 1);
+                if (ColumnHasInk(x) != on)
+                    bad++;
+            }
+            ok(bad == 0, "%s line %d: %d of 110 columns differ from the pattern\n", pens[ip].name, il, bad);
+            if (il == 0)
+            {
+                for (x = 0; x < DIMS; x++)
+                    ink += ((g_bits[50 * DIMS + x] & 0xFFFFFF) != 0xFFFFFF);
+                ok(ink == pens[ip].total, "%s: %d pixels in the row, expected %d\n", pens[ip].name, ink, pens[ip].total);
+            }
+        }
+        SelectObject(g_dc, old);
+        DeleteObject(pen);
+    }
+}
+
 START_TEST(LineHugeCoords)
 {
     BITMAPINFO bi;
@@ -565,6 +649,7 @@ START_TEST(LineHugeCoords)
     bmpOld = SelectObject(g_dc, bmp);
     SetROP2(g_dc, R2_COPYPEN);
 
+    test_DashUnits();
     test_OrdinaryLines();
     test_ExactPixels();
     test_ExactPixelsFar();
