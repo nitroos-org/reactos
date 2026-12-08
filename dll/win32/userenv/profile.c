@@ -745,7 +745,7 @@ StartTemporaryProfile(
     _Out_writes_(cchHivePath) PWSTR pszHivePath,
     _In_ DWORD cchHivePath)
 {
-    WCHAR szBak[MAX_PATH], szDir[MAX_PATH];
+    WCHAR szBak[MAX_PATH] = L"", szDir[MAX_PATH];
     PTOKEN_USER pUser = NULL;
     DWORD dwLength = 0, dwError, dwOldState = 0;
     HKEY hList;
