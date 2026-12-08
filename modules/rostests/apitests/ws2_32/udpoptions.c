@@ -355,11 +355,60 @@ static void TestSendMsg(void)
     closesocket(Rx);
 }
 
+/* Measured on Windows 10 over 127.0.0.1 (the loopback MTU is unlimited): datagrams of 1472 to 60000 bytes are sent
+ * whole and received whole, with and without IP_DONTFRAGMENT */
+static void TestDontFragmentLoopback(void)
+{
+    static char Data[60000], Buffer[65536];
+    static const int Sizes[] = { 1472, 1473, 8000, 30000, 60000 };
+    struct sockaddr_in Addr = { 0 };
+    int Len = sizeof(Addr), Value, Result, Df, i;
+    SOCKET Rx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    SOCKET Tx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    DWORD Timeout = 5000;
+
+    ok(Rx != INVALID_SOCKET && Tx != INVALID_SOCKET, "socket failed: %d\n", WSAGetLastError());
+    if (Rx == INVALID_SOCKET || Tx == INVALID_SOCKET)
+        goto done;
+    Value = 262144;
+    setsockopt(Rx, SOL_SOCKET, SO_RCVBUF, (char *)&Value, sizeof(Value));
+    setsockopt(Rx, SOL_SOCKET, SO_RCVTIMEO, (char *)&Timeout, sizeof(Timeout));
+    Addr.sin_family = AF_INET;
+    Addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ok(bind(Rx, (struct sockaddr *)&Addr, sizeof(Addr)) == 0, "bind failed: %d\n", WSAGetLastError());
+    getsockname(Rx, (struct sockaddr *)&Addr, &Len);
+    memset(Data, 'd', sizeof(Data));
+
+    for (Df = 0; Df <= 1; Df++)
+    {
+        Value = Df;
+        Result = setsockopt(Tx, IPPROTO_IP, T_DONTFRAGMENT, (char *)&Value, sizeof(Value));
+        ok(Result == 0, "IP_DONTFRAGMENT %d: %d\n", Df, WSAGetLastError());
+        for (i = 0; i < (int)(sizeof(Sizes) / sizeof(Sizes[0])); i++)
+        {
+            Result = sendto(Tx, Data, Sizes[i], 0, (struct sockaddr *)&Addr, sizeof(Addr));
+            ok(Result == Sizes[i], "DF %d, %d bytes over loopback: sendto %d, error %d\n", Df, Sizes[i], Result,
+               Result < 0 ? WSAGetLastError() : 0);
+            if (Result != Sizes[i])
+                continue;
+            Result = recv(Rx, Buffer, sizeof(Buffer), 0);
+            ok(Result == Sizes[i], "DF %d, %d bytes over loopback: received %d, error %d\n", Df, Sizes[i], Result,
+               Result < 0 ? WSAGetLastError() : 0);
+        }
+    }
+done:
+    if (Rx != INVALID_SOCKET)
+        closesocket(Rx);
+    if (Tx != INVALID_SOCKET)
+        closesocket(Tx);
+}
+
 START_TEST(udpoptions)
 {
     WSADATA wsaData;
 
     ok(WSAStartup(MAKEWORD(2, 2), &wsaData) == 0, "WSAStartup failed\n");
+    TestDontFragmentLoopback();
     TestDefaults();
     TestSetGet();
     TestStream();
