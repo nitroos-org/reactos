@@ -337,12 +337,22 @@ Ext2LoadGroup(IN PEXT2_VCB Vcb)
 VOID
 Ext2DropBH(IN PEXT2_VCB Vcb)
 {
-    struct ext3_sb_info *sbi = &Vcb->sbi;
-
     /* do nothing if Vcb is not initialized yet */
     if (!IsFlagOn(Vcb->Flags, VCB_INITIALIZED))
         return;
 
+    Ext2DropUnusedBH(Vcb);
+}
+
+/*
+ * Free the group descriptor buffer heads and the unused buffer heads, which
+ * keep their blocks pinned in the volume's cache. The caller holds s_gd_lock;
+ * the buffer heads must be set up (Ext2DropBH checks the Vcb is mounted, and
+ * journal recovery calls this during the mount).
+ */
+VOID
+Ext2DropUnusedBH(IN PEXT2_VCB Vcb)
+{
     _SEH2_TRY {
 
         /* acquire bd lock to avoid bh creation */

@@ -1865,6 +1865,9 @@ Ext2PutGroup(IN PEXT2_VCB Vcb);
 VOID
 Ext2DropBH(IN PEXT2_VCB Vcb);
 
+VOID
+Ext2DropUnusedBH(IN PEXT2_VCB Vcb);
+
 NTSTATUS
 Ext2FlushVcb(IN PEXT2_VCB Vcb);
 
