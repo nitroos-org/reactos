@@ -3053,6 +3053,31 @@ static inline void swap_point(POINT *pt)
     pt->y = tmp;
 }
 
+/* A printer that reports no paper sizes leaves the paper size at 0 x 0, which the page preview
+   divides by. Use Letter or A4, as the measurement system of the dialog suggests. */
+static void pagesetup_use_default_papersize(const pagesetup_data *data)
+{
+    POINT *size = pagesetup_get_papersize_pt(data);
+
+    if (size->x > 0 && size->y > 0)
+        return;
+
+    /* this is _10ths_ of a millimeter */
+    if (is_metric(data))
+    {
+        size->x = tenths_mm_to_size(data, 2100);
+        size->y = tenths_mm_to_size(data, 2970);
+    }
+    else
+    {
+        size->x = tenths_mm_to_size(data, 2159);
+        size->y = tenths_mm_to_size(data, 2794);
+    }
+
+    if (pagesetup_get_orientation(data) == DMORIENT_LANDSCAPE)
+        swap_point(size);
+}
+
 static BOOL pagesetup_update_papersize(pagesetup_data *data)
 {
     DEVMODEW *dm;
@@ -3110,6 +3135,8 @@ static BOOL pagesetup_update_papersize(pagesetup_data *data)
     retval = TRUE;
 
 end:
+    if (!retval)
+        pagesetup_use_default_papersize(data);
     free(words);
     free(points);
     pagesetup_release_a_devname(data, portname);
