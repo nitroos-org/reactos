@@ -529,6 +529,7 @@ DispEchoRequest(
     PICMP_PACKET_CONTEXT SendContext;
     LARGE_INTEGER RequestTimeout;
     UINT8 SavedTtl;
+    UINT SavedDf;
     BOOLEAN Wow64;
 
     TI_DbgPrint(DEBUG_ICMP, ("About to send datagram, OutputBufferLength: %u, SystemBuffer: %p\n", OutputBufferLength, Irp->AssociatedIrp.SystemBuffer));
@@ -650,12 +651,15 @@ DispEchoRequest(
     ((PICMP_HEADER)Buffer)->Checksum = IPv4Checksum(Buffer, RequestSize, 0);
     /* Without options (IcmpSendEcho with NULL RequestOptions) the TTL is the default, not 0. */
     SavedTtl = Request->HasOptions ? Request->Ttl : 128;
+    /* The request shares its buffer with the reply, which is cleared below: the flag is read first */
+    SavedDf = (Request->HasOptions && (Request->Flags & IP_FLAG_DF)) ? 1 : 0;
 
     RtlZeroMemory(Irp->AssociatedIrp.SystemBuffer, OutputBufferLength);
 
     LockObject(AddrFile);
 
     AddrFile->TTL = SavedTtl;
+    AddrFile->DF = SavedDf;
     AddrFile->ReceiveDatagramHandlerContext = SendContext;
     AddrFile->ReceiveDatagramHandler = ReceiveDatagram;
     AddrFile->RegisteredReceiveDatagramHandler = TRUE;
