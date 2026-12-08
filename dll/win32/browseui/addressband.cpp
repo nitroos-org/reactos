@@ -398,6 +398,9 @@ HRESULT STDMETHODCALLTYPE CAddressBand::OnWinEvent(
             }
             break;
     }
+    /* The edit box is gone after CloseDW, but the combo box can still tell its parent that its items go away */
+    if (!fAddressEditBox)
+        return S_OK;
     hResult = fAddressEditBox->QueryInterface(IID_PPV_ARG(IWinEventHandler, &winEventHandler));
     if (FAILED_UNEXPECTEDLY(hResult))
         return hResult;
