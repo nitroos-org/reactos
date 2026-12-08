@@ -589,12 +589,19 @@ done:
  * The hash method is the digest algorithm of the package's signature. The reader is strict and small: XML 1.0 in
  * UTF-8 with namespaces (the block map's elements are those of its namespace), elements, attributes, the five
  * predefined entities and character references, comments and processing instructions; no document type, no CDATA,
- * no text other than white space. What it takes, a conforming reader takes the same way. */
+ * no text other than white space. What it takes, a conforming reader takes the same way.
+ *
+ * The same reader walks the manifest (xml_walk with another handler): there it also passes the character data of
+ * the elements to the handler; the block map has none. */
 
 #define MAX_BLOCK_MAP_SIZE  (16 * 1024 * 1024)
 #define BLOCK_SIZE          65536
 #define MAX_XML_DEPTH       16
 #define MAX_ATTRIBUTES      16
+
+/* what any document may use at most: the limits of a handler are at most these */
+#define XML_DEPTH_CAP       32
+#define XML_ATTRIBUTES_CAP  64
 
 struct xml_attr
 {
@@ -728,8 +735,9 @@ static const struct xml_attr *xml_find(const struct xml_attr *attrs, DWORD count
     return NULL;
 }
 
-/* Replaces the references in an attribute value by the characters they stand for (in place: never longer) */
-static BOOL xml_decode(char *v, DWORD len, DWORD *out_len)
+/* Replaces the references in an attribute value (ATTRIBUTE) or in character data by the characters they stand for
+ * (in place: never longer) */
+static BOOL xml_decode(char *v, DWORD len, DWORD *out_len, BOOL attribute)
 {
     DWORD i = 0, o = 0;
 
@@ -740,11 +748,12 @@ static BOOL xml_decode(char *v, DWORD len, DWORD *out_len)
         ULONG cp = 0;
 
         if (v[i] == '<') return FALSE;
-        /* white space characters are read as spaces, a line end as one */
+        /* in a value, white space characters are read as spaces, a line end as one; in character data a line end is
+         * one line feed */
         if (v[i] == '\r' || v[i] == '\n' || v[i] == '\t')
         {
             if (v[i] == '\r' && i + 1 < len && v[i + 1] == '\n') i++;
-            v[o++] = ' ';
+            v[o++] = attribute ? ' ' : v[i] == '\t' ? '\t' : '\n';
             i++;
             continue;
         }
@@ -994,6 +1003,38 @@ static BOOL map_element(struct map_state *m, int depth, BOOL in_map, const char 
     return TRUE;
 }
 
+static const char block_map_ns[] = "http://schemas.microsoft.com/appx/2010/blockmap";
+
+/* The events of the walker. START: a start tag at DEPTH (0: the root), URI its namespace (NULL or empty: none),
+ * LOCAL its name without the prefix; EMPTY: the tag is also its end, END follows at once. END: the end of the
+ * element at DEPTH. TEXT: character data of the element at DEPTH, references replaced and line ends made line feeds,
+ * in pieces (comments and processing instructions split it); without TEXT, only white space may appear between
+ * tags. */
+struct xml_handler
+{
+    DWORD max_depth, max_attributes;
+    BOOL (*start)(void *context, int depth, const char *uri, DWORD uri_len, const char *local, DWORD local_len,
+                  const struct xml_attr *attrs, DWORD count, BOOL empty);
+    BOOL (*end)(void *context, int depth);
+    BOOL (*text)(void *context, int depth, const char *text, DWORD len);
+};
+
+static BOOL map_start(void *context, int depth, const char *uri, DWORD uri_len, const char *local, DWORD local_len,
+                      const struct xml_attr *attrs, DWORD count, BOOL empty)
+{
+    BOOL in_map = uri_len == sizeof(block_map_ns) - 1 && !memcmp(uri, block_map_ns, uri_len);
+
+    return map_element(context, depth, in_map, local, local_len, attrs, count, empty);
+}
+
+static BOOL map_end(void *context, int depth)
+{
+    struct map_state *m = context;
+
+    if (depth <= 1) m->in_target = FALSE;
+    return TRUE;
+}
+
 /* Namespace declarations in scope */
 struct xml_ns
 {
@@ -1003,9 +1044,9 @@ struct xml_ns
     DWORD uri_len;
 };
 
-#define MAX_XML_NS ((MAX_XML_DEPTH + 1) * MAX_ATTRIBUTES)
+/* declarations in scope at most: more than a block map can make within its limits ((16 + 1) * 16) */
+#define MAX_XML_NS 512
 
-static const char block_map_ns[] = "http://schemas.microsoft.com/appx/2010/blockmap";
 static const char xml_ns_uri[] = "http://www.w3.org/XML/1998/namespace";
 static const char xmlns_ns_uri[] = "http://www.w3.org/2000/xmlns/";
 
@@ -1042,8 +1083,8 @@ static BOOL xml_is_xmlns(const struct xml_attr *a)
  * prefix declared, no two attributes with the same namespace and local name */
 static BOOL xml_namespaces(const struct xml_attr *attrs, DWORD count, struct xml_ns *ns, DWORD *ns_count)
 {
-    const char *uri[MAX_ATTRIBUTES];
-    DWORD uri_len[MAX_ATTRIBUTES], local[MAX_ATTRIBUTES], i, j;
+    const char *uri[XML_ATTRIBUTES_CAP];
+    DWORD uri_len[XML_ATTRIBUTES_CAP], local[XML_ATTRIBUTES_CAP], i, j;
 
     for (i = 0; i < count; i++)
     {
@@ -1093,18 +1134,19 @@ static BOOL xml_namespaces(const struct xml_attr *attrs, DWORD count, struct xml
     return TRUE;
 }
 
-/* Reads the block map in DATA (LEN bytes): UTF-8 XML 1.0 with namespaces; no document type, no CDATA, no text
- * other than white space */
-static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
+/* Walks the document in DATA (LEN bytes, changed in place): UTF-8 XML 1.0 with namespaces; no document type, no
+ * CDATA; character data only inside the root and only for a handler that takes it */
+static BOOL xml_walk(const struct xml_handler *h, void *context, char *data, DWORD len)
 {
-    struct { const char *name; DWORD len; DWORD ns_count; } stack[MAX_XML_DEPTH];
-    struct xml_attr attrs[MAX_ATTRIBUTES];
+    struct { const char *name; DWORD len; DWORD ns_count; } stack[XML_DEPTH_CAP];
+    struct xml_attr attrs[XML_ATTRIBUTES_CAP];
     struct xml_ns ns[MAX_XML_NS];
     char *p = data, *end = data + len, *start;
     DWORD ns_count = 0;
     int depth = 0;
     BOOL root_done = FALSE, root_seen = FALSE;
 
+    if (h->max_depth > XML_DEPTH_CAP || h->max_attributes > XML_ATTRIBUTES_CAP) return FALSE;
     if (len >= 3 && (BYTE)p[0] == 0xef && (BYTE)p[1] == 0xbb && (BYTE)p[2] == 0xbf) p += 3;
     if (!xml_check_text((const BYTE *)p, end - p)) return FALSE;
     start = p;
@@ -1112,10 +1154,30 @@ static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
     {
         const char *name, *uri;
         DWORD name_len, prefix_len, uri_len, count = 0, i, mark;
-        BOOL empty = FALSE, in_map;
+        BOOL empty = FALSE;
 
-        while (p < end && *p != '<')
-            if (!xml_space(*p++)) return FALSE;
+        if (h->text && depth)
+        {
+            /* character data: no "]]>" in it */
+            char *text = p;
+            DWORD text_len;
+
+            while (p < end && *p != '<')
+            {
+                if (*p == '>' && p - text >= 2 && p[-1] == ']' && p[-2] == ']') return FALSE;
+                p++;
+            }
+            if (p > text)
+            {
+                if (!xml_decode(text, p - text, &text_len, FALSE)) return FALSE;
+                if (!h->text(context, depth - 1, text, text_len)) return FALSE;
+            }
+        }
+        else
+        {
+            while (p < end && *p != '<')
+                if (!xml_space(*p++)) return FALSE;
+        }
         if (p == end) break;
         if (end - p >= 2 && p[1] == '?')
         {
@@ -1156,7 +1218,7 @@ static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
             depth--;
             if (stack[depth].len != name_len || memcmp(stack[depth].name, name, name_len)) return FALSE;
             ns_count = stack[depth].ns_count;
-            if (depth <= 1) m->in_target = FALSE;
+            if (h->end && !h->end(context, depth)) return FALSE;
             if (!depth) root_done = TRUE;
             continue;
         }
@@ -1187,7 +1249,7 @@ static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
                 empty = TRUE;
                 break;
             }
-            if (count == MAX_ATTRIBUTES) return FALSE;
+            if (count == h->max_attributes) return FALSE;
             attrs[count].name = p;
             attrs[count].name_len = xml_qname(p, end, &attr_prefix);
             if (!attrs[count].name_len) return FALSE;
@@ -1200,7 +1262,7 @@ static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
             quote = *p++;
             for (value = p; p < end && *p != quote; p++) ;
             if (p == end) return FALSE;
-            if (!xml_decode(value, p - value, &attrs[count].value_len)) return FALSE;
+            if (!xml_decode(value, p - value, &attrs[count].value_len, TRUE)) return FALSE;
             attrs[count].value = value;
             p++;
             for (i = 0; i < count; i++)
@@ -1213,25 +1275,34 @@ static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
         mark = ns_count;
         if (!xml_namespaces(attrs, count, ns, &ns_count)) return FALSE;
         if (!xml_resolve(ns, ns_count, name, prefix_len, &uri, &uri_len)) return FALSE;
-        in_map = uri_len == sizeof(block_map_ns) - 1 && !memcmp(uri, block_map_ns, uri_len);
         if (prefix_len) name_len -= prefix_len + 1;
-        if (!map_element(m, depth, in_map, name + (prefix_len ? prefix_len + 1 : 0), name_len, attrs, count, empty))
+        if (!h->start(context, depth, uri, uri_len, name + (prefix_len ? prefix_len + 1 : 0), name_len, attrs, count,
+                      empty))
             return FALSE;
         if (prefix_len) name_len += prefix_len + 1;
         if (!depth) root_seen = TRUE;
         if (empty)
         {
             ns_count = mark;
+            if (h->end && !h->end(context, depth)) return FALSE;
             if (!depth) root_done = TRUE;
             continue;
         }
-        if (depth == MAX_XML_DEPTH) return FALSE;
+        if (depth == h->max_depth) return FALSE;
         stack[depth].name = name;
         stack[depth].len = name_len;
         stack[depth].ns_count = mark;
         depth++;
     }
     return root_seen && root_done && !depth;
+}
+
+/* Reads the block map in DATA (LEN bytes): no text other than white space, at most 16 levels and 16 attributes */
+static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
+{
+    static const struct xml_handler handler = { MAX_XML_DEPTH, MAX_ATTRIBUTES, map_start, map_end, NULL };
+
+    return xml_walk(&handler, m, data, len);
 }
 
 static BOOL check_block_map(struct package *pkg)
