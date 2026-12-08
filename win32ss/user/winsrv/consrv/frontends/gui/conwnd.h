@@ -91,6 +91,7 @@ typedef struct _GUI_CONSOLE_DATA
     LONG_PTR WndStyleEx;
     BOOL IsWndMax;
     WINDOWPLACEMENT WndPl;
+    HWND hBackdrop;             /* Black window behind the console while it is full screen (window thread only) */
 
     HWND hWindow;               /* Handle to the console's window            */
     HDC  hMemDC;                /* Memory DC holding the console framebuffer */

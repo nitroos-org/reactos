@@ -259,6 +259,63 @@ test_mark_not_keyless(void)
     IniCacheDestroy(Cache);
 }
 
+/* The key that ties the GUID keys to the position they were written for */
+static void
+test_position(void)
+{
+    PINI_SECTION Os, Sec;
+    PINICACHE Cache = LoadIni(&Os);
+    PCWSTR Value;
+    NTSTATUS Status;
+
+    if (!Cache || !Os)
+        return;
+
+    Status = FreeLdrMarkEntriesInCache(Cache, Os, L"multi(0)disk(0)rdisk(0)partition(3)\\ReactOS",
+                                       PART_A, DISK_A, L"100-200");
+    ok(NT_SUCCESS(Status), "mark returned 0x%08lx\n", Status);
+    Value = Get(Cache, L"ReactOS", L"SystemPathPartitionPosition");
+    ok(Value && !wcscmp(Value, L"multi(0)disk(0)rdisk(0)partition(3)"), "position of the first entry: '%S'\n", Value);
+    ok(Count(Cache, L"ReactOS", L"SystemPathPartitionPosition") == 1, "position key repeated\n");
+    Value = Get(Cache, L"Plain", L"SystemPathPartitionPosition");
+    ok(Value && !wcscmp(Value, L"multi(0)disk(0)rdisk(0)partition(3)"), "position of the keyless entry: '%S'\n", Value);
+    ok(Get(Cache, L"Ram", L"SystemPathPartitionPosition") == NULL, "RAM disk entry got a position\n");
+
+    /* A section copied and edited on its own: only its path changes */
+    Sec = IniGetSection(Cache, L"ReactOS_Debug");
+    ok(Sec != NULL, "no ReactOS_Debug section\n");
+    if (Sec)
+        IniAddKey(Sec, L"SystemPath", L"multi(0)disk(0)rdisk(0)partition(6)\\ReactOS");
+    ok(FreeLdrGetEntryPartitionGuidInCache(Cache, L"ReactOS_Debug") == NULL, "the edited entry still names a GUID\n");
+    Value = FreeLdrGetEntryPartitionGuidInCache(Cache, L"ReactOS");
+    ok(Value && !wcscmp(Value, PART_A), "the entry that was not edited: '%S'\n", Value);
+
+    /* The partition moves: the entry that was not edited follows (and its position with it), the edited one stays */
+    Status = FreeLdrRebaseEntriesInCache(Cache, Os, L"multi(0)disk(0)rdisk(0)partition(2)\\ReactOS", PART_A);
+    ok(NT_SUCCESS(Status), "rebase returned 0x%08lx\n", Status);
+    Value = Get(Cache, L"ReactOS", L"SystemPath");
+    ok(Value && !wcscmp(Value, L"multi(0)disk(0)rdisk(0)partition(2)\\ReactOS"), "followed: '%S'\n", Value);
+    Value = Get(Cache, L"ReactOS", L"SystemPathPartitionPosition");
+    ok(Value && !wcscmp(Value, L"multi(0)disk(0)rdisk(0)partition(2)"), "position after the move: '%S'\n", Value);
+    ok(FreeLdrGetEntryPartitionGuidInCache(Cache, L"ReactOS") != NULL, "the followed entry lost its GUID\n");
+    Value = Get(Cache, L"ReactOS_Debug", L"SystemPath");
+    ok(Value && !wcscmp(Value, L"multi(0)disk(0)rdisk(0)partition(6)\\ReactOS"), "edited path: '%S'\n", Value);
+    Value = Get(Cache, L"ReactOS_Debug", L"SystemPathPartitionPosition");
+    ok(Value && !wcscmp(Value, L"multi(0)disk(0)rdisk(0)partition(3)"), "edited entry's position: '%S'\n", Value);
+
+    /* An entry written before the key existed has none and keeps its GUID */
+    ok(FreeLdrGetEntryPartitionGuidInCache(Cache, L"ReactOS_1") != NULL, "entry without a position lost its GUID\n");
+    ok(Get(Cache, L"ReactOS_1", L"SystemPathPartitionPosition") == NULL, "entry of another GUID got a position\n");
+
+    /* A quoted path: the position is recorded without the quote */
+    Status = FreeLdrMarkEntriesInCache(Cache, Os, L"multi(0)disk(0)rdisk(0)partition(2)\\ReactOS", PART_B, DISK_A, L"1-2");
+    ok(NT_SUCCESS(Status), "mark returned 0x%08lx\n", Status);
+    Value = Get(Cache, L"Quoted", L"SystemPathPartitionPosition");
+    ok(Value && !wcscmp(Value, L"multi(0)disk(0)rdisk(0)partition(2)"), "quoted path position: '%S'\n", Value);
+
+    IniCacheDestroy(Cache);
+}
+
 START_TEST(BootEntryIdentity)
 {
     ProcessHeap = RtlGetProcessHeap();
@@ -266,4 +323,5 @@ START_TEST(BootEntryIdentity)
     test_rebase();
     test_mark();
     test_mark_not_keyless();
+    test_position();
 }

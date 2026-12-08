@@ -477,9 +477,20 @@ ResizeConWnd(PGUI_CONSOLE_DATA GuiData, PCONWND_GEOMETRY Geo)
         ShowScrollBar(GuiData->hWindow, SB_HORZ, FALSE);
     }
 
-    /* Resize the window */
-    SetWindowPos(GuiData->hWindow, NULL, 0, 0, Width, Height,
-                 SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    /* Resize the window; full screen: in the middle of the screen, on the black backdrop (see fullscreen.c) */
+    if (GuiData->GuiInfo.FullScreen)
+    {
+        int X = (GetSystemMetrics(SM_CXSCREEN) - (int)Width) / 2;
+        int Y = (GetSystemMetrics(SM_CYSCREEN) - (int)Height) / 2;
+
+        SetWindowPos(GuiData->hWindow, NULL, max(X, 0), max(Y, 0), Width, Height,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    }
+    else
+    {
+        SetWindowPos(GuiData->hWindow, NULL, 0, 0, Width, Height,
+                     SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    }
     // NOTE: The SWP_NOCOPYBITS flag can be replaced by a subsequent call
     // to: InvalidateRect(GuiData->hWindow, NULL, TRUE);
 }
@@ -1842,6 +1853,9 @@ OnNcDestroy(HWND hWnd)
     {
         if (GuiData->IsWindowVisible)
             KillTimer(hWnd, CONGUI_BLINK_TIMER);
+
+        /* The black window behind a full-screen console */
+        if (GuiData->hBackdrop) DestroyWindow(GuiData->hBackdrop);
 
         /* Free the terminal framebuffer */
         if (GuiData->hMemDC ) DeleteDC(GuiData->hMemDC);
