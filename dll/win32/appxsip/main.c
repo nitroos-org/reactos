@@ -1668,9 +1668,7 @@ static void close_subject(struct package *pkg, HANDLE opened)
     if (opened != INVALID_HANDLE_VALUE) CloseHandle(opened);
 }
 
-/***********************************************************************
- *              AppxSipIsFileSupported (APPXSIP.@)
- *
+/* Recognition, after the name:
  * A zip file with a content types part and a block map is a package; with a bundle manifest as well, a bundle.
  * The whole container is checked here, as Windows does: a damaged container or a signature part that is not the
  * last part or does not start with PKCX is not a package (TRUST_E_SUBJECT_FORM_UNKNOWN), not an unsigned one.
@@ -1703,17 +1701,14 @@ static BOOL check_signature_part(const struct package *pkg)
     return (s.got == 4 && !memcmp(s.head, "PKCX", 4)) ? TRUE : bad_format();
 }
 
-BOOL WINAPI AppxSipIsFileSupported(HANDLE file, GUID *subject)
+/* the container check of an open file; the subject it is */
+static BOOL check_package_file(HANDLE file, const GUID **kind)
 {
     struct package pkg;
     struct source src;
     LARGE_INTEGER size;
-    DWORD err = GetLastError();
     BOOL ret;
 
-    TRACE("%p, %p\n", file, subject);
-
-    if (!file || file == INVALID_HANDLE_VALUE || !subject) return FALSE;
     if (!GetFileSizeEx(file, &size) || size.QuadPart < END_SIZE) return FALSE;
     memset(&src, 0, sizeof(src));
     src.file = file;
@@ -1722,9 +1717,66 @@ BOOL WINAPI AppxSipIsFileSupported(HANDLE file, GUID *subject)
     if (ret)
     {
         ret = check_signature_part(&pkg);
-        if (ret) *subject = *package_kind(&pkg);
+        if (ret) *kind = package_kind(&pkg);
         free_package(&pkg);
     }
+    return ret;
+}
+
+static BOOL ends_with_nocase(const WCHAR *s, size_t len, const char *tail)
+{
+    size_t n = strlen(tail), i;
+
+    if (len < n) return FALSE;
+    s += len - n;
+    for (i = 0; i < n; i++)
+        if (s[i] > 0x7f || fold((BYTE)s[i]) != fold((BYTE)tail[i])) return FALSE;
+    return TRUE;
+}
+
+/* The file name decides, as on Windows: .appx and .msix are packages, .appxbundle and .msixbundle bundles, in any
+ * case; anything else (another extension, none, a trailing dot or space, a stream name) is not */
+static const GUID *kind_from_name(const WCHAR *name)
+{
+    const WCHAR *last = name, *p;
+
+    if (name[0] && name[1] == ':') last = name + 2;
+    for (p = last; *p; p++)
+        if (*p == '\\' || *p == '/') last = p + 1;
+    for (p = last; *p; p++)
+        if (*p == ':') return NULL;
+    if (ends_with_nocase(last, p - last, ".appx") || ends_with_nocase(last, p - last, ".msix")) return &package_subject;
+    if (ends_with_nocase(last, p - last, ".appxbundle") || ends_with_nocase(last, p - last, ".msixbundle"))
+        return &bundle_subject;
+    return NULL;
+}
+
+/***********************************************************************
+ *              AppxSipIsFileSupportedName (APPXSIP.@)
+ *
+ * Recognition by the file name; then the container behind the name has to be a package (or a bundle, for a bundle
+ * name) as above. No file is opened for any other name.
+ */
+BOOL WINAPI AppxSipIsFileSupportedName(WCHAR *name, GUID *subject)
+{
+    const GUID *by_name, *by_content = NULL;
+    DWORD err = GetLastError();
+    HANDLE file;
+    BOOL ret;
+
+    TRACE("%s, %p\n", debugstr_w(name), subject);
+
+    if (!name || !subject || !(by_name = kind_from_name(name))) return FALSE;
+    file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                       0, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(err);
+        return FALSE;
+    }
+    ret = GetFileType(file) == FILE_TYPE_DISK && check_package_file(file, &by_content) && by_content == by_name;
+    if (ret) *subject = *by_name;
+    CloseHandle(file);
     SetLastError(err);
     return ret;
 }
@@ -2241,7 +2293,7 @@ HRESULT WINAPI DllRegisterServer(void)
     static WCHAR create[] = L"AppxSipCreateIndirectData";
     static WCHAR verify[] = L"AppxSipVerifyIndirectData";
     static WCHAR remove[] = L"AppxSipRemoveSignedDataMsg";
-    static WCHAR is_my_type[] = L"AppxSipIsFileSupported";
+    static WCHAR is_my_type[] = L"AppxSipIsFileSupportedName";
     SIP_ADD_NEWPROVIDER prov;
 
     memset(&prov, 0, sizeof(prov));
@@ -2253,12 +2305,14 @@ HRESULT WINAPI DllRegisterServer(void)
     prov.pwszVerifyFuncName = verify;
     prov.pwszRemoveFuncName = remove;
 
-    /* one content check recognises both kinds, so it is registered once */
+    /* recognised by the file name (CryptSIPDllIsMyFileType2), as Windows does; never through a bare handle. The one
+     * function answers for both kinds, so it is registered once: crypt32 calls every registered one in turn, and a
+     * file that is refused would be read once per registration */
+    prov.pwszIsFunctionNameFmt2 = is_my_type;
     prov.pgSubject = (GUID *)&package_subject;
-    prov.pwszIsFunctionName = is_my_type;
     if (!CryptSIPAddProvider(&prov)) return E_FAIL;
+    prov.pwszIsFunctionNameFmt2 = NULL;
     prov.pgSubject = (GUID *)&bundle_subject;
-    prov.pwszIsFunctionName = NULL;
     if (!CryptSIPAddProvider(&prov)) return E_FAIL;
     return S_OK;
 }
