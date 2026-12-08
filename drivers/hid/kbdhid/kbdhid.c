@@ -539,6 +539,10 @@ KbdHid_SetIndicatorsCompletion(
     IoFreeMdl(Irp->MdlAddress);
     Irp->MdlAddress = IoStack->Parameters.Others.Argument4;
     ExFreePoolWithTag(Context, KBDHID_TAG);
+
+    /* The request is IOCTL_KEYBOARD_SET_INDICATORS, which returns no data: the count of the
+       report write below must not become the number of bytes copied back to its caller */
+    Irp->IoStatus.Information = 0;
     return STATUS_SUCCESS;
 }
 
