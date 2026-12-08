@@ -665,6 +665,12 @@ AfdSendCompleted
 
 }
 
+/* Hands the bytes of the window to the transport when no send of it is in flight. The state lock is held */
+VOID AfdKickSendWindow( PAFD_FCB FCB ) {
+    if (FCB->Send.BytesUsed != 0 && !FCB->SendIrp.InFlightRequest && !FCB->SendCompleteActive)
+        AfdTdiSendWindow(FCB, AfdTdiSendFlags(FCB));
+}
+
 static NTSTATUS NTAPI SendComplete
 ( PDEVICE_OBJECT DeviceObject,
   PIRP Irp,

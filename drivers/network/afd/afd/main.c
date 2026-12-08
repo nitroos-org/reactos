@@ -794,15 +794,14 @@ AfdCleanupSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 }
 
 static VOID NTAPI
-CloseDrainWorker(PDEVICE_OBJECT DeviceObject, PVOID Context)
+CloseDrainWorker(PVOID Context)
 {
     PAFD_FCB FCB = Context;
-    PFILE_OBJECT FileObject = FCB->FileObject;
 
-    UNREFERENCED_PARAMETER(DeviceObject);
-
-    /* The last reference: the close request follows, which frees the socket (and this work item) */
-    ObDereferenceObject(FileObject);
+    /* The last reference: the close request follows, which frees the socket and with it this work item. The item is
+     * embedded in the socket and nothing here touches it after the call: the worker thread reads the item again only
+     * on its failure paths after a routine returned with APCs disabled, at the wrong IRQL or impersonating */
+    ObDereferenceObject(FCB->FileObject);
 }
 
 /* A stream socket that is closed while its send window still holds bytes (a send that cannot wait completes
@@ -826,10 +825,15 @@ AfdHoldCloseForSend(PAFD_FCB FCB)
     if (FCB->SendClosed && !(FCB->DisconnectPending && !(FCB->DisconnectFlags & TDI_DISCONNECT_ABORT)))
         return;
 
-    FCB->CloseDrainWorkItem = IoAllocateWorkItem(FCB->FileObject->DeviceObject);
-    if (!FCB->CloseDrainWorkItem)
+    /* The hold is only worth taking while a send is at the transport, whose completion ends it: bytes in the window
+     * with no send in flight (an earlier hand-over that failed) are handed over now, and no hold if that fails */
+    if (!FCB->SendIrp.InFlightRequest)
+        AfdKickSendWindow(FCB);
+
+    if (FCB->Send.BytesUsed == 0 || !FCB->SendIrp.InFlightRequest)
         return;
 
+    ExInitializeWorkItem(&FCB->CloseDrainItem, CloseDrainWorker, FCB);
     ObReferenceObject(FCB->FileObject);
     FCB->CloseDrain = TRUE;
 }
@@ -842,7 +846,7 @@ AfdReleaseCloseHold(PAFD_FCB FCB)
         return;
 
     FCB->CloseDrain = FALSE;
-    IoQueueWorkItem(FCB->CloseDrainWorkItem, CloseDrainWorker, DelayedWorkQueue, FCB);
+    ExQueueWorkItem(&FCB->CloseDrainItem, DelayedWorkQueue);
 }
 
 /* Called with the state lock held. A cancel does not dequeue a request the
@@ -967,9 +971,6 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     if (FCB->AcceptWorkItem)
         IoFreeWorkItem(FCB->AcceptWorkItem);
-
-    if (FCB->CloseDrainWorkItem)
-        IoFreeWorkItem(FCB->CloseDrainWorkItem);
 
     if( FCB->EventSelect )
         ObDereferenceObject( FCB->EventSelect );
@@ -1220,6 +1221,10 @@ AfdMarkConnectionAborted(PAFD_FCB FCB, BOOLEAN Unread)
     FCB->PollStatus[FD_CLOSE_BIT] = STATUS_CONNECTION_ABORTED;
     FCB->PollStatus[FD_WRITE_BIT] = STATUS_SUCCESS;
     PollReeval(FCB->DeviceExt, FCB->FileObject);
+
+    /* An aborted connection delivers nothing more: a closed socket that waits for the transport to take its window
+     * is let go (the send in flight ends with the reset, and the close cancels it as it always did) */
+    AfdReleaseCloseHold(FCB);
 }
 
 /* Aborts the connection of a stream socket whose receive direction was shut down by shutdown(SD_RECEIVE)

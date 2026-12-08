@@ -285,7 +285,7 @@ typedef struct _AFD_FCB {
     /* The socket was closed with bytes in its send window: the cleanup holds a reference on the file object, so that
      * the close (which cancels the send and drops the window) waits until the transport has taken them all */
     BOOLEAN CloseDrain;
-    PIO_WORKITEM CloseDrainWorkItem;
+    WORK_QUEUE_ITEM CloseDrainItem;
     NTSTATUS SendDeferredStatus;
     ULONG_PTR SendDeferredBytes;
     /* ReceiveComplete runs in a loop: a receive the transport finishes inside the call that starts it
@@ -501,6 +501,7 @@ VOID AfdAbortConnection( PAFD_FCB FCB );
 VOID AfdCheckPeerReset( PAFD_FCB FCB );
 VOID AfdHoldCloseForSend( PAFD_FCB FCB );
 VOID AfdReleaseCloseHold( PAFD_FCB FCB );
+VOID AfdKickSendWindow( PAFD_FCB FCB );
 PVOID GetLockedData( PIRP Irp, PIO_STACK_LOCATION IrpSp );
 BOOLEAN AfdRequestLengthValid( PIRP Irp, PIO_STACK_LOCATION IrpSp, ULONG MinLength );
 NTSTATUS LeaveIrpUntilLater( PAFD_FCB FCB, PIRP Irp, UINT Function );
