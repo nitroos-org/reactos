@@ -112,6 +112,22 @@ DbgkpSectionToFileHandle(
     IN PVOID Section
 );
 
+typedef struct _DBGK_IMAGE_HEADER_INFO
+{
+    ULONG PointerToSymbolTable;
+    ULONG NumberOfSymbols;
+    ULONG SizeOfImage;
+    ULONG AddressOfEntryPoint;
+    ULONG64 ImageBase;
+} DBGK_IMAGE_HEADER_INFO, *PDBGK_IMAGE_HEADER_INFO;
+
+BOOLEAN
+NTAPI
+DbgkpGetImageHeaderInfo(
+    IN PVOID Base,
+    OUT PDBGK_IMAGE_HEADER_INFO Info
+);
+
 VOID
 NTAPI
 DbgkCopyProcessDebugPort(

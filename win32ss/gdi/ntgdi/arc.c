@@ -426,6 +426,11 @@ IntGdiArcInternal(
        IntGdiLineTo(dc, XEndArc, YEndArc);
     else
        IntGdiLineTo(dc, XStartArc, YStartArc);
+#if DBG
+    /* IntGdiLineTo prepares the DC and finishes it again, and the finish clears the mark that the prepare of the
+       caller set. The DC is still prepared (the caller finishes it), and the arc below asserts that. */
+    dc->fs |= DC_PREPARED;
+#endif
   }
 
   Ret = IntArc( dc,
