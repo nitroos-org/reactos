@@ -1613,7 +1613,7 @@ RControlService(
             return ERROR_SERVICE_NOT_ACTIVE;
 
         /* Send control code to the service */
-        dwError = ScmControlService(hControlPipe,
+        dwError = ScmControlService(lpImage,
                                     lpService->lpServiceName,
                                     dwControl,
                                     lpService->dwStatusHandle);
@@ -2314,7 +2314,7 @@ ScmStopThread(PVOID pParam)
          * We must not send a control message while holding the database lock, otherwise it can cause timeouts
          * We are sure that the service won't be deleted in the meantime because we still have a reference to it. */
         DPRINT("Stopping the dispatcher thread for service %S\n", lpService->lpServiceName);
-        ScmControlService(lpImage->hControlPipe,
+        ScmControlService(lpImage,
                           L"",
                           SERVICE_CONTROL_STOP,
                           lpService->dwStatusHandle);
@@ -8480,7 +8480,7 @@ RI_ScSendPnPMessage(
     }
 
     /* Send the control packet */
-    dwError = ScmSendControlPacket(hControlPipe,
+    dwError = ScmSendControlPacket(pImage,
                                    pService->lpServiceName,
                                    dwControl,
                                    PacketSize,

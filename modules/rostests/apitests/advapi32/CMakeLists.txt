@@ -178,6 +178,7 @@ list(APPEND SOURCE
     ScmContextHandleKinds.c
     ServiceAccessCheck.c
     ServiceArgs.c
+    ServiceControlLock.c
     ServiceControllerQuery.c
     ServiceHostProcessAccess.c
     ServiceDependency.c

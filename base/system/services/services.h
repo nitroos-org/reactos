@@ -72,6 +72,8 @@ typedef struct _SERVICE_IMAGE
     LONG lControlSenders;   /* Threads that took hControlPipe to send a control with the database lock released
                                (ScmAcquireImageForControl); changed under the database lock */
     BOOL bRemovePending;    /* ScmRemoveServiceImage ran while senders were in flight: the last one frees the record and the pipe */
+    CRITICAL_SECTION ControlLock;   /* One control packet at a time through hControlPipe; taken with no other lock held except
+                                       the start critical section (a start sends its start control through the pipe) */
 } SERVICE_IMAGE, *PSERVICE_IMAGE;
 
 
@@ -248,7 +250,7 @@ DWORD ScmMarkServiceForDelete(PSERVICE pService);
 
 DWORD
 ScmSendControlPacket(
-    _In_ HANDLE hControlPipe,
+    _In_ PSERVICE_IMAGE pImage,
     _In_ PCWSTR pServiceName,
     _In_ DWORD dwControl,
     _In_ DWORD dwControlpacketSize,
@@ -256,7 +258,7 @@ ScmSendControlPacket(
 
 DWORD
 ScmControlServiceEx(
-    _In_ HANDLE hControlPipe,
+    _In_ PSERVICE_IMAGE pImage,
     _In_ PCWSTR pServiceName,
     _In_ DWORD dwControl,
     _In_ DWORD dwStatusHandle,
@@ -266,7 +268,7 @@ ScmControlServiceEx(
 
 DWORD
 ScmControlService(
-    _In_ HANDLE hControlPipe,
+    _In_ PSERVICE_IMAGE pImage,
     _In_ PCWSTR pServiceName,
     _In_ DWORD dwControl,
     _In_ DWORD dwStatusHandle);

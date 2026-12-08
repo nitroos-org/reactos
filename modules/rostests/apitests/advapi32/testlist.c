@@ -189,6 +189,7 @@ extern void func_OpenProcessTokenLimited(void);
 extern void func_ScmContextHandleKinds(void);
 extern void func_ServiceAccessCheck(void);
 extern void func_ServiceArgs(void);
+extern void func_ServiceControlLock(void);
 extern void func_ServiceControllerQuery(void);
 extern void func_ServiceHostProcessAccess(void);
 extern void func_ServiceDependency(void);
@@ -439,6 +440,7 @@ const struct test winetest_testlist[] =
     { "ScmContextHandleKinds", func_ScmContextHandleKinds },
     { "ServiceAccessCheck", func_ServiceAccessCheck },
     { "ServiceArgs", func_ServiceArgs },
+    { "ServiceControlLock", func_ServiceControlLock },
     { "ServiceControllerQuery", func_ServiceControllerQuery },
     { "ServiceHostProcessAccess", func_ServiceHostProcessAccess },
     { "ServiceDependency", func_ServiceDependency },

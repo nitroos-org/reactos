@@ -42,8 +42,10 @@ static DWORD ServiceTag = 0;
 static LONG ScmActiveWorkers = 0;
 static HANDLE hFailureShutdownEvent = NULL; /* Set at shutdown: ends the delay of the failure actions */
 
-/* The critical section synchronizes service control requests */
-static CRITICAL_SECTION ControlServiceCriticalSection;
+/* The critical section synchronizes the starts of services (the process, the wait for its control pipe).
+ * The controls of a service are synchronized per image by SERVICE_IMAGE::ControlLock, so that a service
+ * process that is slow to answer holds up only the controls sent to its own control pipe */
+static CRITICAL_SECTION ServiceStartCriticalSection;
 static DWORD PipeTimeout = 30000; /* 30 Seconds */
 
 
@@ -2086,6 +2088,7 @@ ScmCreateOrReferenceServiceImage(PSERVICE pService)
 
         /* FIXME: Add more initialization code here */
 
+        InitializeCriticalSection(&pServiceImage->ControlLock);
 
         /* Append service record */
         InsertTailList(&ImageListHead,
@@ -2810,6 +2813,7 @@ ScmFreeServiceImage(PSERVICE_IMAGE pServiceImage)
     if (pServiceImage->hControlPipe != INVALID_HANDLE_VALUE)
         CloseHandle(pServiceImage->hControlPipe);
 
+    DeleteCriticalSection(&pServiceImage->ControlLock);
     HeapFree(GetProcessHeap(), 0, pServiceImage);
 }
 
@@ -3684,12 +3688,13 @@ ScmGetBootAndSystemDriverState(VOID)
  */
 DWORD
 ScmSendControlPacket(
-    _In_ HANDLE hControlPipe,
+    _In_ PSERVICE_IMAGE pImage,
     _In_ PCWSTR pServiceName,
     _In_ DWORD dwControl,
     _In_ DWORD dwControlPacketSize,
     _In_ PVOID pControlPacket)
 {
+    HANDLE hControlPipe = pImage->hControlPipe;
     DWORD dwError = ERROR_SUCCESS;
     BOOL bResult;
     SCM_REPLY_PACKET ReplyPacket;
@@ -3699,8 +3704,9 @@ ScmSendControlPacket(
     DPRINT("ScmSendControlPacket(%p, %lu, %p) called\n",
            hControlPipe, dwControlPacketSize, pControlPacket);
 
-    /* Acquire the service control critical section, to synchronize requests */
-    EnterCriticalSection(&ControlServiceCriticalSection);
+    /* Acquire the control lock of the image, to synchronize the requests on its pipe: the controls of
+     * the services of other images do not wait for this one */
+    EnterCriticalSection(&pImage->ControlLock);
 
     bResult = TransactNamedPipe(hControlPipe,
                                 pControlPacket,
@@ -3748,8 +3754,8 @@ ScmSendControlPacket(
     }
 
 Done:
-    /* Release the service control critical section */
-    LeaveCriticalSection(&ControlServiceCriticalSection);
+    /* Release the control lock of the image */
+    LeaveCriticalSection(&pImage->ControlLock);
 
     if (dwReadCount == sizeof(ReplyPacket))
         dwError = ReplyPacket.dwError;
@@ -3760,7 +3766,7 @@ Done:
 
 DWORD
 ScmControlServiceEx(
-    _In_ HANDLE hControlPipe,
+    _In_ PSERVICE_IMAGE pImage,
     _In_ PCWSTR pServiceName,
     _In_ DWORD dwControl,
     _In_ DWORD dwStatusHandle,
@@ -3847,7 +3853,7 @@ ScmControlServiceEx(
         }
     }
 
-    dwError = ScmSendControlPacket(hControlPipe,
+    dwError = ScmSendControlPacket(pImage,
                                    pServiceName,
                                    dwControl,
                                    PacketSize,
@@ -3863,7 +3869,7 @@ ScmControlServiceEx(
 
 DWORD
 ScmControlService(
-    _In_ HANDLE hControlPipe,
+    _In_ PSERVICE_IMAGE pImage,
     _In_ PCWSTR pServiceName,
     _In_ DWORD dwControl,
     _In_ DWORD dwStatusHandle)
@@ -3895,7 +3901,7 @@ ScmControlService(
     wcscpy(Ptr, pServiceName);
 
     /* Send the control packet */
-    dwError = ScmSendControlPacket(hControlPipe,
+    dwError = ScmSendControlPacket(pImage,
                                    pServiceName,
                                    dwControl,
                                    PacketSize,
@@ -4569,7 +4575,7 @@ SdQuit:
 
 Quit:
     /* Send the start command and return */
-    return ScmControlServiceEx(Service->lpImage->hControlPipe,
+    return ScmControlServiceEx(Service->lpImage,
                                Service->lpServiceName,
                                (Service->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS)
                                   ? SERVICE_CONTROL_START_OWN : SERVICE_CONTROL_START_SHARE,
@@ -5088,7 +5094,7 @@ ScmStartDependencies(PSERVICE Service,
 }
 
 
-/* Starts one service (not what it depends on), under the control critical section and the start lock */
+/* Starts one service (not what it depends on), under the start critical section and the start lock */
 static DWORD
 ScmStartOneService(PSERVICE Service,
                    DWORD argc,
@@ -5097,8 +5103,8 @@ ScmStartOneService(PSERVICE Service,
     DWORD dwError = ERROR_SUCCESS;
     SC_RPC_LOCK Lock = NULL;
 
-    /* Acquire the service control critical section, to synchronize starts */
-    EnterCriticalSection(&ControlServiceCriticalSection);
+    /* Acquire the service start critical section, to synchronize starts */
+    EnterCriticalSection(&ServiceStartCriticalSection);
 
     /*
      * Acquire the user service start lock while the service is starting, if
@@ -5129,7 +5135,7 @@ ScmStartOneService(PSERVICE Service,
     if (Lock) ScmReleaseServiceStartLock(&Lock);
 
 done:
-    LeaveCriticalSection(&ControlServiceCriticalSection);
+    LeaveCriticalSection(&ServiceStartCriticalSection);
 
     return dwError;
 }
@@ -5871,7 +5877,7 @@ ScmInitNamedPipeCriticalSection(VOID)
     DWORD dwKeySize;
     DWORD dwError;
 
-    InitializeCriticalSection(&ControlServiceCriticalSection);
+    InitializeCriticalSection(&ServiceStartCriticalSection);
 
     dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
                             L"SYSTEM\\CurrentControlSet\\Control",
@@ -5895,7 +5901,7 @@ ScmInitNamedPipeCriticalSection(VOID)
 VOID
 ScmDeleteNamedPipeCriticalSection(VOID)
 {
-    DeleteCriticalSection(&ControlServiceCriticalSection);
+    DeleteCriticalSection(&ServiceStartCriticalSection);
 }
 
 /* EOF */
