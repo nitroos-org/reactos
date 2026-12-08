@@ -137,6 +137,10 @@ Author:
 //
 #define KI_EXCEPTION_INTERNAL           0x10000000
 #define KI_EXCEPTION_ACCESS_VIOLATION   (KI_EXCEPTION_INTERNAL | 0x04)
+/* amd64: an int3 or a single step trap in 32-bit code. A debugger gets STATUS_WX86_BREAKPOINT or
+   STATUS_WX86_SINGLE_STEP, the handlers of the thread the usual codes */
+#define KI_EXCEPTION_WX86_BREAKPOINT    (KI_EXCEPTION_INTERNAL | 0x1F)
+#define KI_EXCEPTION_WX86_SINGLE_STEP   (KI_EXCEPTION_INTERNAL | 0x1E)
 
 typedef struct _FIBER                                    /* Field offsets:    */
 {                                                        /* i386  arm   x64   */
