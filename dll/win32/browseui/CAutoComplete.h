@@ -128,6 +128,7 @@ typedef struct AC_THREAD
     CSimpleArray<CStringW> m_outerList; // outer list
     BOOL m_bReset;
     BOOL m_bExpand;
+    BOOL m_bHaveInnerList; // m_innerList was copied by the window thread
 
     VOID ReLoadInnerList(const CStringW& strText);
 } AC_THREAD, *PAC_THREAD;
