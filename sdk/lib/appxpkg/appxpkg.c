@@ -1593,3 +1593,306 @@ DWORD appxpkg_check_unique(const struct appxpkg_path *paths, DWORD count, DWORD 
     free(sorted);
     return status;
 }
+
+/* ---- the file table ----
+ *
+ * The same walk as the signature check's (map_start: the manifest's File and Blocks), and in it every File with
+ * its Blocks. Names and sizes are taken as text here and checked once the walk is complete. */
+
+struct table_state
+{
+    struct map_state m;
+    DWORD status;
+    struct appxpkg_file *files;
+    DWORD count, cap;
+    BYTE *hashes;
+    DWORD blocks, blocks_cap;
+    WCHAR *names;
+    DWORD names_len, names_cap;
+    BOOL in_file;
+    ULONGLONG max_file_size;
+};
+
+static BOOL table_fail(struct table_state *t, DWORD status)
+{
+    if (!t->status) t->status = status;
+    return FALSE;
+}
+
+static BOOL table_grow(void **p, DWORD *cap, DWORD need, DWORD size)
+{
+    DWORD n = *cap ? *cap : 16;
+    void *q;
+
+    while (n < need)
+    {
+        if (n > 0x7fffffff / size / 2) return FALSE;
+        n *= 2;
+    }
+    if (n == *cap) return TRUE;
+    if (!(q = realloc(*p, (size_t)n * size))) return FALSE;
+    *p = q;
+    *cap = n;
+    return TRUE;
+}
+
+/* UTF-8 (checked by the reader) to UTF-16, into the name pool; returns the offset of the name */
+static BOOL table_add_name(struct table_state *t, const char *s, DWORD len, DWORD *offset)
+{
+    DWORD i = 0;
+
+    if (len > APPXPKG_MAX_PATH * 3) return table_fail(t, APPXPKG_E_PATH_LENGTH);
+    if (!table_grow((void **)&t->names, &t->names_cap, t->names_len + len + 1, sizeof(WCHAR)))
+        return table_fail(t, APPXPKG_E_NO_MEMORY);
+    *offset = t->names_len;
+    while (i < len)
+    {
+        BYTE b = s[i];
+        ULONG c;
+        DWORD n, k;
+
+        if (b < 0x80) { c = b; n = 0; }
+        else if ((b & 0xe0) == 0xc0) { c = b & 0x1f; n = 1; }
+        else if ((b & 0xf0) == 0xe0) { c = b & 0x0f; n = 2; }
+        else { c = b & 0x07; n = 3; }
+        for (k = 1; k <= n && i + k < len; k++) c = (c << 6) | (s[i + k] & 0x3f);
+        i += n + 1;
+        if (c < 0x10000) t->names[t->names_len++] = (WCHAR)c;
+        else
+        {
+            c -= 0x10000;
+            t->names[t->names_len++] = (WCHAR)(0xd800 | (c >> 10));
+            t->names[t->names_len++] = (WCHAR)(0xdc00 | (c & 0x3ff));
+        }
+    }
+    t->names[t->names_len++] = 0;
+    return TRUE;
+}
+
+static BOOL table_start(void *context, int depth, const char *uri, DWORD uri_len, const char *local,
+                        DWORD local_len, const struct xml_attr *attrs, DWORD count, BOOL empty)
+{
+    struct table_state *t = context;
+    BOOL in_map = uri_len == sizeof(block_map_ns) - 1 && !memcmp(uri, block_map_ns, uri_len);
+    const struct xml_attr *a;
+
+    if (!map_start(&t->m, depth, uri, uri_len, local, local_len, attrs, count, empty))
+        return table_fail(t, APPXPKG_E_BLOCK_MAP);
+    if (depth == 1 && in_map && xml_local_name_is(local, local_len, "File"))
+    {
+        struct appxpkg_file *f;
+        ULONGLONG lfh;
+        DWORD offset;
+
+        if (!table_grow((void **)&t->files, &t->cap, t->count + 1, sizeof(*t->files)))
+            return table_fail(t, APPXPKG_E_NO_MEMORY);
+        f = &t->files[t->count];
+        memset(f, 0, sizeof(*f));
+        if (!(a = xml_find(attrs, count, "Name")) || !parse_number(xml_find(attrs, count, "Size"), &f->size) ||
+            !parse_number(xml_find(attrs, count, "LfhSize"), &lfh) || lfh > 0xffffffff)
+            return table_fail(t, APPXPKG_E_TABLE_ATTRIBUTE);
+        if (f->size > t->max_file_size) return table_fail(t, APPXPKG_E_TABLE_FILE_TOO_LARGE);
+        if (!table_add_name(t, a->value, a->value_len, &offset)) return FALSE;
+        f->name.path = (const WCHAR *)(ULONG_PTR)offset;   /* made a pointer once the pool is complete */
+        f->lfh_size = (DWORD)lfh;
+        f->first_block = t->blocks;
+        t->count++;
+        t->in_file = !empty;
+        return TRUE;
+    }
+    if (depth == 2 && t->in_file && in_map && xml_local_name_is(local, local_len, "Block"))
+    {
+        struct appxpkg_file *f = &t->files[t->count - 1];
+
+        /* never more blocks than the size needs */
+        if ((ULONGLONG)f->blocks >= (f->size + BLOCK_SIZE - 1) / BLOCK_SIZE) return table_fail(t, APPXPKG_E_TABLE_BLOCKS);
+        if (!table_grow((void **)&t->hashes, &t->blocks_cap, t->blocks + 1, t->m.hash_len))
+            return table_fail(t, APPXPKG_E_NO_MEMORY);
+        if (!base64_decode(xml_find(attrs, count, "Hash"), t->hashes + (size_t)t->blocks * t->m.hash_len,
+                           t->m.hash_len))
+            return table_fail(t, APPXPKG_E_TABLE_BLOCKS);
+        t->blocks++;
+        f->blocks++;
+    }
+    return TRUE;
+}
+
+static BOOL table_end(void *context, int depth)
+{
+    struct table_state *t = context;
+
+    if (depth <= 1) t->in_file = FALSE;
+    return map_end(&t->m, depth);
+}
+
+static BOOL is_footprint_name(const WCHAR *path, DWORD len)
+{
+    static const char *const names[] = { "APPXSIGNATURE.P7X", "APPXBLOCKMAP.XML", "[CONTENT_TYPES].XML",
+                                         "APPXMETADATA\\CODEINTEGRITY.CAT" };
+    DWORD k, i;
+
+    for (k = 0; k < sizeof(names) / sizeof(names[0]); k++)
+    {
+        if (strlen(names[k]) != len) continue;
+        for (i = 0; i < len && RtlUpcaseUnicodeChar(path[i]) == (BYTE)names[k][i]; i++) ;
+        if (i == len) return TRUE;
+    }
+    return FALSE;
+}
+
+/* binary order of the names, for the lookup of a zip entry's decoded name */
+static int __cdecl compare_file_names(const void *a, const void *b)
+{
+    const struct appxpkg_file *x = *(const struct appxpkg_file * const *)a, *y = *(const struct appxpkg_file * const *)b;
+    DWORD i, n = min(x->name.len, y->name.len);
+
+    for (i = 0; i < n; i++)
+        if (x->name.path[i] != y->name.path[i]) return x->name.path[i] < y->name.path[i] ? -1 : 1;
+    return (x->name.len > y->name.len) - (x->name.len < y->name.len);
+}
+
+/* every zip entry but the footprint parts is one File, and every File one entry */
+static DWORD bind_entries(const struct package *pkg, struct appxpkg_table *table)
+{
+    struct appxpkg_file **sorted, key, *pkey = &key;
+    BYTE *bound;
+    WCHAR *name;
+    DWORD i, status = APPXPKG_OK;
+
+    sorted = malloc((table->count ? table->count : 1) * sizeof(*sorted));
+    bound = calloc(table->count ? table->count : 1, 1);
+    name = malloc((0xffff + 1) * sizeof(WCHAR));
+    if (!sorted || !bound || !name) status = APPXPKG_E_NO_MEMORY;
+    for (i = 0; i < table->count && !status; i++) sorted[i] = &table->files[i];
+    if (!status) qsort(sorted, table->count, sizeof(*sorted), compare_file_names);
+    for (i = 0; i < pkg->count && !status; i++)
+    {
+        const struct entry *e = &pkg->entries[i];
+        struct appxpkg_file **found;
+        DWORD k;
+
+        if ((int)i == pkg->signature || (int)i == pkg->content_types || (int)i == pkg->block_map ||
+            (int)i == pkg->code_integrity)
+            continue;
+        if ((status = appxpkg_part_to_path(e->name, e->name_len, name, &key.name.len))) break;
+        key.name.path = name;
+        found = table->count ? bsearch(&pkey, sorted, table->count, sizeof(*sorted), compare_file_names) : NULL;
+        if (!found)
+        {
+            status = APPXPKG_E_TABLE_NO_FILE;
+            break;
+        }
+        k = *found - table->files;
+        /* two zip names that decode to one name */
+        if (bound[k])
+        {
+            status = APPXPKG_E_DUPLICATE_NAME;
+            break;
+        }
+        bound[k] = 1;
+        (*found)->entry = i;
+        if ((*found)->size != e->usize) status = APPXPKG_E_TABLE_SIZE;
+        else if ((*found)->lfh_size != e->data - e->offset) status = APPXPKG_E_TABLE_LFH_SIZE;
+    }
+    for (i = 0; i < table->count && !status; i++)
+        if (!bound[i]) status = APPXPKG_E_TABLE_NO_ENTRY;
+    free(name);
+    free(bound);
+    free(sorted);
+    return status;
+}
+
+void appxpkg_free_table(struct appxpkg_table *table)
+{
+    free(table->files);
+    free(table->hashes);
+    free(table->names);
+    memset(table, 0, sizeof(*table));
+}
+
+DWORD appxpkg_read_table(const struct package *pkg, ULONGLONG max_file_size, struct appxpkg_table *table)
+{
+    static const struct xml_handler handler = { MAX_XML_DEPTH, MAX_ATTRIBUTES, table_start, table_end, NULL };
+    const struct entry *map;
+    struct buffer_sink buf = { NULL, 0, 0 };
+    struct appxpkg_path *paths = NULL;
+    struct table_state t;
+    int target;
+    DWORD i, status;
+
+    memset(table, 0, sizeof(*table));
+    if (pkg->bundle_manifest >= 0) return APPXPKG_E_BUNDLE;
+    if (pkg->block_map < 0 || pkg->manifest < 0) return APPXPKG_E_CONTAINER;
+    map = &pkg->entries[pkg->block_map];
+    target = pkg->manifest;
+    if (map->usize > MAX_BLOCK_MAP_SIZE) return APPXPKG_E_BLOCK_MAP;
+
+    memset(&t, 0, sizeof(t));
+    t.max_file_size = max_file_size;
+    t.m.target = &pkg->entries[target];
+    t.m.target_name = manifest_name;
+    t.m.blocks_expected = (DWORD)((t.m.target->usize + BLOCK_SIZE - 1) / BLOCK_SIZE);
+    buf.cap = (DWORD)map->usize;
+    if (!(buf.data = malloc(buf.cap ? buf.cap : 1))) return APPXPKG_E_NO_MEMORY;
+    if (!read_part(pkg, map, MAX_BLOCK_MAP_SIZE, buffer_sink, &buf) || buf.len != buf.cap ||
+        memchr(buf.data, 0, buf.len))
+        status = APPXPKG_E_BLOCK_MAP;
+    else if (!xml_walk(&handler, &t, (char *)buf.data, buf.len))
+        status = t.status ? t.status : APPXPKG_E_BLOCK_MAP;
+    else if (t.m.found != 1 || t.m.blocks != t.m.blocks_expected || t.m.alg != pkg->map_alg)
+        status = APPXPKG_E_BLOCK_MAP;   /* the signature check's answer; open_package gave it on the same bytes */
+    else status = APPXPKG_OK;
+    free(t.m.hashes);
+    free(buf.data);
+
+    table->files = t.files;
+    table->count = t.count;
+    table->alg = t.m.alg;
+    table->hash_len = t.m.hash_len;
+    table->hashes = t.hashes;
+    table->names = t.names;
+    for (i = 0; i < t.count; i++)
+    {
+        struct appxpkg_file *f = &table->files[i];
+        DWORD offset = (DWORD)(ULONG_PTR)f->name.path;
+
+        f->name.path = t.names + offset;
+        f->name.len = 0;
+        while (f->name.path[f->name.len]) f->name.len++;
+    }
+
+    /* every File: its blocks, its name; then the names together, then the zip entries */
+    for (i = 0; i < table->count && !status; i++)
+    {
+        const struct appxpkg_file *f = &table->files[i];
+
+        if (f->blocks != (f->size + BLOCK_SIZE - 1) / BLOCK_SIZE) status = APPXPKG_E_TABLE_BLOCKS;
+        else if ((status = appxpkg_check_path(f->name.path, f->name.len))) ;
+        else if (is_footprint_name(f->name.path, f->name.len)) status = APPXPKG_E_TABLE_FOOTPRINT;
+    }
+    if (!status && table->count)
+    {
+        if (!(paths = malloc(table->count * sizeof(*paths)))) status = APPXPKG_E_NO_MEMORY;
+        for (i = 0; i < table->count && !status; i++) paths[i] = table->files[i].name;
+        if (!status) status = appxpkg_check_unique(paths, table->count, NULL, NULL);
+        free(paths);
+    }
+    if (!status) status = bind_entries(pkg, table);
+    if (status) appxpkg_free_table(table);
+    return status;
+}
+
+const struct appxpkg_file *appxpkg_find_file(const struct appxpkg_table *table, const WCHAR *path, DWORD len)
+{
+    DWORD i, j;
+
+    for (i = 0; i < table->count; i++)
+    {
+        const struct appxpkg_file *f = &table->files[i];
+
+        if (f->name.len != len) continue;
+        for (j = 0; j < len && RtlUpcaseUnicodeChar(f->name.path[j]) == RtlUpcaseUnicodeChar(path[j]); j++) ;
+        if (j == len) return f;
+    }
+    return NULL;
+}

@@ -125,6 +125,19 @@ void hasher_abort(struct hasher *h);
 #define APPXPKG_E_DUPLICATE_NAME        30  /* two names equal without case */
 #define APPXPKG_E_FILE_IS_DIRECTORY     31  /* a name is also a directory of another ("a" and "a\b") */
 
+/* the file table: the block map against the zip entries */
+#define APPXPKG_E_CONTAINER             40  /* not a package the signature check would take (open_package) */
+#define APPXPKG_E_BUNDLE                41  /* a bundle, not a package */
+#define APPXPKG_E_BLOCK_MAP             42  /* the block map cannot be read */
+#define APPXPKG_E_TABLE_ATTRIBUTE       43  /* a File without a Name, Size or LfhSize, or one that is not a number */
+#define APPXPKG_E_TABLE_FOOTPRINT       44  /* a File named like a footprint part (signature, block map, ...) */
+#define APPXPKG_E_TABLE_BLOCKS          45  /* the Blocks of a File do not cover its Size, or a Hash is wrong */
+#define APPXPKG_E_TABLE_FILE_TOO_LARGE  46  /* a File larger than the caller allows */
+#define APPXPKG_E_TABLE_NO_FILE         47  /* a zip entry (not a footprint part) without a File */
+#define APPXPKG_E_TABLE_NO_ENTRY        48  /* a File without a zip entry */
+#define APPXPKG_E_TABLE_SIZE            49  /* Size differs from the zip entry's size */
+#define APPXPKG_E_TABLE_LFH_SIZE        50  /* LfhSize differs from the size of the entry's local header */
+
 #define APPXPKG_MAX_PATH                2048
 #define APPXPKG_MAX_SEGMENT             255
 
@@ -149,6 +162,38 @@ struct appxpkg_path
  * that is also a directory of another. Case is folded as the file system does: RtlUpcaseUnicodeChar on every
  * UTF-16 unit. *FIRST and *SECOND (optional) receive the indexes of a refused pair. Reads only the strings. */
 DWORD appxpkg_check_unique(const struct appxpkg_path *paths, DWORD count, DWORD *first, DWORD *second);
+
+/* A payload file: its name (NUL-terminated, '\'-separated), the sizes the block map gives and the zip entry it is */
+struct appxpkg_file
+{
+    struct appxpkg_path name;
+    ULONGLONG size;
+    DWORD lfh_size;
+    DWORD entry;            /* index in package.entries */
+    DWORD first_block;      /* its block hashes: table.hashes + first_block * table.hash_len */
+    DWORD blocks;           /* (size + 65535) / 65536 */
+};
+
+struct appxpkg_table
+{
+    struct appxpkg_file *files;
+    DWORD count;
+    ALG_ID alg;             /* the block map's hash method */
+    DWORD hash_len;
+    BYTE *hashes;
+    WCHAR *names;
+};
+
+/* The file table of an open package (open_package): every File of the block map with its name, sizes and block
+ * hashes, read by the same reader in the same pass that gives the signature check its answer. Every name passes
+ * appxpkg_check_path and appxpkg_check_unique; every zip entry other than the footprint parts ([Content_Types].xml,
+ * AppxBlockMap.xml, AppxSignature.p7x, AppxMetadata/CodeIntegrity.cat) is one File under its decoded name
+ * (appxpkg_part_to_path) and every File one entry, with the same size and the size of the entry's local header.
+ * MAX_FILE_SIZE: the largest Size taken. On success the caller frees the table with appxpkg_free_table. */
+DWORD appxpkg_read_table(const struct package *pkg, ULONGLONG max_file_size, struct appxpkg_table *table);
+void appxpkg_free_table(struct appxpkg_table *table);
+/* the file named PATH, compared as the file system does (appxpkg_check_unique), or NULL */
+const struct appxpkg_file *appxpkg_find_file(const struct appxpkg_table *table, const WCHAR *path, DWORD len);
 
 
 #endif /* APPXPKG_H */
