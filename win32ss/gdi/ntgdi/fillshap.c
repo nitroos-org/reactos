@@ -465,7 +465,18 @@ NtGdiEllipse(
         }
         BRUSH_ShareUnlockBrush(pFillBrushObj);
 
-        if (ret && !bStroke)
+        if (ret && !bStroke && PenWidth == 1 && PenWidthY == 1 && (tmpFillBrushObj.flAttrs & BR_IS_NULL) &&
+            IntCanDrawThinEllipse(RectBounds.right - RectBounds.left, RectBounds.bottom - RectBounds.top) &&
+            IntDrawThinEllipse( dc,
+                                RectBounds.left,
+                                RectBounds.top,
+                                RectBounds.right - RectBounds.left,
+                                RectBounds.bottom - RectBounds.top,
+                                pbrush))
+        {
+            /* The outline of a hollow ellipse is drawn */
+        }
+        else if (ret && !bStroke)
         {
            ret = IntDrawEllipse( dc,
                                  CenterX - RadiusX,

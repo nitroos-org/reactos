@@ -1858,6 +1858,378 @@ IntDrawArc( PDC dc,
                         pbrush, Chord, wy);
 }
 
+/* Thin (one pixel) ellipse outline. The outline is four cubic Beziers from the side extremes to the top and the bottom
+   extreme, inscribed in the box of the pixel centres. They are halved until flat and the pixels are those a segment
+   passes through the diamond of (|dx| + |dy| < half a pixel). Coordinates are in 1/16 pixel units, a pixel centre is a
+   multiple of 16. All of it is integer and relative to the box, so the arithmetic stays inside 64 bits for boxes up
+   to TE_MAXBOX pixels. */
+#define TE_U            16
+#define TE_KAPPA40      607243504282LL      /* floor(4/3 * (sqrt(2) - 1) * 2^40) */
+#define TE_FLAT4        44                  /* flat: 4 * (largest second difference of the control points) <= 44 / 16 pixel */
+#define TE_MAXDEPTH     10
+#define TE_MAXBOX       16384
+#define TE_MINBOX       8
+#define TE_MAXPIXELS    (1 << 20)
+#define TE_TAG          'tEdG'
+
+typedef struct _TE_PT { LONGLONG x, y; } TE_PT;
+typedef struct _TE_CURVE { LONGLONG x[4], y[4]; } TE_CURVE;
+typedef BOOLEAN (*TE_PIXFN)(PVOID ctx, LONG x, LONG y);
+
+static LONGLONG TE_FloorDiv(LONGLONG a, LONGLONG b) /* b > 0 */
+{
+    LONGLONG q = a / b;
+    if ((a % b) < 0) q--;
+    return q;
+}
+
+static LONGLONG TE_FloorDivS(LONGLONG a, LONGLONG b)
+{
+    if (b < 0) { a = -a; b = -b; }
+    /* The small numbers of a small shape divide in 32 bits, which is much faster */
+    if (b <= 0x7FFFFFFF && a >= -0x7FFFFFFFLL && a <= 0x7FFFFFFF)
+    {
+        if (a >= 0)
+            return (ULONG)a / (ULONG)b;
+        return -(LONGLONG)(((ULONG)(-a) + (ULONG)b - 1) / (ULONG)b);
+    }
+    return TE_FloorDiv(a, b);
+}
+
+static LONGLONG TE_Abs(LONGLONG v) { return v < 0 ? -v : v; }
+
+/* Does the segment a-b pass through the (half open) diamond |x - cx| + |y - cy| < U/2 of the pixel centre (cx, cy)?
+   Touching a corner counts for the left and the bottom corner only. */
+static BOOLEAN TE_Lit(const TE_PT *a, const TE_PT *b, LONGLONG cx, LONGLONG cy)
+{
+    LONGLONG dx = b->x - a->x, dy = b->y - a->y, tn[4], td[4], n, d;
+    int nc = 0, k;
+    BOOLEAN tie = FALSE;
+
+    tn[nc] = 0; td[nc++] = 1;
+    tn[nc] = 1; td[nc++] = 1;
+    if (dx)
+    {
+        n = cx - a->x; d = dx;
+        if (d < 0) { n = -n; d = -d; }
+        if (n > 0 && n < d) { tn[nc] = n; td[nc++] = d; }
+    }
+    if (dy)
+    {
+        n = cy - a->y; d = dy;
+        if (d < 0) { n = -n; d = -d; }
+        if (n > 0 && n < d) { tn[nc] = n; td[nc++] = d; }
+    }
+    for (k = 0; k < nc; k++)
+    {
+        LONGLONG rx = (a->x - cx) * td[k] + dx * tn[k];
+        LONGLONG ry = (a->y - cy) * td[k] + dy * tn[k];
+        LONGLONG g2 = 2 * (TE_Abs(rx) + TE_Abs(ry)), h = (LONGLONG)TE_U * td[k];
+
+        if (g2 < h) return TRUE;
+        if (g2 == h && ((rx < 0 && ry == 0) || (rx == 0 && ry > 0))) tie = TRUE;
+    }
+    return tie;
+}
+
+static BOOLEAN TE_Segment(const TE_PT *a, const TE_PT *b, TE_PIXFN fn, PVOID ctx)
+{
+    LONGLONG dx = b->x - a->x, dy = b->y - a->y;
+    LONGLONG minx = min(a->x, b->x), maxx = max(a->x, b->x), miny = min(a->y, b->y), maxy = max(a->y, b->y);
+    LONGLONG i, j, i0, i1, j0, j1, lo, hi, c0, c1, p0, p1, sPrev = 0, pPrev = 0;
+    BOOLEAN major_x, bPrev = FALSE;
+
+    if (!dx && !dy)
+    {
+        i0 = TE_FloorDiv(minx - TE_U / 2, TE_U); i1 = TE_FloorDiv(maxx + TE_U / 2, TE_U) + 1;
+        j0 = TE_FloorDiv(miny - TE_U / 2, TE_U); j1 = TE_FloorDiv(maxy + TE_U / 2, TE_U) + 1;
+        for (i = i0; i <= i1; i++)
+            for (j = j0; j <= j1; j++)
+                if (TE_Lit(a, b, i * TE_U, j * TE_U) && !fn(ctx, (LONG)i, (LONG)j)) return FALSE;
+        return TRUE;
+    }
+
+    major_x = TE_Abs(dx) >= TE_Abs(dy);
+    /* The major axis is stepped pixel by pixel, the minor axis is searched around the part of the segment inside
+       the strip of the pixel (the exact test decides) */
+    if (major_x) { c0 = minx; c1 = maxx; } else { c0 = miny; c1 = maxy; }
+    i0 = TE_FloorDiv(c0 - TE_U / 2, TE_U); i1 = TE_FloorDiv(c1 + TE_U / 2, TE_U) + 1;
+    for (i = i0; i <= i1; i++)
+    {
+        LONGLONG s0 = max(c0, i * TE_U - TE_U / 2), s1 = min(c1, i * TE_U + TE_U / 2);
+        if (s0 > s1) continue;
+        /* The minor coordinate at the major coordinates s0 and s1, rounded down; the strip before ends where this one
+           starts (the pixel borders are U apart, unless the segment starts or ends in the strip) */
+        if (bPrev && sPrev == s0)
+            p0 = pPrev;
+        else if (major_x)
+            p0 = a->y + TE_FloorDivS((s0 - a->x) * dy, dx);
+        else
+            p0 = a->x + TE_FloorDivS((s0 - a->y) * dx, dy);
+        if (major_x)
+            p1 = a->y + TE_FloorDivS((s1 - a->x) * dy, dx);
+        else
+            p1 = a->x + TE_FloorDivS((s1 - a->y) * dx, dy);
+        bPrev = TRUE; sPrev = s1; pPrev = p1;
+        /* The part of the segment in the strip lies between the two minor coordinates, which the floor took down by
+           less than one unit. A pixel can be lit only if its centre is within half a pixel of that: the rows from
+           ceil((lo - U/2) / U) to floor((hi + U/2) / U) are all that can be lit (the corners that touch count) */
+        lo = min(p0, p1); hi = max(p0, p1);
+        j0 = TE_FloorDiv(lo - TE_U / 2 + TE_U - 1, TE_U); j1 = TE_FloorDiv(hi + TE_U / 2, TE_U);
+        for (j = j0; j <= j1; j++)
+        {
+            LONGLONG px = major_x ? i : j, py = major_x ? j : i;
+            /* A segment that crosses the centre line of the strip, at a minor coordinate that is less than half a
+               pixel from the centre of the pixel for the whole strip (the floor included), passes through the diamond:
+               no need for the exact test */
+            BOOLEAN bLit = (s0 <= i * TE_U && i * TE_U <= s1 && lo >= j * TE_U - (TE_U / 2 - 1) &&
+                            hi + 1 <= j * TE_U + (TE_U / 2 - 1)) || TE_Lit(a, b, px * TE_U, py * TE_U);
+            if (bLit && !fn(ctx, (LONG)px, (LONG)py)) return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static LONGLONG TE_Round(LONGLONG v, int shift)
+{
+    if (!shift) return v;
+    return (v + ((LONGLONG)1 << (shift - 1))) >> shift;
+}
+
+/* The part of the box that is drawn, in 1/16 pixel relative to the box, with a pixel to spare */
+typedef struct _TE_CLIP { LONGLONG l, t, r, b; } TE_CLIP;
+
+/* One curve of the outline, from a side extreme to the top or bottom extreme, halved while it is not flat. The control
+   points are scaled by 8^level (exact). A curve lies inside the box of its control points: one that is outside the
+   clip is skipped, which does not change the halving of the others. */
+static BOOLEAN TE_Curve(const TE_CURVE *c, int level, const TE_CLIP *clip, TE_PIXFN fn, PVOID ctx)
+{
+    LONGLONG scale = (LONGLONG)1 << (3 * level), m, t;
+    LONGLONG mnx = c->x[0], mxx = c->x[0], mny = c->y[0], mxy = c->y[0];
+    int i;
+
+    for (i = 1; i < 4; i++)
+    {
+        mnx = min(mnx, c->x[i]); mxx = max(mxx, c->x[i]);
+        mny = min(mny, c->y[i]); mxy = max(mxy, c->y[i]);
+    }
+    if (mxx < clip->l * scale || mnx > clip->r * scale || mxy < clip->t * scale || mny > clip->b * scale)
+        return TRUE;
+
+    m = 0;
+    t = TE_Abs(c->x[0] - 2 * c->x[1] + c->x[2]); if (t > m) m = t;
+    t = TE_Abs(c->x[1] - 2 * c->x[2] + c->x[3]); if (t > m) m = t;
+    t = TE_Abs(c->y[0] - 2 * c->y[1] + c->y[2]); if (t > m) m = t;
+    t = TE_Abs(c->y[1] - 2 * c->y[2] + c->y[3]); if (t > m) m = t;
+
+    if (level >= TE_MAXDEPTH || 4 * m <= (LONGLONG)TE_FLAT4 * scale)
+    {
+        TE_PT a, b;
+        a.x = TE_Round(c->x[0], 3 * level); a.y = TE_Round(c->y[0], 3 * level);
+        b.x = TE_Round(c->x[3], 3 * level); b.y = TE_Round(c->y[3], 3 * level);
+        return TE_Segment(&a, &b, fn, ctx);
+    }
+    else
+    {
+        TE_CURVE l, r;
+        for (i = 0; i < 2; i++)
+        {
+            const LONGLONG *q = i ? c->y : c->x;
+            LONGLONG *lq = i ? l.y : l.x, *rq = i ? r.y : r.x;
+            LONGLONG mid = q[0] + 3 * q[1] + 3 * q[2] + q[3];
+            lq[0] = 8 * q[0]; lq[1] = 4 * (q[0] + q[1]); lq[2] = 2 * (q[0] + 2 * q[1] + q[2]); lq[3] = mid;
+            rq[0] = mid; rq[1] = 2 * (q[1] + 2 * q[2] + q[3]); rq[2] = 4 * (q[2] + q[3]); rq[3] = 8 * q[3];
+        }
+        return TE_Curve(&l, level + 1, clip, fn, ctx) && TE_Curve(&r, level + 1, clip, fn, ctx);
+    }
+}
+
+/* The outline of the ellipse inscribed in the box [0, width) x [0, height): the pixel centres of the first and last
+   column and row are the extremes. The four curves are Beziers from the side extremes to the top and the bottom
+   extreme. The x handle is rounded up and the y handle down, in 1/16 pixel. */
+static BOOLEAN TE_Ellipse(LONG width, LONG height, const TE_CLIP *clip, TE_PIXFN fn, PVOID ctx)
+{
+    LONGLONG rx = (LONGLONG)(width - 1) * (TE_U / 2), ry = (LONGLONG)(height - 1) * (TE_U / 2);
+    LONGLONG cx = rx, cy = ry;
+    LONGLONG hx = (rx * TE_KAPPA40 + (((LONGLONG)1 << 40) - 1)) >> 40;
+    LONGLONG hy = (ry * TE_KAPPA40) >> 40;
+    int sx, sy;
+
+    for (sx = -1; sx <= 1; sx += 2)
+        for (sy = -1; sy <= 1; sy += 2)
+        {
+            TE_CURVE c;
+            c.x[0] = cx + sx * rx;  c.y[0] = cy;
+            c.x[1] = cx + sx * rx;  c.y[1] = cy + sy * hy;
+            c.x[2] = cx + sx * hx;  c.y[2] = cy + sy * ry;
+            c.x[3] = cx;            c.y[3] = cy + sy * ry;
+            if (!TE_Curve(&c, 0, clip, fn, ctx)) return FALSE;
+        }
+    return TRUE;
+}
+
+typedef struct _TE_PIXELS
+{
+    ULONG *pKeys;
+    ULONG cKeys;
+    ULONG cMax;
+} TE_PIXELS;
+
+/* A pixel is kept as one key, the row in the high 16 bits, so that sorting puts the pixels of a row together. The
+   pixels of the diamond test reach at most one pixel outside the box, and a box has at most TE_MAXBOX pixels */
+static BOOLEAN TE_Collect(PVOID ctx, LONG x, LONG y)
+{
+    TE_PIXELS *p = ctx;
+
+    if (p->cKeys == p->cMax)
+    {
+        ULONG cNew = p->cMax ? p->cMax * 2 : 1024;
+        ULONG *pNew;
+
+        if (cNew > TE_MAXPIXELS) return FALSE;
+        pNew = ExAllocatePoolWithTag(PagedPool, cNew * sizeof(ULONG), TE_TAG);
+        if (!pNew) return FALSE;
+        if (p->pKeys)
+        {
+            RtlCopyMemory(pNew, p->pKeys, p->cKeys * sizeof(ULONG));
+            ExFreePoolWithTag(p->pKeys, TE_TAG);
+        }
+        p->pKeys = pNew;
+        p->cMax = cNew;
+    }
+    p->pKeys[p->cKeys++] = ((ULONG)(y + 2) << 16) | (ULONG)(x + 2);
+    return TRUE;
+}
+
+/* Sorts the n keys by their value with a radix sort, one pass for each byte in which the keys differ, between the two
+   arrays (both are used up). Returns the array with the sorted keys. */
+static ULONG *TE_SortKeys(ULONG *pKeys, ULONG *pTmp, ULONG n)
+{
+    ULONG count[4][256];
+    ULONG *pSrc = pKeys, *pDst = pTmp, *pT;
+    ULONG pass, i, sum, c;
+
+    RtlZeroMemory(count, sizeof(count));
+    for (i = 0; i < n; i++)
+    {
+        ULONG k = pKeys[i];
+        count[0][k & 255]++;
+        count[1][(k >> 8) & 255]++;
+        count[2][(k >> 16) & 255]++;
+        count[3][k >> 24]++;
+    }
+    for (pass = 0; pass < 4; pass++)
+    {
+        ULONG shift = pass * 8;
+
+        /* All keys have the same byte: nothing to order */
+        if (count[pass][(pKeys[0] >> shift) & 255] == n)
+            continue;
+        for (i = 0, sum = 0; i < 256; i++)
+        {
+            c = count[pass][i];
+            count[pass][i] = sum;
+            sum += c;
+        }
+        for (i = 0; i < n; i++)
+        {
+            ULONG k = pSrc[i];
+            pDst[count[pass][(k >> shift) & 255]++] = k;
+        }
+        pT = pSrc; pSrc = pDst; pDst = pT;
+    }
+    return pSrc;
+}
+
+/* Can the thin outline draw this box? FALSE for the boxes it has no measured shape for. */
+BOOL
+FASTCALL
+IntCanDrawThinEllipse(INT Width, INT Height)
+{
+    return Width >= TE_MINBOX && Height >= TE_MINBOX && Width <= TE_MAXBOX && Height <= TE_MAXBOX;
+}
+
+/* Draws the one pixel outline of the ellipse inscribed in the box (XLeft, YLeft, Width, Height), each pixel once. FALSE
+   when the pixels could not be collected (nothing is drawn then), so that the caller can use another rasteriser. */
+BOOL
+FASTCALL
+IntDrawThinEllipse(PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush)
+{
+    TE_PIXELS Pixels = {NULL, 0, 0};
+    ULONG *pSorted, *pRows;
+    TE_CLIP Clip;
+    RECTL rcClip;
+    SURFACE *psurf = dc->dclevel.pSurface;
+    ULONG i, j;
+
+    if (!IntCanDrawThinEllipse(Width, Height) || psurf == NULL)
+        return FALSE;
+
+    /* Only the part inside the clip of the DC is computed (the pixels outside would be dropped by the fill) */
+    rcClip.left = 0;
+    rcClip.top = 0;
+    rcClip.right = psurf->SurfObj.sizlBitmap.cx;
+    rcClip.bottom = psurf->SurfObj.sizlBitmap.cy;
+    if (dc->co.iDComplexity != DC_TRIVIAL)
+    {
+        rcClip.left = max(rcClip.left, dc->co.rclBounds.left);
+        rcClip.top = max(rcClip.top, dc->co.rclBounds.top);
+        rcClip.right = min(rcClip.right, dc->co.rclBounds.right);
+        rcClip.bottom = min(rcClip.bottom, dc->co.rclBounds.bottom);
+    }
+    if (rcClip.left >= rcClip.right || rcClip.top >= rcClip.bottom)
+        return TRUE;
+    /* Relative to the box, bounded to what the box can reach (the products with the scale of a curve stay in 64 bits) */
+#define TE_REL(v, org) ((LONGLONG)min(max((LONGLONG)(v) - (org), -(LONGLONG)(1 << 20)), (LONGLONG)(1 << 20)))
+    Clip.l = (TE_REL(rcClip.left, XLeft) - 1) * TE_U;
+    Clip.t = (TE_REL(rcClip.top, YLeft) - 1) * TE_U;
+    Clip.r = TE_REL(rcClip.right, XLeft) * TE_U;
+    Clip.b = TE_REL(rcClip.bottom, YLeft) * TE_U;
+#undef TE_REL
+
+    if (!TE_Ellipse(Width, Height, &Clip, TE_Collect, &Pixels))
+    {
+        if (Pixels.pKeys) ExFreePoolWithTag(Pixels.pKeys, TE_TAG);
+        return FALSE;
+    }
+
+    /* Nothing is collected when the box is outside the clip */
+    if (Pixels.cKeys == 0)
+    {
+        if (Pixels.pKeys) ExFreePoolWithTag(Pixels.pKeys, TE_TAG);
+        return TRUE;
+    }
+
+    pSorted = ExAllocatePoolWithTag(PagedPool, Pixels.cKeys * sizeof(ULONG), TE_TAG);
+    if (!pSorted)
+    {
+        ExFreePoolWithTag(Pixels.pKeys, TE_TAG);
+        return FALSE;
+    }
+    pRows = TE_SortKeys(Pixels.pKeys, pSorted, Pixels.cKeys);
+
+    /* Runs of neighbouring pixels of a row, a duplicate is dropped */
+    for (i = 0; i < Pixels.cKeys; i = j)
+    {
+        ULONG key = pRows[i];
+        LONG x0 = (LONG)(key & 0xFFFF) - 2, y = (LONG)(key >> 16) - 2, x1 = x0;
+
+        for (j = i + 1; j < Pixels.cKeys; j++)
+        {
+            ULONG k = pRows[j];
+            LONG x = (LONG)(k & 0xFFFF) - 2;
+
+            if ((LONG)(k >> 16) - 2 != y || x > x1 + 1) break;
+            if (x == x1 + 1) x1 = x;
+        }
+        IntFillRect(dc, XLeft + x0, YLeft + y, x1 - x0 + 1, 1, pbrush, TRUE);
+    }
+
+    ExFreePoolWithTag(pSorted, TE_TAG);
+    ExFreePoolWithTag(Pixels.pKeys, TE_TAG);
+    return TRUE;
+}
+
 BOOL
 FASTCALL
 IntDrawEllipse( PDC dc,
