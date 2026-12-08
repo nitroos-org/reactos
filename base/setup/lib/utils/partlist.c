@@ -3693,9 +3693,9 @@ IsMbrDiskUnusableForUefi(
  * partition and a recovery partition are never a target: they hold the boot
  * files of the computer's systems, which formatting would destroy (the answer
  * file of an unattended setup counts partitions in table order, where the EFI
- * system partition is number 1). The file system drivers cannot yet
- * format or copy to a volume of 4096-byte sectors, so such a disk is refused
- * before anything is written to it. A partition that is in the table but has
+ * system partition is number 1). A disk whose sectors are neither 512 bytes
+ * nor 4 KiB is refused before anything is written to it: the file systems
+ * and the boot loader handle those two sizes only. A partition that is in the table but has
  * no volume (a Linux file system, a BIOS boot or boot loader partition: only
  * the EFI system and the basic data partitions get one) is another system's
  * and cannot be formatted or copied to: it is refused too, where the install
@@ -3710,7 +3710,7 @@ GetUefiInstallRefusal(
     if (!DiskEntry->PartList->IsUefi || DiskEntry->MediaType != FixedMedia)
         return UEFI_INSTALL_OK;
 
-    if (DiskEntry->BytesPerSector != 512)
+    if (DiskEntry->BytesPerSector != 512 && DiskEntry->BytesPerSector != 4096)
         return UEFI_INSTALL_SECTOR_SIZE;
 
     if (IsEfiSystemPartition(PartEntry) || IsReservedGptPartition(PartEntry))

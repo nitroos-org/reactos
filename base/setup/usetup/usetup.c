@@ -2107,13 +2107,13 @@ CreateInstallPartition:
         case UEFI_INSTALL_SECTOR_SIZE:
             if (IsUnattendedSetup)
             {
-                UnattendedFatal("the disk has sectors of other than 512 bytes",
-                                "The file system drivers cannot yet format such a disk.", NULL);
+                UnattendedFatal("the disk has sectors of neither 512 bytes nor 4 KiB",
+                                "NitroOS installs onto disks with 512-byte or 4 KiB sectors only.", NULL);
                 return QUIT_PAGE;
             }
-            PopupError("The selected disk has sectors of other than 512 bytes.\n"
-                       "The file system drivers cannot yet format such a disk, so\n"
-                       "nothing has been written to it. Select another disk.\n"
+            PopupError("The selected disk has sectors of neither 512 bytes nor 4 KiB.\n"
+                       "NitroOS installs onto disks with 512-byte or 4 KiB sectors\n"
+                       "only; nothing has been written to it. Select another disk.\n"
                        "Press ENTER to continue.",
                        MUIGetString(STRING_CONTINUE),
                        Ir, POPUP_WAIT_ENTER);
