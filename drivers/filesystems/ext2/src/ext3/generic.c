@@ -88,6 +88,63 @@ Ext2SaveSuper(
 }
 
 
+/*
+ * The mount took the volume's geometry from these superblock fields through
+ * the bounded reader (Ext2InitializeVcb), and BLOCK_BITS, INODES_PER_GROUP and
+ * BLOCKS_PER_GROUP read them from the superblock in memory. A superblock read
+ * again from the disk (after the journal replayed a copy of it) keeps the
+ * mounted values, as Linux keeps using the geometry it checked at mount;
+ * read-only compatible features it supports may only be added.
+ */
+static BOOLEAN
+Ext2KeepMountedGeometry(
+    IN PEXT2_SUPER_BLOCK    Now,
+    IN PEXT2_SUPER_BLOCK    Mounted
+)
+{
+    BOOLEAN Changed = FALSE;
+
+#define EXT2_KEEP(f) if (Now->f != Mounted->f) { Now->f = Mounted->f; Changed = TRUE; }
+    EXT2_KEEP(s_inodes_count);
+    EXT2_KEEP(s_blocks_count);
+    EXT2_KEEP(s_blocks_count_hi);
+    EXT2_KEEP(s_first_data_block);
+    EXT2_KEEP(s_log_block_size);
+    EXT2_KEEP(s_obso_log_frag_size);
+    EXT2_KEEP(s_blocks_per_group);
+    EXT2_KEEP(s_obso_frags_per_group);
+    EXT2_KEEP(s_inodes_per_group);
+    EXT2_KEEP(s_rev_level);
+    EXT2_KEEP(s_first_ino);
+    EXT2_KEEP(s_inode_size);
+    EXT2_KEEP(s_desc_size);
+    EXT2_KEEP(s_first_meta_bg);
+#undef EXT2_KEEP
+
+    /* Linux sets some read-only compatible features as it goes (large_file
+       when a file passes 2 GiB, dir_nlink) and journals the superblock with
+       them: keep the mounted ones and take the added ones this driver
+       supports, so that the superblock saved after recovery keeps them */
+    {
+        __le32 RoCompat = Mounted->s_feature_ro_compat |
+                          (Now->s_feature_ro_compat & EXT4_FEATURE_RO_COMPAT_SUPP);
+        if (Now->s_feature_ro_compat != RoCompat) {
+            Now->s_feature_ro_compat = RoCompat;
+            Changed = TRUE;
+        }
+    }
+
+    /* the needs-recovery flag is the one incompatible feature that may change */
+    if ((Now->s_feature_incompat & ~EXT3_FEATURE_INCOMPAT_RECOVER) !=
+        (Mounted->s_feature_incompat & ~EXT3_FEATURE_INCOMPAT_RECOVER)) {
+        Now->s_feature_incompat = (Mounted->s_feature_incompat & ~EXT3_FEATURE_INCOMPAT_RECOVER) |
+                                  (Now->s_feature_incompat & EXT3_FEATURE_INCOMPAT_RECOVER);
+        Changed = TRUE;
+    }
+
+    return Changed;
+}
+
 BOOLEAN
 Ext2RefreshSuper (
     IN PEXT2_IRP_CONTEXT    IrpContext,
@@ -96,21 +153,36 @@ Ext2RefreshSuper (
 {
     LONGLONG        offset;
     IO_STATUS_BLOCK iosb;
+    PEXT2_SUPER_BLOCK Mounted;
+    BOOLEAN         rc;
+
+    Mounted = Ext2AllocatePool(PagedPool, SUPER_BLOCK_SIZE, EXT2_SB_MAGIC);
+    if (!Mounted) {
+        return FALSE;
+    }
+    RtlCopyMemory(Mounted, Vcb->SuperBlock, SUPER_BLOCK_SIZE);
 
     offset = (LONGLONG) SUPER_BLOCK_OFFSET;
-    if (!CcCopyRead(
+    rc = CcCopyRead(
                 Vcb->Volume,
                 (PLARGE_INTEGER)&offset,
                 SUPER_BLOCK_SIZE,
                 TRUE,
                 (PVOID)Vcb->SuperBlock,
-                &iosb )) {
+                &iosb );
+
+    if (!rc || !NT_SUCCESS(iosb.Status)) {
+        /* keep the superblock the volume was mounted with */
+        RtlCopyMemory(Vcb->SuperBlock, Mounted, SUPER_BLOCK_SIZE);
+        Ext2FreePool(Mounted, EXT2_SB_MAGIC);
         return FALSE;
     }
 
-    if (!NT_SUCCESS(iosb.Status)) {
-        return FALSE;
+    if (Ext2KeepMountedGeometry(Vcb->SuperBlock, Mounted)) {
+        DEBUG(DL_ERR, ("Ext2RefreshSuper: the superblock read again changes the mounted geometry; "
+                       "the mounted values are kept\n"));
     }
+    Ext2FreePool(Mounted, EXT2_SB_MAGIC);
 
     /* reload root inode */
     if (Vcb->McbTree) {
