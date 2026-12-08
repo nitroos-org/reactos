@@ -1,4 +1,5 @@
 
+add_subdirectory(appxpkg)
 add_subdirectory(cmacl)
 add_subdirectory(interop)
 if(ISAPNP_ENABLE)
