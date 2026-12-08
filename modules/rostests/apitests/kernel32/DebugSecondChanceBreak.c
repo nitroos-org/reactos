@@ -36,6 +36,9 @@ typedef BOOL (WINAPI *PWOW64SETTHREADCONTEXT)(HANDLE, const WOW64_CONTEXT *);
 #define STATUS_WX86_SINGLE_STEP_CODE 0x4000001e
 #define STATUS_WX86_BREAKPOINT_CODE  0x4000001f
 
+/* The debug strings that the debugger received from the target (the loader prints none on Windows) */
+static DWORD DebugStrings;
+
 typedef struct
 {
     BOOL Seen;
@@ -145,6 +148,7 @@ static void TestBreak(const WCHAR *Target, BOOL Int3, BOOL Wow64Target, BOOL Che
     DWORD Initial = Wow64Target ? 2 : 1, Skipped = 0, ExitCode = 0, Events = 0;
     BOOL Ended = FALSE, ExpectStep = FALSE, Stepped = FALSE;
 
+    DebugStrings = 0;
     StringCbPrintfW(CommandLine, sizeof(CommandLine), L"\"%ls\" DebugSecondChanceBreak child-%ls", Target,
                     Int3 ? L"int3" : L"raise");
     if (!CreateProcessW(Target, CommandLine, NULL, NULL, FALSE, DEBUG_ONLY_THIS_PROCESS, NULL, NULL,
@@ -212,6 +216,9 @@ static void TestBreak(const WCHAR *Target, BOOL Int3, BOOL Wow64Target, BOOL Che
             }
             break;
         }
+        case OUTPUT_DEBUG_STRING_EVENT:
+            DebugStrings++;
+            break;
         case EXIT_PROCESS_DEBUG_EVENT:
             ExitCode = Event.u.ExitProcess.dwExitCode;
             Ended = TRUE;
@@ -238,6 +245,9 @@ static void TestBreak(const WCHAR *Target, BOOL Int3, BOOL Wow64Target, BOOL Che
             ok(First.Code == STATUS_WX86_BREAKPOINT_CODE, "%s: int3 reported as %lx\n", What, First.Code);
     }
     ok(!Ended || ExitCode == CHILD_EXIT_CODE, "%s: exit code %lx\n", What, ExitCode);
+    /* The 32-bit target's loader and the WoW64 layer print nothing to a debugger on Windows */
+    if (Wow64Target)
+        ok(DebugStrings == 0, "%s: %lu debug strings of the target\n", What, DebugStrings);
 
     if (First.Seen && Second.Seen)
     {
