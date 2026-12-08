@@ -11,6 +11,8 @@
 #include <reactos/regacl_sd.h>
 #include <reactos/buildno.h>
 
+#include <accctrl.h>
+#include <aclapi.h>
 #include <sddl.h>
 #include <namedobjtrust.h>
 
@@ -357,51 +359,127 @@ ProfileListEntryExists(
     return TRUE;
 }
 
-/* Does the DACL of the directory carry an allowing entry for this very account? */
+/* Does the DACL carry an allowing entry that adds files for this very account? */
 static
 BOOL
-ProfileDirGrantsAccount(
-    _In_ PCWSTR pszDir,
+AclGrantsAccount(
+    _In_ PACL pAcl,
     _In_ PSID pSid)
 {
-    PSECURITY_DESCRIPTOR pSd;
-    PACL pAcl = NULL;
-    BOOL bPresent = FALSE, bDefaulted = FALSE, bFound = FALSE;
-    DWORD dwSize = 0, i;
+    DWORD i;
 
-    GetFileSecurityW(pszDir, DACL_SECURITY_INFORMATION, NULL, 0, &dwSize);
-    if (dwSize == 0)
-        return FALSE;
-
-    pSd = HeapAlloc(GetProcessHeap(), 0, dwSize);
-    if (!pSd)
-        return FALSE;
-
-    if (GetFileSecurityW(pszDir, DACL_SECURITY_INFORMATION, pSd, dwSize, &dwSize) &&
-        GetSecurityDescriptorDacl(pSd, &bPresent, &pAcl, &bDefaulted) && bPresent && pAcl)
+    for (i = 0; i < pAcl->AceCount; i++)
     {
-        for (i = 0; i < pAcl->AceCount && !bFound; i++)
-        {
-            PACCESS_ALLOWED_ACE pAce;
+        PACCESS_ALLOWED_ACE pAce;
 
-            if (!GetAce(pAcl, i, (PVOID *)&pAce))
-                break;
-            if (pAce->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
-                (pAce->Mask & FILE_ADD_FILE) &&
-                EqualSid((PSID)&pAce->SidStart, pSid))
-                bFound = TRUE;
-        }
+        if (!GetAce(pAcl, i, (PVOID *)&pAce))
+            break;
+        if (pAce->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+            (pAce->Mask & FILE_ADD_FILE) &&
+            EqualSid((PSID)&pAce->SidStart, pSid))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* May a profile folder or hive have been made by this owner: the account itself, SYSTEM or the Administrators group? */
+static
+BOOL
+IsProfileOwnerTrusted(
+    _In_opt_ PSID pOwner,
+    _In_ PSID pAccount)
+{
+    BYTE Buffer[SECURITY_MAX_SID_SIZE];
+    DWORD cbSid;
+
+    if (!pOwner || !IsValidSid(pOwner))
+        return FALSE;
+    if (EqualSid(pOwner, pAccount))
+        return TRUE;
+
+    cbSid = sizeof(Buffer);
+    if (CreateWellKnownSid(WinLocalSystemSid, NULL, Buffer, &cbSid) && EqualSid(pOwner, Buffer))
+        return TRUE;
+    cbSid = sizeof(Buffer);
+    if (CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, Buffer, &cbSid) && EqualSid(pOwner, Buffer))
+        return TRUE;
+    return FALSE;
+}
+
+/*
+ * Open pszPath as the object itself (a reparse point is not followed) and judge it through that handle: it must be
+ * a directory (bDirectory) or a plain file, no reparse point, and its owner the account, SYSTEM or Administrators.
+ * With bNeedAccess its DACL must also name the account (an allowing entry that adds files).
+ * The owner and the DACL are read from the handle that was checked, not by another lookup of the name.
+ */
+static
+BOOL
+ProfileObjectIsTrusted(
+    _In_ PCWSTR pszPath,
+    _In_ PSID pAccount,
+    _In_ BOOL bDirectory,
+    _In_ BOOL bNeedAccess)
+{
+    BY_HANDLE_FILE_INFORMATION Info;
+    PSECURITY_DESCRIPTOR pSd = NULL;
+    PSID pOwner = NULL;
+    PACL pDacl = NULL;
+    HANDLE hObject;
+    BOOL bTrusted = FALSE;
+
+    hObject = CreateFileW(pszPath, READ_CONTROL | FILE_READ_ATTRIBUTES,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                          FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (hObject == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    if (!GetFileInformationByHandle(hObject, &Info) ||
+        (Info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        !!(Info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != !!bDirectory)
+    {
+        DPRINT1("%S is not a plain %s or is a reparse point\n", pszPath, bDirectory ? "directory" : "file");
+        goto done;
     }
 
-    HeapFree(GetProcessHeap(), 0, pSd);
-    return bFound;
+    if (GetSecurityInfo(hObject, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                        &pOwner, NULL, &pDacl, NULL, &pSd) != ERROR_SUCCESS)
+        goto done;
+
+    if (!IsProfileOwnerTrusted(pOwner, pAccount))
+    {
+        DPRINT1("%S has an owner that is neither the account nor SYSTEM nor Administrators\n", pszPath);
+        goto done;
+    }
+
+    bTrusted = !bNeedAccess || (pDacl && AclGrantsAccount(pDacl, pAccount));
+
+done:
+    if (pSd)
+        LocalFree(pSd);
+    CloseHandle(hObject);
+    return bTrusted;
+}
+
+/* Is what is in the profile folder (the folder and its hive) the account's, or made by SYSTEM or an administrator? */
+static
+BOOL
+ProfileFilesAreTrusted(
+    _In_ PCWSTR pszProfileDir,
+    _In_ PSID pAccount)
+{
+    WCHAR szHive[MAX_PATH];
+
+    return SUCCEEDED(StringCchPrintfW(szHive, ARRAYSIZE(szHive), L"%s\\ntuser.dat", pszProfileDir)) &&
+           ProfileObjectIsTrusted(pszProfileDir, pAccount, TRUE, TRUE) &&
+           ProfileObjectIsTrusted(szHive, pAccount, FALSE, FALSE);
 }
 
 /*
  * The hive file of the account's profile directory exists but the profile list has no entry for the
  * account: write the entry again, and nothing else. Nothing in the profile is changed or copied. It
- * is done only when the directory's DACL names this account, so that the directory of another
- * account of the same name is never taken over. Returns TRUE when the entry exists afterwards.
+ * is done only after ProfileFilesAreTrusted() accepted the folder and the hive (the caller checks), so that
+ * the directory of another account of the same name, or one that somebody else put there, is never taken over.
+ * Returns TRUE when the entry exists afterwards.
  */
 static
 BOOL
@@ -425,12 +503,6 @@ RestoreProfileListEntry(
         return FALSE;
     if (!GetTokenInformation(hToken, TokenUser, pUser, dwLength, &dwLength))
         goto done;
-
-    if (!ProfileDirGrantsAccount(pszProfileDir, pUser->User.Sid))
-    {
-        DPRINT1("Profile directory %S is not this account's: entry not restored\n", pszProfileDir);
-        goto done;
-    }
 
     dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
                             L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
@@ -2919,7 +2991,25 @@ LoadUserProfileW(
                 !HiveFileMissingOrEmpty(szHive) &&
                 !ProfileListEntryExists(SidString.Buffer))
             {
+                PSID pAccount = GetUserSid(hToken);
+
                 DPRINT1("Profile list entry of %S is missing, hive exists\n", SidString.Buffer);
+
+                /*
+                 * Without an entry nothing says that this folder is this account's. Whoever could create it before the
+                 * first logon can name the account in its DACL and put a hive there: it is taken (and its hive loaded)
+                 * only when the folder and the hive belong to the account, SYSTEM or the Administrators and are no
+                 * reparse points. Anything else ends the logon here, with the hive not loaded.
+                 */
+                if (!pAccount || !ProfileFilesAreTrusted(szUserHivePath, pAccount))
+                {
+                    DPRINT1("%S is not a profile folder this account may take over\n", szUserHivePath);
+                    if (pAccount)
+                        LocalFree(pAccount);
+                    dwError = ERROR_ACCESS_DENIED;
+                    goto cleanup;
+                }
+                LocalFree(pAccount);
                 RestoreProfileListEntry(hToken, SidString.Buffer, szUserHivePath);
             }
         }
