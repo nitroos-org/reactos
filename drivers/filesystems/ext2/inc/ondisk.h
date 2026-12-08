@@ -296,6 +296,17 @@ static __inline int ext4_ext_entries_ok(const void* hdr, int depth, uint64_t fir
 #define EXT2_ONDISK_PATH_MAX        4096
 
 /*
+ * A symbolic link keeps its target in i_block (a fast link) when it has no
+ * blocks but its EA block: i_blocks (in 512-byte units) less the EA block's
+ * (Linux ext4_inode_is_fast_symlink). A link with an xattr in a block is
+ * still a fast link.
+ */
+static __inline int ext2_symlink_is_fast(uint64_t i_blocks, uint64_t i_file_acl, uint32_t block_size)
+{
+    return i_blocks == (i_file_acl ? (uint64_t)(block_size >> 9) : 0);
+}
+
+/*
  * The length of a link target: a fast link (target kept in i_block, no data
  * blocks) is shorter than i_block; a slow link is shorter than one block and
  * than a path. i_size is the inode's 64-bit size. *len is the target length.

@@ -1447,7 +1447,9 @@ Ext2GetReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
         {
             uint32_t LinkLen;
 
-            if (!ext2_symlink_len_ok(Mcb->Inode.i_size, !Mcb->Inode.i_blocks, BLOCK_SIZE, &LinkLen)) {
+            if (!ext2_symlink_len_ok(Mcb->Inode.i_size,
+                                     ext2_symlink_is_fast(Mcb->Inode.i_blocks, Mcb->Inode.i_file_acl, BLOCK_SIZE),
+                                     BLOCK_SIZE, &LinkLen)) {
                 Status = STATUS_FILE_CORRUPT_ERROR;
                 _SEH2_LEAVE;
             }
@@ -1537,8 +1539,9 @@ Ext2WriteSymlink (
 
     if (Size >= EXT2_LINKLEN_IN_INODE) {
 
-        /* initialize inode i_block[] */
-        if (0 == Mcb->Inode.i_blocks) {
+        /* initialize inode i_block[] (a fast link's: its EA block does not
+           count as data) */
+        if (ext2_symlink_is_fast(Mcb->Inode.i_blocks, Mcb->Inode.i_file_acl, BLOCK_SIZE)) {
             memset(Data, 0, EXT2_LINKLEN_IN_INODE);
             ClearFlag(Mcb->Inode.i_flags, EXT4_EXTENTS_FL);
             Ext2SaveInode(IrpContext, Vcb, &Mcb->Inode);
@@ -1553,8 +1556,9 @@ Ext2WriteSymlink (
 
     } else {
 
-        /* free inode blocks before writing in line */
-        if (Mcb->Inode.i_blocks) {
+        /* free inode blocks before writing in line (a slow link's data
+           block, never the EA block nor a fast link's text taken as a map) */
+        if (!ext2_symlink_is_fast(Mcb->Inode.i_blocks, Mcb->Inode.i_file_acl, BLOCK_SIZE)) {
             LARGE_INTEGER Zero = {0, 0};
             Ext2TruncateFile(IrpContext, Vcb, Mcb, &Zero);
         }
@@ -1767,7 +1771,8 @@ Ext2TruncateSymlink(
     ULONG    len = (ULONG)Mcb->Inode.i_size;
     LARGE_INTEGER NewSize;
 
-    if (len < EXT2_LINKLEN_IN_INODE && !Mcb->Inode.i_blocks) {
+    if (len < EXT2_LINKLEN_IN_INODE &&
+        ext2_symlink_is_fast(Mcb->Inode.i_blocks, Mcb->Inode.i_file_acl, BLOCK_SIZE)) {
 
         RtlZeroMemory(data + Size, EXT2_LINKLEN_IN_INODE - Size);
         Mcb->Inode.i_size = Size;
