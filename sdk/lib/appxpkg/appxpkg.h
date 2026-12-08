@@ -138,6 +138,30 @@ void hasher_abort(struct hasher *h);
 #define APPXPKG_E_TABLE_SIZE            49  /* Size differs from the zip entry's size */
 #define APPXPKG_E_TABLE_LFH_SIZE        50  /* LfhSize differs from the size of the entry's local header */
 
+/* the manifest (what stage 1 of the deployment installs: full-trust desktop applications) */
+#define APPXPKG_E_MANIFEST_XML          60  /* not a document the reader takes, or larger than 16 MB */
+#define APPXPKG_E_MANIFEST_ROOT         61  /* the root is not the Package of the Windows 10 manifest namespace */
+#define APPXPKG_E_MANIFEST_IDENTITY     62  /* no Identity, two, or a Name, Publisher, Version, ResourceId or
+                                             * ProcessorArchitecture that is not valid */
+#define APPXPKG_E_MANIFEST_ARCHITECTURE 63  /* arm, arm64 or x86a64: nothing here runs them */
+#define APPXPKG_E_MANIFEST_FRAMEWORK    64  /* a framework package */
+#define APPXPKG_E_MANIFEST_RESOURCE_PACKAGE 65 /* a resource package */
+#define APPXPKG_E_MANIFEST_PROPERTIES   66  /* no Properties, or no DisplayName, PublisherDisplayName or Logo */
+#define APPXPKG_E_MANIFEST_DEVICE_FAMILY 67 /* no TargetDeviceFamily Windows.Desktop or Windows.Universal */
+#define APPXPKG_E_MANIFEST_MIN_VERSION  68  /* the family's MinVersion is above the system's version */
+#define APPXPKG_E_MANIFEST_DEPENDENCY   69  /* a PackageDependency or another dependency this system cannot meet */
+#define APPXPKG_E_MANIFEST_APPLICATION  70  /* an Application without a valid Id or Executable, or a repeated Id */
+#define APPXPKG_E_MANIFEST_UWP          71  /* an application that is not a full-trust desktop application */
+#define APPXPKG_E_MANIFEST_APPCONTAINER 72  /* an application that runs in an app container */
+#define APPXPKG_E_MANIFEST_EXECUTABLE   73  /* an Executable that fails the path rules or is not an .exe */
+#define APPXPKG_E_MANIFEST_EXECUTABLE_MISSING 74 /* an Executable that is not a file of the package */
+#define APPXPKG_E_MANIFEST_FULL_TRUST   75  /* a full-trust application without the runFullTrust capability */
+#define APPXPKG_E_MANIFEST_PROTOCOL     76  /* a protocol name that is not a URI scheme */
+#define APPXPKG_E_MANIFEST_PROTOCOL_RESERVED 77 /* a protocol of the system (http, file, ms-settings, ...) */
+#define APPXPKG_E_MANIFEST_LIMIT        78  /* more applications, extensions, capabilities or characters than taken */
+#define APPXPKG_E_MANIFEST_LOGO         79  /* a logo whose name fails the path rules */
+#define APPXPKG_E_MANIFEST_EXTENSION    80  /* an extension without what its category needs (an alias name, ...) */
+
 #define APPXPKG_MAX_PATH                2048
 #define APPXPKG_MAX_SEGMENT             255
 
@@ -195,5 +219,67 @@ void appxpkg_free_table(struct appxpkg_table *table);
 /* the file named PATH, compared as the file system does (appxpkg_check_unique), or NULL */
 const struct appxpkg_file *appxpkg_find_file(const struct appxpkg_table *table, const WCHAR *path, DWORD len);
 
+/* ---- the manifest ---- */
+#define APPXPKG_MAX_MANIFEST_SIZE       (16 * 1024 * 1024)
+#define APPXPKG_MAX_APPLICATIONS        100
+#define APPXPKG_MAX_EXTENSIONS          1000
+#define APPXPKG_MAX_CAPABILITIES        1000
+
+/* UTF-8, not terminated, inside the manifest's buffer */
+struct appxpkg_string
+{
+    const char *text;
+    DWORD len;
+};
+
+#define APPXPKG_ARCH_NEUTRAL            0
+#define APPXPKG_ARCH_X86                1
+#define APPXPKG_ARCH_X64                2
+
+struct appxpkg_application
+{
+    struct appxpkg_string id, executable, display_name;
+    const struct appxpkg_file *file;    /* the Executable in the file table */
+};
+
+#define APPXPKG_EXTENSION_OTHER         0   /* recorded by category only */
+#define APPXPKG_EXTENSION_PROTOCOL      1   /* name: the scheme, in lower case */
+#define APPXPKG_EXTENSION_ALIAS         2   /* name: the alias, a file name ending in .exe */
+#define APPXPKG_EXTENSION_FILE_TYPES    3   /* name: the association's name */
+#define APPXPKG_EXTENSION_FILE_TYPE     4   /* name: one file type of the association before it */
+
+struct appxpkg_extension
+{
+    DWORD application;                  /* index in applications */
+    DWORD kind;
+    struct appxpkg_string category, name;
+};
+
+struct appxpkg_manifest
+{
+    struct appxpkg_string name, publisher, resource_id;
+    WORD version[4];
+    DWORD architecture;
+    struct appxpkg_string display_name, publisher_display_name, logo;
+    WORD min_version[4];                /* of the target device family taken */
+    BOOL full_trust_capability;         /* rescap:runFullTrust */
+    DWORD capabilities;
+    struct appxpkg_application *applications;
+    DWORD application_count;
+    struct appxpkg_extension *extensions;
+    DWORD extension_count;
+    char *data, *text;                  /* what the strings point into */
+};
+
+/* Reads the manifest of an open package whose file table TABLE has been read: the elements stage 1 of the deployment
+ * needs, and a refusal for what it cannot install (APPXPKG_E_MANIFEST_*). SYSTEM_VERSION: the version this system
+ * reports to TargetDeviceFamily MinVersion. On success the caller frees it with appxpkg_free_manifest. */
+DWORD appxpkg_read_manifest(const struct package *pkg, const struct appxpkg_table *table, const WORD system_version[4],
+                            struct appxpkg_manifest *manifest);
+/* the same on the manifest's bytes DATA (LEN bytes, changed in place and kept by MANIFEST until it is freed; the
+ * caller frees DATA after appxpkg_free_manifest). Without TABLE, Executable is not looked up. */
+DWORD appxpkg_parse_manifest(char *data, DWORD len, const struct appxpkg_table *table, const WORD system_version[4],
+                             struct appxpkg_manifest *manifest);
+void appxpkg_free_manifest(struct appxpkg_manifest *manifest);
 
 #endif /* APPXPKG_H */

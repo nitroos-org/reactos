@@ -609,6 +609,10 @@ struct xml_attr
     DWORD name_len;
     char *value;
     DWORD value_len;
+    /* set by xml_namespaces: the attribute's namespace (NULL: none, also for declarations) and where its local name
+     * starts in NAME */
+    const char *uri;
+    DWORD uri_len, local;
 };
 
 static BOOL xml_space(char c)
@@ -1081,10 +1085,9 @@ static BOOL xml_is_xmlns(const struct xml_attr *a)
 
 /* Takes the namespace declarations of an element's attributes into NS and checks the attributes' names: every
  * prefix declared, no two attributes with the same namespace and local name */
-static BOOL xml_namespaces(const struct xml_attr *attrs, DWORD count, struct xml_ns *ns, DWORD *ns_count)
+static BOOL xml_namespaces(struct xml_attr *attrs, DWORD count, struct xml_ns *ns, DWORD *ns_count)
 {
-    const char *uri[XML_ATTRIBUTES_CAP];
-    DWORD uri_len[XML_ATTRIBUTES_CAP], local[XML_ATTRIBUTES_CAP], i, j;
+    DWORD i, j;
 
     for (i = 0; i < count; i++)
     {
@@ -1114,21 +1117,21 @@ static BOOL xml_namespaces(const struct xml_attr *attrs, DWORD count, struct xml
     }
     for (i = 0; i < count; i++)
     {
-        const struct xml_attr *a = &attrs[i];
+        struct xml_attr *a = &attrs[i];
         DWORD prefix_len = 0;
 
-        uri[i] = NULL;
-        uri_len[i] = 0;
-        local[i] = 0;
+        a->uri = NULL;
+        a->uri_len = 0;
+        a->local = 0;
         if (xml_is_xmlns(a)) continue;
         while (prefix_len < a->name_len && a->name[prefix_len] != ':') prefix_len++;
         if (prefix_len == a->name_len) continue; /* no prefix: no namespace */
-        if (!xml_resolve(ns, *ns_count, a->name, prefix_len, &uri[i], &uri_len[i]) || !uri_len[i]) return FALSE;
-        local[i] = prefix_len + 1;
+        if (!xml_resolve(ns, *ns_count, a->name, prefix_len, &a->uri, &a->uri_len) || !a->uri_len) return FALSE;
+        a->local = prefix_len + 1;
         for (j = 0; j < i; j++)
-            if (uri[j] && uri_len[j] == uri_len[i] && !memcmp(uri[j], uri[i], uri_len[i]) &&
-                a->name_len - local[i] == attrs[j].name_len - local[j] &&
-                !memcmp(a->name + local[i], attrs[j].name + local[j], a->name_len - local[i]))
+            if (attrs[j].uri && attrs[j].uri_len == a->uri_len && !memcmp(attrs[j].uri, a->uri, a->uri_len) &&
+                a->name_len - a->local == attrs[j].name_len - attrs[j].local &&
+                !memcmp(a->name + a->local, attrs[j].name + attrs[j].local, a->name_len - a->local))
                 return FALSE;
     }
     return TRUE;
@@ -1895,4 +1898,653 @@ const struct appxpkg_file *appxpkg_find_file(const struct appxpkg_table *table, 
         if (j == len) return f;
     }
     return NULL;
+}
+
+/* ---- the manifest ----
+ *
+ * The walk keeps the kind of every open element; only the elements stage 1 of the deployment uses are read, all
+ * others (other namespaces, Resources, the package's own Extensions, ...) are passed over with their content.
+ * Namespaces: the Windows 10 manifest's own for the package's structure; for the uap, rescap, desktop and later
+ * elements, the element's name in any namespace of the manifest family. */
+
+static const char foundation_ns[] = "http://schemas.microsoft.com/appx/manifest/foundation/windows10";
+static const char manifest_family_ns[] = "http://schemas.microsoft.com/appx/manifest/";
+static const char rescap_ns[] = "http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities";
+static const char uap10_ns[] = "http://schemas.microsoft.com/appx/manifest/uap/windows10/10";
+
+enum element_kind
+{
+    K_OTHER, K_PACKAGE, K_IDENTITY, K_PROPERTIES, K_PROPERTY, K_DEPENDENCIES, K_CAPABILITIES, K_APPLICATIONS,
+    K_APPLICATION, K_APP_EXTENSIONS, K_EXTENSION, K_ALIASES, K_FILE_TYPES, K_SUPPORTED_TYPES, K_FILE_TYPE
+};
+
+enum property { P_DISPLAY_NAME, P_PUBLISHER_DISPLAY_NAME, P_LOGO, P_FRAMEWORK, P_RESOURCE_PACKAGE, P_COUNT };
+
+struct manifest_state
+{
+    struct appxpkg_manifest *out;
+    const struct appxpkg_table *table;
+    const WORD *system_version;
+    DWORD status;
+    BYTE kind[XML_DEPTH_CAP];
+    DWORD sub[XML_DEPTH_CAP];           /* K_PROPERTY: which; K_EXTENSION: the extension kind */
+    BOOL seen_identity, seen_properties, seen_dependencies, seen_applications;
+    BOOL property_seen[P_COUNT];
+    struct appxpkg_string property[P_COUNT];
+    BOOL family_ok, family_too_new, full_trust_app;
+    DWORD text_len, text_start;         /* the pool, and where the open text element's text starts */
+    DWORD applications_cap, extensions_cap;
+    DWORD file_types;                   /* the open association's index in extensions */
+};
+
+static BOOL manifest_fail(struct manifest_state *s, DWORD status)
+{
+    if (!s->status) s->status = status;
+    return FALSE;
+}
+
+static BOOL in_ns(const char *uri, DWORD uri_len, const char *ns)
+{
+    return uri_len == strlen(ns) && !memcmp(uri, ns, uri_len);
+}
+
+static BOOL in_family(const char *uri, DWORD uri_len)
+{
+    return uri_len >= sizeof(manifest_family_ns) - 1 && !memcmp(uri, manifest_family_ns, sizeof(manifest_family_ns) - 1);
+}
+
+static BOOL is(const char *s, DWORD len, const char *t)
+{
+    return len == strlen(t) && !memcmp(s, t, len);
+}
+
+/* an attribute without a namespace, or one of NS */
+static const struct xml_attr *attr(const struct xml_attr *attrs, DWORD count, const char *ns, const char *local)
+{
+    DWORD i;
+
+    for (i = 0; i < count; i++)
+    {
+        const struct xml_attr *a = &attrs[i];
+
+        if (a->local && !a->uri) continue;  /* a declaration */
+        if (ns ? !(a->uri && in_ns(a->uri, a->uri_len, ns)) : a->uri != NULL) continue;
+        if (is(a->name + a->local, a->name_len - a->local, local)) return a;
+    }
+    return NULL;
+}
+
+static struct appxpkg_string string_of(const struct xml_attr *a)
+{
+    struct appxpkg_string s = { a ? a->value : NULL, a ? a->value_len : 0 };
+    return s;
+}
+
+/* characters (not bytes) of UTF-8 */
+static DWORD utf8_chars(const char *s, DWORD len)
+{
+    DWORD i, n = 0;
+
+    for (i = 0; i < len; i++)
+        if (((BYTE)s[i] & 0xc0) != 0x80) n++;
+    return n;
+}
+
+/* letters, digits, '.' and '-', MIN to MAX of them (Identity Name, ResourceId) */
+static BOOL id_chars(struct appxpkg_string s, DWORD min, DWORD max)
+{
+    DWORD i;
+
+    if (s.len < min || s.len > max) return FALSE;
+    for (i = 0; i < s.len; i++)
+    {
+        char c = s.text[i];
+
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-'))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* four numbers 0-65535 separated by '.', without signs or leading zeros */
+static BOOL parse_version(struct appxpkg_string s, WORD out[4])
+{
+    DWORD i = 0, part;
+
+    for (part = 0; part < 4; part++)
+    {
+        DWORD v = 0, digits = 0;
+
+        if (part && (i == s.len || s.text[i++] != '.')) return FALSE;
+        while (i < s.len && s.text[i] >= '0' && s.text[i] <= '9')
+        {
+            if (digits && !v) return FALSE;     /* a leading zero */
+            v = v * 10 + (s.text[i++] - '0');
+            if (++digits > 5 || v > 0xffff) return FALSE;
+        }
+        if (!digits) return FALSE;
+        out[part] = (WORD)v;
+    }
+    return i == s.len;
+}
+
+static int compare_versions(const WORD a[4], const WORD b[4])
+{
+    int i;
+
+    for (i = 0; i < 4; i++)
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    return 0;
+}
+
+/* a name of the manifest (UTF-8) through the path rules; LEN at most APPXPKG_MAX_PATH * 3 bytes */
+static DWORD manifest_path(struct appxpkg_string s, WCHAR *out, DWORD *out_len)
+{
+    DWORD i = 0, o = 0;
+
+    if (s.len > APPXPKG_MAX_PATH * 3) return APPXPKG_E_PATH_LENGTH;
+    while (i < s.len)
+    {
+        BYTE b = s.text[i];
+        ULONG c;
+        DWORD n, k;
+
+        /* the reader checked the UTF-8 */
+        if (b < 0x80) { c = b; n = 0; }
+        else if ((b & 0xe0) == 0xc0) { c = b & 0x1f; n = 1; }
+        else if ((b & 0xf0) == 0xe0) { c = b & 0x0f; n = 2; }
+        else { c = b & 0x07; n = 3; }
+        for (k = 1; k <= n && i + k < s.len; k++) c = (c << 6) | (s.text[i + k] & 0x3f);
+        i += n + 1;
+        if (c < 0x10000) out[o++] = (WCHAR)c;
+        else
+        {
+            c -= 0x10000;
+            out[o++] = (WCHAR)(0xd800 | (c >> 10));
+            out[o++] = (WCHAR)(0xdc00 | (c & 0x3ff));
+        }
+    }
+    out[o] = 0;
+    *out_len = o;
+    return appxpkg_check_path(out, o);
+}
+
+static BOOL ends_with_exe(struct appxpkg_string s)
+{
+    return s.len > 4 && s.text[s.len - 4] == '.' && fold(s.text[s.len - 3]) == 'e' && fold(s.text[s.len - 2]) == 'x' &&
+           fold(s.text[s.len - 1]) == 'e';
+}
+
+/* The URI schemes of the system: those the tree registers itself (hivesft.inf: ftp, gopher, http, https,
+ * ms-settings; ieframe.rgs: mailto), those its URL monikers handle (file, res, about, javascript, vbscript, mk, its,
+ * ms-its, mhtml), and the other schemes of the system and of packaged applications themselves. Ours, not a copy of
+ * a list of Windows. */
+static const char *const reserved_schemes[] =
+{
+    "about", "file", "ftp", "gopher", "http", "https", "its", "javascript", "ldap", "mailto", "mhtml", "mk",
+    "ms-appdata", "ms-appx", "ms-appx-web", "ms-its", "ms-resource", "ms-settings", "ms-windows-store", "news",
+    "nntp", "res", "search-ms", "shell", "snews", "telnet", "vbscript"
+};
+
+/* A URI scheme (RFC 3986: a letter, then letters, digits, '+', '-', '.'), 2 to 39 characters; made lower case */
+static DWORD check_protocol(char *name, DWORD len)
+{
+    DWORD i;
+
+    if (len < 2 || len > 39) return APPXPKG_E_MANIFEST_PROTOCOL;
+    for (i = 0; i < len; i++)
+    {
+        char c = name[i];
+
+        if (c >= 'A' && c <= 'Z') name[i] = c = c - 'A' + 'a';
+        if (!((c >= 'a' && c <= 'z') || (i && ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))))
+            return APPXPKG_E_MANIFEST_PROTOCOL;
+    }
+    for (i = 0; i < sizeof(reserved_schemes) / sizeof(reserved_schemes[0]); i++)
+        if (is(name, len, reserved_schemes[i])) return APPXPKG_E_MANIFEST_PROTOCOL_RESERVED;
+    return APPXPKG_OK;
+}
+
+static BOOL add_extension(struct manifest_state *s, DWORD kind, struct appxpkg_string category,
+                          struct appxpkg_string name)
+{
+    struct appxpkg_manifest *m = s->out;
+    struct appxpkg_extension *e;
+
+    if (m->extension_count == APPXPKG_MAX_EXTENSIONS) return manifest_fail(s, APPXPKG_E_MANIFEST_LIMIT);
+    if (!table_grow((void **)&m->extensions, &s->extensions_cap, m->extension_count + 1, sizeof(*m->extensions)))
+        return manifest_fail(s, APPXPKG_E_NO_MEMORY);
+    e = &m->extensions[m->extension_count++];
+    e->application = m->application_count - 1;
+    e->kind = kind;
+    e->category = category;
+    e->name = name;
+    return TRUE;
+}
+
+/* Identity: Name, Publisher, Version, ProcessorArchitecture, ResourceId */
+static BOOL manifest_identity(struct manifest_state *s, const struct xml_attr *attrs, DWORD count)
+{
+    static const char *const archs[] = { "neutral", "x86", "x64" };
+    struct appxpkg_manifest *m = s->out;
+    const struct xml_attr *a;
+    DWORD i;
+
+    if (s->seen_identity) return manifest_fail(s, APPXPKG_E_MANIFEST_IDENTITY);
+    s->seen_identity = TRUE;
+    m->name = string_of(attr(attrs, count, NULL, "Name"));
+    m->publisher = string_of(attr(attrs, count, NULL, "Publisher"));
+    if (!id_chars(m->name, 3, 50) || !m->publisher.len || utf8_chars(m->publisher.text, m->publisher.len) > 8192 ||
+        !parse_version(string_of(attr(attrs, count, NULL, "Version")), m->version))
+        return manifest_fail(s, APPXPKG_E_MANIFEST_IDENTITY);
+    if ((a = attr(attrs, count, NULL, "ResourceId")))
+    {
+        m->resource_id = string_of(a);
+        if (!id_chars(m->resource_id, 1, 30)) return manifest_fail(s, APPXPKG_E_MANIFEST_IDENTITY);
+    }
+    m->architecture = APPXPKG_ARCH_NEUTRAL;
+    if ((a = attr(attrs, count, NULL, "ProcessorArchitecture")))
+    {
+        for (i = 0; i < sizeof(archs) / sizeof(archs[0]); i++)
+            if (is(a->value, a->value_len, archs[i])) break;
+        if (i < sizeof(archs) / sizeof(archs[0])) m->architecture = i;
+        else if (is(a->value, a->value_len, "arm") || is(a->value, a->value_len, "arm64") ||
+                 is(a->value, a->value_len, "x86a64"))
+            return manifest_fail(s, APPXPKG_E_MANIFEST_ARCHITECTURE);
+        else return manifest_fail(s, APPXPKG_E_MANIFEST_IDENTITY);
+    }
+    return TRUE;
+}
+
+/* TargetDeviceFamily: one for the desktop whose MinVersion this system meets */
+static BOOL manifest_family(struct manifest_state *s, const struct xml_attr *attrs, DWORD count)
+{
+    const struct xml_attr *name = attr(attrs, count, NULL, "Name");
+    WORD min[4], max[4];
+
+    if (!name || !parse_version(string_of(attr(attrs, count, NULL, "MinVersion")), min) ||
+        !parse_version(string_of(attr(attrs, count, NULL, "MaxVersionTested")), max))
+        return manifest_fail(s, APPXPKG_E_MANIFEST_DEVICE_FAMILY);
+    if (!is(name->value, name->value_len, "Windows.Desktop") && !is(name->value, name->value_len, "Windows.Universal"))
+        return TRUE;
+    if (compare_versions(min, s->system_version) > 0)
+    {
+        s->family_too_new = TRUE;
+        return TRUE;
+    }
+    if (!s->family_ok || compare_versions(min, s->out->min_version) < 0) memcpy(s->out->min_version, min, sizeof(min));
+    s->family_ok = TRUE;
+    return TRUE;
+}
+
+/* Application: a full-trust desktop application with an Executable of the package */
+static BOOL manifest_application(struct manifest_state *s, const struct xml_attr *attrs, DWORD count)
+{
+    struct appxpkg_manifest *m = s->out;
+    struct appxpkg_application *app;
+    const struct xml_attr *entry = attr(attrs, count, NULL, "EntryPoint");
+    const struct xml_attr *behavior = attr(attrs, count, uap10_ns, "RuntimeBehavior");
+    const struct xml_attr *trust = attr(attrs, count, uap10_ns, "TrustLevel");
+    WCHAR path[APPXPKG_MAX_PATH * 3 + 1];
+    DWORD i, k, path_len, status;
+    BOOL full_trust;
+
+    if (m->application_count == APPXPKG_MAX_APPLICATIONS) return manifest_fail(s, APPXPKG_E_MANIFEST_LIMIT);
+    if (!table_grow((void **)&m->applications, &s->applications_cap, m->application_count + 1,
+                    sizeof(*m->applications)))
+        return manifest_fail(s, APPXPKG_E_NO_MEMORY);
+    app = &m->applications[m->application_count++];
+    memset(app, 0, sizeof(*app));
+    app->id = string_of(attr(attrs, count, NULL, "Id"));
+    app->executable = string_of(attr(attrs, count, NULL, "Executable"));
+
+    /* Id: dot-separated parts of a letter and letters or digits, at most 64 characters, unique without case */
+    if (!app->id.len || app->id.len > 64) return manifest_fail(s, APPXPKG_E_MANIFEST_APPLICATION);
+    for (i = 0; i < app->id.len; i++)
+    {
+        char c = app->id.text[i];
+        BOOL start = !i || app->id.text[i - 1] == '.';
+
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) continue;
+        if (!start && ((c >= '0' && c <= '9') || (c == '.' && i + 1 < app->id.len))) continue;
+        return manifest_fail(s, APPXPKG_E_MANIFEST_APPLICATION);
+    }
+    for (k = 0; k + 1 < m->application_count; k++)
+    {
+        const struct appxpkg_string *o = &m->applications[k].id;
+
+        for (i = 0; i < o->len && o->len == app->id.len && fold(o->text[i]) == fold(app->id.text[i]); i++) ;
+        if (o->len == app->id.len && i == o->len) return manifest_fail(s, APPXPKG_E_MANIFEST_APPLICATION);
+    }
+
+    /* the kind of application: Windows.FullTrustApplication, or a desktop runtime behaviour, at medium integrity */
+    if (attr(attrs, count, NULL, "StartPage")) return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
+    full_trust = entry ? is(entry->value, entry->value_len, "Windows.FullTrustApplication") : FALSE;
+    if (entry && !full_trust) return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
+    if (behavior)
+    {
+        if (!is(behavior->value, behavior->value_len, "packagedClassicApp") &&
+            !is(behavior->value, behavior->value_len, "win32App"))
+            return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
+        full_trust = TRUE;
+    }
+    if (!full_trust) return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
+    if (trust && !is(trust->value, trust->value_len, "mediumIL")) return manifest_fail(s, APPXPKG_E_MANIFEST_APPCONTAINER);
+    s->full_trust_app = TRUE;
+
+    /* the Executable: a file of the package, an .exe */
+    if (!app->executable.len) return manifest_fail(s, APPXPKG_E_MANIFEST_APPLICATION);
+    if ((status = manifest_path(app->executable, path, &path_len)) || !ends_with_exe(app->executable))
+        return manifest_fail(s, APPXPKG_E_MANIFEST_EXECUTABLE);
+    if (s->table && !(app->file = appxpkg_find_file(s->table, path, path_len)))
+        return manifest_fail(s, APPXPKG_E_MANIFEST_EXECUTABLE_MISSING);
+    return TRUE;
+}
+
+static BOOL manifest_logo(struct manifest_state *s, const struct xml_attr *a)
+{
+    WCHAR path[APPXPKG_MAX_PATH * 3 + 1];
+    DWORD len;
+
+    if (a && manifest_path(string_of(a), path, &len)) return manifest_fail(s, APPXPKG_E_MANIFEST_LOGO);
+    return TRUE;
+}
+
+static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_len, const char *local,
+                           DWORD local_len, const struct xml_attr *attrs, DWORD count, BOOL empty)
+{
+    struct manifest_state *s = context;
+    struct appxpkg_manifest *m = s->out;
+    BOOL core = in_ns(uri, uri_len, foundation_ns), family = core || in_family(uri, uri_len);
+    int parent = depth ? s->kind[depth - 1] : -1;
+    BYTE kind = K_OTHER;
+    DWORD sub = 0;
+    const struct xml_attr *a;
+
+    if (!depth)
+    {
+        if (!core || !is(local, local_len, "Package")) return manifest_fail(s, APPXPKG_E_MANIFEST_ROOT);
+        kind = K_PACKAGE;
+    }
+    else switch (parent)
+    {
+    case K_PACKAGE:
+        if (!core) break;
+        if (is(local, local_len, "Identity"))
+        {
+            if (!manifest_identity(s, attrs, count)) return FALSE;
+            kind = K_IDENTITY;
+        }
+        else if (is(local, local_len, "Properties"))
+        {
+            if (s->seen_properties) return manifest_fail(s, APPXPKG_E_MANIFEST_PROPERTIES);
+            s->seen_properties = TRUE;
+            kind = K_PROPERTIES;
+        }
+        else if (is(local, local_len, "Dependencies"))
+        {
+            if (s->seen_dependencies) return manifest_fail(s, APPXPKG_E_MANIFEST_DEPENDENCY);
+            s->seen_dependencies = TRUE;
+            kind = K_DEPENDENCIES;
+        }
+        else if (is(local, local_len, "Capabilities")) kind = K_CAPABILITIES;
+        else if (is(local, local_len, "Applications"))
+        {
+            if (s->seen_applications) return manifest_fail(s, APPXPKG_E_MANIFEST_APPLICATION);
+            s->seen_applications = TRUE;
+            kind = K_APPLICATIONS;
+        }
+        break;
+    case K_PROPERTIES:
+    {
+        static const char *const names[P_COUNT] = { "DisplayName", "PublisherDisplayName", "Logo", "Framework",
+                                                    "ResourcePackage" };
+        if (!core) break;
+        for (sub = 0; sub < P_COUNT; sub++)
+            if (is(local, local_len, names[sub])) break;
+        if (sub == P_COUNT) break;
+        if (s->property_seen[sub]) return manifest_fail(s, APPXPKG_E_MANIFEST_PROPERTIES);
+        s->property_seen[sub] = TRUE;
+        s->text_start = s->text_len;
+        kind = K_PROPERTY;
+        break;
+    }
+    case K_DEPENDENCIES:
+        /* the target device families; any dependency on another package (or a driver, a host runtime, a main
+         * package) is one this system cannot meet */
+        if (core && is(local, local_len, "TargetDeviceFamily"))
+        {
+            if (!manifest_family(s, attrs, count)) return FALSE;
+            break;
+        }
+        return manifest_fail(s, APPXPKG_E_MANIFEST_DEPENDENCY);
+    case K_CAPABILITIES:
+        if (++m->capabilities > APPXPKG_MAX_CAPABILITIES) return manifest_fail(s, APPXPKG_E_MANIFEST_LIMIT);
+        if (in_ns(uri, uri_len, rescap_ns) && is(local, local_len, "Capability") &&
+            (a = attr(attrs, count, NULL, "Name")) && is(a->value, a->value_len, "runFullTrust"))
+            m->full_trust_capability = TRUE;
+        break;
+    case K_APPLICATIONS:
+        if (!core || !is(local, local_len, "Application")) break;
+        if (!manifest_application(s, attrs, count)) return FALSE;
+        kind = K_APPLICATION;
+        break;
+    case K_APPLICATION:
+        if (family && is(local, local_len, "VisualElements"))
+        {
+            m->applications[m->application_count - 1].display_name = string_of(attr(attrs, count, NULL, "DisplayName"));
+            if (utf8_chars(m->applications[m->application_count - 1].display_name.text,
+                           m->applications[m->application_count - 1].display_name.len) > 256)
+                return manifest_fail(s, APPXPKG_E_MANIFEST_LIMIT);
+            if (!manifest_logo(s, attr(attrs, count, NULL, "Square150x150Logo")) ||
+                !manifest_logo(s, attr(attrs, count, NULL, "Square44x44Logo")))
+                return FALSE;
+        }
+        else if (core && is(local, local_len, "Extensions")) kind = K_APP_EXTENSIONS;
+        break;
+    case K_APP_EXTENSIONS:
+    {
+        struct appxpkg_string category, none = { NULL, 0 };
+
+        if (!family || !is(local, local_len, "Extension")) break;
+        if (!(a = attr(attrs, count, NULL, "Category"))) return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
+        category = string_of(a);
+        if (is(a->value, a->value_len, "windows.protocol")) sub = APPXPKG_EXTENSION_PROTOCOL;
+        else if (is(a->value, a->value_len, "windows.appExecutionAlias")) sub = APPXPKG_EXTENSION_ALIAS;
+        else if (is(a->value, a->value_len, "windows.fileTypeAssociation")) sub = APPXPKG_EXTENSION_FILE_TYPES;
+        else if (!add_extension(s, APPXPKG_EXTENSION_OTHER, category, none)) return FALSE;
+        kind = K_EXTENSION;
+        break;
+    }
+    case K_EXTENSION:
+    {
+        struct appxpkg_string category = { "", 0 };
+        DWORD status;
+
+        if (!family) break;
+        if (s->sub[depth - 1] == APPXPKG_EXTENSION_PROTOCOL && is(local, local_len, "Protocol"))
+        {
+            if (!(a = attr(attrs, count, NULL, "Name"))) return manifest_fail(s, APPXPKG_E_MANIFEST_PROTOCOL);
+            if ((status = check_protocol(a->value, a->value_len))) return manifest_fail(s, status);
+            if (!add_extension(s, APPXPKG_EXTENSION_PROTOCOL, category, string_of(a))) return FALSE;
+        }
+        else if (s->sub[depth - 1] == APPXPKG_EXTENSION_ALIAS && is(local, local_len, "AppExecutionAlias"))
+            kind = K_ALIASES;
+        else if (s->sub[depth - 1] == APPXPKG_EXTENSION_FILE_TYPES && is(local, local_len, "FileTypeAssociation"))
+        {
+            if (!(a = attr(attrs, count, NULL, "Name")) || !a->value_len || a->value_len > 100)
+                return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
+            s->file_types = s->out->extension_count;
+            if (!add_extension(s, APPXPKG_EXTENSION_FILE_TYPES, category, string_of(a))) return FALSE;
+            kind = K_FILE_TYPES;
+        }
+        break;
+    }
+    case K_ALIASES:
+        if (family && is(local, local_len, "ExecutionAlias"))
+        {
+            struct appxpkg_string category = { "", 0 }, alias;
+            WCHAR path[APPXPKG_MAX_PATH * 3 + 1];
+            DWORD path_len, i;
+
+            alias = string_of(attr(attrs, count, NULL, "Alias"));
+            if (!alias.len || manifest_path(alias, path, &path_len) || !ends_with_exe(alias))
+                return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
+            for (i = 0; i < path_len; i++)
+                if (path[i] == '\\') return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
+            if (!add_extension(s, APPXPKG_EXTENSION_ALIAS, category, alias)) return FALSE;
+        }
+        break;
+    case K_FILE_TYPES:
+        if (family && is(local, local_len, "SupportedFileTypes")) kind = K_SUPPORTED_TYPES;
+        break;
+    case K_SUPPORTED_TYPES:
+        if (family && is(local, local_len, "FileType"))
+        {
+            s->text_start = s->text_len;
+            kind = K_FILE_TYPE;
+        }
+        break;
+    }
+    s->kind[depth] = kind;
+    s->sub[depth] = sub;
+    return TRUE;
+}
+
+static BOOL manifest_text(void *context, int depth, const char *text, DWORD len)
+{
+    struct manifest_state *s = context;
+
+    if (s->kind[depth] != K_PROPERTY && s->kind[depth] != K_FILE_TYPE) return TRUE;
+    memcpy(s->out->text + s->text_len, text, len);
+    s->text_len += len;
+    return TRUE;
+}
+
+/* xs:boolean, with the white space collapsed */
+static BOOL parse_boolean(struct appxpkg_string s, BOOL *value)
+{
+    while (s.len && xml_space(*s.text)) s.text++, s.len--;
+    while (s.len && xml_space(s.text[s.len - 1])) s.len--;
+    if (is(s.text, s.len, "true") || is(s.text, s.len, "1")) *value = TRUE;
+    else if (is(s.text, s.len, "false") || is(s.text, s.len, "0")) *value = FALSE;
+    else return FALSE;
+    return TRUE;
+}
+
+static BOOL manifest_end(void *context, int depth)
+{
+    struct manifest_state *s = context;
+    struct appxpkg_manifest *m = s->out;
+    struct appxpkg_string text = { m->text + s->text_start, s->text_len - s->text_start };
+    BOOL flag;
+
+    switch (s->kind[depth])
+    {
+    case K_PROPERTY:
+        /* the text of a property, without the white space around it */
+        while (text.len && xml_space(*text.text)) text.text++, text.len--;
+        while (text.len && xml_space(text.text[text.len - 1])) text.len--;
+        s->property[s->sub[depth]] = text;
+        switch (s->sub[depth])
+        {
+        case P_FRAMEWORK:
+            if (!parse_boolean(text, &flag)) return manifest_fail(s, APPXPKG_E_MANIFEST_PROPERTIES);
+            if (flag) return manifest_fail(s, APPXPKG_E_MANIFEST_FRAMEWORK);
+            break;
+        case P_RESOURCE_PACKAGE:
+            if (!parse_boolean(text, &flag)) return manifest_fail(s, APPXPKG_E_MANIFEST_PROPERTIES);
+            if (flag) return manifest_fail(s, APPXPKG_E_MANIFEST_RESOURCE_PACKAGE);
+            break;
+        case P_LOGO:
+        {
+            WCHAR path[APPXPKG_MAX_PATH * 3 + 1];
+            DWORD len;
+
+            if (!text.len || manifest_path(text, path, &len)) return manifest_fail(s, APPXPKG_E_MANIFEST_LOGO);
+            break;
+        }
+        default:
+            if (!text.len || utf8_chars(text.text, text.len) > 256) return manifest_fail(s, APPXPKG_E_MANIFEST_PROPERTIES);
+            break;
+        }
+        break;
+    case K_FILE_TYPE:
+        while (text.len && xml_space(*text.text)) text.text++, text.len--;
+        while (text.len && xml_space(text.text[text.len - 1])) text.len--;
+        if (text.len < 2 || text.len > 64 || text.text[0] != '.')
+            return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
+        {
+            struct appxpkg_string category = { "", 0 };
+
+            if (!add_extension(s, APPXPKG_EXTENSION_FILE_TYPE, category, text)) return FALSE;
+        }
+        break;
+    case K_PACKAGE:
+        /* the whole manifest has been read */
+        if (!s->seen_identity) return manifest_fail(s, APPXPKG_E_MANIFEST_IDENTITY);
+        if (!s->seen_properties || !s->property_seen[P_DISPLAY_NAME] || !s->property_seen[P_PUBLISHER_DISPLAY_NAME] ||
+            !s->property_seen[P_LOGO])
+            return manifest_fail(s, APPXPKG_E_MANIFEST_PROPERTIES);
+        if (!s->family_ok)
+            return manifest_fail(s, s->family_too_new ? APPXPKG_E_MANIFEST_MIN_VERSION : APPXPKG_E_MANIFEST_DEVICE_FAMILY);
+        if (s->full_trust_app && !m->full_trust_capability) return manifest_fail(s, APPXPKG_E_MANIFEST_FULL_TRUST);
+        m->display_name = s->property[P_DISPLAY_NAME];
+        m->publisher_display_name = s->property[P_PUBLISHER_DISPLAY_NAME];
+        m->logo = s->property[P_LOGO];
+        break;
+    }
+    return TRUE;
+}
+
+void appxpkg_free_manifest(struct appxpkg_manifest *manifest)
+{
+    free(manifest->applications);
+    free(manifest->extensions);
+    free(manifest->text);
+    free(manifest->data);
+    memset(manifest, 0, sizeof(*manifest));
+}
+
+DWORD appxpkg_parse_manifest(char *data, DWORD len, const struct appxpkg_table *table, const WORD system_version[4],
+                             struct appxpkg_manifest *manifest)
+{
+    static const struct xml_handler handler = { XML_DEPTH_CAP, XML_ATTRIBUTES_CAP, manifest_start, manifest_end,
+                                                manifest_text };
+    struct manifest_state s;
+
+    memset(manifest, 0, sizeof(*manifest));
+    if (len > APPXPKG_MAX_MANIFEST_SIZE || memchr(data, 0, len)) return APPXPKG_E_MANIFEST_XML;
+    memset(&s, 0, sizeof(s));
+    s.out = manifest;
+    s.table = table;
+    s.system_version = system_version;
+    if (!(manifest->text = malloc(len + 1))) return APPXPKG_E_NO_MEMORY;
+    if (!xml_walk(&handler, &s, data, len) && !s.status) s.status = APPXPKG_E_MANIFEST_XML;
+    if (s.status) appxpkg_free_manifest(manifest);
+    return s.status;
+}
+
+DWORD appxpkg_read_manifest(const struct package *pkg, const struct appxpkg_table *table, const WORD system_version[4],
+                            struct appxpkg_manifest *manifest)
+{
+    const struct entry *e;
+    struct buffer_sink buf = { NULL, 0, 0 };
+    DWORD status;
+
+    memset(manifest, 0, sizeof(*manifest));
+    if (pkg->manifest < 0 || pkg->bundle_manifest >= 0) return APPXPKG_E_CONTAINER;
+    e = &pkg->entries[pkg->manifest];
+    if (e->usize > APPXPKG_MAX_MANIFEST_SIZE) return APPXPKG_E_MANIFEST_XML;
+    buf.cap = (DWORD)e->usize;
+    if (!(buf.data = malloc(buf.cap ? buf.cap : 1))) return APPXPKG_E_NO_MEMORY;
+    if (!read_part(pkg, e, APPXPKG_MAX_MANIFEST_SIZE, buffer_sink, &buf) || buf.len != buf.cap)
+    {
+        free(buf.data);
+        return GetLastError() == ERROR_OUTOFMEMORY ? APPXPKG_E_NO_MEMORY : APPXPKG_E_CONTAINER;
+    }
+    status = appxpkg_parse_manifest((char *)buf.data, buf.len, table, system_version, manifest);
+    if (status) free(buf.data);
+    else manifest->data = (char *)buf.data;
+    return status;
 }
