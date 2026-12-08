@@ -26,6 +26,12 @@ static PSECURITY_DESCRIPTOR pDefaultSD = NULL;
 PSECURITY_DESCRIPTOR pScmManagerSD = NULL;
 PSECURITY_DESCRIPTOR pPipeSD = NULL;
 
+/* Guards pScmManagerSD: SetServiceObjectSecurity on a manager handle replaces it */
+static CRITICAL_SECTION ScmManagerSdLock;
+
+/* Where the descriptor of the manager is stored (its Security\Security value, as for a service) */
+static const WCHAR ScmManagerKeyName[] = L"SYSTEM\\CurrentControlSet\\Control\\ServiceControlManager";
+
 /*
  * The descriptors below are the ones Windows uses (Windows Server 2022 build 20348, read with
  * QueryServiceObjectSecurity / "sc sdshow"). "Service Security and Access Rights" (learn.microsoft.com)
@@ -330,10 +336,68 @@ ScmIsValidStoredSD(
 }
 
 
+VOID
+ScmLockManagerSD(VOID)
+{
+    EnterCriticalSection(&ScmManagerSdLock);
+}
+
+
+VOID
+ScmUnlockManagerSD(VOID)
+{
+    LeaveCriticalSection(&ScmManagerSdLock);
+}
+
+
+DWORD
+ScmStoreManagerSD(
+    _In_ PSECURITY_DESCRIPTOR pSecurityDescriptor)
+{
+    HKEY hKey = NULL;
+    DWORD dwDisposition;
+    DWORD dwError;
+
+    dwError = RegCreateKeyExW(HKEY_LOCAL_MACHINE,
+                              ScmManagerKeyName,
+                              0,
+                              NULL,
+                              REG_OPTION_NON_VOLATILE,
+                              KEY_CREATE_SUB_KEY | KEY_SET_VALUE,
+                              NULL,
+                              &hKey,
+                              &dwDisposition);
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    dwError = ScmWriteSecurityDescriptor(hKey, pSecurityDescriptor);
+    RegFlushKey(hKey);
+    RegCloseKey(hKey);
+
+    return dwError;
+}
+
+
+VOID
+ScmReplaceManagerSD(
+    _In_ PSECURITY_DESCRIPTOR pSecurityDescriptor)
+{
+    PSECURITY_DESCRIPTOR pOldSD = pScmManagerSD;
+
+    pScmManagerSD = pSecurityDescriptor;
+    if (pOldSD != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, pOldSD);
+}
+
+
 DWORD
 ScmInitializeSecurity(VOID)
 {
+    PSECURITY_DESCRIPTOR pStoredSD = NULL;
+    HKEY hKey;
     DWORD dwError;
+
+    InitializeCriticalSection(&ScmManagerSdLock);
 
     dwError = ScmCreateSids();
     if (dwError != ERROR_SUCCESS)
@@ -346,6 +410,15 @@ ScmInitializeSecurity(VOID)
     dwError = ScmSddlToSD(ScmManagerSddl, &pScmManagerSD);
     if (dwError != ERROR_SUCCESS)
         return dwError;
+
+    /* A descriptor that SetServiceObjectSecurity stored for the manager replaces the default one;
+       a stored descriptor that is malformed is not used (ScmReadSecurityDescriptor checks it) */
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, ScmManagerKeyName, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        if (ScmReadSecurityDescriptor(hKey, &pStoredSD) == ERROR_SUCCESS && pStoredSD != NULL)
+            ScmReplaceManagerSD(pStoredSD);
+        RegCloseKey(hKey);
+    }
 
     dwError = ScmCreatePipeSD();
     if (dwError != ERROR_SUCCESS)
