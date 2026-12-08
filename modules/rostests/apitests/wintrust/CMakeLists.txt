@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    InnerContentType.c
     SignatureTimeStamp.c
     SignerSign.c
     SpcIndirectData.c
