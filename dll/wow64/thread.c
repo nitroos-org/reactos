@@ -47,7 +47,12 @@ NTSTATUS Wow64CreateThread(HANDLE *Handle, ACCESS_MASK Access,
     TEB Teb;
     TEB32 Teb32;
     ULONG_PTR Peb32;
-    SIZE_T Size = 1024 * 1024, Zero = 0;
+    /* The native stack shares the guest's 2 or 4 GiB with the guest stacks, so every megabyte of it
+     * shortens the thread count of a 32-bit program. What the layer needs on it, measured: a nested window callback 3.4 to 3.8 KiB and win32k
+     * stops the nesting at 11 to 18 levels (70 KiB at the deepest measured, with a chain of hooks); a nested APC 3.1 KiB,
+     * which only the stack limits (115 levels in 384 KiB, 322 in the 1 MiB it had); the largest frame
+     * of a thunk is 12 KiB. Nested sends and exceptions take none. */
+    SIZE_T Size = 384 * 1024, Zero = 0;
     PVOID ContextAddress, Guard;
     ULONG OldProtect;
     HANDLE Thread = NULL;
