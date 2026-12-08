@@ -523,6 +523,66 @@ static void Test_GlassReshow(BOOL bPaintMsg)
 }
 
 /*
+ * A glass popup that keeps its DC and copies its content to it while it is hidden (the copy is not seen), then is shown
+ * and copied to again: the margin of the shown window shows what is below it, and a window that was hidden with its
+ * content copied once more shows the same after the next show. Nothing here depends on whether the copy to the hidden
+ * window is blended.
+ */
+static void Test_GlassHiddenCopy(void)
+{
+    HRESULT (WINAPI *pExtend)(HWND, const LC_MARGINS *);
+    LC_MARGINS Glass = { -1, -1, -1, -1 };
+    HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
+    HWND hBack, hWnd;
+    HDC hdc, hdcWnd;
+    HBITMAP hbm;
+    DWORD *Bits = NULL;
+    COLORREF c;
+    int Round, x, y;
+
+    pExtend = hDwm ? (PVOID)GetProcAddress(hDwm, "DwmExtendFrameIntoClientArea") : NULL;
+    if (!pExtend)
+    {
+        skip("DwmExtendFrameIntoClientArea is not available\n");
+        return;
+    }
+    hBack = CreateBack();
+    hWnd = CreateTop(L"LcNone", 0, FALSE);
+    ok(pExtend(hWnd, &Glass) == S_OK, "DwmExtendFrameIntoClientArea failed\n");
+    hbm = MakeDib(&hdc, 0, GR_CX, GR_CY, &Bits);
+    for (y = GR_MARGIN; Bits && y < GR_CY - GR_MARGIN; y++)
+        for (x = GR_MARGIN; x < GR_CX - GR_MARGIN; x++)
+            Bits[y * GR_CX + x] = 0xFFFFFFFF;
+
+    hdcWnd = GetDC(hWnd);
+    for (Round = 1; Round <= 3; Round++)
+    {
+        ShowWindow(hWnd, SW_SHOWNOACTIVATE);
+        Pump();
+        BitBlt(hdcWnd, 0, 0, GR_CX, GR_CY, hdc, 0, 0, SRCCOPY);
+        Pump();
+        c = ScreenPixel(100 + 5, 100 + 5);
+        ok(Near(c, RGB(200, 0, 0)), "round %d: margin of the glass popup: 0x%06lx, expected what is below (200,0,0)\n", Round, c);
+        c = ScreenPixel(100 + GR_CX / 2, 100 + GR_CY / 2);
+        ok(Near(c, RGB(255, 255, 255)), "round %d: card of the glass popup: 0x%06lx, expected white\n", Round, c);
+        ShowWindow(hWnd, SW_HIDE);
+        Pump();
+        /* copies to the hidden window: nothing is seen */
+        BitBlt(hdcWnd, 0, 0, GR_CX, GR_CY, hdc, 0, 0, SRCCOPY);
+        BitBlt(hdcWnd, 0, 0, GR_CX, GR_CY, hdc, 0, 0, SRCCOPY);
+        c = ScreenPixel(100 + GR_CX / 2, 100 + GR_CY / 2);
+        ok(Near(c, RGB(200, 0, 0)), "round %d: after a copy to the hidden glass popup: 0x%06lx, expected what is below (200,0,0)\n", Round, c);
+    }
+    ReleaseDC(hWnd, hdcWnd);
+
+    DestroyWindow(hWnd);
+    DestroyWindow(hBack);
+    DeleteDC(hdc);
+    DeleteObject(hbm);
+    FreeLibrary(hDwm);
+}
+
+/*
  * A glass popup cleared with a black brush before its content is copied (Firefox does it when it shows a panel again):
  * black that GDI draws into a sheet of glass has alpha 0 and is transparent with the Desktop Window Manager
  * (DwmExtendFrameIntoClientArea), so the cleared window shows what is below it, and so does its margin after the copy.
@@ -1127,6 +1187,7 @@ START_TEST(LayeredCompose)
     Test_GlassFollows();
     Test_GlassReshow(FALSE);
     Test_GlassReshow(TRUE);
+    Test_GlassHiddenCopy();
     Test_GlassBlackFill();
     Test_GlassOtherDesktop();
     Test_PrintLayered();

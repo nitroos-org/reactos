@@ -151,6 +151,7 @@ extern void func_MenuItemData(void);
 extern void func_MenuPopupCallbackFailure(void);
 extern void func_ModeChangeDdGlobalFailure(void);
 extern void func_MenuProcessExit(void);
+extern void func_MenuTwoThreads(void);
 extern void func_MenuUI(void);
 extern void func_MessageStateAnalyzer(void);
 extern void func_ForegroundQuantumShare(void);
@@ -412,6 +413,7 @@ const struct test winetest_testlist[] =
     { "MenuPopupCallbackFailure", func_MenuPopupCallbackFailure },
     { "ModeChangeDdGlobalFailure", func_ModeChangeDdGlobalFailure },
     { "MenuProcessExit", func_MenuProcessExit },
+    { "MenuTwoThreads", func_MenuTwoThreads },
     { "MenuUI", func_MenuUI },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
     { "ForegroundQuantumShare", func_ForegroundQuantumShare },

@@ -26,13 +26,15 @@ HFONT ghMenuFont = NULL;
 HFONT ghMenuFontBold = NULL;
 static SIZE MenuCharSize;
 
-/* Use global popup window because there's no way 2 menus can
- * be tracked at the same time.  */
-static HWND top_popup = NULL;
-static HMENU top_popup_hmenu = NULL;
-
-BOOL fInsideMenuLoop = FALSE;
-BOOL fInEndMenu = FALSE;
+/* The menu tracking state belongs to the thread that tracks: the top popup window and menu, and whether the
+ * loop goes on. Menus of two threads can be tracked at the same time. */
+#define MENU_PTI_TOP_POPUP(pti)         ((pti)->hwndMenuTopPopup)
+#define MENU_PTI_TOP_POPUP_HMENU(pti)   ((pti)->hmenuMenuTopPopup)
+#define MENU_CURRENT_PTI()      ((PTHREADINFO)PsGetCurrentThreadWin32Thread())
+#define top_popup               MENU_PTI_TOP_POPUP(MENU_CURRENT_PTI())
+#define top_popup_hmenu         MENU_PTI_TOP_POPUP_HMENU(MENU_CURRENT_PTI())
+#define fInsideMenuLoop         (MENU_CURRENT_PTI()->fMenuInsideLoop)
+#define fInEndMenu              (MENU_CURRENT_PTI()->fMenuInEndMenu)
 
 /* internal popup menu window messages */
 
@@ -4870,10 +4872,12 @@ PopupMenuWndProc(
       /* zero out global pointer in case resident popup window was destroyed. */
       if (pPopupMenu)
       {
-         if (UserHMGetHandle(Wnd) == top_popup)
+         PTHREADINFO ptiWnd = Wnd->head.pti;
+
+         if (ptiWnd && UserHMGetHandle(Wnd) == MENU_PTI_TOP_POPUP(ptiWnd))
          {
-             top_popup = NULL;
-             top_popup_hmenu = NULL;
+             MENU_PTI_TOP_POPUP(ptiWnd) = NULL;
+             MENU_PTI_TOP_POPUP_HMENU(ptiWnd) = NULL;
          }
       }
       else
@@ -6178,8 +6182,9 @@ NtUserGetMenuBarInfo(
    }
 
    kmbi.hMenu = hMenu;
-   kmbi.fBarFocused = top_popup_hmenu == hMenu;
-   TRACE("GMBI: top p hm %p hMenu %p\n",top_popup_hmenu, hMenu);
+   /* The menu is tracked by the thread of the window */
+   kmbi.fBarFocused = pWnd->head.pti && MENU_PTI_TOP_POPUP_HMENU(pWnd->head.pti) == hMenu;
+   TRACE("GMBI: hMenu %p\n", hMenu);
    if (idItem)
    {
        kmbi.fFocused = Menu->iItem == idItem-1;

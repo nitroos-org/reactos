@@ -167,6 +167,11 @@ typedef struct _THREADINFO
     struct _MSQ_HW_WALK *pHwWalks;
     /* Activations (co_IntSetActiveWindow) this thread is inside, innermost first (focus.c) */
     struct _USER_ACTIVATION_FRAME *pActivationFrames;
+    /* Menu tracking of this thread (menu.c): the top popup window and menu, and whether the loop goes on */
+    HWND hwndMenuTopPopup;
+    HMENU hmenuMenuTopPopup;
+    BOOL fMenuInsideLoop;
+    BOOL fMenuInEndMenu;
     ULONG cExclusiveLocks;
 #if DBG
     USHORT acExclusiveLockCount[GDIObjTypeTotal + 1];
