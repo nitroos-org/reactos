@@ -1441,10 +1441,17 @@ Ext2GetReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
             _SEH2_LEAVE;
         }
 
-        OemNameLength = (ULONG)Mcb->Inode.i_size;
-        if (OemNameLength > USHRT_MAX) {
-            Status = STATUS_INVALID_PARAMETER;
-            _SEH2_LEAVE;
+        /* the target's length is the inode's size, from the disk (the old
+           16-bit check let 0xFFFF through to a buffer of 0x10000 bytes
+           whose 16-bit maximum length wrapped to 0) */
+        {
+            uint32_t LinkLen;
+
+            if (!ext2_symlink_len_ok(Mcb->Inode.i_size, !Mcb->Inode.i_blocks, BLOCK_SIZE, &LinkLen)) {
+                Status = STATUS_FILE_CORRUPT_ERROR;
+                _SEH2_LEAVE;
+            }
+            OemNameLength = (int)LinkLen;
         }
         OemName.Length = (USHORT)OemNameLength;
         OemName.MaximumLength = OemNameLength + 1;
