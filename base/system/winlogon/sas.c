@@ -70,6 +70,7 @@ CreateSessionVolatileEnvironment(
     static const WCHAR SessionName[] = L"Console";
     static const WCHAR ClientName[] = L"";
     WCHAR KeyName[32];
+    WCHAR ProfilePath[MAX_PATH];
     HKEY hKeyCurrentUser, hKeyVolatileEnv, hKeySession;
 
     if (WlSessionId == 0 || !Session->UserToken)
@@ -84,8 +85,20 @@ CreateSessionVolatileEnvironment(
     if (RegOpenCurrentUser(KEY_CREATE_SUB_KEY, &hKeyCurrentUser) == ERROR_SUCCESS)
     {
         if (RegCreateKeyExW(hKeyCurrentUser, L"Volatile Environment", 0, NULL, REG_OPTION_VOLATILE,
-                            KEY_CREATE_SUB_KEY, NULL, &hKeyVolatileEnv, NULL) == ERROR_SUCCESS)
+                            KEY_CREATE_SUB_KEY | KEY_SET_VALUE, NULL, &hKeyVolatileEnv, NULL) == ERROR_SUCCESS)
         {
+            /* The profile folder names HOMEDRIVE (the drive with its colon) and HOMEPATH (the rest of the path) */
+            DWORD cchProfile = ARRAYSIZE(ProfilePath);
+            if (GetUserProfileDirectoryW(Session->UserToken, ProfilePath, &cchProfile) &&
+                wcslen(ProfilePath) > 2 && ProfilePath[1] == L':')
+            {
+                WCHAR HomeDrive[3] = {ProfilePath[0], ProfilePath[1], UNICODE_NULL};
+
+                RegSetValueExW(hKeyVolatileEnv, L"HOMEDRIVE", 0, REG_SZ, (const BYTE*)HomeDrive, sizeof(HomeDrive));
+                RegSetValueExW(hKeyVolatileEnv, L"HOMEPATH", 0, REG_SZ, (const BYTE*)(ProfilePath + 2),
+                               (wcslen(ProfilePath + 2) + 1) * sizeof(WCHAR));
+            }
+
             StringCchPrintfW(KeyName, ARRAYSIZE(KeyName), L"%lu", WlSessionId);
             if (RegCreateKeyExW(hKeyVolatileEnv, KeyName, 0, NULL, REG_OPTION_VOLATILE,
                                 KEY_SET_VALUE, NULL, &hKeySession, NULL) == ERROR_SUCCESS)

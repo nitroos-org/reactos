@@ -853,6 +853,59 @@ done:
 }
 
 
+/*
+ * The profile folders of LocalService and NetworkService are below %SystemRoot%\ServiceProfiles and named after the
+ * account (measured on Windows 10), not below the profiles directory. The name of the folder of one of those accounts,
+ * NULL for any other.
+ */
+static PCWSTR
+GetServiceProfileName(
+    _In_ PSID pSid)
+{
+    if (IsWellKnownSid(pSid, WinLocalServiceSid))
+        return L"LocalService";
+    if (IsWellKnownSid(pSid, WinNetworkServiceSid))
+        return L"NetworkService";
+    return NULL;
+}
+
+/* The profile folder of a service account: the path with the variable of the ProfileList value, and the expanded one */
+static BOOL
+GetServiceProfilePath(
+    _In_ PCWSTR pszName,
+    _Out_writes_(cchRaw) PWSTR pszRawPath,
+    _In_ DWORD cchRaw,
+    _Out_writes_(cchPath) PWSTR pszPath,
+    _In_ DWORD cchPath)
+{
+    if (FAILED(StringCchPrintfW(pszRawPath, cchRaw, L"%%systemroot%%\\ServiceProfiles\\%s", pszName)))
+    {
+        SetLastError(ERROR_BUFFER_OVERFLOW);
+        return FALSE;
+    }
+
+    if (!ExpandEnvironmentStringsW(pszRawPath, pszPath, cchPath))
+        return FALSE;
+
+    return TRUE;
+}
+
+/* The folder that holds the profiles of the service accounts: it takes what its parent hands down, as on Windows */
+static BOOL
+CreateServiceProfilesFolder(VOID)
+{
+    WCHAR szPath[MAX_PATH];
+
+    if (!ExpandEnvironmentStringsW(L"%systemroot%\\ServiceProfiles", szPath, ARRAYSIZE(szPath)))
+        return FALSE;
+
+    if (!CreateDirectoryW(szPath, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return FALSE;
+
+    return TRUE;
+}
+
+
 /* PUBLIC FUNCTIONS ********************************************************/
 
 BOOL
@@ -1165,7 +1218,9 @@ CreateUserProfileExW(
     WCHAR szUserProfilePath[MAX_PATH];
     WCHAR szDefaultUserPath[MAX_PATH];
     WCHAR szUserProfileName[MAX_PATH];
+    WCHAR szRawServicePath[MAX_PATH];
     WCHAR szBuffer[MAX_PATH];
+    PCWSTR pszServiceName;
     LPWSTR SidString;
     DWORD dwType, dwLength;
     DWORD dwDisposition;
@@ -1269,33 +1324,60 @@ CreateUserProfileExW(
 
     /* Create user profile directory */
 
-    StringCbCopyW(szUserProfilePath, sizeof(szUserProfilePath), szProfilesPath);
-    StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), L"\\");
-    StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), szUserProfileName);
-
-    if (!CreateSecuredProfileDir(szUserProfilePath, ProfileDirUser, pSid))
+    pszServiceName = GetServiceProfileName(pSid);
+    if (pszServiceName)
     {
-        if (GetLastError() != ERROR_ALREADY_EXISTS)
+        /* LocalService and NetworkService: below ServiceProfiles, with the folder of that name */
+        if (!GetServiceProfilePath(pszServiceName,
+                                   szRawServicePath, ARRAYSIZE(szRawServicePath),
+                                   szUserProfilePath, ARRAYSIZE(szUserProfilePath)) ||
+            !CreateServiceProfilesFolder())
         {
             DPRINT1("Error: %lu\n", GetLastError());
             return FALSE;
         }
 
-        for (i = 0; i < 1000; i++)
+        if (!CreateSecuredProfileDir(szUserProfilePath, ProfileDirUser, pSid))
         {
-            _swprintf(szUserProfileName, L"%s.%03u", lpUserName, i);
-
-            StringCbCopyW(szUserProfilePath, sizeof(szUserProfilePath), szProfilesPath);
-            StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), L"\\");
-            StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), szUserProfileName);
-
-            if (CreateSecuredProfileDir(szUserProfilePath, ProfileDirUser, pSid))
-                break;
-
             if (GetLastError() != ERROR_ALREADY_EXISTS)
             {
                 DPRINT1("Error: %lu\n", GetLastError());
                 return FALSE;
+            }
+
+            SecureExistingProfileDirectory(szUserProfilePath, ProfileDirUser, pSid, TRUE);
+        }
+    }
+    else
+    {
+        StringCbCopyW(szUserProfilePath, sizeof(szUserProfilePath), szProfilesPath);
+        StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), L"\\");
+        StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), szUserProfileName);
+
+        if (!CreateSecuredProfileDir(szUserProfilePath, ProfileDirUser, pSid))
+        {
+            if (GetLastError() != ERROR_ALREADY_EXISTS)
+            {
+                DPRINT1("Error: %lu\n", GetLastError());
+                return FALSE;
+            }
+
+            for (i = 0; i < 1000; i++)
+            {
+                _swprintf(szUserProfileName, L"%s.%03u", lpUserName, i);
+
+                StringCbCopyW(szUserProfilePath, sizeof(szUserProfilePath), szProfilesPath);
+                StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), L"\\");
+                StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), szUserProfileName);
+
+                if (CreateSecuredProfileDir(szUserProfilePath, ProfileDirUser, pSid))
+                    break;
+
+                if (GetLastError() != ERROR_ALREADY_EXISTS)
+                {
+                    DPRINT1("Error: %lu\n", GetLastError());
+                    return FALSE;
+                }
             }
         }
     }
@@ -1344,9 +1426,16 @@ CreateUserProfileExW(
     }
 
     /* Create non-expanded user profile path */
-    StringCbCopyW(szBuffer, sizeof(szBuffer), szRawProfilesPath);
-    StringCbCatW(szBuffer, sizeof(szBuffer), L"\\");
-    StringCbCatW(szBuffer, sizeof(szBuffer), szUserProfileName);
+    if (pszServiceName)
+    {
+        StringCbCopyW(szBuffer, sizeof(szBuffer), szRawServicePath);
+    }
+    else
+    {
+        StringCbCopyW(szBuffer, sizeof(szBuffer), szRawProfilesPath);
+        StringCbCatW(szBuffer, sizeof(szBuffer), L"\\");
+        StringCbCatW(szBuffer, sizeof(szBuffer), szUserProfileName);
+    }
 
     /* Set 'ProfileImagePath' value (non-expanded) */
     Error = RegSetValueExW(hKey,
@@ -2433,15 +2522,35 @@ LoadUserProfileW(
         }
         else
         {
-            /* Build a default user profile path */
-            dwLength = _countof(szUserHivePath);
-            if (!GetProfilesDirectoryW(szUserHivePath, &dwLength))
+            /* Build a default user profile path: the folder of a service account is below ServiceProfiles */
+            PSID pTokenSid = GetUserSid(hToken);
+            PCWSTR pszServiceName = pTokenSid ? GetServiceProfileName(pTokenSid) : NULL;
+            WCHAR szRawServicePath[MAX_PATH];
+
+            if (pTokenSid)
+                LocalFree(pTokenSid);
+
+            if (pszServiceName)
             {
-                DPRINT1("GetProfilesDirectoryW() failed (Error %ld)\n", GetLastError());
-                goto cleanup;
+                if (!GetServiceProfilePath(pszServiceName,
+                                           szRawServicePath, ARRAYSIZE(szRawServicePath),
+                                           szUserHivePath, ARRAYSIZE(szUserHivePath)))
+                {
+                    DPRINT1("GetServiceProfilePath() failed (Error %ld)\n", GetLastError());
+                    goto cleanup;
+                }
             }
-            StringCbCatW(szUserHivePath, sizeof(szUserHivePath), L"\\");
-            StringCbCatW(szUserHivePath, sizeof(szUserHivePath), lpProfileInfo->lpUserName);
+            else
+            {
+                dwLength = _countof(szUserHivePath);
+                if (!GetProfilesDirectoryW(szUserHivePath, &dwLength))
+                {
+                    DPRINT1("GetProfilesDirectoryW() failed (Error %ld)\n", GetLastError());
+                    goto cleanup;
+                }
+                StringCbCatW(szUserHivePath, sizeof(szUserHivePath), L"\\");
+                StringCbCatW(szUserHivePath, sizeof(szUserHivePath), lpProfileInfo->lpUserName);
+            }
 
             UpgradeProfileSecurity(hToken, szUserHivePath);
         }
