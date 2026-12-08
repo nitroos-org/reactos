@@ -23,13 +23,27 @@ VOID
 BucketCompletionWorker(PVOID Context)
 {
     PTDI_BUCKET Bucket = (PTDI_BUCKET)Context;
+    PCONNECTION_ENDPOINT Connection = Bucket->AssociatedEndpoint;
     PTCP_COMPLETION_ROUTINE Complete;
+    BOOLEAN Urgent;
 
     Complete = (PTCP_COMPLETION_ROUTINE)Bucket->Request.RequestNotifyObject;
 
+    /* The receive of urgent bytes that the receives of the stream wait for (TCPUrgEventHandler) */
+    Urgent = (Connection && Connection->UrgentCompletion == Bucket);
+
     Complete(Bucket->Request.RequestContext, Bucket->Status, Bucket->Information);
 
-    DereferenceObject(Bucket->AssociatedEndpoint);
+    if (Urgent)
+    {
+        /* Its owner has the urgent bytes now: the stream's receives that waited go on */
+        LockObject(Connection);
+        Connection->UrgentCompletion = NULL;
+        UnlockObject(Connection);
+        TCPRecvEventHandler(Connection);
+    }
+
+    DereferenceObject(Connection);
 
     ExFreeToNPagedLookasideList(&TdiBucketLookasideList, Bucket);
 }
@@ -331,6 +345,11 @@ TCPUrgEventHandler(void *arg, PTCP_PCB pcb)
             Bucket->Status = STATUS_SUCCESS;
             Bucket->Information = Taken;
 
+            /* The completion runs after the core lock is released, maybe on a work item: until then the receives of
+               the stream wait (TCPRecvEventHandler, TCPReceiveData). Otherwise the data that came after the urgent
+               byte, or the end of the stream, could reach the owner first: a reader that waited for both saw the end
+               with no urgent data, and found the byte later */
+            Connection->UrgentCompletion = Bucket;
             CompleteBucket(Connection, Bucket, FALSE);
         }
     }
@@ -703,7 +722,8 @@ TCPRecvEventHandler(void *arg)
 
     LockObject(Connection);
 
-    while(!IsListEmpty(&Connection->ReceiveRequest))
+    /* Urgent bytes are on their way to the owner: the stream waits for them (BucketCompletionWorker goes on) */
+    while(!Connection->UrgentCompletion && !IsListEmpty(&Connection->ReceiveRequest))
     {
         Entry = RemoveHeadList(&Connection->ReceiveRequest);
         Bucket = CONTAINING_RECORD( Entry, TDI_BUCKET, Entry );

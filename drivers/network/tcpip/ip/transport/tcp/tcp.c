@@ -796,7 +796,12 @@ NTSTATUS TCPReceiveData
        request to complete, and the read would wait for the next segment */
     LockObject(Connection);
 
-    Status = LibTCPGetDataFromConnectionQueue(Connection, DataBuffer, DataLen, &Received);
+    /* While urgent bytes are on their way to the owner (TCPUrgEventHandler) the read waits behind them: what it would
+       take now (data after the urgent byte, the end of the stream) must not reach the owner first */
+    if (Connection->UrgentCompletion)
+        Status = STATUS_PENDING;
+    else
+        Status = LibTCPGetDataFromConnectionQueue(Connection, DataBuffer, DataLen, &Received);
 
     if (Status == STATUS_PENDING)
     {
