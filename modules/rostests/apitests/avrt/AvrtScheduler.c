@@ -410,7 +410,17 @@ static void TestRevertOfOtherHandles(void)
         ok(Call(pRevert((HANDLE)(LONG_PTR)i)), "revert of the pseudo handle %ld: error %lu\n", i, g_Error);
     ok(Event != NULL, "event: %lu\n", GetLastError());
     if (Event)
+    {
+        DWORD Flags;
+
+        /* the handle is closed by the revert */
         ok(Call(pRevert(Event)), "revert of an event handle: error %lu\n", g_Error);
+        ok(!GetHandleInformation(Event, &Flags) && GetLastError() == ERROR_INVALID_HANDLE,
+           "event handle still open after the revert: error %lu\n", GetLastError());
+        if (GetHandleInformation(Event, &Flags))
+            CloseHandle(Event);
+        Event = NULL;
+    }
     ok(!Call(pRevert(NULL)) && g_Error == ERROR_INVALID_HANDLE, "revert of NULL: error %lu\n", g_Error);
     ok(!Call(pRevert((HANDLE)(ULONG_PTR)0x3fff4)) && g_Error == ERROR_INVALID_HANDLE, "revert of an unused value: error %lu\n", g_Error);
 

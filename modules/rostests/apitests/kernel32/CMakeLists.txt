@@ -116,6 +116,7 @@ list(APPEND SOURCE
     CtrlRoutine.c
     VirtualAllocExNuma.c
     Win10Exports.c
+    DepPolicy.c
     DeviceIoControl.c
     DllInitParentPrecondition.c
     DnsHostnameToComputerName.c
