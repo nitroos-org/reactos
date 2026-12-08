@@ -9,6 +9,7 @@
 #include <apitest.h>
 
 extern void func_ItemDialog(void);
+extern void func_PageSetupDlg(void);
 extern void func_PickFolders(void);
 extern void func_PrintDlg(void);
 extern void func_SaveDialogDefExt(void);
@@ -18,6 +19,7 @@ extern void func_SaveDialogLongName(void);
 const struct test winetest_testlist[] =
 {
     { "ItemDialog", func_ItemDialog },
+    { "PageSetupDlg", func_PageSetupDlg },
     { "PickFolders", func_PickFolders },
     { "PrintDlg", func_PrintDlg },
     { "SaveDialogDefExt", func_SaveDialogDefExt },
