@@ -197,6 +197,33 @@ FsRecReadBlock(IN PDEVICE_OBJECT DeviceObject,
     /* Assume failure */
     if (DeviceError) *DeviceError = FALSE;
 
+    /*
+     * The disk takes whole sectors only: a structure that does not start on
+     * one (the ext superblock at 1 KiB on a disk with 4 KiB sectors) is read
+     * with the sectors around it and moved to the start of the buffer.
+     */
+    if (SectorSize != 0 && (Offset->QuadPart % SectorSize) != 0)
+    {
+        LARGE_INTEGER Start;
+        ULONG Skip;
+        PVOID Whole = NULL;
+        BOOLEAN Ok;
+
+        Start.QuadPart = Offset->QuadPart - (Offset->QuadPart % SectorSize);
+        Skip = (ULONG)(Offset->QuadPart - Start.QuadPart);
+        Ok = FsRecReadBlock(DeviceObject, &Start, Skip + Length, SectorSize, &Whole, DeviceError);
+        if (Ok && !*Buffer)
+        {
+            *Buffer = ExAllocatePoolWithTag(NonPagedPool,
+                                            ROUND_TO_PAGES(ROUND_UP(Length > SectorSize ? Length : SectorSize, SectorSize)),
+                                            FSREC_TAG);
+            if (!*Buffer) Ok = FALSE;
+        }
+        if (Ok) RtlCopyMemory(*Buffer, (PUCHAR)Whole + Skip, Length);
+        if (Whole) ExFreePoolWithTag(Whole, FSREC_TAG);
+        return Ok;
+    }
+
     /* Check if the caller requested too little */
     if (Length < SectorSize)
     {
