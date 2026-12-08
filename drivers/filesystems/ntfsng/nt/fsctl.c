@@ -457,7 +457,7 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
      * Read-only for good on a disk that cannot flush, or whose sectors the journal cannot use: the
      * system volume boots read-only there, as a damaged one does.
      */
-    Vcb->Damaged = Vcb->Info.damaged || NoFlush || (SectorSize != 512 && !Removable && !NG_FORCE_READ_ONLY) ? TRUE : FALSE;
+    Vcb->Damaged = Vcb->Info.damaged || NoFlush || ((SectorSize & (SectorSize - 1)) && !Removable && !NG_FORCE_READ_ONLY) ? TRUE : FALSE;
     /*
      * The boot volume that the policy kept read-only although the mount asked for read-write (a dirty
      * volume whose $LogFile is in use, flags only a checker clears): the registry needs write opens on

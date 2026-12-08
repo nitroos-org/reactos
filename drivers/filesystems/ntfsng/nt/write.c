@@ -1491,15 +1491,19 @@ static NTSTATUS NgWriteVolume(PNG_VCB Vcb, PIRP Irp, LONGLONG Offset, ULONG Leng
     }
     if (Offset == 0 && !Raw)
     {
-        /* Only the boot code may change under the mounted volume: the BPB and the signature stay. */
-        PUCHAR Old = ExAllocatePoolWithTag(NonPagedPool, 512, TAG_NTFSNG);
+        /*
+         * Only the boot code may change under the mounted volume: the BPB and the signature stay.  Read as one
+         * sector of the device (4 KiB on a 4Kn disk: the storage stack takes whole sectors only).
+         */
+        ULONG Bps = Vcb->SectorSize > 512 ? Vcb->SectorSize : 512;
+        PUCHAR Old = ExAllocatePoolWithTag(NonPagedPool, Bps, TAG_NTFSNG);
         BOOLEAN Same;
         if (!Old)
         {
             Status = STATUS_INSUFFICIENT_RESOURCES;
             goto out;
         }
-        Same = !ngos_dev_read(Vcb->StorageDevice, 0, Old, 512) &&
+        Same = !ngos_dev_read(Vcb->StorageDevice, 0, Old, Bps) &&
                RtlCompareMemory(Old + 3, (PUCHAR)Buffer + 3, 0x54 - 3) == 0x54 - 3 &&
                RtlCompareMemory(Old + 510, (PUCHAR)Buffer + 510, 2) == 2;
         ExFreePoolWithTag(Old, TAG_NTFSNG);

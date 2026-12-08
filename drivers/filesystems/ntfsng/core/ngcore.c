@@ -484,8 +484,11 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	err = ngc_init();
 	if (err)
 		return err;
-	/* The journal keeps 512-byte sectors (masks, replay, partial-page capture): not on 4Kn disks. */
-	if (want_rw && sector_size != 512) {
+	/*
+	 * The journal holds and writes whole device sectors of up to a page (kj_unit in kshim_jnl.c): 512 bytes to 4 KiB.
+	 * Larger ones, or a size that is not a power of two, stay read-only.
+	 */
+	if (want_rw && (sector_size < 512 || sector_size > 4096 || (sector_size & (sector_size - 1)))) {
 		want_rw = 0;
 		big_sectors = 1;
 	}
@@ -574,7 +577,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	v->bdev = b;
 	b->bd_super = v->sb;
 	v->sb->s_flags |= SB_ACTIVE;
-	*why_ro = want_rw ? NULL : big_sectors ? "sectors larger than 512 bytes (the journal needs 512)" : "read-only requested";
+	*why_ro = want_rw ? NULL : big_sectors ? "device sectors the journal cannot hold (it takes 512 bytes to 4 KiB)" : "read-only requested";
 	/*
 	 * A boot sector that claims more than the device has (a partition shrunk without its file system, a damaged or crafted
 	 * boot sector): every "inside the volume" bound of the core (runs, the allocator, $MFT) would reach past the device,
