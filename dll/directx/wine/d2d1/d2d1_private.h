@@ -246,6 +246,10 @@ struct d2d_device_context
     /* The colour of the vertex times its opacity, after the clip of a curve or an arc. */
     ID3D11PixelShader *ps_colour_fill;
     ID3D11Buffer *ps_cb;
+    /* The constants vs_cb and ps_cb hold, once written. */
+    struct d2d_vs_cb vs_cb_data;
+    struct d2d_ps_cb ps_cb_data;
+    BOOL vs_cb_data_valid, ps_cb_data_valid;
     ID3D11Buffer *ib;
     unsigned int vb_stride;
     ID3D11Buffer *vb;

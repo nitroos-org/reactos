@@ -850,6 +850,33 @@ static void STDMETHODCALLTYPE d2d_device_context_FillEllipse(ID2D1DeviceContext6
     ID2D1EllipseGeometry_Release(geometry);
 }
 
+/* Writes the constants of vs_cb or ps_cb, unless the buffer holds them already: the rasteriser pays for
+ * constants written again as much as for new ones. */
+static HRESULT d2d_device_context_write_cb(struct d2d_device_context *context, ID3D11DeviceContext *d3d_context,
+        ID3D11Buffer *buffer, const void *data, size_t size)
+{
+    void *written = buffer == context->vs_cb ? (void *)&context->vs_cb_data : (void *)&context->ps_cb_data;
+    BOOL *valid = buffer == context->vs_cb ? &context->vs_cb_data_valid : &context->ps_cb_data_valid;
+    D3D11_MAPPED_SUBRESOURCE map_desc;
+    HRESULT hr;
+
+    assert(size == (buffer == context->vs_cb ? sizeof(context->vs_cb_data) : sizeof(context->ps_cb_data)));
+    if (*valid && !memcmp(written, data, size))
+        return S_OK;
+
+    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)buffer,
+            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
+    {
+        WARN("Failed to map constant buffer, hr %#lx.\n", hr);
+        return hr;
+    }
+    memcpy(map_desc.pData, data, size);
+    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)buffer, 0);
+    memcpy(written, data, size);
+    *valid = TRUE;
+    return S_OK;
+}
+
 static void d2d_device_context_fill_ps_cb_data(struct d2d_brush *brush, struct d2d_brush *opacity_brush,
         BOOL outline, BOOL is_arc, struct d2d_ps_cb *cb_data)
 {
@@ -866,25 +893,17 @@ static void d2d_device_context_fill_ps_cb_data(struct d2d_brush *brush, struct d
 static HRESULT d2d_device_context_update_ps_cb(struct d2d_device_context *context,
         struct d2d_brush *brush, struct d2d_brush *opacity_brush, BOOL outline, BOOL is_arc)
 {
-    D3D11_MAPPED_SUBRESOURCE map_desc;
     ID3D11DeviceContext *d3d_context;
+    struct d2d_ps_cb cb_data;
     HRESULT hr;
 
     d2d_device_context_flush_fill_batch(context);
 
+    memset(&cb_data, 0, sizeof(cb_data));
+    d2d_device_context_fill_ps_cb_data(brush, opacity_brush, outline, is_arc, &cb_data);
+
     ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
-
-    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->ps_cb,
-            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
-    {
-        WARN("Failed to map constant buffer, hr %#lx.\n", hr);
-        ID3D11DeviceContext_Release(d3d_context);
-        return hr;
-    }
-
-    d2d_device_context_fill_ps_cb_data(brush, opacity_brush, outline, is_arc, map_desc.pData);
-
-    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->ps_cb, 0);
+    hr = d2d_device_context_write_cb(context, d3d_context, context->ps_cb, &cb_data, sizeof(cb_data));
     ID3D11DeviceContext_Release(d3d_context);
 
     return hr;
@@ -923,28 +942,20 @@ static void d2d_device_context_fill_vs_cb_data(const struct d2d_device_context *
 static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *context,
         const D2D_MATRIX_3X2_F *geometry_transform, float stroke_width)
 {
-    D3D11_MAPPED_SUBRESOURCE map_desc;
     ID3D11DeviceContext *d3d_context;
+    struct d2d_vs_cb cb_data;
     HRESULT hr;
 
     d2d_device_context_flush_fill_batch(context);
 
+    memset(&cb_data, 0, sizeof(cb_data));
+    d2d_device_context_fill_vs_cb_data(context, geometry_transform, stroke_width, &cb_data);
+
     ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
-
-    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->vs_cb,
-            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
-    {
-        WARN("Failed to map constant buffer, hr %#lx.\n", hr);
-        ID3D11DeviceContext_Release(d3d_context);
-        return hr;
-    }
-
-    d2d_device_context_fill_vs_cb_data(context, geometry_transform, stroke_width, map_desc.pData);
-
-    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->vs_cb, 0);
+    hr = d2d_device_context_write_cb(context, d3d_context, context->vs_cb, &cb_data, sizeof(cb_data));
     ID3D11DeviceContext_Release(d3d_context);
 
-    return S_OK;
+    return hr;
 }
 
 /* The held back draws are kept per shape type, in the order the draws of a
@@ -1002,23 +1013,6 @@ void d2d_bitmap_flush_pending_draws(struct d2d_bitmap *bitmap)
         d2d_device_context_flush_fill_batch(context);
 }
 
-static BOOL d2d_device_context_write_cb(ID3D11DeviceContext *d3d_context, ID3D11Buffer *buffer,
-        const void *data, size_t size)
-{
-    D3D11_MAPPED_SUBRESOURCE map_desc;
-    HRESULT hr;
-
-    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)buffer,
-            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
-    {
-        WARN("Failed to map constant buffer, hr %#lx.\n", hr);
-        return FALSE;
-    }
-    memcpy(map_desc.pData, data, size);
-    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)buffer, 0);
-    return TRUE;
-}
-
 /* Draws the glyph runs held back, in the order they were drawn, with the
  * constants they were recorded with: one quad per run, its texture
  * coordinates pointing at the pixels of the run in the atlas. */
@@ -1041,10 +1035,10 @@ static void d2d_device_context_flush_text_batch(struct d2d_device_context *conte
     context->text_batch.brush = NULL;
 
     ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
-    ok = d2d_device_context_write_cb(d3d_context, context->vs_cb,
-            &context->text_batch.vs_cb, sizeof(context->text_batch.vs_cb))
-            && d2d_device_context_write_cb(d3d_context, context->ps_cb,
-            &context->text_batch.ps_cb, sizeof(context->text_batch.ps_cb));
+    ok = SUCCEEDED(d2d_device_context_write_cb(context, d3d_context, context->vs_cb,
+            &context->text_batch.vs_cb, sizeof(context->text_batch.vs_cb)))
+            && SUCCEEDED(d2d_device_context_write_cb(context, d3d_context, context->ps_cb,
+            &context->text_batch.ps_cb, sizeof(context->text_batch.ps_cb)));
     ID3D11DeviceContext_Release(d3d_context);
     if (!ok)
         goto done;
@@ -1123,8 +1117,8 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
     }
 
     ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
-    ok = d2d_device_context_write_cb(d3d_context, context->vs_cb,
-            &context->fill_batch.vs_cb, sizeof(context->fill_batch.vs_cb));
+    ok = SUCCEEDED(d2d_device_context_write_cb(context, d3d_context, context->vs_cb,
+            &context->fill_batch.vs_cb, sizeof(context->fill_batch.vs_cb)));
     ID3D11DeviceContext_Release(d3d_context);
     if (!ok)
         return;
@@ -1150,7 +1144,7 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
             ps_cb = context->fill_batch.ps_cb;
             ps_cb.is_arc = ps_is_arc = d2d_batch_streams[i].is_arc;
             ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
-            ok = d2d_device_context_write_cb(d3d_context, context->ps_cb, &ps_cb, sizeof(ps_cb));
+            ok = SUCCEEDED(d2d_device_context_write_cb(context, d3d_context, context->ps_cb, &ps_cb, sizeof(ps_cb)));
             ID3D11DeviceContext_Release(d3d_context);
             if (!ok)
             {
@@ -3102,10 +3096,9 @@ static void STDMETHODCALLTYPE d2d_device_context_PopAxisAlignedClip(ID2D1DeviceC
 static void STDMETHODCALLTYPE d2d_device_context_Clear(ID2D1DeviceContext6 *iface, const D2D1_COLOR_F *colour)
 {
     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
-    D3D11_MAPPED_SUBRESOURCE map_desc;
     ID3D11DeviceContext *d3d_context;
-    struct d2d_ps_cb *ps_cb_data;
-    struct d2d_vs_cb *vs_cb_data;
+    struct d2d_ps_cb ps_cb_data;
+    struct d2d_vs_cb vs_cb_data;
     D2D1_COLOR_F *c;
     HRESULT hr;
 
@@ -3119,50 +3112,29 @@ static void STDMETHODCALLTYPE d2d_device_context_Clear(ID2D1DeviceContext6 *ifac
         return;
     }
 
-    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+    memset(&vs_cb_data, 0, sizeof(vs_cb_data));
+    vs_cb_data.transform_geometry._11 = 1.0f;
+    vs_cb_data.transform_geometry._21 = 0.0f;
+    vs_cb_data.transform_geometry._31 = 0.0f;
+    vs_cb_data.transform_geometry.pad0 = 0.0f;
+    vs_cb_data.transform_geometry._12 = 0.0f;
+    vs_cb_data.transform_geometry._22 = 1.0f;
+    vs_cb_data.transform_geometry._32 = 0.0f;
+    vs_cb_data.transform_geometry.stroke_width = 0.0f;
+    vs_cb_data.transform_rtx.x = 1.0f;
+    vs_cb_data.transform_rtx.y = 0.0f;
+    vs_cb_data.transform_rtx.z = 1.0f;
+    vs_cb_data.transform_rtx.w = 1.0f;
+    vs_cb_data.transform_rty.x = 0.0f;
+    vs_cb_data.transform_rty.y = 1.0f;
+    vs_cb_data.transform_rty.z = 1.0f;
+    vs_cb_data.transform_rty.w = -1.0f;
 
-    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->vs_cb,
-            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
-    {
-        WARN("Failed to map vs constant buffer, hr %#lx.\n", hr);
-        ID3D11DeviceContext_Release(d3d_context);
-        return;
-    }
-
-    vs_cb_data = map_desc.pData;
-    vs_cb_data->transform_geometry._11 = 1.0f;
-    vs_cb_data->transform_geometry._21 = 0.0f;
-    vs_cb_data->transform_geometry._31 = 0.0f;
-    vs_cb_data->transform_geometry.pad0 = 0.0f;
-    vs_cb_data->transform_geometry._12 = 0.0f;
-    vs_cb_data->transform_geometry._22 = 1.0f;
-    vs_cb_data->transform_geometry._32 = 0.0f;
-    vs_cb_data->transform_geometry.stroke_width = 0.0f;
-    vs_cb_data->transform_rtx.x = 1.0f;
-    vs_cb_data->transform_rtx.y = 0.0f;
-    vs_cb_data->transform_rtx.z = 1.0f;
-    vs_cb_data->transform_rtx.w = 1.0f;
-    vs_cb_data->transform_rty.x = 0.0f;
-    vs_cb_data->transform_rty.y = 1.0f;
-    vs_cb_data->transform_rty.z = 1.0f;
-    vs_cb_data->transform_rty.w = -1.0f;
-
-    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->vs_cb, 0);
-
-    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->ps_cb,
-            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
-    {
-        WARN("Failed to map ps constant buffer, hr %#lx.\n", hr);
-        ID3D11DeviceContext_Release(d3d_context);
-        return;
-    }
-
-    ps_cb_data = map_desc.pData;
-    memset(ps_cb_data, 0, sizeof(*ps_cb_data));
-    ps_cb_data->colour_brush.type = D2D_BRUSH_TYPE_SOLID;
-    ps_cb_data->colour_brush.opacity = 1.0f;
-    ps_cb_data->opacity_brush.type = D2D_BRUSH_TYPE_COUNT;
-    c = &ps_cb_data->colour_brush.u.solid.colour;
+    memset(&ps_cb_data, 0, sizeof(ps_cb_data));
+    ps_cb_data.colour_brush.type = D2D_BRUSH_TYPE_SOLID;
+    ps_cb_data.colour_brush.opacity = 1.0f;
+    ps_cb_data.opacity_brush.type = D2D_BRUSH_TYPE_COUNT;
+    c = &ps_cb_data.colour_brush.u.solid.colour;
     if (colour)
         *c = *colour;
     if (context->desc.pixelFormat.alphaMode == D2D1_ALPHA_MODE_IGNORE)
@@ -3171,8 +3143,13 @@ static void STDMETHODCALLTYPE d2d_device_context_Clear(ID2D1DeviceContext6 *ifac
     c->g *= c->a;
     c->b *= c->a;
 
-    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->ps_cb, 0);
+    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+    hr = d2d_device_context_write_cb(context, d3d_context, context->vs_cb, &vs_cb_data, sizeof(vs_cb_data));
+    if (SUCCEEDED(hr))
+        hr = d2d_device_context_write_cb(context, d3d_context, context->ps_cb, &ps_cb_data, sizeof(ps_cb_data));
     ID3D11DeviceContext_Release(d3d_context);
+    if (FAILED(hr))
+        return;
 
     d2d_device_context_draw(context, D2D_SHAPE_TYPE_TRIANGLE, context->ib, 6,
             context->vb, context->vb_stride, NULL, NULL);
