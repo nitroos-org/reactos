@@ -560,7 +560,7 @@ done:
  * (UnloadUserProfile), the ".bak" entry stays. The State values are the measured ones.
  */
 #define PROFILE_STATE_TEMP_PROFILE  0x4A04
-#define PROFILE_STATE_BACKUP_FLAG   0x8000
+#define PROFILE_STATE_BACKUP        0x8204  /* State of the entry put aside as "<SID>.bak" (measured on Windows 10) */
 
 #define PROFILELIST_KEY  L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
 
@@ -570,8 +570,8 @@ DWORD
 MoveProfileListKey(
     _In_ PCWSTR pszFrom,
     _In_ PCWSTR pszTo,
-    _In_ DWORD dwSetState,
-    _In_ DWORD dwClearState)
+    _In_ DWORD dwNewState,
+    _Out_opt_ PDWORD pdwOldState)
 {
     HKEY hList = NULL, hSrc = NULL, hDst = NULL;
     DWORD dwError, dwDisposition, dwState = 0, dwLength, dwType;
@@ -601,8 +601,9 @@ MoveProfileListKey(
         if (RegQueryValueExW(hDst, L"State", NULL, &dwType, (PBYTE)&dwState, &dwLength) != ERROR_SUCCESS ||
             dwType != REG_DWORD)
             dwState = 0;
-        dwState = (dwState & ~dwClearState) | dwSetState;
-        dwError = RegSetValueExW(hDst, L"State", 0, REG_DWORD, (PBYTE)&dwState, sizeof(dwState));
+        if (pdwOldState)
+            *pdwOldState = dwState;
+        dwError = RegSetValueExW(hDst, L"State", 0, REG_DWORD, (PBYTE)&dwNewState, sizeof(dwNewState));
     }
     if (dwError != ERROR_SUCCESS)
     {
@@ -690,7 +691,8 @@ DWORD
 BackupProfileListEntry(
     _In_ PCWSTR pszSidString,
     _Out_writes_(cchBak) PWSTR pszBakName,
-    _In_ DWORD cchBak)
+    _In_ DWORD cchBak,
+    _Out_ PDWORD pdwOldState)
 {
     WCHAR szPath[MAX_PATH], szBakPath[MAX_PATH];
     HKEY hList;
@@ -698,6 +700,7 @@ BackupProfileListEntry(
     UINT i;
 
     pszBakName[0] = UNICODE_NULL;
+    *pdwOldState = 0;
 
     /* The entry was put aside by the temporary profile of an earlier logon and has not come back: it stays where it is */
     if (!ProfileListEntryExists(pszSidString))
@@ -727,7 +730,7 @@ BackupProfileListEntry(
             return ERROR_ALREADY_EXISTS;
     }
 
-    return MoveProfileListKey(pszSidString, pszBakName, PROFILE_STATE_BACKUP_FLAG, 0);
+    return MoveProfileListKey(pszSidString, pszBakName, PROFILE_STATE_BACKUP, pdwOldState);
 }
 
 /*
@@ -744,7 +747,7 @@ StartTemporaryProfile(
 {
     WCHAR szBak[MAX_PATH], szDir[MAX_PATH];
     PTOKEN_USER pUser = NULL;
-    DWORD dwLength = 0, dwError;
+    DWORD dwLength = 0, dwError, dwOldState = 0;
     HKEY hList;
 
     GetTokenInformation(hToken, TokenUser, NULL, 0, &dwLength);
@@ -759,7 +762,7 @@ StartTemporaryProfile(
         goto done;
     }
 
-    dwError = BackupProfileListEntry(pszSidString, szBak, ARRAYSIZE(szBak));
+    dwError = BackupProfileListEntry(pszSidString, szBak, ARRAYSIZE(szBak), &dwOldState);
     if (dwError != ERROR_SUCCESS)
         goto done;
 
@@ -776,7 +779,7 @@ StartTemporaryProfile(
             RegCloseKey(hList);
         }
         if (szBak[0] != UNICODE_NULL)
-            MoveProfileListKey(szBak, pszSidString, 0, PROFILE_STATE_BACKUP_FLAG);
+            MoveProfileListKey(szBak, pszSidString, dwOldState, NULL);
         goto done;
     }
 
