@@ -6,8 +6,10 @@
  *
  * A program that polls the clipboard (open, read the text and another format, close) must not grow by a block
  * per round, whether the data is another process's or a format that GetClipboardData makes from another. A block a
- * program put on the clipboard belongs to the system. The growth is measured as busy blocks of the process heap,
- * which is where GlobalAlloc of fixed memory comes from.
+ * program put on the clipboard belongs to the system, and when another process empties the clipboard it is gone
+ * (measured on Windows Server 2022: GlobalFlags of the handle says invalid); here it is freed at the program's next
+ * OpenClipboard. The growth is measured as busy blocks of the process heap, which is where GlobalAlloc of fixed
+ * memory comes from.
  */
 
 #include "precomp.h"
@@ -170,6 +172,51 @@ static void test_poll_synthesized(void)
     CloseClipboard();
 }
 
+static void test_other_process_empties(void)
+{
+    UINT Fmt = RegisterClipboardFormatA("ClipboardCopyLifetime own");
+    HGLOBAL hText, hOwn;
+    LONG Before, After;
+    int i;
+
+    OpenClipboard(NULL);
+    EmptyClipboard();
+    hText = MakeBlock("own text", sizeof("own text"));
+    hOwn = MakeBlock("own data", sizeof("own data"));
+    ok(SetClipboardData(CF_TEXT, hText) == hText, "SetClipboardData(CF_TEXT) failed\n");
+    ok(SetClipboardData(Fmt, hOwn) == hOwn, "SetClipboardData failed\n");
+    CloseClipboard();
+
+    /* another process empties the clipboard: the system's copy of what was put there goes, the blocks with it */
+    RunChild("empty");
+    ok(!IsClipboardFormatAvailable(Fmt), "the format is still on the clipboard\n");
+    OpenClipboard(NULL);
+    ok(GlobalFlags(hText) == GMEM_INVALID_HANDLE, "the block of CF_TEXT is still allocated after another process emptied the clipboard\n");
+    ok(GlobalFlags(hOwn) == GMEM_INVALID_HANDLE, "the block of the registered format is still allocated after another process emptied the clipboard\n");
+    CloseClipboard();
+
+    /* a program whose data is taken over again and again does not keep a block of every round */
+    OpenClipboard(NULL);
+    EmptyClipboard();
+    CloseClipboard();
+    Before = CountBusyBlocks();
+    for (i = 0; i < 40; i++)
+    {
+        BYTE Data[1000] = { 0 };
+
+        OpenClipboard(NULL);
+        EmptyClipboard();
+        SetClipboardData(CF_TEXT, MakeBlock(Data, sizeof(Data)));
+        SetClipboardData(Fmt, MakeBlock(Data, sizeof(Data)));
+        CloseClipboard();
+        RunChild("empty");
+    }
+    OpenClipboard(NULL);
+    CloseClipboard();
+    After = CountBusyBlocks();
+    ok(Before > 0 && After - Before < MAX_GROWTH, "data taken over by another process: %ld busy heap blocks before, %ld after 40 rounds\n", Before, After);
+}
+
 START_TEST(ClipboardCopyLifetime)
 {
     char **argv;
@@ -194,4 +241,5 @@ START_TEST(ClipboardCopyLifetime)
 
     test_poll_foreign();
     test_poll_synthesized();
+    test_other_process_empties();
 }

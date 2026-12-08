@@ -20,6 +20,8 @@ HANDLE WINAPI GdiConvertEnhMetaFile(HANDLE);
 HANDLE WINAPI GdiCreateLocalEnhMetaFile(HANDLE);
 HANDLE WINAPI GdiCreateLocalMetaFilePict(HANDLE);
 
+static VOID IntOwnPurge(VOID);
+
 
 /*
  * @implemented
@@ -28,7 +30,12 @@ BOOL
 WINAPI
 OpenClipboard(HWND hWndNewOwner)
 {
-    return NtUserOpenClipboard(hWndNewOwner, 0);
+    BOOL ret = NtUserOpenClipboard(hWndNewOwner, 0);
+
+    /* the blocks of data that another process took off the clipboard are the system's to free */
+    if (ret)
+        IntOwnPurge();
+    return ret;
 }
 
 /*
@@ -197,11 +204,13 @@ IntFreeOwnBlock(HANDLE hLocal)
     _SEH2_END;
 }
 
-static VOID
-IntOwnRecord(UINT fmt, HANDLE hKernel, HANDLE hLocal)
+/* FALSE when the table has no room for a new format */
+static BOOL
+IntOwnTryRecord(UINT fmt, HANDLE hKernel, HANDLE hLocal)
 {
     int i, iFree = -1;
     HANDLE hOld = NULL;
+    BOOL fRecorded = TRUE;
 
     IntOwnLock();
     for (i = 0; i < MAX_OWN_DATA; i++)
@@ -223,10 +232,24 @@ IntOwnRecord(UINT fmt, HANDLE hKernel, HANDLE hLocal)
         g_OwnData[iFree].hKernel = hKernel;
         g_OwnData[iFree].hLocal = hLocal;
     }
+    else
+        fRecorded = FALSE;
 done:
     IntOwnUnlock();
     if (hOld)
         IntFreeOwnBlock(hOld);
+    return fRecorded;
+}
+
+static VOID
+IntOwnRecord(UINT fmt, HANDLE hKernel, HANDLE hLocal)
+{
+    /* no room: the entries of data the clipboard does not hold any more make room */
+    if (!IntOwnTryRecord(fmt, hKernel, hLocal))
+    {
+        IntOwnPurge();
+        IntOwnTryRecord(fmt, hKernel, hLocal);
+    }
 }
 
 static HANDLE
@@ -266,6 +289,56 @@ IntOwnFreeAll(VOID)
     IntOwnUnlock();
     for (i = 0; i < n; i++)
         IntFreeOwnBlock(ah[i]);
+}
+
+/* Frees the blocks whose data the clipboard no longer holds: another process emptied the clipboard or put other
+   data in the format, and the system freed what it had of this process's block (measured on Windows Server 2022).
+   Only an answer of the kernel that the handle is not clipboard data counts; a refusal for any other reason
+   (access to the window station, a job limit) leaves the entries alone. */
+static VOID
+IntOwnPurge(VOID)
+{
+    int i, j, n = 0;
+    UINT afmt[MAX_OWN_DATA];
+    HANDLE ahKernel[MAX_OWN_DATA], ahLocal[MAX_OWN_DATA];
+    DWORD cb;
+
+    IntOwnLock();
+    for (i = 0; i < MAX_OWN_DATA; i++)
+    {
+        if (g_OwnData[i].hLocal)
+        {
+            afmt[n] = g_OwnData[i].fmt;
+            ahKernel[n] = g_OwnData[i].hKernel;
+            ahLocal[n++] = g_OwnData[i].hLocal;
+        }
+    }
+    IntOwnUnlock();
+
+    for (i = 0; i < n; i++)
+    {
+        BOOL fGone = FALSE;
+
+        if (NtUserCreateLocalMemHandle(ahKernel[i], NULL, 0, &cb) != STATUS_INVALID_HANDLE)
+            continue;
+
+        /* still the entry that was looked at? (another thread may have replaced it) */
+        IntOwnLock();
+        for (j = 0; j < MAX_OWN_DATA; j++)
+        {
+            if (g_OwnData[j].hLocal == ahLocal[i] && g_OwnData[j].fmt == afmt[i] &&
+                g_OwnData[j].hKernel == ahKernel[i])
+            {
+                g_OwnData[j].hLocal = NULL;
+                g_OwnData[j].hKernel = NULL;
+                fGone = TRUE;
+                break;
+            }
+        }
+        IntOwnUnlock();
+        if (fGone)
+            IntFreeOwnBlock(ahLocal[i]);
+    }
 }
 
 /* The metafile formats (CF_ENHMETAFILE, CF_METAFILEPICT and their DSP variants). Like the memory blocks above
