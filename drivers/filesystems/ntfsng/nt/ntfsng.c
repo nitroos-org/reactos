@@ -440,7 +440,9 @@ static VOID NgTryReapVcb(PNG_VCB Vcb)
 
     if (InterlockedCompareExchange(&Vcb->Reaping, 1, 0) != 0)
         return;
-    if (NgReapVcb(Vcb))
+    /* A volume on the zombie list (or taken off it by the work item for a look) is deleted by the work item only, which
+     * holds it off every list then: deleted here, it would stay linked.  Zombie is read after Reaping is taken. */
+    if (!Vcb->Zombie && NgReapVcb(Vcb))
         return;
     ExAcquireFastMutex(&NgGlobal.VcbListLock);
     Add = !Vcb->Zombie;
