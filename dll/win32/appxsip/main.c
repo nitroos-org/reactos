@@ -610,7 +610,7 @@ static DWORD build_end_records(const struct package *pkg, ULONGLONG count, ULONG
         p = put64(p, count);
         p = put64(p, size);
         p = put64(p, offset);
-        memcpy(p, pkg->end64_extra, pkg->end64_extra_len);
+        if (pkg->end64_extra_len) memcpy(p, pkg->end64_extra, pkg->end64_extra_len);
         p += pkg->end64_extra_len;
         memcpy(p, "PK\6\7", 4);
         p = put32(p + 4, pkg->locator_disk);
@@ -630,7 +630,7 @@ static DWORD build_end_records(const struct package *pkg, ULONGLONG count, ULONG
     p = put32(p, (pkg->size_marker || size > 0xfffffffe) ? 0xffffffff : (DWORD)size);
     p = put32(p, (pkg->offset_marker || offset > 0xfffffffe) ? 0xffffffff : (DWORD)offset);
     p = put16(p, pkg->comment_len);
-    memcpy(p, pkg->comment, pkg->comment_len);
+    if (pkg->comment_len) memcpy(p, pkg->comment, pkg->comment_len);
     p += pkg->comment_len;
     return p - out;
 }
