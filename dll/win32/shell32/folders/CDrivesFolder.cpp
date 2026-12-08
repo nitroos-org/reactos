@@ -411,6 +411,11 @@ HRESULT CALLBACK DrivesContextMenuCallback(IShellFolder *psf,
                 if (DoEjectDrive(physical, nDriveType, &nStringID))
                 {
                     SHChangeNotify(SHCNE_MEDIAREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, wszBuf, NULL);
+                    /* A mounted disc image goes with its drive: the drive itself is gone then */
+                    if (nDriveType == DRIVE_CDROM && GetDriveTypeW(szDrive) == DRIVE_NO_ROOT_DIR)
+                    {
+                        SHChangeNotify(SHCNE_DRIVEREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, wszBuf, NULL);
+                    }
                 }
                 else
                 {
@@ -434,6 +439,24 @@ HRESULT CALLBACK DrivesContextMenuCallback(IShellFolder *psf,
             else if (hr == S_OK)
             {
                 hr = E_INVALIDARG; // Don't eat DFM_CMD_* in CDefaultContextMenu::Do*
+            }
+        }
+
+        if (wParam == CMDID_EJECT && nDriveType == DRIVE_CDROM &&
+            (nStringID == IDS_CANTLOCKVOLUME ||
+             (nStringID == IDS_CANTEJECTMEDIA && dwError == ERROR_ACCESS_DENIED)))
+        {
+            /*
+             * A disc that cannot be locked has files or folders open. A disc that refuses the eject itself
+             * belongs to another user (a mounted disc image can be removed only by the user who mounted it
+             * or by an administrator). Say so in words a user can act on.
+             */
+            WCHAR szText[256];
+            UINT nTextID = (nStringID == IDS_CANTLOCKVOLUME) ? IDS_CANTEJECTINUSE : IDS_CANTEJECTOTHERUSER;
+            if (LoadStringW(shell32_hInstance, nTextID, szText, _countof(szText)))
+            {
+                MessageBoxW(hwnd, szText, NULL, MB_ICONERROR);
+                nStringID = 0;
             }
         }
 

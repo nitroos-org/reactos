@@ -53,7 +53,29 @@ IopDeleteDevice(IN PVOID ObjectBody)
 {
     PDEVICE_OBJECT DeviceObject = ObjectBody;
     PDEVICE_NODE DeviceNode = IopGetDeviceNode(DeviceObject);
+    PVPB Vpb;
+    KIRQL OldIrql;
     PAGED_CODE();
+
+    /*
+     * The volume parameter block of the device (IoCreateDevice made one for a disk,
+     * a CD-ROM or a tape, a file system may have swapped in another one at a
+     * dismount) goes with the device, unless a file system still has a volume
+     * mounted on it or somebody still references it.
+     */
+    IoAcquireVpbSpinLock(&OldIrql);
+    Vpb = DeviceObject->Vpb;
+    if (Vpb && (Vpb->RealDevice == DeviceObject) && !Vpb->ReferenceCount &&
+        !(Vpb->Flags & (VPB_MOUNTED | VPB_PERSISTENT)))
+    {
+        DeviceObject->Vpb = NULL;
+    }
+    else
+    {
+        Vpb = NULL;
+    }
+    IoReleaseVpbSpinLock(OldIrql);
+    if (Vpb) ExFreePool(Vpb);
 
     /* Cleanup and free the device node */
     if (DeviceNode)
@@ -394,6 +416,8 @@ IopEditDeviceList(IN PDRIVER_OBJECT DriverObject,
 
 /* ReactOS-private: the device attached on top of a deleted device was told (FastIoDetachDevice) */
 #define DOE_DETACH_NOTIFIED 0x80000000
+/* ReactOS-private: a deleted device was taken off its driver's list and lost its keep-alive reference */
+#define DOE_DELETE_DONE     0x40000000
 
 /*
  * A deleted device which still has a device attached on top of it: the driver of that device is asked to
@@ -460,6 +484,15 @@ IopUnloadDevice(IN PDEVICE_OBJECT DeviceObject)
             DPRINT("Device object still has %d references\n", DeviceObject->ReferenceCount);
             return;
         }
+
+        /*
+         * IoDeleteDevice and the last dereference may both get here: IoDeleteDevice sets
+         * DOE_DELETE_PENDING and then reads the reference count, the dereference drops the count and
+         * then reads the flag. Only one of them deletes the device: twice would take it off the list
+         * twice and drop the keep-alive reference twice.
+         */
+        if (InterlockedOr((PLONG)&ThisExtension->ExtensionFlags, DOE_DELETE_DONE) & DOE_DELETE_DONE)
+            return;
 
         /* Check if we have a Security Descriptor */
         if (DeviceObject->SecurityDescriptor)

@@ -1,0 +1,5 @@
+@ stdcall AttachVirtualDisk(ptr ptr long long ptr ptr)
+@ stdcall DetachVirtualDisk(ptr long long)
+@ stdcall GetAllAttachedVirtualDiskPhysicalPaths(ptr ptr)
+@ stdcall GetVirtualDiskPhysicalPath(ptr ptr ptr)
+@ stdcall OpenVirtualDisk(ptr wstr long long ptr ptr)

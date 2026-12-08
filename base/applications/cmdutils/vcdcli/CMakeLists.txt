@@ -1,5 +1,5 @@
 
-include_directories(${REACTOS_SOURCE_DIR}/modules/rosapps/drivers/vcdrom)
+include_directories(${REACTOS_SOURCE_DIR}/drivers/storage/vcdrom)
 add_executable(vcdcli vcdcli.c vcdcli.rc)
 set_module_type(vcdcli win32cui UNICODE)
 add_importlibs(vcdcli advapi32 msvcrt kernel32 ntdll)

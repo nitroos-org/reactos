@@ -148,6 +148,8 @@
 #define IDS_CANTSHOWPROPERTIES    159
 #define IDS_CANTDISCONNECT        160
 #define IDS_NONE                  161
+#define IDS_CANTEJECTINUSE        164
+#define IDS_CANTEJECTOTHERUSER    165
 
 #define IDS_EXPAND                170
 #define IDS_COLLAPSE              171

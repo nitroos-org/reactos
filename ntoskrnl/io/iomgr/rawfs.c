@@ -115,8 +115,18 @@ RawCheckForDismount(IN PVCB Vcb,
     Vpb = Vcb->Vpb;
     if (Vcb->Vpb->ReferenceCount != CreateOperation)
     {
-        /* Copy the VPB to our local own to prepare later dismount */
-        RawSwapVpb(Vcb);
+        /*
+         * Somebody else still uses the VPB. A dismounted volume gives the device our spare VPB, so that the
+         * device can be mounted again while the open files keep this one. Any other volume stays mounted: with
+         * no file of ours open, the references that are left are those of opens and verifies on their way, and
+         * they hold the VPB only until they return (a failed open drops its reference after it has been here,
+         * without a request to us). Swapped out, the volume would get no request any more and keep its device
+         * until restart; mounted, the next open, close, verify or dismount looks again.
+         */
+        if (Vcb->VcbState & VCB_STATE_DISMOUNTED)
+        {
+            RawSwapVpb(Vcb);
+        }
 
         /* Don't do anything */
         Delete = FALSE;
@@ -623,8 +633,12 @@ RawFileSystemControl(IN PVCB Vcb,
             Status = STATUS_WRONG_VOLUME;
             Vcb->Vpb->RealDevice->Flags &= ~DO_VERIFY_VOLUME;
 
-            /* Check if we should delete the device */
-            if (Vcb->OpenCount != 0 || !RawCheckForDismount(Vcb, FALSE))
+            /*
+             * Check if we should delete the device. The verify holds a reference of its own on the VPB
+             * (IopReferenceVerifyVpb) until we return: count it as a create counts its own one, or an idle
+             * volume would never go here.
+             */
+            if (Vcb->OpenCount != 0 || !RawCheckForDismount(Vcb, TRUE))
             {
                 /* In case of deletion, the mutex is already released */
                 KeReleaseMutex(&Vcb->Mutex, FALSE);

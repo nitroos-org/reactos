@@ -919,12 +919,15 @@ UDFDismountVcb(
     //  mount request.
     if (OldVpb->RealDevice->Vpb == OldVpb) {
 
-        //  If not the final reference then swap out the Vpb.
+        //  If not the final reference then swap out the Vpb.  We must
+        //  preserve the REMOVE_PENDING flag so that the device is
+        //  not remounted while it is being removed.
         if (!FinalReference) {
 
             NewVpb->Type = IO_TYPE_VPB;
             NewVpb->Size = sizeof( VPB );
             NewVpb->RealDevice = OldVpb->RealDevice;
+            NewVpb->Flags = OldVpb->Flags & VPB_REMOVE_PENDING;
 
             NewVpb->RealDevice->Vpb = NewVpb;
 

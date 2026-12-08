@@ -467,6 +467,14 @@ HKCR,"Msi.Package\shell\Uninstall","",0x00000000,"&Uninstall"
 HKCR,"Msi.Package\shell\Uninstall","MUIVerb",0x00020000,"@%SystemRoot%\system32\msi.dll,-38"
 HKCR,"Msi.Package\shell\Uninstall\command","",0x00020000,"%SystemRoot%\system32\msiexec.exe /x ""%1"""
 
+; ISO disc images: the default verb mounts the image as a read-only virtual CD drive
+HKCR,".iso","",0x00000000,"Windows.IsoFile"
+HKCR,"Windows.IsoFile","",0x00000000,"Disc Image File"
+HKCR,"Windows.IsoFile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shell32.dll,-12"
+HKCR,"Windows.IsoFile\shell","",0x00000000,"mount"
+HKCR,"Windows.IsoFile\shell\mount","",0x00000000,"&Mount"
+HKCR,"Windows.IsoFile\shell\mount\command","",0x00020000,"%SystemRoot%\system32\isomount.exe /mount ""%1"""
+
 ; MSP files
 HKCR,".msp","",0x00000000,"Msi.Patch"
 HKCR,"Msi.Patch","",0x00000000,"NitroOS Installer Patch"

@@ -1,0 +1,130 @@
+/*
+ * PROJECT:     ReactOS PSDK
+ * LICENSE:     GPL-2.0-or-later
+ * PURPOSE:     Virtual disk API (ISO images), written from the public documentation of
+ *              https://learn.microsoft.com/windows/win32/api/virtdisk/
+ */
+
+#ifndef _VIRTDISK_H
+#define _VIRTDISK_H
+
+#include <windows.h>
+#include <guiddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct _VIRTUAL_STORAGE_TYPE
+{
+    ULONG DeviceId;
+    GUID VendorId;
+} VIRTUAL_STORAGE_TYPE, *PVIRTUAL_STORAGE_TYPE;
+
+#define VIRTUAL_STORAGE_TYPE_DEVICE_UNKNOWN 0
+#define VIRTUAL_STORAGE_TYPE_DEVICE_ISO     1
+#define VIRTUAL_STORAGE_TYPE_DEVICE_VHD     2
+#define VIRTUAL_STORAGE_TYPE_DEVICE_VHDX    3
+#define VIRTUAL_STORAGE_TYPE_DEVICE_VHDSET  4
+
+DEFINE_GUID(VIRTUAL_STORAGE_TYPE_VENDOR_UNKNOWN,   0x00000000, 0x0000, 0x0000, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+DEFINE_GUID(VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT, 0xec984aec, 0xa0f9, 0x47e9, 0x90, 0x1f, 0x71, 0x41, 0x5a, 0x66, 0x34, 0x5b);
+
+typedef enum _VIRTUAL_DISK_ACCESS_MASK
+{
+    VIRTUAL_DISK_ACCESS_NONE      = 0x00000000,
+    VIRTUAL_DISK_ACCESS_ATTACH_RO = 0x00010000,
+    VIRTUAL_DISK_ACCESS_ATTACH_RW = 0x00020000,
+    VIRTUAL_DISK_ACCESS_DETACH    = 0x00040000,
+    VIRTUAL_DISK_ACCESS_GET_INFO  = 0x00080000,
+    VIRTUAL_DISK_ACCESS_CREATE    = 0x00100000,
+    VIRTUAL_DISK_ACCESS_METAOPS   = 0x00200000,
+    VIRTUAL_DISK_ACCESS_READ      = 0x000d0000,
+    VIRTUAL_DISK_ACCESS_ALL       = 0x003f0000,
+    VIRTUAL_DISK_ACCESS_WRITABLE  = 0x00320000
+} VIRTUAL_DISK_ACCESS_MASK;
+
+typedef enum _OPEN_VIRTUAL_DISK_FLAG
+{
+    OPEN_VIRTUAL_DISK_FLAG_NONE       = 0x00000000,
+    OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS = 0x00000001,
+    OPEN_VIRTUAL_DISK_FLAG_BLANK_FILE = 0x00000002
+} OPEN_VIRTUAL_DISK_FLAG;
+
+typedef enum _OPEN_VIRTUAL_DISK_VERSION
+{
+    OPEN_VIRTUAL_DISK_VERSION_UNSPECIFIED = 0,
+    OPEN_VIRTUAL_DISK_VERSION_1 = 1,
+    OPEN_VIRTUAL_DISK_VERSION_2 = 2
+} OPEN_VIRTUAL_DISK_VERSION;
+
+typedef struct _OPEN_VIRTUAL_DISK_PARAMETERS
+{
+    OPEN_VIRTUAL_DISK_VERSION Version;
+    union
+    {
+        struct
+        {
+            ULONG RWDepth;
+        } Version1;
+        struct
+        {
+            BOOL GetInfoOnly;
+            BOOL ReadOnly;
+            GUID ResiliencyGuid;
+        } Version2;
+    };
+} OPEN_VIRTUAL_DISK_PARAMETERS, *POPEN_VIRTUAL_DISK_PARAMETERS;
+
+#define OPEN_VIRTUAL_DISK_RW_DEPTH_DEFAULT 1
+
+typedef enum _ATTACH_VIRTUAL_DISK_FLAG
+{
+    ATTACH_VIRTUAL_DISK_FLAG_NONE                  = 0x00000000,
+    ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY             = 0x00000001,
+    ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER       = 0x00000002,
+    ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME    = 0x00000004,
+    ATTACH_VIRTUAL_DISK_FLAG_NO_LOCAL_HOST         = 0x00000008,
+    ATTACH_VIRTUAL_DISK_FLAG_NO_SECURITY_DESCRIPTOR = 0x00000010,
+    ATTACH_VIRTUAL_DISK_FLAG_BYPASS_DEFAULT_ENCRYPTION_POLICY = 0x00000020
+} ATTACH_VIRTUAL_DISK_FLAG;
+
+typedef enum _ATTACH_VIRTUAL_DISK_VERSION
+{
+    ATTACH_VIRTUAL_DISK_VERSION_UNSPECIFIED = 0,
+    ATTACH_VIRTUAL_DISK_VERSION_1 = 1
+} ATTACH_VIRTUAL_DISK_VERSION;
+
+typedef struct _ATTACH_VIRTUAL_DISK_PARAMETERS
+{
+    ATTACH_VIRTUAL_DISK_VERSION Version;
+    union
+    {
+        struct
+        {
+            ULONG Reserved;
+        } Version1;
+    };
+} ATTACH_VIRTUAL_DISK_PARAMETERS, *PATTACH_VIRTUAL_DISK_PARAMETERS;
+
+typedef enum _DETACH_VIRTUAL_DISK_FLAG
+{
+    DETACH_VIRTUAL_DISK_FLAG_NONE = 0x00000000
+} DETACH_VIRTUAL_DISK_FLAG;
+
+DWORD WINAPI OpenVirtualDisk(PVIRTUAL_STORAGE_TYPE VirtualStorageType, PCWSTR Path,
+                             VIRTUAL_DISK_ACCESS_MASK VirtualDiskAccessMask, OPEN_VIRTUAL_DISK_FLAG Flags,
+                             POPEN_VIRTUAL_DISK_PARAMETERS Parameters, PHANDLE Handle);
+DWORD WINAPI AttachVirtualDisk(HANDLE VirtualDiskHandle, PSECURITY_DESCRIPTOR SecurityDescriptor,
+                               ATTACH_VIRTUAL_DISK_FLAG Flags, ULONG ProviderSpecificFlags,
+                               PATTACH_VIRTUAL_DISK_PARAMETERS Parameters, LPOVERLAPPED Overlapped);
+DWORD WINAPI DetachVirtualDisk(HANDLE VirtualDiskHandle, DETACH_VIRTUAL_DISK_FLAG Flags,
+                               ULONG ProviderSpecificFlags);
+DWORD WINAPI GetVirtualDiskPhysicalPath(HANDLE VirtualDiskHandle, PULONG DiskPathSizeInBytes, PWSTR DiskPath);
+DWORD WINAPI GetAllAttachedVirtualDiskPhysicalPaths(PULONG PathsBufferSizeInBytes, PWSTR PathsBuffer);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _VIRTDISK_H */
