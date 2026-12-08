@@ -151,8 +151,8 @@ HvpWriteLog(
      * Now calculate the bitmap and buffer sizes to hold up our
      * contents in a buffer.
      */
-    BitmapSize = ROUND_UP(sizeof(ULONG) + RegistryHive->DirtyVector.SizeOfBitMap, HSECTOR_SIZE);
-    BufferSize = HV_LOG_HEADER_SIZE + BitmapSize;
+    BitmapSize = ROUND_UP(sizeof(ULONG) + RegistryHive->DirtyVector.SizeOfBitMap, HV_CLUSTER_SIZE(RegistryHive));
+    BufferSize = HV_LOG_VECTOR_OFFSET(RegistryHive) + BitmapSize;
 
     /* Now allocate the base header block buffer */
     HeaderBuffer = RegistryHive->Allocate(BufferSize, TRUE, TAG_CM);
@@ -177,7 +177,7 @@ HvpWriteLog(
 
     /* Copy the base block header */
     RtlCopyMemory(HeaderBuffer, RegistryHive->BaseBlock, HV_LOG_HEADER_SIZE);
-    Ptr = HeaderBuffer + HV_LOG_HEADER_SIZE;
+    Ptr = HeaderBuffer + HV_LOG_VECTOR_OFFSET(RegistryHive);
 
     /* Copy the dirty vector */
     *((PULONG)Ptr) = HV_LOG_DIRTY_SIGNATURE;
@@ -290,9 +290,10 @@ HvpWriteLog(
 
     /* Write new stuff into log first */
     FileOffset = 0;
+    /* One sector of the volume: the recovery reads only the first HV_LOG_HEADER_SIZE bytes of it */
     Success = RegistryHive->FileWrite(RegistryHive, HFILE_TYPE_LOG,
                                       &FileOffset, RegistryHive->BaseBlock,
-                                      HV_LOG_HEADER_SIZE);
+                                      HV_LOG_VECTOR_OFFSET(RegistryHive));
     if (!Success)
     {
         DPRINT1("Failed to write the log file (secondary sequence)\n");
@@ -376,10 +377,10 @@ HvpScrubLog(
             return;
 
         /* Whole sectors: the log is written without intermediate buffering */
-        if ((ULONGLONG)FileSize.QuadPart > MAXULONG - HSECTOR_SIZE)
-            HighWater = ROUND_DOWN(MAXULONG, HSECTOR_SIZE);
+        if ((ULONGLONG)FileSize.QuadPart > MAXULONG - HV_CLUSTER_SIZE(RegistryHive))
+            HighWater = ROUND_DOWN(MAXULONG, HV_CLUSTER_SIZE(RegistryHive));
         else
-            HighWater = ROUND_UP(FileSize.u.LowPart, HSECTOR_SIZE);
+            HighWater = ROUND_UP(FileSize.u.LowPart, HV_CLUSTER_SIZE(RegistryHive));
     }
 
     if (HighWater > LogEnd)

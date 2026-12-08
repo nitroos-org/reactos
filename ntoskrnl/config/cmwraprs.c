@@ -251,6 +251,8 @@ CmpScrubUnusedHiveLog(
     OBJECT_ATTRIBUTES ObjectAttributes;
     IO_STATUS_BLOCK IoStatusBlock;
     FILE_STANDARD_INFORMATION Standard;
+    FILE_FS_SIZE_INFORMATION FsSize;
+    ULONG SectorSize;
     FILE_END_OF_FILE_INFORMATION EndOfFile;
     FILE_ALLOCATION_INFORMATION Allocation;
     LARGE_INTEGER Offset;
@@ -314,8 +316,19 @@ CmpScrubUnusedHiveLog(
         goto Quit;
     RtlZeroMemory(Zeros, 16 * HBLOCK_SIZE);
 
-    /* Whole sectors: the file is open without intermediate buffering */
-    Size = ROUND_UP((ULONGLONG)Standard.EndOfFile.QuadPart, HSECTOR_SIZE);
+    /*
+     * Whole sectors of the volume: the file is open without intermediate
+     * buffering (a 4 KiB-sector volume refuses 512-byte multiples).
+     */
+    SectorSize = HSECTOR_SIZE;
+    if (NT_SUCCESS(ZwQueryVolumeInformationFile(LogHandle, &IoStatusBlock, &FsSize, sizeof(FsSize),
+                                                FileFsSizeInformation)) &&
+        FsSize.BytesPerSector > HSECTOR_SIZE && FsSize.BytesPerSector <= HBLOCK_SIZE &&
+        !(FsSize.BytesPerSector & (FsSize.BytesPerSector - 1)))
+    {
+        SectorSize = FsSize.BytesPerSector;
+    }
+    Size = ROUND_UP((ULONGLONG)Standard.EndOfFile.QuadPart, SectorSize);
     for (Offset.QuadPart = 0; (ULONGLONG)Offset.QuadPart < Size; Offset.QuadPart += Length)
     {
         Length = (ULONG)min(Size - Offset.QuadPart, 16 * HBLOCK_SIZE);
