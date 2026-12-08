@@ -76,6 +76,13 @@ SetProcessDEPPolicy(
     ULONG ExecuteFlags = 0;
     NTSTATUS Status;
 
+#ifdef _WIN64
+    /* DEP is always on in a 64-bit process and its policy cannot be changed (measured on Windows 10 with
+       PROCESS_DEP_ENABLE: FALSE, ERROR_NOT_SUPPORTED, policy unchanged) */
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+#endif
+
     if (dwFlags & PROCESS_DEP_ENABLE)
         ExecuteFlags |= MEM_EXECUTE_OPTION_DISABLE | MEM_EXECUTE_OPTION_PERMANENT;
     if (dwFlags & PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION)
