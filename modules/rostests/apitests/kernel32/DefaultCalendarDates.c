@@ -2,7 +2,8 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     Tests for GetDateFormatW with a locale whose default calendar is the Persian (fa-IR) or the Thai
- *              Buddhist (th-TH) calendar: DATE_SHORTDATE and DATE_LONGDATE show the date in that calendar
+ *              Buddhist (th-TH) calendar: the default formats and explicit format strings show the date in that
+ *              calendar
  * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The rows of g_Measured were measured on Windows 10 22H2 (build 19045, x64) with GetDateFormatEx. The rows of
@@ -49,6 +50,85 @@ static const struct
     { LCID_TH_TH, DATE_LONGDATE, 2026, 2, 28, L"28 กุมภาพันธ์ 2569" },
     /* The Gregorian date that a locale with a Gregorian default calendar keeps */
     { 0x0409, DATE_SHORTDATE, 2026, 3, 4, L"3/4/2026" },
+};
+
+/* Explicit format strings, flags 0 and DATE_YEARMONTH of the same locales (measured on the same system):
+ * they use the default calendar as well. Format NULL = the default format of the flags */
+static const struct
+{
+    LCID Lcid;
+    DWORD Flags;
+    WORD Year, Month, Day;
+    PCWSTR Format;
+    PCWSTR Expected;
+} g_Explicit[] =
+{
+    { LCID_FA_IR, 0, 2026, 3, 3, NULL, L"12/12/1404" },
+    { LCID_FA_IR, DATE_YEARMONTH, 2026, 3, 3, NULL, L"اسفند, 1404" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"yyyy-MM-dd", L"1404-12-12" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"dddd d MMMM yyyy gg", L"سه شنبه 12 اسفند 1404 ه.ش" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"ddd", L"سه شنبه" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"MMM", L"اسفند" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"d MMM yy", L"12 اسفند 04" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"yy", L"04" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"yyyy", L"1404" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"M/d/yyyy", L"12/12/1404" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"gg", L"ه.ش" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"dddd", L"سه شنبه" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"MMMM", L"اسفند" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"y", L"4" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"yyy", L"1404" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"yyyyy", L"1404" },
+    { LCID_FA_IR, 0, 2026, 3, 8, NULL, L"17/12/1404" },
+    { LCID_FA_IR, DATE_YEARMONTH, 2026, 3, 8, NULL, L"اسفند, 1404" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"yyyy-MM-dd", L"1404-12-17" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"dddd d MMMM yyyy gg", L"يكشنبه 17 اسفند 1404 ه.ش" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"ddd", L"يكشنبه" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"MMM", L"اسفند" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"d MMM yy", L"17 اسفند 04" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"yy", L"04" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"yyyy", L"1404" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"M/d/yyyy", L"12/17/1404" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"gg", L"ه.ش" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"dddd", L"يكشنبه" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"MMMM", L"اسفند" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"y", L"4" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"yyy", L"1404" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"yyyyy", L"1404" },
+    { LCID_TH_TH, 0, 2026, 3, 3, NULL, L"3/3/2569" },
+    { LCID_TH_TH, DATE_YEARMONTH, 2026, 3, 3, NULL, L"มีนาคม 2569" },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"yyyy-MM-dd", L"2569-03-03" },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"dddd d MMMM yyyy gg", L"อังคาร 3 มีนาคม 2569 พ.ศ." },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"ddd", L"อ." },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"MMM", L"มี.ค." },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"d MMM yy", L"3 มี.ค. 69" },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"yy", L"69" },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"yyyy", L"2569" },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"M/d/yyyy", L"3/3/2569" },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"gg", L"พ.ศ." },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"dddd", L"อังคาร" },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"MMMM", L"มีนาคม" },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"y", L"69" },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"yyy", L"2569" },
+    { LCID_TH_TH, 0, 2026, 3, 3, L"yyyyy", L"2569" },
+    { LCID_TH_TH, 0, 2026, 3, 8, NULL, L"8/3/2569" },
+    { LCID_TH_TH, DATE_YEARMONTH, 2026, 3, 8, NULL, L"มีนาคม 2569" },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"yyyy-MM-dd", L"2569-03-08" },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"dddd d MMMM yyyy gg", L"อาทิตย์ 8 มีนาคม 2569 พ.ศ." },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"ddd", L"อา." },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"MMM", L"มี.ค." },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"d MMM yy", L"8 มี.ค. 69" },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"yy", L"69" },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"yyyy", L"2569" },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"M/d/yyyy", L"3/8/2569" },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"gg", L"พ.ศ." },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"dddd", L"อาทิตย์" },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"MMMM", L"มีนาคม" },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"y", L"69" },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"yyy", L"2569" },
+    { LCID_TH_TH, 0, 2026, 3, 8, L"yyyyy", L"2569" },
+    /* A locale with a Gregorian default calendar keeps the Gregorian date with an explicit format */
+    { 0x0409, 0, 2026, 3, 3, L"yyyy-MM-dd", L"2026-03-03" },
 };
 
 /* The Gregorian day on which the Persian year begins, and whether the year before it was a leap year */
@@ -128,6 +208,28 @@ TestMeasured(void)
     }
 }
 
+static void
+TestExplicit(void)
+{
+    WCHAR Buffer[80];
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(g_Explicit); i++)
+    {
+        SYSTEMTIME Time = { g_Explicit[i].Year, g_Explicit[i].Month, 0, g_Explicit[i].Day };
+        int Ret;
+
+        Buffer[0] = UNICODE_NULL;
+        Ret = GetDateFormatW(g_Explicit[i].Lcid, g_Explicit[i].Flags, &Time, g_Explicit[i].Format, Buffer,
+                             ARRAYSIZE(Buffer));
+        ok(Ret != 0, "Explicit row %u: GetDateFormatW failed: %lu\n", i, GetLastError());
+        ok(Ret != 0 && wcscmp(Buffer, g_Explicit[i].Expected) == 0 && Ret == (int)wcslen(Buffer) + 1,
+           "Explicit row %u (%04x, flags %lx, format '%ls', %04u-%02u-%02u): got '%ls' (%d), expected '%ls'\n", i,
+           g_Explicit[i].Lcid, g_Explicit[i].Flags, g_Explicit[i].Format ? g_Explicit[i].Format : L"(none)",
+           g_Explicit[i].Year, g_Explicit[i].Month, g_Explicit[i].Day, Buffer, Ret, g_Explicit[i].Expected);
+    }
+}
+
 /* GetCalendarInfoW of the two calendars: the formats, the name and the era, and the day names (Windows 10) */
 static const struct
 {
@@ -151,6 +253,11 @@ static const struct
     { LCID_TH_TH, 7, CAL_SCALNAME, L"พุทธศักราช" },
     { LCID_TH_TH, 7, CAL_SDAYNAME1, L"จันทร์" },
     { LCID_TH_TH, 7, CAL_SDAYNAME7, L"อาทิตย์" },
+    /* The abbreviated names of Tuesday and Sunday ("ddd" of the explicit formats) */
+    { LCID_FA_IR, 22, CAL_SABBREVDAYNAME2, L"سه شنبه" },
+    { LCID_FA_IR, 22, CAL_SABBREVDAYNAME7, L"يكشنبه" },
+    { LCID_TH_TH, 7, CAL_SABBREVDAYNAME2, L"อ." },
+    { LCID_TH_TH, 7, CAL_SABBREVDAYNAME7, L"อา." },
 };
 
 static void
@@ -226,6 +333,7 @@ START_TEST(DefaultCalendarDates)
     }
 
     TestMeasured();
+    TestExplicit();
     TestCalendarInfo();
     TestPersianNowruz();
     TestThai();
