@@ -450,6 +450,20 @@ static int do_one_pass(journal_t *journal,
                     J_ASSERT(obh != NULL);
                     blocknr = be32_to_cpu(tag->t_blocknr);
 
+                    /* the tag's block number comes from the disk: a block
+                       of the device (block 0 is journaled too: it holds the
+                       superblock with 4 KiB blocks) */
+                    {
+                        ULONGLONG blocks = (ULONGLONG)journal->j_fs_dev->bd_part.PartitionLength.QuadPart /
+                                           journal->j_blocksize;
+                        if ((ULONGLONG)blocknr >= blocks) {
+                            printk(KERN_ERR "JBD: tag block %lu beyond the volume\n", blocknr);
+                            success = -EIO;
+                            brelse(obh);
+                            goto skip_write;
+                        }
+                    }
+
                     /* If the block has been
                      * revoked, then we're all done
                      * here. */
