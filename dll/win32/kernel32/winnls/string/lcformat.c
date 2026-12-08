@@ -217,6 +217,18 @@ static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE 
         L"\x0E40\x0E2A\x0E32\x0E23\x0E4C",
         L"\x0E2D\x0E32\x0E17\x0E34\x0E15\x0E22\x0E4C",
     };
+    /* The abbreviated day names of the Thai calendar: Tuesday and Sunday measured ("ddd"), the other five are the
+     * usual abbreviations of the Thai days (VERIFY ON ORACLE: "ddd" of th-TH for every day) */
+    static const WCHAR *const ThaiAbbrevDays[7] =
+    {
+        L"\x0E08.",
+        L"\x0E2D.",
+        L"\x0E1E.",
+        L"\x0E1E\x0E24.",
+        L"\x0E28.",
+        L"\x0E2A.",
+        L"\x0E2D\x0E32.",
+    };
 
     if (LANGIDFROMLCID(Lcid) == MAKELANGID(LANG_FARSI, SUBLANG_DEFAULT) && Cal == NLS_CAL_PERSIAN)
     {
@@ -226,8 +238,11 @@ static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE 
             case CAL_SSHORTDATE:  return ShortDayFirst;
             case CAL_SLONGDATE:   return LongDayFirst;
             case CAL_SYEARMONTH:  return PersianYearMonth;
-            case CAL_SDAYNAME2:   return PersianTuesday;
-            case CAL_SDAYNAME7:   return PersianSunday;
+            /* "ddd" gives the whole day name (measured) */
+            case CAL_SDAYNAME2:
+            case CAL_SABBREVDAYNAME2: return PersianTuesday;
+            case CAL_SDAYNAME7:
+            case CAL_SABBREVDAYNAME7: return PersianSunday;
         }
     }
     else if (LANGIDFROMLCID(Lcid) == MAKELANGID(LANG_THAI, SUBLANG_DEFAULT) && Cal == CAL_THAI)
@@ -239,6 +254,8 @@ static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE 
         }
         if (Type >= CAL_SDAYNAME1 && Type <= CAL_SDAYNAME7)
             return ThaiDays[Type - CAL_SDAYNAME1];
+        if (Type >= CAL_SABBREVDAYNAME1 && Type <= CAL_SABBREVDAYNAME7)
+            return ThaiAbbrevDays[Type - CAL_SABBREVDAYNAME1];
     }
     return NULL;
 }
@@ -771,30 +788,44 @@ static INT NLS_GetDateTimeFormatW(LCID lcid, DWORD dwFlags,
     }
   }
 
+#ifdef __REACTOS__
+  /* A locale whose default calendar is the Persian or the Thai Buddhist one shows its dates in it, with the
+   * date formats of that calendar for the default formats, and with an explicit format string as well
+   * (measured on Windows 10: short, long, year-month, flags 0 and explicit formats) */
+  if ((dwFlags & DATE_DATEVARSONLY) && !(dwFlags & DATE_USE_ALT_CALENDAR) &&
+      (PRIMARYLANGID(LANGIDFROMLCID(lcid)) == LANG_FARSI || PRIMARYLANGID(LANGIDFROMLCID(lcid)) == LANG_THAI))
+  {
+    DWORD defaultCal = 0;
+
+    if (GetLocaleInfoW(lcid, LOCALE_RETURN_NUMBER | LOCALE_ICALENDARTYPE, (LPWSTR)&defaultCal,
+                       sizeof(DWORD) / sizeof(WCHAR)) &&
+        (defaultCal == NLS_CAL_PERSIAN || defaultCal == CAL_THAI))
+    {
+      if (lpFormat)
+      {
+        convCal = defaultCal;
+      }
+      else
+      {
+        DWORD calType = (dwFlags & DATE_YEARMONTH) ? CAL_SYEARMONTH :
+                        (dwFlags & DATE_LONGDATE) ? CAL_SLONGDATE : CAL_SSHORTDATE;
+
+        if (GetCalendarInfoW(lcid, defaultCal, calType, calFormat, ARRAY_SIZE(calFormat), NULL))
+        {
+          lpFormat = calFormat;
+          convCal = defaultCal;
+        }
+      }
+    }
+  }
+#endif
+
   if (!lpFormat)
   {
     /* Use the appropriate default format */
     if (dwFlags & DATE_DATEVARSONLY)
     {
 #ifdef __REACTOS__
-      /* A locale whose default calendar is the Persian or the Thai Buddhist one shows its dates in it, in the
-       * date formats of that calendar (measured on Windows 10 for the short and the long date) */
-      if (!(dwFlags & DATE_USE_ALT_CALENDAR) &&
-          (PRIMARYLANGID(LANGIDFROMLCID(lcid)) == LANG_FARSI || PRIMARYLANGID(LANGIDFROMLCID(lcid)) == LANG_THAI))
-      {
-        DWORD calType = (dwFlags & DATE_YEARMONTH) ? CAL_SYEARMONTH :
-                        (dwFlags & DATE_LONGDATE) ? CAL_SLONGDATE : CAL_SSHORTDATE;
-        DWORD defaultCal = 0;
-
-        if (GetLocaleInfoW(lcid, LOCALE_RETURN_NUMBER | LOCALE_ICALENDARTYPE, (LPWSTR)&defaultCal,
-                           sizeof(DWORD) / sizeof(WCHAR)) &&
-            (defaultCal == NLS_CAL_PERSIAN || defaultCal == CAL_THAI) &&
-            GetCalendarInfoW(lcid, defaultCal, calType, calFormat, ARRAY_SIZE(calFormat), NULL))
-        {
-          lpFormat = calFormat;
-          convCal = defaultCal;
-        }
-      }
       if (convCal)
         ;
       else
@@ -901,10 +932,12 @@ static INT NLS_GetDateTimeFormatW(LCID lcid, DWORD dwFlags,
       {
       case 'd':
 #ifdef __REACTOS__
-        if (convCal && count >= 4)
+        if (convCal && count >= 3)
         {
           /* The day names of the calendar */
-          if (!GetCalendarInfoW(lcid, convCal, CAL_SDAYNAME1 + (lpTime->wDayOfWeek + 6) % 7, buff, ARRAY_SIZE(buff), NULL))
+          if (!GetCalendarInfoW(lcid, convCal,
+                                (count >= 4 ? CAL_SDAYNAME1 : CAL_SABBREVDAYNAME1) + (lpTime->wDayOfWeek + 6) % 7,
+                                buff, ARRAY_SIZE(buff), NULL))
             buff[0] = '\0';
           szAdd = buff[0] ? buff : NULL;
           break;
@@ -1030,7 +1063,8 @@ static INT NLS_GetDateTimeFormatW(LCID lcid, DWORD dwFlags,
 #ifdef __REACTOS__
         if (convCal)
         {
-          if (count >= 4)
+          /* yyy and more give the whole year, y and yy the last two digits (measured) */
+          if (count >= 3)
           {
             count = 4;
             dwVal = convYear;
