@@ -1676,9 +1676,11 @@ int kshim_inodes_snapshot(struct super_block *sb, struct inode ***out)
 }
 #if DBG
 /*
- * Checked builds: the candidates must cover every dirty inode.  A dirty member that is neither listed nor noted (flag set:
- * pushed after the drain above) is a dirtying that bypassed kshim_wb_note, unless its note is just running (a short wait
- * lets it set the flag).  Under the inode-cache lock.
+ * Checked builds: the candidates must cover every dirty inode.  A dirty member that is not listed was either noted after
+ * the drain above (its note is just running: a short wait lets it set the flag, and its push is complete once the flag is
+ * seen and the stack is taken in again) or a dirtying bypassed kshim_wb_note.  The flag alone is not taken as proof: an
+ * inode whose flag is set but that is on neither the stack nor the list (a lost push) must stop the check too.  Under the
+ * inode-cache lock.
  */
 static void kshim_wbl_check_locked(struct super_block *sb)
 {
@@ -1689,9 +1691,15 @@ static void kshim_wbl_check_locked(struct super_block *sb)
 			continue;
 		for (int k = 0; k < 100000 && !__atomic_load_n(&i->kshim_wbq_flag, __ATOMIC_SEQ_CST); k++)
 			__asm__ __volatile__("pause" ::: "memory");
-		if (!__atomic_load_n(&i->kshim_wbq_flag, __ATOMIC_SEQ_CST)) {
-			printk(KERN_ERR "kshim: dirty inode %llu (state %lx) is not a writeback candidate: a dirtying did not note it\n",
-			       (unsigned long long)i->i_ino, i->i_state);
+		if (__atomic_load_n(&i->kshim_wbq_flag, __ATOMIC_SEQ_CST))
+			for (int k = 0; k < 100000 && !i->kshim_wbl_listed; k++) {
+				kshim_wbq_drain_locked(sb);
+				if (!i->kshim_wbl_listed)
+					__asm__ __volatile__("pause" ::: "memory");
+			}
+		if (!i->kshim_wbl_listed) {
+			printk(KERN_ERR "kshim: dirty inode %llu (state %lx, noted %u) is not a writeback candidate: a dirtying did not note it\n",
+			       (unsigned long long)i->i_ino, i->i_state, __atomic_load_n(&i->kshim_wbq_flag, __ATOMIC_SEQ_CST));
 			BUG();
 		}
 	}
