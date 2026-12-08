@@ -30,6 +30,13 @@
 
 #include "wine/test.h"
 
+#ifndef PDH_LOG_READ_ACCESS
+#define PDH_LOG_READ_ACCESS   0x00010000
+#define PDH_LOG_OPEN_EXISTING 0x00000004
+#define PDH_LOG_TYPE_CSV      1
+#define PDH_LOG_TYPE_BINARY   8
+#endif
+
 static HMODULE pdh;
 
 static PDH_STATUS   (WINAPI *pPdhAddEnglishCounterA)(PDH_HQUERY, LPCSTR, DWORD_PTR, PDH_HCOUNTER *);
@@ -2126,6 +2133,302 @@ static void test_perflib_help(void)
     RegCloseKey( key );
 }
 
+/* Counter type, default scale and the lowest detail level of counters, as read from Windows 10. A type of 0 and a scale
+ * of NOT_READ mean they were not read (Thread counters need an instance to be added by name). */
+#define NOT_READ 0x7fffffff
+static const struct
+{
+    const WCHAR *object, *counter;
+    DWORD type;
+    LONG scale, detail;
+}
+windows_counters[] =
+{
+    { L"Processor", L"% Processor Time", 0x21510500, 0, 100 },
+    { L"Processor", L"% User Time", 0x20510500, 0, 200 },
+    { L"Processor", L"% Privileged Time", 0x20510500, 0, 200 },
+    { L"Processor", L"Interrupts/sec", 0x10410400, -2, 100 },
+    { L"Processor", L"% DPC Time", 0x20510500, 0, 200 },
+    { L"Processor", L"% Interrupt Time", 0x20510500, 0, 200 },
+    { L"Processor", L"DPCs Queued/sec", 0x10410400, 0, 200 },
+    { L"Processor", L"DPC Rate", 0x00010000, 0, 200 },
+    { L"Processor", L"% Idle Time", 0x20510500, 0, 400 },
+    { L"Memory", L"Page Faults/sec", 0x10410400, -1, 100 },
+    { L"Memory", L"Available Bytes", 0x00010100, -6, 300 },
+    { L"Memory", L"Committed Bytes", 0x00010100, -6, 300 },
+    { L"Memory", L"Commit Limit", 0x00010100, -6, 400 },
+    { L"Memory", L"Write Copies/sec", 0x10410400, 0, 400 },
+    { L"Memory", L"Transition Faults/sec", 0x10410400, -1, 400 },
+    { L"Memory", L"Cache Faults/sec", 0x10410400, -1, 400 },
+    { L"Memory", L"Demand Zero Faults/sec", 0x10410400, -1, 400 },
+    { L"Memory", L"Pages/sec", 0x10410400, 0, 100 },
+    { L"Memory", L"Pages Input/sec", 0x10410400, 0, 100 },
+    { L"Memory", L"Page Reads/sec", 0x10410400, 0, 300 },
+    { L"Memory", L"Pages Output/sec", 0x10410400, 0, 200 },
+    { L"Memory", L"Pool Paged Bytes", 0x00010100, -5, 200 },
+    { L"Memory", L"Pool Nonpaged Bytes", 0x00010100, -5, 200 },
+    { L"Memory", L"Page Writes/sec", 0x10410400, 0, 300 },
+    { L"Memory", L"Pool Paged Allocs", 0x00010000, -2, 400 },
+    { L"Memory", L"Pool Nonpaged Allocs", 0x00010000, -2, 400 },
+    { L"Memory", L"Free System Page Table Entries", 0x00010000, -2, 400 },
+    { L"Memory", L"% Committed Bytes In Use", 0x20020400, 0, 300 },
+    { L"Memory", L"Available KBytes", 0x00010100, 0, 300 },
+    { L"Memory", L"Available MBytes", 0x00010100, 0, 300 },
+    { L"System", L"File Read Operations/sec", 0x10410400, 0, 100 },
+    { L"System", L"File Write Operations/sec", 0x10410400, 0, 100 },
+    { L"System", L"File Control Operations/sec", 0x10410400, 0, 200 },
+    { L"System", L"File Read Bytes/sec", 0x10410500, -4, 300 },
+    { L"System", L"File Write Bytes/sec", 0x10410500, -4, 300 },
+    { L"System", L"File Control Bytes/sec", 0x10410500, -3, 400 },
+    { L"System", L"Context Switches/sec", 0x10410400, -2, 200 },
+    { L"System", L"System Calls/sec", 0x10410400, -1, 200 },
+    { L"System", L"File Data Operations/sec", 0x10410400, 0, 100 },
+    { L"System", L"System Up Time", 0x30240500, -5, 100 },
+    { L"System", L"Processor Queue Length", 0x00010000, 1, 400 },
+    { L"System", L"Processes", 0x00010000, 1, 400 },
+    { L"System", L"Threads", 0x00010000, 1, 400 },
+    { L"PhysicalDisk", L"Current Disk Queue Length", 0x00010000, 1, 100 },
+    { L"PhysicalDisk", L"% Disk Time", 0x20570500, 0, 100 },
+    { L"PhysicalDisk", L"Avg. Disk Queue Length", 0x00550500, 2, 100 },
+    { L"PhysicalDisk", L"% Disk Read Time", 0x20570500, 0, 100 },
+    { L"PhysicalDisk", L"Avg. Disk Read Queue Length", 0x00550500, 2, 100 },
+    { L"PhysicalDisk", L"% Disk Write Time", 0x20570500, 0, 100 },
+    { L"PhysicalDisk", L"Avg. Disk Write Queue Length", 0x00550500, 2, 100 },
+    { L"PhysicalDisk", L"Avg. Disk sec/Transfer", 0x30020400, 3, 200 },
+    { L"PhysicalDisk", L"Avg. Disk sec/Read", 0x30020400, 3, 200 },
+    { L"PhysicalDisk", L"Avg. Disk sec/Write", 0x30020400, 3, 200 },
+    { L"PhysicalDisk", L"Disk Transfers/sec", 0x10410400, 0, 100 },
+    { L"PhysicalDisk", L"Disk Reads/sec", 0x10410400, 0, 100 },
+    { L"PhysicalDisk", L"Disk Writes/sec", 0x10410400, 0, 100 },
+    { L"PhysicalDisk", L"Disk Bytes/sec", 0x10410500, -4, 200 },
+    { L"PhysicalDisk", L"Disk Read Bytes/sec", 0x10410500, -4, 200 },
+    { L"PhysicalDisk", L"Disk Write Bytes/sec", 0x10410500, -4, 200 },
+    { L"PhysicalDisk", L"Avg. Disk Bytes/Transfer", 0x40020500, -2, 300 },
+    { L"PhysicalDisk", L"Avg. Disk Bytes/Read", 0x40020500, -2, 300 },
+    { L"PhysicalDisk", L"Avg. Disk Bytes/Write", 0x40020500, -2, 300 },
+    { L"PhysicalDisk", L"% Idle Time", 0x20570500, 0, 200 },
+    { L"PhysicalDisk", L"Split IO/Sec", 0x10410400, 0, 200 },
+    { L"Network Interface", L"Bytes Total/sec", 0x10410500, -4, 200 },
+    { L"Network Interface", L"Packets/sec", 0x10410500, -1, 200 },
+    { L"Network Interface", L"Packets Received/sec", 0x10410500, -1, 200 },
+    { L"Network Interface", L"Packets Sent/sec", 0x10410500, -1, 200 },
+    { L"Network Interface", L"Current Bandwidth", 0x00010100, -6, 200 },
+    { L"Network Interface", L"Bytes Received/sec", 0x10410500, -4, 200 },
+    { L"Network Interface", L"Packets Received Errors", 0x00010100, 0, 200 },
+    { L"Network Interface", L"Bytes Sent/sec", 0x10410500, -4, 200 },
+    { L"Network Interface", L"Packets Outbound Errors", 0x00010100, 0, 200 },
+    { L"Process", L"% Processor Time", 0x20510500, 0, 100 },
+    { L"Process", L"% User Time", 0x20510500, 0, 200 },
+    { L"Process", L"% Privileged Time", 0x20510500, 0, 200 },
+    { L"Process", L"Virtual Bytes Peak", 0x00010100, -6, 300 },
+    { L"Process", L"Virtual Bytes", 0x00010100, -6, 300 },
+    { L"Process", L"Page Faults/sec", 0x10410400, -1, 100 },
+    { L"Process", L"Working Set Peak", 0x00010100, -5, 200 },
+    { L"Process", L"Working Set", 0x00010100, -5, 100 },
+    { L"Process", L"Private Bytes", 0x00010100, -5, 200 },
+    { L"Process", L"Thread Count", 0x00010000, 0, 200 },
+    { L"Process", L"Priority Base", 0x00010000, 0, 200 },
+    { L"Process", L"Pool Paged Bytes", 0x00010000, -5, 200 },
+    { L"Process", L"Pool Nonpaged Bytes", 0x00010000, -5, 200 },
+    { L"Process", L"Handle Count", 0x00010000, 0, 200 },
+    { L"Process", L"ID Process", 0x00010000, -1, 100 },
+    { L"Process", L"Creating Process ID", 0x00010000, -1, 100 },
+    { L"Process", L"Page File Bytes Peak", 0x00010100, -6, 200 },
+    { L"Process", L"Page File Bytes", 0x00010100, -6, 200 },
+    { L"Process", L"Elapsed Time", 0x30240500, -4, 200 },
+    { L"Paging File", L"% Usage", 0x20020400, 0, 200 },
+    { L"Paging File", L"% Usage Peak", 0x20020400, 0, 200 },
+    { L"LogicalDisk", L"% Free Space", 0x20020400, 0, 100 },
+    { L"LogicalDisk", L"Free Megabytes", 0x00010000, 0, 100 },
+    { L"LogicalDisk", L"Current Disk Queue Length", 0x00010000, 1, 100 },
+    { L"LogicalDisk", L"% Disk Time", 0x20570500, 0, 100 },
+    { L"LogicalDisk", L"Avg. Disk Queue Length", 0x00550500, 2, 100 },
+    { L"LogicalDisk", L"% Disk Read Time", 0x20570500, 0, 100 },
+    { L"LogicalDisk", L"Avg. Disk Read Queue Length", 0x00550500, 2, 100 },
+    { L"LogicalDisk", L"% Disk Write Time", 0x20570500, 0, 100 },
+    { L"LogicalDisk", L"Avg. Disk Write Queue Length", 0x00550500, 2, 100 },
+    { L"LogicalDisk", L"Avg. Disk sec/Transfer", 0x30020400, 3, 200 },
+    { L"LogicalDisk", L"Avg. Disk sec/Read", 0x30020400, 3, 200 },
+    { L"LogicalDisk", L"Avg. Disk sec/Write", 0x30020400, 3, 200 },
+    { L"LogicalDisk", L"Disk Transfers/sec", 0x10410400, 0, 100 },
+    { L"LogicalDisk", L"Disk Reads/sec", 0x10410400, 0, 100 },
+    { L"LogicalDisk", L"Disk Writes/sec", 0x10410400, 0, 100 },
+    { L"LogicalDisk", L"Disk Bytes/sec", 0x10410500, -4, 200 },
+    { L"LogicalDisk", L"Disk Read Bytes/sec", 0x10410500, -4, 200 },
+    { L"LogicalDisk", L"Disk Write Bytes/sec", 0x10410500, -4, 200 },
+    { L"LogicalDisk", L"Avg. Disk Bytes/Transfer", 0x40020500, -2, 300 },
+    { L"LogicalDisk", L"Avg. Disk Bytes/Read", 0x40020500, -2, 300 },
+    { L"LogicalDisk", L"Avg. Disk Bytes/Write", 0x40020500, -2, 300 },
+    { L"LogicalDisk", L"% Idle Time", 0x20570500, 0, 200 },
+    { L"LogicalDisk", L"Split IO/Sec", 0x10410400, 0, 200 },
+    { L"Thread", L"Context Switches/sec", 0, NOT_READ, 200 },
+    { L"Thread", L"% Processor Time", 0, NOT_READ, 100 },
+    { L"Thread", L"% User Time", 0, NOT_READ, 200 },
+    { L"Thread", L"% Privileged Time", 0, NOT_READ, 200 },
+    { L"Thread", L"Elapsed Time", 0, NOT_READ, 200 },
+    { L"Thread", L"Priority Current", 0, NOT_READ, 200 },
+    { L"Thread", L"Priority Base", 0, NOT_READ, 200 },
+    { L"Thread", L"Thread State", 0, NOT_READ, 400 },
+    { L"Thread", L"Thread Wait Reason", 0, NOT_READ, 400 },
+    { L"Thread", L"ID Process", 0, NOT_READ, 400 },
+    { L"Thread", L"ID Thread", 0, NOT_READ, 400 },
+    { L"Processor Information", L"% Processor Time", 0x21510500, 0, 100 },
+    { L"Processor Information", L"% User Time", 0x20510500, 0, 100 },
+    { L"Processor Information", L"% Privileged Time", 0x20510500, 0, 100 },
+    { L"Processor Information", L"Interrupts/sec", 0x10410400, 0, 100 },
+    { L"Processor Information", L"% DPC Time", 0x20510500, 0, 100 },
+    { L"Processor Information", L"% Interrupt Time", 0x20510500, 0, 100 },
+    { L"Processor Information", L"DPCs Queued/sec", 0x10410400, 0, 100 },
+    { L"Processor Information", L"DPC Rate", 0x00010000, 0, 100 },
+    { L"Processor Information", L"% Idle Time", 0x20510500, 0, 100 },
+    { L"Processor Information", L"% Processor Utility", 0x40020500, 0, 100 },
+};
+
+static BOOL multi_contains( const WCHAR *list, const WCHAR *name )
+{
+    for (; list && *list; list += lstrlenW( list ) + 1)
+        if (!lstrcmpW( list, name )) return TRUE;
+    return FALSE;
+}
+
+/* the counters of an object at a detail level, as a multi-string the caller frees */
+static WCHAR *enum_counters( const WCHAR *object, DWORD level )
+{
+    DWORD clen = 0, ilen = 0;
+    WCHAR *counters, *instances;
+    PDH_STATUS status;
+
+    status = PdhEnumObjectItemsW( NULL, NULL, object, NULL, &clen, NULL, &ilen, level, 0 );
+    ok(status == PDH_MORE_DATA, "%s: PdhEnumObjectItemsW returned 0x%08lx\n", wine_dbgstr_w(object), status);
+    counters = calloc( clen + 2, sizeof(WCHAR) );
+    instances = calloc( ilen + 2, sizeof(WCHAR) );
+    clen += 2;
+    ilen += 2;
+    status = PdhEnumObjectItemsW( NULL, NULL, object, counters, &clen, instances, &ilen, level, 0 );
+    ok(status == ERROR_SUCCESS, "%s: PdhEnumObjectItemsW returned 0x%08lx\n", wine_dbgstr_w(object), status);
+    free( instances );
+    return counters;
+}
+
+static void test_windows_counters(void)
+{
+    static const WCHAR *objects[] = { L"Processor", L"Memory", L"System", L"PhysicalDisk", L"Network Interface",
+                                      L"Process", L"Paging File", L"LogicalDisk", L"Thread", L"Processor Information" };
+    static const DWORD levels[] = { PERF_DETAIL_NOVICE, PERF_DETAIL_ADVANCED, PERF_DETAIL_EXPERT, PERF_DETAIL_WIZARD };
+    unsigned int i, j, k;
+
+    for (i = 0; i < ARRAY_SIZE(objects); i++)
+    {
+        WCHAR *lists[ARRAY_SIZE(levels)];
+
+        for (k = 0; k < ARRAY_SIZE(levels); k++) lists[k] = enum_counters( objects[i], levels[k] );
+
+        for (j = 0; j < ARRAY_SIZE(windows_counters); j++)
+        {
+            const WCHAR *counter = windows_counters[j].counter;
+            BOOL has_instances = wcscmp( objects[i], L"Memory" ) && wcscmp( objects[i], L"System" );
+            PDH_COUNTER_INFO_W *info;
+            PDH_HCOUNTER hcounter;
+            PDH_HQUERY query;
+            WCHAR path[256];
+            PDH_STATUS status;
+            DWORD size = 0;
+
+            if (wcscmp( windows_counters[j].object, objects[i] )) continue;
+
+            for (k = 0; k < ARRAY_SIZE(levels); k++)
+                ok(multi_contains( lists[k], counter ) == (windows_counters[j].detail <= (LONG)levels[k]),
+                   "%s\\%s: listed %d at level %lu, lowest level %ld\n", wine_dbgstr_w(objects[i]), wine_dbgstr_w(counter),
+                   multi_contains( lists[k], counter ), levels[k], windows_counters[j].detail);
+
+            if (has_instances) swprintf( path, ARRAY_SIZE(path), L"\\%ls(*)\\%ls", objects[i], counter );
+            else swprintf( path, ARRAY_SIZE(path), L"\\%ls\\%ls", objects[i], counter );
+            status = PdhOpenQueryW( NULL, 0, &query );
+            ok(status == ERROR_SUCCESS, "PdhOpenQueryW returned 0x%08lx\n", status);
+            status = PdhAddCounterW( query, path, 0, &hcounter );
+            ok(status == ERROR_SUCCESS, "%s: PdhAddCounterW returned 0x%08lx\n", wine_dbgstr_w(path), status);
+            if (status == ERROR_SUCCESS)
+            {
+                status = PdhGetCounterInfoW( hcounter, FALSE, &size, NULL );
+                ok(status == PDH_MORE_DATA, "%s: PdhGetCounterInfoW returned 0x%08lx\n", wine_dbgstr_w(path), status);
+                info = calloc( 1, size );
+                status = PdhGetCounterInfoW( hcounter, FALSE, &size, info );
+                ok(status == ERROR_SUCCESS, "%s: PdhGetCounterInfoW returned 0x%08lx\n", wine_dbgstr_w(path), status);
+                if (!status)
+                {
+                    if (windows_counters[j].type)
+                        ok(info->dwType == windows_counters[j].type, "%s: type 0x%08lx, expected 0x%08lx\n",
+                           wine_dbgstr_w(path), info->dwType, windows_counters[j].type);
+                    if (windows_counters[j].scale != NOT_READ)
+                        ok(info->lDefaultScale == windows_counters[j].scale, "%s: default scale %ld, expected %ld\n",
+                           wine_dbgstr_w(path), info->lDefaultScale, windows_counters[j].scale);
+                }
+                free( info );
+            }
+            PdhCloseQuery( query );
+        }
+        for (k = 0; k < ARRAY_SIZE(levels); k++) free( lists[k] );
+    }
+}
+
+static void test_log_entry_points(void)
+{
+    PDH_STATUS (WINAPI *pPdhOpenLogW)(LPCWSTR, DWORD, LPDWORD, PDH_HQUERY, DWORD, LPCWSTR, PDH_HLOG *);
+    PDH_STATUS (WINAPI *pPdhEnumLogSetNamesW)(LPCWSTR, LPWSTR, LPDWORD);
+    LONG (WINAPI *pPdhVbIsGoodStatus)(LONG);
+    HMODULE module = GetModuleHandleA( "pdh.dll" );
+    WCHAR path[MAX_PATH], buffer[256];
+    PDH_HLOG log;
+    PDH_STATUS status;
+    DWORD type, size;
+    LONG good;
+
+    /* a file that does not exist: the temporary directory with a name nobody creates */
+    GetTempPathW( ARRAY_SIZE(path), path );
+    lstrcatW( path, L"pdh-no-such-log-file.blg" );
+    DeleteFileW( path );
+
+    pPdhOpenLogW = (void *)GetProcAddress( module, "PdhOpenLogW" );
+    pPdhEnumLogSetNamesW = (void *)GetProcAddress( module, "PdhEnumLogSetNamesW" );
+    pPdhVbIsGoodStatus = (void *)GetProcAddress( module, "PdhVbIsGoodStatus" );
+
+    if (pPdhVbIsGoodStatus)
+    {
+        good = pPdhVbIsGoodStatus( 0 );
+        ok(good == 1, "PdhVbIsGoodStatus(0) returned %ld\n", good);
+        good = pPdhVbIsGoodStatus( PDH_CSTATUS_NO_MACHINE );
+        ok(good == 0, "PdhVbIsGoodStatus(PDH_CSTATUS_NO_MACHINE) returned %ld\n", good);
+    }
+    else skip( "PdhVbIsGoodStatus is not exported\n" );
+
+    if (pPdhOpenLogW)
+    {
+        static const DWORD types[] = { PDH_LOG_TYPE_CSV, PDH_LOG_TYPE_BINARY };
+        unsigned int i;
+
+        for (i = 0; i < ARRAY_SIZE(types); i++)
+        {
+            type = types[i];
+            log = NULL;
+            status = pPdhOpenLogW( path, PDH_LOG_READ_ACCESS | PDH_LOG_OPEN_EXISTING, &type, NULL, 0, NULL, &log );
+            ok(status == PDH_FILE_NOT_FOUND, "type %lu: PdhOpenLogW returned 0x%08lx\n", types[i], status);
+            ok(!log, "type %lu: handle %p\n", types[i], log);
+            ok(type == types[i], "type %lu: type changed to %lu\n", types[i], type);
+        }
+    }
+    else skip( "PdhOpenLogW is not exported\n" );
+
+    if (pPdhEnumLogSetNamesW)
+    {
+        size = 256;
+        buffer[0] = 0;
+        status = pPdhEnumLogSetNamesW( path, buffer, &size );
+        ok(status == PDH_SQL_CONNECT_FAILED, "PdhEnumLogSetNamesW returned 0x%08lx\n", status);
+        ok(size == 256, "length changed to %lu\n", size);
+    }
+    else skip( "PdhEnumLogSetNamesW is not exported\n" );
+}
+
 START_TEST(pdh)
 {
     if (!is_lang_english())
@@ -2191,4 +2494,6 @@ START_TEST(pdh)
     test_more_objects();
     test_more_values();
     test_perflib_help();
+    test_windows_counters();
+    test_log_entry_points();
 }

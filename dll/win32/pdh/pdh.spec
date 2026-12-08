@@ -22,8 +22,8 @@
 @ stdcall PdhConnectMachineW(wstr)
 @ stub PdhCreateSQLTablesA
 @ stub PdhCreateSQLTablesW
-@ stub PdhEnumLogSetNamesA
-@ stub PdhEnumLogSetNamesW
+@ stdcall PdhEnumLogSetNamesA(str ptr ptr)
+@ stdcall PdhEnumLogSetNamesW(wstr ptr ptr)
 @ stdcall PdhEnumMachinesA(str ptr ptr)
 @ stdcall PdhEnumMachinesHA(ptr ptr ptr)
 @ stdcall PdhEnumMachinesHW(ptr ptr ptr)
@@ -81,8 +81,8 @@
 @ stdcall PdhLookupPerfNameByIndexW(wstr long ptr ptr)
 @ stdcall PdhMakeCounterPathA(ptr ptr ptr long)
 @ stdcall PdhMakeCounterPathW(ptr ptr ptr long)
-@ stub PdhOpenLogA
-@ stub PdhOpenLogW
+@ stdcall PdhOpenLogA(str long ptr ptr long str ptr)
+@ stdcall PdhOpenLogW(wstr long ptr ptr long wstr ptr)
 @ stdcall PdhOpenQuery(wstr long ptr) PdhOpenQueryW
 @ stdcall PdhOpenQueryA(str long ptr)
 @ stdcall PdhOpenQueryH(ptr long ptr)
@@ -148,7 +148,7 @@
 @ stdcall PdhVbGetDoubleCounterValue(ptr ptr)
 @ stub PdhVbGetLogFileSize
 @ stub PdhVbGetOneCounterPath
-@ stub PdhVbIsGoodStatus
+@ stdcall PdhVbIsGoodStatus(long)
 @ stub PdhVbOpenLog
 @ stub PdhVbOpenQuery
 @ stub PdhVbUpdateLog
