@@ -828,6 +828,7 @@ static int ext4_xattr_write_to_disk(struct ext4_xattr_ref *xattr_ref)
 {
 	int ret = 0;
 	BOOL block_modified = FALSE;
+	BOOL need_block;
 	void *ibody_data = NULL;
 	void *block_data = NULL;
 	size_t inode_size_rem, block_size_rem;
@@ -855,8 +856,31 @@ static int ext4_xattr_write_to_disk(struct ext4_xattr_ref *xattr_ref)
 
 		xattr_ref->IsOnDiskInodeDirty = TRUE;
 	}
+	/* the block is needed when the EAs do not fit the inode or an item is
+	   not kept in the inode */
+	need_block = xattr_ref->ea_size > inode_size_rem;
+	list_for_each_entry(item, &xattr_ref->ordered_list, struct ext4_xattr_item, list_node) {
+		if (!item->in_inode)
+			need_block = TRUE;
+	}
+
+	/* a block shared with other inodes (Linux shares identical EA blocks,
+	   h_refcount > 1) is not this inode's to change: leave it to them with
+	   one reference less, as Linux copies it before a change */
+	if (xattr_ref->block_loaded &&
+	    le32_to_cpu(EXT4_XATTR_BHDR(xattr_ref->block_bh)->h_refcount) != 1) {
+		le32_add_cpu(&EXT4_XATTR_BHDR(xattr_ref->block_bh)->h_refcount, -1);
+		extents_mark_buffer_dirty(xattr_ref->block_bh);
+		extents_brelse(xattr_ref->block_bh);
+		xattr_ref->block_bh = NULL;
+		xattr_ref->block_loaded = FALSE;
+		xattr_ref->inode_ref->Inode.i_file_acl = 0;
+		xattr_ref->inode_ref->Inode.i_blocks -= xattr_ref->fs->BlockSize >> 9;
+		xattr_ref->IsOnDiskInodeDirty = TRUE;
+	}
+
 	/* If we need an extra block to hold the EA entries*/
-	if (xattr_ref->ea_size > inode_size_rem) {
+	if (need_block) {
 		if (!xattr_ref->block_loaded) {
 			ret = ext4_xattr_try_alloc_block(xattr_ref);
 			if (ret != 0)
@@ -870,27 +894,11 @@ static int ext4_xattr_write_to_disk(struct ext4_xattr_ref *xattr_ref)
 		block_size_rem -= sizeof(struct ext4_xattr_header);
 
 		extents_mark_buffer_dirty(xattr_ref->block_bh);
-	} else {
-		/* We don't need an extra block.*/
-		if (xattr_ref->block_loaded) {
-			block_header = EXT4_XATTR_BHDR(xattr_ref->block_bh);
-			le32_add_cpu(&block_header->h_refcount, -1);
-			if (!block_header->h_refcount) {
-				ext4_xattr_try_free_block(xattr_ref);
-				block_header = NULL;
-			} else {
-				block_entry =
-				    EXT4_XATTR_BFIRST(xattr_ref->block_bh);
-				block_data =
-				    (char *)block_header + block_size_rem;
-				block_size_rem -=
-				    sizeof(struct ext4_xattr_header);
-				xattr_ref->inode_ref->Inode.i_file_acl = 0;
-
-				xattr_ref->IsOnDiskInodeDirty = TRUE;
-				extents_mark_buffer_dirty(xattr_ref->block_bh);
-			}
-		}
+	} else if (xattr_ref->block_loaded) {
+		/* We don't need an extra block: this inode's own block (a
+		   shared one was left above) is freed */
+		ext4_xattr_try_free_block(xattr_ref);
+		block_header = NULL;
 	}
 
 	list_for_each_entry(item, &xattr_ref->ordered_list, struct ext4_xattr_item, list_node) {
@@ -1174,8 +1182,6 @@ int ext4_fs_put_xattr_ref(struct ext4_xattr_ref *ref)
 	sector_t orig_file_acl = ref->inode_ref->Inode.i_file_acl;
 	ret = ext4_xattr_write_to_disk(ref);
 	if (ref->IsOnDiskInodeDirty) {
-		ASSERT(ref->fs->InodeSize > EXT4_GOOD_OLD_INODE_SIZE);
-
 		/* As we may do block allocation in ext4_xattr_write_to_disk */
 		if (ret)
 			ref->inode_ref->Inode.i_file_acl = orig_file_acl;
@@ -1183,7 +1189,9 @@ int ext4_fs_put_xattr_ref(struct ext4_xattr_ref *ref)
 		if (!ret) {
 			ret = Ext2SaveInode(ref->IrpContext, ref->fs, &ref->inode_ref->Inode)
 				? 0 : -EIO;
-			if (!ret) {
+			/* an inode without an EA area (128 bytes) changed i_file_acl
+			   and i_blocks only, which Ext2SaveInode wrote */
+			if (!ret && ext4_xattr_inode_space(ref) > 0) {
 				ret = Ext2SaveInodeXattr(ref->IrpContext,
 						ref->fs,
 						&ref->inode_ref->Inode,
