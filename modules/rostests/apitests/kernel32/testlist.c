@@ -14,6 +14,7 @@ extern void func_Wow64Process(void);
 extern void func_Wow64Threads(void);
 extern void func_Wow64ThreadAddressCost(void);
 extern void func_Wow64ThreadNativeStack(void);
+extern void func_Wow64ThreadInitialContext(void);
 extern void func_Wow64Debugger(void);
 extern void func_ThreadGroupAffinity(void);
 extern void func_Wow64CreateThreadAccess(void);
@@ -353,6 +354,7 @@ const struct test winetest_testlist[] =
     { "Wow64Threads", func_Wow64Threads },
     { "Wow64ThreadAddressCost", func_Wow64ThreadAddressCost },
     { "Wow64ThreadNativeStack", func_Wow64ThreadNativeStack },
+    { "Wow64ThreadInitialContext", func_Wow64ThreadInitialContext },
     { "Wow64Debugger", func_Wow64Debugger },
     { "ThreadGroupAffinity", func_ThreadGroupAffinity },
     { "Wow64CreateThreadAccess", func_Wow64CreateThreadAccess },
