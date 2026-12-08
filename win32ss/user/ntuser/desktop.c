@@ -4959,4 +4959,209 @@ NtUserSetThreadDesktop(HDESK hDesktop)
     return ret;
 }
 
+/*
+ * The desktop that STARTUPINFO.lpDesktop names is opened by the new process when it first connects to USER, some
+ * time after CreateProcess has returned. A desktop is deleted when its last handle is closed, so a parent that
+ * closes its own handle right after CreateProcess took the desktop away from the child. On Windows the child has
+ * its desktop before CreateProcess returns. Here the process creation (csrss, NtUserNotifyProcessCreate) opens a
+ * kernel handle to the named desktop, only to keep it, and only if the creator holds that desktop open itself: the
+ * child still opens (and is checked for) its desktop itself as before, then IntReleaseStartupDesktopPin gives the
+ * pin back. A process that never connects to USER gives it back when it ends.
+ */
+typedef struct _DESKTOP_PIN
+{
+    LIST_ENTRY Entry;
+    HANDLE ProcessId;
+    HANDLE hDesktop;
+} DESKTOP_PIN, *PDESKTOP_PIN;
+
+#define DESKTOP_PIN_MAX_PATH    256     /* WCHARs of "WinSta\Desktop" */
+
+static LIST_ENTRY gDesktopPins = { &gDesktopPins, &gDesktopPins };
+static KSPIN_LOCK gDesktopPinLock;
+static LONG gDesktopPinNotify;
+
+VOID
+IntReleaseStartupDesktopPin(_In_ HANDLE ProcessId)
+{
+    PLIST_ENTRY Entry;
+    PDESKTOP_PIN Pin = NULL;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&gDesktopPinLock, &OldIrql);
+    for (Entry = gDesktopPins.Flink; Entry != &gDesktopPins; Entry = Entry->Flink)
+    {
+        PDESKTOP_PIN Item = CONTAINING_RECORD(Entry, DESKTOP_PIN, Entry);
+
+        if (Item->ProcessId == ProcessId)
+        {
+            RemoveEntryList(&Item->Entry);
+            Pin = Item;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&gDesktopPinLock, OldIrql);
+
+    if (Pin)
+    {
+        ObCloseHandle(Pin->hDesktop, KernelMode);
+        ExFreePoolWithTag(Pin, USERTAG_DESKTOPPIN);
+    }
+}
+
+static VOID
+NTAPI
+IntDesktopPinProcessNotify(
+    _In_ HANDLE ParentId,
+    _In_ HANDLE ProcessId,
+    _In_ BOOLEAN Create)
+{
+    UNREFERENCED_PARAMETER(ParentId);
+
+    if (!Create)
+        IntReleaseStartupDesktopPin(ProcessId);
+}
+
+/* Called with the USER lock, by csrss while it creates the process (NtUserNotifyProcessCreate) */
+VOID
+IntPinStartupDesktop(_In_ PEPROCESS Process)
+{
+    WCHAR Path[DESKTOP_PIN_MAX_PATH + 1];
+    PWSTR Desktop = NULL;
+    SIZE_T Length = 0;
+    KAPC_STATE ApcState;
+    PRTL_USER_PROCESS_PARAMETERS Params;
+    UNICODE_STRING WinStaName, DesktopName, FullName;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE hWinSta = NULL, hDesktop = NULL;
+    PVOID DesktopObject;
+    BOOLEAN Held;
+    PDESKTOP_PIN Pin;
+    PWSTR Separator;
+    KIRQL OldIrql;
+    NTSTATUS Status;
+    WCHAR WinStaPath[MAX_PATH];
+
+    ASSERT(UserIsEnteredExclusive());
+
+    if (!Process->Peb)
+        return;
+
+    /* The parameters are the new process's own memory, written by its parent: nothing in them is trusted */
+    KeStackAttachProcess(&Process->Pcb, &ApcState);
+    _SEH2_TRY
+    {
+        Params = Process->Peb->ProcessParameters;
+        if (Params)
+        {
+            ProbeForRead(Params, sizeof(*Params), sizeof(UCHAR));
+            Length = Params->DesktopInfo.Length / sizeof(WCHAR);
+            Desktop = Params->DesktopInfo.Buffer;
+            /* Not normalized yet: an offset from the parameters */
+            if (!(Params->Flags & RTL_USER_PROCESS_PARAMETERS_NORMALIZED))
+                Desktop = (PWSTR)((PUCHAR)Params + (ULONG_PTR)Desktop);
+            if (Length > 1 && Length <= DESKTOP_PIN_MAX_PATH)
+            {
+                ProbeForRead(Desktop, Length * sizeof(WCHAR), sizeof(WCHAR));
+                RtlCopyMemory(Path, Desktop, Length * sizeof(WCHAR));
+            }
+            else
+            {
+                Length = 0;
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Length = 0;
+    }
+    _SEH2_END;
+    KeUnstackDetachProcess(&ApcState);
+
+    if (Length == 0)
+        return;
+    Path[Length] = UNICODE_NULL;
+
+    /* "WinSta\Desktop", or "Desktop" on the interactive window station */
+    Separator = wcschr(Path, OBJ_NAME_PATH_SEPARATOR);
+    if (Separator)
+    {
+        RtlInitEmptyUnicodeString(&WinStaName, Path, (USHORT)((Separator - Path) * sizeof(WCHAR)));
+        WinStaName.Length = WinStaName.MaximumLength;
+        RtlInitUnicodeString(&DesktopName, Separator + 1);
+    }
+    else
+    {
+        RtlInitUnicodeString(&WinStaName, L"WinSta0");
+        RtlInitUnicodeString(&DesktopName, Path);
+    }
+    if (WinStaName.Length == 0 || DesktopName.Length == 0 ||
+        gustrWindowStationsDir.Length + sizeof(OBJ_NAME_PATH_SEPARATOR) + WinStaName.Length >= sizeof(WinStaPath))
+        return;
+
+    RtlInitEmptyUnicodeString(&FullName, WinStaPath, sizeof(WinStaPath));
+    RtlCopyUnicodeString(&FullName, &gustrWindowStationsDir);
+    RtlAppendUnicodeToString(&FullName, L"\\");
+    RtlAppendUnicodeStringToString(&FullName, &WinStaName);
+
+    InitializeObjectAttributes(&ObjectAttributes, &FullName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ObOpenObjectByName(&ObjectAttributes, ExWindowStationObjectType, KernelMode, NULL, MAXIMUM_ALLOWED, NULL,
+                                &hWinSta);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    InitializeObjectAttributes(&ObjectAttributes, &DesktopName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, hWinSta, NULL);
+    Status = ObOpenObjectByName(&ObjectAttributes, ExDesktopObjectType, KernelMode, NULL, MAXIMUM_ALLOWED, NULL,
+                                &hDesktop);
+    ObCloseHandle(hWinSta, KernelMode);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    /* This must not let a process keep alive a desktop it could not keep alive itself: only a desktop that the
+       creator (the parent of the new process) holds open, as its own startup desktop or by a handle, is pinned */
+    Held = FALSE;
+    if (NT_SUCCESS(ObReferenceObjectByHandle(hDesktop, 0, ExDesktopObjectType, KernelMode, &DesktopObject, NULL)))
+    {
+        PEPROCESS Parent;
+        HANDLE hInParent;
+
+        if (NT_SUCCESS(PsLookupProcessByProcessId(Process->InheritedFromUniqueProcessId, &Parent)))
+        {
+            PPROCESSINFO ppiParent = PsGetProcessWin32Process(Parent);
+
+            if (ppiParent && ppiParent->rpdeskStartup == DesktopObject)
+                Held = TRUE;
+            else
+                Held = ObFindHandleForObject(Parent, DesktopObject, ExDesktopObjectType, NULL, &hInParent);
+            ObDereferenceObject(Parent);
+        }
+        ObDereferenceObject(DesktopObject);
+    }
+    if (!Held)
+    {
+        ObCloseHandle(hDesktop, KernelMode);
+        return;
+    }
+
+    Pin = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Pin), USERTAG_DESKTOPPIN);
+    if (!Pin)
+    {
+        ObCloseHandle(hDesktop, KernelMode);
+        return;
+    }
+    Pin->ProcessId = PsGetProcessId(Process);
+    Pin->hDesktop = hDesktop;
+
+    /* A process that ends before it connects gives its pin back */
+    if (InterlockedCompareExchange(&gDesktopPinNotify, 1, 0) == 0)
+    {
+        if (!NT_SUCCESS(PsSetCreateProcessNotifyRoutine(IntDesktopPinProcessNotify, FALSE)))
+            InterlockedExchange(&gDesktopPinNotify, 0);
+    }
+
+    KeAcquireSpinLock(&gDesktopPinLock, &OldIrql);
+    InsertTailList(&gDesktopPins, &Pin->Entry);
+    KeReleaseSpinLock(&gDesktopPinLock, OldIrql);
+}
+
 /* EOF */

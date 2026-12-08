@@ -1967,6 +1967,7 @@ WSPAccept(
     BOOLEAN                     Ipv6Socket;
     TDIADDR_SOCKADDR6           CalleeAddress6;
     HANDLE                      SockEvent;
+    ULONG                       AcceptRetries = 0;
 
     /* Get the Socket Structure associate to this Socket*/
     Socket = GetSocketStructure(Handle);
@@ -2005,6 +2006,7 @@ WSPAccept(
     /* Dynamic Structure...ugh */
     ListenReceiveData = (PAFD_RECEIVED_ACCEPT_DATA)ReceiveBuffer;
 
+AcceptNextConnection:
     /* If this is non-blocking, make sure there's something for us to accept */
     if (Socket->SharedData->NonBlocking)
     {
@@ -2374,6 +2376,17 @@ WSPAccept(
     {
         MsafdWaitForAlert(SockEvent);
         Status = IOSB.Status;
+    }
+
+    if (Status == STATUS_REQUEST_NOT_ACCEPTED)
+    {
+        /* Another thread that accepts on this listener was offered the same connection and took it first. Nothing
+         * of this pass is kept: the socket made for it is closed, the buffers of the condition function were freed
+         * after it ran, and the next pass waits (or, on a non-blocking socket, looks) for the next connection
+         * again, so the condition function runs for that one. Give the thread that won the processor first */
+        WSPCloseSocket( AcceptSocket, lpErrno );
+        Sleep(AcceptRetries++ == 0 ? 0 : 1);
+        goto AcceptNextConnection;
     }
 
     Socket->SharedData->SocketLastError = TranslateNtStatusError(Status);

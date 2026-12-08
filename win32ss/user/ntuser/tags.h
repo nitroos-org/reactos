@@ -282,6 +282,7 @@
 #define USERTAG_SWP                      'wssU'
 #define USERTAG_SYSTEM                   'yssU'
 #define USERTAG_TRACKDESKTOP             'dtsU'
+#define USERTAG_DESKTOPPIN               'pdsU'
 #define USERTAG_THREADINFO               'itsU'
 #define USERTAG_STACK                    'ktsU'
 #define USERTAG_TIMER                    'mtsU'

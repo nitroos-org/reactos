@@ -111,6 +111,24 @@ static NTSTATUS SatisfyAccept(PAFD_DEVICE_EXTENSION DeviceExt,
     return UnlockAndMaybeComplete(FCB, Status, Irp, 0);
 }
 
+/* The queued connection a wait for a connection is given: the oldest one no wait was given yet, so that threads that
+ * accept on one listener each get a connection of their own. When every queued connection was given to a wait already
+ * the oldest is given again: that wait may never come back to accept it (its thread ended, the connection was deferred),
+ * so no connection is ever held back; a second accept of the same connection fails and its caller asks again. The queue
+ * is not empty */
+static PLIST_ENTRY NextConnectionToOffer(PAFD_FCB FCB)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = FCB->PendingConnections.Flink; Entry != &FCB->PendingConnections; Entry = Entry->Flink)
+    {
+        if (!CONTAINING_RECORD(Entry, AFD_TDI_OBJECT_QELT, ListEntry)->Offered)
+            return Entry;
+    }
+
+    return FCB->PendingConnections.Flink;
+}
+
 static NTSTATUS SatisfyPreAccept( PIRP Irp, PAFD_TDI_OBJECT_QELT Qelt ) {
     PAFD_RECEIVED_ACCEPT_DATA ListenReceive =
         (PAFD_RECEIVED_ACCEPT_DATA)Irp->AssociatedIrp.SystemBuffer;
@@ -132,6 +150,7 @@ static NTSTATUS SatisfyPreAccept( PIRP Irp, PAFD_TDI_OBJECT_QELT Qelt ) {
     }
 
     ListenReceive->SequenceNumber = Qelt->Seq;
+    Qelt->Offered = TRUE;
 
     AFD_DbgPrint(MID_TRACE,("Giving SEQ %u to userland\n", Qelt->Seq));
     AFD_DbgPrint(MID_TRACE,("Socket Address (K) %p (U) %p\n",
@@ -615,7 +634,8 @@ static VOID NTAPI AcceptWorker(PDEVICE_OBJECT DeviceObject, PVOID Context)
                 continue;
 
             RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
-            PendingConn = RemoveHeadList(&FCB->PendingConnections);
+            PendingConn = NextConnectionToOffer(FCB);
+            RemoveEntryList(PendingConn);
             Qelt = CONTAINING_RECORD(PendingConn, AFD_TDI_OBJECT_QELT, ListEntry);
             SatisfySuperAccept(FCB, Irp, Qelt);
             FreeQueuedConnection(Qelt);
@@ -719,6 +739,7 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
         FCB->Connection.Object = NULL;
         FCB->Connection.Handle = INVALID_HANDLE_VALUE;
         Qelt->Seq = FCB->ConnSeq++;
+        Qelt->Offered = FALSE;
         AFD_DbgPrint(MID_TRACE,("Address Type: %u (RA %p)\n",
                                 AddressType,
                                 FCB->ListenIrp.
@@ -744,7 +765,7 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
         !IsListEmpty( &FCB->PendingConnections ) ) {
         PLIST_ENTRY PendingIrp  =
             RemoveHeadList( &FCB->PendingIrpList[FUNCTION_PREACCEPT] );
-        PLIST_ENTRY PendingConn = FCB->PendingConnections.Flink;
+        PLIST_ENTRY PendingConn = NextConnectionToOffer(FCB);
         PIRP PendingIrpPtr = CONTAINING_RECORD(PendingIrp, IRP, Tail.Overlay.ListEntry);
         PAFD_TDI_OBJECT_QELT ConnectionData = CONTAINING_RECORD( PendingConn, AFD_TDI_OBJECT_QELT, ListEntry);
         if (PendingIrpPtr->Tail.Overlay.DriverContext[2] && PendingIrpPtr->Tail.Overlay.DriverContext[3])
@@ -910,7 +931,7 @@ NTSTATUS AfdWaitForListen( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if( !SocketAcquireStateLock( FCB ) ) return LostSocket( Irp );
 
     if( !IsListEmpty( &FCB->PendingConnections ) ) {
-        PLIST_ENTRY PendingConn = FCB->PendingConnections.Flink;
+        PLIST_ENTRY PendingConn = NextConnectionToOffer(FCB);
 
         /* We have a pending connection ... complete this irp right away */
         Status = SatisfyPreAccept
@@ -1071,9 +1092,11 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
         }
     }
 
+    /* The connection the caller names is not queued (another accept took it): a status of its own, which msafd
+     * answers with a new wait */
     AFD_DbgPrint(MIN_TRACE,("No connection waiting\n"));
 
-    return UnlockAndMaybeComplete( FCB, STATUS_UNSUCCESSFUL, Irp, 0 );
+    return UnlockAndMaybeComplete( FCB, STATUS_REQUEST_NOT_ACCEPTED, Irp, 0 );
 }
 
 #define AFD_MIN_SUPER_ACCEPT_REMOTE_LENGTH 8
