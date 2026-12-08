@@ -867,6 +867,131 @@ PackageFamilyNameFromFullName(
 }
 
 /*
+ * The publisher id of a package is derived from the publisher string: SHA-256 of the string as UTF-16LE, the first
+ * eight bytes, written in base 32 (the digits and the letters without i, l, o and u, lower case) as thirteen
+ * characters, the last one from the remaining bit padded with zeros. The derivation is described publicly (for
+ * example by the documentation of the "package-family-name" crate and by Microsoft's MSIX community posts on the
+ * package full name); the values were checked against the measured pair CN=orm4test -> paxw8tyeaz8xe and
+ * Microsoft's own publisher -> 8wekyb3d8bbwe.
+ */
+static const ULONG BasepSha256K[64] =
+{
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+};
+
+#define BASEP_ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+static
+VOID
+BasepSha256Block(
+    _Inout_ ULONG State[8],
+    _In_reads_bytes_(64) const UCHAR *Block)
+{
+    ULONG W[64], a, b, c, d, e, f, g, h, t1, t2;
+    ULONG i;
+
+    for (i = 0; i < 16; i++)
+    {
+        W[i] = ((ULONG)Block[i * 4] << 24) | ((ULONG)Block[i * 4 + 1] << 16) |
+               ((ULONG)Block[i * 4 + 2] << 8) | Block[i * 4 + 3];
+    }
+    for (i = 16; i < 64; i++)
+    {
+        ULONG s0 = BASEP_ROR(W[i - 15], 7) ^ BASEP_ROR(W[i - 15], 18) ^ (W[i - 15] >> 3);
+        ULONG s1 = BASEP_ROR(W[i - 2], 17) ^ BASEP_ROR(W[i - 2], 19) ^ (W[i - 2] >> 10);
+
+        W[i] = W[i - 16] + s0 + W[i - 7] + s1;
+    }
+
+    a = State[0]; b = State[1]; c = State[2]; d = State[3];
+    e = State[4]; f = State[5]; g = State[6]; h = State[7];
+    for (i = 0; i < 64; i++)
+    {
+        t1 = h + (BASEP_ROR(e, 6) ^ BASEP_ROR(e, 11) ^ BASEP_ROR(e, 25)) + ((e & f) ^ (~e & g)) +
+             BasepSha256K[i] + W[i];
+        t2 = (BASEP_ROR(a, 2) ^ BASEP_ROR(a, 13) ^ BASEP_ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    State[0] += a; State[1] += b; State[2] += c; State[3] += d;
+    State[4] += e; State[5] += f; State[6] += g; State[7] += h;
+}
+
+/* The first eight bytes of the SHA-256 of Length UTF-16LE characters, Length being below 2^24 */
+static
+VOID
+BasepSha256Prefix(
+    _In_reads_(Length) PCWSTR String,
+    _In_ ULONG Length,
+    _Out_writes_bytes_(8) UCHAR *Prefix)
+{
+    ULONG State[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+    UCHAR Block[128];
+    ULONG Bytes = Length * sizeof(WCHAR), Done = 0, Rest, i;
+    ULONGLONG Bits = (ULONGLONG)Bytes * 8;
+
+    while (Bytes - Done >= 64)
+    {
+        for (i = 0; i < 64; i += 2)
+        {
+            Block[i] = (UCHAR)String[(Done + i) / 2];
+            Block[i + 1] = (UCHAR)(String[(Done + i) / 2] >> 8);
+        }
+        BasepSha256Block(State, Block);
+        Done += 64;
+    }
+    Rest = Bytes - Done;
+    for (i = 0; i < Rest; i += 2)
+    {
+        Block[i] = (UCHAR)String[(Done + i) / 2];
+        Block[i + 1] = (UCHAR)(String[(Done + i) / 2] >> 8);
+    }
+    Block[Rest++] = 0x80;
+    while ((Rest % 64) != 56)
+        Block[Rest++] = 0;
+    for (i = 0; i < 8; i++)
+        Block[Rest++] = (UCHAR)(Bits >> (56 - i * 8));
+    BasepSha256Block(State, Block);
+    if (Rest > 64)
+        BasepSha256Block(State, Block + 64);
+
+    for (i = 0; i < 8; i++)
+        Prefix[i] = (UCHAR)(State[i / 4] >> (24 - (i % 4) * 8));
+}
+
+static
+VOID
+BasepPublisherIdFromPublisher(
+    _In_ PCWSTR Publisher,
+    _Out_writes_(PACKAGE_PUBLISHERID_MAX_LENGTH) PWSTR PublisherId)
+{
+    static const WCHAR Alphabet[] = L"0123456789abcdefghjkmnpqrstvwxyz";
+    UCHAR Prefix[8];
+    ULONG i, Bit, Value, Index;
+
+    BasepSha256Prefix(Publisher, wcslen(Publisher), Prefix);
+    for (i = 0; i < PACKAGE_PUBLISHERID_MAX_LENGTH; i++)
+    {
+        Value = 0;
+        for (Bit = 0; Bit < 5; Bit++)
+        {
+            Index = i * 5 + Bit;
+            Value <<= 1;
+            if (Index < 64)
+                Value |= (Prefix[Index / 8] >> (7 - (Index % 8))) & 1;
+        }
+        PublisherId[i] = Alphabet[Value];
+    }
+}
+
+/*
  * @implemented
  */
 LONG
@@ -877,6 +1002,8 @@ PackageFamilyNameFromId(
     _Out_writes_opt_(*packageFamilyNameLength) PWSTR packageFamilyName)
 {
     WCHAR Family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
+    WCHAR Computed[PACKAGE_PUBLISHERID_MAX_LENGTH];
+    PCWSTR PublisherId;
     ULONG NameLength;
     LONG Error;
 
@@ -891,10 +1018,20 @@ PackageFamilyNameFromId(
     {
         NameLength = packageId->name ? wcslen(packageId->name) : 0;
 
-        /* The architecture and the resource id do not matter here */
-        if (!packageId->name || !packageId->publisherId ||
+        /*
+         * The architecture and the resource id do not matter here. A given publisher id is used and the publisher is
+         * ignored; without one, the id is computed from the publisher string.
+         */
+        PublisherId = packageId->publisherId;
+        if (!PublisherId && packageId->publisher && packageId->publisher[0] != UNICODE_NULL)
+        {
+            BasepPublisherIdFromPublisher(packageId->publisher, Computed);
+            PublisherId = Computed;
+        }
+        if (!packageId->name || !PublisherId ||
             !BasepIsPackageName(packageId->name, NameLength) ||
-            !BasepIsPublisherId(packageId->publisherId, wcslen(packageId->publisherId)))
+            (PublisherId == packageId->publisherId &&
+             !BasepIsPublisherId(PublisherId, wcslen(PublisherId))))
         {
             Error = ERROR_INVALID_PARAMETER;
         }
@@ -902,7 +1039,7 @@ PackageFamilyNameFromId(
         {
             RtlCopyMemory(Family, packageId->name, NameLength * sizeof(WCHAR));
             Family[NameLength] = L'_';
-            RtlCopyMemory(Family + NameLength + 1, packageId->publisherId, PACKAGE_PUBLISHERID_MAX_LENGTH * sizeof(WCHAR));
+            RtlCopyMemory(Family + NameLength + 1, PublisherId, PACKAGE_PUBLISHERID_MAX_LENGTH * sizeof(WCHAR));
             Error = BasepReturnString(packageFamilyNameLength,
                                       packageFamilyName,
                                       Family,
