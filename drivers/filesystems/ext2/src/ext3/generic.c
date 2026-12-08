@@ -551,8 +551,10 @@ void Ext2DecodeInode(struct inode *dst, struct ext3_inode *src)
     dst->i_dtime = src->i_dtime;
     dst->i_blocks = ext3_inode_blocks(src, dst);
     memcpy(&dst->i_block[0], &src->i_block[0], sizeof(__u32) * 15);
-    if (EXT3_HAS_RO_COMPAT_FEATURE(dst->i_sb,
-                                   EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE))
+    /* every inode above 128 bytes has i_extra_isize (Linux ext4_iget reads it
+       whatever the features): Linux writes it on ext3 volumes too, places the
+       inode's EAs after it, and Ext2EncodeInode writes it back */
+    if (((PEXT2_VCB)dst->i_sb->s_priv)->InodeSize > EXT2_GOOD_OLD_INODE_SIZE)
         dst->i_extra_isize = src->i_extra_isize;
     else
         dst->i_extra_isize = 0;
