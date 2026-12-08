@@ -306,37 +306,57 @@ static const char BundleManifest[] =
     "<Identity Name=\"NitroOS.AppxSipTest\" Publisher=\"CN=Appx apitest signer\" Version=\"1.0.0.0\"/></Bundle>";
 static const BYTE CodeIntegrity[] = { 0x30, 0x03, 0x02, 0x01, 0x00, 'n', 'o', 't', ' ', 'a', ' ', 'c', 'a', 't' };
 
-static char BlockMap[1024];
+static char BlockMap[2048];
 
-/* A block map with the SHA-256 of the payload's one block, as a packaging tool writes it */
-static void MakeBlockMap(void)
+/* the base64 of the SHA-256 of DATA */
+static void Sha256Base64(const void *Data, DWORD Len, char *Base64, DWORD B64Len)
 {
     HCRYPTPROV Prov;
     HCRYPTHASH Hash;
     BYTE Digest[32];
-    DWORD Len = sizeof(Digest);
-    char Base64[64];
-    DWORD B64Len = sizeof(Base64);
+    DWORD DigestLen = sizeof(Digest);
 
     memset(Digest, 0, sizeof(Digest));
     if (CryptAcquireContextW(&Prov, NULL, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_VERIFYCONTEXT))
     {
         if (CryptCreateHash(Prov, CALG_SHA_256, 0, 0, &Hash))
         {
-            CryptHashData(Hash, (const BYTE *)Hello, sizeof(Hello) - 1, 0);
-            CryptGetHashParam(Hash, HP_HASHVAL, Digest, &Len, 0);
+            CryptHashData(Hash, Data, Len, 0);
+            CryptGetHashParam(Hash, HP_HASHVAL, Digest, &DigestLen, 0);
             CryptDestroyHash(Hash);
         }
         CryptReleaseContext(Prov, 0);
     }
     if (!CryptBinaryToStringA(Digest, sizeof(Digest), CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, Base64, &B64Len))
         strcpy(Base64, "?");
+}
+
+/* A block map as a packaging tool writes it: the SHA-256 of the one block of the payload, of the manifest and of
+ * the bundle manifest (listed for the bundle form of the test; the package forms do not have it), and the size of
+ * each one's local header (30 bytes and the name). HASH_METHOD and MANIFEST_HASH replace the right values when
+ * given, to make wrong block maps. */
+static void MakeBlockMapWith(const char *HashMethod, const char *ManifestHash, const char *ManifestName)
+{
+    char Payload[64], Manifest64[64], Bundle64[64];
+
+    Sha256Base64(Hello, sizeof(Hello) - 1, Payload, sizeof(Payload));
+    Sha256Base64(Manifest, sizeof(Manifest) - 1, Manifest64, sizeof(Manifest64));
+    Sha256Base64(BundleManifest, sizeof(BundleManifest) - 1, Bundle64, sizeof(Bundle64));
     sprintf(BlockMap,
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"
-            "<BlockMap xmlns=\"http://schemas.microsoft.com/appx/2010/blockmap\" "
-            "HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">"
-            "<File Name=\"hello.txt\" Size=\"%u\" LfhSize=\"39\"><Block Hash=\"%s\"/></File></BlockMap>",
-            (unsigned)(sizeof(Hello) - 1), Base64);
+            "<BlockMap xmlns=\"http://schemas.microsoft.com/appx/2010/blockmap\" HashMethod=\"%s\">"
+            "<File Name=\"hello.txt\" Size=\"%u\" LfhSize=\"39\"><Block Hash=\"%s\"/></File>"
+            "<File Name=\"%s\" Size=\"%u\" LfhSize=\"46\"><Block Hash=\"%s\"/></File>"
+            "<File Name=\"AppxMetadata\\AppxBundleManifest.xml\" Size=\"%u\" LfhSize=\"65\"><Block Hash=\"%s\"/></File>"
+            "</BlockMap>",
+            HashMethod ? HashMethod : "http://www.w3.org/2001/04/xmlenc#sha256", (unsigned)(sizeof(Hello) - 1),
+            Payload, ManifestName ? ManifestName : "AppxManifest.xml", (unsigned)(sizeof(Manifest) - 1),
+            ManifestHash ? ManifestHash : Manifest64, (unsigned)(sizeof(BundleManifest) - 1), Bundle64);
+}
+
+static void MakeBlockMap(void)
+{
+    MakeBlockMapWith(NULL, NULL, NULL);
 }
 
 enum { P_HELLO, P_MANIFEST, P_BLOCKMAP, P_TYPES, P_EXTRA };
@@ -552,14 +572,24 @@ static void TestForm(DWORD Form, const char *ExtraName, const void *Extra, DWORD
     /* every part of what the signature covers */
     Res = VerifyChanged(Signed, Len, Pkg.DataOffset[P_HELLO] + 3, 0x20, Len);
     ok(Res == TRUST_E_BAD_DIGEST, "%s: payload byte: 0x%08lx\n", What, Res);
+    /* the block map or the manifest changed: the block map no longer describes the manifest, not a package (as
+     * measured on Windows: a block map or manifest changed after signing gives 0x800B0003) */
     Res = VerifyChanged(Signed, Len, Pkg.DataOffset[Map] + Pkg.DataLen[Map] / 2, 0x01, Len);
-    ok(Res == TRUST_E_BAD_DIGEST, "%s: block map byte: 0x%08lx\n", What, Res);
+    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: block map byte: 0x%08lx\n", What, Res);
+    if (!ExtraName)
+    {
+        Res = VerifyChanged(Signed, Len, Pkg.DataOffset[P_MANIFEST] + Pkg.DataLen[P_MANIFEST] / 2, 0x01, Len);
+        ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: manifest byte: 0x%08lx\n", What, Res);
+    }
     Res = VerifyChanged(Signed, Len, Pkg.DataOffset[Types] + Pkg.DataLen[Types] / 2, 0x01, Len);
     ok(Res == TRUST_E_BAD_DIGEST, "%s: content types byte: 0x%08lx\n", What, Res);
     if (ExtraName)
     {
+        /* the bundle manifest is described by the block map, the code integrity catalog only by the signature */
+        LONG Expected = strstr(ExtraName, "BundleManifest") ? TRUST_E_SUBJECT_FORM_UNKNOWN : TRUST_E_BAD_DIGEST;
+
         Res = VerifyChanged(Signed, Len, Pkg.DataOffset[P_MANIFEST] + Pkg.DataLen[P_MANIFEST] / 2, 0x01, Len);
-        ok(Res == TRUST_E_BAD_DIGEST, "%s: %s byte: 0x%08lx\n", What, ExtraName, Res);
+        ok(Res == Expected, "%s: %s byte: 0x%08lx\n", What, ExtraName, Res);
     }
     Res = VerifyChanged(Signed, Len, Pkg.Header[P_MANIFEST] + 10, 0x01, Len);
     ok(Res == TRUST_E_BAD_DIGEST, "%s: local header time: 0x%08lx\n", What, Res);
@@ -790,17 +820,29 @@ static void TestSip(void)
         Indirect->Data.pszObjId = (LPSTR)"1.3.6.1.4.1.311.2.1.30";
     }
 
-    /* SHA-384 and SHA-512 */
+    /* the digest algorithm is the block map's hash method (SHA-256 here): SHA-384 and SHA-512 are refused */
     Info.DigestAlgorithm.pszObjId = (LPSTR)szOID_NIST_sha512;
     Size = sizeof(Buffer2);
+    SetLastError(0xdeadbeef);
     Ret = Sip.pfCreate(&Info, &Size, Indirect2);
-    ok(Ret && Indirect2->Digest.cbData == 4 + 4 * 68, "SHA-512: %d, %lu\n", Ret, Ret ? Indirect2->Digest.cbData : 0);
-    if (Ret)
-        ok(Sip.pfVerify(&Info, Indirect2), "SHA-512 verify failed, error 0x%08lx\n", GetLastError());
+    ok(!Ret && GetLastError() == (DWORD)NTE_BAD_ALGID, "SHA-512: %d, error 0x%08lx\n", Ret, GetLastError());
     Info.DigestAlgorithm.pszObjId = (LPSTR)"2.16.840.1.101.3.4.2.2";
     Size = sizeof(Buffer2);
+    SetLastError(0xdeadbeef);
     Ret = Sip.pfCreate(&Info, &Size, Indirect2);
-    ok(Ret && Indirect2->Digest.cbData == 4 + 4 * 52, "SHA-384: %d, %lu\n", Ret, Ret ? Indirect2->Digest.cbData : 0);
+    ok(!Ret && GetLastError() == (DWORD)NTE_BAD_ALGID, "SHA-384: %d, error 0x%08lx\n", Ret, GetLastError());
+    /* without an algorithm, the block map's */
+    Info.DigestAlgorithm.pszObjId = NULL;
+    Size = sizeof(Buffer2);
+    Ret = Sip.pfCreate(&Info, &Size, Indirect2);
+    ok(Ret && !strcmp(Indirect2->DigestAlgorithm.pszObjId, szOID_NIST_sha256), "no algorithm: %d\n", Ret);
+    /* SHA-512 indirect data of the right length for a SHA-256 block map: refused */
+    if (Ret)
+    {
+        Indirect2->DigestAlgorithm.pszObjId = (LPSTR)szOID_NIST_sha512;
+        ok(!Sip.pfVerify(&Info, Indirect2), "SHA-512 indirect data on a SHA-256 block map verified\n");
+    }
+    Info.DigestAlgorithm.pszObjId = (LPSTR)szOID_NIST_sha256;
     CloseHandle(File);
 
     /* the SIP opens the file by its name */
@@ -1256,6 +1298,106 @@ static void TestRefusals(void)
     FreePackage(&Deflated);
 }
 
+/* The block map has to describe the manifest (Windows 10, measured: a block map without the manifest, or with a
+ * wrong hash for it, is not a package, 0x800B0003, and is not signed; a wrong hash for a payload file is signed and
+ * verifies) */
+static void TestBlockMap(LONG PeStatus)
+{
+    static const struct
+    {
+        const char *HashMethod, *ManifestHash, *ManifestName, *What;
+    }
+    Bad[] =
+    {
+        { NULL, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", NULL, "wrong hash of the manifest" },
+        { NULL, "AAAA", NULL, "short hash of the manifest" },
+        { NULL, NULL, "Other.xml", "manifest not listed" },
+        { "http://www.w3.org/2000/09/xmldsig#sha1", NULL, NULL, "SHA-1 hash method" },
+        { "unknown", NULL, NULL, "unknown hash method" },
+    };
+    static const char *Broken[] =
+    {
+        "<?xml version=\"1.0\"?><!DOCTYPE BlockMap [<!ENTITY e \"x\">]><BlockMap HashMethod=\"x\"/>",
+        "<BlockMap HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">",
+        "<BlockMap HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\"/><BlockMap/>",
+        "text<BlockMap HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<BlockMap HashMethod=\"a\" HashMethod=\"b\"/>",
+        "",
+    };
+    PART Parts[8];
+    PACKAGE Pkg;
+    DWORD Count, i, Len = 0, Err;
+    BYTE *Signed;
+    BOOL Recognised;
+    LONG Res;
+    HRESULT hr;
+    WCHAR Path[MAX_PATH];
+
+    for (i = 0; i < ARRAYSIZE(Bad); i++)
+    {
+        MakeBlockMapWith(Bad[i].HashMethod, Bad[i].ManifestHash, Bad[i].ManifestName);
+        Count = StandardParts(Parts, NULL, NULL, 0);
+        BuildPackage(&Pkg, Parts, Count, FORM_PLAIN);
+        ExpectNotPackage(Pkg.Data, Pkg.Len, Bad[i].What);
+        ok(!CreateDigests(Pkg.Data, Pkg.Len, &Err), "%s: digests made\n", Bad[i].What);
+        MakePath(Path, L"appx-badmap.msix");
+        ok(WriteData(Path, Pkg.Data, Pkg.Len), "write failed\n");
+        hr = SignFile(Path, CALG_SHA_256);
+        ok(hr != S_OK, "%s: signed, 0x%08lx\n", Bad[i].What, hr);
+        DeleteFileW(Path);
+        FreePackage(&Pkg);
+    }
+    for (i = 0; i < ARRAYSIZE(Broken); i++)
+    {
+        strcpy(BlockMap, Broken[i]);
+        Count = StandardParts(Parts, NULL, NULL, 0);
+        BuildPackage(&Pkg, Parts, Count, FORM_PLAIN);
+        ExpectNotPackage(Pkg.Data, Pkg.Len, "broken block map");
+        FreePackage(&Pkg);
+    }
+
+    /* the manifest's local header size in the block map */
+    MakeBlockMap();
+    {
+        char *Lfh = strstr(BlockMap, "LfhSize=\"46\"");
+
+        ok(Lfh != NULL, "no LfhSize 46\n");
+        if (Lfh)
+        {
+            Lfh[10] = '7';
+            Count = StandardParts(Parts, NULL, NULL, 0);
+            BuildPackage(&Pkg, Parts, Count, FORM_PLAIN);
+            ExpectNotPackage(Pkg.Data, Pkg.Len, "wrong local header size of the manifest");
+            FreePackage(&Pkg);
+        }
+    }
+
+    /* a wrong hash for the payload file: signed, and the signature verifies (the deployment checks the payload) */
+    MakeBlockMap();
+    {
+        char *Hash = strstr(BlockMap, "<Block Hash=\"");
+
+        ok(Hash != NULL, "no block\n");
+        if (Hash)
+            Hash[13] = Hash[13] == 'A' ? 'B' : 'A';
+    }
+    Count = StandardParts(Parts, NULL, NULL, 0);
+    BuildPackage(&Pkg, Parts, Count, FORM_PLAIN);
+    Res = Check(Pkg.Data, Pkg.Len, &Recognised);
+    ok(Recognised && Res == TRUST_E_NOSIGNATURE, "wrong payload hash, unsigned: %d, 0x%08lx\n", Recognised, Res);
+    Signed = MakeSigned(&Pkg, L"appx-payloadhash.msix", &Len);
+    if (Signed)
+    {
+        MakePath(Path, L"appx-payloadhash.msix");
+        Res = Verify(Path);
+        ok(Res == PeStatus, "wrong payload hash, signed: 0x%08lx, expected 0x%08lx\n", Res, PeStatus);
+        DeleteFileW(Path);
+        HeapFree(GetProcessHeap(), 0, Signed);
+    }
+    FreePackage(&Pkg);
+    MakeBlockMap();
+}
+
 /* The status of a PE file signed with the same certificate: what an Authenticode file gets with this root */
 static LONG PeStatus(void)
 {
@@ -1325,6 +1467,7 @@ START_TEST(AppxSip)
              "bundle");
     TestBadLayouts(Untrusted);
     TestRefusals();
+    TestBlockMap(Untrusted);
 
     /* the root trusted: trusted */
     Root = OpenRoot();
