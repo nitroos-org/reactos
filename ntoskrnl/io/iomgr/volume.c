@@ -896,7 +896,8 @@ IoVerifyVolume(IN PDEVICE_OBJECT DeviceObject,
     NTSTATUS Status, VpbStatus;
     PDEVICE_OBJECT FileSystemDeviceObject;
     PVPB Vpb, NewVpb = NULL;
-    BOOLEAN VpbFree;
+    BOOLEAN VpbReuse;
+    ULONG RemovePending;
     KIRQL OldIrql;
     //BOOLEAN WasNotMounted = TRUE;
 
@@ -963,33 +964,52 @@ IoVerifyVolume(IN PDEVICE_OBJECT DeviceObject,
     /* Check if we had the wrong volume or didn't mount at all */
     if (Status == STATUS_WRONG_VOLUME)
     {
-        /* Create a VPB */
+        /*
+         * The device needs a VPB that no volume uses. One that nobody uses
+         * (not mounted, not locked, not referenced, as when the file system
+         * swapped in a fresh one while it dismounted the old volume: cdfs and
+         * fastfat do so when files are still open) is cleared and used again,
+         * in place: it is never freed here. Class drivers and partmgr read
+         * DeviceObject->Vpb and its flags without the VPB lock (any driver
+         * may), so a VPB taken off the device and freed here could be read
+         * after the free. A VPB still in use stays with its owner and the
+         * device gets a fresh one.
+         */
+        IoAcquireVpbSpinLock(&OldIrql);
         Vpb = DeviceObject->Vpb;
-        VpbStatus = IopCreateVpb(DeviceObject);
+        VpbReuse = (Vpb && (Vpb->RealDevice == DeviceObject) && !Vpb->ReferenceCount &&
+                    !(Vpb->Flags & (VPB_MOUNTED | VPB_LOCKED | VPB_PERSISTENT)));
+        /* Read now: a VPB in use may go with its owner once the lock is released */
+        RemovePending = Vpb ? (Vpb->Flags & VPB_REMOVE_PENDING) : 0;
+        if (VpbReuse)
+        {
+            /* A device that is being removed keeps refusing mounts (VPB_REMOVE_PENDING) */
+            Vpb->Flags &= VPB_REMOVE_PENDING;
+            Vpb->DeviceObject = NULL;
+            Vpb->SerialNumber = 0;
+            Vpb->VolumeLabelLength = 0;
+            RtlZeroMemory(Vpb->VolumeLabel, sizeof(Vpb->VolumeLabel));
+        }
+        IoReleaseVpbSpinLock(OldIrql);
+        VpbStatus = STATUS_SUCCESS;
+        if (!VpbReuse)
+        {
+            VpbStatus = IopCreateVpb(DeviceObject);
+            if (NT_SUCCESS(VpbStatus) && RemovePending)
+            {
+                /*
+                 * A device that is being removed refuses mounts: the fresh VPB
+                 * keeps refusing them, as the VPBs that the file systems swap
+                 * in do. Without, the mount below would put a volume on a
+                 * device that goes, where no request reaches it any more.
+                 */
+                IoAcquireVpbSpinLock(&OldIrql);
+                DeviceObject->Vpb->Flags |= RemovePending;
+                IoReleaseVpbSpinLock(OldIrql);
+            }
+        }
         if (NT_SUCCESS(VpbStatus))
         {
-            /*
-             * The VPB that was replaced goes now if nobody uses it: not
-             * mounted, not locked and not referenced, as when the file system
-             * swapped in a fresh one while it dismounted the old volume (cdfs
-             * and fastfat do so when files are still open). Nobody would free
-             * it later: the I/O manager frees a VPB only on its last
-             * dereference, and this one has no reference left.
-             */
-            IoAcquireVpbSpinLock(&OldIrql);
-            VpbFree = (Vpb && (Vpb->RealDevice == DeviceObject) && !Vpb->ReferenceCount &&
-                       !(Vpb->Flags & (VPB_MOUNTED | VPB_LOCKED | VPB_PERSISTENT)));
-            /*
-             * A device that is being removed refuses mounts (VPB_REMOVE_PENDING):
-             * the fresh VPB keeps refusing them, as the VPBs that the file
-             * systems swap in do. Without, the mount below would put a volume
-             * on a device that goes, where no request reaches it any more.
-             */
-            if (Vpb) DeviceObject->Vpb->Flags |= (Vpb->Flags & VPB_REMOVE_PENDING);
-            IoReleaseVpbSpinLock(OldIrql);
-            /* The file system may have allocated it with a tag of its own */
-            if (VpbFree) ExFreePool(Vpb);
-
             PoVolumeDevice(DeviceObject);
 
             /* Mount it */
