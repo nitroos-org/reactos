@@ -35,6 +35,7 @@ list(APPEND SOURCE
     desktop.c
     DesktopHeapNonInteractive.c
     DesktopOtherThreadApis.c
+    ClipboardCopyLifetime.c
     ClipboardFormatListener.c
     ClipboardInteractiveRows.c
     ClipboardSetData.c

@@ -154,7 +154,11 @@ RegisterClipboardFormatW(LPCWSTR lpszFormat)
    in this process GetClipboardData hands the same handle back (the clipboard holds a copy for other processes),
    the block is freed when another block is put into the same format and when the process empties the clipboard
    (measured on Windows Server 2022). The kernel's handle of the copy tells whether the clipboard still holds
-   what this process put there. */
+   what this process put there.
+   The copies GetClipboardData makes of data it has to copy (another process's data, a format made from
+   another one) are kept in the same table, one per format: while the clipboard holds the same data the call
+   returns the same copy instead of making a new one, and the copy is freed when the clipboard's data of that
+   format is another one at a later call, and when the process empties the clipboard. */
 #define MAX_OWN_DATA 48
 static struct { UINT fmt; HANDLE hKernel; HANDLE hLocal; } g_OwnData[MAX_OWN_DATA];
 static LONG g_OwnLock;
@@ -163,6 +167,22 @@ static VOID IntOwnLock(VOID) { while (InterlockedExchange(&g_OwnLock, 1)) Sleep(
 static VOID IntOwnUnlock(VOID) { InterlockedExchange(&g_OwnLock, 0); }
 
 /* a block the application may have freed against the rules: never trust it blindly */
+static BOOL
+IntOwnBlockIsValid(HANDLE hLocal)
+{
+    BOOL fValid = FALSE;
+
+    _SEH2_TRY
+    {
+        fValid = hLocal && GlobalFlags(hLocal) != GMEM_INVALID_HANDLE;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    _SEH2_END;
+    return fValid;
+}
+
 static VOID
 IntFreeOwnBlock(HANDLE hLocal)
 {
@@ -579,11 +599,13 @@ GetClipboardData(UINT uFormat)
     PVOID pData = NULL;
     DWORD cbData = 0;
     GETCLIPBDATA gcd;
+    HANDLE hKernelData;
 
     RtlZeroMemory(&gcd, sizeof(gcd));
     hData = NtUserGetClipboardData(uFormat, &gcd);
     if (!hData)
         return NULL;
+    hKernelData = hData;
 
     switch (uFormat)
     {
@@ -600,7 +622,8 @@ GetClipboardData(UINT uFormat)
 
         /* what this process put there itself comes back as it was put (same handle) */
         hOwn = (gcd.uFmtRet == uFormat) ? IntOwnFind(uFormat, hData) : NULL;
-        if (hOwn)
+        /* a block the application freed against the rules is not handed out again */
+        if (hOwn && IntOwnBlockIsValid(hOwn))
             return hOwn;
 
         NtUserCreateLocalMemHandle(hData, NULL, 0, &cbData);
@@ -611,6 +634,10 @@ GetClipboardData(UINT uFormat)
         pData = hGlobal;
         NtUserCreateLocalMemHandle(hData, pData, cbData, NULL);
         hData = hGlobal;
+
+        /* the copy belongs to the system: kept for the next call while the clipboard holds this data */
+        if (gcd.uFmtRet == uFormat)
+            IntOwnRecord(uFormat, hKernelData, hGlobal);
     }
 
     if (gcd.uFmtRet != uFormat)
@@ -658,7 +685,10 @@ GetClipboardData(UINT uFormat)
 
             scd.fGlobalHandle = TRUE;
             hMem = NtUserConvertMemHandle(pData, GlobalSize(hData));
-            NtUserSetClipboardData(uFormat, hMem, &scd);
+            /* the block handed out is the system's copy of what the clipboard holds in this format now: the
+               next call finds it by the kernel's handle of what was stored */
+            if (NtUserSetClipboardData(uFormat, hMem, &scd) == hMem && hMem)
+                IntOwnRecord(uFormat, hMem, hData);
         }
         else if (hData)
             NtUserSetClipboardData(uFormat, hData, &scd);

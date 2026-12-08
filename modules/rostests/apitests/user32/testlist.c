@@ -65,6 +65,7 @@ extern void func_EditInk(void);
 extern void func_desktop(void);
 extern void func_DesktopHeapNonInteractive(void);
 extern void func_DesktopOtherThreadApis(void);
+extern void func_ClipboardCopyLifetime(void);
 extern void func_ClipboardFormatListener(void);
 extern void func_ClipboardInteractiveRows(void);
 extern void func_ClipboardSetData(void);
@@ -330,6 +331,7 @@ const struct test winetest_testlist[] =
     { "DesktopHeapNonInteractive", func_DesktopHeapNonInteractive },
     { "DesktopOtherThreadApis", func_DesktopOtherThreadApis },
     { "ClipboardFormatListener", func_ClipboardFormatListener },
+    { "ClipboardCopyLifetime", func_ClipboardCopyLifetime },
     { "ClipboardInteractiveRows", func_ClipboardInteractiveRows },
     { "ClipboardSetData", func_ClipboardSetData },
     { "ClipboardMedBatch", func_ClipboardMedBatch },
