@@ -1210,6 +1210,13 @@ int ext3_htree_next_block(struct ext2_icb *icb, struct inode *dir,
         brelse (p->bh);
         p->bh = bh;
         p->at = p->entries = ((struct dx_node *) bh->b_data)->entries;
+        /* the node's count and limit come from the disk: the walk above
+           steps through count entries of this block */
+        if (!ext2_dx_countlimit_ok(dx_get_count(p->entries), dx_get_limit(p->entries),
+                                   dx_node_limit(dir))) {
+            ext3_warning(dir->i_sb, __FUNCTION__, "dx entry: bad count or limit in a node");
+            return ERR_BAD_DX_DIR;
+        }
     }
     return 1;
 }

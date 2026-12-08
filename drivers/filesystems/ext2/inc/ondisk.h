@@ -454,6 +454,17 @@ static __inline int ext4_xattr_block_ok(const void* block, uint32_t block_size)
            ext4_xattr_entries_ok(block, block_size, EXT4_ONDISK_XATTR_BHDR_SIZE, 0) >= 0;
 }
 
+/*
+ * An htree index node's count and limit (struct dx_countlimit, from the disk):
+ * the limit is the room the node has for entries, and the count, at least the
+ * one entry every node has, does not pass it (what dx_probe checks of the
+ * nodes it reads).
+ */
+static __inline int ext2_dx_countlimit_ok(uint32_t count, uint32_t limit, uint32_t room)
+{
+    return limit == room && count >= 1 && count <= limit;
+}
+
 /* ---- journal ------------------------------------------------------------- */
 
 #define JBD_ONDISK_REVOKE_HDR_SIZE  16          /* journal_header_t + r_count */
