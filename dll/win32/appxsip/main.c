@@ -558,7 +558,7 @@ static BOOL check_layout(struct package *pkg)
     return TRUE;
 }
 
-static BOOL open_package(struct package *pkg, const struct source *src, BOOL layout)
+static BOOL open_package(struct package *pkg, const struct source *src)
 {
     memset(pkg, 0, sizeof(*pkg));
     pkg->src = *src;
@@ -572,7 +572,7 @@ static BOOL open_package(struct package *pkg, const struct source *src, BOOL lay
         free_package(pkg);
         return bad_format();
     }
-    if (layout && !check_layout(pkg))
+    if (!check_layout(pkg))
     {
         free_package(pkg);
         return FALSE;
@@ -931,7 +931,7 @@ static BOOL open_subject(SIP_SUBJECTINFO *info, struct package *pkg, HANDLE *ope
     struct source src;
 
     if (!source_from_info(info, &src, opened, write)) return FALSE;
-    if (open_package(pkg, &src, TRUE))
+    if (open_package(pkg, &src))
     {
         if (!whole || !pkg->trailing) return TRUE;
         free_package(pkg);
@@ -958,7 +958,37 @@ static void close_subject(struct package *pkg, HANDLE opened)
  *              AppxSipIsFileSupported (APPXSIP.@)
  *
  * A zip file with a content types part and a block map is a package; with a bundle manifest as well, a bundle.
+ * The whole container is checked here, as Windows does: a damaged container or a signature part that is not the
+ * last part or does not start with PKCX is not a package (TRUST_E_SUBJECT_FORM_UNKNOWN), not an unsigned one.
  */
+struct prefix_sink
+{
+    BYTE head[4];
+    DWORD got;
+};
+
+static BOOL prefix_sink(void *context, const BYTE *data, DWORD len)
+{
+    struct prefix_sink *s = context;
+    DWORD n = min(len, (DWORD)sizeof(s->head) - s->got);
+
+    memcpy(s->head + s->got, data, n);
+    s->got += n;
+    return TRUE;
+}
+
+static BOOL check_signature_part(const struct package *pkg)
+{
+    struct prefix_sink s = { { 0 }, 0 };
+    const struct entry *e;
+
+    if (pkg->signature < 0) return TRUE;
+    e = &pkg->entries[pkg->signature];
+    if (e->usize < 4 || e->usize > MAX_SIGNATURE_SIZE) return bad_format();
+    if (!read_part(pkg, e, MAX_SIGNATURE_SIZE, prefix_sink, &s)) return FALSE;
+    return (s.got == 4 && !memcmp(s.head, "PKCX", 4)) ? TRUE : bad_format();
+}
+
 BOOL WINAPI AppxSipIsFileSupported(HANDLE file, GUID *subject)
 {
     struct package pkg;
@@ -974,10 +1004,11 @@ BOOL WINAPI AppxSipIsFileSupported(HANDLE file, GUID *subject)
     memset(&src, 0, sizeof(src));
     src.file = file;
     src.size = size.QuadPart;
-    ret = open_package(&pkg, &src, FALSE);
+    ret = open_package(&pkg, &src);
     if (ret)
     {
-        *subject = *package_kind(&pkg);
+        ret = check_signature_part(&pkg);
+        if (ret) *subject = *package_kind(&pkg);
         free_package(&pkg);
     }
     SetLastError(err);
