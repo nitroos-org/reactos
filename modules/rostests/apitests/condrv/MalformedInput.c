@@ -58,6 +58,10 @@ TestWrongObjects(
     ok_hex(Status, STATUS_INVALID_PARAMETER);
     Status = CdtOpen(L"\\Device\\ConDrv\\Reference", NULL, GENERIC_READ, 0, NULL, 0, &Handle);
     ok_hex(Status, STATUS_INVALID_PARAMETER);
+    Status = CdtOpen(L"", Server->Server, GENERIC_READ, 0, NULL, 0, &Handle);
+    ok_hex(Status, STATUS_NOT_FOUND);
+    Status = CdtOpen(L"\\NoSuchObject", Server->Server, GENERIC_READ, 0, NULL, 0, &Handle);
+    ok_hex(Status, STATUS_OBJECT_NAME_NOT_FOUND);
     Status = CdtOpen(L"\\Device\\ConDrv\\Connect", NULL, GENERIC_READ, 0, NULL, 0, &Handle);
     ok_hex(Status, STATUS_INVALID_PARAMETER);
 

@@ -529,6 +529,13 @@ CdDispatchCreate(
             goto Done;
         }
         Related = RelatedObject->FsContext;
+
+        /* Windows: an empty name below a console file is STATUS_NOT_FOUND (Wine's console test) */
+        if (!Name->Length)
+        {
+            Status = STATUS_NOT_FOUND;
+            goto Done;
+        }
     }
 
     if (CdNameIs(Name, L"\\Server"))
