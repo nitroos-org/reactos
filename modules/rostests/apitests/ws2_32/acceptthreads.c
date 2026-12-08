@@ -494,6 +494,77 @@ TestConditionOncePerConnection(int Round)
         closesocket(Listener);
 }
 
+static LONG g_RejectCalls;
+
+static int CALLBACK
+RejectFirstCondition(LPWSABUF CallerId, LPWSABUF CallerData, LPQOS Qos, LPQOS GroupQos, LPWSABUF CalleeId,
+                     LPWSABUF CalleeData, GROUP *Group, DWORD_PTR Context)
+{
+    return InterlockedIncrement(&g_RejectCalls) == 1 ? CF_REJECT : CF_ACCEPT;
+}
+
+/* A connection that the condition function refuses is removed and reset: the condition function runs once for it,
+ * the peer sees the reset, and the next accept is shown the next connection */
+static void
+TestRejectedConnection(void)
+{
+    struct sockaddr_in Addr = { AF_INET };
+    SOCKET Listener, Client[2], Accepted, Second;
+    int Length = sizeof(Addr), i, Error, Count;
+    DWORD Timeout = 5000;
+    BYTE Id, Tag = 0xFF;
+
+    Addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (Listener == INVALID_SOCKET ||
+        bind(Listener, (struct sockaddr *)&Addr, sizeof(Addr)) != 0 ||
+        getsockname(Listener, (struct sockaddr *)&Addr, &Length) != 0 ||
+        listen(Listener, 4) != 0)
+    {
+        skip("Cannot set up the listener: %d\n", WSAGetLastError());
+        return;
+    }
+    for (i = 0; i < 2; i++)
+    {
+        Id = (BYTE)i;
+        Client[i] = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        setsockopt(Client[i], SOL_SOCKET, SO_RCVTIMEO, (char *)&Timeout, sizeof(Timeout));
+        ok(connect(Client[i], (struct sockaddr *)&Addr, sizeof(Addr)) == 0, "connect %d failed\n", i);
+        ok(send(Client[i], (char *)&Id, 1, 0) == 1, "send %d failed\n", i);
+    }
+    Sleep(50);
+
+    g_RejectCalls = 0;
+    SetLastError(0);
+    Accepted = WSAAccept(Listener, NULL, NULL, RejectFirstCondition, 0);
+    Error = WSAGetLastError();
+    ok(Accepted == INVALID_SOCKET && Error == WSAECONNREFUSED, "refused WSAAccept returned %Iu, error %d\n",
+       (SIZE_T)Accepted, Error);
+
+    /* The peer of the refused connection sees a reset */
+    Count = recv(Client[0], (char *)&Tag, 1, 0);
+    Error = WSAGetLastError();
+    ok(Count == SOCKET_ERROR && Error == WSAECONNRESET, "recv of the refused connection returned %d, error %d\n", Count,
+       Error);
+
+    /* The next accept is shown the other connection, not the refused one again */
+    Second = WSAAccept(Listener, NULL, NULL, RejectFirstCondition, 0);
+    ok(Second != INVALID_SOCKET, "accept after the refusal failed: %d\n", WSAGetLastError());
+    if (Second != INVALID_SOCKET)
+    {
+        setsockopt(Second, SOL_SOCKET, SO_RCVTIMEO, (char *)&Timeout, sizeof(Timeout));
+        Tag = 0xFF;
+        ok(recv(Second, (char *)&Tag, 1, 0) == 1, "recv on the accepted connection failed: %d\n", WSAGetLastError());
+        ok(Tag == 1, "the accepted connection is %u, expected 1\n", Tag);
+        closesocket(Second);
+    }
+    ok(g_RejectCalls == 2, "the condition function ran %ld times for 2 connections\n", g_RejectCalls);
+
+    for (i = 0; i < 2; i++)
+        closesocket(Client[i]);
+    closesocket(Listener);
+}
+
 START_TEST(acceptthreads)
 {
     WSADATA WsaData;
@@ -512,6 +583,7 @@ START_TEST(acceptthreads)
     }
     TestDeferNotLost();
     TestDeferGivenToAnotherThread();
+    TestRejectedConnection();
     for (Round = 0; Round < 3; Round++)
         TestConditionOncePerConnection(Round);
 
