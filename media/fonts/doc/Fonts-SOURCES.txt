@@ -18,6 +18,16 @@ Carlito 1.104 (Google/Lukasz Dziedzic; OFL-1.1; advance widths follow Calibri, v
   0b019225e58d702bfedcbd35c21696769f8ee115cb6343f84c2f240312450d1c  Carlito-Italic.ttf
   b32928186c119599e03ca6a1ffc680fdcb7fac95772f4b95d989cf6cd3861517  Carlito-BoldItalic.ttf
 
+Cascadia Mono 2407.24 (Microsoft; OFL-1.1; static TrueType Regular and Bold only; Latin, Greek, Cyrillic, Vietnamese, Hebrew, part of Arabic; no Armenian, Thai or Indic)
+  Release: https://github.com/microsoft/cascadia-code/releases/tag/v2407.24, CascadiaCode-2407.24.zip (ttf/static/)
+  zip sha256 e67a68ee3386db63f48b9054bd196ea752bc6a4ebb4df35adce6733da50c8474
+  Copyright (c) 2019 - Present, Microsoft Corporation, with Reserved Font Name "Cascadia Code" (LICENSE of the repository at the same tag,
+  sha256 51882cd3cdba4e16f220f44ddb08a635c38c44ea6e0975db2574f4be6f958238; the release zip itself carries no licence file).
+  The Reserved Font Name is "Cascadia Code"; this family is named "Cascadia Mono", and the files are shipped unmodified under their own names,
+  so the reserved-name condition (OFL section 3, modified versions only) is not triggered. Do not edit or rename these files.
+  06520d032ec274fa5040b22c6f4a1d829081b24ba40b2da56dae89bf10c7b481  CascadiaMono-Regular.ttf
+  b22cb603ed23cac36e8444846e1841caca21719a5e852780a8d37ae7a49b0a36  CascadiaMono-Bold.ttf
+
 Caladea 1.001 (Huerta Tipografica; OFL-1.1; advance widths follow Cambria)
   Repository: https://github.com/huertatipografica/Caladea, commit 336a529cfad3d103d6527752686f8331d13e820a, fonts/ttf
   f1e899278b7b4491aba5b6a8253c4b04c050cc59b21865be5c37559a775153cd  Caladea-Regular.ttf
