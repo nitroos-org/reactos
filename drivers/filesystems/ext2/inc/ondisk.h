@@ -137,6 +137,58 @@ static __inline int ext2_block_in_volume(uint64_t blk, uint64_t first_data_block
     return ext2_blocks_in_volume(blk, 1, first_data_block, blocks_count);
 }
 
+/* ---- group metadata in the allocators ------------------------------------ */
+
+/*
+ * A run of count blocks from blk touches the group's own metadata: its block
+ * bitmap, its inode bitmap, or its inode table of itb blocks (Linux refuses
+ * to free such blocks: "freeing blocks in system zone").
+ */
+static __inline int ext2_range_hits_group_meta(uint64_t blk, uint64_t count, uint64_t block_bitmap,
+                                               uint64_t inode_bitmap, uint64_t inode_table, uint64_t itb)
+{
+    if (count == 0)
+        return 0;
+    if ((block_bitmap >= blk && block_bitmap - blk < count) ||
+        (inode_bitmap >= blk && inode_bitmap - blk < count))
+        return 1;
+    /* [blk, blk + count) and [inode_table, inode_table + itb) overlap */
+    if (itb == 0)
+        return 0;
+    if (blk >= inode_table)
+        return blk - inode_table < itb;
+    return inode_table - blk < count;
+}
+
+/*
+ * A group's block bitmap of len bits, the group starting at block first: it
+ * marks the group's block bitmap, inode bitmap and inode table in use where
+ * they lie in the group (Linux ext4_valid_block_bitmap). The allocator does
+ * not take blocks from a group whose bitmap says otherwise.
+ */
+static __inline int ext2_block_bitmap_ok(const void* bitmap, uint32_t len, uint64_t first,
+                                         uint64_t block_bitmap, uint64_t inode_bitmap, uint64_t inode_table,
+                                         uint32_t itb)
+{
+    const uint8_t* bm = (const uint8_t*)bitmap;
+    uint64_t b, metas[2];
+    uint32_t i;
+
+    metas[0] = block_bitmap;
+    metas[1] = inode_bitmap;
+    for (i = 0; i < 2; i++) {
+        b = metas[i];
+        if (b >= first && b - first < len && !(bm[(b - first) >> 3] & (1u << ((b - first) & 7))))
+            return 0;
+    }
+    for (i = 0; i < itb; i++) {
+        b = inode_table + i;
+        if (b >= first && b - first < len && !(bm[(b - first) >> 3] & (1u << ((b - first) & 7))))
+            return 0;
+    }
+    return 1;
+}
+
 /* ---- extent tree --------------------------------------------------------- */
 
 #define EXT4_ONDISK_EXT_MAGIC       0xF30A

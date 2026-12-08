@@ -1181,19 +1181,30 @@ Again:
 	    }
     }
 
-    if (ext4_free_blks_count(sb, gd)) {
+    if (Group == Vcb->sbi.s_groups_count - 1) {
 
-        if (Group == Vcb->sbi.s_groups_count - 1) {
+        Length = (ULONG)(TOTAL_BLOCKS % BLOCKS_PER_GROUP);
 
-            Length = (ULONG)(TOTAL_BLOCKS % BLOCKS_PER_GROUP);
-
-            /* s_blocks_count is integer multiple of s_blocks_per_group */
-            if (Length == 0) {
-                Length = BLOCKS_PER_GROUP;
-            }
-        } else {
+        /* s_blocks_count is integer multiple of s_blocks_per_group */
+        if (Length == 0) {
             Length = BLOCKS_PER_GROUP;
         }
+    } else {
+        Length = BLOCKS_PER_GROUP;
+    }
+
+    /* the bitmap comes from the disk: a group whose bitmap does not mark its
+       own bitmaps and inode table in use is not allocated from (Linux
+       ext4_valid_block_bitmap), or new data would overwrite them */
+    if (!ext2_block_bitmap_ok(bh->b_data, Length,
+                              EXT2_FIRST_DATA_BLOCK + (ULONGLONG)Group * BLOCKS_PER_GROUP,
+                              ext4_block_bitmap(sb, gd), ext4_inode_bitmap(sb, gd),
+                              ext4_inode_table(sb, gd), Vcb->sbi.s_itb_per_group)) {
+        DEBUG(DL_ERR, ("Ext2NewBlock: block bitmap of group %u does not mark its metadata\n", Group));
+        Length = 0;
+    }
+
+    if (Length != 0 && ext4_free_blks_count(sb, gd)) {
 
         /* initialize bitmap buffer */
         RtlInitializeBitMap(&BlockBitmap, (PULONG)bh->b_data, Length);
@@ -1359,6 +1370,15 @@ Again:
         /* check the block is valid or not */
         if (bitmap_blk >= TOTAL_BLOCKS) {
             DbgBreak();
+            Status = STATUS_DISK_CORRUPT_ERROR;
+            goto errorout;
+        }
+
+        /* the blocks to free come from a map on the disk: never the group's
+           own bitmaps or inode table (Linux: "freeing blocks in system zone") */
+        if (ext2_range_hits_group_meta(Block, Number, bitmap_blk, ext4_inode_bitmap(sb, gd),
+                                       ext4_inode_table(sb, gd), Vcb->sbi.s_itb_per_group)) {
+            DEBUG(DL_ERR, ("Ext2FreeBlock: %xh+%u is group %u's metadata, not freed\n", Block, Number, Group));
             Status = STATUS_DISK_CORRUPT_ERROR;
             goto errorout;
         }
