@@ -14,6 +14,51 @@
 
 /* FUNCTIONS *****************************************************************/
 
+/*
+ * Copies the numbers the debugger events need out of the headers of the image mapped at Base in the current
+ * process. The headers are in memory that the process can write (its image, its ntdll), so every read is
+ * done under SEH, and an address above user space is refused: it would be read as kernel memory.
+ */
+BOOLEAN
+NTAPI
+DbgkpGetImageHeaderInfo(IN PVOID Base,
+                        OUT PDBGK_IMAGE_HEADER_INFO Info)
+{
+    PIMAGE_NT_HEADERS NtHeader;
+    BOOLEAN Found = FALSE;
+
+    RtlZeroMemory(Info, sizeof(*Info));
+    if (!Base || ((ULONG_PTR)Base > (ULONG_PTR)MmHighestUserAddress)) return FALSE;
+
+    _SEH2_TRY
+    {
+        NtHeader = RtlImageNtHeader(Base);
+        if (NtHeader)
+        {
+            /* FileHeader and these members of the optional header have the same layout in PE32 and PE32+ */
+            Info->PointerToSymbolTable = NtHeader->FileHeader.PointerToSymbolTable;
+            Info->NumberOfSymbols = NtHeader->FileHeader.NumberOfSymbols;
+            Info->SizeOfImage = NtHeader->OptionalHeader.SizeOfImage;
+            Info->AddressOfEntryPoint = NtHeader->OptionalHeader.AddressOfEntryPoint;
+
+            /* ImageBase has another offset and size in a PE32 header (a WoW64 image) than in a PE32+ one */
+            if (NtHeader->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)
+                Info->ImageBase = ((PIMAGE_NT_HEADERS32)NtHeader)->OptionalHeader.ImageBase;
+            else
+                Info->ImageBase = NtHeader->OptionalHeader.ImageBase;
+            Found = TRUE;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        RtlZeroMemory(Info, sizeof(*Info));
+        Found = FALSE;
+    }
+    _SEH2_END;
+
+    return Found;
+}
+
 HANDLE
 NTAPI
 DbgkpSectionToFileHandle(IN PVOID Section)
@@ -161,7 +206,7 @@ DbgkCreateThread(IN PETHREAD Thread,
     PEPROCESS Process = PsGetCurrentProcess();
     ULONG ProcessFlags;
     IMAGE_INFO ImageInfo;
-    PIMAGE_NT_HEADERS NtHeader;
+    DBGK_IMAGE_HEADER_INFO HeaderInfo;
     POBJECT_NAME_INFORMATION ModuleName;
     UNICODE_STRING NtDllName;
     NTSTATUS Status;
@@ -194,12 +239,11 @@ DbgkCreateThread(IN PETHREAD Thread,
         ImageInfo.ImageSelector = 0;
         ImageInfo.ImageSectionNumber = 0;
 
-        /* Get the NT Headers */
-        NtHeader = RtlImageNtHeader(Process->SectionBaseAddress);
-        if (NtHeader)
+        /* Get the image size from the NT Headers */
+        if (DbgkpGetImageHeaderInfo(Process->SectionBaseAddress, &HeaderInfo))
         {
             /* Set image size */
-            ImageInfo.ImageSize = NtHeader->OptionalHeader.SizeOfImage;
+            ImageInfo.ImageSize = HeaderInfo.SizeOfImage;
         }
 
         /* Get the image name */
@@ -228,12 +272,11 @@ DbgkCreateThread(IN PETHREAD Thread,
         ImageInfo.ImageSelector = 0;
         ImageInfo.ImageSectionNumber = 0;
 
-        /* Get the NT Headers */
-        NtHeader = RtlImageNtHeader(PspSystemDllBase);
-        if (NtHeader)
+        /* Get the image size from the NT Headers */
+        if (DbgkpGetImageHeaderInfo(PspSystemDllBase, &HeaderInfo))
         {
             /* Set image size */
-            ImageInfo.ImageSize = NtHeader->OptionalHeader.SizeOfImage;
+            ImageInfo.ImageSize = HeaderInfo.SizeOfImage;
         }
 
         /* Call the notify routines */
@@ -264,21 +307,14 @@ DbgkCreateThread(IN PETHREAD Thread,
         CreateProcess->DebugInfoSize = 0;
 
         /* Get the NT Header */
-        NtHeader = RtlImageNtHeader(Process->SectionBaseAddress);
-        if (NtHeader)
+        if (DbgkpGetImageHeaderInfo(Process->SectionBaseAddress, &HeaderInfo))
         {
             /* Fill out data from the header: the entry point at the preferred
-             * base, as Windows reports it. ImageBase has another offset and size
-             * in a PE32 header (a WoW64 image) than in a PE32+ one. */
-            ULONG_PTR ImageBase = NtHeader->OptionalHeader.ImageBase;
-            if (NtHeader->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)
-                ImageBase = ((PIMAGE_NT_HEADERS32)NtHeader)->OptionalHeader.ImageBase;
+             * base, as Windows reports it */
             CreateProcess->InitialThread.StartAddress =
-                (PVOID)(ImageBase + NtHeader->OptionalHeader.AddressOfEntryPoint);
-            CreateProcess->DebugInfoFileOffset = NtHeader->FileHeader.
-                                                 PointerToSymbolTable;
-            CreateProcess->DebugInfoSize = NtHeader->FileHeader.
-                                           NumberOfSymbols;
+                (PVOID)(ULONG_PTR)(HeaderInfo.ImageBase + HeaderInfo.AddressOfEntryPoint);
+            CreateProcess->DebugInfoFileOffset = HeaderInfo.PointerToSymbolTable;
+            CreateProcess->DebugInfoSize = HeaderInfo.NumberOfSymbols;
         }
 
         /* Setup the API Message */
@@ -301,13 +337,11 @@ DbgkCreateThread(IN PETHREAD Thread,
         LoadDll->NamePointer = NULL;
 
         /* Get the NT Headers */
-        NtHeader = RtlImageNtHeader(PspSystemDllBase);
-        if (NtHeader)
+        if (DbgkpGetImageHeaderInfo(PspSystemDllBase, &HeaderInfo))
         {
             /* Fill out debug information */
-            LoadDll->DebugInfoFileOffset = NtHeader->
-                                           FileHeader.PointerToSymbolTable;
-            LoadDll->DebugInfoSize = NtHeader->FileHeader.NumberOfSymbols;
+            LoadDll->DebugInfoFileOffset = HeaderInfo.PointerToSymbolTable;
+            LoadDll->DebugInfoSize = HeaderInfo.NumberOfSymbols;
         }
 
         /* Get the TEB */
@@ -466,7 +500,7 @@ DbgkMapViewOfSection(IN PVOID Section,
     PDBGKM_LOAD_DLL LoadDll = &ApiMessage.LoadDll;
     PEPROCESS Process = PsGetCurrentProcess();
     PETHREAD Thread = PsGetCurrentThread();
-    PIMAGE_NT_HEADERS NtHeader;
+    DBGK_IMAGE_HEADER_INFO HeaderInfo;
     PAGED_CODE();
     DBGKTRACE(DBGK_PROCESS_DEBUG,
               "Section: %p. Base: %p\n", Section, BaseAddress);
@@ -488,13 +522,11 @@ DbgkMapViewOfSection(IN PVOID Section,
     LoadDll->NamePointer = &NtCurrentTeb()->NtTib.ArbitraryUserPointer;
 
     /* Get the NT Headers */
-    NtHeader = RtlImageNtHeader(BaseAddress);
-    if (NtHeader)
+    if (DbgkpGetImageHeaderInfo(BaseAddress, &HeaderInfo))
     {
         /* Fill out debug information */
-        LoadDll->DebugInfoFileOffset = NtHeader->FileHeader.
-                                       PointerToSymbolTable;
-        LoadDll->DebugInfoSize = NtHeader->FileHeader.NumberOfSymbols;
+        LoadDll->DebugInfoFileOffset = HeaderInfo.PointerToSymbolTable;
+        LoadDll->DebugInfoSize = HeaderInfo.NumberOfSymbols;
     }
 
     /* Setup the API Message */

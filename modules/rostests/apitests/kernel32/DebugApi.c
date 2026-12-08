@@ -629,6 +629,99 @@ Done:
     CloseHandle(Release);
 }
 
+/*
+ * The headers of a debuggee's image are in memory its debugger can write before the debuggee runs. A child
+ * that is created suspended and debugged gets a header offset (e_lfanew) that points at a PE signature at the
+ * very end of a page that is followed by memory nothing is mapped at: the signature can be read, the rest of
+ * the header cannot. The kernel reads the headers when the first thread starts, to give the debugger the
+ * process-created event. The event must still come, without an entry point and symbol information, and
+ * nothing may fault in the kernel. The child cannot run with such a header: it is ended after the event.
+ */
+static void TestBadHeader(const WCHAR *FileName)
+{
+    WCHAR CommandLine[MAX_PATH + 64];
+    STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
+    PROCESS_INFORMATION ProcessInfo;
+    DEBUG_EVENT Event;
+    PBYTE Base = (PBYTE)GetModuleHandleW(NULL);
+    PBYTE Page = NULL;
+    ULONG Events, Creates = 0, Try;
+    ULONG_PTR Start = 1;
+    DWORD OldProtect = 0, Offset, Signature = IMAGE_NT_SIGNATURE;
+    SIZE_T Written = 0;
+    BOOL Exited = FALSE, Terminated = FALSE;
+
+    StringCbPrintfW(CommandLine, sizeof(CommandLine), L"\"%ls\" DebugApi exit", FileName);
+    if (!CreateProcessW(FileName, CommandLine, NULL, NULL, FALSE, DEBUG_ONLY_THIS_PROCESS | CREATE_SUSPENDED,
+                        NULL, NULL, &StartupInfo, &ProcessInfo))
+    {
+        ok(0, "CreateProcess failed: %lu\n", GetLastError());
+        return;
+    }
+
+    /* The child is this executable, at its preferred base; the page goes somewhere within 256 MB above it */
+    for (Try = 0; Try < 16 && !Page; Try++)
+        Page = VirtualAllocEx(ProcessInfo.hProcess, Base + 0x2000000 + Try * 0x1000000, 0x1000,
+                              MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!Page)
+    {
+        skip("no memory above the image of the child: %lu\n", GetLastError());
+        TerminateProcess(ProcessInfo.hProcess, 1);
+        CloseHandle(ProcessInfo.hThread);
+        CloseHandle(ProcessInfo.hProcess);
+        return;
+    }
+    Offset = (DWORD)(Page + 0x1000 - sizeof(Signature) - Base);
+    ok(WriteProcessMemory(ProcessInfo.hProcess, Page + 0x1000 - sizeof(Signature), &Signature, sizeof(Signature),
+                          &Written) && Written == sizeof(Signature),
+       "WriteProcessMemory failed: %lu\n", GetLastError());
+    ok(VirtualProtectEx(ProcessInfo.hProcess, Base, 0x1000, PAGE_READWRITE, &OldProtect),
+       "VirtualProtectEx failed: %lu\n", GetLastError());
+    ok(WriteProcessMemory(ProcessInfo.hProcess, Base + FIELD_OFFSET(IMAGE_DOS_HEADER, e_lfanew), &Offset,
+                          sizeof(Offset), &Written) && Written == sizeof(Offset),
+       "WriteProcessMemory failed: %lu\n", GetLastError());
+    ResumeThread(ProcessInfo.hThread);
+
+    for (Events = 0; Events < MAX_EVENTS && !Exited; Events++)
+    {
+        if (!WaitForDebugEvent(&Event, EVENT_TIMEOUT))
+        {
+            ok(0, "WaitForDebugEvent failed after %lu events: %lu\n", Events, GetLastError());
+            break;
+        }
+        switch (Event.dwDebugEventCode)
+        {
+        case CREATE_PROCESS_DEBUG_EVENT:
+            Creates++;
+            Start = (ULONG_PTR)Event.u.CreateProcessInfo.lpStartAddress;
+            if (Event.u.CreateProcessInfo.hFile) CloseHandle(Event.u.CreateProcessInfo.hFile);
+            break;
+        case LOAD_DLL_DEBUG_EVENT:
+            if (Event.u.LoadDll.hFile) CloseHandle(Event.u.LoadDll.hFile);
+            break;
+        case EXIT_PROCESS_DEBUG_EVENT:
+            Exited = TRUE;
+            break;
+        default:
+            break;
+        }
+        ContinueDebugEvent(Event.dwProcessId, Event.dwThreadId,
+                           Event.dwDebugEventCode == EXCEPTION_DEBUG_EVENT ? DBG_EXCEPTION_NOT_HANDLED : DBG_CONTINUE);
+        if (Creates && !Terminated)
+        {
+            TerminateProcess(ProcessInfo.hProcess, 1);
+            Terminated = TRUE;
+        }
+    }
+    ok(Creates == 1, "%lu CREATE_PROCESS events\n", Creates);
+    ok(Start == 0, "start address %p from a header that cannot be read\n", (PVOID)Start);
+    ok(Exited, "no EXIT_PROCESS after %lu events\n", Events);
+    if (!Exited) TerminateProcess(ProcessInfo.hProcess, 1);
+    ok(WaitForSingleObject(ProcessInfo.hProcess, 10000) == WAIT_OBJECT_0, "child did not end\n");
+    CloseHandle(ProcessInfo.hThread);
+    CloseHandle(ProcessInfo.hProcess);
+}
+
 START_TEST(DebugApi)
 {
     WCHAR FileName[MAX_PATH];
@@ -651,4 +744,5 @@ START_TEST(DebugApi)
     TestExit(FileName);
     TestCatch(FileName);
     TestAttach(FileName);
+    TestBadHeader(FileName);
 }

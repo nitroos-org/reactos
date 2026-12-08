@@ -466,7 +466,7 @@ DbgkpPostFakeModuleMessage(IN PEPROCESS Process,
 {
     DBGKM_MSG ApiMessage;
     PDBGKM_LOAD_DLL LoadDll = &ApiMessage.LoadDll;
-    PIMAGE_NT_HEADERS NtHeader;
+    DBGK_IMAGE_HEADER_INFO HeaderInfo;
     UNICODE_STRING ModuleName;
     OBJECT_ATTRIBUTES ObjectAttributes;
     IO_STATUS_BLOCK IoStatusBlock;
@@ -480,18 +480,21 @@ DbgkpPostFakeModuleMessage(IN PEPROCESS Process,
     LoadDll->BaseOfDll = Base;
     LoadDll->NamePointer = NULL;
 
-    /* Get the NT Headers (FileHeader has the same layout in PE32 and PE32+) */
-    NtHeader = RtlImageNtHeader(LoadDll->BaseOfDll);
-    if (NtHeader)
+    /* Get the NT Headers. The base comes from the loader data of the process, which the process writes
+     * itself: an address above user space or unreadable headers give no debug data and no name. */
+    if (DbgkpGetImageHeaderInfo(Base, &HeaderInfo))
     {
         /* Save debug data */
-        LoadDll->DebugInfoFileOffset = NtHeader->FileHeader.
-                                       PointerToSymbolTable;
-        LoadDll->DebugInfoSize = NtHeader->FileHeader.NumberOfSymbols;
-    }
+        LoadDll->DebugInfoFileOffset = HeaderInfo.PointerToSymbolTable;
+        LoadDll->DebugInfoSize = HeaderInfo.NumberOfSymbols;
 
-    /* Get the name of the DLL */
-    Status = MmGetFileNameForAddress(NtHeader, &ModuleName);
+        /* Get the name of the DLL */
+        Status = MmGetFileNameForAddress(Base, &ModuleName);
+    }
+    else
+    {
+        Status = STATUS_INVALID_IMAGE_FORMAT;
+    }
     if (NT_SUCCESS(Status))
     {
         /* Setup the object attributes */
@@ -686,7 +689,7 @@ DbgkpPostFakeThreadMessages(IN PEPROCESS Process,
     PDBGKM_CREATE_THREAD CreateThread = &ApiMessage.CreateThread;
     PDBGKM_CREATE_PROCESS CreateProcess = &ApiMessage.CreateProcess;
     BOOLEAN First;
-    PIMAGE_NT_HEADERS NtHeader;
+    DBGK_IMAGE_HEADER_INFO HeaderInfo;
     PAGED_CODE();
     DBGKTRACE(DBGK_THREAD_DEBUG, "Process: %p StartThread: %p Object: %p\n",
               Process, StartThread, DebugObject);
@@ -781,14 +784,11 @@ DbgkpPostFakeThreadMessages(IN PEPROCESS Process,
             CreateProcess->BaseOfImage = Process->SectionBaseAddress;
 
             /* Get the NT Header */
-            NtHeader = RtlImageNtHeader(Process->SectionBaseAddress);
-            if (NtHeader)
+            if (DbgkpGetImageHeaderInfo(Process->SectionBaseAddress, &HeaderInfo))
             {
                 /* Fill out data from the header */
-                CreateProcess->DebugInfoFileOffset = NtHeader->FileHeader.
-                                                     PointerToSymbolTable;
-                CreateProcess->DebugInfoSize = NtHeader->FileHeader.
-                                               NumberOfSymbols;
+                CreateProcess->DebugInfoFileOffset = HeaderInfo.PointerToSymbolTable;
+                CreateProcess->DebugInfoSize = HeaderInfo.NumberOfSymbols;
             }
         }
         else
