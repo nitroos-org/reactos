@@ -17,6 +17,8 @@
 
 #define TAG_NTFSNG      'GNTN'
 #define TAG_NTFSNG_CORE 'cNTN'
+/* The I/O manager frees a VPB that lost its last reference with this tag (TAG_VPB). */
+#define NG_TAG_VPB      ' BPV'
 
 #define NG_WRITE_ACCESS (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | \
                          FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL)
@@ -170,6 +172,12 @@ typedef struct _NG_VCB
     LONG PagingFiles;               /* FCBs that are paging files, listed or not, until freed (FcbListLock) */
     BOOLEAN LabelStale;             /* the VPB label is empty because reading it at mount ran out of memory */
     BOOLEAN Dismounted;             /* FSCTL_DISMOUNT_VOLUME done: no core, the storage device has a new VPB */
+    BOOLEAN VpbSwapped;             /* the dismount gave the storage device a new VPB: Vpb is no longer the device's, and the volume owns it (NgReapVcb) */
+    LONG Pins;                      /* users of this structure: one for the mount (dropped by the dismount), one per FCB, one per request in
+                                       the dispatch (NgPinVcb).  Once the last pin of a dismounted volume is gone, its volume device and
+                                       its old VPB are deleted (NgReapVcb) */
+    LONG Reaping;                   /* 1 while NgReapVcb examines this volume (interlocked): one at a time */
+    BOOLEAN Zombie;                 /* on NgGlobal.Zombies (under VcbListLock) */
     BOOLEAN RemovePending;          /* IRP_MN_QUERY_REMOVE_DEVICE granted: no new open until the removal or its cancel (CreateGate) */
     LIST_ENTRY DirNotifyList;
     KEVENT FlusherStop;
@@ -380,6 +388,11 @@ typedef struct _NG_GLOBAL
     /* FSCTL_NG_CHECK NG_CHECK_REPAIR_MOUNT: the storage device whose next mount may remove stale names (compared only,
      * never dereferenced; under VcbListLock).  A repair the user asked for (chkdsk /F on a volume kept read-only). */
     PDEVICE_OBJECT RepairMountDevice;
+    /* Dismounted volumes with no pin left whose VPB an open on its way still references (NgReapVcb): a work item tries
+     * again until the last such reference goes (under VcbListLock; the entries are the volumes' GlobalLinks). */
+    LIST_ENTRY Zombies;
+    PIO_WORKITEM ZombieItem;
+    LONG ZombieQueued;
 } NG_GLOBAL;
 
 extern NG_GLOBAL NgGlobal;
@@ -417,6 +430,8 @@ VOID NgReleaseCoreShared(PNG_VCB Vcb, NG_SHARED_HOLD *Hold);
 VOID NgStackSample(VOID);
 PNG_FCB NgAllocateFcb(PNG_VCB Vcb);
 VOID NgDereferenceFcb(PNG_FCB Fcb);
+VOID NgPinVcb(PNG_VCB Vcb);
+VOID NgUnpinVcb(PNG_VCB Vcb);
 VOID NgFillStat(PNG_FCB Fcb);
 int NgEnsureNode(PNG_FCB Fcb);
 VOID NgParkNode(PNG_FCB Fcb);

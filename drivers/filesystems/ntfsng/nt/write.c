@@ -1934,7 +1934,7 @@ NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     UNREFERENCED_PARAMETER(DeviceObject);
     UNREFERENCED_PARAMETER(Irp);
 
-    /* A VCB is never freed after its mount, so the pointers stay valid outside the list lock; a
+    /* Each volume in the snapshot is pinned, so the pointers stay valid outside the list lock; a
      * dismount is waited for (create gate) and its volume skipped. */
     ExAcquireFastMutex(&NgGlobal.VcbListLock);
     for (Entry = NgGlobal.VcbList.Flink; Entry != &NgGlobal.VcbList; Entry = Entry->Flink)
@@ -1959,7 +1959,11 @@ NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         if (V->WrongMedia)
             continue;
         if (Count < Cap)
+        {
+            /* Listed: it holds the pin of its mount, so this one cannot be the last. */
+            NgPinVcb(V);
             Vcbs[Count++] = V;
+        }
         else
             Skipped++;
     }
@@ -1993,6 +1997,8 @@ NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         NgPrintLockStats(Vcb);
         ExReleaseResourceLite(&Vcb->CreateGate);
     }
+    for (i = 0; i < Count; i++)
+        NgUnpinVcb(Vcbs[i]);
     if (Heap)
         ExFreePoolWithTag(Heap, TAG_NTFSNG);
     ngc_write_stats(&Writes, &Bytes, &Syncs, &Skips, &Dirties);

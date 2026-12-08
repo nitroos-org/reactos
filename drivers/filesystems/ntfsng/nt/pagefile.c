@@ -126,8 +126,7 @@ static NTSTATUS NgPagingDevIo(PNG_VCB Vcb, PFILE_OBJECT PagingFile, UCHAR Major,
 
 /*
  * The volume's paging reserve (NgPagingDevIo), once, when a paging file is first mapped. Caller holds
- * CoreLock. It lives as long as the volume device: ntfsng never deletes a mounted volume's device
- * object (nor its Vcb), so there is no teardown that could free it.
+ * CoreLock. It lives as long as the volume device: the deletion of a dismounted volume frees it (NgReapVcb).
  */
 static VOID NgPagingReserveInit(PNG_VCB Vcb)
 {

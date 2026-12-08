@@ -1204,3 +1204,106 @@ START_TEST(NtfsVolumeData)
         ok(Information == sizeof(NTFS_VOLUME_DATA_BUFFER) + sizeof(NTFS_EXTENDED_VOLUME_DATA), "Large buffer: %Iu bytes\n", Information);
     NtCleanup();
 }
+
+/* The live blocks (allocations minus frees) of pool tag Tag, paged and nonpaged, or -1 when the information is not available. */
+static LONG LiveOfTag(ULONG Tag)
+{
+    PSYSTEM_POOLTAG_INFORMATION Info = NULL;
+    ULONG Size = 0x10000, i, Len;
+    NTSTATUS Status;
+    LONG Live = -1;
+
+    for (;;)
+    {
+        Info = HeapAlloc(GetProcessHeap(), 0, Size);
+        if (!Info)
+            return -1;
+        Status = NtQuerySystemInformation(SystemPoolTagInformation, Info, Size, &Len);
+        if (Status != STATUS_INFO_LENGTH_MISMATCH || Size >= 0x1000000)
+            break;
+        HeapFree(GetProcessHeap(), 0, Info);
+        Size *= 2;
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Live = 0;
+        for (i = 0; i < Info->Count; i++)
+        {
+            if (Info->TagInfo[i].TagUlong == Tag)
+                Live += (LONG)(Info->TagInfo[i].PagedAllocs - Info->TagInfo[i].PagedFrees +
+                               Info->TagInfo[i].NonPagedAllocs - Info->TagInfo[i].NonPagedFrees);
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, Info);
+    return Live;
+}
+
+#define TAG_VPB_LIVE    ' BPV'
+#define TAG_DEVICE_LIVE 'iveD'
+#define DISMOUNT_CYCLES 40
+
+/* One cycle: lock, dismount and unlock through a volume handle, then the next open mounts the volume again. */
+static BOOLEAN DismountOnce(VOID)
+{
+    WCHAR Label[MAX_PATH];
+    HANDLE Volume;
+    NTSTATUS Status = OpenVolume(FILE_READ_DATA | FILE_WRITE_DATA, &Volume);
+    ULONG i;
+
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+    for (i = 0; i < 20 && (Status = VolumeFsctl(Volume, FSCTL_LOCK_VOLUME)) == STATUS_ACCESS_DENIED; i++)
+        Sleep(250);
+    if (NT_SUCCESS(Status))
+    {
+        Status = VolumeFsctl(Volume, FSCTL_DISMOUNT_VOLUME);
+        VolumeFsctl(Volume, FSCTL_UNLOCK_VOLUME);
+    }
+    NtClose(Volume);
+    GetLabel(Label);
+    return NT_SUCCESS(Status);
+}
+
+/*
+ * A dismount swaps a new VPB onto the storage device and leaves the old one, with the volume device, to the volume,
+ * which frees them when the last file object of the dismounted volume is closed: repeated dismounts leave no VPB and
+ * no device object behind.  Needs a volume nothing else uses (NTFS_APITEST_DIR on it), like NtfsVolumeLock.
+ */
+START_TEST(NtfsVolumeDismountCycles)
+{
+    LONG VpbBefore, DevBefore, VpbAfter = 0, DevAfter = 0;
+    ULONG i;
+
+    if (!LabelInit("NtfsVolumeDismountCycles"))
+        return;
+    if (!DismountOnce() || !DismountOnce())
+    {
+        skip("%ls cannot be locked and dismounted: it is in use\n", LabelRoot);
+        NtCleanup();
+        return;
+    }
+    VpbBefore = LiveOfTag(TAG_VPB_LIVE);
+    DevBefore = LiveOfTag(TAG_DEVICE_LIVE);
+    if (VpbBefore < 0 || DevBefore < 0)
+    {
+        skip("The pool tag information is not available\n");
+        NtCleanup();
+        return;
+    }
+    for (i = 0; i < DISMOUNT_CYCLES; i++)
+        ok(DismountOnce(), "Dismount %lu failed\n", i);
+    /* The volumes and devices of the dismounted mounts go with their last close: give them a moment. */
+    for (i = 0; i < 50; i++)
+    {
+        VpbAfter = LiveOfTag(TAG_VPB_LIVE);
+        DevAfter = LiveOfTag(TAG_DEVICE_LIVE);
+        if (VpbAfter <= VpbBefore + 3 && DevAfter <= DevBefore + 3)
+            break;
+        Sleep(100);
+    }
+    trace("VPB blocks %ld -> %ld, device objects %ld -> %ld after %d dismounts\n", VpbBefore, VpbAfter, DevBefore, DevAfter, DISMOUNT_CYCLES);
+    /* Some slack for the rest of the system, far below one per dismount. */
+    ok(VpbAfter <= VpbBefore + 3, "%d dismounts left %ld VPBs allocated\n", DISMOUNT_CYCLES, VpbAfter - VpbBefore);
+    ok(DevAfter <= DevBefore + 3, "%d dismounts left %ld device objects allocated\n", DISMOUNT_CYCLES, DevAfter - DevBefore);
+    NtCleanup();
+}
