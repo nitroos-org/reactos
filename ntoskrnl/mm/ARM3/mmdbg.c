@@ -235,9 +235,12 @@ MmDbgCopyMemory(IN ULONG64 Address,
         }
 
         /* A page without a PFN entry is device memory (the local APIC page, a mapped register
-         * window): reading it can have side effects and writing it is not a debugger's business */
+         * window): reading it can have side effects and writing it is not a debugger's business.
+         * Before the memory manager has set up the PFN database (a debugger that stops the boot
+         * with /BREAK reads the kernel then) no page has an entry and the check cannot be made. */
         PointerPte = MiAddressToPte(TargetAddress);
-        if (!MiGetPfnEntry(PFN_FROM_PTE(PointerPte)))
+        if ((MmPfnDatabase != NULL) &&
+            !MiGetPfnEntry(PFN_FROM_PTE(PointerPte)))
         {
             KdpDprintf("MmDbgCopyMemory: Failing %s for I/O space Address 0x%p\n",
                        Flags & MMDBG_COPY_WRITE ? "write" : "read",
