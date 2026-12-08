@@ -1144,7 +1144,9 @@ IntGetKeyboardDllName(
             }
             else
             {
-                dwKL = 0xFFFE; /* Invalid value */
+                /* No layout id: the variant number of the KLID keeps the layouts of one
+                 * language apart (00010407 and 00020407 would otherwise get the same HKL) */
+                dwKL = HIWORD(dwKL);
             }
         }
 
