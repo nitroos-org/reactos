@@ -693,6 +693,14 @@ VOID
 PiClearDevNodeProblem(
     _In_ PDEVICE_NODE DeviceNode);
 
+BOOLEAN
+PiIsDevNodeLeaving(
+    _In_ PDEVICE_NODE DeviceNode);
+
+VOID
+PiRemoveDevNodeFromTree(
+    _In_ PDEVICE_NODE DeviceNode);
+
 NTSTATUS
 IopFreeDeviceNode(
     IN PDEVICE_NODE DeviceNode
@@ -1609,6 +1617,7 @@ PiIrpQueryPnPDeviceState(
 extern POBJECT_TYPE IoCompletionType;
 extern PDEVICE_NODE IopRootDeviceNode;
 extern KSPIN_LOCK IopDeviceTreeLock;
+extern ERESOURCE PiDeviceTreeLock;
 extern ULONG IopTraceLevel;
 extern ULONG IopCaseInsensitive;
 extern GENERAL_LOOKASIDE IopMdlLookasideList;

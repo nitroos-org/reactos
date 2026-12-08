@@ -227,6 +227,11 @@ IopFindDeviceInstanceTraverse(
 {
     PIOP_FIND_DEVICE_INSTANCE_TRAVERSE_CONTEXT DeviceInstanceContext = Context;
 
+    /* A device that is gone for good does not exist any more, although its node has not yet
+     * left the tree: the same instance may already be there again, with a new node */
+    if (DeviceNode != IopRootDeviceNode && PiIsDevNodeLeaving(DeviceNode))
+        return STATUS_SUCCESS;
+
     if (RtlEqualUnicodeString(&DeviceNode->InstancePath,
                               DeviceInstanceContext->InstancePath, TRUE))
     {
