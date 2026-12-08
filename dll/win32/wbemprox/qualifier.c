@@ -230,8 +230,9 @@ static HRESULT WINAPI qualifier_set_Get(
             }
             return S_OK;
         }
-        if (set->amended && !set->method &&
-            get_amended_qualifier( set->class, set->member, wszName, pVal, plFlavor ) == S_OK) return S_OK;
+        if (!set->method &&
+            get_amended_qualifier( set->class, set->member, wszName, set->amended, pVal, plFlavor ) == S_OK)
+            return S_OK;
         return hr;
     }
 #endif
@@ -332,10 +333,10 @@ static HRESULT WINAPI qualifier_set_GetNames(
                 }
                 if ((names[count] = SysAllocString( snames[k] ))) count++;
             }
-            /* and the localized ones of an amended class object */
-            n = set->amended && !set->method ?
-                min( get_amended_qualifier_names( set->class, set->member, snames, ARRAY_SIZE(snames) ),
-                     ARRAY_SIZE(snames) ) : 0;
+            /* and the localized ones (a ValueMap on every read, the rest on an amended class object) */
+            n = !set->method ?
+                min( get_amended_qualifier_names( set->class, set->member, set->amended, snames,
+                                                  ARRAY_SIZE(snames) ), ARRAY_SIZE(snames) ) : 0;
             for (k = 0; k < n; k++)
             {
                 ULONG m;
