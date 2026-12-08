@@ -290,6 +290,7 @@ extern void func_Toolhelp32(void);
 extern void func_UnalignedDiskRead(void);
 extern void func_TerminateProcess(void);
 extern void func_ThreadContextNpx(void);
+extern void func_ThreadFloatContext(void);
 extern void func_ThreadContextObjects(void);
 extern void func_ThreadFairness(void);
 extern void func_ThreadHandleLeak(void);
@@ -622,6 +623,7 @@ const struct test winetest_testlist[] =
     { "UnalignedDiskRead",           func_UnalignedDiskRead },
     { "TerminateProcess",            func_TerminateProcess },
     { "ThreadContextNpx",            func_ThreadContextNpx },
+    { "ThreadFloatContext",          func_ThreadFloatContext },
     { "ThreadFairness",              func_ThreadFairness },
     { "ThreadHandleLeak",            func_ThreadHandleLeak },
     { "ThreadInformation",           func_ThreadInformation },
