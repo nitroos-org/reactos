@@ -66,6 +66,7 @@ static const char content_types_name[] = "[Content_Types].xml";
 static const char block_map_name[] = "AppxBlockMap.xml";
 static const char code_integrity_name[] = "AppxMetadata/CodeIntegrity.cat";
 static const char bundle_manifest_name[] = "AppxMetadata/AppxBundleManifest.xml";
+static const char manifest_name[] = "AppxManifest.xml";
 
 enum digest_tag { TAG_AXPC, TAG_AXCD, TAG_AXCT, TAG_AXBM, TAG_AXCI, TAG_COUNT };
 static const char tag_text[TAG_COUNT][4] = { {'A','X','P','C'}, {'A','X','C','D'}, {'A','X','C','T'}, {'A','X','B','M'},
@@ -111,7 +112,10 @@ struct package
     WORD comment_len;
     BOOL trailing;      /* bytes follow the end record */
     /* parts */
-    int signature, content_types, block_map, code_integrity, bundle_manifest;
+    int signature, content_types, block_map, code_integrity, bundle_manifest, manifest;
+    /* the block map's hash method: the digest algorithm of the package */
+    ALG_ID map_alg;
+    DWORD map_hash_len;
 };
 
 static WORD get16(const BYTE *p)
@@ -449,6 +453,7 @@ static BOOL parse_entries(struct package *pkg)
     DWORD pos = 0, i;
 
     pkg->signature = pkg->content_types = pkg->block_map = pkg->code_integrity = pkg->bundle_manifest = -1;
+    pkg->manifest = -1;
     for (i = 0; i < pkg->count; i++)
     {
         struct entry *e = &pkg->entries[i];
@@ -483,6 +488,7 @@ static BOOL parse_entries(struct package *pkg)
         else if (name_is(e, block_map_name)) pkg->block_map = i;
         else if (name_is(e, code_integrity_name)) pkg->code_integrity = i;
         else if (name_is(e, bundle_manifest_name)) pkg->bundle_manifest = i;
+        else if (name_is(e, manifest_name)) pkg->manifest = i;
     }
     if (pos != pkg->dir_size) return bad_format();
     return check_unique_names(pkg);
@@ -558,6 +564,8 @@ static BOOL check_layout(struct package *pkg)
     return TRUE;
 }
 
+static BOOL check_block_map(struct package *pkg);
+
 static BOOL open_package(struct package *pkg, const struct source *src)
 {
     memset(pkg, 0, sizeof(*pkg));
@@ -572,7 +580,7 @@ static BOOL open_package(struct package *pkg, const struct source *src)
         free_package(pkg);
         return bad_format();
     }
-    if (!check_layout(pkg))
+    if (!check_layout(pkg) || !check_block_map(pkg))
     {
         free_package(pkg);
         return FALSE;
@@ -922,6 +930,469 @@ static BOOL check_info(SIP_SUBJECTINFO *info)
         return FALSE;
     }
     return TRUE;
+}
+
+/* ---- the block map ----
+ *
+ * AppxBlockMap.xml lists the files of the package with the hash of every 64 KB block, under the hash method named
+ * by its root element. Windows does not recognise a package whose block map does not describe its manifest
+ * correctly; the same check is made here: the manifest (AppxManifest.xml, or AppxMetadata\AppxBundleManifest.xml in
+ * a bundle) must be listed once, with its size, the size of its local header and the hash of each of its blocks.
+ * The hash method is the digest algorithm of the package's signature. The reader is strict and small: elements,
+ * attributes, the five predefined entities and character references, comments and processing instructions; no
+ * document type, no CDATA, no text other than white space. */
+
+#define MAX_BLOCK_MAP_SIZE  (16 * 1024 * 1024)
+#define BLOCK_SIZE          65536
+#define MAX_XML_DEPTH       16
+#define MAX_ATTRIBUTES      16
+
+struct xml_attr
+{
+    const char *name;
+    DWORD name_len;
+    char *value;
+    DWORD value_len;
+};
+
+static BOOL xml_space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static BOOL xml_name_char(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+           c == '.' || c == ':' || (BYTE)c >= 0x80;
+}
+
+/* the name without its namespace prefix is LOCAL */
+static BOOL xml_local_name_is(const char *name, DWORD len, const char *local)
+{
+    DWORD i, start = 0, n = strlen(local);
+
+    for (i = 0; i < len; i++)
+        if (name[i] == ':') start = i + 1;
+    return len - start == n && !memcmp(name + start, local, n);
+}
+
+static const struct xml_attr *xml_find(const struct xml_attr *attrs, DWORD count, const char *name)
+{
+    DWORD i;
+
+    for (i = 0; i < count; i++)
+        if (attrs[i].name_len == strlen(name) && !memcmp(attrs[i].name, name, attrs[i].name_len)) return &attrs[i];
+    return NULL;
+}
+
+/* Replaces the references in an attribute value by the characters they stand for (in place: never longer) */
+static BOOL xml_decode(char *v, DWORD len, DWORD *out_len)
+{
+    DWORD i = 0, o = 0;
+
+    while (i < len)
+    {
+        DWORD j, n;
+        const char *ent;
+        ULONG cp = 0;
+
+        if (v[i] == '<') return FALSE;
+        if (v[i] != '&')
+        {
+            v[o++] = v[i++];
+            continue;
+        }
+        for (j = i + 1; j < len && j < i + 12 && v[j] != ';'; j++) ;
+        if (j >= len || v[j] != ';') return FALSE;
+        ent = v + i + 1;
+        n = j - i - 1;
+        if (n == 3 && !memcmp(ent, "amp", 3)) v[o++] = '&';
+        else if (n == 2 && !memcmp(ent, "lt", 2)) v[o++] = '<';
+        else if (n == 2 && !memcmp(ent, "gt", 2)) v[o++] = '>';
+        else if (n == 4 && !memcmp(ent, "quot", 4)) v[o++] = '"';
+        else if (n == 4 && !memcmp(ent, "apos", 4)) v[o++] = '\'';
+        else if (n >= 2 && ent[0] == '#')
+        {
+            DWORD k = 1, digits = 0;
+            BOOL hex = ent[1] == 'x';
+
+            if (hex) k = 2;
+            for (; k < n; k++, digits++)
+            {
+                char c = ent[k];
+                int d;
+
+                if (c >= '0' && c <= '9') d = c - '0';
+                else if (hex && c >= 'a' && c <= 'f') d = c - 'a' + 10;
+                else if (hex && c >= 'A' && c <= 'F') d = c - 'A' + 10;
+                else return FALSE;
+                cp = cp * (hex ? 16 : 10) + d;
+                if (cp > 0x10ffff) return FALSE;
+            }
+            if (!digits || !cp || (cp >= 0xd800 && cp <= 0xdfff)) return FALSE;
+            /* the reference is at least 4 characters long, its UTF-8 form at most as long */
+            if (cp < 0x80) v[o++] = (char)cp;
+            else if (cp < 0x800)
+            {
+                v[o++] = (char)(0xc0 | (cp >> 6));
+                v[o++] = (char)(0x80 | (cp & 0x3f));
+            }
+            else if (cp < 0x10000)
+            {
+                v[o++] = (char)(0xe0 | (cp >> 12));
+                v[o++] = (char)(0x80 | ((cp >> 6) & 0x3f));
+                v[o++] = (char)(0x80 | (cp & 0x3f));
+            }
+            else
+            {
+                v[o++] = (char)(0xf0 | (cp >> 18));
+                v[o++] = (char)(0x80 | ((cp >> 12) & 0x3f));
+                v[o++] = (char)(0x80 | ((cp >> 6) & 0x3f));
+                v[o++] = (char)(0x80 | (cp & 0x3f));
+            }
+        }
+        else return FALSE;
+        i = j + 1;
+    }
+    *out_len = o;
+    return TRUE;
+}
+
+static BOOL parse_number(const struct xml_attr *a, ULONGLONG *out)
+{
+    ULONGLONG v = 0;
+    DWORD i;
+
+    if (!a || !a->value_len || a->value_len > 20) return FALSE;
+    for (i = 0; i < a->value_len; i++)
+    {
+        if (a->value[i] < '0' || a->value[i] > '9') return FALSE;
+        if (v > (~(ULONGLONG)0 - 9) / 10) return FALSE;
+        v = v * 10 + (a->value[i] - '0');
+    }
+    *out = v;
+    return TRUE;
+}
+
+/* Strict base64 of exactly LEN bytes (padding included, no white space) */
+static BOOL base64_decode(const struct xml_attr *a, BYTE *out, DWORD len)
+{
+    DWORD i, o = 0, bits = 0, acc = 0, pad = 0;
+
+    if (!a || a->value_len != (len + 2) / 3 * 4) return FALSE;
+    for (i = 0; i < a->value_len; i++)
+    {
+        char c = a->value[i];
+        DWORD d;
+
+        if (c == '=')
+        {
+            if (i < a->value_len - 2) return FALSE;
+            pad++;
+            continue;
+        }
+        if (pad) return FALSE;
+        if (c >= 'A' && c <= 'Z') d = c - 'A';
+        else if (c >= 'a' && c <= 'z') d = c - 'a' + 26;
+        else if (c >= '0' && c <= '9') d = c - '0' + 52;
+        else if (c == '+') d = 62;
+        else if (c == '/') d = 63;
+        else return FALSE;
+        acc = (acc << 6) | d;
+        bits += 6;
+        if (bits >= 8)
+        {
+            bits -= 8;
+            if (o >= len) return FALSE;
+            out[o++] = (BYTE)(acc >> bits);
+            acc &= (1u << bits) - 1;
+        }
+    }
+    return o == len && pad == (3 - len % 3) % 3 && !acc;
+}
+
+struct buffer_sink
+{
+    BYTE *data;
+    DWORD len, cap;
+};
+
+static BOOL buffer_sink(void *context, const BYTE *data, DWORD len)
+{
+    struct buffer_sink *b = context;
+
+    if (len > b->cap - b->len) return bad_format();
+    memcpy(b->data + b->len, data, len);
+    b->len += len;
+    return TRUE;
+}
+
+/* hashes a part block by block and compares each block's hash */
+struct block_sink
+{
+    struct hasher h;
+    BOOL started;
+    ALG_ID alg;
+    DWORD hash_len, in_block, index, count;
+    const BYTE *hashes;
+};
+
+static BOOL block_end(struct block_sink *b)
+{
+    BYTE digest[MAX_HASH];
+
+    b->started = FALSE;
+    if (!hasher_finish(&b->h, digest, b->hash_len)) return FALSE;
+    if (b->index >= b->count || memcmp(digest, b->hashes + b->index * b->hash_len, b->hash_len)) return bad_format();
+    b->index++;
+    b->in_block = 0;
+    return TRUE;
+}
+
+static BOOL block_sink(void *context, const BYTE *data, DWORD len)
+{
+    struct block_sink *b = context;
+
+    while (len)
+    {
+        DWORD n = min(len, BLOCK_SIZE - b->in_block);
+
+        if (!b->started)
+        {
+            if (!hasher_start(&b->h, b->alg)) return FALSE;
+            b->started = TRUE;
+        }
+        if (!hasher_add(&b->h, data, n)) return FALSE;
+        b->in_block += n;
+        data += n;
+        len -= n;
+        if (b->in_block == BLOCK_SIZE && !block_end(b)) return FALSE;
+    }
+    return TRUE;
+}
+
+/* The block map's root, and the File and Block elements of the manifest */
+struct map_state
+{
+    const struct entry *target;
+    const char *target_name;
+    ALG_ID alg;
+    DWORD hash_len, found, blocks, blocks_expected;
+    BOOL in_target;
+    BYTE *hashes;
+};
+
+static BOOL names_equal_nocase(const char *a, DWORD a_len, const char *b)
+{
+    DWORD i, n = strlen(b);
+
+    if (a_len != n) return FALSE;
+    for (i = 0; i < n; i++)
+        if (fold(a[i]) != fold(b[i])) return FALSE;
+    return TRUE;
+}
+
+static BOOL map_element(struct map_state *m, int depth, const char *name, DWORD name_len, const struct xml_attr *attrs,
+                        DWORD count, BOOL empty)
+{
+    const struct xml_attr *a;
+    ULONGLONG size, lfh;
+
+    if (depth == 0)
+    {
+        static const char sha256_uri[] = "http://www.w3.org/2001/04/xmlenc#sha256";
+        static const char sha384_uri[] = "http://www.w3.org/2001/04/xmldsig-more#sha384";
+        static const char sha512_uri[] = "http://www.w3.org/2001/04/xmlenc#sha512";
+
+        if (!xml_local_name_is(name, name_len, "BlockMap") || !(a = xml_find(attrs, count, "HashMethod")))
+            return FALSE;
+        if (a->value_len == sizeof(sha256_uri) - 1 && !memcmp(a->value, sha256_uri, a->value_len))
+            m->alg = CALG_SHA_256, m->hash_len = 32;
+        else if (a->value_len == sizeof(sha384_uri) - 1 && !memcmp(a->value, sha384_uri, a->value_len))
+            m->alg = CALG_SHA_384, m->hash_len = 48;
+        else if (a->value_len == sizeof(sha512_uri) - 1 && !memcmp(a->value, sha512_uri, a->value_len))
+            m->alg = CALG_SHA_512, m->hash_len = 64;
+        else return FALSE;
+        if (!(m->hashes = malloc(m->blocks_expected ? m->blocks_expected * m->hash_len : 1))) return FALSE;
+        return TRUE;
+    }
+    if (depth == 1 && xml_local_name_is(name, name_len, "File"))
+    {
+        if (!(a = xml_find(attrs, count, "Name"))) return FALSE;
+        if (!names_equal_nocase(a->value, a->value_len, m->target_name)) return TRUE;
+        if (m->found++) return FALSE;
+        if (!parse_number(xml_find(attrs, count, "Size"), &size) || size != m->target->usize) return FALSE;
+        if (!parse_number(xml_find(attrs, count, "LfhSize"), &lfh) || lfh != m->target->data - m->target->offset)
+            return FALSE;
+        m->in_target = !empty;
+        return TRUE;
+    }
+    if (depth == 2 && m->in_target && xml_local_name_is(name, name_len, "Block"))
+    {
+        if (m->blocks >= m->blocks_expected) return FALSE;
+        if (!base64_decode(xml_find(attrs, count, "Hash"), m->hashes + m->blocks * m->hash_len, m->hash_len))
+            return FALSE;
+        m->blocks++;
+    }
+    return TRUE;
+}
+
+/* Reads the block map in DATA (LEN bytes, no null character) */
+static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
+{
+    struct { const char *name; DWORD len; } stack[MAX_XML_DEPTH];
+    struct xml_attr attrs[MAX_ATTRIBUTES];
+    char *p = data, *end = data + len;
+    int depth = 0;
+    BOOL root_done = FALSE, root_seen = FALSE;
+
+    if (len >= 3 && (BYTE)p[0] == 0xef && (BYTE)p[1] == 0xbb && (BYTE)p[2] == 0xbf) p += 3;
+    for (;;)
+    {
+        const char *name;
+        DWORD name_len, count = 0, i;
+        BOOL empty = FALSE;
+
+        while (p < end && *p != '<')
+            if (!xml_space(*p++)) return FALSE;
+        if (p == end) break;
+        if (end - p >= 2 && p[1] == '?')
+        {
+            for (p += 2; end - p >= 2 && (p[0] != '?' || p[1] != '>'); p++) ;
+            if (end - p < 2) return FALSE;
+            p += 2;
+            continue;
+        }
+        if (end - p >= 4 && !memcmp(p, "<!--", 4))
+        {
+            for (p += 4; end - p >= 3 && memcmp(p, "-->", 3); p++) ;
+            if (end - p < 3) return FALSE;
+            p += 3;
+            continue;
+        }
+        if (end - p >= 2 && p[1] == '!') return FALSE;
+        if (end - p >= 2 && p[1] == '/')
+        {
+            for (p += 2, name = p; p < end && xml_name_char(*p); p++) ;
+            name_len = p - name;
+            while (p < end && xml_space(*p)) p++;
+            if (p == end || *p != '>' || !depth) return FALSE;
+            p++;
+            depth--;
+            if (stack[depth].len != name_len || memcmp(stack[depth].name, name, name_len)) return FALSE;
+            if (depth <= 1) m->in_target = FALSE;
+            if (!depth) root_done = TRUE;
+            continue;
+        }
+        /* a start tag */
+        if (root_done) return FALSE;
+        for (p++, name = p; p < end && xml_name_char(*p); p++) ;
+        name_len = p - name;
+        if (!name_len) return FALSE;
+        for (;;)
+        {
+            char quote, *value;
+
+            while (p < end && xml_space(*p)) p++;
+            if (p == end) return FALSE;
+            if (*p == '>')
+            {
+                p++;
+                break;
+            }
+            if (*p == '/')
+            {
+                if (end - p < 2 || p[1] != '>') return FALSE;
+                p += 2;
+                empty = TRUE;
+                break;
+            }
+            if (count == MAX_ATTRIBUTES) return FALSE;
+            for (attrs[count].name = p; p < end && xml_name_char(*p); p++) ;
+            attrs[count].name_len = p - attrs[count].name;
+            if (!attrs[count].name_len) return FALSE;
+            while (p < end && xml_space(*p)) p++;
+            if (p == end || *p != '=') return FALSE;
+            p++;
+            while (p < end && xml_space(*p)) p++;
+            if (p == end || (*p != '"' && *p != '\'')) return FALSE;
+            quote = *p++;
+            for (value = p; p < end && *p != quote; p++) ;
+            if (p == end) return FALSE;
+            if (!xml_decode(value, p - value, &attrs[count].value_len)) return FALSE;
+            attrs[count].value = value;
+            p++;
+            for (i = 0; i < count; i++)
+                if (attrs[i].name_len == attrs[count].name_len &&
+                    !memcmp(attrs[i].name, attrs[count].name, attrs[i].name_len))
+                    return FALSE;
+            count++;
+        }
+        if (!map_element(m, depth, name, name_len, attrs, count, empty)) return FALSE;
+        if (!depth) root_seen = TRUE;
+        if (empty)
+        {
+            if (!depth) root_done = TRUE;
+            continue;
+        }
+        if (depth == MAX_XML_DEPTH) return FALSE;
+        stack[depth].name = name;
+        stack[depth].len = name_len;
+        depth++;
+    }
+    return root_seen && root_done && !depth;
+}
+
+static BOOL check_block_map(struct package *pkg)
+{
+    const struct entry *map = &pkg->entries[pkg->block_map];
+    struct buffer_sink buf = { NULL, 0, 0 };
+    struct map_state m;
+    struct block_sink b;
+    int target = pkg->bundle_manifest >= 0 ? pkg->bundle_manifest : pkg->manifest;
+    BOOL ret = FALSE;
+
+    if (target < 0 || map->usize > MAX_BLOCK_MAP_SIZE || pkg->entries[target].usize > MAX_PART_SIZE)
+        return bad_format();
+    memset(&m, 0, sizeof(m));
+    m.target = &pkg->entries[target];
+    m.target_name = pkg->bundle_manifest >= 0 ? "AppxMetadata\\AppxBundleManifest.xml" : manifest_name;
+    m.blocks_expected = (DWORD)((m.target->usize + BLOCK_SIZE - 1) / BLOCK_SIZE);
+
+    buf.cap = (DWORD)map->usize;
+    if (!(buf.data = malloc(buf.cap ? buf.cap : 1)))
+    {
+        SetLastError(ERROR_OUTOFMEMORY);
+        return FALSE;
+    }
+    if (!read_part(pkg, map, MAX_BLOCK_MAP_SIZE, buffer_sink, &buf)) goto done;
+    if (buf.len != buf.cap || memchr(buf.data, 0, buf.len) || !parse_block_map(&m, (char *)buf.data, buf.len) ||
+        m.found != 1 || m.blocks != m.blocks_expected)
+    {
+        bad_format();
+        goto done;
+    }
+
+    /* the manifest's blocks */
+    memset(&b, 0, sizeof(b));
+    b.alg = m.alg;
+    b.hash_len = m.hash_len;
+    b.hashes = m.hashes;
+    b.count = m.blocks;
+    if (!read_part(pkg, m.target, MAX_PART_SIZE, block_sink, &b) || (b.in_block && !block_end(&b)) ||
+        b.index != b.count)
+    {
+        if (b.started) hasher_abort(&b.h);
+        if (GetLastError() != ERROR_OUTOFMEMORY) bad_format();
+        goto done;
+    }
+    pkg->map_alg = m.alg;
+    pkg->map_hash_len = m.hash_len;
+    ret = TRUE;
+done:
+    free(m.hashes);
+    free(buf.data);
+    return ret;
 }
 
 /* Opens the subject of INFO as a package. With WHOLE, the package has to end the file (signing, removing the
@@ -1288,13 +1759,26 @@ BOOL WINAPI AppxSipCreateIndirectData(SIP_SUBJECTINFO *info, DWORD *size, SIP_IN
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    digest_oid = info->DigestAlgorithm.pszObjId ? info->DigestAlgorithm.pszObjId : szOID_NIST_sha256;
-    if (!(alg = digest_alg(digest_oid, &hash_len)))
+    digest_oid = info->DigestAlgorithm.pszObjId;
+    if (digest_oid && !(alg = digest_alg(digest_oid, &hash_len)))
     {
         SetLastError(NTE_BAD_ALGID);
         return FALSE;
     }
     if (!open_subject(info, &pkg, &opened, FALSE, TRUE)) return FALSE;
+    /* the signature's digest algorithm is the block map's hash method */
+    if (!digest_oid)
+    {
+        digest_oid = pkg.map_alg == CALG_SHA_512 ? szOID_NIST_sha512 :
+                     pkg.map_alg == CALG_SHA_384 ? szOID_NIST_sha384 : szOID_NIST_sha256;
+        alg = digest_alg(digest_oid, &hash_len);
+    }
+    if (alg != pkg.map_alg)
+    {
+        close_subject(&pkg, opened);
+        SetLastError(NTE_BAD_ALGID);
+        return FALSE;
+    }
     if (!compute_digests(&pkg, alg, hash_len, digests, have))
     {
         DWORD err = GetLastError();
@@ -1467,7 +1951,8 @@ BOOL WINAPI AppxSipVerifyIndirectData(SIP_SUBJECTINFO *info, SIP_INDIRECT_DATA *
 
     if (!open_subject(info, &pkg, &opened, FALSE, FALSE)) return FALSE;
     /* bytes after the package are not covered by any digest */
-    if (pkg.trailing || !sip_info_names(&data->Data.Value, package_kind(&pkg)))
+    /* the digest algorithm has to be the block map's hash method */
+    if (pkg.trailing || alg != pkg.map_alg || !sip_info_names(&data->Data.Value, package_kind(&pkg)))
     {
         close_subject(&pkg, opened);
         SetLastError(TRUST_E_BAD_DIGEST);
