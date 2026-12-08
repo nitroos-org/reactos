@@ -698,6 +698,109 @@ static void TestCatalog(const WCHAR *Dir)
     DeleteFileW(FilePath);
 }
 
+static BOOL FileTimeNear(const FILETIME *Time, ULONG Seconds)
+{
+    FILETIME Now;
+    ULARGE_INTEGER A, B;
+
+    GetSystemTimeAsFileTime(&Now);
+    A.LowPart = Time->dwLowDateTime;
+    A.HighPart = Time->dwHighDateTime;
+    B.LowPart = Now.dwLowDateTime;
+    B.HighPart = Now.dwHighDateTime;
+    return (A.QuadPart > B.QuadPart ? A.QuadPart - B.QuadPart : B.QuadPart - A.QuadPart) < (ULONGLONG)Seconds * 10000000;
+}
+
+/* Verify, and read the time the provider used for the signer's certificate and its own system time */
+static LONG VerifyAsOf(const WCHAR *Path, FILETIME *AsOf, FILETIME *SystemTimeUsed)
+{
+    GUID Action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_FILE_INFO FileInfo = { sizeof(FileInfo), Path };
+    WINTRUST_DATA Data = { sizeof(Data) };
+    CRYPT_PROVIDER_DATA *Prov;
+    LONG Ret;
+
+    Data.dwUIChoice = WTD_UI_NONE;
+    Data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    Data.dwUnionChoice = WTD_CHOICE_FILE;
+    Data.pFile = &FileInfo;
+    Data.dwStateAction = WTD_STATEACTION_VERIFY;
+    Data.dwProvFlags = WTD_SAFER_FLAG;
+    Ret = WinVerifyTrust(INVALID_HANDLE_VALUE, &Action, &Data);
+    Prov = WTHelperProvDataFromStateData(Data.hWVTStateData);
+    ok(Prov != NULL, "no provider data\n");
+    if (Prov)
+    {
+        *SystemTimeUsed = Prov->sftSystemTime;
+        if (Prov->csSigners && Prov->pasSigners)
+            *AsOf = Prov->pasSigners[0].sftVerifyAsOf;
+    }
+    Data.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(INVALID_HANDLE_VALUE, &Action, &Data);
+    return Ret;
+}
+
+/* An unstamped signature is checked against the current time: the times of the file do not matter. The certificate is
+ * valid from now for two years, so a creation time five days back lies before its start and one 1000 days ahead after
+ * its end. Measured on Windows 10 with a trusted root: all seven cases verify (0); here the root is not trusted, so the
+ * result of every case must be the same as for the untouched file and never a validity error. */
+static void TestUnstampedFileTimes(const WCHAR *Dir)
+{
+    static const struct
+    {
+        LONGLONG Creation, Write; /* offsets in days, 0 = not changed */
+    } Cases[] = {
+        { 0, 0 }, { -5, 0 }, { 1000, 0 }, { 0, -5 }, { 0, 1000 }, { -5, -5 }, { 1000, 1000 },
+    };
+    WCHAR Path[MAX_PATH];
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(Cases); i++)
+    {
+        FILETIME Now, Creation, Write, AsOf = { 0, 0 }, SystemTimeUsed = { 0, 0 };
+        ULARGE_INTEGER Value;
+        HANDLE File;
+        LONG Res;
+
+        wsprintfW(Path, L"%ls\\unstamped%lu.exe", Dir, i);
+        ok(CopyTestFile(Path), "copy failed\n");
+        if (SignFile(Path, CALG_SHA_256, 0, 1, NULL) != S_OK)
+        {
+            skip("cannot sign\n");
+            DeleteFileW(Path);
+            return;
+        }
+        GetSystemTimeAsFileTime(&Now);
+        Value.LowPart = Now.dwLowDateTime;
+        Value.HighPart = Now.dwHighDateTime;
+        Value.QuadPart += Cases[i].Creation * 864000000000LL;
+        Creation.dwLowDateTime = Value.LowPart;
+        Creation.dwHighDateTime = Value.HighPart;
+        Value.LowPart = Now.dwLowDateTime;
+        Value.HighPart = Now.dwHighDateTime;
+        Value.QuadPart += Cases[i].Write * 864000000000LL;
+        Write.dwLowDateTime = Value.LowPart;
+        Write.dwHighDateTime = Value.HighPart;
+        File = CreateFileW(Path, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        ok(File != INVALID_HANDLE_VALUE, "open failed, error %lu\n", GetLastError());
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            ok(SetFileTime(File, Cases[i].Creation ? &Creation : NULL, NULL, Cases[i].Write ? &Write : NULL),
+               "SetFileTime failed, error %lu\n", GetLastError());
+            CloseHandle(File);
+        }
+        Res = VerifyAsOf(Path, &AsOf, &SystemTimeUsed);
+        ok(IsGoodButUntrusted(Res), "case %lu (creation %ld d, write %ld d): 0x%08lx\n", i,
+           (LONG)Cases[i].Creation, (LONG)Cases[i].Write, Res);
+        /* the certificate is checked at the current time: that is what the untrusted root hides in the result */
+        ok(FileTimeNear(&AsOf, 600), "case %lu: the signature is checked at %08lx%08lx, now is %08lx%08lx\n", i,
+           AsOf.dwHighDateTime, AsOf.dwLowDateTime, Now.dwHighDateTime, Now.dwLowDateTime);
+        ok(FileTimeNear(&SystemTimeUsed, 600), "case %lu: the system time of the provider is %08lx%08lx\n", i,
+           SystemTimeUsed.dwHighDateTime, SystemTimeUsed.dwLowDateTime);
+        DeleteFileW(Path);
+    }
+}
+
 START_TEST(SignerSign)
 {
     HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
@@ -749,6 +852,7 @@ START_TEST(SignerSign)
     TestSignAgain(Dir);
     TestSpcFile(Dir);
     TestRemove(Dir);
+    TestUnstampedFileTimes(Dir);
     TestBadParameters(Dir);
     TestCatalog(Dir);
     FreeCertificate();
