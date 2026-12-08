@@ -3474,6 +3474,53 @@ REGION_CreateETandAET(
     return REGION_BuildET(ET, REGION_SortEdges(pList), pSLLBlock);
 }
 
+/*
+ * The edge entries of a polygon of a few dozen vertices take more than a page. The pool serves a request of that
+ * size from its page allocator, which maps new pages for every call and gives them back at its end: the fill of a
+ * wide-pen ellipse spent a third of its time there. A buffer of REGION_EDGE_CACHE_SIZE bytes is kept for the next
+ * polygon instead (one at a time: a polygon that finds it taken allocates its own).
+ */
+#define REGION_EDGE_CACHE_MIN   2048
+#define REGION_EDGE_CACHE_SIZE  (32 * 1024)
+
+static PVOID gpvEdgeCache;
+
+static
+EDGE_TABLE_ENTRY *
+REGION_AllocEdges(
+    _In_ ULONG cEntries,
+    _Out_ PBOOLEAN pbCached)
+{
+    SIZE_T cb = (SIZE_T)cEntries * sizeof(EDGE_TABLE_ENTRY);
+    PVOID pv;
+
+    *pbCached = FALSE;
+    if (cb >= REGION_EDGE_CACHE_MIN && cb <= REGION_EDGE_CACHE_SIZE)
+    {
+        pv = InterlockedExchangePointer(&gpvEdgeCache, NULL);
+        if (pv == NULL)
+            pv = ExAllocatePoolWithTag(PagedPool, REGION_EDGE_CACHE_SIZE, TAG_REGION);
+        if (pv != NULL)
+            *pbCached = TRUE;
+        return pv;
+    }
+
+    return ExAllocatePoolWithTag(PagedPool, cb, TAG_REGION);
+}
+
+static
+VOID
+REGION_FreeEdges(
+    _In_ EDGE_TABLE_ENTRY *pETEs,
+    _In_ BOOLEAN bCached)
+{
+    /* The slot is taken by the first buffer that comes back; any other one is freed */
+    if (bCached && InterlockedCompareExchangePointer(&gpvEdgeCache, pETEs, NULL) == NULL)
+        return;
+
+    ExFreePoolWithTag(pETEs, TAG_REGION);
+}
+
 BOOL
 FASTCALL
 REGION_SetPolyPolygonRgn(
@@ -3500,6 +3547,7 @@ REGION_SetPolyPolygonRgn(
     UINT numFullPtBlocks = 0;
     UINT poly, total;
     BOOL bResult = FALSE;
+    BOOLEAN bCachedEdges;
 
     /* Check if iMode is valid */
     if ((iMode != ALTERNATE) && (iMode != WINDING))
@@ -3531,9 +3579,7 @@ REGION_SetPolyPolygonRgn(
     for (poly = total = 0; poly < cPolygons; poly++)
         total += pcPoints[poly];
 
-    pETEs = ExAllocatePoolWithTag(PagedPool,
-                                  sizeof(EDGE_TABLE_ENTRY) * total,
-                                  TAG_REGION);
+    pETEs = REGION_AllocEdges(total, &bCachedEdges);
     if (pETEs == NULL)
     {
         DPRINT1("Failed to allocate %lu edge entries\n", total);
@@ -3686,7 +3732,7 @@ Cleanup:
         curPtBlock = tmpPtBlock;
     }
 
-    ExFreePoolWithTag(pETEs, TAG_REGION);
+    REGION_FreeEdges(pETEs, bCachedEdges);
     return bResult;
 }
 
