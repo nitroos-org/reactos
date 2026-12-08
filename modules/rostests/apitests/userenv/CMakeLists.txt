@@ -13,6 +13,7 @@ list(APPEND SOURCE
     ProgramDataSecurity.c
     ProgramFilesSecurity.c
     ProgramFilesRepairSwap.c
+    SystemProfileSecurity.c
     testlist.c)
 
 add_executable(userenv_apitest ${SOURCE})
