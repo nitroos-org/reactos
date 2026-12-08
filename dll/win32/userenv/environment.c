@@ -116,12 +116,39 @@ static
 BOOL
 AppendUserEnvironmentVariable(PWSTR* Environment,
                               LPWSTR lpName,
-                              LPWSTR lpValue)
+                              LPWSTR lpValue,
+                              BOOL bExpand)
 {
     NTSTATUS Status;
     UNICODE_STRING Name, Value;
+    PWSTR pszExpanded = NULL;
 
     RtlInitUnicodeString(&Name, lpName);
+
+    /* A REG_EXPAND_SZ value names variables of the block, such as %USERPROFILE% */
+    if (bExpand)
+    {
+        UNICODE_STRING Source, Expanded;
+        ULONG Length = 1024 * sizeof(WCHAR);
+
+        RtlInitUnicodeString(&Source, lpValue);
+        Expanded.Length = 0;
+        Expanded.MaximumLength = (USHORT)Length;
+        Expanded.Buffer = pszExpanded = LocalAlloc(LPTR, Length);
+        if (pszExpanded != NULL)
+        {
+            Status = RtlExpandEnvironmentStrings_U(*Environment, &Source, &Expanded, &Length);
+            if (NT_SUCCESS(Status))
+            {
+                lpValue = pszExpanded;
+            }
+            else
+            {
+                LocalFree(pszExpanded);
+                pszExpanded = NULL;
+            }
+        }
+    }
 
     Value.Length = 0;
     Value.MaximumLength = 1024 * sizeof(WCHAR);
@@ -143,6 +170,8 @@ AppendUserEnvironmentVariable(PWSTR* Environment,
                                        &Name,
                                        &Value);
     LocalFree(Value.Buffer);
+    if (pszExpanded != NULL)
+        LocalFree(pszExpanded);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("RtlSetEnvironmentVariable() failed (Status %lx)\n", Status);
@@ -361,7 +390,8 @@ SetUserEnvironment(PWSTR* Environment,
                 /* Append 'Path' environment variable */
                 AppendUserEnvironmentVariable(Environment,
                                               lpValueName,
-                                              lpValueData);
+                                              lpValueData,
+                                              (dwType == REG_EXPAND_SZ));
             }
             else
             {
