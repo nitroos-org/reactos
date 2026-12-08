@@ -370,6 +370,8 @@ static BOOLEAN NgReapVcb(PNG_VCB Vcb)
     ExDeleteResourceLite(&Vcb->CreateGate);
     ExDeleteResourceLite(&Vcb->NotifyPathLock);
     ExDeleteNPagedLookasideList(&Vcb->DioBounce);
+    /* The reference the I/O manager took on the storage device for the mount (IopMountVolume) goes with the volume. */
+    ObDereferenceObject(Vcb->StorageDevice);
     IoDeleteDevice(Vdo);
     return TRUE;
 }
