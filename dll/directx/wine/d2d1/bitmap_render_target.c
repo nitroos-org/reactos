@@ -725,6 +725,14 @@ static const struct d2d_device_context_ops d2d_bitmap_render_target_ops =
     NULL,
 };
 
+/* The bitmap is read through the render targets and bitmaps of the same
+ * device, and those draw what is held back before they read it. */
+static const struct d2d_device_context_ops d2d_bitmap_render_target_batch_ops =
+{
+    NULL,
+    TRUE,
+};
+
 HRESULT d2d_bitmap_render_target_init(struct d2d_bitmap_render_target *render_target,
         const struct d2d_device_context *parent_target, const D2D1_SIZE_F *size,
         const D2D1_SIZE_U *pixel_size, const D2D1_PIXEL_FORMAT *pixel_format,
@@ -784,7 +792,8 @@ HRESULT d2d_bitmap_render_target_init(struct d2d_bitmap_render_target *render_ta
 
     if (FAILED(hr = d2d_d3d_create_render_target(parent_target->device, NULL,
             (IUnknown *)&render_target->ID2D1BitmapRenderTarget_iface,
-            parent_target->ops ? &d2d_bitmap_render_target_ops : NULL,
+            parent_target->ops ? (parent_target->cs ? &d2d_bitmap_render_target_ops
+            : &d2d_bitmap_render_target_batch_ops) : NULL,
             &dxgi_rt_desc, (void **)&render_target->dxgi_inner)))
     {
         WARN("Failed to create DXGI surface render target, hr %#lx.\n", hr);

@@ -512,6 +512,7 @@ HRESULT d2d_image_brush_create(ID2D1Factory *factory, ID2D1Image *image,
         struct d2d_brush **brush);
 void d2d_brush_bind_resources(struct d2d_brush *brush, struct d2d_device_context *context,
         unsigned int brush_idx);
+void d2d_brush_flush_pending_draws(struct d2d_brush *brush);
 BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb);
 struct d2d_brush *unsafe_impl_from_ID2D1Brush(ID2D1Brush *iface);
 
@@ -567,7 +568,12 @@ struct d2d_bitmap
     float dpi_x;
     float dpi_y;
     D2D1_BITMAP_OPTIONS options;
+    /* The render target that holds back draws into this bitmap, if any: they
+     * are drawn before the bitmap is read or drawn into by anything else. */
+    struct d2d_device_context *pending_context;
 };
+
+void d2d_bitmap_flush_pending_draws(struct d2d_bitmap *bitmap);
 
 HRESULT d2d_bitmap_create(struct d2d_device_context *context, D2D1_SIZE_U size, const void *src_data,
         UINT32 pitch, const D2D1_BITMAP_PROPERTIES1 *desc, struct d2d_bitmap **bitmap);

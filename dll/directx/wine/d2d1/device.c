@@ -163,6 +163,8 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
     BOOL opaque = FALSE;
 
     d2d_device_context_flush_fill_batch(render_target);
+    d2d_brush_flush_pending_draws(brush);
+    d2d_brush_flush_pending_draws(opacity_brush);
 
     vp.TopLeftX = 0;
     vp.TopLeftY = 0;
@@ -373,6 +375,9 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
         }
         if (context->d3d_state)
             ID3DDeviceContextState_Release(context->d3d_state);
+        /* Draws still held back are dropped with the render target. */
+        if (context->target.type == D2D_TARGET_BITMAP && context->target.bitmap->pending_context == context)
+            context->target.bitmap->pending_context = NULL;
         if (context->target.object)
             IUnknown_Release(context->target.object);
         ID3D11Device1_Release(context->d3d_device);
@@ -963,6 +968,31 @@ struct d2d_batch_source
     size_t face_count;
 };
 
+/* The target bitmap remembers that draws into it are held back, so that
+ * whatever reads it or draws into it from another render target draws them
+ * first. Not for render targets of multithreaded factories: another thread
+ * would draw them. */
+static void d2d_device_context_hold_target(struct d2d_device_context *context)
+{
+    if (!context->cs && context->target.type == D2D_TARGET_BITMAP)
+        context->target.bitmap->pending_context = context;
+}
+
+static void d2d_device_context_release_target(struct d2d_device_context *context)
+{
+    if (context->target.type == D2D_TARGET_BITMAP && context->target.bitmap->pending_context == context
+            && !context->fill_batch.active && !context->text_batch.run_count)
+        context->target.bitmap->pending_context = NULL;
+}
+
+void d2d_bitmap_flush_pending_draws(struct d2d_bitmap *bitmap)
+{
+    struct d2d_device_context *context;
+
+    if (bitmap && (context = bitmap->pending_context))
+        d2d_device_context_flush_fill_batch(context);
+}
+
 static BOOL d2d_device_context_write_cb(ID3D11DeviceContext *d3d_context, ID3D11Buffer *buffer,
         const void *data, size_t size)
 {
@@ -997,6 +1027,7 @@ static void d2d_device_context_flush_text_batch(struct d2d_device_context *conte
     if (!(run_count = context->text_batch.run_count))
         return;
     context->text_batch.run_count = 0;
+    d2d_device_context_release_target(context);
     brush = context->text_batch.brush;
     context->text_batch.brush = NULL;
 
@@ -1067,6 +1098,7 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
     if (!context->fill_batch.active)
         return;
     context->fill_batch.active = FALSE;
+    d2d_device_context_release_target(context);
 
     /* The draws below look at the alpha and opacity of the brush the batch was recorded with. */
     solid_brush.opacity = context->fill_batch.ps_cb.colour_brush.opacity;
@@ -1246,6 +1278,7 @@ static BOOL d2d_device_context_batch_shapes(struct d2d_device_context *context, 
         stream->vertex_count += sources[i].vertex_count;
     }
     context->fill_batch.active = TRUE;
+    d2d_device_context_hold_target(context);
 
     return TRUE;
 }
@@ -2295,6 +2328,7 @@ static void d2d_device_context_draw_atlas_run(struct d2d_device_context *context
     f[1].v[0] = 4 * n + 0; f[1].v[1] = 4 * n + 2; f[1].v[2] = 4 * n + 3;
 
     ++context->text_batch.run_count;
+    d2d_device_context_hold_target(context);
 
     /* Runs are held back where fills are (the target is read only at EndDraw), and only with a solid colour
      * brush: its constants, recorded above, are all its draw needs. */
@@ -3447,6 +3481,8 @@ static void STDMETHODCALLTYPE d2d_device_context_SetTarget(ID2D1DeviceContext6 *
         }
 
         d2d_device_context_reset_target(context);
+        /* Another render target may hold back draws into the bitmap. */
+        d2d_bitmap_flush_pending_draws(bitmap_impl);
 
         /* Set sizes and pixel format. */
         context->pixel_size = bitmap_impl->pixel_size;
