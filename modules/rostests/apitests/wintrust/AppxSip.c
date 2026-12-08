@@ -1,0 +1,1009 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Tests for the subject interface package of app packages (.appx/.msix): recognise, sign, verify, tamper
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * The test builds its own small packages (a payload file, a manifest, a block map and the content types; in the
+ * forms a packaging tool writes: zip64 end records and data descriptors, deflated footprint files, or the plain
+ * form), generates its own key and self-signed certificate (never a real key), signs the packages with SignerSign
+ * through the SIP, and checks WinVerifyTrust: unsigned = TRUST_E_NOSIGNATURE; signed with the root not trusted =
+ * the same status as a PE file signed with the same certificate; signed with the root trusted = success; any changed
+ * byte the signature covers = TRUST_E_BAD_DIGEST; a zip that is not a package, or a truncated or broken container =
+ * TRUST_E_SUBJECT_FORM_UNKNOWN. Where the status Windows returns for a case is not documented, the expectation
+ * says so (VERIFY ON ORACLE).
+ */
+
+#include <apitest.h>
+#include <stdio.h>
+#include <winuser.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
+#include <mssip.h>
+#include <wine/mssign.h>
+#include <zlib.h>
+
+#define SIGNER_SUBJECT_FILE_VALUE 1
+
+#ifndef CERT_E_UNTRUSTEDROOT
+#define CERT_E_UNTRUSTEDROOT ((HRESULT)0x800B0109L)
+#endif
+#ifndef CERT_E_CHAINING
+#define CERT_E_CHAINING ((HRESULT)0x800B010AL)
+#endif
+#ifndef TRUST_E_BAD_DIGEST
+#define TRUST_E_BAD_DIGEST ((HRESULT)0x80096010L)
+#endif
+#ifndef TRUST_E_NOSIGNATURE
+#define TRUST_E_NOSIGNATURE ((HRESULT)0x800B0100L)
+#endif
+#ifndef TRUST_E_SUBJECT_FORM_UNKNOWN
+#define TRUST_E_SUBJECT_FORM_UNKNOWN ((HRESULT)0x800B0003L)
+#endif
+
+typedef HRESULT (WINAPI *PFN_SignerSign)(SIGNER_SUBJECT_INFO *, SIGNER_CERT *, SIGNER_SIGNATURE_INFO *,
+                                         SIGNER_PROVIDER_INFO *, LPCWSTR, PCRYPT_ATTRIBUTES, void *);
+
+static PFN_SignerSign pSignerSign;
+static WCHAR Container[64];
+static const CERT_CONTEXT *TestCert;
+static HCERTSTORE TestStore;
+static WCHAR Dir[MAX_PATH];
+
+static const GUID PackageSubject = { 0x0ac5df4b, 0xce07, 0x4de2, { 0xb7, 0x6e, 0x23, 0xc8, 0x39, 0xa0, 0x9f, 0xd1 } };
+static const GUID BundleSubject = { 0x0f5f58b3, 0xaade, 0x4b9a, { 0xa4, 0x34, 0x95, 0x74, 0x2d, 0x92, 0xec, 0xeb } };
+
+/* ---- packages ---- */
+
+enum { FORM_PLAIN = 0, FORM_ZIP64 = 1, FORM_DESCRIPTOR = 2, FORM_DEFLATE = 4, FORM_TOOL = 7 };
+
+typedef struct
+{
+    const char *Name;
+    const BYTE *Data;
+    DWORD Len;
+} PART;
+
+typedef struct
+{
+    BYTE *Data;
+    DWORD Len, Cap;
+    /* where things are: the local header and the data of each part, the directory */
+    DWORD Header[16], DataOffset[16], DataLen[16];
+    DWORD DirOffset, End64Offset;
+} PACKAGE;
+
+static void Add(PACKAGE *Pkg, const void *Data, DWORD Len)
+{
+    if (Pkg->Len + Len > Pkg->Cap)
+    {
+        DWORD Cap = max(Pkg->Cap * 2, Pkg->Len + Len + 4096);
+        Pkg->Data = Pkg->Data ? HeapReAlloc(GetProcessHeap(), 0, Pkg->Data, Cap) : HeapAlloc(GetProcessHeap(), 0, Cap);
+        Pkg->Cap = Cap;
+    }
+    memcpy(Pkg->Data + Pkg->Len, Data, Len);
+    Pkg->Len += Len;
+}
+
+static void Add16(PACKAGE *Pkg, WORD v)
+{
+    Add(Pkg, &v, 2);
+}
+
+static void Add32(PACKAGE *Pkg, DWORD v)
+{
+    Add(Pkg, &v, 4);
+}
+
+static void Add64(PACKAGE *Pkg, ULONGLONG v)
+{
+    Add(Pkg, &v, 8);
+}
+
+static DWORD Deflate(const BYTE *In, DWORD Len, BYTE *Out, DWORD Cap)
+{
+    z_stream z;
+    DWORD Done;
+
+    memset(&z, 0, sizeof(z));
+    if (deflateInit2(&z, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+        return 0;
+    z.next_in = (Bytef *)In;
+    z.avail_in = Len;
+    z.next_out = Out;
+    z.avail_out = Cap;
+    Done = deflate(&z, Z_FINISH) == Z_STREAM_END ? Cap - z.avail_out : 0;
+    deflateEnd(&z);
+    return Done;
+}
+
+static BOOL IsFootprint(const char *Name)
+{
+    return !strcmp(Name, "[Content_Types].xml") || !strcmp(Name, "AppxBlockMap.xml") ||
+           !strcmp(Name, "AppxManifest.xml") || !strncmp(Name, "AppxMetadata/", 13);
+}
+
+/* A zip of the parts, in the given form. */
+static void BuildPackage(PACKAGE *Pkg, const PART *Parts, DWORD Count, DWORD Form)
+{
+    static BYTE Packed[16][8192];
+    DWORD PackedLen[16], Crc[16], i, DirSize;
+    WORD Method[16], Flags = (Form & FORM_DESCRIPTOR) ? 8 : 0, Version = (Form & FORM_ZIP64) ? 45 : 20;
+
+    memset(Pkg, 0, sizeof(*Pkg));
+    for (i = 0; i < Count; i++)
+    {
+        Crc[i] = crc32(0, Parts[i].Data, Parts[i].Len);
+        Method[i] = 0;
+        PackedLen[i] = 0;
+        if ((Form & FORM_DEFLATE) && IsFootprint(Parts[i].Name) &&
+            (PackedLen[i] = Deflate(Parts[i].Data, Parts[i].Len, Packed[i], sizeof(Packed[i]))))
+            Method[i] = 8;
+        if (!Method[i])
+        {
+            memcpy(Packed[i], Parts[i].Data, Parts[i].Len);
+            PackedLen[i] = Parts[i].Len;
+        }
+
+        Pkg->Header[i] = Pkg->Len;
+        Add(Pkg, "PK\3\4", 4);
+        Add16(Pkg, Version);
+        Add16(Pkg, Flags);
+        Add16(Pkg, Method[i]);
+        Add16(Pkg, 0x6000);
+        Add16(Pkg, 0x5988);
+        Add32(Pkg, Flags ? 0 : Crc[i]);
+        Add32(Pkg, Flags ? 0 : PackedLen[i]);
+        Add32(Pkg, Flags ? 0 : Parts[i].Len);
+        Add16(Pkg, (WORD)strlen(Parts[i].Name));
+        Add16(Pkg, 0);
+        Add(Pkg, Parts[i].Name, strlen(Parts[i].Name));
+        Pkg->DataOffset[i] = Pkg->Len;
+        Pkg->DataLen[i] = PackedLen[i];
+        Add(Pkg, Packed[i], PackedLen[i]);
+        if (Flags)
+        {
+            Add(Pkg, "PK\7\x08", 4);
+            Add32(Pkg, Crc[i]);
+            if (Form & FORM_ZIP64)
+            {
+                Add64(Pkg, PackedLen[i]);
+                Add64(Pkg, Parts[i].Len);
+            }
+            else
+            {
+                Add32(Pkg, PackedLen[i]);
+                Add32(Pkg, Parts[i].Len);
+            }
+        }
+    }
+    Pkg->DirOffset = Pkg->Len;
+    for (i = 0; i < Count; i++)
+    {
+        Add(Pkg, "PK\1\2", 4);
+        Add16(Pkg, Version);
+        Add16(Pkg, Version);
+        Add16(Pkg, Flags);
+        Add16(Pkg, Method[i]);
+        Add16(Pkg, 0x6000);
+        Add16(Pkg, 0x5988);
+        Add32(Pkg, Crc[i]);
+        Add32(Pkg, PackedLen[i]);
+        Add32(Pkg, Parts[i].Len);
+        Add16(Pkg, (WORD)strlen(Parts[i].Name));
+        Add16(Pkg, 0);
+        Add16(Pkg, 0);
+        Add16(Pkg, 0);
+        Add16(Pkg, 0);
+        Add32(Pkg, 0);
+        Add32(Pkg, Pkg->Header[i]);
+        Add(Pkg, Parts[i].Name, strlen(Parts[i].Name));
+    }
+    DirSize = Pkg->Len - Pkg->DirOffset;
+    if (Form & FORM_ZIP64)
+    {
+        Pkg->End64Offset = Pkg->Len;
+        Add(Pkg, "PK\6\6", 4);
+        Add64(Pkg, 44);
+        Add16(Pkg, 45);
+        Add16(Pkg, 45);
+        Add32(Pkg, 0);
+        Add32(Pkg, 0);
+        Add64(Pkg, Count);
+        Add64(Pkg, Count);
+        Add64(Pkg, DirSize);
+        Add64(Pkg, Pkg->DirOffset);
+        Add(Pkg, "PK\6\7", 4);
+        Add32(Pkg, 0);
+        Add64(Pkg, Pkg->End64Offset);
+        Add32(Pkg, 1);
+        /* the classic record says that the values are in the zip64 record */
+        Add(Pkg, "PK\5\6", 4);
+        Add16(Pkg, 0xffff);
+        Add16(Pkg, 0xffff);
+        Add16(Pkg, 0xffff);
+        Add16(Pkg, 0xffff);
+        Add32(Pkg, 0xffffffff);
+        Add32(Pkg, 0xffffffff);
+        Add16(Pkg, 0);
+    }
+    else
+    {
+        Add(Pkg, "PK\5\6", 4);
+        Add16(Pkg, 0);
+        Add16(Pkg, 0);
+        Add16(Pkg, (WORD)Count);
+        Add16(Pkg, (WORD)Count);
+        Add32(Pkg, DirSize);
+        Add32(Pkg, Pkg->DirOffset);
+        Add16(Pkg, 0);
+    }
+}
+
+static void FreePackage(PACKAGE *Pkg)
+{
+    HeapFree(GetProcessHeap(), 0, Pkg->Data);
+    memset(Pkg, 0, sizeof(*Pkg));
+}
+
+static BOOL WriteData(const WCHAR *Path, const BYTE *Data, DWORD Len)
+{
+    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    DWORD Written = 0;
+
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    WriteFile(File, Data, Len, &Written, NULL);
+    CloseHandle(File);
+    return Written == Len;
+}
+
+static BYTE *ReadData(const WCHAR *Path, DWORD *Len)
+{
+    HANDLE File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    BYTE *Data = NULL;
+    DWORD Read = 0;
+
+    *Len = 0;
+    if (File == INVALID_HANDLE_VALUE)
+        return NULL;
+    *Len = GetFileSize(File, NULL);
+    Data = HeapAlloc(GetProcessHeap(), 0, *Len + 1);
+    if (Data)
+        ReadFile(File, Data, *Len, &Read, NULL);
+    CloseHandle(File);
+    if (Read != *Len)
+    {
+        HeapFree(GetProcessHeap(), 0, Data);
+        return NULL;
+    }
+    return Data;
+}
+
+/* The content of the test package */
+static const char ContentTypes[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"
+    "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+    "<Default Extension=\"txt\" ContentType=\"text/plain\"/>"
+    "<Override PartName=\"/AppxManifest.xml\" ContentType=\"application/vnd.ms-appx.manifest+xml\"/>"
+    "<Override PartName=\"/AppxBlockMap.xml\" ContentType=\"application/vnd.ms-appx.blockmap+xml\"/>"
+    "<Override PartName=\"/AppxSignature.p7x\" ContentType=\"application/vnd.ms-appx.signature\"/>"
+    "<Override PartName=\"/AppxMetadata/CodeIntegrity.cat\" ContentType=\"application/vnd.ms-pkiseccat\"/>"
+    "</Types>";
+static const char Manifest[] =
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n"
+    "<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\">"
+    "<Identity Name=\"NitroOS.AppxSipTest\" Publisher=\"CN=Appx apitest signer\" Version=\"1.0.0.0\"/>"
+    "<Properties><DisplayName>Appx SIP test</DisplayName><PublisherDisplayName>apitest</PublisherDisplayName>"
+    "<Logo>hello.txt</Logo></Properties></Package>";
+static const char Hello[] = "Hello from a test package of the appx SIP test. This is the payload file.\r\n";
+static const char BundleManifest[] =
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n"
+    "<Bundle xmlns=\"http://schemas.microsoft.com/appx/2013/bundle\" SchemaVersion=\"5.0\">"
+    "<Identity Name=\"NitroOS.AppxSipTest\" Publisher=\"CN=Appx apitest signer\" Version=\"1.0.0.0\"/></Bundle>";
+static const BYTE CodeIntegrity[] = { 0x30, 0x03, 0x02, 0x01, 0x00, 'n', 'o', 't', ' ', 'a', ' ', 'c', 'a', 't' };
+
+static char BlockMap[1024];
+
+/* A block map with the SHA-256 of the payload's one block, as a packaging tool writes it */
+static void MakeBlockMap(void)
+{
+    HCRYPTPROV Prov;
+    HCRYPTHASH Hash;
+    BYTE Digest[32];
+    DWORD Len = sizeof(Digest);
+    char Base64[64];
+    DWORD B64Len = sizeof(Base64);
+
+    memset(Digest, 0, sizeof(Digest));
+    if (CryptAcquireContextW(&Prov, NULL, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_VERIFYCONTEXT))
+    {
+        if (CryptCreateHash(Prov, CALG_SHA_256, 0, 0, &Hash))
+        {
+            CryptHashData(Hash, (const BYTE *)Hello, sizeof(Hello) - 1, 0);
+            CryptGetHashParam(Hash, HP_HASHVAL, Digest, &Len, 0);
+            CryptDestroyHash(Hash);
+        }
+        CryptReleaseContext(Prov, 0);
+    }
+    if (!CryptBinaryToStringA(Digest, sizeof(Digest), CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, Base64, &B64Len))
+        strcpy(Base64, "?");
+    sprintf(BlockMap,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"
+            "<BlockMap xmlns=\"http://schemas.microsoft.com/appx/2010/blockmap\" "
+            "HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">"
+            "<File Name=\"hello.txt\" Size=\"%u\" LfhSize=\"39\"><Block Hash=\"%s\"/></File></BlockMap>",
+            (unsigned)(sizeof(Hello) - 1), Base64);
+}
+
+enum { P_HELLO, P_MANIFEST, P_BLOCKMAP, P_TYPES, P_EXTRA };
+
+/* hello.txt, AppxManifest.xml, AppxBlockMap.xml, [Content_Types].xml and an optional extra part */
+static DWORD StandardParts(PART *Parts, const char *ExtraName, const void *Extra, DWORD ExtraLen)
+{
+    Parts[P_HELLO].Name = "hello.txt";
+    Parts[P_HELLO].Data = (const BYTE *)Hello;
+    Parts[P_HELLO].Len = sizeof(Hello) - 1;
+    Parts[P_MANIFEST].Name = "AppxManifest.xml";
+    Parts[P_MANIFEST].Data = (const BYTE *)Manifest;
+    Parts[P_MANIFEST].Len = sizeof(Manifest) - 1;
+    Parts[P_BLOCKMAP].Name = "AppxBlockMap.xml";
+    Parts[P_BLOCKMAP].Data = (const BYTE *)BlockMap;
+    Parts[P_BLOCKMAP].Len = strlen(BlockMap);
+    Parts[P_TYPES].Name = "[Content_Types].xml";
+    Parts[P_TYPES].Data = (const BYTE *)ContentTypes;
+    Parts[P_TYPES].Len = sizeof(ContentTypes) - 1;
+    if (!ExtraName)
+        return 4;
+    /* the metadata parts sit in front of the block map, like a packaging tool puts them */
+    Parts[P_EXTRA] = Parts[P_TYPES];
+    Parts[P_TYPES] = Parts[P_BLOCKMAP];
+    Parts[P_BLOCKMAP] = Parts[P_MANIFEST];
+    Parts[P_MANIFEST].Name = ExtraName;
+    Parts[P_MANIFEST].Data = Extra;
+    Parts[P_MANIFEST].Len = ExtraLen;
+    return 5;
+}
+
+/* ---- signing and verifying ---- */
+
+static BOOL MakeCertificate(void)
+{
+    CRYPT_KEY_PROV_INFO KeyProv = { Container, (LPWSTR)MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, 0, 0, NULL, AT_SIGNATURE };
+    CRYPT_ALGORITHM_IDENTIFIER SigAlg = { (LPSTR)szOID_RSA_SHA256RSA, { 0, NULL } };
+    CERT_NAME_BLOB Name = { 0 };
+    SYSTEMTIME Start, End;
+    HCRYPTPROV Prov;
+    HCRYPTKEY Key = 0;
+    BOOL Ret;
+
+    wsprintfW(Container, L"AppxSipApitest%08lx", GetTickCount());
+    Ret = CryptAcquireContextW(&Prov, Container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_NEWKEYSET);
+    ok(Ret, "CryptAcquireContext failed, error 0x%08lx\n", GetLastError());
+    if (!Ret)
+        return FALSE;
+    Ret = CryptGenKey(Prov, AT_SIGNATURE, (2048 << 16), &Key);
+    ok(Ret, "CryptGenKey failed, error 0x%08lx\n", GetLastError());
+    if (Ret)
+        CryptDestroyKey(Key);
+    Ret = Ret && CertStrToNameW(X509_ASN_ENCODING, L"CN=Appx apitest signer", CERT_X500_NAME_STR, NULL, NULL, &Name.cbData, NULL) &&
+          (Name.pbData = HeapAlloc(GetProcessHeap(), 0, Name.cbData)) &&
+          CertStrToNameW(X509_ASN_ENCODING, L"CN=Appx apitest signer", CERT_X500_NAME_STR, NULL, Name.pbData, &Name.cbData, NULL);
+    ok(Ret, "CertStrToName failed, error 0x%08lx\n", GetLastError());
+    if (Ret)
+    {
+        GetSystemTime(&Start);
+        End = Start;
+        End.wYear += 2;
+        TestCert = CertCreateSelfSignCertificate(Prov, &Name, 0, &KeyProv, &SigAlg, &Start, &End, NULL);
+        ok(TestCert != NULL, "CertCreateSelfSignCertificate failed, error 0x%08lx\n", GetLastError());
+    }
+    HeapFree(GetProcessHeap(), 0, Name.pbData);
+    CryptReleaseContext(Prov, 0);
+    if (!TestCert)
+        return FALSE;
+    TestStore = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    CertAddCertificateContextToStore(TestStore, TestCert, CERT_STORE_ADD_ALWAYS, NULL);
+    return TRUE;
+}
+
+static void FreeCertificate(void)
+{
+    HCRYPTPROV Prov;
+
+    if (TestCert)
+        CertFreeCertificateContext(TestCert);
+    if (TestStore)
+        CertCloseStore(TestStore, 0);
+    CryptAcquireContextW(&Prov, Container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_DELETEKEYSET);
+}
+
+static HRESULT SignFile(const WCHAR *Path, ALG_ID Alg)
+{
+    SIGNER_FILE_INFO FileInfo = { sizeof(FileInfo), Path, NULL };
+    DWORD Index = 0;
+    SIGNER_SUBJECT_INFO Subject = { sizeof(Subject), &Index, SIGNER_SUBJECT_FILE_VALUE, { &FileInfo } };
+    SIGNER_CERT_STORE_INFO StoreInfo = { sizeof(StoreInfo), TestCert, SIGNER_CERT_POLICY_CHAIN, TestStore };
+    SIGNER_CERT Cert = { sizeof(Cert), SIGNER_CERT_STORE, { (const WCHAR *)&StoreInfo }, NULL };
+    SIGNER_ATTR_AUTHCODE AuthCode = { sizeof(AuthCode), FALSE, FALSE, L"Appx apitest", NULL };
+    SIGNER_SIGNATURE_INFO Sig = { sizeof(Sig), Alg, SIGNER_AUTHCODE_ATTR, { &AuthCode }, NULL, NULL };
+
+    Cert.pCertStoreInfo = &StoreInfo;
+    return pSignerSign(&Subject, &Cert, &Sig, NULL, NULL, NULL, NULL);
+}
+
+static LONG Verify(const WCHAR *Path)
+{
+    GUID Action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_FILE_INFO FileInfo = { sizeof(FileInfo), Path };
+    WINTRUST_DATA Data = { sizeof(Data) };
+    LONG Ret;
+
+    Data.dwUIChoice = WTD_UI_NONE;
+    Data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    Data.dwUnionChoice = WTD_CHOICE_FILE;
+    Data.pFile = &FileInfo;
+    Data.dwStateAction = WTD_STATEACTION_VERIFY;
+    Ret = WinVerifyTrust(INVALID_HANDLE_VALUE, &Action, &Data);
+    Data.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(INVALID_HANDLE_VALUE, &Action, &Data);
+    return Ret;
+}
+
+static void MakePath(WCHAR *Path, const WCHAR *Name)
+{
+    wsprintfW(Path, L"%ls\\%ls", Dir, Name);
+}
+
+/* Writes the package and signs it; returns the signed bytes */
+static BYTE *MakeSigned(const PACKAGE *Pkg, const WCHAR *Name, DWORD *Len)
+{
+    WCHAR Path[MAX_PATH];
+    HRESULT hr;
+
+    MakePath(Path, Name);
+    if (!WriteData(Path, Pkg->Data, Pkg->Len))
+    {
+        skip("cannot write %ls\n", Path);
+        return NULL;
+    }
+    hr = SignFile(Path, CALG_SHA_256);
+    ok(hr == S_OK, "%ls: signing failed, 0x%08lx\n", Name, hr);
+    if (hr != S_OK)
+        return NULL;
+    return ReadData(Path, Len);
+}
+
+/* Changes one byte of a copy of the signed package and verifies it */
+static LONG VerifyChanged(const BYTE *Signed, DWORD Len, DWORD Offset, BYTE Xor, DWORD NewLen)
+{
+    WCHAR Path[MAX_PATH];
+    BYTE *Copy = HeapAlloc(GetProcessHeap(), 0, Len + 64);
+    LONG Res = -1;
+
+    MakePath(Path, L"appx-changed.msix");
+    if (!Copy)
+        return Res;
+    memcpy(Copy, Signed, Len);
+    if (Offset < Len)
+        Copy[Offset] ^= Xor;
+    if (NewLen > Len)
+        memset(Copy + Len, 0, NewLen - Len);
+    if (WriteData(Path, Copy, NewLen))
+        Res = Verify(Path);
+    DeleteFileW(Path);
+    HeapFree(GetProcessHeap(), 0, Copy);
+    return Res;
+}
+
+/* the end of the directory in a signed package (the signature entry is the last one) */
+static DWORD FindDirectory(const BYTE *Data, DWORD Len)
+{
+    DWORD i;
+
+    for (i = Len - 22 + 1; i-- > 0;)
+        if (!memcmp(Data + i, "PK\5\6", 4))
+        {
+            DWORD Offset = *(const DWORD *)(Data + i + 16);
+
+            if (Offset == 0xffffffff && i >= 20 && !memcmp(Data + i - 20, "PK\6\7", 4))
+                Offset = (DWORD)*(const ULONGLONG *)(Data + (DWORD)*(const ULONGLONG *)(Data + i - 12) + 48);
+            return Offset;
+        }
+    return 0;
+}
+
+/* The signed package: good, every tampering case is a bad digest, structural damage is not a package */
+static void TestForm(DWORD Form, const char *ExtraName, const void *Extra, DWORD ExtraLen, LONG PeStatus,
+                     const char *What)
+{
+    PART Parts[8];
+    PACKAGE Pkg;
+    DWORD Count = StandardParts(Parts, ExtraName, Extra, ExtraLen), Len = 0, Dir;
+    WCHAR Path[MAX_PATH];
+    BYTE *Signed;
+    LONG Res;
+    int Types = ExtraName ? 4 : P_TYPES, Map = ExtraName ? 3 : P_BLOCKMAP;
+
+    BuildPackage(&Pkg, Parts, Count, Form);
+    MakePath(Path, L"appx-unsigned.msix");
+    ok(WriteData(Path, Pkg.Data, Pkg.Len), "write failed\n");
+    Res = Verify(Path);
+    ok(Res == TRUST_E_NOSIGNATURE, "%s: unsigned package: 0x%08lx\n", What, Res);
+    DeleteFileW(Path);
+
+    Signed = MakeSigned(&Pkg, L"appx-signed.msix", &Len);
+    if (!Signed)
+    {
+        FreePackage(&Pkg);
+        return;
+    }
+    MakePath(Path, L"appx-signed.msix");
+    Res = Verify(Path);
+    ok(Res == PeStatus, "%s: signed package: 0x%08lx, a PE file with the same certificate gives 0x%08lx\n", What, Res,
+       PeStatus);
+    ok(Len > Pkg.Len, "%s: the signed package is not larger (%lu, %lu)\n", What, Len, Pkg.Len);
+    Dir = FindDirectory(Signed, Len);
+    ok(Dir > Pkg.DirOffset, "%s: directory at %lu\n", What, Dir);
+
+    /* every part of what the signature covers */
+    Res = VerifyChanged(Signed, Len, Pkg.DataOffset[P_HELLO] + 3, 0x20, Len);
+    ok(Res == TRUST_E_BAD_DIGEST, "%s: payload byte: 0x%08lx\n", What, Res);
+    Res = VerifyChanged(Signed, Len, Pkg.DataOffset[Map] + Pkg.DataLen[Map] / 2, 0x01, Len);
+    ok(Res == TRUST_E_BAD_DIGEST, "%s: block map byte: 0x%08lx\n", What, Res);
+    Res = VerifyChanged(Signed, Len, Pkg.DataOffset[Types] + Pkg.DataLen[Types] / 2, 0x01, Len);
+    ok(Res == TRUST_E_BAD_DIGEST, "%s: content types byte: 0x%08lx\n", What, Res);
+    if (ExtraName)
+    {
+        Res = VerifyChanged(Signed, Len, Pkg.DataOffset[P_MANIFEST] + Pkg.DataLen[P_MANIFEST] / 2, 0x01, Len);
+        ok(Res == TRUST_E_BAD_DIGEST, "%s: %s byte: 0x%08lx\n", What, ExtraName, Res);
+    }
+    Res = VerifyChanged(Signed, Len, Pkg.Header[P_MANIFEST] + 10, 0x01, Len);
+    ok(Res == TRUST_E_BAD_DIGEST, "%s: local header time: 0x%08lx\n", What, Res);
+    Res = VerifyChanged(Signed, Len, Dir + 12, 0x01, Len);
+    ok(Res == TRUST_E_BAD_DIGEST, "%s: directory entry time: 0x%08lx\n", What, Res);
+    Res = VerifyChanged(Signed, Len, Dir + 38, 0x20, Len);
+    ok(Res == TRUST_E_BAD_DIGEST, "%s: directory entry attributes: 0x%08lx\n", What, Res);
+    if (Form & FORM_ZIP64)
+    {
+        /* the zip64 end record's version, at the same place after signing (it follows the directory) */
+        DWORD i, End64 = 0;
+
+        for (i = Len - 22 - 20 - 56 + 1; i-- > Dir;)
+            if (!memcmp(Signed + i, "PK\6\6", 4)) { End64 = i; break; }
+        ok(End64 != 0, "%s: no zip64 end record\n", What);
+        if (End64)
+        {
+            Res = VerifyChanged(Signed, Len, End64 + 12, 0x01, Len);
+            ok(Res == TRUST_E_BAD_DIGEST, "%s: zip64 end record version: 0x%08lx\n", What, Res);
+        }
+    }
+
+    /* structural damage: not a package any more (VERIFY ON ORACLE: the exact status Windows returns) */
+    Res = VerifyChanged(Signed, Len, Len, 0, Len - 10);
+    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: last 10 bytes cut: 0x%08lx\n", What, Res);
+    Res = VerifyChanged(Signed, Len, Len, 0, Len / 2);
+    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: cut in half: 0x%08lx\n", What, Res);
+    Res = VerifyChanged(Signed, Len, Len, 0, Len + 7);
+    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: bytes after the end record: 0x%08lx\n", What, Res);
+    Res = VerifyChanged(Signed, Len, Len - 22 + 19, 0x40, Len);
+    if (Form & FORM_ZIP64)
+        /* the classic record's offset no longer says "in the zip64 record" nor repeats it */
+        ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: directory offset changed: 0x%08lx\n", What, Res);
+    else
+        ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "%s: directory offset outside the file: 0x%08lx\n", What, Res);
+
+    /* the signature itself: a changed byte of the PKCS #7 (in the signature value at its end) is a bad signature,
+     * the PKCX header changed means no signature */
+    Res = VerifyChanged(Signed, Len, Dir - 40, 0x01, Len);
+    ok(Res != 0 && Res != PeStatus, "%s: signature byte: 0x%08lx\n", What, Res);
+    {
+        DWORD Sig = Pkg.DirOffset; /* the signature record starts where the unsigned directory was */
+
+        ok(!memcmp(Signed + Sig, "PK\3\4", 4) && !memcmp(Signed + Sig + 30, "AppxSignature.p7x", 17),
+           "%s: no signature record at %lu\n", What, Sig);
+        Res = VerifyChanged(Signed, Len, Sig + 30 + 17 + 3, 0x01, Len);
+        ok(Res == TRUST_E_NOSIGNATURE, "%s: PKCX header: 0x%08lx\n", What, Res);
+    }
+
+    /* signing again replaces the signature and gives the same digests */
+    {
+        WCHAR Again[MAX_PATH];
+        DWORD Len2 = 0;
+        BYTE *Data2;
+        HRESULT hr;
+
+        MakePath(Again, L"appx-again.msix");
+        WriteData(Again, Signed, Len);
+        hr = SignFile(Again, CALG_SHA_256);
+        ok(hr == S_OK, "%s: signing again failed, 0x%08lx\n", What, hr);
+        Res = Verify(Again);
+        ok(Res == PeStatus, "%s: signed again: 0x%08lx\n", What, Res);
+        Data2 = ReadData(Again, &Len2);
+        ok(Data2 && Len2 > Pkg.DirOffset, "%s: signed again: %lu bytes\n", What, Len2);
+        if (Data2 && Len2 > Pkg.DirOffset)
+        {
+            ok(!memcmp(Data2, Signed, Pkg.DirOffset), "%s: the records changed\n", What);
+            HeapFree(GetProcessHeap(), 0, Data2);
+        }
+        DeleteFileW(Again);
+    }
+
+    DeleteFileW(Path);
+    HeapFree(GetProcessHeap(), 0, Signed);
+    FreePackage(&Pkg);
+}
+
+/* The SIP functions themselves */
+static void TestSip(void)
+{
+    PART Parts[8];
+    PACKAGE Pkg;
+    WCHAR Path[MAX_PATH], Zip[MAX_PATH];
+    SIP_DISPATCH_INFO Sip = { sizeof(Sip) };
+    SIP_SUBJECTINFO Info = { sizeof(Info) };
+    BYTE Buffer[2048], Buffer2[2048];
+    SIP_INDIRECT_DATA *Indirect = (SIP_INDIRECT_DATA *)Buffer, *Indirect2 = (SIP_INDIRECT_DATA *)Buffer2;
+    DWORD Size, Count;
+    HANDLE File;
+    GUID Subject;
+    BOOL Ret;
+
+    Count = StandardParts(Parts, NULL, NULL, 0);
+    BuildPackage(&Pkg, Parts, Count, FORM_TOOL);
+    MakePath(Path, L"appx-sip.msix");
+    ok(WriteData(Path, Pkg.Data, Pkg.Len), "write failed\n");
+
+    /* a zip without a block map is not a package */
+    {
+        PACKAGE Plain;
+
+        BuildPackage(&Plain, Parts, 2, FORM_PLAIN);
+        MakePath(Zip, L"appx-plain.zip");
+        ok(WriteData(Zip, Plain.Data, Plain.Len), "write failed\n");
+        SetLastError(0xdeadbeef);
+        Ret = CryptSIPRetrieveSubjectGuid(Zip, NULL, &Subject);
+        ok(!Ret && GetLastError() == (DWORD)TRUST_E_SUBJECT_FORM_UNKNOWN, "plain zip: %d, error 0x%08lx\n", Ret,
+           GetLastError());
+        ok(Verify(Zip) == TRUST_E_SUBJECT_FORM_UNKNOWN, "plain zip: 0x%08lx\n", Verify(Zip));
+        DeleteFileW(Zip);
+        FreePackage(&Plain);
+    }
+
+    File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "open failed\n");
+    Ret = CryptSIPRetrieveSubjectGuid(Path, File, &Subject);
+    ok(Ret, "CryptSIPRetrieveSubjectGuid failed, error 0x%08lx\n", GetLastError());
+    ok(Ret && IsEqualGUID(&Subject, &PackageSubject), "not the package subject\n");
+    if (!Ret)
+    {
+        skip("the package SIP is not registered\n");
+        CloseHandle(File);
+        DeleteFileW(Path);
+        FreePackage(&Pkg);
+        return;
+    }
+    Ret = CryptSIPLoad(&Subject, 0, &Sip);
+    ok(Ret && Sip.pfCreate && Sip.pfVerify && Sip.pfGet && Sip.pfPut && Sip.pfRemove, "CryptSIPLoad: %d\n", Ret);
+    /* the calls go through the dispatch table: wintrust's own CryptSIP* exports are its built-in SIPs */
+
+    Info.pgSubjectType = &Subject;
+    Info.hFile = File;
+    Info.pwsFileName = Path;
+    Info.dwEncodingType = X509_ASN_ENCODING | PKCS_7_ASN_ENCODING;
+
+    /* an unsigned package has no message */
+    Size = sizeof(Buffer);
+    SetLastError(0xdeadbeef);
+    Ret = Sip.pfGet(&Info, &Count, 0, &Size, Buffer);
+    ok(!Ret && GetLastError() == (DWORD)TRUST_E_NOSIGNATURE, "get on unsigned: %d, error 0x%08lx\n", Ret,
+       GetLastError());
+
+    /* digest algorithms: SHA-256/384/512 only, anything else is refused */
+    Info.DigestAlgorithm.pszObjId = (LPSTR)szOID_OIWSEC_sha1;
+    Size = sizeof(Buffer);
+    SetLastError(0xdeadbeef);
+    Ret = Sip.pfCreate(&Info, &Size, Indirect);
+    ok(!Ret && GetLastError() == (DWORD)NTE_BAD_ALGID, "SHA-1: %d, error 0x%08lx\n", Ret, GetLastError());
+    Info.DigestAlgorithm.pszObjId = (LPSTR)"1.2.3.4";
+    Size = sizeof(Buffer);
+    SetLastError(0xdeadbeef);
+    Ret = Sip.pfCreate(&Info, &Size, Indirect);
+    ok(!Ret && GetLastError() == (DWORD)NTE_BAD_ALGID, "unknown: %d, error 0x%08lx\n", Ret, GetLastError());
+
+    Info.DigestAlgorithm.pszObjId = (LPSTR)szOID_NIST_sha256;
+    Size = 0;
+    Ret = Sip.pfCreate(&Info, &Size, NULL);
+    ok(Ret && Size > sizeof(SIP_INDIRECT_DATA) && Size <= sizeof(Buffer), "size query: %d, %lu\n", Ret, Size);
+    Size = sizeof(SIP_INDIRECT_DATA);
+    SetLastError(0xdeadbeef);
+    Ret = Sip.pfCreate(&Info, &Size, Indirect);
+    ok(!Ret && GetLastError() == ERROR_INSUFFICIENT_BUFFER, "short buffer: %d, error 0x%08lx\n", Ret, GetLastError());
+    Size = sizeof(Buffer);
+    Ret = Sip.pfCreate(&Info, &Size, Indirect);
+    ok(Ret, "create: error 0x%08lx\n", GetLastError());
+    if (Ret)
+    {
+        ok(!strcmp(Indirect->Data.pszObjId, "1.3.6.1.4.1.311.2.1.30"), "data type %s\n", Indirect->Data.pszObjId);
+        ok(Indirect->Data.Value.cbData == 41 && !memcmp(Indirect->Data.Value.pbData + 10, &PackageSubject, 16),
+           "SIP info (%lu bytes) does not name the package subject\n", Indirect->Data.Value.cbData);
+        ok(!strcmp(Indirect->DigestAlgorithm.pszObjId, szOID_NIST_sha256), "algorithm %s\n",
+           Indirect->DigestAlgorithm.pszObjId);
+        ok(Indirect->Digest.cbData == 4 + 4 * 36, "digest size %lu\n", Indirect->Digest.cbData);
+        ok(!memcmp(Indirect->Digest.pbData, "APPX", 4) && !memcmp(Indirect->Digest.pbData + 4, "AXPC", 4) &&
+           !memcmp(Indirect->Digest.pbData + 40, "AXCD", 4) && !memcmp(Indirect->Digest.pbData + 76, "AXCT", 4) &&
+           !memcmp(Indirect->Digest.pbData + 112, "AXBM", 4), "digest layout\n");
+
+        SetLastError(0xdeadbeef);
+        ok(Sip.pfVerify(&Info, Indirect), "verify failed, error 0x%08lx\n", GetLastError());
+
+        /* each digest is checked */
+        for (Count = 0; Count < 4; Count++)
+        {
+            Indirect->Digest.pbData[4 + Count * 36 + 4 + 7] ^= 1;
+            SetLastError(0xdeadbeef);
+            Ret = Sip.pfVerify(&Info, Indirect);
+            ok(!Ret && GetLastError() == (DWORD)TRUST_E_BAD_DIGEST, "digest %lu changed: %d, error 0x%08lx\n",
+               Count, Ret, GetLastError());
+            Indirect->Digest.pbData[4 + Count * 36 + 4 + 7] ^= 1;
+        }
+        /* a tag the SIP does not know, a missing digest, a repeated one, a short one */
+        Indirect->Digest.pbData[4 + 3] = 'X';
+        Ret = Sip.pfVerify(&Info, Indirect);
+        ok(!Ret, "unknown tag verified\n");
+        Indirect->Digest.pbData[4 + 3] = 'C';
+        memcpy(Indirect->Digest.pbData + 76, "AXPC", 4);
+        Ret = Sip.pfVerify(&Info, Indirect);
+        ok(!Ret, "repeated tag verified\n");
+        memcpy(Indirect->Digest.pbData + 76, "AXCT", 4);
+        Indirect->Digest.cbData -= 36;
+        Ret = Sip.pfVerify(&Info, Indirect);
+        ok(!Ret, "three digests verified\n");
+        Indirect->Digest.cbData += 35;
+        Ret = Sip.pfVerify(&Info, Indirect);
+        ok(!Ret, "a short digest verified\n");
+        Indirect->Digest.cbData += 1;
+        ok(Sip.pfVerify(&Info, Indirect), "restored digest failed, error 0x%08lx\n", GetLastError());
+
+        /* the algorithm of the indirect data is used, one the SIP does not compute is refused */
+        Indirect->DigestAlgorithm.pszObjId = (LPSTR)szOID_OIWSEC_sha1;
+        SetLastError(0xdeadbeef);
+        Ret = Sip.pfVerify(&Info, Indirect);
+        ok(!Ret && GetLastError() == (DWORD)NTE_BAD_ALGID, "SHA-1 indirect data: %d, error 0x%08lx\n", Ret,
+           GetLastError());
+        Indirect->DigestAlgorithm.pszObjId = (LPSTR)szOID_NIST_sha256;
+
+        /* the SIP info has to name the package subject, the data type has to be SIP info */
+        Indirect->Data.Value.pbData[10] ^= 1;
+        Ret = Sip.pfVerify(&Info, Indirect);
+        ok(!Ret, "another subject verified\n");
+        Indirect->Data.Value.pbData[10] ^= 1;
+        Indirect->Data.pszObjId = (LPSTR)SPC_PE_IMAGE_DATA_OBJID;
+        Ret = Sip.pfVerify(&Info, Indirect);
+        ok(!Ret, "PE image data verified\n");
+        Indirect->Data.pszObjId = (LPSTR)"1.3.6.1.4.1.311.2.1.30";
+    }
+
+    /* SHA-384 and SHA-512 */
+    Info.DigestAlgorithm.pszObjId = (LPSTR)szOID_NIST_sha512;
+    Size = sizeof(Buffer2);
+    Ret = Sip.pfCreate(&Info, &Size, Indirect2);
+    ok(Ret && Indirect2->Digest.cbData == 4 + 4 * 68, "SHA-512: %d, %lu\n", Ret, Ret ? Indirect2->Digest.cbData : 0);
+    if (Ret)
+        ok(Sip.pfVerify(&Info, Indirect2), "SHA-512 verify failed, error 0x%08lx\n", GetLastError());
+    Info.DigestAlgorithm.pszObjId = (LPSTR)"2.16.840.1.101.3.4.2.2";
+    Size = sizeof(Buffer2);
+    Ret = Sip.pfCreate(&Info, &Size, Indirect2);
+    ok(Ret && Indirect2->Digest.cbData == 4 + 4 * 52, "SHA-384: %d, %lu\n", Ret, Ret ? Indirect2->Digest.cbData : 0);
+    CloseHandle(File);
+
+    /* the SIP opens the file by its name */
+    Info.hFile = NULL;
+    ok(Sip.pfVerify(&Info, Indirect), "verify by name failed, error 0x%08lx\n", GetLastError());
+
+    /* the digests are those of the package without its signature: the same after signing */
+    if (Sip.pfVerify(&Info, Indirect) && SignFile(Path, CALG_SHA_256) == S_OK)
+    {
+        File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        Info.hFile = File;
+        Info.DigestAlgorithm.pszObjId = (LPSTR)szOID_NIST_sha256;
+        Size = sizeof(Buffer2);
+        Ret = Sip.pfCreate(&Info, &Size, Indirect2);
+        ok(Ret && Indirect2->Digest.cbData == Indirect->Digest.cbData &&
+           !memcmp(Indirect2->Digest.pbData, Indirect->Digest.pbData, Indirect->Digest.cbData),
+           "the digests changed with the signature\n");
+        Size = sizeof(Buffer2);
+        Ret = Sip.pfGet(&Info, &Count, 0, &Size, Buffer2);
+        ok(Ret && Size > 100 && Buffer2[0] == 0x30 && Count == (X509_ASN_ENCODING | PKCS_7_ASN_ENCODING),
+           "get on signed: %d, %lu bytes\n", Ret, Size);
+        CloseHandle(File);
+
+        /* removing the signature gives the unsigned package back */
+        File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        Info.hFile = File;
+        Ret = Sip.pfRemove(&Info, 0);
+        ok(Ret, "remove failed, error 0x%08lx\n", GetLastError());
+        CloseHandle(File);
+        Info.hFile = NULL;
+        {
+            DWORD Len = 0;
+            BYTE *Data = ReadData(Path, &Len);
+
+            ok(Data && Len == Pkg.Len && !memcmp(Data, Pkg.Data, Pkg.DirOffset), "removed: %lu bytes, unsigned %lu\n",
+               Len, Pkg.Len);
+            HeapFree(GetProcessHeap(), 0, Data);
+        }
+        ok(Verify(Path) == TRUST_E_NOSIGNATURE, "removed: 0x%08lx\n", Verify(Path));
+    }
+    DeleteFileW(Path);
+    FreePackage(&Pkg);
+}
+
+/* Layouts a package must not have */
+static void TestBadLayouts(LONG PeStatus)
+{
+    PART Parts[8], Bad[8];
+    PACKAGE Pkg, Moved;
+    DWORD Count = StandardParts(Parts, NULL, NULL, 0), Len = 0, Dir, SigLen;
+    WCHAR Path[MAX_PATH];
+    BYTE *Signed;
+    LONG Res;
+
+    BuildPackage(&Pkg, Parts, Count, FORM_PLAIN);
+    Signed = MakeSigned(&Pkg, L"appx-layout.msix", &Len);
+    MakePath(Path, L"appx-layout.msix");
+    if (!Signed)
+    {
+        FreePackage(&Pkg);
+        return;
+    }
+    ok(Verify(Path) == PeStatus, "layout base: 0x%08lx\n", Verify(Path));
+    Dir = FindDirectory(Signed, Len);
+
+    /* the signature part is not the last part: refused (the signature cannot be found) */
+    SigLen = *(const DWORD *)(Signed + Pkg.DirOffset + 18);
+    memcpy(Bad, Parts, sizeof(Parts));
+    Bad[4] = Bad[3];
+    Bad[3].Name = "AppxSignature.p7x";
+    Bad[3].Data = Signed + Pkg.DirOffset + 30 + 17;
+    Bad[3].Len = SigLen;
+    BuildPackage(&Moved, Bad, 5, FORM_PLAIN);
+    ok(WriteData(Path, Moved.Data, Moved.Len), "write failed\n");
+    Res = Verify(Path);
+    ok(Res == TRUST_E_NOSIGNATURE, "signature not last: 0x%08lx\n", Res);
+    FreePackage(&Moved);
+
+    /* two parts whose names differ in case only */
+    memcpy(Bad, Parts, sizeof(Parts));
+    Bad[4] = Bad[3];
+    Bad[3] = Bad[0];
+    Bad[3].Name = "HELLO.TXT";
+    BuildPackage(&Moved, Bad, 5, FORM_PLAIN);
+    ok(WriteData(Path, Moved.Data, Moved.Len), "write failed\n");
+    Res = Verify(Path);
+    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "duplicate name: 0x%08lx\n", Res);
+    FreePackage(&Moved);
+
+    /* a gap between two records, the directory entry's offset moved along */
+    {
+        BYTE *Copy = HeapAlloc(GetProcessHeap(), 0, Pkg.Len + 4);
+
+        memcpy(Copy, Pkg.Data, Pkg.Header[1]);
+        memset(Copy + Pkg.Header[1], 0, 4);
+        memcpy(Copy + Pkg.Header[1] + 4, Pkg.Data + Pkg.Header[1], Pkg.Len - Pkg.Header[1]);
+        ok(WriteData(Path, Copy, Pkg.Len + 4), "write failed\n");
+        /* the directory and the end record moved by 4 bytes, the offsets in them did not: not a package */
+        Res = Verify(Path);
+        ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN || Res == TRUST_E_NOSIGNATURE, "gap: 0x%08lx\n", Res);
+        HeapFree(GetProcessHeap(), 0, Copy);
+    }
+
+    /* the directory size of the end record covers less than the entries */
+    Res = VerifyChanged(Signed, Len, Len - 22 + 12, 0x01, Len);
+    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "directory size: 0x%08lx\n", Res);
+    /* a name length in the directory that runs past the directory */
+    Res = VerifyChanged(Signed, Len, Dir + 29, 0x80, Len);
+    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN, "name length: 0x%08lx\n", Res);
+    /* an entry's offset beyond the file */
+    Res = VerifyChanged(Signed, Len, Dir + 45, 0x70, Len);
+    ok(Res == TRUST_E_SUBJECT_FORM_UNKNOWN || Res == TRUST_E_NOSIGNATURE, "entry offset: 0x%08lx\n", Res);
+
+    DeleteFileW(Path);
+    HeapFree(GetProcessHeap(), 0, Signed);
+    FreePackage(&Pkg);
+}
+
+/* The status of a PE file signed with the same certificate: what an Authenticode file gets with this root */
+static LONG PeStatus(void)
+{
+    WCHAR Self[MAX_PATH], Path[MAX_PATH];
+    LONG Res = -1;
+
+    GetModuleFileNameW(NULL, Self, ARRAYSIZE(Self));
+    MakePath(Path, L"appx-pe.exe");
+    if (CopyFileW(Self, Path, FALSE) && SignFile(Path, CALG_SHA_256) == S_OK)
+        Res = Verify(Path);
+    DeleteFileW(Path);
+    return Res;
+}
+
+static HCERTSTORE OpenRoot(void)
+{
+    return CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"Root");
+}
+
+START_TEST(AppxSip)
+{
+    HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
+    LONG Untrusted, Trusted;
+    HCERTSTORE Root;
+    DWORD Len;
+
+    pSignerSign = Mssign ? (PFN_SignerSign)GetProcAddress(Mssign, "SignerSign") : NULL;
+    if (!pSignerSign)
+    {
+        skip("mssign32 SignerSign is not available\n");
+        return;
+    }
+    /* A new directory for every run: without a time stamp, wintrust checks the certificate at the file's creation
+     * time, and a file made again under a name deleted moments before can get the old file's creation time back
+     * (file name tunnelling), which is before this run's certificate */
+    GetTempPathW(ARRAYSIZE(Dir), Dir);
+    Len = wcslen(Dir);
+    if (Len && Dir[Len - 1] == L'\\')
+        Dir[Len - 1] = 0;
+    wsprintfW(Dir + wcslen(Dir), L"\\appxsip-%lx-%lx", GetCurrentProcessId(), GetTickCount());
+    if (!CreateDirectoryW(Dir, NULL))
+    {
+        skip("cannot create %ls, error 0x%08lx\n", Dir, GetLastError());
+        return;
+    }
+    MakeBlockMap();
+    if (!MakeCertificate())
+    {
+        skip("cannot make a test certificate\n");
+        FreeCertificate();
+        RemoveDirectoryW(Dir);
+        return;
+    }
+
+    TestSip();
+
+    /* root not trusted: the same status as an Authenticode PE file */
+    Untrusted = PeStatus();
+    ok(Untrusted == CERT_E_UNTRUSTEDROOT || Untrusted == CERT_E_CHAINING, "PE file: 0x%08lx\n", Untrusted);
+    TestForm(FORM_TOOL, NULL, NULL, 0, Untrusted, "zip64+descriptors+deflate");
+    TestForm(FORM_PLAIN, NULL, NULL, 0, Untrusted, "plain");
+    TestForm(FORM_ZIP64, NULL, NULL, 0, Untrusted, "zip64");
+    TestForm(FORM_DESCRIPTOR | FORM_DEFLATE, NULL, NULL, 0, Untrusted, "descriptors+deflate");
+    TestForm(FORM_TOOL, "AppxMetadata/CodeIntegrity.cat", CodeIntegrity, sizeof(CodeIntegrity), Untrusted,
+             "with CodeIntegrity.cat");
+    TestForm(FORM_PLAIN, "AppxMetadata/AppxBundleManifest.xml", BundleManifest, sizeof(BundleManifest) - 1, Untrusted,
+             "bundle");
+    TestBadLayouts(Untrusted);
+
+    /* the root trusted: trusted */
+    Root = OpenRoot();
+    if (Root && CertAddCertificateContextToStore(Root, TestCert, CERT_STORE_ADD_REPLACE_EXISTING, NULL))
+    {
+        Trusted = PeStatus();
+        ok(Trusted == 0, "PE file, root trusted: 0x%08lx\n", Trusted);
+        TestForm(FORM_TOOL, NULL, NULL, 0, 0, "trusted zip64+descriptors+deflate");
+        TestForm(FORM_PLAIN, NULL, NULL, 0, 0, "trusted plain");
+        {
+            const CERT_CONTEXT *Added = CertFindCertificateInStore(Root, X509_ASN_ENCODING, 0, CERT_FIND_EXISTING,
+                                                                   TestCert, NULL);
+
+            ok(Added && CertDeleteCertificateFromStore(Added), "cannot remove the test root, error 0x%08lx\n",
+               GetLastError());
+        }
+    }
+    else
+        skip("cannot add the test root to the machine's root store, error 0x%08lx\n", GetLastError());
+    if (Root)
+        CertCloseStore(Root, 0);
+
+    FreeCertificate();
+    ok(RemoveDirectoryW(Dir), "cannot remove %ls, error 0x%08lx\n", Dir, GetLastError());
+}

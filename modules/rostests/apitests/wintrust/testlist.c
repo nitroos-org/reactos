@@ -9,6 +9,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_AppxSip(void);
 extern void func_InnerContentType(void);
 extern void func_SignatureTimeStamp(void);
 extern void func_SignerSign(void);
@@ -17,6 +18,7 @@ extern void func_WTHelperGetFileHash(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AppxSip", func_AppxSip },
     { "InnerContentType", func_InnerContentType },
     { "SignatureTimeStamp", func_SignatureTimeStamp },
     { "SignerSign", func_SignerSign },
