@@ -2829,6 +2829,32 @@ int WINAPI GetCalendarInfoW(LCID Locale, CALID Calendar, CALTYPE CalType,
         localeflags |= LOCALE_RETURN_GENITIVE_NAMES;
 
 #ifdef __REACTOS__
+    /* The day names of the Thai Buddhist and the Persian calendar are refused for a locale that does not have the
+     * calendar (measured on Windows 10 for en-US, th-TH and fa-IR: ERROR_INVALID_PARAMETER); the other calendars,
+     * the other calendar types and the other locales are not measured and are answered as before */
+    if ((Calendar == CAL_THAI || Calendar == NLS_CAL_PERSIAN) &&
+        ((calinfo >= CAL_SDAYNAME1 && calinfo <= CAL_SDAYNAME7) ||
+         (calinfo >= CAL_SABBREVDAYNAME1 && calinfo <= CAL_SABBREVDAYNAME7)))
+    {
+        const NLS_CAL_LIST *List = NLS_GetCalendarList(Locale);
+
+        if (List)
+        {
+            UINT Index;
+
+            for (Index = 0; Index < List->Count; Index++)
+            {
+                if (List->Calendars[Index] == Calendar)
+                    break;
+            }
+            if (Index == List->Count)
+            {
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+        }
+    }
+
     /* The calendar data measured on Windows 10; the Japanese calendar below has its own era table */
     if (!(IS_LCID_JAPANESE(Locale) && Calendar == CAL_JAPAN))
     {
