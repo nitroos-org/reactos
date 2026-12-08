@@ -10,6 +10,7 @@
 #include "samsrv.h"
 
 #include <winuser.h>
+#include <winnls.h>
 
 /* GLOBALS *****************************************************************/
 
@@ -228,6 +229,31 @@ SampReadDisplayList(
 }
 
 
+/*
+ * The names of a display list are ordered by the linguistic collation, without regard to case, as Windows orders them
+ * (measured: '_', '~' and the digits sort before the letters, so "orm4_alpha" comes before "orm4std").
+ */
+static
+LONG
+SampCompareDisplayNames(
+    _In_ PCUNICODE_STRING A,
+    _In_ PCUNICODE_STRING B)
+{
+    int Result;
+
+    Result = CompareStringW(LOCALE_INVARIANT,
+                            NORM_IGNORECASE,
+                            A->Buffer,
+                            A->Length / sizeof(WCHAR),
+                            B->Buffer,
+                            B->Length / sizeof(WCHAR));
+    if (Result == 0)
+        return RtlCompareUnicodeString(A, B, TRUE);
+
+    return Result - CSTR_EQUAL;
+}
+
+
 static
 int
 __cdecl
@@ -246,7 +272,7 @@ SampCompareDisplayEntries(
     NameB.MaximumLength = B->AccountName.MaximumLength;
     NameB.Buffer = B->AccountName.Buffer;
 
-    Result = RtlCompareUnicodeString(&NameA, &NameB, TRUE);
+    Result = SampCompareDisplayNames(&NameA, &NameB);
     if (Result != 0)
         return Result;
 
@@ -487,8 +513,8 @@ done:
 
 /*
  * Returns the index (in the order of the names) of the first entry of the class whose name is not before the
- * prefix, comparing without regard to case; STATUS_NO_MORE_ENTRIES when every entry is before it (or there are
- * none, as for the machine accounts of a computer that has none).
+ * prefix, in the collation of the list, without regard to case; STATUS_NO_MORE_ENTRIES when every entry is before
+ * it (or there are none, as for the machine accounts of a computer that has none).
  */
 NTSTATUS
 SampGetDisplayEnumerationIndex(
@@ -527,7 +553,7 @@ SampGetDisplayEnumerationIndex(
         Name.MaximumLength = List.Entries[i].AccountName.MaximumLength;
         Name.Buffer = List.Entries[i].AccountName.Buffer;
 
-        if (RtlCompareUnicodeString(&Name, &PrefixString, TRUE) >= 0)
+        if (SampCompareDisplayNames(&Name, &PrefixString) >= 0)
         {
             *Index = i;
             Status = STATUS_SUCCESS;

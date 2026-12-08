@@ -4,6 +4,7 @@ list(APPEND SOURCE
     DsRoleGetPrimaryDomainInformation.c
     NetApiLeak.c
     NetDisplay.c
+    NetDisplayCollation.c
     NetEnum.c
     NetGetAadJoinInformation.c
     NetLocalGroup.c
