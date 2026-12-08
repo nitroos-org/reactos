@@ -812,8 +812,15 @@ PcDiskGetDriveGeometry(UCHAR DriveNumber, PGEOMETRY Geometry)
     if (!DiskDrive)
         return FALSE;
 
-    /* Try to get the extended geometry first */
-    if (DiskDrive->ExtGeometry.Size == sizeof(DiskDrive->ExtGeometry))
+    /*
+     * Try to get the extended geometry first. A BIOS that answers with the
+     * EDD 1.x buffer (without the DPTE pointer) gives the sector size too:
+     * on a disk with 4 KiB sectors the legacy geometry's 512 would make every
+     * offset an eighth of what the BIOS reads.
+     */
+    if (DiskDrive->ExtGeometry.Size == sizeof(DiskDrive->ExtGeometry) ||
+        (DiskDrive->ExtGeometry.Size >= FIELD_OFFSET(EXTENDED_GEOMETRY, PDPTE) &&
+         DiskDrive->ExtGeometry.BytesPerSector > 512))
     {
         /* Extended geometry has been initialized, return it */
         Geometry->Cylinders = DiskDrive->ExtGeometry.Cylinders;
