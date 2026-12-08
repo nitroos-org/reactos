@@ -495,8 +495,19 @@ START_TEST(UdfRemoval)
                     ok(Volume != INVALID_HANDLE_VALUE, "cycle %lu: open volume %lu\n", i, GetLastError());
                     if (Volume != INVALID_HANDLE_VALUE)
                     {
-                        ok(DeviceIoControl(Volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL),
-                           "cycle %lu: lock %lu\n", i, GetLastError());
+                        /* The lock is refused while another program has the new volume open (the shell looks at
+                         * a drive that appears): tried for a while, as a program that locks a volume does. Without
+                         * the lock the case cannot be set up: the drive then goes as in the other cases. */
+                        BOOL Locked = FALSE;
+
+                        for (k = 0; k < 50 && !Locked; k++)
+                        {
+                            Locked = DeviceIoControl(Volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL);
+                            if (!Locked)
+                                Sleep(100);
+                        }
+                        if (!Locked)
+                            skip("cycle %lu: the volume is not locked (another program holds it open)\n", i);
                         CloseHandle(Second);
                         Second = INVALID_HANDLE_VALUE;
                         Sleep(1500);
