@@ -60,7 +60,8 @@ static void Cleanup_Testdata()
         tmp.DeleteSubKey(szTestPath);
 }
 
-#define verify_mru(mru, ...)     verify_mru_(__FILE__, __LINE__, mru, __VA_ARGS__, NULL)
+/* The terminator is read back as a pointer: a plain NULL is an int in C++ and leaves the upper half of a 64-bit argument undefined */
+#define verify_mru(mru, ...)     verify_mru_(__FILE__, __LINE__, mru, __VA_ARGS__, (PCWSTR)NULL)
 static void verify_mru_(const char* file, int line, IACLCustomMRU* mru, PCWSTR MRUString, ...)
 {
 
