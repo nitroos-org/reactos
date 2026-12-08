@@ -13,6 +13,173 @@ WINE_DEFAULT_DEBUG_CHANNEL(netapi32);
 
 /* FUNCTIONS *****************************************************************/
 
+/* Size of a counted string with its terminating zero */
+static
+ULONG
+StringBytes(
+    _In_ const UNICODE_STRING *String)
+{
+    return String->Length + sizeof(WCHAR);
+}
+
+
+/* Copies a counted string behind the structures, as a zero terminated string, and moves the cursor */
+static
+LPWSTR
+PlaceString(
+    _In_ const UNICODE_STRING *String,
+    _Inout_ PBYTE *Cursor)
+{
+    LPWSTR Result = (LPWSTR)*Cursor;
+
+    if (String->Length != 0 && String->Buffer != NULL)
+        RtlCopyMemory(Result, String->Buffer, String->Length);
+
+    Result[String->Length / sizeof(WCHAR)] = UNICODE_NULL;
+    *Cursor += StringBytes(String);
+
+    return Result;
+}
+
+
+/* Builds the NET_DISPLAY_* array of a level, with its strings, in one buffer for NetApiBufferFree */
+static
+NET_API_STATUS
+ConvertDisplayEntries(
+    _In_ DWORD Level,
+    _In_ DWORD Count,
+    _In_ PVOID SamBuffer,
+    _Out_ PVOID *NetBuffer)
+{
+    PDOMAIN_DISPLAY_USER Users = SamBuffer;
+    PDOMAIN_DISPLAY_MACHINE Machines = SamBuffer;
+    PDOMAIN_DISPLAY_GROUP Groups = SamBuffer;
+    PBYTE Result, Cursor;
+    ULONG Size = 0, i;
+    NET_API_STATUS ApiStatus;
+
+    *NetBuffer = NULL;
+
+    if (Count == 0 || SamBuffer == NULL)
+        return NERR_Success;
+
+    for (i = 0; i < Count; i++)
+    {
+        switch (Level)
+        {
+            case 1:
+                Size += sizeof(NET_DISPLAY_USER) + StringBytes(&Users[i].LogonName) +
+                        StringBytes(&Users[i].AdminComment) + StringBytes(&Users[i].FullName);
+                break;
+
+            case 2:
+                Size += sizeof(NET_DISPLAY_MACHINE) + StringBytes(&Machines[i].Machine) +
+                        StringBytes(&Machines[i].Comment);
+                break;
+
+            default:
+                Size += sizeof(NET_DISPLAY_GROUP) + StringBytes(&Groups[i].Group) +
+                        StringBytes(&Groups[i].Comment);
+                break;
+        }
+    }
+
+    ApiStatus = NetApiBufferAllocate(Size, (PVOID *)&Result);
+    if (ApiStatus != NERR_Success)
+        return ApiStatus;
+
+    switch (Level)
+    {
+        case 1:
+            Cursor = Result + Count * sizeof(NET_DISPLAY_USER);
+            for (i = 0; i < Count; i++)
+            {
+                PNET_DISPLAY_USER Entry = &((PNET_DISPLAY_USER)Result)[i];
+
+                Entry->usri1_name = PlaceString(&Users[i].LogonName, &Cursor);
+                Entry->usri1_comment = PlaceString(&Users[i].AdminComment, &Cursor);
+                Entry->usri1_flags = GetAccountFlags(Users[i].AccountControl, NULL);
+                Entry->usri1_full_name = PlaceString(&Users[i].FullName, &Cursor);
+                Entry->usri1_user_id = Users[i].Rid;
+                Entry->usri1_next_index = Users[i].Index + 1;
+            }
+            break;
+
+        case 2:
+            Cursor = Result + Count * sizeof(NET_DISPLAY_MACHINE);
+            for (i = 0; i < Count; i++)
+            {
+                PNET_DISPLAY_MACHINE Entry = &((PNET_DISPLAY_MACHINE)Result)[i];
+
+                Entry->usri2_name = PlaceString(&Machines[i].Machine, &Cursor);
+                Entry->usri2_comment = PlaceString(&Machines[i].Comment, &Cursor);
+                Entry->usri2_flags = GetAccountFlags(Machines[i].AccountControl, NULL);
+                Entry->usri2_user_id = Machines[i].Rid;
+                Entry->usri2_next_index = Machines[i].Index + 1;
+            }
+            break;
+
+        default:
+            Cursor = Result + Count * sizeof(NET_DISPLAY_GROUP);
+            for (i = 0; i < Count; i++)
+            {
+                PNET_DISPLAY_GROUP Entry = &((PNET_DISPLAY_GROUP)Result)[i];
+
+                Entry->grpi3_name = PlaceString(&Groups[i].Group, &Cursor);
+                Entry->grpi3_comment = PlaceString(&Groups[i].Comment, &Cursor);
+                Entry->grpi3_group_id = Groups[i].Rid;
+                Entry->grpi3_attributes = Groups[i].Attributes;
+                Entry->grpi3_next_index = Groups[i].Index + 1;
+            }
+            break;
+    }
+
+    *NetBuffer = Result;
+    return NERR_Success;
+}
+
+
+/* Frees what SamQueryDisplayInformation returned */
+static
+VOID
+FreeDisplayEntries(
+    _In_ DWORD Level,
+    _In_ DWORD Count,
+    _In_opt_ PVOID SamBuffer)
+{
+    PDOMAIN_DISPLAY_USER Users = SamBuffer;
+    PDOMAIN_DISPLAY_MACHINE Machines = SamBuffer;
+    PDOMAIN_DISPLAY_GROUP Groups = SamBuffer;
+    DWORD i;
+
+    if (SamBuffer == NULL)
+        return;
+
+    for (i = 0; i < Count; i++)
+    {
+        switch (Level)
+        {
+            case 1:
+                SamFreeMemory(Users[i].LogonName.Buffer);
+                SamFreeMemory(Users[i].AdminComment.Buffer);
+                SamFreeMemory(Users[i].FullName.Buffer);
+                break;
+
+            case 2:
+                SamFreeMemory(Machines[i].Machine.Buffer);
+                SamFreeMemory(Machines[i].Comment.Buffer);
+                break;
+
+            default:
+                SamFreeMemory(Groups[i].Group.Buffer);
+                SamFreeMemory(Groups[i].Comment.Buffer);
+                break;
+        }
+    }
+
+    SamFreeMemory(SamBuffer);
+}
+
 /* PUBLIC FUNCTIONS **********************************************************/
 
 NET_API_STATUS
@@ -33,8 +200,10 @@ NetQueryDisplayInformation(
     DWORD LocalTotalBytesAvailable;
     DWORD LocalTotalBytesReturned;
     DWORD LocalReturnedEntryCount;
-    PVOID LocalSortedBuffer;
+    PVOID LocalSortedBuffer = NULL;
+    PVOID LocalNetBuffer = NULL;
     NET_API_STATUS ApiStatus = NERR_Success;
+    NET_API_STATUS ConvertStatus;
     NTSTATUS Status;
 
     TRACE("NetQueryDisplayInformation(%s, %ld, %ld, %ld, %ld, %p, %p)\n",
@@ -106,7 +275,23 @@ NetQueryDisplayInformation(
         goto done;
     }
 
-    /* FIXME */
+    /* More entries are available than were returned */
+    if (Status == STATUS_MORE_ENTRIES)
+        ApiStatus = ERROR_MORE_DATA;
+
+    ConvertStatus = ConvertDisplayEntries(Level,
+                                          LocalReturnedEntryCount,
+                                          LocalSortedBuffer,
+                                          &LocalNetBuffer);
+    FreeDisplayEntries(Level, LocalReturnedEntryCount, LocalSortedBuffer);
+    if (ConvertStatus != NERR_Success)
+    {
+        ApiStatus = ConvertStatus;
+        goto done;
+    }
+
+    *ReturnedEntryCount = LocalReturnedEntryCount;
+    *SortedBuffer = LocalNetBuffer;
 
 done:
     if (DomainHandle != NULL)
