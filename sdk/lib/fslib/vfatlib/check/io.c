@@ -59,6 +59,16 @@ static int fd, did_change = 0;
 static int did_change = 0;
 static HANDLE fd;
 static LARGE_INTEGER CurrentOffset;
+static ULONG fs_sector = 512;  /* bytes per sector of the device (fs_open) */
+
+/* The whole sectors around [pos, pos + size): *start and *len are multiples of fs_sector. */
+static void fs_span(off_t pos, int size, off_t *start, size_t *len)
+{
+    *start = pos - (off_t)(pos % fs_sector);
+    *len = (size_t)(pos - *start) + (size_t)size;
+    if (*len % fs_sector)
+        *len += fs_sector - (*len % fs_sector);
+}
 
 
 /**** Win32 / NT support ******************************************************/
@@ -206,7 +216,30 @@ NTSTATUS fs_open(PUNICODE_STRING DriveRoot, int read_write)
         Status = fs_lock(TRUE);
     }
 
-    // Query geometry and partition info, to have bytes per sector, etc
+    /*
+     * The volume is read and written in whole sectors of its device: 512 bytes,
+     * or 4 KiB on a disk with 4 KiB sectors, which refuses anything else.
+     */
+    fs_sector = 512;
+    {
+        FILE_FS_SIZE_INFORMATION SizeInfo;
+        DISK_GEOMETRY Geometry;
+        ULONG Bps = 0;
+
+        if (NT_SUCCESS(NtQueryVolumeInformationFile(fd, &Iosb, &SizeInfo, sizeof(SizeInfo),
+                                                    FileFsSizeInformation)))
+        {
+            Bps = SizeInfo.BytesPerSector;
+        }
+        else if (NT_SUCCESS(NtDeviceIoControlFile(fd, NULL, NULL, NULL, &Iosb,
+                                                  IOCTL_DISK_GET_DRIVE_GEOMETRY,
+                                                  NULL, 0, &Geometry, sizeof(Geometry))))
+        {
+            Bps = Geometry.BytesPerSector;
+        }
+        if (Bps >= 512 && Bps <= 65536 && !(Bps & (Bps - 1)))
+            fs_sector = Bps;
+    }
 
     CurrentOffset.QuadPart = 0LL;
 
@@ -301,18 +334,17 @@ void fs_read(off_t pos, int size, void *data)
     int got;
 
 #ifdef __REACTOS__
-	const size_t readsize_aligned = (size % 512) ? (size + (512 - (size % 512))) : size;
- 	const off_t seekpos_aligned = pos - (pos % 512);
- 	const size_t seek_delta = (size_t)(pos - seekpos_aligned);
-#if DBG
-	const size_t readsize = (size_t)(pos - seekpos_aligned) + readsize_aligned;
-#endif
-	char* tmpBuf = alloc(readsize_aligned);
+	off_t seekpos_aligned;
+	size_t readsize_aligned, seek_delta;
+	char* tmpBuf;
+
+	fs_span(pos, size, &seekpos_aligned, &readsize_aligned);
+	seek_delta = (size_t)(pos - seekpos_aligned);
+	tmpBuf = alloc(readsize_aligned);
     if (lseek(fd, seekpos_aligned, 0) != seekpos_aligned) pdie("Seek to %lld",pos);
     if ((got = read(fd, tmpBuf, readsize_aligned)) < 0) pdie("Read %d bytes at %lld",size,pos);
-	assert(got >= size);
+	assert((size_t)got >= seek_delta + size);
 	got = size;
-	assert(seek_delta + size <= readsize);
 	memcpy(data, tmpBuf+seek_delta, size);
 	free(tmpBuf);
 #else
@@ -341,8 +373,10 @@ int fs_test(off_t pos, int size)
     int okay;
 
 #ifdef __REACTOS__
-	const size_t readsize_aligned = (size % 512) ? (size + (512 - (size % 512))) : size;        // TMN:
-	const off_t seekpos_aligned = pos - (pos % 512);                   // TMN:
+	off_t seekpos_aligned;
+	size_t readsize_aligned;
+
+	fs_span(pos, size, &seekpos_aligned, &readsize_aligned);
     scratch = alloc(readsize_aligned);
     if (lseek(fd, seekpos_aligned, 0) != seekpos_aligned) pdie("Seek to %lld",pos);
     okay = read(fd, scratch, readsize_aligned) == (int)readsize_aligned;
@@ -366,10 +400,13 @@ void fs_write(off_t pos, int size, void *data)
 
     if (FsCheckFlags & FSCHECK_IMMEDIATE_WRITE) {
         void *scratch;
-        const size_t readsize_aligned = (size % 512) ? (size + (512 - (size % 512))) : size;
-        const off_t seekpos_aligned = pos - (pos % 512);
-        const size_t seek_delta = (size_t)(pos - seekpos_aligned);
-        BOOLEAN use_read = (seek_delta != 0) || ((readsize_aligned-size) != 0);
+        off_t seekpos_aligned;
+        size_t readsize_aligned, seek_delta;
+        BOOLEAN use_read;
+
+        fs_span(pos, size, &seekpos_aligned, &readsize_aligned);
+        seek_delta = (size_t)(pos - seekpos_aligned);
+        use_read = (seek_delta != 0) || (readsize_aligned != (size_t)size);
 
         assert(interactive || rw);
 
