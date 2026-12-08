@@ -1409,3 +1409,62 @@ Exit:
     /* We're done, return */
     return Status;
 }
+
+/* The size of the session id bitmap of the memory manager */
+#define PO_SESSION_IDS  64
+
+extern PKWIN32_POWEREVENT_CALLOUT PopEventCallout;
+
+/*
+ * Tells the sessions that the system time or the time zone changed, so that win32k broadcasts
+ * WM_TIMECHANGE to the windows of each of them. Win32k is a session image: a call into it is made from
+ * inside the session it is for. The caller's own session is told first (a thread with windows delivers the
+ * broadcast itself), then the caller attaches to every other session in turn, where win32k queues the
+ * broadcast for the Client/Server subsystem of that session. A caller that is in no session, such as the
+ * work item that follows the daylight saving time, reaches all of them that way.
+ */
+_IRQL_requires_max_(PASSIVE_LEVEL)
+VOID
+NTAPI
+PoNotifySystemTimeSetAllSessions(VOID)
+{
+    PEPROCESS Process = PsGetCurrentProcess();
+    WIN32_POWEREVENT_PARAMETERS Parameters;
+    ULONG CurrentId = MAXULONG, SessionId;
+    PVOID SessionEntry;
+    KAPC_STATE ApcState;
+
+    PoNotifySystemTimeSet();
+
+    /* A win32k that is loaded once for the system was called above; no attaching on top of an attach */
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !PopEventCallout ||
+        !MmIsWin32kASessionImage() || KeIsAttachedProcess())
+    {
+        return;
+    }
+
+    if (Process->ProcessInSession)
+        CurrentId = PsGetProcessSessionId(Process);
+
+    Parameters.EventNumber = PsW32SystemTime;
+    Parameters.Code = 0;
+
+    for (SessionId = 0; SessionId < PO_SESSION_IDS; SessionId++)
+    {
+        if (SessionId == CurrentId)
+            continue;
+
+        SessionEntry = MmGetSessionById(SessionId);
+        if (SessionEntry == NULL)
+            continue;
+
+        if (NT_SUCCESS(MmAttachSession(SessionEntry, &ApcState)))
+        {
+            /* A session without win32k has no windows */
+            if (MmIsWin32kLoadedInCurrentSession())
+                PopEventCallout(&Parameters);
+            MmDetachSession(SessionEntry, &ApcState);
+        }
+        MmQuitNextSession(SessionEntry);
+    }
+}

@@ -349,6 +349,13 @@ PoNotifySystemTimeSet(
     VOID
 );
 
+_IRQL_requires_max_(PASSIVE_LEVEL)
+VOID
+NTAPI
+PoNotifySystemTimeSetAllSessions(
+    VOID
+);
+
 //
 // Shutdown routines
 //
