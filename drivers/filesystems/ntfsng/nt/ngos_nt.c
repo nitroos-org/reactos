@@ -27,9 +27,11 @@ void ngos_prof(int id, unsigned long long since, unsigned long long bytes)
 {
 #if DBG
     NG_PROF_STAT *S = &NgProfile.Stage[id];
-    S->Count++;
-    S->Ticks += __rdtsc() - since;
-    S->Bytes += bytes;
+    /* the device and IRP stages are reported from threads that hold no lock (unlocked paging transfers): an
+       update must not be lost, nor read in halves on a 32-bit system */
+    InterlockedIncrement64((volatile LONG64 *)&S->Count);
+    InterlockedExchangeAdd64((volatile LONG64 *)&S->Ticks, (LONG64)(__rdtsc() - since));
+    InterlockedExchangeAdd64((volatile LONG64 *)&S->Bytes, (LONG64)bytes);
     /* every one of these stages runs under CoreLock (the device stages do not: unlocked paging transfers) */
     switch (id)
     {
