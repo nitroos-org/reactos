@@ -1146,9 +1146,56 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     return UnlockAndMaybeComplete( FCB, STATUS_REQUEST_NOT_ACCEPTED, Irp, 0 );
 }
 
-/* The thread that was shown a connection does not take it (the condition function deferred or refused it, or the
- * accept failed): the connection stays queued and the next wait is given it. A connection that is not queued
- * (taken meanwhile) is not an error. A refused connection is not closed here: it stays queued like a deferred one */
+static IO_COMPLETION_ROUTINE RejectDisconnectComplete;
+static NTSTATUS NTAPI RejectDisconnectComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
+{
+    UNREFERENCED_PARAMETER(DeviceObject);
+    UNREFERENCED_PARAMETER(Irp);
+
+    KeSetEvent((PKEVENT)Context, IO_NO_INCREMENT, FALSE);
+    return STATUS_SUCCESS;
+}
+
+/* A queued connection that the condition function refused is taken out of the queue and reset: the transport sends
+ * an RST to the peer, and the connection is closed as AfdCloseSocket closes the ones still queued when the listener
+ * goes. The state lock is held and the connection is not in the queue any more.
+ *
+ * The disconnect IRP is built by TdiDisconnect (IoAllocateIrp) and freed by the I/O manager when it completes, as
+ * the completion routine of the socket's own disconnect (DisconnectComplete) also leaves it: the routine here
+ * returns STATUS_SUCCESS, not STATUS_MORE_PROCESSING_REQUIRED, and nothing frees the IRP here. The IRP, the event
+ * and the time-out it points to are on this frame, so the wait has no time-out: an IRP that is still outstanding
+ * when this function returns would have its completion routine signal a dead frame, and the connection object
+ * would go while the transport still works on it. The transport completes an abortive disconnect on its own
+ * (tcpip resets the connection and completes the IRP before it returns), the same call AfdAbortConnection makes
+ * with the state lock held, so the lock is kept: the entry is private after it is unlinked, but the reply of the
+ * ioctl is completed under the lock by the caller, and dropping it here would only add a window against
+ * AfdCloseSocket for no gain */
+static VOID RejectQueuedConnection(PAFD_TDI_OBJECT_QELT Qelt)
+{
+    PIRP DisconnectIrp = NULL;
+    LARGE_INTEGER Timeout;
+    KEVENT Done;
+    NTSTATUS Status;
+
+    KeInitializeEvent(&Done, NotificationEvent, FALSE);
+    Timeout.QuadPart = -1000000LL;
+    Status = TdiDisconnect(&DisconnectIrp, Qelt->Object.Object, &Timeout, TDI_DISCONNECT_ABORT,
+                           RejectDisconnectComplete, &Done, NULL, NULL);
+    if (Status == STATUS_PENDING)
+    {
+        /* The completion routine runs once the IRP is done, whatever its status, and then the IRP is gone */
+        KeWaitForSingleObject(&Done, Executive, KernelMode, FALSE, NULL);
+    }
+
+    TdiDisassociateAddressFile(Qelt->Object.Object);
+    ObDereferenceObject(Qelt->Object.Object);
+    ZwClose(Qelt->Object.Handle);
+    FreeQueuedConnection(Qelt);
+}
+
+/* The thread that was shown a connection does not take it (the condition function deferred it, or the accept
+ * failed): the connection stays queued and the next wait is given it. A connection that is not queued (taken
+ * meanwhile) is not an error. A refused connection (RejectConnection) is reset and closed */
 NTSTATUS AfdDeferAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                          PIO_STACK_LOCATION IrpSp ) {
     PFILE_OBJECT FileObject = IrpSp->FileObject;
@@ -1156,6 +1203,7 @@ NTSTATUS AfdDeferAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_DEFER_ACCEPT_DATA DeferData;
     PLIST_ENTRY PendingConn;
     UINT Seq;
+    BOOLEAN Reject;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
@@ -1168,6 +1216,7 @@ NTSTATUS AfdDeferAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
         return UnlockAndMaybeComplete( FCB, STATUS_NO_MEMORY, Irp, 0 );
 
     Seq = DeferData->SequenceNumber;
+    Reject = DeferData->RejectConnection != FALSE;
 
     for( PendingConn = FCB->PendingConnections.Flink;
          PendingConn != &FCB->PendingConnections;
@@ -1176,7 +1225,20 @@ NTSTATUS AfdDeferAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
             CONTAINING_RECORD( PendingConn, AFD_TDI_OBJECT_QELT, ListEntry );
 
         if( PendingConnObj->Seq == Seq ) {
-            GiveBackConnection( PendingConnObj );
+            if( Reject && FCB->SharedData.State == SOCKET_STATE_LISTENING ) {
+                RemoveEntryList( PendingConn );
+                RejectQueuedConnection( PendingConnObj );
+
+                /* The queue has room again, and may be empty now */
+                ResumeListen( FCB );
+                if( !IsListEmpty( &FCB->PendingConnections ) ) {
+                    FCB->PollState |= AFD_EVENT_ACCEPT;
+                    FCB->PollStatus[FD_ACCEPT_BIT] = STATUS_SUCCESS;
+                    PollReeval( FCB->DeviceExt, FCB->FileObject );
+                } else
+                    FCB->PollState &= ~AFD_EVENT_ACCEPT;
+            } else
+                GiveBackConnection( PendingConnObj );
             break;
         }
     }
