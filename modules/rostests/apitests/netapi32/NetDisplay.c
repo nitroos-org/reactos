@@ -166,10 +166,89 @@ TestMachinesAndGroups(void)
     NetApiBufferFree(Groups);
 }
 
+static BOOL
+InDisplayList(PCWSTR Name)
+{
+    PNET_DISPLAY_USER Users = NULL;
+    DWORD Count = 0, i;
+    BOOL Found = FALSE;
+
+    if (NetQueryDisplayInformation(NULL, 1, 0, 1000, MAX_PREFERRED_LENGTH, &Count, (PVOID *)&Users) != NERR_Success ||
+        Users == NULL)
+        return FALSE;
+    for (i = 0; i < Count; i++)
+    {
+        if (!_wcsicmp(Users[i].usri1_name, Name))
+            Found = TRUE;
+    }
+    NetApiBufferFree(Users);
+    return Found;
+}
+
+static BOOL
+InUserEnum(PCWSTR Name)
+{
+    LPUSER_INFO_0 Plain = NULL;
+    DWORD Read = 0, Total = 0, Resume = 0, i;
+    BOOL Found = FALSE;
+
+    if (NetUserEnum(NULL, 0, FILTER_NORMAL_ACCOUNT, (LPBYTE *)&Plain, MAX_PREFERRED_LENGTH, &Read, &Total, &Resume) !=
+        NERR_Success)
+        return FALSE;
+    for (i = 0; i < Read; i++)
+    {
+        if (!_wcsicmp(Plain[i].usri0_name, Name))
+            Found = TRUE;
+    }
+    NetApiBufferFree(Plain);
+    return Found;
+}
+
+/* An account added with flags that name no account type (UF_SCRIPT alone, as programs do) is a normal account: the
+ * flags read back with UF_NORMAL_ACCOUNT, and NetUserEnum and the display list both have it. The test makes and removes
+ * its own account */
+static void
+TestAccountWithoutType(void)
+{
+    static WCHAR Name[] = L"nitrodisplay1";
+    static WCHAR Password[] = L"Xq7-nitro-display-pw";
+    USER_INFO_1 Info = { 0 };
+    LPUSER_INFO_1 Read = NULL;
+    NET_API_STATUS Status;
+
+    NetUserDel(NULL, Name);
+    Info.usri1_name = Name;
+    Info.usri1_password = Password;
+    Info.usri1_priv = USER_PRIV_USER;
+    Info.usri1_flags = UF_SCRIPT | UF_DONT_EXPIRE_PASSWD;
+    Status = NetUserAdd(NULL, 1, (LPBYTE)&Info, NULL);
+    ok_dec(Status, NERR_Success);
+    if (Status != NERR_Success)
+        return;
+
+    Status = NetUserGetInfo(NULL, Name, 1, (LPBYTE *)&Read);
+    ok_dec(Status, NERR_Success);
+    if (Status == NERR_Success)
+    {
+        trace("flags read back: 0x%lx\n", Read->usri1_flags);
+        ok(IsNormalAccount(Read->usri1_flags), "flags 0x%lx\n", Read->usri1_flags);
+        ok((Read->usri1_flags & (UF_SCRIPT | UF_DONT_EXPIRE_PASSWD)) == (UF_SCRIPT | UF_DONT_EXPIRE_PASSWD),
+           "flags 0x%lx\n", Read->usri1_flags);
+        NetApiBufferFree(Read);
+    }
+    ok(InUserEnum(Name), "NetUserEnum does not list the account\n");
+    ok(InDisplayList(Name), "The display list does not have the account\n");
+
+    Status = NetUserDel(NULL, Name);
+    ok_dec(Status, NERR_Success);
+}
+
 START_TEST(NetDisplay)
 {
     PVOID Buffer = NULL;
     DWORD Count = 0;
+
+    TestAccountWithoutType();
 
     ok_dec(NetQueryDisplayInformation(NULL, 0, 0, 10, MAX_PREFERRED_LENGTH, &Count, &Buffer), ERROR_INVALID_LEVEL);
     ok_dec(NetQueryDisplayInformation(NULL, 4, 0, 10, MAX_PREFERRED_LENGTH, &Count, &Buffer), ERROR_INVALID_LEVEL);
