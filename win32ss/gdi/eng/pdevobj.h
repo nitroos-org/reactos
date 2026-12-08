@@ -289,6 +289,12 @@ PDEVOBJ_lChangeDisplaySettings(
    since the previous call, 1 if not, -1 on bad input. */
 #define GDI_DBG_ESCAPE_FAIL_PDEV_DDGLOBAL 0x7FFE4444
 INT FASTCALL PDEVOBJ_iDbgArmDdGlobalFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
+
+/* Debug builds only: ExtEscape code that makes enabling DirectDraw on the next PDEV that the calling thread creates
+   (a display mode change) fail, after the driver has enabled the PDEV and its surface. Same input and result as
+   GDI_DBG_ESCAPE_FAIL_PDEV_DDGLOBAL. */
+#define GDI_DBG_ESCAPE_FAIL_PDEV_DDENABLE 0x7FFE4445
+INT FASTCALL PDEVOBJ_iDbgArmDdEnableFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
 #endif
 
 #endif /* !__WIN32K_PDEVOBJ_H */

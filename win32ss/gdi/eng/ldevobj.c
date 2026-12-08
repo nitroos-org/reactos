@@ -75,6 +75,23 @@ LDEVOBJ_bDbgFailDevmodeAlloc(VOID)
     ERR("Injected display mode list allocation failure\n");
     return TRUE;
 }
+
+INT
+FASTCALL
+LDEVOBJ_iDbgRefCount(VOID)
+{
+    PLIST_ENTRY pleLink;
+    INT cRefs = 0;
+
+    if (!ghsemLDEVList)
+        return -1;
+
+    EngAcquireSemaphore(ghsemLDEVList);
+    for (pleLink = gleLdevListHead.Flink; pleLink != &gleLdevListHead; pleLink = pleLink->Flink)
+        cRefs += CONTAINING_RECORD(pleLink, LDEVOBJ, leLink)->cRefs;
+    EngReleaseSemaphore(ghsemLDEVList);
+    return cRefs;
+}
 #define LDEVOBJ_DBG_FAIL_DEVMODE_ALLOC() LDEVOBJ_bDbgFailDevmodeAlloc()
 #else
 #define LDEVOBJ_DBG_FAIL_DEVMODE_ALLOC() FALSE

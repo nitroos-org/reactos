@@ -68,6 +68,11 @@ LDEVOBJ_bBuildDevmodeList(
    Returns 2 if a failure was injected since the previous call, 1 if not, -1 on bad input. */
 #define GDI_DBG_ESCAPE_FAIL_DEVMODE_ALLOC 0x7FFE444D
 INT FASTCALL LDEVOBJ_iDbgArmDevmodeFailure(_In_reads_bytes_opt_(cjIn) PVOID pvIn, _In_ INT cjIn);
+
+/* Debug builds only: ExtEscape code that returns the sum of the reference counts of the loaded display drivers (a
+   driver image that a failed PDEV creation did not give back stays counted). -1 before the loader exists. */
+#define GDI_DBG_ESCAPE_LDEV_REFS 0x7FFE4C52
+INT FASTCALL LDEVOBJ_iDbgRefCount(VOID);
 #endif
 
 /* This function selects the best available mode corresponding to requested mode */

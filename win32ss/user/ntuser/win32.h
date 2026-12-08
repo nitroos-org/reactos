@@ -204,6 +204,9 @@ typedef struct _THREADINFO
     /* DirectDraw global of a new PDEV failure injection, see PDEVOBJ_iDbgArmDdGlobalFailure */
     BOOLEAN bDbgDdGlobalFailArmed;
     BOOLEAN bDbgDdGlobalFailFired;
+    /* Enabling DirectDraw on a new PDEV failure injection, see PDEVOBJ_iDbgArmDdEnableFailure */
+    BOOLEAN bDbgDdEnableFailArmed;
+    BOOLEAN bDbgDdEnableFailFired;
     /* Brush realization failure injection, see EngDbgArmBrushRealizeFailure */
     BOOLEAN bDbgBrushFailArmed;
     BOOLEAN bDbgBrushFailFired;
