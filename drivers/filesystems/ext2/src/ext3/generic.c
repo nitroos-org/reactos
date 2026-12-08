@@ -697,7 +697,19 @@ Ext2LoadInodeXattr(IN PEXT2_VCB Vcb,
 		return FALSE;
 	}
 
-	Ext2EncodeInode(InodeXattr, Inode);
+	/* InodeXattr holds Vcb->InodeSize bytes (the inode lookaside list),
+	   and Ext2EncodeInode stores the whole struct ext3_inode, i_extra_isize
+	   at byte 128 too: a smaller inode is encoded through a full copy and
+	   only its own bytes are copied back, as Ext2SaveInode does */
+	if (Vcb->InodeSize < sizeof(struct ext3_inode)) {
+		struct ext3_inode ext3i = {0};
+
+		RtlCopyMemory(&ext3i, InodeXattr, Vcb->InodeSize);
+		Ext2EncodeInode(&ext3i, Inode);
+		RtlCopyMemory(InodeXattr, &ext3i, Vcb->InodeSize);
+	} else {
+		Ext2EncodeInode(InodeXattr, Inode);
+	}
 	return TRUE;
 }
 
