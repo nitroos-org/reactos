@@ -19,6 +19,7 @@ extern void func_LifetimeCbtActivateRecursion(void);
 extern void func_LifetimeEventProcExitThread(void);
 extern void func_LifetimeForegroundWinEvent(void);
 extern void func_LifetimeCreateNameExitLeak(void);
+extern void func_LifetimeDebugHookCopyExitLeak(void);
 extern void func_LifetimeDesktopHeldDelete(void);
 extern void func_LifetimeDesktopKeptByMenus(void);
 extern void func_LifetimeDesktopSenderHeld(void);
@@ -30,6 +31,7 @@ extern void func_LifetimeImeWindowGoneInNotify(void);
 extern void func_LifetimeInfoCallbacks(void);
 extern void func_LifetimeKeyboardLayoutWalk(void);
 extern void func_LifetimeLayoutSenderEnds(void);
+extern void func_LifetimeMetricsListExitLeak(void);
 extern void func_LifetimeOtherDesktopOwner(void);
 extern void func_LifetimeOwnerDestroyRace(void);
 extern void func_LifetimeOwnerReparentedFreed(void);
@@ -281,6 +283,7 @@ const struct test winetest_testlist[] =
     { "LifetimeEventProcExitThread", func_LifetimeEventProcExitThread },
     { "LifetimeForegroundWinEvent", func_LifetimeForegroundWinEvent },
     { "LifetimeCreateNameExitLeak", func_LifetimeCreateNameExitLeak },
+    { "LifetimeDebugHookCopyExitLeak", func_LifetimeDebugHookCopyExitLeak },
     { "LifetimeDesktopHeldDelete", func_LifetimeDesktopHeldDelete },
     { "LifetimeDesktopKeptByMenus", func_LifetimeDesktopKeptByMenus },
     { "LifetimeDesktopSenderHeld", func_LifetimeDesktopSenderHeld },
@@ -292,6 +295,7 @@ const struct test winetest_testlist[] =
     { "LifetimeInfoCallbacks", func_LifetimeInfoCallbacks },
     { "LifetimeKeyboardLayoutWalk", func_LifetimeKeyboardLayoutWalk },
     { "LifetimeLayoutSenderEnds", func_LifetimeLayoutSenderEnds },
+    { "LifetimeMetricsListExitLeak", func_LifetimeMetricsListExitLeak },
     { "LifetimeOtherDesktopOwner", func_LifetimeOtherDesktopOwner },
     { "LifetimeOwnerDestroyRace", func_LifetimeOwnerDestroyRace },
     { "LifetimeOwnerReparentedFreed", func_LifetimeOwnerReparentedFreed },
