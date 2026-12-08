@@ -2366,6 +2366,9 @@ Ext2InitializeVcb( IN PEXT2_IRP_CONTEXT IrpContext,
          */
         RtlZeroMemory(&Geometry, sizeof(Geometry));
         Geometry.log_block_size = sb->s_log_block_size;
+        Geometry.bigalloc = FlagOn(sb->s_feature_ro_compat, EXT2_ONDISK_RO_COMPAT_BIGALLOC);
+        Geometry.log_cluster_size = sb->s_obso_log_frag_size;
+        Geometry.clusters_per_group = sb->s_obso_frags_per_group;
         Geometry.blocks_per_group = sb->s_blocks_per_group;
         Geometry.inodes_per_group = sb->s_inodes_per_group;
         Geometry.first_data_block = sb->s_first_data_block;

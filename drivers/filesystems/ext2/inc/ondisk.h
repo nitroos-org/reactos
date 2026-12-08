@@ -24,10 +24,15 @@
 #define EXT2_ONDISK_MIN_LOG_BLOCK   0           /* 1 KiB */
 #define EXT2_ONDISK_MAX_LOG_BLOCK   6           /* 64 KiB, the largest block this driver handles */
 #define EXT2_ONDISK_OLD_INODE_SIZE  128
+#define EXT2_ONDISK_MAX_LOG_CLUSTER 20          /* a cluster of at most 1 GiB (2^(10 + 20) bytes) */
+#define EXT2_ONDISK_RO_COMPAT_BIGALLOC 0x0200
 
 struct ext2_ondisk_geometry {
     /* from the superblock */
     uint32_t log_block_size;
+    uint32_t bigalloc;              /* nonzero: RO_COMPAT_BIGALLOC, the bitmaps count clusters */
+    uint32_t log_cluster_size;      /* s_log_cluster_size (the old s_log_frag_size), used with bigalloc */
+    uint32_t clusters_per_group;    /* s_clusters_per_group (the old s_frags_per_group), used with bigalloc */
     uint32_t blocks_per_group;
     uint32_t inodes_per_group;
     uint32_t first_data_block;
@@ -46,7 +51,8 @@ struct ext2_ondisk_geometry {
 /*
  * The geometry the mount computes from the superblock, checked as Linux
  * checks it (ext4_fill_super): the block size shift at most 6, the inode size
- * a power of two between 128 and the block size, a group's blocks and inodes
+ * a power of two between 128 and the block size, a group's blocks (its
+ * clusters with bigalloc, the blocks being that many clusters) and inodes
  * each fit one bitmap block, the data starts inside the volume, and the group
  * and descriptor-block counts fit 32 bits (the descriptor table is sized from
  * gdb_count; max_table_entry is how many entries that table may have).
@@ -72,8 +78,19 @@ static __inline int ext2_geometry_ok(struct ext2_ondisk_geometry* g, uint32_t ma
 
     g->inodes_per_block = g->block_size / g->inode_size;
 
-    if (g->blocks_per_group == 0 || g->blocks_per_group > bits)
+    if (g->bigalloc) {
+        /* the bitmaps count clusters: Linux (ext4_handle_clustersize) checks the
+           clusters of a group, and the blocks of a group against them */
+        if (g->log_cluster_size < g->log_block_size || g->log_cluster_size > EXT2_ONDISK_MAX_LOG_CLUSTER)
+            return 0;
+        if (g->clusters_per_group == 0 || g->clusters_per_group > bits)
+            return 0;
+        if ((uint64_t)g->blocks_per_group !=
+            ((uint64_t)g->clusters_per_group << (g->log_cluster_size - g->log_block_size)))
+            return 0;
+    } else if (g->blocks_per_group == 0 || g->blocks_per_group > bits) {
         return 0;
+    }
 
     if (g->inodes_per_group < g->inodes_per_block || g->inodes_per_group > bits)
         return 0;
