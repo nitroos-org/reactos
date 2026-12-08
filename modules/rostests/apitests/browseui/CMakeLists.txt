@@ -4,6 +4,7 @@ include_directories(
 
 list(APPEND SOURCE
     ACListISF.cpp
+    AutoCompleteThread.cpp
     BandSite.cpp
     BandWindowFailure.cpp
     FolderWindowResources.c

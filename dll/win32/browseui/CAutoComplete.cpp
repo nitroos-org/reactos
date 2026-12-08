@@ -2008,6 +2008,7 @@ static unsigned __stdcall AutoCompThreadProc(void *arg)
 {
     CAutoComplete* pThis = reinterpret_cast<CAutoComplete*>(arg);
     pThis->AutoCompThreadProc();
+    pThis->Release(); // the reference taken for this thread in OnAutoCompStart
     return 0;
 }
 
@@ -2024,14 +2025,9 @@ VOID CAutoComplete::AutoCompThreadProc()
 
 VOID CAutoComplete::DoThreadWork(PAC_THREAD pThread)
 {
-    if (pThread->m_bExpand || m_innerList.GetSize() == 0)
-    {
+    // m_innerList belongs to the window thread; it gave us a copy if the list can be reused
+    if (!pThread->m_bHaveInnerList)
         ReLoadInnerList(pThread);
-    }
-    else
-    {
-        pThread->m_innerList = m_innerList;
-    }
 
     if (m_pThread || !m_hThread)
     {
@@ -2050,8 +2046,10 @@ VOID CAutoComplete::DoThreadWork(PAC_THREAD pThread)
     DoSort(pThread->m_outerList);
     DoUniqueAndTrim(pThread->m_outerList);
 
-    if (m_pThread || !m_hThread ||
-        !::PostMessageW(m_hWnd, AUTOCOMP_FINISH, 0, (LPARAM)pThread))
+    // m_hWnd is NULL once the window is gone (a NULL window would post to this thread)
+    HWND hwnd = m_hWnd;
+    if (m_pThread || !m_hThread || !hwnd ||
+        !::PostMessageW(hwnd, AUTOCOMP_FINISH, 0, (LPARAM)pThread))
     {
         delete pThread;
     }
@@ -2104,6 +2102,13 @@ LRESULT CAutoComplete::OnAutoCompStart(UINT uMsg, WPARAM wParam, LPARAM lParam, 
               static_cast<LPCWSTR>(strStemText), hr);
     }
 
+    // The worker thread must not read m_innerList: FinishCompletion replaces it here meanwhile
+    if (!pThread->m_bExpand && m_innerList.GetSize() > 0)
+    {
+        pThread->m_innerList = m_innerList;
+        pThread->m_bHaveInnerList = TRUE;
+    }
+
     PAC_THREAD pOld = InterlockedExchangeThreadData(&m_pThread, pThread);
     if (pOld)
         delete pOld;
@@ -2124,7 +2129,13 @@ LRESULT CAutoComplete::OnAutoCompStart(UINT uMsg, WPARAM wParam, LPARAM lParam, 
     }
 
     if (bDoStart)
+    {
+        // The thread uses this object until it ends, also after the window is gone
+        AddRef();
         m_hThread = (HANDLE)_beginthreadex(NULL, 0, ::AutoCompThreadProc, this, 0, NULL);
+        if (!m_hThread)
+            Release();
+    }
 
     return 0;
 }
@@ -2137,8 +2148,8 @@ LRESULT CAutoComplete::OnAutoCompFinish(UINT uMsg, WPARAM wParam, LPARAM lParam,
     {
         FinishCompletion(pThread);
     }
-    CloseHandle(m_hThread);
-    m_hThread = NULL;
+    // The thread may already be working on newer text: keep its handle (OnAutoCompStart
+    // closes it once the thread has ended), so that no second thread is started beside it.
     delete pThread;
     return 0;
 }
