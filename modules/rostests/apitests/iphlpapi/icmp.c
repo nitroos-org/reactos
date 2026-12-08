@@ -828,6 +828,38 @@ test_IcmpDontFragment(void)
     IcmpCloseHandle(hIcmp);
 }
 
+/*
+ * The loopback interface has no MTU (Windows 10 reports 0xFFFFFFFF for it): an echo request with the "don't fragment"
+ * flag is sent however large it is, and answered.
+ */
+static
+void
+test_IcmpDontFragmentLoopback(void)
+{
+    static UCHAR Data[60000], Reply[sizeof(ICMP_ECHO_REPLY) + sizeof(Data) + 64];
+    IP_OPTION_INFORMATION Options;
+    HANDLE hIcmp;
+    DWORD Ret;
+    static const WORD Sizes[] = { 1473, 8000, 30000, 60000 };
+    UINT i;
+
+    hIcmp = IcmpCreateFile();
+    ok(hIcmp != INVALID_HANDLE_VALUE, "IcmpCreateFile: %lu\n", GetLastError());
+    if (hIcmp == INVALID_HANDLE_VALUE)
+        return;
+    memset(Data, 'a', sizeof(Data));
+    memset(&Options, 0, sizeof(Options));
+    Options.Ttl = 64;
+    Options.Flags = IP_FLAG_DF;
+    for (i = 0; i < RTL_NUMBER_OF(Sizes); i++)
+    {
+        SetLastError(0xDEADBEEF);
+        Ret = IcmpSendEcho(hIcmp, 0x0100007f, Data, Sizes[i], &Options, Reply, sizeof(Reply), 3000);
+        ok(Ret == 1, "DF, loopback, %u bytes: %lu replies, error %lu\n", Sizes[i], Ret, GetLastError());
+    }
+    IcmpCloseHandle(hIcmp);
+}
+
 START_TEST(icmp)
 {
     HMODULE hIphlpapi = GetModuleHandleW(L"iphlpapi.dll");
@@ -848,4 +880,5 @@ START_TEST(icmp)
     test_IcmpSendEcho2Ex();
     test_IcmpSendEcho2Alignment();
     test_IcmpDontFragment();
+    test_IcmpDontFragmentLoopback();
 }
