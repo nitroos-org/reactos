@@ -216,12 +216,8 @@ HRESULT STDMETHODCALLTYPE CAddressBand::CloseDW(DWORD dwReserved)
 {
     ShowDW(FALSE);
 
-    if (IsWindow())
-        DestroyWindow();
-
-    m_hWnd = NULL;
-
-    /* There is no edit box when SetSite failed before making it (its combo box could not be created) */
+    /* There is no edit box when SetSite failed before making it (its combo box could not be created).
+     * It lets go of its owner while its combo box is still there, to free the items of the box. */
     if (fAddressEditBox)
     {
         CComPtr<IShellService> pservice;
@@ -229,6 +225,11 @@ HRESULT STDMETHODCALLTYPE CAddressBand::CloseDW(DWORD dwReserved)
         if (SUCCEEDED(hres))
             pservice->SetOwner(NULL);
     }
+
+    if (IsWindow())
+        DestroyWindow();
+
+    m_hWnd = NULL;
 
     if (fAddressEditBox) fAddressEditBox.Release();
     if (fSite) fSite.Release();

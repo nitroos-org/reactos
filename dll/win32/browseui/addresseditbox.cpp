@@ -17,7 +17,8 @@ TODO:
 CAddressEditBox::CAddressEditBox() :
     fCombobox(WC_COMBOBOXEXW, this),
     fEditWindow(WC_EDITW, this),
-    fSite(NULL)
+    fSite(NULL),
+    hComboBoxEx(NULL)
 {
 }
 
@@ -25,10 +26,34 @@ CAddressEditBox::~CAddressEditBox()
 {
 }
 
+/* The items of the combo box own a copy of the pidl (see CBEN_DELETEITEM). The control does not report
+ * the items it still has when its window is destroyed, so they are freed while the window is there. */
+void CAddressEditBox::FreeComboBoxItems()
+{
+    if (!hComboBoxEx || !::IsWindow(hComboBoxEx))
+        return;
+
+    /* -1 is the displayed item */
+    INT count = (INT)::SendMessageW(hComboBoxEx, CB_GETCOUNT, 0, 0);
+    for (INT i = -1; i < count; i++)
+    {
+        COMBOBOXEXITEMW item = { CBEIF_LPARAM };
+        item.iItem = i;
+        if (!::SendMessageW(hComboBoxEx, CBEM_GETITEMW, 0, (LPARAM)&item) || !item.lParam)
+            continue;
+
+        ILFree(reinterpret_cast<LPITEMIDLIST>(item.lParam));
+        item.lParam = 0;
+        ::SendMessageW(hComboBoxEx, CBEM_SETITEMW, 0, (LPARAM)&item);
+    }
+}
+
 HRESULT STDMETHODCALLTYPE CAddressEditBox::SetOwner(IUnknown *pOwner)
 {
     if (!pOwner)
     {
+        FreeComboBoxItems();
+
         CComPtr<IBrowserService> browserService;
         HRESULT hResult = IUnknown_QueryService(fSite, SID_SShellBrowser, IID_PPV_ARG(IBrowserService, &browserService));
         if (SUCCEEDED(hResult))

@@ -613,7 +613,15 @@ extern "C" BOOL WINAPI SHOnCWMCommandLine(HANDLE hSharedInfo)
         return SUCCEEDED(ExecuteInShell(params));
 
     if (params)
-        return SHOpenFolderWindow(params);
+    {
+        /* The window gets a copy of the parameters */
+        HRESULT hr = SHOpenFolderWindow(params);
+        /* offset80 is a pointer of the sender here, not a pidl of ours (see ParseSharedPacket) */
+        if (!(params->offset84 & 0x8000))
+            params->offset80 = NULL;
+        SHDestroyIETHREADPARAM(params);
+        return hr;
+    }
 
     SHDestroyIETHREADPARAM(params);
 
