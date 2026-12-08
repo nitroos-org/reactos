@@ -1243,6 +1243,10 @@ static void fetch_memory( DWORD id, LONGLONG *first, LONGLONG *second, BOOL *ok 
     switch (id)
     {
     case CID_MEMORY_PAGE_FAULTS_SEC:        *first = s->PageFaultCount; break;
+    case CID_MEMORY_WRITE_COPIES_SEC:       *first = s->CopyOnWriteCount; break;
+    case CID_MEMORY_POOL_PAGED_ALLOCS:      *first = s->PagedPoolAllocs; return;
+    case CID_MEMORY_POOL_NONPAGED_ALLOCS:   *first = s->NonPagedPoolAllocs; return;
+    case CID_MEMORY_FREE_SYSTEM_PTES:       *first = s->FreeSystemPtes; return;
     case CID_MEMORY_TRANSITION_FAULTS_SEC:  *first = s->TransitionCount; break;
     case CID_MEMORY_CACHE_FAULTS_SEC:       *first = s->CacheTransitionCount; break;
     case CID_MEMORY_DEMAND_ZERO_FAULTS_SEC: *first = s->DemandZeroCount; break;
@@ -1621,6 +1625,12 @@ static LONGLONG proc_value( DWORD id, const struct pdh_process *p )
     case CID_PROCESS_USER_TIME:          return p->UserTime.QuadPart;
     case CID_PROCESS_PRIVILEGED_TIME:    return p->KernelTime.QuadPart;
     case CID_PROCESS_VIRTUAL_BYTES:      return p->vm.VirtualSize;
+    case CID_PROCESS_VIRTUAL_BYTES_PEAK: return p->vm.PeakVirtualSize;
+    case CID_PROCESS_WORKING_SET_PEAK:   return p->vm.PeakWorkingSetSize;
+    case CID_PROCESS_PAGE_FILE_BYTES_PEAK: return p->vm.PeakPagefileUsage;
+    case CID_PROCESS_PRIORITY_BASE:      return p->BasePriority;
+    case CID_PROCESS_POOL_PAGED_BYTES:   return p->vm.QuotaPagedPoolUsage;
+    case CID_PROCESS_POOL_NONPAGED_BYTES: return p->vm.QuotaNonPagedPoolUsage;
     case CID_PROCESS_PAGE_FAULTS_SEC:    return p->vm.PageFaultCount;
     case CID_PROCESS_WORKING_SET:        return p->vm.WorkingSetSize;
     case CID_PROCESS_PRIVATE_BYTES:      return p->vm.PrivateUsage;
@@ -1655,6 +1665,8 @@ static void fetch_proc( DWORD id, const WCHAR *inst, LONGLONG *first, LONGLONG *
     switch (id)
     {
     case CID_PROCESS_VIRTUAL_BYTES: case CID_PROCESS_WORKING_SET: case CID_PROCESS_PRIVATE_BYTES:
+    case CID_PROCESS_VIRTUAL_BYTES_PEAK: case CID_PROCESS_WORKING_SET_PEAK: case CID_PROCESS_PAGE_FILE_BYTES_PEAK:
+    case CID_PROCESS_PRIORITY_BASE: case CID_PROCESS_POOL_PAGED_BYTES: case CID_PROCESS_POOL_NONPAGED_BYTES:
     case CID_PROCESS_PAGE_FILE_BYTES: case CID_PROCESS_THREAD_COUNT: case CID_PROCESS_HANDLE_COUNT:
     case CID_PROCESS_ID_PROCESS: case CID_PROCESS_CREATING_PROCESS_ID:
         *second = 0;

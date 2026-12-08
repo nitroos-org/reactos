@@ -182,30 +182,19 @@ void Test_tan_approx(void)
 
 #ifdef HAS_TANF
 
-// These are expected to match exactly
+// tanf was not measured on the Windows reference: only +0 is certain.
+// VERIFY ON ORACLE: tanf(-0.0f), tanf(+/-Inf), tanf(+/-qNaN) in msvcrt.dll and ucrtbase.dll (bit patterns, read-only)
 static TESTENTRY_DBL s_tanf_exact_tests[] =
 {
     { 0x00000000 /*  0.000000 */, 0x00000000 /*  0.000000 */ },
-    { 0x80000000 /* -0.000000 */, 0x00000000 /*  0.000000 */ },
-    { 0x7f800000 /*  1.#INF00 */, 0x00000000 /*  0.000000 */ },
-    { 0x7f800001 /*  1.#SNAN0 */, 0x00000000 /*  0.000000 */ },
-    { 0x7fBFffff /*  1.#SNAN0 */, 0x00000000 /*  0.000000 */ },
-    { 0x7fC00000 /*  1.#QNAN0 */, 0x00000000 /*  0.000000 */ },
-    { 0x7fC80001 /*  1.#QNAN0 */, 0x00000000 /*  0.000000 */ },
-    { 0x7fFfffff /*  1.#QNAN0 */, 0x00000000 /*  0.000000 */ },
-    { 0xff800000 /* -1.#INF00 */, 0x00000000 /*  0.000000 */ },
-    { 0xff800001 /* -1.#SNAN0 */, 0x00000000 /*  0.000000 */ },
-    { 0xffBfffff /* -1.#SNAN0 */, 0x00000000 /*  0.000000 */ },
-    { 0xffC00000 /* -1.#IND00 */, 0x00000000 /*  0.000000 */ },
-    { 0xfff80001 /* -1.#QNAN0 */, 0x00000000 /*  0.000000 */ },
-    { 0xffffffff /* -1.#QNAN0 */, 0x00000000 /*  0.000000 */ },
 };
 
 void Test_tanf_exact(void)
 {
     for (int i = 0; i < _countof(s_tanf_exact_tests); i++)
     {
-        float x = u64_to_dbl(s_tanf_exact_tests[i].x);
+        /* the table holds float bit patterns */
+        float x = u32_to_flt((UINT32)s_tanf_exact_tests[i].x);
         float z = tanf(x);
         ok_eq_flt_exact("tanf", s_tanf_exact_tests[i].x, z, s_tanf_exact_tests[i].result);
     }

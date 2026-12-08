@@ -2722,6 +2722,84 @@ PDH_STATUS WINAPI PdhCloseLog( PDH_HLOG log, DWORD flags )
     return log ? PDH_INVALID_HANDLE : ERROR_SUCCESS;
 }
 
+/* log files are not implemented: the statuses below are the ones Windows returns for a log file that does not exist */
+#define LOG_READ_ACCESS     0x00010000
+#define LOG_ACCESS_MASK     0x000f0000
+#define LOG_OPEN_EXISTING   0x00000004
+#define LOG_CREATE_MASK     0x0000000f
+
+/***********************************************************************
+ *              PdhOpenLogW   (PDH.@)
+ */
+PDH_STATUS WINAPI PdhOpenLogW( LPCWSTR filename, DWORD access, LPDWORD type, PDH_HQUERY query, DWORD size,
+                               LPCWSTR caption, PDH_HLOG *log )
+{
+    TRACE("%s 0x%lx %p %p %lu %s %p\n", debugstr_w(filename), access, type, query, size, debugstr_w(caption), log);
+
+    if (!filename || !type || !log) return PDH_INVALID_ARGUMENT;
+    /* VERIFY ON ORACLE: opening an existing log file, and every access other than reading an existing one */
+    if ((access & LOG_ACCESS_MASK) == LOG_READ_ACCESS && (access & LOG_CREATE_MASK) == LOG_OPEN_EXISTING &&
+        GetFileAttributesW( filename ) == INVALID_FILE_ATTRIBUTES)
+        return PDH_FILE_NOT_FOUND;
+    return PDH_NOT_IMPLEMENTED;
+}
+
+/***********************************************************************
+ *              PdhOpenLogA   (PDH.@)
+ */
+PDH_STATUS WINAPI PdhOpenLogA( LPCSTR filename, DWORD access, LPDWORD type, PDH_HQUERY query, DWORD size,
+                               LPCSTR caption, PDH_HLOG *log )
+{
+    PDH_STATUS ret;
+    WCHAR *fileW = NULL, *captionW = NULL;
+
+    TRACE("%s 0x%lx %p %p %lu %s %p\n", debugstr_a(filename), access, type, query, size, debugstr_a(caption), log);
+
+    if (filename && !(fileW = pdh_strdup_aw( filename ))) return PDH_MEMORY_ALLOCATION_FAILURE;
+    if (caption && !(captionW = pdh_strdup_aw( caption )))
+    {
+        free( fileW );
+        return PDH_MEMORY_ALLOCATION_FAILURE;
+    }
+    ret = PdhOpenLogW( fileW, access, type, query, size, captionW, log );
+    free( fileW );
+    free( captionW );
+    return ret;
+}
+
+/***********************************************************************
+ *              PdhEnumLogSetNamesW   (PDH.@)
+ */
+PDH_STATUS WINAPI PdhEnumLogSetNamesW( LPCWSTR source, LPWSTR buffer, LPDWORD size )
+{
+    TRACE("%s %p %p\n", debugstr_w(source), buffer, size);
+
+    if (!source || !size) return PDH_INVALID_ARGUMENT;
+    /* the log sets live in an SQL database, which is not available: the data source cannot be connected */
+    return PDH_SQL_CONNECT_FAILED;
+}
+
+/***********************************************************************
+ *              PdhEnumLogSetNamesA   (PDH.@)
+ */
+PDH_STATUS WINAPI PdhEnumLogSetNamesA( LPCSTR source, LPSTR buffer, LPDWORD size )
+{
+    TRACE("%s %p %p\n", debugstr_a(source), buffer, size);
+
+    if (!source || !size) return PDH_INVALID_ARGUMENT;
+    return PDH_SQL_CONNECT_FAILED;
+}
+
+/***********************************************************************
+ *              PdhVbIsGoodStatus   (PDH.@)
+ */
+LONG WINAPI PdhVbIsGoodStatus( LONG status )
+{
+    TRACE("0x%lx\n", status);
+    /* success and information statuses are not negative, warnings and errors are */
+    return status >= 0;
+}
+
 /***********************************************************************
  *              PdhOpenQueryH   (PDH.@)
  */

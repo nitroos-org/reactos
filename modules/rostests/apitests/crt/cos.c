@@ -177,30 +177,24 @@ void Test_cos_approx(void)
 
 #ifdef HAS_COSF
 
-// These are expected to match exactly
+// These are expected to match exactly: infinities and quiet NaNs as measured on the Windows reference
+// (signalling NaNs and NaN payloads of the float variants were not measured)
 static TESTENTRY_DBL s_cosf_exact_tests[] =
 {
     { 0x00000000 /*  0.000000 */, 0x3f800000 /*  1.000000 */ },
     { 0x80000000 /* -0.000000 */, 0x3f800000 /*  1.000000 */ },
-    { 0x7f800000 /*  1.#INF00 */, 0x3f800000 /*  1.000000 */ },
-    { 0x7f800001 /*  1.#SNAN0 */, 0x3f800000 /*  1.000000 */ },
-    { 0x7fBFffff /*  1.#SNAN0 */, 0x3f800000 /*  1.000000 */ },
-    { 0x7fC00000 /*  1.#QNAN0 */, 0x3f800000 /*  1.000000 */ },
-    { 0x7fC80001 /*  1.#QNAN0 */, 0x3f800000 /*  1.000000 */ },
-    { 0x7fFfffff /*  1.#QNAN0 */, 0x3f800000 /*  1.000000 */ },
-    { 0xff800000 /* -1.#INF00 */, 0x3f800000 /*  1.000000 */ },
-    { 0xff800001 /* -1.#SNAN0 */, 0x3f800000 /*  1.000000 */ },
-    { 0xffBfffff /* -1.#SNAN0 */, 0x3f800000 /*  1.000000 */ },
-    { 0xffC00000 /* -1.#IND00 */, 0x3f800000 /*  1.000000 */ },
-    { 0xfff80001 /* -1.#QNAN0 */, 0x3f800000 /*  1.000000 */ },
-    { 0xffffffff /* -1.#QNAN0 */, 0x3f800000 /*  1.000000 */ },
+    { 0x7f800000 /*  1.#INF00 */, 0xffc00000 /* -1.#IND00 */ },
+    { 0x7fC00000 /*  1.#QNAN0 */, 0x7fC00000 /*  1.#QNAN0 */ },
+    { 0xff800000 /* -1.#INF00 */, 0xffc00000 /* -1.#IND00 */ },
+    { 0xffC00000 /* -1.#IND00 */, 0xffC00000 /* -1.#IND00 */ },
 };
 
 void Test_cosf_exact(void)
 {
     for (int i = 0; i < _countof(s_cosf_exact_tests); i++)
     {
-        float x = u64_to_dbl(s_cosf_exact_tests[i].x);
+        /* the table holds float bit patterns */
+        float x = u32_to_flt((UINT32)s_cosf_exact_tests[i].x);
         float z = cosf(x);
         ok_eq_flt_exact("cosf", s_cosf_exact_tests[i].x, z, s_cosf_exact_tests[i].result);
     }
