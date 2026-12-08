@@ -1356,3 +1356,84 @@ done:
     free(buf.data);
     return ret;
 }
+
+/* ---- names ----
+ *
+ * The parts of a package are named by OPC part names: '/'-separated, with bytes outside the URI characters
+ * percent-encoded; the block map names the same files with '\'. A part name stands for exactly one file name, and
+ * two different zip names may never stand for the same one: a literal '\' and the escapes of the separators (%2F,
+ * %5C) are refused. */
+
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* the next byte of the name, %XX decoded; *ESCAPED says whether it was escaped */
+static DWORD name_byte(const char *name, DWORD len, DWORD *i, BYTE *b, BOOL *escaped)
+{
+    int hi, lo;
+
+    *escaped = name[*i] == '%';
+    if (!*escaped)
+    {
+        *b = name[(*i)++];
+        return APPXPKG_OK;
+    }
+    if (len - *i < 3 || (hi = hex_digit(name[*i + 1])) < 0 || (lo = hex_digit(name[*i + 2])) < 0)
+        return APPXPKG_E_NAME_ESCAPE;
+    *b = (BYTE)(hi << 4 | lo);
+    *i += 3;
+    return APPXPKG_OK;
+}
+
+DWORD appxpkg_part_to_path(const char *name, DWORD len, WCHAR *out, DWORD *out_len)
+{
+    DWORD i = 0, o = 0, status;
+
+    while (i < len)
+    {
+        BYTE b;
+        BOOL escaped;
+        ULONG c;
+        DWORD n, k;
+
+        if ((status = name_byte(name, len, &i, &b, &escaped))) return status;
+        if (b == '\\' || (b == '/' && escaped)) return APPXPKG_E_NAME_SEPARATOR;
+        if (!b) return APPXPKG_E_NAME_ENCODING;
+        if (b < 0x80)
+        {
+            out[o++] = b == '/' ? '\\' : b;
+            continue;
+        }
+        /* UTF-8: the shortest form, no surrogates, at most U+10FFFF */
+        if ((b & 0xe0) == 0xc0) { c = b & 0x1f; n = 1; }
+        else if ((b & 0xf0) == 0xe0) { c = b & 0x0f; n = 2; }
+        else if ((b & 0xf8) == 0xf0) { c = b & 0x07; n = 3; }
+        else return APPXPKG_E_NAME_ENCODING;
+        for (k = 0; k < n; k++)
+        {
+            if (i == len) return APPXPKG_E_NAME_ENCODING;
+            if ((status = name_byte(name, len, &i, &b, &escaped))) return status;
+            if ((b & 0xc0) != 0x80) return APPXPKG_E_NAME_ENCODING;
+            c = (c << 6) | (b & 0x3f);
+        }
+        if ((n == 1 && c < 0x80) || (n == 2 && c < 0x800) || (n == 3 && c < 0x10000) || c > 0x10ffff ||
+            (c >= 0xd800 && c <= 0xdfff))
+            return APPXPKG_E_NAME_ENCODING;
+        if (c < 0x10000) out[o++] = (WCHAR)c;
+        else
+        {
+            /* two units for at least four bytes */
+            c -= 0x10000;
+            out[o++] = (WCHAR)(0xd800 | (c >> 10));
+            out[o++] = (WCHAR)(0xdc00 | (c & 0x3ff));
+        }
+    }
+    out[o] = 0;
+    *out_len = o;
+    return APPXPKG_OK;
+}

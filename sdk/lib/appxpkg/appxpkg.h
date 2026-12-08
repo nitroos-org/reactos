@@ -98,4 +98,21 @@ BOOL hasher_add(struct hasher *h, const BYTE *data, DWORD len);
 BOOL hasher_finish(struct hasher *h, BYTE *out, DWORD len);
 void hasher_abort(struct hasher *h);
 
+/* ---- what the deployment reads ----
+ * The functions below answer APPXPKG_OK or the class of the refusal: one code per class, so that a caller (and a
+ * test) knows which rule refused a package. */
+#define APPXPKG_OK                      0
+#define APPXPKG_E_NO_MEMORY             1
+/* zip names of payload parts */
+#define APPXPKG_E_NAME_ESCAPE           2   /* '%' not followed by two hexadecimal digits */
+#define APPXPKG_E_NAME_ENCODING         3   /* not UTF-8, or a NUL */
+#define APPXPKG_E_NAME_SEPARATOR        4   /* a literal '\', or '/' or '\' escaped (%2F, %5C) */
+
+/* Decodes the zip name NAME (LEN bytes, an OPC part name without its leading '/') into the file name it stands for:
+ * every %XX replaced by its byte, the bytes read as UTF-8 (no NUL), '/' made '\'. OUT receives the UTF-16 name and
+ * a terminating NUL; it must hold LEN + 1 units. *OUT_LEN: the length without the NUL. The name is not checked
+ * against the path rules here (appxpkg_check_path does that). */
+DWORD appxpkg_part_to_path(const char *name, DWORD len, WCHAR *out, DWORD *out_len);
+
+
 #endif /* APPXPKG_H */
