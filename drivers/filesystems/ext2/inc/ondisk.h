@@ -118,6 +118,32 @@ static __inline int ext2_geometry_ok(struct ext2_ondisk_geometry* g, uint32_t ma
     return 1;
 }
 
+/* ---- features ------------------------------------------------------------- */
+
+#define EXT2_ONDISK_INCOMPAT_64BIT          0x0080
+#define EXT2_ONDISK_INCOMPAT_CSUM_SEED      0x2000
+#define EXT2_ONDISK_RO_COMPAT_METADATA_CSUM 0x0400
+#define EXT2_ONDISK_MAX_BLOCKS_32           0xFFFFFFFFull   /* block numbers stay below 2^32 */
+
+/*
+ * The incompatible features of a volume that the driver cannot mount with,
+ * out of incompat: those outside supported, but 64bit (the geometry keeps
+ * the volume below 2^32 blocks, so every block number fits 32 bits) and
+ * metadata_csum_seed when metadata_csum is set too (Linux refuses the seed
+ * without it; metadata_csum is a read-only compatible feature the driver
+ * does not write, so the volume mounts read-only and the seed, used only to
+ * compute checksums, is not needed).
+ */
+static __inline uint32_t ext2_incompat_unsupported(uint32_t incompat, uint32_t ro_compat, uint32_t supported)
+{
+    uint32_t left = incompat & ~supported & ~(uint32_t)EXT2_ONDISK_INCOMPAT_64BIT;
+
+    if ((left & EXT2_ONDISK_INCOMPAT_CSUM_SEED) && (ro_compat & EXT2_ONDISK_RO_COMPAT_METADATA_CSUM))
+        left &= ~(uint32_t)EXT2_ONDISK_INCOMPAT_CSUM_SEED;
+
+    return left;
+}
+
 /* ---- block numbers -------------------------------------------------------- */
 
 /*

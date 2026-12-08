@@ -2337,8 +2337,10 @@ Ext2InitializeVcb( IN PEXT2_IRP_CONTEXT IrpContext,
             _SEH2_LEAVE;
         }
 
-        /* Reject mounting volume if we encounter unsupported incompat features */
-        if (FlagOn(sb->s_feature_incompat, ~EXT4_FEATURE_INCOMPAT_SUPP)) {
+        /* Reject mounting volume if we encounter unsupported incompat features
+           (64bit and, with metadata_csum, metadata_csum_seed are mounted) */
+        if (ext2_incompat_unsupported(sb->s_feature_incompat, sb->s_feature_ro_compat,
+                                      EXT4_FEATURE_INCOMPAT_SUPP)) {
             Status = STATUS_UNRECOGNIZED_VOLUME;
             _SEH2_LEAVE;
         }
@@ -2379,6 +2381,14 @@ Ext2InitializeVcb( IN PEXT2_IRP_CONTEXT IrpContext,
         if (!ext2_geometry_ok(&Geometry, MAXULONG / sizeof(struct ext3_gd))) {
             DEBUG(DL_ERR, ("Ext2InitializeVcb: invalid geometry in the superblock\n"));
             Status = STATUS_DISK_CORRUPT_ERROR;
+            _SEH2_LEAVE;
+        }
+
+        /* the driver's block numbers are 32-bit: a 64bit volume of 2^32
+           blocks or more (16 TiB with 4 KiB blocks) is not mounted */
+        if (Geometry.blocks_count > EXT2_ONDISK_MAX_BLOCKS_32) {
+            DEBUG(DL_ERR, ("Ext2InitializeVcb: %I64u blocks, not mounted\n", Geometry.blocks_count));
+            Status = STATUS_UNRECOGNIZED_VOLUME;
             _SEH2_LEAVE;
         }
 
@@ -2646,7 +2656,9 @@ Ext2InitializeVcb( IN PEXT2_IRP_CONTEXT IrpContext,
          * previously didn't change the revision level when setting the flags,
          * so there is a chance incompat flags are set on a rev 0 filesystem.
          */
-        features = EXT3_HAS_INCOMPAT_FEATURE(&Vcb->sb, ~EXT4_FEATURE_INCOMPAT_SUPP);
+        features = ext2_incompat_unsupported(Vcb->SuperBlock->s_feature_incompat,
+                                             Vcb->SuperBlock->s_feature_ro_compat,
+                                             EXT4_FEATURE_INCOMPAT_SUPP);
         if (features & EXT4_FEATURE_INCOMPAT_DIRDATA) {
             SetLongFlag(Vcb->Flags, VCB_READ_ONLY);
             ClearFlag(features, EXT4_FEATURE_INCOMPAT_DIRDATA);
