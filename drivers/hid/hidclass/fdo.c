@@ -454,21 +454,17 @@ HidClassFDO_StartDevice(
     }
 
     //
-    // get maximum size of input report descriptor
+    // get maximum size of input report as the device sends it: the input length of a report
+    // description has the report id byte only when the device uses report ids (the length of
+    // a collection description always has one, as Windows prepends it). hidparser does not
+    // fill in the report ids (ReportIDs[0].ReportID is always 0), so they cannot tell
     //
     FDODeviceExtension->MaxReportLength = 0;
-    for (Index = 0; Index < FDODeviceExtension->Common.DeviceDescription.CollectionDescLength; Index++)
+    for (Index = 0; Index < FDODeviceExtension->Common.DeviceDescription.ReportIDsLength; Index++)
     {
-        ULONG ReportLength = FDODeviceExtension->Common.DeviceDescription.CollectionDesc[Index].InputLength;
+        ULONG ReportLength = FDODeviceExtension->Common.DeviceDescription.ReportIDs[Index].InputLength;
         if (ReportLength > FDODeviceExtension->MaxReportLength)
             FDODeviceExtension->MaxReportLength = ReportLength;
-    }
-    if (FDODeviceExtension->Common.DeviceDescription.ReportIDsLength != 0 &&
-        FDODeviceExtension->Common.DeviceDescription.ReportIDs[0].ReportID == 0 &&
-        FDODeviceExtension->MaxReportLength != 0)
-    {
-        // device with only one report id. Ignore report id at the start of report
-        FDODeviceExtension->MaxReportLength--;
     }
 
     //
