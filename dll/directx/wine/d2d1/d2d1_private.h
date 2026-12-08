@@ -73,6 +73,8 @@ enum d2d_batch_stream_type
 };
 
 #define D2D_GLYPH_RUN_CACHE_ENTRIES 256
+/* The size of each dynamic buffer draws write their vertices or indices to; larger data gets a buffer of its own. */
+#define D2D_UPLOAD_BUFFER_SIZE (64 * 1024)
 #define D2D_GLYPH_RUN_CACHE_BYTES (4 * 1024 * 1024)
 
 /* One A8 texture per render target holds the opacity bitmaps of the cached
@@ -273,6 +275,13 @@ struct d2d_device_context
     struct d2d_clip_stack clip_stack;
 
     struct d2d_indexed_objects vertex_buffers;
+
+    /* Dynamic buffers the vertices [0] and indices [1] of draws are written to, one draw after the other. */
+    struct d2d_upload_buffer
+    {
+        ID3D11Buffer *buffer;
+        unsigned int offset;
+    } upload[2];
 
     /* Fills and strokes with a solid brush that are held back until
      * something else is drawn, or the target is read: same constants, one
