@@ -22,6 +22,7 @@ extern void func_NtfsDeleteRunning(void);
 extern void func_NtfsDeleteStreamCloseRace(void);
 extern void func_NtfsDirGrowFullRecord(void);
 extern void func_NtfsDirRename(void);
+extern void func_NtfsFailedExtendingWrite(void);
 extern void func_NtfsFlushHome(void);
 extern void func_NtfsFlushHomeKnown(void);
 extern void func_NtfsHardLink(void);
@@ -71,6 +72,7 @@ const struct test winetest_testlist[] =
     { "NtfsDeleteStreamCloseRace", func_NtfsDeleteStreamCloseRace },
     { "NtfsDirGrowFullRecord", func_NtfsDirGrowFullRecord },
     { "NtfsDirRename", func_NtfsDirRename },
+    { "NtfsFailedExtendingWrite", func_NtfsFailedExtendingWrite },
     { "NtfsFlushHome", func_NtfsFlushHome },
     { "NtfsFlushHomeKnown", func_NtfsFlushHomeKnown },
     { "NtfsHardLink", func_NtfsHardLink },
