@@ -288,6 +288,212 @@ TestDeferNotLost(void)
     closesocket(Listener);
 }
 
+typedef struct
+{
+    SOCKET Listener;
+    HANDLE Deferred; /* set when the deferring thread has its answer */
+    HANDLE Release;  /* the deferring thread lives until this is set */
+    int Error;
+    SOCKET Result;
+} DEFER_THREAD;
+
+static DWORD WINAPI
+DeferThread(LPVOID Context)
+{
+    DEFER_THREAD *Defer = Context;
+
+    g_ConditionCalls = 0;
+    Defer->Result = WSAAccept(Defer->Listener, NULL, NULL, DeferFirstCondition, 0);
+    Defer->Error = WSAGetLastError();
+    SetEvent(Defer->Deferred);
+    WaitForSingleObject(Defer->Release, 20000);
+    return 0;
+}
+
+/* A thread that defers the only queued connection and stays alive does not keep it from another thread: that
+ * thread's accept returns the connection while the first thread still lives */
+static void
+TestDeferGivenToAnotherThread(void)
+{
+    struct sockaddr_in Addr = { AF_INET };
+    SOCKET Listener, Client;
+    DEFER_THREAD Defer;
+    ACCEPTOR Acceptor;
+    HANDLE Thread[2];
+    int Length = sizeof(Addr);
+    BYTE Id = 7;
+
+    Addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (Listener == INVALID_SOCKET ||
+        bind(Listener, (struct sockaddr *)&Addr, sizeof(Addr)) != 0 ||
+        getsockname(Listener, (struct sockaddr *)&Addr, &Length) != 0 ||
+        listen(Listener, 4) != 0)
+    {
+        skip("Cannot set up the listener: %d\n", WSAGetLastError());
+        return;
+    }
+    Client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    ok(connect(Client, (struct sockaddr *)&Addr, sizeof(Addr)) == 0, "connect failed\n");
+    ok(send(Client, (char *)&Id, 1, 0) == 1, "send failed\n");
+    Sleep(50);
+
+    Defer.Listener = Listener;
+    Defer.Deferred = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Defer.Release = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Defer.Error = 0;
+    Defer.Result = 0;
+    Thread[0] = CreateThread(NULL, 0, DeferThread, &Defer, 0, NULL);
+    ok(WaitForSingleObject(Defer.Deferred, 10000) == WAIT_OBJECT_0, "the deferring thread did not answer\n");
+    ok(Defer.Result == INVALID_SOCKET && Defer.Error == WSATRY_AGAIN, "deferred WSAAccept returned %Iu, error %d\n",
+       (SIZE_T)Defer.Result, Defer.Error);
+
+    Acceptor.Listener = Listener;
+    Acceptor.Accepted = INVALID_SOCKET;
+    Acceptor.Error = 0;
+    Acceptor.Tag = 0xFF;
+    Thread[1] = CreateThread(NULL, 0, AcceptThread, &Acceptor, 0, NULL);
+    if (WaitForSingleObject(Thread[1], 10000) != WAIT_OBJECT_0)
+    {
+        ok(0, "the accept of another thread did not get the deferred connection\n");
+        closesocket(Listener);
+        Listener = INVALID_SOCKET;
+        WaitForSingleObject(Thread[1], 5000);
+    }
+    else
+    {
+        ok(Acceptor.Accepted != INVALID_SOCKET && Acceptor.Error == 0 && Acceptor.Tag == 7,
+           "the other thread got socket %Iu, error %d, tag %u\n", (SIZE_T)Acceptor.Accepted, Acceptor.Error,
+           Acceptor.Tag);
+    }
+
+    SetEvent(Defer.Release);
+    WaitForSingleObject(Thread[0], 5000);
+    CloseHandle(Thread[0]);
+    CloseHandle(Thread[1]);
+    CloseHandle(Defer.Deferred);
+    CloseHandle(Defer.Release);
+    if (Acceptor.Accepted != INVALID_SOCKET)
+        closesocket(Acceptor.Accepted);
+    closesocket(Client);
+    if (Listener != INVALID_SOCKET)
+        closesocket(Listener);
+}
+
+static LONG g_OnceCalls;
+
+static int CALLBACK
+SlowCountingCondition(LPWSABUF CallerId, LPWSABUF CallerData, LPQOS Qos, LPQOS GroupQos, LPWSABUF CalleeId,
+                      LPWSABUF CalleeData, GROUP *Group, DWORD_PTR Context)
+{
+    InterlockedIncrement(&g_OnceCalls);
+    /* Long enough that threads that start now are offered connections while this call runs */
+    Sleep(150);
+    return CF_ACCEPT;
+}
+
+static DWORD WINAPI
+ConditionAcceptThread(LPVOID Context)
+{
+    ACCEPTOR *Acceptor = Context;
+
+    Acceptor->Accepted = WSAAccept(Acceptor->Listener, NULL, NULL, SlowCountingCondition, 0);
+    if (Acceptor->Accepted == INVALID_SOCKET)
+        Acceptor->Error = WSAGetLastError();
+    else if (recv(Acceptor->Accepted, (char *)&Acceptor->Tag, 1, 0) != 1)
+        Acceptor->Error = WSAGetLastError() ? WSAGetLastError() : -1;
+    return 0;
+}
+
+/* The condition function runs once for each connection (Windows: exactly once), also when more threads accept than
+ * connections are queued: two connections are queued, four threads accept with a slow condition function, and two more
+ * connections come while it runs. Every connection is accepted once and the function ran four times */
+static void
+TestConditionOncePerConnection(int Round)
+{
+    enum { COUNT = 4 };
+    struct sockaddr_in Addr = { AF_INET };
+    SOCKET Listener, Client[COUNT];
+    ACCEPTOR Acceptor[COUNT];
+    HANDLE Thread[COUNT];
+    BOOL Seen[COUNT] = { FALSE };
+    int Length = sizeof(Addr), i, Failed = 0, Duplicate = 0;
+
+    Addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (Listener == INVALID_SOCKET ||
+        bind(Listener, (struct sockaddr *)&Addr, sizeof(Addr)) != 0 ||
+        getsockname(Listener, (struct sockaddr *)&Addr, &Length) != 0 ||
+        listen(Listener, COUNT) != 0)
+    {
+        skip("Cannot set up the listener: %d\n", WSAGetLastError());
+        return;
+    }
+
+    g_OnceCalls = 0;
+    for (i = 0; i < COUNT; i++)
+    {
+        BYTE Id = (BYTE)i;
+
+        Client[i] = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (i == 2)
+        {
+            int t;
+
+            /* The first two connections are queued: start the threads, then let the other two come */
+            Sleep(50);
+            for (t = 0; t < COUNT; t++)
+            {
+                Acceptor[t].Listener = Listener;
+                Acceptor[t].Accepted = INVALID_SOCKET;
+                Acceptor[t].Error = 0;
+                Acceptor[t].Tag = 0xFF;
+                Thread[t] = CreateThread(NULL, 0, ConditionAcceptThread, &Acceptor[t], 0, NULL);
+            }
+            Sleep(50);
+        }
+        ok(connect(Client[i], (struct sockaddr *)&Addr, sizeof(Addr)) == 0,
+           "Round %d: connect %d failed: %d\n", Round, i, WSAGetLastError());
+        ok(send(Client[i], (char *)&Id, 1, 0) == 1, "Round %d: send %d failed\n", Round, i);
+    }
+
+    for (i = 0; i < COUNT; i++)
+    {
+        if (WaitForSingleObject(Thread[i], 20000) != WAIT_OBJECT_0)
+        {
+            ok(0, "Round %d: thread %d did not finish\n", Round, i);
+            closesocket(Listener);
+            Listener = INVALID_SOCKET;
+            WaitForSingleObject(Thread[i], 5000);
+        }
+        CloseHandle(Thread[i]);
+    }
+
+    for (i = 0; i < COUNT; i++)
+    {
+        if (Acceptor[i].Error != 0 || Acceptor[i].Accepted == INVALID_SOCKET)
+            Failed++;
+        else if (Acceptor[i].Tag >= COUNT || Seen[Acceptor[i].Tag])
+            Duplicate++;
+        else
+            Seen[Acceptor[i].Tag] = TRUE;
+    }
+    ok(Failed == 0, "Round %d: %d of %d accepts failed (first error %d)\n", Round, Failed, COUNT,
+       Failed ? Acceptor[0].Error : 0);
+    ok(Duplicate == 0, "Round %d: %d accepts returned the same connection twice\n", Round, Duplicate);
+    ok(g_OnceCalls == COUNT, "Round %d: the condition function ran %ld times for %d connections\n", Round,
+       g_OnceCalls, COUNT);
+
+    for (i = 0; i < COUNT; i++)
+    {
+        if (Acceptor[i].Accepted != INVALID_SOCKET)
+            closesocket(Acceptor[i].Accepted);
+        closesocket(Client[i]);
+    }
+    if (Listener != INVALID_SOCKET)
+        closesocket(Listener);
+}
+
 START_TEST(acceptthreads)
 {
     WSADATA WsaData;
@@ -305,6 +511,9 @@ START_TEST(acceptthreads)
         TestNonBlocking(Round);
     }
     TestDeferNotLost();
+    TestDeferGivenToAnotherThread();
+    for (Round = 0; Round < 3; Round++)
+        TestConditionOncePerConnection(Round);
 
     WSACleanup();
 }

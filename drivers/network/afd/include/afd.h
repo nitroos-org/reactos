@@ -158,8 +158,10 @@ typedef struct _AFD_TDI_OBJECT_QELT {
     UINT Seq;
     PTDI_CONNECTION_INFORMATION ConnInfo;
     AFD_TDI_OBJECT Object;
-    /* Given to a wait for a connection: the next wait is offered another connection when there is one */
-    BOOLEAN Offered;
+    /* The thread whose wait for a connection was given this one (referenced), NULL when none was. While that
+     * thread lives and has not given the connection back no other wait is given it, so that one connection is
+     * shown to one accepting thread at a time */
+    PETHREAD Offerer;
 } AFD_TDI_OBJECT_QELT, *PAFD_TDI_OBJECT_QELT;
 
 typedef struct _AFD_IN_FLIGHT_REQUEST {
@@ -439,6 +441,9 @@ NTSTATUS AfdListenSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 			 PIO_STACK_LOCATION IrpSp);
 
 NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
+		    PIO_STACK_LOCATION IrpSp );
+
+NTSTATUS AfdDeferAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 		    PIO_STACK_LOCATION IrpSp );
 
 NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,

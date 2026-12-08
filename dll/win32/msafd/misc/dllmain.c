@@ -1931,6 +1931,34 @@ MsafdAdoptConnectedState(
     return NT_SUCCESS(Status) ? NO_ERROR : TranslateNtStatusError(Status);
 }
 
+/* The connection a wait for a connection returned is shown to this thread only, until it is accepted or given
+ * back. Give it back when this thread does not accept it, so that another accept is shown it */
+static VOID
+MsafdGiveBackConnection(
+    _In_ PSOCKET_INFORMATION Socket,
+    _In_ ULONG SequenceNumber,
+    _In_ HANDLE SockEvent)
+{
+    IO_STATUS_BLOCK IOSB;
+    AFD_DEFER_ACCEPT_DATA DeferData;
+    NTSTATUS Status;
+
+    DeferData.SequenceNumber = SequenceNumber;
+    DeferData.RejectConnection = FALSE;
+    Status = NtDeviceIoControlFile((HANDLE)Socket->Handle,
+                                   SockEvent,
+                                   NULL,
+                                   NULL,
+                                   &IOSB,
+                                   IOCTL_AFD_DEFER_ACCEPT,
+                                   &DeferData,
+                                   sizeof(DeferData),
+                                   NULL,
+                                   0);
+    if (Status == STATUS_PENDING)
+        MsafdWaitForAlert(SockEvent);
+}
+
 _Must_inspect_result_
 SOCKET
 WSPAPI
@@ -2057,6 +2085,14 @@ AcceptNextConnection:
         return INVALID_SOCKET;
     }
 
+    if (Status == STATUS_RETRY)
+    {
+        /* Every queued connection is being shown to another thread that accepts (its condition function runs):
+         * ask again, so that a connection it gives back or the next one is taken */
+        Sleep(AcceptRetries++ == 0 ? 0 : 1);
+        goto AcceptNextConnection;
+    }
+
     if (!NT_SUCCESS(Status))
     {
         NtClose( SockEvent );
@@ -2092,6 +2128,7 @@ AcceptNextConnection:
 
             if (!NT_SUCCESS(Status))
             {
+                MsafdGiveBackConnection(Socket, ListenReceiveData->SequenceNumber, SockEvent);
                 NtClose( SockEvent );
                 return MsafdReturnInvalidSocket(Status, lpErrno);
             }
@@ -2105,6 +2142,7 @@ AcceptNextConnection:
                 PendingData = HeapAlloc(GlobalHeap, 0, PendingDataLength);
                 if (!PendingData)
                 {
+                    MsafdGiveBackConnection(Socket, ListenReceiveData->SequenceNumber, SockEvent);
                     NtClose(SockEvent);
                     return MsafdReturnInvalidSocket(STATUS_INSUFFICIENT_RESOURCES, lpErrno);
                 }
@@ -2134,6 +2172,7 @@ AcceptNextConnection:
                 if (!NT_SUCCESS(Status))
                 {
                     HeapFree(GlobalHeap, 0, PendingData);
+                    MsafdGiveBackConnection(Socket, ListenReceiveData->SequenceNumber, SockEvent);
                     NtClose( SockEvent );
                     return MsafdReturnInvalidSocket(Status, lpErrno);
                 }
@@ -2174,6 +2213,7 @@ AcceptNextConnection:
         {
             if (PendingData)
                 HeapFree(GlobalHeap, 0, PendingData);
+            MsafdGiveBackConnection(Socket, ListenReceiveData->SequenceNumber, SockEvent);
             NtClose(SockEvent);
             return MsafdReturnInvalidSocket(STATUS_INSUFFICIENT_RESOURCES, lpErrno);
         }
@@ -2238,6 +2278,7 @@ AcceptNextConnection:
                 HeapFree(GlobalHeap, 0, RemoteAddress);
                 if (PendingData)
                     HeapFree(GlobalHeap, 0, PendingData);
+                MsafdGiveBackConnection(Socket, ListenReceiveData->SequenceNumber, SockEvent);
                 NtClose(SockEvent);
                 return MsafdReturnInvalidSocket(STATUS_INSUFFICIENT_RESOURCES, lpErrno);
             }
@@ -2293,6 +2334,7 @@ AcceptNextConnection:
              * up again; WSAAccept fails with WSATRY_AGAIN, as on Windows Server 2022 */
             if (CallBack == CF_DEFER)
             {
+                MsafdGiveBackConnection(Socket, ListenReceiveData->SequenceNumber, SockEvent);
                 NtClose(SockEvent);
                 if (lpErrno) *lpErrno = WSATRY_AGAIN;
                 return INVALID_SOCKET;
@@ -2351,6 +2393,7 @@ AcceptNextConnection:
                               lpErrno);
     if (AcceptSocket == INVALID_SOCKET)
     {
+        MsafdGiveBackConnection(Socket, ListenReceiveData->SequenceNumber, SockEvent);
         NtClose(SockEvent);
         return INVALID_SOCKET;
     }
@@ -2392,6 +2435,7 @@ AcceptNextConnection:
     Socket->SharedData->SocketLastError = TranslateNtStatusError(Status);
     if (!NT_SUCCESS(Status))
     {
+        MsafdGiveBackConnection(Socket, ListenReceiveData->SequenceNumber, SockEvent);
         NtClose(SockEvent);
         WSPCloseSocket( AcceptSocket, lpErrno );
         return MsafdReturnInvalidSocket(Status, lpErrno);

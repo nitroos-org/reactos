@@ -111,22 +111,44 @@ static NTSTATUS SatisfyAccept(PAFD_DEVICE_EXTENSION DeviceExt,
     return UnlockAndMaybeComplete(FCB, Status, Irp, 0);
 }
 
-/* The queued connection a wait for a connection is given: the oldest one no wait was given yet, so that threads that
- * accept on one listener each get a connection of their own. When every queued connection was given to a wait already
- * the oldest is given again: that wait may never come back to accept it (its thread ended, the connection was deferred),
- * so no connection is ever held back; a second accept of the same connection fails and its caller asks again. The queue
- * is not empty */
-static PLIST_ENTRY NextConnectionToOffer(PAFD_FCB FCB)
+/* A connection is given to one wait at a time, so that the threads that accept on one listener are shown one
+ * connection each and a condition function runs once for it. It is held by the thread of that wait until the
+ * connection is accepted or given back (IOCTL_AFD_DEFER_ACCEPT) or the thread ends */
+static BOOLEAN ConnectionHeldByOther(PAFD_TDI_OBJECT_QELT Qelt, PETHREAD Thread)
+{
+    return Qelt->Offerer != NULL && Qelt->Offerer != Thread && !PsIsThreadTerminating(Qelt->Offerer);
+}
+
+static VOID GiveBackConnection(PAFD_TDI_OBJECT_QELT Qelt)
+{
+    PETHREAD Offerer = Qelt->Offerer;
+
+    Qelt->Offerer = NULL;
+    if (Offerer)
+        ObDereferenceObject(Offerer);
+}
+
+/* The oldest queued connection that no other thread holds, NULL when there is none */
+static PLIST_ENTRY FindFreeConnection(PAFD_FCB FCB, PETHREAD Thread)
 {
     PLIST_ENTRY Entry;
 
     for (Entry = FCB->PendingConnections.Flink; Entry != &FCB->PendingConnections; Entry = Entry->Flink)
     {
-        if (!CONTAINING_RECORD(Entry, AFD_TDI_OBJECT_QELT, ListEntry)->Offered)
+        if (!ConnectionHeldByOther(CONTAINING_RECORD(Entry, AFD_TDI_OBJECT_QELT, ListEntry), Thread))
             return Entry;
     }
 
-    return FCB->PendingConnections.Flink;
+    return NULL;
+}
+
+/* The queued connection an AcceptEx is given: the oldest one that is not held, else the oldest. The queue is
+ * not empty */
+static PLIST_ENTRY NextConnectionToOffer(PAFD_FCB FCB)
+{
+    PLIST_ENTRY Entry = FindFreeConnection(FCB, NULL);
+
+    return Entry ? Entry : FCB->PendingConnections.Flink;
 }
 
 static NTSTATUS SatisfyPreAccept( PIRP Irp, PAFD_TDI_OBJECT_QELT Qelt ) {
@@ -150,7 +172,12 @@ static NTSTATUS SatisfyPreAccept( PIRP Irp, PAFD_TDI_OBJECT_QELT Qelt ) {
     }
 
     ListenReceive->SequenceNumber = Qelt->Seq;
-    Qelt->Offered = TRUE;
+    GiveBackConnection(Qelt);
+    if (Irp->Tail.Overlay.Thread)
+    {
+        ObReferenceObject(Irp->Tail.Overlay.Thread);
+        Qelt->Offerer = Irp->Tail.Overlay.Thread;
+    }
 
     AFD_DbgPrint(MID_TRACE,("Giving SEQ %u to userland\n", Qelt->Seq));
     AFD_DbgPrint(MID_TRACE,("Socket Address (K) %p (U) %p\n",
@@ -186,6 +213,7 @@ static NTSTATUS SatisfyPreAccept( PIRP Irp, PAFD_TDI_OBJECT_QELT Qelt ) {
 
 VOID FreeQueuedConnection(PAFD_TDI_OBJECT_QELT Qelt)
 {
+    GiveBackConnection(Qelt);
     if (Qelt->ConnInfo)
         ExFreePoolWithTag(Qelt->ConnInfo, TAG_AFD_TDI_CONNECTION_INFORMATION);
     ExFreePoolWithTag(Qelt, TAG_AFD_ACCEPT_QUEUE);
@@ -739,7 +767,7 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
         FCB->Connection.Object = NULL;
         FCB->Connection.Handle = INVALID_HANDLE_VALUE;
         Qelt->Seq = FCB->ConnSeq++;
-        Qelt->Offered = FALSE;
+        Qelt->Offerer = NULL;
         AFD_DbgPrint(MID_TRACE,("Address Type: %u (RA %p)\n",
                                 AddressType,
                                 FCB->ListenIrp.
@@ -765,18 +793,31 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
         !IsListEmpty( &FCB->PendingConnections ) ) {
         PLIST_ENTRY PendingIrp  =
             RemoveHeadList( &FCB->PendingIrpList[FUNCTION_PREACCEPT] );
-        PLIST_ENTRY PendingConn = NextConnectionToOffer(FCB);
         PIRP PendingIrpPtr = CONTAINING_RECORD(PendingIrp, IRP, Tail.Overlay.ListEntry);
-        PAFD_TDI_OBJECT_QELT ConnectionData = CONTAINING_RECORD( PendingConn, AFD_TDI_OBJECT_QELT, ListEntry);
+        PLIST_ENTRY PendingConn;
+        PAFD_TDI_OBJECT_QELT ConnectionData;
         if (PendingIrpPtr->Tail.Overlay.DriverContext[2] && PendingIrpPtr->Tail.Overlay.DriverContext[3])
         {
+            PendingConn = NextConnectionToOffer(FCB);
+            ConnectionData = CONTAINING_RECORD( PendingConn, AFD_TDI_OBJECT_QELT, ListEntry);
             RemoveEntryList(PendingConn);
             SatisfySuperAccept(FCB, PendingIrpPtr, ConnectionData);
             FreeQueuedConnection(ConnectionData);
         }
         else
         {
-            SatisfyPreAccept(PendingIrpPtr, ConnectionData);
+            /* The connection that was just queued is not held, so there is one for this wait; the wait stays
+             * queued if there is none */
+            PendingConn = FindFreeConnection(FCB, PendingIrpPtr->Tail.Overlay.Thread);
+            if (PendingConn)
+            {
+                ConnectionData = CONTAINING_RECORD( PendingConn, AFD_TDI_OBJECT_QELT, ListEntry);
+                SatisfyPreAccept(PendingIrpPtr, ConnectionData);
+            }
+            else
+            {
+                InsertHeadList(&FCB->PendingIrpList[FUNCTION_PREACCEPT], PendingIrp);
+            }
         }
     }
 
@@ -931,7 +972,13 @@ NTSTATUS AfdWaitForListen( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if( !SocketAcquireStateLock( FCB ) ) return LostSocket( Irp );
 
     if( !IsListEmpty( &FCB->PendingConnections ) ) {
-        PLIST_ENTRY PendingConn = NextConnectionToOffer(FCB);
+        PLIST_ENTRY PendingConn = FindFreeConnection(FCB, Irp->Tail.Overlay.Thread);
+
+        if (!PendingConn) {
+            /* Every queued connection is shown to another thread that accepts: the caller asks again, and gets
+             * a connection the other thread gave back or left, or the next one that arrives */
+            return UnlockAndMaybeComplete(FCB, FCB->NonBlocking ? STATUS_CANT_WAIT : STATUS_RETRY, Irp, 0);
+        }
 
         /* We have a pending connection ... complete this irp right away */
         Status = SatisfyPreAccept
@@ -1097,6 +1144,44 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     AFD_DbgPrint(MIN_TRACE,("No connection waiting\n"));
 
     return UnlockAndMaybeComplete( FCB, STATUS_REQUEST_NOT_ACCEPTED, Irp, 0 );
+}
+
+/* The thread that was shown a connection does not take it (the condition function deferred or refused it, or the
+ * accept failed): the connection stays queued and the next wait is given it. A connection that is not queued
+ * (taken meanwhile) is not an error. A refused connection is not closed here: it stays queued like a deferred one */
+NTSTATUS AfdDeferAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
+                         PIO_STACK_LOCATION IrpSp ) {
+    PFILE_OBJECT FileObject = IrpSp->FileObject;
+    PAFD_FCB FCB = FileObject->FsContext;
+    PAFD_DEFER_ACCEPT_DATA DeferData;
+    PLIST_ENTRY PendingConn;
+    UINT Seq;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    if( !SocketAcquireStateLock( FCB ) ) return LostSocket( Irp );
+
+    if( !AfdRequestLengthValid( Irp, IrpSp, sizeof(AFD_DEFER_ACCEPT_DATA) ) )
+        return UnlockAndMaybeComplete( FCB, STATUS_INVALID_PARAMETER, Irp, 0 );
+
+    if( !(DeferData = LockRequest( Irp, IrpSp, FALSE, NULL )) )
+        return UnlockAndMaybeComplete( FCB, STATUS_NO_MEMORY, Irp, 0 );
+
+    Seq = DeferData->SequenceNumber;
+
+    for( PendingConn = FCB->PendingConnections.Flink;
+         PendingConn != &FCB->PendingConnections;
+         PendingConn = PendingConn->Flink ) {
+        PAFD_TDI_OBJECT_QELT PendingConnObj =
+            CONTAINING_RECORD( PendingConn, AFD_TDI_OBJECT_QELT, ListEntry );
+
+        if( PendingConnObj->Seq == Seq ) {
+            GiveBackConnection( PendingConnObj );
+            break;
+        }
+    }
+
+    return UnlockAndMaybeComplete( FCB, STATUS_SUCCESS, Irp, 0 );
 }
 
 #define AFD_MIN_SUPER_ACCEPT_REMOTE_LENGTH 8
