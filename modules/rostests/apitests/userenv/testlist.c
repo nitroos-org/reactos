@@ -15,6 +15,7 @@ extern void func_ProfileSecurity(void);
 extern void func_ProgramDataSecurity(void);
 extern void func_ProgramFilesSecurity(void);
 extern void func_ProgramFilesRepairSwap(void);
+extern void func_ServiceProfiles(void);
 extern void func_SystemProfileSecurity(void);
 
 const struct test winetest_testlist[] =
@@ -32,6 +33,7 @@ const struct test winetest_testlist[] =
     { "ProgramDataSecurity", func_ProgramDataSecurity },
     { "ProgramFilesSecurity", func_ProgramFilesSecurity },
     { "ProgramFilesRepairSwap", func_ProgramFilesRepairSwap },
+    { "ServiceProfiles", func_ServiceProfiles },
     { "SystemProfileSecurity", func_SystemProfileSecurity },
     { 0, 0 }
 };

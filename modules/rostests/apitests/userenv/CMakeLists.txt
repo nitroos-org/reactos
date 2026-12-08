@@ -13,6 +13,7 @@ list(APPEND SOURCE
     ProgramDataSecurity.c
     ProgramFilesSecurity.c
     ProgramFilesRepairSwap.c
+    ServiceProfiles.c
     SystemProfileSecurity.c
     testlist.c)
 
