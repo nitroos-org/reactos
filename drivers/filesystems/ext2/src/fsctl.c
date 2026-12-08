@@ -1464,6 +1464,8 @@ Ext2GetReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
             Status = STATUS_INSUFFICIENT_RESOURCES;
             _SEH2_LEAVE;
         }
+        /* pool is not zeroed: nothing but the link's bytes reaches the caller */
+        RtlZeroMemory(OemNameBuffer, OemName.MaximumLength);
 
         Status = Ext2ReadSymlink(IrpContext,
                                  Vcb,
@@ -1472,6 +1474,9 @@ Ext2GetReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
                                  OemNameLength,
                                  &BytesRead
                                 );
+        if (!NT_SUCCESS(Status)) {
+            _SEH2_LEAVE;
+        }
         OemName.Buffer[OemName.Length] = '\0';
         for (i = 0;i < OemName.Length;i++) {
             if (OemName.Buffer[i] == '/') {
