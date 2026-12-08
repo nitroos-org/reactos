@@ -243,6 +243,138 @@ TestAccountWithoutType(void)
     ok_dec(Status, NERR_Success);
 }
 
+/*
+ * Measured on Windows 10 22H2 (6 users, no machine accounts, 1 group): a request for no entries returns
+ * NERR_Success with none (also with a preferred length of 0); a request that stops at the entry count or at the
+ * preferred length before the end returns ERROR_MORE_DATA, with at least one entry; a request for the one group
+ * with an entry count of 1 returns NERR_Success; an index past the end returns NERR_Success and no entry. The
+ * index of a prefix that no name reaches is ERROR_NO_MORE_ITEMS, for the machine accounts that there are none of
+ * the index of any prefix is.
+ */
+static void
+TestRequests(void)
+{
+    static const DWORD Levels[] = { 1, 2, 3 };
+    DWORD Count, Total, Index, i;
+    PVOID Buffer;
+    NET_API_STATUS Status;
+
+    for (i = 0; i < _countof(Levels); i++)
+    {
+        Buffer = NULL;
+        Count = 77;
+        Status = NetQueryDisplayInformation(NULL, Levels[i], 0, 0, MAX_PREFERRED_LENGTH, &Count, &Buffer);
+        ok(Status == NERR_Success, "Level %lu, no entries asked for: status %lu\n", Levels[i], Status);
+        ok(Count == 0, "Level %lu, no entries asked for: %lu returned\n", Levels[i], Count);
+        ok(Buffer == NULL, "Level %lu, no entries asked for: a buffer\n", Levels[i]);
+        if (Buffer)
+            NetApiBufferFree(Buffer);
+
+        Buffer = NULL;
+        Count = 77;
+        Status = NetQueryDisplayInformation(NULL, Levels[i], 0, 0, 0, &Count, &Buffer);
+        ok(Status == NERR_Success, "Level %lu, no entries and length 0: status %lu\n", Levels[i], Status);
+        ok(Count == 0, "Level %lu, no entries and length 0: %lu returned\n", Levels[i], Count);
+        if (Buffer)
+            NetApiBufferFree(Buffer);
+
+        Buffer = NULL;
+        Count = 77;
+        Status = NetQueryDisplayInformation(NULL, Levels[i], 0xFFFFFFFF, 100, MAX_PREFERRED_LENGTH, &Count, &Buffer);
+        ok(Status == NERR_Success, "Level %lu, index past the end: status %lu\n", Levels[i], Status);
+        ok(Count == 0, "Level %lu, index past the end: %lu returned\n", Levels[i], Count);
+        if (Buffer)
+            NetApiBufferFree(Buffer);
+    }
+
+    /* Two entries or more in the list: stopping at the count of 1 or at the length 0 is "more data" */
+    Buffer = NULL;
+    Count = 0;
+    Status = NetQueryDisplayInformation(NULL, 1, 0, 1000, MAX_PREFERRED_LENGTH, &Count, &Buffer);
+    if (Buffer)
+        NetApiBufferFree(Buffer);
+    if (Status == NERR_Success && Count >= 2)
+    {
+        Total = Count;
+
+        Buffer = NULL;
+        Status = NetQueryDisplayInformation(NULL, 1, 0, 1, MAX_PREFERRED_LENGTH, &Count, &Buffer);
+        ok(Status == ERROR_MORE_DATA, "One entry of %lu: status %lu\n", Total, Status);
+        ok(Count == 1, "One entry of %lu: %lu returned\n", Total, Count);
+        if (Buffer)
+            NetApiBufferFree(Buffer);
+
+        Buffer = NULL;
+        Status = NetQueryDisplayInformation(NULL, 1, 0, 100, 0, &Count, &Buffer);
+        ok(Status == ERROR_MORE_DATA, "Length 0: status %lu\n", Status);
+        ok(Count == 1, "Length 0: %lu returned\n", Count);
+        if (Buffer)
+            NetApiBufferFree(Buffer);
+
+        Buffer = NULL;
+        Status = NetQueryDisplayInformation(NULL, 1, 1, 1000, MAX_PREFERRED_LENGTH, &Count, &Buffer);
+        ok(Status == NERR_Success, "From index 1: status %lu\n", Status);
+        ok(Count == Total - 1, "From index 1: %lu returned, expected %lu\n", Count, Total - 1);
+        if (Buffer)
+            NetApiBufferFree(Buffer);
+    }
+
+    /* The one group (a workstation has one): a count of 1 reaches the end */
+    Buffer = NULL;
+    Status = NetQueryDisplayInformation(NULL, 3, 0, 1000, MAX_PREFERRED_LENGTH, &Count, &Buffer);
+    if (Buffer)
+        NetApiBufferFree(Buffer);
+    if (Status == NERR_Success && Count == 1)
+    {
+        Buffer = NULL;
+        Status = NetQueryDisplayInformation(NULL, 3, 0, 1, MAX_PREFERRED_LENGTH, &Count, &Buffer);
+        ok(Status == NERR_Success, "One of one group: status %lu\n", Status);
+        ok(Count == 1, "One of one group: %lu returned\n", Count);
+        if (Buffer)
+            NetApiBufferFree(Buffer);
+    }
+
+    /* The index of a prefix */
+    for (i = 0; i < _countof(Levels); i++)
+    {
+        Index = 123;
+        Status = NetGetDisplayInformationIndex(NULL, Levels[i], L"Zzzz", &Index);
+        ok(Status == ERROR_NO_MORE_ITEMS, "Level %lu, prefix Zzzz: status %lu\n", Levels[i], Status);
+
+        Index = 123;
+        Status = NetGetDisplayInformationIndex(NULL, Levels[i], L"", &Index);
+        if (Levels[i] == 2)
+        {
+            ok(Status == ERROR_NO_MORE_ITEMS || Status == NERR_Success, "Level 2, empty prefix: status %lu\n", Status);
+        }
+        else
+        {
+            ok(Status == NERR_Success, "Level %lu, empty prefix: status %lu\n", Levels[i], Status);
+            ok(Index == 0, "Level %lu, empty prefix: index %lu\n", Levels[i], Index);
+        }
+    }
+
+    /* The name of the first user is at index 0, the name of the second user at index 1 (a prefix of the name
+       is not after it) */
+    Buffer = NULL;
+    Status = NetQueryDisplayInformation(NULL, 1, 0, 2, MAX_PREFERRED_LENGTH, &Count, &Buffer);
+    if ((Status == NERR_Success || Status == ERROR_MORE_DATA) && Buffer && Count == 2)
+    {
+        PNET_DISPLAY_USER Users = Buffer;
+        WCHAR Name[LM20_UNLEN + 1];
+
+        wcsncpy(Name, Users[1].usri1_name, LM20_UNLEN);
+        Name[LM20_UNLEN] = UNICODE_NULL;
+        Index = 123;
+        Status = NetGetDisplayInformationIndex(NULL, 1, Name, &Index);
+        ok(Status == NERR_Success, "Name of the second user: status %lu\n", Status);
+        ok(Index == 1 || (Index == 0 && _wcsicmp(Users[0].usri1_name, Users[1].usri1_name) == 0),
+           "Name of the second user: index %lu\n", Index);
+    }
+    if (Buffer)
+        NetApiBufferFree(Buffer);
+}
+
 START_TEST(NetDisplay)
 {
     PVOID Buffer = NULL;
@@ -255,4 +387,5 @@ START_TEST(NetDisplay)
 
     TestUsers();
     TestMachinesAndGroups();
+    TestRequests();
 }
