@@ -575,7 +575,7 @@ EngLineTo(
     _In_ MIX mix)
 {
     LONG x, y, xchange, ychange, hx, vy;
-    LONGLONG deltax, deltay, iFirst, count, error0;
+    LONGLONG deltax, deltay, iFirst, count, error0, errorStart;
     ULONG i;
     ULONG Pixel = pbo->iSolidColor;
     SURFOBJ *OutputObj;
@@ -599,6 +599,14 @@ EngLineTo(
         /* Nothing to draw */
         return TRUE;
     }
+
+    /* The other coordinate of the pixel at step i is the rounded value i * m / D (D: the larger delta, m: the
+       smaller one). Where it is exactly half a pixel the pixel with the smaller coordinate is taken, whichever
+       way the line goes: the coordinate steps up half a step later than the exact value, and down at it. The
+       error term counts in units of 1 / D, so it starts at half a step, less one when the other coordinate
+       increases (for an odd D there is no exact half and the two starts are the same). */
+    errorStart = (((deltax >= deltay) ? ychange : xchange) > 0) ? ((max(deltax, deltay) - 1) >> 1)
+                                                                : (max(deltax, deltay) >> 1);
 
     /* The bounds of what can be drawn: the clip object (or RectBounds) on the surface */
     if (Clip)
@@ -626,7 +634,7 @@ EngLineTo(
         /* A line inside the bounds (every step can be drawn) is stepped from its start */
         iFirst = 0;
         count = max(deltax, deltay);
-        error0 = count >> 1;
+        error0 = errorStart;
         x = x1;
         y = y1;
 
@@ -707,7 +715,7 @@ EngLineTo(
                 }
                 else
                 {
-                    t = ((ULONGLONG)v * D - (D >> 1) + m - 1) / m;
+                    t = ((ULONGLONG)v * D - (ULONGLONG)errorStart + m - 1) / m;
                     if (t > D) t = D;
                 }
 
@@ -729,7 +737,7 @@ EngLineTo(
         }
 
         /* the state at step i0 */
-        step = ((D >> 1) + i0 * m);
+        step = ((ULONGLONG)errorStart + i0 * m);
         error0 = step % D;
         step = step / D;
         if (bXMajor)
@@ -748,7 +756,7 @@ EngLineTo(
         /* the pixel of the last step */
         {
             ULONGLONG last = i1 - 1;
-            ULONGLONG lstep = ((D >> 1) + last * m) / D;
+            ULONGLONG lstep = ((ULONGLONG)errorStart + last * m) / D;
             LONG xe, ye;
 
             if (bXMajor)
