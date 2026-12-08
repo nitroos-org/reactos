@@ -86,14 +86,9 @@ typedef struct
     PCHAR Report;
 
     //
-    // input report length
+    // capabilities
     //
-    ULONG ReportLength;
-
-    //
-    // output report length, 0 when the keyboard has no indicators to set
-    //
-    ULONG OutputReportLength;
+    HIDP_CAPS Capabilities;
 
     //
     // file object the device is reading reports from

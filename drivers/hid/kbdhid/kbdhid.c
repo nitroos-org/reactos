@@ -297,7 +297,7 @@ KbdHid_ReadCompletion(
     //
     // print out raw report
     //
-    ASSERT(DeviceExtension->ReportLength >= 9);
+    ASSERT(DeviceExtension->Capabilities.InputReportByteLength >= 9);
     DPRINT("[KBDHID] ReadCompletion %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", DeviceExtension->Report[0], DeviceExtension->Report[1], DeviceExtension->Report[2],
         DeviceExtension->Report[3], DeviceExtension->Report[4], DeviceExtension->Report[5],
         DeviceExtension->Report[6], DeviceExtension->Report[7], DeviceExtension->Report[8]);
@@ -311,7 +311,7 @@ KbdHid_ReadCompletion(
                               &ButtonLength,
                               DeviceExtension->PreparsedData,
                               DeviceExtension->Report,
-                              DeviceExtension->ReportLength);
+                              DeviceExtension->Capabilities.InputReportByteLength);
     if (Status != HIDP_STATUS_SUCCESS)
     {
         /* the usage list is not valid for this report: drop it, keep reading */
@@ -377,7 +377,7 @@ KbdHid_InitiateRead(
     IoStack = IoGetNextIrpStackLocation(DeviceExtension->Irp);
 
     /* init stack location */
-    IoStack->Parameters.Read.Length = DeviceExtension->ReportLength;
+    IoStack->Parameters.Read.Length = DeviceExtension->Capabilities.InputReportByteLength;
     IoStack->Parameters.Read.Key = 0;
     IoStack->Parameters.Read.ByteOffset.QuadPart = 0LL;
     IoStack->MajorFunction = IRP_MJ_READ;
@@ -521,64 +521,133 @@ KbdHid_Close(
     return IoCallDriver(DeviceExtension->NextDeviceObject, Irp);
 }
 
-/*
- * Send the indicators to the keyboard as an output report. The report layout is
- * the one of the boot protocol keyboard: a report id of 0 and one byte with bit 0 =
- * num lock, bit 1 = caps lock, bit 2 = scroll lock. Keyboards with another layout
- * (report ids, more indicators) are left alone.
- */
-static VOID
-KbdHid_SendIndicators(
-    IN PKBDHID_DEVICE_EXTENSION DeviceExtension)
+static
+NTSTATUS
+NTAPI
+KbdHid_SetIndicatorsCompletion(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PVOID Context)
 {
-    KEVENT Event;
-    IO_STATUS_BLOCK IoStatus;
-    LARGE_INTEGER Offset;
     PIO_STACK_LOCATION IoStack;
-    PIRP Irp;
-    PUCHAR Report;
 
-    /* the report id byte and one byte of indicators */
-    if (DeviceExtension->OutputReportLength != 2 || !DeviceExtension->FileObject)
-        return;
+    DPRINT("KbdHid_SetIndicatorsCompletion()\n");
+    IoStack = IoGetCurrentIrpStackLocation(Irp);
+    if (Irp->PendingReturned)
+        IoMarkIrpPending(Irp);
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
-        return;
+    IoFreeMdl(Irp->MdlAddress);
+    Irp->MdlAddress = IoStack->Parameters.Others.Argument4;
+    ExFreePoolWithTag(Context, KBDHID_TAG);
+    return STATUS_SUCCESS;
+}
 
-    Report = ExAllocatePoolWithTag(NonPagedPool, 2, KBDHID_TAG);
-    if (!Report)
-        return;
+static
+NTSTATUS
+KbdHid_SetIndicators(
+    _In_ PKBDHID_DEVICE_EXTENSION DeviceExtension,
+    _In_ PKEYBOARD_INDICATOR_PARAMETERS Indicators,
+    _In_ PIRP Irp)
+{
+    PCHAR Report;
+    USAGE Usage[4];
+    ULONG UsageLength = 0;
+    PIO_STACK_LOCATION IoStack;
+    PMDL ReportMDL;
+    NTSTATUS Status;
 
-    Report[0] = 0;
-    Report[1] = 0;
-    if (DeviceExtension->KeyboardIndicator.LedFlags & KEYBOARD_NUM_LOCK_ON)
-        Report[1] |= 0x01;
-    if (DeviceExtension->KeyboardIndicator.LedFlags & KEYBOARD_CAPS_LOCK_ON)
-        Report[1] |= 0x02;
-    if (DeviceExtension->KeyboardIndicator.LedFlags & KEYBOARD_SCROLL_LOCK_ON)
-        Report[1] |= 0x04;
+    DPRINT("KbdHid_SetIndicators()\n");
+    RtlCopyMemory(&DeviceExtension->KeyboardIndicator,
+                  Indicators,
+                  sizeof(*Indicators));
 
-    KeInitializeEvent(&Event, NotificationEvent, FALSE);
-    Offset.QuadPart = 0;
-    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_WRITE,
-                                       DeviceExtension->NextDeviceObject,
-                                       Report,
-                                       2,
-                                       &Offset,
-                                       &Event,
-                                       &IoStatus);
-    if (Irp)
+    if (DeviceExtension->Capabilities.OutputReportByteLength == 0)
     {
-        /* the HID class reads the report from the user buffer of the request */
-        Irp->UserBuffer = Report;
-        IoStack = IoGetNextIrpStackLocation(Irp);
-        IoStack->FileObject = DeviceExtension->FileObject;
-
-        if (IoCallDriver(DeviceExtension->NextDeviceObject, Irp) == STATUS_PENDING)
-            KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        /* do nothing, as keyboard has no indicators */
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
     }
 
-    ExFreePoolWithTag(Report, KBDHID_TAG);
+    /* allocate report and MDL */
+    Report = ExAllocatePoolWithTag(NonPagedPool, DeviceExtension->Capabilities.OutputReportByteLength, KBDHID_TAG);
+    if (!Report)
+    {
+        Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    ReportMDL = IoAllocateMdl(Report,
+                              DeviceExtension->Capabilities.OutputReportByteLength,
+                              FALSE,
+                              FALSE,
+                              NULL);
+    if (!ReportMDL)
+    {
+        ExFreePoolWithTag(Report, KBDHID_TAG);
+        Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    MmBuildMdlForNonPagedPool(ReportMDL);
+
+    /* fill report */
+    RtlZeroMemory(Report, DeviceExtension->Capabilities.OutputReportByteLength);
+    if (Indicators->LedFlags & KEYBOARD_SCROLL_LOCK_ON)
+        Usage[UsageLength++] = HID_USAGE_LED_SCROLL_LOCK;
+    if (Indicators->LedFlags & KEYBOARD_NUM_LOCK_ON)
+        Usage[UsageLength++] = HID_USAGE_LED_NUM_LOCK;
+    if (Indicators->LedFlags & KEYBOARD_CAPS_LOCK_ON)
+        Usage[UsageLength++] = HID_USAGE_LED_CAPS_LOCK;
+    if (Indicators->LedFlags & KEYBOARD_KANA_LOCK_ON)
+        Usage[UsageLength++] = HID_USAGE_LED_KANA;
+
+    Status = HidP_SetUsages(HidP_Output,
+                            HID_USAGE_PAGE_LED,
+                            0,
+                            Usage,
+                            &UsageLength,
+                            DeviceExtension->PreparsedData,
+                            Report,
+                            DeviceExtension->Capabilities.OutputReportByteLength);
+    if (Status != HIDP_STATUS_SUCCESS &&
+        DeviceExtension->Capabilities.OutputReportByteLength == 2)
+    {
+        /* HidP_SetUsages could not place the usages: use the layout of a boot protocol
+           keyboard (report id 0, then bit 0 num lock, bit 1 caps lock, bit 2 scroll lock) */
+        if (Indicators->LedFlags & KEYBOARD_NUM_LOCK_ON)
+            Report[1] |= 0x01;
+        if (Indicators->LedFlags & KEYBOARD_CAPS_LOCK_ON)
+            Report[1] |= 0x02;
+        if (Indicators->LedFlags & KEYBOARD_SCROLL_LOCK_ON)
+            Report[1] |= 0x04;
+    }
+
+    /* get current stack location */
+    IoStack = IoGetCurrentIrpStackLocation(Irp);
+    IoStack->Parameters.Others.Argument4 = Irp->MdlAddress;
+    Irp->MdlAddress = ReportMDL;
+    IoCopyCurrentIrpStackLocationToNext(Irp);
+
+    /* get next stack location */
+    IoStack = IoGetNextIrpStackLocation(Irp);
+
+    /* init stack location */
+    IoStack->Parameters.Write.Length = DeviceExtension->Capabilities.OutputReportByteLength;
+    IoStack->Parameters.Write.Key = 0;
+    IoStack->Parameters.Write.ByteOffset.QuadPart = 0LL;
+    IoStack->MajorFunction = IRP_MJ_WRITE;
+
+    /* set completion routine */
+    IoSetCompletionRoutine(Irp, KbdHid_SetIndicatorsCompletion, Report, TRUE, TRUE, TRUE);
+
+    /* start the read */
+    Status = IoCallDriver(DeviceExtension->NextDeviceObject, Irp);
+
+    return Status;
 }
 
 NTSTATUS
@@ -694,7 +763,7 @@ KbdHid_InternalDeviceControl(
             Irp->IoStatus.Status = STATUS_SUCCESS;
             Irp->IoStatus.Information = sizeof(KEYBOARD_INDICATOR_PARAMETERS);
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_NOT_IMPLEMENTED;
+            return STATUS_SUCCESS;
 
         case IOCTL_KEYBOARD_QUERY_TYPEMATIC:
             if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(KEYBOARD_TYPEMATIC_PARAMETERS))
@@ -725,19 +794,9 @@ KbdHid_InternalDeviceControl(
                 return STATUS_INVALID_PARAMETER;
             }
 
-            /* copy indicators */
-            RtlCopyMemory(&DeviceExtension->KeyboardIndicator,
-                          Irp->AssociatedIrp.SystemBuffer,
-                          sizeof(KEYBOARD_INDICATOR_PARAMETERS));
-
-            /* light the indicators of the keyboard */
-            KbdHid_SendIndicators(DeviceExtension);
-
-            /* done */
-            Irp->IoStatus.Status = STATUS_SUCCESS;
-            Irp->IoStatus.Information = 0;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_SUCCESS;
+            return KbdHid_SetIndicators(DeviceExtension,
+                                        (PKEYBOARD_INDICATOR_PARAMETERS)Irp->AssociatedIrp.SystemBuffer,
+                                        Irp);
 
         case IOCTL_KEYBOARD_SET_TYPEMATIC:
             if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(KEYBOARD_TYPEMATIC_PARAMETERS))
@@ -892,7 +951,6 @@ KbdHid_StartDevice(
     ULONG Buttons;
     HID_COLLECTION_INFORMATION Information;
     PHIDP_PREPARSED_DATA PreparsedData;
-    HIDP_CAPS Capabilities;
     PKBDHID_DEVICE_EXTENSION DeviceExtension;
     PUSAGE_AND_PAGE Buffer;
 
@@ -941,7 +999,7 @@ KbdHid_StartDevice(
     }
 
     /* lets get the caps */
-    Status = HidP_GetCaps(PreparsedData, &Capabilities);
+    Status = HidP_GetCaps(PreparsedData, &DeviceExtension->Capabilities);
     if (Status != HIDP_STATUS_SUCCESS)
     {
         /* failed to get capabilities */
@@ -950,21 +1008,20 @@ KbdHid_StartDevice(
         return Status;
     }
 
-    DPRINT("[KBDHID] Usage %x UsagePage %x InputReportLength %lu\n", Capabilities.Usage, Capabilities.UsagePage, Capabilities.InputReportByteLength);
-
-    /* the output report carries the indicators (num/caps/scroll lock) */
-    DeviceExtension->OutputReportLength = Capabilities.OutputReportByteLength;
+    DPRINT("[KBDHID] Usage %x UsagePage %x InputReportLength %lu\n",
+           DeviceExtension->Capabilities.Usage,
+           DeviceExtension->Capabilities.UsagePage,
+           DeviceExtension->Capabilities.InputReportByteLength);
 
     /* init input report */
-    DeviceExtension->ReportLength = Capabilities.InputReportByteLength;
-    ASSERT(DeviceExtension->ReportLength);
-    DeviceExtension->Report = ExAllocatePoolWithTag(NonPagedPool, DeviceExtension->ReportLength, KBDHID_TAG);
+    ASSERT(DeviceExtension->Capabilities.InputReportByteLength);
+    DeviceExtension->Report = ExAllocatePoolWithTag(NonPagedPool, DeviceExtension->Capabilities.InputReportByteLength, KBDHID_TAG);
     ASSERT(DeviceExtension->Report);
-    RtlZeroMemory(DeviceExtension->Report, DeviceExtension->ReportLength);
+    RtlZeroMemory(DeviceExtension->Report, DeviceExtension->Capabilities.InputReportByteLength);
 
     /* build mdl */
     DeviceExtension->ReportMDL = IoAllocateMdl(DeviceExtension->Report,
-                                               DeviceExtension->ReportLength,
+                                               DeviceExtension->Capabilities.InputReportByteLength,
                                                FALSE,
                                                FALSE,
                                                NULL);

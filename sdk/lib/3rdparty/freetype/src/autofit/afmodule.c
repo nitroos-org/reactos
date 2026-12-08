@@ -537,7 +537,6 @@
     AF_LoaderRec *loader = malloc(sizeof(*loader));
     if (!hints || !loader)
     {
-        /* Exit frees whichever of the two was allocated */
         error = FT_Err_Out_Of_Memory;
         goto Exit;
     }

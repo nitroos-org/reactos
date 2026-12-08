@@ -16,6 +16,18 @@ C_ASSERT(FIELD_OFFSET(IMEINFOEX32, wszImeFile) == 184 && FIELD_OFFSET(IMEINFOEX3
 C_ASSERT(FIELD_OFFSET(IMEINFOEX, ImeInfo) == 8 && FIELD_OFFSET(IMEINFOEX, wszImeDescription) == 88);
 C_ASSERT(FIELD_OFFSET(IMEINFOEX, wszImeFile) == 188 && FIELD_OFFSET(IMEINFOEX, wszImeFile) + sizeof(((IMEINFOEX *)0)->wszImeFile) == 348);
 
+/* NtUserLoadKeyboardLayoutEx: the layout tables of a multi-table layout (kbdjpn, kbdkor) with the handles of
+   their files, which are 32 bits wide in the guest */
+typedef struct {
+    ULONG hFile; ULONG offTable;
+} KBDTABLE_MULTI_AUX_ENTRY32;
+typedef struct {
+    KBDTABLE_MULTI Multi; WCHAR szRealDllName[MAX_LAYOUT_FILENAME];
+    KBDTABLE_MULTI_AUX_ENTRY32 AuxEntries[KBDTABLE_MULTI_MAX];
+} KBDTABLE_MULTI_EX32;
+C_ASSERT(sizeof(KBDTABLE_MULTI) == 4 + KBDTABLE_MULTI_MAX * 72);
+C_ASSERT(sizeof(KBDTABLE_MULTI_EX32) == sizeof(KBDTABLE_MULTI) + MAX_LAYOUT_FILENAME * sizeof(WCHAR) + KBDTABLE_MULTI_MAX * 8);
+
 /* The handle table holds fewer than 0x8000 objects, which bounds any HIMC list. */
 #define HIMC_LIST_MAX 0x10000
 
@@ -134,14 +146,36 @@ ULONG_PTR Wow64WinUserImeService(ULONG Number, ULONG *a)
     case W64_NtUserLoadKeyboardLayoutEx:
     {
         UNICODE_STRING Id; const STRING32 *Guest = P(4); BOOL Valid = GuestRange(a[4], sizeof(*Guest));
+        KBDTABLE_MULTI_EX Multi; PKBDTABLE_MULTI_EX pMulti = P(2);
+        ULONG i;
         if (Valid)
         {
             _SEH2_TRY { Id.Length = Guest->Length; Id.MaximumLength = Guest->MaximumLength; Id.Buffer = P32(Guest->Buffer); }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { Valid = FALSE; }
             _SEH2_END;
         }
+        /* The tables are translated when they can be read; otherwise the guest pointer goes down and the kernel's
+           probe reports the fault */
+        if (a[2] && GuestRange(a[2], sizeof(KBDTABLE_MULTI_EX32)))
+        {
+            const KBDTABLE_MULTI_EX32 *GuestMulti = P(2);
+            _SEH2_TRY
+            {
+                RtlZeroMemory(&Multi, sizeof(Multi));
+                Multi.Multi = GuestMulti->Multi;
+                RtlCopyMemory(Multi.szRealDllName, GuestMulti->szRealDllName, sizeof(Multi.szRealDllName));
+                for (i = 0; i < KBDTABLE_MULTI_MAX; i++)
+                {
+                    Multi.AuxEntries[i].hFile = H32(GuestMulti->AuxEntries[i].hFile);
+                    Multi.AuxEntries[i].offTable = GuestMulti->AuxEntries[i].offTable;
+                }
+                pMulti = &Multi;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { }
+            _SEH2_END;
+        }
         /* An unreadable ID goes down as NULL so the kernel validates Flags before it faults on the ID. */
-        return HandleToUlong(NtUserLoadKeyboardLayoutEx(H(0), a[1], P(2), H(3), Valid ? &Id : NULL, a[5], a[6]));
+        return HandleToUlong(NtUserLoadKeyboardLayoutEx(H(0), a[1], pMulti, H(3), Valid ? &Id : NULL, a[5], a[6]));
     }
     default:
         return Wow64WinUserDisplayService(Number, a);
