@@ -4569,6 +4569,8 @@ static BOOL FASTCALL MENU_ExitTracking(PWND pWnd, BOOL bPopup, UINT wFlags)
 
     top_popup = 0;
     top_popup_hmenu = NULL;
+    /* A loop that was left some other way must not keep the foreground locked for other processes (IsFGLocked) */
+    fInsideMenuLoop = FALSE;
 
     return TRUE;
 }

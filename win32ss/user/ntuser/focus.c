@@ -105,7 +105,21 @@ IntForegroundProcessExit(PEPROCESS Process)
 BOOL FASTCALL
 IsFGLocked(VOID)
 {
-    return (gppiLockSFW || guSFWLockCount);
+    PTHREADINFO ptiCurrent;
+
+    if (gppiLockSFW || guSFWLockCount)
+        return TRUE;
+
+    /* While the foreground thread tracks a menu, a thread of another process does not become the foreground
+     * thread: its window is active in its own queue, and the menu goes on until it ends itself (measured on
+     * Windows with two processes: the second one was not the foreground window and its menu, and the menu of
+     * the first, ended at their own EndMenu). The state belongs to the thread, so it vanishes with it. */
+    ptiCurrent = PsGetCurrentThreadWin32Thread();
+    if (gptiForeground && ptiCurrent && gptiForeground->ppi != ptiCurrent->ppi &&
+        !(gptiForeground->TIF_flags & TIF_INCLEANUP) && gptiForeground->fMenuInsideLoop)
+        return TRUE;
+
+    return FALSE;
 }
 
 /*
