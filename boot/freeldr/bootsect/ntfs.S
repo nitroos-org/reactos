@@ -114,14 +114,24 @@ CalcDriveSize:
     mov dword ptr ds:[BiosCHSDriveSize], eax
 
 LoadExtraBootCode:
-    // First we have to load our extra boot code at
-    // next sector into memory at [0000:7e00h]
-    mov  eax, HEX(1)
+    // Our extra boot code follows the boot sector, up to byte 2560 of $Boot
+    // (at [0000:7e00h] once loaded). The first sector, BytesPerSector bytes,
+    // is in memory already: read the sectors after it that hold the rest
+    // (4 on a 512-byte disk, none on a disk with 4 KiB sectors).
+    mov  bx, word ptr [BytesPerSector]
+    mov  ax, 2560 - 1
+    add  ax, bx
+    xor  dx, dx
+    div  bx                                     // AX = sectors up to byte 2560
+    dec  ax
+    jz   StartSearch
+    xchg cx, ax                                 // CX = sectors after the boot sector
+    xor  eax, eax
+    inc  eax                                    // from sector 1
     xor  edx, edx
-    mov  cx, 4
-    xor  bx, bx
-    mov  es, bx                                 // Read sector to [0000:7e00h]
-    mov  bx, HEX(7e00)
+    add  bx, HEX(7c00)                          // to the end of the boot sector in memory
+    push 0
+    pop  es
     call ReadSectors
     jmp  StartSearch
 
@@ -184,10 +194,12 @@ ReadSectorsSetupDiskAddressPacket:
     mov  ebx, dword ptr ds:[LBASectorsRead]
     add  eax, ebx                           // Increment sector to read
     adc  edx, 0
-    shl  ebx, 5
-    mov  dx, es
-    add  dx, bx                             // Setup read buffer for next sector
-    mov  es, dx
+    mov  si, word ptr [BytesPerSector]
+    shr  si, 4
+    imul bx, si                             // Paragraphs read: sectors * BytesPerSector / 16
+    mov  si, es
+    add  si, bx                             // Setup read buffer for next sector
+    mov  es, si
     pop  bx
 
     sub  cx, word ptr ds:[LBASectorsRead]

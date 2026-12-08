@@ -840,6 +840,8 @@ static PNTFS_ATTR_CONTEXT NtfsFindAttribute(PNTFS_VOLUME_INFO Volume, PNTFS_MFT_
     return Context;
 }
 
+#define NTFS_USA_STRIDE 512
+
 static BOOLEAN NtfsFixupRecord(PNTFS_VOLUME_INFO Volume, PNTFS_RECORD Record, ULONG RecordSize)
 {
     USHORT *USA;
@@ -847,10 +849,16 @@ static BOOLEAN NtfsFixupRecord(PNTFS_VOLUME_INFO Volume, PNTFS_RECORD Record, UL
     USHORT USACount;
     USHORT *Block;
 
-    /* The update sequence array and every sector it covers must lie inside the record */
+    /*
+     * The update sequence array protects the last two bytes of every 512 bytes
+     * of the record, whatever the sector size (a record of 4 KiB on a disk with
+     * 4 KiB sectors has 8 of them). The array and every block it covers must lie
+     * inside the record.
+     */
+    UNREFERENCED_PARAMETER(Volume);
     if (Record->USACount == 0 ||
         Record->USAOffset + Record->USACount * sizeof(USHORT) > RecordSize ||
-        (ULONG)(Record->USACount - 1) * Volume->BootSector.BytesPerSector > RecordSize)
+        (ULONG)(Record->USACount - 1) * NTFS_USA_STRIDE > RecordSize)
     {
         return FALSE;
     }
@@ -858,14 +866,14 @@ static BOOLEAN NtfsFixupRecord(PNTFS_VOLUME_INFO Volume, PNTFS_RECORD Record, UL
     USA = (USHORT*)((PCHAR)Record + Record->USAOffset);
     USANumber = *(USA++);
     USACount = Record->USACount - 1; /* Exclude the USA Number. */
-    Block = (USHORT*)((PCHAR)Record + Volume->BootSector.BytesPerSector - 2);
+    Block = (USHORT*)((PCHAR)Record + NTFS_USA_STRIDE - 2);
 
     while (USACount)
     {
         if (*Block != USANumber)
             return FALSE;
         *Block = *(USA++);
-        Block = (USHORT*)((PCHAR)Block + Volume->BootSector.BytesPerSector);
+        Block = (USHORT*)((PCHAR)Block + NTFS_USA_STRIDE);
         USACount--;
     }
 
