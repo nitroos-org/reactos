@@ -1044,13 +1044,6 @@ PspExitThread(IN NTSTATUS ExitStatus)
             ObDereferenceObject(CurrentProcess->SectionObject);
             CurrentProcess->SectionObject = NULL;
         }
-
-        /* Check if the process is part of a job */
-        if (CurrentProcess->Job)
-        {
-            /* Remove the process from the job */
-            PspExitProcessFromJob(CurrentProcess);
-        }
     }
 
     /* Disable APCs */
@@ -1094,6 +1087,14 @@ PspExitThread(IN NTSTATUS ExitStatus)
 
     /* Clean address space if this was the last thread */
     if (Last) MmCleanProcessAddressSpace(CurrentProcess);
+
+    /* Tell the job only now: a waiter on its completion port must find the
+       image file of the exited process no longer mapped and deletable */
+    if (Last && CurrentProcess->Job)
+    {
+        /* Remove the process from the job */
+        PspExitProcessFromJob(CurrentProcess);
+    }
 
     /* Call the Lego routine */
     if (Thread->Tcb.LegoData) PspRunLegoRoutine(&Thread->Tcb);

@@ -462,6 +462,91 @@ Cleanup:
         CloseHandle(hPort);
 }
 
+/* A caller woken by "no active process" on the completion port can delete the
+ * image file of the process that ended: the file is no longer mapped by then */
+static
+VOID
+test_ImageDeleteAfterActiveZero(VOID)
+{
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT Port;
+    WCHAR Self[MAX_PATH], Copy[MAX_PATH], Dir[MAX_PATH], CmdLine[MAX_PATH * 2];
+    DWORD Length, Message, Round, Refused = 0, LastError = 0;
+    HANDLE hJob, hPort;
+
+    Length = GetModuleFileNameW(NULL, Self, ARRAYSIZE(Self));
+    ok(Length != 0 && Length < ARRAYSIZE(Self), "GetModuleFileNameW failed: %lu\n", GetLastError());
+    if (Length == 0 || Length >= ARRAYSIZE(Self) || !GetTempPathW(ARRAYSIZE(Dir), Dir))
+        return;
+
+    for (Round = 0; Round < 20; Round++)
+    {
+        STARTUPINFOW Startup = { sizeof(Startup) };
+        PROCESS_INFORMATION Child = { 0 };
+        ULONG_PTR Key;
+        LPOVERLAPPED Overlapped;
+        BOOL SeenZero = FALSE;
+        DWORD i;
+
+        StringCchPrintfW(Copy, ARRAYSIZE(Copy), L"%sjobimg%lu_%lu.exe", Dir, GetCurrentProcessId(), Round);
+        if (!CopyFileW(Self, Copy, FALSE))
+        {
+            skip("CopyFile failed: %lu\n", GetLastError());
+            return;
+        }
+
+        hJob = CreateJobObjectW(NULL, NULL);
+        hPort = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+        ok(hJob != NULL && hPort != NULL, "CreateJobObject/CreateIoCompletionPort failed: %lu\n", GetLastError());
+        Port.CompletionKey = (PVOID)(ULONG_PTR)0x77;
+        Port.CompletionPort = hPort;
+        if (!hJob || !hPort ||
+            !SetInformationJobObject(hJob, JobObjectAssociateCompletionPortInformation, &Port, sizeof(Port)))
+        {
+            if (hJob) CloseHandle(hJob);
+            if (hPort) CloseHandle(hPort);
+            DeleteFileW(Copy);
+            return;
+        }
+
+        StringCchPrintfW(CmdLine, ARRAYSIZE(CmdLine), L"\"%s\" JobObject exitchild", Copy);
+        if (!CreateProcessW(NULL, CmdLine, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL, NULL,
+                            &Startup, &Child))
+        {
+            skip("CreateProcess failed: %lu\n", GetLastError());
+            CloseHandle(hJob);
+            CloseHandle(hPort);
+            DeleteFileW(Copy);
+            return;
+        }
+        ok(AssignProcessToJobObject(hJob, Child.hProcess), "AssignProcessToJobObject failed: %lu\n", GetLastError());
+        ResumeThread(Child.hThread);
+
+        for (i = 0; i < 16 && !SeenZero; i++)
+        {
+            if (!GetQueuedCompletionStatus(hPort, &Message, &Key, &Overlapped, 10000))
+                break;
+            if (Message == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO)
+                SeenZero = TRUE;
+        }
+        ok(SeenZero, "No JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO\n");
+
+        /* The process handle stays open, as a process-start helper keeps it */
+        if (!DeleteFileW(Copy))
+        {
+            Refused++;
+            LastError = GetLastError();
+            WaitForSingleObject(Child.hProcess, 30000);
+            DeleteFileW(Copy);
+        }
+        CloseHandle(Child.hThread);
+        CloseHandle(Child.hProcess);
+        CloseHandle(hJob);
+        CloseHandle(hPort);
+    }
+    ok(Refused == 0, "Deleting the image right after active-process-zero failed %lu of 20 times, last error %lu\n",
+       Refused, LastError);
+}
+
 /* The limits a job was given come back from a query, in the caller's layout */
 static
 VOID
@@ -1107,6 +1192,12 @@ START_TEST(JobObject)
         ExitProcess(KillOnCloseChild());
     }
 
+    /* Child mode for test_ImageDeleteAfterActiveZero: end at once */
+    if (argc >= 3 && !strcmp(argv[2], "exitchild"))
+    {
+        ExitProcess(0);
+    }
+
     /* Child mode for test_NestedAssignment and others: just stay around */
     if (argc >= 3 && !strcmp(argv[2], "sleepchild"))
     {
@@ -1124,6 +1215,7 @@ START_TEST(JobObject)
 
     test_LimitQuery();
     test_CompletionPort();
+    test_ImageDeleteAfterActiveZero();
     test_RoundTrip();
     test_InvalidParameters();
     test_Access();
