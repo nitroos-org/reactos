@@ -907,6 +907,27 @@ CdPostProcessLocked(
     return Op->Status;
 }
 
+/*
+ * The status a server answers with becomes the status of the client's
+ * request. Some values mean something to the I/O manager itself: a request
+ * is not completed STATUS_PENDING (or with the "no status" value), and an
+ * open completes as an open or as a failure, never with another success
+ * code such as STATUS_REPARSE, which would make the I/O manager parse the
+ * name again.
+ */
+static
+BOOLEAN
+CdIsServerStatusValid(
+    _In_ PCD_MESSAGE Message,
+    _In_ NTSTATUS Status)
+{
+    if (Status == STATUS_PENDING || Status == (NTSTATUS)0xFFFFFFFF)
+        return FALSE;
+    if (Message->CreateFile && NT_SUCCESS(Status) && Status != STATUS_SUCCESS)
+        return FALSE;
+    return TRUE;
+}
+
 static
 NTSTATUS
 CdCompleteMessage(
@@ -922,6 +943,13 @@ CdCompleteMessage(
     Message = CdReferenceInFlight(Server, &Op->Identifier);
     if (!Message)
         return STATUS_NOT_FOUND;
+
+    /* Refused before anything is written: the message stays in flight */
+    if (!CdIsServerStatusValid(Message, Op->Status))
+    {
+        CdReleaseMessage(Message);
+        return STATUS_INVALID_PARAMETER;
+    }
 
     Status = CdTransfer(Message, Op, Mode, FALSE);
     if (NT_SUCCESS(Status))
