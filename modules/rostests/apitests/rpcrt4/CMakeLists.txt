@@ -20,6 +20,7 @@ list(APPEND SOURCE
     ntlm_auth.c
     primitive_handle.c
     FirstPipeInstance.c
+    RestrictedServerPipe.c
     SetAuthInfoRows.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_s.c

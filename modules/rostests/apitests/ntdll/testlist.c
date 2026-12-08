@@ -119,6 +119,7 @@ extern void func_NtQueryDirectoryFileEx(void);
 extern void func_DefineDosDevice(void);
 extern void func_NtFlushBuffersFile(void);
 extern void func_NtFsControlFilePipe(void);
+extern void func_NpfsServerEndInstance(void);
 extern void func_NtFlushVirtualMemory(void);
 extern void func_NtEaFile(void);
 extern void func_VolumeControlCodes(void);
@@ -433,6 +434,7 @@ const struct test winetest_testlist[] =
     { "DefineDosDevice",                func_DefineDosDevice },
     { "NtFlushBuffersFile",             func_NtFlushBuffersFile },
     { "NtFsControlFilePipe",            func_NtFsControlFilePipe },
+    { "NpfsServerEndInstance",          func_NpfsServerEndInstance },
     { "NtFlushVirtualMemory",           func_NtFlushVirtualMemory },
     { "NtEaFile",                       func_NtEaFile },
     { "VolumeControlCodes",             func_VolumeControlCodes },
