@@ -24,6 +24,7 @@ list(APPEND SOURCE
     bind.c
     broadcast.c
     close.c
+    closeaftersend.c
     closerace.c
     connectex.c
     connectexhandles.c

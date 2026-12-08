@@ -22,6 +22,7 @@ extern void func_bindconflict(void);
 extern void func_BindHandleFailure(void);
 extern void func_broadcast(void);
 extern void func_close(void);
+extern void func_closeaftersend(void);
 extern void func_closerace(void);
 extern void func_connectex(void);
 extern void func_connectexhandles(void);
@@ -151,6 +152,7 @@ const struct test winetest_testlist[] =
     { "BindHandleFailure", func_BindHandleFailure },
     { "broadcast", func_broadcast },
     { "close", func_close },
+    { "closeaftersend", func_closeaftersend },
     { "closerace", func_closerace },
     { "connectex", func_connectex },
     { "connectexhandles", func_connectexhandles },
