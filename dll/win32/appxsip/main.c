@@ -109,6 +109,7 @@ struct package
     BOOL count_marker, size_marker, offset_marker;
     BYTE *comment;
     WORD comment_len;
+    BOOL trailing;      /* bytes follow the end record */
     /* parts */
     int signature, content_types, block_map, code_integrity, bundle_manifest;
 };
@@ -277,11 +278,13 @@ static BOOL check_unique_names(struct package *pkg)
     return ret;
 }
 
-/* Finds the end of central directory record: the last one whose comment reaches exactly the end of the file. */
+/* Finds the end of central directory record: the last one whose comment reaches exactly the end of the file or,
+ * failing that, the last one that fits in the file. Bytes after the package are not covered by the signature: such
+ * a package is recognised (as Windows does) but its signature never verifies. */
 static BOOL find_end_record(struct package *pkg, ULONGLONG *end_offset, BYTE *end)
 {
     ULONGLONG size = pkg->src.size;
-    DWORD n, i;
+    DWORD n, i, pass;
     BYTE *tail;
 
     if (size < END_SIZE) return bad_format();
@@ -296,11 +299,16 @@ static BOOL find_end_record(struct package *pkg, ULONGLONG *end_offset, BYTE *en
         free(tail);
         return FALSE;
     }
+    for (pass = 0; pass < 2; pass++)
     for (i = n - END_SIZE + 1; i-- > 0;)
     {
-        if (tail[i] == 'P' && tail[i + 1] == 'K' && tail[i + 2] == 5 && tail[i + 3] == 6 &&
-            (ULONGLONG)i + END_SIZE + get16(tail + i + 20) == n)
+        ULONGLONG record_end;
+
+        if (tail[i] != 'P' || tail[i + 1] != 'K' || tail[i + 2] != 5 || tail[i + 3] != 6) continue;
+        record_end = (ULONGLONG)i + END_SIZE + get16(tail + i + 20);
+        if (pass ? record_end < n : record_end == n)
         {
+            pkg->trailing = pass != 0;
             memcpy(end, tail + i, END_SIZE);
             *end_offset = size - n + i;
             pkg->comment_len = get16(tail + i + 20);
@@ -916,13 +924,19 @@ static BOOL check_info(SIP_SUBJECTINFO *info)
     return TRUE;
 }
 
-/* Opens the subject of INFO as a package. */
-static BOOL open_subject(SIP_SUBJECTINFO *info, struct package *pkg, HANDLE *opened, BOOL write)
+/* Opens the subject of INFO as a package. With WHOLE, the package has to end the file (signing, removing the
+ * signature, digests to sign). */
+static BOOL open_subject(SIP_SUBJECTINFO *info, struct package *pkg, HANDLE *opened, BOOL write, BOOL whole)
 {
     struct source src;
 
     if (!source_from_info(info, &src, opened, write)) return FALSE;
-    if (open_package(pkg, &src, TRUE)) return TRUE;
+    if (open_package(pkg, &src, TRUE))
+    {
+        if (!whole || !pkg->trailing) return TRUE;
+        free_package(pkg);
+        bad_format();
+    }
     if (*opened != INVALID_HANDLE_VALUE)
     {
         DWORD err = GetLastError();
@@ -1010,7 +1024,7 @@ BOOL WINAPI AppxSipGetSignedDataMsg(SIP_SUBJECTINFO *info, DWORD *encoding, DWOR
         SetLastError(TRUST_E_NOSIGNATURE);
         return FALSE;
     }
-    if (!open_subject(info, &pkg, &opened, FALSE)) return FALSE;
+    if (!open_subject(info, &pkg, &opened, FALSE, FALSE)) return FALSE;
     if (pkg.signature < 0)
     {
         close_subject(&pkg, opened);
@@ -1178,7 +1192,7 @@ BOOL WINAPI AppxSipPutSignedDataMsg(SIP_SUBJECTINFO *info, DWORD encoding, DWORD
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    if (!open_subject(info, &pkg, &opened, TRUE)) return FALSE;
+    if (!open_subject(info, &pkg, &opened, TRUE, TRUE)) return FALSE;
     ret = write_tail(&pkg, buf, size);
     if (ret && index) *index = 0;
     close_subject(&pkg, opened);
@@ -1202,7 +1216,7 @@ BOOL WINAPI AppxSipRemoveSignedDataMsg(SIP_SUBJECTINFO *info, DWORD index)
         SetLastError(TRUST_E_NOSIGNATURE);
         return FALSE;
     }
-    if (!open_subject(info, &pkg, &opened, TRUE)) return FALSE;
+    if (!open_subject(info, &pkg, &opened, TRUE, TRUE)) return FALSE;
     if (pkg.signature < 0)
     {
         close_subject(&pkg, opened);
@@ -1249,7 +1263,7 @@ BOOL WINAPI AppxSipCreateIndirectData(SIP_SUBJECTINFO *info, DWORD *size, SIP_IN
         SetLastError(NTE_BAD_ALGID);
         return FALSE;
     }
-    if (!open_subject(info, &pkg, &opened, FALSE)) return FALSE;
+    if (!open_subject(info, &pkg, &opened, FALSE, TRUE)) return FALSE;
     if (!compute_digests(&pkg, alg, hash_len, digests, have))
     {
         DWORD err = GetLastError();
@@ -1420,8 +1434,9 @@ BOOL WINAPI AppxSipVerifyIndirectData(SIP_SUBJECTINFO *info, SIP_INDIRECT_DATA *
         signed_hash[t] = p + 4;
     }
 
-    if (!open_subject(info, &pkg, &opened, FALSE)) return FALSE;
-    if (!sip_info_names(&data->Data.Value, package_kind(&pkg)))
+    if (!open_subject(info, &pkg, &opened, FALSE, FALSE)) return FALSE;
+    /* bytes after the package are not covered by any digest */
+    if (pkg.trailing || !sip_info_names(&data->Data.Value, package_kind(&pkg)))
     {
         close_subject(&pkg, opened);
         SetLastError(TRUST_E_BAD_DIGEST);
