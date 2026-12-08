@@ -124,6 +124,7 @@ list(APPEND SOURCE
     MenuPopupCallbackFailure.c
     ModeChangeDdGlobalFailure.c
     MenuProcessExit.c
+    MenuTwoThreads.c
     MenuUI.c
     MessageStateAnalyzer.c
     MessageWakeBoost.c
