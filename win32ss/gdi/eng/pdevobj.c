@@ -770,6 +770,8 @@ PDEVOBJ_Create(
     if (!ppdev)
     {
         ERR("failed to allocate a PDEV\n");
+        /* no PDEV holds the driver yet: give back the reference the load took */
+        EngUnloadImage(pldev);
         return NULL;
     }
 
@@ -827,8 +829,8 @@ PDEVOBJ_Create(
     if (!PDEVOBJ_bEnablePDEV(ppdev, pdm, NULL))
     {
         ERR("Failed to enable PDEV!\n");
+        /* the release of the last reference unloads the driver of the PDEV (ppdev->pldev) */
         PDEVOBJ_vRelease(ppdev);
-        EngUnloadImage(pldev);
         return NULL;
     }
 
@@ -841,7 +843,6 @@ PDEVOBJ_Create(
     {
         ERR("Failed to create surface\n");
         PDEVOBJ_vRelease(ppdev);
-        EngUnloadImage(pldev);
         return NULL;
     }
 
@@ -850,7 +851,6 @@ PDEVOBJ_Create(
     {
         ERR("Failed to enable DirectDraw\n");
         PDEVOBJ_vRelease(ppdev);
-        EngUnloadImage(pldev);
         return NULL;
     }
 
