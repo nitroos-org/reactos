@@ -51,6 +51,7 @@ static const PENDEF g_pens[] =
     { "solid", 0, { 0 } },
     { "us{3,2}", 2, { 3, 2 } },
     { "us{4,1,2,1}", 4, { 4, 1, 2, 1 } },
+    { "us{2,1,3}", 3, { 2, 1, 3 } },
 };
 
 static HPEN MakePen(const PENDEF *pd)
@@ -67,23 +68,26 @@ static HPEN MakePen(const PENDEF *pd)
 
 /* The pixels of a line on the surface, from the definition of the stepping: along the axis of the larger delta
    (x when the deltas are equal) the coordinate is a + s * i for i = 0 .. D - 1, along the other one
-   a + s * ((D / 2 + i * m) / D). The line is drawn in the segments of the style with an even index, the pattern
-   counted forwards or, when that axis runs down, backwards from its start. */
+   a + s * ((E + i * m) / D), E being half a step and, where the other coordinate increases, one less (a position
+   exactly half way between two pixels takes the one with the smaller coordinate). The line is drawn in the
+   segments of the style with an even index, the pattern counted forwards or, when that axis runs down, backwards
+   from its start; a style with an odd number of segments is the list twice. */
 static void RefLine(LONG x1, LONG y1, LONG x2, LONG y2, const PENDEF *pd, BYTE *ex)
 {
     LONGLONG dx = (LONGLONG)x2 - x1, dy = (LONGLONG)y2 - y1;
     LONGLONG adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
     LONGLONG sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
     BOOL bX = adx >= ady;
-    LONGLONG D = bX ? adx : ady, m = bX ? ady : adx, i, a, b, sa, sb, v, size = 0;
-    int k;
+    LONGLONG D = bX ? adx : ady, m = bX ? ady : adx, i, a, b, sa, sb, v, size = 0, E;
+    int k, n = pd->cStyles * ((pd->cStyles & 1) ? 2 : 1);
 
-    for (k = 0; k < pd->cStyles; k++)
-        size += 3 * (LONGLONG)pd->aStyles[k];
+    for (k = 0; k < n; k++)
+        size += 3 * (LONGLONG)pd->aStyles[k % pd->cStyles];
     if (D == 0)
         return;
     a = bX ? x1 : y1; sa = bX ? sx : sy;        /* the axis that counts */
     b = bX ? y1 : x1; sb = bX ? sy : sx;        /* the other one */
+    E = (sb > 0) ? (D - 1) / 2 : D / 2;
 
     for (v = 0; v < DIMS; v++)
     {
@@ -92,7 +96,7 @@ static void RefLine(LONG x1, LONG y1, LONG x2, LONG y2, const PENDEF *pd, BYTE *
         i = (v - a) * sa;
         if (i < 0 || i >= D)
             continue;
-        c = b + sb * ((D / 2 + i * m) / D);
+        c = b + sb * ((E + i * m) / D);
         if (c < 0 || c >= DIMS)
             continue;
         if (pd->cStyles)
@@ -101,9 +105,9 @@ static void RefLine(LONG x1, LONG y1, LONG x2, LONG y2, const PENDEF *pd, BYTE *
 
             q %= size;
             if (q < 0) q += size;
-            for (k = 0; k < pd->cStyles; k++)
+            for (k = 0; k < n; k++)
             {
-                cum += 3 * (LONGLONG)pd->aStyles[k];
+                cum += 3 * (LONGLONG)pd->aStyles[k % pd->cStyles];
                 if (q < cum)
                     break;
             }
@@ -144,7 +148,7 @@ static void test_ExactPixels(void)
     static BYTE ex[DIMS * DIMS];
     int ip, id, sgnx, sgny, rev;
 
-    for (ip = 0; ip < 3; ip++)
+    for (ip = 0; ip < (int)_countof(g_pens); ip++)
     {
         HPEN pen = MakePen(&g_pens[ip]), old = SelectObject(g_dc, pen);
         int bad = 0, n = 0, drawn = 0;
@@ -215,7 +219,7 @@ static void test_ExactPixelsFar(void)
     static BYTE ex[DIMS * DIMS];
     int ip, is;
 
-    for (ip = 0; ip < 3; ip++)
+    for (ip = 0; ip < (int)_countof(g_pens); ip++)
     {
         HPEN pen = MakePen(&g_pens[ip]), old = SelectObject(g_dc, pen);
 
@@ -250,7 +254,7 @@ static void test_OrdinaryLines(void)
     };
     int ip, i;
 
-    for (ip = 0; ip < 3; ip++)
+    for (ip = 0; ip < (int)_countof(g_pens); ip++)
     {
         HPEN pen = MakePen(&g_pens[ip]), old = SelectObject(g_dc, pen);
 
@@ -563,9 +567,9 @@ static void test_DashUnits(void)
         const char *name;
         int style;          /* PS_* of a CreatePen pen, or -1 for a user style */
         int cStyles;
-        DWORD aStyles[4];
+        DWORD aStyles[5];
         int cRuns;          /* the pattern in pixels: on, off, on, off ... */
-        int aRuns[6];
+        int aRuns[10];
         int total;          /* ink in a 220 pixel horizontal line */
     } pens[] =
     {
@@ -576,6 +580,9 @@ static void test_DashUnits(void)
         { "us{3,2}", -1, 2, { 3, 2 }, 2, { 9, 6 }, 135 },
         { "us{1,1,4,2}", -1, 4, { 1, 1, 4, 2 }, 4, { 3, 3, 12, 6 }, 138 },
         { "us{5}", -1, 1, { 5 }, 2, { 15, 15 }, 115 },
+        /* an odd number of segments: the second turn of the list draws what the first one skipped */
+        { "us{2,1,3}", -1, 3, { 2, 1, 3 }, 6, { 6, 3, 9, 6, 3, 9 }, 112 },
+        { "us{1,2,3,4,5}", -1, 5, { 1, 2, 3, 4, 5 }, 10, { 3, 6, 9, 12, 15, 3, 6, 9, 12, 15 }, 112 },
     };
     LOGBRUSH lb = { BS_SOLID, RGB(0, 0, 0), 0 };
     int ip, il, x;
@@ -625,6 +632,131 @@ static void test_DashUnits(void)
         SelectObject(g_dc, old);
         DeleteObject(pen);
     }
+}
+
+/* A line whose position along the smaller delta is exactly half way between two pixels takes the pixel with the
+   smaller coordinate, in all eight directions, in x- and y-major lines, from either end: the offset of the other
+   coordinate of the pixels from the start is 0 0 1 1 2 2 ... where that coordinate increases, and
+   0 -1 -1 -2 -2 ... where it decreases */
+static void CheckTieLine(int x1, int y1, int x2, int y2)
+{
+    BOOL bX = abs(x2 - x1) >= abs(y2 - y1);
+    int sb = bX ? (y2 > y1 ? 1 : -1) : (x2 > x1 ? 1 : -1);
+    int i, j, got, want;
+
+    Clear();
+    MoveToEx(g_dc, x1, y1, NULL);
+    LineTo(g_dc, x2, y2);
+    GdiFlush();
+    for (i = 0; i < 14; i++)
+    {
+        int c = bX ? x1 + (x2 > x1 ? i : -i) : y1 + (y2 > y1 ? i : -i);
+
+        got = -1000;
+        for (j = 0; j < DIMS; j++)
+        {
+            BOOL on = bX ? ((g_bits[j * DIMS + c] & 0xFFFFFF) != 0xFFFFFF) : ((g_bits[c * DIMS + j] & 0xFFFFFF) != 0xFFFFFF);
+
+            if (on)
+            {
+                got = j - (bX ? y1 : x1);
+                break;
+            }
+        }
+        want = (sb > 0) ? i / 2 : -((i + 1) / 2);
+        ok(got == want, "(%d,%d)-(%d,%d) step %d: offset %d, expected %d\n", x1, y1, x2, y2, i, got, want);
+    }
+}
+
+static void test_TieRounding(void)
+{
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(0, 0, 0)), old = SelectObject(g_dc, pen);
+    int sx, sy, cx = 120, cy = 120;
+
+    for (sy = -1; sy <= 1; sy += 2)
+    {
+        for (sx = -1; sx <= 1; sx += 2)
+        {
+            CheckTieLine(cx, cy, cx + sx * 100, cy + sy * 50);
+            CheckTieLine(cx + sx * 100, cy + sy * 50, cx, cy);
+            CheckTieLine(cx, cy, cx + sx * 50, cy + sy * 100);
+            CheckTieLine(cx + sx * 50, cy + sy * 100, cx, cy);
+        }
+    }
+    SelectObject(g_dc, old);
+    DeleteObject(pen);
+}
+
+/* PS_ALTERNATE is a solid line from CreatePen and one pixel drawn, one skipped from ExtCreatePen; a user style
+   with a segment of length 0 is refused with ERROR_INVALID_PARAMETER */
+static void test_AlternateAndZeroStyles(void)
+{
+    static const DWORD zero1[] = { 0, 3 }, zero2[] = { 3, 0 }, zero3[] = { 2, 0, 1 };
+    LOGBRUSH lb = { BS_SOLID, RGB(0, 0, 0), 0 };
+    HPEN pen, old;
+    LOGPEN lp;
+    int x, bad, ink;
+
+    pen = CreatePen(PS_ALTERNATE, 1, RGB(0, 0, 0));
+    ok(pen != NULL, "CreatePen(PS_ALTERNATE) failed\n");
+    ZeroMemory(&lp, sizeof(lp));
+    lp.lopnStyle = 0xDEAD;
+    ok(GetObjectW(pen, sizeof(lp), &lp) == sizeof(lp), "GetObject failed\n");
+    ok(lp.lopnStyle == PS_SOLID, "CreatePen(PS_ALTERNATE): style %lu\n", lp.lopnStyle);
+    old = SelectObject(g_dc, pen);
+    Clear();
+    MoveToEx(g_dc, 10, 50, NULL);
+    LineTo(g_dc, 230, 50);
+    ink = CountInk();
+    ok(ink == 220, "CreatePen(PS_ALTERNATE): %d pixels, expected 220\n", ink);
+    Clear();
+    MoveToEx(g_dc, 10, 20, NULL);
+    LineTo(g_dc, 230, 130);
+    ink = CountInk();
+    ok(ink == 220, "CreatePen(PS_ALTERNATE), slope 1:2: %d pixels, expected 220\n", ink);
+    SelectObject(g_dc, old);
+    DeleteObject(pen);
+
+    pen = ExtCreatePen(PS_COSMETIC | PS_ALTERNATE, 1, &lb, 0, NULL);
+    ok(pen != NULL, "ExtCreatePen(PS_ALTERNATE) failed\n");
+    old = SelectObject(g_dc, pen);
+    Clear();
+    MoveToEx(g_dc, 10, 50, NULL);
+    LineTo(g_dc, 230, 50);
+    GdiFlush();
+    for (x = 10, bad = 0; x < 230; x++)
+        bad += (((g_bits[50 * DIMS + x] & 0xFFFFFF) != 0xFFFFFF) != !((x - 10) & 1));
+    ok(bad == 0, "ExtCreatePen(PS_ALTERNATE): %d pixels of the row differ from one on, one off\n", bad);
+    ok(CountInk() == 110, "ExtCreatePen(PS_ALTERNATE): %d pixels\n", CountInk());
+    Clear();
+    MoveToEx(g_dc, 10, 20, NULL);
+    LineTo(g_dc, 230, 130);
+    GdiFlush();
+    for (x = 10, bad = 0; x < 230; x++)
+    {
+        BOOL on = ColumnHasInk(x);
+
+        bad += (on != !((x - 10) & 1));
+    }
+    ok(bad == 0, "ExtCreatePen(PS_ALTERNATE), slope 1:2: %d columns differ\n", bad);
+    SelectObject(g_dc, old);
+    DeleteObject(pen);
+
+    SetLastError(0xDEADBEEF);
+    pen = ExtCreatePen(PS_COSMETIC | PS_USERSTYLE, 1, &lb, 2, zero1);
+    ok(pen == NULL, "ExtCreatePen with the style {0,3} succeeded\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    if (pen) DeleteObject(pen);
+    SetLastError(0xDEADBEEF);
+    pen = ExtCreatePen(PS_COSMETIC | PS_USERSTYLE, 1, &lb, 2, zero2);
+    ok(pen == NULL, "ExtCreatePen with the style {3,0} succeeded\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    if (pen) DeleteObject(pen);
+    SetLastError(0xDEADBEEF);
+    pen = ExtCreatePen(PS_COSMETIC | PS_USERSTYLE, 1, &lb, 3, zero3);
+    ok(pen == NULL, "ExtCreatePen with the style {2,0,1} succeeded\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    if (pen) DeleteObject(pen);
 }
 
 /* A line far longer than the surface still draws its visible part with LineTo and with a Polyline of two points
@@ -682,6 +814,8 @@ START_TEST(LineHugeCoords)
     SetROP2(g_dc, R2_COPYPEN);
 
     test_DashUnits();
+    test_TieRounding();
+    test_AlternateAndZeroStyles();
     test_LongLineVisible();
     test_OrdinaryLines();
     test_ExactPixels();
