@@ -870,6 +870,7 @@ HvpRecoverHiveFromLog(
     ULONG FileOffset;
     ULONG StorageLength;
     ULONG VectorSize;
+    ULONG VectorOffset;
     ULONG BlockIndex;
     ULONG LogIndex;
     ULONG DirtyCount;
@@ -965,8 +966,9 @@ HvpRecoverHiveFromLog(
 
     /* Read the dirty vector, sized from the hive length as HvpWriteLog does it */
     StorageLength = LogHeader->Length / HBLOCK_SIZE;
-    VectorSize = ROUND_UP(sizeof(HV_LOG_DIRTY_SIGNATURE) + ROUND_UP(StorageLength, sizeof(ULONG) * 8), HSECTOR_SIZE);
-    if ((ULONGLONG)HV_LOG_HEADER_SIZE + VectorSize > (ULONGLONG)LogFileSize.QuadPart)
+    VectorOffset = HV_LOG_VECTOR_OFFSET(Hive);
+    VectorSize = ROUND_UP(sizeof(HV_LOG_DIRTY_SIGNATURE) + ROUND_UP(StorageLength, sizeof(ULONG) * 8), HV_CLUSTER_SIZE(Hive));
+    if ((ULONGLONG)VectorOffset + VectorSize > (ULONGLONG)LogFileSize.QuadPart)
     {
         DPRINT1("The hive log ends before its dirty vector\n");
         goto Quit;
@@ -980,7 +982,7 @@ HvpRecoverHiveFromLog(
         goto Quit;
     }
 
-    FileOffset = HV_LOG_HEADER_SIZE;
+    FileOffset = VectorOffset;
     Success = Hive->FileRead(Hive,
                              HFILE_TYPE_LOG,
                              &FileOffset,
@@ -1014,8 +1016,8 @@ HvpRecoverHiveFromLog(
     }
 
     /* The log must hold every dirty block, at offsets that fit in a ULONG */
-    if ((ULONGLONG)HV_LOG_HEADER_SIZE + VectorSize + (ULONGLONG)DirtyCount * HBLOCK_SIZE > (ULONGLONG)LogFileSize.QuadPart ||
-        (ULONGLONG)HV_LOG_HEADER_SIZE + VectorSize + (ULONGLONG)DirtyCount * HBLOCK_SIZE > MAXULONG)
+    if ((ULONGLONG)VectorOffset + VectorSize + (ULONGLONG)DirtyCount * HBLOCK_SIZE > (ULONGLONG)LogFileSize.QuadPart ||
+        (ULONGLONG)VectorOffset + VectorSize + (ULONGLONG)DirtyCount * HBLOCK_SIZE > MAXULONG)
     {
         DPRINT1("The hive log ends before its %u dirty blocks\n", DirtyCount);
         goto Quit;
@@ -1032,7 +1034,7 @@ HvpRecoverHiveFromLog(
     /* Read every dirty block once before the first write */
     for (LogIndex = 0; LogIndex < DirtyCount; LogIndex++)
     {
-        FileOffset = HV_LOG_HEADER_SIZE + VectorSize + LogIndex * HBLOCK_SIZE;
+        FileOffset = VectorOffset + VectorSize + LogIndex * HBLOCK_SIZE;
         Success = Hive->FileRead(Hive,
                                  HFILE_TYPE_LOG,
                                  &FileOffset,
@@ -1054,7 +1056,7 @@ HvpRecoverHiveFromLog(
         if (DirtyVector[BlockIndex + sizeof(HV_LOG_DIRTY_SIGNATURE)] != HV_LOG_DIRTY_BLOCK)
             continue;
 
-        FileOffset = HV_LOG_HEADER_SIZE + VectorSize + LogIndex * HBLOCK_SIZE;
+        FileOffset = VectorOffset + VectorSize + LogIndex * HBLOCK_SIZE;
         Success = Hive->FileRead(Hive,
                                  HFILE_TYPE_LOG,
                                  &FileOffset,

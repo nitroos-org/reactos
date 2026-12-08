@@ -295,6 +295,29 @@ static int kj_dev_flush(struct block_device *b)
 	return b->kshim_gone || ngos_dev_flush(b->osdev);
 }
 
+/*
+ * The masks count 512-byte sectors; the device's own sector may be larger (4 KiB: a page is one sector).  The journal holds,
+ * and writes in place, whole device sectors only: kj_unit is the device sector in bytes (at least KJ_SECT, at most a page;
+ * ngc_mount keeps larger ones read-only), kj_units widens a mask to the device sectors it touches.
+ */
+static unsigned int kj_unit(const struct block_device *b)
+{
+	return b->logical_block_size > KJ_SECT ? b->logical_block_size : KJ_SECT;
+}
+static u8 kj_units(const struct block_device *b, u8 m)
+{
+	unsigned int per = kj_unit(b) / KJ_SECT;
+	u8 w = 0;
+	if (per <= 1)
+		return m;
+	for (unsigned int s = 0; s < 8; s += per) {
+		u8 g = (u8)(((1u << per) - 1) << s);
+		if (m & g)
+			w |= g;
+	}
+	return w;
+}
+
 int kj_page_dev(const struct kj_ext *ext, int next, u64 page, u64 *dev)
 {
 	for (int i = 0; i < next; i++)
@@ -903,6 +926,31 @@ int kshim_jnl_stage_add(struct block_device *b, u64 off, const void *data, u32 l
 		memcpy(e->data + in, data, n);
 		for (u32 s = in / KJ_SECT; s < (in + n) / KJ_SECT; s++)
 			e->mask |= (u8)(1u << s);
+		/*
+		 * A device sector larger than KJ_SECT goes in place whole: the parts of it not given here are taken as they are now
+		 * (the device under the overlays), before the next part of this stage may give them.
+		 */
+		if (kj_units(b, e->mask) != e->mask) {
+			unsigned int us = kj_unit(b);
+			u8 *t = kmalloc(us, GFP_NOFS);
+			if (!t)
+				return -ENOMEM;
+			for (u32 u = 0; u < KJ_PAGE; u += us) {
+				u8 g = kj_units(b, (u8)(1u << (u / KJ_SECT)));
+				if (!(e->mask & g) || (e->mask & g) == g)
+					continue;
+				if (kj_dev_read(b, blk * KJ_PAGE + u, t, us)) {
+					kfree(t);
+					return -EIO;
+				}
+				kshim_jnl_patch(b, 0, blk * KJ_PAGE + u, t, us);
+				for (u32 s = u; s < u + us; s += KJ_SECT)
+					if (!(e->mask & (1u << (s / KJ_SECT))))
+						memcpy(e->data + s, t + (s - u), KJ_SECT);
+				e->mask |= g;
+			}
+			kfree(t);
+		}
 		data = (const u8 *)data + n;
 		off += n;
 		len -= n;
@@ -1584,6 +1632,9 @@ void kshim_jnl_set_aux(struct block_device *b, u64 aux)
 int kshim_jnl_capture(struct block_device *b, u64 off, const u8 *buf, size_t len)
 {
 	struct kshim_jnl *j = b->jnl;
+	unsigned int us = kj_unit(b);
+	u8 *usec = NULL;	/* a device sector larger than KJ_SECT, read for the part of it the write does not cover */
+	int err = 0;
 #if DBG
 	if (j->capture_fault && j->strict) {
 		if (j->capture_fault++ == 1)
@@ -1609,7 +1660,8 @@ int kshim_jnl_capture(struct block_device *b, u64 off, const u8 *buf, size_t len
 				e->data = kzalloc(KJ_PAGE, GFP_NOFS);
 			if (!e || !e->data) {
 				kfree(e);
-				return -ENOMEM;
+				err = -ENOMEM;
+				goto out;
 			}
 			e->blk = blk;
 			e->next = j->hash[blk % KJ_BUCKETS];
@@ -1619,26 +1671,53 @@ int kshim_jnl_capture(struct block_device *b, u64 off, const u8 *buf, size_t len
 		}
 		/*
 		 * A partial sector not held yet starts from the sealed copy (the device may not have it yet),
-		 * else from the device copy; bits change only after that.
+		 * else from the device copy; bits change only after that.  The sector is the device's (kj_unit):
+		 * on a disk with 4 KiB sectors what the write does not cover of its page is filled the same way.
 		 */
-		for (size_t s = in / KJ_SECT * KJ_SECT; s < in + n; s += KJ_SECT) {
+		for (size_t u = in / us * us; u < in + n; u += us) {
+			u8 g = kj_units(b, (u8)(1u << (u / KJ_SECT)));
 			struct kj_ent *se;
-			if ((e->mask & (1u << (s / KJ_SECT))) || (s >= in && s + KJ_SECT <= in + n))
+			int have = 0;
+			if ((e->mask & g) == g || (u >= in && u + us <= in + n))
 				continue;
 			se = kj_find_s(j, blk);
-			if (se && (se->mask & (1u << (s / KJ_SECT))))
-				memcpy(e->data + s, se->data + s, KJ_SECT);
-			else if (kj_dev_read(b, blk * KJ_PAGE + s, e->data + s, KJ_SECT))
-				return -EIO;
+			for (size_t s = u; s < u + us && !err; s += KJ_SECT) {
+				if ((e->mask & (1u << (s / KJ_SECT))) || (s >= in && s + KJ_SECT <= in + n))
+					continue;
+				if (se && (se->mask & (1u << (s / KJ_SECT)))) {
+					memcpy(e->data + s, se->data + s, KJ_SECT);
+				} else if (us == KJ_SECT) {
+					if (kj_dev_read(b, blk * KJ_PAGE + s, e->data + s, KJ_SECT))
+						err = -EIO;
+				} else {
+					if (!usec)
+						usec = kmalloc(us, GFP_NOFS);
+					if (!usec)
+						err = -ENOMEM;
+					else if (!have && kj_dev_read(b, blk * KJ_PAGE + u, usec, us))
+						err = -EIO;
+					else
+						memcpy(e->data + s, usec + (s - u), KJ_SECT);
+					have = 1;
+				}
+			}
+			if (err)
+				goto out;
 		}
 		memcpy(e->data + in, buf, n);
-		for (size_t s = in / KJ_SECT * KJ_SECT; s < in + n; s += KJ_SECT)
-			e->mask |= 1u << (s / KJ_SECT);
+		{
+			u8 m = 0;
+			for (size_t s = in / KJ_SECT * KJ_SECT; s < in + n; s += KJ_SECT)
+				m |= (u8)(1u << (s / KJ_SECT));
+			e->mask |= kj_units(b, m);
+		}
 		off += n;
 		buf += n;
 		len -= n;
 	}
-	return 0;
+out:
+	kfree(usec);
+	return err;
 }
 
 /* True when the overlay holds any sector of [off, off+len): a write there must go through kshim_dev_rw. */
@@ -1868,10 +1947,14 @@ static void kj_batch_add(struct kj_batch *w, u64 dev, const void *data, size_t l
 	w->used += len;
 }
 
-/* The sectors of @mask of @e, adjacent ones in one transfer. */
+/*
+ * The sectors of @mask of @e, adjacent ones in one transfer.  Whole device sectors (kj_units): a 512-byte part of a 4 KiB
+ * sector goes with the rest of that sector, which the overlay holds whole (kshim_jnl_capture).
+ */
 static void kj_apply_ent_m(struct kj_batch *w, struct kj_ent *e, u8 mask)
 {
 	u64 base = e->blk * KJ_PAGE;
+	mask = kj_units(w->b, mask) & e->mask;
 	kshim_home_mark(w->b, base, KJ_PAGE);	/* the volume's place changes: before anything of the page is sent */
 	if (mask == 0xff) {
 		kj_batch_add(w, base, e->data, KJ_PAGE);
@@ -2129,10 +2212,18 @@ static int kj_apply_ranges(struct block_device *b, struct kj_ent **v, unsigned l
 					fin[i] |= (u8)(1u << s);
 			}
 			if (up) {
+				/* whole device sectors: what is not merged of one is the device's own copy (tmp) */
+				up = kj_units(b, up);
 				kshim_home_mark(b, v[i]->blk * KJ_PAGE, KJ_PAGE);
-				for (int s = 0; s < 8; s++)
-					if (up & (1u << s))
-						kj_batch_add(&w, v[i]->blk * KJ_PAGE + s * KJ_SECT, tmp + s * KJ_SECT, KJ_SECT);
+				for (int s = 0; s < 8; s++) {
+					int z = s;
+					if (!(up & (1u << s)))
+						continue;
+					while (z + 1 < 8 && (up & (1u << (z + 1))))
+						z++;
+					kj_batch_add(&w, v[i]->blk * KJ_PAGE + s * KJ_SECT, tmp + s * KJ_SECT, (z - s + 1) * KJ_SECT);
+					s = z;
+				}
 				set++;
 			}
 			clear += fin[i] != 0;

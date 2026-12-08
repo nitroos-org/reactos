@@ -356,7 +356,7 @@ RegLoadHiveLog(
  * setup-time log of a hive that is no longer logged,
  * fails these checks.
  *
- * The log holds its base block (HV_LOG_HEADER_SIZE bytes),
+ * The log holds its base block (one sector of its volume),
  * the dirty vector (a signature and one byte per block,
  * rounded up as HvpWriteLog does it), then the dirty blocks.
  * Everything is checked before the hive is written to.
@@ -377,7 +377,7 @@ RegRecoverHiveFromLog(
     CHAR FullLogFileName[MAX_PATH];
     PVOID LogData;
     ULONG LogSize;
-    ULONG StorageLength, VectorSize;
+    ULONG StorageLength, VectorSize, VectorOffset;
     ULONG BlockIndex, LogIndex, DirtyCount;
     PUCHAR LogDataPhysical, DirtyVector, DirtyBlocks;
     PHBASE_BLOCK HiveBaseBlock;
@@ -430,11 +430,25 @@ RegRecoverHiveFromLog(
     }
 
     /* Make sure the dirty vector is there and holds its signature */
+    /*
+     * The kernel writes the log in whole sectors of its volume: the base
+     * block takes one sector and the dirty vector starts at the next one
+     * (512 bytes to 4 KiB). The first sector boundary that holds the
+     * signature is the sector size; the rest of the base block's sector
+     * is never a signature (zeros or the reserved part of a base block).
+     */
     StorageLength = LogBaseBlock->Length / HBLOCK_SIZE;
-    VectorSize = ROUND_UP(sizeof(HV_LOG_DIRTY_SIGNATURE) + ROUND_UP(StorageLength, sizeof(ULONG) * 8), HSECTOR_SIZE);
-    DirtyVector = LogDataPhysical + HV_LOG_HEADER_SIZE;
-    if (LogSize - HV_LOG_HEADER_SIZE < VectorSize ||
-        *((PULONG)DirtyVector) != HV_LOG_DIRTY_SIGNATURE)
+    for (VectorOffset = HV_LOG_HEADER_SIZE; VectorOffset <= HBLOCK_SIZE; VectorOffset *= 2)
+    {
+        if (LogSize >= VectorOffset + sizeof(ULONG) &&
+            *((PULONG)(LogDataPhysical + VectorOffset)) == HV_LOG_DIRTY_SIGNATURE)
+        {
+            break;
+        }
+    }
+    VectorSize = ROUND_UP(sizeof(HV_LOG_DIRTY_SIGNATURE) + ROUND_UP(StorageLength, sizeof(ULONG) * 8), VectorOffset);
+    DirtyVector = LogDataPhysical + VectorOffset;
+    if (VectorOffset > HBLOCK_SIZE || LogSize - VectorOffset < VectorSize)
     {
         ERR("The hive log dirty vector is missing or has no signature\n");
         return FALSE;
@@ -461,7 +475,7 @@ RegRecoverHiveFromLog(
         }
     }
     DirtyBlocks = DirtyVector + VectorSize;
-    if ((LogSize - HV_LOG_HEADER_SIZE - VectorSize) / HBLOCK_SIZE < DirtyCount)
+    if ((LogSize - VectorOffset - VectorSize) / HBLOCK_SIZE < DirtyCount)
     {
         ERR("The hive log holds fewer than its %lu dirty blocks\n", DirtyCount);
         return FALSE;

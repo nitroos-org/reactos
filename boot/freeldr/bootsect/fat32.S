@@ -204,7 +204,9 @@ ReadSectorsSetupDiskAddressPacket:
     push bx
     mov  ebx, dword ptr ds:[LBASectorsRead]
     add  eax, ebx                           // Increment sector to read
-    shl  ebx, 5
+    mov  dx, word ptr BP_REL(BytesPerSector)
+    shr  dx, 4
+    imul bx, dx                             // Paragraphs read: sectors * BytesPerSector / 16
     mov  dx, es
     add  dx, bx                             // Setup read buffer for next sector
     mov  es, dx
@@ -341,9 +343,10 @@ ContinueSearch:
 
     // Now we have to find our way through the root directory to
     // The FREELDR.SYS file
-    xor  bx,bx
-    mov  bl, byte ptr BP_REL(SectsPerCluster)
-    shl  bx, 4              // BX = BX * 512 / 32
+    mov  bx, word ptr BP_REL(BytesPerSector)
+    shr  bx, 5              // Directory entries per sector
+    movzx ax, byte ptr BP_REL(SectsPerCluster)
+    imul bx, ax             // BX = SectsPerCluster * BytesPerSector / 32
     mov  ax, HEX(2000)      // We loaded at 2000:0000
     mov  es, ax
     xor  di, di
@@ -406,9 +409,10 @@ LoadFile:
     call ReadCluster
     pop  es
 
-    xor  bx, bx
-    mov  bl, byte ptr BP_REL(SectsPerCluster)
-    shl  bx, 5                  // BX = BX * 512 / 16
+    mov  bx, word ptr BP_REL(BytesPerSector)
+    shr  bx, 4                  // Paragraphs per sector
+    movzx ax, byte ptr BP_REL(SectsPerCluster)
+    imul bx, ax                 // BX = SectsPerCluster * BytesPerSector / 16
     mov  ax, es                 // Increment the load address by
     add  ax, bx                 // The size of a cluster
     mov  es, ax

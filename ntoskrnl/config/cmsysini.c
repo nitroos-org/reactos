@@ -1436,11 +1436,18 @@ CmpLoadHiveThread(IN PVOID StartContext)
             /* Get the real size of the hive */
             Length = CmHive->Hive.Storage[Stable].Length + HBLOCK_SIZE;
 
-            /* Check if the cluster size doesn't match */
-            if (CmHive->Hive.Cluster != ClusterSize)
+            /*
+             * The boot loader read the hive with a cluster of 1: from now on it is
+             * written to its files, without intermediate buffering, in whole
+             * sectors of the volume (a 4 KiB-sector volume refuses 512-byte
+             * multiples). The cluster sets only the size and place of those writes
+             * (the base block buffer is a whole HBLOCK_SIZE).
+             */
+            if (CmHive->Hive.Cluster != ClusterSize && ClusterSize <= HSECTOR_COUNT)
             {
-                DPRINT1("FIXME: Support for CmHive->Hive.Cluster (%lu) != ClusterSize (%lu) is unimplemented!\n",
-                        CmHive->Hive.Cluster, ClusterSize);
+                DPRINT1("Hive 0x%p: cluster %lu -> %lu (sectors of %lu bytes)\n",
+                        CmHive, CmHive->Hive.Cluster, ClusterSize, ClusterSize * HSECTOR_SIZE);
+                CmHive->Hive.Cluster = ClusterSize;
             }
 
             /* Set the file size */

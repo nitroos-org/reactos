@@ -118,6 +118,30 @@ DiskDetectPartitionType(
     TRACE("Drive 0x%X partition type unknown\n", DriveNumber);
 }
 
+/*
+ * The unit of an MBR partition table: the disk's own sectors (4 KiB on a disk
+ * with 4 KiB sectors), as the partition manager writes it. An optical disc
+ * (2048-byte sectors) that carries an MBR is a hybrid image, whose table
+ * counts 512-byte units.
+ */
+static ULONG
+DiskMbrSectorSize(
+    _In_ UCHAR DriveNumber,
+    _In_ ULONG SectorSize)
+{
+    GEOMETRY Geometry;
+
+    if (SectorSize == 0)
+    {
+        if (!MachDiskGetDriveGeometry(DriveNumber, &Geometry))
+            return 512;
+        SectorSize = Geometry.BytesPerSector;
+    }
+    if (SectorSize <= 512 || SectorSize > 4096 || SectorSize == 2048 || (SectorSize & (SectorSize - 1)))
+        return 512;
+    return SectorSize;
+}
+
 // FIXME: This function is specific to BIOS-based PC platform.
 BOOLEAN
 DiskGetBootPartitionEntry(
@@ -125,19 +149,12 @@ DiskGetBootPartitionEntry(
     _Out_opt_ PPARTITION_INFORMATION PartitionEntry,
     _Out_ PULONG BootPartition)
 {
-#if 0
-    GEOMETRY Geometry;
-    if (!MachDiskGetDriveGeometry(DriveNumber, &Geometry))
-        return FALSE;
-#endif
-
     switch (DiskPartitionType[DriveNumber])
     {
         case PARTITION_STYLE_MBR:
         {
             return DiskGetActivePartitionEntry(DriveNumber,
-            /* MBR partition table always uses 512-byte sectors per specification */
-                                               512, // Geometry.BytesPerSector
+                                               DiskMbrSectorSize(DriveNumber, 0),
                                                PartitionEntry, BootPartition);
         }
         case PARTITION_STYLE_GPT:
@@ -199,8 +216,7 @@ DiskGetPartitionEntry(
         case PARTITION_STYLE_MBR:
         {
             return DiskGetMbrPartitionEntry(DriveNumber,
-            /* MBR partition table always uses 512-byte sectors per specification */
-                                            512, // SectorSize
+                                            DiskMbrSectorSize(DriveNumber, SectorSize),
                                             PartitionNumber,
                                             PartitionEntry);
         }

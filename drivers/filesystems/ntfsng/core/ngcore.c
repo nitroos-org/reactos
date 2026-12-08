@@ -484,8 +484,11 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	err = ngc_init();
 	if (err)
 		return err;
-	/* The journal keeps 512-byte sectors (masks, replay, partial-page capture): not on 4Kn disks. */
-	if (want_rw && sector_size != 512) {
+	/*
+	 * The journal holds and writes whole device sectors of up to a page (kj_unit in kshim_jnl.c): 512 bytes to 4 KiB.
+	 * Larger ones, or a size that is not a power of two, stay read-only.
+	 */
+	if (want_rw && (sector_size < 512 || sector_size > 4096 || (sector_size & (sector_size - 1)))) {
 		want_rw = 0;
 		big_sectors = 1;
 	}
@@ -574,7 +577,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	v->bdev = b;
 	b->bd_super = v->sb;
 	v->sb->s_flags |= SB_ACTIVE;
-	*why_ro = want_rw ? NULL : big_sectors ? "sectors larger than 512 bytes (the journal needs 512)" : "read-only requested";
+	*why_ro = want_rw ? NULL : big_sectors ? "device sectors the journal cannot hold (it takes 512 bytes to 4 KiB)" : "read-only requested";
 	/*
 	 * A boot sector that claims more than the device has (a partition shrunk without its file system, a damaged or crafted
 	 * boot sector): every "inside the volume" bound of the core (runs, the allocator, $MFT) would reach past the device,
@@ -588,6 +591,13 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			outside = "the boot sector says the volume is larger than its partition: what lies past the partition's end is not this volume's";
 		else if (jerr0 == -ERANGE)
 			outside = "$LogFile lies outside the volume or over its boot sectors, $MFT or $MFTMirr: the journal would write there";
+		/*
+		 * MFT records smaller than a device sector (1 KiB records on a 4 KiB-sector disk): the journal cannot hold them
+		 * (ngj_probe refuses it) and every record write would go in place, two records per sector, unjournaled.  Read-only,
+		 * as all such volumes were before the journal took sectors larger than 512 bytes.
+		 */
+		else if (vol->mft_record_size < sector_size)
+			outside = "MFT records smaller than the device sector: the journal cannot hold them";
 	}
 	if (want_rw) {
 		/* Our journal clears the dirty flag in the write pass: in the check pass it only marks an unclean shutdown. */

@@ -2249,6 +2249,23 @@ Return Value:
                     try_return( Status = STATUS_NOT_IMPLEMENTED );
                 }
 
+#ifdef __REACTOS__
+                //
+                //  The transfer is rounded up to the sector, but the caller's
+                //  buffer is not: a paging write comes in whole pages, any other
+                //  one only has ByteCount bytes.  A write that does not end on a
+                //  sector (a kernel caller: NtWriteFile refuses one from user mode)
+                //  would lock and send what lies past its buffer, and fault if
+                //  nothing is mapped there.  Refuse it.
+                //
+
+                if (!PagingIo && (BytesToWrite > IrpSp->Parameters.Write.Length)) {
+
+                    DebugTrace( 0, Dbg, "FatCommonWrite -> STATUS_INVALID_PARAMETER (not whole sectors)\n", 0);
+                    try_return( Status = STATUS_INVALID_PARAMETER );
+                }
+#endif
+
                 //
                 // If this noncached transfer is at least one sector beyond
                 // the current ValidDataLength in the Fcb, then we have to

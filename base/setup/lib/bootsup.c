@@ -908,8 +908,6 @@ InstallMbrBootCode(
 {
     NTSTATUS Status;
     UNICODE_STRING Name;
-    IO_STATUS_BLOCK IoStatusBlock;
-    LARGE_INTEGER FileOffset;
     BOOTCODE OrigBootSector = {0};
     BOOTCODE NewBootSector  = {0};
 
@@ -946,17 +944,8 @@ C_ASSERT(sizeof(PARTITION_SECTOR) == SECTORSIZE);
     /* Free the original bootsector */
     FreeBootCode(&OrigBootSector);
 
-    /* Write the new bootsector to DstPath */
-    FileOffset.QuadPart = 0ULL;
-    Status = NtWriteFile(DstPath,
-                         NULL,
-                         NULL,
-                         NULL,
-                         &IoStatusBlock,
-                         NewBootSector.BootCode,
-                         NewBootSector.Length,
-                         &FileOffset,
-                         NULL);
+    /* Write the new bootsector to DstPath (the first 512 bytes of its first sector) */
+    Status = WriteHandleBytes(DstPath, 0ULL, NewBootSector.BootCode, NewBootSector.Length);
 
     /* Free the new bootsector */
     FreeBootCode(&NewBootSector);

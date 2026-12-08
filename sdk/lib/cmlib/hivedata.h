@@ -45,6 +45,17 @@
 
 #define HV_LOG_HEADER_SIZE              FIELD_OFFSET(HBASE_BLOCK, Reserved2)
 
+/*
+ * The hive files are read and written without intermediate buffering, in
+ * whole sectors of the volume: Hive->Cluster counts 512-byte units per sector
+ * (cminit.c, from FileFsSizeInformation.BytesPerSector). In the log the base
+ * block takes one such sector, the dirty vector follows it in whole sectors,
+ * then the dirty blocks. With 512-byte sectors (Cluster 1) this is the layout
+ * the log always had.
+ */
+#define HV_CLUSTER_SIZE(Hive)           ((Hive)->Cluster * HSECTOR_SIZE)
+#define HV_LOG_VECTOR_OFFSET(Hive)      ROUND_UP(HV_LOG_HEADER_SIZE, HV_CLUSTER_SIZE(Hive))
+
 //
 // Clean Block identifier
 //

@@ -415,8 +415,6 @@ InstallFatBootCode(
 {
     NTSTATUS Status;
     UNICODE_STRING Name;
-    IO_STATUS_BLOCK IoStatusBlock;
-    LARGE_INTEGER FileOffset;
     BOOTCODE OrigBootSector = {0};
     BOOTCODE NewBootSector  = {0};
 
@@ -447,17 +445,8 @@ InstallFatBootCode(
     /* Free the original bootsector */
     FreeBootCode(&OrigBootSector);
 
-    /* Write the new bootsector to DstPath */
-    FileOffset.QuadPart = 0ULL;
-    Status = NtWriteFile(DstPath,
-                         NULL,
-                         NULL,
-                         NULL,
-                         &IoStatusBlock,
-                         NewBootSector.BootCode,
-                         NewBootSector.Length,
-                         &FileOffset,
-                         NULL);
+    /* Write the new bootsector to DstPath (the first 512 bytes of its first sector) */
+    Status = WriteHandleBytes(DstPath, 0ULL, NewBootSector.BootCode, NewBootSector.Length);
 
     /* Free the new bootsector */
     FreeBootCode(&NewBootSector);
@@ -473,9 +462,8 @@ InstallFat32BootCode(
 {
     NTSTATUS Status;
     UNICODE_STRING Name;
-    IO_STATUS_BLOCK IoStatusBlock;
-    LARGE_INTEGER FileOffset;
     USHORT BackupBootSector = 0;
+    ULONG BytesPerSector;
     BOOTCODE OrigBootSector = {0};
     BOOTCODE NewBootSector  = {0};
 
@@ -485,6 +473,16 @@ InstallFat32BootCode(
                                   FAT32_BOOTSECTOR_SIZE);
     if (!NT_SUCCESS(Status))
         return Status;
+
+    /*
+     * The sectors the boot code and the volume count (the backup boot sector,
+     * sector 14 that holds the second half of our boot code) are the volume's:
+     * 4 KiB on a disk with 4 KiB sectors. Each half of the boot code takes the
+     * first 512 bytes of its sector.
+     */
+    BytesPerSector = ((PFAT32_BOOTSECTOR)OrigBootSector.BootCode)->BytesPerSector;
+    if (BytesPerSector < FAT32_BOOTSECTOR_SIZE || BytesPerSector > 4096 || (BytesPerSector & (BytesPerSector - 1)))
+        BytesPerSector = FAT32_BOOTSECTOR_SIZE;
 
     /* Allocate and read the new bootsector (2 sectors) from SrcPath */
     RtlInitUnicodeString(&Name, SrcPath);
@@ -521,20 +519,15 @@ InstallFat32BootCode(
     /* Free the original bootsector */
     FreeBootCode(&OrigBootSector);
 
-    /* Write the first sector of the new bootcode to DstPath sector 0 */
-    FileOffset.QuadPart = 0ULL;
-    Status = NtWriteFile(DstPath,
-                         NULL,
-                         NULL,
-                         NULL,
-                         &IoStatusBlock,
-                         NewBootSector.BootCode,
-                         FAT32_BOOTSECTOR_SIZE,
-                         &FileOffset,
-                         NULL);
+    /* A boot sector file is an image of 512-byte sectors */
+    if (DstPath != RootPartition)
+        BytesPerSector = FAT32_BOOTSECTOR_SIZE;
+
+    /* Write the first half of the new bootcode to DstPath sector 0 */
+    Status = WriteHandleBytes(DstPath, 0ULL, NewBootSector.BootCode, FAT32_BOOTSECTOR_SIZE);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("NtWriteFile() failed (Status %lx)\n", Status);
+        DPRINT1("Writing the boot sector failed (Status %lx)\n", Status);
         FreeBootCode(&NewBootSector);
         return Status;
     }
@@ -544,40 +537,27 @@ InstallFat32BootCode(
         /* Copy to a disk: Write the backup bootsector */
         if ((BackupBootSector != 0x0000) && (BackupBootSector != 0xFFFF))
         {
-            FileOffset.QuadPart = (ULONGLONG)((ULONG)BackupBootSector * FAT32_BOOTSECTOR_SIZE);
-            Status = NtWriteFile(DstPath,
-                                 NULL,
-                                 NULL,
-                                 NULL,
-                                 &IoStatusBlock,
-                                 NewBootSector.BootCode,
-                                 FAT32_BOOTSECTOR_SIZE,
-                                 &FileOffset,
-                                 NULL);
+            Status = WriteHandleBytes(DstPath,
+                                      (ULONGLONG)BackupBootSector * BytesPerSector,
+                                      NewBootSector.BootCode,
+                                      FAT32_BOOTSECTOR_SIZE);
             if (!NT_SUCCESS(Status))
             {
-                DPRINT1("NtWriteFile() failed (Status %lx)\n", Status);
+                DPRINT1("Writing the backup boot sector failed (Status %lx)\n", Status);
                 FreeBootCode(&NewBootSector);
                 return Status;
             }
         }
     }
 
-    /* Write the second sector of the new bootcode to boot disk sector 14 */
-    // FileOffset.QuadPart = (ULONGLONG)(14 * FAT32_BOOTSECTOR_SIZE);
-    FileOffset.QuadPart = 14 * FAT32_BOOTSECTOR_SIZE;
-    Status = NtWriteFile(DstPath,   // or really RootPartition ???
-                         NULL,
-                         NULL,
-                         NULL,
-                         &IoStatusBlock,
-                         ((PUCHAR)NewBootSector.BootCode + FAT32_BOOTSECTOR_SIZE),
-                         FAT32_BOOTSECTOR_SIZE,
-                         &FileOffset,
-                         NULL);
+    /* Write the second half of the new bootcode to sector 14, where the boot sector reads it */
+    Status = WriteHandleBytes(DstPath,   // or really RootPartition ???
+                              14ULL * BytesPerSector,
+                              (PUCHAR)NewBootSector.BootCode + FAT32_BOOTSECTOR_SIZE,
+                              FAT32_BOOTSECTOR_SIZE);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("NtWriteFile() failed (Status %lx)\n", Status);
+        DPRINT1("Writing sector 14 failed (Status %lx)\n", Status);
     }
 
     /* Free the new bootsector */
@@ -701,8 +681,6 @@ InstallNtfsBootCode(
 {
     NTSTATUS Status;
     UNICODE_STRING Name;
-    IO_STATUS_BLOCK IoStatusBlock;
-    LARGE_INTEGER FileOffset;
     BOOTCODE OrigBootSector = {0};
     BOOTCODE NewBootSector  = {0};
 
@@ -730,19 +708,10 @@ InstallNtfsBootCode(
                   FIELD_OFFSET(NTFS_BOOTSECTOR, BootStrap) - FIELD_OFFSET(NTFS_BOOTSECTOR, OEMID));
 
     /* Write sector 0 */
-    FileOffset.QuadPart = 0ULL;
-    Status = NtWriteFile(DstPath,
-                         NULL,
-                         NULL,
-                         NULL,
-                         &IoStatusBlock,
-                         NewBootSector.BootCode,
-                         NewBootSector.Length,
-                         &FileOffset,
-                         NULL);
+    Status = WriteHandleBytes(DstPath, 0ULL, NewBootSector.BootCode, NewBootSector.Length);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("NtWriteFile() failed (Status %lx)\n", Status);
+        DPRINT1("Writing the boot code failed (Status %lx)\n", Status);
         goto Quit;
     }
 
@@ -754,34 +723,21 @@ InstallNtfsBootCode(
      */
     {
         PNTFS_BOOTSECTOR New = (PNTFS_BOOTSECTOR)NewBootSector.BootCode;
+        ULONG Bps = New->BytesPerSector;
         UCHAR BackupSector[SECTORSIZE];
+        ULONGLONG BackupOffset;
 
-        if ((New->BytesPerSector == SECTORSIZE) && (New->SectorCount != 0) &&
-            (New->SectorCount < (MAXLONGLONG / SECTORSIZE) - 1))
+        /* The copy is one sector of the volume (4 KiB on a disk with 4 KiB sectors): the first Bps bytes of $Boot */
+        if ((Bps >= SECTORSIZE) && (Bps <= NewBootSector.Length) && !(Bps & (Bps - 1)) &&
+            (New->SectorCount != 0) && (New->SectorCount < (MAXLONGLONG / Bps) - 1))
         {
-            FileOffset.QuadPart = (LONGLONG)New->SectorCount * SECTORSIZE;
-            Status = NtReadFile(DstPath,
-                                NULL,
-                                NULL,
-                                NULL,
-                                &IoStatusBlock,
-                                BackupSector,
-                                sizeof(BackupSector),
-                                &FileOffset,
-                                NULL);
+            BackupOffset = (ULONGLONG)New->SectorCount * Bps;
+            Status = ReadHandleBytes(DstPath, BackupOffset, BackupSector, sizeof(BackupSector));
             if (NT_SUCCESS(Status) &&
                 (RtlCompareMemory(&((PNTFS_BOOTSECTOR)BackupSector)->OEMID, "NTFS    ", 8) == 8) &&
                 (((PNTFS_BOOTSECTOR)BackupSector)->EndSector == 0xAA55))
             {
-                Status = NtWriteFile(DstPath,
-                                     NULL,
-                                     NULL,
-                                     NULL,
-                                     &IoStatusBlock,
-                                     NewBootSector.BootCode,
-                                     SECTORSIZE,
-                                     &FileOffset,
-                                     NULL);
+                Status = WriteHandleBytes(DstPath, BackupOffset, NewBootSector.BootCode, Bps);
                 if (!NT_SUCCESS(Status))
                     DPRINT1("NtWriteFile() of the backup bootsector failed (Status %lx)\n", Status);
                 /* The volume boots from the first sector: a copy that stays as it was is not an error */
