@@ -315,6 +315,12 @@ Used Version: Selawik 1.01, Carlito 1.104, Caladea 1.001
 License: OFL-1.1 (https://spdx.org/licenses/OFL-1.1.html)
 URL: https://github.com/microsoft/Selawik, https://github.com/googlefonts/carlito, https://github.com/huertatipografica/Caladea
 
+Title: Cascadia Mono Font
+Path: media/fonts/CascadiaMono-*.ttf
+Used Version: 2407.24
+License: OFL-1.1 (https://spdx.org/licenses/OFL-1.1.html), media/fonts/doc/CascadiaMono/CascadiaMono-LICENSE.txt
+URL: https://github.com/microsoft/cascadia-code/releases/tag/v2407.24
+
 Title: Inter Fonts (used to draw the NitroOS artwork, not installed on the system)
 Path: media/branding/src/fonts
 Used Version: 4.1
