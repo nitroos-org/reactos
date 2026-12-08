@@ -938,9 +938,10 @@ static BOOL check_info(SIP_SUBJECTINFO *info)
  * by its root element. Windows does not recognise a package whose block map does not describe its manifest
  * correctly; the same check is made here: the manifest (AppxManifest.xml, or AppxMetadata\AppxBundleManifest.xml in
  * a bundle) must be listed once, with its size, the size of its local header and the hash of each of its blocks.
- * The hash method is the digest algorithm of the package's signature. The reader is strict and small: elements,
- * attributes, the five predefined entities and character references, comments and processing instructions; no
- * document type, no CDATA, no text other than white space. */
+ * The hash method is the digest algorithm of the package's signature. The reader is strict and small: XML 1.0 in
+ * UTF-8 with namespaces (the block map's elements are those of its namespace), elements, attributes, the five
+ * predefined entities and character references, comments and processing instructions; no document type, no CDATA,
+ * no text other than white space. What it takes, a conforming reader takes the same way. */
 
 #define MAX_BLOCK_MAP_SIZE  (16 * 1024 * 1024)
 #define BLOCK_SIZE          65536
@@ -960,20 +961,114 @@ static BOOL xml_space(char c)
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
-static BOOL xml_name_char(char c)
+/* Names are ASCII: the names of the block map are, and the editions of XML disagree on other characters */
+static BOOL xml_name_start(char c)
 {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
-           c == '.' || c == ':' || (BYTE)c >= 0x80;
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
 
-/* the name without its namespace prefix is LOCAL */
-static BOOL xml_local_name_is(const char *name, DWORD len, const char *local)
+static BOOL xml_name_char(char c)
 {
-    DWORD i, start = 0, n = strlen(local);
+    return xml_name_start(c) || (c >= '0' && c <= '9') || c == '-' || c == '.';
+}
 
-    for (i = 0; i < len; i++)
-        if (name[i] == ':') start = i + 1;
-    return len - start == n && !memcmp(name + start, local, n);
+/* A qualified name at P: a name, or a prefix, a colon and a name. Returns its length (0: not a name) and the length
+ * of the prefix (0: none). */
+static DWORD xml_qname(const char *p, const char *end, DWORD *prefix_len)
+{
+    const char *start = p;
+
+    *prefix_len = 0;
+    if (p == end || !xml_name_start(*p)) return 0;
+    for (p++; p < end; p++)
+    {
+        if (*p == ':')
+        {
+            if (*prefix_len || end - p < 2 || !xml_name_start(p[1])) return 0;
+            *prefix_len = p - start;
+        }
+        else if (!xml_name_char(*p)) break;
+    }
+    return p - start;
+}
+
+/* The bytes are UTF-8 and every character is one XML allows */
+static BOOL xml_valid_char(ULONG c)
+{
+    return c == '\t' || c == '\n' || c == '\r' || (c >= 0x20 && c <= 0xd7ff) || (c >= 0xe000 && c <= 0xfffd) ||
+           (c >= 0x10000 && c <= 0x10ffff);
+}
+
+static BOOL xml_check_text(const BYTE *p, DWORD len)
+{
+    DWORD i = 0, n, k;
+    ULONG c;
+
+    while (i < len)
+    {
+        if (p[i] < 0x80)
+        {
+            if (!xml_valid_char(p[i])) return FALSE;
+            i++;
+            continue;
+        }
+        if ((p[i] & 0xe0) == 0xc0) { c = p[i] & 0x1f; n = 1; }
+        else if ((p[i] & 0xf0) == 0xe0) { c = p[i] & 0x0f; n = 2; }
+        else if ((p[i] & 0xf8) == 0xf0) { c = p[i] & 0x07; n = 3; }
+        else return FALSE;
+        if (len - i - 1 < n) return FALSE;
+        for (k = 1; k <= n; k++)
+        {
+            if ((p[i + k] & 0xc0) != 0x80) return FALSE;
+            c = (c << 6) | (p[i + k] & 0x3f);
+        }
+        /* no overlong forms */
+        if ((n == 1 && c < 0x80) || (n == 2 && c < 0x800) || (n == 3 && c < 0x10000)) return FALSE;
+        if (!xml_valid_char(c)) return FALSE;
+        i += n + 1;
+    }
+    return TRUE;
+}
+
+/* The XML declaration between "<?xml" and "?>": version 1.0, then optionally the encoding UTF-8 and standalone */
+static BOOL xml_declaration(const char *p, const char *end)
+{
+    static const char *const names[] = { "version", "encoding", "standalone" };
+    DWORD next = 0, k;
+
+    for (;;)
+    {
+        const char *s = p, *name, *value;
+        DWORD name_len, value_len;
+        char quote;
+
+        while (p < end && xml_space(*p)) p++;
+        if (p == end) break;
+        if (p == s) return FALSE;
+        for (name = p; p < end && *p >= 'a' && *p <= 'z'; p++) ;
+        name_len = p - name;
+        for (k = next; k < sizeof(names) / sizeof(names[0]); k++)
+            if (strlen(names[k]) == name_len && !memcmp(names[k], name, name_len)) break;
+        if (k == sizeof(names) / sizeof(names[0])) return FALSE;
+        while (p < end && xml_space(*p)) p++;
+        if (p == end || *p++ != '=') return FALSE;
+        while (p < end && xml_space(*p)) p++;
+        if (p == end || (*p != '"' && *p != '\'')) return FALSE;
+        quote = *p++;
+        for (value = p; p < end && *p != quote; p++) ;
+        if (p == end) return FALSE;
+        value_len = p - value;
+        p++;
+        if (k == 0 && !(value_len == 3 && !memcmp(value, "1.0", 3))) return FALSE;
+        if (k == 1 && !(value_len == 5 && (value[0] | 0x20) == 'u' && (value[1] | 0x20) == 't' &&
+                        (value[2] | 0x20) == 'f' && value[3] == '-' && value[4] == '8'))
+            return FALSE;
+        if (k == 2 && !(value_len == 3 && !memcmp(value, "yes", 3)) && !(value_len == 2 && !memcmp(value, "no", 2)))
+            return FALSE;
+        if (next == 0 && k != 0) return FALSE;
+        next = k + 1;
+    }
+    return next != 0;
 }
 
 static const struct xml_attr *xml_find(const struct xml_attr *attrs, DWORD count, const char *name)
@@ -997,6 +1092,14 @@ static BOOL xml_decode(char *v, DWORD len, DWORD *out_len)
         ULONG cp = 0;
 
         if (v[i] == '<') return FALSE;
+        /* white space characters are read as spaces, a line end as one */
+        if (v[i] == '\r' || v[i] == '\n' || v[i] == '\t')
+        {
+            if (v[i] == '\r' && i + 1 < len && v[i + 1] == '\n') i++;
+            v[o++] = ' ';
+            i++;
+            continue;
+        }
         if (v[i] != '&')
         {
             v[o++] = v[i++];
@@ -1029,7 +1132,7 @@ static BOOL xml_decode(char *v, DWORD len, DWORD *out_len)
                 cp = cp * (hex ? 16 : 10) + d;
                 if (cp > 0x10ffff) return FALSE;
             }
-            if (!digits || !cp || (cp >= 0xd800 && cp <= 0xdfff)) return FALSE;
+            if (!digits || !xml_valid_char(cp)) return FALSE;
             /* the reference is at least 4 characters long, its UTF-8 form at most as long */
             if (cp < 0x80) v[o++] = (char)cp;
             else if (cp < 0x800)
@@ -1192,8 +1295,14 @@ static BOOL names_equal_nocase(const char *a, DWORD a_len, const char *b)
     return TRUE;
 }
 
-static BOOL map_element(struct map_state *m, int depth, const char *name, DWORD name_len, const struct xml_attr *attrs,
-                        DWORD count, BOOL empty)
+static BOOL xml_local_name_is(const char *local, DWORD len, const char *name)
+{
+    return len == strlen(name) && !memcmp(local, name, len);
+}
+
+/* An element; LOCAL is its name without the prefix, IN_MAP says whether it is in the block map's namespace */
+static BOOL map_element(struct map_state *m, int depth, BOOL in_map, const char *name, DWORD name_len,
+                        const struct xml_attr *attrs, DWORD count, BOOL empty)
 {
     const struct xml_attr *a;
     ULONGLONG size, lfh;
@@ -1204,7 +1313,7 @@ static BOOL map_element(struct map_state *m, int depth, const char *name, DWORD 
         static const char sha384_uri[] = "http://www.w3.org/2001/04/xmldsig-more#sha384";
         static const char sha512_uri[] = "http://www.w3.org/2001/04/xmlenc#sha512";
 
-        if (!xml_local_name_is(name, name_len, "BlockMap") || !(a = xml_find(attrs, count, "HashMethod")))
+        if (!in_map || !xml_local_name_is(name, name_len, "BlockMap") || !(a = xml_find(attrs, count, "HashMethod")))
             return FALSE;
         if (a->value_len == sizeof(sha256_uri) - 1 && !memcmp(a->value, sha256_uri, a->value_len))
             m->alg = CALG_SHA_256, m->hash_len = 32;
@@ -1216,7 +1325,7 @@ static BOOL map_element(struct map_state *m, int depth, const char *name, DWORD 
         if (!(m->hashes = malloc(m->blocks_expected ? m->blocks_expected * m->hash_len : 1))) return FALSE;
         return TRUE;
     }
-    if (depth == 1 && xml_local_name_is(name, name_len, "File"))
+    if (depth == 1 && in_map && xml_local_name_is(name, name_len, "File"))
     {
         if (!(a = xml_find(attrs, count, "Name"))) return FALSE;
         if (!names_equal_nocase(a->value, a->value_len, m->target_name)) return TRUE;
@@ -1227,7 +1336,7 @@ static BOOL map_element(struct map_state *m, int depth, const char *name, DWORD 
         m->in_target = !empty;
         return TRUE;
     }
-    if (depth == 2 && m->in_target && xml_local_name_is(name, name_len, "Block"))
+    if (depth == 2 && m->in_target && in_map && xml_local_name_is(name, name_len, "Block"))
     {
         if (m->blocks >= m->blocks_expected) return FALSE;
         if (!base64_decode(xml_find(attrs, count, "Hash"), m->hashes + m->blocks * m->hash_len, m->hash_len))
@@ -1237,62 +1346,185 @@ static BOOL map_element(struct map_state *m, int depth, const char *name, DWORD 
     return TRUE;
 }
 
-/* Reads the block map in DATA (LEN bytes, no null character) */
+/* Namespace declarations in scope */
+struct xml_ns
+{
+    const char *prefix;
+    DWORD prefix_len;
+    const char *uri;    /* NULL or empty: no namespace */
+    DWORD uri_len;
+};
+
+#define MAX_XML_NS ((MAX_XML_DEPTH + 1) * MAX_ATTRIBUTES)
+
+static const char block_map_ns[] = "http://schemas.microsoft.com/appx/2010/blockmap";
+static const char xml_ns_uri[] = "http://www.w3.org/XML/1998/namespace";
+static const char xmlns_ns_uri[] = "http://www.w3.org/2000/xmlns/";
+
+static BOOL xml_resolve(const struct xml_ns *ns, DWORD count, const char *prefix, DWORD prefix_len, const char **uri,
+                        DWORD *uri_len)
+{
+    DWORD i;
+
+    for (i = count; i-- > 0;)
+        if (ns[i].prefix_len == prefix_len && !memcmp(ns[i].prefix, prefix, prefix_len))
+        {
+            *uri = ns[i].uri;
+            *uri_len = ns[i].uri_len;
+            return TRUE;
+        }
+    *uri = NULL;
+    *uri_len = 0;
+    if (!prefix_len) return TRUE;
+    if (prefix_len == 3 && !memcmp(prefix, "xml", 3))
+    {
+        *uri = xml_ns_uri;
+        *uri_len = sizeof(xml_ns_uri) - 1;
+        return TRUE;
+    }
+    return FALSE; /* a prefix that is not declared */
+}
+
+static BOOL xml_is_xmlns(const struct xml_attr *a)
+{
+    return (a->name_len == 5 && !memcmp(a->name, "xmlns", 5)) || (a->name_len > 6 && !memcmp(a->name, "xmlns:", 6));
+}
+
+/* Takes the namespace declarations of an element's attributes into NS and checks the attributes' names: every
+ * prefix declared, no two attributes with the same namespace and local name */
+static BOOL xml_namespaces(const struct xml_attr *attrs, DWORD count, struct xml_ns *ns, DWORD *ns_count)
+{
+    const char *uri[MAX_ATTRIBUTES];
+    DWORD uri_len[MAX_ATTRIBUTES], local[MAX_ATTRIBUTES], i, j;
+
+    for (i = 0; i < count; i++)
+    {
+        const struct xml_attr *a = &attrs[i];
+        DWORD prefix_len = a->name_len > 5 ? 6 : 5;
+
+        if (!xml_is_xmlns(a)) continue;
+        /* the reserved names stay as they are; a prefix is never undeclared */
+        if ((a->value_len == sizeof(xml_ns_uri) - 1 && !memcmp(a->value, xml_ns_uri, a->value_len)) ||
+            (a->value_len == sizeof(xmlns_ns_uri) - 1 && !memcmp(a->value, xmlns_ns_uri, a->value_len)))
+            return FALSE;
+        if (a->name_len > 5)
+        {
+            if (!a->value_len || (a->name_len == 9 && !memcmp(a->name + 6, "xml", 3)) ||
+                (a->name_len == 11 && !memcmp(a->name + 6, "xmlns", 5)))
+                return FALSE;
+        }
+        /* a namespace name is a URI: no white space, no characters a URI cannot hold */
+        for (j = 0; j < a->value_len; j++)
+            if ((BYTE)a->value[j] <= ' ' || strchr("\"<>\\^`{|}", a->value[j])) return FALSE;
+        if (*ns_count == MAX_XML_NS) return FALSE;
+        ns[*ns_count].prefix = a->name + prefix_len;
+        ns[*ns_count].prefix_len = a->name_len - prefix_len;
+        ns[*ns_count].uri = a->value;
+        ns[*ns_count].uri_len = a->value_len;
+        (*ns_count)++;
+    }
+    for (i = 0; i < count; i++)
+    {
+        const struct xml_attr *a = &attrs[i];
+        DWORD prefix_len = 0;
+
+        uri[i] = NULL;
+        uri_len[i] = 0;
+        local[i] = 0;
+        if (xml_is_xmlns(a)) continue;
+        while (prefix_len < a->name_len && a->name[prefix_len] != ':') prefix_len++;
+        if (prefix_len == a->name_len) continue; /* no prefix: no namespace */
+        if (!xml_resolve(ns, *ns_count, a->name, prefix_len, &uri[i], &uri_len[i]) || !uri_len[i]) return FALSE;
+        local[i] = prefix_len + 1;
+        for (j = 0; j < i; j++)
+            if (uri[j] && uri_len[j] == uri_len[i] && !memcmp(uri[j], uri[i], uri_len[i]) &&
+                a->name_len - local[i] == attrs[j].name_len - local[j] &&
+                !memcmp(a->name + local[i], attrs[j].name + local[j], a->name_len - local[i]))
+                return FALSE;
+    }
+    return TRUE;
+}
+
+/* Reads the block map in DATA (LEN bytes): UTF-8 XML 1.0 with namespaces; no document type, no CDATA, no text
+ * other than white space */
 static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
 {
-    struct { const char *name; DWORD len; } stack[MAX_XML_DEPTH];
+    struct { const char *name; DWORD len; DWORD ns_count; } stack[MAX_XML_DEPTH];
     struct xml_attr attrs[MAX_ATTRIBUTES];
-    char *p = data, *end = data + len;
+    struct xml_ns ns[MAX_XML_NS];
+    char *p = data, *end = data + len, *start;
+    DWORD ns_count = 0;
     int depth = 0;
     BOOL root_done = FALSE, root_seen = FALSE;
 
     if (len >= 3 && (BYTE)p[0] == 0xef && (BYTE)p[1] == 0xbb && (BYTE)p[2] == 0xbf) p += 3;
+    if (!xml_check_text((const BYTE *)p, end - p)) return FALSE;
+    start = p;
     for (;;)
     {
-        const char *name;
-        DWORD name_len, count = 0, i;
-        BOOL empty = FALSE;
+        const char *name, *uri;
+        DWORD name_len, prefix_len, uri_len, count = 0, i, mark;
+        BOOL empty = FALSE, in_map;
 
         while (p < end && *p != '<')
             if (!xml_space(*p++)) return FALSE;
         if (p == end) break;
         if (end - p >= 2 && p[1] == '?')
         {
-            for (p += 2; end - p >= 2 && (p[0] != '?' || p[1] != '>'); p++) ;
+            /* a processing instruction; the XML declaration only at the very start */
+            char *pi = p;
+            DWORD target_len = xml_qname(p + 2, end, &prefix_len);
+            const char *t = p + 2, *body;
+
+            if (!target_len || prefix_len) return FALSE;
+            for (p += 2 + target_len, body = p; end - p >= 2 && (p[0] != '?' || p[1] != '>'); p++) ;
             if (end - p < 2) return FALSE;
+            if (p != body && !xml_space(*body)) return FALSE;
+            if (target_len == 3 && (t[0] | 0x20) == 'x' && (t[1] | 0x20) == 'm' && (t[2] | 0x20) == 'l')
+            {
+                if (pi != start || memcmp(t, "xml", 3) || !xml_declaration(body, p)) return FALSE;
+            }
             p += 2;
             continue;
         }
         if (end - p >= 4 && !memcmp(p, "<!--", 4))
         {
-            for (p += 4; end - p >= 3 && memcmp(p, "-->", 3); p++) ;
-            if (end - p < 3) return FALSE;
+            /* a comment: "--" only at its end */
+            for (p += 4; end - p >= 2 && (p[0] != '-' || p[1] != '-'); p++) ;
+            if (end - p < 3 || p[2] != '>') return FALSE;
             p += 3;
             continue;
         }
         if (end - p >= 2 && p[1] == '!') return FALSE;
         if (end - p >= 2 && p[1] == '/')
         {
-            for (p += 2, name = p; p < end && xml_name_char(*p); p++) ;
-            name_len = p - name;
+            p += 2;
+            name = p;
+            name_len = xml_qname(p, end, &prefix_len);
+            p += name_len;
             while (p < end && xml_space(*p)) p++;
-            if (p == end || *p != '>' || !depth) return FALSE;
+            if (p == end || *p != '>' || !depth || !name_len) return FALSE;
             p++;
             depth--;
             if (stack[depth].len != name_len || memcmp(stack[depth].name, name, name_len)) return FALSE;
+            ns_count = stack[depth].ns_count;
             if (depth <= 1) m->in_target = FALSE;
             if (!depth) root_done = TRUE;
             continue;
         }
         /* a start tag */
         if (root_done) return FALSE;
-        for (p++, name = p; p < end && xml_name_char(*p); p++) ;
-        name_len = p - name;
+        p++;
+        name = p;
+        name_len = xml_qname(p, end, &prefix_len);
         if (!name_len) return FALSE;
+        p += name_len;
         for (;;)
         {
             char quote, *value;
+            DWORD attr_prefix;
 
+            if (p < end && !xml_space(*p) && *p != '>' && *p != '/') return FALSE;
             while (p < end && xml_space(*p)) p++;
             if (p == end) return FALSE;
             if (*p == '>')
@@ -1308,9 +1540,10 @@ static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
                 break;
             }
             if (count == MAX_ATTRIBUTES) return FALSE;
-            for (attrs[count].name = p; p < end && xml_name_char(*p); p++) ;
-            attrs[count].name_len = p - attrs[count].name;
+            attrs[count].name = p;
+            attrs[count].name_len = xml_qname(p, end, &attr_prefix);
             if (!attrs[count].name_len) return FALSE;
+            p += attrs[count].name_len;
             while (p < end && xml_space(*p)) p++;
             if (p == end || *p != '=') return FALSE;
             p++;
@@ -1328,16 +1561,26 @@ static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
                     return FALSE;
             count++;
         }
-        if (!map_element(m, depth, name, name_len, attrs, count, empty)) return FALSE;
+        /* the element's namespace, with the declarations it makes itself */
+        mark = ns_count;
+        if (!xml_namespaces(attrs, count, ns, &ns_count)) return FALSE;
+        if (!xml_resolve(ns, ns_count, name, prefix_len, &uri, &uri_len)) return FALSE;
+        in_map = uri_len == sizeof(block_map_ns) - 1 && !memcmp(uri, block_map_ns, uri_len);
+        if (prefix_len) name_len -= prefix_len + 1;
+        if (!map_element(m, depth, in_map, name + (prefix_len ? prefix_len + 1 : 0), name_len, attrs, count, empty))
+            return FALSE;
+        if (prefix_len) name_len += prefix_len + 1;
         if (!depth) root_seen = TRUE;
         if (empty)
         {
+            ns_count = mark;
             if (!depth) root_done = TRUE;
             continue;
         }
         if (depth == MAX_XML_DEPTH) return FALSE;
         stack[depth].name = name;
         stack[depth].len = name_len;
+        stack[depth].ns_count = mark;
         depth++;
     }
     return root_seen && root_done && !depth;
