@@ -118,6 +118,25 @@ static __inline int ext2_geometry_ok(struct ext2_ondisk_geometry* g, uint32_t ma
     return 1;
 }
 
+/* ---- block numbers -------------------------------------------------------- */
+
+/*
+ * A run of count blocks from blk, read from the disk (an EA block, an indirect
+ * map entry, an extent): it lies after the first data block (which holds the
+ * superblock) and before the end of the volume, without wrapping (Linux
+ * ext4_inode_block_valid).
+ */
+static __inline int ext2_blocks_in_volume(uint64_t blk, uint64_t count, uint64_t first_data_block,
+                                          uint64_t blocks_count)
+{
+    return blk > first_data_block && blk < blocks_count && count <= blocks_count - blk;
+}
+
+static __inline int ext2_block_in_volume(uint64_t blk, uint64_t first_data_block, uint64_t blocks_count)
+{
+    return ext2_blocks_in_volume(blk, 1, first_data_block, blocks_count);
+}
+
 /* ---- extent tree --------------------------------------------------------- */
 
 #define EXT4_ONDISK_EXT_MAGIC       0xF30A
@@ -221,6 +240,112 @@ static __inline int ext2_dirent_hdr_in(uint32_t off, uint32_t size)
 static __inline int ext2_dirent_name_in(uint32_t off, uint32_t name_len, uint32_t size)
 {
     return ext2_dirent_hdr_in(off, size) && name_len <= size - EXT2_ONDISK_DIRENT_HDR_SIZE - off;
+}
+
+/* ---- extended attributes ------------------------------------------------- */
+
+#define EXT4_ONDISK_XATTR_MAGIC         0xEA020000
+#define EXT4_ONDISK_XATTR_BHDR_SIZE     32      /* struct ext4_xattr_header, at the start of an EA block */
+#define EXT4_ONDISK_XATTR_IHDR_SIZE     4       /* struct ext4_xattr_ibody_header, after i_extra_isize */
+#define EXT4_ONDISK_XATTR_ENTRY_SIZE    16      /* struct ext4_xattr_entry, the name follows it */
+#define EXT4_ONDISK_XATTR_SIZE_MAX      (1u << 24)
+
+/*
+ * The in-inode EA area of an inode of inode_size bytes (inode_size > 128 has
+ * i_extra_isize at offset 128): Linux (ext4_iget) refuses an inode whose
+ * 128 + i_extra_isize passes the inode or is not a multiple of 4. Returns -1
+ * then; 0 when the inode has no EA area (an old 128-byte inode, or no room for
+ * the area's header and end marker); 1 with *hdr_off, the area's offset in the
+ * inode (128 + i_extra_isize), and *area, its bytes up to the end of the inode.
+ */
+static __inline int ext4_xattr_ibody_area(uint32_t inode_size, uint32_t extra_isize,
+                                          uint32_t* hdr_off, uint32_t* area)
+{
+    if (inode_size <= 128)
+        return 0;
+
+    if ((extra_isize & 3) != 0 || extra_isize > inode_size - 128)
+        return -1;
+
+    *hdr_off = 128 + extra_isize;
+    *area = inode_size - *hdr_off;
+
+    return *area >= EXT4_ONDISK_XATTR_IHDR_SIZE + 4 ? 1 : 0;
+}
+
+/*
+ * An EA entry table and its values, as Linux checks them
+ * (ext4_xattr_check_entries): region is the EA block (first_off 32, values
+ * counted from its start: value_base 0) or the in-inode area from its header
+ * (first_off 4, values counted from the first entry: value_base 4).
+ *  - every entry's header and name lie in the region, the name has no NUL,
+ *    and the 4-byte end marker after the last entry lies in it;
+ *  - no value is kept in an EA inode (e_value_inum 0, the feature is not
+ *    supported), no value is above 16 MiB, and every value, padded to 4 bytes,
+ *    lies after the end marker and in the region.
+ * Returns the number of entries, or -1.
+ */
+static __inline int ext4_xattr_entries_ok(const void* region_p, uint32_t size, uint32_t first_off,
+                                          uint32_t value_base)
+{
+    const uint8_t* region = (const uint8_t*)region_p;
+    uint32_t off, len, i, table_end;
+    int n = 0;
+
+    if (first_off > size || value_base > size)
+        return -1;
+
+    /* the entries */
+    for (off = first_off;; off += len) {
+        if (size - off < 4)
+            return -1;
+        if (ext2_ondisk_le32(region + off) == 0)
+            break;
+        if (size - off < EXT4_ONDISK_XATTR_ENTRY_SIZE)
+            return -1;
+        len = (EXT4_ONDISK_XATTR_ENTRY_SIZE + region[off] + 3) & ~3u;
+        if (len > size - off)
+            return -1;
+        for (i = 0; i < region[off]; i++) {
+            if (region[off + EXT4_ONDISK_XATTR_ENTRY_SIZE + i] == 0)
+                return -1;
+        }
+        n++;
+    }
+    table_end = off + 4;
+
+    /* the values */
+    for (off = first_off; ext2_ondisk_le32(region + off) != 0; off += len) {
+        uint32_t value_offs = ext2_ondisk_le16(region + off + 2);
+        uint32_t value_inum = ext2_ondisk_le32(region + off + 4);
+        uint32_t value_size = ext2_ondisk_le32(region + off + 8);
+        uint32_t start;
+
+        len = (EXT4_ONDISK_XATTR_ENTRY_SIZE + region[off] + 3) & ~3u;
+
+        if (value_inum != 0 || value_size > EXT4_ONDISK_XATTR_SIZE_MAX)
+            return -1;
+        if (value_size == 0)
+            continue;
+        if (value_offs > size - value_base)
+            return -1;
+        start = value_base + value_offs;
+        if (start < table_end || ((value_size + 3) & ~3u) > size - start)
+            return -1;
+    }
+
+    return n;
+}
+
+/* An EA block's header: the magic, and one block (Linux ext4_xattr_check_block). */
+static __inline int ext4_xattr_block_ok(const void* block, uint32_t block_size)
+{
+    if (block_size < EXT4_ONDISK_XATTR_BHDR_SIZE + 4)
+        return 0;
+
+    return ext2_ondisk_le32(block) == EXT4_ONDISK_XATTR_MAGIC &&
+           ext2_ondisk_le32((const uint8_t*)block + 8) == 1 &&
+           ext4_xattr_entries_ok(block, block_size, EXT4_ONDISK_XATTR_BHDR_SIZE, 0) >= 0;
 }
 
 /* ---- journal ------------------------------------------------------------- */

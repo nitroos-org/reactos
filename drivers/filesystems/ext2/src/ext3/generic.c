@@ -712,8 +712,11 @@ Ext2SaveInodeXattr(IN PEXT2_IRP_CONTEXT IrpContext,
 	ULONG               InodeSize = Vcb->InodeSize;
 	BOOLEAN             rc = 0;
 
-	/* There is no way to put EA information in such a small inode */
-	if (InodeSize == EXT2_GOOD_OLD_INODE_SIZE)
+	uint32_t            HdrOff, Area;
+
+	/* There is no way to put EA information in such a small inode, nor
+	   where i_extra_isize leaves no EA area in it */
+	if (ext4_xattr_ibody_area(InodeSize, Inode->i_extra_isize, &HdrOff, &Area) <= 0)
 		return FALSE;
 
 	DEBUG(DL_INF, ("Ext2SaveInodeXattr: Saving Inode %xh: Mode=%xh Size=%xh\n",
@@ -726,9 +729,9 @@ Ext2SaveInodeXattr(IN PEXT2_IRP_CONTEXT IrpContext,
 
 	rc = Ext2SaveBuffer(IrpContext,
 									Vcb,
-									Offset + EXT2_GOOD_OLD_INODE_SIZE + Inode->i_extra_isize,
-									InodeSize - EXT2_GOOD_OLD_INODE_SIZE - Inode->i_extra_isize,
-									(char *)InodeXattr + EXT2_GOOD_OLD_INODE_SIZE + Inode->i_extra_isize);
+									Offset + HdrOff,
+									Area,
+									(char *)InodeXattr + HdrOff);
 
 	if (rc && IsFlagOn(Vcb->Flags, VCB_FLOPPY_DISK)) {
 		Ext2StartFloppyFlushDpc(Vcb, NULL, NULL);
