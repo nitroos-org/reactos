@@ -28,6 +28,7 @@ IntClientShutdown(IN PWND pWindow,
     INT i;
     LRESULT lResult = MCSR_GOODFORSHUTDOWN;
     HWND *List;
+    USER_HELD_POOL_ENTRY HeldList;
 
     KillTimers = wParam & MCS_ENDSESSION ? TRUE : FALSE;
     lParams = lParam & (ENDSESSION_LOGOFF | ENDSESSION_CRITICAL | ENDSESSION_CLOSEAPP);
@@ -37,6 +38,8 @@ IntClientShutdown(IN PWND pWindow,
 
     if (List)
     {
+        /* Kept across the sends: the exit cleanup frees it if this thread ends inside one */
+        UserHoldPoolCo(List, USERTAG_WINDOWLIST, &HeldList);
         for (i = 0; List[i]; i++)
         {
             PWND WndChild;
@@ -62,7 +65,7 @@ IntClientShutdown(IN PWND pWindow,
                 lResult = MCSR_SHUTDOWNFINISHED;
             }
         }
-        ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
+        UserFreePoolCo(&HeldList);
         if (lResult == MCSR_DONOTSHUTDOWN)
             return lResult;
     }

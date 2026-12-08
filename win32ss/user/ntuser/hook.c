@@ -466,6 +466,7 @@ co_IntCallDebugHook(PHOOK Hook,
     ULONG Size;
     DEBUGHOOKINFO Debug;
     PVOID HooklParam = NULL;
+    USER_HELD_POOL_ENTRY HeldParam;
     BOOL BadChk = FALSE;
 
     if (lParam)
@@ -583,9 +584,14 @@ co_IntCallDebugHook(PHOOK Hook,
         }
     }
 
-    if (HooklParam) Debug.lParam = (LPARAM)HooklParam;
+    if (HooklParam)
+    {
+        /* The copy is kept across the hook procedure: the exit cleanup frees it if this thread ends inside it */
+        UserHoldPoolCo(HooklParam, TAG_HOOK, &HeldParam);
+        Debug.lParam = (LPARAM)HooklParam;
+    }
     lResult = co_HOOK_CallHookNext(Hook, Code, wParam, (LPARAM)&Debug, NULL);
-    if (HooklParam) ExFreePoolWithTag(HooklParam, TAG_HOOK);
+    if (HooklParam) UserFreePoolCo(&HeldParam);
 
     return lResult;
 }
