@@ -1907,6 +1907,29 @@ cleanup:
     return hRet;
 }
 
+/* Copies the caller's SETCLIPBDATA, FALSE (error set) when it cannot be read.
+ * A function of its own on purpose: with the _SEH2 block inside NtUserSetClipboardData, GCC (i386, -O2, PSEH3)
+ * dropped the test of IntClipGetUnclaimed and with it the UserDeleteObject below */
+static DECLSPEC_NOINLINE BOOL
+IntCopyClipboardDataArgs(PSETCLIPBDATA pUnsafeScd, PSETCLIPBDATA pScd)
+{
+    BOOL volatile bOk = TRUE;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pUnsafeScd, sizeof(*pUnsafeScd), 1);
+        RtlCopyMemory(pScd, pUnsafeScd, sizeof(*pScd));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        SetLastNtError(_SEH2_GetExceptionCode());
+        bOk = FALSE;
+    }
+    _SEH2_END
+
+    return bOk;
+}
+
 HANDLE APIENTRY
 NtUserSetClipboardData(UINT fmt, HANDLE hData, PSETCLIPBDATA pUnsafeScd)
 {
@@ -1915,17 +1938,8 @@ NtUserSetClipboardData(UINT fmt, HANDLE hData, PSETCLIPBDATA pUnsafeScd)
 
     TRACE("NtUserSetClipboardData(%x %p %p)\n", fmt, hData, pUnsafeScd);
 
-    _SEH2_TRY
-    {
-        ProbeForRead(pUnsafeScd, sizeof(*pUnsafeScd), 1);
-        RtlCopyMemory(&scd, pUnsafeScd, sizeof(scd));
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        SetLastNtError(_SEH2_GetExceptionCode());
-        _SEH2_YIELD(return NULL;)
-    }
-    _SEH2_END
+    if (!IntCopyClipboardDataArgs(pUnsafeScd, &scd))
+        return NULL;
 
     UserEnterExclusive();
 
