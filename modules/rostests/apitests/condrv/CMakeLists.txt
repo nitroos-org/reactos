@@ -5,6 +5,7 @@ list(APPEND SOURCE
     Limits.c
     Protocol.c
     MalformedInput.c
+    Stress.c
     utils.c)
 
 list(APPEND PCH_SKIP_SOURCE
