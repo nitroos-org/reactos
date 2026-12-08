@@ -206,29 +206,6 @@ static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE 
     /* Tuesday and Sunday of the Persian calendar; the other days are the locale's */
     static const WCHAR PersianTuesday[] = { 0x0633, 0x0647, 0x00A0, 0x0634, 0x0646, 0x0628, 0x0647, 0 };
     static const WCHAR PersianSunday[] = { 0x064A, 0x0643, 0x0634, 0x0646, 0x0628, 0x0647, 0 };
-    /* The day names of the Thai calendar, Monday first: without the word for "day" that the locale's names begin with */
-    static const WCHAR *const ThaiDays[7] =
-    {
-        L"\x0E08\x0E31\x0E19\x0E17\x0E23\x0E4C",
-        L"\x0E2D\x0E31\x0E07\x0E04\x0E32\x0E23",
-        L"\x0E1E\x0E38\x0E18",
-        L"\x0E1E\x0E24\x0E2B\x0E31\x0E2A\x0E1A\x0E14\x0E35",
-        L"\x0E28\x0E38\x0E01\x0E23\x0E4C",
-        L"\x0E40\x0E2A\x0E32\x0E23\x0E4C",
-        L"\x0E2D\x0E32\x0E17\x0E34\x0E15\x0E22\x0E4C",
-    };
-    /* The abbreviated day names of the Thai calendar: Tuesday and Sunday measured ("ddd"), the other five are the
-     * usual abbreviations of the Thai days (VERIFY ON ORACLE: "ddd" of th-TH for every day) */
-    static const WCHAR *const ThaiAbbrevDays[7] =
-    {
-        L"\x0E08.",
-        L"\x0E2D.",
-        L"\x0E1E.",
-        L"\x0E1E\x0E24.",
-        L"\x0E28.",
-        L"\x0E2A.",
-        L"\x0E2D\x0E32.",
-    };
 
     if (LANGIDFROMLCID(Lcid) == MAKELANGID(LANG_FARSI, SUBLANG_DEFAULT) && Cal == NLS_CAL_PERSIAN)
     {
@@ -252,10 +229,6 @@ static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE 
             case CAL_SCALNAME:    return ThaiName;
             case CAL_SLONGDATE:   return ThaiLong;
         }
-        if (Type >= CAL_SDAYNAME1 && Type <= CAL_SDAYNAME7)
-            return ThaiDays[Type - CAL_SDAYNAME1];
-        if (Type >= CAL_SABBREVDAYNAME1 && Type <= CAL_SABBREVDAYNAME7)
-            return ThaiAbbrevDays[Type - CAL_SABBREVDAYNAME1];
     }
     return NULL;
 }
