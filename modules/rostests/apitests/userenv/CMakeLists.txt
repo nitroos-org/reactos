@@ -10,6 +10,7 @@ list(APPEND SOURCE
     LoadUserProfile.c
     NetworkCatalogUpgrade.c
     ProfileSecurity.c
+    ProfileTakeover.c
     ProgramDataSecurity.c
     ProgramFilesSecurity.c
     ProgramFilesRepairSwap.c

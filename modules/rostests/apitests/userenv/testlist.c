@@ -12,6 +12,7 @@ extern void func_LegacyProfileJunctions(void);
 extern void func_LoadUserProfile(void);
 extern void func_NetworkCatalogUpgrade(void);
 extern void func_ProfileSecurity(void);
+extern void func_ProfileTakeover(void);
 extern void func_ProgramDataSecurity(void);
 extern void func_ProgramFilesSecurity(void);
 extern void func_ProgramFilesRepairSwap(void);
@@ -29,6 +30,7 @@ const struct test winetest_testlist[] =
     { "LoadUserProfile", func_LoadUserProfile },
     { "NetworkCatalogUpgrade", func_NetworkCatalogUpgrade },
     { "ProfileSecurity", func_ProfileSecurity },
+    { "ProfileTakeover", func_ProfileTakeover },
     { "ProgramDataSecurity", func_ProgramDataSecurity },
     { "ProgramFilesSecurity", func_ProgramFilesSecurity },
     { "ProgramFilesRepairSwap", func_ProgramFilesRepairSwap },
