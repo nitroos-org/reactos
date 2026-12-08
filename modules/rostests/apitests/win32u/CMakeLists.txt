@@ -76,6 +76,7 @@ list(APPEND SOURCE
 #    ntuser/NtUserGetIconInfo.c
     ntuser/NtUserGetIconInfoProbe.c
     ntuser/NtUserGetKeyboardLayoutName.c
+    ntuser/NtUserLoadKeyboardLayoutEx.c
     ntuser/NtUserGetThreadState.c
     ntuser/NtUserGetTitleBarInfo.c
     ntuser/NtUserMessageCallAsync.c
