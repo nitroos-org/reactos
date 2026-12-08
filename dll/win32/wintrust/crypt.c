@@ -36,10 +36,15 @@
 
 #include "wine/debug.h"
 
+#include "wintrust_priv.h"
+
 WINE_DEFAULT_DEBUG_CHANNEL(wintrust);
 
 #define CATADMIN_MAGIC 0x43415441 /* 'CATA' */
 #define CATINFO_MAGIC  0x43415449 /* 'CATI' */
+
+/* The characters of "catffff.cat" and its terminator: the name of a catalog that is added with none */
+#define UNIQUE_NAME_SIZE 12
 
 struct catadmin
 {
@@ -114,6 +119,8 @@ BOOL WINAPI CryptCATAdminAcquireContext2(HCATADMIN *catAdmin, const GUID *sys, c
 {
     static const WCHAR catroot[] =
         {'\\','c','a','t','r','o','o','t',0};
+    static const WCHAR catroot2[] =
+        {'\\','c','a','t','r','o','o','t','2',0};
     static const WCHAR fmt[] =
         {'%','s','\\','{','%','0','8','x','-','%','0','4','x','-','%','0',
          '4','x','-','%','0','2','x','%','0','2','x','-','%','0','2','x',
@@ -122,7 +129,7 @@ BOOL WINAPI CryptCATAdminAcquireContext2(HCATADMIN *catAdmin, const GUID *sys, c
     static const GUID defsys =
         {0x127d0a1d,0x4ef2,0x11d1,{0x86,0x08,0x00,0xc0,0x4f,0xc2,0x95,0xee}};
 
-    WCHAR catroot_dir[MAX_PATH];
+    WCHAR catroot_dir[MAX_PATH], catroot2_dir[MAX_PATH];
     struct catadmin *ca;
     ALG_ID alg;
     const WCHAR *providerName;
@@ -182,6 +189,14 @@ BOOL WINAPI CryptCATAdminAcquireContext2(HCATADMIN *catAdmin, const GUID *sys, c
     /* create the directory if it doesn't exist */
     CreateDirectoryW(ca->path, NULL);
 
+    /* Windows keeps the database of the subsystem in CatRoot2\{GUID}: the directories are made, the database
+     * is not (the catalogs are looked up in CatRoot) */
+    GetSystemDirectoryW(catroot2_dir, MAX_PATH);
+    lstrcatW(catroot2_dir, catroot2);
+    CreateDirectoryW(catroot2_dir, NULL);
+    lstrcatW(catroot2_dir, ca->path + lstrlenW(catroot_dir));
+    CreateDirectoryW(catroot2_dir, NULL);
+
     ca->magic = CATADMIN_MAGIC;
     ca->find = INVALID_HANDLE_VALUE;
 
@@ -204,19 +219,25 @@ HCATINFO WINAPI CryptCATAdminAddCatalog(HCATADMIN catAdmin, PWSTR catalogFile,
     TRACE("%p %s %s %ld\n", catAdmin, debugstr_w(catalogFile),
           debugstr_w(selectBaseName), flags);
 
-    if (!selectBaseName)
-    {
-        FIXME("NULL basename not handled\n");
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return NULL;
-    }
     if (!ca || ca->magic != CATADMIN_MAGIC || !catalogFile || flags)
     {
         SetLastError(ERROR_INVALID_PARAMETER);
         return NULL;
     }
 
-    len = lstrlenW(ca->path) + lstrlenW(selectBaseName) + 2;
+    /* Only a file that holds a catalog is copied */
+    if (!WINTRUST_IsCatalogFile(catalogFile))
+        return NULL;
+
+    len = lstrlenW(ca->path) + (selectBaseName ? lstrlenW(selectBaseName) : 0) + 2;
+    if (!selectBaseName)
+        len += UNIQUE_NAME_SIZE;
+    /* The path goes into the MAX_PATH buffer of the catalog information */
+    if (len > MAX_PATH)
+    {
+        SetLastError(ERROR_FILENAME_EXCED_RANGE);
+        return NULL;
+    }
     if (!(target = malloc(len * sizeof(WCHAR))))
     {
         SetLastError(ERROR_OUTOFMEMORY);
@@ -224,12 +245,43 @@ HCATINFO WINAPI CryptCATAdminAddCatalog(HCATADMIN catAdmin, PWSTR catalogFile,
     }
     lstrcpyW(target, ca->path);
     lstrcatW(target, slashW);
-    lstrcatW(target, selectBaseName);
 
-    if (!CopyFileW(catalogFile, target, FALSE))
+    if (selectBaseName)
     {
-        free(target);
-        return NULL;
+        lstrcatW(target, selectBaseName);
+
+        /* A catalog of that name that is there is replaced, also one that has the attributes of the
+         * catalogs that are added (CopyFile does not replace a system file) */
+        if (GetFileAttributesW(target) != INVALID_FILE_ATTRIBUTES)
+            SetFileAttributesW(target, FILE_ATTRIBUTE_NORMAL);
+        if (!CopyFileW(catalogFile, target, FALSE))
+        {
+            free(target);
+            return NULL;
+        }
+    }
+    else
+    {
+        /* No name given: the first of catN.cat that does not exist */
+        WCHAR *name = target + lstrlenW(target);
+        DWORD n;
+
+        for (n = 1; n < 0x10000; n++)
+        {
+            swprintf(name, UNIQUE_NAME_SIZE, L"cat%x.cat", n);
+            if (CopyFileW(catalogFile, target, TRUE)) break;
+            if (GetLastError() != ERROR_FILE_EXISTS && GetLastError() != ERROR_ALREADY_EXISTS)
+            {
+                free(target);
+                return NULL;
+            }
+        }
+        if (n == 0x10000)
+        {
+            free(target);
+            SetLastError(ERROR_FILE_EXISTS);
+            return NULL;
+        }
     }
     SetFileAttributesW(target, FILE_ATTRIBUTE_SYSTEM);
 
@@ -855,7 +907,20 @@ static BOOL WINTRUST_PutSignedMsgToPEFile(SIP_SUBJECTINFO* pSubjectInfo, DWORD p
     BOOL ret;
 
     if(pSubjectInfo->hFile && pSubjectInfo->hFile!=INVALID_HANDLE_VALUE)
+    {
+        IO_STATUS_BLOCK io;
+        FILE_ACCESS_INFORMATION access;
+
         file = pSubjectInfo->hFile;
+        /* A handle that was not opened for writing is a bad parameter (measured on Windows with a read-only
+         * handle): the signature cannot be put into the file through it */
+        if (!NtQueryInformationFile(file, &io, &access, sizeof(access), FileAccessInformation) &&
+            !(access.AccessFlags & (FILE_WRITE_DATA | FILE_APPEND_DATA)))
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+    }
     else
     {
         file = CreateFileW(pSubjectInfo->pwsFileName, GENERIC_READ|GENERIC_WRITE,
