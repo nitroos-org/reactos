@@ -2195,6 +2195,10 @@ NtUserVkKeyScanEx(
             {
                 if (pVkToWch->wch[dwModNumber] == wch)
                 {
+                    /* ModNumber has wMaxModBits + 1 entries (checked when the layout was
+                       loaded), which a table can have fewer of than columns */
+                    if (dwModNumber > pKbdTbl->pCharModifiers->wMaxModBits)
+                        continue;
                     dwModBits = pKbdTbl->pCharModifiers->ModNumber[dwModNumber];
                     TRACE("i %lu wC %04x: dwModBits %08x dwModNumber %08x MaxModBits %08x\n",
                           i, wch, dwModBits, dwModNumber, pKbdTbl->pCharModifiers->wMaxModBits);
