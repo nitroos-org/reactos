@@ -1701,6 +1701,9 @@ UefiDiskGetCacheableBlockCount(UCHAR DriveNumber)
  *   SystemPathPartitionGuid  = {unique GUID of the GPT entry of the system partition}
  *   SystemPathDiskGuid       = {GUID of the disk's GPT header}
  *   SystemPathPartitionRange = <first LBA>-<last LBA>      (decimal, in blocks of the disk)
+ *   SystemPathPartitionPosition = multi(0)disk(0)rdisk(R)partition(N)   (the position SystemPath had when the
+ *                              keys were written; a SystemPath that names another position was edited alone
+ *                              and the keys are not used for it)
  *
  * UefiResolveSystemPath turns the name by position into the one that is right at this boot; the rules are
  * in GptResolveSystemPartition (disk/part_gpt.c). TRUE: go on with BootPath (rewritten if the entry has the
@@ -1715,7 +1718,7 @@ UefiResolveSystemPath(
     _Out_writes_(MessageSize) PCHAR Message,
     _In_ SIZE_T MessageSize)
 {
-    PCSTR PartText, Rest;
+    PCSTR PartText, Rest, Position;
     UCHAR StoredDrive;
     ULONG StoredNumber;
     CHAR NewPath[MAX_PATH];
@@ -1735,6 +1738,25 @@ UefiResolveSystemPath(
         /* Not a hard disk partition path (a ram disk, a CD): there is no partition to look for */
         WARN("SystemPath '%s' is not a hard disk partition path, SystemPathPartitionGuid ignored\n", BootPath);
         return TRUE;
+    }
+
+    /*
+     * The keys belong to the position that Setup recorded in SystemPathPartitionPosition. A SystemPath that
+     * names another position was edited on its own (a copied section): the keys are those of the entry it
+     * was copied from, so the path is what the entry says, and it is used as it is. An entry without the
+     * key (written before it existed) keeps being resolved by the GUID.
+     */
+    Position = GetArgumentValue(Argc, Argv, "SystemPathPartitionPosition");
+    if (Position != NULL && *Position != ANSI_NULL)
+    {
+        SIZE_T PositionLength = Rest - BootPath;
+
+        if (strlen(Position) != PositionLength || _strnicmp(Position, BootPath, PositionLength) != 0)
+        {
+            WARN("SystemPath '%s' is not at the recorded position '%s', SystemPathPartitionGuid ignored\n",
+                 BootPath, Position);
+            return TRUE;
+        }
     }
 
     if (!GptResolveSystemPartition(UefiGetHarddiskCount(), PublicBootArcDisk,

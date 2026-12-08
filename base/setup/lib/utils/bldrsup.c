@@ -1469,6 +1469,53 @@ SetUniqueKey(
     IniAddKey(Section, Name, Value);
 }
 
+/*
+ * Records the position (up to and including partition(N)) that the entry's SystemPath has now, in the key
+ * SystemPathPartitionPosition. The GUID keys describe the partition the entry was written for; an entry
+ * whose SystemPath names another position than this key (someone copied the section and edited only the
+ * path) is not the entry the keys belong to, and the loader then uses its SystemPath as it is.
+ * SystemPath is read from the section, so this follows every change of the path made through this file.
+ */
+static VOID
+SetPositionKey(
+    _In_ PINI_SECTION Section)
+{
+    PCWSTR Path, Tail;
+    SIZE_T Prefix;
+    WCHAR Position[MAX_PATH];
+
+    if (!IniGetKey(Section, L"SystemPath", &Path) || !Path)
+        return;
+    if (*Path == L'"') /* a quoted value: the loader sees it without the quote */
+        Path++;
+    Tail = ArcPathAfterPartition(Path, &Prefix);
+    if (!Tail || Prefix >= ARRAYSIZE(Position))
+        return;
+    RtlCopyMemory(Position, Path, Prefix * sizeof(WCHAR));
+    Position[Prefix] = UNICODE_NULL;
+    SetUniqueKey(Section, L"SystemPathPartitionPosition", Position);
+}
+
+/* TRUE if the entry has a SystemPathPartitionPosition that is not the position of its SystemPath */
+static BOOLEAN
+PositionKeyIsStale(
+    _In_ PINI_SECTION Section)
+{
+    PCWSTR Path, Tail, Written;
+    SIZE_T Prefix;
+
+    if (!IniGetKey(Section, L"SystemPathPartitionPosition", &Written) || !Written || !*Written)
+        return FALSE;
+    if (!IniGetKey(Section, L"SystemPath", &Path) || !Path)
+        return FALSE;
+    if (*Path == L'"')
+        Path++;
+    Tail = ArcPathAfterPartition(Path, &Prefix);
+    if (!Tail)
+        return FALSE;
+    return (wcslen(Written) != Prefix) || (_wcsnicmp(Written, Path, Prefix) != 0);
+}
+
 NTSTATUS
 FreeLdrRebaseEntriesInCache(
     _In_ PINICACHE IniCache,
@@ -1500,6 +1547,10 @@ FreeLdrRebaseEntriesInCache(
         if (_wcsicmp(Guid, PartitionGuid) != 0)
             continue;
 
+        /* The path was edited on its own: the keys are not this entry's, the path is what its owner wrote */
+        if (PositionKeyIsStale(OsIniSection))
+            continue;
+
         if (!IniGetKey(OsIniSection, L"SystemPath", &OldPath) || !OldPath)
             continue;
         OldTail = ArcPathAfterPartition(OldPath, &OldPrefix);
@@ -1517,6 +1568,7 @@ FreeLdrRebaseEntriesInCache(
         /* IniAddKey changes the data of a key that already exists: the key keeps its place in the entry */
         DPRINT1("Boot entry '%S': SystemPath '%S' -> '%S'\n", SectionName, OldPath, NewPath);
         IniAddKey(OsIniSection, L"SystemPath", NewPath);
+        SetPositionKey(OsIniSection);
     } while (IniFindNextValue(Iterator, &SectionName, &KeyData));
     IniFindClose(Iterator);
 
@@ -1574,6 +1626,7 @@ FreeLdrMarkEntriesInCacheEx(
         SetUniqueKey(OsIniSection, L"SystemPathPartitionGuid", PartitionGuid);
         SetUniqueKey(OsIniSection, L"SystemPathDiskGuid", DiskGuid);
         SetUniqueKey(OsIniSection, L"SystemPathPartitionRange", Range);
+        SetPositionKey(OsIniSection);
     } while (IniFindNextValue(Iterator, &SectionName, &KeyData));
     IniFindClose(Iterator);
 
@@ -1611,6 +1664,7 @@ FreeLdrMarkEntryByNameInCache(
     SetUniqueKey(OsIniSection, L"SystemPathPartitionGuid", PartitionGuid);
     SetUniqueKey(OsIniSection, L"SystemPathDiskGuid", DiskGuid);
     SetUniqueKey(OsIniSection, L"SystemPathPartitionRange", Range);
+    SetPositionKey(OsIniSection);
     return STATUS_SUCCESS;
 }
 
@@ -1713,6 +1767,9 @@ FreeLdrGetEntryPartitionGuidInCache(
         return NULL;
     OsIniSection = IniGetSection(IniCache, SectionName);
     if (!OsIniSection || !IniGetKey(OsIniSection, L"SystemPathPartitionGuid", &Guid) || !Guid || !*Guid)
+        return NULL;
+    /* Its path was edited on its own (see SetPositionKey): the path is what names the partition */
+    if (PositionKeyIsStale(OsIniSection))
         return NULL;
     return Guid;
 }
