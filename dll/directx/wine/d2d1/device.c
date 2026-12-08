@@ -191,6 +191,12 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
      * the shader that does only that is much cheaper to run (and to compile) than the one that serves every brush. */
     if (shape_type == D2D_SHAPE_TYPE_TEXT)
         ID3D11DeviceContext1_PSSetShader(context, render_target->ps_text, NULL, 0);
+    else if (shape_type == D2D_SHAPE_TYPE_COLOUR_FILL)
+    {
+        /* The colours are in the vertices; the brush only says whether all of them are opaque. */
+        ID3D11DeviceContext1_PSSetShader(context, render_target->ps_colour_fill, NULL, 0);
+        opaque = brush->u.solid.color.a == 1.0f && brush->opacity == 1.0f;
+    }
     else if (shape_type == D2D_SHAPE_TYPE_TRIANGLE && brush && brush->type == D2D_BRUSH_TYPE_SOLID && !opacity_brush
             && render_target->ps_solid)
     {
@@ -352,6 +358,8 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
             ID3D11PixelShader_Release(context->ps_solid);
         if (context->ps_text)
             ID3D11PixelShader_Release(context->ps_text);
+        if (context->ps_colour_fill)
+            ID3D11PixelShader_Release(context->ps_colour_fill);
         ID3D11PixelShader_Release(context->ps);
         ID3D11Buffer_Release(context->vs_cb);
         for (i = 0; i < D2D_SHAPE_TYPE_COUNT; ++i)
@@ -958,6 +966,7 @@ d2d_batch_streams[D2D_BATCH_STREAM_COUNT] =
     {D2D_SHAPE_TYPE_OUTLINE,        sizeof(struct d2d_outline_vertex),      TRUE,  FALSE, TRUE},
     {D2D_SHAPE_TYPE_BEZIER_OUTLINE, sizeof(struct d2d_curve_outline_vertex), TRUE, FALSE, TRUE},
     {D2D_SHAPE_TYPE_ARC_OUTLINE,    sizeof(struct d2d_curve_outline_vertex), TRUE, TRUE,  TRUE},
+    {D2D_SHAPE_TYPE_COLOUR_FILL,    sizeof(struct d2d_colour_fill_vertex),  TRUE,  FALSE, FALSE},
 };
 
 struct d2d_batch_source
@@ -1100,9 +1109,18 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
     context->fill_batch.active = FALSE;
     d2d_device_context_release_target(context);
 
-    /* The draws below look at the alpha and opacity of the brush the batch was recorded with. */
-    solid_brush.opacity = context->fill_batch.ps_cb.colour_brush.opacity;
-    solid_brush.u.solid.color.a = context->fill_batch.ps_cb.colour_brush.u.solid.colour.a;
+    /* The draws below look at the alpha and opacity of the brush the batch was recorded with; for the
+     * colour fill stream, only at whether every colour in it is opaque. */
+    if (context->fill_batch.streams[D2D_BATCH_COLOUR_FILL].vertex_count)
+    {
+        solid_brush.opacity = 1.0f;
+        solid_brush.u.solid.color.a = context->fill_batch.opaque ? 1.0f : 0.0f;
+    }
+    else
+    {
+        solid_brush.opacity = context->fill_batch.ps_cb.colour_brush.opacity;
+        solid_brush.u.solid.color.a = context->fill_batch.ps_cb.colour_brush.u.solid.colour.a;
+    }
 
     ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
     ok = d2d_device_context_write_cb(d3d_context, context->vs_cb,
@@ -1126,7 +1144,8 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
         if (!stream->vertex_count)
             continue;
 
-        if (ps_is_arc != d2d_batch_streams[i].is_arc)
+        /* The colour fill shader reads no constant of the pixel shader. */
+        if (i != D2D_BATCH_COLOUR_FILL && ps_is_arc != d2d_batch_streams[i].is_arc)
         {
             ps_cb = context->fill_batch.ps_cb;
             ps_cb.is_arc = ps_is_arc = d2d_batch_streams[i].is_arc;
@@ -1179,6 +1198,132 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
     }
 }
 
+/* Appends the triangles, curves and arcs of a fill to the colour fill stream, in the order they would be
+ * drawn, each vertex with the colour and the opacity the constant buffer would hold for the brush. The
+ * caller has reserved the room. */
+static void d2d_device_context_append_colour_fill(struct d2d_device_context *context,
+        const struct d2d_brush *brush, const struct d2d_batch_source *sources)
+{
+    struct d2d_batch_stream *stream = &context->fill_batch.streams[D2D_BATCH_COLOUR_FILL];
+    struct d2d_colour_fill_vertex *v;
+    struct d2d_brush_cb brush_cb;
+    struct d2d_face *f;
+    size_t base, j;
+    unsigned int i;
+
+    d2d_brush_fill_cb(brush, &brush_cb);
+    if (brush->u.solid.color.a != 1.0f || brush->opacity != 1.0f)
+        context->fill_batch.opaque = FALSE;
+
+    for (i = D2D_BATCH_TRIANGLES; i <= D2D_BATCH_ARCS; ++i)
+    {
+        base = stream->vertex_count;
+        v = (struct d2d_colour_fill_vertex *)stream->vertices + base;
+        f = stream->faces + stream->face_count;
+
+        for (j = 0; j < sources[i].vertex_count; ++j, ++v)
+        {
+            if (i == D2D_BATCH_TRIANGLES)
+            {
+                v->position = ((const D2D1_POINT_2F *)sources[i].vertices)[j];
+                v->texcoord.u = 1.0f;
+                v->texcoord.v = 0.0f;
+                v->texcoord.sign = 1.0f;
+                v->kind = D2D_COLOUR_FILL_TRIANGLE;
+            }
+            else
+            {
+                const struct d2d_curve_vertex *c = &((const struct d2d_curve_vertex *)sources[i].vertices)[j];
+
+                v->position = c->position;
+                v->texcoord.u = c->texcoord.u;
+                v->texcoord.v = c->texcoord.v;
+                v->texcoord.sign = c->texcoord.sign;
+                v->kind = i == D2D_BATCH_CURVES ? D2D_COLOUR_FILL_CURVE : D2D_COLOUR_FILL_ARC;
+            }
+            v->colour = brush_cb.u.solid.colour;
+            v->opacity = brush_cb.opacity;
+        }
+
+        if (d2d_batch_streams[i].indexed)
+        {
+            for (j = 0; j < sources[i].face_count; ++j, ++f)
+            {
+                f->v[0] = sources[i].faces[j].v[0] + base;
+                f->v[1] = sources[i].faces[j].v[1] + base;
+                f->v[2] = sources[i].faces[j].v[2] + base;
+            }
+            stream->face_count += sources[i].face_count;
+        }
+        else
+        {
+            /* Drawn without indices: every three vertices are a triangle. */
+            for (j = 0; j + 3 <= sources[i].vertex_count; j += 3, ++f)
+            {
+                f->v[0] = base + j;
+                f->v[1] = base + j + 1;
+                f->v[2] = base + j + 2;
+            }
+            stream->face_count += sources[i].vertex_count / 3;
+        }
+        stream->vertex_count += sources[i].vertex_count;
+    }
+}
+
+/* Whether the held back draws are a run of triangle fills of one colour, with the colour in the constants. */
+static BOOL d2d_device_context_fill_batch_is_triangles(const struct d2d_device_context *context)
+{
+    unsigned int i;
+
+    if (!context->fill_batch.active || context->fill_batch.ps_cb.outline)
+        return FALSE;
+    for (i = 0; i < D2D_BATCH_STREAM_COUNT; ++i)
+    {
+        if (i != D2D_BATCH_TRIANGLES && context->fill_batch.streams[i].vertex_count)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* Moves a run of triangle fills of one colour to the colour fill stream, in the same order, each vertex
+ * with the colour and the opacity of the constants it was held back with. */
+static BOOL d2d_device_context_move_to_colour_fill(struct d2d_device_context *context)
+{
+    struct d2d_batch_stream *triangles = &context->fill_batch.streams[D2D_BATCH_TRIANGLES];
+    struct d2d_batch_stream *stream = &context->fill_batch.streams[D2D_BATCH_COLOUR_FILL];
+    const struct d2d_brush_cb *brush_cb = &context->fill_batch.ps_cb.colour_brush;
+    struct d2d_colour_fill_vertex *v;
+    size_t j;
+
+    if (!d2d_array_reserve((void **)&stream->vertices, &stream->vertices_size,
+            triangles->vertex_count, sizeof(struct d2d_colour_fill_vertex))
+            || !d2d_array_reserve((void **)&stream->faces, &stream->faces_size,
+            triangles->face_count, sizeof(*stream->faces)))
+        return FALSE;
+
+    v = (struct d2d_colour_fill_vertex *)stream->vertices;
+    for (j = 0; j < triangles->vertex_count; ++j, ++v)
+    {
+        v->position = ((const D2D1_POINT_2F *)triangles->vertices)[j];
+        v->texcoord.u = 1.0f;
+        v->texcoord.v = 0.0f;
+        v->texcoord.sign = 1.0f;
+        v->kind = D2D_COLOUR_FILL_TRIANGLE;
+        v->colour = brush_cb->u.solid.colour;
+        v->opacity = brush_cb->opacity;
+    }
+    memcpy(stream->faces, triangles->faces, triangles->face_count * sizeof(*stream->faces));
+    stream->vertex_count = triangles->vertex_count;
+    stream->face_count = triangles->face_count;
+    triangles->vertex_count = 0;
+    triangles->face_count = 0;
+
+    /* The alpha of the premultiplied colour is that of the brush. */
+    context->fill_batch.opaque = brush_cb->u.solid.colour.a == 1.0f && brush_cb->opacity == 1.0f;
+    memset(&context->fill_batch.ps_cb, 0, sizeof(context->fill_batch.ps_cb));
+    return TRUE;
+}
+
 /* Adds the triangle lists of a geometry to the held back draws, or returns
  * FALSE when the caller has to draw it. A fill and a stroke are never held
  * back together, nor draws with different constants. */
@@ -1186,9 +1331,10 @@ static BOOL d2d_device_context_batch_shapes(struct d2d_device_context *context, 
         const D2D_MATRIX_3X2_F *geometry_transform, BOOL outline, float stroke_width,
         const struct d2d_batch_source *sources /* indexed by stream, D2D_BATCH_STREAM_COUNT entries */)
 {
+    size_t colour_vertex_count = 0, colour_face_count = 0;
+    BOOL any = FALSE, colour_fill;
     struct d2d_vs_cb vs_cb;
     struct d2d_ps_cb ps_cb;
-    BOOL any = FALSE;
     unsigned int i;
 
     if (!context->ops || !context->ops->batch_fills || !brush || brush->type != D2D_BRUSH_TYPE_SOLID
@@ -1208,16 +1354,49 @@ static BOOL d2d_device_context_batch_shapes(struct d2d_device_context *context, 
     if (!any)
         return FALSE;
 
+    /* A fill goes to the colour fill stream as a whole: its triangles, curves and arcs, in that order. */
+    if ((colour_fill = !outline && context->ps_colour_fill))
+    {
+        for (i = D2D_BATCH_TRIANGLES; i <= D2D_BATCH_ARCS; ++i)
+        {
+            colour_vertex_count += sources[i].vertex_count;
+            colour_face_count += d2d_batch_streams[i].indexed ? sources[i].face_count : sources[i].vertex_count / 3;
+        }
+    }
+
     d2d_device_context_flush_text_batch(context);
 
     memset(&vs_cb, 0, sizeof(vs_cb));
     memset(&ps_cb, 0, sizeof(ps_cb));
     d2d_device_context_fill_vs_cb_data(context, geometry_transform, stroke_width, &vs_cb);
-    d2d_device_context_fill_ps_cb_data(brush, NULL, outline, FALSE, &ps_cb);
+    /* In the colour fill stream the brush is in the vertices: fills of every solid colour share the constants.
+     * A run of triangle fills of one colour is held back with the colour in the constants, as before, and
+     * drawn with the cheaper shader for one colour; the first fill of another colour, or with curves or
+     * arcs, moves the run to the colour fill stream. */
+    if (colour_fill && !context->fill_batch.streams[D2D_BATCH_COLOUR_FILL].vertex_count
+            && !sources[D2D_BATCH_CURVES].vertex_count && !sources[D2D_BATCH_ARCS].vertex_count)
+    {
+        d2d_device_context_fill_ps_cb_data(brush, NULL, FALSE, FALSE, &ps_cb);
+        if (!context->fill_batch.active || memcmp(&vs_cb, &context->fill_batch.vs_cb, sizeof(vs_cb))
+                || !memcmp(&ps_cb, &context->fill_batch.ps_cb, sizeof(ps_cb)))
+            colour_fill = FALSE;
+        else
+            memset(&ps_cb, 0, sizeof(ps_cb));
+    }
+    else if (!colour_fill)
+    {
+        d2d_device_context_fill_ps_cb_data(brush, NULL, outline, FALSE, &ps_cb);
+    }
+
+    if (colour_fill && d2d_device_context_fill_batch_is_triangles(context)
+            && !memcmp(&vs_cb, &context->fill_batch.vs_cb, sizeof(vs_cb))
+            && !d2d_device_context_move_to_colour_fill(context))
+        d2d_device_context_flush_fill_batch(context);
 
     if (context->fill_batch.active)
     {
-        BOOL full = FALSE;
+        const struct d2d_batch_stream *colour_stream = &context->fill_batch.streams[D2D_BATCH_COLOUR_FILL];
+        BOOL full = colour_fill != !!colour_stream->vertex_count;
 
         for (i = 0; i < D2D_BATCH_STREAM_COUNT; ++i)
         {
@@ -1226,9 +1405,36 @@ static BOOL d2d_device_context_batch_shapes(struct d2d_device_context *context, 
             if (stream->vertex_count + sources[i].vertex_count > 0xffff || stream->face_count > 0x7fff)
                 full = TRUE;
         }
+        if (colour_stream->vertex_count + colour_vertex_count > 0xffff
+                || colour_stream->face_count + colour_face_count > 0x7fff)
+            full = TRUE;
         if (full || memcmp(&vs_cb, &context->fill_batch.vs_cb, sizeof(vs_cb))
                 || memcmp(&ps_cb, &context->fill_batch.ps_cb, sizeof(ps_cb)))
             d2d_device_context_flush_fill_batch(context);
+    }
+
+    if (colour_fill)
+    {
+        struct d2d_batch_stream *stream = &context->fill_batch.streams[D2D_BATCH_COLOUR_FILL];
+
+        if (!d2d_array_reserve((void **)&stream->vertices, &stream->vertices_size,
+                stream->vertex_count + colour_vertex_count, sizeof(struct d2d_colour_fill_vertex))
+                || !d2d_array_reserve((void **)&stream->faces, &stream->faces_size,
+                stream->face_count + colour_face_count, sizeof(*stream->faces)))
+        {
+            d2d_device_context_flush_fill_batch(context);
+            return FALSE;
+        }
+        if (!context->fill_batch.active)
+        {
+            context->fill_batch.vs_cb = vs_cb;
+            context->fill_batch.ps_cb = ps_cb;
+            context->fill_batch.opaque = TRUE;
+        }
+        d2d_device_context_append_colour_fill(context, brush, sources);
+        context->fill_batch.active = TRUE;
+        d2d_device_context_hold_target(context);
+        return TRUE;
     }
 
     for (i = 0; i < D2D_BATCH_STREAM_COUNT; ++i)
@@ -5102,6 +5308,63 @@ static const char shape_ps_code_text_main[] =
     "    colour *= t1.Sample(s1, i.t).a;\n"
     "    return colour;\n"
     "}\n";
+static const D3D11_INPUT_ELEMENT_DESC shape_il_desc_colour_fill[] =
+{
+    {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT,       0, 0,  D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT,    0, 8,  D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"KIND",     0, DXGI_FORMAT_R32_UINT,           0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"COLOUR",   0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"OPACITY",  0, DXGI_FORMAT_R32_FLOAT,          0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0},
+};
+/* The position as the triangle and curve shaders compute it; the colour, the opacity and the kind of the
+ * fill are passed on unchanged. */
+static const char shape_vs_code_colour_fill[] =
+    "float3x2 transform_geometry;\n"
+    "float4 transform_rtx;\n"
+    "float4 transform_rty;\n"
+    "\n"
+    "struct output\n"
+    "{\n"
+    "    float3 b : BEZIER;\n"
+    "    nointerpolation uint kind : KIND;\n"
+    "    nointerpolation float4 colour : COLOUR;\n"
+    "    nointerpolation float opacity : OPACITY;\n"
+    "    float4 position : SV_POSITION;\n"
+    "};\n"
+    "\n"
+    "void main(float2 position : POSITION, float3 texcoord : TEXCOORD0, uint kind : KIND,\n"
+    "        float4 colour : COLOUR, float opacity : OPACITY, out struct output o)\n"
+    "{\n"
+    "    float2 p;\n"
+    "\n"
+    "    p = mul(float3(position, 1.0f), transform_geometry);\n"
+    "    o.b = texcoord;\n"
+    "    o.kind = kind;\n"
+    "    o.colour = colour;\n"
+    "    o.opacity = opacity;\n"
+    "    position = mul(float2x3(transform_rtx.xyz, transform_rty.xyz), float3(p, 1.0f))\n"
+    "            * float2(transform_rtx.w, transform_rty.w);\n"
+    "    o.position = float4(position + float2(-1.0f, 1.0f), 0.0f, 1.0f);\n"
+    "}\n";
+/* What the shader for every brush computes for a fill of a solid brush without an opacity brush: the clip of
+ * a curve or an arc, then the colour times the opacity. */
+static const char shape_ps_code_colour_fill[] =
+    "struct input\n"
+    "{\n"
+    "    float3 b : BEZIER;\n"
+    "    nointerpolation uint kind : KIND;\n"
+    "    nointerpolation float4 colour : COLOUR;\n"
+    "    nointerpolation float opacity : OPACITY;\n"
+    "};\n"
+    "\n"
+    "float4 main(struct input i) : SV_Target\n"
+    "{\n"
+    "    if (i.kind == 1)\n"
+    "        clip((i.b.x * i.b.x - i.b.y) * i.b.z);\n"
+    "    else if (i.kind == 2)\n"
+    "        clip((i.b.x * i.b.x + i.b.y * i.b.y - 1.0) * i.b.z);\n"
+    "    return i.colour * i.opacity;\n"
+    "}\n";
 static const struct shape_info
 {
     enum d2d_shape_type shape_type;
@@ -5253,6 +5516,26 @@ static HRESULT d2d_device_context_init(struct d2d_device_context *render_target,
             WARN("Failed to create the text pixel shader, hr %#lx.\n", hr);
     }
 
+    /* Optional: without them each colour of a fill is a batch of its own. */
+    if (device->precompiled_colour_fill_vs && device->precompiled_colour_fill_ps)
+    {
+        struct d2d_shape_resources *resources = &render_target->shape_resources[D2D_SHAPE_TYPE_COLOUR_FILL];
+
+        precompiled = device->precompiled_colour_fill_vs;
+        if (FAILED(hr = ID3D11Device1_CreateInputLayout(render_target->d3d_device, shape_il_desc_colour_fill,
+                ARRAY_SIZE(shape_il_desc_colour_fill), ID3D10Blob_GetBufferPointer(precompiled),
+                ID3D10Blob_GetBufferSize(precompiled), &resources->il)))
+            WARN("Failed to create the colour fill input layout, hr %#lx.\n", hr);
+        else if (FAILED(hr = ID3D11Device1_CreateVertexShader(render_target->d3d_device,
+                ID3D10Blob_GetBufferPointer(precompiled), ID3D10Blob_GetBufferSize(precompiled),
+                NULL, &resources->vs)))
+            WARN("Failed to create the colour fill vertex shader, hr %#lx.\n", hr);
+        else if (FAILED(hr = ID3D11Device1_CreatePixelShader(render_target->d3d_device,
+                ID3D10Blob_GetBufferPointer(device->precompiled_colour_fill_ps),
+                ID3D10Blob_GetBufferSize(device->precompiled_colour_fill_ps), NULL, &render_target->ps_colour_fill)))
+            WARN("Failed to create the colour fill pixel shader, hr %#lx.\n", hr);
+    }
+
     buffer_desc.ByteWidth = sizeof(struct d2d_ps_cb);
     buffer_desc.Usage = D3D11_USAGE_DYNAMIC;
     buffer_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -5355,6 +5638,8 @@ err:
         ID3D11PixelShader_Release(render_target->ps_solid);
     if (render_target->ps_text)
         ID3D11PixelShader_Release(render_target->ps_text);
+    if (render_target->ps_colour_fill)
+        ID3D11PixelShader_Release(render_target->ps_colour_fill);
     if (render_target->ps)
         ID3D11PixelShader_Release(render_target->ps);
     if (render_target->vs_cb)
@@ -5511,6 +5796,10 @@ static ULONG WINAPI d2d_device_Release(ID2D1Device6 *iface)
             ID3D10Blob_Release(device->precompiled_text_vs);
         if (device->precompiled_text_ps)
             ID3D10Blob_Release(device->precompiled_text_ps);
+        if (device->precompiled_colour_fill_vs)
+            ID3D10Blob_Release(device->precompiled_colour_fill_vs);
+        if (device->precompiled_colour_fill_ps)
+            ID3D10Blob_Release(device->precompiled_colour_fill_ps);
         free(device);
     }
 
@@ -5745,6 +6034,8 @@ static struct
     ID3D10Blob *shape_ps_solid;
     ID3D10Blob *text_vs;
     ID3D10Blob *text_ps;
+    ID3D10Blob *colour_fill_vs;
+    ID3D10Blob *colour_fill_ps;
 } d2d_shaders;
 static INIT_ONCE d2d_shaders_once = INIT_ONCE_STATIC_INIT;
 
@@ -5806,6 +6097,22 @@ static BOOL CALLBACK d2d_compile_shaders(INIT_ONCE *once, void *param, void **co
     else
         WARN("Failed to compile the text vertex shader, hr %#lx.\n", hr);
 
+    /* Optional: without them each colour of a fill is a batch of its own. */
+    if (SUCCEEDED(hr = D3DCompile(shape_vs_code_colour_fill, sizeof(shape_vs_code_colour_fill) - 1,
+            "colour_fill", NULL, NULL, "main", "vs_4_0", 0, 0, &compiled, NULL)))
+    {
+        if (SUCCEEDED(hr = D3DCompile(shape_ps_code_colour_fill, sizeof(shape_ps_code_colour_fill) - 1,
+                "ps_colour_fill", NULL, NULL, "main", "ps_4_0", 0, 0, &d2d_shaders.colour_fill_ps, NULL)))
+            d2d_shaders.colour_fill_vs = compiled;
+        else
+        {
+            WARN("Failed to compile the colour fill pixel shader, hr %#lx.\n", hr);
+            ID3D10Blob_Release(compiled);
+        }
+    }
+    else
+        WARN("Failed to compile the colour fill vertex shader, hr %#lx.\n", hr);
+
     d2d_shaders.hr = S_OK;
     return TRUE;
 
@@ -5848,6 +6155,8 @@ HRESULT d2d_device_init(struct d2d_device *device, ID2D1Factory1 *factory, IDXGI
     device->precompiled_shape_ps_solid = d2d_shader_blob_ref(d2d_shaders.shape_ps_solid);
     device->precompiled_text_vs = d2d_shader_blob_ref(d2d_shaders.text_vs);
     device->precompiled_text_ps = d2d_shader_blob_ref(d2d_shaders.text_ps);
+    device->precompiled_colour_fill_vs = d2d_shader_blob_ref(d2d_shaders.colour_fill_vs);
+    device->precompiled_colour_fill_ps = d2d_shader_blob_ref(d2d_shaders.colour_fill_ps);
 
     return S_OK;
 }

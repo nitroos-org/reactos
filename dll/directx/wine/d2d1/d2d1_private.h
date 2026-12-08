@@ -55,6 +55,8 @@ enum d2d_shape_type
     D2D_SHAPE_TYPE_CURVE,
     /* Glyph runs from the atlas: quads with a position and a texture coordinate per vertex. */
     D2D_SHAPE_TYPE_TEXT,
+    /* Fills of a solid brush: triangles, curves and arcs in one list, with the colour in each vertex. */
+    D2D_SHAPE_TYPE_COLOUR_FILL,
     D2D_SHAPE_TYPE_COUNT,
 };
 
@@ -66,6 +68,7 @@ enum d2d_batch_stream_type
     D2D_BATCH_OUTLINE,
     D2D_BATCH_BEZIER_OUTLINE,
     D2D_BATCH_ARC_OUTLINE,
+    D2D_BATCH_COLOUR_FILL,
     D2D_BATCH_STREAM_COUNT,
 };
 
@@ -240,6 +243,8 @@ struct d2d_device_context
     ID3D11PixelShader *ps_solid;
     /* The brush times the alpha of the glyph atlas at the vertex texture coordinate. */
     ID3D11PixelShader *ps_text;
+    /* The colour of the vertex times its opacity, after the clip of a curve or an arc. */
+    ID3D11PixelShader *ps_colour_fill;
     ID3D11Buffer *ps_cb;
     ID3D11Buffer *ib;
     unsigned int vb_stride;
@@ -267,10 +272,15 @@ struct d2d_device_context
 
     /* Fills and strokes with a solid brush that are held back until
      * something else is drawn, or the target is read: same constants, one
-     * draw call per shape type. */
+     * draw call per shape type. When the shaders for it exist, fills of more
+     * than one colour, or with curves or arcs, go to the colour fill stream:
+     * there the colour of each draw is in its vertices, the draws keep their
+     * order, and a change of colour does not end the batch. */
     struct
     {
         BOOL active;
+        /* Every fill in the colour fill stream has an opaque colour. */
+        BOOL opaque;
         struct d2d_vs_cb vs_cb;
         struct d2d_ps_cb ps_cb;
         struct d2d_batch_stream
@@ -621,6 +631,27 @@ struct d2d_face
     UINT16 v[3];
 };
 
+enum d2d_colour_fill_kind
+{
+    D2D_COLOUR_FILL_TRIANGLE,
+    D2D_COLOUR_FILL_CURVE,
+    D2D_COLOUR_FILL_ARC,
+};
+
+/* A vertex of a fill with a solid brush: the colour and the opacity are those of the brush in the
+ * constant buffer (premultiplied colour), the shader multiplies them as the one for the brush does. */
+struct d2d_colour_fill_vertex
+{
+    D2D1_POINT_2F position;
+    struct
+    {
+        float u, v, sign;
+    } texcoord;
+    UINT32 kind;
+    D2D1_COLOR_F colour;
+    float opacity;
+};
+
 struct d2d_outline_vertex
 {
     D2D1_POINT_2F position;
@@ -772,6 +803,8 @@ struct d2d_device
     ID3D10Blob *precompiled_shape_ps_solid;
     ID3D10Blob *precompiled_text_vs;
     ID3D10Blob *precompiled_text_ps;
+    ID3D10Blob *precompiled_colour_fill_vs;
+    ID3D10Blob *precompiled_colour_fill_ps;
 
     struct d2d_indexed_objects shaders;
 };
