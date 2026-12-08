@@ -203,6 +203,26 @@ static __inline int ext2_symlink_len_ok(uint64_t i_size, int fast, uint32_t bloc
     return 1;
 }
 
+/* ---- directory entries --------------------------------------------------- */
+
+#define EXT2_ONDISK_DIRENT_HDR_SIZE 8           /* inode, rec_len, name_len, file_type */
+
+/*
+ * An entry at off in a directory block of size bytes, reached by the rec_len
+ * of the entries before it: its header lies in the block, and the name_len
+ * bytes of its name follow the header in the block (Linux ext4_search_dir
+ * checks both before it compares a name).
+ */
+static __inline int ext2_dirent_hdr_in(uint32_t off, uint32_t size)
+{
+    return size >= EXT2_ONDISK_DIRENT_HDR_SIZE && off <= size - EXT2_ONDISK_DIRENT_HDR_SIZE;
+}
+
+static __inline int ext2_dirent_name_in(uint32_t off, uint32_t name_len, uint32_t size)
+{
+    return ext2_dirent_hdr_in(off, size) && name_len <= size - EXT2_ONDISK_DIRENT_HDR_SIZE - off;
+}
+
 /* ---- journal ------------------------------------------------------------- */
 
 #define JBD_ONDISK_REVOKE_HDR_SIZE  16          /* journal_header_t + r_count */
