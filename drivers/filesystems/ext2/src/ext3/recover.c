@@ -43,6 +43,9 @@ Ext2LoadInternalJournal(
     if (!Ext2LoadInode(Vcb, &Jcb->Inode)) {
         DbgBreak();
         Ext2FreeMcb(Vcb, Jcb);
+        /* freed: the caller takes NULL as "no journal" (it would use and
+           free the Mcb again otherwise) */
+        Jcb = NULL;
         goto errorout;
     }
 
