@@ -326,6 +326,155 @@ done:
 
 
 
+/*
+ * The profile list entry of an account is written into the SOFTWARE hive, which the registry saves
+ * lazily, while the profile directory and its hive file are on disk as soon as the profile is made.
+ * A power loss shortly after the first logon thus leaves a profile directory without its entry: the
+ * hive file is there and every later logon failed on the missing entry ("could not load the locally
+ * stored user profile", error 2). The functions below tell this state and write the entry again.
+ */
+static
+BOOL
+ProfileListEntryExists(
+    _In_ PCWSTR pszSidString)
+{
+    WCHAR szKey[MAX_PATH];
+    HKEY hKey;
+
+    if (FAILED(StringCchPrintfW(szKey, ARRAYSIZE(szKey),
+                                L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\%s",
+                                pszSidString)))
+        return TRUE; /* not ours to repair */
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szKey, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return FALSE;
+
+    RegCloseKey(hKey);
+    return TRUE;
+}
+
+/* Does the DACL of the directory carry an allowing entry for this very account? */
+static
+BOOL
+ProfileDirGrantsAccount(
+    _In_ PCWSTR pszDir,
+    _In_ PSID pSid)
+{
+    PSECURITY_DESCRIPTOR pSd;
+    PACL pAcl = NULL;
+    BOOL bPresent = FALSE, bDefaulted = FALSE, bFound = FALSE;
+    DWORD dwSize = 0, i;
+
+    GetFileSecurityW(pszDir, DACL_SECURITY_INFORMATION, NULL, 0, &dwSize);
+    if (dwSize == 0)
+        return FALSE;
+
+    pSd = HeapAlloc(GetProcessHeap(), 0, dwSize);
+    if (!pSd)
+        return FALSE;
+
+    if (GetFileSecurityW(pszDir, DACL_SECURITY_INFORMATION, pSd, dwSize, &dwSize) &&
+        GetSecurityDescriptorDacl(pSd, &bPresent, &pAcl, &bDefaulted) && bPresent && pAcl)
+    {
+        for (i = 0; i < pAcl->AceCount && !bFound; i++)
+        {
+            PACCESS_ALLOWED_ACE pAce;
+
+            if (!GetAce(pAcl, i, (PVOID *)&pAce))
+                break;
+            if (pAce->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+                (pAce->Mask & FILE_ADD_FILE) &&
+                EqualSid((PSID)&pAce->SidStart, pSid))
+                bFound = TRUE;
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, pSd);
+    return bFound;
+}
+
+/*
+ * The hive file of the account's profile directory exists but the profile list has no entry for the
+ * account: write the entry again, and nothing else. Nothing in the profile is changed or copied. It
+ * is done only when the directory's DACL names this account, so that the directory of another
+ * account of the same name is never taken over. Returns TRUE when the entry exists afterwards.
+ */
+static
+BOOL
+RestoreProfileListEntry(
+    _In_ HANDLE hToken,
+    _In_ PCWSTR pszSidString,
+    _In_ PCWSTR pszProfileDir)
+{
+    WCHAR szKey[MAX_PATH], szRaw[MAX_PATH], szPath[MAX_PATH];
+    PTOKEN_USER pUser = NULL;
+    HKEY hKey = NULL, hList = NULL;
+    DWORD dwLength = 0, dwType, dwError;
+    PCWSTR pszLeaf;
+    BOOL bRet = FALSE;
+
+    GetTokenInformation(hToken, TokenUser, NULL, 0, &dwLength);
+    if (dwLength == 0)
+        return FALSE;
+    pUser = HeapAlloc(GetProcessHeap(), 0, dwLength);
+    if (!pUser)
+        return FALSE;
+    if (!GetTokenInformation(hToken, TokenUser, pUser, dwLength, &dwLength))
+        goto done;
+
+    if (!ProfileDirGrantsAccount(pszProfileDir, pUser->User.Sid))
+    {
+        DPRINT1("Profile directory %S is not this account's: entry not restored\n", pszProfileDir);
+        goto done;
+    }
+
+    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                            L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
+                            0, KEY_QUERY_VALUE, &hList);
+    if (dwError != ERROR_SUCCESS)
+        goto done;
+    dwLength = sizeof(szRaw);
+    dwError = RegQueryValueExW(hList, L"ProfilesDirectory", NULL, &dwType, (LPBYTE)szRaw, &dwLength);
+    RegCloseKey(hList);
+    if (dwError != ERROR_SUCCESS || (dwType != REG_SZ && dwType != REG_EXPAND_SZ))
+        goto done;
+
+    pszLeaf = wcsrchr(pszProfileDir, L'\\');
+    pszLeaf = pszLeaf ? pszLeaf + 1 : pszProfileDir;
+    if (FAILED(StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\%s", szRaw, pszLeaf)) ||
+        FAILED(StringCchPrintfW(szKey, ARRAYSIZE(szKey),
+                                L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\%s",
+                                pszSidString)))
+        goto done;
+
+    dwError = RegCreateKeyExW(HKEY_LOCAL_MACHINE, szKey, 0, NULL, REG_OPTION_NON_VOLATILE,
+                              KEY_ALL_ACCESS, NULL, &hKey, NULL);
+    if (dwError != ERROR_SUCCESS)
+        goto done;
+
+    if (RegSetValueExW(hKey, L"ProfileImagePath", 0, REG_EXPAND_SZ, (LPBYTE)szPath,
+                       (DWORD)((wcslen(szPath) + 1) * sizeof(WCHAR))) == ERROR_SUCCESS &&
+        RegSetValueExW(hKey, L"Sid", 0, REG_BINARY, (LPBYTE)pUser->User.Sid,
+                       GetLengthSid(pUser->User.Sid)) == ERROR_SUCCESS)
+    {
+        RegFlushKey(hKey);
+        bRet = TRUE;
+    }
+    else
+    {
+        /* Never leave a half-written entry that the next logon would take for a complete one */
+        RegCloseKey(hKey);
+        hKey = NULL;
+        RegDeleteKeyW(HKEY_LOCAL_MACHINE, szKey);
+    }
+
+done:
+    if (hKey)
+        RegCloseKey(hKey);
+    HeapFree(GetProcessHeap(), 0, pUser);
+    return bRet;
+}
+
 static
 BOOL
 CheckForLoadedProfile(HANDLE hToken)
@@ -1423,6 +1572,17 @@ CreateUserProfileExW(
     RegUnLoadKeyW(HKEY_USERS, SidString);
     AcquireRemoveRestorePrivilege(FALSE);
 
+    /* The hive is saved by the unload above: now the profile list entry, which names it, is saved too,
+       so that a power loss never leaves a profile that no entry of the profile list names */
+    StringCbCopyW(szBuffer, sizeof(szBuffer),
+                  L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\");
+    StringCbCatW(szBuffer, sizeof(szBuffer), SidString);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szBuffer, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegFlushKey(hKey);
+        RegCloseKey(hKey);
+    }
+
     /*
      * If the caller wants to retrieve the user profile path,
      * give it now. 'dwDirSize' is the number of characters.
@@ -2444,6 +2604,21 @@ LoadUserProfileW(
             StringCbCatW(szUserHivePath, sizeof(szUserHivePath), lpProfileInfo->lpUserName);
 
             UpgradeProfileSecurity(hToken, szUserHivePath);
+        }
+
+        /* The profile directory exists with its hive but the profile list lost the entry (power loss
+           after the first logon): write the entry again, the profile itself is kept as it is */
+        if (!lpProfileInfo->lpProfilePath)
+        {
+            WCHAR szHive[MAX_PATH];
+
+            if (SUCCEEDED(StringCchPrintfW(szHive, ARRAYSIZE(szHive), L"%s\\ntuser.dat", szUserHivePath)) &&
+                GetFileAttributesW(szHive) != INVALID_FILE_ATTRIBUTES &&
+                !ProfileListEntryExists(SidString.Buffer))
+            {
+                DPRINT1("Profile list entry of %S is missing, hive exists\n", SidString.Buffer);
+                RestoreProfileListEntry(hToken, SidString.Buffer, szUserHivePath);
+            }
         }
 
         /* Create user hive name */
