@@ -702,13 +702,19 @@ ViDeleteDevice(PDEVICE_OBJECT DeviceObject)
  * The drive goes when no volume can be left on it: none is mounted, none is being mounted. Otherwise the media
  * goes at once (open handles get the media-gone errors) and the sweep removes the drive once the volume is down
  * (ViSweepDrives). Caller holds ViMutex.
+ *
+ * A volume that somebody holds locked is no live volume to ViLiveVolume, but it may be mounted all the same (the
+ * file system keeps its VPB locked until the lock holder's handle goes, also after a dismount). An eject through the
+ * handle of the lock holder is the shell's way to remove a drive (lock, dismount, eject): LockedOk. A removal that
+ * comes from anybody else (the owner's handle closing, a delete request, a logon session ending) leaves the drive
+ * until the lock is gone, as the sweep does, which dismounts the volume then if it is still there.
  */
 static VOID
-ViRemoveDrive(PDEVICE_OBJECT DeviceObject)
+ViRemoveDrive(PDEVICE_OBJECT DeviceObject, BOOLEAN LockedOk)
 {
     PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
 
-    if (ViBlockMounts(DeviceObject, FALSE) && !ViLiveVolume(DeviceObject, TRUE))
+    if (ViBlockMounts(DeviceObject, FALSE) && !ViLiveVolume(DeviceObject, TRUE) && (LockedOk || !ViVpbLocked(DeviceObject)))
     {
         ViDeleteDevice(DeviceObject);
         return;
@@ -804,7 +810,7 @@ ViSweepDrives(PVOID Context)
                     !DeviceExtension->RemovePending && RtlEqualLuid(&DeviceExtension->OwnerLogon, &Ended->Logon))
                 {
                     DeviceExtension->Owner = NULL;
-                    ViRemoveDrive(DeviceExtension->DeviceObject);
+                    ViRemoveDrive(DeviceExtension->DeviceObject, FALSE);
                 }
             }
             ViReleaseDrives();
@@ -2295,7 +2301,7 @@ ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             return ViSetIoStatus(STATUS_DEVICE_BUSY, 0, Irp);
         }
         /* At once, or by the sweep when a RAW volume is left */
-        ViRemoveDrive(DeviceObject);
+        ViRemoveDrive(DeviceObject, TRUE);
         ViReleaseDrives();
         return ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
     }
@@ -2419,7 +2425,7 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             else
             {
                 /* With a volume still on it, the drive goes once the volume is down */
-                ViRemoveDrive(DeviceObject);
+                ViRemoveDrive(DeviceObject, FALSE);
                 Status = STATUS_SUCCESS;
             }
             ViReleaseDrives();
@@ -2583,7 +2589,7 @@ VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             if (DeviceExtension->Owner == File)
             {
                 DeviceExtension->Owner = NULL;
-                ViRemoveDrive(DeviceExtension->DeviceObject);
+                ViRemoveDrive(DeviceExtension->DeviceObject, FALSE);
             }
         }
         ViReleaseDrives();

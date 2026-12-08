@@ -23,7 +23,7 @@
 #define PART_BLOCKS (5 + FILE_BLOCKS)       /* FSD, TD, root FE, root directory, file FE, file data */
 #define IMAGE_SECTORS (PART_START + PART_BLOCKS + 1) /* + a second anchor in the last sector */
 #define FILE_BYTES (FILE_BLOCKS * SECTOR)
-#define CYCLES 12
+#define CYCLES 15
 
 static BYTE FileByte(DWORD Offset)
 {
@@ -481,8 +481,34 @@ START_TEST(UdfRemoval)
     {
         HANDLE Second = INVALID_HANDLE_VALUE;
 
-        switch (i % 4)
+        switch (i % 5)
         {
+            case 4: /* the media goes while somebody holds the volume locked: the drive stays until the lock is gone */
+                Second = CreateFileW(L"\\\\.\\VirtualCdRom", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                     OPEN_EXISTING, 0, NULL);
+                Error = (Second == INVALID_HANDLE_VALUE) ? GetLastError() :
+                        Attach(Second, Path, ATTACH_FLAG_DETACH_ON_CLOSE, &Letter);
+                if (Error == ERROR_SUCCESS)
+                {
+                    ok(ReadHello(Letter), "cycle %lu: HELLO.TXT does not read back\n", i);
+                    Volume = OpenDrive(Letter);
+                    ok(Volume != INVALID_HANDLE_VALUE, "cycle %lu: open volume %lu\n", i, GetLastError());
+                    if (Volume != INVALID_HANDLE_VALUE)
+                    {
+                        ok(DeviceIoControl(Volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL),
+                           "cycle %lu: lock %lu\n", i, GetLastError());
+                        CloseHandle(Second);
+                        Second = INVALID_HANDLE_VALUE;
+                        Sleep(1500);
+                        DeviceIoControl(Volume, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL);
+                        CloseHandle(Volume);
+                        for (k = 0; k < 100 && DriveExists(Letter); k++)
+                            Sleep(100);
+                        ok(!DriveExists(Letter), "cycle %lu: drive %c: stayed after the lock went\n", i, Letter);
+                    }
+                }
+                break;
+
             case 0: /* the shell's way while the volume is mounted */
                 Error = Attach(Control, Path, 0, &Letter);
                 if (Error == ERROR_SUCCESS)
