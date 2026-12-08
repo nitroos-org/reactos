@@ -227,15 +227,16 @@ IntGdiExtCreatePen(
     case PS_USERSTYLE:
         {
             UINT i;
-            BOOL has_neg = FALSE, all_zero = TRUE;
+            BOOL has_neg = FALSE, has_zero = (dwStyleCount == 0);
 
+            /* A segment of length 0 is refused, as is a negative one (and a style without segments) */
             for(i = 0; (i < dwStyleCount) && !has_neg; i++)
             {
                 has_neg = has_neg || (((INT)(pStyle[i])) < 0);
-                all_zero = all_zero && (pStyle[i] == 0);
+                has_zero = has_zero || (pStyle[i] == 0);
             }
 
-            if(all_zero || has_neg)
+            if(has_zero || has_neg)
             {
                 goto ExitCleanup;
             }
