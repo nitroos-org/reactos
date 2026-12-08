@@ -674,6 +674,7 @@ HRESULT STDMETHODCALLTYPE CMenuCallback::CallbackSM(LPSMDATA psmd, UINT uMsg, WP
 CInternetToolbar::CInternetToolbar()
 {
     fMainReBar = NULL;
+    fMenuBarHandle = NULL;
     fMenuBandWindow = NULL;
     fNavigationWindow = NULL;
     fMenuCallback = new CComObject<CMenuCallback>();
@@ -686,6 +687,19 @@ CInternetToolbar::CInternetToolbar()
 CInternetToolbar::~CInternetToolbar()
 {
     fMenuCallback->SetSite(NULL);
+    /* The menu band must be gone before its menu is */
+    fMenuBar.Release();
+    DestroyMenuBarHandle();
+}
+
+/* The menu band was told not to own its menu: the menu was loaded for it and is destroyed with the toolbar */
+void CInternetToolbar::DestroyMenuBarHandle()
+{
+    if (fMenuBarHandle)
+    {
+        DestroyMenu(fMenuBarHandle);
+        fMenuBarHandle = NULL;
+    }
 }
 
 void CInternetToolbar::AddDockItem(IUnknown *newItem, int bandID, int flags)
@@ -776,11 +790,14 @@ HRESULT CInternetToolbar::CreateMenuBar(IShellMenu **pMenuBar)
         if (V_VT(&menuOut) != VT_INT_PTR || V_INTREF(&menuOut) == NULL)
             return E_FAIL;
 
+        /* The site loaded this menu for us: it is ours to destroy */
+        HMENU hMenuBar = (HMENU) V_INTREF(&menuOut);
+        DestroyMenuBarHandle();
+        fMenuBarHandle = hMenuBar;
+
         hResult = IUnknown_GetWindow(fSite, &ownerWindow);
         if (FAILED_UNEXPECTEDLY(hResult))
             return hResult;
-
-        HMENU hMenuBar = (HMENU) V_INTREF(&menuOut);
 
         // FIXME: Figure out the proper way to do this.
         HMENU hMenuFavs = GetSubMenu(hMenuBar, 3);
@@ -1011,6 +1028,7 @@ HRESULT STDMETHODCALLTYPE CInternetToolbar::CloseDW(DWORD dwReserved)
         if (FAILED_UNEXPECTEDLY(hResult))
             return hResult;
         ReleaseCComPtrExpectZero(fMenuBar);
+        DestroyMenuBarHandle();
     }
     if (fControlsBar)
     {

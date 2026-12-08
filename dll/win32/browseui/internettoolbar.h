@@ -84,6 +84,7 @@ public:
     HWND                                    fMainReBar;         // rebar for top of window
     bool                                    fLocked;            // is bar locked to prevent changes?
     CComPtr<IShellMenu>                     fMenuBar;           // the menu rebar
+    HMENU                                   fMenuBarHandle;     // the menu of the menu band, which does not own it
     HWND                                    fMenuBandWindow;
     HWND                                    fNavigationWindow;
     CComPtr<IUnknown>                       fLogoBar;           // the reactos logo
@@ -108,6 +109,7 @@ public:
     HRESULT QIBand(int BandID, REFIID riid, void **ppv);
     HRESULT ReserveBorderSpace(LONG maxHeight = -1);
     HRESULT CreateMenuBar(IShellMenu **menuBar);
+    void DestroyMenuBarHandle();
     HRESULT CreateToolsBar(IUnknown **toolsBar);
     HRESULT LockUnlockToolbars(bool locked);
     HRESULT CommandStateChanged(bool newValue, int commandID);
