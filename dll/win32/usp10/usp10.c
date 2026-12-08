@@ -2133,6 +2133,27 @@ HRESULT WINAPI ScriptStringAnalyse(HDC hdc, const void *pString, int cString,
                         originalFont = SelectObject(hdc, analysis->glyphs[i].fallbackFont);
                     }
                 }
+#ifdef __REACTOS__
+                /* The face named for the script (Sylfaen for Armenian and Georgian) is not installed, so the font
+                 * mapper returns some other face. When that one lacks the glyphs too, the text comes out blank and the
+                 * SSA_LINK test below is skipped. Drop it then: the run is drawn without glyph indices and win32k's
+                 * font linking supplies the glyphs from the linked fonts. */
+                if ((dwFlags & SSA_LINK) && analysis->glyphs[i].fallbackFont &&
+                    !scriptInformation[analysis->pItem[i].a.eScript].props.fComplex && !analysis->pItem[i].a.fRTL)
+                {
+                    WORD *probe = calloc(cChar, sizeof(*probe));
+
+                    if (probe && ScriptGetCMap(hdc, sc, &pStr[analysis->pItem[i].iCharPos], cChar, 0, probe) != S_OK)
+                    {
+                        ScriptFreeCache(sc);
+                        SelectObject(hdc, originalFont);
+                        DeleteObject(analysis->glyphs[i].fallbackFont);
+                        analysis->glyphs[i].fallbackFont = NULL;
+                        originalFont = 0;
+                    }
+                    free(probe);
+                }
+#endif
             }
 
             /* FIXME: When we properly shape Hangul remove this check */
