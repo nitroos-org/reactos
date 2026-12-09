@@ -3853,6 +3853,17 @@ MiProtectViewPages(IN PEPROCESS Process,
     ASSERT(MiIsPrototypeViewVad(Vad));
     *Unlocked = FALSE;
 
+    /*
+     * A page of a reserved section that is not committed has no protection to change: the whole call fails and
+     * nothing changes (Windows 10 19045 measured: VirtualProtect of an uncommitted page of a SEC_RESERVE view, and
+     * of a range with one, fail with error 487)
+     */
+    for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
+    {
+        if (MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, Vpn)->u.Long == 0)
+            return STATUS_NOT_COMMITTED;
+    }
+
     /* A page given a protection other than the view's needs the table */
     Table = MiGetViewProtectionTable(Vad);
     if ((Table == NULL) && (ProtectionMask != Vad->u.VadFlags.Protection))

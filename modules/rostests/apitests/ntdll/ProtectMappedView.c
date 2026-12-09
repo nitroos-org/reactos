@@ -1160,6 +1160,20 @@ TestReserved(VOID)
     ok_ntstatus(TryWrite(Mapping.View + 0x3000, 1), STATUS_ACCESS_VIOLATION);
     ok_hex(SafeRead(Mapping.View + 0x3000), 0);
 
+    /* Measured: an uncommitted page, or a range with one, cannot be changed (error 487), and nothing changes */
+    Old = 0xDEAD;
+    SetLastError(0xDEADBEEF);
+    ok(!VirtualProtect(Mapping.View + 0x2000, 0x1000, PAGE_READONLY, &Old), "an uncommitted page was changed\n");
+    ok(GetLastError() == ERROR_INVALID_ADDRESS, "error %lu\n", GetLastError());
+    ok_hex(Old, PAGE_NOACCESS);
+    SetLastError(0xDEADBEEF);
+    ok(!VirtualProtect(Mapping.View + 0x1000, 0x2000, PAGE_READWRITE, &Old),
+       "a range with an uncommitted page was changed\n");
+    ok(GetLastError() == ERROR_INVALID_ADDRESS, "error %lu\n", GetLastError());
+    CheckState(Mapping.View, 0x1000, PAGE_READWRITE, MEM_COMMIT, PAGE_READONLY, 0x1000);
+    CheckState(Mapping.View, 0x2000, PAGE_READWRITE, MEM_RESERVE, 0, 0x1000);
+    ok_ntstatus(TryWrite(Mapping.View + 0x1000, 4), STATUS_ACCESS_VIOLATION);
+
     SetLastError(0xDEADBEEF);
     ok(!VirtualFree(Mapping.View + 0x1000, 0x1000, MEM_DECOMMIT), "a page of a view was decommitted\n");
     ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
