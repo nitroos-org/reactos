@@ -47,6 +47,55 @@
 #define FAT12_THRESHOLD  4085
 #define FAT16_THRESHOLD 65525
 
+#ifdef __REACTOS__
+/*
+ * One pass over the root directory of a FAT32 volume: the offset of its first free slot (0 if there is none), the
+ * last cluster of its chain and, when name is given, whether an entry has that name. The directory is read in runs
+ * of contiguous clusters (up to 1 MiB), not one entry at a time: every fs_read goes to the device in whole sectors,
+ * so a read per entry costs a device read per 32 bytes, and creating a file for each orphan chain (reclaim_file)
+ * read the whole root directory that way once or twice per chain.
+ */
+static int scan_rootdir(DOS_FS * fs, const char *name, off_t * free_offset, uint32_t * last)
+{
+    uint32_t clu_num = fs->root_cluster, cur, next, n;
+    uint32_t max_run = (1 << 20) / fs->cluster_size;
+    int clash = 0;
+
+    *free_offset = 0;
+    *last = 0;
+    if (!max_run)
+	max_run = 1;
+    while (clu_num > 0 && clu_num != -1) {
+	DIR_ENT *entries;
+	uint32_t count, k;
+	off_t start = cluster_start(fs, clu_num);
+
+	cur = clu_num;
+	n = 1;
+	while ((next = next_cluster(fs, cur)) == cur + 1 && n < max_run) {
+	    cur = next;
+	    n++;
+	}
+	*last = cur;
+
+	entries = alloc(n * fs->cluster_size);
+	fs_read(start, n * fs->cluster_size, entries);
+	count = n * fs->cluster_size / sizeof(DIR_ENT);
+	for (k = 0; k < count; k++) {
+	    if (IS_FREE(entries[k].name) && entries[k].attr != VFAT_LN_ATTR) {
+		if (!*free_offset)
+		    *free_offset = start + (off_t) k * sizeof(DIR_ENT);
+	    } else if (name && !strncmp((const char *)entries[k].name, name, MSDOS_NAME)) {
+		clash = 1;
+	    }
+	}
+	free(entries);
+	clu_num = next;
+    }
+    return clash;
+}
+#endif
+
 off_t alloc_rootdir_entry(DOS_FS * fs, DIR_ENT * de, const char *pattern, int gen_name)
 {
     static int curr_num = 0;
@@ -54,28 +103,27 @@ off_t alloc_rootdir_entry(DOS_FS * fs, DIR_ENT * de, const char *pattern, int ge
 
     if (fs->root_cluster) {
 	DIR_ENT d2;
-	int i = 0, got = 0;
+	int i = 0, clash;
 	uint32_t clu_num, prev = 0;
-	off_t offset2;
+	char expanded[12];
 
-	clu_num = fs->root_cluster;
-	offset = cluster_start(fs, clu_num);
-	while (clu_num > 0 && clu_num != -1) {
-	    fs_read(offset, sizeof(DIR_ENT), &d2);
-	    if (IS_FREE(d2.name) && d2.attr != VFAT_LN_ATTR) {
-		got = 1;
+	/*
+	 * The free slot and, for a generated name, the check that no entry has
+	 * the name, in one pass over the root directory (see scan_rootdir). A
+	 * name that is taken is rare: the next one is tried with another pass.
+	 */
+	for (;;) {
+	    if (gen_name) {
+		if (curr_num >= 10000)
+		    die("Unable to create unique name");
+		sprintf(expanded, pattern, curr_num);
+		curr_num++;
+	    }
+	    clash = scan_rootdir(fs, gen_name ? expanded : NULL, &offset, &prev);
+	    if (!gen_name || !clash)
 		break;
-	    }
-	    i += sizeof(DIR_ENT);
-	    offset += sizeof(DIR_ENT);
-	    if ((i % fs->cluster_size) == 0) {
-		prev = clu_num;
-		if ((clu_num = next_cluster(fs, clu_num)) == 0 || clu_num == -1)
-		    break;
-		offset = cluster_start(fs, clu_num);
-	    }
 	}
-	if (!got) {
+	if (!offset) {
 	    /* no free slot, need to extend root dir: alloc next free cluster
 	     * after previous one */
 	    if (!prev)
@@ -101,38 +149,10 @@ off_t alloc_rootdir_entry(DOS_FS * fs, DIR_ENT * de, const char *pattern, int ge
 		fs_write(offset + i, sizeof(d2), &d2);
 	}
 	memset(de, 0, sizeof(DIR_ENT));
-	if (gen_name) {
-	    while (1) {
-		char expanded[12];
-		if (curr_num >= 10000)
-		    die("Unable to create unique name");
-		sprintf(expanded, pattern, curr_num);
-		curr_num++;
-		memcpy(de->name, expanded, MSDOS_NAME);
-		clu_num = fs->root_cluster;
-		i = 0;
-		offset2 = cluster_start(fs, clu_num);
-		while (clu_num > 0 && clu_num != -1) {
-		    fs_read(offset2, sizeof(DIR_ENT), &d2);
-		    if (offset2 != offset &&
-			!strncmp((const char *)d2.name, (const char *)de->name,
-				 MSDOS_NAME))
-			break;
-		    i += sizeof(DIR_ENT);
-		    offset2 += sizeof(DIR_ENT);
-		    if ((i % fs->cluster_size) == 0) {
-			if ((clu_num = next_cluster(fs, clu_num)) == 0 ||
-			    clu_num == -1)
-			    break;
-			offset2 = cluster_start(fs, clu_num);
-		    }
-		}
-		if (clu_num == 0 || clu_num == -1)
-		    break;
-	    }
-	} else {
+	if (gen_name)
+	    memcpy(de->name, expanded, MSDOS_NAME);
+	else
 	    memcpy(de->name, pattern, MSDOS_NAME);
-	}
     } else {
 	DIR_ENT *root;
 	int next_free = 0, scan;
