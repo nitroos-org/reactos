@@ -143,6 +143,15 @@ KeUserModeCallback(IN ULONG RoutineIndex,
     ASSERT(KeGetCurrentThread()->ApcState.KernelApcInProgress == FALSE);
     ASSERT(KeGetPreviousMode() == UserMode);
 
+    /*
+     * No user code from inside the exit of the thread. The exit refuses to
+     * start again, so user code that ended the thread or its process there
+     * would come back and could never leave; a user exit APC would enter the
+     * exit a second time.
+     */
+    if (PspIsThreadExitStarted(PsGetCurrentThread()))
+        return STATUS_THREAD_IS_TERMINATING;
+
     /* Get the current user-mode stack */
     UserEsp = KiGetUserModeStackAddress();
     OldStack = *UserEsp;
