@@ -3514,6 +3514,15 @@ MiSetViewPageProtection(IN PMMVAD Vad,
 }
 
 /*
+ * The tables of all views together, in bytes of non-paged pool. A table costs one byte per page of its view, however
+ * few pages changed, and the process quota does not bound it (the quota of a process in the default quota block has
+ * no limit): one process mapping large reserved sections could otherwise fill the non-paged pool. The tables may use
+ * an eighth of its maximum; a change that needs a table beyond that fails with STATUS_INSUFFICIENT_RESOURCES, as it
+ * does when the pool has no room for it.
+ */
+static SIZE_T MiViewProtectionPoolBytes;
+
+/*
  * Give a view its protection table (all pages: the protection of the view), charged to the process. NumberOfPages is
  * the size of the view (its VAD may not be inserted yet).
  */
@@ -3529,18 +3538,28 @@ MiAllocateViewProtection(IN PEPROCESS Process,
 
     ASSERT(MiGetViewProtectionTable(Vad) == NULL);
 
-    if (Pages > (MAXULONG_PTR - FIELD_OFFSET(MI_VIEW_PROTECTION, Mask)))
+    if (Pages > (MmMaximumNonPagedPoolInBytes / 8))
         return STATUS_INSUFFICIENT_RESOURCES;
     Size = FIELD_OFFSET(MI_VIEW_PROTECTION, Mask) + Pages;
 
+    if ((SIZE_T)InterlockedExchangeAddSizeT(&MiViewProtectionPoolBytes, Size) + Size > (MmMaximumNonPagedPoolInBytes / 8))
+    {
+        InterlockedExchangeAddSizeT(&MiViewProtectionPoolBytes, -(LONG_PTR)Size);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
     Status = PsChargeProcessNonPagedPoolQuota(Process, Size);
     if (!NT_SUCCESS(Status))
+    {
+        InterlockedExchangeAddSizeT(&MiViewProtectionPoolBytes, -(LONG_PTR)Size);
         return Status;
+    }
 
     Table = ExAllocatePoolZero(NonPagedPool, Size, 'pVmM');
     if (Table == NULL)
     {
         PsReturnProcessNonPagedPoolQuota(Process, Size);
+        InterlockedExchangeAddSizeT(&MiViewProtectionPoolBytes, -(LONG_PTR)Size);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     Table->NumberOfPages = Pages;
@@ -3564,6 +3583,7 @@ MiFreeViewProtection(IN PEPROCESS Process,
 
     ((PMMVAD_LONG)Vad)->u4.Banked = NULL;
     PsReturnProcessNonPagedPoolQuota(Process, Table->PoolSize);
+    InterlockedExchangeAddSizeT(&MiViewProtectionPoolBytes, -(LONG_PTR)Table->PoolSize);
     ExFreePoolWithTag(Table, 'pVmM');
 }
 
