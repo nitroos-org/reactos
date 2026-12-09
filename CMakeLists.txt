@@ -505,10 +505,16 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
                 -DOUT=${REACTOS_BINARY_DIR}/symbols
                 -DNAME=${_symbols_name}
                 -DEPOCH=${NITRO_PDB_TIMESTAMP_VALUE}
+                -DTYPES_ROOT=${REACTOS_BINARY_DIR}/pdb-types
                 "-DFORMATS=zip$<SEMICOLON>tar.xz"
                 -P ${REACTOS_SOURCE_DIR}/sdk/cmake/pdb_package.cmake
             DEPENDS nitro_pdb_manifest
             VERBATIM)
+        # the PDBs with type information (nitro_pdb_types: the kernels, ntdll) are written first; the package takes them
+        get_property(_pdb_types_targets GLOBAL PROPERTY NITRO_PDB_TYPES_TARGETS)
+        if(_pdb_types_targets)
+            add_dependencies(nitro_symbols ${_pdb_types_targets})
+        endif()
     endif()
 
     if(SYSWOW64_GUEST)

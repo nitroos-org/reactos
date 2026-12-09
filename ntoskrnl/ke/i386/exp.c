@@ -913,12 +913,13 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
             goto Handled;
         }
 
-        /* Third strike; you're out */
+        /* Third strike; you're out. Parameters 3 and 4 are the first two exception parameters, as documented for
+           this bug check (for an access violation: read/write/execute and the address); !analyze reads them so */
         KeBugCheckEx(KMODE_EXCEPTION_NOT_HANDLED,
                      ExceptionRecord->ExceptionCode,
                      (ULONG_PTR)ExceptionRecord->ExceptionAddress,
-                     (ULONG_PTR)TrapFrame,
-                     0);
+                     ExceptionRecord->ExceptionInformation[0],
+                     ExceptionRecord->ExceptionInformation[1]);
     }
     else
     {

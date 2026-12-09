@@ -285,6 +285,10 @@ function(set_entrypoint _module _entrypoint)
     endif()
 endfunction()
 
+# Type information for the symbols package from DWARF (gcc.cmake, NITRO_PDB_PUBLICS): MSVC writes complete PDBs itself
+function(nitro_pdb_types MODULE SOURCE)
+endfunction()
+
 function(set_subsystem MODULE SUBSYSTEM)
     string(TOUPPER ${SUBSYSTEM} _subsystem)
     if(ARCH STREQUAL "amd64")
