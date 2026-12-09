@@ -312,6 +312,7 @@ struct part
     const char *map_name;
     int size_delta, lfh_delta, block_delta;
     BOOL bad_hash, no_size;
+    const char *size_text;  /* the File's Size as written, instead of the computed one */
 };
 
 static void base64(const BYTE *p, DWORD n, char *out)
@@ -336,6 +337,9 @@ static void map_file(struct buf *map, const struct part *p, const char *zip_name
     LONG count = (LONG)blocks + p->block_delta;
 
     if (p->no_size) addf(map, "<File Name=\"%s\" LfhSize=\"%lu\">", p->map_name, 30 + (DWORD)strlen(zip_name));
+    else if (p->size_text)
+        addf(map, "<File Name=\"%s\" Size=\"%s\" LfhSize=\"%lu\">", p->map_name, p->size_text,
+             (DWORD)(30 + strlen(zip_name ? zip_name : p->map_name)));
     else
         addf(map, "<File Name=\"%s\" Size=\"%lu\" LfhSize=\"%lu\">", p->map_name, p->len + p->size_delta,
              (DWORD)(30 + strlen(zip_name ? zip_name : p->map_name) + p->lfh_delta));
@@ -571,7 +575,26 @@ static void test_table(void)
       r[0].block_delta = -1;
       ok(table_row(r, 1, (ULONGLONG)1 << 40) == APPXPKG_E_TABLE_BLOCKS, "a missing Block taken\n");
       r[0].block_delta = 0; r[0].bad_hash = TRUE;
-      ok(table_row(r, 1, (ULONGLONG)1 << 40) == APPXPKG_E_TABLE_BLOCKS, "a short Hash taken\n"); }
+      ok(table_row(r, 1, (ULONGLONG)1 << 40) == APPXPKG_E_TABLE_BLOCKS, "a short Hash taken\n");
+      /* a caller that allows any size still gets at most 2^40: a Size near 2^64 (2^64 - 16, which Size + 65535
+       * wraps to a count of 0 blocks) is too large, with and without Blocks; 2^40 itself is not too large */
+      r[0].bad_hash = FALSE;
+      for (i = 0; i < 2; i++)
+      {
+          r[0].block_delta = i ? -1 : 0;
+          r[0].size_text = "18446744073709551600";
+          status = table_row(r, 1, ~(ULONGLONG)0);
+          ok(status == APPXPKG_E_TABLE_FILE_TOO_LARGE, "Size 2^64-16 (blocks %d): status %lu\n", r[0].block_delta,
+             status);
+          r[0].size_text = "1099511627777";
+          status = table_row(r, 1, ~(ULONGLONG)0);
+          ok(status == APPXPKG_E_TABLE_FILE_TOO_LARGE, "Size 2^40+1 (blocks %d): status %lu\n", r[0].block_delta,
+             status);
+          r[0].size_text = "1099511627776";
+          status = table_row(r, 1, ~(ULONGLONG)0);
+          ok(status == APPXPKG_E_TABLE_BLOCKS, "Size 2^40 (blocks %d): status %lu\n", r[0].block_delta, status);
+      }
+      r[0].size_text = NULL; r[0].block_delta = 0; }
     /* a footprint name used as a payload file */
     ROW(APPXPKG_E_TABLE_FOOTPRINT, P("appxsignature.P7X", "appxsignature.P7X"));
     ROW(APPXPKG_E_TABLE_FOOTPRINT, P("AppxMetadata/codeintegrity.cat", "AppxMetadata\\codeintegrity.cat"));

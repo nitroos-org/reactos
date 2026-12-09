@@ -497,7 +497,7 @@ DWORD appxpkg_read_table(const struct package *pkg, ULONGLONG max_file_size, str
     if (map->usize > MAX_BLOCK_MAP_SIZE) return APPXPKG_E_BLOCK_MAP;
 
     memset(&t, 0, sizeof(t));
-    t.max_file_size = max_file_size;
+    t.max_file_size = min(max_file_size, APPXPKG_MAX_FILE_SIZE);
     t.m.target = &pkg->entries[target];
     t.m.target_name = manifest_name;
     t.m.blocks_expected = (DWORD)((t.m.target->usize + BLOCK_SIZE - 1) / BLOCK_SIZE);

@@ -209,12 +209,17 @@ struct appxpkg_table
     WCHAR *names;
 };
 
-/* The file table of an open package (appxpkg_open_package): every File of the block map with its name, sizes and block
- * hashes, read by the same reader in the same pass that gives the signature check its answer. Every name passes
+/* The largest file a table takes, whatever its caller allows: 2^40 bytes (2^24 blocks; sizes and block counts can
+ * not overflow) */
+#define APPXPKG_MAX_FILE_SIZE           ((ULONGLONG)1 << 40)
+
+/* The file table of an open package (appxpkg_open_package): every File of the block map with its name, sizes and
+ * block hashes, read by the same reader in the same pass that gives the signature check its answer. Every name passes
  * appxpkg_check_path and appxpkg_check_unique; every zip entry other than the footprint parts ([Content_Types].xml,
  * AppxBlockMap.xml, AppxSignature.p7x, AppxMetadata/CodeIntegrity.cat) is one File under its decoded name
  * (appxpkg_part_to_path) and every File one entry, with the same size and the size of the entry's local header.
- * MAX_FILE_SIZE: the largest Size taken. On success the caller frees the table with appxpkg_free_table. */
+ * MAX_FILE_SIZE: the largest Size taken (at most APPXPKG_MAX_FILE_SIZE). On success the caller frees the table with
+ * appxpkg_free_table. */
 DWORD appxpkg_read_table(const struct package *pkg, ULONGLONG max_file_size, struct appxpkg_table *table);
 void appxpkg_free_table(struct appxpkg_table *table);
 /* the file named PATH, compared as the file system does (appxpkg_check_unique), or NULL */
