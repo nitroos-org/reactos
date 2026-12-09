@@ -271,6 +271,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/IoCreateFile_user.c
     ntos_io/IoCreateFileEx_user.c
     ntos_io/IoDeviceObject_user.c
+    ntos_io/IoFileAttached_user.c
     ntos_io/IoDriverEntryFail_user.c
     ntos_io/IoIs32bitProcess_user.c
     ntos_io/IoPnpGoneChild_user.c
@@ -326,6 +327,7 @@ add_dependencies(kmtest_drivers
     hidp_drv
     iocreatefile_drv
     iodeviceobject_drv
+    iofileattached_drv
     iodriverentryfail_drv
     iohelper_drv
     iois32bitprocess_drv
