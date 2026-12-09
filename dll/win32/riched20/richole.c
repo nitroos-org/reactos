@@ -3677,8 +3677,33 @@ static HRESULT WINAPI TextPara_SetStyle(ITextPara *iface, LONG value)
 static HRESULT WINAPI TextPara_GetAlignment(ITextPara *iface, LONG *value)
 {
     ITextParaImpl *This = impl_from_ITextPara(iface);
+#ifdef __REACTOS__
+    /* The alignment of the paragraph the range starts in */
+    const struct text_services *services;
+    ME_Cursor cursor;
+    LONG start;
+
+    TRACE("(%p)->(%p)\n", This, value);
+
+    if (!value)
+        return E_INVALIDARG;
+    if (!(services = get_range_reole(This->range)))
+        return CO_E_RELEASED;
+
+    ITextRange_GetStart(This->range, &start);
+    cursor_from_char_ofs(services->editor, start, &cursor);
+    switch (cursor.para->fmt.wAlignment)
+    {
+    case PFA_CENTER:  *value = tomAlignCenter; break;
+    case PFA_RIGHT:   *value = tomAlignRight; break;
+    case PFA_JUSTIFY: *value = tomAlignJustify; break;
+    default:          *value = tomAlignLeft; break;
+    }
+    return S_OK;
+#else
     FIXME("(%p)->(%p)\n", This, value);
     return E_NOTIMPL;
+#endif
 }
 
 static HRESULT WINAPI TextPara_SetAlignment(ITextPara *iface, LONG value)
