@@ -1921,6 +1921,21 @@ NtGdiSetPixel(
         return CLR_INVALID;
     }
 
+    /* A pixel outside of the bitmap of a memory DC is not set and the call fails */
+    if (pdc->dctype == DCTYPE_MEMORY)
+    {
+        POINT ptDevice = { x, y };
+
+        IntLPtoDP(pdc, &ptDevice, 1);
+        if ((ptDevice.x < 0) || (ptDevice.y < 0) ||
+            (ptDevice.x >= pdc->dclevel.pSurface->SurfObj.sizlBitmap.cx) ||
+            (ptDevice.y >= pdc->dclevel.pSurface->SurfObj.sizlBitmap.cy))
+        {
+            DC_UnlockDc(pdc);
+            return CLR_INVALID;
+        }
+    }
+
     if (pdc->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
     {
        RECTL rcDst;
