@@ -55,6 +55,8 @@ enum d2d_shape_type
     D2D_SHAPE_TYPE_CURVE,
     /* Glyph runs from the atlas: quads with a position and a texture coordinate per vertex. */
     D2D_SHAPE_TYPE_TEXT,
+    /* Fills of a solid brush: triangles, curves and arcs in one list, with the colour in each vertex. */
+    D2D_SHAPE_TYPE_COLOUR_FILL,
     D2D_SHAPE_TYPE_COUNT,
 };
 
@@ -66,10 +68,13 @@ enum d2d_batch_stream_type
     D2D_BATCH_OUTLINE,
     D2D_BATCH_BEZIER_OUTLINE,
     D2D_BATCH_ARC_OUTLINE,
+    D2D_BATCH_COLOUR_FILL,
     D2D_BATCH_STREAM_COUNT,
 };
 
 #define D2D_GLYPH_RUN_CACHE_ENTRIES 256
+/* The size of each dynamic buffer draws write their vertices or indices to; larger data gets a buffer of its own. */
+#define D2D_UPLOAD_BUFFER_SIZE (64 * 1024)
 #define D2D_GLYPH_RUN_CACHE_BYTES (4 * 1024 * 1024)
 
 /* One A8 texture per render target holds the opacity bitmaps of the cached
@@ -240,7 +245,13 @@ struct d2d_device_context
     ID3D11PixelShader *ps_solid;
     /* The brush times the alpha of the glyph atlas at the vertex texture coordinate. */
     ID3D11PixelShader *ps_text;
+    /* The colour of the vertex times its opacity, after the clip of a curve or an arc. */
+    ID3D11PixelShader *ps_colour_fill;
     ID3D11Buffer *ps_cb;
+    /* The constants vs_cb and ps_cb hold, once written. */
+    struct d2d_vs_cb vs_cb_data;
+    struct d2d_ps_cb ps_cb_data;
+    BOOL vs_cb_data_valid, ps_cb_data_valid;
     ID3D11Buffer *ib;
     unsigned int vb_stride;
     ID3D11Buffer *vb;
@@ -265,12 +276,24 @@ struct d2d_device_context
 
     struct d2d_indexed_objects vertex_buffers;
 
+    /* Dynamic buffers the vertices [0] and indices [1] of draws are written to, one draw after the other. */
+    struct d2d_upload_buffer
+    {
+        ID3D11Buffer *buffer;
+        unsigned int offset;
+    } upload[2];
+
     /* Fills and strokes with a solid brush that are held back until
      * something else is drawn, or the target is read: same constants, one
-     * draw call per shape type. */
+     * draw call per shape type. When the shaders for it exist, fills of more
+     * than one colour, or with curves or arcs, go to the colour fill stream:
+     * there the colour of each draw is in its vertices, the draws keep their
+     * order, and a change of colour does not end the batch. */
     struct
     {
         BOOL active;
+        /* Every fill in the colour fill stream has an opaque colour. */
+        BOOL opaque;
         struct d2d_vs_cb vs_cb;
         struct d2d_ps_cb ps_cb;
         struct d2d_batch_stream
@@ -512,6 +535,7 @@ HRESULT d2d_image_brush_create(ID2D1Factory *factory, ID2D1Image *image,
         struct d2d_brush **brush);
 void d2d_brush_bind_resources(struct d2d_brush *brush, struct d2d_device_context *context,
         unsigned int brush_idx);
+void d2d_brush_flush_pending_draws(struct d2d_brush *brush);
 BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb);
 struct d2d_brush *unsafe_impl_from_ID2D1Brush(ID2D1Brush *iface);
 
@@ -567,7 +591,12 @@ struct d2d_bitmap
     float dpi_x;
     float dpi_y;
     D2D1_BITMAP_OPTIONS options;
+    /* The render target that holds back draws into this bitmap, if any: they
+     * are drawn before the bitmap is read or drawn into by anything else. */
+    struct d2d_device_context *pending_context;
 };
+
+void d2d_bitmap_flush_pending_draws(struct d2d_bitmap *bitmap);
 
 HRESULT d2d_bitmap_create(struct d2d_device_context *context, D2D1_SIZE_U size, const void *src_data,
         UINT32 pitch, const D2D1_BITMAP_PROPERTIES1 *desc, struct d2d_bitmap **bitmap);
@@ -613,6 +642,27 @@ struct d2d_curve_vertex
 struct d2d_face
 {
     UINT16 v[3];
+};
+
+enum d2d_colour_fill_kind
+{
+    D2D_COLOUR_FILL_TRIANGLE,
+    D2D_COLOUR_FILL_CURVE,
+    D2D_COLOUR_FILL_ARC,
+};
+
+/* A vertex of a fill with a solid brush: the colour and the opacity are those of the brush in the
+ * constant buffer (premultiplied colour), the shader multiplies them as the one for the brush does. */
+struct d2d_colour_fill_vertex
+{
+    D2D1_POINT_2F position;
+    struct
+    {
+        float u, v, sign;
+    } texcoord;
+    UINT32 kind;
+    D2D1_COLOR_F colour;
+    float opacity;
 };
 
 struct d2d_outline_vertex
@@ -766,6 +816,8 @@ struct d2d_device
     ID3D10Blob *precompiled_shape_ps_solid;
     ID3D10Blob *precompiled_text_vs;
     ID3D10Blob *precompiled_text_ps;
+    ID3D10Blob *precompiled_colour_fill_vs;
+    ID3D10Blob *precompiled_colour_fill_ps;
 
     struct d2d_indexed_objects shaders;
 };

@@ -160,6 +160,9 @@ static HRESULT STDMETHODCALLTYPE d2d_bitmap_CopyFromBitmap(ID2D1Bitmap1 *iface,
 
     TRACE("iface %p, dst_point %p, bitmap %p, src_rect %p.\n", iface, dst_point, bitmap, src_rect);
 
+    d2d_bitmap_flush_pending_draws(src_bitmap);
+    d2d_bitmap_flush_pending_draws(dst_bitmap);
+
     if (src_rect)
     {
         box.left = src_rect->left;
@@ -199,6 +202,8 @@ static HRESULT STDMETHODCALLTYPE d2d_bitmap_CopyFromMemory(ID2D1Bitmap1 *iface,
 
     TRACE("iface %p, dst_rect %p, src_data %p, pitch %u.\n", iface, dst_rect, src_data, pitch);
 
+    d2d_bitmap_flush_pending_draws(bitmap);
+
     if (dst_rect)
     {
         box.left = dst_rect->left;
@@ -237,6 +242,9 @@ static HRESULT STDMETHODCALLTYPE d2d_bitmap_GetSurface(ID2D1Bitmap1 *iface, IDXG
     struct d2d_bitmap *bitmap = impl_from_ID2D1Bitmap1(iface);
 
     TRACE("iface %p, surface %p.\n", iface, surface);
+
+    /* The surface may be read through Direct3D or DXGI from here on. */
+    d2d_bitmap_flush_pending_draws(bitmap);
 
     *surface = bitmap->surface;
     if (*surface)

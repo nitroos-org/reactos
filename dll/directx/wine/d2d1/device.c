@@ -148,9 +148,88 @@ static void d2d_device_context_unbind_brush_slot(ID3D11DeviceContext1 *context,
         ID3D11DeviceContext1_PSSetShaderResources(context, 2 + brush_idx, 1, &null_view);
 }
 
-static void d2d_device_context_draw(struct d2d_device_context *render_target, enum d2d_shape_type shape_type,
-        ID3D11Buffer *ib, unsigned int index_count, ID3D11Buffer *vb, unsigned int vb_stride,
-        struct d2d_brush *brush, struct d2d_brush *opacity_brush)
+static HRESULT d2d_device_context_upload_locked(struct d2d_device_context *context, struct d2d_upload_buffer *upload,
+        const D3D11_BUFFER_DESC *desc, const D3D11_SUBRESOURCE_DATA *data, ID3D11Buffer **buffer, unsigned int *offset)
+{
+    D3D11_MAP map_type = D3D11_MAP_WRITE_NO_OVERWRITE;
+    D3D11_MAPPED_SUBRESOURCE map_desc;
+    ID3D11DeviceContext *d3d_context;
+    unsigned int start;
+    HRESULT hr;
+
+    if (!upload->buffer)
+    {
+        D3D11_BUFFER_DESC upload_desc;
+
+        upload_desc.ByteWidth = D2D_UPLOAD_BUFFER_SIZE;
+        upload_desc.Usage = D3D11_USAGE_DYNAMIC;
+        upload_desc.BindFlags = desc->BindFlags;
+        upload_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        upload_desc.MiscFlags = 0;
+        upload_desc.StructureByteStride = 0;
+        if (FAILED(hr = ID3D11Device1_CreateBuffer(context->d3d_device, &upload_desc, NULL, &upload->buffer)))
+        {
+            WARN("Failed to create dynamic buffer, hr %#lx.\n", hr);
+            upload->buffer = NULL;
+            return ID3D11Device1_CreateBuffer(context->d3d_device, desc, data, buffer);
+        }
+        /* The first write discards. */
+        upload->offset = D2D_UPLOAD_BUFFER_SIZE;
+    }
+
+    start = (upload->offset + 15) & ~15u;
+    if (start > D2D_UPLOAD_BUFFER_SIZE || desc->ByteWidth > D2D_UPLOAD_BUFFER_SIZE - start)
+    {
+        map_type = D3D11_MAP_WRITE_DISCARD;
+        start = 0;
+    }
+
+    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+    hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)upload->buffer, 0, map_type, 0, &map_desc);
+    if (SUCCEEDED(hr))
+    {
+        memcpy((BYTE *)map_desc.pData + start, data->pSysMem, desc->ByteWidth);
+        ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)upload->buffer, 0);
+    }
+    ID3D11DeviceContext_Release(d3d_context);
+    if (FAILED(hr))
+    {
+        WARN("Failed to map dynamic buffer, hr %#lx.\n", hr);
+        return ID3D11Device1_CreateBuffer(context->d3d_device, desc, data, buffer);
+    }
+
+    upload->offset = start + desc->ByteWidth;
+    ID3D11Buffer_AddRef(*buffer = upload->buffer);
+    *offset = start;
+    return S_OK;
+}
+
+/* Gives a buffer that holds the data of one draw: the dynamic vertex or index buffer of the render target,
+ * written after the data of the draws before it (or from its start once it is full, the draws before keeping
+ * what they read), or a buffer of its own when the data does not fit. A new buffer per draw cost the
+ * command stream an upload and the creation of a buffer object. The caller releases the buffer. */
+static HRESULT d2d_device_context_upload(struct d2d_device_context *context, const D3D11_BUFFER_DESC *desc,
+        const D3D11_SUBRESOURCE_DATA *data, ID3D11Buffer **buffer, unsigned int *offset)
+{
+    struct d2d_upload_buffer *upload = &context->upload[desc->BindFlags == D3D11_BIND_INDEX_BUFFER];
+    HRESULT hr;
+
+    *offset = 0;
+    if (desc->ByteWidth > D2D_UPLOAD_BUFFER_SIZE)
+        return ID3D11Device1_CreateBuffer(context->d3d_device, desc, data, buffer);
+
+    /* The render targets of a multithreaded factory share its lock; the draws hold it too. */
+    if (context->cs)
+        EnterCriticalSection(context->cs);
+    hr = d2d_device_context_upload_locked(context, upload, desc, data, buffer, offset);
+    if (context->cs)
+        LeaveCriticalSection(context->cs);
+    return hr;
+}
+
+static void d2d_device_context_draw_at(struct d2d_device_context *render_target, enum d2d_shape_type shape_type,
+        ID3D11Buffer *ib, unsigned int ib_offset, unsigned int index_count, ID3D11Buffer *vb, unsigned int vb_offset,
+        unsigned int vb_stride, struct d2d_brush *brush, struct d2d_brush *opacity_brush)
 {
     struct d2d_shape_resources *shape_resources = &render_target->shape_resources[shape_type];
     ID3DDeviceContextState *prev_state;
@@ -158,11 +237,12 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
     ID3D11DeviceContext1 *context;
     ID3D11Buffer *vs_cb = render_target->vs_cb, *ps_cb = render_target->ps_cb;
     D3D11_RECT scissor_rect;
-    unsigned int offset;
     D3D11_VIEWPORT vp;
     BOOL opaque = FALSE;
 
     d2d_device_context_flush_fill_batch(render_target);
+    d2d_brush_flush_pending_draws(brush);
+    d2d_brush_flush_pending_draws(opacity_brush);
 
     vp.TopLeftX = 0;
     vp.TopLeftY = 0;
@@ -179,9 +259,8 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
 
     ID3D11DeviceContext1_IASetInputLayout(context, shape_resources->il);
     ID3D11DeviceContext1_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ID3D11DeviceContext1_IASetIndexBuffer(context, ib, DXGI_FORMAT_R16_UINT, 0);
-    offset = 0;
-    ID3D11DeviceContext1_IASetVertexBuffers(context, 0, 1, &vb, &vb_stride, &offset);
+    ID3D11DeviceContext1_IASetIndexBuffer(context, ib, DXGI_FORMAT_R16_UINT, ib_offset);
+    ID3D11DeviceContext1_IASetVertexBuffers(context, 0, 1, &vb, &vb_stride, &vb_offset);
     ID3D11DeviceContext1_VSSetConstantBuffers(context, 0, 1, &vs_cb);
     ID3D11DeviceContext1_VSSetShader(context, shape_resources->vs, NULL, 0);
     ID3D11DeviceContext1_PSSetConstantBuffers(context, 0, 1, &ps_cb);
@@ -189,6 +268,12 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
      * the shader that does only that is much cheaper to run (and to compile) than the one that serves every brush. */
     if (shape_type == D2D_SHAPE_TYPE_TEXT)
         ID3D11DeviceContext1_PSSetShader(context, render_target->ps_text, NULL, 0);
+    else if (shape_type == D2D_SHAPE_TYPE_COLOUR_FILL)
+    {
+        /* The colours are in the vertices; the brush only says whether all of them are opaque. */
+        ID3D11DeviceContext1_PSSetShader(context, render_target->ps_colour_fill, NULL, 0);
+        opaque = brush->u.solid.color.a == 1.0f && brush->opacity == 1.0f;
+    }
     else if (shape_type == D2D_SHAPE_TYPE_TRIANGLE && brush && brush->type == D2D_BRUSH_TYPE_SOLID && !opacity_brush
             && render_target->ps_solid)
     {
@@ -246,6 +331,13 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
 
     if (render_target->cs)
         LeaveCriticalSection(render_target->cs);
+}
+
+static void d2d_device_context_draw(struct d2d_device_context *render_target, enum d2d_shape_type shape_type,
+        ID3D11Buffer *ib, unsigned int index_count, ID3D11Buffer *vb, unsigned int vb_stride,
+        struct d2d_brush *brush, struct d2d_brush *opacity_brush)
+{
+    d2d_device_context_draw_at(render_target, shape_type, ib, 0, index_count, vb, 0, vb_stride, brush, opacity_brush);
 }
 
 static void d2d_device_context_set_error(struct d2d_device_context *context, HRESULT code)
@@ -320,6 +412,11 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
     {
         unsigned int i, j, k;
 
+        /* Released in its frame: the application may still hold the target bitmap (of a compatible render
+         * target), which gets what was drawn into it, as when every fill was drawn at once. */
+        if (context->target.type == D2D_TARGET_BITMAP && context->target.bitmap->pending_context == context)
+            d2d_bitmap_flush_pending_draws(context->target.bitmap);
+
         d2d_clip_stack_cleanup(&context->clip_stack);
         d2d_glyph_run_cache_cleanup(context);
         if (context->glyph_atlas.brush)
@@ -346,10 +443,17 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
         ID3D11Buffer_Release(context->vb);
         ID3D11Buffer_Release(context->ib);
         ID3D11Buffer_Release(context->ps_cb);
+        for (i = 0; i < ARRAY_SIZE(context->upload); ++i)
+        {
+            if (context->upload[i].buffer)
+                ID3D11Buffer_Release(context->upload[i].buffer);
+        }
         if (context->ps_solid)
             ID3D11PixelShader_Release(context->ps_solid);
         if (context->ps_text)
             ID3D11PixelShader_Release(context->ps_text);
+        if (context->ps_colour_fill)
+            ID3D11PixelShader_Release(context->ps_colour_fill);
         ID3D11PixelShader_Release(context->ps);
         ID3D11Buffer_Release(context->vs_cb);
         for (i = 0; i < D2D_SHAPE_TYPE_COUNT; ++i)
@@ -373,6 +477,9 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
         }
         if (context->d3d_state)
             ID3DDeviceContextState_Release(context->d3d_state);
+        /* Draws still held back are dropped with the render target. */
+        if (context->target.type == D2D_TARGET_BITMAP && context->target.bitmap->pending_context == context)
+            context->target.bitmap->pending_context = NULL;
         if (context->target.object)
             IUnknown_Release(context->target.object);
         ID3D11Device1_Release(context->d3d_device);
@@ -837,6 +944,33 @@ static void STDMETHODCALLTYPE d2d_device_context_FillEllipse(ID2D1DeviceContext6
     ID2D1EllipseGeometry_Release(geometry);
 }
 
+/* Writes the constants of vs_cb or ps_cb, unless the buffer holds them already: the rasteriser pays for
+ * constants written again as much as for new ones. */
+static HRESULT d2d_device_context_write_cb(struct d2d_device_context *context, ID3D11DeviceContext *d3d_context,
+        ID3D11Buffer *buffer, const void *data, size_t size)
+{
+    void *written = buffer == context->vs_cb ? (void *)&context->vs_cb_data : (void *)&context->ps_cb_data;
+    BOOL *valid = buffer == context->vs_cb ? &context->vs_cb_data_valid : &context->ps_cb_data_valid;
+    D3D11_MAPPED_SUBRESOURCE map_desc;
+    HRESULT hr;
+
+    assert(size == (buffer == context->vs_cb ? sizeof(context->vs_cb_data) : sizeof(context->ps_cb_data)));
+    if (*valid && !memcmp(written, data, size))
+        return S_OK;
+
+    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)buffer,
+            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
+    {
+        WARN("Failed to map constant buffer, hr %#lx.\n", hr);
+        return hr;
+    }
+    memcpy(map_desc.pData, data, size);
+    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)buffer, 0);
+    memcpy(written, data, size);
+    *valid = TRUE;
+    return S_OK;
+}
+
 static void d2d_device_context_fill_ps_cb_data(struct d2d_brush *brush, struct d2d_brush *opacity_brush,
         BOOL outline, BOOL is_arc, struct d2d_ps_cb *cb_data)
 {
@@ -853,25 +987,17 @@ static void d2d_device_context_fill_ps_cb_data(struct d2d_brush *brush, struct d
 static HRESULT d2d_device_context_update_ps_cb(struct d2d_device_context *context,
         struct d2d_brush *brush, struct d2d_brush *opacity_brush, BOOL outline, BOOL is_arc)
 {
-    D3D11_MAPPED_SUBRESOURCE map_desc;
     ID3D11DeviceContext *d3d_context;
+    struct d2d_ps_cb cb_data;
     HRESULT hr;
 
     d2d_device_context_flush_fill_batch(context);
 
+    memset(&cb_data, 0, sizeof(cb_data));
+    d2d_device_context_fill_ps_cb_data(brush, opacity_brush, outline, is_arc, &cb_data);
+
     ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
-
-    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->ps_cb,
-            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
-    {
-        WARN("Failed to map constant buffer, hr %#lx.\n", hr);
-        ID3D11DeviceContext_Release(d3d_context);
-        return hr;
-    }
-
-    d2d_device_context_fill_ps_cb_data(brush, opacity_brush, outline, is_arc, map_desc.pData);
-
-    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->ps_cb, 0);
+    hr = d2d_device_context_write_cb(context, d3d_context, context->ps_cb, &cb_data, sizeof(cb_data));
     ID3D11DeviceContext_Release(d3d_context);
 
     return hr;
@@ -910,28 +1036,20 @@ static void d2d_device_context_fill_vs_cb_data(const struct d2d_device_context *
 static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *context,
         const D2D_MATRIX_3X2_F *geometry_transform, float stroke_width)
 {
-    D3D11_MAPPED_SUBRESOURCE map_desc;
     ID3D11DeviceContext *d3d_context;
+    struct d2d_vs_cb cb_data;
     HRESULT hr;
 
     d2d_device_context_flush_fill_batch(context);
 
+    memset(&cb_data, 0, sizeof(cb_data));
+    d2d_device_context_fill_vs_cb_data(context, geometry_transform, stroke_width, &cb_data);
+
     ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
-
-    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->vs_cb,
-            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
-    {
-        WARN("Failed to map constant buffer, hr %#lx.\n", hr);
-        ID3D11DeviceContext_Release(d3d_context);
-        return hr;
-    }
-
-    d2d_device_context_fill_vs_cb_data(context, geometry_transform, stroke_width, map_desc.pData);
-
-    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->vs_cb, 0);
+    hr = d2d_device_context_write_cb(context, d3d_context, context->vs_cb, &cb_data, sizeof(cb_data));
     ID3D11DeviceContext_Release(d3d_context);
 
-    return S_OK;
+    return hr;
 }
 
 /* The held back draws are kept per shape type, in the order the draws of a
@@ -953,6 +1071,7 @@ d2d_batch_streams[D2D_BATCH_STREAM_COUNT] =
     {D2D_SHAPE_TYPE_OUTLINE,        sizeof(struct d2d_outline_vertex),      TRUE,  FALSE, TRUE},
     {D2D_SHAPE_TYPE_BEZIER_OUTLINE, sizeof(struct d2d_curve_outline_vertex), TRUE, FALSE, TRUE},
     {D2D_SHAPE_TYPE_ARC_OUTLINE,    sizeof(struct d2d_curve_outline_vertex), TRUE, TRUE,  TRUE},
+    {D2D_SHAPE_TYPE_COLOUR_FILL,    sizeof(struct d2d_colour_fill_vertex),  TRUE,  FALSE, FALSE},
 };
 
 struct d2d_batch_source
@@ -963,21 +1082,29 @@ struct d2d_batch_source
     size_t face_count;
 };
 
-static BOOL d2d_device_context_write_cb(ID3D11DeviceContext *d3d_context, ID3D11Buffer *buffer,
-        const void *data, size_t size)
+/* The target bitmap remembers that draws into it are held back, so that
+ * whatever reads it or draws into it from another render target draws them
+ * first. Not for render targets of multithreaded factories: another thread
+ * would draw them. */
+static void d2d_device_context_hold_target(struct d2d_device_context *context)
 {
-    D3D11_MAPPED_SUBRESOURCE map_desc;
-    HRESULT hr;
+    if (!context->cs && context->target.type == D2D_TARGET_BITMAP)
+        context->target.bitmap->pending_context = context;
+}
 
-    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)buffer,
-            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
-    {
-        WARN("Failed to map constant buffer, hr %#lx.\n", hr);
-        return FALSE;
-    }
-    memcpy(map_desc.pData, data, size);
-    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)buffer, 0);
-    return TRUE;
+static void d2d_device_context_release_target(struct d2d_device_context *context)
+{
+    if (context->target.type == D2D_TARGET_BITMAP && context->target.bitmap->pending_context == context
+            && !context->fill_batch.active && !context->text_batch.run_count)
+        context->target.bitmap->pending_context = NULL;
+}
+
+void d2d_bitmap_flush_pending_draws(struct d2d_bitmap *bitmap)
+{
+    struct d2d_device_context *context;
+
+    if (bitmap && (context = bitmap->pending_context))
+        d2d_device_context_flush_fill_batch(context);
 }
 
 /* Draws the glyph runs held back, in the order they were drawn, with the
@@ -989,6 +1116,7 @@ static void d2d_device_context_flush_text_batch(struct d2d_device_context *conte
     ID3D11DeviceContext *d3d_context;
     D3D11_BUFFER_DESC buffer_desc;
     ID3D11Buffer *ib = NULL, *vb = NULL;
+    unsigned int ib_offset, vb_offset;
     size_t run_count;
     ID2D1Brush *brush;
     HRESULT hr;
@@ -997,14 +1125,15 @@ static void d2d_device_context_flush_text_batch(struct d2d_device_context *conte
     if (!(run_count = context->text_batch.run_count))
         return;
     context->text_batch.run_count = 0;
+    d2d_device_context_release_target(context);
     brush = context->text_batch.brush;
     context->text_batch.brush = NULL;
 
     ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
-    ok = d2d_device_context_write_cb(d3d_context, context->vs_cb,
-            &context->text_batch.vs_cb, sizeof(context->text_batch.vs_cb))
-            && d2d_device_context_write_cb(d3d_context, context->ps_cb,
-            &context->text_batch.ps_cb, sizeof(context->text_batch.ps_cb));
+    ok = SUCCEEDED(d2d_device_context_write_cb(context, d3d_context, context->vs_cb,
+            &context->text_batch.vs_cb, sizeof(context->text_batch.vs_cb)))
+            && SUCCEEDED(d2d_device_context_write_cb(context, d3d_context, context->ps_cb,
+            &context->text_batch.ps_cb, sizeof(context->text_batch.ps_cb)));
     ID3D11DeviceContext_Release(d3d_context);
     if (!ok)
         goto done;
@@ -1018,22 +1147,24 @@ static void d2d_device_context_flush_text_batch(struct d2d_device_context *conte
     buffer_desc.ByteWidth = 2 * run_count * sizeof(*context->text_batch.faces);
     buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
     buffer_data.pSysMem = context->text_batch.faces;
-    if (FAILED(hr = ID3D11Device1_CreateBuffer(context->d3d_device, &buffer_desc, &buffer_data, &ib)))
+    if (FAILED(hr = d2d_device_context_upload(context, &buffer_desc, &buffer_data, &ib, &ib_offset)))
     {
         WARN("Failed to create index buffer, hr %#lx.\n", hr);
+        ib = NULL;
         goto done;
     }
 
     buffer_desc.ByteWidth = 4 * run_count * sizeof(*context->text_batch.vertices);
     buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
     buffer_data.pSysMem = context->text_batch.vertices;
-    if (FAILED(hr = ID3D11Device1_CreateBuffer(context->d3d_device, &buffer_desc, &buffer_data, &vb)))
+    if (FAILED(hr = d2d_device_context_upload(context, &buffer_desc, &buffer_data, &vb, &vb_offset)))
     {
         ERR("Failed to create vertex buffer, hr %#lx.\n", hr);
+        vb = NULL;
         goto done;
     }
 
-    d2d_device_context_draw(context, D2D_SHAPE_TYPE_TEXT, ib, 6 * run_count, vb,
+    d2d_device_context_draw_at(context, D2D_SHAPE_TYPE_TEXT, ib, ib_offset, 6 * run_count, vb, vb_offset,
             sizeof(*context->text_batch.vertices), unsafe_impl_from_ID2D1Brush(brush),
             unsafe_impl_from_ID2D1Brush((ID2D1Brush *)context->glyph_atlas.brush));
 
@@ -1044,6 +1175,22 @@ done:
         ID3D11Buffer_Release(ib);
     if (brush)
         ID2D1Brush_Release(brush);
+}
+
+/* Hands the draws made so far to the device. A target that is never presented
+ * or read back is otherwise never flushed, and the device may keep the work
+ * of every frame queued. */
+static void d2d_device_context_flush_device(struct d2d_device_context *context)
+{
+    ID3D11DeviceContext *d3d_context;
+
+    if (context->cs)
+        EnterCriticalSection(context->cs);
+    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+    ID3D11DeviceContext_Flush(d3d_context);
+    ID3D11DeviceContext_Release(d3d_context);
+    if (context->cs)
+        LeaveCriticalSection(context->cs);
 }
 
 /* Issues the held back draws, one draw call per shape type. The constants
@@ -1067,14 +1214,24 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
     if (!context->fill_batch.active)
         return;
     context->fill_batch.active = FALSE;
+    d2d_device_context_release_target(context);
 
-    /* The draws below look at the alpha and opacity of the brush the batch was recorded with. */
-    solid_brush.opacity = context->fill_batch.ps_cb.colour_brush.opacity;
-    solid_brush.u.solid.color.a = context->fill_batch.ps_cb.colour_brush.u.solid.colour.a;
+    /* The draws below look at the alpha and opacity of the brush the batch was recorded with; for the
+     * colour fill stream, only at whether every colour in it is opaque. */
+    if (context->fill_batch.streams[D2D_BATCH_COLOUR_FILL].vertex_count)
+    {
+        solid_brush.opacity = 1.0f;
+        solid_brush.u.solid.color.a = context->fill_batch.opaque ? 1.0f : 0.0f;
+    }
+    else
+    {
+        solid_brush.opacity = context->fill_batch.ps_cb.colour_brush.opacity;
+        solid_brush.u.solid.color.a = context->fill_batch.ps_cb.colour_brush.u.solid.colour.a;
+    }
 
     ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
-    ok = d2d_device_context_write_cb(d3d_context, context->vs_cb,
-            &context->fill_batch.vs_cb, sizeof(context->fill_batch.vs_cb));
+    ok = SUCCEEDED(d2d_device_context_write_cb(context, d3d_context, context->vs_cb,
+            &context->fill_batch.vs_cb, sizeof(context->fill_batch.vs_cb)));
     ID3D11DeviceContext_Release(d3d_context);
     if (!ok)
         return;
@@ -1088,18 +1245,20 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
     for (i = 0; i < D2D_BATCH_STREAM_COUNT; ++i)
     {
         struct d2d_batch_stream *stream = &context->fill_batch.streams[i];
+        unsigned int ib_offset = 0, vb_offset;
         ID3D11Buffer *ib = NULL, *vb;
         HRESULT hr;
 
         if (!stream->vertex_count)
             continue;
 
-        if (ps_is_arc != d2d_batch_streams[i].is_arc)
+        /* The colour fill shader reads no constant of the pixel shader. */
+        if (i != D2D_BATCH_COLOUR_FILL && ps_is_arc != d2d_batch_streams[i].is_arc)
         {
             ps_cb = context->fill_batch.ps_cb;
             ps_cb.is_arc = ps_is_arc = d2d_batch_streams[i].is_arc;
             ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
-            ok = d2d_device_context_write_cb(d3d_context, context->ps_cb, &ps_cb, sizeof(ps_cb));
+            ok = SUCCEEDED(d2d_device_context_write_cb(context, d3d_context, context->ps_cb, &ps_cb, sizeof(ps_cb)));
             ID3D11DeviceContext_Release(d3d_context);
             if (!ok)
             {
@@ -1113,7 +1272,7 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
             buffer_desc.ByteWidth = stream->face_count * sizeof(*stream->faces);
             buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
             buffer_data.pSysMem = stream->faces;
-            if (FAILED(hr = ID3D11Device1_CreateBuffer(context->d3d_device, &buffer_desc, &buffer_data, &ib)))
+            if (FAILED(hr = d2d_device_context_upload(context, &buffer_desc, &buffer_data, &ib, &ib_offset)))
             {
                 WARN("Failed to create index buffer, hr %#lx.\n", hr);
                 continue;
@@ -1123,7 +1282,7 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
         buffer_desc.ByteWidth = stream->vertex_count * d2d_batch_streams[i].vertex_size;
         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         buffer_data.pSysMem = stream->vertices;
-        if (FAILED(hr = ID3D11Device1_CreateBuffer(context->d3d_device, &buffer_desc, &buffer_data, &vb)))
+        if (FAILED(hr = d2d_device_context_upload(context, &buffer_desc, &buffer_data, &vb, &vb_offset)))
         {
             ERR("Failed to create vertex buffer, hr %#lx.\n", hr);
             if (ib)
@@ -1131,8 +1290,8 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
             continue;
         }
 
-        d2d_device_context_draw(context, d2d_batch_streams[i].shape_type, ib,
-                ib ? 3 * stream->face_count : stream->vertex_count, vb,
+        d2d_device_context_draw_at(context, d2d_batch_streams[i].shape_type, ib, ib_offset,
+                ib ? 3 * stream->face_count : stream->vertex_count, vb, vb_offset,
                 d2d_batch_streams[i].vertex_size, &solid_brush, NULL);
 
         ID3D11Buffer_Release(vb);
@@ -1147,6 +1306,132 @@ static void d2d_device_context_flush_fill_batch(struct d2d_device_context *conte
     }
 }
 
+/* Appends the triangles, curves and arcs of a fill to the colour fill stream, in the order they would be
+ * drawn, each vertex with the colour and the opacity the constant buffer would hold for the brush. The
+ * caller has reserved the room. */
+static void d2d_device_context_append_colour_fill(struct d2d_device_context *context,
+        const struct d2d_brush *brush, const struct d2d_batch_source *sources)
+{
+    struct d2d_batch_stream *stream = &context->fill_batch.streams[D2D_BATCH_COLOUR_FILL];
+    struct d2d_colour_fill_vertex *v;
+    struct d2d_brush_cb brush_cb;
+    struct d2d_face *f;
+    size_t base, j;
+    unsigned int i;
+
+    d2d_brush_fill_cb(brush, &brush_cb);
+    if (brush->u.solid.color.a != 1.0f || brush->opacity != 1.0f)
+        context->fill_batch.opaque = FALSE;
+
+    for (i = D2D_BATCH_TRIANGLES; i <= D2D_BATCH_ARCS; ++i)
+    {
+        base = stream->vertex_count;
+        v = (struct d2d_colour_fill_vertex *)stream->vertices + base;
+        f = stream->faces + stream->face_count;
+
+        for (j = 0; j < sources[i].vertex_count; ++j, ++v)
+        {
+            if (i == D2D_BATCH_TRIANGLES)
+            {
+                v->position = ((const D2D1_POINT_2F *)sources[i].vertices)[j];
+                v->texcoord.u = 1.0f;
+                v->texcoord.v = 0.0f;
+                v->texcoord.sign = 1.0f;
+                v->kind = D2D_COLOUR_FILL_TRIANGLE;
+            }
+            else
+            {
+                const struct d2d_curve_vertex *c = &((const struct d2d_curve_vertex *)sources[i].vertices)[j];
+
+                v->position = c->position;
+                v->texcoord.u = c->texcoord.u;
+                v->texcoord.v = c->texcoord.v;
+                v->texcoord.sign = c->texcoord.sign;
+                v->kind = i == D2D_BATCH_CURVES ? D2D_COLOUR_FILL_CURVE : D2D_COLOUR_FILL_ARC;
+            }
+            v->colour = brush_cb.u.solid.colour;
+            v->opacity = brush_cb.opacity;
+        }
+
+        if (d2d_batch_streams[i].indexed)
+        {
+            for (j = 0; j < sources[i].face_count; ++j, ++f)
+            {
+                f->v[0] = sources[i].faces[j].v[0] + base;
+                f->v[1] = sources[i].faces[j].v[1] + base;
+                f->v[2] = sources[i].faces[j].v[2] + base;
+            }
+            stream->face_count += sources[i].face_count;
+        }
+        else
+        {
+            /* Drawn without indices: every three vertices are a triangle. */
+            for (j = 0; j + 3 <= sources[i].vertex_count; j += 3, ++f)
+            {
+                f->v[0] = base + j;
+                f->v[1] = base + j + 1;
+                f->v[2] = base + j + 2;
+            }
+            stream->face_count += sources[i].vertex_count / 3;
+        }
+        stream->vertex_count += sources[i].vertex_count;
+    }
+}
+
+/* Whether the held back draws are a run of triangle fills of one colour, with the colour in the constants. */
+static BOOL d2d_device_context_fill_batch_is_triangles(const struct d2d_device_context *context)
+{
+    unsigned int i;
+
+    if (!context->fill_batch.active || context->fill_batch.ps_cb.outline)
+        return FALSE;
+    for (i = 0; i < D2D_BATCH_STREAM_COUNT; ++i)
+    {
+        if (i != D2D_BATCH_TRIANGLES && context->fill_batch.streams[i].vertex_count)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* Moves a run of triangle fills of one colour to the colour fill stream, in the same order, each vertex
+ * with the colour and the opacity of the constants it was held back with. */
+static BOOL d2d_device_context_move_to_colour_fill(struct d2d_device_context *context)
+{
+    struct d2d_batch_stream *triangles = &context->fill_batch.streams[D2D_BATCH_TRIANGLES];
+    struct d2d_batch_stream *stream = &context->fill_batch.streams[D2D_BATCH_COLOUR_FILL];
+    const struct d2d_brush_cb *brush_cb = &context->fill_batch.ps_cb.colour_brush;
+    struct d2d_colour_fill_vertex *v;
+    size_t j;
+
+    if (!d2d_array_reserve((void **)&stream->vertices, &stream->vertices_size,
+            triangles->vertex_count, sizeof(struct d2d_colour_fill_vertex))
+            || !d2d_array_reserve((void **)&stream->faces, &stream->faces_size,
+            triangles->face_count, sizeof(*stream->faces)))
+        return FALSE;
+
+    v = (struct d2d_colour_fill_vertex *)stream->vertices;
+    for (j = 0; j < triangles->vertex_count; ++j, ++v)
+    {
+        v->position = ((const D2D1_POINT_2F *)triangles->vertices)[j];
+        v->texcoord.u = 1.0f;
+        v->texcoord.v = 0.0f;
+        v->texcoord.sign = 1.0f;
+        v->kind = D2D_COLOUR_FILL_TRIANGLE;
+        v->colour = brush_cb->u.solid.colour;
+        v->opacity = brush_cb->opacity;
+    }
+    memcpy(stream->faces, triangles->faces, triangles->face_count * sizeof(*stream->faces));
+    stream->vertex_count = triangles->vertex_count;
+    stream->face_count = triangles->face_count;
+    triangles->vertex_count = 0;
+    triangles->face_count = 0;
+
+    /* The alpha of the premultiplied colour is that of the brush. */
+    context->fill_batch.opaque = brush_cb->u.solid.colour.a == 1.0f && brush_cb->opacity == 1.0f;
+    memset(&context->fill_batch.ps_cb, 0, sizeof(context->fill_batch.ps_cb));
+    return TRUE;
+}
+
 /* Adds the triangle lists of a geometry to the held back draws, or returns
  * FALSE when the caller has to draw it. A fill and a stroke are never held
  * back together, nor draws with different constants. */
@@ -1154,9 +1439,10 @@ static BOOL d2d_device_context_batch_shapes(struct d2d_device_context *context, 
         const D2D_MATRIX_3X2_F *geometry_transform, BOOL outline, float stroke_width,
         const struct d2d_batch_source *sources /* indexed by stream, D2D_BATCH_STREAM_COUNT entries */)
 {
+    size_t colour_vertex_count = 0, colour_face_count = 0;
+    BOOL any = FALSE, colour_fill;
     struct d2d_vs_cb vs_cb;
     struct d2d_ps_cb ps_cb;
-    BOOL any = FALSE;
     unsigned int i;
 
     if (!context->ops || !context->ops->batch_fills || !brush || brush->type != D2D_BRUSH_TYPE_SOLID
@@ -1176,16 +1462,49 @@ static BOOL d2d_device_context_batch_shapes(struct d2d_device_context *context, 
     if (!any)
         return FALSE;
 
+    /* A fill goes to the colour fill stream as a whole: its triangles, curves and arcs, in that order. */
+    if ((colour_fill = !outline && context->ps_colour_fill))
+    {
+        for (i = D2D_BATCH_TRIANGLES; i <= D2D_BATCH_ARCS; ++i)
+        {
+            colour_vertex_count += sources[i].vertex_count;
+            colour_face_count += d2d_batch_streams[i].indexed ? sources[i].face_count : sources[i].vertex_count / 3;
+        }
+    }
+
     d2d_device_context_flush_text_batch(context);
 
     memset(&vs_cb, 0, sizeof(vs_cb));
     memset(&ps_cb, 0, sizeof(ps_cb));
     d2d_device_context_fill_vs_cb_data(context, geometry_transform, stroke_width, &vs_cb);
-    d2d_device_context_fill_ps_cb_data(brush, NULL, outline, FALSE, &ps_cb);
+    /* In the colour fill stream the brush is in the vertices: fills of every solid colour share the constants.
+     * A run of triangle fills of one colour is held back with the colour in the constants, as before, and
+     * drawn with the cheaper shader for one colour; the first fill of another colour, or with curves or
+     * arcs, moves the run to the colour fill stream. */
+    if (colour_fill && !context->fill_batch.streams[D2D_BATCH_COLOUR_FILL].vertex_count
+            && !sources[D2D_BATCH_CURVES].vertex_count && !sources[D2D_BATCH_ARCS].vertex_count)
+    {
+        d2d_device_context_fill_ps_cb_data(brush, NULL, FALSE, FALSE, &ps_cb);
+        if (!context->fill_batch.active || memcmp(&vs_cb, &context->fill_batch.vs_cb, sizeof(vs_cb))
+                || !memcmp(&ps_cb, &context->fill_batch.ps_cb, sizeof(ps_cb)))
+            colour_fill = FALSE;
+        else
+            memset(&ps_cb, 0, sizeof(ps_cb));
+    }
+    else if (!colour_fill)
+    {
+        d2d_device_context_fill_ps_cb_data(brush, NULL, outline, FALSE, &ps_cb);
+    }
+
+    if (colour_fill && d2d_device_context_fill_batch_is_triangles(context)
+            && !memcmp(&vs_cb, &context->fill_batch.vs_cb, sizeof(vs_cb))
+            && !d2d_device_context_move_to_colour_fill(context))
+        d2d_device_context_flush_fill_batch(context);
 
     if (context->fill_batch.active)
     {
-        BOOL full = FALSE;
+        const struct d2d_batch_stream *colour_stream = &context->fill_batch.streams[D2D_BATCH_COLOUR_FILL];
+        BOOL full = colour_fill != !!colour_stream->vertex_count;
 
         for (i = 0; i < D2D_BATCH_STREAM_COUNT; ++i)
         {
@@ -1194,9 +1513,36 @@ static BOOL d2d_device_context_batch_shapes(struct d2d_device_context *context, 
             if (stream->vertex_count + sources[i].vertex_count > 0xffff || stream->face_count > 0x7fff)
                 full = TRUE;
         }
+        if (colour_stream->vertex_count + colour_vertex_count > 0xffff
+                || colour_stream->face_count + colour_face_count > 0x7fff)
+            full = TRUE;
         if (full || memcmp(&vs_cb, &context->fill_batch.vs_cb, sizeof(vs_cb))
                 || memcmp(&ps_cb, &context->fill_batch.ps_cb, sizeof(ps_cb)))
             d2d_device_context_flush_fill_batch(context);
+    }
+
+    if (colour_fill)
+    {
+        struct d2d_batch_stream *stream = &context->fill_batch.streams[D2D_BATCH_COLOUR_FILL];
+
+        if (!d2d_array_reserve((void **)&stream->vertices, &stream->vertices_size,
+                stream->vertex_count + colour_vertex_count, sizeof(struct d2d_colour_fill_vertex))
+                || !d2d_array_reserve((void **)&stream->faces, &stream->faces_size,
+                stream->face_count + colour_face_count, sizeof(*stream->faces)))
+        {
+            d2d_device_context_flush_fill_batch(context);
+            return FALSE;
+        }
+        if (!context->fill_batch.active)
+        {
+            context->fill_batch.vs_cb = vs_cb;
+            context->fill_batch.ps_cb = ps_cb;
+            context->fill_batch.opaque = TRUE;
+        }
+        d2d_device_context_append_colour_fill(context, brush, sources);
+        context->fill_batch.active = TRUE;
+        d2d_device_context_hold_target(context);
+        return TRUE;
     }
 
     for (i = 0; i < D2D_BATCH_STREAM_COUNT; ++i)
@@ -1246,6 +1592,7 @@ static BOOL d2d_device_context_batch_shapes(struct d2d_device_context *context, 
         stream->vertex_count += sources[i].vertex_count;
     }
     context->fill_batch.active = TRUE;
+    d2d_device_context_hold_target(context);
 
     return TRUE;
 }
@@ -1305,6 +1652,7 @@ static BOOL d2d_device_context_batch_stroke_geometry(struct d2d_device_context *
 static void d2d_device_context_draw_geometry(struct d2d_device_context *render_target,
         const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width)
 {
+    unsigned int ib_offset, vb_offset;
     D3D11_SUBRESOURCE_DATA buffer_data;
     D3D11_BUFFER_DESC buffer_desc;
     ID3D11Buffer *ib, *vb;
@@ -1338,7 +1686,7 @@ static void d2d_device_context_draw_geometry(struct d2d_device_context *render_t
         buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
         buffer_data.pSysMem = geometry->outline.faces;
 
-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &ib)))
+        if (FAILED(hr = d2d_device_context_upload(render_target, &buffer_desc, &buffer_data, &ib, &ib_offset)))
         {
             WARN("Failed to create index buffer, hr %#lx.\n", hr);
             return;
@@ -1348,15 +1696,15 @@ static void d2d_device_context_draw_geometry(struct d2d_device_context *render_t
         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         buffer_data.pSysMem = geometry->outline.vertices;
 
-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
+        if (FAILED(hr = d2d_device_context_upload(render_target, &buffer_desc, &buffer_data, &vb, &vb_offset)))
         {
             ERR("Failed to create vertex buffer, hr %#lx.\n", hr);
             ID3D11Buffer_Release(ib);
             return;
         }
 
-        d2d_device_context_draw(render_target, D2D_SHAPE_TYPE_OUTLINE, ib, 3 * geometry->outline.face_count, vb,
-                sizeof(*geometry->outline.vertices), brush, NULL);
+        d2d_device_context_draw_at(render_target, D2D_SHAPE_TYPE_OUTLINE, ib, ib_offset,
+                3 * geometry->outline.face_count, vb, vb_offset, sizeof(*geometry->outline.vertices), brush, NULL);
 
         ID3D11Buffer_Release(vb);
         ID3D11Buffer_Release(ib);
@@ -1368,7 +1716,7 @@ static void d2d_device_context_draw_geometry(struct d2d_device_context *render_t
         buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
         buffer_data.pSysMem = geometry->outline.bezier_faces;
 
-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &ib)))
+        if (FAILED(hr = d2d_device_context_upload(render_target, &buffer_desc, &buffer_data, &ib, &ib_offset)))
         {
             WARN("Failed to create curves index buffer, hr %#lx.\n", hr);
             return;
@@ -1378,15 +1726,15 @@ static void d2d_device_context_draw_geometry(struct d2d_device_context *render_t
         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         buffer_data.pSysMem = geometry->outline.beziers;
 
-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
+        if (FAILED(hr = d2d_device_context_upload(render_target, &buffer_desc, &buffer_data, &vb, &vb_offset)))
         {
             ERR("Failed to create curves vertex buffer, hr %#lx.\n", hr);
             ID3D11Buffer_Release(ib);
             return;
         }
 
-        d2d_device_context_draw(render_target, D2D_SHAPE_TYPE_BEZIER_OUTLINE, ib,
-                3 * geometry->outline.bezier_face_count, vb,
+        d2d_device_context_draw_at(render_target, D2D_SHAPE_TYPE_BEZIER_OUTLINE, ib, ib_offset,
+                3 * geometry->outline.bezier_face_count, vb, vb_offset,
                 sizeof(*geometry->outline.beziers), brush, NULL);
 
         ID3D11Buffer_Release(vb);
@@ -1399,7 +1747,7 @@ static void d2d_device_context_draw_geometry(struct d2d_device_context *render_t
         buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
         buffer_data.pSysMem = geometry->outline.arc_faces;
 
-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &ib)))
+        if (FAILED(hr = d2d_device_context_upload(render_target, &buffer_desc, &buffer_data, &ib, &ib_offset)))
         {
             WARN("Failed to create arcs index buffer, hr %#lx.\n", hr);
             return;
@@ -1409,7 +1757,7 @@ static void d2d_device_context_draw_geometry(struct d2d_device_context *render_t
         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         buffer_data.pSysMem = geometry->outline.arcs;
 
-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
+        if (FAILED(hr = d2d_device_context_upload(render_target, &buffer_desc, &buffer_data, &vb, &vb_offset)))
         {
             ERR("Failed to create arcs vertex buffer, hr %#lx.\n", hr);
             ID3D11Buffer_Release(ib);
@@ -1417,8 +1765,8 @@ static void d2d_device_context_draw_geometry(struct d2d_device_context *render_t
         }
 
         if (SUCCEEDED(d2d_device_context_update_ps_cb(render_target, brush, NULL, TRUE, TRUE)))
-            d2d_device_context_draw(render_target, D2D_SHAPE_TYPE_ARC_OUTLINE, ib,
-                    3 * geometry->outline.arc_face_count, vb,
+            d2d_device_context_draw_at(render_target, D2D_SHAPE_TYPE_ARC_OUTLINE, ib, ib_offset,
+                    3 * geometry->outline.arc_face_count, vb, vb_offset,
                     sizeof(*geometry->outline.arcs), brush, NULL);
 
         ID3D11Buffer_Release(vb);
@@ -1459,6 +1807,7 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawGeometry(ID2D1DeviceContext
 static void d2d_device_context_fill_geometry(struct d2d_device_context *render_target,
         const struct d2d_geometry *geometry, struct d2d_brush *brush, struct d2d_brush *opacity_brush)
 {
+    unsigned int ib_offset, vb_offset;
     D3D11_SUBRESOURCE_DATA buffer_data;
     D3D11_BUFFER_DESC buffer_desc;
     ID3D11Buffer *ib, *vb;
@@ -1492,7 +1841,7 @@ static void d2d_device_context_fill_geometry(struct d2d_device_context *render_t
         buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
         buffer_data.pSysMem = geometry->fill.faces;
 
-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &ib)))
+        if (FAILED(hr = d2d_device_context_upload(render_target, &buffer_desc, &buffer_data, &ib, &ib_offset)))
         {
             WARN("Failed to create index buffer, hr %#lx.\n", hr);
             return;
@@ -1502,15 +1851,15 @@ static void d2d_device_context_fill_geometry(struct d2d_device_context *render_t
         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         buffer_data.pSysMem = geometry->fill.vertices;
 
-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
+        if (FAILED(hr = d2d_device_context_upload(render_target, &buffer_desc, &buffer_data, &vb, &vb_offset)))
         {
             ERR("Failed to create vertex buffer, hr %#lx.\n", hr);
             ID3D11Buffer_Release(ib);
             return;
         }
 
-        d2d_device_context_draw(render_target, D2D_SHAPE_TYPE_TRIANGLE, ib, 3 * geometry->fill.face_count, vb,
-                sizeof(*geometry->fill.vertices), brush, opacity_brush);
+        d2d_device_context_draw_at(render_target, D2D_SHAPE_TYPE_TRIANGLE, ib, ib_offset,
+                3 * geometry->fill.face_count, vb, vb_offset, sizeof(*geometry->fill.vertices), brush, opacity_brush);
 
         ID3D11Buffer_Release(vb);
         ID3D11Buffer_Release(ib);
@@ -1522,14 +1871,14 @@ static void d2d_device_context_fill_geometry(struct d2d_device_context *render_t
         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         buffer_data.pSysMem = geometry->fill.bezier_vertices;
 
-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
+        if (FAILED(hr = d2d_device_context_upload(render_target, &buffer_desc, &buffer_data, &vb, &vb_offset)))
         {
             ERR("Failed to create curves vertex buffer, hr %#lx.\n", hr);
             return;
         }
 
-        d2d_device_context_draw(render_target, D2D_SHAPE_TYPE_CURVE, NULL, geometry->fill.bezier_vertex_count, vb,
-                sizeof(*geometry->fill.bezier_vertices), brush, opacity_brush);
+        d2d_device_context_draw_at(render_target, D2D_SHAPE_TYPE_CURVE, NULL, 0, geometry->fill.bezier_vertex_count,
+                vb, vb_offset, sizeof(*geometry->fill.bezier_vertices), brush, opacity_brush);
 
         ID3D11Buffer_Release(vb);
     }
@@ -1540,15 +1889,15 @@ static void d2d_device_context_fill_geometry(struct d2d_device_context *render_t
         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         buffer_data.pSysMem = geometry->fill.arc_vertices;
 
-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
+        if (FAILED(hr = d2d_device_context_upload(render_target, &buffer_desc, &buffer_data, &vb, &vb_offset)))
         {
             ERR("Failed to create arc vertex buffer, hr %#lx.\n", hr);
             return;
         }
 
         if (SUCCEEDED(d2d_device_context_update_ps_cb(render_target, brush, opacity_brush, FALSE, TRUE)))
-            d2d_device_context_draw(render_target, D2D_SHAPE_TYPE_CURVE, NULL, geometry->fill.arc_vertex_count, vb,
-                    sizeof(*geometry->fill.arc_vertices), brush, opacity_brush);
+            d2d_device_context_draw_at(render_target, D2D_SHAPE_TYPE_CURVE, NULL, 0, geometry->fill.arc_vertex_count,
+                    vb, vb_offset, sizeof(*geometry->fill.arc_vertices), brush, opacity_brush);
 
         ID3D11Buffer_Release(vb);
     }
@@ -2295,6 +2644,7 @@ static void d2d_device_context_draw_atlas_run(struct d2d_device_context *context
     f[1].v[0] = 4 * n + 0; f[1].v[1] = 4 * n + 2; f[1].v[2] = 4 * n + 3;
 
     ++context->text_batch.run_count;
+    d2d_device_context_hold_target(context);
 
     /* Runs are held back where fills are (the target is read only at EndDraw), and only with a solid colour
      * brush: its constants, recorded above, are all its draw needs. */
@@ -2753,6 +3103,8 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_Flush(ID2D1DeviceContext6 *i
     FIXME("iface %p, tag1 %p, tag2 %p stub!\n", iface, tag1, tag2);
 
     d2d_device_context_flush_fill_batch(context);
+    if (context->target.type != D2D_TARGET_COMMAND_LIST)
+        d2d_device_context_flush_device(context);
 
     if (context->ops && context->ops->device_context_present)
         context->ops->device_context_present(context->outer_unknown);
@@ -2862,10 +3214,9 @@ static void STDMETHODCALLTYPE d2d_device_context_PopAxisAlignedClip(ID2D1DeviceC
 static void STDMETHODCALLTYPE d2d_device_context_Clear(ID2D1DeviceContext6 *iface, const D2D1_COLOR_F *colour)
 {
     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
-    D3D11_MAPPED_SUBRESOURCE map_desc;
     ID3D11DeviceContext *d3d_context;
-    struct d2d_ps_cb *ps_cb_data;
-    struct d2d_vs_cb *vs_cb_data;
+    struct d2d_ps_cb ps_cb_data;
+    struct d2d_vs_cb vs_cb_data;
     D2D1_COLOR_F *c;
     HRESULT hr;
 
@@ -2879,50 +3230,29 @@ static void STDMETHODCALLTYPE d2d_device_context_Clear(ID2D1DeviceContext6 *ifac
         return;
     }
 
-    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+    memset(&vs_cb_data, 0, sizeof(vs_cb_data));
+    vs_cb_data.transform_geometry._11 = 1.0f;
+    vs_cb_data.transform_geometry._21 = 0.0f;
+    vs_cb_data.transform_geometry._31 = 0.0f;
+    vs_cb_data.transform_geometry.pad0 = 0.0f;
+    vs_cb_data.transform_geometry._12 = 0.0f;
+    vs_cb_data.transform_geometry._22 = 1.0f;
+    vs_cb_data.transform_geometry._32 = 0.0f;
+    vs_cb_data.transform_geometry.stroke_width = 0.0f;
+    vs_cb_data.transform_rtx.x = 1.0f;
+    vs_cb_data.transform_rtx.y = 0.0f;
+    vs_cb_data.transform_rtx.z = 1.0f;
+    vs_cb_data.transform_rtx.w = 1.0f;
+    vs_cb_data.transform_rty.x = 0.0f;
+    vs_cb_data.transform_rty.y = 1.0f;
+    vs_cb_data.transform_rty.z = 1.0f;
+    vs_cb_data.transform_rty.w = -1.0f;
 
-    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->vs_cb,
-            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
-    {
-        WARN("Failed to map vs constant buffer, hr %#lx.\n", hr);
-        ID3D11DeviceContext_Release(d3d_context);
-        return;
-    }
-
-    vs_cb_data = map_desc.pData;
-    vs_cb_data->transform_geometry._11 = 1.0f;
-    vs_cb_data->transform_geometry._21 = 0.0f;
-    vs_cb_data->transform_geometry._31 = 0.0f;
-    vs_cb_data->transform_geometry.pad0 = 0.0f;
-    vs_cb_data->transform_geometry._12 = 0.0f;
-    vs_cb_data->transform_geometry._22 = 1.0f;
-    vs_cb_data->transform_geometry._32 = 0.0f;
-    vs_cb_data->transform_geometry.stroke_width = 0.0f;
-    vs_cb_data->transform_rtx.x = 1.0f;
-    vs_cb_data->transform_rtx.y = 0.0f;
-    vs_cb_data->transform_rtx.z = 1.0f;
-    vs_cb_data->transform_rtx.w = 1.0f;
-    vs_cb_data->transform_rty.x = 0.0f;
-    vs_cb_data->transform_rty.y = 1.0f;
-    vs_cb_data->transform_rty.z = 1.0f;
-    vs_cb_data->transform_rty.w = -1.0f;
-
-    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->vs_cb, 0);
-
-    if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->ps_cb,
-            0, D3D11_MAP_WRITE_DISCARD, 0, &map_desc)))
-    {
-        WARN("Failed to map ps constant buffer, hr %#lx.\n", hr);
-        ID3D11DeviceContext_Release(d3d_context);
-        return;
-    }
-
-    ps_cb_data = map_desc.pData;
-    memset(ps_cb_data, 0, sizeof(*ps_cb_data));
-    ps_cb_data->colour_brush.type = D2D_BRUSH_TYPE_SOLID;
-    ps_cb_data->colour_brush.opacity = 1.0f;
-    ps_cb_data->opacity_brush.type = D2D_BRUSH_TYPE_COUNT;
-    c = &ps_cb_data->colour_brush.u.solid.colour;
+    memset(&ps_cb_data, 0, sizeof(ps_cb_data));
+    ps_cb_data.colour_brush.type = D2D_BRUSH_TYPE_SOLID;
+    ps_cb_data.colour_brush.opacity = 1.0f;
+    ps_cb_data.opacity_brush.type = D2D_BRUSH_TYPE_COUNT;
+    c = &ps_cb_data.colour_brush.u.solid.colour;
     if (colour)
         *c = *colour;
     if (context->desc.pixelFormat.alphaMode == D2D1_ALPHA_MODE_IGNORE)
@@ -2931,8 +3261,13 @@ static void STDMETHODCALLTYPE d2d_device_context_Clear(ID2D1DeviceContext6 *ifac
     c->g *= c->a;
     c->b *= c->a;
 
-    ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->ps_cb, 0);
+    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+    hr = d2d_device_context_write_cb(context, d3d_context, context->vs_cb, &vs_cb_data, sizeof(vs_cb_data));
+    if (SUCCEEDED(hr))
+        hr = d2d_device_context_write_cb(context, d3d_context, context->ps_cb, &ps_cb_data, sizeof(ps_cb_data));
     ID3D11DeviceContext_Release(d3d_context);
+    if (FAILED(hr))
+        return;
 
     d2d_device_context_draw(context, D2D_SHAPE_TYPE_TRIANGLE, context->ib, 6,
             context->vb, context->vb_stride, NULL, NULL);
@@ -2974,6 +3309,8 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_EndDraw(ID2D1DeviceContext6 
             return D2DERR_WRONG_STATE;
         return context->error.code;
     }
+
+    d2d_device_context_flush_device(context);
 
     if (tag1)
         *tag1 = context->error.tag1;
@@ -3447,6 +3784,8 @@ static void STDMETHODCALLTYPE d2d_device_context_SetTarget(ID2D1DeviceContext6 *
         }
 
         d2d_device_context_reset_target(context);
+        /* Another render target may hold back draws into the bitmap. */
+        d2d_bitmap_flush_pending_draws(bitmap_impl);
 
         /* Set sizes and pixel format. */
         context->pixel_size = bitmap_impl->pixel_size;
@@ -5066,6 +5405,63 @@ static const char shape_ps_code_text_main[] =
     "    colour *= t1.Sample(s1, i.t).a;\n"
     "    return colour;\n"
     "}\n";
+static const D3D11_INPUT_ELEMENT_DESC shape_il_desc_colour_fill[] =
+{
+    {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT,       0, 0,  D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT,    0, 8,  D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"KIND",     0, DXGI_FORMAT_R32_UINT,           0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"COLOUR",   0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"OPACITY",  0, DXGI_FORMAT_R32_FLOAT,          0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0},
+};
+/* The position as the triangle and curve shaders compute it; the colour, the opacity and the kind of the
+ * fill are passed on unchanged. */
+static const char shape_vs_code_colour_fill[] =
+    "float3x2 transform_geometry;\n"
+    "float4 transform_rtx;\n"
+    "float4 transform_rty;\n"
+    "\n"
+    "struct output\n"
+    "{\n"
+    "    float3 b : BEZIER;\n"
+    "    nointerpolation uint kind : KIND;\n"
+    "    nointerpolation float4 colour : COLOUR;\n"
+    "    nointerpolation float opacity : OPACITY;\n"
+    "    float4 position : SV_POSITION;\n"
+    "};\n"
+    "\n"
+    "void main(float2 position : POSITION, float3 texcoord : TEXCOORD0, uint kind : KIND,\n"
+    "        float4 colour : COLOUR, float opacity : OPACITY, out struct output o)\n"
+    "{\n"
+    "    float2 p;\n"
+    "\n"
+    "    p = mul(float3(position, 1.0f), transform_geometry);\n"
+    "    o.b = texcoord;\n"
+    "    o.kind = kind;\n"
+    "    o.colour = colour;\n"
+    "    o.opacity = opacity;\n"
+    "    position = mul(float2x3(transform_rtx.xyz, transform_rty.xyz), float3(p, 1.0f))\n"
+    "            * float2(transform_rtx.w, transform_rty.w);\n"
+    "    o.position = float4(position + float2(-1.0f, 1.0f), 0.0f, 1.0f);\n"
+    "}\n";
+/* What the shader for every brush computes for a fill of a solid brush without an opacity brush: the clip of
+ * a curve or an arc, then the colour times the opacity. */
+static const char shape_ps_code_colour_fill[] =
+    "struct input\n"
+    "{\n"
+    "    float3 b : BEZIER;\n"
+    "    nointerpolation uint kind : KIND;\n"
+    "    nointerpolation float4 colour : COLOUR;\n"
+    "    nointerpolation float opacity : OPACITY;\n"
+    "};\n"
+    "\n"
+    "float4 main(struct input i) : SV_Target\n"
+    "{\n"
+    "    if (i.kind == 1)\n"
+    "        clip((i.b.x * i.b.x - i.b.y) * i.b.z);\n"
+    "    else if (i.kind == 2)\n"
+    "        clip((i.b.x * i.b.x + i.b.y * i.b.y - 1.0) * i.b.z);\n"
+    "    return i.colour * i.opacity;\n"
+    "}\n";
 static const struct shape_info
 {
     enum d2d_shape_type shape_type;
@@ -5217,6 +5613,26 @@ static HRESULT d2d_device_context_init(struct d2d_device_context *render_target,
             WARN("Failed to create the text pixel shader, hr %#lx.\n", hr);
     }
 
+    /* Optional: without them each colour of a fill is a batch of its own. */
+    if (device->precompiled_colour_fill_vs && device->precompiled_colour_fill_ps)
+    {
+        struct d2d_shape_resources *resources = &render_target->shape_resources[D2D_SHAPE_TYPE_COLOUR_FILL];
+
+        precompiled = device->precompiled_colour_fill_vs;
+        if (FAILED(hr = ID3D11Device1_CreateInputLayout(render_target->d3d_device, shape_il_desc_colour_fill,
+                ARRAY_SIZE(shape_il_desc_colour_fill), ID3D10Blob_GetBufferPointer(precompiled),
+                ID3D10Blob_GetBufferSize(precompiled), &resources->il)))
+            WARN("Failed to create the colour fill input layout, hr %#lx.\n", hr);
+        else if (FAILED(hr = ID3D11Device1_CreateVertexShader(render_target->d3d_device,
+                ID3D10Blob_GetBufferPointer(precompiled), ID3D10Blob_GetBufferSize(precompiled),
+                NULL, &resources->vs)))
+            WARN("Failed to create the colour fill vertex shader, hr %#lx.\n", hr);
+        else if (FAILED(hr = ID3D11Device1_CreatePixelShader(render_target->d3d_device,
+                ID3D10Blob_GetBufferPointer(device->precompiled_colour_fill_ps),
+                ID3D10Blob_GetBufferSize(device->precompiled_colour_fill_ps), NULL, &render_target->ps_colour_fill)))
+            WARN("Failed to create the colour fill pixel shader, hr %#lx.\n", hr);
+    }
+
     buffer_desc.ByteWidth = sizeof(struct d2d_ps_cb);
     buffer_desc.Usage = D3D11_USAGE_DYNAMIC;
     buffer_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -5319,6 +5735,8 @@ err:
         ID3D11PixelShader_Release(render_target->ps_solid);
     if (render_target->ps_text)
         ID3D11PixelShader_Release(render_target->ps_text);
+    if (render_target->ps_colour_fill)
+        ID3D11PixelShader_Release(render_target->ps_colour_fill);
     if (render_target->ps)
         ID3D11PixelShader_Release(render_target->ps);
     if (render_target->vs_cb)
@@ -5475,6 +5893,10 @@ static ULONG WINAPI d2d_device_Release(ID2D1Device6 *iface)
             ID3D10Blob_Release(device->precompiled_text_vs);
         if (device->precompiled_text_ps)
             ID3D10Blob_Release(device->precompiled_text_ps);
+        if (device->precompiled_colour_fill_vs)
+            ID3D10Blob_Release(device->precompiled_colour_fill_vs);
+        if (device->precompiled_colour_fill_ps)
+            ID3D10Blob_Release(device->precompiled_colour_fill_ps);
         free(device);
     }
 
@@ -5709,6 +6131,8 @@ static struct
     ID3D10Blob *shape_ps_solid;
     ID3D10Blob *text_vs;
     ID3D10Blob *text_ps;
+    ID3D10Blob *colour_fill_vs;
+    ID3D10Blob *colour_fill_ps;
 } d2d_shaders;
 static INIT_ONCE d2d_shaders_once = INIT_ONCE_STATIC_INIT;
 
@@ -5770,6 +6194,22 @@ static BOOL CALLBACK d2d_compile_shaders(INIT_ONCE *once, void *param, void **co
     else
         WARN("Failed to compile the text vertex shader, hr %#lx.\n", hr);
 
+    /* Optional: without them each colour of a fill is a batch of its own. */
+    if (SUCCEEDED(hr = D3DCompile(shape_vs_code_colour_fill, sizeof(shape_vs_code_colour_fill) - 1,
+            "colour_fill", NULL, NULL, "main", "vs_4_0", 0, 0, &compiled, NULL)))
+    {
+        if (SUCCEEDED(hr = D3DCompile(shape_ps_code_colour_fill, sizeof(shape_ps_code_colour_fill) - 1,
+                "ps_colour_fill", NULL, NULL, "main", "ps_4_0", 0, 0, &d2d_shaders.colour_fill_ps, NULL)))
+            d2d_shaders.colour_fill_vs = compiled;
+        else
+        {
+            WARN("Failed to compile the colour fill pixel shader, hr %#lx.\n", hr);
+            ID3D10Blob_Release(compiled);
+        }
+    }
+    else
+        WARN("Failed to compile the colour fill vertex shader, hr %#lx.\n", hr);
+
     d2d_shaders.hr = S_OK;
     return TRUE;
 
@@ -5812,6 +6252,8 @@ HRESULT d2d_device_init(struct d2d_device *device, ID2D1Factory1 *factory, IDXGI
     device->precompiled_shape_ps_solid = d2d_shader_blob_ref(d2d_shaders.shape_ps_solid);
     device->precompiled_text_vs = d2d_shader_blob_ref(d2d_shaders.text_vs);
     device->precompiled_text_ps = d2d_shader_blob_ref(d2d_shaders.text_ps);
+    device->precompiled_colour_fill_vs = d2d_shader_blob_ref(d2d_shaders.colour_fill_vs);
+    device->precompiled_colour_fill_ps = d2d_shader_blob_ref(d2d_shaders.colour_fill_ps);
 
     return S_OK;
 }

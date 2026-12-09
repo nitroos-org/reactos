@@ -187,7 +187,10 @@ static struct fx_image *fx_read_bitmap(struct fx_ctx *ctx, ID2D1Bitmap *iface)
     unsigned int x, y;
     HRESULT hr;
 
-    if (!bitmap || FAILED(ID3D11Resource_QueryInterface(bitmap->resource, &IID_ID3D11Texture2D, (void **)&src)))
+    if (!bitmap)
+        return NULL;
+    d2d_bitmap_flush_pending_draws(bitmap);
+    if (FAILED(ID3D11Resource_QueryInterface(bitmap->resource, &IID_ID3D11Texture2D, (void **)&src)))
         return NULL;
 
     ID3D11Texture2D_GetDesc(src, &desc);
@@ -1278,7 +1281,11 @@ static BOOL fx_composite_to_target(struct d2d_device_context *context, const str
     BYTE *out;
     int x, y;
 
-    if (!bitmap || FAILED(ID3D11Resource_QueryInterface(bitmap->resource, &IID_ID3D11Texture2D, (void **)&tex)))
+    if (!bitmap)
+        return FALSE;
+    /* The target is read back and written: the draws held back come first. */
+    d2d_bitmap_flush_pending_draws(bitmap);
+    if (FAILED(ID3D11Resource_QueryInterface(bitmap->resource, &IID_ID3D11Texture2D, (void **)&tex)))
         return FALSE;
     ID3D11Texture2D_GetDesc(tex, &desc);
     if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || desc.SampleDesc.Count != 1)

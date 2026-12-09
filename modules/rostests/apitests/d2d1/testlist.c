@@ -16,6 +16,8 @@ extern void func_d2d1_textcache(void);
 extern void func_d2d1_opaquefill(void);
 extern void func_d2d1_textatlas(void);
 extern void func_d2d1_textpaths(void);
+extern void func_d2d1_bitmaptarget(void);
+extern void func_d2d1_colourfill(void);
 
 const struct test winetest_testlist[] =
 {
@@ -33,6 +35,8 @@ const struct test winetest_testlist[] =
     { "d2d1_opaquefill", func_d2d1_opaquefill },
     { "d2d1_textatlas", func_d2d1_textatlas },
     { "d2d1_textpaths", func_d2d1_textpaths },
+    { "d2d1_bitmaptarget", func_d2d1_bitmaptarget },
+    { "d2d1_colourfill", func_d2d1_colourfill },
 
     { 0, 0 }
 };

@@ -1570,6 +1570,26 @@ static void d2d_brush_bind_image(struct d2d_brush *brush, struct d2d_device_cont
     ID2D1Bitmap_Release(image_bitmap);
 }
 
+/* Draws held back into the bitmap of a bitmap or image brush are drawn before the brush samples it. */
+void d2d_brush_flush_pending_draws(struct d2d_brush *brush)
+{
+    ID2D1Bitmap *image_bitmap;
+
+    if (!brush)
+        return;
+
+    if (brush->type == D2D_BRUSH_TYPE_BITMAP)
+    {
+        d2d_bitmap_flush_pending_draws(brush->u.bitmap.bitmap);
+    }
+    else if (brush->type == D2D_BRUSH_TYPE_IMAGE && brush->u.image.image
+            && SUCCEEDED(ID2D1Image_QueryInterface(brush->u.image.image, &IID_ID2D1Bitmap, (void **)&image_bitmap)))
+    {
+        d2d_bitmap_flush_pending_draws(unsafe_impl_from_ID2D1Bitmap(image_bitmap));
+        ID2D1Bitmap_Release(image_bitmap);
+    }
+}
+
 void d2d_brush_bind_resources(struct d2d_brush *brush, struct d2d_device_context *context, unsigned int brush_idx)
 {
     switch (brush->type)
