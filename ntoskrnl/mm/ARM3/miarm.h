@@ -3354,6 +3354,76 @@ MiIsViewProtectionCompatible(
     _In_ ULONG ViewProtectionMask,
     _In_ ULONG ProtectionMask);
 
+/*
+ * Protection of the pages of a view of a pagefile-backed section (virtual.c).
+ *
+ * The prototype PTEs hold what all the views share; the protection a process gives the pages of its view is its
+ * own. It is kept here, one byte per page of the view: 0 is the protection of the view (the VAD), anything else the
+ * exact protection mask of the page (MM_PROTECT_ACCESS and MM_PROTECT_SPECIAL bits). MI_VIEW_PROTECTION_CHARGED marks
+ * a page that was charged one page of commit because it was made write-copy in a view that is not; the charge is part
+ * of the VAD's CommitCharge. The table exists from the first protection change of the view to its unmap, is charged
+ * to the process's non-paged pool quota, and is changed only with the working set lock held exclusive. The process
+ * PTE of a page (a prototype PTE pointer with its protection, or the hardware PTE) never allows more than the table.
+ */
+typedef struct _MI_VIEW_PROTECTION
+{
+    PFN_NUMBER NumberOfPages;
+    SIZE_T PoolSize;
+    UCHAR Mask[ANYSIZE_ARRAY];
+} MI_VIEW_PROTECTION, *PMI_VIEW_PROTECTION;
+
+#define MI_VIEW_PROTECTION_MASK     0x1F
+#define MI_VIEW_PROTECTION_CHARGED  0x80
+
+/* A view of a pagefile-backed section mapped by MiMapViewOfDataSection: always an MMVAD_LONG */
+FORCEINLINE
+BOOLEAN
+MiIsPrototypeViewVad(
+    _In_ PMMVAD Vad)
+{
+    return !MI_IS_MEMORY_AREA_VAD(Vad) &&
+           !Vad->u.VadFlags.PrivateMemory &&
+           (Vad->u.VadFlags.VadType == VadNone) &&
+           (Vad->ControlArea != NULL);
+}
+
+/* The table lives in the u4 field of the long VAD, which nothing else uses for these views */
+FORCEINLINE
+PMI_VIEW_PROTECTION
+MiGetViewProtectionTable(
+    _In_ PMMVAD Vad)
+{
+    ASSERT(MiIsPrototypeViewVad(Vad));
+    return (PMI_VIEW_PROTECTION)((PMMVAD_LONG)Vad)->u4.Banked;
+}
+
+ULONG
+NTAPI
+MiGetViewPageProtection(
+    _In_ PMMVAD Vad,
+    _In_ ULONG_PTR Vpn,
+    _In_ BOOLEAN PrivateCopy);
+
+VOID
+NTAPI
+MiSetViewPageProtection(
+    _In_ PMMVAD Vad,
+    _In_ ULONG_PTR Vpn,
+    _In_ ULONG ProtectionMask);
+
+NTSTATUS
+NTAPI
+MiAllocateViewProtection(
+    _In_ PEPROCESS Process,
+    _In_ PMMVAD Vad,
+    _In_ PFN_NUMBER NumberOfPages);
+
+VOID
+NTAPI
+MiFreeViewProtection(
+    _In_ PEPROCESS Process,
+    _In_ PMMVAD Vad);
+
 /* protopte.c */
 #ifdef _M_AMD64
 CODE_SEG("INIT")
