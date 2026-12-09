@@ -8,7 +8,8 @@
  * unprefixed and of a "Local\" name succeed, of a "Global\" name fail with ERROR_ACCESS_DENIED.
  * Not measured (the rows that keep the packages apart, as the design asks): a process of package B neither opens
  * an object of package A under any name form nor opens its directory; a process in an AppContainer opens neither
- * an object a normal process made in the session's or the global BaseNamedObjects nor those directories.
+ * an object a normal process made in the session's or the global BaseNamedObjects nor those directories; a process
+ * of package C whose directory another owner made before the package started does not open the object put there.
  *
  * The parent makes the AppContainer tokens with CreateAppContainerToken (which makes the package directory and its
  * links) and starts this test in them; the children report through their exit code.
@@ -22,6 +23,7 @@ typedef BOOL (WINAPI *PFN_CreateAppContainerToken)(HANDLE, PVOID, PHANDLE);
 
 #define PACKAGE_A L"S-1-15-2-1617181920-2122232425-2627282930-3132333435-3637383940-4142434445-464748495"
 #define PACKAGE_B L"S-1-15-2-1617181920-2122232425-2627282930-3132333435-3637383940-4142434445-464748496"
+#define PACKAGE_C L"S-1-15-2-1617181920-2122232425-2627282930-3132333435-3637383940-4142434445-464748497"
 
 typedef struct
 {
@@ -182,7 +184,67 @@ static DWORD RunChild(PCWSTR Mode, ULONG Session)
             NT_SUCCESS(OpenDirectoryByPath(L"\\BaseNamedObjects")))
             Result |= R_OPEN_DIRECTORY;
     }
+    else if (!wcscmp(Mode, L"squatted"))
+    {
+        /* the directory of this package was made by another owner before it started: its object is not ours */
+        SetLastError(0xdeadbeef);
+        Event = CreateEventW(NULL, TRUE, FALSE, L"hbac_planted");
+        if (Event && GetLastError() == ERROR_ALREADY_EXISTS)
+            Result |= R_OPEN_OTHER;
+        if (Event)
+            CloseHandle(Event);
+    }
     return Result;
+}
+
+/*
+ * The directory of package C as another account could make it before the package starts (the Secondary Logon service
+ * lets a program of another account in the session create directories in AppContainerNamedObjects): owned by
+ * someone else (the Users group here, through SeRestorePrivilege), open to every package and labelled Low, with an
+ * object in it.
+ */
+static NTSTATUS MakeForeignDirectory(ULONG Session, PCWSTR Package, PHANDLE Directory, PHANDLE Event)
+{
+    PSECURITY_DESCRIPTOR Descriptor = NULL;
+    TOKEN_PRIVILEGES Privileges;
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING Name;
+    WCHAR Path[MAX_PATH];
+    HANDLE Token;
+    NTSTATUS Status;
+
+    *Directory = *Event = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &Token))
+        return STATUS_UNSUCCESSFUL;
+    Privileges.PrivilegeCount = 1;
+    Privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (!LookupPrivilegeValueW(NULL, L"SeRestorePrivilege",&Privileges.Privileges[0].Luid) ||
+        !AdjustTokenPrivileges(Token, FALSE, &Privileges, 0, NULL, NULL) || GetLastError() != ERROR_SUCCESS)
+    {
+        CloseHandle(Token);
+        return STATUS_PRIVILEGE_NOT_HELD;
+    }
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BUD:(A;OICI;GA;;;WD)(A;OICI;GA;;;AC)S:(ML;;NW;;;LW)",
+                                                              SDDL_REVISION_1, &Descriptor, NULL))
+    {
+        CloseHandle(Token);
+        return STATUS_UNSUCCESSFUL;
+    }
+    StringCchPrintfW(Path, ARRAYSIZE(Path), L"\\Sessions\\%lu\\AppContainerNamedObjects\\%s", Session, Package);
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, Descriptor);
+    Status = NtCreateDirectoryObject(Directory, DIRECTORY_ALL_ACCESS, &Attributes);
+    if (NT_SUCCESS(Status))
+    {
+        RtlInitUnicodeString(&Name, L"hbac_planted");
+        InitializeObjectAttributes(&Attributes, &Name, 0, *Directory, Descriptor);
+        Status = NtCreateEvent(Event, EVENT_ALL_ACCESS, &Attributes, NotificationEvent, FALSE);
+    }
+    Privileges.Privileges[0].Attributes = 0;
+    AdjustTokenPrivileges(Token, FALSE, &Privileges, 0, NULL, NULL);
+    CloseHandle(Token);
+    LocalFree(Descriptor);
+    return Status;
 }
 
 static DWORD StartChild(HANDLE Token, PCWSTR Mode)
@@ -209,8 +271,9 @@ static DWORD StartChild(HANDLE Token, PCWSTR Mode)
 START_TEST(AppContainerNamedObjects)
 {
     PFN_CreateAppContainerToken pCreate;
-    PSID PackageA = NULL, PackageB = NULL;
+    PSID PackageA = NULL, PackageB = NULL, PackageC = NULL;
     HANDLE TokenA = NULL, TokenB = NULL, EventA = NULL, EventBno = NULL, EventGlobal = NULL;
+    HANDLE TokenC = NULL, DirectoryC = NULL, EventC = NULL;
     SECCAPS Caps;
     ULONG Session = 0;
     WCHAR Path[MAX_PATH];
@@ -281,7 +344,30 @@ START_TEST(AppContainerNamedObjects)
     ok(!(Code & R_OPEN_OTHER), "package B opened an object of package A or of a normal process: 0x%lx\n", Code);
     ok(!(Code & R_OPEN_DIRECTORY), "package B opened a directory of A or a BaseNamedObjects directory: 0x%lx\n", Code);
 
+    /* a directory of package C that another owner made before the package started is not the package's */
+    Status = MakeForeignDirectory(Session, PACKAGE_C, &DirectoryC, &EventC);
+    if (!NT_SUCCESS(Status))
+    {
+        skip("the directory of another owner was not made: 0x%lx\n", Status);
+    }
+    else
+    {
+        ok(ConvertStringSidToSidW(PACKAGE_C, &PackageC), "ConvertStringSidToSid failed with %lu\n", GetLastError());
+        Caps.AppContainerSid = PackageC;
+        ok(pCreate(NULL, &Caps, &TokenC), "CreateAppContainerToken (C) failed with %lu\n", GetLastError());
+        if (TokenC)
+        {
+            Code = StartChild(TokenC, L"squatted");
+            ok(Code & R_DONE, "the child in C did not run: 0x%lx\n", Code);
+            ok(!(Code & R_OPEN_OTHER), "package C opened an object in a directory another owner made: 0x%lx\n", Code);
+        }
+    }
+
 Quit:
+    if (EventC) NtClose(EventC);
+    if (DirectoryC) NtClose(DirectoryC);
+    if (TokenC) CloseHandle(TokenC);
+    LocalFree(PackageC);
     if (EventA) NtClose(EventA);
     if (EventBno) CloseHandle(EventBno);
     if (EventGlobal) CloseHandle(EventGlobal);
