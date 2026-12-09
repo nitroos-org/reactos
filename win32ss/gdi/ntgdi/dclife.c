@@ -813,6 +813,7 @@ DC_vPrepareDCsForBlitEx(
                 pdcDest->rclMirrorWant = (rcDest && (fl & DCPREP_EXACT_DEST)) ? *(const RECTL *)rcDest : pdcDest->erclWindow;
                 RECTL_vMakeWellOrdered(&pdcDest->rclMirrorWant);
             }
+            pdcDest->bMirrorExact = !(fl & (DCPREP_READ_ONLY | DCPREP_ACCUM_DEST)) && rcDest && (fl & DCPREP_EXACT_DEST);
         }
         if ((pdcDest->fs & DC_REDIRECTION) && !RECTL_bIsEmptyRect(&pdcDest->rclRedirDraw))
             UserRedirMarkDirty(pdcDest->pvRedir, &pdcDest->rclRedirDraw);
@@ -1547,6 +1548,7 @@ GreRedirBindLowDC(
     pvOld = (pdc->fs & DC_REDIR_MIRROR) ? pdc->pvRedir : NULL;
     RECTL_vSetEmptyRect(&pdc->rclRedirDraw);
     RECTL_vSetEmptyRect(&pdc->rclMirrorWant);
+    pdc->bMirrorExact = FALSE;
     if (pvRedir)
     {
         if (pvRedir != pvOld)
@@ -1554,6 +1556,11 @@ GreRedirBindLowDC(
             UserRedirAddRef(pvRedir);
             if (pvOld)
                 UserRedirDcRelease(pvOld);
+            /* Which windows over it the visible region leaves in is not known until USER computes it (GreRedirSetMirrorForeign): all of the screen may be */
+            pdc->rclMirrorForeign.left = MINLONG;
+            pdc->rclMirrorForeign.top = MINLONG;
+            pdc->rclMirrorForeign.right = MAXLONG;
+            pdc->rclMirrorForeign.bottom = MAXLONG;
         }
         pdc->pvRedir = pvRedir;
         pdc->fs |= DC_REDIR_MIRROR;
@@ -1570,6 +1577,27 @@ GreRedirBindLowDC(
     }
     DC_UnlockDc(pdc);
     return REDIRBIND_OK;
+}
+
+/*
+ * USER, with a new visible region of a mirror DC: the bounds on the screen of the windows over its window that the region
+ * does not take out. Their pixels are on the screen there, and a primitive that does not give its exact rectangle does
+ * not copy them into the surface (GreRedirMirrorDrawn).
+ */
+VOID
+NTAPI
+GreRedirSetMirrorForeign(
+    _In_ HDC hdc,
+    _In_ const RECTL *prcl)
+{
+    PDC pdc;
+
+    pdc = DC_LockDcAnyOwner(hdc);
+    if (!pdc)
+        return;
+    pdc->rclMirrorForeign = *prcl;
+    RECTL_vMakeWellOrdered(&pdc->rclMirrorForeign);
+    DC_UnlockDc(pdc);
 }
 
 /* Copies cx x cy of a redirection surface, from xSrc, ySrc, to hdcDest at 0, 0 (PrintWindow) */
