@@ -1138,6 +1138,7 @@ static void wined3d_texture_create_dc(void *object)
     struct wined3d_bo_address data;
     D3DKMT_CREATEDCFROMMEMORY desc;
     struct wined3d_device *device;
+    uint32_t locations;
     NTSTATUS status;
 
     TRACE("texture %p, sub_resource_idx %u.\n", idx->texture, idx->sub_resource_idx);
@@ -1174,6 +1175,7 @@ static void wined3d_texture_create_dc(void *object)
     if (texture->dirty_regions)
         wined3d_texture_dirty_region_add(texture, sub_resource_idx / texture->level_count, NULL);
 
+    locations = texture->sub_resources[sub_resource_idx].locations;
     wined3d_texture_invalidate_location(texture, sub_resource_idx, ~texture->resource.map_binding);
     wined3d_texture_get_pitch(texture, level, &row_pitch, &slice_pitch);
     wined3d_texture_get_bo_address(texture, sub_resource_idx, &data, texture->resource.map_binding);
@@ -1210,6 +1212,7 @@ static void wined3d_texture_create_dc(void *object)
     dc_info = &texture->dc_info[sub_resource_idx];
     dc_info->dc = desc.hDc;
     dc_info->bitmap = desc.hBitmap;
+    dc_info->locations = locations;
 
     TRACE("Created DC %p, bitmap %p for texture %p, %u.\n", dc_info->dc, dc_info->bitmap, texture, sub_resource_idx);
 }
@@ -1258,6 +1261,23 @@ static void wined3d_texture_destroy_dc(void *object)
         wined3d_context_unmap_bo_address(context, &data, 1, &range);
         context_release(context);
     }
+}
+
+/* The DC was only read: the copies of the sub-resource in the texture that
+ * were up to date when the DC was created still are, unless something wrote
+ * the sub-resource since (that would have invalidated the map binding). */
+static void wined3d_texture_destroy_unmodified_dc(void *object)
+{
+    const struct wined3d_texture_idx *idx = object;
+    struct wined3d_texture *texture = idx->texture;
+    unsigned int sub_resource_idx = idx->sub_resource_idx;
+    uint32_t locations = texture->dc_info[sub_resource_idx].locations;
+
+    wined3d_texture_destroy_dc(object);
+
+    locations &= WINED3D_LOCATION_TEXTURE_RGB | WINED3D_LOCATION_TEXTURE_SRGB;
+    if (locations && (texture->sub_resources[sub_resource_idx].locations & texture->resource.map_binding))
+        wined3d_texture_validate_location(texture, sub_resource_idx, locations);
 }
 
 void wined3d_texture_set_swapchain(struct wined3d_texture *texture, struct wined3d_swapchain *swapchain)
@@ -4288,13 +4308,12 @@ HRESULT CDECL wined3d_texture_get_dc(struct wined3d_texture *texture, unsigned i
     return WINED3D_OK;
 }
 
-HRESULT CDECL wined3d_texture_release_dc(struct wined3d_texture *texture, unsigned int sub_resource_idx, HDC dc)
+static HRESULT texture_release_dc(struct wined3d_texture *texture, unsigned int sub_resource_idx,
+        HDC dc, bool unmodified)
 {
     struct wined3d_device *device = texture->resource.device;
     struct wined3d_texture_sub_resource *sub_resource;
     struct wined3d_dc_info *dc_info;
-
-    TRACE("texture %p, sub_resource_idx %u, dc %p.\n", texture, sub_resource_idx, dc);
 
     if (!(sub_resource = wined3d_texture_get_sub_resource(texture, sub_resource_idx)))
         return WINED3DERR_INVALIDCALL;
@@ -4319,7 +4338,11 @@ HRESULT CDECL wined3d_texture_release_dc(struct wined3d_texture *texture, unsign
     {
         struct wined3d_texture_idx texture_idx = {texture, sub_resource_idx};
 
-        wined3d_cs_destroy_object(device->cs, wined3d_texture_destroy_dc, &texture_idx);
+        /* A lenient texture may be mapped and written while the DC is out. */
+        if (unmodified && !(texture->flags & WINED3D_TEXTURE_GET_DC_LENIENT))
+            wined3d_cs_destroy_object(device->cs, wined3d_texture_destroy_unmodified_dc, &texture_idx);
+        else
+            wined3d_cs_destroy_object(device->cs, wined3d_texture_destroy_dc, &texture_idx);
         wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
     }
 
@@ -4330,6 +4353,23 @@ HRESULT CDECL wined3d_texture_release_dc(struct wined3d_texture *texture, unsign
         texture->flags &= ~WINED3D_TEXTURE_DC_IN_USE;
 
     return WINED3D_OK;
+}
+
+HRESULT CDECL wined3d_texture_release_dc(struct wined3d_texture *texture, unsigned int sub_resource_idx, HDC dc)
+{
+    TRACE("texture %p, sub_resource_idx %u, dc %p.\n", texture, sub_resource_idx, dc);
+
+    return texture_release_dc(texture, sub_resource_idx, dc, false);
+}
+
+/* For a DC that was not drawn into: the texture keeps what it holds and is
+ * not uploaded again from the memory of the DC. */
+HRESULT CDECL wined3d_texture_release_dc_unmodified(struct wined3d_texture *texture,
+        unsigned int sub_resource_idx, HDC dc)
+{
+    TRACE("texture %p, sub_resource_idx %u, dc %p.\n", texture, sub_resource_idx, dc);
+
+    return texture_release_dc(texture, sub_resource_idx, dc, true);
 }
 
 void wined3d_texture_upload_from_texture(struct wined3d_texture *dst_texture, unsigned int dst_sub_resource_idx,

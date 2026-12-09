@@ -3432,6 +3432,8 @@ struct wined3d_texture
     {
         HBITMAP bitmap;
         HDC dc;
+        /* The locations that were up to date when the DC was created. */
+        uint32_t locations;
     } *dc_info;
 
     struct wined3d_texture_sub_resource
