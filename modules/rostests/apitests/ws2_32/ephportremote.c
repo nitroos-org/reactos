@@ -290,6 +290,56 @@ DiagTcpTable(const char *What, int Family, USHORT OldPort)
         HeapFree(GetProcessHeap(), 0, Table);
 }
 
+/* Connections that the SERVER end closes first: its end goes to TIME-WAIT, with the client's port as its remote port.
+   A few hundred of them are what other programs leave behind (a server that drops its clients); they must not keep a
+   later bind to port 0 from the ports of those clients for the minutes the TIME-WAITs last. */
+static
+void
+LeaveServerClosedTimeWait(int Family, int Count)
+{
+    SOCKADDR_STORAGE Addr;
+    SOCKET Listen, Client, Server;
+    int Length, Done = 0, i;
+    USHORT Port;
+
+    Listen = socket(Family, SOCK_STREAM, IPPROTO_TCP);
+    if (Listen == INVALID_SOCKET)
+        return;
+    FillAddress(Family, 0, &Addr, &Length);
+    if (bind(Listen, (SOCKADDR *)&Addr, Length) != 0 || listen(Listen, 16) != 0)
+    {
+        closesocket(Listen);
+        return;
+    }
+    Length = sizeof(Addr);
+    getsockname(Listen, (SOCKADDR *)&Addr, &Length);
+    Port = ntohs(Family == AF_INET6 ? ((SOCKADDR_IN6 *)&Addr)->sin6_port : ((SOCKADDR_IN *)&Addr)->sin_port);
+    for (i = 0; i < Count; i++)
+    {
+        SOCKADDR_STORAGE To;
+        int ToLength;
+
+        Client = socket(Family, SOCK_STREAM, IPPROTO_TCP);
+        if (Client == INVALID_SOCKET)
+            break;
+        FillAddress(Family, Port, &To, &ToLength);
+        if (connect(Client, (SOCKADDR *)&To, ToLength) != 0)
+        {
+            closesocket(Client);
+            break;
+        }
+        Server = accept(Listen, NULL, NULL);
+        if (Server != INVALID_SOCKET)
+        {
+            closesocket(Server);
+            Done++;
+        }
+        closesocket(Client);
+    }
+    closesocket(Listen);
+    ok(Done == Count, "family %d: %d of %d connections ended by the server\n", Family, Done, Count);
+}
+
 /* A server whose clients used up the port range leaves a TIME-WAIT of every port towards its own port. The next server
    that binds port 0 must not be given that port: no client could connect to it until the TIME-WAITs are gone. A stack
    that hands the ports out one after the other comes back to the old server's port after one round of the range.
@@ -302,6 +352,9 @@ TestFreshServer(int Family)
     HANDLE OldThread, NewThread;
     SOCKET *Sockets;
     int Error = 0, Ok, i, Bound, GotOldPort = 0, FirstOldPort = -1;
+
+    /* more TIME-WAIT ports than the margin of ports the binds below leave over (about 380) */
+    LeaveServerClosedTimeWait(Family, 800);
 
     OldThread = StartListener(&Old, Family);
     if (!OldThread)
