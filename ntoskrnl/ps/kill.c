@@ -1220,7 +1220,7 @@ PspTerminateThreadByPointer(IN PETHREAD Thread,
          * would release the thread's resources twice and never return to the
          * first one). It goes on when the callback returns.
          */
-        if (Thread->RundownProtect.Count & EX_RUNDOWN_ACTIVE)
+        if (PspIsThreadExitStarted(Thread))
             return STATUS_THREAD_IS_TERMINATING;
 
         /* Mark it as terminated */

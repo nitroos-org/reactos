@@ -35,6 +35,17 @@
 #define PspClearProcessFlag(Process, Flag) \
     InterlockedAnd((PLONG)&Process->Flags, ~Flag)
 
+/*
+ * TRUE once the exit of the thread began: PspExitThread waits for the rundown
+ * protection of the thread, which nothing else does.
+ */
+FORCEINLINE
+BOOLEAN
+PspIsThreadExitStarted(IN PETHREAD Thread)
+{
+    return (Thread->RundownProtect.Count & EX_RUNDOWN_ACTIVE) != 0;
+}
+
 FORCEINLINE
 VOID
 PspRunCreateThreadNotifyRoutines(IN PETHREAD CurrentThread,
