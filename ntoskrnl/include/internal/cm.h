@@ -104,7 +104,6 @@
 #define CM_REGACL_OP_FOLLOWLINK                         4
 #define CM_REGACL_OP_RESTAMP                            5   /* a stored descriptor reset at boot */
 #define CM_REGACL_OP_KEPTGRANT                          6   /* kept at boot although others may change the key */
-#define CM_REGACL_OP_VALUEREMOVED                       7   /* the value RegistryAclMode of earlier kernels, deleted at boot */
 
 //
 // EnlistKeyBodyWithKCB Flags
