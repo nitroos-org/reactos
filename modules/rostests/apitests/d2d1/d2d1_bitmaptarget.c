@@ -2,7 +2,8 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     The bitmap of a compatible render target shows every fill drawn into it when it is read
- *              (drawn, used by a brush, copied) before the render target ends its draw
+ *              (drawn, used by a brush, copied) before the render target ends its draw; frames that are
+ *              never read keep the memory of the process bounded
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -629,6 +630,101 @@ static void test_bind_dc(ID2D1Factory *factory)
     destroy_dc_target(&t);
 }
 
+#define UNREAD_WARM_FRAMES 300
+#define UNREAD_FRAMES 2000
+/* The bound on the heap growth over UNREAD_FRAMES frames; frames that were never flushed grew it by about
+ * 36 KB each (72 MB). */
+#define UNREAD_MAX_GROWTH (16 * 1024 * 1024)
+
+/* The bytes of the busy heap blocks below 1 MB of every heap of the process. Larger blocks are left out: the
+ * device allocates its buffer memory in chunks of tens of MB, a few of them, then reuses them. */
+static SIZE_T heap_bytes(void)
+{
+    HANDLE heaps[256];
+    PROCESS_HEAP_ENTRY entry;
+    SIZE_T total = 0;
+    DWORD count, i;
+
+    count = GetProcessHeaps(ARRAY_SIZE(heaps), heaps);
+    for (i = 0; i < count && i < ARRAY_SIZE(heaps); ++i)
+    {
+        if (!HeapLock(heaps[i]))
+            continue;
+        entry.lpData = NULL;
+        while (HeapWalk(heaps[i], &entry))
+        {
+            if ((entry.wFlags & PROCESS_HEAP_ENTRY_BUSY) && entry.cbData < 1024 * 1024)
+                total += entry.cbData;
+        }
+        HeapUnlock(heaps[i]);
+    }
+    return total;
+}
+
+/* A frame of 60 fills, each with a brush of its own colour; the bitmap is not read. */
+static void unread_frame(ID2D1RenderTarget *rt, int frame)
+{
+    D2D1_COLOR_F white = {1.0f, 1.0f, 1.0f, 1.0f}, colour = {0.0f, 0.5f, 0.25f, 1.0f};
+    ID2D1SolidColorBrush *brush;
+    D2D1_RECT_F rect;
+    HRESULT hr;
+    int i;
+
+    ID2D1RenderTarget_BeginDraw(rt);
+    ID2D1RenderTarget_Clear(rt, &white);
+    for (i = 0; i < 60; ++i)
+    {
+        colour.r = ((i + frame) & 7) / 7.0f;
+        rect.left = (float)(i % 50);
+        rect.top = (float)((i * 7) % 60);
+        rect.right = rect.left + 20.0f;
+        rect.bottom = rect.top + 15.0f;
+        if (FAILED(ID2D1RenderTarget_CreateSolidColorBrush(rt, &colour, NULL, &brush)))
+            continue;
+        ID2D1RenderTarget_FillRectangle(rt, &rect, (ID2D1Brush *)brush);
+        ID2D1SolidColorBrush_Release(brush);
+    }
+    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    if (hr != S_OK)
+        ok(0, "unread frame %d: EndDraw failed, hr %#lx\n", frame, hr);
+}
+
+/* Frames drawn into a compatible render target that is never read back or presented keep the memory of the
+ * process bounded: ending a draw hands the work to the device. */
+static void test_unread_frames(ID2D1Factory *factory)
+{
+    D2D1_SIZE_F size = {SIZE, SIZE};
+    ID2D1BitmapRenderTarget *target;
+    SIZE_T before, after;
+    struct dc_target t;
+    HRESULT hr;
+    int f;
+
+    if (!create_dc_target(factory, &t))
+    {
+        destroy_dc_target(&t);
+        return;
+    }
+    hr = ID2D1DCRenderTarget_CreateCompatibleRenderTarget(t.rt, &size, NULL, NULL,
+            D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &target);
+    ok(hr == S_OK, "CreateCompatibleRenderTarget failed, hr %#lx\n", hr);
+    if (SUCCEEDED(hr))
+    {
+        for (f = 0; f < UNREAD_WARM_FRAMES; ++f)
+            unread_frame((ID2D1RenderTarget *)target, f);
+        before = heap_bytes();
+        for (; f < UNREAD_WARM_FRAMES + UNREAD_FRAMES; ++f)
+            unread_frame((ID2D1RenderTarget *)target, f);
+        after = heap_bytes();
+        ok(after < before || after - before < UNREAD_MAX_GROWTH,
+                "%u unread frames: the heap grew by %Iu KB (%Iu -> %Iu KB), more than %u KB\n",
+                UNREAD_FRAMES, (after - before) / 1024, before / 1024, after / 1024, UNREAD_MAX_GROWTH / 1024);
+        trace("%u unread frames: heap %Iu -> %Iu KB\n", UNREAD_FRAMES, before / 1024, after / 1024);
+        ID2D1BitmapRenderTarget_Release(target);
+    }
+    destroy_dc_target(&t);
+}
+
 START_TEST(d2d1_bitmaptarget)
 {
     ID2D1Factory *factory, *direct;
@@ -647,6 +743,7 @@ START_TEST(d2d1_bitmaptarget)
         }
         test_get_dc(factory);
         test_bind_dc(factory);
+        test_unread_frames(factory);
         ID2D1Factory_Release(factory);
     }
 

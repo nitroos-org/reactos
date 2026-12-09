@@ -1177,6 +1177,22 @@ done:
         ID2D1Brush_Release(brush);
 }
 
+/* Hands the draws made so far to the device. A target that is never presented
+ * or read back is otherwise never flushed, and the device may keep the work
+ * of every frame queued. */
+static void d2d_device_context_flush_device(struct d2d_device_context *context)
+{
+    ID3D11DeviceContext *d3d_context;
+
+    if (context->cs)
+        EnterCriticalSection(context->cs);
+    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+    ID3D11DeviceContext_Flush(d3d_context);
+    ID3D11DeviceContext_Release(d3d_context);
+    if (context->cs)
+        LeaveCriticalSection(context->cs);
+}
+
 /* Issues the held back draws, one draw call per shape type. The constants
  * and the vertices are those the individual draws would have used, in the
  * order of the streams. Shapes of different draws are not interleaved. */
@@ -3087,6 +3103,8 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_Flush(ID2D1DeviceContext6 *i
     FIXME("iface %p, tag1 %p, tag2 %p stub!\n", iface, tag1, tag2);
 
     d2d_device_context_flush_fill_batch(context);
+    if (context->target.type != D2D_TARGET_COMMAND_LIST)
+        d2d_device_context_flush_device(context);
 
     if (context->ops && context->ops->device_context_present)
         context->ops->device_context_present(context->outer_unknown);
@@ -3291,6 +3309,8 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_EndDraw(ID2D1DeviceContext6 
             return D2DERR_WRONG_STATE;
         return context->error.code;
     }
+
+    d2d_device_context_flush_device(context);
 
     if (tag1)
         *tag1 = context->error.tag1;
