@@ -507,7 +507,10 @@ ProcessTimers(VOID)
     }
     else
     {
-       if (pTmr->cmsCountdown < 0)
+       /* Count the elapsed time down first and run the timer in the same pass when it has expired: with the
+          check before the subtraction a short period waited for a second tick of the clock. */
+       pTmr->cmsCountdown -= Time - TimeLast;
+       if (pTmr->cmsCountdown <= 0)
        {
           ASSERT(pTmr->pti);
           if ((!(pTmr->flags & TMRF_READY)) && (!(pTmr->pti->TIF_flags & TIF_INCLEANUP)))
@@ -534,8 +537,6 @@ ProcessTimers(VOID)
           }
           pTmr->cmsCountdown = pTmr->cmsRate;
        }
-       else
-          pTmr->cmsCountdown -= Time - TimeLast;
     }
 
     pLE = pLE->Flink;

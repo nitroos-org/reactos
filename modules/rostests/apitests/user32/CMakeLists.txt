@@ -200,6 +200,7 @@ list(APPEND SOURCE
     SystemParametersInfo.c
     TimerLifetime.c
     TimerPublishRace.c
+    TimerRate.c
     TrackMouseEvent.c
     TrackPopupMenuEx.c
     UnicodeToAnsiMessage.c
