@@ -2162,6 +2162,10 @@ IopDoLoadUnloadDriver(
         IopLoadUnloadDriverWorker(&LoadParams);
     }
 
+    /* A load returns the driver object with the reference of the load */
+    if (RegistryPath && NT_SUCCESS(LoadParams.Status))
+        *DriverObject = LoadParams.DriverObject;
+
     return LoadParams.Status;
 }
 
@@ -2220,6 +2224,16 @@ NtLoadDriver(IN PUNICODE_STRING DriverServiceName)
     /* Load driver and call its entry point */
     DriverObject = NULL;
     Status = IopDoLoadUnloadDriver(&CapturedServiceName, &DriverObject);
+
+    /*
+     * A legacy driver keeps the reference of the load: NtUnloadDriver releases
+     * it. A PnP driver is unloaded by the PnP manager once its last device is
+     * gone, which only makes the driver object temporary: the object must then
+     * go with its name, as it does for a driver that the PnP manager loaded.
+     * Its name in the object directory keeps it until then.
+     */
+    if (NT_SUCCESS(Status) && DriverObject && !(DriverObject->Flags & DRVO_LEGACY_DRIVER))
+        ObDereferenceObject(DriverObject);
 
     ReleaseCapturedUnicodeString(&CapturedServiceName, PreviousMode);
     return Status;
