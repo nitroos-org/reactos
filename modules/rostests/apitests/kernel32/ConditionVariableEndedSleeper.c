@@ -158,11 +158,60 @@ TestEndedSleeper(BOOL UseSrw)
     CloseHandle(Live2);
 }
 
+/* The ID of an ended sleeper is handed out again, to the thread that then wakes the variable */
+static
+void
+TestReusedId(void)
+{
+    HANDLE Ended, Live, Waker = NULL;
+    DWORD EndedId = 0, WakerId = 0, Result;
+    int Attempt;
+
+    g_UseSrw = FALSE;
+    g_Woken = 0;
+    Ended = CreateThread(NULL, 0, Sleeper, NULL, 0, &EndedId);
+    ok(Ended != NULL, "CreateThread failed with %lu\n", GetLastError());
+    Sleep(SETTLE_MS);
+    Live = StartSleeper();
+    EndSleeper(Ended);
+    /* Nothing refers to the ended thread any more: its ID is free */
+    CloseHandle(Ended);
+
+    for (Attempt = 0; Attempt < 5000; Attempt++)
+    {
+        Waker = CreateThread(NULL, 0, WakeAll, NULL, CREATE_SUSPENDED, &WakerId);
+        ok(Waker != NULL, "CreateThread failed with %lu\n", GetLastError());
+        if (!Waker || WakerId == EndedId)
+            break;
+        TerminateThread(Waker, 0);
+        WaitForSingleObject(Waker, 5000);
+        CloseHandle(Waker);
+        Waker = NULL;
+    }
+    if (!Waker)
+    {
+        skip("The ID %lu of the ended sleeper was not handed out again\n", EndedId);
+        RunWake(WakeAll);
+    }
+    else
+    {
+        ResumeThread(Waker);
+        Result = WaitForSingleObject(Waker, WAKE_WAIT);
+        ok(Result == WAIT_OBJECT_0, "WakeAllConditionVariable in the thread %lu, the ID of the ended sleeper, did not return\n",
+           WakerId);
+        CloseHandle(Waker);
+    }
+    ok(WaitForSingleObject(Live, 5000) == WAIT_OBJECT_0, "the live sleeper was not woken\n");
+    ok(g_Woken == 1, "%ld sleepers woken, expected 1\n", g_Woken);
+    CloseHandle(Live);
+}
+
 START_TEST(ConditionVariableEndedSleeper)
 {
     InitializeCriticalSection(&g_Cs);
     TestEndedSleeper(FALSE);
     TestEndedSleeper(TRUE);
+    TestReusedId();
 }
 
 #else
