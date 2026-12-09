@@ -52,6 +52,14 @@ static const WORD FileParent[3] = { 0x8814, 0x9004, 0x9014 };
 
 static BOOLEAN s_HavePrivilege;
 
+/*
+ * Two Windows 10 rows of P0 on NTFS are not matched, on purpose (an operator decision): the parent made with a DACL,
+ * a label and an audit ACE stays protected here (0x9814: unprotected, a later propagated change of its own parent's
+ * DACL would rewrite the DACL its creator gave), and its children keep INHERITED_ACE on their DACL ACEs (unmarked,
+ * a grant the parent revokes later stays on a child whose DACL a legacy writer changed).
+ */
+static BOOLEAN s_TodoControl, s_TodoDaclId;
+
 static VOID EnableSecurityPrivilege(VOID)
 {
     HANDLE Token;
@@ -116,9 +124,13 @@ static VOID Check(PCSTR What, HANDLE Handle, WORD WantControl, int WantDaclId, i
     DaclId = AceIdState(Dacl);
     SaclId = AceIdState(Sacl);
 
+    todo_ros_if(s_TodoControl)
     ok(Control == WantControl, "%s: control 0x%04x, expected 0x%04x\n", What, Control, WantControl);
     if (WantDaclId >= 0)
+    {
+        todo_ros_if(s_TodoDaclId)
         ok(DaclId == WantDaclId, "%s: DACL INHERITED_ACE state %d, expected %d\n", What, DaclId, WantDaclId);
+    }
     if (WantSaclId >= 0)
         ok(SaclId == WantSaclId, "%s: SACL INHERITED_ACE state %d, expected %d\n", What, SaclId, WantSaclId);
 }
@@ -240,7 +252,9 @@ static VOID TestFiles(ULONG p, PSECURITY_DESCRIPTOR Sd, PCWSTR Base)
     if (Handle != INVALID_HANDLE_VALUE)
     {
         StringCchPrintfA(What, sizeof(What), "P%lu directory parent", p);
+        s_TodoControl = (p == 0);
         Check(What, Handle, FileParent[p], -1, -1);
+        s_TodoControl = FALSE;
         CloseHandle(Handle);
     }
 
@@ -251,7 +265,9 @@ static VOID TestFiles(ULONG p, PSECURITY_DESCRIPTOR Sd, PCWSTR Base)
         if (Handle != INVALID_HANDLE_VALUE)
         {
             StringCchPrintfA(What, sizeof(What), "P%lu directory child", p);
+            s_TodoDaclId = (p == 0);
             Check(What, Handle, FileChild[p], FileDaclId[p], FileSaclId[p]);
+            s_TodoDaclId = FALSE;
             CloseHandle(Handle);
         }
         RemoveDirectoryW(Path);
@@ -265,7 +281,9 @@ static VOID TestFiles(ULONG p, PSECURITY_DESCRIPTOR Sd, PCWSTR Base)
     if (Handle != INVALID_HANDLE_VALUE)
     {
         StringCchPrintfA(What, sizeof(What), "P%lu file child", p);
+        s_TodoDaclId = (p == 0);
         Check(What, Handle, FileChild[p], FileDaclId[p], FileSaclId[p]);
+        s_TodoDaclId = FALSE;
         CloseHandle(Handle);
         DeleteFileW(Path);
     }

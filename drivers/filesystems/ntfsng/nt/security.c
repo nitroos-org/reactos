@@ -273,22 +273,24 @@ int NgAssignNewSecurity(PNG_VCB Vcb, ngc_node *Node, PSECURITY_DESCRIPTOR Parent
         return 0;
     /*
      * Measured on Windows Server 2022 and Windows 10 build 19045 (NTFS): what a new file inherits is marked INHERITED_ACE, whether
-     * or not the parent's DACL is auto-inherited, except the ACEs of the DACL below a parent whose SACL is auto-inherited (and
-     * whose DACL is not): those carry no mark. The ACEs of the SACL are marked below a parent whose DACL is protected
+     * or not the parent's DACL is auto-inherited. (Windows 10 leaves the ACEs of the DACL unmarked below a parent whose SACL is
+     * auto-inherited and whose DACL is not; they stay marked here: unmarked, they look like the file's own ACEs, and a grant
+     * the parent revokes later stays on a file whose DACL a legacy writer changed. Matching it is less safe than marking
+     * them, an operator decision.) The ACEs of the SACL are marked below a parent whose DACL is protected
      * (Windows 10) and below one whose SACL is auto-inherited; below any other parent they are not (an audit ACE set
      * later on a directory with an inherited DACL is inherited unmarked).
      * The new descriptor carries SE_DACL_AUTO_INHERITED only when the parent does (below a directory made with an explicit
      * DACL the ACEs are marked and the control bit is not set), and SE_SACL_AUTO_INHERITED when the parent's SACL is
      * auto-inherited or the creator's SACL holds a label.
-     * A DACL the create supplies is used as it is and nothing is inherited; the descriptor is protected when the create's
-     * control says so, or when the create has no SACL of its own (Windows Server 2022; Windows 10 with a label and an
-     * audit ACE in the create: not protected).
+     * A DACL the create supplies is used as it is, nothing is inherited, and the descriptor is protected (Windows Server
+     * 2022). Windows 10 does not protect it when the create also gives a label and an audit ACE: a later change of the
+     * parent's DACL, propagated, then rewrites the creator's DACL. That is less safe than keeping it protected, an
+     * operator decision; it stays protected here whatever SACL the create gives.
      */
     Parent = ParentSd ? ((PISECURITY_DESCRIPTOR)ParentSd)->Control : 0;
     Creator = As->SecurityDescriptor ? ((PISECURITY_DESCRIPTOR)As->SecurityDescriptor)->Control : 0;
     /* A DACL marked defaulted still gives way to inheritance, unmarked, as it did (not measured the same way: see the ticket) */
-    if (!(Creator & SE_DACL_PRESENT) && ParentSd &&
-        !((Parent & SE_SACL_AUTO_INHERITED) && !(Parent & SE_DACL_AUTO_INHERITED)))
+    if (!(Creator & SE_DACL_PRESENT) && ParentSd)
         AutoInherit |= SEF_DACL_AUTO_INHERIT;
     /* The ACEs of an inherited or explicit SACL are marked (the control bit is settled below) */
     if ((Parent & (SE_SACL_AUTO_INHERITED | SE_DACL_PROTECTED)) || (Creator & SE_SACL_PRESENT))
@@ -304,7 +306,7 @@ int NgAssignNewSecurity(PNG_VCB Vcb, ngc_node *Node, PSECURITY_DESCRIPTOR Parent
         *Rejected = Status;
         return -NGC_EINVAL;
     }
-    if ((Creator & SE_DACL_PRESENT) && !(Creator & SE_DACL_DEFAULTED) && !(Creator & SE_SACL_PRESENT))
+    if ((Creator & SE_DACL_PRESENT) && !(Creator & SE_DACL_DEFAULTED))
         ((PISECURITY_DESCRIPTOR)New)->Control |= SE_DACL_PROTECTED;
     else if (ParentSd && !(Creator & SE_DACL_PRESENT) && !(Parent & SE_DACL_AUTO_INHERITED))
         ((PISECURITY_DESCRIPTOR)New)->Control &= ~SE_DACL_AUTO_INHERITED;
