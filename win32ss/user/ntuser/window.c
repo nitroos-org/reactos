@@ -795,9 +795,10 @@ ResumeFree:
    /* flush the message queue */
    MsqRemoveWindowMessagesFromQueue(Window);
 
-   /* Windows still owned by this one: co_UserDestroyWindow takes the owner away from the windows it owns
-      before it sends WM_DESTROY, but another thread can create a window with this owner after that (during
-      the destroy messages). Their owner link keeps this window's memory, not its storage (the class, the
+   /* Windows still owned by this one: co_UserDestroyWindow destroys the windows of its thread it owns before it
+      sends WM_DESTROY (they keep their owner until then), but the owned windows of other threads stay, and another
+      thread can create a window with this owner after that (during the destroy messages). Their owner link keeps
+      this window's memory, not its storage (the class, the
       links): every walk of the owner chain would read the freed storage. They have no owner from now on,
       before this window is marked destroyed below (user32 reads the owner of a window without the USER
       lock: once it sees this window destroyed, no window names it as its owner any more). A window created
@@ -3444,7 +3445,8 @@ VOID FASTCALL IntDestroyOwnedWindows(PWND Window)
         ASSERT(pWnd->spwndOwner == Window);
         ASSERT(pWnd != Window);
 
-        WndSetOwner(pWnd, NULL);
+        /* The owned window keeps its owner while it is destroyed: it is destroyed before the owner is. An owned
+           window of another thread stays and loses its owner in co_UserFreeWindow */
         if (IntWndBelongsToThread(pWnd, PsGetCurrentThreadWin32Thread()))
         {
             UserRefObjectCo(pWnd, &Ref); // Temp HACK?

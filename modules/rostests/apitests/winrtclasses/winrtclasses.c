@@ -1155,6 +1155,16 @@ static void TestApiInformationRegistration(void)
     size = sizeof(value);
     ret = RegQueryValueExW(key, L"ActivationType", NULL, &type, (BYTE *)&value, &size);
     ok(ret == ERROR_SUCCESS && type == REG_DWORD && value == 0, "ActivationType: %ld, type %lu, value %lu\n", ret, type, value);
+    /* The class has a CLSID value of its own, a string */
+    {
+        WCHAR clsid[64];
+
+        size = sizeof(clsid);
+        ret = RegQueryValueExW(key, L"CLSID", NULL, &type, (BYTE *)clsid, &size);
+        ok(ret == ERROR_SUCCESS && type == REG_SZ, "CLSID: %ld, type %lu\n", ret, type);
+        if (ret == ERROR_SUCCESS && type == REG_SZ)
+            ok(_wcsicmp(clsid, L"{41bb167c-d171-4586-a5ed-3d90e13c49ab}") == 0, "CLSID is %ls\n", clsid);
+    }
     RegCloseKey(key);
 }
 
