@@ -1,7 +1,8 @@
 /*
  * PROJECT:         ReactOS api tests
  * LICENSE:         GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:         Test that setting the system time broadcasts WM_TIMECHANGE
+ * PURPOSE:         Test that setting the system time or the time zone broadcasts WM_TIMECHANGE,
+ *                  and that the change to daylight saving time does, which a system thread makes
  */
 
 #include "precomp.h"
@@ -17,7 +18,7 @@ TimeChangeWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 }
 
 static BOOL
-EnableSystemTimePrivilege(void)
+EnablePrivilege(PCWSTR pszName)
 {
     HANDLE hToken;
     TOKEN_PRIVILEGES tp;
@@ -28,7 +29,7 @@ EnableSystemTimePrivilege(void)
 
     tp.PrivilegeCount = 1;
     tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-    ret = LookupPrivilegeValueW(NULL, L"SeSystemtimePrivilege", &tp.Privileges[0].Luid) &&
+    ret = LookupPrivilegeValueW(NULL, pszName, &tp.Privileges[0].Luid) &&
           AdjustTokenPrivileges(hToken, FALSE, &tp, 0, NULL, NULL) &&
           GetLastError() == ERROR_SUCCESS;
     CloseHandle(hToken);
@@ -74,6 +75,67 @@ WaitForTimeChanges(LONG Wanted, DWORD Timeout)
     return s_TimeChanges >= Wanted;
 }
 
+/* A system time that is Seconds from now, as a SYSTEMTIME */
+static void
+TimeFromNow(LONGLONG Seconds, SYSTEMTIME *pst)
+{
+    FILETIME ft;
+    ULARGE_INTEGER ul;
+
+    GetSystemTimeAsFileTime(&ft);
+    ul.LowPart = ft.dwLowDateTime;
+    ul.HighPart = ft.dwHighDateTime;
+    ul.QuadPart += (ULONGLONG)Seconds * 10000000;
+    ft.dwLowDateTime = ul.LowPart;
+    ft.dwHighDateTime = ul.HighPart;
+    FileTimeToSystemTime(&ft, pst);
+}
+
+/*
+ * The change to daylight saving time is made by a work item of the system, which is in no session.
+ * The windows still get WM_TIMECHANGE when it happens, not only with the next tick of the clock.
+ */
+static void
+TestDaylightTransition(void)
+{
+    TIME_ZONE_INFORMATION oldZone, zone = { 0 };
+    DWORD oldRet;
+    BOOL ret;
+
+    if (!EnablePrivilege(L"SeTimeZonePrivilege"))
+    {
+        skip("SeTimeZonePrivilege is not available (error %lu)\n", GetLastError());
+        return;
+    }
+
+    oldRet = GetTimeZoneInformation(&oldZone);
+    ok(oldRet != TIME_ZONE_ID_INVALID, "GetTimeZoneInformation failed %lu\n", GetLastError());
+    if (oldRet == TIME_ZONE_ID_INVALID)
+        return;
+
+    /* UTC, with daylight saving time that starts in 10 s and ends in an hour, both on absolute dates */
+    zone.DaylightBias = -60;
+    wcscpy(zone.StandardName, L"WmTime Standard");
+    wcscpy(zone.DaylightName, L"WmTime Daylight");
+    TimeFromNow(10, &zone.DaylightDate);
+    TimeFromNow(3600, &zone.StandardDate);
+
+    s_TimeChanges = 0;
+    ret = SetTimeZoneInformation(&zone);
+    ok(ret, "SetTimeZoneInformation failed %lu\n", GetLastError());
+    if (ret)
+    {
+        ok(WaitForTimeChanges(1, 5000), "no WM_TIMECHANGE after SetTimeZoneInformation\n");
+
+        /* The message of the change itself came at once; the transition is 10 s after it, well before the clock's minute */
+        ok(WaitForTimeChanges(2, 20000), "no WM_TIMECHANGE when daylight saving time started\n");
+
+        ok(GetTimeZoneInformation(&zone) == TIME_ZONE_ID_DAYLIGHT, "daylight saving time did not start\n");
+    }
+
+    SetTimeZoneInformation(&oldZone);
+}
+
 START_TEST(WmTimeChange)
 {
     WNDCLASSW wc = { 0 };
@@ -81,7 +143,7 @@ START_TEST(WmTimeChange)
     HANDLE hThread;
     BOOL ret, threadRet = FALSE;
 
-    if (!EnableSystemTimePrivilege())
+    if (!EnablePrivilege(L"SeSystemtimePrivilege"))
     {
         skip("SeSystemtimePrivilege is not available (error %lu)\n", GetLastError());
         return;
@@ -125,6 +187,8 @@ START_TEST(WmTimeChange)
         ok(threadRet, "SetSystemTime failed in the thread\n");
         ok(WaitForTimeChanges(1, 5000), "no WM_TIMECHANGE after SetSystemTime from another thread\n");
     }
+
+    TestDaylightTransition();
 
     DestroyWindow(hwnd);
 Quit:

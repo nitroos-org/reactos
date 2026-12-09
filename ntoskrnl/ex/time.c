@@ -407,9 +407,9 @@ ExpTimeZoneWorker(
     Changed = ExpUpdateTimeZoneBias();
     ExReleaseTimeRefreshLock();
 
-    /* Local time has moved */
+    /* Local time has moved: this thread is in no session, so it tells all of them */
     if (Changed)
-        PoNotifySystemTimeSet();
+        PoNotifySystemTimeSetAllSessions();
 }
 
 static
@@ -931,7 +931,7 @@ ExpApplyTimeZoneInformation(
     ExReleaseTimeRefreshLock();
 
     if (NT_SUCCESS(Status))
-        PoNotifySystemTimeSet();
+        PoNotifySystemTimeSetAllSessions();
 
     return Status;
 }
@@ -1064,7 +1064,7 @@ NtSetSystemTime(IN PLARGE_INTEGER SystemTime,
 
     ExReleaseTimeRefreshLock();
 
-    PoNotifySystemTimeSet();
+    PoNotifySystemTimeSetAllSessions();
 
     /* Check if caller wanted previous time */
     if (PreviousTime)
