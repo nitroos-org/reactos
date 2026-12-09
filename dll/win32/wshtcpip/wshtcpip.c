@@ -1606,9 +1606,9 @@ WSHSetSocketInformation(
             }
             else if (OptionName == IPV6_MULTICAST_IF)
             {
-                /* An interface index: the stack takes it as unsigned, a negative one is no index (VERIFY ON
-                 * ORACLE: the exact error) */
-                if (Value < 0)
+                /* An interface index, 0 for none: a negative value and an index no interface has are WSAEINVAL,
+                 * as for IPV6_UNICAST_IF */
+                if (Value != 0 && (Value < 0 || !WshInterfaceExists((ULONG)Value)))
                     return WSAEINVAL;
             }
             else if (Value < -1 || Value > 255)
