@@ -23,6 +23,9 @@ extern void func_BindHandleFailure(void);
 extern void func_broadcast(void);
 extern void func_close(void);
 extern void func_closeaftersend(void);
+extern void func_closehold(void);
+extern void func_closeholdchild(void);
+extern void func_closeholdleak(void);
 extern void func_closerace(void);
 extern void func_connectex(void);
 extern void func_connectexhandles(void);
@@ -153,6 +156,9 @@ const struct test winetest_testlist[] =
     { "broadcast", func_broadcast },
     { "close", func_close },
     { "closeaftersend", func_closeaftersend },
+    { "closehold", func_closehold },
+    { "closeholdchild", func_closeholdchild },
+    { "closeholdleak", func_closeholdleak },
     { "closerace", func_closerace },
     { "connectex", func_connectex },
     { "connectexhandles", func_connectexhandles },
