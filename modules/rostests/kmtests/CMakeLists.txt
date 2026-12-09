@@ -287,6 +287,7 @@ list(APPEND KMTEST_SOURCE
     ntos_mm/NtCreateSection_user.c
     mup/MupProvider_user.c
     ntos_po/PoIrp_user.c
+    ntos_ps/PsExitCallback_user.c
     ntos_ps/PsExitStatus_user.c
     rdbss/RdbssLoop_user.c
     tcpip/TcpIp_user.c
@@ -338,6 +339,8 @@ add_dependencies(kmtest_drivers
     mmmaplockedpagesspecifycache_drv
     ntcreatesection_drv
     poirp_drv
+    psexitcallback_drv
+    psexitcallback_child
     psexitstatus_drv
     psexitstatus_child
     tcpip_drv

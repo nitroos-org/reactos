@@ -45,6 +45,7 @@ KMT_TESTFUNC Test_MupProvider;
 KMT_TESTFUNC Test_NtCreateSection;
 KMT_TESTFUNC Test_NtSystemDebugControl;
 KMT_TESTFUNC Test_PoIrp;
+KMT_TESTFUNC Test_PsExitCallback;
 KMT_TESTFUNC Test_PsExitStatus;
 KMT_TESTFUNC Test_RdbssLoop;
 KMT_TESTFUNC Test_RdbssLoopStress;
@@ -115,6 +116,7 @@ const KMT_TEST TestList[] =
     { "NtCreateSection",              Test_NtCreateSection },
     { "NtSystemDebugControl",         Test_NtSystemDebugControl },
     { "PoIrp",                        Test_PoIrp },
+    { "PsExitCallback",               Test_PsExitCallback },
     { "PsExitStatus",                 Test_PsExitStatus },
     { "RdbssLoop",                    Test_RdbssLoop },
     { "-RdbssLoopStress",             Test_RdbssLoopStress },
