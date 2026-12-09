@@ -194,9 +194,8 @@ static BOOL NLS_ConvertToCalendar(CALID Calendar, const SYSTEMTIME *Time, WORD *
 }
 
 /* The date format patterns of the Persian calendar of fa-IR and the Thai Buddhist calendar of th-TH: measured
- * pattern, Windows 10 22H2 (build 19045, x64), GetCalendarInfoEx, probe P06 (rows CAL_SSHORTDATE, CAL_SLONGDATE and
- * CAL_SYEARMONTH in evidence/kbatch157-20261207/rows/p06-reference-fa-th.txt), where the locale data (CLDR) has
- * another one. Only patterns (the letters d, M and y and separators) that programs parse are here; the words (era,
+ * pattern, Windows 10 22H2 (build 19045, x64), GetCalendarInfoEx (CAL_SSHORTDATE, CAL_SLONGDATE and CAL_SYEARMONTH),
+ * where the locale data (CLDR) has another one. Only patterns (the letters d, M and y and separators) that programs parse are here; the words (era,
  * calendar, month and day names) come from the locale data */
 static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE Type)
 {

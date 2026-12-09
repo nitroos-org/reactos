@@ -7,8 +7,8 @@
  * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The format PATTERNS in the rows (short and long date and year-month of fa-IR, the long date of th-TH) are the
- * measured patterns of Windows 10 22H2 (build 19045, x64), probe P06 of lane kbatch157 (GetCalendarInfoEx and
- * GetDateFormatEx, rows in evidence/kbatch157-20261207/rows/p06-reference-fa-th.txt), which programs parse. The
+ * measured patterns of Windows 10 22H2 (build 19045, x64), read with GetCalendarInfoEx and GetDateFormatEx, which
+ * programs parse. The
  * WORDS (era, calendar name, month and day names) are those of the locale data of the tree, Unicode CLDR 49.0.0
  * (cldr-cal-persian-full/main/fa/ca-persian.json, cldr-cal-buddhist-full/main/th/ca-buddhist.json); the month and
  * day names of the rows are equal to the CLDR names (checked against the data by script). The rows of
