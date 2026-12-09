@@ -60,6 +60,7 @@ list(APPEND SOURCE
     NtSetIoCompletionEx.c
     NtRemoveIoCompletionTerminate.c
     NtQueryObjectHandleFlags.c
+    NtQueryObjectLongName.c
     RtlWin10Helpers.c
     RtlConvertDeviceFamilyInfo.c
     ZeroBits.c
