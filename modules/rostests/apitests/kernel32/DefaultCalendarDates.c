@@ -6,8 +6,13 @@
  *              calendar
  * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
- * The rows of g_Measured were measured on Windows 10 22H2 (build 19045, x64) with GetDateFormatEx. The rows of
- * g_Nowruz are independent of them: the Gregorian day of Nowruz (1 Farvardin) of the years 1375 to 1405, from the
+ * The format PATTERNS in the rows (short and long date and year-month of fa-IR, the long date of th-TH) are the
+ * measured patterns of Windows 10 22H2 (build 19045, x64), probe P06 of lane kbatch157 (GetCalendarInfoEx and
+ * GetDateFormatEx, rows in evidence/kbatch157-20261207/rows/p06-reference-fa-th.txt), which programs parse. The
+ * WORDS (era, calendar name, month and day names) are those of the locale data of the tree, Unicode CLDR 49.0.0
+ * (cldr-cal-persian-full/main/fa/ca-persian.json, cldr-cal-buddhist-full/main/th/ca-buddhist.json); the month and
+ * day names of the rows are equal to the CLDR names (checked against the data by script). The rows of
+ * g_Nowruz are independent of both: the Gregorian day of Nowruz (1 Farvardin) of the years 1375 to 1405, from the
  * published list of the official calendar of Iran, and the Persian leap years of those years (the day before
  * Nowruz is 30 Esfand after a leap year, else 29 Esfand). The Thai Buddhist rows follow the rule that the year is
  * the Gregorian year plus 543.
@@ -25,6 +30,11 @@
  * Tuesday has a zero width non-joiner between "se" and "shanbe"; Sunday starts with the Persian letters yeh and keheh */
 #define FA_TUESDAY L"\x0633\x0647\x200c\x0634\x0646\x0628\x0647"
 #define FA_SUNDAY  L"\x06cc\x06a9\x0634\x0646\x0628\x0647"
+
+/* The era of the Persian calendar from the same file (eras, abbreviated): heh, a zero width joiner, a dot, sheen
+ * and a dot; and the name of the Thai Buddhist calendar of th (the calendar name of the locale data) */
+#define FA_ERA     L"\x0647\x200d.\x0634."
+#define TH_CALNAME L"\x0e1b\x0e0f\x0e34\x0e17\x0e34\x0e19\x0e1e\x0e38\x0e17\x0e18"
 
 static const struct
 {
@@ -58,7 +68,7 @@ static const struct
     { 0x0409, DATE_SHORTDATE, 2026, 3, 4, L"3/4/2026" },
 };
 
-/* Explicit format strings, flags 0 and DATE_YEARMONTH of the same locales (measured on the same system):
+/* Explicit format strings, flags 0 and DATE_YEARMONTH of the same locales (patterns measured, words from the locale data):
  * they use the default calendar as well. Format NULL = the default format of the flags */
 static const struct
 {
@@ -72,14 +82,14 @@ static const struct
     { LCID_FA_IR, 0, 2026, 3, 3, NULL, L"12/12/1404" },
     { LCID_FA_IR, DATE_YEARMONTH, 2026, 3, 3, NULL, L"اسفند, 1404" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"yyyy-MM-dd", L"1404-12-12" },
-    { LCID_FA_IR, 0, 2026, 3, 3, L"dddd d MMMM yyyy gg", FA_TUESDAY L" 12 اسفند 1404 ه.ش" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"dddd d MMMM yyyy gg", FA_TUESDAY L" 12 اسفند 1404 " FA_ERA },
     { LCID_FA_IR, 0, 2026, 3, 3, L"ddd", FA_TUESDAY },
     { LCID_FA_IR, 0, 2026, 3, 3, L"MMM", L"اسفند" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"d MMM yy", L"12 اسفند 04" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"yy", L"04" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"yyyy", L"1404" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"M/d/yyyy", L"12/12/1404" },
-    { LCID_FA_IR, 0, 2026, 3, 3, L"gg", L"ه.ش" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"gg", FA_ERA },
     { LCID_FA_IR, 0, 2026, 3, 3, L"dddd", FA_TUESDAY },
     { LCID_FA_IR, 0, 2026, 3, 3, L"MMMM", L"اسفند" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"y", L"4" },
@@ -88,14 +98,14 @@ static const struct
     { LCID_FA_IR, 0, 2026, 3, 8, NULL, L"17/12/1404" },
     { LCID_FA_IR, DATE_YEARMONTH, 2026, 3, 8, NULL, L"اسفند, 1404" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"yyyy-MM-dd", L"1404-12-17" },
-    { LCID_FA_IR, 0, 2026, 3, 8, L"dddd d MMMM yyyy gg", FA_SUNDAY L" 17 اسفند 1404 ه.ش" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"dddd d MMMM yyyy gg", FA_SUNDAY L" 17 اسفند 1404 " FA_ERA },
     { LCID_FA_IR, 0, 2026, 3, 8, L"ddd", FA_SUNDAY },
     { LCID_FA_IR, 0, 2026, 3, 8, L"MMM", L"اسفند" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"d MMM yy", L"17 اسفند 04" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"yy", L"04" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"yyyy", L"1404" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"M/d/yyyy", L"12/17/1404" },
-    { LCID_FA_IR, 0, 2026, 3, 8, L"gg", L"ه.ش" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"gg", FA_ERA },
     { LCID_FA_IR, 0, 2026, 3, 8, L"dddd", FA_SUNDAY },
     { LCID_FA_IR, 0, 2026, 3, 8, L"MMMM", L"اسفند" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"y", L"4" },
@@ -236,7 +246,7 @@ TestExplicit(void)
     }
 }
 
-/* GetCalendarInfoW of the two calendars: the formats, the name and the era, and the day names (Windows 10) */
+/* GetCalendarInfoW of the two calendars: the formats, the name and the era, and the day names (patterns measured, words from the locale data) */
 static const struct
 {
     LCID Lcid;
@@ -248,7 +258,7 @@ static const struct
     { LCID_FA_IR, 22, CAL_SSHORTDATE, L"dd/MM/yyyy" },
     { LCID_FA_IR, 22, CAL_SLONGDATE, L"dddd, d MMMM yyyy" },
     { LCID_FA_IR, 22, CAL_SYEARMONTH, L"MMMM, yyyy" },
-    { LCID_FA_IR, 22, CAL_SERASTRING, L"ه.ش" },
+    { LCID_FA_IR, 22, CAL_SERASTRING, FA_ERA },
     { LCID_FA_IR, 22, CAL_SMONTHNAME12, L"اسفند" },
     { LCID_FA_IR, 22, CAL_SDAYNAME2, FA_TUESDAY },
     { LCID_FA_IR, 22, CAL_SDAYNAME7, FA_SUNDAY },
@@ -256,7 +266,7 @@ static const struct
     { LCID_TH_TH, 7, CAL_SLONGDATE, L"d MMMM yyyy" },
     { LCID_TH_TH, 7, CAL_SYEARMONTH, L"MMMM yyyy" },
     { LCID_TH_TH, 7, CAL_SERASTRING, L"พ.ศ." },
-    { LCID_TH_TH, 7, CAL_SCALNAME, L"พุทธศักราช" },
+    { LCID_TH_TH, 7, CAL_SCALNAME, TH_CALNAME },
     { LCID_TH_TH, 7, CAL_SDAYNAME1, L"จันทร์" },
     { LCID_TH_TH, 7, CAL_SDAYNAME7, L"อาทิตย์" },
     /* The abbreviated names of Tuesday and Sunday ("ddd" of the explicit formats) */
@@ -330,7 +340,7 @@ TestThai(void)
        "got '%ls'\n", Buffer);
 }
 
-/* The day names of th-TH, Monday first (Windows 10): the same from the locale (LOCALE_S...DAYNAME), from the
+/* The day names of th-TH, Monday first (locale data): the same from the locale (LOCALE_S...DAYNAME), from the
    Gregorian and the Buddhist calendar and from the "ddd" and "dddd" of a date. The abbreviated names are those of
    the CLDR short width, the day names have no word for "day" in front */
 static void

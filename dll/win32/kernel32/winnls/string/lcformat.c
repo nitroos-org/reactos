@@ -193,13 +193,13 @@ static BOOL NLS_ConvertToCalendar(CALID Calendar, const SYSTEMTIME *Time, WORD *
     return TRUE;
 }
 
-/* The strings of the date formats and names of the Persian calendar of fa-IR and the Thai Buddhist calendar of
- * th-TH as Windows 10 gives them (measured), where the locale data (CLDR) differs: the formats a date is shown
- * in, the name of the calendar and its era */
+/* The date format patterns of the Persian calendar of fa-IR and the Thai Buddhist calendar of th-TH: measured
+ * pattern, Windows 10 22H2 (build 19045, x64), GetCalendarInfoEx, probe P06 (rows CAL_SSHORTDATE, CAL_SLONGDATE and
+ * CAL_SYEARMONTH in evidence/kbatch157-20261207/rows/p06-reference-fa-th.txt), where the locale data (CLDR) has
+ * another one. Only patterns (the letters d, M and y and separators) that programs parse are here; the words (era,
+ * calendar, month and day names) come from the locale data */
 static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE Type)
 {
-    static const WCHAR PersianEra[] = { 0x0647, '.', 0x0634, 0 };
-    static const WCHAR ThaiName[] = { 0x0E1E, 0x0E38, 0x0E17, 0x0E18, 0x0E28, 0x0E31, 0x0E01, 0x0E23, 0x0E32, 0x0E0A, 0 };
     static const WCHAR LongDayFirst[] = { 'd', 'd', 'd', 'd', ',', ' ', 'd', ' ', 'M', 'M', 'M', 'M', ' ', 'y', 'y', 'y', 'y', 0 };
     static const WCHAR ShortDayFirst[] = { 'd', 'd', '/', 'M', 'M', '/', 'y', 'y', 'y', 'y', 0 };
     static const WCHAR PersianYearMonth[] = { 'M', 'M', 'M', 'M', ',', ' ', 'y', 'y', 'y', 'y', 0 };
@@ -209,7 +209,6 @@ static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE 
     {
         switch (Type)
         {
-            case CAL_SERASTRING:  return PersianEra;
             case CAL_SSHORTDATE:  return ShortDayFirst;
             case CAL_SLONGDATE:   return LongDayFirst;
             case CAL_SYEARMONTH:  return PersianYearMonth;
@@ -219,7 +218,6 @@ static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE 
     {
         switch (Type)
         {
-            case CAL_SCALNAME:    return ThaiName;
             case CAL_SLONGDATE:   return ThaiLong;
         }
     }
