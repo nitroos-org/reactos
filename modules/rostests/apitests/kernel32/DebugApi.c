@@ -63,8 +63,11 @@ static DECLSPEC_NOINLINE int ChildFault(void)
 }
 
 static BOOL IsWow64;
+/* A 64-bit debugger of a 32-bit program: the thread contexts and the exception codes are those of both layers */
+static BOOL Target32;
 static HANDLE DebuggeeProcess;
 static ULONG_PTR DebuggeeBase;
+static ULONG_PTR DebuggeeSize;
 static struct { DWORD Id; HANDLE Handle; ULONG_PTR Teb, Start; } Threads[64];
 static ULONG ThreadCount;
 
@@ -72,6 +75,14 @@ static ULONG ThreadCount;
 static ULONG_PTR ChildAddress(PVOID Address)
 {
     return (ULONG_PTR)Address - (ULONG_PTR)GetModuleHandleW(NULL) + DebuggeeBase;
+}
+
+/* Address is in Function (Length bytes of it); of a 32-bit debuggee only its image is known */
+static BOOL InChildCode(ULONG_PTR Address, PVOID Function, ULONG_PTR Length)
+{
+    if (Target32)
+        return Address >= DebuggeeBase && Address < DebuggeeBase + DebuggeeSize;
+    return Address >= ChildAddress(Function) && Address < ChildAddress(Function) + Length;
 }
 
 static void AddThread(DWORD Id, HANDLE Handle, PVOID Teb, PVOID Start)
@@ -107,12 +118,32 @@ static void CheckTeb(ULONG_PTR Teb, const char *What)
 }
 
 /* GetThreadContext of a stopped debuggee thread: the context of the debugger's bitness */
-static BOOL GetPc(DWORD ThreadId, ULONG_PTR *Pc, const char *What)
+static BOOL GetPc(DWORD ThreadId, ULONG_PTR *Pc, const char *What, BOOL Context32)
 {
     CONTEXT Context;
     int i = FindThread(ThreadId);
     ok(i >= 0, "%s: no handle for thread %lu\n", What, ThreadId);
     if (i < 0) return FALSE;
+#ifdef _M_AMD64
+    if (Context32)
+    {
+        typedef BOOL (WINAPI *PWOW64GETTHREADCONTEXT)(HANDLE, PWOW64_CONTEXT);
+        PWOW64GETTHREADCONTEXT pWow64GetThreadContext =
+            (PWOW64GETTHREADCONTEXT)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "Wow64GetThreadContext");
+        WOW64_CONTEXT Context32Buffer;
+
+        RtlZeroMemory(&Context32Buffer, sizeof(Context32Buffer));
+        Context32Buffer.ContextFlags = WOW64_CONTEXT_CONTROL;
+        if (!pWow64GetThreadContext || !pWow64GetThreadContext(Threads[i].Handle, &Context32Buffer))
+        {
+            ok(0, "%s: Wow64GetThreadContext failed: %lu\n", What, GetLastError());
+            return FALSE;
+        }
+        *Pc = Context32Buffer.Eip;
+        ok(Context32Buffer.SegCs == 0x23, "%s: SegCs %lx\n", What, Context32Buffer.SegCs);
+        return TRUE;
+    }
+#endif
     RtlZeroMemory(&Context, sizeof(Context));
     Context.ContextFlags = CONTEXT_CONTROL;
     if (!GetThreadContext(Threads[i].Handle, &Context))
@@ -178,13 +209,50 @@ static void CheckCreateProcess(const DEBUG_EVENT *Event, BOOL Attach)
        "no image at %p\n", Info->lpBaseOfImage);
     if (ReadProcessMemory(Info->hProcess, (PUCHAR)Info->lpBaseOfImage + Dos.e_lfanew, &Nt, sizeof(Nt), &Read))
     {
-        ok(Nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR_MAGIC, "image magic %x\n", Nt.OptionalHeader.Magic);
+        /* The entry point and the size of the image are at the same place in the 32-bit and 64-bit headers */
+        ok(Nt.OptionalHeader.Magic == (Target32 ? IMAGE_NT_OPTIONAL_HDR32_MAGIC : IMAGE_NT_OPTIONAL_HDR_MAGIC),
+           "image magic %x\n", Nt.OptionalHeader.Magic);
+        DebuggeeSize = Nt.OptionalHeader.SizeOfImage;
         /* Windows reports the entry point of the image for a new process, nothing for one it attaches to */
         if (!Attach)
             ok((ULONG_PTR)Info->lpStartAddress == DebuggeeBase + Nt.OptionalHeader.AddressOfEntryPoint,
                "start %p, entry %p\n", Info->lpStartAddress, (PVOID)(DebuggeeBase + Nt.OptionalHeader.AddressOfEntryPoint));
     }
     else ok(0, "cannot read the NT headers: %lu\n", GetLastError());
+    if (!Attach && Info->hThread)
+    {
+        /* The context of the first thread can be read at its creation, also when the program is 32-bit (the
+         * 64-bit context of the thread of the layer that starts it) */
+        CONTEXT Context;
+        BOOL Ret;
+
+        RtlZeroMemory(&Context, sizeof(Context));
+        Context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+        SetLastError(0xdeadbeef);
+        Ret = GetThreadContext(Info->hThread, &Context);
+        ok(Ret, "GetThreadContext at the creation of the process: error %lu\n", GetLastError());
+#ifdef _M_AMD64
+        if (Ret)
+            ok(Context.SegCs == 0x33 && Context.Rip != 0, "context cs %x, rip %p\n", Context.SegCs, (PVOID)Context.Rip);
+        {
+            typedef BOOL (WINAPI *PWOW64GETTHREADCONTEXT)(HANDLE, PWOW64_CONTEXT);
+            PWOW64GETTHREADCONTEXT pWow64GetThreadContext =
+                (PWOW64GETTHREADCONTEXT)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "Wow64GetThreadContext");
+            WOW64_CONTEXT Context32;
+
+            RtlZeroMemory(&Context32, sizeof(Context32));
+            Context32.ContextFlags = WOW64_CONTEXT_CONTROL;
+            SetLastError(0xdeadbeef);
+            Ret = pWow64GetThreadContext && pWow64GetThreadContext(Info->hThread, &Context32);
+            /* Windows: succeeds for a 32-bit program, error 87 for a 64-bit one */
+            if (Target32)
+                ok(Ret, "Wow64GetThreadContext at the creation of a 32-bit process: error %lu\n", GetLastError());
+            else
+                ok(!Ret && GetLastError() == ERROR_INVALID_PARAMETER, "Wow64GetThreadContext of a 64-bit process: %d, error %lu\n",
+                   Ret, GetLastError());
+        }
+#endif
+    }
     if (Info->hFile)
     {
         WCHAR Path[MAX_PATH + 8];
@@ -270,7 +338,7 @@ static void TestCatch(const WCHAR *FileName)
     ULONG_PTR Kernel32 = (ULONG_PTR)GetModuleHandleW(L"kernel32.dll");
     ULONG_PTR Ntdll = (ULONG_PTR)GetModuleHandleW(L"ntdll.dll");
     ULONG Events, Breakpoints = 0, NtdllLoads = 0, Kernel32Loads = 0, Strings = 0, Raised = 0, Faults = 0, VersionLoads = 0;
-    ULONG ThreadCreates = 0, ThreadExits = 0;
+    ULONG ThreadCreates = 0, ThreadExits = 0, Wx86Breakpoints = 0;
     BOOL Exited = FALSE, CreateSeen = FALSE;
     ULONG_PTR Pc;
 
@@ -314,9 +382,10 @@ static void TestCatch(const WCHAR *FileName)
                 if (i <= 0) break;
                 CheckTeb(Threads[i].Teb, "ChildThread");
                 /* Windows reports the thread routine (the Win32 start address); native ReactOS reports where
-                 * the thread starts (BaseThreadStartupThunk), its WoW64 layer the routine */
+                 * the thread starts (BaseThreadStartupThunk), its WoW64 layer the routine, and a 64-bit debugger
+                 * of a 32-bit thread gets 0 */
                 todo_if(is_reactos() && !IsWow64)
-                ok(Threads[i].Start == ChildAddress(ChildThread), "ChildThread start %p, expected %p\n",
+                ok(InChildCode(Threads[i].Start, ChildThread, 1), "ChildThread start %p, expected %p\n",
                    (PVOID)Threads[i].Start, (PVOID)ChildAddress(ChildThread));
             }
             break;
@@ -360,13 +429,23 @@ static void TestCatch(const WCHAR *FileName)
         {
             const EXCEPTION_RECORD *Record = &Event.u.Exception.ExceptionRecord;
             ULONG_PTR Address = (ULONG_PTR)Record->ExceptionAddress;
+            /* A 64-bit debugger of a 32-bit program sees the second breakpoint, that of the 32-bit loader, as the
+             * code of 32-bit code: 0x4000001F */
+            if (Target32 && Record->ExceptionCode == (DWORD)STATUS_WX86_BREAKPOINT)
+            {
+                Wx86Breakpoints++;
+                ok(Event.u.Exception.dwFirstChance, "breakpoint not first chance\n");
+                if (GetPc(Event.dwThreadId, &Pc, "breakpoint of 32-bit code", TRUE))
+                    ok(Pc == Address + 1, "breakpoint of 32-bit code at %p, pc %p\n", Record->ExceptionAddress, (PVOID)Pc);
+                break;
+            }
             ok(Record->ExceptionCode != (DWORD)STATUS_WX86_BREAKPOINT, "STATUS_WX86_BREAKPOINT at %p\n", Record->ExceptionAddress);
             if (Record->ExceptionCode == (DWORD)STATUS_BREAKPOINT)
             {
                 Breakpoints++;
                 ok(Event.u.Exception.dwFirstChance, "breakpoint not first chance\n");
                 /* The exception address is the INT 3, the thread context is already after it */
-                if (GetPc(Event.dwThreadId, &Pc, "breakpoint"))
+                if (GetPc(Event.dwThreadId, &Pc, "breakpoint", FALSE))
                 {
                     ok(Pc == Address + 1, "breakpoint at %p, pc %p\n", Record->ExceptionAddress, (PVOID)Pc);
                 }
@@ -383,7 +462,7 @@ static void TestCatch(const WCHAR *FileName)
                 ok(Record->NumberParameters == 2, "%lu parameters\n", Record->NumberParameters);
                 ok(Record->ExceptionInformation[0] == 0x11111111 && Record->ExceptionInformation[1] == 0x22222222,
                    "parameters %p %p\n", (PVOID)Record->ExceptionInformation[0], (PVOID)Record->ExceptionInformation[1]);
-                if (GetPc(Event.dwThreadId, &Pc, "raised exception"))
+                if (GetPc(Event.dwThreadId, &Pc, "raised exception", Target32))
                     ok(Pc == Address, "raised at %p, pc %p\n", Record->ExceptionAddress, (PVOID)Pc);
             }
             else if (Record->ExceptionCode == (DWORD)STATUS_ACCESS_VIOLATION && Event.u.Exception.dwFirstChance)
@@ -392,9 +471,9 @@ static void TestCatch(const WCHAR *FileName)
                 ok(Record->NumberParameters == 2, "%lu parameters\n", Record->NumberParameters);
                 ok(Record->ExceptionInformation[0] == 1 && Record->ExceptionInformation[1] == FAULT_ADDRESS,
                    "parameters %p %p\n", (PVOID)Record->ExceptionInformation[0], (PVOID)Record->ExceptionInformation[1]);
-                ok(Address >= ChildAddress(ChildFault) && Address < ChildAddress(ChildFault) + 0x400,
+                ok(InChildCode(Address, ChildFault, 0x400),
                    "fault at %p, ChildFault at %p\n", Record->ExceptionAddress, (PVOID)ChildAddress(ChildFault));
-                if (GetPc(Event.dwThreadId, &Pc, "access violation"))
+                if (GetPc(Event.dwThreadId, &Pc, "access violation", Target32))
                     ok(Pc == Address, "fault at %p, pc %p\n", Record->ExceptionAddress, (PVOID)Pc);
                 TerminateProcess(ProcessInfo.hProcess, STATUS_ACCESS_VIOLATION);
             }
@@ -418,8 +497,10 @@ static void TestCatch(const WCHAR *FileName)
     }
     ok(Exited, "no EXIT_PROCESS after %lu events\n", Events);
     ok(Breakpoints == 1, "%lu initial breakpoints\n", Breakpoints);
+    ok(Wx86Breakpoints == (Target32 ? 1 : 0), "%lu breakpoints of 32-bit code\n", Wx86Breakpoints);
+    /* The modules of a 32-bit program are not at the addresses of this process's modules */
     ok(NtdllLoads == 1, "%lu ntdll loads\n", NtdllLoads);
-    ok(Kernel32Loads == 1, "%lu kernel32 loads\n", Kernel32Loads);
+    ok(Kernel32Loads == (Target32 ? 0 : 1), "%lu kernel32 loads\n", Kernel32Loads);
     ok(VersionLoads == 1, "%lu version.dll loads with a file handle that names it\n", VersionLoads);
     ok(ThreadCreates >= 1, "%lu thread starts\n", ThreadCreates);
     ok(ThreadExits == 1, "%lu ChildThread exits\n", ThreadExits);
@@ -440,8 +521,9 @@ static void TestExit(const WCHAR *FileName)
     DEBUG_EVENT Event;
     ULONG_PTR Ntdll = (ULONG_PTR)GetModuleHandleW(L"ntdll.dll");
     ULONG Events, Creates = 0, Loads = 0, NtdllLoads = 0, Breakpoints = 0, Strings = 0, Others = 0;
-    ULONG ExitCode = 0, Exits = 0;
-    BOOL Exited = FALSE;
+    ULONG ExitCode = 0, Exits = 0, Wx86Breakpoints = 0;
+    DWORD MainThread = 0;
+    BOOL Exited = FALSE, MainExited = FALSE;
 
     StringCbPrintfW(CommandLine, sizeof(CommandLine), L"\"%ls\" DebugApi exit", FileName);
     if (!CreateProcessW(FileName, CommandLine, NULL, NULL, FALSE, DEBUG_ONLY_THIS_PROCESS, NULL, NULL,
@@ -462,7 +544,11 @@ static void TestExit(const WCHAR *FileName)
         {
         case CREATE_PROCESS_DEBUG_EVENT:
             Creates++;
+            MainThread = Event.dwThreadId;
             if (Event.u.CreateProcessInfo.hFile) CloseHandle(Event.u.CreateProcessInfo.hFile);
+            break;
+        case EXIT_THREAD_DEBUG_EVENT:
+            if (Event.dwThreadId == MainThread) MainExited = TRUE;
             break;
         case LOAD_DLL_DEBUG_EVENT:
             Loads++;
@@ -486,12 +572,21 @@ static void TestExit(const WCHAR *FileName)
                 Breakpoints++;
                 break;
             }
+            if (Target32 && Event.u.Exception.ExceptionRecord.ExceptionCode == 0x4000001f /* WX86 breakpoint */)
+            {
+                Wx86Breakpoints++;
+                break;
+            }
             Others++;
             trace("exception %08lx at %p, first chance %lu\n", Event.u.Exception.ExceptionRecord.ExceptionCode,
                   Event.u.Exception.ExceptionRecord.ExceptionAddress, Event.u.Exception.dwFirstChance);
             Continue = DBG_EXCEPTION_NOT_HANDLED;
             break;
         case EXIT_PROCESS_DEBUG_EVENT:
+            /* The last thread of a process reports only the exit of the process (Windows measured): no
+             * EXIT_THREAD for it, and EXIT_PROCESS carries its id. Other threads send their own EXIT_THREAD. */
+            ok(!MainExited, "EXIT_THREAD of the last thread %lu before EXIT_PROCESS\n", MainThread);
+            ok(Event.dwThreadId == MainThread, "EXIT_PROCESS of thread %lu, expected %lu\n", Event.dwThreadId, MainThread);
             Exits++;
             ExitCode = Event.u.ExitProcess.dwExitCode;
             Exited = TRUE;
@@ -507,6 +602,7 @@ static void TestExit(const WCHAR *FileName)
     ok(Loads >= 1, "%lu LOAD_DLL events\n", Loads);
     ok(NtdllLoads == 1, "%lu ntdll loads\n", NtdllLoads);
     ok(Breakpoints == 1, "%lu initial breakpoints\n", Breakpoints);
+    ok(Wx86Breakpoints == (Target32 ? 1 : 0), "%lu breakpoints of 32-bit code\n", Wx86Breakpoints);
     ok(Strings == 1, "%lu debug strings of the child\n", Strings);
     ok(Others == 0, "%lu other exceptions\n", Others);
     ok(Exits == 1 && ExitCode == CHILD_EXIT_CODE, "%lu EXIT_PROCESS events, exit code %lx\n", Exits, ExitCode);
@@ -589,7 +685,7 @@ static void TestAttach(const WCHAR *FileName)
             if (Event.u.Exception.ExceptionRecord.ExceptionCode == (DWORD)STATUS_BREAKPOINT)
             {
                 Broken = TRUE;
-                if (GetPc(Event.dwThreadId, &Pc, "break-in"))
+                if (GetPc(Event.dwThreadId, &Pc, "break-in", FALSE))
                 {
                     ULONG_PTR Address = (ULONG_PTR)Event.u.Exception.ExceptionRecord.ExceptionAddress;
                     ok(Pc == Address + 1, "break-in at %p, pc %p\n", (PVOID)Address, (PVOID)Pc);
@@ -745,4 +841,39 @@ START_TEST(DebugApi)
     TestCatch(FileName);
     TestAttach(FileName);
     TestBadHeader(FileName);
+#ifdef _M_AMD64
+    {
+        /* The i386 build of this test (the WoW64 selection) as the program that this 64-bit debugger debugs: the
+         * path may be given as the argument, else it is the one the i386 build is installed to */
+        WCHAR Target[MAX_PATH];
+        IMAGE_DOS_HEADER Dos;
+        IMAGE_NT_HEADERS32 Nt;
+        DWORD Read;
+        HANDLE File;
+        BOOL Is32 = FALSE;
+
+        GetWindowsDirectoryW(Target, _countof(Target));
+        wcscat(Target, L"\\SysWOW64\\kernel32_wow64_apitest.exe");
+        if (Argc >= 3)
+            MultiByteToWideChar(CP_ACP, 0, Argv[2], -1, Target, _countof(Target));
+        File = CreateFileW(Target, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            Is32 = ReadFile(File, &Dos, sizeof(Dos), &Read, NULL) && Read == sizeof(Dos) &&
+                   SetFilePointer(File, Dos.e_lfanew, NULL, FILE_BEGIN) == (DWORD)Dos.e_lfanew &&
+                   ReadFile(File, &Nt, sizeof(Nt), &Read, NULL) && Read == sizeof(Nt) &&
+                   Nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC;
+            CloseHandle(File);
+        }
+        if (!Is32)
+        {
+            skip("Install the i386 kernel32_wow64_apitest.exe to run the rows for a 32-bit debuggee\n");
+            return;
+        }
+        Target32 = TRUE;
+        TestExit(Target);
+        TestCatch(Target);
+        Target32 = FALSE;
+    }
+#endif
 }
