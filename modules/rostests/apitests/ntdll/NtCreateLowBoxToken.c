@@ -13,9 +13,20 @@
  *    NtTokenQueryParity).
  *  - the token keeps the objects of the handles passed with it: a named object whose last handle is closed stays
  *    reachable by name while the token lives.
+ * Measured on Windows (a lowbox token made from an elevated administrator's token):
+ *  - of the privileges only SeChangeNotifyPrivilege and SeIncreaseWorkingSetPrivilege are left; the groups, all of
+ *    them with their attributes, are kept, the integrity level becomes Low and TokenElevation stays 1.
+ *  - S-1-15-3-1 and S-1-15-3-1024-<8 sub-authorities> are accepted as capabilities; S-1-5-32-544, S-1-5-21-...,
+ *    S-1-1-0, a package SID S-1-15-2-... and the same capability twice are STATUS_INVALID_PARAMETER.
+ *  - a process whose token is a lowbox token gets STATUS_ACCESS_DENIED for NtCreateLowBoxToken on its own token
+ *    and on a duplicate of it, for its own package and another one, with and without a capability.
  * Not measured on Windows, checked as this implementation answers: a SID that is no package SID, more than 64
  * handles and more than 0x1000 capabilities are STATUS_INVALID_PARAMETER, an invalid handle in the array is STATUS_INVALID_HANDLE, the AppContainer
- * number is the same for the same package and differs between packages.
+ * number is the same for the same package and differs between packages; a source token with few privileges, or with
+ * SeChangeNotifyPrivilege disabled or deleted, keeps of the two only what it has, as it has it; capability SIDs of
+ * other shapes (S-1-15-3 with 1, 3 to 9 or 11 and more sub-authorities, ten without 1024) are refused; a lowbox
+ * token is refused as the source also for a caller that is not in an AppContainer, and a lowbox process is refused
+ * with a source token that is not a lowbox token and while it impersonates one.
  * Runs as a native and as a WoW64 (32-bit) process.
  */
 
@@ -36,7 +47,8 @@ static struct { UCHAR Revision, Count, Authority[6]; ULONG Sub[8]; } Package1 =
     { 1, 8, { 0, 0, 0, 0, 0, 15 }, { 2, 1, 2, 3, 4, 5, 6, 7 } };
 static struct { UCHAR Revision, Count, Authority[6]; ULONG Sub[8]; } Package2 =
     { 1, 8, { 0, 0, 0, 0, 0, 15 }, { 2, 11, 12, 13, 14, 15, 16, 17 } };
-static struct { UCHAR Revision, Count, Authority[6]; ULONG Sub[2]; } Capability1 =
+typedef struct { UCHAR Revision, Count, Authority[6]; ULONG Sub[2]; } CAPABILITY_SID;
+static CAPABILITY_SID Capability1 =
     { 1, 2, { 0, 0, 0, 0, 0, 15 }, { 3, 1 } };
 static struct { UCHAR Revision, Count, Authority[6]; ULONG Sub[2]; } Capability2 =
     { 1, 2, { 0, 0, 0, 0, 0, 15 }, { 3, 3 } };
@@ -104,6 +116,7 @@ static void TestParameters(void)
     HANDLE Existing = OpenOwnToken(TOKEN_ALL_ACCESS), QueryOnly = OpenOwnToken(TOKEN_QUERY), Token;
     HANDLE Many[65], Bad = (HANDLE)(ULONG_PTR)0x7FFC;
     SID_AND_ATTRIBUTES Capability, *Capabilities;
+    CAPABILITY_SID *ManySids;
     UCHAR BadSid[sizeof(Package1)];
     NTSTATUS Status;
     ULONG i;
@@ -142,14 +155,20 @@ static void TestParameters(void)
     ok_hex(Status, STATUS_INVALID_SID);
 
     /* Capability count: SE_MAXIMUM_GROUP_LIMIT (0x1000) is accepted, one more is not. The array is real in both
-       cases, so that the WoW64 thunk, which reads it before the kernel sees the count, treats them alike. */
-    Capability.Sid = &Capability1;
-    Capability.Attributes = SE_GROUP_ENABLED;
+       cases, so that the WoW64 thunk, which reads it before the kernel sees the count, treats them alike. The
+       capabilities differ from each other (S-1-15-3-1 to S-1-15-3-0x1001): the same one twice is refused. */
     Capabilities = HeapAlloc(GetProcessHeap(), 0, 0x1001 * sizeof(*Capabilities));
-    ok(Capabilities != NULL, "HeapAlloc failed\n");
-    if (Capabilities)
+    ManySids = HeapAlloc(GetProcessHeap(), 0, 0x1001 * sizeof(*ManySids));
+    ok(Capabilities != NULL && ManySids != NULL, "HeapAlloc failed\n");
+    if (Capabilities && ManySids)
     {
-        for (i = 0; i < 0x1001; i++) Capabilities[i] = Capability;
+        for (i = 0; i < 0x1001; i++)
+        {
+            ManySids[i] = Capability1;
+            ManySids[i].Sub[1] = i + 1;
+            Capabilities[i].Sid = &ManySids[i];
+            Capabilities[i].Attributes = SE_GROUP_ENABLED;
+        }
         Status = CreateLowBox(Existing, &Package1, 0x1001, Capabilities, 0, NULL, &Token);
         ok_hex(Status, STATUS_INVALID_PARAMETER);
         if (NT_SUCCESS(Status)) NtClose(Token);
@@ -160,8 +179,9 @@ static void TestParameters(void)
             ok_long(QueryUlong(Token, TokenIsAppContainer_), 1);
             NtClose(Token);
         }
-        HeapFree(GetProcessHeap(), 0, Capabilities);
     }
+    if (Capabilities) HeapFree(GetProcessHeap(), 0, Capabilities);
+    if (ManySids) HeapFree(GetProcessHeap(), 0, ManySids);
 
     /* The existing token: invalid, no token, no TOKEN_DUPLICATE */
     Status = CreateLowBox(NULL, &Package1, 0, NULL, 0, NULL, &Token);
@@ -275,14 +295,11 @@ static void TestRoundTrip(void)
         ULONG Other = QueryUlong(Token2, TokenAppContainerNumber_);
         ok(Other != 0 && Other != Number, "numbers %lu and %lu\n", Number, Other);
 
-        /* A lowbox token made from a lowbox token gets the new package */
+        /* A lowbox token is not the source of another one */
         Status = CreateLowBox(Token2, &Package1, 0, NULL, 0, NULL, &Token3);
-        ok_hex(Status, STATUS_SUCCESS);
+        ok_hex(Status, STATUS_ACCESS_DENIED);
         if (NT_SUCCESS(Status))
-        {
-            ok_long(QueryUlong(Token3, TokenAppContainerNumber_), Number);
             NtClose(Token3);
-        }
         NtClose(Token2);
     }
 
@@ -487,11 +504,718 @@ static void TestAccessInformation(void)
     NtClose(Token);
 }
 
+/* A token information class in a buffer from the process heap */
+static PVOID QueryAlloc(HANDLE Token, TOKEN_INFORMATION_CLASS Class)
+{
+    PVOID Buffer;
+    ULONG Length = 0;
+    NTSTATUS Status = NtQueryInformationToken(Token, Class, NULL, 0, &Length);
+
+    ok(Status == STATUS_BUFFER_TOO_SMALL, "class %d: size query 0x%lx\n", Class, Status);
+    if (Length == 0)
+        return NULL;
+    Buffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Length);
+    if (!Buffer)
+        return NULL;
+    Status = NtQueryInformationToken(Token, Class, Buffer, Length, &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+    {
+        HeapFree(GetProcessHeap(), 0, Buffer);
+        return NULL;
+    }
+    return Buffer;
+}
+
+/* The attributes of a privilege in a token's list, or -1 when it is not there */
+static LONG PrivilegeAttributes(PTOKEN_PRIVILEGES Privileges, ULONG Privilege)
+{
+    ULONG i;
+
+    for (i = 0; i < Privileges->PrivilegeCount; i++)
+    {
+        if (Privileges->Privileges[i].Luid.HighPart == 0 && Privileges->Privileges[i].Luid.LowPart == Privilege)
+            return (LONG)Privileges->Privileges[i].Attributes;
+    }
+    return -1;
+}
+
+/*
+ * A lowbox token keeps of its source's privileges SeChangeNotifyPrivilege and SeIncreaseWorkingSetPrivilege, with
+ * the attributes the source has, and no other; a privilege the source lacks is not added.
+ */
+static void CheckLowboxPrivileges(HANDLE Source, HANDLE Lowbox, const char *What)
+{
+    static const ULONG Kept[] = { SE_CHANGE_NOTIFY_PRIVILEGE, SE_INC_WORKING_SET_PRIVILEGE };
+    PTOKEN_PRIVILEGES From = QueryAlloc(Source, TokenPrivileges), To = QueryAlloc(Lowbox, TokenPrivileges);
+    ULONG i, Expected = 0;
+
+    ok(From != NULL && To != NULL, "%s: privileges not queried\n", What);
+    if (From && To)
+    {
+        for (i = 0; i < RTL_NUMBER_OF(Kept); i++)
+        {
+            LONG Have = PrivilegeAttributes(From, Kept[i]);
+            if (Have != -1)
+                Expected++;
+            ok(PrivilegeAttributes(To, Kept[i]) == Have, "%s: privilege %lu has 0x%lx in the lowbox token, 0x%lx in the source\n",
+               What, Kept[i], PrivilegeAttributes(To, Kept[i]), Have);
+        }
+        ok(To->PrivilegeCount == Expected, "%s: %lu privileges in the lowbox token (source %lu), expected %lu\n",
+           What, To->PrivilegeCount, From->PrivilegeCount, Expected);
+        for (i = 0; i < To->PrivilegeCount; i++)
+        {
+            ok(To->Privileges[i].Luid.HighPart == 0 &&
+               (To->Privileges[i].Luid.LowPart == SE_CHANGE_NOTIFY_PRIVILEGE ||
+                To->Privileges[i].Luid.LowPart == SE_INC_WORKING_SET_PRIVILEGE),
+               "%s: the lowbox token keeps privilege %lu (attributes 0x%lx)\n",
+               What, To->Privileges[i].Luid.LowPart, To->Privileges[i].Attributes);
+        }
+    }
+    if (From) HeapFree(GetProcessHeap(), 0, From);
+    if (To) HeapFree(GetProcessHeap(), 0, To);
+}
+
+/* The source with all its privileges, with few, and with SeChangeNotifyPrivilege disabled or deleted */
+static void TestPrivileges(void)
+{
+    HANDLE Existing = OpenOwnToken(TOKEN_ALL_ACCESS), Source, Token;
+    PTOKEN_PRIVILEGES Have, Delete;
+    TOKEN_PRIVILEGES One;
+    OBJECT_ATTRIBUTES Attributes;
+    NTSTATUS Status;
+    ULONG i, Other = 0;
+
+    /* Many privileges: the test runs as an administrator */
+    Have = QueryAlloc(Existing, TokenPrivileges);
+    ok(Have != NULL && Have->PrivilegeCount > 2, "the test's token has %lu privileges, more than 2 needed\n",
+       Have ? Have->PrivilegeCount : 0);
+    if (!Have)
+    {
+        NtClose(Existing);
+        return;
+    }
+    Status = CreateLowBox(Existing, &Package1, 0, NULL, 0, NULL, &Token);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        CheckLowboxPrivileges(Existing, Token, "own token");
+
+        /* A privilege that is gone cannot be enabled again */
+        One.PrivilegeCount = 1;
+        One.Privileges[0].Luid.LowPart = SE_DEBUG_PRIVILEGE;
+        One.Privileges[0].Luid.HighPart = 0;
+        One.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        Status = NtAdjustPrivilegesToken(Token, FALSE, &One, 0, NULL, NULL);
+        ok_hex(Status, STATUS_NOT_ALL_ASSIGNED);
+        One.Privileges[0].Luid.LowPart = SE_BACKUP_PRIVILEGE;
+        Status = NtAdjustPrivilegesToken(Token, FALSE, &One, 0, NULL, NULL);
+        ok_hex(Status, STATUS_NOT_ALL_ASSIGNED);
+        NtClose(Token);
+    }
+
+    /* Few privileges: SeChangeNotifyPrivilege and one that is not kept */
+    for (i = 0; i < Have->PrivilegeCount; i++)
+    {
+        if (Have->Privileges[i].Luid.LowPart != SE_CHANGE_NOTIFY_PRIVILEGE &&
+            Have->Privileges[i].Luid.LowPart != SE_INC_WORKING_SET_PRIVILEGE)
+        {
+            Other = Have->Privileges[i].Luid.LowPart;
+            break;
+        }
+    }
+    Delete = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges[Have->PrivilegeCount]));
+    if (Delete)
+    {
+        for (i = 0; i < Have->PrivilegeCount; i++)
+        {
+            if (Have->Privileges[i].Luid.LowPart == SE_CHANGE_NOTIFY_PRIVILEGE || Have->Privileges[i].Luid.LowPart == Other)
+                continue;
+            Delete->Privileges[Delete->PrivilegeCount].Luid = Have->Privileges[i].Luid;
+            Delete->PrivilegeCount++;
+        }
+        Status = NtFilterToken(Existing, 0, NULL, Delete, NULL, &Source);
+        ok_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            Status = CreateLowBox(Source, &Package1, 0, NULL, 0, NULL, &Token);
+            ok_hex(Status, STATUS_SUCCESS);
+            if (NT_SUCCESS(Status))
+            {
+                CheckLowboxPrivileges(Source, Token, "few privileges");
+                NtClose(Token);
+            }
+            NtClose(Source);
+        }
+        HeapFree(GetProcessHeap(), 0, Delete);
+    }
+
+    /* Only SeChangeNotifyPrivilege: SeIncreaseWorkingSetPrivilege is not added */
+    Status = NtFilterToken(Existing, DISABLE_MAX_PRIVILEGE, NULL, NULL, NULL, &Source);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        Status = CreateLowBox(Source, &Package1, 0, NULL, 0, NULL, &Token);
+        ok_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            CheckLowboxPrivileges(Source, Token, "only SeChangeNotifyPrivilege");
+            NtClose(Token);
+        }
+        NtClose(Source);
+    }
+
+    /* SeChangeNotifyPrivilege deleted */
+    One.PrivilegeCount = 1;
+    One.Privileges[0].Luid.LowPart = SE_CHANGE_NOTIFY_PRIVILEGE;
+    One.Privileges[0].Luid.HighPart = 0;
+    One.Privileges[0].Attributes = 0;
+    Status = NtFilterToken(Existing, 0, NULL, &One, NULL, &Source);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        Status = CreateLowBox(Source, &Package1, 0, NULL, 0, NULL, &Token);
+        ok_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            CheckLowboxPrivileges(Source, Token, "SeChangeNotifyPrivilege deleted");
+            NtClose(Token);
+        }
+        NtClose(Source);
+    }
+
+    /* SeChangeNotifyPrivilege disabled: it stays disabled */
+    InitializeObjectAttributes(&Attributes, NULL, 0, NULL, NULL);
+    Status = NtDuplicateToken(Existing, TOKEN_ALL_ACCESS, &Attributes, FALSE, TokenPrimary, &Source);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        One.Privileges[0].Attributes = 0;
+        Status = NtAdjustPrivilegesToken(Source, FALSE, &One, 0, NULL, NULL);
+        ok_hex(Status, STATUS_SUCCESS);
+        Status = CreateLowBox(Source, &Package1, 0, NULL, 0, NULL, &Token);
+        ok_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            CheckLowboxPrivileges(Source, Token, "SeChangeNotifyPrivilege disabled");
+            NtClose(Token);
+        }
+        NtClose(Source);
+    }
+
+    HeapFree(GetProcessHeap(), 0, Have);
+    NtClose(Existing);
+}
+
+/* A SID of up to 12 sub-authorities */
+typedef struct { UCHAR Revision, Count, Authority[6]; ULONG Sub[12]; } TEST_SID;
+
+static TEST_SID MakeSid(UCHAR Authority, UCHAR Count, const ULONG *Sub)
+{
+    TEST_SID Sid = { 1, Count, { 0, 0, 0, 0, 0, Authority } };
+    memcpy(Sid.Sub, Sub, Count * sizeof(ULONG));
+    return Sid;
+}
+
+/* Capability SIDs: which are accepted and which are STATUS_INVALID_PARAMETER */
+static void TestCapabilityClasses(void)
+{
+    static const ULONG Admins[] = { 32, 544 }, User[] = { 21, 111, 222, 333, 1001 }, World[] = { 0 },
+        PackageLike[] = { 2, 1, 2, 3, 4, 5, 6, 7 }, Known1[] = { 3, 1 }, Known2[] = { 3, 2 }, Known12[] = { 3, 12 },
+        Named[] = { 3, 1024, 1, 2, 3, 4, 5, 6, 7, 8 }, Bare[] = { 3 }, Three[] = { 3, 1, 2 }, Five[] = { 3, 1, 2, 3, 4 },
+        TenNot1024[] = { 3, 1, 2, 3, 4, 5, 6, 7, 8, 9 }, Nine[] = { 3, 1024, 1, 2, 3, 4, 5, 6, 7 },
+        Eleven[] = { 3, 1024, 1, 2, 3, 4, 5, 6, 7, 8, 9 }, AllPackages[] = { 2, 1 }, Low[] = { 4096 },
+        Only1024[] = { 3, 1024 };
+    static const struct { UCHAR Authority, Count; const ULONG *Sub; BOOLEAN Measured; const char *Name; } Refused[] =
+    {
+        { 5, 2, Admins, TRUE, "S-1-5-32-544" },
+        { 5, 5, User, TRUE, "S-1-5-21-111-222-333-1001" },
+        { 1, 1, World, TRUE, "S-1-1-0" },
+        { 15, 8, PackageLike, TRUE, "S-1-15-2-1-2-3-4-5-6-7" },
+        { 15, 1, Bare, FALSE, "S-1-15-3" },
+        { 15, 3, Three, FALSE, "S-1-15-3-1-2" },
+        { 15, 5, Five, FALSE, "S-1-15-3-1-2-3-4" },
+        { 15, 9, Nine, FALSE, "S-1-15-3-1024 and 7 more" },
+        { 15, 10, TenNot1024, FALSE, "S-1-15-3-1 and 8 more" },
+        { 15, 11, Eleven, FALSE, "S-1-15-3-1024 and 9 more" },
+        { 15, 2, AllPackages, FALSE, "S-1-15-2-1" },
+        { 16, 1, Low, FALSE, "S-1-16-4096" },
+    };
+    static const struct { UCHAR Authority, Count; const ULONG *Sub; const char *Name; } Accepted[] =
+    {
+        { 15, 2, Known1, "S-1-15-3-1" },
+        { 15, 10, Named, "S-1-15-3-1024-1-2-3-4-5-6-7-8" },
+        { 15, 2, Known12, "S-1-15-3-12 (ours)" },
+        { 15, 2, Only1024, "S-1-15-3-1024 (ours)" },
+    };
+    HANDLE Existing = OpenOwnToken(TOKEN_ALL_ACCESS), Token;
+    SID_AND_ATTRIBUTES Caps[3];
+    TEST_SID Sids[3];
+    UCHAR Buffer[512];
+    PTOKEN_GROUPS Groups = (PTOKEN_GROUPS)Buffer;
+    ULONG i, Length;
+    NTSTATUS Status;
+
+    for (i = 0; i < RTL_NUMBER_OF(Refused); i++)
+    {
+        Sids[0] = MakeSid(Refused[i].Authority, Refused[i].Count, Refused[i].Sub);
+        Caps[0].Sid = &Sids[0];
+        Caps[0].Attributes = SE_GROUP_ENABLED;
+        Status = CreateLowBox(Existing, &Package1, 1, Caps, 0, NULL, &Token);
+        ok(Status == STATUS_INVALID_PARAMETER, "capability %s%s: status 0x%lx\n", Refused[i].Name,
+           Refused[i].Measured ? "" : " (ours)", Status);
+        if (NT_SUCCESS(Status)) NtClose(Token);
+
+        /* also after a capability that is accepted */
+        Sids[1] = Sids[0];
+        Sids[0] = MakeSid(15, 2, Known1);
+        Caps[1].Sid = &Sids[1];
+        Caps[1].Attributes = SE_GROUP_ENABLED;
+        Status = CreateLowBox(Existing, &Package1, 2, Caps, 0, NULL, &Token);
+        ok(Status == STATUS_INVALID_PARAMETER, "S-1-15-3-1 then %s: status 0x%lx\n", Refused[i].Name, Status);
+        if (NT_SUCCESS(Status)) NtClose(Token);
+    }
+
+    /* The same capability twice (measured), also apart and with other attributes (ours) */
+    Sids[0] = MakeSid(15, 2, Known1);
+    Sids[1] = MakeSid(15, 2, Known1);
+    Caps[0].Sid = &Sids[0];
+    Caps[0].Attributes = SE_GROUP_ENABLED;
+    Caps[1].Sid = &Sids[1];
+    Caps[1].Attributes = SE_GROUP_ENABLED;
+    Status = CreateLowBox(Existing, &Package1, 2, Caps, 0, NULL, &Token);
+    ok(Status == STATUS_INVALID_PARAMETER, "S-1-15-3-1 twice: status 0x%lx\n", Status);
+    if (NT_SUCCESS(Status)) NtClose(Token);
+    Sids[1] = MakeSid(15, 2, Known2);
+    Sids[2] = MakeSid(15, 2, Known1);
+    Caps[2].Sid = &Sids[2];
+    Caps[2].Attributes = 0;
+    Status = CreateLowBox(Existing, &Package1, 3, Caps, 0, NULL, &Token);
+    ok(Status == STATUS_INVALID_PARAMETER, "S-1-15-3-1, S-1-15-3-2, S-1-15-3-1 (ours): status 0x%lx\n", Status);
+    if (NT_SUCCESS(Status)) NtClose(Token);
+    Sids[1] = MakeSid(15, 10, Named);
+    Sids[2] = MakeSid(15, 10, Named);
+    Caps[2].Attributes = SE_GROUP_ENABLED;
+    Caps[0].Sid = &Sids[1];
+    Caps[1].Sid = &Sids[0];
+    Status = CreateLowBox(Existing, &Package1, 3, Caps, 0, NULL, &Token);
+    ok(Status == STATUS_INVALID_PARAMETER, "S-1-15-3-1024-... twice (ours): status 0x%lx\n", Status);
+    if (NT_SUCCESS(Status)) NtClose(Token);
+
+    /* Accepted, one at a time and all together */
+    for (i = 0; i < RTL_NUMBER_OF(Accepted); i++)
+    {
+        Sids[0] = MakeSid(Accepted[i].Authority, Accepted[i].Count, Accepted[i].Sub);
+        Caps[0].Sid = &Sids[0];
+        Caps[0].Attributes = SE_GROUP_ENABLED;
+        Status = CreateLowBox(Existing, &Package1, 1, Caps, 0, NULL, &Token);
+        ok(Status == STATUS_SUCCESS, "capability %s: status 0x%lx\n", Accepted[i].Name, Status);
+        if (NT_SUCCESS(Status))
+        {
+            Status = NtQueryInformationToken(Token, TokenCapabilities_, Buffer, sizeof(Buffer), &Length);
+            ok_hex(Status, STATUS_SUCCESS);
+            ok(NT_SUCCESS(Status) && Groups->GroupCount == 1 && RtlEqualSid(Groups->Groups[0].Sid, &Sids[0]),
+               "capability %s not in the token\n", Accepted[i].Name);
+            NtClose(Token);
+        }
+    }
+    for (i = 0; i < 3; i++)
+    {
+        Sids[i] = MakeSid(Accepted[i].Authority, Accepted[i].Count, Accepted[i].Sub);
+        Caps[i].Sid = &Sids[i];
+        Caps[i].Attributes = SE_GROUP_ENABLED;
+    }
+    Status = CreateLowBox(Existing, &Package1, 3, Caps, 0, NULL, &Token);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtQueryInformationToken(Token, TokenCapabilities_, Buffer, sizeof(Buffer), &Length);
+        ok_hex(Status, STATUS_SUCCESS);
+        ok(NT_SUCCESS(Status) && Groups->GroupCount == 3, "%lu capabilities\n", Groups->GroupCount);
+        NtClose(Token);
+    }
+
+    NtClose(Existing);
+}
+
+/* What the lowbox token keeps: user, groups (the integrity SID lowered), owner, primary group, default DACL, elevation */
+static void TestKeptState(void)
+{
+    HANDLE Existing = OpenOwnToken(TOKEN_ALL_ACCESS), Token;
+    PTOKEN_GROUPS GroupsFrom, GroupsTo;
+    PTOKEN_OWNER OwnerFrom, OwnerTo;
+    PTOKEN_PRIMARY_GROUP PrimaryFrom, PrimaryTo;
+    PTOKEN_USER UserFrom, UserTo;
+    PTOKEN_DEFAULT_DACL DaclFrom, DaclTo;
+    PACCESS_ALLOWED_ACE Ace;
+    ULONG i;
+    NTSTATUS Status;
+
+    Status = CreateLowBox(Existing, &Package1, 0, NULL, 0, NULL, &Token);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(Existing);
+        return;
+    }
+
+    GroupsFrom = QueryAlloc(Existing, TokenGroups);
+    GroupsTo = QueryAlloc(Token, TokenGroups);
+    ok(GroupsFrom && GroupsTo, "groups not queried\n");
+    if (GroupsFrom && GroupsTo)
+    {
+        ok(GroupsTo->GroupCount == GroupsFrom->GroupCount, "%lu groups, the source has %lu\n",
+           GroupsTo->GroupCount, GroupsFrom->GroupCount);
+        for (i = 0; i < min(GroupsTo->GroupCount, GroupsFrom->GroupCount); i++)
+        {
+            ok(GroupsTo->Groups[i].Attributes == GroupsFrom->Groups[i].Attributes, "group %lu: attributes 0x%lx, source 0x%lx\n",
+               i, GroupsTo->Groups[i].Attributes, GroupsFrom->Groups[i].Attributes);
+            if (GroupsFrom->Groups[i].Attributes & SE_GROUP_INTEGRITY)
+                ok(*RtlSubAuthorityCountSid(GroupsTo->Groups[i].Sid) == 1 &&
+                   *RtlSubAuthoritySid(GroupsTo->Groups[i].Sid, 0) == SECURITY_MANDATORY_LOW_RID,
+                   "group %lu: the integrity group is not Low\n", i);
+            else
+                ok(RtlEqualSid(GroupsTo->Groups[i].Sid, GroupsFrom->Groups[i].Sid), "group %lu: another SID\n", i);
+        }
+    }
+
+    UserFrom = QueryAlloc(Existing, TokenUser);
+    UserTo = QueryAlloc(Token, TokenUser);
+    ok(UserFrom && UserTo && RtlEqualSid(UserFrom->User.Sid, UserTo->User.Sid), "the user differs\n");
+    OwnerFrom = QueryAlloc(Existing, TokenOwner);
+    OwnerTo = QueryAlloc(Token, TokenOwner);
+    ok(OwnerFrom && OwnerTo && RtlEqualSid(OwnerFrom->Owner, OwnerTo->Owner), "the owner differs (ours)\n");
+    PrimaryFrom = QueryAlloc(Existing, TokenPrimaryGroup);
+    PrimaryTo = QueryAlloc(Token, TokenPrimaryGroup);
+    ok(PrimaryFrom && PrimaryTo && RtlEqualSid(PrimaryFrom->PrimaryGroup, PrimaryTo->PrimaryGroup),
+       "the primary group differs (ours)\n");
+
+    /* The default DACL: the source's entries, then the package with GENERIC_ALL */
+    DaclFrom = QueryAlloc(Existing, TokenDefaultDacl);
+    DaclTo = QueryAlloc(Token, TokenDefaultDacl);
+    ok(DaclFrom && DaclTo && DaclFrom->DefaultDacl && DaclTo->DefaultDacl, "no default DACL\n");
+    if (DaclFrom && DaclTo && DaclFrom->DefaultDacl && DaclTo->DefaultDacl)
+    {
+        ok(DaclTo->DefaultDacl->AceCount == DaclFrom->DefaultDacl->AceCount + 1, "%u entries, the source has %u\n",
+           DaclTo->DefaultDacl->AceCount, DaclFrom->DefaultDacl->AceCount);
+        if (NT_SUCCESS(RtlGetAce(DaclTo->DefaultDacl, DaclTo->DefaultDacl->AceCount - 1, (PVOID *)&Ace)))
+        {
+            ok(Ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE && Ace->Mask == GENERIC_ALL &&
+               RtlEqualSid((PSID)&Ace->SidStart, &Package1), "the last entry is not the package's\n");
+        }
+    }
+
+    ok_long(QueryIntegrity(Token), SECURITY_MANDATORY_LOW_RID);
+    ok_long(QueryUlong(Token, TokenElevation), QueryUlong(Existing, TokenElevation));
+
+    if (GroupsFrom) HeapFree(GetProcessHeap(), 0, GroupsFrom);
+    if (GroupsTo) HeapFree(GetProcessHeap(), 0, GroupsTo);
+    if (UserFrom) HeapFree(GetProcessHeap(), 0, UserFrom);
+    if (UserTo) HeapFree(GetProcessHeap(), 0, UserTo);
+    if (OwnerFrom) HeapFree(GetProcessHeap(), 0, OwnerFrom);
+    if (OwnerTo) HeapFree(GetProcessHeap(), 0, OwnerTo);
+    if (PrimaryFrom) HeapFree(GetProcessHeap(), 0, PrimaryFrom);
+    if (PrimaryTo) HeapFree(GetProcessHeap(), 0, PrimaryTo);
+    if (DaclFrom) HeapFree(GetProcessHeap(), 0, DaclFrom);
+    if (DaclTo) HeapFree(GetProcessHeap(), 0, DaclTo);
+    NtClose(Token);
+    NtClose(Existing);
+}
+
+/* S-1-15-2-1-2-3-4-5-6-7-1-2-3-4: a child package of Package1 */
+static struct { UCHAR Revision, Count, Authority[6]; ULONG Sub[12]; } ChildPackage1 =
+    { 1, 12, { 0, 0, 0, 0, 0, 15 }, { 2, 1, 2, 3, 4, 5, 6, 7, 1, 2, 3, 4 } };
+
+static NTSTATUS DuplicateAs(HANDLE Token, TOKEN_TYPE Type, ULONG Attributes, PHANDLE Result)
+{
+    SECURITY_QUALITY_OF_SERVICE Qos = { sizeof(Qos), SecurityImpersonation, SECURITY_STATIC_TRACKING, FALSE };
+    OBJECT_ATTRIBUTES Oa;
+
+    InitializeObjectAttributes(&Oa, NULL, Attributes, NULL, NULL);
+    if (Type == TokenImpersonation)
+        Oa.SecurityQualityOfService = &Qos;
+    return NtDuplicateToken(Token, TOKEN_ALL_ACCESS, &Oa, FALSE, Type, Result);
+}
+
+/* A thread that impersonates a lowbox token creates none */
+static void TestNestingImpersonating(void)
+{
+    HANDLE Existing = OpenOwnToken(TOKEN_ALL_ACCESS), Plain, Lowbox, Duplicate, Token, Thread, None = NULL;
+    SID_AND_ATTRIBUTES Capability = { &Capability1, SE_GROUP_ENABLED };
+    NTSTATUS Status;
+
+    Status = DuplicateAs(Existing, TokenImpersonation, 0, &Plain);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(Existing);
+        return;
+    }
+    Status = CreateLowBox(Plain, &Package1, 0, NULL, 0, NULL, &Lowbox);
+    ok_hex(Status, STATUS_SUCCESS);
+    NtClose(Plain);
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(Existing);
+        return;
+    }
+    Status = DuplicateAs(Lowbox, TokenImpersonation, 0, &Duplicate);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        Duplicate = NULL;
+
+    Status = NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &Lowbox, sizeof(Lowbox));
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        /* the impersonation is in effect */
+        Status = NtOpenThreadToken(NtCurrentThread(), TOKEN_QUERY, TRUE, &Thread);
+        ok_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            ok_long(QueryUlong(Thread, TokenIsAppContainer_), 1);
+            NtClose(Thread);
+        }
+
+        Status = CreateLowBox(Existing, &Package2, 0, NULL, 0, NULL, &Token);
+        ok(Status == STATUS_ACCESS_DENIED, "impersonating: other package: 0x%lx\n", Status);
+        if (NT_SUCCESS(Status)) NtClose(Token);
+        Status = CreateLowBox(Existing, &Package1, 0, NULL, 0, NULL, &Token);
+        ok(Status == STATUS_ACCESS_DENIED, "impersonating: same package: 0x%lx\n", Status);
+        if (NT_SUCCESS(Status)) NtClose(Token);
+        Status = CreateLowBox(Existing, &Package2, 1, &Capability, 0, NULL, &Token);
+        ok(Status == STATUS_ACCESS_DENIED, "impersonating: other package with a capability: 0x%lx\n", Status);
+        if (NT_SUCCESS(Status)) NtClose(Token);
+        Status = CreateLowBox(Existing, &ChildPackage1, 0, NULL, 0, NULL, &Token);
+        ok(Status == STATUS_ACCESS_DENIED, "impersonating: child package: 0x%lx\n", Status);
+        if (NT_SUCCESS(Status)) NtClose(Token);
+        if (Duplicate)
+        {
+            Status = CreateLowBox(Duplicate, &Package2, 0, NULL, 0, NULL, &Token);
+            ok(Status == STATUS_ACCESS_DENIED, "impersonating: a duplicate of the lowbox token: 0x%lx\n", Status);
+            if (NT_SUCCESS(Status)) NtClose(Token);
+        }
+
+        Status = NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &None, sizeof(None));
+        ok_hex(Status, STATUS_SUCCESS);
+    }
+
+    /* not impersonating any more: a token that is no lowbox token is a source again */
+    Status = CreateLowBox(Existing, &Package2, 0, NULL, 0, NULL, &Token);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status)) NtClose(Token);
+
+    if (Duplicate) NtClose(Duplicate);
+    NtClose(Lowbox);
+    NtClose(Existing);
+}
+
+/* The exit code of the child that runs in an AppContainer: a bit for every row that holds */
+#define CHILD_MARK          0x4C420000
+#define CHILD_IS_LOWBOX     0x0001  /* its own token is an AppContainer's */
+#define CHILD_OPENED        0x0002  /* it opens its own token */
+#define CHILD_OTHER         0x0004  /* own token, another package: refused */
+#define CHILD_SAME          0x0008  /* own token, its own package: refused */
+#define CHILD_CAPABILITY    0x0010  /* own token, another package and a capability: refused */
+#define CHILD_DUPLICATE     0x0020  /* a duplicate of its own token: refused */
+#define CHILD_CHILD_PACKAGE 0x0040  /* own token, a child package of its own: refused */
+#define CHILD_PLAIN         0x0080  /* a token that is no lowbox token, handed down: refused */
+#define CHILD_IMPERSONATING 0x0100  /* that token while it impersonates a copy of it: refused */
+#define CHILD_ALL           0x01FF
+#define CHILD_IMPERSONATED  0x0200  /* information: the impersonation took */
+
+static ULONG ChildRow(const char *What, NTSTATUS Status, PHANDLE Token, ULONG Bit)
+{
+    printf("lowbox child: %s: 0x%lx\n", What, Status);
+    if (NT_SUCCESS(Status))
+        NtClose(*Token);
+    return Status == STATUS_ACCESS_DENIED ? Bit : 0;
+}
+
+static ULONG RunChild(HANDLE PlainPrimary, HANDLE PlainImpersonation)
+{
+    SID_AND_ATTRIBUTES Capability = { &Capability1, SE_GROUP_ENABLED };
+    ULONG Result = CHILD_MARK;
+    HANDLE Own, Duplicate, Token;
+    NTSTATUS Status;
+
+    Status = NtOpenProcessToken(NtCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Own);
+    printf("lowbox child: open own token: 0x%lx\n", Status);
+    if (!NT_SUCCESS(Status))
+        return Result;
+    Result |= CHILD_OPENED;
+    {
+        ULONG Value = 0, Length;
+        if (NT_SUCCESS(NtQueryInformationToken(Own, TokenIsAppContainer_, &Value, sizeof(Value), &Length)) && Value == 1)
+            Result |= CHILD_IS_LOWBOX;
+    }
+
+    Result |= ChildRow("own token, other package", CreateLowBox(Own, &Package2, 0, NULL, 0, NULL, &Token), &Token, CHILD_OTHER);
+    Result |= ChildRow("own token, same package", CreateLowBox(Own, &Package1, 0, NULL, 0, NULL, &Token), &Token, CHILD_SAME);
+    Result |= ChildRow("own token, other package, S-1-15-3-1",
+                       CreateLowBox(Own, &Package2, 1, &Capability, 0, NULL, &Token), &Token, CHILD_CAPABILITY);
+    Result |= ChildRow("own token, child package",
+                       CreateLowBox(Own, &ChildPackage1, 0, NULL, 0, NULL, &Token), &Token, CHILD_CHILD_PACKAGE);
+    Status = DuplicateAs(Own, TokenPrimary, 0, &Duplicate);
+    printf("lowbox child: duplicate own token: 0x%lx\n", Status);
+    if (NT_SUCCESS(Status))
+    {
+        Result |= ChildRow("duplicate of own token, other package",
+                           CreateLowBox(Duplicate, &Package2, 0, NULL, 0, NULL, &Token), &Token, CHILD_DUPLICATE);
+        NtClose(Duplicate);
+    }
+    Result |= ChildRow("plain token handed down, other package",
+                       CreateLowBox(PlainPrimary, &Package2, 0, NULL, 0, NULL, &Token), &Token, CHILD_PLAIN);
+
+    Status = NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &PlainImpersonation, sizeof(HANDLE));
+    printf("lowbox child: impersonate the plain token: 0x%lx\n", Status);
+    if (NT_SUCCESS(Status))
+        Result |= CHILD_IMPERSONATED;
+    Result |= ChildRow("impersonating, plain token, other package",
+                       CreateLowBox(PlainPrimary, &Package2, 0, NULL, 0, NULL, &Token), &Token, CHILD_IMPERSONATING);
+    Token = NULL;
+    NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &Token, sizeof(Token));
+
+    NtClose(Own);
+    return Result;
+}
+
+/* A descriptor that lets everybody and every AppContainer in: the child's image and directory */
+static PSECURITY_DESCRIPTOR MakeOpenDescriptor(void)
+{
+    static SID_IDENTIFIER_AUTHORITY World = { SECURITY_WORLD_SID_AUTHORITY };
+    static SID_IDENTIFIER_AUTHORITY Packages = { SECURITY_APP_PACKAGE_AUTHORITY };
+    struct { SECURITY_DESCRIPTOR Sd; ACL Acl; UCHAR Aces[128]; } *Block;
+    UCHAR Everyone[SECURITY_MAX_SID_SIZE], AllPackages[SECURITY_MAX_SID_SIZE];
+
+    Block = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Block));
+    if (!Block)
+        return NULL;
+    RtlInitializeSid((PSID)Everyone, &World, 1);
+    *RtlSubAuthoritySid((PSID)Everyone, 0) = SECURITY_WORLD_RID;
+    RtlInitializeSid((PSID)AllPackages, &Packages, 2);
+    *RtlSubAuthoritySid((PSID)AllPackages, 0) = SECURITY_APP_PACKAGE_BASE_RID;
+    *RtlSubAuthoritySid((PSID)AllPackages, 1) = SECURITY_BUILTIN_PACKAGE_ANY_PACKAGE;
+    if (!NT_SUCCESS(RtlCreateAcl(&Block->Acl, sizeof(ACL) + sizeof(Block->Aces), ACL_REVISION)) ||
+        !NT_SUCCESS(RtlAddAccessAllowedAceEx(&Block->Acl, ACL_REVISION, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                                             GENERIC_ALL, (PSID)Everyone)) ||
+        !NT_SUCCESS(RtlAddAccessAllowedAceEx(&Block->Acl, ACL_REVISION, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                                             GENERIC_ALL, (PSID)AllPackages)) ||
+        !NT_SUCCESS(RtlCreateSecurityDescriptor(&Block->Sd, SECURITY_DESCRIPTOR_REVISION)) ||
+        !NT_SUCCESS(RtlSetDaclSecurityDescriptor(&Block->Sd, TRUE, &Block->Acl, FALSE)))
+    {
+        HeapFree(GetProcessHeap(), 0, Block);
+        return NULL;
+    }
+    return &Block->Sd;
+}
+
+typedef BOOL (WINAPI *PFN_CreateProcessAsUserW)(HANDLE, LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES,
+                                                BOOL, DWORD, LPVOID, LPCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION);
+
+/* A process whose token is a lowbox token creates none: the rows run in a child started with such a token */
+static void TestNestingProcess(void)
+{
+    PFN_CreateProcessAsUserW pCreateProcessAsUserW =
+        (PFN_CreateProcessAsUserW)GetProcAddress(LoadLibraryW(L"advapi32.dll"), "CreateProcessAsUserW");
+    SID_AND_ATTRIBUTES Capability = { &Capability1, SE_GROUP_ENABLED };
+    HANDLE Existing = OpenOwnToken(TOKEN_ALL_ACCESS), Lowbox = NULL, PlainPrimary = NULL, PlainImpersonation = NULL, File;
+    WCHAR Self[MAX_PATH], Dir[MAX_PATH] = L"", Exe[MAX_PATH] = L"", Command[MAX_PATH * 2];
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, FALSE };
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Info;
+    PSECURITY_DESCRIPTOR Sd;
+    DWORD Code = 0, Wait;
+    NTSTATUS Status;
+    ULONG i;
+
+    ok(pCreateProcessAsUserW != NULL, "no CreateProcessAsUserW\n");
+    Sd = MakeOpenDescriptor();
+    ok(Sd != NULL, "no descriptor\n");
+    if (!pCreateProcessAsUserW || !Sd)
+        goto Done;
+
+    /* A copy of this program in a directory an AppContainer may read */
+    GetModuleFileNameW(NULL, Self, RTL_NUMBER_OF(Self));
+    GetSystemWindowsDirectoryW(Dir, RTL_NUMBER_OF(Dir));
+    StringCchPrintfW(Dir + 3, RTL_NUMBER_OF(Dir) - 3, L"LowBoxNest%lu", GetCurrentProcessId());
+    StringCchPrintfW(Exe, RTL_NUMBER_OF(Exe), L"%ls\\child.exe", Dir);
+    Sa.lpSecurityDescriptor = Sd;
+    ok(CreateDirectoryW(Dir, &Sa), "CreateDirectory %ls: %lu\n", Dir, GetLastError());
+    ok(CopyFileW(Self, Exe, FALSE), "CopyFile: %lu\n", GetLastError());
+    File = CreateFileW(Exe, WRITE_DAC, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "open the copy: %lu\n", GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        goto Done;
+    Status = NtSetSecurityObject(File, DACL_SECURITY_INFORMATION, Sd);
+    ok_hex(Status, STATUS_SUCCESS);
+    CloseHandle(File);
+
+    Status = CreateLowBox(Existing, &Package1, 1, &Capability, 0, NULL, &Lowbox);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+    {
+        Lowbox = NULL;
+        goto Done;
+    }
+    Status = DuplicateAs(Existing, TokenPrimary, OBJ_INHERIT, &PlainPrimary);
+    ok_hex(Status, STATUS_SUCCESS);
+    Status = DuplicateAs(Existing, TokenImpersonation, OBJ_INHERIT, &PlainImpersonation);
+    ok_hex(Status, STATUS_SUCCESS);
+
+    StringCchPrintfW(Command, RTL_NUMBER_OF(Command), L"\"%ls\" NtCreateLowBoxToken child %lu %lu", Exe,
+                     (ULONG)(ULONG_PTR)PlainPrimary, (ULONG)(ULONG_PTR)PlainImpersonation);
+    if (!pCreateProcessAsUserW(Lowbox, Exe, Command, NULL, NULL, TRUE, 0, NULL, Dir, &Startup, &Info))
+    {
+        ok(0, "CreateProcessAsUser with the lowbox token: %lu\n", GetLastError());
+        goto Done;
+    }
+    Wait = WaitForSingleObject(Info.hProcess, 60000);
+    ok(Wait == WAIT_OBJECT_0, "the child did not end: %lu\n", Wait);
+    if (Wait != WAIT_OBJECT_0)
+    {
+        TerminateProcess(Info.hProcess, 1);
+        WaitForSingleObject(Info.hProcess, 10000);
+    }
+    GetExitCodeProcess(Info.hProcess, &Code);
+    CloseHandle(Info.hThread);
+    CloseHandle(Info.hProcess);
+    ok((Code & ~(CHILD_ALL | CHILD_IMPERSONATED)) == CHILD_MARK && (Code & CHILD_ALL) == CHILD_ALL,
+       "the child in the AppContainer: exit code 0x%lx, expected 0x%x (rows that do not hold: 0x%lx)\n",
+       Code, CHILD_MARK | CHILD_ALL, ~Code & CHILD_ALL);
+    trace("the child's impersonation of a plain token %s\n", (Code & CHILD_IMPERSONATED) ? "took" : "did not take");
+
+Done:
+    if (PlainImpersonation) NtClose(PlainImpersonation);
+    if (PlainPrimary) NtClose(PlainPrimary);
+    if (Lowbox) NtClose(Lowbox);
+    NtClose(Existing);
+    if (Exe[0])
+    {
+        for (i = 0; i < 50 && !DeleteFileW(Exe) && GetLastError() != ERROR_FILE_NOT_FOUND; i++)
+            Sleep(100);
+        RemoveDirectoryW(Dir);
+    }
+    if (Sd)
+        HeapFree(GetProcessHeap(), 0, Sd);
+}
+
 START_TEST(NtCreateLowBoxToken)
 {
     HANDLE Token;
+    char **argv;
+    int argc;
 
     pNtCreateLowBoxToken = (PFN_CreateLowBox)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateLowBoxToken");
+
+    argc = winetest_get_mainargs(&argv);
+    if (argc >= 5 && !strcmp(argv[2], "child"))
+    {
+        ExitProcess(pNtCreateLowBoxToken ? RunChild((HANDLE)(ULONG_PTR)strtoul(argv[3], NULL, 10),
+                                                    (HANDLE)(ULONG_PTR)strtoul(argv[4], NULL, 10)) : 0);
+        return;
+    }
+
     /* A missing export is a failure, not a skip: a dropped export must not look green */
     ok(pNtCreateLowBoxToken != NULL, "NtCreateLowBoxToken is not exported by ntdll\n");
     if (!pNtCreateLowBoxToken)
@@ -507,4 +1231,9 @@ START_TEST(NtCreateLowBoxToken)
     TestHalfwayFailure();
     TestDuplicateKeepsName();
     TestAccessInformation();
+    TestPrivileges();
+    TestCapabilityClasses();
+    TestKeptState();
+    TestNestingImpersonating();
+    TestNestingProcess();
 }
