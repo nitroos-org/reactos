@@ -87,6 +87,7 @@ extern void func_FrameChangedClient(void);
 extern void func_FrameMetrics(void);
 extern void func_FramelessCaptionDrag(void);
 extern void func_GetClassInfo(void);
+extern void func_GlassMove(void);
 extern void func_GetDCEx(void);
 extern void func_GetIconInfo(void);
 extern void func_GetKeyState(void);
@@ -354,6 +355,7 @@ const struct test winetest_testlist[] =
     { "FrameMetrics", func_FrameMetrics },
     { "FramelessCaptionDrag", func_FramelessCaptionDrag },
     { "GetClassInfo", func_GetClassInfo },
+    { "GlassMove", func_GlassMove },
     { "GetDCEx", func_GetDCEx },
     { "GetIconInfo", func_GetIconInfo },
     { "GetKeyState", func_GetKeyState },
