@@ -2591,7 +2591,15 @@ NTSTATUS NgDeleteNow(PNG_FCB Fcb, BOOLEAN KeepOpen)
         }
     }
     NgReleaseCore(Vcb);
-    if (Err)
+    if (Err == -NGC_ENOENT)
+    {
+        /* The name (or the record) is gone already: a delete of the other name of a hard link, or a rename that replaced
+         * this name, removed it meanwhile. Nothing the delete asked for stays, so it is not counted as given up. */
+        DPRINT("ntfsng: delete of %I64x at last close: its name is gone already\n", Fcb->MftNo);
+        if (!Fcb->Orphan)
+            Fcb->DeletePending = FALSE;
+    }
+    else if (Err)
     {
         DPRINT1("ntfsng: delete of %I64x at last close failed %d\n", Fcb->MftNo, Err);
         InterlockedIncrement(&Vcb->DeleteDropped);
