@@ -4313,11 +4313,6 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
             goto FailPath;
         }
 
-        /*
-         * A data or page file view cannot be given more access than it was mapped with (Windows 10:
-         * STATUS_SECTION_PROTECTION). The old protection is still reported, as it is for a change that
-         * succeeds.
-         */
         /* A view of a pagefile-backed section (image and data file views are RosMm memory areas, above) */
         ASSERT(MiIsPrototypeViewVad(Vad));
 
