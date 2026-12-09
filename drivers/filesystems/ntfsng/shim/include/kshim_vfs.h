@@ -322,6 +322,16 @@ struct inode {
 	struct inode *kshim_lru_prev, *kshim_lru_next;	/* unused-inode list while kshim_in_lru */
 	unsigned char kshim_hashed, kshim_in_lru;
 	unsigned int kshim_lru_bytes;		/* what kshim_icache_cost said it holds when it joined the unused list (void while not kshim_in_lru) */
+	/*
+	 * Candidates for the writeback scan (kshim_wb_note, kshim_inodes_snapshot): kshim_wbq_flag is set (atomically) by the
+	 * first dirtying since the scan last found the inode clean, which pushes the inode on sb->kshim_wbq (kshim_wbq_next);
+	 * the scan moves it to sb->kshim_wbl (kshim_wbl_*, kshim_wbl_listed; under the inode-cache lock) and drops it from
+	 * there once it finds it clean.  kshim_wb_member: on sb->kshim_inodes (set and cleared under the inode-cache lock).
+	 */
+	unsigned int kshim_wbq_flag;
+	struct inode *kshim_wbq_next;
+	struct inode *kshim_wbl_next, *kshim_wbl_prev;
+	unsigned char kshim_wbl_listed, kshim_wb_member;
 };
 static inline loff_t i_size_read(const struct inode *i) { return i->i_size; }
 static inline void i_size_write(struct inode *i, loff_t s) { i->i_size = s; }
@@ -367,13 +377,17 @@ void kshim_dirty_bump(void);
  */
 void kshim_dirty_new_one(void);
 unsigned long kshim_dirty_since(struct block_device *b);
+/* After making @i (or a folio of its mapping) dirty: the writeback scan visits it (kshim_inodes_snapshot). */
+void kshim_wb_note(struct inode *i);
 static inline void inode_state_set(struct inode *i, unsigned long f)
 {
 	if ((f & I_DIRTY) && !(i->i_state & I_DIRTY))
 		kshim_dirty_new_one();
 	i->i_state |= f;
-	if (f & I_DIRTY)
+	if (f & I_DIRTY) {
+		kshim_wb_note(i);
 		kshim_dirty_bump();
+	}
 }
 static inline void inode_state_clear(struct inode *i, unsigned long f)
 {
@@ -473,6 +487,9 @@ struct super_block {
 	void *kshim_priv;			/* the file system glue's volume (kshim_icache_evicting / kshim_icache_added find it here) */
 	unsigned long long kshim_clean_gen;	/* kshim_dirty_gen when a sync last found nothing dirty */
 	int kshim_clean_valid;
+	struct inode *kshim_wbq;		/* inodes dirtied since the scan saw them clean, pushed without a lock (kshim_wb_note) */
+	struct inode *kshim_wbl;		/* the scan's candidates (inode-cache lock): every inode that may be dirty is here or on kshim_wbq */
+	unsigned long kshim_wbl_count;
 	const struct dentry_operations *s_d_op;
 	struct user_namespace *s_user_ns;
 	u8 s_uuid[16];

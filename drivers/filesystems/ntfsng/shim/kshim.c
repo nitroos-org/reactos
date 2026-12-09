@@ -1094,7 +1094,7 @@ unsigned long kshim_counter_dirty;
  * The dirtying is set first, the bump follows (sequentially consistent), so a scan that read the value
  * before it started sees every dirtying that was announced before that read, and one that came later
  * changes the value.  EVERY way to make something dirty that kshim_sync would write must go through one of
- * the funnels below (a new one needs a bump, or FlushFileBuffers skips the data):
+ * the funnels below (a new one needs a bump, and kshim_wb_note for the inode, or FlushFileBuffers skips the data):
  *   - folio_mark_dirty (all folio dirtying: filemap_dirty_folio, folio_redirty_for_writepage,
  *     iomap_dirty_folio; it also sets I_DIRTY_PAGES on the host inode)
  *   - __mark_inode_dirty (every mark_inode_dirty* wrapper) and inode_state_set/clear with an I_DIRTY bit
@@ -1130,6 +1130,8 @@ bool folio_mark_dirty(struct folio *f)
 	was_clean = !test_and_set_bit(PG_dirty, &f->flags);
 	if (was_clean)
 		kshim_dirty_new_one();
+	if (f->mapping)
+		kshim_wb_note(f->mapping->host);
 	kshim_dirty_bump();
 	return was_clean;
 }
@@ -1139,7 +1141,72 @@ void __mark_inode_dirty(struct inode *i, int flags)
 	if ((flags & I_DIRTY) && !(i->i_state & I_DIRTY))
 		kshim_dirty_new_one();
 	i->i_state |= flags;
+	if (flags & I_DIRTY)
+		kshim_wb_note(i);
 	kshim_dirty_bump();
+}
+
+/*
+ * The writeback scan (kshim_inodes_snapshot, under the volume lock, for every commit) used to walk every live inode of the
+ * volume, ten thousand and more cached clean ones, to find the few that changed since the last commit.  It walks only
+ * candidates now: every dirtying funnel above (the same ones that bump kshim_dirty_gen) calls kshim_wb_note after making
+ * the inode or a folio of its mapping dirty.  The first note since the scan last found the inode clean sets kshim_wbq_flag
+ * and pushes the inode on sb->kshim_wbq (lock free: the funnels run in any context, also under locks the inode-cache lock
+ * nests inside); the scan takes that stack whole under the inode-cache lock into sb->kshim_wbl.  When the scan finds a
+ * candidate clean it clears the flag first and then looks at the inode's state again: a dirtying in between is either
+ * seen by that second look, or its note finds the flag clear and pushes the inode again.  So an inode that is dirty
+ * is always on the stack or on the list (both orders are full barriers: the exchange of the flag on either side).
+ * Not members (an inode not on sb->kshim_inodes, as the block device's) are never noted; the scan never took them either.
+ */
+void kshim_wb_note(struct inode *i)
+{
+	struct super_block *sb;
+	struct inode *h;
+	if (!i || !i->kshim_wb_member)
+		return;
+	if (__atomic_exchange_n(&i->kshim_wbq_flag, 1, __ATOMIC_SEQ_CST))
+		return;
+	sb = i->i_sb;
+	h = __atomic_load_n(&sb->kshim_wbq, __ATOMIC_ACQUIRE);
+	do
+		i->kshim_wbq_next = h;
+	while (!__atomic_compare_exchange_n(&sb->kshim_wbq, &h, i, true, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE));
+}
+
+/* Under the inode-cache lock: the noted inodes join the candidate list. */
+static void kshim_wbq_drain_locked(struct super_block *sb)
+{
+	struct inode *i = __atomic_exchange_n(&sb->kshim_wbq, NULL, __ATOMIC_ACQUIRE);
+	while (i) {
+		struct inode *next = i->kshim_wbq_next;
+		i->kshim_wbq_next = NULL;
+		if (!i->kshim_wbl_listed) {
+			i->kshim_wbl_prev = NULL;
+			i->kshim_wbl_next = sb->kshim_wbl;
+			if (sb->kshim_wbl)
+				sb->kshim_wbl->kshim_wbl_prev = i;
+			sb->kshim_wbl = i;
+			i->kshim_wbl_listed = 1;
+			sb->kshim_wbl_count++;
+		}
+		i = next;
+	}
+}
+
+static void kshim_wbl_del_locked(struct inode *i)
+{
+	struct super_block *sb = i->i_sb;
+	if (!i->kshim_wbl_listed)
+		return;
+	if (i->kshim_wbl_prev)
+		i->kshim_wbl_prev->kshim_wbl_next = i->kshim_wbl_next;
+	else
+		sb->kshim_wbl = i->kshim_wbl_next;
+	if (i->kshim_wbl_next)
+		i->kshim_wbl_next->kshim_wbl_prev = i->kshim_wbl_prev;
+	i->kshim_wbl_next = i->kshim_wbl_prev = NULL;
+	i->kshim_wbl_listed = 0;
+	sb->kshim_wbl_count--;
 }
 void file_ra_state_init(struct file_ra_state *ra, struct address_space *m) { (void)m; ra->ra_pages = 32; }
 void page_cache_sync_readahead(struct address_space *m, void *ra, struct file *f, pgoff_t i, unsigned long n)
@@ -1403,10 +1470,25 @@ static void kshim_inode_init(struct super_block *sb, struct inode *i)
 		sb->kshim_inodes->kshim_prev = i;
 	sb->kshim_inodes = i;
 	kshim_inodes_live++;
+	/* A new inode is clean (no funnel has seen it): not a writeback candidate until one does. */
+	i->kshim_wbq_flag = 0;
+	i->kshim_wbq_next = i->kshim_wbl_next = i->kshim_wbl_prev = NULL;
+	i->kshim_wbl_listed = 0;
+	i->kshim_wb_member = 1;
 }
 static void kshim_inode_unlist(struct inode *i)
 {
 	struct super_block *sb = i->i_sb;
+	/*
+	 * Off the writeback candidates.  Nobody dirties an inode that is being evicted (that needs a reference), and a note of
+	 * this thread completed before this, so it is on the stack only if its flag is set: take the stack in first.
+	 */
+	if (i->kshim_wb_member) {
+		if (__atomic_load_n(&i->kshim_wbq_flag, __ATOMIC_SEQ_CST))
+			kshim_wbq_drain_locked(sb);
+		kshim_wbl_del_locked(i);
+		i->kshim_wb_member = 0;
+	}
 	/* Not listed (never, or already unlisted): nothing to do.  A walk from the head made each eviction cost
 	 * O(live inodes), as the oldest inodes, evicted first, sit at the tail. */
 	if (!i->kshim_prev && sb->kshim_inodes != i)
@@ -1548,32 +1630,81 @@ struct inode *find_inode_nowait(struct super_block *sb, unsigned long hashval,
 	return ret;
 }
 /*
- * References every live, hashed inode of @sb that has unwritten changes (dirty state or a dirty folio) into a new array
+ * References every live inode of @sb that has unwritten changes (dirty state or a dirty folio) into a new array
  * (for the sync loop and its dirty test); returns the count.  The loop wrote every inode of the volume's cache back
- * into this array and dropped the references again, a thousand inodes and more, for each commit.
+ * into this array and dropped the references again, a thousand inodes and more, for each commit.  Only the writeback
+ * candidates are visited (kshim_wb_note): a candidate found clean leaves the list.
  */
+#if DBG
+static void kshim_wbl_check_locked(struct super_block *sb);
+#endif
 int kshim_inodes_snapshot(struct super_block *sb, struct inode ***out)
 {
 	struct inode **v;
 	int n = 0, cap;
 	*out = NULL;
 	mutex_lock(&kshim_inode_lock);
-	cap = (int)kshim_inodes_live + 1;
+	kshim_wbq_drain_locked(sb);
+	cap = (int)sb->kshim_wbl_count + 1;
 	v = kmalloc_array(cap, sizeof(*v), GFP_NOFS);
 	if (v) {
-		for (struct inode *i = sb->kshim_inodes; i && n < cap; i = i->kshim_next) {
+		struct inode *next;
+		for (struct inode *i = sb->kshim_wbl; i && n < cap; i = next) {
+			next = i->kshim_wbl_next;
 			if (i->i_state & (I_FREEING | I_NEW))
-				continue;
-			if (!(i->i_state & I_DIRTY) && !kshim_mapping_dirty(i->i_mapping))
-				continue;
+				continue;	/* stays a candidate: unlist drops it, unlock_new_inode notes it again */
+			if (!(i->i_state & I_DIRTY) && !kshim_mapping_dirty(i->i_mapping)) {
+				/* Clean: the flag goes first, then the state is read again (see kshim_wb_note). */
+				__atomic_exchange_n(&i->kshim_wbq_flag, 0, __ATOMIC_SEQ_CST);
+				if (!(i->i_state & I_DIRTY) && !kshim_mapping_dirty(i->i_mapping)) {
+					kshim_wbl_del_locked(i);
+					continue;
+				}
+				/* Dirtied meanwhile: it stays listed; a note that pushed it again is merged by the next drain. */
+				__atomic_exchange_n(&i->kshim_wbq_flag, 1, __ATOMIC_SEQ_CST);
+			}
 			atomic_inc(&i->i_count);
 			v[n++] = i;
 		}
+#if DBG
+		kshim_wbl_check_locked(sb);
+#endif
 	}
 	mutex_unlock(&kshim_inode_lock);
 	*out = v;
 	return v ? n : -ENOMEM;
 }
+#if DBG
+/*
+ * Checked builds: the candidates must cover every dirty inode.  A dirty member that is not listed was either noted after
+ * the drain above (its note is just running: a short wait lets it set the flag, and its push is complete once the flag is
+ * seen and the stack is taken in again) or a dirtying bypassed kshim_wb_note.  The flag alone is not taken as proof: an
+ * inode whose flag is set but that is on neither the stack nor the list (a lost push) must stop the check too.  Under the
+ * inode-cache lock.
+ */
+static void kshim_wbl_check_locked(struct super_block *sb)
+{
+	for (struct inode *i = sb->kshim_inodes; i; i = i->kshim_next) {
+		if ((i->i_state & (I_FREEING | I_NEW)) || i->kshim_wbl_listed || !i->kshim_wb_member)
+			continue;
+		if (!(i->i_state & I_DIRTY) && !kshim_mapping_dirty(i->i_mapping))
+			continue;
+		for (int k = 0; k < 100000 && !__atomic_load_n(&i->kshim_wbq_flag, __ATOMIC_SEQ_CST); k++)
+			__asm__ __volatile__("pause" ::: "memory");
+		if (__atomic_load_n(&i->kshim_wbq_flag, __ATOMIC_SEQ_CST))
+			for (int k = 0; k < 100000 && !i->kshim_wbl_listed; k++) {
+				kshim_wbq_drain_locked(sb);
+				if (!i->kshim_wbl_listed)
+					__asm__ __volatile__("pause" ::: "memory");
+			}
+		if (!i->kshim_wbl_listed) {
+			printk(KERN_ERR "kshim: dirty inode %llu (state %lx, noted %u) is not a writeback candidate: a dirtying did not note it\n",
+			       (unsigned long long)i->i_ino, i->i_state, __atomic_load_n(&i->kshim_wbq_flag, __ATOMIC_SEQ_CST));
+			BUG();
+		}
+	}
+}
+#endif
 #if DBG
 /*
  * Checked builds: whether @sb has anything dirty, read from the folios and inode states themselves (not from
@@ -1614,6 +1745,8 @@ bool kshim_sb_dirty_full(struct super_block *sb)
 void unlock_new_inode(struct inode *i)
 {
 	i->i_state &= ~I_NEW;
+	if (i->i_state & I_DIRTY)
+		kshim_wb_note(i);
 	kshim_dirty_bump();	/* a sync skips I_NEW inodes: one made dirty while new is visible now */
 }
 void discard_new_inode(struct inode *i)
@@ -1732,6 +1865,7 @@ static bool kshim_writeback_last(struct inode *i)
 				printk(KERN_ERR "writeback of ino %llu failed %d: kept in memory\n",
 				       (unsigned long long)i->i_ino, err);
 			i->i_state |= I_DIRTY_PAGES;
+			kshim_wb_note(i);
 			kshim_dirty_bump();
 			mutex_lock(&kshim_inode_lock);
 			if (atomic_dec_and_test(&i->i_count) && i->i_hash.pprev && !(i->i_state & (I_FREEING | I_NEW)))
