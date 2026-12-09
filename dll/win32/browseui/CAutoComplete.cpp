@@ -2132,8 +2132,15 @@ LRESULT CAutoComplete::OnAutoCompStart(UINT uMsg, WPARAM wParam, LPARAM lParam, 
     {
         // The thread uses this object until it ends, also after the window is gone
         AddRef();
-        m_hThread = (HANDLE)_beginthreadex(NULL, 0, ::AutoCompThreadProc, this, 0, NULL);
-        if (!m_hThread)
+
+        // The worker treats a NULL m_hThread as "the work is cancelled" (it checks it before it lists and
+        // before it posts the result). The handle must be stored before the thread runs, or a thread that
+        // is quicker than the assignment drops its first work and never calls Next: the thread starts
+        // suspended and is resumed once m_hThread is set.
+        m_hThread = (HANDLE)_beginthreadex(NULL, 0, ::AutoCompThreadProc, this, CREATE_SUSPENDED, NULL);
+        if (m_hThread)
+            ::ResumeThread(m_hThread);
+        else
             Release();
     }
 
