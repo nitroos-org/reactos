@@ -11,6 +11,9 @@
 #include <tcpioctl.h>
 #include <drivers/afd/shared.h>
 
+/* The NDK has no prototype for it; the native ntdll exports it at the 0x601 level */
+NTSYSAPI VOID NTAPI RtlGetCurrentProcessorNumberEx(_Out_ PPROCESSOR_NUMBER ProcessorNumber);
+
 /* Control codes winioctl.h and ntifs.h hide behind the Windows version or the kernel headers */
 #ifndef FSCTL_DUPLICATE_EXTENTS_TO_FILE
 #define FSCTL_DUPLICATE_EXTENTS_TO_FILE CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 209, METHOD_BUFFERED, FILE_WRITE_DATA)
