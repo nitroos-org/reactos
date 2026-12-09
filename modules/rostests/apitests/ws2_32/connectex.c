@@ -173,6 +173,26 @@ SilentAddress(struct sockaddr_in *Addr)
     return TRUE;
 }
 
+/* A test run right after boot may still wait for its DHCP lease. Without any local subnet the wait is paid once
+ * for the whole run, not once per case */
+static
+BOOL
+WaitSilentAddress(struct sockaddr_in *Addr)
+{
+    static BOOL Waited;
+    int i;
+
+    for (i = 0; i < (Waited ? 1 : 60); i++)
+    {
+        if (SilentAddress(Addr))
+            return TRUE;
+        if (!Waited)
+            Sleep(500);
+    }
+    Waited = TRUE;
+    return FALSE;
+}
+
 /* accept, bounded: a connect that failed leaves nothing to accept */
 static
 SOCKET
@@ -203,12 +223,10 @@ TestSecondWhileConnecting(void)
     static char FirstData[32], SecondData[32];
     SOCKET Client;
     struct sockaddr_in Silent;
-    int Error, SecondError, ThirdError, i;
+    int Error, SecondError, ThirdError;
 
     /* A test run right after boot may still wait for its DHCP lease */
-    for (i = 0; i < 60 && !SilentAddress(&Silent); i++)
-        Sleep(500);
-    if (i == 60)
+    if (!WaitSilentAddress(&Silent))
     {
         skip("No local IPv4 subnet to connect into\n");
         return;
@@ -579,11 +597,9 @@ TestCancelThenConnect(BOOL WithConnectEx)
     SOCKET Client, Server = INVALID_SOCKET, Accepted = INVALID_SOCKET;
     struct sockaddr_in Silent, Addr;
     u_long NonBlocking = 1;
-    int Error, i;
+    int Error;
 
-    for (i = 0; i < 60 && !SilentAddress(&Silent); i++)
-        Sleep(500);
-    if (i == 60)
+    if (!WaitSilentAddress(&Silent))
     {
         skip("No local IPv4 subnet to connect into\n");
         return;
@@ -655,11 +671,9 @@ TestCancelThenListen(void)
     static EV_REQUEST First;
     SOCKET Client, Peer = INVALID_SOCKET, Accepted = INVALID_SOCKET;
     struct sockaddr_in Silent, Local;
-    int Error, Len = sizeof(Local), i;
+    int Error, Len = sizeof(Local);
 
-    for (i = 0; i < 60 && !SilentAddress(&Silent); i++)
-        Sleep(500);
-    if (i == 60)
+    if (!WaitSilentAddress(&Silent))
     {
         skip("No local IPv4 subnet to connect into\n");
         return;
@@ -745,11 +759,9 @@ TestConnectWhileConnecting(BOOL Blocking)
     u_long NonBlocking = !Blocking;
     HANDLE Thread;
     DWORD Wait = WAIT_TIMEOUT;
-    int Error, i;
+    int Error;
 
-    for (i = 0; i < 60 && !SilentAddress(&Silent); i++)
-        Sleep(500);
-    if (i == 60)
+    if (!WaitSilentAddress(&Silent))
     {
         skip("No local IPv4 subnet to connect into\n");
         return;

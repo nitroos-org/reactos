@@ -13,6 +13,7 @@ list(APPEND SOURCE
     addrchange6.c
     connectbyname.c
     connectbylist.c
+    connectexcontext.c
     asyncselect.c
     eventselectconnect.c
     backlog.c
