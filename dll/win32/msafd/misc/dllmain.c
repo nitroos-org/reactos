@@ -4454,14 +4454,16 @@ WSPSetSockOpt(
     if (level == IPPROTO_IPV6 && optname == IPV6_V6ONLY &&
         Socket->SharedData->AddressFamily == AF_INET)
     {
-        if (optlen < (INT)sizeof(DWORD))
-        {
-            if (lpErrno) *lpErrno = WSAEFAULT;
-            return SOCKET_ERROR;
-        }
+        /* A bound socket refuses the option before its value is looked at (a one byte value on a bound
+         * datagram socket: WSAEINVAL) */
         if (Socket->SharedData->State != SocketOpen)
         {
             if (lpErrno) *lpErrno = WSAEINVAL;
+            return SOCKET_ERROR;
+        }
+        if (optlen < (INT)sizeof(DWORD))
+        {
+            if (lpErrno) *lpErrno = WSAEFAULT;
             return SOCKET_ERROR;
         }
         Socket->SharedData->Ipv4V6OnlyOff = (*(DWORD *)optval == 0) ? 1 : 0;
