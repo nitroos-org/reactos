@@ -587,6 +587,8 @@ static VOID NgZeroResidentFrom(PNG_FCB Fcb, PFILE_OBJECT FileObject, LONGLONG Fr
  * EOF change.  Caller holds MainResource exclusive.  Core first, then the header, then Cc.
  * A shrink flushes Cc first so the core's on-disk view of the surviving bytes is current.
  */
+static NTSTATUS NgSetFileSizeEx(PNG_FCB Fcb, PFILE_OBJECT FileObject, LONGLONG NewSize, LONGLONG DataFrom, BOOLEAN Undo);
+
 NTSTATUS NgSetFileSize(PNG_FCB Fcb, PFILE_OBJECT FileObject, LONGLONG NewSize)
 {
     return NgSetFileSizeForWrite(Fcb, FileObject, NewSize, MAXLONGLONG);
@@ -598,6 +600,15 @@ NTSTATUS NgSetFileSize(PNG_FCB Fcb, PFILE_OBJECT FileObject, LONGLONG NewSize)
  * for the copy to overwrite).  Zeros are still written below DataFrom, so a write past the end finds its gap zero.
  */
 NTSTATUS NgSetFileSizeForWrite(PNG_FCB Fcb, PFILE_OBJECT FileObject, LONGLONG NewSize, LONGLONG DataFrom)
+{
+    return NgSetFileSizeEx(Fcb, FileObject, NewSize, DataFrom, FALSE);
+}
+
+/*
+ * The size change itself.  @Undo: the cut takes back the growth of a write that failed (NgUndoWriteGrowth), to the size
+ * the file had when that write took MainResource; it is made also while a view of the file is mapped (see there).
+ */
+static NTSTATUS NgSetFileSizeEx(PNG_FCB Fcb, PFILE_OBJECT FileObject, LONGLONG NewSize, LONGLONG DataFrom, BOOLEAN Undo)
 {
     PNG_VCB Vcb = Fcb->Vcb;
     LONGLONG OldSize = Fcb->Header.FileSize.QuadPart;
@@ -616,8 +627,11 @@ NTSTATUS NgSetFileSizeForWrite(PNG_FCB Fcb, PFILE_OBJECT FileObject, LONGLONG Ne
     if (NewSize < OldSize)
     {
         Li.QuadPart = NewSize;
-        if (!MmCanFileBeTruncated(&Fcb->SectionObjectPointers, &Li))
+        if (!Undo && !MmCanFileBeTruncated(&Fcb->SectionObjectPointers, &Li))
             return STATUS_USER_MAPPED_FILE;
+        /* What the failed write copied past the old end is cleared before the flush: none of it reaches the disk */
+        if (Undo)
+            NgZeroResidentFrom(Fcb, FileObject, NewSize);
         NgFlushStream(Fcb, &Iosb);
     }
     /*
@@ -760,6 +774,40 @@ NTSTATUS NgSetFileSizeForWrite(PNG_FCB Fcb, PFILE_OBJECT FileObject, LONGLONG Ne
             Fcb->LogicalVdl = NewSize;
     }
     return Status;
+}
+
+/*
+ * A write that grew the file failed (its buffer faulted part way, the disk is full, the device failed the data or
+ * the commit of a write-through write): the file goes back to @OldSize, the size it had when the write took
+ * MainResource (still held), as on Windows: the write reports its error and nothing of it stays, neither the size
+ * nor the bytes it copied, also while a view of the file is mapped (measured on Windows 10: the size is back and a read
+ * past it returns nothing, with and without a view).
+ *
+ * The cut is made without asking MmCanFileBeTruncated: it refuses any cut below the section's size while a view
+ * exists, and the section grew with this write.  No view can reach past @OldSize: a section is created only with
+ * MainResource exclusive (FsRtlAcquireToCreateMappedSection), so every view was made for a file of at most @OldSize
+ * bytes, and Mm keeps the section at its larger size (CcSetFileSizes zeroes and purges past the new size, it never shrinks
+ * a segment).  The pages past @OldSize are zeroed first (NgSetFileSizeEx), so the bytes the write copied are neither
+ * written to the disk nor shown through a view of the last page or a later growth.  One race is not closed:
+ * NtExtendSection reads the file size without the file's locks and, finding it large enough while this write had it
+ * grown, grows its section without extending the file; such a view then reaches past the end (its pages there read
+ * zero and are not written, as a view's bytes past the end of a file never are).
+ *
+ * The cut is committed at once (a failure path, rare): the growth may have been committed in between (the flusher,
+ * a commit of another writer), and a crash right after the failed write must find the old size on the disk.
+ */
+static VOID NgUndoWriteGrowth(PNG_FCB Fcb, PFILE_OBJECT FileObject, LONGLONG OldSize)
+{
+    PNG_VCB Vcb = Fcb->Vcb;
+    NTSTATUS Status = NgSetFileSizeEx(Fcb, FileObject, OldSize, MAXLONGLONG, TRUE);
+
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("ntfsng: the growth of %I64x by a failed write was not taken back to %I64d: %lx\n", Fcb->MftNo, OldSize, Status);
+        return;
+    }
+    if (!Vcb->ReadOnly && !Vcb->Dismounted && !Vcb->RawWritten && !Vcb->WrongMedia)
+        NgCommitWriteThrough(Vcb);
 }
 
 /*
@@ -1559,7 +1607,7 @@ NTSTATUS NgWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     PVOID Buffer;
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status = STATUS_SUCCESS;
-    LONGLONG End, OldSize;
+    LONGLONG End, OldSize = MAXLONGLONG;
     long Done;
     int Err;
 
@@ -1722,8 +1770,6 @@ NTSTATUS NgWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             Status = _SEH2_GetExceptionCode();
         }
         _SEH2_END;
-        if (!NT_SUCCESS(Status) && End > OldSize && OldSize < Fcb->Header.FileSize.QuadPart)
-            NgSetFileSize(Fcb, FileObject, OldSize);
     }
     else
     {
@@ -1797,6 +1843,9 @@ NTSTATUS NgWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         FileObject->Flags |= FO_FILE_MODIFIED;
     }
 out_unlock:
+    /* A failed write leaves the file at the size it had (a growth that failed part way included) */
+    if (!NT_SUCCESS(Status) && Fcb->Header.FileSize.QuadPart > OldSize)
+        NgUndoWriteGrowth(Fcb, FileObject, OldSize);
     ExReleaseResourceLite(Fcb->Header.Resource);
 out_mdl:
     if (LockedMdl)
