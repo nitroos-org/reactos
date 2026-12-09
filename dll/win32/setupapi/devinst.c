@@ -3582,29 +3582,25 @@ BOOL WINAPI SetupDiGetDeviceRegistryPropertyW(
                 break;
         }
     }
-    else if (Property == SPDRP_PHYSICAL_DEVICE_OBJECT_NAME)
-    {
-        size = (strlenW(devInfo->Data) + 1) * sizeof(WCHAR);
-
-        if (PropertyRegDataType)
-            *PropertyRegDataType = REG_SZ;
-        if (RequiredSize)
-            *RequiredSize = size;
-        if (PropertyBufferSize >= size)
-        {
-            strcpyW((LPWSTR)PropertyBuffer, devInfo->Data);
-        }
-        else
-            lError = ERROR_INSUFFICIENT_BUFFER;
-    }
     else
     {
+        DWORD Probe[2];
+        PBYTE QueryBuffer = PropertyBuffer;
+
         size = PropertyBufferSize;
+
+        /* A caller that asks for the size passes no room, which the configuration manager refuses:
+           ask with a small one and answer the call as too small when the value does not fit */
+        if (size == 0 || PropertyBuffer == NULL)
+        {
+            QueryBuffer = (PBYTE)Probe;
+            size = sizeof(Probe);
+        }
 
         cr = CM_Get_DevNode_Registry_Property_ExW(devInfo->dnDevInst,
                                                   Property + (CM_DRP_DEVICEDESC - SPDRP_DEVICEDESC),
                                                   PropertyRegDataType,
-                                                  PropertyBuffer,
+                                                  QueryBuffer,
                                                   &size,
                                                   0,
                                                   set->hMachine);
@@ -3613,6 +3609,9 @@ BOOL WINAPI SetupDiGetDeviceRegistryPropertyW(
             if (RequiredSize)
                 *RequiredSize = size;
         }
+
+        if (cr == CR_SUCCESS && QueryBuffer != PropertyBuffer && size != 0)
+            cr = CR_BUFFER_SMALL;
 
         if (cr != CR_SUCCESS)
         {
@@ -5152,7 +5151,7 @@ DevPropReadSpdrp(
 
         if (Property == SPDRP_PHYSICAL_DEVICE_OBJECT_NAME)
         {
-            /* SetupDiGetDeviceRegistryPropertyW answers this one with the instance path, which is not the name */
+            /* The name comes straight from the configuration manager, and an empty one is reported as not found */
             cr = CM_Get_DevNode_Registry_Property_ExW(DevInfo->dnDevInst, CM_DRP_PHYSICAL_DEVICE_OBJECT_NAME, RegType,
                                                       Data, Size, 0, Set->hMachine);
             if (cr == CR_SUCCESS)
