@@ -610,7 +610,7 @@ IopGetDeviceProperty(PPLUGPLAY_CONTROL_PROPERTY_DATA PropertyData)
     {
         if (BufferSize < sizeof(CM_POWER_DATA))
         {
-            BufferSize = 0;
+            BufferSize = sizeof(CM_POWER_DATA);
             Status = STATUS_BUFFER_TOO_SMALL;
         }
         else
@@ -684,7 +684,7 @@ IopGetDeviceProperty(PPLUGPLAY_CONTROL_PROPERTY_DATA PropertyData)
     {
         if (BufferSize < sizeof(DeviceNode->HardwareRemovalPolicy))
         {
-            BufferSize = 0;
+            BufferSize = sizeof(DeviceNode->HardwareRemovalPolicy);
             Status = STATUS_BUFFER_TOO_SMALL;
         }
         else
@@ -757,6 +757,14 @@ IopGetDeviceProperty(PPLUGPLAY_CONTROL_PROPERTY_DATA PropertyData)
 
         if (Status == STATUS_SUCCESS)
         {
+            /* The string properties are sized in whole characters: a caller that
+               asks with an odd length gets the same answer as with one byte less */
+            if (DeviceProperty == DevicePropertyPhysicalDeviceObjectName ||
+                DeviceProperty == DevicePropertyEnumeratorName)
+            {
+                BufferSize &= ~(ULONG)(sizeof(WCHAR) - 1);
+            }
+
             Status = IoGetDeviceProperty(DeviceObject,
                                          DeviceProperty,
                                          BufferSize,
@@ -767,7 +775,20 @@ IopGetDeviceProperty(PPLUGPLAY_CONTROL_PROPERTY_DATA PropertyData)
 
     ObDereferenceObject(DeviceObject);
 
-    if (NT_SUCCESS(Status))
+    if (Status == STATUS_BUFFER_TOO_SMALL)
+    {
+        /* Tell the caller how much room the value needs */
+        _SEH2_TRY
+        {
+            PropertyData->BufferSize = BufferSize;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+    }
+    else if (NT_SUCCESS(Status))
     {
         _SEH2_TRY
         {
