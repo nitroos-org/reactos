@@ -1140,16 +1140,10 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         SpaceAvail = 0;
 
     /* A send that cannot wait (AFD_IMMEDIATE, what msafd asks for on a non-blocking socket; no overlapped
-     * request) is not queued behind a send the transport has not taken yet, which happens once the peer's
-     * receive window is closed: its caller waits for the request to complete and nothing would tell it to try
-     * later. It fails as WSAEWOULDBLOCK and the write event comes when the transport has taken the earlier send. */
-    if (SendLength != 0 && FCB->SendIrp.InFlightRequest &&
-        (SendReq->AfdFlags & AFD_IMMEDIATE) && !(SendReq->AfdFlags & AFD_OVERLAPPED))
-    {
-        AfdWriteBlocked(FCB);
-        UnlockBuffers( SendReq->BufferArray, SendReq->BufferCount, FALSE );
-        return UnlockAndMaybeComplete( FCB, STATUS_CANT_WAIT, Irp, 0 );
-    }
+     * request) takes what fits into the send window also while the transport holds an earlier send (which
+     * happens once the peer's receive window is closed): it completes at once with those bytes, and fails as
+     * WSAEWOULDBLOCK only when the window is full. The write state of the socket follows the free space of the
+     * window, so select, WSAPoll and FD_WRITE never report a socket writable that fails the next send. */
 
     /* Make sure we've got the space */
     if (SendLength > SpaceAvail)

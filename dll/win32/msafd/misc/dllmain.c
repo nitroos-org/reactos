@@ -1649,9 +1649,9 @@ WSPSelect(IN int nfds,
             return SOCKET_ERROR;
         }
         InSets[j] |= SELECT_IN_WRITE;
+        /* Only the send state: the completion of a connect sets it too, and the connect event stays set for the
+           whole life of the socket, so it would report a socket writable that cannot take a send */
         PollInfo->Handles[j].Events |= AFD_EVENT_SEND;
-        if (Socket->SharedData->NonBlocking != 0)
-            PollInfo->Handles[j].Events |= AFD_EVENT_CONNECT;
     }
     for (i = 0; i < ExceptCount; i++)
     {
@@ -1783,13 +1783,6 @@ WSPSelect(IN int nfds,
                             Events,
                             Handle);
                         if (writefds)
-                            SelectAddResult(writefds, Handle);
-                        break;
-                    case AFD_EVENT_CONNECT:
-                        TRACE("Event %x on handle %x\n",
-                            Events,
-                            Handle);
-                        if( writefds && Socket->SharedData->NonBlocking != 0 )
                             SelectAddResult(writefds, Handle);
                         break;
                     case AFD_EVENT_OOB_RECEIVE:
