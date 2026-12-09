@@ -3824,6 +3824,53 @@ MiSetCommittedViewPageProtection(IN PEPROCESS Process,
 }
 
 /*
+ * A page made write-copy in a view that is not, by NtProtectVirtualMemory or by MEM_COMMIT, can become a private
+ * page: one page of commit, once (a copy-on-write view was charged for all its pages when it was mapped), marked in
+ * its byte of the view's table. The charge is the view's, returned when it is unmapped. The address space lock is
+ * held; the table exists when the protection is not the view's.
+ */
+static
+NTSTATUS
+MiChargeViewWriteCopy(IN PEPROCESS Process,
+                      IN PMMVAD Vad,
+                      IN ULONG_PTR StartingAddress,
+                      IN ULONG_PTR EndingAddress,
+                      IN ULONG ProtectionMask)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    PMI_VIEW_PROTECTION Table = MiGetViewProtectionTable(Vad);
+    PFN_NUMBER ChargePages = 0;
+    ULONG_PTR Vpn;
+
+    if (((ProtectionMask & MM_WRITECOPY) != MM_WRITECOPY) ||
+        ((Vad->u.VadFlags.Protection & MM_WRITECOPY) == MM_WRITECOPY))
+    {
+        return STATUS_SUCCESS;
+    }
+
+    ASSERT(Table != NULL);
+    for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
+    {
+        if (!(Table->Mask[Vpn - Vad->StartingVpn] & MI_VIEW_PROTECTION_CHARGED))
+            ChargePages++;
+    }
+    if (ChargePages == 0)
+        return STATUS_SUCCESS;
+
+    if (!MiChargeCommit(ChargePages, MiCommitUser))
+        return STATUS_COMMITMENT_LIMIT;
+    MiAddProcessCommit(Process, ChargePages);
+    Vad->u.VadFlags.CommitCharge += ChargePages;
+
+    /* The table changes with the working set lock held */
+    MiLockProcessWorkingSetUnsafe(Process, Thread);
+    for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
+        Table->Mask[Vpn - Vad->StartingVpn] |= MI_VIEW_PROTECTION_CHARGED;
+    MiUnlockProcessWorkingSetUnsafe(Process, Thread);
+    return STATUS_SUCCESS;
+}
+
+/*
  * NtProtectVirtualMemory on pages of a view of a pagefile-backed section, after the checks every view gets; the old
  * protection is that of the first page. The address space lock is held. Every PTE that changed while it was valid
  * is flushed from the TB of the processors that run the process
@@ -3842,9 +3889,6 @@ MiProtectViewPages(IN PEPROCESS Process,
     PETHREAD Thread = PsGetCurrentThread();
     ULONG_PTR Va, Vpn;
     PMMPTE PointerPte;
-    PMI_VIEW_PROTECTION Table;
-    PFN_NUMBER ChargePages = 0;
-    BOOLEAN Charge;
     MM_TB_FLUSH_LIST FlushList;
     PMMPFN ReleasePfn[32];
     ULONG ReleaseCount = 0;
@@ -3865,38 +3909,17 @@ MiProtectViewPages(IN PEPROCESS Process,
     }
 
     /* A page given a protection other than the view's needs the table */
-    Table = MiGetViewProtectionTable(Vad);
-    if ((Table == NULL) && (ProtectionMask != Vad->u.VadFlags.Protection))
+    if ((MiGetViewProtectionTable(Vad) == NULL) && (ProtectionMask != Vad->u.VadFlags.Protection))
     {
         Status = MiAllocateViewProtection(Process, Vad, Vad->EndingVpn - Vad->StartingVpn + 1);
         if (!NT_SUCCESS(Status))
             return Status;
-        Table = MiGetViewProtectionTable(Vad);
     }
 
-    /*
-     * A page made write-copy in a view that is not can become a private page: one page of commit, once (a
-     * copy-on-write view was charged for all its pages when it was mapped). The charge is the view's, returned
-     * when it is unmapped.
-     */
-    Charge = ((ProtectionMask & MM_WRITECOPY) == MM_WRITECOPY) &&
-             ((Vad->u.VadFlags.Protection & MM_WRITECOPY) != MM_WRITECOPY);
-    if (Charge)
-    {
-        ASSERT(Table != NULL);
-        for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
-        {
-            if (!(Table->Mask[Vpn - Vad->StartingVpn] & MI_VIEW_PROTECTION_CHARGED))
-                ChargePages++;
-        }
-        if (ChargePages != 0)
-        {
-            if (!MiChargeCommit(ChargePages, MiCommitUser))
-                return STATUS_COMMITMENT_LIMIT;
-            MiAddProcessCommit(Process, ChargePages);
-            Vad->u.VadFlags.CommitCharge += ChargePages;
-        }
-    }
+    /* A page made write-copy is charged before anything changes */
+    Status = MiChargeViewWriteCopy(Process, Vad, StartingAddress, EndingAddress, ProtectionMask);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     MmInitializeTbFlushList(&FlushList, FALSE);
     MiLockProcessWorkingSetUnsafe(Process, Thread);
@@ -3920,8 +3943,6 @@ MiProtectViewPages(IN PEPROCESS Process,
                 MiReleaseProtectedPages(&FlushList, ReleasePfn, &ReleaseCount);
         }
 
-        if (Charge)
-            Table->Mask[Vpn - Vad->StartingVpn] |= MI_VIEW_PROTECTION_CHARGED;
         MiSetViewPageProtection(Vad, Vpn, ProtectionMask);
     }
 
@@ -7572,6 +7593,17 @@ RetryCommit:
             Status = MiAllocateViewProtection(Process,
                                               FoundVad,
                                               FoundVad->EndingVpn - FoundVad->StartingVpn + 1);
+            if (!NT_SUCCESS(Status))
+                goto FailPath;
+        }
+
+        //
+        // A write-copy commit in a view that is not: each page can become a private copy and is charged for it,
+        // as a page made write-copy by NtProtectVirtualMemory is, before anything is committed
+        //
+        if (MiIsPrototypeViewVad(FoundVad))
+        {
+            Status = MiChargeViewWriteCopy(Process, FoundVad, StartingAddress, EndingAddress, ProtectionMask);
             if (!NT_SUCCESS(Status))
                 goto FailPath;
         }
