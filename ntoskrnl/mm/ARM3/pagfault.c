@@ -1123,24 +1123,27 @@ MiCompleteProtoPteFault(IN BOOLEAN StoreInstruction,
 
         /* Remember that we used the original protection */
         OriginalProtection = TRUE;
-
-        /* Check if this was a write on a read only proto */
-        if ((StoreInstruction) && !(Protection & MM_READWRITE))
-        {
-            /* Clear the flag */
-            StoreInstruction = 0;
-        }
     }
 
-    /* Check if this was a write on a non-COW page */
+    /*
+     * A write to a page this mapping cannot write does not dirty it: the PTE built below is read-only and the write
+     * faults again on it. With the protection taken from the PTE this happens to a page of a pagefile-backed view
+     * whose mapping a protection change removed (no access) and gave back read-only while a write that had faulted
+     * on the earlier translation waited for the working set lock
+     */
+    if ((StoreInstruction) && !(Protection & MM_READWRITE))
+    {
+        /* Clear the flag */
+        StoreInstruction = 0;
+    }
+
+    /* Check if this was a write on a non-COW page. The page of a pagefile-backed section has a demand-zero original
+       PTE (that of the segment), the page of a mapped file one that points to the file */
     DirtyPage = FALSE;
     if ((StoreInstruction) && ((Protection & MM_WRITECOPY) != MM_WRITECOPY))
     {
         /* Then the page should be marked dirty */
         DirtyPage = TRUE;
-
-        /* ReactOS check */
-        ASSERT(Pfn1->OriginalPte.u.Soft.Prototype != 0);
     }
 
     /* Did we get a locked incoming PFN? */
