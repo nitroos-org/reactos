@@ -480,6 +480,96 @@ TestFirstRead(void)
     VirtualFree(Base, 0, MEM_RELEASE);
 }
 
+/* --- two threads write while a third resets: no write is missed ------------------------------------------------- */
+
+#define MW_PAGES 256
+static PUCHAR MwBase;
+static volatile LONG MwStop;
+static volatile LONG MwStarted[MW_PAGES], MwDone[MW_PAGES];
+
+static DWORD WINAPI
+MissedWriteThread(PVOID Param)
+{
+    ULONG Seed = (ULONG)(ULONG_PTR)Param * 2654435761u + 1;
+    volatile UCHAR Sink;
+
+    while (!MwStop)
+    {
+        ULONG p;
+
+        Seed = Seed * 1664525u + 1013904223u;
+        p = (Seed >> 8) % MW_PAGES;
+        /* Half of the writes come after a read of the page, which may be the first touch */
+        if (Seed & 0x80000000)
+        {
+            Sink = MwBase[p * PG];
+            (void)Sink;
+        }
+        InterlockedIncrement(&MwStarted[p]);
+        MwBase[p * PG + 1] = (UCHAR)Seed;
+        InterlockedIncrement(&MwDone[p]);
+    }
+    return 0;
+}
+
+/* One batch: a write that started after the previous batch returned and is complete before this one is called
+   must be listed by it. Before holds the number of writes started when the previous batch returned; more writes
+   completed now than were started then means at least one of the completed ones started later */
+static ULONG
+MissedWriteBatch(LONG *Before)
+{
+    PVOID Pages[MW_PAGES];
+    ULONG_PTR Count = MW_PAGES;
+    ULONG Granularity, i, Missed = 0;
+    LONG Now[MW_PAGES];
+    BOOLEAN Listed[MW_PAGES] = { 0 };
+
+    for (i = 0; i < MW_PAGES; i++) Now[i] = MwDone[i];
+    if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, MwBase, MW_PAGES * PG, Pages, &Count, &Granularity) != 0)
+        return 0xFFFF;
+    for (i = 0; i < Count; i++) Listed[((PUCHAR)Pages[i] - MwBase) / PG] = TRUE;
+    for (i = 0; i < MW_PAGES; i++)
+    {
+        if (Now[i] > Before[i] && !Listed[i]) Missed++;
+        Before[i] = MwStarted[i];
+    }
+    return Missed;
+}
+
+static ULONG
+RunMissedWrites(DWORD Milliseconds, ULONG *Rounds)
+{
+    DWORD End = GetTickCount() + Milliseconds;
+    ULONG Missed = 0;
+
+    *Rounds = 0;
+    while ((LONG)(End - GetTickCount()) > 0)
+    {
+        HANDLE Threads[2];
+        LONG Before[MW_PAGES];
+        DWORD RoundEnd = GetTickCount() + 200;
+        ULONG i;
+
+        MwBase = VirtualAlloc(NULL, MW_PAGES * PG, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+        if (!MwBase) return 0xFFFF;
+        MwStop = 0;
+        for (i = 0; i < MW_PAGES; i++) MwStarted[i] = MwDone[i] = 0;
+        for (i = 0; i < MW_PAGES; i++) Before[i] = 0;
+        Threads[0] = CreateThread(NULL, 0, MissedWriteThread, (PVOID)1, 0, NULL);
+        Threads[1] = CreateThread(NULL, 0, MissedWriteThread, (PVOID)2, 0, NULL);
+        while ((LONG)(RoundEnd - GetTickCount()) > 0)
+            Missed += MissedWriteBatch(Before);
+        MwStop = 1;
+        WaitForMultipleObjects(2, Threads, TRUE, INFINITE);
+        CloseHandle(Threads[0]);
+        CloseHandle(Threads[1]);
+        Missed += MissedWriteBatch(Before);
+        VirtualFree(MwBase, 0, MEM_RELEASE);
+        (*Rounds)++;
+    }
+    return Missed;
+}
+
 START_TEST(WriteWatch)
 {
     PUCHAR Base = VirtualAlloc(NULL, PG, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
@@ -496,6 +586,11 @@ START_TEST(WriteWatch)
 
     TestProtect();
     TestFirstRead();
+    {
+        ULONG Rounds, Missed = RunMissedWrites(3000, &Rounds);
+
+        ok(Missed == 0, "%lu writes were missed in %lu rounds\n", Missed, Rounds);
+    }
     TestPartialRelease();
     TestReadWhileReset();
     TestFirstTouchRace();
