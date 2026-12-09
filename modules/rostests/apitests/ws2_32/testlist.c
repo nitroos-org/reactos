@@ -85,6 +85,7 @@ extern void func_ReverseLookup(void);
 extern void func_ReverseLookup6(void);
 extern void func_open_osfhandle(void);
 extern void func_rcvbuf(void);
+extern void func_rcvmemory(void);
 extern void func_rcvwindow(void);
 extern void func_rawsock(void);
 extern void func_recv(void);
@@ -220,6 +221,7 @@ const struct test winetest_testlist[] =
     { "ReverseLookup", func_ReverseLookup },
     { "ReverseLookup6", func_ReverseLookup6 },
     { "rcvbuf", func_rcvbuf },
+    { "rcvmemory", func_rcvmemory },
     { "rcvwindow", func_rcvwindow },
     { "rawsock", func_rawsock },
     { "recv", func_recv },

@@ -81,6 +81,7 @@ list(APPEND SOURCE
     ReverseLookup6.c
     rawsock.c
     rcvbuf.c
+    rcvmemory.c
     rcvwindow.c
     recv.c
     WSARecvMsg.c
