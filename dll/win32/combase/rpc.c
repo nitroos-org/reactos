@@ -2456,7 +2456,8 @@ static PSECURITY_DESCRIPTOR rpc_endpoint_descriptor(void)
         if (!GetAce(dacl, i, &ace))
             continue;
         allowed = ace;
-        if (allowed->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || !(allowed->Mask & (COM_RIGHTS_EXECUTE | GENERIC_ALL)))
+        /* COM_RIGHTS_EXECUTE itself: the check of each call does not map generic rights in an entry either */
+        if (allowed->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || !(allowed->Mask & COM_RIGHTS_EXECUTE))
             continue;
         if (!ConvertSidToStringSidW((PSID)&allowed->SidStart, &sid))
             continue;
