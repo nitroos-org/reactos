@@ -900,10 +900,13 @@ MiRemoveMappedView(IN PEPROCESS CurrentProcess,
                              (Vad->EndingVpn << PAGE_SHIFT) | (PAGE_SIZE - 1),
                              Vad);
 
+    /* The protection table of its pages goes with the view */
+    MiFreeViewProtection(CurrentProcess, Vad);
+
     /* Release the working set */
     MiUnlockProcessWorkingSetUnsafe(CurrentProcess, CurrentThread);
 
-    /* A copy-on-write view gives back its charge */
+    /* A copy-on-write view gives back its charge, with the pages made write-copy in it */
     MiReturnProcessCommit(CurrentProcess, Vad->u.VadFlags.CommitCharge);
 
     /* Lock the PFN database */
@@ -1653,8 +1656,8 @@ MiMapViewOfDataSection(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    /* u4 holds the protection table of the view's pages (MI_VIEW_PROTECTION), none yet */
     RtlZeroMemory(Vad, sizeof(MMVAD_LONG));
-    Vad->u4.Banked = (PVOID)(ULONG_PTR)0xDEADBABEDEADBABEULL;
 
     /* Write all the data required in the VAD for handling a fault */
     Vad->ControlArea = ControlArea;
@@ -1795,6 +1798,23 @@ MiMapViewOfDataSection(
         return Status;
     }
 
+    /*
+     * A guard view: the first access to each page removes its guard, which is recorded in the protection table of
+     * the view. The fault path never allocates it, so it exists before the view can be touched.
+     */
+    if ((ProtectionMask & MM_PROTECT_SPECIAL) == MM_GUARDPAGE)
+    {
+        Status = MiAllocateViewProtection(Process, (PMMVAD)Vad, ViewSizeInPages);
+        if (!NT_SUCCESS(Status))
+        {
+            MiReturnCommit(ViewCommit);
+            ExFreePoolWithTag(Vad, 'ldaV');
+            MiDereferenceControlArea(ControlArea);
+            PsReturnProcessNonPagedPoolQuota(Process, sizeof(MMVAD_LONG));
+            return Status;
+        }
+    }
+
     /* Insert the VAD */
     Status = MiInsertVadEx2((PMMVAD)Vad,
                             &StartAddress,
@@ -1808,6 +1828,7 @@ MiMapViewOfDataSection(
     {
         /* The committed prototype PTEs stay committed: the segment keeps their charge */
         MiReturnCommit(ViewCommit);
+        MiFreeViewProtection(Process, (PMMVAD)Vad);
         ExFreePoolWithTag(Vad, 'ldaV');
         MiDereferenceControlArea(ControlArea);
 

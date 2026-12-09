@@ -2039,20 +2039,27 @@ MiQueryAddressState(IN PVOID Va,
                 /* Get protection state of this page */
                 Protect = MiGetPageProtection(PointerPte);
 
-                /* A resident page of a section view (not private memory) keeps the protection of the view, whatever
-                 * the hardware PTE says: a read fault maps it read-only and a write dirties it. Only a page that
-                 * copy-on-write replaced by a private copy changed, to the writable form (Windows 10 22H2 measured). */
-                if (TempPte.u.Hard.Valid && !Vad->u.VadFlags.PrivateMemory && Vad->ControlArea)
+                /* A page of a section view has the protection its view gives it (the view's, unless it was
+                 * changed), whatever the hardware PTE says: a read fault maps it read-only and a write dirties it.
+                 * A page that copy-on-write replaced by a private copy has the writable form (Windows 10 22H2
+                 * measured for copy-on-write views) */
+                if (MiIsPrototypeViewVad(Vad))
                 {
-                    PMMPFN SectionPfn = MiGetPfnEntry(TempPte.u.Hard.PageFrameNumber);
-                    ULONG ViewProtect = Vad->u.VadFlags.Protection;
+                    BOOLEAN PrivateCopy;
 
-                    if (SectionPfn)
+                    if (TempPte.u.Hard.Valid)
                     {
-                        if (!SectionPfn->u3.e1.PrototypePte && ((ViewProtect & 5) == MM_WRITECOPY))
-                            ViewProtect &= ~1;
-                        Protect = MmProtectToValue[ViewProtect];
+                        PMMPFN SectionPfn = MiGetPfnEntry(TempPte.u.Hard.PageFrameNumber);
+
+                        PrivateCopy = (SectionPfn != NULL) && !SectionPfn->u3.e1.PrototypePte;
                     }
+                    else
+                    {
+                        /* Out of the working set: a private copy is a transition or paging file PTE */
+                        PrivateCopy = !TempPte.u.Soft.Prototype;
+                    }
+                    Protect = MmProtectToValue[MiGetViewPageProtection(Vad, (ULONG_PTR)Va >> PAGE_SHIFT,
+                                                                       PrivateCopy)];
                 }
 
                 /* Check if this PTE points to a prototype PTE of a section */
@@ -2113,7 +2120,7 @@ MiQueryAddressState(IN PVOID Va,
                     /* Unless this is a memory-mapped file, handle it like private VAD */
                     State = MEM_COMMIT;
                     ASSERT(Vad->u.VadFlags.VadType != VadImageMap);
-                    Protect = MmProtectToValue[Vad->u.VadFlags.Protection];
+                    Protect = MmProtectToValue[MiGetViewPageProtection(Vad, (ULONG_PTR)Va >> PAGE_SHIFT, FALSE)];
                 }
 
                 /* We should re-lock the working set */
@@ -3451,6 +3458,113 @@ MiIsEntireRangeCommitted(IN ULONG_PTR StartingAddress,
 
     /* All PTEs seem valid, and no VAD checks failed, the range is okay */
     return TRUE;
+}
+
+/*
+ * The protection of one page of a view of a pagefile-backed section (see MI_VIEW_PROTECTION). PrivateCopy: the
+ * process PTE maps (or, out of the working set, keeps) a private copy that copy-on-write made: a write-copy
+ * protection is then the writable one, as for a whole copy-on-write view.
+ */
+ULONG
+NTAPI
+MiGetViewPageProtection(IN PMMVAD Vad,
+                        IN ULONG_PTR Vpn,
+                        IN BOOLEAN PrivateCopy)
+{
+    PMI_VIEW_PROTECTION Table = MiGetViewProtectionTable(Vad);
+    ULONG Protection = 0;
+
+    ASSERT((Vpn >= Vad->StartingVpn) && (Vpn <= Vad->EndingVpn));
+    if (Table != NULL)
+        Protection = Table->Mask[Vpn - Vad->StartingVpn] & MI_VIEW_PROTECTION_MASK;
+    if (Protection == 0)
+        Protection = (ULONG)Vad->u.VadFlags.Protection;
+
+    /* MM_WRITECOPY -> MM_READWRITE, MM_EXECUTE_WRITECOPY -> MM_EXECUTE_READWRITE */
+    if (PrivateCopy && ((Protection & MM_WRITECOPY) == MM_WRITECOPY))
+        Protection &= ~(ULONG)(MM_WRITECOPY & ~MM_READWRITE);
+
+    return Protection;
+}
+
+/* Record the protection of one page of a view; the caller keeps its process PTE in line with it */
+VOID
+NTAPI
+MiSetViewPageProtection(IN PMMVAD Vad,
+                        IN ULONG_PTR Vpn,
+                        IN ULONG ProtectionMask)
+{
+    PMI_VIEW_PROTECTION Table = MiGetViewProtectionTable(Vad);
+    PUCHAR Entry;
+
+    ASSERT(MM_ANY_WS_LOCK_HELD_EXCLUSIVE(PsGetCurrentThread()));
+    ASSERT((Vpn >= Vad->StartingVpn) && (Vpn <= Vad->EndingVpn));
+    ASSERT((ProtectionMask & ~MI_VIEW_PROTECTION_MASK) == 0);
+
+    if (Table == NULL)
+    {
+        /* Without a table every page has the protection of the view */
+        ASSERT(ProtectionMask == Vad->u.VadFlags.Protection);
+        return;
+    }
+
+    Entry = &Table->Mask[Vpn - Vad->StartingVpn];
+    *Entry = (UCHAR)((*Entry & MI_VIEW_PROTECTION_CHARGED) |
+                     ((ProtectionMask == Vad->u.VadFlags.Protection) ? 0 : ProtectionMask));
+}
+
+/*
+ * Give a view its protection table (all pages: the protection of the view), charged to the process. NumberOfPages is
+ * the size of the view (its VAD may not be inserted yet).
+ */
+NTSTATUS
+NTAPI
+MiAllocateViewProtection(IN PEPROCESS Process,
+                         IN PMMVAD Vad,
+                         IN PFN_NUMBER Pages)
+{
+    PMI_VIEW_PROTECTION Table;
+    SIZE_T Size;
+    NTSTATUS Status;
+
+    ASSERT(MiGetViewProtectionTable(Vad) == NULL);
+
+    if (Pages > (MAXULONG_PTR - FIELD_OFFSET(MI_VIEW_PROTECTION, Mask)))
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Size = FIELD_OFFSET(MI_VIEW_PROTECTION, Mask) + Pages;
+
+    Status = PsChargeProcessNonPagedPoolQuota(Process, Size);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Table = ExAllocatePoolZero(NonPagedPool, Size, 'pVmM');
+    if (Table == NULL)
+    {
+        PsReturnProcessNonPagedPoolQuota(Process, Size);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Table->NumberOfPages = Pages;
+    Table->PoolSize = Size;
+
+    /* A zeroed table says what no table says: the fault path may see either */
+    InterlockedExchangePointer(&((PMMVAD_LONG)Vad)->u4.Banked, Table);
+    return STATUS_SUCCESS;
+}
+
+/* The view is out of the VAD tree and its PTEs are gone */
+VOID
+NTAPI
+MiFreeViewProtection(IN PEPROCESS Process,
+                     IN PMMVAD Vad)
+{
+    PMI_VIEW_PROTECTION Table = MiGetViewProtectionTable(Vad);
+
+    if (Table == NULL)
+        return;
+
+    ((PMMVAD_LONG)Vad)->u4.Banked = NULL;
+    PsReturnProcessNonPagedPoolQuota(Process, Table->PoolSize);
+    ExFreePoolWithTag(Table, 'pVmM');
 }
 
 /*
