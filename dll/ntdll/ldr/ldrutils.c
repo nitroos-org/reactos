@@ -1405,6 +1405,18 @@ SkipCheck:
         return STATUS_INVALID_IMAGE_FORMAT;
     }
 
+#ifdef _M_IX86
+    /* A 32-bit process runs code of the i386 machine only. Under WoW64 the kernel maps an image of another machine
+       (a 64-bit DLL) as if it were a relocatable one and says STATUS_IMAGE_NOT_AT_BASE, so the loader has to look at
+       the machine itself: such a DLL is not loaded and its entry point is never called */
+    if (NtHeaders->FileHeader.Machine != IMAGE_FILE_MACHINE_I386)
+    {
+        NtUnmapViewOfSection(NtCurrentProcess(), ViewBase);
+        NtClose(SectionHandle);
+        return STATUS_INVALID_IMAGE_FORMAT;
+    }
+#endif
+
 #ifdef _WIN64
     /* An IL-only assembly for any CPU is loaded as data for the runtime. The kernel says the machine is not ours
        when the image has code, and it is not relocated either way. An import is no such load: Windows fails the
