@@ -271,6 +271,8 @@ TestPartialRelease(void)
     ok(Base != NULL, "VirtualAlloc failed: %lu\n", GetLastError());
     if (!Base) return;
     for (i = 16; i < 32; i++) (void)*(volatile UCHAR *)(Base + i * PG);
+    /* The first read of a page is reported: clear it, so that only the writes below are listed */
+    (void)WatchedPages(Base + 16 * PG, 16 * PG, WRITE_WATCH_FLAG_RESET, Pages, 32);
     Base[17 * PG] = 1;
     Free = Base + 8 * PG; Size = 4 * PG;
     Status = NtFreeVirtualMemory(NtCurrentProcess(), &Free, &Size, MEM_RELEASE);
@@ -443,6 +445,41 @@ TestStaleVadBlock(void)
     VirtualFree(Watched, 0, MEM_RELEASE);
 }
 
+/* --- the first touch of a page by a read ------------------------------------------------------------------------ */
+
+static void
+TestFirstRead(void)
+{
+    PUCHAR Base = VirtualAlloc(NULL, 8 * PG, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+    PVOID Pages[8];
+    ULONG_PTR Count;
+    volatile UCHAR Sink;
+
+    ok(Base != NULL, "VirtualAlloc failed: %lu\n", GetLastError());
+    if (!Base) return;
+
+    /* A page that was never touched and is read first is reported: the read maps it for the first time */
+    Sink = Base[5 * PG];
+    (void)Sink;
+    Count = WatchedPages(Base, 8 * PG, 0, Pages, 8);
+    ok(Count == 1 && Pages[0] == Base + 5 * PG, "Count = %Iu after a read of an untouched page\n", Count);
+
+    /* Once reported and reset, a read of the same page reports nothing */
+    ResetWriteWatch(Base, 8 * PG);
+    Sink = Base[5 * PG];
+    Count = WatchedPages(Base, 8 * PG, 0, Pages, 8);
+    ok(Count == 0, "Count = %Iu after a read of a page that was reset\n", Count);
+
+    /* A write to a page that a read mapped is reported once the watch was reset */
+    Sink = Base[6 * PG];
+    ResetWriteWatch(Base, 8 * PG);
+    Base[6 * PG] = 1;
+    Count = WatchedPages(Base, 8 * PG, 0, Pages, 8);
+    ok(Count == 1 && Pages[0] == Base + 6 * PG, "Count = %Iu after a write behind a read\n", Count);
+
+    VirtualFree(Base, 0, MEM_RELEASE);
+}
+
 START_TEST(WriteWatch)
 {
     PUCHAR Base = VirtualAlloc(NULL, PG, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
@@ -458,6 +495,7 @@ START_TEST(WriteWatch)
     VirtualFree(Base, 0, MEM_RELEASE);
 
     TestProtect();
+    TestFirstRead();
     TestPartialRelease();
     TestReadWhileReset();
     TestFirstTouchRace();
