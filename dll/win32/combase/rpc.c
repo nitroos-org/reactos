@@ -2353,6 +2353,10 @@ HRESULT rpc_resolve_oxid(OXID oxid, OXID_INFO *oxid_info)
  * label, and every call from another process is checked against it; without one the endpoint is the default one.
  */
 static PSECURITY_DESCRIPTOR com_access_descriptor;
+/* Whether a caller below the integrity label of the descriptor is refused: when it has a label, or a DACL (its endpoint
+   then has no label, which counts as Medium); a NULL DACL without a label gets the default endpoint, which admits every
+   level */
+static BOOL com_access_label_applies;
 
 /* Keeps a self-relative copy of the descriptor, with the user of the process as owner and group where it has none
    (an access check needs both) */
@@ -2365,7 +2369,9 @@ void rpc_set_access_descriptor(PSECURITY_DESCRIPTOR sd)
     union { TOKEN_USER user; BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } user;
     PSECURITY_DESCRIPTOR copy;
     HANDLE token;
-    DWORD len = 0;
+    DWORD len = 0, i;
+    BOOL label;
+    void *ace;
 
     if (com_access_descriptor || !IsValidSecurityDescriptor(sd))
         return;
@@ -2399,7 +2405,13 @@ void rpc_set_access_descriptor(PSECURITY_DESCRIPTOR sd)
         free(copy);
         return;
     }
-    com_access_descriptor = copy;
+
+    /* An entry of the SACL that cannot be read counts as a label */
+    label = (dacl != NULL);
+    for (i = 0; sacl && !label && i < sacl->AceCount; i++)
+        label = !GetAce(sacl, i, &ace) || ((ACE_HEADER *)ace)->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE;
+    com_access_label_applies = label;
+    InterlockedExchangePointer(&com_access_descriptor, copy);
 }
 
 /* The descriptor of an endpoint for com_access_descriptor: the principals the descriptor grants a COM right to and the
@@ -2472,15 +2484,25 @@ static PSECURITY_DESCRIPTOR rpc_endpoint_descriptor(void)
 }
 
 /* Whether the caller of a call may call the objects of this process: always without a descriptor and for a caller in
-   this process; otherwise the access check of the caller's token against the descriptor for COM_RIGHTS_EXECUTE */
+   this process; otherwise the access check of the caller's token against the descriptor for COM_RIGHTS_EXECUTE.
+   A token below the integrity label of a descriptor keeps at most the read and execute rights of the mapping (the
+   policy of the label decides which); where the label applies, the mapping puts COM_RIGHTS_EXECUTE in neither, so
+   such a caller is refused whatever the policy, as the endpoint (no write up) refuses it. */
 static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding)
 {
-    static const GENERIC_MAPPING mapping =
+    static const GENERIC_MAPPING label_mapping =
+    {
+        STANDARD_RIGHTS_READ, COM_RIGHTS_EXECUTE, STANDARD_RIGHTS_EXECUTE,
+        COM_RIGHTS_EXECUTE | COM_RIGHTS_EXECUTE_LOCAL | COM_RIGHTS_EXECUTE_REMOTE | COM_RIGHTS_ACTIVATE_LOCAL |
+        COM_RIGHTS_ACTIVATE_REMOTE
+    };
+    static const GENERIC_MAPPING no_label_mapping =
     {
         COM_RIGHTS_EXECUTE, COM_RIGHTS_EXECUTE, COM_RIGHTS_EXECUTE,
         COM_RIGHTS_EXECUTE | COM_RIGHTS_EXECUTE_LOCAL | COM_RIGHTS_EXECUTE_REMOTE | COM_RIGHTS_ACTIVATE_LOCAL |
         COM_RIGHTS_ACTIVATE_REMOTE
     };
+    const GENERIC_MAPPING *mapping = com_access_label_applies ? &label_mapping : &no_label_mapping;
     PRIVILEGE_SET privileges;
     DWORD privileges_len = sizeof(privileges), granted = 0;
     BOOL status = FALSE;
@@ -2500,7 +2522,7 @@ static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding)
     if (!token)
         return FALSE;
 
-    if (!AccessCheck(com_access_descriptor, token, COM_RIGHTS_EXECUTE, (PGENERIC_MAPPING)&mapping, &privileges,
+    if (!AccessCheck(com_access_descriptor, token, COM_RIGHTS_EXECUTE, (PGENERIC_MAPPING)mapping, &privileges,
                      &privileges_len, &granted, &status))
         status = FALSE;
     CloseHandle(token);
