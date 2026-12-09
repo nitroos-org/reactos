@@ -557,8 +557,36 @@ Cleanup:
     DeleteDC(hdc);
 }
 
+/* Marlett has no space and no glyph for U+FFFE. The space is taken from a linked font; a character that no font has is then
+   measured as the default glyph of the font in use (Marlett), and that glyph must be looked up in Marlett, not in the font the
+   character before it came from: it used to be looked up in the linked font, and the index it gave (1388 here) does not
+   exist in Marlett, so the measurement failed (ERROR_GEN_FAILURE) and DrawText went on with extents it had not been given. */
+static void Test_SymbolFontMissingAfterFallback(void)
+{
+    static const WCHAR spaceNonchar[] = { ' ', 0xFFFE };
+    static const WCHAR whole[] = { 's', 0xE123, ' ', 'g', ' ', 0xFFFE, ' ', 'e' };
+    HDC hdc = CreateCompatibleDC(NULL);
+    LOGFONTW lf = { 0 };
+    HFONT hfont, hOld;
+
+    lf.lfHeight = -16;
+    lf.lfWeight = FW_NORMAL;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    StringCchCopyW(lf.lfFaceName, ARRAYSIZE(lf.lfFaceName), L"Marlett");
+    hfont = CreateFontIndirectW(&lf);
+    hOld = SelectObject(hdc, hfont);
+
+    CheckDx(hdc, GetTextExtentExPointW, "Marlett, space then U+FFFE", spaceNonchar, ARRAYSIZE(spaceNonchar));
+    CheckDx(hdc, GetTextExtentExPointW, "Marlett, text with missing characters", whole, ARRAYSIZE(whole));
+
+    SelectObject(hdc, hOld);
+    DeleteObject(hfont);
+    DeleteDC(hdc);
+}
+
 START_TEST(GetTextExtentExPoint)
 {
+    Test_SymbolFontMissingAfterFallback();
     Test_GetTextExtentExPoint();
     Test_SurrogateExtents();
     Test_SurrogateDraw();
