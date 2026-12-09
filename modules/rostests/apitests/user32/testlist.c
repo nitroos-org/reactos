@@ -254,6 +254,7 @@ extern void func_DialogDpiBehavior(void);
 extern void func_GetIconInfoEx(void);
 extern void func_CreateAcceleratorTable(void);
 extern void func_DialogProcException(void);
+extern void func_CallbackFault(void);
 extern void func_CreateDesktopEx(void);
 extern void func_DesktopHeapLeak(void);
 extern void func_DesktopChildStart(void);
@@ -512,6 +513,7 @@ const struct test winetest_testlist[] =
     { "GetIconInfoEx", func_GetIconInfoEx },
     { "CreateAcceleratorTable", func_CreateAcceleratorTable },
     { "DialogProcException", func_DialogProcException },
+    { "CallbackFault", func_CallbackFault },
     { "CreateDesktopEx", func_CreateDesktopEx },
     { "DesktopHeapLeak", func_DesktopHeapLeak },
     { "DesktopChildStart", func_DesktopChildStart },

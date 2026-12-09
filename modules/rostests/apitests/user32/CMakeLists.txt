@@ -222,6 +222,7 @@ list(APPEND SOURCE
     GetIconInfoEx.c
     CreateAcceleratorTable.c
     DialogProcException.c
+    CallbackFault.c
     CreateDesktopEx.c
     DesktopHeapLeak.c
     DesktopChildStart.c
