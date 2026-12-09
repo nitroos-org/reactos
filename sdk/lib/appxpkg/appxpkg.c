@@ -603,19 +603,20 @@ done:
 #define MAX_XML_DEPTH       16
 #define MAX_ATTRIBUTES      16
 
-/* what any document may use at most: the limits of a handler are at most these */
+/* the manifest's limits (deeper and with more attributes than a block map; its walk has its memory allocated) */
 #define XML_DEPTH_CAP       32
 #define XML_ATTRIBUTES_CAP  64
 
+/* (pointers first: no padding on 64-bit, the walker keeps 16 of these on the signature check's stack) */
 struct xml_attr
 {
     const char *name;
-    DWORD name_len;
     char *value;
-    DWORD value_len;
     /* set by xml_namespaces: the attribute's namespace (NULL: none, also for declarations) and where its local name
      * starts in NAME */
     const char *uri;
+    DWORD name_len;
+    DWORD value_len;
     DWORD uri_len, local;
 };
 
@@ -1046,17 +1047,37 @@ static BOOL map_end(void *context, int depth)
     return TRUE;
 }
 
-/* Namespace declarations in scope */
+/* Namespace declarations in scope (pointers first: no padding on 64-bit, 272 of these are on the stack) */
 struct xml_ns
 {
     const char *prefix;
-    DWORD prefix_len;
     const char *uri;    /* NULL or empty: no namespace */
+    DWORD prefix_len;
     DWORD uri_len;
 };
 
-/* declarations in scope at most: more than a block map can make within its limits ((16 + 1) * 16) */
-#define MAX_XML_NS 512
+/* declarations in scope at most: for a block map, all it can make within its limits; for a manifest, 512 */
+#define MAX_XML_NS ((MAX_XML_DEPTH + 1) * MAX_ATTRIBUTES)
+#define MANIFEST_XML_NS 512
+
+/* An element the walker has open */
+struct xml_level
+{
+    const char *name;
+    DWORD len;
+    DWORD ns_count;
+};
+
+/* The walker's memory, given by its caller: LEVELS for the handler's max_depth, ATTRS for its max_attributes, NS for
+ * MAX_NS declarations in scope. A block map's walk keeps them on the stack, of the sizes the signature check always
+ * had; a manifest's walk (twice as deep, four times the attributes) allocates them. */
+struct xml_work
+{
+    struct xml_level *levels;
+    struct xml_attr *attrs;
+    struct xml_ns *ns;
+    DWORD max_ns;
+};
 
 static const char xml_ns_uri[] = "http://www.w3.org/XML/1998/namespace";
 static const char xmlns_ns_uri[] = "http://www.w3.org/2000/xmlns/";
@@ -1092,7 +1113,7 @@ static BOOL xml_is_xmlns(const struct xml_attr *a)
 
 /* Takes the namespace declarations of an element's attributes into NS and checks the attributes' names: every
  * prefix declared, no two attributes with the same namespace and local name */
-static BOOL xml_namespaces(struct xml_attr *attrs, DWORD count, struct xml_ns *ns, DWORD *ns_count)
+static BOOL xml_namespaces(struct xml_attr *attrs, DWORD count, struct xml_ns *ns, DWORD *ns_count, DWORD max_ns)
 {
     DWORD i, j;
 
@@ -1115,7 +1136,7 @@ static BOOL xml_namespaces(struct xml_attr *attrs, DWORD count, struct xml_ns *n
         /* a namespace name is a URI: no white space, no characters a URI cannot hold */
         for (j = 0; j < a->value_len; j++)
             if ((BYTE)a->value[j] <= ' ' || strchr("\"<>\\^`{|}", a->value[j])) return FALSE;
-        if (*ns_count == MAX_XML_NS) return FALSE;
+        if (*ns_count == max_ns) return FALSE;
         ns[*ns_count].prefix = a->name + prefix_len;
         ns[*ns_count].prefix_len = a->name_len - prefix_len;
         ns[*ns_count].uri = a->value;
@@ -1145,18 +1166,18 @@ static BOOL xml_namespaces(struct xml_attr *attrs, DWORD count, struct xml_ns *n
 }
 
 /* Walks the document in DATA (LEN bytes, changed in place): UTF-8 XML 1.0 with namespaces; no document type, no
- * CDATA; character data only inside the root and only for a handler that takes it */
-static BOOL xml_walk(const struct xml_handler *h, void *context, char *data, DWORD len)
+ * CDATA; character data only inside the root and only for a handler that takes it. W: the walker's memory for H's
+ * limits. */
+static BOOL xml_walk(const struct xml_handler *h, const struct xml_work *w, void *context, char *data, DWORD len)
 {
-    struct { const char *name; DWORD len; DWORD ns_count; } stack[XML_DEPTH_CAP];
-    struct xml_attr attrs[XML_ATTRIBUTES_CAP];
-    struct xml_ns ns[MAX_XML_NS];
+    struct xml_level *stack = w->levels;
+    struct xml_attr *attrs = w->attrs;
+    struct xml_ns *ns = w->ns;
     char *p = data, *end = data + len, *start;
     DWORD ns_count = 0;
     int depth = 0;
     BOOL root_done = FALSE, root_seen = FALSE;
 
-    if (h->max_depth > XML_DEPTH_CAP || h->max_attributes > XML_ATTRIBUTES_CAP) return FALSE;
     if (len >= 3 && (BYTE)p[0] == 0xef && (BYTE)p[1] == 0xbb && (BYTE)p[2] == 0xbf) p += 3;
     if (!xml_check_text((const BYTE *)p, end - p)) return FALSE;
     start = p;
@@ -1283,7 +1304,7 @@ static BOOL xml_walk(const struct xml_handler *h, void *context, char *data, DWO
         }
         /* the element's namespace, with the declarations it makes itself */
         mark = ns_count;
-        if (!xml_namespaces(attrs, count, ns, &ns_count)) return FALSE;
+        if (!xml_namespaces(attrs, count, ns, &ns_count, w->max_ns)) return FALSE;
         if (!xml_resolve(ns, ns_count, name, prefix_len, &uri, &uri_len)) return FALSE;
         if (prefix_len) name_len -= prefix_len + 1;
         if (!h->start(context, depth, uri, uri_len, name + (prefix_len ? prefix_len + 1 : 0), name_len, attrs, count,
@@ -1307,12 +1328,23 @@ static BOOL xml_walk(const struct xml_handler *h, void *context, char *data, DWO
     return root_seen && root_done && !depth;
 }
 
+/* Walks a block map with H (whose limits are the block map's, 16 levels and 16 attributes), its memory on the stack */
+static BOOL walk_block_map(const struct xml_handler *h, void *context, char *data, DWORD len)
+{
+    struct xml_level levels[MAX_XML_DEPTH];
+    struct xml_attr attrs[MAX_ATTRIBUTES];
+    struct xml_ns ns[MAX_XML_NS];
+    struct xml_work w = { levels, attrs, ns, MAX_XML_NS };
+
+    return xml_walk(h, &w, context, data, len);
+}
+
 /* Reads the block map in DATA (LEN bytes): no text other than white space, at most 16 levels and 16 attributes */
 static BOOL parse_block_map(struct map_state *m, char *data, DWORD len)
 {
     static const struct xml_handler handler = { MAX_XML_DEPTH, MAX_ATTRIBUTES, map_start, map_end, NULL };
 
-    return xml_walk(&handler, m, data, len);
+    return walk_block_map(&handler, m, data, len);
 }
 
 static BOOL check_block_map(struct package *pkg)
@@ -1852,7 +1884,7 @@ DWORD appxpkg_read_table(const struct package *pkg, ULONGLONG max_file_size, str
     if (!appxpkg_read_part(pkg, map, MAX_BLOCK_MAP_SIZE, buffer_sink, &buf) || buf.len != buf.cap ||
         memchr(buf.data, 0, buf.len))
         status = APPXPKG_E_BLOCK_MAP;
-    else if (!xml_walk(&handler, &t, (char *)buf.data, buf.len))
+    else if (!walk_block_map(&handler, &t, (char *)buf.data, buf.len))
         status = t.status ? t.status : APPXPKG_E_BLOCK_MAP;
     else if (t.m.found != 1 || t.m.blocks != t.m.blocks_expected || t.m.alg != pkg->map_alg)
         status = APPXPKG_E_BLOCK_MAP;   /* the signature check's answer (appxpkg_open_package, the same bytes) */
@@ -2539,6 +2571,13 @@ DWORD appxpkg_parse_manifest(char *data, DWORD len, const struct appxpkg_table *
 {
     static const struct xml_handler handler = { XML_DEPTH_CAP, XML_ATTRIBUTES_CAP, manifest_start, manifest_end,
                                                 manifest_text };
+    struct manifest_work
+    {
+        struct xml_level levels[XML_DEPTH_CAP];
+        struct xml_attr attrs[XML_ATTRIBUTES_CAP];
+        struct xml_ns ns[MANIFEST_XML_NS];
+    } *mw;
+    struct xml_work w;
     struct manifest_state s;
 
     memset(manifest, 0, sizeof(*manifest));
@@ -2548,7 +2587,17 @@ DWORD appxpkg_parse_manifest(char *data, DWORD len, const struct appxpkg_table *
     s.table = table;
     s.system_version = system_version;
     if (!(manifest->text = malloc(len + 1))) return APPXPKG_E_NO_MEMORY;
-    if (!xml_walk(&handler, &s, data, len) && !s.status) s.status = APPXPKG_E_MANIFEST_XML;
+    if (!(mw = malloc(sizeof(*mw))))
+    {
+        appxpkg_free_manifest(manifest);
+        return APPXPKG_E_NO_MEMORY;
+    }
+    w.levels = mw->levels;
+    w.attrs = mw->attrs;
+    w.ns = mw->ns;
+    w.max_ns = MANIFEST_XML_NS;
+    if (!xml_walk(&handler, &w, &s, data, len) && !s.status) s.status = APPXPKG_E_MANIFEST_XML;
+    free(mw);
     if (s.status) appxpkg_free_manifest(manifest);
     return s.status;
 }
