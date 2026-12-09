@@ -134,6 +134,7 @@ extern void func_InitializeLpkHooks(void);
 extern void func_InputDesktopDeleted(void);
 extern void func_InputDesktopRouting(void);
 extern void func_IsDialogMessage(void);
+extern void func_DialogArrowKeys(void);
 extern void func_IsServerSideWindow(void);
 extern void func_IsWindowArranged(void);
 extern void func_JobUIRestrictions(void);
@@ -400,6 +401,7 @@ const struct test winetest_testlist[] =
     { "InputDesktopDeleted", func_InputDesktopDeleted },
     { "InputDesktopRouting", func_InputDesktopRouting },
     { "IsDialogMessage", func_IsDialogMessage },
+    { "DialogArrowKeys", func_DialogArrowKeys },
     { "IsServerSideWindow", func_IsServerSideWindow },
     { "IsWindowArranged", func_IsWindowArranged },
     { "JobUIRestrictions", func_JobUIRestrictions },

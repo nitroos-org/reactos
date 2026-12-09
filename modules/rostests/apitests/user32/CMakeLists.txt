@@ -103,6 +103,7 @@ list(APPEND SOURCE
     InputDesktopDeleted.c
     InputDesktopRouting.c
     IsDialogMessage.c
+    DialogArrowKeys.c
     IsServerSideWindow.c
     IsWindowArranged.c
     JobUIRestrictions.c
