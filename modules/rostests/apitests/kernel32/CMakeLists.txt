@@ -102,6 +102,7 @@ list(APPEND SOURCE
     DeriveCapabilitySidsFromName.c
     CallbackCompletion.c
     CallbackContextRead.c
+    AppDirNtName.c
     GetAppContainerNamedObjectPath.c
     CreateAppContainerToken.c
     CompareObjectHandles.c

@@ -108,6 +108,7 @@ extern void func_DeleteTimerQueueEx(void);
 extern void func_DeriveCapabilitySidsFromName(void);
 extern void func_CallbackCompletion(void);
 extern void func_CallbackContextRead(void);
+extern void func_AppDirNtName(void);
 extern void func_GetAppContainerNamedObjectPath(void);
 extern void func_CreateAppContainerToken(void);
 extern void func_CompareObjectHandles(void);
@@ -444,6 +445,7 @@ const struct test winetest_testlist[] =
     { "DeriveCapabilitySidsFromName", func_DeriveCapabilitySidsFromName },
     { "CallbackCompletion", func_CallbackCompletion },
     { "CallbackContextRead", func_CallbackContextRead },
+    { "AppDirNtName", func_AppDirNtName },
     { "GetAppContainerNamedObjectPath", func_GetAppContainerNamedObjectPath },
     { "CreateAppContainerToken", func_CreateAppContainerToken },
     { "CompareObjectHandles", func_CompareObjectHandles },
