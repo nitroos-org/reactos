@@ -945,6 +945,15 @@ SeQuerySecurityDescriptorInfo(
         }
         Control |= (ObjectSd->Control & (SE_SACL_DEFAULTED | SE_SACL_PRESENT | SEP_SACL_INHERIT_BITS));
     }
+    else if (Information & (SACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION))
+    {
+        /*
+         * No SACL, but its auto-inherit and protection marks are reported all
+         * the same (Windows 10: the control of a key or a file made below a
+         * parent with no SACL has SE_SACL_AUTO_INHERITED, or SE_SACL_PROTECTED)
+         */
+        Control |= (ObjectSd->Control & SEP_SACL_INHERIT_BITS);
+    }
 
     SdLength = OwnerLength + GroupLength + DaclLength +
     SaclLength + sizeof(SECURITY_DESCRIPTOR_RELATIVE);
@@ -1697,6 +1706,98 @@ SepAclHasEffectiveLabel(
             return TRUE;
     }
     return FALSE;
+}
+
+/*
+ * Whether an ACL holds a mandatory label ACE (Label), or an ACE with any of
+ * the flags AnyFlags. The ACL may be one a caller supplied: each ACE is
+ * checked to lie within it before it is read.
+ */
+static
+BOOLEAN
+SepSaclHasAce(
+    _In_opt_ PACL Sacl,
+    _In_ BOOLEAN Label,
+    _In_ UCHAR AnyFlags)
+{
+    PUCHAR Current, End;
+    PACE_HEADER Ace;
+    ULONG Index;
+
+    if (Sacl == NULL || Sacl->AclSize < sizeof(ACL))
+        return FALSE;
+
+    Current = (PUCHAR)(Sacl + 1);
+    End = (PUCHAR)Sacl + Sacl->AclSize;
+    for (Index = 0; Index < Sacl->AceCount; Index++)
+    {
+        if ((ULONG_PTR)Current >= (ULONG_PTR)End ||
+            (ULONG_PTR)End - (ULONG_PTR)Current < sizeof(ACE_HEADER))
+            break;
+        Ace = (PACE_HEADER)Current;
+        if (Ace->AceSize < sizeof(ACE_HEADER) ||
+            Ace->AceSize > (ULONG_PTR)End - (ULONG_PTR)Current)
+            break;
+        if (Label ? (Ace->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE) : ((Ace->AceFlags & AnyFlags) != 0))
+            return TRUE;
+        Current += Ace->AceSize;
+    }
+    return FALSE;
+}
+
+/**
+ * @brief
+ * Whether the SACL of a new object that has a parent is auto-inherited, as
+ * the object manager and the registry decide it (Windows 10 build 19045, the
+ * descriptors of keys, object directories and their events, mutants,
+ * sections and sub-directories made under parents with a label and an audit
+ * ACE, with a protected DACL, and with a protected DACL and an audit ACE):
+ * a SACL that the creator supplies is marked auto-inherited when it holds a
+ * mandatory label ACE (a bare audit SACL is not, when the parent has nothing
+ * to give it); without one of its own the new object's SACL is auto-inherited
+ * when the parent's is, also when the parent has no SACL at all.
+ *
+ * Only the control bit and INHERITED_ACE on the ACEs taken from the parent
+ * follow from it: which ACEs the new descriptor gets does not, and no access
+ * check reads the bit or the flag.
+ *
+ * @param[in] ParentDescriptor
+ * The parent's descriptor, NULL when there is none.
+ *
+ * @param[in] ExplicitDescriptor
+ * The descriptor the creator supplied, NULL when there is none.
+ *
+ * @return
+ * SEF_SACL_AUTO_INHERIT, or 0, for SeAssignSecurityEx.
+ */
+ULONG
+NTAPI
+SepSaclAutoInheritFlag(
+    _In_opt_ PSECURITY_DESCRIPTOR ParentDescriptor,
+    _In_opt_ PSECURITY_DESCRIPTOR ExplicitDescriptor)
+{
+    PISECURITY_DESCRIPTOR Explicit = ExplicitDescriptor;
+    PISECURITY_DESCRIPTOR Parent = ParentDescriptor;
+
+    if (Explicit != NULL && (Explicit->Control & SE_SACL_PRESENT))
+    {
+        /*
+         * A label of the creator's is what marks its SACL. Without one, the SACL is
+         * marked only when the parent has inheritable ACEs to merge into it (they
+         * are merged and marked as they always were, so that none is dropped:
+         * a label of the parent's counts in the access check).
+         */
+        if (SepSaclHasAce(SepGetSaclFromDescriptor(Explicit), TRUE, 0))
+            return SEF_SACL_AUTO_INHERIT;
+        if (Parent != NULL && SepSaclHasAce(SepGetSaclFromDescriptor(Parent), FALSE,
+                                            OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE))
+            return SEF_SACL_AUTO_INHERIT;
+        return 0;
+    }
+
+    if (Parent != NULL && (Parent->Control & SE_SACL_AUTO_INHERITED))
+        return SEF_SACL_AUTO_INHERIT;
+    return 0;
 }
 
 /*
