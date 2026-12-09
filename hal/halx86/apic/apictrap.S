@@ -16,8 +16,12 @@
 #include <trapamd64.inc>
 .code
 
-TRAP_ENTRY HalpClockInterrupt, TF_SEND_EOI
-TRAP_ENTRY HalpClockIpi, TF_SEND_EOI
+/* The clock handlers end the interrupt themselves (KiEndInterrupt -> HalEndSystemInterrupt sends the
+   EOI): a second one at the trap exit would end the highest vector still in service, which can be the
+   interrupt of a device that the clock interrupted. The profile handler does not end its interrupt
+   on amd64, its trap exit sends the EOI. */
+TRAP_ENTRY HalpClockInterrupt, 0
+TRAP_ENTRY HalpClockIpi, 0
 TRAP_ENTRY HalpProfileInterrupt, TF_SEND_EOI
 
 PUBLIC ApicSpuriousService
