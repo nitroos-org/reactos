@@ -2474,8 +2474,77 @@ end_test:
     FsRtlUninitializeLargeMcb(&Mcb);
 }
 
+/*
+ * A file system builds the Mcb of a fragmented file one run at a time (a FAT
+ * chain that has a run per cluster, or a damaged chain that loops, makes
+ * tens of thousands of runs). The cost of an add and of a lookup must not grow
+ * with the square of the number of runs.
+ */
+#define MANY_RUNS 4000
+
+static VOID FsRtlLargeMcbManyRuns(VOID)
+{
+    LARGE_MCB Mcb;
+    LONGLONG Lbn, Count, StartingLbn, CountFromStart;
+    ULONG Index, i;
+    LARGE_INTEGER Start, End;
+    ULONG Ms;
+
+    FsRtlInitializeLargeMcb(&Mcb, PagedPool);
+
+    KeQueryTickCount(&Start);
+
+    /* runs of one sector at the even Vbns, holes of one sector between them,
+       and no two runs adjacent on the disk */
+    for (i = 0; i < MANY_RUNS; i++)
+    {
+        if (!FsRtlAddLargeMcbEntry(&Mcb, 2 * i, 4 * i + 100, 1))
+        {
+            ok(0, "add of run %lu failed\n", i);
+            break;
+        }
+    }
+
+    ok_eq_ulong(FsRtlNumberOfRunsInLargeMcb(&Mcb), (2 * MANY_RUNS) - 1);
+
+    /* a run that is already there: no change */
+    ok_bool_true(FsRtlAddLargeMcbEntry(&Mcb, 2 * 7, 4 * 7 + 100, 1), "re-adding a run");
+    /* another disk block for the same Vbn is refused */
+    ok_bool_false(FsRtlAddLargeMcbEntry(&Mcb, 2 * 7, 4 * 7 + 101, 1), "adding a different Lbn for a mapped Vbn");
+    ok_eq_ulong(FsRtlNumberOfRunsInLargeMcb(&Mcb), (2 * MANY_RUNS) - 1);
+
+    /* the runs and the holes keep their index */
+    for (i = 0; i < MANY_RUNS; i += 97)
+    {
+        Index = 0xFFFFFFFF;
+        ok_bool_true(FsRtlLookupLargeMcbEntry(&Mcb, 2 * i, &Lbn, &Count, &StartingLbn, &CountFromStart, &Index), "lookup of a run");
+        ok_eq_longlong(Lbn, 4LL * i + 100);
+        ok_eq_longlong(Count, 1);
+        ok_eq_ulong(Index, 2 * i);
+
+        if (i < MANY_RUNS - 1)
+        {
+            Index = 0xFFFFFFFF;
+            ok_bool_true(FsRtlLookupLargeMcbEntry(&Mcb, 2 * i + 1, &Lbn, &Count, &StartingLbn, &CountFromStart, &Index), "lookup of a hole");
+            ok_eq_longlong(Lbn, -1);
+            ok_eq_longlong(Count, 1);
+            ok_eq_ulong(Index, 2 * i + 1);
+        }
+    }
+
+    ok_bool_false(FsRtlLookupLargeMcbEntry(&Mcb, 2 * MANY_RUNS, &Lbn, &Count, NULL, NULL, NULL), "lookup beyond the last run");
+
+    KeQueryTickCount(&End);
+    Ms = (ULONG)((End.QuadPart - Start.QuadPart) * KeQueryTimeIncrement() / 10000);
+    trace("%d runs added and looked up in %lu ms\n", MANY_RUNS, Ms);
+    ok(Ms < 5000, "%d runs took %lu ms\n", MANY_RUNS, Ms);
+
+    FsRtlUninitializeLargeMcb(&Mcb);
+}
+
 START_TEST(FsRtlMcb)
 {
+    FsRtlLargeMcbManyRuns();
     FsRtlMcbTest();
     FsRtlLargeMcbTest();
     FsRtlLargeMcbTestsExt2();

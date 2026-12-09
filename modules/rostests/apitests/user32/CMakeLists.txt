@@ -37,6 +37,7 @@ list(APPEND SOURCE
     DesktopHeapNonInteractive.c
     DesktopOtherThreadApis.c
     ClipboardCopyLifetime.c
+    ClipboardDibSection.c
     ClipboardFormatListener.c
     ClipboardInteractiveRows.c
     ClipboardSetData.c
@@ -57,6 +58,7 @@ list(APPEND SOURCE
     FrameMetrics.c
     FramelessCaptionDrag.c
     GetClassInfo.c
+    GlassMove.c
     GetDCEx.c
     GetIconInfo.c
     GetKeyState.c
@@ -214,6 +216,7 @@ list(APPEND SOURCE
     WinEventHook.c
     XprocMessages.c
     WinEventInContext.c
+    WinEventWow64.c
     WindowStationAtomFailure.c
     WindowStationLeak.c
     WmPrint.c

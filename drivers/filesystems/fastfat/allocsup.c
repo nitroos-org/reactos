@@ -707,6 +707,15 @@ Arguments:
     ULONG BytesPerCluster;
     ULARGE_INTEGER BytesOnVolume;
 
+    //
+    //  Loop detection (Brent): the cluster remembered at the last power of two
+    //  of steps.  A chain that comes back to it is a loop.
+    //
+
+    FAT_ENTRY LoopMark;
+    ULONG LoopPower;
+    ULONG LoopSteps;
+
     FAT_ENUMERATION_CONTEXT Context;
 
     PAGED_CODE();
@@ -843,6 +852,10 @@ Arguments:
     _SEH2_TRY {
 
         FatEntry = (FAT_ENTRY)FatGetIndexFromLbo( Vcb, CurrentLbo );
+
+        LoopMark = FatEntry;
+        LoopPower = 1;
+        LoopSteps = 0;
 
         //
         //  ASSERT that CurrentVbo and CurrentLbo are now cluster alligned.
@@ -1006,6 +1019,26 @@ Arguments:
 
                     FatPopUpFileCorrupt( IrpContext, FcbOrDcb );
                     FatRaiseStatus( IrpContext, STATUS_FILE_CORRUPT_ERROR );
+                }
+
+                //
+                //  A chain that returns to a cluster it has been at is a loop, however
+                //  large the volume: it is found after at most about twice the length
+                //  of the loop and its lead-in, instead of after the whole volume has
+                //  been walked (one Mcb run for every step).
+                //
+
+                if ( FatEntry == LoopMark ) {
+
+                    FatPopUpFileCorrupt( IrpContext, FcbOrDcb );
+                    FatRaiseStatus( IrpContext, STATUS_FILE_CORRUPT_ERROR );
+                }
+
+                if ( ++LoopSteps == LoopPower ) {
+
+                    LoopMark = FatEntry;
+                    LoopPower <<= 1;
+                    LoopSteps = 0;
                 }
 
                 if ( PriorLbo + BytesPerCluster != CurrentLbo ) {

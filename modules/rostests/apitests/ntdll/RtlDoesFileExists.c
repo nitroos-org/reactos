@@ -87,6 +87,7 @@ START_TEST(RtlDoesFileExists)
     {
         PCWSTR FileName;
         BOOLEAN Exists;
+        BOOLEAN ExistsSinceNT6;
     } Tests[] =
     {
         { L"",                                          FALSE },
@@ -172,9 +173,11 @@ START_TEST(RtlDoesFileExists)
         { L"\\??\\",                                    FALSE },
         { L"\\??\\C",                                   FALSE },
         { L"\\??\\C:",                                  FALSE },
-        { L"\\??\\C:\\",                                FALSE }, // TRUE on Win7
-        { L"\\??\\C:\\%ls\\ThisFolderExists",           FALSE }, // TRUE on Win7
+        { L"\\??\\C:\\",                                FALSE, TRUE }, // TRUE on Win7
+        { L"\\??\\C:\\%ls\\ThisFolderExists",           FALSE, TRUE }, // TRUE on Win7
     };
+    const BOOLEAN IsNT6 = (LOBYTE(LOWORD(GetVersion())) >= 6);
+    BOOLEAN Exists;
     ULONG i;
     WCHAR FileName[MAX_PATH];
     WCHAR CustomPath[MAX_PATH] = L"RtlDoesFileExists_U_TestPath";
@@ -289,19 +292,20 @@ START_TEST(RtlDoesFileExists)
     for (i = 0; i < sizeof(Tests) / sizeof(Tests[0]); i++)
     {
         _swprintf(FileName, Tests[i].FileName, CustomPath);
+        Exists = Tests[i].Exists || (IsNT6 && Tests[i].ExistsSinceNT6);
         StartSeh()
             Ret = RtlDoesFileExists_U(FileName);
-            ok_bool_file(Ret, Tests[i].Exists, FileName);
+            ok_bool_file(Ret, Exists, FileName);
         EndSeh(STATUS_SUCCESS);
         if (RtlDoesFileExists_UEx)
         {
             StartSeh()
                 Ret = RtlDoesFileExists_UEx(FileName, TRUE);
-                ok_bool_file(Ret, Tests[i].Exists, FileName);
+                ok_bool_file(Ret, Exists, FileName);
             EndSeh(STATUS_SUCCESS);
             StartSeh()
                 Ret = RtlDoesFileExists_UEx(FileName, FALSE);
-                ok_bool_file(Ret, Tests[i].Exists, FileName);
+                ok_bool_file(Ret, Exists, FileName);
             EndSeh(STATUS_SUCCESS);
         }
         /* TODO: use guarded memory to make sure these don't touch the null terminator */
@@ -313,7 +317,7 @@ START_TEST(RtlDoesFileExists)
             TempString = FileNameString;
             StartSeh()
                 Ret = RtlDoesFileExists_UStr(&FileNameString);
-                ok_bool_file(Ret, Tests[i].Exists, FileName);
+                ok_bool_file(Ret, Exists, FileName);
             EndSeh(STATUS_SUCCESS);
             ok_eq_ustr(&FileNameString, &TempString);
         }
@@ -325,12 +329,12 @@ START_TEST(RtlDoesFileExists)
             TempString = FileNameString;
             StartSeh()
                 Ret = RtlDoesFileExists_UstrEx(&FileNameString, TRUE);
-                ok_bool_file(Ret, Tests[i].Exists, FileName);
+                ok_bool_file(Ret, Exists, FileName);
             EndSeh(STATUS_SUCCESS);
             ok_eq_ustr(&FileNameString, &TempString);
             StartSeh()
                 Ret = RtlDoesFileExists_UstrEx(&FileNameString, FALSE);
-                ok_bool_file(Ret, Tests[i].Exists, FileName);
+                ok_bool_file(Ret, Exists, FileName);
             EndSeh(STATUS_SUCCESS);
             ok_eq_ustr(&FileNameString, &TempString);
         }

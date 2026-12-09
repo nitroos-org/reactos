@@ -265,9 +265,11 @@ StartWithDesktop(IN HINSTANCE hInstance)
 {
     InitializeAtlModule(hInstance, TRUE);
 
-    if (RegOpenKeyW(HKEY_CURRENT_USER,
+    /* The key is made when the user's hive has none (a new or an empty hive): the settings it holds have defaults */
+    if (RegCreateKeyExW(HKEY_CURRENT_USER,
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer",
-        &hkExplorer) != ERROR_SUCCESS)
+        0, NULL, REG_OPTION_NON_VOLATILE, MAXIMUM_ALLOWED, NULL,
+        &hkExplorer, NULL) != ERROR_SUCCESS)
     {
         WCHAR Message[256];
         LoadStringW(hInstance, IDS_STARTUP_ERROR, Message, _countof(Message));

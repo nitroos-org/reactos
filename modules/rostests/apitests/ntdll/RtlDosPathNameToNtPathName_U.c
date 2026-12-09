@@ -621,6 +621,17 @@ int main()
 }
 #endif
 
+	// A name that already is a full NT name ("\??\" and something after it) is taken as it is, as by "\\?\"
+	// (Windows Vista and later, the rows of the Wine test suite; Windows XP and 2003 prepended the current
+	// drive). Programs pass such names to CreateFile (a sandbox broker checks the folders of its policy so).
+	if (LOBYTE(LOWORD(GetVersion())) >= 6)
+	{
+		test("\\??\\C:", "C:", "C:");
+		test("\\??\\C:\\", "C:\\", NULL);
+		test("\\??\\C:\\Users\\x", "C:\\Users\\x", "x");
+		test("\\??\\foo\\..", "foo\\..", "..");
+	}
+
 #ifndef COMPILE_AS_ROSTEST
 	return 0;
 #endif

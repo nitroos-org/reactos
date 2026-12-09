@@ -67,6 +67,7 @@ extern void func_desktop(void);
 extern void func_DesktopHeapNonInteractive(void);
 extern void func_DesktopOtherThreadApis(void);
 extern void func_ClipboardCopyLifetime(void);
+extern void func_ClipboardDibSection(void);
 extern void func_ClipboardFormatListener(void);
 extern void func_ClipboardInteractiveRows(void);
 extern void func_ClipboardSetData(void);
@@ -87,6 +88,7 @@ extern void func_FrameChangedClient(void);
 extern void func_FrameMetrics(void);
 extern void func_FramelessCaptionDrag(void);
 extern void func_GetClassInfo(void);
+extern void func_GlassMove(void);
 extern void func_GetDCEx(void);
 extern void func_GetIconInfo(void);
 extern void func_GetKeyState(void);
@@ -244,6 +246,7 @@ extern void func_VirtualKey(void);
 extern void func_Wow64WinArguments(void);
 extern void func_WinEventHook(void);
 extern void func_WinEventInContext(void);
+extern void func_WinEventWow64(void);
 extern void func_XprocMessages(void);
 extern void func_WindowStationAtomFailure(void);
 extern void func_WindowStationLeak(void);
@@ -337,6 +340,7 @@ const struct test winetest_testlist[] =
     { "DesktopOtherThreadApis", func_DesktopOtherThreadApis },
     { "ClipboardFormatListener", func_ClipboardFormatListener },
     { "ClipboardCopyLifetime", func_ClipboardCopyLifetime },
+    { "ClipboardDibSection", func_ClipboardDibSection },
     { "ClipboardInteractiveRows", func_ClipboardInteractiveRows },
     { "ClipboardSetData", func_ClipboardSetData },
     { "ClipboardMedBatch", func_ClipboardMedBatch },
@@ -356,6 +360,7 @@ const struct test winetest_testlist[] =
     { "FrameMetrics", func_FrameMetrics },
     { "FramelessCaptionDrag", func_FramelessCaptionDrag },
     { "GetClassInfo", func_GetClassInfo },
+    { "GlassMove", func_GlassMove },
     { "GetDCEx", func_GetDCEx },
     { "GetIconInfo", func_GetIconInfo },
     { "GetKeyState", func_GetKeyState },
@@ -530,6 +535,7 @@ const struct test winetest_testlist[] =
     { "Wow64WinArguments", func_Wow64WinArguments },
     { "WinEventHook", func_WinEventHook },
     { "WinEventInContext", func_WinEventInContext },
+    { "WinEventWow64", func_WinEventWow64 },
     { "XprocMessages", func_XprocMessages },
     { "WindowStationAtomFailure", func_WindowStationAtomFailure },
     { "WindowStationLeak", func_WindowStationLeak },

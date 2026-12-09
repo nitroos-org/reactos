@@ -114,13 +114,47 @@ BasepEndOfDirName(IN PWCHAR FileName)
     return FileNameEnd;
 }
 
+/*
+ * The application name of a process that the session manager or a native program started with RtlCreateUserProcess
+ * is an NT name ("\??\C:\dir\prog.exe", "\??\UNC\server\share\prog.exe"). Its directory goes into a search path by its
+ * DOS name: where it starts in AppName, whether a backslash has to be put before it (UNC), and where it ends
+ * (a drive root keeps its backslash).
+ */
+static
+PWCHAR
+BasepDosDirName(IN PWCHAR AppName,
+                IN OUT PWCHAR *AppNameEnd,
+                OUT PBOOLEAN UncPrefix)
+{
+    PWCHAR Start = AppName;
+
+    *UncPrefix = FALSE;
+    if (!_wcsnicmp(AppName, L"\\??\\UNC\\", 8))
+    {
+        /* "\server\share\dir": one more backslash before it */
+        Start = AppName + 7;
+        *UncPrefix = TRUE;
+    }
+    else if (!wcsncmp(AppName, L"\\??\\", 4) && AppName[4] && AppName[5] == L':')
+    {
+        Start = AppName + 4;
+    }
+
+    /* "C:" alone names the current directory of the drive: keep the root's backslash */
+    if ((Start != AppName) && (*AppNameEnd - Start == 2) && (Start[1] == L':') && (**AppNameEnd == L'\\'))
+        (*AppNameEnd)++;
+
+    return (*AppNameEnd > Start) ? Start : AppName;
+}
+
 LPWSTR
 WINAPI
 BasepComputeProcessPath(IN PBASE_SEARCH_PATH_TYPE PathOrder,
                         IN LPWSTR AppName,
                         IN LPVOID Environment)
 {
-    PWCHAR PathBuffer, Buffer, AppNameEnd, PathCurrent;
+    PWCHAR PathBuffer, Buffer, AppNameEnd, PathCurrent, AppDirStart = NULL;
+    BOOLEAN AppDirUnc = FALSE;
     SIZE_T PathLengthInBytes;
     NTSTATUS Status;
     UNICODE_STRING EnvPath;
@@ -269,8 +303,11 @@ BasepComputeProcessPath(IN PBASE_SEARCH_PATH_TYPE PathOrder,
             /* So, do we have an application name and its directory? */
             if ((AppName) && (AppNameEnd))
             {
+                /* The directory by its DOS name */
+                AppDirStart = BasepDosDirName(AppName, &AppNameEnd, &AppDirUnc);
+
                 /* Add the size of the app's directory, plus the separator */
-                PathLengthInBytes += ((AppNameEnd - AppName) * sizeof(WCHAR)) + sizeof(L';');
+                PathLengthInBytes += ((AppNameEnd - AppDirStart + (AppDirUnc ? 1 : 0)) * sizeof(WCHAR)) + sizeof(L';');
             }
             break;
 
@@ -318,13 +355,15 @@ BasepComputeProcessPath(IN PBASE_SEARCH_PATH_TYPE PathOrder,
             if ((AppName) && (AppNameEnd))
             {
                 /* Copy it in the buffer, ASSERT there's enough space */
-                ASSERT(((PathCurrent - PathBuffer + 1 + (AppNameEnd - AppName)) * sizeof(WCHAR)) <= PathLengthInBytes);
+                ASSERT(((PathCurrent - PathBuffer + 1 + (AppDirUnc ? 1 : 0) + (AppNameEnd - AppDirStart)) * sizeof(WCHAR)) <=
+                       PathLengthInBytes);
+                if (AppDirUnc) *PathCurrent++ = L'\\';
                 RtlCopyMemory(PathCurrent,
-                              AppName,
-                              (AppNameEnd - AppName) * sizeof(WCHAR));
+                              AppDirStart,
+                              (AppNameEnd - AppDirStart) * sizeof(WCHAR));
 
                 /* Update the current pointer, add a separator */
-                PathCurrent += AppNameEnd - AppName;
+                PathCurrent += AppNameEnd - AppDirStart;
                 *PathCurrent++ = ';';
             }
             break;
