@@ -33,6 +33,7 @@ list(APPEND SOURCE
     DynamicTimeZone.c
     EnumerateTraceGuidsEx.c
     NotifyServiceStatusChange.c
+    NotifyServiceMany.c
     NotifyServiceScm.c
     TimeZoneKeys.c
     BuildSecurityDescriptor.c

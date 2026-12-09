@@ -3946,6 +3946,7 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         }
         case ThreadHideFromDebugger: case ThreadPriority: case ThreadBasePriority:
         case ThreadBreakOnTermination: case ThreadIdealProcessor:
+        case ThreadIdealProcessorEx:    /* PROCESSOR_NUMBER: the same layout in both widths */
             return NtSetInformationThread(H(0), a[1], P(2), a[3]);
         case ThreadNameInformation:
         {
