@@ -1292,7 +1292,190 @@ TestLargeView(VOID)
        "quota %Iu -> %Iu after the unmap\n", During.QuotaNonPagedPoolUsage, After.QuotaNonPagedPoolUsage);
     NtClose(Section);
 }
+
+/*
+ * Not measured: the tables of all views together are bounded (an eighth of the non-paged pool's maximum). Views of
+ * 64 GB, one page of each made read-only, until a change is refused: what this process holds stays under an eighth of
+ * the physical memory, the refusal is STATUS_INSUFFICIENT_RESOURCES and changes nothing, and all of it goes with the
+ * views.
+ */
+static
+VOID
+TestTableBound(VOID)
+{
+    HANDLE Section;
+    LARGE_INTEGER MaximumSize;
+    static PVOID Views[256];
+    PVOID Address;
+    SIZE_T ViewSize, RegionSize;
+    ULONG Old, Count = 0, i;
+    NTSTATUS Status = STATUS_SUCCESS;
+    VM_COUNTERS Before, During, After;
+    MEMORYSTATUSEX Memory = { sizeof(Memory) };
+
+    MaximumSize.QuadPart = 64ULL * 1024 * 1024 * 1024;
+    Status = NtCreateSection(&Section, SECTION_ALL_ACCESS, NULL, &MaximumSize, PAGE_READWRITE, SEC_RESERVE, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        skip("64 GB reserved section: 0x%lx\n", Status);
+        return;
+    }
+    GlobalMemoryStatusEx(&Memory);
+    NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &Before, sizeof(Before), NULL);
+    for (i = 0; i < RTL_NUMBER_OF(Views); i++)
+    {
+        Views[i] = NULL;
+        ViewSize = 0;
+        Status = NtMapViewOfSection(Section, NtCurrentProcess(), &Views[i], 0, 0, NULL, &ViewSize, ViewUnmap, 0,
+                                    PAGE_READWRITE);
+        if (!NT_SUCCESS(Status))
+        {
+            Views[i] = NULL;
+            break;
+        }
+        if (VirtualAlloc(Views[i], 0x1000, MEM_COMMIT, PAGE_READWRITE) == NULL)
+            break;
+        Address = Views[i];
+        RegionSize = PAGE_SIZE;
+        Status = NtProtectVirtualMemory(NtCurrentProcess(), &Address, &RegionSize, PAGE_READONLY, &Old);
+        if (!NT_SUCCESS(Status))
+        {
+            ok_ntstatus(Status, STATUS_INSUFFICIENT_RESOURCES);
+            CheckQuery((PUCHAR)Views[i], 0, PAGE_READWRITE, PAGE_READWRITE, 0x1000);
+            ok_ntstatus(TryWrite(Views[i], 1), STATUS_SUCCESS);
+            break;
+        }
+        Count++;
+    }
+    NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &During, sizeof(During), NULL);
+    trace("%lu views of 64 GB with a table: %Iu MB of non-paged pool quota (physical memory %I64u MB), last 0x%lx\n",
+          Count, (During.QuotaNonPagedPoolUsage - Before.QuotaNonPagedPoolUsage) >> 20, Memory.ullTotalPhys >> 20,
+          Status);
+    ok(During.QuotaNonPagedPoolUsage - Before.QuotaNonPagedPoolUsage <= Memory.ullTotalPhys / 8,
+       "tables of %lu views: %Iu bytes, physical memory %I64u\n", Count,
+       During.QuotaNonPagedPoolUsage - Before.QuotaNonPagedPoolUsage, Memory.ullTotalPhys);
+    for (i = 0; i < RTL_NUMBER_OF(Views); i++)
+    {
+        if (Views[i] != NULL)
+            NtUnmapViewOfSection(NtCurrentProcess(), Views[i]);
+    }
+    NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &After, sizeof(After), NULL);
+    ok(After.QuotaNonPagedPoolUsage == Before.QuotaNonPagedPoolUsage, "quota %Iu -> %Iu\n",
+       Before.QuotaNonPagedPoolUsage, After.QuotaNonPagedPoolUsage);
+    NtClose(Section);
+}
 #endif
+
+/*
+ * Not measured: MEM_COMMIT with PAGE_WRITECOPY in a read-write view of a reserved section commits pages that each can
+ * become a private copy: they are charged like pages made write-copy by NtProtectVirtualMemory, once, and the charge
+ * goes with the view. A write makes a private copy: the section keeps its data.
+ */
+static
+VOID
+TestWriteCopyCommit(VOID)
+{
+    HANDLE Section;
+    LARGE_INTEGER MaximumSize;
+    PUCHAR View = NULL, Other = NULL;
+    PVOID Address;
+    SIZE_T ViewSize = 0, OtherSize = 0, RegionSize;
+    ULONG Old, i;
+    NTSTATUS Status;
+    VM_COUNTERS Before, During, After;
+
+    MaximumSize.QuadPart = 0x100000;
+    Status = NtCreateSection(&Section, SECTION_ALL_ACCESS, NULL, &MaximumSize, PAGE_READWRITE, SEC_RESERVE, NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    Status = NtMapViewOfSection(Section, NtCurrentProcess(), (PVOID *)&View, 0, 0, NULL, &ViewSize, ViewUnmap, 0,
+                                PAGE_READWRITE);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Status = NtMapViewOfSection(Section, NtCurrentProcess(), (PVOID *)&Other, 0, 0, NULL, &OtherSize, ViewUnmap, 0,
+                                PAGE_READWRITE);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &Before, sizeof(Before), NULL);
+    Address = View;
+    RegionSize = 16 * PAGE_SIZE;
+    Status = NtAllocateVirtualMemory(NtCurrentProcess(), &Address, 0, &RegionSize, MEM_COMMIT, PAGE_WRITECOPY);
+    if (!NT_SUCCESS(Status))
+    {
+        trace("MEM_COMMIT PAGE_WRITECOPY in a read-write view: 0x%lx\n", Status);
+    }
+    else
+    {
+        NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &During, sizeof(During), NULL);
+        ok(During.PagefileUsage - Before.PagefileUsage == 16 * PAGE_SIZE, "commit +%Iu, expected +%lu\n",
+           During.PagefileUsage - Before.PagefileUsage, 16 * PAGE_SIZE);
+        CheckState(View, 0, PAGE_READWRITE, MEM_COMMIT, PAGE_WRITECOPY, 16 * PAGE_SIZE);
+        for (i = 0; i < 16; i++)
+            ok_ntstatus(TryWrite(View + i * PAGE_SIZE, 0x5A), STATUS_SUCCESS);
+        ok(Other[0] == 0 && Other[15 * PAGE_SIZE] == 0, "the section was written: 0x%x 0x%x\n", Other[0],
+           Other[15 * PAGE_SIZE]);
+        CheckState(View, 0, PAGE_READWRITE, MEM_COMMIT, PAGE_READWRITE, 16 * PAGE_SIZE);
+
+        /* Charged once: the same pages made write-copy again cost nothing more */
+        Address = View;
+        RegionSize = 16 * PAGE_SIZE;
+        Status = NtProtectVirtualMemory(NtCurrentProcess(), &Address, &RegionSize, PAGE_WRITECOPY, &Old);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+        NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &After, sizeof(After), NULL);
+        ok(After.PagefileUsage == During.PagefileUsage, "commit %Iu -> %Iu\n", During.PagefileUsage,
+           After.PagefileUsage);
+    }
+    NtUnmapViewOfSection(NtCurrentProcess(), View);
+    NtUnmapViewOfSection(NtCurrentProcess(), Other);
+    NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &After, sizeof(After), NULL);
+    /* The write-copy charge (16 pages) went; the page tables the writes made in a new range may stay */
+    ok(After.PagefileUsage < Before.PagefileUsage + 16 * PAGE_SIZE, "commit %Iu -> %Iu after the unmap\n",
+       Before.PagefileUsage, After.PagefileUsage);
+    NtClose(Section);
+}
+
+/*
+ * Not measured: a page that copy-on-write made private, then given PAGE_GUARD: one STATUS_GUARD_PAGE_VIOLATION, after
+ * which neither the query nor the old protection of the next change shows the guard.
+ */
+static
+VOID
+TestGuardOnCopy(VOID)
+{
+    MAPPING Mapping;
+    PUCHAR Copy;
+    UCHAR Value;
+    DWORD Old;
+
+    if (!OpenMapping(&Mapping, PagefileBacked, PAGE_READWRITE, FILE_MAP_ALL_ACCESS))
+    {
+        skip("no mapping: %lu\n", GetLastError());
+        CloseMapping(&Mapping);
+        return;
+    }
+    Copy = MapViewOfFile(Mapping.Section, FILE_MAP_COPY, 0, 0, 0);
+    ok(Copy != NULL, "MapViewOfFile failed: %lu\n", GetLastError());
+    if (Copy == NULL)
+    {
+        CloseMapping(&Mapping);
+        return;
+    }
+    ok_ntstatus(TryWrite(Copy + PAGE_SIZE, 0x77), STATUS_SUCCESS);
+    ok(VirtualProtect(Copy + PAGE_SIZE, PAGE_SIZE, PAGE_WRITECOPY | PAGE_GUARD, &Old), "VirtualProtect failed: %lu\n",
+       GetLastError());
+    ok(Old == PAGE_READWRITE, "old 0x%lx\n", Old);
+    CheckQuery(Copy, PAGE_SIZE, PAGE_WRITECOPY, PAGE_READWRITE | PAGE_GUARD, PAGE_SIZE);
+    ok_ntstatus(TryRead(Copy + PAGE_SIZE, &Value), STATUS_GUARD_PAGE_VIOLATION);
+    ok_ntstatus(TryRead(Copy + PAGE_SIZE, &Value), STATUS_SUCCESS);
+    ok(Value == 0x77, "the private copy has 0x%x\n", Value);
+    CheckQuery(Copy, PAGE_SIZE, PAGE_WRITECOPY, PAGE_READWRITE, PAGE_SIZE);
+    ok(VirtualProtect(Copy + PAGE_SIZE, PAGE_SIZE, PAGE_READONLY, &Old), "VirtualProtect failed: %lu\n",
+       GetLastError());
+    ok(Old == PAGE_READWRITE, "old 0x%lx after the guard went\n", Old);
+    ok(Mapping.View[PAGE_SIZE] == 0, "the section was written: 0x%x\n", Mapping.View[PAGE_SIZE]);
+    UnmapViewOfFile(Copy);
+    CloseMapping(&Mapping);
+}
 
 START_TEST(ProtectMappedView)
 {
@@ -1340,9 +1523,12 @@ START_TEST(ProtectMappedView)
     TestExecute();
 #endif
     TestNoLeak();
+    TestWriteCopyCommit();
+    TestGuardOnCopy();
 #ifdef _WIN64
     TestLargeView();
     TestQuota();
+    TestTableBound();
 #endif
     RunRace(2);
 }
