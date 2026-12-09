@@ -6,6 +6,7 @@ list(APPEND SOURCE
     exitb.c
     fc.c
     search.c
+    setp.c
     pipe.c
     ftype.c
     mklink.c

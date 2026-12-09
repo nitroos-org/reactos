@@ -18,6 +18,7 @@ extern void func_prompt(void);
 extern void func_pushd(void);
 extern void func_ren(void);
 extern void func_search(void);
+extern void func_setp(void);
 extern void func_start(void);
 extern void func_typeperf(void);
 
@@ -40,6 +41,7 @@ const struct test winetest_testlist[] =
     { "pushd", func_pushd },
     { "ren", func_ren },
     { "search", func_search },
+    { "setp", func_setp },
     { "start", func_start },
     { "typeperf", func_typeperf },
     { 0, 0 }
