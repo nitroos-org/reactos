@@ -9,6 +9,7 @@ include_directories(
 
 add_rpc_files(client
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/eventlogrpc.idl
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/eventlogrpc.acf
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/lsa.idl
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/seclogon.idl
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/svcctl.idl

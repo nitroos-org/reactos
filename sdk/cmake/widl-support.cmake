@@ -123,16 +123,36 @@ function(add_rpc_files __type)
     else()
         message(FATAL_ERROR "Please pass either server or client as argument to add_rpc_files")
     endif()
+    # An .acf file in the list belongs to the .idl file of the same name in the list: it is passed
+    # to widl and the generated files are rebuilt when it changes.
+    set(__idl_files)
+    set(__acf_files)
     foreach(FILE ${ARGN})
+        if(FILE MATCHES "\\.acf$")
+            list(APPEND __acf_files ${FILE})
+        else()
+            list(APPEND __idl_files ${FILE})
+        endif()
+    endforeach()
+    foreach(FILE ${__idl_files})
         get_filename_component(__name ${FILE} NAME_WLE)
+        set(__acf_flag)
+        set(__acf_dep)
+        foreach(__acf ${__acf_files})
+            get_filename_component(__acf_name ${__acf} NAME_WLE)
+            if(__acf_name STREQUAL __name)
+                set(__acf_flag --acf=${__acf})
+                set(__acf_dep ${__acf})
+            endif()
+        endforeach()
         set(__name ${__name}${__suffix})
         get_idl_local_includes(__idl_deps ${FILE})
         add_custom_command(
             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${__name}.c ${CMAKE_CURRENT_BINARY_DIR}/${__name}.h
             # We generate the two files in two passes because WIDL accepts only one custom file name as output
-            COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Oicf ${__additional_flags} ${__server_client} -o ${CMAKE_CURRENT_BINARY_DIR}/${__name}.c -H ${__name}.h ${FILE}
-            COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Oicf ${__additional_flags} -h -o ${CMAKE_CURRENT_BINARY_DIR}/${__name}.h ${FILE}
-            DEPENDS ${FILE} ${__idl_deps} native-widl
+            COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Oicf ${__additional_flags} ${__acf_flag} ${__server_client} -o ${CMAKE_CURRENT_BINARY_DIR}/${__name}.c -H ${__name}.h ${FILE}
+            COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Oicf ${__additional_flags} ${__acf_flag} -h -o ${CMAKE_CURRENT_BINARY_DIR}/${__name}.h ${FILE}
+            DEPENDS ${FILE} ${__acf_dep} ${__idl_deps} native-widl
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 endfunction()
@@ -173,7 +193,7 @@ function(add_rpc_file __type __idl_file)
         # We generate the two files in two passes because WIDL accepts only one custom file name as output
         COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} ${__additional_flags} ${__server_client} -o ${CMAKE_CURRENT_BINARY_DIR}/${__name}.c -H ${__name}.h ${__idl_file}
         COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} ${__additional_flags} -h -o ${CMAKE_CURRENT_BINARY_DIR}/${__name}.h ${__idl_file}
-        DEPENDS ${__idl_file} ${__idl_deps} native-widl
+        DEPENDS ${__idl_file} ${__args_ACF} ${__idl_deps} native-widl
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endfunction()
 
