@@ -287,6 +287,36 @@ typedef struct _BASEP_SECURITY_CAPABILITIES
     (BASEP_DIRECTORY_QUERY | BASEP_DIRECTORY_TRAVERSE | BASEP_DIRECTORY_CREATE_OBJECT | \
      BASEP_DIRECTORY_CREATE_SUBDIRECTORY)
 
+#ifndef STATUS_ACCESS_DENIED
+#define STATUS_ACCESS_DENIED ((NTSTATUS)0xC0000022)
+#endif
+
+/*
+ * Whether a directory that exists already may be the package's: its owner is the user of the token, the system or the
+ * administrators. A program of another account in the session may create directories in AppContainerNamedObjects (the
+ * Secondary Logon service gives it that right) and could otherwise make the directory of a package before the package
+ * starts, with entries of its own, and see and plant the package's named objects.
+ */
+static
+BOOL
+BasepIsOwnAppContainerDirectory(
+    _In_ HANDLE Directory,
+    _In_ PSID UserSid)
+{
+    union { SECURITY_DESCRIPTOR Sd; BYTE Buffer[SECURITY_DESCRIPTOR_MIN_LENGTH + 2 * SECURITY_MAX_SID_SIZE]; } Descriptor;
+    PSID Owner = NULL;
+    BOOL Defaulted;
+    DWORD Size;
+
+    if (!GetKernelObjectSecurity(Directory, OWNER_SECURITY_INFORMATION, &Descriptor, sizeof(Descriptor), &Size) ||
+        !GetSecurityDescriptorOwner(&Descriptor, &Owner, &Defaulted) || !Owner)
+    {
+        return FALSE;
+    }
+    return EqualSid(Owner, UserSid) || IsWellKnownSid(Owner, WinLocalSystemSid) ||
+           IsWellKnownSid(Owner, WinBuiltinAdministratorsSid);
+}
+
 /*
  * Opens the named object directory of an AppContainer, \Sessions\<n>\AppContainerNamedObjects\<package SID>, and
  * makes it when it does not exist (a named object directory exists while a handle to it is open, and the token keeps
@@ -294,7 +324,8 @@ typedef struct _BASEP_SECURITY_CAPABILITIES
  * package's own entries and the low mandatory label) and, so that the program that makes the token can use the
  * directory too, the user of the token. The system groups of the session that the measured directory has are
  * left out: nothing here runs as them. Returns NULL when there is none to keep (a session without the parent
- * directory, a token that cannot be read, no right to make it): the token then has no directory, as before.
+ * directory, a token that cannot be read, no right to make it, a directory of the package that another account made):
+ * the token then has no directory, as before.
  */
 static
 HANDLE
@@ -344,9 +375,14 @@ BasepCreateAppContainerDirectory(
                                      BASEP_DIRECTORY_OPEN_ACCESS, &Attributes);
     if (Status == STATUS_OBJECT_NAME_COLLISION)
     {
-        /* Another token of the package keeps it: open it */
+        /* Another token of the package keeps it: open it, when it is the package's own */
         Attributes.SecurityDescriptor = NULL;
-        Status = NtOpenDirectoryObject(&Directory, BASEP_DIRECTORY_OPEN_ACCESS, &Attributes);
+        Status = NtOpenDirectoryObject(&Directory, READ_CONTROL | BASEP_DIRECTORY_OPEN_ACCESS, &Attributes);
+        if (NT_SUCCESS(Status) && !BasepIsOwnAppContainerDirectory(Directory, UserInfo.User.User.Sid))
+        {
+            NtClose(Directory);
+            Status = STATUS_ACCESS_DENIED;
+        }
     }
     if (!NT_SUCCESS(Status))
         Directory = NULL;

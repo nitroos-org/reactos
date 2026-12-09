@@ -99,6 +99,44 @@ BasepAnsiStringToUnicodeSize(IN PANSI_STRING String)
 }
 
 /*
+ * Whether the owner of the directory of a package is the user of the process, the system or the administrators (one of
+ * them made it, with CreateAppContainerToken). A program of another account in the session may create directories in
+ * \Sessions\<n>\AppContainerNamedObjects (the Secondary Logon service gives it that right) and so make the directory of a
+ * package before the package starts, with entries of its own: the named objects of the package must not go there.
+ */
+static
+BOOLEAN
+BasepIsOwnAppContainerDirectory(
+    _In_ HANDLE DirectoryHandle,
+    _In_ PSID UserSid)
+{
+    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    union { SECURITY_DESCRIPTOR_RELATIVE Sd; ULONG Buffer[(sizeof(SECURITY_DESCRIPTOR_RELATIVE) + 2 * SECURITY_MAX_SID_SIZE) / sizeof(ULONG)]; } Descriptor;
+    ULONG SidBuffer[SECURITY_MAX_SID_SIZE / sizeof(ULONG)];
+    PSID Owner = NULL, WellKnown = (PSID)SidBuffer;
+    BOOLEAN Defaulted;
+    ULONG Length;
+
+    if (!NT_SUCCESS(NtQuerySecurityObject(DirectoryHandle, OWNER_SECURITY_INFORMATION, &Descriptor, sizeof(Descriptor), &Length)) ||
+        !NT_SUCCESS(RtlGetOwnerSecurityDescriptor(&Descriptor, &Owner, &Defaulted)) || !Owner)
+    {
+        return FALSE;
+    }
+    if (RtlEqualSid(Owner, UserSid))
+        return TRUE;
+
+    RtlInitializeSid(WellKnown, &NtAuthority, 1);
+    *RtlSubAuthoritySid(WellKnown, 0) = SECURITY_LOCAL_SYSTEM_RID;
+    if (RtlEqualSid(Owner, WellKnown))
+        return TRUE;
+
+    RtlInitializeSid(WellKnown, &NtAuthority, 2);
+    *RtlSubAuthoritySid(WellKnown, 0) = SECURITY_BUILTIN_DOMAIN_RID;
+    *RtlSubAuthoritySid(WellKnown, 1) = DOMAIN_ALIAS_RID_ADMINS;
+    return RtlEqualSid(Owner, WellKnown);
+}
+
+/*
  * A process in an AppContainer makes and opens its named objects in the directory of its package,
  * \Sessions\<n>\AppContainerNamedObjects\<package SID> (measured on Windows 10 22H2: an unprefixed and a "Local\"
  * name succeed in an AppContainer, a "Global\" name fails with ERROR_ACCESS_DENIED). Returns
@@ -111,6 +149,7 @@ BasepOpenAppContainerDirectory(
 {
     /* TOKEN_APPCONTAINER_INFORMATION */
     union { struct { PSID TokenAppContainer; } Info; UCHAR Buffer[sizeof(PSID) + SECURITY_MAX_SID_SIZE]; } Package;
+    union { TOKEN_USER Info; UCHAR Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } User;
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING SidString, Path;
     WCHAR PathBuffer[256];
@@ -124,6 +163,8 @@ BasepOpenAppContainerDirectory(
     Status = NtQueryInformationToken(Token, TokenIsAppContainer, &IsAppContainer, sizeof(IsAppContainer), &Length);
     if (NT_SUCCESS(Status) && IsAppContainer)
         Status = NtQueryInformationToken(Token, TokenAppContainerSid, &Package, sizeof(Package), &Length);
+    if (NT_SUCCESS(Status) && IsAppContainer)
+        Status = NtQueryInformationToken(Token, TokenUser, &User, sizeof(User), &Length);
     NtClose(Token);
     if (!NT_SUCCESS(Status) || !IsAppContainer || !Package.Info.TokenAppContainer)
         return STATUS_NOT_FOUND;
@@ -139,10 +180,18 @@ BasepOpenAppContainerDirectory(
         return Status;
 
     InitializeObjectAttributes(&ObjectAttributes, &Path, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    return NtOpenDirectoryObject(DirectoryHandle,
-                                 DIRECTORY_QUERY | DIRECTORY_TRAVERSE |
-                                 DIRECTORY_CREATE_OBJECT | DIRECTORY_CREATE_SUBDIRECTORY,
-                                 &ObjectAttributes);
+    Status = NtOpenDirectoryObject(DirectoryHandle,
+                                   READ_CONTROL | DIRECTORY_QUERY | DIRECTORY_TRAVERSE |
+                                   DIRECTORY_CREATE_OBJECT | DIRECTORY_CREATE_SUBDIRECTORY,
+                                   &ObjectAttributes);
+    if (NT_SUCCESS(Status) && !BasepIsOwnAppContainerDirectory(*DirectoryHandle, User.Info.User.Sid))
+    {
+        /* Not the package's own directory: no named objects rather than objects another account sees */
+        NtClose(*DirectoryHandle);
+        *DirectoryHandle = NULL;
+        Status = STATUS_ACCESS_DENIED;
+    }
+    return Status;
 }
 
 NTSTATUS
