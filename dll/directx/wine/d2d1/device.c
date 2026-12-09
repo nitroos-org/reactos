@@ -412,6 +412,11 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
     {
         unsigned int i, j, k;
 
+        /* Released in its frame: the application may still hold the target bitmap (of a compatible render
+         * target), which gets what was drawn into it, as when every fill was drawn at once. */
+        if (context->target.type == D2D_TARGET_BITMAP && context->target.bitmap->pending_context == context)
+            d2d_bitmap_flush_pending_draws(context->target.bitmap);
+
         d2d_clip_stack_cleanup(&context->clip_stack);
         d2d_glyph_run_cache_cleanup(context);
         if (context->glyph_atlas.brush)
