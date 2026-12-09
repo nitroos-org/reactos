@@ -94,7 +94,7 @@ IntAddConsoleAlias(LPCVOID Source,
         ConsoleAliasRequest->Target = NULL;
     }
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepAddAlias),
                         sizeof(*ConsoleAliasRequest));
@@ -226,7 +226,7 @@ IntGetConsoleAlias(LPCVOID Source,
                               ConsoleAliasRequest->TargetLength,
                               (PVOID*)&ConsoleAliasRequest->Target);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetAlias),
                         sizeof(*ConsoleAliasRequest));
@@ -348,7 +348,7 @@ IntGetConsoleAliases(LPVOID AliasBuffer,
                               GetAllAliasesRequest->AliasesBufferLength,
                               (PVOID*)&GetAllAliasesRequest->AliasesBuffer);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetAliases),
                         sizeof(*GetAllAliasesRequest));
@@ -446,7 +446,7 @@ IntGetConsoleAliasesLength(LPCVOID ExeName, BOOLEAN bUnicode)
                             GetAllAliasesLengthRequest->ExeLength,
                             (PVOID)&GetAllAliasesLengthRequest->ExeName);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetAliasesLength),
                         sizeof(*GetAllAliasesLengthRequest));
@@ -514,7 +514,7 @@ IntGetConsoleAliasExes(PVOID lpExeNameBuffer,
                               ExeNameBufferLength,
                               (PVOID*)&GetAliasesExesRequest->ExeNames);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetAliasExes),
                         sizeof(*GetAliasesExesRequest));
@@ -571,7 +571,7 @@ IntGetConsoleAliasExesLength(BOOLEAN bUnicode)
     GetAliasesExesLengthRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     GetAliasesExesLengthRequest->Unicode = bUnicode;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetAliasExesLength),
                         sizeof(*GetAliasesExesLengthRequest));

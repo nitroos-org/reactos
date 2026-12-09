@@ -581,7 +581,9 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
                           IN ULONG ImageSubsystem,
                           IN PVOID AppCompatData,
                           IN ULONG AppCompatDataSize,
-                          IN PBASE_PSEUDOCONSOLE PseudoConsole)
+                          IN PBASE_PSEUDOCONSOLE PseudoConsole,
+                          IN HANDLE ConDrvConsole,
+                          IN BOOLEAN ConDrvPseudoConsole)
 {
     WCHAR FullPath[MAX_PATH + 5];
     PWCHAR Remaining, DllPathString, ScanChar;
@@ -838,6 +840,22 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
         ProcessParameters->StandardInput = PseudoConsole->Input;
         ProcessParameters->StandardOutput = PseudoConsole->Output;
         ProcessParameters->StandardError = PseudoConsole->Output;
+    }
+
+    /*
+     * A console of the console driver: the handle is the child's own
+     * reference. On a pseudoconsole the child opens its standard handles
+     * on its connection, as it does when it has none.
+     */
+    if (ConDrvConsole)
+    {
+        ProcessParameters->ConsoleHandle = ConDrvConsole;
+        if (ConDrvPseudoConsole)
+        {
+            ProcessParameters->StandardInput = NULL;
+            ProcessParameters->StandardOutput = NULL;
+            ProcessParameters->StandardError = NULL;
+        }
     }
 
     /* Also set the Console Flag */
@@ -2931,6 +2949,7 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     PPROC_THREAD_ATTRIBUTE_ENTRY PseudoConsoleAttribute = NULL;
     BOOLEAN Win32kLockdown = FALSE;
     PBASE_PSEUDOCONSOLE PseudoConsole = NULL;
+    HANDLE ConDrvPtyReference = NULL, ConDrvChildConsole = NULL;
     PHANDLE KernelHandleList = NULL, ConsoleHandleList = NULL;
     SIZE_T KernelHandleCount = 0, ConsoleHandleCount = 0;
     struct
@@ -3043,14 +3062,26 @@ CreateProcessInternalW(IN HANDLE hUserToken,
             PseudoConsole = (PBASE_PSEUDOCONSOLE)PseudoConsoleAttribute->Value;
             if (PseudoConsole->Magic != BASE_PSEUDOCONSOLE_MAGIC ||
                 WaitForSingleObject(PseudoConsole->Process, 0) != WAIT_TIMEOUT)
+            {
+                /*
+                 * A pseudoconsole of a conpty.dll whose host speaks the
+                 * console driver protocol: signal pipe, console reference,
+                 * host process. The child connects through the reference.
+                 */
+                HANDLE Reference = ((PHANDLE)PseudoConsoleAttribute->Value)[1];
+
                 PseudoConsole = NULL;
+                if (ConDrvIsConsoleFile(Reference))
+                    ConDrvPtyReference = Reference;
+            }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
             PseudoConsole = NULL;
+            ConDrvPtyReference = NULL;
         }
         _SEH2_END;
-        if (!PseudoConsole)
+        if (!PseudoConsole && !ConDrvPtyReference)
         {
             SetLastError(ERROR_INVALID_HANDLE);
             return FALSE;
@@ -3292,7 +3323,7 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     /* Make a copy of the caller's startup info since we'll modify it */
     StartupInfo = *lpStartupInfo;
 
-    if (PseudoConsole)
+    if (PseudoConsole || ConDrvPtyReference)
         StartupInfo.dwFlags &= ~STARTF_USESTDHANDLES;
 
     /* Check if private data is being sent on the same channel as std handles */
@@ -5074,10 +5105,40 @@ StartScan:
      * console server registers it (sessions design 3.5). A console process
      * gets a new console there, unless the caller chose detached or no window.
      */
-    if (UseTokenSession && !PseudoConsole &&
+    if (UseTokenSession && !PseudoConsole && !ConDrvPtyReference &&
         !(dwCreationFlags & (DETACHED_PROCESS | CREATE_NEW_CONSOLE | CREATE_NO_WINDOW)))
     {
         CrossSessionConsole = CREATE_NEW_CONSOLE;
+    }
+
+    /*
+     * A console of the console driver is reached through a reference of the
+     * child's own: the pseudoconsole's, or a new one to our console when the
+     * child inherits it. A new console is always a console of consrv.
+     */
+    if (ConDrvPtyReference)
+    {
+        Status = NtDuplicateObject(NtCurrentProcess(), ConDrvPtyReference, ProcessHandle,
+                                   &ConDrvChildConsole, 0, 0, DUPLICATE_SAME_ACCESS);
+        if (!NT_SUCCESS(Status))
+        {
+            BaseSetLastNTError(Status);
+            Result = FALSE;
+            goto Quickie;
+        }
+    }
+    else if (!PseudoConsole && ConDrvAttached &&
+             !((dwCreationFlags | NoWindow | CrossSessionConsole) &
+               (DETACHED_PROCESS | CREATE_NEW_CONSOLE | CREATE_NO_WINDOW)))
+    {
+        HANDLE Reference = ConDrvCreateChildReference();
+        if (Reference)
+        {
+            Status = NtDuplicateObject(NtCurrentProcess(), Reference, ProcessHandle, &ConDrvChildConsole,
+                                       0, 0, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE);
+            if (!NT_SUCCESS(Status))
+                ConDrvChildConsole = NULL;
+        }
     }
 
     /* Call the helper function in charge of RTL_USER_PROCESS_PARAMETERS */
@@ -5094,7 +5155,9 @@ StartScan:
                                        IsWowApp ? IMAGE_SUBSYSTEM_WINDOWS_GUI: 0,
                                        AppCompatData,
                                        AppCompatDataSize,
-                                       PseudoConsole);
+                                       PseudoConsole,
+                                       ConDrvChildConsole,
+                                       ConDrvPtyReference != NULL);
     if (!Result)
     {
         /* The remote process would have an undefined state, so fail the call */
@@ -5107,7 +5170,7 @@ StartScan:
     VdmString.Buffer = NULL;
 
     /* Non-VDM console applications usually inherit handles unless specified */
-    if (!PseudoConsole && !(VdmBinaryType) &&
+    if (!PseudoConsole && !ConDrvPtyReference && !(VdmBinaryType) &&
         !(bInheritHandles) &&
         !(StartupInfo.dwFlags & STARTF_USESTDHANDLES) &&
         !(dwCreationFlags & (CREATE_NO_WINDOW |

@@ -2210,6 +2210,13 @@ HKLM,"SYSTEM\CurrentControlSet\Services\Ntfs","ImagePath",0x00020000,"system32\d
 HKLM,"SYSTEM\CurrentControlSet\Services\Ntfs","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\Ntfs","Type",0x00010001,0x00000002
 
+; Console driver (\Device\ConDrv)
+HKLM,"SYSTEM\CurrentControlSet\Services\condrv","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\condrv","Group",0x00000000,"Base"
+HKLM,"SYSTEM\CurrentControlSet\Services\condrv","ImagePath",0x00020000,"system32\drivers\condrv.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\condrv","Start",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\condrv","Type",0x00010001,0x00000001
+
 ; Null device driver
 HKLM,"SYSTEM\CurrentControlSet\Services\Null","ErrorControl",0x00010001,0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Services\Null","Group",0x00000000,"Base"

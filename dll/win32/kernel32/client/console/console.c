@@ -465,7 +465,7 @@ ConsoleMenuControl(HANDLE hConsoleOutput,
     MenuControlRequest->CmdIdHigh     = dwCmdIdHigh;
     MenuControlRequest->MenuHandle    = NULL;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepMenuControl),
                         sizeof(*MenuControlRequest));
@@ -502,7 +502,7 @@ DuplicateConsoleHandle(HANDLE hSourceHandle,
     DuplicateHandleRequest->InheritHandle = bInheritHandle;
     DuplicateHandleRequest->Options       = dwOptions;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepDuplicateHandle),
                         sizeof(*DuplicateHandleRequest));
@@ -530,7 +530,7 @@ GetConsoleHandleInformation(IN HANDLE hHandle,
     GetHandleInfoRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     GetHandleInfoRequest->Handle        = hHandle;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetHandleInformation),
                         sizeof(*GetHandleInfoRequest));
@@ -563,7 +563,7 @@ SetConsoleHandleInformation(IN HANDLE hHandle,
     SetHandleInfoRequest->Mask          = dwMask;
     SetHandleInfoRequest->Flags         = dwFlags;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetHandleInformation),
                         sizeof(*SetHandleInfoRequest));
@@ -595,7 +595,7 @@ GetConsoleDisplayMode(LPDWORD lpModeFlags)
 
     GetDisplayModeRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetDisplayMode),
                         sizeof(*GetDisplayModeRequest));
@@ -643,7 +643,7 @@ GetConsoleFontInfo(IN HANDLE hConsoleOutput,
                               nFontCount * sizeof(CONSOLE_FONT_INFO),
                               (PVOID*)&GetFontInfoRequest->FontInfo);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetFontInfo),
                         sizeof(*GetFontInfoRequest));
@@ -680,7 +680,7 @@ GetConsoleFontSize(IN HANDLE hConsoleOutput,
     GetFontSizeRequest->OutputHandle  = hConsoleOutput;
     GetFontSizeRequest->FontIndex     = nFont;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetFontSize),
                         sizeof(*GetFontSizeRequest));
@@ -717,7 +717,7 @@ GetConsoleHardwareState(HANDLE hConsoleOutput,
     HardwareStateRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     HardwareStateRequest->OutputHandle  = hConsoleOutput;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetHardwareState),
                         sizeof(*HardwareStateRequest));
@@ -761,7 +761,7 @@ GetCurrentConsoleFont(IN HANDLE hConsoleOutput,
     GetCurrentFontRequest->OutputHandle  = hConsoleOutput;
     GetCurrentFontRequest->MaximumWindow = bMaximumWindow;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetCurrentFont),
                         sizeof(*GetCurrentFontRequest));
@@ -792,7 +792,7 @@ GetNumberOfConsoleFonts(VOID)
 
     GetNumFontsRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetNumberOfFonts),
                         sizeof(*GetNumFontsRequest));
@@ -828,7 +828,7 @@ InvalidateConsoleDIBits(IN HANDLE hConsoleOutput,
     InvalidateDIBitsRequest->OutputHandle  = hConsoleOutput;
     InvalidateDIBitsRequest->Region        = *lpRect;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepInvalidateBitMapRect),
                         sizeof(*InvalidateDIBitsRequest));
@@ -883,7 +883,7 @@ OpenConsoleW(LPCWSTR wsName,
     OpenConsoleRequest->InheritHandle = bInheritHandle;
     OpenConsoleRequest->ShareMode     = dwShareMode;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepOpenConsole),
                         sizeof(*OpenConsoleRequest));
@@ -914,7 +914,7 @@ SetConsoleCursor(HANDLE  hConsoleOutput,
     SetCursorRequest->OutputHandle  = hConsoleOutput;
     SetCursorRequest->CursorHandle  = hCursor;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetCursor),
                         sizeof(*SetCursorRequest));
@@ -947,7 +947,7 @@ SetConsoleDisplayMode(HANDLE hConsoleOutput,
     SetDisplayModeRequest->NewSBDim.Y    = 0;
     /* SetDisplayModeRequest->EventHandle; */
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetDisplayMode),
                         sizeof(*SetDisplayModeRequest));
@@ -981,7 +981,7 @@ SetConsoleFont(IN HANDLE hConsoleOutput,
     SetFontRequest->OutputHandle  = hConsoleOutput;
     SetFontRequest->FontIndex     = nFont;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetFont),
                         sizeof(*SetFontRequest));
@@ -1014,7 +1014,7 @@ SetConsoleHardwareState(HANDLE hConsoleOutput,
     HardwareStateRequest->Flags         = Flags;
     HardwareStateRequest->State         = State;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetHardwareState),
                         sizeof(*HardwareStateRequest));
@@ -1077,7 +1077,7 @@ SetConsoleMenuClose(BOOL bEnable)
     SetMenuCloseRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     SetMenuCloseRequest->Enable        = bEnable;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetMenuClose),
                         sizeof(*SetMenuCloseRequest));
@@ -1111,7 +1111,7 @@ SetConsolePalette(HANDLE hConsoleOutput,
     SetPaletteRequest->PaletteHandle = hPalette;
     SetPaletteRequest->Usage         = dwUsage;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetPalette),
                         sizeof(*SetPaletteRequest));
@@ -1142,7 +1142,7 @@ ShowConsoleCursor(HANDLE hConsoleOutput,
     ShowCursorRequest->Show          = bShow;
     ShowCursorRequest->RefCount      = 0;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepShowCursor),
                         sizeof(*ShowCursorRequest));
@@ -1180,7 +1180,7 @@ VerifyConsoleIoHandle(HANDLE hIoHandle)
     /* If the process is not attached to a console, return invalid handle */
     if (VerifyHandleRequest->ConsoleHandle == NULL) return FALSE;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepVerifyIoHandle),
                         sizeof(*VerifyHandleRequest));
@@ -1208,7 +1208,7 @@ CloseConsoleHandle(HANDLE hHandle)
     CloseHandleRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     CloseHandleRequest->Handle        = hHandle;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepCloseHandle),
                         sizeof(*CloseHandleRequest));
@@ -1390,7 +1390,7 @@ IntAllocConsole(LPWSTR Title,
                             AppNameLength,
                             (PVOID*)&AllocConsoleRequest->AppName);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepAlloc),
                         sizeof(*AllocConsoleRequest));
@@ -1537,7 +1537,7 @@ FreeConsole(VOID)
     FreeConsoleRequest->ConsoleHandle = ConsoleHandle;
 
     /* Call the server */
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepFree),
                         sizeof(*FreeConsoleRequest));
@@ -1583,7 +1583,7 @@ GetConsoleScreenBufferInfo(HANDLE hConsoleOutput,
     ScreenBufferInfoRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     ScreenBufferInfoRequest->OutputHandle  = hConsoleOutput;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetScreenBufferInfo),
                         sizeof(*ScreenBufferInfoRequest));
@@ -1622,7 +1622,7 @@ SetConsoleCursorPosition(HANDLE hConsoleOutput,
     SetCursorPositionRequest->OutputHandle  = hConsoleOutput;
     SetCursorPositionRequest->Position      = dwCursorPosition;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetCursorPosition),
                         sizeof(*SetCursorPositionRequest));
@@ -1656,7 +1656,7 @@ GetConsoleMode(HANDLE hConsoleHandle,
     ConsoleModeRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     ConsoleModeRequest->Handle        = hConsoleHandle;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetMode),
                         sizeof(*ConsoleModeRequest));
@@ -1688,7 +1688,7 @@ SetConsoleMode(HANDLE hConsoleHandle,
     ConsoleModeRequest->Handle        = hConsoleHandle;
     ConsoleModeRequest->Mode          = dwMode;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetMode),
                         sizeof(*ConsoleModeRequest));
@@ -1717,7 +1717,7 @@ GetNumberOfConsoleInputEvents(HANDLE hConsoleInput,
     GetNumInputEventsRequest->InputHandle    = hConsoleInput;
     GetNumInputEventsRequest->NumberOfEvents = 0;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetNumberOfInputEvents),
                         sizeof(*GetNumInputEventsRequest));
@@ -1755,7 +1755,7 @@ GetLargestConsoleWindowSize(HANDLE hConsoleOutput)
     GetLargestWindowSizeRequest->Size.X = 0;
     GetLargestWindowSizeRequest->Size.Y = 0;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetLargestWindowSize),
                         sizeof(*GetLargestWindowSizeRequest));
@@ -1793,7 +1793,7 @@ GetConsoleCursorInfo(HANDLE hConsoleOutput,
     CursorInfoRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     CursorInfoRequest->OutputHandle  = hConsoleOutput;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetCursorInfo),
                         sizeof(*CursorInfoRequest));
@@ -1824,7 +1824,7 @@ SetConsoleCursorInfo(HANDLE hConsoleOutput,
     CursorInfoRequest->OutputHandle  = hConsoleOutput;
     CursorInfoRequest->Info          = *lpConsoleCursorInfo;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetCursorInfo),
                         sizeof(*CursorInfoRequest));
@@ -1850,7 +1850,7 @@ GetNumberOfConsoleMouseButtons(LPDWORD lpNumberOfMouseButtons)
 
     GetMouseInfoRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetMouseInfo),
                         sizeof(*GetMouseInfoRequest));
@@ -1879,7 +1879,7 @@ SetConsoleActiveScreenBuffer(HANDLE hConsoleOutput)
     SetScreenBufferRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     SetScreenBufferRequest->OutputHandle  = hConsoleOutput;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetActiveScreenBuffer),
                         sizeof(*SetScreenBufferRequest));
@@ -1907,7 +1907,7 @@ FlushConsoleInputBuffer(HANDLE hConsoleInput)
     FlushInputBufferRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     FlushInputBufferRequest->InputHandle   = hConsoleInput;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepFlushInputBuffer),
                         sizeof(*FlushInputBufferRequest));
@@ -1937,7 +1937,7 @@ SetConsoleScreenBufferSize(HANDLE hConsoleOutput,
     SetScreenBufferSizeRequest->OutputHandle  = hConsoleOutput;
     SetScreenBufferSizeRequest->Size          = dwSize;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetScreenBufferSize),
                         sizeof(*SetScreenBufferSizeRequest));
@@ -1981,7 +1981,7 @@ IntScrollConsoleScreenBuffer(HANDLE hConsoleOutput,
     ScrollScreenBufferRequest->Fill    = *lpFill;
     ScrollScreenBufferRequest->Unicode = bUnicode;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepScrollScreenBuffer),
                         sizeof(*ScrollScreenBufferRequest));
@@ -2060,7 +2060,7 @@ SetConsoleWindowInfo(HANDLE hConsoleOutput,
     SetWindowInfoRequest->Absolute      = bAbsolute;
     SetWindowInfoRequest->WindowRect    = *lpConsoleWindow;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetWindowInfo),
                         sizeof(*SetWindowInfoRequest));
@@ -2090,7 +2090,7 @@ SetConsoleTextAttribute(HANDLE hConsoleOutput,
     SetTextAttribRequest->OutputHandle  = hConsoleOutput;
     SetTextAttribRequest->Attributes    = wAttributes;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetTextAttribute),
                         sizeof(*SetTextAttribRequest));
@@ -2220,7 +2220,7 @@ GenerateConsoleCtrlEvent(DWORD dwCtrlEvent,
     GenerateCtrlEventRequest->CtrlEvent      = dwCtrlEvent;
     GenerateCtrlEventRequest->ProcessGroupId = dwProcessGroupId;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGenerateCtrlEvent),
                         sizeof(*GenerateCtrlEventRequest));
@@ -2259,7 +2259,7 @@ IntGetConsoleTitle(LPVOID lpConsoleTitle, DWORD dwNumChars, BOOLEAN bUnicode)
                               TitleRequest->Length,
                               (PVOID*)&TitleRequest->Title);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetTitle),
                         sizeof(*TitleRequest));
@@ -2340,7 +2340,7 @@ IntSetConsoleTitle(CONST VOID *lpConsoleTitle, BOOLEAN bUnicode)
                             TitleRequest->Length,
                             (PVOID*)&TitleRequest->Title);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetTitle),
                         sizeof(*TitleRequest));
@@ -2434,7 +2434,7 @@ CreateConsoleScreenBuffer(DWORD dwDesiredAccess,
                                 (PVOID*)&CreateScreenBufferRequest->GraphicsBufferInfo.lpBitMapInfo);
     }
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepCreateScreenBuffer),
                         sizeof(*CreateScreenBufferRequest));
@@ -2472,7 +2472,7 @@ GetConsoleCP(VOID)
     GetConsoleCPRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     GetConsoleCPRequest->OutputCP      = FALSE;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetCP),
                         sizeof(*GetConsoleCPRequest));
@@ -2503,7 +2503,7 @@ SetConsoleCP(UINT wCodePageID)
     SetConsoleCPRequest->OutputCP      = FALSE;
     /* SetConsoleCPRequest->EventHandle; */
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetCP),
                         sizeof(*SetConsoleCPRequest));
@@ -2532,7 +2532,7 @@ GetConsoleOutputCP(VOID)
     GetConsoleCPRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     GetConsoleCPRequest->OutputCP      = TRUE;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetCP),
                         sizeof(*GetConsoleCPRequest));
@@ -2563,7 +2563,7 @@ SetConsoleOutputCP(UINT wCodePageID)
     SetConsoleCPRequest->OutputCP      = TRUE;
     /* SetConsoleCPRequest->EventHandle; */
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetCP),
                         sizeof(*SetConsoleCPRequest));
@@ -2614,7 +2614,7 @@ GetConsoleProcessList(LPDWORD lpdwProcessList,
                               dwProcessCount * sizeof(DWORD),
                               (PVOID*)&GetProcessListRequest->ProcessIdsList);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetProcessList),
                         sizeof(*GetProcessListRequest));
@@ -2654,7 +2654,7 @@ GetConsoleSelectionInfo(PCONSOLE_SELECTION_INFO lpConsoleSelectionInfo)
 
     GetSelectionInfoRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetSelectionInfo),
                         sizeof(*GetSelectionInfoRequest));
@@ -2704,7 +2704,7 @@ IntAttachConsole(DWORD ProcessId,
                             sizeof(CONSOLE_START_INFO),
                             (PVOID*)&AttachConsoleRequest->ConsoleStartInfo);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepAttach),
                         sizeof(*AttachConsoleRequest));
@@ -2808,7 +2808,7 @@ GetConsoleWindow(VOID)
 
     GetWindowRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetConsoleWindow),
                         sizeof(*GetWindowRequest));
@@ -2836,7 +2836,7 @@ SetConsoleIcon(HICON hIcon)
     SetIconRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     SetIconRequest->IconHandle    = hIcon;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetIcon),
                         sizeof(*SetIconRequest));
@@ -3146,7 +3146,7 @@ IntRegisterConsoleIME(
                             cbDesktop,
                             (PVOID*)&RegisterConsoleIME->pDesktop);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepRegisterConsoleIME),
                         sizeof(*RegisterConsoleIME));
@@ -3186,7 +3186,7 @@ IntUnregisterConsoleIME(
     UnregisterConsoleIME->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     UnregisterConsoleIME->dwThreadId = dwThreadId;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepUnregisterConsoleIME),
                         sizeof(*UnregisterConsoleIME));
@@ -3256,7 +3256,7 @@ SetTEBLangID(VOID)
      * to the active console output code page. */
     LangIdRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetLangId),
                         sizeof(*LangIdRequest));
@@ -3297,7 +3297,7 @@ IntGetConsoleKeyboardLayoutName(OUT PVOID pszLayoutName,
     GetKbdLayoutNameRequest->Ansi          = bAnsi;
 
     /* Call the server */
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetKeyboardLayoutName),
                         sizeof(*GetKbdLayoutNameRequest));
@@ -3367,7 +3367,7 @@ SetLastConsoleEventActive(VOID)
     NotifyLastCloseRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
 
     /* Call CSRSS; just return the NTSTATUS cast to DWORD */
-    return CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    return ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                                NULL,
                                CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepNotifyLastClose),
                                sizeof(*NotifyLastCloseRequest));

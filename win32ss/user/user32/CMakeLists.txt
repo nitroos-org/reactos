@@ -18,6 +18,7 @@ list(APPEND SOURCE
     controls/regcontrol.c
     controls/scrollbar.c
     controls/static.c
+    misc/consolectl.c
     misc/dde.c
     misc/ddeclient.c
     misc/ddemisc.c

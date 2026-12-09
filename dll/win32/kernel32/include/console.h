@@ -80,4 +80,24 @@ LPCWSTR
 IntCheckForConsoleFileName(IN LPCWSTR pszName,
                            IN DWORD dwDesiredAccess);
 
+/* Consoles served through \Device\ConDrv (condrv.c) */
+extern BOOLEAN ConDrvAttached;
+
+BOOLEAN
+ConDrvIsConsoleFile(_In_opt_ HANDLE Handle);
+
+NTSTATUS
+ConDrvConnect(_In_ HANDLE Reference,
+              _In_ BOOLEAN IsConsoleApp);
+
+HANDLE
+ConDrvCreateChildReference(VOID);
+
+NTSTATUS
+NTAPI
+ConsoleCallServer(_Inout_ PCSR_API_MESSAGE ApiMessage,
+                  _Inout_opt_ PCSR_CAPTURE_BUFFER CaptureBuffer,
+                  _In_ CSR_API_NUMBER ApiNumber,
+                  _In_ ULONG DataLength);
+
 /* EOF */

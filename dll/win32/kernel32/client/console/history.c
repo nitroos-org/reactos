@@ -61,7 +61,7 @@ IntExpungeConsoleCommandHistory(LPCVOID lpExeName, BOOLEAN bUnicode)
                             ExpungeCommandHistoryRequest->ExeLength,
                             (PVOID)&ExpungeCommandHistoryRequest->ExeName);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepExpungeCommandHistory),
                         sizeof(*ExpungeCommandHistoryRequest));
@@ -113,7 +113,7 @@ IntGetConsoleCommandHistory(LPVOID lpHistory, DWORD cbHistory, LPCVOID lpExeName
     CsrAllocateMessagePointer(CaptureBuffer, GetCommandHistoryRequest->HistoryLength,
                               (PVOID*)&GetCommandHistoryRequest->History);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetCommandHistory),
                         sizeof(*GetCommandHistoryRequest));
@@ -168,7 +168,7 @@ IntGetConsoleCommandHistoryLength(LPCVOID lpExeName, BOOL bUnicode)
                             GetCommandHistoryLengthRequest->ExeLength,
                             (PVOID)&GetCommandHistoryLengthRequest->ExeName);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetCommandHistoryLength),
                         sizeof(*GetCommandHistoryLengthRequest));
@@ -222,7 +222,7 @@ IntSetConsoleNumberOfCommands(DWORD dwNumCommands,
                             SetHistoryNumberCommandsRequest->ExeLength,
                             (PVOID)&SetHistoryNumberCommandsRequest->ExeName);
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetNumberOfCommands),
                         sizeof(*SetHistoryNumberCommandsRequest));
@@ -357,7 +357,7 @@ SetConsoleCommandHistoryMode(IN DWORD dwMode)
     SetHistoryModeRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     SetHistoryModeRequest->Mode          = dwMode;
 
-    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetCommandHistoryMode),
                         sizeof(*SetHistoryModeRequest));

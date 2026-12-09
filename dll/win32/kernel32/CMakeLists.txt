@@ -134,6 +134,7 @@ list(APPEND SOURCE
     client/versionansi.c
     client/virtmem.c
     client/console/alias.c
+    client/console/condrv.c
     client/console/console.c
     client/console/history.c
     client/console/init.c
