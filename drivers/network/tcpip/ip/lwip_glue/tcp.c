@@ -67,8 +67,8 @@ LibTCPDumpPcb(PVOID SocketContext)
 
 /* Received segments that owners have not read are held in non-paged pool, and the receive windows allow
  * megabytes of them per connection: connections whose owners do not read could take all of the pool (it
- * is 128 MB at most on a 32-bit system) and leave the rest of the system unable to allocate. The segments
- * waiting to be read are therefore counted over all connections:
+ * is 128 MB at most on a 32-bit system) and leave the rest of the system unable to allocate. The pool held by
+ * the segments waiting to be read is therefore counted over all connections (LibTCPQueuedMem):
  * - past a quarter of physical memory (24 MB at most on a 32-bit system) windows are not widened
  *   (autotuning) and a connection that sets up its window starts at 64K instead of 2 MB, so the normal
  *   growth of the queue stops by itself, with the usual flow control and nothing dropped;
@@ -111,15 +111,45 @@ LibTCPInitQueueLimits(VOID)
     LibTCPQueueCap = (LONG)Cap;
 }
 
-static volatile LONG LibTCPQueuedBytes;
+/* Memory follows payload. A queued pbuf costs its data plus about 170 bytes (the pbuf, the headers of the glue's
+ * allocator and of the pool, the queue entry): a 1-byte segment costs ~170 times its payload, so a queue counted in
+ * payload bytes bounded nothing (a peer that sent 1-byte segments to a slow reader took 741 MB of pool through one
+ * connection). The queues are therefore counted in the pool they hold (LibTCPQueuedMem, QUEUE_ENTRY.Mem), and a
+ * segment below LIBTCP_COAL_MAX bytes (or a chain of pbufs that average below it, as lwIP hands over after a hole)
+ * that arrives while data is already waiting is copied into a pooled chunk of LIBTCP_COAL_CHUNK bytes at the tail of
+ * the queue and its pbufs are freed: every segment of an Ethernet frame is (a 1460-byte one costs 1.17 times its bytes
+ * as it came, with the frame's headers). What a connection holds is then its payload times a small factor: ~1.04 for
+ * data that was coalesced, 1.13 for segments of LIBTCP_COAL_MAX bytes and more (the 16K segments of loopback), plus one
+ * segment queued as it came when the queue was empty (a reader that keeps up never pays for a copy). */
+#define LIBTCP_COAL_MAX     2048
+#define LIBTCP_COAL_CHUNK   3840    /* with the pbuf and the headers the block stays below a page of pool */
+#define LIBTCP_ENTRY_MEM    (sizeof(QUEUE_ENTRY) + 16)
 
-/* The segment leaves the queue: its bytes are no longer waiting */
+static volatile LONG64 LibTCPQueuedMem;
+
+/* The nonpaged pool a pbuf chain takes (the blocks of the glue's allocator; an estimate for a pbuf that is not one) */
+static
+ULONG
+LibTCPPbufMem(struct pbuf *p)
+{
+    ULONG Mem = 0;
+    SIZE_T Block;
+
+    for (; p; p = p->next)
+    {
+        Block = LibMemoryBlockSize(p);
+        Mem += Block ? (ULONG)Block : (ULONG)(sizeof(struct pbuf) + p->len + 48);
+    }
+    return Mem;
+}
+
+/* The entry leaves the queue: the memory it held is no longer waiting */
 static
 VOID
-LibTCPQueueRelease(PCONNECTION_ENDPOINT Connection, struct pbuf *p)
+LibTCPQueueRelease(PCONNECTION_ENDPOINT Connection, PQUEUE_ENTRY qp)
 {
-    InterlockedExchangeAdd(&LibTCPQueuedBytes, -(LONG)p->tot_len);
-    InterlockedExchangeAdd(&Connection->QueuedBytes, -(LONG)p->tot_len);
+    InterlockedExchangeAdd64(&LibTCPQueuedMem, -(LONG64)qp->Mem);
+    InterlockedExchangeAdd(&Connection->QueuedBytes, -(LONG)qp->Mem);
 }
 
 static
@@ -137,7 +167,7 @@ LibTCPEmptyQueue(PCONNECTION_ENDPOINT Connection)
         qp = CONTAINING_RECORD(Entry, QUEUE_ENTRY, ListEntry);
 
         /* We're in the tcpip thread here so this is safe */
-        LibTCPQueueRelease(Connection, qp->p);
+        LibTCPQueueRelease(Connection, qp);
         pbuf_free(qp->p);
 
         ExFreeToNPagedLookasideList(&QueueEntryLookasideList, qp);
@@ -146,9 +176,116 @@ LibTCPEmptyQueue(PCONNECTION_ENDPOINT Connection)
     DereferenceObject(Connection);
 }
 
+/* Whether the queues are past their last limit for this connection: it holds 64K already (LIBTCP_QUEUE_BUDGET) */
+static
+BOOLEAN
+LibTCPQueueFull(PCONNECTION_ENDPOINT Connection, ULONG Mem)
+{
+    return LibTCPQueuedMem + Mem > LIBTCP_QUEUE_BUDGET && Connection->QueuedBytes >= TCP_WND_DEFAULT;
+}
+
+/* Copies the payload of @p into the coalescing chunk at the tail of the queue and into new chunks after it, and frees
+ * @p. The chunks it needs are made before anything is copied: when one cannot be, the segment stays lwIP's whole
+ * (ERR_MEM: lwIP keeps it and offers it again), so no byte is ever taken twice or lost. Called with data already
+ * waiting (the tail is a chunk with room, or a plain segment). The object lock is taken here. */
+static
+err_t
+LibTCPEnqueueCopy(PCONNECTION_ENDPOINT Connection, struct pbuf *p)
+{
+    LIST_ENTRY Fresh;
+    PQUEUE_ENTRY qp, Tail = NULL;
+    ULONG Len = p->tot_len, Room = 0, Need, Done = 0, n;
+    LONG64 Mem = 0;
+
+    InitializeListHead(&Fresh);
+    LockObject(Connection);
+    if (!IsListEmpty(&Connection->PacketQueue))
+    {
+        Tail = CONTAINING_RECORD(Connection->PacketQueue.Blink, QUEUE_ENTRY, ListEntry);
+        if (Tail->Cap > Tail->p->tot_len)
+            Room = Tail->Cap - Tail->p->tot_len;
+        else
+            Tail = NULL;
+    }
+    Need = Len > Room ? Len - Room : 0;
+    if (Need && LibTCPQueueFull(Connection, (ULONG)LIBTCP_COAL_CHUNK))
+    {
+        UnlockObject(Connection);
+        return ERR_MEM;
+    }
+    for (; Need; Need -= min(Need, (ULONG)LIBTCP_COAL_CHUNK))
+    {
+        struct pbuf *c = NULL;
+
+        qp = (PQUEUE_ENTRY)ExAllocateFromNPagedLookasideList(&QueueEntryLookasideList);
+        if (qp)
+            c = pbuf_alloc(PBUF_RAW, LIBTCP_COAL_CHUNK, PBUF_RAM);
+        if (!c)
+        {
+            if (qp)
+                ExFreeToNPagedLookasideList(&QueueEntryLookasideList, qp);
+            while (!IsListEmpty(&Fresh))
+            {
+                qp = CONTAINING_RECORD(RemoveHeadList(&Fresh), QUEUE_ENTRY, ListEntry);
+                pbuf_free(qp->p);
+                ExFreeToNPagedLookasideList(&QueueEntryLookasideList, qp);
+            }
+            UnlockObject(Connection);
+            return ERR_MEM;
+        }
+        /* An empty chunk: its len grows as bytes are copied in, up to Cap (the block is LIBTCP_COAL_CHUNK long) */
+        c->len = c->tot_len = 0;
+        qp->p = c;
+        qp->Offset = 0;
+        qp->Cap = LIBTCP_COAL_CHUNK;
+        qp->Mem = LibTCPPbufMem(c) + LIBTCP_ENTRY_MEM;
+        Mem += qp->Mem;
+        InsertTailList(&Fresh, &qp->ListEntry);
+    }
+
+    if (Tail && Room)
+    {
+        n = min(Room, Len);
+        pbuf_copy_partial(p, (u8_t *)Tail->p->payload + Tail->p->len, (u16_t)n, 0);
+        Tail->p->len += (u16_t)n;
+        Tail->p->tot_len += (u16_t)n;
+        Done = n;
+    }
+    while (!IsListEmpty(&Fresh))
+    {
+        qp = CONTAINING_RECORD(RemoveHeadList(&Fresh), QUEUE_ENTRY, ListEntry);
+        n = min((ULONG)LIBTCP_COAL_CHUNK, Len - Done);
+        pbuf_copy_partial(p, qp->p->payload, (u16_t)n, (u16_t)Done);
+        qp->p->len = qp->p->tot_len = (u16_t)n;
+        Done += n;
+        InsertTailList(&Connection->PacketQueue, &qp->ListEntry);
+    }
+    ASSERT(Done == Len);
+    /* Counted before readers can take what was added (they release what they take) */
+    InterlockedExchangeAdd64(&LibTCPQueuedMem, Mem);
+    InterlockedExchangeAdd(&Connection->QueuedBytes, (LONG)Mem);
+    UnlockObject(Connection);
+
+    pbuf_free(p);
+    return ERR_OK;
+}
+
+/* Queues a received segment (or a chain lwIP joined after a hole) for the owner to read. The core lock is held. */
 err_t LibTCPEnqueuePacket(PCONNECTION_ENDPOINT Connection, struct pbuf *p)
 {
     PQUEUE_ENTRY qp;
+    BOOLEAN Waiting;
+
+    /* Small segments (pbufs that carry less than LIBTCP_COAL_MAX on average) are copied into the queue's chunks when
+       data is already waiting; with an empty queue the reader is keeping up, and the segment is queued as it came */
+    if (p->tot_len < (ULONG)LIBTCP_COAL_MAX * pbuf_clen(p))
+    {
+        LockObject(Connection);
+        Waiting = !IsListEmpty(&Connection->PacketQueue);
+        UnlockObject(Connection);
+        if (Waiting)
+            return LibTCPEnqueueCopy(Connection, p);
+    }
 
     qp = (PQUEUE_ENTRY)ExAllocateFromNPagedLookasideList(&QueueEntryLookasideList);
     if (!qp)
@@ -156,16 +293,18 @@ err_t LibTCPEnqueuePacket(PCONNECTION_ENDPOINT Connection, struct pbuf *p)
 
     qp->p = p;
     qp->Offset = 0;
+    qp->Cap = 0;
+    qp->Mem = LibTCPPbufMem(p) + LIBTCP_ENTRY_MEM;
 
-    /* Counted before the segment is visible to readers, which release what they take */
-    if (InterlockedExchangeAdd(&LibTCPQueuedBytes, (LONG)p->tot_len) + (LONG)p->tot_len > LIBTCP_QUEUE_BUDGET &&
-        Connection->QueuedBytes >= TCP_WND_DEFAULT)
+    if (LibTCPQueueFull(Connection, qp->Mem))
     {
-        InterlockedExchangeAdd(&LibTCPQueuedBytes, -(LONG)p->tot_len);
         ExFreeToNPagedLookasideList(&QueueEntryLookasideList, qp);
         return ERR_MEM;
     }
-    InterlockedExchangeAdd(&Connection->QueuedBytes, (LONG)p->tot_len);
+
+    /* Counted before the segment is visible to readers, which release what they take */
+    InterlockedExchangeAdd64(&LibTCPQueuedMem, qp->Mem);
+    InterlockedExchangeAdd(&Connection->QueuedBytes, (LONG)qp->Mem);
 
     LockObject(Connection);
     InsertTailList(&Connection->PacketQueue, &qp->ListEntry);
@@ -235,7 +374,7 @@ NTSTATUS LibTCPGetDataFromConnectionQueue(PCONNECTION_ENDPOINT Connection, PUCHA
             {
                 /* lwIP's memory functions may be called from any thread (SYS_LIGHTWEIGHT_PROT);
                  * the segment is ours since the receive callback took it */
-                LibTCPQueueRelease(Connection, qp->p);
+                LibTCPQueueRelease(Connection, qp);
                 pbuf_free(qp->p);
 
                 ExFreeToNPagedLookasideList(&QueueEntryLookasideList, qp);
@@ -410,7 +549,7 @@ LibTCPSetReceiveWindow(PCONNECTION_ENDPOINT Connection, ULONG Size)
 
     Connection->AutoTune = (Size == 0);
     if (Size == 0)
-        Size = (LibTCPQueuedBytes < LIBTCP_QUEUE_GROW_LIMIT) ? LIBTCP_DEFAULT_WINDOW : LIBTCP_MIN_WINDOW;
+        Size = (LibTCPQueuedMem < LIBTCP_QUEUE_GROW_LIMIT) ? LIBTCP_DEFAULT_WINDOW : LIBTCP_MIN_WINDOW;
     else if (Size < LIBTCP_MIN_WINDOW)
         Size = LIBTCP_MIN_WINDOW;
     if (Size > TCP_WND)
@@ -556,7 +695,7 @@ InternalRecvEventHandler(void *arg, PTCP_PCB pcb, struct pbuf *p, const err_t er
          * 32 MB one. An owner that does not read gets no more. A SO_RCVBUF is kept as asked, as on Windows. */
         if (Connection->AutoTune && (pcb->flags & TF_WND_SCALE) && pcb->rcv_wnd < 2 * TCP_MSS &&
             Connection->Consumed != Connection->AutoSeen && pcb->rcv_wnd_max < TCP_WND &&
-            LibTCPQueuedBytes < LIBTCP_QUEUE_GROW_LIMIT)
+            LibTCPQueuedMem < LIBTCP_QUEUE_GROW_LIMIT)
         {
             ULONG Old = pcb->rcv_wnd_max;
 
