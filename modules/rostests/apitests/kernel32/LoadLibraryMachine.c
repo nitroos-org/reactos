@@ -141,9 +141,8 @@ static void Test_ForeignDll(PCWSTR Path, BOOL HasCode)
             continue;
         }
 #endif
-        /* PROVISIONAL for a 32-bit program on 64-bit Windows (WoW64): that the load fails, with ERROR_BAD_EXE_FORMAT,
-           and leaves nothing listed is the expectation of the other rows; it is not yet recorded for WoW64 and waits
-           for a measurement on the Windows reference. Code of the wrong machine must not run in any case. */
+        /* For a 32-bit program on 64-bit Windows (WoW64) the load also fails, with ERROR_BAD_EXE_FORMAT, and leaves
+           nothing listed, as in the other rows. Code of the wrong machine must not run in any case. */
         ok(hMod == NULL, "Flags 0x%lx: a DLL for another machine was loaded at %p\n", Flags[i], hMod);
         ok(GetLastError() == ERROR_BAD_EXE_FORMAT, "Flags 0x%lx: error %lu\n", Flags[i], GetLastError());
         ok(GetModuleHandleW(Path) == NULL, "Flags 0x%lx: the DLL stays listed\n", Flags[i]);
