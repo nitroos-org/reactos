@@ -133,14 +133,17 @@ TestEndedSleeper(BOOL UseSrw)
     ok(RunWake(WakeAll), "%s: WakeAllConditionVariable did not return with only an ended sleeper\n", Kind);
     CloseHandle(Ended);
 
-    /* Wake (one): the ended sleeper first; the wake returns, and a later wake reaches the live one */
+    /* Wake (one): the ended sleeper first; the wake returns and goes on to the live one */
     g_Woken = 0;
     Ended = StartSleeper();
     Live1 = StartSleeper();
     EndSleeper(Ended);
     ok(RunWake(WakeOne), "%s: WakeConditionVariable did not return with an ended sleeper first\n", Kind);
-    if (WaitForSingleObject(Live1, 1000) != WAIT_OBJECT_0)
-        ok(RunWake(WakeOne), "%s: the second WakeConditionVariable did not return\n", Kind);
+    ok(WaitForSingleObject(Live1, 5000) == WAIT_OBJECT_0,
+       "%s: the one wake was used up on the ended sleeper, the live one behind it was not woken\n", Kind);
+    /* a live sleeper left asleep would disturb the next cases */
+    if (WaitForSingleObject(Live1, 0) != WAIT_OBJECT_0)
+        RunWake(WakeOne);
     ok(WaitForSingleObject(Live1, 5000) == WAIT_OBJECT_0, "%s: the live sleeper was not woken\n", Kind);
     ok(g_Woken == 1, "%s: %ld sleepers woken, expected 1\n", Kind, g_Woken);
     CloseHandle(Ended);
