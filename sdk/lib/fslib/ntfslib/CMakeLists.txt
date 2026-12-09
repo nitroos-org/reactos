@@ -1,4 +1,5 @@
 add_library(ntfslib ntfslib.c chkdsk.c bootsect.c files.c ntfslib.h data.h refdata.h)
+target_include_directories(ntfslib PRIVATE ${REACTOS_SOURCE_DIR}/media/nls)
 add_dependencies(ntfslib psdk)
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     target_compile_options(ntfslib PRIVATE -Wno-shift-overflow)

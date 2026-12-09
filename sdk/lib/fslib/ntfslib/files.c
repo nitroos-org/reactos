@@ -18,7 +18,8 @@
 /* INCLUDES ******************************************************************/
 
 #include "ntfslib.h"
-#include "data.h"      /* ATTRIBUTES_TABLE, UPCASE_TABLE */
+#include "data.h"      /* ATTRIBUTES_TABLE, UPCASE_TABLE_SIZE */
+#include "l_intl_upcase.h" /* NlsUpcaseTableChar: the tree's case data */
 #include "refdata.h"   /* DefaultSds, RootSdValue, TxfDataValue, TopsData, ... */
 
 #define NDEBUG
@@ -860,6 +861,31 @@ WriteRegion(IN ULONGLONG    Lcn,
     return Status;
 }
 
+/* Writes the $UpCase table: the upper-case form of every UTF-16 unit, computed
+ * from the tree's own case data (media/nls/l_intl_upcase.h). */
+static
+NTSTATUS
+WriteUpCaseTable(IN ULONGLONG Lcn,
+                 IN ULONG     Clusters)
+{
+    PUSHORT  Table;
+    ULONG    i;
+    NTSTATUS Status;
+
+    Table = RtlAllocateHeap(RtlGetProcessHeap(), 0, UPCASE_TABLE_SIZE);
+    if (!Table)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    /* The on-disk table is little endian, as are all supported targets */
+    for (i = 0; i < 0x10000; i++)
+        Table[i] = NlsUpcaseTableChar((unsigned short)i);
+
+    Status = WriteRegion(Lcn, Clusters, Table, UPCASE_TABLE_SIZE);
+
+    FREE(Table);
+    return Status;
+}
+
 
 /* Bytes the default descriptors take in $SDS (one copy, without the mirror). */
 ULONG
@@ -1138,12 +1164,12 @@ WriteMetafiles(VOID)
         MkStdInfo(Val, FA_HIDDEN | FA_SYSTEM, Now, NTFS_SECURITY_ID);
         MkAddResident(&Rec, AttributeStandardInformation, NULL, 0, 0, Val, 72);
         Len = MkFileName(Val, MFT_REFERENCE(MREC_ROOT), FA_HIDDEN | FA_SYSTEM,
-                         sizeof(UPCASE_TABLE), sizeof(UPCASE_TABLE),
+                         UPCASE_TABLE_SIZE, UPCASE_TABLE_SIZE,
                          Now, L"$UpCase", FILE_NAME_WIN32_AND_DOS);
         MkAddResident(&Rec, AttributeFileName, NULL, 0, RA_INDEXED, Val, Len);
         Runs[0].Lcn = LAYOUT.UpCaseLcn; Runs[0].Len = LAYOUT.UpCaseClusters;
         MkAddNonResident(&Rec, AttributeData, NULL, 0, 0, Runs, 1, LAYOUT.UpCaseClusters - 1,
-                         (ULONGLONG)LAYOUT.UpCaseClusters * C, sizeof(UPCASE_TABLE), sizeof(UPCASE_TABLE));
+                         (ULONGLONG)LAYOUT.UpCaseClusters * C, UPCASE_TABLE_SIZE, UPCASE_TABLE_SIZE);
         MkAddResident(&Rec, AttributeData, L"$Info", 5, 0, UpCaseInfo, sizeof(UpCaseInfo));
         MkFinalize(&Rec);
 
@@ -1422,7 +1448,7 @@ WriteMetafiles(VOID)
     if (!NT_SUCCESS(Status)) { DPRINT1("ERROR: write $AttrDef (Status %lx)\n", Status); goto done; }
 
     /* $UpCase. */
-    Status = WriteRegion(LAYOUT.UpCaseLcn, LAYOUT.UpCaseClusters, &UPCASE_TABLE, sizeof(UPCASE_TABLE));
+    Status = WriteUpCaseTable(LAYOUT.UpCaseLcn, LAYOUT.UpCaseClusters);
     if (!NT_SUCCESS(Status)) { DPRINT1("ERROR: write $UpCase (Status %lx)\n", Status); goto done; }
 
     /* $Secure:$SDS - the 8 descriptors (16-byte aligned) with a duplicate copy
