@@ -1647,24 +1647,40 @@ static
 VOID FASTCALL
 WinPosInternalMoveWindow(PWND Window, INT MoveX, INT MoveY)
 {
-   PWND Child;
+   PWND Cur;
 
    ASSERT(Window != Window->spwndChild);
    TRACE("InternalMoveWin  X %d Y %d\n", MoveX, MoveY);
 
-   Window->rcWindow.left += MoveX;
-   Window->rcWindow.right += MoveX;
-   Window->rcWindow.top += MoveY;
-   Window->rcWindow.bottom += MoveY;
-
-   Window->rcClient.left += MoveX;
-   Window->rcClient.right += MoveX;
-   Window->rcClient.top += MoveY;
-   Window->rcClient.bottom += MoveY;
-
-   for(Child = Window->spwndChild; Child; Child = Child->spwndNext)
+   /*
+    * A pre-order walk of the subtree without recursion: the kernel stack does not grow inside a system call,
+    * so a recursion per level would be bounded by the depth of the tree and nothing else.
+    */
+   Cur = Window;
+   for (;;)
    {
-      WinPosInternalMoveWindow(Child, MoveX, MoveY);
+      Cur->rcWindow.left += MoveX;
+      Cur->rcWindow.right += MoveX;
+      Cur->rcWindow.top += MoveY;
+      Cur->rcWindow.bottom += MoveY;
+
+      Cur->rcClient.left += MoveX;
+      Cur->rcClient.right += MoveX;
+      Cur->rcClient.top += MoveY;
+      Cur->rcClient.bottom += MoveY;
+
+      if (Cur->spwndChild)
+      {
+         Cur = Cur->spwndChild;
+         continue;
+      }
+
+      /* Up to the next sibling, never beyond the window that was asked for (its own siblings stay) */
+      while (Cur != Window && !Cur->spwndNext)
+         Cur = Cur->spwndParent;
+      if (Cur == Window)
+         break;
+      Cur = Cur->spwndNext;
    }
 }
 
