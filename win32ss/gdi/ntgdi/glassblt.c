@@ -530,6 +530,49 @@ GlassBackdropPrepare(
 }
 
 /*
+ * A glass window that has a snapshot is moved or resized: the snapshot is made for the new rectangle now, before the
+ * window's bits are copied to it. The part that the old and new rectangles share is kept from the old snapshot, the
+ * rest is read from the screen, which has not changed yet (once the bits are copied, that part of the screen holds
+ * the window's own old pixels and no longer what lies behind it). Without a snapshot there is nothing to keep and
+ * nothing is done: the first blend takes it.
+ */
+VOID
+NTAPI
+GlassBackdropMove(
+    HWND hwnd,
+    const RECTL *prcWnd)
+{
+    PPDEVOBJ ppdev;
+    SURFACE *psurfScreen;
+    PLIST_ENTRY pe;
+    BOOL bHeld = FALSE;
+
+    if (!gGlassInit || !gpmdev || !(ppdev = gpmdev->ppdevGlobal))
+        return;
+
+    EngAcquireSemaphore(ppdev->hsemDevLock);
+    psurfScreen = ppdev->pSurface;
+    if (psurfScreen && GlassIsBgr32(psurfScreen, FALSE))
+    {
+        ExAcquireFastMutex(&gGlassLock);
+        for (pe = gGlassList.Flink; pe != &gGlassList; pe = pe->Flink)
+        {
+            PGLASS_BACKDROP p = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
+
+            if (p->hwnd == hwnd)
+            {
+                bHeld = p->hbm != NULL;
+                break;
+            }
+        }
+        if (bHeld)
+            GlassGetBackdrop(hwnd, prcWnd, ppdev, psurfScreen);
+        ExReleaseFastMutex(&gGlassLock);
+    }
+    EngReleaseSemaphore(ppdev->hsemDevLock);
+}
+
+/*
  * Copies the snapshot of the window to a 32 bpp surface of the size of the window (the base of a blend). Only a
  * snapshot of exactly this rectangle is used.
  */

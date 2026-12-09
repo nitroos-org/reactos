@@ -58,6 +58,7 @@ list(APPEND SOURCE
     FrameMetrics.c
     FramelessCaptionDrag.c
     GetClassInfo.c
+    GlassMove.c
     GetDCEx.c
     GetIconInfo.c
     GetKeyState.c

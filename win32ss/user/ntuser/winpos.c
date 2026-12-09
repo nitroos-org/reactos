@@ -2197,6 +2197,14 @@ co_WinPosSetWindowPosEx(
       UserSpbNoteRect(Window, &NewWindowRect);
    }
 
+   /* A visible glass window that moves or grows: its snapshot is made for the new rectangle before the bits are copied */
+   if (!(WinPos.flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW)) && (Window->style & WS_VISIBLE) &&
+       !(Window->style & WS_CHILD) && !RtlEqualMemory(&OldWindowRect, &NewWindowRect, sizeof(RECTL)) &&
+       Window->head.rpdesk == gpdeskInputDesktop && UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE))
+   {
+      GlassBackdropMove(UserHMGetHandle(Window), (PRECTL)&NewWindowRect);
+   }
+
    /* erase parent when hiding or resizing child */
    if (WinPos.flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW))
    {
