@@ -19,6 +19,7 @@ list(APPEND SOURCE
     streams.c
     streamdelete.c
     twin.c
+    upcase.c
     util.c
     volume.c)
 

@@ -48,6 +48,7 @@ extern void func_NtfsStreamsAttrList(void);
 extern void func_NtfsSystemFiles(void);
 extern void func_NtfsTraverse(void);
 extern void func_NtfsTwinHandles(void);
+extern void func_NtfsUpcaseNames(void);
 extern void func_NtfsVolumeAttributes(void);
 extern void func_NtfsVolumeData(void);
 extern void func_NtfsVolumeDismountCycles(void);
@@ -98,6 +99,7 @@ const struct test winetest_testlist[] =
     { "NtfsSystemFiles", func_NtfsSystemFiles },
     { "NtfsTraverse", func_NtfsTraverse },
     { "NtfsTwinHandles", func_NtfsTwinHandles },
+    { "NtfsUpcaseNames", func_NtfsUpcaseNames },
     { "NtfsVolumeAttributes", func_NtfsVolumeAttributes },
     { "NtfsVolumeData", func_NtfsVolumeData },
     { "NtfsVolumeDismountCycles", func_NtfsVolumeDismountCycles },

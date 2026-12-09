@@ -45,6 +45,7 @@ extern void func_AppPolicy(void);
 extern void func_FileMappingFromApp(void);
 extern void func_ThreadpoolEx(void);
 extern void func_CtrlRoutine(void);
+extern void func_CalendarDayNames(void);
 extern void func_CalendarInfo(void);
 extern void func_CompareStringEqualPrefix(void);
 extern void func_ConsoleCP(void);
@@ -381,6 +382,7 @@ const struct test winetest_testlist[] =
     { "FileMappingFromApp", func_FileMappingFromApp },
     { "ThreadpoolEx", func_ThreadpoolEx },
     { "CtrlRoutine", func_CtrlRoutine },
+    { "CalendarDayNames",            func_CalendarDayNames },
     { "CalendarInfo",                func_CalendarInfo },
     { "CompareStringEqualPrefix",    func_CompareStringEqualPrefix },
     { "ConsoleCP",                   func_ConsoleCP },

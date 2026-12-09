@@ -29,6 +29,7 @@
 
 #include "lcformat_private.h"
 #include "calendar_data.h"
+#include "day_name_calendars.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -203,9 +204,6 @@ static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE 
     static const WCHAR ShortDayFirst[] = { 'd', 'd', '/', 'M', 'M', '/', 'y', 'y', 'y', 'y', 0 };
     static const WCHAR PersianYearMonth[] = { 'M', 'M', 'M', 'M', ',', ' ', 'y', 'y', 'y', 'y', 0 };
     static const WCHAR ThaiLong[] = { 'd', ' ', 'M', 'M', 'M', 'M', ' ', 'y', 'y', 'y', 'y', 0 };
-    /* Tuesday and Sunday of the Persian calendar; the other days are the locale's */
-    static const WCHAR PersianTuesday[] = { 0x0633, 0x0647, 0x00A0, 0x0634, 0x0646, 0x0628, 0x0647, 0 };
-    static const WCHAR PersianSunday[] = { 0x064A, 0x0643, 0x0634, 0x0646, 0x0628, 0x0647, 0 };
 
     if (LANGIDFROMLCID(Lcid) == MAKELANGID(LANG_FARSI, SUBLANG_DEFAULT) && Cal == NLS_CAL_PERSIAN)
     {
@@ -215,11 +213,6 @@ static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE 
             case CAL_SSHORTDATE:  return ShortDayFirst;
             case CAL_SLONGDATE:   return LongDayFirst;
             case CAL_SYEARMONTH:  return PersianYearMonth;
-            /* "ddd" gives the whole day name (measured) */
-            case CAL_SDAYNAME2:
-            case CAL_SABBREVDAYNAME2: return PersianTuesday;
-            case CAL_SDAYNAME7:
-            case CAL_SABBREVDAYNAME7: return PersianSunday;
         }
     }
     else if (LANGIDFROMLCID(Lcid) == MAKELANGID(LANG_THAI, SUBLANG_DEFAULT) && Cal == CAL_THAI)
@@ -306,6 +299,60 @@ static const NLS_CAL_LIST *NLS_GetCalendarList(LCID Lcid)
             High = Mid;
     }
     return NULL;
+}
+
+/* The day name types of a calendar (CAL_SDAYNAME1-7, CAL_SABBREVDAYNAME1-7, CAL_SSHORTESTDAYNAME1-7) */
+static BOOL NLS_IsDayNameType(CALTYPE Type)
+{
+    return (Type >= CAL_SDAYNAME1 && Type <= CAL_SDAYNAME7) ||
+           (Type >= CAL_SABBREVDAYNAME1 && Type <= CAL_SABBREVDAYNAME7) ||
+           (Type >= 0x31 && Type <= 0x37);
+}
+
+/* Whether a locale (by name) answers the day names of a calendar. Measured on Windows 10 for every locale name that
+ * EnumSystemLocalesEx lists and the calendar ids 1 to 23: the Gregorian calendar answers for every locale, every other
+ * pair fails with ERROR_INVALID_PARAMETER unless the table lists it (day_name_calendars.c, from the measured rows).
+ * Calendar ids outside 1 to 23 were not measured and are not refused here. */
+static BOOL NLS_DayNameCalendarOffered(PCWSTR Name, CALID Calendar)
+{
+    const NLS_DAY_NAME_CALENDARS *Table;
+    UNICODE_STRING NameString;
+    LONG Low = 0, High;
+    ULONG Count;
+
+    if (Calendar <= 1 || Calendar > 23)
+        return TRUE;
+
+    Table = NlsDayNameCalendarTable(&Count);
+    RtlInitUnicodeString(&NameString, Name);
+    High = (LONG)Count - 1;
+    while (Low <= High)
+    {
+        LONG Mid = (Low + High) / 2, Result;
+        UNICODE_STRING Entry;
+
+        RtlInitUnicodeString(&Entry, Table[Mid].Name);
+        Result = RtlCompareUnicodeString(&NameString, &Entry, TRUE);
+        if (Result == 0)
+            return (Table[Mid].Calendars & (1UL << Calendar)) != 0;
+        if (Result > 0)
+            Low = Mid + 1;
+        else
+            High = Mid - 1;
+    }
+    return FALSE;
+}
+
+/* The same by LCID; a locale that has no name is not refused */
+static BOOL NLS_DayNameCalendarOfferedLcid(LCID Lcid, CALID Calendar)
+{
+    WCHAR Name[LOCALE_NAME_MAX_LENGTH];
+
+    if (Calendar <= 1 || Calendar > 23)
+        return TRUE;
+    if (!LCIDToLocaleName(Lcid, Name, ARRAYSIZE(Name), 0))
+        return TRUE;
+    return NLS_DayNameCalendarOffered(Name, Calendar);
 }
 
 /* Hands a string out the way GetCalendarInfo does: the size query, the buffer check, the length with the NUL */
@@ -2551,6 +2598,11 @@ BOOL NLS_EnumCalendarInfo(const struct enumcalendar_context *ctxt)
     CALID calendar = calendars[index];
     const WCHAR *values = NULL;
 
+    /* The day names of a calendar that the locale does not offer are not listed */
+    if (ctxt->calendar == ENUM_ALL_CALENDARS && NLS_IsDayNameType(ctxt->caltype & 0xffff) &&
+        !NLS_DayNameCalendarOfferedLcid(ctxt->lcid, calendar))
+      continue;
+
     if (!(ctxt->caltype & CAL_RETURN_NUMBER))
       values = NLS_GetCalendarEnumList(ctxt->lcid, calendar, ctxt->caltype & 0xffff);
 
@@ -2829,30 +2881,12 @@ int WINAPI GetCalendarInfoW(LCID Locale, CALID Calendar, CALTYPE CalType,
         localeflags |= LOCALE_RETURN_GENITIVE_NAMES;
 
 #ifdef __REACTOS__
-    /* The day names of the Thai Buddhist and the Persian calendar are refused for a locale that does not have the
-     * calendar (measured on Windows 10 for en-US, th-TH and fa-IR: ERROR_INVALID_PARAMETER); the other calendars,
-     * the other calendar types and the other locales are not measured and are answered as before */
-    if ((Calendar == CAL_THAI || Calendar == NLS_CAL_PERSIAN) &&
-        ((calinfo >= CAL_SDAYNAME1 && calinfo <= CAL_SDAYNAME7) ||
-         (calinfo >= CAL_SABBREVDAYNAME1 && calinfo <= CAL_SABBREVDAYNAME7)))
+    /* The day names of a calendar that the locale does not offer are refused (measured on Windows 10 for every
+     * locale and the calendar ids 1 to 23: ERROR_INVALID_PARAMETER, with no fall back to the Gregorian names) */
+    if (NLS_IsDayNameType(calinfo) && !NLS_DayNameCalendarOfferedLcid(Locale, Calendar))
     {
-        const NLS_CAL_LIST *List = NLS_GetCalendarList(Locale);
-
-        if (List)
-        {
-            UINT Index;
-
-            for (Index = 0; Index < List->Count; Index++)
-            {
-                if (List->Calendars[Index] == Calendar)
-                    break;
-            }
-            if (Index == List->Count)
-            {
-                SetLastError(ERROR_INVALID_PARAMETER);
-                return 0;
-            }
-        }
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
     }
 
     /* The calendar data measured on Windows 10; the Japanese calendar below has its own era table */
@@ -3147,6 +3181,15 @@ int WINAPI GetCalendarInfoEx(LPCWSTR locale, CALID calendar, LPCWSTR lpReserved,
     if (!once++)
         FIXME("(%s, %d, %p, 0x%08x, %p, %d, %p): semi-stub\n", debugstr_w(locale), calendar, lpReserved, caltype,
         data, len, value);
+
+#ifdef __REACTOS__
+    /* By the name, so that a locale that has no LCID of its own is judged too */
+    if (locale && NLS_IsDayNameType(caltype & 0xffff) && !NLS_DayNameCalendarOffered(locale, calendar))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+#endif
     return GetCalendarInfoW(lcid, calendar, caltype, data, len, value);
 }
 #endif

@@ -688,6 +688,12 @@ static DWORD SOFTPUB_DecodeInnerContent(CRYPT_PROVIDER_DATA *data)
     if (!ret)
     {
         err = GetLastError();
+        /* Content of a type that no decoder handles gives the status of a signature that holds no digest of the
+         * subject (measured on Windows 10); content of the plain data type is a bad message */
+        if (!strcmp(oid, szOID_RSA_data))
+            err = CRYPT_E_BAD_MSG;
+        else if (err == ERROR_FILE_NOT_FOUND)
+            err = TRUST_E_BAD_DIGEST;
         goto error;
     }
     data->pPDSip->psIndirectData = data->psPfns->pfnAlloc(size);
