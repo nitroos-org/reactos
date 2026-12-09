@@ -82,6 +82,7 @@ list(APPEND SOURCE
     ThreadTokenIdentificationOpen.c
     TokenIncreaseWorkingSet.c
     LookupAccountSidCaller.c
+    LookupAccountSidPackages.c
     LogonUser.c
     LogonUserCleartext.c
     LogonUserServiceSecret.c

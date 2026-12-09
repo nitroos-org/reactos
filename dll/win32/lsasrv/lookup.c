@@ -189,6 +189,7 @@ LsapInitSids(VOID)
     WCHAR szDomainName[80];
     ULONG SubAuthorities[8];
     HINSTANCE hInstance;
+    SID_IDENTIFIER_AUTHORITY AppPackageAuthority = {SECURITY_APP_PACKAGE_AUTHORITY};
 
     InitializeListHead(&WellKnownSidListHead);
 
@@ -527,6 +528,35 @@ LsapInitSids(VOID)
                   SubAuthorities,
                   L"ALL SERVICES",
                   L"NT SERVICE",
+                  SidTypeWellKnownGroup,
+                  NULL);
+
+    /* The application packages (S-1-15-2): the domain and its two groups of all packages */
+    SubAuthorities[0] = SECURITY_APP_PACKAGE_BASE_RID;
+    LsapCreateSid(&AppPackageAuthority,
+                  1,
+                  SubAuthorities,
+                  L"APPLICATION PACKAGE AUTHORITY",
+                  L"APPLICATION PACKAGE AUTHORITY",
+                  SidTypeDomain,
+                  NULL);
+
+    SubAuthorities[0] = SECURITY_APP_PACKAGE_BASE_RID;
+    SubAuthorities[1] = SECURITY_BUILTIN_PACKAGE_ANY_PACKAGE;
+    LsapCreateSid(&AppPackageAuthority,
+                  2,
+                  SubAuthorities,
+                  L"ALL APPLICATION PACKAGES",
+                  L"APPLICATION PACKAGE AUTHORITY",
+                  SidTypeWellKnownGroup,
+                  NULL);
+
+    SubAuthorities[1] = 2; /* all restricted application packages */
+    LsapCreateSid(&AppPackageAuthority,
+                  2,
+                  SubAuthorities,
+                  L"ALL RESTRICTED APPLICATION PACKAGES",
+                  L"APPLICATION PACKAGE AUTHORITY",
                   SidTypeWellKnownGroup,
                   NULL);
 
