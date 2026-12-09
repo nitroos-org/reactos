@@ -169,15 +169,17 @@ NTSTATUS Wow64Continue(const WOW64_CONTEXT *Context, BOOLEAN TestAlert)
          * system call found them (the saved CPU state), as Windows does. Without the control group the
          * call returns to its caller. In both cases EAX takes the value of the context's, whatever
          * groups it names. The extended state chunk of a context without the control group is not loaded. */
-        InterlockedExchange(&Cpu->InTransition, 1);
         if ((Groups & 1) == 0)
         {
+            InterlockedExchange(&Cpu->InTransition, 1);
             Wow64ContextToCpu(Cpu, Context);
             Cpu->Eax = Context->Eax;
             Cpu->ContextEaxChanged = TRUE;
             if (TestAlert) NtTestAlert();
             return STATUS_SUCCESS;
         }
+        /* From here to NtContinue the area is read, not changed: it is the guest at its call */
+        InterlockedExchange(&Cpu->InTransition, WOW64_TRANSITION_SAVED);
         Wow64CpuToContext(&Merged, Cpu);
         Wow64CopyContext(&Merged, Context, Groups);
         if ((Groups & 8) && !(Groups & 32))
@@ -204,8 +206,11 @@ NTSTATUS Wow64Continue(const WOW64_CONTEXT *Context, BOOLEAN TestAlert)
     if (Apc && Context == Apc->Guest)
     {
         /* Return through the interrupted native syscall before leaving its
-         * translator. It owns temporaries which must remain alive for APCs. */
-        InterlockedExchange(&Cpu->InTransition, 1);
+         * translator. It owns temporaries which must remain alive for APCs.
+         * This frame is not changed any more (the guest is at its NtContinue);
+         * the interrupted one is, and is refused until the guest is back in it. */
+        InterlockedExchange(&Cpu->InTransition, WOW64_TRANSITION_SAVED);
+        InterlockedExchange(&Apc->Previous->InTransition, 1);
         Apc->Previous->FsRedirectionDisabled = Cpu->FsRedirectionDisabled;
         Wow64ContextToCpu(Apc->Previous, Context);
         NtCurrentTeb()->TlsSlots[WOW64_TLS_CPU] = Apc->Previous;
@@ -224,11 +229,14 @@ NTSTATUS Wow64Continue(const WOW64_CONTEXT *Context, BOOLEAN TestAlert)
         }
         return NtContinue(Apc->Native, TestAlert);
     }
-    InterlockedExchange(&Cpu->InTransition, 1);
+    /* Until NtContinue the area is read, not changed: it is the guest at its call */
+    InterlockedExchange(&Cpu->InTransition, WOW64_TRANSITION_SAVED);
     while (Apc && Context->Esp >= Apc->Guest->Esp)
     {
         /* An exception or longjmp can unwind out of an APC instead of
-         * returning to its dispatcher. Discard its native simulation frame. */
+         * returning to its dispatcher. Discard its native simulation frame.
+         * The interrupted frame does not hold the guest's context. */
+        InterlockedExchange(&Apc->Previous->InTransition, 1);
         Apc->Previous->FsRedirectionDisabled = Cpu->FsRedirectionDisabled;
         Cpu = Apc->Previous;
         NtCurrentTeb()->TlsSlots[WOW64_TLS_CPU] = Cpu;
@@ -238,7 +246,8 @@ NTSTATUS Wow64Continue(const WOW64_CONTEXT *Context, BOOLEAN TestAlert)
     RtlCaptureContext(Native);
     Wow64ContextToNative(Native, Context);
     if (HaveXState) Native->ContextFlags |= CONTEXT_XSTATE;
-    InterlockedExchange(&Cpu->InTransition, 1);
+    /* The area keeps its mark into the system call: the kernel's NtContinue makes it 1 (a transition) for this
+     * thread once the new context is loaded (PspWow64ContinueEndsSaved); after an unwound APC frame it is 1 already */
     return NtContinue(Native, TestAlert);
 }
 
@@ -298,20 +307,25 @@ VOID NTAPI Wow64PrepareForApc(PVOID Arg1, PVOID Arg2, PVOID Arg3, PCONTEXT Nativ
     /* Context APCs must not update either frame while its saved registers
      * are being cloned or ownership is being transferred to/from it. */
     Apc.PreviousTransition = InterlockedExchange(&Previous->InTransition, 1);
+    if (Native->SegCs != 0x23 && !Previous->FpSaved)
+    {
+        /* Interrupted in a plain service: the guest's x87/SSE registers are the interrupted context's. The area
+         * takes them (XMM0-XMM5 the service entry saved: the native code may have used them since), so that it
+         * holds the whole context; the return loads them from there, which are the values it would keep. */
+        UCHAR Xmm[6 * 16];
+
+        RtlCopyMemory(Xmm, Previous->ExtendedRegisters + 160, sizeof(Xmm));
+        RtlCopyMemory(Previous->ExtendedRegisters, &Native->FltSave, 512);
+        RtlCopyMemory(Previous->ExtendedRegisters + 160, Xmm, sizeof(Xmm));
+        Previous->FpSaved = TRUE;
+    }
     Cpu = *Previous;
     if (Native->SegCs == 0x23) Wow64NativeToContext(&Context, Native);
     else
     {
         Wow64CpuToContext(&Context, Previous);
-        /* Interrupted in a plain service: the guest's x87/SSE registers are the interrupted context's */
-        if (!Previous->FpSaved)
-        {
-            /* (XMM0-XMM5 the service entry saved: the native code may have used them since) */
-            RtlCopyMemory(Cpu.ExtendedRegisters, &Native->FltSave, 512);
-            RtlCopyMemory(Cpu.ExtendedRegisters + 160, Previous->ExtendedRegisters + 160, 6 * 16);
-            RtlCopyMemory(Context.ExtendedRegisters, Cpu.ExtendedRegisters, 512);
-            Wow64FloatToLegacy(&Context);
-        }
+        /* The guest is still in its service, as the area holds it, until the guest dispatcher runs */
+        if (Apc.PreviousTransition == 0) InterlockedExchange(&Previous->InTransition, WOW64_TRANSITION_SAVED);
     }
     /* Carve the APC frame from the guest ESP. Validate ESP against the guest
      * stack in 32-bit arithmetic before forming the pointer (ProbeForWrite is

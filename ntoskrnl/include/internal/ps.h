@@ -744,4 +744,5 @@ extern ULONG_PTR PsNtosImageBase;
 #if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
 NTSTATUS NTAPI PspWow64ContextThread(HANDLE, PVOID, ULONG, BOOLEAN, KPROCESSOR_MODE);
 VOID NTAPI PspWow64StageMainThread(VOID);
+VOID NTAPI PspWow64ContinueEndsSaved(VOID);
 #endif

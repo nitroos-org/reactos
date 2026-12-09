@@ -99,9 +99,15 @@ typedef struct
     NTSTATUS Status;
     BOOLEAN Set;
     BOOLEAN Report;     /* the caller passed CONTEXT_EXCEPTION_REQUEST */
+    BOOLEAN Stopped;    /* refused (STATUS_RETRY) while the thread was suspended or frozen: it cannot move on */
     WOW64_CONTEXT Context, Original;
     CONTEXT Native;
 } WOW64_CONTEXT_REQUEST;
+
+/* How long a request waits, retrying, for a thread that runs to leave a transition of the layer (it is busy there for
+ * microseconds); a thread that is suspended or frozen in one cannot leave it and is refused at once */
+#define PSP_WOW64_RETRY_LIMIT_MS    100
+#define PSP_WOW64_RETRY_YIELDS      16
 
 static VOID NTAPI
 PspWow64ContextRundown(PKAPC Apc)
@@ -335,6 +341,73 @@ PspWow64ExceptionContext(PKTRAP_FRAME Trap, PTEB Teb, WOW64_CONTEXT *Out)
     return TRUE;
 }
 
+/*
+ * NtContinue of a thread of a WoW64 process, its new context loaded: the layer kept the thread's CPU area marked as
+ * holding the guest's context (WOW64_TRANSITION_SAVED) up to the system call (Wow64Continue); from here on it does not,
+ * the thread is in a transition again (1) until its next system call entry. The area is the thread's own memory, found
+ * through its TEB: a pointer the process may have changed, so only probed user memory is touched, under SEH, and only
+ * a SAVED mark is changed.
+ */
+VOID
+NTAPI
+PspWow64ContinueEndsSaved(VOID)
+{
+    PTEB Teb = KeGetCurrentThread()->Teb;
+    WOW64_CPU_STATE *Cpu;
+
+    if (!PsGetCurrentProcess()->Wow64Process || !Teb || PsGetCurrentThread()->SystemThread)
+        return;
+    _SEH2_TRY
+    {
+        ProbeForRead(Teb, sizeof(*Teb), sizeof(PVOID));
+        Cpu = *(WOW64_CPU_STATE * volatile *)&Teb->TlsSlots[WOW64_TLS_CPU];
+        if (Cpu)
+        {
+            ProbeForWrite((PVOID)&Cpu->InTransition, sizeof(LONG), sizeof(LONG));
+            InterlockedCompareExchange((PLONG)&Cpu->InTransition, 1, WOW64_TRANSITION_SAVED);
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* Nothing to change */
+    }
+    _SEH2_END;
+}
+
+/*
+ * A write of the 32-bit context of the current thread, stopped where the kernel has just sent the exception of its
+ * 32-bit code to the native dispatcher (Rip at its first instruction: nothing of the layer has run yet). The layer
+ * takes the 32-bit context from the frame the kernel built (Wow64ExceptionFrame), so the write goes there, as if the
+ * thread had had those registers when the exception was raised; the delivery then gives them to the 32-bit handlers.
+ * The frame is checked as for a read (PspWow64ExceptionContext) and is the thread's own memory. FALSE if the thread is
+ * not there or the frame is not the one of such an exception.
+ */
+static BOOLEAN
+PspWow64WriteExceptionFrame(PKTRAP_FRAME Trap, PTEB Teb, const WOW64_CONTEXT *Context)
+{
+    ULONG_PTR Frame = ((PETHREAD)KeGetCurrentThread())->Wow64ExceptionFrame;
+    PCONTEXT Target;
+    CONTEXT Native;
+    WOW64_CONTEXT Check;
+    ULONG Flags;
+
+    if (Trap->Rip != (ULONG64)(ULONG_PTR)KeUserExceptionDispatcher || Trap->Rsp != Frame ||
+        !PspWow64ExceptionContext(Trap, Teb, &Check))
+        return FALSE;
+    Target = &((PKUSER_EXCEPTION_STACK)Frame)->Context;
+    ProbeForWrite(Target, sizeof(*Target), 16);
+    RtlCopyMemory(&Native, Target, sizeof(Native));
+    Flags = Native.ContextFlags;
+    Wow64ContextToNative(&Native, Context);
+    /* Still the 32-bit code's frame as the kernel built it (its flags say what follows it), with the flags a thread may
+     * have (NtContinue checks them again) */
+    Native.ContextFlags = Flags;
+    Native.SegCs = KGDT64_R3_CMCODE | RPL_MASK;
+    Native.EFlags = (Native.EFlags & WOW64_EFLAGS_USER_SANITIZE) | 0x202;
+    RtlCopyMemory(Target, &Native, FIELD_OFFSET(CONTEXT, VectorRegister));
+    return TRUE;
+}
+
 static VOID NTAPI
 PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
                    PVOID *Argument1, PVOID *Argument2)
@@ -419,23 +492,48 @@ PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
         {
             BOOLEAN FpSaved, EaxChanged, KeepResult = FALSE, FromException = FALSE;
             ULONG OldEax = 0, Result = 0;
+            /* Read once: the area is the process's memory */
+            LONG Transition = *(volatile LONG *)&Cpu->InTransition;
             /* Read once: the general return loads the whole area, whatever FpSaved says */
             FpSaved = *(volatile BOOLEAN *)&Cpu->FpSaved || Part == PSP_WOW64_RETURN;
             EaxChanged = *(volatile BOOLEAN *)&Cpu->ContextEaxChanged;
             /* The target cannot progress while its special APC runs. A
              * suspended caller must resume and retry to leave the gate. A read while
              * it delivers the exception of its 32-bit code gives the context of the
-             * exception, which nothing has changed yet; a write is refused there too. */
-            if (Part == PSP_WOW64_ELSEWHERE && Cpu->InTransition && PspWow64InLayerCode(Cpu, Trap->Rip))
+             * exception, which nothing has changed yet; a write goes into the frame of
+             * the exception while the thread has not left the native dispatcher's first
+             * instruction (nothing has read the frame yet) and is refused after that.
+             * Where the layer marked the area as holding the guest's whole context
+             * (WOW64_TRANSITION_SAVED, with the x87/SSE registers in it), a read takes
+             * it as in a service; a write is refused (the layer is replacing it). */
+            if (Part == PSP_WOW64_ELSEWHERE && Transition && PspWow64InLayerCode(Cpu, Trap->Rip))
             {
-                if (Request->Set || !PspWow64ExceptionContext(Trap, Teb, &Request->Context))
+                if (!Request->Set && PspWow64ExceptionContext(Trap, Teb, &Request->Context))
+                {
+                    FromException = TRUE;
+                    Active = PS_CONTEXT_EXCEPTION_ACTIVE;
+                }
+                else if (Request->Set && PspWow64WriteExceptionFrame(Trap, Teb, &Request->Context))
+                {
+                    FromException = TRUE;
+                    /* Hardware debug state also governs the delivery and what follows it */
+                    if (Flags & (WOW64_CONTEXT_DEBUG_REGISTERS & ~WOW64_CONTEXT_i386))
+                    {
+                        Original->ContextFlags = WOW64_CONTEXT_DEBUG_REGISTERS;
+                        Wow64ContextToNative(Native, Original);
+                        KiSetTrapContext(Trap, Native, UserMode);
+                    }
+                }
+                else if (Request->Set || Transition != WOW64_TRANSITION_SAVED || !FpSaved)
+                {
+                    PKTHREAD Thread = KeGetCurrentThread();
+                    Request->Stopped = (Thread->SuspendCount != 0) || (Thread->FreezeCount != 0);
                     ExRaiseStatus(STATUS_RETRY);
-                FromException = TRUE;
-                Active = PS_CONTEXT_EXCEPTION_ACTIVE;
+                }
             }
             if (FromException)
             {
-                /* (read above) */
+                /* (read, or written to the exception's frame, above) */
             }
             else if (Request->Set)
             {
@@ -594,22 +692,59 @@ PspWow64ContextThread(HANDLE Handle, PVOID Buffer, ULONG Length, BOOLEAN Set,
         return STATUS_INVALID_PARAMETER;
     }
     Request.Set = Set;
-    KeInitializeEvent(&Request.Event, NotificationEvent, FALSE);
-    KeInitializeApc(&Request.Apc, &Thread->Tcb, OriginalApcEnvironment,
-                    PspWow64ContextApc, PspWow64ContextRundown, NULL, KernelMode, NULL);
     if (Thread == PsGetCurrentThread())
     {
+        Request.Stopped = FALSE;
+        KeInitializeEvent(&Request.Event, NotificationEvent, FALSE);
+        KeInitializeApc(&Request.Apc, &Thread->Tcb, OriginalApcEnvironment,
+                        PspWow64ContextApc, PspWow64ContextRundown, NULL, KernelMode, NULL);
         KeEnterGuardedRegion();
         PspWow64ContextApc(&Request.Apc, NULL, NULL, NULL, NULL);
         KeLeaveGuardedRegion();
         Status = Request.Status;
     }
-    else if (KeInsertQueueApc(&Request.Apc, NULL, NULL, 2))
+    else
     {
-        KeWaitForSingleObject(&Request.Event, Executive, KernelMode, FALSE, NULL);
-        Status = Request.Status;
+        /*
+         * A thread that runs is refused only while it is inside a transition of the layer, which it leaves within
+         * microseconds: ask again (yielding, then in steps of a millisecond) for a bounded time, instead of handing
+         * the refusal to a caller that does not expect it (Windows does not refuse). The thread is never made to run
+         * for this: one that was suspended or frozen when it was refused is refused at once, as before.
+         */
+        WOW64_CONTEXT Asked = Request.Context;
+        ULONGLONG Start = KeQueryInterruptTime();
+        ULONG Attempt;
+
+        for (Attempt = 0; ; ++Attempt)
+        {
+            LARGE_INTEGER Delay;
+
+            Request.Context = Asked;
+            Request.Stopped = FALSE;
+            KeInitializeEvent(&Request.Event, NotificationEvent, FALSE);
+            KeInitializeApc(&Request.Apc, &Thread->Tcb, OriginalApcEnvironment,
+                            PspWow64ContextApc, PspWow64ContextRundown, NULL, KernelMode, NULL);
+            if (!KeInsertQueueApc(&Request.Apc, NULL, NULL, 2))
+            {
+                Status = STATUS_THREAD_IS_TERMINATING;
+                break;
+            }
+            KeWaitForSingleObject(&Request.Event, Executive, KernelMode, FALSE, NULL);
+            Status = Request.Status;
+            if (Status != STATUS_RETRY || Request.Stopped ||
+                KeQueryInterruptTime() - Start >= PSP_WOW64_RETRY_LIMIT_MS * 10000ULL)
+                break;
+            if (Attempt < PSP_WOW64_RETRY_YIELDS)
+            {
+                NtYieldExecution();
+            }
+            else
+            {
+                Delay.QuadPart = -10000LL;
+                KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+            }
+        }
     }
-    else Status = STATUS_THREAD_IS_TERMINATING;
     ObDereferenceObject(Thread);
     if (NT_SUCCESS(Status) && !Set)
     {
