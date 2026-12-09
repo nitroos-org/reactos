@@ -19,6 +19,8 @@
  * - when the popup is destroyed, A's colour is on the screen where it was, not the window C below A or black (the old
  *   surface of A, which the child never reached, would show that), and
  * - a second popup at the same place has the same margin.
+ * An ellipse that the child draws in window D (a primitive without an exact rectangle) is in D's surface where it is
+ * drawn; a WS_EX_TRANSPARENT window over D, which D's visible region leaves in, does not get its pixels into D's surface.
  * Without surfaces (i386) the rows hold as they are.
  */
 
@@ -214,6 +216,65 @@ static void ChildHold(HWND hwndB)
         DestroyWindow(hwndReady);
 }
 
+/* Window D of the transparent-window rows, the WS_EX_TRANSPARENT window T over its right part, and the ellipse the child draws in D's left part */
+#define DX 540
+#define DY 220
+#define DW 180
+#define DH 120
+#define DCOLOUR RGB(0xE0, 0xD0, 0x40)
+#define TX (DX + 100)
+#define TY (DY - 20)
+#define TW 60
+#define TH (DH + 40)
+#define TCOLOUR RGB(0x40, 0xD0, 0xE0)
+#define ECOLOUR RGB(0x80, 0x10, 0x80)
+#define EX 10
+#define EY 30
+#define EW 60
+#define EH 60
+
+/*
+ * Child (Low) of the transparent-window rows: argv[3] = hwnd of D (decimal). A filled ellipse without outline in D's left
+ * part, away from T: a primitive that does not give the exact rectangle it writes (the DC's whole clip bounds count as
+ * drawn).
+ */
+static void ChildEllipse(HWND hwndD)
+{
+    HDC hdc = GetDC(hwndD);
+    HBRUSH hbr = CreateSolidBrush(ECOLOUR);
+    HGDIOBJ hOldBrush, hOldPen;
+
+    ok(hdc != NULL, "child: GetDC of window D failed (%lu)\n", GetLastError());
+    if (hdc)
+    {
+        hOldBrush = SelectObject(hdc, hbr);
+        hOldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
+        ok(Ellipse(hdc, EX, EY, EX + EW, EY + EH), "child: Ellipse failed (%lu)\n", GetLastError());
+        SelectObject(hdc, hOldPen);
+        SelectObject(hdc, hOldBrush);
+        ReleaseDC(hwndD, hdc);
+    }
+    DeleteObject(hbr);
+}
+
+/* A pixel of the window's content through PrintWindow with PW_RENDERFULLCONTENT (its surface); FALSE when that fails */
+static BOOL ContentPixel(HWND hwnd, int cx, int cy, int x, int y, COLORREF *pc)
+{
+    HDC hdcScreen = GetDC(NULL), hdcMem = CreateCompatibleDC(hdcScreen);
+    HBITMAP hbm = CreateCompatibleBitmap(hdcScreen, cx, cy);
+    HGDIOBJ hOld = SelectObject(hdcMem, hbm);
+    BOOL Ret;
+
+    PatBlt(hdcMem, 0, 0, cx, cy, BLACKNESS);
+    Ret = PrintWindow(hwnd, hdcMem, 2);
+    *pc = GetPixel(hdcMem, x, y);
+    SelectObject(hdcMem, hOld);
+    DeleteObject(hbm);
+    DeleteDC(hdcMem);
+    ReleaseDC(NULL, hdcScreen);
+    return Ret;
+}
+
 /* Child (Low): argv[3] = hwnd of A (decimal) */
 static void Child(HWND hwndA)
 {
@@ -348,6 +409,11 @@ START_TEST(RedirLowDraw)
     if (winetest_get_mainargs(&Argv) >= 4 && !strcmp(Argv[2], "hold"))
     {
         ChildHold((HWND)(ULONG_PTR)strtoul(Argv[3], NULL, 10));
+        return;
+    }
+    if (winetest_get_mainargs(&Argv) >= 4 && !strcmp(Argv[2], "ellipse"))
+    {
+        ChildEllipse((HWND)(ULONG_PTR)strtoul(Argv[3], NULL, 10));
         return;
     }
 
@@ -575,6 +641,78 @@ START_TEST(RedirLowDraw)
         }
         if (hwndB)
             DestroyWindow(hwndB);
+    }
+
+    /*
+     * Window D (painted with its colour, so its surface holds that colour), and over its right part a WS_EX_TRANSPARENT window
+     * T of another colour, which D's visible region does not take out. The Low process draws an ellipse in D's left part,
+     * away from T. Where the ellipse is, the draw is in D's surface; under T, the surface does not take T's pixels.
+     */
+    {
+        PROCESS_INFORMATION PiShape;
+        HWND hwndD, hwndT;
+        DWORD Failures;
+
+        hwndD = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"D", WS_POPUP, DX, DY, DW, DH, NULL, NULL, wc.hInstance, NULL);
+        ok(hwndD != NULL, "CreateWindowExW of D failed (%lu)\n", GetLastError());
+        if (hwndD)
+        {
+            SetWindowLongW(hwndD, GWL_USERDATA, DCOLOUR);
+            ShowWindow(hwndD, SW_SHOWNA);
+            RedrawWindow(hwndD, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+            Pump(200);
+        }
+        hwndT = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, wc.lpszClassName, L"T", WS_POPUP, TX, TY, TW, TH,
+                                NULL, NULL, wc.hInstance, NULL);
+        ok(hwndT != NULL, "CreateWindowExW of T failed (%lu)\n", GetLastError());
+        if (hwndT)
+        {
+            SetWindowLongW(hwndT, GWL_USERDATA, TCOLOUR);
+            ShowWindow(hwndT, SW_SHOWNA);
+            RedrawWindow(hwndT, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+            Pump(200);
+        }
+        if (hwndD && hwndT)
+        {
+            c = ScreenPixel(TX + TW / 2, DY + 20);
+            ok(c == TCOLOUR, "T over D: %08lx, expected %08lx\n", c, TCOLOUR);
+            c = ScreenPixel(DX + 20, DY + 20);
+            ok(c == DCOLOUR, "D: %08lx, expected %08lx\n", c, DCOLOUR);
+
+            if (StartChild(Low, L"ellipse", hwndD, &PiShape))
+            {
+                Failures = WaitChild(&PiShape);
+                ok(Failures == 0, "the child of the ellipse reported %lu failures\n", Failures);
+                Pump(200);
+                c = ScreenPixel(DX + EX + EW / 2, DY + EY + EH / 2);
+                ok(c == ECOLOUR, "the ellipse on the screen: %08lx, expected %08lx\n", c, ECOLOUR);
+                c = ScreenPixel(TX + TW / 2, DY + 20);
+                ok(c == TCOLOUR, "T over D after the ellipse: %08lx, expected %08lx\n", c, TCOLOUR);
+
+                if (bSurfaces)
+                {
+                    if (ContentPixel(hwndD, DW, DH, EX + EW / 2, EY + EH / 2, &c))
+                    {
+                        ok(c == ECOLOUR, "D's content where the ellipse is: %08lx, expected %08lx\n", c, ECOLOUR);
+                        ContentPixel(hwndD, DW, DH, TX + TW / 2 - DX, 20, &c);
+                        ok(c != TCOLOUR, "D's content under T: %08lx, the transparent window's pixels\n", c);
+                        trace("D's content under T: %08lx (D's colour is %08lx)\n", c, DCOLOUR);
+                    }
+                    else
+                    {
+                        ok(FALSE, "PrintWindow with PW_RENDERFULLCONTENT of D failed (%lu)\n", GetLastError());
+                    }
+                }
+            }
+            else
+            {
+                skip("CreateProcessAsUser failed (%lu)\n", GetLastError());
+            }
+        }
+        if (hwndT)
+            DestroyWindow(hwndT);
+        if (hwndD)
+            DestroyWindow(hwndD);
     }
 
 cleanup:
