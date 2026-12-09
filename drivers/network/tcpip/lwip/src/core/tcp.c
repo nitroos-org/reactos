@@ -1969,6 +1969,13 @@ tcp_tw_remote_port_used(u16_t port)
   return tcp_tw_remote_ports[port] != 0;
 }
 
+/** The number of PCBs in TIME-WAIT that have this REMOTE port. */
+u32_t
+tcp_tw_remote_port_count(u16_t port)
+{
+  return tcp_tw_remote_ports[port];
+}
+
 /**
  * Whether a PCB in TIME-WAIT has this local port and this remote endpoint, whatever its local address:
  * a connect to that remote endpoint from this port would find the 4-tuple taken. A TIME-WAIT of another

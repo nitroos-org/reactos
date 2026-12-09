@@ -1674,7 +1674,14 @@ static u16_t LibTCPHintPort;
 /* Without the hint every port that has a TIME-WAIT PCB is skipped; with it a TIME-WAIT of another remote
    endpoint is ignored. Used by the search that tells "all taken by TIME-WAIT" from "all taken" */
 static BOOLEAN LibTCPIgnoreTimeWait;
-/* Second pass of a bind: a TIME-WAIT of the port's own does not matter, one with the port as the remote port does */
+/* How many TIME-WAIT PCBs towards a port make it a port that connections just used up: a handful of them (a server
+   that dropped a few hundred clients) block only the connects from those few ports, and a bind to port 0 that
+   passed over every such port would run out of the others (16384 in the range) a few hundred sooner for the two
+   minutes they last, so that the second pass came to ports that thousands of connections ended on */
+#define LIBTCP_REMOTE_TIME_WAIT_MANY 128
+
+/* Second pass of a bind: a TIME-WAIT of the port's own does not matter, one with the port as the remote port does
+   when there are many of them */
 static BOOLEAN LibTCPRemoteTimeWaitOnly;
 
 /* Called with the core lock held (and the port lock): is this port (host order) marked? */
@@ -1694,7 +1701,7 @@ LibTCPLocalPortUsed(ULONG Port)
        would fail every connect from the ports of those TIME-WAITs (next fit comes back to the port of a listener
        whose clients used up the range), so it is passed over as long as another port is free */
     if (LibTCPRemoteTimeWaitOnly)
-        return tcp_tw_remote_port_used(Port16) != 0;
+        return tcp_tw_remote_port_count(Port16) >= LIBTCP_REMOTE_TIME_WAIT_MANY;
     return tcp_tw_port_used(Port16) != 0 || tcp_tw_remote_port_used(Port16) != 0;
 }
 
