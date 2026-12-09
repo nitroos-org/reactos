@@ -6,7 +6,8 @@
  *
  * \??\C:\Windows is opened as it is; its full path name is that of a rooted path without a drive (C:\??\C:\Windows).
  * Nothing in such a name is resolved, so a ".." in it is no valid name (error 123, ERROR_INVALID_NAME), whether the
- * file functions or the native open is used.
+ * file functions or the native open is used. That is a rule of the file systems: a named pipe is not a file of one,
+ * and its name may hold ".." (as a part of a component, or in the NT form as a component) as it did before.
  */
 
 #include "precomp.h"
@@ -14,6 +15,25 @@
 
 #include <ndk/iofuncs.h>
 #include <ndk/rtlfuncs.h>
+
+static void
+TestPipeName(PCWSTR Format, PCWSTR What)
+{
+    WCHAR Name[MAX_PATH];
+    HANDLE Server, Client;
+
+    wsprintfW(Name, Format, GetCurrentProcessId());
+    SetLastError(0xdeadbeef);
+    Server = CreateNamedPipeW(Name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 2, 512, 512, 0, NULL);
+    ok(Server != INVALID_HANDLE_VALUE, "%ls: CreateNamedPipeW(%ls) failed: %lu\n", What, Name, GetLastError());
+    if (Server == INVALID_HANDLE_VALUE)
+        return;
+    Client = CreateFileW(Name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(Client != INVALID_HANDLE_VALUE, "%ls: CreateFileW(%ls) failed: %lu\n", What, Name, GetLastError());
+    if (Client != INVALID_HANDLE_VALUE)
+        CloseHandle(Client);
+    CloseHandle(Server);
+}
 
 START_TEST(DosNtNamePrefix)
 {
@@ -85,4 +105,10 @@ START_TEST(DosNtNamePrefix)
     Length = GetFullPathNameW(Name, ARRAYSIZE(Full), Full, NULL);
     ok(Length == wcslen(Expected) && !wcscmp(Full, Expected), "GetFullPathNameW(%ls) = %lu, '%ls', expected '%ls'\n",
        Name, Length, Full, Expected);
+
+    /* A named pipe takes such names as it did: ".." as a part of a name, and (NT form) as a component */
+    TestPipeName(L"\\\\.\\pipe\\kb180dd%lu..b", L"a..b");
+    TestPipeName(L"\\\\.\\pipe\\..kb180dd%lu", L"..a");
+    TestPipeName(L"\\??\\pipe\\kb180dd%lu..b", L"NT a..b");
+    TestPipeName(L"\\??\\pipe\\kb180dd%lu\\..\\y", L"NT x\\..\\y");
 }
