@@ -1536,19 +1536,27 @@ struct folded
     DWORD len, index;
 };
 
+/* The order of the folded names: '\' before every other unit. Then the names below a directory follow the
+ * directory's own name at once: a name between "a" and "a\b" would have to start with "a" and go on with a unit
+ * that is not after '\' (so it starts with "a\" too), or differ from "a" earlier (so it is not between them). */
+static DWORD unit_rank(WCHAR c)
+{
+    return c == '\\' ? 0 : (DWORD)c + 1;
+}
+
 static int __cdecl compare_folded(const void *a, const void *b)
 {
     const struct folded *x = a, *y = b;
     DWORD i, n = min(x->len, y->len);
 
     for (i = 0; i < n; i++)
-        if (x->s[i] != y->s[i]) return x->s[i] < y->s[i] ? -1 : 1;
+        if (x->s[i] != y->s[i]) return unit_rank(x->s[i]) < unit_rank(y->s[i]) ? -1 : 1;
     return (x->len > y->len) - (x->len < y->len);
 }
 
 DWORD appxpkg_check_unique(const struct appxpkg_path *paths, DWORD count, DWORD *first, DWORD *second)
 {
-    struct folded *sorted, key;
+    struct folded *sorted;
     ULONGLONG total = 0;
     WCHAR *pool, *p;
     DWORD i, j, status = APPXPKG_OK;
@@ -1578,21 +1586,18 @@ DWORD appxpkg_check_unique(const struct appxpkg_path *paths, DWORD count, DWORD 
         if (first) *first = min(sorted[i - 1].index, sorted[i].index);
         if (second) *second = max(sorted[i - 1].index, sorted[i].index);
     }
-    /* every directory of every name: is it a name too? */
-    for (i = 0; i < count && !status; i++)
+    /* a name that is a directory of another: in this order, the next name is below it (one pass, no search per
+     * directory: the time stays n log n compares however many separators the names have) */
+    for (i = 1; i < count && !status; i++)
     {
-        for (j = 0; j < sorted[i].len && !status; j++)
-        {
-            struct folded *found;
+        const struct folded *dir = &sorted[i - 1], *below = &sorted[i];
 
-            if (sorted[i].s[j] != '\\') continue;
-            key.s = sorted[i].s;
-            key.len = j;
-            if (!(found = bsearch(&key, sorted, count, sizeof(*sorted), compare_folded))) continue;
-            status = APPXPKG_E_FILE_IS_DIRECTORY;
-            if (first) *first = found->index;
-            if (second) *second = sorted[i].index;
-        }
+        if (below->len <= dir->len || below->s[dir->len] != '\\' ||
+            memcmp(dir->s, below->s, dir->len * sizeof(WCHAR)))
+            continue;
+        status = APPXPKG_E_FILE_IS_DIRECTORY;
+        if (first) *first = dir->index;
+        if (second) *second = below->index;
     }
     free(pool);
     free(sorted);

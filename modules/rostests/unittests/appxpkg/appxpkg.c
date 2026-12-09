@@ -241,6 +241,11 @@ static void test_duplicates(void)
         { { L"a", L"a\\b" }, 2, APPXPKG_E_FILE_IS_DIRECTORY, 0, 1 },
         { { L"x\\a\\b\\c", L"y", L"X\\A" }, 3, APPXPKG_E_FILE_IS_DIRECTORY, 2, 0 },
         { { L"a!x", L"a\\b", L"a" }, 3, APPXPKG_E_FILE_IS_DIRECTORY, 2, 1 },
+        /* names that sort between a file and the name below it in unit order (' ' and '.' are before '\') */
+        { { L"a", L"a b", L"a.c", L"a\\c" }, 4, APPXPKG_E_FILE_IS_DIRECTORY, 0, 3 },
+        { { L"a\\b\\c", L"a b", L"A" }, 3, APPXPKG_E_FILE_IS_DIRECTORY, 2, 0 },
+        { { L"\x00c4", L"\x00e4\\x" }, 2, APPXPKG_E_FILE_IS_DIRECTORY, 0, 1 },
+        { { L"a b\\c", L"a\\b", L"a.b" }, 3, APPXPKG_OK },
         /* different names */
         { { L"a", L"ab", L"a b", L"a.b" }, 4, APPXPKG_OK },
         { { L"ss", L"\x00df" }, 2, APPXPKG_OK },
