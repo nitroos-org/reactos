@@ -1010,7 +1010,9 @@ static BOOL map_element(struct map_state *m, int depth, BOOL in_map, const char 
 static const char block_map_ns[] = "http://schemas.microsoft.com/appx/2010/blockmap";
 
 /* The events of the walker. START: a start tag at DEPTH (0: the root), URI its namespace (NULL or empty: none),
- * LOCAL its name without the prefix; EMPTY: the tag is also its end, END follows at once. END: the end of the
+ * LOCAL its name without the prefix; EMPTY: the tag is also its end, END follows at once. DEPTH goes up to
+ * MAX_DEPTH itself: a start tag there is reported, then the walk refuses it unless it is empty (as the signature
+ * check always did), so a handler that keeps a value per depth needs MAX_DEPTH + 1 of them. END: the end of the
  * element at DEPTH. TEXT: character data of the element at DEPTH, references replaced and line ends made line feeds,
  * in pieces (comments and processing instructions split it); without TEXT, only white space may appear between
  * tags. */
@@ -1926,8 +1928,8 @@ struct manifest_state
     const struct appxpkg_table *table;
     const WORD *system_version;
     DWORD status;
-    BYTE kind[XML_DEPTH_CAP];
-    DWORD sub[XML_DEPTH_CAP];           /* K_PROPERTY: which; K_EXTENSION: the extension kind */
+    BYTE kind[XML_DEPTH_CAP + 1];       /* per depth 0 .. XML_DEPTH_CAP (the walker's deepest start tag) */
+    DWORD sub[XML_DEPTH_CAP + 1];       /* K_PROPERTY: which; K_EXTENSION: the extension kind */
     BOOL seen_identity, seen_properties, seen_dependencies, seen_applications;
     BOOL property_seen[P_COUNT];
     struct appxpkg_string property[P_COUNT];

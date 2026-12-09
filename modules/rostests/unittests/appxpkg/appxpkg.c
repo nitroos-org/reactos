@@ -821,6 +821,29 @@ static void test_manifest(void)
       "BackgroundColor=\"transparent\" Square150x150Logo=\"Assets\\Square150x150Logo.png\" "
       "Square44x44Logo=\"Assets\\Square44x44Logo.png\"/></Application></Applications></Package>", many);
     free(many);
+
+    /* the deepest element the walker reports: an empty one at depth 32 (the root is at 0) is taken and changes
+     * nothing that was read before it; one level more, or a start tag there, is refused */
+    many = malloc(64 * 16 + 200);
+    for (i = 0; i < 3; i++)
+    {
+        DWORD k, levels = i == 2 ? 32 : 31;
+
+        p = many;
+        for (k = 0; k < levels; k++) p += sprintf(p, "<w%lu>", k);
+        p += sprintf(p, i == 1 ? "<deep></deep>" : "<deep/>");
+        for (k = levels; k-- > 0;) p += sprintf(p, "</w%lu>", k);
+        sprintf(p, "</Package>");
+        status = manifest_row("</Package>", many, NULL, NULL, NULL, NULL);
+        ok(status == (i ? APPXPKG_E_MANIFEST_XML : APPXPKG_OK), "depth row %lu: status %lu\n", i, status);
+    }
+    p = many;
+    for (i = 0; i < 31; i++) p += sprintf(p, "<w%lu>", i);
+    p += sprintf(p, "<deep/>");
+    for (i = 31; i-- > 0;) p += sprintf(p, "</w%lu>", i);
+    sprintf(p, "<Identity Name=\"Second\" Publisher=\"CN=x\" Version=\"2.0.0.0\"/></Package>");
+    M(APPXPKG_E_MANIFEST_IDENTITY, "</Package>", many);
+    free(many);
 #undef M
 #undef M2
 
