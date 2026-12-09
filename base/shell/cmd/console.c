@@ -78,38 +78,77 @@ VOID ConInKey(PINPUT_RECORD lpBuffer)
     while (TRUE);
 }
 
+/*
+ * Reads one line from the standard input into lpInput (dwLength characters).
+ *
+ * A console is read in line mode. Any other handle (file, NUL, pipe) is read
+ * byte by byte up to and including the line feed, so that what follows the
+ * line stays unread for the next reader, and the read ends at the end of the
+ * input: a file that ends without a line feed gives its last line, an
+ * exhausted or invalid input gives an empty string. Nothing is echoed for a
+ * redirected input.
+ */
 VOID ConInString(LPWSTR lpInput, DWORD dwLength)
 {
     DWORD dwOldMode;
     DWORD dwRead = 0;
     HANDLE hFile;
+    BOOL bConsole;
 
     LPWSTR p;
     PCHAR pBuf;
 
-    pBuf = (PCHAR)cmd_alloc(dwLength - 1);
+    if (dwLength == 0)
+        return;
 
     ZeroMemory(lpInput, dwLength * sizeof(WCHAR));
+    if (dwLength == 1)
+        return;
+
+    pBuf = (PCHAR)cmd_alloc(dwLength - 1);
+    if (!pBuf)
+        return;
+
     hFile = GetStdHandle(STD_INPUT_HANDLE);
-    GetConsoleMode(hFile, &dwOldMode);
+    bConsole = (hFile != INVALID_HANDLE_VALUE && hFile != NULL &&
+                GetConsoleMode(hFile, &dwOldMode));
 
-    SetConsoleMode(hFile, ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+    if (bConsole)
+    {
+        SetConsoleMode(hFile, ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+        if (!ReadFile(hFile, (PVOID)pBuf, dwLength - 1, &dwRead, NULL))
+            dwRead = 0;
+        SetConsoleMode(hFile, dwOldMode);
+    }
+    else if (hFile != INVALID_HANDLE_VALUE && hFile != NULL)
+    {
+        CHAR ch;
+        DWORD dwOne;
 
-    ReadFile(hFile, (PVOID)pBuf, dwLength - 1, &dwRead, NULL);
+        while (TRUE)
+        {
+            dwOne = 0;
+            if (!ReadFile(hFile, &ch, 1, &dwOne, NULL) || dwOne == 0)
+                break; // End of the input.
+
+            if (dwRead < dwLength - 1)
+                pBuf[dwRead++] = ch;
+            if (ch == '\n')
+                break;
+        }
+    }
 
     MultiByteToWideChar(InputCodePage, 0, pBuf, dwRead, lpInput, dwLength - 1);
     cmd_free(pBuf);
 
     for (p = lpInput; *p; p++)
     {
-        if (*p == L'\r') // Terminate at the carriage-return.
+        if (*p == L'\r' || *p == L'\n') // Terminate at the line end.
         {
             *p = L'\0';
             break;
         }
     }
-
-    SetConsoleMode(hFile, dwOldMode);
 }
 
 /*
