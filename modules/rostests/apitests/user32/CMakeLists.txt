@@ -64,6 +64,7 @@ list(APPEND SOURCE
     GetPeekMessage.c
     PostMessageLimit.c
     GetSetWindowInt.c
+    OwnerDuringDestroy.c
     GetSystemMetrics.c
     GetUpdatedClipboardFormats.c
     GetUserObjectInformation.c

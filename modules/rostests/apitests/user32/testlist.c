@@ -94,6 +94,7 @@ extern void func_GetMessageTime(void);
 extern void func_GetPeekMessage(void);
 extern void func_PostMessageLimit(void);
 extern void func_GetSetWindowInt(void);
+extern void func_OwnerDuringDestroy(void);
 extern void func_GetSystemMetrics(void);
 extern void func_GetUpdatedClipboardFormats(void);
 extern void func_GetUserObjectInformation(void);
@@ -361,6 +362,7 @@ const struct test winetest_testlist[] =
     { "GetPeekMessage", func_GetPeekMessage },
     { "PostMessageLimit", func_PostMessageLimit },
     { "GetSetWindowInt", func_GetSetWindowInt },
+    { "OwnerDuringDestroy", func_OwnerDuringDestroy },
     { "GetSystemMetrics", func_GetSystemMetrics },
     { "GetUpdatedClipboardFormats", func_GetUpdatedClipboardFormats },
     { "GetUserObjectInformation", func_GetUserObjectInformation },
