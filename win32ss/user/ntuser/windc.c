@@ -83,6 +83,39 @@ DceGetVisRgn(PWND Window, ULONG Flags, HWND hWndChild, ULONG CFlags, PWND Root)
     return Rgn;
 }
 
+/*
+ * A mirror DC of Window, its visible region computed by DceGetVisRgn(Window, Flags): the bounds on the screen of the
+ * top-level windows over Window's top-level window that the region leaves in, as VIS_ComputeVisibleRegionEx does
+ * (WS_EX_TRANSPARENT ones; all, without sibling clipping). Their pixels lie on the screen inside the region and are not
+ * the window's (the windows inside its top-level window draw into the same surface). Empty when there are none.
+ */
+static VOID
+DceMirrorForeign(PWND Window, ULONG Flags, RECTL *prcl)
+{
+   PWND Top, Sibling;
+   BOOL ClipSiblings;
+
+   RECTL_vSetEmptyRect(prcl);
+   if (!Window || !Window->spwndParent)
+      return;
+
+   Top = Window;
+   while (Top->spwndParent->spwndParent && !UserIsDesktopWindow(Top->spwndParent))
+      Top = Top->spwndParent;
+   ClipSiblings = (Top->style & WS_CLIPSIBLINGS) || (Top == Window && (Flags & DCX_CLIPSIBLINGS));
+   for (Sibling = Top->spwndParent->spwndChild; Sibling && Sibling != Top; Sibling = Sibling->spwndNext)
+   {
+      if (!(Sibling->style & WS_VISIBLE) || UserIsLayeredUnset(Sibling))
+         continue;
+      if (ClipSiblings && !(Sibling->ExStyle & WS_EX_TRANSPARENT))
+         continue;
+      RECTL_bUnionRect(prcl, prcl, (const RECTL *)&Sibling->rcWindow);
+   }
+
+   if (!RECTL_bIntersectRect(prcl, prcl, (const RECTL *)&Window->rcWindow))
+      RECTL_vSetEmptyRect(prcl);
+}
+
 PDCE FASTCALL
 DceAllocDCE(PWND Window OPTIONAL, DCE_TYPE Type)
 {
@@ -239,6 +272,9 @@ DceUpdateVisRgn(DCE *Dce, PWND Window, ULONG Flags)
    ULONG DcxFlags;
    PWND DesktopWindow = NULL;
    PWND Root = Dce->pRedir ? UserRedirWindow(Dce->pRedir) : NULL;
+   PWND VisWindow = NULL;
+   ULONG VisFlags = 0;
+   RECTL rclForeign;
 
    if (Flags & DCX_PARENTCLIP)
    {
@@ -261,6 +297,8 @@ DceUpdateVisRgn(DCE *Dce, PWND Window, ULONG Flags)
          DcxFlags = Flags & ~(DCX_CLIPSIBLINGS | DCX_CLIPCHILDREN | DCX_WINDOW);
       }
       RgnVisible = DceGetVisRgn(Parent, DcxFlags, UserHMGetHandle(Window), Flags, Root);
+      VisWindow = Parent;
+      VisFlags = DcxFlags;
    }
    else if (Window == NULL)
    {
@@ -277,6 +315,8 @@ DceUpdateVisRgn(DCE *Dce, PWND Window, ULONG Flags)
    else
    {
       RgnVisible = DceGetVisRgn(Window, Flags, 0, 0, Root);
+      VisWindow = Window;
+      VisFlags = Flags;
    }
 
 noparent:
@@ -323,6 +363,12 @@ noparent:
 
    Dce->DCXFlags &= ~DCX_DCEDIRTY;
    GdiSelectVisRgn(Dce->hDC, RgnVisible);
+   /* A DC that mirrors into its window's surface: what of the region shows other top-level windows (GreRedirMirrorDrawn) */
+   if (Dce->pRedirLow)
+   {
+      DceMirrorForeign(VisWindow, VisFlags, &rclForeign);
+      GreRedirSetMirrorForeign(Dce->hDC, &rclForeign);
+   }
    /* Tell GDI driver */
    if (Window)
        IntEngWindowChanged(Window, WOC_RGN_CLIENT);
@@ -997,8 +1043,18 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
       }
 
       /* Mirrors into the surface of its window, or (the DC cannot be bound now) the window gives up its surface for good */
-      if (pLow && !DceRedirBindLow(Dce, pLow))
+      if (pLow && Dce->pRedirLow != pLow)
+      {
+         if (!DceRedirBindLow(Dce, pLow))
+            UserRedirLowerDraw(LowRoot);
+         /* Newly mirroring: which windows over it the region leaves in is computed with the region */
+         if (Dce->pRedirLow == pLow)
+            bUpdateVisRgn = TRUE;
+      }
+      else if (pLow && !DceRedirBindLow(Dce, pLow))
+      {
          UserRedirLowerDraw(LowRoot);
+      }
       /* Bound otherwise since its region was computed (here or when its window let go of its surface) */
       if (Dce->RedirFlags & DCE_REDIR_VISSTALE)
       {

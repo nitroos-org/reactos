@@ -421,6 +421,62 @@ LoadFMIFSEntryPoints(VOID)
 
 //----------------------------------------------------------------------
 //
+// FatNameOfVolume
+//
+// No file system mounts a volume whose structures it finds damaged (the
+// cluster chain of a FAT root directory that runs in a loop, for instance):
+// GetVolumeInformationW has no file system to report for it, but the volume
+// can still be opened as a device. The check is chosen by what the boot
+// sector says (the boot sector test of the FAT driver: jump, bytes per
+// sector, sectors per cluster, reserved sectors, one or two FATs, media,
+// signature). Returns "FAT", "FAT32" or NULL.
+//
+//----------------------------------------------------------------------
+static PCWSTR
+FatNameOfVolume(WCHAR Letter)
+{
+    WCHAR device[8];
+    HANDLE hVolume;
+    static UCHAR s[4096];
+    DWORD got = 0;
+    ULONG bytesPerSector, sectorsPerCluster, reserved, rootEntries, perFat16, perFat32;
+    BOOL ok;
+
+    swprintf(device, L"\\\\.\\%C:", Letter);
+    hVolume = CreateFileW(device, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (hVolume == INVALID_HANDLE_VALUE)
+        return NULL;
+    /* a device takes reads of whole sectors, and the sector may be 4096 bytes */
+    ok = ReadFile(hVolume, s, sizeof(s), &got, NULL) && got >= 512;
+    CloseHandle(hVolume);
+    if (!ok)
+        return NULL;
+
+    bytesPerSector = s[11] | (s[12] << 8);
+    sectorsPerCluster = s[13];
+    reserved = s[14] | (s[15] << 8);
+    rootEntries = s[17] | (s[18] << 8);
+    perFat16 = s[22] | (s[23] << 8);
+    perFat32 = s[36] | (s[37] << 8) | (s[38] << 16) | ((ULONG)s[39] << 24);
+
+    if (s[510] != 0x55 || s[511] != 0xAA || (s[0] != 0xEB && s[0] != 0xE9))
+        return NULL;
+    if (bytesPerSector != 512 && bytesPerSector != 1024 && bytesPerSector != 2048 && bytesPerSector != 4096)
+        return NULL;
+    if (sectorsPerCluster == 0 || (sectorsPerCluster & (sectorsPerCluster - 1)) != 0)
+        return NULL;
+    if (reserved == 0 || (s[16] != 1 && s[16] != 2) || s[21] < 0xF0)
+        return NULL;
+
+    if (perFat16 == 0 && rootEntries == 0 && perFat32 != 0)
+        return L"FAT32";
+    if (perFat16 != 0 && rootEntries != 0)
+        return L"FAT";
+    return NULL;
+}
+
+//----------------------------------------------------------------------
+//
 // WMain
 //
 // Engine. Just get command line switches and fire off a chkdsk. This
@@ -506,8 +562,22 @@ wmain(int argc, WCHAR *argv[])
                                fileSystem,
                                ARRAYSIZE(fileSystem)))
     {
-        PrintWin32Error(IDS_NO_QUERY_VOL, GetLastError());
-        return -1;
+        DWORD dwError = GetLastError();
+        PCWSTR fatName = FatNameOfVolume(Drive[0]);
+
+        /* A volume no file system mounts: check it as the file system its boot sector names */
+        if (!fatName)
+        {
+            PrintWin32Error(IDS_NO_QUERY_VOL, dwError);
+            return -1;
+        }
+        wcscpy(fileSystem, fatName);
+    }
+    else if (!_wcsicmp(fileSystem, L"RAW"))
+    {
+        PCWSTR fatName = FatNameOfVolume(Drive[0]);
+        if (fatName)
+            wcscpy(fileSystem, fatName);
     }
 
     //

@@ -226,6 +226,42 @@ WaitForKeyboard(
     return Status;
 }
 
+/*
+ * No file system mounts a volume whose structures it finds damaged (the cluster chain of a FAT root directory that runs
+ * in a loop, for instance); the volume is then opened as RAW and has no file system name that a check could be chosen by.
+ * What can still be told is what the boot sector says, and the check is the tool that can repair it.
+ * Returns "FAT", "FAT32" or NULL (this is not a FAT boot sector). The checks are those of the boot sector test of the
+ * FAT driver: jump, byte count of a sector, sector count of a cluster, reserved sectors, one or two FATs, media, signature.
+ */
+static PCWSTR
+FatNameOfBootSector(
+    IN const UCHAR *Sector)
+{
+    ULONG BytesPerSector = Sector[11] | (Sector[12] << 8);
+    ULONG SectorsPerCluster = Sector[13];
+    ULONG Reserved = Sector[14] | (Sector[15] << 8);
+    ULONG RootEntries = Sector[17] | (Sector[18] << 8);
+    ULONG SectorsPerFat16 = Sector[22] | (Sector[23] << 8);
+    ULONG SectorsPerFat32 = Sector[36] | (Sector[37] << 8) | (Sector[38] << 16) | ((ULONG)Sector[39] << 24);
+
+    if (Sector[510] != 0x55 || Sector[511] != 0xAA)
+        return NULL;
+    if (Sector[0] != 0xEB && Sector[0] != 0xE9)
+        return NULL;
+    if (BytesPerSector != 512 && BytesPerSector != 1024 && BytesPerSector != 2048 && BytesPerSector != 4096)
+        return NULL;
+    if (SectorsPerCluster == 0 || (SectorsPerCluster & (SectorsPerCluster - 1)) != 0)
+        return NULL;
+    if (Reserved == 0 || (Sector[16] != 1 && Sector[16] != 2) || Sector[21] < 0xF0)
+        return NULL;
+
+    if (SectorsPerFat16 == 0 && RootEntries == 0 && SectorsPerFat32 != 0)
+        return L"FAT32";
+    if (SectorsPerFat16 != 0 && RootEntries != 0)
+        return L"FAT";
+    return NULL;
+}
+
 static NTSTATUS
 GetFileSystem(
     IN PUNICODE_STRING VolumePathU,
@@ -255,7 +291,7 @@ GetFileSystem(
                           0,
                           FILE_SHARE_READ | FILE_SHARE_WRITE,
                           FILE_OPEN,
-                          0,
+                          FILE_SYNCHRONOUS_IO_NONALERT,
                           NULL,
                           0);
     if (!NT_SUCCESS(Status))
@@ -270,27 +306,45 @@ GetFileSystem(
                                           FileFsAttribute,
                                           sizeof(Buffer),
                                           FileFsAttributeInformation);
-    NtClose(FileHandle);
-
-    if (!NT_SUCCESS(Status))
+    if (NT_SUCCESS(Status))
     {
-        DPRINT1("NtQueryVolumeInformationFile() failed, Status 0x%08lx\n", Status);
-        return Status;
-    }
-
-    if (FileSystemNameSize >= FileFsAttribute->FileSystemNameLength + sizeof(WCHAR))
-    {
-        RtlCopyMemory(FileSystemName,
-                      FileFsAttribute->FileSystemName,
-                      FileFsAttribute->FileSystemNameLength);
-        FileSystemName[FileFsAttribute->FileSystemNameLength / sizeof(WCHAR)] = UNICODE_NULL;
+        if (FileSystemNameSize >= FileFsAttribute->FileSystemNameLength + sizeof(WCHAR))
+        {
+            RtlCopyMemory(FileSystemName,
+                          FileFsAttribute->FileSystemName,
+                          FileFsAttribute->FileSystemNameLength);
+            FileSystemName[FileFsAttribute->FileSystemNameLength / sizeof(WCHAR)] = UNICODE_NULL;
+        }
+        else
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+        }
     }
     else
     {
-        return STATUS_BUFFER_TOO_SMALL;
+        DPRINT1("NtQueryVolumeInformationFile() failed, Status 0x%08lx\n", Status);
     }
 
-    return STATUS_SUCCESS;
+    /* No file system mounted the volume: say what the boot sector says (a whole 4096 bytes are read: a device
+       takes reads of a sector, and the sector may be 4096 bytes) */
+    if (!NT_SUCCESS(Status) || _wcsicmp(FileSystemName, L"RAW") == 0)
+    {
+        static UCHAR Sector[4096];
+        LARGE_INTEGER Offset;
+        PCWSTR Name;
+
+        Offset.QuadPart = 0;
+        if (NT_SUCCESS(NtReadFile(FileHandle, NULL, NULL, NULL, &IoStatusBlock, Sector, sizeof(Sector), &Offset, NULL)) &&
+            (Name = FatNameOfBootSector(Sector)) != NULL &&
+            FileSystemNameSize >= (wcslen(Name) + 1) * sizeof(WCHAR))
+        {
+            wcscpy(FileSystemName, Name);
+            Status = STATUS_SUCCESS;
+        }
+    }
+    NtClose(FileHandle);
+
+    return Status;
 }
 
 /* This is based on SysInternals' ChkDsk application */
