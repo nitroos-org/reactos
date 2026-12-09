@@ -144,6 +144,7 @@ list(APPEND SOURCE
     NtOpenThreadToken.c
     NtProtectOldProtection.c
     NtProtectVirtualMemory.c
+    ProtectMappedView.c
     NtQueryDirectoryFile.c
     NtQueryDirectoryFileEx.c
     DefineDosDevice.c

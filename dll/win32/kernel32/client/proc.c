@@ -2435,16 +2435,15 @@ WriteProcessMemory(IN HANDLE hProcess,
                  */
                 if (!BasepIsImageBaseAddress(hProcess, lpBaseAddress))
                 {
-                    /* Restore protection and fail */
+                    /* Restore protection and fail: FALSE, ERROR_NOACCESS (Windows 10 19045 measured, a page of a
+                       mapped view made read-only) */
                     NtProtectVirtualMemory(hProcess,
                                            &Base,
                                            &RegionSize,
                                            OldValue,
                                            &OldValue);
                     BaseSetLastNTError(STATUS_ACCESS_VIOLATION);
-
-                    /* Note: This is what Windows returns and code depends on it */
-                    return STATUS_ACCESS_VIOLATION;
+                    return FALSE;
                 }
             }
 
