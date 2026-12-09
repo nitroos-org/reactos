@@ -1,6 +1,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_AppContainerClient(void);
 extern void func_autolisten(void);
 extern void func_conn_reuse(void);
 extern void func_generic_handle(void);
@@ -13,6 +14,7 @@ extern void func_SetAuthInfoRows(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AppContainerClient", func_AppContainerClient },
     { "autolisten", func_autolisten },
     { "conn_reuse", func_conn_reuse },
     { "generic_handle", func_generic_handle },
