@@ -177,10 +177,36 @@ SilentAddress(struct sockaddr_in *Addr)
  * for the whole run, not once per case */
 static
 BOOL
+HasAdapter(void)
+{
+    IP_ADAPTER_INFO *Info, *Adapter;
+    ULONG Size = 0;
+    BOOL Found = FALSE;
+
+    /* An Ethernet adapter: without one no lease can come and nothing is waited for */
+    if (GetAdaptersInfo(NULL, &Size) != ERROR_BUFFER_OVERFLOW)
+        return FALSE;
+    Info = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (!Info)
+        return FALSE;
+    if (GetAdaptersInfo(Info, &Size) == ERROR_SUCCESS)
+    {
+        for (Adapter = Info; Adapter && !Found; Adapter = Adapter->Next)
+            Found = (Adapter->Type == MIB_IF_TYPE_ETHERNET);
+    }
+    HeapFree(GetProcessHeap(), 0, Info);
+    return Found;
+}
+
+static
+BOOL
 WaitSilentAddress(struct sockaddr_in *Addr)
 {
     static BOOL Waited;
     int i;
+
+    if (!Waited && !HasAdapter())
+        Waited = TRUE;
 
     for (i = 0; i < (Waited ? 1 : 60); i++)
     {
