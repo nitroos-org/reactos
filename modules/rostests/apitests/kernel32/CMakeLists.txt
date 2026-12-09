@@ -106,6 +106,7 @@ list(APPEND SOURCE
     AppDirNtName.c
     GetAppContainerNamedObjectPath.c
     CreateAppContainerToken.c
+    AppContainerNamedObjects.c
     CompareObjectHandles.c
     PrivateNamespaceSecurity.c
     PrivateNamespaceBoundary.c
