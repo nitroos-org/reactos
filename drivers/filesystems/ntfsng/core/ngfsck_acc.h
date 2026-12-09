@@ -10,6 +10,15 @@
 #ifndef NGFSCK_ACC_H
 #define NGFSCK_ACC_H
 
+/*
+ * Whether record @m is an extension record: its base reference, as a whole (number and sequence), is not zero. An extension
+ * record of $MFT names base record 0 with sequence 1: its record number alone is 0, the reference is not.
+ */
+static inline bool ngf_rec_is_ext(const struct mft_record *m)
+{
+	return le64_to_cpu(m->base_mft_record) != 0;
+}
+
 /* A record header (fixups applied, @rs bytes): the bytes in use inside the record and the first attribute inside them. */
 static inline bool ngf_rec_hdr(const struct mft_record *m, u32 rs, u32 *used, u32 *first)
 {

@@ -405,9 +405,31 @@ static void test_two_parents(void)
 	CHECK(ngf_leaf_side(ih, IBS, lo1, hi1, cmp_bad_on, (void *)"NOT-IN-LEAF") == 1, "the bad key absent: decided as before");
 }
 
+/*
+ * Base or extension record: the whole base reference decides. An extension record of $MFT names base record 0 with sequence 1
+ * (record number 0 alone would take it for a base record, and the check then found $MFT's attribute list not matching).
+ */
+static void test_ext_records(void)
+{
+	struct mft_record *m = (struct mft_record *)rec;
+
+	build_record();
+	m->base_mft_record = 0;
+	CHECK(!ngf_rec_is_ext(m), "a base reference of zero: a base record");
+	m->base_mft_record = MK_LE_MREF(0, 1);
+	CHECK(ngf_rec_is_ext(m), "an extension of $MFT (base record 0, sequence 1): an extension record");
+	m->base_mft_record = MK_LE_MREF(0, 7);
+	CHECK(ngf_rec_is_ext(m), "base record 0 with another sequence number: an extension record");
+	m->base_mft_record = MK_LE_MREF(5, 3);
+	CHECK(ngf_rec_is_ext(m), "an extension of record 5: an extension record");
+	m->base_mft_record = MK_LE_MREF(5, 0);
+	CHECK(ngf_rec_is_ext(m), "base record 5 with sequence 0: an extension record");
+}
+
 int main(void)
 {
 	test_records();
+	test_ext_records();
 	test_index();
 	test_grow_and_vcns();
 	test_keys();
