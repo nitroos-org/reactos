@@ -8,7 +8,7 @@
 
 #define COBJMACROS
 #include <windows.h>
-#include <d2d1.h>
+#include <d2d1_1.h>
 
 #include "wine/test.h"
 
@@ -262,10 +262,393 @@ static void test_reads(ID2D1Factory *factory, const char *name)
     }
 }
 
+/* Points that must draw the held back fills first (or keep them in order). Each sequence runs on a compatible
+ * render target of a single-threaded factory, which holds fills back, and of a multithreaded one, which draws
+ * every fill at once; the pictures must be the same. */
+enum sequence
+{
+    SEQ_PUSH_CLIP,
+    SEQ_POP_CLIP,
+    SEQ_PUSH_LAYER,
+    SEQ_POP_LAYER,
+    SEQ_CLEAR,
+    SEQ_TRANSFORM,
+    SEQ_STROKE,
+    SEQ_GRADIENT,
+    SEQ_SET_TARGET,
+    SEQ_RELEASE,
+    SEQ_COUNT
+};
+
+static const char *const sequence_names[] =
+{
+    "PushAxisAlignedClip", "PopAxisAlignedClip", "PushLayer", "PopLayer", "Clear", "SetTransform", "DrawLine",
+    "FillRectangle with a gradient brush",
+    "SetTarget of the bitmap in another context", "Release of the target in its frame",
+};
+
+static void fill_rect(ID2D1RenderTarget *rt, float l, float t, float r, float b, float red, float alpha)
+{
+    D2D1_COLOR_F colour = {red, 0.3f, 1.0f - red, alpha};
+    D2D1_RECT_F rect = {l, t, r, b};
+    ID2D1SolidColorBrush *brush;
+
+    if (SUCCEEDED(ID2D1RenderTarget_CreateSolidColorBrush(rt, &colour, NULL, &brush)))
+    {
+        ID2D1RenderTarget_FillRectangle(rt, &rect, (ID2D1Brush *)brush);
+        ID2D1SolidColorBrush_Release(brush);
+    }
+}
+
+static void sequence_draw(ID2D1RenderTarget *c, ID2D1Bitmap *bitmap, enum sequence seq)
+{
+    D2D1_RECT_F clip = {30.0f, 30.0f, 90.0f, 90.0f};
+    D2D1_MATRIX_3X2_F transform;
+    D2D1_LAYER_PARAMETERS layer_params;
+    ID2D1Layer *layer = NULL;
+    HRESULT hr;
+
+    switch (seq)
+    {
+    case SEQ_PUSH_CLIP:
+        child_fills(c, 0);
+        ID2D1RenderTarget_PushAxisAlignedClip(c, &clip, D2D1_ANTIALIAS_MODE_ALIASED);
+        child_fills(c, 1);
+        ID2D1RenderTarget_PopAxisAlignedClip(c);
+        break;
+    case SEQ_POP_CLIP:
+        ID2D1RenderTarget_PushAxisAlignedClip(c, &clip, D2D1_ANTIALIAS_MODE_ALIASED);
+        child_fills(c, 0);
+        ID2D1RenderTarget_PopAxisAlignedClip(c);
+        child_fills(c, 1);
+        break;
+    case SEQ_PUSH_LAYER:
+    case SEQ_POP_LAYER:
+        memset(&layer_params, 0, sizeof(layer_params));
+        layer_params.contentBounds = clip;
+        layer_params.maskAntialiasMode = D2D1_ANTIALIAS_MODE_ALIASED;
+        layer_params.maskTransform._11 = layer_params.maskTransform._22 = 1.0f;
+        layer_params.opacity = 1.0f;
+        hr = ID2D1RenderTarget_CreateLayer(c, NULL, &layer);
+        ok(hr == S_OK, "CreateLayer failed, hr %#lx\n", hr);
+        if (FAILED(hr))
+            break;
+        if (seq == SEQ_PUSH_LAYER)
+            child_fills(c, 0);
+        ID2D1RenderTarget_PushLayer(c, &layer_params, layer);
+        child_fills(c, seq == SEQ_PUSH_LAYER ? 1 : 0);
+        ID2D1RenderTarget_PopLayer(c);
+        if (seq == SEQ_POP_LAYER)
+            child_fills(c, 1);
+        ID2D1Layer_Release(layer);
+        break;
+    case SEQ_CLEAR:
+    {
+        D2D1_COLOR_F grey = {0.25f, 0.25f, 0.25f, 1.0f};
+
+        child_fills(c, 0);
+        ID2D1RenderTarget_Clear(c, &grey);
+        child_fills(c, 1);
+        break;
+    }
+    case SEQ_TRANSFORM:
+        child_fills(c, 0);
+        memset(&transform, 0, sizeof(transform));
+        transform._11 = 0.5f;
+        transform._22 = 1.5f;
+        transform._31 = 20.0f;
+        transform._32 = -10.0f;
+        ID2D1RenderTarget_SetTransform(c, &transform);
+        child_fills(c, 1);
+        transform._11 = transform._22 = 1.0f;
+        transform._31 = transform._32 = 0.0f;
+        ID2D1RenderTarget_SetTransform(c, &transform);
+        fill_rect(c, 10.0f, 10.0f, 60.0f, 40.0f, 0.2f, 0.5f);
+        break;
+    case SEQ_STROKE:
+    {
+        D2D1_COLOR_F green = {0.1f, 0.8f, 0.2f, 1.0f};
+        D2D1_POINT_2F p0 = {5.0f, 5.0f}, p1 = {95.0f, 80.0f};
+        ID2D1SolidColorBrush *brush;
+
+        /* A draw that is not a fill goes over the fills before it and under those after it. */
+        child_fills(c, 0);
+        hr = ID2D1RenderTarget_CreateSolidColorBrush(c, &green, NULL, &brush);
+        ok(hr == S_OK, "CreateSolidColorBrush failed, hr %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            ID2D1RenderTarget_DrawLine(c, p0, p1, (ID2D1Brush *)brush, 9.0f, NULL);
+            ID2D1SolidColorBrush_Release(brush);
+        }
+        child_fills(c, 1);
+        break;
+    }
+    case SEQ_GRADIENT:
+    {
+        static const D2D1_GRADIENT_STOP stops[] =
+        {
+            {0.0f, {0.0f, 0.0f, 1.0f, 1.0f}},
+            {1.0f, {0.0f, 1.0f, 0.0f, 1.0f}},
+        };
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES props = {{10.0f, 0.0f}, {90.0f, 0.0f}};
+        D2D1_RECT_F rect = {15.0f, 25.0f, 85.0f, 75.0f};
+        ID2D1GradientStopCollection *collection;
+        ID2D1LinearGradientBrush *brush;
+
+        /* A fill that is not held back goes over the fills before it and under those after it. */
+        child_fills(c, 0);
+        hr = ID2D1RenderTarget_CreateGradientStopCollection(c, stops, ARRAY_SIZE(stops), D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP, &collection);
+        ok(hr == S_OK, "CreateGradientStopCollection failed, hr %#lx\n", hr);
+        if (FAILED(hr))
+            break;
+        hr = ID2D1RenderTarget_CreateLinearGradientBrush(c, &props, NULL, collection, &brush);
+        ok(hr == S_OK, "CreateLinearGradientBrush failed, hr %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            ID2D1RenderTarget_FillRectangle(c, &rect, (ID2D1Brush *)brush);
+            ID2D1LinearGradientBrush_Release(brush);
+        }
+        ID2D1GradientStopCollection_Release(collection);
+        child_fills(c, 1);
+        break;
+    }
+    case SEQ_SET_TARGET:
+    {
+        ID2D1DeviceContext *dc, *other;
+        ID2D1Device *device;
+        ID2D1Bitmap1 *bitmap1;
+
+        child_fills(c, 0);
+        if (FAILED(ID2D1RenderTarget_QueryInterface(c, &IID_ID2D1DeviceContext, (void **)&dc)))
+        {
+            skip("No ID2D1DeviceContext\n");
+            break;
+        }
+        ID2D1DeviceContext_GetDevice(dc, &device);
+        ID2D1DeviceContext_Release(dc);
+        hr = ID2D1Device_CreateDeviceContext(device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &other);
+        ID2D1Device_Release(device);
+        ok(hr == S_OK, "CreateDeviceContext failed, hr %#lx\n", hr);
+        if (FAILED(hr))
+            break;
+        hr = ID2D1Bitmap_QueryInterface(bitmap, &IID_ID2D1Bitmap1, (void **)&bitmap1);
+        ok(hr == S_OK, "No ID2D1Bitmap1, hr %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            /* The other context draws over the fills held back so far. */
+            ID2D1DeviceContext_SetTarget(other, (ID2D1Image *)bitmap1);
+            ID2D1DeviceContext_BeginDraw(other);
+            fill_rect((ID2D1RenderTarget *)other, 20.0f, 20.0f, 100.0f, 70.0f, 0.9f, 1.0f);
+            hr = ID2D1DeviceContext_EndDraw(other, NULL, NULL);
+            ok(hr == S_OK, "EndDraw failed, hr %#lx\n", hr);
+            ID2D1DeviceContext_SetTarget(other, NULL);
+            ID2D1Bitmap1_Release(bitmap1);
+        }
+        ID2D1DeviceContext_Release(other);
+        child_fills(c, 1);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static BOOL sequence_render(ID2D1Factory *factory, enum sequence seq, DWORD *out)
+{
+    D2D1_PIXEL_FORMAT format = {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
+    D2D1_COLOR_F white = {1.0f, 1.0f, 1.0f, 1.0f};
+    ID2D1BitmapRenderTarget *child;
+    D2D1_SIZE_U size = {SIZE, SIZE};
+    ID2D1RenderTarget *parent, *c;
+    struct dc_target t;
+    ID2D1Bitmap *bitmap;
+    HRESULT hr;
+
+    if (!create_dc_target(factory, &t))
+    {
+        destroy_dc_target(&t);
+        return FALSE;
+    }
+    parent = (ID2D1RenderTarget *)t.rt;
+    hr = ID2D1RenderTarget_CreateCompatibleRenderTarget(parent, NULL, &size, &format,
+            D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &child);
+    ok(hr == S_OK, "%s: CreateCompatibleRenderTarget failed, hr %#lx\n", sequence_names[seq], hr);
+    if (FAILED(hr))
+    {
+        destroy_dc_target(&t);
+        return FALSE;
+    }
+    c = (ID2D1RenderTarget *)child;
+    hr = ID2D1BitmapRenderTarget_GetBitmap(child, &bitmap);
+    ok(hr == S_OK, "GetBitmap failed, hr %#lx\n", hr);
+
+    ID2D1RenderTarget_BeginDraw(c);
+    ID2D1RenderTarget_Clear(c, &white);
+    if (seq == SEQ_RELEASE)
+    {
+        /* The application keeps the bitmap and releases the render target before EndDraw. */
+        child_fills(c, 0);
+        child_fills(c, 1);
+        ID2D1BitmapRenderTarget_Release(child);
+        child = NULL;
+    }
+    else
+    {
+        sequence_draw(c, bitmap, seq);
+        hr = ID2D1RenderTarget_EndDraw(c, NULL, NULL);
+        ok(hr == S_OK, "%s: EndDraw failed, hr %#lx\n", sequence_names[seq], hr);
+    }
+    parent_draw(parent, bitmap, READ_DRAW_BITMAP, TRUE);
+    memcpy(out, t.bits, SIZE * SIZE * 4);
+
+    ID2D1Bitmap_Release(bitmap);
+    if (child)
+        ID2D1BitmapRenderTarget_Release(child);
+    destroy_dc_target(&t);
+    return TRUE;
+}
+
+static void test_flush_points(ID2D1Factory *held, ID2D1Factory *direct)
+{
+    static DWORD a[SIZE * SIZE], b[SIZE * SIZE];
+    enum sequence seq;
+
+    for (seq = 0; seq < SEQ_COUNT; ++seq)
+    {
+        if (!sequence_render(held, seq, a) || !sequence_render(direct, seq, b))
+            continue;
+        ok(count_painted(b) > 500, "%s: only %u pixels painted\n", sequence_names[seq], count_painted(b));
+        ok(count_diff(a, b) == 0, "%s: %u pixels differ from the render target that draws every fill at once\n",
+                sequence_names[seq], count_diff(a, b));
+    }
+}
+
+/* GetDC of a DC render target (its target bitmap is GDI compatible) in its frame: the DC shows the fills drawn
+ * before, as the DIB shows them after EndDraw. */
+static void test_get_dc(ID2D1Factory *factory)
+{
+    static DWORD expect[SIZE * SIZE];
+    D2D1_COLOR_F white = {1.0f, 1.0f, 1.0f, 1.0f};
+    ID2D1GdiInteropRenderTarget *interop;
+    unsigned int i, n = 0, painted = 0;
+    struct dc_target t;
+    COLORREF pixel;
+    DWORD rgb;
+    HRESULT hr;
+    HDC dc;
+
+    if (!create_dc_target(factory, &t))
+    {
+        destroy_dc_target(&t);
+        return;
+    }
+    ID2D1DCRenderTarget_BeginDraw(t.rt);
+    ID2D1DCRenderTarget_Clear(t.rt, &white);
+    child_fills((ID2D1RenderTarget *)t.rt, 0);
+    hr = ID2D1DCRenderTarget_EndDraw(t.rt, NULL, NULL);
+    ok(hr == S_OK, "EndDraw failed, hr %#lx\n", hr);
+    memcpy(expect, t.bits, sizeof(expect));
+    destroy_dc_target(&t);
+
+    if (!create_dc_target(factory, &t))
+    {
+        destroy_dc_target(&t);
+        return;
+    }
+    hr = ID2D1DCRenderTarget_QueryInterface(t.rt, &IID_ID2D1GdiInteropRenderTarget, (void **)&interop);
+    ok(hr == S_OK, "No ID2D1GdiInteropRenderTarget, hr %#lx\n", hr);
+    if (SUCCEEDED(hr))
+    {
+        ID2D1DCRenderTarget_BeginDraw(t.rt);
+        ID2D1DCRenderTarget_Clear(t.rt, &white);
+        child_fills((ID2D1RenderTarget *)t.rt, 0);
+        hr = ID2D1GdiInteropRenderTarget_GetDC(interop, D2D1_DC_INITIALIZE_MODE_COPY, &dc);
+        ok(hr == S_OK, "GetDC failed, hr %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            for (i = 0; i < SIZE * SIZE; ++i)
+            {
+                pixel = GetPixel(dc, i % SIZE, i / SIZE);
+                rgb = (GetRValue(pixel) << 16) | (GetGValue(pixel) << 8) | GetBValue(pixel);
+                n += rgb != (expect[i] & 0xffffff);
+                painted += rgb != 0xffffff;
+            }
+            ID2D1GdiInteropRenderTarget_ReleaseDC(interop, NULL);
+            ok(painted > 500, "GetDC: only %u pixels painted in the DC\n", painted);
+            ok(n == 0, "GetDC: %u pixels of the DC differ from the target after EndDraw\n", n);
+        }
+        hr = ID2D1DCRenderTarget_EndDraw(t.rt, NULL, NULL);
+        ok(hr == S_OK, "EndDraw failed, hr %#lx\n", hr);
+        ID2D1GdiInteropRenderTarget_Release(interop);
+    }
+    destroy_dc_target(&t);
+}
+
+/* BindDC to another DC in the frame: the fills drawn before go to the bitmap of the DC bound before, not to
+ * the new one. */
+static void test_bind_dc(ID2D1Factory *factory)
+{
+    static DWORD expect[SIZE * SIZE];
+    struct dc_target t, other;
+    RECT rect;
+    HRESULT hr;
+
+    if (!create_dc_target(factory, &t))
+    {
+        destroy_dc_target(&t);
+        return;
+    }
+    ID2D1DCRenderTarget_BeginDraw(t.rt);
+    child_fills((ID2D1RenderTarget *)t.rt, 1);
+    hr = ID2D1DCRenderTarget_EndDraw(t.rt, NULL, NULL);
+    ok(hr == S_OK, "EndDraw failed, hr %#lx\n", hr);
+    memcpy(expect, t.bits, sizeof(expect));
+    destroy_dc_target(&t);
+
+    if (!create_dc_target(factory, &t))
+    {
+        destroy_dc_target(&t);
+        return;
+    }
+    if (create_dc_target(factory, &other))
+    {
+        ID2D1DCRenderTarget_BeginDraw(t.rt);
+        child_fills((ID2D1RenderTarget *)t.rt, 0);
+        SetRect(&rect, 0, 0, SIZE, SIZE);
+        hr = ID2D1DCRenderTarget_BindDC(t.rt, other.dc, &rect);
+        ok(hr == S_OK, "BindDC failed, hr %#lx\n", hr);
+        child_fills((ID2D1RenderTarget *)t.rt, 1);
+        hr = ID2D1DCRenderTarget_EndDraw(t.rt, NULL, NULL);
+        ok(hr == S_OK, "EndDraw failed, hr %#lx\n", hr);
+        ok(count_painted(expect) > 500, "BindDC: only %u pixels painted\n", count_painted(expect));
+        ok(count_diff(other.bits, expect) == 0, "BindDC: %u pixels of the DC bound in the frame differ\n",
+                count_diff(other.bits, expect));
+    }
+    destroy_dc_target(&other);
+    destroy_dc_target(&t);
+}
+
 START_TEST(d2d1_bitmaptarget)
 {
-    ID2D1Factory *factory;
+    ID2D1Factory *factory, *direct;
     HRESULT hr;
+
+    hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &IID_ID2D1Factory, NULL, (void **)&factory);
+    ok(hr == S_OK, "D2D1CreateFactory failed, hr %#lx\n", hr);
+    if (SUCCEEDED(hr))
+    {
+        hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, &IID_ID2D1Factory, NULL, (void **)&direct);
+        ok(hr == S_OK, "D2D1CreateFactory failed, hr %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            test_flush_points(factory, direct);
+            ID2D1Factory_Release(direct);
+        }
+        test_get_dc(factory);
+        test_bind_dc(factory);
+        ID2D1Factory_Release(factory);
+    }
 
     hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &IID_ID2D1Factory, NULL, (void **)&factory);
     ok(hr == S_OK, "D2D1CreateFactory failed, hr %#lx\n", hr);
