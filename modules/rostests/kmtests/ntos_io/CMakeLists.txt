@@ -54,6 +54,20 @@ add_importlibs(iodriverentryfail_drv ntoskrnl hal)
 add_rostests_file(TARGET iodriverentryfail_drv)
 
 #
+# IoFileAttached
+#
+list(APPEND IOFILEATTACHED_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    IoFileAttached_drv.c)
+
+add_library(iofileattached_drv MODULE ${IOFILEATTACHED_DRV_SOURCE})
+set_module_type(iofileattached_drv kernelmodedriver)
+target_link_libraries(iofileattached_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(iofileattached_drv ntoskrnl hal)
+target_compile_definitions(iofileattached_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET iofileattached_drv)
+
+#
 # IoHelper
 #
 list(APPEND IOHELPER_DRV_SOURCE
