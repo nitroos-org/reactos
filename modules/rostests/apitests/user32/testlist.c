@@ -261,6 +261,7 @@ extern void func_CreateAcceleratorTable(void);
 extern void func_DialogProcException(void);
 extern void func_CreateDesktopEx(void);
 extern void func_DesktopHeapLeak(void);
+extern void func_LayeredPropLeak(void);
 extern void func_DesktopChildStart(void);
 extern void func_DesktopLabels(void);
 extern void func_DesktopViewNoAddressSpace(void);
@@ -523,6 +524,7 @@ const struct test winetest_testlist[] =
     { "DialogProcException", func_DialogProcException },
     { "CreateDesktopEx", func_CreateDesktopEx },
     { "DesktopHeapLeak", func_DesktopHeapLeak },
+    { "LayeredPropLeak", func_LayeredPropLeak },
     { "DesktopChildStart", func_DesktopChildStart },
     { "DesktopLabels", func_DesktopLabels },
     { "DesktopViewNoAddressSpace", func_DesktopViewNoAddressSpace },
