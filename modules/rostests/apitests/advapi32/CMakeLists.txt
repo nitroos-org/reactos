@@ -78,6 +78,7 @@ list(APPEND SOURCE
     GetUserNameImpersonated.c
     IsTextUnicode.c
     LockServiceDatabase.c
+    InheritedAceFlags.c
     LabelAutoInherit.c
     LookupPrivilegeNames.c
     ThreadTokenIdentificationOpen.c

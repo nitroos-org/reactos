@@ -71,6 +71,7 @@ extern void func_HKEY_CLASSES_ROOT(void);
 extern void func_GetUserNameImpersonated(void);
 extern void func_IsTextUnicode(void);
 extern void func_LockServiceDatabase(void);
+extern void func_InheritedAceFlags(void);
 extern void func_LabelAutoInherit(void);
 extern void func_LookupPrivilegeNames(void);
 extern void func_ThreadTokenIdentificationOpen(void);
@@ -325,6 +326,7 @@ const struct test winetest_testlist[] =
     { "GetUserNameImpersonated", func_GetUserNameImpersonated },
     { "IsTextUnicode" , func_IsTextUnicode },
     { "LockServiceDatabase" , func_LockServiceDatabase },
+    { "InheritedAceFlags", func_InheritedAceFlags },
     { "LabelAutoInherit", func_LabelAutoInherit },
     { "LookupPrivilegeNames", func_LookupPrivilegeNames },
     { "ThreadTokenIdentificationOpen", func_ThreadTokenIdentificationOpen },

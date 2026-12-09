@@ -388,8 +388,10 @@ CmpDoCreateChild(IN PHHIVE Hive,
      * the parent's (its effective one when the parent has none stored, see
      * CmpCaptureParentSecurity) and the caller's explicit descriptor, as on
      * Windows: the DACL is not auto-inherited (inherited ACEs carry no
-     * INHERITED_ACE), the SACL is (SE_SACL_AUTO_INHERITED is set, as in the
-     * oracle's stored descriptors, control 0x8804). It is stored in an 'sk'
+     * INHERITED_ACE), the SACL is when the parent's is or the creator's holds a
+     * label (SepSaclAutoInheritFlag: SE_SACL_AUTO_INHERITED is set, as in the
+     * oracle's stored descriptors, control 0x8804, also with no SACL at all, and
+     * is not set below a parent whose SACL is not auto-inherited). It is stored in an 'sk'
      * cell of the key's storage type, shared with the keys that have the same
      * one. Without a parent descriptor (legacy mode) nothing is stored and the
      * key has none, as before.
@@ -455,7 +457,9 @@ CmpDoCreateChild(IN PHHIVE Hive,
                                 &NewDescriptor,
                                 NULL,
                                 TRUE,
-                                ((ParentDescriptor || StoreExplicit) ? SEF_SACL_AUTO_INHERIT : 0) |
+                                (ParentDescriptor ?
+                                     SepSaclAutoInheritFlag(ParentDescriptor, AccessState->SecurityDescriptor) :
+                                     (StoreExplicit ? SEF_SACL_AUTO_INHERIT : 0)) |
                                 (DaclAutoInherit ? SEF_DACL_AUTO_INHERIT : 0),
                                 &AccessState->SubjectSecurityContext,
                                 &CmpKeyObjectType->TypeInfo.GenericMapping,

@@ -599,27 +599,23 @@ ObpAssignSecurity(IN PACCESS_STATE AccessState,
     PAGED_CODE();
 
     /*
-     * The SACL of an object is auto-inherited when the creator supplies one or
-     * the parent has one (Windows Server 2022, measured with events in object
-     * directories with and without a label, explicit labels, Low, Medium and
-     * High creators): the label ACE inherited from the parent carries
-     * INHERITED_ACE, the descriptor's control has SE_SACL_AUTO_INHERITED; an
-     * object made where nothing has a SACL, with the creator's own level
-     * label, has neither.
+     * The SACL of an object is auto-inherited when the creator's own SACL
+     * holds a label, or, without one, when the parent's SACL is (see
+     * SepSaclAutoInheritFlag; Windows 10 build 19045 with events, mutants,
+     * sections and directories in object directories with a label and an audit
+     * ACE, with a protected DACL, and with both; Windows Server 2022 with
+     * labels): the ACEs inherited from the parent then carry INHERITED_ACE and
+     * the descriptor's control has SE_SACL_AUTO_INHERITED, also when the parent
+     * has no SACL. An object made where nothing is auto-inherited, with the
+     * creator's own level label, has neither.
      */
     /*
      * Window stations and desktops are the exception (Windows Server 2022, measured: the descriptor of
      * WinSta0 and of the Default desktop prints with `S:(ML;;NW;;;LW)`, no SE_SACL_AUTO_INHERITED).
      */
     WindowObject = (Type == ExWindowStationObjectType || Type == ExDesktopObjectType);
-    if (!WindowObject &&
-        ((SecurityDescriptor != NULL &&
-          (((PISECURITY_DESCRIPTOR)SecurityDescriptor)->Control & SE_SACL_PRESENT)) ||
-         (AccessState->SecurityDescriptor != NULL &&
-          (((PISECURITY_DESCRIPTOR)AccessState->SecurityDescriptor)->Control & SE_SACL_PRESENT))))
-    {
-        AutoInheritFlags = SEF_SACL_AUTO_INHERIT;
-    }
+    if (!WindowObject)
+        AutoInheritFlags = SepSaclAutoInheritFlag(SecurityDescriptor, AccessState->SecurityDescriptor);
 
     /*
      * Build the new security descriptor. An object created by a subject below
@@ -717,16 +713,13 @@ ObpAssignSecurity(IN PACCESS_STATE AccessState,
     }
 
     /*
-     * The SACL of a token, and the SACL an object is created with from an
-     * explicit descriptor, is reported as auto-inherited, as on Windows
-     * (process and thread descriptors are marked when they are labelled).
-     * An object created without a SACL keeps the descriptor as it is.
+     * The SACL of a token is reported as auto-inherited, as on Windows (process
+     * and thread descriptors are marked when they are labelled; the SACL of
+     * other objects is marked by SepSaclAutoInheritFlag's rule above).
      */
     if (!WindowObject &&
         (((PISECURITY_DESCRIPTOR)NewDescriptor)->Control & SE_SACL_PRESENT) &&
-        ((Type == SeTokenObjectType) ||
-         (AccessState->SecurityDescriptor != NULL &&
-          (((PISECURITY_DESCRIPTOR)AccessState->SecurityDescriptor)->Control & SE_SACL_PRESENT))))
+        (Type == SeTokenObjectType))
     {
         ((PISECURITY_DESCRIPTOR)NewDescriptor)->Control |= SE_SACL_AUTO_INHERITED;
     }

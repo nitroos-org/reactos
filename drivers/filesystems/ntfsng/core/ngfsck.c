@@ -833,7 +833,7 @@ static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 			 */
 			u32 vl;
 			struct file_name_attr *fn = (struct file_name_attr *)ngf_res_val(a, &vl);
-			u64 base = MREF_LE(m->base_mft_record) ? MREF_LE(m->base_mft_record) : mft_no;
+			u64 base = ngf_rec_is_ext(m) ? MREF_LE(m->base_mft_record) : mft_no;
 			if (ngf_fn_ok(fn, vl) && base < f->nrec) {
 				u64 p = MREF_LE(fn->parent_directory);
 				u32 n0 = f->nnames;
@@ -3413,7 +3413,7 @@ static void ngf_alist_note(struct ngf *f, u64 no, struct mft_record *m)
 	u32 used, ofs;
 	struct attr_record *a;
 	bool bad;
-	if (MREF_LE(m->base_mft_record)) {
+	if (ngf_rec_is_ext(m)) {
 		if (!ngf_grow((void **)&f->ext, &f->maxext, f->next, sizeof(*f->ext), 1u << 22)) {
 			f->al_lost = true;
 			return;
@@ -3780,7 +3780,7 @@ static void ngf_ext_listing(struct ngf *f)
 		int has = 0, nl = -1;
 		for (j = i; j < f->next && f->ext[j].base == base; j++)
 			;
-		if (base >= f->nrec || !f->seq[base] || ngf_rec_read(f, base, b) || MREF_LE(m->base_mft_record)) {
+		if (base >= f->nrec || !f->seq[base] || ngf_rec_read(f, base, b) || ngf_rec_is_ext(m)) {
 			i = j;		/* a free base (ngf_orphan_exts), or not read now: not judged here */
 			continue;
 		}
@@ -4250,7 +4250,7 @@ static void ngf_alist_fix(struct ngf *f, u64 no)
 	memcpy(rec, addr + NTFS_MFT_NR_TO_POFS(vol, no), rs);
 	/* As ngf_rec_read: a record pass 1 rejected, or one that does not validate whole now, is not parsed. */
 	if (!ntfs_is_file_record(m->magic) || post_read_mst_fixup((struct ntfs_record *)rec, rs) ||
-	    !(m->flags & MFT_RECORD_IN_USE) || MREF_LE(m->base_mft_record) || no >= f->nrec || !tbit(f->ok, no) ||
+	    !(m->flags & MFT_RECORD_IN_USE) || ngf_rec_is_ext(m) || no >= f->nrec || !tbit(f->ok, no) ||
 	    !ngf_rec_valid(m, rs))
 		goto unlock;
 	n = ngf_al_expected(f, no, m, xb, e);
@@ -4501,7 +4501,7 @@ static void ngf_ext_free(struct ngf *f, u64 no)
 	addr = kmap_local_folio(folio, 0);
 	memcpy(rec, addr + NTFS_MFT_NR_TO_POFS(vol, no), rs);
 	if (ntfs_is_file_record(m->magic) && !post_read_mst_fixup((struct ntfs_record *)rec, rs) &&
-	    (m->flags & MFT_RECORD_IN_USE) && MREF_LE(m->base_mft_record)) {
+	    (m->flags & MFT_RECORD_IN_USE) && ngf_rec_is_ext(m)) {
 		/* The base it names, read again: in use with that sequence number, and not itself an extension, means it is live. */
 		u64 base = MREF_LE(m->base_mft_record);
 		u16 bseq = MSEQNO_LE(m->base_mft_record);
@@ -4513,7 +4513,7 @@ static void ngf_ext_free(struct ngf *f, u64 no)
 			int e = ngf_rec_read(f, base, b);
 			if (e && e != -ENOENT)
 				live = true;	/* unreadable now: not judged, left */
-			else if (!e && (bm->flags & MFT_RECORD_IN_USE) && !MREF_LE(bm->base_mft_record) &&
+			else if (!e && (bm->flags & MFT_RECORD_IN_USE) && !ngf_rec_is_ext(bm) &&
 				 (!bseq || le16_to_cpu(bm->sequence_number) == bseq))
 				/* In use: live unless its list on the medium does not name this record (or it has none). */
 				live = ngf_list_names(f, bm, no, le) != 0;
@@ -4657,8 +4657,8 @@ static void ngf_rebuild(struct ngf *f)
 			if (!ntfs_is_file_record(m->magic) || !(m->flags & MFT_RECORD_IN_USE) ||
 			    post_read_mst_fixup((struct ntfs_record *)m, rs))
 				continue;
-			base = MREF_LE(m->base_mft_record) ? MREF_LE(m->base_mft_record) : no;
-			bseq = MREF_LE(m->base_mft_record) ? MSEQNO_LE(m->base_mft_record) : le16_to_cpu(m->sequence_number);
+			base = ngf_rec_is_ext(m) ? MREF_LE(m->base_mft_record) : no;
+			bseq = ngf_rec_is_ext(m) ? MSEQNO_LE(m->base_mft_record) : le16_to_cpu(m->sequence_number);
 			if (base >= f->nrec || !f->seq[base] || (bseq ? bseq : 0xffff) != f->seq[base])
 				continue;
 			/* A record pass 1 rejected is never parsed again; the others through the accessors. */
@@ -5469,7 +5469,7 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 						sbit(f.ok, no);
 						ngf_alist_note(&f, no, m);
 					}
-					if (MREF_LE(m->base_mft_record)) {
+					if (ngf_rec_is_ext(m)) {
 						u64 base = MREF_LE(m->base_mft_record);
 						r->ext_records++;
 						/*
@@ -5483,11 +5483,11 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 					continue;
 				}
 				/* A directory record pass 1 rejected is not parsed again: not walked, its children not judged. */
-				if (tbit(f.isdir, no) && !MREF_LE(m->base_mft_record) && !tbit(f.ok, no)) {
+				if (tbit(f.isdir, no) && !ngf_rec_is_ext(m) && !tbit(f.ok, no)) {
 					ngf_skip(&f, no);
 					continue;
 				}
-				if (tbit(f.isdir, no) && !MREF_LE(m->base_mft_record)) {
+				if (tbit(f.isdir, no) && !ngf_rec_is_ext(m)) {
 					unsigned int twice0;
 					r->dirs++;
 					/* The whole index, for the lookup check of each entry (only with the name checks). */

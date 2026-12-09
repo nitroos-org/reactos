@@ -565,6 +565,12 @@ SepAssignSecurity(
     _In_ BOOLEAN CreatorLabel,
     _In_ KPROCESSOR_MODE RequestorMode);
 
+ULONG
+NTAPI
+SepSaclAutoInheritFlag(
+    _In_opt_ PSECURITY_DESCRIPTOR ParentDescriptor,
+    _In_opt_ PSECURITY_DESCRIPTOR ExplicitDescriptor);
+
 NTSTATUS
 NTAPI
 SepCheckTokenCreatorLabel(
