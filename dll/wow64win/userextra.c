@@ -188,6 +188,35 @@ ULONG_PTR Wow64WinExtraService(ULONG Number, ULONG *a)
         return (ULONG_PTR)NtUserSetWindowsHookEx(P(0), a[1] ? &Module : NULL,
                                                a[2], a[3], P(4), a[5]);
     }
+    case W64_NtUserSetWinEventHook:
+    {
+        UNICODE_STRING Module = { 0, 0, NULL };
+        ULONG Error;
+        /* The events of a hook on a thread are queued to that thread: only a thread of this process runs a
+         * guest procedure (as for the hooks). The module path is read for an in-context hook only, which
+         * is the only one win32k looks at it for; the callback translation passes it on. */
+        Error = HookThreadError(a[6]);
+        if (Error)
+        {
+            RtlSetLastWin32Error(Error);
+            return 0;
+        }
+        if (a[3] && (a[7] & WINEVENT_INCONTEXT))
+        {
+            _SEH2_TRY
+            {
+                StringIn(&Module, a[3]);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                /* an unreadable string: win32k then refuses the hook as for any bad pointer */
+                Module.Length = 2; Module.MaximumLength = 2; Module.Buffer = (PWSTR)(ULONG_PTR)MAXULONG;
+            }
+            _SEH2_END;
+        }
+        return (ULONG_PTR)NtUserSetWinEventHook(a[0], a[1], P(2), (a[3] && (a[7] & WINEVENT_INCONTEXT)) ? &Module : NULL,
+                                              P(4), a[5], a[6], a[7]);
+    }
     case W64_NtUserCallNextHookEx:
         return Wow64WinCallNextHook(a);
     case W64_NtUserBuildHwndList:

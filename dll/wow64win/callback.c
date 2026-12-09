@@ -519,6 +519,49 @@ static VOID PackHook(HOOK32 *To, const HOOKPROC_CALLBACK_ARGUMENTS *From, LONG S
     PackCwp(Native, Input, Guest, Output, From->lParamSize, Size);
 }
 
+/* The i386 layout of the arguments of a WinEvent procedure call (after them: the path of the hook DLL, as in
+ * the native record, for an in-context hook) */
+typedef struct
+{
+    ULONG hook, event, hwnd;
+    LONG idObject, idChild;
+    ULONG dwEventThread, dwmsEventTime, Proc, Mod, offPfn;
+} EVENTPROC32;
+C_ASSERT(sizeof(EVENTPROC32) == 40);
+
+/* TRUE when the file at Path is an i386 image: an in-context hook DLL of another machine type is not loaded
+ * into a 32-bit process, the event is not delivered to it */
+static BOOLEAN EventDllIsGuest(PCWSTR Path)
+{
+    UNICODE_STRING NtPath;
+    OBJECT_ATTRIBUTES Attributes;
+    IO_STATUS_BLOCK Io;
+    LARGE_INTEGER Offset;
+    HANDLE File;
+    NTSTATUS Status;
+    IMAGE_DOS_HEADER Dos;
+    struct { ULONG Signature; IMAGE_FILE_HEADER File; } Nt;
+    BOOLEAN Result = FALSE;
+
+    if (!RtlDosPathNameToNtPathName_U(Path, &NtPath, NULL, NULL)) return FALSE;
+    InitializeObjectAttributes(&Attributes, &NtPath, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&File, FILE_READ_DATA | SYNCHRONIZE, &Attributes, &Io,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_SYNCHRONOUS_IO_NONALERT);
+    RtlFreeUnicodeString(&NtPath);
+    if (!NT_SUCCESS(Status)) return FALSE;
+    Offset.QuadPart = 0;
+    Status = NtReadFile(File, NULL, NULL, NULL, &Io, &Dos, sizeof(Dos), &Offset, NULL);
+    if (NT_SUCCESS(Status) && Dos.e_magic == IMAGE_DOS_SIGNATURE && Dos.e_lfanew > 0 && Dos.e_lfanew < 0x10000000)
+    {
+        Offset.QuadPart = Dos.e_lfanew;
+        Status = NtReadFile(File, NULL, NULL, NULL, &Io, &Nt, sizeof(Nt), &Offset, NULL);
+        Result = NT_SUCCESS(Status) && Nt.Signature == IMAGE_NT_SIGNATURE &&
+                 Nt.File.Machine == IMAGE_FILE_MACHINE_I386;
+    }
+    NtClose(File);
+    return Result;
+}
+
 static NTSTATUS Callback(ULONG Id, PVOID Buffer, ULONG Length)
 {
     WOW64_CPU_STATE *Previous = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPU];
@@ -610,6 +653,24 @@ static NTSTATUS Callback(ULONG Id, PVOID Buffer, ULONG Length)
         }
         case USER32_CALLBACK_SENDASYNCPROC:
             if (Length == sizeof(SENDASYNCPROC_CALLBACK_ARGUMENTS)) { GuestLength = 20; Status = STATUS_SUCCESS; } break;
+        case USER32_CALLBACK_EVENTPROC:
+        {
+            EVENTPROC_CALLBACK_ARGUMENTS *Native = Buffer;
+            PCWSTR Name = (PCWSTR)(Native + 1);
+            ULONG Chars, n = 0;
+            if (Length < sizeof(*Native)) break;
+            /* an address or a module handle that is not a guest value belongs to a native hook */
+            if ((ULONG_PTR)Native->Proc > MAXULONG || (ULONG_PTR)Native->Mod > MAXULONG ||
+                (ULONG_PTR)Native->offPfn > MAXULONG)
+            { Payload = -2; break; }
+            Chars = (Length - sizeof(*Native)) / sizeof(WCHAR);
+            while (n < Chars && Name[n]) n++;
+            if (Length > sizeof(*Native) && n == Chars) break;
+            if (n && !EventDllIsGuest(Name)) { Payload = -2; break; }
+            GuestLength = sizeof(EVENTPROC32) + (Length - sizeof(*Native));
+            Status = STATUS_SUCCESS;
+            break;
+        }
         case USER32_CALLBACK_CLIENTTHREADSTARTUP: case USER32_CALLBACK_LOADSYSMENUTEMPLATE:
         case USER32_CALLBACK_DELIVERUSERAPC:
             if (!Length) Status = STATUS_SUCCESS;
@@ -688,6 +749,17 @@ static NTSTATUS Callback(ULONG Id, PVOID Buffer, ULONG Length)
                 SENDASYNCPROC_CALLBACK_ARGUMENTS *Native = Buffer; ULONG *Target = Guest;
                 Target[0]=PtrToUlong(Native->Callback); Target[1]=HandleToUlong(Native->Wnd);
                 Target[2]=Native->Msg; Target[3]=Native->Context; Target[4]=Native->Result; break;
+            }
+            case USER32_CALLBACK_EVENTPROC:
+            {
+                EVENTPROC_CALLBACK_ARGUMENTS *Native = Buffer; EVENTPROC32 *Target = Guest;
+                Target->hook = HandleToUlong(Native->hook); Target->event = Native->event;
+                Target->hwnd = HandleToUlong(Native->hwnd); Target->idObject = Native->idObject;
+                Target->idChild = Native->idChild; Target->dwEventThread = Native->dwEventThread;
+                Target->dwmsEventTime = Native->dwmsEventTime; Target->Proc = (ULONG)(ULONG_PTR)Native->Proc;
+                Target->Mod = (ULONG)Native->Mod; Target->offPfn = (ULONG)Native->offPfn;
+                RtlCopyMemory(Target + 1, Native + 1, Length - sizeof(*Native));
+                break;
             }
             case USER32_CALLBACK_LOADMENU:
             {
