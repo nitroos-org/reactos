@@ -748,6 +748,29 @@ done:
     return r;
 }
 
+#ifdef __REACTOS__
+/* The highest last sequence of the disks of the product (the media of a patch has a source) */
+static UINT product_last_sequence( MSIDATABASE *db )
+{
+    MSIQUERY *view;
+    MSIRECORD *rec;
+    UINT last = 0;
+
+    if (MSI_DatabaseOpenViewW( db, L"SELECT `LastSequence` FROM `Media` WHERE `Source` IS NULL", &view ) != ERROR_SUCCESS)
+        return 0;
+    if (MSI_ViewExecute( view, 0 ) == ERROR_SUCCESS)
+    {
+        while (MSI_ViewFetch( view, &rec ) == ERROR_SUCCESS)
+        {
+            last = max( last, (UINT)MSI_RecordGetInteger( rec, 1 ) );
+            msiobj_release( &rec->hdr );
+        }
+    }
+    msiobj_release( &view->hdr );
+    return last;
+}
+#endif
+
 static UINT patch_set_offsets( MSIDATABASE *db, MSIPATCHINFO *patch )
 {
     MSIQUERY *view;
@@ -762,13 +785,29 @@ static UINT patch_set_offsets( MSIDATABASE *db, MSIPATCHINFO *patch )
     if (r != ERROR_SUCCESS)
         goto done;
 
+#ifdef __REACTOS__
+    /* The files of the patch are numbered after every disk of the product: a disk whose last sequence is above the
+       numbers the patch uses would otherwise take its files */
+    {
+        UINT product_last = product_last_sequence( db );
+        if (db->media_transform_offset <= product_last)
+            db->media_transform_offset = product_last + 1;
+    }
+#endif
+
     while (MSI_ViewFetch( view, &rec ) == ERROR_SUCCESS)
     {
         UINT offset, last_sequence = MSI_RecordGetInteger( rec, 2 );
         struct patch_offset_list *pos;
 
+#ifdef __REACTOS__
+        /* The media of a patch applied before has been moved to a disk id of its own (patch_add_media); the last
+           sequence of the media of this patch may be 10000 or more */
+        if (MSI_RecordGetInteger( rec, 1 ) >= MSI_INITIAL_MEDIA_TRANSFORM_DISKID)
+#else
         /* FIXME: set/check Source field instead? */
         if (last_sequence >= MSI_INITIAL_MEDIA_TRANSFORM_OFFSET)
+#endif
         {
             msiobj_release( &rec->hdr );
             continue;
