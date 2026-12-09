@@ -21,9 +21,12 @@ PDEVICE_NODE IopRootDeviceNode;
  * - A node in the tree holds one reference on its PDO, taken when the node is inserted and
  *   released after the node has left the tree. A PDO can therefore not be deleted, nor its
  *   node freed, while the node is linked.
- * - Only the device action worker takes a node out of the tree, and never during a walk of
- *   the state machine (see PiDeleteRemovedDevNodes). Other threads only insert (under
- *   IopDeviceTreeLock) and look up.
+ * - The device action worker takes nodes out of the tree: a removed node whose device does
+ *   not come back between two requests, when no walk of the state machine is in progress
+ *   (PiDeleteRemovedDevNodes), and the children of a node it removes, on which no walk
+ *   stands (IopFreeRemovedChildNodes, which frees them at once). Other threads only insert
+ *   (under IopDeviceTreeLock) and look up. The one exception is IoRequestDeviceEject, which
+ *   removes the children of the device on the caller's thread.
  * - IopDeviceTreeLock (spin lock) covers the link fields while they change.
  * - PiDeviceTreeLock (resource) is held exclusive while a node is taken out of the tree and
  *   shared by the threads other than the worker that walk the tree (lookups) or follow a

@@ -2106,8 +2106,9 @@ IopFreeRemovedChildNodes(
     PDEVICE_NODE Child, Next;
 
     /* The children are walked without IopDeviceTreeLock: only the device action worker, where
-     * this runs, takes nodes out of the tree; other threads only append new ones. The walk of
-     * the state machine stands on the parent, not on these nodes. */
+     * this runs (except when IoRequestDeviceEject removes a device on its caller's thread),
+     * takes nodes out of the tree; other threads only append new ones. The walk of the state
+     * machine stands on the parent, not on these nodes. */
     Child = ParentNode->Child;
     while (Child != NULL)
     {
