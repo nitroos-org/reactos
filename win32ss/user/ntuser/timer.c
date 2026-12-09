@@ -153,8 +153,11 @@ FindSystemTimer(PMSG pMsg)
     if ((pTmr->flags & TMRF_SYSTEM) && pTmr->pti == pti &&
         pTmr->nID == pMsg->wParam &&
         (pTmr->pWnd ? UserHMGetHandle(pTmr->pWnd) : NULL) == pMsg->hwnd &&
+        (pTmr->flags & TMRF_POSTED) &&
         pTmr->ulToken == (ULONG)pMsg->lParam)
     {
+      /* The kernel's own message is taken once: a copy of it, or a message that guesses the token, finds nothing */
+      pTmr->flags &= ~TMRF_POSTED;
       Found = pTmr;
       break;
     }
@@ -454,6 +457,8 @@ PostTimerMessages(PWND Window)
 
            MsqPostMessage(pti, &Msg, FALSE, (QS_POSTMESSAGE|QS_ALLPOSTMESSAGE), 0, 0);
            pTmr->flags &= ~TMRF_READY;
+           if (pTmr->flags & TMRF_SYSTEM)
+              pTmr->flags |= TMRF_POSTED;
            ClearMsgBitsMask(pti, QS_TIMER);
            Hit = TRUE;
            // Now move this entry to the end of the list so it will not be

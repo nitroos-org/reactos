@@ -24,6 +24,7 @@ typedef struct _TIMER
 #define TMRF_ONESHOT 0x0010
 #define TMRF_WAITING 0x0020
 #define TMRF_TIFROMWND 0x0040
+#define TMRF_POSTED  0x0080 /* a system timer's message is in the queue, set by the poster, taken by the dispatch */
 
 #define ID_EVENT_SYSTIMER_MOUSEHOVER     ID_TME_TIMER
 #define ID_EVENT_SYSTIMER_FLASHWIN       (0xFFF8)
