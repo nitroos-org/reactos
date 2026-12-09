@@ -316,6 +316,7 @@ list(APPEND SOURCE
     WideCharToMultiByte.c
     WindowsDirJunction.c
     Wow64Process.c
+    Wow64NtContinue.c
     Wow64Run.c
     Wow64ContextLies.c
     Wow64StartContext.c
@@ -396,6 +397,11 @@ if(ARCH STREQUAL "i386")
     set_module_type(wow64_localhello win32cui ENTRYPOINT mainCRTStartup)
     add_importlibs(wow64_localhello wow64_local kernel32)
     add_rostests_file(TARGET wow64_localhello)
+
+    add_executable(wow64_ntcont wow64_ntcont.c)
+    set_module_type(wow64_ntcont win32cui ENTRYPOINT mainCRTStartup)
+    add_importlibs(wow64_ntcont kernel32)
+    add_rostests_file(TARGET wow64_ntcont)
 
     add_executable(wow64_procnum wow64_procnum.c)
     set_module_type(wow64_procnum win32cui ENTRYPOINT mainCRTStartup)

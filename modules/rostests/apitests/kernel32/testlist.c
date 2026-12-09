@@ -26,6 +26,7 @@ extern void func_Wow64ThreadLifetime(void);
 extern void func_Wow64ThreadExitProcess(void);
 extern void func_Wow64Run(void);
 extern void func_Wow64ContextLies(void);
+extern void func_Wow64NtContinue(void);
 extern void func_Wow64StartContext(void);
 extern void func_Wow64SystemDlls(void);
 extern void func_Wow64ReviewFixes(void);
@@ -354,6 +355,7 @@ const struct test winetest_testlist[] =
     { "Wow64ThreadLifetime", func_Wow64ThreadLifetime },
     { "Wow64ThreadExitProcess", func_Wow64ThreadExitProcess },
     { "Wow64Threads", func_Wow64Threads },
+    { "Wow64NtContinue", func_Wow64NtContinue },
     { "Wow64ThreadAddressCost", func_Wow64ThreadAddressCost },
     { "Wow64ThreadNativeStack", func_Wow64ThreadNativeStack },
     { "Wow64ThreadInitialContext", func_Wow64ThreadInitialContext },
