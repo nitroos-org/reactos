@@ -24,6 +24,9 @@ list(APPEND SOURCE
     bind.c
     broadcast.c
     close.c
+    closeaftersend.c
+    closehold.c
+    closeholdleak.c
     closerace.c
     connectex.c
     connectexhandles.c

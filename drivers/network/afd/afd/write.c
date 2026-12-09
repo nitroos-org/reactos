@@ -652,6 +652,10 @@ AfdSendCompleted
     if( FCB->Send.BytesUsed )
     {
         Status = AfdTdiSendWindow(FCB, AfdTdiSendFlags(FCB));
+
+        /* The transport was not asked: no completion follows */
+        if (!NT_SUCCESS(Status) && !FCB->SendIrp.InFlightRequest)
+            AfdReleaseCloseHold(FCB);
     }
     else
     {
@@ -659,6 +663,12 @@ AfdSendCompleted
         RetryDisconnectCompletion(FCB);
     }
 
+}
+
+/* Hands the bytes of the window to the transport when no send of it is in flight. The state lock is held */
+VOID AfdKickSendWindow( PAFD_FCB FCB ) {
+    if (FCB->Send.BytesUsed != 0 && !FCB->SendIrp.InFlightRequest && !FCB->SendCompleteActive)
+        AfdTdiSendWindow(FCB, AfdTdiSendFlags(FCB));
 }
 
 static NTSTATUS NTAPI SendComplete
@@ -701,6 +711,8 @@ static NTSTATUS NTAPI SendComplete
     FCB->SendCompleteActive = TRUE;
     for(;;) {
         FCB->SendDeferred = FALSE;
+        if (NT_SUCCESS(Status) && Sent != 0)
+            AfdCloseHoldProgress(FCB);
         AfdSendCompleted( FCB, Status, Sent );
         if( !FCB->SendDeferred )
             break;
@@ -708,6 +720,11 @@ static NTSTATUS NTAPI SendComplete
         Sent = FCB->SendDeferredBytes;
     }
     FCB->SendCompleteActive = FALSE;
+
+    /* A socket that was closed with bytes in its window is released once the transport has them all, or fails */
+    if (FCB->CloseDrain &&
+        (FCB->Send.BytesUsed == 0 || !NT_SUCCESS(Status) || FCB->SharedData.State == SOCKET_STATE_CLOSED))
+        AfdReleaseCloseHold(FCB);
 
     SocketStateUnlock( FCB );
 

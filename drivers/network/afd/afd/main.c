@@ -788,7 +788,242 @@ AfdCleanupSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     /* A TransmitFile whose worker is gone (its process ended) */
     AfdCompleteTransmitHolds( FCB );
 
+    AfdHoldCloseForSend( FCB );
+
     return UnlockAndMaybeComplete(FCB, STATUS_SUCCESS, Irp, 0);
+}
+
+static VOID NTAPI
+CloseDrainWorker(PVOID Context)
+{
+    PAFD_FCB FCB = Context;
+
+    /* The last reference: the close request follows, which frees the socket and with it this work item. The item is
+     * embedded in the socket and nothing here touches it after the call: the worker thread reads the item again only
+     * on its failure paths after a routine returned with APCs disabled, at the wrong IRQL or impersonating */
+    ObDereferenceObject(FCB->FileObject);
+}
+
+/* How long a closed socket is kept for its send while the transport takes no byte of the window (the peer keeps its
+ * window closed and answers the probes with nothing to acknowledge): then the hold ends and the socket is closed as it
+ * is without the hold. PROVISIONAL: Windows was measured holding such a socket for at least 15 minutes (it kept the
+ * data and delivered all of it when the peer finally read); its own limit is not measured. What protects memory is the
+ * limit on the sockets and bytes held in all, below */
+#define AFD_CLOSE_HOLD_IDLE_MS (30UL * 60 * 1000)
+/* The most sockets, and the most bytes of their windows, that closed sockets hold in all; past it a close gets no hold */
+#define AFD_CLOSE_HOLD_MAX_SOCKETS 1000UL
+#define AFD_CLOSE_HOLD_MAX_BYTES (64UL * 1024 * 1024)
+/* How often the held sockets are looked at for the idle time */
+#define AFD_CLOSE_HOLD_SCAN_MS 5000UL
+
+/* AfdCloseHoldLock guards the list, the counts and the timer state, and is a leaf: nothing is taken while it is held.
+ * The state lock of a socket is always taken before it */
+static KSPIN_LOCK AfdCloseHoldLock;
+static LIST_ENTRY AfdCloseHoldList;
+static ULONG AfdCloseHoldCount;
+static ULONG AfdCloseHoldBytes;
+static KTIMER AfdCloseHoldTimer;
+static KDPC AfdCloseHoldDpcObject;
+static BOOLEAN AfdCloseHoldTimerArmed;
+static BOOLEAN AfdCloseHoldScanQueued;
+static WORK_QUEUE_ITEM AfdCloseHoldScanItem;
+static KEVENT AfdCloseHoldScanIdle;
+
+static ULONG
+AfdCloseHoldNowMs(VOID)
+{
+    return (ULONG)(KeQueryInterruptTime() / 10000);
+}
+
+/* Starts the timer while sockets are held and it is not running. The list lock is held */
+static VOID
+AfdCloseHoldArmTimerLocked(VOID)
+{
+    LARGE_INTEGER Due;
+
+    if (AfdCloseHoldTimerArmed || IsListEmpty(&AfdCloseHoldList))
+        return;
+
+    AfdCloseHoldTimerArmed = TRUE;
+    Due.QuadPart = -(LONGLONG)AFD_CLOSE_HOLD_SCAN_MS * 10000;
+    KeSetTimer(&AfdCloseHoldTimer, Due, &AfdCloseHoldDpcObject);
+}
+
+/* A stream socket that is closed while its send window still holds bytes (a send that cannot wait completes
+ * as soon as the window has them) keeps its file object until the transport has taken every byte: closing at
+ * once would cancel the send that the transport holds and drop the window, and the peer would get the stream
+ * cut short, yet ended in order. The close is not delayed for the caller. The state lock is held */
+VOID
+AfdHoldCloseForSend(PAFD_FCB FCB)
+{
+    KIRQL OldIrql;
+
+    if (FCB->CloseDrain ||
+        (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) ||
+        FCB->SharedData.State != SOCKET_STATE_CONNECTED ||
+        FCB->ConnectionAborted ||
+        !FCB->Connection.Object ||
+        FCB->Send.BytesUsed == 0)
+        return;
+
+    /* closesocket asks for a graceful disconnect before it closes the handle, which sets SendClosed: the end of the
+     * stream is held back until the transport has the window (RetryDisconnectCompletion), so that is held for here too.
+     * An abortive one drops what is queued, as it should */
+    if (FCB->SendClosed && !(FCB->DisconnectPending && !(FCB->DisconnectFlags & TDI_DISCONNECT_ABORT)))
+        return;
+
+    /* The hold is only worth taking while a send is at the transport, whose completion ends it: bytes in the window
+     * with no send in flight (an earlier hand-over that failed) are handed over now, and no hold if that fails */
+    if (!FCB->SendIrp.InFlightRequest)
+        AfdKickSendWindow(FCB);
+
+    if (FCB->Send.BytesUsed == 0 || !FCB->SendIrp.InFlightRequest)
+        return;
+
+    /* A bound on what closed sockets hold in all: past it the close gets no hold and the tail of the stream is lost
+     * as it is without the hold */
+    KeAcquireSpinLock(&AfdCloseHoldLock, &OldIrql);
+    if (AfdCloseHoldCount >= AFD_CLOSE_HOLD_MAX_SOCKETS ||
+        AfdCloseHoldBytes + FCB->Send.BytesUsed > AFD_CLOSE_HOLD_MAX_BYTES)
+    {
+        KeReleaseSpinLock(&AfdCloseHoldLock, OldIrql);
+        return;
+    }
+    ExInitializeWorkItem(&FCB->CloseDrainItem, CloseDrainWorker, FCB);
+    ObReferenceObject(FCB->FileObject);
+    FCB->CloseDrain = TRUE;
+    FCB->CloseHoldBytes = FCB->Send.BytesUsed;
+    FCB->CloseHoldProgress = AfdCloseHoldNowMs();
+    InsertTailList(&AfdCloseHoldList, &FCB->CloseHoldEntry);
+    AfdCloseHoldCount++;
+    AfdCloseHoldBytes += FCB->CloseHoldBytes;
+    AfdCloseHoldArmTimerLocked();
+    KeReleaseSpinLock(&AfdCloseHoldLock, OldIrql);
+}
+
+/* The transport has taken bytes of the window of a held socket (it is the peer's acknowledgements that make room in
+ * the transport's queue): the time without progress starts again. The state lock is held */
+VOID
+AfdCloseHoldProgress(PAFD_FCB FCB)
+{
+    if (FCB->CloseDrain)
+        FCB->CloseHoldProgress = AfdCloseHoldNowMs();
+}
+
+/* The transport has taken the whole window, or can take no more of it (the connection failed), or the hold ran out of
+ * time. The state lock is held; CloseDrain says it is done once, whichever of these comes first */
+VOID
+AfdReleaseCloseHold(PAFD_FCB FCB)
+{
+    KIRQL OldIrql;
+
+    if (!FCB->CloseDrain)
+        return;
+
+    FCB->CloseDrain = FALSE;
+    KeAcquireSpinLock(&AfdCloseHoldLock, &OldIrql);
+    RemoveEntryList(&FCB->CloseHoldEntry);
+    AfdCloseHoldCount--;
+    AfdCloseHoldBytes -= FCB->CloseHoldBytes;
+    KeReleaseSpinLock(&AfdCloseHoldLock, OldIrql);
+    ExQueueWorkItem(&FCB->CloseDrainItem, DelayedWorkQueue);
+}
+
+/* The work item of the timer: releases the held sockets that the transport has taken no byte of for the time of the
+ * bound. The list lock is never held while the state lock of a socket is taken (the state lock comes first
+ * everywhere else), so a socket is picked under the list lock, kept alive by a reference of its own, and looked at
+ * again under its state lock: a release that ran meanwhile has cleared CloseDrain, and nothing is released twice */
+static VOID NTAPI
+AfdCloseHoldScan(PVOID Context)
+{
+    UINT Rounds;
+    KIRQL OldIrql;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    for (Rounds = 0; Rounds < 100000; Rounds++)
+    {
+        PAFD_FCB Found = NULL;
+        PFILE_OBJECT FileObject = NULL;
+        PLIST_ENTRY Entry;
+        ULONG Now = AfdCloseHoldNowMs();
+
+        KeAcquireSpinLock(&AfdCloseHoldLock, &OldIrql);
+        for (Entry = AfdCloseHoldList.Flink; Entry != &AfdCloseHoldList; Entry = Entry->Flink)
+        {
+            PAFD_FCB FCB = CONTAINING_RECORD(Entry, AFD_FCB, CloseHoldEntry);
+
+            if ((ULONG)(Now - FCB->CloseHoldProgress) >= AFD_CLOSE_HOLD_IDLE_MS)
+            {
+                /* on the list: the hold's own reference on the file object is there, so the socket is alive */
+                Found = FCB;
+                FileObject = FCB->FileObject;
+                ObReferenceObject(FileObject);
+                break;
+            }
+        }
+        KeReleaseSpinLock(&AfdCloseHoldLock, OldIrql);
+
+        if (!Found)
+            break;
+
+        if (SocketAcquireStateLock(Found))
+        {
+            if (Found->CloseDrain && (ULONG)(AfdCloseHoldNowMs() - Found->CloseHoldProgress) >= AFD_CLOSE_HOLD_IDLE_MS)
+                AfdReleaseCloseHold(Found);
+            SocketStateUnlock(Found);
+        }
+
+        /* may be the last reference: the close request runs from here */
+        ObDereferenceObject(FileObject);
+    }
+
+    KeAcquireSpinLock(&AfdCloseHoldLock, &OldIrql);
+    AfdCloseHoldScanQueued = FALSE;
+    AfdCloseHoldArmTimerLocked();
+    /* under the lock, so that a scan the timer queues next clears the event after this sets it */
+    KeSetEvent(&AfdCloseHoldScanIdle, IO_NO_INCREMENT, FALSE);
+    KeReleaseSpinLock(&AfdCloseHoldLock, OldIrql);
+}
+
+static VOID NTAPI
+AfdCloseHoldDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
+{
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(Arg1);
+    UNREFERENCED_PARAMETER(Arg2);
+
+    KeAcquireSpinLockAtDpcLevel(&AfdCloseHoldLock);
+    AfdCloseHoldTimerArmed = FALSE;
+    if (!AfdCloseHoldScanQueued && !IsListEmpty(&AfdCloseHoldList))
+    {
+        AfdCloseHoldScanQueued = TRUE;
+        KeClearEvent(&AfdCloseHoldScanIdle);
+        ExQueueWorkItem(&AfdCloseHoldScanItem, DelayedWorkQueue);
+    }
+    KeReleaseSpinLockFromDpcLevel(&AfdCloseHoldLock);
+}
+
+VOID
+AfdCloseHoldInit(VOID)
+{
+    KeInitializeSpinLock(&AfdCloseHoldLock);
+    InitializeListHead(&AfdCloseHoldList);
+    KeInitializeTimer(&AfdCloseHoldTimer);
+    KeInitializeDpc(&AfdCloseHoldDpcObject, AfdCloseHoldDpc, NULL);
+    ExInitializeWorkItem(&AfdCloseHoldScanItem, AfdCloseHoldScan, NULL);
+    KeInitializeEvent(&AfdCloseHoldScanIdle, NotificationEvent, TRUE);
+}
+
+/* The driver unloads only when no file object of it is left, and a held socket keeps one: the list is empty here.
+ * What is left to do is to stop the timer and wait for a scan that is running */
+VOID
+AfdCloseHoldShutdown(VOID)
+{
+    KeCancelTimer(&AfdCloseHoldTimer);
+    KeFlushQueuedDpcs();
+    KeWaitForSingleObject(&AfdCloseHoldScanIdle, Executive, KernelMode, FALSE, NULL);
 }
 
 /* Called with the state lock held. A cancel does not dequeue a request the
@@ -1163,6 +1398,10 @@ AfdMarkConnectionAborted(PAFD_FCB FCB, BOOLEAN Unread)
     FCB->PollStatus[FD_CLOSE_BIT] = STATUS_CONNECTION_ABORTED;
     FCB->PollStatus[FD_WRITE_BIT] = STATUS_SUCCESS;
     PollReeval(FCB->DeviceExt, FCB->FileObject);
+
+    /* An aborted connection delivers nothing more: a closed socket that waits for the transport to take its window
+     * is let go (the send in flight ends with the reset, and the close cancels it as it always did) */
+    AfdReleaseCloseHold(FCB);
 }
 
 /* Aborts the connection of a stream socket whose receive direction was shut down by shutdown(SD_RECEIVE)
@@ -2009,6 +2248,7 @@ static VOID NTAPI
 AfdUnload(PDRIVER_OBJECT DriverObject)
 {
     UNREFERENCED_PARAMETER(DriverObject);
+    AfdCloseHoldShutdown();
     AfdFreeCapture();
     if (AfdRawSD)
     {
@@ -2087,6 +2327,8 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = AfdDispatch;
     DriverObject->MajorFunction[IRP_MJ_QUERY_VOLUME_INFORMATION] = AfdDispatch;
     DriverObject->DriverUnload = AfdUnload;
+
+    AfdCloseHoldInit();
 
     Status = IoCreateDevice(DriverObject,
                             sizeof(AFD_DEVICE_EXTENSION),
