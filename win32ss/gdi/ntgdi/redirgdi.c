@@ -495,6 +495,49 @@ GreRedirLoadFromDC(
 /* A mirror DC copies at most this many clip rectangles of a primitive; with more, what it drew counts as not copied */
 #define REDIR_MIRROR_RECTS 64
 
+/* *prcl less *prclOut (empty: nothing taken out), as up to four rectangles in arc; returns how many */
+static ULONG
+RedirRectMinus(
+    _In_ const RECTL *prcl,
+    _In_ const RECTL *prclOut,
+    _Out_writes_(4) RECTL *arc)
+{
+    RECTL rcCut;
+    ULONG c = 0;
+
+    if (RECTL_bIsEmptyRect(prclOut) || !RECTL_bIntersectRect(&rcCut, prcl, prclOut))
+    {
+        arc[0] = *prcl;
+        return 1;
+    }
+    /* Above and below the cut, the full width; beside it, its height */
+    if (prcl->top < rcCut.top)
+    {
+        arc[c] = *prcl;
+        arc[c++].bottom = rcCut.top;
+    }
+    if (rcCut.bottom < prcl->bottom)
+    {
+        arc[c] = *prcl;
+        arc[c++].top = rcCut.bottom;
+    }
+    if (prcl->left < rcCut.left)
+    {
+        arc[c].left = prcl->left;
+        arc[c].right = rcCut.left;
+        arc[c].top = rcCut.top;
+        arc[c++].bottom = rcCut.bottom;
+    }
+    if (rcCut.right < prcl->right)
+    {
+        arc[c].left = rcCut.right;
+        arc[c].right = prcl->right;
+        arc[c].top = rcCut.top;
+        arc[c++].bottom = rcCut.bottom;
+    }
+    return c;
+}
+
 /*
  * End of a drawing primitive of a mirror DC: the screen DC of a window whose process has a higher integrity level (the
  * lower thread keeps drawing and reading on the screen as it always did). What the primitive wrote on the screen, inside
@@ -517,7 +560,7 @@ GreRedirMirrorDrawn(
     PPDEVOBJ ppdev = pdc->ppdev;
     SURFACE *psurfScreen;
     PSURFACE psurf;
-    RECTL rcWnd, rc, rcVis, rcUnc;
+    RECTL rcWnd, rc, rcVis, rcUnc, rcFor;
     const RECTL *prcl;
     ULONG i, cRects;
     EXLATEOBJ exlo;
@@ -564,6 +607,22 @@ GreRedirMirrorDrawn(
     prcl = pdc->co.Rects;
     if (!prcl || cRects == 0 || pdc->co.iDComplexity == DC_TRIVIAL)
         goto Done;
+
+    /*
+     * A primitive without its exact rectangle counts the whole clip bounds as drawn. Where a window over this one lies
+     * that the visible region leaves in (WS_EX_TRANSPARENT), the screen shows that window's pixels, not what was drawn:
+     * that part is not copied, and the surface is not sure of it (shown again through WM_PAINT).
+     */
+    if (pdc->bMirrorExact || !RECTL_bIntersectRect(&rcFor, &rc, &pdc->rclMirrorForeign))
+    {
+        RECTL_vSetEmptyRect(&rcFor);
+    }
+    else
+    {
+        rcUnc = rcFor;
+        RECTL_vOffsetRect(&rcUnc, -rcWnd.left, -rcWnd.top);
+        UserRedirMirrorUncertain(pdc->pvRedir, &rcUnc);
+    }
     if (cRects > REDIR_MIRROR_RECTS)
     {
         /* Too many pieces to copy one by one: what was written is not in the surface */
@@ -577,16 +636,21 @@ GreRedirMirrorDrawn(
     EXLATEOBJ_vInitialize(&exlo, psurfScreen->ppal, psurf->ppal, 0, 0, 0);
     for (i = 0; i < cRects; i++)
     {
-        RECTL rcPiece, rcDst;
+        RECTL rcPiece, rcDst, arcLeft[4];
         POINTL ptlSrc;
+        ULONG j, cLeft;
 
         if (!RECTL_bIntersectRect(&rcPiece, &prcl[i], &rc))
             continue;
-        rcDst = rcPiece;
-        RECTL_vOffsetRect(&rcDst, -rcWnd.left, -rcWnd.top);
-        ptlSrc.x = rcPiece.left;
-        ptlSrc.y = rcPiece.top;
-        EngCopyBits(&psurf->SurfObj, &psurfScreen->SurfObj, NULL, &exlo.xlo, &rcDst, &ptlSrc);
+        cLeft = RedirRectMinus(&rcPiece, &rcFor, arcLeft);
+        for (j = 0; j < cLeft; j++)
+        {
+            rcDst = arcLeft[j];
+            RECTL_vOffsetRect(&rcDst, -rcWnd.left, -rcWnd.top);
+            ptlSrc.x = arcLeft[j].left;
+            ptlSrc.y = arcLeft[j].top;
+            EngCopyBits(&psurf->SurfObj, &psurfScreen->SurfObj, NULL, &exlo.xlo, &rcDst, &ptlSrc);
+        }
     }
     EXLATEOBJ_vCleanup(&exlo);
     MouseSafetyOnDrawEnd(ppdev);

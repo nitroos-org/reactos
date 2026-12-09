@@ -144,6 +144,8 @@ typedef struct _DC
   RECTL       rclRedirDraw; /* device rectangle of the primitive being drawn into that surface */
   POINTL      ptlRedirScreen; /* while fs & (DC_REDIRECTION | DC_REDIR_MIRROR): where the surface's pixel 0, 0 is on the screen */
   RECTL       rclMirrorWant; /* DC_REDIR_MIRROR: where the primitive being drawn meant to draw, before the DC's clip (device rectangle; empty: reads only) */
+  RECTL       rclMirrorForeign; /* DC_REDIR_MIRROR: bounds on the screen of the windows over the DC's window that its visible region does not take out (WS_EX_TRANSPARENT): their pixels are on the screen inside the region (empty: none) */
+  BOOL        bMirrorExact; /* DC_REDIR_MIRROR: the primitive being drawn gave the exact rectangle it writes */
   ULONGLONG   ullScreenDesk; /* DCTYPE_DIRECT: serial number of the desktop whose screen the program got this DC for (UserDesktopScreenId); 0 = the system's, -1 = got by a thread without a desktop */
 } DC;
 
@@ -164,6 +166,7 @@ typedef struct _DC
 /* The DC draws on the screen as ever (it reads the screen); what it draws is copied into the record's surface too (redir.c UserRedirMirrorDrawn) */
 #define DC_REDIR_TRACKS(pdc) (((pdc)->fs & (DC_REDIRECTION | DC_REDIR_MIRROR)) && (pdc)->pvRedir)
 ULONG NTAPI GreRedirBindLowDC(_In_ HDC hdc, _In_opt_ PVOID pvRedir, _In_ LONG x, _In_ LONG y);
+VOID NTAPI GreRedirSetMirrorForeign(_In_ HDC hdc, _In_ const RECTL *prcl);
 VOID NTAPI GreRedirMirrorDrawn(_In_ PDC pdc);
 BOOL NTAPI GreRedirSetDCOrg(_In_ HDC hdc, _In_ LONG x, _In_ LONG y, _In_opt_ PRECTL prcl);
 VOID NTAPI GreRedirSetScreenOrg(_In_ HDC hdc, _In_ LONG x, _In_ LONG y);
