@@ -725,6 +725,235 @@ static void test_unread_frames(ID2D1Factory *factory)
     destroy_dc_target(&t);
 }
 
+/* Two threads, each drawing into its own compatible render target of one factory and reading the bitmap of the
+ * other: with barriers between the draws and the reads the pictures are those of one thread drawing it all. */
+#define PAIR_FRAMES 30
+
+struct pair_worker
+{
+    int k;
+    ID2D1BitmapRenderTarget *draw, *read;
+    ID2D1Bitmap *draw_bitmap, *read_bitmap;
+    ID2D1DeviceContext *read_context;
+    ID2D1Bitmap1 *cpu;
+    unsigned int hashes[PAIR_FRAMES];
+};
+
+static struct pair_worker pair[2];
+static HANDLE pair_events[2];
+static volatile LONG pair_passed[2];
+
+/* Each thread counts the barriers it reached and waits until the other reached as many. A wake-up event only
+ * makes the waiter look at the count again, so none can be lost: setting an event that is still set from the
+ * previous barrier (the other thread did not wait on it yet) is harmless. */
+static void pair_barrier(int k)
+{
+    LONG n = InterlockedIncrement(&pair_passed[k]);
+
+    SetEvent(pair_events[!k]);
+    while (pair_passed[!k] < n)
+        WaitForSingleObject(pair_events[k], INFINITE);
+}
+
+static void pair_draw_own(struct pair_worker *w, int f)
+{
+    ID2D1RenderTarget *rt = (ID2D1RenderTarget *)w->draw;
+    D2D1_COLOR_F c = {0.1f + 0.5f * w->k, (f % 7) / 7.0f, 0.5f, 1.0f};
+    int i, s;
+
+    ID2D1RenderTarget_BeginDraw(rt);
+    ID2D1RenderTarget_Clear(rt, &c);
+    for (i = 0; i < 60; ++i)
+    {
+        s = (i * 37 + f * 11 + w->k * 53) & 1023;
+        fill_rect(rt, (float)(s % 100), (float)((s / 10) % 100), (float)(s % 100 + 4 + i % 23),
+                (float)((s / 10) % 100 + 3 + i % 19), (s & 15) / 15.0f, (i & 1) ? 0.6f : 1.0f);
+    }
+    ok(ID2D1RenderTarget_EndDraw(rt, NULL, NULL) == S_OK, "EndDraw failed\n");
+}
+
+static void pair_draw_other(struct pair_worker *w, int f)
+{
+    ID2D1RenderTarget *rt = (ID2D1RenderTarget *)w->read;
+    ID2D1Bitmap *other = pair[!w->k].draw_bitmap;
+    D2D1_COLOR_F white = {1.0f, 1.0f, 1.0f, 1.0f};
+    D2D1_RECT_F dst = {8.0f, 8.0f, 120.0f, 100.0f}, r = {60.0f, 40.0f, 124.0f, 124.0f};
+    ID2D1BitmapBrush *brush;
+
+    ID2D1RenderTarget_BeginDraw(rt);
+    ID2D1RenderTarget_Clear(rt, &white);
+    ID2D1RenderTarget_DrawBitmap(rt, other, &dst, 0.9f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
+    if (SUCCEEDED(ID2D1RenderTarget_CreateBitmapBrush(rt, other, NULL, NULL, &brush)))
+    {
+        ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)brush);
+        ID2D1BitmapBrush_Release(brush);
+    }
+    fill_rect(rt, (float)(f % 50), 4.0f, (float)(f % 50 + 30), 60.0f, 0.2f, 0.5f);
+    ok(ID2D1RenderTarget_EndDraw(rt, NULL, NULL) == S_OK, "EndDraw failed\n");
+}
+
+static unsigned int pair_hash(struct pair_worker *w)
+{
+    unsigned int h = 2166136261u, x, y;
+    D2D1_MAPPED_RECT map;
+    const BYTE *p;
+
+    if (FAILED(ID2D1Bitmap1_CopyFromBitmap(w->cpu, NULL, w->read_bitmap, NULL))
+            || FAILED(ID2D1Bitmap1_Map(w->cpu, D2D1_MAP_OPTIONS_READ, &map)))
+        return 0;
+    for (y = 0; y < SIZE; ++y)
+    {
+        p = map.bits + y * map.pitch;
+        for (x = 0; x < SIZE * 4; ++x)
+            h = (h ^ p[x]) * 16777619u;
+    }
+    ID2D1Bitmap1_Unmap(w->cpu);
+    return h;
+}
+
+static DWORD WINAPI pair_thread(void *arg)
+{
+    struct pair_worker *w = arg;
+    int f;
+
+    for (f = 0; f < PAIR_FRAMES; ++f)
+    {
+        pair_draw_own(w, f);
+        pair_barrier(w->k);
+        pair_draw_other(w, f);
+        w->hashes[f] = pair_hash(w);
+        pair_barrier(w->k);
+        /* No barrier: the other thread draws its next frame into the bitmap read here. */
+        pair_draw_other(w, f);
+    }
+    return 0;
+}
+
+static BOOL pair_render(ID2D1Factory *factory, BOOL threads, unsigned int hashes[2][PAIR_FRAMES])
+{
+    D2D1_BITMAP_PROPERTIES1 desc = {{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 96.0f, 96.0f,
+            D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, NULL};
+    D2D1_PIXEL_FORMAT format = {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
+    D2D1_SIZE_U size = {SIZE, SIZE};
+    BOOL ret = TRUE;
+    struct dc_target t;
+    HANDLE thread[2];
+    HRESULT hr;
+    int k, f;
+
+    memset(pair, 0, sizeof(pair));
+    if (!create_dc_target(factory, &t))
+    {
+        destroy_dc_target(&t);
+        return FALSE;
+    }
+    for (k = 0; k < 2 && ret; ++k)
+    {
+        pair[k].k = k;
+        hr = ID2D1DCRenderTarget_CreateCompatibleRenderTarget(t.rt, NULL, &size, &format,
+                D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &pair[k].draw);
+        if (SUCCEEDED(hr))
+            hr = ID2D1DCRenderTarget_CreateCompatibleRenderTarget(t.rt, NULL, &size, &format,
+                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &pair[k].read);
+        ok(hr == S_OK, "CreateCompatibleRenderTarget failed, hr %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            ID2D1BitmapRenderTarget_GetBitmap(pair[k].draw, &pair[k].draw_bitmap);
+            ID2D1BitmapRenderTarget_GetBitmap(pair[k].read, &pair[k].read_bitmap);
+            hr = ID2D1BitmapRenderTarget_QueryInterface(pair[k].read, &IID_ID2D1DeviceContext,
+                    (void **)&pair[k].read_context);
+        }
+        if (SUCCEEDED(hr))
+            hr = ID2D1DeviceContext_CreateBitmap(pair[k].read_context, size, NULL, 0, &desc, &pair[k].cpu);
+        if (FAILED(hr))
+        {
+            skip("Cannot read a compatible render target back, hr %#lx\n", hr);
+            ret = FALSE;
+        }
+    }
+
+    if (ret && threads)
+    {
+        LONG passed;
+        DWORD wait;
+
+        for (k = 0; k < 2; ++k)
+        {
+            pair_passed[k] = 0;
+            pair_events[k] = CreateEventW(NULL, FALSE, FALSE, NULL);
+        }
+        for (k = 0; k < 2; ++k)
+            thread[k] = CreateThread(NULL, 0, pair_thread, &pair[k], 0, NULL);
+        /* A slow host only slows the threads down; a hang is when neither passes a barrier for 30 s. */
+        do
+        {
+            passed = pair_passed[0] + pair_passed[1];
+            wait = WaitForMultipleObjects(2, thread, TRUE, 30000);
+        } while (wait == WAIT_TIMEOUT && pair_passed[0] + pair_passed[1] != passed);
+        ok(wait == WAIT_OBJECT_0, "two threads: no progress for 30 s at barriers %ld and %ld\n",
+                pair_passed[0], pair_passed[1]);
+        if (wait != WAIT_OBJECT_0)
+        {
+            /* The threads may still use the render targets: leave everything as it is. */
+            return FALSE;
+        }
+        for (k = 0; k < 2; ++k)
+        {
+            CloseHandle(thread[k]);
+            CloseHandle(pair_events[k]);
+        }
+    }
+    else if (ret)
+    {
+        for (f = 0; f < PAIR_FRAMES; ++f)
+        {
+            for (k = 0; k < 2; ++k)
+                pair_draw_own(&pair[k], f);
+            for (k = 0; k < 2; ++k)
+            {
+                pair_draw_other(&pair[k], f);
+                pair[k].hashes[f] = pair_hash(&pair[k]);
+            }
+        }
+    }
+
+    for (k = 0; k < 2; ++k)
+    {
+        memcpy(hashes[k], pair[k].hashes, sizeof(pair[k].hashes));
+        if (pair[k].cpu)
+            ID2D1Bitmap1_Release(pair[k].cpu);
+        if (pair[k].read_context)
+            ID2D1DeviceContext_Release(pair[k].read_context);
+        if (pair[k].read_bitmap)
+            ID2D1Bitmap_Release(pair[k].read_bitmap);
+        if (pair[k].draw_bitmap)
+            ID2D1Bitmap_Release(pair[k].draw_bitmap);
+        if (pair[k].read)
+            ID2D1BitmapRenderTarget_Release(pair[k].read);
+        if (pair[k].draw)
+            ID2D1BitmapRenderTarget_Release(pair[k].draw);
+    }
+    destroy_dc_target(&t);
+    return ret;
+}
+
+static void test_two_threads(ID2D1Factory *single, ID2D1Factory *multi)
+{
+    static unsigned int ref[2][PAIR_FRAMES], got[2][PAIR_FRAMES];
+    unsigned int k, f, n = 0, zero = 0;
+
+    if (!pair_render(single, FALSE, ref) || !pair_render(multi, TRUE, got))
+        return;
+    for (k = 0; k < 2; ++k)
+        for (f = 0; f < PAIR_FRAMES; ++f)
+        {
+            n += ref[k][f] != got[k][f];
+            zero += !got[k][f];
+        }
+    ok(!zero, "two threads: %u frames were not read back\n", zero);
+    ok(!n, "two threads: %u of %u frames differ from one thread drawing them\n", n, 2 * PAIR_FRAMES);
+}
+
 START_TEST(d2d1_bitmaptarget)
 {
     ID2D1Factory *factory, *direct;
@@ -739,6 +968,7 @@ START_TEST(d2d1_bitmaptarget)
         if (SUCCEEDED(hr))
         {
             test_flush_points(factory, direct);
+            test_two_threads(factory, direct);
             ID2D1Factory_Release(direct);
         }
         test_get_dc(factory);
