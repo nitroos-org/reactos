@@ -9,9 +9,11 @@
 #include <apitest.h>
 
 extern void func_appxpkg(void);
+extern void func_fsnames(void);
 
 const struct test winetest_testlist[] =
 {
     { "appxpkg", func_appxpkg },
+    { "fsnames", func_fsnames },
     { 0, 0 }
 };

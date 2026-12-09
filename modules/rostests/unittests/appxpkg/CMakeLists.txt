@@ -2,6 +2,7 @@ include_directories(${REACTOS_SOURCE_DIR}/modules/rostests/apitests/include)
 
 add_executable(appxpkg_unittest
     appxpkg.c
+    fsnames.c
     testlist.c)
 
 set_module_type(appxpkg_unittest win32cui)
