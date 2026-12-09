@@ -12,10 +12,13 @@
    event whose key is an address inside its own entry, so a wake-up is addressed to one thread.
 
    A waker takes the entries it wants to wake off the list, under the list lock, and marks them as
-   claimed. Only then does it release the keyed event for each entry, with no timeout: the release
-   returns when that sleeper has arrived at the keyed event, which a sleeper that registered itself
-   under the caller's lock does within a few instructions. A wake-up is not lost when the sleeper
-   has not arrived yet, which is where the former release with a zero timeout dropped it.
+   claimed. Only then does it release the keyed event for each entry: the release returns when that
+   sleeper has arrived at the keyed event, which a sleeper that registered itself under the caller's
+   lock does within a few instructions. A wake-up is not lost when the sleeper has not arrived yet,
+   which is where the former release with a zero timeout dropped it. The release is repeated after
+   a short timeout for as long as the sleeper's thread exists: a thread that ended while it slept (a
+   thread terminated, or every other thread of a process that is exiting, whose DLLs then wake the
+   variables they own) never arrives, and its entry is left alone.
 
    A sleeper whose wait ended in a timeout cannot tell from the keyed event alone whether a waker
    claimed it in the meantime: the kernel can report the timeout although a release already paired
@@ -52,6 +55,8 @@ typedef struct _COND_VAR_WAIT_ENTRY
     LONG WaitKey;
     /* Set by the waker as its last access, after its release of the keyed event has returned */
     volatile LONG ReleaseDone;
+    /* The thread of the sleeper */
+    HANDLE ThreadId;
 } COND_VAR_WAIT_ENTRY, * PCOND_VAR_WAIT_ENTRY;
 
 /* GLOBALS *******************************************************************/
@@ -87,6 +92,33 @@ InternalSpinWait(IN OUT PULONG Spins)
         Delay.QuadPart = -10 * 1000;
         ZwDelayExecution(FALSE, &Delay);
     }
+}
+
+/* Whether the thread of a sleeper has ended (its thread ID is unknown, or the thread is signaled). A
+   thread that cannot be opened for another reason counts as running. */
+static
+BOOLEAN
+InternalSleeperGone(IN HANDLE ThreadId)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    CLIENT_ID ClientId;
+    LARGE_INTEGER ZeroTimeout;
+    HANDLE Thread;
+    NTSTATUS Status;
+
+    ClientId.UniqueProcess = NtCurrentTeb()->ClientId.UniqueProcess;
+    ClientId.UniqueThread = ThreadId;
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    Status = NtOpenThread(&Thread, SYNCHRONIZE, &ObjectAttributes, &ClientId);
+    if (Status == STATUS_INVALID_CID || Status == STATUS_INVALID_PARAMETER)
+        return TRUE;
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    ZeroTimeout.QuadPart = 0;
+    Status = NtWaitForSingleObject(Thread, FALSE, &ZeroTimeout);
+    NtClose(Thread);
+    return (Status == STATUS_WAIT_0);
 }
 
 /* Takes the list lock and returns the first (oldest) entry, or NULL if the list is empty. The
@@ -151,6 +183,8 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
        threads are woken. Wakeups happen in FIFO order. */
     PLIST_ENTRY First, Last, Cursor, Next;
     PCOND_VAR_WAIT_ENTRY Entry;
+    LARGE_INTEGER RetryTimeout;
+    HANDLE ThreadId;
     NTSTATUS Status;
 
     /* There is noone there to wake up if the list is empty. In this case do nothing and
@@ -190,18 +224,29 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
     /* The entries are claimed, and belong to this thread until each of them has been released.
        The list lock is not held while this waits for a sleeper to arrive. Entry is not used after
        its release but for the flag, and Next is read before the release, since the entry's thread
-       may continue and free it as soon as the flag is set. */
+       may continue and free it as soon as the flag is set. The entry of a sleeper whose thread has
+       ended is not touched after the first release, since its stack may be gone. */
+    RetryTimeout.QuadPart = -100 * 10000;
     for (Cursor = First; Cursor != NULL; Cursor = Next)
     {
         Next = Cursor->Flink;
         Entry = CONTAINING_RECORD(Cursor, COND_VAR_WAIT_ENTRY, ListEntry);
+        ThreadId = Entry->ThreadId;
 
-        Status = NtReleaseKeyedEvent(CondVarKeyedEventHandle,
-                                     &Entry->WaitKey,
-                                     FALSE,
-                                     NULL);
-        ASSERT(STATUS_INVALID_HANDLE != Status);
-        UNREFERENCED_PARAMETER(Status);
+        for (;;)
+        {
+            Status = NtReleaseKeyedEvent(CondVarKeyedEventHandle,
+                                         &Entry->WaitKey,
+                                         FALSE,
+                                         &RetryTimeout);
+            ASSERT(STATUS_INVALID_HANDLE != Status);
+            if (Status != STATUS_TIMEOUT)
+                break;
+            if (InternalSleeperGone(ThreadId))
+                break;
+        }
+        if (Status == STATUS_TIMEOUT)
+            continue;
 
         (void)InterlockedExchange(&Entry->ReleaseDone, 1);
     }
@@ -242,6 +287,7 @@ InternalSleep(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
     ASSERT((CriticalSection == NULL) != (SRWLock == NULL));
 
     RtlZeroMemory(&OwnEntry, sizeof(OwnEntry));
+    OwnEntry.ThreadId = NtCurrentTeb()->ClientId.UniqueThread;
 
     /* Put OwnEntry at the end of the list, while the caller's lock is still held: a waker that
        gets that lock after this thread has given it up finds the entry. */
