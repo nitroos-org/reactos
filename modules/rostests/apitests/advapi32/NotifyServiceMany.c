@@ -11,14 +11,17 @@
 
 #include "precomp.h"
 
-#define MANY 1200
+#define MANY_SHORT 1200
+/* the count the reference was measured at: the polling client needs minutes to give the cancelled
+   registrations back, so it is a test of its own and not part of the short run */
+#define MANY_LONG 30000
 
 static VOID CALLBACK NotifyCallback(PVOID Param)
 {
     (void)Param;
 }
 
-START_TEST(NotifyServiceMany)
+static VOID RunMany(DWORD Many)
 {
     HMODULE hAdvapi = LoadLibraryW(L"advapi32.dll");
     DWORD (WINAPI *pW)(SC_HANDLE, DWORD, SERVICE_NOTIFYW *) = (PVOID)GetProcAddress(hAdvapi, "NotifyServiceStatusChangeW");
@@ -52,7 +55,7 @@ START_TEST(NotifyServiceMany)
         return;
     }
 
-    Notify = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, MANY * sizeof(*Notify));
+    Notify = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Many * sizeof(*Notify));
     ok(Notify != NULL, "no memory\n");
     if (Notify == NULL)
     {
@@ -61,12 +64,14 @@ START_TEST(NotifyServiceMany)
         return;
     }
 
+    trace("%lu registrations per round\n", Many);
+
     /* two rounds: the places are given back when the handle is closed, and are there again */
     for (Round = 0; Round < 2; Round++)
     {
         Failed = 0;
         Err = ERROR_SUCCESS;
-        for (i = 0; i < MANY; i++)
+        for (i = 0; i < Many; i++)
         {
             Notify[i].dwVersion = SERVICE_NOTIFY_STATUS_CHANGE;
             Notify[i].pfnNotifyCallback = NotifyCallback;
@@ -92,4 +97,14 @@ START_TEST(NotifyServiceMany)
         CloseServiceHandle(hQuery);
     CloseServiceHandle(hScm);
     HeapFree(GetProcessHeap(), 0, Notify);
+}
+
+START_TEST(NotifyServiceMany)
+{
+    RunMany(MANY_SHORT);
+}
+
+START_TEST(NotifyServiceManyLong)
+{
+    RunMany(MANY_LONG);
 }
