@@ -18,7 +18,8 @@
    which is where the former release with a zero timeout dropped it. The release is repeated after
    a short timeout for as long as the sleeper's thread exists: a thread that ended while it slept (a
    thread terminated, or every other thread of a process that is exiting, whose DLLs then wake the
-   variables they own) never arrives, and its entry is left alone.
+   variables they own) never arrives, and its entry is left alone; a wake of one thread then goes
+   on to the next sleeper.
 
    A sleeper whose wait ended in a timeout cannot tell from the keyed event alone whether a waker
    claimed it in the meantime: the kernel can report the timeout although a release already paired
@@ -195,6 +196,7 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
     HANDLE ThreadId;
     NTSTATUS Status;
 
+Again:
     /* There is noone there to wake up if the list is empty. In this case do nothing and
        return immediately. We don't stockpile wake-ups. */
     if (((ULONG_PTR)ConditionVariable->Ptr & COND_VAR_ADDRESS_MASK) == 0)
@@ -254,7 +256,14 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
                 break;
         }
         if (Status == STATUS_TIMEOUT)
+        {
+            /* The sleeper's thread has ended. A wake of one thread is owed to a thread that is still
+               there: take the next sleeper, if there is one (Next is NULL here, since the entry was
+               taken alone). */
+            if (!ReleaseAll)
+                goto Again;
             continue;
+        }
 
         (void)InterlockedExchange(&Entry->ReleaseDone, 1);
     }
