@@ -39,8 +39,22 @@ static BOOL TakeSysTimer(HWND Window, MSG *Out, DWORD Ms)
     return FALSE;
 }
 
+/* The caret's pixel colour at the first column of the caret (the caret inverts what is under it) */
+static COLORREF CaretPixel(HWND Window)
+{
+    HDC Dc = GetDC(Window);
+    COLORREF Pixel = GetPixel(Dc, 20, 25);
+
+    ReleaseDC(Window, Dc);
+    return Pixel;
+}
+
 START_TEST(SysTimerDispatch)
 {
+    COLORREF Before, After, Replayed;
+    MSG Guess;
+    int Step;
+
     HWND Window;
     MSG Genuine, Copy;
     LRESULT Ret;
@@ -56,6 +70,7 @@ START_TEST(SysTimerDispatch)
 
     Blink = GetCaretBlinkTime();
     ok(CreateCaret(Window, NULL, 2, 12), "CreateCaret failed: %lu\n", GetLastError());
+    ok(SetCaretPos(20, 20), "SetCaretPos failed: %lu\n", GetLastError());
     ok(ShowCaret(Window), "ShowCaret failed: %lu\n", GetLastError());
 
     if (!TakeSysTimer(Window, &Genuine, max(Blink, 100) * 4 + 1000))
@@ -66,10 +81,35 @@ START_TEST(SysTimerDispatch)
         return;
     }
     ok(Genuine.lParam != 0, "WM_SYSTIMER without a routine\n");
+    {
+        /* what the message carries names the timer: it is not the address of the system's routine */
+        SYSTEM_INFO Info;
 
-    /* The message as it came: its timer exists */
+        GetSystemInfo(&Info);
+        ok((ULONG_PTR)Genuine.lParam <= (ULONG_PTR)Info.lpMaximumApplicationAddress,
+           "WM_SYSTIMER carries the address %p, outside of the program's address space\n", (PVOID)Genuine.lParam);
+    }
+
+    /* The message as it came: its timer exists and the routine runs (the caret toggles) */
+    Before = CaretPixel(Window);
     Ret = DispatchMessageW(&Genuine);
     ok(Ret == 0, "DispatchMessage returned %Id\n", Ret);
+    After = CaretPixel(Window);
+
+    /* The message is taken once. A copy of it, and a message that names the timer by guessing the token (the
+       tokens count up), are not a message of the system: the routine does not run (the caret does not toggle). */
+    for (Step = -3; Step <= 3; Step++)
+    {
+        Guess = Genuine;
+        Guess.lParam = Genuine.lParam + Step;
+        DispatchMessageW(&Guess);
+    }
+    Replayed = CaretPixel(Window);
+    if (Before == After)
+        skip("the caret does not show in this session\n");
+    else
+        ok(Replayed == After, "a message nobody posted ran the caret's routine (pixel %08lx -> %08lx)\n",
+           After, Replayed);
 
     /* Copies that no timer of this thread posted */
     Copy = Genuine;

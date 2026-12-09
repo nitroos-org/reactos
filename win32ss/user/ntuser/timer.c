@@ -132,6 +132,8 @@ FindTimer(PWND Window,
   return RetTmr;
 }
 
+static ULONG gulSystemTimerToken;
+
 PTIMER
 FASTCALL
 FindSystemTimer(PMSG pMsg)
@@ -140,12 +142,6 @@ FindSystemTimer(PMSG pMsg)
   PTIMER pTmr;
   PTIMER Found = NULL;
   PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-  BOOLEAN Truncated = FALSE;
-
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-  /* MSG32 carries only the low half of the kernel timer routine */
-  Truncated = (PsGetCurrentProcess()->Wow64Process != NULL);
-#endif
 
   /* The system timer of this thread that posted this very message (routine, id and window), or none. A message
      whose timer is gone (killed, or removed with its window) or that no timer of this thread posted matches
@@ -157,8 +153,11 @@ FindSystemTimer(PMSG pMsg)
     if ((pTmr->flags & TMRF_SYSTEM) && pTmr->pti == pti &&
         pTmr->nID == pMsg->wParam &&
         (pTmr->pWnd ? UserHMGetHandle(pTmr->pWnd) : NULL) == pMsg->hwnd &&
-        (Truncated ? PtrToUlong(pTmr->pfn) == (ULONG)pMsg->lParam : (LPARAM)pTmr->pfn == pMsg->lParam))
+        (pTmr->flags & TMRF_POSTED) &&
+        pTmr->ulToken == (ULONG)pMsg->lParam)
     {
+      /* The kernel's own message is taken once: a copy of it, or a message that guesses the token, finds nothing */
+      pTmr->flags &= ~TMRF_POSTED;
       Found = pTmr;
       break;
     }
@@ -281,6 +280,9 @@ IntSetTimer( PWND Window,
      pTmr->pfn     = TimerFunc;
      pTmr->nID     = IDEvent;
      pTmr->flags   = Type|TMRF_INIT;
+     do
+        pTmr->ulToken = (ULONG)InterlockedIncrement((PLONG)&gulSystemTimerToken);
+     while (!pTmr->ulToken);
 
      /* Publish the timer only now. Linked before its fields were set, a timer that the raw input
         thread saw in two passes (the creating thread preempted in between) had cmsCountdown < 0
@@ -447,13 +449,16 @@ PostTimerMessages(PWND Window)
            Msg.hwnd    = (pTmr->pWnd ? UserHMGetHandle(pTmr->pWnd) : NULL);
            Msg.message = (pTmr->flags & TMRF_SYSTEM) ? WM_SYSTIMER : WM_TIMER;
            Msg.wParam  = (WPARAM) pTmr->nID;
-           Msg.lParam  = (LPARAM) pTmr->pfn;
+           /* A system timer's routine is a kernel address: the message carries a token that names the timer */
+           Msg.lParam  = (pTmr->flags & TMRF_SYSTEM) ? (LPARAM) pTmr->ulToken : (LPARAM) pTmr->pfn;
            Msg.time    = EngGetTickCount32();
            // Fix all wine win:test_GetMessagePos WM_TIMER tests. See CORE-10867.
            Msg.pt      = gpsi->ptCursor;
 
            MsqPostMessage(pti, &Msg, FALSE, (QS_POSTMESSAGE|QS_ALLPOSTMESSAGE), 0, 0);
            pTmr->flags &= ~TMRF_READY;
+           if (pTmr->flags & TMRF_SYSTEM)
+              pTmr->flags |= TMRF_POSTED;
            ClearMsgBitsMask(pti, QS_TIMER);
            Hit = TRUE;
            // Now move this entry to the end of the list so it will not be
