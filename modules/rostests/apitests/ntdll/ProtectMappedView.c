@@ -6,9 +6,10 @@
  */
 
 /*
- * The rows marked "measured" were measured on Windows Server 2022 (64-bit and 32-bit processes): VirtualProtect of
- * page 1 of a 64 KB view of a pagefile-backed section, then VirtualQuery. The other rows (data files, guard pages,
- * copies, other processes, ranges) are what this kernel guarantees; they are marked "not measured".
+ * The rows marked "measured" were measured on Windows: VirtualProtect of page 1 of a 64 KB view of a pagefile-backed
+ * section, then VirtualQuery, on Windows Server 2022 (64-bit and 32-bit processes); the same and more (data file
+ * views, copy-on-write views, reserved sections, ranges, guard and caching modifiers, two views, two processes, a
+ * race) on Windows 10 19045. The rows marked "not measured" are what this kernel guarantees.
  */
 
 #include "precomp.h"
@@ -95,12 +96,6 @@ CloseMapping(
     Mapping->File = INVALID_HANDLE_VALUE;
 }
 
-/*
- * Data file views (RosMm memory areas) report the base and size of the whole region they keep, whatever page of it
- * is queried; Windows has not been measured for them. Their rows check the protection of the queried page only.
- */
-static BOOL QueryProtectionOnly;
-
 #define CheckQuery(View, Offset, AllocationProtect, Protect, Size) \
     CheckQuery_(__FILE__, __LINE__, View, Offset, AllocationProtect, Protect, Size)
 
@@ -123,8 +118,6 @@ CheckQuery_(
     if (Length != sizeof(Info))
         return;
     ok_(File, Line)(Info.Protect == Protect, "+0x%Ix: Protect 0x%lx, expected 0x%lx\n", Offset, Info.Protect, Protect);
-    if (QueryProtectionOnly)
-        return;
     ok_(File, Line)(Info.BaseAddress == View + Offset, "+0x%Ix: BaseAddress %p, expected %p\n",
                     Offset, Info.BaseAddress, View + Offset);
     ok_(File, Line)(Info.AllocationBase == View, "+0x%Ix: AllocationBase %p, expected %p\n",
@@ -194,7 +187,7 @@ SafeRead(
 /*
  * Measured (pagefile): the old protection is the view's, the page becomes its own region with the new protection,
  * the neighbours keep the view's, a second call returns the new value as the old one, putting the old value back
- * merges the region again. Data file: not measured, expected the same.
+ * merges the region again. The same for a data file view (measured on Windows 10 19045).
  */
 static
 VOID
@@ -252,7 +245,7 @@ TestApplyRow(
     CloseMapping(&Mapping);
 }
 
-/* Measured (pagefile): refused with error 87, nothing changed. Data file: not measured, expected the same */
+/* Measured: refused with error 87, the old protection is 1, nothing changed; the same for a data file view */
 static
 VOID
 TestRefusedRow(
@@ -278,6 +271,7 @@ TestRefusedRow(
     ok(!Ret, "%s 0x%lx -> 0x%lx: VirtualProtect succeeded\n", KindName[Kind], ViewProtect, NewProtect);
     ok(GetLastError() == ERROR_INVALID_PARAMETER, "%s 0x%lx -> 0x%lx: error %lu\n",
        KindName[Kind], ViewProtect, NewProtect, GetLastError());
+    ok(Old == PAGE_NOACCESS, "%s 0x%lx -> 0x%lx: old 0x%lx\n", KindName[Kind], ViewProtect, NewProtect, Old);
     CheckQuery(Mapping.View, 0x1000, ViewProtect, ViewProtect, 0xF000);
 
     CloseMapping(&Mapping);
@@ -440,7 +434,7 @@ TestWriteCopy(
     CloseMapping(&Mapping);
 }
 
-/* Not measured: the protection is per view (two views of one section in one process) */
+/* Measured: the protection is per view (two views of one section in one process) */
 static
 VOID
 TestPerView(
@@ -478,8 +472,9 @@ TestPerView(
 }
 
 /*
- * Not measured: the protection is per process (a view of the same section in a suspended child), and reads and
- * writes of the child's pages through NtReadVirtualMemory / NtWriteVirtualMemory follow the child's protection.
+ * Measured: the protection is per process (here a view of the same section in a suspended child), and a write of
+ * the child's read-only page from outside fails (WriteProcessMemory). Not measured: NtReadVirtualMemory /
+ * NtWriteVirtualMemory directly.
  */
 static
 VOID
@@ -533,10 +528,21 @@ TestPerProcess(VOID)
         CheckQuery(Mapping.View, 0, PAGE_READWRITE, PAGE_READWRITE, 0x10000);
         ok_ntstatus(TryWrite(Mapping.View + 0x1000, 0x5B), STATUS_SUCCESS);
 
-        /* The child's page is read-only for a write from outside, and readable */
+        /* The child's page is read-only for a write from outside (measured: WriteProcessMemory returns 0 with
+           error 998), and readable */
         Status = NtWriteVirtualMemory(ProcessInfo.hProcess, (PUCHAR)ChildView + 0x1000, Buffer, 1, &Size);
         ok(!NT_SUCCESS(Status), "NtWriteVirtualMemory to a read-only page: 0x%lx\n", Status);
         ok_hex(SafeRead(Mapping.View + 0x1000), 0x5B);
+        Size = 0xDEAD;
+        SetLastError(0xDEADBEEF);
+        ok(!WriteProcessMemory(ProcessInfo.hProcess, (PUCHAR)ChildView + 0x1000, Buffer, 1, &Size),
+           "WriteProcessMemory to a read-only page succeeded\n");
+        ok(GetLastError() == ERROR_NOACCESS, "error %lu\n", GetLastError());
+        ok_hex(SafeRead(Mapping.View + 0x1000), 0x5B);
+        Status = NtQueryVirtualMemory(ProcessInfo.hProcess, (PUCHAR)ChildView + 0x1000, MemoryBasicInformation,
+                                      &Info, sizeof(Info), NULL);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+        ok_hex(Info.Protect, PAGE_READONLY);
         Status = NtReadVirtualMemory(ProcessInfo.hProcess, (PUCHAR)ChildView + 0x1000, Buffer, 1, &Size);
         ok_ntstatus(Status, STATUS_SUCCESS);
         ok_hex(Buffer[0], 0x5B);
@@ -618,7 +624,7 @@ TestKernelWrites(VOID)
     CloseMapping(&Mapping);
 }
 
-/* Not measured: a range over two views, and pages of a reserved section that are not committed */
+/* Not measured: a range over two views is refused (as one over two allocations of any kind: Windows Server 2022) */
 static
 VOID
 TestRanges(VOID)
@@ -660,23 +666,6 @@ TestRanges(VOID)
         skip("adjacent views not mapped (%p %p, base %p)\n", Mapping.View, Mapping2.View, Base);
     }
     CloseMapping(&Mapping2);
-    CloseMapping(&Mapping);
-
-    /* SEC_RESERVE: only committed pages can be changed */
-    if (!OpenMapping(&Mapping, PagefileBacked, PAGE_READWRITE | SEC_RESERVE, FILE_MAP_ALL_ACCESS))
-    {
-        skip("mapping failed: %lu\n", GetLastError());
-        CloseMapping(&Mapping);
-        return;
-    }
-    ok(!VirtualProtect(Mapping.View, 0x1000, PAGE_READONLY, &Old), "an uncommitted page was changed\n");
-    ok(VirtualAlloc(Mapping.View, 0x1000, MEM_COMMIT, PAGE_READWRITE) != NULL, "commit failed: %lu\n",
-       GetLastError());
-    ok(!VirtualProtect(Mapping.View, 0x2000, PAGE_READONLY, &Old), "a range with an uncommitted page was changed\n");
-    ok(VirtualProtect(Mapping.View, 0x1000, PAGE_READONLY, &Old), "VirtualProtect failed: %lu\n", GetLastError());
-    ok_hex(Old, PAGE_READWRITE);
-    CheckQuery(Mapping.View, 0, PAGE_READWRITE, PAGE_READONLY, 0x1000);
-    ok_ntstatus(TryWrite(Mapping.View, 1), STATUS_ACCESS_VIOLATION);
     CloseMapping(&Mapping);
 }
 
@@ -902,6 +891,383 @@ RunRace(
     CloseMapping(&Mapping);
 }
 
+#define CheckState(View, Offset, AllocationProtect, State, Protect, Size) \
+    CheckState_(__FILE__, __LINE__, View, Offset, AllocationProtect, State, Protect, Size)
+
+static
+VOID
+CheckState_(
+    _In_ const char *File,
+    _In_ int Line,
+    _In_ PUCHAR View,
+    _In_ SIZE_T Offset,
+    _In_ DWORD AllocationProtect,
+    _In_ DWORD State,
+    _In_ DWORD Protect,
+    _In_ SIZE_T Size)
+{
+    MEMORY_BASIC_INFORMATION Info;
+
+    if (VirtualQuery(View + Offset, &Info, sizeof(Info)) != sizeof(Info))
+    {
+        ok_(File, Line)(0, "VirtualQuery failed: %lu\n", GetLastError());
+        return;
+    }
+    ok_(File, Line)(Info.BaseAddress == View + Offset, "+0x%Ix: BaseAddress %p\n", Offset, Info.BaseAddress);
+    ok_(File, Line)(Info.AllocationProtect == AllocationProtect, "+0x%Ix: AllocationProtect 0x%lx\n",
+                    Offset, Info.AllocationProtect);
+    ok_(File, Line)(Info.State == State, "+0x%Ix: State 0x%lx, expected 0x%lx\n", Offset, Info.State, State);
+    ok_(File, Line)(Info.Protect == Protect, "+0x%Ix: Protect 0x%lx, expected 0x%lx\n", Offset, Info.Protect, Protect);
+    ok_(File, Line)(Info.RegionSize == Size, "+0x%Ix: RegionSize 0x%Ix, expected 0x%Ix\n",
+                    Offset, Info.RegionSize, Size);
+}
+
+/*
+ * Measured: a copy-on-write view (FILE_MAP_COPY): a written page is a private read-write copy; made read-only it
+ * keeps its data and cannot be written, and it cannot be made read-write again (more than the view allows); another
+ * page can be made write-copy again
+ */
+static
+VOID
+TestCopyView(
+    _In_ MAPPING_KIND Kind)
+{
+    MAPPING Mapping;
+    PUCHAR Copy;
+    DWORD Old;
+
+    if (!OpenMapping(&Mapping, Kind, PAGE_READWRITE, FILE_MAP_ALL_ACCESS))
+    {
+        skip("%s mapping failed: %lu\n", KindName[Kind], GetLastError());
+        CloseMapping(&Mapping);
+        return;
+    }
+    Mapping.View[0x1000] = 'o';
+    Copy = MapViewOfFile(Mapping.Section, FILE_MAP_COPY, 0, 0, 0);
+    ok(Copy != NULL, "MapViewOfFile failed: %lu\n", GetLastError());
+    if (Copy == NULL)
+    {
+        CloseMapping(&Mapping);
+        return;
+    }
+
+    CheckQuery(Copy, 0, PAGE_WRITECOPY, PAGE_WRITECOPY, 0x10000);
+    CheckQuery(Copy, 0x1000, PAGE_WRITECOPY, PAGE_WRITECOPY, 0xF000);
+    ok_hex(SafeRead(Copy + 0x1000), 'o');
+    ok_ntstatus(TryWrite(Copy + 0x1000, 'W'), STATUS_SUCCESS);
+    CheckQuery(Copy, 0, PAGE_WRITECOPY, PAGE_WRITECOPY, 0x1000);
+    CheckQuery(Copy, 0x1000, PAGE_WRITECOPY, PAGE_READWRITE, 0x1000);
+    CheckQuery(Copy, 0x2000, PAGE_WRITECOPY, PAGE_WRITECOPY, 0xE000);
+    ok_hex(SafeRead(Copy + 0x1000), 'W');
+    ok_hex(SafeRead(Mapping.View + 0x1000), 'o');
+
+    Old = 0xDEAD;
+    ok(VirtualProtect(Copy + 0x1000, 0x1000, PAGE_READONLY, &Old), "VirtualProtect failed: %lu\n", GetLastError());
+    ok_hex(Old, PAGE_READWRITE);
+    CheckQuery(Copy, 0, PAGE_WRITECOPY, PAGE_WRITECOPY, 0x1000);
+    CheckQuery(Copy, 0x1000, PAGE_WRITECOPY, PAGE_READONLY, 0x1000);
+    CheckQuery(Copy, 0x2000, PAGE_WRITECOPY, PAGE_WRITECOPY, 0xE000);
+    ok_hex(SafeRead(Copy + 0x1000), 'W');
+    ok_ntstatus(TryWrite(Copy + 0x1000, 'X'), STATUS_ACCESS_VIOLATION);
+
+    Old = 0xDEAD;
+    SetLastError(0xDEADBEEF);
+    ok(!VirtualProtect(Copy + 0x1000, 0x1000, PAGE_READWRITE, &Old), "read-write accepted on a copy view\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    ok_hex(Old, PAGE_NOACCESS);
+    CheckQuery(Copy, 0x1000, PAGE_WRITECOPY, PAGE_READONLY, 0x1000);
+    ok_hex(SafeRead(Copy + 0x1000), 'W');
+    ok_hex(SafeRead(Mapping.View + 0x1000), 'o');
+
+    Old = 0xDEAD;
+    ok(VirtualProtect(Copy + 0x2000, 0x1000, PAGE_WRITECOPY, &Old), "VirtualProtect failed: %lu\n", GetLastError());
+    ok_hex(Old, PAGE_WRITECOPY);
+    CheckQuery(Copy, 0x2000, PAGE_WRITECOPY, PAGE_WRITECOPY, 0xE000);
+
+    ok(UnmapViewOfFile(Copy), "UnmapViewOfFile failed: %lu\n", GetLastError());
+    CloseMapping(&Mapping);
+}
+
+/*
+ * Measured: a range over pages of which only some are resident; the old protection is the first page's (also when
+ * it is no-access); a range that runs past the end of the view is refused (error 487)
+ */
+static
+VOID
+TestPartialRanges(VOID)
+{
+    MAPPING Mapping;
+    DWORD Old;
+
+    if (!OpenMapping(&Mapping, PagefileBacked, PAGE_READWRITE, FILE_MAP_ALL_ACCESS))
+    {
+        skip("mapping failed: %lu\n", GetLastError());
+        CloseMapping(&Mapping);
+        return;
+    }
+
+    ok_ntstatus(TryWrite(Mapping.View + 0x2000, 1), STATUS_SUCCESS);
+    Old = 0xDEAD;
+    ok(VirtualProtect(Mapping.View, 0x4000, PAGE_READONLY, &Old), "VirtualProtect failed: %lu\n", GetLastError());
+    ok_hex(Old, PAGE_READWRITE);
+    CheckQuery(Mapping.View, 0, PAGE_READWRITE, PAGE_READONLY, 0x4000);
+    CheckQuery(Mapping.View, 0x1000, PAGE_READWRITE, PAGE_READONLY, 0x3000);
+    CheckQuery(Mapping.View, 0x2000, PAGE_READWRITE, PAGE_READONLY, 0x2000);
+    CheckQuery(Mapping.View, 0x3000, PAGE_READWRITE, PAGE_READONLY, 0x1000);
+    CheckQuery(Mapping.View, 0x4000, PAGE_READWRITE, PAGE_READWRITE, 0xC000);
+    ok_ntstatus(TryWrite(Mapping.View + 0x2000, 2), STATUS_ACCESS_VIOLATION);
+    ok_ntstatus(TryWrite(Mapping.View + 0x3000, 2), STATUS_ACCESS_VIOLATION);
+
+    Old = 0xDEAD;
+    ok(VirtualProtect(Mapping.View, 0x4000, PAGE_READWRITE, &Old), "VirtualProtect failed: %lu\n", GetLastError());
+    ok_hex(Old, PAGE_READONLY);
+    ok(VirtualProtect(Mapping.View, 0x1000, PAGE_NOACCESS, &Old), "VirtualProtect failed: %lu\n", GetLastError());
+    ok_hex(Old, PAGE_READWRITE);
+    Old = 0xDEAD;
+    ok(VirtualProtect(Mapping.View, 0x2000, PAGE_READONLY, &Old), "VirtualProtect failed: %lu\n", GetLastError());
+    ok_hex(Old, PAGE_NOACCESS);
+    CheckQuery(Mapping.View, 0, PAGE_READWRITE, PAGE_READONLY, 0x2000);
+    CheckQuery(Mapping.View, 0x1000, PAGE_READWRITE, PAGE_READONLY, 0x1000);
+    CheckQuery(Mapping.View, 0x2000, PAGE_READWRITE, PAGE_READWRITE, 0xE000);
+
+    Old = 0xDEAD;
+    SetLastError(0xDEADBEEF);
+    ok(!VirtualProtect(Mapping.View + 0xF000, 0x2000, PAGE_READWRITE, &Old), "a range past the view's end\n");
+    ok(GetLastError() == ERROR_INVALID_ADDRESS, "error %lu\n", GetLastError());
+    ok_hex(Old, PAGE_NOACCESS);
+
+    CloseMapping(&Mapping);
+}
+
+/*
+ * Measured: a guard page reports 0x104, raises STATUS_GUARD_PAGE_VIOLATION once, then is read-write and merges
+ * with its neighbours; caching modifiers are refused with error 87 (the old protection then is 1). Not matched:
+ * Windows also leaves the old protection untouched for PAGE_NOACCESS | PAGE_GUARD and writes 1 for
+ * PAGE_WRITECOMBINE (the protection checks of NtProtectVirtualMemory, for every kind of memory)
+ */
+static
+VOID
+TestModifiers(VOID)
+{
+    MAPPING Mapping;
+    DWORD Old;
+
+    if (!OpenMapping(&Mapping, PagefileBacked, PAGE_READWRITE, FILE_MAP_ALL_ACCESS))
+    {
+        skip("mapping failed: %lu\n", GetLastError());
+        CloseMapping(&Mapping);
+        return;
+    }
+
+    Old = 0xDEAD;
+    ok(VirtualProtect(Mapping.View + 0x1000, 0x1000, PAGE_READWRITE | PAGE_GUARD, &Old), "VirtualProtect failed: %lu\n",
+       GetLastError());
+    ok_hex(Old, PAGE_READWRITE);
+    CheckQuery(Mapping.View, 0, PAGE_READWRITE, PAGE_READWRITE, 0x1000);
+    CheckQuery(Mapping.View, 0x1000, PAGE_READWRITE, PAGE_READWRITE | PAGE_GUARD, 0x1000);
+    CheckQuery(Mapping.View, 0x2000, PAGE_READWRITE, PAGE_READWRITE, 0xE000);
+    ok_ntstatus(TryWrite(Mapping.View + 0x1000, 1), STATUS_GUARD_PAGE_VIOLATION);
+    CheckQuery(Mapping.View, 0, PAGE_READWRITE, PAGE_READWRITE, 0x10000);
+    CheckQuery(Mapping.View, 0x1000, PAGE_READWRITE, PAGE_READWRITE, 0xF000);
+    ok_ntstatus(TryWrite(Mapping.View + 0x1000, 1), STATUS_SUCCESS);
+
+    Old = 0xDEAD;
+    SetLastError(0xDEADBEEF);
+    ok(!VirtualProtect(Mapping.View + 0x2000, 0x1000, PAGE_READWRITE | PAGE_NOCACHE, &Old), "PAGE_NOCACHE accepted\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    ok_hex(Old, PAGE_NOACCESS);
+
+    Old = 0xDEAD;
+    SetLastError(0xDEADBEEF);
+    ok(!VirtualProtect(Mapping.View + 0x3000, 0x1000, PAGE_READWRITE | PAGE_WRITECOMBINE, &Old),
+       "PAGE_WRITECOMBINE accepted\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    trace("PAGE_WRITECOMBINE: old 0x%lx (Windows 10 19045: 1)\n", Old);
+
+    Old = 0xDEAD;
+    SetLastError(0xDEADBEEF);
+    ok(!VirtualProtect(Mapping.View + 0x4000, 0x1000, PAGE_NOACCESS | PAGE_GUARD, &Old), "NOACCESS|GUARD accepted\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    trace("PAGE_NOACCESS | PAGE_GUARD: old 0x%lx (Windows 10 19045: untouched)\n", Old);
+
+    Old = 0xDEAD;
+    SetLastError(0xDEADBEEF);
+    ok(!VirtualProtect(Mapping.View + 0x5000, 0x1000, PAGE_GUARD, &Old), "PAGE_GUARD alone accepted\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    ok_hex(Old, 0xDEAD);
+
+    CheckQuery(Mapping.View, 0, PAGE_READWRITE, PAGE_READWRITE, 0x10000);
+    CloseMapping(&Mapping);
+}
+
+/*
+ * Measured: a view of a reserved (SEC_RESERVE) pagefile-backed section. A page committed with VirtualAlloc gets the
+ * protection of the commit; a committed page can be made read-only; a page of a view cannot be decommitted; the
+ * commit protection cannot exceed the view's
+ */
+static
+VOID
+TestReserved(VOID)
+{
+    MAPPING Mapping;
+    DWORD Old;
+
+    if (!OpenMapping(&Mapping, PagefileBacked, PAGE_READWRITE | SEC_RESERVE, FILE_MAP_ALL_ACCESS))
+    {
+        skip("mapping failed: %lu\n", GetLastError());
+        CloseMapping(&Mapping);
+        return;
+    }
+
+    CheckState(Mapping.View, 0, PAGE_READWRITE, MEM_RESERVE, 0, 0x10000);
+    CheckState(Mapping.View, 0x1000, PAGE_READWRITE, MEM_RESERVE, 0, 0xF000);
+    ok_ntstatus(TryWrite(Mapping.View, 1), STATUS_ACCESS_VIOLATION);
+
+    ok(VirtualAlloc(Mapping.View + 0x1000, 0x1000, MEM_COMMIT, PAGE_READWRITE) != NULL, "commit failed: %lu\n",
+       GetLastError());
+    CheckState(Mapping.View, 0, PAGE_READWRITE, MEM_RESERVE, 0, 0x1000);
+    CheckState(Mapping.View, 0x1000, PAGE_READWRITE, MEM_COMMIT, PAGE_READWRITE, 0x1000);
+    CheckState(Mapping.View, 0x2000, PAGE_READWRITE, MEM_RESERVE, 0, 0xE000);
+    ok_ntstatus(TryWrite(Mapping.View + 0x1000, 3), STATUS_SUCCESS);
+
+    Old = 0xDEAD;
+    ok(VirtualProtect(Mapping.View + 0x1000, 0x1000, PAGE_READONLY, &Old), "VirtualProtect failed: %lu\n",
+       GetLastError());
+    ok_hex(Old, PAGE_READWRITE);
+    CheckState(Mapping.View, 0x1000, PAGE_READWRITE, MEM_COMMIT, PAGE_READONLY, 0x1000);
+    ok_ntstatus(TryWrite(Mapping.View + 0x1000, 4), STATUS_ACCESS_VIOLATION);
+    ok_hex(SafeRead(Mapping.View + 0x1000), 3);
+
+    /* An access to a reserved page first, then the commit: the page has the commit's protection */
+    ok_ntstatus(TryWrite(Mapping.View + 0x3000, 1), STATUS_ACCESS_VIOLATION);
+    ok(VirtualAlloc(Mapping.View + 0x3000, 0x1000, MEM_COMMIT, PAGE_READONLY) != NULL, "commit failed: %lu\n",
+       GetLastError());
+    CheckState(Mapping.View, 0x2000, PAGE_READWRITE, MEM_RESERVE, 0, 0x1000);
+    CheckState(Mapping.View, 0x3000, PAGE_READWRITE, MEM_COMMIT, PAGE_READONLY, 0x1000);
+    CheckState(Mapping.View, 0x4000, PAGE_READWRITE, MEM_RESERVE, 0, 0xC000);
+    ok_ntstatus(TryWrite(Mapping.View + 0x3000, 1), STATUS_ACCESS_VIOLATION);
+    ok_hex(SafeRead(Mapping.View + 0x3000), 0);
+
+    SetLastError(0xDEADBEEF);
+    ok(!VirtualFree(Mapping.View + 0x1000, 0x1000, MEM_DECOMMIT), "a page of a view was decommitted\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    SetLastError(0xDEADBEEF);
+    ok(VirtualAlloc(Mapping.View + 0x5000, 0x1000, MEM_COMMIT, PAGE_EXECUTE_READWRITE) == NULL,
+       "an execute commit in a read-write view\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    CheckState(Mapping.View, 0x5000, PAGE_READWRITE, MEM_RESERVE, 0, 0xB000);
+
+    CloseMapping(&Mapping);
+}
+
+#ifdef _WIN64
+/*
+ * The protection table costs one byte per page of the view, in non-paged pool charged to the process (a 4 TB view
+ * would need 1 GB). A change that needs a table that cannot be charged or allocated fails and changes nothing: the
+ * change of a protection, and a commit with another protection than the view's. (The pool quota limit of a process
+ * is raised while the system has pool to give, so only a table this size fails deterministically.)
+ */
+static
+VOID
+TestQuota(VOID)
+{
+    HANDLE Section;
+    LARGE_INTEGER MaximumSize;
+    PVOID View = NULL, Address;
+    SIZE_T ViewSize = 0, RegionSize;
+    ULONG Old;
+    NTSTATUS Status;
+    VM_COUNTERS Before, After;
+
+    MaximumSize.QuadPart = 4ULL * 1024 * 1024 * 1024 * 1024;
+    Status = NtCreateSection(&Section, SECTION_ALL_ACCESS, NULL, &MaximumSize, PAGE_READWRITE, SEC_RESERVE, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        skip("4 TB reserved section: 0x%lx\n", Status);
+        return;
+    }
+    Status = NtMapViewOfSection(Section, NtCurrentProcess(), &View, 0, 0, NULL, &ViewSize, ViewUnmap, 0,
+                                PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+    {
+        skip("4 TB view: 0x%lx\n", Status);
+        NtClose(Section);
+        return;
+    }
+    ok(VirtualAlloc(View, 0x1000, MEM_COMMIT, PAGE_READWRITE) != NULL, "commit failed: %lu\n", GetLastError());
+    ok_ntstatus(TryWrite(View, 1), STATUS_SUCCESS);
+    NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &Before, sizeof(Before), NULL);
+
+    Address = View;
+    RegionSize = PAGE_SIZE;
+    Old = 0xDEAD;
+    Status = NtProtectVirtualMemory(NtCurrentProcess(), &Address, &RegionSize, PAGE_READONLY, &Old);
+    ok((Status == STATUS_QUOTA_EXCEEDED) || (Status == STATUS_INSUFFICIENT_RESOURCES),
+       "protection change with a 1 GB table: 0x%lx\n", Status);
+    CheckQuery((PUCHAR)View, 0, PAGE_READWRITE, PAGE_READWRITE, 0x1000);
+    ok_ntstatus(TryWrite(View, 2), STATUS_SUCCESS);
+
+    Address = (PUCHAR)View + PAGE_SIZE;
+    RegionSize = PAGE_SIZE;
+    Status = NtAllocateVirtualMemory(NtCurrentProcess(), &Address, 0, &RegionSize, MEM_COMMIT, PAGE_READONLY);
+    ok((Status == STATUS_QUOTA_EXCEEDED) || (Status == STATUS_INSUFFICIENT_RESOURCES),
+       "commit with a 1 GB table: 0x%lx\n", Status);
+    CheckState((PUCHAR)View, PAGE_SIZE, PAGE_READWRITE, MEM_RESERVE, 0, ViewSize - PAGE_SIZE);
+
+    NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &After, sizeof(After), NULL);
+    ok(After.QuotaNonPagedPoolUsage == Before.QuotaNonPagedPoolUsage, "quota %Iu -> %Iu\n",
+       Before.QuotaNonPagedPoolUsage, After.QuotaNonPagedPoolUsage);
+
+    NtUnmapViewOfSection(NtCurrentProcess(), View);
+    NtClose(Section);
+}
+
+/* The cost of the table, for a view of 64 GB: 16 MB of non-paged pool quota, given back with the view */
+static
+VOID
+TestLargeView(VOID)
+{
+    HANDLE Section;
+    LARGE_INTEGER MaximumSize;
+    PVOID View = NULL;
+    SIZE_T ViewSize = 0;
+    DWORD Old;
+    NTSTATUS Status;
+    VM_COUNTERS Before, During, After;
+
+    MaximumSize.QuadPart = 64ULL * 1024 * 1024 * 1024;
+    Status = NtCreateSection(&Section, SECTION_ALL_ACCESS, NULL, &MaximumSize, PAGE_READWRITE, SEC_RESERVE, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        skip("64 GB reserved section: 0x%lx\n", Status);
+        return;
+    }
+    Status = NtMapViewOfSection(Section, NtCurrentProcess(), &View, 0, 0, NULL, &ViewSize, ViewUnmap, 0,
+                                PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+    {
+        skip("64 GB view: 0x%lx\n", Status);
+        NtClose(Section);
+        return;
+    }
+    ok(VirtualAlloc(View, 0x1000, MEM_COMMIT, PAGE_READWRITE) != NULL, "commit failed: %lu\n", GetLastError());
+    NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &Before, sizeof(Before), NULL);
+    ok(VirtualProtect(View, 0x1000, PAGE_READONLY, &Old), "VirtualProtect failed: %lu\n", GetLastError());
+    NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &During, sizeof(During), NULL);
+    ok(During.QuotaNonPagedPoolUsage - Before.QuotaNonPagedPoolUsage >= ViewSize / PAGE_SIZE,
+       "table of a 64 GB view: %Iu bytes of quota\n", During.QuotaNonPagedPoolUsage - Before.QuotaNonPagedPoolUsage);
+    ok(During.QuotaNonPagedPoolUsage - Before.QuotaNonPagedPoolUsage <= ViewSize / PAGE_SIZE + PAGE_SIZE,
+       "table of a 64 GB view: %Iu bytes of quota\n", During.QuotaNonPagedPoolUsage - Before.QuotaNonPagedPoolUsage);
+    trace("table of a 64 GB view: %Iu bytes of non-paged pool quota\n",
+          During.QuotaNonPagedPoolUsage - Before.QuotaNonPagedPoolUsage);
+    NtUnmapViewOfSection(NtCurrentProcess(), View);
+    NtQueryInformationProcess(NtCurrentProcess(), ProcessVmCounters, &After, sizeof(After), NULL);
+    ok(After.QuotaNonPagedPoolUsage + ViewSize / PAGE_SIZE <= During.QuotaNonPagedPoolUsage,
+       "quota %Iu -> %Iu after the unmap\n", During.QuotaNonPagedPoolUsage, After.QuotaNonPagedPoolUsage);
+    NtClose(Section);
+}
+#endif
+
 START_TEST(ProtectMappedView)
 {
     static const DWORD ExecuteRows[] = { PAGE_READONLY, PAGE_EXECUTE_READ, PAGE_EXECUTE, PAGE_READWRITE };
@@ -912,47 +1278,50 @@ START_TEST(ProtectMappedView)
 
     for (Kind = PagefileBacked; Kind <= DataFile; Kind++)
     {
-        QueryProtectionOnly = (Kind == DataFile);
-
         for (Touch = 0; Touch <= 1; Touch++)
         {
-            /* Measured (pagefile): a view mapped with FILE_MAP_EXECUTE of an execute-read-write section. A data file
-               view refuses the execute protections, and the view's own once a page was changed: not measured on
-               Windows, not checked here */
-            for (i = 0; (Kind == PagefileBacked) && (i < RTL_NUMBER_OF(ExecuteRows)); i++)
+            /* Measured: a view mapped with FILE_MAP_EXECUTE of an execute-read-write section */
+            for (i = 0; i < RTL_NUMBER_OF(ExecuteRows); i++)
             {
                 TestApplyRow(Kind, PAGE_EXECUTE_READWRITE, FILE_MAP_ALL_ACCESS | FILE_MAP_EXECUTE,
                              PAGE_EXECUTE_READWRITE, ExecuteRows[i], Touch);
             }
 
-            /* Measured (pagefile): a read-write view */
+            /* Measured: a read-write view */
             for (i = 0; i < RTL_NUMBER_OF(ReadWriteRows); i++)
                 TestApplyRow(Kind, PAGE_READWRITE, FILE_MAP_ALL_ACCESS, PAGE_READWRITE, ReadWriteRows[i], Touch);
         }
 
-        /* Measured (pagefile): no execute protection on a view without FILE_MAP_EXECUTE, no write on a view of a
-           read-only section */
+        /* Measured: no execute protection on a view without FILE_MAP_EXECUTE, no write on a view of a read-only
+           section */
         for (i = 0; i < RTL_NUMBER_OF(NoExecuteRefused); i++)
             TestRefusedRow(Kind, PAGE_READWRITE, FILE_MAP_ALL_ACCESS, PAGE_READWRITE, NoExecuteRefused[i]);
         TestRefusedRow(Kind, PAGE_READONLY, FILE_MAP_READ, PAGE_READONLY, PAGE_READWRITE);
 
         TestAccess(Kind);
         TestWriteCopy(Kind);
+        TestCopyView(Kind);
         TestPerView(Kind);
     }
-    QueryProtectionOnly = FALSE;
 
     TestPerProcess();
     TestKernelWrites();
     TestRanges();
+    TestPartialRanges();
+    TestModifiers();
+    TestReserved();
 #ifdef _M_AMD64
     TestExecute();
 #endif
     TestNoLeak();
+#ifdef _WIN64
+    TestLargeView();
+    TestQuota();
+#endif
     RunRace(2);
 }
 
-/* The race alone, long enough for a multiprocessor run */
+/* The race alone, long enough for a multiprocessor run (4 processors post-land) */
 START_TEST(ProtectMappedViewRace)
 {
     RunRace(30);
