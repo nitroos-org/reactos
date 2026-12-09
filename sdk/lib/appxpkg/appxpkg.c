@@ -2044,6 +2044,17 @@ static int compare_versions(const WORD a[4], const WORD b[4])
     return 0;
 }
 
+/* A name that registration makes a registry key of (a file type, the name of a file type association): no
+ * character below U+0020 and none that separates keys or that a file name cannot hold (\ / : * ? " < > |) */
+static BOOL key_name_ok(struct appxpkg_string s)
+{
+    DWORD i;
+
+    for (i = 0; i < s.len; i++)
+        if ((BYTE)s.text[i] < 0x20 || strchr("\\/:*?\"<>|", s.text[i])) return FALSE;
+    return TRUE;
+}
+
 /* a name of the manifest (UTF-8) through the path rules; LEN at most APPXPKG_MAX_PATH * 3 bytes */
 static DWORD manifest_path(struct appxpkg_string s, WCHAR *out, DWORD *out_len)
 {
@@ -2379,7 +2390,8 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
             kind = K_ALIASES;
         else if (s->sub[depth - 1] == APPXPKG_EXTENSION_FILE_TYPES && is(local, local_len, "FileTypeAssociation"))
         {
-            if (!(a = attr(attrs, count, NULL, "Name")) || !a->value_len || a->value_len > 100)
+            if (!(a = attr(attrs, count, NULL, "Name")) || !a->value_len || a->value_len > 100 ||
+                !key_name_ok(string_of(a)))
                 return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
             s->file_types = s->out->extension_count;
             if (!add_extension(s, APPXPKG_EXTENSION_FILE_TYPES, category, string_of(a))) return FALSE;
@@ -2479,7 +2491,7 @@ static BOOL manifest_end(void *context, int depth)
     case K_FILE_TYPE:
         while (text.len && xml_space(*text.text)) text.text++, text.len--;
         while (text.len && xml_space(text.text[text.len - 1])) text.len--;
-        if (text.len < 2 || text.len > 64 || text.text[0] != '.')
+        if (text.len < 2 || text.len > 64 || text.text[0] != '.' || !key_name_ok(text))
             return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
         {
             struct appxpkg_string category = { "", 0 };

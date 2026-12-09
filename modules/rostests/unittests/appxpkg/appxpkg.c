@@ -815,6 +815,25 @@ static void test_manifest(void)
       "</Extensions>");
     M(APPXPKG_E_MANIFEST_EXTENSION, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "
       "EntryPoint=\"Windows.FullTrustApplication\"><Extensions><uap:Extension/></Extensions>");
+    /* file types and association names become registry keys: no key separator, no control character */
+    {
+        static const char *const types[] = { ".x\\shell\\open\\command", ".a/b", ".a\tb", ".a:b", ".a|b" };
+        static const char *const names[] = { "a\\b", "a/b", "a&#9;b", "a*b" };
+        char row[600];
+
+        for (i = 0; i < ARRAY(types) + ARRAY(names) + 1; i++)
+        {
+            sprintf(row, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+                    "<Extensions><uap:Extension Category=\"windows.fileTypeAssociation\"><uap:FileTypeAssociation "
+                    "Name=\"%s\"><uap:SupportedFileTypes><uap:FileType>%s</uap:FileType></uap:SupportedFileTypes>"
+                    "</uap:FileTypeAssociation></uap:Extension></Extensions>",
+                    i >= ARRAY(types) && i < ARRAY(types) + ARRAY(names) ? names[i - ARRAY(types)] : "tooldoc",
+                    i < ARRAY(types) ? types[i] : ".tar.gz");
+            status = manifest_row(app, row, NULL, NULL, NULL, NULL);
+            ok(status == (i < ARRAY(types) + ARRAY(names) ? APPXPKG_E_MANIFEST_EXTENSION : APPXPKG_OK),
+               "file type row %lu: status %lu\n", i, status);
+        }
+    }
     /* limits */
     many = malloc(110 * 120 + sizeof(default_manifest));
     p = many + sprintf(many, "<Applications>");
