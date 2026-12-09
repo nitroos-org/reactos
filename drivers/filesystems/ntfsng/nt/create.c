@@ -707,10 +707,13 @@ BOOLEAN NgValidName(PCUNICODE_STRING Name)
     return TRUE;
 }
 
-/* Characters no path component may hold (after the stream suffix is split off). */
+/* Characters no path component may hold (after the stream suffix is split off), and the name "..": the
+ * parent is reached by dropping a component, never by a name, so an NT name that still carries one is invalid. */
 static BOOLEAN NgBadComponent(PCUNICODE_STRING Comp)
 {
     USHORT i;
+    if (Comp->Length == 2 * sizeof(WCHAR) && Comp->Buffer[0] == L'.' && Comp->Buffer[1] == L'.')
+        return TRUE;
     for (i = 0; i < Comp->Length / sizeof(WCHAR); i++)
     {
         WCHAR c = Comp->Buffer[i];
