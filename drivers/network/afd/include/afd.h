@@ -286,6 +286,11 @@ typedef struct _AFD_FCB {
      * the close (which cancels the send and drops the window) waits until the transport has taken them all */
     BOOLEAN CloseDrain;
     WORK_QUEUE_ITEM CloseDrainItem;
+    /* While CloseDrain is set: the socket is on the list of held sockets (under AfdCloseHoldLock), the bytes it was
+     * counted with, and the time (ms) the transport last took bytes of the window */
+    LIST_ENTRY CloseHoldEntry;
+    ULONG CloseHoldBytes;
+    ULONG CloseHoldProgress;
     NTSTATUS SendDeferredStatus;
     ULONG_PTR SendDeferredBytes;
     /* ReceiveComplete runs in a loop: a receive the transport finishes inside the call that starts it
@@ -502,6 +507,9 @@ VOID AfdCheckPeerReset( PAFD_FCB FCB );
 VOID AfdHoldCloseForSend( PAFD_FCB FCB );
 VOID AfdReleaseCloseHold( PAFD_FCB FCB );
 VOID AfdKickSendWindow( PAFD_FCB FCB );
+VOID AfdCloseHoldProgress( PAFD_FCB FCB );
+VOID AfdCloseHoldInit( VOID );
+VOID AfdCloseHoldShutdown( VOID );
 PVOID GetLockedData( PIRP Irp, PIO_STACK_LOCATION IrpSp );
 BOOLEAN AfdRequestLengthValid( PIRP Irp, PIO_STACK_LOCATION IrpSp, ULONG MinLength );
 NTSTATUS LeaveIrpUntilLater( PAFD_FCB FCB, PIRP Irp, UINT Function );

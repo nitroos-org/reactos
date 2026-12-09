@@ -711,6 +711,8 @@ static NTSTATUS NTAPI SendComplete
     FCB->SendCompleteActive = TRUE;
     for(;;) {
         FCB->SendDeferred = FALSE;
+        if (NT_SUCCESS(Status) && Sent != 0)
+            AfdCloseHoldProgress(FCB);
         AfdSendCompleted( FCB, Status, Sent );
         if( !FCB->SendDeferred )
             break;
