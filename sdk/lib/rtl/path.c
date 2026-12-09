@@ -1203,11 +1203,13 @@ RtlpDosPathNameToRelativeNtPathName_Ustr(IN BOOLEAN HaveRelative,
     /* Capture input string */
     CapturedDosName = *DosName;
 
-    /* Check for the presence or absence of the NT prefix "\\?\" form */
+    /* Check for the presence or absence of the NT prefix "\\?\" form; a name that already is an NT name ("\??\"
+       followed by something) is taken as it is too, as since Windows Vista */
     // if (!RtlPrefixUnicodeString(&RtlpWin32NtRootSlash, &CapturedDosName, FALSE))
     if ((CapturedDosName.Length <= RtlpWin32NtRootSlash.Length) ||
         (CapturedDosName.Buffer[0] != RtlpWin32NtRootSlash.Buffer[0]) ||
-        (CapturedDosName.Buffer[1] != RtlpWin32NtRootSlash.Buffer[1]) ||
+        ((CapturedDosName.Buffer[1] != RtlpWin32NtRootSlash.Buffer[1]) &&
+         (CapturedDosName.Buffer[1] != RtlpDosDevicesPrefix.Buffer[1])) ||
         (CapturedDosName.Buffer[2] != RtlpWin32NtRootSlash.Buffer[2]) ||
         (CapturedDosName.Buffer[3] != RtlpWin32NtRootSlash.Buffer[3]))
     {
