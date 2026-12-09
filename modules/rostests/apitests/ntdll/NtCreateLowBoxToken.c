@@ -26,7 +26,8 @@
  * SeChangeNotifyPrivilege disabled or deleted, keeps of the two only what it has, as it has it; capability SIDs of
  * other shapes (S-1-15-3 with 1, 3 to 9 or 11 and more sub-authorities, ten without 1024) are refused; a lowbox
  * token is refused as the source also for a caller that is not in an AppContainer, and a lowbox process is refused
- * with a source token that is not a lowbox token and while it impersonates one.
+ * with a source token that is not a lowbox token and while it impersonates one; a lowbox process (which holds no
+ * SeImpersonatePrivilege) that impersonates a token of a higher integrity level gets an identification-level copy.
  * Runs as a native and as a WoW64 (32-bit) process.
  */
 
@@ -1021,8 +1022,9 @@ static void TestNestingImpersonating(void)
 #define CHILD_CHILD_PACKAGE 0x0040  /* own token, a child package of its own: refused */
 #define CHILD_PLAIN         0x0080  /* a token that is no lowbox token, handed down: refused */
 #define CHILD_IMPERSONATING 0x0100  /* that token while it impersonates a copy of it: refused */
-#define CHILD_ALL           0x01FF
 #define CHILD_IMPERSONATED  0x0200  /* information: the impersonation took */
+#define CHILD_LEVEL_LIMITED 0x0400  /* that impersonation is below SecurityImpersonation (the token is above its level) */
+#define CHILD_ALL           (0x01FF | CHILD_LEVEL_LIMITED)
 
 static ULONG ChildRow(const char *What, NTSTATUS Status, PHANDLE Token, ULONG Bit)
 {
@@ -1030,6 +1032,28 @@ static ULONG ChildRow(const char *What, NTSTATUS Status, PHANDLE Token, ULONG Bi
     if (NT_SUCCESS(Status))
         NtClose(*Token);
     return Status == STATUS_ACCESS_DENIED ? Bit : 0;
+}
+
+/*
+ * The level at which the thread impersonates the plain token handed down. That token is above the child's integrity
+ * level and the child's token holds no SeImpersonatePrivilege (it is gone from a lowbox token), so the thread gets
+ * no more than an identification-level copy: it may not act as that token.
+ */
+static ULONG ChildImpersonationLevel(void)
+{
+    SECURITY_IMPERSONATION_LEVEL Level = SecurityDelegation;
+    HANDLE Thread;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = NtOpenThreadToken(NtCurrentThread(), TOKEN_QUERY, TRUE, &Thread);
+    printf("lowbox child: open the thread token: 0x%lx\n", Status);
+    if (!NT_SUCCESS(Status))
+        return 0;
+    Status = NtQueryInformationToken(Thread, TokenImpersonationLevel, &Level, sizeof(Level), &Length);
+    NtClose(Thread);
+    printf("lowbox child: impersonation level: 0x%lx, %d\n", Status, (int)Level);
+    return (NT_SUCCESS(Status) && Level < SecurityImpersonation) ? CHILD_LEVEL_LIMITED : 0;
 }
 
 static ULONG RunChild(HANDLE PlainPrimary, HANDLE PlainImpersonation)
@@ -1070,7 +1094,9 @@ static ULONG RunChild(HANDLE PlainPrimary, HANDLE PlainImpersonation)
     Status = NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &PlainImpersonation, sizeof(HANDLE));
     printf("lowbox child: impersonate the plain token: 0x%lx\n", Status);
     if (NT_SUCCESS(Status))
-        Result |= CHILD_IMPERSONATED;
+        Result |= CHILD_IMPERSONATED | ChildImpersonationLevel();
+    else
+        Result |= CHILD_LEVEL_LIMITED; /* not impersonated at all: not at its level either */
     Result |= ChildRow("impersonating, plain token, other package",
                        CreateLowBox(PlainPrimary, &Package2, 0, NULL, 0, NULL, &Token), &Token, CHILD_IMPERSONATING);
     Token = NULL;
