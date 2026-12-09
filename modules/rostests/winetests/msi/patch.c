@@ -140,6 +140,28 @@ static const struct msi_table tables[] =
     ADD_TABLE( condition )
 };
 
+/* A second disk of the product whose last sequence is above the sequence of the files of the patch and below the
+   last sequence of the media of the patch */
+static const char media_two_dat[] =
+    "DiskId\tLastSequence\tDiskPrompt\tCabinet\tVolumeLabel\tSource\n"
+    "i2\ti4\tL64\tS255\tS32\tS72\n"
+    "Media\tDiskId\n"
+    "1\t1\t\t\tDISK1\t\n"
+    "3\t6000\t\t\tDISK3\t\n";
+
+static const struct msi_table tables_two_media[] =
+{
+    ADD_TABLE( directory ),
+    ADD_TABLE( file ),
+    ADD_TABLE( component ),
+    ADD_TABLE( feature ),
+    ADD_TABLE( feature_comp ),
+    ADD_TABLE( property ),
+    ADD_TABLE( install_exec_seq ),
+    { "media.idt", media_two_dat, sizeof(media_two_dat) },
+    ADD_TABLE( condition )
+};
+
 static BOOL get_program_files_dir( char *buf, char *buf2 )
 {
     HKEY hkey;
@@ -469,6 +491,15 @@ static const WCHAR t2_data0[] = { /* File */
 static const WCHAR t2_data1[] = { /* Media */
     0x0601, 0x8002, 0x03e9, 0x8000, 0x0000, 0x000d, 0x0000, 0x000e
 };
+/* The same changes, with the files of the patch at sequence 5000 and 5001 and the last sequence of the media of the
+   patch 10001 */
+static const WCHAR t2_data0_seq[] = { /* File */
+    0x00c0, 0x0001, 0x9000, 0x9388, 0x0801, 0x0002, 0x0003, 0x0002,
+    0x03e8, 0x8000, 0x0000, 0x0000, 0x9000, 0x9389
+};
+static const WCHAR t2_data1_seq[] = { /* Media */
+    0x0601, 0x8002, 0x2711, 0x8000, 0x0000, 0x000d, 0x0000, 0x000e
+};
 static const WCHAR t2_data2[] = { /* _Columns */
     0x0401, 0x000f, 0x0000, 0x0010, 0xad48, 0x0401, 0x000f, 0x0000, /* 0x0401 = add row (1), 4 shorts */
     0x0011, 0xa502, 0x0401, 0x000f, 0x0000, 0x0012, 0x8104, 0x0401,
@@ -592,6 +623,22 @@ static const struct table_data table_transform2_data[] = {
     { t2_name12, t2_data12, sizeof t2_data12 },
 };
 
+static const struct table_data table_transform2_seq_data[] = {
+    { t2_name0, t2_data0_seq, sizeof t2_data0_seq },
+    { t2_name1, t2_data1_seq, sizeof t2_data1_seq },
+    { t2_name2, t2_data2, sizeof t2_data2 },
+    { t2_name3, t2_data3, sizeof t2_data3 },
+    { t2_name4, t2_data4, sizeof t2_data4 },
+    { t2_name5, t2_data5, sizeof t2_data5 },
+    { t2_name6, t2_data6, sizeof t2_data6 },
+    { t2_name7, t2_data7, sizeof t2_data7 - 1 },
+    { t2_name8, t2_data8, sizeof t2_data8 },
+    { t2_name9, t2_data9, sizeof t2_data9 },
+    { t2_name10, t2_data10, sizeof t2_data10 },
+    { t2_name11, t2_data11, sizeof t2_data11 },
+    { t2_name12, t2_data12, sizeof t2_data12 },
+};
+
 static void write_tables( IStorage *stg, const struct table_data *tables, UINT num_tables )
 {
     IStream *stm;
@@ -614,7 +661,7 @@ static void write_tables( IStorage *stg, const struct table_data *tables, UINT n
     }
 }
 
-static void create_patch( const char *filename )
+static void create_patch_with( const char *filename, const struct table_data *transform2, UINT num_transform2 )
 {
     IStorage *stg = NULL, *stg1 = NULL, *stg2 = NULL;
     WCHAR *filenameW;
@@ -655,9 +702,14 @@ static void create_patch( const char *filename )
     r = IStorage_SetClass( stg2, &CLSID_MsiTransform );
     ok( r == S_OK, "failed to set storage type %#lx\n", r );
 
-    write_tables( stg2, table_transform2_data, ARRAY_SIZE( table_transform2_data ));
+    write_tables( stg2, transform2, num_transform2 );
     IStorage_Release( stg2 );
     IStorage_Release( stg );
+}
+
+static void create_patch( const char *filename )
+{
+    create_patch_with( filename, table_transform2_data, ARRAY_SIZE( table_transform2_data ));
 }
 
 static void test_simple_patch( void )
@@ -835,6 +887,62 @@ static void test_simple_patch( void )
     ok( !delete_pf( "msitest\\patch.txt", TRUE ), "file not removed\n" );
     ok( !delete_pf( "msitest\\file.txt", TRUE ), "file not removed\n" );
     ok( !delete_pf( "msitest", FALSE ), "directory not removed\n" );
+
+cleanup:
+    DeleteFileA( msifile );
+    DeleteFileA( mspfile );
+    DeleteFileA( "msitest\\patch.txt" );
+    RemoveDirectoryA( "msitest" );
+}
+
+/*
+ * The files of a patch are numbered within the media of the patch; a disk of the product whose last sequence is above
+ * them must not take them, also when the last sequence of the media of the patch is 10000 or more.
+ */
+static void test_patch_media_sequence( void )
+{
+    UINT r;
+    DWORD size;
+
+    if (!is_process_elevated())
+    {
+        skip("process is limited\n");
+        return;
+    }
+
+    CreateDirectoryA( "msitest", NULL );
+    create_file( "msitest\\patch.txt", 1000 );
+
+    create_database_suminfo( msifile, tables_two_media, ARRAY_SIZE(tables_two_media) );
+    create_patch_with( mspfile, table_transform2_seq_data, ARRAY_SIZE( table_transform2_seq_data ));
+
+    MsiSetInternalUI( INSTALLUILEVEL_NONE, NULL );
+
+    r = MsiInstallProductA( msifile, "DISABLE_FEATURE=1" );
+    if (r != ERROR_SUCCESS)
+    {
+        skip("Product installation failed with error code %u\n", r);
+        goto cleanup;
+    }
+
+    size = get_pf_file_size( "msitest\\patch.txt" );
+    ok( size == 1000, "expected 1000, got %lu\n", size );
+
+    r = MsiApplyPatchA( mspfile, NULL, INSTALLTYPE_DEFAULT, NULL );
+    ok( r == ERROR_SUCCESS, "expected ERROR_SUCCESS, got %u\n", r );
+
+    /* both files come from the cabinet of the patch, not from the other disk of the product */
+    size = get_pf_file_size( "msitest\\patch.txt" );
+    ok( size == 1002, "expected 1002, got %lu\n", size );
+    size = get_pf_file_size( "msitest\\file.txt" );
+    ok( size == 1000, "expected 1000, got %lu\n", size );
+
+    r = MsiInstallProductA( msifile, "REMOVE=ALL" );
+    ok( r == ERROR_SUCCESS, "expected ERROR_SUCCESS, got %u\n", r );
+
+    delete_pf( "msitest\\patch.txt", TRUE );
+    delete_pf( "msitest\\file.txt", TRUE );
+    delete_pf( "msitest", FALSE );
 
 cleanup:
     DeleteFileA( msifile );
@@ -1276,6 +1384,7 @@ START_TEST(patch)
     get_program_files_dir( PROG_FILES_DIR, COMMON_FILES_DIR );
 
     test_simple_patch();
+    test_patch_media_sequence();
     test_MsiOpenDatabase();
     test_system_tables();
     test_patch_registration();
