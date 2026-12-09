@@ -34,10 +34,18 @@ User32CallSendAsyncProcForKernel(PVOID Arguments, ULONG ArgumentLength)
         return(STATUS_INFO_LENGTH_MISMATCH);
     }
 
-    CallbackArgs->Callback(CallbackArgs->Wnd,
-                           CallbackArgs->Msg,
-                           CallbackArgs->Context,
-                           CallbackArgs->Result);
+    _SEH2_TRY
+    {
+        CallbackArgs->Callback(CallbackArgs->Wnd,
+                               CallbackArgs->Msg,
+                               CallbackArgs->Context,
+                               CallbackArgs->Result);
+    }
+    _SEH2_EXCEPT(IntCallbackFaultFilter("sendasyncproc", CallbackArgs->Msg, _SEH2_GetExceptionInformation()))
+    {
+        /* not reached: the filter never accepts the exception */
+    }
+    _SEH2_END;
     return(STATUS_SUCCESS);
 }
 
