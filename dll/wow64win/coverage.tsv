@@ -258,7 +258,7 @@ NtUserSetThreadDesktop	A+S	generated	typed arguments; handle policy; measured la
 NtUserSetThreadLayoutHandles	A+S	generated	typed arguments; handle policy; measured layouts
 NtUserSetThreadState	A	generated	typed arguments; handle policy; measured layouts
 NtUserSetTimer	A+s	generated	typed arguments; handle policy; measured layouts
-NtUserSetWinEventHook	C+S	unsupported	requires private structure or selector translation
+NtUserSetWinEventHook	C+S	manual	see user.c, userextra.c, gdi.c and the bucket files
 NtUserSetWindowFNID	A+S	generated	typed arguments; handle policy; measured layouts
 NtUserSetWindowLong	D+S	manual	see user.c, userextra.c, gdi.c and the bucket files
 NtUserSetWindowLongPtr	D+S	unsupported	no i386 service entry

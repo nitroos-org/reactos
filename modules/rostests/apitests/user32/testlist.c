@@ -242,6 +242,7 @@ extern void func_VirtualKey(void);
 extern void func_Wow64WinArguments(void);
 extern void func_WinEventHook(void);
 extern void func_WinEventInContext(void);
+extern void func_WinEventWow64(void);
 extern void func_XprocMessages(void);
 extern void func_WindowStationAtomFailure(void);
 extern void func_WindowStationLeak(void);
@@ -526,6 +527,7 @@ const struct test winetest_testlist[] =
     { "Wow64WinArguments", func_Wow64WinArguments },
     { "WinEventHook", func_WinEventHook },
     { "WinEventInContext", func_WinEventInContext },
+    { "WinEventWow64", func_WinEventWow64 },
     { "XprocMessages", func_XprocMessages },
     { "WindowStationAtomFailure", func_WindowStationAtomFailure },
     { "WindowStationLeak", func_WindowStationLeak },
