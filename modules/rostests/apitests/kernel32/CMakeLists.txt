@@ -42,6 +42,7 @@ list(APPEND SOURCE
     CalendarDayNames.c
     CalendarInfo.c
     CompareStringEqualPrefix.c
+    ConditionVariableEndedSleeper.c
     ConsoleCP.c
     CopyFile2.c
     CopyFile2Identity.c
