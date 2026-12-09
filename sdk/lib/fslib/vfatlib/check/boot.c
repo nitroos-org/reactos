@@ -54,11 +54,18 @@
  * of contiguous clusters (up to 1 MiB), not one entry at a time: every fs_read goes to the device in whole sectors,
  * so a read per entry costs a device read per 32 bytes, and creating a file for each orphan chain (reclaim_file)
  * read the whole root directory that way once or twice per chain.
+ *
+ * The walk always goes to the end of the chain (the slot search used to stop at the first free slot). A chain
+ * with a loop cannot reach it from reclaim_file or write_volume_label: scan_root has checked the root directory
+ * before, and check_file cuts a chain that comes back to a cluster it already owns (the root directory owns it
+ * itself, so the cluster before is made the end of the chain). The walk is bounded by the number of clusters of
+ * the volume all the same, so that a chain that is not repaired ends the check with a message, not never.
  */
 static int scan_rootdir(DOS_FS * fs, const char *name, off_t * free_offset, uint32_t * last)
 {
     uint32_t clu_num = fs->root_cluster, cur, next, n;
     uint32_t max_run = (1 << 20) / fs->cluster_size;
+    uint32_t walked = 0;
     int clash = 0;
 
     *free_offset = 0;
@@ -77,6 +84,10 @@ static int scan_rootdir(DOS_FS * fs, const char *name, off_t * free_offset, uint
 	    n++;
 	}
 	*last = cur;
+
+	walked += n;
+	if (walked > fs->data_clusters)
+	    die("The chain of the root directory is longer than the volume (it has a loop)");
 
 	entries = alloc(n * fs->cluster_size);
 	fs_read(start, n * fs->cluster_size, entries);
