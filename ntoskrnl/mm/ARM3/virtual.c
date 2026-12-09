@@ -3791,6 +3791,39 @@ MiProtectViewPte(IN PMMVAD Vad,
 }
 
 /*
+ * A page of a view of a pagefile-backed section that MEM_COMMIT commits gets the protection of the commit: in the
+ * view's table, and in its PTE if a refused access already made it point to the prototype PTE (it cannot be valid:
+ * the page was not committed). The working set lock is held.
+ */
+static
+VOID
+MiSetCommittedViewPageProtection(IN PEPROCESS Process,
+                                 IN PMMVAD Vad,
+                                 IN ULONG_PTR Va,
+                                 IN ULONG ProtectionMask)
+{
+    MM_TB_FLUSH_LIST FlushList;
+    PMMPFN ReleasePfn[1];
+    ULONG ReleaseCount = 0;
+    PMMPTE PointerPte;
+    MMPTE TempPte;
+
+    MmInitializeTbFlushList(&FlushList, FALSE);
+    PointerPte = MiGetExistingUserPte(Va, Process, &FlushList, ReleasePfn, &ReleaseCount);
+    if (PointerPte != NULL)
+    {
+        TempPte = *PointerPte;
+        ASSERT(TempPte.u.Hard.Valid == 0);
+        if (TempPte.u.Soft.Prototype)
+        {
+            TempPte.u.Soft.Protection = ProtectionMask;
+            MI_WRITE_INVALID_PTE(PointerPte, TempPte);
+        }
+    }
+    MiSetViewPageProtection(Vad, Va >> PAGE_SHIFT, ProtectionMask);
+}
+
+/*
  * NtProtectVirtualMemory on pages of a view of a pagefile-backed section, after the checks every view gets; the old
  * protection is that of the first page. The address space lock is held. Every PTE that changed while it was valid
  * is flushed from the TB of the processors that run the process
@@ -6806,11 +6839,12 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     SIZE_T QuotaCharge = 0, QuotaFree = 0;
     SIZE_T CommitPages = 0;
     SIZE_T VadSize = sizeof(MMVAD_LONG);
-    BOOLEAN Attached = FALSE, ChangeProtection = FALSE, QuotaCharged = FALSE;
+    BOOLEAN Attached = FALSE, ChangeProtection = FALSE, QuotaCharged = FALSE, SetViewProtection;
     MMPTE TempPte;
     PMMPTE PointerPte, LastPte;
     PMMPDE PointerPde;
     TABLE_SEARCH_RESULT Result;
+    ULONG_PTR Va;
     PAGED_CODE();
 
     /* The call target bit goes with an execute protection only, and has no effect here */
@@ -7516,6 +7550,22 @@ RetryCommit:
         }
 
         //
+        // The pages this commits get the protection of the commit (Windows 10 19045 measured: a page of a
+        // read-write view committed PAGE_READONLY is read-only). Another protection than the view's needs the
+        // view's protection table, allocated before anything is committed
+        //
+        if (MiIsPrototypeViewVad(FoundVad) &&
+            (ProtectionMask != FoundVad->u.VadFlags.Protection) &&
+            (MiGetViewProtectionTable(FoundVad) == NULL))
+        {
+            Status = MiAllocateViewProtection(Process,
+                                              FoundVad,
+                                              FoundVad->EndingVpn - FoundVad->StartingVpn + 1);
+            if (!NT_SUCCESS(Status))
+                goto FailPath;
+        }
+
+        //
         // Compute PTE addresses and the quota charge, then grab the commit lock
         //
         PointerPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(FoundVad, StartingAddress >> PAGE_SHIFT);
@@ -7563,13 +7613,20 @@ RetryCommit:
         //
         TempPte = FoundVad->ControlArea->Segment->SegmentPteTemplate;
         ASSERT(TempPte.u.Long != 0);
+        SetViewProtection = MiIsPrototypeViewVad(FoundVad) && (MiGetViewProtectionTable(FoundVad) != NULL);
+        if (SetViewProtection)
+            MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
+        Va = StartingAddress;
         while (PointerPte <= LastPte)
         {
             //
-            // For each non-already-committed page, write the invalid template PTE
+            // For each non-already-committed page, write the invalid template PTE. The page has the
+            // protection of the commit before it can be reached
             //
             if (PointerPte->u.Long == 0)
             {
+                if (SetViewProtection)
+                    MiSetCommittedViewPageProtection(Process, FoundVad, Va, ProtectionMask);
                 MI_WRITE_INVALID_PTE(PointerPte, TempPte);
             }
             else
@@ -7577,7 +7634,10 @@ RetryCommit:
                 QuotaFree++;
             }
             PointerPte++;
+            Va += PAGE_SIZE;
         }
+        if (SetViewProtection)
+            MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
 
         //
         // Now do the commit accounting and release the lock
