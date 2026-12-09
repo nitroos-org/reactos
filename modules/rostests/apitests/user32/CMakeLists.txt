@@ -80,6 +80,7 @@ list(APPEND SOURCE
     ForegroundIdleHook.c
     HookFamilies.c
     HungWindow.c
+    WindowMoveSubtree.c
     WindowNestingLimit.c
     WindowPosChanged.c
     WindowRgnHandles.c
