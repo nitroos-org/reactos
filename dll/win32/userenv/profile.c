@@ -25,6 +25,37 @@ LONG WINAPI RegDeleteTreeW(HKEY hKey, LPCWSTR lpSubKey);
 
 /* FUNCTIONS ***************************************************************/
 
+/*
+ * The name of the folder under the profiles directory for an account whose plain name is taken by a folder that
+ * is not its own: "NAME.COMPUTERNAME" first, then "NAME.COMPUTERNAME.000", ".001" and so on (dwIndex 0, 1, 2 ...).
+ *
+ * VERIFY ON ORACLE: this form is provisional. Windows is believed to append the computer name (or the domain name)
+ * and then a number, but the exact form is not measured. It is only here, so the measured one is a change of this
+ * function alone.
+ */
+static
+BOOL
+BuildProfileFolderName(
+    _In_ PCWSTR pszUserName,
+    _In_ DWORD dwIndex,
+    _Out_writes_(cchName) PWSTR pszName,
+    _In_ DWORD cchName)
+{
+    WCHAR szComputer[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD dwSize = ARRAYSIZE(szComputer);
+
+    if (!GetComputerNameW(szComputer, &dwSize))
+        szComputer[0] = UNICODE_NULL;
+
+    if (szComputer[0] == UNICODE_NULL)
+        return SUCCEEDED(StringCchPrintfW(pszName, cchName, L"%s.%03lu", pszUserName, dwIndex));
+
+    if (dwIndex == 0)
+        return SUCCEEDED(StringCchPrintfW(pszName, cchName, L"%s.%s", pszUserName, szComputer));
+
+    return SUCCEEDED(StringCchPrintfW(pszName, cchName, L"%s.%s.%03lu", pszUserName, szComputer, dwIndex - 1));
+}
+
 BOOL
 AppendSystemPostfix(LPWSTR lpName,
                     DWORD dwMaxLength)
@@ -667,6 +698,27 @@ HiveFileMissing(
     WIN32_FILE_ATTRIBUTE_DATA Data;
 
     return !GetFileAttributesExW(pszPath, GetFileExInfoStandard, &Data);
+}
+
+/* Is there something at this path, whatever it is? A reparse point is not followed. */
+static
+BOOL
+ProfilePathExists(
+    _In_ PCWSTR pszPath)
+{
+    HANDLE hObject;
+    DWORD dwError;
+
+    hObject = CreateFileW(pszPath, FILE_READ_ATTRIBUTES,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                          FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (hObject != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(hObject);
+        return TRUE;
+    }
+    dwError = GetLastError();
+    return dwError != ERROR_FILE_NOT_FOUND && dwError != ERROR_PATH_NOT_FOUND;
 }
 
 /* Is there an entry that an earlier temporary profile put aside ("<SID>.bak")? */
@@ -1886,7 +1938,11 @@ CreateUserProfileExW(
 
             for (i = 0; i < 1000; i++)
             {
-                _swprintf(szUserProfileName, L"%s.%03u", lpUserName, i);
+                if (!BuildProfileFolderName(lpUserName, i, szUserProfileName, ARRAYSIZE(szUserProfileName)))
+                {
+                    SetLastError(ERROR_BUFFER_OVERFLOW);
+                    return FALSE;
+                }
 
                 StringCbCopyW(szUserProfilePath, sizeof(szUserProfilePath), szProfilesPath);
                 StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), L"\\");
@@ -2943,7 +2999,8 @@ cleanup:
 static VOID
 UpgradeProfileSecurity(
     _In_ HANDLE hToken,
-    _In_ PCWSTR pszProfilePath)
+    _In_ PCWSTR pszProfilePath,
+    _In_ BOOL bUserDirectory)
 {
     WCHAR szPath[MAX_PATH], szRaw[MAX_PATH];
     DWORD dwLength, dwType;
@@ -2972,6 +3029,10 @@ UpgradeProfileSecurity(
         RegCloseKey(hKey);
     }
 
+    /* A folder that is not this account's (bUserDirectory FALSE) is left exactly as it is */
+    if (!bUserDirectory)
+        return;
+
     pUserSid = GetUserSid(hToken);
     if (pUserSid)
     {
@@ -2991,6 +3052,7 @@ LoadUserProfileW(
     _Inout_ LPPROFILEINFOW lpProfileInfo)
 {
     WCHAR szUserHivePath[MAX_PATH];
+    WCHAR szNewDir[MAX_PATH];
     DWORD dwLength;
     PTOKEN_USER UserSid = NULL;
     UNICODE_STRING SidString = { 0, 0, NULL };
@@ -2998,6 +3060,9 @@ LoadUserProfileW(
     DWORD dwError = MAXDWORD;
     BOOL bLoaded;
     BOOL bTemporary = FALSE;
+    BOOL bForeign = FALSE;
+    BOOL bService = FALSE;
+    BOOL bUserDirectory = TRUE;
     BOOL ret = FALSE;
 
     DPRINT("LoadUserProfileW(%p %p)\n", hToken, lpProfileInfo);
@@ -3064,6 +3129,8 @@ LoadUserProfileW(
             if (pTokenSid)
                 LocalFree(pTokenSid);
 
+            bService = (pszServiceName != NULL);
+
             if (pszServiceName)
             {
                 if (!GetServiceProfilePath(pszServiceName,
@@ -3086,12 +3153,55 @@ LoadUserProfileW(
                 StringCbCatW(szUserHivePath, sizeof(szUserHivePath), lpProfileInfo->lpUserName);
             }
 
-            UpgradeProfileSecurity(hToken, szUserHivePath);
+            if (ProfileListEntryExists(SidString.Buffer))
+            {
+                /* The entry names the folder: not "Users\NAME" when the account has its profile in another one */
+                WCHAR szRaw[MAX_PATH], szEntryPath[MAX_PATH];
+
+                if (!IsTemporaryProfileEntry(SidString.Buffer) &&
+                    ReadProfileImagePath(SidString.Buffer, szRaw, ARRAYSIZE(szRaw)) &&
+                    ExpandEnvironmentStringsW(szRaw, szEntryPath, ARRAYSIZE(szEntryPath)) &&
+                    szEntryPath[0] != UNICODE_NULL)
+                {
+                    StringCbCopyW(szUserHivePath, sizeof(szUserHivePath), szEntryPath);
+                }
+                else
+                {
+                    /* A temporary profile or an entry without a usable path: nothing says that the folder of the
+                       plain name is this account's, so it is not given the DACL of this account below */
+                    bUserDirectory = FALSE;
+                }
+            }
+            else if (!bService && ProfilePathExists(szUserHivePath))
+            {
+                /*
+                 * No entry, but something is in the way of the account's folder. If the folder or a hive in it was
+                 * not made by the account, SYSTEM or an administrator it is another account's (or somebody's plant):
+                 * it is left exactly as it is, not even given the DACL of this account below, and the account gets
+                 * a folder of its own. (The folder of a service account has a fixed place below ServiceProfiles and
+                 * keeps the rules it had: it is checked by the repair below and refused, not moved.)
+                 */
+                PSID pAccount = GetUserSid(hToken);
+                WCHAR szHiveFile[MAX_PATH];
+
+                bForeign = !pAccount || !ProfileObjectIsTrusted(szUserHivePath, pAccount, TRUE, FALSE);
+                if (!bForeign &&
+                    SUCCEEDED(StringCchPrintfW(szHiveFile, ARRAYSIZE(szHiveFile), L"%s\\ntuser.dat", szUserHivePath)) &&
+                    !HiveFileMissing(szHiveFile) &&
+                    !ProfileObjectIsTrusted(szHiveFile, pAccount, FALSE, FALSE))
+                {
+                    bForeign = TRUE;
+                }
+                if (pAccount)
+                    LocalFree(pAccount);
+            }
+
+            UpgradeProfileSecurity(hToken, szUserHivePath, bUserDirectory && !bForeign);
         }
 
         /* The profile directory exists with its hive but the profile list lost the entry (power loss
            after the first logon): write the entry again, the profile itself is kept as it is */
-        if (!lpProfileInfo->lpProfilePath)
+        if (!lpProfileInfo->lpProfilePath && !bForeign)
         {
             WCHAR szHive[MAX_PATH];
 
@@ -3107,19 +3217,54 @@ LoadUserProfileW(
                  * Without an entry nothing says that this folder is this account's. Whoever could create it before the
                  * first logon can name the account in its DACL and put a hive there: it is taken (and its hive loaded)
                  * only when the folder and the hive belong to the account, SYSTEM or the Administrators and are no
-                 * reparse points. Anything else ends the logon here, with the hive not loaded.
+                 * reparse points. Anything else is left alone: the account gets a folder of its own below.
                  */
                 if (!pAccount || !ProfileFilesAreTrusted(szUserHivePath, pAccount))
                 {
                     DPRINT1("%S is not a profile folder this account may take over\n", szUserHivePath);
-                    if (pAccount)
-                        LocalFree(pAccount);
-                    dwError = ERROR_ACCESS_DENIED;
-                    goto cleanup;
+                    if (bService)
+                    {
+                        /* No other folder to go to: the logon ends here, with the hive not loaded */
+                        if (pAccount)
+                            LocalFree(pAccount);
+                        dwError = ERROR_ACCESS_DENIED;
+                        goto cleanup;
+                    }
+                    bForeign = TRUE;
                 }
-                LocalFree(pAccount);
-                RestoreProfileListEntry(hToken, SidString.Buffer, szUserHivePath);
+                else
+                {
+                    RestoreProfileListEntry(hToken, SidString.Buffer, szUserHivePath);
+                }
+                if (pAccount)
+                    LocalFree(pAccount);
             }
+        }
+
+        /* The folder of the plain name is taken: the account's own profile is made in another (this is the same
+           code path as for a first logon: its folder, hive, DACL and profile list entry). The folder in the way
+           is not read, written or loaded. */
+        if (bForeign)
+        {
+            PSID pAccount = GetUserSid(hToken);
+
+            if (!pAccount)
+            {
+                dwError = GetLastError();
+                goto cleanup;
+            }
+            ret = CreateUserProfileExW(pAccount, lpProfileInfo->lpUserName, NULL, szNewDir, ARRAYSIZE(szNewDir), FALSE);
+            dwError = GetLastError();
+            LocalFree(pAccount);
+            if (!ret)
+            {
+                DPRINT1("CreateUserProfileExW() failed (Error %lu)\n", dwError);
+                if (dwError == ERROR_SUCCESS)
+                    dwError = ERROR_INTERNAL_ERROR;
+                goto cleanup;
+            }
+            ret = FALSE;
+            StringCbCopyW(szUserHivePath, sizeof(szUserHivePath), szNewDir);
         }
 
         /* Create user hive name */
@@ -3167,14 +3312,17 @@ LoadUserProfileW(
                 goto cleanup;
             }
 
-            /* Create profile */
-            ret = CreateUserProfileW(UserSid->User.Sid, lpProfileInfo->lpUserName);
+            /* Create profile; its folder is not the plain name when that is taken */
+            ret = CreateUserProfileExW(UserSid->User.Sid, lpProfileInfo->lpUserName, NULL,
+                                       szNewDir, ARRAYSIZE(szNewDir), FALSE);
             if (!ret)
             {
-                DPRINT1("CreateUserProfileW() failed\n");
+                DPRINT1("CreateUserProfileExW() failed\n");
                 goto cleanup;
             }
             ret = FALSE;
+            StringCbCatW(szNewDir, sizeof(szNewDir), L"\\ntuser.dat");
+            StringCbCopyW(szUserHivePath, sizeof(szUserHivePath), szNewDir);
         }
 
         /* Acquire restore privilege */
