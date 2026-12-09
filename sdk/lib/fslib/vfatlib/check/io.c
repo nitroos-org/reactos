@@ -471,9 +471,13 @@ static int fs_flush_cmp(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-/* The most that fs_flush holds in memory for the sectors it changes at a time */
+/*
+ * The most that fs_flush holds in memory for the sectors it changes at a time. Measured on a page file of 3.9 GB
+ * whose chain was released (16 000 FAT sectors, 8 MiB): 32 MiB, 4 MiB and 1 MiB take the same time (8.3 to 8.5 s
+ * of chkdsk), 256 KiB is 0.6 s slower: the changes are applied once per chunk.
+ */
 #ifndef FS_FLUSH_CHUNK
-#define FS_FLUSH_CHUNK (32u << 20)
+#define FS_FLUSH_CHUNK (1u << 20)
 #endif
 
 /* One read or write of len bytes at pos, in transfers of at most 1 MiB */
