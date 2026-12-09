@@ -42,6 +42,7 @@ extern void func_addresschange(void);
 extern void func_addrchange6(void);
 extern void func_connectbyname(void);
 extern void func_connectbylist(void);
+extern void func_acceptv6id(void);
 extern void func_asyncselect(void);
 extern void func_eventselectconnect(void);
 extern void func_gethostname(void);
@@ -188,6 +189,7 @@ const struct test winetest_testlist[] =
     { "addrchange6", func_addrchange6 },
     { "connectbyname", func_connectbyname },
     { "connectbylist", func_connectbylist },
+    { "acceptv6id", func_acceptv6id },
     { "asyncselect", func_asyncselect },
     { "eventselectconnect", func_eventselectconnect },
     { "tcpnodelay", func_tcpnodelay },
