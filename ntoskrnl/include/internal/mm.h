@@ -2322,6 +2322,10 @@ MmPurgeSegment(
     _In_ ULONG Length,
     _In_ BOOLEAN SystemViewsTransient);
 
+BOOLEAN
+NTAPI
+MmPurgeWaitedForWrite(VOID);
+
 VOID
 NTAPI
 MmZeroResidentSegmentRange(
