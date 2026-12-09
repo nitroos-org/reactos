@@ -281,6 +281,9 @@ typedef struct _MEMORY_AREA
     ULONG Flags;
     BOOLEAN DeleteInProgress;
     ULONG Magic;
+    /* Threads that wait for a page of the view with the address space unlocked and use the area again after they
+     * relock (MmAlterViewAttributes). Changed and read under the address space lock: unmapping waits until it is 0. */
+    ULONG LockDropUsers;
 
     struct
     {
