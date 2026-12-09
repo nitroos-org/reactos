@@ -1934,6 +1934,10 @@ PiUnloadStackDriversAfterRemove(
  * FS driver will then forward it down to the volume device.
  * While walking the device stack, the function sets (or unsets) VPB_REMOVE_PENDING flag
  * thus blocking all further mounts on a soon-to-be-removed devices
+ *
+ * The volume device is referenced while the VPB spin lock is held, and the reference is kept
+ * until the IRP is done: a file system deletes its volume device after a dismount and the last
+ * close, which can happen on another thread at any time after the lock is released.
  */
 static
 NTSTATUS
@@ -1942,6 +1946,8 @@ PiIrpSendRemoveCheckVpb(
     _In_ UCHAR MinorFunction)
 {
     KIRQL oldIrql;
+    BOOLEAN targetReferenced = FALSE;
+    NTSTATUS status;
 
     ASSERT(MinorFunction == IRP_MN_QUERY_REMOVE_DEVICE ||
            MinorFunction == IRP_MN_CANCEL_REMOVE_DEVICE ||
@@ -1973,6 +1979,8 @@ PiIrpSendRemoveCheckVpb(
             if (isMounted)
             {
                 targetDevice = vpbDevObj->Vpb->DeviceObject;
+                ObReferenceObject(targetDevice);
+                targetReferenced = TRUE;
             }
 
             IoReleaseVpbSpinLock(oldIrql);
@@ -1995,11 +2003,18 @@ PiIrpSendRemoveCheckVpb(
     IO_STACK_LOCATION stack = {.MajorFunction = IRP_MJ_PNP, .MinorFunction = MinorFunction};
 
     if (MinorFunction != IRP_MN_REMOVE_DEVICE)
-        return IopSynchronousCall(targetDevice, &stack, &info);
+    {
+        status = IopSynchronousCall(targetDevice, &stack, &info);
+        if (targetReferenced)
+            ObDereferenceObject(targetDevice);
+        return status;
+    }
 
     PI_REMOVE_DRIVERS request;
     PiMarkStackDriversForRemove(DeviceObject, &request);
-    NTSTATUS status = IopSynchronousCall(targetDevice, &stack, &info);
+    status = IopSynchronousCall(targetDevice, &stack, &info);
+    if (targetReferenced)
+        ObDereferenceObject(targetDevice);
     PiUnloadStackDriversAfterRemove(&request);
     return status;
 }

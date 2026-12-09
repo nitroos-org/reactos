@@ -97,6 +97,20 @@ target_compile_definitions(iopnpgonechild_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET iopnpgonechild_drv)
 
 #
+# IoPnpVolumeRemove: the removal requests of a disk with a mounted volume
+#
+list(APPEND IOPNPVOLUMEREMOVE_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    IoPnpVolumeRemove_drv.c)
+
+add_library(iopnpvolumeremove_drv MODULE ${IOPNPVOLUMEREMOVE_DRV_SOURCE})
+set_module_type(iopnpvolumeremove_drv kernelmodedriver)
+target_link_libraries(iopnpvolumeremove_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(iopnpvolumeremove_drv ntoskrnl hal)
+target_compile_definitions(iopnpvolumeremove_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET iopnpvolumeremove_drv)
+
+#
 # IoIs32bitProcess
 #
 list(APPEND IOIS32BITPROCESS_DRV_SOURCE
