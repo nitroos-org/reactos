@@ -1060,18 +1060,19 @@ static BOOL xml_namespaces(struct xml_attr *attrs, DWORD count, struct xml_ns *n
         struct xml_attr *a = &attrs[i];
         DWORD prefix_len = 0;
 
+        DWORD local;
+
         a->uri = NULL;
         a->uri_len = 0;
-        a->local = 0;
         if (xml_is_xmlns(a)) continue;
         while (prefix_len < a->name_len && a->name[prefix_len] != ':') prefix_len++;
         if (prefix_len == a->name_len) continue; /* no prefix: no namespace */
         if (!xml_resolve(ns, *ns_count, a->name, prefix_len, &a->uri, &a->uri_len) || !a->uri_len) return FALSE;
-        a->local = prefix_len + 1;
+        local = prefix_len + 1;
         for (j = 0; j < i; j++)
             if (attrs[j].uri && attrs[j].uri_len == a->uri_len && !memcmp(attrs[j].uri, a->uri, a->uri_len) &&
-                a->name_len - a->local == attrs[j].name_len - attrs[j].local &&
-                !memcmp(a->name + a->local, attrs[j].name + attrs[j].local, a->name_len - a->local))
+                a->name_len - local == attrs[j].name_len - xml_attr_local(&attrs[j]) &&
+                !memcmp(a->name + local, attrs[j].name + xml_attr_local(&attrs[j]), a->name_len - local))
                 return FALSE;
     }
     return TRUE;
@@ -1159,7 +1160,9 @@ static BOOL xml_walk(const struct xml_handler *h, const struct xml_work *w, void
             if (p == end || *p != '>' || !depth || !name_len) return FALSE;
             p++;
             depth--;
-            if (stack[depth].len != name_len || memcmp(stack[depth].name, name, name_len)) return FALSE;
+            /* the start tag's name, measured again (its bytes are never changed in place) */
+            if (xml_qname(stack[depth].name, end, &mark) != name_len || memcmp(stack[depth].name, name, name_len))
+                return FALSE;
             ns_count = stack[depth].ns_count;
             if (h->end && !h->end(context, depth)) return FALSE;
             if (!depth) root_done = TRUE;
@@ -1233,7 +1236,6 @@ static BOOL xml_walk(const struct xml_handler *h, const struct xml_work *w, void
         }
         if (depth == h->max_depth) return FALSE;
         stack[depth].name = name;
-        stack[depth].len = name_len;
         stack[depth].ns_count = mark;
         depth++;
     }

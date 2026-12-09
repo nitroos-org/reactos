@@ -26,13 +26,20 @@ struct xml_attr
 {
     const char *name;
     char *value;
-    /* set by xml_namespaces: the attribute's namespace (NULL: none, also for declarations) and where its local name
-     * starts in NAME */
+    /* set by xml_namespaces: the attribute's namespace (NULL: none, also for declarations) */
     const char *uri;
     DWORD name_len;
     DWORD value_len;
-    DWORD uri_len, local;
+    DWORD uri_len;
 };
+
+/* where the local name of an attribute with a namespace starts in its name (after the one ':'); 0 without one */
+static __inline DWORD xml_attr_local(const struct xml_attr *a)
+{
+    const char *colon = a->uri ? memchr(a->name, ':', a->name_len) : NULL;
+
+    return colon ? (DWORD)(colon - a->name) + 1 : 0;
+}
 
 struct buffer_sink
 {
@@ -82,11 +89,11 @@ struct xml_ns
 #define MAX_XML_NS ((MAX_XML_DEPTH + 1) * MAX_ATTRIBUTES)
 #define MANIFEST_XML_NS 512
 
-/* An element the walker has open */
+/* An element the walker has open: its qualified name (measured again at its end tag) and the declarations in scope
+ * before it */
 struct xml_level
 {
     const char *name;
-    DWORD len;
     DWORD ns_count;
 };
 

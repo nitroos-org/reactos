@@ -632,10 +632,11 @@ static const struct xml_attr *attr(const struct xml_attr *attrs, DWORD count, co
     for (i = 0; i < count; i++)
     {
         const struct xml_attr *a = &attrs[i];
+        DWORD start;
 
-        if (a->local && !a->uri) continue;  /* a declaration */
         if (ns ? !(a->uri && in_ns(a->uri, a->uri_len, ns)) : a->uri != NULL) continue;
-        if (is(a->name + a->local, a->name_len - a->local, local)) return a;
+        start = xml_attr_local(a);
+        if (is(a->name + start, a->name_len - start, local)) return a;
     }
     return NULL;
 }
