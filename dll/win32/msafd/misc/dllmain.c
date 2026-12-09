@@ -2982,6 +2982,8 @@ Leave:
 
     NtClose(SockEvent);
 
+    Socket->ConnectFailed = (Status != STATUS_SUCCESS && Status != STATUS_CANT_WAIT && Status != STATUS_PENDING);
+
     /*
      * Re-enable FD_CONNECT and FD_WRITE together. Apart, the first re-enabling starts a poll for FD_WRITE
      * alone, which a connect that is over already answers before the second one is made: FD_WRITE was
@@ -4662,7 +4664,20 @@ WSPSetSockOpt(
                   if (ListenSocket && ListenSocket->SharedData->Listening)
                       MsafdInheritListenerOptions(Socket, ListenSocket, TRUE);
               }
-              return MsafdUpdateConnectionContext(s, lpErrno);
+              if (MsafdUpdateConnectionContext(s, lpErrno) != NO_ERROR)
+                  return SOCKET_ERROR;
+
+              /* A socket whose last connect() failed has no connection to update: the option fails with
+               * WSAENOTCONN. Any other socket is as before (a socket that never tried to connect, one that
+               * ConnectEx is connecting) */
+              if (optname == SO_UPDATE_CONNECT_CONTEXT &&
+                  Socket->ConnectFailed &&
+                  Socket->SharedData->State != SocketConnected)
+              {
+                  if (lpErrno) *lpErrno = WSAENOTCONN;
+                  return SOCKET_ERROR;
+              }
+              return NO_ERROR;
 
            case SO_ERROR:
               if (optlen < sizeof(INT))
