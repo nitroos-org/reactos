@@ -20,6 +20,12 @@
 #define LCID_FA_IR 0x0429
 #define LCID_TH_TH 0x041e
 
+/* The names of Tuesday and Sunday of the Persian calendar in the locale data of fa, from Unicode CLDR 49.0.0
+ * (cldr-cal-persian-full/main/fa/ca-persian.json, days, format, wide and abbreviated: both are the same string):
+ * Tuesday has a zero width non-joiner between "se" and "shanbe"; Sunday starts with the Persian letters yeh and keheh */
+#define FA_TUESDAY L"\x0633\x0647\x200c\x0634\x0646\x0628\x0647"
+#define FA_SUNDAY  L"\x06cc\x06a9\x0634\x0646\x0628\x0647"
+
 static const struct
 {
     LCID Lcid;
@@ -66,15 +72,15 @@ static const struct
     { LCID_FA_IR, 0, 2026, 3, 3, NULL, L"12/12/1404" },
     { LCID_FA_IR, DATE_YEARMONTH, 2026, 3, 3, NULL, L"اسفند, 1404" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"yyyy-MM-dd", L"1404-12-12" },
-    { LCID_FA_IR, 0, 2026, 3, 3, L"dddd d MMMM yyyy gg", L"سه شنبه 12 اسفند 1404 ه.ش" },
-    { LCID_FA_IR, 0, 2026, 3, 3, L"ddd", L"سه شنبه" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"dddd d MMMM yyyy gg", FA_TUESDAY L" 12 اسفند 1404 ه.ش" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"ddd", FA_TUESDAY },
     { LCID_FA_IR, 0, 2026, 3, 3, L"MMM", L"اسفند" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"d MMM yy", L"12 اسفند 04" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"yy", L"04" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"yyyy", L"1404" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"M/d/yyyy", L"12/12/1404" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"gg", L"ه.ش" },
-    { LCID_FA_IR, 0, 2026, 3, 3, L"dddd", L"سه شنبه" },
+    { LCID_FA_IR, 0, 2026, 3, 3, L"dddd", FA_TUESDAY },
     { LCID_FA_IR, 0, 2026, 3, 3, L"MMMM", L"اسفند" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"y", L"4" },
     { LCID_FA_IR, 0, 2026, 3, 3, L"yyy", L"1404" },
@@ -82,15 +88,15 @@ static const struct
     { LCID_FA_IR, 0, 2026, 3, 8, NULL, L"17/12/1404" },
     { LCID_FA_IR, DATE_YEARMONTH, 2026, 3, 8, NULL, L"اسفند, 1404" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"yyyy-MM-dd", L"1404-12-17" },
-    { LCID_FA_IR, 0, 2026, 3, 8, L"dddd d MMMM yyyy gg", L"يكشنبه 17 اسفند 1404 ه.ش" },
-    { LCID_FA_IR, 0, 2026, 3, 8, L"ddd", L"يكشنبه" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"dddd d MMMM yyyy gg", FA_SUNDAY L" 17 اسفند 1404 ه.ش" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"ddd", FA_SUNDAY },
     { LCID_FA_IR, 0, 2026, 3, 8, L"MMM", L"اسفند" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"d MMM yy", L"17 اسفند 04" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"yy", L"04" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"yyyy", L"1404" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"M/d/yyyy", L"12/17/1404" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"gg", L"ه.ش" },
-    { LCID_FA_IR, 0, 2026, 3, 8, L"dddd", L"يكشنبه" },
+    { LCID_FA_IR, 0, 2026, 3, 8, L"dddd", FA_SUNDAY },
     { LCID_FA_IR, 0, 2026, 3, 8, L"MMMM", L"اسفند" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"y", L"4" },
     { LCID_FA_IR, 0, 2026, 3, 8, L"yyy", L"1404" },
@@ -244,8 +250,8 @@ static const struct
     { LCID_FA_IR, 22, CAL_SYEARMONTH, L"MMMM, yyyy" },
     { LCID_FA_IR, 22, CAL_SERASTRING, L"ه.ش" },
     { LCID_FA_IR, 22, CAL_SMONTHNAME12, L"اسفند" },
-    { LCID_FA_IR, 22, CAL_SDAYNAME2, L"سه شنبه" },
-    { LCID_FA_IR, 22, CAL_SDAYNAME7, L"يكشنبه" },
+    { LCID_FA_IR, 22, CAL_SDAYNAME2, FA_TUESDAY },
+    { LCID_FA_IR, 22, CAL_SDAYNAME7, FA_SUNDAY },
     { LCID_TH_TH, 7, CAL_SSHORTDATE, L"d/M/yyyy" },
     { LCID_TH_TH, 7, CAL_SLONGDATE, L"d MMMM yyyy" },
     { LCID_TH_TH, 7, CAL_SYEARMONTH, L"MMMM yyyy" },
@@ -254,8 +260,8 @@ static const struct
     { LCID_TH_TH, 7, CAL_SDAYNAME1, L"จันทร์" },
     { LCID_TH_TH, 7, CAL_SDAYNAME7, L"อาทิตย์" },
     /* The abbreviated names of Tuesday and Sunday ("ddd" of the explicit formats) */
-    { LCID_FA_IR, 22, CAL_SABBREVDAYNAME2, L"سه شنبه" },
-    { LCID_FA_IR, 22, CAL_SABBREVDAYNAME7, L"يكشنبه" },
+    { LCID_FA_IR, 22, CAL_SABBREVDAYNAME2, FA_TUESDAY },
+    { LCID_FA_IR, 22, CAL_SABBREVDAYNAME7, FA_SUNDAY },
     { LCID_TH_TH, 7, CAL_SABBREVDAYNAME2, L"อ." },
     { LCID_TH_TH, 7, CAL_SABBREVDAYNAME7, L"อา." },
 };

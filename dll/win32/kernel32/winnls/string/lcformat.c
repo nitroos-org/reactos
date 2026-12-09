@@ -204,9 +204,6 @@ static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE 
     static const WCHAR ShortDayFirst[] = { 'd', 'd', '/', 'M', 'M', '/', 'y', 'y', 'y', 'y', 0 };
     static const WCHAR PersianYearMonth[] = { 'M', 'M', 'M', 'M', ',', ' ', 'y', 'y', 'y', 'y', 0 };
     static const WCHAR ThaiLong[] = { 'd', ' ', 'M', 'M', 'M', 'M', ' ', 'y', 'y', 'y', 'y', 0 };
-    /* Tuesday and Sunday of the Persian calendar; the other days are the locale's */
-    static const WCHAR PersianTuesday[] = { 0x0633, 0x0647, 0x00A0, 0x0634, 0x0646, 0x0628, 0x0647, 0 };
-    static const WCHAR PersianSunday[] = { 0x064A, 0x0643, 0x0634, 0x0646, 0x0628, 0x0647, 0 };
 
     if (LANGIDFROMLCID(Lcid) == MAKELANGID(LANG_FARSI, SUBLANG_DEFAULT) && Cal == NLS_CAL_PERSIAN)
     {
@@ -216,11 +213,6 @@ static const WCHAR *NLS_GetMeasuredCalendarString(LCID Lcid, CALID Cal, CALTYPE 
             case CAL_SSHORTDATE:  return ShortDayFirst;
             case CAL_SLONGDATE:   return LongDayFirst;
             case CAL_SYEARMONTH:  return PersianYearMonth;
-            /* "ddd" gives the whole day name (measured) */
-            case CAL_SDAYNAME2:
-            case CAL_SABBREVDAYNAME2: return PersianTuesday;
-            case CAL_SDAYNAME7:
-            case CAL_SABBREVDAYNAME7: return PersianSunday;
         }
     }
     else if (LANGIDFROMLCID(Lcid) == MAKELANGID(LANG_THAI, SUBLANG_DEFAULT) && Cal == CAL_THAI)
