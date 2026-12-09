@@ -159,7 +159,22 @@ FsRtlAddBaseMcbEntry(IN PBASE_MCB OpaqueMcb,
         goto quit;
     }
 
-    IntResult = FsRtlLookupBaseMcbEntry(OpaqueMcb, Vbn, &IntLbn, &IntSectorCount, NULL, NULL, NULL);
+    /* Find the run that contains Vbn through the tree. A hole or a Vbn beyond the last run
+       needs no check, so only a real run is looked at. (This used to go through
+       FsRtlLookupBaseMcbEntry, which walks the whole table for every run index: the cost of
+       building a file with n runs grew with the cube of n.) */
+    NeedleRun.RunStartVbn.QuadPart = Vbn;
+    NeedleRun.RunEndVbn.QuadPart = Vbn + 1;
+    NeedleRun.StartingLbn.QuadPart = ~0ULL;
+    Mcb->Mapping->Table.CompareRoutine = McbMappingIntersectCompare;
+    LowerRun = RtlLookupElementGenericTable(&Mcb->Mapping->Table, &NeedleRun);
+    Mcb->Mapping->Table.CompareRoutine = McbMappingCompare;
+    IntResult = (LowerRun != NULL);
+    if (IntResult)
+    {
+        IntLbn = LowerRun->StartingLbn.QuadPart + (Vbn - LowerRun->RunStartVbn.QuadPart);
+        IntSectorCount = LowerRun->RunEndVbn.QuadPart - Vbn;
+    }
     if (IntResult)
     {
         if (IntLbn != -1 && IntLbn != Lbn)
@@ -497,6 +512,56 @@ FsRtlInitializeLargeMcbs(VOID)
                                     0); /* FIXME: Should be 32 */
 }
 
+/* One pass over the runs and the holes between them, in the order and with the
+   indexes FsRtlGetNextBaseMcbEntry reports, without starting the walk over for
+   every index. */
+typedef struct _MCB_RUN_WALK
+{
+    PLARGE_MCB_MAPPING_ENTRY Pending;
+    LONGLONG PrevEnd;
+    BOOLEAN Started;
+} MCB_RUN_WALK, *PMCB_RUN_WALK;
+
+static
+BOOLEAN
+McbRunWalkNext(IN PBASE_MCB_INTERNAL Mcb,
+               IN OUT PMCB_RUN_WALK Walk,
+               OUT PLONGLONG Vbn,
+               OUT PLONGLONG Lbn,
+               OUT PLONGLONG SectorCount)
+{
+    PLARGE_MCB_MAPPING_ENTRY Run;
+
+    if (Walk->Pending)
+    {
+        Run = Walk->Pending;
+        Walk->Pending = NULL;
+    }
+    else
+    {
+        Run = RtlEnumerateGenericTable(&Mcb->Mapping->Table, !Walk->Started);
+        Walk->Started = TRUE;
+        if (!Run)
+            return FALSE;
+
+        if (Run->RunStartVbn.QuadPart > Walk->PrevEnd)
+        {
+            /* a hole comes first */
+            *Vbn = Walk->PrevEnd;
+            *Lbn = -1;
+            *SectorCount = Run->RunStartVbn.QuadPart - *Vbn;
+            Walk->Pending = Run;
+            return TRUE;
+        }
+    }
+
+    *Vbn = Run->RunStartVbn.QuadPart;
+    *Lbn = Run->StartingLbn.QuadPart;
+    *SectorCount = Run->RunEndVbn.QuadPart - Run->RunStartVbn.QuadPart;
+    Walk->PrevEnd = Run->RunEndVbn.QuadPart;
+    return TRUE;
+}
+
 /*
  * @implemented
  */
@@ -513,10 +578,12 @@ FsRtlLookupBaseMcbEntry(IN PBASE_MCB OpaqueMcb,
     BOOLEAN Result = FALSE;
     ULONG i;
     LONGLONG LastVbn = 0, LastLbn = 0, Count = 0;   // the last values we've found during traversal
+    MCB_RUN_WALK Walk;
 
     DPRINT("FsRtlLookupBaseMcbEntry(%p, %I64d, %p, %p, %p, %p, %p)\n", OpaqueMcb, Vbn, Lbn, SectorCountFromLbn, StartingLbn, SectorCountFromStartingLbn, Index);
 
-    for (i = 0; FsRtlGetNextBaseMcbEntry(OpaqueMcb, i, &LastVbn, &LastLbn, &Count); i++)
+    RtlZeroMemory(&Walk, sizeof(Walk));
+    for (i = 0; McbRunWalkNext((PBASE_MCB_INTERNAL)OpaqueMcb, &Walk, &LastVbn, &LastLbn, &Count); i++)
     {
         // have we reached the target mapping?
         if (Vbn < LastVbn + Count)
@@ -743,12 +810,13 @@ FsRtlNumberOfRunsInBaseMcb(IN PBASE_MCB OpaqueMcb)
 {
     ULONG NumberOfRuns = 0;
     LONGLONG Vbn, Lbn, Count;
-    int i;
+    MCB_RUN_WALK Walk;
 
     DPRINT("FsRtlNumberOfRunsInBaseMcb(%p)\n", OpaqueMcb);
 
     // Count how many Mcb entries there are
-    for (i = 0; FsRtlGetNextBaseMcbEntry(OpaqueMcb, i, &Vbn, &Lbn, &Count); i++)
+    RtlZeroMemory(&Walk, sizeof(Walk));
+    while (McbRunWalkNext((PBASE_MCB_INTERNAL)OpaqueMcb, &Walk, &Vbn, &Lbn, &Count))
     {
         NumberOfRuns++;
     }
