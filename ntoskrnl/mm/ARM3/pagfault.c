@@ -3398,6 +3398,17 @@ UserFault:
                 ASSERT(MiIsPrototypeViewVad(Vad));
                 MiSetViewPageProtection(Vad, (ULONG_PTR)Address >> PAGE_SHIFT, ProtectionCode & ~MM_GUARDPAGE);
             }
+            else if ((Status == STATUS_GUARD_PAGE_VIOLATION) && !TempPte.u.Soft.Prototype &&
+                     (Address <= MM_HIGHEST_USER_ADDRESS))
+            {
+                /* A private copy that copy-on-write made in a view (out of the working set: a transition or paging
+                   file PTE) keeps its protection in the view's table as well: its guard goes from there too */
+                PMMVAD CopyVad = MiLocateAddress(Address);
+                ULONG_PTR Vpn = (ULONG_PTR)Address >> PAGE_SHIFT;
+
+                if ((CopyVad != NULL) && MiIsPrototypeViewVad(CopyVad) && (MiGetViewProtectionTable(CopyVad) != NULL))
+                    MiSetViewPageProtection(CopyVad, Vpn, MiGetViewPageProtection(CopyVad, Vpn, FALSE) & ~MM_GUARDPAGE);
+            }
 
             /* Not supported */
             ASSERT(CurrentThread->ApcNeeded == 0);
