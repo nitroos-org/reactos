@@ -1457,6 +1457,8 @@ acf_attribute
         | tENCODE                               { $$ = attr_int( @$, ATTR_ENCODE, 0 ); }
         | tDECODE                               { $$ = attr_int( @$, ATTR_DECODE, 0 ); }
         | tEXPLICITHANDLE                       { $$ = attr_int( @$, ATTR_EXPLICIT_HANDLE, 0 ); }
+        | tIMPLICITHANDLE '(' arg ')'           { $$ = attr_ptr( @$, ATTR_IMPLICIT_HANDLE, $3 ); }
+        | tSTRICTCONTEXTHANDLE                  { $$ = attr_int( @$, ATTR_STRICTCONTEXTHANDLE, 0 ); }
         ;
 
 allocate_option_list

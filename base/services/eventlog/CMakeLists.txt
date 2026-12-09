@@ -4,7 +4,9 @@ include_directories(
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl
     ${CMAKE_CURRENT_BINARY_DIR})
 
-add_rpc_files(server ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/eventlogrpc.idl)
+add_rpc_files(server
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/eventlogrpc.idl
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/eventlogrpc.acf)
 
 list(APPEND SOURCE
     eventlog.c
