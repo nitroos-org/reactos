@@ -94,8 +94,10 @@ InternalSpinWait(IN OUT PULONG Spins)
     }
 }
 
-/* Whether the thread of a sleeper has ended (its thread ID is unknown, or the thread is signaled). A
-   thread that cannot be opened for another reason counts as running. */
+/* Whether the thread of a sleeper has ended (its thread ID is unknown, names the thread that wakes,
+   or the thread is signaled). A thread that cannot be opened for another reason counts as running.
+   An ID that a new thread of this process got after the sleeper's thread had ended counts as
+   running for as long as that new thread runs. */
 static
 BOOLEAN
 InternalSleeperGone(IN HANDLE ThreadId)
@@ -105,6 +107,12 @@ InternalSleeperGone(IN HANDLE ThreadId)
     LARGE_INTEGER ZeroTimeout;
     HANDLE Thread;
     NTSTATUS Status;
+
+    /* The thread that wakes is not asleep: when the ID names it, the ID was handed out again after
+       the sleeper's thread had ended, and the sleeper is gone. Without this, the wake would wait for
+       itself for ever. */
+    if (ThreadId == NtCurrentTeb()->ClientId.UniqueThread)
+        return TRUE;
 
     ClientId.UniqueProcess = NtCurrentTeb()->ClientId.UniqueProcess;
     ClientId.UniqueThread = ThreadId;
