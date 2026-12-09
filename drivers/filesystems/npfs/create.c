@@ -520,7 +520,8 @@ NpCreateExistingNamedPipe(IN PNP_FCB Fcb,
                           IN ULONG ShareAccess,
                           IN PNAMED_PIPE_CREATE_PARAMETERS Parameters,
                           IN PEPROCESS Process,
-                          OUT PLIST_ENTRY List)
+                          OUT PLIST_ENTRY List,
+                          IN BOOLEAN ThroughServerEnd)
 {
     PSECURITY_SUBJECT_CONTEXT SubjectSecurityContext;
     IO_STATUS_BLOCK IoStatus;
@@ -536,6 +537,26 @@ NpCreateExistingNamedPipe(IN PNP_FCB Fcb,
     Privileges = NULL;
 
     NamedPipeConfiguration = Fcb->NamedPipeConfiguration;
+
+    if (ThroughServerEnd)
+    {
+        /*
+         * An instance made relative to a server end of this pipe by the process that made that server end (see
+         * NpFsdCreateNamedPipe): that is the right to make it, the pipe's descriptor is not looked at. The new handle gets the rights of a server end,
+         * reading and writing the pipe, and nothing that changes the pipe (its descriptor, its owner) or that the
+         * descriptor would have to grant (MAXIMUM_ALLOWED).
+         */
+        IoStatus.Information = 0;
+        if (DesiredAccess & ~(FILE_GENERIC_READ | FILE_GENERIC_WRITE | SYNCHRONIZE))
+        {
+            IoStatus.Status = STATUS_ACCESS_DENIED;
+            TRACE("Leaving, IoStatus.Status = %lx\n", IoStatus.Status);
+            return IoStatus;
+        }
+        AccessState->PreviouslyGrantedAccess |= DesiredAccess;
+        AccessState->RemainingDesiredAccess &= ~DesiredAccess;
+        goto Granted;
+    }
 
     SubjectSecurityContext = &AccessState->SubjectSecurityContext;
     SeLockSubjectContext(SubjectSecurityContext);
@@ -584,6 +605,7 @@ NpCreateExistingNamedPipe(IN PNP_FCB Fcb,
         return IoStatus;
     }
 
+Granted:
     /* Only open server handles count: a server that was closed while its
        client is still open no longer takes up an instance */
     if (Fcb->ServerOpenCount >= Fcb->MaximumInstances)
@@ -632,6 +654,7 @@ NpCreateExistingNamedPipe(IN PNP_FCB Fcb,
     if (!NT_SUCCESS(IoStatus.Status)) return IoStatus;
 
     Ccb->ServerProcessId = PsGetProcessId(Process);
+    Ccb->ServerProcessCreateTime = PsGetProcessCreateTimeQuadPart(Process);
 
     IoStatus.Status = NpCancelWaiter(&NpVcb->WaitQueue,
                                      &Fcb->FullName,
@@ -883,6 +906,7 @@ NpCreateNewNamedPipe(IN PNP_DCB Dcb,
     }
 
     Ccb->ServerProcessId = PsGetProcessId(Process);
+    Ccb->ServerProcessCreateTime = PsGetProcessCreateTimeQuadPart(Process);
 
     SecurityContext = &AccessState->SubjectSecurityContext;
     SeLockSubjectContext(SecurityContext);
@@ -972,6 +996,48 @@ NpFsdCreateNamedPipe(IN PDEVICE_OBJECT DeviceObject,
 
     if (RelatedFileObject)
     {
+        PNP_CCB RelatedCcb;
+        ULONG RelatedEnd;
+
+        /*
+         * An empty name relative to a server end of a pipe: a further instance of that pipe, for the process that
+         * made that server end. That process is the right to make one; the pipe's descriptor, which decides for an
+         * instance made by name, is not asked. A NitroOS extension: the RPC runtime makes the instances of an
+         * endpoint so, also when its token's restricting SIDs are not granted FILE_CREATE_PIPE_INSTANCE.
+         * The root is a file object, referenced by the object manager without asking the caller's handle for any
+         * access: a handle of any rights (even none) to a server end handed to, or inherited by, another process
+         * must not make a full server end there, so only the process that made the root instance (its id and its
+         * creation time: ids are reused) may. That is the process of the request (IoGetRequestorProcess: the
+         * thread's process, or the process it is attached to); a kernel-mode
+         * request from a system thread is the System process and passes only for a root the System process made.
+         * Any other process, any other name, or a client end as the root stays STATUS_OBJECT_NAME_INVALID.
+         */
+        if ((FileName.Length == 0) &&
+            (NpDecodeFileObject(RelatedFileObject, NULL, &RelatedCcb, &RelatedEnd) == NPFS_NTC_CCB) &&
+            (RelatedEnd == FILE_PIPE_SERVER_END) &&
+            (RelatedCcb->FileObject[FILE_PIPE_SERVER_END] == RelatedFileObject) &&
+            (Process != NULL) &&
+            (RelatedCcb->ServerProcessId == PsGetProcessId(Process)) &&
+            (RelatedCcb->ServerProcessCreateTime == PsGetProcessCreateTimeQuadPart(Process)))
+        {
+            IoStatus = NpCreateExistingNamedPipe(RelatedCcb->Fcb,
+                                                 FileObject,
+                                                 IoStack->Parameters.CreatePipe.
+                                                 SecurityContext->DesiredAccess,
+                                                 IoStack->Parameters.CreatePipe.
+                                                 SecurityContext->AccessState,
+                                                 IoStack->Flags &
+                                                 SL_FORCE_ACCESS_CHECK ?
+                                                 UserMode : Irp->RequestorMode,
+                                                 Disposition,
+                                                 ShareAccess,
+                                                 Parameters,
+                                                 Process,
+                                                 &DeferredList,
+                                                 TRUE);
+            goto Quickie;
+        }
+
         Fcb = (PNP_FCB)((ULONG_PTR)RelatedFileObject->FsContext & ~1);
         if ((Fcb) &&
             (Fcb->NodeType == NPFS_NTC_ROOT_DCB) &&
@@ -1085,7 +1151,8 @@ NpFsdCreateNamedPipe(IN PDEVICE_OBJECT DeviceObject,
                                          ShareAccess,
                                          Parameters,
                                          Process,
-                                         &DeferredList);
+                                         &DeferredList,
+                                         FALSE);
 
 Quickie:
     NpReleaseVcb();

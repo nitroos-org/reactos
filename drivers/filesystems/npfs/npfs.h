@@ -276,6 +276,7 @@ typedef struct _NP_CCB
     PFILE_OBJECT FileObject[2];
     PEPROCESS Process;
     HANDLE ServerProcessId; /* Process that created the server end (CreateNamedPipe) */
+    LONGLONG ServerProcessCreateTime; /* and its creation time: a later process may get the same id */
     PVOID ClientSession;
     PNP_NONPAGED_CCB NonPagedCcb;
     NP_DATA_QUEUE DataQueue[2];

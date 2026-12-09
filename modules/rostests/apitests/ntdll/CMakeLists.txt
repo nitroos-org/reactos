@@ -150,6 +150,7 @@ list(APPEND SOURCE
     NtFlushBuffersFile.c
     NtFlushBuffersFileEx.c
     NtFsControlFilePipe.c
+    NpfsServerEndInstance.c
     NtFlushVirtualMemory.c
     NtEaFile.c
     VolumeControlCodes.c
