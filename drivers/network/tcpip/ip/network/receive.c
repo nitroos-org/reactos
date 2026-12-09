@@ -148,14 +148,20 @@ VOID RemoveIPDR(
 
 PIPDATAGRAM_REASSEMBLY GetReassemblyInfo(
   PIP_PACKET IPPacket,
+  PIPDATAGRAM_REASSEMBLY NewIPDR,
   PKIRQL OldIrql)
 /*
  * FUNCTION: Returns a pointer to an IP datagram reassembly structure
  * ARGUMENTS:
  *     IPPacket = Pointer to IP packet
+ *     NewIPDR  = A prepared structure for the datagram, or NULL. When none is on the list
+ *                it is put on the list in the same hold of the list lock as the search,
+ *                so two fragments of one datagram handled at the same time (two
+ *                processors) cannot each start a structure of their own, and neither
+ *                datagram would ever be complete
  *     OldIrql  = Receives the IRQL to restore when the structure's lock is released
  * RETURNS:
- *     The structure with its lock held, or NULL
+ *     The structure with its lock held (NewIPDR when it was put on the list), or NULL
  * NOTES:
  *     A datagram is identified by four paramters, which are
  *     Source and destination address, protocol number and
@@ -193,6 +199,14 @@ retry:
       return Current;
     }
     CurrentEntry = CurrentEntry->Flink;
+  }
+
+  if (NewIPDR) {
+    /* Nobody else can see it yet: its lock is free, and it is taken before it is visible */
+    TcpipAcquireSpinLockAtDpcLevel(&NewIPDR->Lock);
+    InsertTailList(&ReassemblyListHead, &NewIPDR->ListEntry);
+    TcpipReleaseSpinLockFromDpcLevel(&ReassemblyListLock);
+    return NewIPDR;
   }
 
   TcpipReleaseSpinLock(&ReassemblyListLock, *OldIrql);
@@ -349,7 +363,7 @@ VOID ProcessFragment(
  */
 {
   KIRQL OldIrql;
-  PIPDATAGRAM_REASSEMBLY IPDR;
+  PIPDATAGRAM_REASSEMBLY IPDR, NewIPDR;
   PLIST_ENTRY CurrentEntry;
   PIPDATAGRAM_HOLE Hole, NewHole;
   ULONG FragFirst;
@@ -390,7 +404,7 @@ VOID ProcessFragment(
     IP4_COUNT(ReasmReqds);
 
   /* Check if we already have an reassembly structure for this datagram */
-  IPDR = GetReassemblyInfo(IPPacket, &OldIrql);
+  IPDR = GetReassemblyInfo(IPPacket, NULL, &OldIrql);
   if (IPDR) {
     TI_DbgPrint(DEBUG_IP, ("Continueing assembly.\n"));
     /* We have a reassembly structure, locked */
@@ -448,13 +462,23 @@ VOID ProcessFragment(
 
     TcpipInitializeSpinLock(&IPDR->Lock);
 
-    TcpipAcquireSpinLock(&IPDR->Lock, &OldIrql);
+    /* Put it on the reassembly list unless the datagram is on it by now (another processor
+       handled one of its fragments since the search above): then join that one */
+    NewIPDR = IPDR;
+    IPDR = GetReassemblyInfo(IPPacket, NewIPDR, &OldIrql);
+    if (IPDR != NewIPDR)
+    {
+      FreeIPDR(NewIPDR);
+      InterlockedDecrement(&ReassemblyCount);
 
-    /* Update the reassembly list */
-    TcpipInterlockedInsertTailList(
-	&ReassemblyListHead,
-	&IPDR->ListEntry,
-	&ReassemblyListLock);
+      IPDR->AllFromOwnLink &= IPPacket->FromOwnLink;
+
+      if (IPDR->FragmentCount >= IP_MAX_FRAGMENTS_PER_DGRAM)
+      {
+        TcpipReleaseSpinLock(&IPDR->Lock, OldIrql);
+        return;
+      }
+    }
   }
 
   /* Inclusive last octet (the RFC 815 hole algorithm is inclusive): the

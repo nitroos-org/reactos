@@ -372,6 +372,27 @@ add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX,ASM>:-Wno-builtin-macro-redefine
 # the source and build directories are not part of the output (generated parsers carry their #line path, assertions their __FILE__);
 # the build directory comes second because it lies inside the source tree in the usual layout
 add_compile_options("-ffile-prefix-map=${REACTOS_SOURCE_DIR}=/ros-src" "-ffile-prefix-map=${REACTOS_BINARY_DIR}=/ros-bin")
+# a directory reached through a symlink: the compiler records its working directory (DW_AT_comp_dir) resolved when a build tool
+# starts it without a shell "cd" (ninja changes directory itself and leaves a stale $PWD), so the resolved paths are mapped too
+get_filename_component(_nitro_real_src "${REACTOS_SOURCE_DIR}" REALPATH)
+get_filename_component(_nitro_real_bin "${REACTOS_BINARY_DIR}" REALPATH)
+if(NOT _nitro_real_src STREQUAL REACTOS_SOURCE_DIR)
+    add_compile_options("-ffile-prefix-map=${_nitro_real_src}=/ros-src")
+endif()
+if(NOT _nitro_real_bin STREQUAL REACTOS_BINARY_DIR)
+    add_compile_options("-ffile-prefix-map=${_nitro_real_bin}=/ros-bin")
+endif()
+# the GCC 8 driver does not hand -ffile-prefix-map to the assembler: the debug information of assembly files needs its own option
+set(_nitro_asm_maps "-Wa,--debug-prefix-map,${REACTOS_SOURCE_DIR}=/ros-src" "-Wa,--debug-prefix-map,${REACTOS_BINARY_DIR}=/ros-bin")
+if(NOT _nitro_real_src STREQUAL REACTOS_SOURCE_DIR)
+    list(APPEND _nitro_asm_maps "-Wa,--debug-prefix-map,${_nitro_real_src}=/ros-src")
+endif()
+if(NOT _nitro_real_bin STREQUAL REACTOS_BINARY_DIR)
+    list(APPEND _nitro_asm_maps "-Wa,--debug-prefix-map,${_nitro_real_bin}=/ros-bin")
+endif()
+foreach(_nitro_asm_map ${_nitro_asm_maps})
+    add_compile_options("$<$<COMPILE_LANGUAGE:ASM>:${_nitro_asm_map}>")
+endforeach()
 # ld would write the link time into every PE header (and its debug directory): 0 instead
 foreach(_nitro_lf CMAKE_EXE_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS CMAKE_MODULE_LINKER_FLAGS)
     set(${_nitro_lf} "${${_nitro_lf}} -Wl,--no-insert-timestamp")
