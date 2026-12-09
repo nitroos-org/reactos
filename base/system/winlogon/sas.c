@@ -230,6 +230,9 @@ SetDefaultLanguage(
     if (rc != ERROR_SUCCESS)
     {
         TRACE("RegOpenKeyEx() failed with error %lu\n", rc);
+        /* A user hive without locale settings (a new or an empty one): the locale stays the system's default */
+        if (UserProfile && (rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND))
+            ret = TRUE;
         goto cleanup;
     }
 
@@ -242,6 +245,9 @@ SetDefaultLanguage(
     if (rc != ERROR_SUCCESS)
     {
         TRACE("RegQueryValueEx() failed with error %lu\n", rc);
+        /* The same when the key is there but not the value */
+        if (UserProfile && (rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND))
+            ret = TRUE;
         goto cleanup;
     }
     else if (dwType != REG_SZ)
