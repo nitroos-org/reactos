@@ -7650,6 +7650,27 @@ RetryCommit:
         KeReleaseGuardedMutexUnsafe(&MmSectionCommitMutex);
 
         //
+        // Pages that were committed already get the protection of the commit too (the kernel32 winetest's
+        // mapping rows, validated on Windows: VirtualAlloc(MEM_COMMIT) of a committed page of a view of a
+        // pagefile-backed section, then VirtualQuery, shows the protection of the commit). They may be resident:
+        // their PTEs change as for NtProtectVirtualMemory, flushed before this returns
+        //
+        if (MiIsPrototypeViewVad(FoundVad) && (QuotaFree != 0))
+        {
+            ULONG OldProtect;
+            BOOLEAN Unlocked;
+
+            Status = MiProtectViewPages(Process,
+                                        FoundVad,
+                                        StartingAddress,
+                                        EndingAddress,
+                                        ProtectionMask,
+                                        &OldProtect,
+                                        &Unlocked);
+            goto FailPath;
+        }
+
+        //
         // We are done with committing the section pages
         //
         Status = STATUS_SUCCESS;

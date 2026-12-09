@@ -1138,6 +1138,18 @@ TestReserved(VOID)
     ok_ntstatus(TryWrite(Mapping.View + 0x1000, 4), STATUS_ACCESS_VIOLATION);
     ok_hex(SafeRead(Mapping.View + 0x1000), 3);
 
+    /* A commit of a committed (and resident) page gives it the commit's protection too (the kernel32 winetest's
+       mapping rows, validated on Windows) */
+    ok(VirtualAlloc(Mapping.View + 0x1000, 0x1000, MEM_COMMIT, PAGE_READWRITE) != NULL, "commit failed: %lu\n",
+       GetLastError());
+    CheckState(Mapping.View, 0x1000, PAGE_READWRITE, MEM_COMMIT, PAGE_READWRITE, 0x1000);
+    ok_ntstatus(TryWrite(Mapping.View + 0x1000, 5), STATUS_SUCCESS);
+    ok(VirtualAlloc(Mapping.View + 0x1000, 0x1000, MEM_COMMIT, PAGE_READONLY) != NULL, "commit failed: %lu\n",
+       GetLastError());
+    CheckState(Mapping.View, 0x1000, PAGE_READWRITE, MEM_COMMIT, PAGE_READONLY, 0x1000);
+    ok_ntstatus(TryWrite(Mapping.View + 0x1000, 4), STATUS_ACCESS_VIOLATION);
+    ok_hex(SafeRead(Mapping.View + 0x1000), 5);
+
     /* An access to a reserved page first, then the commit: the page has the commit's protection */
     ok_ntstatus(TryWrite(Mapping.View + 0x3000, 1), STATUS_ACCESS_VIOLATION);
     ok(VirtualAlloc(Mapping.View + 0x3000, 0x1000, MEM_COMMIT, PAGE_READONLY) != NULL, "commit failed: %lu\n",
