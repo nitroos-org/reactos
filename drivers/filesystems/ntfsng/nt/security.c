@@ -222,6 +222,35 @@ NTSTATUS NgSetSecurity(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     return Status;
 }
 
+/* Whether the SACL of Sd (the creator's, captured) holds a mandatory label ACE */
+static BOOLEAN NgSaclHasLabel(PSECURITY_DESCRIPTOR Sd)
+{
+    PACL Sacl = NULL;
+    BOOLEAN Present = FALSE, Defaulted = FALSE;
+    PUCHAR Current, End;
+    PACE_HEADER Ace;
+    ULONG i;
+
+    if (!NT_SUCCESS(RtlGetSaclSecurityDescriptor(Sd, &Present, &Sacl, &Defaulted)) || !Present || !Sacl ||
+        Sacl->AclSize < sizeof(ACL))
+        return FALSE;
+    /* The ACL is the creator's: each ACE is checked to lie within it before it is read */
+    Current = (PUCHAR)(Sacl + 1);
+    End = (PUCHAR)Sacl + Sacl->AclSize;
+    for (i = 0; i < Sacl->AceCount; i++)
+    {
+        if ((ULONG_PTR)Current >= (ULONG_PTR)End || (ULONG_PTR)End - (ULONG_PTR)Current < sizeof(ACE_HEADER))
+            break;
+        Ace = (PACE_HEADER)Current;
+        if (Ace->AceSize < sizeof(ACE_HEADER) || Ace->AceSize > (ULONG_PTR)End - (ULONG_PTR)Current)
+            break;
+        if (Ace->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+            return TRUE;
+        Current += Ace->AceSize;
+    }
+    return FALSE;
+}
+
 /*
  * The descriptor of a new file or directory: inherited from its directory's descriptor ParentSd
  * (CREATOR OWNER and CREATOR GROUP replaced, generic rights mapped, inheritance flags applied),
@@ -236,30 +265,36 @@ int NgAssignNewSecurity(PNG_VCB Vcb, ngc_node *Node, PSECURITY_DESCRIPTOR Parent
     PSECURITY_DESCRIPTOR New = NULL;
     SECURITY_DESCRIPTOR_CONTROL Parent, Creator;
     ULONG AutoInherit = 0;
-    BOOLEAN CreatorDacl;
+    BOOLEAN KeepSaclAuto;
     NTSTATUS Status;
     int Err;
 
     if (!As)
         return 0;
     /*
-     * Measured on Windows Server 2022 (NTFS): what a new file inherits is always marked INHERITED_ACE, whether or not the
-     * parent's DACL is auto-inherited; the new descriptor carries SE_DACL_AUTO_INHERITED only when the parent does (below a
-     * directory made with an explicit DACL the ACEs are marked and the control bit is not set). A DACL the create supplies
-     * is used as it is, the descriptor is protected, and nothing is inherited.
+     * Measured on Windows Server 2022 and Windows 10 build 19045 (NTFS): what a new file inherits is marked INHERITED_ACE, whether
+     * or not the parent's DACL is auto-inherited, except the ACEs of the DACL below a parent whose SACL is auto-inherited (and
+     * whose DACL is not): those carry no mark. The ACEs of the SACL are marked below a parent whose DACL is protected
+     * (Windows 10) and below one whose SACL is auto-inherited; below any other parent they are not (an audit ACE set
+     * later on a directory with an inherited DACL is inherited unmarked).
+     * The new descriptor carries SE_DACL_AUTO_INHERITED only when the parent does (below a directory made with an explicit
+     * DACL the ACEs are marked and the control bit is not set), and SE_SACL_AUTO_INHERITED when the parent's SACL is
+     * auto-inherited or the creator's SACL holds a label.
+     * A DACL the create supplies is used as it is and nothing is inherited; the descriptor is protected when the create's
+     * control says so, or when the create has no SACL of its own (Windows Server 2022; Windows 10 with a label and an
+     * audit ACE in the create: not protected).
      */
     Parent = ParentSd ? ((PISECURITY_DESCRIPTOR)ParentSd)->Control : 0;
     Creator = As->SecurityDescriptor ? ((PISECURITY_DESCRIPTOR)As->SecurityDescriptor)->Control : 0;
-    CreatorDacl = (Creator & SE_DACL_PRESENT) && !(Creator & SE_DACL_DEFAULTED);
     /* A DACL marked defaulted still gives way to inheritance, unmarked, as it did (not measured the same way: see the ticket) */
-    if (!(Creator & SE_DACL_PRESENT) && ParentSd)
+    if (!(Creator & SE_DACL_PRESENT) && ParentSd &&
+        !((Parent & SE_SACL_AUTO_INHERITED) && !(Parent & SE_DACL_AUTO_INHERITED)))
         AutoInherit |= SEF_DACL_AUTO_INHERIT;
-    /*
-     * The SACL is auto-inherited below a parent that has an auto-inherited SACL and also when the create supplies one
-     * (an explicit label): Windows Server 2022 marks it so and keeps one label ACE (the explicit one).
-     */
-    if ((Parent & SE_SACL_AUTO_INHERITED) || (Creator & SE_SACL_PRESENT))
+    /* The ACEs of an inherited or explicit SACL are marked (the control bit is settled below) */
+    if ((Parent & (SE_SACL_AUTO_INHERITED | SE_DACL_PROTECTED)) || (Creator & SE_SACL_PRESENT))
         AutoInherit |= SEF_SACL_AUTO_INHERIT;
+    KeepSaclAuto = (Creator & SE_SACL_PRESENT) ? NgSaclHasLabel(As->SecurityDescriptor) :
+                                                  ((Parent & SE_SACL_AUTO_INHERITED) != 0);
     Status = SeAssignSecurityEx(ParentSd, As->SecurityDescriptor, &New, NULL, IsDir, AutoInherit,
                                 &As->SubjectSecurityContext, IoGetFileObjectGenericMapping(), PagedPool);
     if (!NT_SUCCESS(Status))
@@ -269,10 +304,19 @@ int NgAssignNewSecurity(PNG_VCB Vcb, ngc_node *Node, PSECURITY_DESCRIPTOR Parent
         *Rejected = Status;
         return -NGC_EINVAL;
     }
-    if (CreatorDacl)
+    if ((Creator & SE_DACL_PRESENT) && !(Creator & SE_DACL_DEFAULTED) && !(Creator & SE_SACL_PRESENT))
         ((PISECURITY_DESCRIPTOR)New)->Control |= SE_DACL_PROTECTED;
     else if (ParentSd && !(Creator & SE_DACL_PRESENT) && !(Parent & SE_DACL_AUTO_INHERITED))
         ((PISECURITY_DESCRIPTOR)New)->Control &= ~SE_DACL_AUTO_INHERITED;
+    if (!KeepSaclAuto)
+        ((PISECURITY_DESCRIPTOR)New)->Control &= ~SE_SACL_AUTO_INHERITED;
+    /*
+     * Below a parent with a protected DACL (not an auto-inherited one: that state is not measured) and no SACL the new
+     * descriptor's SACL is protected too (Windows 10, NTFS)
+     */
+    if (ParentSd && !(Creator & SE_SACL_PRESENT) && !(Parent & SE_SACL_PRESENT) &&
+        (Parent & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED)) == SE_DACL_PROTECTED)
+        ((PISECURITY_DESCRIPTOR)New)->Control |= SE_SACL_PROTECTED;
     NgMapGenericDacl(New);
     Err = ngc_set_security(Vcb->Core, Node, New, RtlLengthSecurityDescriptor(New));
     SeDeassignSecurity(&New);

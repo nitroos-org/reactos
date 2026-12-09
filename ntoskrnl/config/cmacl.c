@@ -1087,8 +1087,9 @@ CmpGetEffectiveKeySd(
                                     &NewSd,
                                     NULL,
                                     TRUE,
-                                    (((PISECURITY_DESCRIPTOR)Sd)->Control & SE_DACL_AUTO_INHERITED) ?
-                                        SEF_DACL_AUTO_INHERIT : 0,
+                                    ((((PISECURITY_DESCRIPTOR)Sd)->Control & SE_DACL_AUTO_INHERITED) ?
+                                        SEF_DACL_AUTO_INHERIT : 0) |
+                                        SepSaclAutoInheritFlag(Sd, NULL),
                                     &CmpAclSystemSubject,
                                     &CmpKeyObjectType->TypeInfo.GenericMapping,
                                     PagedPool);
@@ -1114,8 +1115,9 @@ CmpGetEffectiveKeySd(
                                         &NewSd,
                                         NULL,
                                         TRUE,
-                                        (((PISECURITY_DESCRIPTOR)Intermediate)->Control & SE_DACL_AUTO_INHERITED) ?
-                                            SEF_DACL_AUTO_INHERIT : 0,
+                                        ((((PISECURITY_DESCRIPTOR)Intermediate)->Control & SE_DACL_AUTO_INHERITED) ?
+                                            SEF_DACL_AUTO_INHERIT : 0) |
+                                            SepSaclAutoInheritFlag(Intermediate, NULL),
                                         &CmpAclSystemSubject,
                                         &CmpKeyObjectType->TypeInfo.GenericMapping,
                                         PagedPool);
@@ -2370,8 +2372,9 @@ CmpAclDefaultKeySd(
                                 &NewSd,
                                 NULL,
                                 TRUE,
-                                (((PISECURITY_DESCRIPTOR)ParentSd)->Control & SE_DACL_AUTO_INHERITED) ?
-                                    SEF_DACL_AUTO_INHERIT : 0,
+                                ((((PISECURITY_DESCRIPTOR)ParentSd)->Control & SE_DACL_AUTO_INHERITED) ?
+                                    SEF_DACL_AUTO_INHERIT : 0) |
+                                    SepSaclAutoInheritFlag(ParentSd, NULL),
                                 &CmpAclSystemSubject,
                                 &CmpKeyObjectType->TypeInfo.GenericMapping,
                                 PagedPool);

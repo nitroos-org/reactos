@@ -204,8 +204,8 @@ START_TEST(LabelAutoInherit)
                 {
                     Describe(Handle, NULL, SE_FILE_OBJECT, Text, RTL_NUMBER_OF(Text), &Control);
                     ok(Text[0] == 0, "CI-only label, file: %ls\n", Text);
-                    /* Windows marks the control AI with no SACL; the stored descriptor of ours drops the bit without a SACL */
-                    todo_ros ok(Control & SE_SACL_AUTO_INHERITED, "CI-only label, file: control 0x%x\n", Control);
+                    /* Windows marks the control AI with no SACL, and the query reports it */
+                    ok(Control & SE_SACL_AUTO_INHERITED, "CI-only label, file: control 0x%x\n", Control);
                     CloseHandle(Handle);
                     DeleteFileW(Path);
                 }
