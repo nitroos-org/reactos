@@ -26,6 +26,132 @@ OpenRegistryKeyHandle(PHANDLE KeyHandle,
     return NtOpenKey(KeyHandle, AccessMask, &Attributes);
 }
 
+static
+NTSTATUS
+CreateTestKey(PHANDLE KeyHandle,
+              HANDLE Parent,
+              PWSTR Name,
+              ULONG Options)
+{
+    UNICODE_STRING KeyName;
+    OBJECT_ATTRIBUTES Attributes;
+
+    RtlInitUnicodeString(&KeyName, Name);
+    InitializeObjectAttributes(&Attributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE,
+                               Parent,
+                               NULL);
+    return NtCreateKey(KeyHandle, KEY_ALL_ACCESS, &Attributes, 0, NULL, Options, NULL);
+}
+
+/* The saved copy of a key holds the stable subkeys only: a volatile one (the CurrentControlSet link of the
+ * SYSTEM hive is one) is not part of what is saved. Needs the backup and restore privileges. */
+static
+void
+TestSavedHoldsStableOnly(void)
+{
+    static const WCHAR SavedFile[] = L"saved_stable_only.dat";
+    NTSTATUS Status;
+    HANDLE Parent = NULL, Sub = NULL, Vol = NULL, FileHandle, Loaded = NULL;
+    UNICODE_STRING FileName, MountName;
+    OBJECT_ATTRIBUTES FileAttributes, MountAttributes;
+    ULONG Index, ResultLength, StableSeen = 0, VolatileSeen = 0;
+    /* (the handles stay open until the cleanup) */
+    BOOLEAN Dummy;
+    UCHAR Buffer[256];
+    PKEY_BASIC_INFORMATION Info = (PKEY_BASIC_INFORMATION)Buffer;
+    WCHAR Path[MAX_PATH];
+
+    Status = RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, TRUE, FALSE, &Dummy);
+    if (!NT_SUCCESS(Status))
+    {
+        skip("No restore privilege: 0x%08lX\n", Status);
+        return;
+    }
+
+    /* A stable key with a stable and a volatile subkey */
+    Status = CreateTestKey(&Parent, NULL, L"\\Registry\\Machine\\Software\\NtSaveKeyStableOnly", 0);
+    if (!NT_SUCCESS(Status))
+    {
+        skip("Cannot create the test key: 0x%08lX\n", Status);
+        return;
+    }
+    Status = CreateTestKey(&Sub, Parent, L"StableSub", REG_OPTION_NON_VOLATILE);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Status = CreateTestKey(&Vol, Parent, L"VolatileSub", REG_OPTION_VOLATILE);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    GetCurrentDirectoryW(_countof(Path), Path);
+    wcscat(Path, L"\\");
+    wcscat(Path, SavedFile);
+    DeleteFileW(Path);
+    FileHandle = CreateFileW(SavedFile, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                             FILE_ATTRIBUTE_NORMAL, NULL);
+    if (FileHandle == INVALID_HANDLE_VALUE)
+    {
+        skip("CreateFileW failed with error: %lu\n", GetLastError());
+        goto Cleanup;
+    }
+    Status = NtSaveKey(Parent, FileHandle);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    CloseHandle(FileHandle);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    /* Load the saved copy and list what it holds */
+    RtlDosPathNameToNtPathName_U(Path, &FileName, NULL, NULL);
+    InitializeObjectAttributes(&FileAttributes, &FileName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    RtlInitUnicodeString(&MountName, L"\\Registry\\Machine\\NtSaveKeyStableOnlyLoaded");
+    InitializeObjectAttributes(&MountAttributes, &MountName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtLoadKey(&MountAttributes, &FileAttributes);
+    RtlFreeUnicodeString(&FileName);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    Status = NtOpenKey(&Loaded, KEY_ENUMERATE_SUB_KEYS, &MountAttributes);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    for (Index = 0; NT_SUCCESS(Status); Index++)
+    {
+        Status = NtEnumerateKey(Loaded, Index, KeyBasicInformation, Buffer, sizeof(Buffer), &ResultLength);
+        if (!NT_SUCCESS(Status))
+            break;
+        Info->Name[Info->NameLength / sizeof(WCHAR)] = UNICODE_NULL;
+        if (!_wcsicmp(Info->Name, L"StableSub"))
+            StableSeen++;
+        else if (!_wcsicmp(Info->Name, L"VolatileSub"))
+            VolatileSeen++;
+        else
+            ok(0, "Unexpected subkey %ls\n", Info->Name);
+    }
+    ok_ntstatus(Status, STATUS_NO_MORE_ENTRIES);
+    ok_int(StableSeen, 1);
+    ok_int(VolatileSeen, 0);
+    if (Loaded) NtClose(Loaded);
+    NtUnloadKey(&MountAttributes);
+
+Cleanup:
+    if (Sub)
+    {
+        NtDeleteKey(Sub);
+        NtClose(Sub);
+    }
+    if (Vol)
+    {
+        NtDeleteKey(Vol);
+        NtClose(Vol);
+    }
+    if (Parent)
+    {
+        NtDeleteKey(Parent);
+        NtClose(Parent);
+    }
+    DeleteFileW(Path);
+    wcscat(Path, L".LOG");
+    DeleteFileW(Path);
+}
+
 START_TEST(NtSaveKey)
 {
     NTSTATUS Status;
@@ -116,6 +242,8 @@ START_TEST(NtSaveKey)
     ok_ntstatus(Status, STATUS_ACCESS_DENIED);
 
     NtClose(KeyHandle);
+
+    TestSavedHoldsStableOnly();
 
 Cleanup:
 

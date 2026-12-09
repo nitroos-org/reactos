@@ -3484,12 +3484,18 @@ CmSaveKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
     ASSERT(CM_CHECK_REGISTRY_SUCCESS(CheckStatus));
 #endif
 
-    /* Copy the key recursively into the new hive */
-    Status = CmpDeepCopyKey(Kcb->KeyHive,
-                            Kcb->KeyCell,
-                            &KeyHive->Hive,
-                            Stable,
-                            &KeyHive->Hive.BaseBlock->RootCell);
+    /*
+     * Copy the key recursively into the new hive: the stable subkeys only,
+     * a saved hive is what a hive file holds and a volatile key (such as the
+     * CurrentControlSet link of the SYSTEM hive) is not stored in one.
+     */
+    Status = CmpDeepCopyKeyInternal(Kcb->KeyHive,
+                                    Kcb->KeyCell,
+                                    &KeyHive->Hive,
+                                    HCELL_NIL,
+                                    Stable,
+                                    TRUE,
+                                    &KeyHive->Hive.BaseBlock->RootCell);
     CmpUnlockHiveFlusher((PCMHIVE)Kcb->KeyHive);
     if (!NT_SUCCESS(Status)) goto Cleanup;
 
