@@ -39,6 +39,7 @@ list(APPEND SOURCE
     TerminateProcessExitCode.c
     ApplicationRestart.c
     AppModel.c
+    CalendarDayNames.c
     CalendarInfo.c
     CompareStringEqualPrefix.c
     ConsoleCP.c
