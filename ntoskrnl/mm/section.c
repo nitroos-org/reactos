@@ -3048,8 +3048,16 @@ MmQuerySectionView(PMEMORY_AREA MemoryArea,
         Info->Type = MEM_MAPPED;
     }
     Info->BaseAddress = RegionBaseAddress;
-    Info->AllocationProtect = MmProtectToValue[MemoryArea->VadNode.u.VadFlags.Protection];
     Info->RegionSize = Region->Length;
+
+    /* A data file view: the region starts at the page queried, as for every other kind of memory (Windows 10
+       19045 measured: page 1 of an unchanged 64 KB view is a region of 0xF000 bytes). Image views unchanged */
+    if ((Info->Type == MEM_MAPPED) && ((ULONG_PTR)PAGE_ALIGN(Address) > (ULONG_PTR)RegionBaseAddress))
+    {
+        Info->BaseAddress = PAGE_ALIGN(Address);
+        Info->RegionSize -= (ULONG_PTR)PAGE_ALIGN(Address) - (ULONG_PTR)RegionBaseAddress;
+    }
+    Info->AllocationProtect = MmProtectToValue[MemoryArea->VadNode.u.VadFlags.Protection];
     Info->State = MEM_COMMIT;
     Info->Protect = Region->Protect;
 
