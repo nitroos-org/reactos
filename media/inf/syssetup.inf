@@ -50,6 +50,7 @@ AddReg=Classes
 11,,actxprxy.dll,1
 11,,acppage.dll,1
 11,,amstream.dll,1
+11,,appxsip.dll,1
 11,,avifil32.dll,1
 11,,browseui.dll,1
 11,,cabview.dll,1
@@ -158,6 +159,7 @@ softpub.dll
 mscat32.dll
 msisip.dll
 pwrshsip.dll
+appxsip.dll
 cryptnet.dll
 winhttp.dll
 shell32.dll
