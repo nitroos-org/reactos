@@ -15,8 +15,9 @@
  *
  * Then the transitions that may still refuse a request with ERROR_RETRY under WoW64 (an alertable
  * wait that runs user APCs, a handled exception before each call, a window message sent by the
- * kernel, so a user mode callback): there a read or a write may fail with ERROR_RETRY, but never
- * shows or leaves other values than the thread holds. Under WoW64 the test also changes the
+ * kernel, so a user mode callback): there a read or a write of the suspended thread may fail with
+ * ERROR_RETRY, but never shows or leaves other values than the thread holds; a read of the same
+ * thread while it runs (not suspended) never fails. Under WoW64 the test also changes the
  * description of the layer's code the kernel uses (WOW64_LAYER_CODE, a pointer in the thread's CPU
  * area) to ones that are wrong in each way it can be: the kernel must refuse (ERROR_RETRY), never
  * give or set another context. A debugger then attaches to a child in a system call loop and
@@ -488,6 +489,58 @@ static void RunRounds(ULONG Kind, ULONG Rounds, SYSCTX_HOOK Hook, SYSCTX_RESULT 
     R->BadStatus = Shared->BadStatus;
     R->Loops = Shared->Loops;
     R->Faults = Shared->Faults;
+Done:
+    SysCtxFaulting = NULL;
+    VirtualFree(Shared, 0, MEM_RELEASE);
+}
+
+/*
+ * Reads of the thread while it runs, without suspending it (a thread that is not stopped is between two states of
+ * the WoW64 layer only for microseconds: the request waits for it instead of failing). Only the outcome is counted:
+ * the registers of a thread that runs change under the reader.
+ */
+static void RunRunning(ULONG Kind, ULONG Reads, PCSTR Name)
+{
+    SYSCTX_SHARED *Shared;
+    HANDLE Thread;
+    CONTEXT Context;
+    ULONG i, Waits, Retry = 0, Other = 0;
+    DWORD LastError = 0, Start;
+    BOOL Started;
+
+    Shared = VirtualAlloc(NULL, sizeof(*Shared), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!Shared) return;
+    Shared->Value = Shared->Requested = 0x5a5a0001;
+    Shared->Kind = Kind;
+    Shared->Service = SysCtxService(Kind);
+    if (!Shared->Service) goto Done;
+    SysCtxFaulting = Shared;
+    Thread = CreateThread(NULL, 0, SysCtxVictim, Shared, 0, NULL);
+    if (!Thread) goto Done;
+    for (Waits = 0; Shared->Loops < 100 && Waits < 1000; ++Waits) Sleep(10);
+    Started = Shared->Loops >= 100;
+    ok(Started, "%s, running: the thread does not run\n", Name);
+    Start = GetTickCount();
+    for (i = 0; i < Reads && Started; ++i)
+    {
+        ZeroMemory(&Context, sizeof(Context));
+        Context.ContextFlags = CONTEXT_FULL | CONTEXT_EXTENDED_REGISTERS;
+        if (!GetThreadContext(Thread, &Context))
+        {
+            LastError = GetLastError();
+            if (LastError == ERROR_RETRY) ++Retry;
+            else ++Other;
+        }
+        if (Kind == SYSCTX_KIND_ALERTABLE) QueueUserAPC(SysCtxApc, Thread, 0);
+        if ((i & 63) == 0) Sleep(0);
+    }
+    ok(Retry == 0, "%s, running: %lu of %lu reads of the running thread failed with ERROR_RETRY\n", Name, Retry, Reads);
+    ok(Other == 0, "%s, running: %lu reads failed, last error %lu\n", Name, Other, LastError);
+    trace("%s, running: %lu reads in %lu ms, %lu ERROR_RETRY, %ld loops\n", Name, Reads, GetTickCount() - Start, Retry,
+          Shared->Loops);
+    Shared->Stop = 1;
+    if (WaitForSingleObject(Thread, 30000) != WAIT_OBJECT_0) TerminateThread(Thread, 0);
+    CloseHandle(Thread);
 Done:
     SysCtxFaulting = NULL;
     VirtualFree(Shared, 0, MEM_RELEASE);
@@ -1041,6 +1094,8 @@ START_TEST(SuspendedSyscallContext)
         /* (Under WoW64 a read during the delivery of an exception gives the context of the exception; the return
          * from the handler and the deliveries of APCs and messages may still refuse: the count is traced) */
         CheckRounds(Names[Kind], &R, Wow64);
+        /* A thread that is not suspended is never refused */
+        RunRunning(Kind, Rounds / 5, Names[Kind]);
     }
     if (Handler) RemoveVectoredExceptionHandler(Handler);
     if (pUnregisterClassW) pUnregisterClassW(L"SysCtxWindow", GetModuleHandleW(NULL));
