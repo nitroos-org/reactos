@@ -355,6 +355,14 @@ TimerDlgProc(
                          * only if this isn't the default action */
                         if (i != wDefBtnOnTimeout)
                             break;
+
+                        /* The focus also goes when the whole dialog is deactivated, for example by
+                         * a window of another thread that comes up (the status window of the logon):
+                         * nobody has then answered, and the timeout must go on, otherwise a dialog
+                         * nobody can see waits for ever. Only a move of the focus inside the active
+                         * dialog stops it. */
+                        if (GetActiveWindow() != hDlg)
+                            break;
                         KillTimer(hDlg, IDT_DLGTIMER);
                         ShowWindow(GetDlgItem(hDlg, IDC_TIMEOUT), SW_HIDE);
                         ShowWindow(GetDlgItem(hDlg, IDC_TIMEOUTSTATIC), SW_HIDE);
@@ -418,6 +426,9 @@ ErrorDlgProc(
 
         /* Position and focus the dialog */
         // CenterWindow(hDlg); // Already done with the DS_CENTER style.
+        /* The logon shows its status window while the profile loads: an error message must stay above
+         * it, otherwise it cannot be read or answered */
+        SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         SetForegroundWindow(hDlg);
 
         /* Display the message */
