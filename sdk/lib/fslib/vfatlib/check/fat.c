@@ -344,7 +344,9 @@ int bad_cluster(DOS_FS * fs, uint32_t cluster)
 
 /**
  * Get the cluster to which the specified cluster is linked.
- * If the linked cluster is marked bad, abort.
+ * A cluster that is itself marked bad ends its chain (the callers that
+ * report a bad cluster look at the cluster before they follow it; a chain
+ * of a damaged volume that runs into one must not stop the check).
  *
  * @param[in]   fs          Information about the filesystem
  * @param[in]	cluster     Cluster to follow
@@ -361,7 +363,7 @@ uint32_t next_cluster(DOS_FS * fs, uint32_t cluster)
 
     value = curEntry.value;
     if (FAT_IS_BAD(fs, value))
-	die("Internal error: next_cluster on bad cluster");
+	return -1;
     return FAT_IS_EOF(fs, value) ? -1 : value;
 }
 
