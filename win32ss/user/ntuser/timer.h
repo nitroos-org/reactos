@@ -11,6 +11,7 @@ typedef struct _TIMER
   INT            cmsRate;      // uElapse
   FLONG          flags;
   TIMERPROC      pfn;          // lpTimerFunc
+  ULONG          ulToken;      // what a WM_SYSTIMER message carries in lParam instead of pfn (a kernel address)
 } TIMER, *PTIMER;
 
 //

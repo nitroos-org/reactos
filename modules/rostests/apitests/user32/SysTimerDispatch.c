@@ -66,6 +66,14 @@ START_TEST(SysTimerDispatch)
         return;
     }
     ok(Genuine.lParam != 0, "WM_SYSTIMER without a routine\n");
+    {
+        /* what the message carries names the timer: it is not the address of the system's routine */
+        SYSTEM_INFO Info;
+
+        GetSystemInfo(&Info);
+        ok((ULONG_PTR)Genuine.lParam <= (ULONG_PTR)Info.lpMaximumApplicationAddress,
+           "WM_SYSTIMER carries the address %p, outside of the program's address space\n", (PVOID)Genuine.lParam);
+    }
 
     /* The message as it came: its timer exists */
     Ret = DispatchMessageW(&Genuine);
