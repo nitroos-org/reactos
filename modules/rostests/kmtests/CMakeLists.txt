@@ -155,6 +155,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_mm/MmMapViewAligned.c
     ntos_mm/MmDbgCopyHigh.c
     ntos_mm/MmMapIoSpace.c
+    ntos_mm/MmQueryUserIoMapping.c
     ntos_mm/MmMdl.c
     ntos_mm/MmCommitKernelFail.c
     ntos_mm/MmContiguousAlign.c
