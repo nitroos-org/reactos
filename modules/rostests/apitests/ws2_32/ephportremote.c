@@ -16,6 +16,7 @@
  */
 
 #include "ws2_32.h"
+#include <iphlpapi.h>
 
 #define FIRST_CONNECTS  12000
 #define SECOND_CONNECTS 4000
@@ -241,6 +242,54 @@ TestFamily(int Family)
     StopListener(&Second, SecondThread);
 }
 
+
+static
+void
+DiagTcpTable(const char *What, int Family, USHORT OldPort)
+{
+    typedef DWORD (WINAPI *PGETTCP)(PVOID, PDWORD, BOOL);
+    typedef DWORD (WINAPI *PGETTCP6)(PVOID, PDWORD, BOOL);
+    HMODULE hIp = LoadLibraryW(L"iphlpapi.dll");
+    PGETTCP pGet = hIp ? (PGETTCP)GetProcAddress(hIp, Family == AF_INET6 ? "GetTcp6Table" : "GetTcpTable") : NULL;
+    DWORD Size = 0, i, N = 0, Tw = 0, ClientTw = 0, ServerTw = 0, Distinct = 0, NonTw = 0;
+    static unsigned char Seen[65536];
+    PVOID Table;
+
+    if (!pGet)
+        return;
+    memset(Seen, 0, sizeof(Seen));
+    pGet(NULL, &Size, FALSE);
+    Size += 262144;
+    Table = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (Table && pGet(Table, &Size, FALSE) == NO_ERROR)
+    {
+        PMIB_TCPTABLE T4 = Table;
+        PMIB_TCP6TABLE T6 = Table;
+        N = Family == AF_INET6 ? T6->dwNumEntries : T4->dwNumEntries;
+        for (i = 0; i < N; i++)
+        {
+            DWORD St = Family == AF_INET6 ? T6->table[i].State : T4->table[i].dwState;
+            DWORD LP = Family == AF_INET6 ? T6->table[i].dwLocalPort : T4->table[i].dwLocalPort;
+            DWORD RP = Family == AF_INET6 ? T6->table[i].dwRemotePort : T4->table[i].dwRemotePort;
+            USHORT L = ntohs((USHORT)LP), R = ntohs((USHORT)RP);
+            if (St != MIB_TCP_STATE_TIME_WAIT)
+            {
+                if (L >= 49152) NonTw++;
+                continue;
+            }
+            Tw++;
+            if (R == OldPort) ClientTw++;
+            if (L == OldPort) ServerTw++;
+            if (!Seen[R]) { Seen[R] = 1; Distinct++; }
+        }
+        trace("%s, family %d: old port %u, rows %lu, TIME_WAIT %lu (remote port = old port %lu, local port = old port %lu), "
+              "distinct remote ports of TIME_WAITs %lu, other rows in range %lu\n",
+              What, Family, OldPort, N, Tw, ClientTw, ServerTw, Distinct, NonTw);
+    }
+    if (Table)
+        HeapFree(GetProcessHeap(), 0, Table);
+}
+
 /* A server whose clients used up the port range leaves a TIME-WAIT of every port towards its own port. The next server
    that binds port 0 must not be given that port: no client could connect to it until the TIME-WAITs are gone. A stack
    that hands the ports out one after the other comes back to the old server's port after one round of the range.
@@ -252,7 +301,7 @@ TestFreshServer(int Family)
     LISTENER Old, New;
     HANDLE OldThread, NewThread;
     SOCKET *Sockets;
-    int Error = 0, Ok, i, Bound, GotOldPort = 0;
+    int Error = 0, Ok, i, Bound, GotOldPort = 0, FirstOldPort = -1;
 
     OldThread = StartListener(&Old, Family);
     if (!OldThread)
@@ -283,9 +332,21 @@ TestFreshServer(int Family)
             break;
         Port = ntohs(Family == AF_INET6 ? ((SOCKADDR_IN6 *)&Addr)->sin6_port : ((SOCKADDR_IN *)&Addr)->sin_port);
         if (Port == Old.Port)
+        {
+            if (!GotOldPort)
+                FirstOldPort = i;
             GotOldPort++;
+        }
     }
     Bound = i;
+    if (GotOldPort || Bound != BIND_SOCKETS)
+    {
+        /* what a failure on another machine needs to be understood: where in the run the port came, and the TIME-WAIT
+           rows (IPv4 only: GetTcp6Table has no rows of the IPv6 stack here) */
+        trace("family %d: old port %u, first handed out as socket %d of %d, %d bound\n",
+              Family, Old.Port, FirstOldPort, BIND_SOCKETS, Bound);
+        DiagTcpTable("after the binds", Family, Old.Port);
+    }
     ok(Bound == BIND_SOCKETS, "family %d: only %d of %d sockets could be bound to port 0\n", Family, Bound, BIND_SOCKETS);
     ok(GotOldPort == 0, "family %d: a new socket was given the port %u that clients of the old server just used up\n",
        Family, Old.Port);
