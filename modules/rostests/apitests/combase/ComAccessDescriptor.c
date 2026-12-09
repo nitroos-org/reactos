@@ -64,12 +64,23 @@ static void Server(const char *Variant)
     BYTE *Data;
     HGLOBAL Global;
     DWORD Read, i;
-    HRESULT hr;
+    HRESULT hr = S_OK;
+    BOOL Late;
 
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Object)) || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Out)))
+        ExitProcess(0xe1);
+    /* "late": the descriptor of "all", given only after the first marshal (the endpoint is the default one then) */
+    Late = !strcmp(Variant, "late");
+    if (Late)
+    {
+        hr = CoMarshalInterface(Out, &IID_IStream, (IUnknown *)Object, MSHCTX_LOCAL, NULL, MSHLFLAGS_TABLESTRONG);
+        if (FAILED(hr))
+            ExitProcess(hr);
+    }
     for (i = 0; i < ARRAYSIZE(Variants); i++)
     {
-        if (strcmp(Variant, Variants[i].name) || !UserSid(&User))
+        if (strcmp(Late ? "all" : Variant, Variants[i].name) || !UserSid(&User))
             continue;
         sprintf(Sddl, "O:%sG:%s", User, User);
         sprintf(Sddl + strlen(Sddl), Variants[i].dacl, User);
@@ -82,9 +93,8 @@ static void Server(const char *Variant)
             ExitProcess(hr);
     }
 
-    if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Object)) || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Out)))
-        ExitProcess(0xe1);
-    hr = CoMarshalInterface(Out, &IID_IStream, (IUnknown *)Object, MSHCTX_LOCAL, NULL, MSHLFLAGS_TABLESTRONG);
+    if (!Late)
+        hr = CoMarshalInterface(Out, &IID_IStream, (IUnknown *)Object, MSHCTX_LOCAL, NULL, MSHLFLAGS_TABLESTRONG);
     if (FAILED(hr))
         ExitProcess(hr);
     IStream_Seek(Out, Zero, STREAM_SEEK_CUR, &Size);
@@ -158,14 +168,15 @@ static HANDLE LowboxToken(const char *PackageText)
     return Primary;
 }
 
-static HANDLE LowToken(void)
+/* This program's token at the integrity level Rid */
+static HANDLE LowToken(DWORD Rid)
 {
     SID_IDENTIFIER_AUTHORITY Mandatory = { SECURITY_MANDATORY_LABEL_AUTHORITY };
     TOKEN_MANDATORY_LABEL Label;
     HANDLE Me = NULL, Low = NULL;
     PSID Sid = NULL;
 
-    if (!AllocateAndInitializeSid(&Mandatory, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &Sid))
+    if (!AllocateAndInitializeSid(&Mandatory, 1, Rid, 0, 0, 0, 0, 0, 0, 0, &Sid))
         return NULL;
     Label.Label.Attributes = SE_GROUP_INTEGRITY;
     Label.Label.Sid = Sid;
@@ -264,7 +275,8 @@ static void StopServer(struct server *Server)
 #define REFUSED(code, what) ok((code) != S_OK && (code) != BLOCKED && (code) != 0xdead, \
                                "%s: %s: got %#lx, expected a refusal\n", Variant, what, (code))
 
-static void TestVariant(const char *Exe, const char *Variant, HANDLE TokenA, HANDLE TokenB, HANDLE TokenLow)
+static void TestVariant(const char *Exe, const char *Variant, HANDLE TokenA, HANDLE TokenB, HANDLE TokenLow,
+                        HANDLE TokenUntrusted)
 {
     struct server Server;
     DWORD Code;
@@ -298,13 +310,21 @@ static void TestVariant(const char *Exe, const char *Variant, HANDLE TokenA, HAN
     else
         ALLOWED(Code, "Low integrity");
 
+    /* Below the label of the descriptor (Low, or the implicit Medium): refused, also by the call itself where the endpoint
+       is the default one ("late"); without a descriptor the default endpoint admits it (unchanged) */
+    Code = RunClient(TokenUntrusted, Exe, Server.Hex);
+    if (!strcmp(Variant, "none"))
+        ALLOWED(Code, "Untrusted integrity");
+    else
+        REFUSED(Code, "Untrusted integrity");
+
     StopServer(&Server);
 }
 
 START_TEST(ComAccessDescriptor)
 {
-    static const char *Order[] = { "none", "all", "noac", "nolabel", "denya", "onlyb" };
-    HANDLE TokenA, TokenB, TokenLow;
+    static const char *Order[] = { "none", "all", "noac", "nolabel", "denya", "onlyb", "late" };
+    HANDLE TokenA, TokenB, TokenLow, TokenUntrusted;
     char Exe[MAX_PATH], **Argv;
     int Argc, i;
 
@@ -317,17 +337,19 @@ START_TEST(ComAccessDescriptor)
     GetModuleFileNameA(NULL, Exe, MAX_PATH);
     TokenA = LowboxToken(PACKAGE_A);
     TokenB = LowboxToken(PACKAGE_B);
-    TokenLow = LowToken();
-    if (!TokenA || !TokenB || !TokenLow)
+    TokenLow = LowToken(SECURITY_MANDATORY_LOW_RID);
+    TokenUntrusted = LowToken(SECURITY_MANDATORY_UNTRUSTED_RID);
+    if (!TokenA || !TokenB || !TokenLow || !TokenUntrusted)
     {
-        skip("cannot make the client tokens (%p %p %p)\n", TokenA, TokenB, TokenLow);
+        skip("cannot make the client tokens (%p %p %p %p)\n", TokenA, TokenB, TokenLow, TokenUntrusted);
         return;
     }
 
     for (i = 0; i < ARRAYSIZE(Order); i++)
-        TestVariant(Exe, Order[i], TokenA, TokenB, TokenLow);
+        TestVariant(Exe, Order[i], TokenA, TokenB, TokenLow, TokenUntrusted);
 
     CloseHandle(TokenA);
     CloseHandle(TokenB);
     CloseHandle(TokenLow);
+    CloseHandle(TokenUntrusted);
 }
