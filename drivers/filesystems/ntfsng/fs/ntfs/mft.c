@@ -17,6 +17,7 @@
 #include "mft.h"
 #include "ntfs.h"
 #include "index.h"
+#include <kshim_jnl.h>
 
 /*
  * ntfs_mft_record_check - Check the consistency of an MFT record
@@ -988,6 +989,8 @@ static s64 mft_reserve_end(const u8 *buf, s64 buf_start, s64 buf_end,
  * @base_ni:	open base inode if allocating an extent mft record or NULL
  * @max_mft_no:	first record which must not be allocated, or -1
  * @new_reserve_end: if not NULL, end of a free run starting after the result
+ * @take_held:	hand out records freed by a transaction that is not in place yet (kshim_mresv_held) too
+ *		(the last resort of ntfs_mft_record_alloc()); otherwise the search goes past them
  *
  * Search for a free mft record in the mft bitmap attribute on the ntfs volume
  * @vol.
@@ -1005,7 +1008,8 @@ static s64 mft_reserve_end(const u8 *buf, s64 buf_start, s64 buf_end,
  */
 static s64 mft_bitmap_alloc_free_rec(struct ntfs_volume *vol,
 				     struct ntfs_inode *base_ni,
-				     s64 max_mft_no, s64 *new_reserve_end)
+				     s64 max_mft_no, s64 *new_reserve_end,
+				     bool take_held)
 {
 	s64 pass_end, ll, data_pos, pass_start, ofs, bit;
 	s64 initialized_mft_records;
@@ -1103,6 +1107,8 @@ static s64 mft_bitmap_alloc_free_rec(struct ntfs_volume *vol,
 					if ((!base_ni || base_ni->mft_no != FILE_MFT) &&
 					    ll >= vol->mft_record_reserve_pos &&
 					    ll < vol->mft_record_reserve_end)
+						continue;
+					if (!take_held && kshim_mresv_held(vol->sb->s_bdev, ll))
 						continue;
 					if (unlikely(ll >= (1ll << 32))) {
 						folio_unlock(folio);
@@ -2161,14 +2167,15 @@ static int ntfs_mft_record_format(const struct ntfs_volume *vol, const s64 mft_n
  * easier because otherwise there might be circular invocations of functions
  * when reading the bitmap.
  */
-int ntfs_mft_record_alloc(struct ntfs_volume *vol, const int mode,
+static int ntfs_mft_record_alloc_one(struct ntfs_volume *vol, const int mode,
 			  struct ntfs_inode **ni, struct ntfs_inode *base_ni,
-			  struct mft_record **ni_mrec, const s64 mft_data_vcn)
+			  struct mft_record **ni_mrec, const s64 mft_data_vcn,
+			  bool take_held)
 {
 	s64 ll, bit, old_data_initialized, old_data_size;
 	s64 nr_new_mft_records = 0;
 	s64 max_mft_no = -1, reserve_start = -1, reserve_end = -1;
-	s64 candidate_reserve_end = -1;
+	s64 candidate_reserve_end = -1, released;
 	s64 *reserve_endp;
 	unsigned long flags;
 	struct folio *folio;
@@ -2223,11 +2230,21 @@ search_free_rec:
 	from_reserve = false;
 	reserve_created = false;
 	candidate_reserve_end = -1;
-	if (!base_ni || base_ni->mft_no != FILE_MFT)
+	if (!base_ni || base_ni->mft_no != FILE_MFT) {
 		down_write(&vol->mftbmp_lock);
+		/*
+		 * The search goes past records whose free is not in place yet and moves its start beyond them: once
+		 * frees are in place, it starts again at the lowest of those records (the lowest free record).
+		 */
+		released = kshim_mresv_released(vol->sb->s_bdev);
+		if (released >= 0 && released < vol->mft_data_pos)
+			vol->mft_data_pos = released;
+	}
+	/* (the tail reserve is a run of free records, and one of them may be held: kshim_mresv_held) */
 	if (base_ni && base_ni->mft_no == FILE_MFT &&
 	    vol->mft_record_reserve_pos < vol->mft_record_reserve_end &&
-	    (max_mft_no < 0 || vol->mft_record_reserve_pos < max_mft_no)) {
+	    (max_mft_no < 0 || vol->mft_record_reserve_pos < max_mft_no) &&
+	    (take_held || !kshim_mresv_held(vol->sb->s_bdev, vol->mft_record_reserve_pos))) {
 		bit = vol->mft_record_reserve_pos;
 		err = ntfs_bitmap_set_bit(vol->mftbmp_ino, bit);
 		if (unlikely(err)) {
@@ -2244,7 +2261,8 @@ search_free_rec:
 	}
 	reserve_endp = vol->mft_record_reserve_pos >=
 			vol->mft_record_reserve_end ? &candidate_reserve_end : NULL;
-	bit = mft_bitmap_alloc_free_rec(vol, base_ni, max_mft_no, reserve_endp);
+	bit = mft_bitmap_alloc_free_rec(vol, base_ni, max_mft_no, reserve_endp,
+					take_held);
 	if (bit >= 0) {
 		if (candidate_reserve_end > bit + 1) {
 			vol->mft_record_reserve_pos = bit + 1;
@@ -2553,9 +2571,13 @@ mft_rec_already_initialized:
 	 * lowers it under that lock without taking mrec_lock, so a store made after the unlock could
 	 * overwrite the lowering of a concurrent free and that record would not be reused.  (If the
 	 * mapping of the record below fails, the undo path lowers the hint again under the lock.)
+	 * Records left out because they are held lie below the hint until their frees are in place
+	 * (kshim_mresv_released lowers it again then).  The record is noted as born in the open
+	 * transaction: freed before the next seal, it is not held (kshim_mresv_free).
 	 */
 	if (!base_ni)
 		vol->mft_data_pos = bit + 1;
+	kshim_mresv_born(vol->sb->s_bdev, bit);
 	if (!base_ni || base_ni->mft_no != FILE_MFT)
 		up_write(&vol->mftbmp_lock);
 	/*
@@ -2778,6 +2800,38 @@ max_err_out:
 }
 
 /*
+ * ntfs_mft_record_alloc - allocate an mft record (see ntfs_mft_record_alloc_one() above)
+ *
+ * A record freed by a transaction that is not in place yet is left out (kshim_mresv_held): the search
+ * goes on above it, and the MFT grows when nothing else is free.  When that runs out of room, the
+ * records held are waited for instead, never refused:
+ *  - kshim_jnl_settle: the transaction whose journal I/O runs without the volume lock ends, and a
+ *    retained one is put in place.  Only journal I/O, which takes no lock of the file system, so the
+ *    locks the caller holds cannot deadlock with it; the frees those transactions made count then.
+ *  - Still none: the records were freed by the transaction this operation is part of.  For a new file
+ *    (no @base_ni: only a create allocates one, ngc_create) KJ_ESTAGE: ngc_create commits, which puts
+ *    the frees in place, and runs the create again (nothing of it was done yet).  An extent record of
+ *    an operation that cannot be run again is taken from them, as before the hold, so the operation
+ *    does not fail where it did not.
+ */
+int ntfs_mft_record_alloc(struct ntfs_volume *vol, const int mode,
+			  struct ntfs_inode **ni, struct ntfs_inode *base_ni,
+			  struct mft_record **ni_mrec, const s64 mft_data_vcn)
+{
+	int err = ntfs_mft_record_alloc_one(vol, mode, ni, base_ni, ni_mrec, mft_data_vcn, false);
+
+	if (err != -ENOSPC || !kshim_mresv_state(vol->sb->s_bdev))
+		return err;
+	kshim_jnl_settle(vol->sb->s_bdev);
+	err = ntfs_mft_record_alloc_one(vol, mode, ni, base_ni, ni_mrec, mft_data_vcn, false);
+	if (err != -ENOSPC || !kshim_mresv_state(vol->sb->s_bdev))
+		return err;
+	if (!base_ni)
+		return KJ_ESTAGE;
+	return ntfs_mft_record_alloc_one(vol, mode, ni, base_ni, ni_mrec, mft_data_vcn, true);
+}
+
+/*
  * ntfs_mft_record_free - free an mft record on an ntfs volume
  * @vol:	volume on which to free the mft record
  * @ni:		open ntfs inode of the mft record to free
@@ -2877,8 +2931,11 @@ int ntfs_mft_record_free(struct ntfs_volume *vol, struct ntfs_inode *ni)
 	if (base_ni->mft_no != FILE_MFT)
 		down_write(&vol->mftbmp_lock);
 	err = ntfs_bitmap_clear_bit(vol->mftbmp_ino, mft_no);
-	if (!err)
+	if (!err) {
 		ntfs_inc_free_mft_records(vol, 1);
+		/* Not handed out again before this transaction is in place (kshim_mresv_free). */
+		kshim_mresv_free(vol->sb->s_bdev, &vol->free_clusters, mft_no);
+	}
 	/*
 	 * The next file gets the lowest free record, as on NTFS for Windows, which reuses a freed
 	 * record at once.  Allocating onward from the last record allocated walked the whole MFT
