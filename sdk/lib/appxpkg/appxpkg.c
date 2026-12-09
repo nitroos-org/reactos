@@ -2279,6 +2279,9 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
     DWORD sub = 0;
     const struct xml_attr *a;
 
+    /* a property and a file type are text: an element inside one would hide its text from the value read here */
+    if (parent == K_PROPERTY) return manifest_fail(s, APPXPKG_E_MANIFEST_PROPERTIES);
+    if (parent == K_FILE_TYPE) return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
     if (!depth)
     {
         if (!core || !is(local, local_len, "Package")) return manifest_fail(s, APPXPKG_E_MANIFEST_ROOT);

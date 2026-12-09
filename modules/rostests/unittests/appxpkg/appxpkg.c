@@ -832,6 +832,14 @@ static void test_manifest(void)
       "</Extensions>");
     M(APPXPKG_E_MANIFEST_EXTENSION, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "
       "EntryPoint=\"Windows.FullTrustApplication\"><Extensions><uap:Extension/></Extensions>");
+    /* an element inside a text value: its text would not be in the value read */
+    M(APPXPKG_E_MANIFEST_PROPERTIES, "<DisplayName>Test</DisplayName>",
+      "<DisplayName>Te<x:b xmlns:x=\"urn:x\">HIDDEN</x:b>st</DisplayName>");
+    M(APPXPKG_E_MANIFEST_PROPERTIES, "<Logo>Assets\\Logo.png</Logo>", "<Logo>Assets\\<b/>Logo.png</Logo>");
+    M(APPXPKG_E_MANIFEST_EXTENSION, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "
+      "EntryPoint=\"Windows.FullTrustApplication\"><Extensions><uap:Extension Category=\"windows.fileTypeAssociation\">"
+      "<uap:FileTypeAssociation Name=\"tooldoc\"><uap:SupportedFileTypes><uap:FileType>.a<x/>b</uap:FileType>"
+      "</uap:SupportedFileTypes></uap:FileTypeAssociation></uap:Extension></Extensions>");
     /* file types and association names become registry keys: no key separator, no control character */
     {
         static const char *const types[] = { ".x\\shell\\open\\command", ".a/b", ".a\tb", ".a:b", ".a|b" };
