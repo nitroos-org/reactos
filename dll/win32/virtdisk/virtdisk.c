@@ -133,6 +133,24 @@ OpenControl(VOID)
     return Control;
 }
 
+/*
+ * The driver removes the drive of an ejected image at once, or a moment later when a file system left a volume on
+ * it that the driver has to take down first (an image the file system rejects). Wait until the letter is gone, so
+ * that the drive is gone when DetachVirtualDisk returns; it goes in a few tens of milliseconds, the limit is for a
+ * drive that something holds.
+ */
+static VOID
+WaitForDriveGone(WCHAR Letter)
+{
+    WCHAR Root[4] = { Letter, L':', L'\\', UNICODE_NULL };
+    DWORD Tries;
+
+    for (Tries = 0; Tries < 500 && GetDriveTypeW(Root) == DRIVE_CDROM; Tries++)
+    {
+        Sleep(10);
+    }
+}
+
 /* A drive letter appeared or went: tell the shell, when it is there to be told */
 static VOID
 NotifyShell(WCHAR Letter, LONG Event)
@@ -514,6 +532,7 @@ DetachVirtualDisk(
     CloseHandle(Volume);
     CloseHandle(Control);
     OwnerRemove(VirtualDiskHandle);
+    WaitForDriveGone(Letter);
     NotifyShell(Letter, SHCNE_DRIVEREMOVED_);
     return ERROR_SUCCESS;
 }
