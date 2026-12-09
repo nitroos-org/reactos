@@ -143,8 +143,9 @@ TestLimits(SC_HANDLE hScm, DWORD (WINAPI *pW)(SC_HANDLE, DWORD, SERVICE_NOTIFYW 
                 break;
             Done++;
         }
-        ok(Done > 0 && Done < LIMIT_TRY, "%d registrations on one handle, last error %lu: there is no limit\n", Done, Err);
-        ok(Err == ERROR_NOT_ENOUGH_MEMORY, "the registration over the limit returned %lu\n", Err);
+        /* Windows shows no limit up to 30000 pending registrations of one process (measured); the service
+           control manager here bounds them far above that (32768 per client), more than this test makes */
+        ok(Done == LIMIT_TRY, "%d registrations accepted on one handle, last error %lu: expected all %d\n", Done, Err, LIMIT_TRY);
         trace("%d registrations accepted, then %lu\n", Done, Err);
 
         /* a cancelled registration gives its place back */

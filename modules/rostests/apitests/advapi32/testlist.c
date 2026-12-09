@@ -28,6 +28,7 @@ extern void func_AuditCategories(void);
 extern void func_CveEventWrite(void);
 extern void func_DynamicTimeZone(void);
 extern void func_EnumerateTraceGuidsEx(void);
+extern void func_NotifyServiceMany(void);
 extern void func_NotifyServiceScm(void);
 extern void func_NotifyServiceStatusChange(void);
 extern void func_TimeZoneKeys(void);
@@ -269,6 +270,7 @@ const struct test winetest_testlist[] =
     { "CveEventWrite", func_CveEventWrite },
     { "DynamicTimeZone", func_DynamicTimeZone },
     { "EnumerateTraceGuidsEx", func_EnumerateTraceGuidsEx },
+    { "NotifyServiceMany", func_NotifyServiceMany },
     { "NotifyServiceScm", func_NotifyServiceScm },
     { "NotifyServiceStatusChange", func_NotifyServiceStatusChange },
     { "TimeZoneKeys", func_TimeZoneKeys },
