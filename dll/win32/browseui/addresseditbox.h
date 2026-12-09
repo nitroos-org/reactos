@@ -31,6 +31,7 @@ public:
     CAddressEditBox();
     ~CAddressEditBox();
 private:
+    void FreeComboBoxItems();
     void PopulateComboBox(LPITEMIDLIST pidl);
     void AddComboBoxItem(LPITEMIDLIST pidl, int index, int indent);
     void FillOneLevel(int index, int levelIndent, int indent);

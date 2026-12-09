@@ -7,6 +7,10 @@
  * ShellExecute "open" and "explore" on a folder open a folder window in the shell process, on a thread of
  * its own. On Windows 10 22H2 the shell's GDI and USER object counts stay flat over 50 such windows opened
  * and closed.
+ *
+ * The private bytes of the shell must not grow with the number of windows either: the pidls of the address
+ * bar, the data of the menu toolbars and the parameters of a window that was opened by another explorer.exe
+ * stayed allocated, 2 to 3 KB per window. The bound is for ReactOS; the value on Windows is not measured here.
  */
 
 #include <apitest.h>
@@ -15,6 +19,7 @@
 #include <winuser.h>
 #include <shellapi.h>
 #include <strsafe.h>
+#include <psapi.h>
 
 #define WINDOWS 8
 /* Windows caches objects for the first few windows, then flattens out. Measured on Windows 10 22H2 over 50
@@ -23,6 +28,8 @@
 #define WARMUP_WINDOWS 4
 #define MAX_GDI_DRIFT 8
 #define MAX_USER_DRIFT 6
+#define MEMORY_WINDOWS 30
+#define MAX_PRIVATE_DRIFT (40 * 1024)
 
 static DWORD g_HostPid;
 static HWND g_Known[64];
@@ -159,6 +166,69 @@ static void TestFolderWindows(PCWSTR pszVerb, PCWSTR pszDir)
        pszVerb, WINDOWS, user0, user1);
 }
 
+static SIZE_T GetPrivateBytes(DWORD pid)
+{
+    typedef BOOL (WINAPI *PGETPROCESSMEMORYINFO)(HANDLE, PPROCESS_MEMORY_COUNTERS, DWORD);
+    PGETPROCESSMEMORYINFO pGetProcessMemoryInfo;
+    PROCESS_MEMORY_COUNTERS_EX counters = { sizeof(counters) };
+    HMODULE hPsapi = LoadLibraryW(L"psapi.dll");
+    HANDLE hProcess;
+    SIZE_T ret = 0;
+
+    pGetProcessMemoryInfo = hPsapi ? (PGETPROCESSMEMORYINFO)GetProcAddress(hPsapi, "GetProcessMemoryInfo") : NULL;
+    hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (pGetProcessMemoryInfo && hProcess &&
+        pGetProcessMemoryInfo(hProcess, (PPROCESS_MEMORY_COUNTERS)&counters, sizeof(counters)))
+    {
+        ret = counters.PrivateUsage;
+    }
+    if (hProcess)
+        CloseHandle(hProcess);
+    if (hPsapi)
+        FreeLibrary(hPsapi);
+    return ret;
+}
+
+static void TestShellMemory(PCWSTR pszVerb, PCWSTR pszDir)
+{
+    SIZE_T bytes0, bytes1;
+    DWORD pid;
+    int i, failed = 0;
+
+    if (!is_reactos())
+    {
+        skip("The bound is that of ReactOS\n");
+        return;
+    }
+
+    pid = OpenAndCloseFolder(pszVerb, pszDir);
+    if (!pid || pid == GetCurrentProcessId())
+    {
+        skip("ShellExecute(%ls) did not open and close a folder window in the shell\n", pszVerb);
+        return;
+    }
+    for (i = 1; i < WARMUP_WINDOWS; i++)
+        OpenAndCloseFolder(pszVerb, pszDir);
+
+    bytes0 = GetPrivateBytes(pid);
+    if (!bytes0)
+    {
+        skip("Cannot read the private bytes of process %lu\n", pid);
+        return;
+    }
+    for (i = 0; i < MEMORY_WINDOWS; i++)
+    {
+        if (OpenAndCloseFolder(pszVerb, pszDir) != pid)
+            failed++;
+    }
+    bytes1 = GetPrivateBytes(pid);
+
+    ok(failed == 0, "%ls: %d of %d folder windows did not open and close in process %lu\n",
+       pszVerb, failed, MEMORY_WINDOWS, pid);
+    ok(bytes1 <= bytes0 + MAX_PRIVATE_DRIFT, "%ls: %d folder windows grew the private bytes of the shell from %Iu to %Iu\n",
+       pszVerb, MEMORY_WINDOWS, bytes0, bytes1);
+}
+
 START_TEST(FolderWindowResources)
 {
     WCHAR szDir[MAX_PATH], szFile[MAX_PATH];
@@ -181,6 +251,7 @@ START_TEST(FolderWindowResources)
 
     TestFolderWindows(L"explore", szDir);
     TestFolderWindows(L"open", szDir);
+    TestShellMemory(L"explore", szDir);
 
     DeleteFileW(szFile);
     RemoveDirectoryW(szDir);

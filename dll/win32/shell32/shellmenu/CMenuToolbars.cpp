@@ -46,6 +46,30 @@ static SFGAOF GetFolderItemBaseType(IShellFolder *psf, LPCITEMIDLIST pidl)
     return GetFolderItemBaseType(SHELL_GetAttributesOf(psf, pidl, SFGAO_FOLDER | SFGAO_STREAM));
 }
 
+/* The buttons own their data (OnDeletingButton frees it). A toolbar that is destroyed does not tell its owner
+ * of the buttons it still has, so the data is freed while the buttons are there. */
+LRESULT CMenuToolbarBase::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    INT count = (INT)SendMessageW(TB_BUTTONCOUNT, 0, 0);
+
+    for (INT i = 0; i < count; i++)
+    {
+        NMTOOLBAR nm = { };
+        if (!SendMessageW(TB_GETBUTTON, i, (LPARAM)&nm.tbButton) || !nm.tbButton.dwData)
+            continue;
+
+        nm.iItem = nm.tbButton.idCommand;
+        OnDeletingButton(&nm);
+
+        TBBUTTONINFOW info = { sizeof(info), TBIF_LPARAM | TBIF_BYINDEX };
+        info.lParam = 0;
+        SendMessageW(TB_SETBUTTONINFOW, i, (LPARAM)&info);
+    }
+
+    bHandled = FALSE;
+    return 0;
+}
+
 LRESULT CMenuToolbarBase::OnWinEventWrap(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
     LRESULT lr;
