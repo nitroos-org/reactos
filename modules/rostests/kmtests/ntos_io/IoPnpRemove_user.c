@@ -10,11 +10,13 @@
  * unloaded meanwhile. After the first stack the driver still has a device and must stay loaded; after
  * the second it must be unloaded (the PnP manager unloads a PnP driver which has no device left after
  * IRP_MN_REMOVE_DEVICE).
- * One run per boot for now: the driver object of the driver, which the service manager started, stays
- * after that unload, so the service counts as running and cannot be started again.
+ * The driver is started by the service manager. After the PnP manager's unload its driver object must be
+ * gone (\Driver\Kmtest-IoPnpRemove) and its image unloaded, as for a driver that the PnP manager loaded,
+ * so that the service can be started again: the test runs twice.
  */
 
 #include <kmt_test.h>
+#include <ndk/exfuncs.h>
 #include <cfgmgr32.h>
 #include <strsafe.h>
 
@@ -145,10 +147,97 @@ DisableOneDevice(
     return Removed;
 }
 
-START_TEST(IoPnpRemove)
+/* Whether \Driver has the driver object of the test driver: 1 yes, 0 no, -1 the directory cannot be read */
+static
+INT
+DriverObjectExists(VOID)
+{
+    UNICODE_STRING DirectoryName = RTL_CONSTANT_STRING(L"\\Driver");
+    UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"Kmtest-IoPnpRemove");
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    POBJECT_DIRECTORY_INFORMATION Info;
+    ULONG_PTR Buffer[512 / sizeof(ULONG_PTR)];
+    ULONG Context = 0, ReturnLength;
+    HANDLE Directory;
+    NTSTATUS Status;
+    BOOLEAN Restart = TRUE;
+    INT Found = 0;
+
+    InitializeObjectAttributes(&ObjectAttributes, &DirectoryName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenDirectoryObject(&Directory, DIRECTORY_QUERY, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+        return -1;
+    for (;;)
+    {
+        Status = NtQueryDirectoryObject(Directory, Buffer, sizeof(Buffer), TRUE, Restart, &Context, &ReturnLength);
+        Restart = FALSE;
+        if (Status == STATUS_NO_MORE_ENTRIES)
+            break;
+        if (!NT_SUCCESS(Status))
+        {
+            Found = -1;
+            break;
+        }
+        Info = (POBJECT_DIRECTORY_INFORMATION)Buffer;
+        if (RtlEqualUnicodeString(&Info->Name, &DriverName, TRUE))
+        {
+            Found = 1;
+            break;
+        }
+    }
+    NtClose(Directory);
+    return Found;
+}
+
+/* Whether the image of the test driver is loaded: 1 yes, 0 no, -1 the module list cannot be read */
+static
+INT
+DriverImageLoaded(VOID)
+{
+    PRTL_PROCESS_MODULES Modules;
+    ULONG Length = 64 * 1024, i;
+    NTSTATUS Status;
+    INT Found = -1;
+
+    for (;;)
+    {
+        Modules = HeapAlloc(GetProcessHeap(), 0, Length);
+        if (!Modules)
+            return -1;
+        Status = NtQuerySystemInformation(SystemModuleInformation, Modules, Length, &Length);
+        if (Status != STATUS_INFO_LENGTH_MISMATCH)
+            break;
+        HeapFree(GetProcessHeap(), 0, Modules);
+        Length += 4096;
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Found = 0;
+        for (i = 0; i < Modules->NumberOfModules; i++)
+        {
+            PRTL_PROCESS_MODULE_INFORMATION Module = &Modules->Modules[i];
+
+            if (!_stricmp((PCSTR)Module->FullPathName + Module->OffsetToFileName, "iopnpremove_drv.sys"))
+            {
+                Found = 1;
+                break;
+            }
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, Modules);
+    return Found;
+}
+
+static
+VOID
+RunRound(
+    _In_ ULONG Round)
 {
     DWORD Error, Value;
+    INT Exists = 1, Loaded = 1;
+    ULONG Waited;
 
+    trace("Round %lu\n", Round);
     ClearValues();
 
     Error = KmtLoadDriver(L"IoPnpRemove", TRUE);
@@ -176,7 +265,25 @@ START_TEST(IoPnpRemove)
     Value = WaitForValue(L"Unloaded", 10000);
     ok_eq_ulong(Value, 1UL);
 
+    /* The driver object and the image go with the unload */
+    for (Waited = 0; Waited <= 5000; Waited += 100)
+    {
+        Exists = DriverObjectExists();
+        Loaded = DriverImageLoaded();
+        if (Exists != 1 && Loaded != 1)
+            break;
+        Sleep(100);
+    }
+    ok(Exists == 0, "Round %lu: \\Driver\\Kmtest-IoPnpRemove after the unload: %d\n", Round, Exists);
+    ok(Loaded == 0, "Round %lu: iopnpremove_drv.sys loaded after the unload: %d\n", Round, Loaded);
+
 Cleanup:
     /* Stopping fails when the PnP manager has unloaded the driver already */
     KmtUnloadDriver();
+}
+
+START_TEST(IoPnpRemove)
+{
+    RunRound(1);
+    RunRound(2);
 }
