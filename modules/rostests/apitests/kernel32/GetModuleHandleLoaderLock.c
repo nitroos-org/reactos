@@ -7,8 +7,9 @@
  * Measured on a Windows Server 2022 (10.0.20348) with the same logic: while another thread holds the loader
  * lock, every variant below returns at once (the control that asks for the lock itself waits). Windows 10 was
  * not measured. A program that calls these with one of its own locks held deadlocks against a thread that holds
- * the loader lock in a DLL entry point and needs that lock (Firefox at shutdown): the variants that still wait
- * here are todo.
+ * the loader lock in a DLL entry point and needs that lock (Firefox at shutdown). The counted variants use
+ * pinned modules (the test executable, kernel32): their count does not change. TestCounts checks that a counted
+ * lookup of a module that is not pinned still takes its reference.
  */
 
 #include "precomp.h"
@@ -28,7 +29,8 @@ typedef enum _CASE_KIND
     LoaderLockItself,
     ByNameA,
     ByNameExUnchangedA,
-    ByNameMissing
+    ByNameMissing,
+    ByNameExPin
 } CASE_KIND;
 
 static PVOID CallerThread_Address(void);
@@ -77,6 +79,9 @@ CallVariant(CASE_KIND Variant)
             break;
         case ByNameExCounted:
             Result = GetModuleHandleExW(0, L"kernel32.dll", &Module);
+            break;
+        case ByNameExPin:
+            Result = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"kernel32.dll", &Module);
             break;
         case LoaderLockItself:
         {
@@ -245,17 +250,17 @@ TestEntryPointBlocks(VOID)
     {
         CASE_KIND Variant;
         PCSTR Name;
-        BOOL Todo;
     } Rows[] =
     {
-        { ByNameW,               "GetModuleHandleW(kernel32.dll)",                       FALSE },
-        { ByNameA,               "GetModuleHandleA(kernel32)",                           FALSE },
-        { ByNameMissing,         "GetModuleHandleW(a module that is not loaded)",        FALSE },
-        { ByNameExUnchanged,     "GetModuleHandleExW(UNCHANGED_REFCOUNT, kernel32.dll)", FALSE },
-        { ByNameExUnchangedA,    "GetModuleHandleExA(UNCHANGED_REFCOUNT, ntdll.dll)",    FALSE },
-        { ByAddressExUnchangedW, "GetModuleHandleExW(FROM_ADDRESS | UNCHANGED_REFCOUNT)", FALSE },
-        { ByAddressExCounted,    "GetModuleHandleExW(FROM_ADDRESS)",                     TRUE },
-        { ByNameExCounted,       "GetModuleHandleExW(0, kernel32.dll)",                  TRUE },
+        { ByNameW,               "GetModuleHandleW(kernel32.dll)" },
+        { ByNameA,               "GetModuleHandleA(kernel32)" },
+        { ByNameMissing,         "GetModuleHandleW(a module that is not loaded)" },
+        { ByNameExUnchanged,     "GetModuleHandleExW(UNCHANGED_REFCOUNT, kernel32.dll)" },
+        { ByNameExUnchangedA,    "GetModuleHandleExA(UNCHANGED_REFCOUNT, ntdll.dll)" },
+        { ByAddressExUnchangedW, "GetModuleHandleExW(FROM_ADDRESS | UNCHANGED_REFCOUNT)" },
+        { ByAddressExCounted,    "GetModuleHandleExW(FROM_ADDRESS)" },
+        { ByNameExCounted,       "GetModuleHandleExW(0, kernel32.dll)" },
+        { ByNameExPin,           "GetModuleHandleExW(PIN, kernel32.dll)" },  /* not measured on Windows: last */
     };
     BOOL Result;
     DWORD Elapsed;
@@ -263,12 +268,13 @@ TestEntryPointBlocks(VOID)
 
     for (i = 0; i < _countof(Rows); i++)
     {
+        if (Rows[i].Variant == ByNameExPin && !is_reactos())
+            continue;
         Elapsed = TimeWhileEntryPointBlocks(Rows[i].Variant, &Result);
         if (Elapsed == (DWORD)-1)
             return;
         ok(Result, "%s failed while a DLL entry point blocked\n", Rows[i].Name);
-        todo_if(Rows[i].Todo && is_reactos())
-            ok(Elapsed < FAST_MS, "%s waited %lu ms while a DLL entry point blocked\n", Rows[i].Name, Elapsed);
+        ok(Elapsed < FAST_MS, "%s waited %lu ms while a DLL entry point blocked\n", Rows[i].Name, Elapsed);
     }
 }
 
@@ -306,6 +312,77 @@ TimeVariant(CASE_KIND Variant, PBOOL Result)
     return Call.Elapsed;
 }
 
+/* A counted lookup takes a reference that FreeLibrary gives back, and a pinned module stays: gmhblock_dll.dll is not
+   pinned while the test loads it (no other thread holds its events now, so its entry point returns at once) */
+static
+VOID
+TestCounts(VOID)
+{
+    HMODULE Loaded, Counted, Kernel32;
+    FARPROC Export;
+    BOOL Result;
+
+    /* By name */
+    Loaded = LoadLibraryW(L"gmhblock_dll.dll");
+    ok(Loaded != NULL, "LoadLibraryW(gmhblock_dll.dll) failed: %lu\n", GetLastError());
+    if (!Loaded)
+        return;
+    Counted = NULL;
+    Result = GetModuleHandleExW(0, L"gmhblock_dll.dll", &Counted);
+    ok(Result && Counted == Loaded, "GetModuleHandleExW(0, gmhblock_dll.dll): %d, %p (loaded at %p)\n", Result, Counted, Loaded);
+    FreeLibrary(Loaded);
+    ok(GetModuleHandleW(L"gmhblock_dll.dll") == Loaded, "The counted reference by name was not taken: the DLL is gone\n");
+    if (Result)
+        FreeLibrary(Counted);
+    ok(GetModuleHandleW(L"gmhblock_dll.dll") == NULL, "The DLL stays loaded after the last FreeLibrary (by name)\n");
+
+    /* By address, A form by name */
+    Loaded = LoadLibraryW(L"gmhblock_dll.dll");
+    ok(Loaded != NULL, "LoadLibraryW(gmhblock_dll.dll) failed: %lu\n", GetLastError());
+    if (!Loaded)
+        return;
+    Export = GetProcAddress(Loaded, "GmhBlockDummy");
+    ok(Export != NULL, "GmhBlockDummy not found\n");
+    Counted = NULL;
+    Result = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)Export, &Counted);
+    ok(Result && Counted == Loaded, "GetModuleHandleExW(FROM_ADDRESS): %d, %p (loaded at %p)\n", Result, Counted, Loaded);
+    FreeLibrary(Loaded);
+    ok(GetModuleHandleW(L"gmhblock_dll.dll") == Loaded, "The counted reference by address was not taken: the DLL is gone\n");
+    Loaded = NULL;
+    Result = GetModuleHandleExA(0, "gmhblock_dll", &Loaded);
+    ok(Result && Loaded == Counted, "GetModuleHandleExA(0, gmhblock_dll): %d, %p (loaded at %p)\n", Result, Loaded, Counted);
+    if (Result)
+        FreeLibrary(Loaded);
+    ok(GetModuleHandleW(L"gmhblock_dll.dll") == Counted, "The counted reference of the A form was not taken: the DLL is gone\n");
+    FreeLibrary(Counted);
+    ok(GetModuleHandleW(L"gmhblock_dll.dll") == NULL, "The DLL stays loaded after the last FreeLibrary (by address)\n");
+
+    /* A pinned module: the same handle, and it stays */
+    Kernel32 = GetModuleHandleW(L"kernel32.dll");
+    Counted = NULL;
+    Result = GetModuleHandleExW(0, L"kernel32.dll", &Counted);
+    ok(Result && Counted == Kernel32, "GetModuleHandleExW(0, kernel32.dll): %d, %p (%p)\n", Result, Counted, Kernel32);
+    if (Result)
+        FreeLibrary(Counted);
+    ok(GetModuleHandleW(L"kernel32.dll") == Kernel32, "kernel32.dll is gone\n");
+
+    /* Pin: the DLL stays after its last FreeLibrary; a second pin and a counted lookup of it change nothing */
+    Loaded = LoadLibraryW(L"gmhblock_dll.dll");
+    ok(Loaded != NULL, "LoadLibraryW(gmhblock_dll.dll) failed: %lu\n", GetLastError());
+    if (!Loaded)
+        return;
+    Counted = NULL;
+    Result = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"gmhblock_dll.dll", &Counted);
+    ok(Result && Counted == Loaded, "GetModuleHandleExW(PIN, gmhblock_dll.dll): %d, %p (loaded at %p)\n", Result, Counted, Loaded);
+    Result = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"gmhblock_dll.dll", &Counted);
+    ok(Result && Counted == Loaded, "Second GetModuleHandleExW(PIN, gmhblock_dll.dll): %d, %p\n", Result, Counted);
+    Result = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)Loaded, &Counted);
+    ok(Result && Counted == Loaded, "GetModuleHandleExW(FROM_ADDRESS) of the pinned DLL: %d, %p\n", Result, Counted);
+    FreeLibrary(Loaded);
+    FreeLibrary(Loaded);
+    ok(GetModuleHandleW(L"gmhblock_dll.dll") == Loaded, "The pinned DLL was unloaded\n");
+}
+
 START_TEST(GetModuleHandleLoaderLock)
 {
     BOOL Result;
@@ -335,14 +412,15 @@ START_TEST(GetModuleHandleLoaderLock)
 
     Elapsed = TimeVariant(ByAddressExCounted, &Result);
     ok(Result, "GetModuleHandleExW(FROM_ADDRESS) failed\n");
-    todo_if(is_reactos())
-        ok(Elapsed < FAST_MS, "GetModuleHandleExW(FROM_ADDRESS) waited %lu ms for the loader lock\n", Elapsed);
+    ok(Elapsed < FAST_MS, "GetModuleHandleExW(FROM_ADDRESS) waited %lu ms for the loader lock\n", Elapsed);
 
     Elapsed = TimeVariant(ByNameExCounted, &Result);
     ok(Result, "GetModuleHandleExW(0) failed\n");
-    todo_if(is_reactos())
-        ok(Elapsed < FAST_MS, "GetModuleHandleExW(0) waited %lu ms for the loader lock\n", Elapsed);
+    ok(Elapsed < FAST_MS, "GetModuleHandleExW(0) waited %lu ms for the loader lock\n", Elapsed);
 
     /* The same while another thread's DLL entry point blocks (it holds the loader lock) */
     TestEntryPointBlocks();
+
+    /* Last: it pins gmhblock_dll.dll */
+    TestCounts();
 }

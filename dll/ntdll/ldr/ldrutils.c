@@ -2834,6 +2834,43 @@ LdrpIsEntryInitialisedUnlocked(
     return *(volatile USHORT *)&LdrEntry->LoadCount == 0xFFFF;
 }
 
+/* A counted reference (LdrAddRefDll, LdrGetDllHandleEx without LDR_GET_DLL_HANDLE_EX_UNCHANGED_REFCOUNT) to a module
+   that is pinned changes nothing, so it is answered under the module list lock (held shared by the caller) instead of
+   the loader lock. A pin is only set under the loader lock and never taken back: the answer cannot go stale. */
+BOOLEAN
+NTAPI
+LdrpIsEntryPinnedUnlocked(
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry)
+{
+    return LdrpIsEntryInitialisedUnlocked(LdrEntry) &&
+           *(volatile USHORT *)&LdrEntry->LoadCount == 0xFFFF;
+}
+
+/* The module at BaseAddress is pinned (see LdrpIsEntryPinnedUnlocked); takes the module list lock shared */
+BOOLEAN
+NTAPI
+LdrpIsModulePinnedUnlocked(
+    _In_ PVOID BaseAddress)
+{
+    PLDR_DATA_TABLE_ENTRY Current;
+    PLIST_ENTRY ListHead, Next;
+    BOOLEAN Pinned = FALSE;
+
+    RtlAcquireSRWLockShared(&LdrpModuleListLock);
+    ListHead = &NtCurrentPeb()->Ldr->InLoadOrderModuleList;
+    for (Next = ListHead->Flink; Next != ListHead; Next = Next->Flink)
+    {
+        Current = CONTAINING_RECORD(Next, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+        if (Current->DllBase == BaseAddress && LdrpIsEntryPinnedUnlocked(Current))
+        {
+            Pinned = TRUE;
+            break;
+        }
+    }
+    RtlReleaseSRWLockShared(&LdrpModuleListLock);
+    return Pinned;
+}
+
 static
 BOOLEAN
 LdrpHasForwarderReference(
