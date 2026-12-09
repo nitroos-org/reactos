@@ -9,6 +9,9 @@ endif()
 
 if(ENABLE_ROSTESTS)
     add_subdirectory(rostests)
+elseif(SYSWOW64_GUEST AND ARCH STREQUAL "i386")
+    # no test suite in the guest build, only the 32-bit programs the tests of the 64-bit system start
+    add_subdirectory(rostests/wow64fixtures)
 endif()
 
 if(ENABLE_WALLPAPERS)
