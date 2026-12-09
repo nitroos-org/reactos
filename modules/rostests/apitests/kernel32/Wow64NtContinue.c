@@ -22,7 +22,15 @@ START_TEST(Wow64NtContinue)
 #ifdef _WIN64
     wcscat(Image, L"\\SysWOW64\\wow64_ntcont.exe");
 #else
-    wcscat(Image, L"\\system32\\wow64_ntcont.exe");
+    /* A 32-bit system: the fixture is installed next to the test programs */
+    if (GetModuleFileNameW(NULL, Image, RTL_NUMBER_OF(Image)))
+    {
+        PWCHAR Name = wcsrchr(Image, L'\\');
+
+        if (Name)
+            *Name = UNICODE_NULL;
+    }
+    wcscat(Image, L"\\wow64_ntcont.exe");
 #endif
     if (GetFileAttributesW(Image) == INVALID_FILE_ATTRIBUTES)
     {
