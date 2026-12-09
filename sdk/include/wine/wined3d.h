@@ -2905,6 +2905,8 @@ void * __cdecl wined3d_texture_get_sub_resource_parent(struct wined3d_texture *t
 struct wined3d_swapchain * __cdecl wined3d_texture_get_swapchain(struct wined3d_texture *texture);
 ULONG __cdecl wined3d_texture_incref(struct wined3d_texture *texture);
 HRESULT __cdecl wined3d_texture_release_dc(struct wined3d_texture *texture, unsigned int sub_resource_idx, HDC dc);
+HRESULT __cdecl wined3d_texture_release_dc_unmodified(struct wined3d_texture *texture,
+        unsigned int sub_resource_idx, HDC dc);
 HRESULT __cdecl wined3d_texture_set_color_key(struct wined3d_texture *texture,
         uint32_t flags, const struct wined3d_color_key *color_key);
 HRESULT __cdecl wined3d_texture_set_overlay_position(struct wined3d_texture *texture,

@@ -232,6 +232,7 @@ extern void func_SystemParametersInfo(void);
 extern void func_SystemMenu(void);
 extern void func_TimerLifetime(void);
 extern void func_TimerPublishRace(void);
+extern void func_TimerRate(void);
 extern void func_TrackMouseEvent(void);
 extern void func_TrackPopupMenuEx(void);
 extern void func_UnicodeToAnsiMessage(void);
@@ -500,6 +501,7 @@ const struct test winetest_testlist[] =
     { "SystemParametersInfo", func_SystemParametersInfo },
     { "TimerLifetime", func_TimerLifetime },
     { "TimerPublishRace", func_TimerPublishRace },
+    { "TimerRate", func_TimerRate },
     { "TrackMouseEvent", func_TrackMouseEvent },
     { "TrackPopupMenuEx", func_TrackPopupMenuEx },
     { "UnicodeToAnsiMessage", func_UnicodeToAnsiMessage },

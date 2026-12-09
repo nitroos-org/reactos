@@ -231,7 +231,12 @@ static HRESULT STDMETHODCALLTYPE dxgi_surface_ReleaseDC(IDXGISurface1 *iface, RE
         FIXME("dirty rectangle is ignored.\n");
 
     wined3d_mutex_lock();
-    hr = wined3d_texture_release_dc(wined3d_texture_from_resource(resource->wined3d_resource), 0, resource->dc);
+    /* An empty rectangle: nothing was drawn into the DC. NULL: all of it may have been. */
+    if (dirty_rect && IsRectEmpty(dirty_rect))
+        hr = wined3d_texture_release_dc_unmodified(wined3d_texture_from_resource(resource->wined3d_resource),
+                0, resource->dc);
+    else
+        hr = wined3d_texture_release_dc(wined3d_texture_from_resource(resource->wined3d_resource), 0, resource->dc);
     wined3d_mutex_unlock();
 
     return hr;

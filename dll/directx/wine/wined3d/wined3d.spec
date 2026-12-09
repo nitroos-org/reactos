@@ -321,6 +321,7 @@
 @ cdecl wined3d_texture_get_swapchain(ptr)
 @ cdecl wined3d_texture_incref(ptr)
 @ cdecl wined3d_texture_release_dc(ptr long ptr)
+@ cdecl wined3d_texture_release_dc_unmodified(ptr long ptr)
 @ cdecl wined3d_texture_set_color_key(ptr long ptr)
 @ cdecl wined3d_texture_set_lod(ptr long)
 @ cdecl wined3d_texture_set_overlay_position(ptr long long long)
