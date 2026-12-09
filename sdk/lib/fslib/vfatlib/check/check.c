@@ -475,6 +475,20 @@ static int check_file(DOS_FS * fs, DOS_FILE * file)
 	FAT_ENTRY curEntry;
 	get_fat(&curEntry, fs->fat, curr, fs);
 
+#ifdef __REACTOS__
+	if (!curEntry.value && !prev && !file->offset) {
+	    /*
+	     * The FAT32 root directory starts at a cluster that the FAT calls free. The
+	     * cluster is the one the boot sector names, so it is the root directory and
+	     * not free: end the chain there. What the root held beyond it, if its
+	     * clusters are still linked, is found by the orphan scan below.
+	     */
+	    printf("%s\n  Root directory starts at a free cluster (%lu). Assuming it is the only one.\n",
+		   path_name(file), (unsigned long)curr);
+	    set_fat(fs, curr, -1);
+	    get_fat(&curEntry, fs->fat, curr, fs);
+	}
+#endif
 	if (!curEntry.value || bad_cluster(fs, curr)) {
 	    printf("%s\n  Contains a %s cluster (%lu). Assuming EOF.\n",
 		   path_name(file), curEntry.value ? "bad" : "free", (unsigned long)curr);
