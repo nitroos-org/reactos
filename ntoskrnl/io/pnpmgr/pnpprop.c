@@ -1193,14 +1193,30 @@ PiPropReadDeviceNodeField(
     switch (Field)
     {
         case PipFieldParent:
-            if (!DeviceNode->Parent)
-                return STATUS_OBJECT_NAME_NOT_FOUND;
+        {
+            PDEVICE_NODE Parent;
 
-            return PiPropCaptureString(DeviceNode->Parent->InstancePath.Buffer,
-                                       DeviceNode->Parent->InstancePath.Length,
-                                       FALSE,
-                                       Blob,
-                                       BlobSize);
+            /* The parent is not referenced and a node that leaves the tree loses its parent:
+             * read the link once, and the parent's instance path, under the tree lock */
+            KeEnterCriticalRegion();
+            ExAcquireResourceSharedLite(&PiDeviceTreeLock, TRUE);
+            Parent = DeviceNode->Parent;
+            if (Parent)
+            {
+                Status = PiPropCaptureString(Parent->InstancePath.Buffer,
+                                             Parent->InstancePath.Length,
+                                             FALSE,
+                                             Blob,
+                                             BlobSize);
+            }
+            else
+            {
+                Status = STATUS_OBJECT_NAME_NOT_FOUND;
+            }
+            ExReleaseResourceLite(&PiDeviceTreeLock);
+            KeLeaveCriticalRegion();
+            return Status;
+        }
 
         case PipFieldStatus:
             Value = IopGetDeviceNodeStatus(DeviceNode);

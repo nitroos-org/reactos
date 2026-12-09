@@ -26,8 +26,9 @@ PDEVICE_NODE IopRootDeviceNode;
  *   IopDeviceTreeLock) and look up.
  * - IopDeviceTreeLock (spin lock) covers the link fields while they change.
  * - PiDeviceTreeLock (resource) is held exclusive while a node is taken out of the tree and
- *   shared by the threads other than the worker that walk the tree (lookups), so that the
- *   node they stand on stays linked. */
+ *   shared by the threads other than the worker that walk the tree (lookups) or follow a
+ *   link to a node they hold no reference on (its parent, child or sibling), so that the node
+ *   they stand on stays linked. */
 KSPIN_LOCK IopDeviceTreeLock;
 ERESOURCE PiDeviceTreeLock;
 

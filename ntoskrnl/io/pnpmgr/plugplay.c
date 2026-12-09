@@ -798,6 +798,7 @@ IopGetRelatedDevice(PPLUGPLAY_CONTROL_RELATED_DEVICE_DATA RelatedDeviceData)
     PDEVICE_OBJECT DeviceObject = NULL;
     PDEVICE_NODE DeviceNode = NULL;
     PDEVICE_NODE RelatedDeviceNode;
+    UNICODE_STRING RelatedInstancePath;
     UNICODE_STRING TargetDeviceInstance;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG Relation = 0;
@@ -852,50 +853,63 @@ IopGetRelatedDevice(PPLUGPLAY_CONTROL_RELATED_DEVICE_DATA RelatedDeviceData)
         }
         if (DeviceObject == NULL)
             return STATUS_NO_SUCH_DEVICE;
-
-        DeviceNode = IoGetDevObjExtension(DeviceObject)->DeviceNode;
     }
 
-    switch (Relation)
+    if (Relation != PNP_GET_PARENT_DEVICE &&
+        Relation != PNP_GET_CHILD_DEVICE &&
+        Relation != PNP_GET_SIBLING_DEVICE)
     {
-        case PNP_GET_PARENT_DEVICE:
+        if (DeviceObject != NULL)
+        {
+            ObDereferenceObject(DeviceObject);
+        }
+
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* The related node is not referenced: it can leave the tree, and be freed, on the device
+     * action worker meanwhile. Read the link and copy the instance path under the tree lock,
+     * which the removal of a node from the tree takes exclusive. A node that has left the tree
+     * has no relatives any more. */
+    RtlInitEmptyUnicodeString(&RelatedInstancePath, NULL, 0);
+    RelatedDeviceNode = NULL;
+    KeEnterCriticalRegion();
+    ExAcquireResourceSharedLite(&PiDeviceTreeLock, TRUE);
+
+    if (DeviceObject != NULL)
+        DeviceNode = IoGetDevObjExtension(DeviceObject)->DeviceNode;
+
+    if (DeviceNode != NULL && (DeviceNode == IopRootDeviceNode || DeviceNode->Parent != NULL))
+    {
+        if (Relation == PNP_GET_PARENT_DEVICE)
             RelatedDeviceNode = DeviceNode->Parent;
-            break;
-
-        case PNP_GET_CHILD_DEVICE:
+        else if (Relation == PNP_GET_CHILD_DEVICE)
             RelatedDeviceNode = DeviceNode->Child;
-            break;
-
-        case PNP_GET_SIBLING_DEVICE:
+        else
             RelatedDeviceNode = DeviceNode->Sibling;
-            break;
-
-        default:
-            if (DeviceObject != NULL)
-            {
-                ObDereferenceObject(DeviceObject);
-            }
-
-            return STATUS_INVALID_PARAMETER;
     }
 
     if (RelatedDeviceNode == NULL)
-    {
-        if (DeviceObject)
-        {
-            ObDereferenceObject(DeviceObject);
-        }
+        Status = STATUS_NO_SUCH_DEVICE;
+    else
+        Status = RtlDuplicateUnicodeString(0, &RelatedDeviceNode->InstancePath, &RelatedInstancePath);
 
-        return STATUS_NO_SUCH_DEVICE;
+    ExReleaseResourceLite(&PiDeviceTreeLock);
+    KeLeaveCriticalRegion();
+
+    if (DeviceObject != NULL)
+    {
+        ObDereferenceObject(DeviceObject);
     }
 
-    if (RelatedDeviceNode->InstancePath.Length > MaximumLength)
+    if (!NT_SUCCESS(Status))
     {
-        if (DeviceObject)
-        {
-            ObDereferenceObject(DeviceObject);
-        }
+        return Status;
+    }
 
+    if (RelatedInstancePath.Length > MaximumLength)
+    {
+        RtlFreeUnicodeString(&RelatedInstancePath);
         return STATUS_BUFFER_TOO_SMALL;
     }
 
@@ -903,9 +917,9 @@ IopGetRelatedDevice(PPLUGPLAY_CONTROL_RELATED_DEVICE_DATA RelatedDeviceData)
     _SEH2_TRY
     {
         RtlCopyMemory(RelatedDeviceData->RelatedDeviceInstance,
-                      RelatedDeviceNode->InstancePath.Buffer,
-                      RelatedDeviceNode->InstancePath.Length);
-        RelatedDeviceData->RelatedDeviceInstanceLength = RelatedDeviceNode->InstancePath.Length;
+                      RelatedInstancePath.Buffer,
+                      RelatedInstancePath.Length);
+        RelatedDeviceData->RelatedDeviceInstanceLength = RelatedInstancePath.Length;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -913,10 +927,7 @@ IopGetRelatedDevice(PPLUGPLAY_CONTROL_RELATED_DEVICE_DATA RelatedDeviceData)
     }
     _SEH2_END;
 
-    if (DeviceObject != NULL)
-    {
-        ObDereferenceObject(DeviceObject);
-    }
+    RtlFreeUnicodeString(&RelatedInstancePath);
 
     DPRINT("IopGetRelatedDevice() done\n");
 
