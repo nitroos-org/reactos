@@ -204,6 +204,12 @@ static void test_path_rules(void)
     for (i = 0; i < 256; i++) buf[i] = 'a' + i % 26;
     check_path_len(buf, 255, APPXPKG_OK, __LINE__);
     check_path_len(buf, 256, APPXPKG_E_PATH_SEGMENT_LENGTH, __LINE__);
+    /* a surrogate pair counts two units: 253 + 2 is taken, 254 + 2 is not */
+    buf[253] = 0xd83d; buf[254] = 0xde00;
+    check_path_len(buf, 255, APPXPKG_OK, __LINE__);
+    buf[253] = 'a'; buf[254] = 0xd83d; buf[255] = 0xde00;
+    check_path_len(buf, 256, APPXPKG_E_PATH_SEGMENT_LENGTH, __LINE__);
+    for (i = 0; i < 256; i++) buf[i] = 'a' + i % 26;
     for (i = 0; i < 2049; i++) buf[i] = (i % 200 == 199) ? '\\' : 'a' + i % 26;
     buf[2047] = 'z';
     check_path_len(buf, 2048, APPXPKG_OK, __LINE__);
@@ -650,6 +656,17 @@ static DWORD manifest_row(const char *from, const char *to, const char *from2, c
     return status;
 }
 
+/* N copies of UNIT, in a static buffer */
+static const char *repeat(const char *unit, DWORD n)
+{
+    static char buf[20000];
+    DWORD i, len = strlen(unit);
+
+    for (i = 0; i < n && (i + 1) * len < sizeof(buf); i++) memcpy(buf + i * len, unit, len);
+    buf[i * len] = 0;
+    return buf;
+}
+
 static BOOL str_is(struct appxpkg_string s, const char *t)
 {
     return s.len == strlen(t) && !memcmp(s.text, t, s.len);
@@ -867,6 +884,74 @@ static void test_manifest(void)
     for (i = 31; i-- > 0;) p += sprintf(p, "</w%lu>", i);
     sprintf(p, "<Identity Name=\"Second\" Publisher=\"CN=x\" Version=\"2.0.0.0\"/></Package>");
     M(APPXPKG_E_MANIFEST_IDENTITY, "</Package>", many);
+    free(many);
+
+    /* every limit at its boundary: the last value taken and the first refused (lengths in characters: a two-byte
+     * UTF-8 character counts once) */
+    many = malloc(200000);
+    for (i = 0; i < 2; i++)
+    {
+        DWORD k;
+
+        sprintf(many, "Name=\"%s\"", repeat("a", 50 + i));
+        M(i ? APPXPKG_E_MANIFEST_IDENTITY : APPXPKG_OK, "Name=\"Test.App\"", many);
+        sprintf(many, "Publisher=\"%s\"", repeat("\xc3\xa4", 8192 + i));
+        M(i ? APPXPKG_E_MANIFEST_IDENTITY : APPXPKG_OK, "Publisher=\"CN=Test\"", many);
+        sprintf(many, " ResourceId=\"%s\"/>", repeat("r", 30 + i));
+        M(i ? APPXPKG_E_MANIFEST_IDENTITY : APPXPKG_OK, "/><Properties>", strcat(many, "<Properties>"));
+        sprintf(many, "Id=\"%s\"", repeat("A", 64 + i));
+        M(i ? APPXPKG_E_MANIFEST_APPLICATION : APPXPKG_OK, "Id=\"App\"", many);
+        sprintf(many, "<DisplayName>%s</DisplayName>", repeat("\xc3\xa4", 256 + i));
+        M(i ? APPXPKG_E_MANIFEST_PROPERTIES : APPXPKG_OK, "<DisplayName>Test</DisplayName>", many);
+        sprintf(many, "DisplayName=\"%s\"", repeat("\xc3\xa4", 256 + i));
+        M(i ? APPXPKG_E_MANIFEST_LIMIT : APPXPKG_OK, "DisplayName=\"Tool\"", many);
+        /* a protocol of 39 characters and of 40, of 2 and of 1 */
+        for (k = 0; k < 2; k++)
+        {
+            sprintf(many, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+                    "<Extensions><uap:Extension Category=\"windows.protocol\"><uap:Protocol Name=\"%s\"/></uap:Extension>"
+                    "</Extensions>", repeat("p", k ? 2 - i : 39 + i));
+            M(i ? APPXPKG_E_MANIFEST_PROTOCOL : APPXPKG_OK, app, many);
+        }
+        /* a file type of 64 characters and an association name of 100, and one more each */
+        for (k = 0; k < 2; k++)
+        {
+            char type[80];
+
+            sprintf(type, ".%s", repeat("t", k ? 63 : 63 + i));
+            sprintf(many, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+                    "<Extensions><uap:Extension Category=\"windows.fileTypeAssociation\"><uap:FileTypeAssociation "
+                    "Name=\"%s\"><uap:SupportedFileTypes><uap:FileType>%s</uap:FileType></uap:SupportedFileTypes>"
+                    "</uap:FileTypeAssociation></uap:Extension></Extensions>", repeat("n", k ? 100 + i : 100), type);
+            M(i ? APPXPKG_E_MANIFEST_EXTENSION : APPXPKG_OK, app, many);
+        }
+        /* 1000 extensions and 1001, 1000 capabilities and 1001 (one is runFullTrust) */
+        p = many + sprintf(many, "%s<Extensions>", app);
+        for (k = 0; k < APPXPKG_MAX_EXTENSIONS + i; k++) p += sprintf(p, "<uap:Extension Category=\"windows.x%lu\"/>", k);
+        sprintf(p, "</Extensions>");
+        M(i ? APPXPKG_E_MANIFEST_LIMIT : APPXPKG_OK, app, many);
+        p = many + sprintf(many, "<Capabilities><rescap:Capability Name=\"runFullTrust\"/>");
+        for (k = 1; k < APPXPKG_MAX_CAPABILITIES + i; k++) p += sprintf(p, "<Capability Name=\"c%lu\"/>", k);
+        sprintf(p, "</Capabilities>");
+        M(i ? APPXPKG_E_MANIFEST_LIMIT : APPXPKG_OK, "<Capabilities><rescap:Capability Name=\"runFullTrust\"/></Capabilities>",
+          many);
+        /* 100 applications (the limit is refused at 101 above) */
+        if (!i)
+        {
+            p = many + sprintf(many, "<Applications>");
+            for (k = 0; k < APPXPKG_MAX_APPLICATIONS; k++)
+                p += sprintf(p, "<Application Id=\"A%lu\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\"/>", k);
+            sprintf(p, "</Applications></Package>");
+            M(APPXPKG_OK, "<Applications><Application Id=\"App\" Executable=\"app\\Tool.exe\" "
+              "EntryPoint=\"Windows.FullTrustApplication\"><uap:VisualElements DisplayName=\"Tool\" Description=\"d\" "
+              "BackgroundColor=\"transparent\" Square150x150Logo=\"Assets\\Square150x150Logo.png\" "
+              "Square44x44Logo=\"Assets\\Square44x44Logo.png\"/></Application></Applications></Package>", many);
+        }
+        /* 64 attributes on an element (the walker's cap for any document) and 65: the root has 4 */
+        p = many + sprintf(many, " IgnorableNamespaces=\"uap rescap\"");
+        for (k = 0; k < 60 + i; k++) p += sprintf(p, " a%lu=\"v\"", k);
+        M(i ? APPXPKG_E_MANIFEST_XML : APPXPKG_OK, " IgnorableNamespaces=\"uap rescap\"", many);
+    }
     free(many);
 #undef M
 #undef M2
