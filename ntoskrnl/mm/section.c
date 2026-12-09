@@ -2969,15 +2969,14 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
     }
 
     /*
-     * Enforce the section's maximum protection: a view must not be reprotected
-     * beyond the access the section was created with (a W^X / privilege-escalation
-     * hole - e.g. gaining execute or write on a read-only data mapping).
+     * Enforce the maximum protection: a view must not be reprotected beyond the
+     * access it may have (a W^X / privilege-escalation hole - e.g. gaining execute
+     * or write on a read-only data mapping).
      *
-     * Data/file sections use the single segment protection (which for a data-file
-     * section is the section's page protection). Image sections carry a per-
-     * subsection, copy-on-write protection and are checked with a dedicated
-     * ceiling that still permits the loader's IAT / relocation fixups while
-     * rejecting an execute escalation on a non-executable subsection.
+     * Image sections carry a per-subsection, copy-on-write protection and are
+     * checked with a dedicated ceiling that still permits the loader's IAT /
+     * relocation fixups while rejecting an execute escalation on a non-executable
+     * subsection.
      */
     Segment = MemoryArea->SectionData.Segment;
     if (MemoryArea->VadNode.u.VadFlags.VadType == VadImageMap)
@@ -2989,21 +2988,18 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
     }
     else
     {
-        if (!MiIsProtectWithinMaximum(Protect, Segment->Protection))
-        {
-            return STATUS_SECTION_PROTECTION;
-        }
-
         /*
-         * A data or page file view cannot be given more access than it was mapped with, whatever the
-         * section allows (Windows 10: STATUS_SECTION_PROTECTION, as for a view of the other kind of
-         * section in MiProtectVirtualMemory). The old protection is still reported.
+         * A data file view cannot be given more access than it was mapped with (Windows 10:
+         * STATUS_SECTION_PROTECTION, as for a view of a pagefile-backed section in
+         * MiProtectVirtualMemory). That is the bound: MmMapViewOfSection mapped it within the protection of
+         * its section object. The segment is not: one segment serves every section of the file, and the
+         * cache manager's, so its protection is that of whichever created it first (a read-write cache map
+         * made an execute-read-write view of the file refuse PAGE_EXECUTE_READ; Windows 10 19045 accepts
+         * it). The caller gets PAGE_NOACCESS as the old protection, as for every refusal (measured).
          */
         if (!MiIsViewProtectionCompatible(MemoryArea->VadNode.u.VadFlags.Protection,
                                           MiMakeProtectionMask(Protect)))
         {
-            if (OldProtect != NULL)
-                *OldProtect = Region->Protect;
             return STATUS_SECTION_PROTECTION;
         }
     }
