@@ -12,6 +12,7 @@
 
 #include "precomp.h"
 #include <stdio.h>
+#include <winreg.h>
 #include <ndk/exfuncs.h>
 
 #define STRESS_WORKERS  8
@@ -469,7 +470,7 @@ StressPoolCount(
 START_TEST(Stress)
 {
     HANDLE Workers[STRESS_WORKERS];
-    LONG Files[2], Messages[2];
+    LONG Files[3], Messages[3];
     BOOLEAN Counted;
     char Value[16];
     char **argv;
@@ -517,6 +518,25 @@ START_TEST(Stress)
             Workers[i] = Process.hProcess;
         }
         ok(Workers[i] != NULL, "worker %lu: %lu\n", i, GetLastError());
+    }
+
+    /* Halfway: while consoles live the count is not empty (special pool allocations are not counted) */
+    Sleep(Seconds * 500);
+    if (Counted && StressPoolCount(&Files[2], &Messages[2]))
+    {
+        HKEY Key;
+        BOOLEAN SpecialPool = FALSE;
+
+        if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management",
+                           0, KEY_QUERY_VALUE, &Key))
+        {
+            SpecialPool = !RegQueryValueExA(Key, "SpecialPoolTags", NULL, NULL, NULL, NULL);
+            RegCloseKey(Key);
+        }
+        trace("driver pool halfway: %ld objects, %ld messages%s\n", Files[2], Messages[2],
+              SpecialPool ? " (special pool on: not counted)" : "");
+        if (!SpecialPool)
+            ok(Files[2] > Files[0], "no driver objects counted halfway (%ld)\n", Files[2]);
     }
 
     for (i = 0; i < STRESS_WORKERS; i++)
