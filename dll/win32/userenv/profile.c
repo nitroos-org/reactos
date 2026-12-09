@@ -656,21 +656,17 @@ ReadProfileImagePath(
 }
 
 /*
- * No hive file, or one of zero bytes. Windows loads a zero-byte hive as an empty one and goes on; a session
- * here cannot run on an empty HKCU yet (the window system finds no cursor and the logon ends), so such a file
- * is treated like a missing one.
+ * No hive file. A hive file of zero bytes is not missing: Windows loads it as an empty hive and goes on (measured
+ * on Windows 10), and so does the registry here.
  */
 static
 BOOL
-HiveFileMissingOrEmpty(
+HiveFileMissing(
     _In_ PCWSTR pszPath)
 {
     WIN32_FILE_ATTRIBUTE_DATA Data;
 
-    if (!GetFileAttributesExW(pszPath, GetFileExInfoStandard, &Data))
-        return TRUE;
-
-    return Data.nFileSizeHigh == 0 && Data.nFileSizeLow == 0;
+    return !GetFileAttributesExW(pszPath, GetFileExInfoStandard, &Data);
 }
 
 /* Is there an entry that an earlier temporary profile put aside ("<SID>.bak")? */
@@ -3100,7 +3096,7 @@ LoadUserProfileW(
             WCHAR szHive[MAX_PATH];
 
             if (SUCCEEDED(StringCchPrintfW(szHive, ARRAYSIZE(szHive), L"%s\\ntuser.dat", szUserHivePath)) &&
-                !HiveFileMissingOrEmpty(szHive) &&
+                !HiveFileMissing(szHive) &&
                 !ProfileListEntryExists(SidString.Buffer))
             {
                 PSID pAccount = GetUserSid(hToken);
@@ -3133,7 +3129,7 @@ LoadUserProfileW(
         /* The profile list names this account's profile but its hive file (or its directory) is gone:
            a temporary profile, the old directory stays as it is */
         if (!lpProfileInfo->lpProfilePath &&
-            HiveFileMissingOrEmpty(szUserHivePath) &&
+            HiveFileMissing(szUserHivePath) &&
             (ProfileListEntryExists(SidString.Buffer) || ProfileBackupEntryExists(SidString.Buffer)))
         {
             DPRINT1("The hive %S is missing but the profile is listed: temporary profile\n", szUserHivePath);
