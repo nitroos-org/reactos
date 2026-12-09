@@ -74,6 +74,7 @@ extern void func_LookupPrivilegeNames(void);
 extern void func_ThreadTokenIdentificationOpen(void);
 extern void func_TokenIncreaseWorkingSet(void);
 extern void func_LookupAccountSidCaller(void);
+extern void func_LookupAccountSidPackages(void);
 extern void func_LogonUser(void);
 extern void func_LogonUserCleartext(void);
 extern void func_LogonUserServiceSecret(void);
@@ -325,6 +326,7 @@ const struct test winetest_testlist[] =
     { "ThreadTokenIdentificationOpen", func_ThreadTokenIdentificationOpen },
     { "TokenIncreaseWorkingSet", func_TokenIncreaseWorkingSet },
     { "LookupAccountSidCaller", func_LookupAccountSidCaller },
+    { "LookupAccountSidPackages", func_LookupAccountSidPackages },
     { "LogonUser", func_LogonUser },
     { "LogonUserCleartext", func_LogonUserCleartext },
     { "LogonUserServiceSecret", func_LogonUserServiceSecret },

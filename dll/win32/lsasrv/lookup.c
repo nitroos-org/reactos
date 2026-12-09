@@ -75,6 +75,7 @@ typedef struct _WELL_KNOWN_SID
     UNICODE_STRING AccountName;
     UNICODE_STRING DomainName;
     SID_NAME_USE Use;
+    BOOLEAN DomainOnly; /* names the domain of other entries, but is not an account of its own */
 } WELL_KNOWN_SID, *PWELL_KNOWN_SID;
 
 
@@ -189,6 +190,7 @@ LsapInitSids(VOID)
     WCHAR szDomainName[80];
     ULONG SubAuthorities[8];
     HINSTANCE hInstance;
+    SID_IDENTIFIER_AUTHORITY AppPackageAuthority = {SECURITY_APP_PACKAGE_AUTHORITY};
 
     InitializeListHead(&WellKnownSidListHead);
 
@@ -530,6 +532,37 @@ LsapInitSids(VOID)
                   SidTypeWellKnownGroup,
                   NULL);
 
+    /* The application packages (S-1-15-2): the domain and its two groups of all packages */
+    SubAuthorities[0] = SECURITY_APP_PACKAGE_BASE_RID;
+    LsapCreateSid(&AppPackageAuthority,
+                  1,
+                  SubAuthorities,
+                  L"APPLICATION PACKAGE AUTHORITY",
+                  L"APPLICATION PACKAGE AUTHORITY",
+                  SidTypeDomain,
+                  NULL);
+    /* S-1-15-2 itself is no account: only the two groups below name it as their domain */
+    CONTAINING_RECORD(WellKnownSidListHead.Blink, WELL_KNOWN_SID, ListEntry)->DomainOnly = TRUE;
+
+    SubAuthorities[0] = SECURITY_APP_PACKAGE_BASE_RID;
+    SubAuthorities[1] = SECURITY_BUILTIN_PACKAGE_ANY_PACKAGE;
+    LsapCreateSid(&AppPackageAuthority,
+                  2,
+                  SubAuthorities,
+                  L"ALL APPLICATION PACKAGES",
+                  L"APPLICATION PACKAGE AUTHORITY",
+                  SidTypeWellKnownGroup,
+                  NULL);
+
+    SubAuthorities[1] = 2; /* all restricted application packages */
+    LsapCreateSid(&AppPackageAuthority,
+                  2,
+                  SubAuthorities,
+                  L"ALL RESTRICTED APPLICATION PACKAGES",
+                  L"APPLICATION PACKAGE AUTHORITY",
+                  SidTypeWellKnownGroup,
+                  NULL);
+
     /* Builtin Domain Sid */
     LsapLoadString(hInstance, IDS_BUILTIN_DOMAIN_RID, szAccountName, ARRAYSIZE(szAccountName));
     LsapLoadString(hInstance, IDS_BUILTIN_DOMAIN_RID, szDomainName, ARRAYSIZE(szDomainName));
@@ -730,7 +763,7 @@ LsapLookupWellKnownSid(PSID Sid)
         Ptr = CONTAINING_RECORD(ListEntry,
                                 WELL_KNOWN_SID,
                                 ListEntry);
-        if (RtlEqualSid(Sid, Ptr->Sid))
+        if (!Ptr->DomainOnly && RtlEqualSid(Sid, Ptr->Sid))
         {
             return Ptr;
         }
