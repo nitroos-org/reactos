@@ -1822,6 +1822,38 @@ cleanup:
     return hRet;
 }
 
+/* A DIB section keeps its bits in the memory of the process that made it: a program that pastes it reads another
+   address space there, and after the owner has ended there is nothing to read. The clipboard keeps a bitmap of
+   its own for it, made from the packed image, which is what the other formats are made from too. NULL when
+   the handle is no DIB section or the copy cannot be made (the DIB section is then stored as it is). */
+static HBITMAP FASTCALL
+IntClipCopyDibSection(HANDLE hData, PSIZE_T pcbCharge)
+{
+    HANDLE hDib;
+    PCLIPBOARDDATA pDib;
+    HBITMAP hbm = NULL;
+    SURFACE *psurf;
+    BOOL bUserBits;
+
+    *pcbCharge = 0;
+    psurf = SURFACE_ShareLockSurface(hData);
+    if (!psurf)
+        return NULL;
+    bUserBits = (psurf->SurfObj.fjBitmap & BMF_USERMEM) != 0;
+    SURFACE_ShareUnlockSurface(psurf);
+    if (!bUserBits)
+        return NULL;
+
+    hDib = IntSynthesizeDib((HBITMAP)hData);
+    if (!hDib)
+        return NULL;
+    pDib = (PCLIPBOARDDATA)UserGetObject(gHandleTable, hDib, TYPE_CLIPDATA);
+    if (pDib)
+        hbm = IntSynthesizeBitmap(pDib, FALSE, pcbCharge);
+    UserDeleteObject(hDib, TYPE_CLIPDATA);
+    return hbm;
+}
+
 HANDLE NTAPI
 UserSetClipboardData(UINT fmt, HANDLE hData, PSETCLIPBDATA scd)
 {
@@ -1853,18 +1885,37 @@ UserSetClipboardData(UINT fmt, HANDLE hData, PSETCLIPBDATA scd)
         /* Does the clipboard take over a GDI object here (and delete it later)? */
         BOOL fOwned = !scd->fGlobalHandle && IntClipboardTakesObject(pWinStaObj, fmt, hData);
 
+        HANDLE hStore = hData;
+        SIZE_T cbCopy = 0;
+
         /* Is it a bitmap? */
         if (fOwned && fmt == CF_BITMAP)
         {
-            /* Make bitmap public */
-            GreSetObjectOwner(hData, GDI_OBJ_HMGR_PUBLIC);
+            HBITMAP hCopy = IntClipCopyDibSection(hData, &cbCopy);
+
+            if (hCopy)
+            {
+                /* The clipboard holds the copy (public already); the DIB section stays the caller's */
+                hStore = hCopy;
+            }
+            else
+            {
+                /* Make bitmap public */
+                GreSetObjectOwner(hData, GDI_OBJ_HMGR_PUBLIC);
+            }
         }
 
         /* Save data in the clipboard */
-        pElement = IntAddFormatedData(pWinStaObj, fmt, hData, scd->fGlobalHandle, FALSE);
+        pElement = IntAddFormatedData(pWinStaObj, fmt, hStore, scd->fGlobalHandle, FALSE);
+        if (!pElement && hStore != hData)
+        {
+            GreDeleteObject(hStore);
+            IntClipRefund(cbCopy);
+        }
         if (pElement)
         {
-            pElement->fOwned = fOwned;
+            pElement->fOwned = fOwned || hStore != hData;
+            pElement->cbCharge = cbCopy;
             if (scd->fGlobalHandle)
             {
                 /* the data object is the clipboard's now */
