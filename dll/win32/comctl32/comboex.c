@@ -1208,10 +1208,21 @@ static LRESULT COMBOEX_Command (COMBOEX_INFO *infoPtr, WPARAM wParam)
 }
 
 
+/* Tell the owner that an item, already taken out of the list, goes away. */
+static void COMBOEX_NotifyDeleteItem (COMBOEX_INFO *infoPtr, CBE_ITEMDATA *item)
+{
+    NMCOMBOBOXEXW nmcit;
+
+    memset (&nmcit, 0, sizeof(nmcit));
+    nmcit.ceItem.mask=~0;
+    COMBOEX_CopyItem (item, &nmcit.ceItem);
+    COMBOEX_NotifyItem (infoPtr, CBEN_DELETEITEM, &nmcit);
+}
+
+
 static BOOL COMBOEX_WM_DeleteItem (COMBOEX_INFO *infoPtr, DELETEITEMSTRUCT const *dis)
 {
     CBE_ITEMDATA *item, *olditem;
-    NMCOMBOBOXEXW nmcit;
     UINT i;
 
     TRACE("CtlType=%08x, CtlID=%08x, itemID=%08x, hwnd=%p, data=%Ix\n",
@@ -1243,10 +1254,7 @@ static BOOL COMBOEX_WM_DeleteItem (COMBOEX_INFO *infoPtr, DELETEITEMSTRUCT const
     }
     infoPtr->nb_items--;
 
-    memset (&nmcit.ceItem, 0, sizeof(nmcit.ceItem));
-    nmcit.ceItem.mask=~0;
-    COMBOEX_CopyItem (olditem, &nmcit.ceItem);
-    COMBOEX_NotifyItem (infoPtr, CBEN_DELETEITEM, &nmcit);
+    COMBOEX_NotifyDeleteItem (infoPtr, olditem);
 
     COMBOEX_FreeText(olditem);
     Free(olditem);
@@ -1504,6 +1512,20 @@ static LRESULT COMBOEX_Destroy (COMBOEX_INFO *infoPtr)
         SetWindowSubclass(infoPtr->hwndEdit, COMBOEX_EditWndProc, EDIT_SUBCLASSID, 0);
 
     COMBOEX_FreeText (&infoPtr->edit);
+
+    /* The owner hears about every item that is still in the control. Each item is
+     * out of the list before its notification, so the owner finds a consistent
+     * control and each item is freed exactly once, here. */
+    while (infoPtr->items)
+    {
+        CBE_ITEMDATA *item = infoPtr->items;
+
+        infoPtr->items = item->next;
+        infoPtr->nb_items--;
+        COMBOEX_NotifyDeleteItem (infoPtr, item);
+        COMBOEX_FreeText (item);
+        Free (item);
+    }
     COMBOEX_ResetContent (infoPtr);
 
     if (infoPtr->defaultFont)

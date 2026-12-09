@@ -97,8 +97,12 @@ static DWORD SOFTPUB_OpenFile(CRYPT_PROVIDER_DATA *data)
             err = GetLastError();
     }
     if (!err)
-        GetFileTime(data->pWintrustData->pFile->hFile, &data->sftSystemTime,
-         NULL, NULL);
+    {
+        /* An unstamped signature is checked against the current time, never
+         * against a time of the file.
+         */
+        GetSystemTimeAsFileTime(&data->sftSystemTime);
+    }
     TRACE("returning %ld\n", err);
     return err;
 }

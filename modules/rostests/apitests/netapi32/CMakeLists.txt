@@ -4,6 +4,7 @@ list(APPEND SOURCE
     DsRoleGetPrimaryDomainInformation.c
     NetApiLeak.c
     NetDisplay.c
+    NetDisplayCollation.c
     NetEnum.c
     NetGetAadJoinInformation.c
     NetLocalGroup.c
@@ -12,6 +13,7 @@ list(APPEND SOURCE
     NetScheduleJob.c
     NetServerGetInfo.c
     NetShare.c
+    NetUserFlags.c
     NetUserPassword.c
     NetWkstaUserGetInfo.c
     SamAccessCheck.c

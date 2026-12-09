@@ -2199,6 +2199,35 @@ SetUserInfo(SAM_HANDLE UserHandle,
     if (ApiStatus != NERR_Success)
         goto done;
 
+    /* Flags that name no account type (the usual UF_SCRIPT alone) leave the type the account has (measured) */
+    if ((UserAllInfo.WhichFields & USER_ALL_USERACCOUNTCONTROL) &&
+        !(UserAllInfo.UserAccountControl & (USER_TEMP_DUPLICATE_ACCOUNT |
+                                            USER_NORMAL_ACCOUNT |
+                                            USER_INTERDOMAIN_TRUST_ACCOUNT |
+                                            USER_WORKSTATION_TRUST_ACCOUNT |
+                                            USER_SERVER_TRUST_ACCOUNT)))
+    {
+        PUSER_CONTROL_INFORMATION ControlInfo = NULL;
+
+        Status = SamQueryInformationUser(UserHandle,
+                                         UserControlInformation,
+                                         (PVOID *)&ControlInfo);
+        if (!NT_SUCCESS(Status))
+        {
+            ERR("SamQueryInformationUser failed (Status %08lx)\n", Status);
+            ApiStatus = NetpNtStatusToApiStatus(Status);
+            goto done;
+        }
+
+        UserAllInfo.UserAccountControl |= ControlInfo->UserAccountControl &
+                                          (USER_TEMP_DUPLICATE_ACCOUNT |
+                                           USER_NORMAL_ACCOUNT |
+                                           USER_INTERDOMAIN_TRUST_ACCOUNT |
+                                           USER_WORKSTATION_TRUST_ACCOUNT |
+                                           USER_SERVER_TRUST_ACCOUNT);
+        SamFreeMemory(ControlInfo);
+    }
+
     Status = SamSetInformationUser(UserHandle,
                                    UserAllInformation,
                                    &UserAllInfo);

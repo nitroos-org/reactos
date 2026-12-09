@@ -12,6 +12,7 @@ extern void func_DavPaths(void);
 extern void func_DsRoleGetPrimaryDomainInformation(void);
 extern void func_NetApiLeak(void);
 extern void func_NetDisplay(void);
+extern void func_NetDisplayCollation(void);
 extern void func_NetEnum(void);
 extern void func_NetGetAadJoinInformation(void);
 extern void func_NetLocalGroup(void);
@@ -19,6 +20,7 @@ extern void func_NetLocalGroupServiceMember(void);
 extern void func_NetLocalGroupUnknownMember(void);
 extern void func_NetScheduleJob(void);
 extern void func_NetServerGetInfo(void);
+extern void func_NetUserFlags(void);
 extern void func_NetUserPassword(void);
 extern void func_NetShare(void);
 extern void func_NetWkstaUserGetInfo(void);
@@ -30,6 +32,7 @@ const struct test winetest_testlist[] =
     { "DsRoleGetPrimaryDomainInformation", func_DsRoleGetPrimaryDomainInformation },
     { "NetApiLeak", func_NetApiLeak },
     { "NetDisplay", func_NetDisplay },
+    { "NetDisplayCollation", func_NetDisplayCollation },
     { "NetEnum", func_NetEnum },
     { "NetGetAadJoinInformation", func_NetGetAadJoinInformation },
     { "NetLocalGroup", func_NetLocalGroup },
@@ -38,6 +41,7 @@ const struct test winetest_testlist[] =
     { "NetScheduleJob", func_NetScheduleJob },
     { "NetServerGetInfo", func_NetServerGetInfo },
     { "NetShare", func_NetShare },
+    { "NetUserFlags", func_NetUserFlags },
     { "NetUserPassword", func_NetUserPassword },
     { "NetWkstaUserGetInfo", func_NetWkstaUserGetInfo },
     { "SamAccessCheck", func_SamAccessCheck },

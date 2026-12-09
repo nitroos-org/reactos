@@ -647,6 +647,42 @@ test_FromId(void)
     Length = 10;
     ok(pFamilyNameFromId(&Id, &Length, Buffer) == ERROR_INSUFFICIENT_BUFFER && Length == 26, "A short buffer\n");
     ok(pFamilyNameFromId(NULL, &Length, Buffer) == ERROR_INVALID_PARAMETER, "NULL identity\n");
+
+    /* Measured on Windows 10: without a publisher id it is computed from the publisher, a given one wins */
+    ZeroMemory(&Id, sizeof(Id));
+    Id.name = (PWSTR)L"Orm4.Test";
+    Id.publisher = (PWSTR)L"CN=orm4test";
+    Length = 0;
+    ok(pFamilyNameFromId(&Id, &Length, NULL) == ERROR_INSUFFICIENT_BUFFER && Length == 24, "Computed, sizing: %u\n", Length);
+    Length = 24;
+    Ret = pFamilyNameFromId(&Id, &Length, Buffer);
+    ok(Ret == 0 && Length == 24 && !wcscmp(Buffer, L"Orm4.Test_paxw8tyeaz8xe"), "Computed: %ld \"%ls\"\n", Ret, Buffer);
+    Id.resourceId = (PWSTR)L"en-us";
+    Length = 24;
+    Ret = pFamilyNameFromId(&Id, &Length, Buffer);
+    ok(Ret == 0 && !wcscmp(Buffer, L"Orm4.Test_paxw8tyeaz8xe"), "Computed with a resource id: %ld \"%ls\"\n", Ret, Buffer);
+    /* the publisher of a well known package gives its well known id (and a string of more than one block works) */
+    Id.publisher = (PWSTR)L"CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
+    Length = 24;
+    Ret = pFamilyNameFromId(&Id, &Length, Buffer);
+    ok(Ret == 0 && !wcscmp(Buffer, L"Orm4.Test_8wekyb3d8bbwe"), "Microsoft publisher: %ld \"%ls\"\n", Ret, Buffer);
+    Id.publisherId = (PWSTR)L"8wekyb3d8bbwe";
+    Id.publisher = (PWSTR)L"CN=orm4test";
+    Length = 24;
+    ok(pFamilyNameFromId(&Id, &Length, Buffer) == 0 && !wcscmp(Buffer, L"Orm4.Test_8wekyb3d8bbwe"), "A given id wins\n");
+    Id.publisher = NULL;
+    Length = 24;
+    ok(pFamilyNameFromId(&Id, &Length, Buffer) == 0 && !wcscmp(Buffer, L"Orm4.Test_8wekyb3d8bbwe"), "A given id, no publisher\n");
+    Id.publisherId = (PWSTR)L"";
+    Length = 24;
+    ok(pFamilyNameFromId(&Id, &Length, Buffer) == ERROR_INVALID_PARAMETER, "An empty publisher id\n");
+    Id.publisherId = NULL;
+    Length = 24;
+    ok(pFamilyNameFromId(&Id, &Length, Buffer) == ERROR_INVALID_PARAMETER, "Name only\n");
+    Id.name = NULL;
+    Id.publisher = (PWSTR)L"CN=orm4test";
+    Length = 24;
+    ok(pFamilyNameFromId(&Id, &Length, Buffer) == ERROR_INVALID_PARAMETER, "No name\n");
 }
 
 static void
