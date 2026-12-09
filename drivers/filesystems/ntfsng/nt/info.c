@@ -1764,7 +1764,7 @@ NTSTATUS NgQueryVolumeInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             if (Length < sizeof(*S))
                 return STATUS_BUFFER_TOO_SMALL;
             S->TotalAllocationUnits.QuadPart = Vcb->Info.total_clusters;
-            S->AvailableAllocationUnits.QuadPart = Vcb->Info.free_clusters;
+            S->AvailableAllocationUnits.QuadPart = Vcb->Info.avail_clusters;
             S->SectorsPerAllocationUnit = SectorsPerCluster;
             S->BytesPerSector = Vcb->SectorSize;
             Used = sizeof(*S);
@@ -1776,8 +1776,8 @@ NTSTATUS NgQueryVolumeInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             if (Length < sizeof(*S))
                 return STATUS_BUFFER_TOO_SMALL;
             S->TotalAllocationUnits.QuadPart = Vcb->Info.total_clusters;
-            S->CallerAvailableAllocationUnits.QuadPart = Vcb->Info.free_clusters;
-            S->ActualAvailableAllocationUnits.QuadPart = Vcb->Info.free_clusters;
+            S->CallerAvailableAllocationUnits.QuadPart = Vcb->Info.avail_clusters;
+            S->ActualAvailableAllocationUnits.QuadPart = Vcb->Info.avail_clusters;
             S->SectorsPerAllocationUnit = SectorsPerCluster;
             S->BytesPerSector = Vcb->SectorSize;
             Used = sizeof(*S);

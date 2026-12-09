@@ -752,6 +752,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			v->sb->s_flags |= SB_RDONLY;
 			*why_ro = "out of memory";
 		}
+		vol->delete_reserve = ntfs_delete_reserve_size(vol);
 	}
 	if (fc->ops->free)
 		fc->ops->free(fc);
@@ -905,6 +906,8 @@ void ngc_volinfo(ngc_vol *v, struct ngc_volinfo *vi)
 	memset(vi, 0, sizeof(*vi));
 	vi->total_clusters = vol->nr_clusters;
 	vi->free_clusters = fc > 0 ? fc : 0;
+	fc -= READ_ONCE(vol->delete_reserve);
+	vi->avail_clusters = fc > 0 ? fc : 0;
 	vi->serial = vol->serial_no;
 	vi->cluster_size = vol->cluster_size;
 	vi->sector_size = vol->sector_size;
@@ -2666,7 +2669,7 @@ static bool ngc_resv_ok(struct ngc_vol *v, s64 need)
 	resv = kshim_resv_state(v->bdev);
 	if (resv < 0)
 		return false;
-	avail = atomic64_read(&vol->free_clusters) - atomic64_read(&vol->dirty_clusters) - resv;
+	avail = ntfs_clusters_avail(vol) - resv;
 	return avail >= need + need / 4 + 64;
 }
 
@@ -3619,7 +3622,7 @@ static loff_t ngc_prealloc_target(struct ntfs_inode *ni, loff_t cur, loff_t next
 
 	if (!ngc_plain_nonresident(ni) || cur < NGC_PREALLOC_MIN || next - cur > NGC_PREALLOC_STEP)
 		return 0;
-	if ((atomic64_read(&vol->free_clusters) - atomic64_read(&vol->dirty_clusters)) << vol->cluster_size_bits < NGC_PREALLOC_FREE)
+	if (ntfs_clusters_avail(vol) << vol->cluster_size_bits < NGC_PREALLOC_FREE)
 		return 0;
 	target = round_up(next, NGC_PREALLOC_CHUNK);
 	return target > ni->allocated_size ? target : 0;
@@ -3656,7 +3659,7 @@ static bool ngc_grow_fits(ngc_vol *v, struct ntfs_inode *ni, loff_t newsize)
 		have = 0;
 	}
 	need = (s64)(round_up((u64)newsize, vol->cluster_size) >> vol->cluster_size_bits) - have;
-	avail = atomic64_read(&vol->free_clusters) - atomic64_read(&vol->dirty_clusters);
+	avail = ntfs_clusters_avail(vol);
 	return need <= avail;
 }
 
@@ -4412,7 +4415,7 @@ static int ngc_extend_impl(ngc_vol *v, unsigned long long sectors, unsigned long
 			 */
 			s64 need = (s64)((round_up((u64)bytes, vol->cluster_size) - (u64)bni->allocated_size)
 					 >> vol->cluster_size_bits);
-			if (need > 0 && atomic64_read(&vol->free_clusters) - atomic64_read(&vol->dirty_clusters) < need + 16) {
+			if (need > 0 && ntfs_clusters_avail(vol) < need + 16) {
 				err = -ENOSPC;
 				goto out;
 			}
@@ -5441,6 +5444,7 @@ static int ngc_unlink_impl(ngc_vol *v, ngc_node *dirn, const unsigned short *nam
 {
 	struct inode *dir = (struct inode *)dirn, *vi = (struct inode *)n;
 	struct dentry *d;
+	void *resv;
 	int err;
 	if (sb_rdonly(v->sb))
 		return -EROFS;
@@ -5455,7 +5459,10 @@ static int ngc_unlink_impl(ngc_vol *v, ngc_node *dirn, const unsigned short *nam
 	d = ngc_mkdentry(v, name, len, vi);
 	if (IS_ERR(d))
 		return PTR_ERR(d);
+	/* A removal may split an index node (ntfs_delete_reserve_size): it may use the delete reserve. */
+	resv = ntfs_reserve_begin(NTFS_SB(v->sb));
 	err = S_ISDIR(vi->i_mode) ? dir->i_op->rmdir(dir, d) : dir->i_op->unlink(dir, d);
+	ntfs_reserve_end(NTFS_SB(v->sb), resv);
 	ngc_freedentry(d);
 	ngc_sdc_drop(v, NTFS_I(vi)->mft_no);
 	if (!err) {
