@@ -26,8 +26,12 @@
 /* What a client may make the service control manager hold: registrations per client process and in total.
  * Measured: Windows showed no limit up to 30000 pending registrations of one process;
  * the bound here is above that, and it stays so that a caller cannot make this process allocate without end
- * (a registration is about 0.6 KB: the total is at most about 75 MB) */
-#define SCM_NOTIFY_MAX_PER_CLIENT   32768
+ * (a registration is about 0.6 KB: the total is at most about 75 MB). A registration cancelled by closing the
+ * service handle counts until the client has closed it (the client does that in the background), so the per-client
+ * bound leaves room for two rounds of 30000 one after the other. The key is the process on the other end of the pipe:
+ * the registrations of a process that ended are freed by the rundown of their context handles, so a reused process
+ * id does not inherit them; clients that are not on this machine have no process id here and share one count */
+#define SCM_NOTIFY_MAX_PER_CLIENT   65536
 #define SCM_NOTIFY_MAX_TOTAL        131072
 
 typedef struct _SCM_NOTIFY_EVENT
