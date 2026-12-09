@@ -79,6 +79,7 @@ list(APPEND SOURCE
     IsTextUnicode.c
     LockServiceDatabase.c
     LabelAutoInherit.c
+    LabelRelabel.c
     LookupPrivilegeNames.c
     ThreadTokenIdentificationOpen.c
     TokenIncreaseWorkingSet.c
