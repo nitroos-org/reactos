@@ -3502,14 +3502,21 @@ static inline u32 kj_mresv_hash(u32 no, u32 size)
 	return (no * 2654435761u) & (size - 1);
 }
 
-/* The live overlay is taken for the medium (under the volume lock): records allocated before are no longer of the open transaction. */
+/*
+ * The live overlay is taken for the medium: records allocated before are no longer of the open transaction.  Under resv_lock,
+ * as kshim_mresv_born and kshim_mresv_free, which read and write born[], nborn and mrec_gen: the volume lock serialises
+ * them with this only while every core call holds it exclusively.
+ */
 static void kj_mrec_gen_next(struct kshim_jnl *j)
 {
+	unsigned char irql = ngos_spin_lock(&j->resv_lock);
+
 	if (!++j->mrec_gen) {
 		memset(j->born, 0, sizeof(j->born));
 		j->mrec_gen = 1;
 	}
 	j->nborn = 0;
+	ngos_spin_unlock(&j->resv_lock, irql);
 }
 
 /* aux_done moved: count what is live, note the lowest record that became free for the allocator, clear an empty table. */
