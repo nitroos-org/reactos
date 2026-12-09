@@ -88,6 +88,7 @@ list(APPEND SOURCE
     GetTextExtentQuality.c
     GetTextFace.c
     GetTextMetrics.c
+    HotPatchEntry.c
     GradientFill.c
     LPtoDP.c
     LineHugeCoords.c

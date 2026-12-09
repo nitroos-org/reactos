@@ -1080,6 +1080,25 @@ static BOOL patchfiles_cb(MSIPACKAGE *package, LPCWSTR file, DWORD action,
     return TRUE;
 }
 
+#ifdef __REACTOS__
+/* The DACL of an installed file, with the flags of its entries (inherited or not) */
+static PSECURITY_DESCRIPTOR get_file_dacl( MSIPACKAGE *package, const WCHAR *path )
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD len = 0;
+
+    msi_disable_fs_redirection( package );
+    GetFileSecurityW( path, DACL_SECURITY_INFORMATION, NULL, 0, &len );
+    if (len && (sd = malloc( len )) && !GetFileSecurityW( path, DACL_SECURITY_INFORMATION, sd, len, &len ))
+    {
+        free( sd );
+        sd = NULL;
+    }
+    msi_revert_fs_redirection( package );
+    return sd;
+}
+#endif
+
 static UINT patch_file( MSIPACKAGE *package, MSIFILEPATCH *patch )
 {
     UINT r = ERROR_SUCCESS;
@@ -1088,9 +1107,25 @@ static UINT patch_file( MSIPACKAGE *package, MSIFILEPATCH *patch )
     if (!tmpfile) return ERROR_INSTALL_FAILURE;
     if (apply_filepatch( package, patch->path, patch->File->TargetPath, tmpfile ))
     {
+#ifdef __REACTOS__
+        /* The patched file is made in the temporary folder and moved over the installed file: it takes the access
+           rules of the installed file, not those of the temporary folder (a program that may read the folder of the
+           installed file could not read the patched one) */
+        PSECURITY_DESCRIPTOR sd = get_file_dacl( package, patch->File->TargetPath );
+#endif
         msi_rollback_record_file( package, patch->File->TargetPath );
         msi_delete_file( package, patch->File->TargetPath );
         msi_move_file( package, tmpfile, patch->File->TargetPath, 0 );
+#ifdef __REACTOS__
+        if (sd)
+        {
+            msi_disable_fs_redirection( package );
+            if (!SetFileSecurityW( patch->File->TargetPath, DACL_SECURITY_INFORMATION, sd ))
+                WARN( "failed to set the security of %s: %lu\n", debugstr_w(patch->File->TargetPath), GetLastError() );
+            msi_revert_fs_redirection( package );
+            free( sd );
+        }
+#endif
     }
     else
     {

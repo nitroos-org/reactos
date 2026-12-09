@@ -2440,6 +2440,7 @@ static void test_GetPara(void)
   ITextSelection *selection;
   ITextRange *range = NULL;
   ITextPara *para, *para2;
+  LONG value;
   HRESULT hr;
   HWND hwnd;
 
@@ -2498,6 +2499,40 @@ static void test_GetPara(void)
 
   ITextPara_Release(para);
   ITextPara_Release(para2);
+
+  /* the alignment of the paragraph of the range */
+  hr = ITextRange_GetPara(range, &para);
+  ok(hr == S_OK, "got 0x%08lx\n", hr);
+  hr = ITextPara_GetAlignment(para, NULL);
+  ok(hr == E_INVALIDARG, "got 0x%08lx\n", hr);
+  value = -1;
+  hr = ITextPara_GetAlignment(para, &value);
+  ok(hr == S_OK, "got 0x%08lx\n", hr);
+  ok(value == tomAlignLeft, "got %ld\n", value);
+  {
+    static const struct { WORD pfa; LONG tom; } aligns[] =
+    {
+      { PFA_CENTER, tomAlignCenter }, { PFA_RIGHT, tomAlignRight }, { PFA_JUSTIFY, tomAlignJustify }, { PFA_LEFT, tomAlignLeft },
+    };
+    PARAFORMAT2 pf;
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(aligns); i++)
+    {
+      memset(&pf, 0, sizeof(pf));
+      pf.cbSize = sizeof(pf);
+      pf.dwMask = PFM_ALIGNMENT;
+      pf.wAlignment = aligns[i].pfa;
+      SendMessageA(hwnd, EM_SETSEL, 0, 0);
+      SendMessageA(hwnd, EM_SETPARAFORMAT, 0, (LPARAM)&pf);
+      value = -1;
+      hr = ITextPara_GetAlignment(para, &value);
+      ok(hr == S_OK, "%d: got 0x%08lx\n", i, hr);
+      ok(value == aligns[i].tom, "%d: got %ld, expected %ld\n", i, value, aligns[i].tom);
+    }
+  }
+  ITextPara_Release(para);
+
   release_interfaces(&hwnd, &reOle, &doc, NULL);
 
   hr = ITextRange_GetPara(range, NULL);
