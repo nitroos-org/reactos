@@ -39,18 +39,18 @@ static ULONGLONG get64(const BYTE *p)
     return get32(p) | ((ULONGLONG)get32(p + 4) << 32);
 }
 
-BOOL bad_format(void)
+BOOL appxpkg_bad_format(void)
 {
     SetLastError(ERROR_BAD_FORMAT);
     return FALSE;
 }
 
-BOOL read_at(const struct source *src, ULONGLONG offset, void *buffer, DWORD len)
+BOOL appxpkg_read_at(const struct source *src, ULONGLONG offset, void *buffer, DWORD len)
 {
     BYTE *p = buffer;
     LARGE_INTEGER pos;
 
-    if (offset > src->size || len > src->size - offset) return bad_format();
+    if (offset > src->size || len > src->size - offset) return appxpkg_bad_format();
     if (src->mem)
     {
         memcpy(buffer, src->mem + offset, len);
@@ -63,14 +63,14 @@ BOOL read_at(const struct source *src, ULONGLONG offset, void *buffer, DWORD len
         DWORD got;
 
         if (!ReadFile(src->file, p, len, &got, NULL)) return FALSE;
-        if (!got) return bad_format();
+        if (!got) return appxpkg_bad_format();
         p += got;
         len -= got;
     }
     return TRUE;
 }
 
-void free_package(struct package *pkg)
+void appxpkg_free_package(struct package *pkg)
 {
     free(pkg->dir);
     free(pkg->entries);
@@ -89,7 +89,7 @@ static BOOL name_is(const struct entry *e, const char *name)
     return e->name_len == len && !memcmp(e->name, name, len);
 }
 
-int fold(BYTE c)
+int appxpkg_fold(BYTE c)
 {
     return (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c;
 }
@@ -101,7 +101,7 @@ static int __cdecl compare_names(const void *a, const void *b)
 
     for (i = 0; i < n; i++)
     {
-        int d = fold(x->name[i]) - fold(y->name[i]);
+        int d = appxpkg_fold(x->name[i]) - appxpkg_fold(y->name[i]);
 
         if (d) return d;
     }
@@ -124,7 +124,7 @@ static BOOL check_unique_names(struct package *pkg)
     for (i = 0; i < pkg->count; i++) sorted[i] = &pkg->entries[i];
     qsort(sorted, pkg->count, sizeof(*sorted), compare_names);
     for (i = 1; i < pkg->count && ret; i++)
-        if (!compare_names(&sorted[i - 1], &sorted[i])) ret = bad_format();
+        if (!compare_names(&sorted[i - 1], &sorted[i])) ret = appxpkg_bad_format();
     free(sorted);
     return ret;
 }
@@ -138,14 +138,14 @@ static BOOL find_end_record(struct package *pkg, ULONGLONG *end_offset, BYTE *en
     DWORD n, i, pass;
     BYTE *tail;
 
-    if (size < END_SIZE) return bad_format();
+    if (size < END_SIZE) return appxpkg_bad_format();
     n = (DWORD)min(size, (ULONGLONG)0xffff + END_SIZE);
     if (!(tail = malloc(n)))
     {
         SetLastError(ERROR_OUTOFMEMORY);
         return FALSE;
     }
-    if (!read_at(&pkg->src, size - n, tail, n))
+    if (!appxpkg_read_at(&pkg->src, size - n, tail, n))
     {
         free(tail);
         return FALSE;
@@ -178,7 +178,7 @@ static BOOL find_end_record(struct package *pkg, ULONGLONG *end_offset, BYTE *en
         }
     }
     free(tail);
-    return bad_format();
+    return appxpkg_bad_format();
 }
 
 /* Reads the end records and the central directory. */
@@ -197,7 +197,8 @@ static BOOL read_directory(struct package *pkg)
     dir_size32 = get32(end + 12);
     dir_offset32 = get32(end + 16);
 
-    pkg->zip64 = end_offset >= LOCATOR_SIZE && read_at(&pkg->src, end_offset - LOCATOR_SIZE, locator, LOCATOR_SIZE) &&
+    pkg->zip64 = end_offset >= LOCATOR_SIZE &&
+                 appxpkg_read_at(&pkg->src, end_offset - LOCATOR_SIZE, locator, LOCATOR_SIZE) &&
                  !memcmp(locator, "PK\6\7", 4);
     if (pkg->zip64)
     {
@@ -205,16 +206,17 @@ static BOOL read_directory(struct package *pkg)
 
         pkg->locator_disk = get32(locator + 4);
         pkg->locator_disks = get32(locator + 16);
-        if (pkg->locator_disk || pkg->locator_disks > 1) return bad_format();
+        if (pkg->locator_disk || pkg->locator_disks > 1) return appxpkg_bad_format();
         if (end64_offset > end_offset - LOCATOR_SIZE || end_offset - LOCATOR_SIZE - end64_offset < END64_SIZE)
-            return bad_format();
-        if (!read_at(&pkg->src, end64_offset, end64, END64_SIZE)) return FALSE;
-        if (memcmp(end64, "PK\6\6", 4)) return bad_format();
+            return appxpkg_bad_format();
+        if (!appxpkg_read_at(&pkg->src, end64_offset, end64, END64_SIZE)) return FALSE;
+        if (memcmp(end64, "PK\6\6", 4)) return appxpkg_bad_format();
         record = get64(end64 + 4);
         /* the record lies directly in front of the locator */
-        if (record < END64_SIZE - 12 || record != end_offset - LOCATOR_SIZE - end64_offset - 12) return bad_format();
+        if (record < END64_SIZE - 12 || record != end_offset - LOCATOR_SIZE - end64_offset - 12)
+            return appxpkg_bad_format();
         pkg->end64_extra_len = (DWORD)min(record - (END64_SIZE - 12), (ULONGLONG)MAX_END_EXTRA + 1);
-        if (pkg->end64_extra_len > MAX_END_EXTRA) return bad_format();
+        if (pkg->end64_extra_len > MAX_END_EXTRA) return appxpkg_bad_format();
         if (pkg->end64_extra_len)
         {
             if (!(pkg->end64_extra = malloc(pkg->end64_extra_len)))
@@ -222,36 +224,38 @@ static BOOL read_directory(struct package *pkg)
                 SetLastError(ERROR_OUTOFMEMORY);
                 return FALSE;
             }
-            if (!read_at(&pkg->src, end64_offset + END64_SIZE, pkg->end64_extra, pkg->end64_extra_len)) return FALSE;
+            if (!appxpkg_read_at(&pkg->src, end64_offset + END64_SIZE, pkg->end64_extra, pkg->end64_extra_len))
+                return FALSE;
         }
         pkg->end64_made = get16(end64 + 12);
         pkg->end64_needed = get16(end64 + 14);
-        if (get32(end64 + 16) || get32(end64 + 20)) return bad_format();
+        if (get32(end64 + 16) || get32(end64 + 20)) return appxpkg_bad_format();
         count = get64(end64 + 24);
-        if (get64(end64 + 32) != count) return bad_format();
+        if (get64(end64 + 32) != count) return appxpkg_bad_format();
         dir_size = get64(end64 + 40);
         dir_offset = get64(end64 + 48);
         /* the classic record repeats the values or marks them as being in the zip64 record */
-        if ((disk && disk != 0xffff) || (dir_disk && dir_disk != 0xffff)) return bad_format();
+        if ((disk && disk != 0xffff) || (dir_disk && dir_disk != 0xffff)) return appxpkg_bad_format();
         pkg->count_marker = total_count == 0xffff;
-        if ((!pkg->count_marker && total_count != count) || disk_count != total_count) return bad_format();
+        if ((!pkg->count_marker && total_count != count) || disk_count != total_count) return appxpkg_bad_format();
         pkg->size_marker = dir_size32 == 0xffffffff;
-        if (!pkg->size_marker && dir_size32 != dir_size) return bad_format();
+        if (!pkg->size_marker && dir_size32 != dir_size) return appxpkg_bad_format();
         pkg->offset_marker = dir_offset32 == 0xffffffff;
-        if (!pkg->offset_marker && dir_offset32 != dir_offset) return bad_format();
+        if (!pkg->offset_marker && dir_offset32 != dir_offset) return appxpkg_bad_format();
         dir_end = end64_offset;
     }
     else
     {
-        if (disk || dir_disk || disk_count != total_count) return bad_format();
+        if (disk || dir_disk || disk_count != total_count) return appxpkg_bad_format();
         count = total_count;
         dir_size = dir_size32;
         dir_offset = dir_offset32;
         dir_end = end_offset;
     }
 
-    if (dir_offset > dir_end || dir_size != dir_end - dir_offset) return bad_format();
-    if (dir_size > MAX_DIRECTORY_SIZE || count > MAX_ENTRIES || count * DIR_HEADER_SIZE > dir_size) return bad_format();
+    if (dir_offset > dir_end || dir_size != dir_end - dir_offset) return appxpkg_bad_format();
+    if (dir_size > MAX_DIRECTORY_SIZE || count > MAX_ENTRIES || count * DIR_HEADER_SIZE > dir_size)
+        return appxpkg_bad_format();
     pkg->dir_offset = dir_offset;
     pkg->dir_size = (DWORD)dir_size;
     pkg->count = (DWORD)count;
@@ -261,7 +265,7 @@ static BOOL read_directory(struct package *pkg)
         SetLastError(ERROR_OUTOFMEMORY);
         return FALSE;
     }
-    return read_at(&pkg->src, dir_offset, pkg->dir, pkg->dir_size);
+    return appxpkg_read_at(&pkg->src, dir_offset, pkg->dir, pkg->dir_size);
 }
 
 /* The zip64 extra field gives, in this order, the values marked as too large in the fixed part. */
@@ -274,25 +278,25 @@ static BOOL read_zip64_extra(struct entry *e, const BYTE *extra, DWORD len, BOOL
         WORD id, size;
         const BYTE *p;
 
-        if (len < 4) return bad_format();
+        if (len < 4) return appxpkg_bad_format();
         id = get16(extra);
         size = get16(extra + 2);
-        if (size > len - 4) return bad_format();
+        if (size > len - 4) return appxpkg_bad_format();
         p = extra + 4;
         if (id == 1)
         {
             DWORD need = (want_usize + want_csize + want_offset) * 8 + (want_disk ? 4 : 0);
 
-            if (size < need) return bad_format();
+            if (size < need) return appxpkg_bad_format();
             if (want_usize) { e->usize = get64(p); p += 8; want_usize = FALSE; }
             if (want_csize) { e->csize = get64(p); p += 8; want_csize = FALSE; }
             if (want_offset) { e->offset = get64(p); p += 8; want_offset = FALSE; }
-            if (want_disk) { if (get32(p)) return bad_format(); want_disk = FALSE; }
+            if (want_disk) { if (get32(p)) return appxpkg_bad_format(); want_disk = FALSE; }
         }
         extra += 4 + size;
         len -= 4 + size;
     }
-    return (want_usize || want_csize || want_offset || want_disk) ? bad_format() : TRUE;
+    return (want_usize || want_csize || want_offset || want_disk) ? appxpkg_bad_format() : TRUE;
 }
 
 static BOOL parse_entries(struct package *pkg)
@@ -308,12 +312,12 @@ static BOOL parse_entries(struct package *pkg)
         DWORD name_len, extra_len, comment_len, j;
         WORD disk;
 
-        if (pkg->dir_size - pos < DIR_HEADER_SIZE || memcmp(p, "PK\1\2", 4)) return bad_format();
+        if (pkg->dir_size - pos < DIR_HEADER_SIZE || memcmp(p, "PK\1\2", 4)) return appxpkg_bad_format();
         name_len = get16(p + 28);
         extra_len = get16(p + 30);
         comment_len = get16(p + 32);
-        if (name_len + extra_len + comment_len > pkg->dir_size - pos - DIR_HEADER_SIZE) return bad_format();
-        if (!name_len) return bad_format();
+        if (name_len + extra_len + comment_len > pkg->dir_size - pos - DIR_HEADER_SIZE) return appxpkg_bad_format();
+        if (!name_len) return appxpkg_bad_format();
         e->flags = get16(p + 8);
         e->method = get16(p + 10);
         e->crc = get32(p + 16);
@@ -325,9 +329,9 @@ static BOOL parse_entries(struct package *pkg)
         e->name_len = name_len;
         e->dir_pos = pos;
         for (j = 0; j < name_len; j++)
-            if (!e->name[j]) return bad_format();
+            if (!e->name[j]) return appxpkg_bad_format();
         if (!read_zip64_extra(e, p + DIR_HEADER_SIZE + name_len, extra_len, disk == 0xffff)) return FALSE;
-        if (disk && disk != 0xffff) return bad_format();
+        if (disk && disk != 0xffff) return appxpkg_bad_format();
         pos += DIR_HEADER_SIZE + name_len + extra_len + comment_len;
 
         if (name_is(e, signature_name)) pkg->signature = i;
@@ -337,7 +341,7 @@ static BOOL parse_entries(struct package *pkg)
         else if (name_is(e, bundle_manifest_name)) pkg->bundle_manifest = i;
         else if (name_is(e, manifest_name)) pkg->manifest = i;
     }
-    if (pos != pkg->dir_size) return bad_format();
+    if (pos != pkg->dir_size) return appxpkg_bad_format();
     return check_unique_names(pkg);
 }
 
@@ -355,31 +359,31 @@ static BOOL check_layout(struct package *pkg)
         BYTE header[LOCAL_HEADER_SIZE], name[256];
         DWORD name_len, extra_len, done, csize, usize;
 
-        if (e->offset != expected || next < expected) return bad_format();
-        if (!read_at(&pkg->src, e->offset, header, LOCAL_HEADER_SIZE)) return FALSE;
-        if (memcmp(header, "PK\3\4", 4)) return bad_format();
-        if (get16(header + 6) != e->flags || get16(header + 8) != e->method) return bad_format();
+        if (e->offset != expected || next < expected) return appxpkg_bad_format();
+        if (!appxpkg_read_at(&pkg->src, e->offset, header, LOCAL_HEADER_SIZE)) return FALSE;
+        if (memcmp(header, "PK\3\4", 4)) return appxpkg_bad_format();
+        if (get16(header + 6) != e->flags || get16(header + 8) != e->method) return appxpkg_bad_format();
         name_len = get16(header + 26);
         extra_len = get16(header + 28);
-        if (name_len != e->name_len) return bad_format();
+        if (name_len != e->name_len) return appxpkg_bad_format();
         for (done = 0; done < name_len; done += sizeof(name))
         {
             DWORD n = min(name_len - done, (DWORD)sizeof(name));
 
-            if (!read_at(&pkg->src, e->offset + LOCAL_HEADER_SIZE + done, name, n)) return FALSE;
-            if (memcmp(name, e->name + done, n)) return bad_format();
+            if (!appxpkg_read_at(&pkg->src, e->offset + LOCAL_HEADER_SIZE + done, name, n)) return FALSE;
+            if (memcmp(name, e->name + done, n)) return appxpkg_bad_format();
         }
         if (!(e->flags & 8))
         {
             /* without a data descriptor the local header carries the CRC and the sizes (or the zip64 marker) */
             csize = get32(header + 18);
             usize = get32(header + 22);
-            if (get32(header + 14) != e->crc) return bad_format();
-            if (csize != 0xffffffff && csize != e->csize) return bad_format();
-            if (usize != 0xffffffff && usize != e->usize) return bad_format();
+            if (get32(header + 14) != e->crc) return appxpkg_bad_format();
+            if (csize != 0xffffffff && csize != e->csize) return appxpkg_bad_format();
+            if (usize != 0xffffffff && usize != e->usize) return appxpkg_bad_format();
         }
         e->data = e->offset + LOCAL_HEADER_SIZE + name_len + extra_len;
-        if (e->data > next || e->csize > next - e->data) return bad_format();
+        if (e->data > next || e->csize > next - e->data) return appxpkg_bad_format();
         data_end = e->data + e->csize;
         if (e->flags & 8)
         {
@@ -390,52 +394,52 @@ static BOOL check_layout(struct package *pkg)
             const BYTE *p = desc;
             BOOL wide;
 
-            if (len != 12 && len != 16 && len != 20 && len != 24) return bad_format();
-            if (!read_at(&pkg->src, data_end, desc, (DWORD)len)) return FALSE;
+            if (len != 12 && len != 16 && len != 20 && len != 24) return appxpkg_bad_format();
+            if (!appxpkg_read_at(&pkg->src, data_end, desc, (DWORD)len)) return FALSE;
             if (len == 16 || len == 24)
             {
-                if (memcmp(desc, "PK\7\x08", 4)) return bad_format();
+                if (memcmp(desc, "PK\7\x08", 4)) return appxpkg_bad_format();
                 p += 4;
             }
             wide = (len == 20 || len == 24);
-            if (get32(p) != e->crc) return bad_format();
+            if (get32(p) != e->crc) return appxpkg_bad_format();
             if (wide ? (get64(p + 4) != e->csize || get64(p + 12) != e->usize)
                      : (get32(p + 4) != e->csize || get32(p + 8) != e->usize))
-                return bad_format();
+                return appxpkg_bad_format();
         }
-        else if (data_end != next) return bad_format();
+        else if (data_end != next) return appxpkg_bad_format();
         expected = next;
     }
-    if (expected != pkg->dir_offset) return bad_format();
-    if (pkg->signature >= 0 && (DWORD)pkg->signature != pkg->count - 1) return bad_format();
+    if (expected != pkg->dir_offset) return appxpkg_bad_format();
+    if (pkg->signature >= 0 && (DWORD)pkg->signature != pkg->count - 1) return appxpkg_bad_format();
     return TRUE;
 }
 
 static BOOL check_block_map(struct package *pkg);
 
-BOOL open_package(struct package *pkg, const struct source *src)
+BOOL appxpkg_open_package(struct package *pkg, const struct source *src)
 {
     memset(pkg, 0, sizeof(*pkg));
     pkg->src = *src;
     if (!read_directory(pkg) || !parse_entries(pkg))
     {
-        free_package(pkg);
+        appxpkg_free_package(pkg);
         return FALSE;
     }
     if (pkg->content_types < 0 || pkg->block_map < 0)
     {
-        free_package(pkg);
-        return bad_format();
+        appxpkg_free_package(pkg);
+        return appxpkg_bad_format();
     }
     if (!check_layout(pkg) || !check_block_map(pkg))
     {
-        free_package(pkg);
+        appxpkg_free_package(pkg);
         return FALSE;
     }
     return TRUE;
 }
 
-BOOL hasher_start(struct hasher *h, ALG_ID alg)
+BOOL appxpkg_hasher_start(struct hasher *h, ALG_ID alg)
 {
     h->prov = 0;
     h->hash = 0;
@@ -446,12 +450,12 @@ BOOL hasher_start(struct hasher *h, ALG_ID alg)
     return FALSE;
 }
 
-BOOL hasher_add(struct hasher *h, const BYTE *data, DWORD len)
+BOOL appxpkg_hasher_add(struct hasher *h, const BYTE *data, DWORD len)
 {
     return !len || CryptHashData(h->hash, data, len, 0);
 }
 
-BOOL hasher_finish(struct hasher *h, BYTE *out, DWORD len)
+BOOL appxpkg_hasher_finish(struct hasher *h, BYTE *out, DWORD len)
 {
     DWORD got = len;
     BOOL ret = CryptGetHashParam(h->hash, HP_HASHVAL, out, &got, 0) && got == len;
@@ -463,7 +467,7 @@ BOOL hasher_finish(struct hasher *h, BYTE *out, DWORD len)
     return ret;
 }
 
-void hasher_abort(struct hasher *h)
+void appxpkg_hasher_abort(struct hasher *h)
 {
     if (h->hash) CryptDestroyHash(h->hash);
     if (h->prov) CryptReleaseContext(h->prov, 0);
@@ -473,7 +477,7 @@ void hasher_abort(struct hasher *h)
 
 /* Reads a part, inflating it if it is deflated, and passes the bytes to SINK. The inflated size must be the
  * directory's and at most LIMIT. */
-BOOL read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit, part_sink sink, void *context)
+BOOL appxpkg_read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit, part_sink sink, void *context)
 {
     BYTE *in, *out;
     ULONGLONG left, produced = 0;
@@ -481,12 +485,12 @@ BOOL read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit
     BOOL ret = FALSE, ended = FALSE;
     int zr;
 
-    if (e->usize > limit || (e->flags & 0x41)) return bad_format(); /* too large, or encrypted */
+    if (e->usize > limit || (e->flags & 0x41)) return appxpkg_bad_format(); /* too large, or encrypted */
     if (e->method == 0)
     {
-        if (e->csize != e->usize) return bad_format();
+        if (e->csize != e->usize) return appxpkg_bad_format();
     }
-    else if (e->method != 8) return bad_format();
+    else if (e->method != 8) return appxpkg_bad_format();
 
     in = malloc(CHUNK);
     out = malloc(CHUNK);
@@ -507,7 +511,7 @@ BOOL read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit
         {
             DWORD n = (DWORD)min(left, (ULONGLONG)CHUNK);
 
-            ret = read_at(&pkg->src, offset, in, n) && sink(context, in, n);
+            ret = appxpkg_read_at(&pkg->src, offset, in, n) && sink(context, in, n);
             offset += n;
             left -= n;
         }
@@ -533,7 +537,7 @@ BOOL read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit
             {
                 DWORD n = (DWORD)min(left, (ULONGLONG)CHUNK);
 
-                if (!read_at(&pkg->src, offset, in, n)) goto done;
+                if (!appxpkg_read_at(&pkg->src, offset, in, n)) goto done;
                 offset += n;
                 left -= n;
                 z.next_in = in;
@@ -544,7 +548,7 @@ BOOL read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit
             zr = inflate(&z, Z_NO_FLUSH);
             if (zr != Z_OK && zr != Z_STREAM_END && zr != Z_BUF_ERROR)
             {
-                bad_format();
+                appxpkg_bad_format();
                 goto done;
             }
             if (CHUNK - z.avail_out)
@@ -552,7 +556,7 @@ BOOL read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit
                 produced += CHUNK - z.avail_out;
                 if (produced > e->usize)
                 {
-                    bad_format();
+                    appxpkg_bad_format();
                     goto done;
                 }
                 if (!sink(context, out, CHUNK - z.avail_out)) goto done;
@@ -565,14 +569,14 @@ BOOL read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit
             if (zr == Z_BUF_ERROR && !z.avail_in && !left)
             {
                 /* the compressed data ended before the stream did */
-                bad_format();
+                appxpkg_bad_format();
                 goto done;
             }
         }
     }
     /* the stream ends with the part's data and gives exactly the directory's size */
     if (ended && !z.avail_in && !left && produced == e->usize) ret = TRUE;
-    else bad_format();
+    else appxpkg_bad_format();
 done:
     inflateEnd(&z);
     free(in);
@@ -885,7 +889,7 @@ static BOOL buffer_sink(void *context, const BYTE *data, DWORD len)
 {
     struct buffer_sink *b = context;
 
-    if (len > b->cap - b->len) return bad_format();
+    if (len > b->cap - b->len) return appxpkg_bad_format();
     memcpy(b->data + b->len, data, len);
     b->len += len;
     return TRUE;
@@ -906,8 +910,9 @@ static BOOL block_end(struct block_sink *b)
     BYTE digest[MAX_HASH];
 
     b->started = FALSE;
-    if (!hasher_finish(&b->h, digest, b->hash_len)) return FALSE;
-    if (b->index >= b->count || memcmp(digest, b->hashes + b->index * b->hash_len, b->hash_len)) return bad_format();
+    if (!appxpkg_hasher_finish(&b->h, digest, b->hash_len)) return FALSE;
+    if (b->index >= b->count || memcmp(digest, b->hashes + b->index * b->hash_len, b->hash_len))
+        return appxpkg_bad_format();
     b->index++;
     b->in_block = 0;
     return TRUE;
@@ -923,10 +928,10 @@ static BOOL block_sink(void *context, const BYTE *data, DWORD len)
 
         if (!b->started)
         {
-            if (!hasher_start(&b->h, b->alg)) return FALSE;
+            if (!appxpkg_hasher_start(&b->h, b->alg)) return FALSE;
             b->started = TRUE;
         }
-        if (!hasher_add(&b->h, data, n)) return FALSE;
+        if (!appxpkg_hasher_add(&b->h, data, n)) return FALSE;
         b->in_block += n;
         data += n;
         len -= n;
@@ -952,7 +957,7 @@ static BOOL names_equal_nocase(const char *a, DWORD a_len, const char *b)
 
     if (a_len != n) return FALSE;
     for (i = 0; i < n; i++)
-        if (fold(a[i]) != fold(b[i])) return FALSE;
+        if (appxpkg_fold(a[i]) != appxpkg_fold(b[i])) return FALSE;
     return TRUE;
 }
 
@@ -1320,7 +1325,7 @@ static BOOL check_block_map(struct package *pkg)
     BOOL ret = FALSE;
 
     if (target < 0 || map->usize > MAX_BLOCK_MAP_SIZE || pkg->entries[target].usize > MAX_PART_SIZE)
-        return bad_format();
+        return appxpkg_bad_format();
     memset(&m, 0, sizeof(m));
     m.target = &pkg->entries[target];
     m.target_name = pkg->bundle_manifest >= 0 ? "AppxMetadata\\AppxBundleManifest.xml" : manifest_name;
@@ -1332,11 +1337,11 @@ static BOOL check_block_map(struct package *pkg)
         SetLastError(ERROR_OUTOFMEMORY);
         return FALSE;
     }
-    if (!read_part(pkg, map, MAX_BLOCK_MAP_SIZE, buffer_sink, &buf)) goto done;
+    if (!appxpkg_read_part(pkg, map, MAX_BLOCK_MAP_SIZE, buffer_sink, &buf)) goto done;
     if (buf.len != buf.cap || memchr(buf.data, 0, buf.len) || !parse_block_map(&m, (char *)buf.data, buf.len) ||
         m.found != 1 || m.blocks != m.blocks_expected)
     {
-        bad_format();
+        appxpkg_bad_format();
         goto done;
     }
 
@@ -1346,11 +1351,11 @@ static BOOL check_block_map(struct package *pkg)
     b.hash_len = m.hash_len;
     b.hashes = m.hashes;
     b.count = m.blocks;
-    if (!read_part(pkg, m.target, MAX_PART_SIZE, block_sink, &b) || (b.in_block && !block_end(&b)) ||
+    if (!appxpkg_read_part(pkg, m.target, MAX_PART_SIZE, block_sink, &b) || (b.in_block && !block_end(&b)) ||
         b.index != b.count)
     {
-        if (b.started) hasher_abort(&b.h);
-        if (GetLastError() != ERROR_OUTOFMEMORY) bad_format();
+        if (b.started) appxpkg_hasher_abort(&b.h);
+        if (GetLastError() != ERROR_OUTOFMEMORY) appxpkg_bad_format();
         goto done;
     }
     pkg->map_alg = m.alg;
@@ -1844,13 +1849,13 @@ DWORD appxpkg_read_table(const struct package *pkg, ULONGLONG max_file_size, str
     t.m.blocks_expected = (DWORD)((t.m.target->usize + BLOCK_SIZE - 1) / BLOCK_SIZE);
     buf.cap = (DWORD)map->usize;
     if (!(buf.data = malloc(buf.cap ? buf.cap : 1))) return APPXPKG_E_NO_MEMORY;
-    if (!read_part(pkg, map, MAX_BLOCK_MAP_SIZE, buffer_sink, &buf) || buf.len != buf.cap ||
+    if (!appxpkg_read_part(pkg, map, MAX_BLOCK_MAP_SIZE, buffer_sink, &buf) || buf.len != buf.cap ||
         memchr(buf.data, 0, buf.len))
         status = APPXPKG_E_BLOCK_MAP;
     else if (!xml_walk(&handler, &t, (char *)buf.data, buf.len))
         status = t.status ? t.status : APPXPKG_E_BLOCK_MAP;
     else if (t.m.found != 1 || t.m.blocks != t.m.blocks_expected || t.m.alg != pkg->map_alg)
-        status = APPXPKG_E_BLOCK_MAP;   /* the signature check's answer; open_package gave it on the same bytes */
+        status = APPXPKG_E_BLOCK_MAP;   /* the signature check's answer (appxpkg_open_package, the same bytes) */
     else status = APPXPKG_OK;
     free(t.m.hashes);
     free(buf.data);
@@ -2089,8 +2094,8 @@ static DWORD manifest_path(struct appxpkg_string s, WCHAR *out, DWORD *out_len)
 
 static BOOL ends_with_exe(struct appxpkg_string s)
 {
-    return s.len > 4 && s.text[s.len - 4] == '.' && fold(s.text[s.len - 3]) == 'e' && fold(s.text[s.len - 2]) == 'x' &&
-           fold(s.text[s.len - 1]) == 'e';
+    return s.len > 4 && s.text[s.len - 4] == '.' && appxpkg_fold(s.text[s.len - 3]) == 'e' &&
+           appxpkg_fold(s.text[s.len - 2]) == 'x' && appxpkg_fold(s.text[s.len - 1]) == 'e';
 }
 
 /* The URI schemes of the system: those the tree registers itself (hivesft.inf: ftp, gopher, http, https,
@@ -2231,7 +2236,8 @@ static BOOL manifest_application(struct manifest_state *s, const struct xml_attr
     {
         const struct appxpkg_string *o = &m->applications[k].id;
 
-        for (i = 0; i < o->len && o->len == app->id.len && fold(o->text[i]) == fold(app->id.text[i]); i++) ;
+        for (i = 0; i < o->len && o->len == app->id.len &&
+                    appxpkg_fold(o->text[i]) == appxpkg_fold(app->id.text[i]); i++) ;
         if (o->len == app->id.len && i == o->len) return manifest_fail(s, APPXPKG_E_MANIFEST_APPLICATION);
     }
 
@@ -2560,7 +2566,7 @@ DWORD appxpkg_read_manifest(const struct package *pkg, const struct appxpkg_tabl
     if (e->usize > APPXPKG_MAX_MANIFEST_SIZE) return APPXPKG_E_MANIFEST_XML;
     buf.cap = (DWORD)e->usize;
     if (!(buf.data = malloc(buf.cap ? buf.cap : 1))) return APPXPKG_E_NO_MEMORY;
-    if (!read_part(pkg, e, APPXPKG_MAX_MANIFEST_SIZE, buffer_sink, &buf) || buf.len != buf.cap)
+    if (!appxpkg_read_part(pkg, e, APPXPKG_MAX_MANIFEST_SIZE, buffer_sink, &buf) || buf.len != buf.cap)
     {
         free(buf.data);
         return GetLastError() == ERROR_OUTOFMEMORY ? APPXPKG_E_NO_MEMORY : APPXPKG_E_CONTAINER;

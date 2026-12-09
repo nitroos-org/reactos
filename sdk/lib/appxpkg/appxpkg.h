@@ -85,18 +85,19 @@ struct hasher
 typedef BOOL (*part_sink)(void *context, const BYTE *data, DWORD len);
 
 /* sets ERROR_BAD_FORMAT and returns FALSE */
-BOOL bad_format(void);
+BOOL appxpkg_bad_format(void);
 /* ASCII lower case */
-int fold(BYTE c);
-BOOL read_at(const struct source *src, ULONGLONG offset, void *buffer, DWORD len);
+int appxpkg_fold(BYTE c);
+BOOL appxpkg_read_at(const struct source *src, ULONGLONG offset, void *buffer, DWORD len);
 /* reads the container of SRC and checks it and the block map's entry of the manifest */
-BOOL open_package(struct package *pkg, const struct source *src);
-void free_package(struct package *pkg);
-BOOL read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit, part_sink sink, void *context);
-BOOL hasher_start(struct hasher *h, ALG_ID alg);
-BOOL hasher_add(struct hasher *h, const BYTE *data, DWORD len);
-BOOL hasher_finish(struct hasher *h, BYTE *out, DWORD len);
-void hasher_abort(struct hasher *h);
+BOOL appxpkg_open_package(struct package *pkg, const struct source *src);
+void appxpkg_free_package(struct package *pkg);
+BOOL appxpkg_read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit, part_sink sink,
+                       void *context);
+BOOL appxpkg_hasher_start(struct hasher *h, ALG_ID alg);
+BOOL appxpkg_hasher_add(struct hasher *h, const BYTE *data, DWORD len);
+BOOL appxpkg_hasher_finish(struct hasher *h, BYTE *out, DWORD len);
+void appxpkg_hasher_abort(struct hasher *h);
 
 /* ---- what the deployment reads ----
  * The functions below answer APPXPKG_OK or the class of the refusal: one code per class, so that a caller (and a
@@ -126,7 +127,7 @@ void hasher_abort(struct hasher *h);
 #define APPXPKG_E_FILE_IS_DIRECTORY     31  /* a name is also a directory of another ("a" and "a\b") */
 
 /* the file table: the block map against the zip entries */
-#define APPXPKG_E_CONTAINER             40  /* not a package the signature check would take (open_package) */
+#define APPXPKG_E_CONTAINER             40  /* not a package the signature check would take (appxpkg_open_package) */
 #define APPXPKG_E_BUNDLE                41  /* a bundle, not a package */
 #define APPXPKG_E_BLOCK_MAP             42  /* the block map cannot be read */
 #define APPXPKG_E_TABLE_ATTRIBUTE       43  /* a File without a Name, Size or LfhSize, or one that is not a number */
@@ -208,7 +209,7 @@ struct appxpkg_table
     WCHAR *names;
 };
 
-/* The file table of an open package (open_package): every File of the block map with its name, sizes and block
+/* The file table of an open package (appxpkg_open_package): every File of the block map with its name, sizes and block
  * hashes, read by the same reader in the same pass that gives the signature check its answer. Every name passes
  * appxpkg_check_path and appxpkg_check_unique; every zip entry other than the footprint parts ([Content_Types].xml,
  * AppxBlockMap.xml, AppxSignature.p7x, AppxMetadata/CodeIntegrity.cat) is one File under its decoded name

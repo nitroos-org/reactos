@@ -346,9 +346,9 @@ static void map_file(struct buf *map, const struct part *p, const char *zip_name
         struct hasher h;
         DWORD off = min(i * 65536, p->len), n = min(65536, p->len - off);
 
-        hasher_start(&h, CALG_SHA_256);
-        hasher_add(&h, p->data + off, n);
-        hasher_finish(&h, hash, 32);
+        appxpkg_hasher_start(&h, CALG_SHA_256);
+        appxpkg_hasher_add(&h, p->data + off, n);
+        appxpkg_hasher_finish(&h, hash, 32);
         if (p->bad_hash) hash[0] ^= 1;
         base64(hash, 32, b64);
         if (p->bad_hash && i == 0) addf(map, "<Block Hash=\"%.43s\"/>", b64);
@@ -473,7 +473,7 @@ static DWORD table_of(const struct part *parts, DWORD count, ULONGLONG max_size,
     memset(&src, 0, sizeof(src));
     src.mem = *data;
     src.size = size;
-    *opened = open_package(pkg, &src);
+    *opened = appxpkg_open_package(pkg, &src);
     if (!*opened) return APPXPKG_E_CONTAINER;
     status = appxpkg_read_table(pkg, max_size, table);
     return status;
@@ -488,7 +488,7 @@ static DWORD table_row(const struct part *parts, DWORD count, ULONGLONG max_size
     DWORD status = table_of(parts, count, max_size, &opened, &pkg, &data, &table);
 
     if (!status) appxpkg_free_table(&table);
-    if (opened) free_package(&pkg);
+    if (opened) appxpkg_free_package(&pkg);
     free(data);
     return status;
 }
@@ -526,9 +526,9 @@ static void test_table(void)
         ok(f && f->size == 65537 && f->blocks == 2 && f->lfh_size == 30 + 19, "two-blocks.bin: %p\n", f);
         if (f)
         {
-            hasher_start(&h, CALG_SHA_256);
-            hasher_add(&h, big + 65536, 1);
-            hasher_finish(&h, hash, 32);
+            appxpkg_hasher_start(&h, CALG_SHA_256);
+            appxpkg_hasher_add(&h, big + 65536, 1);
+            appxpkg_hasher_finish(&h, hash, 32);
             ok(!memcmp(table.hashes + (f->first_block + 1) * 32, hash, 32), "the second block's hash differs\n");
         }
         f = appxpkg_find_file(&table, L"AppxManifest.xml", 16);
@@ -537,7 +537,7 @@ static void test_table(void)
         ok(appxpkg_find_file(&table, L"app\\Tool", 8) == NULL, "a prefix is found\n");
         appxpkg_free_table(&table);
     }
-    if (opened) free_package(&pkg);
+    if (opened) appxpkg_free_package(&pkg);
     free(data);
 
     /* the largest size the caller takes */
@@ -605,12 +605,12 @@ static void test_table(void)
         memset(&src, 0, sizeof(src));
         src.mem = data;
         src.size = size;
-        opened = open_package(&pkg, &src);
+        opened = appxpkg_open_package(&pkg, &src);
         ok(opened, "the bundle is not opened\n");
         if (opened)
         {
             ok(appxpkg_read_table(&pkg, (ULONGLONG)1 << 40, &table) == APPXPKG_E_BUNDLE, "a bundle's table read\n");
-            free_package(&pkg);
+            appxpkg_free_package(&pkg);
         }
         free(data);
     }
@@ -965,7 +965,7 @@ static void test_manifest(void)
 #undef M2
 
     appxpkg_free_table(&table);
-    free_package(&pkg);
+    appxpkg_free_package(&pkg);
     free(data);
 }
 

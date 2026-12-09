@@ -208,7 +208,7 @@ static BOOL hash_file_range(const struct package *pkg, struct hasher *h, ULONGLO
     {
         DWORD n = (DWORD)min(len, (ULONGLONG)CHUNK);
 
-        ret = read_at(&pkg->src, offset, buffer, n) && hasher_add(h, buffer, n);
+        ret = appxpkg_read_at(&pkg->src, offset, buffer, n) && appxpkg_hasher_add(h, buffer, n);
         offset += n;
         len -= n;
     }
@@ -218,20 +218,20 @@ static BOOL hash_file_range(const struct package *pkg, struct hasher *h, ULONGLO
 
 static BOOL hash_sink(void *context, const BYTE *data, DWORD len)
 {
-    return hasher_add(context, data, len);
+    return appxpkg_hasher_add(context, data, len);
 }
 
 static BOOL hash_part(const struct package *pkg, int index, ALG_ID alg, BYTE *out, DWORD len)
 {
     struct hasher h;
 
-    if (!hasher_start(&h, alg)) return FALSE;
-    if (!read_part(pkg, &pkg->entries[index], MAX_PART_SIZE, hash_sink, &h))
+    if (!appxpkg_hasher_start(&h, alg)) return FALSE;
+    if (!appxpkg_read_part(pkg, &pkg->entries[index], MAX_PART_SIZE, hash_sink, &h))
     {
-        hasher_abort(&h);
+        appxpkg_hasher_abort(&h);
         return FALSE;
     }
-    return hasher_finish(&h, out, len);
+    return appxpkg_hasher_finish(&h, out, len);
 }
 
 /* The digests of the package without its signature. HAVE says which tags were computed. */
@@ -247,13 +247,13 @@ static BOOL compute_digests(const struct package *pkg, ALG_ID alg, DWORD len, BY
     memset(have, 0, TAG_COUNT * sizeof(BOOL));
 
     /* the file records */
-    if (!hasher_start(&h, alg)) return FALSE;
+    if (!appxpkg_hasher_start(&h, alg)) return FALSE;
     if (!hash_file_range(pkg, &h, 0, unsigned_end(pkg)))
     {
-        hasher_abort(&h);
+        appxpkg_hasher_abort(&h);
         return FALSE;
     }
-    if (!hasher_finish(&h, digests[TAG_AXPC], len)) return FALSE;
+    if (!appxpkg_hasher_finish(&h, digests[TAG_AXPC], len)) return FALSE;
     have[TAG_AXPC] = TRUE;
 
     /* the central directory and the end records as they were before the signature was added */
@@ -266,14 +266,14 @@ static BOOL compute_digests(const struct package *pkg, ALG_ID alg, DWORD len, BY
     if (!end_len)
     {
         free(end);
-        return bad_format();
+        return appxpkg_bad_format();
     }
-    ret = hasher_start(&h, alg);
+    ret = appxpkg_hasher_start(&h, alg);
     if (ret)
     {
-        ret = hasher_add(&h, pkg->dir, dir_size) && hasher_add(&h, end, end_len);
-        if (ret) ret = hasher_finish(&h, digests[TAG_AXCD], len);
-        else hasher_abort(&h);
+        ret = appxpkg_hasher_add(&h, pkg->dir, dir_size) && appxpkg_hasher_add(&h, end, end_len);
+        if (ret) ret = appxpkg_hasher_finish(&h, digests[TAG_AXCD], len);
+        else appxpkg_hasher_abort(&h);
     }
     free(end);
     if (!ret) return FALSE;
@@ -308,11 +308,11 @@ static BOOL open_subject(SIP_SUBJECTINFO *info, struct package *pkg, HANDLE *ope
     struct source src;
 
     if (!source_from_info(info, &src, opened, write)) return FALSE;
-    if (open_package(pkg, &src))
+    if (appxpkg_open_package(pkg, &src))
     {
         if (!whole || !pkg->trailing) return TRUE;
-        free_package(pkg);
-        bad_format();
+        appxpkg_free_package(pkg);
+        appxpkg_bad_format();
     }
     if (*opened != INVALID_HANDLE_VALUE)
     {
@@ -327,7 +327,7 @@ static BOOL open_subject(SIP_SUBJECTINFO *info, struct package *pkg, HANDLE *ope
 
 static void close_subject(struct package *pkg, HANDLE opened)
 {
-    free_package(pkg);
+    appxpkg_free_package(pkg);
     if (opened != INVALID_HANDLE_VALUE) CloseHandle(opened);
 }
 
@@ -359,9 +359,9 @@ static BOOL check_signature_part(const struct package *pkg)
 
     if (pkg->signature < 0) return TRUE;
     e = &pkg->entries[pkg->signature];
-    if (e->usize < 4 || e->usize > MAX_SIGNATURE_SIZE) return bad_format();
-    if (!read_part(pkg, e, MAX_SIGNATURE_SIZE, prefix_sink, &s)) return FALSE;
-    return (s.got == 4 && !memcmp(s.head, "PKCX", 4)) ? TRUE : bad_format();
+    if (e->usize < 4 || e->usize > MAX_SIGNATURE_SIZE) return appxpkg_bad_format();
+    if (!appxpkg_read_part(pkg, e, MAX_SIGNATURE_SIZE, prefix_sink, &s)) return FALSE;
+    return (s.got == 4 && !memcmp(s.head, "PKCX", 4)) ? TRUE : appxpkg_bad_format();
 }
 
 /* the container check of an open file; the subject it is */
@@ -376,12 +376,12 @@ static BOOL check_package_file(HANDLE file, const GUID **kind)
     memset(&src, 0, sizeof(src));
     src.file = file;
     src.size = size.QuadPart;
-    ret = open_package(&pkg, &src);
+    ret = appxpkg_open_package(&pkg, &src);
     if (ret)
     {
         ret = check_signature_part(&pkg);
         if (ret) *kind = package_kind(&pkg);
-        free_package(&pkg);
+        appxpkg_free_package(&pkg);
     }
     return ret;
 }
@@ -393,7 +393,7 @@ static BOOL ends_with_nocase(const WCHAR *s, size_t len, const char *tail)
     if (len < n) return FALSE;
     s += len - n;
     for (i = 0; i < n; i++)
-        if (s[i] > 0x7f || fold((BYTE)s[i]) != fold((BYTE)tail[i])) return FALSE;
+        if (s[i] > 0x7f || appxpkg_fold((BYTE)s[i]) != appxpkg_fold((BYTE)tail[i])) return FALSE;
     return TRUE;
 }
 
@@ -457,7 +457,7 @@ static BOOL memory_sink(void *context, const BYTE *data, DWORD len)
 {
     struct memory_sink *m = context;
 
-    if (len > m->cap - m->len) return bad_format();
+    if (len > m->cap - m->len) return appxpkg_bad_format();
     memcpy(m->data + m->len, data, len);
     m->len += len;
     return TRUE;
@@ -495,7 +495,7 @@ BOOL WINAPI AppxSipGetSignedDataMsg(SIP_SUBJECTINFO *info, DWORD *encoding, DWOR
     if (e->usize < 4 || e->usize > MAX_SIGNATURE_SIZE)
     {
         close_subject(&pkg, opened);
-        return bad_format();
+        return appxpkg_bad_format();
     }
     m.cap = (DWORD)e->usize;
     if (!(m.data = malloc(m.cap)))
@@ -504,9 +504,9 @@ BOOL WINAPI AppxSipGetSignedDataMsg(SIP_SUBJECTINFO *info, DWORD *encoding, DWOR
         SetLastError(ERROR_OUTOFMEMORY);
         return FALSE;
     }
-    if (read_part(&pkg, e, MAX_SIGNATURE_SIZE, memory_sink, &m))
+    if (appxpkg_read_part(&pkg, e, MAX_SIGNATURE_SIZE, memory_sink, &m))
     {
-        if (m.len != m.cap || memcmp(m.data, "PKCX", 4)) bad_format();
+        if (m.len != m.cap || memcmp(m.data, "PKCX", 4)) appxpkg_bad_format();
         else
         {
             DWORD len = m.len - 4;
