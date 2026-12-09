@@ -1674,6 +1674,8 @@ static u16_t LibTCPHintPort;
 /* Without the hint every port that has a TIME-WAIT PCB is skipped; with it a TIME-WAIT of another remote
    endpoint is ignored. Used by the search that tells "all taken by TIME-WAIT" from "all taken" */
 static BOOLEAN LibTCPIgnoreTimeWait;
+/* Second pass of a bind: a TIME-WAIT of the port's own does not matter, one with the port as the remote port does */
+static BOOLEAN LibTCPRemoteTimeWaitOnly;
 
 /* Called with the core lock held (and the port lock): is this port (host order) marked? */
 static
@@ -1688,7 +1690,12 @@ LibTCPLocalPortUsed(ULONG Port)
         return FALSE;
     if (LibTCPHintValid)
         return tcp_tw_remote_used(Port16, &LibTCPHintIp, LibTCPHintPort) != 0;
-    return tcp_tw_port_used(Port16) != 0;
+    /* No remote endpoint: the port is for a bind, maybe a server's. One that connections ended on a moment ago
+       would fail every connect from the ports of those TIME-WAITs (next fit comes back to the port of a listener
+       whose clients used up the range), so it is passed over as long as another port is free */
+    if (LibTCPRemoteTimeWaitOnly)
+        return tcp_tw_remote_port_used(Port16) != 0;
+    return tcp_tw_port_used(Port16) != 0 || tcp_tw_remote_port_used(Port16) != 0;
 }
 
 /* Called with the core lock held: one pass over the PCB lists marks every used
@@ -1716,7 +1723,15 @@ LibTCPAllocateEphemeralPortLocked(const ip_addr_t *RemoteIp, u16_t RemotePort)
         LibTCPHintPort = RemotePort;
     }
 
+    LibTCPRemoteTimeWaitOnly = FALSE;
     Port = TCPAllocateEphemeralPort(LibTCPLocalPortUsed);
+    if (Port == (UINT)-1 && !RemoteIp)
+    {
+        /* Every port has a TIME-WAIT of its own: still not a port that connections to a server on it ended on */
+        LibTCPRemoteTimeWaitOnly = TRUE;
+        Port = TCPAllocateEphemeralPort(LibTCPLocalPortUsed);
+        LibTCPRemoteTimeWaitOnly = FALSE;
+    }
     if (Port == (UINT)-1)
     {
         /* No port without a TIME-WAIT in the way (of any remote endpoint, or of this one). A TIME-WAIT does not

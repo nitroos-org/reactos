@@ -1873,6 +1873,9 @@ tcp_kill_state(enum tcp_state state)
    lookup finds the same PCB the list walk would), and the number of TIME-WAIT PCBs per local port. */
 static struct tcp_pcb *tcp_tw_hash[LWIP_TCP_TW_HASH_SIZE];
 static u16_t tcp_tw_ports[0x10000];
+/* The number of TIME-WAIT PCBs per remote port: a port that is the remote port of many of them is a bad port for a
+   new server (every connect to it from the ports those PCBs hold fails with an address in use). */
+static u16_t tcp_tw_remote_ports[0x10000];
 
 static u16_t
 tcp_tw_hash_index(u16_t local_port, u16_t remote_port, const ip_addr_t *remote_ip)
@@ -1899,6 +1902,9 @@ tcp_tw_hash_add(struct tcp_pcb *pcb)
   if (tcp_tw_ports[pcb->local_port] != 0xFFFF) {
     tcp_tw_ports[pcb->local_port]++;
   }
+  if (tcp_tw_remote_ports[pcb->remote_port] != 0xFFFF) {
+    tcp_tw_remote_ports[pcb->remote_port]++;
+  }
 }
 
 /** Unregisters a PCB that is about to leave tcp_tw_pcbs (its 4-tuple must be unchanged). */
@@ -1914,6 +1920,10 @@ tcp_tw_hash_remove(struct tcp_pcb *pcb)
       LWIP_ASSERT("tcp_tw_hash_remove: port count", tcp_tw_ports[pcb->local_port] > 0);
       if (tcp_tw_ports[pcb->local_port] != 0xFFFF) {
         tcp_tw_ports[pcb->local_port]--;
+      }
+      LWIP_ASSERT("tcp_tw_hash_remove: remote port count", tcp_tw_remote_ports[pcb->remote_port] > 0);
+      if (tcp_tw_remote_ports[pcb->remote_port] != 0xFFFF) {
+        tcp_tw_remote_ports[pcb->remote_port]--;
       }
       return;
     }
@@ -1952,6 +1962,13 @@ u8_t
 tcp_tw_port_used(u16_t port)
 {
   return tcp_tw_ports[port] != 0;
+}
+
+/** Whether a PCB in TIME-WAIT has this REMOTE port (a connection to a server on it ended here not long ago). */
+u8_t
+tcp_tw_remote_port_used(u16_t port)
+{
+  return tcp_tw_remote_ports[port] != 0;
 }
 
 /**
