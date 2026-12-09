@@ -332,6 +332,7 @@ NvmeSubmitSrbCommand(
         Timeout = NVME_MAX_TIMEOUT_S;
 
     Queue->Slots[Slot].Srb = Srb;
+    Queue->Slots[Slot].Op = NVME_OP_NONE;
     Queue->Slots[Slot].Kind = (UCHAR)Kind;
     Queue->Slots[Slot].Context = Context;
     Queue->Slots[Slot].Deadline = Ext->NowMs + (Timeout + 1) * 1000;
@@ -339,6 +340,64 @@ NvmeSubmitSrbCommand(
     Command->CommandId = NVME_CID(Slot, Queue->Slots[Slot].Gen);
     NvmeRingSubmission(Ext, Queue, Command);
     return TRUE;
+}
+
+/*
+ * Durability bookkeeping of a namespace (NVME_NAMESPACE.Events/Covered). Called with the interrupt lock held,
+ * right after the command was queued: its completion cannot have been seen yet.
+ */
+VOID
+NvmeTrackCommand(
+    _In_ PNVME_EXTENSION Ext,
+    _In_ PNVME_COMMAND Command,
+    _In_ UCHAR Op,
+    _In_ PNVME_NAMESPACE Ns)
+{
+    PNVME_SLOT Slot = &Ext->IoQueue.Slots[NVME_CID_SLOT(Command->CommandId)];
+
+    Slot->Op = Op;
+    Slot->OpNs = (UCHAR)(Ns - Ext->Namespaces);
+    Slot->OpSeq = Ns->Events;
+}
+
+VOID
+NvmeForgetCovered(
+    _In_ PNVME_EXTENSION Ext)
+{
+    ULONG i;
+
+    for (i = 0; i < NVME_MAX_NAMESPACES; i++)
+        Ext->Namespaces[i].CoveredValid = FALSE;
+}
+
+/* A command that ended: the namespace sees the end of every write and of a successful flush */
+static
+VOID
+NvmeNoteCompletion(
+    _In_ PNVME_EXTENSION Ext,
+    _In_ const NVME_SLOT *Slot,
+    _In_ USHORT Status)
+{
+    PNVME_NAMESPACE Ns;
+
+    if (Slot->Op == NVME_OP_NONE || Slot->OpNs >= NVME_MAX_NAMESPACES)
+        return;
+
+    Ns = &Ext->Namespaces[Slot->OpNs];
+
+    if (Slot->Op == NVME_OP_WRITE)
+    {
+        Ns->Events++;
+        if (Ns->InFlight != 0)
+            Ns->InFlight--;
+    }
+    else if (Slot->Op == NVME_OP_FLUSH &&
+             !Slot->TimedOut &&
+             NVME_CQE_SC(Status) == NVME_SC_SUCCESS && NVME_CQE_SCT(Status) == NVME_SCT_GENERIC)
+    {
+        Ns->Covered = Slot->OpSeq;
+        Ns->CoveredValid = TRUE;
+    }
 }
 
 /* Hands an SRB-bound slot back to storport after a reset or a failed controller */
@@ -397,10 +456,13 @@ NvmeCompleteSlot(
     switch (Slot.Kind)
     {
         case SlotKindSrb:
+            NvmeNoteCompletion(Ext, &Slot, Status);
             NvmeScsiCompleteFromStatus(Ext, Slot.Srb, Status, Slot.TimedOut);
             break;
 
         case SlotKindSetWce:
+            /* the cache setting changes what a flush has to do: start the bookkeeping again */
+            NvmeForgetCovered(Ext);
             if (NVME_CQE_SC(Status) == NVME_SC_SUCCESS && NVME_CQE_SCT(Status) == NVME_SCT_GENERIC)
                 Ext->WriteCacheEnabled = (BOOLEAN)Slot.Context;
             NvmeScsiCompleteFromStatus(Ext, Slot.Srb, Status, Slot.TimedOut);
@@ -622,6 +684,10 @@ NvmeScanNamespaces(
 
         if (NvmeIdentifyNamespace(Ext, Nsids[i], Namespace))
         {
+            Namespace->Events = 0;
+            Namespace->Covered = 0;
+            Namespace->InFlight = 0;
+            Namespace->CoveredValid = FALSE;
             NvmeLog("namespace %lu: %I64u blocks of %lu bytes\n",
                     Namespace->Nsid, Namespace->BlockCount, 1UL << Namespace->BlockShift);
             Ext->NamespaceCount++;
@@ -917,8 +983,8 @@ NvmeMachineShutdownDone(
     Ext->State = NvmeStateShutdown;
     Ext->ShutdownSeen = TRUE;
 
-    NvmeLog("shutdown notification %s (flushes %lu, interrupts %lu, polled ticks %lu, timeouts %lu, resets %lu)\n",
-            Ext->ShutdownOk ? "complete" : "FAILED", Ext->Flushes,
+    NvmeLog("shutdown notification %s (flushes %lu, skipped %lu, fua writes %lu, interrupts %lu, polled ticks %lu, timeouts %lu, resets %lu)\n",
+            Ext->ShutdownOk ? "complete" : "FAILED", Ext->Flushes, Ext->FlushesSkipped, Ext->FuaWrites,
             Ext->Interrupts, Ext->PolledTicks, Ext->Timeouts, Ext->Resets);
 
     if (Ext->ShutdownSrb)
@@ -978,6 +1044,16 @@ NvmeStartMachine(
             NvmeCompleteSrb(Ext, Ext->ShutdownSrb, SRB_STATUS_ERROR);
             Ext->ShutdownSrb = NULL;
         }
+    }
+
+    /* what the flushes before a reset or a shutdown covered says nothing about the controller after it */
+    NvmeForgetCovered(Ext);
+    {
+        ULONG Index;
+
+        /* the commands in flight are failed or dropped by the reset: none of them is counted any more */
+        for (Index = 0; Index < NVME_MAX_NAMESPACES; Index++)
+            Ext->Namespaces[Index].InFlight = 0;
     }
 
     Ext->State = NvmeStateMachine;

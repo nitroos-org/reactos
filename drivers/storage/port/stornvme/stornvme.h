@@ -84,7 +84,15 @@ typedef struct _NVME_SLOT
     UCHAR TimedOut;
     UCHAR AbortSent;
     UCHAR Gen;              /* bumped for every command the slot carries */
+    UCHAR Op;               /* NVME_OP_*: what the durability bookkeeping of the namespace needs to see */
+    UCHAR OpNs;             /* index of the namespace in Ext->Namespaces */
+    ULONGLONG OpSeq;        /* a flush: the namespace's write events when it was sent */
 } NVME_SLOT, *PNVME_SLOT;
+
+/* Commands the namespace's durability bookkeeping follows (see NvmeFlushNamespace) */
+#define NVME_OP_NONE    0
+#define NVME_OP_WRITE   1   /* a write or a deallocate: counts when it is issued and again when it completes */
+#define NVME_OP_FLUSH   2   /* a flush: when it completes successfully, what it covered is durable */
 
 typedef struct _NVME_QUEUE
 {
@@ -117,6 +125,16 @@ typedef struct _NVME_NAMESPACE
     UCHAR Eui64[8];
     UCHAR Dlfeat;
     UCHAR Nsfeat;
+    /* Durability bookkeeping, changed with the interrupt lock held. Events counts every write when it is
+       issued and again when it completes; InFlight is the number of writes the controller has not completed.
+       A flush records Events when it is sent; when it completes successfully, Covered takes that value.
+       While Events still equals Covered and no write is in flight, nothing was written since that flush was
+       sent and nothing is on its way: all that was complete when it was sent is on the medium and the
+       controller's cache holds nothing the flush did not see, so a flush that comes now has nothing to do. */
+    ULONGLONG Events;
+    ULONGLONG Covered;
+    ULONG InFlight;
+    BOOLEAN CoveredValid;
 } NVME_NAMESPACE, *PNVME_NAMESPACE;
 
 typedef enum _NVME_STATE
@@ -237,6 +255,8 @@ typedef struct _NVME_EXTENSION
 
     /* Counters, for the debug log */
     ULONG Flushes;
+    ULONG FlushesSkipped;   /* flushes that needed no device command (nothing written since the last one) */
+    ULONG FuaWrites;        /* writes sent with the FUA bit */
     ULONG Resets;
     ULONG Timeouts;
     ULONG Interrupts;       /* ISR calls that found completions */
@@ -267,6 +287,19 @@ NvmeSubmitSrbCommand(
     _In_ NVME_SLOT_KIND Kind,
     _In_ ULONG Context,
     _In_ BOOLEAN NeedPrp);
+
+/* After a successful NvmeSubmitSrbCommand of a write, deallocate or flush: the slot reports it to the namespace when it completes */
+VOID
+NvmeTrackCommand(
+    _In_ PNVME_EXTENSION Ext,
+    _In_ PNVME_COMMAND Command,
+    _In_ UCHAR Op,
+    _In_ PNVME_NAMESPACE Ns);
+
+/* After a controller reset, a shutdown or a change of the cache setting no earlier flush is taken to cover anything */
+VOID
+NvmeForgetCovered(
+    _In_ PNVME_EXTENSION Ext);
 
 BOOLEAN
 NvmeSubmitSync(
