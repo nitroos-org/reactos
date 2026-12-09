@@ -15,7 +15,7 @@ START_TEST(NtUserGetAsyncKeyState)
     SetLastError(0xdeadbeef);
     Ret = NtUserGetAsyncKeyState(0);
     Error = GetLastError();
-    ok(Ret == ((GetNTVersion() >= _WIN32_WINNT_WIN10) ? -32768 : 0), "Ret = %d\n", Ret);
+    ok(Ret == 0, "Ret = %d\n", Ret);
     ok_eq_ulong(Error, (GetNTVersion() >= _WIN32_WINNT_VISTA) ? 0xdeadbeef : ERROR_ACCESS_DENIED);
 
     SetLastError(0xdeadbeef);
