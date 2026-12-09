@@ -13,6 +13,12 @@
  *    (4096 events of one process, no limit reached), the standard user gets STATUS_ACCESS_DENIED; a handle that is not an
  *    event (a mutex) gets STATUS_INVALID_HANDLE.
  * Here: the administrator and the standard user (a throw-away account, impersonated).
+ *
+ * Measured on Windows 10 22H2 (build 19045) with an administrator and a throw-away standard user: LsaOpenPolicy with
+ * POLICY_LOOKUP_NAMES | POLICY_VIEW_LOCAL_INFORMATION succeeds for both; LsaEnumerateAccountsWithUserRight for
+ * SeBatchLogonRight, SeInteractiveLogonRight and SeServiceLogonRight succeeds for the administrator and returns
+ * STATUS_ACCESS_DENIED for the standard user; with a policy handle that has POLICY_LOOKUP_NAMES alone it returns
+ * STATUS_ACCESS_DENIED for the administrator too.
  */
 
 #include "precomp.h"
@@ -115,6 +121,58 @@ CheckRegistration(PCSTR Who, BOOL Allowed)
     CloseHandle(Mutex);
 }
 
+static void
+CheckEnumerateWithRight(PCSTR Who, BOOL Allowed)
+{
+    static PCWSTR Rights[] = { L"SeBatchLogonRight", L"SeInteractiveLogonRight", L"SeServiceLogonRight" };
+    LSA_OBJECT_ATTRIBUTES Attributes;
+    LSA_HANDLE Policy = NULL;
+    NTSTATUS Status;
+    ULONG i;
+
+    ZeroMemory(&Attributes, sizeof(Attributes));
+    Attributes.Length = sizeof(Attributes);
+    Status = LsaOpenPolicy(NULL, &Attributes, POLICY_LOOKUP_NAMES | POLICY_VIEW_LOCAL_INFORMATION, &Policy);
+    ok(Status == STATUS_SUCCESS, "%s: LsaOpenPolicy returned 0x%08lx\n", Who, Status);
+    if (Status == STATUS_SUCCESS)
+    {
+        for (i = 0; i < _countof(Rights); i++)
+        {
+            LSA_UNICODE_STRING Right;
+            PLSA_ENUMERATION_INFORMATION Accounts = NULL;
+            ULONG Count = 0;
+
+            RtlInitUnicodeString(&Right, Rights[i]);
+            Status = LsaEnumerateAccountsWithUserRight(Policy, &Right, (PVOID *)&Accounts, &Count);
+            if (Allowed)
+                ok(Status == STATUS_SUCCESS, "%s: enumerating %ls returned 0x%08lx\n", Who, Rights[i], Status);
+            else
+                ok(Status == STATUS_ACCESS_DENIED, "%s: enumerating %ls returned 0x%08lx\n", Who, Rights[i], Status);
+            if (Status == STATUS_SUCCESS)
+                LsaFreeMemory(Accounts);
+        }
+        LsaClose(Policy);
+    }
+
+    /* A handle with the lookup right alone does not do, whoever holds it */
+    Policy = NULL;
+    Status = LsaOpenPolicy(NULL, &Attributes, POLICY_LOOKUP_NAMES, &Policy);
+    ok(Status == STATUS_SUCCESS, "%s: LsaOpenPolicy(lookup only) returned 0x%08lx\n", Who, Status);
+    if (Status == STATUS_SUCCESS)
+    {
+        LSA_UNICODE_STRING Right;
+        PLSA_ENUMERATION_INFORMATION Accounts = NULL;
+        ULONG Count = 0;
+
+        RtlInitUnicodeString(&Right, L"SeBatchLogonRight");
+        Status = LsaEnumerateAccountsWithUserRight(Policy, &Right, (PVOID *)&Accounts, &Count);
+        ok(Status == STATUS_ACCESS_DENIED, "%s: enumerating with a lookup-only handle returned 0x%08lx\n", Who, Status);
+        if (Status == STATUS_SUCCESS)
+            LsaFreeMemory(Accounts);
+        LsaClose(Policy);
+    }
+}
+
 START_TEST(LsaClientAccess)
 {
     HMODULE hSecur32 = LoadLibraryW(L"secur32.dll");
@@ -148,6 +206,7 @@ START_TEST(LsaClientAccess)
         pLsaFreeReturnBuffer(Dummy);
     CheckSessions("administrator", NULL, TRUE, 0);
     CheckRegistration("administrator", TRUE);
+    CheckEnumerateWithRight("administrator", TRUE);
 
     /* A throw-away standard user (its account exists only for the test) */
     ZeroMemory(&Info, sizeof(Info));
@@ -181,6 +240,7 @@ START_TEST(LsaClientAccess)
         {
             CheckSessions("standard user", &Stats.AuthenticationId, FALSE, AdminCount);
             CheckRegistration("standard user", FALSE);
+            CheckEnumerateWithRight("standard user", FALSE);
             RevertToSelf();
         }
         CloseHandle(Token);
