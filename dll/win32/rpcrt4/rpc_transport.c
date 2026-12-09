@@ -614,6 +614,15 @@ static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname,
     } else if (err == ERROR_BAD_NETPATH) {
       TRACE("connection failed, error=%x\n", err);
       return RPC_S_SERVER_UNAVAILABLE;
+    } else if (err == ERROR_ACCESS_DENIED && wait) {
+      /*
+       * ncalrpc: the endpoint exists and its descriptor refuses this client (an AppContainer whose package the
+       * descriptor does not name, a client below the endpoint's label). Waiting for an instance changes nothing:
+       * the wait returns at once while an instance listens, and the open is refused again, for ever. The call
+       * fails at once instead, as a refused connection to an ncalrpc endpoint does on Windows.
+       */
+      WARN("connection refused, error=%lx\n", err);
+      return RPC_S_ACCESS_DENIED;
 #endif
     }
     if (!wait || !WaitNamedPipeA(pname, NMPWAIT_WAIT_FOREVER)) {
