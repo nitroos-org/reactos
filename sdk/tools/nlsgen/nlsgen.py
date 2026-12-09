@@ -410,6 +410,7 @@ def c_str(s):
 ISO639_2 = None   # filled from data/iso639-2.json
 WINCAL = {"gregorian": 1, "japanese": 3, "roc": 4, "islamic": 6, "buddhist": 7, "hebrew": 8, "persian": 22, "islamic-umalqura": 23}
 DAYKEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+THAI_DAY_WORD = "วัน"        # "day": the first word of the wide day names of Thai
 FIRSTDAY = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
 SCRIPT_EXPAND = {"Jpan": "Hani;Hira;Jpan;Kana", "Hans": "Hani;Hans", "Hant": "Hani;Hant", "Kore": "Hang;Hani;Kore", "Hanb": "Bopo;Hanb;Hani"}
 MULTI_SCRIPT_LANGS = {"az", "bs", "mn", "pa", "sr", "tg", "uz", "zh", "ha", "ks", "ku", "ms", "sd", "shi", "ff"}
@@ -773,6 +774,12 @@ def build_locale(cldr, name, sk):
     ds = [x[:-1] if x.endswith(".") and len(x) > 2 else x for x in names12(cldr, tag, ch, "gregorian", "days", "short", True, 7)]
     dn = names12(cldr, tag, ch, "gregorian", "days", "narrow", True, 7)
     ds = [n if (len(x) > 3 and n) else x for x, n in zip(ds, dn)]      # where CLDR's short name is a whole word, the narrow one
+    if tag.split("-")[0] == "th":
+        # Thai: CLDR's "abbreviated" names are the whole day names, its "short" ones the abbreviations (with a full stop)
+        # that a user sees as the abbreviated names, and its "wide" names begin with the word for "day" that the day
+        # names of a date do not have
+        da = names12(cldr, tag, ch, "gregorian", "days", "short", True, 7)
+        dw = [x[len(THAI_DAY_WORD):] if x.startswith(THAI_DAY_WORD) else x for x in dw]
     for i in range(7):
         v["LOCALE_SDAYNAME%d" % (i + 1)] = dw[i]
         v["LOCALE_SABBREVDAYNAME%d" % (i + 1)] = da[i]

@@ -14,12 +14,16 @@
 /* The most segments a user style has (NtGdiExtCreatePen refuses more) */
 #define MAX_PEN_STYLES 16
 
+/* The most segments the stepping functions work with: a user style with an odd count is used twice */
+#define MAX_STEP_STYLES (2 * MAX_PEN_STYLES)
+
 /*
  * The segments of a user style are units of three pixels along the axis the line steps, as the built-in dash
  * styles are; those are stored in pixels already. Returns the segments to step with: the pen's own for a
  * built-in style, otherwise a scaled copy in paulStyles (a segment that does not fit in 32 bits stays at the
- * largest value). A user style of one segment is that many pixels drawn and the same number skipped. The
- * return value is the number of segments.
+ * largest value). Segments alternate between drawn and skipped also from the last one to the first, so a
+ * user style with an odd number of segments (one included) is stepped as the list twice: the second turn
+ * draws what the first skipped. The return value is the number of segments.
  */
 static ULONG
 GetPenStyles(PBRUSH pbrush, ULONG *paulStyles, PULONG *ppulStyles)
@@ -32,16 +36,20 @@ GetPenStyles(PBRUSH pbrush, ULONG *paulStyles, PULONG *ppulStyles)
         return cStyles;
     }
 
-    for (i = 0; i < cStyles && i < MAX_PEN_STYLES; i++)
+    if (cStyles > MAX_PEN_STYLES)
+        cStyles = MAX_PEN_STYLES;
+
+    for (i = 0; i < cStyles; i++)
     {
         ULONGLONG ull = (ULONGLONG)pbrush->pStyle[i] * 3;
 
         paulStyles[i] = (ull > MAXULONG) ? MAXULONG : (ULONG)ull;
     }
-    if (cStyles == 1)
+    if (cStyles & 1)
     {
-        paulStyles[1] = paulStyles[0];
-        cStyles = 2;
+        for (i = 0; i < cStyles; i++)
+            paulStyles[cStyles + i] = paulStyles[i];
+        cStyles *= 2;
     }
     *ppulStyles = paulStyles;
     return cStyles;
@@ -66,7 +74,7 @@ TranslateRects(RECT_ENUM *RectEnum, POINTL* Translate)
 
 /*
  * Move the dash state on by "count" steps along the line, exactly as the stepping loops below do it: when a
- * segment is used up the next one is taken (backwards the index goes down, in unsigned arithmetic as in the loops),
+ * segment is used up the next one is taken (backwards the index goes down, from the first to the last),
  * a segment of length 0 is never left again. Whole turns of the pattern are skipped, so the time does not depend
  * on count.
  */
@@ -79,12 +87,12 @@ AdvanceStyle(
     ULONGLONG *pRemain,
     ULONGLONG count)
 {
-    ULONGLONG remain = *pRemain, first[16];
+    ULONGLONG remain = *pRemain, first[MAX_STEP_STYLES];
     ULONG iStyle = *piStyle, i;
-    BOOLEAN seen[16];
+    BOOLEAN seen[MAX_STEP_STYLES];
     BOOLEAN bTurnsSkipped = FALSE;
 
-    for (i = 0; i < 16; i++)
+    for (i = 0; i < MAX_STEP_STYLES; i++)
         seen[i] = FALSE;
 
     while (count != 0 && remain != 0)
@@ -96,12 +104,12 @@ AdvanceStyle(
         }
         count -= remain;
         if (bBackwards)
-            iStyle = (iStyle - 1) % cStyles;
+            iStyle = (iStyle + cStyles - 1) % cStyles;
         else
             iStyle = (iStyle + 1) % cStyles;
         remain = pulStyles[iStyle];
 
-        if (!bTurnsSkipped && iStyle < 16)
+        if (!bTurnsSkipped && iStyle < MAX_STEP_STYLES)
         {
             if (seen[iStyle])
             {
@@ -138,7 +146,7 @@ HandleStyles(
     PULONG piStyle)
 {
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
-    ULONG aulStyles[MAX_PEN_STYLES];
+    ULONG aulStyles[MAX_STEP_STYLES];
     PULONG pulStyles;
     ULONG iStyle, cStyles = GetPenStyles(pebo->pbrush, aulStyles, &pulStyles);
     LONG diStyle, offStyle, lStyleMax;
@@ -230,7 +238,7 @@ NWtoSE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     RECT_ENUM RectEnum;
     ULONG Pixel = pbo->iSolidColor;
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
-    ULONG aulStyles[MAX_PEN_STYLES];
+    ULONG aulStyles[MAX_STEP_STYLES];
     PULONG pulStyles;
     ULONG iStyle, cStyles = GetPenStyles(pebo->pbrush, aulStyles, &pulStyles);
     LONG lStyleMax;
@@ -316,7 +324,7 @@ SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     RECT_ENUM RectEnum;
     ULONG Pixel = pbo->iSolidColor;
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
-    ULONG aulStyles[MAX_PEN_STYLES];
+    ULONG aulStyles[MAX_STEP_STYLES];
     PULONG pulStyles;
     ULONG iStyle, cStyles = GetPenStyles(pebo->pbrush, aulStyles, &pulStyles);
     LONG lStyleMax;
@@ -359,7 +367,7 @@ SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 y--;
                 if (y == lStyleMax && cStyles != 0)
                 {
-                    iStyle = (iStyle - 1) % cStyles;
+                    iStyle = (iStyle + cStyles - 1) % cStyles;
                     lStyleMax = y - pulStyles[iStyle];
                 }
                 error = error + deltax;
@@ -401,7 +409,7 @@ NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     RECT_ENUM RectEnum;
     ULONG Pixel = pbo->iSolidColor;
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
-    ULONG aulStyles[MAX_PEN_STYLES];
+    ULONG aulStyles[MAX_STEP_STYLES];
     PULONG pulStyles;
     ULONG iStyle, cStyles = GetPenStyles(pebo->pbrush, aulStyles, &pulStyles);
     LONG lStyleMax;
@@ -459,7 +467,7 @@ NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 x--;
                 if (x == lStyleMax && cStyles != 0)
                 {
-                    iStyle = (iStyle - 1) % cStyles;
+                    iStyle = (iStyle + cStyles - 1) % cStyles;
                     lStyleMax = x - pulStyles[iStyle];
                 }
                 error = error + deltay;
@@ -486,7 +494,7 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     RECT_ENUM RectEnum;
     ULONG Pixel = pbo->iSolidColor;
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
-    ULONG aulStyles[MAX_PEN_STYLES];
+    ULONG aulStyles[MAX_STEP_STYLES];
     PULONG pulStyles;
     ULONG iStyle, cStyles = GetPenStyles(pebo->pbrush, aulStyles, &pulStyles);
     LONG lStyleMax;
@@ -529,7 +537,7 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 y--;
                 if (y == lStyleMax && cStyles != 0)
                 {
-                    iStyle = (iStyle - 1) % cStyles;
+                    iStyle = (iStyle + cStyles - 1) % cStyles;
                     lStyleMax = y - pulStyles[iStyle];
                 }
                 error = error + deltax;
@@ -544,7 +552,7 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 x--;
                 if (x == lStyleMax && cStyles != 0)
                 {
-                    iStyle = (iStyle - 1) % cStyles;
+                    iStyle = (iStyle + cStyles - 1) % cStyles;
                     lStyleMax = x - pulStyles[iStyle];
                 }
                 error = error + deltay;
@@ -575,7 +583,7 @@ EngLineTo(
     _In_ MIX mix)
 {
     LONG x, y, xchange, ychange, hx, vy;
-    LONGLONG deltax, deltay, iFirst, count, error0;
+    LONGLONG deltax, deltay, iFirst, count, error0, errorStart;
     ULONG i;
     ULONG Pixel = pbo->iSolidColor;
     SURFOBJ *OutputObj;
@@ -599,6 +607,14 @@ EngLineTo(
         /* Nothing to draw */
         return TRUE;
     }
+
+    /* The other coordinate of the pixel at step i is the rounded value i * m / D (D: the larger delta, m: the
+       smaller one). Where it is exactly half a pixel the pixel with the smaller coordinate is taken, whichever
+       way the line goes: the coordinate steps up half a step later than the exact value, and down at it. The
+       error term counts in units of 1 / D, so it starts at half a step, less one when the other coordinate
+       increases (for an odd D there is no exact half and the two starts are the same). */
+    errorStart = (((deltax >= deltay) ? ychange : xchange) > 0) ? ((max(deltax, deltay) - 1) >> 1)
+                                                                : (max(deltax, deltay) >> 1);
 
     /* The bounds of what can be drawn: the clip object (or RectBounds) on the surface */
     if (Clip)
@@ -626,7 +642,7 @@ EngLineTo(
         /* A line inside the bounds (every step can be drawn) is stepped from its start */
         iFirst = 0;
         count = max(deltax, deltay);
-        error0 = count >> 1;
+        error0 = errorStart;
         x = x1;
         y = y1;
 
@@ -707,7 +723,7 @@ EngLineTo(
                 }
                 else
                 {
-                    t = ((ULONGLONG)v * D - (D >> 1) + m - 1) / m;
+                    t = ((ULONGLONG)v * D - (ULONGLONG)errorStart + m - 1) / m;
                     if (t > D) t = D;
                 }
 
@@ -729,7 +745,7 @@ EngLineTo(
         }
 
         /* the state at step i0 */
-        step = ((D >> 1) + i0 * m);
+        step = ((ULONGLONG)errorStart + i0 * m);
         error0 = step % D;
         step = step / D;
         if (bXMajor)
@@ -748,7 +764,7 @@ EngLineTo(
         /* the pixel of the last step */
         {
             ULONGLONG last = i1 - 1;
-            ULONGLONG lstep = ((D >> 1) + last * m) / D;
+            ULONGLONG lstep = ((ULONGLONG)errorStart + last * m) / D;
             LONG xe, ye;
 
             if (bXMajor)

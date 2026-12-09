@@ -364,7 +364,8 @@ SampQueryDisplayInformation(
         Count++;
     }
 
-    Remaining = List.Count - First - Count;
+    /* A request for no entries is answered with none and without "more": nothing was asked that is left out */
+    Remaining = (EntryCount == 0) ? 0 : List.Count - First - Count;
 
     if (Count != 0)
     {
@@ -478,6 +479,63 @@ done:
         *TotalReturned = 0;
     }
 
+    SampFreeDisplayList(&List);
+
+    return Status;
+}
+
+
+/*
+ * Returns the index (in the order of the names) of the first entry of the class whose name is not before the
+ * prefix, comparing without regard to case; STATUS_NO_MORE_ENTRIES when every entry is before it (or there are
+ * none, as for the machine accounts of a computer that has none).
+ */
+NTSTATUS
+SampGetDisplayEnumerationIndex(
+    _In_ PSAM_DB_OBJECT DomainObject,
+    _In_ DOMAIN_DISPLAY_INFORMATION Class,
+    _In_ PRPC_UNICODE_STRING Prefix,
+    _Out_ PULONG Index)
+{
+    DISPLAY_LIST List = {NULL, 0, 0};
+    UNICODE_STRING PrefixString, Name;
+    ULONG i;
+    NTSTATUS Status;
+
+    *Index = 0;
+
+    if (Class != DomainDisplayUser &&
+        Class != DomainDisplayMachine &&
+        Class != DomainDisplayGroup)
+        return STATUS_INVALID_INFO_CLASS;
+
+    Status = SampReadDisplayList(DomainObject, Class, &List);
+    if (!NT_SUCCESS(Status))
+        goto done;
+
+    if (List.Count > 1)
+        qsort(List.Entries, List.Count, sizeof(DISPLAY_ENTRY), SampCompareDisplayEntries);
+
+    PrefixString.Length = Prefix->Length;
+    PrefixString.MaximumLength = Prefix->MaximumLength;
+    PrefixString.Buffer = Prefix->Buffer;
+
+    Status = STATUS_NO_MORE_ENTRIES;
+    for (i = 0; i < List.Count; i++)
+    {
+        Name.Length = List.Entries[i].AccountName.Length;
+        Name.MaximumLength = List.Entries[i].AccountName.MaximumLength;
+        Name.Buffer = List.Entries[i].AccountName.Buffer;
+
+        if (RtlCompareUnicodeString(&Name, &PrefixString, TRUE) >= 0)
+        {
+            *Index = i;
+            Status = STATUS_SUCCESS;
+            break;
+        }
+    }
+
+done:
     SampFreeDisplayList(&List);
 
     return Status;
