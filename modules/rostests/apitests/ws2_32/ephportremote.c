@@ -20,6 +20,7 @@
 #define FIRST_CONNECTS  12000
 #define SECOND_CONNECTS 4000
 #define THIRD_CONNECTS  1500
+#define BIND_SOCKETS    16000
 
 typedef struct
 {
@@ -240,6 +241,70 @@ TestFamily(int Family)
     StopListener(&Second, SecondThread);
 }
 
+/* A server whose clients used up the port range leaves a TIME-WAIT of every port towards its own port. The next server
+   that binds port 0 must not be given that port: no client could connect to it until the TIME-WAITs are gone. A stack
+   that hands the ports out one after the other comes back to the old server's port after one round of the range.
+   Windows row not recorded here: verify on the Windows reference with this very test. */
+static
+void
+TestFreshServer(int Family)
+{
+    LISTENER Old, New;
+    HANDLE OldThread, NewThread;
+    SOCKET *Sockets;
+    int Error = 0, Ok, i, Bound, GotOldPort = 0;
+
+    OldThread = StartListener(&Old, Family);
+    if (!OldThread)
+        return;
+    /* more connects than the range has ports (the errors of the last ones do not matter) */
+    ConnectMany(&Old, FIRST_CONNECTS + SECOND_CONNECTS + 1000, &Error);
+    StopListener(&Old, OldThread);
+
+    /* Bind sockets to port 0 one after the other: a stack that goes through the range in order comes to the old
+       server's port within one round, whatever the position was. None may get it while other ports are free. */
+    Sockets = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, BIND_SOCKETS * sizeof(*Sockets));
+    if (!Sockets)
+        return;
+    for (i = 0; i < BIND_SOCKETS; i++)
+    {
+        SOCKADDR_STORAGE Addr;
+        int Length;
+        USHORT Port;
+
+        Sockets[i] = socket(Family, SOCK_STREAM, IPPROTO_TCP);
+        if (Sockets[i] == INVALID_SOCKET)
+            break;
+        FillAddress(Family, 0, &Addr, &Length);
+        if (bind(Sockets[i], (SOCKADDR *)&Addr, Length) != 0)
+            break;
+        Length = sizeof(Addr);
+        if (getsockname(Sockets[i], (SOCKADDR *)&Addr, &Length) != 0)
+            break;
+        Port = ntohs(Family == AF_INET6 ? ((SOCKADDR_IN6 *)&Addr)->sin6_port : ((SOCKADDR_IN *)&Addr)->sin_port);
+        if (Port == Old.Port)
+            GotOldPort++;
+    }
+    Bound = i;
+    ok(Bound == BIND_SOCKETS, "family %d: only %d of %d sockets could be bound to port 0\n", Family, Bound, BIND_SOCKETS);
+    ok(GotOldPort == 0, "family %d: a new socket was given the port %u that clients of the old server just used up\n",
+       Family, Old.Port);
+    for (i = 0; i < BIND_SOCKETS && Sockets[i]; i++)
+    {
+        if (Sockets[i] != INVALID_SOCKET)
+            closesocket(Sockets[i]);
+    }
+    HeapFree(GetProcessHeap(), 0, Sockets);
+
+    NewThread = StartListener(&New, Family);
+    if (!NewThread)
+        return;
+    Error = 0;
+    Ok = ConnectMany(&New, 300, &Error);
+    ok(Ok == 300, "family %d: %d of 300 connects to the new server succeeded (error %d)\n", Family, Ok, Error);
+    StopListener(&New, NewThread);
+}
+
 START_TEST(ephportremote)
 {
     WSADATA WsaData;
@@ -251,9 +316,13 @@ START_TEST(ephportremote)
     }
 
     TestFamily(AF_INET);
+    TestFreshServer(AF_INET);
 
     if (Ipv6SocketsOn())
+    {
         TestFamily(AF_INET6);
+        TestFreshServer(AF_INET6);
+    }
     else
         skip("the stack has no IPv6 sockets (state 0x%lx)\n", Ipv6StackFlags());
 

@@ -1947,6 +1947,10 @@ NTSTATUS DispTdiDeleteIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
         IF->Broadcast.Type = IP_ADDRESS_V4;
         IF->Broadcast.Address.IPv4Address = 0;
 
+        /* The TCP layer keeps the address of the interface of its own: without this, connections that used the
+         * address go on (and send from it) after it was removed instead of ending */
+        TCPUpdateInterfaceIPInformation(IF);
+
         Status = STATUS_SUCCESS;
         AddrChangeNotify4();
 

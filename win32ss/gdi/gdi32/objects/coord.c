@@ -429,6 +429,7 @@ GetWorldTransform(
 
 BOOL
 WINAPI
+DECLSPEC_HOTPATCH
 SetWorldTransform(
     _In_ HDC hdc,
     _Out_ CONST XFORM *pxform)

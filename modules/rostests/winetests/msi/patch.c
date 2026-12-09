@@ -28,6 +28,7 @@
 #include <msidefs.h>
 #include <msi.h>
 #include <wtypes.h>
+#include <sddl.h>
 
 #include "wine/test.h"
 #include "utils.h"
@@ -182,6 +183,29 @@ static DWORD get_pf_file_size( const char *filename )
     size = GetFileSize( file, NULL );
     CloseHandle( file );
     return size;
+}
+
+/* The DACL of a file below the program files folder, as an SDDL string (NULL on failure) */
+static char *get_pf_file_dacl( const char *filename )
+{
+    char path[MAX_PATH], *sddl = NULL, *ret = NULL;
+    PSECURITY_DESCRIPTOR sd;
+    DWORD len = 0;
+
+    strcpy( path, PROG_FILES_DIR );
+    strcat( path, "\\");
+    strcat( path, filename );
+
+    GetFileSecurityA( path, DACL_SECURITY_INFORMATION, NULL, 0, &len );
+    if (!len || !(sd = malloc( len ))) return NULL;
+    if (GetFileSecurityA( path, DACL_SECURITY_INFORMATION, sd, len, &len ) &&
+        ConvertSecurityDescriptorToStringSecurityDescriptorA( sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddl, NULL ))
+    {
+        ret = strdup( sddl );
+        LocalFree( sddl );
+    }
+    free( sd );
+    return ret;
 }
 
 static void write_file( const char *filename, const char *data, DWORD data_size )
@@ -665,6 +689,7 @@ static void test_simple_patch( void )
     UINT r;
     DWORD size;
     char path[MAX_PATH], install_source[MAX_PATH], buffer[32];
+    char *dacl_before, *dacl_after;
     const char *query;
     WCHAR pathW[MAX_PATH];
     MSIHANDLE hpackage, hdb, hview, hrec;
@@ -746,6 +771,41 @@ static void test_simple_patch( void )
     MsiCloseHandle( hdb );
     MsiCloseHandle( hpackage );
 
+    /* an installed file with no previous copy has the rules a new file of its folder inherits */
+    {
+        char refpath[MAX_PATH], *dacl_ref;
+        HANDLE ref;
+
+        strcpy( refpath, PROG_FILES_DIR );
+        strcat( refpath, "\\msitest\\aclref.txt" );
+        ref = CreateFileA( refpath, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL );
+        ok( ref != INVALID_HANDLE_VALUE, "cannot create %s: %lu\n", refpath, GetLastError() );
+        CloseHandle( ref );
+        dacl_ref = get_pf_file_dacl( "msitest\\aclref.txt" );
+        dacl_before = get_pf_file_dacl( "msitest\\patch.txt" );
+        ok( dacl_ref && dacl_before && !strcmp( dacl_ref, dacl_before ),
+            "installed file %s, new file of the folder %s\n", dacl_before, dacl_ref );
+        free( dacl_ref );
+        free( dacl_before );
+        DeleteFileA( refpath );
+    }
+
+    /* the installed file gets rules of its own (protected: nothing inherited), which the patched file must keep */
+    {
+        char filepath[MAX_PATH];
+        PSECURITY_DESCRIPTOR sd;
+
+        strcpy( filepath, PROG_FILES_DIR );
+        strcat( filepath, "\\msitest\\patch.txt" );
+        ok( ConvertStringSecurityDescriptorToSecurityDescriptorA( "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;WD)",
+                                                                  SDDL_REVISION_1, &sd, NULL ),
+            "ConvertStringSecurityDescriptorToSecurityDescriptorA failed: %lu\n", GetLastError() );
+        ok( SetFileSecurityA( filepath, DACL_SECURITY_INFORMATION, sd ), "SetFileSecurityA failed: %lu\n", GetLastError() );
+        LocalFree( sd );
+    }
+    dacl_before = get_pf_file_dacl( "msitest\\patch.txt" );
+    ok( dacl_before != NULL, "no DACL for the installed file\n" );
+
     r = MsiApplyPatchA( mspfile, NULL, INSTALLTYPE_DEFAULT, NULL );
     ok( r == ERROR_SUCCESS, "expected ERROR_SUCCESS, got %u\n", r );
 
@@ -753,6 +813,14 @@ static void test_simple_patch( void )
     ok( size == 1002, "expected 1002, got %lu\n", size );
     size = get_pf_file_size( "msitest\\file.txt" );
     ok( size == 1000, "expected 1000, got %lu\n", size );
+
+    /* the patched file keeps the access rules of the installed file it replaces (not those of the temporary file,
+       and not re-inherited from the folder) */
+    dacl_after = get_pf_file_dacl( "msitest\\patch.txt" );
+    ok( dacl_before && dacl_after && !strcmp( dacl_before, dacl_after ),
+        "DACL changed by the patch: %s -> %s\n", dacl_before, dacl_after );
+    free( dacl_before );
+    free( dacl_after );
 
     /* show that MsiOpenPackage applies registered patches */
     r = MsiOpenPackageA( path, &hpackage );
@@ -1256,6 +1324,197 @@ cleanup:
     RemoveDirectoryA( "msitest" );
 }
 
+/* A package whose own Patch table patches its file: pf.txt is installed from pfbase.cab (sequence 1) and patched
+   by PatchFiles from pfpatch.cab (sequence 2) with a patch that gives the same content (a PA19 header without a
+   compressed stream). Not measured on Windows. */
+static const char pf_property_dat[] =
+    "Property\tValue\n"
+    "s72\tl0\n"
+    "Property\tProperty\n"
+    "Manufacturer\tReactOS\n"
+    "ProductCode\t{6E0B2C79-3D84-4F1A-9B52-71C8E4A0D3F6}\n"
+    "ProductLanguage\t1033\n"
+    "ProductName\tpatchfiles test\n"
+    "ProductVersion\t1.0.0\n"
+    "ALLUSERS\t1\n";
+
+static const char pf_media_dat[] =
+    "DiskId\tLastSequence\tDiskPrompt\tCabinet\tVolumeLabel\tSource\n"
+    "i2\ti4\tL64\tS255\tS32\tS72\n"
+    "Media\tDiskId\n"
+    "1\t1\t\tpfbase.cab\tDISK1\t\n"
+    "2\t2\t\tpfpatch.cab\tDISK2\t\n";
+
+static const char pf_file_dat[] =
+    "File\tComponent_\tFileName\tFileSize\tVersion\tLanguage\tAttributes\tSequence\n"
+    "s72\ts72\tl255\ti4\tS72\tS20\tI2\ti2\n"
+    "File\tFile\n"
+    "pf.txt\tpf\tpf.txt\t5\t\t\t16384\t1\n";
+
+static const char pf_patch_dat[] =
+    "File_\tSequence\tPatchSize\tAttributes\tHeader\tStreamRef_\n"
+    "s72\ti2\ti4\ti2\tV0\tS72\n"
+    "Patch\tFile_\tSequence\n"
+    "pf.txt\t2\t27\t0\t\t\n";
+
+static const char pf_component_dat[] =
+    "Component\tComponentId\tDirectory_\tAttributes\tCondition\tKeyPath\n"
+    "s72\tS38\ts72\ti2\tS255\tS72\n"
+    "Component\tComponent\n"
+    "pf\t{1A4C8E02-7B35-4D96-8F21-C0E5B3D7A964}\tMSITESTDIR\t0\t\tpf.txt\n";
+
+static const char pf_feature_dat[] =
+    "Feature\tFeature_Parent\tTitle\tDescription\tDisplay\tLevel\tDirectory_\tAttributes\n"
+    "s38\tS38\tL64\tL255\tI2\ti2\tS72\ti2\n"
+    "Feature\tFeature\n"
+    "pf\t\t\tpatchfiles feature\t1\t1\tMSITESTDIR\t0\n";
+
+static const char pf_feature_comp_dat[] =
+    "Feature_\tComponent_\n"
+    "s38\ts72\n"
+    "FeatureComponents\tFeature_\tComponent_\n"
+    "pf\tpf\n";
+
+static const char pf_install_exec_seq_dat[] =
+    "Action\tCondition\tSequence\n"
+    "s72\tS255\tI2\n"
+    "InstallExecuteSequence\tAction\n"
+    "CostInitialize\t\t800\n"
+    "FileCost\t\t900\n"
+    "CostFinalize\t\t1000\n"
+    "InstallValidate\t\t1400\n"
+    "InstallInitialize\t\t1500\n"
+    "ProcessComponents\t\t1600\n"
+    "RemoveFiles\t\t1700\n"
+    "InstallFiles\t\t2000\n"
+    "PatchFiles\t\t2100\n"
+    "RegisterProduct\t\t3100\n"
+    "PublishFeatures\t\t5100\n"
+    "PublishProduct\t\t5200\n"
+    "UnpublishFeatures\t\t5300\n"
+    "InstallFinalize\t\t6000\n";
+
+static const struct msi_table pf_tables[] =
+{
+    ADD_TABLE( directory ),
+    ADD_TABLE( pf_file ),
+    ADD_TABLE( pf_component ),
+    ADD_TABLE( pf_feature ),
+    ADD_TABLE( pf_feature_comp ),
+    ADD_TABLE( pf_property ),
+    ADD_TABLE( pf_install_exec_seq ),
+    ADD_TABLE( pf_media ),
+    ADD_TABLE( pf_patch )
+};
+
+static DWORD pf_crc32( const BYTE *data, DWORD size )
+{
+    DWORD crc = ~0u, i;
+    int k;
+
+    for (i = 0; i < size; i++)
+    {
+        crc ^= data[i];
+        for (k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xedb88320 & (0u - (crc & 1)));
+    }
+    return ~crc;
+}
+
+static void test_patch_files_dacl( void )
+{
+    static const char content[] = "hello";
+    BYTE patch[27], *p = patch;
+    DWORD crc = pf_crc32( (const BYTE *)content, 5 ), written;
+    char refpath[MAX_PATH], *dacl_patched, *dacl_new;
+    HANDLE file;
+    UINT r;
+
+    if (!is_process_elevated())
+    {
+        skip("process is limited\n");
+        return;
+    }
+
+    /* the PA19 patch: no rebase information, new size 5, its CRC, one old file of the same size and CRC, no ranges,
+       no rift table, no compressed stream */
+    memcpy( p, "PA19", 4 ); p += 4;
+    *p++ = 0x00; *p++ = 0x00; *p++ = 0x04; *p++ = 0x00;      /* PATCH_OPTION_NO_REBASE */
+    *p++ = 0x80 | 5;                                         /* new size */
+    memcpy( p, &crc, 4 ); p += 4;
+    *p++ = 1;                                                /* one old file */
+    *p++ = 0x80;                                             /* its size difference: 0 */
+    memcpy( p, &crc, 4 ); p += 4;
+    *p++ = 0; *p++ = 0;                                      /* ignore and retain ranges */
+    *p++ = 0x80;                                             /* rift table */
+    *p++ = 0x80;                                             /* compressed size */
+    crc = ~pf_crc32( patch, (DWORD)(p - patch) );            /* the adjustment that makes the header's CRC right */
+    memcpy( p, &crc, 4 ); p += 4;
+    ok( p - patch == sizeof(patch), "patch is %u bytes\n", (UINT)(p - patch) );
+
+    CreateDirectoryA( "msitest", NULL );
+    create_file_data( "pf.txt", content, 0 );
+    create_cab_file( "pfbase.cab", 1024 * 1024, "pf.txt\0" );
+    file = CreateFileA( "pf.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL );
+    WriteFile( file, patch, sizeof(patch), &written, NULL );
+    CloseHandle( file );
+    create_cab_file( "pfpatch.cab", 1024 * 1024, "pf.txt\0" );
+    DeleteFileA( "pf.txt" );
+    create_database_suminfo( msifile, pf_tables, ARRAY_SIZE(pf_tables) );
+
+    MsiSetInternalUI( INSTALLUILEVEL_NONE, NULL );
+    r = MsiInstallProductA( msifile, NULL );
+    ok( r == ERROR_SUCCESS, "install failed: %u\n", r );
+    if (r == ERROR_SUCCESS)
+    {
+        ok( get_pf_file_size( "msitest\\pf.txt" ) == 5, "size %lu\n", get_pf_file_size( "msitest\\pf.txt" ) );
+
+        /* the patched file has the rules a new file of its folder inherits, as the installed file had */
+        strcpy( refpath, PROG_FILES_DIR );
+        strcat( refpath, "\\msitest\\pfref.txt" );
+        file = CreateFileA( refpath, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL );
+        CloseHandle( file );
+        dacl_new = get_pf_file_dacl( "msitest\\pfref.txt" );
+        dacl_patched = get_pf_file_dacl( "msitest\\pf.txt" );
+        ok( dacl_new && dacl_patched && !strcmp( dacl_new, dacl_patched ),
+            "patched file %s, new file of the folder %s\n", dacl_patched, dacl_new );
+        free( dacl_new );
+        free( dacl_patched );
+        DeleteFileA( refpath );
+
+        /* rules of its own on the installed file (protected, nothing inherited): a reinstall overwrites the file and
+           patches it again, and the patched file keeps exactly those rules (not those of the temporary file) */
+        {
+            char filepath[MAX_PATH], *dacl_own;
+            PSECURITY_DESCRIPTOR sd;
+
+            strcpy( filepath, PROG_FILES_DIR );
+            strcat( filepath, "\\msitest\\pf.txt" );
+            ok( ConvertStringSecurityDescriptorToSecurityDescriptorA( "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;WD)",
+                                                                      SDDL_REVISION_1, &sd, NULL ),
+                "ConvertStringSecurityDescriptorToSecurityDescriptorA failed: %lu\n", GetLastError() );
+            ok( SetFileSecurityA( filepath, DACL_SECURITY_INFORMATION, sd ), "SetFileSecurityA failed: %lu\n", GetLastError() );
+            LocalFree( sd );
+            dacl_own = get_pf_file_dacl( "msitest\\pf.txt" );
+            r = MsiInstallProductA( msifile, "REINSTALL=ALL REINSTALLMODE=amus" );
+            ok( r == ERROR_SUCCESS, "reinstall failed: %u\n", r );
+            dacl_patched = get_pf_file_dacl( "msitest\\pf.txt" );
+            ok( dacl_own && dacl_patched && !strcmp( dacl_own, dacl_patched ),
+                "rules of the installed file %s, of the patched file %s\n", dacl_own, dacl_patched );
+            free( dacl_own );
+            free( dacl_patched );
+        }
+
+        r = MsiInstallProductA( msifile, "REMOVE=ALL" );
+        ok( r == ERROR_SUCCESS, "removal failed: %u\n", r );
+    }
+    delete_pf( "msitest\\pf.txt", TRUE );
+    delete_pf( "msitest", FALSE );
+    DeleteFileA( "pfbase.cab" );
+    DeleteFileA( "pfpatch.cab" );
+    DeleteFileA( msifile );
+    RemoveDirectoryA( "msitest" );
+}
+
 START_TEST(patch)
 {
     DWORD len;
@@ -1279,6 +1538,7 @@ START_TEST(patch)
     test_MsiOpenDatabase();
     test_system_tables();
     test_patch_registration();
+    test_patch_files_dacl();
 
     SetCurrentDirectoryA( prev_path );
 }

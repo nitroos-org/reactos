@@ -496,6 +496,15 @@ static void NetRows(PCWSTR Self, PCWSTR SelfPw, PCWSTR TgtPw)
         ROWNET(Name, NetUserModalsGet(NULL, i, &Buf));
         if (Buf) NetApiBufferFree(Buf);
     }
+    /* Writing back the values just read changes nothing, and still needs the right to write the password parameters:
+       an administrator may, a standard user may not (rows of the "admin" and "std" callers only; measured on Windows 10
+       build 19045) */
+    Buf = NULL;
+    if (NetUserModalsGet(NULL, 0, &Buf) == NERR_Success && Buf != NULL)
+    {
+        ROWNET("NetUserModalsSet L0 same values", NetUserModalsSet(NULL, 0, Buf, NULL));
+        NetApiBufferFree(Buf);
+    }
     for (i = 1; i <= 3; i++)
     {
         PVOID p = NULL;

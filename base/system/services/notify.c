@@ -23,9 +23,12 @@
 #define SCM_NOTIFY_MAX_OUT  64
 #define SCM_NOTIFY_NAME_MAX 256
 
-/* What a client may make the service control manager hold: registrations per client process and in total */
-#define SCM_NOTIFY_MAX_PER_CLIENT   256
-#define SCM_NOTIFY_MAX_TOTAL        4096
+/* What a client may make the service control manager hold: registrations per client process and in total.
+ * Measured: Windows showed no limit up to 30000 pending registrations of one process;
+ * the bound here is above that, and it stays so that a caller cannot make this process allocate without end
+ * (a registration is about 0.6 KB: the total is at most about 75 MB) */
+#define SCM_NOTIFY_MAX_PER_CLIENT   32768
+#define SCM_NOTIFY_MAX_TOTAL        131072
 
 typedef struct _SCM_NOTIFY_EVENT
 {

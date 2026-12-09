@@ -1016,6 +1016,7 @@ RectInRegion(HRGN hrgn,
  */
 int
 WINAPI
+DECLSPEC_HOTPATCH
 SelectClipRgn(
     _In_ HDC hdc,
     _In_ HRGN hrgn)

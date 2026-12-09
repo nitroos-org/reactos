@@ -88,6 +88,7 @@ extern void func_GetTextExtentQuality(void);
 extern void func_GetTextFace(void);
 extern void func_GetTextMetrics(void);
 extern void func_GradientFill(void);
+extern void func_HotPatchEntry(void);
 extern void func_LPtoDP(void);
 extern void func_LineHugeCoords(void);
 extern void func_MaskBlt(void);
@@ -228,6 +229,7 @@ const struct test winetest_testlist[] =
     { "GetTextMetrics", func_GetTextMetrics },
     { "GetTextFace", func_GetTextFace },
     { "GradientFill", func_GradientFill },
+    { "HotPatchEntry", func_HotPatchEntry },
     { "LPtoDP", func_LPtoDP },
     { "LineHugeCoords", func_LineHugeCoords },
     { "MaskBlt", func_MaskBlt },
