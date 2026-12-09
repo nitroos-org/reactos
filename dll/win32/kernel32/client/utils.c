@@ -18,6 +18,7 @@
 
 #define NDEBUG
 #include <debug.h>
+#include <ndk/sefuncs.h>
 
 /* GLOBALS ********************************************************************/
 
@@ -97,6 +98,53 @@ BasepAnsiStringToUnicodeSize(IN PANSI_STRING String)
     return RtlAnsiStringToUnicodeSize(String);
 }
 
+/*
+ * A process in an AppContainer makes and opens its named objects in the directory of its package,
+ * \Sessions\<n>\AppContainerNamedObjects\<package SID> (measured on Windows 10 22H2: an unprefixed and a "Local\"
+ * name succeed in an AppContainer, a "Global\" name fails with ERROR_ACCESS_DENIED). Returns
+ * STATUS_NOT_FOUND for a process that is not in an AppContainer.
+ */
+static
+NTSTATUS
+BasepOpenAppContainerDirectory(
+    _Out_ PHANDLE DirectoryHandle)
+{
+    /* TOKEN_APPCONTAINER_INFORMATION */
+    union { struct { PSID TokenAppContainer; } Info; UCHAR Buffer[sizeof(PSID) + SECURITY_MAX_SID_SIZE]; } Package;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING SidString, Path;
+    WCHAR PathBuffer[256];
+    ULONG IsAppContainer = 0, Length;
+    HANDLE Token;
+    NTSTATUS Status;
+
+    Status = NtOpenProcessToken(NtCurrentProcess(), TOKEN_QUERY, &Token);
+    if (!NT_SUCCESS(Status))
+        return STATUS_NOT_FOUND;
+    Status = NtQueryInformationToken(Token, TokenIsAppContainer, &IsAppContainer, sizeof(IsAppContainer), &Length);
+    if (NT_SUCCESS(Status) && IsAppContainer)
+        Status = NtQueryInformationToken(Token, TokenAppContainerSid, &Package, sizeof(Package), &Length);
+    NtClose(Token);
+    if (!NT_SUCCESS(Status) || !IsAppContainer || !Package.Info.TokenAppContainer)
+        return STATUS_NOT_FOUND;
+
+    Status = RtlConvertSidToUnicodeString(&SidString, Package.Info.TokenAppContainer, TRUE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    RtlInitEmptyUnicodeString(&Path, PathBuffer, sizeof(PathBuffer));
+    Status = RtlUnicodeStringPrintf(&Path, L"\\Sessions\\%lu\\AppContainerNamedObjects\\%wZ",
+                                    NtCurrentPeb()->SessionId, &SidString);
+    RtlFreeUnicodeString(&SidString);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    InitializeObjectAttributes(&ObjectAttributes, &Path, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    return NtOpenDirectoryObject(DirectoryHandle,
+                                 DIRECTORY_QUERY | DIRECTORY_TRAVERSE |
+                                 DIRECTORY_CREATE_OBJECT | DIRECTORY_CREATE_SUBDIRECTORY,
+                                 &ObjectAttributes);
+}
+
 NTSTATUS
 WINAPI
 BaseGetNamedObjectDirectory(
@@ -142,6 +190,17 @@ BaseGetNamedObjectDirectory(
 
     RtlAcquirePebLock();
     if (BaseNamedObjectDirectory) goto Quickie;
+
+    /* An AppContainer: the directory of its package, or none */
+    Status = BasepOpenAppContainerDirectory(&BnoHandle);
+    if (Status != STATUS_NOT_FOUND)
+    {
+        if (NT_SUCCESS(Status))
+            BaseNamedObjectDirectory = BnoHandle;
+        else
+            BaseNamedObjectDirectoryStatus = Status;
+        goto Quickie;
+    }
 
     InitializeObjectAttributes(&ObjectAttributes,
                                &BaseStaticServerData->NamedObjectDirectory,

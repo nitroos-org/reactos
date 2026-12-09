@@ -278,6 +278,7 @@ typedef struct _BASEP_SECURITY_CAPABILITIES
 #define STATUS_OBJECT_NAME_COLLISION ((NTSTATUS)0xC0000035)
 #endif
 
+#define BASEP_SYMBOLIC_LINK_QUERY           0x0001
 #define BASEP_DIRECTORY_QUERY               0x0001
 #define BASEP_DIRECTORY_TRAVERSE            0x0002
 #define BASEP_DIRECTORY_CREATE_OBJECT       0x0004
@@ -299,7 +300,9 @@ static
 HANDLE
 BasepCreateAppContainerDirectory(
     _In_ HANDLE Token,
-    _In_ PSID PackageSid)
+    _In_ PSID PackageSid,
+    _Out_writes_(2) PHANDLE Links,
+    _Inout_ PULONG LinkCount)
 {
     union { TOKEN_USER User; BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } UserInfo;
     WCHAR Sddl[512], Path[256];
@@ -347,6 +350,28 @@ BasepCreateAppContainerDirectory(
     }
     if (!NT_SUCCESS(Status))
         Directory = NULL;
+    else if (Links)
+    {
+        /* The names "Local\" and "Global\" of a program in the package: Local is the package's own directory,
+           Global the global namespace, where a program in an AppContainer makes nothing (measured on Windows 10:
+           ERROR_ACCESS_DENIED). A link that exists already (another token of the package keeps it) is opened. */
+        static const struct { PCWSTR Name; PCWSTR Target; } LinkList[] =
+        {
+            { L"Local", NULL }, { L"Global", L"\\BaseNamedObjects" },
+        };
+        UNICODE_STRING LinkName, Target;
+        ULONG i;
+
+        for (i = 0; i < ARRAYSIZE(LinkList); i++)
+        {
+            RtlInitUnicodeString(&LinkName, LinkList[i].Name);
+            RtlInitUnicodeString(&Target, LinkList[i].Target ? LinkList[i].Target : Path);
+            InitializeObjectAttributes(&Attributes, &LinkName, OBJ_CASE_INSENSITIVE | OBJ_OPENIF, Directory, NULL);
+            Status = NtCreateSymbolicLinkObject(&Links[*LinkCount], BASEP_SYMBOLIC_LINK_QUERY, &Attributes, &Target);
+            if (NT_SUCCESS(Status))
+                ++*LinkCount;
+        }
+    }
 
 Quit:
     if (Descriptor)
@@ -366,8 +391,9 @@ Quit:
  *
  * Like Windows it also makes the AppContainer's named object directory (\Sessions\<n>\AppContainerNamedObjects\
  * <SID>) and hands it to the token, which keeps it for as long as it exists (Adobe Acrobat opens it after it has
- * made the token and does not start without it). Its links are not made, and a process in the AppContainer
- * still makes its named objects where every process does.
+ * made the token and does not start without it), with the links Local (the directory) and Global
+ * (\BaseNamedObjects), which the token keeps too: a process in the AppContainer makes its unprefixed and Local\
+ * named objects there (kernel32 BaseGetNamedObjectDirectory).
  * Not measured on Windows: which part makes the directory (the descriptor of the directory of a package is), the
  * error codes for bad arguments.
  */
@@ -378,7 +404,8 @@ CreateAppContainerToken(
     _In_ PBASEP_SECURITY_CAPABILITIES SecurityCapabilities,
     _Out_ PHANDLE OutToken)
 {
-    HANDLE Token = TokenHandle, OwnToken = NULL, NewToken = NULL, Directory;
+    HANDLE Token = TokenHandle, OwnToken = NULL, NewToken = NULL, Handles[4];
+    ULONG LinkCount = 0, HandleCount, i;
     NTSTATUS Status;
 
     if (!SecurityCapabilities || !OutToken)
@@ -398,7 +425,8 @@ CreateAppContainerToken(
         Token = OwnToken;
     }
 
-    Directory = BasepCreateAppContainerDirectory(Token, SecurityCapabilities->AppContainerSid);
+    Handles[0] = BasepCreateAppContainerDirectory(Token, SecurityCapabilities->AppContainerSid, &Handles[1], &LinkCount);
+    HandleCount = Handles[0] ? 1 + LinkCount : 0;
     Status = NtCreateLowBoxToken(&NewToken,
                                  Token,
                                  TOKEN_ALL_ACCESS,
@@ -406,10 +434,10 @@ CreateAppContainerToken(
                                  SecurityCapabilities->AppContainerSid,
                                  SecurityCapabilities->CapabilityCount,
                                  SecurityCapabilities->Capabilities,
-                                 Directory ? 1 : 0,
-                                 Directory ? &Directory : NULL);
-    if (Directory)
-        NtClose(Directory);
+                                 HandleCount,
+                                 HandleCount ? Handles : NULL);
+    for (i = 0; i < HandleCount; i++)
+        NtClose(Handles[i]);
     if (OwnToken)
         NtClose(OwnToken);
     if (!NT_SUCCESS(Status))
