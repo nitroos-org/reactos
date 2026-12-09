@@ -321,6 +321,9 @@ typedef struct _CONNECTION_ENDPOINT {
     LIST_ENTRY ListenRequest;  /* Queued listen requests */
     LIST_ENTRY ReceiveRequest; /* Queued receive requests */
     LIST_ENTRY OobRequest;     /* The queued receive of urgent data (TDI_RECEIVE_EXPEDITED), at most one */
+    /* That receive, completed with urgent bytes and not yet handed to its owner: the receives of the stream wait
+       until it is (event.c), so the owner learns of the urgent byte before the data behind it or the end (object lock) */
+    struct _TDI_BUCKET *UrgentCompletion;
     LIST_ENTRY SendRequest;    /* Queued send requests */
     LIST_ENTRY ShutdownRequest;/* Queued shutdown requests */
 

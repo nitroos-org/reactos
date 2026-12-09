@@ -32,8 +32,11 @@ static CHEW_SERIAL_QUEUE LoopQueue;
 
 /* A TCP segment with data was refused: set by the sender (core lock held), taken by the worker */
 static volatile LONG LoopRefused;
-/* Where the next round of LoopKickSenders starts, so that no connection is always last */
-static ULONG LoopKickStart;
+/* The rounds of LoopKickSenders (core lock): a refused connection is stamped with the round that first finds it waiting
+   (tcp_pcb.loop_wait), and the waiting ones are let in oldest first */
+static ULONG LoopKickRound;
+/* How many of the oldest waiting connections one look at the list picks */
+#define LOOP_KICK_BATCH 32
 
 #define LOOP_OTHER    0
 #define LOOP_TCP_DATA 1
@@ -181,32 +184,68 @@ static ULONG LoopClassify(
 }
 
 /* On the worker, holding no lock: the connections whose segments were refused send again (lwIP's tcp_output for those
-   with TF_NAGLEMEMERR, as tcp_txnow does), starting one connection further each round so that the room left is shared */
+   with TF_NAGLEMEMERR, as tcp_txnow does), the one waiting longest first, until the room is gone. A connection that got
+   some of the room before it was refused again goes to the back; one that got none stays first. Waiting is counted by
+   connection, not by its place in tcp_active_pcbs: new connections go to the head of that list, and a turn kept as a
+   place there moved with every connection made, while the connection the last round stopped at took the room at the
+   start of every round and those behind it waited (an urgent byte, a FIN, a request) for as long as it had data */
 static VOID LoopKickSenders(VOID)
 {
-  struct tcp_pcb *pcb;
-  ULONG Count, Start, i;
+  struct tcp_pcb *pcb, *Batch[LOOP_KICK_BATCH];
+  ULONG n, i, Waiting, Done;
+  u32_t SndNxt;
 
   InterlockedExchange(&LoopRefused, 0);
 
   LOCK_TCPIP_CORE();
-  for (Count = 0, pcb = tcp_active_pcbs; pcb != NULL; pcb = pcb->next)
-    Count++;
-  if (Count)
+  if (++LoopKickRound == 0)
+    LoopKickRound = 1;
+  /* All TCP output is under the core lock, so a refusal during the round is the round's. tcp_output does not change
+     the list. Each look at the list takes the LOOP_KICK_BATCH oldest waiting connections; when they are all in and
+     room is left, the list is looked at again (not when one of them is still waiting without a refusal: a copy that
+     could not be allocated; it goes again with the next refusal, as before) */
+  do
   {
-    Start = LoopKickStart++ % Count;
-    /* Two passes: from the start to the end, then from the head to the start. tcp_output does not change the list */
-    for (i = 0, pcb = tcp_active_pcbs; pcb != NULL; pcb = pcb->next, i++)
+    n = 0;
+    Waiting = 0;
+    Done = 0;
+    for (pcb = tcp_active_pcbs; pcb != NULL; pcb = pcb->next)
     {
-      if (i >= Start && (pcb->flags & TF_NAGLEMEMERR))
-        tcp_output(pcb);
+      if (!(pcb->flags & TF_NAGLEMEMERR))
+      {
+        pcb->loop_wait = 0;
+        continue;
+      }
+      if (!pcb->loop_wait)
+        pcb->loop_wait = LoopKickRound;
+      Waiting++;
+      /* Oldest first (rounds compared as differences: they wrap); the same round keeps the order of the list */
+      if (n == LOOP_KICK_BATCH && (LONG)(pcb->loop_wait - Batch[n - 1]->loop_wait) >= 0)
+        continue;
+      i = (n < LOOP_KICK_BATCH) ? n++ : LOOP_KICK_BATCH - 1;
+      while (i > 0 && (LONG)(Batch[i - 1]->loop_wait - pcb->loop_wait) > 0)
+      {
+        Batch[i] = Batch[i - 1];
+        i--;
+      }
+      Batch[i] = pcb;
     }
-    for (i = 0, pcb = tcp_active_pcbs; pcb != NULL && i < Start; pcb = pcb->next, i++)
+    for (i = 0; i < n && !LoopRefused; i++)
     {
-      if (pcb->flags & TF_NAGLEMEMERR)
-        tcp_output(pcb);
+      pcb = Batch[i];
+      SndNxt = pcb->snd_nxt;
+      tcp_output(pcb);
+      if (!(pcb->flags & TF_NAGLEMEMERR))
+      {
+        pcb->loop_wait = 0;
+        Done++;
+      }
+      else if (LoopRefused && pcb->snd_nxt != SndNxt)
+      {
+        pcb->loop_wait = LoopKickRound;
+      }
     }
-  }
+  } while (!LoopRefused && Done == n && Waiting > n);
   UNLOCK_TCPIP_CORE();
 }
 
@@ -294,8 +333,12 @@ BOOLEAN LoopTransmitPbuf(
   }
 
   Item->Pbuf = q;
+  /* While refused connections wait for their turn, the others are admitted only below half the limit too: otherwise a
+     connection whose acknowledgements keep coming sends again at once and keeps the queue from draining to where the
+     waiting ones are let in (seen: a send waited 18.7 s with 1,000 connections on 4 processors) */
   if (!ChewSerialInsertLimit(&LoopQueue, &Item->ListEntry, &Ticket,
-                             Kind == LOOP_TCP_CTRL ? LOOP_QUEUE_LIMIT + LOOP_QUEUE_RESERVE : LOOP_QUEUE_LIMIT))
+                             Kind == LOOP_TCP_CTRL ? LOOP_QUEUE_LIMIT + LOOP_QUEUE_RESERVE :
+                             LoopRefused ? LOOP_QUEUE_LIMIT / 2 : LOOP_QUEUE_LIMIT))
   {
     pbuf_free(q);
     ExFreeToNPagedLookasideList(&LoopPbufItems, Item);

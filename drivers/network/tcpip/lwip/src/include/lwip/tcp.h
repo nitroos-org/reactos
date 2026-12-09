@@ -327,6 +327,9 @@ struct tcp_pcb {
   u8_t syn_rst_count;
   u8_t syn_rst_pending;
 #endif
+  /* NitroOS: a segment of this pcb was refused by the full loopback queue: the round of ip/network/loopback.c's
+     LoopKickSenders that first found it waiting (0: not waiting). The waiting ones are let in oldest first */
+  u32_t loop_wait;
 
   /* fast retransmit/recovery */
   u8_t dupacks;
