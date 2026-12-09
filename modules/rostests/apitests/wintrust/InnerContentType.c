@@ -8,7 +8,8 @@
  * content holds the digest of the file. The test signs, with its own throwaway key and self-signed certificate, a
  * message whose content type is another type that crypt32 can decode (basic constraints), puts it into a copy of
  * its own executable as the Authenticode signature, and checks that WinVerifyTrust fails with a bad digest: such a
- * signature says nothing about the file. (The exact status of Windows for this case is not measured.)
+ * signature says nothing about the file. A message whose content is of the plain data type fails with a bad
+ * message, as measured on Windows 10 (19045) for the same kind of input.
  */
 
 #include <apitest.h>
@@ -107,13 +108,12 @@ static BYTE *SignedMessage(const char *ContentType, const BYTE *Content, DWORD C
     return Out;
 }
 
-START_TEST(InnerContentType)
+/* Put the signed message MSG into a copy of this executable as its Authenticode signature and verify the copy */
+static void CheckMessage(const char *Name, const BYTE *Msg, DWORD MsgLen, LONG Expected)
 {
-    CERT_BASIC_CONSTRAINTS2_INFO Constraints = { FALSE, FALSE, 0 };
-    BYTE Content[64], *Msg;
-    DWORD ContentLen = sizeof(Content), MsgLen = 0, Index, Size;
     WCHAR Self[MAX_PATH], Temp[MAX_PATH], Path[MAX_PATH];
     WIN_CERTIFICATE *Cert;
+    DWORD Index, Size;
     HANDLE File;
     BOOL Ret;
     LONG Res;
@@ -124,17 +124,6 @@ START_TEST(InnerContentType)
     ok(CopyFileW(Self, Path, FALSE), "copy failed, error %lu\n", GetLastError());
     Res = Verify(Path);
     ok(Res == TRUST_E_NOSIGNATURE, "unsigned copy: 0x%08lx\n", Res);
-
-    /* the content: basic constraints, a type crypt32 decodes, signed correctly */
-    Ret = CryptEncodeObject(X509_ASN_ENCODING, szOID_BASIC_CONSTRAINTS2, &Constraints, Content, &ContentLen);
-    ok(Ret, "encode failed, error 0x%08lx\n", GetLastError());
-    Msg = Ret ? SignedMessage(szOID_BASIC_CONSTRAINTS2, Content, ContentLen, &MsgLen) : NULL;
-    if (!Msg)
-    {
-        skip("no signed message\n");
-        DeleteFileW(Path);
-        return;
-    }
 
     Size = (FIELD_OFFSET(WIN_CERTIFICATE, bCertificate) + MsgLen + 7) & ~7;
     Cert = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size);
@@ -152,10 +141,50 @@ START_TEST(InnerContentType)
     if (Ret)
     {
         Res = Verify(Path);
-        ok(Res == TRUST_E_BAD_DIGEST, "content type basic constraints: 0x%08lx\n", Res);
+        ok(Res == Expected, "content type %s: 0x%08lx, expected 0x%08lx\n", Name, Res, Expected);
     }
 
     HeapFree(GetProcessHeap(), 0, Cert);
-    HeapFree(GetProcessHeap(), 0, Msg);
     ok(DeleteFileW(Path), "delete failed, error %lu\n", GetLastError());
+}
+
+START_TEST(InnerContentType)
+{
+    CERT_BASIC_CONSTRAINTS2_INFO Constraints = { FALSE, FALSE, 0 };
+    static const BYTE Plain[] = { 1, 2, 3, 4 };
+    BYTE Content[64], *Msg;
+    DWORD ContentLen = sizeof(Content), MsgLen = 0;
+    BOOL Ret;
+
+    /* the content: basic constraints, a type crypt32 decodes, signed correctly */
+    Ret = CryptEncodeObject(X509_ASN_ENCODING, szOID_BASIC_CONSTRAINTS2, &Constraints, Content, &ContentLen);
+    ok(Ret, "encode failed, error 0x%08lx\n", GetLastError());
+    Msg = Ret ? SignedMessage(szOID_BASIC_CONSTRAINTS2, Content, ContentLen, &MsgLen) : NULL;
+    if (Msg)
+    {
+        CheckMessage("basic constraints", Msg, MsgLen, TRUST_E_BAD_DIGEST);
+        HeapFree(GetProcessHeap(), 0, Msg);
+    }
+    else
+        skip("no signed message of basic constraints\n");
+
+    /* the content of the plain data type (measured on Windows 10: a bad message) */
+    Msg = SignedMessage(szOID_RSA_data, Plain, sizeof(Plain), &MsgLen);
+    if (Msg)
+    {
+        CheckMessage("pkcs7 data", Msg, MsgLen, CRYPT_E_BAD_MSG);
+        HeapFree(GetProcessHeap(), 0, Msg);
+    }
+    else
+        skip("no signed message of plain data\n");
+
+    /* the content of a type nothing decodes (measured on Windows 10: a bad digest) */
+    Msg = SignedMessage("1.2.3.4.5.6.7.8.9", Plain, sizeof(Plain), &MsgLen);
+    if (Msg)
+    {
+        CheckMessage("unknown", Msg, MsgLen, TRUST_E_BAD_DIGEST);
+        HeapFree(GetProcessHeap(), 0, Msg);
+    }
+    else
+        skip("no signed message of an unknown type\n");
 }
