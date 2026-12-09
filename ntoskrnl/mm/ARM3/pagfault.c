@@ -335,11 +335,12 @@ MiAccessCheck(IN PMMPTE PointerPte,
         /* Attached processes can't expand their stack */
         if (KeIsAttachedProcess()) return STATUS_ACCESS_VIOLATION;
 
-        /* No support for prototype PTEs yet */
-        ASSERT(TempPte.u.Soft.Prototype == 0);
+        /* A page of a pagefile-backed view keeps pointing to its prototype PTE: only the protection changes here,
+           the caller updates the protection table of the view */
+        ASSERT((TempPte.u.Soft.Prototype == 0) || (TempPte.u.Soft.PageFileHigh == MI_PTE_LOOKUP_NEEDED));
 
         /* Remove the guard page bit, and return a guard page violation */
-        if (TempPte.u.Soft.Transition)
+        if (!TempPte.u.Soft.Prototype && TempPte.u.Soft.Transition)
         {
             /*
              * PTE-1: a transition PTE (a resident page made PAGE_GUARD) can become a
@@ -441,8 +442,8 @@ MiCheckVirtualAddress(IN PVOID VirtualAddress,
             ASSERT(PointerPte != NULL);
             ASSERT(PointerPte <= Vad->LastContiguousPte);
 
-            /* Return the Prototype PTE and the protection for the page mapping */
-            *ProtectCode = (ULONG)Vad->u.VadFlags.Protection;
+            /* Return the Prototype PTE and the protection this view gives the page */
+            *ProtectCode = MiGetViewPageProtection(Vad, (ULONG_PTR)VirtualAddress >> PAGE_SHIFT, FALSE);
             return PointerPte;
         }
     }
@@ -1122,24 +1123,27 @@ MiCompleteProtoPteFault(IN BOOLEAN StoreInstruction,
 
         /* Remember that we used the original protection */
         OriginalProtection = TRUE;
-
-        /* Check if this was a write on a read only proto */
-        if ((StoreInstruction) && !(Protection & MM_READWRITE))
-        {
-            /* Clear the flag */
-            StoreInstruction = 0;
-        }
     }
 
-    /* Check if this was a write on a non-COW page */
+    /*
+     * A write to a page this mapping cannot write does not dirty it: the PTE built below is read-only and the write
+     * faults again on it. With the protection taken from the PTE this happens to a page of a pagefile-backed view
+     * whose mapping a protection change removed (no access) and gave back read-only while a write that had faulted
+     * on the earlier translation waited for the working set lock
+     */
+    if ((StoreInstruction) && !(Protection & MM_READWRITE))
+    {
+        /* Clear the flag */
+        StoreInstruction = 0;
+    }
+
+    /* Check if this was a write on a non-COW page. The page of a pagefile-backed section has a demand-zero original
+       PTE (that of the segment), the page of a mapped file one that points to the file */
     DirtyPage = FALSE;
     if ((StoreInstruction) && ((Protection & MM_WRITECOPY) != MM_WRITECOPY))
     {
         /* Then the page should be marked dirty */
         DirtyPage = TRUE;
-
-        /* ReactOS check */
-        ASSERT(Pfn1->OriginalPte.u.Soft.Prototype != 0);
     }
 
     /* Did we get a locked incoming PFN? */
@@ -3186,12 +3190,22 @@ UserFault:
             /* The VAD protection cannot be MM_DECOMMIT! */
             ASSERT(ProtectionCode != MM_DECOMMIT);
 
-            /* Remove the bit */
-            TempPte.u.Soft.Protection = ProtectionCode & ~MM_GUARDPAGE;
+            if (ProtoPte != NULL)
+            {
+                /* A page of a view: it points to its prototype PTE from now on, without the guard, in the PTE and
+                   in the protection table of the view */
+                TempPte = PrototypePte;
+                TempPte.u.Soft.Protection = ProtectionCode & ~MM_GUARDPAGE;
+                MiSetViewPageProtection(Vad, (ULONG_PTR)Address >> PAGE_SHIFT, ProtectionCode & ~MM_GUARDPAGE);
+            }
+            else
+            {
+                /* Remove the bit */
+                TempPte.u.Soft.Protection = ProtectionCode & ~MM_GUARDPAGE;
+            }
+            ASSERT(TempPte.u.Long != 0);
             MI_WRITE_INVALID_PTE(PointerPte, TempPte);
 
-            /* Not supported */
-            ASSERT(ProtoPte == NULL);
             ASSERT(CurrentThread->ApcNeeded == 0);
 
             /* Drop the working set lock */
@@ -3378,6 +3392,24 @@ UserFault:
                                FALSE);
         if (Status != STATUS_SUCCESS)
         {
+            /* The guard MiAccessCheck removed from a page of a view goes from the view's protection table too */
+            if ((Status == STATUS_GUARD_PAGE_VIOLATION) && (ProtoPte != NULL) && (Vad != NULL))
+            {
+                ASSERT(MiIsPrototypeViewVad(Vad));
+                MiSetViewPageProtection(Vad, (ULONG_PTR)Address >> PAGE_SHIFT, ProtectionCode & ~MM_GUARDPAGE);
+            }
+            else if ((Status == STATUS_GUARD_PAGE_VIOLATION) && !TempPte.u.Soft.Prototype &&
+                     (Address <= MM_HIGHEST_USER_ADDRESS))
+            {
+                /* A private copy that copy-on-write made in a view (out of the working set: a transition or paging
+                   file PTE) keeps its protection in the view's table as well: its guard goes from there too */
+                PMMVAD CopyVad = MiLocateAddress(Address);
+                ULONG_PTR Vpn = (ULONG_PTR)Address >> PAGE_SHIFT;
+
+                if ((CopyVad != NULL) && MiIsPrototypeViewVad(CopyVad) && (MiGetViewProtectionTable(CopyVad) != NULL))
+                    MiSetViewPageProtection(CopyVad, Vpn, MiGetViewPageProtection(CopyVad, Vpn, FALSE) & ~MM_GUARDPAGE);
+            }
+
             /* Not supported */
             ASSERT(CurrentThread->ApcNeeded == 0);
 

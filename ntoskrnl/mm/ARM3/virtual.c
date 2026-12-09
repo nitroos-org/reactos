@@ -2039,20 +2039,27 @@ MiQueryAddressState(IN PVOID Va,
                 /* Get protection state of this page */
                 Protect = MiGetPageProtection(PointerPte);
 
-                /* A resident page of a section view (not private memory) keeps the protection of the view, whatever
-                 * the hardware PTE says: a read fault maps it read-only and a write dirties it. Only a page that
-                 * copy-on-write replaced by a private copy changed, to the writable form (Windows 10 22H2 measured). */
-                if (TempPte.u.Hard.Valid && !Vad->u.VadFlags.PrivateMemory && Vad->ControlArea)
+                /* A page of a section view has the protection its view gives it (the view's, unless it was
+                 * changed), whatever the hardware PTE says: a read fault maps it read-only and a write dirties it.
+                 * A page that copy-on-write replaced by a private copy has the writable form (Windows 10 22H2
+                 * measured for copy-on-write views) */
+                if (MiIsPrototypeViewVad(Vad))
                 {
-                    PMMPFN SectionPfn = MiGetPfnEntry(TempPte.u.Hard.PageFrameNumber);
-                    ULONG ViewProtect = Vad->u.VadFlags.Protection;
+                    BOOLEAN PrivateCopy;
 
-                    if (SectionPfn)
+                    if (TempPte.u.Hard.Valid)
                     {
-                        if (!SectionPfn->u3.e1.PrototypePte && ((ViewProtect & 5) == MM_WRITECOPY))
-                            ViewProtect &= ~1;
-                        Protect = MmProtectToValue[ViewProtect];
+                        PMMPFN SectionPfn = MiGetPfnEntry(TempPte.u.Hard.PageFrameNumber);
+
+                        PrivateCopy = (SectionPfn != NULL) && !SectionPfn->u3.e1.PrototypePte;
                     }
+                    else
+                    {
+                        /* Out of the working set: a private copy is a transition or paging file PTE */
+                        PrivateCopy = !TempPte.u.Soft.Prototype;
+                    }
+                    Protect = MmProtectToValue[MiGetViewPageProtection(Vad, (ULONG_PTR)Va >> PAGE_SHIFT,
+                                                                       PrivateCopy)];
                 }
 
                 /* Check if this PTE points to a prototype PTE of a section */
@@ -2113,7 +2120,7 @@ MiQueryAddressState(IN PVOID Va,
                     /* Unless this is a memory-mapped file, handle it like private VAD */
                     State = MEM_COMMIT;
                     ASSERT(Vad->u.VadFlags.VadType != VadImageMap);
-                    Protect = MmProtectToValue[Vad->u.VadFlags.Protection];
+                    Protect = MmProtectToValue[MiGetViewPageProtection(Vad, (ULONG_PTR)Va >> PAGE_SHIFT, FALSE)];
                 }
 
                 /* We should re-lock the working set */
@@ -3454,6 +3461,133 @@ MiIsEntireRangeCommitted(IN ULONG_PTR StartingAddress,
 }
 
 /*
+ * The protection of one page of a view of a pagefile-backed section (see MI_VIEW_PROTECTION). PrivateCopy: the
+ * process PTE maps (or, out of the working set, keeps) a private copy that copy-on-write made: a write-copy
+ * protection is then the writable one, as for a whole copy-on-write view.
+ */
+ULONG
+NTAPI
+MiGetViewPageProtection(IN PMMVAD Vad,
+                        IN ULONG_PTR Vpn,
+                        IN BOOLEAN PrivateCopy)
+{
+    PMI_VIEW_PROTECTION Table = MiGetViewProtectionTable(Vad);
+    ULONG Protection = 0;
+
+    ASSERT((Vpn >= Vad->StartingVpn) && (Vpn <= Vad->EndingVpn));
+    if (Table != NULL)
+        Protection = Table->Mask[Vpn - Vad->StartingVpn] & MI_VIEW_PROTECTION_MASK;
+    if (Protection == 0)
+        Protection = (ULONG)Vad->u.VadFlags.Protection;
+
+    /* MM_WRITECOPY -> MM_READWRITE, MM_EXECUTE_WRITECOPY -> MM_EXECUTE_READWRITE */
+    if (PrivateCopy && ((Protection & MM_WRITECOPY) == MM_WRITECOPY))
+        Protection &= ~(ULONG)(MM_WRITECOPY & ~MM_READWRITE);
+
+    return Protection;
+}
+
+/* Record the protection of one page of a view; the caller keeps its process PTE in line with it */
+VOID
+NTAPI
+MiSetViewPageProtection(IN PMMVAD Vad,
+                        IN ULONG_PTR Vpn,
+                        IN ULONG ProtectionMask)
+{
+    PMI_VIEW_PROTECTION Table = MiGetViewProtectionTable(Vad);
+    PUCHAR Entry;
+
+    ASSERT(MM_ANY_WS_LOCK_HELD_EXCLUSIVE(PsGetCurrentThread()));
+    ASSERT((Vpn >= Vad->StartingVpn) && (Vpn <= Vad->EndingVpn));
+    ASSERT((ProtectionMask & ~MI_VIEW_PROTECTION_MASK) == 0);
+
+    if (Table == NULL)
+    {
+        /* Without a table every page has the protection of the view */
+        ASSERT(ProtectionMask == Vad->u.VadFlags.Protection);
+        return;
+    }
+
+    Entry = &Table->Mask[Vpn - Vad->StartingVpn];
+    *Entry = (UCHAR)((*Entry & MI_VIEW_PROTECTION_CHARGED) |
+                     ((ProtectionMask == Vad->u.VadFlags.Protection) ? 0 : ProtectionMask));
+}
+
+/*
+ * The tables of all views together, in bytes of non-paged pool. A table costs one byte per page of its view, however
+ * few pages changed, and the process quota does not bound it (the quota of a process in the default quota block has
+ * no limit): one process mapping large reserved sections could otherwise fill the non-paged pool. The tables may use
+ * an eighth of its maximum; a change that needs a table beyond that fails with STATUS_INSUFFICIENT_RESOURCES, as it
+ * does when the pool has no room for it.
+ */
+static SIZE_T MiViewProtectionPoolBytes;
+
+/*
+ * Give a view its protection table (all pages: the protection of the view), charged to the process. NumberOfPages is
+ * the size of the view (its VAD may not be inserted yet).
+ */
+NTSTATUS
+NTAPI
+MiAllocateViewProtection(IN PEPROCESS Process,
+                         IN PMMVAD Vad,
+                         IN PFN_NUMBER Pages)
+{
+    PMI_VIEW_PROTECTION Table;
+    SIZE_T Size;
+    NTSTATUS Status;
+
+    ASSERT(MiGetViewProtectionTable(Vad) == NULL);
+
+    if (Pages > (MmMaximumNonPagedPoolInBytes / 8))
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Size = FIELD_OFFSET(MI_VIEW_PROTECTION, Mask) + Pages;
+
+    if ((SIZE_T)InterlockedExchangeAddSizeT(&MiViewProtectionPoolBytes, Size) + Size > (MmMaximumNonPagedPoolInBytes / 8))
+    {
+        InterlockedExchangeAddSizeT(&MiViewProtectionPoolBytes, -(LONG_PTR)Size);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Status = PsChargeProcessNonPagedPoolQuota(Process, Size);
+    if (!NT_SUCCESS(Status))
+    {
+        InterlockedExchangeAddSizeT(&MiViewProtectionPoolBytes, -(LONG_PTR)Size);
+        return Status;
+    }
+
+    Table = ExAllocatePoolZero(NonPagedPool, Size, 'pVmM');
+    if (Table == NULL)
+    {
+        PsReturnProcessNonPagedPoolQuota(Process, Size);
+        InterlockedExchangeAddSizeT(&MiViewProtectionPoolBytes, -(LONG_PTR)Size);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Table->NumberOfPages = Pages;
+    Table->PoolSize = Size;
+
+    /* A zeroed table says what no table says: the fault path may see either */
+    InterlockedExchangePointer(&((PMMVAD_LONG)Vad)->u4.Banked, Table);
+    return STATUS_SUCCESS;
+}
+
+/* The view is out of the VAD tree and its PTEs are gone */
+VOID
+NTAPI
+MiFreeViewProtection(IN PEPROCESS Process,
+                     IN PMMVAD Vad)
+{
+    PMI_VIEW_PROTECTION Table = MiGetViewProtectionTable(Vad);
+
+    if (Table == NULL)
+        return;
+
+    ((PMMVAD_LONG)Vad)->u4.Banked = NULL;
+    PsReturnProcessNonPagedPoolQuota(Process, Table->PoolSize);
+    InterlockedExchangeAddSizeT(&MiViewProtectionPoolBytes, -(LONG_PTR)Table->PoolSize);
+    ExFreePoolWithTag(Table, 'pVmM');
+}
+
+/*
  * Flush every protection change made so far, then release the pages made
  * inaccessible: no processor can reach them any more
  */
@@ -3475,6 +3609,367 @@ MiReleaseProtectedPages(IN OUT PMM_TB_FLUSH_LIST FlushList,
         MiDecrementShareCount(Pages[i], MiGetPfnEntryIndex(Pages[i]));
     MiReleasePfnLock(OldIrql);
     *Count = 0;
+}
+
+/*
+ * The PTE of a user address whose page tables exist, made valid; NULL if a level was never created (the page was
+ * then never touched). Making a level valid can drop the working set lock, which keeps faults off the pages changed
+ * so far: they are flushed first.
+ */
+static
+PMMPTE
+MiGetExistingUserPte(IN ULONG_PTR Va,
+                     IN PEPROCESS Process,
+                     IN OUT PMM_TB_FLUSH_LIST FlushList,
+                     IN PMMPFN *ReleasePfn,
+                     IN OUT PULONG ReleaseCount)
+{
+#if (_MI_PAGING_LEVELS == 4)
+    if (MiAddressToPxe((PVOID)Va)->u.Long == 0)
+        return NULL;
+    if (MiAddressToPxe((PVOID)Va)->u.Hard.Valid)
+    {
+#endif
+#if (_MI_PAGING_LEVELS >= 3)
+        if (MiAddressToPpe((PVOID)Va)->u.Long == 0)
+            return NULL;
+        if (MiAddressToPpe((PVOID)Va)->u.Hard.Valid)
+        {
+#endif
+            if (MiAddressToPde((PVOID)Va)->u.Long == 0)
+                return NULL;
+            if (MiAddressToPde((PVOID)Va)->u.Hard.Valid)
+                return MiAddressToPte((PVOID)Va);
+#if (_MI_PAGING_LEVELS >= 3)
+        }
+#endif
+#if (_MI_PAGING_LEVELS == 4)
+    }
+#endif
+
+    MiReleaseProtectedPages(FlushList, ReleasePfn, ReleaseCount);
+    MiMakePdeExistAndMakeValid(MiAddressToPde((PVOID)Va), Process, MM_NOIRQL);
+    return MiAddressToPte((PVOID)Va);
+}
+
+/* Whether the process PTE of a page of a view holds a private copy that copy-on-write made */
+static
+BOOLEAN
+MiIsViewPtePrivateCopy(IN PMMPTE PointerPte)
+{
+    MMPTE TempPte = *PointerPte;
+    PMMPFN Pfn1;
+
+    if (TempPte.u.Long == 0)
+        return FALSE;
+    if (!TempPte.u.Hard.Valid)
+        return !TempPte.u.Soft.Prototype;
+
+    Pfn1 = MiGetPfnEntry(PFN_FROM_PTE(&TempPte));
+    return (Pfn1 != NULL) && !Pfn1->u3.e1.PrototypePte;
+}
+
+/*
+ * Give one page of a view of a pagefile-backed section the protection ProtectionMask in its process PTE (the caller
+ * records it in the view's table). The working set lock is held. A valid PTE that changes is queued on FlushList; a
+ * page whose mapping goes keeps its share until the flush (ReleasePfn).
+ */
+static
+VOID
+MiProtectViewPte(IN PMMVAD Vad,
+                 IN PMMPTE PointerPte,
+                 IN ULONG_PTR Va,
+                 IN ULONG ProtectionMask,
+                 IN OUT PMM_TB_FLUSH_LIST FlushList,
+                 IN PMMPFN *ReleasePfn,
+                 IN OUT PULONG ReleaseCount,
+                 IN OUT PBOOLEAN Unlocked)
+{
+    MMPTE PteContents, NewPte, OldPte;
+    PMMPFN Pfn1, KeepShare;
+    KIRQL OldIrql;
+    ULONG CopyProtection;
+    BOOLEAN Inaccessible;
+
+    /* No access, or a guard: the page cannot stay mapped */
+    Inaccessible = ((ProtectionMask & MM_PROTECT_ACCESS) == 0) ||
+                   ((ProtectionMask & MM_PROTECT_SPECIAL) == MM_GUARDPAGE);
+
+    /* What a private copy of the page gets: write-copy is writable for it */
+    CopyProtection = ProtectionMask;
+    if ((CopyProtection & MM_WRITECOPY) == MM_WRITECOPY)
+        CopyProtection &= ~(ULONG)(MM_WRITECOPY & ~MM_READWRITE);
+
+    PteContents = *PointerPte;
+
+    /* Never touched: the view's table alone holds the protection */
+    if (PteContents.u.Long == 0)
+        return;
+
+    if (!PteContents.u.Hard.Valid)
+    {
+        if (PteContents.u.Soft.Prototype)
+        {
+            /* It points to its prototype PTE, with its protection; only the working set lock changes it */
+            ASSERT(PteContents.u.Soft.PageFileHigh == MI_PTE_LOOKUP_NEEDED);
+            PteContents.u.Soft.Protection = ProtectionMask;
+            MI_WRITE_INVALID_PTE(PointerPte, PteContents);
+        }
+        else if (PteContents.u.Soft.Transition)
+        {
+            /* A private copy out of the working set. PTE-1: a transition PTE can become a page-file PTE under the
+               PFN lock alone; the protection field is the same in both forms */
+            OldIrql = MiAcquirePfnLock();
+            PteContents = *PointerPte;
+            ASSERT(!PteContents.u.Hard.Valid && !PteContents.u.Soft.Prototype);
+            PteContents.u.Soft.Protection = CopyProtection;
+            MI_WRITE_INVALID_PTE(PointerPte, PteContents);
+            MiReleasePfnLock(OldIrql);
+        }
+        else
+        {
+            /* A private copy in the paging file: only the working set lock changes it */
+            PteContents.u.Soft.Protection = CopyProtection;
+            MI_WRITE_INVALID_PTE(PointerPte, PteContents);
+        }
+        return;
+    }
+
+    Pfn1 = MiGetPfnEntry(PFN_FROM_PTE(&PteContents));
+    ASSERT(Pfn1 != NULL);
+
+    if (Inaccessible)
+    {
+        OldIrql = MiAcquirePfnLock();
+
+        /* A page locked with VirtualLock is unlocked, as for private memory */
+        if (Pfn1->Wsle.u1.e1.LockedInWs)
+        {
+            Pfn1->Wsle.u1.e1.LockedInWs = 0;
+            if (!Pfn1->Wsle.u1.e1.LockedInMemory)
+                MiDereferencePfnAndDropLockCount(Pfn1);
+            *Unlocked = TRUE;
+        }
+
+        if (Pfn1->u3.e1.PrototypePte)
+        {
+            /* The shared page: the PTE points to its prototype PTE again, with the new protection. The page keeps
+               its share until no processor can reach it through this PTE */
+            MiDeletePteCommon(PointerPte,
+                              (PVOID)Va,
+                              PsGetCurrentProcess(),
+                              MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, Va >> PAGE_SHIFT),
+                              &KeepShare);
+            NewPte = PrototypePte;
+            NewPte.u.Soft.Protection = ProtectionMask;
+            MI_WRITE_INVALID_PTE(PointerPte, NewPte);
+        }
+        else
+        {
+            /* A private copy: in transition with the new protection, as private memory. The exchange returns the
+               PTE as the processors last wrote it: its Dirty bit goes to the PFN (D8) */
+            KeepShare = Pfn1;
+            NewPte = PteContents;
+            NewPte.u.Hard.Valid = 0;
+            NewPte.u.Soft.Transition = 1;
+            NewPte.u.Trans.Protection = CopyProtection;
+            OldPte.u.Long = InterlockedExchangePte(PointerPte, NewPte.u.Long);
+            if (OldPte.u.Hard.Dirty)
+                MiMarkPfnDirty(Pfn1);
+        }
+        MiReleasePfnLock(OldIrql);
+
+        MmAddToTbFlushList(FlushList, (PVOID)Va);
+        if (KeepShare != NULL)
+            ReleasePfn[(*ReleaseCount)++] = KeepShare;
+        return;
+    }
+
+    /* Still mapped: the same page, the new access rights, the caching it had */
+    MI_MAKE_HARDWARE_PTE_USER(&NewPte,
+                              PointerPte,
+                              Pfn1->u3.e1.PrototypePte ? ProtectionMask : CopyProtection,
+                              PFN_FROM_PTE(&PteContents));
+    NewPte.u.Hard.CacheDisable = PteContents.u.Hard.CacheDisable;
+    NewPte.u.Hard.WriteThrough = PteContents.u.Hard.WriteThrough;
+    if (MI_IS_PAGE_WRITEABLE(&NewPte) && PteContents.u.Hard.Dirty)
+        MI_MAKE_DIRTY_PAGE(&NewPte);
+
+    OldPte.u.Long = InterlockedExchangePte(PointerPte, NewPte.u.Long);
+    ASSERT(OldPte.u.Hard.Valid == 1);
+    ASSERT(PFN_FROM_PTE(&OldPte) == PFN_FROM_PTE(&NewPte));
+
+    /* A private page keeps its dirtiness in the PFN (D8) */
+    if (OldPte.u.Hard.Dirty && !Pfn1->u3.e1.PrototypePte)
+    {
+        OldIrql = MiAcquirePfnLock();
+        MiMarkPfnDirty(Pfn1);
+        MiReleasePfnLock(OldIrql);
+    }
+
+    MmAddToTbFlushList(FlushList, (PVOID)Va);
+}
+
+/*
+ * A page of a view of a pagefile-backed section that MEM_COMMIT commits gets the protection of the commit: in the
+ * view's table, and in its PTE if a refused access already made it point to the prototype PTE (it cannot be valid:
+ * the page was not committed). The working set lock is held.
+ */
+static
+VOID
+MiSetCommittedViewPageProtection(IN PEPROCESS Process,
+                                 IN PMMVAD Vad,
+                                 IN ULONG_PTR Va,
+                                 IN ULONG ProtectionMask)
+{
+    MM_TB_FLUSH_LIST FlushList;
+    PMMPFN ReleasePfn[1];
+    ULONG ReleaseCount = 0;
+    PMMPTE PointerPte;
+    MMPTE TempPte;
+
+    MmInitializeTbFlushList(&FlushList, FALSE);
+    PointerPte = MiGetExistingUserPte(Va, Process, &FlushList, ReleasePfn, &ReleaseCount);
+    if (PointerPte != NULL)
+    {
+        TempPte = *PointerPte;
+        ASSERT(TempPte.u.Hard.Valid == 0);
+        if (TempPte.u.Soft.Prototype)
+        {
+            TempPte.u.Soft.Protection = ProtectionMask;
+            MI_WRITE_INVALID_PTE(PointerPte, TempPte);
+        }
+    }
+    MiSetViewPageProtection(Vad, Va >> PAGE_SHIFT, ProtectionMask);
+}
+
+/*
+ * A page made write-copy in a view that is not, by NtProtectVirtualMemory or by MEM_COMMIT, can become a private
+ * page: one page of commit, once (a copy-on-write view was charged for all its pages when it was mapped), marked in
+ * its byte of the view's table. The charge is the view's, returned when it is unmapped. The address space lock is
+ * held; the table exists when the protection is not the view's.
+ */
+static
+NTSTATUS
+MiChargeViewWriteCopy(IN PEPROCESS Process,
+                      IN PMMVAD Vad,
+                      IN ULONG_PTR StartingAddress,
+                      IN ULONG_PTR EndingAddress,
+                      IN ULONG ProtectionMask)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    PMI_VIEW_PROTECTION Table = MiGetViewProtectionTable(Vad);
+    PFN_NUMBER ChargePages = 0;
+    ULONG_PTR Vpn;
+
+    if (((ProtectionMask & MM_WRITECOPY) != MM_WRITECOPY) ||
+        ((Vad->u.VadFlags.Protection & MM_WRITECOPY) == MM_WRITECOPY))
+    {
+        return STATUS_SUCCESS;
+    }
+
+    ASSERT(Table != NULL);
+    for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
+    {
+        if (!(Table->Mask[Vpn - Vad->StartingVpn] & MI_VIEW_PROTECTION_CHARGED))
+            ChargePages++;
+    }
+    if (ChargePages == 0)
+        return STATUS_SUCCESS;
+
+    if (!MiChargeCommit(ChargePages, MiCommitUser))
+        return STATUS_COMMITMENT_LIMIT;
+    MiAddProcessCommit(Process, ChargePages);
+    Vad->u.VadFlags.CommitCharge += ChargePages;
+
+    /* The table changes with the working set lock held */
+    MiLockProcessWorkingSetUnsafe(Process, Thread);
+    for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
+        Table->Mask[Vpn - Vad->StartingVpn] |= MI_VIEW_PROTECTION_CHARGED;
+    MiUnlockProcessWorkingSetUnsafe(Process, Thread);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * NtProtectVirtualMemory on pages of a view of a pagefile-backed section, after the checks every view gets; the old
+ * protection is that of the first page. The address space lock is held. Every PTE that changed while it was valid
+ * is flushed from the TB of the processors that run the process
+ * before the working set lock is released: once this returns no processor uses the access the page had.
+ */
+static
+NTSTATUS
+MiProtectViewPages(IN PEPROCESS Process,
+                   IN PMMVAD Vad,
+                   IN ULONG_PTR StartingAddress,
+                   IN ULONG_PTR EndingAddress,
+                   IN ULONG ProtectionMask,
+                   OUT PULONG OldProtect,
+                   OUT PBOOLEAN Unlocked)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    ULONG_PTR Va, Vpn;
+    PMMPTE PointerPte;
+    MM_TB_FLUSH_LIST FlushList;
+    PMMPFN ReleasePfn[32];
+    ULONG ReleaseCount = 0;
+    NTSTATUS Status;
+
+    ASSERT(MiIsPrototypeViewVad(Vad));
+    *Unlocked = FALSE;
+
+    /*
+     * A page of a reserved section that is not committed has no protection to change: the whole call fails and
+     * nothing changes (Windows 10 19045 measured: VirtualProtect of an uncommitted page of a SEC_RESERVE view, and
+     * of a range with one, fail with error 487)
+     */
+    for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
+    {
+        if (MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, Vpn)->u.Long == 0)
+            return STATUS_NOT_COMMITTED;
+    }
+
+    /* A page given a protection other than the view's needs the table */
+    if ((MiGetViewProtectionTable(Vad) == NULL) && (ProtectionMask != Vad->u.VadFlags.Protection))
+    {
+        Status = MiAllocateViewProtection(Process, Vad, Vad->EndingVpn - Vad->StartingVpn + 1);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    /* A page made write-copy is charged before anything changes */
+    Status = MiChargeViewWriteCopy(Process, Vad, StartingAddress, EndingAddress, ProtectionMask);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    MmInitializeTbFlushList(&FlushList, FALSE);
+    MiLockProcessWorkingSetUnsafe(Process, Thread);
+
+    /* The old protection is the first page's */
+    PointerPte = MiGetExistingUserPte(StartingAddress, Process, &FlushList, ReleasePfn, &ReleaseCount);
+    *OldProtect = MmProtectToValue[MiGetViewPageProtection(Vad,
+                                                           StartingAddress >> PAGE_SHIFT,
+                                                           (PointerPte != NULL) &&
+                                                           MiIsViewPtePrivateCopy(PointerPte))];
+
+    for (Va = StartingAddress; Va <= EndingAddress; Va += PAGE_SIZE)
+    {
+        Vpn = Va >> PAGE_SHIFT;
+
+        PointerPte = MiGetExistingUserPte(Va, Process, &FlushList, ReleasePfn, &ReleaseCount);
+        if (PointerPte != NULL)
+        {
+            MiProtectViewPte(Vad, PointerPte, Va, ProtectionMask, &FlushList, ReleasePfn, &ReleaseCount, Unlocked);
+            if (ReleaseCount == RTL_NUMBER_OF(ReleasePfn))
+                MiReleaseProtectedPages(&FlushList, ReleasePfn, &ReleaseCount);
+        }
+
+        MiSetViewPageProtection(Vad, Vpn, ProtectionMask);
+    }
+
+    /* No processor uses the old access rights from here on; the pages that lost their mapping go */
+    MiReleaseProtectedPages(&FlushList, ReleasePfn, &ReleaseCount);
+    MiUnlockProcessWorkingSetUnsafe(Process, Thread);
+    return STATUS_SUCCESS;
 }
 
 /*
@@ -3818,29 +4313,32 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
             goto FailPath;
         }
 
+        /* A view of a pagefile-backed section (image and data file views are RosMm memory areas, above) */
+        ASSERT(MiIsPrototypeViewVad(Vad));
+
         /*
-         * A data or page file view cannot be given more access than it was mapped with (Windows 10:
-         * STATUS_SECTION_PROTECTION). The old protection is still reported, as it is for a change that
-         * succeeds.
+         * No more access than the view was mapped with (Windows 10: STATUS_SECTION_PROTECTION). The old protection
+         * is not reported: the caller gets PAGE_NOACCESS, as for every refusal (measured on Windows 10 19045 for this
+         * one too: VirtualProtect of a page of a read-write view to PAGE_EXECUTE_READ, old protection 1)
          */
-        if (!Vad->ControlArea->u.Flags.Image &&
-            !MiIsViewProtectionCompatible(Vad->u.VadFlags.Protection, ProtectionMask))
+        if (!MiIsViewProtectionCompatible(Vad->u.VadFlags.Protection, ProtectionMask))
         {
             DPRINT("Protection 0x%lx exceeds the view protection\n", NewAccessProtection);
-            if (OldAccessProtection) *OldAccessProtection = MmProtectToValue[Vad->u.VadFlags.Protection];
             Status = STATUS_SECTION_PROTECTION;
             goto FailPath;
         }
 
-        /*
-         * The change itself is not applied yet: a resident page of a prototype-backed view has no protection
-         * of its own, it takes the protection of the view (see the section view case in the query code),
-         * so there is nowhere to keep the new one. The call reports the old protection of the view, which
-         * is what a query of the first page shows (the oracle returns 0x40 for a view of a pagefile-backed
-         * section mapped executable read-write).
-         */
-        DPRINT("Section protection change not applied\n");
-        OldProtect = MmProtectToValue[Vad->u.VadFlags.Protection];
+        /* Each page gets the new protection, in the view's table and in its PTE (measured on Windows Server 2022:
+           the page becomes a region of its own, the old protection is the view's, a second call returns the new) */
+        Status = MiProtectViewPages(Process,
+                                    Vad,
+                                    StartingAddress,
+                                    EndingAddress,
+                                    ProtectionMask,
+                                    &OldProtect,
+                                    &Unlocked);
+        if (!NT_SUCCESS(Status))
+            goto FailPath;
     }
     else
     {
@@ -6388,11 +6886,12 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     SIZE_T QuotaCharge = 0, QuotaFree = 0;
     SIZE_T CommitPages = 0;
     SIZE_T VadSize = sizeof(MMVAD_LONG);
-    BOOLEAN Attached = FALSE, ChangeProtection = FALSE, QuotaCharged = FALSE;
+    BOOLEAN Attached = FALSE, ChangeProtection = FALSE, QuotaCharged = FALSE, SetViewProtection;
     MMPTE TempPte;
     PMMPTE PointerPte, LastPte;
     PMMPDE PointerPde;
     TABLE_SEARCH_RESULT Result;
+    ULONG_PTR Va;
     PAGED_CODE();
 
     /* The call target bit goes with an execute protection only, and has no effect here */
@@ -7098,6 +7597,33 @@ RetryCommit:
         }
 
         //
+        // The pages this commits get the protection of the commit (Windows 10 19045 measured: a page of a
+        // read-write view committed PAGE_READONLY is read-only). Another protection than the view's needs the
+        // view's protection table, allocated before anything is committed
+        //
+        if (MiIsPrototypeViewVad(FoundVad) &&
+            (ProtectionMask != FoundVad->u.VadFlags.Protection) &&
+            (MiGetViewProtectionTable(FoundVad) == NULL))
+        {
+            Status = MiAllocateViewProtection(Process,
+                                              FoundVad,
+                                              FoundVad->EndingVpn - FoundVad->StartingVpn + 1);
+            if (!NT_SUCCESS(Status))
+                goto FailPath;
+        }
+
+        //
+        // A write-copy commit in a view that is not: each page can become a private copy and is charged for it,
+        // as a page made write-copy by NtProtectVirtualMemory is, before anything is committed
+        //
+        if (MiIsPrototypeViewVad(FoundVad))
+        {
+            Status = MiChargeViewWriteCopy(Process, FoundVad, StartingAddress, EndingAddress, ProtectionMask);
+            if (!NT_SUCCESS(Status))
+                goto FailPath;
+        }
+
+        //
         // Compute PTE addresses and the quota charge, then grab the commit lock
         //
         PointerPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(FoundVad, StartingAddress >> PAGE_SHIFT);
@@ -7145,13 +7671,20 @@ RetryCommit:
         //
         TempPte = FoundVad->ControlArea->Segment->SegmentPteTemplate;
         ASSERT(TempPte.u.Long != 0);
+        SetViewProtection = MiIsPrototypeViewVad(FoundVad) && (MiGetViewProtectionTable(FoundVad) != NULL);
+        if (SetViewProtection)
+            MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
+        Va = StartingAddress;
         while (PointerPte <= LastPte)
         {
             //
-            // For each non-already-committed page, write the invalid template PTE
+            // For each non-already-committed page, write the invalid template PTE. The page has the
+            // protection of the commit before it can be reached
             //
             if (PointerPte->u.Long == 0)
             {
+                if (SetViewProtection)
+                    MiSetCommittedViewPageProtection(Process, FoundVad, Va, ProtectionMask);
                 MI_WRITE_INVALID_PTE(PointerPte, TempPte);
             }
             else
@@ -7159,7 +7692,10 @@ RetryCommit:
                 QuotaFree++;
             }
             PointerPte++;
+            Va += PAGE_SIZE;
         }
+        if (SetViewProtection)
+            MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
 
         //
         // Now do the commit accounting and release the lock
@@ -7170,6 +7706,27 @@ RetryCommit:
         FoundVad->ControlArea->Segment->NumberOfCommittedPages += QuotaCharge;
         InterlockedExchangeAddSizeT(&MmSharedCommit, QuotaCharge);
         KeReleaseGuardedMutexUnsafe(&MmSectionCommitMutex);
+
+        //
+        // Pages that were committed already get the protection of the commit too (the kernel32 winetest's
+        // mapping rows, validated on Windows: VirtualAlloc(MEM_COMMIT) of a committed page of a view of a
+        // pagefile-backed section, then VirtualQuery, shows the protection of the commit). They may be resident:
+        // their PTEs change as for NtProtectVirtualMemory, flushed before this returns
+        //
+        if (MiIsPrototypeViewVad(FoundVad) && (QuotaFree != 0))
+        {
+            ULONG OldProtect;
+            BOOLEAN Unlocked;
+
+            Status = MiProtectViewPages(Process,
+                                        FoundVad,
+                                        StartingAddress,
+                                        EndingAddress,
+                                        ProtectionMask,
+                                        &OldProtect,
+                                        &Unlocked);
+            goto FailPath;
+        }
 
         //
         // We are done with committing the section pages

@@ -81,10 +81,21 @@ static void Test_ViewProtect(ULONG SectionFlags)
                Protections[v], SectionFlags, Protections[p], Status, Expected);
         }
 
-        /* Whatever was refused, a view without write access still cannot be written (a copy-on-write view can) */
+        /*
+         * Whatever was refused, a view without write access still cannot be written (a copy-on-write view can).
+         * A commit gives a committed page its protection (validated on Windows by the kernel32 winetest's mapping
+         * rows), and the loop above ends with a write-copy one on some of these views, whose write makes a private
+         * copy: the page gets the view's own protection back first
+         */
         if (!(AccessOf(Protections[v]) & 2) &&
             (Protections[v] != PAGE_WRITECOPY) && (Protections[v] != PAGE_EXECUTE_WRITECOPY))
         {
+            Address = Base;
+            Size = PAGE_SIZE;
+            Status = NtAllocateVirtualMemory(NtCurrentProcess(), &Address, 0, &Size, MEM_COMMIT, Protections[v]);
+            ok(Status == STATUS_SUCCESS, "view 0x%lx (0x%lx): commit its own protection: 0x%lx\n",
+               Protections[v], SectionFlags, Status);
+
             Status = STATUS_SUCCESS;
             _SEH2_TRY
             {
