@@ -58,6 +58,21 @@ typedef struct
     int Unnamed;
 } TEST_TYPEDEF_ONLY;
 
+/* a public declaration that is only the head of a larger private structure (--layout-of _TEST_HEAD=_TEST_FULL) */
+typedef struct _TEST_HEAD
+{
+    struct _TEST_HEAD *Self;
+    ULONG Number;
+} TEST_HEAD, *PTEST_HEAD;
+
+typedef struct _TEST_FULL
+{
+    struct _TEST_HEAD *Self;
+    ULONG Number;
+    ULONG Reserved[5];
+    TEST_OBJECT Block;
+} TEST_FULL;
+
 TEST_OBJECT TestGlobalObject;
 TEST_TYPEDEF_ONLY TestGlobalTypedef;
 PTEST_LIST TestGlobalListHead;
