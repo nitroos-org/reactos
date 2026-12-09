@@ -103,6 +103,7 @@ list(APPEND SOURCE
     CallbackCompletion.c
     CallbackContextRead.c
     AppDirNtName.c
+    DosNtNamePrefix.c
     GetAppContainerNamedObjectPath.c
     CreateAppContainerToken.c
     CompareObjectHandles.c
