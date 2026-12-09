@@ -945,6 +945,8 @@ ResumeFree:
 
    IntUnlinkWindow(Window);
 
+   UserLayeredFreeProp(Window);
+
    if (Window->PropListItems)
    {
       UserRemoveWindowProps(Window);
