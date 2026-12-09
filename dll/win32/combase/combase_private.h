@@ -131,6 +131,9 @@ HRESULT rpc_register_interface(REFIID riid);
 void rpc_unregister_interface(REFIID riid, BOOL wait);
 HRESULT rpc_resolve_oxid(OXID oxid, OXID_INFO *oxid_info);
 void rpc_start_remoting(struct apartment *apt);
+#ifdef __REACTOS__
+void rpc_set_access_descriptor(PSECURITY_DESCRIPTOR sd);
+#endif
 HRESULT rpc_register_channel_hook(REFGUID rguid, IChannelHook *hook);
 void rpc_unregister_channel_hooks(void);
 

@@ -36,12 +36,26 @@
 
 #ifdef __REACTOS__
 #include <wine/irot.h>
+#include <sddl.h>
+#include <rpcdcep.h>
 #include "dcomlaunch_c.h"
 #endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 
 static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg);
+#ifdef __REACTOS__
+static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding);
+
+/* The COM access rights of a security descriptor given to CoInitializeSecurity */
+#ifndef COM_RIGHTS_EXECUTE
+#define COM_RIGHTS_EXECUTE          1
+#define COM_RIGHTS_EXECUTE_LOCAL    2
+#define COM_RIGHTS_EXECUTE_REMOTE   4
+#define COM_RIGHTS_ACTIVATE_LOCAL   8
+#define COM_RIGHTS_ACTIVATE_REMOTE  16
+#endif
+#endif
 
 /* we only use one function to dispatch calls for all methods - we use the
  * RPC_IF_OLE flag to tell the RPC runtime that this is the case */
@@ -2148,6 +2162,15 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
 
     TRACE("ipid = %s, iMethod = %d\n", debugstr_guid(&ipid), msg->ProcNum);
 
+#ifdef __REACTOS__
+    if (!rpc_caller_allowed(msg->Handle))
+    {
+        WARN("caller refused by the access permission of the process\n");
+        RpcRaiseException(E_ACCESSDENIED);
+        return;
+    }
+#endif
+
     params = malloc(sizeof(*params));
     if (!params)
     {
@@ -2323,6 +2346,168 @@ HRESULT rpc_resolve_oxid(OXID oxid, OXID_INFO *oxid_info)
     return S_OK;
 }
 
+#ifdef __REACTOS__
+/*
+ * The access permission that the process gave CoInitializeSecurity (a security descriptor of COM rights), or NULL.
+ * With one, the endpoint of each apartment admits exactly the principals the descriptor allows and its integrity
+ * label, and every call from another process is checked against it; without one the endpoint is the default one.
+ */
+static PSECURITY_DESCRIPTOR com_access_descriptor;
+
+/* Keeps a self-relative copy of the descriptor, with the user of the process as owner and group where it has none
+   (an access check needs both) */
+void rpc_set_access_descriptor(PSECURITY_DESCRIPTOR sd)
+{
+    SECURITY_DESCRIPTOR absolute;
+    PSID owner = NULL, group = NULL;
+    PACL dacl = NULL, sacl = NULL;
+    BOOL present, defaulted;
+    union { TOKEN_USER user; BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } user;
+    PSECURITY_DESCRIPTOR copy;
+    HANDLE token;
+    DWORD len = 0;
+
+    if (com_access_descriptor || !IsValidSecurityDescriptor(sd))
+        return;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return;
+    present = GetTokenInformation(token, TokenUser, &user, sizeof(user), &len);
+    CloseHandle(token);
+    if (!present)
+        return;
+
+    GetSecurityDescriptorOwner(sd, &owner, &defaulted);
+    GetSecurityDescriptorGroup(sd, &group, &defaulted);
+    if (!GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) || !present)
+        dacl = NULL;
+    if (!GetSecurityDescriptorSacl(sd, &present, &sacl, &defaulted) || !present)
+        sacl = NULL;
+
+    InitializeSecurityDescriptor(&absolute, SECURITY_DESCRIPTOR_REVISION);
+    SetSecurityDescriptorOwner(&absolute, owner ? owner : user.user.User.Sid, FALSE);
+    SetSecurityDescriptorGroup(&absolute, group ? group : user.user.User.Sid, FALSE);
+    SetSecurityDescriptorDacl(&absolute, TRUE, dacl, FALSE);
+    if (sacl)
+        SetSecurityDescriptorSacl(&absolute, TRUE, sacl, FALSE);
+
+    len = 0;
+    MakeSelfRelativeSD(&absolute, NULL, &len);
+    if (!len || !(copy = malloc(len)))
+        return;
+    if (!MakeSelfRelativeSD(&absolute, copy, &len))
+    {
+        free(copy);
+        return;
+    }
+    com_access_descriptor = copy;
+}
+
+/* The descriptor of an endpoint for com_access_descriptor: the principals the descriptor grants a COM right to and the
+   user of this process (its own apartments call it too) get the client rights of a pipe; its mandatory label, if it has
+   one, becomes the label of the endpoint (no write up). LocalFree the result. */
+static PSECURITY_DESCRIPTOR rpc_endpoint_descriptor(void)
+{
+    union { TOKEN_USER user; BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } user;
+    PSECURITY_DESCRIPTOR result = NULL;
+    PACL dacl = NULL, sacl = NULL;
+    BOOL present, defaulted;
+    WCHAR *sddl, *sid;
+    HANDLE token;
+    DWORD len, i;
+    void *ace;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return NULL;
+    present = GetTokenInformation(token, TokenUser, &user, sizeof(user), &len);
+    CloseHandle(token);
+    if (!present || !GetSecurityDescriptorDacl(com_access_descriptor, &present, &dacl, &defaulted) || !present || !dacl)
+        return NULL;
+    GetSecurityDescriptorSacl(com_access_descriptor, &present, &sacl, &defaulted);
+    if (!present)
+        sacl = NULL;
+
+    /* "(A;;0x12019b;;;" SID ")" per entry, "S:(ML;;NW;;;" SID ")", "D:" */
+    len = 8 + (dacl->AceCount + 2) * (32 + 2 * SECURITY_MAX_SID_SIZE * 2);
+    if (!(sddl = malloc(len * sizeof(WCHAR))))
+        return NULL;
+    wcscpy(sddl, L"D:");
+
+    if (ConvertSidToStringSidW(user.user.User.Sid, &sid))
+    {
+        swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"(A;;0x12019b;;;%s)", sid);
+        LocalFree(sid);
+    }
+    for (i = 0; i < dacl->AceCount; i++)
+    {
+        ACCESS_ALLOWED_ACE *allowed;
+
+        if (!GetAce(dacl, i, &ace))
+            continue;
+        allowed = ace;
+        if (allowed->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || !(allowed->Mask & (COM_RIGHTS_EXECUTE | GENERIC_ALL)))
+            continue;
+        if (!ConvertSidToStringSidW((PSID)&allowed->SidStart, &sid))
+            continue;
+        swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"(A;;0x12019b;;;%s)", sid);
+        LocalFree(sid);
+    }
+    for (i = 0; sacl && i < sacl->AceCount; i++)
+    {
+        SYSTEM_MANDATORY_LABEL_ACE *label;
+
+        if (!GetAce(sacl, i, &ace))
+            continue;
+        label = ace;
+        if (label->Header.AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE || !ConvertSidToStringSidW((PSID)&label->SidStart, &sid))
+            continue;
+        swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"S:(ML;;NW;;;%s)", sid);
+        LocalFree(sid);
+        break;
+    }
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &result, NULL))
+        result = NULL;
+    free(sddl);
+    return result;
+}
+
+/* Whether the caller of a call may call the objects of this process: always without a descriptor and for a caller in
+   this process; otherwise the access check of the caller's token against the descriptor for COM_RIGHTS_EXECUTE */
+static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding)
+{
+    static const GENERIC_MAPPING mapping =
+    {
+        COM_RIGHTS_EXECUTE, COM_RIGHTS_EXECUTE, COM_RIGHTS_EXECUTE,
+        COM_RIGHTS_EXECUTE | COM_RIGHTS_EXECUTE_LOCAL | COM_RIGHTS_EXECUTE_REMOTE | COM_RIGHTS_ACTIVATE_LOCAL |
+        COM_RIGHTS_ACTIVATE_REMOTE
+    };
+    PRIVILEGE_SET privileges;
+    DWORD privileges_len = sizeof(privileges), granted = 0;
+    BOOL status = FALSE;
+    HANDLE token;
+    ULONG pid = 0;
+
+    if (!com_access_descriptor)
+        return TRUE;
+    if (I_RpcBindingInqLocalClientPID(binding, &pid) == RPC_S_OK && pid == GetCurrentProcessId())
+        return TRUE;
+
+    if (RpcImpersonateClient(binding) != RPC_S_OK)
+        return FALSE;
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+        token = NULL;
+    RpcRevertToSelf();
+    if (!token)
+        return FALSE;
+
+    if (!AccessCheck(com_access_descriptor, token, COM_RIGHTS_EXECUTE, (PGENERIC_MAPPING)&mapping, &privileges,
+                     &privileges_len, &granted, &status))
+        status = FALSE;
+    CloseHandle(token);
+    return status;
+}
+#endif
+
 /* make the apartment reachable by other threads and processes and create the
  * IRemUnknown object */
 void rpc_start_remoting(struct apartment *apt)
@@ -2331,14 +2516,27 @@ void rpc_start_remoting(struct apartment *apt)
     {
         WCHAR endpoint[200];
         RPC_STATUS status;
+#ifdef __REACTOS__
+        PSECURITY_DESCRIPTOR endpoint_sd = com_access_descriptor ? rpc_endpoint_descriptor() : NULL;
+#endif
 
         get_rpc_endpoint(endpoint, &apt->oxid);
 
+#ifdef __REACTOS__
+        status = RpcServerUseProtseqEpW(
+            rpctransportW,
+            RPC_C_PROTSEQ_MAX_REQS_DEFAULT,
+            endpoint,
+            endpoint_sd);
+        if (endpoint_sd)
+            LocalFree(endpoint_sd);
+#else
         status = RpcServerUseProtseqEpW(
             rpctransportW,
             RPC_C_PROTSEQ_MAX_REQS_DEFAULT,
             endpoint,
             NULL);
+#endif
         if (status != RPC_S_OK)
             ERR("Couldn't register endpoint %s, status %ld\n", debugstr_w(endpoint), status);
 

@@ -1165,8 +1165,14 @@ HRESULT WINAPI CoInitializeSecurity(PSECURITY_DESCRIPTOR sd, LONG cAuthSvc,
         SOLE_AUTHENTICATION_SERVICE *asAuthSvc, void *reserved1, DWORD authn_level,
         DWORD imp_level, void *reserved2, DWORD capabilities, void *reserved3)
 {
-    FIXME("%p, %ld, %p, %p, %ld, %ld, %p, %ld, %p stub\n", sd, cAuthSvc, asAuthSvc, reserved1, authn_level,
+    FIXME("%p, %ld, %p, %p, %ld, %ld, %p, %ld, %p semi-stub\n", sd, cAuthSvc, asAuthSvc, reserved1, authn_level,
             imp_level, reserved2, capabilities, reserved3);
+
+#ifdef __REACTOS__
+    /* The access permission of the process's COM objects: a security descriptor (not an AppID or an IAccessControl) */
+    if (sd && !(capabilities & (EOAC_APPID | EOAC_ACCESS_CONTROL)))
+        rpc_set_access_descriptor(sd);
+#endif
 
     return S_OK;
 }
