@@ -37,6 +37,20 @@ UserIsLayeredUnset(PWND pWnd)
    return !pLrdProp || (!pLrdProp->is_Layered && !pLrdProp->bUlwSeen);
 }
 
+/* The window is being destroyed: the layered data hangs on it as a system property whose node
+ * UserRemoveWindowProps frees but whose data it does not know, so free the data here */
+VOID FASTCALL
+UserLayeredFreeProp(PWND pWnd)
+{
+   PLRD_PROP pLrdProp = UserGetProp(pWnd, AtomLayer, TRUE);
+
+   if (pLrdProp)
+   {
+      UserRemoveProp(pWnd, AtomLayer, TRUE);
+      ExFreePoolWithTag(pLrdProp, USERTAG_REDIRECT);
+   }
+}
+
 /* The window's content or attributes are given for the first time, or WS_EX_LAYERED came or went: re-evaluate what is drawn */
 VOID FASTCALL
 UserLayeredShownChanged(PWND pWnd)

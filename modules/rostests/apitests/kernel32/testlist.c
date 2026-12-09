@@ -112,6 +112,7 @@ extern void func_CallbackContextRead(void);
 extern void func_AppDirNtName(void);
 extern void func_GetAppContainerNamedObjectPath(void);
 extern void func_CreateAppContainerToken(void);
+extern void func_AppContainerNamedObjects(void);
 extern void func_CompareObjectHandles(void);
 extern void func_PrivateNamespaceSecurity(void);
 extern void func_PrivateNamespaceBoundary(void);
@@ -450,6 +451,7 @@ const struct test winetest_testlist[] =
     { "AppDirNtName", func_AppDirNtName },
     { "GetAppContainerNamedObjectPath", func_GetAppContainerNamedObjectPath },
     { "CreateAppContainerToken", func_CreateAppContainerToken },
+    { "AppContainerNamedObjects", func_AppContainerNamedObjects },
     { "CompareObjectHandles", func_CompareObjectHandles },
     { "PrivateNamespaceSecurity", func_PrivateNamespaceSecurity },
     { "PrivateNamespaceBoundary", func_PrivateNamespaceBoundary },

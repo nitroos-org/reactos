@@ -35,30 +35,30 @@ static void Test_NtGdiSetPixel_generic(void)
 
     /* Test Info-DC */
     cr = NtGdiSetPixel(ghdcInfo, 0, 0, 0x123456);
-    todo_ros ok_eq_hex(cr, (GetNTVersion() >= _WIN32_WINNT_VISTA) ? 0x123456 : CLR_INVALID);
+    ok_eq_hex(cr, (GetNTVersion() >= _WIN32_WINNT_VISTA) ? 0x123456 : CLR_INVALID);
 
     /* Test bounds */
     BITMAP bm = { 0 };
     GetObject(ghbmpDIB32, sizeof(BITMAP), &bm);
     cr = NtGdiSetPixel(ghdcDIB32, -1, 0, 0x123456);
-    todo_ros ok_eq_hex(cr, CLR_INVALID);
+    ok_eq_hex(cr, CLR_INVALID);
     cr = NtGdiSetPixel(ghdcDIB32, 0, -1, 0x123456);
-    todo_ros ok_eq_hex(cr, CLR_INVALID);
+    ok_eq_hex(cr, CLR_INVALID);
     cr = NtGdiSetPixel(ghdcDIB32, bm.bmWidth - 1, 0, 0x123456);
     ok_eq_hex(cr, 0x123456);
     cr = NtGdiSetPixel(ghdcDIB32, bm.bmWidth, 0, 0x123456);
-    todo_ros ok_eq_hex(cr, CLR_INVALID);
+    ok_eq_hex(cr, CLR_INVALID);
     cr = NtGdiSetPixel(ghdcDIB32, 0, bm.bmHeight - 1, 0x123456);
     ok_eq_hex(cr, 0x123456);
     cr = NtGdiSetPixel(ghdcDIB32, 0, bm.bmHeight, 0x123456);
-    todo_ros ok_eq_hex(cr, CLR_INVALID);
+    ok_eq_hex(cr, CLR_INVALID);
     ok_eq_ulong(GetLastError(), 0xdeadbeef);
 
     /* Test WindowOrg */
     ((PULONG)gpvDIB32)[0] = 0x00;
     SetWindowOrgEx(ghdcDIB32, 2, 2, NULL);
     cr = NtGdiSetPixel(ghdcDIB32, 1, 1, 0x123456);
-    todo_ros ok_eq_hex(cr, CLR_INVALID);
+    ok_eq_hex(cr, CLR_INVALID);
     cr = NtGdiSetPixel(ghdcDIB32, 2, 2, 0x123456);
     ok_eq_hex(cr, 0x123456);
     ok_eq_hex(((PULONG)gpvDIB32)[0], 0x00563412);
@@ -68,7 +68,7 @@ static void Test_NtGdiSetPixel_generic(void)
     ((PULONG)gpvDIB32)[0] = 0x00;
     SetViewportOrgEx(ghdcDIB32, 2, 2, NULL);
     cr = NtGdiSetPixel(ghdcDIB32, -3, 0, 0x123456);
-    todo_ros ok_eq_hex(cr, CLR_INVALID);
+    ok_eq_hex(cr, CLR_INVALID);
     cr = NtGdiSetPixel(ghdcDIB32, -2, -2, 0x123456);
     ok_eq_hex(cr, 0x123456);
     ok_eq_hex(((PULONG)gpvDIB32)[0], 0x00563412);

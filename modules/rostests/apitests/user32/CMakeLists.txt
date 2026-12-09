@@ -229,6 +229,7 @@ list(APPEND SOURCE
     DialogProcException.c
     CreateDesktopEx.c
     DesktopHeapLeak.c
+    LayeredPropLeak.c
     DesktopChildStart.c
     DesktopLabels.c
     DesktopViewNoAddressSpace.c
