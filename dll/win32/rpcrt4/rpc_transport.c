@@ -1227,6 +1227,9 @@ typedef struct _RpcServerProtseq_np
 {
     RpcServerProtseq common;
     HANDLE mgr_event;
+#ifdef __REACTOS__
+    BOOL retry;     /* the last wait array lacked a listener whose next pipe instance could not be made: look again soon */
+#endif
 } RpcServerProtseq_np;
 
 static RpcServerProtseq *rpcrt4_protseq_np_alloc(void)
@@ -1251,12 +1254,21 @@ static void *rpcrt4_protseq_np_get_wait_array(RpcServerProtseq *protseq, void *p
 
     EnterCriticalSection(&protseq->cs);
 
+#ifdef __REACTOS__
+    npps->retry = FALSE;
+#endif
     /* open and count connections */
     *count = 1;
     LIST_FOR_EACH_ENTRY(conn, &protseq->listeners, RpcConnection_np, common.protseq_entry)
     {
         if (!conn->pipe && rpcrt4_conn_create_pipe(&conn->common, FALSE) != RPC_S_OK)
+        {
+#ifdef __REACTOS__
+            /* nothing else wakes the wait for this endpoint: the wait ends by itself to make the instance again */
+            npps->retry = TRUE;
+#endif
             continue;
+        }
         if (!conn->listen_event)
         {
             NTSTATUS status;
@@ -1318,6 +1330,9 @@ static int rpcrt4_protseq_np_wait_for_new_connection(RpcServerProtseq *protseq, 
     DWORD res;
     RpcConnection *cconn = NULL;
     RpcConnection_np *conn;
+#ifdef __REACTOS__
+    RpcServerProtseq_np *npps = CONTAINING_RECORD(protseq, RpcServerProtseq_np, common);
+#endif
 
     if (!objs)
         return -1;
@@ -1328,8 +1343,18 @@ static int rpcrt4_protseq_np_wait_for_new_connection(RpcServerProtseq *protseq, 
          * overlapped I/O implementation in Wine we need to free some memory
          * by the file user APC being called, even if no completion routine was
          * specified at the time of starting the async operation */
+#ifdef __REACTOS__
+        res = WaitForMultipleObjectsEx(count, objs, FALSE, npps->retry ? 1000 : INFINITE, TRUE);
+#else
         res = WaitForMultipleObjectsEx(count, objs, FALSE, INFINITE, TRUE);
+#endif
     } while (res == WAIT_IO_COMPLETION);
+
+#ifdef __REACTOS__
+    /* An endpoint without its next instance: the caller makes the wait array again (a positive result is not a state change) */
+    if (res == WAIT_TIMEOUT)
+        return 1;
+#endif
 
     if (res == WAIT_OBJECT_0)
         return 0;
