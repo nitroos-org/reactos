@@ -363,9 +363,18 @@ typedef struct _CONNECTION_ENDPOINT {
     /* The receive window as the lwIP side last saw it, and its largest size (core lock; read by readers
        without it): a reader does not take the core lock while the window is mostly open */
     ULONG RecvWndNow, RecvWndMax;
-    /* Window autotuning (a socket that set no SO_RCVBUF): bytes read so far (object lock) and as of the last growth */
+    /* The window grows with use (lwip_glue/tcp.c): bytes read so far (object lock) and as of the last growth, whether
+       it autotunes (a socket that set no SO_RCVBUF), the window asked for (0: not set yet), and a smaller one asked
+       for, reached as the peer uses what it was told (0: none) (core lock) */
     BOOLEAN AutoTune;
     ULONG Consumed, AutoSeen;
+    ULONG WndTarget, WndCap;
+    /* What the owner read lately, for the receive memory limits: Consumed at the last two marks and when the last
+       one was set (core lock) */
+    ULONG ReadMark, ReadMarkOld;
+    ULONGLONG ReadMarkTime;
+    /* The owner took more than its socket buffer holds: its application reads (core lock) */
+    BOOLEAN ReadProven;
 
     struct _CONNECTION_ENDPOINT *Next; /* Next connection in address file list */
 } CONNECTION_ENDPOINT, *PCONNECTION_ENDPOINT;

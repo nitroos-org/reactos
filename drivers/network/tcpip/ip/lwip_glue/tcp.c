@@ -65,28 +65,94 @@ LibTCPDumpPcb(PVOID SocketContext)
     pcb->remote_port);
 }
 
-/* Received segments that owners have not read are held in non-paged pool, and the receive windows allow
- * megabytes of them per connection: connections whose owners do not read could take all of the pool (it
- * is 128 MB at most on a 32-bit system) and leave the rest of the system unable to allocate. The pool held by
- * the segments waiting to be read is therefore counted over all connections (LibTCPQueuedMem):
- * - past a quarter of physical memory (24 MB at most on a 32-bit system) windows are not widened
- *   (autotuning) and a connection that sets up its window starts at 64K instead of 2 MB, so the normal
- *   growth of the queue stops by itself, with the usual flow control and nothing dropped;
- * - past half of it (96 MB at most on a 32-bit system) a connection that already holds 64K is refused
- *   further segments (lwIP keeps one and the peer retransmits, as for a full window): the last resort
- *   against windows set by the owners (SO_RCVBUF).
- * A connection with less than 64K queued is never starved by the others. Normal use stays far below. */
-static volatile LONG LibTCPQueueGrowLimit = 24 * 1024 * 1024;
-static volatile LONG LibTCPQueueCap = 96 * 1024 * 1024;
-#define LIBTCP_QUEUE_GROW_LIMIT LibTCPQueueGrowLimit
-#define LIBTCP_QUEUE_BUDGET LibTCPQueueCap
+/* Received data that owners have not read is held in nonpaged pool, and the receive windows allow megabytes of it per
+ * connection: connections whose owners do not read could take all of the pool and leave the rest of the system unable
+ * to allocate (5,000 peers did, on a 2 GB machine of either kind). What is counted is the pool actually held for data
+ * nobody has read (LibTCPQueuedMem): the receive queues below, lwIP's out-of-order segments and its refused_data. The
+ * windows announced are not counted: a window is what a peer may send, not memory, and a connection that receives
+ * nothing holds nothing, however many there are. Three limits, from the nonpaged pool's maximum and the memory:
+ *
+ * - LibTCPRxGrow: below it a window doubles, up to the size asked for, each time the peer fills half of it, even if the
+ *   owner does not read (a sender gets about 2 MB from an application that does not read, as on Windows). Past it, only
+ *   owners that read make their windows grow; the others keep 64K (128K for loopback segments: LibTCPGrowWindow).
+ * - LibTCPRxPressure: below it every segment inside a window is taken, as always. Past it ("pressure") a segment is
+ *   taken only if its connection holds no more than LIBTCP_RX_FLOOR, or its owner waits for data (a receive is
+ *   pending: the segment goes straight to it), or its owner reads and the connection holds no more than twice what the
+ *   owner read lately: connections whose owners do not read stop growing their queues, and every connection still
+ *   gets LIBTCP_RX_FLOOR (a program that has not read yet still takes a request or a 200 KB blocking send).
+ * - LibTCPRxMax: past it a segment is taken only for a connection that holds nothing or whose owner waits for data, or
+ *   whose owner reads and that holds no more than LIBTCP_RX_READER_FLOOR or twice what its owner read lately.
+ * The owner reads (LibTCPOwnerReads) when it has taken more from the connection than its socket buffer holds, and took
+ * something over the last one to two seconds (LibTCPReadLately). AFD moves what arrives into the socket buffer (8K, or
+ * SO_RCVBUF) whether the application reads or not: only an application that reads makes it take more, and AFD waits
+ * for data with a receive only while its buffer has room. A remote peer cannot make a local owner read; a new download
+ * proves it with its first read.
+ * A segment that is not taken is dropped before lwIP acknowledges it (tcp_receive, NITRO_TCP_RX_ADMIT): its sender
+ * sends it again, as for any loss, and nothing announced is taken back. Nothing already queued is touched, and no
+ * connection is refused. So the queues of connections whose owners do not read hold at most LibTCPRxMax, plus one
+ * segment for each such connection that held nothing; what connections whose owners read hold besides is at most what
+ * they read over a few seconds (and their windows), and once an owner stops reading its connection gets no more. A
+ * reader that keeps up holds less than it reads and is not refused a segment. */
+static LONG64 LibTCPRxGrow = 3LL * 1024 * 1024;         /* until LibTCPInitQueueLimits runs: a 2 GB 32-bit machine */
+static LONG64 LibTCPRxPressure = 6LL * 1024 * 1024;
+static LONG64 LibTCPRxMax = 48LL * 1024 * 1024;
 
-/* Sets the limits from the physical memory (PASSIVE_LEVEL, at start) */
+/* What a connection may hold under pressure whatever its owner does: nine loopback segments (16K each, 18.5K of pool:
+   the 128K window such a connection gets, LibTCPGrowWindow, with the first segment partly taken by AFD), what a 200 KB
+   send with MSG_OOB needs past the sender's 72K. A connection of Ethernet segments keeps its 64K window under pressure
+   and holds it and the 8K given back for what AFD took, coalesced: about 75K, whatever this is */
+#define LIBTCP_RX_FLOOR         0x2A000
+/* What a connection whose owner reads may hold past LibTCPRxMax however little it read lately (a download that starts
+   gets its first segments in bursts) */
+#define LIBTCP_RX_READER_FLOOR  0x8000
+/* AFD's socket buffer of a stream socket that set no SO_RCVBUF: what an owner takes whether its application reads or not */
+#define LIBTCP_RX_OWNER_BUFFER  0x2000
+/* "Lately": what the owner read over the last 1 to 2 seconds (LibTCPReadLately), in 100 ns units */
+#define LIBTCP_RX_READ_SPAN     10000000ULL
+
+/* The largest nonpaged pool Mm gives this machine, as mm/ARM3/i386/init.c and mm/amd64/init.c size it from the
+ * physical memory (a registry value for the pool's size is not looked at): on a 32-bit machine the initial pool
+ * (256K and 32K for every MB above 4, at most 128 MB) plus 128 MB, at most 256 MB, 192 MB with 2 GB; on a 64-bit one
+ * 1 MB and 400K for every MB above 4. */
+static
+ULONGLONG
+LibTCPNonPagedMax(ULONGLONG Bytes)
+{
+    ULONGLONG Mb = Bytes >> 20, Max;
+
+    if (Mb <= 4)
+        return 1ULL << 20;
+#ifdef _WIN64
+    Max = (1ULL << 20) + (Mb - 4) * 400 * 1024;
+    Max = min(Max, 128ULL << 30);
+#else
+    {
+        ULONGLONG Initial = min((256ULL << 10) + (Mb - 4) * (32ULL << 10), 128ULL << 20);
+
+        /* 1 MB, the PFN database (24 bytes a page), and 200K a MB from 496 MB on (at least 128 MB), 400K below */
+        Max = (1ULL << 20) + (Bytes >> PAGE_SHIFT) * 24;
+        if (Mb >= 496)
+            Max = max(Max + (Mb - 4) * (200ULL << 10), 128ULL << 20);
+        else
+            Max += (Mb - 4) * (400ULL << 10);
+        Max = min(Max, 256ULL << 20);
+        if (Max > (128ULL << 20))
+            Max = min(Max, Initial + (128ULL << 20));
+    }
+#endif
+    return Max;
+}
+
+/* Sets the limits from the physical memory (PASSIVE_LEVEL, at start): LibTCPRxMax is a quarter of the nonpaged
+ * pool's maximum and at most 3/32 of the memory (where memory, not address space, limits the pool); 48 MB on a
+ * 2 GB 32-bit machine, 192 MB on a 2 GB 64-bit one. Pressure starts at an eighth of it, growth on fill stops at a
+ * sixteenth: what connections that came first take below pressure is what the later ones cannot have (each still gets
+ * LIBTCP_RX_FLOOR past it), so 2,000 connections whose owners do not read hold about 160 MB on that 64-bit machine */
 VOID
 LibTCPInitQueueLimits(VOID)
 {
     PPHYSICAL_MEMORY_RANGE Ranges = MmGetPhysicalMemoryRanges();
-    ULONGLONG Bytes = 0, Grow, Cap;
+    ULONGLONG Bytes = 0, Max;
     ULONG i;
 
     if (Ranges)
@@ -96,19 +162,12 @@ LibTCPInitQueueLimits(VOID)
         ExFreePool(Ranges);
     }
     if (!Bytes)
-        return; /* unknown: the 32-bit values stay */
+        return; /* unknown: the defaults stay */
 
-    Grow = Bytes / 4;
-    Cap = Bytes / 2;
-#ifdef _WIN64
-    Grow = min(Grow, 512ULL * 1024 * 1024);
-    Cap = min(Cap, 1024ULL * 1024 * 1024);
-#else
-    Grow = min(Grow, 24ULL * 1024 * 1024);
-    Cap = min(Cap, 96ULL * 1024 * 1024);
-#endif
-    LibTCPQueueGrowLimit = (LONG)Grow;
-    LibTCPQueueCap = (LONG)Cap;
+    Max = min(LibTCPNonPagedMax(Bytes) / 4, Bytes / 32 * 3);
+    LibTCPRxMax = (LONG64)Max;
+    LibTCPRxPressure = (LONG64)(Max / 8);
+    LibTCPRxGrow = (LONG64)(Max / 16);
 }
 
 /* Memory follows payload. A queued pbuf costs its data plus about 170 bytes (the pbuf, the headers of the glue's
@@ -126,6 +185,10 @@ LibTCPInitQueueLimits(VOID)
 #define LIBTCP_ENTRY_MEM    (sizeof(QUEUE_ENTRY) + 16)
 
 static volatile LONG64 LibTCPQueuedMem;
+/* Segments not taken under pressure (LibTCPReceiveAdmit; for the debugger) */
+static volatile LONG64 LibTCPRxDropped;
+
+static err_t InternalRecvEventHandler(void *arg, PTCP_PCB pcb, struct pbuf *p, const err_t err);
 
 /* The nonpaged pool a pbuf chain takes (the blocks of the glue's allocator; an estimate for a pbuf that is not one) */
 static
@@ -176,14 +239,6 @@ LibTCPEmptyQueue(PCONNECTION_ENDPOINT Connection)
     DereferenceObject(Connection);
 }
 
-/* Whether the queues are past their last limit for this connection: it holds 64K already (LIBTCP_QUEUE_BUDGET) */
-static
-BOOLEAN
-LibTCPQueueFull(PCONNECTION_ENDPOINT Connection, ULONG Mem)
-{
-    return LibTCPQueuedMem + Mem > LIBTCP_QUEUE_BUDGET && Connection->QueuedBytes >= TCP_WND_DEFAULT;
-}
-
 /* Copies the payload of @p into the coalescing chunk at the tail of the queue and into new chunks after it, and frees
  * @p. The chunks it needs are made before anything is copied: when one cannot be, the segment stays lwIP's whole
  * (ERR_MEM: lwIP keeps it and offers it again), so no byte is ever taken twice or lost. Called with data already
@@ -207,13 +262,7 @@ LibTCPEnqueueCopy(PCONNECTION_ENDPOINT Connection, struct pbuf *p)
         else
             Tail = NULL;
     }
-    Need = Len > Room ? Len - Room : 0;
-    if (Need && LibTCPQueueFull(Connection, (ULONG)LIBTCP_COAL_CHUNK))
-    {
-        UnlockObject(Connection);
-        return ERR_MEM;
-    }
-    for (; Need; Need -= min(Need, (ULONG)LIBTCP_COAL_CHUNK))
+    for (Need = Len > Room ? Len - Room : 0; Need; Need -= min(Need, (ULONG)LIBTCP_COAL_CHUNK))
     {
         struct pbuf *c = NULL;
 
@@ -296,12 +345,6 @@ err_t LibTCPEnqueuePacket(PCONNECTION_ENDPOINT Connection, struct pbuf *p)
     qp->Cap = 0;
     qp->Mem = LibTCPPbufMem(p) + LIBTCP_ENTRY_MEM;
 
-    if (LibTCPQueueFull(Connection, qp->Mem))
-    {
-        ExFreeToNPagedLookasideList(&QueueEntryLookasideList, qp);
-        return ERR_MEM;
-    }
-
     /* Counted before the segment is visible to readers, which release what they take */
     InterlockedExchangeAdd64(&LibTCPQueuedMem, qp->Mem);
     InterlockedExchangeAdd(&Connection->QueuedBytes, (LONG)qp->Mem);
@@ -311,6 +354,134 @@ err_t LibTCPEnqueuePacket(PCONNECTION_ENDPOINT Connection, struct pbuf *p)
     UnlockObject(Connection);
 
     return ERR_OK;
+}
+
+/* What the owner of @Connection took from its queue lately: over the last LIBTCP_RX_READ_SPAN to twice that (the mark
+ * moves on once a span has passed; after two spans without a look, nothing). Reads count when the queue is read
+ * (Consumed, object lock; read here without it: a stale value only delays a decision by one segment). The core lock
+ * is held */
+static
+ULONG
+LibTCPReadLately(PCONNECTION_ENDPOINT Connection)
+{
+    ULONGLONG Now = KeQueryInterruptTime(), Since = Now - Connection->ReadMarkTime;
+    ULONG Consumed = Connection->Consumed;
+
+    if (Since >= 2 * LIBTCP_RX_READ_SPAN)
+    {
+        Connection->ReadMarkOld = Connection->ReadMark = Consumed;
+        Connection->ReadMarkTime = Now;
+    }
+    else if (Since >= LIBTCP_RX_READ_SPAN)
+    {
+        Connection->ReadMarkOld = Connection->ReadMark;
+        Connection->ReadMark = Consumed;
+        Connection->ReadMarkTime = Now;
+    }
+    return Consumed - Connection->ReadMarkOld;
+}
+
+/* Whether the owner of @Connection reads (see the limits above): it took more than its socket buffer holds, so its
+ * application read (once is enough: ReadProven), and it took something lately (@Read, LibTCPReadLately). The core
+ * lock is held */
+static
+BOOLEAN
+LibTCPOwnerReads(PCONNECTION_ENDPOINT Connection, ULONG Read)
+{
+    ULONG Buffer = LIBTCP_RX_OWNER_BUFFER;
+
+    if (!Connection->AutoTune && Connection->WndTarget > Buffer)
+        Buffer = Connection->WndTarget;
+    if (!Connection->ReadProven && Connection->Consumed > Buffer)
+        Connection->ReadProven = TRUE;
+    return Connection->ReadProven && Read != 0;
+}
+
+/* The connection of a pcb whose data goes to the glue's queue (NULL for one that waits for accept, whose data lwIP
+ * keeps as refused_data, or one whose owner is gone) */
+static
+PCONNECTION_ENDPOINT
+LibTCPRxConnection(struct tcp_pcb *pcb)
+{
+    return (pcb->recv == InternalRecvEventHandler) ? (PCONNECTION_ENDPOINT)pcb->callback_arg : NULL;
+}
+
+/* NITRO_TCP_RX_ADMIT: whether lwIP may take a segment of @Len sequence numbers from @Seqno (@p, its payload) for @pcb.
+ * Called in tcp_receive before the segment is acknowledged or queued; returns 0 to drop it there unacknowledged.
+ * See the limits above. The core lock is held */
+int
+LibTCPReceiveAdmit(struct tcp_pcb *pcb, u32_t Seqno, u32_t Len, struct pbuf *p)
+{
+    PCONNECTION_ENDPOINT Connection;
+    LONG64 Total = LibTCPQueuedMem;
+    ULONG Mem, Held, Read, Allowed;
+    BOOLEAN Take, Reads, Waiting;
+
+    /* Only new data inside the window is decided on: a duplicate, or a segment past the window, lwIP answers with
+       what it expects next, as always */
+    if (!TCP_SEQ_GT(Seqno + Len, pcb->rcv_nxt) || !TCP_SEQ_LT(Seqno, pcb->rcv_nxt + pcb->rcv_wnd))
+        return 1;
+
+    Mem = LibTCPPbufMem(p) + (ULONG)LIBTCP_ENTRY_MEM;
+    if (Total + Mem <= LibTCPRxPressure)
+        return 1;
+
+    Connection = LibTCPRxConnection(pcb);
+    Held = pcb->rx_ooseq_mem + pcb->rx_refused_mem + (Connection ? (ULONG)max(Connection->QueuedBytes, 0) : 0);
+    Read = Connection ? LibTCPReadLately(Connection) : 0;
+    Reads = Connection ? LibTCPOwnerReads(Connection, Read) : FALSE;
+    Allowed = (Read > MAXULONG / 2) ? MAXULONG : 2 * Read;
+    /* The owner waits for data: what arrives goes straight to its receive, unless urgent bytes are on their way to the
+       owner, which the stream waits for (TCPRecvEventHandler). Read without the object lock: a stale answer only
+       decides one segment */
+    Waiting = Connection && !IsListEmpty(&Connection->ReceiveRequest) && !Connection->UrgentCompletion;
+
+    if (Waiting)
+        Take = TRUE;
+    else if (Total + Mem <= LibTCPRxMax)
+        Take = (Held + Mem <= (ULONG)LIBTCP_RX_FLOOR || (Reads && Held + Mem <= Allowed));
+    else
+        Take = (Held == 0 || (Reads && Held + Mem <= max((ULONG)LIBTCP_RX_READER_FLOOR, Allowed)));
+
+    if (!Take)
+        InterlockedIncrement64(&LibTCPRxDropped);
+    return Take;
+}
+
+/* NITRO_TCP_RX_SEG_CHARGE: @seg was made to go on @pcb's out-of-order queue: what it holds is counted until it is
+ * freed (its pbuf may go on to the receive queue, which counts it again then). The core lock is held */
+void
+LibTCPReceiveSegCharge(struct tcp_pcb *pcb, struct tcp_seg *seg)
+{
+    if (!pcb || !seg->p)
+        return;
+    seg->rx_mem = LibTCPPbufMem(seg->p) + sizeof(struct tcp_seg) + 16;
+    seg->rx_pcb = pcb;
+    pcb->rx_ooseq_mem += seg->rx_mem;
+    InterlockedExchangeAdd64(&LibTCPQueuedMem, seg->rx_mem);
+}
+
+/* NITRO_TCP_RX_SEG_RELEASE: the out-of-order segment is freed (its pcb still exists: a pcb's segments are freed before
+ * it is). The core lock is held */
+void
+LibTCPReceiveSegRelease(struct tcp_seg *seg)
+{
+    ASSERT(seg->rx_pcb && seg->rx_pcb->rx_ooseq_mem >= seg->rx_mem);
+    seg->rx_pcb->rx_ooseq_mem -= seg->rx_mem;
+    InterlockedExchangeAdd64(&LibTCPQueuedMem, -(LONG64)seg->rx_mem);
+    seg->rx_mem = 0;
+    seg->rx_pcb = NULL;
+}
+
+/* NITRO_TCP_RX_REFUSED: @pcb's refused_data changed: what is counted for it becomes what it holds now. The core lock
+ * is held */
+void
+LibTCPReceiveRefused(struct tcp_pcb *pcb)
+{
+    ULONG Mem = pcb->refused_data ? LibTCPPbufMem(pcb->refused_data) : 0;
+
+    InterlockedExchangeAdd64(&LibTCPQueuedMem, (LONG64)Mem - (LONG64)pcb->rx_refused_mem);
+    pcb->rx_refused_mem = Mem;
 }
 
 PQUEUE_ENTRY LibTCPDequeuePacket(PCONNECTION_ENDPOINT Connection)
@@ -418,6 +589,23 @@ NTSTATUS LibTCPGetDataFromConnectionQueue(PCONNECTION_ENDPOINT Connection, PUCHA
  * while the application does not read, although SO_RCVBUF reads 64K (measured on Windows 10 22H2) */
 #define LIBTCP_DEFAULT_WINDOW 0x200000
 
+/* A smaller largest window (a later SO_RCVBUF below an earlier one) is reached as the peer uses the window it was
+ * told: rcv_wnd_max goes down to the cap but never below rcv_wnd, which is what the peer may still send. lwIP takes
+ * rcv_wnd == rcv_wnd_max as "nothing unread" (tcp_close_shutdown resets a connection otherwise, where a graceful
+ * disconnect sends FIN) and tcp_recved cuts rcv_wnd to rcv_wnd_max, which would drop segments inside the announced
+ * window. Called where rcv_wnd went down (data came) and before the window opens again. The core lock is held */
+static
+VOID
+LibTCPApplyWindowCap(PCONNECTION_ENDPOINT Connection, PTCP_PCB pcb)
+{
+    if (!Connection->WndCap)
+        return;
+    if (pcb->rcv_wnd_max > Connection->WndCap)
+        pcb->rcv_wnd_max = max(Connection->WndCap, (ULONG)pcb->rcv_wnd);
+    if (pcb->rcv_wnd_max <= Connection->WndCap)
+        Connection->WndCap = 0;
+}
+
 /* Opens the receive window by Bytes (as far as the connection's largest window allows) and announces it
  * once: tcp_recved() announces after each call, so a long run of calls is a burst of window updates. The core
  * lock is held */
@@ -425,8 +613,10 @@ static
 VOID
 LibTCPOpenWindow(PCONNECTION_ENDPOINT Connection, PTCP_PCB pcb, ULONG Bytes)
 {
-    tcpwnd_size_t Room = TCP_WND_MAX(pcb) - pcb->rcv_wnd;
+    tcpwnd_size_t Room;
 
+    LibTCPApplyWindowCap(Connection, pcb);
+    Room = TCP_WND_MAX(pcb) - pcb->rcv_wnd;
     if (pcb->rcv_wnd > TCP_WND_MAX(pcb))
         Room = 0;
 
@@ -532,15 +722,64 @@ LibTCPReturnReceiveCredit(PCONNECTION_ENDPOINT Connection)
     }
 }
 
+/* Lets the window grow with use (the core lock is held). Up to the window asked for (SO_RCVBUF, or
+ * LIBTCP_DEFAULT_WINDOW; WndTarget) the connection keeps the 64K its SYN announced until it uses it: once its owner
+ * has read half of it, or once its peer filled half of it (a default socket takes about 2 MB from a sender while its
+ * owner does not read, as measured on Windows), doubling, while the receive queues hold less than LibTCPRxGrow. A
+ * window of fewer than eight segments doubles past that too: a 64K window of loopback segments (16K) whose owner does
+ * not read cannot announce what AFD took into its buffer (8K, less than a segment, so lwIP waits), and a 200 KB
+ * blocking send to it (64K in AFD's send buffer and 72K in lwIP's) then waited for ever; under pressure what such a
+ * connection holds stays at LIBTCP_RX_FLOOR all the same. Granted at the first byte, a connection that receives a
+ * request now and then would let its peer fill 2 MB at any time.
+ * Past the window asked for, autotuning as Windows does (the same default socket took 2.7 MB from a sender that did
+ * not read and 6.9 MB after it had read 64 MB): when the window shuts while the owner reads, the owner is slower than
+ * the peer for a while (a download written to a file stalls for 0.3 to 1.7 s at a time), and the window doubles, up to
+ * TCP_WND (32 MB), while the queues are below pressure. Before the window shut, such stalls were hidden by a queue
+ * without limit: a 200 MB download ran 30% slower with a 2 MB window and as fast as before with a 32 MB one. An owner
+ * that does not read gets no more. A SO_RCVBUF is kept as asked, as on Windows. A connection on its way down to a
+ * smaller window asked for (WndCap) does not grow */
+static
+VOID
+LibTCPGrowWindow(PCONNECTION_ENDPOINT Connection, PTCP_PCB pcb)
+{
+    ULONG Old = TCP_WND_MAX(pcb), Target = Connection->WndTarget, Want = 0, New;
+
+    if (!Target || Connection->WndCap || !(pcb->flags & TF_WND_SCALE))
+        return;
+
+    if (Old < Target)
+    {
+        /* An owner that read half of it gets the window asked for at once; a peer that filled half of it while the
+           owner did not read, a window twice as large: what many connections filled at the same moment while the
+           queues were small is then one step each, not the whole size asked for */
+        if (Connection->Consumed - Connection->AutoSeen >= Old / 2)
+            Want = Target;
+        else if (pcb->rcv_wnd <= Old / 2 && (LibTCPQueuedMem < LibTCPRxGrow || Old < 8 * (ULONG)pcb->mss))
+            Want = min(Old * 2, Target);
+    }
+    else if (Connection->AutoTune && Old < TCP_WND && pcb->rcv_wnd < 2 * TCP_MSS &&
+             Connection->Consumed != Connection->AutoSeen && LibTCPQueuedMem < LibTCPRxPressure)
+    {
+        Want = min(Old * 2, (ULONG)TCP_WND);
+    }
+
+    if (Want > Old)
+    {
+        Connection->AutoSeen = Connection->Consumed;
+        pcb->rcv_wnd_max = Want;
+        New = TCP_WND_MAX(pcb);
+        if (New > Old)
+            LibTCPOpenWindow(Connection, pcb, New - Old);
+    }
+}
+
 /* Sets the largest receive window of an established connection (SO_RCVBUF, 0 for the default); PASSIVE_LEVEL.
- * A larger window is announced at once. A smaller one (a later SO_RCVBUF below an earlier one) cuts the window
- * left now to it; what the peer sent inside the old window and is still on its way is then dropped and sent
- * again */
+ * A larger window is reached with use (LibTCPGrowWindow). A smaller one (a later SO_RCVBUF below an earlier one) is
+ * reached as the peer uses what it was told (LibTCPApplyWindowCap) */
 NTSTATUS
 LibTCPSetReceiveWindow(PCONNECTION_ENDPOINT Connection, ULONG Size)
 {
     PTCP_PCB pcb;
-    tcpwnd_size_t Old, New;
     NTSTATUS Status = STATUS_UNSUCCESSFUL;
     BOOLEAN Locked = sys_tcpip_core_locked();
 
@@ -549,7 +788,7 @@ LibTCPSetReceiveWindow(PCONNECTION_ENDPOINT Connection, ULONG Size)
 
     Connection->AutoTune = (Size == 0);
     if (Size == 0)
-        Size = (LibTCPQueuedMem < LIBTCP_QUEUE_GROW_LIMIT) ? LIBTCP_DEFAULT_WINDOW : LIBTCP_MIN_WINDOW;
+        Size = LIBTCP_DEFAULT_WINDOW;
     else if (Size < LIBTCP_MIN_WINDOW)
         Size = LIBTCP_MIN_WINDOW;
     if (Size > TCP_WND)
@@ -564,19 +803,25 @@ LibTCPSetReceiveWindow(PCONNECTION_ENDPOINT Connection, ULONG Size)
 
     if (pcb && pcb->state != LISTEN)
     {
-        /* What the peer can use: without window scaling the window stays below 64K whatever the limit */
-        Old = TCP_WND_MAX(pcb);
-        pcb->rcv_wnd_max = Size;
-        New = TCP_WND_MAX(pcb);
+        Connection->WndTarget = Size;
+        Connection->AutoSeen = Connection->Consumed;
 
-        if (New > Old)
-        {
-            LibTCPOpenWindow(Connection, pcb, New - Old);
-        }
         /* A smaller SO_RCVBUF does not take back what was announced: the peer has data in flight inside
          * the window it was given, and a segment that no longer fits is dropped and comes back only by
          * retransmission with backed-off timeouts (a transfer that stalled for 20 s). The window shrinks
          * as segments arrive and is given back only up to the new limit (LibTCPOpenWindow) */
+        if (Size < pcb->rcv_wnd_max)
+        {
+            Connection->WndCap = Size;
+            LibTCPApplyWindowCap(Connection, pcb);
+        }
+        else
+        {
+            /* A smaller window asked for before is superseded by this one; data that came while the connection
+               waited for accept may have used the first window already */
+            Connection->WndCap = 0;
+            LibTCPGrowWindow(Connection, pcb);
+        }
         Connection->RecvWndNow = pcb->rcv_wnd;
         Connection->RecvWndMax = TCP_WND_MAX(pcb);
 
@@ -687,22 +932,9 @@ InternalRecvEventHandler(void *arg, PTCP_PCB pcb, struct pbuf *p, const err_t er
             !LoopDataFollows(pcb))
             tcp_ack_now(pcb);
 
-        /* Autotuning, as Windows does (the same default socket took 2.7 MB from a sender that did not read and
-         * 6.9 MB after it had read 64 MB): when the window shuts while the owner reads, the owner is slower
-         * than the peer for a while (a download written to a file stalls for 0.3 to 1.7 s at a time), and the
-         * window doubles, up to TCP_WND (32 MB). Before the window shut, such stalls were hidden by a queue
-         * without limit: a 200 MB download ran 30% slower with a 2 MB window and as fast as before with a
-         * 32 MB one. An owner that does not read gets no more. A SO_RCVBUF is kept as asked, as on Windows. */
-        if (Connection->AutoTune && (pcb->flags & TF_WND_SCALE) && pcb->rcv_wnd < 2 * TCP_MSS &&
-            Connection->Consumed != Connection->AutoSeen && pcb->rcv_wnd_max < TCP_WND &&
-            LibTCPQueuedMem < LIBTCP_QUEUE_GROW_LIMIT)
-        {
-            ULONG Old = pcb->rcv_wnd_max;
-
-            Connection->AutoSeen = Connection->Consumed;
-            pcb->rcv_wnd_max = min(Old * 2, (ULONG)TCP_WND);
-            LibTCPOpenWindow(Connection, pcb, pcb->rcv_wnd_max - Old);
-        }
+        /* The window shrank by what came: a smaller window asked for comes closer, or the window grows with use */
+        LibTCPApplyWindowCap(Connection, pcb);
+        LibTCPGrowWindow(Connection, pcb);
 
         Connection->RecvWndNow = pcb->rcv_wnd;
         Connection->RecvWndMax = TCP_WND_MAX(pcb);

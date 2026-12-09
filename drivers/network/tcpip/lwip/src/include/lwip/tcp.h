@@ -330,6 +330,12 @@ struct tcp_pcb {
   /* NitroOS: a segment of this pcb was refused by the full loopback queue: the round of ip/network/loopback.c's
      LoopKickSenders that first found it waiting (0: not waiting). The waiting ones are let in oldest first */
   u32_t loop_wait;
+#ifdef NITRO_TCP_RX_ADMIT
+  /* NitroOS: the nonpaged pool counted for this pcb's out-of-order segments and for its refused_data
+     (ip/lwip_glue/tcp.c) */
+  u32_t rx_ooseq_mem;
+  u32_t rx_refused_mem;
+#endif
 
   /* fast retransmit/recovery */
   u8_t dupacks;

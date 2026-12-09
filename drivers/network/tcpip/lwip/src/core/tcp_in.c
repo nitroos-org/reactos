@@ -697,6 +697,9 @@ tcp_input(struct pbuf *p, struct netif *inp)
             }
 #endif /* TCP_QUEUE_OOSEQ && LWIP_WND_SCALE */
             pcb->refused_data = recv_data;
+#ifdef NITRO_TCP_RX_REFUSED
+            NITRO_TCP_RX_REFUSED(pcb);
+#endif
             LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_input: keep incoming packet, because pcb is \"full\"\n"));
 #if TCP_QUEUE_OOSEQ && LWIP_WND_SCALE
             break;
@@ -1759,6 +1762,21 @@ tcp_receive(struct tcp_pcb *pcb)
      further unless the pcb already received a FIN.
      (RFC 793, chapter 3.9, "SEGMENT ARRIVES" in states CLOSE-WAIT, CLOSING,
      LAST-ACK and TIME-WAIT: "Ignore the segment text.") */
+#ifdef NITRO_TCP_RX_ADMIT
+  /* NitroOS: under memory pressure a segment with new data inside the window is taken only if its connection's owner
+     reads (ip/lwip_glue/tcp.c). One that is not taken is dropped here, before anything of it is looked at (urgent
+     pointer, FIN, out-of-order queue) and before rcv_nxt moves: nothing of it is acknowledged, and its sender sends it
+     again. The acknowledgement sent at once names rcv_nxt, the data before it, as for a segment that came out of order:
+     the sender learns that this data is missing (duplicate acknowledgements: it resends at once and halves its rate)
+     rather than waiting for its retransmission timer, which a reader whose segments were dropped otherwise waited for
+     with every burst. Its acknowledgement field was used above */
+  if ((tcplen > 0) && (pcb->state < CLOSE_WAIT) && inseg.p->tot_len > 0 &&
+      !NITRO_TCP_RX_ADMIT(pcb, seqno, tcplen, inseg.p)) {
+    TCP_STATS_INC(tcp.drop);
+    tcp_ack_now(pcb);
+    return;
+  }
+#endif
   if ((tcplen > 0) && (pcb->state < CLOSE_WAIT)) {
     /* This code basically does three things:
 
