@@ -471,6 +471,11 @@ static int fs_flush_cmp(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+/* The most that fs_flush holds in memory for the sectors it changes at a time */
+#ifndef FS_FLUSH_CHUNK
+#define FS_FLUSH_CHUNK (32u << 20)
+#endif
+
 /* One read or write of len bytes at pos, in transfers of at most 1 MiB */
 static void fs_flush_io(int do_write, off_t pos, unsigned char *p, size_t len)
 {
@@ -506,7 +511,8 @@ static void fs_flush(void)
     off_t *starts, span_start;
     size_t span_len;
     unsigned char *buf;
-    const size_t chunk_sectors = (32u << 20) / fs_sector;
+    size_t buf_sectors;
+    const size_t chunk_sectors = FS_FLUSH_CHUNK / fs_sector;
 
     for (this = changes; this; this = this->next) {
 	fs_span(this->pos, this->size, &span_start, &span_len);
@@ -527,7 +533,9 @@ static void fs_flush(void)
 		starts[unique++] = starts[i];
 	}
 
-	buf = alloc((int)(chunk_sectors * fs_sector));
+	/* Only as much as the touched sectors need: autochk runs at boot, also on machines with little memory */
+	buf_sectors = unique < chunk_sectors ? unique : chunk_sectors;
+	buf = alloc((int)(buf_sectors * fs_sector));
 	for (first = 0; first < unique; first += count) {
 	    count = unique - first < chunk_sectors ? unique - first : chunk_sectors;
 
