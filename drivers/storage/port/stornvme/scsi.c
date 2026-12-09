@@ -780,8 +780,22 @@ NvmeReadWrite(
 
     Cmd.Cdw12 = (Blocks - 1) | (Fua ? NVME_RW_FUA : 0);
 
+    if (Write && Fua)
+        Ext->FuaWrites++;
+
     if (!NvmeSubmitSrbCommand(Ext, &Ext->IoQueue, &Cmd, Srb, SlotKindSrb, 0, TRUE))
+    {
         NvmeCompleteSrb(Ext, Srb, 0xFF);
+        return;
+    }
+
+    /* A write counts when it is issued and when it ends (see NVME_NAMESPACE.Events) */
+    if (Write)
+    {
+        Ns->Events++;
+        Ns->InFlight++;
+        NvmeTrackCommand(Ext, &Cmd, NVME_OP_WRITE, Ns);
+    }
 }
 
 /* FLUSH / UNMAP **************************************************************/
@@ -803,13 +817,32 @@ NvmeFlushNamespace(
         return;
     }
 
+    /* One flush request of the disk class driver arrives as two (SYNCHRONIZE CACHE, then SRB_FUNCTION_FLUSH),
+       the second after the first has completed. When nothing was written to the namespace since a flush that
+       has completed was sent, and no write is outstanding, that flush already made everything durable that
+       the controller could hold: the request is done without a command to the device. Any write issued since,
+       one that was in flight then and has ended since, or one that is still outstanding goes to the device as
+       before. */
+    if (Ns->CoveredValid && Ns->Events == Ns->Covered && Ns->InFlight == 0)
+    {
+        Srb->DataTransferLength = 0;
+        Ext->FlushesSkipped++;
+        NvmeCompleteSrb(Ext, Srb, SRB_STATUS_SUCCESS);
+        return;
+    }
+
     Cmd.Opcode = NVME_CMD_FLUSH;
     Cmd.Nsid = Ns->Nsid;
     Srb->DataTransferLength = 0;
     Ext->Flushes++;
 
     if (!NvmeSubmitSrbCommand(Ext, &Ext->IoQueue, &Cmd, Srb, SlotKindSrb, 0, FALSE))
+    {
         NvmeCompleteSrb(Ext, Srb, 0xFF);
+        return;
+    }
+
+    NvmeTrackCommand(Ext, &Cmd, NVME_OP_FLUSH, Ns);
 }
 
 VOID
@@ -924,7 +957,15 @@ NvmeUnmap(
     Cmd.Prp1 = Ext->IoQueue.SlotDmaPa.QuadPart + (ULONGLONG)Slot * NVME_SLOT_DMA_BYTES;
 
     if (!NvmeSubmitSrbCommand(Ext, &Ext->IoQueue, &Cmd, Srb, SlotKindSrb, 0, FALSE))
+    {
         NvmeCompleteSrb(Ext, Srb, 0xFF);
+        return;
+    }
+
+    /* a deallocate changes the medium like a write does */
+    Ns->Events++;
+    Ns->InFlight++;
+    NvmeTrackCommand(Ext, &Cmd, NVME_OP_WRITE, Ns);
 }
 
 /* OTHER COMMANDS *************************************************************/
