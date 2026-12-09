@@ -1844,6 +1844,62 @@ Quit:
     return Status;
 }
 
+#if defined(_M_AMD64)
+/*
+ * Media for computers with UEFI Secure Boot carry a shim at \efi\boot\bootx64.efi: the first stage, signed by a key
+ * that the firmware trusts. The shim starts the loader from the file grubx64.efi in its own directory (the second
+ * stage, signed by a key the user enrolled) and, when that one is refused, the key manager mmx64.efi. They go next
+ * to the shim, in both directories. Media without them (no Secure Boot support) copy nothing here.
+ */
+static
+NTSTATUS
+InstallEfiCompanionFiles(
+    _In_ PCUNICODE_STRING SystemRootPath,
+    _In_ PCUNICODE_STRING SourceRootPath,
+    _In_ BOOLEAN KeepFallback)
+{
+    static PCWSTR const CompanionFiles[] = { L"grubx64.efi", L"mmx64.efi" };
+    WCHAR SrcPath[MAX_PATH];
+    WCHAR DstPath[MAX_PATH];
+    WCHAR Name[MAX_PATH];
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(CompanionFiles); ++i)
+    {
+        NTSTATUS Status;
+
+        CombinePaths(Name, ARRAYSIZE(Name), 2, L"\\efi\\boot", CompanionFiles[i]);
+        CombinePaths(SrcPath, ARRAYSIZE(SrcPath), 2, SourceRootPath->Buffer, Name);
+        if (!DoesFileExist(NULL, SrcPath))
+            continue;
+
+        CombinePaths(Name, ARRAYSIZE(Name), 2, L"EFI\\NITROOS", CompanionFiles[i]);
+        CombinePaths(DstPath, ARRAYSIZE(DstPath), 2, SystemRootPath->Buffer, Name);
+        DPRINT1("Copy: %S ==> %S\n", SrcPath, DstPath);
+        Status = SetupCopyFile(SrcPath, DstPath, FALSE);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("SetupCopyFile() failed (Status 0x%08lx)\n", Status);
+            return Status;
+        }
+
+        if (KeepFallback)
+            continue;
+
+        CombinePaths(Name, ARRAYSIZE(Name), 2, L"EFI\\BOOT", CompanionFiles[i]);
+        CombinePaths(DstPath, ARRAYSIZE(DstPath), 2, SystemRootPath->Buffer, Name);
+        DPRINT1("Copy: %S ==> %S\n", SrcPath, DstPath);
+        Status = SetupCopyFile(SrcPath, DstPath, FALSE);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("SetupCopyFile() failed (Status 0x%08lx)\n", Status);
+            return Status;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+#endif
+
 /*
  * UEFI computers: put the UEFI boot loader on the EFI system partition, in
  * its own directory \EFI\NITROOS, and at \EFI\BOOT\BOOTX64.EFI, the
@@ -1931,6 +1987,12 @@ InstallEfiBootFiles(
             return Status;
         }
     }
+
+#if defined(_M_AMD64)
+    Status = InstallEfiCompanionFiles(SystemRootPath, SourceRootPath, KeepFallback);
+    if (!NT_SUCCESS(Status))
+        return Status;
+#endif
 
     if (DoesFileExist_2(SystemRootPath->Buffer, L"freeldr.ini"))
     {

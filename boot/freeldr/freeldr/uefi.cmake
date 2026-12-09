@@ -117,6 +117,7 @@ spec2def(uefildr.exe freeldr.spec)
 list(APPEND UEFILDR_BASE_SOURCE
     include/arch/uefi/uefildr.h
     arch/uefi/uefildr.c
+    arch/uefi/sbat.c
     bootmgr.c
     ${FREELDR_BASE_SOURCE})
 
@@ -138,15 +139,22 @@ if(ARCH STREQUAL "amd64")
     set_image_base(uefildr 0x10000)
 endif()
 
+# Nothing refers to the SBAT metadata (arch/uefi/sbat.c): name it, so that the linker's section garbage collection keeps it
+if(ARCH STREQUAL "i386")
+    set(UEFILDR_SBAT_SYMBOL _UefiLoaderSbat)
+else()
+    set(UEFILDR_SBAT_SYMBOL UefiLoaderSbat)
+endif()
+
 if(MSVC)
 if(NOT ARCH STREQUAL "arm")
     target_link_options(uefildr PRIVATE /DYNAMICBASE:NO)
 endif()
-    target_link_options(uefildr PRIVATE /NXCOMPAT:NO /ignore:4078 /ignore:4254 /DRIVER)
+    target_link_options(uefildr PRIVATE /NXCOMPAT:NO /ignore:4078 /ignore:4254 /DRIVER /INCLUDE:${UEFILDR_SBAT_SYMBOL})
     # We don't need hotpatching
     remove_target_compile_option(uefildr "/hotpatch")
 else()
-    target_link_options(uefildr PRIVATE -Wl,--exclude-all-symbols,--file-alignment,0x200,--section-alignment,0x200)
+    target_link_options(uefildr PRIVATE -Wl,--exclude-all-symbols,--file-alignment,0x200,--section-alignment,0x200,--undefined=${UEFILDR_SBAT_SYMBOL})
     # Strip everything, including rossym data
     add_custom_command(TARGET uefildr
                     POST_BUILD
