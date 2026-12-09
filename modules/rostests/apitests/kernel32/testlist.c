@@ -25,6 +25,7 @@ extern void func_Wow64ThreadSegments(void);
 extern void func_Wow64ThreadLifetime(void);
 extern void func_Wow64ThreadExitProcess(void);
 extern void func_Wow64Run(void);
+extern void func_Wow64ContextLies(void);
 extern void func_Wow64StartContext(void);
 extern void func_Wow64SystemDlls(void);
 extern void func_Wow64ReviewFixes(void);
@@ -363,6 +364,7 @@ const struct test winetest_testlist[] =
     { "Wow64RemoteThread", func_Wow64RemoteThread },
     { "Wow64Process", func_Wow64Process },
     { "Wow64Run", func_Wow64Run },
+    { "Wow64ContextLies", func_Wow64ContextLies },
     { "Wow64StartContext", func_Wow64StartContext },
     { "Wow64SystemDlls", func_Wow64SystemDlls },
     { "Wow64ReviewFixes", func_Wow64ReviewFixes },
