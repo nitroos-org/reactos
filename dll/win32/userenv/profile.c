@@ -517,7 +517,8 @@ BOOL
 RestoreProfileListEntry(
     _In_ HANDLE hToken,
     _In_ PCWSTR pszSidString,
-    _In_ PCWSTR pszProfileDir)
+    _In_ PCWSTR pszProfileDir,
+    _In_opt_ PCWSTR pszRawPath)
 {
     WCHAR szKey[MAX_PATH], szRaw[MAX_PATH], szPath[MAX_PATH];
     PTOKEN_USER pUser = NULL;
@@ -535,21 +536,32 @@ RestoreProfileListEntry(
     if (!GetTokenInformation(hToken, TokenUser, pUser, dwLength, &dwLength))
         goto done;
 
-    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                            L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
-                            0, KEY_QUERY_VALUE, &hList);
-    if (dwError != ERROR_SUCCESS)
-        goto done;
-    dwLength = sizeof(szRaw);
-    dwError = RegQueryValueExW(hList, L"ProfilesDirectory", NULL, &dwType, (LPBYTE)szRaw, &dwLength);
-    RegCloseKey(hList);
-    if (dwError != ERROR_SUCCESS || (dwType != REG_SZ && dwType != REG_EXPAND_SZ))
-        goto done;
+    if (pszRawPath && *pszRawPath)
+    {
+        /* The folder is not below the profiles directory (a service account's is below ServiceProfiles): the entry names it by its own path */
+        if (FAILED(StringCchCopyW(szPath, ARRAYSIZE(szPath), pszRawPath)))
+            goto done;
+    }
+    else
+    {
+        dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                                L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
+                                0, KEY_QUERY_VALUE, &hList);
+        if (dwError != ERROR_SUCCESS)
+            goto done;
+        dwLength = sizeof(szRaw);
+        dwError = RegQueryValueExW(hList, L"ProfilesDirectory", NULL, &dwType, (LPBYTE)szRaw, &dwLength);
+        RegCloseKey(hList);
+        if (dwError != ERROR_SUCCESS || (dwType != REG_SZ && dwType != REG_EXPAND_SZ))
+            goto done;
 
-    pszLeaf = wcsrchr(pszProfileDir, L'\\');
-    pszLeaf = pszLeaf ? pszLeaf + 1 : pszProfileDir;
-    if (FAILED(StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\%s", szRaw, pszLeaf)) ||
-        FAILED(StringCchPrintfW(szKey, ARRAYSIZE(szKey),
+        pszLeaf = wcsrchr(pszProfileDir, L'\\');
+        pszLeaf = pszLeaf ? pszLeaf + 1 : pszProfileDir;
+        if (FAILED(StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\%s", szRaw, pszLeaf)))
+            goto done;
+    }
+
+    if (FAILED(StringCchPrintfW(szKey, ARRAYSIZE(szKey),
                                 L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\%s",
                                 pszSidString)))
         goto done;
@@ -3063,6 +3075,7 @@ LoadUserProfileW(
     BOOL bForeign = FALSE;
     BOOL bService = FALSE;
     BOOL bUserDirectory = TRUE;
+    WCHAR szRawServicePath[MAX_PATH] = L"";
     BOOL ret = FALSE;
 
     DPRINT("LoadUserProfileW(%p %p)\n", hToken, lpProfileInfo);
@@ -3124,7 +3137,6 @@ LoadUserProfileW(
             /* Build a default user profile path: the folder of a service account is below ServiceProfiles */
             PSID pTokenSid = GetUserSid(hToken);
             PCWSTR pszServiceName = pTokenSid ? GetServiceProfileName(pTokenSid) : NULL;
-            WCHAR szRawServicePath[MAX_PATH];
 
             if (pTokenSid)
                 LocalFree(pTokenSid);
@@ -3234,7 +3246,7 @@ LoadUserProfileW(
                 }
                 else
                 {
-                    RestoreProfileListEntry(hToken, SidString.Buffer, szUserHivePath);
+                    RestoreProfileListEntry(hToken, SidString.Buffer, szUserHivePath, bService ? szRawServicePath : NULL);
                 }
                 if (pAccount)
                     LocalFree(pAccount);
