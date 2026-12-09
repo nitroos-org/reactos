@@ -463,28 +463,139 @@ void fs_write(off_t pos, int size, void *data)
     last = new;
 }
 
+#ifdef __REACTOS__
+static int fs_flush_cmp(const void *a, const void *b)
+{
+    off_t x = *(const off_t *)a, y = *(const off_t *)b;
+
+    return (x > y) - (x < y);
+}
+
+/*
+ * The most that fs_flush holds in memory for the sectors it changes at a time. Measured on a page file of 3.9 GB
+ * whose chain was released (16 000 FAT sectors, 8 MiB): 32 MiB, 4 MiB and 1 MiB take the same time (8.3 to 8.5 s
+ * of chkdsk), 256 KiB is 0.6 s slower: the changes are applied once per chunk.
+ */
+#ifndef FS_FLUSH_CHUNK
+#define FS_FLUSH_CHUNK (1u << 20)
+#endif
+
+/* One read or write of len bytes at pos, in transfers of at most 1 MiB */
+static void fs_flush_io(int do_write, off_t pos, unsigned char *p, size_t len)
+{
+    while (len) {
+	size_t n = len < (1u << 20) ? len : (1u << 20);
+	int got;
+
+	if (lseek(fd, pos, 0) != pos) pdie("Seek to %lld", (long long)pos);
+	got = do_write ? write(fd, p, (unsigned int)n) : read(fd, p, (unsigned int)n);
+	if (got < 0) pdie("%s %d bytes at %lld", do_write ? "Write" : "Read", (int)n, (long long)pos);
+	if ((size_t)got != n) die("%s %d bytes instead of %d at %lld", do_write ? "Wrote" : "Read", got, (int)n, (long long)pos);
+	pos += (off_t)n;
+	p += n;
+	len -= n;
+    }
+}
+#endif
+
 static void fs_flush(void)
 {
 #ifdef __REACTOS__
 
+    /*
+     * The queued changes are applied to the volume sector by sector, not one change at a time: a change of one FAT
+     * entry (4 bytes, twice, one per FAT copy) made a read and a write of a whole sector each, so releasing the
+     * clusters of a page file that is longer than its size (hundreds of thousands of entries) took minutes of device
+     * I/O. Every sector that a change touches is read once (runs of neighbouring sectors in one read), the changes
+     * are applied to it in the order they were queued, and it is written once (runs in one write). The volume ends
+     * up with the same bytes as with the changes applied one by one.
+     */
     CHANGE *this;
-    int old_write_immed = (FsCheckFlags & FSCHECK_IMMEDIATE_WRITE);
+    size_t spans = 0, n = 0, unique = 0, first, count, i, j;
+    off_t *starts, span_start;
+    size_t span_len;
+    unsigned char *buf;
+    size_t buf_sectors;
+    const size_t chunk_sectors = FS_FLUSH_CHUNK / fs_sector;
 
-    /* Disable writes to the list now */
-    FsCheckFlags |= FSCHECK_IMMEDIATE_WRITE;
+    for (this = changes; this; this = this->next) {
+	fs_span(this->pos, this->size, &span_start, &span_len);
+	spans += span_len / fs_sector;
+    }
+    if (spans) {
+	if (spans > (size_t)0x7fffffff / sizeof(*starts))
+	    die("Too many changes to write");
+	starts = alloc((int)(spans * sizeof(*starts)));
+	for (this = changes; this; this = this->next) {
+	    fs_span(this->pos, this->size, &span_start, &span_len);
+	    for (i = 0; i < span_len; i += fs_sector)
+		starts[n++] = span_start + (off_t)i;
+	}
+	qsort(starts, n, sizeof(*starts), fs_flush_cmp);
+	for (i = 0; i < n; i++) {
+	    if (!i || starts[i] != starts[unique - 1])
+		starts[unique++] = starts[i];
+	}
+
+	/* Only as much as the touched sectors need: autochk runs at boot, also on machines with little memory */
+	buf_sectors = unique < chunk_sectors ? unique : chunk_sectors;
+	buf = alloc((int)(buf_sectors * fs_sector));
+	for (first = 0; first < unique; first += count) {
+	    count = unique - first < chunk_sectors ? unique - first : chunk_sectors;
+
+	    /* Read the sectors of this chunk, a run of neighbouring sectors at a time */
+	    for (i = 0; i < count; i = j) {
+		for (j = i + 1; j < count && starts[first + j] == starts[first + j - 1] + (off_t)fs_sector; j++)
+		    ;
+		fs_flush_io(0, starts[first + i], buf + i * fs_sector, (j - i) * fs_sector);
+	    }
+
+	    /* Apply the changes that fall into the chunk, in the order they were queued */
+	    for (this = changes; this; this = this->next) {
+		fs_span(this->pos, this->size, &span_start, &span_len);
+		for (i = 0; i < span_len; i += fs_sector) {
+		    off_t s = span_start + (off_t)i, lo, hi;
+		    size_t lo_idx = 0, hi_idx = count;
+		    unsigned char *dst;
+
+		    /* The sector's place in the chunk (binary search on the sorted starts) */
+		    while (lo_idx < hi_idx) {
+			size_t mid = (lo_idx + hi_idx) / 2;
+			if (starts[first + mid] < s)
+			    lo_idx = mid + 1;
+			else
+			    hi_idx = mid;
+		    }
+		    if (lo_idx >= count || starts[first + lo_idx] != s)
+			continue;
+		    dst = buf + lo_idx * fs_sector;
+
+		    /* The part of the change that lies in this sector */
+		    lo = s > this->pos ? s : this->pos;
+		    hi = s + (off_t)fs_sector < this->pos + this->size ? s + (off_t)fs_sector : this->pos + this->size;
+		    memcpy(dst + (lo - s), (unsigned char *)this->data + (lo - this->pos), (size_t)(hi - lo));
+		}
+	    }
+
+	    /* Write the sectors back */
+	    for (i = 0; i < count; i = j) {
+		for (j = i + 1; j < count && starts[first + j] == starts[first + j - 1] + (off_t)fs_sector; j++)
+		    ;
+		fs_flush_io(1, starts[first + i], buf + i * fs_sector, (j - i) * fs_sector);
+	    }
+	}
+	free(buf);
+	free(starts);
+	did_change = 1;
+    }
 
     while (changes) {
 	this = changes;
 	changes = changes->next;
-
-    fs_write(this->pos, this->size, this->data);
-
 	free(this->data);
 	free(this);
     }
-
-    /* Restore values */
-    if (!old_write_immed) FsCheckFlags ^= FSCHECK_IMMEDIATE_WRITE;
+    last = NULL;
 
 #else
     CHANGE *this;
