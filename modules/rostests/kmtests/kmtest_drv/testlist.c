@@ -115,6 +115,7 @@ KMT_TESTFUNC Test_KeSpinLock;
 KMT_TESTFUNC Test_KeTimer;
 KMT_TESTFUNC Test_KeClockTime;
 KMT_TESTFUNC Test_KeDelayExecution;
+KMT_TESTFUNC Test_KeWaitApcTimeout;
 KMT_TESTFUNC Test_KernelType;
 KMT_TESTFUNC Test_MmDbgCopyHigh;
 KMT_TESTFUNC Test_MmMapIoSpace;
@@ -315,6 +316,7 @@ const KMT_TEST TestList[] =
     { "KeTimer",                            Test_KeTimer },
     { "KeClockTime",                        Test_KeClockTime },
     { "KeDelayExecution",                   Test_KeDelayExecution },
+    { "KeWaitApcTimeout",                   Test_KeWaitApcTimeout },
     { "-KernelType",                        Test_KernelType },
     { "MmDbgCopyHigh",                      Test_MmDbgCopyHigh },
     { "MmMapIoSpace",                       Test_MmMapIoSpace },
