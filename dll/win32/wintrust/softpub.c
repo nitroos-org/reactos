@@ -354,6 +354,20 @@ static BOOL SOFTPUB_IsBuiltinSubject(const GUID *subject)
     return FALSE;
 }
 
+/* Whether the signed message's inner content type is SpcIndirectData */
+static BOOL SOFTPUB_IsIndirectDataContent(CRYPT_PROVIDER_DATA *data)
+{
+    char oid[64];
+    DWORD size = sizeof(oid);
+
+    if (!data->hMsg || !data->pPDSip->psIndirectData)
+        return FALSE;
+    if (!CryptMsgGetParam(data->hMsg, CMSG_INNER_CONTENT_TYPE_PARAM, 0, oid, &size) || !size || size > sizeof(oid))
+        return FALSE;
+    oid[size - 1] = 0;
+    return !strcmp(oid, SPC_INDIRECT_DATA_OBJID);
+}
+
 static DWORD SOFTPUB_VerifyImageHash(CRYPT_PROVIDER_DATA *data, HANDLE file)
 {
     SPC_INDIRECT_DATA_CONTENT *indirect = (SPC_INDIRECT_DATA_CONTENT *)data->pPDSip->psIndirectData;
@@ -363,6 +377,17 @@ static DWORD SOFTPUB_VerifyImageHash(CRYPT_PROVIDER_DATA *data, HANDLE file)
     HCRYPTPROV prov = data->hProv;
     HCRYPTHASH hash = 0;
     ALG_ID algID;
+
+    /* The decoded content is an SpcIndirectDataContent only if the message says so: any other content type
+     * describes no digest of the subject. A catalog's content is a certificate trust list, checked elsewhere. */
+    if (!SOFTPUB_IsIndirectDataContent(data))
+    {
+        static const GUID catalog = {0xde351a43, 0x8e59, 0x11d0, {0x8c, 0x47, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee}};
+
+        if (data->pWintrustData->dwUnionChoice != WTD_CHOICE_BLOB && IsEqualGUID(&data->pPDSip->gSubject, &catalog))
+            return ERROR_SUCCESS;
+        return TRUST_E_BAD_DIGEST;
+    }
 
     if (((ULONG_PTR)indirect->Data.pszObjId >> 16) == 0 ||
         strcmp(indirect->Data.pszObjId, SPC_PE_IMAGE_DATA_OBJID))
