@@ -1487,6 +1487,25 @@ err:
     return hr;
 }
 
+#ifdef __REACTOS__
+HRESULT WINAPI CreateProxyFromTypeInfo(ITypeInfo *typeinfo, IUnknown *outer,
+        REFIID iid, IRpcProxyBuffer **proxy_buffer, void **out);
+HRESULT WINAPI CreateStubFromTypeInfo(ITypeInfo *typeinfo, REFIID iid,
+        IUnknown *server, IRpcStubBuffer **stub_buffer);
+
+/* The type information of the interface an interface derives from, or NULL */
+static ITypeInfo *get_parent_typeinfo(ITypeInfo *typeinfo)
+{
+    ITypeInfo *parentinfo;
+    HREFTYPE reftype;
+
+    if (FAILED(ITypeInfo_GetRefTypeOfImplType(typeinfo, 0, &reftype)) ||
+        FAILED(ITypeInfo_GetRefTypeInfo(typeinfo, reftype, &parentinfo)))
+        return NULL;
+    return parentinfo;
+}
+#endif
+
 static void init_stub_desc(MIDL_STUB_DESC *desc)
 {
     desc->pfnAllocate = NdrOleAllocate;
@@ -1539,8 +1558,13 @@ static const IRpcProxyBufferVtbl typelib_proxy_vtbl =
     StdProxy_Disconnect,
 };
 
+#ifdef __REACTOS__
+static HRESULT typelib_proxy_init(struct typelib_proxy *proxy, IUnknown *outer,
+        ULONG count, const GUID *parentiid, ITypeInfo *parentinfo, IRpcProxyBuffer **proxy_buffer, void **out)
+#else
 static HRESULT typelib_proxy_init(struct typelib_proxy *proxy, IUnknown *outer,
         ULONG count, const GUID *parentiid, IRpcProxyBuffer **proxy_buffer, void **out)
+#endif
 {
     if (!fill_stubless_table((IUnknownVtbl *)proxy->proxy_vtbl->Vtbl, count))
         return E_OUTOFMEMORY;
@@ -1557,6 +1581,13 @@ static HRESULT typelib_proxy_init(struct typelib_proxy *proxy, IUnknown *outer,
     {
         HRESULT hr = create_proxy(parentiid, NULL, &proxy->proxy.base_proxy,
                 (void **)&proxy->proxy.base_object);
+#ifdef __REACTOS__
+        /* A base interface without a proxy of its own in the registry (it is only described in the type library
+           of the derived interface) gets its proxy from its type information */
+        if (hr == REGDB_E_IIDNOTREG && parentinfo)
+            hr = CreateProxyFromTypeInfo(parentinfo, NULL, parentiid, &proxy->proxy.base_proxy,
+                    (void **)&proxy->proxy.base_object);
+#endif
         if (FAILED(hr)) return hr;
     }
 
@@ -1573,6 +1604,9 @@ HRESULT WINAPI CreateProxyFromTypeInfo(ITypeInfo *typeinfo, IUnknown *outer,
     struct typelib_proxy *proxy;
     WORD funcs, parentfuncs, i;
     ITypeInfo *real_typeinfo;
+#ifdef __REACTOS__
+    ITypeInfo *parentinfo;
+#endif
     GUID parentiid;
     HRESULT hr;
 
@@ -1610,6 +1644,9 @@ HRESULT WINAPI CreateProxyFromTypeInfo(ITypeInfo *typeinfo, IUnknown *outer,
 
     hr = build_format_strings(real_typeinfo, funcs, parentfuncs, &proxy->stub_desc.pFormatTypes,
             &proxy->proxy_info.ProcFormatString, &proxy->offset_table);
+#ifdef __REACTOS__
+    parentinfo = (SUCCEEDED(hr) && !IsEqualGUID(&parentiid, &IID_IUnknown)) ? get_parent_typeinfo(real_typeinfo) : NULL;
+#endif
     ITypeInfo_Release(real_typeinfo);
     if (FAILED(hr))
     {
@@ -1619,7 +1656,13 @@ HRESULT WINAPI CreateProxyFromTypeInfo(ITypeInfo *typeinfo, IUnknown *outer,
     }
     proxy->proxy_info.FormatStringOffset = &proxy->offset_table[-3];
 
+#ifdef __REACTOS__
+    hr = typelib_proxy_init(proxy, outer, funcs + parentfuncs, &parentiid, parentinfo, proxy_buffer, out);
+    if (parentinfo)
+        ITypeInfo_Release(parentinfo);
+#else
     hr = typelib_proxy_init(proxy, outer, funcs + parentfuncs, &parentiid, proxy_buffer, out);
+#endif
     if (FAILED(hr))
     {
         free((void *)proxy->stub_desc.pFormatTypes);
@@ -1671,8 +1714,13 @@ static ULONG WINAPI typelib_stub_Release(IRpcStubBuffer *iface)
     return refcount;
 }
 
+#ifdef __REACTOS__
+static HRESULT typelib_stub_init(struct typelib_stub *stub, IUnknown *server,
+        const GUID *parentiid, ITypeInfo *parentinfo, IRpcStubBuffer **stub_buffer)
+#else
 static HRESULT typelib_stub_init(struct typelib_stub *stub, IUnknown *server,
         const GUID *parentiid, IRpcStubBuffer **stub_buffer)
+#endif
 {
     HRESULT hr;
 
@@ -1690,6 +1738,12 @@ static HRESULT typelib_stub_init(struct typelib_stub *stub, IUnknown *server,
     {
         stub->stub.base_obj.lpVtbl = get_delegating_vtbl(stub->stub_vtbl.header.DispatchTableCount);
         hr = create_stub(parentiid, &stub->stub.base_obj, &stub->stub.base_stub);
+#ifdef __REACTOS__
+        /* A base interface without a stub of its own in the registry (it is only described in the type library
+           of the derived interface) gets its stub from its type information */
+        if (hr == REGDB_E_IIDNOTREG && parentinfo)
+            hr = CreateStubFromTypeInfo(parentinfo, parentiid, &stub->stub.base_obj, &stub->stub.base_stub);
+#endif
         if (FAILED(hr))
         {
             IUnknown_Release(stub->stub.stub_buffer.pvServerObject);
@@ -1710,6 +1764,9 @@ HRESULT WINAPI CreateStubFromTypeInfo(ITypeInfo *typeinfo, REFIID iid,
     WORD funcs, parentfuncs, i;
     struct typelib_stub *stub;
     ITypeInfo *real_typeinfo;
+#ifdef __REACTOS__
+    ITypeInfo *parentinfo;
+#endif
     GUID parentiid;
     HRESULT hr;
 
@@ -1732,6 +1789,9 @@ HRESULT WINAPI CreateStubFromTypeInfo(ITypeInfo *typeinfo, REFIID iid,
 
     hr = build_format_strings(real_typeinfo, funcs, parentfuncs, &stub->stub_desc.pFormatTypes,
             &stub->server_info.ProcString, &stub->offset_table);
+#ifdef __REACTOS__
+    parentinfo = (SUCCEEDED(hr) && !IsEqualGUID(&parentiid, &IID_IUnknown)) ? get_parent_typeinfo(real_typeinfo) : NULL;
+#endif
     ITypeInfo_Release(real_typeinfo);
     if (FAILED(hr))
     {
@@ -1759,7 +1819,13 @@ HRESULT WINAPI CreateStubFromTypeInfo(ITypeInfo *typeinfo, REFIID iid,
         stub->stub_vtbl.Vtbl = CStdStubBuffer_Vtbl;
     stub->stub_vtbl.Vtbl.Release = typelib_stub_Release;
 
+#ifdef __REACTOS__
+    hr = typelib_stub_init(stub, server, &parentiid, parentinfo, stub_buffer);
+    if (parentinfo)
+        ITypeInfo_Release(parentinfo);
+#else
     hr = typelib_stub_init(stub, server, &parentiid, stub_buffer);
+#endif
     if (FAILED(hr))
     {
         free((void *)stub->stub_desc.pFormatTypes);
