@@ -277,8 +277,22 @@ BOOLEAN fs_isdirty(void)
 {
     BOOLEAN Dirty;
 
-    fs_query_dirty(&Dirty);
-    return Dirty;
+    if (NT_SUCCESS(fs_query_dirty(&Dirty)))
+        return Dirty;
+
+    /*
+     * No file system has the volume mounted (autochk and chkdsk reach a damaged
+     * volume through RAW), so there is nobody to ask: use the flag that the file
+     * system left in the boot sector.
+     */
+    {
+        UCHAR Boot[128];
+
+        fs_read(0, sizeof(Boot), Boot);
+        if (Boot[22] || Boot[23])
+            return (Boot[0x25] & FAT_STATE_DIRTY) != 0;     /* FAT12/16 */
+        return (Boot[0x41] & FAT_STATE_DIRTY) != 0;         /* FAT32 */
+    }
 }
 
 NTSTATUS fs_lock(BOOLEAN LockVolume)
