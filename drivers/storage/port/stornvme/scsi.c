@@ -578,17 +578,17 @@ NvmeModeSense(
             return;
     }
 
-    /* Header: no write protect; DPO and FUA are supported */
+    /* Header: no write protect; DPO and FUA are supported, unless the controller does not honour FUA */
     if (Ten)
     {
         PutBe16(&Buffer[0], Length - 2);
-        Buffer[3] = NVME_MODE_DPOFUA;
+        Buffer[3] = Ext->FuaIgnored ? 0 : NVME_MODE_DPOFUA;
         PutBe16(&Buffer[6], Dbd ? 0 : 8);
     }
     else
     {
         Buffer[0] = (UCHAR)(Length - 1);
-        Buffer[2] = NVME_MODE_DPOFUA;
+        Buffer[2] = Ext->FuaIgnored ? 0 : NVME_MODE_DPOFUA;
         Buffer[3] = Dbd ? 0 : 8;
     }
 

@@ -753,6 +753,22 @@ NvmeParseIdentifyController(
     NvmeCopyString(Ext->Mn, Id->Mn, sizeof(Ext->Mn));
     NvmeCopyString(Ext->Fr, Id->Fr, sizeof(Ext->Fr));
 
+    /*
+     * QEMU's emulated controller reports a volatile write cache and completes a write with FUA set
+     * like any other write: the data may still be only in the host's cache, and only a Flush makes it
+     * durable (hw/nvme/ctrl.c, nvme_do_write: the FUA bit is not passed to the block layer).  Reporting
+     * FUA for it would let a file system order its writes by a guarantee the device does not give.
+     */
+    Ext->FuaIgnored = Ext->Vid == NVME_VID_QEMU;
+    if (!Ext->FuaIgnored)
+    {
+        /* also with the Intel IDs it can be given instead (the miniport links no C library: no memcmp) */
+        ULONG i;
+        for (i = 0; i < sizeof(NVME_MN_QEMU) - 1 && Ext->Mn[i] == NVME_MN_QEMU[i]; i++)
+            ;
+        Ext->FuaIgnored = i == sizeof(NVME_MN_QEMU) - 1;
+    }
+
     /* MDTS is in units of the minimum memory page size; 0 means no limit */
     Ext->MaxTransferBytes = NVME_MAX_TRANSFER_BYTES;
     if (Ext->Mdts != 0 && Ext->Mdts < 20)
@@ -1913,11 +1929,12 @@ NvmeHwFindAdapter(
     ConfigInfo->NumberOfPhysicalBreaks = Ext->MaxTransferBytes / NVME_PAGE_SIZE + 1;
 
     NvmeLog("%.40s FW %.8s SN %.20s: NVMe %lu.%lu, %lu namespace(s), I/O queue depth %lu, "
-            "max transfer %lu KB, VWC %u (enabled %u), ONCS 0x%x, MDTS %u, CAP 0x%I64x\n",
+            "max transfer %lu KB, VWC %u (enabled %u), FUA %s, ONCS 0x%x, MDTS %u, CAP 0x%I64x\n",
             Ext->Mn, Ext->Fr, Ext->Sn,
             Ext->Version >> 16, (Ext->Version >> 8) & 0xFF,
             Ext->NamespaceCount, IoDepth, Ext->MaxTransferBytes / 1024,
-            Ext->Vwc & NVME_VWC_PRESENT, Ext->WriteCacheEnabled, Ext->Oncs, Ext->Mdts, Ext->Cap);
+            Ext->Vwc & NVME_VWC_PRESENT, Ext->WriteCacheEnabled, Ext->FuaIgnored ? "not honoured (not reported)" : "reported",
+            Ext->Oncs, Ext->Mdts, Ext->Cap);
 
     return SP_RETURN_FOUND;
 }
