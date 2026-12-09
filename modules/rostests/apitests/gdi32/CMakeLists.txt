@@ -135,6 +135,7 @@ list(APPEND SOURCE
     TranslateCharsetInfo.c
     UniscribeForwarders.c
     WidePen.c
+    WidePenShapes.c
     WindowMemoryDC.c)
 
 list(APPEND PCH_SKIP_SOURCE
