@@ -79,6 +79,7 @@ list(APPEND SOURCE
     IsTextUnicode.c
     LockServiceDatabase.c
     InheritedAceFlags.c
+    RegKeyProtectedReport.c
     LabelAutoInherit.c
     LabelRelabel.c
     LookupPrivilegeNames.c

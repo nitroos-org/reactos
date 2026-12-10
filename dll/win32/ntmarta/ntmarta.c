@@ -1280,6 +1280,57 @@ Cleanup:
 }
 
 /*
+ * Whether the descriptor of a key reads as protected from inheritance for a caller of GetSecurityInfo: measured on
+ * Windows 10 for a registry key, DACL queried, the stored control word never has SE_DACL_PROTECTED unless the
+ * creator passed it (the kernel readers say so), but GetSecurityInfo and GetNamedSecurityInfo add it when the DACL
+ * holds no inherited ACE (after the marking above) while the parent has entries that it would pass on to the key.
+ * A parent that passes nothing on, a descriptor flagged SE_DACL_DEFAULTED and a missing or NULL DACL are left alone.
+ */
+static VOID
+AccpReportProtectedDacl(IN OUT PSECURITY_DESCRIPTOR Sd,
+                        IN PSECURITY_DESCRIPTOR ParentSd,
+                        IN PSID KeyOwner OPTIONAL,
+                        IN PSID KeyGroup OPTIONAL)
+{
+    SECURITY_DESCRIPTOR_CONTROL Control;
+    PSECURITY_DESCRIPTOR Expected = NULL;
+    PACL Dacl = NULL, ExpectedDacl = NULL;
+    PSID Owner = NULL, Group = NULL;
+    PACE_HEADER Ace;
+    BOOL Present, Defaulted;
+    DWORD Revision, i;
+    ACL Empty;
+
+    if (!GetSecurityDescriptorControl(Sd, &Control, &Revision) ||
+        (Control & (SE_DACL_PROTECTED | SE_DACL_DEFAULTED)))
+        return;
+    if (!GetSecurityDescriptorDacl(Sd, &Present, &Dacl, &Defaulted) || !Present || Dacl == NULL || Defaulted)
+        return;
+    for (i = 0; i < Dacl->AceCount; i++)
+    {
+        if (!GetAce(Dacl, i, (PVOID *)&Ace) || (Ace->AceFlags & INHERITED_ACE))
+            return;
+    }
+
+    GetSecurityDescriptorOwner(Sd, &Owner, &Defaulted);
+    GetSecurityDescriptorGroup(Sd, &Group, &Defaulted);
+    if (Owner == NULL)
+        Owner = KeyOwner;
+    if (Group == NULL)
+        Group = KeyGroup;
+    /* an empty explicit DACL: without one the new descriptor gets a default DACL, which is no sign of inheritance */
+    if (!InitializeAcl(&Empty, sizeof(Empty), ACL_REVISION) ||
+        !NT_SUCCESS(AccpMergeInheritedDacl(ParentSd, Owner, Group, &Empty, FALSE, FALSE, &Expected)))
+        return;
+    if (GetSecurityDescriptorDacl(Expected, &Present, &ExpectedDacl, &Defaulted) && Present &&
+        ExpectedDacl != NULL && ExpectedDacl->AceCount != 0)
+    {
+        SetSecurityDescriptorControl(Sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED);
+    }
+    RtlDeleteSecurityObject(&Expected);
+}
+
+/*
  * The subkeys of Key, as on Windows (measured on Windows Server 2022, x64 and x86 callers):
  *  - an auto-inherited, unprotected subkey gets its explicit ACEs plus what the new descriptor of Key (ParentSd)
  *    passes on, and its own subkeys follow if it changed;
@@ -2361,6 +2412,7 @@ AccRewriteGetHandleRights(HANDLE handle,
                     }
                 }
                 AccpMarkInheritedAces(pSD, ParentSd, KeyOwner, KeyGroup);
+                AccpReportProtectedDacl(pSD, ParentSd, KeyOwner, KeyGroup);
                 if (OwnerSd != NULL)
                     LocalFree(OwnerSd);
                 LocalFree(ParentSd);
