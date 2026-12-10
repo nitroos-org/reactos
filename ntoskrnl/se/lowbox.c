@@ -104,8 +104,10 @@ SepIsCapabilitySid(
 /*
  * Every capability of the captured array is a capability SID, and none is
  * there twice (whatever its attributes). The attributes are kept as passed,
- * except 0xFFFFFFFF, which is refused (measured; which bit refuses it is not).
+ * but a bit outside 0xE000007F is refused (measured).
  */
+#define SEP_LOWBOX_CAPABILITY_ATTRIBUTES 0xE000007F
+
 static
 NTSTATUS
 SepValidateCapabilities(
@@ -116,7 +118,7 @@ SepValidateCapabilities(
 
     for (i = 0; i < CapabilityCount; i++)
     {
-        if (!SepIsCapabilitySid(Capabilities[i].Sid) || Capabilities[i].Attributes == 0xFFFFFFFF)
+        if (!SepIsCapabilitySid(Capabilities[i].Sid) || (Capabilities[i].Attributes & ~SEP_LOWBOX_CAPABILITY_ATTRIBUTES))
             return STATUS_INVALID_PARAMETER;
         for (j = 0; j < i; j++)
         {
@@ -574,7 +576,7 @@ SepLowboxAssignTokenSecurity(
  *
  * @param[in] CapabilityCount, Capabilities
  * The capability SIDs of the token (no more than a token can have groups), each
- * once: S-1-15-3 and at least one more sub-authority, attributes other than 0xFFFFFFFF.
+ * once: S-1-15-3 and at least one more sub-authority, attribute bits within 0xE000007F.
  *
  * @param[in] HandleCount, Handles
  * Handles whose objects the token keeps open (a kernel handle each) while it exists (at most SEP_LOWBOX_MAX_HANDLES).
@@ -583,7 +585,8 @@ SepLowboxAssignTokenSecurity(
  * STATUS_SUCCESS, STATUS_ACCESS_DENIED when the caller's process token or the
  * token its thread impersonates is a lowbox token or when the existing token is
  * one, STATUS_INVALID_PARAMETER for a SID that is no package SID, a capability
- * that is no capability SID, is there twice or has the attributes 0xFFFFFFFF, or too many handles,
+ * that is no capability SID, is there twice or has an attribute bit outside 0xE000007F, or too many handles,
+ * STATUS_BAD_IMPERSONATION_LEVEL for an impersonation token below SecurityImpersonation,
  * STATUS_INVALID_SID for a malformed SID, STATUS_ACCESS_VIOLATION for bad caller memory, or the status
  * of referencing a handle or creating the token.
  */
@@ -697,6 +700,13 @@ NtCreateLowBoxToken(
         goto Quit;
     }
 
+    /* An impersonation token below SecurityImpersonation is no source (measured) */
+    if (Token->TokenType == TokenImpersonation && Token->ImpersonationLevel < SecurityImpersonation)
+    {
+        Status = STATUS_BAD_IMPERSONATION_LEVEL;
+        goto Quit;
+    }
+
     /* Checked on the captured copy, which is what the token gets */
     Status = SepValidateCapabilities(CapabilityCount, CapturedCapabilities);
     if (!NT_SUCCESS(Status))
@@ -732,12 +742,12 @@ NtCreateLowBoxToken(
         KernelHandleCount++;
     }
 
-    /* The copy keeps the type and level of the existing token */
+    /* The copy is always a primary token (measured) */
     Status = SepDuplicateToken(Token,
                                ObjectAttributes,
                                FALSE,
-                               Token->TokenType,
-                               Token->ImpersonationLevel,
+                               TokenPrimary,
+                               SecurityAnonymous,
                                PreviousMode,
                                &NewToken);
     if (!NT_SUCCESS(Status))
