@@ -13,7 +13,8 @@
  * datagram and stream sockets, neither bound): a DWORD of 0 or 1 is accepted, a request one byte long fails with
  * WSAEFAULT (probed on a stream socket). On a stream socket the value that was set reads back, and once the socket is
  * bound a set fails and the value stays 1 (ws2_32_winetest sock.c, test_ipv6only, which passes on Windows Server 2022).
- * Not measured, so not checked here: the read back, a one byte request and a set after the bind on a datagram socket.
+ * A datagram socket that is bound refuses a set of 0, of 1 and of one byte with WSAEINVAL, and the value still reads
+ * back as 1 (Windows 10 22H2 oracle probe). A one byte request on an unbound datagram socket is not measured.
  */
 
 #include "ws2_32.h"
@@ -119,6 +120,20 @@ START_TEST(v6only)
         Result = bind(Udp, (struct sockaddr *)&Addr, sizeof(Addr));
         ok(Result == 0, "bind failed: %d\n", WSAGetLastError());
         CheckV6Only(Udp, "bound");
+
+        /* a bound datagram socket refuses the option, whatever its value; the value reads back as 1 */
+        {
+            BYTE Short = 1;
+
+            ok(SetV6Only(Udp, 1) == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL,
+               "bound udp: setsockopt(IPV6_V6ONLY, 1): error %d\n", WSAGetLastError());
+            ok(SetV6Only(Udp, 0) == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL,
+               "bound udp: setsockopt(IPV6_V6ONLY, 0): error %d\n", WSAGetLastError());
+            Result = setsockopt(Udp, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&Short, sizeof(Short));
+            ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL,
+               "bound udp: setsockopt(IPV6_V6ONLY, one byte): %d, error %d\n", Result, WSAGetLastError());
+            ok(GetV6Only(Udp) == 1, "bound udp: value after the refused sets: %d\n", GetV6Only(Udp));
+        }
         closesocket(Udp);
     }
 

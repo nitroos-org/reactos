@@ -448,10 +448,17 @@ static void TestMulticast(void)
         }
     }
 
-    /* A negative interface index is refused at the option, and does not change the one set */
+    /* A negative interface index, and an index no interface has, are refused at the option, and do not change the
+     * one set (the largest positive value too) */
     Value = (DWORD)-1;
     ok(setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_IF, (char *)&Value, sizeof(Value)) == SOCKET_ERROR &&
        WSAGetLastError() == WSAEINVAL, "negative IPV6_MULTICAST_IF: %d\n", WSAGetLastError());
+    Value = 0x80000000UL;
+    ok(setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_IF, (char *)&Value, sizeof(Value)) == SOCKET_ERROR &&
+       WSAGetLastError() == WSAEINVAL, "INT_MIN IPV6_MULTICAST_IF: %d\n", WSAGetLastError());
+    Value = 0x7FFFFFFFUL;
+    ok(setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_IF, (char *)&Value, sizeof(Value)) == SOCKET_ERROR &&
+       WSAGetLastError() == WSAEINVAL, "INT_MAX IPV6_MULTICAST_IF: %d\n", WSAGetLastError());
     Value = 0xcc;
     Length = sizeof(Value);
     ok(getsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_IF, (char *)&Value, &Length) == 0 && Value == 0,

@@ -1987,6 +1987,7 @@ WSPAccept(
     ULONG                       ReceiveBufferLength;
     BOOLEAN                     Ipv6Socket;
     TDIADDR_SOCKADDR6           CalleeAddress6;
+    SOCKADDR_IN                 CalleeAddress4;
     HANDLE                      SockEvent;
     ULONG                       AcceptRetries = 0;
 
@@ -2197,8 +2198,20 @@ AcceptNextConnection:
         }
         else
         {
-            CalleeID.buf = (PVOID)Socket->LocalAddress;
-            CalleeID.len = Socket->SharedData->SizeOfLocalAddress;
+            /* The cached local address is never filled in: the address the socket is bound to, as getsockname
+             * says it (0.0.0.0 for a wildcard listener) */
+            INT CalleeLength = sizeof(CalleeAddress4);
+            INT CalleeError;
+
+            RtlZeroMemory(&CalleeAddress4, sizeof(CalleeAddress4));
+            if (WSPGetSockName(Handle, (struct sockaddr *)&CalleeAddress4, &CalleeLength, &CalleeError) != 0 ||
+                CalleeLength != sizeof(CalleeAddress4))
+            {
+                RtlZeroMemory(&CalleeAddress4, sizeof(CalleeAddress4));
+            }
+            CalleeAddress4.sin_family = AF_INET;
+            CalleeID.buf = (PVOID)&CalleeAddress4;
+            CalleeID.len = sizeof(CalleeAddress4);
         }
 
         RemoteAddress = HeapAlloc(GlobalHeap, 0, Ipv6Socket ? TDIADDR_SOCKADDR_IN6_LENGTH : sizeof(*RemoteAddress));
@@ -2556,6 +2569,15 @@ WSPAcceptEx(
 
     /* Windows: the remote address area must hold at least 8 bytes */
     if (!lpOutputBuffer || dwRemoteAddressLength < 8)
+    {
+        SetLastError(WSAEFAULT);
+        return FALSE;
+    }
+
+    /* On an IPv6 listener each address area holds a SOCKADDR_IN6 and 16 bytes more; a shorter one fails with
+     * WSAEFAULT (Windows reports it through the overlapped result, here the call fails at once) */
+    if (ListenSocket->SharedData->AddressFamily == AF_INET6 &&
+        (dwLocalAddressLength < sizeof(SOCKADDR_IN6) + 16 || dwRemoteAddressLength < sizeof(SOCKADDR_IN6) + 16))
     {
         SetLastError(WSAEFAULT);
         return FALSE;
@@ -2981,6 +3003,8 @@ Leave:
     TRACE("Ending %lx\n", Status);
 
     NtClose(SockEvent);
+
+    Socket->ConnectFailed = (Status != STATUS_SUCCESS && Status != STATUS_CANT_WAIT && Status != STATUS_PENDING);
 
     /*
      * Re-enable FD_CONNECT and FD_WRITE together. Apart, the first re-enabling starts a poll for FD_WRITE
@@ -4430,14 +4454,16 @@ WSPSetSockOpt(
     if (level == IPPROTO_IPV6 && optname == IPV6_V6ONLY &&
         Socket->SharedData->AddressFamily == AF_INET)
     {
-        if (optlen < (INT)sizeof(DWORD))
-        {
-            if (lpErrno) *lpErrno = WSAEFAULT;
-            return SOCKET_ERROR;
-        }
+        /* A bound socket refuses the option before its value is looked at (a one byte value on a bound
+         * datagram socket: WSAEINVAL) */
         if (Socket->SharedData->State != SocketOpen)
         {
             if (lpErrno) *lpErrno = WSAEINVAL;
+            return SOCKET_ERROR;
+        }
+        if (optlen < (INT)sizeof(DWORD))
+        {
+            if (lpErrno) *lpErrno = WSAEFAULT;
             return SOCKET_ERROR;
         }
         Socket->SharedData->Ipv4V6OnlyOff = (*(DWORD *)optval == 0) ? 1 : 0;
@@ -4662,7 +4688,20 @@ WSPSetSockOpt(
                   if (ListenSocket && ListenSocket->SharedData->Listening)
                       MsafdInheritListenerOptions(Socket, ListenSocket, TRUE);
               }
-              return MsafdUpdateConnectionContext(s, lpErrno);
+              if (MsafdUpdateConnectionContext(s, lpErrno) != NO_ERROR)
+                  return SOCKET_ERROR;
+
+              /* A socket whose last connect() failed has no connection to update: the option fails with
+               * WSAENOTCONN. Any other socket is as before (a socket that never tried to connect, one that
+               * ConnectEx is connecting) */
+              if (optname == SO_UPDATE_CONNECT_CONTEXT &&
+                  Socket->ConnectFailed &&
+                  Socket->SharedData->State != SocketConnected)
+              {
+                  if (lpErrno) *lpErrno = WSAENOTCONN;
+                  return SOCKET_ERROR;
+              }
+              return NO_ERROR;
 
            case SO_ERROR:
               if (optlen < sizeof(INT))
