@@ -179,7 +179,8 @@ done:
  *
  * Deliberate differences from Windows (on malformed input only; listed in the evidence): no indefinite-length
  * tokens, no reassembly of the server's tokens on the client side, a truncated hint is ignored.
- * ISC_REQ_USE_DCE_STYLE without a hint keeps raw NTLM: rpcrt4 has no alter_context leg for a fourth token.
+ * ISC_REQ_USE_DCE_STYLE is SPNEGO in four legs as well (Windows does the same, measured); rpcrt4 sends the third
+ * token in alter_context and takes the fourth from alter_context_resp.
  */
 
 #define NEGO_CONTEXT_MAGIC  0x4f47454e  /* 'NEGO' */
@@ -553,9 +554,9 @@ static SECURITY_STATUS nego_client_first(PCredHandle phCredential, SEC_WCHAR *ps
         else
             TRACE("the input is not a NegTokenInit: ignored\n");
     }
-    /* without a hint, as Windows: SPNEGO for the caller's own credentials, raw NTLM for explicit ones; and raw NTLM
-     * for DCE style (rpcrt4 completes a three-leg exchange only) */
-    if (!use_spnego && !ntlm_CredentialsHaveIdentity(phCredential) && !(fContextReq & ISC_REQ_USE_DCE_STYLE))
+    /* without a hint, as Windows: SPNEGO for the caller's own credentials, raw NTLM for explicit ones; DCE style
+     * too (rpcrt4 carries the fourth token in alter_context / alter_context_resp) */
+    if (!use_spnego && !ntlm_CredentialsHaveIdentity(phCredential))
         use_spnego = TRUE;
 
     ctx = nego_new_context(FALSE);
