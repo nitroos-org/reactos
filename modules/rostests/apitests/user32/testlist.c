@@ -112,6 +112,7 @@ extern void func_HookChainUnhookUaf(void);
 extern void func_ForegroundIdleHook(void);
 extern void func_HookFamilies(void);
 extern void func_HungWindow(void);
+extern void func_WindowMoveSubtree(void);
 extern void func_WindowNestingLimit(void);
 extern void func_WindowPosChanged(void);
 extern void func_WindowRgnHandles(void);
@@ -389,6 +390,7 @@ const struct test winetest_testlist[] =
     { "ForegroundIdleHook", func_ForegroundIdleHook },
     { "HookFamilies", func_HookFamilies },
     { "HungWindow", func_HungWindow },
+    { "WindowMoveSubtree", func_WindowMoveSubtree },
     { "WindowNestingLimit", func_WindowNestingLimit },
     { "WindowPosChanged", func_WindowPosChanged },
     { "WindowRgnHandles", func_WindowRgnHandles },
