@@ -1743,31 +1743,7 @@ RtlpSetSavedXmm(
         *Slot = *Source;
 }
 
-/* The result of RtlGetUnwindContext and RtlSetUnwindContext (ke/amd64/context.c has the same values): the walk
-   reached the trap frame, and in bits 0-9 which of XMM6-XMM15 no frame on the way saved. Those are still in the
-   processor (a function that changes one of them saves it, and its unwind data says where): the caller, which runs
-   in the thread, reads or loads them there */
-#define RTL_UNWIND_CONTEXT_WALKED 0x80000000
-
-static
-ULONG
-RtlpUnsavedXmm(
-    _In_ PKNONVOLATILE_CONTEXT_POINTERS ContextPointers)
-{
-    PM128A Slots[10] = { ContextPointers->Xmm6, ContextPointers->Xmm7, ContextPointers->Xmm8, ContextPointers->Xmm9,
-                         ContextPointers->Xmm10, ContextPointers->Xmm11, ContextPointers->Xmm12,
-                         ContextPointers->Xmm13, ContextPointers->Xmm14, ContextPointers->Xmm15 };
-    ULONG i, Mask = 0;
-
-    for (i = 0; i < 10; i++)
-    {
-        if (Slots[i] == NULL)
-            Mask |= 1 << i;
-    }
-    return Mask;
-}
-
-ULONG
+VOID
 RtlGetUnwindContext(
     _Out_ PCONTEXT Context,
     _In_ DWORD64 TargetFrame,
@@ -1795,7 +1771,7 @@ RtlGetUnwindContext(
         {
             RtlZeroMemory(&Context->Xmm6, 10 * sizeof(M128A));
         }
-        return 0;
+        return;
     }
 
     /* Copy the nonvolatiles from the captured locations */
@@ -1821,12 +1797,10 @@ RtlGetUnwindContext(
         RtlpGetSavedXmm(&Context->Xmm13, ContextPointers.Xmm13);
         RtlpGetSavedXmm(&Context->Xmm14, ContextPointers.Xmm14);
         RtlpGetSavedXmm(&Context->Xmm15, ContextPointers.Xmm15);
-        return RTL_UNWIND_CONTEXT_WALKED | RtlpUnsavedXmm(&ContextPointers);
     }
-    return RTL_UNWIND_CONTEXT_WALKED;
 }
 
-ULONG
+VOID
 RtlSetUnwindContext(
     _In_ PCONTEXT Context,
     _In_ DWORD64 TargetFrame,
@@ -1839,7 +1813,7 @@ RtlSetUnwindContext(
     /* Capture pointers to the non-volatiles up to the target frame. A walk that did not reach it has no
        slots of the thread's registers: nothing is stored */
     if (!RtlpCaptureNonVolatileContextPointers(&ContextPointers, TargetFrame, TrapRip, TrapRsp))
-        return 0;
+        return;
 
     /* Copy the nonvolatiles to the captured locations */
     if (ContextFlags & CONTEXT_INTEGER)
@@ -1864,9 +1838,7 @@ RtlSetUnwindContext(
         RtlpSetSavedXmm(ContextPointers.Xmm13, &Context->Xmm13);
         RtlpSetSavedXmm(ContextPointers.Xmm14, &Context->Xmm14);
         RtlpSetSavedXmm(ContextPointers.Xmm15, &Context->Xmm15);
-        return RTL_UNWIND_CONTEXT_WALKED | RtlpUnsavedXmm(&ContextPointers);
     }
-    return RTL_UNWIND_CONTEXT_WALKED;
 }
 
 VOID

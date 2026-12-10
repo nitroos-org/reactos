@@ -398,58 +398,13 @@ KeTrapFrameToContext(IN PKTRAP_FRAME TrapFrame,
 }
 
 /* The walk up to the trap frame is used only if it ends at the trap frame's Rip and Rsp
-   (sdk/lib/rtl/amd64/unwind.c); otherwise the non-volatile registers read as zero. The result: the walk reached the
-   trap frame (RTL_UNWIND_CONTEXT_WALKED), and in bits 0-9 which of XMM6-XMM15 no frame on the way saved */
-#define RTL_UNWIND_CONTEXT_WALKED 0x80000000
-ULONG
+   (sdk/lib/rtl/amd64/unwind.c); otherwise the non-volatile registers read as zero */
+VOID
 RtlGetUnwindContext(
     _Out_ PCONTEXT Context,
     _In_ DWORD64 TargetFrame,
     _In_ DWORD64 TrapRip,
     _In_ DWORD64 TrapRsp);
-
-/*
- * XMM6-XMM15 that no frame between here and the trap frame saved are the interrupted code's still, in the processor
- * (a function that changes one of them saves it first, and its unwind data says where): a request, which runs in the
- * thread, reads them there (Set FALSE) or loads them there (Set TRUE). Before, a read gave zero for them and a write
- * was dropped while the rest of the context was written. The x87 part and the other registers are put back as saved.
- */
-static
-VOID
-KiLiveNonVolatileXmm(
-    _In_ PKTRAP_FRAME TrapFrame,
-    _Inout_ PCONTEXT Context,
-    _In_ ULONG Walk,
-    _In_ BOOLEAN Set)
-{
-    DECLSPEC_ALIGN(16) XMM_SAVE_AREA32 Floating;
-    PM128A Values = &Context->Xmm6;
-    ULONG i;
-
-    if (!(Walk & RTL_UNWIND_CONTEXT_WALKED) || !(Walk & 0x3ff) ||
-        !((Context->ContextFlags & ~CONTEXT_AMD64) & CONTEXT_FLOATING_POINT) ||
-        (TrapFrame->SegCs & MODE_MASK) == KernelMode || !KeGetCurrentThread() ||
-        TrapFrame != KeGetTrapFrame(KeGetCurrentThread()))
-        return;
-    _ReadWriteBarrier();
-    _fxsave(&Floating);
-    _ReadWriteBarrier();
-    for (i = 0; i < 10; i++)
-    {
-        if (!(Walk & (1 << i)))
-            continue;
-        if (Set)
-            Floating.XmmRegisters[6 + i] = Values[i];
-        else
-            Values[i] = Floating.XmmRegisters[6 + i];
-    }
-    if (Set)
-    {
-        _ReadWriteBarrier();
-        _fxrstor(&Floating);
-        _ReadWriteBarrier();
-    }
-}
 
 VOID
 KiGetTrapContextInternal(
@@ -457,7 +412,6 @@ KiGetTrapContextInternal(
     _Out_ PCONTEXT Context)
 {
     ULONG64 TargetFrame;
-    ULONG Walk;
 
     /* Get the volatile register context from the trap frame */
     KeTrapFrameToContext(TrapFrame, NULL, Context);
@@ -465,13 +419,12 @@ KiGetTrapContextInternal(
     /* The target frame is MAX_SYSCALL_PARAM_SIZE bytes before the trap frame */
     TargetFrame = (ULONG64)TrapFrame - MAX_SYSCALL_PARAM_SIZE;
 
-    /* Get the nonvolatiles on the stack, and those still in the processor */
-    Walk = RtlGetUnwindContext(Context, TargetFrame, TrapFrame->Rip, TrapFrame->Rsp);
-    KiLiveNonVolatileXmm(TrapFrame, Context, Walk, FALSE);
+    /* Get the nonvolatiles on the stack */
+    RtlGetUnwindContext(Context, TargetFrame, TrapFrame->Rip, TrapFrame->Rsp);
 }
 
 /* As RtlGetUnwindContext: nothing is stored unless the walk ends at the trap frame */
-ULONG
+VOID
 RtlSetUnwindContext(
     _In_ PCONTEXT Context,
     _In_ DWORD64 TargetFrame,
@@ -485,7 +438,6 @@ KiSetTrapContextInternal(
     _In_ KPROCESSOR_MODE RequestorMode)
 {
     ULONG64 TargetFrame;
-    ULONG Walk;
 
     /* Save the volatile register context in the trap frame */
     KeContextToTrapFrame(Context,
@@ -497,8 +449,7 @@ KiSetTrapContextInternal(
     /* The target frame is MAX_SYSCALL_PARAM_SIZE bytes before the trap frame */
     TargetFrame = (ULONG64)TrapFrame - MAX_SYSCALL_PARAM_SIZE ;
 
-    /* Set the nonvolatiles on the stack, and those still in the processor */
+    /* Set the nonvolatiles on the stack */
     /* (the walk reads the trap frame's machine frame: Rip and Rsp as just set) */
-    Walk = RtlSetUnwindContext(Context, TargetFrame, TrapFrame->Rip, TrapFrame->Rsp);
-    KiLiveNonVolatileXmm(TrapFrame, Context, Walk, TRUE);
+    RtlSetUnwindContext(Context, TargetFrame, TrapFrame->Rip, TrapFrame->Rsp);
 }
