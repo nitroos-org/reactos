@@ -16,7 +16,24 @@
 /* GLOBALS *******************************************************************/
 
 PDEVICE_NODE IopRootDeviceNode;
+
+/* Device tree ownership:
+ * - A node in the tree holds one reference on its PDO, taken when the node is inserted and
+ *   released after the node has left the tree. A PDO can therefore not be deleted, nor its
+ *   node freed, while the node is linked.
+ * - The device action worker takes nodes out of the tree: a removed node whose device does
+ *   not come back between two requests, when no walk of the state machine is in progress
+ *   (PiDeleteRemovedDevNodes), and the children of a node it removes, on which no walk
+ *   stands (IopFreeRemovedChildNodes, which frees them at once). Other threads only insert
+ *   (under IopDeviceTreeLock) and look up. The one exception is IoRequestDeviceEject, which
+ *   removes the children of the device on the caller's thread.
+ * - IopDeviceTreeLock (spin lock) covers the link fields while they change.
+ * - PiDeviceTreeLock (resource) is held exclusive while a node is taken out of the tree and
+ *   shared by the threads other than the worker that walk the tree (lookups) or follow a
+ *   link to a node they hold no reference on (its parent, child or sibling), so that the node
+ *   they stand on stays linked. */
 KSPIN_LOCK IopDeviceTreeLock;
+ERESOURCE PiDeviceTreeLock;
 
 LONG IopNumberDeviceNodes;
 
@@ -84,6 +101,9 @@ PiInsertDevNode(
     KIRQL oldIrql;
 
     ASSERT(DeviceNode->Parent == NULL);
+
+    /* The tree's reference on the PDO, released when the node leaves the tree */
+    ObReferenceObject(DeviceNode->PhysicalDeviceObject);
 
     KeAcquireSpinLock(&IopDeviceTreeLock, &oldIrql);
     DeviceNode->Parent = ParentNode;
@@ -323,20 +343,47 @@ IopCreateDeviceNode(
 }
 #endif
 
-NTSTATUS
-IopFreeDeviceNode(
+/**
+ * @brief   Tells whether a node belongs to a device that is gone for good.
+ *
+ * The device had its last IRP_MN_REMOVE_DEVICE: its bus reported it missing, or deleted its
+ * PDO. The node only waits in the tree for the device action worker to take it out
+ * (PiDeleteRemovedDevNodes); for everything else the device does not exist any more, and a
+ * new device may be reported with the same instance path meanwhile.
+ */
+BOOLEAN
+PiIsDevNodeLeaving(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    return DeviceNode->State == DeviceNodeRemoved &&
+           ((DeviceNode->Flags & DNF_DEVICE_GONE) ||
+            (IoGetDevObjExtension(DeviceNode->PhysicalDeviceObject)->ExtensionFlags & DOE_DELETE_PENDING));
+}
+
+/**
+ * @brief   Takes a removed node, which has no children, out of the device tree.
+ *
+ * Runs on the device action worker, outside a walk of the state machine. The caller then
+ * releases the reference the tree held on the PDO (the node itself is freed with the PDO,
+ * or by the caller).
+ */
+VOID
+PiRemoveDevNodeFromTree(
     _In_ PDEVICE_NODE DeviceNode)
 {
     KIRQL OldIrql;
     PDEVICE_NODE PrevSibling = NULL;
 
-    ASSERT(DeviceNode->PhysicalDeviceObject);
+    ASSERT(DeviceNode != IopRootDeviceNode);
+    ASSERT(DeviceNode->Parent != NULL);
     /* All children must be deleted before a parent is deleted */
     ASSERT(DeviceNode->Child == NULL);
     /* This is the only state where we are allowed to remove the node */
     ASSERT(DeviceNode->State == DeviceNodeRemoved);
-    /* No notifications should be registered for this device */
-    ASSERT(IsListEmpty(&DeviceNode->TargetDeviceNotify));
+
+    /* Wait for the lookups that stand on a node of the tree */
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&PiDeviceTreeLock, TRUE);
 
     KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
 
@@ -365,7 +412,36 @@ IopFreeDeviceNode(
     if (PrevSibling)
         PrevSibling->Sibling = DeviceNode->Sibling;
 
+    /* Out of the tree: no parent, no sibling */
+    DeviceNode->Parent = NULL;
+    DeviceNode->Sibling = NULL;
+
     KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+
+    ExReleaseResourceLite(&PiDeviceTreeLock);
+    KeLeaveCriticalRegion();
+}
+
+NTSTATUS
+IopFreeDeviceNode(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    ASSERT(DeviceNode->PhysicalDeviceObject);
+    /* All children must be deleted before a parent is deleted */
+    ASSERT(DeviceNode->Child == NULL);
+    /* This is the only state where we are allowed to remove the node */
+    ASSERT(DeviceNode->State == DeviceNodeRemoved);
+    /* No notifications should be registered for this device */
+    ASSERT(IsListEmpty(&DeviceNode->TargetDeviceNotify));
+    /* A node in the tree holds a reference on its PDO: it leaves the tree first */
+    ASSERT(DeviceNode->Parent == NULL);
+    if (DeviceNode->Parent)
+    {
+        /* Only a driver that released a reference it did not own gets here: at least do
+         * not leave a freed node in the tree */
+        DPRINT1("Device node %p (%wZ) is freed while in the tree\n", DeviceNode, &DeviceNode->InstancePath);
+        PiRemoveDevNodeFromTree(DeviceNode);
+    }
 
     RtlFreeUnicodeString(&DeviceNode->InstancePath);
 
@@ -446,16 +522,15 @@ IopTraverseDeviceTree(
     /* Start from the specified device node */
     Context->DeviceNode = Context->FirstDeviceNode;
 
+    /* No node leaves the tree while we walk it (the walk runs on any thread). Nodes that are
+     * inserted meanwhile are appended to their parent's children, under IopDeviceTreeLock. */
+    KeEnterCriticalRegion();
+    ExAcquireResourceSharedLite(&PiDeviceTreeLock, TRUE);
+
     /* Traverse the device tree */
     do
     {
         DeviceNode = Context->DeviceNode;
-
-        /* HACK: Keep a reference to the PDO so we can keep traversing the tree
-         * if the device is deleted. In a perfect world, children would have to be
-         * deleted before their parents, and we'd restart the traversal after
-         * deleting a device node. */
-        ObReferenceObject(DeviceNode->PhysicalDeviceObject);
 
         /* Call the action routine */
         Status = (Context->Action)(DeviceNode, Context->Context);
@@ -468,9 +543,10 @@ IopTraverseDeviceTree(
 
         /* We need to either abort or make progress */
         ASSERT(!NT_SUCCESS(Status) || Context->DeviceNode != DeviceNode);
-
-        ObDereferenceObject(DeviceNode->PhysicalDeviceObject);
     } while (NT_SUCCESS(Status));
+
+    ExReleaseResourceLite(&PiDeviceTreeLock);
+    KeLeaveCriticalRegion();
 
     if (Status == STATUS_UNSUCCESSFUL)
     {

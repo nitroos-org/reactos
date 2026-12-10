@@ -373,17 +373,28 @@ PopCollectPdoTraverse(PDEVICE_NODE DeviceNode,
 }
 
 /*
- * Send the system power-down IRPs to the children before their parents, as the
- * power manager does on Windows: a driver that owns the power policy of a bus
- * (e.g. a WDF host controller) must not see its own Sx IRP while the devices on
- * the bus are still in D0.
+ * Send a system power IRP (Action: query or set) to every device of the tree.
+ *
+ * The PDOs are collected, referenced, by a walk of the tree, and the IRPs are sent once the
+ * walk is over: the walk holds the device tree lock, and a driver may complete a power IRP
+ * on another thread that looks a device up in the tree (and waits behind a removal from the
+ * tree that waits for this walk). Only if the list cannot be allocated, the IRPs are sent
+ * from the walk itself, in tree order.
+ *
+ * ChildrenFirst sends the IRPs to the children before their parents, as the power manager
+ * does on Windows for a power-down: a driver that owns the power policy of a bus (e.g. a WDF
+ * host controller) must not see its own Sx IRP while the devices on the bus are still in D0.
  */
 static
 VOID
-PopSetSystemPowerStateChildrenFirst(PPOWER_STATE_TRAVERSE_CONTEXT PowerContext)
+PopSendSystemPowerIrps(
+    _In_ PPOWER_STATE_TRAVERSE_CONTEXT PowerContext,
+    _In_ DEVICETREE_TRAVERSE_ROUTINE Action,
+    _In_ BOOLEAN ChildrenFirst)
 {
     DEVICETREE_TRAVERSE_CONTEXT Context;
     POWER_PDO_LIST List = {0};
+    PDEVICE_NODE DeviceNode;
     ULONG i;
 
     IopInitDeviceTreeTraverseContext(&Context,
@@ -397,19 +408,20 @@ PopSetSystemPowerStateChildrenFirst(PPOWER_STATE_TRAVERSE_CONTEXT PowerContext)
         /* Out of memory: fall back to the device tree order */
         IopInitDeviceTreeTraverseContext(&Context,
                                          IopRootDeviceNode,
-                                         PopSetSystemPowerStateTraverse,
+                                         Action,
                                          PowerContext);
         IopTraverseDeviceTree(&Context);
     }
     else
     {
-        /* The list is in pre-order, so its reverse has every node after all its descendants */
-        for (i = List.Count; i > 0; i--)
+        /* The list is in pre-order (every node before its descendants), so its reverse has
+         * every node after all its descendants */
+        for (i = 0; i < List.Count; i++)
         {
-            PDEVICE_NODE DeviceNode = IopGetDeviceNode(List.Pdos[i - 1]);
+            DeviceNode = IopGetDeviceNode(List.Pdos[ChildrenFirst ? List.Count - 1 - i : i]);
 
             if (DeviceNode)
-                PopSetSystemPowerStateTraverse(DeviceNode, PowerContext);
+                Action(DeviceNode, PowerContext);
         }
     }
 
@@ -427,7 +439,6 @@ PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
     PDEVICE_OBJECT DeviceObject;
     PDEVICE_OBJECT Fdo;
     NTSTATUS Status;
-    DEVICETREE_TRAVERSE_CONTEXT Context;
     POWER_STATE_TRAVERSE_CONTEXT PowerContext;
 
     Status = IopGetSystemPowerDeviceObject(&DeviceObject);
@@ -451,33 +462,13 @@ PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
     PowerContext.SystemPowerState = PowerState;
     PowerContext.PowerDevice = Fdo;
 
-    /* Query for system power change */
-    IopInitDeviceTreeTraverseContext(&Context,
-                                     IopRootDeviceNode,
-                                     PopQuerySystemPowerStateTraverse,
-                                     &PowerContext);
+    /* Query for system power change (a failed query changes the state anyway) */
+    PopSendSystemPowerIrps(&PowerContext, PopQuerySystemPowerStateTraverse, FALSE);
 
-    Status = IopTraverseDeviceTree(&Context);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Query system power state failed; changing state anyway\n");
-    }
-
-    /* Set system power change */
-    if (PowerState != PowerSystemWorking)
-    {
-        /* Powering down: children first */
-        PopSetSystemPowerStateChildrenFirst(&PowerContext);
-    }
-    else
-    {
-        IopInitDeviceTreeTraverseContext(&Context,
-                                         IopRootDeviceNode,
-                                         PopSetSystemPowerStateTraverse,
-                                         &PowerContext);
-
-        IopTraverseDeviceTree(&Context);
-    }
+    /* Set system power change: when powering down, children first */
+    PopSendSystemPowerIrps(&PowerContext,
+                           PopSetSystemPowerStateTraverse,
+                           PowerState != PowerSystemWorking);
 
     if (!PopAcpiPresent) return STATUS_NOT_IMPLEMENTED;
 

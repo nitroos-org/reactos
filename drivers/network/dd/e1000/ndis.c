@@ -32,8 +32,10 @@ MiniportHalt(
 
     ASSERT(Adapter != NULL);
 
-    /* First disable sending / receiving */
-    NICDisableTxRx(Adapter);
+    /* First disable sending / receiving. A failed initialization halts an adapter whose
+     * registers may not be mapped yet (it did not get its resources): leave them alone then */
+    if (Adapter->IoBase)
+        NICDisableTxRx(Adapter);
 
     /* Then unregister interrupts */
     NICUnregisterInterrupts(Adapter);
