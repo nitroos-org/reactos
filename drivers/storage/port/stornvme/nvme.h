@@ -96,6 +96,11 @@
 /* Identify Controller VWC */
 #define NVME_VWC_PRESENT            0x01
 
+/* Identify Controller VID of the controller QEMU emulates (its PCI vendor, Red Hat) */
+#define NVME_VID_QEMU               0x1B36
+/* ... and the start of its model number (the same with the PCI IDs it can borrow from Intel) */
+#define NVME_MN_QEMU                "QEMU NVMe Ctrl"
+
 /* Submission queue entry, 64 bytes */
 typedef struct _NVME_COMMAND
 {

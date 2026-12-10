@@ -200,6 +200,7 @@ typedef struct _NVME_EXTENSION
     CHAR Fr[8];
 
     BOOLEAN WriteCacheEnabled;
+    BOOLEAN FuaIgnored;     /* a write with FUA completes before it is durable: DPO/FUA are not reported */
     ULONG MaxTransferBytes;
     USHORT IoQueueDepth;
 
