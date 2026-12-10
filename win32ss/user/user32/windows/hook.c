@@ -87,6 +87,15 @@ IntSetWindowsHook(
   WCHAR ModuleName[MAX_PATH];
   UNICODE_STRING USModuleName;
 
+  /* A system-wide hook of the measured types cannot live in the program that sets it */
+  if (0 == dwThreadId && NULL != hMod && hMod == GetModuleHandleW(NULL) &&
+      (idHook == WH_MOUSE || idHook == WH_KEYBOARD ||
+       idHook == WH_GETMESSAGE || idHook == WH_CALLWNDPROC))
+    {
+      SetLastError(ERROR_HOOK_NEEDS_HMOD);
+      return NULL;
+    }
+
   if (NULL != hMod)
     {
       if (0 == GetModuleFileNameW(hMod, ModuleName, MAX_PATH))
