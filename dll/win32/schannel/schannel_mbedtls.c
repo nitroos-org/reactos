@@ -102,6 +102,7 @@ typedef struct
     unsigned int             kx_dh_bits;        /* the size of the Diffie-Hellman prime in bits, seen during the handshake */
     char                    *alpn_names;        /* the offered ALPN protocol names, NUL separated */
     const char              *alpn_protocols[17];
+    struct schan_client_cert *client_cert;      /* the certificate offered when the server asks for one, and its key */
 } MBEDTLS_SESSION, *PMBEDTLS_SESSION;
 
 /* custom `net_recv` callback adapter, mbedTLS uses it in mbedtls_ssl_read for
@@ -265,6 +266,202 @@ static void schan_imp_debug(void *ctx, int level, const char *file, int line, co
     WARN("MBEDTLS schan_imp_debug: %s:%04d: %s\n", file, line, str);
 }
 
+
+/*
+ * A client certificate. The private key is never copied out of its provider: mbedTLS gets an "RSA-alt" key whose sign
+ * callback has the provider sign the hash (CryptSignHash on a CryptoAPI key, NCryptSignHash on a CNG key); what is
+ * kept here is the provider handle, nothing of the key itself. Only RSA keys and PKCS#1 v1.5 signatures (what mbedTLS 2.x
+ * does in a TLS 1.2 CertificateVerify). A certificate without a usable key, with a key that needs user interface, or
+ * with another key type than RSA is not offered: the handshake goes the way it went without a certificate. TLS 1.0/1.1 sign the
+ * MD5+SHA1 concatenation (md type NONE, 36 bytes): CryptoAPI CALG_SSL3_SHAMD5, CNG PKCS#1 padding without a hash name.
+ */
+#ifndef CERT_NCRYPT_KEY_SPEC
+#define CERT_NCRYPT_KEY_SPEC 0xffffffff
+#endif
+
+typedef LONG (WINAPI *PNCRYPT_SIGN_HASH)(ULONG_PTR, void *, PBYTE, DWORD, PBYTE, DWORD, DWORD *, DWORD);
+typedef LONG (WINAPI *PNCRYPT_FREE_OBJECT)(ULONG_PTR);
+
+struct schan_client_cert
+{
+    mbedtls_x509_crt crt;
+    mbedtls_pk_context pk;
+    PCCERT_CONTEXT cert;        /* the session own reference: a key handle that is not ours (free = FALSE) belongs to this context */
+    HCRYPTPROV prov;            /* CryptoAPI key: the provider (the key spec says which key of it) */
+    DWORD key_spec;             /* AT_KEYEXCHANGE, AT_SIGNATURE, or CERT_NCRYPT_KEY_SPEC for a CNG key */
+    BOOL free_prov;
+    size_t key_len;             /* bytes of the modulus, the size of a signature */
+    HMODULE ncrypt;
+    PNCRYPT_SIGN_HASH ncrypt_sign;
+};
+
+static int schan_client_rsa_decrypt(void *ctx, int mode, size_t *olen, const unsigned char *input,
+                                    unsigned char *output, size_t output_max_len)
+{
+    /* an RSA key exchange decrypts on the server side only */
+    return MBEDTLS_ERR_RSA_BAD_INPUT_DATA;
+}
+
+static size_t schan_client_rsa_key_len(void *ctx)
+{
+    return ((struct schan_client_cert *)ctx)->key_len;
+}
+
+static int schan_client_rsa_sign(void *ctx, int (*f_rng)(void *, unsigned char *, size_t), void *p_rng, int mode,
+                                 mbedtls_md_type_t md_alg, unsigned int hashlen, const unsigned char *hash,
+                                 unsigned char *sig)
+{
+    struct schan_client_cert *cc = ctx;
+    ALG_ID calg;
+    const WCHAR *cng_alg;
+
+    switch (md_alg)
+    {
+    case MBEDTLS_MD_SHA1:   calg = CALG_SHA1;    cng_alg = L"SHA1";   break;
+    case MBEDTLS_MD_SHA256: calg = CALG_SHA_256; cng_alg = L"SHA256"; break;
+    case MBEDTLS_MD_SHA384: calg = CALG_SHA_384; cng_alg = L"SHA384"; break;
+    case MBEDTLS_MD_SHA512: calg = CALG_SHA_512; cng_alg = L"SHA512"; break;
+    case MBEDTLS_MD_NONE:
+        /* TLS 1.0 and 1.1: the signed value is MD5 + SHA1 (36 bytes), padded as PKCS#1 type 1 without a DigestInfo */
+        if (hashlen != 36)
+            return MBEDTLS_ERR_RSA_BAD_INPUT_DATA;
+        calg = CALG_SSL3_SHAMD5;
+        cng_alg = NULL;             /* CNG: no padding information */
+        break;
+    default:
+        WARN("MBEDTLS client certificate: no signature for hash type %d\n", md_alg);
+        return MBEDTLS_ERR_RSA_UNSUPPORTED_OPERATION;
+    }
+
+    if (cc->key_spec == CERT_NCRYPT_KEY_SPEC)
+    {
+        struct { const WCHAR *alg; } pad = { cng_alg };    /* BCRYPT_PKCS1_PADDING_INFO */
+        DWORD len = 0;
+
+        if (cc->ncrypt_sign(cc->prov, cng_alg ? &pad : NULL, (PBYTE)hash, hashlen, sig, (DWORD)cc->key_len, &len, 0x2 /* BCRYPT_PAD_PKCS1 */)
+            || len != cc->key_len)
+            return MBEDTLS_ERR_RSA_PRIVATE_FAILED;
+        return 0;
+    }
+    else
+    {
+        HCRYPTHASH h;
+        DWORD len = (DWORD)cc->key_len;
+        BOOL ok;
+        size_t i;
+
+        if (!CryptCreateHash(cc->prov, calg, 0, 0, &h))
+            return MBEDTLS_ERR_RSA_PRIVATE_FAILED;
+        ok = CryptSetHashParam(h, HP_HASHVAL, hash, 0) && CryptSignHashW(h, cc->key_spec, NULL, 0, sig, &len);
+        CryptDestroyHash(h);
+        if (!ok || len != cc->key_len)
+            return MBEDTLS_ERR_RSA_PRIVATE_FAILED;
+        /* CryptoAPI returns the signature little endian */
+        for (i = 0; i < len / 2; i++)
+        {
+            unsigned char t = sig[i];
+            sig[i] = sig[len - 1 - i];
+            sig[len - 1 - i] = t;
+        }
+        return 0;
+    }
+}
+
+static void schan_client_cert_free(struct schan_client_cert *cc)
+{
+    if (!cc)
+        return;
+    mbedtls_pk_free(&cc->pk);
+    mbedtls_x509_crt_free(&cc->crt);
+    if (cc->key_spec == CERT_NCRYPT_KEY_SPEC)
+    {
+        if (cc->free_prov && cc->ncrypt)
+        {
+            PNCRYPT_FREE_OBJECT fo = (PNCRYPT_FREE_OBJECT)GetProcAddress(cc->ncrypt, "NCryptFreeObject");
+            if (fo) fo(cc->prov);
+        }
+    }
+    else if (cc->free_prov)
+        CryptReleaseContext(cc->prov, 0);
+    if (cc->ncrypt)
+        FreeLibrary(cc->ncrypt);
+    /* last: a handle that the certificate context owns is valid until this reference goes */
+    if (cc->cert)
+        CertFreeCertificateContext(cc->cert);
+    HeapFree(GetProcessHeap(), 0, cc);
+}
+
+/* NULL: no certificate is offered (nothing usable); the credential's certificate is left alone */
+static struct schan_client_cert *schan_client_cert_create(PCCERT_CONTEXT cert, PCCERT_CHAIN_CONTEXT chain)
+{
+    struct schan_client_cert *cc;
+    ULONG_PTR key = 0;
+    DWORD spec = 0, i;
+    BOOL free_key = FALSE;
+
+    if (!(cc = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*cc))))
+        return NULL;
+    mbedtls_x509_crt_init(&cc->crt);
+    mbedtls_pk_init(&cc->pk);
+    /* the session holds the certificate for as long as it holds the key handle: the application may free the credential
+       (and its certificate) while the session lives */
+    cc->cert = CertDuplicateCertificateContext(cert);
+    cert = cc->cert;
+
+    /* the key stays in its provider; silent: a key that would ask the user is not used */
+    if (!CryptAcquireCertificatePrivateKey(cert, CRYPT_ACQUIRE_SILENT_FLAG | CRYPT_ACQUIRE_ALLOW_NCRYPT_KEY_FLAG |
+                                           CRYPT_ACQUIRE_USE_PROV_INFO_FLAG, NULL,
+                                           (HCRYPTPROV_OR_NCRYPT_KEY_HANDLE *)&key, &spec, &free_key))
+    {
+        WARN("MBEDTLS client certificate: no usable private key (error %lu)\n", GetLastError());
+        goto fail;
+    }
+    cc->prov = (HCRYPTPROV)key;
+    cc->key_spec = spec;
+    cc->free_prov = free_key;
+    if (spec == CERT_NCRYPT_KEY_SPEC)
+    {
+        if (!(cc->ncrypt = LoadLibraryW(L"ncrypt.dll")) ||
+            !(cc->ncrypt_sign = (PNCRYPT_SIGN_HASH)GetProcAddress(cc->ncrypt, "NCryptSignHash")))
+            goto fail;
+    }
+
+    /* the certificate, then the CAs between it and its root (the root is not sent) */
+    if (mbedtls_x509_crt_parse_der(&cc->crt, cert->pbCertEncoded, cert->cbCertEncoded))
+        goto fail;
+    if (mbedtls_pk_get_type(&cc->crt.pk) != MBEDTLS_PK_RSA)
+    {
+        WARN("MBEDTLS client certificate: the key is not an RSA key\n");
+        goto fail;
+    }
+    cc->key_len = mbedtls_pk_get_len(&cc->crt.pk);
+
+    /* the chain was built with the credential: no lookup and no network here */
+    if (chain && chain->cChain && chain->rgpChain[0]->cElement > 1)
+    {
+        PCERT_SIMPLE_CHAIN sc = chain->rgpChain[0];
+
+        for (i = 1; i < sc->cElement; i++)
+        {
+            PCCERT_CONTEXT c = sc->rgpElement[i]->pCertContext;
+
+            if (CertCompareCertificateName(X509_ASN_ENCODING, &c->pCertInfo->Subject, &c->pCertInfo->Issuer) &&
+                i == sc->cElement - 1)
+                break;      /* the root */
+            if (mbedtls_x509_crt_parse_der(&cc->crt, c->pbCertEncoded, c->cbCertEncoded))
+                break;
+        }
+    }
+
+    if (mbedtls_pk_setup_rsa_alt(&cc->pk, cc, schan_client_rsa_decrypt, schan_client_rsa_sign, schan_client_rsa_key_len))
+        goto fail;
+    return cc;
+
+fail:
+    schan_client_cert_free(cc);
+    return NULL;
+}
+
 BOOL schan_imp_create_session(schan_imp_session *session, schan_credentials *cred)
 {
     MBEDTLS_SESSION *s = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(MBEDTLS_SESSION));
@@ -309,6 +506,17 @@ BOOL schan_imp_create_session(schan_imp_session *session, schan_credentials *cre
     mbedtls_ssl_conf_dbg(&s->conf, schan_imp_debug, stdout);
 
     schan_imp_set_session_protocols(s, cred->enabled_protocols);
+
+    /* a client certificate that was given with the credential, offered when the server asks for one */
+    if (cred->client_cert && !(cred->credential_use & SECPKG_CRED_INBOUND) &&
+        (s->client_cert = schan_client_cert_create(cred->client_cert, cred->client_chain)))
+    {
+        if (mbedtls_ssl_conf_own_cert(&s->conf, &s->client_cert->crt, &s->client_cert->pk))
+        {
+            schan_client_cert_free(s->client_cert);
+            s->client_cert = NULL;
+        }
+    }
 
     TRACE("MBEDTLS setup\n");
     mbedtls_ssl_setup(&s->ssl, &s->conf);
@@ -376,6 +584,7 @@ void schan_imp_dispose_session(schan_imp_session session)
     mbedtls_ctr_drbg_free(&s->ctr_drbg);
     mbedtls_entropy_free(&s->entropy);
     mbedtls_ssl_config_free(&s->conf);
+    schan_client_cert_free(s->client_cert);
 
     /* safely overwrite the freed context with zeroes */
     HeapFree(GetProcessHeap(), HEAP_ZERO_MEMORY, s);
@@ -765,6 +974,17 @@ SECURITY_STATUS schan_imp_handshake(schan_imp_session session)
                 return SEC_E_ALGORITHM_MISMATCH;
             }
             s->version_checked = TRUE;
+
+            /* TLS 1.0/1.1 sign the MD5+SHA1 value: a CNG key cannot (no PKCS#1 padding without a hash name there), so
+               such a session answers a CertificateRequest with an empty Certificate, as without a credential
+               certificate (a CryptoAPI key signs it, CALG_SSL3_SHAMD5) */
+            if (s->client_cert && s->client_cert->key_spec == CERT_NCRYPT_KEY_SPEC &&
+                s->ssl.minor_ver < MBEDTLS_SSL_MINOR_VERSION_3 && s->ssl.handshake)
+            {
+                static mbedtls_ssl_key_cert no_key_cert;    /* cert == NULL: mbedtls_ssl_own_cert returns no certificate */
+
+                s->ssl.handshake->key_cert = &no_key_cert;
+            }
         }
 
         if (!s->cert_checked && s->conf.endpoint == MBEDTLS_SSL_IS_CLIENT &&
@@ -1357,7 +1577,7 @@ BOOL schan_imp_allocate_certificate_credentials(schan_credentials *c)
 {
     TRACE("MBEDTLS schan_imp_allocate_certificate_credentials %p %p %d\n", c, c->credentials, c->credential_use);
 
-    /* in our case credentials aren't really used for anything, so just stub them */
+    /* the certificate of the credential (c->client_cert) is used when a session is made */
     c->credentials = NULL;
     return TRUE;
 }
@@ -1365,6 +1585,16 @@ BOOL schan_imp_allocate_certificate_credentials(schan_credentials *c)
 void schan_imp_free_certificate_credentials(schan_credentials *c)
 {
     TRACE("MBEDTLS schan_imp_free_certificate_credentials %p %p %d\n", c, c->credentials, c->credential_use);
+    if (c->client_chain)
+    {
+        CertFreeCertificateChain(c->client_chain);
+        c->client_chain = NULL;
+    }
+    if (c->client_cert)
+    {
+        CertFreeCertificateContext(c->client_cert);
+        c->client_cert = NULL;
+    }
 }
 
 BOOL schan_imp_init(void)
