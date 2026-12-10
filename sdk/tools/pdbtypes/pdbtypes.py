@@ -155,6 +155,8 @@ def parse_dwarf(secs):
                     stack.pop()
                 continue
             tag, hc, specs = abbr[code]
+            if tag == 0x02:   # DW_TAG_class_type: a C++ class is a structure for the PDB (the members of "class" and "struct" are alike)
+                tag = 0x13
             d = Die(doff, tag, stack[-1] if stack else None)
             for at, form, ic in specs:
                 v, p = read_form(info, p, form, asz, ver, cu_off, strs, lstrs, ic)
@@ -505,7 +507,12 @@ class Converter:
         """LF_MEMBER entries of a structure/union; unnamed structure/union members are flattened into the parent, the way
         MSVC presents anonymous unions and structures (their members are found by name in the parent)"""
         for c in d.children:
-            if c.tag != DW_TAG['member']:
+            if c.tag == 0x1c:   # DW_TAG_inheritance: the members of a base class are members of the derived class (a C++ structure)
+                bt = self.strip(self.dies.get(c.attrs.get(AT_type))) if AT_type in c.attrs else None
+                if bt is not None and bt.tag in (DW_TAG['structure_type'], DW_TAG['union_type']):
+                    self.members(self.resolve_decl(bt), base + member_offset(c.attrs.get(AT_data_member_location, 0)), out, packed)
+                continue
+            if c.tag != DW_TAG['member'] or AT_declaration in c.attrs:   # no member, or a C++ static data member
                 continue
             off = base + member_offset(c.attrs.get(AT_data_member_location, 0))
             t = self.strip(self.dies.get(c.attrs.get(AT_type))) if AT_type in c.attrs else None
