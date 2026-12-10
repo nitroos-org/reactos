@@ -1554,6 +1554,20 @@ typedef struct _ETHREAD
      * Written only by the thread itself.
      */
     ULONG_PTR Wow64ExceptionFrame;
+    /*
+     * WoW64 (ke/amd64/usercall.c, ps/amd64/psctx.c): the user address of the frame (UAPC_FRAME, its CONTEXT) of the
+     * last user APC of the 32-bit code that the kernel sent to the native user mode dispatcher, and the value the
+     * kernel put in that frame's P6Home for it (a new one per APC); 0 for none. The frame is the thread's memory:
+     * the value in it only says whether the memory still is that frame. Written only by the thread itself.
+     */
+    ULONG_PTR Wow64ApcFrame;
+    ULONG64 Wow64ApcCookie;
+    /*
+     * WoW64 (ps/amd64/psctx.c, ke/except.c): a context write moved the thread back to the start of the delivery of
+     * an exception or APC (the user stack pointer it set, at the native dispatcher); an NtContinue of the thread that
+     * finds its trap frame still there does not load its context. Written only by the thread itself.
+     */
+    ULONG_PTR Wow64RestartRsp;
 #endif
 #endif
 } ETHREAD;

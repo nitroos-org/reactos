@@ -289,6 +289,8 @@ DispatchToUser:
     {
         ((PETHREAD)KeGetCurrentThread())->Wow64ExceptionFrame =
             (Context->SegCs == (KGDT64_R3_CMCODE | RPL_MASK)) ? UserRsp : 0;
+        /* and of the delivery of an APC of the 32-bit code (an exception there is not part of it) */
+        ((PETHREAD)KeGetCurrentThread())->Wow64ApcFrame = 0;
     }
 #endif
 

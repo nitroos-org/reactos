@@ -93,6 +93,18 @@ KiContinue(IN PCONTEXT Context,
     /* Raise to APC_LEVEL, only if needed */
     if (KeGetCurrentIrql() < APC_LEVEL) KeRaiseIrql(APC_LEVEL, &OldIrql);
 
+#if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
+    /* WoW64: context requests (special kernel APCs in this thread) are held off from here to the load, so that one
+       either ran before (and its restart of a delivery is seen here) or sees the new context. A request that moved
+       the thread back to the start of the delivery it was ending with this call (ps/amd64/psctx.c) left the trap
+       frame there: the context of this call was built before the request and is not loaded. */
+    if (PreviousMode != KernelMode && PsGetCurrentProcess()->Wow64Process && PspWow64ContinueRestarted(TrapFrame))
+    {
+        if (OldIrql < APC_LEVEL) KeLowerIrql(OldIrql);
+        return STATUS_SUCCESS;
+    }
+#endif
+
     /* Set up SEH to validate the context */
     _SEH2_TRY
     {
@@ -319,7 +331,7 @@ NtContinue(
     TrapFrame->Rax = STATUS_SUCCESS;
 #endif
 
-    /* Continue from this point on */
+    /* Continue from this point on (WoW64: or from where a context write moved the thread, KiContinue) */
     Status = KiContinue(Context, ExceptionFrame, TrapFrame);
     if (!NT_SUCCESS(Status))
     {

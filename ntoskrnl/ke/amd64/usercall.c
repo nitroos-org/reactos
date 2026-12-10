@@ -78,6 +78,20 @@ KiInitializeUserApc(
     PUAPC_FRAME ApcFrame;
     PCONTEXT Context;
     EXCEPTION_RECORD ExceptionRecord;
+#ifdef BUILD_WOW64_ENABLED
+    PETHREAD Thread = (PETHREAD)KeGetCurrentThread();
+    /* An APC of the thread's 32-bit code (wow64.dll encodes its routine as a negative value): its frame is recorded
+       for context requests during its delivery (ps/amd64/psctx.c), with a value in the frame that is new for each */
+    BOOLEAN Wow64Apc = PsGetCurrentProcess()->Wow64Process && (LONG_PTR)NormalRoutine < 0;
+    ULONG64 Cookie = 0;
+
+    if (Wow64Apc)
+    {
+        Cookie = (KeQueryInterruptTime() << 16) ^ (Thread->Wow64ApcCookie * 0x9E3779B97F4A7C15ULL) ^
+                 (ULONG_PTR)TrapFrame->Rsp;
+        if (!Cookie) Cookie = 1;
+    }
+#endif
 
     /* Sanity check, that the trap frame is from user mode */
     ASSERT((TrapFrame->SegCs & MODE_MASK) != KernelMode);
@@ -101,6 +115,10 @@ KiInitializeUserApc(
         Context->P2Home = (ULONG64)SystemArgument1;
         Context->P3Home = (ULONG64)SystemArgument2;
         Context->P4Home = (ULONG64)NormalRoutine;
+#ifdef BUILD_WOW64_ENABLED
+        /* (home space no dispatcher uses; 0 for every other APC, so no earlier value is left there) */
+        Context->P6Home = Cookie;
+#endif
 
         /* Set up the machine frame for unwinding */
         ApcFrame->MachineFrame.Rip = TrapFrame->Rip;
@@ -120,7 +138,9 @@ KiInitializeUserApc(
 
 #ifdef BUILD_WOW64_ENABLED
     /* WoW64: a frame of the user mode APC dispatcher ends the one of an exception (ps/amd64/psctx.c) */
-    ((PETHREAD)KeGetCurrentThread())->Wow64ExceptionFrame = 0;
+    Thread->Wow64ExceptionFrame = 0;
+    Thread->Wow64ApcCookie = Cookie;
+    Thread->Wow64ApcFrame = Wow64Apc ? (ULONG_PTR)Context : 0;
 #endif
 
     /* Set the stack pointer to the context record */
