@@ -153,6 +153,12 @@ struct ntfs_volume {
 	atomic64_t free_clusters;
 	atomic64_t free_mft_records;
 	atomic64_t dirty_clusters;
+	/*
+	 * Clusters kept for the removal of names (ntfs_clusters_avail): only the thread in @reserve_user (set for the time of
+	 * a removal, under the volume lock) may take them.
+	 */
+	s64 delete_reserve;
+	void *reserve_user;
 	u8 sparse_compression_unit;
 	unsigned int *lcn_empty_bits_per_page;
 	struct work_struct precalc_work;
@@ -287,6 +293,48 @@ static inline void ntfs_dec_free_clusters(struct ntfs_volume *vol, s64 nr)
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));
 	atomic64_sub(nr, &vol->free_clusters);
+}
+
+/*
+ * The delete reserve.  Removing a name can need a new index block: the entry that moves up into an index node in place of the
+ * removed one (its successor) can be longer than it, and a full node then splits.  A delete is done at the last close, after
+ * the caller was told it succeeded, so it must not fail for want of space: every other allocation leaves these clusters
+ * free.  A few blocks per level of a deep index, and an MFT extension when the directory's record overflows.
+ */
+#define NTFS_DELETE_RESERVE_BYTES (256 * 1024)
+#define NTFS_DELETE_RESERVE_MIN 16	/* clusters */
+
+static inline s64 ntfs_delete_reserve_size(struct ntfs_volume *vol)
+{
+	s64 r = max_t(s64, NTFS_DELETE_RESERVE_MIN, NTFS_DELETE_RESERVE_BYTES >> vol->cluster_size_bits);
+
+	return min_t(s64, r, vol->nr_clusters / 64);
+}
+
+/* Clusters the calling thread must leave free: the delete reserve, unless it is removing a name (ntfs_reserve_begin). */
+static inline s64 ntfs_clusters_reserved(struct ntfs_volume *vol)
+{
+	return READ_ONCE(vol->reserve_user) == ngos_current_thread() ? 0 : READ_ONCE(vol->delete_reserve);
+}
+
+/* Free clusters an allocation by the calling thread may take: not promised to delayed allocations, not reserved. */
+static inline s64 ntfs_clusters_avail(struct ntfs_volume *vol)
+{
+	return atomic64_read(&vol->free_clusters) - atomic64_read(&vol->dirty_clusters) - ntfs_clusters_reserved(vol);
+}
+
+/* Under the volume lock, for the time of a removal of a name: the calling thread may use the delete reserve. */
+static inline void *ntfs_reserve_begin(struct ntfs_volume *vol)
+{
+	void *prev = vol->reserve_user;
+
+	WRITE_ONCE(vol->reserve_user, ngos_current_thread());
+	return prev;
+}
+
+static inline void ntfs_reserve_end(struct ntfs_volume *vol, void *prev)
+{
+	WRITE_ONCE(vol->reserve_user, prev);
 }
 
 static inline void ntfs_inc_free_mft_records(struct ntfs_volume *vol, s64 nr)

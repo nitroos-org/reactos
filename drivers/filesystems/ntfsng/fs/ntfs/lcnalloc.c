@@ -234,8 +234,16 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 
 	/* Take the lcnbmp lock for writing. */
 	down_write(&vol->lcnbmp_lock);
-	if (is_dealloc == false)
-		free_clusters -= atomic64_read(&vol->dirty_clusters);
+	if (is_dealloc == false) {
+		/*
+		 * The search below passes over clusters freed by a transaction that is not in place yet (kshim_resv_skip), so
+		 * they do not count here: otherwise they would let this allocation into the delete reserve.  A delayed
+		 * allocation took its clusters into account when its data was written (ntfs_available_clusters_count).
+		 */
+		s64 held = kshim_resv_state(vol->sb->s_bdev);
+
+		free_clusters -= atomic64_read(&vol->dirty_clusters) + ntfs_clusters_reserved(vol) + max_t(s64, held, 0);
+	}
 
 	if (free_clusters < count) {
 		err = -ENOSPC;
