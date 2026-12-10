@@ -2367,9 +2367,20 @@ static LONG com_access_gate;
    too late then */
 static LONG com_remoting_started;
 
+/* What the per-call check and the endpoint need to know about the descriptor beyond the descriptor itself */
+/* The level of its mandatory label (SECURITY_MANDATORY_*_RID), 0 without one */
+static ULONG com_access_label_rid;
+/* An allow entry for a package SID (not ALL APPLICATION PACKAGES) and none for ALL APPLICATION PACKAGES */
+static BOOL com_access_package_only;
+/* An allow entry for ALL APPLICATION PACKAGES or a package SID */
+static BOOL com_access_ac_grant;
+/* The descriptor without its label, for an AppContainer caller when the label is Medium (see rpc_caller_allowed) */
+static PSECURITY_DESCRIPTOR com_access_descriptor_nolabel;
+
 /* A self-relative copy of the descriptor, with the user of the process as owner and group where it has none (an access
-   check needs both), and whether a caller below its label is refused; NULL when it cannot be made */
-static PSECURITY_DESCRIPTOR rpc_copy_access_descriptor(PSECURITY_DESCRIPTOR sd, BOOL *label_applies)
+   check needs both), and whether a caller below its label is refused; NULL when it cannot be made. Without the label
+   when keep_label is FALSE. */
+static PSECURITY_DESCRIPTOR rpc_copy_access_descriptor(PSECURITY_DESCRIPTOR sd, BOOL keep_label, BOOL *label_applies)
 {
     SECURITY_DESCRIPTOR absolute;
     PSID owner = NULL, group = NULL;
@@ -2402,7 +2413,7 @@ static PSECURITY_DESCRIPTOR rpc_copy_access_descriptor(PSECURITY_DESCRIPTOR sd, 
     SetSecurityDescriptorOwner(&absolute, owner ? owner : user.user.User.Sid, FALSE);
     SetSecurityDescriptorGroup(&absolute, group ? group : user.user.User.Sid, FALSE);
     SetSecurityDescriptorDacl(&absolute, TRUE, dacl, FALSE);
-    if (sacl)
+    if (sacl && keep_label)
         SetSecurityDescriptorSacl(&absolute, TRUE, sacl, FALSE);
 
     len = 0;
@@ -2423,6 +2434,67 @@ static PSECURITY_DESCRIPTOR rpc_copy_access_descriptor(PSECURITY_DESCRIPTOR sd, 
     return copy;
 }
 
+/* Whether the SID is a package SID or ALL APPLICATION PACKAGES (S-1-15-2-...); all_packages tells which */
+static BOOL rpc_sid_is_package(PSID sid, BOOL *all_packages)
+{
+    static const SID_IDENTIFIER_AUTHORITY app_package_authority = { { 0, 0, 0, 0, 0, 15 } };
+
+    if (!IsValidSid(sid) || memcmp(GetSidIdentifierAuthority(sid), &app_package_authority, sizeof(app_package_authority)) ||
+        *GetSidSubAuthorityCount(sid) < 2 || *GetSidSubAuthority(sid, 0) != 2)
+        return FALSE;
+    *all_packages = *GetSidSubAuthorityCount(sid) == 2 && *GetSidSubAuthority(sid, 1) == 1;
+    return TRUE;
+}
+
+/* The facts about a descriptor that the per-call check and the endpoint need */
+static void rpc_access_facts(PSECURITY_DESCRIPTOR sd, ULONG *label_rid, BOOL *package_only, BOOL *ac_grant)
+{
+    BOOL present, defaulted, package = FALSE, all = FALSE, all_packages;
+    PACL dacl = NULL, sacl = NULL;
+    DWORD i;
+    void *ace;
+
+    *label_rid = 0;
+    if (GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl)
+    {
+        for (i = 0; i < dacl->AceCount; i++)
+        {
+            ACCESS_ALLOWED_ACE *allowed;
+
+            if (!GetAce(dacl, i, &ace))
+                continue;
+            allowed = ace;
+            if (allowed->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || !(allowed->Mask & COM_RIGHTS_EXECUTE) ||
+                !rpc_sid_is_package((PSID)&allowed->SidStart, &all_packages))
+                continue;
+            if (all_packages)
+                all = TRUE;
+            else
+                package = TRUE;
+        }
+    }
+    if (GetSecurityDescriptorSacl(sd, &present, &sacl, &defaulted) && present && sacl)
+    {
+        for (i = 0; i < sacl->AceCount; i++)
+        {
+            SYSTEM_MANDATORY_LABEL_ACE *label;
+            PSID sid;
+
+            if (!GetAce(sacl, i, &ace))
+                continue;
+            label = ace;
+            sid = (PSID)&label->SidStart;
+            if (label->Header.AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE && IsValidSid(sid))
+            {
+                *label_rid = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
+                break;
+            }
+        }
+    }
+    *package_only = package && !all;
+    *ac_grant = package || all;
+}
+
 /*
  * CoInitializeSecurity: what the call does to the access permission of the process. One call decides: once a descriptor
  * was kept, or an apartment has its endpoint and the call gives no descriptor, a call is RPC_E_TOO_LATE and changes
@@ -2435,8 +2507,9 @@ HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
 {
     SECURITY_DESCRIPTOR_CONTROL control;
     PSID owner = NULL, group = NULL;
-    PSECURITY_DESCRIPTOR copy;
-    BOOL defaulted, label;
+    PSECURITY_DESCRIPTOR copy, nolabel = NULL;
+    BOOL defaulted, label, unused, package_only, ac_grant;
+    ULONG label_rid;
     DWORD revision;
 
     if (com_access_descriptor)
@@ -2455,14 +2528,23 @@ HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
     if (!owner && !group)
         return E_INVALIDARG;
 
-    if (!(copy = rpc_copy_access_descriptor(sd, &label)))
+    if (!(copy = rpc_copy_access_descriptor(sd, TRUE, &label)))
         return S_OK;
+    rpc_access_facts(copy, &label_rid, &package_only, &ac_grant);
+    /* A label of Medium does not keep an AppContainer caller out (measured); a caller of another kind below it is refused */
+    if (label_rid == SECURITY_MANDATORY_MEDIUM_RID)
+        nolabel = rpc_copy_access_descriptor(sd, FALSE, &unused);
     if (InterlockedCompareExchange(&com_access_gate, 1, 0))
     {
         free(copy);
+        free(nolabel);
         return RPC_E_TOO_LATE;
     }
     com_access_label_applies = label;
+    com_access_label_rid = label_rid;
+    com_access_package_only = package_only;
+    com_access_ac_grant = ac_grant;
+    com_access_descriptor_nolabel = nolabel;
     InterlockedExchangePointer(&com_access_descriptor, copy);
     return S_OK;
 }
@@ -2526,7 +2608,13 @@ static PSECURITY_DESCRIPTOR rpc_endpoint_descriptor(void)
         label = ace;
         if (label->Header.AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE || !ConvertSidToStringSidW((PSID)&label->SidStart, &sid))
             continue;
-        swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"S:(ML;;NW;;;%s)", sid);
+        /* A label of Medium does not keep an AppContainer caller out (measured), but the label of the pipe would (an
+           AppContainer token is Low): the pipe has the label of Low then, and the check of each call refuses a caller
+           below Medium that is not an AppContainer (a Low caller the pipe now lets through) */
+        if (com_access_label_rid == SECURITY_MANDATORY_MEDIUM_RID && com_access_ac_grant)
+            swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"S:(ML;;NW;;;LW)");
+        else
+            swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"S:(ML;;NW;;;%s)", sid);
         LocalFree(sid);
         break;
     }
@@ -2535,6 +2623,28 @@ static PSECURITY_DESCRIPTOR rpc_endpoint_descriptor(void)
         result = NULL;
     free(sddl);
     return result;
+}
+
+/* Whether the token is an AppContainer's, and its integrity level (SECURITY_MANDATORY_*_RID); FALSE when it cannot be
+   told */
+static BOOL rpc_token_info(HANDLE token, BOOL *appcontainer, ULONG *level)
+{
+    union { TOKEN_MANDATORY_LABEL label; BYTE buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE]; } label;
+    DWORD flag = 0, len;
+    PSID sid;
+
+    *appcontainer = FALSE;
+    *level = 0;
+    if (!GetTokenInformation(token, TokenIsAppContainer, &flag, sizeof(flag), &len))
+        return FALSE;
+    if (!GetTokenInformation(token, TokenIntegrityLevel, &label, sizeof(label), &len))
+        return FALSE;
+    sid = label.label.Label.Sid;
+    if (!sid || !IsValidSid(sid) || !*GetSidSubAuthorityCount(sid))
+        return FALSE;
+    *appcontainer = flag != 0;
+    *level = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
+    return TRUE;
 }
 
 /* Whether the caller of a call may call the objects of this process: always without a descriptor and for a caller in
@@ -2557,11 +2667,12 @@ static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding)
         COM_RIGHTS_ACTIVATE_REMOTE
     };
     const GENERIC_MAPPING *mapping = com_access_label_applies ? &label_mapping : &no_label_mapping;
+    PSECURITY_DESCRIPTOR descriptor = com_access_descriptor;
     PRIVILEGE_SET privileges;
     DWORD privileges_len = sizeof(privileges), granted = 0;
-    BOOL status = FALSE;
+    BOOL status = FALSE, appcontainer;
     HANDLE token;
-    ULONG pid = 0;
+    ULONG pid = 0, level;
 
     if (!com_access_descriptor)
         return TRUE;
@@ -2576,7 +2687,29 @@ static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding)
     if (!token)
         return FALSE;
 
-    if (!AccessCheck(com_access_descriptor, token, COM_RIGHTS_EXECUTE, (PGENERIC_MAPPING)mapping, &privileges,
+    /* Two measured rules about who the caller is: a caller that is not an AppContainer and is below Medium is refused by a
+       descriptor that names a package and not ALL APPLICATION PACKAGES; an AppContainer caller is not held back by a
+       label of Medium. Both are only asked when the descriptor is of that kind. */
+    if (com_access_package_only || com_access_descriptor_nolabel)
+    {
+        if (!rpc_token_info(token, &appcontainer, &level))
+        {
+            CloseHandle(token);
+            return FALSE;
+        }
+        if (com_access_package_only && !appcontainer && level < SECURITY_MANDATORY_MEDIUM_RID)
+        {
+            CloseHandle(token);
+            return FALSE;
+        }
+        if (com_access_descriptor_nolabel && appcontainer)
+        {
+            descriptor = com_access_descriptor_nolabel;
+            mapping = &no_label_mapping;
+        }
+    }
+
+    if (!AccessCheck(descriptor, token, COM_RIGHTS_EXECUTE, (PGENERIC_MAPPING)mapping, &privileges,
                      &privileges_len, &granted, &status))
         status = FALSE;
     CloseHandle(token);
