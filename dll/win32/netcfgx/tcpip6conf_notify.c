@@ -141,11 +141,10 @@ SameAddressText(
     return _wcsicmp(pszA, pszB) == 0;
 }
 
-/* Would MakeSettings change anything that ReadSettings found? (OK of an unchanged page makes nothing: a second manual
-   address or route that netsh made, which the page does not show, stays) */
+/* Is the address part of the page (manual or automatic, address, prefix, gateway) what ReadSettings found? */
 static
 BOOL
-SameSettings(
+SameAddressPart(
     _In_ const V6_SETTINGS *pA,
     _In_ const V6_SETTINGS *pB)
 {
@@ -154,6 +153,19 @@ SameSettings(
     if (pA->bStaticAddress &&
         (pA->PrefixLength != pB->PrefixLength || !SameAddressText(pA->szAddress, pB->szAddress) ||
          !SameAddressText(pA->szGateway, pB->szGateway)))
+        return FALSE;
+    return TRUE;
+}
+
+/* Would MakeSettings change anything that ReadSettings found? (OK of an unchanged page makes nothing: a second manual
+   address or route that netsh made, which the page does not show, stays) */
+static
+BOOL
+SameSettings(
+    _In_ const V6_SETTINGS *pA,
+    _In_ const V6_SETTINGS *pB)
+{
+    if (!SameAddressPart(pA, pB))
         return FALSE;
     /* the DNS servers that are written: none without the manual choice */
     return SameAddressText(pA->bStaticDns ? pA->szDns1 : L"", pB->bStaticDns ? pB->szDns1 : L"") &&
@@ -422,7 +434,8 @@ static
 DWORD
 MakeSettings(
     _In_ PCWSTR pszAdapter,
-    _In_ const V6_SETTINGS *pSettings)
+    _In_ const V6_SETTINGS *pSettings,
+    _In_ const V6_SETTINGS *pCurrent)
 {
     ULONG IfIndex = AdapterIndex(pszAdapter);
     DWORD dwError, dwResult = NO_ERROR;
@@ -434,6 +447,11 @@ MakeSettings(
         /* no interface (the adapter is not started): only the DNS servers can be stored */
         if (pSettings->bStaticAddress)
             dwResult = ERROR_NOT_FOUND;
+    }
+    else if (SameAddressPart(pSettings, pCurrent))
+    {
+        /* a change of the DNS servers only: the addresses and routes, also the ones the page does not show (a second
+           manual address that netsh made), are not touched */
     }
     else if (!pSettings->bStaticAddress)
     {
@@ -998,7 +1016,7 @@ Tcpip6Control_fnApplyRegistryChanges(
         return S_OK;
 
     This->bEntered = FALSE;
-    dwError = MakeSettings(This->szAdapter, &This->Entered);
+    dwError = MakeSettings(This->szAdapter, &This->Entered, &This->Current);
     if (dwError != NO_ERROR)
     {
         WCHAR szCode[16];
