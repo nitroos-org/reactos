@@ -258,8 +258,22 @@ UhciOpenEndpoint(IN PVOID uhciExtension,
         BufferLength -= sizeof(UHCI_HCD_QH);
     }
 
-    /* Initialize HCD Transfer Descriptors */
-    TdCount = BufferLength / sizeof(UHCI_HCD_TD);
+    /* Initialize HCD Transfer Descriptors. The other pipes have a bounce slot after the TDs for each TD */
+    UhciEndpoint->BounceVA = NULL;
+    UhciEndpoint->BouncePA = 0;
+
+    if (TransferType == USBPORT_TRANSFER_TYPE_ISOCHRONOUS)
+    {
+        TdCount = BufferLength / sizeof(UHCI_HCD_TD);
+    }
+    else
+    {
+        TdCount = BufferLength / (sizeof(UHCI_HCD_TD) + UHCI_BOUNCE_SIZE);
+
+        UhciEndpoint->BounceVA = (PUCHAR)BufferVA + TdCount * sizeof(UHCI_HCD_TD);
+        UhciEndpoint->BouncePA = BufferPA + TdCount * sizeof(UHCI_HCD_TD);
+    }
+
     UhciEndpoint->MaxTDs = TdCount;
 
     UhciEndpoint->FirstTD = (PUHCI_HCD_TD)BufferVA;
@@ -323,7 +337,7 @@ UhciQueryEndpointRequirements(IN PVOID uhciExtension,
             TdCount += 2; // First + Last TDs
 
             EndpointRequirements->HeaderBufferSize = sizeof(UHCI_HCD_QH) +
-                                                     TdCount * sizeof(UHCI_HCD_TD);
+                                                     TdCount * (sizeof(UHCI_HCD_TD) + UHCI_BOUNCE_SIZE);
 
             EndpointRequirements->MaxTransferSize = EndpointProperties->MaxTransferSize;
             break;
@@ -334,7 +348,7 @@ UhciQueryEndpointRequirements(IN PVOID uhciExtension,
                       EndpointProperties->TotalMaxPacketSize;
 
             EndpointRequirements->HeaderBufferSize = sizeof(UHCI_HCD_QH) +
-                                                     TdCount * sizeof(UHCI_HCD_TD);
+                                                     TdCount * (sizeof(UHCI_HCD_TD) + UHCI_BOUNCE_SIZE);
 
             EndpointRequirements->MaxTransferSize = UHCI_MAX_BULK_TRANSFER_SIZE;
             break;
@@ -344,7 +358,7 @@ UhciQueryEndpointRequirements(IN PVOID uhciExtension,
             TdCount = 2 * UHCI_MAX_INTERRUPT_TD_COUNT;
 
             EndpointRequirements->HeaderBufferSize = sizeof(UHCI_HCD_QH) +
-                                                     TdCount * sizeof(UHCI_HCD_TD);
+                                                     TdCount * (sizeof(UHCI_HCD_TD) + UHCI_BOUNCE_SIZE);
 
             EndpointRequirements->MaxTransferSize = UHCI_MAX_INTERRUPT_TD_COUNT *
                                                     EndpointProperties->TotalMaxPacketSize;
@@ -1089,7 +1103,7 @@ UhciAllocateTD(IN PUHCI_EXTENSION UhciExtension,
     return NULL;
 }
 
-VOID
+BOOLEAN
 NTAPI
 UhciMapAsyncTransferToTDs(IN PUHCI_EXTENSION UhciExtension,
                           IN PUHCI_ENDPOINT UhciEndpoint,
@@ -1100,23 +1114,30 @@ UhciMapAsyncTransferToTDs(IN PUHCI_EXTENSION UhciExtension,
 {
     PUHCI_HCD_TD TD;
     PUHCI_HCD_TD LastTD = NULL;
+    PUHCI_HCD_TD FirstTD = NULL;
     ULONG PhysicalAddress;
     USHORT TotalMaxPacketSize;
     USHORT DeviceSpeed;
     USHORT EndpointAddress;
     USHORT DeviceAddress;
     ULONG TransferType;
-    SIZE_T TransferLength = 0;
-    SIZE_T LengthMapped = 0;
-    SIZE_T BytesRemaining;
+    SIZE_T TotalLength = 0;
+    SIZE_T Offset = 0;
     SIZE_T LengthThisTD;
+    SIZE_T Avail;
+    SIZE_T ElementOffset = 0;
     ULONG ix;
+    ULONG jx;
+    ULONG ElementIdx = 0;
     BOOL DataToggle;
     UCHAR PIDCode;
-    BOOLEAN IsLastTd = TRUE;
     BOOLEAN ZeroLengthTransfer = TRUE;
+    BOOLEAN Bounce;
 
     DPRINT_UHCI("UhciMapAsyncTransferToTDs: ...\n");
+
+    *OutFirstTD = NULL;
+    *OutLastTD = NULL;
 
     TotalMaxPacketSize = UhciEndpoint->EndpointProperties.TotalMaxPacketSize;
     DeviceSpeed = UhciEndpoint->EndpointProperties.DeviceSpeed;
@@ -1151,100 +1172,160 @@ UhciMapAsyncTransferToTDs(IN PUHCI_EXTENSION UhciExtension,
         DataToggle = UhciEndpoint->DataToggle;
     }
 
-    for (ix = 0; ix < SgList->SgElementCount || ZeroLengthTransfer; ix++)
+    for (ix = 0; ix < SgList->SgElementCount; ix++)
     {
-        BytesRemaining = SgList->SgElement[ix].SgTransferLength;
-        PhysicalAddress = SgList->SgElement[ix].SgPhysicalAddress.LowPart;
+        TotalLength += SgList->SgElement[ix].SgTransferLength;
+    }
 
-        if (!IsLastTd)
+    /* The transfer is as long as asked for, whatever the elements add up to */
+    if (TotalLength > UhciTransfer->TransferParameters->TransferBufferLength)
+        TotalLength = UhciTransfer->TransferParameters->TransferBufferLength;
+
+    PhysicalAddress = 0;
+
+    /* One TD per packet. The buffer of a TD is one piece of memory: when a packet is spread over
+       scatter/gather elements that are not adjacent in memory, the packet goes through a bounce slot */
+    while (Offset < TotalLength || ZeroLengthTransfer)
+    {
+        Bounce = FALSE;
+
+        if (Offset < TotalLength)
         {
-            PhysicalAddress += TransferLength;
-            BytesRemaining -= TransferLength;
-        }
+            LengthThisTD = TotalLength - Offset;
 
-        IsLastTd = TRUE;
-        TransferLength = 0;
-
-        while (BytesRemaining || ZeroLengthTransfer)
-        {
-            ZeroLengthTransfer = FALSE;
-
-            if (BytesRemaining >= TotalMaxPacketSize)
-            {
+            if (LengthThisTD > TotalMaxPacketSize)
                 LengthThisTD = TotalMaxPacketSize;
-                BytesRemaining -= TotalMaxPacketSize;
-            }
-            else
+
+            /* Skip the elements used up */
+            while (ElementOffset >= SgList->SgElement[ElementIdx].SgTransferLength)
             {
-                if (ix >= SgList->SgElementCount - 1)
+                ElementOffset -= SgList->SgElement[ElementIdx].SgTransferLength;
+                ElementIdx++;
+            }
+
+            PhysicalAddress = SgList->SgElement[ElementIdx].SgPhysicalAddress.LowPart + (ULONG)ElementOffset;
+
+            /* Check that the rest of the packet follows in memory */
+            Avail = SgList->SgElement[ElementIdx].SgTransferLength - ElementOffset;
+
+            for (jx = ElementIdx; Avail < LengthThisTD; jx++)
+            {
+                ULONG EndAddress = SgList->SgElement[jx].SgPhysicalAddress.LowPart +
+                                   (ULONG)SgList->SgElement[jx].SgTransferLength;
+
+                if (SgList->SgElement[jx + 1].SgPhysicalAddress.LowPart != EndAddress ||
+                    SgList->SgElement[jx + 1].SgPhysicalAddress.HighPart != SgList->SgElement[jx].SgPhysicalAddress.HighPart)
                 {
-                    LengthThisTD = BytesRemaining;
-                }
-                else
-                {
-                    IsLastTd = FALSE;
-
-                    DPRINT1("UhciMapAsyncTransferToTds: IsLastTd = FALSE. FIXME\n");
-                    ASSERT(FALSE);
+                    Bounce = TRUE;
+                    break;
                 }
 
-                BytesRemaining = 0;
+                Avail += SgList->SgElement[jx + 1].SgTransferLength;
             }
-
-            UhciTransfer->PendingTds++;
-            TD = UhciAllocateTD(UhciExtension, UhciEndpoint);
-            TD->Flags |= UHCI_HCD_TD_FLAG_PROCESSED;
-
-            TD->HwTD.NextElement = 0;
-            TD->HwTD.Buffer = PhysicalAddress;
-
-            TD->HwTD.ControlStatus.AsULONG = 0;
-            TD->HwTD.ControlStatus.LowSpeedDevice = (DeviceSpeed == UsbLowSpeed);
-            TD->HwTD.ControlStatus.Status = UHCI_TD_STS_ACTIVE;
-            TD->HwTD.ControlStatus.ErrorCounter = 3;
-            TD->HwTD.ControlStatus.ActualLength = UHCI_TD_LENGTH_NULL;
-            TD->HwTD.ControlStatus.ShortPacketDetect = 1;
-
-            TD->HwTD.Token.AsULONG = 0;
-            TD->HwTD.Token.Endpoint = EndpointAddress;
-            TD->HwTD.Token.DeviceAddress = DeviceAddress;
-            TD->HwTD.Token.PIDCode = PIDCode;
-
-            if (LengthThisTD == 0)
-                TD->HwTD.Token.MaximumLength = UHCI_TD_LENGTH_NULL;
-            else
-                TD->HwTD.Token.MaximumLength = LengthThisTD - 1;
-
-            TD->HwTD.Token.DataToggle = (DataToggle == UHCI_TD_PID_DATA1);
-
-            TD->NextHcdTD = 0;
-            TD->UhciTransfer = UhciTransfer;
-
-            if (!IsLastTd)
-                ASSERT(FALSE);
-
-            PhysicalAddress += LengthThisTD;
-            LengthMapped += LengthThisTD;
-
-            if (LastTD)
-            {
-                LastTD->HwTD.NextElement = TD->PhysicalAddress &
-                                           UHCI_TD_LINK_POINTER_MASK;
-                LastTD->NextHcdTD = TD;
-            }
-            else
-            {
-                *OutFirstTD = TD;
-            }
-
-            LastTD = TD;
-            DataToggle = DataToggle == UHCI_TD_PID_DATA0;
         }
+        else
+        {
+            LengthThisTD = 0;
+        }
+
+        ZeroLengthTransfer = FALSE;
+
+        if (Bounce &&
+            (UhciEndpoint->BounceVA == NULL ||
+             LengthThisTD > UHCI_BOUNCE_SIZE ||
+             UhciTransfer->MappedSystemVa == NULL))
+        {
+            DPRINT1("UhciMapAsyncTransferToTDs: cannot move a split packet, TotalMaxPacketSize %X\n",
+                    TotalMaxPacketSize);
+
+            /* Give back the TDs taken so far, the caller fails the transfer */
+            for (TD = FirstTD; TD != NULL; TD = LastTD)
+            {
+                LastTD = TD->NextHcdTD;
+
+                UhciTransfer->PendingTds--;
+                UhciEndpoint->AllocatedTDs--;
+
+                TD->HwTD.NextElement = 0;
+                TD->UhciTransfer = NULL;
+                TD->Flags = 0;
+            }
+
+            return FALSE;
+        }
+
+        UhciTransfer->PendingTds++;
+        TD = UhciAllocateTD(UhciExtension, UhciEndpoint);
+        TD->Flags |= UHCI_HCD_TD_FLAG_PROCESSED;
+
+        TD->HwTD.NextElement = 0;
+
+        if (Bounce)
+        {
+            ULONG Slot = (ULONG)(TD - UhciEndpoint->FirstTD);
+
+            TD->Flags |= UHCI_HCD_TD_FLAG_DATA_BUFFER;
+            TD->BounceOffset = (ULONG)Offset;
+            TD->HwTD.Buffer = UhciEndpoint->BouncePA + Slot * UHCI_BOUNCE_SIZE;
+
+            if (PIDCode != UHCI_TD_PID_IN)
+            {
+                RtlCopyMemory(UhciEndpoint->BounceVA + Slot * UHCI_BOUNCE_SIZE,
+                              UhciTransfer->MappedSystemVa + Offset,
+                              LengthThisTD);
+            }
+        }
+        else
+        {
+            TD->HwTD.Buffer = PhysicalAddress;
+        }
+
+        TD->HwTD.ControlStatus.AsULONG = 0;
+        TD->HwTD.ControlStatus.LowSpeedDevice = (DeviceSpeed == UsbLowSpeed);
+        TD->HwTD.ControlStatus.Status = UHCI_TD_STS_ACTIVE;
+        TD->HwTD.ControlStatus.ErrorCounter = 3;
+        TD->HwTD.ControlStatus.ActualLength = UHCI_TD_LENGTH_NULL;
+        TD->HwTD.ControlStatus.ShortPacketDetect = 1;
+
+        TD->HwTD.Token.AsULONG = 0;
+        TD->HwTD.Token.Endpoint = EndpointAddress;
+        TD->HwTD.Token.DeviceAddress = DeviceAddress;
+        TD->HwTD.Token.PIDCode = PIDCode;
+
+        if (LengthThisTD == 0)
+            TD->HwTD.Token.MaximumLength = UHCI_TD_LENGTH_NULL;
+        else
+            TD->HwTD.Token.MaximumLength = LengthThisTD - 1;
+
+        TD->HwTD.Token.DataToggle = (DataToggle == UHCI_TD_PID_DATA1);
+
+        TD->NextHcdTD = 0;
+        TD->UhciTransfer = UhciTransfer;
+
+        if (LastTD)
+        {
+            LastTD->HwTD.NextElement = TD->PhysicalAddress &
+                                       UHCI_TD_LINK_POINTER_MASK;
+            LastTD->NextHcdTD = TD;
+        }
+        else
+        {
+            FirstTD = TD;
+        }
+
+        LastTD = TD;
+        DataToggle = DataToggle == UHCI_TD_PID_DATA0;
+
+        Offset += LengthThisTD;
+        ElementOffset += LengthThisTD;
     }
 
     UhciEndpoint->DataToggle = DataToggle;
 
+    *OutFirstTD = FirstTD;
     *OutLastTD = LastTD;
+
+    return TRUE;
 }
 
 MPSTATUS
@@ -1341,12 +1422,29 @@ UhciControlTransfer(IN PUHCI_EXTENSION UhciExtension,
     DataFirstTD = NULL;
     DataLastTD = NULL;
 
-    UhciMapAsyncTransferToTDs(UhciExtension,
-                              UhciEndpoint,
-                              UhciTransfer,
-                              &DataFirstTD,
-                              &DataLastTD,
-                              SgList);
+    if (!UhciMapAsyncTransferToTDs(UhciExtension,
+                                   UhciEndpoint,
+                                   UhciTransfer,
+                                   &DataFirstTD,
+                                   &DataLastTD,
+                                   SgList))
+    {
+        /* Give back the setup and status TDs, USBPORT submits the transfer again later */
+        UhciTransfer->PendingTds -= 2;
+        UhciEndpoint->AllocatedTDs -= 2;
+
+        FirstTD->HwTD.NextElement = 0;
+        FirstTD->UhciTransfer = NULL;
+        FirstTD->Flags = 0;
+
+        LastTD->HwTD.NextElement = 0;
+        LastTD->UhciTransfer = NULL;
+        LastTD->Flags = 0;
+
+        InterlockedDecrement(&UhciEndpoint->EndpointLock);
+
+        return MP_STATUS_FAILURE;
+    }
 
     if (DataFirstTD)
     {
@@ -1456,16 +1554,16 @@ UhciBulkOrInterruptTransfer(IN PUHCI_EXTENSION UhciExtension,
     DataFirstTD = NULL;
     DataLastTD = NULL;
 
-    UhciMapAsyncTransferToTDs(UhciExtension,
-                              UhciEndpoint,
-                              UhciTransfer,
-                              &DataFirstTD,
-                              &DataLastTD,
-                              SgList);
-
-    if (DataLastTD == NULL || DataFirstTD == NULL)
+    if (!UhciMapAsyncTransferToTDs(UhciExtension,
+                                   UhciEndpoint,
+                                   UhciTransfer,
+                                   &DataFirstTD,
+                                   &DataLastTD,
+                                   SgList) ||
+        DataLastTD == NULL || DataFirstTD == NULL)
     {
         DPRINT1("UhciBulkOrInterruptTransfer: !DataLastTD || !DataFirstTD\n");
+        InterlockedDecrement(&UhciEndpoint->EndpointLock);
         return MP_STATUS_FAILURE;
     }
 
@@ -1511,6 +1609,7 @@ UhciSubmitTransfer(IN PVOID uhciExtension,
     UhciTransfer->TransferParameters = TransferParameters;
     UhciTransfer->UhciEndpoint = UhciEndpoint;
     UhciTransfer->USBDStatus = USBD_STATUS_SUCCESS;
+    UhciTransfer->MappedSystemVa = (SgList != NULL) ? SgList->MappedSystemVa : NULL;
 
     if (TransferType == USBPORT_TRANSFER_TYPE_CONTROL)
     {
@@ -1649,17 +1748,25 @@ UhciProcessDoneNonIsoTD(IN PUHCI_EXTENSION UhciExtension,
             UhciTransfer->TransferLen += TransferedLen;
 
         if (TD->HwTD.Token.PIDCode == UHCI_TD_PID_IN &&
-            TD->Flags & UHCI_HCD_TD_FLAG_DATA_BUFFER)
+            TD->Flags & UHCI_HCD_TD_FLAG_DATA_BUFFER &&
+            TransferedLen != 0 &&
+            UhciTransfer->MappedSystemVa != NULL)
         {
-            DPRINT_IMPL("UhciProcessDoneNonIsoTD: UNIMPLEMENTED. FIXME\n");
+            ULONG Slot = (ULONG)(TD - UhciEndpoint->FirstTD);
+            SIZE_T RequestedLen = TD->HwTD.Token.MaximumLength + 1;
+
+            /* What the device sent is at most what the TD asked for */
+            if (TransferedLen > RequestedLen)
+                TransferedLen = RequestedLen;
+
+            RtlCopyMemory(UhciTransfer->MappedSystemVa + TD->BounceOffset,
+                          UhciEndpoint->BounceVA + Slot * UHCI_BOUNCE_SIZE,
+                          TransferedLen);
         }
 
         if (USBDStatus != USBD_STATUS_SUCCESS)
             UhciTransfer->USBDStatus = USBDStatus;
     }
-
-    if (TD->Flags & UHCI_HCD_TD_FLAG_DATA_BUFFER)
-        DPRINT_IMPL("UhciProcessDoneNonIsoTD: UNIMPLEMENTED. FIXME\n");
 
     UhciEndpoint->AllocatedTDs--;
 
