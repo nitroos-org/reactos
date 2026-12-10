@@ -257,7 +257,7 @@ FUNC KiDivideErrorFault
     DispatchException STATUS_INTEGER_DIVIDE_BY_ZERO, 0, 0, 0, 0
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -286,13 +286,13 @@ KiDebugTrapOrFaultKMode:
     DispatchException STATUS_SINGLE_STEP, 0, 0, 0, 0
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 
 KiDebugTrapOrFaultWx86:
     DispatchException KI_EXCEPTION_WX86_SINGLE_STEP, 0, 0, 0, 0
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 EXTERN KiNmiInterruptHandler:PROC
@@ -346,13 +346,13 @@ KiBreakpointTrapKMode:
     DispatchException STATUS_BREAKPOINT, 1, BREAKPOINT_BREAK, 0, 0
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 
 KiBreakpointTrapWx86:
     DispatchException KI_EXCEPTION_WX86_BREAKPOINT, 1, BREAKPOINT_BREAK, 0, 0
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -368,7 +368,7 @@ FUNC KiOverflowTrap
     DispatchException STATUS_INTEGER_OVERFLOW, 3, 0, 0, 0
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -392,7 +392,7 @@ KiBoundFaultUserMode:
     DispatchException STATUS_ARRAY_BOUNDS_EXCEEDED, 0, 0, 0, 0
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -417,7 +417,7 @@ KiInvalidOpcodeKernel:
     DispatchException STATUS_ILLEGAL_INSTRUCTION, 0, 0, 0, 0
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -442,7 +442,7 @@ FUNC KiNpxNotAvailableFault
 
 KiNpxNotAvailableFaultExit:
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -523,7 +523,7 @@ KiStackFaultUserMode:
     DispatchException STATUS_ACCESS_VIOLATION, 2, 3, 0, 0
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -564,7 +564,7 @@ DispatchAccessViolation:
 
 KiGpfExit:
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -696,7 +696,7 @@ KiFloatingErrorExit:
     add rsp, 16
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -745,7 +745,7 @@ FUNC KiXmmException
 
 KiXmmExit:
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -771,7 +771,7 @@ KiRaiseAssertionKMode:
     DispatchException STATUS_ASSERTION_FAILURE, 0, 0, 0, 0
 
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -836,7 +836,7 @@ KiDebugServiceTrapKMode:
 
 KiDebugServiceExit:
     /* Return */
-    ExitTrap TF_SAVE_ALL
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
