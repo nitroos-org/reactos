@@ -86,9 +86,31 @@ START_TEST(NtUserEnumDisplaySettings)
     Status = NtUserEnumDisplaySettings(NULL, -2, (DEVMODEW*)&data, 0);
     TEST(Status == STATUS_SUCCESS);
 
-    /* Windows 10 22H2 returns STATUS_SUCCESS for -3 (measured); what it fills in is not measured yet */
-    Status = NtUserEnumDisplaySettings(NULL, -3, (DEVMODEW*)&data, 0);
-    todo_ros ok_ntstatus(Status, STATUS_SUCCESS);
+    /* Windows 10 22H2 (measured): -3 returns STATUS_SUCCESS and writes only dmFields (width, height and frequency)
+       and these three values, the current ones; everything else of the structure stays as it was */
+    {
+        DEVMODEW Current, Size;
+
+        ZeroMemory(&Current, sizeof(Current));
+        Current.dmSize = sizeof(Current);
+        Status = NtUserEnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &Current, 0);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+
+        memset(&Size, 0xCC, sizeof(Size));
+        Size.dmSize = sizeof(Size);
+        Size.dmDriverExtra = 0;
+        Status = NtUserEnumDisplaySettings(NULL, -3, &Size, 0);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+        ok_hex(Size.dmFields, DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY);
+        ok_int(Size.dmPelsWidth, Current.dmPelsWidth);
+        ok_int(Size.dmPelsHeight, Current.dmPelsHeight);
+        ok_int(Size.dmDisplayFrequency, Current.dmDisplayFrequency);
+        ok_hex(Size.dmSpecVersion, 0xCCCC);
+        ok_hex(Size.dmDriverVersion, 0xCCCC);
+        ok_hex(Size.dmBitsPerPel, 0xCCCCCCCC);
+        ok_hex(Size.dmDisplayFlags, 0xCCCCCCCC);
+        ok_int(Size.dmDeviceName[0], 0xCCCC);
+    }
     Status = NtUserEnumDisplaySettings(NULL, -4, (DEVMODEW*)&data, 0);
     ok_ntstatus(Status, STATUS_INVALID_PARAMETER_2);
 
