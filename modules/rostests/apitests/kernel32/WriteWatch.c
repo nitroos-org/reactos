@@ -570,6 +570,115 @@ RunMissedWrites(DWORD Milliseconds, ULONG *Rounds)
     return Missed;
 }
 
+/* --- the result array becomes inaccessible while GetWriteWatch runs -------------------------------------------- */
+
+#define CF_PAGES 3000
+
+static PUCHAR CfPage;
+static volatile LONG CfPhase, CfStop, CfIdle;
+
+/* While CfPhase is set, the page CfPage flips between no access and read/write as fast as it can; it is read/write
+   whenever the thread says it is idle */
+static DWORD WINAPI
+CfFlipper(PVOID Param)
+{
+    DWORD Old;
+
+    while (!CfStop)
+    {
+        if (!CfPhase)
+        {
+            CfIdle = 1;
+            Sleep(0);
+            continue;
+        }
+        CfIdle = 0;
+        VirtualProtect(CfPage, PG, PAGE_NOACCESS, &Old);
+        VirtualProtect(CfPage, PG, PAGE_READWRITE, &Old);
+    }
+    return 0;
+}
+
+/* The call that fails because it could not store its result must not take pages away from the next call: every page
+   written is either in what the failed call stored or reported by the call after it */
+static void
+TestCopyFault(void)
+{
+    SYSTEM_INFO Info;
+    PUCHAR Region, First, Second;
+    SIZE_T ArraySize = (CF_PAGES * sizeof(PVOID) + PG - 1) & ~(SIZE_T)(PG - 1);
+    HANDLE Thread;
+    DWORD End;
+    ULONG_PTR Rounds = 0, Failed = 0, Lost = 0, i, Count;
+    ULONG Granularity;
+    UCHAR Seen[CF_PAGES];
+
+    GetSystemInfo(&Info);
+    if (Info.dwNumberOfProcessors < 2)
+    {
+        skip("one processor: the array cannot be taken away during the call\n");
+        return;
+    }
+
+    Region = VirtualAlloc(NULL, CF_PAGES * PG, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+    First = VirtualAlloc(NULL, ArraySize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    Second = VirtualAlloc(NULL, ArraySize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    ok(Region && First && Second, "VirtualAlloc failed: %lu\n", GetLastError());
+    if (!Region || !First || !Second)
+        return;
+
+    CfPage = First + ArraySize - PG;
+    CfPhase = CfStop = 0;
+    Thread = CreateThread(NULL, 0, CfFlipper, NULL, 0, NULL);
+    SetThreadPriority(Thread, THREAD_PRIORITY_ABOVE_NORMAL);
+
+    End = GetTickCount() + 3000;
+    while ((LONG)(End - GetTickCount()) > 0)
+    {
+        DWORD Error;
+
+        for (i = 0; i < CF_PAGES; i++) Region[i * PG] = 1;
+        ZeroMemory(First, ArraySize);
+        Count = CF_PAGES;
+        CfIdle = 0;
+        CfPhase = 1;
+        Error = GetWriteWatch(WRITE_WATCH_FLAG_RESET, Region, CF_PAGES * PG, (PVOID *)First, &Count, &Granularity);
+        CfPhase = 0;
+        while (!CfIdle) Sleep(0);
+        Rounds++;
+        if (Error == 0)
+        {
+            ResetWriteWatch(Region, CF_PAGES * PG);
+            continue;
+        }
+
+        Failed++;
+        Count = CF_PAGES;
+        ZeroMemory(Seen, sizeof(Seen));
+        if (GetWriteWatch(0, Region, CF_PAGES * PG, (PVOID *)Second, &Count, &Granularity) != 0)
+        {
+            ok(0, "GetWriteWatch after the failed call failed: %lu\n", GetLastError());
+            break;
+        }
+        for (i = 0; i < Count; i++) Seen[((PUCHAR)((PVOID *)Second)[i] - Region) / PG] = 1;
+        for (i = 0; i < CF_PAGES && ((PVOID *)First)[i]; i++) Seen[((PUCHAR)((PVOID *)First)[i] - Region) / PG] = 1;
+        for (i = 0; i < CF_PAGES; i++) if (!Seen[i]) Lost++;
+        ResetWriteWatch(Region, CF_PAGES * PG);
+    }
+
+    CfStop = 1;
+    WaitForSingleObject(Thread, 10000);
+    CloseHandle(Thread);
+    if (Failed == 0)
+        skip("no call failed in %Iu rounds\n", Rounds);
+    else
+        ok(Lost == 0, "%Iu written pages were lost in %Iu failed calls of %Iu\n", Lost, Failed, Rounds);
+
+    VirtualFree(Region, 0, MEM_RELEASE);
+    VirtualFree(First, 0, MEM_RELEASE);
+    VirtualFree(Second, 0, MEM_RELEASE);
+}
+
 START_TEST(WriteWatch)
 {
     PUCHAR Base = VirtualAlloc(NULL, PG, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
@@ -596,4 +705,5 @@ START_TEST(WriteWatch)
     TestFirstTouchRace();
     TestVadChurn();
     TestStaleVadBlock();
+    TestCopyFault();
 }

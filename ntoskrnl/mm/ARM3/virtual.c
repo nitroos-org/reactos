@@ -6527,7 +6527,19 @@ NtGetWriteWatch(IN HANDLE ProcessHandle,
                     Status = _SEH2_GetExceptionCode();
                 }
                 _SEH2_END;
-                if (!NT_SUCCESS(Status)) break;
+                if (!NT_SUCCESS(Status))
+                {
+                    /* The pages of this batch were reset and the caller does not get them: they count as written again */
+                    if (Flags & WRITE_WATCH_FLAG_RESET)
+                    {
+                        BOOLEAN Attach = (Process != PsGetCurrentProcess());
+
+                        if (Attach) KeStackAttachProcess(&Process->Pcb, &ApcState);
+                        MiRestoreWriteWatch(Process, Batch, Found);
+                        if (Attach) KeUnstackDetachProcess(&ApcState);
+                    }
+                    break;
+                }
             }
 
             Total += Found;

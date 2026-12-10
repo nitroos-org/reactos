@@ -14,7 +14,8 @@
  *
  * The bits are kept in chunks of one page (32768 pages, 128 MB), allocated when the first page of the chunk is written,
  * so that a reservation of hundreds of gigabytes costs no more than its chunk table. A chunk that cannot be allocated
- * makes the allocation report every page as written from then on (never fewer pages than were written).
+ * counts every page of it as written (never fewer pages than were written) until a reset covers all its pages or it can
+ * be allocated after all: the next write to it tries again, and so does a reset of part of it.
  *
  * The process flag PSF_WRITE_WATCH_BIT is set with the first such allocation: a process without it never pays for any
  * of this in the fault path.
@@ -42,6 +43,9 @@
 /* The most pages one allocation can cover: 1 TB (a chunk table of 64 KB) */
 #define MI_WW_MAX_PAGES             ((ULONG_PTR)1 << (40 - PAGE_SHIFT))
 
+/* The mark of a chunk that could not be allocated: every page of it counts as written */
+#define MI_WW_CHUNK_ALL             ((PULONG)(ULONG_PTR)1)
+
 /* Where the table of a write watch VAD is: right behind the VAD, in the same allocation */
 typedef struct _MI_WRITE_WATCH_TABLE
 {
@@ -49,8 +53,8 @@ typedef struct _MI_WRITE_WATCH_TABLE
     ULONG_PTR HeadPages;        /* pages released from the start of the VAD since the table was made */
     PEPROCESS Process;          /* the process whose nonpaged pool quota pays for the table and the chunks */
     SIZE_T QuotaCharged;        /* what it was charged so far */
-    BOOLEAN Overflow;           /* a chunk could not be allocated: every page counts as written */
-    PULONG Chunk[1];            /* one page of bits each, NULL while no page of it was written */
+    PULONG Chunk[1];            /* one page of bits each, NULL while no page of it was written, MI_WW_CHUNK_ALL while
+                                   it could not be had */
 } MI_WRITE_WATCH_TABLE, *PMI_WRITE_WATCH_TABLE;
 
 #define MI_WW_TABLE(Vad) ((PMI_WRITE_WATCH_TABLE)((PUCHAR)(Vad) + sizeof(MMVAD_LONG)))
@@ -64,6 +68,58 @@ typedef struct _MI_WRITE_WATCH_TABLE
 #define MI_WW_INDEX(Vad, Vpn) ((Vpn) - (Vad)->StartingVpn + MI_WW_TABLE(Vad)->HeadPages)
 
 /* PRIVATE FUNCTIONS **********************************************************/
+
+#if DBG
+/* Debug builds only, for the tests: a one-shot value under
+ * HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management, set back to 0 when it is taken (by the next
+ * write watch allocation):
+ *   WriteWatchInjectChunkFailAt = N | (L << 16)   the pages of bits taken after that, number N and the L - 1 after it
+ *                                                 (L = 0 counts as 1), cannot be had */
+static LONG MiWriteWatchDbgFailAt;
+static LONG MiWriteWatchDbgFailLast;
+static LONG MiWriteWatchDbgCount;
+
+static
+VOID
+MiWriteWatchDbgArm(VOID)
+{
+    static const WCHAR Path[] = L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Session Manager\\Memory Management";
+    static WCHAR Name[] = L"WriteWatchInjectChunkFailAt";
+    ULONG Value = 0, Zero = 0;
+    RTL_QUERY_REGISTRY_TABLE Table[2];
+
+    if (KeGetCurrentIrql() > APC_LEVEL)
+        return;
+
+    RtlZeroMemory(Table, sizeof(Table));
+    Table[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    Table[0].Name = Name;
+    Table[0].EntryContext = &Value;
+    if (!NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, Path, Table, NULL, NULL)) || Value == 0)
+        return;
+
+    RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, Path, Name, REG_DWORD, &Zero, sizeof(Zero));
+    InterlockedExchange(&MiWriteWatchDbgCount, 0);
+    InterlockedExchange(&MiWriteWatchDbgFailLast, (LONG)((Value & 0xFFFF) + max(Value >> 16, 1) - 1));
+    InterlockedExchange(&MiWriteWatchDbgFailAt, (LONG)(Value & 0xFFFF));
+}
+
+static
+BOOLEAN
+MiWriteWatchDbgChunkFails(VOID)
+{
+    LONG Count;
+
+    if (!MiWriteWatchDbgFailAt)
+        return FALSE;
+
+    Count = InterlockedIncrement(&MiWriteWatchDbgCount);
+    if (Count > MiWriteWatchDbgFailLast)
+        InterlockedExchange(&MiWriteWatchDbgFailAt, 0);
+
+    return Count >= MiWriteWatchDbgFailAt && Count <= MiWriteWatchDbgFailLast;
+}
+#endif
 
 SIZE_T
 NTAPI
@@ -96,6 +152,10 @@ MiWriteWatchInitializeVad(_In_ PMMVAD Vad, _In_ ULONG_PTR Pages, _In_ PEPROCESS 
     SIZE_T TableSize = MiWriteWatchVadSize(Pages) - sizeof(MMVAD_LONG);
     NTSTATUS Status;
 
+#if DBG
+    MiWriteWatchDbgArm();
+#endif
+
     Status = PsChargeProcessNonPagedPoolQuota(Process, TableSize);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -123,7 +183,7 @@ MiWriteWatchFreeVad(_In_ PMMVAD Vad)
     Table = MI_WW_TABLE(Vad);
     for (i = 0; i < Table->Chunks; i++)
     {
-        if (Table->Chunk[i])
+        if (Table->Chunk[i] && Table->Chunk[i] != MI_WW_CHUNK_ALL)
         {
             ExFreePoolWithTag(Table->Chunk[i], MI_WRITE_WATCH_TAG);
             Table->Chunk[i] = NULL;
@@ -140,6 +200,34 @@ MiWriteWatchFreeVad(_In_ PMMVAD Vad)
     Vad->u2.VadFlags2.WriteWatch = 0;
 }
 
+/* A page of bits, paid by the process: all zero, or all ones for a chunk whose pages count as written. NULL when the
+ * process cannot pay for it or the pool has none */
+static
+PULONG
+MiWriteWatchAllocChunk(_In_ PMI_WRITE_WATCH_TABLE Table, _In_ BOOLEAN AllWritten)
+{
+    PULONG Chunk;
+
+#if DBG
+    if (MiWriteWatchDbgChunkFails())
+        return NULL;
+#endif
+
+    if (!NT_SUCCESS(PsChargeProcessNonPagedPoolQuota(Table->Process, PAGE_SIZE)))
+        return NULL;
+
+    Chunk = ExAllocatePoolWithTag(NonPagedPool, PAGE_SIZE, MI_WRITE_WATCH_TAG);
+    if (!Chunk)
+    {
+        PsReturnProcessNonPagedPoolQuota(Table->Process, PAGE_SIZE);
+        return NULL;
+    }
+
+    Table->QuotaCharged += PAGE_SIZE;
+    RtlFillMemory(Chunk, PAGE_SIZE, AllWritten ? 0xFF : 0);
+    return Chunk;
+}
+
 /* The working set lock is held */
 static
 VOID
@@ -149,30 +237,25 @@ MiWriteWatchSetBit(_In_ PMMVAD Vad, _In_ ULONG_PTR Vpn)
     ULONG_PTR Index = MI_WW_INDEX(Vad, Vpn);
     ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
     ULONG Bit = (ULONG)(Index % MI_WW_PAGES_PER_CHUNK);
+    PULONG Chunk = Table->Chunk[ChunkIndex];
 
-    if (Table->Overflow)
+    /* Every page of this chunk counts as written already */
+    if (Chunk == MI_WW_CHUNK_ALL)
         return;
 
-    if (!Table->Chunk[ChunkIndex])
+    if (!Chunk)
     {
-        /* Paid by the process; a chunk it cannot pay for counts every page as written, as one that cannot be had */
-        if (!NT_SUCCESS(PsChargeProcessNonPagedPoolQuota(Table->Process, PAGE_SIZE)))
+        /* A chunk that cannot be had counts every page of it as written; the next write tries again once it was reset */
+        Chunk = MiWriteWatchAllocChunk(Table, FALSE);
+        if (!Chunk)
         {
-            Table->Overflow = TRUE;
+            Table->Chunk[ChunkIndex] = MI_WW_CHUNK_ALL;
             return;
         }
-        Table->Chunk[ChunkIndex] = ExAllocatePoolWithTag(NonPagedPool, PAGE_SIZE, MI_WRITE_WATCH_TAG);
-        if (!Table->Chunk[ChunkIndex])
-        {
-            PsReturnProcessNonPagedPoolQuota(Table->Process, PAGE_SIZE);
-            Table->Overflow = TRUE;
-            return;
-        }
-        Table->QuotaCharged += PAGE_SIZE;
-        RtlZeroMemory(Table->Chunk[ChunkIndex], PAGE_SIZE);
+        Table->Chunk[ChunkIndex] = Chunk;
     }
 
-    Table->Chunk[ChunkIndex][Bit / 32] |= (1UL << (Bit % 32));
+    Chunk[Bit / 32] |= (1UL << (Bit % 32));
 }
 
 static
@@ -183,13 +266,14 @@ MiWriteWatchTestBit(_In_ PMMVAD Vad, _In_ ULONG_PTR Vpn)
     ULONG_PTR Index = MI_WW_INDEX(Vad, Vpn);
     ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
     ULONG Bit = (ULONG)(Index % MI_WW_PAGES_PER_CHUNK);
+    PULONG Chunk = Table->Chunk[ChunkIndex];
 
-    if (Table->Overflow)
+    if (Chunk == MI_WW_CHUNK_ALL)
         return TRUE;
-    if (!Table->Chunk[ChunkIndex])
+    if (!Chunk)
         return FALSE;
 
-    return (Table->Chunk[ChunkIndex][Bit / 32] & (1UL << (Bit % 32))) != 0;
+    return (Chunk[Bit / 32] & (1UL << (Bit % 32))) != 0;
 }
 
 static
@@ -200,10 +284,48 @@ MiWriteWatchClearBit(_In_ PMMVAD Vad, _In_ ULONG_PTR Vpn)
     ULONG_PTR Index = MI_WW_INDEX(Vad, Vpn);
     ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
     ULONG Bit = (ULONG)(Index % MI_WW_PAGES_PER_CHUNK);
+    PULONG Chunk = Table->Chunk[ChunkIndex];
 
-    /* Once the table overflowed, every page counts as written until the allocation ends */
-    if (Table->Chunk[ChunkIndex])
-        Table->Chunk[ChunkIndex][Bit / 32] &= ~(1UL << (Bit % 32));
+    if (!Chunk)
+        return;
+
+    if (Chunk == MI_WW_CHUNK_ALL)
+    {
+        /* A part of the chunk is forgotten: it needs its bits now. Without them the page stays written until a reset
+           covers the whole chunk (MiWriteWatchForgetCoveredChunks) */
+        Chunk = MiWriteWatchAllocChunk(Table, TRUE);
+        if (!Chunk)
+            return;
+        Table->Chunk[ChunkIndex] = Chunk;
+    }
+
+    Chunk[Bit / 32] &= ~(1UL << (Bit % 32));
+}
+
+/* A reset covered the pages FirstVpn to LastVpn: a chunk that could not be had and whose pages all lie in them has no
+ * page left that counts as written */
+static
+VOID
+MiWriteWatchForgetCoveredChunks(_In_ PMMVAD Vad, _In_ ULONG_PTR FirstVpn, _In_ ULONG_PTR LastVpn)
+{
+    PMI_WRITE_WATCH_TABLE Table = MI_WW_TABLE(Vad);
+    ULONG_PTR FirstIndex = MI_WW_INDEX(Vad, FirstVpn);
+    ULONG_PTR LastIndex = MI_WW_INDEX(Vad, LastVpn);
+    ULONG_PTR VadFirstIndex = Table->HeadPages;
+    ULONG_PTR VadLastIndex = Table->HeadPages + (Vad->EndingVpn - Vad->StartingVpn);
+    ULONG_PTR ChunkIndex;
+
+    for (ChunkIndex = FirstIndex / MI_WW_PAGES_PER_CHUNK;
+         ChunkIndex <= LastIndex / MI_WW_PAGES_PER_CHUNK;
+         ChunkIndex++)
+    {
+        /* The pages of the chunk that belong to the VAD */
+        ULONG_PTR ChunkFirst = max(ChunkIndex * MI_WW_PAGES_PER_CHUNK, VadFirstIndex);
+        ULONG_PTR ChunkLast = min(ChunkIndex * MI_WW_PAGES_PER_CHUNK + MI_WW_PAGES_PER_CHUNK - 1, VadLastIndex);
+
+        if (Table->Chunk[ChunkIndex] == MI_WW_CHUNK_ALL && ChunkFirst >= FirstIndex && ChunkLast <= LastIndex)
+            Table->Chunk[ChunkIndex] = NULL;
+    }
 }
 
 /* Lets the processors write the page (Writable) or not: only that bit changes, whatever the processors do to the others */
@@ -273,7 +395,7 @@ MiWriteWatchSkipEmptyChunk(_In_ PMMVAD Vad, _Inout_ PULONG_PTR Vpn)
     ULONG_PTR Index = MI_WW_INDEX(Vad, *Vpn);
     ULONG_PTR ChunkIndex = Index / MI_WW_PAGES_PER_CHUNK;
 
-    if (!Table->Overflow && !Table->Chunk[ChunkIndex])
+    if (!Table->Chunk[ChunkIndex])
         *Vpn += (ChunkIndex + 1) * MI_WW_PAGES_PER_CHUNK - 1 - Index;
 }
 
@@ -314,12 +436,6 @@ NTAPI
 MiWriteWatchSplitVad(_In_ PMMVAD Vad, _In_ PMMVAD NewVad)
 {
     ULONG_PTR Vpn;
-
-    if (MI_WW_TABLE(Vad)->Overflow)
-    {
-        MI_WW_TABLE(NewVad)->Overflow = TRUE;
-        return;
-    }
 
     for (Vpn = NewVad->StartingVpn; Vpn <= NewVad->EndingVpn; Vpn++)
     {
@@ -519,6 +635,10 @@ MiQueryWriteWatch(_In_ PEPROCESS Process,
         }
     }
 
+    /* The pages from the start up to where the loop stopped were looked at */
+    if (Reset && Vpn > (StartAddress >> PAGE_SHIFT))
+        MiWriteWatchForgetCoveredChunks(Vad, StartAddress >> PAGE_SHIFT, min(Vpn - 1, LastVpn));
+
     /* No processor writes an armed page without a fault once this returns */
     MmFlushTbList(&FlushList);
 
@@ -536,6 +656,49 @@ MiQueryWriteWatch(_In_ PEPROCESS Process,
     UNREFERENCED_PARAMETER(Count);
     UNREFERENCED_PARAMETER(Next);
     return STATUS_INVALID_PARAMETER;
+#endif
+}
+
+/*
+ * Pages that MiQueryWriteWatch reset and that could not be given to the caller (its result array was gone) count as
+ * written again: the next call reports them. A page that is no longer in a write watch allocation (released or made
+ * again meanwhile) has no bit to take back.
+ */
+VOID
+NTAPI
+MiRestoreWriteWatch(_In_ PEPROCESS Process, _In_reads_(Count) PVOID *Pages, _In_ ULONG_PTR Count)
+{
+#ifdef MI_WRITE_WATCH_SUPPORTED
+    PMMSUPPORT AddressSpace;
+    PETHREAD Thread = PsGetCurrentThread();
+    ULONG_PTR i;
+
+    ASSERT(Process == PsGetCurrentProcess());
+
+    AddressSpace = MmGetCurrentAddressSpace();
+    MmLockAddressSpace(AddressSpace);
+    if (Process->VmDeleted)
+    {
+        MmUnlockAddressSpace(AddressSpace);
+        return;
+    }
+
+    MiLockProcessWorkingSetUnsafe(Process, Thread);
+
+    for (i = 0; i < Count; i++)
+    {
+        PMMVAD Vad = MiWriteWatchVadOf(Pages[i]);
+
+        if (Vad)
+            MiWriteWatchSetBit(Vad, (ULONG_PTR)Pages[i] >> PAGE_SHIFT);
+    }
+
+    MiUnlockProcessWorkingSetUnsafe(Process, Thread);
+    MmUnlockAddressSpace(AddressSpace);
+#else
+    UNREFERENCED_PARAMETER(Process);
+    UNREFERENCED_PARAMETER(Pages);
+    UNREFERENCED_PARAMETER(Count);
 #endif
 }
 
@@ -594,6 +757,8 @@ MiResetWriteWatch(_In_ PEPROCESS Process, _In_ ULONG_PTR StartAddress, _In_ ULON
             MmAddToTbFlushList(&FlushList, Address);
         }
     }
+
+    MiWriteWatchForgetCoveredChunks(Vad, StartAddress >> PAGE_SHIFT, LastVpn);
 
     /* No processor writes an armed page without a fault once this returns */
     MmFlushTbList(&FlushList);
