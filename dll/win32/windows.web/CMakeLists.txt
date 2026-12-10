@@ -5,6 +5,7 @@ spec2def(windows.web.dll windows.web.spec)
 
 list(APPEND SOURCE
     main.c
+    http_client.c
     json_array.c
     json_error.c
     json_object.c

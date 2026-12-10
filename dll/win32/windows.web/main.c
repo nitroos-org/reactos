@@ -94,6 +94,8 @@ HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **fa
     else if (is_class( classid, RuntimeClass_Windows_Data_Json_JsonValue )) found = json_value_factory;
     else if (is_class( classid, RuntimeClass_Windows_Data_Json_JsonError )) found = json_error_factory;
 
+    else if (is_class( classid, L"Windows.Web.Http.HttpClient" )) found = http_client_factory_iface;
+
     if (!found) return CLASS_E_CLASSNOTAVAILABLE;
     IActivationFactory_QueryInterface( found, &IID_IActivationFactory, (void **)factory );
     return S_OK;
