@@ -24,8 +24,8 @@
  * the debug output). The first boot that enforces on an install made before
  * enforcement checks the machine hives for descriptors only a
  * non-administrator could have stored meanwhile (CmpAclTransition). The value
- * RegistryAclMode, which earlier kernels read as a mode, is not read: it is
- * deleted at boot where it is found (CmpAclRemoveModeValue) and logged once.
+ * RegistryAclMode, which earlier kernels read as a mode, is not read and not touched
+ * (a copy that an earlier kernel left behind has no meaning).
  *
  * Effective descriptor of a key (CmpGetEffectiveKeySd):
  *  1. the key's stored 'sk' cell;
@@ -136,9 +136,9 @@ static const PCSTR CmpAclRuleNames[CmpAclRuleMax] =
 
 static const PCSTR CmpAclOpNames[] =
 {
-    "open", "create", "createlink", "linknode", "followlink", "restamp", "keptgrant", "valueremoved"
+    "open", "create", "createlink", "linknode", "followlink", "restamp", "keptgrant"
 };
-C_ASSERT(RTL_NUMBER_OF(CmpAclOpNames) == CM_REGACL_OP_VALUEREMOVED + 1);
+C_ASSERT(RTL_NUMBER_OF(CmpAclOpNames) == CM_REGACL_OP_KEPTGRANT + 1);
 
 /* AuditStats BootKeysUnrepaired: a key the boot needs that SYSTEM cannot get full control of, not repaired (enforcement goes on) */
 #define CMP_ACL_UNREPAIRED_SYSTEM   0x1     /* a SYSTEM-hive boot key */
@@ -384,10 +384,6 @@ static BOOLEAN CmpAclSetupValueIgnored;
 
 /* A boot key that SYSTEM cannot get full control of and that was not repaired (CMP_ACL_UNREPAIRED_*): still enforcing */
 static ULONG CmpAclBootKeysUnrepaired;
-
-/* The value RegistryAclMode of earlier kernels, found and deleted at this boot (CmpAclRemoveModeValue) */
-static BOOLEAN CmpAclModeValueRemoved;
-static ULONG CmpAclModeValueWas = MAXULONG;     /* its data when a REG_DWORD, else MAXULONG */
 
 /* Dedup table */
 static LONG64 CmpAclSlotKey[CMP_ACL_TABLE_SIZE];
@@ -2225,8 +2221,7 @@ CmpAclSdPlanted(
  * CM_REGACL_OP_RESTAMP), or kept although it lets others than administrators
  * change the key (CM_REGACL_OP_KEPTGRANT): counted, printed (capped) and logged.
  * User: a key of a user hive checked at its load (counted there, logged with
- * "hive":"user","applied":1). CM_REGACL_OP_VALUEREMOVED: the value
- * RegistryAclMode found and deleted (Reasons: its data), logged once.
+ * "hive":"user","applied":1).
  */
 static
 VOID
@@ -2256,10 +2251,6 @@ CmpAclRecordRestamp(
             InterlockedIncrement(&User->Failed);
         }
     }
-    else if (Operation == CM_REGACL_OP_VALUEREMOVED)
-    {
-        /* Counted by the caller (CmpAclModeValueRemoved) */
-    }
     else if (Operation == CM_REGACL_OP_KEPTGRANT)
     {
         InterlockedIncrement(&CmpAclKeptGrants);
@@ -2279,13 +2270,7 @@ CmpAclRecordRestamp(
     if (!OldOwner || !NT_SUCCESS(RtlConvertSidToUnicodeString(&Owner, OldOwner, FALSE)))
         Owner.Length = 0;
 
-    if (Operation == CM_REGACL_OP_VALUEREMOVED)
-    {
-        DbgPrintEx(DPFLTR_CONFIG_ID, DPFLTR_ERROR_LEVEL,
-                   "CM-ACL: %wZ: the value RegistryAclMode (data 0x%lx) has no effect and was deleted\n",
-                   KeyName, Reasons);
-    }
-    else if (InterlockedIncrement(&CmpAclRestampPrinted) <= CMP_ACL_RESTAMP_PRINT_MAX)
+    if (InterlockedIncrement(&CmpAclRestampPrinted) <= CMP_ACL_RESTAMP_PRINT_MAX)
     {
         DbgPrintEx(DPFLTR_CONFIG_ID, DPFLTR_ERROR_LEVEL,
                    "CM-ACL: %s%wZ: stored descriptor %s (reasons 0x%lx, owner %wZ): 0x%lx\n",
@@ -3929,54 +3914,6 @@ CmpAclTransition(VOID)
 }
 
 /*
- * Earlier kernels read a REG_DWORD RegistryAclMode in Control\Session Manager\
- * Configuration Manager as the mode of key access control. It has no meaning
- * now and nothing reads it, but an install that still carries it (set by an
- * administrator, or planted by any account while access was not enforced)
- * should not keep a setting that looks like a switch: it is deleted where it
- * is found, its data logged once (debug output, audit.log op "valueremoved",
- * AuditStats ModeValueRemoved / ModeValueWas), and the report of the first
- * enforcing boot says so. Boot only, kernel handle (not checked).
- */
-static
-VOID
-CmpAclRemoveModeValue(VOID)
-{
-    static UNICODE_STRING KeyName = RTL_CONSTANT_STRING(
-        L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Configuration Manager");
-    static UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"RegistryAclMode");
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    UCHAR Buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
-    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
-    ULONG Length, Data = MAXULONG;
-    NTSTATUS Status;
-    HANDLE Key;
-
-    InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE | KEY_SET_VALUE, &ObjectAttributes)))
-        return;
-
-    Status = ZwQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length);
-    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
-    {
-        ZwClose(Key);
-        return;
-    }
-    if (NT_SUCCESS(Status) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
-        Data = *(PULONG)Info->Data;
-
-    /* Present, whatever it holds (a value too big for the buffer is present too) */
-    Status = ZwDeleteValueKey(Key, &ValueName);
-    ZwClose(Key);
-    if (NT_SUCCESS(Status))
-    {
-        CmpAclModeValueRemoved = TRUE;
-        CmpAclModeValueWas = Data;
-    }
-    CmpAclRecordRestamp(CM_REGACL_OP_VALUEREMOVED, &KeyName, Data, NULL, Status, NULL);
-}
-
-/*
  * The machine hives other than SYSTEM are linked (NtInitializeRegistry, before
  * any process but smss runs), and the file system is there: the self-check of
  * their keys that SYSTEM needs (the rule of the SYSTEM hive's at CmInitSystem1:
@@ -4014,9 +3951,6 @@ CmpAclBootHivesLoaded(
 
     if (CmpAclReady)
     {
-        /* The value that earlier kernels read as a mode has no effect: delete it, once */
-        CmpAclRemoveModeValue();
-
         for (i = 0; i < RTL_NUMBER_OF(Keys); i++)
         {
             RtlInitUnicodeString(&Path, Keys[i]);
@@ -4377,8 +4311,6 @@ CmpAclPublish(VOID)
     CmpAclSetDword(Key, L"SetupExclusion", CmpAclSetupRunning ? 1 : 0);
     CmpAclSetDword(Key, L"SetupValueIgnored", CmpAclSetupValueIgnored ? 1 : 0);
     CmpAclSetDword(Key, L"BootKeysUnrepaired", CmpAclBootKeysUnrepaired);
-    CmpAclSetDword(Key, L"ModeValueRemoved", CmpAclModeValueRemoved ? 1 : 0);
-    CmpAclSetDword(Key, L"ModeValueWas", CmpAclModeValueWas);
     CmpAclSetDword(Key, L"ShareDropped", (ULONG)CmpAclShareDropped);
     CmpAclSetDword(Key, L"Transition", CmpAclTransitionState);
     CmpAclSetDword(Key, L"TransitionMs", CmpAclTransitionMs);
@@ -4415,13 +4347,6 @@ CmpAclFormatEntry(
     CmpAclLineFormat(Line, ",\"id\":%lu,\"op\":\"%s\",\"key\":", Entry->Id, CmpAclOpNames[Entry->Operation]);
     CmpAclLineString(Line, p, Entry->KeyChars, CMP_ACL_LINE_KEY_BYTES);
     p += Entry->KeyChars;
-    if (Entry->Operation == CM_REGACL_OP_VALUEREMOVED)
-    {
-        /* The value RegistryAclMode deleted at boot: reasons is its data (0xffffffff: not a REG_DWORD) */
-        CmpAclLineFormat(Line, ",\"reasons\":\"0x%lx\",\"status\":\"0x%08lx\"}\n",
-                         Entry->Desired, (ULONG)Entry->ShadowStatus);
-        return;
-    }
     if (Entry->Operation == CM_REGACL_OP_RESTAMP || Entry->Operation == CM_REGACL_OP_KEPTGRANT)
     {
         /* A stored descriptor replaced at boot: why (CMP_ACL_PLANTED_*), its owner, the set's status */
