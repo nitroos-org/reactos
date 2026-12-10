@@ -149,8 +149,17 @@ acts only where the process's code at the published addresses is equal to it,
 else the request returns STATUS_RETRY as before. Elsewhere in the
 layer's code, during the transitions of exception, APC and callback frames, the
 saved state is not authoritative: requests return STATUS_RETRY without changing
-the output or the target. A controller must resume a suspended thread before
-retrying. The transition flag remains set across IRET, guest execution and the
+the output or the target, with three exceptions. Where the layer only reads the
+area until a system call replaces it (Wow64Continue up to its NtContinue, an APC
+delivered during a service until the guest dispatcher runs) it marks the area
+`WOW64_TRANSITION_SAVED`: a read takes the area, a write is refused; the
+kernel's NtContinue turns the mark back into 1 once the new context is loaded.
+A read during the delivery of an exception of the 32-bit code takes the frame
+the kernel built, and a write while the thread is still at the native
+dispatcher's first instruction goes into that frame. A thread that is not
+suspended or frozen is asked again by the kernel for up to 100 ms (it leaves
+the transition by itself); only a suspended or frozen thread is refused at
+once, and a controller must resume it before retrying. The transition flag remains set across IRET, guest execution and the
 entire next entry, and is cleared by the entry once all saves are complete.
 Direct guest NtContinue paths also set it. Integer changes accepted inside a translator preserve the changed
 EAX when the system service completes; an unchanged EAX round trip preserves
