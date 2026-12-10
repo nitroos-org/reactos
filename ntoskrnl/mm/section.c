@@ -7309,6 +7309,27 @@ done:
 #define MI_PURGE_WRITE_WAIT_100NS (30LL * 10000000LL)
 
 /*
+ * A purge waited for a page that another thread was writing, since the balancer last asked.
+ *
+ * MmPurgeSegment waits for such a write on the page's wait slot and goes on as soon as the write is over (it used to
+ * sleep a whole clock tick, though the write mostly took a fraction of one).  The common writer it meets is the
+ * balancer paging out dirty pages of a file that is being deleted (many small files written and deleted while memory
+ * is short): the LRU order the balancer takes them in is the order they were written, which is the order a deleter
+ * goes through them.  Woken at once, the deleter would only reach the next file while the balancer writes that one,
+ * and wait again, file after file.  So the balancer, once the purge waited for one of its writes, steps back for a
+ * tick (MmTrimUserMemory): the deleter goes past the files the balancer would have written next and frees their pages
+ * without writing them, which is the memory the balancer is after.
+ */
+static volatile LONG MiPurgeWaitedForWrite;
+
+BOOLEAN
+NTAPI
+MmPurgeWaitedForWrite(VOID)
+{
+    return (*(volatile LONG *)&MiPurgeWaitedForWrite != 0) && (InterlockedExchange(&MiPurgeWaitedForWrite, 0) != 0);
+}
+
+/*
  * How long one MmPurgeSegment waits, in all, for pages that only views in system space hold, when its caller has no view
  * of its own left in the range (SystemViewsTransient): such a view is on its way out (the views of a cache map that is
  * being deleted, a view unmapped lazily after the purge flushed those) and goes without waiting for the caller.
@@ -7457,9 +7478,15 @@ MmPurgeSegment(
                 PurgeStart.QuadPart += PAGE_SIZE;
                 continue;
             }
-            MmUnlockSectionSegment(Segment);
-            KeDelayExecutionThread(KernelMode, FALSE, &TinyTime);
-            MmLockSectionSegment(Segment);
+            /* Registered under the segment lock, which the writer holds to end the write: its wake is not lost */
+            {
+                PMI_PAGE_WAIT_SLOT WaitSlot = MiRegisterPageWait(Segment, MI_SEGMENT_WAIT_PAGE(&PurgeStart));
+
+                InterlockedExchange(&MiPurgeWaitedForWrite, 1);
+                MmUnlockSectionSegment(Segment);
+                MiWaitForPageWait(WaitSlot);
+                MmLockSectionSegment(Segment);
+            }
             continue;
         }
         WriteWaitStart = 0;

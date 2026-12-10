@@ -175,6 +175,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_mm/MmCodeProtect.c
     ntos_mm/MmSpecialPool.c
     ntos_mm/MmIrqlFault.c
+    ntos_mm/MmPurgeWriteWait.c
     ntos_mm/ZwAllocateVirtualMemory.c
     ntos_mm/ZwCreateSection.c
     ntos_mm/ZwMapViewOfSection.c
