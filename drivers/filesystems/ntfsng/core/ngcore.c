@@ -787,6 +787,27 @@ fail:
 }
 
 static int ngc_mark_unmarked(ngc_vol *v, int stale);
+static int ngc_commit(struct ngc_vol *v);
+
+/*
+ * A $MFT:$BITMAP whose length is not a multiple of 8 bytes (our format tool wrote ceil(records / 8) before it rounded the
+ * length; Windows' chkdsk reports such a bitmap as incorrect): rounded up in place at a read-write mount, one commit.  The
+ * bytes added stand for records past the end of $MFT and are written as zero, so nothing that is in use changes.  A failure
+ * leaves the length as it was (the next growth of the bitmap rounds it as well).
+ */
+static void ngc_mount_mftbmp(ngc_vol *v)
+{
+	struct ntfs_volume *vol = NTFS_SB(v->sb);
+	s64 before = i_size_read(vol->mftbmp_ino);
+	int e = ntfs_mft_bitmap_align(vol);
+	if (e > 0)
+		e = ngc_commit(v);
+	if (e)
+		printk(KERN_ERR "$MFT:$BITMAP length %lld could not be rounded to a multiple of 8 (%d)\n", before, e);
+	else if (before != i_size_read(vol->mftbmp_ino))
+		printk(KERN_WARNING "$MFT:$BITMAP length %lld rounded up to %lld (a multiple of 8 bytes)\n", before,
+		       (long long)i_size_read(vol->mftbmp_ino));
+}
 
 int ngc_mount(void *osdev, unsigned long long size, unsigned int sector_size, int want_rw,
 		ngc_vol **out, const char **why_ro)
@@ -796,12 +817,17 @@ int ngc_mount(void *osdev, unsigned long long size, unsigned int sector_size, in
 	if (!want_rw)
 		return ngc_mount_pass(osdev, size, sector_size, NGC_PASS_RO, out, why_ro, &was_dirty, &marks);
 	err = ngc_mount_pass(osdev, size, sector_size, NGC_PASS_CHECK, out, why_ro, &was_dirty, &marks);
-	if (err != NGC_NEED_WRITE_PASS)
+	if (err != NGC_NEED_WRITE_PASS) {
+		if (!err && *out && !sb_rdonly((*out)->sb))
+			ngc_mount_mftbmp(*out);
 		return err;
+	}
 	err = ngc_mount_pass(osdev, size, sector_size, NGC_PASS_WRITE, out, why_ro, &was_dirty, &marks);
 	/* Before anything can allocate: what the check found in use but free in its bitmap is marked in use. */
 	if (!err && (marks & 3) && *out && !sb_rdonly((*out)->sb) && ngc_mark_unmarked(*out, (marks & 3) == 2))
 		*why_ro = (*out)->why;
+	if (!err && *out && !sb_rdonly((*out)->sb))
+		ngc_mount_mftbmp(*out);
 	/*
 	 * A real dirty flag the disk carried (see ngc_mount_pass) is a request for autochk, as on Windows: the checks
 	 * above found nothing wrong and the volume goes read-write for the system to boot, but the flag stays (set again
@@ -6142,6 +6168,23 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 			return err;
 		kshim_jnl_settle(v->bdev);
 	}
+	/*
+	 * $MFT:$BITMAP length not a multiple of 8 bytes (a volume from our format tool before it rounded it, mounted read-only
+	 * since): a problem that is not damage; the repair rounds it as the mount does (ntfs_mft_bitmap_align).
+	 */
+	{
+		s64 bl = i_size_read(vol->mftbmp_ino), bi = NTFS_I(vol->mftbmp_ino)->initialized_size;
+		if ((bl | bi) & 7) {
+			out->flags |= NGC_CHK_MFTBMP_LENGTH;
+			if (fix && rw && !v->damaged && !NVolErrors(vol)) {
+				int e = ntfs_mft_bitmap_align(vol);
+				if (e > 0)
+					e = ngc_commit(v);
+				if (!e && !((i_size_read(vol->mftbmp_ino) | NTFS_I(vol->mftbmp_ino)->initialized_size) & 7))
+					out->flags |= NGC_CHK_MFTBMP_FIXED | NGC_CHK_REPAIRED;
+			}
+		}
+	}
 	r = kzalloc(sizeof(*r), GFP_KERNEL);
 	if (!r)
 		return -ENOMEM;
@@ -6214,7 +6257,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	/* What a repair found in use but free in its bitmap (only a repair counts it apart from the errors) is a problem it corrected. */
 	/* Duplicate names are reported with the problems that are not damage (chkdsk /F removes them). */
 	out->leaks = r->leaks + r->unmarked_records + (r->unmarked_clusters ? 1 : 0) + r->dup_entries + r->unreach_entries +
-		     r->unmarked_iblocks + r->empty_leaves + r->past_bits;
+		     r->unmarked_iblocks + r->empty_leaves + r->past_bits + !!(out->flags & NGC_CHK_MFTBMP_LENGTH);
 	out->leaked_records = r->leaked_records;
 	out->fixed_records = r->fixed_records;
 	out->dirs_skipped = r->dirs_skipped;

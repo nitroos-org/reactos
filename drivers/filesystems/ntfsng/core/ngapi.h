@@ -367,6 +367,8 @@ void ngc_write_stats(unsigned long *writes, unsigned long long *bytes, unsigned 
 #define NGC_CHK_CHANGED 0x800		/* a repair wrote changes (by this check, or at the mount), whatever else it could not repair */
 #define NGC_CHK_JOURNAL_REPAIR 0x1000	/* damaged only because the journal header says "needs repair" (no finding of a check) */
 #define NGC_CHK_REPAIR_ARMED 0x2000	/* NG_CHECK_REPAIR_MOUNT: the next mount of the device is a repair mount */
+#define NGC_CHK_MFTBMP_LENGTH 0x4000	/* $MFT:$BITMAP length is not a multiple of 8 bytes (a problem, not damage) */
+#define NGC_CHK_MFTBMP_FIXED 0x8000	/* ... and this check rounded it up (NGC_CHECK_FIX) */
 struct ngc_check {
 	unsigned long long records, inuse, dirs, ientries, clusters, leaked_clusters, fixed_clusters;
 	unsigned int fatal, leaks, leaked_records, fixed_records, dirs_skipped, clusters_skipped, ms, repair_errors;

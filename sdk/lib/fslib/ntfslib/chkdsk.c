@@ -327,11 +327,17 @@ NtfsChkdsk(
         NCK_OUT("%lu file records that could not go back under their own name were moved into a new folder \\found.NNN\n"
                 "in the root (only SYSTEM and Administrators have access to it; a name already there gets a number added).\n",
                 R.MovedToFound);
+    if (R.Flags & NG_CHK_MFTBMP_LENGTH)
+    {
+        NCK_OUT("\nThe length of the master file table's (MFT) BITMAP attribute is not a multiple of 8 bytes.\n");
+        if (R.Flags & NG_CHK_MFTBMP_FIXED)
+            NCK_OUT("The length was rounded up to a multiple of 8 bytes.\n");
+    }
     if (R.LeakedRecords)
     {
         NCK_OUT("\nFree space marked as allocated in the master file table (MFT) bitmap.\n");
         if (R.FixedRecords)
-            NCK_OUT("Correcting errors in the master file table's (MFT) BITMAP attribute.\n");
+            NCK_OUT("The length was rounded up to a multiple of 8 bytes.\n");
     }
     if (R.LeakedClusters)
     {
