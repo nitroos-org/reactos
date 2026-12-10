@@ -344,14 +344,18 @@ MiInitializeNonPagedPool(VOID)
                    &FreeEntry->List);
 
     //
-    // Now create free entries for every single other page
+    // The other pages of the initial free block are NOT given a back link to
+    // the first entry here: that wrote into every page of the pool (2 GB at
+    // 64 GB of RAM) and made the host back all of it with memory before the
+    // first screen. The only non-head page that is ever read is the page
+    // before a freed allocation, and that is always the LAST page of a free
+    // block. So only that page gets a back link: here for the initial block,
+    // and in MiAllocatePoolPages whenever an allocation splits a block.
     //
-    while (PoolPages-- > 1)
+    if (PoolPages > 1)
     {
-        //
-        // Link them all back to the original entry
-        //
-        FreeEntry = (PMMFREE_POOL_ENTRY)((ULONG_PTR)FreeEntry + PAGE_SIZE);
+        FreeEntry = (PMMFREE_POOL_ENTRY)((ULONG_PTR)FirstEntry +
+                                         ((ULONG_PTR)(PoolPages - 1) << PAGE_SHIFT));
         FreeEntry->Owner = FirstEntry;
         FreeEntry->Signature = MM_FREE_POOL_SIGNATURE;
     }
@@ -746,6 +750,17 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
                 // It does, so consume the pages from here
                 //
                 FreeEntry->Size -= SizeInPages;
+
+                /* The remainder's last page is read when the allocation after it is freed */
+                if (FreeEntry->Size > 1)
+                {
+                    PMMFREE_POOL_ENTRY LastFree;
+
+                    LastFree = (PMMFREE_POOL_ENTRY)((ULONG_PTR)FreeEntry +
+                                                    ((ULONG_PTR)(FreeEntry->Size - 1) << PAGE_SHIFT));
+                    LastFree->Owner = FreeEntry;
+                    LastFree->Signature = MM_FREE_POOL_SIGNATURE;
+                }
 
                 //
                 // The allocation will begin in this free page area
