@@ -72,6 +72,7 @@ list(APPEND SOURCE
     ObjectLockStress.c
     ObjectOwner.c
     KeyCreateIntegrity.c
+    KeyExplicitDacl.c
     OpenThreadTokenLeak.c
     Hash.c
     HKEY_CLASSES_ROOT.c

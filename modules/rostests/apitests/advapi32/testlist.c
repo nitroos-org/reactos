@@ -64,6 +64,7 @@ extern void func_GetSecurityInfoSequence(void);
 extern void func_ObjectLockStress(void);
 extern void func_ObjectOwner(void);
 extern void func_KeyCreateIntegrity(void);
+extern void func_KeyExplicitDacl(void);
 extern void func_OpenThreadTokenLeak(void);
 extern void func_OwnerRightsAccess(void);
 extern void func_Hash(void);
@@ -318,6 +319,7 @@ const struct test winetest_testlist[] =
     { "ObjectLockStress", func_ObjectLockStress },
     { "ObjectOwner", func_ObjectOwner },
     { "KeyCreateIntegrity", func_KeyCreateIntegrity },
+    { "KeyExplicitDacl", func_KeyExplicitDacl },
     { "OpenThreadTokenLeak", func_OpenThreadTokenLeak },
     { "OwnerRightsAccess", func_OwnerRightsAccess },
     { "Hash", func_Hash },
