@@ -8,6 +8,7 @@
 
 KMT_TESTFUNC Test_KeSystemCall32;
 KMT_TESTFUNC Test_KeProfile;
+KMT_TESTFUNC Test_KeApcLost;
 KMT_TESTFUNC Test_KeTrapFrame;
 
 KMT_TESTFUNC Test_CcCopyRead;
@@ -108,6 +109,7 @@ const KMT_TEST TestList[] =
     { "IoPnpRemove",                  Test_IoPnpRemove },
     { "IoPnpVolumeRemove",            Test_IoPnpVolumeRemove },
     { "IoReadWrite",                  Test_IoReadWrite },
+    { "KeApcLost",                    Test_KeApcLost },
     { "KeTrapFrame",                  Test_KeTrapFrame },
     { "KeProfile",                    Test_KeProfile },
     { "KeSystemCall32",               Test_KeSystemCall32 },
