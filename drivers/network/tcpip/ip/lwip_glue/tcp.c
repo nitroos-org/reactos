@@ -77,9 +77,9 @@ LibTCPDumpPcb(PVOID SocketContext)
  *   owners that read make their windows grow; the others keep 64K (128K for loopback segments: LibTCPGrowWindow).
  * - LibTCPRxPressure: below it every segment inside a window is taken, as always. Past it ("pressure") a segment is
  *   taken only if its connection holds no more than LIBTCP_RX_FLOOR, or its owner waits for data (a receive is
- *   pending: the segment goes straight to it), or its owner reads and the connection holds no more than twice what the
- *   owner read lately: connections whose owners do not read stop growing their queues, and every connection still
- *   gets LIBTCP_RX_FLOOR (a program that has not read yet still takes a request or a 200 KB blocking send).
+ *   pending and the segment is in order: it goes straight to it), or its owner reads and the connection holds no
+ *   more than twice what the owner read lately: connections whose owners do not read stop growing their queues, and
+ *   every connection still gets LIBTCP_RX_FLOOR (a program that has not read yet still takes a request or a 200 KB blocking send).
  * - LibTCPRxMax: past it a segment is taken only for a connection that holds nothing or whose owner waits for data, or
  *   whose owner reads and that holds no more than LIBTCP_RX_READER_FLOOR or twice what its owner read lately.
  * The owner reads (LibTCPOwnerReads) when it has taken more from the connection than its socket buffer holds, and took
@@ -433,8 +433,12 @@ LibTCPReceiveAdmit(struct tcp_pcb *pcb, u32_t Seqno, u32_t Len, struct pbuf *p)
     Allowed = (Read > MAXULONG / 2) ? MAXULONG : 2 * Read;
     /* The owner waits for data: what arrives goes straight to its receive, unless urgent bytes are on their way to the
        owner, which the stream waits for (TCPRecvEventHandler). Read without the object lock: a stale answer only
-       decides one segment */
-    Waiting = Connection && !IsListEmpty(&Connection->ReceiveRequest) && !Connection->UrgentCompletion;
+       decides one segment. Only a segment in order goes to the receive: one behind a hole stays on the out-of-order
+       queue while the receive keeps waiting, and the receive that waits is often AFD's own (it posts one at accept and
+       connect while its buffer has room, whatever the application does), so a peer that leaves a hole would otherwise
+       fill its whole window out of order at any pressure, on every connection */
+    Waiting = Connection && TCP_SEQ_LEQ(Seqno, pcb->rcv_nxt) && !IsListEmpty(&Connection->ReceiveRequest) &&
+              !Connection->UrgentCompletion;
 
     if (Waiting)
         Take = TRUE;
