@@ -12,6 +12,7 @@ list(APPEND SOURCE
     VirtualAlloc2.c
     VirtualAllocLarge.c
     WriteWatch.c
+    WriteWatchChunks.c
     ProtectViewRange.c
     ProtectViewShapes.c
     MapViewOfFileBase.c

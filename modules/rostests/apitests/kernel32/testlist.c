@@ -7,6 +7,7 @@ extern void func_LoadLibrarySearchOrder(void);
 extern void func_VirtualAlloc2(void);
 extern void func_VirtualAllocLarge(void);
 extern void func_WriteWatch(void);
+extern void func_WriteWatchChunks(void);
 extern void func_ProtectViewRange(void);
 extern void func_ProtectViewShapes(void);
 extern void func_MapViewOfFileBase(void);
@@ -353,6 +354,7 @@ const struct test winetest_testlist[] =
     { "VirtualAlloc2",               func_VirtualAlloc2 },
     { "VirtualAllocLarge",           func_VirtualAllocLarge },
     { "WriteWatch",                  func_WriteWatch },
+    { "WriteWatchChunks",            func_WriteWatchChunks },
     { "ProtectViewRange",            func_ProtectViewRange },
     { "ProtectViewShapes",           func_ProtectViewShapes },
     { "MapViewOfFileBase",           func_MapViewOfFileBase },
