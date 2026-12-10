@@ -85,6 +85,7 @@ list(APPEND SOURCE
     WindowNestingLimit.c
     WindowPosChanged.c
     WindowRgnHandles.c
+    WindowListOrder.c
     PowerSettingNotification.c
     ScreenSaverSecurePolicy.c
     OwnerZOrderNotice.c
