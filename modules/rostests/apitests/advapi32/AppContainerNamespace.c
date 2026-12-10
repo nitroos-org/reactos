@@ -268,6 +268,19 @@ static void TestInteractiveDescriptors(void)
     CloseWindowStation(Station);
 }
 
+/* a lowbox token is a primary token: the thread impersonates a duplicate of it */
+static BOOL SetLowboxThreadToken(HANDLE Lowbox)
+{
+    HANDLE Impersonation;
+    BOOL Ret;
+
+    if (!DuplicateTokenEx(Lowbox, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Impersonation))
+        return FALSE;
+    Ret = SetThreadToken(NULL, Impersonation);
+    CloseHandle(Impersonation);
+    return Ret;
+}
+
 static void TestOpens(HANDLE Lowbox)
 {
     HANDLE Handle;
@@ -279,7 +292,7 @@ static void TestOpens(HANDLE Lowbox)
 
     /* the name is found before the token changes: a lowbox token cannot open the directory's entries by itself */
     FindNlsSection(NlsName, RTL_NUMBER_OF(NlsName));
-    ok(SetThreadToken(NULL, Lowbox), "SetThreadToken: %lu\n", GetLastError());
+    ok(SetLowboxThreadToken(Lowbox), "SetThreadToken: %lu\n", GetLastError());
     Status = OpenNamed(NtOpenDirectoryObject, L"\\KnownDlls", DIRECTORY_QUERY_TRAVERSE, &Handle);
     ok(Status == STATUS_SUCCESS, "lowbox: open \\KnownDlls: %lx\n", Status);
     if (NT_SUCCESS(Status))
@@ -382,7 +395,7 @@ static void TestStorageKey(PFN_CreateLowBox pNtCreateLowBoxToken, HANDLE Plain)
     if (NT_SUCCESS(Status))
     {
         StringCbPrintfW(Path, sizeof(Path), L"%ls%ls", Prefix, Name);
-        ok(SetThreadToken(NULL, Lowbox), "SetThreadToken: %lu\n", GetLastError());
+        ok(SetLowboxThreadToken(Lowbox), "SetThreadToken: %lu\n", GetLastError());
         Error = RegOpenKeyExW(HKEY_CURRENT_USER, Path, 0, KEY_SET_VALUE | KEY_QUERY_VALUE, &Key);
         ok(Error == ERROR_SUCCESS, "the package opens its own storage key for writing: %ld\n", Error);
         if (Error == ERROR_SUCCESS)

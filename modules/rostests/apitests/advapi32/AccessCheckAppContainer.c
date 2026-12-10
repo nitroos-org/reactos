@@ -34,6 +34,19 @@ static GENERIC_MAPPING AcMapping = { 0x1, 0x2, 0x4, 0x7 };
 static WCHAR UserSid[128];
 
 /* AccessCheck of a descriptor (O:user G:user, a Low label, the given DACL) for a token */
+/* a lowbox token is a primary token: the thread impersonates a duplicate of it */
+static BOOL SetLowboxThreadToken(HANDLE Lowbox)
+{
+    HANDLE Impersonation;
+    BOOL Ret;
+
+    if (!DuplicateTokenEx(Lowbox, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Impersonation))
+        return FALSE;
+    Ret = SetThreadToken(NULL, Impersonation);
+    CloseHandle(Impersonation);
+    return Ret;
+}
+
 static BOOL AcCheck(HANDLE Token, PCWSTR Dacl, ACCESS_MASK Desired, PACCESS_MASK Granted)
 {
     WCHAR Sddl[1024];
@@ -41,6 +54,7 @@ static BOOL AcCheck(HANDLE Token, PCWSTR Dacl, ACCESS_MASK Desired, PACCESS_MASK
     UCHAR PrivBuffer[256];
     DWORD PrivLength = sizeof(PrivBuffer);
     BOOL Status = FALSE, Result;
+    HANDLE Imp;
 
     StringCbPrintfW(Sddl, sizeof(Sddl), L"O:%sG:%s%sS:(ML;;NW;;;LW)", UserSid, UserSid, Dacl);
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(Sddl, SDDL_REVISION_1, &Sd, NULL))
@@ -50,8 +64,13 @@ static BOOL AcCheck(HANDLE Token, PCWSTR Dacl, ACCESS_MASK Desired, PACCESS_MASK
         return FALSE;
     }
     *Granted = 0;
-    Result = AccessCheck(Sd, Token, Desired, &AcMapping, (PPRIVILEGE_SET)PrivBuffer, &PrivLength, Granted, &Status);
+    /* AccessCheck wants an impersonation token and a lowbox token is a primary one: check a duplicate */
+    if (!DuplicateTokenEx(Token, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp))
+        Imp = NULL;
+    Result = Imp && AccessCheck(Sd, Imp, Desired, &AcMapping, (PPRIVILEGE_SET)PrivBuffer, &PrivLength, Granted, &Status);
     ok(Result, "AccessCheck failed: %lu\n", GetLastError());
+    if (Imp)
+        CloseHandle(Imp);
     LocalFree(Sd);
     if (!Status)
         *Granted = 0;
@@ -183,7 +202,7 @@ static void TestOpens(HANDLE Lowbox, BOOL DebugEnabled)
     StringCbPrintfW(KeyPath, sizeof(KeyPath), L"%s\\Software", UserSid);
     Error = RegOpenKeyExW(HKEY_USERS, KeyPath, 0, KEY_ENUMERATE_SUB_KEYS, &Software);
     ok(Error == ERROR_SUCCESS, "RegOpenKeyExW %S: %ld\n", KeyPath, Error);
-    ok(SetThreadToken(NULL, Lowbox), "SetThreadToken: %lu\n", GetLastError());
+    ok(SetLowboxThreadToken(Lowbox), "SetThreadToken: %lu\n", GetLastError());
     for (i = 0; i < 2; i++)
     {
         StringCbPrintfW(Name, sizeof(Name), L"AcPassEvt%lu_%d", GetCurrentProcessId(), i);

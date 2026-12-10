@@ -33,6 +33,7 @@ static ACCESS_MASK Check(HANDLE Token, PCWSTR Dacl, PCWSTR Label, ACCESS_MASK De
     DWORD PrivLength = sizeof(PrivBuffer);
     ACCESS_MASK Granted = 0;
     BOOL Status = FALSE;
+    HANDLE Imp;
 
     StringCbPrintfW(Sddl, sizeof(Sddl), L"O:%sG:%s%s%s", UserSid, UserSid, Dacl, Label);
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(Sddl, SDDL_REVISION_1, &Sd, NULL))
@@ -40,8 +41,13 @@ static ACCESS_MASK Check(HANDLE Token, PCWSTR Dacl, PCWSTR Label, ACCESS_MASK De
         ok(0, "%S: SDDL error %lu\n", Sddl, GetLastError());
         return 0xdeadbeef;
     }
-    ok(AccessCheck(Sd, Token, Desired, &AcMapping, (PPRIVILEGE_SET)PrivBuffer, &PrivLength, &Granted, &Status),
+    /* AccessCheck wants an impersonation token and a lowbox token is a primary one: check a duplicate */
+    if (!DuplicateTokenEx(Token, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp))
+        Imp = NULL;
+    ok(Imp && AccessCheck(Sd, Imp, Desired, &AcMapping, (PPRIVILEGE_SET)PrivBuffer, &PrivLength, &Granted, &Status),
        "AccessCheck failed: %lu\n", GetLastError());
+    if (Imp)
+        CloseHandle(Imp);
     LocalFree(Sd);
     return Status ? Granted : 0;
 }
