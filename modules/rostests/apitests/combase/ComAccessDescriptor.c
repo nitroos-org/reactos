@@ -74,6 +74,11 @@ static const struct { const char *name; const char *dacl; } Variants[] =
     { "nolabel", "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)" },
     { "denya",   "D:(D;;CCDC;;;" PACKAGE_A ")(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)" },
     { "onlyb",   "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;" PACKAGE_B ")S:(ML;;NX;;;LW)" },
+    /* a deny entry of one bit or of two: only for the sequences of CoInitializeSecurity calls */
+    { "deny1",   "D:(D;;0x1;;;" PACKAGE_A ")(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)" },
+    { "deny2",   "D:(D;;0x2;;;" PACKAGE_A ")(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)" },
+    { "deny8",   "D:(D;;0x8;;;" PACKAGE_A ")(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)" },
+    { "deny3",   "D:(D;;0x3;;;" PACKAGE_A ")(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)" },
 };
 
 static BOOL UserSid(char **Text)
@@ -90,11 +95,60 @@ static BOOL UserSid(char **Text)
     return Ok;
 }
 
+/* An absolute descriptor (CoInitializeSecurity takes no other form) that points into the parts of Relative; without
+   the owner and the group when Owner is FALSE */
+static PSECURITY_DESCRIPTOR AbsoluteDescriptor(PSECURITY_DESCRIPTOR Relative, BOOL Owner)
+{
+    SECURITY_DESCRIPTOR *Absolute = LocalAlloc(LPTR, sizeof(*Absolute));
+    PSID OwnerSid = NULL, GroupSid = NULL;
+    PACL Dacl = NULL, Sacl = NULL;
+    BOOL Present, Defaulted;
+
+    if (!Absolute || !InitializeSecurityDescriptor(Absolute, SECURITY_DESCRIPTOR_REVISION))
+        ExitProcess(0x5e);
+    if (Owner)
+    {
+        GetSecurityDescriptorOwner(Relative, &OwnerSid, &Defaulted);
+        GetSecurityDescriptorGroup(Relative, &GroupSid, &Defaulted);
+        SetSecurityDescriptorOwner(Absolute, OwnerSid, FALSE);
+        SetSecurityDescriptorGroup(Absolute, GroupSid, FALSE);
+    }
+    if (GetSecurityDescriptorDacl(Relative, &Present, &Dacl, &Defaulted) && Present)
+        SetSecurityDescriptorDacl(Absolute, TRUE, Dacl, FALSE);
+    if (GetSecurityDescriptorSacl(Relative, &Present, &Sacl, &Defaulted) && Present)
+        SetSecurityDescriptorSacl(Absolute, TRUE, Sacl, FALSE);
+    return Absolute;
+}
+
+/* The descriptor of a variant for this program's user, in the absolute form, or NULL for "none" and for a name that is
+   not a variant. The forms: absolute with this user as owner and group, absolute with neither, self-relative */
+enum { FORM_ABSOLUTE, FORM_NO_OWNER, FORM_RELATIVE };
+
+static PSECURITY_DESCRIPTOR VariantDescriptor(const char *Name, int Form)
+{
+    char Sddl[1024], *User = NULL;
+    PSECURITY_DESCRIPTOR Relative = NULL;
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(Variants); i++)
+    {
+        if (strcmp(Name, Variants[i].name) || !UserSid(&User))
+            continue;
+        sprintf(Sddl, "O:%sG:%s", User, User);
+        sprintf(Sddl + strlen(Sddl), Variants[i].dacl, User);
+        LocalFree(User);
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(Sddl, SDDL_REVISION_1, &Relative, NULL))
+            ExitProcess(0x5d);
+        return Form == FORM_RELATIVE ? Relative : AbsoluteDescriptor(Relative, Form == FORM_ABSOLUTE);
+    }
+    return NULL;
+}
+
 /* The server: CoInitializeSecurity with the variant's descriptor ("none": no call), a stream object marshaled for any
    number of other processes, its marshal data as hex on stdout; it lives until its stdin is closed */
 static void Server(const char *Variant)
 {
-    char Sddl[1024], *User = NULL, Buffer[16];
+    char Buffer[16];
     PSECURITY_DESCRIPTOR Sd = NULL;
     IStream *Object = NULL, *Out = NULL;
     LARGE_INTEGER Zero = { { 0 } };
@@ -119,15 +173,9 @@ static void Server(const char *Variant)
         if (FAILED(hr))
             ExitProcess(hr);
     }
-    for (i = 0; i < ARRAYSIZE(Variants); i++)
+    Sd = VariantDescriptor(Late ? "all" : Variant, FORM_ABSOLUTE);
+    if (Sd)
     {
-        if (strcmp(Late ? "all" : Variant, Variants[i].name) || !UserSid(&User))
-            continue;
-        sprintf(Sddl, "O:%sG:%s", User, User);
-        sprintf(Sddl + strlen(Sddl), Variants[i].dacl, User);
-        LocalFree(User);
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(Sddl, SDDL_REVISION_1, &Sd, NULL))
-            ExitProcess(0x5d);
         hr = CoInitializeSecurity(Sd, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IDENTIFY, NULL, EOAC_NONE,
                                   NULL);
         if (FAILED(hr))
@@ -181,6 +229,47 @@ static void Server(const char *Variant)
         ;
     IStream_Seek(Out, Zero, STREAM_SEEK_SET, NULL);
     CoReleaseMarshalData(Out);
+    ExitProcess(0);
+}
+
+static HRESULT InitSecurity(PSECURITY_DESCRIPTOR Sd)
+{
+    return CoInitializeSecurity(Sd, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IDENTIFY, NULL, EOAC_NONE,
+                                NULL);
+}
+
+/* One process, one sequence of CoInitializeSecurity calls: the result of each as a line of hex on stdout */
+static void InitCase(const char *Case)
+{
+    IStream *Object = NULL, *Out = NULL;
+    HRESULT hr[2] = { S_OK, S_OK };
+    int Count = 1, i;
+
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (!strcmp(Case, "twice"))
+    {
+        hr[0] = InitSecurity(VariantDescriptor("all", FORM_ABSOLUTE));
+        hr[1] = InitSecurity(VariantDescriptor("all", FORM_ABSOLUTE));
+        Count = 2;
+    }
+    else if (!strcmp(Case, "marshal"))
+    {
+        /* after the first marshal of a process that never called it: a call with no descriptor */
+        if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Object)) || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Out)))
+            ExitProcess(0xe1);
+        hr[0] = CoMarshalInterface(Out, &IID_IStream, (IUnknown *)Object, MSHCTX_LOCAL, NULL, MSHLFLAGS_TABLESTRONG);
+        hr[1] = InitSecurity(NULL);
+        Count = 2;
+    }
+    else if (!strcmp(Case, "relative"))
+        hr[0] = InitSecurity(VariantDescriptor("all", FORM_RELATIVE));
+    else if (!strcmp(Case, "noowner"))
+        hr[0] = InitSecurity(VariantDescriptor("all", FORM_NO_OWNER));
+    else
+        hr[0] = InitSecurity(VariantDescriptor(Case, FORM_ABSOLUTE));
+    for (i = 0; i < Count; i++)
+        printf("%08lx\n", (ULONG)hr[i]);
+    fflush(stdout);
     ExitProcess(0);
 }
 
@@ -391,6 +480,74 @@ static void StopServer(struct server *Server)
     CloseHandle(Server->Pi.hProcess);
 }
 
+/* Runs "Exe ComAccessDescriptor init Case" and reads the results (lines of hex) it prints; how many there were */
+static int RunInit(const char *Exe, const char *Case, ULONG *Results, int Max)
+{
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, TRUE };
+    STARTUPINFOA Si = { sizeof(Si) };
+    PROCESS_INFORMATION Pi;
+    HANDLE Read, Write;
+    char CommandLine[MAX_PATH + 64], Text[256], *Line;
+    DWORD Len = 0, Got;
+    int Count = 0;
+
+    if (!CreatePipe(&Read, &Write, &Sa, 0))
+        return 0;
+    SetHandleInformation(Read, HANDLE_FLAG_INHERIT, 0);
+    Si.dwFlags = STARTF_USESTDHANDLES;
+    Si.hStdOutput = Write;
+    Si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    Si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    sprintf(CommandLine, "\"%s\" ComAccessDescriptor init %s", Exe, Case);
+    if (!CreateProcessA(Exe, CommandLine, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &Si, &Pi))
+    {
+        CloseHandle(Write);
+        CloseHandle(Read);
+        return 0;
+    }
+    CloseHandle(Write);
+    while (Len < sizeof(Text) - 1 && ReadFile(Read, Text + Len, sizeof(Text) - 1 - Len, &Got, NULL) && Got)
+        Len += Got;
+    Text[Len] = 0;
+    CloseHandle(Read);
+    if (WaitForSingleObject(Pi.hProcess, CHILD_WAIT) != WAIT_OBJECT_0)
+        TerminateProcess(Pi.hProcess, 1);
+    CloseHandle(Pi.hThread);
+    CloseHandle(Pi.hProcess);
+
+    for (Line = Text; *Line && Count < Max; Count++)
+    {
+        Results[Count] = strtoul(Line, &Line, 16);
+        while (*Line == '\r' || *Line == '\n')
+            Line++;
+    }
+    return Count;
+}
+
+/* The results of CoInitializeSecurity: one call decides, a later one is too late, a descriptor in the self-relative form or
+   without an owner is refused */
+static void TestInitSecurity(const char *Exe)
+{
+    static const struct { const char *Case; int Count; ULONG Expected[2]; } Rows[] =
+    {
+        { "twice",    2, { S_OK, RPC_E_TOO_LATE } },
+        { "marshal",  2, { S_OK, RPC_E_TOO_LATE } },
+        { "relative", 1, { HRESULT_FROM_WIN32(ERROR_BAD_DESCRIPTOR_FORMAT) } },
+        { "noowner",  1, { E_INVALIDARG } },
+    };
+    ULONG Results[2];
+    int i, j, Count;
+
+    for (i = 0; i < ARRAYSIZE(Rows); i++)
+    {
+        Count = RunInit(Exe, Rows[i].Case, Results, ARRAYSIZE(Results));
+        ok(Count == Rows[i].Count, "%s: got %d results, expected %d\n", Rows[i].Case, Count, Rows[i].Count);
+        for (j = 0; j < Count && j < Rows[i].Count; j++)
+            ok(Results[j] == Rows[i].Expected[j], "%s: call %d: got %#lx, expected %#lx\n", Rows[i].Case, j + 1,
+               Results[j], Rows[i].Expected[j]);
+    }
+}
+
 #define ALLOWED(code, what) ok((code) == S_OK, "%s: %s: got %#lx, expected S_OK\n", Variant, what, (code))
 #define REFUSED(code, what) ok((code) != S_OK && (code) != BLOCKED && (code) != 0xdead, \
                                "%s: %s: got %#lx, expected a refusal\n", Variant, what, (code))
@@ -469,6 +626,8 @@ START_TEST(ComAccessDescriptor)
         Client(Argv[3]);
     if (Argc >= 4 && !strcmp(Argv[2], "rpc"))
         RpcClient(Argv[3]);
+    if (Argc >= 4 && !strcmp(Argv[2], "init"))
+        InitCase(Argv[3]);
 
     GetModuleFileNameA(NULL, Exe, MAX_PATH);
     TokenA = LowboxToken(PACKAGE_A);
@@ -483,6 +642,7 @@ START_TEST(ComAccessDescriptor)
 
     for (i = 0; i < ARRAYSIZE(Order); i++)
         TestVariant(Exe, Order[i], TokenA, TokenB, TokenLow, TokenUntrusted);
+    TestInitSecurity(Exe);
 
     CloseHandle(TokenA);
     CloseHandle(TokenB);
