@@ -11,6 +11,7 @@ extern void func_primitive_handle(void);
 extern void func_FirstPipeInstance(void);
 extern void func_RestrictedServerPipe(void);
 extern void func_SetAuthInfoRows(void);
+extern void func_BindAckBounds(void);
 
 const struct test winetest_testlist[] =
 {
@@ -24,5 +25,6 @@ const struct test winetest_testlist[] =
     { "FirstPipeInstance", func_FirstPipeInstance },
     { "RestrictedServerPipe", func_RestrictedServerPipe },
     { "SetAuthInfoRows", func_SetAuthInfoRows },
+    { "BindAckBounds", func_BindAckBounds },
     { 0, 0 }
 };
