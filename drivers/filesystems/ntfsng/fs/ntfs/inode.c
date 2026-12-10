@@ -3437,6 +3437,35 @@ bool ntfs_root_keeps_in_base(struct ntfs_inode *base_ni, struct attr_record *a)
 }
 
 /*
+ * ntfs_root_attrlist_room - bytes an $ATTRIBUTE_LIST record for the attributes in @m would take (ntfs_inode_add_attrlist)
+ *
+ * The root directory cannot make room for an attribute list by moving its $INDEX_ROOT or the first extent of its
+ * $INDEX_ALLOCATION out of record 5 (ntfs_root_keeps_in_base), and the run list of that extent grows with every index block
+ * that is not next to the previous one.  Once the run list has filled the record, no list can be added and with it no
+ * further extent: the next index block, and so the next create in the root, fails.  __ntfs_attr_update_mapping_pairs keeps
+ * this much of record 5 free while the root has no list, and adds the list before the run list takes the room.
+ */
+int ntfs_root_attrlist_room(struct mft_record *m)
+{
+	u8 *p = (u8 *)m + le16_to_cpu(m->attrs_offset), *end = (u8 *)m + le32_to_cpu(m->bytes_in_use);
+	int al_len = 0;
+
+	while (p + sizeof(__le32) * 2 <= end) {
+		struct attr_record *a = (struct attr_record *)p;
+		u32 len;
+
+		if (a->type == AT_END)
+			break;
+		len = le32_to_cpu(a->length);
+		if (!len || len & 7 || len > end - p)
+			break;
+		al_len += (sizeof(struct attr_list_entry) + sizeof(__le16) * a->name_length + 7) & ~7;
+		p += len;
+	}
+	return offsetof(struct attr_record, data.resident.reserved) + 1 + ((al_len + 7) & ~7);
+}
+
+/*
  * ntfs_inode_free_space - free space in the MFT record of inode
  * @ni:		ntfs inode in which MFT record free space
  * @size:	amount of space needed to free

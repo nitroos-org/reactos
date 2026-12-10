@@ -3903,6 +3903,30 @@ retry:
 			ntfs_error(sb, "%s: get MP size failed", __func__);
 			goto put_err_out;
 		}
+		/*
+		 * The root's first $INDEX_ALLOCATION extent stays in record 5 and nothing there can be moved out for an attribute
+		 * list (ntfs_root_attrlist_room).  Its run list stops growing at a quarter of the record: further runs go to
+		 * extension records, which need the list.  So a growing run list past that size (or one that would take the room
+		 * the list needs) does not fit while the room is free, and the list is added first.  The room is not free at every
+		 * growth (a split can grow $INDEX_ROOT for a moment), so the attempts start early enough for one of them to find
+		 * it; a record 5 that never has the room is left as before.  With the list, the first extent keeps its size and
+		 * the extension records keep the list needed (it is dropped once every attribute is back in the base record).
+		 */
+		if (ctx->ntfs_ino == base_ni && ni->type == AT_INDEX_ALLOCATION && ntfs_root_keeps_in_base(base_ni, a) &&
+		    mp_size > cur_max_mp_size) {
+			int quarter = (int)le32_to_cpu(m->bytes_allocated) / 4;
+
+			if (NInoAttrList(base_ni)) {
+				if (cur_max_mp_size >= quarter)
+					mp_size = cur_max_mp_size;
+			} else {
+				int room = ntfs_root_attrlist_room(m);
+
+				if ((mp_size > exp_max_mp_size - room || mp_size > quarter) &&
+				    (int)(le32_to_cpu(m->bytes_allocated) - le32_to_cpu(m->bytes_in_use)) >= room)
+					mp_size = exp_max_mp_size + 1;
+			}
+		}
 		/* Test mapping pairs for fitting in the current mft record. */
 		if (mp_size > exp_max_mp_size) {
 			/*
