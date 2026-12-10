@@ -83,6 +83,8 @@ struct ngc_vol {
 	atomic64_t *watched;            /* the core's free-cluster count, watched for frees */
 	/* its increments at the last complete commit: kshim_jnl_aux_done (a commit's journal I/O may run without the volume lock) */
 	int damaged;                    /* the mount-time check found damage: read-only */
+	int jrepair;                    /* damaged only because the journal header says "needs repair" (chkdsk /f may ask for a
+					   repair mount when its check finds nothing: ngj_recover @repair) */
 	int checked;                    /* the mount-time consistency check ran to its verdict */
 	int unmarked;                   /* it found records or clusters in use that their bitmap marks free (no damage else):
 					   the write pass sets those bits (ngc_mark_unmarked) */
@@ -508,7 +510,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	v->jv = kmalloc(sizeof(*v->jv), GFP_KERNEL);
 	jerr0 = v->jv ? ngj_probe(osdev, size, sector_size, v->jv) : -ENOMEM;
 	if (!jerr0 && v->jv->lf_pages >= 256) {
-		jrec = ngj_recover(v->jv, b, pass == NGC_PASS_WRITE, &jseq);
+		jrec = ngj_recover(v->jv, b, pass == NGC_PASS_WRITE, (*marks & 4) != 0, &jseq);
 		if (!want_rw) {
 			kfree(v->jv);
 			v->jv = NULL;
@@ -688,6 +690,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		 */
 		if (jrec == NGJ_REPAIR || jrec == NGJ_UNREAD || outside) {
 			v->damaged = 1;
+			v->jrepair = jrec == NGJ_REPAIR && !outside;
 			snprintf(v->why, sizeof(v->why), "%s", *why_ro);
 			*why_ro = v->why;
 		}
@@ -6107,6 +6110,8 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 		out->flags |= NGC_CHK_READONLY;
 	if (v->damaged)
 		out->flags |= NGC_CHK_DAMAGED;
+	if (v->damaged && v->jrepair)
+		out->flags |= NGC_CHK_JOURNAL_REPAIR;
 	if (vol->vol_flags & VOLUME_IS_DIRTY)
 		out->flags |= NGC_CHK_DIRTY;
 	if (((vol->vol_flags & VOLUME_IS_DIRTY) && (vol->keep_dirty || !rw)) || v->damaged || NVolErrors(vol))

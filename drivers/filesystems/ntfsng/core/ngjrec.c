@@ -664,8 +664,10 @@ out:
  * (the log or $Volume could not be read, or no memory: whether a journal is pending is unknown),
  * NGJ_CLEAN (consistent after an optional replay; dirty flag cleared when @write) or
  * NGJ_REPAIR (metadata went in place without the journal: needs a repair).
+ * @repair: a repair was asked for (chkdsk /f): a header that says "needs repair" because of errors or in-place writes, and
+ * holds no transaction left to replay, is recovered like a clean one (the caller checks the volume before it writes it).
  */
-int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
+int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, int repair, u64 *seq)
 {
 	u8 *pg = kmalloc(KJ_PAGE, GFP_KERNEL), *dp = kmalloc(KJ_PAGE, GFP_KERNEL);
 	struct kj_hdr h;
@@ -719,7 +721,17 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 		printk(KERN_ERR "journal: %s (seq %llu): needs repair\n", h.state == KJ_ST_ERRORS ?
 		       "the core reported errors in the last session" : "metadata was written in place without the journal",
 		       (unsigned long long)h.seq);
-		goto out;
+		/*
+		 * A repair asked for (chkdsk /f): such a header holds no transaction (kshim_jnl_mark_errors never writes it over
+		 * one that is still to be replayed, and it is written without pages), so what is on the medium is all there is.
+		 * Go on as for an active header with nothing to replay; the caller's consistency check of the volume decides
+		 * whether the write pass may retire the header and clear the dirty flag.
+		 */
+		if (!repair || h.npages)
+			goto out;
+		printk(KERN_WARNING "journal: repair asked for: the header goes once the volume checks out\n");
+		h.state = KJ_ST_ACTIVE;
+		h.flags &= ~KJ_FL_ERRORS;
 	}
 	if (h.state != KJ_ST_ACTIVE && h.state != KJ_ST_COMMITTED)
 		goto out;
@@ -857,7 +869,10 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 		res = NGJ_REPAIR;
 		printk(KERN_ERR "journal: seq %llu: the core reported errors in the last session: needs repair\n",
 		       (unsigned long long)h.seq);
-		goto out;
+		/* A repair asked for: as above, the consistency check of the volume (with the transaction shown) decides. */
+		if (!repair)
+			goto out;
+		res = NGJ_CLEAN;
 	}
 	if (!write && !jv->replayed) {
 		/* With a transaction shown the overlay holds its $Volume pages: the write pass repairs the pair. */

@@ -233,8 +233,9 @@ NtfsChkdsk(
     /*
      * chkdsk -f on a volume that is mounted read-only: ask the driver for a repair at the next mount (it takes it when
      * the volume's only damage is stale names, directory entries naming file records not in use, or when its check finds
-     * nothing on a volume that is read-only without being damaged: a dirty flag no journal explains), and mount it again,
-     * which also replays the journal.  A damaged volume is mounted again only for stale names.
+     * nothing on a volume that is read-only without being damaged, a dirty flag no journal explains, or only because its
+     * journal header asks for a repair), and mount it again, which also replays the journal.  A damaged volume is mounted
+     * again only when the driver took the repair mount.
      */
     if (FixErrors)
     {
@@ -242,10 +243,11 @@ NtfsChkdsk(
         if (NT_SUCCESS(Status) && (R.Flags & NG_CHK_READONLY))
         {
             BOOLEAN Damaged = (R.Flags & NG_CHK_DAMAGED) ? TRUE : FALSE;
-            BOOLEAN StaleOnly = NT_SUCCESS(NckCheck(Volume, NG_CHECK_REPAIR_MOUNT, &R)) &&
-                                (R.Flags & NG_CHK_STALE_ONLY);
+            BOOLEAN Armed = NT_SUCCESS(NckCheck(Volume, NG_CHECK_REPAIR_MOUNT, &R)) &&
+                            (R.Flags & (NG_CHK_STALE_ONLY | NG_CHK_REPAIR_ARMED));
 
-            if (!Damaged || StaleOnly)
+            /* A damaged volume only when the driver takes the repair mount (its damage is stale names or its journal's mark) */
+            if (!Damaged || Armed)
             {
                 NckRemount(DriveRoot, &Volume);
                 if (!Volume)
