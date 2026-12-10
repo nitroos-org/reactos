@@ -155,6 +155,12 @@ LdrpRemoveMemoryTableEntry(_In_ PLDR_DATA_TABLE_ENTRY LdrEntry);
 /* Held exclusively for every change of the module lists and the hash table, shared by lookups without the loader lock */
 extern RTL_SRWLOCK LdrpModuleListLock;
 
+BOOLEAN NTAPI
+LdrpIsEntryPinnedUnlocked(_In_ PLDR_DATA_TABLE_ENTRY LdrEntry);
+
+BOOLEAN NTAPI
+LdrpIsModulePinnedUnlocked(_In_ PVOID BaseAddress);
+
 VOID NTAPI
 LdrpRemoveImageRange(_In_ PLDR_DATA_TABLE_ENTRY LdrEntry);
 
