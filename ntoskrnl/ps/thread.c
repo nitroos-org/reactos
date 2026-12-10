@@ -370,6 +370,10 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
             return Status;
         }
 
+        /* The stack the thread starts on, as MmCreateTeb put it in the TEB (InitialTeb is a kernel copy) */
+        if ((InitialTeb->PreviousStackBase == NULL) && (InitialTeb->PreviousStackLimit == NULL))
+            Thread->CreationStackAllocation = InitialTeb->AllocatedStackBase;
+
         /* Set the Start Addresses from the untrusted ThreadContext */
         _SEH2_TRY
         {
