@@ -120,6 +120,34 @@ START_TEST(LineToHugeCoordinate)
     ok(ret == TRUE, "Polyline n=2e9: ret %d\n", ret);
     ok(CountSet(px) == 1, "Polyline n=2e9: %ld pixels\n", CountSet(px));
 
+    /* The pen of the DC is the one that was selected last, also for the first call after the selection: a solid
+       pen fails at 134217727 and a dashed pen draws, whichever pen was used before (the line brush of the DC is
+       updated lazily; reading it too early used the previous pen). Dashed pens are not covered by the measurement
+       above; that they are not stopped here is what the older test LineHugeCoords expects of them. */
+    {
+        HPEN dash = CreatePen(PS_DASH, 1, RGB(0, 0, 0));
+        int k;
+
+        for (k = 0; k < 4; k++)
+        {
+            BOOL toDash = (k & 1) == 0;
+
+            SelectObject(hdc, toDash ? dash : pen);
+            memset(px, 0xff, D * D * 4);
+            MoveToEx(hdc, 5, 5, NULL);
+            SetLastError(0xdeadbeef);
+            ret = LineTo(hdc, 134217727, 10);
+            GdiFlush();
+            if (toDash)
+                ok(ret == TRUE && CountSet(px) != 0, "k=%d dashed: ret %d, %ld pixels\n", k, ret, CountSet(px));
+            else
+                ok(ret == FALSE && GetLastError() == ERROR_INVALID_PARAMETER && CountSet(px) == 0,
+                   "k=%d solid: ret %d, error %lu, %ld pixels\n", k, ret, GetLastError(), CountSet(px));
+        }
+        SelectObject(hdc, pen);
+        DeleteObject(dash);
+    }
+
     SelectObject(hdc, oldpen);
     SelectObject(hdc, oldbm);
     DeleteObject(pen);
