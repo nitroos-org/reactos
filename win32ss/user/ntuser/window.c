@@ -1708,11 +1708,18 @@ BOOL FASTCALL IntGrowHwndList(PWINDOWLIST *ppwl)
     return TRUE;
 }
 
+/*
+ * Adds the window and, with IACE_CHILDREN, all its descendants (pre-order, a window before its children) to the list;
+ * with IACE_LIST also the siblings that follow it. A walk with the parent links, not a recursion: no stack is used
+ * per level of the tree. A failed growth leaves the list bad (WL_IS_BAD) and ends the walk.
+ */
 PWINDOWLIST FASTCALL IntPopulateHwndList(PWINDOWLIST pwl, PWND pwnd, DWORD dwFlags)
 {
+    ULONG Depth = 0;
+
     ASSERT(!WL_IS_BAD(pwl));
 
-    for (; pwnd; pwnd = pwnd->spwndNext)
+    while (pwnd)
     {
         if (!pwl->pti || pwl->pti == pwnd->head.pti)
         {
@@ -1725,13 +1732,27 @@ PWINDOWLIST FASTCALL IntPopulateHwndList(PWINDOWLIST pwl, PWND pwnd, DWORD dwFla
 
         if ((dwFlags & IACE_CHILDREN) && pwnd->spwndChild)
         {
-            pwl = IntPopulateHwndList(pwl, pwnd->spwndChild, IACE_CHILDREN | IACE_LIST);
-            if (WL_IS_BAD(pwl))
-                break;
+            pwnd = pwnd->spwndChild;
+            Depth++;
+            continue;
         }
 
-        if (!(dwFlags & IACE_LIST))
-            break;
+        /* The next window: a sibling, or the next one of an ancestor. The siblings of the first window are walked
+           only with IACE_LIST; those of its descendants always */
+        for (;;)
+        {
+            if (Depth == 0 && !(dwFlags & IACE_LIST))
+                return pwl;
+            if (pwnd->spwndNext)
+            {
+                pwnd = pwnd->spwndNext;
+                break;
+            }
+            if (Depth == 0)
+                return pwl;
+            pwnd = pwnd->spwndParent;
+            Depth--;
+        }
     }
 
     return pwl;
