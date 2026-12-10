@@ -582,6 +582,30 @@ User32HookProcIsInModule(PHOOKPROC_CALLBACK_ARGUMENTS Common)
     return (_wcsicmp(szPath, (LPCWSTR)Common->ModuleName) == 0);
 }
 
+/*
+ * Calls a hook procedure of a type whose fault ends the process (WH_CALLWNDPROC, WH_CALLWNDPROCRET, WH_CBT,
+ * WH_GETMESSAGE, WH_MSGFILTER, WH_SHELL, WH_KEYBOARD_LL, WH_MOUSE_LL, WH_DEBUG, WH_FOREGROUNDIDLE): the fault reaches
+ * the unhandled-exception filter, not the handlers of the code that was running, and the process ends with
+ * STATUS_FATAL_USER_CALLBACK_EXCEPTION. WH_KEYBOARD, WH_MOUSE and WH_SYSMSGFILTER keep their old handling.
+ */
+static LRESULT
+User32CallHookProcFatal(HOOKPROC Proc, INT HookId, INT Code, WPARAM wParam, LPARAM lParam)
+{
+  LRESULT Result = 0;
+
+  _SEH2_TRY
+  {
+     Result = Proc(Code, wParam, lParam);
+  }
+  _SEH2_EXCEPT(IntCallbackFaultFilter("hookproc", HookId, _SEH2_GetExceptionInformation()))
+  {
+     /* not reached: the filter never accepts the exception */
+  }
+  _SEH2_END;
+
+  return Result;
+}
+
 NTSTATUS WINAPI
 User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
@@ -686,15 +710,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
 
       if (Proc)
       {
-         _SEH2_TRY
-         {
-            Result = Proc(Common->Code, wParam, lParam);
-         }
-         _SEH2_EXCEPT(IntSwallowedFaultFilter("hookproc", Common->HookId, _SEH2_GetExceptionInformation()))
-         {
-            Hit = TRUE;
-         }
-         _SEH2_END;
+         Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, wParam, lParam);
       }
       else
       {
@@ -718,13 +734,13 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       //ERR("WH_KEYBOARD_LL: Code %d, wParam %d\n",Common->Code,Common->wParam);
       pKeyboardLlData = (PKBDLLHOOKSTRUCT)((PCHAR) Common + Common->lParam);
       RtlCopyMemory(&KeyboardLlData, pKeyboardLlData, sizeof(KBDLLHOOKSTRUCT));
-      Result = Proc(Common->Code, Common->wParam, (LPARAM) &KeyboardLlData);
+      Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) &KeyboardLlData);
       break;
     case WH_MOUSE_LL:
       //ERR("WH_MOUSE_LL: Code %d, wParam %d\n",Common->Code,Common->wParam);
       pMouseLlData = (PMSLLHOOKSTRUCT)((PCHAR) Common + Common->lParam);
       RtlCopyMemory(&MouseLlData, pMouseLlData, sizeof(MSLLHOOKSTRUCT));
-      Result = Proc(Common->Code, Common->wParam, (LPARAM) &MouseLlData);
+      Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) &MouseLlData);
       break;
     case WH_MOUSE: /* SEH support */
       pMHook = (PMOUSEHOOKSTRUCT)((PCHAR) Common + Common->lParam);
@@ -753,7 +769,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
          pCWP->lParam = (LPARAM)((PCHAR)pCWP + sizeof(CWPSTRUCT));
          RtlCopyMemory( (PCHAR)pCWP + sizeof(CWPSTRUCT), &pcwps->Extra, Common->lParamSize );
       }
-      Result = Proc(Common->Code, Common->wParam, (LPARAM) pCWP);
+      Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) pCWP);
       HeapFree(GetProcessHeap(), 0, pCWP);
     }
       break;
@@ -770,7 +786,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
          pCWPR->lParam = (LPARAM)((PCHAR)pCWPR + sizeof(CWPRETSTRUCT));
          RtlCopyMemory( (PCHAR)pCWPR + sizeof(CWPRETSTRUCT), &pcwprs->Extra, Common->lParamSize );
       }
-      Result = Proc(Common->Code, Common->wParam, (LPARAM) pCWPR);
+      Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) pCWPR);
       HeapFree(GetProcessHeap(), 0, pCWPR);
     }
       break;
@@ -781,15 +797,22 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       pcMsg = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(MSG));
       RtlCopyMemory(pcMsg, pMsg, sizeof(MSG));
 //      ERR("pMsg %d  pcMsg %d\n",pMsg->message, pcMsg->message);
-      _SEH2_TRY
+      if (Common->HookId == WH_SYSMSGFILTER)
       {
-         Result = Proc(Common->Code, Common->wParam, (LPARAM) pcMsg);
+         _SEH2_TRY
+         {
+            Result = Proc(Common->Code, Common->wParam, (LPARAM) pcMsg);
+         }
+         _SEH2_EXCEPT(IntSwallowedFaultFilter("hookproc", Common->HookId, _SEH2_GetExceptionInformation()))
+         {
+            Hit = TRUE;
+         }
+         _SEH2_END;
       }
-      _SEH2_EXCEPT(IntSwallowedFaultFilter("hookproc", Common->HookId, _SEH2_GetExceptionInformation()))
+      else
       {
-         Hit = TRUE;
+         Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) pcMsg);
       }
-      _SEH2_END;
       if (!Hit && Common->HookId == WH_GETMESSAGE)
          RtlCopyMemory(pMsg, pcMsg, sizeof(MSG));
       HeapFree( GetProcessHeap(), 0, pcMsg );
@@ -823,31 +846,15 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
             DebugInfo.lParam = (LPARAM)&DebugCbtCreate;
          }
       }
-      _SEH2_TRY
-      {
-         Result = Proc(Common->Code, Common->wParam, (LPARAM) &DebugInfo);
-      }
-      _SEH2_EXCEPT(IntSwallowedFaultFilter("hookproc", Common->HookId, _SEH2_GetExceptionInformation()))
-      {
-         Hit = TRUE;
-      }
-      _SEH2_END;
+      Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) &DebugInfo);
       break;
     }
     case WH_KEYBOARD:
-    case WH_SHELL:
       Result = Proc(Common->Code, Common->wParam, Common->lParam);
       break;
-    case WH_FOREGROUNDIDLE: /* <-- SEH support */
-      _SEH2_TRY
-      {
-         Result = Proc(Common->Code, Common->wParam, Common->lParam);
-      }
-      _SEH2_EXCEPT(IntSwallowedFaultFilter("hookproc", Common->HookId, _SEH2_GetExceptionInformation()))
-      {
-         Hit = TRUE;
-      }
-      _SEH2_END;
+    case WH_SHELL:
+    case WH_FOREGROUNDIDLE:
+      Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, Common->lParam);
       break;
     default:
       if (Loaded) FreeLibrary(mod);
@@ -944,13 +951,21 @@ User32CallEventProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
 
   if (!Skip)
   {
-     Proc(Common->hook,
-          Common->event,
-          Common->hwnd,
-          Common->idObject,
-          Common->idChild,
-          Common->dwEventThread,
-          Common->dwmsEventTime);
+     _SEH2_TRY
+     {
+        Proc(Common->hook,
+             Common->event,
+             Common->hwnd,
+             Common->idObject,
+             Common->idChild,
+             Common->dwEventThread,
+             Common->dwmsEventTime);
+     }
+     _SEH2_EXCEPT(IntCallbackFaultFilter("wineventproc", Common->event, _SEH2_GetExceptionInformation()))
+     {
+        /* not reached: the filter never accepts the exception */
+     }
+     _SEH2_END;
   }
 
   return ZwCallbackReturn(NULL, 0, STATUS_SUCCESS);

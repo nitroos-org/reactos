@@ -1568,6 +1568,37 @@ IntSwallowedFaultFilter(
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+LONG FASTCALL
+IntCallbackFaultFilter(
+    _In_ PCSTR Kind,
+    _In_ ULONG Detail,
+    _In_ PEXCEPTION_POINTERS ExceptionInfo)
+{
+    LONG Disposition;
+
+    ERR("Fault %08lx at %p in a %s procedure (0x%lx) called back from the kernel\n",
+        ExceptionInfo->ExceptionRecord->ExceptionCode, ExceptionInfo->ExceptionRecord->ExceptionAddress, Kind, Detail);
+
+    /* The handlers of the interrupted code never see the fault: it goes to the unhandled-exception filter */
+    Disposition = UnhandledExceptionFilter(ExceptionInfo);
+    if (Disposition == EXCEPTION_CONTINUE_EXECUTION)
+        return EXCEPTION_CONTINUE_EXECUTION;
+
+    /* No other code of the process runs after it: no DLL detach, no further callback */
+    TerminateProcess(GetCurrentProcess(), STATUS_FATAL_USER_CALLBACK_EXCEPTION);
+
+    /* Only reached when the process is already ending: this thread does not go on either */
+    TerminateThread(GetCurrentThread(), STATUS_FATAL_USER_CALLBACK_EXCEPTION);
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+/* TRUE when the window procedure being called answers a message that another thread sent with SendMessage */
+static BOOL
+IntInCrossThreadSend(VOID)
+{
+    return (InSendMessageEx(NULL) & ~ISMEX_REPLIED) == ISMEX_SEND;
+}
+
 /*
  * A fault inside a dialog procedure is not caught here: it goes on to the handlers of the thread and, if there is none,
  * to the unhandled-exception filter of the process, as on Windows. On checked builds say what was raised, where, and
@@ -3215,13 +3246,24 @@ User32CallWindowProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
   if (pci->CallbackWnd.hWnd == UMMsg.hwnd)
      pWnd = pci->CallbackWnd.pWnd;
 
-  CallbackArgs->Result = IntCallWindowProcW( CallbackArgs->IsAnsiProc,
-                                             CallbackArgs->Proc,
-                                             pWnd,
-                                             UMMsg.hwnd,
-                                             UMMsg.message,
-                                             UMMsg.wParam,
-                                             UMMsg.lParam);
+  _SEH2_TRY
+  {
+     CallbackArgs->Result = IntCallWindowProcW( CallbackArgs->IsAnsiProc,
+                                                CallbackArgs->Proc,
+                                                pWnd,
+                                                UMMsg.hwnd,
+                                                UMMsg.message,
+                                                UMMsg.wParam,
+                                                UMMsg.lParam);
+  }
+  /* A fault answering a message another thread sent ends the process; any other goes on as before */
+  _SEH2_EXCEPT(IntInCrossThreadSend() ?
+               IntCallbackFaultFilter("sentwndproc", UMMsg.message, _SEH2_GetExceptionInformation()) :
+               EXCEPTION_CONTINUE_SEARCH)
+  {
+     /* not reached: the filter never accepts the exception */
+  }
+  _SEH2_END;
 
   if (! MsgiKMToUMReply(&KMMsg, &UMMsg, &CallbackArgs->Result))
     {
