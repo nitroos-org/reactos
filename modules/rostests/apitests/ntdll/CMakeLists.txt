@@ -77,6 +77,7 @@ list(APPEND SOURCE
     LdrGetDllHandleEx.c
     LdrLoadDll.c
     KUserBuildNumber.c
+    LdrInitQueueEscape.c
     LdrLoadDllPendingInit.c
     LdrLoadUnloadStress.c
     LdrSharedReadOnlySection.c

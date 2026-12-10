@@ -43,6 +43,7 @@ extern void func_LdrFindResource_U(void);
 extern void func_LdrGetDllHandleEx(void);
 extern void func_LdrLoadDll(void);
 extern void func_KUserBuildNumber(void);
+extern void func_LdrInitQueueEscape(void);
 extern void func_LdrLoadDllPendingInit(void);
 extern void func_LdrLoadUnloadStress(void);
 extern void func_LdrSharedReadOnlySection(void);
@@ -361,6 +362,7 @@ const struct test winetest_testlist[] =
     { "LdrGetDllHandleEx",             func_LdrGetDllHandleEx },
     { "LdrLoadDll",                     func_LdrLoadDll },
     { "KUserBuildNumber",              func_KUserBuildNumber },
+    { "LdrInitQueueEscape",            func_LdrInitQueueEscape },
     { "LdrLoadDllPendingInit",          func_LdrLoadDllPendingInit },
     { "LdrLoadUnloadStress",            func_LdrLoadUnloadStress },
     { "LdrSharedReadOnlySection",      func_LdrSharedReadOnlySection },

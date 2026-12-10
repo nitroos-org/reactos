@@ -24,6 +24,10 @@ static volatile LONG g_Created, g_Destroyed, g_Other;
 static LONG g_Kinds[64]; /* all shell hook messages of a drain by kind: 0..31, and 0x8000..0x801F as 32..63 */
 static HWND g_Handles[FLOOD_ROUNDS];
 static volatile LONG g_nHandles;
+static LONG g_nShell;                      /* shell hook messages of a drain, in the order of the queue */
+static LONG g_ExtraOwn, g_ExtraForeign;    /* those after the first LIMIT: of the test windows, of other windows */
+static struct { LONG Index; WPARAM Kind; HWND hWnd; CHAR Class[40]; } g_Foreign[32];
+static LONG g_nForeign;
 
 static
 BOOL
@@ -46,11 +50,26 @@ CountMessage(const MSG *pMsg)
     if (pMsg->message != g_uShellMsg)
         return;
     g_Kinds[(pMsg->wParam & 0x8000 ? 32 : 0) + (pMsg->wParam & 0x1F)]++;
+    g_nShell++;
     if (!IsTestHandle((HWND)pMsg->lParam))
     {
+        /* a window of the system (the shell, another test) posted to the hook window too: log kind and window */
+        if (g_nForeign < 32)
+        {
+            g_Foreign[g_nForeign].Index = g_nShell;
+            g_Foreign[g_nForeign].Kind = pMsg->wParam;
+            g_Foreign[g_nForeign].hWnd = (HWND)pMsg->lParam;
+            g_Foreign[g_nForeign].Class[0] = 0;
+            GetClassNameA((HWND)pMsg->lParam, g_Foreign[g_nForeign].Class, sizeof(g_Foreign[0].Class));
+            g_nForeign++;
+        }
+        if (g_nShell > LIMIT)
+            g_ExtraForeign++;
         InterlockedIncrement(&g_Other);
         return;
     }
+    if (g_nShell > LIMIT)
+        g_ExtraOwn++;
     if (pMsg->wParam == HSHELL_WINDOWCREATED)
         InterlockedIncrement(&g_Created);
     else if (pMsg->wParam == HSHELL_WINDOWDESTROYED)
@@ -158,6 +177,8 @@ START_TEST(ShellHookFlood)
        without a message to tell (Windows Server 2022: exactly 10000 messages in the queue, the first ones) */
     g_nHandles = 0;
     g_Created = g_Destroyed = g_Other = 0;
+    g_nShell = g_ExtraOwn = g_ExtraForeign = g_nForeign = 0;
+    memset(g_Kinds, 0, sizeof(g_Kinds));
     Flood(FLOOD_ROUNDS);
     SetLastError(0);
     bPost = PostMessageA(g_hwndHook, WM_NULL, 0, 0);
@@ -176,7 +197,21 @@ START_TEST(ShellHookFlood)
                 trace("  kind 0x%04x: %ld\n", (k >= 32 ? 0x8000 : 0) + (k & 0x1F), g_Kinds[k]);
         }
     }
-    ok(Shell == LIMIT, "The queue held %ld shell hook messages, expected the limit %d\n", Shell, LIMIT);
+    {
+        INT k;
+
+        for (k = 0; k < g_nForeign; k++)
+            trace("  message %ld of the queue is of another window: kind %#lx window %p class %s\n",
+                  g_Foreign[k].Index, (ULONG)g_Foreign[k].Kind, g_Foreign[k].hWnd, g_Foreign[k].Class);
+    }
+    /* The queue was full when the post above failed, so it held exactly LIMIT messages then. The hook thread reads
+       from the head: what it finds after the LIMIT-th message was posted while it was reading (room appears with every
+       message that it takes out, and the shell or another program may create a window at any time: a message of such
+       a window is not the queue holding more than the limit). A window of this test never gets there. */
+    ok(g_nShell >= LIMIT, "The queue held %ld shell hook messages, expected at least the limit %d\n", g_nShell, LIMIT);
+    ok(g_ExtraOwn == 0, "%ld messages about the windows of this test after the first %d of the queue\n", g_ExtraOwn, LIMIT);
+    if (g_ExtraForeign)
+        trace("%ld messages of other windows were posted while the queue was read (queue held %ld)\n", g_ExtraForeign, g_nShell);
 
     /* Part 3: room again, nothing is lost any more and a post succeeds */
     g_Created = g_Destroyed = g_Other = 0;

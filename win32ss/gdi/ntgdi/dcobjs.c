@@ -263,6 +263,9 @@ NtGdiSelectBrush(
 
     if (hDC == NULL || hBrush == NULL) return NULL;
 
+    /* A handle that is not a brush is refused (measured on Windows 10: NULL, the last error untouched) */
+    if (GDI_HANDLE_GET_TYPE(hBrush) != GDI_OBJECT_TYPE_BRUSH || !GreIsHandleValidAnyOwner(hBrush)) return NULL;
+
     pDC = DC_LockDc(hDC);
     if (!pDC)
     {
