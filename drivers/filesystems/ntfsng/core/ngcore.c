@@ -478,7 +478,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	struct block_device *b;
 	struct ngc_vol *v;
 	struct ntfs_volume *vol;
-	int err, jrec = NGJ_NONE, want_rw = pass != NGC_PASS_RO, jerr0, big_sectors = 0;
+	int err, jrec = NGJ_NONE, want_rw = pass != NGC_PASS_RO, jerr0, big_sectors = 0, nolog_repair;
 	const char *outside = NULL;
 	u64 jseq = 0;
 
@@ -545,13 +545,21 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		else if (e < 0)
 			printk(KERN_ERR "$Volume and its mirror could not be compared (%d)\n", e);
 	}
+	/*
+	 * A $LogFile our journal cannot use (-EINVAL from the probe: its runs do not fit pages, as mkntfs makes it with
+	 * 512-byte clusters): every session of ours writes metadata in place, so the dirty flag that a crash or a failed
+	 * session leaves has no journal of ours behind it either.  Only a repair asked for (chkdsk /f, NGC_MOUNT_REPAIR)
+	 * treats it as a foreign flag below; an ordinary mount keeps such a volume read-only as before.
+	 */
+	nolog_repair = (*marks & 4) && jerr0 == -EINVAL;
 	/* A foreign dirty flag the check pass cleared for (see foreign below): off the disk before the core reads it. */
-	if (pass == NGC_PASS_WRITE && jrec == NGJ_NONE && !jerr0) {
-		int e = ngj_clear_foreign_dirty(osdev, size, sector_size);
+	if (pass == NGC_PASS_WRITE && jrec == NGJ_NONE && (!jerr0 || nolog_repair)) {
+		int e = ngj_clear_foreign_dirty(osdev, size, sector_size, nolog_repair);
 		if (e && e != -EINVAL)
 			printk(KERN_ERR "could not clear the dirty flag (%d); the volume stays read-only\n", e);
 		else if (!e)
-			printk(KERN_WARNING "dirty flag cleared (set by another system, checked above)\n");
+			printk(KERN_WARNING "dirty flag cleared (%s, checked above)\n",
+			       nolog_repair ? "no journal on this volume, repair asked for" : "set by another system");
 	}
 	fc->fs_type = kshim_fs_type;
 	fc->sb_flags = SB_RDONLY;
@@ -622,9 +630,10 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		 * flag that forces read-only, a $LogFile that is empty or marked clean (a log another system left
 		 * in use is not ours to replay), and a consistency check that ran and found nothing, whatever the
 		 * mount-time check's own policy says for other volumes.  The write pass then clears the flag before the core
-		 * reads the volume.
+		 * reads the volume.  On a volume whose $LogFile our journal cannot use, the same holds when a repair was asked
+		 * for (nolog_repair above).
 		 */
-		int foreign = jrec == NGJ_NONE && dirty && !jerr0 &&
+		int foreign = jrec == NGJ_NONE && dirty && (!jerr0 || nolog_repair) &&
 			      !(vol->vol_flags & VOLUME_MUST_MOUNT_RO_MASK & ~VOLUME_IS_DIRTY);
 		if (foreign)
 			need_write = 1;
@@ -662,7 +671,8 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 						 (jrec == NGJ_NONE && !(v->jv && v->jv->closed_clean)));
 		if (!*why_ro && pass == NGC_PASS_CHECK && (v->unmarked || v->stale)) {
 			/* The bits are set (and stale names removed) once the volume is writable (ngc_mount), always through the write pass. */
-			*marks = v->stale ? 2 : 1;
+			/* (4, a repair asked for, stays: the write pass needs it as well, see nolog_repair) */
+			*marks = (*marks & 4) | (v->stale ? 2 : 1);
 			need_write = 1;
 		}
 		if (!*why_ro && foreign && pass == NGC_PASS_CHECK) {
@@ -787,7 +797,7 @@ int ngc_mount(void *osdev, unsigned long long size, unsigned int sector_size, in
 		return err;
 	err = ngc_mount_pass(osdev, size, sector_size, NGC_PASS_WRITE, out, why_ro, &was_dirty, &marks);
 	/* Before anything can allocate: what the check found in use but free in its bitmap is marked in use. */
-	if (!err && (marks & 3) && *out && !sb_rdonly((*out)->sb) && ngc_mark_unmarked(*out, marks == 2))
+	if (!err && (marks & 3) && *out && !sb_rdonly((*out)->sb) && ngc_mark_unmarked(*out, (marks & 3) == 2))
 		*why_ro = (*out)->why;
 	/*
 	 * A real dirty flag the disk carried (see ngc_mount_pass) is a request for autochk, as on Windows: the checks

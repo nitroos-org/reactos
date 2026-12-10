@@ -1607,15 +1607,23 @@ static NTSTATUS NgCheckVolume(PNG_VCB Vcb, PNG_FCB Fcb, PFILE_OBJECT FileObject,
         ExFreePoolWithTag(C, TAG_NTFSNG);
         return STATUS_VOLUME_DISMOUNTED;
     }
-    /* NG_CHECK_REPAIR_MOUNT runs the plain check: the repair itself is the next mount's (ngc_mount, NGC_MOUNT_REPAIR). */
+    /*
+     * NG_CHECK_REPAIR_MOUNT runs the plain check: the repair itself is the next mount's (ngc_mount, NGC_MOUNT_REPAIR).
+     * Asked for when the only damage is stale names, or when the check finds nothing on a volume that is read-only
+     * without being damaged (a dirty flag that no journal of ours explains: the repair mount clears it after the same
+     * checks, see nolog_repair in ngc_mount_pass).
+     */
     Err = ngc_check(Vcb->Core, Flags & ~NG_CHECK_REPAIR_MOUNT, C);
-    if (!Err && (Flags & NG_CHECK_REPAIR_MOUNT) && (C->flags & NGC_CHK_READONLY) && (C->flags & NGC_CHK_STALE_ONLY))
+    if (!Err && (Flags & NG_CHECK_REPAIR_MOUNT) && (C->flags & NGC_CHK_READONLY) &&
+        ((C->flags & NGC_CHK_STALE_ONLY) ||
+         ((C->flags & NGC_CHK_RAN) && !C->fatal && !(C->flags & NGC_CHK_DAMAGED))))
     {
         ExAcquireFastMutex(&NgGlobal.VcbListLock);
         NgGlobal.RepairMountDevice = Vcb->StorageDevice;
         ExReleaseFastMutex(&NgGlobal.VcbListLock);
-        DPRINT1("ntfsng: volume %08lx: the next mount removes %u stale directory entries (repair asked for)\n",
-                Vcb->Vpb->SerialNumber, C->stale);
+        DPRINT1("ntfsng: volume %08lx: repair asked for: the next mount checks it again%s (%u stale directory entries)\n",
+                Vcb->Vpb->SerialNumber, (C->flags & NGC_CHK_STALE_ONLY) ? " and removes the stale entries" :
+                " and clears a dirty flag no journal of ours explains", C->stale);
     }
     ngc_volinfo(Vcb->Core, &Vcb->Info);
     if (!Err && (C->flags & NGC_CHK_NOW_READONLY))

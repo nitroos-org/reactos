@@ -231,22 +231,28 @@ NtfsChkdsk(
     NtQuerySystemTime(&Start);
 
     /*
-     * chkdsk -f on a volume that is mounted read-only but not damaged: mount it again, which replays the journal.  One that
-     * is read-only because its only damage is stale names (directory entries naming file records not in use): ask the
-     * driver to remove them at the next mount, and mount it again.
+     * chkdsk -f on a volume that is mounted read-only: ask the driver for a repair at the next mount (it takes it when
+     * the volume's only damage is stale names, directory entries naming file records not in use, or when its check finds
+     * nothing on a volume that is read-only without being damaged: a dirty flag no journal explains), and mount it again,
+     * which also replays the journal.  A damaged volume is mounted again only for stale names.
      */
     if (FixErrors)
     {
         Status = NckCheck(Volume, NG_CHECK_QUERY, &R);
-        if (NT_SUCCESS(Status) && (R.Flags & NG_CHK_READONLY) &&
-            (!(R.Flags & NG_CHK_DAMAGED) ||
-             (NT_SUCCESS(NckCheck(Volume, NG_CHECK_REPAIR_MOUNT, &R)) && (R.Flags & NG_CHK_STALE_ONLY))))
+        if (NT_SUCCESS(Status) && (R.Flags & NG_CHK_READONLY))
         {
-            NckRemount(DriveRoot, &Volume);
-            if (!Volume)
+            BOOLEAN Damaged = (R.Flags & NG_CHK_DAMAGED) ? TRUE : FALSE;
+            BOOLEAN StaleOnly = NT_SUCCESS(NckCheck(Volume, NG_CHECK_REPAIR_MOUNT, &R)) &&
+                                (R.Flags & NG_CHK_STALE_ONLY);
+
+            if (!Damaged || StaleOnly)
             {
-                Status = STATUS_VOLUME_DISMOUNTED;
-                goto Failed;
+                NckRemount(DriveRoot, &Volume);
+                if (!Volume)
+                {
+                    Status = STATUS_VOLUME_DISMOUNTED;
+                    goto Failed;
+                }
             }
         }
     }

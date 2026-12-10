@@ -236,6 +236,7 @@ int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv)
 		err = -ERANGE;
 		goto out;
 	}
+	jv->geom_ok = 1;
 	vol_clusters = g64(bs + 0x28) * jv->bps / jv->cluster;
 	r = kmalloc(jv->recsz, GFP_KERNEL);
 	if (!r) {
@@ -577,8 +578,10 @@ static int replay_round_done(void *ctx, u32 round)
  * primary is not rebuilt for a volume that never ran our journal.  Returns 0 or -errno (-EINVAL: nothing
  * to clear here).  A crash between the two writes leaves the copies different; the next mount's $MFTMirr
  * check then keeps the volume read-only until a checker repairs it.
+ * @no_log: the volume's $LogFile cannot hold our journal (the probe refuses it); only $Volume is written here,
+ * so the boot sector's geometry is all that is needed.
  */
-int ngj_clear_foreign_dirty(void *osdev, u64 size, unsigned int devsec)
+int ngj_clear_foreign_dirty(void *osdev, u64 size, unsigned int devsec, int no_log)
 {
 	struct ngj_vol *jv = kmalloc(sizeof(*jv), GFP_KERNEL);
 	struct vol_pair vp;
@@ -586,6 +589,8 @@ int ngj_clear_foreign_dirty(void *osdev, u64 size, unsigned int devsec)
 	if (!jv)
 		return -ENOMEM;
 	err = ngj_probe(osdev, size, devsec, jv);
+	if (err == -EINVAL && no_log && jv->geom_ok)
+		err = 0;
 	if (!err) {
 		err = pair_read(jv, &vp);
 		if (!err && (!vp.pok || !vp.dirty))

@@ -25,11 +25,12 @@ struct ngj_vol {
 	int unmarked;		/* a header with KJ_FL_MARK was found without the mark: another system wrote after our session */
 	int closed_clean;	/* the header page is retired with our clean-close stamp and $Volume still has its number: nothing
 				   wrote the volume since this driver closed it cleanly */
+	int geom_ok;		/* the boot sector's geometry checked out (set even when the $LogFile part of the probe fails) */
 };
 
 int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv);
 int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq);
-int ngj_clear_foreign_dirty(void *osdev, u64 size, unsigned int devsec);
+int ngj_clear_foreign_dirty(void *osdev, u64 size, unsigned int devsec, int no_log);
 /* No journal of ours, $Volume and its mirror differ only by the dirty flag: make (write) or show the pair consistent. */
 int ngj_foreign_pair(struct ngj_vol *jv, int write);
 
