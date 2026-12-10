@@ -13,6 +13,7 @@ extern void func_RootDeviceInstallRestart(void);
 extern void func_RootDeviceRemove(void);
 extern void func_SetupDiGetActualModelsSection(void);
 extern void func_SetupDiGetDeviceProperty(void);
+extern void func_SetupDiGetDeviceRegistryProperty(void);
 extern void func_SetupDiInstallClassExA(void);
 extern void func_SetupInstallServicesFromInfSectionEx(void);
 extern void func_CM_MapCrToErr(void);
@@ -36,6 +37,7 @@ const struct test winetest_testlist[] =
     { "RootDeviceRemove", func_RootDeviceRemove },
     { "SetupDiGetActualModelsSection", func_SetupDiGetActualModelsSection },
     { "SetupDiGetDeviceProperty", func_SetupDiGetDeviceProperty },
+    { "SetupDiGetDeviceRegistryProperty", func_SetupDiGetDeviceRegistryProperty },
     { "SetupDiInstallClassExA", func_SetupDiInstallClassExA },
     { "SetupInstallServicesFromInfSectionEx", func_SetupInstallServicesFromInfSectionEx },
     { "CM_MapCrToErr", func_CM_MapCrToErr },
