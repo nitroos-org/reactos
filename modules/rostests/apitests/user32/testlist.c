@@ -115,6 +115,7 @@ extern void func_HungWindow(void);
 extern void func_WindowNestingLimit(void);
 extern void func_WindowPosChanged(void);
 extern void func_WindowRgnHandles(void);
+extern void func_WindowListOrder(void);
 extern void func_PowerSettingNotification(void);
 extern void func_ScreenSaverSecurePolicy(void);
 extern void func_OwnerZOrderNotice(void);
@@ -389,6 +390,7 @@ const struct test winetest_testlist[] =
     { "WindowNestingLimit", func_WindowNestingLimit },
     { "WindowPosChanged", func_WindowPosChanged },
     { "WindowRgnHandles", func_WindowRgnHandles },
+    { "WindowListOrder", func_WindowListOrder },
     { "PowerSettingNotification", func_PowerSettingNotification },
     { "ScreenSaverSecurePolicy", func_ScreenSaverSecurePolicy },
     { "OwnerZOrderNotice", func_OwnerZOrderNotice },
