@@ -23,6 +23,7 @@ list(APPEND SOURCE
     generic_handle_srv.c
     interface_access.c
     ntlm_auth.c
+    PduAuthLenBounds.c
     primitive_handle.c
     FirstPipeInstance.c
     RestrictedServerPipe.c

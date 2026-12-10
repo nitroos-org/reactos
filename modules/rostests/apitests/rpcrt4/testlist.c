@@ -8,6 +8,7 @@ extern void func_conn_reuse(void);
 extern void func_generic_handle(void);
 extern void func_interface_access(void);
 extern void func_ntlm_auth(void);
+extern void func_PduAuthLenBounds(void);
 extern void func_primitive_handle(void);
 extern void func_FirstPipeInstance(void);
 extern void func_RestrictedServerPipe(void);
@@ -23,6 +24,7 @@ const struct test winetest_testlist[] =
     { "generic_handle", func_generic_handle },
     { "interface_access", func_interface_access },
     { "ntlm_auth", func_ntlm_auth },
+    { "PduAuthLenBounds", func_PduAuthLenBounds },
     { "primitive_handle", func_primitive_handle },
     { "FirstPipeInstance", func_FirstPipeInstance },
     { "RestrictedServerPipe", func_RestrictedServerPipe },
