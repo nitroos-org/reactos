@@ -53,6 +53,7 @@ extern void func_CalendarDayNames(void);
 extern void func_CalendarInfo(void);
 extern void func_CompareStringEqualPrefix(void);
 extern void func_ConditionVariableEndedSleeper(void);
+extern void func_ProcessExitThreads(void);
 extern void func_ConsoleCP(void);
 extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
@@ -399,6 +400,7 @@ const struct test winetest_testlist[] =
     { "CalendarInfo",                func_CalendarInfo },
     { "CompareStringEqualPrefix",    func_CompareStringEqualPrefix },
     { "ConditionVariableEndedSleeper", func_ConditionVariableEndedSleeper },
+    { "ProcessExitThreads",          func_ProcessExitThreads },
     { "ConsoleCP",                   func_ConsoleCP },
     { "CopyFile2",                   func_CopyFile2 },
     { "CopyFile2Identity",           func_CopyFile2Identity },

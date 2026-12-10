@@ -128,6 +128,13 @@
 #define PSP_JOB_MAX_NESTING     32
 
 //
+// ETHREAD CrossThreadFlags bit 30 (spare in the NDK layouts): the thread was ended by the
+// first step of its process's exit (NtTerminateProcess without a handle, before the DLLs
+// are told). Its exit leaves its user-mode stacks for the address space teardown.
+//
+#define CT_ENDED_BY_PROCESS_EXIT_BIT    0x40000000
+
+//
 // EPROCESS Flags bit 30 (spare in the NDK layout): the process has started, that is one of
 // its threads has run past its start-up suspension or a second thread was created in it.
 // A started process keeps its primary token (NtSetInformationProcess(ProcessAccessToken)
