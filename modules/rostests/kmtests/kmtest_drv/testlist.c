@@ -90,6 +90,7 @@ KMT_TESTFUNC Test_KdLoadSymbolsFrozen;
 KMT_TESTFUNC Test_KeApc;
 KMT_TESTFUNC Test_KeApcDelivery;
 KMT_TESTFUNC Test_KeBugCheckCallback;
+KMT_TESTFUNC Test_KeDetachApc;
 KMT_TESTFUNC Test_KeDeviceQueue;
 KMT_TESTFUNC Test_KeDbgPrintIrql;
 KMT_TESTFUNC Test_KeDpc;
@@ -291,6 +292,7 @@ const KMT_TEST TestList[] =
     { "KeApc",                              Test_KeApc },
     { "KeApcDelivery",                      Test_KeApcDelivery },
     { "-KeBugCheckCallback",                Test_KeBugCheckCallback },
+    { "KeDetachApc",                        Test_KeDetachApc },
     { "KeDeviceQueue",                      Test_KeDeviceQueue },
     { "KeDbgPrintIrql",                     Test_KeDbgPrintIrql },
     { "KeDpc",                              Test_KeDpc },
