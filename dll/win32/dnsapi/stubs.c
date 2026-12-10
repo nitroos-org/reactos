@@ -491,18 +491,6 @@ DnsNameCopyAllocate()
 }
 
 DNS_STATUS WINAPI
-DnsQueryConfig(DNS_CONFIG_TYPE Config,
-               DWORD Flag,
-               PWSTR pwsAdapterName,
-               PVOID pReserved,
-               PVOID pBuffer,
-               PDWORD pBufferLength)
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
 DnsQueryEx()
 {
     UNIMPLEMENTED;
