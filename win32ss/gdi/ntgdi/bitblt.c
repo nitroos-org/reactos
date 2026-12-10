@@ -1746,6 +1746,10 @@ IntGdiFillRgn(
                        &pdc->ptlFillOrigin,
                        mix);
 
+    /* Release what EBRUSHOBJ_vInit referenced (the palettes of the surface and of the DC) */
+    if (pbrFill != NULL)
+        EBRUSHOBJ_vCleanup(&eboFill);
+
     DC_vFinishBlit(pdc, NULL);
     REGION_Delete(prgnClip);
     IntEngFreeClipResources(&xcoClip);
