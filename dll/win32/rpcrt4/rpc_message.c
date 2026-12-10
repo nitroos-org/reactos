@@ -61,7 +61,8 @@ DWORD RPCRT4_GetHeaderSize(const RpcPktHdr *Header)
     sizeof(Header->request), 0, sizeof(Header->response),
     sizeof(Header->fault), 0, 0, 0, 0, 0, 0, 0, sizeof(Header->bind),
     sizeof(Header->bind_ack), sizeof(Header->bind_nack),
-    0, 0, sizeof(Header->auth3), 0, 0, 0, sizeof(Header->http)
+    /* alter_context and alter_context_resp have the layout of bind and bind_ack */
+    sizeof(Header->bind), sizeof(Header->bind_ack), sizeof(Header->auth3), 0, 0, 0, sizeof(Header->http)
   };
   ULONG ret = 0;
 
@@ -916,11 +917,8 @@ RPC_STATUS RPCRT4_default_authorize(RpcConnection *conn, BOOL first_time,
                                 &inp_desc, context_req, SECURITY_NETWORK_DREP,
                                 &conn->ctx,
                                 &out_desc, &conn->attr, &conn->exp);
-      if (r == SEC_E_OK || r == SEC_I_COMPLETE_NEEDED)
-      {
-          /* authorisation done, so nothing more to send */
-          out.cbBuffer = 0;
-      }
+      /* A package may finish with a token for the client (SPNEGO's accept-completed and mechListMIC): it is kept;
+       * the caller sends it when the client's message has a reply (alter_context_resp) */
   }
   else
   {
@@ -983,11 +981,99 @@ failed:
   return ERROR_ACCESS_DENIED; /* FIXME: is this correct? */
 }
 
+/* The package needs one more leg after the bind_ack (SPNEGO: the AUTHENTICATE and the client's mechListMIC go out, the
+ * server's accept-completed comes back): the token goes in an alter_context of the same presentation context, and
+ * the alter_context_resp brings the server's last token, which must complete the exchange */
+static RPC_STATUS RPCRT4_ClientAlterContextAuth(RpcConnection *conn, const unsigned char *token, unsigned int token_len,
+                                                ULONG AssocGroupId, const RPC_SYNTAX_IDENTIFIER *InterfaceId,
+                                                const RPC_SYNTAX_IDENTIFIER *TransferSyntax)
+{
+  RpcPktHdr *hdr, *resp_hdr = NULL;
+  RPC_MESSAGE msg;
+  RPC_STATUS status;
+  unsigned char *auth_data = NULL, *out_buffer = NULL;
+  ULONG auth_length = 0, addr_len;
+  unsigned int out_len = 0;
+  const RpcResultList *results;
+
+  hdr = RPCRT4_BuildBindHeader(NDR_LOCAL_DATA_REPRESENTATION, RPC_MAX_PACKET_SIZE, RPC_MAX_PACKET_SIZE, AssocGroupId,
+                               InterfaceId, TransferSyntax);
+  if (!hdr) return RPC_S_OUT_OF_RESOURCES;
+  hdr->common.ptype = PKT_ALTER_CONTEXT;
+  status = RPCRT4_SendWithAuth(conn, hdr, NULL, 0, token, token_len);
+  free(hdr);
+  if (status != RPC_S_OK) return status;
+
+  memset(&msg, 0, sizeof(msg));
+  status = RPCRT4_ReceiveWithAuth(conn, &resp_hdr, &msg, &auth_data, &auth_length);
+  if (status != RPC_S_OK) return status;
+
+  if (resp_hdr->common.ptype != PKT_ALTER_CONTEXT_RESP)
+  {
+    WARN("packet type %u in answer to alter_context\n", resp_hdr->common.ptype);
+    status = (resp_hdr->common.ptype == PKT_FAULT) ? RPC_S_ACCESS_DENIED : RPC_S_PROTOCOL_ERROR;
+    goto done;
+  }
+
+  /* the server's data is checked against the length that came: secondary address, padding, one accepted result */
+  if (msg.BufferLength < FIELD_OFFSET(RpcAddressString, string[0]))
+  {
+    status = RPC_S_PROTOCOL_ERROR;
+    goto done;
+  }
+  addr_len = ROUND_UP(FIELD_OFFSET(RpcAddressString, string[((RpcAddressString *)msg.Buffer)->length]), 4);
+  if (msg.BufferLength < addr_len || msg.BufferLength - addr_len < FIELD_OFFSET(RpcResultList, results[1]))
+  {
+    status = RPC_S_PROTOCOL_ERROR;
+    goto done;
+  }
+  results = (const RpcResultList *)((unsigned char *)msg.Buffer + addr_len);
+  if (results->num_results != 1 || results->results[0].result != RESULT_ACCEPT)
+  {
+    WARN("alter_context refused (%u results, result %u)\n", results->num_results, results->results[0].result);
+    status = RPC_S_CALL_FAILED_DNE;
+    goto done;
+  }
+
+  /* the server's token goes to the package, which checks it (the mechListMIC of SPNEGO) */
+  if (!auth_length)
+  {
+    WARN("alter_context_resp without the token of the exchange\n");
+    status = RPC_S_PROTOCOL_ERROR;
+    goto done;
+  }
+  status = rpcrt4_conn_authorize(conn, FALSE, auth_data + sizeof(RpcAuthVerifier), auth_length, NULL, &out_len);
+  if (status != RPC_S_OK) goto done;
+  out_buffer = malloc(out_len);
+  if (!out_buffer)
+  {
+    status = RPC_S_OUT_OF_RESOURCES;
+    goto done;
+  }
+  status = rpcrt4_conn_authorize(conn, FALSE, auth_data + sizeof(RpcAuthVerifier), auth_length, out_buffer, &out_len);
+  if (status != RPC_S_OK) goto done;
+  /* there is no further leg: the exchange must be complete now, with nothing left to send */
+  if (!conn->auth_complete || out_len)
+  {
+    WARN("the exchange is not complete after alter_context_resp (%u bytes left)\n", out_len);
+    status = RPC_S_SEC_PKG_ERROR;
+  }
+
+done:
+  free(out_buffer);
+  I_RpcFree(msg.Buffer);
+  free(resp_hdr);
+  free(auth_data);
+  return status;
+}
+
 /***********************************************************************
  *           RPCRT4_ClientConnectionAuth (internal)
  */
 RPC_STATUS RPCRT4_ClientConnectionAuth(RpcConnection* conn, BYTE *challenge,
-                                       ULONG count)
+                                       ULONG count, ULONG AssocGroupId,
+                                       const RPC_SYNTAX_IDENTIFIER *InterfaceId,
+                                       const RPC_SYNTAX_IDENTIFIER *TransferSyntax)
 {
   RpcPktHdr *resp_hdr;
   RPC_STATUS status;
@@ -1001,7 +1087,18 @@ RPC_STATUS RPCRT4_ClientConnectionAuth(RpcConnection* conn, BYTE *challenge,
   out_buffer = malloc(out_len);
   if (!out_buffer) return RPC_S_OUT_OF_RESOURCES;
   status = rpcrt4_conn_authorize(conn, FALSE, challenge, count, out_buffer, &out_len);
-  if (status) return status;
+  if (status)
+  {
+    free(out_buffer);
+    return status;
+  }
+
+  if (!conn->auth_complete && out_len && SecIsValidHandle(&conn->ctx))
+  {
+    status = RPCRT4_ClientAlterContextAuth(conn, out_buffer, out_len, AssocGroupId, InterfaceId, TransferSyntax);
+    free(out_buffer);
+    return status;
+  }
 
   resp_hdr = RPCRT4_BuildAuthHeader(NDR_LOCAL_DATA_REPRESENTATION);
 
@@ -1123,7 +1220,13 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
         return status;
     }
 
-    if (out_size && !auth_length_out)
+    if (out_size && !auth_length_out && conn->auth_complete)
+    {
+        /* auth3 has no reply: the last token of a complete exchange cannot reach the client */
+        TRACE("dropping the last token (%u bytes) of a complete exchange\n", out_size);
+        free(out_buffer);
+    }
+    else if (out_size && !auth_length_out)
     {
         ERR("expected authentication to be complete but SSP returned data of "
             "%u bytes to be sent back to client\n", out_size);
