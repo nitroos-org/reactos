@@ -1613,18 +1613,19 @@ TreeResetNamedSecurityInfoW(LPWSTR pObjectName,
                         break;
                     }
 
-                    /* call the MARTA provider */
-                    ErrorCode = AccTreeResetNamedSecurityInfo(pObjectName,
-                                                              ObjectType,
-                                                              SecurityInfo,
-                                                              pOwner,
-                                                              pGroup,
-                                                              pDacl,
-                                                              pSacl,
-                                                              KeepExplicit,
-                                                              fnProgress,
-                                                              ProgressInvokeSetting,
-                                                              Args);
+                    /* Measured on Windows 10: the same as TreeSetNamedSecurityInfoW with TREE_SEC_INFO_RESET_KEEP_EXPLICIT
+                       (KeepExplicit) or TREE_SEC_INFO_RESET */
+                    ErrorCode = TreeSetNamedSecurityInfoW(pObjectName,
+                                                          ObjectType,
+                                                          SecurityInfo,
+                                                          pOwner,
+                                                          pGroup,
+                                                          pDacl,
+                                                          pSacl,
+                                                          KeepExplicit ? TREE_SEC_INFO_RESET_KEEP_EXPLICIT : TREE_SEC_INFO_RESET,
+                                                          (PVOID)fnProgress,
+                                                          ProgressInvokeSetting,
+                                                          Args);
                     break;
                 }
 

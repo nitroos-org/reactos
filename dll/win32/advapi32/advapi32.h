@@ -185,6 +185,11 @@ extern NTMARTA NtMartaStatic;
 
 DWORD CheckNtMartaPresent(VOID);
 
+/* misc/winparity.c */
+DWORD WINAPI TreeSetNamedSecurityInfoW(LPWSTR pObjectName, SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo,
+                                       PSID pOwner, PSID pGroup, PACL pDacl, PACL pSacl, DWORD dwAction,
+                                       PVOID fnProgress, DWORD ProgressInvokeSetting, PVOID Args);
+
 /* heap allocation helpers */
 static void *heap_alloc( size_t len ) __WINE_ALLOC_SIZE(1);
 static inline void *heap_alloc( size_t len )
