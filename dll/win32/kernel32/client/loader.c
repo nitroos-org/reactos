@@ -923,6 +923,45 @@ GetModuleHandleForUnicodeString(PUNICODE_STRING ModuleName, ULONG LdrFlags)
 }
 
 /*
+ * A counted reference to the module that contains Address, found at *Module by RtlPcToFileHeader without a lock. The
+ * lookup and the reference are two steps: the module found can be unloaded, and another one loaded at its base, in
+ * between. Once the reference is taken the module at that base stays loaded, so the answer holds when that module
+ * still contains the address. Otherwise the reference is given back and both steps are done again under the loader
+ * lock, which keeps every module where it is. A pin cannot be given back: it is always taken under the loader lock.
+ */
+static
+NTSTATUS
+BasepAddRefModuleByAddress(DWORD dwPublicFlags, PVOID Address, PVOID *Module)
+{
+    NTSTATUS Status, Status2;
+    ULONG_PTR Cookie;
+    PVOID Base;
+
+    if (!(dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_PIN))
+    {
+        Status = LdrAddRefDll(0, *Module);
+        if (NT_SUCCESS(Status))
+        {
+            if (RtlPcToFileHeader(Address, &Base) == *Module)
+                return Status;
+            LdrUnloadDll(*Module);
+        }
+    }
+
+    Status = LdrLockLoaderLock(0, NULL, &Cookie);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    *Module = RtlPcToFileHeader(Address, &Base);
+    if (*Module)
+        Status = LdrAddRefDll((dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_PIN) ? LDR_ADDREF_DLL_PIN : 0, *Module);
+    else
+        Status = STATUS_DLL_NOT_FOUND;
+    Status2 = LdrUnlockLoaderLock(0, Cookie);
+    ASSERT(NT_SUCCESS(Status2));
+    return Status;
+}
+
+/*
  * No loader lock here: a lookup by name takes its reference in ntdll in the same step as the lookup
  * (LdrGetDllHandleEx), a lookup by address takes it with LdrAddRefDll, and both wait for the loader lock only when
  * the load count of the module changes (a pinned module is answered at once, as on Windows).
@@ -989,9 +1028,8 @@ BasepGetModuleHandleExW(DWORD dwPublicFlags, LPCWSTR lpwModuleName, HMODULE *phM
         /* Check if changing reference is not forbidden */
         if (!(dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT))
         {
-            /* Add reference to this DLL */
-            Status = LdrAddRefDll((dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_PIN) ? LDR_ADDREF_DLL_PIN : 0,
-                                  hModule);
+            /* Add reference to the DLL that contains the address */
+            Status = BasepAddRefModuleByAddress(dwPublicFlags, (PVOID)lpwModuleName, (PVOID*)&hModule);
         }
     }
 
