@@ -1479,7 +1479,7 @@ static bool ngc_stat_lite(struct inode *vi, struct ngc_stat *st)
 	return true;
 }
 
-/* The compact stat cache (struct ngc_vol): slots by record number, a power of two between 16384 and 65536 by memory size. */
+/* The compact stat cache (struct ngc_vol): slots by record number, a power of two between 16384 and 65536 (262144 on 64 bits) by memory size (one slot per 16 KB, rounded up). */
 static struct ngc_stat *ngc_stc_slot(struct ngc_vol *v, u64 mft_no)
 {
 	return v->stc ? &v->stc[mft_no & v->stc_mask] : NULL;
@@ -1495,9 +1495,16 @@ static void ngc_stc_evicting(struct inode *i)
 	if (!v || NInoAttr(ni) || ni->mft_no < FILE_first_user || (i->i_state & I_DIRTY))
 		return;
 	if (!v->stc) {
-		unsigned long n = ngos_physical_pages() / 8;
-		n = n > 65536 ? 65536 : n < 16384 ? 16384 : n;
-		n = 1UL << ilog2(n);
+		unsigned long n = ngos_physical_pages() / 4;
+		/* A listing of a directory with more entries than slots finds hardly any of them again (a second listing reads
+		 * every inode again): one slot per 16 KB of memory, rounded UP to a power of two (a guest of 4 GB has a few pages
+		 * less than 4 GB, which rounded down halved the table), 5 MB at 1 GB, 10 MB at 2 GB, 20 MB (262144 slots) above 2 GB where the
+		 * pointers are 64 bits wide; a 32-bit system keeps 65536 (its nonpaged pool is small). The table is one
+		 * nonpaged block, not shrinkable; when it cannot be allocated the cache stays off. */
+		unsigned long cap = sizeof(void *) > 4 ? 262144 : 65536;
+		n = n > cap ? cap : n < 16384 ? 16384 : n;
+		if (n & (n - 1))
+			n = 1UL << (ilog2(n) + 1);
 		v->stc = kvzalloc(n * sizeof(*v->stc), GFP_NOFS);
 		if (!v->stc)
 			return;
