@@ -104,8 +104,9 @@ PspUserThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     /* Check if this is a dead thread, or if we're hiding */
     if (!(Thread->DeadThread) && !(Thread->HideFromDebugger))
     {
-        /* We're not, so notify the debugger */
-        DbgkCreateThread(Thread, StartContext);
+        /* We're not, so notify the debugger. It is told the thread routine (the Win32 start address, as Windows
+           does), not the address the thread starts at in the runtime library. */
+        DbgkCreateThread(Thread, Thread->Win32StartAddress ? Thread->Win32StartAddress : StartContext);
     }
 
     /* Make sure we're not already dead */
