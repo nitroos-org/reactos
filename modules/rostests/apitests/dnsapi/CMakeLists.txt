@@ -3,6 +3,7 @@ list(APPEND SOURCE
     DnscacheHandles.c
     DnsCache.c
     DnsQuery.c
+    DnsQueryConfig.c
     DnsQueryAaaa.c
     DnsQueryMany.c
     DnsQueryTypes.c
