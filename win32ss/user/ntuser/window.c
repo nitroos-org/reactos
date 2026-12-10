@@ -2670,7 +2670,13 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    Class = IntGetAndReferenceClass(ClassName, Cs->hInstance, FALSE);
    if(!Class)
    {
-       EngSetLastError(ERROR_CANNOT_FIND_WND_CLASS);
+       /* An atom that is not in the atom table is an invalid handle, a name or an atom that no class has is no
+          class (measured on Windows 10.0.19045.2006) */
+       if (IS_ATOM(ClassName->Buffer) && ClassName->Buffer != NULL &&
+           !NT_SUCCESS(RtlQueryAtomInAtomTable(gAtomTable, (RTL_ATOM)(ULONG_PTR)ClassName->Buffer, NULL, NULL, NULL, NULL)))
+           EngSetLastError(ERROR_INVALID_HANDLE);
+       else
+           EngSetLastError(ERROR_CANNOT_FIND_WND_CLASS);
        ERR("Failed to find class %wZ\n", ClassName);
        goto cleanup;
    }
