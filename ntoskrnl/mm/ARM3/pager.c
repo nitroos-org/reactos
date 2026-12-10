@@ -51,7 +51,7 @@
 
 extern MMPFNLIST MmModifiedPageListByColor[1];
 extern MMPFNLIST MmBadPageListHead;
-extern ULONG MmTotalPagesForPagingFile;
+extern SIZE_T MmTotalPagesForPagingFile;
 
 /*
  * NitroPagerDebug (CmControlVector, read once at boot): test hooks, only in checked builds. In a free
