@@ -3068,6 +3068,17 @@ FsVolCallback(
             {
                 /* The disk is there for the system, but the firmware does not know it: a BIOS has no way to start
                    from it (VirtualBox's BIOS has no NVMe or USB driver, for example). */
+                if (IsUnattendedSetup)
+                {
+                    /* Nobody is there to choose another disk: the partition list would only wait for a key.
+                       End like the other fatal errors of an unattended setup (QuitPage shows this and stops). */
+                    UnattendedFatal("the disk is not visible to the firmware (BIOS): it could not start from it",
+                                    "Some BIOSes cannot start from an NVMe or USB disk: choose a disk on",
+                                    "another controller (SATA or IDE), or use the EFI (UEFI) firmware.");
+                    FsVolContext->NextPageOnAbort = QUIT_PAGE;
+                    break;
+                }
+
                 PopupError("The disk chosen for " BRAND_PRODUCT_NAME " is not visible to the firmware (BIOS) of\n"
                            "this computer, so the computer could not start from it. Some virtual\n"
                            "machines have a BIOS that cannot start from an NVMe or USB disk: choose\n"
@@ -3078,6 +3089,13 @@ FsVolCallback(
                            Ir, POPUP_WAIT_ENTER);
 
                 FsVolContext->NextPageOnAbort = SELECT_PARTITION_PAGE;
+                break;
+            }
+            if (IsUnattendedSetup)
+            {
+                UnattendedFatal("no supported system partition was found or could be created",
+                                "The installation needs a partition the firmware can start from.", NULL);
+                FsVolContext->NextPageOnAbort = QUIT_PAGE;
                 break;
             }
             PopupError("The " BRAND_PRODUCT_NAME " Setup could not find a supported system partition\n"

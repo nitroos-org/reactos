@@ -64,6 +64,8 @@ typedef struct schan_credentials
     void *credentials;
     DWORD enabled_protocols;
     DWORD flags;
+    PCCERT_CONTEXT client_cert;     /* outbound: the certificate of the credential (a duplicate), or NULL */
+    PCCERT_CHAIN_CONTEXT client_chain;  /* its chain, built once when the credential is made (cache only, no network), or NULL */
 } schan_credentials;
 
 struct schan_transport;

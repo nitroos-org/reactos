@@ -49,6 +49,8 @@ UNICODE_STRING PsNtDllPathName =
 /* The i386 ntdll and its preferred base, when SysWOW64 is installed */
 static PVOID PspSystemDllSection32;
 static volatile LONG PspSystemDllRetry32;
+/* The i386 ntdll file is not there at all (no SysWOW64 directory: the live CD): a 32-bit image cannot be started */
+static volatile BOOLEAN PspSystemDll32Missing;
 static PVOID PspSystemDllBase32;
 /* Its RtlUserThreadStart, where a WoW64 main thread's start context enters (psctx.c) */
 static ULONG PspSystemDll32StartRva;
@@ -229,6 +231,7 @@ PspLocateSystemDll32(VOID)
                         0);
     if (!NT_SUCCESS(Status))
     {
+        PspSystemDll32Missing = (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND);
         DbgPrint("PS: WOW64 ntdll32 view unavailable: cannot open %wZ (status %08lx); "
                  "32-bit processes will have no kernel ntdll32 view\n",
                  &PsNtDll32PathName, Status);
@@ -309,7 +312,7 @@ PspLocateSystemDll32(VOID)
     }
 }
 
-VOID
+NTSTATUS
 NTAPI
 PspMapSystemDll32(IN PEPROCESS Process)
 {
@@ -319,7 +322,7 @@ PspMapSystemDll32(IN PEPROCESS Process)
     NTSTATUS Status;
 
     if (!Process->Wow64Process)
-        return;
+        return STATUS_SUCCESS;
     if (!PspSystemDllSection32)
     {
         /* Boot-time lookup failed: retry it once. 0 = not retried, 1 = in progress, 2 = done */
@@ -339,7 +342,11 @@ PspMapSystemDll32(IN PEPROCESS Process)
                 KeDelayExecutionThread(KernelMode, FALSE, &Delay);
         }
         if (!PspSystemDllSection32)
-            return;
+        {
+            /* Without the i386 ntdll file there is no 32-bit process: the creation fails here, as for any image that this
+               system cannot run (CreateProcess: ERROR_BAD_EXE_FORMAT), and not later in wow64.dll with no message */
+            return PspSystemDll32Missing ? STATUS_INVALID_IMAGE_FORMAT : STATUS_SUCCESS;
+        }
     }
     Base = PspSystemDllBase32;
     Status = MmMapViewOfSection(PspSystemDllSection32,
@@ -361,6 +368,7 @@ PspMapSystemDll32(IN PEPROCESS Process)
     {
         Process->Wow64Process->Ntdll32 = Base;
     }
+    return STATUS_SUCCESS;
 }
 
 /* Where the start context of the process's main thread enters the guest (ntdll32!RtlUserThreadStart),

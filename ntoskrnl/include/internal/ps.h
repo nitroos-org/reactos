@@ -221,7 +221,7 @@ PsLocateSystemDll(
 );
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-VOID
+NTSTATUS
 NTAPI
 PspMapSystemDll32(
     IN PEPROCESS Process

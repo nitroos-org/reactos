@@ -332,7 +332,39 @@ SECURITY_STATUS SEC_ENTRY schan_QueryCredentialsAttributesW(
     return ret;
 }
 
-static SECURITY_STATUS schan_CheckCreds(const SCHANNEL_CRED *schanCred)
+#ifndef CERT_NCRYPT_KEY_SPEC
+#define CERT_NCRYPT_KEY_SPEC 0xffffffff
+#endif
+
+/* The private key of a certificate that a credential is given can be reached. A client may have a CNG key (the handshake
+   signs through NCryptSignHash; a CNG key that the application attached to the certificate is returned with
+   USE_PROV_INFO, like Windows does); the server side takes CryptoAPI keys only, as before. */
+static BOOL schan_cert_key_reachable(PCCERT_CONTEXT cert, BOOL allow_cng)
+{
+    DWORD keySpec;
+    ULONG_PTR key = 0;
+    BOOL freeKey = FALSE;
+
+    if (!CryptAcquireCertificatePrivateKey(cert, allow_cng ? (CRYPT_ACQUIRE_ALLOW_NCRYPT_KEY_FLAG | CRYPT_ACQUIRE_USE_PROV_INFO_FLAG) : 0, NULL,
+                                           (HCRYPTPROV_OR_NCRYPT_KEY_HANDLE *)&key, &keySpec, &freeKey))
+        return FALSE;
+    if (freeKey)
+    {
+        if (keySpec == CERT_NCRYPT_KEY_SPEC)
+        {
+            HMODULE ncrypt = LoadLibraryW(L"ncrypt.dll");
+            LONG (WINAPI *free_object)(ULONG_PTR) = ncrypt ? (void *)GetProcAddress(ncrypt, "NCryptFreeObject") : NULL;
+
+            if (free_object) free_object(key);
+            if (ncrypt) FreeLibrary(ncrypt);
+        }
+        else
+            CryptReleaseContext((HCRYPTPROV)key, 0);
+    }
+    return TRUE;
+}
+
+static SECURITY_STATUS schan_CheckCreds(const SCHANNEL_CRED *schanCred, BOOL allow_cng)
 {
     SECURITY_STATUS st;
     DWORD i;
@@ -370,27 +402,19 @@ static SECURITY_STATUS schan_CheckCreds(const SCHANNEL_CRED *schanCred)
     {
         for (i = 0; i < schanCred->cCreds; i++)
         {
-            DWORD keySpec;
-            HCRYPTPROV csp;
-            BOOL freeCSP;
-
             if (!schanCred->paCred[i])
                 continue;
-            if (!CryptAcquireCertificatePrivateKey(schanCred->paCred[i],
-             0, /* FIXME: what flags to use? */ NULL,
-             &csp, &keySpec, &freeCSP))
+            if (!schan_cert_key_reachable(schanCred->paCred[i], allow_cng))
             {
                 st = SEC_E_NO_CREDENTIALS;
                 break;
             }
-            if (freeCSP)
-                CryptReleaseContext(csp, 0);
         }
     }
     return st;
 }
 
-static SECURITY_STATUS schan_NewClientCredentials(DWORD flags, DWORD enabled_protocols,
+static SECURITY_STATUS schan_NewClientCredentials(DWORD flags, DWORD enabled_protocols, PCCERT_CONTEXT cert,
  PCredHandle phCredential, PTimeStamp ptsExpiry);
 
 static SECURITY_STATUS schan_AcquireClientCredentials(const SCHANNEL_CRED *schanCred,
@@ -403,7 +427,7 @@ static SECURITY_STATUS schan_AcquireClientCredentials(const SCHANNEL_CRED *schan
 
     if (schanCred)
     {
-        st = schan_CheckCreds(schanCred);
+        st = schan_CheckCreds(schanCred, TRUE);
         if (st != SEC_E_OK)
             return st;
     }
@@ -419,10 +443,11 @@ static SECURITY_STATUS schan_AcquireClientCredentials(const SCHANNEL_CRED *schan
     }
 
     return schan_NewClientCredentials(schanCred ? schanCred->dwFlags : 0, enabled_protocols,
+                                      (schanCred && schanCred->cCreds && schanCred->paCred) ? schanCred->paCred[0] : NULL,
                                       phCredential, ptsExpiry);
 }
 
-static SECURITY_STATUS schan_NewClientCredentials(DWORD flags, DWORD enabled_protocols,
+static SECURITY_STATUS schan_NewClientCredentials(DWORD flags, DWORD enabled_protocols, PCCERT_CONTEXT cert,
  PCredHandle phCredential, PTimeStamp ptsExpiry)
 {
     struct schan_credentials *creds;
@@ -439,8 +464,26 @@ static SECURITY_STATUS schan_NewClientCredentials(DWORD flags, DWORD enabled_pro
 
     creds->credential_use = SECPKG_CRED_OUTBOUND;
     creds->flags = flags;
+    /* the certificate that was given (schan_CheckCreds has seen that its key can be reached) is what the handshake
+       offers when the server asks for one; the credential keeps its own reference */
+    creds->client_cert = cert ? CertDuplicateCertificateContext(cert) : NULL;
+    creds->client_chain = NULL;
+    if (creds->client_cert)
+    {
+        /* the chain that is sent after the certificate is built here, once, and not for every session; only the
+           certificates that are already in the stores are used (CACHE_ONLY_URL_RETRIEVAL: no AIA fetch, no network) */
+        CERT_CHAIN_PARA para;
+
+        memset(&para, 0, sizeof(para));
+        para.cbSize = sizeof(para);
+        if (!CertGetCertificateChain(NULL, creds->client_cert, NULL, creds->client_cert->hCertStore, &para,
+                                     CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, NULL, &creds->client_chain))
+            creds->client_chain = NULL;
+    }
     if (!schan_imp_allocate_certificate_credentials(creds))
     {
+        if (creds->client_chain) CertFreeCertificateChain(creds->client_chain);
+        if (creds->client_cert) CertFreeCertificateContext(creds->client_cert);
         schan_free_handle(handle, SCHAN_HANDLE_CRED);
         goto fail;
     }
@@ -478,7 +521,7 @@ static SECURITY_STATUS schan_AcquireServerCredentials(const SCHANNEL_CRED *schan
 
     if (!schanCred) return SEC_E_NO_CREDENTIALS;
 
-    st = schan_CheckCreds(schanCred);
+    st = schan_CheckCreds(schanCred, FALSE);
     if (st != SEC_E_OK)
         return st;
 
@@ -599,16 +642,10 @@ static SECURITY_STATUS schan_AcquireCredentialsV5(ULONG fCredentialUse, const SC
     /* Like Windows, a count without an array means no certificate. A certificate needs its private key. */
     if (cred->cCreds && cred->paCred)
     {
-        DWORD keySpec;
-        HCRYPTPROV csp;
-        BOOL freeCSP;
-
         if (cred->cCreds > 1)
             return SEC_E_UNKNOWN_CREDENTIALS;
-        if (!CryptAcquireCertificatePrivateKey(cred->paCred[0], 0, NULL, &csp, &keySpec, &freeCSP))
+        if (!schan_cert_key_reachable(cred->paCred[0], fCredentialUse == SECPKG_CRED_OUTBOUND))
             return SEC_E_NO_CREDENTIALS;
-        if (freeCSP)
-            CryptReleaseContext(csp, 0);
     }
 
     read_config();
@@ -622,7 +659,9 @@ static SECURITY_STATUS schan_AcquireCredentialsV5(ULONG fCredentialUse, const SC
         enabled = config_enabled_protocols & ~config_default_disabled_protocols & ~disabled;
         if (!enabled)
             return SEC_E_ALGORITHM_MISMATCH;
-        return schan_NewClientCredentials(cred->dwFlags, enabled, phCredential, ptsExpiry);
+        return schan_NewClientCredentials(cred->dwFlags, enabled,
+                                          (cred->cCreds && cred->paCred) ? cred->paCred[0] : NULL,
+                                          phCredential, ptsExpiry);
     }
 
     /* Inbound: a credential without a certificate is accepted, as on Windows Vista and later.

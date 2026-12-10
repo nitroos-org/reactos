@@ -16,6 +16,8 @@
  *   TRUE; a child that is not the first of its parent gets an earlier call with SecuritySet FALSE.
  *   ProgressInvokeNever and ProgressInvokeOnError without an error: no call. A missing root: the error
  *   as result and one call with it.
+ * - TreeResetNamedSecurityInfoW with KeepExplicit TRUE / FALSE is TREE_SEC_INFO_RESET_KEEP_EXPLICIT /
+ *   TREE_SEC_INFO_RESET (TestReset).
  */
 
 #include "precomp.h"
@@ -203,6 +205,8 @@ typedef struct _NODE_STATE
     BOOL ExplicitLs;        /* an explicit ACE for LOCAL SERVICE */
     BOOL ExplicitNs;        /* an explicit ACE for NETWORK SERVICE */
     BOOL OnlyBaSyInherited; /* every inherited ACE is for BA or SY */
+    BOOL ExplicitUsers;     /* an explicit access-allowed ACE for BUILTIN\Users */
+    BOOL FirstExplicitDeny; /* the first ACE is an explicit access-denied ACE */
     BYTE Owner[SECURITY_MAX_SID_SIZE];
 } NODE_STATE;
 
@@ -241,9 +245,13 @@ ReadNode(PCWSTR Relative, NODE_STATE *State)
     {
         if (!GetAce(Dacl, i, (PVOID *)&Ace))
             continue;
+        if (i == 0 && Ace->Header.AceType == ACCESS_DENIED_ACE_TYPE && !(Ace->Header.AceFlags & INHERITED_ACE))
+            State->FirstExplicitDeny = TRUE;
         if (!(Ace->Header.AceFlags & INHERITED_ACE))
         {
             State->Explicit++;
+            if (Ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE && EqualSid((PSID)&Ace->SidStart, Users))
+                State->ExplicitUsers = TRUE;
             if (EqualSid((PSID)&Ace->SidStart, Ls))
                 State->ExplicitLs = TRUE;
             if (EqualSid((PSID)&Ace->SidStart, Ns))
@@ -473,6 +481,114 @@ TestKeys(VOID)
     DeleteKeyTree();
 }
 
+/*
+ * Second measurement: g1 has an explicit ACE equal to one the new DACL passes on, g2 an explicit deny ACE.
+ * TREE_SEC_INFO_SET, TREE_SEC_INFO_RESET_KEEP_EXPLICIT and TreeResetNamedSecurityInfoW(KeepExplicit TRUE) give the same:
+ * the explicit ACEs stay in front (the deny first), the equal inherited ACE is added behind them (not merged);
+ * TREE_SEC_INFO_RESET and TreeResetNamedSecurityInfoW(KeepExplicit FALSE): no explicit ACE is left.
+ */
+typedef DWORD (WINAPI *FN_TRNSIW)(PWSTR, SE_OBJECT_TYPE, SECURITY_INFORMATION, PSID, PSID, PACL, PACL, BOOL,
+                                  FN_PROGRESSW, PROG_INVOKE_SETTING, PVOID);
+
+static
+VOID
+DeleteResetTree(VOID)
+{
+    WCHAR Path[MAX_PATH];
+
+    PathOf(L"g1", Path);
+    DeleteFileW(Path);
+    PathOf(L"g2", Path);
+    DeleteFileW(Path);
+    PathOf(L"", Path);
+    RemoveDirectoryW(Path);
+}
+
+static
+BOOL
+MakeResetTree(VOID)
+{
+    WCHAR Path[MAX_PATH];
+    HANDLE File;
+
+    DeleteResetTree();
+    PathOf(L"", Path);
+    if (!CreateDirectoryW(Path, NULL))
+        return FALSE;
+    PathOf(L"g1", Path);
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    CloseHandle(File);
+    PathOf(L"g2", Path);
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    CloseHandle(File);
+    return SetSddl(L"g1", L"D:(A;;FR;;;BU)(A;;FA;;;BA)(A;;FA;;;SY)", FALSE) == ERROR_SUCCESS &&
+           SetSddl(L"g2", L"D:(D;;FW;;;BU)(A;;FA;;;BA)(A;;FA;;;SY)", FALSE) == ERROR_SUCCESS;
+}
+
+static
+VOID
+TestReset(VOID)
+{
+    FN_TRNSIW pReset = (FN_TRNSIW)GetProcAddress(GetModuleHandleW(L"advapi32.dll"), "TreeResetNamedSecurityInfoW");
+    PCWSTR NewDacl = L"D:(A;OICI;FR;;;BU)(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)";
+    PSECURITY_DESCRIPTOR Sd = NULL;
+    BOOL Present, Defaulted, Keep;
+    PACL Dacl = NULL;
+    NODE_STATE G1, G2;
+    CHAR Row[64];
+    DWORD Ret;
+    ULONG Mode;
+
+    IsKey = FALSE;
+    ok(pReset != NULL, "TreeResetNamedSecurityInfoW is not exported\n");
+    if (!pReset || !ConvertStringSecurityDescriptorToSecurityDescriptorW(NewDacl, SDDL_REVISION_1, &Sd, NULL))
+        return;
+    GetSecurityDescriptorDacl(Sd, &Present, &Dacl, &Defaulted);
+
+    /* 0, 1, 2: TreeSet SET, RESET_KEEP_EXPLICIT, RESET; 3, 4: TreeReset KeepExplicit TRUE, FALSE */
+    for (Mode = 0; Mode < 5; Mode++)
+    {
+        StringCbPrintfA(Row, sizeof(Row), "reset rows, mode %lu", Mode);
+        if (!MakeResetTree())
+        {
+            skip("%s: could not make the tree: %lu\n", Row, GetLastError());
+            break;
+        }
+        if (Mode < 3)
+        {
+            static const DWORD Actions[] = { TREE_SEC_INFO_SET, TREE_SEC_INFO_RESET_KEEP_EXPLICIT, TREE_SEC_INFO_RESET };
+            Ret = pTree(TreeRoot, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL,
+                        Dacl, NULL, Actions[Mode], NULL, ProgressInvokeNever, NULL);
+            Keep = Mode != 2;
+        }
+        else
+        {
+            Ret = pReset(TreeRoot, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL,
+                         Dacl, NULL, Mode == 3, NULL, ProgressInvokeNever, NULL);
+            Keep = Mode == 3;
+        }
+        ok(Ret == ERROR_SUCCESS, "%s: result %lu\n", Row, Ret);
+        ReadNode(L"g1", &G1);
+        ReadNode(L"g2", &G2);
+        ok(G1.InheritedUsers && G2.InheritedUsers, "%s: inherited Users ACE g1 %d g2 %d\n", Row, G1.InheritedUsers, G2.InheritedUsers);
+        if (Keep)
+        {
+            ok(G1.ExplicitUsers, "%s: g1 lost its explicit Users ACE (it must stay next to the equal inherited one)\n", Row);
+            ok(G2.FirstExplicitDeny, "%s: the explicit deny ACE of g2 is not first\n", Row);
+        }
+        else
+        {
+            ok(G1.Explicit == 0 && G2.Explicit == 0, "%s: explicit ACEs left: g1 %lu, g2 %lu\n", Row, G1.Explicit, G2.Explicit);
+        }
+    }
+    DeleteResetTree();
+    LocalFree(Sd);
+}
+
 START_TEST(TreeSetNamedSecurityInfo)
 {
     WCHAR Temp[MAX_PATH];
@@ -486,6 +602,7 @@ START_TEST(TreeSetNamedSecurityInfo)
     StringCchPrintfW(TreeRoot, _countof(TreeRoot), L"%sTreeSetNsi.%lu", Temp, GetCurrentProcessId());
     TestFiles();
     DeleteFileTree();
+    TestReset();
 
     StringCchPrintfW(TreeRoot, _countof(TreeRoot), L"CURRENT_USER\\Software\\TreeSetNsi.%lu", GetCurrentProcessId());
     TestKeys();

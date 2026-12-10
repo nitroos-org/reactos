@@ -15,6 +15,7 @@ list(APPEND SOURCE
     ProtectViewRange.c
     ProtectViewShapes.c
     MapViewOfFileBase.c
+    MapViewCopyExecute.c
     Placeholder.c
     PageTargetsFlag.c
     Wow64ReviewThreads.c
@@ -201,6 +202,7 @@ list(APPEND SOURCE
     LoadLibraryAppDirName.c
     LoadLibraryErrorMode.c
     LoadLibraryExW.c
+    LongObjectName.c
     LoadLibraryMalformed.c
     LoadLibraryILOnly.c
     LoadLibraryMachine.c
