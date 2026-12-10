@@ -361,7 +361,7 @@ set(baseaddress_slbcsp                         0x7fe59000000)
 set(baseaddress_sndblst                        0x7fe58000000)
 set(baseaddress_softpub                        0x7fe57000000)
 set(baseaddress_srclient                       0x7fe56000000)
-set(baseaddress_sppc                       0x7feb6000000)
+set(baseaddress_sppc                       0x7fdfe000000) # was the address of msgsm32.acm
 set(baseaddress_srvsvc                         0x7fe55000000)
 set(baseaddress_sspicli                        0x7fe54000000)
 set(baseaddress_sti                            0x7fe53000000)
@@ -441,9 +441,11 @@ set(baseaddress_mfplay                         0x7fe06000000) # manually added
 set(baseaddress_mfreadwrite                   0x7fe0c000000) # manually added
 set(baseaddress_explorerframe                  0x7fe0b000000) # manually added
 set(baseaddress_kernelbase                     0x7fe0a000000) # manually added
-set(baseaddress_wevtapi                        0x7fe09000000) # manually added
+set(baseaddress_wevtapi                        0x7fdfd000000) # manually added; was the address of wer
 set(baseaddress_prntvpt                        0x7fe08000000) # manually added
 set(baseaddress_windows.data.pdf               0x7fe07000000) # manually added
 set(baseaddress_pwrshsip                        0x7fe05000000)
 set(baseaddress_pwrshplugin                     0x7fe04000000)
-set(baseaddress_comctl32_v6                     0x7fe03000000)
+set(baseaddress_comctl32_v6                     0x7fdff000000) # was the address of iphlpsvc
+set(baseaddress_webservices                     0x7fe01000000) # manually added: ~1 MB, was relocated at every load
+set(baseaddress_appxdeploymentclient           0x7fe00000000) # manually added
