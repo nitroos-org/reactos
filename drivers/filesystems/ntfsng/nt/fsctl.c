@@ -1613,7 +1613,7 @@ static NTSTATUS NgCheckVolume(PNG_VCB Vcb, PNG_FCB Fcb, PFILE_OBJECT FileObject,
      * without being damaged (a dirty flag that no journal of ours explains: the repair mount clears it after the same
      * checks, see nolog_repair in ngc_mount_pass).
      */
-    Err = ngc_check(Vcb->Core, Flags & ~NG_CHECK_REPAIR_MOUNT, C);
+    Err = ngc_check(Vcb->Core, (Flags & NG_CHECK_REPAIR_MOUNT) ? NGC_CHECK_DEFER_MARKS : Flags, C);
     if (!Err && (Flags & NG_CHECK_REPAIR_MOUNT) && (C->flags & NGC_CHK_READONLY) &&
         ((C->flags & NGC_CHK_STALE_ONLY) ||
          ((C->flags & NGC_CHK_RAN) && !C->fatal && !(C->flags & NGC_CHK_DAMAGED))))

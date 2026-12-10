@@ -6125,7 +6125,8 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	r = kzalloc(sizeof(*r), GFP_KERNEL);
 	if (!r)
 		return -ENOMEM;
-	err = ngc_fsck_ex(vol, v->bdev, r, fix && rw && !v->damaged && !NVolErrors(vol));
+	err = ngc_fsck_ex(vol, v->bdev, r, fix && rw && !v->damaged && !NVolErrors(vol) ? NGC_FSCK_FIX :
+			  !fix && (flags & NGC_CHECK_DEFER_MARKS) ? NGC_FSCK_DEFER_MARKS : 0);
 	if (!err && NGC_FSCK_REPAIRABLE(r)) {
 		if (r->fatal)
 			out->flags |= NGC_CHK_STALE_ONLY;

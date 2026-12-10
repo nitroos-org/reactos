@@ -347,6 +347,8 @@ void ngc_write_stats(unsigned long *writes, unsigned long long *bytes, unsigned 
  */
 #define NGC_CHECK_FIX 1
 #define NGC_CHECK_QUERY 2
+/* No repair; what is in use but free in a bitmap is counted apart, as the mount-time check does (the repair mount sets it). */
+#define NGC_CHECK_DEFER_MARKS 4
 /* out: state before the check */
 #define NGC_CHK_READONLY 0x01		/* mounted read-only */
 #define NGC_CHK_DAMAGED 0x02		/* read-only because damage was found */
