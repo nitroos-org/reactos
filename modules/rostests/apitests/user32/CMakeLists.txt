@@ -192,6 +192,7 @@ list(APPEND SOURCE
     ScreenSurfaceHandle.c
     SetWindowRgn.c
     ShellHookDesktops.c
+    ShellHookFlood.c
     ShowWindow.c
     SizeNoMaxTrack.c
     ShowWindowFrame.c
