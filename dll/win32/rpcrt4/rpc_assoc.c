@@ -373,14 +373,17 @@ static RPC_STATUS RpcAssoc_BindConnection(const RpcAssoc *assoc, RpcConnection *
     case PKT_BIND_ACK:
     {
         RpcAddressString *server_address = msg.Buffer;
-        if ((msg.BufferLength >= FIELD_OFFSET(RpcAddressString, string[0])) ||
+        /* the length of the address string is read only from a buffer that holds it, and the results only from a
+           buffer that holds their header */
+        if ((msg.BufferLength >= FIELD_OFFSET(RpcAddressString, string[0])) &&
             (msg.BufferLength >= ROUND_UP(FIELD_OFFSET(RpcAddressString, string[server_address->length]), 4)))
         {
             unsigned short remaining = msg.BufferLength -
             ROUND_UP(FIELD_OFFSET(RpcAddressString, string[server_address->length]), 4);
             RpcResultList *results = (RpcResultList*)((ULONG_PTR)server_address +
                 ROUND_UP(FIELD_OFFSET(RpcAddressString, string[server_address->length]), 4));
-            if ((results->num_results == 1) &&
+            if ((remaining >= FIELD_OFFSET(RpcResultList, results[0])) &&
+                (results->num_results == 1) &&
                 (remaining >= FIELD_OFFSET(RpcResultList, results[results->num_results])))
             {
                 switch (results->results[0].result)
