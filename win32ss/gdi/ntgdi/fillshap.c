@@ -597,10 +597,13 @@ NtGdiPolyPolyDraw( IN HDC hDC,
         nMaxPoints = max(nMaxPoints, pCounts[i]);
     }
 
-    if (nPoints == 0 || nPoints < nMaxPoints)
+    if (nPoints < nMaxPoints ||
+        (nPoints == 0 && iFunc != GdiPolyPolygon && iFunc != GdiPolyPolyLine))
     {
         /* If all polygon counts are zero, return without setting a last
-           error code. */
+           error code. The poly polygon and the poly polyline go on to the DC
+           check and fail with ERROR_INVALID_PARAMETER like any count below 2
+           (measured on Windows 10, valid DC). */
         ExFreePoolWithTag(pCounts, TAG_SHAPE);
         return FALSE;
     }
@@ -704,12 +707,18 @@ NtGdiPolyPolyDraw( IN HDC hDC,
             Ret = IntGdiPolyPolyline(dc, SafePoints, SafeCounts, Count);
             break;
         case GdiPolyBezier:
-            Ret = IntGdiPolyBezier(dc, SafePoints, *SafeCounts);
+            /* These three take exactly one count: more fail without a last error (measured on Windows 10) */
+            Ret = (Count == 1) && IntGdiPolyBezier(dc, SafePoints, *SafeCounts);
             break;
         case GdiPolyLineTo:
-            Ret = IntGdiPolylineTo(dc, SafePoints, *SafeCounts);
+            Ret = (Count == 1) && IntGdiPolylineTo(dc, SafePoints, *SafeCounts);
             break;
         case GdiPolyBezierTo:
+            if (Count != 1)
+            {
+                Ret = FALSE;
+                break;
+            }
             /* From Wine 10.0 dlls/win32u/painting.c NtGdiPolyPolyDraw
              * UnsafeCounts[0] must be 3 * n + 1 (where n >= 1) */
             if (Count == 1 && UnsafeCounts[0] != 1 && UnsafeCounts[0] % 3 == 1)

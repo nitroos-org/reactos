@@ -185,10 +185,34 @@ Test_Params(void)
     TEST(ret == 0);
     TEST(GetLastError() == ERROR_INVALID_PARAMETER);
 
-    SetLastError(0);
+    /* All counts zero, valid DC: invalid parameter for the poly polygon and the poly polyline (measured on
+       Windows 10; older Windows versions leave the last error alone) */
+    SetLastError(0xdeadbeef);
     ret = NtGdiPolyPolyDraw(hDC, Points, Count3, 2, 1);
     TEST(ret == 0);
-    TEST(GetLastError() == 0);
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+
+    SetLastError(0xdeadbeef);
+    ret = NtGdiPolyPolyDraw(hDC, Points, Count3, 2, 2);
+    TEST(ret == 0);
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+
+    /* The Bezier, line-to and Bezier-to functions take exactly one count: more fail without a last error
+       (measured on Windows 10, valid DC, two counts, all three functions) */
+    SetLastError(0xdeadbeef);
+    ret = NtGdiPolyPolyDraw(hDC, Points, Count1, 2, 3);
+    TEST(ret == 0);
+    ok_long(GetLastError(), 0xdeadbeef);
+
+    SetLastError(0xdeadbeef);
+    ret = NtGdiPolyPolyDraw(hDC, Points, Count1, 2, 4);
+    TEST(ret == 0);
+    ok_long(GetLastError(), 0xdeadbeef);
+
+    SetLastError(0xdeadbeef);
+    ret = NtGdiPolyPolyDraw(hDC, Points, Count1, 2, 5);
+    TEST(ret == 0);
+    ok_long(GetLastError(), 0xdeadbeef);
 
     SetLastError(0);
     ret = NtGdiPolyPolyDraw(hDC, Points, Count4, 2, 1);
