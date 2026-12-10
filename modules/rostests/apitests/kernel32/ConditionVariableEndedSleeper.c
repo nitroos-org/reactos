@@ -30,7 +30,12 @@ DWORD
 WINAPI
 Sleeper(LPVOID Context)
 {
+    volatile ULONG_PTR Local = 0;
     NTSTATUS Status;
+
+    /* An address in this thread's stack, for a caller that releases the stack after the thread has ended */
+    if (Context)
+        *(volatile ULONG_PTR **)Context = &Local;
 
     if (g_UseSrw)
     {
@@ -209,9 +214,187 @@ TestReusedId(void)
     CloseHandle(Live);
 }
 
+/*
+ * Windows 10 (measured, 32-bit and 64-bit): the stack of a thread ended by TerminateThread is released at once, and the next
+ * wake or sleep of a variable that still holds such a sleeper faults in ntdll; the stacks of the threads that ExitProcess
+ * ends are still mapped while the DLLs get DLL_PROCESS_DETACH, and a wake there returns. The rows below run in child
+ * processes (a fault ends the child, not this test). The TerminateThread rows release the ended sleeper's stack themselves,
+ * so that every architecture sees Windows' case; they are recorded only. The exit row is required.
+ */
+
+/* Starts a sleeper that gives an address in its stack */
+static
+HANDLE
+StartPublishingSleeper(PVOID *Address)
+{
+    HANDLE Thread;
+
+    *Address = NULL;
+    Thread = CreateThread(NULL, 0, Sleeper, Address, 0, NULL);
+    Sleep(SETTLE_MS);
+    return Thread;
+}
+
+/* Ends a sleeper and releases its stack */
+static
+BOOL
+EndSleeperAndStack(HANDLE Thread, PVOID Address)
+{
+    MEMORY_BASIC_INFORMATION Info;
+
+    if (!Thread || !Address || !TerminateThread(Thread, 1) || WaitForSingleObject(Thread, 5000) != WAIT_OBJECT_0)
+        return FALSE;
+    if (VirtualQuery(Address, &Info, sizeof(Info)) && Info.State != MEM_FREE)
+        return VirtualFree(Info.AllocationBase, 0, MEM_RELEASE);
+    return TRUE;
+}
+
+/* Child: its exit code is 0 when the row held, 10 + the step that failed otherwise */
+static
+int
+ChildRow(const char *Row)
+{
+    HANDLE Ended, Live1 = NULL, Live2 = NULL;
+    PVOID Address, Unused;
+
+    g_UseSrw = FALSE;
+    g_Woken = 0;
+    Ended = StartPublishingSleeper(&Address);
+    if (!strcmp(Row, "wakeall") || !strcmp(Row, "wakeone"))
+        Live1 = StartPublishingSleeper(&Unused);
+    if (!strcmp(Row, "wakeall"))
+        Live2 = StartPublishingSleeper(&Unused);
+    if (!EndSleeperAndStack(Ended, Address))
+        return 11;
+    /* "sleep": the next sleeper links itself behind the ended one */
+    if (!strcmp(Row, "sleep"))
+        Live1 = StartPublishingSleeper(&Unused);
+    if (!RunWake(!strcmp(Row, "wakeone") ? WakeOne : WakeAll))
+        return 12;
+    if (WaitForSingleObject(Live1, 5000) != WAIT_OBJECT_0)
+        return 13;
+    if (Live2 && WaitForSingleObject(Live2, 5000) != WAIT_OBJECT_0)
+        return 14;
+    return (g_Woken == (Live2 ? 2 : 1)) ? 0 : 15;
+}
+
+typedef RTL_CONDITION_VARIABLE *(WINAPI *PCVEXIT_CV)(VOID);
+typedef CRITICAL_SECTION *(WINAPI *PCVEXIT_CS)(VOID);
+typedef VOID (WINAPI *PCVEXIT_PUBLISH)(PVOID);
+static RTL_CONDITION_VARIABLE *g_ExitCv;
+static CRITICAL_SECTION *g_ExitCs;
+static PCVEXIT_PUBLISH g_ExitPublish;
+
+static
+DWORD
+WINAPI
+ExitSleeper(LPVOID Context)
+{
+    volatile ULONG_PTR Local = 0;
+
+    g_ExitPublish((PVOID)&Local);
+    EnterCriticalSection(g_ExitCs);
+    RtlSleepConditionVariableCS(g_ExitCv, (PRTL_CRITICAL_SECTION)g_ExitCs, NULL);
+    LeaveCriticalSection(g_ExitCs);
+    return 0;
+}
+
+/* Child: two threads sleep on cvexit_dll's variable, then the process exits; the DLL wakes it at its detach */
+static
+int
+ChildExit(void)
+{
+    HMODULE Module = LoadLibraryW(L"cvexit_dll.dll");
+
+    if (!Module)
+        return 21;
+    g_ExitCv = ((PCVEXIT_CV)GetProcAddress(Module, "CvExitCv"))();
+    g_ExitCs = ((PCVEXIT_CS)GetProcAddress(Module, "CvExitCs"))();
+    g_ExitPublish = (PCVEXIT_PUBLISH)GetProcAddress(Module, "CvExitPublish");
+    CloseHandle(CreateThread(NULL, 0, ExitSleeper, NULL, 0, NULL));
+    CloseHandle(CreateThread(NULL, 0, ExitSleeper, NULL, 0, NULL));
+    Sleep(SETTLE_MS);
+    ExitProcess(0);
+}
+
+/* Runs a child row; TRUE when it ended in time with exit code 0. *ProcessId: the child's ID */
+static
+BOOL
+RunChild(const char *Row, DWORD *ProcessId, DWORD *ExitCode)
+{
+    char Exe[MAX_PATH], CommandLine[MAX_PATH + 64];
+    STARTUPINFOA StartupInfo = { sizeof(StartupInfo) };
+    PROCESS_INFORMATION Process;
+    BOOL Ended;
+
+    *ExitCode = 0xdead;
+    GetModuleFileNameA(NULL, Exe, MAX_PATH);
+    StringCchPrintfA(CommandLine, ARRAYSIZE(CommandLine), "\"%s\" ConditionVariableEndedSleeper %s", Exe, Row);
+    if (!CreateProcessA(Exe, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &Process))
+        return FALSE;
+    *ProcessId = Process.dwProcessId;
+    Ended = (WaitForSingleObject(Process.hProcess, 20000) == WAIT_OBJECT_0);
+    if (!Ended)
+        TerminateProcess(Process.hProcess, 1);
+    GetExitCodeProcess(Process.hProcess, ExitCode);
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+    return Ended && *ExitCode == 0;
+}
+
+static
+void
+TestReleasedStack(void)
+{
+    static const char *Rows[] = { "wakeall", "wakeone", "sleep" };
+    WCHAR Marker[MAX_PATH + 32];
+    char Content[32] = { 0 };
+    DWORD ProcessId, ExitCode, Read = 0;
+    HANDLE File;
+    BOOL Ok;
+    int i;
+
+    /* After TerminateThread Windows releases the stack of the ended thread at once and itself faults in the next wake or
+       sleep of the variable: these rows are recorded, not required */
+    for (i = 0; i < ARRAYSIZE(Rows); i++)
+    {
+        Ok = RunChild(Rows[i], &ProcessId, &ExitCode);
+        trace("%s after an ended sleeper whose stack is released: the child ended with %#lx (informational)\n",
+              Rows[i], ExitCode);
+    }
+
+    /* The process exit: the stacks of the threads it ends stay mapped while the DLLs are told (as on Windows), and the
+       wake at the DLL detach returns; the DLL's marker says so and how many of the sleepers' stacks were mapped */
+    Ok = RunChild("exit", &ProcessId, &ExitCode);
+    ok(Ok, "exit: the child ended with %#lx\n", ExitCode);
+    GetTempPathW(MAX_PATH, Marker);
+    StringCchPrintfW(Marker + wcslen(Marker), 32, L"cvexit.%lu.txt", ProcessId);
+    File = CreateFileW(Marker, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "exit: the wake at the DLL detach did not return (no marker)\n");
+    if (File != INVALID_HANDLE_VALUE)
+    {
+        ReadFile(File, Content, sizeof(Content) - 1, &Read, NULL);
+        CloseHandle(File);
+        ok(!strcmp(Content, "WOKEN 2/2"), "exit: marker '%s', expected 'WOKEN 2/2' (stacks of the ended sleepers mapped)\n",
+           Content);
+    }
+    DeleteFileW(Marker);
+}
+
 START_TEST(ConditionVariableEndedSleeper)
 {
+    char **Argv;
+    int Argc;
+
     InitializeCriticalSection(&g_Cs);
+    Argc = winetest_get_mainargs(&Argv);
+    if (Argc >= 3 && !strcmp(Argv[2], "exit"))
+        ExitProcess(ChildExit());
+    if (Argc >= 3)
+        ExitProcess(ChildRow(Argv[2]));
+
+    /* First: the rows in child processes, which a fault cannot end */
+    TestReleasedStack();
     TestEndedSleeper(FALSE);
     TestEndedSleeper(TRUE);
     TestReusedId();
