@@ -14,20 +14,24 @@
  *  - the token keeps the objects of the handles passed with it: a named object whose last handle is closed stays
  *    reachable by name while the token lives.
  * Measured on Windows (a lowbox token made from an elevated administrator's token):
- *  - of the privileges only SeChangeNotifyPrivilege and SeIncreaseWorkingSetPrivilege are left; the groups, all of
- *    them with their attributes, are kept, the integrity level becomes Low and TokenElevation stays 1.
- *  - S-1-15-3-1 and S-1-15-3-1024-<8 sub-authorities> are accepted as capabilities; S-1-5-32-544, S-1-5-21-...,
- *    S-1-1-0, a package SID S-1-15-2-... and the same capability twice are STATUS_INVALID_PARAMETER.
- *  - a process whose token is a lowbox token gets STATUS_ACCESS_DENIED for NtCreateLowBoxToken on its own token
- *    and on a duplicate of it, for its own package and another one, with and without a capability.
+ *  - of the privileges only SeChangeNotifyPrivilege and SeIncreaseWorkingSetPrivilege are left, as far as the source
+ *    has them and with its attributes (also a source with few privileges, or with SeChangeNotifyPrivilege disabled
+ *    or deleted); the groups, all of them with their attributes, are kept, the integrity level becomes Low and
+ *    TokenElevation stays 1.
+ *  - a capability is S-1-15-3 and one to fourteen more sub-authorities of any value; S-1-15-3 alone, other
+ *    authorities (S-1-5-32-544, S-1-5-21-..., S-1-1-0, S-1-16-4096), S-1-15-1-1, S-1-15-4-1, package SIDs
+ *    S-1-15-2-..., the same capability twice (whatever the attributes) and the attributes 0xFFFFFFFF are
+ *    STATUS_INVALID_PARAMETER; other attributes are kept as passed.
+ *  - a process whose token is a lowbox token gets STATUS_ACCESS_DENIED for NtCreateLowBoxToken on its own token,
+ *    on a duplicate of it and on a token that is no lowbox token handed to it, also while it impersonates one, for
+ *    its own package and another one, with and without a capability; the package SID, the pointers and the source
+ *    handle are checked before, the capabilities after. A lowbox token is no source for any caller, and a thread
+ *    that impersonates a lowbox token is refused too.
  * Not measured on Windows, checked as this implementation answers: a SID that is no package SID, more than 64
  * handles and more than 0x1000 capabilities are STATUS_INVALID_PARAMETER, an invalid handle in the array is STATUS_INVALID_HANDLE, the AppContainer
- * number is the same for the same package and differs between packages; a source token with few privileges, or with
- * SeChangeNotifyPrivilege disabled or deleted, keeps of the two only what it has, as it has it; capability SIDs of
- * other shapes (S-1-15-3 with 1, 3 to 9 or 11 and more sub-authorities, ten without 1024) are refused; a lowbox
- * token is refused as the source also for a caller that is not in an AppContainer, and a lowbox process is refused
- * with a source token that is not a lowbox token and while it impersonates one; a lowbox process (which holds no
- * SeImpersonatePrivilege) that impersonates a token of a higher integrity level gets an identification-level copy.
+ * number is the same for the same package and differs between packages; a lowbox process (which holds no
+ * SeImpersonatePrivilege) that impersonates a token of a higher integrity level gets an identification-level copy;
+ * a lowbox process is refused for a child package of its own (once seen accepted on Windows).
  * Runs as a native and as a WoW64 (32-bit) process.
  */
 
@@ -708,8 +712,8 @@ static void TestPrivileges(void)
     NtClose(Existing);
 }
 
-/* A SID of up to 12 sub-authorities */
-typedef struct { UCHAR Revision, Count, Authority[6]; ULONG Sub[12]; } TEST_SID;
+/* A SID of up to 15 sub-authorities (SID_MAX_SUB_AUTHORITIES) */
+typedef struct { UCHAR Revision, Count, Authority[6]; ULONG Sub[15]; } TEST_SID;
 
 static TEST_SID MakeSid(UCHAR Authority, UCHAR Count, const ULONG *Sub)
 {
@@ -726,29 +730,40 @@ static void TestCapabilityClasses(void)
         Named[] = { 3, 1024, 1, 2, 3, 4, 5, 6, 7, 8 }, Bare[] = { 3 }, Three[] = { 3, 1, 2 }, Five[] = { 3, 1, 2, 3, 4 },
         TenNot1024[] = { 3, 1, 2, 3, 4, 5, 6, 7, 8, 9 }, Nine[] = { 3, 1024, 1, 2, 3, 4, 5, 6, 7 },
         Eleven[] = { 3, 1024, 1, 2, 3, 4, 5, 6, 7, 8, 9 }, AllPackages[] = { 2, 1 }, Low[] = { 4096 },
-        Only1024[] = { 3, 1024 };
-    static const struct { UCHAR Authority, Count; const ULONG *Sub; BOOLEAN Measured; const char *Name; } Refused[] =
+        Only1024[] = { 3, 1024 }, Fifteen[] = { 3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 },
+        RegistryAcl[] = { 3, 4214768333UL, 1334025770UL, 122408079UL, 3919188833UL }, Zero[] = { 3, 0 },
+        Max[] = { 3, 0xFFFFFFFFUL }, Authority1[] = { 1, 1 }, Authority4[] = { 4, 1 };
+    static const struct { UCHAR Authority, Count; const ULONG *Sub; const char *Name; } Refused[] =
     {
-        { 5, 2, Admins, TRUE, "S-1-5-32-544" },
-        { 5, 5, User, TRUE, "S-1-5-21-111-222-333-1001" },
-        { 1, 1, World, TRUE, "S-1-1-0" },
-        { 15, 8, PackageLike, TRUE, "S-1-15-2-1-2-3-4-5-6-7" },
-        { 15, 1, Bare, FALSE, "S-1-15-3" },
-        { 15, 3, Three, FALSE, "S-1-15-3-1-2" },
-        { 15, 5, Five, FALSE, "S-1-15-3-1-2-3-4" },
-        { 15, 9, Nine, FALSE, "S-1-15-3-1024 and 7 more" },
-        { 15, 10, TenNot1024, FALSE, "S-1-15-3-1 and 8 more" },
-        { 15, 11, Eleven, FALSE, "S-1-15-3-1024 and 9 more" },
-        { 15, 2, AllPackages, FALSE, "S-1-15-2-1" },
-        { 16, 1, Low, FALSE, "S-1-16-4096" },
+        { 5, 2, Admins, "S-1-5-32-544" },
+        { 5, 5, User, "S-1-5-21-111-222-333-1001" },
+        { 1, 1, World, "S-1-1-0" },
+        { 15, 8, PackageLike, "S-1-15-2-1-2-3-4-5-6-7" },
+        { 15, 1, Bare, "S-1-15-3" },
+        { 15, 2, AllPackages, "S-1-15-2-1" },
+        { 15, 2, Authority1, "S-1-15-1-1" },
+        { 15, 2, Authority4, "S-1-15-4-1" },
+        { 16, 1, Low, "S-1-16-4096" },
     };
+    /* The first three are taken together below */
     static const struct { UCHAR Authority, Count; const ULONG *Sub; const char *Name; } Accepted[] =
     {
         { 15, 2, Known1, "S-1-15-3-1" },
         { 15, 10, Named, "S-1-15-3-1024-1-2-3-4-5-6-7-8" },
-        { 15, 2, Known12, "S-1-15-3-12 (ours)" },
-        { 15, 2, Only1024, "S-1-15-3-1024 (ours)" },
+        { 15, 5, RegistryAcl, "S-1-15-3-4214768333-1334025770-122408079-3919188833" },
+        { 15, 2, Known12, "S-1-15-3-12" },
+        { 15, 2, Only1024, "S-1-15-3-1024" },
+        { 15, 2, Zero, "S-1-15-3-0" },
+        { 15, 2, Max, "S-1-15-3-4294967295" },
+        { 15, 3, Three, "S-1-15-3-1-2" },
+        { 15, 5, Five, "S-1-15-3-1-2-3-4" },
+        { 15, 9, Nine, "S-1-15-3-1024 and 7 more" },
+        { 15, 10, TenNot1024, "S-1-15-3-1 and 8 more" },
+        { 15, 11, Eleven, "S-1-15-3-1024 and 9 more" },
+        { 15, 15, Fifteen, "S-1-15-3-1 and 13 more" },
     };
+    /* Kept as passed; 0xFFFFFFFF is refused */
+    static const ULONG KeptAttributes[] = { 0, 1, 2, 4, 6, 7, 8, 0x10, 0x20, 0x40000000, 0x80000000 };
     HANDLE Existing = OpenOwnToken(TOKEN_ALL_ACCESS), Token;
     SID_AND_ATTRIBUTES Caps[3];
     TEST_SID Sids[3];
@@ -763,8 +778,7 @@ static void TestCapabilityClasses(void)
         Caps[0].Sid = &Sids[0];
         Caps[0].Attributes = SE_GROUP_ENABLED;
         Status = CreateLowBox(Existing, &Package1, 1, Caps, 0, NULL, &Token);
-        ok(Status == STATUS_INVALID_PARAMETER, "capability %s%s: status 0x%lx\n", Refused[i].Name,
-           Refused[i].Measured ? "" : " (ours)", Status);
+        ok(Status == STATUS_INVALID_PARAMETER, "capability %s: status 0x%lx\n", Refused[i].Name, Status);
         if (NT_SUCCESS(Status)) NtClose(Token);
 
         /* also after a capability that is accepted */
@@ -802,6 +816,15 @@ static void TestCapabilityClasses(void)
     Status = CreateLowBox(Existing, &Package1, 3, Caps, 0, NULL, &Token);
     ok(Status == STATUS_INVALID_PARAMETER, "S-1-15-3-1024-... twice (ours): status 0x%lx\n", Status);
     if (NT_SUCCESS(Status)) NtClose(Token);
+    Sids[0] = MakeSid(15, 5, RegistryAcl);
+    Sids[1] = MakeSid(15, 2, Known1);
+    Sids[2] = MakeSid(15, 5, RegistryAcl);
+    Caps[0].Sid = &Sids[0];
+    Caps[1].Sid = &Sids[1];
+    Caps[2].Sid = &Sids[2];
+    Status = CreateLowBox(Existing, &Package1, 3, Caps, 0, NULL, &Token);
+    ok(Status == STATUS_INVALID_PARAMETER, "S-1-15-3-4214768333-... twice (ours): status 0x%lx\n", Status);
+    if (NT_SUCCESS(Status)) NtClose(Token);
 
     /* Accepted, one at a time and all together */
     for (i = 0; i < RTL_NUMBER_OF(Accepted); i++)
@@ -835,6 +858,28 @@ static void TestCapabilityClasses(void)
         ok(NT_SUCCESS(Status) && Groups->GroupCount == 3, "%lu capabilities\n", Groups->GroupCount);
         NtClose(Token);
     }
+
+    /* The attributes of a capability are kept as passed, except 0xFFFFFFFF */
+    Sids[0] = MakeSid(15, 2, Known1);
+    Caps[0].Sid = &Sids[0];
+    for (i = 0; i < RTL_NUMBER_OF(KeptAttributes); i++)
+    {
+        Caps[0].Attributes = KeptAttributes[i];
+        Status = CreateLowBox(Existing, &Package1, 1, Caps, 0, NULL, &Token);
+        ok(Status == STATUS_SUCCESS, "attributes 0x%lx: status 0x%lx\n", KeptAttributes[i], Status);
+        if (NT_SUCCESS(Status))
+        {
+            Status = NtQueryInformationToken(Token, TokenCapabilities_, Buffer, sizeof(Buffer), &Length);
+            ok(NT_SUCCESS(Status) && Groups->GroupCount == 1 && Groups->Groups[0].Attributes == KeptAttributes[i],
+               "attributes 0x%lx: stored 0x%lx (status 0x%lx)\n", KeptAttributes[i],
+               NT_SUCCESS(Status) ? Groups->Groups[0].Attributes : 0, Status);
+            NtClose(Token);
+        }
+    }
+    Caps[0].Attributes = 0xFFFFFFFF;
+    Status = CreateLowBox(Existing, &Package1, 1, Caps, 0, NULL, &Token);
+    ok(Status == STATUS_INVALID_PARAMETER, "attributes 0xFFFFFFFF: status 0x%lx\n", Status);
+    if (NT_SUCCESS(Status)) NtClose(Token);
 
     NtClose(Existing);
 }
@@ -1024,14 +1069,58 @@ static void TestNestingImpersonating(void)
 #define CHILD_IMPERSONATING 0x0100  /* that token while it impersonates a copy of it: refused */
 #define CHILD_IMPERSONATED  0x0200  /* information: the impersonation took */
 #define CHILD_LEVEL_LIMITED 0x0400  /* that impersonation is below SecurityImpersonation (the token is above its level) */
-#define CHILD_ALL           (0x01FF | CHILD_LEVEL_LIMITED)
+#define CHILD_ARGUMENTS     0x0800  /* bad arguments, pointers and source handle are refused before the AppContainer */
+#define CHILD_CAPS_AFTER    0x1000  /* bad capabilities are refused after it: STATUS_ACCESS_DENIED */
+#define CHILD_ALL           (0x01FF | CHILD_LEVEL_LIMITED | CHILD_ARGUMENTS | CHILD_CAPS_AFTER)
 
-static ULONG ChildRow(const char *What, NTSTATUS Status, PHANDLE Token, ULONG Bit)
+static BOOLEAN ChildRowIs(const char *What, NTSTATUS Status, PHANDLE Token, NTSTATUS Expected)
 {
     printf("lowbox child: %s: 0x%lx\n", What, Status);
     if (NT_SUCCESS(Status))
         NtClose(*Token);
-    return Status == STATUS_ACCESS_DENIED ? Bit : 0;
+    return Status == Expected;
+}
+
+static ULONG ChildRow(const char *What, NTSTATUS Status, PHANDLE Token, ULONG Bit)
+{
+    return ChildRowIs(What, Status, Token, STATUS_ACCESS_DENIED) ? Bit : 0;
+}
+
+/*
+ * The order of the checks for a caller in an AppContainer (measured on Windows): the package SID, the pointers and
+ * the source handle come before the refusal, the capabilities after it.
+ */
+static ULONG ChildOrder(HANDLE Own)
+{
+    static struct { UCHAR Revision, Count, Authority[6]; ULONG Sub[2]; } Admins = { 1, 2, { 0, 0, 0, 0, 0, 5 }, { 32, 544 } };
+    SID_AND_ATTRIBUTES Caps[2] = { { &Capability1, SE_GROUP_ENABLED }, { &Capability1, SE_GROUP_ENABLED } };
+    ULONG Result = 0;
+    HANDLE Token = NULL;
+    BOOLEAN Ok;
+
+    Ok = ChildRowIs("NULL package SID", CreateLowBox(Own, NULL, 0, NULL, 0, NULL, &Token), &Token, STATUS_INVALID_PARAMETER);
+    Ok &= ChildRowIs("bad token pointer",
+                     pNtCreateLowBoxToken((PHANDLE)(ULONG_PTR)0x10, Own, TOKEN_ALL_ACCESS, NULL, &Package2, 0, NULL, 0, NULL),
+                     &Token, STATUS_ACCESS_VIOLATION);
+    Ok &= ChildRowIs("bad package SID pointer", CreateLowBox(Own, (PSID)(ULONG_PTR)0x10, 0, NULL, 0, NULL, &Token), &Token,
+                     STATUS_ACCESS_VIOLATION);
+    Ok &= ChildRowIs("invalid source handle", CreateLowBox(NULL, &Package2, 0, NULL, 0, NULL, &Token), &Token,
+                     STATUS_INVALID_HANDLE);
+    if (Ok)
+        Result |= CHILD_ARGUMENTS;
+
+    Caps[0].Sid = &Admins;
+    Ok = ChildRowIs("capability S-1-5-32-544", CreateLowBox(Own, &Package2, 1, Caps, 0, NULL, &Token), &Token,
+                    STATUS_ACCESS_DENIED);
+    Caps[0].Sid = &Capability1;
+    Ok &= ChildRowIs("S-1-15-3-1 twice", CreateLowBox(Own, &Package2, 2, Caps, 0, NULL, &Token), &Token,
+                     STATUS_ACCESS_DENIED);
+    Caps[0].Attributes = 0xFFFFFFFF;
+    Ok &= ChildRowIs("attributes 0xFFFFFFFF", CreateLowBox(Own, &Package2, 1, Caps, 0, NULL, &Token), &Token,
+                     STATUS_ACCESS_DENIED);
+    if (Ok)
+        Result |= CHILD_CAPS_AFTER;
+    return Result;
 }
 
 /*
@@ -1090,6 +1179,7 @@ static ULONG RunChild(HANDLE PlainPrimary, HANDLE PlainImpersonation)
     }
     Result |= ChildRow("plain token handed down, other package",
                        CreateLowBox(PlainPrimary, &Package2, 0, NULL, 0, NULL, &Token), &Token, CHILD_PLAIN);
+    Result |= ChildOrder(Own);
 
     Status = NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &PlainImpersonation, sizeof(HANDLE));
     printf("lowbox child: impersonate the plain token: 0x%lx\n", Status);
