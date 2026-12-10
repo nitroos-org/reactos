@@ -327,6 +327,11 @@ NtContinue(
         return Status;
     }
 
+#if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
+    /* WoW64: the thread's CPU area no longer holds its context once the continue is done */
+    PspWow64ContinueEndsSaved();
+#endif
+
     Thread->TrapFrame = LinkedTrapFrame;
 
     /* Check if alert was requested */

@@ -128,6 +128,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ke/KeApcDelivery.c
     ntos_ke/KeBugCheckCallback.c
     ntos_ke/KeDelayExecution.c
+    ntos_ke/KeWaitApcTimeout.c
     ntos_ke/KeDbgPrintIrql.c
     ntos_ke/KeDevQueue.c
     ntos_ke/KeClockTime.c
@@ -155,6 +156,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_mm/MmMapViewAligned.c
     ntos_mm/MmDbgCopyHigh.c
     ntos_mm/MmMapIoSpace.c
+    ntos_mm/MmQueryUserIoMapping.c
     ntos_mm/MmMdl.c
     ntos_mm/MmCommitKernelFail.c
     ntos_mm/MmContiguousAlign.c
