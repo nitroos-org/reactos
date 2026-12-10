@@ -1355,6 +1355,12 @@ ObQueryNameString(IN PVOID Object,
             }
         }
 
+        /*
+         * The full name must fit a UNICODE_STRING together with its null char: a longer one cannot be
+         * reported (the lengths are 16-bit), so the query fails instead of returning a wrapped length
+         */
+        if (NameSize > MAXUSHORT - sizeof(UNICODE_NULL)) _SEH2_YIELD(return STATUS_NAME_TOO_LONG);
+
         /* Finally, add the name of the structure and the null char */
         *ReturnLength = NameSize +
                         sizeof(OBJECT_NAME_INFORMATION) +
