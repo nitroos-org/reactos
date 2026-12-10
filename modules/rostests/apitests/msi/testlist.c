@@ -10,6 +10,7 @@
 
 extern void func_CustomActionDir(void);
 extern void func_LaunchPipe(void);
+extern void func_MsiExecVersion(void);
 extern void func_MsiPasswordEdit(void);
 extern void func_NoImpersonateAction(void);
 extern void func_RefusedPackageLog(void);
@@ -22,6 +23,7 @@ const struct test winetest_testlist[] =
 {
     { "CustomActionDir", func_CustomActionDir },
     { "LaunchPipe", func_LaunchPipe },
+    { "MsiExecVersion", func_MsiExecVersion },
     { "MsiPasswordEdit", func_MsiPasswordEdit },
     { "NoImpersonateAction", func_NoImpersonateAction },
     { "RefusedPackageLog", func_RefusedPackageLog },
