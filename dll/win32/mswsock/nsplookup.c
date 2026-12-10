@@ -889,7 +889,8 @@ NSP_GetHostByNameHeapAllocW(_In_ PWSHANDLEINTERN data,
         {
             if (curr->wType == DNS_TYPE_CNAME)
             {
-                if (AliasIndex < WS2_INTERNAL_MAX_ALIAS - 1)
+                /* the first 8 links of the chain (measured on Windows 10.0.19045.2006: 8 aliases for chains of 8, 16, 17, 40) */
+                if (AliasIndex < 8 && AliasIndex < WS2_INTERNAL_MAX_ALIAS - 1)
                     Aliases[AliasIndex++] = curr->pName;
             }
             else if (curr->wType == DNS_TYPE_A)

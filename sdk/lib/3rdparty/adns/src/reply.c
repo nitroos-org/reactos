@@ -190,6 +190,12 @@ void adns__procdgram(adns_state ads, const byte *dgram, int dglen,
 	adns__query_fail(qu,adns_s_prohibitedcname);
 	return;
       } else if (qu->cname_dgram) { /* Ignore second and subsequent CNAME(s) */
+	/* A chain in a truncated reply: ask the same name again over TCP, which brings the whole chain */
+	if (flg_tc && !viatcp) {
+	  qu->cname_dgram= 0;
+	  qu->answer->cname= 0;
+	  goto x_truncated;
+	}
 	adns__debug(ads,serv,qu,"allegedly canonical name %s is actually alias for %s",
 		    qu->answer->cname,
 		    adns__diag_domain(ads,serv,qu, &qu->vb, dgram,dglen,rdstart));
