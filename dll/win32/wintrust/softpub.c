@@ -231,7 +231,12 @@ static DWORD SOFTPUB_GetMessage(CRYPT_PROVIDER_DATA *data, HANDLE file,
         {
             ret = CryptMsgUpdate(data->hMsg, buf, size, TRUE);
             if (!ret)
+            {
                 err = GetLastError();
+                /* A message that is a corrupt encoding is a bad message */
+                if (err == CRYPT_E_ASN1_CORRUPT)
+                    err = CRYPT_E_BAD_MSG;
+            }
         }
     }
     else
@@ -689,7 +694,7 @@ static DWORD SOFTPUB_DecodeInnerContent(CRYPT_PROVIDER_DATA *data)
     {
         err = GetLastError();
         /* Content of a type that no decoder handles gives the status of a signature that holds no digest of the
-         * subject (measured on Windows 10); content of the plain data type is a bad message */
+         * subject; content of the plain data type is a bad message */
         if (!strcmp(oid, szOID_RSA_data))
             err = CRYPT_E_BAD_MSG;
         else if (err == ERROR_FILE_NOT_FOUND)
