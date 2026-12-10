@@ -129,6 +129,7 @@ KMT_TESTFUNC Test_MmFaultFileHeld;
 KMT_TESTFUNC Test_MmFreeListChurn;
 KMT_TESTFUNC Test_MmOomRetry;
 KMT_TESTFUNC Test_MmPurgeWriteWait;
+KMT_TESTFUNC Test_MmWorkingSetUnits;
 KMT_TESTFUNC Test_MmSection;
 KMT_TESTFUNC Test_MmSectionNonFile;
 KMT_TESTFUNC Test_MmSpecialPool;
@@ -332,6 +333,7 @@ const KMT_TEST TestList[] =
     { "MmFreeListChurn",                    Test_MmFreeListChurn },
     { "MmOomRetry",                         Test_MmOomRetry },
     { "MmPurgeWriteWait",                   Test_MmPurgeWriteWait },
+    { "MmWorkingSetUnits",                  Test_MmWorkingSetUnits },
     { "MmSection",                          Test_MmSection },
     { "MmSectionNonFile",                   Test_MmSectionNonFile },
     { "MmSpecialPool",                      Test_MmSpecialPool },

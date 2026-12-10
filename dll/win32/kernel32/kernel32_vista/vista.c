@@ -459,8 +459,9 @@ GetFinalPathNameByHandleA(IN HANDLE hFile,
 
     if (GetLastError() == ERROR_SUCCESS)
     {
-        /* no error, restore the last error code and convert the string */
+        /* no error, restore the last error code and convert the string (its length is the return value) */
         SetLastError(PrevLastError);
+        FilePathU.Length = (USHORT)(Ret * sizeof(WCHAR));
 
         Ret = FilenameU2A_FitOrFail(lpszFilePath,
                                     cchFilePath,

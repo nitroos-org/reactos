@@ -296,6 +296,89 @@ static inline int compare_diacritic_weights(int flags, const WCHAR *str1, int le
     return len1 - len2;
 }
 
+#ifdef __REACTOS__
+/* The zero of each run of ten decimal digits that has the weights of the ASCII digits in the collation table */
+static const WCHAR digit_zeroes[] =
+{
+    0x0660, 0x06f0, 0x0966, 0x09e6, 0x0a66, 0x0ae6, 0x0b66, 0x0c66, 0x0ce6, 0x0d66, 0x0e50, 0x0ed0, 0x0f20, 0x1040,
+    0x17e0, 0x1810, 0xff10
+};
+
+#define FULLWIDTH_ZERO 0xff10
+
+/* The case weight of the ASCII digits (the table has weight 2 for the full width ones) */
+#define ASCII_DIGIT_CASE_WEIGHT 1
+
+/* The digits of other scripts weigh as the ASCII digit of their value. What tells them apart from it, and from each
+ * other, is this last weight: 0 for ASCII digits and for every other character, the character for a digit of another
+ * script. A full width digit weighs as the ASCII one when the width is ignored (measured on Windows 10: also with
+ * LINGUISTIC_IGNORECASE) */
+static inline int digit_script_weight(int flags, WCHAR ch)
+{
+    unsigned int i;
+
+    if (ch < digit_zeroes[0])
+        return 0;
+
+    for (i = 0; i < sizeof(digit_zeroes) / sizeof(digit_zeroes[0]); i++)
+    {
+        if (ch >= digit_zeroes[i] && ch <= digit_zeroes[i] + 9)
+        {
+            if (digit_zeroes[i] == FULLWIDTH_ZERO && (flags & (NORM_IGNOREWIDTH | 0x10 /* LINGUISTIC_IGNORECASE */)))
+                return 0;
+            return ch;
+        }
+    }
+    return 0;
+}
+
+static inline int compare_digit_script_weights(int flags, const WCHAR *str1, int len1,
+                                               const WCHAR *str2, int len2)
+{
+    int ret;
+
+    while (len1 > 0 && len2 > 0)
+    {
+        if (flags & NORM_IGNORESYMBOLS)
+        {
+            int skip = 0;
+            if (get_char_typeW(*str1) & (C1_PUNCT | C1_SPACE))
+            {
+                str1++;
+                len1--;
+                skip = 1;
+            }
+            if (get_char_typeW(*str2) & (C1_PUNCT | C1_SPACE))
+            {
+                str2++;
+                len2--;
+                skip = 1;
+            }
+            if (skip) continue;
+        }
+
+        ret = digit_script_weight(flags, *str1) - digit_script_weight(flags, *str2);
+        if (ret) return ret;
+
+        str1++;
+        str2++;
+        len1--;
+        len2--;
+    }
+    while (len1 && !*str1)
+    {
+        str1++;
+        len1--;
+    }
+    while (len2 && !*str2)
+    {
+        str2++;
+        len2--;
+    }
+    return len1 - len2;
+}
+#endif /* __REACTOS__ */
+
 static inline int compare_case_weights(int flags, const WCHAR *str1, int len1,
                                        const WCHAR *str2, int len2)
 {
@@ -331,7 +414,20 @@ static inline int compare_case_weights(int flags, const WCHAR *str1, int len1,
         ce2 = collation_table[collation_table[*str2 >> 8] + (*str2 & 0xff)];
 
         if (ce1 != (unsigned int)-1 && ce2 != (unsigned int)-1)
+        {
             ret = ((ce1 >> 4) & 0x0f) - ((ce2 >> 4) & 0x0f);
+#ifdef __REACTOS__
+            /* The width of a full width digit does not count when the width is ignored */
+            if (ret && (flags & NORM_IGNOREWIDTH))
+            {
+                int w1 = (ce1 >> 4) & 0x0f, w2 = (ce2 >> 4) & 0x0f;
+
+                if (*str1 >= FULLWIDTH_ZERO && *str1 <= FULLWIDTH_ZERO + 9) w1 = ASCII_DIGIT_CASE_WEIGHT;
+                if (*str2 >= FULLWIDTH_ZERO && *str2 <= FULLWIDTH_ZERO + 9) w2 = ASCII_DIGIT_CASE_WEIGHT;
+                ret = w1 - w2;
+            }
+#endif
+        }
         else
             ret = *str1 - *str2;
 
@@ -406,6 +502,11 @@ int wine_compare_string(int flags, const WCHAR *str1, int len1,
             ret = compare_diacritic_weights(flags, str1, len1, str2, len2);
         if (!ret && !(flags & NORM_IGNORECASE))
             ret = compare_case_weights(flags, str1, len1, str2, len2);
+#ifdef __REACTOS__
+        /* Nothing in the table tells a digit of another script from the ASCII digit of its value */
+        if (!ret)
+            ret = compare_digit_script_weights(flags, str1, len1, str2, len2);
+#endif
     }
     return ret;
 }

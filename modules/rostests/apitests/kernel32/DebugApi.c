@@ -381,10 +381,8 @@ static void TestCatch(const WCHAR *FileName)
                 ok(i > 0, "ChildThread %lu exits without a CREATE_THREAD\n", Event.dwThreadId);
                 if (i <= 0) break;
                 CheckTeb(Threads[i].Teb, "ChildThread");
-                /* Windows reports the thread routine (the Win32 start address); native ReactOS reports where
-                 * the thread starts (BaseThreadStartupThunk), its WoW64 layer the routine, and a 64-bit debugger
-                 * of a 32-bit thread gets 0 */
-                todo_if(is_reactos() && !IsWow64)
+                /* Windows reports the thread routine (the Win32 start address), also to a 64-bit debugger of a
+                 * 32-bit thread (measured on Windows 10, row U12 of the orameas9 probes) */
                 ok(InChildCode(Threads[i].Start, ChildThread, 1), "ChildThread start %p, expected %p\n",
                    (PVOID)Threads[i].Start, (PVOID)ChildAddress(ChildThread));
             }

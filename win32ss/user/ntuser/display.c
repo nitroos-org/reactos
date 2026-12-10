@@ -642,6 +642,9 @@ UserEnumRegistryDisplaySettings(
     return Status;
 }
 
+/* iModeNum -3 of NtUserEnumDisplaySettings: only the current size and frequency */
+#define ENUM_CURRENT_SIZE ((DWORD)-3)
+
 NTSTATUS
 APIENTRY
 NtUserEnumDisplaySettings(
@@ -656,6 +659,7 @@ NtUserEnumDisplaySettings(
     NTSTATUS Status;
     ULONG cbSize, cbExtra;
     DEVMODEW dmReg, *pdm, *pdmCopy = NULL;
+    BOOLEAN sizeOnly = FALSE;
 
     TRACE("Enter NtUserEnumDisplaySettings(%wZ, %lu, %p, 0x%lx)\n",
           pustrDevice, iModeNum, lpDevMode, dwFlags);
@@ -725,6 +729,13 @@ NtUserEnumDisplaySettings(
         Status = UserEnumCurrentDisplaySettings(pustrDevice, &pdmCopy);
         pdm = pdmCopy;
     }
+    else if (iModeNum == ENUM_CURRENT_SIZE)
+    {
+        /* The current width, height and frequency (what Windows 10 does for -3, measured) */
+        Status = UserEnumCurrentDisplaySettings(pustrDevice, &pdmCopy);
+        pdm = pdmCopy;
+        sizeOnly = TRUE;
+    }
     else
     {
         /* Get specified settings */
@@ -741,15 +752,26 @@ NtUserEnumDisplaySettings(
         /* Copy some information back */
         _SEH2_TRY
         {
-            /* Output what we got */
-            RtlCopyMemory(lpDevMode, pdm, min(cbSize, pdm->dmSize));
-
-            /* Output private/extra driver data */
-            if (cbExtra > 0 && pdm->dmDriverExtra > 0)
+            if (sizeOnly)
             {
-                RtlCopyMemory((PCHAR)lpDevMode + cbSize,
-                              (PCHAR)pdm + pdm->dmSize,
-                              min(cbExtra, pdm->dmDriverExtra));
+                /* Only these three fields are written; the rest of the caller's structure is not touched */
+                lpDevMode->dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+                lpDevMode->dmPelsWidth = pdm->dmPelsWidth;
+                lpDevMode->dmPelsHeight = pdm->dmPelsHeight;
+                lpDevMode->dmDisplayFrequency = pdm->dmDisplayFrequency;
+            }
+            else
+            {
+                /* Output what we got */
+                RtlCopyMemory(lpDevMode, pdm, min(cbSize, pdm->dmSize));
+
+                /* Output private/extra driver data */
+                if (cbExtra > 0 && pdm->dmDriverExtra > 0)
+                {
+                    RtlCopyMemory((PCHAR)lpDevMode + cbSize,
+                                  (PCHAR)pdm + pdm->dmSize,
+                                  min(cbExtra, pdm->dmDriverExtra));
+                }
             }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)

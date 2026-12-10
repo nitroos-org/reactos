@@ -17,8 +17,13 @@ struct netif;
 struct tcp_pcb_listen;
 struct tcp_pcb;
 struct tcp_hdr;
+struct tcp_seg;
 
 int LibTCPReopenTimeWait(struct pbuf *p, struct netif *inp);
+int LibTCPReceiveAdmit(struct tcp_pcb *pcb, u32_t seqno, u32_t len, struct pbuf *p);
+void LibTCPReceiveSegCharge(struct tcp_pcb *pcb, struct tcp_seg *seg);
+void LibTCPReceiveSegRelease(struct tcp_seg *seg);
+void LibTCPReceiveRefused(struct tcp_pcb *pcb);
 int LibTCPReopenTimeWait6(struct tcp_pcb *pcb, const struct tcp_hdr *tcphdr);
 void LibTCPApplyListenRoom(struct tcp_pcb_listen *lpcb);
 /* ip/transport/tcp/rdnss6.c */

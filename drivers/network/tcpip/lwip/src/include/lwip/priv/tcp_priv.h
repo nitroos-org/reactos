@@ -284,6 +284,11 @@ struct tcp_seg {
 #define TF_SEG_SACKED           (u8_t)0x40U /* The remote host SACKed it */
 #define TF_SEG_RECOVERY_REXMIT  (u8_t)0x80U /* Retransmitted during the current fast recovery */
   struct tcp_hdr *tcphdr;  /* the TCP header */
+#ifdef NITRO_TCP_RX_ADMIT
+  /* NitroOS: an out-of-order segment: the pool counted for it and the pcb it is counted to (0 / NULL otherwise) */
+  u32_t rx_mem;
+  struct tcp_pcb *rx_pcb;
+#endif
 };
 
 #define LWIP_TCP_OPT_EOL        0

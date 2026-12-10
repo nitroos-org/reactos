@@ -43,6 +43,7 @@ list(APPEND SOURCE
     CalendarDayNames.c
     CalendarInfo.c
     CompareStringEqualPrefix.c
+    CompareStringScriptDigits.c
     ConditionVariableEndedSleeper.c
     ProcessExitThreads.c
     ConsoleCP.c
@@ -335,6 +336,7 @@ list(APPEND SOURCE
     ReadProcessMemory.c
     WriteProcessMemory.c
     SetFileInformationByHandle.c
+    NtOpenDotDot.c
     OpenFileById.c
     ReOpenFile.c
 )

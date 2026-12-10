@@ -55,9 +55,10 @@ static SIZE MenuCharSize;
 
 /*
  * A walk of the submenus in the kernel stops at MAXMENUDEPTH levels and after MENU_WALK_BUDGET menus. Inserting a
- * popup checks only the depth of the popup's own subtree (MENU_depth), so a chain built from the top down is not
- * limited and can be closed into a loop, and a popup shared by several items is reached once per path: without the
- * bounds a walk recursed until the kernel stack overflowed, or took exponential time with the user lock held.
+ * popup checks the depth of the popup's own subtree (MENU_depth), so a chain built from the top down is not
+ * limited by it (an insertion that would close a loop is refused: MENU_ClosesLoop), and a popup shared by
+ * several items is reached once per path: without the bounds a walk recursed until the kernel stack
+ * overflowed, or took exponential time with the user lock held.
  */
 #define MENU_WALK_BUDGET 65536
 
@@ -485,6 +486,118 @@ int FASTCALL MENU_depth( PMENU pmenu, int depth)
     UINT Visited = 0;
 
     return MENU_depthWalk(pmenu, depth, &Visited);
+}
+
+/* TRUE if Target is Menu or one of the menus below it. A walk that runs out of its bounds counts as reaching it, so
+   a tree that is too big to check is refused. */
+static BOOL MENU_ReachesWalk(PMENU Menu, PMENU Target, PMENU_WALK Walk)
+{
+    UINT i;
+    PITEM Item;
+
+    if (Menu == Target)
+        return TRUE;
+
+    Item = Menu->rgItems;
+    for (i = 0; i < Menu->cItems; i++, Item++)
+    {
+        BOOL Reaches;
+
+        if (!Item->spSubMenu)
+            continue;
+        if (!MENU_WalkEnter(Walk))
+            return TRUE;
+        Reaches = MENU_ReachesWalk(Item->spSubMenu, Target, Walk);
+        MENU_WalkLeave(Walk);
+        if (Reaches)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Inserting SubMenu below Menu closes a loop if Menu is already reachable from SubMenu (Menu == SubMenu is handled
+   by the caller) */
+static BOOL MENU_ClosesLoop(PMENU Menu, PMENU SubMenu)
+{
+    MENU_WALK Walk = { 0, 0 };
+
+    return MENU_ReachesWalk(SubMenu, Menu, &Walk);
+}
+
+/* A chain of popups has at most MENU_MAXLINKS links (a popup of a menu or of a popup is one link): the next
+   link of a chain, built from the top down or from the bottom up, is refused */
+#define MENU_MAXLINKS 23
+
+/* Links of the longest chain below Menu, counted up to MENU_MAXLINKS + 1 */
+static UINT MENU_HeightWalk(PMENU Menu, PMENU_WALK Walk)
+{
+    UINT i, Best = 0, Below;
+    PITEM Item = Menu->rgItems;
+
+    for (i = 0; i < Menu->cItems; i++, Item++)
+    {
+        if (!Item->spSubMenu)
+            continue;
+        if (!MENU_WalkEnter(Walk))
+            return MENU_MAXLINKS + 1;
+        Below = 1 + MENU_HeightWalk(Item->spSubMenu, Walk);
+        MENU_WalkLeave(Walk);
+        if (Below > Best)
+            Best = Below;
+        if (Best > MENU_MAXLINKS)
+            break;
+    }
+    return Best;
+}
+
+/* Links of the longest chain above Menu (the menus that hold it as a popup, and theirs), counted up to
+   MENU_MAXLINKS + 1. A menu that no item holds has only the lock of its handle: no search needed. */
+static UINT MENU_UpWalk(PMENU Menu, PMENU_WALK Walk)
+{
+    UINT h, i, Best = 0, Above;
+    PMENU Holder;
+    PITEM Item;
+
+    if (Menu->head.cLockObj <= 1)
+        return 0;
+
+    for (h = 0; h < (UINT)gHandleTable->nb_handles; h++)
+    {
+        if (gHandleTable->handles[h].type != TYPE_MENU)
+            continue;
+        Holder = gHandleTable->handles[h].ptr;
+        if (!Holder || Holder == Menu)
+            continue;
+        Item = Holder->rgItems;
+        for (i = 0; i < Holder->cItems; i++, Item++)
+            if (Item->spSubMenu == Menu)
+                break;
+        if (i == Holder->cItems)
+            continue;
+        if (!MENU_WalkEnter(Walk))
+            return MENU_MAXLINKS + 1;
+        Above = 1 + MENU_UpWalk(Holder, Walk);
+        MENU_WalkLeave(Walk);
+        if (Above > Best)
+            Best = Above;
+        if (Best > MENU_MAXLINKS)
+            break;
+    }
+    return Best;
+}
+
+/* Linking SubMenu below Menu makes a chain of more than MENU_MAXLINKS links */
+static BOOL MENU_TooDeep(PMENU Menu, PMENU SubMenu)
+{
+    MENU_WALK Walk = { 0, 0 };
+    UINT Up = MENU_UpWalk(Menu, &Walk);
+    UINT Down;
+
+    if (Up > MENU_MAXLINKS)
+        return TRUE;
+    Walk.Depth = 0;
+    Down = MENU_HeightWalk(SubMenu, &Walk);
+    return Up + 1 + Down > MENU_MAXLINKS;
 }
 
 
@@ -1202,6 +1315,22 @@ IntSetMenuItemInfo(PMENU MenuObject, PITEM MenuItem, PROSMENUITEMINFO lpmii, PUN
    {
       return FALSE;
    }
+
+   /* Windows refuses (return value FALSE, no error code) the insertion that closes a loop of popups: a menu below
+      itself through two or more popups. Before anything of the item is changed. A menu inserted into itself is
+      accepted (below). */
+   if ((lpmii->fMask & MIIM_SUBMENU) && lpmii->hSubMenu)
+   {
+      SubMenuObject = UserGetMenuObject(lpmii->hSubMenu);
+      if (SubMenuObject && SubMenuObject != MenuObject && !UserObjectInDestroy(lpmii->hSubMenu) &&
+          (MENU_ClosesLoop(MenuObject, SubMenuObject) || MENU_TooDeep(MenuObject, SubMenuObject)))
+      {
+         /* Windows leaves the last error as it was (wine's test_menu_maxdepth checks it) */
+         TRACE("Refusing a popup that closes a loop or makes the chain of popups too long\n");
+         return FALSE;
+      }
+   }
+
    if ( lpmii->fMask & MIIM_FTYPE )
    {
       MenuItem->fType &= ~MENUITEMINFO_TYPE_MASK;

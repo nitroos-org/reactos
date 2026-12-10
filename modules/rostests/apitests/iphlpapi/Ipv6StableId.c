@@ -1,8 +1,8 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     IPv6 interface identifiers: with the default (Tcpip6\Parameters\RandomizeIdentifiers absent or not
- *              0) no address of an Ethernet adapter carries the MAC (modified EUI-64); each is the stable random
+ * PURPOSE:     IPv6 interface identifiers: with the default (RandomizeIdentifiers of the NSI settings blob not
+ *              disabled) no address of an Ethernet adapter carries the MAC (modified EUI-64); each is the stable random
  *              identifier of RFC 7217 under the secret the stack keeps (so the same after a restart); the secret's
  *              key's descriptor refuses a standard user (the open itself is todo on reactos until key descriptors
  *              are enforced). With RandomizeIdentifiers = 0 the identifiers
@@ -91,15 +91,21 @@ static BOOL IsEui64(const BYTE *Iid, const BYTE *Mac)
 static BOOL ReadRandomize(void)
 {
     HKEY Key;
-    DWORD Value = 1, Size = sizeof(Value), Type = 0;
+    BYTE Blob[280];
+    DWORD Size = sizeof(Blob), Type = 0;
+    BOOL Result = TRUE;
 
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, PARAMETERS_KEY, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
+    /* byte 113 of the settings blob Windows keeps in the default value of this key: 0 = disabled */
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Control\\Nsi\\{eb004a01-9b1a-11d4-9123-0050047759bc}\\6",
+                      0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
         return TRUE;
-    if (RegQueryValueExW(Key, L"RandomizeIdentifiers", NULL, &Type, (BYTE *)&Value, &Size) != ERROR_SUCCESS ||
-        Type != REG_DWORD || Size != sizeof(Value))
-        Value = 1;
+    memset(Blob, 0xff, sizeof(Blob));
+    if (RegQueryValueExW(Key, NULL, NULL, &Type, Blob, &Size) == ERROR_SUCCESS && Type == REG_BINARY &&
+        Blob[113] == 0)
+        Result = FALSE;
     RegCloseKey(Key);
-    return Value != 0;
+    return Result;
 }
 
 static BOOL ReadSecret(BYTE Secret[16])

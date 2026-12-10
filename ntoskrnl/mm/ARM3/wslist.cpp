@@ -359,7 +359,8 @@ MiInsertInWorkingSetList(
     NewWsle.Age = 0;
     NewWsle.Valid = 1;
 
-    Vm->WorkingSetSize += PAGE_SIZE;
+    /* In pages, like MinimumWorkingSetSize and MaximumWorkingSetSize */
+    Vm->WorkingSetSize++;
     if (Vm->WorkingSetSize > Vm->PeakWorkingSetSize)
         Vm->PeakWorkingSetSize = Vm->WorkingSetSize;
 }
@@ -373,7 +374,7 @@ MiRemoveFromWorkingSetList(
 {
     RemoveFromWsList(Vm->VmWorkingSetList, Address);
 
-    Vm->WorkingSetSize -= PAGE_SIZE;
+    Vm->WorkingSetSize--;
 }
 
 _Use_decl_annotations_
@@ -477,7 +478,7 @@ MmWorkingSetManager(VOID)
             ULONG Trimmed = TrimWsList(Vm->VmWorkingSetList);
 
             /* We're done */
-            Vm->WorkingSetSize -= Trimmed * PAGE_SIZE;
+            Vm->WorkingSetSize -= Trimmed;
             Vm->Flags.BeingTrimmed = 0;
             MiUnlockWorkingSet(PsGetCurrentThread(), Vm);
         }

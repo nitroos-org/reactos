@@ -54,6 +54,7 @@ struct ngc_stat {
 struct ngc_volinfo {
 	unsigned long long total_clusters;
 	unsigned long long free_clusters;
+	unsigned long long avail_clusters;   /* free_clusters less the delete reserve: what a caller can allocate */
 	unsigned long long serial;
 	unsigned int cluster_size;
 	unsigned int sector_size;

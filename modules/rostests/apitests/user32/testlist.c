@@ -42,6 +42,7 @@ extern void func_LifetimeSetActiveHookAttach(void);
 extern void func_LifetimeSetFocusTopDestroy(void);
 extern void func_LifetimeWinEventUnhook(void);
 extern void func_LifetimeWindowListExitLeak(void);
+extern void func_CaretShowAtOnce(void);
 extern void func_CharFuncs(void);
 extern void func_ClassDCThreadExit(void);
 extern void func_CloseWindow(void);
@@ -111,6 +112,7 @@ extern void func_UserLowsBatch(void);
 extern void func_HookChainUnhookUaf(void);
 extern void func_ForegroundIdleHook(void);
 extern void func_HookFamilies(void);
+extern void func_GlobalHookModule(void);
 extern void func_HungWindow(void);
 extern void func_WindowMoveSubtree(void);
 extern void func_WindowNestingLimit(void);
@@ -322,6 +324,7 @@ const struct test winetest_testlist[] =
     { "LifetimeSetFocusTopDestroy", func_LifetimeSetFocusTopDestroy },
     { "LifetimeWinEventUnhook", func_LifetimeWinEventUnhook },
     { "LifetimeWindowListExitLeak", func_LifetimeWindowListExitLeak },
+    { "CaretShowAtOnce", func_CaretShowAtOnce },
     { "CharFuncs", func_CharFuncs },
     { "ClassDCThreadExit", func_ClassDCThreadExit },
     { "CloseWindow", func_CloseWindow },
@@ -391,6 +394,7 @@ const struct test winetest_testlist[] =
     { "HookChainUnhookUaf", func_HookChainUnhookUaf },
     { "ForegroundIdleHook", func_ForegroundIdleHook },
     { "HookFamilies", func_HookFamilies },
+    { "GlobalHookModule", func_GlobalHookModule },
     { "HungWindow", func_HungWindow },
     { "WindowMoveSubtree", func_WindowMoveSubtree },
     { "WindowNestingLimit", func_WindowNestingLimit },

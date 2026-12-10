@@ -81,6 +81,8 @@ malloc(mem_size_t size)
         if (!Hdr)
             return NULL;
         Hdr->Class = HDR_PLAIN;
+        /* What the block takes from the pool (LibMemoryBlockSize) */
+        Hdr->Reserved = Total;
     }
 
     Hdr->Magic = HDR_MAGIC;
@@ -117,6 +119,24 @@ free(void *mem)
     }
 
     ExFreePoolWithTag(Hdr, LWIP_TAG);
+}
+
+/* The nonpaged pool a block returned by malloc() takes: its size with the header, plus the pool's own header
+ * (LIBMEM_POOL_OVERHEAD, an estimate). 0 for a pointer that is not the start of such a block. */
+#define LIBMEM_POOL_OVERHEAD 16
+SIZE_T
+LibMemoryBlockSize(const void *mem)
+{
+    const LWIP_BLOCK_HDR *Hdr;
+
+    if (!mem)
+        return 0;
+    Hdr = (const LWIP_BLOCK_HDR *)((const UCHAR *)mem - HDR_SIZE);
+    if (Hdr->Magic != HDR_MAGIC)
+        return 0;
+    if (Hdr->Class != HDR_PLAIN)
+        return BIG_MIN + (SIZE_T)Hdr->Class * BIG_STEP + LIBMEM_POOL_OVERHEAD;
+    return (SIZE_T)Hdr->Reserved + LIBMEM_POOL_OVERHEAD;
 }
 
 /* Gives the kept blocks back (the driver unloads) */

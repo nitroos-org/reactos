@@ -1436,7 +1436,27 @@ START_TEST(ApiInformation)
     present = AiMember(statics, AI_ISMETHOD, NULL, L"IsTypePresent", &hr);
     ok(hr == E_INVALIDARG && present == 0, "IsMethodPresent(NULL type): 0x%08lx, %u\n", hr, present);
     present = AiMember(statics, AI_ISMETHOD, ApiInfoClass, L"", &hr);
-    ok(hr == E_INVALIDARG && present == 0, "IsMethodPresent(empty member): 0x%08lx, %u\n", hr, present);
+    ok(hr == S_OK && present == 0, "IsMethodPresent(empty member): 0x%08lx, %u\n", hr, present);
+    present = AiMember(statics, AI_ISMETHOD, ApiInfoClass, NULL, &hr);
+    ok(hr == S_OK && present == 0, "IsMethodPresent(NULL member): 0x%08lx, %u\n", hr, present);
+    present = AiMember(statics, AI_ISMETHOD, NULL, NULL, &hr);
+    ok(hr == E_INVALIDARG && present == 0, "IsMethodPresent(both NULL): 0x%08lx, %u\n", hr, present);
+    present = AiMember(statics, AI_ISMETHOD, L"", L"IsTypePresent", &hr);
+    ok(hr == E_INVALIDARG && present == 0, "IsMethodPresent(empty type): 0x%08lx, %u\n", hr, present);
+    present = AiMember(statics, AI_ISMETHOD, L"Orm4.NoSuchType", L"IsTypePresent", &hr);
+    ok(hr == 0x80073D54 && present == 0, "IsMethodPresent(unknown namespace): 0x%08lx, %u\n", hr, present);
+    present = AiMember(statics, AI_ISEVENT, L"Orm4.NoSuchType", L"X", &hr);
+    ok(hr == 0x80073D54 && present == 0, "IsEventPresent(unknown namespace): 0x%08lx, %u\n", hr, present);
+    present = AiMember(statics, AI_ISPROPERTY, L"Orm4.NoSuchType", L"X", &hr);
+    ok(hr == 0x80073D54 && present == 0, "IsPropertyPresent(unknown namespace): 0x%08lx, %u\n", hr, present);
+    present = AiMember(statics, AI_ISENUMVALUE, L"Orm4.NoSuchType", L"X", &hr);
+    ok(hr == 0x80073D54 && present == 0, "IsEnumNamedValuePresent(unknown namespace): 0x%08lx, %u\n", hr, present);
+    present = AiMember(statics, AI_ISEVENT, ApiInfoClass, L"", &hr);
+    ok(hr == S_OK && present == 0, "IsEventPresent(empty member): 0x%08lx, %u\n", hr, present);
+    present = AiMember(statics, AI_ISPROPERTY, ApiInfoClass, NULL, &hr);
+    ok(hr == S_OK && present == 0, "IsPropertyPresent(NULL member): 0x%08lx, %u\n", hr, present);
+    present = AiMember(statics, AI_ISENUMVALUE, L"Windows.Foundation.PropertyType", L"", &hr);
+    ok(hr == S_OK && present == 0, "IsEnumNamedValuePresent(empty value): 0x%08lx, %u\n", hr, present);
 
     /* a NULL result pointer */
     name = Str(ApiInfoClass);

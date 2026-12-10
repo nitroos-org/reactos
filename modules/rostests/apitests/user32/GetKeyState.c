@@ -104,7 +104,7 @@ void Test_GetKeyState()
 
 	hwnd = CreateTestWindow();
 
-	hKbdHook = SetWindowsHookEx(WH_KEYBOARD, KeyboardProc, GetModuleHandleA( NULL ), 0);
+	hKbdHook = SetWindowsHookEx(WH_KEYBOARD, KeyboardProc, NULL, GetCurrentThreadId());
 	hKbdLLHook = SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandleA( NULL ), 0);
 
 	ok(hKbdHook != NULL, "\n");

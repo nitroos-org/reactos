@@ -20,6 +20,11 @@ typedef struct _QUEUE_ENTRY
 {
     struct pbuf *p;
     ULONG Offset;
+    /* The nonpaged pool this entry holds (its pbufs and itself), counted while it waits to be read */
+    ULONG Mem;
+    /* Non-zero: p is a coalescing chunk of the receive queue (LibTCPEnqueuePacket) with room for this many bytes;
+       small segments are copied into it, and its len / tot_len grow as they are */
+    ULONG Cap;
     LIST_ENTRY ListEntry;
 } QUEUE_ENTRY, *PQUEUE_ENTRY;
 
@@ -199,5 +204,8 @@ void LibIPShutdown(void);
 
 /* Frees the blocks that malloc kept for reuse (memory.c) */
 void LibMemoryTrim(void);
+
+/* The nonpaged pool a block of lwIP's malloc takes, 0 if the pointer is not one (memory.c) */
+SIZE_T LibMemoryBlockSize(const void *mem);
 
 #endif
