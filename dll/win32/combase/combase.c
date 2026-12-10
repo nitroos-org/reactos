@@ -1170,11 +1170,10 @@ HRESULT WINAPI CoInitializeSecurity(PSECURITY_DESCRIPTOR sd, LONG cAuthSvc,
 
 #ifdef __REACTOS__
     /* The access permission of the process's COM objects: a security descriptor (not an AppID or an IAccessControl) */
-    if (sd && !(capabilities & (EOAC_APPID | EOAC_ACCESS_CONTROL)))
-        rpc_set_access_descriptor(sd);
-#endif
-
+    return rpc_initialize_access(sd, capabilities);
+#else
     return S_OK;
+#endif
 }
 
 /***********************************************************************

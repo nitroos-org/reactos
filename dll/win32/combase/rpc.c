@@ -2361,9 +2361,15 @@ static PSECURITY_DESCRIPTOR com_access_descriptor;
    level */
 static BOOL com_access_label_applies;
 
-/* Keeps a self-relative copy of the descriptor, with the user of the process as owner and group where it has none
-   (an access check needs both) */
-void rpc_set_access_descriptor(PSECURITY_DESCRIPTOR sd)
+/* A descriptor was kept, or is being kept: CoInitializeSecurity decides once per process */
+static LONG com_access_gate;
+/* An apartment of the process has its endpoint (the first marshal): a call of CoInitializeSecurity with no descriptor is
+   too late then */
+static LONG com_remoting_started;
+
+/* A self-relative copy of the descriptor, with the user of the process as owner and group where it has none (an access
+   check needs both), and whether a caller below its label is refused; NULL when it cannot be made */
+static PSECURITY_DESCRIPTOR rpc_copy_access_descriptor(PSECURITY_DESCRIPTOR sd, BOOL *label_applies)
 {
     SECURITY_DESCRIPTOR absolute;
     PSID owner = NULL, group = NULL;
@@ -2376,14 +2382,14 @@ void rpc_set_access_descriptor(PSECURITY_DESCRIPTOR sd)
     BOOL label;
     void *ace;
 
-    if (com_access_descriptor || !IsValidSecurityDescriptor(sd))
-        return;
+    if (!IsValidSecurityDescriptor(sd))
+        return NULL;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
-        return;
+        return NULL;
     present = GetTokenInformation(token, TokenUser, &user, sizeof(user), &len);
     CloseHandle(token);
     if (!present)
-        return;
+        return NULL;
 
     GetSecurityDescriptorOwner(sd, &owner, &defaulted);
     GetSecurityDescriptorGroup(sd, &group, &defaulted);
@@ -2402,19 +2408,63 @@ void rpc_set_access_descriptor(PSECURITY_DESCRIPTOR sd)
     len = 0;
     MakeSelfRelativeSD(&absolute, NULL, &len);
     if (!len || !(copy = malloc(len)))
-        return;
+        return NULL;
     if (!MakeSelfRelativeSD(&absolute, copy, &len))
     {
         free(copy);
-        return;
+        return NULL;
     }
 
     /* An entry of the SACL that cannot be read counts as a label */
     label = (dacl != NULL);
     for (i = 0; sacl && !label && i < sacl->AceCount; i++)
         label = !GetAce(sacl, i, &ace) || ((ACE_HEADER *)ace)->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE;
+    *label_applies = label;
+    return copy;
+}
+
+/*
+ * CoInitializeSecurity: what the call does to the access permission of the process. One call decides: once a descriptor
+ * was kept, or an apartment has its endpoint and the call gives no descriptor, a call is RPC_E_TOO_LATE and changes
+ * nothing. A descriptor must be in the absolute form (the self-relative one is ERROR_BAD_DESCRIPTOR_FORMAT) and have an
+ * owner or a group (E_INVALIDARG); then nothing is kept. A descriptor that is not valid, or that cannot be kept, is
+ * ignored as before. A descriptor given after the first marshal is kept all the same: it is applied to the calls only
+ * (the endpoints exist already), which refuses more callers than without it.
+ */
+HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
+{
+    SECURITY_DESCRIPTOR_CONTROL control;
+    PSID owner = NULL, group = NULL;
+    PSECURITY_DESCRIPTOR copy;
+    BOOL defaulted, label;
+    DWORD revision;
+
+    if (com_access_descriptor)
+        return RPC_E_TOO_LATE;
+    if (!sd || (capabilities & (EOAC_APPID | EOAC_ACCESS_CONTROL)))
+        return !sd && com_remoting_started ? RPC_E_TOO_LATE : S_OK;
+
+    if (!IsValidSecurityDescriptor(sd))
+        return S_OK;
+    if (!GetSecurityDescriptorControl(sd, &control, &revision))
+        return S_OK;
+    if (control & SE_SELF_RELATIVE)
+        return HRESULT_FROM_WIN32(ERROR_BAD_DESCRIPTOR_FORMAT);
+    GetSecurityDescriptorOwner(sd, &owner, &defaulted);
+    GetSecurityDescriptorGroup(sd, &group, &defaulted);
+    if (!owner && !group)
+        return E_INVALIDARG;
+
+    if (!(copy = rpc_copy_access_descriptor(sd, &label)))
+        return S_OK;
+    if (InterlockedCompareExchange(&com_access_gate, 1, 0))
+    {
+        free(copy);
+        return RPC_E_TOO_LATE;
+    }
     com_access_label_applies = label;
     InterlockedExchangePointer(&com_access_descriptor, copy);
+    return S_OK;
 }
 
 /* The descriptor of an endpoint for com_access_descriptor: the principals the descriptor grants a COM right to and the
@@ -2545,6 +2595,8 @@ void rpc_start_remoting(struct apartment *apt)
 #ifdef __REACTOS__
         PSECURITY_DESCRIPTOR endpoint_sd = com_access_descriptor ? rpc_endpoint_descriptor() : NULL;
         RPC_POLICY policy = { sizeof(policy), endpoint_sd ? ROS_RPC_C_COM_ENDPOINT : 0, 0 };
+
+        InterlockedExchange(&com_remoting_started, TRUE);
 #endif
 
         get_rpc_endpoint(endpoint, &apt->oxid);
