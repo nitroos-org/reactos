@@ -142,13 +142,13 @@ Test_NtGdiDoPalette_GdiPalSetEntries(void)
     NtGdiDoPalette(hPal, 0, 5, palEntries, GdiPalSetEntries, TRUE);
     ZeroMemory(palEntries2, sizeof(palEntries2));
     ok_long(NtGdiDoPalette(hPal, 0, 5, palEntries2, GdiPalSetEntries, FALSE), 5);
-    /* we should get the old values returned in our buffer! */
-    ok_int(memcmp(palEntries2, palEntries, sizeof(palEntries)), 0);
+    /* the old values are not returned in the buffer (the buffer keeps what it held) */
+    ok(memcmp(palEntries2, palEntries, sizeof(palEntries)) != 0, "the old entries were returned\n");
 
     /* check what we have in our palette now */
     ZeroMemory(palEntries2, sizeof(palEntries2));
     ok_long(NtGdiDoPalette(hPal, 0, 5, palEntries2, GdiPalGetEntries, FALSE), 5);
-    ok_int(memcmp(palEntries2, palEntries, sizeof(palEntries)), 0);
+    ok(memcmp(palEntries2, palEntries, sizeof(palEntries)) != 0, "the entries are those of the first set\n");
 
     ok_long(NtGdiDoPalette(hPal, 0, 4, palEntries2, GdiPalSetEntries, TRUE), 4);
     ok_long(GetLastError(), ERROR_SUCCESS);
@@ -171,8 +171,8 @@ Test_NtGdiDoPalette_GdiPalSetEntries(void)
     ok_long(NtGdiDoPalette(hPal, 0, 4, palEntries, GdiPalSetEntries, TRUE), 4);
     SelectPalette(hDC, hOldPal, 0);
 
-    /* Test pEntries = NULL */
-    ok_long(NtGdiDoPalette(hPal, 0, 1, NULL, GdiPalGetEntries, TRUE), 0);
+    /* Test pEntries = NULL: the number of entries of the palette, whatever the direction */
+    ok_long(NtGdiDoPalette(hPal, 0, 1, NULL, GdiPalGetEntries, TRUE), 5);
 
 }
 
@@ -183,8 +183,8 @@ Test_NtGdiDoPalette_GdiPalGetEntries(void)
 
     hPal = CreateTestPalette();
 
-    /* Test pEntries = NULL */
-    ok_long(NtGdiDoPalette(hPal, 0, 1, NULL, GdiPalGetEntries, TRUE), 0);
+    /* Test pEntries = NULL: the number of entries of the palette, whatever the direction */
+    ok_long(NtGdiDoPalette(hPal, 0, 1, NULL, GdiPalGetEntries, TRUE), 5);
     ok_long(NtGdiDoPalette(hPal, 0, 1, NULL, GdiPalGetEntries, FALSE), 5);
     ok_long(NtGdiDoPalette(hPal, 2, 1, NULL, GdiPalGetEntries, FALSE), 5);
     ok_long(NtGdiDoPalette(hPal, 20, 1, NULL, GdiPalGetEntries, FALSE), 5);

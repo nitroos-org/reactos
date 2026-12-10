@@ -911,6 +911,15 @@ IntGetPaletteEntries(
             return 0;
         }
         memcpy(pe, palGDI->IndexedColors + StartIndex, Entries * sizeof(PALETTEENTRY));
+
+        /* The mark that an entry is in use is kept for the palette's own sake and is not part of what is returned */
+        if (hpal != NtGdiGetStockObject(DEFAULT_PALETTE))
+        {
+            UINT i;
+
+            for (i = 0; i < Entries; i++)
+                pe[i].peFlags &= ~PC_SYS_USED;
+        }
     }
     else
     {
