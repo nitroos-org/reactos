@@ -122,3 +122,8 @@
 @ cdecl mbedtls_dsa_free(ptr)
 @ cdecl mbedtls_ssl_send_alert_message(ptr long long)
 @ cdecl mbedtls_ssl_flush_output(ptr)
+@ cdecl mbedtls_ssl_conf_own_cert(ptr ptr ptr)
+@ cdecl mbedtls_pk_setup_rsa_alt(ptr ptr ptr ptr ptr)
+@ cdecl mbedtls_x509_crt_init(ptr)
+@ cdecl mbedtls_x509_crt_free(ptr)
+@ cdecl mbedtls_x509_crt_parse_der(ptr ptr long)
