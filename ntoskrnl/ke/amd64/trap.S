@@ -213,7 +213,16 @@ InternalDispatchExceptionAddressSet:
     mov r9b, [r8 + KTRAP_FRAME_PreviousMode]    // PreviousMode
     call KiDispatchException
 
-    /* Restore registers */
+    /* Restore registers. The unwind data places all nonvolatile registers of the interrupted code in this frame, so
+       a context request (a special kernel APC) that ran in KiDispatchException, a debugger's while the thread waited
+       for it, wrote them here: load all of them, RBX, RDI and RSI included. No interrupt from here to the return of
+       the trap (every caller goes on to ExitTrap, which disables them for the return anyway): a request delivered
+       after a register below is loaded would write this frame, which is not read again, and that register would
+       miss the write that the others took */
+    cli
+    mov rbx, [rsp + KEXCEPTION_FRAME_Rbx]
+    mov rdi, [rsp + KEXCEPTION_FRAME_Rdi]
+    mov rsi, [rsp + KEXCEPTION_FRAME_Rsi]
     mov r12, [rsp + KEXCEPTION_FRAME_R12]
     mov r13, [rsp + KEXCEPTION_FRAME_R13]
     mov r14, [rsp + KEXCEPTION_FRAME_R14]
