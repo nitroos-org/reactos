@@ -8,7 +8,7 @@
 @ stdcall AccRewriteSetHandleRights(ptr long long ptr)
 @ stdcall AccRewriteSetNamedRights(wstr long long ptr)
 @ stdcall AccTreeResetNamedSecurityInfo(wstr long long ptr ptr ptr ptr long ptr ptr ptr)
-@ stdcall NitroAccTreeSetNamedSecurityInfo(wstr long long ptr long ptr long ptr)
+@ stdcall NitroAccTreeSetNamedSecurityInfo(wstr long long ptr long ptr ptr ptr)
 ;AccConvertAccessMaskToActrlAccess
 ;AccConvertAccessToSD
 ;AccConvertAccessToSecurityDescriptor

@@ -400,12 +400,11 @@ BOOL WINAPI AvSetMmThreadPriority(HANDLE AvrtHandle, AVRT_PRIORITY prio)
     return ret;
 }
 
-#ifdef _WIN64
 /*
- * AvTaskIndexYield is exported by avrt.dll on Windows; its first argument is a task handle (measured on a 64-bit system:
+ * AvTaskIndexYield is exported by avrt.dll on Windows; its first argument is a task handle (measured on 64-bit and 32-bit systems:
  * -1 is accepted without a change of the last error, a value that is no handle is ERROR_INVALID_HANDLE, a task handle with
  * small integers for the two values that follow is ERROR_INVALID_PARAMETER). What makes it succeed for a task is not
- * known, so a task handle is always refused here. The 32-bit export is not made: its arguments are not measured.
+ * known, so a task handle is always refused here. The 32-bit export has three arguments (stdcall, 12 bytes).
  */
 BOOL WINAPI AvTaskIndexYield(HANDLE AvrtHandle, DWORD Unknown1, DWORD Unknown2)
 {
@@ -420,7 +419,6 @@ BOOL WINAPI AvTaskIndexYield(HANDLE AvrtHandle, DWORD Unknown1, DWORD Unknown2)
     SetLastError(known ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
     return FALSE;
 }
-#endif
 
 HANDLE WINAPI AvSetMmMaxThreadCharacteristicsA(const char *task1, const char *task2, DWORD *index)
 {
