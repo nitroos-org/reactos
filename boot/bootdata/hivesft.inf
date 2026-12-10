@@ -336,11 +336,24 @@ HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Json.Jso
 HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Json.JsonValue","DllPath",0x00020000,"%SystemRoot%\system32\windows.web.dll"
 HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Json.JsonValue","Threading",0x00010001,0
 HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Json.JsonValue","TrustLevel",0x00010001,0
-; Windows.Web.Http.HttpClient: windows.web.dll (slice 1: activation only, see WINRT-windows-web-http-httpclient).
+; Windows.Web.Http.*: implemented in windows.web.dll. On Windows 10 the DllPath is Windows.Web.Http.dll (measured); the file
+; layout is ours, so the value stays windows.web.dll. The other values (ActivationType, Threading, TrustLevel = 0) are Windows'.
 HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpClient","ActivationType",0x00010001,0
 HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpClient","DllPath",0x00020000,"%SystemRoot%\system32\windows.web.dll"
 HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpClient","Threading",0x00010001,0
 HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpClient","TrustLevel",0x00010001,0
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpMethod","ActivationType",0x00010001,0
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpMethod","DllPath",0x00020000,"%SystemRoot%\system32\windows.web.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpMethod","Threading",0x00010001,0
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpMethod","TrustLevel",0x00010001,0
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpRequestMessage","ActivationType",0x00010001,0
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpRequestMessage","DllPath",0x00020000,"%SystemRoot%\system32\windows.web.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpRequestMessage","Threading",0x00010001,0
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpRequestMessage","TrustLevel",0x00010001,0
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpStringContent","ActivationType",0x00010001,0
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpStringContent","DllPath",0x00020000,"%SystemRoot%\system32\windows.web.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpStringContent","Threading",0x00010001,0
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Web.Http.HttpStringContent","TrustLevel",0x00010001,0
 HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Applets",,0x00000012
 
 ; default shell

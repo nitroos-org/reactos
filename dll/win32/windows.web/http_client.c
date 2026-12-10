@@ -1,4 +1,4 @@
-/* WinRT Windows.Web.Http.HttpClient Implementation
+/* WinRT Windows.Web.Http.HttpClient: the client object and its WinHTTP transport
  *
  * Copyright (C) 2026 Tomas Srnka
  *
@@ -17,54 +17,86 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
-#include "private.h"
+#include "http.h"
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(web);
 
+static const GUID IID_IWeakReferenceSource_ = { 0x00000038, 0x0000, 0x0000, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+static const GUID IID_IWeakReference_ = { 0x00000037, 0x0000, 0x0000, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+
 /*
- * Windows.Web.Http.HttpClient, slice 1: the class can be activated and the object answers IHttpClient, IClosable and
- * IStringable. The request methods are not implemented yet: each logs a FIXME naming the call (so the first calls a
- * program makes are visible) and returns E_NOTIMPL. The interface IDs and the member order of IHttpClient and of its
- * factory come from the public Windows SDK metadata (see the ticket WINRT-windows-web-http-httpclient).
+ * HttpClient over WinHTTP. A request is described (method, URL, header lines, body bytes) on the calling thread and
+ * performed on a thread pool thread, which completes the operation. Security properties: WinHTTP's defaults are used
+ * throughout and nothing weakens them: the server certificate of an https request is validated by WinHTTP (no option
+ * that turns checks off is offered or set), redirects follow WinHTTP's default policy, no credentials are sent
+ * unless the caller put an Authorization header on the request, and every length the server controls is bounded:
+ * a header section of HTTP_MAX_HEADER_BYTES, HTTP_MAX_HEADERS lines, and a body of at most HTTP_MAX_BODY_BYTES
+ * (larger fails the operation with ERROR_FILE_TOO_LARGE).
+ *
+ * The whole body is read before the operation completes, also for HttpCompletionOption::ResponseHeadersRead (the
+ * option is accepted and treated as ResponseContentRead). GetInputStreamAsync is not implemented (IInputStream has
+ * no implementation in this DLL). Progress is not reported. The request messages of
+ * HttpClient.SendRequestAsync give their content only if the content is an object of this DLL (HttpStringContent).
+ *
+ * Behaviour chosen where the documentation is silent (not measured on Windows):
+ *  - GetStringAsync and GetBufferAsync fail with 0x80190000 + the status code when the status is not 2xx.
+ *  - Close marks the client closed and closes its WinHTTP session; later requests fail with RO_E_CLOSED.
+ *  - The default headers of the client are sent with every request; a header of the request of the same name replaces
+ *    the default value.
+ *  - A response header whose name starts with "Content-", or is Allow, Expires or Last-Modified, belongs to the
+ *    content headers of the response; the others to the response headers.
+ *  - A WinHTTP failure is reported as HRESULT_FROM_WIN32 of its error code; a body shorter than the announced
+ *    Content-Length is ERROR_WINHTTP_CONNECTION_ERROR.
  */
 
-static const GUID IID_IHttpClient_ = { 0x7fda1151, 0x3574, 0x4880, { 0xa8, 0xba, 0xe6, 0xb1, 0xe0, 0x06, 0x1f, 0x3d } };
-static const GUID IID_IHttpClientFactory_ = { 0xc30c4eca, 0xe3fa, 0x4f99, { 0xaf, 0xb4, 0x63, 0xcc, 0x65, 0x00, 0x94, 0x62 } };
-
-struct http_client;
-
-typedef struct IHttpClient IHttpClient;
-struct IHttpClientVtbl
+/* The shared block of the weak references of one client: the client sets TARGET to NULL (under LOCK) when its last
+ * strong reference goes; Resolve takes a strong reference only if the count is not zero (under LOCK), so a client
+ * cannot be resurrected. */
+struct weak_block
 {
-    HRESULT (WINAPI *QueryInterface)( IHttpClient *, REFIID, void ** );
-    ULONG (WINAPI *AddRef)( IHttpClient * );
-    ULONG (WINAPI *Release)( IHttpClient * );
-    HRESULT (WINAPI *GetIids)( IHttpClient *, ULONG *, IID ** );
-    HRESULT (WINAPI *GetRuntimeClassName)( IHttpClient *, HSTRING * );
-    HRESULT (WINAPI *GetTrustLevel)( IHttpClient *, TrustLevel * );
-    HRESULT (WINAPI *DeleteAsync)( IHttpClient *, void *, void ** );
-    HRESULT (WINAPI *GetAsync)( IHttpClient *, void *, void ** );
-    HRESULT (WINAPI *GetWithOptionAsync)( IHttpClient *, void *, INT32, void ** );
-    HRESULT (WINAPI *GetBufferAsync)( IHttpClient *, void *, void ** );
-    HRESULT (WINAPI *GetInputStreamAsync)( IHttpClient *, void *, void ** );
-    HRESULT (WINAPI *GetStringAsync)( IHttpClient *, void *, void ** );
-    HRESULT (WINAPI *PostAsync)( IHttpClient *, void *, void *, void ** );
-    HRESULT (WINAPI *PutAsync)( IHttpClient *, void *, void *, void ** );
-    HRESULT (WINAPI *SendRequestAsync)( IHttpClient *, void *, void ** );
-    HRESULT (WINAPI *SendRequestWithOptionAsync)( IHttpClient *, void *, INT32, void ** );
-    HRESULT (WINAPI *get_DefaultRequestHeaders)( IHttpClient *, void ** );
+    LONG ref;
+    CRITICAL_SECTION lock;
+    struct http_client *target;
 };
-struct IHttpClient { const struct IHttpClientVtbl *lpVtbl; };
 
 struct http_client
 {
     IHttpClient IHttpClient_iface;
+    IHttpClient2 IHttpClient2_iface;
     IClosable IClosable_iface;
     IStringable IStringable_iface;
+    struct weak_source weak_source_iface;
     LONG ref;
-    LONG closed;
+    struct weak_block *weak;        /* created by the first GetWeakReference, guarded by cs */
+    IUnknown *marshaler;            /* free-threaded marshaler, aggregated: the object is agile */
+    HSTRING privacy;                /* DefaultPrivacyAnnotation */
+    CRITICAL_SECTION cs;
+    BOOL closed;
+    HINTERNET session;
+    struct http_headers *default_headers;
+    IInspectable *default_headers_iface;
+    struct send_ctx **active;       /* requests in flight: Close cancels them */
+    UINT32 active_count, active_cap;
 };
+
+struct send_ctx
+{
+    IHttpClient *client;
+    HINTERNET session;
+    WCHAR *method;
+    WCHAR *url;
+    WCHAR *header_block;        /* "Name: value\r\n" lines, or NULL */
+    BYTE *body;
+    SIZE_T body_len;
+    IInspectable *request;
+    struct http_client *owner;  /* the client (kept alive by client_ref) */
+    struct http_async *op;
+    int result;                 /* 0 response, 1 string, 2 buffer */
+    BOOL ensure_success;
+};
+
+static void weak_block_release( struct weak_block *block );
 
 static inline struct http_client *impl_from_IHttpClient( IHttpClient *iface )
 {
@@ -77,14 +109,19 @@ static HRESULT WINAPI client_QueryInterface( IHttpClient *iface, REFIID iid, voi
 
     TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
 
-    if (IsEqualGUID( iid, &IID_IUnknown ) ||
-        IsEqualGUID( iid, &IID_IInspectable ) ||
-        IsEqualGUID( iid, &IID_IHttpClient_ ))
+    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
+        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IHttpClient ))
         *out = &impl->IHttpClient_iface;
+    else if (IsEqualGUID( iid, &IID_IHttpClient2 ))
+        *out = &impl->IHttpClient2_iface;
     else if (IsEqualGUID( iid, &IID_IClosable ))
         *out = &impl->IClosable_iface;
     else if (IsEqualGUID( iid, &IID_IStringable ))
         *out = &impl->IStringable_iface;
+    else if (IsEqualGUID( iid, &IID_IWeakReferenceSource_ ))
+        *out = &impl->weak_source_iface;
+    else if (IsEqualGUID( iid, &IID_IMarshal ))
+        return IUnknown_QueryInterface( impl->marshaler, iid, out );
     else
     {
         FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
@@ -97,8 +134,7 @@ static HRESULT WINAPI client_QueryInterface( IHttpClient *iface, REFIID iid, voi
 
 static ULONG WINAPI client_AddRef( IHttpClient *iface )
 {
-    struct http_client *impl = impl_from_IHttpClient( iface );
-    return InterlockedIncrement( &impl->ref );
+    return InterlockedIncrement( &impl_from_IHttpClient( iface )->ref );
 }
 
 static ULONG WINAPI client_Release( IHttpClient *iface )
@@ -106,19 +142,33 @@ static ULONG WINAPI client_Release( IHttpClient *iface )
     struct http_client *impl = impl_from_IHttpClient( iface );
     ULONG ref = InterlockedDecrement( &impl->ref );
 
-    if (!ref) free( impl );
+    if (!ref)
+    {
+        if (impl->weak)
+        {
+            /* no new strong reference can be taken from now on (Resolve checks the count under the lock) */
+            EnterCriticalSection( &impl->weak->lock );
+            impl->weak->target = NULL;
+            LeaveCriticalSection( &impl->weak->lock );
+            weak_block_release( impl->weak );
+        }
+        if (impl->marshaler) IUnknown_Release( impl->marshaler );
+        WindowsDeleteString( impl->privacy );
+        if (impl->session) WinHttpCloseHandle( impl->session );
+        free( impl->active );
+        IInspectable_Release( impl->default_headers_iface );
+        DeleteCriticalSection( &impl->cs );
+        free( impl );
+    }
     return ref;
 }
 
 static HRESULT WINAPI client_GetIids( IHttpClient *iface, ULONG *iid_count, IID **iids )
 {
-    IID list[3];
+    /* the order Windows 10 reports (measured) */
+    IID list[5] = { IID_IHttpClient, IID_IWeakReferenceSource_, IID_IHttpClient2, IID_IStringable, IID_IClosable };
 
     TRACE( "iface %p, iid_count %p, iids %p.\n", iface, iid_count, iids );
-
-    list[0] = IID_IHttpClient_;
-    list[1] = IID_IClosable;
-    list[2] = IID_IStringable;
     return json_get_iids( list, ARRAY_SIZE(list), iid_count, iids );
 }
 
@@ -134,27 +184,243 @@ static HRESULT WINAPI client_GetTrustLevel( IHttpClient *iface, TrustLevel *trus
     return json_get_trust_level( trust_level );
 }
 
-#define CLIENT_STUB( name, args, out )                                         \
-    static HRESULT WINAPI client_##name args                                   \
-    {                                                                          \
-        FIXME( "iface %p: " #name " not implemented.\n", iface );              \
-        if (out) *(out) = NULL;                                                \
-        return E_NOTIMPL;                                                      \
+static void send_ctx_free( struct send_ctx *ctx )
+{
+    if (ctx->client) IHttpClient_Release( ctx->client );
+    if (ctx->request) IInspectable_Release( ctx->request );
+    free( ctx->method );
+    free( ctx->url );
+    free( ctx->header_block );
+    free( ctx->body );
+    free( ctx );
+}
+
+/* appends the lines of HEADERS to the block; names already in the block (case-insensitive) are skipped */
+static HRESULT block_add_headers( struct strbuf *block, struct http_headers *headers, struct http_headers *seen )
+{
+    const WCHAR *name, *value;
+    UINT32 i;
+    HRESULT hr = S_OK;
+
+    for (i = 0; SUCCEEDED( hr ) && http_headers_get( headers, i, &name, &value ); i++)
+    {
+        WCHAR *dup;
+
+        if (seen && (dup = http_headers_find( seen, name )))
+        {
+            free( dup );
+            continue;
+        }
+        hr = strbuf_append( block, name, wcslen( name ) );
+        if (SUCCEEDED( hr )) hr = strbuf_append( block, L": ", 2 );
+        if (SUCCEEDED( hr )) hr = strbuf_append( block, value, wcslen( value ) );
+        if (SUCCEEDED( hr )) hr = strbuf_append( block, L"\r\n", 2 );
+    }
+    return hr;
+}
+
+/* Starts a request: METHOD on URI with an optional request message (its headers and content win over the client's
+ * defaults) and an optional CONTENT (when there is no request message). */
+static HRESULT client_start( struct http_client *client, const WCHAR *method, IUriRuntimeClass *uri,
+                             struct http_request *request, IHttpContent *content, enum http_async_kind kind,
+                             int result, IInspectable *request_obj, IInspectable **operation )
+{
+    struct http_headers *own_headers = NULL, *content_headers = NULL;
+    struct strbuf block = {0};
+    struct send_ctx *ctx;
+    HSTRING absolute = NULL;
+    IUriRuntimeClass *req_uri = NULL;
+    IHttpContent *req_content = NULL;
+    WCHAR *req_method = NULL;
+    HRESULT hr;
+
+    *operation = NULL;
+    if (!(ctx = calloc( 1, sizeof(*ctx) ))) return E_OUTOFMEMORY;
+    ctx->result = result;
+    ctx->ensure_success = result != 0;
+
+    EnterCriticalSection( &client->cs );
+    if (client->closed)
+    {
+        LeaveCriticalSection( &client->cs );
+        free( ctx );
+        return RO_E_CLOSED_HR;
+    }
+    if (!client->session &&
+        !(client->session = WinHttpOpen( L"", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                                         WINHTTP_NO_PROXY_BYPASS, 0 )))
+    {
+        hr = HRESULT_FROM_WIN32( GetLastError() );
+        LeaveCriticalSection( &client->cs );
+        free( ctx );
+        return hr;
+    }
+    ctx->session = client->session;
+    LeaveCriticalSection( &client->cs );
+
+    if (request)
+    {
+        if (FAILED(hr = http_request_get( request, &req_method, &req_uri, &own_headers, &req_content ))) goto done;
+        method = req_method;
+        uri = req_uri;
+        content = req_content;
+        ctx->request = request_obj;
+        IInspectable_AddRef( request_obj );
     }
 
-CLIENT_STUB( DeleteAsync, (IHttpClient *iface, void *uri, void **op), op )
-CLIENT_STUB( GetAsync, (IHttpClient *iface, void *uri, void **op), op )
-CLIENT_STUB( GetWithOptionAsync, (IHttpClient *iface, void *uri, INT32 option, void **op), op )
-CLIENT_STUB( GetBufferAsync, (IHttpClient *iface, void *uri, void **op), op )
-CLIENT_STUB( GetInputStreamAsync, (IHttpClient *iface, void *uri, void **op), op )
-CLIENT_STUB( GetStringAsync, (IHttpClient *iface, void *uri, void **op), op )
-CLIENT_STUB( PostAsync, (IHttpClient *iface, void *uri, void *content, void **op), op )
-CLIENT_STUB( PutAsync, (IHttpClient *iface, void *uri, void *content, void **op), op )
-CLIENT_STUB( SendRequestAsync, (IHttpClient *iface, void *request, void **op), op )
-CLIENT_STUB( SendRequestWithOptionAsync, (IHttpClient *iface, void *request, INT32 option, void **op), op )
-CLIENT_STUB( get_DefaultRequestHeaders, (IHttpClient *iface, void **headers), headers )
+    if (!uri) { hr = E_INVALIDARG; goto done; }
+    if (FAILED(hr = IUriRuntimeClass_get_AbsoluteUri( uri, &absolute ))) goto done;
+    if (WindowsGetStringLen( absolute ) > HTTP_MAX_URL_CHARS) { hr = E_BOUNDS; goto done; }
+    if (!(ctx->url = wcsdup( WindowsGetStringRawBuffer( absolute, NULL ) ))) { hr = E_OUTOFMEMORY; goto done; }
+    if (!(ctx->method = wcsdup( method ))) { hr = E_OUTOFMEMORY; goto done; }
 
-static const struct IHttpClientVtbl client_vtbl =
+    if (content)
+    {
+        struct http_content *ours = http_content_from( content );
+        const BYTE *bytes;
+        SIZE_T len;
+
+        if (!ours)
+        {
+            FIXME( "content %p is not an object of this DLL: not implemented.\n", content );
+            hr = E_NOTIMPL;
+            goto done;
+        }
+        bytes = http_content_bytes( ours, &len );
+        if (len && !(ctx->body = malloc( len ))) { hr = E_OUTOFMEMORY; goto done; }
+        if (len) memcpy( ctx->body, bytes, len );
+        ctx->body_len = len;
+        content_headers = http_content_headers( ours );
+    }
+
+    /* header lines: the content's, then the request's, then the client's defaults (the first of a name wins) */
+    if (content_headers && FAILED(hr = block_add_headers( &block, content_headers, NULL ))) goto done;
+    if (own_headers && FAILED(hr = block_add_headers( &block, own_headers, content_headers ))) goto done;
+    {
+        struct http_headers *seen = own_headers ? own_headers : content_headers;
+
+        if (FAILED(hr = block_add_headers( &block, client->default_headers, seen ))) goto done;
+    }
+    if (block.len && !(ctx->header_block = wcsdup( block.str ))) { hr = E_OUTOFMEMORY; goto done; }
+
+    IHttpClient_AddRef( &client->IHttpClient_iface );
+    ctx->client = &client->IHttpClient_iface;
+    ctx->owner = client;
+    hr = http_async_create( kind, http_client_send, ctx, operation );
+    if (SUCCEEDED( hr )) ctx = NULL;   /* the thread owns it now */
+
+done:
+    strbuf_free( &block );
+    WindowsDeleteString( absolute );
+    if (req_uri) IUriRuntimeClass_Release( req_uri );
+    if (req_content) IHttpContent_Release( req_content );
+    free( req_method );
+    if (ctx) send_ctx_free( ctx );
+    return hr;
+}
+
+static HRESULT start_simple( IHttpClient *iface, const WCHAR *method, IUriRuntimeClass *uri, IHttpContent *content,
+                             enum http_async_kind kind, int result, IInspectable **operation )
+{
+    if (!operation) return E_POINTER;
+    return client_start( impl_from_IHttpClient( iface ), method, uri, NULL, content, kind, result, NULL,
+                         operation );
+}
+
+static HRESULT WINAPI client_DeleteAsync( IHttpClient *iface, IUriRuntimeClass *uri, IInspectable **operation )
+{
+    TRACE( "iface %p, uri %p, operation %p.\n", iface, uri, operation );
+    return start_simple( iface, L"DELETE", uri, NULL, ASYNC_RESPONSE, 0, operation );
+}
+
+static HRESULT WINAPI client_GetAsync( IHttpClient *iface, IUriRuntimeClass *uri, IInspectable **operation )
+{
+    TRACE( "iface %p, uri %p, operation %p.\n", iface, uri, operation );
+    return start_simple( iface, L"GET", uri, NULL, ASYNC_RESPONSE, 0, operation );
+}
+
+static HRESULT WINAPI client_GetWithOptionAsync( IHttpClient *iface, IUriRuntimeClass *uri,
+                                                 HttpCompletionOption option, IInspectable **operation )
+{
+    TRACE( "iface %p, uri %p, option %d, operation %p.\n", iface, uri, option, operation );
+    return start_simple( iface, L"GET", uri, NULL, ASYNC_RESPONSE, 0, operation );
+}
+
+static HRESULT WINAPI client_GetBufferAsync( IHttpClient *iface, IUriRuntimeClass *uri, IInspectable **operation )
+{
+    TRACE( "iface %p, uri %p, operation %p.\n", iface, uri, operation );
+    return start_simple( iface, L"GET", uri, NULL, ASYNC_BUFFER_P, 2, operation );
+}
+
+static HRESULT WINAPI client_GetInputStreamAsync( IHttpClient *iface, IUriRuntimeClass *uri, IInspectable **operation )
+{
+    FIXME( "iface %p, uri %p, operation %p: IInputStream is not implemented.\n", iface, uri, operation );
+    if (operation) *operation = NULL;
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI client_GetStringAsync( IHttpClient *iface, IUriRuntimeClass *uri, IInspectable **operation )
+{
+    TRACE( "iface %p, uri %p, operation %p.\n", iface, uri, operation );
+    return start_simple( iface, L"GET", uri, NULL, ASYNC_STRING_P, 1, operation );
+}
+
+static HRESULT WINAPI client_PostAsync( IHttpClient *iface, IUriRuntimeClass *uri, IHttpContent *content,
+                                        IInspectable **operation )
+{
+    TRACE( "iface %p, uri %p, content %p, operation %p.\n", iface, uri, content, operation );
+    return start_simple( iface, L"POST", uri, content, ASYNC_RESPONSE, 0, operation );
+}
+
+static HRESULT WINAPI client_PutAsync( IHttpClient *iface, IUriRuntimeClass *uri, IHttpContent *content,
+                                       IInspectable **operation )
+{
+    TRACE( "iface %p, uri %p, content %p, operation %p.\n", iface, uri, content, operation );
+    return start_simple( iface, L"PUT", uri, content, ASYNC_RESPONSE, 0, operation );
+}
+
+static HRESULT send_request( IHttpClient *iface, IInspectable *request_obj, IInspectable **operation )
+{
+    struct http_request *request;
+
+    if (!operation) return E_POINTER;
+    *operation = NULL;
+    if (!request_obj) return E_INVALIDARG;
+    if (!(request = http_request_from( request_obj )))
+    {
+        FIXME( "request %p is not an object of this DLL: not implemented.\n", request_obj );
+        return E_NOTIMPL;
+    }
+    return client_start( impl_from_IHttpClient( iface ), NULL, NULL, request, NULL, ASYNC_RESPONSE, 0,
+                         request_obj, operation );
+}
+
+static HRESULT WINAPI client_SendRequestAsync( IHttpClient *iface, IInspectable *request, IInspectable **operation )
+{
+    TRACE( "iface %p, request %p, operation %p.\n", iface, request, operation );
+    return send_request( iface, request, operation );
+}
+
+static HRESULT WINAPI client_SendRequestWithOptionAsync( IHttpClient *iface, IInspectable *request,
+                                                         HttpCompletionOption option, IInspectable **operation )
+{
+    TRACE( "iface %p, request %p, option %d, operation %p.\n", iface, request, option, operation );
+    return send_request( iface, request, operation );
+}
+
+static HRESULT WINAPI client_get_DefaultRequestHeaders( IHttpClient *iface, IHttpRequestHeaderCollection **value )
+{
+    struct http_client *impl = impl_from_IHttpClient( iface );
+
+    TRACE( "iface %p, value %p.\n", iface, value );
+
+    if (!value) return E_POINTER;
+    *value = (IHttpRequestHeaderCollection *)impl->default_headers_iface;
+    IInspectable_AddRef( impl->default_headers_iface );
+    return S_OK;
+}
+
+static const IHttpClientVtbl client_vtbl =
 {
     client_QueryInterface,
     client_AddRef,
@@ -164,33 +430,60 @@ static const struct IHttpClientVtbl client_vtbl =
     client_GetRuntimeClassName,
     client_GetTrustLevel,
     /* IHttpClient methods */
-    client_DeleteAsync,
-    client_GetAsync,
-    client_GetWithOptionAsync,
-    client_GetBufferAsync,
-    client_GetInputStreamAsync,
-    client_GetStringAsync,
-    client_PostAsync,
-    client_PutAsync,
-    client_SendRequestAsync,
-    client_SendRequestWithOptionAsync,
+    (void *)client_DeleteAsync,
+    (void *)client_GetAsync,
+    (void *)client_GetWithOptionAsync,
+    (void *)client_GetBufferAsync,
+    (void *)client_GetInputStreamAsync,
+    (void *)client_GetStringAsync,
+    (void *)client_PostAsync,
+    (void *)client_PutAsync,
+    (void *)client_SendRequestAsync,
+    (void *)client_SendRequestWithOptionAsync,
     client_get_DefaultRequestHeaders,
 };
 
-DEFINE_IINSPECTABLE( closable, IClosable, struct http_client, IHttpClient_iface )
+DEFINE_IINSPECTABLE_N( closable, IClosable, struct http_client, IHttpClient_iface )
 
 static HRESULT WINAPI closable_Close( IClosable *iface )
 {
     struct http_client *impl = CONTAINING_RECORD( iface, struct http_client, IClosable_iface );
+    HINTERNET session;
+    struct http_async **ops = NULL;
+    UINT32 i, count = 0;
 
     TRACE( "iface %p.\n", iface );
 
-    /* closing twice is harmless */
-    InterlockedExchange( &impl->closed, 1 );
+    /* closing twice is harmless; the requests in flight are cancelled */
+    EnterCriticalSection( &impl->cs );
+    impl->closed = TRUE;
+    /* the session stays open while a request is in flight (its worker still uses the handle, and a closed handle
+     * value can be handed out again); the last worker closes it in client_unregister */
+    if (!impl->active_count)
+    {
+        session = impl->session;
+        impl->session = NULL;
+    }
+    if (impl->active_count && (ops = malloc( impl->active_count * sizeof(*ops) )))
+    {
+        for (i = 0; i < impl->active_count; i++)
+        {
+            ops[count] = impl->active[i]->op;
+            http_async_addref( ops[count++] );
+        }
+    }
+    LeaveCriticalSection( &impl->cs );
+    for (i = 0; i < count; i++)
+    {
+        http_async_cancel( ops[i] );
+        http_async_release( ops[i] );
+    }
+    free( ops );
+    if (session) WinHttpCloseHandle( session );
     return S_OK;
 }
 
-static const struct IClosableVtbl closable_vtbl =
+static const IClosableVtbl closable_vtbl =
 {
     closable_QueryInterface,
     closable_AddRef,
@@ -203,15 +496,42 @@ static const struct IClosableVtbl closable_vtbl =
     closable_Close,
 };
 
-DEFINE_IINSPECTABLE( stringable, IStringable, struct http_client, IHttpClient_iface )
+DEFINE_IINSPECTABLE_N( stringable, IStringable, struct http_client, IHttpClient_iface )
 
+/* "Filter: <class of the filter>, DefaultRequestHeaders:\n<headers>": measured on Windows 10 for a new client (the
+ * filter is HttpBaseProtocolFilter, the empty headers "{\n}"); a client made with a filter still prints the default
+ * filter here, because filters are not implemented. */
 static HRESULT WINAPI stringable_ToString( IStringable *iface, HSTRING *value )
 {
+    struct http_client *impl = CONTAINING_RECORD( iface, struct http_client, IStringable_iface );
+    static const WCHAR head[] = L"Filter: Windows.Web.Http.Filters.HttpBaseProtocolFilter, DefaultRequestHeaders:\n";
+    IStringable *hs = NULL;
+    HSTRING text = NULL;
+    struct strbuf buf = {0};
+    HRESULT hr;
+
     TRACE( "iface %p, value %p.\n", iface, value );
-    return json_get_class_name( L"Windows.Web.Http.HttpClient", value );
+
+    if (!value) return E_POINTER;
+    hr = strbuf_append( &buf, head, ARRAY_SIZE(head) - 1 );
+    if (SUCCEEDED( hr ) && SUCCEEDED( IInspectable_QueryInterface( impl->default_headers_iface, &IID_IStringable, (void **)&hs ) ))
+    {
+        if (SUCCEEDED( IStringable_ToString( hs, &text ) ))
+        {
+            UINT32 len;
+            const WCHAR *raw = WindowsGetStringRawBuffer( text, &len );
+
+            hr = strbuf_append( &buf, raw, len );
+        }
+        WindowsDeleteString( text );
+        IStringable_Release( hs );
+    }
+    if (SUCCEEDED( hr )) hr = strbuf_to_hstring( &buf, value );
+    strbuf_free( &buf );
+    return hr;
 }
 
-static const struct IStringableVtbl stringable_vtbl =
+static const IStringableVtbl stringable_vtbl =
 {
     stringable_QueryInterface,
     stringable_AddRef,
@@ -224,65 +544,618 @@ static const struct IStringableVtbl stringable_vtbl =
     stringable_ToString,
 };
 
+/* ---- IWeakReferenceSource / IWeakReference ---- */
+
+static void weak_block_release( struct weak_block *block )
+{
+    if (InterlockedDecrement( &block->ref )) return;
+    DeleteCriticalSection( &block->lock );
+    free( block );
+}
+
+struct weak_ref
+{
+    struct weak_reference iface;
+    LONG ref;
+    struct weak_block *block;
+};
+
+static HRESULT WINAPI wref_QueryInterface( void *iface, REFIID iid, void **out )
+{
+    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IWeakReference_ ))
+    {
+        *out = iface;
+        InterlockedIncrement( &((struct weak_ref *)iface)->ref );
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI wref_AddRef( void *iface )
+{
+    return InterlockedIncrement( &((struct weak_ref *)iface)->ref );
+}
+
+static ULONG WINAPI wref_Release( void *iface )
+{
+    struct weak_ref *impl = iface;
+    ULONG ref = InterlockedDecrement( &impl->ref );
+
+    if (!ref)
+    {
+        weak_block_release( impl->block );
+        free( impl );
+    }
+    return ref;
+}
+
+static HRESULT WINAPI wref_Resolve( void *iface, REFIID iid, IInspectable **out )
+{
+    struct weak_ref *impl = iface;
+    struct http_client *client = NULL;
+    HRESULT hr = S_OK;
+    LONG ref;
+
+    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
+
+    if (!out) return E_POINTER;
+    *out = NULL;
+    EnterCriticalSection( &impl->block->lock );
+    if ((client = impl->block->target))
+    {
+        /* take a strong reference only while one exists */
+        do
+        {
+            ref = client->ref;
+        } while (ref && InterlockedCompareExchange( &client->ref, ref + 1, ref ) != ref);
+        if (!ref) client = NULL;
+    }
+    LeaveCriticalSection( &impl->block->lock );
+    if (client)
+    {
+        hr = IHttpClient_QueryInterface( &client->IHttpClient_iface, iid, (void **)out );
+        IHttpClient_Release( &client->IHttpClient_iface );
+    }
+    return hr;
+}
+
+static const struct weak_reference_vtbl wref_vtbl = { wref_QueryInterface, wref_AddRef, wref_Release, wref_Resolve };
+
+static inline struct http_client *impl_from_weak_source( void *iface )
+{
+    return CONTAINING_RECORD( iface, struct http_client, weak_source_iface );
+}
+
+static HRESULT WINAPI wsrc_QueryInterface( void *iface, REFIID iid, void **out )
+{
+    return client_QueryInterface( &impl_from_weak_source( iface )->IHttpClient_iface, iid, out );
+}
+
+static ULONG WINAPI wsrc_AddRef( void *iface )
+{
+    return client_AddRef( &impl_from_weak_source( iface )->IHttpClient_iface );
+}
+
+static ULONG WINAPI wsrc_Release( void *iface )
+{
+    return client_Release( &impl_from_weak_source( iface )->IHttpClient_iface );
+}
+
+static HRESULT WINAPI wsrc_GetWeakReference( void *iface, struct weak_reference **out )
+{
+    struct http_client *client = impl_from_weak_source( iface );
+    struct weak_ref *ref;
+
+    TRACE( "iface %p, out %p.\n", iface, out );
+
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!(ref = calloc( 1, sizeof(*ref) ))) return E_OUTOFMEMORY;
+    EnterCriticalSection( &client->cs );
+    if (!client->weak)
+    {
+        struct weak_block *block = calloc( 1, sizeof(*block) );
+
+        if (block)
+        {
+            block->ref = 1;     /* the client's */
+            block->target = client;
+            InitializeCriticalSectionEx( &block->lock, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
+            client->weak = block;
+        }
+    }
+    if (client->weak)
+    {
+        InterlockedIncrement( &client->weak->ref );
+        ref->block = client->weak;
+    }
+    LeaveCriticalSection( &client->cs );
+    if (!ref->block)
+    {
+        free( ref );
+        return E_OUTOFMEMORY;
+    }
+    ref->iface.lpVtbl = &wref_vtbl;
+    ref->ref = 1;
+    *out = &ref->iface;
+    return S_OK;
+}
+
+static const struct weak_source_vtbl wsrc_vtbl = { wsrc_QueryInterface, wsrc_AddRef, wsrc_Release, wsrc_GetWeakReference };
+
+/* ---- IHttpClient2: the Try* operations are not implemented (HttpRequestResult and the other result classes are not);
+ * DefaultPrivacyAnnotation is stored. ---- */
+
+static inline struct http_client *impl_from_IHttpClient2( IHttpClient2 *iface )
+{
+    return CONTAINING_RECORD( iface, struct http_client, IHttpClient2_iface );
+}
+
+static HRESULT WINAPI client2_QueryInterface( IHttpClient2 *iface, REFIID iid, void **out )
+{
+    return client_QueryInterface( &impl_from_IHttpClient2( iface )->IHttpClient_iface, iid, out );
+}
+
+static ULONG WINAPI client2_AddRef( IHttpClient2 *iface )
+{
+    return client_AddRef( &impl_from_IHttpClient2( iface )->IHttpClient_iface );
+}
+
+static ULONG WINAPI client2_Release( IHttpClient2 *iface )
+{
+    return client_Release( &impl_from_IHttpClient2( iface )->IHttpClient_iface );
+}
+
+static HRESULT WINAPI client2_GetIids( IHttpClient2 *iface, ULONG *iid_count, IID **iids )
+{
+    return client_GetIids( &impl_from_IHttpClient2( iface )->IHttpClient_iface, iid_count, iids );
+}
+
+static HRESULT WINAPI client2_GetRuntimeClassName( IHttpClient2 *iface, HSTRING *class_name )
+{
+    return client_GetRuntimeClassName( &impl_from_IHttpClient2( iface )->IHttpClient_iface, class_name );
+}
+
+static HRESULT WINAPI client2_GetTrustLevel( IHttpClient2 *iface, TrustLevel *trust_level )
+{
+    return client_GetTrustLevel( &impl_from_IHttpClient2( iface )->IHttpClient_iface, trust_level );
+}
+
+#define TRY_STUB( name, ... )                                                                           \
+    static HRESULT WINAPI client2_##name( IHttpClient2 *iface, __VA_ARGS__, IInspectable **operation )  \
+    {                                                                                                   \
+        FIXME( "iface %p, operation %p: " #name " is not implemented.\n", iface, operation );          \
+        if (operation) *operation = NULL;                                                               \
+        return E_NOTIMPL;                                                                               \
+    }
+TRY_STUB( TryDeleteAsync, IUriRuntimeClass *uri )
+TRY_STUB( TryGetAsync, IUriRuntimeClass *uri )
+TRY_STUB( TryGetAsync2, IUriRuntimeClass *uri, HttpCompletionOption option )
+TRY_STUB( TryGetBufferAsync, IUriRuntimeClass *uri )
+TRY_STUB( TryGetInputStreamAsync, IUriRuntimeClass *uri )
+TRY_STUB( TryGetStringAsync, IUriRuntimeClass *uri )
+TRY_STUB( TryPostAsync, IUriRuntimeClass *uri, IHttpContent *content )
+TRY_STUB( TryPutAsync, IUriRuntimeClass *uri, IHttpContent *content )
+TRY_STUB( TrySendRequestAsync, IInspectable *request )
+TRY_STUB( TrySendRequestAsync2, IInspectable *request, HttpCompletionOption option )
+
+static HRESULT WINAPI client2_get_DefaultPrivacyAnnotation( IHttpClient2 *iface, HSTRING *value )
+{
+    struct http_client *impl = impl_from_IHttpClient2( iface );
+    HRESULT hr;
+
+    TRACE( "iface %p, value %p.\n", iface, value );
+
+    if (!value) return E_POINTER;
+    EnterCriticalSection( &impl->cs );
+    hr = WindowsDuplicateString( impl->privacy, value );
+    LeaveCriticalSection( &impl->cs );
+    return hr;
+}
+
+static HRESULT WINAPI client2_put_DefaultPrivacyAnnotation( IHttpClient2 *iface, HSTRING value )
+{
+    struct http_client *impl = impl_from_IHttpClient2( iface );
+    HSTRING copy = NULL, old;
+    HRESULT hr;
+
+    TRACE( "iface %p, value %s.\n", iface, debugstr_hstring( value ) );
+
+    if (FAILED(hr = WindowsDuplicateString( value, &copy ))) return hr;
+    EnterCriticalSection( &impl->cs );
+    old = impl->privacy;
+    impl->privacy = copy;
+    LeaveCriticalSection( &impl->cs );
+    WindowsDeleteString( old );
+    return S_OK;
+}
+
+static const IHttpClient2Vtbl client2_vtbl =
+{
+    client2_QueryInterface,
+    client2_AddRef,
+    client2_Release,
+    /* IInspectable methods */
+    client2_GetIids,
+    client2_GetRuntimeClassName,
+    client2_GetTrustLevel,
+    /* IHttpClient2 methods */
+    (void *)client2_TryDeleteAsync,
+    (void *)client2_TryGetAsync,
+    (void *)client2_TryGetAsync2,
+    (void *)client2_TryGetBufferAsync,
+    (void *)client2_TryGetInputStreamAsync,
+    (void *)client2_TryGetStringAsync,
+    (void *)client2_TryPostAsync,
+    (void *)client2_TryPutAsync,
+    (void *)client2_TrySendRequestAsync,
+    (void *)client2_TrySendRequestAsync2,
+    client2_get_DefaultPrivacyAnnotation,
+    client2_put_DefaultPrivacyAnnotation,
+};
+
 static HRESULT http_client_create( IInspectable **out )
 {
     struct http_client *impl;
+    HRESULT hr;
 
     if (!out) return E_POINTER;
     *out = NULL;
     if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
     impl->IHttpClient_iface.lpVtbl = &client_vtbl;
+    impl->IHttpClient2_iface.lpVtbl = &client2_vtbl;
     impl->IClosable_iface.lpVtbl = &closable_vtbl;
     impl->IStringable_iface.lpVtbl = &stringable_vtbl;
+    impl->weak_source_iface.lpVtbl = &wsrc_vtbl;
     impl->ref = 1;
+    if (FAILED(hr = CoCreateFreeThreadedMarshaler( (IUnknown *)&impl->IHttpClient_iface, &impl->marshaler )))
+    {
+        free( impl );
+        return hr;
+    }
+    InitializeCriticalSectionEx( &impl->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
+    if (FAILED(hr = http_headers_create( HEADERS_REQUEST, &impl->default_headers, &impl->default_headers_iface )))
+    {
+        DeleteCriticalSection( &impl->cs );
+        free( impl );
+        return hr;
+    }
     *out = (IInspectable *)&impl->IHttpClient_iface;
     return S_OK;
 }
 
-/* the factory: IActivationFactory (default constructor) and IHttpClientFactory (constructor with a filter) */
+/* ---- the transport ---- */
 
-typedef struct IHttpClientFactory IHttpClientFactory;
-struct IHttpClientFactoryVtbl
+static HRESULT winhttp_error( void )
 {
-    HRESULT (WINAPI *QueryInterface)( IHttpClientFactory *, REFIID, void ** );
-    ULONG (WINAPI *AddRef)( IHttpClientFactory * );
-    ULONG (WINAPI *Release)( IHttpClientFactory * );
-    HRESULT (WINAPI *GetIids)( IHttpClientFactory *, ULONG *, IID ** );
-    HRESULT (WINAPI *GetRuntimeClassName)( IHttpClientFactory *, HSTRING * );
-    HRESULT (WINAPI *GetTrustLevel)( IHttpClientFactory *, TrustLevel * );
-    HRESULT (WINAPI *Create)( IHttpClientFactory *, void *, IInspectable ** );
-};
-struct IHttpClientFactory { const struct IHttpClientFactoryVtbl *lpVtbl; };
+    DWORD err = GetLastError();
 
-struct http_client_factory
+    return err ? HRESULT_FROM_WIN32( err ) : E_FAIL;
+}
+
+static BOOL is_content_header( const WCHAR *name )
+{
+    return !_wcsnicmp( name, L"Content-", 8 ) || !_wcsicmp( name, L"Allow" ) || !_wcsicmp( name, L"Expires" ) ||
+           !_wcsicmp( name, L"Last-Modified" );
+}
+
+static WCHAR *wcschr_n( WCHAR *p, WCHAR *end )
+{
+    for (; p < end; p++) if (*p == ':') return p;
+    return NULL;
+}
+
+/* splits the raw header text of a response into the two collections */
+static HRESULT parse_response_headers( WCHAR *raw, struct http_headers *response, struct http_headers *content )
+{
+    WCHAR *line = raw, *next;
+    HRESULT hr = S_OK;
+    SIZE_T lines = 0;
+
+    /* the first line is the status line */
+    if ((next = wcsstr( line, L"\r\n" ))) line = next + 2; else return S_OK;
+
+    while (*line && SUCCEEDED( hr ) && lines++ < 4 * HTTP_MAX_HEADERS)
+    {
+        WCHAR *colon, *value;
+        SIZE_T name_len;
+
+        if (!(next = wcsstr( line, L"\r\n" ))) next = line + wcslen( line );
+        if ((colon = wcschr_n( line, next )) && colon > line)
+        {
+            name_len = colon - line;
+            value = colon + 1;
+            while (value < next && (*value == ' ' || *value == '\t')) value++;
+            if (name_len <= HTTP_MAX_HEADER_NAME && (SIZE_T)(next - value) <= HTTP_MAX_HEADER_VALUE)
+            {
+                WCHAR name[HTTP_MAX_HEADER_NAME + 1];
+
+                memcpy( name, line, name_len * sizeof(WCHAR) );
+                name[name_len] = 0;
+                hr = http_headers_append( is_content_header( name ) ? content : response, name, name_len, value,
+                                          next - value );
+                /* a collection that is full ignores the rest: the response is still delivered */
+                if (hr == E_BOUNDS) hr = S_OK;
+            }
+        }
+        line = *next ? next + 2 : next;
+    }
+    return hr;
+}
+
+/* requests in flight are known to their client so that Close can cancel them */
+static BOOL client_register( struct send_ctx *ctx )
+{
+    struct http_client *client = ctx->owner;
+    BOOL ok = FALSE;
+
+    EnterCriticalSection( &client->cs );
+    if (!client->closed)
+    {
+        if (client->active_count == client->active_cap)
+        {
+            UINT32 cap = client->active_cap ? client->active_cap * 2 : 8;
+            struct send_ctx **p = realloc( client->active, cap * sizeof(*p) );
+
+            if (p) { client->active = p; client->active_cap = cap; }
+        }
+        if (client->active_count < client->active_cap)
+        {
+            client->active[client->active_count++] = ctx;
+            ok = TRUE;
+        }
+    }
+    LeaveCriticalSection( &client->cs );
+    return ok;
+}
+
+static void client_unregister( struct send_ctx *ctx )
+{
+    struct http_client *client = ctx->owner;
+    HINTERNET session = NULL;
+    UINT32 i;
+
+    EnterCriticalSection( &client->cs );
+    for (i = 0; i < client->active_count; i++)
+    {
+        if (client->active[i] != ctx) continue;
+        client->active[i] = client->active[--client->active_count];
+        break;
+    }
+    if (client->closed && !client->active_count)
+    {
+        session = client->session;
+        client->session = NULL;
+    }
+    LeaveCriticalSection( &client->cs );
+    if (session) WinHttpCloseHandle( session );
+}
+
+void http_client_send( struct http_async *op, void *param )
+{
+    struct send_ctx *ctx = param;
+    HINTERNET connect = NULL, request = NULL;
+    struct http_headers *resp_headers = NULL, *content_headers = NULL;
+    IInspectable *resp_headers_iface = NULL, *response = NULL;
+    IHttpContent *content = NULL;
+    URL_COMPONENTS uc = {0};
+    WCHAR *host = NULL, *object = NULL, *raw_headers = NULL;
+    BYTE *body = NULL;
+    SIZE_T body_len = 0, body_cap = 0;
+    DWORD status = 0, size, avail, got;
+    WCHAR reason[256] = L"";
+    HRESULT hr = S_OK;
+    HSTRING text = NULL;
+    BOOL registered = FALSE;
+
+    ctx->op = op;
+    if (!client_register( ctx )) { hr = RO_E_CLOSED_HR; goto done; }
+    registered = TRUE;
+    if (http_async_is_cancelled( op )) goto done;
+
+    uc.dwStructSize = sizeof(uc);
+    uc.dwSchemeLength = uc.dwHostNameLength = uc.dwUrlPathLength = uc.dwExtraInfoLength = (DWORD)-1;
+    if (!WinHttpCrackUrl( ctx->url, 0, 0, &uc )) { hr = winhttp_error(); goto finish; }
+    if (!uc.dwHostNameLength) { hr = E_INVALIDARG; goto finish; }
+    if (!(host = malloc( (uc.dwHostNameLength + 1) * sizeof(WCHAR) ))) { hr = E_OUTOFMEMORY; goto finish; }
+    memcpy( host, uc.lpszHostName, uc.dwHostNameLength * sizeof(WCHAR) );
+    host[uc.dwHostNameLength] = 0;
+    if (!(object = malloc( (uc.dwUrlPathLength + uc.dwExtraInfoLength + 2) * sizeof(WCHAR) )))
+    {
+        hr = E_OUTOFMEMORY;
+        goto finish;
+    }
+    if (uc.dwUrlPathLength) memcpy( object, uc.lpszUrlPath, uc.dwUrlPathLength * sizeof(WCHAR) );
+    else object[0] = '/';
+    if (uc.dwExtraInfoLength)
+        memcpy( object + (uc.dwUrlPathLength ? uc.dwUrlPathLength : 1), uc.lpszExtraInfo,
+                uc.dwExtraInfoLength * sizeof(WCHAR) );
+    object[(uc.dwUrlPathLength ? uc.dwUrlPathLength : 1) + uc.dwExtraInfoLength] = 0;
+
+    if (!(connect = WinHttpConnect( ctx->session, host, uc.nPort, 0 ))) { hr = winhttp_error(); goto finish; }
+    if (!(request = WinHttpOpenRequest( connect, ctx->method, object, NULL, WINHTTP_NO_REFERER,
+                                        WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                        uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0 )))
+    {
+        hr = winhttp_error();
+        goto finish;
+    }
+    http_async_set_request( op, request );
+    if (http_async_is_cancelled( op )) goto done;
+
+    if (ctx->header_block &&
+        !WinHttpAddRequestHeaders( request, ctx->header_block, (DWORD)-1,
+                                   WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE ))
+    {
+        hr = winhttp_error();
+        goto finish;
+    }
+
+    if (!WinHttpSendRequest( request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, ctx->body ? ctx->body : WINHTTP_NO_REQUEST_DATA,
+                             (DWORD)ctx->body_len, (DWORD)ctx->body_len, 0 ) ||
+        !WinHttpReceiveResponse( request, NULL ))
+    {
+        hr = winhttp_error();
+        goto finish;
+    }
+
+    size = sizeof(status);
+    if (!WinHttpQueryHeaders( request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                              &status, &size, WINHTTP_NO_HEADER_INDEX ))
+    {
+        hr = winhttp_error();
+        goto finish;
+    }
+    size = sizeof(reason);
+    if (!WinHttpQueryHeaders( request, WINHTTP_QUERY_STATUS_TEXT, WINHTTP_HEADER_NAME_BY_INDEX, reason, &size,
+                              WINHTTP_NO_HEADER_INDEX ))
+        reason[0] = 0;
+
+    /* the raw header text, bounded */
+    size = 0;
+    WinHttpQueryHeaders( request, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &size,
+                         WINHTTP_NO_HEADER_INDEX );
+    if (size && size <= HTTP_MAX_HEADER_BYTES)
+    {
+        if (!(raw_headers = malloc( size + sizeof(WCHAR) ))) { hr = E_OUTOFMEMORY; goto finish; }
+        if (!WinHttpQueryHeaders( request, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, raw_headers,
+                                  &size, WINHTTP_NO_HEADER_INDEX ))
+            raw_headers[0] = 0;
+        raw_headers[size / sizeof(WCHAR)] = 0;
+    }
+
+    if (FAILED(hr = http_headers_create( HEADERS_RESPONSE, &resp_headers, &resp_headers_iface ))) goto finish;
+    if (FAILED(hr = http_headers_create( HEADERS_CONTENT, &content_headers, NULL ))) goto finish;
+    if (raw_headers && FAILED(hr = parse_response_headers( raw_headers, resp_headers, content_headers ))) goto finish;
+
+    /* the body: read to the end, up to the bound */
+    for (;;)
+    {
+        if (http_async_is_cancelled( op )) goto done;
+        avail = 0;
+        if (!WinHttpQueryDataAvailable( request, &avail )) { hr = winhttp_error(); goto finish; }
+        if (!avail) break;
+        if (body_len + avail > HTTP_MAX_BODY_BYTES) { hr = HRESULT_FROM_WIN32( ERROR_FILE_TOO_LARGE ); goto finish; }
+        if (body_len + avail > body_cap)
+        {
+            SIZE_T cap = body_cap ? body_cap * 2 : 16384;
+            BYTE *new_body;
+
+            while (cap < body_len + avail) cap *= 2;
+            if (cap > HTTP_MAX_BODY_BYTES) cap = HTTP_MAX_BODY_BYTES;
+            if (!(new_body = realloc( body, cap ))) { hr = E_OUTOFMEMORY; goto finish; }
+            body = new_body;
+            body_cap = cap;
+        }
+        if (!WinHttpReadData( request, body + body_len, avail, &got )) { hr = winhttp_error(); goto finish; }
+        if (!got) break;
+        body_len += got;
+    }
+
+    /* a body shorter than the Content-Length the server announced is a truncated response (the peer closed): it fails
+     * rather than complete with a cut body. Not for HEAD, 1xx, 204 and 304, which carry no body. */
+    if (wcscmp( ctx->method, L"HEAD" ) && status >= 200 && status != 204 && status != 304)
+    {
+        DWORD announced = 0;
+
+        size = sizeof(announced);
+        if (WinHttpQueryHeaders( request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                 WINHTTP_HEADER_NAME_BY_INDEX, &announced, &size, WINHTTP_NO_HEADER_INDEX ) &&
+            body_len < announced)
+        {
+            hr = HRESULT_FROM_WIN32( ERROR_WINHTTP_CONNECTION_ERROR );
+            goto finish;
+        }
+    }
+
+    /* the content: an object whose headers are the content headers of the response */
+    {
+        IHttpContent *c;
+        WCHAR *type = http_headers_find( content_headers, L"Content-Type" );
+
+        if (FAILED(hr = http_content_create( body, body_len, type, &c ))) { free( type ); goto finish; }
+        free( type );
+        content = c;
+        {
+            struct http_headers *dst = http_content_headers( http_content_from( c ) );
+            const WCHAR *name, *value;
+            UINT32 i;
+
+            for (i = 0; http_headers_get( content_headers, i, &name, &value ); i++)
+                if (_wcsicmp( name, L"Content-Type" )) http_headers_append( dst, name, wcslen( name ), value, wcslen( value ) );
+        }
+    }
+
+    if (ctx->ensure_success && (status < 200 || status > 299))
+    {
+        hr = (HRESULT)(0x80190000 | (status & 0xffff));
+        goto finish;
+    }
+
+    if (ctx->result == 1)
+    {
+        hr = http_content_text( http_content_from( content ), &text );
+        goto finish;
+    }
+    if (ctx->result == 2)
+    {
+        hr = http_buffer_create( body, body_len, &response );
+        goto finish;
+    }
+
+    hr = http_response_create( status, reason, resp_headers, resp_headers_iface, content, ctx->request, &response );
+    resp_headers = NULL; resp_headers_iface = NULL; content = NULL;   /* the response owns them, also on failure */
+
+finish:
+done:
+    {
+        void *req = http_async_take_request( op );
+
+        if (req) WinHttpCloseHandle( req );   /* NULL: Cancel closed it */
+    }
+    free( body );
+    free( host );
+    free( object );
+    free( raw_headers );
+    if (content) IHttpContent_Release( content );
+    if (resp_headers_iface) IInspectable_Release( resp_headers_iface );
+    if (content_headers) http_headers_release( content_headers );
+    if (connect) WinHttpCloseHandle( connect );
+    http_async_complete( op, hr, response, text, 0 );
+    if (registered) client_unregister( ctx );
+    send_ctx_free( ctx );
+}
+
+/* ---- the factory ---- */
+
+struct client_factory
 {
     IActivationFactory IActivationFactory_iface;
     IHttpClientFactory IHttpClientFactory_iface;
     LONG ref;
 };
 
-static inline struct http_client_factory *impl_from_IActivationFactory( IActivationFactory *iface )
+static inline struct client_factory *impl_from_IActivationFactory( IActivationFactory *iface )
 {
-    return CONTAINING_RECORD( iface, struct http_client_factory, IActivationFactory_iface );
+    return CONTAINING_RECORD( iface, struct client_factory, IActivationFactory_iface );
 }
 
 static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID iid, void **out )
 {
-    struct http_client_factory *impl = impl_from_IActivationFactory( iface );
+    struct client_factory *impl = impl_from_IActivationFactory( iface );
 
     TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
 
-    if (IsEqualGUID( iid, &IID_IUnknown ) ||
-        IsEqualGUID( iid, &IID_IInspectable ) ||
-        IsEqualGUID( iid, &IID_IAgileObject ) ||
-        IsEqualGUID( iid, &IID_IActivationFactory ))
+    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
+        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IActivationFactory ))
     {
         *out = &impl->IActivationFactory_iface;
         IInspectable_AddRef( *out );
         return S_OK;
     }
 
-    if (IsEqualGUID( iid, &IID_IHttpClientFactory_ ))
+    if (IsEqualGUID( iid, &IID_IHttpClientFactory ))
     {
         *out = &impl->IHttpClientFactory_iface;
         IInspectable_AddRef( *out );
@@ -296,13 +1169,13 @@ static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID 
 
 static ULONG WINAPI factory_AddRef( IActivationFactory *iface )
 {
-    struct http_client_factory *impl = impl_from_IActivationFactory( iface );
+    struct client_factory *impl = impl_from_IActivationFactory( iface );
     return InterlockedIncrement( &impl->ref );
 }
 
 static ULONG WINAPI factory_Release( IActivationFactory *iface )
 {
-    struct http_client_factory *impl = impl_from_IActivationFactory( iface );
+    struct client_factory *impl = impl_from_IActivationFactory( iface );
     return InterlockedDecrement( &impl->ref );
 }
 
@@ -313,7 +1186,7 @@ static HRESULT WINAPI factory_GetIids( IActivationFactory *iface, ULONG *iid_cou
     TRACE( "iface %p, iid_count %p, iids %p.\n", iface, iid_count, iids );
 
     list[0] = IID_IActivationFactory;
-    list[1] = IID_IHttpClientFactory_;
+    list[1] = IID_IHttpClientFactory;
     return json_get_iids( list, ARRAY_SIZE(list), iid_count, iids );
 }
 
@@ -335,7 +1208,7 @@ static HRESULT WINAPI factory_ActivateInstance( IActivationFactory *iface, IInsp
     return http_client_create( instance );
 }
 
-static const struct IActivationFactoryVtbl factory_vtbl =
+static const IActivationFactoryVtbl factory_vtbl =
 {
     factory_QueryInterface,
     factory_AddRef,
@@ -348,15 +1221,15 @@ static const struct IActivationFactoryVtbl factory_vtbl =
     factory_ActivateInstance,
 };
 
-DEFINE_IINSPECTABLE( client_factory, IHttpClientFactory, struct http_client_factory, IActivationFactory_iface )
+DEFINE_IINSPECTABLE_N( client_factory, IHttpClientFactory, struct client_factory, IActivationFactory_iface )
 
-static HRESULT WINAPI client_factory_Create( IHttpClientFactory *iface, void *filter, IInspectable **instance )
+static HRESULT WINAPI client_factory_Create( IHttpClientFactory *iface, IInspectable *filter, IInspectable **instance )
 {
     FIXME( "iface %p, filter %p: a filter is not implemented, creating a plain client.\n", iface, filter );
     return http_client_create( instance );
 }
 
-static const struct IHttpClientFactoryVtbl client_factory_vtbl =
+static const IHttpClientFactoryVtbl client_factory_vtbl =
 {
     client_factory_QueryInterface,
     client_factory_AddRef,
@@ -366,10 +1239,10 @@ static const struct IHttpClientFactoryVtbl client_factory_vtbl =
     client_factory_GetRuntimeClassName,
     client_factory_GetTrustLevel,
     /* IHttpClientFactory methods */
-    client_factory_Create,
+    (void *)client_factory_Create,
 };
 
-static struct http_client_factory http_client_factory =
+static struct client_factory http_client_factory =
 {
     {&factory_vtbl},
     {&client_factory_vtbl},
