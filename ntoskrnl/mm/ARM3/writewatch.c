@@ -65,6 +65,58 @@ typedef struct _MI_WRITE_WATCH_TABLE
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+#if DBG
+/* Debug builds only, for the tests: a one-shot value under
+ * HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management, set back to 0 when it is taken (by the next
+ * write watch allocation):
+ *   WriteWatchInjectChunkFailAt = N | (L << 16)   the pages of bits taken after that, number N and the L - 1 after it
+ *                                                 (L = 0 counts as 1), cannot be had */
+static LONG MiWriteWatchDbgFailAt;
+static LONG MiWriteWatchDbgFailLast;
+static LONG MiWriteWatchDbgCount;
+
+static
+VOID
+MiWriteWatchDbgArm(VOID)
+{
+    static const WCHAR Path[] = L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Session Manager\\Memory Management";
+    static WCHAR Name[] = L"WriteWatchInjectChunkFailAt";
+    ULONG Value = 0, Zero = 0;
+    RTL_QUERY_REGISTRY_TABLE Table[2];
+
+    if (KeGetCurrentIrql() > APC_LEVEL)
+        return;
+
+    RtlZeroMemory(Table, sizeof(Table));
+    Table[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    Table[0].Name = Name;
+    Table[0].EntryContext = &Value;
+    if (!NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, Path, Table, NULL, NULL)) || Value == 0)
+        return;
+
+    RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, Path, Name, REG_DWORD, &Zero, sizeof(Zero));
+    InterlockedExchange(&MiWriteWatchDbgCount, 0);
+    InterlockedExchange(&MiWriteWatchDbgFailLast, (LONG)((Value & 0xFFFF) + max(Value >> 16, 1) - 1));
+    InterlockedExchange(&MiWriteWatchDbgFailAt, (LONG)(Value & 0xFFFF));
+}
+
+static
+BOOLEAN
+MiWriteWatchDbgChunkFails(VOID)
+{
+    LONG Count;
+
+    if (!MiWriteWatchDbgFailAt)
+        return FALSE;
+
+    Count = InterlockedIncrement(&MiWriteWatchDbgCount);
+    if (Count > MiWriteWatchDbgFailLast)
+        InterlockedExchange(&MiWriteWatchDbgFailAt, 0);
+
+    return Count >= MiWriteWatchDbgFailAt && Count <= MiWriteWatchDbgFailLast;
+}
+#endif
+
 SIZE_T
 NTAPI
 MiWriteWatchVadSize(_In_ ULONG_PTR Pages)
@@ -95,6 +147,10 @@ MiWriteWatchInitializeVad(_In_ PMMVAD Vad, _In_ ULONG_PTR Pages, _In_ PEPROCESS 
     PMI_WRITE_WATCH_TABLE Table = MI_WW_TABLE(Vad);
     SIZE_T TableSize = MiWriteWatchVadSize(Pages) - sizeof(MMVAD_LONG);
     NTSTATUS Status;
+
+#if DBG
+    MiWriteWatchDbgArm();
+#endif
 
     Status = PsChargeProcessNonPagedPoolQuota(Process, TableSize);
     if (!NT_SUCCESS(Status))
@@ -155,6 +211,13 @@ MiWriteWatchSetBit(_In_ PMMVAD Vad, _In_ ULONG_PTR Vpn)
 
     if (!Table->Chunk[ChunkIndex])
     {
+#if DBG
+        if (MiWriteWatchDbgChunkFails())
+        {
+            Table->Overflow = TRUE;
+            return;
+        }
+#endif
         /* Paid by the process; a chunk it cannot pay for counts every page as written, as one that cannot be had */
         if (!NT_SUCCESS(PsChargeProcessNonPagedPoolQuota(Table->Process, PAGE_SIZE)))
         {
