@@ -49,6 +49,7 @@ extern void func_CtrlRoutine(void);
 extern void func_CalendarDayNames(void);
 extern void func_CalendarInfo(void);
 extern void func_CompareStringEqualPrefix(void);
+extern void func_ConditionVariableEndedSleeper(void);
 extern void func_ConsoleCP(void);
 extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
@@ -111,6 +112,7 @@ extern void func_DeriveCapabilitySidsFromName(void);
 extern void func_CallbackCompletion(void);
 extern void func_CallbackContextRead(void);
 extern void func_AppDirNtName(void);
+extern void func_DosNtNamePrefix(void);
 extern void func_GetAppContainerNamedObjectPath(void);
 extern void func_CreateAppContainerToken(void);
 extern void func_AppContainerNamedObjects(void);
@@ -389,6 +391,7 @@ const struct test winetest_testlist[] =
     { "CalendarDayNames",            func_CalendarDayNames },
     { "CalendarInfo",                func_CalendarInfo },
     { "CompareStringEqualPrefix",    func_CompareStringEqualPrefix },
+    { "ConditionVariableEndedSleeper", func_ConditionVariableEndedSleeper },
     { "ConsoleCP",                   func_ConsoleCP },
     { "CopyFile2",                   func_CopyFile2 },
     { "CopyFile2Identity",           func_CopyFile2Identity },
@@ -451,6 +454,7 @@ const struct test winetest_testlist[] =
     { "CallbackCompletion", func_CallbackCompletion },
     { "CallbackContextRead", func_CallbackContextRead },
     { "AppDirNtName", func_AppDirNtName },
+    { "DosNtNamePrefix", func_DosNtNamePrefix },
     { "GetAppContainerNamedObjectPath", func_GetAppContainerNamedObjectPath },
     { "CreateAppContainerToken", func_CreateAppContainerToken },
     { "AppContainerNamedObjects", func_AppContainerNamedObjects },

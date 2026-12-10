@@ -509,10 +509,17 @@ endfunction()
 # sdk/tools/pdbtypes turns that DWARF into the type records and the global variable symbols of a copy of the module's PDB
 # (pdb-types/<directory of the module>/<module>.pdb), which the package takes in place of the PDB of the link. Nothing of
 # this is part of "all": the images and the PDBs of the link do not change.
+# nitro_pdb_types(MODULE SOURCE [LAYOUT_OF NAME=SOURCE_STRUCTURE...]): LAYOUT_OF gives the structure NAME the members
+# and size of another structure of SOURCE in the PDB (pdbtypes --layout-of)
 function(nitro_pdb_types MODULE SOURCE)
     if(NOT NITRO_PDB_PUBLICS)
         return()
     endif()
+    cmake_parse_arguments(_pdbt "" "" "LAYOUT_OF" ${ARGN})
+    set(_layout)
+    foreach(_l ${_pdbt_LAYOUT_OF})
+        list(APPEND _layout --layout-of ${_l})
+    endforeach()
     set(_lib ${MODULE}_pdbtypes)
     add_library(${_lib} OBJECT EXCLUDE_FROM_ALL ${SOURCE})
     target_compile_definitions(${_lib} PRIVATE $<TARGET_PROPERTY:${MODULE},COMPILE_DEFINITIONS>)
@@ -526,7 +533,7 @@ function(nitro_pdb_types MODULE SOURCE)
     set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/${MODULE}_pdbtypes.stamp")
     add_custom_command(OUTPUT ${_stamp}
         COMMAND ${CMAKE_COMMAND} -E make_directory "${REACTOS_BINARY_DIR}/pdb-types/${_rel}"
-        COMMAND ${NITRO_PYTHON} ${REACTOS_SOURCE_DIR}/sdk/tools/pdbtypes/pdbtypes.py --stats ${_out}.txt
+        COMMAND ${NITRO_PYTHON} ${REACTOS_SOURCE_DIR}/sdk/tools/pdbtypes/pdbtypes.py --stats ${_out}.txt ${_layout}
                 $<TARGET_OBJECTS:${_lib}> "${NITRO_PDB_DIR}/${_rel}/$<TARGET_FILE_BASE_NAME:${MODULE}>.pdb" ${_out}
         COMMAND ${CMAKE_COMMAND} -E touch ${_stamp}
         DEPENDS ${_lib} ${MODULE} $<TARGET_OBJECTS:${_lib}> ${REACTOS_SOURCE_DIR}/sdk/tools/pdbtypes/pdbtypes.py

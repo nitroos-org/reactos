@@ -23,6 +23,11 @@ Options:
   --check           read PDB_OUT back and verify the streams (always done; with --check only, nothing is written: PDB_IN is read)
   --stats FILE      write counts (records, bytes, symbols) to FILE
   --name-anon NAME  name given to unnamed structures and unions (default <unnamed-tag>)
+  --layout-of NAME=SOURCE
+                    the structure NAME gets the members and the size of the structure SOURCE (both named structures of
+                    OBJECT); for a public declaration that is only the head of what the image allocates, such as the
+                    amd64 _KPCR, whose processor block follows in _KIPCR. References to NAME stay references to NAME.
+                    May be given more than once.
 
 References (public): the LLVM documentation of the PDB file format (llvm.org/docs/PDB/, Apache-2.0 WITH LLVM-exception),
 the CodeView record layouts as documented there and in Microsoft's public microsoft-pdb repository (cvinfo.h, MIT),
@@ -300,8 +305,9 @@ class TypeTable:
 
 
 class Converter:
-    def __init__(self, dies, cus, ptrsize, anon_name='<unnamed-tag>'):
+    def __init__(self, dies, cus, ptrsize, anon_name='<unnamed-tag>', layout_of=None):
         self.dies, self.cus, self.ptrsize, self.anon = dies, cus, ptrsize, anon_name
+        self.layout_of = dict(layout_of or {})  # structure name -> name of the structure whose layout it gets
         self.tt = TypeTable()
         self.done = {}         # die offset -> type index (complete definition or simple)
         self.fwd = {}          # (kind, name) -> forward reference type index
@@ -458,7 +464,8 @@ class Converter:
             self.done[d.off] = ti
             return ti
         self.inprogress.add(d.off)
-        size = d.attrs.get(AT_byte_size, 0)
+        layout = self.layout_source(d, kind, name)
+        size = layout.attrs.get(AT_byte_size, 0)
         if kind == LF_ENUM:
             entries = []
             for c in d.children:
@@ -469,7 +476,7 @@ class Converter:
         else:
             entries = []
             packed = [False]
-            self.members(d, 0, entries, packed)
+            self.members(layout, 0, entries, packed)
             fl, count = self.fieldlist(entries), len(entries)
             prop = PROP_PACKED if packed[0] else 0
             if kind == LF_UNION:
@@ -482,6 +489,17 @@ class Converter:
         if self.udt_name(d) is not None:
             self.defined_names[key] = ti
         return ti
+
+    def layout_source(self, d, kind, name):
+        """the DIE whose members and size the definition of d gets: d itself, or the structure --layout-of names"""
+        src = self.layout_of.get(name) if kind == LF_STRUCTURE and self.udt_name(d) is not None else None
+        if src is None:
+            return d
+        s = self.defs_by_name.get((DW_TAG['structure_type'], src))
+        if s is None:
+            self.warnings.append('--layout-of %s=%s: no structure %s in the object; %s keeps its own layout' % (name, src, src, name))
+            return d
+        return s
 
     def members(self, d, base, out, packed):
         """LF_MEMBER entries of a structure/union; unnamed structure/union members are flattened into the parent, the way
@@ -861,11 +879,11 @@ def gsi_write(entries):
     return struct.pack('<IIII', 0xffffffff, 0xeffe0000 + 19990810, len(hrb), len(body)) + hrb + body
 
 
-def add_types(obj_data, pdb_data, anon_name='<unnamed-tag>', stats=None):
+def add_types(obj_data, pdb_data, anon_name='<unnamed-tag>', stats=None, layout_of=None):
     machine, secs = coff_sections(obj_data)
     ptrsize = 8 if machine == 0x8664 else 4
     dies, cus = parse_dwarf(secs)
-    conv = Converter(dies, cus, ptrsize, anon_name)
+    conv = Converter(dies, cus, ptrsize, anon_name, layout_of)
     gvars = conv.run()
     bs, streams = msf_read(pdb_data)
     dbi = bytearray(streams[3])
@@ -966,13 +984,19 @@ def check(pdb):
 
 
 def main(argv):
-    args, stats_file, anon, check_only = [], None, '<unnamed-tag>', False
+    args, stats_file, anon, check_only, layout_of = [], None, '<unnamed-tag>', False, {}
     it = iter(argv)
     for a in it:
         if a == '--stats':
             stats_file = next(it)
         elif a == '--name-anon':
             anon = next(it)
+        elif a == '--layout-of':
+            name, eq, src = next(it).partition('=')
+            if not eq or not name or not src:
+                print(__doc__, file=sys.stderr)
+                return 2
+            layout_of[name] = src
         elif a == '--check':
             check_only = True
         elif a.startswith('-'):
@@ -989,7 +1013,7 @@ def main(argv):
         return 2
     obj, pin, pout = args
     st = {}
-    out, conv, missing = add_types(open(obj, 'rb').read(), open(pin, 'rb').read(), anon, st)
+    out, conv, missing = add_types(open(obj, 'rb').read(), open(pin, 'rb').read(), anon, st, layout_of)
     check(out)
     with open(pout, 'wb') as f:
         f.write(out)

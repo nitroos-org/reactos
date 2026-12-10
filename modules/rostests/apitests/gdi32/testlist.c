@@ -36,6 +36,7 @@ extern void func_EllipseThin(void);
 extern void func_EngAcquireSemaphore(void);
 extern void func_EngCreateSemaphore(void);
 extern void func_EngReleaseSemaphore(void);
+extern void func_EmfFontRecord(void);
 extern void func_EnumFontFamilies(void);
 extern void func_EnumFontFamiliesArial(void);
 extern void func_ExcludeClipRect(void);
@@ -177,6 +178,7 @@ const struct test winetest_testlist[] =
     { "EngAcquireSemaphore", func_EngAcquireSemaphore },
     { "EngCreateSemaphore", func_EngCreateSemaphore },
     { "EngReleaseSemaphore", func_EngReleaseSemaphore },
+    { "EmfFontRecord", func_EmfFontRecord },
     { "EnumFontFamilies", func_EnumFontFamilies },
     { "EnumFontFamiliesArial", func_EnumFontFamiliesArial },
     { "ExcludeClipRect", func_ExcludeClipRect },

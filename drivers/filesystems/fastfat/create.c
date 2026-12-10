@@ -1098,6 +1098,37 @@ Return Value:
         }
 
         //
+        //  A component that is exactly ".." is no name of this file system: the
+        //  parent is reached by dropping a component, never through the name, and
+        //  the Win32 layer has taken every ".." out of a DOS path already.  Refuse
+        //  it here (as the other NT file system does) so that an NT name which still
+        //  carries one answers invalid name and not path not found.
+        //
+
+        {
+            ULONG DotDotIndex = 0;
+            ULONG DotDotChars = FileName.Length / sizeof(WCHAR);
+
+            while (DotDotIndex < DotDotChars) {
+
+                ULONG DotDotEnd = DotDotIndex;
+
+                while (DotDotEnd < DotDotChars && FileName.Buffer[DotDotEnd] != L'\\') {
+                    DotDotEnd += 1;
+                }
+
+                if (DotDotEnd - DotDotIndex == 2 &&
+                    FileName.Buffer[DotDotIndex] == L'.' &&
+                    FileName.Buffer[DotDotIndex + 1] == L'.') {
+
+                    try_return( Iosb.Status = STATUS_OBJECT_NAME_INVALID );
+                }
+
+                DotDotIndex = DotDotEnd + 1;
+            }
+        }
+
+        //
         //  Check for max path.  We might want to tighten this down to DOS MAX_PATH
         //  for maximal interchange with non-NT platforms, but for now defer to the
         //  possibility of something depending on it.

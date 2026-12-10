@@ -73,6 +73,7 @@ extern void func_IsTextUnicode(void);
 extern void func_LockServiceDatabase(void);
 extern void func_InheritedAceFlags(void);
 extern void func_LabelAutoInherit(void);
+extern void func_LabelRelabel(void);
 extern void func_LookupPrivilegeNames(void);
 extern void func_ThreadTokenIdentificationOpen(void);
 extern void func_TokenIncreaseWorkingSet(void);
@@ -328,6 +329,7 @@ const struct test winetest_testlist[] =
     { "LockServiceDatabase" , func_LockServiceDatabase },
     { "InheritedAceFlags", func_InheritedAceFlags },
     { "LabelAutoInherit", func_LabelAutoInherit },
+    { "LabelRelabel", func_LabelRelabel },
     { "LookupPrivilegeNames", func_LookupPrivilegeNames },
     { "ThreadTokenIdentificationOpen", func_ThreadTokenIdentificationOpen },
     { "TokenIncreaseWorkingSet", func_TokenIncreaseWorkingSet },

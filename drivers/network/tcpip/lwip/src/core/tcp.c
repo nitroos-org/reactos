@@ -1874,8 +1874,10 @@ tcp_kill_state(enum tcp_state state)
 static struct tcp_pcb *tcp_tw_hash[LWIP_TCP_TW_HASH_SIZE];
 static u16_t tcp_tw_ports[0x10000];
 /* The number of TIME-WAIT PCBs per remote port: a port that is the remote port of many of them is a bad port for a
-   new server (every connect to it from the ports those PCBs hold fails with an address in use). */
-static u16_t tcp_tw_remote_ports[0x10000];
+   new server (every connect to it from the ports those PCBs hold fails with an address in use). The pool of PCBs
+   has no cap here (MEMP_MEM_MALLOC), and a remote port such as 80 is shared by the TIME-WAITs towards every host,
+   so more than 65534 of them can exist: the counter is 32 bits wide and never saturates, which keeps it exact. */
+static u32_t tcp_tw_remote_ports[0x10000];
 
 static u16_t
 tcp_tw_hash_index(u16_t local_port, u16_t remote_port, const ip_addr_t *remote_ip)
@@ -1902,9 +1904,7 @@ tcp_tw_hash_add(struct tcp_pcb *pcb)
   if (tcp_tw_ports[pcb->local_port] != 0xFFFF) {
     tcp_tw_ports[pcb->local_port]++;
   }
-  if (tcp_tw_remote_ports[pcb->remote_port] != 0xFFFF) {
-    tcp_tw_remote_ports[pcb->remote_port]++;
-  }
+  tcp_tw_remote_ports[pcb->remote_port]++;
 }
 
 /** Unregisters a PCB that is about to leave tcp_tw_pcbs (its 4-tuple must be unchanged). */
@@ -1922,9 +1922,7 @@ tcp_tw_hash_remove(struct tcp_pcb *pcb)
         tcp_tw_ports[pcb->local_port]--;
       }
       LWIP_ASSERT("tcp_tw_hash_remove: remote port count", tcp_tw_remote_ports[pcb->remote_port] > 0);
-      if (tcp_tw_remote_ports[pcb->remote_port] != 0xFFFF) {
-        tcp_tw_remote_ports[pcb->remote_port]--;
-      }
+      tcp_tw_remote_ports[pcb->remote_port]--;
       return;
     }
     link = &(*link)->tw_next;
@@ -1969,6 +1967,13 @@ u8_t
 tcp_tw_remote_port_used(u16_t port)
 {
   return tcp_tw_remote_ports[port] != 0;
+}
+
+/** The number of PCBs in TIME-WAIT that have this REMOTE port. */
+u32_t
+tcp_tw_remote_port_count(u16_t port)
+{
+  return tcp_tw_remote_ports[port];
 }
 
 /**

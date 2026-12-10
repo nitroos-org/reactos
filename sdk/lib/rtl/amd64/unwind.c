@@ -1219,7 +1219,7 @@ RtlpUnwindInternal(
                of an unwind (the home space of the call holds the flags of
                the record it was made for) */
             if ((HandlerType == UNW_FLAG_EHANDLER) &&
-                (ExceptionRoutine == RtlpExecuteHandlerForUnwindHandler) &&
+                (ExceptionRoutine == (PEXCEPTION_ROUTINE)RtlpExecuteHandlerForUnwindHandler) &&
                 IS_UNWINDING((ULONG)*((PULONG64)EstablisherFrame + 6)))
             {
                 InUnwind = TRUE;

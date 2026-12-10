@@ -54,6 +54,90 @@ _, so = pdbtypes.msf_read(data)
 check(si[1][:28] == so[1][:28], 'PDB information stream (version, signature, age, GUID) unchanged')
 check(si[6 if len(si) > 6 else 1] is not None, 'streams read back')
 
+
+# --layout-of: read the type records back with a small reader of our own (no llvm-pdbutil needed)
+def tpi_records(pdb_data):
+    _, st = pdbtypes.msf_read(pdb_data)
+    tpi = st[2]
+    hsz, tb, te, rb = struct.unpack_from('<IIII', tpi, 4)
+    recs, p, ti = {}, hsz, tb
+    while p < hsz + rb:
+        ln, kind = struct.unpack_from('<HH', tpi, p)
+        recs[ti] = (kind, tpi[p + 4:p + 2 + ln])
+        p, ti = p + 2 + ln, ti + 1
+    return recs, st
+
+
+def leaf(b, p):
+    v = struct.unpack_from('<H', b, p)[0]
+    if v < 0x8000:
+        return v, p + 2
+    fmt = {0x8000: '<b', 0x8001: '<h', 0x8002: '<H', 0x8003: '<i', 0x8004: '<I', 0x8009: '<q', 0x800a: '<Q'}[v]
+    return struct.unpack_from(fmt, b, p + 2)[0], p + 2 + struct.calcsize(fmt)
+
+
+def structure(recs, ti):
+    """(name, size, forward reference, [(member, offset, type)]) of an LF_STRUCTURE record"""
+    kind, b = recs[ti]
+    prop, fl = struct.unpack_from('<HI', b, 2)
+    size, p = leaf(b, 16)
+    name = b[p:b.index(b'\0', p)].decode()
+    members = []
+    if not prop & pdbtypes.PROP_FWDREF:
+        f = recs[fl][1]
+        q = 0
+        while q < len(f):
+            k = struct.unpack_from('<H', f, q)[0]
+            if k != pdbtypes.LF_MEMBER:
+                break
+            mt = struct.unpack_from('<I', f, q + 4)[0]
+            off, q = leaf(f, q + 8)
+            e = f.index(b'\0', q)
+            members.append((f[q:e].decode(), off, mt))
+            q = e + 1
+            while q < len(f) and f[q] >= 0xf0:
+                q += 1
+    return name, size, bool(prop & pdbtypes.PROP_FWDREF), members
+
+
+def definitions(recs):
+    return {s[0]: (ti, s) for ti, s in ((ti, structure(recs, ti)) for ti, (k, _) in recs.items() if k == pdbtypes.LF_STRUCTURE) if not s[2]}
+
+
+def udt_type(st, name):
+    dbi = st[3]
+    for off, kind, body in pdbtypes.iter_syms(st[struct.unpack_from('<H', dbi, 20)[0]]):
+        if kind == pdbtypes.S_UDT and body[4:body.index(b'\0', 4)] == name.encode():
+            return struct.unpack_from('<I', body, 0)[0]
+    return None
+
+
+recs, _ = tpi_records(data)
+defs = definitions(recs)
+plain_head = defs.get('_TEST_HEAD', (0, ('', 0, False, [])))[1]
+check([m[0] for m in plain_head[3]] == ['Self', 'Number'], 'without --layout-of _TEST_HEAD keeps its own members (%s)' % [m[0] for m in plain_head[3]])
+laid = pdbtypes.add_types(open(obj, 'rb').read(), open(pdb, 'rb').read(), layout_of={'_TEST_HEAD': '_TEST_FULL'})[0]
+check(pdbtypes.check(laid) > 0, '--layout-of: own reader accepts the output')
+recs, st = tpi_records(laid)
+defs = definitions(recs)
+head, full = defs.get('_TEST_HEAD'), defs.get('_TEST_FULL')
+check(head is not None and full is not None, '--layout-of: _TEST_HEAD and _TEST_FULL are both defined')
+if head and full:
+    strip = lambda ms: [(n, o) for n, o, _t in ms]
+    check(head[1][1] == full[1][1] and head[1][1] > plain_head[1], '--layout-of: _TEST_HEAD has the size of _TEST_FULL (%d, own %d)' % (head[1][1], plain_head[1]))
+    check(strip(head[1][3]) == strip(full[1][3]) and 'Block' in dict(strip(head[1][3])),
+          '--layout-of: _TEST_HEAD has the members and offsets of _TEST_FULL (%s)' % strip(head[1][3]))
+    check(udt_type(st, 'TEST_HEAD') == head[0], '--layout-of: S_UDT TEST_HEAD names the new _TEST_HEAD definition')
+    selft = dict((n, t) for n, _o, t in full[1][3]).get('Self')
+    pk, pb = recs.get(selft, (0, b''))
+    target = struct.unpack_from('<I', pb, 0)[0] if pk == pdbtypes.LF_POINTER else None
+    check(target in recs and structure(recs, target)[0] == '_TEST_HEAD' and structure(recs, target)[2],
+          '--layout-of: a pointer to _TEST_HEAD stays a forward reference to _TEST_HEAD')
+bad = pdbtypes.add_types(open(obj, 'rb').read(), open(pdb, 'rb').read(), layout_of={'_TEST_HEAD': '_TEST_MISSING'})
+recs, _ = tpi_records(bad[0])
+check([m[0] for m in definitions(recs)['_TEST_HEAD'][1][3]] == ['Self', 'Number'] and any('_TEST_MISSING' in w for w in bad[1].warnings),
+      '--layout-of with an unknown source: a warning, _TEST_HEAD keeps its own layout')
+
 # the offsets the compiler computed: the only constant data of the object
 machine, secs = pdbtypes.coff_sections(open(obj, 'rb').read())
 rd = [v[:40] for k, v in secs.items() if k == '.rdata' and len(v) >= 40]

@@ -1646,8 +1646,9 @@ Phase1InitializationDiscard(IN PVOID Context)
         if (strstr(CommandLine, "MAXPROC"))
             KeMaximumProcessors = MAXIMUM_PROCESSORS;
 
-        /* Check for IDLEPOLL (ReactOS): microseconds an idle processor
-         * looks for work before it halts, 0 disables, at most 1000 */
+#if DBG
+        /* Check for IDLEPOLL (ReactOS, checked builds only: the default is the behaviour):
+         * microseconds an idle processor looks for work before it halts, 0 disables, at most 1000 */
         for (Option = strstr(CommandLine, "IDLEPOLL=");
              Option;
              Option = strstr(Option + 1, "IDLEPOLL="))
@@ -1671,6 +1672,7 @@ Phase1InitializationDiscard(IN PVOID Context)
             IdlePollSpecified = TRUE;
             break;
         }
+#endif
     }
 
     /* Start Application Processors */
