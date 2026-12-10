@@ -3320,9 +3320,10 @@ UserFault:
             Pfn1 = MI_PFN_ELEMENT(PageFrameIndex);
             ASSERT(Pfn1->u1.Event == NULL);
 
-            /* A page of a write watch allocation is marked by a write and armed by a read */
+            /* The first touch of a page of a write watch allocation, a read too, marks it: the page is reported
+               by GetWriteWatch. Later reads of the page leave it armed */
             if (WatchProcess)
-                MiWriteWatchAfterFault(Address, PointerPte, MI_IS_WRITE_ACCESS(FaultCode));
+                MiWriteWatchAfterFault(Address, PointerPte, TRUE);
 
             /* Demand zero */
             ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
