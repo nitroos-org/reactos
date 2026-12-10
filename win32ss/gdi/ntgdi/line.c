@@ -560,21 +560,26 @@ NtGdiLineTo(HDC  hDC,
 
     IntLPtoDP(dc, (PPOINT)&rcLockRect, 2);
 
+    /* A solid pen fails (ERROR_INVALID_PARAMETER, nothing drawn) when a device coordinate of the start or
+     * the end point reaches the 28-bit limit; measured on Windows 10.0.19045.2006 at +-(2^27 - 1), before
+     * the DC origin is added. Dashed pens do not take this check. */
+    if (!PATH_IsPathOpen(dc->dclevel) && dc->dclevel.pbrLine &&
+        (dc->dclevel.pbrLine->ulPenStyle & PS_STYLE_MASK) == PS_SOLID &&
+        (rcLockRect.left >= MAX_COORD || rcLockRect.left <= -MAX_COORD ||
+         rcLockRect.top >= MAX_COORD || rcLockRect.top <= -MAX_COORD ||
+         rcLockRect.right >= MAX_COORD || rcLockRect.right <= -MAX_COORD ||
+         rcLockRect.bottom >= MAX_COORD || rcLockRect.bottom <= -MAX_COORD))
+    {
+        DC_UnlockDc(dc);
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
     /* The DCOrg is in device coordinates */
     rcLockRect.left += dc->ptlDCOrig.x;
     rcLockRect.top += dc->ptlDCOrig.y;
     rcLockRect.right += dc->ptlDCOrig.x;
     rcLockRect.bottom += dc->ptlDCOrig.y;
-
-    /* An end point outside the 28-bit coordinate space [MIN_COORD, MAX_COORD] (measured on Windows
-     * at 2e9, where the call fails and draws nothing; the exact boundary of LineTo is not measured) */
-    if (!PATH_IsPathOpen(dc->dclevel) &&
-        (rcLockRect.right < MIN_COORD || rcLockRect.right > MAX_COORD ||
-         rcLockRect.bottom < MIN_COORD || rcLockRect.bottom > MAX_COORD))
-    {
-        DC_UnlockDc(dc);
-        return FALSE;
-    }
 
     /* What the line writes is added by IntGdiLineTo (a redirected window presents only that) */
     DC_vPrepareDCsForBlitEx(dc, &rcLockRect, NULL, NULL, DCPREP_ACCUM_DEST);
