@@ -1199,7 +1199,6 @@ PspTerminateThreadByPointer(IN PETHREAD Thread,
 {
     PKAPC Apc;
     NTSTATUS Status = STATUS_SUCCESS;
-    ULONG Flags;
     PAGED_CODE();
     PSTRACE(PS_KILL_DEBUG, "Thread: %p ExitStatus: %d\n", Thread, ExitStatus);
     PSREFTRACE(Thread);
@@ -1244,12 +1243,9 @@ PspTerminateThreadByPointer(IN PETHREAD Thread,
     Apc = ExAllocatePoolWithTag(NonPagedPool, sizeof(KAPC), TAG_TERMINATE_APC);
     if (!Apc) return STATUS_INSUFFICIENT_RESOURCES;
 
-    /* Set the Terminated Flag */
-    Flags = Thread->CrossThreadFlags | CT_TERMINATED_BIT;
-
-    /* Set it, and check if it was already set while we were running */
-    if (!(InterlockedExchange((PLONG)&Thread->CrossThreadFlags, Flags) &
-          CT_TERMINATED_BIT))
+    /* Set the Terminated Flag atomically (a bit another thread sets at the same time stays set),
+       and check if it was already set while we were running */
+    if (!(PspSetCrossThreadFlag(Thread, CT_TERMINATED_BIT) & CT_TERMINATED_BIT))
     {
         /* Initialize a Kernel Mode APC to Kill the Thread */
         KeInitializeApc(Apc,
@@ -1336,7 +1332,6 @@ PspTerminateCurrentProcessDeferred(IN NTSTATUS ExitStatus)
     PETHREAD CurrentThread = PsGetCurrentThread();
     PETHREAD Thread;
     PKAPC Apc;
-    ULONG Flags;
     PAGED_CODE();
 
     /* Record the status before any thread is told to exit */
@@ -1359,10 +1354,8 @@ PspTerminateCurrentProcessDeferred(IN NTSTATUS ExitStatus)
     Apc = ExAllocatePoolWithTag(NonPagedPool, sizeof(KAPC), TAG_TERMINATE_APC);
     if (!Apc) return STATUS_INSUFFICIENT_RESOURCES;
 
-    /* Set the Terminated flag, unless somebody already did */
-    Flags = CurrentThread->CrossThreadFlags | CT_TERMINATED_BIT;
-    if (!(InterlockedExchange((PLONG)&CurrentThread->CrossThreadFlags, Flags) &
-          CT_TERMINATED_BIT))
+    /* Set the Terminated flag atomically, unless somebody already did */
+    if (!(PspSetCrossThreadFlag(CurrentThread, CT_TERMINATED_BIT) & CT_TERMINATED_BIT))
     {
         /* Initialize the kill APC and queue it to ourselves */
         KeInitializeApc(Apc,
