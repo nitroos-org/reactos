@@ -171,9 +171,24 @@ HidClass_Create(
     //
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
+    //
+    // check access rights
+    //
     DPRINT("ShareAccess %x\n", IoStack->Parameters.Create.ShareAccess);
     DPRINT("Options %x\n", IoStack->Parameters.Create.Options);
     DPRINT("DesiredAccess %x\n", IoStack->Parameters.Create.SecurityContext->DesiredAccess);
+    if (PDODeviceExtension->BlockOpenCount ||
+        (PDODeviceExtension->OpenCount && (IoStack->Parameters.Create.ShareAccess == 0)) ||
+        (PDODeviceExtension->BlockReadCount && (IoStack->Parameters.Create.ShareAccess & FILE_READ_DATA)) ||
+        (PDODeviceExtension->BlockWriteCount && (IoStack->Parameters.Create.ShareAccess & FILE_WRITE_DATA)) ||
+        (PDODeviceExtension->OpenReadCount && !(IoStack->Parameters.Create.ShareAccess & FILE_SHARE_READ)) ||
+        (PDODeviceExtension->OpenWriteCount && !(IoStack->Parameters.Create.ShareAccess & FILE_SHARE_WRITE)))
+    {
+        DPRINT("[HIDCLASS] Failing opening due to sharing violation\n");
+        Irp->IoStatus.Status = STATUS_SHARING_VIOLATION;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SHARING_VIOLATION;
+    }
 
     //
     // allocate context
@@ -198,6 +213,19 @@ HidClass_Create(
     InitializeListHead(&Context->ReadPendingIrpListHead);
     InitializeListHead(&Context->IrpCompletedListHead);
     KeInitializeEvent(&Context->IrpReadComplete, NotificationEvent, FALSE);
+    Context->DesiredAccess = IoStack->Parameters.Create.SecurityContext->DesiredAccess;
+    Context->ShareAccess = IoStack->Parameters.Create.ShareAccess;
+    Context->DeviceExtension->OpenCount++;
+    if (Context->ShareAccess == 0)
+        PDODeviceExtension->BlockOpenCount++;
+    if (!(Context->ShareAccess & FILE_SHARE_READ))
+        PDODeviceExtension->BlockReadCount++;
+    if (!(Context->ShareAccess & FILE_SHARE_WRITE))
+        PDODeviceExtension->BlockWriteCount++;
+    if (Context->DesiredAccess & FILE_READ_DATA)
+        PDODeviceExtension->OpenReadCount++;
+    if (Context->DesiredAccess & FILE_WRITE_DATA)
+        PDODeviceExtension->OpenWriteCount++;
 
     //
     // store context
@@ -281,6 +309,21 @@ HidClass_Close(
     IrpContext->StopInProgress = TRUE;
 
     //
+    // decrease open counts
+    //
+    IrpContext->DeviceExtension->OpenCount--;
+    if (IrpContext->ShareAccess == 0)
+        IrpContext->DeviceExtension->BlockOpenCount--;
+    if (!(IrpContext->ShareAccess & FILE_SHARE_READ))
+        IrpContext->DeviceExtension->BlockReadCount--;
+    if (!(IrpContext->ShareAccess & FILE_SHARE_WRITE))
+        IrpContext->DeviceExtension->BlockWriteCount--;
+    if (IrpContext->DesiredAccess & FILE_READ_DATA)
+        IrpContext->DeviceExtension->OpenReadCount--;
+    if (IrpContext->DesiredAccess & FILE_WRITE_DATA)
+        IrpContext->DeviceExtension->OpenWriteCount--;
+
+    //
     // release lock
     //
     KeReleaseSpinLock(&IrpContext->Lock, OldLevel);
@@ -359,7 +402,7 @@ HidClass_ReadCompleteIrp(
     KIRQL OldLevel;
     PUCHAR Address;
     ULONG Offset;
-    ULONG CopyLength, DestinationLength;
+    ULONG CopyLength, DestinationLength, ReportLength;
     PHIDP_COLLECTION_DESC CollectionDescription;
     PHIDP_REPORT_IDS ReportDescription;
     BOOLEAN IsEmpty;
@@ -391,7 +434,7 @@ HidClass_ReadCompleteIrp(
             //
             // reports may have a report id prepended
             //
-            Offset = 0;
+            Offset = IrpContext->HasReportID ? 1 : 0;
 
             //
             // get collection description
@@ -413,8 +456,16 @@ HidClass_ReadCompleteIrp(
                 //
                 // calculate offset
                 //
-                Offset = CollectionDescription->InputLength - ReportDescription->InputLength;
+                Offset += CollectionDescription->InputLength - ReportDescription->InputLength;
             }
+
+            //
+            // the report of this collection, read into a buffer sized for the longest report
+            // of the device
+            //
+            ReportLength = IrpContext->InputReportBufferLength;
+            if (ReportDescription && ReportDescription->InputLength < ReportLength)
+                ReportLength = ReportDescription->InputLength;
 
             //
             // the lengths come from the device's report descriptor: place the
@@ -426,14 +477,14 @@ HidClass_ReadCompleteIrp(
             if (HidClass_PlaceInputReport(Address, DestinationLength, Offset,
                                           IrpContext->InputReportBuffer,
                                           (ULONG)Irp->IoStatus.Information,
-                                          IrpContext->InputReportBufferLength,
+                                          ReportLength,
                                           &CopyLength))
             {
                 Irp->IoStatus.Information = CopyLength;
             }
             else
             {
-                DPRINT1("[HIDCLASS] Report does not fit the read buffer (offset %lu length %lu buffer %lu)\n", Offset, IrpContext->InputReportBufferLength, DestinationLength);
+                DPRINT1("[HIDCLASS] Report does not fit the read buffer (offset %lu length %lu buffer %lu)\n", Offset, ReportLength, DestinationLength);
                 Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
                 Irp->IoStatus.Information = 0;
             }
@@ -620,6 +671,8 @@ HidClass_BuildIrp(
     RtlZeroMemory(IrpContext, sizeof(HIDCLASS_IRP_CONTEXT));
     IrpContext->OriginalIrp = RequestIrp;
     IrpContext->FileOp = Context;
+    IrpContext->HasReportID = PDODeviceExtension->FDODeviceExtension->Common.DeviceDescription.ReportIDsLength != 0 &&
+                              PDODeviceExtension->FDODeviceExtension->Common.DeviceDescription.ReportIDs[0].ReportID != 0;
 
     //
     // get collection description
@@ -653,9 +706,9 @@ HidClass_BuildIrp(
     }
 
     //
-    // store report length
+    // get maximum report length for this device
     //
-    IrpContext->InputReportBufferLength = ReportDescription->InputLength;
+    IrpContext->InputReportBufferLength = PDODeviceExtension->FDODeviceExtension->MaxReportLength;
 
     //
     // allocate buffer
@@ -826,6 +879,27 @@ HidClass_Read(
     return STATUS_PENDING;
 }
 
+static
+NTSTATUS
+NTAPI
+HidClass_WriteCompletion(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp,
+    IN PVOID Context)
+{
+    NTSTATUS Status = Irp->IoStatus.Status;
+
+    DPRINT("[HIDCLASS] HidClass_WriteCompletion(Irp %p)\n", Irp);
+
+    ASSERT(Irp->UserBuffer);
+    ExFreePoolWithTag(Irp->UserBuffer, HIDCLASS_TAG);
+    Irp->UserBuffer = NULL; // not strictly required
+
+    if (Irp->PendingReturned)
+        IoMarkIrpPending(Irp);
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 HidClass_Write(
@@ -835,14 +909,14 @@ HidClass_Write(
     PIO_STACK_LOCATION IoStack;
     PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension;
     PHIDP_REPORT_IDS ReportIds;
-    PIRP SubIrp;
-    KEVENT Event;
-    IO_STATUS_BLOCK IoStatusBlock;
-    HID_XFER_PACKET XferPacket;
-    PUCHAR Report = NULL;
+    PHID_XFER_PACKET XferPacket = NULL;
+    PUCHAR Buffer, Report;
+    BOOLEAN Probe;
     NTSTATUS Status;
     ULONG Length, Index, OutputLength = 0;
     UCHAR ReportId = 0;
+
+    DPRINT("[HIDCLASS] HidClass_Write(Irp %p)\n", Irp);
 
     PDODeviceExtension = DeviceObject->DeviceExtension;
     if (PDODeviceExtension->Common.IsFDO)
@@ -851,6 +925,9 @@ HidClass_Write(
         goto Done;
     }
 
+    //
+    // get current stack location
+    //
     IoStack = IoGetCurrentIrpStackLocation(Irp);
     Length = IoStack->Parameters.Write.Length;
     if (Length < 1)
@@ -860,14 +937,41 @@ HidClass_Write(
     }
 
     //
-    // the buffer of a write to a collection is used as is by the request (the device is neither
-    // buffered nor direct): the pointer of a user mode caller must not reach the bus driver
+    // a driver above us (kbdhid) passes the report in an MDL. Otherwise the buffer of a write to a
+    // collection is used as is by the request (the device is neither buffered nor direct): the
+    // pointer of a user mode caller must not reach the bus driver
     //
+    if (Irp->MdlAddress)
+    {
+        if (MmGetMdlByteCount(Irp->MdlAddress) < Length)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Done;
+        }
+        Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+        if (!Buffer)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Done;
+        }
+        Probe = FALSE;
+    }
+    else
+    {
+        Buffer = Irp->UserBuffer;
+        Probe = (Irp->RequestorMode != KernelMode);
+    }
+    if (!Buffer)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Done;
+    }
+
     _SEH2_TRY
     {
-        if (Irp->RequestorMode != KernelMode)
-            ProbeForRead(Irp->UserBuffer, 1, 1);
-        ReportId = *(volatile UCHAR *)Irp->UserBuffer;
+        if (Probe)
+            ProbeForRead(Buffer, 1, 1);
+        ReportId = *(volatile UCHAR *)Buffer;
         Status = STATUS_SUCCESS;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -901,18 +1005,22 @@ HidClass_Write(
         goto Done;
     }
 
-    Report = ExAllocatePoolWithTag(NonPagedPool, OutputLength, HIDCLASS_TAG);
-    if (!Report)
+    //
+    // the transfer packet and a copy of the report in one allocation, freed by the completion
+    //
+    XferPacket = ExAllocatePoolWithTag(NonPagedPool, sizeof(*XferPacket) + OutputLength, HIDCLASS_TAG);
+    if (!XferPacket)
     {
         Status = STATUS_INSUFFICIENT_RESOURCES;
         goto Done;
     }
+    Report = (PUCHAR)(XferPacket + 1);
 
     _SEH2_TRY
     {
-        if (Irp->RequestorMode != KernelMode)
-            ProbeForRead(Irp->UserBuffer, OutputLength, 1);
-        RtlCopyMemory(Report, Irp->UserBuffer, OutputLength);
+        if (Probe)
+            ProbeForRead(Buffer, OutputLength, 1);
+        RtlCopyMemory(Report, Buffer, OutputLength);
         Status = STATUS_SUCCESS;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -923,42 +1031,62 @@ HidClass_Write(
     if (!NT_SUCCESS(Status))
         goto Done;
 
-    RtlZeroMemory(&XferPacket, sizeof(XferPacket));
-    XferPacket.reportBufferLen = OutputLength;
-    XferPacket.reportBuffer = Report;
-    XferPacket.reportId = Report[0];
+    //
+    // the report, with its report id byte in front (the minidriver leaves the byte out for a
+    // device without report ids, as the USB request needs it)
+    //
+    RtlZeroMemory(XferPacket, sizeof(*XferPacket));
+    XferPacket->reportBufferLen = OutputLength;
+    XferPacket->reportBuffer = Report;
+    XferPacket->reportId = Report[0];
 
-    /* the report goes to the minidriver of the device, like a read does: sending it to the
-       device object below the HID FDO would hand it to the bus driver */
-    KeInitializeEvent(&Event, SynchronizationEvent, FALSE);
-    SubIrp = IoBuildDeviceIoControlRequest(
-        IOCTL_HID_WRITE_REPORT,
-        PDODeviceExtension->FDODeviceObject,
-        NULL, 0,
-        NULL, 0,
-        TRUE,
-        &Event,
-        &IoStatusBlock);
-    if (!SubIrp)
-    {
-        Status = STATUS_INSUFFICIENT_RESOURCES;
-        goto Done;
-    }
-    SubIrp->UserBuffer = &XferPacket;
-    IoSetNextIrpStackLocation(SubIrp);
-    IoGetCurrentIrpStackLocation(SubIrp)->DeviceObject = PDODeviceExtension->FDODeviceObject;
-    Status = PDODeviceExtension->Common.DriverExtension->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL](PDODeviceExtension->FDODeviceObject, SubIrp);
-    if (Status == STATUS_PENDING)
-    {
-        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
-        Status = IoStatusBlock.Status;
-    }
+    //
+    // the request itself goes to the minidriver of the device, like a read does: sending it to
+    // the device object below the HID FDO would hand it to the bus driver
+    //
+    IoStack = IoGetNextIrpStackLocation(Irp);
+    IoStack->MajorFunction = IRP_MJ_INTERNAL_DEVICE_CONTROL;
+    IoStack->Parameters.DeviceIoControl.IoControlCode = IOCTL_HID_WRITE_REPORT;
+    IoStack->Parameters.DeviceIoControl.InputBufferLength = sizeof(*XferPacket);
+    IoStack->Parameters.DeviceIoControl.OutputBufferLength = 0;
+    IoStack->DeviceObject = PDODeviceExtension->FDODeviceObject;
+    Irp->UserBuffer = XferPacket;
+
+    //
+    // set completion routine
+    //
+    IoSetCompletionRoutine(Irp,
+                           HidClass_WriteCompletion,
+                           NULL,
+                           TRUE,
+                           TRUE,
+                           TRUE);
+
+    //
+    // make next location current
+    //
+    IoSetNextIrpStackLocation(Irp);
+
+    //
+    // mark irp pending
+    //
+    IoMarkIrpPending(Irp);
+
+    //
+    // let's dispatch the request
+    //
+    PDODeviceExtension->Common.DriverExtension->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL](PDODeviceExtension->FDODeviceObject, Irp);
+
+    //
+    // complete
+    //
+    return STATUS_PENDING;
 
 Done:
-    if (Report)
-        ExFreePoolWithTag(Report, HIDCLASS_TAG);
+    if (XferPacket)
+        ExFreePoolWithTag(XferPacket, HIDCLASS_TAG);
     Irp->IoStatus.Status = Status;
-    Irp->IoStatus.Information = NT_SUCCESS(Status) ? OutputLength : 0;
+    Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
     return Status;
 }

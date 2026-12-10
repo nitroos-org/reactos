@@ -396,6 +396,7 @@ HidClassFDO_StartDevice(
 {
     NTSTATUS Status;
     PHIDCLASS_FDO_EXTENSION FDODeviceExtension;
+    ULONG Index;
 
     //
     // get device extension
@@ -450,6 +451,20 @@ HidClassFDO_StartDevice(
         Irp->IoStatus.Status = Status;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return Status;
+    }
+
+    //
+    // get maximum size of input report as the device sends it: the input length of a report
+    // description has the report id byte only when the device uses report ids (the length of
+    // a collection description always has one, as Windows prepends it). hidparser does not
+    // fill in the report ids (ReportIDs[0].ReportID is always 0), so they cannot tell
+    //
+    FDODeviceExtension->MaxReportLength = 0;
+    for (Index = 0; Index < FDODeviceExtension->Common.DeviceDescription.ReportIDsLength; Index++)
+    {
+        ULONG ReportLength = FDODeviceExtension->Common.DeviceDescription.ReportIDs[Index].InputLength;
+        if (ReportLength > FDODeviceExtension->MaxReportLength)
+            FDODeviceExtension->MaxReportLength = ReportLength;
     }
 
     //
@@ -620,11 +635,22 @@ HidClassFDO_DeviceRelations(
     Irp->IoStatus.Status = Status;
     Irp->IoStatus.Information = (ULONG_PTR)DeviceRelations;
 
-    //
-    // complete request
-    //
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return Status;
+    if (NT_SUCCESS(Status))
+    {
+        //
+        // let lower drivers also add some PDOs
+        //
+        IoCopyCurrentIrpStackLocationToNext(Irp);
+        return HidClassFDO_DispatchRequest(DeviceObject, Irp);
+    }
+    else
+    {
+        //
+        // complete request
+        //
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return Status;
+    }
 }
 
 NTSTATUS
