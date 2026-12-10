@@ -210,6 +210,36 @@ GreRedirPresent(
     return RedirScreenCopy(psurf, prgnScreen, xWnd, yWnd, TRUE);
 }
 
+/*
+ * The whole screen becomes black (a desktop switch: what the desktop left showed is not for the next one to read).
+ * A zeroed surface of the screen's size is copied onto the screen (as a present, without a DC: a DC of the caller
+ * is blind when its desktop lacks the input).
+ */
+VOID
+NTAPI
+GreClearScreen(VOID)
+{
+    PPDEVOBJ ppdev;
+    LONG cx, cy;
+    PSURFACE psurf;
+    PREGION prgn;
+
+    if (!gpmdev || !(ppdev = gpmdev->ppdevGlobal) || !ppdev->pSurface)
+        return;
+    cx = ppdev->pSurface->SurfObj.sizlBitmap.cx;
+    cy = ppdev->pSurface->SurfObj.sizlBitmap.cy;
+    psurf = GreRedirCreateSurface(cx, cy, NULL);
+    if (!psurf)
+        return;
+    prgn = IntSysCreateRectpRgn(0, 0, cx, cy);
+    if (prgn)
+    {
+        GreRedirPresent(psurf, prgn, 0, 0);
+        REGION_Delete(prgn);
+    }
+    GreRedirDeleteSurface(psurf);
+}
+
 /* Copies what the screen shows of a window (prgnScreen) into its new surface */
 BOOL
 NTAPI

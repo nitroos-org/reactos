@@ -4405,6 +4405,12 @@ NtUserSwitchDesktop(HDESK hdesk)
     /* Window redirection: no composed pixels of the old input desktop are kept */
     UserRedirFreeFrameBuffer();
 
+    /* The screen still holds the picture of the desktop left; a window of the new desktop that does not erase
+       (no class brush, WM_ERASEBKGND returns 1) would leave it there for any program to read. The new desktop is
+       repainted right after (bRedrawDesktop), so the screen starts black, as measured on Windows. */
+    if (bRedrawDesktop && pdeskOldInput)
+        GreClearScreen();
+
     /* Show the new desktop window */
     co_IntShowDesktop(pdesk, UserGetSystemMetrics(SM_CXSCREEN), UserGetSystemMetrics(SM_CYSCREEN), bRedrawDesktop);
     if (bFirstOnLiveDisplay)
