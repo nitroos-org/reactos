@@ -1214,91 +1214,99 @@ LdrpRunInitializeRoutines(IN PCONTEXT Context OPTIONAL)
     InitQueue.Prev = LdrpInitQueue;
     LdrpInitQueue = &InitQueue;
 
-    /* Loop */
-    i = 0;
-    while (i < Count)
+    /* A routine of a module can raise an exception that the caller of the load handles (a break on the load of a
+       module, an exception in the activation context code): the state of this run goes either way, or the next load
+       finds a queue in a dead frame and a thread that is still a top level loader */
+    _SEH2_TRY
     {
-        /* Get an entry; one that a nested load already initialized (LdrpInitializePendingEntry) is gone */
-        LdrEntry = LdrRootEntry[i];
-
-        /* Move to next entry */
-        i++;
-        if (!LdrEntry) continue;
-
-        /* A nested load ran it early, and it (or a module it imports) failed */
-        if (LDRP_INIT_HAS_FAILED(LdrEntry))
+        /* Loop */
+        i = 0;
+        while (i < Count)
         {
-            Status = STATUS_DLL_INIT_FAILED;
-            goto Quickie;
+            /* Get an entry; one that a nested load already initialized (LdrpInitializePendingEntry) is gone */
+            LdrEntry = LdrRootEntry[i];
+
+            /* Move to next entry */
+            i++;
+            if (!LdrEntry) continue;
+
+            /* A nested load ran it early, and it (or a module it imports) failed */
+            if (LDRP_INIT_HAS_FAILED(LdrEntry))
+            {
+                Status = STATUS_DLL_INIT_FAILED;
+                _SEH2_LEAVE;
+            }
+
+            /* Claim it before its routine runs, so that a load made from there does not run it again */
+            LdrRootEntry[i - 1] = NULL;
+
+            /* FIXME: Verify NX Compat */
+
+            /* A module that a routine of an outer run loads can import modules that run has not reached yet:
+               those first (only a nested run can have such imports) */
+            Status = InitQueue.Prev ? LdrpInitializePendingImports(LdrEntry, &InitQueue) : STATUS_SUCCESS;
+            if (NT_SUCCESS(Status)) Status = LdrpInitializeEntry(LdrEntry, Context);
+            if (!NT_SUCCESS(Status)) _SEH2_LEAVE;
         }
 
-        /* Claim it before its routine runs, so that a load made from there does not run it again */
-        LdrRootEntry[i - 1] = NULL;
-
-        /* FIXME: Verify NX Compat */
-
-        /* A module that a routine of an outer run loads can import modules that run has not reached yet:
-           those first (only a nested run can have such imports) */
-        Status = InitQueue.Prev ? LdrpInitializePendingImports(LdrEntry, &InitQueue) : STATUS_SUCCESS;
-        if (NT_SUCCESS(Status)) Status = LdrpInitializeEntry(LdrEntry, Context);
-        if (!NT_SUCCESS(Status)) goto Quickie;
-    }
-
-    /* Loop in order */
-    ListHead = &Peb->Ldr->InInitializationOrderModuleList;
-    NextEntry = NextEntry->Flink;
-    while (NextEntry != ListHead)
-    {
-        /* Get the Data Entry */
-        LdrEntry = CONTAINING_RECORD(NextEntry, LDR_DATA_TABLE_ENTRY, InInitializationOrderLinks);
-
-        /* FIXME: Verify NX Compat */
-        // LdrpCheckNXCompatibility()
-
-        /* Next entry */
+        /* Loop in order */
+        ListHead = &Peb->Ldr->InInitializationOrderModuleList;
         NextEntry = NextEntry->Flink;
-    }
-
-    /* Check for TLS */
-    if (LdrpImageHasTls && Context)
-    {
-        /* Set up the Act Ctx */
-        ActCtx.Size = sizeof(ActCtx);
-        ActCtx.Format = 1;
-        RtlZeroMemory(&ActCtx.Frame, sizeof(RTL_ACTIVATION_CONTEXT_STACK_FRAME));
-
-        /* Activate the ActCtx */
-        RtlActivateActivationContextUnsafeFast(&ActCtx,
-                                               LdrpImageEntry->EntryPointActivationContext);
-
-        _SEH2_TRY
+        while (NextEntry != ListHead)
         {
-            /* Do TLS callbacks */
-            LdrpCallTlsInitializers(LdrpImageEntry, DLL_PROCESS_ATTACH);
+            /* Get the Data Entry */
+            LdrEntry = CONTAINING_RECORD(NextEntry, LDR_DATA_TABLE_ENTRY, InInitializationOrderLinks);
+
+            /* FIXME: Verify NX Compat */
+            // LdrpCheckNXCompatibility()
+
+            /* Next entry */
+            NextEntry = NextEntry->Flink;
         }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+
+        /* Check for TLS */
+        if (LdrpImageHasTls && Context)
         {
-            /* Do nothing */
+            /* Set up the Act Ctx */
+            ActCtx.Size = sizeof(ActCtx);
+            ActCtx.Format = 1;
+            RtlZeroMemory(&ActCtx.Frame, sizeof(RTL_ACTIVATION_CONTEXT_STACK_FRAME));
+
+            /* Activate the ActCtx */
+            RtlActivateActivationContextUnsafeFast(&ActCtx,
+                                                   LdrpImageEntry->EntryPointActivationContext);
+
+            _SEH2_TRY
+            {
+                /* Do TLS callbacks */
+                LdrpCallTlsInitializers(LdrpImageEntry, DLL_PROCESS_ATTACH);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                /* Do nothing */
+            }
+            _SEH2_END;
+
+            /* Deactivate the ActCtx */
+            RtlDeactivateActivationContextUnsafeFast(&ActCtx);
         }
-        _SEH2_END;
-
-        /* Deactivate the ActCtx */
-        RtlDeactivateActivationContextUnsafeFast(&ActCtx);
     }
-
-Quickie:
-    /* Restore old TEB */
-    LdrpTopLevelDllBeingLoadedTeb = OldTldTeb;
-
-    /* The queue ends with this run */
-    if (LdrpInitQueue == &InitQueue) LdrpInitQueue = InitQueue.Prev;
-
-    /* Check if the array is in the heap */
-    if (LdrRootEntry != LocalArray)
+    _SEH2_FINALLY
     {
-        /* Free the array */
-        RtlFreeHeap(LdrpHeap, 0, LdrRootEntry);
+        /* Restore old TEB */
+        LdrpTopLevelDllBeingLoadedTeb = OldTldTeb;
+
+        /* The queue ends with this run */
+        if (LdrpInitQueue == &InitQueue) LdrpInitQueue = InitQueue.Prev;
+
+        /* Check if the array is in the heap */
+        if (LdrRootEntry != LocalArray)
+        {
+            /* Free the array */
+            RtlFreeHeap(LdrpHeap, 0, LdrRootEntry);
+        }
     }
+    _SEH2_END;
 
     /* Return to caller */
     DPRINT("LdrpRunInitializeRoutines() done\n");
