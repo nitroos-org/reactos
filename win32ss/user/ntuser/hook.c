@@ -1910,7 +1910,8 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
              HookId == WH_SHELL ||
              HookId == WH_FOREGROUNDIDLE ||
              HookId == WH_CALLWNDPROCRET ||
-             HookId == WH_KEYBOARD) )
+             HookId == WH_KEYBOARD ||
+             HookId == WH_MOUSE) )
        {
           ERR("Global hook needs hMod HookId: %d\n",HookId);
           EngSetLastError(ERROR_HOOK_NEEDS_HMOD);

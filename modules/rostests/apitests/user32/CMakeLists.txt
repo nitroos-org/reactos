@@ -80,6 +80,7 @@ list(APPEND SOURCE
     HookChainUnhookUaf.c
     ForegroundIdleHook.c
     HookFamilies.c
+    GlobalHookModule.c
     HungWindow.c
     WindowMoveSubtree.c
     WindowNestingLimit.c
