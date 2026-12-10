@@ -53,6 +53,7 @@ extern void func_ChangeDisplaySettings(void);
 extern void func_CreateDialog(void);
 extern void func_CreateIconFromResourceEx(void);
 extern void func_CreateWindowEx(void);
+extern void func_CreateWindowAtomNotRegistered(void);
 extern void func_DdeDataWithoutHandle(void);
 extern void func_DeferWindowPos(void);
 extern void func_DestroyCursorIcon(void);
@@ -335,6 +336,7 @@ const struct test winetest_testlist[] =
     { "CreateDialog", func_CreateDialog },
     { "CreateIconFromResourceEx", func_CreateIconFromResourceEx },
     { "CreateWindowEx", func_CreateWindowEx },
+    { "CreateWindowAtomNotRegistered", func_CreateWindowAtomNotRegistered },
     { "DdeDataWithoutHandle", func_DdeDataWithoutHandle },
     { "DeferWindowPos", func_DeferWindowPos },
     { "DestroyCursorIcon", func_DestroyCursorIcon },

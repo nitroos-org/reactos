@@ -78,6 +78,7 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     SIZE_T GuaranteedSize, StackSize, RegionSize;
     PVOID GuardAddress, LowestGuard;
     ULONG GuardCount, GuardPages;
+    BOOLEAN CommitFailed;
     NTSTATUS Status;
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
     PTEB32 GuestTeb = NULL;
@@ -224,6 +225,7 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         /* The guest exception and callback code assumes the single guard page of a 32-bit stack */
         if (GuestTeb) GuardPages = 1;
 #endif
+        CommitFailed = FALSE;
         for (GuardCount = 1; GuardCount < GuardPages; GuardCount++)
         {
             GuardAddress = (PVOID)((ULONG_PTR)NextStackAddress - GuardCount * PAGE_SIZE);
@@ -236,7 +238,36 @@ MiCheckForUserStackOverflow(IN PVOID Address,
                                              &RegionSize,
                                              MEM_COMMIT,
                                              PAGE_READWRITE | PAGE_GUARD);
-            if (!NT_SUCCESS(Status) && (Status != STATUS_ALREADY_COMMITTED)) break;
+            if (!NT_SUCCESS(Status) && (Status != STATUS_ALREADY_COMMITTED))
+            {
+                CommitFailed = TRUE;
+                break;
+            }
+        }
+
+        if (CommitFailed)
+        {
+            /*
+             * The commit limit stops the guard region from being armed in full. The stack would run out of
+             * committed pages at the next guard page, and the exception dispatch of the thread (the kernel
+             * writes the context below the stack pointer, ntdll then runs the handlers there) needs committed
+             * pages below it. So raise the overflow now, with the guard pages that are armed given to the
+             * dispatch as ordinary stack: they are committed already and cost nothing more.
+             */
+            GuardAddress = (PVOID)((ULONG_PTR)NextStackAddress - (GuardCount - 1) * PAGE_SIZE);
+            RegionSize = GuardCount * PAGE_SIZE;
+            Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
+                                             &GuardAddress,
+                                             0,
+                                             &RegionSize,
+                                             MEM_COMMIT,
+                                             PAGE_READWRITE);
+            if (NT_SUCCESS(Status) || (Status == STATUS_ALREADY_COMMITTED))
+            {
+                Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)NextStackAddress - (GuardCount - 1) * PAGE_SIZE);
+            }
+            DPRINT1("Guard region cannot be armed in full: stack overflow with %lu pages left\n", GuardCount);
+            return STATUS_STACK_OVERFLOW;
         }
 
         /* We did it! */

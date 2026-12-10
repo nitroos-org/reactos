@@ -1086,6 +1086,9 @@ AppendChainLink(
     return Record->Data.CNAME.pNameHost != NULL;
 }
 
+/* The links of a CNAME chain that one query follows, one query per link (a chain of 40 links is answered by Windows) */
+#define CNAME_LOOP_MAX 64
+
 /* The name the next records of the answer are owned by: the target of the last link of the chain, else the name */
 static
 PCWSTR
@@ -1531,7 +1534,7 @@ QueryAaaa(LPCWSTR Name,
 
     CurrentName = AnsiName;
     Status = ERROR_FILE_NOT_FOUND;
-    for (CNameLoop = 0; CNameLoop < 16; CNameLoop++)
+    for (CNameLoop = 0; CNameLoop < CNAME_LOOP_MAX; CNameLoop++)
     {
         adns_error = adns_synchronous(astate, CurrentName, adns_r_aaaa, quflags, &answer);
         if (adns_error != adns_s_ok || answer == NULL)
@@ -1938,7 +1941,7 @@ QueryTyped(LPCWSTR Name,
 
     CurrentName = AnsiName;
     Status = ERROR_FILE_NOT_FOUND;
-    for (CNameLoop = 0; CNameLoop < 16; CNameLoop++)
+    for (CNameLoop = 0; CNameLoop < CNAME_LOOP_MAX; CNameLoop++)
     {
         adns_error = adns_synchronous(astate, CurrentName, Rrtype, quflags, &answer);
         if (adns_error != adns_s_ok || answer == NULL)
@@ -2158,7 +2161,6 @@ Query_Main(LPCWSTR Name,
         * CNAME loops.
         */
 
-#define CNAME_LOOP_MAX 16
 
         CurrentName = AnsiName;
 
