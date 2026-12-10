@@ -356,6 +356,9 @@ static RPC_STATUS process_bind_packet(RpcConnection *conn, RpcPktBindHdr *hdr,
                                          &auth_length_out);
     if (status != RPC_S_OK)
         response = handle_bind_error(conn, status);
+    /* the answer carries the call id of the bind (a client matches the two) */
+    if (response)
+        response->common.call_id = hdr->common.call_id;
     if (response)
         status = RPCRT4_SendWithAuth(conn, response, NULL, 0, auth_data_out, auth_length_out);
     else
@@ -459,6 +462,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     /* FIXME: should send BindNack instead */
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        status);
+    if (response) response->common.call_id = hdr->common.call_id;
 
     RPCRT4_Send(conn, response, NULL, 0);
     free(response);
@@ -476,6 +480,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     WARN("interface %s no longer registered, returning fault packet\n", debugstr_guid(&conn->ActiveInterface.SyntaxGUID));
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        NCA_S_UNK_IF);
+    if (response) response->common.call_id = hdr->common.call_id;
 
     RPCRT4_Send(conn, response, NULL, 0);
     free(response);
@@ -485,6 +490,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
   if (status != RPC_S_OK) {
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        RPC2NCA_STATUS(status));
+    if (response) response->common.call_id = hdr->common.call_id;
 
     RPCRT4_Send(conn, response, NULL, 0);
     free(response);
@@ -509,6 +515,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
       WARN("invalid procnum (%d/%d)\n", msg->ProcNum, sif->If->DispatchTable->DispatchTableCount);
       response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                          NCA_S_OP_RNG_ERROR);
+    if (response) response->common.call_id = hdr->common.call_id;
 
       RPCRT4_Send(conn, response, NULL, 0);
       free(response);
@@ -540,6 +547,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
       status = GetExceptionCode();
     response = RPCRT4_BuildFaultHeader(msg->DataRepresentation,
                                        RPC2NCA_STATUS(status));
+    if (response) response->common.call_id = hdr->common.call_id;
   } __ENDTRY
     RPCRT4_SetThreadCurrentCallHandle(NULL);
 
@@ -548,8 +556,11 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     RpcServerAssoc_ReleaseContextHandle(conn->server_binding->Assoc, context_handle, TRUE);
 
   if (!exception)
+  {
     response = RPCRT4_BuildResponseHeader(msg->DataRepresentation,
                                           msg->BufferLength);
+    if (response) response->common.call_id = hdr->common.call_id;
+  }
 
   /* send response packet */
   if (response) {
