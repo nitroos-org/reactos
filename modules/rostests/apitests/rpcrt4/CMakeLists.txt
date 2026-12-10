@@ -17,15 +17,18 @@ list(APPEND SOURCE
     AppContainerClient.c
     appcontainer_client_srv.c
     autolisten.c
+    BindServerBounds.c
     conn_reuse.c
     generic_handle.c
     generic_handle_srv.c
     interface_access.c
     ntlm_auth.c
+    PduAuthLenBounds.c
     primitive_handle.c
     FirstPipeInstance.c
     RestrictedServerPipe.c
     SetAuthInfoRows.c
+    BindAckBounds.c
     ${CMAKE_CURRENT_BINARY_DIR}/appcontainer_client_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/appcontainer_client_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_c.c

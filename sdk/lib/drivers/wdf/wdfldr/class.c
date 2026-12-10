@@ -158,7 +158,7 @@ LibraryFindClientLocked(
 
     for (entry = LibModule->ClientsListHead.Flink; entry != &LibModule->ClientsListHead; entry = entry->Flink)
     {
-        pFoundClient = CONTAINING_RECORD(entry, CLIENT_MODULE, LibListEntry);
+        pFoundClient = CONTAINING_RECORD(entry, CLIENT_MODULE, LibraryListEntry);
         if (pFoundClient->Info == BindInfo)
             return pFoundClient;
     }
@@ -628,13 +628,13 @@ FindClassByServiceNameLocked(
 
     GetNameFromPath(ServicePath, &needleName);
 
-    if (IsListEmpty(&WdfLdrGlobals.LoadedModulesList))
+    if (IsListEmpty(&WdfLdrGlobals.LoadedModuleList))
     {
         goto end;
     }
 
-    for (libEntry = WdfLdrGlobals.LoadedModulesList.Flink;
-         libEntry != &WdfLdrGlobals.LoadedModulesList;
+    for (libEntry = WdfLdrGlobals.LoadedModuleList.Flink;
+         libEntry != &WdfLdrGlobals.LoadedModuleList;
          libEntry = libEntry->Flink)
     {
         pLibModule = CONTAINING_RECORD(libEntry, LIBRARY_MODULE, LibraryListEntry);
@@ -717,7 +717,7 @@ LibraryAddToClassListLocked(
     InsertHeadList(&LibModule->ClassListHead, &ClassModule->LibraryLinkage);
 
     DPRINT_VERBOSE(("Added class %wZ to library %wZ\n",
-                   &ClassModule->Service, &LibModule->ServicePath));
+                   &ClassModule->Service, &LibModule->Service));
 
     return result;
 }

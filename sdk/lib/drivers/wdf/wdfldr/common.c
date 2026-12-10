@@ -13,13 +13,13 @@ VOID
 FxLdrAcquireLoadedModuleLock(VOID)
 {
     KeEnterCriticalRegion();
-    ExAcquireResourceExclusiveLite(&WdfLdrGlobals.LoadedModulesListLock, TRUE);
+    ExAcquireResourceExclusiveLite(&WdfLdrGlobals.LoadedModuleListLock, TRUE);
 }
 
 VOID
 FxLdrReleaseLoadedModuleLock(VOID)
 {
-    ExReleaseResourceLite(&WdfLdrGlobals.LoadedModulesListLock);
+    ExReleaseResourceLite(&WdfLdrGlobals.LoadedModuleListLock);
     KeLeaveCriticalRegion();
 }
 

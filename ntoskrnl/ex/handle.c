@@ -18,6 +18,13 @@
 LIST_ENTRY HandleTableListHead;
 EX_PUSH_LOCK HandleTableListLock;
 
+/*
+ * The kernel debugger extension counts the handles of a process by reading this many entries of _HANDLE_TABLE.FreeLists
+ * (the typed PDB lays _HANDLE_TABLE out so that the one entry is our HandleCount, see ntoskrnl/pdbtypes.c). Our tables
+ * have a single counter.
+ */
+ULONG ExpFreeListCount;
+
 #define SizeOfHandle(x) (sizeof(HANDLE) * (x))
 #define INDEX_TO_HANDLE_VALUE(x) ((x) << HANDLE_TAG_BITS)
 
@@ -37,6 +44,9 @@ ExpInitializeHandleTables(VOID)
     /* Initialize the list of handle tables and the lock */
     InitializeListHead(&HandleTableListHead);
     ExInitializePushLock(&HandleTableListLock);
+
+    /* Set at run time: a constant that nothing reads is dropped by the linker, and the debugger needs the symbol */
+    ExpFreeListCount = 1;
 }
 
 PHANDLE_TABLE_ENTRY

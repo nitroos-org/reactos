@@ -69,8 +69,8 @@ do {                                                                           \
 
 typedef struct _WDF_LDR_GLOBALS {
     OSVERSIONINFOEXW OsVersion;
-    ERESOURCE LoadedModulesListLock;
-    LIST_ENTRY LoadedModulesList;
+    ERESOURCE LoadedModuleListLock;
+    LIST_ENTRY LoadedModuleList;
 } WDF_LDR_GLOBALS, *PWDF_LDR_GLOBALS;
 
 //
@@ -110,7 +110,7 @@ typedef struct _LIBRARY_MODULE {
     LONG              ClientRefCount;
     BOOLEAN           IsBootDriver;
     BOOLEAN           ImplicitlyLoaded;
-    UNICODE_STRING    ServicePath;
+    UNICODE_STRING    Service;
     UNICODE_STRING    ImageName;
     PVOID             ImageAddress;
     ULONG             ImageSize;
@@ -154,10 +154,10 @@ typedef struct _WDF_LOADER_INTERFACE_CLASS_BIND {
 
 
 typedef struct _CLIENT_MODULE {
-    LIST_ENTRY     LibListEntry;
+    LIST_ENTRY     LibraryListEntry;
     PVOID          Globals;
     PVOID          Context;
-    PVOID          ImageAddr;
+    PVOID          ImageAddress;
     ULONG          ImageSize;
     UNICODE_STRING ImageName;
     PWDF_BIND_INFO Info;
