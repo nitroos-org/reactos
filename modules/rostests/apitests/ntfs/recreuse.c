@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     NTFS: a freed MFT record is reused at once, and create/delete churn keeps the driver's pool flat
+ * PURPOSE:     NTFS: a freed MFT record is reused once its delete is committed, and create/delete churn keeps the driver's pool flat
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -24,18 +24,37 @@ static ULONGLONG CreateWithId(PCWSTR Path)
     return Id;
 }
 
+static LONGLONG NonPagedOfTag(ULONG Tag);
+
+/* A flush of the volume: everything changed on it before is committed (on ntfsng also written in place) when it returns. */
+static VOID Commit(HANDLE Vol)
+{
+    ok(FlushFileBuffers(Vol), "FlushFileBuffers of the volume failed: %lu\n", GetLastError());
+}
+
 /*
  * Windows 10 (22H2) gives a new file the record a file deleted just before had (with the next
- * sequence number), and the lowest free record when several are free.
+ * sequence number), and the lowest free record when several are free.  The files here are
+ * created and deleted with no commit in between, and so does ntfsng; a file whose creation was
+ * committed before its delete is different on ntfsng (the last rows).
  */
 START_TEST(NtfsRecordReuse)
 {
-    WCHAR Path[MAX_PATH], A[MAX_PATH], C[MAX_PATH], D[MAX_PATH];
+    WCHAR Path[MAX_PATH], A[MAX_PATH], C[MAX_PATH], D[MAX_PATH], V[8];
     ULONGLONG Prev = 0, Id, IdA = 0, IdC = 0, IdD = 0;
     ULONG i, Same = 0, Tries = 0, Attempt;
+    HANDLE Vol;
 
     if (!NtInit("NtfsRecordReuse"))
         return;
+    _snwprintf(V, RTL_NUMBER_OF(V), L"\\\\.\\%c:", NtTestDir()[0]);
+    Vol = CreateFileW(V, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (Vol == INVALID_HANDLE_VALUE)
+    {
+        skip("Opening %ls failed: %lu\n", V, GetLastError());
+        NtCleanup();
+        return;
+    }
     for (i = 0; i < 8; i++)
     {
         NtPath(Path, i & 1 ? L"odd.tmp" : L"even.tmp");
@@ -90,6 +109,45 @@ START_TEST(NtfsRecordReuse)
     ok(RECORD(IdD) != RECORD(IdA) || IdD >> 48 != IdA >> 48,
        "Record %I64u reused with the same sequence number %I64u\n", RECORD(IdD), IdD >> 48);
     ok(IdD >> 48 != 0, "The reused record has sequence number 0 (file ID 0x%I64x)\n", IdD);
+
+    /*
+     * ntfsng: a record freed by a delete that is not committed yet does not go to a new file.  The
+     * delete (the record marked free, the name taken out of the index) and the new file would reach
+     * the disk in one pass, and a power cut inside it could leave the old name pointing at the new
+     * file's record for a reader that does not replay ntfsng's journal (another system, a check that
+     * reads the disk as it is).  Windows reuses the record at once.  A commit of the driver's own
+     * between the delete and the create gives the record out legitimately: tried three times.  Once
+     * the delete is committed, the record is free again: the next file gets it, or a lower one that
+     * the same commit gave back.
+     */
+    if (NonPagedOfTag('cNTN') >= 0)
+    {
+        for (Attempt = 0; Attempt < 3; Attempt++)
+        {
+            IdA = CreateWithId(A);
+            Commit(Vol);
+            ok(DeleteFileW(A), "Deleting %ls failed: %lu\n", A, GetLastError());
+            IdD = CreateWithId(D);
+            DeleteFileW(D);
+            ok(IdA && IdD, "Creating the files failed\n");
+            if (RECORD(IdD) != RECORD(IdA))
+                break;
+            trace("Attempt %lu: the new file got record %I64u of the delete not committed yet\n", Attempt, RECORD(IdD));
+        }
+        ok(RECORD(IdD) != RECORD(IdA),
+           "The new file got record %I64u, freed by a delete that was not committed\n", RECORD(IdD));
+        Commit(Vol);
+        IdC = CreateWithId(C);
+        DeleteFileW(C);
+        /* the lowest free record: the one freed, or a lower one that the same commit gave back */
+        ok(IdC && RECORD(IdC) <= RECORD(IdA),
+           "After the commit the new file got record %I64u, above the freed %I64u\n", RECORD(IdC), RECORD(IdA));
+    }
+    else
+    {
+        skip("Not ntfsng: a record freed by a delete that is not committed may be reused\n");
+    }
+    CloseHandle(Vol);
     NtCleanup();
 }
 
@@ -127,7 +185,10 @@ static DWORD WINAPI StressThread(PVOID Param)
  * create) walks on through the MFT instead.  A lost update only misses one reuse until the next
  * delete, and the race window is a few instructions, so this does not fail reliably on that
  * alone; it fails reliably when reuse is broken under concurrency.  The bound allows for other
- * processes creating files meanwhile.
+ * processes creating files meanwhile.  ntfsng gives the record of a file whose creation was
+ * committed before its delete out only once the delete is in place: a commit of its own that
+ * falls between a create and its delete holds that record until a later commit, and the held
+ * records only make it ask for a commit once there are 512 of them (more come while it runs).
  */
 START_TEST(NtfsRecordReuseThreads)
 {
@@ -175,7 +236,7 @@ START_TEST(NtfsRecordReuseThreads)
     ok(Failed == 0, "%lu create or delete operations failed\n", Failed);
     ok(ZeroSeq == 0, "%lu files got sequence number 0\n", ZeroSeq);
     trace("%lu distinct records in %d create/delete cycles\n", Distinct, STRESS_THREADS * STRESS_ITER);
-    ok(Distinct <= 16, "%lu distinct records for %d create/delete cycles of %d files: freed records are not reused\n",
+    ok(Distinct <= (NonPagedOfTag('cNTN') >= 0 ? 16 + 1024 : 16), "%lu distinct records for %d create/delete cycles of %d files: freed records are not reused\n",
        Distinct, STRESS_THREADS * STRESS_ITER, STRESS_THREADS);
     NtCleanup();
 }

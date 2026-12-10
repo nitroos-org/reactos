@@ -57,6 +57,7 @@
 #define KJ_SEGS_PRE 8	/* requests of the slot writes started under the lock (kshim_jnl_slots_start) */
 #define KJ_SECT 512
 #define KJ_RESV_MAX 256	/* frees (runs) remembered until a commit covers them */
+#define KJ_MRESV_SLOTS 4096	/* freed MFT records remembered until the transaction that freed them is in place (power of 2) */
 
 struct kj_ent {
 	struct kj_ent *next;
@@ -137,6 +138,18 @@ struct kshim_jnl {
 	int nresv;
 	u64 resv_clusters;		/* sum of the lengths of the entries */
 	u64 resv_over;			/* a free did not fit the list: the newest tag among those not recorded, 0 when none */
+	/* MFT records freed by transactions not covered by aux_done yet (see kshim_mresv_free): not handed out again before. */
+	struct { u64 tag; u32 no; u32 used; } held[KJ_MRESV_SLOTS];
+	u32 nmresv;			/* live entries (tag above aux_done) at the last refresh, plus those noted since */
+	u32 nmresv_used;		/* slots ever used since the table was last cleared */
+	u64 mresv_over;			/* a free did not fit the table: the newest tag among those not noted, 0 when none */
+	u64 mresv_seen;			/* aux_done at the last kj_mresv_refresh */
+	s64 mresv_rel;			/* lowest record released since kshim_mresv_released last asked, S64_MAX when none */
+	unsigned long mresv_same, mresv_held_total, mresv_peak;
+	/* Records allocated in the open transaction (kshim_mresv_born): a free of one of them is not held. */
+	struct { u32 no; u32 gen; } born[KJ_MRESV_SLOTS];
+	u32 nborn;
+	u32 mrec_gen;			/* points where the live overlay was taken for the medium (kj_mrec_gen_next) */
 	struct ngos_ev idle;		/* signalled while no I/O is in flight */
 	struct kj_ent *hint[KJ_HINT_BUCKETS];	/* kshim_jnl_order hints of pages the overlay does not hold yet */
 	struct kj_ent *hpool;			/* free hint entries (kshim_jnl_order_reserve) */
@@ -223,6 +236,7 @@ unsigned long kshim_jnl_stage_refuse;	/* every Nth stage refused for room (Journ
 unsigned long kshim_jnl_retry_fault;	/* every Nth pass with stages fails once after its first round (JournalRetryFault) */
 static unsigned long kj_refuse_n, kj_retry_n;
 #endif
+static void kj_mrec_gen_next(struct kshim_jnl *j);
 
 static void kj_crc_init(void)
 {
@@ -1057,6 +1071,8 @@ int kshim_jnl_stage_end(struct block_device *b, u32 dir)
 				}
 	for (struct kj_ent *e = j->bstg; e; e = e->next)
 		nb++;
+	/* A stage is written in place before the rest of the pass: what it holds (a name of a file born since) is on the medium. */
+	kj_mrec_gen_next(j);
 	/* refusable: the operation has changed nothing since it began (it fails cleanly and runs again, ngc_stage_retry) */
 	if (kj_op_clean(j)) {
 #if DBG
@@ -1529,6 +1545,8 @@ int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int nex
 	j->seq = seq;
 	j->vol_rec_off = vol_rec_off;
 	j->nbm = j->npbm = -1;	/* bitmap locations not known until the core gives them */
+	j->mrec_gen = 1;
+	j->mresv_rel = S64_MAX;
 	while (kj_slot_page(j->capacity) < lf_pages)
 		j->capacity++;
 	/* Two slot areas must fit in $LogFile for retained transactions. */
@@ -2868,8 +2886,10 @@ int kshim_jnl_commit(struct block_device *b, u64 aux)
 	u16 usn_new;
 	if (j && j->failed)
 		return -EIO;
-	if (j)
+	if (j) {
+		kj_mrec_gen_next(j);
 		kj_settle(j);	/* a sealed transaction's I/O finishes first; a failed one is back in the live overlay */
+	}
 	if (j && j->failed)
 		return -EIO;
 	if (!j || (!j->npages && !j->degraded)) {
@@ -2991,6 +3011,7 @@ int kshim_jnl_seal(struct block_device *b, u64 aux, int retain_ok)
 	if (__atomic_load_n(&j->sstate, __ATOMIC_ACQUIRE) == KJ_S_RUNNING)
 		return -EBUSY;
 	kj_reap(j);
+	kj_mrec_gen_next(j);	/* the live overlay goes to a transaction (or, -ENOSYS, to the synchronous commit) */
 	kj_bm_take(j);	/* no journal I/O runs now; the I/O of this seal uses them */
 	if (j->failed)
 		return -EIO;
@@ -3450,6 +3471,213 @@ s64 kshim_resv_state(struct block_device *b)
 	return n;
 }
 
+/* ------------------------------------------------------------ MFT records freed, not yet in place */
+/*
+ * A file's record is freed by a transaction: the record's new image says "not in use" and the index entry of the file's name
+ * goes.  A reader that knows nothing of the journal (another system, a check that does not replay) sees the volume as the
+ * in-place passes left it.  If the record were handed to a new file before that transaction is in place, both changes would
+ * be in ONE in-place pass (a retained transaction is merged with the next seal) and the record's image would be the new
+ * file's: a cut inside the pass that wrote the record but not the index block without the old name leaves the old name
+ * pointing at the new file's record.  The pass writes freed records late (kj_freed_records), but a record reused in the
+ * same pass is not freed in its image.  So a freed record is not handed out until aux_done covers the free: then its free
+ * and the index changes that went with it are on the medium in place, and a later pass only writes the new file.
+ *
+ * Except a record whose whole life lies in the open transaction (allocated, then freed, with no seal in between and the
+ * overlay not degraded): no image of that file, record or name, is in any transaction, so no pass can write it and there is
+ * no old name to point anywhere; on the medium the record is free as before.  Such a record is handed out again at once,
+ * as on NTFS for Windows.  That is what create/delete churn without a flush (temporary files of builds, installers, git)
+ * does, and holding those records spread the churn over new MFT pages, each written by the next commit.
+ * mrec_gen counts the points where the live overlay is taken for the medium (a seal, a synchronous commit, a degrade);
+ * kshim_mresv_born notes the generation at the allocation (born[], open addressing, slots of another generation are empty).
+ *
+ * The tag of a held record is a value of the watched counter (the free-cluster count's increments, compared with aux_done
+ * exactly as the cluster reserve above): the free raises it by one without changing the count, so every transaction sealed
+ * after the free has an aux value at or above the tag and none sealed before has.  held[] is open addressing too: a slot
+ * whose tag aux_done covers is dead (reused by an insertion, skipped by a lookup), a slot never used ends a lookup; the
+ * table is cleared when nothing in it is live.  Kept in memory only: a mount starts with every committed transaction
+ * replayed and in place, and a cut transaction never freed anything on the medium.
+ */
+static inline u32 kj_mresv_hash(u32 no, u32 size)
+{
+	return (no * 2654435761u) & (size - 1);
+}
+
+/* The live overlay is taken for the medium (under the volume lock): records allocated before are no longer of the open transaction. */
+static void kj_mrec_gen_next(struct kshim_jnl *j)
+{
+	if (!++j->mrec_gen) {
+		memset(j->born, 0, sizeof(j->born));
+		j->mrec_gen = 1;
+	}
+	j->nborn = 0;
+}
+
+/* aux_done moved: count what is live, note the lowest record that became free for the allocator, clear an empty table. */
+static void kj_mresv_refresh(struct kshim_jnl *j)
+{
+	u64 done = j->aux_done, seen = j->mresv_seen;
+	u32 live = 0;
+	if (done == seen)
+		return;
+	j->mresv_seen = done;
+	if (j->mresv_over && j->mresv_over <= done) {
+		j->mresv_over = 0;
+		j->mresv_rel = 0;	/* records not noted were freed: the allocator searches from the start */
+	}
+	for (u32 i = 0; i < KJ_MRESV_SLOTS && j->nmresv_used; i++) {
+		if (!j->held[i].used)
+			continue;
+		if (j->held[i].tag > done)
+			live++;
+		else if (j->held[i].tag > seen && (s64)j->held[i].no < j->mresv_rel)
+			j->mresv_rel = j->held[i].no;
+	}
+	j->nmresv = live;
+	if (!live) {
+		memset(j->held, 0, sizeof(j->held));
+		j->nmresv_used = 0;
+	}
+}
+
+/* Under the volume lock and the MFT bitmap lock, after record @no was set in $MFT:$BITMAP for a file. */
+void kshim_mresv_born(struct block_device *b, u64 no)
+{
+	struct kshim_jnl *j = b->jnl;
+	unsigned char irql;
+	u32 h;
+	if (!j || j->readonly || j->degraded || no >= 0xffffffffull)
+		return;
+	irql = ngos_spin_lock(&j->resv_lock);
+	if (j->nborn < KJ_MRESV_SLOTS / 2) {
+		h = kj_mresv_hash((u32)no, KJ_MRESV_SLOTS);
+		while (j->born[h].gen == j->mrec_gen && j->born[h].no != (u32)no && j->born[h].no != 0xffffffffu)
+			h = (h + 1) & (KJ_MRESV_SLOTS - 1);
+		if (j->born[h].gen != j->mrec_gen || j->born[h].no == 0xffffffffu)
+			j->nborn++;
+		j->born[h].no = (u32)no;
+		j->born[h].gen = j->mrec_gen;
+	}
+	ngos_spin_unlock(&j->resv_lock, irql);
+}
+
+/* Under resv_lock: record @no was allocated in the open transaction (kshim_mresv_born); the entry goes. */
+static int kj_mrec_take_born(struct kshim_jnl *j, u32 no)
+{
+	u32 h = kj_mresv_hash(no, KJ_MRESV_SLOTS);
+	for (u32 n = 0; n < KJ_MRESV_SLOTS && j->born[h].gen == j->mrec_gen; n++, h = (h + 1) & (KJ_MRESV_SLOTS - 1))
+		if (j->born[h].no == no) {
+			j->born[h].no = 0xffffffffu;	/* a tombstone: later entries of the chain stay reachable */
+			return !j->degraded;
+		}
+	return 0;
+}
+
+/* Under the volume lock and the MFT bitmap lock, after record @no was cleared in $MFT:$BITMAP.  @watched: the counter aux follows. */
+void kshim_mresv_free(struct block_device *b, atomic64_t *watched, u64 no)
+{
+	struct kshim_jnl *j = b->jnl;
+	unsigned char irql;
+	u64 tag;
+	u32 h;
+	if (!j || j->readonly || !kshim_watch_known(watched))
+		return;
+	irql = ngos_spin_lock(&j->resv_lock);
+	if (no < 0xffffffffull && kj_mrec_take_born(j, (u32)no)) {
+		j->mresv_same++;
+		ngos_spin_unlock(&j->resv_lock, irql);
+		return;
+	}
+	ngos_spin_unlock(&j->resv_lock, irql);
+	tag = (u64)kshim_watch_count(watched) + 1;
+	kshim_watch_hit(watched);
+	irql = ngos_spin_lock(&j->resv_lock);
+	kj_mresv_refresh(j);
+	j->mresv_held_total++;
+	if (no < 0xffffffffull && j->nmresv_used < KJ_MRESV_SLOTS / 4 * 3) {
+		h = kj_mresv_hash((u32)no, KJ_MRESV_SLOTS);
+		while (j->held[h].used && j->held[h].tag > j->aux_done)	/* a slot that is not live exists: used < 3/4 */
+			h = (h + 1) & (KJ_MRESV_SLOTS - 1);
+		if (!j->held[h].used)
+			j->nmresv_used++;
+		j->held[h].used = 1;
+		j->held[h].no = (u32)no;
+		j->held[h].tag = tag;
+		j->nmresv++;
+		if (j->nmresv > j->mresv_peak)
+			j->mresv_peak = j->nmresv;
+	} else if (tag > j->mresv_over)
+		j->mresv_over = tag;
+	ngos_spin_unlock(&j->resv_lock, irql);
+}
+
+/*
+ * Non-zero when record @no must not be handed out now: freed by a transaction that is not in place yet.  While a free did
+ * not fit the table every record counts as held (the caller cannot tell which); the core commits before it creates then
+ * (kshim_mresv_state).  Under the MFT bitmap lock, which keeps the record free.
+ */
+int kshim_mresv_held(struct block_device *b, u64 no)
+{
+	struct kshim_jnl *j = b->jnl;
+	unsigned char irql;
+	int held = 0;
+	u32 h, n;
+	if (!j || (!__atomic_load_n(&j->nmresv_used, __ATOMIC_RELAXED) && !__atomic_load_n(&j->mresv_over, __ATOMIC_RELAXED)))
+		return 0;
+	irql = ngos_spin_lock(&j->resv_lock);
+	kj_mresv_refresh(j);
+	if (j->mresv_over > j->aux_done)
+		held = 1;
+	h = kj_mresv_hash((u32)no, KJ_MRESV_SLOTS);
+	for (n = 0; !held && n < KJ_MRESV_SLOTS && j->held[h].used; n++, h = (h + 1) & (KJ_MRESV_SLOTS - 1))
+		if (j->held[h].no == (u32)no && j->held[h].tag > j->aux_done)
+			held = 1;
+	ngos_spin_unlock(&j->resv_lock, irql);
+	return held;
+}
+
+/* Records held now (kshim_mresv_held); -1 when the table is not complete (a free was not noted): the caller must commit. */
+s64 kshim_mresv_state(struct block_device *b)
+{
+	struct kshim_jnl *j = b->jnl;
+	unsigned char irql;
+	s64 n;
+	if (!j || (!__atomic_load_n(&j->nmresv_used, __ATOMIC_RELAXED) && !__atomic_load_n(&j->mresv_over, __ATOMIC_RELAXED)))
+		return 0;
+	irql = ngos_spin_lock(&j->resv_lock);
+	kj_mresv_refresh(j);
+	n = j->mresv_over ? -1 : (s64)j->nmresv;
+	ngos_spin_unlock(&j->resv_lock, irql);
+	return n;
+}
+
+/*
+ * The lowest record that became free for the allocator (its free is in place) since the last call, -1 when none: the
+ * allocator lowers its search start to it (the search goes past held records, see ntfs_mft_record_alloc).
+ */
+s64 kshim_mresv_released(struct block_device *b)
+{
+	struct kshim_jnl *j = b->jnl;
+	unsigned char irql;
+	s64 r;
+	if (!j)
+		return -1;
+	irql = ngos_spin_lock(&j->resv_lock);
+	kj_mresv_refresh(j);
+	r = j->mresv_rel;
+	j->mresv_rel = S64_MAX;
+	ngos_spin_unlock(&j->resv_lock, irql);
+	return r == S64_MAX ? -1 : r;
+}
+
+/* For the journal report: records freed in the transaction that made them (handed out at once), held, most held at once. */
+void kshim_mresv_counts(struct block_device *b, unsigned long *same, unsigned long *held, unsigned long *peak)
+{
+	struct kshim_jnl *j = b->jnl;
+	*same = j ? j->mresv_same : 0;
+	*held = j ? j->mresv_held_total : 0;
+	*peak = j ? j->mresv_peak : 0;
+}
+
 /* ------------------------------------------------------------ watched counters */
 #define KSHIM_WATCHES 32
 static struct { atomic64_t *v; unsigned long n; } kshim_watch[KSHIM_WATCHES];
@@ -3477,6 +3705,14 @@ unsigned long kshim_watch_count(atomic64_t *v)
 	for (int i = 0; i < KSHIM_WATCHES; i++)
 		if (kshim_watch[i].v == v)
 			return kshim_watch[i].n;
+	return 0;
+}
+
+int kshim_watch_known(atomic64_t *v)
+{
+	for (int i = 0; i < KSHIM_WATCHES; i++)
+		if (kshim_watch[i].v == v)
+			return 1;
 	return 0;
 }
 
@@ -3582,6 +3818,7 @@ int kshim_jnl_degrade(struct block_device *b)
 		return -ENOMEM;
 	}
 	kshim_home_all(b);
+	kj_mrec_gen_next(j);	/* writes go in place from here: a record allocated before may be on the medium */
 	printk(KERN_ERR "journal: out of memory for the overlay: writing in place until the next commit\n");
 	if (kj_hdr_write(b, j, KJ_ST_UNJOURNALED, 0, 0, 0, 1, j->vol_usn))
 		return -EIO;

@@ -353,10 +353,19 @@ u64 kshim_resv_skip(struct block_device *b, u64 lcn, u64 *next);
 s64 kshim_resv_state(struct block_device *b);
 void kshim_resv_drop_upto(struct block_device *b, u64 tag);
 
+/* MFT records freed by a transaction that is not in place yet: noted at the free, not handed out before (see kshim_jnl.c). */
+void kshim_mresv_born(struct block_device *b, u64 no);
+void kshim_mresv_free(struct block_device *b, atomic64_t *watched, u64 no);
+int kshim_mresv_held(struct block_device *b, u64 no);
+s64 kshim_mresv_state(struct block_device *b);
+s64 kshim_mresv_released(struct block_device *b);
+void kshim_mresv_counts(struct block_device *b, unsigned long *same, unsigned long *held, unsigned long *peak);
+
 /* Positive increments of a watched counter (the core's free-cluster count) are counted. */
 int kshim_watch_add(atomic64_t *v);
 void kshim_watch_del(atomic64_t *v);
 unsigned long kshim_watch_count(atomic64_t *v);
+int kshim_watch_known(atomic64_t *v);
 void kshim_watch_hit(atomic64_t *v);
 
 #endif
