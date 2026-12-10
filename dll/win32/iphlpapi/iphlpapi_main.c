@@ -4050,8 +4050,8 @@ DWORD GetInterfaceNameInternal(_In_ const GUID * pInterfaceGUID,
 
     if (result != ERROR_SUCCESS)
     {
-        // failed to find adapter entry
-        return ERROR_NOT_FOUND;
+        // no adapter has this GUID: the name functions report it as a bad parameter
+        return ERROR_INVALID_PARAMETER;
     }
 
     result = RegQueryValueExW(hKey, L"Name", NULL, &type, (PVOID)pInterfaceName, pOutBufLen);
@@ -4060,8 +4060,9 @@ DWORD GetInterfaceNameInternal(_In_ const GUID * pInterfaceGUID,
 
     if (result == ERROR_MORE_DATA)
     {
-        *pOutBufLen = MAX_INTERFACE_NAME_LEN * 2;
-        return ERROR_INSUFFICIENT_BUFFER;
+        // the longest name and its terminator
+        *pOutBufLen = MAX_INTERFACE_NAME_LEN * 2 + 2;
+        return ERROR_NOT_ENOUGH_MEMORY;
     }
 
     if (result != ERROR_SUCCESS || type != REG_SZ)
@@ -4079,6 +4080,12 @@ NhGetInterfaceNameFromDeviceGuid(_In_ const GUID * pInterfaceGUID,
                                  DWORD dwUnknown4,
                                  DWORD dwUnknown5)
 {
+    /* The length is read first: a NULL pointer raises an access violation, as the callers of the system function see. */
+    (void)*(volatile ULONG *)pOutBufLen;
+
+    if (pInterfaceGUID == NULL)
+        return ERROR_INVALID_PARAMETER;
+
     SetLastError(ERROR_SUCCESS);
 
     if (pInterfaceName == NULL)
@@ -4094,14 +4101,18 @@ NhGetInterfaceNameFromGuid(_In_ const GUID * pInterfaceGUID,
                            DWORD dwUnknown4,
                            DWORD dwUnknown5)
 {
-    DWORD result;
+    /* As in NhGetInterfaceNameFromDeviceGuid: the length is read first, a NULL GUID or name is a bad parameter. */
+    (void)*(volatile ULONG *)pOutBufLen;
 
-    result = GetInterfaceNameInternal(pInterfaceGUID, pInterfaceName, pOutBufLen);
+    if (pInterfaceGUID == NULL)
+        return ERROR_INVALID_PARAMETER;
 
-    if (result == ERROR_NOT_FOUND)
-        SetLastError(ERROR_PATH_NOT_FOUND);
+    SetLastError(ERROR_SUCCESS);
 
-    return result;
+    if (pInterfaceName == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    return GetInterfaceNameInternal(pInterfaceGUID, pInterfaceName, pOutBufLen);
 }
 
 DWORD WINAPI
