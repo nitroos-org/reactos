@@ -213,6 +213,22 @@ tcp_free(struct tcp_pcb *pcb)
 #if LWIP_TCP_PCB_NUM_EXT_ARGS
   tcp_ext_arg_invoke_callbacks_destroyed(pcb->ext_args);
 #endif
+#ifdef NITRO_TCP_RX_ADMIT
+  /* NitroOS: a pcb is purged before it is freed, which frees its out-of-order segments and refused_data and their
+     charges with them; whatever a path left is freed here, while the pcb the charges belong to still exists */
+#if TCP_QUEUE_OOSEQ
+  if (pcb->ooseq != NULL) {
+    tcp_segs_free(pcb->ooseq);
+    pcb->ooseq = NULL;
+  }
+#endif
+  LWIP_ASSERT("tcp_free: out-of-order segments still counted", pcb->rx_ooseq_mem == 0);
+  if (pcb->refused_data != NULL) {
+    pbuf_free(pcb->refused_data);
+    pcb->refused_data = NULL;
+  }
+  NITRO_TCP_RX_REFUSED(pcb);
+#endif
   memp_free(MEMP_TCP_PCB, pcb);
 }
 
@@ -532,6 +548,9 @@ tcp_shutdown(struct tcp_pcb *pcb, int shut_rx, int shut_tx)
     if (pcb->refused_data != NULL) {
       pbuf_free(pcb->refused_data);
       pcb->refused_data = NULL;
+#ifdef NITRO_TCP_RX_REFUSED
+      NITRO_TCP_RX_REFUSED(pcb);
+#endif
     }
   }
   if (shut_tx) {
@@ -1651,6 +1670,10 @@ tcp_process_refused_data(struct tcp_pcb *pcb)
 #else /* TCP_QUEUE_OOSEQ && LWIP_WND_SCALE */
     pcb->refused_data = NULL;
 #endif /* TCP_QUEUE_OOSEQ && LWIP_WND_SCALE */
+#ifdef NITRO_TCP_RX_REFUSED
+    /* NitroOS: what is offered now leaves refused_data (the receive queue counts it if it is taken) */
+    NITRO_TCP_RX_REFUSED(pcb);
+#endif
     /* Notify again application with data previously received. */
     LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_input: notify kept packet\n"));
     TCP_EVENT_RECV(pcb, refused_data, ERR_OK, err);
@@ -1685,6 +1708,9 @@ tcp_process_refused_data(struct tcp_pcb *pcb)
       }
 #endif /* TCP_QUEUE_OOSEQ && LWIP_WND_SCALE */
       pcb->refused_data = refused_data;
+#ifdef NITRO_TCP_RX_REFUSED
+      NITRO_TCP_RX_REFUSED(pcb);
+#endif
       return ERR_INPROGRESS;
     }
   }
@@ -1715,6 +1741,11 @@ void
 tcp_seg_free(struct tcp_seg *seg)
 {
   if (seg != NULL) {
+#ifdef NITRO_TCP_RX_ADMIT
+    if (seg->rx_mem != 0) {
+      NITRO_TCP_RX_SEG_RELEASE(seg);
+    }
+#endif
     if (seg->p != NULL) {
       pbuf_free(seg->p);
 #if TCP_DEBUG
@@ -1763,6 +1794,13 @@ tcp_seg_copy(struct tcp_seg *seg)
   }
   SMEMCPY((u8_t *)cseg, (const u8_t *)seg, sizeof(struct tcp_seg));
   pbuf_ref(cseg->p);
+#ifdef NITRO_TCP_RX_ADMIT
+  /* NitroOS: segments are copied only to be put on the out-of-order queue of the pcb being processed: what they hold
+     is counted with the receive queues until they are freed (tcp_seg_free) */
+  cseg->rx_mem = 0;
+  cseg->rx_pcb = NULL;
+  NITRO_TCP_RX_SEG_CHARGE(tcp_input_pcb, cseg);
+#endif
   return cseg;
 }
 #endif /* TCP_QUEUE_OOSEQ */
@@ -2436,6 +2474,9 @@ tcp_pcb_purge(struct tcp_pcb *pcb)
       LWIP_DEBUGF(TCP_DEBUG, ("tcp_pcb_purge: data left on ->refused_data\n"));
       pbuf_free(pcb->refused_data);
       pcb->refused_data = NULL;
+#ifdef NITRO_TCP_RX_REFUSED
+      NITRO_TCP_RX_REFUSED(pcb);
+#endif
     }
     if (pcb->unsent != NULL) {
       LWIP_DEBUGF(TCP_DEBUG, ("tcp_pcb_purge: not all data sent\n"));

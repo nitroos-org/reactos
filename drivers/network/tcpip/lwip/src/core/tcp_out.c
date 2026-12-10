@@ -176,6 +176,10 @@ tcp_create_segment(const struct tcp_pcb *pcb, struct pbuf *p, u8_t hdrflags, u32
   seg->flags = optflags;
   seg->next = NULL;
   seg->p = p;
+#ifdef NITRO_TCP_RX_ADMIT
+  seg->rx_mem = 0;
+  seg->rx_pcb = NULL;
+#endif
   LWIP_ASSERT("p->tot_len >= optlen", p->tot_len >= optlen);
   seg->len = p->tot_len - optlen;
 #if TCP_OVERSIZE_DBGCHECK
