@@ -21,10 +21,10 @@ LibraryFree(
         return;
     }
 
-    if (LibModule->ServicePath.Buffer)
+    if (LibModule->Service.Buffer)
     {
-        RtlFreeUnicodeString(&LibModule->ServicePath);
-        LibModule->ServicePath.Buffer = NULL;
+        RtlFreeUnicodeString(&LibModule->Service);
+        LibModule->Service.Buffer = NULL;
     }
 
     if (LibModule->ImageName.Buffer)
@@ -48,7 +48,7 @@ LibraryFree(
  *
  * @return     The Pointer to the created library or NULL.
  */
-_Requires_exclusive_lock_held_(WdfLdrGlobals.LoadedModulesListLock)
+_Requires_exclusive_lock_held_(WdfLdrGlobals.LoadedModuleListLock)
 NTSTATUS
 LibraryCreate(
     _In_opt_ PWDF_LIBRARY_INFO LibraryInfo,
@@ -103,19 +103,19 @@ LibraryCreate(
                        LibraryInfo->Version.Build));
     }
 
-    LibModule->ServicePath.Buffer = ExAllocatePoolWithTag(PagedPool,
+    LibModule->Service.Buffer = ExAllocatePoolWithTag(PagedPool,
                                                            ServicePath->MaximumLength,
                                                            WDFLDR_TAG);
-    if (!LibModule->ServicePath.Buffer)
+    if (!LibModule->Service.Buffer)
     {
         DPRINT_ERROR(("Failed to allocate service path buffer\n"));
         status = STATUS_INSUFFICIENT_RESOURCES;
         goto Failure;
     }
 
-    LibModule->ServicePath.MaximumLength = ServicePath->MaximumLength;
-    LibModule->ServicePath.Length = ServicePath->Length;
-    RtlCopyMemory(LibModule->ServicePath.Buffer, ServicePath->Buffer, ServicePath->Length);
+    LibModule->Service.MaximumLength = ServicePath->MaximumLength;
+    LibModule->Service.Length = ServicePath->Length;
+    RtlCopyMemory(LibModule->Service.Buffer, ServicePath->Buffer, ServicePath->Length);
 
     status = GetImageName(ServicePath, &LibModule->ImageName);
     if (!NT_SUCCESS(status))
@@ -129,13 +129,13 @@ LibraryCreate(
                           &LibModule->ImageSize);
     if (NT_SUCCESS(status))
     {
-        // Insert into loaded modules list. The LoadedModulesListLock is held here
-        InsertHeadList(&WdfLdrGlobals.LoadedModulesList, &LibModule->LibraryListEntry);
+        // Insert into loaded modules list. The LoadedModuleListLock is held here
+        InsertHeadList(&WdfLdrGlobals.LoadedModuleList, &LibModule->LibraryListEntry);
 
         *OutLibraryModule = LibModule;
 
         DPRINT_VERBOSE(("Successfully created library module %wZ (Image: %wZ, Base: %p, Size: 0x%x)\n",
-               &LibModule->ServicePath,
+               &LibModule->Service,
                &LibModule->ImageName,
                LibModule->ImageAddress,
                LibModule->ImageSize));
@@ -285,11 +285,11 @@ LibraryReleaseReference(
 
     refCount = InterlockedDecrement(&LibModule->LibraryRefCount);
     DPRINT_VERBOSE(("Released reference to library %wZ, RefCount=%d\n",
-                   &LibModule->ServicePath, refCount));
+                   &LibModule->Service, refCount));
 
     if (refCount <= 0)
     {
-        DPRINT(("Library %wZ reference count reached zero, unloading\n", &LibModule->ServicePath));
+        DPRINT(("Library %wZ reference count reached zero, unloading\n", &LibModule->Service));
         LibraryUnload(LibModule);
     }
 
@@ -344,16 +344,16 @@ LibraryUnload(
 
     LibModule->LibraryInfo = NULL;
 
-    __DBGPRINT(("Unloading library %wZ\n", &LibModule->ServicePath));
+    __DBGPRINT(("Unloading library %wZ\n", &LibModule->Service));
 
     LibraryClose(LibModule);
 
-    status = ZwUnloadDriver(&LibModule->ServicePath);
+    status = ZwUnloadDriver(&LibModule->Service);
     if (!NT_SUCCESS(status))
     {
         __DBGPRINT(("unload of %wZ returned 0x%x (this may not be a true error if someone else attempted to stop"
             " the service first)\n",
-            &LibModule->ServicePath,
+            &LibModule->Service,
             status));
     }
 
@@ -427,7 +427,7 @@ LibraryLinkInClient(
     };
 
     InitializeListHead(&clientModule->ClassListHead);
-    InitializeListHead(&clientModule->LibListEntry);
+    InitializeListHead(&clientModule->LibraryListEntry);
 
     status = GetImageName(ServicePath, &clientModule->ImageName);
     if (NT_SUCCESS(status))
@@ -435,7 +435,7 @@ LibraryLinkInClient(
         __DBGPRINT(("Client Image Name: %wZ\n", &clientModule->ImageName));
 
         status = GetImageInfo(&clientModule->ImageName,
-                              &clientModule->ImageAddr,
+                              &clientModule->ImageAddress,
                               &clientModule->ImageSize);
         if (!NT_SUCCESS(status))
         {
@@ -448,7 +448,7 @@ LibraryLinkInClient(
     }
 
     LibraryAcquireClientLock(LibModule);
-    InsertHeadList(&LibModule->ClientsListHead, &clientModule->LibListEntry);
+    InsertHeadList(&LibModule->ClientsListHead, &clientModule->LibraryListEntry);
     InterlockedIncrement(&LibModule->ClientRefCount);
     LibraryReleaseClientLock(LibModule);
 
@@ -463,7 +463,7 @@ LibraryClientDereference(
 {
     LONG refs = InterlockedDecrement(&LibModule->ClientRefCount);
 
-    __DBGPRINT(("Dereference module %wZ, %d references left\n", &LibModule->ServicePath, refs));
+    __DBGPRINT(("Dereference module %wZ, %d references left\n", &LibModule->Service, refs));
 
     if (refs <= 0)
     {
@@ -485,7 +485,7 @@ LibraryUnlinkClient(
          entry != &LibModule->ClientsListHead;
          entry = entry->Flink)
     {
-        clientModule = CONTAINING_RECORD(entry, CLIENT_MODULE, LibListEntry);
+        clientModule = CONTAINING_RECORD(entry, CLIENT_MODULE, LibraryListEntry);
         if (clientModule->Info == BindInfo)
         {
             found = TRUE;
@@ -509,7 +509,7 @@ LibraryUnlinkClient(
             classClient->Client = NULL;
         }
 
-        RemoveEntryList(&clientModule->LibListEntry);
+        RemoveEntryList(&clientModule->LibraryListEntry);
         LibraryClientDereference(LibModule);
     }
 
@@ -517,7 +517,7 @@ LibraryUnlinkClient(
 
     if (found)
     {
-        InitializeListHead(&clientModule->LibListEntry);
+        InitializeListHead(&clientModule->LibraryListEntry);
         ClientFree(clientModule);
         return TRUE;
     }
@@ -526,7 +526,7 @@ LibraryUnlinkClient(
     return FALSE;
 }
 
-_Requires_lock_held_(WdfLdrGlobals.LoadedModulesListLock)
+_Requires_lock_held_(WdfLdrGlobals.LoadedModuleListLock)
 PLIBRARY_MODULE
 FindLibraryByServicePathLocked(
     _In_ PCUNICODE_STRING ServicePath)
@@ -536,13 +536,13 @@ FindLibraryByServicePathLocked(
 
     GetNameFromPath(ServicePath, &needleName);
 
-    for (PLIST_ENTRY entry = WdfLdrGlobals.LoadedModulesList.Flink;
-         entry != &WdfLdrGlobals.LoadedModulesList;
+    for (PLIST_ENTRY entry = WdfLdrGlobals.LoadedModuleList.Flink;
+         entry != &WdfLdrGlobals.LoadedModuleList;
          entry = entry->Flink)
     {
         UNICODE_STRING haystackName;
         PLIBRARY_MODULE currentLib = CONTAINING_RECORD(entry, LIBRARY_MODULE, LibraryListEntry);
-        GetNameFromPath(&currentLib->ServicePath, &haystackName);
+        GetNameFromPath(&currentLib->Service, &haystackName);
 
         if (RtlEqualUnicodeString(&needleName, &haystackName, TRUE))
         {
@@ -554,7 +554,7 @@ FindLibraryByServicePathLocked(
     return foundModule;
 }
 
-_Requires_lock_held_(WdfLdrGlobals.LoadedModulesListLock)
+_Requires_lock_held_(WdfLdrGlobals.LoadedModuleListLock)
 NTSTATUS
 NTAPI
 FindModuleByClientService(
@@ -586,8 +586,8 @@ FindModuleByClientService(
     }
 
     /* Search through loaded modules by comparing image names only */
-    for (PLIST_ENTRY entry = WdfLdrGlobals.LoadedModulesList.Flink;
-         entry != &WdfLdrGlobals.LoadedModulesList;
+    for (PLIST_ENTRY entry = WdfLdrGlobals.LoadedModuleList.Flink;
+         entry != &WdfLdrGlobals.LoadedModuleList;
          entry = entry->Flink)
     {
         PLIBRARY_MODULE currentLib = CONTAINING_RECORD(entry, LIBRARY_MODULE, LibraryListEntry);

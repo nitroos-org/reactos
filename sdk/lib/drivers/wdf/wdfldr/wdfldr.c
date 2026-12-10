@@ -122,8 +122,8 @@ DllInitialize(
     RtlZeroMemory(&WdfLdrGlobals, sizeof(WdfLdrGlobals));
     RtlZeroMemory(&WdfLdrDiags, sizeof(WdfLdrDiags));
 
-    InitializeListHead(&WdfLdrGlobals.LoadedModulesList);
-    status = ExInitializeResourceLite(&WdfLdrGlobals.LoadedModulesListLock);
+    InitializeListHead(&WdfLdrGlobals.LoadedModuleList);
+    status = ExInitializeResourceLite(&WdfLdrGlobals.LoadedModuleListLock);
     if (!NT_SUCCESS(status))
     {
         DPRINT_ERROR(("ExInitializeResourceLite failed with Status 0x%x\n", status));
@@ -166,7 +166,7 @@ DllInitialize(
     else
     {
         DPRINT_ERROR(("AuxKlibInitialize failed with Status 0x%x\n", status));
-        ExDeleteResourceLite(&WdfLdrGlobals.LoadedModulesListLock);
+        ExDeleteResourceLite(&WdfLdrGlobals.LoadedModuleListLock);
         gAlreadyInitialized = FALSE;
         return status;
     }
@@ -192,12 +192,12 @@ DllUnload(VOID)
     //
     // Unload all loaded libraries - CRITICAL: proper cleanup sequence
     //
-    while (!IsListEmpty(&WdfLdrGlobals.LoadedModulesList))
+    while (!IsListEmpty(&WdfLdrGlobals.LoadedModuleList))
     {
-        PLIST_ENTRY entry = RemoveHeadList(&WdfLdrGlobals.LoadedModulesList);
+        PLIST_ENTRY entry = RemoveHeadList(&WdfLdrGlobals.LoadedModuleList);
         PLIBRARY_MODULE module = CONTAINING_RECORD(entry, LIBRARY_MODULE, LibraryListEntry);
 
-        DPRINT(("Unloading module %p (%wZ)\n", module, &module->ServicePath));
+        DPRINT(("Unloading module %p (%wZ)\n", module, &module->Service));
 
         InitializeListHead(&module->LibraryListEntry);
         LibraryUnloadClasses(module);
@@ -213,7 +213,7 @@ DllUnload(VOID)
         }
     }
 
-    ExDeleteResourceLite(&WdfLdrGlobals.LoadedModulesListLock);
+    ExDeleteResourceLite(&WdfLdrGlobals.LoadedModuleListLock);
     DPRINT_TRACE_EXIT();
 }
 
@@ -443,7 +443,7 @@ WdfVersionBind(
         goto Exit;
     }
 
-    DPRINT_VERBOSE(("Referenced library version for %wZ\n", &pLibModule->ServicePath));
+    DPRINT_VERBOSE(("Referenced library version for %wZ\n", &pLibModule->Service));
 
 
     clientInfo.Size = sizeof(CLIENT_INFO);
@@ -477,7 +477,7 @@ WdfVersionBind(
     }
 
     DPRINT_VERBOSE(("Calling LibraryRegisterClient at %p for library %wZ\n",
-                   pLibModule->LibraryInfo->LibraryRegisterClient, &pLibModule->ServicePath));
+                   pLibModule->LibraryInfo->LibraryRegisterClient, &pLibModule->Service));
 
     status = pLibModule->LibraryInfo->LibraryRegisterClient(BindInfo, ComponentGlobals, &context);
     if (NT_SUCCESS(status))
@@ -731,12 +731,12 @@ WdfRegisterClassLibrary(
              * This ensures class modules are always searchable through library class lists
              * The behavior here can be observed from UCX
              */
-            if (!IsListEmpty(&WdfLdrGlobals.LoadedModulesList))
+            if (!IsListEmpty(&WdfLdrGlobals.LoadedModuleList))
             {
-                PLIST_ENTRY entry = WdfLdrGlobals.LoadedModulesList.Flink;
+                PLIST_ENTRY entry = WdfLdrGlobals.LoadedModuleList.Flink;
                 libModule = CONTAINING_RECORD(entry, LIBRARY_MODULE, LibraryListEntry);
                 DPRINT(("Using default WDF library %wZ for class module %wZ\n",
-                       &libModule->ServicePath, SourceString));
+                       &libModule->Service, SourceString));
             }
             else
             {
