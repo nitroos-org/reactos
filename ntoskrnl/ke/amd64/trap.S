@@ -1273,6 +1273,12 @@ KiSystemServiceIrqlError:
 PUBLIC KiExceptionExit
 KiExceptionExit:
 
+    /* No interrupt from here to the return (ExitTrap; KiInitiateUserApc enables interrupts itself while it
+       delivers user APCs and returns with them disabled): a context request (a special kernel APC) delivered
+       after a register below is loaded would write the exception frame, which is not read again, and the write
+       would be lost for that register while the others, and the trap frame's, took it */
+    cli
+
     /* Restore registers from exception frame */
     movaps xmm6, [rdx + ExXmm6]
     movaps xmm7, [rdx + ExXmm7]
