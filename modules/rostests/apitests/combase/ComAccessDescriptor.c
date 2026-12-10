@@ -84,8 +84,12 @@ static const struct { const char *name; const char *dacl; } Variants[] =
        before (the access check passes over that entry) */
     { "achigh",  "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;HI)" },
     { "acio",    "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;IO;NX;;;ME)(ML;;NX;;;HI)" },
-    /* ALL APPLICATION PACKAGES with COM_RIGHTS_EXECUTE_LOCAL only: not COM_RIGHTS_EXECUTE, so not on the endpoint */
+    /* Masks: one without COM_RIGHTS_EXECUTE (COM_RIGHTS_EXECUTE_LOCAL only; generic rights only), COM_RIGHTS_EXECUTE
+       alone next to other masks, and COM_RIGHTS_EXECUTE alone in every entry */
     { "execlocal", "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;DC;;;AC)S:(ML;;NX;;;LW)" },
+    { "genall",  "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)(A;;GA;;;AC)S:(ML;;NX;;;LW)" },
+    { "mixed",   "D:(A;;CC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)" },
+    { "execonly", "D:(A;;CC;;;SY)(A;;CC;;;BA)(A;;CC;;;%s)(A;;CC;;;AC)S:(ML;;NX;;;LW)" },
     /* Only SYSTEM: the process's own user is not named (a call from another apartment of the process) */
     { "sysonly", "D:(A;;CCDC;;;SY)" },
 };
@@ -183,11 +187,18 @@ static void Server(const char *Variant)
         if (FAILED(hr))
             ExitProcess(hr);
     }
-    Sd = VariantDescriptor(!Late ? Variant : !strcmp(Variant, "latenolabel") ? "nolabel" : "all", FORM_ABSOLUTE);
+    /* "locked": a descriptor whose masks fail the call, which leaves the process refusing every other one */
+    Sd = VariantDescriptor(Late ? (!strcmp(Variant, "latenolabel") ? "nolabel" : "all") :
+                           !strcmp(Variant, "locked") ? "deny1" : Variant, FORM_ABSOLUTE);
     if (Sd)
     {
         hr = CoInitializeSecurity(Sd, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IDENTIFY, NULL, EOAC_NONE,
                                   NULL);
+        /* after the first marshal the call is too late, and its descriptor still applies to the calls */
+        if (Late && hr == RPC_E_TOO_LATE)
+            hr = S_OK;
+        if (!strcmp(Variant, "locked"))
+            hr = hr == E_INVALIDARG ? S_OK : E_UNEXPECTED;
         if (FAILED(hr))
             ExitProcess(hr);
     }
@@ -304,13 +315,25 @@ static void InitCase(const char *Case)
         hr[1] = InitSecurity(VariantDescriptor("all", FORM_ABSOLUTE));
         Count = 2;
     }
-    else if (!strcmp(Case, "marshal"))
+    else if (!strcmp(Case, "marshal") || !strcmp(Case, "lateinit"))
     {
-        /* after the first marshal of a process that never called it: a call with no descriptor */
+        /* after the first marshal of a process that never called it: a call with no descriptor, or with one */
         if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Object)) || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Out)))
             ExitProcess(0xe1);
         hr[0] = CoMarshalInterface(Out, &IID_IStream, (IUnknown *)Object, MSHCTX_LOCAL, NULL, MSHLFLAGS_TABLESTRONG);
-        hr[1] = InitSecurity(NULL);
+        hr[1] = InitSecurity(!strcmp(Case, "marshal") ? NULL : VariantDescriptor("all", FORM_ABSOLUTE));
+        Count = 2;
+    }
+    else if (strstr(Case, "+all"))
+    {
+        /* a call that fails, then one with the descriptor "all": whether the failure locked the process */
+        char First[32];
+
+        lstrcpynA(First, Case, min(sizeof(First), (int)(strstr(Case, "+all") - Case) + 1));
+        hr[0] = InitSecurity(!strcmp(First, "relative") ? VariantDescriptor("all", FORM_RELATIVE) :
+                             !strcmp(First, "noowner") ? VariantDescriptor("all", FORM_NO_OWNER) :
+                             VariantDescriptor(First, FORM_ABSOLUTE));
+        hr[1] = InitSecurity(VariantDescriptor("all", FORM_ABSOLUTE));
         Count = 2;
     }
     else if (!strcmp(Case, "relative"))
@@ -626,12 +649,24 @@ static void TestInitSecurity(const char *Exe)
         { "marshal",  2, { S_OK, RPC_E_TOO_LATE } },
         { "relative", 1, { HRESULT_FROM_WIN32(ERROR_BAD_DESCRIPTOR_FORMAT) } },
         { "noowner",  1, { E_INVALIDARG } },
-        /* A deny entry with the mask 1, 2 or 8 makes the call fail. One of two or more bits is accepted; the variant
-           "denya" (mask 3) then refuses the package it names, which is stricter than Windows (it ignores such an entry) */
+        /* Every allow and deny entry holds COM_RIGHTS_EXECUTE, and one of COM_RIGHTS_EXECUTE alone is not mixed with
+           entries of other rights; else the call fails. The variant "denya" (mask 3) then refuses the package it
+           names */
         { "deny1",    1, { E_INVALIDARG } },
         { "deny2",    1, { E_INVALIDARG } },
         { "deny8",    1, { E_INVALIDARG } },
         { "deny3",    1, { S_OK } },
+        { "execlocal", 1, { E_INVALIDARG } },
+        { "genall",   1, { E_INVALIDARG } },
+        { "mixed",    1, { E_INVALIDARG } },
+        { "execonly", 1, { S_OK } },
+        /* A failure of the masks locks the process: a later call is too late. The other failures do not. */
+        { "deny1+all",    2, { E_INVALIDARG, RPC_E_TOO_LATE } },
+        { "deny2+all",    2, { E_INVALIDARG, RPC_E_TOO_LATE } },
+        { "relative+all", 2, { HRESULT_FROM_WIN32(ERROR_BAD_DESCRIPTOR_FORMAT), S_OK } },
+        { "noowner+all",  2, { E_INVALIDARG, S_OK } },
+        /* A descriptor after the first marshal is too late */
+        { "lateinit", 2, { S_OK, RPC_E_TOO_LATE } },
         /* A label entry whose SID has no sub-authority is not a label: the call succeeds (it does not end the process) */
         { "zerolabel", 1, { S_OK } },
         /* A descriptor that names only SYSTEM: another apartment of the same process still calls the object */
@@ -748,8 +783,8 @@ static void TestEndpointRows(const char *Exe, HANDLE TokenA, HANDLE TokenB, HAND
         { "all",         TRUE,  TRUE,  TRUE,  TRUE,  FALSE, 0,                   FALSE },
         { "achigh",      TRUE,  FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, TRUE },
         { "acio",        TRUE,  FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, TRUE },
-        { "execlocal",   TRUE,  FALSE, FALSE, TRUE,  FALSE, ERROR_ACCESS_DENIED, FALSE },
         { "latenolabel", TRUE,  FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, FALSE },
+        { "locked",      FALSE, FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, FALSE },
         { "sysonly",     FALSE, FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, FALSE },
     };
     struct server Server;
