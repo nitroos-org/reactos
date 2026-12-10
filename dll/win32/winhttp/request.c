@@ -41,6 +41,9 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(winhttp);
 
+static void request_set_netconn( struct request *request, struct netconn *conn );
+static struct netconn *request_take_netconn( struct request *request );
+
 #ifdef __REACTOS__
 #include "inet_ntop.c"
 #endif
@@ -1801,7 +1804,7 @@ static DWORD open_connection( struct request *request )
         netconn_set_timeout( netconn, TRUE, request->send_timeout );
         netconn_set_timeout( netconn, FALSE, request_receive_response_timeout( request ));
 
-        request->netconn = netconn;
+        request_set_netconn( request, netconn );
 
         if (is_secure)
         {
@@ -1809,7 +1812,7 @@ static DWORD open_connection( struct request *request )
             {
                 if ((ret = secure_proxy_connect( request )))
                 {
-                    request->netconn = NULL;
+                    request_set_netconn( request, NULL );
                     free( addressW );
                     netconn_release( netconn );
                     return ret;
@@ -1823,7 +1826,7 @@ static DWORD open_connection( struct request *request )
                 (ret = netconn_secure_connect( netconn, connect->hostname, request->security_flags,
                                                &request->cred_handle, request->check_revocation )))
             {
-                request->netconn = NULL;
+                request_set_netconn( request, NULL );
                 free( addressW );
                 netconn_release( netconn );
                 return ret;
@@ -1838,7 +1841,7 @@ static DWORD open_connection( struct request *request )
 
         netconn_set_timeout( netconn, TRUE, request->send_timeout );
         netconn_set_timeout( netconn, FALSE, request_receive_response_timeout( request ));
-        request->netconn = netconn;
+        request_set_netconn( request, netconn );
     }
 
     if (netconn->secure && !(request->server_cert = netconn_get_certificate( netconn )))
@@ -1857,12 +1860,30 @@ done:
     return ERROR_SUCCESS;
 }
 
+static void request_set_netconn( struct request *request, struct netconn *conn )
+{
+    EnterCriticalSection( &request->netconn_cs );
+    request->netconn = conn;
+    LeaveCriticalSection( &request->netconn_cs );
+}
+
+/* detaches the connection; the caller owns the reference that the request held */
+static struct netconn *request_take_netconn( struct request *request )
+{
+    struct netconn *conn;
+
+    EnterCriticalSection( &request->netconn_cs );
+    conn = request->netconn;
+    request->netconn = NULL;
+    LeaveCriticalSection( &request->netconn_cs );
+    return conn;
+}
+
 void close_connection( struct request *request )
 {
-    if (!request->netconn) return;
+    struct netconn *conn = request_take_netconn( request );
 
-    netconn_release( request->netconn );
-    request->netconn = NULL;
+    if (conn) netconn_release( conn );
 }
 
 static DWORD add_host_header( struct request *request, DWORD modifier )
@@ -2064,10 +2085,11 @@ static void finished_reading( struct request *request )
     BOOL close = FALSE, close_request_headers;
     WCHAR connection[20];
     DWORD size = sizeof(connection);
+    struct netconn *conn = request_take_netconn( request );
 
-    if (!request->netconn) return;
+    if (!conn) return;
 
-    if (request->netconn->socket == -1) close = TRUE;
+    if (conn->socket == -1) close = TRUE;
     else if (request->hdr.disable_flags & WINHTTP_DISABLE_KEEP_ALIVE) close = TRUE;
     else if (!query_headers( request, WINHTTP_QUERY_CONNECTION, NULL, connection, &size, NULL ) ||
              !query_headers( request, WINHTTP_QUERY_PROXY_CONNECTION, NULL, connection, &size, NULL ))
@@ -2084,12 +2106,11 @@ static void finished_reading( struct request *request )
     if (close || close_request_headers)
     {
         if (close_request_headers) send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_CLOSING_CONNECTION, 0, 0 );
-        netconn_release( request->netconn );
+        netconn_release( conn );
         if (close_request_headers) send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_CONNECTION_CLOSED, 0, 0 );
     }
     else
-        cache_connection( request->netconn );
-    request->netconn = NULL;
+        cache_connection( conn );
 }
 
 /* return the size of data available to be read immediately */
@@ -2992,8 +3013,7 @@ static DWORD handle_redirect( struct request *request, DWORD status )
                 goto end;
             }
 
-            netconn_release( request->netconn );
-            request->netconn = NULL;
+            close_connection( request );
             request->content_length = request->content_read = 0;
             request->read_pos = request->read_size = 0;
             request->read_chunked = request->read_chunked_eof = FALSE;

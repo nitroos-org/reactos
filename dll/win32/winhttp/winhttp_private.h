@@ -215,6 +215,7 @@ struct request
     void *optional;
     DWORD optional_len;
     struct netconn *netconn;
+    CRITICAL_SECTION netconn_cs;    /* guards the netconn pointer: a handle may be closed from another thread */
     DWORD security_flags;
     BOOL check_revocation;
     const CERT_CONTEXT *server_cert;

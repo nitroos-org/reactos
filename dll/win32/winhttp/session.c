@@ -668,6 +668,24 @@ end:
     return hconnect;
 }
 
+/* Closing the handle of a request that another thread is blocked in (WinHttpReceiveResponse, WinHttpReadData, ...)
+ * ends that call: the connection is closed under it, so the caller returns with an error instead of waiting for
+ * the server or the timeout. The request thread changes and releases the connection pointer only under netconn_cs
+ * (request_set_netconn, request_take_netconn), so the reference taken here, under the same lock, keeps the
+ * connection alive while it is cancelled. */
+static void request_handle_closing( struct object_header *hdr )
+{
+    struct request *request = (struct request *)hdr;
+    struct netconn *conn;
+
+    EnterCriticalSection( &request->netconn_cs );
+    if ((conn = request->netconn)) netconn_addref( conn );
+    LeaveCriticalSection( &request->netconn_cs );
+    if (!conn) return;
+    netconn_cancel_io( conn );
+    netconn_release( conn );
+}
+
 static void request_destroy( struct object_header *hdr )
 {
     struct request *request = (struct request *)hdr;
@@ -676,6 +694,7 @@ static void request_destroy( struct object_header *hdr )
     TRACE("%p\n", request);
 
     stop_queue( &request->queue );
+    DeleteCriticalSection( &request->netconn_cs );
     release_object( &request->connect->hdr );
 
     if (request->cred_handle_initialized) FreeCredentialsHandle( &request->cred_handle );
@@ -1261,7 +1280,7 @@ static BOOL request_set_option( struct object_header *hdr, DWORD option, void *b
 
 static const struct object_vtbl request_vtbl =
 {
-    NULL,
+    request_handle_closing,
     request_destroy,
     request_query_option,
     request_set_option
@@ -1338,6 +1357,7 @@ HINTERNET WINAPI WinHttpOpenRequest( HINTERNET hconnect, const WCHAR *verb, cons
     request->hdr.context = connect->hdr.context;
     request->hdr.redirect_policy = connect->hdr.redirect_policy;
     init_queue( &request->queue );
+    InitializeCriticalSectionEx( &request->netconn_cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
 
     addref_object( &connect->hdr );
     request->connect = connect;
