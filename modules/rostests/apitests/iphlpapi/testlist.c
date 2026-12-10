@@ -42,6 +42,7 @@ extern void func_NetstatOutput(void);
 extern void func_NslookupErrors(void);
 extern void func_NslookupOutput(void);
 extern void func_NslookupPort(void);
+extern void func_DeleteIPAddressContext(void);
 extern void func_NotifyAddrChange(void);
 extern void func_NotifyChanges(void);
 extern void func_NotifyIpInterfaceChange(void);
@@ -100,6 +101,7 @@ const struct test winetest_testlist[] =
     { "NslookupErrors",             func_NslookupErrors },
     { "NslookupOutput",             func_NslookupOutput },
     { "NslookupPort",               func_NslookupPort },
+    { "DeleteIPAddressContext",     func_DeleteIPAddressContext },
     { "NotifyAddrChange",          func_NotifyAddrChange },
     { "NotifyChanges",              func_NotifyChanges },
     { "NotifyIpInterfaceChange",    func_NotifyIpInterfaceChange },
