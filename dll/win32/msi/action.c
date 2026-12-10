@@ -5933,6 +5933,30 @@ static UINT iterate_properties(MSIRECORD *record, void *param)
     return ERROR_SUCCESS;
 }
 
+/*
+ * On Windows the execute sequence is evaluated by the Installer service, which has no manifest of its own and reports
+ * Windows 8.1 (VersionNT and VersionNT64 603, WindowsBuild 9600) whatever the manifest of the program that asks for the
+ * installation says (measured on Windows 10, internal UI none: a condition of 1000 fails with 1603 for programs of
+ * every manifest); the properties of the UI sequence, which the program evaluates itself, follow its manifest.  Here
+ * the sequences run in the program's process, so the execute sequence takes the numbers of the service.
+ */
+static void msi_set_service_version( MSIPACKAGE *package )
+{
+    WCHAR *value;
+
+    if ((value = msi_dup_property( package->db, L"VersionNT" )))
+    {
+        free( value );
+        msi_set_property( package->db, L"VersionNT", L"603", -1 );
+        msi_set_property( package->db, L"WindowsBuild", L"9600", -1 );
+    }
+    if ((value = msi_dup_property( package->db, L"VersionNT64" )))
+    {
+        free( value );
+        msi_set_property( package->db, L"VersionNT64", L"603", -1 );
+    }
+}
+
 static UINT ACTION_ExecuteAction(MSIPACKAGE *package)
 {
     WCHAR *productname, *action, *info_template;
@@ -6017,6 +6041,7 @@ static UINT ACTION_ExecuteAction(MSIPACKAGE *package)
 
         /* Perform the installation. Always use the ExecuteSequence. */
         package->InWhatSequence |= SEQUENCE_EXEC;
+        msi_set_service_version( package );
         rc = ACTION_ProcessExecSequence(package, exec_sequence);
 
         /* Send return value and INSTALLEND. */
