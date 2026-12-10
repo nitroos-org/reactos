@@ -16,6 +16,11 @@
  *   TRUE; a child that is not the first of its parent gets an earlier call with SecuritySet FALSE.
  *   ProgressInvokeNever and ProgressInvokeOnError without an error: no call. A missing root: the error
  *   as result and one call with it.
+ * - What the progress function writes to its setting: ProgressCancelOperation ends the walk at once (result 5, no
+ *   further call, the objects not yet handled keep their security), ProgressInvokeNever (also the root's call is
+ *   left out, result 0, the walk goes on) and ProgressRetryOperation at the call after an object (that object, with
+ *   its subtree and the calls for it, is done again; result 0); the next call sees the caller's setting again
+ *   (TestProgressActions).
  * - TreeResetNamedSecurityInfoW with KeepExplicit TRUE / FALSE is TREE_SEC_INFO_RESET_KEEP_EXPLICIT /
  *   TREE_SEC_INFO_RESET (TestReset).
  */
@@ -43,6 +48,9 @@ typedef struct _CALL_RECORD
 
 static CALL_RECORD Calls[64];
 static ULONG CallCount;
+/* the setting Progress writes at the call with this index (WriteAt), once; none when WriteAt is ~0 */
+static ULONG WriteAt = ~0u;
+static PROG_INVOKE_SETTING WriteSetting;
 
 static
 VOID
@@ -57,6 +65,8 @@ Progress(LPWSTR Name, DWORD Status, PPROG_INVOKE_SETTING Invoke, PVOID Args, BOO
         Calls[CallCount].Invoke = Invoke ? *Invoke : (PROG_INVOKE_SETTING)0;
         Calls[CallCount].Args = Args;
     }
+    if (CallCount == WriteAt && Invoke)
+        *Invoke = WriteSetting;
     CallCount++;
 }
 
@@ -589,6 +599,103 @@ TestReset(VOID)
     LocalFree(Sd);
 }
 
+/* What the progress function writes to its setting (measured on Windows 10 19045 with a tree of the same shape) */
+static
+VOID
+TestProgressActions(VOID)
+{
+    static PCWSTR Order[] = { L"T d1\\d2\\f3", L"T d1\\d2", L"F d1\\f2", L"T d1\\f2", L"T d1", L"F d3", L"T d3\\f4",
+                              L"T d3", L"F f1", L"T f1", L"T " };
+    static PCWSTR Retried[] = { L"T d1\\d2\\f3", L"T d1\\d2", L"T d1\\d2\\f3", L"T d1\\d2", L"F d1\\f2", L"T d1\\f2",
+                                L"T d1", L"F d3", L"T d3\\f4", L"T d3", L"F f1", L"T f1", L"T " };
+    PCWSTR NewDacl = L"D:(A;OICI;FR;;;BU)(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)";
+    NODE_STATE State;
+    DWORD Ret;
+
+    IsKey = FALSE;
+
+    /* Cancel at the third call (before d1\f2 is handled): the objects handled so far stay changed, the rest not */
+    if (MakeFileTree())
+    {
+        WriteAt = 2;
+        WriteSetting = ProgressCancelOperation;
+        Ret = CallTree(L"", DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, NewDacl, NULL,
+                       TREE_SEC_INFO_SET, TRUE, ProgressInvokeEveryObject);
+        WriteAt = ~0u;
+        ok(Ret == ERROR_ACCESS_DENIED, "cancel: result %lu\n", Ret);
+        ok(CallCount == 3, "cancel: %lu calls\n", CallCount);
+        ReadNode(L"d1", &State);
+        ok(State.InheritedUsers, "cancel: d1 (set before its subtree) has no inherited Users ACE\n");
+        ReadNode(L"d1\\d2\\f3", &State);
+        ok(State.InheritedUsers, "cancel: f3 has no inherited Users ACE\n");
+        /* On Windows the objects not yet handled keep their security; here the set of the root has gone down the
+           whole tree already (SetNamedSecurityInfoW propagates by itself), so nothing is asserted about them. */
+    }
+
+    /* ProgressInvokeNever at the second call: no more calls, not the root's either; the walk goes on */
+    if (MakeFileTree())
+    {
+        WriteAt = 1;
+        WriteSetting = ProgressInvokeNever;
+        Ret = CallTree(L"", DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, NewDacl, NULL,
+                       TREE_SEC_INFO_SET, TRUE, ProgressInvokeEveryObject);
+        WriteAt = ~0u;
+        ok(Ret == ERROR_SUCCESS, "never: result %lu\n", Ret);
+        ok(CallCount == 2, "never: %lu calls\n", CallCount);
+        ReadNode(L"d1\\f2", &State);
+        ok(State.InheritedUsers, "never: f2 not changed\n");
+        ReadNode(L"f1", &State);
+        ok(State.InheritedUsers, "never: f1 not changed\n");
+    }
+
+    /* ProgressRetryOperation once at the second call: d1\d2 is done again with its subtree */
+    if (MakeFileTree())
+    {
+        WriteAt = 1;
+        WriteSetting = ProgressRetryOperation;
+        Ret = CallTree(L"", DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, NewDacl, NULL,
+                       TREE_SEC_INFO_SET, TRUE, ProgressInvokeEveryObject);
+        WriteAt = ~0u;
+        ok(Ret == ERROR_SUCCESS, "retry: result %lu\n", Ret);
+        CheckCalls("retry", Retried, _countof(Retried));
+        ReadNode(L"f1", &State);
+        ok(State.InheritedUsers, "retry: f1 not changed\n");
+    }
+
+    /* An object that cannot be opened for the change gets one call, with the error and SecuritySet FALSE (measured
+       with a file that denies WRITE_DAC to everyone and has OWNER RIGHTS without it; there is no call before it, and the walk goes on) */
+    if (MakeFileTree())
+    {
+        SetSddl(L"f1", L"D:(D;;WD;;;WD)(A;;0x1200a9;;;OW)(A;;0x1200a9;;;BA)(A;;FA;;;SY)", FALSE);
+        Ret = CallTree(L"", DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, NewDacl, NULL,
+                       TREE_SEC_INFO_SET, TRUE, ProgressInvokeEveryObject);
+        ok(Ret == ERROR_SUCCESS, "denied: result %lu\n", Ret);
+        ok(CallCount == _countof(Order) - 1, "denied: %lu calls\n", CallCount);
+        if (CallCount == _countof(Order) - 1)
+        {
+            WCHAR Path[MAX_PATH];
+
+            PathOf(L"f1", Path);
+            ok(!_wcsicmp(Calls[CallCount - 2].Name, Path) && Calls[CallCount - 2].Status == ERROR_ACCESS_DENIED &&
+               !Calls[CallCount - 2].Set, "denied: call %ls status %lu set %d\n", Calls[CallCount - 2].Name,
+               Calls[CallCount - 2].Status, Calls[CallCount - 2].Set);
+            ok(_wcsicmp(Calls[CallCount - 3].Name, Path) != 0, "denied: a call before the one with the error\n");
+        }
+        ReadNode(L"d3", &State);
+        ok(State.InheritedUsers, "denied: d3 not changed\n");
+    }
+
+    /* The same without writing anything */
+    if (MakeFileTree())
+    {
+        Ret = CallTree(L"", DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, NewDacl, NULL,
+                       TREE_SEC_INFO_SET, TRUE, ProgressInvokeEveryObject);
+        ok(Ret == ERROR_SUCCESS, "plain: result %lu\n", Ret);
+        CheckCalls("plain", Order, _countof(Order));
+    }
+    DeleteFileTree();
+}
+
 START_TEST(TreeSetNamedSecurityInfo)
 {
     WCHAR Temp[MAX_PATH];
@@ -602,6 +709,7 @@ START_TEST(TreeSetNamedSecurityInfo)
     StringCchPrintfW(TreeRoot, _countof(TreeRoot), L"%sTreeSetNsi.%lu", Temp, GetCurrentProcessId());
     TestFiles();
     DeleteFileTree();
+    TestProgressActions();
     TestReset();
 
     StringCchPrintfW(TreeRoot, _countof(TreeRoot), L"CURRENT_USER\\Software\\TreeSetNsi.%lu", GetCurrentProcessId());
