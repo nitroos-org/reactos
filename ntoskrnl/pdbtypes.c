@@ -15,3 +15,10 @@
 #include <ntoskrnl.h>
 #include <windbgkd.h>
 #include <wdbgexts.h>
+
+/*
+ * The session space: private to the memory manager (ARM3), so its header is not part of ntoskrnl.h. A debugger reads the
+ * SessionId of a process from it (!process: _EPROCESS.Session -> _MM_SESSION_SPACE.SessionId).
+ */
+#define MODULE_INVOLVED_IN_ARM3
+#include <mm/ARM3/miarm.h>
