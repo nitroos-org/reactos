@@ -57,10 +57,12 @@ endif()
 add_importlibs(ntoskrnl hal kdcom bootvid)
 add_pch(ntoskrnl ${REACTOS_SOURCE_DIR}/ntoskrnl/include/ntoskrnl.h "${PCH_SKIP_SOURCE}")
 add_dependencies(ntoskrnl psdk asm)
+# The debugger extension counts handles through _HANDLE_TABLE.FreeLists[].HandleCount: see ntoskrnl/pdbtypes.c
+set(NTOSKRNL_PDB_TYPES_OPTIONS LAYOUT_OF _HANDLE_TABLE=_NITRO_KD_HANDLE_TABLE)
 if(ARCH STREQUAL "amd64")
     # The public _KPCR is only the head of the PCR: the processor block (Prcb at 0x180) follows in _KIPCR, and
     # debugger extensions read the PCR through the type _KPCR
-    set(NTOSKRNL_PDB_TYPES_OPTIONS LAYOUT_OF _KPCR=_KIPCR)
+    list(APPEND NTOSKRNL_PDB_TYPES_OPTIONS _KPCR=_KIPCR)
 endif()
 nitro_pdb_types(ntoskrnl ${REACTOS_SOURCE_DIR}/ntoskrnl/pdbtypes.c ${NTOSKRNL_PDB_TYPES_OPTIONS})
 add_cd_file(TARGET ntoskrnl DESTINATION reactos/system32 NO_CAB FOR all)
