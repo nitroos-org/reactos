@@ -289,14 +289,17 @@ BOOL FASTCALL co_UserShowCaret(PWND Window OPTIONAL)
       {
          IntNotifyWinEvent(EVENT_OBJECT_SHOW, pWnd, OBJID_CARET, CHILDID_SELF, 0);
       }
-      if ((INT)gpsi->dtCaretBlink > 0)
-      {
-          IntSetTimer(pWnd, IDCARETTIMER, gpsi->dtCaretBlink, CaretSystemTimerProc, TMRF_SYSTEM);
-      }
-      else if (ThreadQueue->CaretInfo.Visible)
+      /* The caret is drawn at once and blinks from here. BeginPaint hides it and EndPaint shows it again: it is
+         back when the paint ends, not one blink period later (before, it came back early only when a timer
+         message of the old caret timer happened to be still in the queue, and such a message is dropped now) */
+      if (pWnd && !ThreadQueue->CaretInfo.Showing)
       {
           ThreadQueue->CaretInfo.Showing = 1;
           co_IntDrawCaret(pWnd, &ThreadQueue->CaretInfo);
+      }
+      if ((INT)gpsi->dtCaretBlink > 0)
+      {
+          IntSetTimer(pWnd, IDCARETTIMER, gpsi->dtCaretBlink, CaretSystemTimerProc, TMRF_SYSTEM);
       }
    }
    return TRUE;
