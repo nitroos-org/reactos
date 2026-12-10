@@ -94,8 +94,6 @@ typedef struct _HIVE
 static PWCHAR g_Text;
 static SIZE_T g_TextChars, g_TextMax;
 static ULONG g_Entries, g_Marked, g_Unread;
-/* AuditStats: the value RegistryAclMode of earlier kernels was found and deleted at this boot (its data) */
-static DWORD g_ModeValueRemoved, g_ModeValueWas = MAXDWORD;
 static BOOL g_OutOfMemory;
 
 /* Administrators' members (SIDs), read once */
@@ -2326,7 +2324,7 @@ ReadMode(
     _Out_writes_(Chars) PWCHAR Buffer,
     _In_ SIZE_T Chars)
 {
-    DWORD Transition = MAXDWORD, Removed = 0, Was = MAXDWORD, Bytes;
+    DWORD Transition = MAXDWORD, Bytes;
     HKEY Key;
 
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\RegAcl\\AuditStats", 0,
@@ -2334,16 +2332,10 @@ ReadMode(
     {
         Bytes = sizeof(Transition);
         RegQueryValueExW(Key, L"Transition", NULL, NULL, (LPBYTE)&Transition, &Bytes);
-        Bytes = sizeof(Removed);
-        RegQueryValueExW(Key, L"ModeValueRemoved", NULL, NULL, (LPBYTE)&Removed, &Bytes);
-        Bytes = sizeof(Was);
-        RegQueryValueExW(Key, L"ModeValueWas", NULL, NULL, (LPBYTE)&Was, &Bytes);
         RegCloseKey(Key);
     }
     StringCchPrintfW(Buffer, Chars, L"registry key security is enforced (always; transition state %ld)",
                      (LONG)Transition);
-    g_ModeValueRemoved = Removed;
-    g_ModeValueWas = Was;
 }
 
 static
@@ -2544,13 +2536,6 @@ wmain(
         L"and LSA package value against what a fresh install of this build holds (\"expected\", or \"DIFFERS\" with the\r\n"
         L"value shown: it may be an administrator's own change, the report cannot tell), and list the keys the first\r\n"
         L"enforcing boot replaced or kept. Nothing in this report is repaired or reset: a value that differs stays.\r\n");
-    if (g_ModeValueRemoved)
-    {
-        Out(L"\r\n== The value RegistryAclMode\r\n"
-            L"  Found in Control\\Session Manager\\Configuration Manager at this start (data %s0x%lx) and deleted. It has\r\n"
-            L"  no effect: registry key security is always enforced, no setting turns it down or off.\r\n",
-            g_ModeValueWas == MAXDWORD ? L"not a number, " : L"", g_ModeValueWas);
-    }
 
     MakeScratch();
     ReviewProfiles();

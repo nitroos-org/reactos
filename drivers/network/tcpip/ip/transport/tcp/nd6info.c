@@ -67,13 +67,6 @@ TCPQueryIpv6Nd(PVOID Out, ULONG OutSize)
     BOOLEAN Fits = (Out != NULL && OutSize >= sizeof(*Header));
     ULONG PrefixBase;
 
-    if (!TCPIpv6Enabled)
-    {
-        if (Fits)
-            RtlZeroMemory(Header, sizeof(*Header));
-        return sizeof(*Header);
-    }
-
     LOCK_TCPIP_CORE();
 
     /* The rows are counted first: the prefix rows start after the last neighbour row */
@@ -217,9 +210,6 @@ DispSolicit6(PIRP Irp, PIO_STACK_LOCATION IrpSp)
         return STATUS_INVALID_PARAMETER;
     RtlCopyMemory(&Request, Irp->AssociatedIrp.SystemBuffer, sizeof(Request));
 
-    if (!TCPIpv6Enabled)
-        return STATUS_NOT_SUPPORTED;
-
     RtlCopyMemory(Address.addr, Request.Address, 16);
     ip6_addr_clear_zone(&Address);
     if (ip6_addr_isany(&Address) || ip6_addr_ismulticast(&Address) || ip6_addr_isloopback(&Address) ||
@@ -358,8 +348,6 @@ TCPQueryIpv6Stats(PVOID Out, ULONG OutSize)
         return sizeof(*Stats);
 
     RtlZeroMemory(Stats, sizeof(*Stats));
-    if (!TCPIpv6Enabled)
-        return sizeof(*Stats);
 
     Stats->Enabled = 1;
     Stats->IpInReceives = (ULONG)Ip6InReceives;

@@ -14,7 +14,33 @@
  * "Services", state WTSDisconnected; the console session as "Console", state WTSActive; every
  * process reports the session ProcessIdToSessionId gives it. WTSQueryUserToken needs
  * SeTcbPrivilege (documented): without it the call fails and returns no token.
+ * pUserSid of a process is the user of its primary token (documented); checked for the test's own
+ * process only (what Windows gives for a process the caller cannot open is not measured).
  */
+
+/* The user of the test's own token, from the process heap */
+static
+PSID
+OwnUserSid(VOID)
+{
+    BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    PTOKEN_USER User = (PTOKEN_USER)Buffer;
+    HANDLE Token;
+    DWORD Length;
+    PSID Sid = NULL;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return NULL;
+    if (GetTokenInformation(Token, TokenUser, User, sizeof(Buffer), &Length))
+    {
+        Length = GetLengthSid(User->User.Sid);
+        Sid = HeapAlloc(GetProcessHeap(), 0, Length);
+        if (Sid)
+            CopySid(Length, Sid, User->User.Sid);
+    }
+    CloseHandle(Token);
+    return Sid;
+}
 
 static
 BOOL
@@ -106,9 +132,18 @@ START_TEST(WtsSessions)
 
             if (Processes[i].ProcessId == GetCurrentProcessId())
             {
+                PSID User = OwnUserSid();
+
                 Seen++;
                 ok(Processes[i].SessionId == Own, "own process listed in session %lu, not %lu\n",
                    Processes[i].SessionId, Own);
+                ok(Processes[i].pUserSid != NULL, "own process listed without a user SID\n");
+                if (Processes[i].pUserSid && User)
+                {
+                    ok(IsValidSid(Processes[i].pUserSid) && EqualSid(Processes[i].pUserSid, User),
+                       "own process listed with another user SID than its token's\n");
+                }
+                HeapFree(GetProcessHeap(), 0, User);
             }
             if (Processes[i].ProcessId != 0 &&
                 ProcessIdToSessionId(Processes[i].ProcessId, &Session) &&

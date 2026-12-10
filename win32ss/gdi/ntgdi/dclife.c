@@ -534,7 +534,7 @@ DC_vUpdateDC(PDC pdc)
  * desktop's only while the desktop has the input: with the logon, lock or elevation-prompt desktop (or any other)
  * shown, a program of another desktop must neither read what is on the monitor nor put anything on it. A primitive
  * on such a DC therefore runs on a black surface of the screen's size (what is read is black, what is drawn is
- * lost): DC_vPrepareDCsForBlitEx swaps it in, DC_vFinishBlit puts the screen back. Decided at every primitive, so a
+ * lost: DC_vSeeOnScreen clears it): DC_vPrepareDCsForBlitEx swaps it in, DC_vFinishBlit puts the screen back. Decided at every primitive, so a
  * DC got while its desktop had the input is blind from the switch on and sees again when the input returns.
  * DC_BLINDED also keeps the pointer logic (which draws into the pixels saved under the pointer) away from it.
  * Without memory for the surface the DC gets the default 1 x 1 bitmap of a memory DC (its primitives clip to it).
@@ -625,6 +625,17 @@ DC_vSeeOnScreen(PDC pdc)
 {
     if (pdc->fs & DC_BLINDED)
     {
+        /*
+         * What the primitive drew went nowhere, so nothing of it stays: the blank is one surface for the whole system,
+         * and what a blind primitive of one program left on it is what a blind primitive of another one (ExtFloodFill,
+         * a path or region built from the pixels) would read. The device lock of the screen is held (DC_vFinishBlit),
+         * so no other blind primitive runs on it meanwhile. The default bitmap of the fallback is a memory DC's own.
+         */
+        PSURFACE psurf = pdc->dclevel.pSurface;
+
+        if (psurf && psurf != psurfDefaultBitmap && psurf->SurfObj.pvBits && psurf->SurfObj.cjBits)
+            RtlZeroMemory(psurf->SurfObj.pvBits, psurf->SurfObj.cjBits);
+
         pdc->fs &= ~DC_BLINDED;
         pdc->fs |= DC_REDIR_ATTRDIRTY;
         DC_vUpdateDCSurface(pdc);

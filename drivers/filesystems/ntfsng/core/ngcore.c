@@ -104,6 +104,8 @@ struct ngc_vol {
 	 * run again, refused; ngc_mark_dirty: writebacks before its hard limit
 	 */
 	unsigned long room_writebacks, room_commits, stage_retries, stage_refused, hard_writebacks;
+	/* ngc_before_create: commits asked of the flusher, and made before a create, for freed MFT records not in place yet */
+	unsigned long held_kicks, held_commits;
 	char why[160];
 	int failed;                     /* a consistency point was abandoned for good: every later one fails */
 	int label_read;                 /* label holds $VOLUME_NAME as on disk */
@@ -2668,6 +2670,40 @@ static bool ngc_resv_ok(struct ngc_vol *v, s64 need)
 	return avail >= need + need / 4 + 64;
 }
 
+/*
+ * Freed MFT records are not handed out before the transaction that freed them is in place (kshim_mresv_free): new files take
+ * records above them meanwhile, and the MFT grows when there is no other free one.  The commits that come anyway (flushes, the
+ * flusher, the overlay threshold) release them; NGC_HELD_KICK held records make the flusher commit (its commits are never
+ * retained, so they go in place), NGC_HELD_WAIT, or a free the table could not note, make the next create commit first.
+ * A record created and deleted inside the open transaction is not held at all (kshim_mresv_born), so create/delete churn
+ * without a flush reuses its records as before; what is held is the record of a file whose creation was committed before
+ * its delete.  Each commit asked for costs device flushes, and a held record costs only a record further on: the limits
+ * are high (the table notes up to three quarters of KJ_MRESV_SLOTS).
+ */
+#define NGC_HELD_KICK 512
+#define NGC_HELD_WAIT 2048
+
+static bool ngc_held_many(struct ngc_vol *v)
+{
+	s64 held = kshim_mresv_state(v->bdev);
+	return held < 0 || held >= NGC_HELD_KICK;
+}
+
+/* Before a create (between core operations' changes, CoreLock held): see NGC_HELD_KICK. */
+static int ngc_before_create(struct ngc_vol *v)
+{
+	s64 held = kshim_mresv_state(v->bdev);
+	if (held < 0 || held >= NGC_HELD_WAIT) {
+		v->held_commits++;
+		return ngc_commit(v);
+	}
+	if (held >= NGC_HELD_KICK && v->bdev->kshim_kick) {
+		v->held_kicks++;
+		v->bdev->kshim_kick(v->bdev->kshim_kick_ctx);
+	}
+	return 0;
+}
+
 /* Free clusters that no complete commit covers yet. */
 static int ngc_frees_pending(struct ngc_vol *v)
 {
@@ -2677,13 +2713,16 @@ static int ngc_frees_pending(struct ngc_vol *v)
 /*
  * The overlay is past the threshold, or (@alloc) a free is not committed yet and an allocation follows: the glue commits
  * (ngc_commit_begin) before its next operation of that kind, without the volume lock for the I/O.  Between core operations.
+ * Held MFT records count only for the flusher's question (@alloc 0, after a kick of ngc_before_create): a writer growing a
+ * file does not wait for a commit because of them.
  */
 int ngc_commit_wanted(ngc_vol *v, long long alloc_bytes)
 {
 	if (!v->bdev->jnl || sb_rdonly(v->sb))
 		return 0;
 	return kshim_jnl_pending(v->bdev) > ngc_commit_threshold(v) ||
-	       (alloc_bytes > 0 && ngc_frees_pending(v) && !ngc_resv_ok(v, (alloc_bytes + (s64)NTFS_SB(v->sb)->cluster_size - 1) >> NTFS_SB(v->sb)->cluster_size_bits));
+	       (alloc_bytes > 0 && ngc_frees_pending(v) && !ngc_resv_ok(v, (alloc_bytes + (s64)NTFS_SB(v->sb)->cluster_size - 1) >> NTFS_SB(v->sb)->cluster_size_bits)) ||
+	       (alloc_bytes <= 0 && ngc_held_many(v));
 }
 
 /* Past this many overlay pages a core operation commits at once (with the lock), the threshold commit not having come yet. */
@@ -2972,6 +3011,10 @@ void ngc_jnl_report(ngc_vol *v)
 	kshim_jnl_report(v->bdev);
 	printk(KERN_WARNING "journal: index order: %lu writebacks and %lu periods ended before an operation for stage room, %lu operations run again after a refused stage, %lu refused twice; %lu writebacks before the hard limit\n",
 	       v->room_writebacks, v->room_commits, v->stage_retries, v->stage_refused, v->hard_writebacks);
+	unsigned long same, held, peak;
+	kshim_mresv_counts(v->bdev, &same, &held, &peak);
+	printk(KERN_WARNING "journal: freed MFT records not in place: %lu commits asked of the flusher, %lu made before a create; %lu held (%lu at most at once), %lu freed in the transaction that made them\n",
+	       v->held_kicks, v->held_commits, held, peak, same);
 }
 
 /* Every run of a non-resident stream (-EINVAL while it is resident). */
@@ -5347,6 +5390,8 @@ static int ngc_create_impl(ngc_vol *v, ngc_node *dirn, const unsigned short *nam
 	if (!S_ISDIR(dir->i_mode))
 		return -ENOTDIR;
 	err = ngc_mark_dirty(v);
+	if (!err)
+		err = ngc_before_create(v);
 	if (!err)
 		err = ngc_index_prepare(v, 0, ngc_dir_ordered(dir));
 	if (err)

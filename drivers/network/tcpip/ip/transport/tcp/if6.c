@@ -45,7 +45,6 @@ VOID UDP6AddMulticastList(struct netif *netif, PUCHAR List, PUINT Count, UINT Ma
 VOID UDP4AddMulticastList(ULONG IfIndex, PUCHAR List, PUINT Count, UINT Max);
 BOOLEAN UDP4HasGroups(VOID);
 
-BOOLEAN TCPIpv6Enabled = TRUE;
 BOOLEAN TCPIpv6Links = TRUE;
 
 /* Set while a datagram from one of our adapters, that the adapter looped back from our own send, is in
@@ -107,7 +106,7 @@ TCP6CountReceived(const UCHAR *Datagram, UINT Length)
 #endif
 
 VOID
-TCPReadIpv6Switch(VOID)
+TCPReadIpv6DisabledComponents(VOID)
 {
     UCHAR Buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
     PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
@@ -116,7 +115,6 @@ TCPReadIpv6Switch(VOID)
     NTSTATUS Status;
 
     /* The stack is always up (loopback IPv6, AF_INET6 sockets) */
-    TCPIpv6Enabled = TRUE;
     TCPIpv6Links = TRUE;
 
     /* Tcpip6\Parameters\DisabledComponents (REG_DWORD, the documented Windows value, read once): 0x10 = no IPv6 on
@@ -155,7 +153,7 @@ TCPReadIpv6Switch(VOID)
         OBJECT_ATTRIBUTES Attributes;
 
         InitializeObjectAttributes(&Attributes, &KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-        if (TCPIpv6Enabled && NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
+        if (NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
         {
             Status = ZwQueryValueKey(Key, &TestName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length);
             if (NT_SUCCESS(Status) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
@@ -163,7 +161,7 @@ TCPReadIpv6Switch(VOID)
             ZwClose(Key);
         }
         RtlInitUnicodeString(&TestName, L"Ipv6SelfTestChewFail");
-        if (TCPIpv6Enabled && NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
+        if (NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
         {
             Status = ZwQueryValueKey(Key, &TestName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length);
             if (NT_SUCCESS(Status) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
@@ -171,7 +169,7 @@ TCPReadIpv6Switch(VOID)
             ZwClose(Key);
         }
         RtlInitUnicodeString(&TestName, L"Ipv6SelfTestResetWindow");
-        if (TCPIpv6Enabled && NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
+        if (NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
         {
             Status = ZwQueryValueKey(Key, &TestName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length);
             if (NT_SUCCESS(Status) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
@@ -179,7 +177,7 @@ TCPReadIpv6Switch(VOID)
             ZwClose(Key);
         }
         RtlInitUnicodeString(&TestName, L"Ipv6SelfTestNotAccepted");
-        if (TCPIpv6Enabled && NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
+        if (NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
         {
             Status = ZwQueryValueKey(Key, &TestName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length);
             if (NT_SUCCESS(Status) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
@@ -354,9 +352,6 @@ TCPInterfaceInit6(PIP_INTERFACE IF)
 {
     struct netif *netif = IF->TCPContext;
 
-    if (!TCPIpv6Enabled)
-        return;
-
 #if LWIP_IPV6_MLD
     /* An Ethernet interface does MLD: the solicited-node groups of its addresses are joined (nd6.c) and reported
        with the groups sockets join (mld6.c, udp6.c). The loopback interface keeps its groups unreported */
@@ -388,7 +383,7 @@ TCPAddLoopbackAddress6(PIP_INTERFACE IF)
     struct netif *netif = IF->TCPContext;
     ip6_addr_t Address;
 
-    if (!TCPIpv6Enabled || !netif)
+    if (!netif)
         return;
 
     ip6_addr_set_loopback(&Address);
@@ -437,7 +432,7 @@ TCPSendData6Callback(struct netif *netif, struct pbuf *p, const ip6_addr_t *Dest
     const u8_t *Hw = NULL;
     err_t Result;
 
-    if (!TCPIpv6Enabled || !IF)
+    if (!IF)
         return ERR_IF;
 
     /* ::1: the loopback queue gives a copy back to lwIP on its worker (LoopInputPbuf) */
@@ -550,7 +545,7 @@ TCPReceive6(PIP_INTERFACE IF, PIP_PACKET IPPacket)
     UINT Available, PayloadLength, Total, i;
     struct pbuf *p;
 
-    if (!TCPIpv6Enabled || !TCPIpv6Links || !IF->TCPContext || IF == Loopback)
+    if (!TCPIpv6Links || !IF->TCPContext || IF == Loopback)
         return;
 
     /* What the adapter delivered after the media header; the datagram must fit in it, whatever its
@@ -665,15 +660,6 @@ TCPQueryIpv6Table(PVOID Out, ULONG OutSize)
     ULONG Count = 0, Max, i, AddrCount = 0, Size;
     KIRQL OldIrql;
     IF_LIST_ITER(CurrentIF);
-
-    if (!TCPIpv6Enabled)
-    {
-        TCP_IPV6_TABLE_HEADER Off = { 0, 0, 0 };
-
-        if (OutSize >= sizeof(Off))
-            RtlCopyMemory(Out, &Off, sizeof(Off));
-        return sizeof(Off);
-    }
 
     Interfaces = ExAllocatePoolWithTag(NonPagedPool, TCP6_MAX_TABLE_INTERFACES * sizeof(PIP_INTERFACE), TDI_ENTITY_TAG);
     if (!Interfaces)
@@ -950,8 +936,6 @@ TCPFindLocalAddress6(const UCHAR *Address, ULONG ScopeId, PUCHAR Zone)
     s8_t i;
 
     *Zone = IP6_NO_ZONE;
-    if (!TCPIpv6Enabled)
-        return FALSE;
 
     RtlCopyMemory(Wanted.addr, Address, sizeof(Wanted.addr));
     ip6_addr_clear_zone(&Wanted);
@@ -996,7 +980,7 @@ TCPInterfaceOfZone6(UCHAR Zone, BOOLEAN CoreLocked)
     struct netif *netif;
     ULONG IfIndex = 0;
 
-    if (!TCPIpv6Enabled || Zone == IP6_NO_ZONE)
+    if (Zone == IP6_NO_ZONE)
         return 0;
 
     CoreLocked = CoreLocked || sys_tcpip_core_locked();
@@ -1018,7 +1002,7 @@ TCPZoneOfInterface6(ULONG IfIndex)
     struct netif *netif;
     UCHAR Zone = IP6_NO_ZONE;
 
-    if (!TCPIpv6Enabled || IfIndex == 0)
+    if (IfIndex == 0)
         return IP6_NO_ZONE;
 
     LOCK_TCPIP_CORE();

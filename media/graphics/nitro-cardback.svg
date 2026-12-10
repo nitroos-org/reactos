@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 110" width="70" height="110">
+  <defs>
+    <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="70" y2="110"><stop offset="0" stop-color="#1b1f3b"/><stop offset="1" stop-color="#0b0e1f"/></linearGradient>
+    <radialGradient id="gl" gradientUnits="userSpaceOnUse" cx="35.0" cy="55.0" r="55.0"><stop offset="0" stop-color="#7b5cff" stop-opacity="0.30"/><stop offset="1" stop-color="#7b5cff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="sl" gradientUnits="userSpaceOnUse" x1="133" y1="390" x2="199" y2="122"><stop offset="0" stop-color="#00c2ff"/><stop offset="1" stop-color="#7b5cff"/></linearGradient>
+    <linearGradient id="sr" gradientUnits="userSpaceOnUse" x1="313" y1="390" x2="379" y2="122"><stop offset="0" stop-color="#00c2ff"/><stop offset="1" stop-color="#7b5cff"/></linearGradient>
+    <linearGradient id="fl" gradientUnits="userSpaceOnUse" x1="227.1" y1="273.9" x2="284.9" y2="238.1"><stop offset="0" stop-color="#ff7a18"/><stop offset="1" stop-color="#ffd23f"/></linearGradient>
+    <mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><rect width="512" height="512" fill="#fff"/><polygon points="133,122 213,122 379,390 299,390" fill="#000" stroke="#000" stroke-width="16" stroke-linejoin="miter"/></mask>
+  </defs>
+  <rect width="70" height="110" fill="url(#bg)"/>
+  <rect width="70" height="110" fill="url(#gl)"/>
+  <rect x="3.5" y="3.5" width="63" height="103" rx="3" fill="none" stroke="#2a2f66" stroke-width="1"/>
+  <rect x="6.5" y="6.5" width="57" height="97" rx="2" fill="none" stroke="#ff7a18" stroke-width="1" stroke-opacity="0.85"/>
+  <g transform="translate(-5.793 14.207) scale(0.15935)">
+    <g mask="url(#k)">
+      <polygon points="133,122 199,122 199,390 133,390" fill="url(#sl)"/>
+      <polygon points="313,122 379,122 379,390 313,390" fill="url(#sr)"/>
+    </g>
+    <polygon points="133,122 213,122 379,390 299,390" fill="url(#fl)"/>
+  </g>
+</svg>

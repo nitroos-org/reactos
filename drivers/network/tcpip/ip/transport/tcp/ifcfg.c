@@ -143,9 +143,6 @@ TCP6DefaultLinkLocalZone(VOID)
     struct netif *netif;
     UCHAR Zone = IP6_NO_ZONE;
 
-    if (!TCPIpv6Enabled)
-        return IP6_NO_ZONE;
-
     LOCK_TCPIP_CORE();
     netif = TCP6DefaultLinkLocalNetif();
     if (netif)
@@ -235,8 +232,7 @@ TCPQueryIpInterfaces(PVOID Out, ULONG OutSize)
             if (IsLoopback)
                 Row->Flags |= TCP_IPIF_ROW_LOOPBACK;
             /* DisabledComponents (TCPIpv6Links FALSE): IPv6 is on the loopback interface only */
-            if (TCPIpv6Enabled &&
-                (IsLoopback || (TCPIpv6Links && CurrentIF->AddressLength == 6 && netif->hwaddr_len == 6)))
+            if (IsLoopback || (TCPIpv6Links && CurrentIF->AddressLength == 6 && netif->hwaddr_len == 6))
             {
                 Row->Flags |= TCP_IPIF_ROW_IP6;
                 Row->Ip6Mtu = IsLoopback ? 0xFFFFFFFF : netif->mtu6;
@@ -308,7 +304,7 @@ TCP6InterfaceConfigure(PIP_INTERFACE IF, const TCP_IP_INTERFACE_REQUEST *Asked)
     Persistent = (Request.Store == TCP_IPV6_STORE_PERSISTENT);
 
     /* the interfaces here are not the loopback one: with DisabledComponents they have no IPv6 (as DispRouteConfig6) */
-    if (V6 && (!TCPIpv6Enabled || !TCPIpv6Links))
+    if (V6 && (!TCPIpv6Links))
         return STATUS_NOT_SUPPORTED;
 
     /* everything is checked before anything changes: wrong values first, then what the stack cannot do */

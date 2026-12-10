@@ -669,13 +669,11 @@ static void release_dwritefactory(struct dwritefactory *factory)
     LIST_FOR_EACH_ENTRY_SAFE(fileloader, fileloader2, &factory->file_loaders, struct fileloader, entry)
         release_fileloader(fileloader);
 
-    for (i = 0; i < ARRAY_SIZE(factory->system_collections); ++i)
-    {
-        if (factory->system_collections[i])
-            IDWriteFontCollection_Release(factory->system_collections[i]);
-    }
-    if (factory->eudc_collection)
-        IDWriteFontCollection1_Release(factory->eudc_collection);
+    /* The pointers to the system and EUDC collections are not references: a collection holds a reference of the
+     * factory and clears its pointer when it is freed (factory_detach_fontcollection). A factory that is released
+     * has none left. The shared factory is released when the DLL is unloaded, whatever references are left: a
+     * collection still referenced then (the system fallback holds one) must not be released here as well, or the
+     * release of the fallback below frees it a second time. */
     if (factory->fallback)
         release_system_fontfallback(factory->fallback);
 

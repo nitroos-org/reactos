@@ -81,9 +81,11 @@ list(APPEND SOURCE
     ForegroundIdleHook.c
     HookFamilies.c
     HungWindow.c
+    WindowMoveSubtree.c
     WindowNestingLimit.c
     WindowPosChanged.c
     WindowRgnHandles.c
+    WindowListOrder.c
     PowerSettingNotification.c
     ScreenSaverSecurePolicy.c
     OwnerZOrderNotice.c
@@ -187,6 +189,7 @@ list(APPEND SOURCE
     SetWindowPlacement.c
     SetWindowPosOwned.c
     SetWindowPosThreadEnd.c
+    BlindDcIsolation.c
     ScreenDesktopReads.c
     ScreenDesktopSerial.c
     ScreenSurfaceHandle.c

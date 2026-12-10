@@ -112,9 +112,11 @@ extern void func_HookChainUnhookUaf(void);
 extern void func_ForegroundIdleHook(void);
 extern void func_HookFamilies(void);
 extern void func_HungWindow(void);
+extern void func_WindowMoveSubtree(void);
 extern void func_WindowNestingLimit(void);
 extern void func_WindowPosChanged(void);
 extern void func_WindowRgnHandles(void);
+extern void func_WindowListOrder(void);
 extern void func_PowerSettingNotification(void);
 extern void func_ScreenSaverSecurePolicy(void);
 extern void func_OwnerZOrderNotice(void);
@@ -218,6 +220,7 @@ extern void func_SetSysColorsWinsta(void);
 extern void func_SetWindowPlacement(void);
 extern void func_SetWindowPosOwned(void);
 extern void func_SetWindowPosThreadEnd(void);
+extern void func_BlindDcIsolation(void);
 extern void func_ScreenDesktopReads(void);
 extern void func_ScreenDesktopSerial(void);
 extern void func_ScreenSurfaceHandle(void);
@@ -388,9 +391,11 @@ const struct test winetest_testlist[] =
     { "ForegroundIdleHook", func_ForegroundIdleHook },
     { "HookFamilies", func_HookFamilies },
     { "HungWindow", func_HungWindow },
+    { "WindowMoveSubtree", func_WindowMoveSubtree },
     { "WindowNestingLimit", func_WindowNestingLimit },
     { "WindowPosChanged", func_WindowPosChanged },
     { "WindowRgnHandles", func_WindowRgnHandles },
+    { "WindowListOrder", func_WindowListOrder },
     { "PowerSettingNotification", func_PowerSettingNotification },
     { "ScreenSaverSecurePolicy", func_ScreenSaverSecurePolicy },
     { "OwnerZOrderNotice", func_OwnerZOrderNotice },
@@ -494,6 +499,7 @@ const struct test winetest_testlist[] =
     { "SetWindowPlacement", func_SetWindowPlacement },
     { "SetWindowPosOwned", func_SetWindowPosOwned },
     { "SetWindowPosThreadEnd", func_SetWindowPosThreadEnd },
+    { "BlindDcIsolation", func_BlindDcIsolation },
     { "ScreenDesktopReads", func_ScreenDesktopReads },
     { "ScreenDesktopSerial", func_ScreenDesktopSerial },
     { "ScreenSurfaceHandle", func_ScreenSurfaceHandle },

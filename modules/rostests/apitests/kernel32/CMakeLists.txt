@@ -320,6 +320,7 @@ list(APPEND SOURCE
     WideCharToMultiByte.c
     WindowsDirJunction.c
     Wow64Process.c
+    Wow64NtContinue.c
     Wow64Run.c
     Wow64ContextLies.c
     Wow64StartContext.c

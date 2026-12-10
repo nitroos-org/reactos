@@ -533,8 +533,6 @@ DispEchoRequest6(PIRP Irp, PIO_STACK_LOCATION IrpSp)
     err_t Result = ERR_RTE;
     ULONG i;
 
-    if (!TCPIpv6Enabled)
-        return STATUS_INVALID_DEVICE_REQUEST;
     if (!In || InLen < sizeof(Req) || OutLen < sizeof(ICMPV6_ECHO_REPLY))
         return STATUS_INVALID_PARAMETER;
     RtlCopyMemory(&Req, In, sizeof(Req));

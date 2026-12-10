@@ -380,8 +380,6 @@ LibIp6NexthInput(struct pbuf *p, struct netif *inp, u8_t nexth)
     const ip6_addr_t *Src, *Dst;
     PIP_INTERFACE IF = inp ? inp->state : NULL;
 
-    if (!TCPIpv6Enabled)
-        return 0;
     /* ICMPv6: a copy for the raw ICMPv6 sockets, a port unreachable for the UDP socket that sent the datagram,
        the answers to our echo requests (echo6.c) */
     if (nexth == IP6_NEXTH_ICMP6)
@@ -760,8 +758,6 @@ UDPSendDatagram6(
     RtlCopyMemory(&RemotePort, &Remote->Address[0].Address[0].sin6_port, sizeof(RemotePort));
     RtlCopyMemory(&ScopeId, &Remote->Address[0].Address[0].sin6_scope_id, sizeof(ScopeId));
 
-    if (!TCPIpv6Enabled)
-        return STATUS_INVALID_ADDRESS;
     /* WSAEMSGSIZE beyond UDP6_MAX_PAYLOAD (Windows beyond 65527 bytes, oracle) */
     if (DataSize > UDP6_MAX_PAYLOAD)
         return STATUS_BUFFER_TOO_SMALL;
@@ -1349,7 +1345,7 @@ UDP6SetFilter(PADDRESS_FILE AddrFile, ULONG IfIndex, const UCHAR *GroupAddress, 
     UCHAR (*Copy)[16] = NULL, (*Old)[16] = NULL;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    if (!TCPIpv6Enabled || Mode > NITRO_MCAST_EXCLUDE)
+    if (Mode > NITRO_MCAST_EXCLUDE)
         return STATUS_INVALID_PARAMETER;
     if (GroupAddress[0] != 0xFF)
         return STATUS_INVALID_ADDRESS;
@@ -1536,7 +1532,7 @@ UDP6SetMembership(PADDRESS_FILE AddrFile, BOOLEAN Join, const VOID *Request, UIN
 {
     ULONG IfIndex;
 
-    if (Length < 20 || !TCPIpv6Enabled)
+    if (Length < 20)
         return STATUS_INVALID_PARAMETER;
     RtlCopyMemory(&IfIndex, (const UCHAR *)Request + 16, sizeof(IfIndex));
     return UDP6SetFilter(AddrFile, IfIndex, Request, Join ? NITRO_MCAST_EXCLUDE : NITRO_MCAST_INCLUDE, 0, NULL, Join);

@@ -232,9 +232,8 @@ NTSTATUS TCPStartup(VOID)
                                     0);
 
     /* Before any interface registers: they get IPv6 addresses only with it on */
-    TCPReadIpv6Switch();
-    if (TCPIpv6Enabled)
-        TCP6ReadIdentifierSettings();
+    TCPReadIpv6DisabledComponents();
+    TCP6ReadIdentifierSettings();
     /* the key of the connection numbers (after the identifier settings: it comes from their secret), and with it
        RFC 6056: the ephemeral ports of a start begin at a random port of the dynamic range, not at TCP_EPHEMERAL_FIRST
        in every start (NextPort is a host-order port, ports.c) */

@@ -6121,10 +6121,13 @@ struct d2d_device *unsafe_impl_from_ID2D1Device(ID2D1Device1 *iface)
     return CONTAINING_RECORD(iface, struct d2d_device, ID2D1Device6_iface);
 }
 
-/* The compiled shaders are the same for every device: they are compiled once
- * per process, by the first device, and kept for the life of the process. */
+/* The compiled shaders are the same for every device: they are compiled by the
+ * first device that finds them missing and, once they compiled, kept for the
+ * life of the process. A failed compile is not remembered: the next device
+ * tries again, so a transient failure (low memory, a busy system) heals. */
 static struct
 {
+    BOOL compiled;
     HRESULT hr;
     ID3D10Blob *shape_vs[ARRAY_SIZE(shape_info)];
     ID3D10Blob *shape_ps;
@@ -6134,9 +6137,10 @@ static struct
     ID3D10Blob *colour_fill_vs;
     ID3D10Blob *colour_fill_ps;
 } d2d_shaders;
-static INIT_ONCE d2d_shaders_once = INIT_ONCE_STATIC_INIT;
+static SRWLOCK d2d_shaders_lock = SRWLOCK_INIT;
 
-static BOOL CALLBACK d2d_compile_shaders(INIT_ONCE *once, void *param, void **context)
+/* Called with d2d_shaders_lock held and d2d_shaders.compiled FALSE. */
+static void d2d_compile_shaders(void)
 {
     ID3D10Blob *compiled;
     unsigned int i;
@@ -6211,7 +6215,8 @@ static BOOL CALLBACK d2d_compile_shaders(INIT_ONCE *once, void *param, void **co
         WARN("Failed to compile the colour fill vertex shader, hr %#lx.\n", hr);
 
     d2d_shaders.hr = S_OK;
-    return TRUE;
+    d2d_shaders.compiled = TRUE;
+    return;
 
 fail:
     for (i = 0; i < ARRAY_SIZE(shape_info); ++i)
@@ -6221,7 +6226,6 @@ fail:
         d2d_shaders.shape_vs[i] = NULL;
     }
     d2d_shaders.hr = hr;
-    return TRUE;
 }
 
 static ID3D10Blob *d2d_shader_blob_ref(ID3D10Blob *blob)
@@ -6242,9 +6246,16 @@ HRESULT d2d_device_init(struct d2d_device *device, ID2D1Factory1 *factory, IDXGI
     IDXGIDevice_AddRef(device->dxgi_device);
     device->allow_get_dxgi_device = allow_get_dxgi_device;
 
-    InitOnceExecuteOnce(&d2d_shaders_once, d2d_compile_shaders, NULL, NULL);
-    if (FAILED(d2d_shaders.hr))
-        return d2d_shaders.hr;
+    AcquireSRWLockExclusive(&d2d_shaders_lock);
+    if (!d2d_shaders.compiled)
+        d2d_compile_shaders();
+    if (!d2d_shaders.compiled)
+    {
+        HRESULT hr = d2d_shaders.hr;
+
+        ReleaseSRWLockExclusive(&d2d_shaders_lock);
+        return hr;
+    }
 
     for (unsigned int i = 0; i < ARRAY_SIZE(shape_info); ++i)
         device->precompiled_shape_vs[i] = d2d_shader_blob_ref(d2d_shaders.shape_vs[i]);
@@ -6254,6 +6265,7 @@ HRESULT d2d_device_init(struct d2d_device *device, ID2D1Factory1 *factory, IDXGI
     device->precompiled_text_ps = d2d_shader_blob_ref(d2d_shaders.text_ps);
     device->precompiled_colour_fill_vs = d2d_shader_blob_ref(d2d_shaders.colour_fill_vs);
     device->precompiled_colour_fill_ps = d2d_shader_blob_ref(d2d_shaders.colour_fill_ps);
+    ReleaseSRWLockExclusive(&d2d_shaders_lock);
 
     return S_OK;
 }

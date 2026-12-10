@@ -149,13 +149,6 @@ TCPQueryIpv6Dns(PVOID Out, ULONG OutSize)
     ULONGLONG Now;
     BOOLEAN Fits = (Out != NULL && OutSize >= sizeof(*Header));
 
-    if (!TCPIpv6Enabled)
-    {
-        if (Fits)
-            RtlZeroMemory(Header, sizeof(*Header));
-        return sizeof(*Header);
-    }
-
 #define ADD_ROW(_If, _Kind, _Addr, _Life)                                                       \
     do {                                                                                        \
         if (Fits && OutSize >= sizeof(*Header) + (Count + 1) * sizeof(*Rows))                   \

@@ -318,6 +318,14 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
             Target--;
         }
 
+        /* A purge waited for one of these writes: let it go past the pages we would write next (see MmPurgeSegment) */
+        if (MmPurgeWaitedForWrite())
+        {
+            LARGE_INTEGER OneTick;
+            OneTick.QuadPart = -1;
+            KeDelayExecutionThread(KernelMode, FALSE, &OneTick);
+        }
+
         CurrentPage = MmGetLRUNextUserPage(CurrentPage, TRUE);
         if (FirstPage == 0)
         {

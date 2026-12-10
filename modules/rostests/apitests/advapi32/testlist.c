@@ -64,6 +64,7 @@ extern void func_GetSecurityInfoSequence(void);
 extern void func_ObjectLockStress(void);
 extern void func_ObjectOwner(void);
 extern void func_KeyCreateIntegrity(void);
+extern void func_KeyExplicitDacl(void);
 extern void func_OpenThreadTokenLeak(void);
 extern void func_OwnerRightsAccess(void);
 extern void func_Hash(void);
@@ -243,6 +244,7 @@ extern void func_ServiceTriggerPrivileges(void);
 extern void func_Saferi(void);
 extern void func_SecurityAccessMask(void);
 extern void func_Win10Exports(void);
+extern void func_TreeSetNamedSecurityInfo(void);
 extern void func_ControlServiceEx(void);
 extern void func_LsaLookupSids2(void);
 
@@ -320,6 +322,7 @@ const struct test winetest_testlist[] =
     { "ObjectLockStress", func_ObjectLockStress },
     { "ObjectOwner", func_ObjectOwner },
     { "KeyCreateIntegrity", func_KeyCreateIntegrity },
+    { "KeyExplicitDacl", func_KeyExplicitDacl },
     { "OpenThreadTokenLeak", func_OpenThreadTokenLeak },
     { "OwnerRightsAccess", func_OwnerRightsAccess },
     { "Hash", func_Hash },
@@ -488,6 +491,7 @@ const struct test winetest_testlist[] =
     { "Saferi", func_Saferi },
     { "SecurityAccessMask", func_SecurityAccessMask },
     { "Win10Exports", func_Win10Exports },
+    { "TreeSetNamedSecurityInfo", func_TreeSetNamedSecurityInfo },
     { "ControlServiceEx", func_ControlServiceEx },
     { "LsaLookupSids2", func_LsaLookupSids2 },
     { 0, 0 }

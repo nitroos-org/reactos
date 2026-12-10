@@ -522,6 +522,7 @@ static void TestSharedTask(void)
 START_TEST(AvrtScheduler)
 {
     HMODULE Avrt = LoadLibraryW(L"avrt.dll");
+    BOOL CustomTasks;
 
     if (!Avrt)
     {
@@ -539,6 +540,13 @@ START_TEST(AvrtScheduler)
         return;
     }
 
+    /*
+     * The task table is read when the scheduler service starts, which the first call of avrt.dll can do: the
+     * keys of the custom tasks have to be there before that call (a service that was running before the test
+     * started does not see them whatever the order, on Windows as here).
+     */
+    CustomTasks = MakeCustomTasks();
+
     TestNames();
     TestRegistration();
     TestMax();
@@ -547,7 +555,7 @@ START_TEST(AvrtScheduler)
     TestRevertOfOtherHandles();
     TestSharedTask();
     TestOrderingGroups(Avrt);
-    if (MakeCustomTasks())
+    if (CustomTasks)
         TestCustomTasks();
     else
         skip("the task table cannot be changed\n");

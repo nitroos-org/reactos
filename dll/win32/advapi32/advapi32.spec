@@ -775,6 +775,7 @@
 @ stdcall -version=0x600+ RegDisablePredefinedCacheEx()
 @ stdcall -version=0x600+ SetSecurityAccessMask(long ptr)
 @ stdcall -version=0x600+ TreeSetNamedSecurityInfoA(str long long ptr ptr ptr ptr long ptr long ptr)
+@ stdcall -version=0x600+ TreeSetNamedSecurityInfoW(wstr long long ptr ptr ptr ptr long ptr long ptr)
 @ stdcall -version=0x600+ AuditEnumerateCategories(ptr ptr)
 @ stdcall -version=0x600+ AuditEnumerateSubCategories(ptr long ptr ptr)
 @ stdcall -version=0x600+ AuditFree(ptr)

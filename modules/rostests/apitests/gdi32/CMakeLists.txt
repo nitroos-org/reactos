@@ -51,6 +51,7 @@ list(APPEND SOURCE
     FontNullLifetime.c
     FontRequestState.c
     FontSizeRace.c
+    FillRgnPaletteRefs.c
     FrameRgn.c
     FreeTypeAllocFailure.c
     GdiConvertBitmap.c
