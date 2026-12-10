@@ -438,6 +438,55 @@ static void TestRevertOfOtherHandles(void)
         CloseHandle(Event);
 }
 
+#ifdef _WIN64
+/*
+ * AvTaskIndexYield (measured on Windows 10, 64-bit): the first argument is a task handle, the pseudo handle -1 returns TRUE
+ * and leaves the last error alone, a value that is no handle gives ERROR_INVALID_HANDLE, a task handle with small integers
+ * for the other two arguments gives ERROR_INVALID_PARAMETER. What makes it succeed for a task is not known.
+ */
+static void TestTaskIndexYield(HMODULE Avrt)
+{
+    BOOL (WINAPI *pYield)(HANDLE, DWORD, DWORD) = (PVOID)GetProcAddress(Avrt, "AvTaskIndexYield");
+    static const DWORD Small[][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 }, { 2, 0 }, { 0, 2 }, { 10, 0 }, { 0, 10 }, { 100, 100 },
+                                      { 0xffffffff, 0xffffffff } };
+    DWORD Index = 0, Garbage = 0x12345678, i;
+    HANDLE Task;
+    BOOL Ret;
+
+    ok(pYield != NULL, "AvTaskIndexYield is not exported\n");
+    if (!pYield)
+        return;
+
+    SetLastError(0xdeadbeef);
+    Ret = pYield((HANDLE)(LONG_PTR)-1, 0, 0);
+    ok(Ret == TRUE, "the pseudo handle -1: returned %d\n", Ret);
+    ok(GetLastError() == 0xdeadbeef, "the pseudo handle -1: the last error is %lu\n", GetLastError());
+
+    SetLastError(0xdeadbeef);
+    Ret = pYield(NULL, 0, 0);
+    ok(!Ret && GetLastError() == ERROR_INVALID_HANDLE, "NULL: returned %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = pYield((HANDLE)(ULONG_PTR)0x3fff4, 0, 0);
+    ok(!Ret && GetLastError() == ERROR_INVALID_HANDLE, "an unused value: returned %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = pYield((HANDLE)&Garbage, 0, 0);
+    ok(!Ret && GetLastError() == ERROR_INVALID_HANDLE, "the address of an integer: returned %d, error %lu\n", Ret, GetLastError());
+
+    Task = SetTask(L"Games", &Index);
+    ok(Task != NULL, "Games: %lu\n", g_Error);
+    if (!Task)
+        return;
+    for (i = 0; i < ARRAYSIZE(Small); i++)
+    {
+        SetLastError(0xdeadbeef);
+        Ret = pYield(Task, Small[i][0], Small[i][1]);
+        ok(!Ret && GetLastError() == ERROR_INVALID_PARAMETER, "a task handle with %lu, %lu: returned %d, error %lu\n",
+           Small[i][0], Small[i][1], Ret, GetLastError());
+    }
+    ok(pRevert(Task), "revert failed\n");
+}
+#endif
+
 /* the thread ordering groups fail as a group (ERROR_SERVICE_DISABLED on Windows Server 2022), they do not stop the process */
 static void TestOrderingGroups(HMODULE Avrt)
 {
@@ -545,6 +594,9 @@ START_TEST(AvrtScheduler)
     TestEndedThreads();
     TestEndedThreadHandle();
     TestRevertOfOtherHandles();
+#ifdef _WIN64
+    TestTaskIndexYield(Avrt);
+#endif
     TestSharedTask();
     TestOrderingGroups(Avrt);
     if (MakeCustomTasks())
