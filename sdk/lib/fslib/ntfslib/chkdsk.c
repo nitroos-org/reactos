@@ -331,13 +331,13 @@ NtfsChkdsk(
     {
         NCK_OUT("\nThe length of the master file table's (MFT) BITMAP attribute is not a multiple of 8 bytes.\n");
         if (R.Flags & NG_CHK_MFTBMP_FIXED)
-            NCK_OUT("Correcting errors in the master file table's (MFT) BITMAP attribute.\n");
+            NCK_OUT("The length was rounded up to a multiple of 8 bytes.\n");
     }
     if (R.LeakedRecords)
     {
         NCK_OUT("\nFree space marked as allocated in the master file table (MFT) bitmap.\n");
         if (R.FixedRecords)
-            NCK_OUT("Correcting errors in the master file table's (MFT) BITMAP attribute.\n");
+            NCK_OUT("The length was rounded up to a multiple of 8 bytes.\n");
     }
     if (R.LeakedClusters)
     {
