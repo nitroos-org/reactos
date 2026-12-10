@@ -2446,11 +2446,52 @@ static BOOL rpc_sid_is_package(PSID sid, BOOL *all_packages)
     return TRUE;
 }
 
+/*
+ * The mandatory label of a descriptor as the access check reads it: the first label entry of its SACL that is not
+ * inherit-only and holds a label SID (S-1-16-x); an entry of another SID is passed over. 1 with the level in *rid, 0
+ * without a label, -1 when the first label entry does not hold a whole SID (the access check then takes the object
+ * as labelled System). The ACL was validated (every entry lies within it); the size of a label entry was not.
+ */
+static int rpc_descriptor_label(PSECURITY_DESCRIPTOR sd, ULONG *rid)
+{
+    static const SID_IDENTIFIER_AUTHORITY label_authority = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+    BOOL present, defaulted;
+    PACL sacl = NULL;
+    DWORD i;
+    void *ace;
+
+    *rid = 0;
+    if (!GetSecurityDescriptorSacl(sd, &present, &sacl, &defaulted) || !present || !sacl)
+        return 0;
+    for (i = 0; i < sacl->AceCount; i++)
+    {
+        SYSTEM_MANDATORY_LABEL_ACE *label;
+        SID *sid;
+
+        if (!GetAce(sacl, i, &ace))
+            return -1;
+        label = ace;
+        if (label->Header.AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE || (label->Header.AceFlags & INHERIT_ONLY_ACE))
+            continue;
+        sid = (SID *)&label->SidStart;
+        if (label->Header.AceSize < FIELD_OFFSET(SYSTEM_MANDATORY_LABEL_ACE, SidStart) + FIELD_OFFSET(SID, SubAuthority) ||
+            label->Header.AceSize < FIELD_OFFSET(SYSTEM_MANDATORY_LABEL_ACE, SidStart) +
+                                    GetSidLengthRequired(sid->SubAuthorityCount))
+            return -1;
+        if (sid->Revision != SID_REVISION || sid->SubAuthorityCount != 1 ||
+            memcmp(&sid->IdentifierAuthority, &label_authority, sizeof(label_authority)))
+            continue;
+        *rid = sid->SubAuthority[0];
+        return 1;
+    }
+    return 0;
+}
+
 /* The facts about a descriptor that the per-call check and the endpoint need */
 static void rpc_access_facts(PSECURITY_DESCRIPTOR sd, ULONG *label_rid, BOOL *package_only, BOOL *ac_grant)
 {
     BOOL present, defaulted, package = FALSE, all = FALSE, all_packages;
-    PACL dacl = NULL, sacl = NULL;
+    PACL dacl = NULL;
     DWORD i;
     void *ace;
 
@@ -2464,8 +2505,9 @@ static void rpc_access_facts(PSECURITY_DESCRIPTOR sd, ULONG *label_rid, BOOL *pa
             if (!GetAce(dacl, i, &ace))
                 continue;
             allowed = ace;
-            if (allowed->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || !(allowed->Mask & COM_RIGHTS_EXECUTE) ||
-                !rpc_sid_is_package((PSID)&allowed->SidStart, &all_packages))
+            /* an inherit-only entry is not looked at by the access check */
+            if (allowed->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || (allowed->Header.AceFlags & INHERIT_ONLY_ACE) ||
+                !(allowed->Mask & COM_RIGHTS_EXECUTE) || !rpc_sid_is_package((PSID)&allowed->SidStart, &all_packages))
                 continue;
             if (all_packages)
                 all = TRUE;
@@ -2473,24 +2515,9 @@ static void rpc_access_facts(PSECURITY_DESCRIPTOR sd, ULONG *label_rid, BOOL *pa
                 package = TRUE;
         }
     }
-    if (GetSecurityDescriptorSacl(sd, &present, &sacl, &defaulted) && present && sacl)
-    {
-        for (i = 0; i < sacl->AceCount; i++)
-        {
-            SYSTEM_MANDATORY_LABEL_ACE *label;
-            PSID sid;
-
-            if (!GetAce(sacl, i, &ace))
-                continue;
-            label = ace;
-            sid = (PSID)&label->SidStart;
-            if (label->Header.AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE && IsValidSid(sid))
-            {
-                *label_rid = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
-                break;
-            }
-        }
-    }
+    /* The label the access check applies; one it cannot read counts as System (no exemption for an AppContainer) */
+    if (rpc_descriptor_label(sd, label_rid) < 0)
+        *label_rid = SECURITY_MANDATORY_SYSTEM_RID;
     *package_only = package && !all;
     *ac_grant = package || all;
 }
@@ -2573,11 +2600,13 @@ static PSECURITY_DESCRIPTOR rpc_endpoint_descriptor(void)
 {
     union { TOKEN_USER user; BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } user;
     PSECURITY_DESCRIPTOR result = NULL;
-    PACL dacl = NULL, sacl = NULL;
+    PACL dacl = NULL;
     BOOL present, defaulted;
     WCHAR *sddl, *sid;
     HANDLE token;
     DWORD len, i;
+    ULONG label_rid;
+    int label_found;
     void *ace;
 
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
@@ -2586,9 +2615,11 @@ static PSECURITY_DESCRIPTOR rpc_endpoint_descriptor(void)
     CloseHandle(token);
     if (!present || !GetSecurityDescriptorDacl(com_access_descriptor, &present, &dacl, &defaulted) || !present || !dacl)
         return NULL;
-    GetSecurityDescriptorSacl(com_access_descriptor, &present, &sacl, &defaulted);
-    if (!present)
-        sacl = NULL;
+    /* A label the access check cannot read (it takes the object as System): the default endpoint, and the check of
+       each call refuses the other processes */
+    label_found = rpc_descriptor_label(com_access_descriptor, &label_rid);
+    if (label_found < 0)
+        return NULL;
 
     /* "(A;;0x12019b;;;" SID ")" per entry, "S:(ML;;NW;;;" SID ")", "D:" */
     len = 8 + (dacl->AceCount + 2) * (32 + 2 * SECURITY_MAX_SID_SIZE * 2);
@@ -2608,32 +2639,26 @@ static PSECURITY_DESCRIPTOR rpc_endpoint_descriptor(void)
         if (!GetAce(dacl, i, &ace))
             continue;
         allowed = ace;
-        /* COM_RIGHTS_EXECUTE itself: the check of each call does not map generic rights in an entry either */
-        if (allowed->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || !(allowed->Mask & COM_RIGHTS_EXECUTE))
+        /* COM_RIGHTS_EXECUTE itself: the check of each call does not map generic rights in an entry either; nor does
+           it look at an inherit-only entry */
+        if (allowed->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || (allowed->Header.AceFlags & INHERIT_ONLY_ACE) ||
+            !(allowed->Mask & COM_RIGHTS_EXECUTE))
             continue;
         if (!ConvertSidToStringSidW((PSID)&allowed->SidStart, &sid))
             continue;
         swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"(A;;0x12019b;;;%s)", sid);
         LocalFree(sid);
     }
-    for (i = 0; sacl && i < sacl->AceCount; i++)
+    /* The label that the access check of each call applies (rpc_descriptor_label), not just the first label entry */
+    if (label_found)
     {
-        SYSTEM_MANDATORY_LABEL_ACE *label;
-
-        if (!GetAce(sacl, i, &ace))
-            continue;
-        label = ace;
-        if (label->Header.AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE || !ConvertSidToStringSidW((PSID)&label->SidStart, &sid))
-            continue;
         /* A label of Medium does not keep an AppContainer caller out (measured), but the label of the pipe would (an
            AppContainer token is Low): the pipe has the label of Low then, and the check of each call refuses a caller
            below Medium that is not an AppContainer (a Low caller the pipe now lets through) */
-        if (com_access_label_rid == SECURITY_MANDATORY_MEDIUM_RID && com_access_ac_grant)
+        if (label_rid == SECURITY_MANDATORY_MEDIUM_RID && com_access_ac_grant)
             swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"S:(ML;;NW;;;LW)");
         else
-            swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"S:(ML;;NW;;;%s)", sid);
-        LocalFree(sid);
-        break;
+            swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"S:(ML;;NW;;;S-1-16-%lu)", label_rid);
     }
 
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &result, NULL))
