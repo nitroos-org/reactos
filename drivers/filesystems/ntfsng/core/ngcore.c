@@ -806,6 +806,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			*why_ro = "out of memory";
 		}
 		vol->delete_reserve = ntfs_delete_reserve_size(vol);
+		vol->name_reserve = ntfs_name_reserve_size(vol);
 	}
 	if (fc->ops->free)
 		fc->ops->free(fc);
@@ -985,7 +986,7 @@ void ngc_volinfo(ngc_vol *v, struct ngc_volinfo *vi)
 	memset(vi, 0, sizeof(*vi));
 	vi->total_clusters = vol->nr_clusters;
 	vi->free_clusters = fc > 0 ? fc : 0;
-	fc -= READ_ONCE(vol->delete_reserve);
+	fc -= READ_ONCE(vol->delete_reserve) + ntfs_name_reserve_left(vol);
 	vi->avail_clusters = fc > 0 ? fc : 0;
 	vi->serial = vol->serial_no;
 	vi->cluster_size = vol->cluster_size;

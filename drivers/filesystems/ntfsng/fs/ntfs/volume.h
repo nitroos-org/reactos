@@ -164,6 +164,13 @@ struct ntfs_volume {
 	 * list of the first $INDEX_ALLOCATION extent in record 5, so the root keeps that extent as large as it gets there.
 	 */
 	bool boot_volume;
+	/*
+	 * Clusters kept for new index blocks of names (ntfs_clusters_avail): only the thread in @index_user (set for the time of
+	 * an index split or a growth of an index root that adds a name, under the volume lock) may take them, besides a removal.
+	 */
+	s64 name_reserve;
+	s64 name_used;		/* the part of it index blocks took on a nearly full volume (ntfs_name_reserve_charge) */
+	void *index_user;
 	u8 sparse_compression_unit;
 	unsigned int *lcn_empty_bits_per_page;
 	struct work_struct precalc_work;
@@ -333,6 +340,29 @@ static inline s64 ntfs_delete_reserve_size(struct ntfs_volume *vol)
 }
 
 /*
+ * The name reserve.  Adding a name to a full index node needs a new index block (a split, or the index root moved out of the
+ * record), on a full volume as well: a file deleted and another created there, under the same name or another, must find that
+ * block.  On Windows such creates succeed with no free space reported (orameas11 W09), so some clusters are kept from file data
+ * there too (how Windows keeps them: VERIFY ON ORACLE).  The same size as the delete reserve; the two are separate, so that
+ * creates never take what a delete at the last close needs.
+ *
+ * A block taken while the clusters other allocations may use are fewer than the reserve is charged to the reserve
+ * (@name_used): otherwise the block would take the cluster the delete just gave back, and the new file's data, which needs
+ * that cluster, would fail instead.  Once those clusters are at least the reserve again, the charge is dropped (the reserve
+ * is whole again).
+ */
+static inline s64 ntfs_name_reserve_size(struct ntfs_volume *vol)
+{
+	return ntfs_delete_reserve_size(vol);
+}
+
+/* What is left of the name reserve. */
+static inline s64 ntfs_name_reserve_left(struct ntfs_volume *vol)
+{
+	return max_t(s64, READ_ONCE(vol->name_reserve) - READ_ONCE(vol->name_used), 0);
+}
+
+/*
  * Clusters a new file's record leaves free above the delete reserve when it grows $MFT: half the delete reserve, room for the
  * directory index growth of creates that reuse records freed by deletes (ntfs_mft_data_extend_allocation_nolock).
  */
@@ -341,10 +371,36 @@ static inline s64 ntfs_create_slack(struct ntfs_volume *vol)
 	return READ_ONCE(vol->delete_reserve) / 2;
 }
 
-/* Clusters the calling thread must leave free: the delete reserve, unless it is removing a name (ntfs_reserve_begin). */
+/*
+ * Clusters the calling thread must leave free: the delete and what is left of the name reserve; only the delete reserve while
+ * it grows an index to add a name (ntfs_index_reserve_begin); none while it is removing a name (ntfs_reserve_begin).
+ */
 static inline s64 ntfs_clusters_reserved(struct ntfs_volume *vol)
 {
-	return READ_ONCE(vol->reserve_user) == ngos_current_thread() ? 0 : READ_ONCE(vol->delete_reserve);
+	void *me = ngos_current_thread();
+
+	if (READ_ONCE(vol->reserve_user) == me)
+		return 0;
+	if (READ_ONCE(vol->index_user) == me)
+		return READ_ONCE(vol->delete_reserve);
+	return READ_ONCE(vol->delete_reserve) + ntfs_name_reserve_left(vol);
+}
+
+/* The allocator took @nr clusters (the free count is already lower): charge them to the name reserve, see above. */
+static inline void ntfs_name_reserve_charge(struct ntfs_volume *vol, s64 nr)
+{
+	void *me = ngos_current_thread();
+	s64 others;
+
+	if (READ_ONCE(vol->index_user) != me || READ_ONCE(vol->reserve_user) == me)
+		return;
+	/* what the other allocations may take, as before this one */
+	others = atomic64_read(&vol->free_clusters) + nr - atomic64_read(&vol->dirty_clusters) -
+		 READ_ONCE(vol->delete_reserve) - ntfs_name_reserve_left(vol);
+	if (others >= READ_ONCE(vol->name_reserve))
+		WRITE_ONCE(vol->name_used, 0);
+	else
+		WRITE_ONCE(vol->name_used, min_t(s64, READ_ONCE(vol->name_used) + nr, READ_ONCE(vol->name_reserve)));
 }
 
 /* Free clusters an allocation by the calling thread may take: not promised to delayed allocations, not reserved. */
@@ -365,6 +421,20 @@ static inline void *ntfs_reserve_begin(struct ntfs_volume *vol)
 static inline void ntfs_reserve_end(struct ntfs_volume *vol, void *prev)
 {
 	WRITE_ONCE(vol->reserve_user, prev);
+}
+
+/* Under the volume lock, for the time an index grows to take a new name: the calling thread may use the name reserve. */
+static inline void *ntfs_index_reserve_begin(struct ntfs_volume *vol)
+{
+	void *prev = vol->index_user;
+
+	WRITE_ONCE(vol->index_user, ngos_current_thread());
+	return prev;
+}
+
+static inline void ntfs_index_reserve_end(struct ntfs_volume *vol, void *prev)
+{
+	WRITE_ONCE(vol->index_user, prev);
 }
 
 static inline void ntfs_inc_free_mft_records(struct ntfs_volume *vol, s64 nr)
