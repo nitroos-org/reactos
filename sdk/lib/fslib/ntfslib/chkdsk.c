@@ -337,7 +337,7 @@ NtfsChkdsk(
     {
         NCK_OUT("\nFree space marked as allocated in the master file table (MFT) bitmap.\n");
         if (R.FixedRecords)
-            NCK_OUT("The length was rounded up to a multiple of 8 bytes.\n");
+            NCK_OUT("Those records are now marked free in the MFT bitmap.\n");
     }
     if (R.LeakedClusters)
     {
