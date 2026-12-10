@@ -12,11 +12,15 @@
  *   before it runs user code again.
  * - suspend: SuspendThread; the thread must stop running.
  * - context: GetThreadContext, which needs the thread to run a kernel APC; the call must return.
+ * - exception: TerminateThread of a thread that executes an invalid instruction in a loop and resumes from a vectored
+ *   handler without a system call; the termination's kernel APC then mostly runs while the exception is dispatched,
+ *   and the return from the exception must deliver the user APC it makes pending.
  * Every request must take effect within 5 s. When one does not, the driver reports the APC state of the thread
  * and the request state of every processor, then queues a kernel APC without a routine of its own to the thread
  * (it only asks for an APC interrupt), so that the test can go on, and the test fails.
- * KEAPCLOST=<requests>,<noise threads>,<seconds>[,<mode: 0 kill, 1 suspend, 2 context>] in the environment sets
- * the run; the default is 20000 kills with 2 noise threads, at most 30 s.
+ * KEAPCLOST=<requests>,<noise threads>,<seconds>[,<mode: 0 kill, 1 suspend, 2 context, 3 exception>] in the
+ * environment sets the run; the default is 20000 kills with 2 noise threads in at most 20 s, then 5000 kills in the
+ * exception mode in at most 10 s.
  */
 
 #include <kmt_test.h>
@@ -59,6 +63,37 @@ Spinner(LPVOID Context)
         SpinCount++;
     return 0;
 }
+
+#ifdef __GNUC__
+#define HAVE_FAULTER
+/* Where the vectored handler resumes the thread that executes invalid instructions; one such thread at a time */
+static void *ResumePoint[5];
+
+static
+LONG
+CALLBACK
+InvalidInstructionHandler(PEXCEPTION_POINTERS Exception)
+{
+    if (Exception->ExceptionRecord->ExceptionCode != STATUS_ILLEGAL_INSTRUCTION)
+        return EXCEPTION_CONTINUE_SEARCH;
+    /* Back to the loop without a system call (returning EXCEPTION_CONTINUE_EXECUTION would make NtContinue) */
+    __builtin_longjmp(ResumePoint, 1);
+}
+
+static
+DECLSPEC_NOINLINE
+DWORD
+WINAPI
+Faulter(LPVOID Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+    SetEvent(Started);
+    __builtin_setjmp(ResumePoint);
+    SpinCount++;
+    __asm__ __volatile__("ud2");
+    return 0;
+}
+#endif
 
 static
 DWORD
@@ -172,28 +207,36 @@ Request(ULONG Mode, HANDLE Thread, DWORD ThreadId)
     return TRUE;
 }
 
-START_TEST(KeApcLost)
+static
+VOID
+RunRequests(ULONG Mode, ULONG Requests, ULONG Noises, ULONG Seconds)
 {
-    static const char *ModeNames[] = { "kill", "suspend", "context" };
-    char Config[64];
-    ULONG Requests = 20000, Noises = 2, Seconds = 30, Mode = 0, i, Done = 0;
+    static const char *ModeNames[] = { "kill", "suspend", "context", "exception" };
+    LPTHREAD_START_ROUTINE Victim = Spinner;
     HANDLE NoiseThreads[16], Thread;
+    PVOID Handler = NULL;
     DWORD Error, ThreadId, Start;
+    ULONG i, Done = 0;
     BOOLEAN Ok = TRUE;
 
-    if (GetEnvironmentVariableA("KEAPCLOST", Config, sizeof(Config)))
-        sscanf(Config, "%lu,%lu,%lu,%lu", &Requests, &Noises, &Seconds, &Mode);
     if (Noises > RTL_NUMBER_OF(NoiseThreads))
         Noises = RTL_NUMBER_OF(NoiseThreads);
-    if (Mode > 2)
-        Mode = 0;
-
-    Error = KmtLoadAndOpenDriver(L"KeApcLost", TRUE);
-    ok_eq_int(Error, ERROR_SUCCESS);
-    if (Error)
+    if (Mode == 3)
+    {
+#ifdef HAVE_FAULTER
+        Victim = Faulter;
+        Handler = AddVectoredExceptionHandler(1, InvalidInstructionHandler);
+        ok(Handler != NULL, "AddVectoredExceptionHandler failed with %lu\n", GetLastError());
+        if (!Handler)
+            return;
+#else
+        skip(0, "no exception mode in this build\n");
         return;
+#endif
+    }
 
-    Started = CreateEventW(NULL, FALSE, FALSE, NULL);
+    LostRequest = "";
+    NoiseStop = 0;
     for (i = 0; i < Noises; i++)
         NoiseThreads[i] = CreateThread(NULL, 0, Noise, NULL, 0, NULL);
 
@@ -202,7 +245,7 @@ START_TEST(KeApcLost)
     {
         /* A small stack: a thread ended by TerminateThread keeps its stack here (a known difference from
            Windows), and a 32-bit process would run out of address space after about a thousand of them */
-        Thread = CreateThread(NULL, 0x10000, Spinner, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, &ThreadId);
+        Thread = CreateThread(NULL, 0x10000, Victim, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, &ThreadId);
         if (!Thread)
         {
             Error = GetLastError();
@@ -213,7 +256,7 @@ START_TEST(KeApcLost)
             break;
         }
         WaitForSingleObject(Started, INFINITE);
-        Ok = Request(Mode, Thread, ThreadId);
+        Ok = Request(Mode == 3 ? 0 : Mode, Thread, ThreadId);
         if (Ok)
             Done++;
         CloseHandle(Thread);
@@ -231,6 +274,36 @@ START_TEST(KeApcLost)
             CloseHandle(NoiseThreads[i]);
         }
     }
+    if (Handler)
+        RemoveVectoredExceptionHandler(Handler);
+}
+
+START_TEST(KeApcLost)
+{
+    char Config[64];
+    ULONG Requests = 20000, Noises = 2, Seconds = 30, Mode = 0;
+    DWORD Error;
+
+    Error = KmtLoadAndOpenDriver(L"KeApcLost", TRUE);
+    ok_eq_int(Error, ERROR_SUCCESS);
+    if (Error)
+        return;
+    Started = CreateEventW(NULL, FALSE, FALSE, NULL);
+
+    if (GetEnvironmentVariableA("KEAPCLOST", Config, sizeof(Config)))
+    {
+        sscanf(Config, "%lu,%lu,%lu,%lu", &Requests, &Noises, &Seconds, &Mode);
+        if (Mode > 3)
+            Mode = 0;
+        RunRequests(Mode, Requests, Noises, Seconds);
+    }
+    else
+    {
+        /* The default: kills of a thread that left a system call, then of one that returns from exceptions */
+        RunRequests(0, 20000, 2, 20);
+        RunRequests(3, 5000, 2, 10);
+    }
+
     CloseHandle(Started);
     KmtCloseDriver();
     KmtUnloadDriver();
