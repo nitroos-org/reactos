@@ -1457,6 +1457,16 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
     pMsg->BufferLength = (*Header)->request.alloc_hint;
     break;
   default:
+    /* the fragment must hold its header and its verifier before the rest is taken for data: a larger
+       auth_len would wrap the length and ask for 4 GB */
+    if ((*Header)->common.frag_len < hdr_length ||
+        (*Header)->common.frag_len - hdr_length < RPC_AUTH_VERIFIER_LEN(&(*Header)->common))
+    {
+      WARN("frag_len %d too small for hdr_length %ld and auth_len %d\n",
+        (*Header)->common.frag_len, hdr_length, (*Header)->common.auth_len);
+      status = RPC_S_PROTOCOL_ERROR;
+      goto fail;
+    }
     pMsg->BufferLength = (*Header)->common.frag_len - hdr_length - RPC_AUTH_VERIFIER_LEN(&(*Header)->common);
   }
 
