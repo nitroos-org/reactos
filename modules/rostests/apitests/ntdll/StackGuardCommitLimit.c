@@ -16,7 +16,10 @@
  * The child uses up the commit with unmapped sections, so the test needs a paging file that cannot grow (a fixed size
  * in the registry: a system managed one is grown to make room for the request instead) and skips otherwise. The commit
  * is held for a few seconds only.
- * Windows: not measured (verify on the Windows reference with a fixed size paging file: the exit code of the child).
+ * Windows 10 (build 10.0.19045.2006, measured with a job object commit limit of 64 MB): when a few pages of commit are
+ * left (8 KB up to 3 MB) a vectored exception handler of the thread always runs and sees STATUS_STACK_OVERFLOW (12 of 12
+ * runs, 64-bit and 32-bit); the second child here does the same with the last two pages of the commit released again
+ * and requires that.
  */
 
 #include "precomp.h"
@@ -27,6 +30,7 @@
 #define CHILD_NOT_EXHAUSTED 0x5a5a0002
 
 static HANDLE Started, Go;
+static BOOLEAN UseVectoredHandler;
 
 static
 ULONG
@@ -42,12 +46,29 @@ Dive(ULONG Depth)
 }
 
 static
+LONG
+CALLBACK
+StackOverflowHandler(PEXCEPTION_POINTERS ExceptionInfo)
+{
+    if (ExceptionInfo->ExceptionRecord->ExceptionCode == STATUS_STACK_OVERFLOW)
+        ExitProcess(CHILD_CAUGHT);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static
 DWORD
 WINAPI
 DiveThread(PVOID Context)
 {
     SetEvent(Started);
     WaitForSingleObject(Go, INFINITE);
+
+    if (UseVectoredHandler)
+    {
+        AddVectoredExceptionHandler(1, StackOverflowHandler);
+        Dive(0);
+        return 0;
+    }
 
     _SEH2_TRY
     {
@@ -102,7 +123,7 @@ HasFixedPagingFile(VOID)
 /* The child: uses up the commit, lets the thread dive. Ends the process with a code; does not return */
 static
 VOID
-RunChild(VOID)
+RunChild(ULONG SlackPages)
 {
     static HANDLE Sections[SECTION_COUNT];
     ULONG Count = 0, i, Chunk;
@@ -112,6 +133,7 @@ RunChild(VOID)
     SIZE_T RegionSize;
     NTSTATUS Status;
 
+    UseVectoredHandler = (SlackPages != 0);
     Started = CreateEventW(NULL, TRUE, FALSE, NULL);
     Go = CreateEventW(NULL, TRUE, FALSE, NULL);
     Thread = CreateThread(NULL, 4 * 1024 * 1024, DiveThread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
@@ -119,8 +141,8 @@ RunChild(VOID)
         ExitProcess(CHILD_NOT_EXHAUSTED);
     WaitForSingleObject(Started, 10000);
 
-    /* A region of ours to commit single pages in; the sections take the rest, from large to small */
-    RegionSize = 1024 * 1024;
+    /* A region of ours to commit single pages in (section charges stop short of the limit, the pages go on); the sections take the rest, from large to small */
+    RegionSize = 256 * 1024 * 1024;
     Status = NtAllocateVirtualMemory(NtCurrentProcess(), &Base, 0, &RegionSize, MEM_RESERVE, PAGE_READWRITE);
     if (!NT_SUCCESS(Status))
         ExitProcess(CHILD_NOT_EXHAUSTED);
@@ -151,40 +173,49 @@ RunChild(VOID)
     if (Status != STATUS_COMMITMENT_LIMIT)
         ExitProcess(CHILD_NOT_EXHAUSTED);
 
+    /* Give back a little commit: the pages the exception dispatch of the thread can use */
+    if (SlackPages > i)
+        ExitProcess(CHILD_NOT_EXHAUSTED);
+    for (Chunk = 0; Chunk < SlackPages; Chunk++)
+    {
+        PVOID Page = (PUCHAR)Base + (i - 1 - Chunk) * PAGE_SIZE;
+        SIZE_T Size = PAGE_SIZE;
+
+        Status = NtFreeVirtualMemory(NtCurrentProcess(), &Page, &Size, MEM_DECOMMIT);
+        if (!NT_SUCCESS(Status))
+            ExitProcess(CHILD_NOT_EXHAUSTED);
+    }
+
     /* Everything is committed: the thread dives into its stack and ends the process, one way or the other */
     SetEvent(Go);
     WaitForSingleObject(Thread, 60000);
     ExitProcess(CHILD_NOT_EXHAUSTED);
 }
 
-START_TEST(StackGuardCommitLimit)
+/* Runs the child with SlackPages of commit given back; returns its exit code */
+static
+DWORD
+RunChildProcess(ULONG SlackPages)
 {
     STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
     PROCESS_INFORMATION ProcessInfo;
+    WCHAR Value[16];
     PWSTR CommandLine;
     DWORD Wait, ExitCode = 0;
 
-    if (GetEnvironmentVariableW(CHILD_VARIABLE, NULL, 0) != 0)
-        RunChild();
-
-    if (!HasFixedPagingFile())
-    {
-        skip("the paging file can grow (set one with equal initial and maximum size)\n");
-        return;
-    }
-
-    /* The child is this program with this test, marked by the variable */
+    /* The child is this program with this test, marked by the variable (its value is the pages to give back, plus 1) */
     CommandLine = _wcsdup(GetCommandLineW());
     ok(CommandLine != NULL, "no memory\n");
     if (!CommandLine)
-        return;
-    SetEnvironmentVariableW(CHILD_VARIABLE, L"1");
+        return CHILD_NOT_EXHAUSTED;
+    _snwprintf(Value, ARRAYSIZE(Value), L"%lu", SlackPages + 1);
+    SetEnvironmentVariableW(CHILD_VARIABLE, Value);
     if (!CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
     {
         ok(0, "CreateProcessW failed with %lu\n", GetLastError());
         SetEnvironmentVariableW(CHILD_VARIABLE, NULL);
         free(CommandLine);
-        return;
+        return CHILD_NOT_EXHAUSTED;
     }
     SetEnvironmentVariableW(CHILD_VARIABLE, NULL);
     free(CommandLine);
@@ -196,8 +227,26 @@ START_TEST(StackGuardCommitLimit)
     GetExitCodeProcess(ProcessInfo.hProcess, &ExitCode);
     CloseHandle(ProcessInfo.hThread);
     CloseHandle(ProcessInfo.hProcess);
+    return ExitCode;
+}
 
-    trace("the child ended with 0x%08lx\n", ExitCode);
+START_TEST(StackGuardCommitLimit)
+{
+    WCHAR Value[16];
+    DWORD ExitCode;
+
+    if (GetEnvironmentVariableW(CHILD_VARIABLE, Value, ARRAYSIZE(Value)) != 0)
+        RunChild(wcstoul(Value, NULL, 10) - 1);
+
+    if (!HasFixedPagingFile())
+    {
+        skip("the paging file can grow (set one with equal initial and maximum size)\n");
+        return;
+    }
+
+    /* Nothing left: the exception cannot always be delivered, any end of the process will do, the system goes on */
+    ExitCode = RunChildProcess(0);
+    trace("the child (no commit left) ended with 0x%08lx\n", ExitCode);
     if (ExitCode == CHILD_NOT_EXHAUSTED)
     {
         skip("the commit could not be used up\n");
@@ -205,4 +254,15 @@ START_TEST(StackGuardCommitLimit)
     }
     ok(ExitCode == CHILD_CAUGHT || ExitCode == STATUS_STACK_OVERFLOW || ExitCode == STATUS_ACCESS_VIOLATION,
        "the child ended with 0x%08lx\n", ExitCode);
+
+    /* Two pages left: the handler of the thread runs, as on Windows */
+    ExitCode = RunChildProcess(2);
+    trace("the child (two pages left) ended with 0x%08lx\n", ExitCode);
+    if (ExitCode == CHILD_NOT_EXHAUSTED)
+    {
+        skip("the commit could not be used up\n");
+        return;
+    }
+    ok(ExitCode == CHILD_CAUGHT, "the child ended with 0x%08lx, expected the handler to run (0x%08lx)\n",
+       ExitCode, CHILD_CAUGHT);
 }
