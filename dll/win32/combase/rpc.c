@@ -2498,8 +2498,8 @@ static void rpc_access_facts(PSECURITY_DESCRIPTOR sd, ULONG *label_rid, BOOL *pa
 /*
  * CoInitializeSecurity: what the call does to the access permission of the process. One call decides: once a descriptor
  * was kept, or an apartment has its endpoint and the call gives no descriptor, a call is RPC_E_TOO_LATE and changes
- * nothing. A descriptor must be in the absolute form (the self-relative one is ERROR_BAD_DESCRIPTOR_FORMAT) and have an
- * owner or a group (E_INVALIDARG); then nothing is kept. A descriptor that is not valid, or that cannot be kept, is
+ * nothing. A descriptor must be in the absolute form (the self-relative one is ERROR_BAD_DESCRIPTOR_FORMAT), have an
+ * owner or a group, and no deny entry with the mask 1, 2 or 8 (E_INVALIDARG); then nothing is kept. A descriptor that is not valid, or that cannot be kept, is
  * ignored as before. A descriptor given after the first marshal is kept all the same: it is applied to the calls only
  * (the endpoints exist already), which refuses more callers than without it.
  */
@@ -2508,9 +2508,10 @@ HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
     SECURITY_DESCRIPTOR_CONTROL control;
     PSID owner = NULL, group = NULL;
     PSECURITY_DESCRIPTOR copy, nolabel = NULL;
-    BOOL defaulted, label, unused, package_only, ac_grant;
+    BOOL defaulted, present, label, unused, package_only, ac_grant;
     ULONG label_rid;
-    DWORD revision;
+    PACL dacl = NULL;
+    DWORD revision, i;
 
     if (com_access_descriptor)
         return RPC_E_TOO_LATE;
@@ -2527,6 +2528,22 @@ HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
     GetSecurityDescriptorGroup(sd, &group, &defaulted);
     if (!owner && !group)
         return E_INVALIDARG;
+    /* A deny entry with the mask 1, 2 or 8 (measured) fails the call; other masks are not known to */
+    if (GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl)
+    {
+        for (i = 0; i < dacl->AceCount; i++)
+        {
+            ACCESS_DENIED_ACE *denied;
+            void *ace;
+
+            if (!GetAce(dacl, i, &ace))
+                continue;
+            denied = ace;
+            if (denied->Header.AceType == ACCESS_DENIED_ACE_TYPE &&
+                (denied->Mask == 0x1 || denied->Mask == 0x2 || denied->Mask == 0x8))
+                return E_INVALIDARG;
+        }
+    }
 
     if (!(copy = rpc_copy_access_descriptor(sd, TRUE, &label)))
         return S_OK;
