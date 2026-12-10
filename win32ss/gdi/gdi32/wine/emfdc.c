@@ -377,6 +377,10 @@ static BOOL emfdc_create_font( struct emf *emf, HFONT font )
     EMREXTCREATEFONTINDIRECTW emr;
     int i;
 
+#ifdef __REACTOS__
+    /* Most of the full name and the style are not set below: they go into the metafile as they are, so they must not be what the stack held */
+    memset( &emr, 0, sizeof(emr) );
+#endif
     if (!GetObjectW( font, sizeof(emr.elfw.elfLogFont), &emr.elfw.elfLogFont )) return FALSE;
 
     emr.emr.iType = EMR_EXTCREATEFONTINDIRECTW;

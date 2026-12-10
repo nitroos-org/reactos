@@ -37,6 +37,7 @@ list(APPEND SOURCE
     EngAcquireSemaphore.c
     EngCreateSemaphore.c
     EngReleaseSemaphore.c
+    EmfFontRecord.c
     EnumFontFamilies.c
     EnumFontFamiliesArial.c
     ExcludeClipRect.c
