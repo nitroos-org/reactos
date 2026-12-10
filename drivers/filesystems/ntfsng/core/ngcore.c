@@ -6155,9 +6155,13 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 				/* The first repair that failed: what blocks (the check below starts afresh). */
 				if (r->rwhy[0] && !rwhy[0])
 					strscpy(rwhy, r->rwhy, sizeof(rwhy));
-				/* After a rebuild, moves into a found directory or lost blocks written again empty: another run. */
+				/*
+				 * After a rebuild, moves into a found directory or lost blocks written again empty: another run.  Also
+				 * after stale names were removed (a record they held the names of is an orphan only now, see
+				 * ngc_mark_unmarked).
+				 */
 				if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts && !r->cut_pasts &&
-				    !r->two_parent_cut)
+				    !r->two_parent_cut && !r->dropped_entries)
 					break;
 			}
 			if (!err)
@@ -6332,9 +6336,13 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 			strscpy(rwhy, r->rwhy, sizeof(rwhy));
 		if (err && !r->repair_errors)
 			r->repair_errors = 1;
-		/* After a rebuild, moves into a found directory or lost blocks written again empty (maybe an empty leaf): another run. */
+		/*
+		 * After a rebuild, moves into a found directory or lost blocks written again empty (maybe an empty leaf): another run.
+		 * Also after stale names were removed: a record whose names were still held by stale entries for an older use of it
+		 * (same names, another sequence number) counted as entered in this run, and is an orphan only now.
+		 */
 		if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts && !r->cut_pasts &&
-		    !r->two_parent_cut)
+		    !r->two_parent_cut && !r->dropped_entries)
 			break;
 	}
 	if (!err)
