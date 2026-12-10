@@ -15,6 +15,7 @@ list(APPEND SOURCE
     ProtectViewRange.c
     ProtectViewShapes.c
     MapViewOfFileBase.c
+    MapViewCopyExecute.c
     Placeholder.c
     PageTargetsFlag.c
     Wow64ReviewThreads.c
