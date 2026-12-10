@@ -60,9 +60,10 @@ KmtUserCallbackThread(
             case QueryVirtualMemory:
             {
                 SIZE_T InfoBufferSize = VirtualQuery(RequestPacket.Parameters, &Response.MemInfo, sizeof(Response.MemInfo));
-                /* FIXME: an error is a valid result. That should go as a response to kernel mode instead of terminating the thread */
+                /* An error is a valid result: kernel mode gets an empty answer (all zero: no state, no protection),
+                   which a test that expects a region sees as a failure, instead of a thread that ends and a test that waits */
                 if (InfoBufferSize == 0)
-                    error_goto(Error, cleanup);
+                    RtlZeroMemory(&Response, sizeof(Response));
 
                 if (!DeviceIoControl(LocalKmtHandle, IOCTL_KMTEST_USERMODE_SEND_RESPONSE, &RequestPacket.RequestId, sizeof(RequestPacket.RequestId), &Response, sizeof(Response), &BytesReturned, NULL))
                     error_goto(Error, cleanup);

@@ -1894,6 +1894,11 @@ MiGetPageProtection(IN PMMPTE PointerPte)
 
     /* If we get here, the PTE is valid, so look up the page in PFN database */
     Pfn = MiGetPfnEntry(TempPte.u.Hard.PageFrameNumber);
+    if (!Pfn)
+    {
+        /* A frame without a PFN entry (device memory): all there is to go by is the hardware PTE */
+        return MI_IS_PAGE_WRITEABLE(&TempPte) ? PAGE_READWRITE : PAGE_READONLY;
+    }
     if (!Pfn->u3.e1.PrototypePte)
     {
         /* Return protection of the original pte */
@@ -1932,8 +1937,9 @@ MiQueryAddressState(IN PVOID Va,
     ASSERT((Vad->StartingVpn <= ((ULONG_PTR)Va >> PAGE_SHIFT)) &&
            (Vad->EndingVpn >= ((ULONG_PTR)Va >> PAGE_SHIFT)));
 
-    /* Only normal VADs supported */
-    ASSERT(Vad->u.VadFlags.VadType == VadNone);
+    /* Only normal VADs and the user mappings of locked MDLs (device memory) are supported */
+    ASSERT((Vad->u.VadFlags.VadType == VadNone) ||
+           (Vad->u.VadFlags.VadType == VadDevicePhysicalMemory));
 
     /* Get the PDE and PTE for the address */
     PointerPde = MiAddressToPde(Va);
@@ -2032,12 +2038,15 @@ MiQueryAddressState(IN PVOID Va,
                 State = MEM_COMMIT;
 
                 /* We don't support these */
-                ASSERT(Vad->u.VadFlags.VadType != VadDevicePhysicalMemory);
                 ASSERT(Vad->u.VadFlags.VadType != VadRotatePhysical);
                 ASSERT(Vad->u.VadFlags.VadType != VadAwe);
 
-                /* Get protection state of this page */
-                Protect = MiGetPageProtection(PointerPte);
+                /* Get protection state of this page. The frames of a user mapping of a locked MDL (device
+                 * memory) can have no PFN entry, and their pages are all of the protection of the VAD */
+                if (Vad->u.VadFlags.VadType == VadDevicePhysicalMemory)
+                    Protect = MmProtectToValue[Vad->u.VadFlags.Protection];
+                else
+                    Protect = MiGetPageProtection(PointerPte);
 
                 /* A page of a section view has the protection its view gives it (the view's, unless it was
                  * changed), whatever the hardware PTE says: a read fault maps it read-only and a write dirties it.

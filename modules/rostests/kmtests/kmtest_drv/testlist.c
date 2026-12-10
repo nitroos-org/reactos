@@ -119,6 +119,7 @@ KMT_TESTFUNC Test_KeWaitApcTimeout;
 KMT_TESTFUNC Test_KernelType;
 KMT_TESTFUNC Test_MmDbgCopyHigh;
 KMT_TESTFUNC Test_MmMapIoSpace;
+KMT_TESTFUNC Test_MmQueryUserIoMapping;
 KMT_TESTFUNC Test_MmMdl;
 KMT_TESTFUNC Test_MmCommitKernelFail;
 KMT_TESTFUNC Test_MmContiguousAlign;
@@ -320,6 +321,7 @@ const KMT_TEST TestList[] =
     { "-KernelType",                        Test_KernelType },
     { "MmDbgCopyHigh",                      Test_MmDbgCopyHigh },
     { "MmMapIoSpace",                       Test_MmMapIoSpace },
+    { "MmQueryUserIoMapping",               Test_MmQueryUserIoMapping },
     { "MmMdl",                              Test_MmMdl },
     { "-MmCommitKernelFail",                Test_MmCommitKernelFail },
     { "MmContiguousAlign",                  Test_MmContiguousAlign },
