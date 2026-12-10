@@ -13,11 +13,14 @@
  * Two services: NtQueryPerformanceCounter and NtQueryTimerResolution (under WoW64 the first is
  * passed through, the second translated, and the layer saves the x87/SSE registers for it).
  *
- * Then the transitions that may still refuse a request with ERROR_RETRY under WoW64 (an alertable
- * wait that runs user APCs, a handled exception before each call, a window message sent by the
- * kernel, so a user mode callback): there a read or a write of the suspended thread may fail with
- * ERROR_RETRY, but never shows or leaves other values than the thread holds; a read of the same
- * thread while it runs (not suspended) never fails. Under WoW64 the test also changes the
+ * Then the transitions of the WoW64 layer around them (an alertable wait that runs user APCs, a
+ * handled exception before each call, a window message sent by the kernel, so a user mode
+ * callback): a read or a write of the suspended thread never fails there either and never shows
+ * or leaves other values than the thread holds; where the read shows the thread's own registers
+ * (in its loop outside the checks, or in the system call stub it calls) a write gives them a new
+ * value, which the thread must see exactly once. Each delivery runs once (handler runs = faults,
+ * APC runs <= APCs queued). A read of the same thread while it runs (not suspended) never fails.
+ * Under WoW64 the test also changes the
  * description of the layer's code the kernel uses (WOW64_LAYER_CODE, a pointer in the thread's CPU
  * area) to ones that are wrong in each way it can be: the kernel must refuse (ERROR_RETRY), never
  * give or set another context. A debugger then attaches to a child in a system call loop and
@@ -71,6 +74,8 @@ typedef struct
     volatile ULONG X;           /* 68 */
     LARGE_INTEGER Interval;     /* 72 */
     volatile LONG Faults;       /* 80 */
+    volatile LONG FaultIters;   /* 84: faulting instructions executed (each must reach the handler once) */
+    volatile LONG ApcRuns;      /* 88 */
 } SYSCTX_SHARED;
 
 #define SYSCTX_KIND_COUNTER     0   /* NtQueryPerformanceCounter */
@@ -84,9 +89,12 @@ C_ASSERT(FIELD_OFFSET(SYSCTX_SHARED, Counter) == 48);
 C_ASSERT(FIELD_OFFSET(SYSCTX_SHARED, BadWhat) == 56);
 C_ASSERT(FIELD_OFFSET(SYSCTX_SHARED, Window) == 64);
 C_ASSERT(FIELD_OFFSET(SYSCTX_SHARED, Interval) == 72);
+C_ASSERT(FIELD_OFFSET(SYSCTX_SHARED, FaultIters) == 84);
 
 ULONG __cdecl SysCtxLoop(SYSCTX_SHARED *Shared);
-extern const UCHAR SysCtxLoopEnd[], SysCtxFault[], SysCtxAfterFault[];
+/* SysCtxCheck-SysCtxCheckEnd: the thread's checks, which compare copies of its registers in EAX with them: a new value
+ * written there would be seen as a wrong one */
+extern const UCHAR SysCtxLoopEnd[], SysCtxFault[], SysCtxAfterFault[], SysCtxCheck[], SysCtxCheckEnd[];
 
 __asm__(
     ".text\n"
@@ -141,6 +149,7 @@ __asm__(
     "    xorl %eax, %eax\n"
     "    jmp 3f\n"
     "23:\n"
+    "    lock incl 84(%esi)\n"
     ".globl _SysCtxFault\n"
     "_SysCtxFault:\n"
     "    movl %eax, 0x10\n"
@@ -163,6 +172,8 @@ __asm__(
     "    jz 4f\n"
     "    lock incl 12(%esi)\n"
     "    movl %eax, 20(%esi)\n"
+    ".globl _SysCtxCheck\n"
+    "_SysCtxCheck:\n"
     "4:\n"
     "    cmpl 4(%esi), %ebx\n"
     "    je 5f\n"
@@ -191,6 +202,8 @@ __asm__(
     "    movl %eax, 16(%esi)\n"
     "    movl $3, 56(%esi)\n"
     "    movd %ebx, %xmm7\n"
+    ".globl _SysCtxCheckEnd\n"
+    "_SysCtxCheckEnd:\n"
     "7:\n"
     "    lock incl 24(%esi)\n"
     "    jmp 1b\n"
@@ -245,7 +258,21 @@ static LONG WINAPI SysCtxHandler(PEXCEPTION_POINTERS Pointers)
 
 static VOID CALLBACK SysCtxApc(ULONG_PTR Parameter)
 {
-    UNREFERENCED_PARAMETER(Parameter);
+    if (Parameter) InterlockedIncrement(&((SYSCTX_SHARED *)Parameter)->ApcRuns);
+}
+
+/* A system call stub: from its start up to and with its RET (C3, or C2 and a word), at most 48 bytes */
+static void StubRange(PVOID Stub, ULONG_PTR *Start, ULONG_PTR *End)
+{
+    const UCHAR *p = Stub;
+    ULONG i;
+
+    *Start = *End = (ULONG_PTR)Stub;
+    for (i = 0; p && i < 48; ++i)
+    {
+        if (p[i] == 0xc3) { *End = *Start + i + 1; return; }
+        if (p[i] == 0xc2) { *End = *Start + i + 3; return; }
+    }
 }
 
 #define XMM7_LOW(Context) (*(ULONG *)((Context)->ExtendedRegisters + 160 + 7 * 16))
@@ -273,6 +300,7 @@ typedef struct
     ULONG BadFound, BadRound, BadEip, BadKind, BadPrevRound, BadPrevEip;
     ULONG BadFlags, FirstBadFlags, FirstBadFlagsEip;
     ULONG Moved, MovedEip, MovedEip2, Again;
+    LONG FaultIters, ApcRuns, ApcQueued;
 } SYSCTX_RESULT;
 
 /* SYSCTX_PARTS 64: every write also sets IOPL 3 and NT in EFlags, which no thread may run with: the thread must
@@ -307,8 +335,9 @@ static void RunRounds(ULONG Kind, ULONG Rounds, SYSCTX_HOOK Hook, SYSCTX_RESULT 
     HANDLE Thread;
     CONTEXT Context;
     ULONG i, Expected = 0x5a5a0001, Next, Waits;
+    ULONG_PTR StubStart, StubEnd;
     DWORD Wait;
-    BOOL InLoop, CheckXmm = (Kind != SYSCTX_KIND_CALLBACK), Simple = (Kind <= SYSCTX_KIND_TIMER);
+    BOOL InLoop, InStub, Own, CheckXmm = (Kind != SYSCTX_KIND_CALLBACK), Simple = (Kind <= SYSCTX_KIND_TIMER);
 
     ZeroMemory(R, sizeof(*R));
     R->Rounds = Rounds;
@@ -318,6 +347,8 @@ static void RunRounds(ULONG Kind, ULONG Rounds, SYSCTX_HOOK Hook, SYSCTX_RESULT 
     Shared->Kind = Kind;
     Shared->Service = SysCtxService(Kind);
     if (!Shared->Service) goto Done;
+    /* (the exception loop calls the counter, the others their service: all through Shared->Service) */
+    StubRange(Shared->Service, &StubStart, &StubEnd);
     SysCtxFaulting = Shared;
 
     Thread = CreateThread(NULL, 0, SysCtxVictim, Shared, 0, NULL);
@@ -346,6 +377,10 @@ static void RunRounds(ULONG Kind, ULONG Rounds, SYSCTX_HOOK Hook, SYSCTX_RESULT 
         SysCtxRead[i % RTL_NUMBER_OF(SysCtxRead)].Eax = Context.Eax;
         SysCtxRead[i % RTL_NUMBER_OF(SysCtxRead)].Ebx = Context.Ebx;
         InLoop = Context.Eip >= (ULONG_PTR)SysCtxLoop && Context.Eip < (ULONG_PTR)SysCtxLoopEnd;
+        InStub = Context.Eip >= StubStart && Context.Eip < StubEnd;
+        /* The registers are the loop's own: in its code outside the checks, or in the stub of its system call (in an
+         * APC, a handler, a window procedure or a dispatcher they belong to that code) */
+        Own = (InLoop && !(Context.Eip >= (ULONG_PTR)SysCtxCheck && Context.Eip < (ULONG_PTR)SysCtxCheckEnd)) || InStub;
         if (!InLoop) ++R->InCall;
         if (Context.EFlags & SYSCTX_FLAGS_REFUSED)
         {
@@ -388,7 +423,7 @@ static void RunRounds(ULONG Kind, ULONG Rounds, SYSCTX_HOOK Hook, SYSCTX_RESULT 
         /* Outside the loop a system call loop is in the system call (the stub, the gate, the kernel), where
          * the registers are the loop's; the other kinds may be in an APC, a handler or a window procedure,
          * whose registers are their own: there they are neither checked nor changed */
-        if ((Simple || InLoop) &&
+        if ((Simple || InLoop || InStub) &&
             (Context.Ebx != Expected || Context.Edi != ~Expected || (CheckXmm && XMM7_LOW(&Context) != Expected)))
         {
             if (!R->Wrong++)
@@ -399,16 +434,18 @@ static void RunRounds(ULONG Kind, ULONG Rounds, SYSCTX_HOOK Hook, SYSCTX_RESULT 
                 R->FirstWrongEip = Context.Eip;
             }
         }
-        /* A new value only outside the thread's own checks, which compare the registers among
-         * themselves, and only in a system call; a write back of what was read anywhere */
-        if ((i & 3) == 1 && !InLoop && Simple)
+        /* A new value only where the registers are the loop's and outside its own checks, which compare the
+         * registers among themselves (the system call loops: in the system call; the other kinds also in the loop,
+         * where an exception is delivered with them, an APC interrupts the stub); a write back of what was read
+         * anywhere */
+        if ((i & 3) == 1 && (Simple ? !InLoop : Own))
         {
             Next = Expected * 1103515245 + 12345;
             Shared->Requested = Next;
             MemoryBarrier();
             Context.Ebx = Next;
             Context.Edi = ~Next;
-            XMM7_LOW(&Context) = Next;
+            if (CheckXmm) XMM7_LOW(&Context) = Next;
             if (SetThreadContext(Thread, &Context))
             {
                 Expected = Next;
@@ -453,7 +490,7 @@ static void RunRounds(ULONG Kind, ULONG Rounds, SYSCTX_HOOK Hook, SYSCTX_RESULT 
                 R->DiagRound = i;
             }
         }
-        if (Kind == SYSCTX_KIND_ALERTABLE) QueueUserAPC(SysCtxApc, Thread, 0);
+        if (Kind == SYSCTX_KIND_ALERTABLE && QueueUserAPC(SysCtxApc, Thread, (ULONG_PTR)Shared)) ++R->ApcQueued;
     }
     if (Hook && R->Started) Hook(Shared, FALSE);
 
@@ -489,6 +526,8 @@ static void RunRounds(ULONG Kind, ULONG Rounds, SYSCTX_HOOK Hook, SYSCTX_RESULT 
     R->BadStatus = Shared->BadStatus;
     R->Loops = Shared->Loops;
     R->Faults = Shared->Faults;
+    R->FaultIters = Shared->FaultIters;
+    R->ApcRuns = Shared->ApcRuns;
 Done:
     SysCtxFaulting = NULL;
     VirtualFree(Shared, 0, MEM_RELEASE);
@@ -558,6 +597,9 @@ static void CheckRounds(PCSTR Name, const SYSCTX_RESULT *R, BOOL AllowRetry)
         ok(R->Retry == 0, "%s: %lu of %lu reads failed with ERROR_RETRY\n", Name, R->Retry, R->Rounds);
         ok(R->SetRetry == 0, "%s: %lu writes failed with ERROR_RETRY\n", Name, R->SetRetry);
     }
+    /* Each exception reaches the handler once, each APC runs once at most (a delivery that runs twice shows here) */
+    ok(R->Faults == R->FaultIters, "%s: %ld handler runs for %ld faults\n", Name, R->Faults, R->FaultIters);
+    ok(R->ApcRuns <= R->ApcQueued, "%s: %ld APC runs for %ld APCs queued\n", Name, R->ApcRuns, R->ApcQueued);
     ok(R->Wrong == 0, "%s: %lu reads (or the end) showed other values than the thread holds: first EBX %08lx "
        "EDI %08lx XMM7 %08lx at EIP %08lx, end %08lx\n", Name, R->Wrong, R->FirstWrongEbx, R->FirstWrongEdi,
        R->FirstWrongXmm, R->FirstWrongEip, R->ExitCode);
@@ -584,8 +626,8 @@ static void CheckRounds(PCSTR Name, const SYSCTX_RESULT *R, BOOL AllowRetry)
         trace("%s: first wrong value after round %lu (kind %lu): read EIP %08lx EAX %08lx ESP %08lx\n", Name,
               R->DiagRound, R->DiagRound & 3, R->DiagEip, R->DiagEax, R->DiagEsp);
     trace("%s: %lu rounds, %lu outside the loop's code, %lu writes, %lu written back, %lu reads and %lu writes "
-          "ERROR_RETRY, %ld calls, %ld exceptions\n", Name, R->Rounds, R->InCall, R->Sets, R->RoundTrips, R->Retry,
-          R->SetRetry, R->Loops, R->Faults);
+          "ERROR_RETRY, %ld calls, %ld exceptions, %ld of %ld APCs\n", Name, R->Rounds, R->InCall, R->Sets,
+          R->RoundTrips, R->Retry, R->SetRetry, R->Loops, R->Faults, R->ApcRuns, R->ApcQueued);
 }
 
 static void Bench(ULONG Count)
@@ -1091,9 +1133,9 @@ START_TEST(SuspendedSyscallContext)
             pRegisterClassW(&Class);
         }
         RunRounds(Kind, Rounds / 5, NULL, &R);
-        /* (Under WoW64 a read during the delivery of an exception gives the context of the exception; the return
-         * from the handler and the deliveries of APCs and messages may still refuse: the count is traced) */
-        CheckRounds(Names[Kind], &R, Wow64);
+        /* (Under WoW64 a request during the delivery of an exception or an APC is answered from where the delivery
+         * takes the context, and a write makes the delivery start again from it: no request is refused) */
+        CheckRounds(Names[Kind], &R, FALSE);
         /* A thread that is not suspended is never refused */
         RunRunning(Kind, Rounds / 5, Names[Kind]);
     }

@@ -84,10 +84,12 @@ PUBLIC KiUserApcDispatcher
     mov rax, qword ptr Wow64PrepareForApc[rip]
     test rax, rax
     jz NativeApc
-    /* P1Home-P4Home of the context are the callee's home space, which it may
-     * overwrite on entry: keep the encoded guest routine in P5Home for it */
+    /* The encoded guest routine is in P5Home for it as well. The call has a home
+     * space of its own (KiUserApcWow64Call): P1Home-P4Home keep the arguments of
+     * the APC, which the kernel may start this delivery again with (a context
+     * write to the thread during the preparation, ntoskrnl/ps/amd64/psctx.c) */
     mov [rsp + CONTEXT_P5Home], r10
-    call rax
+    call KiUserApcWow64Call
     jmp ApcReturn
 NativeApc:
 #endif
@@ -104,6 +106,19 @@ ApcReturn:
     nop
     int 3
 .ENDP
+
+#ifdef BUILD_WOW64_ENABLED
+/* Calls RAX (Wow64PrepareForApc) with the arguments in RCX, RDX, R8 and R9, on a
+ * frame of its own: the callee's home space is here, not in the APC's context */
+.PROC KiUserApcWow64Call
+    sub rsp, 40
+    .ALLOCSTACK 40
+    .endprolog
+    call rax
+    add rsp, 40
+    ret
+.ENDP
+#endif
 
 
 PUBLIC KiRaiseUserExceptionDispatcher

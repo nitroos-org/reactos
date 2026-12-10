@@ -102,6 +102,7 @@ typedef struct
     BOOLEAN Stopped;    /* refused (STATUS_RETRY) while the thread was suspended or frozen: it cannot move on */
     WOW64_CONTEXT Context, Original;
     CONTEXT Native;
+    CONTEXT Frame;      /* a copy of the frame of a delivery (exception or APC) the thread is in */
 } WOW64_CONTEXT_REQUEST;
 
 /* How long a request waits, retrying, for a thread that runs to leave a transition of the layer (it is busy there for
@@ -305,48 +306,139 @@ PspWow64Sequence(const WOW64_CPU_STATE *Cpu, PKTRAP_FRAME Trap, PSP_WOW64_PARTS 
     return Part;
 }
 
-/* How far below the frame of an exception the native dispatcher and the layer's delivery of the exception use the
- * guest stack (WOW64_DISPATCH_RESERVE_XSTATE in dll/wow64/exception.c is under 16 KB) */
-#define PSP_WOW64_EXCEPTION_DELIVERY_STACK  0x10000
+/* How far below the frame of a delivery (of an exception or an APC of the 32-bit code) the native dispatcher and the
+ * layer's part of the delivery use the stack (WOW64_DISPATCH_RESERVE_XSTATE in dll/wow64/exception.c is under 16 KB;
+ * Wow64PrepareForApc and Wow64CpuRun use less) */
+#define PSP_WOW64_DELIVERY_STACK  0x10000
 
 /* Whether the current thread, inside a transition (Trap in 64-bit code), is delivering the exception of its 32-bit code
  * whose frame the kernel built (Wow64ExceptionFrame): then its 32-bit context is still the one of the exception, which
  * the frame holds (nothing of the guest has run since the exception; the layer only reads that context and writes the
  * guest's frame below the guest's ESP, then continues to the 32-bit dispatcher, which makes the thread 32-bit again).
  * The delivery runs on the guest stack below the frame; other 64-bit code of the layer runs on the native stack. All
- * of it is the thread's own memory: the context is probed and copied once, and a frame that does not hold a 32-bit
- * context is no match. A process that changes the frame or the TEB changes only what is read of its own thread. */
-static BOOLEAN
-PspWow64ExceptionContext(PKTRAP_FRAME Trap, PTEB Teb, WOW64_CONTEXT *Out)
+ * of it is the thread's own memory: the context is probed and copied once (into Copy), and a frame that does not hold
+ * a 32-bit context is no match. A process that changes the frame or the TEB changes only what is read of its own
+ * thread. Returns the frame's address, 0 for no match. */
+static ULONG_PTR
+PspWow64ExceptionDelivery(PKTRAP_FRAME Trap, PTEB Teb, PCONTEXT Copy)
 {
     ULONG_PTR Frame = ((PETHREAD)KeGetCurrentThread())->Wow64ExceptionFrame;
     const TEB32 *Teb32;
     ULONG StackBase, Deallocation;
-    CONTEXT Native;
 
-    if (!Frame || Trap->Rsp > Frame || Frame - Trap->Rsp > PSP_WOW64_EXCEPTION_DELIVERY_STACK) return FALSE;
+    if (!Frame || Trap->Rsp > Frame || Frame - Trap->Rsp > PSP_WOW64_DELIVERY_STACK) return 0;
     /* Inside the guest stack (the native stack is not) */
     Teb32 = WOW64_TEB32(Teb);
     ProbeForRead(Teb32, sizeof(*Teb32), sizeof(ULONG));
     StackBase = *(volatile ULONG *)&Teb32->NtTib.StackBase;
     Deallocation = *(volatile ULONG *)&Teb32->DeallocationStack;
-    if (Trap->Rsp < Deallocation || Frame + sizeof(KUSER_EXCEPTION_STACK) > StackBase) return FALSE;
+    if (Trap->Rsp < Deallocation || Frame + sizeof(KUSER_EXCEPTION_STACK) > StackBase) return 0;
     ProbeForRead((PVOID)Frame, sizeof(KUSER_EXCEPTION_STACK), 16);
-    RtlCopyMemory(&Native, &((PKUSER_EXCEPTION_STACK)Frame)->Context, sizeof(Native));
-    if (Native.SegCs != (KGDT64_R3_CMCODE | RPL_MASK)) return FALSE;
-    Native.ContextFlags = CONTEXT_ALL;
-    Wow64NativeToContext(Out, &Native);
-    /* As the kernel built it; the frame is the process's memory */
+    RtlCopyMemory(Copy, &((PKUSER_EXCEPTION_STACK)Frame)->Context, sizeof(*Copy));
+    if (Copy->SegCs != (KGDT64_R3_CMCODE | RPL_MASK)) return 0;
+    return Frame;
+}
+/* (the frame's address is the one of its context, which a write and a restart use) */
+C_ASSERT(FIELD_OFFSET(KUSER_EXCEPTION_STACK, Context) == 0);
+
+/*
+ * Whether the current thread is preparing the delivery of an APC of its 32-bit code: the kernel sent it to the native
+ * APC dispatcher with the frame it recorded (Wow64ApcFrame, the value it put in the frame's P6Home still there), it
+ * runs code of the layer on the stack below that frame, and its CPU area (TLS) is still the one it was interrupted
+ * with, above the frame (the area the layer runs the 32-bit APC dispatcher with is a local of the delivery, below the
+ * frame: from the store that makes it the thread's area on, the preparation is over). Up to then everything the
+ * preparation does is a function of the frame and of that area (dll/wow64/exception.c, Wow64PrepareForApc): it can
+ * start again. The frame and the area are the thread's memory: the frame is probed and copied once (into Copy), the
+ * area's address only compared. Returns the frame's address, 0 for no match.
+ */
+static ULONG_PTR
+PspWow64ApcPreparation(PKTRAP_FRAME Trap, const WOW64_CPU_STATE *Cpu, PCONTEXT Copy)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    ULONG_PTR Frame = Thread->Wow64ApcFrame;
+
+    if (!Frame || Trap->Rsp > Frame || Frame - Trap->Rsp > PSP_WOW64_DELIVERY_STACK) return 0;
+    if ((ULONG_PTR)Cpu <= Frame || !PspWow64InLayerCode(Cpu, Trap->Rip)) return 0;
+    ProbeForRead((PVOID)Frame, sizeof(*Copy), 16);
+    RtlCopyMemory(Copy, (PVOID)Frame, sizeof(*Copy));
+    if (Copy->P6Home != Thread->Wow64ApcCookie) return 0;
+    return Frame;
+}
+
+/* The 32-bit context in the copy of a frame (a 32-bit native CONTEXT the kernel built; the process's memory) */
+static VOID
+PspWow64FrameToContext(WOW64_CONTEXT *Out, PCONTEXT Copy)
+{
+    ULONG Flags = Copy->ContextFlags;
+
+    Copy->ContextFlags = CONTEXT_ALL;
+    Wow64NativeToContext(Out, Copy);
+    Copy->ContextFlags = Flags;
     Out->EFlags = (Out->EFlags & WOW64_EFLAGS_USER_SANITIZE) | 0x202;
-    return TRUE;
+}
+
+/*
+ * A write of the 32-bit context of the current thread into the frame at Frame (of an exception or an APC that
+ * interrupted 32-bit code), Copy its copy taken by this request: the groups the request names replace those in the
+ * copy, which goes back whole (the frame's flags, its P1Home-P6Home and what follows the registers stay as they
+ * were), with the code selector of 32-bit code and the flags a thread may have (NtContinue checks them again).
+ */
+static VOID
+PspWow64WriteFrame(ULONG_PTR Frame, PCONTEXT Copy, const WOW64_CONTEXT *Context)
+{
+    ULONG Flags = Copy->ContextFlags;
+
+    ProbeForWrite((PVOID)Frame, FIELD_OFFSET(CONTEXT, VectorRegister), 16);
+    Wow64ContextToNative(Copy, Context);
+    Copy->ContextFlags = Flags;
+    Copy->SegCs = KGDT64_R3_CMCODE | RPL_MASK;
+    Copy->EFlags = (Copy->EFlags & WOW64_EFLAGS_USER_SANITIZE) | 0x202;
+    RtlCopyMemory((PVOID)Frame, Copy, FIELD_OFFSET(CONTEXT, VectorRegister));
+}
+
+/*
+ * After a write, the current thread starts the delivery again from its frame: it goes back to the native dispatcher
+ * the kernel sent it to, with the stack pointer at the frame, as the kernel left it (the delivery reads its input
+ * from there; Native holds the thread's trap context, of which only the control group is used). An NtContinue the
+ * thread is in, before its context is loaded, then does not load it (ke/except.c, PspWow64ContinueRestarted).
+ */
+static VOID
+PspWow64RestartDelivery(PKTRAP_FRAME Trap, PCONTEXT Native, PVOID Dispatcher, ULONG_PTR Frame)
+{
+    Native->ContextFlags = CONTEXT_CONTROL;
+    Native->SegCs = KGDT64_R3_CODE | RPL_MASK;
+    Native->SegSs = KGDT64_R3_DATA | RPL_MASK;
+    /* The dispatcher does not run traced (ke/amd64/except.c) */
+    Native->EFlags = (ULONG)Trap->EFlags & ~EFLAGS_TF;
+    Native->Rip = (ULONG64)(ULONG_PTR)Dispatcher;
+    Native->Rsp = Frame;
+    KiSetTrapContext(Trap, Native, UserMode);
+    PsGetCurrentThread()->Wow64RestartRsp = Frame;
+}
+
+/* NtContinue of the current thread of a WoW64 process, at APC_LEVEL before it loads its context: whether a context
+ * write since moved the thread back to the start of a delivery (PspWow64RestartDelivery) and its trap frame is still
+ * there; then the context, built before the write, is not loaded. Either way the mark is consumed. */
+BOOLEAN
+NTAPI
+PspWow64ContinueRestarted(PKTRAP_FRAME TrapFrame)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    ULONG_PTR Rsp = Thread->Wow64RestartRsp;
+
+    if (!Rsp) return FALSE;
+    Thread->Wow64RestartRsp = 0;
+    return TrapFrame->Rsp == Rsp &&
+           (TrapFrame->Rip == (ULONG64)(ULONG_PTR)KeUserExceptionDispatcher ||
+            TrapFrame->Rip == (ULONG64)(ULONG_PTR)KeUserApcDispatcher);
 }
 
 /*
  * NtContinue of a thread of a WoW64 process, its new context loaded: the layer kept the thread's CPU area marked as
- * holding the guest's context (WOW64_TRANSITION_SAVED) up to the system call (Wow64Continue); from here on it does not,
- * the thread is in a transition again (1) until its next system call entry. The area is the thread's own memory, found
- * through its TEB: a pointer the process may have changed, so only probed user memory is touched, under SEH, and only
- * a SAVED mark is changed.
+ * holding the guest's context (WOW64_TRANSITION_SAVED or _SAVED_READONLY) up to the system call (Wow64Continue); from
+ * here on it does not, the thread is in a transition again (1) until its next system call entry. The area is the
+ * thread's own memory, found through its TEB: a pointer the process may have changed, so only probed user memory is
+ * touched, under SEH, and only a SAVED mark is changed.
  */
 VOID
 NTAPI
@@ -364,7 +456,9 @@ PspWow64ContinueEndsSaved(VOID)
         if (Cpu)
         {
             ProbeForWrite((PVOID)&Cpu->InTransition, sizeof(LONG), sizeof(LONG));
-            InterlockedCompareExchange((PLONG)&Cpu->InTransition, 1, WOW64_TRANSITION_SAVED);
+            if (InterlockedCompareExchange((PLONG)&Cpu->InTransition, 1, WOW64_TRANSITION_SAVED) !=
+                WOW64_TRANSITION_SAVED)
+                InterlockedCompareExchange((PLONG)&Cpu->InTransition, 1, WOW64_TRANSITION_SAVED_READONLY);
         }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -372,40 +466,6 @@ PspWow64ContinueEndsSaved(VOID)
         /* Nothing to change */
     }
     _SEH2_END;
-}
-
-/*
- * A write of the 32-bit context of the current thread, stopped where the kernel has just sent the exception of its
- * 32-bit code to the native dispatcher (Rip at its first instruction: nothing of the layer has run yet). The layer
- * takes the 32-bit context from the frame the kernel built (Wow64ExceptionFrame), so the write goes there, as if the
- * thread had had those registers when the exception was raised; the delivery then gives them to the 32-bit handlers.
- * The frame is checked as for a read (PspWow64ExceptionContext) and is the thread's own memory. FALSE if the thread is
- * not there or the frame is not the one of such an exception.
- */
-static BOOLEAN
-PspWow64WriteExceptionFrame(PKTRAP_FRAME Trap, PTEB Teb, const WOW64_CONTEXT *Context)
-{
-    ULONG_PTR Frame = ((PETHREAD)KeGetCurrentThread())->Wow64ExceptionFrame;
-    PCONTEXT Target;
-    CONTEXT Native;
-    WOW64_CONTEXT Check;
-    ULONG Flags;
-
-    if (Trap->Rip != (ULONG64)(ULONG_PTR)KeUserExceptionDispatcher || Trap->Rsp != Frame ||
-        !PspWow64ExceptionContext(Trap, Teb, &Check))
-        return FALSE;
-    Target = &((PKUSER_EXCEPTION_STACK)Frame)->Context;
-    ProbeForWrite(Target, sizeof(*Target), 16);
-    RtlCopyMemory(&Native, Target, sizeof(Native));
-    Flags = Native.ContextFlags;
-    Wow64ContextToNative(&Native, Context);
-    /* Still the 32-bit code's frame as the kernel built it (its flags say what follows it), with the flags a thread may
-     * have (NtContinue checks them again) */
-    Native.ContextFlags = Flags;
-    Native.SegCs = KGDT64_R3_CMCODE | RPL_MASK;
-    Native.EFlags = (Native.EFlags & WOW64_EFLAGS_USER_SANITIZE) | 0x202;
-    RtlCopyMemory(Target, &Native, FIELD_OFFSET(CONTEXT, VectorRegister));
-    return TRUE;
 }
 
 static VOID NTAPI
@@ -490,32 +550,67 @@ PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
         }
         else if (Cpu)
         {
-            BOOLEAN FpSaved, EaxChanged, KeepResult = FALSE, FromException = FALSE;
+            BOOLEAN FpSaved, EaxChanged, KeepResult = FALSE, FromFrame = FALSE;
             ULONG OldEax = 0, Result = 0;
+            /* A delivery the thread is in and can start again after a write: its frame and native dispatcher */
+            ULONG_PTR Frame = 0;
+            PVOID Dispatcher = NULL;
             /* Read once: the area is the process's memory */
             LONG Transition = *(volatile LONG *)&Cpu->InTransition;
             /* Read once: the general return loads the whole area, whatever FpSaved says */
             FpSaved = *(volatile BOOLEAN *)&Cpu->FpSaved || Part == PSP_WOW64_RETURN;
             EaxChanged = *(volatile BOOLEAN *)&Cpu->ContextEaxChanged;
-            /* The target cannot progress while its special APC runs. A
-             * suspended caller must resume and retry to leave the gate. A read while
-             * it delivers the exception of its 32-bit code gives the context of the
-             * exception, which nothing has changed yet; a write goes into the frame of
-             * the exception while the thread has not left the native dispatcher's first
-             * instruction (nothing has read the frame yet) and is refused after that.
-             * Where the layer marked the area as holding the guest's whole context
-             * (WOW64_TRANSITION_SAVED, with the x87/SSE registers in it), a read takes
-             * it as in a service; a write is refused (the layer is replacing it). */
-            if (Part == PSP_WOW64_ELSEWHERE && Transition && PspWow64InLayerCode(Cpu, Trap->Rip))
+            /* The target cannot progress while its special APC runs; where it is in 64-bit code of the layer outside
+             * the sequences, its 32-bit context is in one of these places:
+             * - the delivery of an APC of its 32-bit code, before the 32-bit APC dispatcher runs: the area it was
+             *   interrupted with (the x87/SSE registers it has not saved are in the APC's frame), or the frame when the
+             *   APC interrupted 32-bit code. A write lands there and the delivery starts again from the frame, so that
+             *   the guest's APC frame is built from what was written.
+             * - the delivery of an exception of its 32-bit code: the frame of the exception, which nothing has changed
+             *   yet. A write lands there and the delivery starts again from it (nothing of it has reached the guest).
+             * - the area marked SAVED by the layer (with the x87/SSE registers in it): the guest at the system call
+             *   the layer is completing (an NtContinue). A write lands there and is replaced by the system call, as the
+             *   registers of a thread stopped at its system call instruction; where the layer builds the result from
+             *   the area (WOW64_TRANSITION_SAVED_READONLY) it would be lost, and is refused.
+             * Elsewhere in a transition the request is refused (STATUS_RETRY): a suspended caller must resume and
+             * retry. */
+            if (Part == PSP_WOW64_ELSEWHERE &&
+                (Frame = PspWow64ApcPreparation(Trap, Cpu, &Request->Frame)) != 0)
             {
-                if (!Request->Set && PspWow64ExceptionContext(Trap, Teb, &Request->Context))
+                Dispatcher = KeUserApcDispatcher;
+                if (Request->Frame.SegCs == (KGDT64_R3_CMCODE | RPL_MASK))
+                    FromFrame = TRUE;
+                else
                 {
-                    FromException = TRUE;
+                    /* The area holds the guest's registers whatever its mark (the preparation changes only the
+                     * x87/SSE part, completing it from the frame, which is where they are until then) */
+                    RtlCopyMemory(&Native->FltSave, &Request->Frame.FltSave, sizeof(Native->FltSave));
+                    Transition = 0;
+                }
+            }
+            else if (Part == PSP_WOW64_ELSEWHERE && Transition && PspWow64InLayerCode(Cpu, Trap->Rip))
+            {
+                if ((Frame = PspWow64ExceptionDelivery(Trap, Teb, &Request->Frame)) != 0)
+                {
+                    Dispatcher = KeUserExceptionDispatcher;
+                    FromFrame = TRUE;
                     Active = PS_CONTEXT_EXCEPTION_ACTIVE;
                 }
-                else if (Request->Set && PspWow64WriteExceptionFrame(Trap, Teb, &Request->Context))
+                else if (!FpSaved ||
+                         (Transition != WOW64_TRANSITION_SAVED && Transition != WOW64_TRANSITION_SAVED_READONLY) ||
+                         (Request->Set && Transition != WOW64_TRANSITION_SAVED))
                 {
-                    FromException = TRUE;
+                    PKTHREAD Thread = KeGetCurrentThread();
+                    Request->Stopped = (Thread->SuspendCount != 0) || (Thread->FreezeCount != 0);
+                    ExRaiseStatus(STATUS_RETRY);
+                }
+            }
+            if (FromFrame)
+            {
+                if (Request->Set)
+                {
+                    PspWow64WriteFrame(Frame, &Request->Frame, &Request->Context);
+                    PspWow64RestartDelivery(Trap, Native, Dispatcher, Frame);
                     /* Hardware debug state also governs the delivery and what follows it */
                     if (Flags & (WOW64_CONTEXT_DEBUG_REGISTERS & ~WOW64_CONTEXT_i386))
                     {
@@ -524,16 +619,7 @@ PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
                         KiSetTrapContext(Trap, Native, UserMode);
                     }
                 }
-                else if (Request->Set || Transition != WOW64_TRANSITION_SAVED || !FpSaved)
-                {
-                    PKTHREAD Thread = KeGetCurrentThread();
-                    Request->Stopped = (Thread->SuspendCount != 0) || (Thread->FreezeCount != 0);
-                    ExRaiseStatus(STATUS_RETRY);
-                }
-            }
-            if (FromException)
-            {
-                /* (read, or written to the exception's frame, above) */
+                else PspWow64FrameToContext(&Request->Context, &Request->Frame);
             }
             else if (Request->Set)
             {
@@ -596,6 +682,8 @@ PspWow64ContextApc(PKAPC Apc, PKNORMAL_ROUTINE *Routine, PVOID *NormalContext,
                     Trap->Rip = Sequences.SaveFpEnd;
                     Trap->Rcx = (ULONG_PTR)Cpu;
                 }
+                /* The preparation of an APC copies the area: it starts again from its frame, with the area as written */
+                else if (Dispatcher) PspWow64RestartDelivery(Trap, Native, Dispatcher, Frame);
             }
             else
             {

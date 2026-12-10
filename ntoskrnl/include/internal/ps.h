@@ -752,4 +752,5 @@ extern ULONG_PTR PsNtosImageBase;
 NTSTATUS NTAPI PspWow64ContextThread(HANDLE, PVOID, ULONG, BOOLEAN, KPROCESSOR_MODE);
 VOID NTAPI PspWow64StageMainThread(VOID);
 VOID NTAPI PspWow64ContinueEndsSaved(VOID);
+BOOLEAN NTAPI PspWow64ContinueRestarted(PKTRAP_FRAME TrapFrame);
 #endif
