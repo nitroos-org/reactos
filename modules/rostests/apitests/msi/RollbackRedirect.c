@@ -28,6 +28,9 @@
 #define CONTENT_B L"new-b, the file that replaces the older one"
 
 static WCHAR g_base[MAX_PATH], g_pkgdir[MAX_PATH], g_target[MAX_PATH], g_victim[MAX_PATH], g_mvsrc[MAX_PATH];
+static WCHAR g_stale[MAX_PATH], g_jdir[MAX_PATH], g_cmd[MAX_PATH];
+
+static const WCHAR g_journal[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Installer\\RosPendingBackups";
 
 static BOOL RunQuery(MSIHANDLE hDatabase, LPCWSTR pszQuery, MSIHANDLE hRecord)
 {
@@ -131,6 +134,9 @@ static void CleanUp(void)
     RemoveDirectoryW(g_victim);
     EmptyDir(g_mvsrc);
     RemoveDirectoryW(g_mvsrc);
+    RemoveDirectoryW(g_jdir); /* a junction */
+    EmptyDir(g_stale);
+    RemoveDirectoryW(g_stale);
     StringCchPrintfW(szSrc, ARRAYSIZE(szSrc), L"%s\\src", g_pkgdir);
     EmptyDir(szSrc);
     RemoveDirectoryW(szSrc);
@@ -257,6 +263,139 @@ static UINT Install(LPCWSTR pszFailCmd)
     return MsiInstallProductW(szPkg, szCmdLine);
 }
 
+/* cmd.exe /c <command>, waited for */
+static BOOL RunCmd(LPCWSTR pszCommand)
+{
+    WCHAR szLine[4 * MAX_PATH];
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+
+    StringCchPrintfW(szLine, ARRAYSIZE(szLine), L"\"%s\" /c %s", g_cmd, pszCommand);
+    if (!CreateProcessW(NULL, szLine, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+        return FALSE;
+    WaitForSingleObject(pi.hProcess, 30000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return TRUE;
+}
+
+static BOOL IsReadOnly(LPCWSTR pszDir, LPCWSTR pszName)
+{
+    WCHAR szPath[MAX_PATH];
+    DWORD dwAttrs;
+
+    StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\%s", pszDir, pszName);
+    dwAttrs = GetFileAttributesW(szPath);
+    return dwAttrs != INVALID_FILE_ATTRIBUTES && (dwAttrs & FILE_ATTRIBUTE_READONLY);
+}
+
+static BOOL MakeReadOnly(LPCWSTR pszDir, LPCWSTR pszName)
+{
+    WCHAR szPath[MAX_PATH];
+
+    StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\%s", pszDir, pszName);
+    return SetFileAttributesW(szPath, FILE_ATTRIBUTE_READONLY);
+}
+
+static BOOL IsReparsePoint(LPCWSTR pszDir, LPCWSTR pszName)
+{
+    WCHAR szPath[MAX_PATH];
+    DWORD dwAttrs;
+
+    StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\%s", pszDir, pszName);
+    dwAttrs = GetFileAttributesW(szPath);
+    return dwAttrs != INVALID_FILE_ATTRIBUTES && (dwAttrs & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+/* Whether this system can make a file symbolic link (the rows that need one are skipped otherwise) */
+static BOOL CanMakeFileSymlink(void)
+{
+    typedef BOOLEAN (WINAPI *PFN_CREATESYMLINK)(LPCWSTR, LPCWSTR, DWORD);
+    PFN_CREATESYMLINK pCreate = (PFN_CREATESYMLINK)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
+                                                                  "CreateSymbolicLinkW");
+    WCHAR szLink[MAX_PATH], szTarget[MAX_PATH];
+    BOOL bOk;
+
+    if (!pCreate)
+        return FALSE;
+    StringCchPrintfW(szLink, ARRAYSIZE(szLink), L"%s\\probe.lnk", g_base);
+    StringCchPrintfW(szTarget, ARRAYSIZE(szTarget), L"%s\\a.txt", g_victim);
+    bOk = pCreate(szLink, szTarget, 0) && IsReparsePoint(g_base, L"probe.lnk");
+    DeleteFileW(szLink);
+    return bOk;
+}
+
+/* netapi32 is not linked: NetUserAdd / NetUserDel by name (USER_INFO_1, level 1) */
+typedef struct
+{
+    LPWSTR usri1_name, usri1_password;
+    DWORD usri1_password_age, usri1_priv;
+    LPWSTR usri1_home_dir, usri1_comment;
+    DWORD usri1_flags;
+    LPWSTR usri1_script_path;
+} TEST_USER_INFO_1;
+typedef DWORD (WINAPI *PFN_NETUSERADD)(LPCWSTR, DWORD, LPBYTE, LPDWORD);
+typedef DWORD (WINAPI *PFN_NETUSERDEL)(LPCWSTR, LPCWSTR);
+
+/* A standard user may not write the journal of backups (the clean-up of the next installation trusts its names) */
+static void TestJournalAccess(void)
+{
+    static const WCHAR szPassword[] = L"Rb#Journal1pw";
+    HMODULE hNetapi = LoadLibraryW(L"netapi32.dll");
+    PFN_NETUSERADD pNetUserAdd = hNetapi ? (PFN_NETUSERADD)GetProcAddress(hNetapi, "NetUserAdd") : NULL;
+    PFN_NETUSERDEL pNetUserDel = hNetapi ? (PFN_NETUSERDEL)GetProcAddress(hNetapi, "NetUserDel") : NULL;
+    TEST_USER_INFO_1 ui;
+    WCHAR szUser[32];
+    HANDLE hToken;
+    HKEY hKey;
+    DWORD dwErr;
+    LONG lr;
+
+    if (!pNetUserAdd || !pNetUserDel)
+    {
+        skip("journal access: no NetUserAdd\n");
+        return;
+    }
+    /* the key exists (an installation made it) */
+    lr = RegCreateKeyExW(HKEY_LOCAL_MACHINE, g_journal, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &hKey, NULL);
+    ok(lr == ERROR_SUCCESS, "journal access: RegCreateKeyExW %ld\n", lr);
+    if (lr == ERROR_SUCCESS)
+        RegCloseKey(hKey);
+
+    StringCchPrintfW(szUser, ARRAYSIZE(szUser), L"rbjrnl%lu", GetCurrentProcessId() % 100000);
+    memset(&ui, 0, sizeof(ui));
+    ui.usri1_name = szUser;
+    ui.usri1_password = (LPWSTR)szPassword;
+    ui.usri1_priv = 1; /* USER_PRIV_USER */
+    ui.usri1_flags = 0x0001 | 0x10000; /* UF_SCRIPT | UF_DONT_EXPIRE_PASSWD */
+    dwErr = pNetUserAdd(NULL, 1, (LPBYTE)&ui, NULL);
+    ok(dwErr == 0, "journal access: NetUserAdd %lu\n", dwErr);
+    if (dwErr)
+        return;
+    if (LogonUserW(szUser, (LPWSTR)L".", (LPWSTR)szPassword, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &hToken))
+    {
+        if (ImpersonateLoggedOnUser(hToken))
+        {
+            lr = RegOpenKeyExW(HKEY_LOCAL_MACHINE, g_journal, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &hKey);
+            ok(lr == ERROR_ACCESS_DENIED, "journal access: a standard user opens the journal to write: %ld\n", lr);
+            if (lr == ERROR_SUCCESS)
+                RegCloseKey(hKey);
+            lr = RegCreateKeyExW(HKEY_LOCAL_MACHINE, g_journal, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL,
+                                 &hKey, NULL);
+            ok(lr == ERROR_ACCESS_DENIED, "journal access: a standard user creates or opens the journal to write: %ld\n", lr);
+            if (lr == ERROR_SUCCESS)
+                RegCloseKey(hKey);
+            RevertToSelf();
+        }
+        else
+            ok(0, "journal access: ImpersonateLoggedOnUser %lu\n", GetLastError());
+        CloseHandle(hToken);
+    }
+    else
+        ok(0, "journal access: LogonUserW %lu\n", GetLastError());
+    pNetUserDel(NULL, szUser);
+}
+
 static BOOL IsElevatedAdministrator(void)
 {
     HANDLE hToken;
@@ -291,6 +430,9 @@ START_TEST(RollbackRedirect)
     StringCchPrintfW(g_target, ARRAYSIZE(g_target), L"%s\\target", g_base);
     StringCchPrintfW(g_victim, ARRAYSIZE(g_victim), L"%s\\victim", g_base);
     StringCchPrintfW(g_mvsrc, ARRAYSIZE(g_mvsrc), L"%s\\mvsrc", g_base);
+    StringCchPrintfW(g_stale, ARRAYSIZE(g_stale), L"%s\\stale", g_base);
+    StringCchPrintfW(g_jdir, ARRAYSIZE(g_jdir), L"%s\\jdir", g_base);
+    StringCchCopyW(g_cmd, ARRAYSIZE(g_cmd), szCmd);
 
     /* the plain rollback */
     if (!Prepare())
@@ -333,5 +475,84 @@ START_TEST(RollbackRedirect)
     ReadText(g_victim, L"b.txt", szText, ARRAYSIZE(szText));
     ok(!wcscmp(szText, L"precious-b"), "junction: the rollback replaced b.txt of the other directory ('%S')\n", szText);
 
+    /* the file the install created becomes a hard link to a read-only file elsewhere: the undo neither changes that
+       file's attributes nor removes the link (a file with another name is not the install's own) */
     CleanUp();
+    if (Prepare() && WriteText(g_victim, L"h.txt", L"precious-h") && MakeReadOnly(g_victim, L"h.txt"))
+    {
+        StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" /c del \"%s\\a.txt\" & mklink /h \"%s\\a.txt\" \"%s\\h.txt\" & exit 1",
+                         szCmd, g_target, g_target, g_victim);
+        r = Install(szFail);
+        ok(r == ERROR_INSTALL_FAILURE, "hard link: MsiInstallProductW returned %u\n", r);
+        ReadText(g_victim, L"h.txt", szText, ARRAYSIZE(szText));
+        ok(!wcscmp(szText, L"precious-h"), "hard link: h.txt of the other directory is '%S'\n", szText);
+        ok(IsReadOnly(g_victim, L"h.txt"), "hard link: the rollback changed the attributes of h.txt of the other directory\n");
+        ReadText(g_target, L"a.txt", szText, ARRAYSIZE(szText));
+        ok(!wcscmp(szText, L"precious-h"), "hard link: the link a.txt was not left alone ('%S')\n", szText);
+    }
+    else
+        skip("hard link: cannot prepare the directories (%lu)\n", GetLastError());
+
+    /* the file the install created becomes a symbolic link to a read-only file elsewhere: the undo does not follow it */
+    CleanUp();
+    if (!Prepare() || !WriteText(g_victim, L"s.txt", L"precious-s") || !MakeReadOnly(g_victim, L"s.txt"))
+        skip("symbolic link: cannot prepare the directories (%lu)\n", GetLastError());
+    else if (!CanMakeFileSymlink())
+        skip("symbolic link: no file symbolic links here\n");
+    else
+    {
+        StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" /c del \"%s\\a.txt\" & mklink \"%s\\a.txt\" \"%s\\s.txt\" & exit 1",
+                         szCmd, g_target, g_target, g_victim);
+        r = Install(szFail);
+        ok(r == ERROR_INSTALL_FAILURE, "symbolic link: MsiInstallProductW returned %u\n", r);
+        ReadText(g_victim, L"s.txt", szText, ARRAYSIZE(szText));
+        ok(!wcscmp(szText, L"precious-s"), "symbolic link: s.txt of the other directory is '%S'\n", szText);
+        ok(IsReadOnly(g_victim, L"s.txt"), "symbolic link: the rollback changed the attributes of s.txt of the other directory\n");
+        ok(IsReparsePoint(g_target, L"a.txt"), "symbolic link: the link a.txt was not left alone\n");
+    }
+
+    /* the journal of backups left by a crashed install names a backup through a junction (a forged entry) and a real
+       one: the next install deletes the real one and nothing behind the junction */
+    CleanUp();
+    if (Prepare() && CreateDirectoryW(g_stale, NULL) && WriteText(g_stale, L"rbf5678.tmp", L"stale") &&
+        WriteText(g_victim, L"rbf1234.tmp", L"precious-r"))
+    {
+        WCHAR szLine[3 * MAX_PATH], szName[MAX_PATH];
+        HKEY hKey;
+        LONG lr;
+
+        StringCchPrintfW(szLine, ARRAYSIZE(szLine), L"mklink /j \"%s\" \"%s\"", g_jdir, g_victim);
+        RunCmd(szLine);
+        ok(IsReparsePoint(g_base, L"jdir"), "journal: the junction was not made\n");
+        lr = RegCreateKeyExW(HKEY_LOCAL_MACHINE, g_journal, 0, NULL, 0, KEY_SET_VALUE | KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+                             NULL, &hKey, NULL);
+        ok(lr == ERROR_SUCCESS, "journal: RegCreateKeyExW %ld\n", lr);
+        if (lr == ERROR_SUCCESS)
+        {
+            /* a process id of 0 is never running */
+            StringCchPrintfW(szName, ARRAYSIZE(szName), L"%s\\rbf1234.tmp", g_jdir);
+            RegSetValueExW(hKey, szName, 0, REG_SZ, (const BYTE *)L"0|x", 4 * sizeof(WCHAR));
+            StringCchPrintfW(szName, ARRAYSIZE(szName), L"%s\\rbf5678.tmp", g_stale);
+            RegSetValueExW(hKey, szName, 0, REG_SZ, (const BYTE *)L"0|y", 4 * sizeof(WCHAR));
+            StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" /c exit 1", szCmd);
+            r = Install(szFail);
+            ok(r == ERROR_INSTALL_FAILURE, "journal: MsiInstallProductW returned %u\n", r);
+            ReadText(g_victim, L"rbf1234.tmp", szText, ARRAYSIZE(szText));
+            ok(!wcscmp(szText, L"precious-r"), "journal: the clean-up deleted a file behind a junction ('%S')\n", szText);
+            ReadText(g_stale, L"rbf5678.tmp", szText, ARRAYSIZE(szText));
+            ok(!szText[0], "journal: the stale backup was not deleted ('%S')\n", szText);
+            StringCchPrintfW(szName, ARRAYSIZE(szName), L"%s\\rbf1234.tmp", g_jdir);
+            ok(RegQueryValueExW(hKey, szName, NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND,
+               "journal: the forged entry is still there\n");
+            RegDeleteValueW(hKey, szName);
+            StringCchPrintfW(szName, ARRAYSIZE(szName), L"%s\\rbf5678.tmp", g_stale);
+            RegDeleteValueW(hKey, szName);
+            RegCloseKey(hKey);
+        }
+    }
+    else
+        skip("journal: cannot prepare the directories (%lu)\n", GetLastError());
+
+    CleanUp();
+    TestJournalAccess();
 }
