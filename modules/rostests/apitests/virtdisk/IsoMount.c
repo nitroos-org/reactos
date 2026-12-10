@@ -790,7 +790,7 @@ Cleanup:
 START_TEST(ShellEject)
 {
     BYTE *Iso;
-    DWORD Size, Error, Bytes;
+    DWORD Size, Error, Bytes, Tries;
     WCHAR Path[MAX_PATH], Dev[8];
     HANDLE Disk = NULL, Volume;
     WCHAR Letter;
@@ -838,6 +838,9 @@ START_TEST(ShellEject)
         ok(DeviceIoControl(Volume, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &Bytes, NULL), "eject: %lu\n", GetLastError());
         CloseHandle(Volume);
     }
+    /* The volume is locked when the eject comes (the lock goes with the handle): the drive goes a moment later */
+    for (Tries = 0; Tries < 30 && DriveExists(Letter); Tries++)
+        Sleep(100);
     ok(!DriveExists(Letter), "drive %c: is still there after the eject\n", Letter);
     CloseHandle(Disk);
 

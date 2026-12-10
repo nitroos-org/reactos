@@ -93,11 +93,15 @@ static ULONG ViDevicesCount;
  */
 static LIST_ENTRY ViDrives;
 static PDEVICE_OBJECT ViControlDevice;
-/* The sweep thread (ViSweepDrives): woken when a drive gets RemovePending, then once a second while one is left */
+/* The sweep thread (ViSweepDrives): woken when a drive gets RemovePending, then once a second while one is left
+ * (every 10 ms for the first VCD_SWEEP_QUICK_PASSES passes after a drive got RemovePending: the lock
+ * of a volume that is ejected goes with the handle that ejects it, right after the eject) */
 static KEVENT ViSweepEvent;
 static PKTHREAD ViSweepThread;
 static volatile BOOLEAN ViSweepStop;
+static volatile LONG ViSweepQuick;
 #define VCD_SWEEP_BATCH 16
+#define VCD_SWEEP_QUICK_PASSES 30
 
 /*
  * Images taken out of drives while ViMutex was held: they are closed after it is released. The close of an image
@@ -704,17 +708,18 @@ ViDeleteDevice(PDEVICE_OBJECT DeviceObject)
  * (ViSweepDrives). Caller holds ViMutex.
  *
  * A volume that somebody holds locked is no live volume to ViLiveVolume, but it may be mounted all the same (the
- * file system keeps its VPB locked until the lock holder's handle goes, also after a dismount). An eject through the
- * handle of the lock holder is the shell's way to remove a drive (lock, dismount, eject): LockedOk. A removal that
- * comes from anybody else (the owner's handle closing, a delete request, a logon session ending) leaves the drive
- * until the lock is gone, as the sweep does, which dismounts the volume then if it is still there.
+ * file system keeps its VPB locked until the lock holder's handle goes, also after a dismount, and nothing tells
+ * a dismounted volume from one that is not). The drive then stays until the lock is gone, whoever asks for the
+ * removal (an eject through the lock holder's handle, the owner's handle closing, a delete request, a logon session
+ * ending); the sweep dismounts the volume then if it is still there, and deletes the drive. An eject is the shell's
+ * way (lock, dismount, eject, close): the sweep looks often for a short while, so the drive goes soon after.
  */
 static VOID
-ViRemoveDrive(PDEVICE_OBJECT DeviceObject, BOOLEAN LockedOk)
+ViRemoveDrive(PDEVICE_OBJECT DeviceObject)
 {
     PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
 
-    if (ViBlockMounts(DeviceObject, FALSE) && !ViLiveVolume(DeviceObject, TRUE) && (LockedOk || !ViVpbLocked(DeviceObject)))
+    if (ViBlockMounts(DeviceObject, FALSE) && !ViLiveVolume(DeviceObject, TRUE) && !ViVpbLocked(DeviceObject))
     {
         ViDeleteDevice(DeviceObject);
         return;
@@ -722,6 +727,7 @@ ViRemoveDrive(PDEVICE_OBJECT DeviceObject, BOOLEAN LockedOk)
     SetFlag(DeviceObject->Flags, DO_VERIFY_VOLUME);
     ViReleaseImage(DeviceExtension);
     DeviceExtension->RemovePending = TRUE;
+    InterlockedExchange(&ViSweepQuick, VCD_SWEEP_QUICK_PASSES);
     KeSetEvent(&ViSweepEvent, IO_NO_INCREMENT, FALSE);
 }
 
@@ -784,10 +790,14 @@ ViSweepDrives(PVOID Context)
     ULONG Count, i;
 
     UNREFERENCED_PARAMETER(Context);
-    Interval.QuadPart = -10000000LL;
     for (;;)
     {
+        Interval.QuadPart = (ViSweepQuick > 0) ? -100000LL : -10000000LL;
         KeWaitForSingleObject(&ViSweepEvent, Executive, KernelMode, FALSE, Pending ? &Interval : NULL);
+        if (ViSweepQuick > 0)
+        {
+            InterlockedDecrement(&ViSweepQuick);
+        }
         if (ViSweepStop)
         {
             break;
@@ -810,7 +820,7 @@ ViSweepDrives(PVOID Context)
                     !DeviceExtension->RemovePending && RtlEqualLuid(&DeviceExtension->OwnerLogon, &Ended->Logon))
                 {
                     DeviceExtension->Owner = NULL;
-                    ViRemoveDrive(DeviceExtension->DeviceObject, FALSE);
+                    ViRemoveDrive(DeviceExtension->DeviceObject);
                 }
             }
             ViReleaseDrives();
@@ -2300,8 +2310,8 @@ ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             ViReleaseDrives();
             return ViSetIoStatus(STATUS_DEVICE_BUSY, 0, Irp);
         }
-        /* At once, or by the sweep when a RAW volume is left */
-        ViRemoveDrive(DeviceObject, TRUE);
+        /* At once, or by the sweep when a RAW volume is left or the volume is locked (by the handle that ejects) */
+        ViRemoveDrive(DeviceObject);
         ViReleaseDrives();
         return ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
     }
@@ -2425,7 +2435,7 @@ VcdDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             else
             {
                 /* With a volume still on it, the drive goes once the volume is down */
-                ViRemoveDrive(DeviceObject, FALSE);
+                ViRemoveDrive(DeviceObject);
                 Status = STATUS_SUCCESS;
             }
             ViReleaseDrives();
@@ -2589,7 +2599,7 @@ VcdCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             if (DeviceExtension->Owner == File)
             {
                 DeviceExtension->Owner = NULL;
-                ViRemoveDrive(DeviceExtension->DeviceObject, FALSE);
+                ViRemoveDrive(DeviceExtension->DeviceObject);
             }
         }
         ViReleaseDrives();

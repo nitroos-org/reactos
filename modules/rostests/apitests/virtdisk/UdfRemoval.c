@@ -23,7 +23,7 @@
 #define PART_BLOCKS (5 + FILE_BLOCKS)       /* FSD, TD, root FE, root directory, file FE, file data */
 #define IMAGE_SECTORS (PART_START + PART_BLOCKS + 1) /* + a second anchor in the last sector */
 #define FILE_BYTES (FILE_BLOCKS * SECTOR)
-#define CYCLES 15
+#define CYCLES 18
 
 static BYTE FileByte(DWORD Offset)
 {
@@ -481,8 +481,43 @@ START_TEST(UdfRemoval)
     {
         HANDLE Second = INVALID_HANDLE_VALUE;
 
-        switch (i % 5)
+        switch (i % 6)
         {
+            case 5: /* an eject through the handle that holds the volume locked, with no dismount before: the volume
+                     * stays mounted, and the drive stays until the lock is gone so that the volume can be dismounted */
+                Error = Attach(Control, Path, 0, &Letter);
+                if (Error == ERROR_SUCCESS)
+                {
+                    ok(ReadHello(Letter), "cycle %lu: HELLO.TXT does not read back\n", i);
+                    Volume = OpenDrive(Letter);
+                    ok(Volume != INVALID_HANDLE_VALUE, "cycle %lu: open volume %lu\n", i, GetLastError());
+                    if (Volume != INVALID_HANDLE_VALUE)
+                    {
+                        BOOL Locked = FALSE;
+
+                        for (k = 0; k < 50 && !Locked; k++)
+                        {
+                            Locked = DeviceIoControl(Volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL);
+                            if (!Locked)
+                                Sleep(100);
+                        }
+                        if (!Locked)
+                            skip("cycle %lu: the volume is not locked (another program holds it open)\n", i);
+                        if (Locked)
+                            ok(DeviceIoControl(Volume, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &Bytes, NULL),
+                               "cycle %lu: eject %lu\n", i, GetLastError());
+                        CloseHandle(Volume);
+                        if (Locked)
+                        {
+                            for (k = 0; k < 100 && DriveExists(Letter); k++)
+                                Sleep(100);
+                            ok(!DriveExists(Letter), "cycle %lu: drive %c: stayed after the eject and the lock went\n",
+                               i, Letter);
+                        }
+                    }
+                }
+                break;
+
             case 4: /* the media goes while somebody holds the volume locked: the drive stays until the lock is gone */
                 Second = CreateFileW(L"\\\\.\\VirtualCdRom", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                                      OPEN_EXISTING, 0, NULL);
