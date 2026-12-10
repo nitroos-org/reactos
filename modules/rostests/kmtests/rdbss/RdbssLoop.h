@@ -84,6 +84,9 @@ typedef struct _LOOPRDR_OPTIONS
                                             RDBSS reserves for itself */
 #define LOOPRDR_OPT_BAD_CONTEXT     0x2000 /* with LATE or ASYNC_LOWIO: before the real completion, call
                                             RxLowIoCompletion with a pointer that is not an RX_CONTEXT */
+#define LOOPRDR_OPT_BAD_INFO_COUNT  0x4000 /* a successful query (file, volume, directory, security, EA) or control
+                                            (FSCTL, IOCTL) reports more bytes than the caller's buffer holds, as a
+                                            faulty or hostile server could */
 
 /* IOCTL_LOOPRDR_GET_COUNTERS output: live objects as seen by the
  * mini-redirector (created minus finalized) and operation counts */
@@ -136,6 +139,7 @@ typedef struct _LOOPRDR_COUNTERS
     LONG BadRetries;        /* asynchronous reads and writes answered STATUS_RETRY */
     LONG ScribbledCreates;  /* creates that overwrote IoStatus.Information */
     LONG BadContextRefused; /* RxLowIoCompletion calls with a bad pointer that RDBSS refused */
+    LONG BadInfoCounts;     /* queries and controls answered with a count above the buffer */
 } LOOPRDR_COUNTERS, *PLOOPRDR_COUNTERS;
 
 #endif /* _RDBSSLOOP_H_ */

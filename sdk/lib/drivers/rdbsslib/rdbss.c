@@ -94,6 +94,29 @@ RxAssert(
     ULONG Line,
     PVOID Message);
 
+/*
+ * A mini-redirector reports how much of the caller's buffer it used: by the length it has left in it
+ * (Info.LengthRemaining), or as a byte count. For a redirector to a remote server that number comes from the
+ * server. More than the buffer holds must never reach the I/O manager (it copies that many bytes out of the system
+ * buffer of a buffered request), so such a request fails (STATUS_UNEXPECTED_NETWORK_ERROR, no bytes), in every build.
+ */
+static
+BOOLEAN
+RxpReportedLengthFits(
+    _In_ PRX_CONTEXT RxContext,
+    _In_ LONGLONG Reported,
+    _In_ ULONG BufferLength)
+{
+    if (Reported >= 0 && Reported <= (LONGLONG)BufferLength)
+    {
+        return TRUE;
+    }
+
+    DPRINT1("The mini-redirector reported %I64d bytes for a buffer of %lu bytes (RX_CONTEXT %p, major function %u), the request fails\n",
+            Reported, BufferLength, RxContext, RxContext->MajorFunction);
+    return FALSE;
+}
+
 NTSTATUS
 NTAPI
 RxCommonCleanup(
@@ -3625,7 +3648,14 @@ RxCommonQueryEa(
 
         if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW)
         {
-            Irp->IoStatus.Information = Length - Context->Info.LengthRemaining;
+            if (RxpReportedLengthFits(Context, (LONGLONG)Length - Context->Info.LengthRemaining, Length))
+            {
+                Irp->IoStatus.Information = Length - Context->Info.LengthRemaining;
+            }
+            else
+            {
+                Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+            }
         }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -3845,6 +3875,14 @@ RxCommonQueryInformation(
             Context->Info.Length = Stack->Parameters.QueryFile.Length;
         }
 
+        if (!RxpReportedLengthFits(Context,
+                                   (LONGLONG)Stack->Parameters.QueryFile.Length - Context->Info.Length,
+                                   Stack->Parameters.QueryFile.Length))
+        {
+            Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+            Context->Info.Length = Stack->Parameters.QueryFile.Length;
+        }
+
         Irp->IoStatus.Information = Stack->Parameters.QueryFile.Length - Context->Info.Length;
     }
     _SEH2_FINALLY
@@ -3957,7 +3995,15 @@ RxCommonQuerySecurity(
 
         if (NT_SUCCESS(Status))
         {
-            Irp->IoStatus.Information = Context->InformationToReturn;
+            /* The length needed (more than the buffer) goes with STATUS_BUFFER_TOO_SMALL only */
+            if (RxpReportedLengthFits(Context, (LONGLONG)Context->InformationToReturn, Length))
+            {
+                Irp->IoStatus.Information = Context->InformationToReturn;
+            }
+            else
+            {
+                Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+            }
         }
         else if (Status == STATUS_BUFFER_TOO_SMALL || Status == STATUS_BUFFER_OVERFLOW)
         {
@@ -4013,9 +4059,15 @@ RxCommonQueryVolumeInformation(
     {
         Status = RxFsdPostRequest(Context);
     }
-    else
+    else if (RxpReportedLengthFits(Context,
+                                   (LONGLONG)Stack->Parameters.QueryVolume.Length - Context->Info.Length,
+                                   Stack->Parameters.QueryVolume.Length))
     {
         Irp->IoStatus.Information = Stack->Parameters.QueryVolume.Length - Context->Info.Length;
+    }
+    else
+    {
+        Status = STATUS_UNEXPECTED_NETWORK_ERROR;
     }
 
     DPRINT("Status: %x\n", Status);
@@ -8565,10 +8617,21 @@ RxLowIoIoCtlShellCompletion(
     Irp = RxContext->CurrentIrp;
     Status = RxContext->IoStatusBlock.Status;
 
-    /* Set information and status */
+    /* Set information and status. (Output length of a device control and of a file system control are at the same
+     * place of the stack location.) */
     if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW)
     {
-        Irp->IoStatus.Information = RxContext->IoStatusBlock.Information;
+        if (RxpReportedLengthFits(RxContext, (LONGLONG)RxContext->IoStatusBlock.Information,
+                                  RxContext->CurrentIrpSp->Parameters.DeviceIoControl.OutputBufferLength))
+        {
+            Irp->IoStatus.Information = RxContext->IoStatusBlock.Information;
+        }
+        else
+        {
+            RxContext->IoStatusBlock.Information = 0;
+            RxContext->IoStatusBlock.Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+            Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+        }
     }
 
     Irp->IoStatus.Status = Status;
@@ -9022,6 +9085,15 @@ RxLowIoNotifyChangeDirectoryCompletion(
     PAGED_CODE();
 
     DPRINT("Completing NCD with: %lx, %lx\n", RxContext->IoStatusBlock.Status, RxContext->IoStatusBlock.Information);
+
+    /* The changes cannot fill more than the buffer of the request */
+    if (NT_SUCCESS(RxContext->IoStatusBlock.Status) &&
+        !RxpReportedLengthFits(RxContext, (LONGLONG)RxContext->IoStatusBlock.Information,
+                               RxContext->LowIoContext.ParamsFor.NotifyChangeDirectory.NotificationBufferLength))
+    {
+        RxContext->IoStatusBlock.Information = 0;
+        RxContext->IoStatusBlock.Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+    }
 
     /* Just copy back the IO_STATUS to the IRP */
     RxSetIoStatusStatus(RxContext, RxContext->IoStatusBlock.Status);
@@ -10201,9 +10273,13 @@ RxQueryDirectory(
             {
                 RxFsdPostRequest(RxContext);
             }
-            else
+            else if (RxpReportedLengthFits(RxContext, (LONGLONG)Length - RxContext->Info.LengthRemaining, Length))
             {
                 Irp->IoStatus.Information = Length - RxContext->Info.LengthRemaining;
+            }
+            else
+            {
+                Status = STATUS_UNEXPECTED_NETWORK_ERROR;
             }
         }
     }
@@ -12035,7 +12111,19 @@ RxXXXControlFileCallthru(
     Status = Context->RxDeviceObject->Dispatch->MRxDevFcbXXXControlFile(Context);
     if (Status != STATUS_PENDING)
     {
-        Context->CurrentIrp->IoStatus.Information = Context->InformationToReturn;
+        if (!NT_SUCCESS(Status) && Status != STATUS_BUFFER_OVERFLOW)
+        {
+            Context->CurrentIrp->IoStatus.Information = Context->InformationToReturn;
+        }
+        else if (RxpReportedLengthFits(Context, (LONGLONG)Context->InformationToReturn,
+                                       Context->LowIoContext.ParamsFor.FsCtl.OutputBufferLength))
+        {
+            Context->CurrentIrp->IoStatus.Information = Context->InformationToReturn;
+        }
+        else
+        {
+            Status = STATUS_UNEXPECTED_NETWORK_ERROR;
+        }
     }
 
     DPRINT("RxXXXControlFileCallthru: %x, %ld\n", Context->CurrentIrp->IoStatus.Status, Context->CurrentIrp->IoStatus.Information);
