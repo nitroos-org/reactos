@@ -18,6 +18,15 @@ extern void func_Array(void);
 extern void func_NewInterfaces(void);
 extern void func_HttpClient(void);
 extern void func_Mutation(void);
+extern void func_HttpGetString(void);
+extern void func_HttpGetBuffer(void);
+extern void func_HttpPost(void);
+extern void func_HttpErrors(void);
+extern void func_HttpCancel(void);
+extern void func_HttpClose(void);
+extern void func_UriRelative(void);
+extern void func_HttpLimits(void);
+extern void func_HttpClientIdentity(void);
 
 const struct test winetest_testlist[] =
 {
@@ -31,5 +40,14 @@ const struct test winetest_testlist[] =
     { "NewInterfaces", func_NewInterfaces },
     { "HttpClient", func_HttpClient },
     { "Mutation", func_Mutation },
+    { "HttpGetString", func_HttpGetString },
+    { "HttpGetBuffer", func_HttpGetBuffer },
+    { "HttpPost", func_HttpPost },
+    { "HttpErrors", func_HttpErrors },
+    { "HttpCancel", func_HttpCancel },
+    { "HttpClose", func_HttpClose },
+    { "UriRelative", func_UriRelative },
+    { "HttpLimits", func_HttpLimits },
+    { "HttpClientIdentity", func_HttpClientIdentity },
     { 0, 0 }
 };
