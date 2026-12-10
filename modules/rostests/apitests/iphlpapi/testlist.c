@@ -31,6 +31,7 @@ extern void func_IpForwardTable6(void);
 extern void func_Ipv6Dns(void);
 extern void func_Ipv6Followups(void);
 extern void func_Ipv6Persist(void);
+extern void func_Ipv6PrivacyStore(void);
 extern void func_Ipv6Reporting(void);
 extern void func_Ipv6RouteConfig(void);
 extern void func_Ipv6StableId(void);
@@ -88,6 +89,7 @@ const struct test winetest_testlist[] =
     { "Ipv6Followups",              func_Ipv6Followups },
     { "Ipv6Dns",                    func_Ipv6Dns },
     { "Ipv6Persist",                func_Ipv6Persist },
+    { "Ipv6PrivacyStore",           func_Ipv6PrivacyStore },
     { "Ipv6Reporting",              func_Ipv6Reporting },
     { "Ipv6RouteConfig",            func_Ipv6RouteConfig },
     { "Ipv6StableId",               func_Ipv6StableId },
