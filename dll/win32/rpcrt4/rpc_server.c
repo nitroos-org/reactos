@@ -218,8 +218,14 @@ static RPC_STATUS process_bind_packet_no_send(
        i < hdr->num_elements;
        i++, ctxt_elem = (RpcContextElement *)&ctxt_elem->transfer_syntaxes[ctxt_elem->num_syntaxes])
   {
-      if (((char *)ctxt_elem - (char *)msg->Buffer) > msg->BufferLength ||
-          ((char *)&ctxt_elem->transfer_syntaxes[ctxt_elem->num_syntaxes] - (char *)msg->Buffer) > msg->BufferLength)
+      /* the header of the element must lie in the buffer before its count of syntaxes is read (an element that
+         starts at the end of the buffer has no count), and the syntaxes it names after it */
+      SIZE_T offset = (char *)ctxt_elem - (char *)msg->Buffer;
+      SIZE_T header_size = FIELD_OFFSET(RpcContextElement, transfer_syntaxes);
+
+      if (offset > msg->BufferLength ||
+          msg->BufferLength - offset < header_size ||
+          (msg->BufferLength - offset - header_size) / sizeof(RPC_SYNTAX_IDENTIFIER) < ctxt_elem->num_syntaxes)
       {
           ERR("inconsistent data in packet - packet length %d, num elements %d\n",
               msg->BufferLength, hdr->num_elements);

@@ -3,6 +3,7 @@
 
 extern void func_AppContainerClient(void);
 extern void func_autolisten(void);
+extern void func_BindServerBounds(void);
 extern void func_conn_reuse(void);
 extern void func_generic_handle(void);
 extern void func_interface_access(void);
@@ -17,6 +18,7 @@ const struct test winetest_testlist[] =
 {
     { "AppContainerClient", func_AppContainerClient },
     { "autolisten", func_autolisten },
+    { "BindServerBounds", func_BindServerBounds },
     { "conn_reuse", func_conn_reuse },
     { "generic_handle", func_generic_handle },
     { "interface_access", func_interface_access },
