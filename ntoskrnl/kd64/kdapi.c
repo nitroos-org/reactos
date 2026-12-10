@@ -949,8 +949,13 @@ VOID
 NTAPI
 KdpCauseBugCheck(IN PDBGKD_MANIPULATE_STATE64 State)
 {
-    /* Crash with the special code */
-    KeBugCheck(MANUALLY_INITIATED_CRASH);
+    /*
+     * The crash is not taken here: this runs inside the debugger (port locked, other processors frozen, KdEnteredDebugger
+     * set) and the bugcheck breaks into the debugger again. That second entry could not lock the port, overwrote
+     * KdpPortLocked with FALSE ("Port lock was not acquired!") and the debugger never returned the lock. Ask the debugger
+     * loop to continue; KdExitDebugger crashes the system once the debugger state has been left.
+     */
+    KdpCrashPending = TRUE;
 }
 
 VOID
@@ -1481,9 +1486,9 @@ SendPacket:
 
             case DbgKdCauseBugCheckApi:
 
-                /* Crash the system */
+                /* Crash the system, from KdExitDebugger */
                 KdpCauseBugCheck(&ManipulateState);
-                break;
+                return ContinueSuccess;
 
             case DbgKdSwitchProcessor:
 
@@ -2007,6 +2012,13 @@ KdExitDebugger(IN BOOLEAN Enable)
 
     /* Unfreeze the CPUs, restoring also the IRQL */
     KeThawExecution(Enable);
+
+    /* The debugger asked for a crash (DbgKdCauseBugCheckApi, .crash): take it now that the debugger state is left */
+    if (KdpCrashPending)
+    {
+        KdpCrashPending = FALSE;
+        KeBugCheck(MANUALLY_INITIATED_CRASH);
+    }
 
     /* Compare time with the one from KdEnterDebugger */
     if (!KdTimerStop.QuadPart)

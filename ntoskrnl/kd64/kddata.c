@@ -64,6 +64,7 @@ VOID NTAPI RtlpBreakWithStatusInstruction(VOID);
 //
 KD_CONTEXT KdpContext;
 BOOLEAN KdpPortLocked;
+BOOLEAN KdpCrashPending;
 KSPIN_LOCK KdpDebuggerLock;
 BOOLEAN KdpControlCPressed;
 BOOLEAN KdpContextSent;
