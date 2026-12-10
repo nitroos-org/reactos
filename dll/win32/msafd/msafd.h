@@ -64,6 +64,7 @@ typedef struct _SOCKET_INFORMATION {
 	PVOID SanData;
 	BOOL TrySAN;
 	BOOLEAN ConnectExPending;
+	BOOLEAN ConnectFailed; /* the last connect() on the socket failed: there is no connection to update */
 	WSAPROTOCOL_INFOW ProtocolInfo;
 	struct _SOCKET_INFORMATION *NextSocket;
 } SOCKET_INFORMATION, *PSOCKET_INFORMATION;

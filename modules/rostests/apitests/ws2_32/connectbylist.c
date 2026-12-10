@@ -176,6 +176,10 @@ START_TEST(connectbylist)
     RESET_OUT();
     Status = Call(S, List, &LocalLen, &Local, &RemoteLen, &Remote, &Tv, NULL);
     ok(Status == WSAECONNREFUSED, "L3: status %d, expected WSAECONNREFUSED\n", Status);
+    /* a failed call leaves the socket unconnected: there is no connection to update */
+    Status = setsockopt(S, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, NULL, 0);
+    ok(Status == SOCKET_ERROR && WSAGetLastError() == WSAENOTCONN,
+       "L3b: SO_UPDATE_CONNECT_CONTEXT after a failed call: %d / %d, expected WSAENOTCONN\n", Status, WSAGetLastError());
     closesocket(S);
 
     /* the parameter errors, all WSAEINVAL */
