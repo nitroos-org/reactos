@@ -29,6 +29,7 @@ list(APPEND SOURCE
     Ipv6Dns.c
     Ipv6Followups.c
     Ipv6Persist.c
+    Ipv6PrivacyStore.c
     Ipv6Reporting.c
     Ipv6RouteConfig.c
     Ipv6StableId.c
