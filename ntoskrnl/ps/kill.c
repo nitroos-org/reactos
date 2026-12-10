@@ -975,6 +975,13 @@ PspExitThread(IN NTSTATUS ExitStatus)
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { }
             _SEH2_END;
+            /* A thread that the exit of its process ended keeps both stacks:
+             * the DLL detach of the exit still runs, and the stacks go with
+             * the address space (as on Windows, measured on Windows 10). A
+             * thread that ended itself or was ended by TerminateThread in a
+             * process that goes on loses them here, as on Windows. */
+            if (Thread->CrossThreadFlags & CT_ENDED_BY_PROCESS_EXIT_BIT)
+                GuestStack = NativeStack = NULL;
             Dummy = 0;
             if (GuestStack && GuestStack != NativeStack)
                 ZwFreeVirtualMemory(NtCurrentProcess(), &GuestStack, &Dummy, MEM_RELEASE);
@@ -1563,6 +1570,16 @@ NtTerminateProcess(IN HANDLE ProcessHandle OPTIONAL,
             /* Ensure it's not ours*/
             if (Thread != CurrentThread)
             {
+                /*
+                 * The call without a handle is the first step of a process
+                 * exit: the DLLs of the process are told afterwards, and may
+                 * still use what lies in the stacks of the threads ended here
+                 * (Windows keeps those stacks mapped until the address space
+                 * goes). Mark the thread so that its exit leaves its stacks.
+                 */
+                if (!KillByHandle)
+                    PspSetCrossThreadFlag(Thread, CT_ENDED_BY_PROCESS_EXIT_BIT);
+
                 /* Kill it */
                 PspTerminateThreadByPointer(Thread, ExitStatus, FALSE);
             }
