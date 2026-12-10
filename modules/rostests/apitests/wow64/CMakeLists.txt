@@ -176,6 +176,10 @@ add_executable(wow64_registration EXCLUDE_FROM_ALL registration.c)
 set_module_type(wow64_registration win32cui UNICODE)
 add_importlibs(wow64_registration msvcrt kernel32)
 
+add_executable(wow64_rundll32_cross EXCLUDE_FROM_ALL rundll32_cross.c)
+set_module_type(wow64_rundll32_cross win32cui UNICODE)
+add_importlibs(wow64_rundll32_cross msvcrt kernel32)
+
 spec2def(wow64_registration_dll.dll registration_dll.spec)
 add_library(wow64_registration_dll MODULE EXCLUDE_FROM_ALL registration_dll.c
     ${CMAKE_CURRENT_BINARY_DIR}/wow64_registration_dll.def)
