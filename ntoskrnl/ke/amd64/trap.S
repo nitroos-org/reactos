@@ -1181,7 +1181,13 @@ GLOBAL_LABEL KiSystemServiceExit
 
     ASSERT_TRAP_FRAME_INTS_ENABLED rsp + MAX_SYSCALL_PARAM_SIZE
 
-    /* Check for pending user APCs */
+    /* Check for pending user APCs with interrupts disabled, and keep them disabled up to
+       sysretq. An APC interrupt taken after the check runs the kernel APCs of the thread in
+       kernel mode; one of them can make a user APC pending (the termination of a thread
+       does), and the thread would then return to user mode with it pending and, running
+       only user code, never get it. KiInitiateUserApc enables interrupts while it delivers
+       and returns with them disabled. */
+    cli
     mov rcx, gs:[PcCurrentThread]
     cmp byte ptr [rcx + ThApcState + AsUserApcPending], 0
     jz NoUserApcPending
@@ -1216,7 +1222,7 @@ NoUserApcPending:
     call KiRestoreWow64Gs
     mov rax, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rax]
 #endif
-    /* Disable interrupts for return */
+    /* Interrupts are disabled since the user APC check (cli kept as the return's own) */
     cli
 
     /* Restore MCXSR */
