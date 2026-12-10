@@ -210,6 +210,7 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 	u8 pass, done_zones, search_zone, need_writeback = 0, bit;
 	unsigned int memalloc_flags;
 	u8 has_guess, used_zone_pos;
+	bool sweep = false;	/* the last resort: first fit over the whole bitmap (see "All zones are finished") */
 	u64 resv_from = 1, resv_check_at = 0;	/* the answer of kshim_resv_skip holds for the clusters in [resv_from, resv_check_at) */
 	pgoff_t index;
 
@@ -356,7 +357,7 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 		lcn = bmp_pos & 7;
 		bmp_pos &= ~(s64)7;
 
-		if (vol->lcn_empty_bits_per_page[index] == 0)
+		if (!sweep && vol->lcn_empty_bits_per_page[index] == 0)
 			goto next_bmp_pos;
 
 		folio = read_mapping_folio(mapping, index, NULL);
@@ -383,6 +384,10 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 				/* A cluster freed by a transaction that is not committed yet is not given out (see kshim_resv_note). */
 				u64 resv_end = 0;
 
+				if (sweep && !(lcn & 7) && *byte == 0xff && !(is_contig && prev_run_len > 0)) {
+					lcn += 8;
+					continue;
+				}
 				if (!(*byte & bit)) {
 					u64 here = (u64)(lcn + bmp_pos);
 
@@ -404,6 +409,14 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 				if ((*byte & bit) || resv_end > (u64)(lcn + bmp_pos)) {
 					if (is_contig == true && prev_run_len > 0)
 						goto done;
+					if (sweep) {
+						/* First fit: go on behind the used cluster or the reserved range. */
+						if (resv_end > (u64)(lcn + bmp_pos))
+							lcn = (s64)resv_end - bmp_pos;
+						else
+							lcn++;
+						continue;
+					}
 
 					has_guess = 0;
 					break;
@@ -499,7 +512,7 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 			if (!--clusters) {
 				s64 tc;
 done:
-				if (!used_zone_pos)
+				if (!used_zone_pos || sweep)
 					goto out;
 				/*
 				 * Update the current zone position.  Positions
@@ -588,6 +601,11 @@ next_bmp_pos:
 		}
 zone_pass_done:	/* Finished with the current zone pass. */
 		ntfs_debug("At zone_pass_done, pass %i.", pass);
+		if (sweep) {
+			/* The whole bitmap was searched: there really is no room. */
+			err = -ENOSPC;
+			goto out;
+		}
 		if (pass == 1) {
 			/*
 			 * Now do pass 2, scanning the first part of the zone
@@ -744,6 +762,30 @@ switch_to_data1_zone:		search_zone = 2;
 				vol->mft_zone_start, vol->mft_zone_end,
 				mft_zone_size);
 		if (zone == MFT_ZONE || mft_zone_size <= 0) {
+			s64 avail = atomic64_read(&vol->free_clusters);
+
+			if (!is_dealloc)
+				avail -= atomic64_read(&vol->dirty_clusters);
+			/*
+			 * The zone search can end here while the clusters still asked for are free: it takes
+			 * the largest free range of a bitmap page even where that lies outside the zone it
+			 * searches (nothing is taken from the page then), and a guess that meets a used
+			 * cluster gives up the rest of its page.  On a nearly full volume those can be the
+			 * only free clusters.  Before reporting no space, take them first fit from the whole
+			 * bitmap.  Only a search that would fail goes here, so where an allocation lands
+			 * when it succeeds today does not change.
+			 */
+			if (!sweep && avail >= clusters) {
+				ntfs_debug("Zones finished with %lld free, %lld wanted: first-fit sweep.", avail, clusters);
+				sweep = true;
+				used_zone_pos = 1;
+				has_guess = 1;
+				search_zone = 2;
+				pass = 2;
+				bmp_pos = bmp_initial_pos = zone_start = 0;
+				zone_end = vol->nr_clusters;
+				continue;
+			}
 			ntfs_debug("No free clusters left, going to out.");
 			/* Really no more space left on device. */
 			err = -ENOSPC;
