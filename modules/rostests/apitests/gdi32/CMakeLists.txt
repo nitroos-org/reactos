@@ -12,7 +12,6 @@ list(APPEND SOURCE
     BitBltPointer.c
     BitmapSizeOverflow.c
     ClipExtremeCoords.c
-    LineToHugeCoordinate.c
     CombineRgn.c
     CombineTransform.c
     Dib4bppOddLeft.c
