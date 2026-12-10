@@ -560,6 +560,10 @@ NtGdiLineTo(HDC  hDC,
 
     IntLPtoDP(dc, (PPOINT)&rcLockRect, 2);
 
+    /* The line brush is updated lazily (after a pen was selected); the check below needs the current pen */
+    if (dc->pdcattr->ulDirty_ & (DIRTY_LINE | DC_PEN_DIRTY))
+        DC_vUpdateLineBrush(dc);
+
     /* A solid pen fails (ERROR_INVALID_PARAMETER, nothing drawn) when a device coordinate of the start or
      * the end point reaches the 28-bit limit; measured on Windows 10.0.19045.2006 at +-(2^27 - 1), before
      * the DC origin is added. Dashed pens do not take this check. */
