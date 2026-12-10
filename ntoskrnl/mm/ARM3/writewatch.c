@@ -659,6 +659,49 @@ MiQueryWriteWatch(_In_ PEPROCESS Process,
 #endif
 }
 
+/*
+ * Pages that MiQueryWriteWatch reset and that could not be given to the caller (its result array was gone) count as
+ * written again: the next call reports them. A page that is no longer in a write watch allocation (released or made
+ * again meanwhile) has no bit to take back.
+ */
+VOID
+NTAPI
+MiRestoreWriteWatch(_In_ PEPROCESS Process, _In_reads_(Count) PVOID *Pages, _In_ ULONG_PTR Count)
+{
+#ifdef MI_WRITE_WATCH_SUPPORTED
+    PMMSUPPORT AddressSpace;
+    PETHREAD Thread = PsGetCurrentThread();
+    ULONG_PTR i;
+
+    ASSERT(Process == PsGetCurrentProcess());
+
+    AddressSpace = MmGetCurrentAddressSpace();
+    MmLockAddressSpace(AddressSpace);
+    if (Process->VmDeleted)
+    {
+        MmUnlockAddressSpace(AddressSpace);
+        return;
+    }
+
+    MiLockProcessWorkingSetUnsafe(Process, Thread);
+
+    for (i = 0; i < Count; i++)
+    {
+        PMMVAD Vad = MiWriteWatchVadOf(Pages[i]);
+
+        if (Vad)
+            MiWriteWatchSetBit(Vad, (ULONG_PTR)Pages[i] >> PAGE_SHIFT);
+    }
+
+    MiUnlockProcessWorkingSetUnsafe(Process, Thread);
+    MmUnlockAddressSpace(AddressSpace);
+#else
+    UNREFERENCED_PARAMETER(Process);
+    UNREFERENCED_PARAMETER(Pages);
+    UNREFERENCED_PARAMETER(Count);
+#endif
+}
+
 /* ResetWriteWatch: forget every page of the range and arm them again */
 NTSTATUS
 NTAPI
