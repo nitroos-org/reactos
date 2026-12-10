@@ -1856,6 +1856,7 @@ static RPC_STATUS rpcrt4_protseq_ncacn_ip_tcp_open_endpoint(RpcServerProtseq *pr
     struct addrinfo *ai_cur;
     struct addrinfo hints;
     unsigned int listeners = 0;
+    BOOL in_use = FALSE;
     char port_service[NI_MAXSERV] = "";
 
     TRACE("(%p, %s)\n", protseq, endpoint);
@@ -1916,7 +1917,15 @@ static RPC_STATUS rpcrt4_protseq_ncacn_ip_tcp_open_endpoint(RpcServerProtseq *pr
         if (ai_cur->ai_family == AF_INET6)
         {
             DWORD v6only = 1;
-            setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only));
+            if (setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only)) == SOCKET_ERROR)
+            {
+                /* a dual-stack socket would take the IPv4 clients of the port too: leave this address out */
+                WARN("IPV6_V6ONLY failed: %u\n", WSAGetLastError());
+                closesocket(sock);
+                if (!listeners)
+                    status = RPC_S_CANT_CREATE_ENDPOINT;
+                continue;
+            }
         }
 
         /* a dynamic port is chosen once: the next listeners use it */
@@ -1932,11 +1941,15 @@ static RPC_STATUS rpcrt4_protseq_ncacn_ip_tcp_open_endpoint(RpcServerProtseq *pr
         ret = bind(sock, ai_cur->ai_addr, ai_cur->ai_addrlen);
         if (ret < 0)
         {
-            WARN("bind failed: %u\n", WSAGetLastError());
+            int err = WSAGetLastError();
+
+            WARN("bind failed: %u\n", err);
             closesocket(sock);
+            if (err == WSAEADDRINUSE && endpoint)
+                in_use = TRUE;
             if (!listeners)
             {
-              if (WSAGetLastError() == WSAEADDRINUSE)
+              if (err == WSAEADDRINUSE)
                 status = RPC_S_DUPLICATE_ENDPOINT;
               else
                 status = RPC_S_CANT_CREATE_ENDPOINT;
@@ -2009,6 +2022,27 @@ static RPC_STATUS rpcrt4_protseq_ncacn_ip_tcp_open_endpoint(RpcServerProtseq *pr
     }
 
     freeaddrinfo(ai);
+    if (listeners && in_use)
+    {
+        /* another socket holds the port the caller named for one address family: it would get the clients of that
+         * family. Such an endpoint listens on every address or on none */
+        RpcConnection *conn, *next;
+
+        WARN("port %s is in use for one address family, the endpoint is not made\n", endpoint);
+        EnterCriticalSection(&protseq->cs);
+        LIST_FOR_EACH_ENTRY_SAFE(conn, next, &protseq->listeners, RpcConnection, protseq_entry)
+        {
+            if (conn->Endpoint && !strcmp(conn->Endpoint, port_service))
+            {
+                list_remove(&conn->protseq_entry);
+                list_init(&conn->protseq_entry);
+                conn->protseq = NULL;
+                RPCRT4_ReleaseConnection(conn);
+            }
+        }
+        LeaveCriticalSection(&protseq->cs);
+        return RPC_S_DUPLICATE_ENDPOINT;
+    }
     if (listeners)
         return RPC_S_OK;
     ERR("couldn't listen on port %s\n", endpoint);
