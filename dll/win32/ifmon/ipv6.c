@@ -31,7 +31,7 @@
  * RandomizeIdentifiers. The per-interface parameters of both families (set interface: mtu, metric, routerdiscovery,
  * dadtransmits, forwarding=disabled) go through iphlpapi's NitroConfigureIpInterface, the request behind
  * SetIpInterfaceEntry, with its active and persistent stores (Set-NetIPInterface). The temporary address parameters
- * (set privacy) are the Tcpip6\Parameters values the stack reads when it starts, and the prefix policy table
+ * (set privacy) are fields of the NSI settings blob the stack reads when it starts, and the prefix policy table
  * (add, set, delete prefixpolicy) is the one iphlpapi's NitroGetPrefixPolicies and NitroSetPrefixPolicies keep
  * (Tcpip6\Parameters\PrefixPolicies; an active-only table is a volatile key that lasts until the computer
  * restarts). What has no backing in the stack (the other interface tags, anycast addresses) has no command.
@@ -1118,22 +1118,81 @@ Ipv6ShowDnsServers(
 
 /* show global, privacy, prefixpolicies *************************************/
 
+/* The settings Windows keeps in the default value of Control\Nsi\{eb004a01-9b1a-11d4-9123-0050047759bc}\6, a REG_BINARY of
+   280 bytes (the layout measured on Windows 2026-12-10); a field of ff is not set */
+#define NSI_IPV6_KEY        L"SYSTEM\\CurrentControlSet\\Control\\Nsi\\{eb004a01-9b1a-11d4-9123-0050047759bc}\\6"
+#define NSI_IPV6_SIZE       280
+#define NSI_USE_TEMPORARY   0
+#define NSI_MAX_RANDOM      4
+#define NSI_MAX_VALID       8
+#define NSI_MAX_PREFERRED   12
+#define NSI_DAD_ATTEMPTS    16
+#define NSI_REGENERATE      20
+#define NSI_RANDOMIZE       113
+
+/* The blob, every field unset when the key or the value is absent; a blob longer than ours keeps its tail */
+static
+VOID
+ReadNsiBlob(
+    _Out_writes_bytes_(NSI_IPV6_SIZE) PBYTE Blob)
+{
+    HKEY hKey;
+    DWORD Type, Size = NSI_IPV6_SIZE;
+
+    memset(Blob, 0xff, NSI_IPV6_SIZE);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, NSI_IPV6_KEY, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return;
+    if (RegQueryValueExW(hKey, NULL, NULL, &Type, Blob, &Size) != ERROR_SUCCESS || Type != REG_BINARY)
+        memset(Blob, 0xff, NSI_IPV6_SIZE);
+    RegCloseKey(hKey);
+}
+
+/* A dword field: FALSE when it is not set */
 static
 BOOL
 ReadParameter(
-    _In_ PCWSTR Name,
+    _In_ DWORD Offset,
     _Out_ PDWORD Value)
 {
-    HKEY hKey;
-    DWORD Type, Size = sizeof(*Value);
-    BOOL Found = FALSE;
+    BYTE Blob[NSI_IPV6_SIZE];
+    DWORD Field;
 
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, IPV6_PARAMETERS_KEY, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+    ReadNsiBlob(Blob);
+    memcpy(&Field, Blob + Offset, sizeof(Field));
+    if (Field == 0xffffffff)
         return FALSE;
-    if (RegQueryValueExW(hKey, Name, NULL, &Type, (LPBYTE)Value, &Size) == ERROR_SUCCESS && Type == REG_DWORD)
-        Found = TRUE;
+    *Value = Field;
+    return TRUE;
+}
+
+/* Sets the fields given (offset, value) and keeps every other byte; the dwords at Offsets, the byte at NSI_RANDOMIZE */
+static
+DWORD
+WriteNsiFields(
+    _In_ const DWORD *Offsets,
+    _In_ const DWORD *Values,
+    _In_ DWORD Count,
+    _In_ BOOL Byte)
+{
+    BYTE Blob[NSI_IPV6_SIZE];
+    HKEY hKey;
+    DWORD Error, i;
+
+    ReadNsiBlob(Blob);
+    for (i = 0; i < Count; i++)
+    {
+        if (Byte)
+            Blob[Offsets[i]] = (BYTE)Values[i];
+        else
+            memcpy(Blob + Offsets[i], &Values[i], sizeof(DWORD));
+    }
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, NSI_IPV6_KEY, 0, NULL, REG_OPTION_NON_VOLATILE,
+                            KEY_SET_VALUE, NULL, &hKey, NULL);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = RegSetValueExW(hKey, NULL, 0, REG_BINARY, Blob, NSI_IPV6_SIZE);
     RegCloseKey(hKey);
-    return Found;
+    return Error;
 }
 
 /*
@@ -1159,8 +1218,13 @@ Ipv6ShowGlobal(
     ZeroMemory(&Stats, sizeof(Stats));
     if (GetIpStatisticsEx(&Stats, AF_INET6) == NO_ERROR && Stats.dwDefaultTTL != 0)
         HopLimit = Stats.dwDefaultTTL;
-    if (!ReadParameter(L"RandomizeIdentifiers", &Randomize))
-        Randomize = 1;
+    {
+        BYTE Blob[NSI_IPV6_SIZE];
+
+        ReadNsiBlob(Blob);
+        if (Blob[NSI_RANDOMIZE] == 0)
+            Randomize = 0;
+    }
 
     PrintMessage(L"Querying active state...\n\n");
     PrintMessage(L"General Global Parameters\n");
@@ -1196,7 +1260,7 @@ Ipv6ShowGlobal(
     return ERROR_SUCCESS;
 }
 
-/* The temporary address parameters (Tcpip6\Parameters, the values the stack reads when it starts), the defaults of
+/* The temporary address parameters (the NSI settings blob, the values the stack reads when it starts), the defaults of
    Windows when a value is absent. Random Time is drawn by the stack at every start and not kept anywhere: 0s. */
 typedef struct _PRIVACY_PARAMS
 {
@@ -1215,12 +1279,12 @@ ReadPrivacy(
     Params->Regenerate = 5;
     Params->MaxRandom = 10 * 60;
 
-    ReadParameter(L"UseTemporaryAddresses", &Params->Use);
-    ReadParameter(L"MaxDadAttempts", &Params->DadAttempts);
-    ReadParameter(L"MaxValidLifetime", &Params->MaxValid);
-    ReadParameter(L"MaxPreferredLifetime", &Params->MaxPreferred);
-    ReadParameter(L"RegenerateTime", &Params->Regenerate);
-    ReadParameter(L"MaxRandomTime", &Params->MaxRandom);
+    ReadParameter(NSI_USE_TEMPORARY, &Params->Use);
+    ReadParameter(NSI_DAD_ATTEMPTS, &Params->DadAttempts);
+    ReadParameter(NSI_MAX_VALID, &Params->MaxValid);
+    ReadParameter(NSI_MAX_PREFERRED, &Params->MaxPreferred);
+    ReadParameter(NSI_REGENERATE, &Params->Regenerate);
+    ReadParameter(NSI_MAX_RANDOM, &Params->MaxRandom);
 }
 
 static
@@ -2303,7 +2367,6 @@ Ipv6SetGlobal(
     enum { RANDOMIZE = 13, STORE = 14 };
     PWSTR Values[ARRAYSIZE(Tags)];
     DWORD Randomize = 0, Error, i;
-    HKEY hKey;
     BOOL Persistent;
 
     Error = ParseTags(argv, dwCurrentIndex, dwArgCount, Tags, ARRAYSIZE(Tags), Values);
@@ -2333,12 +2396,11 @@ Ipv6SetGlobal(
     if (!Persistent)
         return ERROR_NOT_SUPPORTED;
 
-    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, IPV6_PARAMETERS_KEY, 0, NULL, REG_OPTION_NON_VOLATILE,
-                            KEY_SET_VALUE, NULL, &hKey, NULL);
-    if (Error != ERROR_SUCCESS)
-        return Error;
-    Error = RegSetValueExW(hKey, L"RandomizeIdentifiers", 0, REG_DWORD, (const BYTE *)&Randomize, sizeof(Randomize));
-    RegCloseKey(hKey);
+    {
+        static const DWORD Offset = NSI_RANDOMIZE;
+
+        Error = WriteNsiFields(&Offset, &Randomize, 1, TRUE);
+    }
     if (Error == ERROR_SUCCESS)
         PrintMessage(L"The change takes effect when the computer restarts.\n");
     return Finish(Error);
@@ -2672,7 +2734,7 @@ ParsePrivacyTime(
 }
 
 /*
- * The stack reads the values when it starts (Tcpip6\Parameters, the names of Get-NetIPv6Protocol): store=persistent
+ * The stack reads the values when it starts (the NSI settings blob, the fields of Get-NetIPv6Protocol): store=persistent
  * (the default) writes them and says so; there is no active store for them. The stack makes the values fit together
  * (an address is valid at least as long as it is preferred, a new one is made before the old one is deprecated, and the
  * random delay is at most 2/5 of the preferred lifetime and leaves the address preferred for longer than
@@ -2698,13 +2760,12 @@ Ipv6SetPrivacy(
                        {L"maxrandomtime", NS_REQ_ZERO, FALSE},
                        {L"store", NS_REQ_ZERO, FALSE}};
     enum { STATE, DADATTEMPTS, MAXVALID, MAXPREFERRED, REGENERATE, MAXRANDOM, STORE };
-    static const PCWSTR Names[] = {L"UseTemporaryAddresses", L"MaxDadAttempts", L"MaxValidLifetime",
-                                   L"MaxPreferredLifetime", L"RegenerateTime", L"MaxRandomTime"};
+    static const DWORD NsiOffsets[] = {NSI_USE_TEMPORARY, NSI_DAD_ATTEMPTS, NSI_MAX_VALID, NSI_MAX_PREFERRED,
+                                       NSI_REGENERATE, NSI_MAX_RANDOM};
     PWSTR Values[ARRAYSIZE(Tags)];
     PRIVACY_PARAMS Params;
     DWORD New[6];
     BOOL Persistent, Timing = FALSE;
-    HKEY hKey;
     DWORD Error, i;
 
     Error = ParseTags(argv, dwCurrentIndex, dwArgCount, Tags, ARRAYSIZE(Tags), Values);
@@ -2774,17 +2835,20 @@ Ipv6SetPrivacy(
     New[4] = Params.Regenerate;
     New[5] = Params.MaxRandom;
 
-    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, IPV6_PARAMETERS_KEY, 0, NULL, REG_OPTION_NON_VOLATILE,
-                            KEY_SET_VALUE, NULL, &hKey, NULL);
-    if (Error != ERROR_SUCCESS)
-        return Error;
     /* only the values that were given */
-    for (i = 0; i < ARRAYSIZE(New) && Error == ERROR_SUCCESS; i++)
     {
-        if (Values[i] != NULL)
-            Error = RegSetValueExW(hKey, Names[i], 0, REG_DWORD, (const BYTE *)&New[i], sizeof(DWORD));
+        DWORD Offsets[6], Given[6], Count = 0;
+
+        for (i = 0; i < ARRAYSIZE(New); i++)
+        {
+            if (Values[i] != NULL)
+            {
+                Offsets[Count] = NsiOffsets[i];
+                Given[Count++] = New[i];
+            }
+        }
+        Error = WriteNsiFields(Offsets, Given, Count, FALSE);
     }
-    RegCloseKey(hKey);
     if (Error == ERROR_SUCCESS)
         PrintMessage(L"The change takes effect when the computer restarts.\n");
     return Finish(Error);

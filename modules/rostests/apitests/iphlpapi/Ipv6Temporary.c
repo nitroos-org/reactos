@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     IPv6 temporary addresses (RFC 8981). With the default (Tcpip6\Parameters\UseTemporaryAddresses absent
+ * PURPOSE:     IPv6 temporary addresses (RFC 8981). With the default (UseTemporaryAddresses of the NSI settings blob not set
  *              or not 0) every prefix a router advertises for stateless autoconfiguration gets, next to its public
  *              address, a temporary address with a random identifier: GetAdaptersAddresses and
  *              GetUnicastIpAddressTable report it with PrefixOrigin RouterAdvertisement and SuffixOrigin Random
@@ -81,29 +81,38 @@ typedef struct _SETTINGS
     DWORD Use, MaxValid, MaxPreferred, Regenerate, MaxRandom;
 } SETTINGS;
 
-static DWORD ReadValue(HKEY Key, PCWSTR Name, DWORD Default)
-{
-    DWORD Value, Size = sizeof(Value), Type = 0;
+#define NSI_KEY         L"SYSTEM\\CurrentControlSet\\Control\\Nsi\\{eb004a01-9b1a-11d4-9123-0050047759bc}\\6"
 
-    if (!Key || RegQueryValueExW(Key, Name, NULL, &Type, (BYTE *)&Value, &Size) != ERROR_SUCCESS ||
-        Type != REG_DWORD || Size != sizeof(Value))
+/* A dword field of the settings blob Windows keeps in the default value of NSI_KEY (280 bytes, a field of ff is not
+   set): Default when it is not */
+static DWORD ReadValue(const BYTE *Blob, DWORD Offset, DWORD Default)
+{
+    DWORD Value;
+
+    if (!Blob)
         return Default;
-    return Value;
+    memcpy(&Value, Blob + Offset, sizeof(Value));
+    return Value == 0xffffffff ? Default : Value;
 }
 
 static void ReadSettings(SETTINGS *S)
 {
     HKEY Key = NULL;
+    BYTE Blob[280], *Data = NULL;
+    DWORD Size = sizeof(Blob), Type = 0;
 
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, PARAMETERS_KEY, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
-        Key = NULL;
-    S->Use = ReadValue(Key, L"UseTemporaryAddresses", 1);
-    S->MaxValid = ReadValue(Key, L"MaxValidLifetime", 7 * 24 * 3600);
-    S->MaxPreferred = ReadValue(Key, L"MaxPreferredLifetime", 24 * 3600);
-    S->Regenerate = ReadValue(Key, L"RegenerateTime", 5);
-    S->MaxRandom = ReadValue(Key, L"MaxRandomTime", 600);
-    if (Key)
+    memset(Blob, 0xff, sizeof(Blob));
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, NSI_KEY, 0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS)
+    {
+        if (RegQueryValueExW(Key, NULL, NULL, &Type, Blob, &Size) == ERROR_SUCCESS && Type == REG_BINARY)
+            Data = Blob;
         RegCloseKey(Key);
+    }
+    S->Use = ReadValue(Data, 0, 1);
+    S->MaxValid = ReadValue(Data, 8, 7 * 24 * 3600);
+    S->MaxPreferred = ReadValue(Data, 12, 24 * 3600);
+    S->Regenerate = ReadValue(Data, 20, 5);
+    S->MaxRandom = ReadValue(Data, 4, 600);
     if (S->MaxPreferred > S->MaxValid)
         S->MaxPreferred = S->MaxValid;
 }

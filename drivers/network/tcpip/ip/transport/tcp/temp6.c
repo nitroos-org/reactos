@@ -12,15 +12,17 @@
  * connections prefer it (source address selection rule 7, RFC 6724 5: LWIP_HOOK_IP6_SOURCE_TEMPORARY in ip6.c),
  * so what a remote host sees changes once a day; incoming connections to the stable address work as before.
  *
- * Settings (Tcpip6\Parameters, REG_DWORD, read once at start; the names are those of Get-NetIPv6Protocol, the
- * defaults those of Windows, oracle 2026-11-16: netsh interface ipv6 show privacy):
- *   UseTemporaryAddresses   0 = no temporary addresses; absent or other = on
- *   MaxValidLifetime        seconds, 604800 (7 days): TEMP_VALID_LIFETIME
- *   MaxPreferredLifetime    seconds, 86400 (1 day): TEMP_PREFERRED_LIFETIME
- *   RegenerateTime          seconds, 5: REGEN_ADVANCE, a new address this long before the current one is deprecated
- *   MaxRandomTime           seconds, 600: the bound of the desynchronisation time (DESYNC_FACTOR), drawn once per start
+ * Settings (read once at start from the default value of HKLM\SYSTEM\CurrentControlSet\Control\Nsi\
+ * {eb004a01-9b1a-11d4-9123-0050047759bc}\6, a REG_BINARY of 280 bytes, where Windows keeps them, oracle 2026-12-10;
+ * a field that is ff ff ff ff is not set: the default; the names are those of Get-NetIPv6Protocol, the defaults those
+ * of Windows, oracle 2026-11-16: netsh interface ipv6 show privacy). Dword offset in brackets:
+ *   UseTemporaryAddresses   [0] 0 = no temporary addresses; unset or other = on
+ *   MaxValidLifetime        [8] seconds, 604800 (7 days): TEMP_VALID_LIFETIME
+ *   MaxPreferredLifetime    [12] seconds, 86400 (1 day): TEMP_PREFERRED_LIFETIME
+ *   RegenerateTime          [20] seconds, 5: REGEN_ADVANCE, a new address this long before the current one is deprecated
+ *   MaxRandomTime           [4] seconds, 600: the bound of the desynchronisation time (DESYNC_FACTOR), drawn once per start
  *                           as Windows does ("Random Time"), and at most 2/5 of MaxPreferredLifetime (RFC 8981 3.8)
- *   MaxDadAttempts          3: TEMP_IDGEN_RETRIES, new identifiers after DAD found one in use
+ *   MaxDadAttempts          [16] 3: TEMP_IDGEN_RETRIES, new identifiers after DAD found one in use
  *
  * An address is made for a prefix while the stable (public) address lwIP formed for it is preferred, its lifetimes
  * are those of the public address (what the router advertises, after RFC 4862 5.5.3 e) but at most MaxValidLifetime
@@ -64,7 +66,7 @@
 #include "lwip/priv/tcp_priv.h"
 #include <lwip_hooks.h>
 
-#define TEMP6_PARAMETERS    L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Tcpip6\\Parameters"
+#define TEMP6_NSI_KEY       L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Nsi\\{eb004a01-9b1a-11d4-9123-0050047759bc}\\6"
 /* Temporary addresses, over all interfaces */
 #define TEMP6_MAX           64
 /* Slots that stay free when a temporary address is made (the stable address of a new prefix, and a DHCPv6 or
@@ -107,28 +109,41 @@ static BOOLEAN Temp6ShortLogged;
 C_ASSERT(LWIP_IPV6_NUM_ADDRESSES <= 16);
 C_ASSERT(LWIP_IPV6_NUM_ADDRESSES > TEMP6_RESERVE + 1);
 
+/* The settings blob (TCP6_NSI_IPV6_SIZE bytes, short or absent: every field unset). TRUE: the key had a value */
+BOOLEAN
+TCP6ReadNsiIpv6(UCHAR Blob[TCP6_NSI_IPV6_SIZE])
+{
+    UNICODE_STRING KeyName = RTL_CONSTANT_STRING(TEMP6_NSI_KEY);
+    UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"");
+    OBJECT_ATTRIBUTES Attributes;
+    UCHAR Buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + TCP6_NSI_IPV6_SIZE];
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
+    HANDLE Key;
+    ULONG Length;
+    BOOLEAN Found = FALSE;
+
+    RtlFillMemory(Blob, TCP6_NSI_IPV6_SIZE, 0xff);
+    InitializeObjectAttributes(&Attributes, &KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
+        return FALSE;
+    if (NT_SUCCESS(ZwQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length)) &&
+        Info->Type == REG_BINARY)
+    {
+        RtlCopyMemory(Blob, Info->Data, min(Info->DataLength, TCP6_NSI_IPV6_SIZE));
+        Found = TRUE;
+    }
+    ZwClose(Key);
+    return Found;
+}
+
+/* A dword field of the blob; Default when it is unset */
 static
 ULONG
-Temp6ReadValue(HANDLE Key, PCWSTR Name, ULONG Default, PBOOLEAN Present)
+Temp6Field(const UCHAR *Blob, ULONG Offset, ULONG Default)
 {
-    UNICODE_STRING ValueName;
-    UCHAR Buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
-    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
-    ULONG Length;
+    ULONG Value = *(const ULONG UNALIGNED *)(Blob + Offset);
 
-    if (Present)
-        *Present = FALSE;
-    if (!Key)
-        return Default;
-    RtlInitUnicodeString(&ValueName, Name);
-    if (NT_SUCCESS(ZwQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length)) &&
-        Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
-    {
-        if (Present)
-            *Present = TRUE;
-        return *(PULONG)Info->Data;
-    }
-    return Default;
+    return Value == 0xffffffff ? Default : Value;
 }
 
 /* TCP6ReadIdentifierSettings, with IPv6 on, before any interface registers (PASSIVE_LEVEL). TRUE: temporary
@@ -136,23 +151,15 @@ Temp6ReadValue(HANDLE Key, PCWSTR Name, ULONG Default, PBOOLEAN Present)
 BOOLEAN
 TCP6ReadTemporarySettings(VOID)
 {
-    UNICODE_STRING KeyName = RTL_CONSTANT_STRING(TEMP6_PARAMETERS);
-    OBJECT_ATTRIBUTES Attributes;
-    HANDLE Key = NULL;
-    BOOLEAN Present;
+    UCHAR Blob[TCP6_NSI_IPV6_SIZE];
 
-    InitializeObjectAttributes(&Attributes, &KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
-        Key = NULL;
-
-    TCP6UseTemporaryAddresses = Temp6ReadValue(Key, L"UseTemporaryAddresses", 1, &Present) != 0;
-    TCP6TempMaxValid = Temp6ReadValue(Key, L"MaxValidLifetime", TCP6TempMaxValid, NULL);
-    TCP6TempMaxPreferred = Temp6ReadValue(Key, L"MaxPreferredLifetime", TCP6TempMaxPreferred, NULL);
-    TCP6TempRegenerate = Temp6ReadValue(Key, L"RegenerateTime", TCP6TempRegenerate, NULL);
-    TCP6TempMaxRandom = Temp6ReadValue(Key, L"MaxRandomTime", TCP6TempMaxRandom, NULL);
-    TCP6TempMaxDad = Temp6ReadValue(Key, L"MaxDadAttempts", TCP6TempMaxDad, NULL);
-    if (Key)
-        ZwClose(Key);
+    TCP6ReadNsiIpv6(Blob);
+    TCP6UseTemporaryAddresses = Temp6Field(Blob, TCP6_NSI_USE_TEMPORARY, 1) != 0;
+    TCP6TempMaxValid = Temp6Field(Blob, TCP6_NSI_MAX_VALID, TCP6TempMaxValid);
+    TCP6TempMaxPreferred = Temp6Field(Blob, TCP6_NSI_MAX_PREFERRED, TCP6TempMaxPreferred);
+    TCP6TempRegenerate = Temp6Field(Blob, TCP6_NSI_REGENERATE, TCP6TempRegenerate);
+    TCP6TempMaxRandom = Temp6Field(Blob, TCP6_NSI_MAX_RANDOM, TCP6TempMaxRandom);
+    TCP6TempMaxDad = Temp6Field(Blob, TCP6_NSI_DAD_ATTEMPTS, TCP6TempMaxDad);
 
     if (!TCP6UseTemporaryAddresses)
     {

@@ -263,7 +263,7 @@ TCPInterfaceMulticast4(PIP_INTERFACE IF);
 VOID
 TCPAddLoopbackAddress6(PIP_INTERFACE IF);
 
-/* Stable random interface identifiers (ip/transport/tcp/iid6.c), behind Tcpip6\Parameters\RandomizeIdentifiers */
+/* Stable random interface identifiers (ip/transport/tcp/iid6.c), behind RandomizeIdentifiers of the NSI blob */
 extern BOOLEAN TCP6RandomizeIdentifiers;
 
 VOID
@@ -287,7 +287,20 @@ TCP6RandomIdentifier(UCHAR Iid[8]);
 BOOLEAN
 TCP6ReservedIdentifier(const UCHAR Iid[8]);
 
-/* Temporary addresses (ip/transport/tcp/temp6.c, RFC 8981), behind Tcpip6\Parameters\UseTemporaryAddresses: the
+/* The IPv6 settings blob Windows keeps in HKLM\SYSTEM\CurrentControlSet\Control\Nsi\{eb004a01-9b1a-11d4-9123-0050047759bc}\6
+   (default value, REG_BINARY, 280 bytes; a field of ff is not set), the offsets measured on Windows 2026-12-10 */
+#define TCP6_NSI_IPV6_SIZE      280
+#define TCP6_NSI_USE_TEMPORARY  0
+#define TCP6_NSI_MAX_RANDOM     4
+#define TCP6_NSI_MAX_VALID      8
+#define TCP6_NSI_MAX_PREFERRED  12
+#define TCP6_NSI_DAD_ATTEMPTS   16
+#define TCP6_NSI_REGENERATE     20
+#define TCP6_NSI_RANDOMIZE      113     /* a byte */
+BOOLEAN
+TCP6ReadNsiIpv6(UCHAR Blob[TCP6_NSI_IPV6_SIZE]);
+
+/* Temporary addresses (ip/transport/tcp/temp6.c, RFC 8981), behind UseTemporaryAddresses of that blob: the
    settings (read by TCP6ReadIdentifierSettings), whether a slot holds one, a DAD conflict on one, the interface that
    goes, and the self-test's way to age one (core lock held but for the settings) */
 /* Address slots that stay free when a temporary address is made (temp6.c) */

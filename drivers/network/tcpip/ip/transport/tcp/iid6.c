@@ -45,9 +45,9 @@
  * is found again, 1 s after the start, and the same next-counter address results; when the other host is gone
  * the counter-0 address returns. Stable while the conflict lasts.
  *
- * Tcpip6\Parameters\RandomizeIdentifiers (REG_DWORD): 0 returns to the MAC-derived identifiers (what
+ * RandomizeIdentifiers (byte 113 of the NSI settings blob, see temp6.c): 0 returns to the MAC-derived identifiers (what
  * `netsh interface ipv6 set global randomizeidentifiers=disabled` selects on Windows); absent or anything
- * else = random. Both values are read once, at the start of the driver, with IPv6 on; nothing is read or
+ * else = random. The setting is read once, at the start of the driver, with IPv6 on; nothing is read or
  * written with IPv6 off.
  */
 
@@ -72,7 +72,6 @@
 /* RFC 7217 section 6 */
 #define IID6_IDGEN_RETRIES  3
 
-#define IID6_PARAMETERS     L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Tcpip6\\Parameters"
 #define IID6_SETUP_MARK     L"FromSetup"
 #define IID6_WEAK_MARK      L"Weak"
 #define IID6_SECRET_KEY     L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Tcpip6\\Parameters\\StableIdentifiers"
@@ -1056,13 +1055,7 @@ Iid6LoadSecret(VOID)
 VOID
 TCP6ReadIdentifierSettings(VOID)
 {
-    UNICODE_STRING KeyName = RTL_CONSTANT_STRING(IID6_PARAMETERS);
-    UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"RandomizeIdentifiers");
-    OBJECT_ATTRIBUTES Attributes;
-    UCHAR Buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
-    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
-    HANDLE Key;
-    ULONG Length;
+    UCHAR Blob[TCP6_NSI_IPV6_SIZE];
 
     TCP6RandomizeIdentifiers = TRUE;
 
@@ -1076,20 +1069,14 @@ TCP6ReadIdentifierSettings(VOID)
         TCP6TemporaryStart();
     }
 
-    InitializeObjectAttributes(&Attributes, &KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
-    {
-        if (NT_SUCCESS(ZwQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length)) &&
-            Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG) && *(PULONG)Info->Data == 0)
-        {
-            TCP6RandomizeIdentifiers = FALSE;
-        }
-        ZwClose(Key);
-    }
+    /* the byte of the NSI settings blob: 0 = disabled, 1 = enabled, ff = not set (enabled) */
+    TCP6ReadNsiIpv6(Blob);
+    if (Blob[TCP6_NSI_RANDOMIZE] == 0)
+        TCP6RandomizeIdentifiers = FALSE;
 
     if (!TCP6RandomizeIdentifiers)
     {
-        DbgPrint("TCPIP: IPv6 identifiers from the MAC (RandomizeIdentifiers = 0)\n");
+        DbgPrint("TCPIP: IPv6 identifiers from the MAC (RandomizeIdentifiers disabled)\n");
         return;
     }
 
