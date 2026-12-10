@@ -11,6 +11,10 @@
  * connect (the descriptor denies one package although it allows ALL APPLICATION PACKAGES). A server without a
  * descriptor keeps the default endpoint: no AppContainer client reaches it, a Low-integrity one does (its label is
  * Untrusted), as before.
+ *
+ * The server also registers an RPC interface of its own (not COM's) and a second call goes to it through the endpoint
+ * that COM published: an AppContainer client that the descriptor admits to the COM objects is refused there (the
+ * descriptor is COM's, not the interface's); the client with the server's own token is not.
  */
 
 #define COBJMACROS
@@ -18,6 +22,9 @@
 #include <windef.h>
 #include <winbase.h>
 #include <objbase.h>
+#include <rpc.h>
+#include <rpcdce.h>
+#include <rpcdcep.h>
 #include <sddl.h>
 #include <stdio.h>
 
@@ -27,6 +34,37 @@ typedef LONG (NTAPI *PFN_NtCreateLowBoxToken)(PHANDLE, HANDLE, ACCESS_MASK, PVOI
 #define PACKAGE_B   "S-1-15-2-1202-2303-3404-4505-5606-6707-7808"
 #define CHILD_WAIT  30000
 #define BLOCKED     0xffffffff
+
+/* An RPC interface that is not COM's, with one procedure: it returns its argument inverted */
+static const GUID IfaceGuid = { 0x6f3b1a52, 0x1c1c, 0x4a42, { 0x9e, 0x11, 0x77, 0x6f, 0x72, 0x61, 0x6d, 0x38 } };
+static const RPC_SYNTAX_IDENTIFIER NdrSyntax =
+    { { 0x8A885D04, 0x1CEB, 0x11C9, { 0x9F, 0xE8, 0x08, 0x00, 0x2B, 0x10, 0x48, 0x60 } }, { 2, 0 } };
+static RPC_SERVER_INTERFACE ServerIf;
+static RPC_CLIENT_INTERFACE ClientIf;
+
+static void __RPC_STUB Proc0(PRPC_MESSAGE Message)
+{
+    DWORD Value = *(DWORD *)Message->Buffer;
+
+    Message->BufferLength = sizeof(DWORD);
+    I_RpcGetBuffer(Message);
+    *(DWORD *)Message->Buffer = ~Value;
+}
+
+static RPC_DISPATCH_FUNCTION DispatchFunctions[1] = { Proc0 };
+static RPC_DISPATCH_TABLE DispatchTable = { 1, DispatchFunctions, 0 };
+
+static void InitInterfaces(void)
+{
+    ServerIf.Length = sizeof(ServerIf);
+    ServerIf.InterfaceId.SyntaxGUID = IfaceGuid;
+    ServerIf.InterfaceId.SyntaxVersion.MajorVersion = 1;
+    ServerIf.TransferSyntax = NdrSyntax;
+    ServerIf.DispatchTable = &DispatchTable;
+    ClientIf.Length = sizeof(ClientIf);
+    ClientIf.InterfaceId = ServerIf.InterfaceId;
+    ClientIf.TransferSyntax = NdrSyntax;
+}
 
 /* COM_RIGHTS_EXECUTE | COM_RIGHTS_EXECUTE_LOCAL = CC DC in SDDL */
 static const struct { const char *name; const char *dacl; } Variants[] =
@@ -65,7 +103,10 @@ static void Server(const char *Variant)
     HGLOBAL Global;
     DWORD Read, i;
     HRESULT hr = S_OK;
+    RPC_BINDING_VECTOR *Bindings = NULL;
+    char *Endpoint = NULL;
     BOOL Late;
+    RPC_STATUS Status;
 
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Object)) || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Out)))
@@ -103,14 +144,83 @@ static void Server(const char *Variant)
     for (i = 0; i < Size.LowPart; i++)
         printf("%02x", Data[i]);
     printf("\n");
-    fflush(stdout);
     GlobalUnlock(Global);
+
+    /* The interface that is not COM's, and the endpoint that COM published (its apartment's ncalrpc endpoint) */
+    InitInterfaces();
+    if (RpcServerRegisterIfEx((RPC_IF_HANDLE)&ServerIf, NULL, NULL, RPC_IF_AUTOLISTEN, RPC_C_LISTEN_MAX_CALLS_DEFAULT,
+                              NULL) != RPC_S_OK)
+        ExitProcess(0xe2);
+    /* COM listens already: that answer is as good as success */
+    Status = RpcServerListen(1, RPC_C_LISTEN_MAX_CALLS_DEFAULT, TRUE);
+    if (Status != RPC_S_OK && Status != RPC_S_ALREADY_LISTENING)
+        ExitProcess(0xe3);
+    if (RpcServerInqBindings(&Bindings) == RPC_S_OK)
+    {
+        for (i = 0; i < Bindings->Count && !Endpoint; i++)
+        {
+            RPC_CSTR Text = NULL, Protseq = NULL, Name = NULL;
+
+            if (RpcBindingToStringBindingA(Bindings->BindingH[i], &Text) != RPC_S_OK)
+                continue;
+            /* parsed, not cut out: the text form escapes the backslashes of the endpoint */
+            if (RpcStringBindingParseA(Text, NULL, &Protseq, NULL, &Name, NULL) == RPC_S_OK)
+            {
+                if (!strcmp((char *)Protseq, "ncalrpc"))
+                    Endpoint = _strdup((char *)Name);
+                RpcStringFreeA(&Protseq);
+                RpcStringFreeA(&Name);
+            }
+            RpcStringFreeA(&Text);
+        }
+    }
+    printf("%s\n", Endpoint ? Endpoint : "-");
+    fflush(stdout);
 
     while (ReadFile(GetStdHandle(STD_INPUT_HANDLE), Buffer, sizeof(Buffer), &Read, NULL) && Read)
         ;
     IStream_Seek(Out, Zero, STREAM_SEEK_SET, NULL);
     CoReleaseMarshalData(Out);
     ExitProcess(0);
+}
+
+/* The client of the interface that is not COM's, through the endpoint that COM published: the exit code is the status
+   of the call (0 when the reply came back), or of the binding when it could not be made */
+static void RpcClient(const char *Endpoint)
+{
+    RPC_CSTR Text = NULL;
+    RPC_BINDING_HANDLE Binding = NULL;
+    RPC_MESSAGE Message;
+    RPC_STATUS Status;
+
+    InitInterfaces();
+    if (RpcStringBindingComposeA(NULL, (RPC_CSTR)"ncalrpc", NULL, (RPC_CSTR)Endpoint, NULL, &Text) != RPC_S_OK)
+        ExitProcess(0xe4);
+    Status = RpcBindingFromStringBindingA(Text, &Binding);
+    RpcStringFreeA(&Text);
+    if (Status != RPC_S_OK)
+        ExitProcess(Status);
+
+    memset(&Message, 0, sizeof(Message));
+    Message.Handle = Binding;
+    Message.DataRepresentation = 0x10;
+    Message.RpcInterfaceInformation = &ClientIf;
+    Message.ProcNum = 0;
+    Message.BufferLength = sizeof(DWORD);
+    Status = I_RpcGetBuffer(&Message);
+    if (Status == RPC_S_OK)
+    {
+        *(DWORD *)Message.Buffer = 0x12345678;
+        Status = I_RpcSendReceive(&Message);
+        if (Status == RPC_S_OK)
+        {
+            if (*(DWORD *)Message.Buffer != ~0x12345678u)
+                Status = 0xe5;
+            I_RpcFreeBuffer(&Message);
+        }
+    }
+    RpcBindingFree(&Binding);
+    ExitProcess(Status);
 }
 
 /* The client: unmarshals the stream and writes one byte to it; the exit code is the HRESULT of the first failure */
@@ -194,17 +304,17 @@ static HANDLE LowToken(DWORD Rid)
     return Low;
 }
 
-/* Runs "Exe ComAccessDescriptor client Hex" with Token (NULL: this program's token); its exit code, BLOCKED if it had
-   not ended after CHILD_WAIT ms */
-static DWORD RunClient(HANDLE Token, const char *Exe, const char *Hex)
+/* Runs "Exe ComAccessDescriptor Mode Argument" (Mode "client": Argument is the marshal data; "rpc": the endpoint) with
+   Token (NULL: this program's token); its exit code, BLOCKED if it had not ended after CHILD_WAIT ms */
+static DWORD RunClient(HANDLE Token, const char *Exe, const char *Mode, const char *Argument)
 {
     STARTUPINFOA Si = { sizeof(Si) };
     PROCESS_INFORMATION Pi;
-    char *CommandLine = malloc(strlen(Exe) + strlen(Hex) + 64);
+    char *CommandLine = malloc(strlen(Exe) + strlen(Mode) + strlen(Argument) + 64);
     DWORD Code = BLOCKED;
     BOOL Started;
 
-    sprintf(CommandLine, "\"%s\" ComAccessDescriptor client %s", Exe, Hex);
+    sprintf(CommandLine, "\"%s\" ComAccessDescriptor %s %s", Exe, Mode, Argument);
     Started = Token ? CreateProcessAsUserA(Token, Exe, CommandLine, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Si, &Pi)
                     : CreateProcessA(Exe, CommandLine, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Si, &Pi);
     free(CommandLine);
@@ -227,6 +337,7 @@ struct server
     PROCESS_INFORMATION Pi;
     HANDLE Input;
     char Hex[4096];
+    char Endpoint[256];
 };
 
 static BOOL StartServer(struct server *Server, const char *Exe, const char *Variant)
@@ -235,7 +346,7 @@ static BOOL StartServer(struct server *Server, const char *Exe, const char *Vari
     STARTUPINFOA Si = { sizeof(Si) };
     HANDLE OutRead, OutWrite, InRead;
     char CommandLine[MAX_PATH + 64];
-    DWORD Len = 0, Read;
+    DWORD Len = 0, EndLen, Read;
 
     if (!CreatePipe(&OutRead, &OutWrite, &Sa, 0) || !CreatePipe(&InRead, &Server->Input, &Sa, 0))
         return FALSE;
@@ -254,8 +365,17 @@ static BOOL StartServer(struct server *Server, const char *Exe, const char *Vari
            Server->Hex[Len] != '\n')
         Len++;
     Server->Hex[Len] = 0;
+    /* the second line: the endpoint that COM published */
+    EndLen = 0;
+    while (EndLen < sizeof(Server->Endpoint) - 1 && ReadFile(OutRead, Server->Endpoint + EndLen, 1, &Read, NULL) && Read &&
+           Server->Endpoint[EndLen] != '\n')
+        EndLen++;
+    /* the server wrote the line in text mode: no carriage return stays in the endpoint */
+    while (EndLen > 0 && Server->Endpoint[EndLen - 1] == '\r')
+        EndLen--;
+    Server->Endpoint[EndLen] = 0;
     CloseHandle(OutRead);
-    return Len > 0;
+    return Len > 0 && EndLen > 0;
 }
 
 static void StopServer(struct server *Server)
@@ -287,24 +407,38 @@ static void TestVariant(const char *Exe, const char *Variant, HANDLE TokenA, HAN
         return;
     }
 
-    Code = RunClient(NULL, Exe, Server.Hex);
+    Code = RunClient(NULL, Exe, "client", Server.Hex);
     ALLOWED(Code, "a client with the same token");
+    Code = RunClient(NULL, Exe, "rpc", Server.Endpoint);
+    ok(Code == 0, "%s: the interface that is not COM's, same token: got %lu, expected 0\n", Variant, Code);
 
-    Code = RunClient(TokenA, Exe, Server.Hex);
+    /* An AppContainer client that the descriptor lets call the COM objects is still refused by an interface that is
+       not COM's, at the call, through the same endpoint (the descriptor is COM's) */
+    Code = RunClient(TokenA, Exe, "client", Server.Hex);
     if (!strcmp(Variant, "all"))
+    {
         ALLOWED(Code, "AppContainer A");
+        Code = RunClient(TokenA, Exe, "rpc", Server.Endpoint);
+        ok(Code == ERROR_ACCESS_DENIED, "%s: the interface that is not COM's, AppContainer A: got %lu, expected %u\n",
+           Variant, Code, ERROR_ACCESS_DENIED);
+    }
     else
         REFUSED(Code, "AppContainer A");
 
-    Code = RunClient(TokenB, Exe, Server.Hex);
+    Code = RunClient(TokenB, Exe, "client", Server.Hex);
     if (!strcmp(Variant, "all") || !strcmp(Variant, "denya") || !strcmp(Variant, "onlyb"))
+    {
         ALLOWED(Code, "AppContainer B");
+        Code = RunClient(TokenB, Exe, "rpc", Server.Endpoint);
+        ok(Code == ERROR_ACCESS_DENIED, "%s: the interface that is not COM's, AppContainer B: got %lu, expected %u\n",
+           Variant, Code, ERROR_ACCESS_DENIED);
+    }
     else
         REFUSED(Code, "AppContainer B");
 
     /* Without a descriptor the endpoint is the default ncalrpc one, whose label is Untrusted: a Low client reaches the
        server (unchanged); a descriptor without a label leaves its endpoint at Medium */
-    Code = RunClient(TokenLow, Exe, Server.Hex);
+    Code = RunClient(TokenLow, Exe, "client", Server.Hex);
     if (!strcmp(Variant, "nolabel"))
         REFUSED(Code, "Low integrity");
     else
@@ -312,7 +446,7 @@ static void TestVariant(const char *Exe, const char *Variant, HANDLE TokenA, HAN
 
     /* Below the label of the descriptor (Low, or the implicit Medium): refused, also by the call itself where the endpoint
        is the default one ("late"); without a descriptor the default endpoint admits it (unchanged) */
-    Code = RunClient(TokenUntrusted, Exe, Server.Hex);
+    Code = RunClient(TokenUntrusted, Exe, "client", Server.Hex);
     if (!strcmp(Variant, "none"))
         ALLOWED(Code, "Untrusted integrity");
     else
@@ -333,6 +467,8 @@ START_TEST(ComAccessDescriptor)
         Server(Argv[3]);
     if (Argc >= 4 && !strcmp(Argv[2], "client"))
         Client(Argv[3]);
+    if (Argc >= 4 && !strcmp(Argv[2], "rpc"))
+        RpcClient(Argv[3]);
 
     GetModuleFileNameA(NULL, Exe, MAX_PATH);
     TokenA = LowboxToken(PACKAGE_A);
