@@ -2523,12 +2523,66 @@ static void rpc_access_facts(PSECURITY_DESCRIPTOR sd, ULONG *label_rid, BOOL *pa
 }
 
 /*
+ * The masks of the allow and deny entries of a descriptor given to CoInitializeSecurity (measured): each holds
+ * COM_RIGHTS_EXECUTE, and an entry whose COM rights (the low 7 bits) are COM_RIGHTS_EXECUTE alone is not mixed with
+ * entries of other COM rights. A mask of generic rights alone fails the first rule.
+ */
+static BOOL rpc_access_masks_valid(PACL dacl)
+{
+    BOOL execute_only = FALSE, other = FALSE;
+    ACCESS_ALLOWED_ACE *entry;
+    DWORD i;
+    void *ace;
+
+    for (i = 0; i < dacl->AceCount; i++)
+    {
+        if (!GetAce(dacl, i, &ace))
+            return FALSE;
+        entry = ace;
+        if (entry->Header.AceType != ACCESS_ALLOWED_ACE_TYPE && entry->Header.AceType != ACCESS_DENIED_ACE_TYPE)
+            continue;
+        if (!(entry->Mask & COM_RIGHTS_EXECUTE))
+            return FALSE;
+        if ((entry->Mask & 0x7f) == COM_RIGHTS_EXECUTE)
+            execute_only = TRUE;
+        else
+            other = TRUE;
+    }
+    return !(execute_only && other);
+}
+
+/* After a descriptor that fails the rule of the masks the process is locked (measured): a later call is too late and
+   every other process is refused. Kept as a descriptor with an empty DACL. */
+static void rpc_lock_access(void)
+{
+    SECURITY_DESCRIPTOR absolute;
+    ACL empty;
+    PSECURITY_DESCRIPTOR copy;
+    BOOL label;
+
+    if (!InitializeSecurityDescriptor(&absolute, SECURITY_DESCRIPTOR_REVISION) ||
+        !InitializeAcl(&empty, sizeof(empty), ACL_REVISION) ||
+        !SetSecurityDescriptorDacl(&absolute, TRUE, &empty, FALSE) ||
+        !(copy = rpc_copy_access_descriptor(&absolute, FALSE, &label)))
+        return;
+    if (InterlockedCompareExchange(&com_access_gate, 1, 0))
+    {
+        free(copy);
+        return;
+    }
+    com_access_label_applies = TRUE;
+    InterlockedExchangePointer(&com_access_descriptor, copy);
+}
+
+/*
  * CoInitializeSecurity: what the call does to the access permission of the process. One call decides: once a descriptor
  * was kept, or an apartment has its endpoint and the call gives no descriptor, a call is RPC_E_TOO_LATE and changes
- * nothing. A descriptor must be in the absolute form (the self-relative one is ERROR_BAD_DESCRIPTOR_FORMAT), have an
- * owner or a group, and no deny entry with the mask 1, 2 or 8 (E_INVALIDARG); then nothing is kept. A descriptor that is not valid, or that cannot be kept, is
- * ignored as before. A descriptor given after the first marshal is kept all the same: it is applied to the calls only
- * (the endpoints exist already), which refuses more callers than without it.
+ * nothing. A descriptor must be in the absolute form (the self-relative one is ERROR_BAD_DESCRIPTOR_FORMAT) and have an
+ * owner or a group (E_INVALIDARG); then nothing is kept and a later call may still succeed. A descriptor whose masks
+ * fail rpc_access_masks_valid is E_INVALIDARG and locks the process (rpc_lock_access). A descriptor that is not valid,
+ * or that cannot be kept, is ignored as before. A descriptor given after the first marshal is RPC_E_TOO_LATE (measured)
+ * but is kept all the same and applied to the calls (the endpoints exist already): that refuses more callers than
+ * without it; whether Windows applies it is not measured.
  */
 HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
 {
@@ -2538,7 +2592,7 @@ HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
     BOOL defaulted, present, label, unused, package_only, ac_grant;
     ULONG label_rid;
     PACL dacl = NULL;
-    DWORD revision, i;
+    DWORD revision;
 
     if (com_access_descriptor)
         return RPC_E_TOO_LATE;
@@ -2555,21 +2609,10 @@ HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
     GetSecurityDescriptorGroup(sd, &group, &defaulted);
     if (!owner && !group)
         return E_INVALIDARG;
-    /* A deny entry with the mask 1, 2 or 8 (measured) fails the call; other masks are not known to */
-    if (GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl)
+    if (GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl && !rpc_access_masks_valid(dacl))
     {
-        for (i = 0; i < dacl->AceCount; i++)
-        {
-            ACCESS_DENIED_ACE *denied;
-            void *ace;
-
-            if (!GetAce(dacl, i, &ace))
-                continue;
-            denied = ace;
-            if (denied->Header.AceType == ACCESS_DENIED_ACE_TYPE &&
-                (denied->Mask == 0x1 || denied->Mask == 0x2 || denied->Mask == 0x8))
-                return E_INVALIDARG;
-        }
+        rpc_lock_access();
+        return E_INVALIDARG;
     }
 
     if (!(copy = rpc_copy_access_descriptor(sd, TRUE, &label)))
@@ -2590,7 +2633,7 @@ HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
     com_access_ac_grant = ac_grant;
     com_access_descriptor_nolabel = nolabel;
     InterlockedExchangePointer(&com_access_descriptor, copy);
-    return S_OK;
+    return com_remoting_started ? RPC_E_TOO_LATE : S_OK;
 }
 
 /* The descriptor of an endpoint for com_access_descriptor: the principals the descriptor grants a COM right to and the
