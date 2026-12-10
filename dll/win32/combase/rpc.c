@@ -2708,20 +2708,24 @@ static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding)
         COM_RIGHTS_EXECUTE | COM_RIGHTS_EXECUTE_LOCAL | COM_RIGHTS_EXECUTE_REMOTE | COM_RIGHTS_ACTIVATE_LOCAL |
         COM_RIGHTS_ACTIVATE_REMOTE
     };
-    const GENERIC_MAPPING *mapping = com_access_label_applies ? &label_mapping : &no_label_mapping;
-    PSECURITY_DESCRIPTOR descriptor = com_access_descriptor;
+    const GENERIC_MAPPING *mapping;
+    /* The descriptor first: the facts below were stored before it was published */
+    PSECURITY_DESCRIPTOR descriptor = InterlockedCompareExchangePointer((void **)&com_access_descriptor, NULL, NULL);
     PRIVILEGE_SET privileges;
     DWORD privileges_len = sizeof(privileges), granted = 0;
     BOOL status = FALSE, appcontainer;
     HANDLE token;
     ULONG pid = 0, level;
 
-    if (!com_access_descriptor)
+    if (!descriptor)
         return TRUE;
+    mapping = com_access_label_applies ? &label_mapping : &no_label_mapping;
     if (I_RpcBindingInqLocalClientPID(binding, &pid) == RPC_S_OK && pid == GetCurrentProcessId())
         return TRUE;
 
-    if (RpcImpersonateClient(binding) != RPC_S_OK)
+    /* Only the token of this call: a token the thread still holds would be read if the impersonation failed without
+       saying so (the pipe transport reports some failures as success) */
+    if (!SetThreadToken(NULL, NULL) || RpcImpersonateClient(binding) != RPC_S_OK)
         return FALSE;
     if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
         token = NULL;

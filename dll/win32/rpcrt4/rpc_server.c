@@ -588,7 +588,9 @@ static BOOL com_endpoint_caller_allowed(RPC_BINDING_HANDLE binding)
 
   if (I_RpcBindingInqLocalClientPID(binding, &pid) == RPC_S_OK && pid == GetCurrentProcessId())
     return TRUE;
-  if (RpcImpersonateClient(binding) != RPC_S_OK)
+  /* Only the token of this call: the pipe transport reports some failures of the impersonation as success, and a
+     token the thread still held would be read instead */
+  if (!SetThreadToken(NULL, NULL) || RpcImpersonateClient(binding) != RPC_S_OK)
     return FALSE;
   if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
     token = NULL;
