@@ -24,14 +24,16 @@
  *    fallback.
  *
  * Behaviour measured on Windows 10 22H2 (read-only probe, x64): type and member names are compared
- * case-sensitively; an empty or NULL name is E_INVALIDARG; IsTypePresent of a name whose namespace
+ * case-sensitively; an empty or NULL type name is E_INVALIDARG; IsTypePresent of a name whose namespace
  * Windows cannot resolve ("System.String", "Nonexistent.Type.Name", or a name in lower case) is
  * 0x80073D54 with FALSE, a name in a known namespace that is no type ("Windows", "Windows.Foundation",
  * a trailing space) is S_OK with FALSE; a NULL result pointer faults (we fail with E_POINTER); the
  * factory is IActivationFactory + IApiInformationStatics (GetIids lists both, IActivationFactory
  * first), GetRuntimeClassName of the factory fails with E_ILLEGAL_METHOD_CALL, ActivateInstance is
- * E_NOTIMPL. Not measured (the probe ended before it): event/property/enum checks, the contract
- * members, and any member check of an unknown type; those are marked "verify on oracle" below.
+ * E_NOTIMPL. Member checks (method, event, property, enum value) of a type in an unknown namespace
+ * ("Orm4.NoSuchType") are 0x80073D54 with FALSE, an empty or NULL member of a usable type is S_OK with FALSE
+ * (a NULL result pointer faults). Not measured: member checks of an unknown type inside the Windows
+ * namespace (we answer FALSE), and positive answers for members outside the table (need WinMetadata).
  */
 
 #define COBJMACROS
@@ -238,6 +240,11 @@ static BOOL is_member_present(const WCHAR *type, UINT32 type_len, const WCHAR *n
 
 #define AI_CHECK_RESULT(r) do { if (!(r)) return E_POINTER; *(r) = FALSE; } while (0)
 
+static BOOL namespace_known(const WCHAR *name, UINT32 len)
+{
+    return (len > 8 && !wcsncmp(name, L"Windows.", 8)) || (len == 7 && !wcsncmp(name, L"Windows", 7));
+}
+
 static HRESULT WINAPI ai_IsTypePresent(void *iface, HSTRING type, BOOLEAN *present)
 {
     const WCHAR *name;
@@ -250,14 +257,11 @@ static HRESULT WINAPI ai_IsTypePresent(void *iface, HSTRING type, BOOLEAN *prese
     /* Windows resolves the namespace of the name first and fails for one it does not know (measured). We have no
      * list of its namespaces: names of the Windows namespace ("Windows.") are answered, anything else fails the
      * same way. */
-    if (len > 8 && !wcsncmp(name, L"Windows.", 8))
-    {
+    if (!namespace_known(name, len))
+        return E_API_NAMESPACE_UNKNOWN;
+    if (len > 8)
         *present = is_type_present(name, len);
-        return S_OK;
-    }
-    if (len == 7 && !wcsncmp(name, L"Windows", 7))
-        return S_OK;
-    return E_API_NAMESPACE_UNKNOWN;
+    return S_OK;
 }
 
 static HRESULT member_check(HSTRING type, HSTRING member, enum member_kind kind, BOOL check_arity, UINT32 arity,
@@ -267,8 +271,14 @@ static HRESULT member_check(HSTRING type, HSTRING member, enum member_kind kind,
     UINT32 type_len, member_len;
 
     AI_CHECK_RESULT(present);
-    if (!(type_name = get_name(type, &type_len)) || !(member_name = get_name(member, &member_len)))
+    /* Measured on Windows: an empty or NULL type is E_INVALIDARG (also with a NULL member), an unknown namespace
+     * of the type is 0x80073D54, and an empty or NULL member of a usable type is S_OK with FALSE. */
+    if (!(type_name = get_name(type, &type_len)))
         return E_INVALIDARG;
+    if (!namespace_known(type_name, type_len))
+        return E_API_NAMESPACE_UNKNOWN;
+    if (!(member_name = get_name(member, &member_len)))
+        return S_OK;
     *present = is_member_present(type_name, type_len, member_name, member_len, kind, check_arity, arity);
     return S_OK;
 }
