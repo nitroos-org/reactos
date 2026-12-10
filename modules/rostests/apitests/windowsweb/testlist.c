@@ -16,6 +16,7 @@ extern void func_Values(void);
 extern void func_Object(void);
 extern void func_Array(void);
 extern void func_NewInterfaces(void);
+extern void func_HttpClient(void);
 extern void func_Mutation(void);
 
 const struct test winetest_testlist[] =
@@ -28,6 +29,7 @@ const struct test winetest_testlist[] =
     { "Object", func_Object },
     { "Array", func_Array },
     { "NewInterfaces", func_NewInterfaces },
+    { "HttpClient", func_HttpClient },
     { "Mutation", func_Mutation },
     { 0, 0 }
 };
