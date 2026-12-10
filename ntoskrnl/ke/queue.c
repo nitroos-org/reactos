@@ -458,10 +458,18 @@ KeRemoveQueueEx(IN PKQUEUE Queue,
             if ((Thread->ApcState.KernelApcPending) &&
                 !(Thread->SpecialApcDisable) && (Thread->WaitIrql < APC_LEVEL))
             {
-                /* Increment the count and unlock the dispatcher */
+                /* Increment the count and unlock the dispatcher (the APC runs now) */
                 Queue->CurrentCount++;
                 KiReleaseDispatcherLockFromSynchLevel();
                 KiExitDispatcher(Thread->WaitIrql);
+
+                /* A relative timeout goes on from the due time set before the APC, not from now */
+                if (Timeout)
+                {
+                    Timeout = KiRecalculateDueTime(OriginalDueTime,
+                                                   &DueTime,
+                                                   &NewDueTime);
+                }
             }
             else
             {

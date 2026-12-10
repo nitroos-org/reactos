@@ -371,8 +371,13 @@ KeDelayExecutionThread(IN KPROCESSOR_MODE WaitMode,
         if ((Thread->ApcState.KernelApcPending) && !(Thread->SpecialApcDisable) &&
             (Thread->WaitIrql < APC_LEVEL))
         {
-            /* Unlock the dispatcher */
+            /* Unlock the dispatcher (the APC runs now) */
             KiReleaseDispatcherLock(Thread->WaitIrql);
+
+            /* The delay goes on from the due time set before the APC, not from now */
+            Interval = KiRecalculateDueTime(OriginalDueTime,
+                                            &DueTime,
+                                            &NewDueTime);
         }
         else
         {
@@ -508,8 +513,16 @@ KeWaitForSingleObject(IN PVOID Object,
         if ((Thread->ApcState.KernelApcPending) && !(Thread->SpecialApcDisable) &&
             (Thread->WaitIrql < APC_LEVEL))
         {
-            /* Unlock the dispatcher */
+            /* Unlock the dispatcher (the APC runs now) */
             KiReleaseDispatcherLock(Thread->WaitIrql);
+
+            /* A relative timeout goes on from the due time set before the APC, not from now */
+            if (Timeout)
+            {
+                Timeout = KiRecalculateDueTime(OriginalDueTime,
+                                               &DueTime,
+                                               &NewDueTime);
+            }
         }
         else
         {
@@ -717,8 +730,16 @@ KeWaitForMultipleObjects(IN ULONG Count,
         if ((Thread->ApcState.KernelApcPending) && !(Thread->SpecialApcDisable) &&
             (Thread->WaitIrql < APC_LEVEL))
         {
-            /* Unlock the dispatcher */
+            /* Unlock the dispatcher (the APC runs now) */
             KiReleaseDispatcherLock(Thread->WaitIrql);
+
+            /* A relative timeout goes on from the due time set before the APC, not from now */
+            if (Timeout)
+            {
+                Timeout = KiRecalculateDueTime(OriginalDueTime,
+                                               &DueTime,
+                                               &NewDueTime);
+            }
         }
         else
         {
