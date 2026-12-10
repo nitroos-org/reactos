@@ -1477,14 +1477,30 @@ ENDFUNC
 /* Capture the service caller's nonvolatile state before any C prologue.
  * KeContextToTrapFrame replaces only the context groups explicitly supplied.
  * On a probing failure, the normal ABI return preserves the same registers. */
+/* The return of NtContinue and NtRaiseException when they fail: the nonvolatile registers are loaded back from the
+ * stub's KEXCEPTION_FRAME, where the stub's unwind data places them, so a context request writes them there. For a
+ * user mode caller (the return goes on to KiSystemServiceExit, which disables interrupts for the return anyway) no
+ * interrupt from the first load on: a request delivered after a register is loaded would write the frame and that
+ * register would miss the write that the others took. A kernel mode caller gets its interrupt state back. */
+MACRO(KiServiceFailedReturn)
+    LOCAL KernelCaller
+    mov rcx, gs:[PcCurrentThread]
+    cmp byte ptr [rcx + KTHREAD_PreviousMode], 0
+    je KernelCaller
+    cli
+KernelCaller:
+    RESTORE_EXCEPTION_STATE
+    ret
+ENDM
+
 EXTERN KiContinueService:PROC
 PUBLIC NtContinue
 .PROC NtContinue
     GENERATE_EXCEPTION_FRAME
     mov r8, rsp
     call KiContinueService
-    RESTORE_EXCEPTION_STATE
-    ret
+    /* It failed (it leaves through KiExceptionExit otherwise) */
+    KiServiceFailedReturn
 .ENDP
 
 EXTERN KiRaiseExceptionService:PROC
@@ -1493,8 +1509,8 @@ PUBLIC NtRaiseException
     GENERATE_EXCEPTION_FRAME
     mov r9, rsp
     call KiRaiseExceptionService
-    RESTORE_EXCEPTION_STATE
-    ret
+    /* It failed (it leaves through KiExceptionExit otherwise) */
+    KiServiceFailedReturn
 .ENDP
 
 /*
