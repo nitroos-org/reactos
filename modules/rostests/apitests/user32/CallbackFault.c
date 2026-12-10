@@ -86,6 +86,13 @@ static LRESULT CALLBACK DebugProc(int Code, WPARAM wParam, LPARAM lParam)
     return CallNextHookEx(NULL, Code, wParam, lParam);
 }
 
+static LRESULT CALLBACK KeyboardProc(int Code, WPARAM wParam, LPARAM lParam)
+{
+    if (Code == HC_ACTION)
+        Fault();
+    return CallNextHookEx(NULL, Code, wParam, lParam);
+}
+
 static LRESULT CALLBACK LowLevelProc(int Code, WPARAM wParam, LPARAM lParam)
 {
     if (Code == HC_ACTION)
@@ -210,6 +217,19 @@ static BOOL Prepare(const char *Mode)
     if (!strcmp(Mode, "debug"))
         return SetWindowsHookExW(WH_DEBUG, DebugProc, NULL, GetCurrentThreadId()) != NULL &&
                SetWindowsHookExW(WH_GETMESSAGE, QuietGetMsgProc, NULL, GetCurrentThreadId()) != NULL;
+    if (!strcmp(Mode, "keyboard") || !strcmp(Mode, "mouse"))
+    {
+        /* a visible window that has the focus and sits under the cursor: the keys and the mouse move go to it */
+        g_Wnd = CreateWindowExW(0, L"BUTTON", L"cbfault", WS_POPUP | WS_VISIBLE, 100, 100, 200, 200,
+                                NULL, NULL, NULL, NULL);
+        if (!g_Wnd)
+            return FALSE;
+        SetForegroundWindow(g_Wnd);
+        SetFocus(g_Wnd);
+        SetCursorPos(200, 200);
+        return SetWindowsHookExW(strcmp(Mode, "mouse") ? WH_KEYBOARD : WH_MOUSE, KeyboardProc, NULL,
+                                 GetCurrentThreadId()) != NULL;
+    }
     if (!strcmp(Mode, "keyboardll"))
         return SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelProc, GetModuleHandleW(NULL), 0) != NULL;
     if (!strcmp(Mode, "mousell"))
@@ -249,6 +269,23 @@ static void Trigger(const char *Mode)
     {
         msg.message = WM_NULL;
         CallMsgFilterW(&msg, 0x1234);
+    }
+    else if (!strcmp(Mode, "keyboard"))
+    {
+        Input.type = INPUT_KEYBOARD;
+        Input.ki.wVk = VK_F24;
+        SendInput(1, &Input, sizeof(Input));
+        Input.ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(1, &Input, sizeof(Input));
+        Pump(5000);
+    }
+    else if (!strcmp(Mode, "mouse"))
+    {
+        Input.type = INPUT_MOUSE;
+        Input.mi.dx = 3;
+        Input.mi.dwFlags = MOUSEEVENTF_MOVE;
+        SendInput(1, &Input, sizeof(Input));
+        Pump(5000);
     }
     else if (!strcmp(Mode, "keyboardll"))
     {
@@ -391,6 +428,11 @@ START_TEST(CallbackFault)
         RunCase(Modes[i], FALSE, FATAL_CALLBACK, TRUE);
         RunCase(Modes[i], TRUE, FATAL_CALLBACK, TRUE);
     }
+
+    /* WH_KEYBOARD and WH_MOUSE: measured on Windows 10 22H2 (lane orameas7, Y13) without a handler of the caller: a
+       filter that resumes lets the process go on, one that searches on ends it with STATUS_FATAL_USER_CALLBACK_EXCEPTION */
+    RunCase("keyboard", FALSE, FATAL_CALLBACK, TRUE);
+    RunCase("mouse", FALSE, FATAL_CALLBACK, TRUE);
 
     /* No kernel callback: the fault is an ordinary one */
     RunCase("enumwindows", FALSE, ACCESS_FAULT, TRUE);
