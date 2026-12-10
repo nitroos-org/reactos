@@ -319,6 +319,8 @@ void ngc_set_dio_drain(ngc_vol *v, void (*fn)(void *ctx), void *ctx);
 /* The narrowed wait of a cluster free: only for transfers touching the device bytes [off, off + len); same context as above. */
 void ngc_set_dio_drain_range(ngc_vol *v, void (*fn)(void *ctx, unsigned long long off, unsigned long long len), void *ctx);
 int ngc_set_size(ngc_vol *v, ngc_node *n, unsigned long long newsize);
+/* 0 when the stream can grow to @newsize, -ENOSPC when that needs more clusters than the volume has free; changes nothing. */
+int ngc_grow_check(ngc_vol *v, ngc_node *n, unsigned long long newsize);
 /* Frees the clusters ngc_set_size allocated ahead of the size (the stream's last close); 0 when there are none. */
 int ngc_trim_alloc(ngc_vol *v, ngc_node *n);
 int ngc_set_info(ngc_vol *v, ngc_node *n, const long long times[4], unsigned int attrs, unsigned int attrs_mask);
@@ -347,6 +349,8 @@ void ngc_write_stats(unsigned long *writes, unsigned long long *bytes, unsigned 
  */
 #define NGC_CHECK_FIX 1
 #define NGC_CHECK_QUERY 2
+/* No repair; what is in use but free in a bitmap is counted apart, as the mount-time check does (the repair mount sets it). */
+#define NGC_CHECK_DEFER_MARKS 4
 /* out: state before the check */
 #define NGC_CHK_READONLY 0x01		/* mounted read-only */
 #define NGC_CHK_DAMAGED 0x02		/* read-only because damage was found */
@@ -361,6 +365,8 @@ void ngc_write_stats(unsigned long *writes, unsigned long long *bytes, unsigned 
 #define NGC_CHK_STALE_ONLY 0x200	/* the only damage found is stale names (ngfsck.h) */
 #define NGC_CHK_STALE_REMOVED 0x400	/* stale names were removed (by this check, or at the mount) */
 #define NGC_CHK_CHANGED 0x800		/* a repair wrote changes (by this check, or at the mount), whatever else it could not repair */
+#define NGC_CHK_JOURNAL_REPAIR 0x1000	/* damaged only because the journal header says "needs repair" (no finding of a check) */
+#define NGC_CHK_REPAIR_ARMED 0x2000	/* NG_CHECK_REPAIR_MOUNT: the next mount of the device is a repair mount */
 struct ngc_check {
 	unsigned long long records, inuse, dirs, ientries, clusters, leaked_clusters, fixed_clusters;
 	unsigned int fatal, leaks, leaked_records, fixed_records, dirs_skipped, clusters_skipped, ms, repair_errors;

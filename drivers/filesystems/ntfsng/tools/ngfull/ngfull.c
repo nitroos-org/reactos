@@ -155,6 +155,28 @@ int main(int argc, char **argv)
     else
         report("full-volume", 1, "one-cluster extend fails with disk full");
 
+    /*
+     * SetFileInformationByHandle(FileAllocationInfo) beyond the free space fails with disk full and changes nothing, as
+     * on Windows 10 (measured on a full NTFS volume). Dynamic: the call is Vista+.
+     */
+    {
+        typedef BOOL (WINAPI *PFN_SetInfo)(HANDLE, int, LPVOID, DWORD);
+        PFN_SetInfo pSetInfo = (PFN_SetInfo)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetFileInformationByHandle");
+        LONGLONG ai[1];
+        BOOL aok;
+        DWORD ae;
+
+        if (pSetInfo)
+        {
+            ai[0] = sizeF + fb + 1048576;
+            SetLastError(0);
+            aok = pSetInfo(F, 5 /* FileAllocationInfo */, ai, sizeof(ai));
+            ae = aok ? 0 : GetLastError();
+            _snprintf(d, sizeof(d), "ret %d err %lu size %I64d (was %I64d)", aok, (unsigned long)ae, getsize(F), sizeF);
+            report("allocation-info", !aok && isfull(ae) && getsize(F) == sizeF, d);
+        }
+    }
+
     if (pause)
     {
         out("NGF:QUIET-START");

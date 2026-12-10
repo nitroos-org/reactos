@@ -83,6 +83,8 @@ struct ngc_vol {
 	atomic64_t *watched;            /* the core's free-cluster count, watched for frees */
 	/* its increments at the last complete commit: kshim_jnl_aux_done (a commit's journal I/O may run without the volume lock) */
 	int damaged;                    /* the mount-time check found damage: read-only */
+	int jrepair;                    /* damaged only because the journal header says "needs repair" (chkdsk /f may ask for a
+					   repair mount when its check finds nothing: ngj_recover @repair) */
 	int checked;                    /* the mount-time consistency check ran to its verdict */
 	int unmarked;                   /* it found records or clusters in use that their bitmap marks free (no damage else):
 					   the write pass sets those bits (ngc_mark_unmarked) */
@@ -478,7 +480,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	struct block_device *b;
 	struct ngc_vol *v;
 	struct ntfs_volume *vol;
-	int err, jrec = NGJ_NONE, want_rw = pass != NGC_PASS_RO, jerr0, big_sectors = 0;
+	int err, jrec = NGJ_NONE, want_rw = pass != NGC_PASS_RO, jerr0, big_sectors = 0, nolog_repair;
 	const char *outside = NULL;
 	u64 jseq = 0;
 
@@ -508,7 +510,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	v->jv = kmalloc(sizeof(*v->jv), GFP_KERNEL);
 	jerr0 = v->jv ? ngj_probe(osdev, size, sector_size, v->jv) : -ENOMEM;
 	if (!jerr0 && v->jv->lf_pages >= 256) {
-		jrec = ngj_recover(v->jv, b, pass == NGC_PASS_WRITE, &jseq);
+		jrec = ngj_recover(v->jv, b, pass == NGC_PASS_WRITE, (*marks & 4) != 0, &jseq);
 		if (!want_rw) {
 			kfree(v->jv);
 			v->jv = NULL;
@@ -545,13 +547,21 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		else if (e < 0)
 			printk(KERN_ERR "$Volume and its mirror could not be compared (%d)\n", e);
 	}
+	/*
+	 * A $LogFile our journal cannot use (-EINVAL from the probe: its runs do not fit pages, as mkntfs makes it with
+	 * 512-byte clusters): every session of ours writes metadata in place, so the dirty flag that a crash or a failed
+	 * session leaves has no journal of ours behind it either.  Only a repair asked for (chkdsk /f, NGC_MOUNT_REPAIR)
+	 * treats it as a foreign flag below; an ordinary mount keeps such a volume read-only as before.
+	 */
+	nolog_repair = (*marks & 4) && jerr0 == -EINVAL;
 	/* A foreign dirty flag the check pass cleared for (see foreign below): off the disk before the core reads it. */
-	if (pass == NGC_PASS_WRITE && jrec == NGJ_NONE && !jerr0) {
-		int e = ngj_clear_foreign_dirty(osdev, size, sector_size);
+	if (pass == NGC_PASS_WRITE && jrec == NGJ_NONE && (!jerr0 || nolog_repair)) {
+		int e = ngj_clear_foreign_dirty(osdev, size, sector_size, nolog_repair);
 		if (e && e != -EINVAL)
 			printk(KERN_ERR "could not clear the dirty flag (%d); the volume stays read-only\n", e);
 		else if (!e)
-			printk(KERN_WARNING "dirty flag cleared (set by another system, checked above)\n");
+			printk(KERN_WARNING "dirty flag cleared (%s, checked above)\n",
+			       nolog_repair ? "no journal on this volume, repair asked for" : "set by another system");
 	}
 	fc->fs_type = kshim_fs_type;
 	fc->sb_flags = SB_RDONLY;
@@ -622,9 +632,10 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		 * flag that forces read-only, a $LogFile that is empty or marked clean (a log another system left
 		 * in use is not ours to replay), and a consistency check that ran and found nothing, whatever the
 		 * mount-time check's own policy says for other volumes.  The write pass then clears the flag before the core
-		 * reads the volume.
+		 * reads the volume.  On a volume whose $LogFile our journal cannot use, the same holds when a repair was asked
+		 * for (nolog_repair above).
 		 */
-		int foreign = jrec == NGJ_NONE && dirty && !jerr0 &&
+		int foreign = jrec == NGJ_NONE && dirty && (!jerr0 || nolog_repair) &&
 			      !(vol->vol_flags & VOLUME_MUST_MOUNT_RO_MASK & ~VOLUME_IS_DIRTY);
 		if (foreign)
 			need_write = 1;
@@ -662,7 +673,8 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 						 (jrec == NGJ_NONE && !(v->jv && v->jv->closed_clean)));
 		if (!*why_ro && pass == NGC_PASS_CHECK && (v->unmarked || v->stale)) {
 			/* The bits are set (and stale names removed) once the volume is writable (ngc_mount), always through the write pass. */
-			*marks = v->stale ? 2 : 1;
+			/* (4, a repair asked for, stays: the write pass needs it as well, see nolog_repair) */
+			*marks = (*marks & 4) | (v->stale ? 2 : 1);
 			need_write = 1;
 		}
 		if (!*why_ro && foreign && pass == NGC_PASS_CHECK) {
@@ -678,6 +690,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		 */
 		if (jrec == NGJ_REPAIR || jrec == NGJ_UNREAD || outside) {
 			v->damaged = 1;
+			v->jrepair = jrec == NGJ_REPAIR && !outside;
 			snprintf(v->why, sizeof(v->why), "%s", *why_ro);
 			*why_ro = v->why;
 		}
@@ -787,7 +800,7 @@ int ngc_mount(void *osdev, unsigned long long size, unsigned int sector_size, in
 		return err;
 	err = ngc_mount_pass(osdev, size, sector_size, NGC_PASS_WRITE, out, why_ro, &was_dirty, &marks);
 	/* Before anything can allocate: what the check found in use but free in its bitmap is marked in use. */
-	if (!err && (marks & 3) && *out && !sb_rdonly((*out)->sb) && ngc_mark_unmarked(*out, marks == 2))
+	if (!err && (marks & 3) && *out && !sb_rdonly((*out)->sb) && ngc_mark_unmarked(*out, (marks & 3) == 2))
 		*why_ro = (*out)->why;
 	/*
 	 * A real dirty flag the disk carried (see ngc_mount_pass) is a request for autochk, as on Windows: the checks
@@ -5840,6 +5853,14 @@ long ngc_write(ngc_vol *v, ngc_node *n, unsigned long long off, unsigned int len
 	return r;
 }
 
+/* 0 when a stream of @n can grow to @newsize, -ENOSPC when that needs more clusters than the volume has free; reads only */
+int ngc_grow_check(ngc_vol *v, ngc_node *n, unsigned long long newsize)
+{
+	struct ntfs_inode *ni = NTFS_I((struct inode *)n);
+
+	return ngc_grow_fits(v, ni, (loff_t)newsize) ? 0 : -ENOSPC;
+}
+
 int ngc_set_size(ngc_vol *v, ngc_node *n, unsigned long long newsize)
 {
 	unsigned long long t0 = ngos_ticks();
@@ -6097,6 +6118,8 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 		out->flags |= NGC_CHK_READONLY;
 	if (v->damaged)
 		out->flags |= NGC_CHK_DAMAGED;
+	if (v->damaged && v->jrepair)
+		out->flags |= NGC_CHK_JOURNAL_REPAIR;
 	if (vol->vol_flags & VOLUME_IS_DIRTY)
 		out->flags |= NGC_CHK_DIRTY;
 	if (((vol->vol_flags & VOLUME_IS_DIRTY) && (vol->keep_dirty || !rw)) || v->damaged || NVolErrors(vol))
@@ -6115,7 +6138,8 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	r = kzalloc(sizeof(*r), GFP_KERNEL);
 	if (!r)
 		return -ENOMEM;
-	err = ngc_fsck_ex(vol, v->bdev, r, fix && rw && !v->damaged && !NVolErrors(vol));
+	err = ngc_fsck_ex(vol, v->bdev, r, fix && rw && !v->damaged && !NVolErrors(vol) ? NGC_FSCK_FIX :
+			  !fix && (flags & NGC_CHECK_DEFER_MARKS) ? NGC_FSCK_DEFER_MARKS : 0);
 	if (!err && NGC_FSCK_REPAIRABLE(r)) {
 		if (r->fatal)
 			out->flags |= NGC_CHK_STALE_ONLY;
@@ -6145,9 +6169,13 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 				/* The first repair that failed: what blocks (the check below starts afresh). */
 				if (r->rwhy[0] && !rwhy[0])
 					strscpy(rwhy, r->rwhy, sizeof(rwhy));
-				/* After a rebuild, moves into a found directory or lost blocks written again empty: another run. */
+				/*
+				 * After a rebuild, moves into a found directory or lost blocks written again empty: another run.  Also
+				 * after stale names were removed (a record they held the names of is an orphan only now, see
+				 * ngc_mark_unmarked).
+				 */
 				if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts && !r->cut_pasts &&
-				    !r->two_parent_cut)
+				    !r->two_parent_cut && !r->dropped_entries)
 					break;
 			}
 			if (!err)
@@ -6322,9 +6350,13 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 			strscpy(rwhy, r->rwhy, sizeof(rwhy));
 		if (err && !r->repair_errors)
 			r->repair_errors = 1;
-		/* After a rebuild, moves into a found directory or lost blocks written again empty (maybe an empty leaf): another run. */
+		/*
+		 * After a rebuild, moves into a found directory or lost blocks written again empty (maybe an empty leaf): another run.
+		 * Also after stale names were removed: a record whose names were still held by stale entries for an older use of it
+		 * (same names, another sequence number) counted as entered in this run, and is an orphan only now.
+		 */
 		if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts && !r->cut_pasts &&
-		    !r->two_parent_cut)
+		    !r->two_parent_cut && !r->dropped_entries)
 			break;
 	}
 	if (!err)
