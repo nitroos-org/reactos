@@ -319,6 +319,8 @@ void ngc_set_dio_drain(ngc_vol *v, void (*fn)(void *ctx), void *ctx);
 /* The narrowed wait of a cluster free: only for transfers touching the device bytes [off, off + len); same context as above. */
 void ngc_set_dio_drain_range(ngc_vol *v, void (*fn)(void *ctx, unsigned long long off, unsigned long long len), void *ctx);
 int ngc_set_size(ngc_vol *v, ngc_node *n, unsigned long long newsize);
+/* 0 when the stream can grow to @newsize, -ENOSPC when that needs more clusters than the volume has free; changes nothing. */
+int ngc_grow_check(ngc_vol *v, ngc_node *n, unsigned long long newsize);
 /* Frees the clusters ngc_set_size allocated ahead of the size (the stream's last close); 0 when there are none. */
 int ngc_trim_alloc(ngc_vol *v, ngc_node *n);
 int ngc_set_info(ngc_vol *v, ngc_node *n, const long long times[4], unsigned int attrs, unsigned int attrs_mask);
