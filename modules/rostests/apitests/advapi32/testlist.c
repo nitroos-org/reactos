@@ -241,6 +241,7 @@ extern void func_ServiceTriggerPrivileges(void);
 extern void func_Saferi(void);
 extern void func_SecurityAccessMask(void);
 extern void func_Win10Exports(void);
+extern void func_TreeSetNamedSecurityInfo(void);
 extern void func_ControlServiceEx(void);
 extern void func_LsaLookupSids2(void);
 
@@ -484,6 +485,7 @@ const struct test winetest_testlist[] =
     { "Saferi", func_Saferi },
     { "SecurityAccessMask", func_SecurityAccessMask },
     { "Win10Exports", func_Win10Exports },
+    { "TreeSetNamedSecurityInfo", func_TreeSetNamedSecurityInfo },
     { "ControlServiceEx", func_ControlServiceEx },
     { "LsaLookupSids2", func_LsaLookupSids2 },
     { 0, 0 }

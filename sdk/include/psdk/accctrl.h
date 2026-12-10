@@ -422,6 +422,11 @@ typedef struct _FN_OBJECT_MGR_FUNCTIONS
     ULONG Placeholder;
 } FN_OBJECT_MGR_FUNCTS, *PFN_OBJECT_MGR_FUNCTS;
 
+/* dwAction of TreeSetNamedSecurityInfo */
+#define TREE_SEC_INFO_SET                   0x00000001
+#define TREE_SEC_INFO_RESET                 0x00000002
+#define TREE_SEC_INFO_RESET_KEEP_EXPLICIT   0x00000003
+
 typedef enum _PROG_INVOKE_SETTING
 {
     ProgressInvokeNever = 1,
