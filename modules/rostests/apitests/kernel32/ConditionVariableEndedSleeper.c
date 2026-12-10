@@ -381,6 +381,38 @@ TestReleasedStack(void)
     DeleteFileW(Marker);
 }
 
+static
+DWORD
+WINAPI
+StackProbe(LPVOID Context)
+{
+    volatile ULONG_PTR Local = 0;
+
+    *(volatile ULONG_PTR **)Context = &Local;
+    Sleep(INFINITE);
+    return 0;
+}
+
+/* Whether TerminateThread releases the stack of the thread it ends (a thread that does not touch any variable) */
+static
+BOOL
+TerminatedStackIsReleased(void)
+{
+    MEMORY_BASIC_INFORMATION Info;
+    PVOID Address = NULL;
+    HANDLE Thread = CreateThread(NULL, 0, StackProbe, &Address, 0, NULL);
+
+    Sleep(SETTLE_MS);
+    if (!Thread || !Address || !TerminateThread(Thread, 1) || WaitForSingleObject(Thread, 5000) != WAIT_OBJECT_0)
+    {
+        if (Thread)
+            CloseHandle(Thread);
+        return TRUE;
+    }
+    CloseHandle(Thread);
+    return !VirtualQuery(Address, &Info, sizeof(Info)) || Info.State != MEM_COMMIT;
+}
+
 START_TEST(ConditionVariableEndedSleeper)
 {
     char **Argv;
@@ -395,6 +427,14 @@ START_TEST(ConditionVariableEndedSleeper)
 
     /* First: the rows in child processes, which a fault cannot end */
     TestReleasedStack();
+
+    /* The rows below end sleepers with TerminateThread in this process. Where that releases the thread's stack (every
+       Windows; a 32-bit process here) the next wake faults, as on Windows: they only run where the stack stays */
+    if (TerminatedStackIsReleased())
+    {
+        skip("the stack of a thread ended by TerminateThread is released: the in-process ended-sleeper rows would fault\n");
+        return;
+    }
     TestEndedSleeper(FALSE);
     TestEndedSleeper(TRUE);
     TestReusedId();
