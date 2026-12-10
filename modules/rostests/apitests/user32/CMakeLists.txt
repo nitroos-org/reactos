@@ -24,6 +24,7 @@ list(APPEND SOURCE
     CreateDialog.c
     CreateIconFromResourceEx.c
     CreateWindowEx.c
+    CreateWindowAtomNotRegistered.c
     DdeDataWithoutHandle.c
     DeferWindowPos.c
     DestroyCursorIcon.c
