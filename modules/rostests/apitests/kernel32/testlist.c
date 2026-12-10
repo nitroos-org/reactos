@@ -42,6 +42,7 @@ extern void func_IocpCancelStatus(void);
 extern void func_IocpThreadExit(void);
 extern void func_IoCompletionWait(void);
 extern void func_TerminateProcessWait(void);
+extern void func_TerminateThreadStack(void);
 extern void func_TerminateProcessExitCode(void);
 extern void func_ApplicationRestart(void);
 extern void func_AppModel(void);
@@ -391,6 +392,7 @@ const struct test winetest_testlist[] =
     { "IocpThreadExit",              func_IocpThreadExit },
     { "IoCompletionWait",            func_IoCompletionWait },
     { "TerminateProcessWait",        func_TerminateProcessWait },
+    { "TerminateThreadStack",        func_TerminateThreadStack },
     { "TerminateProcessExitCode",    func_TerminateProcessExitCode },
     { "ApplicationRestart",          func_ApplicationRestart },
     { "AppModel",                    func_AppModel },
