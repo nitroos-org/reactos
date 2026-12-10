@@ -566,6 +566,16 @@ NtGdiLineTo(HDC  hDC,
     rcLockRect.right += dc->ptlDCOrig.x;
     rcLockRect.bottom += dc->ptlDCOrig.y;
 
+    /* An end point outside the 28-bit coordinate space [MIN_COORD, MAX_COORD] (measured on Windows
+     * at 2e9, where the call fails and draws nothing; the exact boundary of LineTo is not measured) */
+    if (!PATH_IsPathOpen(dc->dclevel) &&
+        (rcLockRect.right < MIN_COORD || rcLockRect.right > MAX_COORD ||
+         rcLockRect.bottom < MIN_COORD || rcLockRect.bottom > MAX_COORD))
+    {
+        DC_UnlockDc(dc);
+        return FALSE;
+    }
+
     /* What the line writes is added by IntGdiLineTo (a redirected window presents only that) */
     DC_vPrepareDCsForBlitEx(dc, &rcLockRect, NULL, NULL, DCPREP_ACCUM_DEST);
 
