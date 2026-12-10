@@ -38,6 +38,9 @@
 #include <wine/irot.h>
 #include <sddl.h>
 #include <rpcdcep.h>
+#ifdef __REACTOS__
+#include <reactos/rosrpcendpoint.h>
+#endif
 #include "dcomlaunch_c.h"
 #endif
 
@@ -2541,16 +2544,20 @@ void rpc_start_remoting(struct apartment *apt)
         RPC_STATUS status;
 #ifdef __REACTOS__
         PSECURITY_DESCRIPTOR endpoint_sd = com_access_descriptor ? rpc_endpoint_descriptor() : NULL;
+        RPC_POLICY policy = { sizeof(policy), endpoint_sd ? ROS_RPC_C_COM_ENDPOINT : 0, 0 };
 #endif
 
         get_rpc_endpoint(endpoint, &apt->oxid);
 
 #ifdef __REACTOS__
-        status = RpcServerUseProtseqEpW(
+        /* An endpoint made from the access permission of the process can admit callers that the default one does not:
+           the interfaces of the process that are not COM's are not for those (see rosrpcendpoint.h) */
+        status = RpcServerUseProtseqEpExW(
             rpctransportW,
             RPC_C_PROTSEQ_MAX_REQS_DEFAULT,
             endpoint,
-            endpoint_sd);
+            endpoint_sd,
+            &policy);
         if (endpoint_sd)
             LocalFree(endpoint_sd);
 #else
