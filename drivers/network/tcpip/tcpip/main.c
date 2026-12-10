@@ -261,8 +261,7 @@ NTSTATUS TiCreateFileObject(
             if ((EaInfo->EaValueLength < sizeof(TA_IP6_ADDRESS)) ||
                 (Address->Address[0].AddressLength < TDI_ADDRESS_LENGTH_IP6) ||
                 (DeviceObject != TCPDeviceObject && DeviceObject != UDPDeviceObject &&
-                 DeviceObject != RawIPDeviceObject) ||
-                !TCPIpv6Enabled)
+                 DeviceObject != RawIPDeviceObject))
             {
                 TI_DbgPrint(MIN_TRACE, ("IPv6 address refused (length %u, device %p).\n",
                                         EaInfo->EaValueLength, DeviceObject));
@@ -1423,9 +1422,7 @@ DriverEntry(
         return Status;
     }
 
-    /* The ICMPv6 echo device (\Device\Ip6, Icmp6CreateFile) exists only with IPv6 on (TCPStartup read the switch);
-       without it Icmp6CreateFile fails as before. Not having it is no reason to fail the driver */
-    if (TCPIpv6Enabled)
+    /* The ICMPv6 echo device (\Device\Ip6, Icmp6CreateFile). Not having it is no reason to fail the driver */
     {
         UNICODE_STRING strIp6DeviceName = RTL_CONSTANT_STRING(L"\\Device\\Ip6");
 

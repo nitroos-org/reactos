@@ -228,7 +228,7 @@ static
 BOOLEAN
 Iid6Applies(struct netif *netif)
 {
-    return TCPIpv6Enabled && TCP6RandomizeIdentifiers && netif->hwaddr_len == 6;
+    return TCP6RandomizeIdentifiers && netif->hwaddr_len == 6;
 }
 
 /* TCPInterfaceInit6 (core lock held): the link-local address of an Ethernet interface, tentative.
@@ -1052,7 +1052,7 @@ Iid6LoadSecret(VOID)
     ZwClose(Key);
 }
 
-/* TCPReadIpv6Switch, with IPv6 on, before any interface registers (PASSIVE_LEVEL) */
+/* TCPReadIpv6DisabledComponents, with IPv6 on, before any interface registers (PASSIVE_LEVEL) */
 VOID
 TCP6ReadIdentifierSettings(VOID)
 {

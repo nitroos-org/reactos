@@ -395,9 +395,6 @@ DispAddressConfig6(PIRP Irp, PIO_STACK_LOCATION IrpSp)
         return STATUS_INVALID_PARAMETER;
     RtlCopyMemory(&Request, Irp->AssociatedIrp.SystemBuffer, sizeof(Request));
 
-    if (!TCPIpv6Enabled)
-        return STATUS_NOT_SUPPORTED;
-
     Status = Addr6CheckRequest(&Request, &Address);
     if (!NT_SUCCESS(Status))
         return Status;

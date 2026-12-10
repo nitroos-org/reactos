@@ -244,15 +244,14 @@ VOID TCPApplyAddressFileOptions(PADDRESS_FILE AddressFile, PCONNECTION_ENDPOINT 
 VOID
 TCPUpdateInterfaceLinkStatus(PIP_INTERFACE IF);
 
-/* IPv6 (ip/transport/tcp/if6.c): the stack is up (loopback IPv6, AF_INET6 sockets) whatever DisabledComponents says;
-   always TRUE after TCPReadIpv6Switch, kept as the one gate the IPv6 code tests */
-extern BOOLEAN TCPIpv6Enabled;
+/* IPv6 (ip/transport/tcp/if6.c): the stack is always up (loopback IPv6, AF_INET6 sockets) whatever
+   DisabledComponents says. */
 /* IPv6 is on the non-loopback interfaces too: Tcpip6\Parameters\DisabledComponents without the
    0x10 bit (0xFF has it). FALSE leaves IPv6 on the loopback interface only (::1) */
 extern BOOLEAN TCPIpv6Links;
 
 VOID
-TCPReadIpv6Switch(VOID);
+TCPReadIpv6DisabledComponents(VOID);
 
 VOID
 TCPInterfaceInit6(PIP_INTERFACE IF);

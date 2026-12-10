@@ -353,13 +353,6 @@ TCPQueryIpv6Ra(PVOID Out, ULONG OutSize)
     ULONGLONG Now;
     BOOLEAN Fits = (Out != NULL && OutSize >= sizeof(*Header));
 
-    if (!TCPIpv6Enabled)
-    {
-        if (Fits)
-            RtlZeroMemory(Header, sizeof(*Header));
-        return sizeof(*Header);
-    }
-
     LOCK_TCPIP_CORE();
     Now = Ra6Now();
 
