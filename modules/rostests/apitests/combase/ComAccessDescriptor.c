@@ -80,6 +80,14 @@ static const struct { const char *name; const char *dacl; } Variants[] =
     { "deny2",   "D:(D;;0x2;;;" PACKAGE_A ")(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)" },
     { "deny8",   "D:(D;;0x8;;;" PACKAGE_A ")(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)" },
     { "deny3",   "D:(D;;0x3;;;" PACKAGE_A ")(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)" },
+    /* A label above Medium keeps an AppContainer out; so does one that an inherit-only label entry of Medium comes
+       before (the access check passes over that entry) */
+    { "achigh",  "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;HI)" },
+    { "acio",    "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;IO;NX;;;ME)(ML;;NX;;;HI)" },
+    /* ALL APPLICATION PACKAGES with COM_RIGHTS_EXECUTE_LOCAL only: not COM_RIGHTS_EXECUTE, so not on the endpoint */
+    { "execlocal", "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;DC;;;AC)S:(ML;;NX;;;LW)" },
+    /* Only SYSTEM: the process's own user is not named (a call from another apartment of the process) */
+    { "sysonly", "D:(A;;CCDC;;;SY)" },
 };
 
 static BOOL UserSid(char **Text)
@@ -166,15 +174,16 @@ static void Server(const char *Variant)
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Object)) || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Out)))
         ExitProcess(0xe1);
-    /* "late": the descriptor of "all", given only after the first marshal (the endpoint is the default one then) */
-    Late = !strcmp(Variant, "late");
+    /* "late": the descriptor of "all", given only after the first marshal (the endpoint is the default one then);
+       "latenolabel": that of "nolabel" */
+    Late = !strncmp(Variant, "late", 4);
     if (Late)
     {
         hr = CoMarshalInterface(Out, &IID_IStream, (IUnknown *)Object, MSHCTX_LOCAL, NULL, MSHLFLAGS_TABLESTRONG);
         if (FAILED(hr))
             ExitProcess(hr);
     }
-    Sd = VariantDescriptor(Late ? "all" : Variant, FORM_ABSOLUTE);
+    Sd = VariantDescriptor(!Late ? Variant : !strcmp(Variant, "latenolabel") ? "nolabel" : "all", FORM_ABSOLUTE);
     if (Sd)
     {
         hr = CoInitializeSecurity(Sd, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IDENTIFY, NULL, EOAC_NONE,
@@ -239,6 +248,48 @@ static HRESULT InitSecurity(PSECURITY_DESCRIPTOR Sd)
                                 NULL);
 }
 
+/* The "all" descriptor whose SACL holds one label entry with a SID of no sub-authority (S-1-16) */
+static PSECURITY_DESCRIPTOR ZeroLabelDescriptor(void)
+{
+    static ULONG_PTR AclBuffer[16];
+    PSECURITY_DESCRIPTOR Sd = VariantDescriptor("all", FORM_ABSOLUTE);
+    struct { ACE_HEADER Header; ACCESS_MASK Mask; BYTE Sid[8]; } Ace =
+        { { SYSTEM_MANDATORY_LABEL_ACE_TYPE, 0, sizeof(Ace) }, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+          { SID_REVISION, 0, 0, 0, 0, 0, 0, 16 } };
+
+    if (!Sd || !InitializeAcl((PACL)AclBuffer, sizeof(AclBuffer), ACL_REVISION) ||
+        !AddAce((PACL)AclBuffer, ACL_REVISION, MAXDWORD, &Ace, sizeof(Ace)) ||
+        !SetSecurityDescriptorSacl(Sd, TRUE, (PACL)AclBuffer, FALSE))
+        ExitProcess(0x5c);
+    return Sd;
+}
+
+struct inproc_call
+{
+    IStream *Marshaled;
+    HRESULT Result;
+};
+
+/* Another apartment of the same process: unmarshals the stream and writes one byte to it */
+static DWORD WINAPI InprocThread(void *Param)
+{
+    struct inproc_call *Call = Param;
+    LARGE_INTEGER Zero = { { 0 } };
+    IStream *Remote = NULL;
+    ULONG Written;
+
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    IStream_Seek(Call->Marshaled, Zero, STREAM_SEEK_SET, NULL);
+    Call->Result = CoUnmarshalInterface(Call->Marshaled, &IID_IStream, (void **)&Remote);
+    if (SUCCEEDED(Call->Result))
+    {
+        Call->Result = IStream_Write(Remote, "x", 1, &Written);
+        IStream_Release(Remote);
+    }
+    CoUninitialize();
+    return 0;
+}
+
 /* One process, one sequence of CoInitializeSecurity calls: the result of each as a line of hex on stdout */
 static void InitCase(const char *Case)
 {
@@ -266,6 +317,29 @@ static void InitCase(const char *Case)
         hr[0] = InitSecurity(VariantDescriptor("all", FORM_RELATIVE));
     else if (!strcmp(Case, "noowner"))
         hr[0] = InitSecurity(VariantDescriptor("all", FORM_NO_OWNER));
+    else if (!strcmp(Case, "zerolabel"))
+        hr[0] = InitSecurity(ZeroLabelDescriptor());
+    else if (!strcmp(Case, "inproc"))
+    {
+        /* a descriptor that does not name the process's user: a call from another apartment of the process passes */
+        struct inproc_call Call = { NULL, E_FAIL };
+        HANDLE Thread;
+
+        hr[0] = InitSecurity(VariantDescriptor("sysonly", FORM_ABSOLUTE));
+        if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Object)) || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Out)))
+            ExitProcess(0xe1);
+        hr[1] = CoMarshalInterface(Out, &IID_IStream, (IUnknown *)Object, MSHCTX_LOCAL, NULL, MSHLFLAGS_TABLESTRONG);
+        if (SUCCEEDED(hr[1]))
+        {
+            Call.Marshaled = Out;
+            Thread = CreateThread(NULL, 0, InprocThread, &Call, 0, NULL);
+            if (!Thread || WaitForSingleObject(Thread, CHILD_WAIT) != WAIT_OBJECT_0)
+                ExitProcess(0xe6);
+            CloseHandle(Thread);
+            hr[1] = Call.Result;
+        }
+        Count = 2;
+    }
     else
         hr[0] = InitSecurity(VariantDescriptor(Case, FORM_ABSOLUTE));
     for (i = 0; i < Count; i++)
@@ -311,6 +385,23 @@ static void RpcClient(const char *Endpoint)
     }
     RpcBindingFree(&Binding);
     ExitProcess(Status);
+}
+
+/* Opens the pipe of the ncalrpc endpoint as the RPC runtime does: the exit code is 0 or the error of the open */
+static void PipeClient(const char *Endpoint)
+{
+    char *Name = malloc(strlen(Endpoint) + 32);
+    HANDLE Pipe;
+    DWORD Error;
+
+    sprintf(Name, "\\\\.\\pipe\\lrpc\\%s", Endpoint);
+    Pipe = CreateFileA(Name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    if (Pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeA(Name, 5000))
+        Pipe = CreateFileA(Name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    Error = Pipe == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    if (Pipe != INVALID_HANDLE_VALUE)
+        CloseHandle(Pipe);
+    ExitProcess(Error);
 }
 
 /* The client: unmarshals the stream and writes one byte to it; the exit code is the HRESULT of the first failure */
@@ -541,6 +632,10 @@ static void TestInitSecurity(const char *Exe)
         { "deny2",    1, { E_INVALIDARG } },
         { "deny8",    1, { E_INVALIDARG } },
         { "deny3",    1, { S_OK } },
+        /* A label entry whose SID has no sub-authority is not a label: the call succeeds (it does not end the process) */
+        { "zerolabel", 1, { S_OK } },
+        /* A descriptor that names only SYSTEM: another apartment of the same process still calls the object */
+        { "inproc",   2, { S_OK, S_OK } },
     };
     ULONG Results[2];
     int i, j, Count;
@@ -622,6 +717,76 @@ static void TestVariant(const char *Exe, const char *Variant, HANDLE TokenA, HAN
     StopServer(&Server);
 }
 
+/* The integrity level of this program's token, 0 if it cannot be read */
+static DWORD OwnLevel(void)
+{
+    union { TOKEN_MANDATORY_LABEL Label; BYTE Buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE]; } Label;
+    HANDLE Token;
+    DWORD Len, Level = 0;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return 0;
+    if (GetTokenInformation(Token, TokenIntegrityLevel, &Label, sizeof(Label), &Len) &&
+        *GetSidSubAuthorityCount(Label.Label.Label.Sid))
+        Level = *GetSidSubAuthority(Label.Label.Label.Sid, *GetSidSubAuthorityCount(Label.Label.Label.Sid) - 1);
+    CloseHandle(Token);
+    return Level;
+}
+
+/* The label and the entries that decide the endpoint and the check of each call, client by client: TRUE where the
+   COM call is allowed; Pipe is the result of opening the endpoint's pipe as AppContainer A */
+static void TestEndpointRows(const char *Exe, HANDLE TokenA, HANDLE TokenB, HANDLE TokenLow, HANDLE TokenUntrusted)
+{
+    static const struct
+    {
+        const char *Variant;
+        BOOL Same, A, B, Low, Untrusted;
+        DWORD Pipe;
+        BOOL High;
+    } Rows[] =
+    {
+        { "all",         TRUE,  TRUE,  TRUE,  TRUE,  FALSE, 0,                   FALSE },
+        { "achigh",      TRUE,  FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, TRUE },
+        { "acio",        TRUE,  FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, TRUE },
+        { "execlocal",   TRUE,  FALSE, FALSE, TRUE,  FALSE, ERROR_ACCESS_DENIED, FALSE },
+        { "latenolabel", TRUE,  FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, FALSE },
+        { "sysonly",     FALSE, FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, FALSE },
+    };
+    struct server Server;
+    const char *Variant;
+    DWORD Code;
+    int i;
+
+    for (i = 0; i < ARRAYSIZE(Rows); i++)
+    {
+        Variant = Rows[i].Variant;
+        if (Rows[i].High && OwnLevel() < SECURITY_MANDATORY_HIGH_RID)
+        {
+            skip("%s: this program is below High integrity\n", Variant);
+            continue;
+        }
+        if (!StartServer(&Server, Exe, Variant))
+        {
+            ok(0, "%s: the server did not start\n", Variant);
+            continue;
+        }
+        Code = RunClient(NULL, Exe, "client", Server.Hex);
+        if (Rows[i].Same) ALLOWED(Code, "a client with the same token"); else REFUSED(Code, "a client with the same token");
+        Code = RunClient(TokenA, Exe, "client", Server.Hex);
+        if (Rows[i].A) ALLOWED(Code, "AppContainer A"); else REFUSED(Code, "AppContainer A");
+        Code = RunClient(TokenB, Exe, "client", Server.Hex);
+        if (Rows[i].B) ALLOWED(Code, "AppContainer B"); else REFUSED(Code, "AppContainer B");
+        Code = RunClient(TokenLow, Exe, "client", Server.Hex);
+        if (Rows[i].Low) ALLOWED(Code, "Low integrity"); else REFUSED(Code, "Low integrity");
+        Code = RunClient(TokenUntrusted, Exe, "client", Server.Hex);
+        if (Rows[i].Untrusted) ALLOWED(Code, "Untrusted integrity"); else REFUSED(Code, "Untrusted integrity");
+        Code = RunClient(TokenA, Exe, "pipe", Server.Endpoint);
+        ok(Code == Rows[i].Pipe, "%s: the pipe of the endpoint, AppContainer A: got %lu, expected %lu\n", Variant, Code,
+           Rows[i].Pipe);
+        StopServer(&Server);
+    }
+}
+
 START_TEST(ComAccessDescriptor)
 {
     static const char *Order[] = { "none", "all", "noac", "nolabel", "denya", "onlyb", "aconly", "late" };
@@ -638,6 +803,8 @@ START_TEST(ComAccessDescriptor)
         RpcClient(Argv[3]);
     if (Argc >= 4 && !strcmp(Argv[2], "init"))
         InitCase(Argv[3]);
+    if (Argc >= 4 && !strcmp(Argv[2], "pipe"))
+        PipeClient(Argv[3]);
 
     GetModuleFileNameA(NULL, Exe, MAX_PATH);
     TokenA = LowboxToken(PACKAGE_A);
@@ -652,6 +819,7 @@ START_TEST(ComAccessDescriptor)
 
     for (i = 0; i < ARRAYSIZE(Order); i++)
         TestVariant(Exe, Order[i], TokenA, TokenB, TokenLow, TokenUntrusted);
+    TestEndpointRows(Exe, TokenA, TokenB, TokenLow, TokenUntrusted);
     TestInitSecurity(Exe);
 
     CloseHandle(TokenA);
