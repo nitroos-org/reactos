@@ -756,10 +756,18 @@ NTSTATUS deleteIpAddress( ULONG NteContext )
   HANDLE tcpFile;
   NTSTATUS status = openTcpFile( &tcpFile, FILE_READ_DATA | FILE_WRITE_DATA );
   IO_STATUS_BLOCK Iosb;
+  USHORT Context = (USHORT)NteContext;
 
   TRACE("Called.\n");
 
   if( !NT_SUCCESS(status) ) return status;
+
+  /* The stack takes the context as 16 bits: a number that is wider names no context, it must not name the one that
+     its low 16 bits are */
+  if( NteContext != Context ) {
+      closeTcpFile( tcpFile );
+      return STATUS_UNSUCCESSFUL;
+  }
 
   status = NtDeviceIoControlFile( tcpFile,
                                   NULL,
@@ -767,8 +775,8 @@ NTSTATUS deleteIpAddress( ULONG NteContext )
                                   NULL,
                                   &Iosb,
                                   IOCTL_DELETE_IP_ADDRESS,
-                                  &NteContext,
-                                  sizeof(USHORT),
+                                  &Context,
+                                  sizeof(Context),
                                   NULL,
                                   0 );
 
