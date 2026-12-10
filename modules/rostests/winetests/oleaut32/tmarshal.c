@@ -3790,6 +3790,112 @@ static void test_marshal_dispinterface(void)
     ok(!ref, "Got outstanding refcount %ld.\n", ref);
 }
 
+static HRESULT WINAPI DerivedIface_QueryInterface(ITestDerivedIface *iface, REFIID riid, void **ppv)
+{
+    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_ITestBaseIface) ||
+        IsEqualGUID(riid, &IID_ITestDerivedIface))
+    {
+        *ppv = iface;
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI DerivedIface_AddRef(ITestDerivedIface *iface)
+{
+    return 2;
+}
+
+static ULONG WINAPI DerivedIface_Release(ITestDerivedIface *iface)
+{
+    return 1;
+}
+
+static HRESULT WINAPI DerivedIface_basefn(ITestDerivedIface *iface, int *ret)
+{
+    *ret = 0x1234;
+    return S_OK;
+}
+
+static HRESULT WINAPI DerivedIface_derivedfn(ITestDerivedIface *iface, int value, int *ret)
+{
+    *ret = value + 1;
+    return S_OK;
+}
+
+static const ITestDerivedIfaceVtbl DerivedIfaceVtbl =
+{
+    DerivedIface_QueryInterface,
+    DerivedIface_AddRef,
+    DerivedIface_Release,
+    DerivedIface_basefn,
+    DerivedIface_derivedfn
+};
+
+static ITestDerivedIface DerivedIface = { &DerivedIfaceVtbl };
+
+/* An interface marshaled by the type library marshaler whose base interface (from the same type library) has no
+   Interface key of its own: the proxy and the stub of the base come from the type library. */
+static void test_marshal_unregistered_base(void)
+{
+    static const char base_key[] = "{3f7e06fe-0bce-46f0-8b7d-3a68393c7970}";
+    static const LARGE_INTEGER ullZero;
+    REGSAM views[] = { 0, KEY_WOW64_32KEY, KEY_WOW64_64KEY };
+    ITestDerivedIface *proxy = NULL;
+    IStream *stream;
+    HANDLE thread;
+    HKEY key;
+    DWORD tid;
+    HRESULT hr;
+    int ret, i;
+
+    for (i = 0; i < ARRAY_SIZE(views); i++)
+    {
+        if (!RegOpenKeyExA(HKEY_CLASSES_ROOT, "Interface", 0, KEY_ALL_ACCESS | views[i], &key))
+        {
+            static const char *subkeys[] = { "\\ProxyStubClsid32", "\\ProxyStubClsid", "\\TypeLib", "" };
+            char name[128];
+            int j;
+
+            for (j = 0; j < ARRAY_SIZE(subkeys); j++)
+            {
+                strcpy(name, base_key);
+                strcat(name, subkeys[j]);
+                RegDeleteKeyA(key, name);
+            }
+            RegCloseKey(key);
+        }
+    }
+    ok(RegOpenKeyExA(HKEY_CLASSES_ROOT, "Interface\\{3f7e06fe-0bce-46f0-8b7d-3a68393c7970}", 0, KEY_READ, &key) ==
+       ERROR_FILE_NOT_FOUND, "the key of the base interface is still there\n");
+    ok(!RegOpenKeyExA(HKEY_CLASSES_ROOT, "Interface\\{3f7e06fe-0bce-46f0-8b7d-3a68393c7971}", 0, KEY_READ, &key),
+       "the key of the derived interface is missing\n");
+    RegCloseKey(key);
+
+    hr = CreateStreamOnHGlobal(NULL, TRUE, &stream);
+    ok_ole_success(hr, CreateStreamOnHGlobal);
+    tid = start_host_object(stream, &IID_ITestDerivedIface, (IUnknown *)&DerivedIface, MSHLFLAGS_NORMAL, &thread);
+
+    IStream_Seek(stream, ullZero, STREAM_SEEK_SET, NULL);
+    hr = CoUnmarshalInterface(stream, &IID_ITestDerivedIface, (void **)&proxy);
+    ok(hr == S_OK, "CoUnmarshalInterface returned %#lx\n", hr);
+    IStream_Release(stream);
+    if (SUCCEEDED(hr))
+    {
+        ret = 0;
+        hr = ITestDerivedIface_basefn(proxy, &ret);
+        ok(hr == S_OK, "basefn returned %#lx\n", hr);
+        ok(ret == 0x1234, "basefn gave %#x\n", ret);
+        ret = 0;
+        hr = ITestDerivedIface_derivedfn(proxy, 41, &ret);
+        ok(hr == S_OK, "derivedfn returned %#lx\n", hr);
+        ok(ret == 42, "derivedfn gave %d\n", ret);
+        ITestDerivedIface_Release(proxy);
+    }
+    end_host_object(tid, thread);
+}
+
 START_TEST(tmarshal)
 {
     HRESULT hr;
@@ -3810,6 +3916,7 @@ START_TEST(tmarshal)
     test_libattr();
     test_external_connection();
     test_marshal_dispinterface();
+    test_marshal_unregistered_base();
 
     hr = UnRegisterTypeLib(&LIBID_TestTypelib, 2, 5, LOCALE_NEUTRAL,
                            sizeof(void*) == 8 ? SYS_WIN64 : SYS_WIN32);

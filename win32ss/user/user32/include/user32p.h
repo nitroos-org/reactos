@@ -96,6 +96,15 @@ VOID FASTCALL MessageCleanup(VOID);
  */
 LONG FASTCALL IntSwallowedFaultFilter(PCSTR Kind, ULONG Detail, PEXCEPTION_POINTERS ExceptionInfo);
 
+/*
+ * Exception filter around a procedure that the kernel called back into the process (hook, WinEvent and
+ * SendMessageCallback completion procedures, the window procedure of a message sent from another thread). The fault
+ * is not given to the handlers of the code the thread was running when the kernel called back: the unhandled-exception
+ * filter of the process sees it, and unless that filter resumes execution the process ends with
+ * STATUS_FATAL_USER_CALLBACK_EXCEPTION. It never returns EXCEPTION_EXECUTE_HANDLER or EXCEPTION_CONTINUE_SEARCH.
+ */
+LONG FASTCALL IntCallbackFaultFilter(PCSTR Kind, ULONG Detail, PEXCEPTION_POINTERS ExceptionInfo);
+
 /* definitions for misc.c */
 VOID WINAPI UserSetLastError(IN DWORD dwErrCode);
 VOID WINAPI UserSetLastNTError(IN NTSTATUS Status);
