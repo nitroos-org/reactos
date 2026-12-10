@@ -178,8 +178,9 @@ NTSTATUS Wow64Continue(const WOW64_CONTEXT *Context, BOOLEAN TestAlert)
             if (TestAlert) NtTestAlert();
             return STATUS_SUCCESS;
         }
-        /* From here to NtContinue the area is read, not changed: it is the guest at its call */
-        InterlockedExchange(&Cpu->InTransition, WOW64_TRANSITION_SAVED);
+        /* From here to NtContinue the area is read, not changed: it is the guest at its call. The result is built
+         * from it: a context write meanwhile would be lost, and is refused */
+        InterlockedExchange(&Cpu->InTransition, WOW64_TRANSITION_SAVED_READONLY);
         Wow64CpuToContext(&Merged, Cpu);
         Wow64CopyContext(&Merged, Context, Groups);
         if ((Groups & 8) && !(Groups & 32))
@@ -208,37 +209,46 @@ NTSTATUS Wow64Continue(const WOW64_CONTEXT *Context, BOOLEAN TestAlert)
     }
     if (Apc && Context == Apc->Guest)
     {
+        WOW64_CPU_STATE *Previous = Apc->Previous;
+
         /* Return through the interrupted native syscall before leaving its
          * translator. It owns temporaries which must remain alive for APCs.
-         * This frame is not changed any more (the guest is at its NtContinue);
-         * the interrupted one is, and is refused until the guest is back in it. */
+         * This area holds the guest at its NtContinue, which replaces it: a
+         * context write may land in it (SAVED). The frame is not delivered
+         * again from here on: the kernel's value in it goes (psctx.c). */
         InterlockedExchange(&Cpu->InTransition, WOW64_TRANSITION_SAVED);
-        InterlockedExchange(&Apc->Previous->InTransition, 1);
-        Apc->Previous->FsRedirectionDisabled = Cpu->FsRedirectionDisabled;
-        Wow64ContextToCpu(Apc->Previous, Context);
-        NtCurrentTeb()->TlsSlots[WOW64_TLS_CPU] = Apc->Previous;
+        Apc->Native->P6Home = 0;
+        /* The interrupted area takes the guest's context while it is not the
+         * thread's area yet (no request reads it half done), and becomes the
+         * thread's area, complete, with the one store to the TLS slot below */
+        Previous->FsRedirectionDisabled = Cpu->FsRedirectionDisabled;
+        Wow64ContextToCpu(Previous, Context);
         if (Apc->Native->SegCs == 0x23)
         {
-            InterlockedExchange(&Apc->Previous->InTransition, 1);
+            InterlockedExchange(&Previous->InTransition, 1);
             Wow64ContextToNative(Apc->Native, Context);
         }
-        else InterlockedExchange(&Apc->Previous->InTransition, Apc->PreviousTransition);
+        else InterlockedExchange(&Previous->InTransition, Apc->PreviousTransition);
         if (HaveXState)
         {
             /* The interrupted native context plus the extended state, in one buffer */
             RtlCopyMemory(Native, Apc->Native, sizeof(CONTEXT));
             Native->ContextFlags |= CONTEXT_XSTATE;
-            return NtContinue(Native, TestAlert);
         }
-        return NtContinue(Apc->Native, TestAlert);
+        else Native = Apc->Native;
+        _ReadWriteBarrier();
+        NtCurrentTeb()->TlsSlots[WOW64_TLS_CPU] = Previous;
+        return NtContinue(Native, TestAlert);
     }
-    /* Until NtContinue the area is read, not changed: it is the guest at its call */
-    InterlockedExchange(&Cpu->InTransition, WOW64_TRANSITION_SAVED);
+    /* Until NtContinue the area is read, not changed: it is the guest at its call, which the NtContinue replaces (a
+     * context write may land in it). A result built from the area above keeps its mark. */
+    if (Context != &Merged) InterlockedExchange(&Cpu->InTransition, WOW64_TRANSITION_SAVED);
     while (Apc && Context->Esp >= Apc->Guest->Esp)
     {
         /* An exception or longjmp can unwind out of an APC instead of
          * returning to its dispatcher. Discard its native simulation frame.
          * The interrupted frame does not hold the guest's context. */
+        Apc->Native->P6Home = 0;
         InterlockedExchange(&Apc->Previous->InTransition, 1);
         Apc->Previous->FsRedirectionDisabled = Cpu->FsRedirectionDisabled;
         Cpu = Apc->Previous;
@@ -282,10 +292,10 @@ static ULONG GuestStackFloor(const TEB32 *Teb32)
 
 /* The native dispatcher supplies its complete interrupted context in R9.
  * Negative routine values encode a guest address; normal native APCs retain
- * the ordinary ntdll dispatch path. The dispatcher calls with RSP at the
- * context, so its P1Home-P4Home are this function's home space and may hold
- * spilled arguments by now: the encoded routine is read from P5Home, where
- * the dispatcher copied it. */
+ * the ordinary ntdll dispatch path. The encoded routine is read from P5Home,
+ * where the dispatcher copied it; the dispatcher calls this function with a
+ * home space of its own, so that P1Home-P4Home keep the APC's arguments for a
+ * second run of the delivery (see below). */
 VOID NTAPI Wow64PrepareForApc(PVOID Arg1, PVOID Arg2, PVOID Arg3, PCONTEXT Native)
 {
     struct
@@ -307,29 +317,28 @@ VOID NTAPI Wow64PrepareForApc(PVOID Arg1, PVOID Arg2, PVOID Arg3, PCONTEXT Nativ
      * interrupted native context. (The native loader reaches no alertable point
      * before wow64.dll takes the thread over, so this guards, it is not a path.) */
     if (!Previous || !Previous->NativeStack || !Wow64ApcDispatcher) return;
-    /* Context APCs must not update either frame while its saved registers
-     * are being cloned or ownership is being transferred to/from it. */
-    Apc.PreviousTransition = InterlockedExchange(&Previous->InTransition, 1);
+    /* Until Wow64CpuRun makes the APC's area the thread's, the guest is where the APC interrupted it: in a service of
+     * Previous (its registers in Previous, the x87/SSE ones it has not saved in the frame), or in its 32-bit code (all
+     * in the frame). A context request meanwhile reads it there, and a write lands there and makes the thread start
+     * this delivery again from the frame (ntoskrnl/ps/amd64/psctx.c): everything up to Wow64CpuRun is a function of
+     * the frame and of Previous, and changes Previous only by completing its x87/SSE part from the frame, which a
+     * second run does not repeat. Previous is not marked. */
+    Apc.PreviousTransition = *(volatile LONG *)&Previous->InTransition;
     if (Native->SegCs != 0x23 && !Previous->FpSaved)
     {
         /* Interrupted in a plain service: the guest's x87/SSE registers are the interrupted context's. The area
-         * takes them (XMM0-XMM5 the service entry saved: the native code may have used them since), so that it
-         * holds the whole context; the return loads them from there, which are the values it would keep. */
-        UCHAR Xmm[6 * 16];
-
-        RtlCopyMemory(Xmm, Previous->ExtendedRegisters + 160, sizeof(Xmm));
-        RtlCopyMemory(Previous->ExtendedRegisters, &Native->FltSave, 512);
-        RtlCopyMemory(Previous->ExtendedRegisters + 160, Xmm, sizeof(Xmm));
+         * takes them, except XMM0-XMM5, which the service entry saved there (the native code may have used them
+         * since), so that it holds the whole context; the return loads them from there, which are the values it
+         * would keep. The area is never half one and half the other: what changes is what a reader takes from
+         * the frame until FpSaved is set. */
+        RtlCopyMemory(Previous->ExtendedRegisters, &Native->FltSave, 160);
+        RtlCopyMemory(Previous->ExtendedRegisters + 256, (PUCHAR)&Native->FltSave + 256, 256);
+        _ReadWriteBarrier();
         Previous->FpSaved = TRUE;
     }
     Cpu = *Previous;
     if (Native->SegCs == 0x23) Wow64NativeToContext(&Context, Native);
-    else
-    {
-        Wow64CpuToContext(&Context, Previous);
-        /* The guest is still in its service, as the area holds it, until the guest dispatcher runs */
-        if (Apc.PreviousTransition == 0) InterlockedExchange(&Previous->InTransition, WOW64_TRANSITION_SAVED);
-    }
+    else Wow64CpuToContext(&Context, Previous);
     /* Carve the APC frame from the guest ESP. Validate ESP against the guest
      * stack in 32-bit arithmetic before forming the pointer (ProbeForWrite is
      * kernel-only here), so a tiny or wild ESP cannot wrap the subtraction or

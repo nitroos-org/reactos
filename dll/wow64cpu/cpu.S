@@ -5,18 +5,6 @@
 EXTERN Wow64Service:QWORD
 
 .code
-PUBLIC Wow64CpuRun
-.PROC Wow64CpuRun
-    sub rsp, 88
-    .allocstack 88
-    .endprolog
-    mov [rcx], rsp
-    mov dword ptr [rcx + 52], 1
-    mov gs:[TeTlsSlots + 8], rcx
-    mov r11, rcx
-    jmp Wow64CpuReturn
-.ENDP
-
 /* The sequences of wow64cpuseq.inc are published in WOW64_LAYER_CODE (wow64.h): a context request that
  * finds the thread in one of them completes or restarts it instead of failing with STATUS_RETRY */
 PUBLIC Wow64CpuDispatch
@@ -36,6 +24,21 @@ PUBLIC Wow64CpuServiceReturn
 Wow64CpuServiceReturn:
     WOW64_SEQ_SERVICE_RESULT
     WOW64_SEQ_SERVICE_COMMIT
+.ENDP
+
+/* Runs the guest with the CPU area in RCX (a new one: a thread's first, or one of an APC or a callback). The area is
+ * the thread's from the store to the TLS slot on; that store is the last instruction before the general return, with
+ * R11 the area already: a context request that finds the thread after it finds it in the Return sequence, which it
+ * restarts with the area (ntoskrnl/ps/amd64/psctx.c), and before it the thread still has the area it had. */
+PUBLIC Wow64CpuRun
+.PROC Wow64CpuRun
+    sub rsp, 88
+    .allocstack 88
+    .endprolog
+    mov [rcx], rsp
+    mov dword ptr [rcx + 52], 1
+    mov r11, rcx
+    mov gs:[TeTlsSlots + 8], rcx
 PUBLIC Wow64CpuReturn
 Wow64CpuReturn:
     WOW64_SEQ_RETURN
