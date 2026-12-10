@@ -188,6 +188,7 @@ list(APPEND SOURCE_KM
 add_library(wdf01000 SHARED ${SOURCE_SHARED} ${SOURCE_KM} wdf01000.rc)
 
 set_module_type(wdf01000 kernelmodedriver)
+# the include directories and definitions of the module are set below; nitro_pdb_types reads them when the symbols package is built
 
 add_cd_file(TARGET wdf01000 DESTINATION reactos/system32/drivers NO_CAB FOR all)
 add_registry_inf(wdf01000_reg.inf)
@@ -224,4 +225,10 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
     target_compile_options(wdf01000
         PRIVATE -Wno-write-strings -Wno-unknown-pragmas -Wno-switch
         PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wno-reorder -Wno-invalid-offsetof -Wno-delete-non-virtual-dtor -Wno-class-memaccess>)
+endif()
+nitro_pdb_types(wdf01000 ${CMAKE_CURRENT_SOURCE_DIR}/pdbtypes.cpp)
+if(TARGET wdf01000_pdbtypes AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # the classes of the framework have virtual functions: GCC writes the debug information of such a class only where its
+    # virtual function table is, unless asked to write it in every object that uses the class
+    target_compile_options(wdf01000_pdbtypes PRIVATE -femit-class-debug-always)
 endif()

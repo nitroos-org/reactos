@@ -18,6 +18,7 @@ target_include_directories(wdfldr
 )
 
 set_module_type(wdfldr kernelmodedriver ENTRYPOINT 0)
+nitro_pdb_types(wdfldr ${CMAKE_CURRENT_SOURCE_DIR}/pdbtypes.c)
 target_link_libraries(wdfldr aux_klib libcntpr ${PSEH_LIB})
 add_importlibs(wdfldr ntoskrnl hal)
 add_pch(wdfldr wdfloader.h SOURCE)
