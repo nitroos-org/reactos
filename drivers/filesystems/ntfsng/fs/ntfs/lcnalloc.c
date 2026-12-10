@@ -764,8 +764,14 @@ switch_to_data1_zone:		search_zone = 2;
 		if (zone == MFT_ZONE || mft_zone_size <= 0) {
 			s64 avail = atomic64_read(&vol->free_clusters);
 
+			/*
+			 * What the calling thread may still take, counted as at the entry of this function (the free count
+			 * already went down by what this search took): delayed allocations, the delete reserve (unless this
+			 * thread removes a name) and clusters freed by uncommitted transactions stay out, so the sweep leaves
+			 * the reserve free as the zone search does.
+			 */
 			if (!is_dealloc)
-				avail -= atomic64_read(&vol->dirty_clusters);
+				avail = ntfs_clusters_avail(vol) - max_t(s64, kshim_resv_state(vol->sb->s_bdev), 0);
 			/*
 			 * The zone search can end here while the clusters still asked for are free: it takes
 			 * the largest free range of a bitmap page even where that lies outside the zone it
