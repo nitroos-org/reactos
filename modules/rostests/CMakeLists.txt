@@ -28,6 +28,9 @@ add_subdirectory(unittests)
 add_subdirectory(win32)
 add_subdirectory(winetestlib)
 add_subdirectory(winetests)
+if(ARCH STREQUAL "i386")
+    add_subdirectory(wow64fixtures)
+endif()
 
 
 ## Extra files needed for the various tests can be added into the "testdata" subdirectory.

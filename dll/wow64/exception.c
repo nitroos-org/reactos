@@ -187,8 +187,11 @@ NTSTATUS Wow64Continue(const WOW64_CONTEXT *Context, BOOLEAN TestAlert)
         /* The flags of the control group are restored along with the integer or the extended registers only */
         if ((Groups & (2 | 32)) == 0) Merged.EFlags = Cpu->EFlags;
         Merged.Eax = Context->Eax;
-        /* The float and debug registers are restored only when the context names them */
-        Merged.ContextFlags = WOW64_CONTEXT_FULL | ((Groups & (8 | 32)) ? 32 : 0) | (Groups & 16);
+        /* The debug registers are restored only when the context names them. The x87/SSE registers are the
+         * context's when it names them, and otherwise the guest's own: the service entry saved them in the CPU
+         * area (FpSaved) and the native code of this layer has used the processor's since, so they are loaded
+         * from the CPU area, not left to whatever the processor holds */
+        Merged.ContextFlags = WOW64_CONTEXT_FULL | (((Groups & (8 | 32)) || Cpu->FpSaved) ? 32 : 0) | (Groups & 16);
         Context = &Merged;
     }
     if ((Flags & WOW64_XSTATE_FLAG) && Wow64XStateEnabled())

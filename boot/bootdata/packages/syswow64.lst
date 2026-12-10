@@ -666,3 +666,6 @@ SysWOW64/WinMetadata/Windows.Storage.Streams.winmd
 SysWOW64/WinMetadata/Windows.System.winmd
 SysWOW64/WinMetadata/Windows.UI.winmd
 SysWOW64/WinMetadata/Windows.UI.Input.winmd
+
+# PE32 fixture of kernel32_apitest Wow64NtContinue (the test runs it from SysWOW64)
+SysWOW64/wow64_ntcont.exe
