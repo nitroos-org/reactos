@@ -430,6 +430,18 @@ START_TEST(ConditionVariableEndedSleeper)
 
     /* The rows below end sleepers with TerminateThread in this process. Where that releases the thread's stack (every
        Windows; a 32-bit process here) the next wake faults, as on Windows: they only run where the stack stays */
+    {
+        BOOL Wow64 = FALSE, Released = TerminatedStackIsReleased();
+
+        /* Only the threads that the exit of their process ends keep their stacks: TerminateThread in a process that goes
+           on releases them, as on Windows (measured). Required in a 32-bit process; a 64-bit thread keeps its stack on
+           ours (a known difference) */
+        IsWow64Process(GetCurrentProcess(), &Wow64);
+        if (Wow64)
+            ok(Released, "TerminateThread kept the stack of the thread it ended in a process that goes on\n");
+        else
+            trace("TerminateThread %s the stack of the thread it ended\n", Released ? "releases" : "keeps");
+    }
     if (TerminatedStackIsReleased())
     {
         skip("the stack of a thread ended by TerminateThread is released: the in-process ended-sleeper rows would fault\n");

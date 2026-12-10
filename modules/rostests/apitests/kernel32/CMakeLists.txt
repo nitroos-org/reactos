@@ -44,6 +44,7 @@ list(APPEND SOURCE
     CalendarInfo.c
     CompareStringEqualPrefix.c
     ConditionVariableEndedSleeper.c
+    ProcessExitThreads.c
     ConsoleCP.c
     CopyFile2.c
     CopyFile2Identity.c
