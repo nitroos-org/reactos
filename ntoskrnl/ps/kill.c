@@ -953,6 +953,43 @@ PspExitThread(IN NTSTATUS ExitStatus)
                                     &Dummy,
                                     MEM_RELEASE);
             }
+            else if (Thread->CreationStackAllocation &&
+                     !(Thread->CrossThreadFlags & CT_ENDED_BY_PROCESS_EXIT_BIT)
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+                     /* the stacks of a WoW64 thread are released below */
+                     && !CurrentProcess->Wow64Process
+#endif
+                    )
+            {
+                /*
+                 * A thread ended without asking for its stack to go (TerminateThread, or
+                 * NtTerminateThread without FreeStackOnTermination): release the stack it was
+                 * created with, as Windows does at once (measured on Windows 10, 32-bit and
+                 * 64-bit). This runs in the exiting thread, which never returns to user mode.
+                 * The base comes from the kernel's record of the creation, and it is released
+                 * only while the TEB still names it: a thread that moved to another stack
+                 * (fibers) or replaced its stack keeps today's behaviour (nothing is released).
+                 * The free is checked as the process's own NtFreeVirtualMemory is (private
+                 * memory only, from the base of its allocation, never the PEB or a TEB).
+                 */
+                _SEH2_TRY
+                {
+                    DeallocationStack = Teb->DeallocationStack;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    DeallocationStack = NULL;
+                }
+                _SEH2_END;
+                if (DeallocationStack == Thread->CreationStackAllocation)
+                {
+                    Dummy = 0;
+                    ZwFreeVirtualMemory(NtCurrentProcess(),
+                                        &DeallocationStack,
+                                        &Dummy,
+                                        MEM_RELEASE);
+                }
+            }
 #endif
             /* Free the debug handle */
             if (Teb->DbgSsReserved[1]) ObCloseHandle(Teb->DbgSsReserved[1],

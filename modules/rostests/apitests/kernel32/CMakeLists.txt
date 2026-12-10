@@ -38,6 +38,7 @@ list(APPEND SOURCE
     IocpThreadExit.c
     IoCompletionWait.c
     TerminateProcessWait.c
+    TerminateThreadStack.c
     TerminateProcessExitCode.c
     ApplicationRestart.c
     AppModel.c

@@ -1546,6 +1546,13 @@ typedef struct _ETHREAD
      * layout differs between the pre-Longhorn and the Longhorn+ branches above.
      */
     UCHAR PagerReadAheadWaited;
+    /*
+     * The user stack the thread was created with (the AllocatedStackBase of its INITIAL_TEB; NULL for a
+     * thread without one or with an NT4-style inherited stack). Kept by the kernel, so that the exit of a
+     * thread ended by TerminateThread releases this allocation and not whatever the TEB names by then
+     * (ps/kill.c PspExitThread).
+     */
+    PVOID CreationStackAllocation;
 #ifdef _WIN64
     /*
      * WoW64 (ke/amd64/except.c, ps/amd64/psctx.c): the user address of the frame of the last exception of the

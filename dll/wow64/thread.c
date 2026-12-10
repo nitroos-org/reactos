@@ -17,6 +17,27 @@ VOID Wow64AbortThread(HANDLE Thread, HANDLE Process, NTSTATUS Status)
     NtClose(Thread);
 }
 
+NTSTATUS NTAPI LdrShutdownThread(VOID);
+
+/* NtTerminateThread of the guest. Every thread of the process started in the native loader
+ * (LdrpInitializeThread: its activation context stack, its TLS, the thread notifications of the
+ * native DLLs) before the guest's; a guest thread that ends itself has only run the guest's
+ * LdrShutdownThread by now, so the native side of the thread is shut down here, before it goes.
+ * A thread ended by another one (TerminateThread) is told nothing, on either side, as on Windows.
+ * NULL names the calling thread too (kernel32's ExitThread), but fails for the last thread of the
+ * process, which then goes on: its native side is left as it is. */
+NTSTATUS Wow64TerminateThread(HANDLE Thread, NTSTATUS Status)
+{
+    ULONG Last = TRUE;
+
+    if (!Thread &&
+        !NT_SUCCESS(NtQueryInformationThread(NtCurrentThread(), ThreadAmILastThread, &Last, sizeof(Last), NULL)))
+        Last = TRUE;
+    if ((Thread == NtCurrentThread()) || (!Thread && !Last))
+        LdrShutdownThread();
+    return NtTerminateThread(Thread, Status);
+}
+
 /* A new thread starts with reset debug registers and floating point state, whatever the
  * creating CONTEXT holds (a CONTEXT given to NtCreateThread can name both groups: Windows ignores
  * their values; measured on Windows 10 22H2, x64: Dr0-Dr7 zero, x87 control word 0x27f, MXCSR

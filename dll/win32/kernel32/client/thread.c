@@ -421,14 +421,12 @@ Quit:
         if (ActivationContextStack)
             RtlFreeActivationContextStack(ActivationContextStack);
 
-        NtTerminateThread(hThread, Status);
-#ifdef SYSWOW64_GUEST
-        /* Guest thread rundown releases both stacks after successful create. */
-        NtWaitForSingleObject(hThread, FALSE, NULL);
-#else
-        // FIXME: Wait for the thread to terminate?
-        BaseFreeThreadStack(hProcess, &InitialTeb);
-#endif
+        /* The exit of a thread that exists releases the stack it was created with (the guest's both stacks):
+           releasing it here too could release another allocation made at that address in the meantime */
+        if (NT_SUCCESS(NtTerminateThread(hThread, Status)))
+            NtWaitForSingleObject(hThread, FALSE, NULL);
+        else
+            BaseFreeThreadStack(hProcess, &InitialTeb);
         NtClose(hThread);
 
         BaseSetLastNTError(Status);
