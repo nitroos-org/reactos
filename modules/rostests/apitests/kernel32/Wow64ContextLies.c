@@ -11,11 +11,13 @@
  * - the slot points into kernel space, at a non-canonical or unmapped address, or at an area that runs into a no-access
  *   page: the request fails (nothing is read or written there, and the system keeps running);
  * - the area says WOW64_TRANSITION_SAVED with the x87/SSE registers (FpSaved): a read gives the area's registers, a
+ *   write lands in the area (only there); WOW64_TRANSITION_SAVED_READONLY (3): a read gives the area's registers, a
  *   write is refused and changes nothing; without FpSaved the read is refused;
  * - the area says a transition (1) and the code counts as the layer's (LayerCode NULL): a request to the thread while
  *   it runs is refused after a bounded wait (about 100 ms), at once while it is suspended;
  * - the thread calls NtContinue (a 64-bit system call) with the slot pointing anywhere: only a
- *   WOW64_TRANSITION_SAVED (2) in its own writable memory becomes 1; a read-only view, kernel space (where a 2 is
+ *   WOW64_TRANSITION_SAVED (2) or _SAVED_READONLY (3) in its own writable memory becomes 1 (another value stays);
+ *   a read-only view, kernel space (where a 2 is
  *   looked for in the kernel's alias of the shared user data), non-canonical and unmapped addresses are not written,
  *   and the thread goes on.
  * The layout used (TEB64 below the 32-bit TEB, the CPU area's fields) is the layer's own (sdk/include/reactos/wow64.h):
@@ -298,27 +300,38 @@ START_TEST(Wow64ContextLies)
     TestSlot(Thread, "not mapped", Unmapped);
     TestSlot(Thread, "running into a no-access page", (ULONG_PTR)Straddle + 0x1000 - 0x100);
 
-    /* The area says SAVED with the x87/SSE state: a read gives its registers; a write is refused */
+    /* The area says SAVED with the x87/SSE state: a read gives its registers; a write lands in the area. SAVED_READONLY:
+     * the same read; the write is refused and the area stays */
     Victim.Options = SPIN_TRANSITION | SPIN_FPSAVED | SPIN_LAYER_NULL | SPIN_MARK;
-    Victim.Transition = 2;
     Victim.FpSaved = 1;
-    if (Command(CMD_SPIN, TRUE))
+    for (i = 2; i <= 3; ++i)
     {
+        PCSTR Name = (i == 2) ? "saved" : "saved, read-only";
+
+        Victim.Transition = i;
+        if (!Command(CMD_SPIN, TRUE))
+        {
+            ok(0, "%s: the thread did not reach 64-bit code\n", Name);
+            continue;
+        }
         memset(&Context, 0, sizeof(Context));
         Context.ContextFlags = CONTEXT_FULL | CONTEXT_EXTENDED_REGISTERS;
         Ret = Request(Thread, FALSE, &Context, &Error, &Ms);
-        ok(Ret, "saved: the read failed: %lu\n", Error);
-        ok(Context.Eax == 0x11110000 && Context.Ebx == 0x11110001, "saved: eax %08lx ebx %08lx\n", Context.Eax, Context.Ebx);
-        ok(Context.SegCs == 0x23, "saved: cs %lx\n", Context.SegCs);
+        ok(Ret, "%s: the read failed: %lu\n", Name, Error);
+        ok(Context.Eax == 0x11110000 && Context.Ebx == 0x11110001, "%s: eax %08lx ebx %08lx\n", Name, Context.Eax,
+           Context.Ebx);
+        ok(Context.SegCs == 0x23, "%s: cs %lx\n", Name, Context.SegCs);
         memset(&Context, 0, sizeof(Context));
         Context.ContextFlags = CONTEXT_INTEGER;
         Context.Eax = 0xdead;
         Ret = Request(Thread, TRUE, &Context, &Error, &Ms);
-        ok(!Ret && Error == ERROR_RETRY, "saved: the write: %d, error %lu\n", Ret, Error);
+        if (i == 2) ok(Ret, "%s: the write failed: %lu\n", Name, Error);
+        else ok(!Ret && Error == ERROR_RETRY, "%s: the write: %d, error %lu\n", Name, Ret, Error);
         EndSpin();
-        ok(Victim.AreaEaxAfter == 0x11110000, "saved: the write changed the area: eax %08lx\n", Victim.AreaEaxAfter);
+        ok(Victim.AreaEaxAfter == (i == 2 ? 0xdead : 0x11110000), "%s: eax %08lx in the area after the write\n", Name,
+           Victim.AreaEaxAfter);
     }
-    else ok(0, "saved: the thread did not reach 64-bit code\n");
+    Victim.Transition = 2;
     Victim.FpSaved = 0;
     if (Command(CMD_SPIN, TRUE))
     {
@@ -380,7 +393,9 @@ START_TEST(Wow64ContextLies)
         *(volatile ULONG *)(Writable + OFF_TRANSITION) = 2;
         TestContinue("own memory, SAVED", (ULONG_PTR)Writable, (ULONG_PTR)Writable + OFF_TRANSITION, 1);
         *(volatile ULONG *)(Writable + OFF_TRANSITION) = 3;
-        TestContinue("own memory, 3", (ULONG_PTR)Writable, (ULONG_PTR)Writable + OFF_TRANSITION, 3);
+        TestContinue("own memory, SAVED_READONLY", (ULONG_PTR)Writable, (ULONG_PTR)Writable + OFF_TRANSITION, 1);
+        *(volatile ULONG *)(Writable + OFF_TRANSITION) = 4;
+        TestContinue("own memory, 4", (ULONG_PTR)Writable, (ULONG_PTR)Writable + OFF_TRANSITION, 4);
 
         GetTempPathA(sizeof(Temp), Temp);
         _snprintf(Path, sizeof(Path), "%sctxlies%lu.bin", Temp, GetCurrentProcessId());

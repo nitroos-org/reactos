@@ -35,8 +35,12 @@ C_ASSERT(FIELD_OFFSET(WOW64_CONTEXT, ExtendedRegisters) == 204);
 /* Reserved in the native loader's TLS bitmap, never exposed to i386 TLS. */
 #define WOW64_TLS_CPU 1
 #define WOW64_THREAD_START_MARKER 0x574f573332ULL
-/* WOW64_CPU_STATE.InTransition: the area holds the guest's complete context, which the layer has not changed yet */
+/* WOW64_CPU_STATE.InTransition: the area holds the guest's complete context, which the layer has not changed yet: the
+ * guest at the system call the layer completes (Wow64Continue), which replaces it. A context write lands in the area. */
 #define WOW64_TRANSITION_SAVED 2
+/* The same, where the layer builds the result of the system call from the area: a context write would be lost there and
+ * is refused (a read is answered) */
+#define WOW64_TRANSITION_SAVED_READONLY 3
 #define WOW64_PEB32(Peb) ((PEB32 *)((ULONG_PTR)(Peb) + ROUND_TO_PAGES(sizeof(PEB))))
 #define WOW64_TEB32(Teb) ((TEB32 *)((ULONG_PTR)(Teb) + ROUND_TO_PAGES(sizeof(TEB))))
 
@@ -120,10 +124,10 @@ typedef struct DECLSPEC_ALIGN(16) _WOW64_CPU_STATE
     ULONG Edx;
     /* Zero only while the complete saved context is authoritative. It stays
      * set throughout return, guest execution and the next gate entry.
-     * WOW64_TRANSITION_SAVED: the layer's own code runs between two states
-     * of the guest, and this area, x87/SSE included (FpSaved), still holds
-     * the complete context the guest has until the layer changes it: a read
-     * takes it, a write is refused (the layer is about to replace it). */
+     * WOW64_TRANSITION_SAVED(_READONLY): the layer's own code runs between
+     * two states of the guest, and this area, x87/SSE included (FpSaved),
+     * still holds the complete context the guest has until the layer changes
+     * it: a read takes it; a write lands in it (SAVED) or is refused. */
     volatile LONG InTransition;
     BOOLEAN ContextEaxChanged;
     /* Set while ExtendedRegisters hold the guest's x87/SSE state and the return restores them: a
