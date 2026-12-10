@@ -335,6 +335,7 @@ list(APPEND SOURCE
     ReadProcessMemory.c
     WriteProcessMemory.c
     SetFileInformationByHandle.c
+    NtOpenDotDot.c
     OpenFileById.c
     ReOpenFile.c
 )
