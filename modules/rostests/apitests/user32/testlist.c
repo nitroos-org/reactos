@@ -42,6 +42,7 @@ extern void func_LifetimeSetActiveHookAttach(void);
 extern void func_LifetimeSetFocusTopDestroy(void);
 extern void func_LifetimeWinEventUnhook(void);
 extern void func_LifetimeWindowListExitLeak(void);
+extern void func_CaretShowAtOnce(void);
 extern void func_CharFuncs(void);
 extern void func_ClassDCThreadExit(void);
 extern void func_CloseWindow(void);
@@ -323,6 +324,7 @@ const struct test winetest_testlist[] =
     { "LifetimeSetFocusTopDestroy", func_LifetimeSetFocusTopDestroy },
     { "LifetimeWinEventUnhook", func_LifetimeWinEventUnhook },
     { "LifetimeWindowListExitLeak", func_LifetimeWindowListExitLeak },
+    { "CaretShowAtOnce", func_CaretShowAtOnce },
     { "CharFuncs", func_CharFuncs },
     { "ClassDCThreadExit", func_ClassDCThreadExit },
     { "CloseWindow", func_CloseWindow },
