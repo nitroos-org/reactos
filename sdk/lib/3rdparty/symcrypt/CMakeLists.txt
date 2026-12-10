@@ -195,6 +195,13 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     # GetEnabledXStateFeatures is exported by kernel32 but not declared by the reactos headers
     file(WRITE ${SYMCRYPT_SHIM_DIR}/xstate_decl.h "unsigned long long __stdcall GetEnabledXStateFeatures(void);\n")
     set_source_files_properties(lib/env_windowsUserModeWin8_1.c PROPERTIES COMPILE_FLAGS "-include ${SYMCRYPT_SHIM_DIR}/xstate_decl.h")
+    # inc/symcrypt_internal_shared.inc sets SYMCRYPT_DEBUG when DBG is defined at all, and reactos always defines it
+    # (DBG=0 in release builds). The C code keeps the magic fields off for reactos (inc/symcrypt_internal.h), but
+    # amd64/aesasm.S would still check them and stop the process with SymCryptFatal('magc') at every AES call that
+    # takes the assembler path (processors without AES-NI or SSSE3). The assembler files use DBG for nothing else.
+    # (A forced include, because the assembler rule puts the definitions after the flags.)
+    file(WRITE ${SYMCRYPT_SHIM_DIR}/asm_nodbg.h "#undef DBG\n")
+    set_source_files_properties(${ASM_SOURCE} PROPERTIES COMPILE_FLAGS "-include ${SYMCRYPT_SHIM_DIR}/asm_nodbg.h")
     add_asm_files(symcrypt_asm ${ASM_SOURCE})
     add_library(symcrypt STATIC ${SOURCE} ${symcrypt_asm})
     target_compile_definitions(symcrypt PUBLIC __WINE_PE_BUILD)
