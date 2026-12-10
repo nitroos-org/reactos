@@ -9,10 +9,13 @@
  *   n = 2e9:                 LineTo returns FALSE and no pixel is set
  *   Polyline of two points to n = 2e9: returns TRUE and 1 pixel is set
  *
- * VERIFY ON ORACLE (not measured, so not tested here): the value between 1.3e8 and 2e9 where LineTo
- * starts to fail (2^27 = 134217728 is likely), the same for a negative end point and for a start
- * point far away, the last error after the failure, the current position after the failure,
- * Polyline and PolylineTo to 2e9 with a pen of width 5, and LineTo inside an open path.
+ * Boundary measured on Windows 10.0.19045.2006 (solid pen, any start point): LineTo fails with
+ * last error 87 (ERROR_INVALID_PARAMETER) and draws nothing when a coordinate of the end point has
+ * |v| >= 2^27 - 1 (134217727); +-(2^27 - 2) is accepted. The start point counts the same way (a
+ * MoveToEx there succeeds). Dashed pens are not covered here.
+ *
+ * VERIFY ON ORACLE (not measured, so not tested here): Polyline and PolylineTo to 2e9 with a pen of
+ * width 5, and LineTo inside an open path.
  */
 
 #include "precomp.h"
@@ -78,6 +81,33 @@ START_TEST(LineToHugeCoordinate)
             ok(ret == FALSE, "LineTo n=%ld: ret %d\n", n, ret);
             ok(set == 0, "LineTo n=%ld: %ld pixels\n", n, set);
         }
+    }
+
+    /* Boundary cells: end point (v, 10) and a far start point */
+    for (i = 0; i < 4; i++)
+    {
+        static const LONG Vs[] = { 134217726, 134217727, -134217726, -134217727 };
+        BOOL fail = (i == 1 || i == 3);
+
+        memset(px, 0xff, D * D * 4);
+        MoveToEx(hdc, 5, 5, NULL);
+        SetLastError(0xdeadbeef);
+        ret = LineTo(hdc, Vs[i], 10);
+        ok(ret == !fail, "LineTo end %ld: ret %d\n", Vs[i], ret);
+        if (fail)
+        {
+            ok(GetLastError() == ERROR_INVALID_PARAMETER, "LineTo end %ld: error %lu\n", Vs[i], GetLastError());
+            GdiFlush();
+            ok(CountSet(px) == 0, "LineTo end %ld: %ld pixels\n", Vs[i], CountSet(px));
+        }
+
+        memset(px, 0xff, D * D * 4);
+        MoveToEx(hdc, Vs[i], 10, NULL);
+        SetLastError(0xdeadbeef);
+        ret = LineTo(hdc, 10, 10);
+        ok(ret == !fail, "LineTo start %ld: ret %d\n", Vs[i], ret);
+        if (fail)
+            ok(GetLastError() == ERROR_INVALID_PARAMETER, "LineTo start %ld: error %lu\n", Vs[i], GetLastError());
     }
 
     memset(px, 0xff, D * D * 4);
