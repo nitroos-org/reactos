@@ -94,7 +94,8 @@ HRESULT WINAPI ThemeDrawCaptionText(PDRAW_CONTEXT pcontext, RECT* pRect, int iPa
     COLORREF textColor;
     COLORREF oldTextColor;
     int align = CA_LEFT;
-    int drawStyles = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+    /* DT_NOCLIP: the rectangle is the caption minus its padding, about as tall as the capitals, so clipping to it cuts the descenders (g, j, p, q, y) */
+    int drawStyles = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOCLIP;
 
     WCHAR buffer[50];
     WCHAR *pszText = buffer;
