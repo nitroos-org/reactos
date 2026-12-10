@@ -535,6 +535,12 @@ static void TestInitSecurity(const char *Exe)
         { "marshal",  2, { S_OK, RPC_E_TOO_LATE } },
         { "relative", 1, { HRESULT_FROM_WIN32(ERROR_BAD_DESCRIPTOR_FORMAT) } },
         { "noowner",  1, { E_INVALIDARG } },
+        /* A deny entry with the mask 1, 2 or 8 makes the call fail. One of two or more bits is accepted; the variant
+           "denya" (mask 3) then refuses the package it names, which is stricter than Windows (it ignores such an entry) */
+        { "deny1",    1, { E_INVALIDARG } },
+        { "deny2",    1, { E_INVALIDARG } },
+        { "deny8",    1, { E_INVALIDARG } },
+        { "deny3",    1, { S_OK } },
     };
     ULONG Results[2];
     int i, j, Count;
