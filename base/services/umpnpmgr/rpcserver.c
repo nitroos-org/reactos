@@ -2495,6 +2495,12 @@ PNP_GetDeviceRegProp(
         {
             *pulLength = PlugPlayData.BufferSize;
         }
+        else if (Status == STATUS_BUFFER_TOO_SMALL)
+        {
+            /* The kernel reports the size the value needs */
+            *pulLength = PlugPlayData.BufferSize;
+            ret = CR_BUFFER_SMALL;
+        }
         else
         {
             ret = NtStatusToCrError(Status);

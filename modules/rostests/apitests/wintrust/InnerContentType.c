@@ -187,4 +187,19 @@ START_TEST(InnerContentType)
     }
     else
         skip("no signed message of an unknown type\n");
+
+    /* the same type with 4096 bytes of content that is no valid encoding (measured on Windows 10: a bad message) */
+    {
+        static BYTE Big[4096];
+
+        memset(Big, 0x30, sizeof(Big));
+        Msg = SignedMessage("1.2.3.4.5.6.7", Big, sizeof(Big), &MsgLen);
+        if (Msg)
+        {
+            CheckMessage("unknown, 4096 bytes", Msg, MsgLen, CRYPT_E_BAD_MSG);
+            HeapFree(GetProcessHeap(), 0, Msg);
+        }
+        else
+            skip("no signed message of an unknown type with 4096 bytes\n");
+    }
 }

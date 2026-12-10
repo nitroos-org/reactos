@@ -3659,7 +3659,8 @@ CM_Get_DevNode_Registry_Property_ExW(
     }
     RpcEndExcept;
 
-    if (ret == CR_SUCCESS)
+    /* The type is known to a caller that only asks for the size as well */
+    if (ret == CR_SUCCESS || ret == CR_BUFFER_SMALL)
     {
         if (pulRegDataType != NULL)
             *pulRegDataType = ulDataType;
