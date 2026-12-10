@@ -80,6 +80,7 @@ list(APPEND SOURCE
     LockServiceDatabase.c
     InheritedAceFlags.c
     LabelAutoInherit.c
+    LabelRelabel.c
     LookupPrivilegeNames.c
     ThreadTokenIdentificationOpen.c
     TokenIncreaseWorkingSet.c
