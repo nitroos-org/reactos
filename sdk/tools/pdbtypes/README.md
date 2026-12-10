@@ -31,6 +31,11 @@ parent, as with MSVC's PDBs). An unnamed structure named by a typedef gets the t
 `pdb_package.cmake` puts them into the store in place of the PDBs of the link (the package manifest gives their size and
 SHA-256). Another image gets types by calling the function with a source file that includes its headers.
 
+`nitro_pdb_types(... LAYOUT_OF NAME=SOURCE)` passes `--layout-of NAME=SOURCE` to the tool: the definition of the structure
+`NAME` in the PDB gets the members and the size of the structure `SOURCE`; references to `NAME` stay references to `NAME`.
+The amd64 kernels use it for `_KPCR=_KIPCR`: the public `_KPCR` declaration ends before the processor block, which follows
+in `_KIPCR` (`Prcb` at 0x180), and debugger extensions read the PCR through the type `_KPCR`. The headers are not changed.
+
 ## Test
 
     CC=x86_64-w64-mingw32-gcc python3 test/run_test.py [WORKDIR]
