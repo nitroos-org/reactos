@@ -20,8 +20,10 @@
  *    TokenElevation stays 1.
  *  - a capability is S-1-15-3 and one to fourteen more sub-authorities of any value; S-1-15-3 alone, other
  *    authorities (S-1-5-32-544, S-1-5-21-..., S-1-1-0, S-1-16-4096), S-1-15-1-1, S-1-15-4-1, package SIDs
- *    S-1-15-2-..., the same capability twice (whatever the attributes) and the attributes 0xFFFFFFFF are
- *    STATUS_INVALID_PARAMETER; other attributes are kept as passed.
+ *    S-1-15-2-..., the same capability twice (whatever the attributes) and any attribute bit outside 0xE000007F
+ *    (so also 0xFFFFFFFF) are STATUS_INVALID_PARAMETER; other attributes are kept as passed.
+ *  - an impersonation token at SecurityAnonymous or SecurityIdentification is STATUS_BAD_IMPERSONATION_LEVEL as the
+ *    source; the new token is always a primary token.
  *  - a process whose token is a lowbox token gets STATUS_ACCESS_DENIED for NtCreateLowBoxToken on its own token,
  *    on a duplicate of it and on a token that is no lowbox token handed to it, also while it impersonates one, for
  *    its own package and another one, with and without a capability; the package SID, the pointers and the source
@@ -764,6 +766,8 @@ static void TestCapabilityClasses(void)
     };
     /* Kept as passed; 0xFFFFFFFF is refused */
     static const ULONG KeptAttributes[] = { 0, 1, 2, 4, 6, 7, 8, 0x10, 0x20, 0x40000000, 0x80000000 };
+    static const ULONG RefusedAttributes[] = { 0x80, 0x100, 0x8000, 0x10000, 0x1000000, 0x10000000, 0x7FFFFF80,
+                                               0x1FFFFFFF, 0x7FFFFFFF, 0xFFFFFF7F, 0xFFFFFFFE };
     HANDLE Existing = OpenOwnToken(TOKEN_ALL_ACCESS), Token;
     SID_AND_ATTRIBUTES Caps[3];
     TEST_SID Sids[3];
@@ -881,6 +885,66 @@ static void TestCapabilityClasses(void)
     ok(Status == STATUS_INVALID_PARAMETER, "attributes 0xFFFFFFFF: status 0x%lx\n", Status);
     if (NT_SUCCESS(Status)) NtClose(Token);
 
+    /* Only the bits of 0xE000007F are accepted; any other bit is STATUS_INVALID_PARAMETER */
+    for (i = 0; i < RTL_NUMBER_OF(RefusedAttributes); i++)
+    {
+        Caps[0].Attributes = RefusedAttributes[i];
+        Status = CreateLowBox(Existing, &Package1, 1, Caps, 0, NULL, &Token);
+        ok(Status == STATUS_INVALID_PARAMETER, "attributes 0x%lx: status 0x%lx\n", RefusedAttributes[i], Status);
+        if (NT_SUCCESS(Status)) NtClose(Token);
+    }
+    Caps[0].Attributes = 0xE000007F;
+    Status = CreateLowBox(Existing, &Package1, 1, Caps, 0, NULL, &Token);
+    ok(Status == STATUS_SUCCESS, "attributes 0xE000007F: status 0x%lx\n", Status);
+    if (NT_SUCCESS(Status)) NtClose(Token);
+
+    NtClose(Existing);
+}
+
+/* The source token: an impersonation token below SecurityImpersonation is refused, the result is a primary token */
+static void TestSourceToken(void)
+{
+    static const struct { SECURITY_IMPERSONATION_LEVEL Level; NTSTATUS Status; } Rows[] =
+    {
+        { SecurityAnonymous, STATUS_BAD_IMPERSONATION_LEVEL },
+        { SecurityIdentification, STATUS_BAD_IMPERSONATION_LEVEL },
+        { SecurityImpersonation, STATUS_SUCCESS },
+        { SecurityDelegation, STATUS_SUCCESS },
+    };
+    HANDLE Existing = OpenOwnToken(TOKEN_ALL_ACCESS), Source, Token;
+    OBJECT_ATTRIBUTES Oa;
+    SECURITY_QUALITY_OF_SERVICE Qos;
+    TOKEN_TYPE Type;
+    ULONG Length, i;
+    NTSTATUS Status;
+
+    for (i = 0; i < RTL_NUMBER_OF(Rows); i++)
+    {
+        Qos.Length = sizeof(Qos);
+        Qos.ImpersonationLevel = Rows[i].Level;
+        Qos.ContextTrackingMode = SECURITY_STATIC_TRACKING;
+        Qos.EffectiveOnly = FALSE;
+        InitializeObjectAttributes(&Oa, NULL, 0, NULL, NULL);
+        Oa.SecurityQualityOfService = &Qos;
+        Source = NULL;
+        Status = NtDuplicateToken(Existing, TOKEN_ALL_ACCESS, &Oa, FALSE, TokenImpersonation, &Source);
+        ok(Status == STATUS_SUCCESS, "level %d: duplicate 0x%lx\n", (int)Rows[i].Level, Status);
+        if (!NT_SUCCESS(Status))
+            continue;
+
+        Status = CreateLowBox(Source, &Package1, 0, NULL, 0, NULL, &Token);
+        ok(Status == Rows[i].Status, "source at level %d: status 0x%lx, expected 0x%lx\n",
+           (int)Rows[i].Level, Status, Rows[i].Status);
+        if (NT_SUCCESS(Status))
+        {
+            Type = 0;
+            Status = NtQueryInformationToken(Token, TokenType, &Type, sizeof(Type), &Length);
+            ok(NT_SUCCESS(Status) && Type == TokenPrimary, "source at level %d: type %d (status 0x%lx)\n",
+               (int)Rows[i].Level, (int)Type, Status);
+            NtClose(Token);
+        }
+        NtClose(Source);
+    }
     NtClose(Existing);
 }
 
@@ -1010,7 +1074,8 @@ static void TestNestingImpersonating(void)
     if (!NT_SUCCESS(Status))
         Duplicate = NULL;
 
-    Status = NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &Lowbox, sizeof(Lowbox));
+    /* the lowbox token is a primary token; the thread impersonates its duplicate */
+    Status = NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &Duplicate, sizeof(Duplicate));
     ok_hex(Status, STATUS_SUCCESS);
     if (NT_SUCCESS(Status))
     {
@@ -1349,6 +1414,7 @@ START_TEST(NtCreateLowBoxToken)
     TestAccessInformation();
     TestPrivileges();
     TestCapabilityClasses();
+    TestSourceToken();
     TestKeptState();
     TestNestingImpersonating();
     TestNestingProcess();
