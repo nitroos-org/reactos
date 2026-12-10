@@ -552,7 +552,7 @@ LdrGetDllHandleEx(
 LookUp:
     if (ListLookup)
     {
-        RtlAcquireSRWLockShared(&LdrpModuleListLock);
+        LdrpAcquireModuleListShared();
         ListLocked = TRUE;
     }
     else if (!LdrpInLdrInit)
@@ -736,7 +736,7 @@ Quickie:
         ((LdrEntry->Flags & LDRP_LOAD_IN_PROGRESS) || !(LdrEntry->Flags & LDRP_ENTRY_PROCESSED) ||
          (!(Flags & LDR_GET_DLL_HANDLE_EX_UNCHANGED_REFCOUNT) && !LdrpIsEntryPinnedUnlocked(LdrEntry))))
     {
-        RtlReleaseSRWLockShared(&LdrpModuleListLock);
+        LdrpReleaseModuleListShared();
         ListLocked = ListLookup = FALSE;
         if (DynamicString.Buffer) RtlFreeUnicodeString(&DynamicString);
         RtlInitEmptyUnicodeString(&DynamicString, NULL, 0);
@@ -782,7 +782,7 @@ Quickie:
 
     /* The entry is not touched after this */
     if (ListLocked)
-        RtlReleaseSRWLockShared(&LdrpModuleListLock);
+        LdrpReleaseModuleListShared();
 
     /* Free string if needed */
     if (DynamicString.Buffer) RtlFreeUnicodeString(&DynamicString);
@@ -1499,7 +1499,7 @@ BuildUnloadList:
 
             /* Off the memory order and hash lists and on the unload list through its hash links: all at once for a
                lookup without the loader lock (it stays on the load order list until its entry point ran) */
-            RtlAcquireSRWLockExclusive(&LdrpModuleListLock);
+            LdrpAcquireModuleListExclusive();
             RemoveEntryList(&CurrentEntry->InMemoryOrderLinks);
             RemoveEntryList(&CurrentEntry->HashLinks);
 
@@ -1513,7 +1513,7 @@ BuildUnloadList:
 
             /* Add the entry on the unload list */
             InsertTailList(&LdrpUnloadHead, &CurrentEntry->HashLinks);
-            RtlReleaseSRWLockExclusive(&LdrpModuleListLock);
+            LdrpReleaseModuleListExclusive();
 
             /* It does not keep the targets of its forwarders any more */
             if (LdrpReleaseForwarderReferences(CurrentEntry->DllBase))
@@ -1590,10 +1590,10 @@ BuildUnloadList:
             LdrpRemoveDynamicTls(LdrEntry);
 
         /* Remove it from the list */
-        RtlAcquireSRWLockExclusive(&LdrpModuleListLock);
+        LdrpAcquireModuleListExclusive();
         RemoveEntryList(&CurrentEntry->InLoadOrderLinks);
         LdrpRemoveImageRange(CurrentEntry);
-        RtlReleaseSRWLockExclusive(&LdrpModuleListLock);
+        LdrpReleaseModuleListExclusive();
         CurrentEntry = NULL;
         NextEntry = LdrpUnloadHead.Flink;
     }
