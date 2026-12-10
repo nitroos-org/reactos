@@ -86,9 +86,9 @@ START_TEST(NtUserEnumDisplaySettings)
     Status = NtUserEnumDisplaySettings(NULL, -2, (DEVMODEW*)&data, 0);
     TEST(Status == STATUS_SUCCESS);
 
-    /* What's going on here? */
+    /* Windows 10 22H2 returns STATUS_SUCCESS for -3 (measured); what it fills in is not measured yet */
     Status = NtUserEnumDisplaySettings(NULL, -3, (DEVMODEW*)&data, 0);
-    ok_ntstatus(Status, STATUS_INVALID_PARAMETER_3);
+    todo_ros ok_ntstatus(Status, STATUS_SUCCESS);
     Status = NtUserEnumDisplaySettings(NULL, -4, (DEVMODEW*)&data, 0);
     ok_ntstatus(Status, STATUS_INVALID_PARAMETER_2);
 
