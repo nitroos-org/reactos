@@ -115,6 +115,39 @@ BOOL WINAPI WTSEnumerateProcessesA(HANDLE hServer, DWORD Reserved, DWORD Version
     return TRUE;
 }
 
+#ifdef __REACTOS__
+/* The user of the primary token of a process that the caller may query itself (a copy from the process heap), else
+   NULL: the caller learns nothing it could not read with OpenProcess and OpenProcessToken */
+static PSID get_process_user_sid(DWORD pid)
+{
+    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    TOKEN_USER *user = (TOKEN_USER *)buffer;
+    HANDLE process, token;
+    PSID sid = NULL;
+    DWORD length;
+
+    if (!pid) return NULL;
+    process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return NULL;
+    if (OpenProcessToken(process, TOKEN_QUERY, &token))
+    {
+        if (GetTokenInformation(token, TokenUser, user, sizeof(buffer), &length) && IsValidSid(user->User.Sid))
+        {
+            length = GetLengthSid(user->User.Sid);
+            sid = HeapAlloc(GetProcessHeap(), 0, length);
+            if (sid && !CopySid(length, sid, user->User.Sid))
+            {
+                HeapFree(GetProcessHeap(), 0, sid);
+                sid = NULL;
+            }
+        }
+        CloseHandle(token);
+    }
+    CloseHandle(process);
+    return sid;
+}
+#endif
+
 /************************************************************
  *                WTSEnumerateProcessesW  (WTSAPI32.@)
  */
@@ -128,6 +161,11 @@ BOOL WINAPI WTSEnumerateProcessesW(HANDLE hServer, DWORD Reserved, DWORD Version
     NTSTATUS status;
     DWORD count;
     WCHAR *name;
+#ifdef __REACTOS__
+    PSID *sids;
+    BYTE *sidArea;
+    DWORD i, sidBytes = 0, sidLength;
+#endif
 
     if (!ppProcessInfo || !pCount || Reserved != 0 || Version != 1)
     {
@@ -172,14 +210,44 @@ BOOL WINAPI WTSEnumerateProcessesW(HANDLE hServer, DWORD Reserved, DWORD Version
         spi = (SYSTEM_PROCESS_INFORMATION *)(((PCHAR)spi) + spi->NextEntryOffset);
     }
 
-    processInfo = HeapAlloc(GetProcessHeap(), 0, size);
-    if (!processInfo)
+#ifdef __REACTOS__
+    /* The users of the processes; they go between the array and the names, in the same block (WTSFreeMemory) */
+    sids = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, count * sizeof(PSID));
+    if (!sids)
     {
         HeapFree(GetProcessHeap(), 0, buf);
         SetLastError(ERROR_OUTOFMEMORY);
         return FALSE;
     }
+    spi = buf;
+    for (i = 0; i < count; i++)
+    {
+        sids[i] = get_process_user_sid(HandleToUlong(spi->UniqueProcessId));
+        if (sids[i]) sidBytes += GetLengthSid(sids[i]);
+        spi = (SYSTEM_PROCESS_INFORMATION *)(((PCHAR)spi) + spi->NextEntryOffset);
+    }
+    size += sidBytes;
+#endif
+
+    processInfo = HeapAlloc(GetProcessHeap(), 0, size);
+    if (!processInfo)
+    {
+#ifdef __REACTOS__
+        for (i = 0; i < count; i++) HeapFree(GetProcessHeap(), 0, sids[i]);
+        HeapFree(GetProcessHeap(), 0, sids);
+#endif
+        HeapFree(GetProcessHeap(), 0, buf);
+        SetLastError(ERROR_OUTOFMEMORY);
+        return FALSE;
+    }
+#ifdef __REACTOS__
+    /* a SID is a multiple of 4 bytes long: they stay aligned after the array */
+    sidArea = (BYTE *)&processInfo[count];
+    name = (WCHAR *)(sidArea + sidBytes);
+    i = 0;
+#else
     name = (WCHAR *)&processInfo[count];
+#endif
 
     *ppProcessInfo = processInfo;
     *pCount = count;
@@ -191,6 +259,17 @@ BOOL WINAPI WTSEnumerateProcessesW(HANDLE hServer, DWORD Reserved, DWORD Version
         processInfo->ProcessId = HandleToUlong(spi->UniqueProcessId);
         processInfo->pProcessName = name;
         processInfo->pUserSid = NULL;
+#ifdef __REACTOS__
+        if (sids[i])
+        {
+            sidLength = GetLengthSid(sids[i]);
+            CopySid(sidLength, sidArea, sids[i]);
+            processInfo->pUserSid = sidArea;
+            sidArea += sidLength;
+            HeapFree(GetProcessHeap(), 0, sids[i]);
+        }
+        i++;
+#endif
         memcpy( name, spi->ProcessName.Buffer, spi->ProcessName.Length );
         name[ spi->ProcessName.Length/sizeof(WCHAR) ] = 0;
 
@@ -199,6 +278,9 @@ BOOL WINAPI WTSEnumerateProcessesW(HANDLE hServer, DWORD Reserved, DWORD Version
         spi = (SYSTEM_PROCESS_INFORMATION *)(((PCHAR)spi) + spi->NextEntryOffset);
     }
 
+#ifdef __REACTOS__
+    HeapFree(GetProcessHeap(), 0, sids);
+#endif
     HeapFree(GetProcessHeap(), 0, buf);
     return TRUE;
 }
