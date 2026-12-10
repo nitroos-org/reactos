@@ -5099,8 +5099,10 @@ FontLink_Chain_FindGlyph(
     }
 
     // No target glyph found in the chain: use default glyph
+    // The glyph is drawn with the default face (below), so its index is the one of that face: *pFace still
+    // holds the face of the previous character, which may be a linked font with other glyph numbers.
     code = s_chFontLinkDefaultChar;
-    index = get_glyph_index_cached(*pFace, code);
+    index = get_glyph_index_cached(pChain->pDefFace, code);
     DPRINT("code: 0x%08X, index: 0x%08X\n", code, index);
     pCache->Hashed.Face = *pFace = pChain->pDefFace;
     return index;
