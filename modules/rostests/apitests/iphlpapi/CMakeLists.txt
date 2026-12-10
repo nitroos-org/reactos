@@ -40,6 +40,7 @@ list(APPEND SOURCE
     NslookupErrors.c
     NslookupOutput.c
     NslookupPort.c
+    DeleteIPAddressContext.c
     NotifyAddrChange.c
     NotifyChanges.c
     NotifyIpInterfaceChange.c
