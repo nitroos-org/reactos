@@ -5,6 +5,7 @@ list(APPEND SOURCE
     DnsQuery.c
     DnsQueryConfig.c
     DnsQueryAaaa.c
+    DnsQueryChain.c
     DnsQueryMany.c
     DnsQueryTypes.c
     DnsRecordFields.c
