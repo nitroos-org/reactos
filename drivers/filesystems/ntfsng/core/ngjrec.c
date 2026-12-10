@@ -236,6 +236,7 @@ int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv)
 		err = -ERANGE;
 		goto out;
 	}
+	jv->geom_ok = 1;
 	vol_clusters = g64(bs + 0x28) * jv->bps / jv->cluster;
 	r = kmalloc(jv->recsz, GFP_KERNEL);
 	if (!r) {
@@ -577,8 +578,10 @@ static int replay_round_done(void *ctx, u32 round)
  * primary is not rebuilt for a volume that never ran our journal.  Returns 0 or -errno (-EINVAL: nothing
  * to clear here).  A crash between the two writes leaves the copies different; the next mount's $MFTMirr
  * check then keeps the volume read-only until a checker repairs it.
+ * @no_log: the volume's $LogFile cannot hold our journal (the probe refuses it); only $Volume is written here,
+ * so the boot sector's geometry is all that is needed.
  */
-int ngj_clear_foreign_dirty(void *osdev, u64 size, unsigned int devsec)
+int ngj_clear_foreign_dirty(void *osdev, u64 size, unsigned int devsec, int no_log)
 {
 	struct ngj_vol *jv = kmalloc(sizeof(*jv), GFP_KERNEL);
 	struct vol_pair vp;
@@ -586,6 +589,8 @@ int ngj_clear_foreign_dirty(void *osdev, u64 size, unsigned int devsec)
 	if (!jv)
 		return -ENOMEM;
 	err = ngj_probe(osdev, size, devsec, jv);
+	if (err == -EINVAL && no_log && jv->geom_ok)
+		err = 0;
 	if (!err) {
 		err = pair_read(jv, &vp);
 		if (!err && (!vp.pok || !vp.dirty))
@@ -659,8 +664,10 @@ out:
  * (the log or $Volume could not be read, or no memory: whether a journal is pending is unknown),
  * NGJ_CLEAN (consistent after an optional replay; dirty flag cleared when @write) or
  * NGJ_REPAIR (metadata went in place without the journal: needs a repair).
+ * @repair: a repair was asked for (chkdsk /f): a header that says "needs repair" because of errors or in-place writes, and
+ * holds no transaction left to replay, is recovered like a clean one (the caller checks the volume before it writes it).
  */
-int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
+int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, int repair, u64 *seq)
 {
 	u8 *pg = kmalloc(KJ_PAGE, GFP_KERNEL), *dp = kmalloc(KJ_PAGE, GFP_KERNEL);
 	struct kj_hdr h;
@@ -714,7 +721,17 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 		printk(KERN_ERR "journal: %s (seq %llu): needs repair\n", h.state == KJ_ST_ERRORS ?
 		       "the core reported errors in the last session" : "metadata was written in place without the journal",
 		       (unsigned long long)h.seq);
-		goto out;
+		/*
+		 * A repair asked for (chkdsk /f): such a header holds no transaction (kshim_jnl_mark_errors never writes it over
+		 * one that is still to be replayed, and it is written without pages), so what is on the medium is all there is.
+		 * Go on as for an active header with nothing to replay; the caller's consistency check of the volume decides
+		 * whether the write pass may retire the header and clear the dirty flag.
+		 */
+		if (!repair || h.npages)
+			goto out;
+		printk(KERN_WARNING "journal: repair asked for: the header goes once the volume checks out\n");
+		h.state = KJ_ST_ACTIVE;
+		h.flags &= ~KJ_FL_ERRORS;
 	}
 	if (h.state != KJ_ST_ACTIVE && h.state != KJ_ST_COMMITTED)
 		goto out;
@@ -852,7 +869,10 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, u64 *seq)
 		res = NGJ_REPAIR;
 		printk(KERN_ERR "journal: seq %llu: the core reported errors in the last session: needs repair\n",
 		       (unsigned long long)h.seq);
-		goto out;
+		/* A repair asked for: as above, the consistency check of the volume (with the transaction shown) decides. */
+		if (!repair)
+			goto out;
+		res = NGJ_CLEAN;
 	}
 	if (!write && !jv->replayed) {
 		/* With a transaction shown the overlay holds its $Volume pages: the write pass repairs the pair. */

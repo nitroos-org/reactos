@@ -3031,9 +3031,20 @@ static int ntfs_write_mft_block(struct folio *folio, struct writeback_control *w
 	s64 end_vcn = ntfs_bytes_to_cluster(vol, ni->allocated_size);
 	unsigned int folio_sz;
 	loff_t i_size = i_size_read(vi);
+	s64 rec_limit;
+	unsigned long flags;
 
 	ntfs_debug("Entering for inode 0x%llx, attribute type 0x%x, folio index 0x%lx.",
 			ni->mft_no, ni->type, folio->index);
+
+	/*
+	 * Only the records below both the data size and the allocated size are written.  With clusters
+	 * smaller than a page the allocation can end inside the folio (a minimal $MFT extension is two
+	 * records): the records behind it have no clusters, and asking the runlist for them fails.
+	 */
+	read_lock_irqsave(&ni->size_lock, flags);
+	rec_limit = min_t(s64, i_size, ni->allocated_size);
+	read_unlock_irqrestore(&ni->size_lock, flags);
 
 	if (!locked_nis || !ref_inos) {
 		folio_redirty_for_writepage(wbc, folio);
@@ -3063,6 +3074,8 @@ static int ntfs_write_mft_block(struct folio *folio, struct writeback_control *w
 
 	for (mft_ofs = 0; mft_ofs < PAGE_SIZE && vcn < end_vcn;
 	     mft_ofs += vol->mft_record_size) {
+		if (((s64)folio->index << PAGE_SHIFT) + mft_ofs >= rec_limit)
+			break;
 		/* Get the mft record number. */
 		mft_no = (((s64)folio->index << PAGE_SHIFT) + mft_ofs) >>
 			vol->mft_record_size_bits;
