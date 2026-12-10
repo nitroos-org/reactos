@@ -74,7 +74,7 @@ TreeSetNamedSecurityInfoA(
  * SetNamedSecurityInfoW on each object itself.
  */
 typedef DWORD (WINAPI *PNITRO_TREE_SET)(LPWSTR, SE_OBJECT_TYPE, SECURITY_INFORMATION, PSID, BOOL, FN_PROGRESSW,
-                                        PROG_INVOKE_SETTING, PVOID);
+                                        PROG_INVOKE_SETTING *, PVOID);
 
 DWORD
 WINAPI
@@ -94,7 +94,7 @@ TreeSetNamedSecurityInfoW(
     FN_PROGRESSW Progress = (FN_PROGRESSW)fnProgress;
     PROG_INVOKE_SETTING Setting = (PROG_INVOKE_SETTING)ProgressInvokeSetting;
     PNITRO_TREE_SET Walk;
-    DWORD Ret;
+    DWORD Ret, Walked;
 
     if (ObjectType != SE_FILE_OBJECT && ObjectType != SE_REGISTRY_KEY)
     {
@@ -108,8 +108,11 @@ TreeSetNamedSecurityInfoW(
         Walk = (PNITRO_TREE_SET)GetProcAddress(NtMartaStatic.hDllInstance, "NitroAccTreeSetNamedSecurityInfo");
         if (Walk != NULL)
         {
-            Walk(pObjectName, ObjectType, SecurityInfo & (OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION),
-                 pOwner, dwAction != TREE_SEC_INFO_RESET, Progress, Setting, Args);
+            /* A progress function that cancels the walk is the end of the call: its result, no call for the root */
+            Walked = Walk(pObjectName, ObjectType, SecurityInfo & (OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION),
+                          pOwner, dwAction != TREE_SEC_INFO_RESET, Progress, &Setting, Args);
+            if (Walked != ERROR_SUCCESS)
+                return Walked;
         }
     }
 

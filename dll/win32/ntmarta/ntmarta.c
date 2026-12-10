@@ -4412,14 +4412,19 @@ AccTreeResetNamedSecurityInfo(LPWSTR pObjectName,
  *  - the progress function (ProgressInvokeEveryObject) is called for every descendant after its subtree, with
  *    Status 0 and SecuritySet TRUE; a descendant that is not the first one of its parent gets an earlier call with
  *    SecuritySet FALSE before it is handled; the name is the root's as given plus the relative path; the setting
- *    passed is the caller's, and so is Args. ProgressInvokeNever and ProgressInvokeOnError without an error: no call.
+ *    passed is the caller's, and so is Args. ProgressInvokeNever and ProgressInvokeOnError without an error: no call;
+ *  - what the progress function writes to its setting: ProgressCancelOperation ends the walk at once (no further
+ *    call, the objects not yet handled keep their security, the result is 5); ProgressInvokeNever stops all further
+ *    calls (the root's too) and the walk goes on; ProgressRetryOperation, written at the call that follows an
+ *    object, does that object again, with its subtree and the calls for it. The next call gets the caller's
+ *    setting again (except after Never).
  * Not measured, and chosen to change no more than the caller could change itself: a descendant that cannot be
  * opened or changed is reported (Status, SecuritySet FALSE; also with ProgressInvokeOnError) and its subtree is
  * skipped; the walk goes on with its siblings. As the walk of SetNamedSecurityInfo (AccpPropagateToFiles,
  * AccpPropagateToSubkeys), it opens every child relative to its parent's handle, never follows a reparse point
  * or a key link (it changes the link object itself and does not walk below it), and leaves a file with more than
- * one name alone (another name can lie outside the tree). A value the progress function writes to its setting
- * is not used (not measured). Deeper than ACCP_TREE_MAX_DEPTH levels nothing is walked.
+ * one name alone (another name can lie outside the tree). A value other than the three above that the progress
+ * function writes to its setting is not used, nor is a retry written at a call before an object (not measured). Deeper than ACCP_TREE_MAX_DEPTH levels nothing is walked.
  */
 #define ACCP_TREE_MAX_DEPTH 256
 #define ACCP_TREE_MAX_PATH  32767
@@ -4432,12 +4437,14 @@ typedef struct _ACCP_TREE
     FN_PROGRESSW Progress;
     PROG_INVOKE_SETTING Invoke;
     PVOID Args;
+    BOOLEAN Cancelled;              /* the progress function wrote ProgressCancelOperation */
     PWSTR Path;                     /* the name of the current object (ACCP_TREE_MAX_PATH characters) */
     SIZE_T Length;                  /* its length in characters */
     HANDLE ListEvent;               /* for the listing of a directory handle that is not synchronous */
 } ACCP_TREE, *PACCP_TREE;
 
-static VOID
+/* TRUE when the progress function asks for the object it has just been told about to be done again */
+static BOOLEAN
 AccpTreeProgress(IN PACCP_TREE Tree,
                  IN DWORD Status,
                  IN BOOL SecuritySet)
@@ -4445,12 +4452,19 @@ AccpTreeProgress(IN PACCP_TREE Tree,
     PROG_INVOKE_SETTING Setting;
 
     if (Tree->Progress == NULL)
-        return;
+        return FALSE;
     if (Tree->Invoke != ProgressInvokeEveryObject &&
         !(Tree->Invoke == ProgressInvokeOnError && Status != ERROR_SUCCESS))
-        return;
+        return FALSE;
     Setting = Tree->Invoke;
     Tree->Progress(Tree->Path, Status, &Setting, Tree->Args, SecuritySet);
+    if (Setting == ProgressCancelOperation)
+        Tree->Cancelled = TRUE;
+    else if (Setting == ProgressInvokeNever)
+        Tree->Invoke = ProgressInvokeNever;
+    else if (Setting == ProgressRetryOperation)
+        return SecuritySet ? TRUE : FALSE;
+    return FALSE;
 }
 
 /* Appends \Name (Length bytes) to the path; FALSE if it does not fit */
@@ -4538,6 +4552,7 @@ AccpTreeFile(IN PACCP_TREE Tree,
              IN PCWSTR Name,
              IN ULONG NameLength,
              IN ULONG Depth,
+             IN BOOLEAN Announce,
              OUT PBOOL Set)
 {
     PSECURITY_DESCRIPTOR ParentSd = NULL, OldSd = NULL, NewSd = NULL;
@@ -4561,6 +4576,15 @@ AccpTreeFile(IN PACCP_TREE Tree,
     Status = AccpOpenRelative(Directory, Name, NameLength, Access, 0, &Child, NULL);
     if (!NT_SUCCESS(Status))
         return RtlNtStatusToDosError(Status);
+
+    /* The call before a change comes when the object could be opened for it (measured: an object that cannot be
+       gets one call, with the error); an object that is not the first of its directory has one */
+    if (Announce)
+    {
+        AccpTreeProgress(Tree, ERROR_SUCCESS, FALSE);
+        if (Tree->Cancelled)
+            goto Done;
+    }
 
     /* what was opened, not what the listing said; a file with another name is left alone */
     if (!NT_SUCCESS(NtQueryInformationFile(Child, &Iosb, &Standard, sizeof(Standard), FileStandardInformation)) ||
@@ -4636,6 +4660,7 @@ AccpTreeWalkFiles(IN PACCP_TREE Tree,
     NTSTATUS Status;
     DWORD Ret;
     BOOL Set;
+    BOOLEAN Retry, Announce;
 
     Buffer =(PUCHAR)LocalAlloc(LMEM_FIXED, ACCP_FILE_DIR_BUFFER);
     if (Buffer == NULL)
@@ -4665,17 +4690,22 @@ AccpTreeWalkFiles(IN PACCP_TREE Tree,
                   (Entry->FileNameLength == 2 * sizeof(WCHAR) && Entry->FileName[0] == L'.' && Entry->FileName[1] == L'.')) &&
                 AccpTreePush(Tree, Entry->FileName, Entry->FileNameLength))
             {
-                if (Index++ != 0)
-                    AccpTreeProgress(Tree, ERROR_SUCCESS, FALSE);
-                Ret = AccpTreeFile(Tree, Directory, Entry->FileName, Entry->FileNameLength, Depth, &Set);
-                AccpTreeProgress(Tree, Ret, Set);
+                Announce = (Index++ != 0);
+                do
+                {
+                    Ret = AccpTreeFile(Tree, Directory, Entry->FileName, Entry->FileNameLength, Depth, Announce, &Set);
+                    Retry = Tree->Cancelled ? FALSE : AccpTreeProgress(Tree, Ret, Set);
+                } while (Retry);
                 AccpTreePop(Tree, Saved);
+                if (Tree->Cancelled)
+                    goto Quit;
             }
             if (Entry->NextEntryOffset == 0)
                 break;
             Offset += Entry->NextEntryOffset;
         }
     }
+Quit:
     LocalFree(Buffer);
 }
 
@@ -4690,6 +4720,7 @@ AccpTreeKey(IN PACCP_TREE Tree,
             IN HKEY Parent,
             IN PCWSTR Name,
             IN ULONG Depth,
+            IN BOOLEAN Announce,
             OUT PBOOL Set)
 {
     PSECURITY_DESCRIPTOR ParentSd = NULL, OldSd = NULL, NewSd = NULL;
@@ -4709,6 +4740,14 @@ AccpTreeKey(IN PACCP_TREE Tree,
     Ret = RegOpenKeyExW(Parent, Name, REG_OPTION_OPEN_LINK, Access, &Child);
     if (Ret != ERROR_SUCCESS)
         return Ret;
+
+    /* as for a file: the call before the change comes once the key is open */
+    if (Announce)
+    {
+        AccpTreeProgress(Tree, ERROR_SUCCESS, FALSE);
+        if (Tree->Cancelled)
+            goto Done;
+    }
 
     if (Tree->Info & OWNER_SECURITY_INFORMATION)
     {
@@ -4770,6 +4809,7 @@ AccpTreeWalkKeys(IN PACCP_TREE Tree,
     PWSTR Name;
     DWORD Index, Length, Ret;
     BOOL Set;
+    BOOLEAN Retry;
 
     Name = (PWSTR)LocalAlloc(LMEM_FIXED, 256 * sizeof(WCHAR));
     if (Name == NULL)
@@ -4781,11 +4821,14 @@ AccpTreeWalkKeys(IN PACCP_TREE Tree,
             break;
         if (!AccpTreePush(Tree, Name, Length * sizeof(WCHAR)))
             continue;
-        if (Index != 0)
-            AccpTreeProgress(Tree, ERROR_SUCCESS, FALSE);
-        Ret = AccpTreeKey(Tree, Key, Name, Depth, &Set);
-        AccpTreeProgress(Tree, Ret, Set);
+        do
+        {
+            Ret = AccpTreeKey(Tree, Key, Name, Depth, Index != 0, &Set);
+            Retry = Tree->Cancelled ? FALSE : AccpTreeProgress(Tree, Ret, Set);
+        } while (Retry);
         AccpTreePop(Tree, Saved);
+        if (Tree->Cancelled)
+            break;
     }
     LocalFree(Name);
 }
@@ -4795,7 +4838,10 @@ AccpTreeWalkKeys(IN PACCP_TREE Tree,
  *
  * advapi32's TreeSetNamedSecurityInfoW, after it set the security of pObjectName itself: the walk below it.
  * SecurityInfo: OWNER_SECURITY_INFORMATION and/or DACL_SECURITY_INFORMATION. The root's progress call is the
- * caller's. Returns ERROR_SUCCESS (what happens to a descendant goes to the progress function).
+ * caller's. *ProgressInvokeSetting is the caller's setting and comes back as what the walk left of it
+ * (ProgressInvokeNever once the progress function wrote it, ProgressCancelOperation when it cancelled).
+ * Returns ERROR_SUCCESS (what happens to a descendant goes to the progress function), or 5 for a cancelled
+ * walk (measured).
  */
 DWORD WINAPI
 NitroAccTreeSetNamedSecurityInfo(LPWSTR pObjectName,
@@ -4804,7 +4850,7 @@ NitroAccTreeSetNamedSecurityInfo(LPWSTR pObjectName,
                                  PSID pOwner,
                                  BOOL KeepExplicit,
                                  FN_PROGRESSW fnProgress,
-                                 PROG_INVOKE_SETTING ProgressInvokeSetting,
+                                 PROG_INVOKE_SETTING *ProgressInvokeSetting,
                                  PVOID Args)
 {
     FILE_BASIC_INFORMATION Basic;
@@ -4824,7 +4870,7 @@ NitroAccTreeSetNamedSecurityInfo(LPWSTR pObjectName,
     Tree.Owner = pOwner;
     Tree.KeepExplicit = KeepExplicit ? TRUE : FALSE;
     Tree.Progress = fnProgress;
-    Tree.Invoke = ProgressInvokeSetting;
+    Tree.Invoke = *ProgressInvokeSetting;
     Tree.Args = Args;
     Tree.Length = wcslen(pObjectName);
     if (Tree.Length >= ACCP_TREE_MAX_PATH)
@@ -4863,7 +4909,8 @@ NitroAccTreeSetNamedSecurityInfo(LPWSTR pObjectName,
         CloseHandle(Tree.ListEvent);
     LocalFree(Tree.Path);
     SetLastError(LastErr);
-    return ERROR_SUCCESS;
+    *ProgressInvokeSetting = Tree.Cancelled ? ProgressCancelOperation : Tree.Invoke;
+    return Tree.Cancelled ? ERROR_ACCESS_DENIED : ERROR_SUCCESS;
 }
 
 
