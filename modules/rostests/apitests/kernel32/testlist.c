@@ -10,6 +10,7 @@ extern void func_WriteWatch(void);
 extern void func_ProtectViewRange(void);
 extern void func_ProtectViewShapes(void);
 extern void func_MapViewOfFileBase(void);
+extern void func_MapViewCopyExecute(void);
 extern void func_Wow64Process(void);
 extern void func_Wow64Threads(void);
 extern void func_Wow64ThreadAddressCost(void);
@@ -347,6 +348,7 @@ const struct test winetest_testlist[] =
     { "ProtectViewRange",            func_ProtectViewRange },
     { "ProtectViewShapes",           func_ProtectViewShapes },
     { "MapViewOfFileBase",           func_MapViewOfFileBase },
+    { "MapViewCopyExecute",         func_MapViewCopyExecute },
     { "Wow64Environment", func_Wow64Environment },
     { "Wow64ProgramFiles", func_Wow64ProgramFiles },
     { "Wow64EnvironmentBlock", func_Wow64EnvironmentBlock },
