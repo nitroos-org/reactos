@@ -311,6 +311,7 @@ IopInitializePlugPlayServices(VOID)
 
     /* Initialize locks and such */
     KeInitializeSpinLock(&IopDeviceTreeLock);
+    ExInitializeResourceLite(&PiDeviceTreeLock);
     KeInitializeSpinLock(&IopDeviceActionLock);
     InitializeListHead(&IopDeviceActionRequestList);
     KeInitializeEvent(&PiEnumerationFinished, NotificationEvent, TRUE);

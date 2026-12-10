@@ -871,16 +871,18 @@ GetModuleFileNameW(HINSTANCE hModule,
     return Length;
 }
 
+/* LdrFlags: LDR_GET_DLL_HANDLE_EX_UNCHANGED_REFCOUNT, or 0 / LDR_GET_DLL_HANDLE_EX_PIN to take a reference on the module
+   found in the same step (a module cannot go away between the lookup and the reference) */
+static
 HMODULE
-WINAPI
-GetModuleHandleForUnicodeString(PUNICODE_STRING ModuleName)
+GetModuleHandleForUnicodeString(PUNICODE_STRING ModuleName, ULONG LdrFlags)
 {
     NTSTATUS Status;
     PVOID Module;
     LPWSTR DllPath;
 
     /* Try to get a handle with a magic value of 1 for DllPath */
-    Status = LdrGetDllHandle((LPWSTR)1, NULL, ModuleName, &Module);
+    Status = LdrGetDllHandleEx(LdrFlags, (LPWSTR)1, NULL, ModuleName, &Module);
 
     /* If that succeeded - we're done */
     if (NT_SUCCESS(Status)) return Module;
@@ -895,7 +897,7 @@ GetModuleHandleForUnicodeString(PUNICODE_STRING ModuleName)
     {
         _SEH2_TRY
         {
-            Status = LdrGetDllHandle(DllPath, NULL, ModuleName, &Module);
+            Status = LdrGetDllHandleEx(LdrFlags, DllPath, NULL, ModuleName, &Module);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -920,33 +922,71 @@ GetModuleHandleForUnicodeString(PUNICODE_STRING ModuleName)
     return (HMODULE)Module;
 }
 
+/*
+ * A counted reference to the module that contains Address, found at *Module by RtlPcToFileHeader without a lock. The
+ * lookup and the reference are two steps: the module found can be unloaded, and another one loaded at its base, in
+ * between. Once the reference is taken the module at that base stays loaded, so the answer holds when that module
+ * still contains the address. Otherwise the reference is given back and both steps are done again under the loader
+ * lock, which keeps every module where it is. A pin cannot be given back: it is always taken under the loader lock.
+ */
+static
+NTSTATUS
+BasepAddRefModuleByAddress(DWORD dwPublicFlags, PVOID Address, PVOID *Module)
+{
+    NTSTATUS Status, Status2;
+    ULONG_PTR Cookie;
+    PVOID Base;
+
+    if (!(dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_PIN))
+    {
+        Status = LdrAddRefDll(0, *Module);
+        if (NT_SUCCESS(Status))
+        {
+            if (RtlPcToFileHeader(Address, &Base) == *Module)
+                return Status;
+            LdrUnloadDll(*Module);
+        }
+    }
+
+    Status = LdrLockLoaderLock(0, NULL, &Cookie);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    *Module = RtlPcToFileHeader(Address, &Base);
+    if (*Module)
+        Status = LdrAddRefDll((dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_PIN) ? LDR_ADDREF_DLL_PIN : 0, *Module);
+    else
+        Status = STATUS_DLL_NOT_FOUND;
+    Status2 = LdrUnlockLoaderLock(0, Cookie);
+    ASSERT(NT_SUCCESS(Status2));
+    return Status;
+}
+
+/*
+ * No loader lock here: a lookup by name takes its reference in ntdll in the same step as the lookup
+ * (LdrGetDllHandleEx), a lookup by address takes it with LdrAddRefDll, and both wait for the loader lock only when
+ * the load count of the module changes (a pinned module is answered at once, as on Windows).
+ */
 BOOLEAN
 WINAPI
-BasepGetModuleHandleExW(BOOLEAN NoLock, DWORD dwPublicFlags, LPCWSTR lpwModuleName, HMODULE *phModule)
+BasepGetModuleHandleExW(DWORD dwPublicFlags, LPCWSTR lpwModuleName, HMODULE *phModule)
 {
-    ULONG_PTR Cookie;
-    NTSTATUS Status = STATUS_SUCCESS, Status2;
+    NTSTATUS Status = STATUS_SUCCESS;
     HANDLE hModule = NULL;
     UNICODE_STRING ModuleNameU;
     DWORD dwValid;
+    ULONG LdrFlags;
     BOOLEAN Redirected = FALSE; // FIXME
 
     /* Validate parameters */
     dwValid = BasepGetModuleHandleExParameterValidation(dwPublicFlags, lpwModuleName, phModule);
     ASSERT(dwValid == BASEP_GET_MODULE_HANDLE_EX_PARAMETER_VALIDATION_CONTINUE);
 
-    /* Acquire lock if necessary */
-    if (!NoLock)
-    {
-        Status = LdrLockLoaderLock(0, NULL, &Cookie);
-        if (!NT_SUCCESS(Status))
-        {
-            /* Fail */
-            BaseSetLastNTError(Status);
-            if (phModule) *phModule = NULL;
-            return NT_SUCCESS(Status);
-        }
-    }
+    if (dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT)
+        LdrFlags = LDR_GET_DLL_HANDLE_EX_UNCHANGED_REFCOUNT;
+    else if (dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_PIN)
+        LdrFlags = LDR_GET_DLL_HANDLE_EX_PIN;
+    else
+        LdrFlags = 0;
 
     if (!(dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS))
     {
@@ -961,7 +1001,8 @@ BasepGetModuleHandleExW(BOOLEAN NoLock, DWORD dwPublicFlags, LPCWSTR lpwModuleNa
 
         if (!hModule)
         {
-            hModule = GetModuleHandleForUnicodeString(&ModuleNameU);
+            /* The reference (or the pin) is taken with the lookup */
+            hModule = GetModuleHandleForUnicodeString(&ModuleNameU, LdrFlags);
             if (!hModule)
             {
                 /* Last error is already set, so just return failure by setting status */
@@ -983,27 +1024,19 @@ BasepGetModuleHandleExW(BOOLEAN NoLock, DWORD dwPublicFlags, LPCWSTR lpwModuleNa
             Status = STATUS_DLL_NOT_FOUND;
             goto quickie;
         }
-    }
 
-    /* Check if changing reference is not forbidden */
-    if (!(dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT))
-    {
-        /* Add reference to this DLL */
-        Status = LdrAddRefDll((dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_PIN) ? LDR_ADDREF_DLL_PIN : 0,
-                              hModule);
+        /* Check if changing reference is not forbidden */
+        if (!(dwPublicFlags & GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT))
+        {
+            /* Add reference to the DLL that contains the address */
+            Status = BasepAddRefModuleByAddress(dwPublicFlags, (PVOID)lpwModuleName, (PVOID*)&hModule);
+        }
     }
 
 quickie:
     /* Set last error in case of failure */
     if (!NT_SUCCESS(Status))
         BaseSetLastNTError(Status);
-
-    /* Unlock loader lock if it was acquired */
-    if (!NoLock)
-    {
-        Status2 = LdrUnlockLoaderLock(0, Cookie);
-        ASSERT(NT_SUCCESS(Status2));
-    }
 
     /* Set the module handle to the caller */
     if (phModule) *phModule = hModule;
@@ -1054,8 +1087,7 @@ GetModuleHandleW(LPCWSTR lpModuleName)
         return ((HMODULE)NtCurrentPeb()->ImageBaseAddress);
 
     /* Use common helper routine */
-    Success = BasepGetModuleHandleExW(TRUE,
-                                      GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    Success = BasepGetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                       lpModuleName,
                                       &hModule);
 
@@ -1091,13 +1123,13 @@ GetModuleHandleExW(IN DWORD dwFlags,
     /*
      * A lookup that leaves the reference count alone needs no loader lock: the address ranges of the loaded
      * modules answer lock-free (RtlPcToFileHeader), and a lookup by name holds only the loader's module list
-     * lock (LdrGetDllHandle). Windows returns at once while another thread holds the loader lock; waiting for
+     * lock (LdrGetDllHandle). Nor does a counted lookup of a pinned module (the executable, the DLLs it imports):
+     * its count does not change. Windows returns at once while another thread holds the loader lock; waiting for
      * it here deadlocks a program that calls this while it holds one of its own locks, against a thread that
      * loads or unloads a DLL and needs that lock from a DLL entry point (Firefox at shutdown, NSPR with its
-     * thread detach).
+     * thread detach). A counted lookup of a module that is not pinned still waits for the loader lock in ntdll.
      */
-    Ret = BasepGetModuleHandleExW(!!(dwFlags & GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT),
-                                  dwFlags,
+    Ret = BasepGetModuleHandleExW(dwFlags,
                                   lpwModuleName,
                                   phModule);
 
@@ -1130,8 +1162,7 @@ GetModuleHandleExA(IN DWORD dwFlags,
     if (dwFlags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS)
     {
         /* Call the extended version of the API without conversion (no loader lock when the count stays: see GetModuleHandleExW) */
-        Ret = BasepGetModuleHandleExW(!!(dwFlags & GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT),
-                                      dwFlags,
+        Ret = BasepGetModuleHandleExW(dwFlags,
                                       (LPCWSTR)lpModuleName,
                                       phModule);
     }
@@ -1144,8 +1175,7 @@ GetModuleHandleExA(IN DWORD dwFlags,
         if (!lpModuleNameW) return FALSE;
 
         /* Call the extended version of the API (no loader lock when the count stays: see GetModuleHandleExW) */
-        Ret = BasepGetModuleHandleExW(!!(dwFlags & GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT),
-                                      dwFlags,
+        Ret = BasepGetModuleHandleExW(dwFlags,
                                       lpModuleNameW->Buffer,
                                       phModule);
     }

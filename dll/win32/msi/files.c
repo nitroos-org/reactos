@@ -33,6 +33,8 @@
 
 #define COBJMACROS
 
+#include "ntstatus.h"
+#define WIN32_NO_STATUS
 #include "windef.h"
 #include "winbase.h"
 #include "winerror.h"
@@ -45,6 +47,13 @@
 #include "shlwapi.h"
 #include "patchapi.h"
 #include "wine/debug.h"
+#ifdef __REACTOS__
+#include <ndk/iofuncs.h>
+#include <ndk/obfuncs.h>
+#include <ndk/rtlfuncs.h>
+#else
+#include "winternl.h"
+#endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(msi);
 
@@ -101,12 +110,22 @@ enum rollback_type
     ROLLBACK_VALUE_SET      /* root, path = subkey, view, name, previous value */
 };
 
+/* A directory as the file system knows it (volume and file index), whatever path leads to it */
+struct dir_id
+{
+    BOOL known;
+    DWORD serial;
+    ULONGLONG index;
+};
+
 struct rollback_entry
 {
     struct list entry;
     enum rollback_type type;
     WCHAR *path;
     WCHAR *backup;
+    struct dir_id dir;      /* the directory path is in (ROLLBACK_DIR_CREATED: the directory itself) */
+    struct dir_id dir2;     /* ROLLBACK_FILE_MOVED: the directory backup is in */
     HKEY root;
     REGSAM view;
     WCHAR *name;
@@ -115,6 +134,244 @@ struct rollback_entry
     DWORD data_size;
     BOOL had_value;
 };
+
+/* The undo and the clean-up of stale backups act in directories that a user may be able to change (an install target
+   that the user can write), as the installer's identity. They do not follow a junction or a link that was put in
+   place after the install recorded a file: the directory is opened and checked first (the undo: it must be the
+   directory the install recorded; the clean-up: it must be reached from the drive without any reparse point), and the
+   file is opened relative to that handle without following a reparse point of its own. A directory that fails the
+   check is left alone. */
+static HANDLE open_parent_dir( MSIPACKAGE *package, const WCHAR *path, const WCHAR **leaf )
+{
+    const WCHAR *p = wcsrchr( path, '\\' );
+    WCHAR *dir;
+    HANDLE h;
+
+    if (!p || p == path || !p[1]) return INVALID_HANDLE_VALUE;
+    if (!(dir = malloc( (p - path + 2) * sizeof(WCHAR) ))) return INVALID_HANDLE_VALUE;
+    memcpy( dir, path, (p - path + 1) * sizeof(WCHAR) );
+    dir[p - path + 1] = 0;
+    msi_disable_fs_redirection( package );
+    h = CreateFileW( dir, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                     FILE_FLAG_BACKUP_SEMANTICS, NULL );
+    msi_revert_fs_redirection( package );
+    free( dir );
+    *leaf = p + 1;
+    return h;
+}
+
+static BOOL get_dir_id( HANDLE h, struct dir_id *id )
+{
+    BY_HANDLE_FILE_INFORMATION info;
+
+    id->known = FALSE;
+    if (!GetFileInformationByHandle( h, &info ) || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return FALSE;
+    id->serial = info.dwVolumeSerialNumber;
+    id->index = ((ULONGLONG)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    id->known = TRUE;
+    return TRUE;
+}
+
+/* When a file is recorded: the directory its path is in now */
+static void record_parent_dir( MSIPACKAGE *package, const WCHAR *path, struct dir_id *id )
+{
+    const WCHAR *leaf;
+    HANDLE h = open_parent_dir( package, path, &leaf );
+
+    id->known = FALSE;
+    if (h == INVALID_HANDLE_VALUE) return;
+    get_dir_id( h, id );
+    CloseHandle( h );
+}
+
+/* For the undo: the directory path is in, only when it is still the recorded one */
+static HANDLE open_recorded_dir( MSIPACKAGE *package, const WCHAR *path, const struct dir_id *id, const WCHAR **leaf )
+{
+    struct dir_id now;
+    HANDLE h;
+
+    if (!id->known) return INVALID_HANDLE_VALUE;
+    if ((h = open_parent_dir( package, path, leaf )) == INVALID_HANDLE_VALUE) return h;
+    if (get_dir_id( h, &now ) && now.serial == id->serial && now.index == id->index) return h;
+    WARN("%s is no longer in the directory the install used: left alone\n", debugstr_w(path));
+    CloseHandle( h );
+    return INVALID_HANDLE_VALUE;
+}
+
+/* For the clean-up: the directory of a drive path, reached without passing a reparse point */
+static HANDLE open_dir_no_reparse( const WCHAR *path, const WCHAR **leaf )
+{
+    WCHAR root[] = L"\\??\\X:\\";
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io;
+    FILE_BASIC_INFORMATION basic;
+    const WCHAR *p, *next;
+    HANDLE dir, sub;
+    NTSTATUS status;
+    size_t len;
+
+    if (!((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) || path[1] != ':' ||
+        path[2] != '\\')
+        return INVALID_HANDLE_VALUE;
+    root[4] = path[0];
+    RtlInitUnicodeString( &name, root );
+    InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, NULL, NULL );
+    if (NtOpenFile( &dir, FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attr, &io,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT ))
+        return INVALID_HANDLE_VALUE;
+    for (p = path + 3; (next = wcschr( p, '\\' )); p = next + 1)
+    {
+        len = next - p;
+        if (!len || len > 255 || (p[0] == '.' && (len == 1 || (len == 2 && p[1] == '.')))) break;
+        name.Buffer = (WCHAR *)p;
+        name.Length = name.MaximumLength = len * sizeof(WCHAR);
+        InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, dir, NULL );
+        status = NtOpenFile( &sub, FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attr, &io,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT );
+        NtClose( dir );
+        if (status) return INVALID_HANDLE_VALUE;
+        dir = sub;
+        if (NtQueryInformationFile( dir, &io, &basic, sizeof(basic), FileBasicInformation ) ||
+            (basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            break;
+    }
+    if (next || !*p)
+    {
+        WARN("%s is not reached without a reparse point: left alone\n", debugstr_w(path));
+        NtClose( dir );
+        return INVALID_HANDLE_VALUE;
+    }
+    *leaf = p;
+    return dir;
+}
+
+/* A name in a directory, without following a reparse point of its own */
+static NTSTATUS open_in_dir( HANDLE dir, const WCHAR *leaf, ACCESS_MASK access, ULONG options, HANDLE *file )
+{
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io;
+
+    if (!*leaf || wcschr( leaf, '\\' )) return STATUS_OBJECT_NAME_INVALID;
+    RtlInitUnicodeString( &name, leaf );
+    InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, dir, NULL );
+    return NtOpenFile( file, access | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT );
+}
+
+/* What the install wrote or copied: a plain file with one name (not a directory, not a reparse point, not a file
+   that has other names elsewhere) */
+static BOOL is_own_file( HANDLE file )
+{
+    FILE_BASIC_INFORMATION basic;
+    FILE_STANDARD_INFORMATION std;
+    IO_STATUS_BLOCK io;
+
+    if (NtQueryInformationFile( file, &io, &basic, sizeof(basic), FileBasicInformation ) ||
+        (basic.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+        return FALSE;
+    if (NtQueryInformationFile( file, &io, &std, sizeof(std), FileStandardInformation )) return FALSE;
+    return !std.Directory && std.NumberOfLinks == 1;
+}
+
+static void set_normal_attributes( HANDLE file )
+{
+    FILE_BASIC_INFORMATION basic;
+    IO_STATUS_BLOCK io;
+
+    memset( &basic, 0, sizeof(basic) );
+    basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+    NtSetInformationFile( file, &io, &basic, sizeof(basic), FileBasicInformation );
+}
+
+static NTSTATUS delete_by_handle( HANDLE file )
+{
+    FILE_DISPOSITION_INFORMATION disp;
+    IO_STATUS_BLOCK io;
+
+    disp.DeleteFile = TRUE;
+    return NtSetInformationFile( file, &io, &disp, sizeof(disp), FileDispositionInformation );
+}
+
+/* Delete a file the install wrote, in a checked directory */
+static NTSTATUS delete_own_file( HANDLE dir, const WCHAR *leaf )
+{
+    NTSTATUS status;
+    HANDLE file;
+
+    status = open_in_dir( dir, leaf, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_NON_DIRECTORY_FILE,
+                          &file );
+    if (status) return status;
+    if (is_own_file( file ))
+    {
+        set_normal_attributes( file );
+        status = delete_by_handle( file );
+    }
+    else status = STATUS_OBJECT_TYPE_MISMATCH;
+    NtClose( file );
+    return status;
+}
+
+/* Give file the name leaf in directory dir */
+static NTSTATUS rename_into( HANDLE file, HANDLE dir, const WCHAR *leaf, BOOL replace )
+{
+    ULONG len = wcslen( leaf ) * sizeof(WCHAR), size = FIELD_OFFSET( FILE_RENAME_INFORMATION, FileName ) + len;
+    FILE_RENAME_INFORMATION *info;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+
+    if (!(info = calloc( 1, size ))) return STATUS_NO_MEMORY;
+    info->ReplaceIfExists = replace;
+    info->RootDirectory = dir;
+    info->FileNameLength = len;
+    memcpy( info->FileName, leaf, len );
+    status = NtSetInformationFile( file, &io, info, size, FileRenameInformation );
+    free( info );
+    return status;
+}
+
+/* A move back to another volume: copy the data and the attributes into a new file, then delete the moved one */
+static NTSTATUS copy_back( HANDLE file, HANDLE dir, const WCHAR *leaf )
+{
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io;
+    FILE_BASIC_INFORMATION basic;
+    HANDLE out;
+    NTSTATUS status;
+    BYTE *buf;
+    DWORD got, put;
+    BOOL ok = TRUE;
+
+    if (NtQueryInformationFile( file, &io, &basic, sizeof(basic), FileBasicInformation )) return STATUS_UNSUCCESSFUL;
+    if (!(buf = malloc( 65536 ))) return STATUS_NO_MEMORY;
+    RtlInitUnicodeString( &name, leaf );
+    InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, dir, NULL );
+    status = NtCreateFile( &out, GENERIC_WRITE | DELETE | SYNCHRONIZE, &attr, &io, NULL, FILE_ATTRIBUTE_NORMAL, 0,
+                           FILE_CREATE, FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT |
+                           FILE_SYNCHRONOUS_IO_NONALERT | FILE_SEQUENTIAL_ONLY, NULL, 0 );
+    if (status)
+    {
+        free( buf );
+        return status;
+    }
+    while (ok && (ok = ReadFile( file, buf, 65536, &got, NULL )) && got)
+        ok = WriteFile( out, buf, got, &put, NULL ) && put == got;
+    free( buf );
+    if (ok) ok = !NtSetInformationFile( out, &io, &basic, sizeof(basic), FileBasicInformation );
+    if (!ok)
+    {
+        delete_by_handle( out );
+        NtClose( out );
+        return STATUS_UNSUCCESSFUL;
+    }
+    NtClose( out );
+    return delete_by_handle( file );
+}
 
 /* A crash in the middle of an install leaves the backup copies next to the files.  Every
    backup is noted in this key (value = backup path, data = "<pid>|<original>") until it is
@@ -215,12 +472,16 @@ void msi_rollback_cleanup_stale( MSIPACKAGE *package )
             }
             if (is_backup_name( name ))
             {
-                DWORD attrs = msi_get_file_attributes( package, name );
-                if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+                /* the journal is not trusted: the file must be a plain one with one name, in a directory reached
+                   without a reparse point in any component */
+                const WCHAR *leaf;
+                HANDLE dir = open_dir_no_reparse( name, &leaf );
+
+                if (dir != INVALID_HANDLE_VALUE)
                 {
                     TRACE("deleting stale backup %s\n", debugstr_w(name));
-                    msi_set_file_attributes( package, name, FILE_ATTRIBUTE_NORMAL );
-                    msi_delete_file( package, name );
+                    delete_own_file( dir, leaf );
+                    NtClose( dir );
                 }
             }
             RegDeleteValueW( key, name ); /* the next value is at the same index now */
@@ -266,7 +527,8 @@ void msi_rollback_record_file( MSIPACKAGE *package, const WCHAR *path )
     attrs = msi_get_file_attributes( package, path );
     if (attrs == INVALID_FILE_ATTRIBUTES)
     {
-        rollback_add( package, ROLLBACK_FILE_CREATED, path, NULL );
+        struct rollback_entry *e = rollback_add( package, ROLLBACK_FILE_CREATED, path, NULL );
+        if (e) record_parent_dir( package, path, &e->dir );
         return;
     }
     if (attrs & FILE_ATTRIBUTE_DIRECTORY) return;
@@ -275,12 +537,19 @@ void msi_rollback_record_file( MSIPACKAGE *package, const WCHAR *path )
     if ((p = wcsrchr( dir, '\\' ))) *p = 0;
     if ((backup = malloc( (wcslen( dir ) + 16) * sizeof(WCHAR) )))
     {
+        struct rollback_entry *e;
+
         if (msi_get_temp_file_name( package, dir, L"rbf", backup ) &&
             msi_copy_file( package, path, backup, FALSE ))
         {
             TRACE("backed up %s to %s\n", debugstr_w(path), debugstr_w(backup));
             journal_add( backup, path );
-            if (rollback_add( package, ROLLBACK_FILE_REPLACED, path, backup )) backup = NULL;
+            if ((e = rollback_add( package, ROLLBACK_FILE_REPLACED, path, backup )))
+            {
+                /* the backup was made in the same directory */
+                record_parent_dir( package, path, &e->dir );
+                backup = NULL;
+            }
             else
             {
                 journal_remove( backup );
@@ -301,11 +570,18 @@ void msi_rollback_record_file( MSIPACKAGE *package, const WCHAR *path )
    for dest): the undo moves it back. */
 void msi_rollback_record_move( MSIPACKAGE *package, const WCHAR *source, const WCHAR *dest )
 {
+    struct rollback_entry *e;
     WCHAR *copy;
 
     if (!rollback_is_recording( package )) return;
     if (!(copy = wcsdup( dest ))) return;
-    if (!rollback_add( package, ROLLBACK_FILE_MOVED, source, copy )) free( copy );
+    if (!(e = rollback_add( package, ROLLBACK_FILE_MOVED, source, copy )))
+    {
+        free( copy );
+        return;
+    }
+    record_parent_dir( package, source, &e->dir );
+    record_parent_dir( package, dest, &e->dir2 );
 }
 
 /* Call right after RegCreateKeyEx created the key (REG_CREATED_NEW_KEY). */
@@ -349,7 +625,26 @@ static BOOL create_directory( MSIPACKAGE *package, const WCHAR *path )
     msi_disable_fs_redirection( package );
     ret = CreateDirectoryW( path, NULL );
     msi_revert_fs_redirection( package );
-    if (ret && rollback_is_recording( package )) rollback_add( package, ROLLBACK_DIR_CREATED, path, NULL );
+    if (ret && rollback_is_recording( package ))
+    {
+        struct rollback_entry *e = rollback_add( package, ROLLBACK_DIR_CREATED, path, NULL );
+        HANDLE h;
+
+        if (e)
+        {
+            /* the directory itself, as it was made */
+            msi_disable_fs_redirection( package );
+            h = CreateFileW( path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE |
+                             FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS |
+                             FILE_FLAG_OPEN_REPARSE_POINT, NULL );
+            msi_revert_fs_redirection( package );
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                get_dir_id( h, &e->dir );
+                CloseHandle( h );
+            }
+        }
+    }
     return ret;
 }
 
@@ -390,6 +685,116 @@ static void rollback_undo_value( const struct rollback_entry *e )
     RegCloseKey( key );
 }
 
+/* Undo of a file the install created: deleted, in the recorded directory */
+static void rollback_undo_created( MSIPACKAGE *package, const struct rollback_entry *e )
+{
+    const WCHAR *leaf;
+    NTSTATUS status;
+    HANDLE dir;
+
+    if ((dir = open_recorded_dir( package, e->path, &e->dir, &leaf )) == INVALID_HANDLE_VALUE) return;
+    TRACE("rollback: deleting %s\n", debugstr_w(e->path));
+    status = delete_own_file( dir, leaf );
+    if (status && status != STATUS_OBJECT_NAME_NOT_FOUND)
+        WARN("failed to delete %s (0x%08lx)\n", debugstr_w(e->path), status);
+    CloseHandle( dir );
+}
+
+/* A replaced file: the backup goes back under the file's name (undo) or is deleted (success), in the recorded
+   directory */
+static void rollback_finish_replaced( MSIPACKAGE *package, const struct rollback_entry *e, BOOL undo )
+{
+    const WCHAR *leaf, *backup_leaf = wcsrchr( e->backup, '\\' );
+    FILE_BASIC_INFORMATION basic;
+    IO_STATUS_BLOCK io;
+    HANDLE dir, backup, target;
+    NTSTATUS status;
+
+    if (!backup_leaf) return;
+    backup_leaf++;
+    if ((dir = open_recorded_dir( package, e->path, &e->dir, &leaf )) == INVALID_HANDLE_VALUE) return;
+    if (!undo)
+    {
+        delete_own_file( dir, backup_leaf );
+        CloseHandle( dir );
+        return;
+    }
+    TRACE("rollback: restoring %s\n", debugstr_w(e->path));
+    status = open_in_dir( dir, backup_leaf, DELETE | FILE_READ_ATTRIBUTES, FILE_NON_DIRECTORY_FILE, &backup );
+    if (!status)
+    {
+        if (!is_own_file( backup )) status = STATUS_OBJECT_TYPE_MISMATCH;
+        /* what is under the name now is a file (the one the install wrote) and not a directory or a reparse point */
+        else if (!open_in_dir( dir, leaf, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, 0, &target ))
+        {
+            if (NtQueryInformationFile( target, &io, &basic, sizeof(basic), FileBasicInformation ) ||
+                (basic.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+                status = STATUS_OBJECT_TYPE_MISMATCH;
+            else if (is_own_file( target ))
+                set_normal_attributes( target );
+            NtClose( target );
+        }
+        if (!status) status = rename_into( backup, dir, leaf, TRUE );
+        NtClose( backup );
+    }
+    if (status) WARN("failed to restore %s (0x%08lx)\n", debugstr_w(e->path), status);
+    CloseHandle( dir );
+}
+
+/* A directory the install created: removed when it is the same directory and empty */
+static void rollback_undo_dir( MSIPACKAGE *package, const struct rollback_entry *e )
+{
+    struct dir_id now;
+    HANDLE h;
+
+    if (!e->dir.known) return;
+    msi_disable_fs_redirection( package );
+    h = CreateFileW( e->path, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE |
+                     FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                     NULL );
+    msi_revert_fs_redirection( package );
+    if (h == INVALID_HANDLE_VALUE) return;
+    if (get_dir_id( h, &now ) && now.serial == e->dir.serial && now.index == e->dir.index)
+    {
+        TRACE("rollback: removing directory %s\n", debugstr_w(e->path));
+        delete_by_handle( h ); /* fails if something else lives there */
+    }
+    else WARN("%s is not the directory the install made: left alone\n", debugstr_w(e->path));
+    CloseHandle( h );
+}
+
+/* A moved file (path = where it was, backup = where it went) goes back when nothing took its old name */
+static void rollback_undo_moved( MSIPACKAGE *package, const struct rollback_entry *e )
+{
+    HANDLE from_dir, to_dir, file, other;
+    const WCHAR *from_leaf, *to_leaf;
+    NTSTATUS status;
+
+    if ((to_dir = open_recorded_dir( package, e->path, &e->dir, &to_leaf )) == INVALID_HANDLE_VALUE) return;
+    if ((from_dir = open_recorded_dir( package, e->backup, &e->dir2, &from_leaf )) == INVALID_HANDLE_VALUE)
+    {
+        CloseHandle( to_dir );
+        return;
+    }
+    status = open_in_dir( to_dir, to_leaf, FILE_READ_ATTRIBUTES, 0, &other );
+    if (!status) NtClose( other );
+    else if (status == STATUS_OBJECT_NAME_NOT_FOUND &&
+             !open_in_dir( from_dir, from_leaf, DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_NON_DIRECTORY_FILE,
+                           &file ))
+    {
+        if (is_own_file( file ))
+        {
+            TRACE("rollback: moving %s back to %s\n", debugstr_w(e->backup), debugstr_w(e->path));
+            status = rename_into( file, to_dir, to_leaf, FALSE );
+            if (status == STATUS_NOT_SAME_DEVICE) status = copy_back( file, to_dir, to_leaf );
+            if (status) WARN("failed to move %s back (0x%08lx)\n", debugstr_w(e->backup), status);
+        }
+        NtClose( file );
+    }
+    CloseHandle( from_dir );
+    CloseHandle( to_dir );
+}
+
 /* The install is over: undo the log (failed or cancelled install) or drop the backups (success). */
 void msi_rollback_finish( MSIPACKAGE *package, BOOL undo )
 {
@@ -406,44 +811,17 @@ void msi_rollback_finish( MSIPACKAGE *package, BOOL undo )
         switch (e->type)
         {
         case ROLLBACK_FILE_CREATED:
-            if (undo)
-            {
-                TRACE("rollback: deleting %s\n", debugstr_w(e->path));
-                msi_set_file_attributes( package, e->path, FILE_ATTRIBUTE_NORMAL );
-                if (!msi_delete_file( package, e->path ) && GetLastError() != ERROR_FILE_NOT_FOUND)
-                    WARN("failed to delete %s (%lu)\n", debugstr_w(e->path), GetLastError());
-            }
+            if (undo) rollback_undo_created( package, e );
             break;
         case ROLLBACK_FILE_REPLACED:
-            if (undo)
-            {
-                TRACE("rollback: restoring %s\n", debugstr_w(e->path));
-                msi_set_file_attributes( package, e->path, FILE_ATTRIBUTE_NORMAL );
-                if (!msi_move_file( package, e->backup, e->path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED ))
-                    WARN("failed to restore %s (%lu)\n", debugstr_w(e->path), GetLastError());
-            }
-            else
-            {
-                msi_set_file_attributes( package, e->backup, FILE_ATTRIBUTE_NORMAL );
-                msi_delete_file( package, e->backup );
-            }
+            rollback_finish_replaced( package, e, undo );
             journal_remove( e->backup );
             break;
         case ROLLBACK_DIR_CREATED:
-            if (undo)
-            {
-                TRACE("rollback: removing directory %s\n", debugstr_w(e->path));
-                msi_remove_directory( package, e->path ); /* fails if something else lives there */
-            }
+            if (undo) rollback_undo_dir( package, e );
             break;
         case ROLLBACK_FILE_MOVED:
-            if (undo && msi_get_file_attributes( package, e->path ) == INVALID_FILE_ATTRIBUTES &&
-                msi_get_file_attributes( package, e->backup ) != INVALID_FILE_ATTRIBUTES)
-            {
-                TRACE("rollback: moving %s back to %s\n", debugstr_w(e->backup), debugstr_w(e->path));
-                if (!msi_move_file( package, e->backup, e->path, MOVEFILE_COPY_ALLOWED ))
-                    WARN("failed to move %s back (%lu)\n", debugstr_w(e->backup), GetLastError());
-            }
+            if (undo) rollback_undo_moved( package, e );
             break;
         case ROLLBACK_KEY_CREATED:
             if (undo) rollback_undo_key( e );
@@ -2094,6 +2472,21 @@ UINT ACTION_RemoveFiles( MSIPACKAGE *package )
 
     if (package->script == SCRIPT_NONE)
         return msi_schedule_action(package, SCRIPT_INSTALL, L"RemoveFiles");
+
+    if (package->script == SCRIPT_ROLLBACK)
+    {
+        /* The rollback of InstallFiles: what this installation wrote is deleted or restored by its undo log, in the
+           directories it recorded (msi_rollback_finish), and a file or folder that was there before stays. Nothing
+           is deleted here by path: a target directory that a user can write may be a junction by now. */
+        LIST_FOR_EACH_ENTRY( comp, &package->components, MSICOMPONENT, entry )
+        {
+            comp->Action = msi_get_component_action( package, comp );
+            if (comp->Action == INSTALLSTATE_ABSENT && comp->assembly && !comp->assembly->application &&
+                !(comp->Attributes & msidbComponentAttributesPermanent))
+                msi_uninstall_assembly( package, comp );
+        }
+        return ERROR_SUCCESS;
+    }
 
     r = MSI_DatabaseOpenViewW(package->db, L"SELECT * FROM `RemoveFile`", &view);
     if (r == ERROR_SUCCESS)

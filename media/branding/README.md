@@ -95,7 +95,7 @@ Formats are read from the upstream originals (`--orig`, default the branch's ups
 | `win32ss/user/user32/resources/oic_reactos.ico` (IDI_WINLOGO), `base/setup/reactos/res/roslogo.ico`, `roslogo_2.ico`, `base/setup/welcome/res/welcome.ico`, `base/shell/progman/res/roslogo.ico`, `boot/bootdata/icon.ico`, `base/applications/osk/res/reactos.ico` | every original frame (4, 8, 32 bpp) plus 32 bpp 20, 24, 48 and 256 (PNG) where missing; osk keeps 16 only | About, setup, welcome, Program Manager, the CD icon, the on-screen keyboard's logo key |
 | `wallpaper/Nitro.bmp` | 1600x900, 24 bpp | default wallpaper (`Fill`); the plain desktop colour stays available as "(None)" |
 
-Not drawn here: cursors, the seasonal `logo_xmas.bmp` (not built), the Lautus `.pdn` source of its Start button
+Not drawn here: cursors, the Lautus `.pdn` source of its Start button
 (left as it was; the `.bmp` and `.png` are rendered), and the NTVDM "ROS DOS" icons.
 
 ## Rebuilding

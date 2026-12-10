@@ -167,11 +167,20 @@ MiMapPDEs(
     }
 }
 
+/*
+ * Maps the pages of a range that have no mapping yet. ZeroPages: write zeros into every page that is newly mapped.
+ * The page tables and the PFN database need it (they are read before anything writes them); the initial nonpaged
+ * pool does not: its pages are never assumed to be zero (the pool hands out memory whose content is undefined, and
+ * the one free-pool entry that describes it is written by MiInitializeNonPagedPool). Writing the pool's pages costs
+ * a first touch of every page of it: the initial pool is 32 KB per MB of RAM (2 GB at 64 GB), memory that a virtual
+ * machine whose RAM the host backs on first use has to find and zero on the host before the guest's first screen.
+ */
 VOID
 NTAPI
 MiMapPTEs(
     PVOID StartAddress,
-    PVOID EndAddress)
+    PVOID EndAddress,
+    BOOLEAN ZeroPages)
 {
     PMMPTE PointerPte;
     MMPTE TmplPte = ValidKernelPte;
@@ -192,8 +201,9 @@ MiMapPTEs(
             TmplPte.u.Hard.PageFrameNumber = MxGetNextPage(1);
             MI_WRITE_VALID_PTE(PointerPte, TmplPte);
 
-            /* Zero out the page (FIXME: not always neccessary) */
-            RtlZeroMemory(MiPteToAddress(PointerPte), PAGE_SIZE);
+            /* Zero out the page, where the caller needs it */
+            if (ZeroPages)
+                RtlZeroMemory(MiPteToAddress(PointerPte), PAGE_SIZE);
         }
     }
 }
@@ -294,7 +304,7 @@ MiInitializePageTable(VOID)
 
     /* Setup PDE and PTEs for VAD bitmap and working set list */
     MiMapPDEs((PVOID)MI_VAD_BITMAP, (PVOID)(MI_WORKING_SET_LIST + PAGE_SIZE - 1));
-    MiMapPTEs((PVOID)MI_VAD_BITMAP, (PVOID)(MI_WORKING_SET_LIST + PAGE_SIZE - 1));
+    MiMapPTEs((PVOID)MI_VAD_BITMAP, (PVOID)(MI_WORKING_SET_LIST + PAGE_SIZE - 1), TRUE);
 }
 
 CODE_SEG("INIT")
@@ -386,7 +396,7 @@ MiBuildNonPagedPool(VOID)
     MiMapPDEs(MmNonPagedPoolStart, MmNonPagedPoolEnd);
 
     /* Map the nonpaged pool PTEs (without expansion) */
-    MiMapPTEs(MmNonPagedPoolStart, (PCHAR)MmNonPagedPoolExpansionStart - 1);
+    MiMapPTEs(MmNonPagedPoolStart, (PCHAR)MmNonPagedPoolExpansionStart - 1, FALSE);
 
     /* Initialize the ARM3 nonpaged pool */
     MiInitializeNonPagedPool();
@@ -676,7 +686,8 @@ MiBuildPfnDatabase(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 
         /* Map the pages for the database */
         MiMapPTEs(&MmPfnDatabase[BasePage],
-                  (PUCHAR)(&MmPfnDatabase[BasePage + PageCount]) - 1);
+                  (PUCHAR)(&MmPfnDatabase[BasePage + PageCount]) - 1,
+                  TRUE);
 
         /* If this was the free descriptor, skip the next step */
         if (Descriptor == &MxOldFreeDescriptor) continue;

@@ -2071,10 +2071,10 @@ IopClearDeviceNodeDisabled(
 }
 
 /* Brings a node that was removed, but whose PDO is still there, back as a parked device:
- * the state a device waits in for an enable. Gives the node back the PDO reference that its
- * removal dropped and frees the resource lists that the removal only emptied. The problem the
- * node has stays (the caller says what the device is: disabled, or failed to start).
- * Returns FALSE if the PDO is being deleted. */
+ * the state a device waits in for an enable. The node kept the tree's reference on the PDO;
+ * this frees the resource lists that the removal only emptied. The problem the node has stays
+ * (the caller says what the device is: disabled, or failed to start).
+ * Returns FALSE if the device is gone or its PDO is being deleted (the node leaves the tree). */
 static
 BOOLEAN
 IopReviveNodeAsDisabled(
@@ -2082,10 +2082,11 @@ IopReviveNodeAsDisabled(
 {
     PDEVICE_OBJECT Pdo = DeviceNode->PhysicalDeviceObject;
 
-    if (IoGetDevObjExtension(Pdo)->ExtensionFlags & DOE_DELETE_PENDING)
+    if ((DeviceNode->Flags & DNF_DEVICE_GONE) ||
+        (IoGetDevObjExtension(Pdo)->ExtensionFlags & DOE_DELETE_PENDING))
+    {
         return FALSE;
-
-    ObReferenceObject(Pdo);
+    }
 
     if (DeviceNode->ResourceList)
     {
@@ -2119,10 +2120,10 @@ IopFreeRemovedChildNodes(
 {
     PDEVICE_NODE Child, Next;
 
-    /* The tree is walked without IopDeviceTreeLock: its shape only changes on the device action
-     * worker (enumeration, removal), which is where this runs, or when the last reference to a
-     * PDO goes and its node is freed. Those PDOs are the ones this very request removed and
-     * that the caller keeps referenced. */
+    /* The children are walked without IopDeviceTreeLock: only the device action worker, where
+     * this runs (except when IoRequestDeviceEject removes a device on its caller's thread),
+     * takes nodes out of the tree; other threads only append new ones. The walk of the state
+     * machine stands on the parent, not on these nodes. */
     Child = ParentNode->Child;
     while (Child != NULL)
     {
@@ -2134,7 +2135,13 @@ IopFreeRemovedChildNodes(
             Child->State == DeviceNodeRemoved &&
             IsListEmpty(&Child->TargetDeviceNotify))
         {
+            PDEVICE_OBJECT ChildPdo = Child->PhysicalDeviceObject;
+
+            /* Out of the tree, then the node goes (the PDO may live on: a new node is made
+             * if the bus reports it again), then the tree's reference on the PDO */
+            PiRemoveDevNodeFromTree(Child);
             IopFreeDeviceNode(Child);
+            ObDereferenceObject(ChildPdo);
         }
         else
         {
@@ -2221,13 +2228,13 @@ IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
      * (a PDO that the bus keeps would leave its node behind) */
     IopFreeRemovedChildNodes(DeviceNode);
 
+    /* The node stays in the tree, and keeps the tree's reference on the PDO: a device that is
+     * still present (failed start, disabled, removed on request) is removed again when its bus
+     * reports it missing. A device that is gone, or whose PDO its bus has deleted, leaves the
+     * tree when the device action worker has finished the request (PiDeleteRemovedDevNodes),
+     * not now: a walk of the tree may stand on this node. */
     PiSetDevNodeState(DeviceNode, DeviceNodeRemoved);
     PiNotifyTargetDeviceChange(&GUID_TARGET_DEVICE_REMOVE_COMPLETE, DeviceObject, NULL);
-    LONG_PTR refCount = ObDereferenceObject(DeviceObject);
-    if (refCount != 0)
-    {
-        DPRINT1("Leaking device %wZ, refCount = %d\n", &DeviceNode->InstancePath, (INT32)refCount);
-    }
 }
 
 static
@@ -2241,6 +2248,7 @@ IopSendRemoveDeviceRelations(PDEVICE_RELATIONS DeviceRelations)
     for (i = 0; i < DeviceRelations->Count; i++)
     {
         IopSendRemoveDevice(DeviceRelations->Objects[i]);
+        ObDereferenceObject(DeviceRelations->Objects[i]);
         DeviceRelations->Objects[i] = NULL;
     }
 
@@ -2767,7 +2775,7 @@ IopQueryAndRemoveDevice(
     }
 
     /* The subtree released the device: finish by removing the target itself.
-     * Note: this dereferences the PDO, so DeviceNode must not be touched afterwards. */
+     * The node stays in the tree until the end of this request at least. */
     if (VetoContext->Disable)
         IopDisableDevice(DeviceObject);
     else
@@ -2826,7 +2834,9 @@ PiEnumerateDevice(
             ChildDeviceNode = PipAllocateDeviceNode(ChildDeviceObject);
             if (ChildDeviceNode)
             {
+                /* The tree takes its own reference on the PDO */
                 PiInsertDevNode(ChildDeviceNode, DeviceNode);
+                ObDereferenceObject(ChildDeviceObject);
 
                 /* Mark the node as enumerated */
                 ChildDeviceNode->Flags |= DNF_ENUMERATED;
@@ -2840,6 +2850,14 @@ PiEnumerateDevice(
                 DPRINT1("PipAllocateDeviceNode() failed. Skipping PDO %u\n", i);
                 ObDereferenceObject(ChildDeviceObject);
             }
+        }
+        else if (ChildDeviceNode->Parent != DeviceNode)
+        {
+            /* The bus reports again a PDO that it reported missing, or that it deleted: its
+             * node has left the tree (or belongs to another parent). Ignore it. */
+            DPRINT1("%wZ reports %wZ, whose node is not its child any more: ignored\n",
+                    &DeviceNode->InstancePath, &ChildDeviceNode->InstancePath);
+            ObDereferenceObject(ChildDeviceObject);
         }
         else
         {
@@ -3006,8 +3024,9 @@ PiDevNodeStateMachine(
     {
         doProcessAgain = FALSE;
 
-        // The device can be removed during processing, but we still need its Parent and Sibling
-        // links to continue the tree traversal. So keep the link till the and of a cycle
+        // The device can be removed during processing. Its node stays in the tree (with the
+        // tree's reference on the PDO) until the request is done (PiDeleteRemovedDevNodes),
+        // so its Parent and Sibling links stay valid; this reference covers the cycle too
         referencedObject = currentNode->PhysicalDeviceObject;
         ObReferenceObject(referencedObject);
 
@@ -3218,6 +3237,44 @@ ActionToStr(
 }
 #endif
 
+/**
+ * @brief   Takes out of the tree the nodes of removed devices that do not come back.
+ *
+ * A removed node leaves the tree when its device is gone (its bus reported it missing) or
+ * its bus has deleted the PDO: it has had its last IRP_MN_REMOVE_DEVICE. The tree's
+ * reference on the PDO goes with it; the node is freed with the PDO.
+ *
+ * Runs on the device action worker between two requests, when no walk of the state machine
+ * is in progress: this is the one place where a walk would find a node gone (the walk keeps
+ * no reference on the next node it goes to, and a node whose PDO's last reference goes is
+ * freed). The children are walked without IopDeviceTreeLock: only this thread takes nodes
+ * out of the tree, other threads only append new ones.
+ */
+static
+VOID
+PiDeleteRemovedDevNodes(
+    _In_ PDEVICE_NODE ParentNode)
+{
+    PDEVICE_NODE Child, Next;
+    PDEVICE_OBJECT Pdo;
+
+    for (Child = ParentNode->Child; Child != NULL; Child = Next)
+    {
+        Next = Child->Sibling;
+
+        if (Child->Child != NULL)
+            PiDeleteRemovedDevNodes(Child);
+
+        Pdo = Child->PhysicalDeviceObject;
+        if (Child->Child == NULL && PiIsDevNodeLeaving(Child))
+        {
+            DPRINT("%wZ leaves the device tree\n", &Child->InstancePath);
+            PiRemoveDevNodeFromTree(Child);
+            ObDereferenceObject(Pdo);
+        }
+    }
+}
+
 static
 VOID
 NTAPI
@@ -3240,6 +3297,11 @@ PipDeviceActionWorker(
         ASSERT(Request->DeviceObject);
 
         deviceNode = IopGetDeviceNode(Request->DeviceObject);
+        if (deviceNode != NULL && deviceNode != IopRootDeviceNode && deviceNode->Parent == NULL)
+        {
+            /* The node of a removed device that left the tree: as below */
+            deviceNode = NULL;
+        }
         if (deviceNode == NULL)
         {
             /* The device has gone between the request and now: its node is deleted when the device is removed (a hub
@@ -3388,6 +3450,9 @@ PipDeviceActionWorker(
         }
 
 RequestDone:
+        /* The request is done: the removed nodes that do not come back leave the tree */
+        PiDeleteRemovedDevNodes(IopRootDeviceNode);
+
         if (Request->CompletionStatus)
         {
             *Request->CompletionStatus = status;

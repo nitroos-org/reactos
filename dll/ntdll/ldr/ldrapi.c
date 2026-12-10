@@ -545,11 +545,10 @@ LdrGetDllHandleEx(
      * A lookup that leaves the load count alone does not wait for the loader lock, as on Windows: it holds the
      * module list lock shared (see ldrutils.c), which every change of the lists takes for the change only. A module
      * found in the middle of its load by another thread (its references not processed yet) is looked up again under
-     * the loader lock, which waits for that load as before.
+     * the loader lock, which waits for that load as before. So is a module found by a lookup that takes a reference
+     * (or pins), unless the module is pinned already: then there is nothing to count.
      */
-    ListLookup = !LdrpInLdrInit &&
-                 (Flags & LDR_GET_DLL_HANDLE_EX_UNCHANGED_REFCOUNT) &&
-                 !(Flags & LDR_GET_DLL_HANDLE_EX_PIN);
+    ListLookup = !LdrpInLdrInit;
 LookUp:
     if (ListLookup)
     {
@@ -731,9 +730,11 @@ Quickie:
     /* The success path must have a valid loader entry */
     ASSERT((LdrEntry != NULL) == NT_SUCCESS(Status));
 
-    /* A module that another thread is loading right now: look it up again under the loader lock */
+    /* A module that another thread is loading right now, or one whose load count changes: look it up again under the
+       loader lock */
     if (ListLocked && LdrEntry && NT_SUCCESS(Status) &&
-        ((LdrEntry->Flags & LDRP_LOAD_IN_PROGRESS) || !(LdrEntry->Flags & LDRP_ENTRY_PROCESSED)))
+        ((LdrEntry->Flags & LDRP_LOAD_IN_PROGRESS) || !(LdrEntry->Flags & LDRP_ENTRY_PROCESSED) ||
+         (!(Flags & LDR_GET_DLL_HANDLE_EX_UNCHANGED_REFCOUNT) && !LdrpIsEntryPinnedUnlocked(LdrEntry))))
     {
         RtlReleaseSRWLockShared(&LdrpModuleListLock);
         ListLocked = ListLookup = FALSE;
@@ -1275,6 +1276,10 @@ LdrAddRefDll(
         Status = STATUS_INVALID_PARAMETER;
         goto quickie;
     }
+
+    /* A pinned module gets no count change: answered under the module list lock, without waiting for the loader lock */
+    if (!LdrpInLdrInit && LdrpIsModulePinnedUnlocked(BaseAddress))
+        goto quickie;
 
     /* Acquire the loader lock if not in init phase */
     if (!LdrpInLdrInit)

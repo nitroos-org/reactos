@@ -78,6 +78,7 @@ extern void func_NtUserGetCursorInfo(void);
 extern void func_NtUserGetIconInfoProbe(void);
 extern void func_NtUserGetKeyboardLayoutName(void);
 extern void func_NtUserLoadKeyboardLayoutEx(void);
+extern void func_NtUserLoadKeyboardLayoutExDamaged(void);
 extern void func_NtUserGetThreadState(void);
 extern void func_NtUserGetTitleBarInfo(void);
 extern void func_NtUserMessageCallAsync(void);
@@ -184,6 +185,7 @@ const struct test winetest_testlist[] =
     { "NtUserGetIconInfoProbe", func_NtUserGetIconInfoProbe },
     { "NtUserGetKeyboardLayoutName", func_NtUserGetKeyboardLayoutName },
     { "NtUserLoadKeyboardLayoutEx", func_NtUserLoadKeyboardLayoutEx },
+    { "NtUserLoadKeyboardLayoutExDamaged", func_NtUserLoadKeyboardLayoutExDamaged },
     { "NtUserGetThreadState", func_NtUserGetThreadState },
     { "NtUserGetTitleBarInfo", func_NtUserGetTitleBarInfo },
     { "NtUserMessageCallAsync", func_NtUserMessageCallAsync },

@@ -506,6 +506,7 @@ typedef struct _KBDVALIDATE
     ULONG_PTR ImageBase; /* The base address the pointers in the layout tables are based on */
     ULONG     offData;   /* RVA of the .data section in the file */
     PBYTE     pbSlots;   /* 1 bit per pointer-sized slot of the buffer that is already rebased */
+    PBYTE     pbData;    /* 1 bit per byte of the buffer that the keyboard code reads as data */
 } KBDVALIDATE, *PKBDVALIDATE;
 
 /* Tells whether [p, p + cb) lies within the buffer (without overflowing) and p is aligned */
@@ -527,6 +528,66 @@ KbdIsBufInRange(
 
     return TRUE;
 }
+
+/* Tells whether a byte of the pointer-sized slot idx is data (see KbdMarkData) */
+static BOOL
+KbdIsDataInSlot(
+    _In_ const KBDVALIDATE *pv,
+    _In_ ULONG_PTR idx)
+{
+    ULONG_PTR off;
+
+    for (off = idx * sizeof(PVOID); off < (idx + 1) * sizeof(PVOID); ++off)
+    {
+        if (pv->pbData[off >> 3] & (1 << (off & 7)))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/**
+ * @brief
+ * Records [p, p + cb) as data that the keyboard code reads: a table (with its terminator),
+ * a string (with its NUL), or the scalar fields of a structure that also holds pointers.
+ *
+ * Data and a pointer slot must not overlap, whichever is recorded first: a rebased slot holds
+ * a kernel address, whose bytes the table would then read as its own (and a terminator could
+ * stop being zero after it was measured). Data may overlap other data, as tables and strings
+ * of real layouts do. The range must lie within the buffer (the callers have checked it).
+ **/
+static BOOL
+KbdMarkData(
+    _In_ PKBDVALIDATE pv,
+    _In_ const VOID *p,
+    _In_ SIZE_T cb,
+    _In_ PCSTR pszName)
+{
+    ULONG_PTR off, end, idx;
+
+    if (!cb)
+        return TRUE;
+    if (!KbdIsBufInRange(pv, p, cb, 1))
+    {
+        ERR("%s is out of range\n", pszName);
+        return FALSE;
+    }
+
+    off = (ULONG_PTR)p - (ULONG_PTR)pv->pbImage;
+    for (end = off + cb; off < end; ++off)
+    {
+        idx = off / sizeof(PVOID);
+        if (pv->pbSlots[idx >> 3] & (1 << (idx & 7)))
+        {
+            ERR("%s overlaps a pointer\n", pszName);
+            return FALSE;
+        }
+        pv->pbData[off >> 3] |= (1 << (off & 7));
+    }
+    return TRUE;
+}
+
+#define KBD_MARK_FIELD(pv, s, field) \
+    KbdMarkData((pv), &(s)->field, sizeof((s)->field), #field)
 
 /**
  * @brief
@@ -564,6 +625,11 @@ KbdRebaseSlot(
     if (pv->pbSlots[idx >> 3] & (1 << (idx & 7)))
     {
         ERR("%s overlaps another pointer\n", pszName);
+        return FALSE;
+    }
+    if (KbdIsDataInSlot(pv, idx))
+    {
+        ERR("%s overlaps a table or a string\n", pszName);
         return FALSE;
     }
     pv->pbSlots[idx >> 3] |= (1 << (idx & 7));
@@ -649,14 +715,15 @@ KbdMeasureTable(
 
 /**
  * @brief
- * Verifies a wide string is terminated within the layout data (and is not unreasonably long).
+ * Verifies a wide string is terminated within the layout data (and is not unreasonably long),
+ * and records it (with its NUL) as data.
  *
  * @param[in] pv     The state of validation.
  * @param[in] psz    The target wide string to verify.
  */
 static BOOL
 KbdCheckWideString(
-    _In_ const KBDVALIDATE *pv,
+    _In_ PKBDVALIDATE pv,
     _In_ const WCHAR *pwsz)
 {
     SIZE_T i, cchMax;
@@ -669,7 +736,7 @@ KbdCheckWideString(
     for (i = 0; i < cchMax; ++i)
     {
         if (!pwsz[i])
-            return TRUE;
+            return KbdMarkData(pv, pwsz, (i + 1) * sizeof(WCHAR), "A name");
     }
 
     ERR("Unterminated string at 0x%p\n", pwsz);
@@ -713,9 +780,14 @@ KbdCheckModifiers(
         }
     }
 
+    /* wMaxModBits and ModNumber[] are data; pVkToBit is a pointer */
+    if (!KbdMarkData(pv, &pMod->wMaxModBits, cbMod - FIELD_OFFSET(MODIFIERS, wMaxModBits), "MODIFIERS"))
+        return FALSE;
+
     if (!KBD_REBASE(pv, pMod->pVkToBit, sizeof(VK_TO_BIT), TYPE_ALIGNMENT(VK_TO_BIT), TRUE) ||
         !KbdMeasureTable(pv, pMod->pVkToBit, sizeof(VK_TO_BIT), sizeof(BYTE),
-                         TYPE_ALIGNMENT(VK_TO_BIT), KBD_MAX_VKTOBIT, &cVkToBit, "pVkToBit"))
+                         TYPE_ALIGNMENT(VK_TO_BIT), KBD_MAX_VKTOBIT, &cVkToBit, "pVkToBit") ||
+        !KbdMarkData(pv, pMod->pVkToBit, (cVkToBit + 1) * sizeof(VK_TO_BIT), "pVkToBit"))
     {
         return FALSE;
     }
@@ -760,6 +832,19 @@ KbdCheckVkToWchars(
         return FALSE;
     }
 
+    /* The terminator is data (its NULL pointer must stay NULL), and so are the counts of
+     * every entry; pVkToWchars of an entry is a pointer */
+    if (!KbdMarkData(pv, &pTbl->pVkToWcharTable[cTbls], sizeof(VK_TO_WCHAR_TABLE), "pVkToWcharTable"))
+        return FALSE;
+    for (iTbl = 0; iTbl < cTbls; ++iTbl)
+    {
+        if (!KBD_MARK_FIELD(pv, &pTbl->pVkToWcharTable[iTbl], nModifications) ||
+            !KBD_MARK_FIELD(pv, &pTbl->pVkToWcharTable[iTbl], cbSize))
+        {
+            return FALSE;
+        }
+    }
+
     for (iTbl = 0; iTbl < cTbls; ++iTbl)
     {
         pWchTbl = &pTbl->pVkToWcharTable[iTbl];
@@ -779,7 +864,8 @@ KbdCheckVkToWchars(
         if (!KBD_REBASE(pv, pWchTbl->pVkToWchars, cbEntry, TYPE_ALIGNMENT(VK_TO_WCHARS1), TRUE) ||
             !KbdMeasureTable(pv, pWchTbl->pVkToWchars, cbEntry, sizeof(BYTE),
                              TYPE_ALIGNMENT(VK_TO_WCHARS1), KBD_MAX_VKTOWCH, &cVks,
-                             "pVkToWchars"))
+                             "pVkToWchars") ||
+            !KbdMarkData(pv, pWchTbl->pVkToWchars, (cVks + 1) * cbEntry, "pVkToWchars"))
         {
             return FALSE;
         }
@@ -834,10 +920,11 @@ KbdCheckKeyNames(
 
         /* The terminator is an entry with VSC_LPWSTR::pwsz == NULL, as in NtUserGetKeyNameText.
          * VSC_LPWSTR::vsc is not checked: some layouts start with an entry whose vsc is 0. */
-        if (!pNames[i].pwsz)
-            return TRUE;
+        if (!pNames[i].pwsz) /* The terminator is data: its NULL must stay NULL */
+            return KbdMarkData(pv, &pNames[i], sizeof(VSC_LPWSTR), pszName);
 
-        if (!KbdRebaseSlot(pv, (PVOID*)&pNames[i].pwsz, sizeof(WCHAR), TYPE_ALIGNMENT(WCHAR),
+        if (!KBD_MARK_FIELD(pv, &pNames[i], vsc) ||
+            !KbdRebaseSlot(pv, (PVOID*)&pNames[i].pwsz, sizeof(WCHAR), TYPE_ALIGNMENT(WCHAR),
                            TRUE, pszName) ||
             !KbdCheckWideString(pv, pNames[i].pwsz))
         {
@@ -870,8 +957,10 @@ KbdCheckDeadKeyNames(
     if (!pTbl->pKeyNamesDead)
         return TRUE;
 
+    /* The elements are pointers; the terminating NULL is data */
     if (!KbdMeasureTable(pv, pTbl->pKeyNamesDead, sizeof(LPWSTR), sizeof(LPWSTR),
-                         TYPE_ALIGNMENT(LPWSTR), KBD_MAX_DEADNAMES, &cNames, "pKeyNamesDead"))
+                         TYPE_ALIGNMENT(LPWSTR), KBD_MAX_DEADNAMES, &cNames, "pKeyNamesDead") ||
+        !KbdMarkData(pv, &pTbl->pKeyNamesDead[cNames], sizeof(LPWSTR), "pKeyNamesDead"))
     {
         return FALSE;
     }
@@ -910,7 +999,8 @@ KbdCheckVscToVk(
     return KbdRebaseSlot(pv, (PVOID*)ppVscVk, sizeof(VSC_VK), TYPE_ALIGNMENT(VSC_VK), TRUE,
                          pszName) &&
            KbdMeasureTable(pv, *ppVscVk, sizeof(VSC_VK), sizeof(BYTE), TYPE_ALIGNMENT(VSC_VK),
-                           KBD_MAX_VSCVK, &cEntries, pszName);
+                           KBD_MAX_VSCVK, &cEntries, pszName) &&
+           KbdMarkData(pv, *ppVscVk, (cEntries + 1) * sizeof(VSC_VK), pszName);
 }
 
 /**
@@ -934,7 +1024,8 @@ KbdCheckDeadKeys(
         return TRUE;
 
     return KbdMeasureTable(pv, pTbl->pDeadKey, sizeof(DEADKEY), sizeof(DWORD),
-                           TYPE_ALIGNMENT(DEADKEY), KBD_MAX_DEADKEYS, &cEntries, "pDeadKey");
+                           TYPE_ALIGNMENT(DEADKEY), KBD_MAX_DEADKEYS, &cEntries, "pDeadKey") &&
+           KbdMarkData(pv, pTbl->pDeadKey, (cEntries + 1) * sizeof(DEADKEY), "pDeadKey");
 }
 
 /**
@@ -966,7 +1057,8 @@ KbdCheckLigatures(
 
     return KBD_REBASE(pv, pTbl->pLigature, cbEntry, TYPE_ALIGNMENT(LIGATURE1), TRUE) &&
            KbdMeasureTable(pv, pTbl->pLigature, cbEntry, sizeof(BYTE), TYPE_ALIGNMENT(LIGATURE1),
-                           KBD_MAX_LIGATURES, &cEntries, "pLigature");
+                           KBD_MAX_LIGATURES, &cEntries, "pLigature") &&
+           KbdMarkData(pv, pTbl->pLigature, (cEntries + 1) * cbEntry, "pLigature");
 }
 
 /**
@@ -992,11 +1084,20 @@ KbdCheckNls(
         return FALSE;
     }
 
-    /* A pointer is required only if its count is not zero */
-    if (!KBD_REBASE(pv, pNls->pVkToF, pNls->NumOfVkToF * sizeof(VK_F), TYPE_ALIGNMENT(VK_F),
+    /* The identifiers and counts are data. A pointer is required only if its count is not
+     * zero; the tables it points to are data. */
+    if (!KBD_MARK_FIELD(pv, pNls, OEMIdentifier) ||
+        !KBD_MARK_FIELD(pv, pNls, LayoutInformation) ||
+        !KBD_MARK_FIELD(pv, pNls, NumOfVkToF) ||
+        !KBD_MARK_FIELD(pv, pNls, NumOfMouseVKey) ||
+        !KBD_REBASE(pv, pNls->pVkToF, pNls->NumOfVkToF * sizeof(VK_F), TYPE_ALIGNMENT(VK_F),
                     pNls->NumOfVkToF != 0) ||
         !KBD_REBASE(pv, pNls->pusMouseVKey, pNls->NumOfMouseVKey * sizeof(USHORT),
-                    TYPE_ALIGNMENT(USHORT), pNls->NumOfMouseVKey != 0))
+                    TYPE_ALIGNMENT(USHORT), pNls->NumOfMouseVKey != 0) ||
+        (pNls->pVkToF &&
+         !KbdMarkData(pv, pNls->pVkToF, pNls->NumOfVkToF * sizeof(VK_F), "pVkToF")) ||
+        (pNls->pusMouseVKey &&
+         !KbdMarkData(pv, pNls->pusMouseVKey, pNls->NumOfMouseVKey * sizeof(USHORT), "pusMouseVKey")))
     {
         return FALSE;
     }
@@ -1039,6 +1140,9 @@ KbdCheckNls(
  *    the .data section in full: each element with its stride (including the terminator
  *    element), and the string with its terminating NUL.
  *  - No pointer slot can be taken as a virtual address twice (overlapping tables).
+ *  - No pointer slot may overlap data: a table, a string, or a scalar field that the
+ *    keyboard code reads (KbdMarkData). Otherwise rebasing would change data that was
+ *    already measured, or data measured later would contain kernel addresses.
  *
  * @return
  * Returns TRUE if the layout is valid, or FALSE if anything is invalid. The layout must
@@ -1059,14 +1163,24 @@ KbdRebaseTables(
     v.ImageBase = pInfo->ImageBase;
     v.offData = pInfo->offData;
     v.pbSlots = ExAllocatePoolZero(PagedPool, v.cbData / (sizeof(PVOID) * 8) + 1, KBDIMG_TAG);
-    if (!v.pbSlots)
-        return FALSE;
+    v.pbData = ExAllocatePoolZero(PagedPool, v.cbData / 8 + 1, KBDIMG_TAG);
+    if (!v.pbSlots || !v.pbData)
+        goto Quit;
 
     /* The root tables themselves */
     if (!KbdIsBufInRange(&v, pTbl, sizeof(*pTbl), TYPE_ALIGNMENT(KBDTABLES)) ||
         (pNls && !KbdIsBufInRange(&v, pNls, sizeof(*pNls), TYPE_ALIGNMENT(KBDNLSTABLES))))
     {
         ERR("Misplaced root tables\n");
+        goto Quit;
+    }
+
+    /* The scalar fields of the main tables are data; the others are pointers */
+    if (!KBD_MARK_FIELD(&v, pTbl, bMaxVSCtoVK) ||
+        !KBD_MARK_FIELD(&v, pTbl, fLocaleFlags) ||
+        !KBD_MARK_FIELD(&v, pTbl, nLgMaxd) ||
+        !KBD_MARK_FIELD(&v, pTbl, cbLgEntry))
+    {
         goto Quit;
     }
 
@@ -1085,6 +1199,7 @@ KbdRebaseTables(
         !KbdCheckDeadKeys(&v, pTbl) ||
         !KBD_REBASE(&v, pTbl->pusVSCtoVK, pTbl->bMaxVSCtoVK * sizeof(USHORT),
                     TYPE_ALIGNMENT(USHORT), TRUE) ||
+        !KbdMarkData(&v, pTbl->pusVSCtoVK, pTbl->bMaxVSCtoVK * sizeof(USHORT), "pusVSCtoVK") ||
         !KbdCheckVscToVk(&v, &pTbl->pVSCtoVK_E0, "pVSCtoVK_E0") ||
         !KbdCheckVscToVk(&v, &pTbl->pVSCtoVK_E1, "pVSCtoVK_E1") ||
         !KbdCheckLigatures(&v, pTbl))
@@ -1108,7 +1223,10 @@ KbdRebaseTables(
     ret = TRUE;
 
 Quit:
-    ExFreePoolWithTag(v.pbSlots, KBDIMG_TAG);
+    if (v.pbData)
+        ExFreePoolWithTag(v.pbData, KBDIMG_TAG);
+    if (v.pbSlots)
+        ExFreePoolWithTag(v.pbSlots, KBDIMG_TAG);
     return ret;
 }
 
