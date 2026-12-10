@@ -2579,6 +2579,14 @@ MiResetWriteWatch(
     _In_ ULONG_PTR EndAddress
 );
 
+VOID
+NTAPI
+MiRestoreWriteWatch(
+    _In_ PEPROCESS Process,
+    _In_reads_(Count) PVOID *Pages,
+    _In_ ULONG_PTR Count
+);
+
 #ifndef WRITE_WATCH_FLAG_RESET
 #define WRITE_WATCH_FLAG_RESET 0x01
 #endif
