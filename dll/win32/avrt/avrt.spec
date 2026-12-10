@@ -12,4 +12,4 @@
 @ stdcall AvSetMmThreadCharacteristicsA(str ptr)
 @ stdcall AvSetMmThreadCharacteristicsW(wstr ptr)
 @ stdcall AvSetMmThreadPriority(ptr long)
-@ stdcall -arch=win64 AvTaskIndexYield(ptr long long)
+@ stdcall AvTaskIndexYield(ptr long long)
