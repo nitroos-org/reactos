@@ -133,6 +133,7 @@ list(APPEND SOURCE
     ModeChangeDdGlobalFailure.c
     MenuProcessExit.c
     MenuTwoProcesses.c
+    MenuTreeDepth.c
     MenuTwoThreads.c
     MenuUI.c
     MessageStateAnalyzer.c
