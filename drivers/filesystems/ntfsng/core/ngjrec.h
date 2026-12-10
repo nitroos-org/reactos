@@ -33,5 +33,7 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, int repai
 int ngj_clear_foreign_dirty(void *osdev, u64 size, unsigned int devsec, int no_log);
 /* No journal of ours, $Volume and its mirror differ only by the dirty flag: make (write) or show the pair consistent. */
 int ngj_foreign_pair(struct ngj_vol *jv, int write);
+/* No journal of ours, $MFT record 0 differs from its mirror copy and maps all the copy maps: write or show it over the copy. */
+int ngj_mft_pair(void *osdev, u64 size, unsigned int devsec, struct block_device *b, int write);
 
 #endif
