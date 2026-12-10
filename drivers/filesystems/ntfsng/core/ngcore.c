@@ -5833,6 +5833,14 @@ long ngc_write(ngc_vol *v, ngc_node *n, unsigned long long off, unsigned int len
 	return r;
 }
 
+/* 0 when a stream of @n can grow to @newsize, -ENOSPC when that needs more clusters than the volume has free; reads only */
+int ngc_grow_check(ngc_vol *v, ngc_node *n, unsigned long long newsize)
+{
+	struct ntfs_inode *ni = NTFS_I((struct inode *)n);
+
+	return ngc_grow_fits(v, ni, (loff_t)newsize) ? 0 : -ENOSPC;
+}
+
 int ngc_set_size(ngc_vol *v, ngc_node *n, unsigned long long newsize)
 {
 	unsigned long long t0 = ngos_ticks();

@@ -1588,8 +1588,18 @@ NTSTATUS NgSetInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             }
             else if (Class == FileAllocationInformation && New >= Fcb->Header.FileSize.QuadPart)
             {
-                /* Preallocation beyond EOF is not kept (allocation follows the file size). */
+                /*
+                 * Preallocation beyond EOF is not kept (allocation follows the file size). A request for more than
+                 * the volume has free fails as it does on Windows (measured, a full NTFS volume), before anything changes.
+                 */
                 Status = STATUS_SUCCESS;
+                if (New > Fcb->Header.FileSize.QuadPart)
+                {
+                    NgAcquireCore(Vcb);
+                    if (NgEnsureNode(Fcb) == 0 && ngc_grow_check(Vcb->Core, Fcb->Node, (unsigned long long)New) == -NGC_ENOSPC)
+                        Status = STATUS_DISK_FULL;
+                    NgReleaseCore(Vcb);
+                }
             }
             else
             {
