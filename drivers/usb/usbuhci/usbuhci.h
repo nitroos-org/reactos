@@ -24,6 +24,8 @@ extern USBPORT_REGISTRATION_PACKET RegPacket;
 #define UHCI_MAX_ISO_TRANSFER_SIZE         0x10000
 #define UHCI_MAX_BULK_TRANSFER_SIZE        0x1000
 //#define UHCI_MAX_BULK_TRANSFER_SIZE        0x10000 // Hack for testing w/o Split Transfers
+/* The largest packet of a full speed or low speed pipe */
+#define UHCI_BOUNCE_SIZE                   64
 #define UHCI_MAX_ISO_TD_COUNT              256
 #define UHCI_MAX_INTERRUPT_TD_COUNT        8
 
@@ -60,10 +62,13 @@ typedef struct _UHCI_HCD_TD {
 #endif
   } DUMMYUNIONNAME;
   LIST_ENTRY TdLink;
+  /* UHCI_HCD_TD_FLAG_DATA_BUFFER: offset in the transfer of the packet this TD moves through the
+     bounce slot of the TD */
+  ULONG BounceOffset;
 #ifndef _WIN64
-  ULONG Padded[4];
+  ULONG Padded[3];
 #else
-  ULONG Padded[15];
+  ULONG Padded[14];
 #endif
 } UHCI_HCD_TD, *PUHCI_HCD_TD;
 
@@ -118,6 +123,9 @@ typedef struct _UHCI_ENDPOINT {
   ULONG AllocTdCounter;
   LIST_ENTRY ListTDs;
   BOOL DataToggle;
+  /* One UHCI_BOUNCE_SIZE slot per TD (same index), for a packet whose buffer is not in one piece */
+  PUCHAR BounceVA;
+  ULONG BouncePA;
 } UHCI_ENDPOINT, *PUHCI_ENDPOINT;
 
 /* UHCI Transfer follows USBPORT Transfer */
@@ -127,6 +135,7 @@ typedef struct _UHCI_TRANSFER {
   USBD_STATUS USBDStatus;
   ULONG PendingTds;
   SIZE_T TransferLen;
+  PUCHAR MappedSystemVa; /* the transfer buffer, to fill and to read the bounce slots */
 } UHCI_TRANSFER, *PUHCI_TRANSFER;
 
 #define UHCI_FRAME_LIST_POINTER_VALID      (0 << 0)
