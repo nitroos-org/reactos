@@ -446,14 +446,42 @@ static void Test_BurstThenDraw(HWND hwnd, HWND hChild)
 #define TAIL_BURSTS     12
 #define TAIL_SAMPLES    32
 #define TAIL_LIMIT_MS   33.0
+#define TAIL_MISSES     1
+
+/*
+ * The tail is presented by a timer, so its latency cannot be smaller than what the machine schedules: on a host that
+ * is loaded, or with the processors of the guest busy, this thread is kept off the processor for more than a frame
+ * and the bound fails for the load's sake. The bound is the 33 ms of two frames plus twice the longest time this
+ * thread was kept off the processor in a 300 ms spin measured here and now (a quiet machine: well under a
+ * millisecond), and a run may miss it once (the "within a second" row still holds every burst to a real failure).
+ */
+static double TailLimit(void)
+{
+    LARGE_INTEGER Freq, Prev, Now, End;
+    double Gap = 0, Ms;
+
+    QueryPerformanceFrequency(&Freq);
+    QueryPerformanceCounter(&Prev);
+    End.QuadPart = Prev.QuadPart + Freq.QuadPart * 3 / 10;
+    do
+    {
+        QueryPerformanceCounter(&Now);
+        Ms = (double)(Now.QuadPart - Prev.QuadPart) * 1000.0 / (double)Freq.QuadPart;
+        if (Ms > Gap)
+            Gap = Ms;
+        Prev = Now;
+    }
+    while (Now.QuadPart < End.QuadPart);
+    return TAIL_LIMIT_MS + 2.0 * Gap;
+}
 
 static void Test_BurstTail(HWND hwnd, HWND hChild)
 {
     static FRAME model, prev;
     RECT rcChild;
     LARGE_INTEGER Freq, t0, t1;
-    double Worst = 0, Ms[TAIL_BURSTS];
-    int burst, i;
+    double Worst = 0, Ms[TAIL_BURSTS], Limit = TailLimit();
+    int burst, i, Late = 0;
 
     QueryPerformanceFrequency(&Freq);
     ShowWindow(hChild, SW_HIDE);
@@ -522,14 +550,17 @@ static void Test_BurstTail(HWND hwnd, HWND hChild)
         Ms[burst] = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)Freq.QuadPart;
         ok(bOk, "burst %d: the screen did not show the last scroll within a second\n", burst);
         ok(nDiff > 0 && cSample > 0, "burst %d: the last scroll changed nothing (%d pixels)\n", burst, nDiff);
-        ok(Ms[burst] <= TAIL_LIMIT_MS, "burst %d: the last scroll reached the screen %.1f ms after the scroll\n", burst, Ms[burst]);
+        if (Ms[burst] > Limit)
+            Late++;
         if (Ms[burst] > Worst)
             Worst = Ms[burst];
         CheckScreenIdle(&model, "burst tail, screen when idle");
     }
     for (burst = 0; burst < TAIL_BURSTS; burst++)
         trace("tail %d: %.1f ms\n", burst, Ms[burst]);
-    trace("tail worst %.1f ms\n", Worst);
+    trace("tail worst %.1f ms, bound %.1f ms\n", Worst, Limit);
+    ok(Late <= TAIL_MISSES, "%d of %d bursts: the last scroll reached the screen later than %.1f ms (worst %.1f ms)\n",
+       Late, TAIL_BURSTS, Limit, Worst);
 }
 
 /*
@@ -651,8 +682,8 @@ static void Test_BurstScrollDC(HWND hwnd, HWND hChild)
     static FRAME model, got;
     RECT rcChild;
     LARGE_INTEGER Freq, t0, t1;
-    double Ms, Worst = 0;
-    int i, pass, n, x = 0, y = 0;
+    double Ms, Worst = 0, Limit = TailLimit() + 17.0;
+    int i, pass, n, x = 0, y = 0, Late = 0;
 
     QueryPerformanceFrequency(&Freq);
     ShowWindow(hChild, SW_HIDE);
@@ -691,13 +722,15 @@ static void Test_BurstScrollDC(HWND hwnd, HWND hChild)
            pass, n, x, y);
         /* A read of the whole window from the screen takes a few ms of its own: the limit has one more frame. Without
            redirection the scrolls are on the screen at once: only the result is checked there */
-        if (g_Level >= 1)
-            ok(Ms <= TAIL_LIMIT_MS + 17.0, "ScrollDC burst %d: the last scroll reached the screen %.1f ms after the scroll\n", pass, Ms);
+        if (g_Level >= 1 && Ms > Limit)
+            Late++;
         if (Ms > Worst)
             Worst = Ms;
         CheckWindow(hwnd, &model, "ScrollDC burst, window");
     }
-    trace("ScrollDC burst tail worst %.1f ms\n", Worst);
+    trace("ScrollDC burst tail worst %.1f ms, bound %.1f ms\n", Worst, Limit);
+    ok(Late <= TAIL_MISSES, "ScrollDC bursts: %d late, the last scroll reached the screen later than %.1f ms (worst %.1f ms)\n",
+       Late, Limit, Worst);
 }
 
 /*
