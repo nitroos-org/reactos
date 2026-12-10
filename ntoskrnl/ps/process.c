@@ -887,7 +887,8 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
             if (!NT_SUCCESS(Status)) goto CleanupWithRef;
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
             /* MmCreatePeb identified a WOW64 process: map its i386 ntdll as well */
-            PspMapSystemDll32(Process);
+            Status = PspMapSystemDll32(Process);
+            if (!NT_SUCCESS(Status)) goto CleanupWithRef;
 #endif
         }
         else
