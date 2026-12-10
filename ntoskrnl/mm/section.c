@@ -2066,11 +2066,20 @@ MmAlterViewAttributes(PMMSUPPORT AddressSpace,
                 /* A copy-on-write fault may run while the locks are dropped */
                 MmFlushTbList(&FlushList);
                 WaitSlot = MiRegisterPageWait(AddressSpace, MI_VA_WAIT_PAGE(Address));
+                /*
+                 * The view may be unmapped while the address space is unlocked; the area, its regions (which the
+                 * caller, MmAlterRegion, still changes when this returns) and its segment reference must stay until
+                 * this thread has relocked: unmapping waits for it (MiWaitForViewLockDropUsers).
+                 */
+                MemoryArea->LockDropUsers++;
                 MmUnlockSectionSegment(Segment);
                 MmUnlockAddressSpace(AddressSpace);
                 MiWaitForPageWait(WaitSlot);
                 MmLockAddressSpace(AddressSpace);
                 MmLockSectionSegment(Segment);
+                ASSERT(MemoryArea->LockDropUsers != 0);
+                if (--MemoryArea->LockDropUsers == 0 && MemoryArea->DeleteInProgress)
+                    MiWakePageWaiters(MemoryArea, 0);
             }
             while (TRUE);
 
@@ -4705,6 +4714,30 @@ MiWaitForViewPagingIo(
         KeDetachProcess();
 }
 
+/*
+ * Let the threads that wait for a page of the view with the address space unlocked and still use the area after they
+ * relock (LockDropUsers: a protection change waiting for a page being read in) relock and finish with it, before the
+ * area is freed. Called with the address space locked and DeleteInProgress set; drops the lock while it waits, and
+ * waits again for paging file I/O of the view each time it did.
+ */
+static
+VOID
+MiWaitForViewLockDropUsers(
+    _In_ PMMSUPPORT AddressSpace,
+    _In_ PMEMORY_AREA MemoryArea)
+{
+    while (MemoryArea->LockDropUsers != 0)
+    {
+        /* Registered under the address space lock, under which the last user wakes it (MmAlterViewAttributes) */
+        PMI_PAGE_WAIT_SLOT WaitSlot = MiRegisterPageWait(MemoryArea, 0);
+
+        MmUnlockAddressSpace(AddressSpace);
+        MiWaitForPageWait(WaitSlot);
+        MmLockAddressSpace(AddressSpace);
+        MiWaitForViewPagingIo(AddressSpace, MemoryArea);
+    }
+}
+
 static NTSTATUS
 MmUnmapViewOfSegment(PMMSUPPORT AddressSpace,
                      PVOID BaseAddress)
@@ -4748,6 +4781,7 @@ MmUnmapViewOfSegment(PMMSUPPORT AddressSpace,
      * does not start on a view being deleted.
      */
     MiWaitForViewPagingIo(AddressSpace, MemoryArea);
+    MiWaitForViewLockDropUsers(AddressSpace, MemoryArea);
 
     MmLockSectionSegment(Segment);
 
