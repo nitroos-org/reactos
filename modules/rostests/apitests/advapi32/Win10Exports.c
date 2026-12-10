@@ -11,10 +11,12 @@
 
 #include "precomp.h"
 #include <sddl.h>
+#include <aclapi.h>
 
 typedef BOOL (WINAPI *FN_VALID)(PSECURITY_DESCRIPTOR, DWORD, SECURITY_INFORMATION);
 typedef LONG (WINAPI *FN_RDPCE)(void);
 typedef DWORD (WINAPI *FN_TSNI)(PSTR, DWORD, SECURITY_INFORMATION, PSID, PSID, PACL, PACL, DWORD, PVOID, DWORD, PVOID);
+typedef DWORD (WINAPI *FN_TRNI)(PSTR, DWORD, SECURITY_INFORMATION, PSID, PSID, PACL, PACL, BOOL, PVOID, DWORD, PVOID);
 typedef ULONG (WINAPI *FN_SCENARIO)(ULONGLONG, const VOID *, ULONG, const VOID *);
 typedef VOID (WINAPI *FN_FREEMETA)(PBYTE);
 
@@ -67,6 +69,71 @@ static void TestRelative(HMODULE hAdvapi32)
     LocalFree(Sd);
 }
 
+static LONG s_ResetCalls;
+
+static VOID WINAPI ResetProgress(LPSTR Name, DWORD Status, PVOID Setting, PVOID Args, BOOL Set)
+{
+    InterlockedIncrement(&s_ResetCalls);
+}
+
+/*
+ * TreeResetNamedSecurityInfoA: exported and not implemented on Windows 10 either: ERROR_CALL_NOT_IMPLEMENTED for KeepExplicit
+ * TRUE and FALSE, no callback, and the directory and the file below it keep their DACL (3 repeats, same every time).
+ */
+static void TestTreeResetA(HMODULE hAdvapi32)
+{
+    FN_TRNI pReset = (FN_TRNI)GetProcAddress(hAdvapi32, "TreeResetNamedSecurityInfoA");
+    CHAR Dir[MAX_PATH], File[MAX_PATH];
+    PSECURITY_DESCRIPTOR Sd = NULL, Before = NULL, After = NULL;
+    PACL Dacl, BeforeDacl, AfterDacl;
+    BOOL Present, Defaulted;
+    DWORD Result;
+    ULONG i;
+    HANDLE hFile;
+
+    if (!pReset)
+    {
+        ok(!is_reactos(), "TreeResetNamedSecurityInfoA is not exported\n");
+        return;
+    }
+    GetTempPathA(sizeof(Dir), Dir);
+    StringCchCatA(Dir, sizeof(Dir), "TrnA");
+    StringCchPrintfA(Dir + strlen(Dir), sizeof(Dir) - strlen(Dir), "%lu", GetCurrentProcessId());
+    CreateDirectoryA(Dir, NULL);
+    StringCchPrintfA(File, sizeof(File), "%s\\f", Dir);
+    hFile = CreateFileA(File, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (hFile != INVALID_HANDLE_VALUE)
+        CloseHandle(hFile);
+    ConvertStringSecurityDescriptorToSecurityDescriptorA("D:(A;OICI;GA;;;BA)(A;OICI;GA;;;SY)", SDDL_REVISION_1, &Sd, NULL);
+    GetSecurityDescriptorDacl(Sd, &Present, &Dacl, &Defaulted);
+    GetNamedSecurityInfoA(File, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &BeforeDacl, NULL, &Before);
+
+    for (i = 0; i < 6; i++)
+    {
+        s_ResetCalls = 0;
+        Result = pReset(Dir, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, Dacl,
+                        NULL, i & 1, ResetProgress, 2, NULL);
+        ok(Result == ERROR_CALL_NOT_IMPLEMENTED, "TreeResetNamedSecurityInfoA %lu: %lu\n", i, Result);
+        ok(s_ResetCalls == 0, "TreeResetNamedSecurityInfoA %lu: %ld callbacks\n", i, s_ResetCalls);
+    }
+    Result = pReset(NULL, 0, 0, NULL, NULL, NULL, NULL, FALSE, NULL, 0, NULL);
+    ok(Result == ERROR_CALL_NOT_IMPLEMENTED, "TreeResetNamedSecurityInfoA(NULL): %lu\n", Result);
+
+    if (Before &&
+        GetNamedSecurityInfoA(File, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &AfterDacl, NULL, &After) == ERROR_SUCCESS)
+    {
+        ok(BeforeDacl && AfterDacl && BeforeDacl->AclSize == AfterDacl->AclSize &&
+           memcmp(BeforeDacl, AfterDacl, BeforeDacl->AclSize) == 0, "the DACL of the file changed\n");
+        LocalFree(After);
+    }
+    if (Before)
+        LocalFree(Before);
+    if (Sd)
+        LocalFree(Sd);
+    DeleteFileA(File);
+    RemoveDirectoryA(Dir);
+}
+
 static void TestMisc(HMODULE hAdvapi32)
 {
     FN_RDPCE pDisable = (FN_RDPCE)GetProcAddress(hAdvapi32, "RegDisablePredefinedCacheEx");
@@ -105,6 +172,8 @@ static void TestMisc(HMODULE hAdvapi32)
     {
         ok(!is_reactos(), "TreeSetNamedSecurityInfoA is not exported\n");
     }
+
+    TestTreeResetA(hAdvapi32);
 
     if (pFree)
         pFree(NULL);
