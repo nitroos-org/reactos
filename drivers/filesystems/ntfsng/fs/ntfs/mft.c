@@ -1515,7 +1515,65 @@ undo_alloc:
  *
  * Locking: Caller must hold vol->mftbmp_lock for writing.
  */
+static int ntfs_mft_bitmap_set_initialized_nolock(struct ntfs_volume *vol, s64 new_size);
+
 static int ntfs_mft_bitmap_extend_initialized_nolock(struct ntfs_volume *vol)
+{
+	s64 init;
+	unsigned long flags;
+	struct ntfs_inode *mftbmp_ni = NTFS_I(vol->mftbmp_ino);
+
+	read_lock_irqsave(&mftbmp_ni->size_lock, flags);
+	init = mftbmp_ni->initialized_size;
+	read_unlock_irqrestore(&mftbmp_ni->size_lock, flags);
+	/*
+	 * Eight more bytes, and the length a multiple of 8: NTFS keeps this bitmap in 64-bit groups, and Windows' chkdsk
+	 * reports a length that is not a multiple of 8 as an incorrect $MFT:$BITMAP.  A volume our format tool made before
+	 * it rounded the length (1022 bytes for 8176 records) is corrected here at its next growth, if the mount has not
+	 * done so already (ntfs_mft_bitmap_align).
+	 */
+	return ntfs_mft_bitmap_set_initialized_nolock(vol, (init + 8) & ~(s64)7);
+}
+
+/*
+ * ntfs_mft_bitmap_align - round the length of $MFT:$BITMAP up to a multiple of 8 bytes
+ * @vol:	ntfs volume, mounted read-write, nothing allocating yet (called at mount)
+ *
+ * Only data and initialized size change, inside the allocation; the bytes added are written as zero (their bits stand
+ * for records past the end of $MFT's data, which are not in use).  Returns 1 when the length was changed, 0 when it was
+ * already a multiple of 8 (or the allocation is too short: the next growth of the bitmap allocates and corrects it), or
+ * -errno.
+ */
+int ntfs_mft_bitmap_align(struct ntfs_volume *vol)
+{
+	struct ntfs_inode *mftbmp_ni = NTFS_I(vol->mftbmp_ino);
+	unsigned long flags;
+	s64 init, size, alloc, new_size;
+	int ret = 0;
+
+	down_write(&vol->mftbmp_lock);
+	read_lock_irqsave(&mftbmp_ni->size_lock, flags);
+	init = mftbmp_ni->initialized_size;
+	size = i_size_read(vol->mftbmp_ino);
+	alloc = mftbmp_ni->allocated_size;
+	read_unlock_irqrestore(&mftbmp_ni->size_lock, flags);
+	new_size = (max(init, size) + 7) & ~(s64)7;
+	if (((init | size) & 7) && new_size <= alloc) {
+		ret = ntfs_mft_bitmap_set_initialized_nolock(vol, new_size);
+		if (!ret)
+			ret = 1;
+	}
+	up_write(&vol->mftbmp_lock);
+	return ret;
+}
+
+/*
+ * ntfs_mft_bitmap_set_initialized_nolock - extend initialized size (and data size) of $MFT:$BITMAP to @new_size
+ *
+ * The data size becomes @new_size when that is larger, else it is rounded up to a multiple of 8.  The allocation must
+ * cover @new_size.  Caller holds vol->mftbmp_lock for writing.
+ */
+static int ntfs_mft_bitmap_set_initialized_nolock(struct ntfs_volume *vol, s64 new_size)
 {
 	s64 old_data_size, old_initialized_size;
 	unsigned long flags;
@@ -1560,13 +1618,14 @@ static int ntfs_mft_bitmap_extend_initialized_nolock(struct ntfs_volume *vol)
 	 * with zeroes because the caller is holding the mft bitmap lock for
 	 * writing which ensures that no one else is trying to access the data.
 	 */
-	mftbmp_ni->initialized_size += 8;
+	mftbmp_ni->initialized_size = new_size;
 	a->data.non_resident.initialized_size =
 			cpu_to_le64(mftbmp_ni->initialized_size);
-	if (mftbmp_ni->initialized_size > old_data_size) {
-		i_size_write(mftbmp_vi, mftbmp_ni->initialized_size);
-		a->data.non_resident.data_size =
-				cpu_to_le64(mftbmp_ni->initialized_size);
+	if (mftbmp_ni->initialized_size > old_data_size || (old_data_size & 7)) {
+		s64 ds = max(mftbmp_ni->initialized_size, (old_data_size + 7) & ~(s64)7);
+
+		i_size_write(mftbmp_vi, ds);
+		a->data.non_resident.data_size = cpu_to_le64(ds);
 	}
 	write_unlock_irqrestore(&mftbmp_ni->size_lock, flags);
 	/* Ensure the changes make it to disk. */
@@ -1574,9 +1633,9 @@ static int ntfs_mft_bitmap_extend_initialized_nolock(struct ntfs_volume *vol)
 	ntfs_attr_put_search_ctx(ctx);
 	unmap_mft_record(mft_ni);
 	/* Initialize the mft bitmap attribute value with zeroes. */
-	ret = ntfs_attr_set(mftbmp_ni, old_initialized_size, 8, 0);
+	ret = ntfs_attr_set(mftbmp_ni, old_initialized_size, new_size - old_initialized_size, 0);
 	if (likely(!ret)) {
-		ntfs_debug("Done.  (Wrote eight initialized bytes to mft bitmap.");
+		ntfs_debug("Done.  (Wrote initialized bytes to mft bitmap.");
 		return 0;
 	}
 	ntfs_error(vol->sb, "Failed to write to mft bitmap.");

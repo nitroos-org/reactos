@@ -206,10 +206,20 @@ ComputeLayout(IN ULONG ClusterSize)
     // $AttrDef: reserve 4 KB (the attribute-definition table is ~2.5 KB).
     LAYOUT.AttrDefClusters = (ULONG)CEIL_DIV(4096ULL, (ULONGLONG)C);
 
-    // $MFT's own allocation bitmap: one bit per reserved MFT record.
+    // $MFT's own allocation bitmap: one bit per MFT record, its length a
+    // multiple of 8 bytes (NTFS keeps it in 64-bit groups; Windows' chkdsk
+    // reports any other length as an incorrect $MFT:$BITMAP). Measured on
+    // volumes Windows formatted (64 MB to 16 GB, clusters 512 bytes to 64 KB)
+    // and then grew to 9216 and 34048 records: the length is the smallest
+    // 8 + 4096 * k bytes that covers every record (8 for 64 records, 4104 up
+    // to 32832, 8200 up to 65600), initialized to the same length, allocated
+    // in 4096-byte steps (whole clusters when a cluster is larger).
     {
-        ULONGLONG MftBmpBytes = CEIL_DIV((ULONGLONG)LAYOUT.MftAllocRecords, 8ULL);
-        LAYOUT.MftBitmapClusters = (ULONG)CEIL_DIV(MftBmpBytes, (ULONGLONG)C);
+        ULONGLONG Need = CEIL_DIV((ULONGLONG)LAYOUT.MftAllocRecords, 8ULL);
+        ULONGLONG MftBmpBytes = 8 + 4096 * CEIL_DIV(Need > 8 ? Need - 8 : 0, 4096ULL);
+        ULONGLONG Step = max(4096ULL, (ULONGLONG)C);
+        LAYOUT.MftBitmapBytes = (ULONG)MftBmpBytes;
+        LAYOUT.MftBitmapClusters = (ULONG)CEIL_DIV(CEIL_DIV(MftBmpBytes, Step) * Step, (ULONGLONG)C);
     }
 
     // Root directory $I30 index: one INDX block.
