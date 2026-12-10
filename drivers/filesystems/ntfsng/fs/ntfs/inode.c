@@ -3059,7 +3059,7 @@ int ntfs_inode_add_attrlist(struct ntfs_inode *ni)
 	int al_len = 0;
 	struct attr_list_entry *ale = NULL;
 	struct mft_record *ni_mrec;
-	u32 attr_al_len;
+	u32 attr_al_len, attr_value_len;
 	bool free_empty_extents = true;
 
 	if (!ni)
@@ -3142,20 +3142,32 @@ int ntfs_inode_add_attrlist(struct ntfs_inode *ni)
 
 	attr_al_len = offsetof(struct attr_record, data.resident.reserved) + 1 +
 		((al_len + 7) & ~7);
+	attr_value_len = al_len;
 	/* Free space if there is not enough it for $ATTRIBUTE_LIST. */
 	if (le32_to_cpu(ni_mrec->bytes_allocated) -
 			le32_to_cpu(ni_mrec->bytes_in_use) < attr_al_len) {
-		if (ntfs_inode_free_space(ni, (int)attr_al_len)) {
+		/*
+		 * The root directory, whose record 5 the run list of its first $INDEX_ALLOCATION extent has filled (a volume that
+		 * reached that state before __ntfs_attr_update_mapping_pairs kept room for the list): what can move out does not
+		 * make room for the list as a resident value, but it can make room for a non-resident one.  The record is added
+		 * empty; ntfs_attrlist_update below makes it non-resident when it writes the list (ntfs_resident_attr_resize).
+		 */
+		bool root_nonres = ni->mft_no == FILE_root;
+
+		if (ntfs_inode_free_space(ni, (int)attr_al_len) &&
+		    (!root_nonres || ntfs_inode_free_space(ni, (int)(sizeof(struct attr_record) + 16)))) {
 			/* Failed to free space. */
 			err = -ENOSPC;
 			ntfs_error(ni->vol->sb, "Failed to free space for attrlist");
 			goto rollback;
 		}
+		if (le32_to_cpu(ni_mrec->bytes_allocated) - le32_to_cpu(ni_mrec->bytes_in_use) < attr_al_len)
+			attr_value_len = 0;
 	}
 
 	/* Add $ATTRIBUTE_LIST to mft record. */
 	err = ntfs_resident_attr_record_add(ni, AT_ATTRIBUTE_LIST, AT_UNNAMED, 0,
-					    NULL, al_len, 0);
+					    NULL, attr_value_len, 0);
 	if (err < 0) {
 		ntfs_error(ni->vol->sb, "Couldn't add $ATTRIBUTE_LIST to MFT");
 		goto rollback;
