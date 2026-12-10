@@ -179,3 +179,61 @@ START_TEST(NtfsRename)
     ok(GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES, "The replace target was deleted\n");
     NtCleanup();
 }
+
+/*
+ * A directory whose delete is pending (disposition set): nothing below it is opened or created, whatever the disposition of the
+ * create, through a missing subdirectory too, and the directory itself is not opened again by its name (STATUS_DELETE_PENDING,
+ * as Windows 10 does on NTFS).  A handle opened with FILE_DELETE_ON_CLOSE does not make it pending before that handle's cleanup,
+ * and a disposition cleared again allows new entries.
+ */
+START_TEST(NtfsDeletePendingDirectory)
+{
+    WCHAR Dir[MAX_PATH], Path[MAX_PATH];
+    FILE_DISPOSITION_INFORMATION Disp;
+    IO_STATUS_BLOCK Iosb;
+    HANDLE H;
+
+    if (!NtInit("NtfsDeletePendingDirectory"))
+        return;
+    NtPath(Dir, L"pending");
+    ok(CreateDirectoryW(Dir, NULL), "CreateDirectory failed with %lu\n", GetLastError());
+    ok_hex(NtOpen(Dir, DELETE | SYNCHRONIZE, SHARE_ALL, FILE_OPEN, FILE_DIRECTORY_FILE, NULL, &H), STATUS_SUCCESS);
+    Disp.DeleteFile = TRUE;
+    ok_hex(NtSetInformationFile(H, &Iosb, &Disp, sizeof(Disp), FileDispositionInformation), STATUS_SUCCESS);
+    NtPath(Path, L"pending\\new.txt");
+    ok_hex(NtOpen(Path, FILE_GENERIC_WRITE, SHARE_ALL, FILE_CREATE, FILE_NON_DIRECTORY_FILE, NULL, NULL), STATUS_DELETE_PENDING);
+    ok_hex(NtOpen(Path, FILE_GENERIC_WRITE, SHARE_ALL, FILE_OPEN_IF, FILE_NON_DIRECTORY_FILE, NULL, NULL), STATUS_DELETE_PENDING);
+    ok_hex(NtOpen(Path, FILE_GENERIC_WRITE, SHARE_ALL, FILE_SUPERSEDE, FILE_NON_DIRECTORY_FILE, NULL, NULL), STATUS_DELETE_PENDING);
+    ok_hex(NtOpen(Path, FILE_GENERIC_READ, SHARE_ALL, FILE_OPEN, FILE_NON_DIRECTORY_FILE, NULL, NULL), STATUS_DELETE_PENDING);
+    NtPath(Path, L"pending\\sub");
+    ok_hex(NtOpen(Path, FILE_LIST_DIRECTORY | SYNCHRONIZE, SHARE_ALL, FILE_CREATE, FILE_DIRECTORY_FILE, NULL, NULL),
+           STATUS_DELETE_PENDING);
+    NtPath(Path, L"pending\\nosub\\x.txt");
+    ok_hex(NtOpen(Path, FILE_GENERIC_WRITE, SHARE_ALL, FILE_CREATE, FILE_NON_DIRECTORY_FILE, NULL, NULL), STATUS_DELETE_PENDING);
+    ok_hex(NtOpen(Dir, FILE_LIST_DIRECTORY | SYNCHRONIZE, SHARE_ALL, FILE_OPEN, FILE_DIRECTORY_FILE, NULL, NULL),
+           STATUS_DELETE_PENDING);
+    NtClose(H);
+    ok_hex(GetFileAttributesW(Dir), INVALID_FILE_ATTRIBUTES);
+
+    /* FILE_DELETE_ON_CLOSE: a child made while that handle is open keeps the directory. */
+    ok(CreateDirectoryW(Dir, NULL), "CreateDirectory failed with %lu\n", GetLastError());
+    ok_hex(NtOpen(Dir, DELETE | SYNCHRONIZE, SHARE_ALL, FILE_OPEN, FILE_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE, NULL, &H),
+           STATUS_SUCCESS);
+    NtPath(Path, L"pending\\child.txt");
+    ok_hex(NtOpen(Path, FILE_GENERIC_WRITE, SHARE_ALL, FILE_CREATE, FILE_NON_DIRECTORY_FILE, NULL, NULL), STATUS_SUCCESS);
+    NtClose(H);
+    ok(GetFileAttributesW(Dir) != INVALID_FILE_ATTRIBUTES, "The directory with a child was deleted\n");
+    ok(GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES, "The child is gone\n");
+    ok(DeleteFileW(Path), "DeleteFile failed with %lu\n", GetLastError());
+
+    /* Disposition set, then cleared: new entries again, and the directory stays. */
+    ok_hex(NtOpen(Dir, DELETE | SYNCHRONIZE, SHARE_ALL, FILE_OPEN, FILE_DIRECTORY_FILE, NULL, &H), STATUS_SUCCESS);
+    Disp.DeleteFile = TRUE;
+    ok_hex(NtSetInformationFile(H, &Iosb, &Disp, sizeof(Disp), FileDispositionInformation), STATUS_SUCCESS);
+    Disp.DeleteFile = FALSE;
+    ok_hex(NtSetInformationFile(H, &Iosb, &Disp, sizeof(Disp), FileDispositionInformation), STATUS_SUCCESS);
+    ok_hex(NtOpen(Path, FILE_GENERIC_WRITE, SHARE_ALL, FILE_CREATE, FILE_NON_DIRECTORY_FILE, NULL, NULL), STATUS_SUCCESS);
+    NtClose(H);
+    ok(GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES, "The child is gone\n");
+    NtCleanup();
+}
