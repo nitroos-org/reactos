@@ -16,11 +16,17 @@
  *
  * Measured on Windows (a lowbox token made from an elevated administrator's
  * token): of the privileges only SeChangeNotifyPrivilege and
- * SeIncreaseWorkingSetPrivilege are left, the groups are all kept with their
- * attributes; a capability that is not a capability SID (Administrators, a
- * user, Everyone, a package SID) or that is given twice is
- * STATUS_INVALID_PARAMETER; a process with a lowbox token gets
- * STATUS_ACCESS_DENIED, on its own token and on a duplicate of it.
+ * SeIncreaseWorkingSetPrivilege are left, as far as the source has them and
+ * with the source's attributes; the groups are all kept with their
+ * attributes. A capability must be S-1-15-3 and at least one more
+ * sub-authority (any length up to the SID maximum); anything else (another
+ * authority, a package SID, S-1-15-3 alone), the same capability twice and
+ * the attributes 0xFFFFFFFF are STATUS_INVALID_PARAMETER; other attributes
+ * are kept as passed. STATUS_ACCESS_DENIED: a caller whose process token or
+ * impersonation token is a lowbox token (with its own token, a duplicate of
+ * it or a token that is no lowbox token as the source), and a lowbox token
+ * as the source for any caller; the pointers, the package SID and the source
+ * handle are checked first, the capabilities after.
  *
  * The access checks apply the AppContainer pass to a lowbox token: it is
  * granted only what both its user and groups and its package SID,
@@ -30,13 +36,10 @@
  * Not measured on Windows (the documented contract only): the statuses for
  * a SID that is not a package SID, a NULL capability or handle array with a
  * count, a NULL handle in the array, the handle and capability limits, and
- * the AppContainer numbers Windows hands out. Also not measured, and here the
- * stricter answer: the privileges of a source token that lacks or has
- * disabled one of the two (it keeps what it has, as it has it); capability
- * SIDs of other shapes than the two accepted ones (refused); a lowbox token
- * as the source of a caller that is not in an AppContainer, a lowbox caller
- * with a source token that is not a lowbox token, and a thread that
- * impersonates a lowbox token (all refused).
+ * the AppContainer numbers Windows hands out. Different from Windows, and the
+ * stricter answer: once observed, Windows let a process in an AppContainer
+ * make a lowbox token of a child package of its own package from its own
+ * token; here a process in an AppContainer makes none.
  */
 
 /* INCLUDES *******************************************************************/
@@ -82,9 +85,9 @@ SepIsPackageSid(
 }
 
 /*
- * A capability SID: S-1-15-3 followed by one more sub-authority (a capability
- * with a fixed SID, such as S-1-15-3-1) or by 1024 and eight more (a named
- * capability, the hash of its name). Nothing else is accepted.
+ * A capability SID: S-1-15-3 followed by at least one more sub-authority, of
+ * any value and up to the SID maximum (measured: S-1-15-3-0, S-1-15-3-1-2-3,
+ * fifteen sub-authorities; S-1-15-3 alone and S-1-15-1-1, S-1-15-4-1 refused).
  */
 static
 BOOLEAN
@@ -93,21 +96,15 @@ SepIsCapabilitySid(
 {
     static const SID_IDENTIFIER_AUTHORITY AppPackageAuthority = { SECURITY_APP_PACKAGE_AUTHORITY };
 
-    if (!RtlEqualMemory(&Sid->IdentifierAuthority, &AppPackageAuthority, sizeof(AppPackageAuthority)) ||
-        Sid->SubAuthorityCount < SECURITY_BUILTIN_CAPABILITY_RID_COUNT ||
-        Sid->SubAuthority[0] != SECURITY_CAPABILITY_BASE_RID)
-    {
-        return FALSE;
-    }
-    if (Sid->SubAuthorityCount == SECURITY_BUILTIN_CAPABILITY_RID_COUNT)
-        return TRUE;
-    return Sid->SubAuthorityCount == SECURITY_BUILTIN_CAPABILITY_RID_COUNT + 8 &&
-           Sid->SubAuthority[1] == SECURITY_CAPABILITY_APP_RID;
+    return RtlEqualMemory(&Sid->IdentifierAuthority, &AppPackageAuthority, sizeof(AppPackageAuthority)) &&
+           Sid->SubAuthorityCount >= SECURITY_BUILTIN_CAPABILITY_RID_COUNT &&
+           Sid->SubAuthority[0] == SECURITY_CAPABILITY_BASE_RID;
 }
 
 /*
  * Every capability of the captured array is a capability SID, and none is
- * there twice (whatever its attributes).
+ * there twice (whatever its attributes). The attributes are kept as passed,
+ * except 0xFFFFFFFF, which is refused (measured; which bit refuses it is not).
  */
 static
 NTSTATUS
@@ -119,7 +116,7 @@ SepValidateCapabilities(
 
     for (i = 0; i < CapabilityCount; i++)
     {
-        if (!SepIsCapabilitySid(Capabilities[i].Sid))
+        if (!SepIsCapabilitySid(Capabilities[i].Sid) || Capabilities[i].Attributes == 0xFFFFFFFF)
             return STATUS_INVALID_PARAMETER;
         for (j = 0; j < i; j++)
         {
@@ -171,16 +168,16 @@ SepLowboxReducePrivileges(
 {
     ULONG i;
 
-    for (i = 0; i < Token->PrivilegeCount; i++)
+    /* From the end, so that a removal does not move what is still to be looked at */
+    for (i = Token->PrivilegeCount; i > 0; i--)
     {
-        if (Token->Privileges[i].Luid.HighPart == 0 &&
-            (Token->Privileges[i].Luid.LowPart == SE_CHANGE_NOTIFY_PRIVILEGE ||
-             Token->Privileges[i].Luid.LowPart == SE_INC_WORKING_SET_PRIVILEGE))
+        if (Token->Privileges[i - 1].Luid.HighPart == 0 &&
+            (Token->Privileges[i - 1].Luid.LowPart == SE_CHANGE_NOTIFY_PRIVILEGE ||
+             Token->Privileges[i - 1].Luid.LowPart == SE_INC_WORKING_SET_PRIVILEGE))
         {
             continue;
         }
-        SepRemovePrivilegeToken(Token, i);
-        i--;
+        SepRemovePrivilegeToken(Token, i - 1);
     }
 
     /* The summary flags follow what is left */
@@ -577,7 +574,7 @@ SepLowboxAssignTokenSecurity(
  *
  * @param[in] CapabilityCount, Capabilities
  * The capability SIDs of the token (no more than a token can have groups), each
- * once: S-1-15-3-x or S-1-15-3-1024 and eight more sub-authorities.
+ * once: S-1-15-3 and at least one more sub-authority, attributes other than 0xFFFFFFFF.
  *
  * @param[in] HandleCount, Handles
  * Handles whose objects the token keeps open (a kernel handle each) while it exists (at most SEP_LOWBOX_MAX_HANDLES).
@@ -586,7 +583,7 @@ SepLowboxAssignTokenSecurity(
  * STATUS_SUCCESS, STATUS_ACCESS_DENIED when the caller's process token or the
  * token its thread impersonates is a lowbox token or when the existing token is
  * one, STATUS_INVALID_PARAMETER for a SID that is no package SID, a capability
- * that is no capability SID or is there twice, or too many handles,
+ * that is no capability SID, is there twice or has the attributes 0xFFFFFFFF, or too many handles,
  * STATUS_INVALID_SID for a malformed SID, STATUS_ACCESS_VIOLATION for bad caller memory, or the status
  * of referencing a handle or creating the token.
  */
@@ -619,10 +616,6 @@ NtCreateLowBoxToken(
     NTSTATUS Status;
 
     PAGED_CODE();
-
-    /* A caller in an AppContainer does not make another one, nor changes its own capabilities */
-    if (SepCallerHasLowboxToken())
-        return STATUS_ACCESS_DENIED;
 
     if (PackageSid == NULL || HandleCount > SEP_LOWBOX_MAX_HANDLES)
         return STATUS_INVALID_PARAMETER;
@@ -678,11 +671,6 @@ NtCreateLowBoxToken(
             DPRINT1("NtCreateLowBoxToken(): capturing the capabilities failed (Status 0x%lx)\n", Status);
             return Status;
         }
-
-        /* Checked on the captured copy, which is what the token gets */
-        Status = SepValidateCapabilities(CapabilityCount, CapturedCapabilities);
-        if (!NT_SUCCESS(Status))
-            goto Quit;
     }
 
     Status = ObReferenceObjectByHandle(ExistingTokenHandle,
@@ -697,12 +685,22 @@ NtCreateLowBoxToken(
         goto Quit;
     }
 
-    /* Nor is a lowbox token the source of another one, whoever holds a handle to it */
-    if (SepIsLowboxToken(Token))
+    /*
+     * A caller in an AppContainer does not make another one, nor changes its own capabilities;
+     * nor is a lowbox token the source of another one, whoever holds a handle to it. Measured:
+     * the pointers, the package SID and the source handle are checked before this refusal, the
+     * capabilities after it.
+     */
+    if (SepCallerHasLowboxToken() || SepIsLowboxToken(Token))
     {
         Status = STATUS_ACCESS_DENIED;
         goto Quit;
     }
+
+    /* Checked on the captured copy, which is what the token gets */
+    Status = SepValidateCapabilities(CapabilityCount, CapturedCapabilities);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
 
     /* A kernel handle (no access) to the object of each handle of the captured copy */
     for (i = 0; i < HandleCount; i++)
@@ -762,8 +760,10 @@ NtCreateLowBoxToken(
 
     SepAcquireTokenLockExclusive(NewToken);
 
-    /* The source is no lowbox token (checked above), so neither is its copy */
+    /* The source is no lowbox token (checked above), so neither is its copy; should it be one, it drops the old data */
     ASSERT(NewToken->Lowbox == NULL);
+    if (NewToken->Lowbox)
+        SepDereferenceLowbox(NewToken->Lowbox);
     NewToken->Lowbox = Lowbox;
     Lowbox = NULL;
     NewToken->TokenFlags |= TOKEN_LOWBOX;
