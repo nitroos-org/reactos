@@ -441,6 +441,53 @@ static void Test_Other(void)
 }
 
 
+/* The ANSI version returns the same name as the wide one (it returned an empty string and 0) */
+static void Test_Ansi(void)
+{
+    typedef DWORD (WINAPI *PFN_A)(HANDLE, LPSTR, DWORD, DWORD);
+    HMODULE hmodKernel32 = GetModuleHandleW(L"kernel32.dll");
+    PFN_A pA = (PFN_A)GetProcAddress(hmodKernel32, "GetFinalPathNameByHandleA");
+    WCHAR PathW[MAX_PATH], NameW[MAX_PATH], ConvertedW[MAX_PATH];
+    CHAR NameA[MAX_PATH];
+    DWORD LengthW, LengthA;
+    HANDLE hFile;
+
+    if (!pA)
+    {
+        skip("GetFinalPathNameByHandleA not available\n");
+        return;
+    }
+    ok(GetModuleFileNameW(NULL, PathW, ARRAYSIZE(PathW)) != 0, "GetModuleFileNameW failed\n");
+    hFile = CreateFileW(PathW, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    ok(hFile != INVALID_HANDLE_VALUE, "open failed: %lu\n", GetLastError());
+    if (hFile == INVALID_HANDLE_VALUE)
+        return;
+
+    LengthW = pGetFinalPathNameByHandleW(hFile, NameW, ARRAYSIZE(NameW), 0);
+    ok(LengthW != 0 && LengthW < ARRAYSIZE(NameW), "W length %lu\n", LengthW);
+
+    SetLastError(0xdeadbeef);
+    memset(NameA, 0x55, sizeof(NameA));
+    LengthA = pA(hFile, NameA, ARRAYSIZE(NameA), 0);
+    ok(LengthA == LengthW, "A length %lu, W length %lu\n", LengthA, LengthW);
+    ok_long(GetLastError(), 0xdeadbeef);
+    if (LengthA == LengthW && LengthA != 0)
+    {
+        ok(NameA[LengthA] == 0, "no terminator\n");
+        MultiByteToWideChar(CP_ACP, 0, NameA, -1, ConvertedW, ARRAYSIZE(ConvertedW));
+        ok(wcscmp(ConvertedW, NameW) == 0, "A name '%s', W name '%ls'\n", NameA, NameW);
+    }
+
+    /* A buffer that is too small: the size needed, not the name */
+    SetLastError(0xdeadbeef);
+    LengthA = pA(hFile, NameA, 4, 0);
+    ok(LengthA >= LengthW, "short buffer: returned %lu, W length %lu\n", LengthA, LengthW);
+    ok_long(GetLastError(), ERROR_NOT_ENOUGH_MEMORY);
+
+    CloseHandle(hFile);
+}
+
+
 START_TEST(GetFinalPathNameByHandle)
 {
     HMODULE hmodKernel32 = GetModuleHandleW(L"kernel32.dll");
@@ -459,6 +506,7 @@ START_TEST(GetFinalPathNameByHandle)
     }
 
     Test_File();
+    Test_Ansi();
     Test_NetworkShare();
     Test_Other();
 }
