@@ -152,8 +152,12 @@ LdrpInsertMemoryTableEntry(IN PLDR_DATA_TABLE_ENTRY LdrEntry);
 VOID NTAPI
 LdrpRemoveMemoryTableEntry(_In_ PLDR_DATA_TABLE_ENTRY LdrEntry);
 
-/* Held exclusively for every change of the module lists and the hash table, shared by lookups without the loader lock */
-extern RTL_SRWLOCK LdrpModuleListLock;
+/* The module list lock (ldrutils.c): held exclusively for every change of the module lists and the hash table, shared
+   by lookups without the loader lock; sharded by thread */
+VOID NTAPI LdrpAcquireModuleListShared(VOID);
+VOID NTAPI LdrpReleaseModuleListShared(VOID);
+VOID NTAPI LdrpAcquireModuleListExclusive(VOID);
+VOID NTAPI LdrpReleaseModuleListExclusive(VOID);
 
 BOOLEAN NTAPI
 LdrpIsEntryPinnedUnlocked(_In_ PLDR_DATA_TABLE_ENTRY LdrEntry);

@@ -1962,8 +1962,64 @@ LdrpLookupImageRange(
  * otherwise against a DLL entry point that needs that lock). An entry leaves these lists under the exclusive lock
  * before it is freed (and before its names are), so a shared holder never reaches freed memory; the name buffers and
  * the base of an entry do not change while it is on the lists. Order: loader lock, then this lock.
+ *
+ * The lock is sharded: a reader takes the shard its thread maps to, a writer takes every shard (in index order). Lookups
+ * of many threads at once (GetProcAddress, GetModuleHandle, counted lookups of pinned modules) then do not all change
+ * one lock word; the changes of the lists are rare (a module is loaded or unloaded). A thread maps to the same shard
+ * for its acquire and its release. Each shard has a cache line of its own.
  */
-RTL_SRWLOCK LdrpModuleListLock = RTL_SRWLOCK_INIT;
+#define LDRP_MODULE_LIST_SHARDS 16
+
+typedef struct _LDRP_MODULE_LIST_SHARD
+{
+    RTL_SRWLOCK Lock;
+    UCHAR Padding[64 - sizeof(RTL_SRWLOCK)];
+} LDRP_MODULE_LIST_SHARD;
+
+static LDRP_MODULE_LIST_SHARD LdrpModuleListShards[LDRP_MODULE_LIST_SHARDS];
+
+static
+PRTL_SRWLOCK
+LdrpModuleListShardOfThread(VOID)
+{
+    ULONG_PTR Thread = (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread;
+
+    return &LdrpModuleListShards[(Thread >> 2) & (LDRP_MODULE_LIST_SHARDS - 1)].Lock;
+}
+
+VOID
+NTAPI
+LdrpAcquireModuleListShared(VOID)
+{
+    RtlAcquireSRWLockShared(LdrpModuleListShardOfThread());
+}
+
+VOID
+NTAPI
+LdrpReleaseModuleListShared(VOID)
+{
+    RtlReleaseSRWLockShared(LdrpModuleListShardOfThread());
+}
+
+VOID
+NTAPI
+LdrpAcquireModuleListExclusive(VOID)
+{
+    ULONG i;
+
+    for (i = 0; i < LDRP_MODULE_LIST_SHARDS; i++)
+        RtlAcquireSRWLockExclusive(&LdrpModuleListShards[i].Lock);
+}
+
+VOID
+NTAPI
+LdrpReleaseModuleListExclusive(VOID)
+{
+    ULONG i;
+
+    for (i = LDRP_MODULE_LIST_SHARDS; i-- > 0;)
+        RtlReleaseSRWLockExclusive(&LdrpModuleListShards[i].Lock);
+}
 
 VOID
 NTAPI
@@ -1972,7 +2028,7 @@ LdrpInsertMemoryTableEntry(IN PLDR_DATA_TABLE_ENTRY LdrEntry)
     PPEB_LDR_DATA PebData = NtCurrentPeb()->Ldr;
     ULONG i;
 
-    RtlAcquireSRWLockExclusive(&LdrpModuleListLock);
+    LdrpAcquireModuleListExclusive();
 
     /* Insert into hash table */
     i = LDR_GET_HASH_ENTRY(LdrEntry->BaseDllName.Buffer[0]);
@@ -1983,7 +2039,7 @@ LdrpInsertMemoryTableEntry(IN PLDR_DATA_TABLE_ENTRY LdrEntry)
     InsertTailList(&PebData->InMemoryOrderModuleList, &LdrEntry->InMemoryOrderLinks);
     LdrpInsertImageRange(LdrEntry);
 
-    RtlReleaseSRWLockExclusive(&LdrpModuleListLock);
+    LdrpReleaseModuleListExclusive();
 }
 
 /*!
@@ -1994,12 +2050,12 @@ NTAPI
 LdrpRemoveMemoryTableEntry(
     _In_ PLDR_DATA_TABLE_ENTRY LdrEntry)
 {
-    RtlAcquireSRWLockExclusive(&LdrpModuleListLock);
+    LdrpAcquireModuleListExclusive();
     RemoveEntryList(&LdrEntry->InLoadOrderLinks);
     LdrpRemoveImageRange(LdrEntry);
     RemoveEntryList(&LdrEntry->InMemoryOrderLinks);
     RemoveEntryList(&LdrEntry->HashLinks);
-    RtlReleaseSRWLockExclusive(&LdrpModuleListLock);
+    LdrpReleaseModuleListExclusive();
 }
 
 VOID
@@ -2856,7 +2912,7 @@ LdrpIsModulePinnedUnlocked(
     PLIST_ENTRY ListHead, Next;
     BOOLEAN Pinned = FALSE;
 
-    RtlAcquireSRWLockShared(&LdrpModuleListLock);
+    LdrpAcquireModuleListShared();
     ListHead = &NtCurrentPeb()->Ldr->InLoadOrderModuleList;
     for (Next = ListHead->Flink; Next != ListHead; Next = Next->Flink)
     {
@@ -2867,7 +2923,7 @@ LdrpIsModulePinnedUnlocked(
             break;
         }
     }
-    RtlReleaseSRWLockShared(&LdrpModuleListLock);
+    LdrpReleaseModuleListShared();
     return Pinned;
 }
 
@@ -3145,7 +3201,7 @@ LdrpGetProcedureAddressUnlocked(
     NTSTATUS Found;
     BOOLEAN Answered = FALSE, Initialised;
 
-    RtlAcquireSRWLockShared(&LdrpModuleListLock);
+    LdrpAcquireModuleListShared();
 
     _SEH2_TRY
     {
@@ -3200,7 +3256,7 @@ LdrpGetProcedureAddressUnlocked(
     }
     _SEH2_END;
 
-    RtlReleaseSRWLockShared(&LdrpModuleListLock);
+    LdrpReleaseModuleListShared();
     return Answered;
 }
 
@@ -3781,9 +3837,9 @@ LdrpAddForwarderReference(IN PVOID Owner,
         {
             Ref->Owner = Owner;
             Ref->Target = Target;
-            RtlAcquireSRWLockExclusive(&LdrpModuleListLock);
+            LdrpAcquireModuleListExclusive();
             InsertTailList(&LdrpForwarderRefs, &Ref->Link);
-            RtlReleaseSRWLockExclusive(&LdrpModuleListLock);
+            LdrpReleaseModuleListExclusive();
             return;
         }
 
@@ -3814,9 +3870,9 @@ LdrpReleaseForwarderReferences(IN PVOID Owner)
         if (Ref->Owner != Owner)
             continue;
 
-        RtlAcquireSRWLockExclusive(&LdrpModuleListLock);
+        LdrpAcquireModuleListExclusive();
         RemoveEntryList(&Ref->Link);
-        RtlReleaseSRWLockExclusive(&LdrpModuleListLock);
+        LdrpReleaseModuleListExclusive();
         LdrpGiveBackReference(Ref->Target);
         RtlFreeHeap(LdrpHeap, 0, Ref);
         Released = TRUE;
