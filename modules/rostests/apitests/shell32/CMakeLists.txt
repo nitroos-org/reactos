@@ -89,6 +89,7 @@ list(APPEND SOURCE
     SHSetUnreadMailCountW.cpp
     StrRStr.cpp
     TaskbarFullscreen.cpp
+    TaskbarStaleButtons.cpp
     menu.cpp
     shelltest.cpp)
 

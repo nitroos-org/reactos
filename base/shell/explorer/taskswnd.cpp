@@ -1610,9 +1610,26 @@ public:
         return This->EnumWindowsProc(hWnd);
     }
 
+    /* A shell hook message that was dropped (the queue of the hook window was full) can be the destruction of
+       a window that has a button: nothing else would take the button away. */
+    VOID DeleteGoneTasks()
+    {
+        WORD Index = m_TaskItemCount;
+
+        while (Index-- > 0)
+        {
+            if (!::IsWindow(m_TaskItems[Index].hWnd))
+            {
+                TRACE("Delete the button of the vanished window 0x%p\n", m_TaskItems[Index].hWnd);
+                DeleteTaskItem(&m_TaskItems[Index]);
+            }
+        }
+    }
+
     BOOL RefreshWindowList()
     {
         TRACE("Refreshing window list...\n");
+        DeleteGoneTasks();
         /* Add all windows to the toolbar */
         return EnumWindows(s_EnumWindowsProc, (LPARAM)this);
     }
@@ -1795,6 +1812,7 @@ public:
             break;
 
         case HSHELL_WINDOWCREATED:
+            DeleteGoneTasks();
             AddTask((HWND) lParam);
             break;
 

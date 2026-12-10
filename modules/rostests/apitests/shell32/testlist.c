@@ -95,6 +95,7 @@ extern void func_SHRestricted(void);
 extern void func_SHSetUnreadMailCountW(void);
 extern void func_StrRStr(void);
 extern void func_TaskbarFullscreen(void);
+extern void func_TaskbarStaleButtons(void);
 
 const struct test winetest_testlist[] =
 {
@@ -191,6 +192,7 @@ const struct test winetest_testlist[] =
     { "SHSetUnreadMailCountW", func_SHSetUnreadMailCountW },
     { "StrRStr", func_StrRStr },
     { "TaskbarFullscreen", func_TaskbarFullscreen },
+    { "TaskbarStaleButtons", func_TaskbarStaleButtons },
 
     { 0, 0 }
 };
