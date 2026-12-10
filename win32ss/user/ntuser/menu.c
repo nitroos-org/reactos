@@ -524,6 +524,82 @@ static BOOL MENU_ClosesLoop(PMENU Menu, PMENU SubMenu)
     return MENU_ReachesWalk(SubMenu, Menu, &Walk);
 }
 
+/* A chain of popups has at most MENU_MAXLINKS links (a popup of a menu or of a popup is one link): the next
+   link of a chain, built from the top down or from the bottom up, is refused */
+#define MENU_MAXLINKS 23
+
+/* Links of the longest chain below Menu, counted up to MENU_MAXLINKS + 1 */
+static UINT MENU_HeightWalk(PMENU Menu, PMENU_WALK Walk)
+{
+    UINT i, Best = 0, Below;
+    PITEM Item = Menu->rgItems;
+
+    for (i = 0; i < Menu->cItems; i++, Item++)
+    {
+        if (!Item->spSubMenu)
+            continue;
+        if (!MENU_WalkEnter(Walk))
+            return MENU_MAXLINKS + 1;
+        Below = 1 + MENU_HeightWalk(Item->spSubMenu, Walk);
+        MENU_WalkLeave(Walk);
+        if (Below > Best)
+            Best = Below;
+        if (Best > MENU_MAXLINKS)
+            break;
+    }
+    return Best;
+}
+
+/* Links of the longest chain above Menu (the menus that hold it as a popup, and theirs), counted up to
+   MENU_MAXLINKS + 1. A menu that no item holds has only the lock of its handle: no search needed. */
+static UINT MENU_UpWalk(PMENU Menu, PMENU_WALK Walk)
+{
+    UINT h, i, Best = 0, Above;
+    PMENU Holder;
+    PITEM Item;
+
+    if (Menu->head.cLockObj <= 1)
+        return 0;
+
+    for (h = 0; h < (UINT)gHandleTable->nb_handles; h++)
+    {
+        if (gHandleTable->handles[h].type != TYPE_MENU)
+            continue;
+        Holder = gHandleTable->handles[h].ptr;
+        if (!Holder || Holder == Menu)
+            continue;
+        Item = Holder->rgItems;
+        for (i = 0; i < Holder->cItems; i++, Item++)
+            if (Item->spSubMenu == Menu)
+                break;
+        if (i == Holder->cItems)
+            continue;
+        if (!MENU_WalkEnter(Walk))
+            return MENU_MAXLINKS + 1;
+        Above = 1 + MENU_UpWalk(Holder, Walk);
+        MENU_WalkLeave(Walk);
+        if (Above > Best)
+            Best = Above;
+        if (Best > MENU_MAXLINKS)
+            break;
+    }
+    return Best;
+}
+
+/* Linking SubMenu below Menu makes a chain of more than MENU_MAXLINKS links */
+static BOOL MENU_TooDeep(PMENU Menu, PMENU SubMenu)
+{
+    MENU_WALK Walk = { 0, 0 };
+    UINT Up = MENU_UpWalk(Menu, &Walk);
+    UINT Down;
+
+    if (Up > MENU_MAXLINKS)
+        return TRUE;
+    Walk.Depth = 0;
+    Down = MENU_HeightWalk(SubMenu, &Walk);
+    return Up + 1 + Down > MENU_MAXLINKS;
+}
+
 
 /******************************************************************************
  *
@@ -1247,10 +1323,10 @@ IntSetMenuItemInfo(PMENU MenuObject, PITEM MenuItem, PROSMENUITEMINFO lpmii, PUN
    {
       SubMenuObject = UserGetMenuObject(lpmii->hSubMenu);
       if (SubMenuObject && SubMenuObject != MenuObject && !UserObjectInDestroy(lpmii->hSubMenu) &&
-          MENU_ClosesLoop(MenuObject, SubMenuObject))
+          (MENU_ClosesLoop(MenuObject, SubMenuObject) || MENU_TooDeep(MenuObject, SubMenuObject)))
       {
-         TRACE("Refusing a popup that closes a loop in the menu hierarchy\n");
-         EngSetLastError(ERROR_SUCCESS);
+         /* Windows leaves the last error as it was (wine's test_menu_maxdepth checks it) */
+         TRACE("Refusing a popup that closes a loop or makes the chain of popups too long\n");
          return FALSE;
       }
    }
