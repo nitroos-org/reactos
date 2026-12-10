@@ -464,6 +464,25 @@ CmpDoCreateChild(IN PHHIVE Hive,
         CmpFreeParentSecurity(ParentSd);
     if (!NT_SUCCESS(Status))
         return Status;
+    /*
+     * A DACL the creator names is the key's own: as on Windows (measured under a parent with inheritable ACEs, a
+     * protected parent and an auto-inherited parent, HKCU and HKLM) the key is created with SE_DACL_PROTECTED and the
+     * DACL exactly as given (control 0x9004), so a later change of the parent's DACL is not passed on to it.
+     * Only for a user-mode creator's non-NULL DACL that is not marked defaulted (what was measured). Keys created
+     * before keep the descriptor they have.
+     */
+    if (ParentDescriptor && AccessMode == UserMode && AccessState->SecurityDescriptor)
+    {
+        BOOLEAN Present = FALSE, Defaulted = FALSE;
+        PACL CreatorDacl = NULL;
+
+        if (NT_SUCCESS(RtlGetDaclSecurityDescriptor(AccessState->SecurityDescriptor, &Present, &CreatorDacl,
+                                                    &Defaulted)) &&
+            Present && CreatorDacl && !Defaulted)
+        {
+            ((PISECURITY_DESCRIPTOR_RELATIVE)NewDescriptor)->Control |= SE_DACL_PROTECTED;
+        }
+    }
     /* (ParentDescriptor is only tested, it may be freed already) */
     if (DaclAutoInherit && ParentDescriptor)
         CmpDedupInheritedAces(NewDescriptor);
