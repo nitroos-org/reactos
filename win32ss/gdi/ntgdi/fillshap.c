@@ -589,8 +589,9 @@ NtGdiPolyPolyDraw( IN HDC hDC,
 
         if (!NT_SUCCESS(RtlULongAdd(nPoints, pCounts[i], &nPoints)))
         {
-            /* Overflow, return without setting a last error code. */
+            /* Overflow of the point count: ERROR_INVALID_PARAMETER (measured on Windows 10) */
             ExFreePoolWithTag(pCounts, TAG_SHAPE);
+            EngSetLastError(ERROR_INVALID_PARAMETER);
             return FALSE;
         }
         nMaxPoints = max(nMaxPoints, pCounts[i]);
@@ -604,9 +605,10 @@ NtGdiPolyPolyDraw( IN HDC hDC,
         return FALSE;
     }
 
-    if (nInvalid != 0)
+    /* A count of 0 or 1 fails with ERROR_INVALID_PARAMETER, but after the DC check for the drawing functions
+       (measured on Windows 10: an invalid DC is reported first) */
+    if (nInvalid != 0 && iFunc == GdiPolyPolyRgn)
     {
-        /* If at least one poly count is 0 or 1, fail */
         ExFreePoolWithTag(pCounts, TAG_SHAPE);
         EngSetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
@@ -667,8 +669,19 @@ NtGdiPolyPolyDraw( IN HDC hDC,
     dc = DC_LockDc(hDC);
     if (!dc)
     {
-        EngSetLastError(ERROR_INVALID_HANDLE);
+        /* Measured on Windows 10: ERROR_INVALID_HANDLE for the poly polygon and poly polyline, the last error
+           untouched for the Bezier and line-to functions */
+        if (iFunc == GdiPolyPolygon || iFunc == GdiPolyPolyLine)
+            EngSetLastError(ERROR_INVALID_HANDLE);
         ExFreePoolWithTag(pTemp, TAG_SHAPE);
+        return FALSE;
+    }
+
+    if (nInvalid != 0)
+    {
+        DC_UnlockDc(dc);
+        ExFreePoolWithTag(pTemp, TAG_SHAPE);
+        EngSetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
 
