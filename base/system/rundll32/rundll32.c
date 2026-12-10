@@ -57,6 +57,61 @@ TCHAR ModuleFileName[MAX_PATH+1];
 LPTSTR ModuleTitle;
 
 
+#ifndef _WIN64
+/*
+ * A 32-bit rundll32 that cannot load its dll because it is a 64-bit image hands the
+ * same command line to the 64-bit rundll32 of the system directory (what the Windows
+ * rundll32 does, measured on Windows 10: the child is the native rundll32 with the
+ * command line unchanged) and waits for it.  Returns TRUE when the native rundll32 ran.
+ */
+static BOOL
+RunNativeRundll32(VOID)
+{
+    typedef BOOL (WINAPI *PDISABLE)(PVOID *);
+    typedef BOOL (WINAPI *PREVERT)(PVOID);
+    HMODULE hKernel = GetModuleHandleW(L"kernel32.dll");
+    PDISABLE pDisable = (PDISABLE)GetProcAddress(hKernel, "Wow64DisableWow64FsRedirection");
+    PREVERT pRevert = (PREVERT)GetProcAddress(hKernel, "Wow64RevertWow64FsRedirection");
+    BOOL (WINAPI *pIsWow64Process)(HANDLE, PBOOL) = (PVOID)GetProcAddress(hKernel, "IsWow64Process");
+    WCHAR szNative[MAX_PATH];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    PVOID OldValue = NULL;
+    BOOL bWow64 = FALSE, bRan = FALSE;
+    UINT cch;
+
+    if (!pIsWow64Process || !pDisable || !pRevert)
+        return FALSE;
+    if (!pIsWow64Process(GetCurrentProcess(), &bWow64) || !bWow64)
+        return FALSE;
+
+    cch = GetWindowsDirectoryW(szNative, _countof(szNative));
+    if (!cch || cch + 24 > _countof(szNative))
+        return FALSE;
+    lstrcatW(szNative, L"\\System32\\rundll32.exe");
+
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    if (!pDisable(&OldValue))
+        return FALSE;
+    if (CreateProcessW(szNative, GetCommandLineW(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    {
+        pRevert(OldValue);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        bRan = TRUE;
+    }
+    else
+    {
+        pRevert(OldValue);
+    }
+    return bRan;
+}
+#else
+#define RunNativeRundll32() FALSE
+#endif
+
 // CommandLineToArgv converts a command-line string to argc and
 // argv similar to the ones in the standard main function.
 // This is a specialized version coded specifically for rundll32
@@ -454,6 +509,13 @@ int WINAPI _tWinMain(
 
     // Everything is all setup, so load the dll now
     hDll = LoadLibrary(lptDllName);
+    if (!hDll && GetLastError() == ERROR_BAD_EXE_FORMAT && RunNativeRundll32()) {
+        // A 32-bit rundll32 was given a 64-bit dll: the native one has run it
+        if (bActivated)
+            DeactivateActCtx(0, cookie);
+        if (argv) free(argv);
+        return 0;
+    }
     if (hDll) {
         nStrLen = _tcslen(lptFuncName);
         // Make a non-unicode version of the function name,
