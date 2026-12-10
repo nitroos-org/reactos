@@ -61,6 +61,68 @@ TreeSetNamedSecurityInfoA(
 }
 
 /******************************************************************************
+ * TreeSetNamedSecurityInfoW [ADVAPI32.@]
+ *
+ * Measured on Windows 10 19045 for files and keys: the named object gets the
+ * information as SetNamedSecurityInfoW sets it; below it (ntmarta's NitroAccTreeSetNamedSecurityInfo)
+ * every descendant gets the owner, and with a DACL the inheritable ACEs of its parent after its
+ * explicit ones, which TREE_SEC_INFO_RESET drops and every other action keeps (also the values
+ * outside 1..3), and is no longer protected. The progress function is called for the root last; a
+ * root that cannot be set is the result, with one call (Status, SecuritySet FALSE).
+ * Not measured: a group or SACL is set on the root only; object types other than files and keys
+ * answer ERROR_CALL_NOT_IMPLEMENTED. Nothing changes that the caller could not change with
+ * SetNamedSecurityInfoW on each object itself.
+ */
+typedef DWORD (WINAPI *PNITRO_TREE_SET)(LPWSTR, SE_OBJECT_TYPE, SECURITY_INFORMATION, PSID, BOOL, FN_PROGRESSW,
+                                        PROG_INVOKE_SETTING, PVOID);
+
+DWORD
+WINAPI
+TreeSetNamedSecurityInfoW(
+    _In_ LPWSTR pObjectName,
+    _In_ SE_OBJECT_TYPE ObjectType,
+    _In_ SECURITY_INFORMATION SecurityInfo,
+    _In_opt_ PSID pOwner,
+    _In_opt_ PSID pGroup,
+    _In_opt_ PACL pDacl,
+    _In_opt_ PACL pSacl,
+    _In_ DWORD dwAction,
+    _In_opt_ PVOID fnProgress,
+    _In_ DWORD ProgressInvokeSetting,
+    _In_opt_ PVOID Args)
+{
+    FN_PROGRESSW Progress = (FN_PROGRESSW)fnProgress;
+    PROG_INVOKE_SETTING Setting = (PROG_INVOKE_SETTING)ProgressInvokeSetting;
+    PNITRO_TREE_SET Walk;
+    DWORD Ret;
+
+    if (ObjectType != SE_FILE_OBJECT && ObjectType != SE_REGISTRY_KEY)
+    {
+        FIXME("object type %d is not implemented\n", ObjectType);
+        return ERROR_CALL_NOT_IMPLEMENTED;
+    }
+
+    Ret = SetNamedSecurityInfoW(pObjectName, ObjectType, SecurityInfo, pOwner, pGroup, pDacl, pSacl);
+    if (Ret == ERROR_SUCCESS && CheckNtMartaPresent() == ERROR_SUCCESS)
+    {
+        Walk = (PNITRO_TREE_SET)GetProcAddress(NtMartaStatic.hDllInstance, "NitroAccTreeSetNamedSecurityInfo");
+        if (Walk != NULL)
+        {
+            Walk(pObjectName, ObjectType, SecurityInfo & (OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION),
+                 pOwner, dwAction != TREE_SEC_INFO_RESET, Progress, Setting, Args);
+        }
+    }
+
+    if (Progress != NULL && pObjectName != NULL &&
+        (Setting == ProgressInvokeEveryObject || (Setting == ProgressInvokeOnError && Ret != ERROR_SUCCESS)))
+    {
+        PROG_INVOKE_SETTING Passed = Setting;
+        Progress(pObjectName, Ret, &Passed, Args, Ret == ERROR_SUCCESS);
+    }
+    return Ret;
+}
+
+/******************************************************************************
  * FreeEncryptedFileMetadata [ADVAPI32.@]
  *
  * Windows 10 returns at once (the metadata of an encrypted file is not allocated by a call that can be made here).

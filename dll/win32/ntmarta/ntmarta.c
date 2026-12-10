@@ -4401,6 +4401,472 @@ AccTreeResetNamedSecurityInfo(LPWSTR pObjectName,
 }
 
 
+/*
+ * The walk of TreeSetNamedSecurityInfoW (advapi32) below an object whose own security it has set already.
+ * Measured on Windows 10 19045 with a file tree and a key tree:
+ *  - with DACL_SECURITY_INFORMATION every descendant gets the inheritable ACEs of its parent as inherited ACEs
+ *    (the ones it inherited before are replaced), after its explicit ACEs, which are kept for TREE_SEC_INFO_SET,
+ *    TREE_SEC_INFO_RESET_KEEP_EXPLICIT and the values outside 1..3, and dropped for TREE_SEC_INFO_RESET; a
+ *    protected descendant is no longer protected;
+ *  - with OWNER_SECURITY_INFORMATION every descendant gets the owner (its DACL and protection stay);
+ *  - the progress function (ProgressInvokeEveryObject) is called for every descendant after its subtree, with
+ *    Status 0 and SecuritySet TRUE; a descendant that is not the first one of its parent gets an earlier call with
+ *    SecuritySet FALSE before it is handled; the name is the root's as given plus the relative path; the setting
+ *    passed is the caller's, and so is Args. ProgressInvokeNever and ProgressInvokeOnError without an error: no call.
+ * Not measured, and chosen to change no more than the caller could change itself: a descendant that cannot be
+ * opened or changed is reported (Status, SecuritySet FALSE; also with ProgressInvokeOnError) and its subtree is
+ * skipped; the walk goes on with its siblings. As the walk of SetNamedSecurityInfo (AccpPropagateToFiles,
+ * AccpPropagateToSubkeys), it opens every child relative to its parent's handle, never follows a reparse point
+ * or a key link (it changes the link object itself and does not walk below it), and leaves a file with more than
+ * one name alone (another name can lie outside the tree). A value the progress function writes to its setting
+ * is not used (not measured). Deeper than ACCP_TREE_MAX_DEPTH levels nothing is walked.
+ */
+#define ACCP_TREE_MAX_DEPTH 256
+#define ACCP_TREE_MAX_PATH  32767
+
+typedef struct _ACCP_TREE
+{
+    SECURITY_INFORMATION Info;      /* OWNER_ and/or DACL_SECURITY_INFORMATION: what changes below the root */
+    PSID Owner;
+    BOOLEAN KeepExplicit;
+    FN_PROGRESSW Progress;
+    PROG_INVOKE_SETTING Invoke;
+    PVOID Args;
+    PWSTR Path;                     /* the name of the current object (ACCP_TREE_MAX_PATH characters) */
+    SIZE_T Length;                  /* its length in characters */
+    HANDLE ListEvent;               /* for the listing of a directory handle that is not synchronous */
+} ACCP_TREE, *PACCP_TREE;
+
+static VOID
+AccpTreeProgress(IN PACCP_TREE Tree,
+                 IN DWORD Status,
+                 IN BOOL SecuritySet)
+{
+    PROG_INVOKE_SETTING Setting;
+
+    if (Tree->Progress == NULL)
+        return;
+    if (Tree->Invoke != ProgressInvokeEveryObject &&
+        !(Tree->Invoke == ProgressInvokeOnError && Status != ERROR_SUCCESS))
+        return;
+    Setting = Tree->Invoke;
+    Tree->Progress(Tree->Path, Status, &Setting, Tree->Args, SecuritySet);
+}
+
+/* Appends \Name (Length bytes) to the path; FALSE if it does not fit */
+static BOOLEAN
+AccpTreePush(IN PACCP_TREE Tree,
+             IN PCWSTR Name,
+             IN SIZE_T Length)
+{
+    SIZE_T Chars = Length / sizeof(WCHAR);
+
+    if (Tree->Length + 1 + Chars + 1 > ACCP_TREE_MAX_PATH)
+        return FALSE;
+    Tree->Path[Tree->Length] = L'\\';
+    RtlCopyMemory(&Tree->Path[Tree->Length + 1], Name, Chars * sizeof(WCHAR));
+    Tree->Length += 1 + Chars;
+    Tree->Path[Tree->Length] = UNICODE_NULL;
+    return TRUE;
+}
+
+static VOID
+AccpTreePop(IN PACCP_TREE Tree,
+            IN SIZE_T Length)
+{
+    Tree->Length = Length;
+    Tree->Path[Length] = UNICODE_NULL;
+}
+
+/* The absolute descriptor with only an owner, or with a DACL that is auto-inherited and not protected */
+static BOOL
+AccpTreeOwnerSd(OUT PSECURITY_DESCRIPTOR Sd,
+                IN PSID Owner)
+{
+    return InitializeSecurityDescriptor(Sd, SECURITY_DESCRIPTOR_REVISION) &&
+           SetSecurityDescriptorOwner(Sd, Owner, FALSE);
+}
+
+static BOOL
+AccpTreeDaclSd(OUT PSECURITY_DESCRIPTOR Sd,
+               IN PACL Dacl)
+{
+    return InitializeSecurityDescriptor(Sd, SECURITY_DESCRIPTOR_REVISION) &&
+           SetSecurityDescriptorDacl(Sd, TRUE, Dacl, FALSE) &&
+           SetSecurityDescriptorControl(Sd,
+                                        SE_DACL_AUTO_INHERIT_REQ | SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED,
+                                        SE_DACL_AUTO_INHERIT_REQ | SE_DACL_AUTO_INHERITED);
+}
+
+/* The DACL a descendant gets: its explicit ACEs (none when they are not kept), then what ParentSd passes on.
+   NewSd is freed with RtlDeleteSecurityObject. */
+static NTSTATUS
+AccpTreeChildDacl(IN PACCP_TREE Tree,
+                  IN PSECURITY_DESCRIPTOR ParentSd,
+                  IN PSECURITY_DESCRIPTOR OldSd,
+                  IN PGENERIC_MAPPING Mapping,
+                  IN BOOLEAN IsContainer,
+                  OUT PSECURITY_DESCRIPTOR *NewSd)
+{
+    PSID Owner = NULL, Group = NULL;
+    PACL OldDacl = NULL;
+    BOOL Present = FALSE, Defaulted;
+    ACL Empty;
+
+    GetSecurityDescriptorOwner(OldSd, &Owner, &Defaulted);
+    GetSecurityDescriptorGroup(OldSd, &Group, &Defaulted);
+    if (!GetSecurityDescriptorDacl(OldSd, &Present, &OldDacl, &Defaulted) || !Present || OldDacl == NULL ||
+        !Tree->KeepExplicit)
+    {
+        if (!InitializeAcl(&Empty, sizeof(Empty), ACL_REVISION))
+            return STATUS_UNSUCCESSFUL;
+        OldDacl = &Empty;
+    }
+    return AccpMergeInheritedDaclEx(ParentSd, Owner, Group, OldDacl, FALSE, TRUE, Mapping, IsContainer, NewSd);
+}
+
+static VOID
+AccpTreeWalkFiles(IN PACCP_TREE Tree,
+                  IN HANDLE Directory,
+                  IN BOOLEAN Synchronous,
+                  IN ULONG Depth);
+
+/* One entry of a directory: the changes, then its subtree. *Set: its security was changed (or nothing was to change). */
+static DWORD
+AccpTreeFile(IN PACCP_TREE Tree,
+             IN HANDLE Directory,
+             IN PCWSTR Name,
+             IN ULONG NameLength,
+             IN ULONG Depth,
+             OUT PBOOL Set)
+{
+    PSECURITY_DESCRIPTOR ParentSd = NULL, OldSd = NULL, NewSd = NULL;
+    SECURITY_DESCRIPTOR Absolute;
+    FILE_STANDARD_INFORMATION Standard;
+    FILE_BASIC_INFORMATION Basic;
+    IO_STATUS_BLOCK Iosb;
+    HANDLE Child = NULL, List = NULL;
+    BOOLEAN ListSynchronous = TRUE;
+    PACL NewDacl = NULL;
+    BOOL Present, Defaulted;
+    ACCESS_MASK Access = READ_CONTROL | FILE_READ_ATTRIBUTES;
+    NTSTATUS Status;
+    DWORD Ret = ERROR_SUCCESS;
+
+    *Set = FALSE;
+    if (Tree->Info & DACL_SECURITY_INFORMATION)
+        Access |= WRITE_DAC;
+    if (Tree->Info & OWNER_SECURITY_INFORMATION)
+        Access |= WRITE_OWNER;
+    Status = AccpOpenRelative(Directory, Name, NameLength, Access, 0, &Child, NULL);
+    if (!NT_SUCCESS(Status))
+        return RtlNtStatusToDosError(Status);
+
+    /* what was opened, not what the listing said; a file with another name is left alone */
+    if (!NT_SUCCESS(NtQueryInformationFile(Child, &Iosb, &Standard, sizeof(Standard), FileStandardInformation)) ||
+        !NT_SUCCESS(NtQueryInformationFile(Child, &Iosb, &Basic, sizeof(Basic), FileBasicInformation)) ||
+        (!Standard.Directory && Standard.NumberOfLinks > 1))
+    {
+        goto Done;
+    }
+
+    if (Tree->Info & OWNER_SECURITY_INFORMATION)
+    {
+        if (!AccpTreeOwnerSd(&Absolute, Tree->Owner))
+        {
+            Ret = GetLastError();
+            goto Done;
+        }
+        Status = NtSetSecurityObject(Child, OWNER_SECURITY_INFORMATION, &Absolute);
+        if (!NT_SUCCESS(Status))
+        {
+            Ret = RtlNtStatusToDosError(Status);
+            goto Done;
+        }
+    }
+
+    if (Tree->Info & DACL_SECURITY_INFORMATION)
+    {
+        /* the parent's descriptor as it is stored now, and the child's after its owner changed */
+        Status = STATUS_ACCESS_DENIED;
+        if ((ParentSd = AccpQueryFileSd(Directory)) == NULL || (OldSd = AccpQueryFileSd(Child)) == NULL ||
+            !NT_SUCCESS(Status = AccpTreeChildDacl(Tree, ParentSd, OldSd, &AccpFileMapping, Standard.Directory, &NewSd)) ||
+            !GetSecurityDescriptorDacl(NewSd, &Present, &NewDacl, &Defaulted) || !Present || NewDacl == NULL ||
+            !AccpTreeDaclSd(&Absolute, NewDacl) ||
+            !NT_SUCCESS(Status = NtSetSecurityObject(Child, DACL_SECURITY_INFORMATION, &Absolute)))
+        {
+            Ret = RtlNtStatusToDosError(NT_SUCCESS(Status) ? STATUS_UNSUCCESSFUL : Status);
+            goto Done;
+        }
+    }
+    *Set = TRUE;
+
+    /* a directory (never a reparse point): walk it with the descriptor it has now */
+    if (Standard.Directory && !(Basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && Depth < ACCP_TREE_MAX_DEPTH &&
+        NT_SUCCESS(AccpOpenRelative(Child, NULL, 0, READ_CONTROL | FILE_LIST_DIRECTORY, FILE_DIRECTORY_FILE, &List,
+                                    &ListSynchronous)))
+    {
+        AccpTreeWalkFiles(Tree, List, ListSynchronous, Depth + 1);
+        NtClose(List);
+    }
+
+Done:
+    if (NewSd != NULL)
+        RtlDeleteSecurityObject(&NewSd);
+    if (OldSd != NULL)
+        LocalFree(OldSd);
+    if (ParentSd != NULL)
+        LocalFree(ParentSd);
+    NtClose(Child);
+    return Ret;
+}
+
+static VOID
+AccpTreeWalkFiles(IN PACCP_TREE Tree,
+                  IN HANDLE Directory,
+                  IN BOOLEAN Synchronous,
+                  IN ULONG Depth)
+{
+    PFILE_DIRECTORY_INFORMATION Entry;
+    IO_STATUS_BLOCK Iosb;
+    PUCHAR Buffer;
+    ULONG Offset, Index = 0;
+    BOOLEAN Restart = TRUE;
+    SIZE_T Saved = Tree->Length;
+    NTSTATUS Status;
+    DWORD Ret;
+    BOOL Set;
+
+    Buffer =(PUCHAR)LocalAlloc(LMEM_FIXED, ACCP_FILE_DIR_BUFFER);
+    if (Buffer == NULL)
+        return;
+    if (!Synchronous && Tree->ListEvent == NULL)
+        Tree->ListEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+
+    for (;;)
+    {
+        if (!Synchronous && Tree->ListEvent == NULL)
+            break;
+        Status = NtQueryDirectoryFile(Directory, Synchronous ? NULL : Tree->ListEvent, NULL, NULL, &Iosb, Buffer,
+                                      ACCP_FILE_DIR_BUFFER, FileDirectoryInformation, FALSE, NULL, Restart);
+        if (Status == STATUS_PENDING)
+        {
+            WaitForSingleObject(Tree->ListEvent, INFINITE);
+            Status = Iosb.Status;
+        }
+        Restart = FALSE;
+        if (!NT_SUCCESS(Status))
+            break;
+
+        for (Offset = 0;;)
+        {
+            Entry = (PFILE_DIRECTORY_INFORMATION)(Buffer + Offset);
+            if (!((Entry->FileNameLength == sizeof(WCHAR) && Entry->FileName[0] == L'.') ||
+                  (Entry->FileNameLength == 2 * sizeof(WCHAR) && Entry->FileName[0] == L'.' && Entry->FileName[1] == L'.')) &&
+                AccpTreePush(Tree, Entry->FileName, Entry->FileNameLength))
+            {
+                if (Index++ != 0)
+                    AccpTreeProgress(Tree, ERROR_SUCCESS, FALSE);
+                Ret = AccpTreeFile(Tree, Directory, Entry->FileName, Entry->FileNameLength, Depth, &Set);
+                AccpTreeProgress(Tree, Ret, Set);
+                AccpTreePop(Tree, Saved);
+            }
+            if (Entry->NextEntryOffset == 0)
+                break;
+            Offset += Entry->NextEntryOffset;
+        }
+    }
+    LocalFree(Buffer);
+}
+
+/* One subkey: the changes, then its subtree (see AccpTreeFile) */
+static VOID
+AccpTreeWalkKeys(IN PACCP_TREE Tree,
+                 IN HKEY Key,
+                 IN ULONG Depth);
+
+static DWORD
+AccpTreeKey(IN PACCP_TREE Tree,
+            IN HKEY Parent,
+            IN PCWSTR Name,
+            IN ULONG Depth,
+            OUT PBOOL Set)
+{
+    PSECURITY_DESCRIPTOR ParentSd = NULL, OldSd = NULL, NewSd = NULL;
+    SECURITY_DESCRIPTOR Absolute;
+    REGSAM Access = READ_CONTROL;
+    HKEY Child = NULL, List = NULL;
+    PACL NewDacl = NULL;
+    BOOL Present, Defaulted;
+    NTSTATUS Status;
+    DWORD Ret;
+
+    *Set = FALSE;
+    if (Tree->Info & DACL_SECURITY_INFORMATION)
+        Access |= WRITE_DAC;
+    if (Tree->Info & OWNER_SECURITY_INFORMATION)
+        Access |= WRITE_OWNER;
+    Ret = RegOpenKeyExW(Parent, Name, REG_OPTION_OPEN_LINK, Access, &Child);
+    if (Ret != ERROR_SUCCESS)
+        return Ret;
+
+    if (Tree->Info & OWNER_SECURITY_INFORMATION)
+    {
+        if (!AccpTreeOwnerSd(&Absolute, Tree->Owner))
+        {
+            Ret = GetLastError();
+            goto Done;
+        }
+        Ret = RegSetKeySecurity(Child, OWNER_SECURITY_INFORMATION, &Absolute);
+        if (Ret != ERROR_SUCCESS)
+            goto Done;
+    }
+
+    if (Tree->Info & DACL_SECURITY_INFORMATION)
+    {
+        Status = STATUS_ACCESS_DENIED;
+        if ((ParentSd = AccpQueryKeySd(Parent, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+                                               DACL_SECURITY_INFORMATION)) == NULL ||
+            (OldSd = AccpQueryKeySd(Child, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+                                           DACL_SECURITY_INFORMATION)) == NULL ||
+            !NT_SUCCESS(Status = AccpTreeChildDacl(Tree, ParentSd, OldSd, &AccpKeyMapping, TRUE, &NewSd)) ||
+            !GetSecurityDescriptorDacl(NewSd, &Present, &NewDacl, &Defaulted) || !Present || NewDacl == NULL ||
+            !AccpTreeDaclSd(&Absolute, NewDacl))
+        {
+            Ret = RtlNtStatusToDosError(NT_SUCCESS(Status) ? STATUS_UNSUCCESSFUL : Status);
+            goto Done;
+        }
+        Ret = RegSetKeySecurity(Child, DACL_SECURITY_INFORMATION, &Absolute);
+        if (Ret != ERROR_SUCCESS)
+            goto Done;
+    }
+    *Set = TRUE;
+
+    /* its subkeys (a link key has none: it is not followed) */
+    if (Depth < ACCP_TREE_MAX_DEPTH &&
+        RegOpenKeyExW(Child, L"", REG_OPTION_OPEN_LINK, READ_CONTROL | KEY_ENUMERATE_SUB_KEYS, &List) == ERROR_SUCCESS)
+    {
+        AccpTreeWalkKeys(Tree, List, Depth + 1);
+        RegCloseKey(List);
+    }
+
+Done:
+    if (NewSd != NULL)
+        RtlDeleteSecurityObject(&NewSd);
+    if (OldSd != NULL)
+        LocalFree(OldSd);
+    if (ParentSd != NULL)
+        LocalFree(ParentSd);
+    RegCloseKey(Child);
+    return Ret;
+}
+
+static VOID
+AccpTreeWalkKeys(IN PACCP_TREE Tree,
+                 IN HKEY Key,
+                 IN ULONG Depth)
+{
+    SIZE_T Saved = Tree->Length;
+    PWSTR Name;
+    DWORD Index, Length, Ret;
+    BOOL Set;
+
+    Name = (PWSTR)LocalAlloc(LMEM_FIXED, 256 * sizeof(WCHAR));
+    if (Name == NULL)
+        return;
+    for (Index = 0;; Index++)
+    {
+        Length = 256;
+        if (RegEnumKeyExW(Key, Index, Name, &Length, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            break;
+        if (!AccpTreePush(Tree, Name, Length * sizeof(WCHAR)))
+            continue;
+        if (Index != 0)
+            AccpTreeProgress(Tree, ERROR_SUCCESS, FALSE);
+        Ret = AccpTreeKey(Tree, Key, Name, Depth, &Set);
+        AccpTreeProgress(Tree, Ret, Set);
+        AccpTreePop(Tree, Saved);
+    }
+    LocalFree(Name);
+}
+
+/**********************************************************************
+ * NitroAccTreeSetNamedSecurityInfo			EXPORTED
+ *
+ * advapi32's TreeSetNamedSecurityInfoW, after it set the security of pObjectName itself: the walk below it.
+ * SecurityInfo: OWNER_SECURITY_INFORMATION and/or DACL_SECURITY_INFORMATION. The root's progress call is the
+ * caller's. Returns ERROR_SUCCESS (what happens to a descendant goes to the progress function).
+ */
+DWORD WINAPI
+NitroAccTreeSetNamedSecurityInfo(LPWSTR pObjectName,
+                                 SE_OBJECT_TYPE ObjectType,
+                                 SECURITY_INFORMATION SecurityInfo,
+                                 PSID pOwner,
+                                 BOOL KeepExplicit,
+                                 FN_PROGRESSW fnProgress,
+                                 PROG_INVOKE_SETTING ProgressInvokeSetting,
+                                 PVOID Args)
+{
+    FILE_BASIC_INFORMATION Basic;
+    IO_STATUS_BLOCK Iosb;
+    ACCP_TREE Tree;
+    HANDLE Handle = NULL, Handle2 = NULL, List = NULL;
+    HKEY KeyList = NULL;
+    BOOLEAN Synchronous = TRUE;
+    DWORD LastErr = GetLastError();
+
+    if (pObjectName == NULL || (ObjectType != SE_FILE_OBJECT && ObjectType != SE_REGISTRY_KEY) ||
+        ((SecurityInfo & OWNER_SECURITY_INFORMATION) && pOwner == NULL))
+        return ERROR_INVALID_PARAMETER;
+
+    RtlZeroMemory(&Tree, sizeof(Tree));
+    Tree.Info = SecurityInfo & (OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION);
+    Tree.Owner = pOwner;
+    Tree.KeepExplicit = KeepExplicit ? TRUE : FALSE;
+    Tree.Progress = fnProgress;
+    Tree.Invoke = ProgressInvokeSetting;
+    Tree.Args = Args;
+    Tree.Length = wcslen(pObjectName);
+    if (Tree.Length >= ACCP_TREE_MAX_PATH)
+        return ERROR_SUCCESS;
+    Tree.Path = (PWSTR)LocalAlloc(LMEM_FIXED, ACCP_TREE_MAX_PATH * sizeof(WCHAR));
+    if (Tree.Path == NULL)
+        return ERROR_SUCCESS;
+    RtlCopyMemory(Tree.Path, pObjectName, (Tree.Length + 1) * sizeof(WCHAR));
+
+    if (AccpOpenNamedObject(pObjectName, ObjectType, DACL_SECURITY_INFORMATION, &Handle, &Handle2, FALSE) == ERROR_SUCCESS)
+    {
+        if (ObjectType == SE_FILE_OBJECT)
+        {
+            /* a directory that is not a reparse point (the root itself is not followed either) */
+            if (NT_SUCCESS(AccpOpenRelative(Handle, NULL, 0, READ_CONTROL | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, 0,
+                                            &List, &Synchronous)))
+            {
+                if (NT_SUCCESS(NtQueryInformationFile(List, &Iosb, &Basic, sizeof(Basic), FileBasicInformation)) &&
+                    (Basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(Basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                {
+                    AccpTreeWalkFiles(&Tree, List, Synchronous, 1);
+                }
+                NtClose(List);
+            }
+        }
+        else if (RegOpenKeyExW((HKEY)Handle, L"", REG_OPTION_OPEN_LINK, READ_CONTROL | KEY_ENUMERATE_SUB_KEYS,
+                               &KeyList) == ERROR_SUCCESS)
+        {
+            AccpTreeWalkKeys(&Tree, KeyList, 1);
+            RegCloseKey(KeyList);
+        }
+        AccpCloseObjectHandle(ObjectType, Handle, Handle2);
+    }
+
+    if (Tree.ListEvent != NULL)
+        CloseHandle(Tree.ListEvent);
+    LocalFree(Tree.Path);
+    SetLastError(LastErr);
+    return ERROR_SUCCESS;
+}
+
+
 BOOL WINAPI
 DllMain(IN HINSTANCE hinstDLL,
         IN DWORD dwReason,

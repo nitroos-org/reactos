@@ -220,6 +220,7 @@ list(APPEND SOURCE
     ServiceTriggerPrivileges.c
     SecurityAccessMask.c
     Win10Exports.c
+    TreeSetNamedSecurityInfo.c
     ControlServiceEx.c
     LsaLookupSids2.c
     svchlp.c)
