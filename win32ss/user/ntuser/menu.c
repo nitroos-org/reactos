@@ -53,6 +53,41 @@ static SIZE MenuCharSize;
  * stay on the safe side. */
 #define MAXMENUDEPTH 30
 
+/*
+ * A walk of the submenus in the kernel stops at MAXMENUDEPTH levels and after MENU_WALK_BUDGET menus. Inserting a
+ * popup checks only the depth of the popup's own subtree (MENU_depth), so a chain built from the top down is not
+ * limited and can be closed into a loop, and a popup shared by several items is reached once per path: without the
+ * bounds a walk recursed until the kernel stack overflowed, or took exponential time with the user lock held.
+ */
+#define MENU_WALK_BUDGET 65536
+
+typedef struct _MENU_WALK
+{
+    UINT Depth;
+    UINT Visited;
+} MENU_WALK, *PMENU_WALK;
+
+/* TRUE if the walk may go one level down (then MENU_WalkLeave after it) */
+static BOOL
+MENU_WalkEnter(PMENU_WALK Walk)
+{
+    if (Walk->Depth >= MAXMENUDEPTH || Walk->Visited >= MENU_WALK_BUDGET)
+        return FALSE;
+    Walk->Depth++;
+    Walk->Visited++;
+    return TRUE;
+}
+
+static VOID
+MENU_WalkLeave(PMENU_WALK Walk)
+{
+    Walk->Depth--;
+}
+
+/* The recursion of IntDestroyMenu (submenus are destroyed with their menu): deeper, a submenu only loses the
+   reference of its item and goes with its process */
+static UINT MenuDestroyDepth;
+
 #define MNS_STYLE_MASK (MNS_NOCHECK|MNS_MODELESS|MNS_DRAGDROP|MNS_AUTODISMISS|MNS_NOTIFYBYPOS|MNS_CHECKORBMP)
 
 #define MENUITEMINFO_TYPE_MASK \
@@ -306,7 +341,12 @@ BOOL IntDestroyMenu( PMENU pMenu, BOOL bRecurse)
            {
               /* Release submenu since it was referenced when inserted */
               IntReleaseMenuObject(SubMenu);
-              IntDestroyMenuObject(SubMenu, bRecurse);
+              if (MenuDestroyDepth < MAXMENUDEPTH)
+              {
+                 MenuDestroyDepth++;
+                 IntDestroyMenuObject(SubMenu, bRecurse);
+                 MenuDestroyDepth--;
+              }
            }
        }
        /* Free the Item */
@@ -413,7 +453,8 @@ MenuInit(VOID)
  *
  * detect if there are loops in the menu tree (or the depth is too large)
  */
-int FASTCALL MENU_depth( PMENU pmenu, int depth)
+/* A subtree that exhausts the walk budget counts as too deep */
+static int MENU_depthWalk( PMENU pmenu, int depth, PUINT Visited)
 {
     UINT i;
     ITEM *item;
@@ -423,19 +464,27 @@ int FASTCALL MENU_depth( PMENU pmenu, int depth)
 
     depth++;
     if( depth > MAXMENUDEPTH) return depth;
+    if (++*Visited > MENU_WALK_BUDGET) return MAXMENUDEPTH + 1;
     item = pmenu->rgItems;
     subdepth = depth;
     for( i = 0; i < pmenu->cItems && subdepth <= MAXMENUDEPTH; i++, item++)
     {
         if( item->spSubMenu)//VerifyMenu(item->spSubMenu))
         {
-            int bdepth = MENU_depth( item->spSubMenu, depth);
+            int bdepth = MENU_depthWalk( item->spSubMenu, depth, Visited);
             if( bdepth > subdepth) subdepth = bdepth;
         }
         if( subdepth > MAXMENUDEPTH)
             TRACE("<- hmenu %p\n", item->spSubMenu);
     }
     return subdepth;
+}
+
+int FASTCALL MENU_depth( PMENU pmenu, int depth)
+{
+    UINT Visited = 0;
+
+    return MENU_depthWalk(pmenu, depth, &Visited);
 }
 
 
@@ -516,7 +565,16 @@ static UINT  MENU_GetStartOfPrevColumn(
  * Find a menu item. Return a pointer on the item, and modifies *hmenu
  * in case the item was in a sub-menu.
  */
+static PITEM MENU_FindItemWalk( PMENU *pmenu, UINT *nPos, UINT wFlags, PMENU_WALK Walk );
+
 PITEM FASTCALL MENU_FindItem( PMENU *pmenu, UINT *nPos, UINT wFlags )
+{
+    MENU_WALK Walk = { 0, 0 };
+
+    return MENU_FindItemWalk(pmenu, nPos, wFlags, &Walk);
+}
+
+static PITEM MENU_FindItemWalk( PMENU *pmenu, UINT *nPos, UINT wFlags, PMENU_WALK Walk )
 {
     MENU *menu = *pmenu;
     ITEM *fallback = NULL;
@@ -539,7 +597,12 @@ PITEM FASTCALL MENU_FindItem( PMENU *pmenu, UINT *nPos, UINT wFlags )
 	    if (item->spSubMenu)
 	    {
 		PMENU psubmenu = item->spSubMenu;//VerifyMenu(item->spSubMenu);
-		PITEM subitem = MENU_FindItem( &psubmenu, nPos, wFlags );
+		PITEM subitem = NULL;
+		if (MENU_WalkEnter(Walk))
+		{
+		    subitem = MENU_FindItemWalk( &psubmenu, nPos, wFlags, Walk );
+		    MENU_WalkLeave(Walk);
+		}
 		if (subitem)
 		{
 		    *pmenu = psubmenu;
@@ -573,7 +636,16 @@ PITEM FASTCALL MENU_FindItem( PMENU *pmenu, UINT *nPos, UINT wFlags )
  * *hmenu in case it is found in another sub-menu.
  * If the submenu cannot be found, NO_SELECTED_ITEM is returned.
  */
+static UINT MENU_FindSubMenuWalk(PMENU *menu, PMENU SubTarget, PMENU_WALK Walk );
+
 static UINT FASTCALL MENU_FindSubMenu(PMENU *menu, PMENU SubTarget )
+{
+    MENU_WALK Walk = { 0, 0 };
+
+    return MENU_FindSubMenuWalk(menu, SubTarget, &Walk);
+}
+
+static UINT MENU_FindSubMenuWalk(PMENU *menu, PMENU SubTarget, PMENU_WALK Walk )
 {
     UINT i;
     PITEM item;
@@ -592,7 +664,12 @@ static UINT FASTCALL MENU_FindSubMenu(PMENU *menu, PMENU SubTarget )
            else 
            {
               PMENU pSubMenu = item->spSubMenu;
-              UINT pos = MENU_FindSubMenu( &pSubMenu, SubTarget );
+              UINT pos = NO_SELECTED_ITEM;
+              if (MENU_WalkEnter(Walk))
+              {
+                  pos = MENU_FindSubMenuWalk( &pSubMenu, SubTarget, Walk );
+                  MENU_WalkLeave(Walk);
+              }
               if (pos != NO_SELECTED_ITEM)
               {
                   *menu = pSubMenu;
@@ -966,8 +1043,18 @@ IntGetMenuInfo(PMENU Menu, PROSMENUINFO lpmi)
    return TRUE;
 }
 
+static BOOL IntSetMenuInfoWalk(PMENU Menu, PROSMENUINFO lpmi, PMENU_WALK Walk);
+
 BOOL FASTCALL
 IntSetMenuInfo(PMENU Menu, PROSMENUINFO lpmi)
+{
+   MENU_WALK Walk = { 0, 0 };
+
+   return IntSetMenuInfoWalk(Menu, lpmi, &Walk);
+}
+
+static BOOL
+IntSetMenuInfoWalk(PMENU Menu, PROSMENUINFO lpmi, PMENU_WALK Walk)
 {
    if(lpmi->fMask & MIM_BACKGROUND)
       Menu->hbrBack = lpmi->hbrBack;
@@ -985,9 +1072,10 @@ IntSetMenuInfo(PMENU Menu, PROSMENUINFO lpmi)
       PITEM item = Menu->rgItems;
       for ( i = Menu->cItems; i; i--, item++)
       {
-         if ( item->spSubMenu )
+         if ( item->spSubMenu && MENU_WalkEnter(Walk) )
          {
-            IntSetMenuInfo( item->spSubMenu, lpmi);
+            IntSetMenuInfoWalk( item->spSubMenu, lpmi, Walk);
+            MENU_WalkLeave(Walk);
          }
       }
    }
@@ -1409,7 +1497,8 @@ IntGetMenuDefaultItem(PMENU MenuObject, UINT fByPos, UINT gmdiFlags, DWORD *gism
    if ( (!(GMDI_USEDISABLED & gmdiFlags)) && (MenuItem->fState & MFS_DISABLED )) return -1;
 
    /* search rekursiv when needed */
-   if ( (gmdiFlags & GMDI_GOINTOPOPUPS) && MenuItem->spSubMenu )
+   /* (one item per level: the depth is the only bound needed) */
+   if ( (gmdiFlags & GMDI_GOINTOPOPUPS) && MenuItem->spSubMenu && *gismc < MAXMENUDEPTH )
    {
       UINT ret;
       (*gismc)++;
@@ -3744,7 +3833,15 @@ static INT FASTCALL MENU_ButtonUp(MTRACKER *pmt, PMENU PtMenu, UINT Flags)
  *
  * Walks menu chain trying to find a menu pt maps to.
  */
+/* The chain of open popups (a menu tree with a loop can lead back to a menu already open) */
+static PMENU MENU_PtMenuWalk(PMENU menu, POINT pt, UINT Depth);
+
 static PMENU FASTCALL MENU_PtMenu(PMENU menu, POINT pt)
+{
+  return MENU_PtMenuWalk(menu, pt, 0);
+}
+
+static PMENU MENU_PtMenuWalk(PMENU menu, POINT pt, UINT Depth)
 {
   PITEM pItem;
   PMENU ret = NULL;
@@ -3756,9 +3853,9 @@ static PMENU FASTCALL MENU_PtMenu(PMENU menu, POINT pt)
   {
      pItem = menu->rgItems;
      if ( pItem ) pItem = &pItem[menu->iItem];
-     if ( pItem && pItem->spSubMenu && pItem->fState & MF_MOUSESELECT)
+     if ( pItem && pItem->spSubMenu && pItem->fState & MF_MOUSESELECT && Depth < MAXMENUDEPTH)
      {
-        ret = MENU_PtMenu( pItem->spSubMenu, pt);
+        ret = MENU_PtMenuWalk( pItem->spSubMenu, pt, Depth + 1);
      }
   }
 
