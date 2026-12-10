@@ -22,6 +22,7 @@ list(APPEND SOURCE
     generic_handle.c
     generic_handle_srv.c
     interface_access.c
+    negotiate_auth.c
     ntlm_auth.c
     PduAuthLenBounds.c
     primitive_handle.c
@@ -49,5 +50,5 @@ add_executable(rpcrt4_apitest
 set_module_type(rpcrt4_apitest win32cui)
 target_link_libraries(rpcrt4_apitest ${PSEH_LIB})
 target_link_libraries(rpcrt4_apitest ${PSEH_LIB})
-add_importlibs(rpcrt4_apitest rpcrt4 ws2_32 advapi32 netapi32 msvcrt kernel32 ntdll)
+add_importlibs(rpcrt4_apitest rpcrt4 ws2_32 advapi32 netapi32 secur32 msvcrt kernel32 ntdll)
 add_rostests_file(TARGET rpcrt4_apitest)
