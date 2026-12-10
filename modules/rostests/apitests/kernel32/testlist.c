@@ -333,6 +333,7 @@ extern void func_WriteProcessMemory(void);
 extern void func_XState(void);
 extern void func_XStateContext(void);
 extern void func_SetFileInformationByHandle(void);
+extern void func_NtOpenDotDot(void);
 extern void func_OpenFileById(void);
 extern void func_ReOpenFile(void);
 
@@ -681,6 +682,7 @@ const struct test winetest_testlist[] =
     { "XState",                      func_XState },
     { "XStateContext",               func_XStateContext },
     { "SetFileInformationByHandle",  func_SetFileInformationByHandle },
+    { "NtOpenDotDot",                func_NtOpenDotDot },
     { "OpenFileById",                func_OpenFileById },
     { "ReOpenFile",                  func_ReOpenFile },
     { "ReadFile",                    func_ReadFile },
