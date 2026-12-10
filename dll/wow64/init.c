@@ -259,7 +259,7 @@ static NTSTATUS MapNtdll(PVOID *Base)
     NtClose(Section);
     if (NT_SUCCESS(Status))
     {
-        PIMAGE_NT_HEADERS32 Header = RtlImageNtHeader(*Base);
+        PIMAGE_NT_HEADERS32 Header = (PIMAGE_NT_HEADERS32)RtlImageNtHeader(*Base);
         PVOID Preferred;
         if (Header->FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
             Header->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC)

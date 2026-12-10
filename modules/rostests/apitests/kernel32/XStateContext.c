@@ -841,6 +841,7 @@ static PCONTEXT g_Saved;
 static volatile LONG g_RaiseCalls, g_CopyIn, g_CopyOut;
 static DWORD g_RaiseFlags, g_CopyError;
 
+#if defined(__i386__)
 static LONG CALLBACK RaiseVeh(EXCEPTION_POINTERS *Pointers)
 {
     PCONTEXT Context = Pointers->ContextRecord;
@@ -876,6 +877,7 @@ static LONG CALLBACK RaiseVeh(EXCEPTION_POINTERS *Pointers)
         g_CopyError = GetLastError();
     return EXCEPTION_CONTINUE_EXECUTION;
 }
+#endif
 
 static void TestRaise(void)
 {
