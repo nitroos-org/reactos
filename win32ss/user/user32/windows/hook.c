@@ -584,9 +584,9 @@ User32HookProcIsInModule(PHOOKPROC_CALLBACK_ARGUMENTS Common)
 
 /*
  * Calls a hook procedure of a type whose fault ends the process (WH_CALLWNDPROC, WH_CALLWNDPROCRET, WH_CBT,
- * WH_GETMESSAGE, WH_MSGFILTER, WH_SHELL, WH_KEYBOARD_LL, WH_MOUSE_LL, WH_DEBUG, WH_FOREGROUNDIDLE): the fault reaches
- * the unhandled-exception filter, not the handlers of the code that was running, and the process ends with
- * STATUS_FATAL_USER_CALLBACK_EXCEPTION. WH_KEYBOARD, WH_MOUSE and WH_SYSMSGFILTER keep their old handling.
+ * WH_GETMESSAGE, WH_MSGFILTER, WH_SHELL, WH_KEYBOARD, WH_MOUSE, WH_KEYBOARD_LL, WH_MOUSE_LL, WH_DEBUG,
+ * WH_FOREGROUNDIDLE): the fault reaches the unhandled-exception filter, not the handlers of the code that was running,
+ * and the process ends with STATUS_FATAL_USER_CALLBACK_EXCEPTION. WH_SYSMSGFILTER keeps its old handling.
  */
 static LRESULT
 User32CallHookProcFatal(HOOKPROC Proc, INT HookId, INT Code, WPARAM wParam, LPARAM lParam)
@@ -742,17 +742,9 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       RtlCopyMemory(&MouseLlData, pMouseLlData, sizeof(MSLLHOOKSTRUCT));
       Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) &MouseLlData);
       break;
-    case WH_MOUSE: /* SEH support */
+    case WH_MOUSE:
       pMHook = (PMOUSEHOOKSTRUCT)((PCHAR) Common + Common->lParam);
-      _SEH2_TRY
-      {
-         Result = Proc(Common->Code, Common->wParam, (LPARAM) pMHook);
-      }
-      _SEH2_EXCEPT(IntSwallowedFaultFilter("hookproc", Common->HookId, _SEH2_GetExceptionInformation()))
-      {
-         Hit = TRUE;
-      }
-      _SEH2_END;
+      Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) pMHook);
       break;
     case WH_CALLWNDPROC:
     {
@@ -850,7 +842,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       break;
     }
     case WH_KEYBOARD:
-      Result = Proc(Common->Code, Common->wParam, Common->lParam);
+      Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, Common->lParam);
       break;
     case WH_SHELL:
     case WH_FOREGROUNDIDLE:
