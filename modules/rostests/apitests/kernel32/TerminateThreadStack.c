@@ -10,6 +10,7 @@
  */
 
 #include "precomp.h"
+#include <ndk/psfuncs.h>
 
 static HANDLE g_Started;
 static PVOID g_Address;
@@ -123,6 +124,43 @@ StartAndTerminate(LPTHREAD_START_ROUTINE Routine, PVOID Context)
     return Ok;
 }
 
+/* The allocation a thread's TEB names as its stack, NULL if it cannot be read */
+static
+PVOID
+StackOfThread(HANDLE Thread)
+{
+    THREAD_BASIC_INFORMATION Info;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationThread(Thread, ThreadBasicInformation, &Info, sizeof(Info), NULL);
+    if (!NT_SUCCESS(Status) || !Info.TebBaseAddress)
+        return NULL;
+    return ((PTEB)Info.TebBaseAddress)->DeallocationStack;
+}
+
+/* A thread created suspended and ended before it ran (what CreateThread does when its creation fails after the
+   thread exists): its stack goes with it, so the creator must not release it too */
+static
+VOID
+TestNeverRan(VOID)
+{
+    HANDLE Thread;
+    PVOID Stack;
+
+    Thread = CreateThread(NULL, 0, SleepingThread, NULL, CREATE_SUSPENDED, NULL);
+    ok(Thread != NULL, "CreateThread failed with %lu\n", GetLastError());
+    if (!Thread)
+        return;
+    Stack = StackOfThread(Thread);
+    ok(Stack != NULL && StateOf(Stack) != MEM_FREE, "the stack of the new thread is %p\n", Stack);
+    ok(TerminateThread(Thread, 1), "TerminateThread failed with %lu\n", GetLastError());
+    ok(WaitForSingleObject(Thread, 10000) == WAIT_OBJECT_0, "the thread did not end\n");
+    if (Stack)
+        ok(StateOf(Stack) == MEM_FREE, "the stack of the thread that never ran is %#lx, expected MEM_FREE\n",
+           StateOf(Stack));
+    CloseHandle(Thread);
+}
+
 START_TEST(TerminateThreadStack)
 {
     PVOID Other = NULL, FiberLocal = NULL, CreationLocal;
@@ -136,6 +174,8 @@ START_TEST(TerminateThreadStack)
     /* A thread ended in a wait */
     ok(StartAndTerminate(SleepingThread, NULL), "the thread did not start or end\n");
     ok(StateOf(g_Address) == MEM_FREE, "the stack of the ended thread is %#lx, expected MEM_FREE\n", StateOf(g_Address));
+
+    TestNeverRan();
 
     /* Many of them: the allocations of the process stay the same */
     StartAndTerminate(SleepingThread, NULL);
