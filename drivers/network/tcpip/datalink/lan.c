@@ -2122,7 +2122,7 @@ VOID LanVerifyCancel(
 
 #if DBG
 /* Test builds only: none of this is in a production tcpip.sys. The switches are read from the registry in
-   if6.c (TCPReadIpv6Switch) and are 0 otherwise.
+   if6.c (TCPReadIpv6DisabledComponents) and are 0 otherwise.
    Ipv6SelfTestChewFail: the next this many queueings of the worker fail as if ChewCreate had no memory.
    Ipv6SelfTestNotAccepted: the adapter's maximum-list and list requests answer NOT_ACCEPTED.
    Ipv6SelfTestResetWindow: the miniports we drive never reset, so the first multicast worker run pretends

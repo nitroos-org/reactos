@@ -724,13 +724,6 @@ TCPQueryIpv6Routes(PVOID Out, ULONG OutSize)
     TCP_IPV6_ROUTE_ROW Scratch;
     PTCP_IPV6_ROUTE_ROW Row;
 
-    if (!TCPIpv6Enabled)
-    {
-        if (Fits)
-            RtlZeroMemory(Header, sizeof(*Header));
-        return sizeof(*Header);
-    }
-
     LOCK_TCPIP_CORE();
     Now = Route6Seconds();
 
@@ -1058,9 +1051,6 @@ DispRouteConfig6(PIRP Irp, PIO_STACK_LOCATION IrpSp)
     if (IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(Request) || !Irp->AssociatedIrp.SystemBuffer)
         return STATUS_INVALID_PARAMETER;
     RtlCopyMemory(&Request, Irp->AssociatedIrp.SystemBuffer, sizeof(Request));
-
-    if (!TCPIpv6Enabled)
-        return STATUS_NOT_SUPPORTED;
 
     Status = Route6CheckRequest(&Request, &Prefix, &NextHop, &OnLink);
     if (!NT_SUCCESS(Status))

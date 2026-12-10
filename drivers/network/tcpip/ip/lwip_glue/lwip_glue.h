@@ -122,8 +122,6 @@ extern void TCPUrgEventHandler(void *arg, PTCP_PCB pcb);
 /* Ends the receive of urgent data that waits, without a byte (the connection object lock is held) */
 extern VOID FlushUrgentQueue(PCONNECTION_ENDPOINT Connection, const NTSTATUS Status);
 
-/* The IPv6 switch (transport/tcp/if6.c) */
-extern BOOLEAN TCPIpv6Enabled;
 extern BOOLEAN TCPIpv6Links;
 
 /* A TA_IP_ADDRESS or TA_IP6_ADDRESS of an lwIP address and port (transport/tcp/tcp.c) */

@@ -609,7 +609,7 @@ static NTSTATUS FwDeviceControl(PIRP Irp, PIO_STACK_LOCATION IrpSp)
                 return STATUS_BUFFER_TOO_SMALL;
             RtlZeroMemory(Info, sizeof(*Info));
             Info->AbiVersion = NITROFW_ABI_VERSION;
-            Info->Features = NITROFW_FEATURE_INBOUND | NITROFW_FEATURE_SERVICE_ANY | (TCPIpv6Enabled ? NITROFW_FEATURE_IPV6 : 0);
+            Info->Features = NITROFW_FEATURE_INBOUND | NITROFW_FEATURE_SERVICE_ANY | NITROFW_FEATURE_IPV6;
             Info->MaxRules = NITROFW_MAX_RULES;
             Irp->IoStatus.Information = sizeof(*Info);
             return STATUS_SUCCESS;

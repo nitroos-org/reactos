@@ -65,5 +65,4 @@ VOID AddrInitIPv4(PIP_ADDRESS IPAddress, IPv4_RAW_ADDRESS RawAddress);
 BOOLEAN AddrIsEqual(PIP_ADDRESS Address1, PIP_ADDRESS Address2);
 
 /* IPv6 (ip/transport/tcp/if6.c) */
-extern BOOLEAN TCPIpv6Enabled;
 VOID TCPReceive6(PIP_INTERFACE IF, PIP_PACKET IPPacket);

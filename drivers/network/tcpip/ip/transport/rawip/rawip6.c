@@ -366,8 +366,6 @@ RawIPSendDatagram6(
     err_t Result;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    if (!TCPIpv6Enabled)
-        return STATUS_INVALID_ADDRESS;
     if (!ConnInfo || !Remote || ConnInfo->RemoteAddressLength < sizeof(TA_IP6_ADDRESS) ||
         Remote->TAAddressCount != 1 || Remote->Address[0].AddressType != TDI_ADDRESS_TYPE_IP6 ||
         Remote->Address[0].AddressLength < TDI_ADDRESS_LENGTH_IP6)

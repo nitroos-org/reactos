@@ -3838,7 +3838,7 @@ TCPStartIpv6SelfTest(VOID)
     HANDLE Thread;
     ULONG Run = 0;
 
-    if (!TCPIpv6Enabled || !StReadValue(L"Ipv6SelfTest", REG_DWORD, &Run, sizeof(Run)) || !Run)
+    if (!StReadValue(L"Ipv6SelfTest", REG_DWORD, &Run, sizeof(Run)) || !Run)
         return;
 
     StLog = ExAllocatePoolWithTag(NonPagedPool, ST_LOG_SIZE, ST_TAG);

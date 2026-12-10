@@ -19,7 +19,6 @@ static USHORT DispatchFlagsFragOfs;
 static USHORT DispatchIpTotalLength;
 static BOOLEAN DispatchChecksumOk;
 
-BOOLEAN TCPIpv6Enabled;
 static ULONG Receive6Count;
 
 /* MOCKS **********************************************************************/
@@ -344,18 +343,15 @@ TestTcpHeaderSplit(VOID)
     FragmentProtocol = 17;
 }
 
-/* An IPv6 frame goes to lwIP (TCPReceive6) only with IPv6 on, and IPReceive frees it either way */
+/* An IPv6 frame goes to lwIP (TCPReceive6), and IPReceive frees it */
 static VOID
-TestIPv6Switch(VOID)
+TestIPv6Receive(VOID)
 {
     IP_INTERFACE If = { 0 };
     IP_PACKET Packet;
     PNDIS_PACKET Ndis;
-    BOOLEAN On;
 
-    for (On = FALSE; On <= TRUE; On++)
     {
-        TCPIpv6Enabled = On;
         Receive6Count = 0;
         ResetDispatch();
 
@@ -372,11 +368,10 @@ TestIPv6Switch(VOID)
         Packet.Position = 0;
         IPReceive(&If, &Packet);
 
-        ok(Receive6Count == (On ? 1 : 0), "switch %d: TCPReceive6 called %lu times\n", On, Receive6Count);
-        ok(DispatchCount == 0, "switch %d: an IPv6 frame reached the IPv4 dispatch\n", On);
-        ExpectNothingLeft(On ? "IPv6 on" : "IPv6 off");
+        ok(Receive6Count == 1, "TCPReceive6 called %lu times\n", Receive6Count);
+        ok(DispatchCount == 0, "an IPv6 frame reached the IPv4 dispatch\n");
+        ExpectNothingLeft("IPv6 receive");
     }
-    TCPIpv6Enabled = FALSE;
 }
 
 /* A frame's ethertype decides: an IPv6 header in an IPv4 frame never reaches lwIP, an IPv4 header in an
@@ -389,7 +384,6 @@ TestEtherTypeVersion(VOID)
     PNDIS_PACKET Ndis;
     UINT Case;
 
-    TCPIpv6Enabled = TRUE;
     for (Case = 0; Case < 4; Case++)
     {
         /* 0: v6 header, v4 frame; 1: v4 header, v6 frame; 2: v6 in v6 (control); 3: v4 in v4 (control) */
@@ -435,7 +429,6 @@ TestEtherTypeVersion(VOID)
         ok(DispatchCount == (Case == 3 ? 1 : 0), "case %u: IPv4 dispatch %lu times\n", Case, DispatchCount);
         ExpectNothingLeft("ethertype/version");
     }
-    TCPIpv6Enabled = FALSE;
 }
 
 START_TEST(Reassembly)
@@ -449,6 +442,6 @@ START_TEST(Reassembly)
     TestMaximumSize();
     TestOversize();
     TestTcpHeaderSplit();
-    TestIPv6Switch();
+    TestIPv6Receive();
     TestEtherTypeVersion();
 }

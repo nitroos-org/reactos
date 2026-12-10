@@ -1447,14 +1447,6 @@ InternalAcceptEventHandler(void *arg, PTCP_PCB newpcb, const err_t err)
     u16_t LocalPort = 0, RemotePort = 0;
     err_t Result;
 
-    /* IPv6 listeners exist only while the stack has IPv6 on (LibTCPListenCallback); should an IPv6 connection
-       come otherwise, it is refused (lwIP resets and frees it) rather than handed to TDI */
-    if (newpcb && err == ERR_OK && !IP_IS_V4_VAL(newpcb->remote_ip) && !TCPIpv6Enabled)
-    {
-        ASSERT(FALSE);
-        return ERR_VAL;
-    }
-
     /* The record of an ended TIME-WAIT, if the new connection has the 4-tuple of one */
     if (newpcb && err == ERR_OK)
     {
@@ -1918,15 +1910,6 @@ LibTCPListenCallback(void *arg)
     ASSERT(msg);
 
     if (!msg->Input.Listen.Connection->SocketContext)
-    {
-        msg->Output.Listen.NewPcb = NULL;
-        goto done;
-    }
-
-    /* An IPv6 or dual stack listener exists only while the stack has IPv6 on (only then does TDI take an IPv6
-       address). A connection request (SYN) over IPv6 reaches it only from this machine until the firewall
-       filters IPv6 (LibTCPListenerInput6); IPv4 ones of a dual stack listener pass the IPv4 firewall */
-    if (!IP_IS_V4_VAL(((PTCP_PCB)msg->Input.Listen.Connection->SocketContext)->local_ip) && !TCPIpv6Enabled)
     {
         msg->Output.Listen.NewPcb = NULL;
         goto done;

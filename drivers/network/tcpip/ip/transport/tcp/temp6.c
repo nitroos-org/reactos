@@ -664,7 +664,7 @@ LibNd6TemporaryTimer(void)
     struct netif *netif;
     s8_t i;
 
-    if (!TCP6UseTemporaryAddresses || !TCPIpv6Enabled)
+    if (!TCP6UseTemporaryAddresses)
         return;
     Temp6Ticks++;
     if (Temp6Count)
