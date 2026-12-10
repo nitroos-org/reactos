@@ -254,6 +254,9 @@ SetDefaultLanguage(
     {
         TRACE("Wrong type for %S\\%S registry entry (got 0x%lx, expected 0x%x)\n",
             SubKey, ValueName, dwType, REG_SZ);
+        /* A user's setting that is no locale at all: the locale stays the system's default */
+        if (UserProfile)
+            ret = TRUE;
         goto cleanup;
     }
 
@@ -282,6 +285,8 @@ SetDefaultLanguage(
     if (!NT_SUCCESS(Status))
     {
         TRACE("RtlUnicodeStringToInteger() failed with status 0x%08lx\n", Status);
+        if (UserProfile)
+            ret = TRUE;
         goto cleanup;
     }
 
