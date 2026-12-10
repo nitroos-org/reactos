@@ -244,7 +244,7 @@ typedef struct _NTFS_LAYOUT
     ULONGLONG  BitmapLcn;      ULONG BitmapClusters;
     ULONGLONG  UpCaseLcn;      ULONG UpCaseClusters;
     ULONGLONG  AttrDefLcn;     ULONG AttrDefClusters;
-    ULONGLONG  MftBitmapLcn;   ULONG MftBitmapClusters;
+    ULONGLONG  MftBitmapLcn;   ULONG MftBitmapClusters;  ULONG MftBitmapBytes;
     ULONGLONG  RootIdxLcn;     ULONG RootIdxClusters;   // One INDX block for the root $I30 index
     ULONGLONG  SdsLcn;         ULONG SdsClusters;       // $Secure:$SDS (8 descriptors + 256 KiB mirror)
     ULONGLONG  SdhIdxLcn;      ULONG SdhIdxClusters;    // $Secure:$SDH INDX block (large view index)

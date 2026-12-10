@@ -46,6 +46,8 @@
 #define NG_CHK_CHANGED        0x800   /* a repair wrote changes (this check, or when the volume was mounted), whatever it could not repair */
 #define NG_CHK_JOURNAL_REPAIR 0x1000  /* read-only because the journal header says "needs repair" (errors or in-place writes in the last session) */
 #define NG_CHK_REPAIR_ARMED   0x2000  /* NG_CHECK_REPAIR_MOUNT was taken: the next mount of the volume is a repair mount (dismount and reopen) */
+#define NG_CHK_MFTBMP_LENGTH  0x4000  /* the length of $MFT:$BITMAP is not a multiple of 8 bytes (counted in Leaks: a problem, not damage) */
+#define NG_CHK_MFTBMP_FIXED   0x8000  /* ... and this check rounded it up (NG_CHECK_FIX; a read-write mount does the same) */
 
 typedef struct _NG_CHECK_REQUEST
 {

@@ -982,9 +982,9 @@ WriteMetafiles(VOID)
                          (ULONGLONG)LAYOUT.MftClusters * C,
                          (ULONGLONG)LAYOUT.MftAllocRecords * MFT_RECORD_SIZE,
                          (ULONGLONG)LAYOUT.MftAllocRecords * MFT_RECORD_SIZE);
-        /* $BITMAP (non-resident): one bit per reserved MFT record. */
+        /* $BITMAP (non-resident): one bit per MFT record, the length a multiple of 8 bytes (ntfslib.c). */
         {
-            ULONGLONG MftBmpBytes = ((ULONGLONG)LAYOUT.MftAllocRecords + 7) / 8;
+            ULONGLONG MftBmpBytes = LAYOUT.MftBitmapBytes;
             Runs[0].Lcn = LAYOUT.MftBitmapLcn; Runs[0].Len = LAYOUT.MftBitmapClusters;
             MkAddNonResident(&Rec, AttributeBitmap, NULL, 0, 0, Runs, 1, LAYOUT.MftBitmapClusters - 1,
                              (ULONGLONG)LAYOUT.MftBitmapClusters * C, MftBmpBytes, MftBmpBytes);
