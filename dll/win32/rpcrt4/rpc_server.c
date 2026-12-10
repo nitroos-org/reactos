@@ -914,6 +914,22 @@ static RPC_STATUS RPCRT4_stop_listen(BOOL auto_listen)
   return RPC_S_OK;
 }
 
+/* A protocol sequence can listen on one port with several sockets (ncacn_ip_tcp: one for IPv6, one for IPv4); they make
+ * one binding, so only the first listener of an endpoint is counted and exported. The caller holds ps->cs. */
+static BOOL is_secondary_listener(RpcServerProtseq *ps, RpcConnection *conn)
+{
+  RpcConnection *other;
+
+  LIST_FOR_EACH_ENTRY(other, &ps->listeners, RpcConnection, protseq_entry)
+  {
+    if (other == conn)
+      return FALSE;
+    if (other->Endpoint && conn->Endpoint && !strcmp(other->Endpoint, conn->Endpoint))
+      return TRUE;
+  }
+  return FALSE;
+}
+
 static BOOL RPCRT4_protseq_is_endpoint_registered(RpcServerProtseq *protseq, const char *endpoint)
 {
   RpcConnection *conn;
@@ -976,7 +992,8 @@ RPC_STATUS WINAPI RpcServerInqBindings( RPC_BINDING_VECTOR** BindingVector )
   LIST_FOR_EACH_ENTRY(ps, &protseqs, RpcServerProtseq, entry) {
     EnterCriticalSection(&ps->cs);
     LIST_FOR_EACH_ENTRY(conn, &ps->listeners, RpcConnection, protseq_entry)
-      count++;
+      if (!is_secondary_listener(ps, conn))
+        count++;
     LeaveCriticalSection(&ps->cs);
   }
   if (count) {
@@ -987,6 +1004,8 @@ RPC_STATUS WINAPI RpcServerInqBindings( RPC_BINDING_VECTOR** BindingVector )
     LIST_FOR_EACH_ENTRY(ps, &protseqs, RpcServerProtseq, entry) {
       EnterCriticalSection(&ps->cs);
       LIST_FOR_EACH_ENTRY(conn, &ps->listeners, RpcConnection, protseq_entry) {
+       if (is_secondary_listener(ps, conn))
+         continue;
        RPCRT4_MakeBinding((RpcBinding**)&(*BindingVector)->BindingH[count],
                           conn);
        count++;
