@@ -279,6 +279,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/IoIs32bitProcess_user.c
     ntos_io/IoPnpGoneChild_user.c
     ntos_io/IoPnpRemove_user.c
+    ntos_io/IoPnpVolumeRemove_user.c
     ntos_io/IoReadWrite_user.c
     ntos_kd/NtSystemDebugControl.c
     ntos_ke/KeSystemCall32_user.c
