@@ -208,6 +208,7 @@ extern void func_LoadString(void);
 extern void func_LoadLibraryAppDirName(void);
 extern void func_LoadLibraryErrorMode(void);
 extern void func_LoadLibraryExW(void);
+extern void func_LongObjectName(void);
 extern void func_LoadLibraryMalformed(void);
 extern void func_LoadLibraryILOnly(void);
 extern void func_LoadLibraryMachine(void);
@@ -553,6 +554,7 @@ const struct test winetest_testlist[] =
     { "LoadLibraryAppDirName",       func_LoadLibraryAppDirName },
     { "LoadLibraryErrorMode",        func_LoadLibraryErrorMode },
     { "LoadLibraryExW",              func_LoadLibraryExW },
+    { "LongObjectName",              func_LongObjectName },
     { "LoadLibraryMalformed",         func_LoadLibraryMalformed },
     { "LoadLibraryILOnly",            func_LoadLibraryILOnly },
     { "LoadLibraryMachine",          func_LoadLibraryMachine },

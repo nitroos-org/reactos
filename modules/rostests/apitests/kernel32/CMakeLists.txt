@@ -202,6 +202,7 @@ list(APPEND SOURCE
     LoadLibraryAppDirName.c
     LoadLibraryErrorMode.c
     LoadLibraryExW.c
+    LongObjectName.c
     LoadLibraryMalformed.c
     LoadLibraryILOnly.c
     LoadLibraryMachine.c
