@@ -2091,7 +2091,7 @@ static int ntfs_ie_add_vcn(struct index_entry **ie)
 /*
  * The median @orig_ie of a split goes into @ih before the entry at @pos, which points at the block that split: that entry now
  * points at the upper half (@new_vcn), the median at the lower half: the block that split, or @left_vcn when that is not negative
- * (a node block split by copy, ntfs_ib_split).
+ * (a block of the ordered index split by copy, ntfs_ib_split).
  */
 static int ntfs_ih_insert(struct index_header *ih, struct index_entry *orig_ie, s64 new_vcn,
 		int pos, s64 left_vcn)
@@ -2212,8 +2212,8 @@ err_out:
 }
 
 /*
- * The lower half of node block @src (the entries before @median, the median's child as the END entry's) written as a new block
- * @head_vcn: ntfs_ib_split's copy of a node block.
+ * The lower half of block @src (the entries before @median; in a node block the median's child as the END entry's) written as a
+ * new block @head_vcn: ntfs_ib_split's copy of a block of the ordered index.
  */
 static int ntfs_ib_copy_head(struct ntfs_index_context *icx, struct index_block *src, struct index_entry *median,
 		s64 head_vcn)
@@ -2235,11 +2235,14 @@ static int ntfs_ib_copy_head(struct ntfs_index_context *icx, struct index_block 
  * @icx: index context
  * @ib: index block to split
  *
- * A leaf: the upper half goes into a new block, the parent gets the median and a pointer to the new block, the leaf loses the
- * upper half (in this order for the in-place pass: until the leaf's write a reader that does not replay finds the moved names in
- * both leaves, never in none).
+ * In an index the in-place pass does not order: the upper half goes into a new block, the parent gets the median and a pointer to
+ * the new block, the leaf loses the upper half.
  *
- * A node block (its entries point at children) is split by copy: both halves go into new blocks, the parent's one write switches
+ * In the ordered index (the root directory) every block, leaf or node, is split by copy.  Splitting a leaf in place would leave a
+ * state between the parent's write and the leaf's in which the leaf still holds the names above the median: a reader that only
+ * looks names up finds them, but an enumeration that checks the order of the keys (Windows) refuses the directory.
+ *
+ * Split by copy: both halves go into new blocks, the parent's one write switches
  * from the old block to the two new ones, and the old block, never written, goes out of use after that write (a stage of its own
  * lies between: ntfs_index_begin).  Every child then has exactly one parent at every point of the in-place pass: the old block or,
  * once the parent is written, one of the new ones (written in place in place of the old block, the trim of the old block would
@@ -2276,7 +2279,7 @@ resplit:
 		goto out;
 	}
 	head_vcn = -1;
-	if ((ib->index.flags & NODE_MASK) == INDEX_NODE && ntfs_index_ordered(icx)) {
+	if (ntfs_index_ordered(icx)) {
 		head_vcn = ntfs_ibm_get_free(icx);
 		if (head_vcn < 0) {
 			ret = (int)head_vcn;
