@@ -2478,6 +2478,8 @@ int ntfs_index_add_filename(struct ntfs_inode *ni, struct file_name_attr *fn, u6
 	}
 
 	err = ntfs_ie_add(icx, ie);
+	/* An add that splits the index is not undone when it fails half way. */
+	ntfs_mark_if_failed(ni->vol, err);
 	ntfs_index_ctx_put(icx);
 out:
 	kfree(ie);
@@ -3091,12 +3093,12 @@ err_out:
  */
 int ntfs_index_remove_ref(struct ntfs_inode *dir_ni, const void *key, const u32 keylen, u64 mref)
 {
-	return ntfs_index_remove_entry(dir_ni, key, keylen, &mref);
+	return ntfs_mark_if_failed(dir_ni->vol, ntfs_index_remove_entry(dir_ni, key, keylen, &mref));
 }
 
 int ntfs_index_remove(struct ntfs_inode *dir_ni, const void *key, const u32 keylen)
 {
-	return ntfs_index_remove_entry(dir_ni, key, keylen, NULL);
+	return ntfs_mark_if_failed(dir_ni->vol, ntfs_index_remove_entry(dir_ni, key, keylen, NULL));
 }
 
 /*

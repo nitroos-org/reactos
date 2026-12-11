@@ -233,6 +233,19 @@ static inline void NVolClear##flag(struct ntfs_volume *vol)	\
 
 /* Emit the ntfs volume bitops functions. */
 DEFINE_NVOL_BIT_OPS(Errors)
+
+/*
+ * A step of a multi-step change failed for lack of memory (or an I/O error): the steps done before it are not all rolled back
+ * (or the roll back ignores its own errors), so the volume is marked for repair, whether or not the roll back succeeded.
+ * Returns @err.
+ */
+static inline int ntfs_mark_if_failed(struct ntfs_volume *vol, int err)
+{
+	if (err == -ENOMEM || err == -EIO)
+		NVolSetErrors(vol);
+	return err;
+}
+
 DEFINE_NVOL_BIT_OPS(ShowSystemFiles)
 DEFINE_NVOL_BIT_OPS(CaseSensitive)
 DEFINE_NVOL_BIT_OPS(LogFileEmpty)

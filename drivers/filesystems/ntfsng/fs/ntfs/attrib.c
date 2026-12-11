@@ -4154,8 +4154,9 @@ int ntfs_attr_update_mapping_pairs_locked(struct ntfs_inode *ni,
 					  s64 from_vcn,
 					 struct ntfs_inode *locked_ni)
 {
-	return __ntfs_attr_update_mapping_pairs(ni, from_vcn, locked_ni,
-						false);
+	/* A failure leaves the mapping pairs behind the runlist (clusters allocated or freed): marked for repair. */
+	return ntfs_mark_if_failed(ni->vol, __ntfs_attr_update_mapping_pairs(ni, from_vcn, locked_ni,
+									     false));
 }
 
 int ntfs_attr_update_mapping_pairs(struct ntfs_inode *ni, s64 from_vcn)
