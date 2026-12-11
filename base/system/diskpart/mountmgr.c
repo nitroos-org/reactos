@@ -259,72 +259,33 @@ AssignNextDriveLetter(
     _In_ PWSTR DeviceName,
     _Out_ PWCHAR DriveLetter)
 {
-    MOUNTMGR_DRIVE_LETTER_INFORMATION LetterInfo;
-    PMOUNTMGR_DRIVE_LETTER_TARGET InputBuffer;
-    ULONG DeviceNameLength, InputBufferLength;
-    HANDLE MountMgrHandle = NULL;
-    IO_STATUS_BLOCK Iosb;
-    NTSTATUS Status;
-    BOOL Ret = TRUE;
+    DWORD Drives;
+    WCHAR Letter;
 
     DPRINT("AssignNextDriveLetter(%S %p)\n", DeviceName, DriveLetter);
 
-    DeviceNameLength = wcslen(DeviceName) * sizeof(WCHAR);
-
-    InputBufferLength = DeviceNameLength + FIELD_OFFSET(MOUNTMGR_DRIVE_LETTER_TARGET, DeviceName);
-    InputBuffer = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, InputBufferLength);
-    if (InputBuffer == NULL)
+    /* The first drive letter that is free, from C: on. (The mount manager call for "the next letter" is not
+     * used: it hands out nothing for a volume whose letter was just deleted, as the volume is then marked
+     * "no drive letter" in its database, and the old code sent the request to a different control code.) */
+    Drives = GetLogicalDrives();
+    for (Letter = L'C'; Letter <= L'Z'; Letter++)
     {
-        DPRINT1("InputBuffer allocation failed!\n");
+        if (!(Drives & (1UL << (Letter - L'A'))))
+            break;
+    }
+
+    if (Letter > L'Z')
+    {
+        /* No letter left: the caller says so */
+        *DriveLetter = UNICODE_NULL;
+        return TRUE;
+    }
+
+    if (!AssignDriveLetter(DeviceName, Letter))
         return FALSE;
-    }
 
-    /* And fill it with the device hat needs a drive letter */
-    InputBuffer->DeviceNameLength = DeviceNameLength;
-    RtlCopyMemory(&InputBuffer->DeviceName[0],
-                  DeviceName,
-                  DeviceNameLength);
-
-    Status = OpenMountManager(&MountMgrHandle, GENERIC_READ | GENERIC_WRITE);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("OpenMountManager() failed (Status 0x%08lx)\n", Status);
-        Ret = FALSE;
-        goto done;
-    }
-
-    Status = NtDeviceIoControlFile(MountMgrHandle,
-                                   NULL,
-                                   NULL,
-                                   NULL,
-                                   &Iosb,
-                                   IOCTL_MOUNTMGR_CREATE_POINT,
-                                   InputBuffer,
-                                   InputBufferLength,
-                                   &LetterInfo,
-                                   sizeof(LetterInfo));
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("NtDeviceIoControlFile() failed (Status 0x%08lx)\n", Status);
-        Ret = FALSE;
-        goto done;
-    }
-
-done:
-    if (MountMgrHandle)
-        NtClose(MountMgrHandle);
-
-    RtlFreeHeap(RtlGetProcessHeap(), 0, InputBuffer);
-
-    if (Ret)
-    {
-        if (LetterInfo.DriveLetterWasAssigned)
-            *DriveLetter = LetterInfo.CurrentDriveLetter;
-        else
-            *DriveLetter = UNICODE_NULL;
-    }
-
-    return Ret;
+    *DriveLetter = Letter;
+    return TRUE;
 }
 
 
