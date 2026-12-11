@@ -12,6 +12,8 @@
 
 #include <msafd.h>
 
+#include <pseh/pseh2.h>
+
 extern CRITICAL_SECTION AsyncSelectLock;
 
 /*
@@ -67,26 +69,20 @@ MsafdConnectCompleted(IN PSOCKET_INFORMATION Socket)
     return Completed;
 }
 
+static
 INT
-WSPAPI
-WSPAsyncSelect(IN  SOCKET Handle,
-               IN  HWND hWnd,
-               IN  UINT wMsg,
-               IN  LONG lEvent,
-               OUT LPINT lpErrno)
+MsafdDoAsyncSelect(
+    _In_ PSOCKET_INFORMATION Socket,
+    IN  SOCKET Handle,
+    IN  HWND hWnd,
+    IN  UINT wMsg,
+    IN  LONG lEvent,
+    OUT LPINT lpErrno)
 {
-    PSOCKET_INFORMATION Socket = NULL;
     PASYNC_DATA                 AsyncData;
     BOOLEAN                     BlockMode;
     BOOLEAN                     ConnectOver;
 
-    /* Get the Socket Structure associated to this Socket */
-    Socket = GetSocketStructure(Handle);
-    if (!Socket)
-    {
-       *lpErrno = WSAENOTSOCK;
-       return SOCKET_ERROR;
-    }
 
     /* Allocate the Async Data Structure to pass on to the Thread later */
     AsyncData = HeapAlloc(GetProcessHeap(), 0, sizeof(*AsyncData));
@@ -122,6 +118,8 @@ WSPAsyncSelect(IN  SOCKET Handle,
 
     /* Store Socket Data */
     EnterCriticalSection(&AsyncSelectLock);
+    _SEH2_TRY
+    {
     Socket->SharedData->hWnd = hWnd;
     Socket->SharedData->wMsg = wMsg;
     Socket->SharedData->AsyncEvents = lEvent;
@@ -135,7 +133,12 @@ WSPAsyncSelect(IN  SOCKET Handle,
         Socket->SharedData->AsyncDisabledEvents |= FD_CONNECT;
     Socket->SharedData->SequenceNumber++;
     AsyncData->SequenceNumber = Socket->SharedData->SequenceNumber;
-    LeaveCriticalSection(&AsyncSelectLock);
+    }
+    _SEH2_FINALLY
+    {
+        LeaveCriticalSection(&AsyncSelectLock);
+    }
+    _SEH2_END;
 
     /* A change of the address list that came while it was not selected is reported now */
     MsafdAddrChangeSelectionChanged(Socket);
@@ -147,7 +150,8 @@ WSPAsyncSelect(IN  SOCKET Handle,
         return 0;
     }
 
-    /* Set up the Async Data */
+    /* Set up the Async Data: the request holds a reference to the socket until its last completion */
+    MsafdReferenceSocket(Socket);
     AsyncData->ParentSocket = Socket;
 
     /* Begin Async Select by using I/O Completion */
@@ -161,10 +165,35 @@ WSPAsyncSelect(IN  SOCKET Handle,
     return ERROR_SUCCESS;
 }
 
-
-BOOL
+INT
 WSPAPI
-WSPGetOverlappedResult(
+WSPAsyncSelect(IN  SOCKET Handle,
+               IN  HWND hWnd,
+               IN  UINT wMsg,
+               IN  LONG lEvent,
+               OUT LPINT lpErrno)
+{
+    PSOCKET_INFORMATION Socket;
+    INT Ret;
+
+    /* Get the Socket Structure associated to this Socket */
+    Socket = GetSocketStructure(Handle);
+    if (!Socket)
+    {
+       *lpErrno = WSAENOTSOCK;
+       return SOCKET_ERROR;
+    }
+
+    Ret = MsafdDoAsyncSelect(Socket, Handle, hWnd, wMsg, lEvent, lpErrno);
+    MsafdReleaseSocket(Socket);
+    return Ret;
+}
+
+
+static
+BOOL
+MsafdDoGetOverlappedResult(
+    _In_ PSOCKET_INFORMATION Socket,
     IN  SOCKET Handle,
     IN  LPWSAOVERLAPPED lpOverlapped,
     OUT LPDWORD lpdwBytes,
@@ -172,20 +201,11 @@ WSPGetOverlappedResult(
     OUT LPDWORD lpdwFlags,
     OUT LPINT lpErrno)
 {
-    PSOCKET_INFORMATION     Socket;
     PIO_STATUS_BLOCK        IoStatusBlock;
     BOOL                    Ret;
 
     TRACE("Called (%x)\n", Handle);
 
-    /* Get the Socket Structure associate to this Socket*/
-    Socket = GetSocketStructure(Handle);
-    if (!Socket)
-    {
-        if(lpErrno)
-            *lpErrno = WSAENOTSOCK;
-        return FALSE;
-    }
     /* The flags are optional */
     if (!lpOverlapped || !lpdwBytes)
     {
@@ -242,6 +262,53 @@ WSPGetOverlappedResult(
     return Ret;
 }
 
+BOOL
+WSPAPI
+WSPGetOverlappedResult(
+    IN  SOCKET Handle,
+    IN  LPWSAOVERLAPPED lpOverlapped,
+    OUT LPDWORD lpdwBytes,
+    IN  BOOL fWait,
+    OUT LPDWORD lpdwFlags,
+    OUT LPINT lpErrno)
+{
+    PSOCKET_INFORMATION Socket;
+    BOOL Ret;
+
+    /* Get the Socket Structure associate to this Socket*/
+    Socket = GetSocketStructure(Handle);
+    if (!Socket)
+    {
+        if(lpErrno)
+            *lpErrno = WSAENOTSOCK;
+        return FALSE;
+    }
+
+    Ret = MsafdDoGetOverlappedResult(Socket, Handle, lpOverlapped, lpdwBytes, fWait, lpdwFlags, lpErrno);
+    MsafdReleaseSocket(Socket);
+    return Ret;
+}
+
+static
+VOID
+MsafdRecvApcContextUnused(
+    _In_ PMSAFD_RECV_APC_CONTEXT Context)
+{
+    MsafdReleaseSocket(Context->lpSocket);
+    HeapFree(GlobalHeap, 0, Context);
+}
+
+static
+VOID
+MsafdSendApcContextUnused(
+    _In_ PMSAFD_SEND_APC_CONTEXT Context)
+{
+    MsafdReleaseSocket(Context->lpSocket);
+    if (Context->lpRest)
+        HeapFree(GlobalHeap, 0, Context->lpRest);
+    HeapFree(GlobalHeap, 0, Context);
+}
+
 static
 VOID
 NTAPI
@@ -264,6 +331,9 @@ MsafdRecvAPC(
     {
         SockReenableAsyncSelectEvent(Context->lpSocket, FD_READ);
     }
+
+    /* The socket is not used after this: the routine may close it */
+    MsafdReleaseSocket(Context->lpSocket);
 
     if (Context->lpCompletionRoutine)
         Context->lpCompletionRoutine(IoStatusBlock->Status, IoStatusBlock->Information, (LPWSAOVERLAPPED)IoStatusBlock, 0);
@@ -378,6 +448,9 @@ MsafdSendAPC(
     /* Re-enable Async Event */
     SockReenableAsyncSelectEvent(Context->lpSocket, FD_WRITE);
 
+    /* The socket is not used after this: the routine may close it */
+    MsafdReleaseSocket(Context->lpSocket);
+
     if (Context->lpCompletionRoutine)
         Context->lpCompletionRoutine(IoStatusBlock->Status, IoStatusBlock->Information, (LPWSAOVERLAPPED)IoStatusBlock, 0);
 
@@ -387,17 +460,19 @@ MsafdSendAPC(
     HeapFree(GlobalHeap, 0, ApcContext);
 }
 
+static
 int
-WSPAPI
-WSPRecv(SOCKET Handle,
-        LPWSABUF lpBuffers,
-        DWORD dwBufferCount,
-        LPDWORD lpNumberOfBytesRead,
-        LPDWORD ReceiveFlags,
-        LPWSAOVERLAPPED lpOverlapped,
-        LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
-        LPWSATHREADID lpThreadId,
-        LPINT lpErrno)
+MsafdDoRecv(
+    _In_ PSOCKET_INFORMATION Socket,
+    SOCKET Handle,
+    LPWSABUF lpBuffers,
+    DWORD dwBufferCount,
+    LPDWORD lpNumberOfBytesRead,
+    LPDWORD ReceiveFlags,
+    LPWSAOVERLAPPED lpOverlapped,
+    LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
+    LPWSATHREADID lpThreadId,
+    LPINT lpErrno)
 {
     PIO_STATUS_BLOCK        IOSB;
     IO_STATUS_BLOCK         DummyIOSB;
@@ -407,20 +482,11 @@ WSPRecv(SOCKET Handle,
     PIO_APC_ROUTINE         APCFunction = NULL;
     HANDLE                  Event = NULL;
     HANDLE                  SockEvent;
-    PSOCKET_INFORMATION     Socket;
     DWORD                   NumberOfBytesRead;
     int                     Ret;
 
     TRACE("WSPRecv(%x)\n", Handle);
 
-    /* Get the Socket Structure associate to this Socket*/
-    Socket = GetSocketStructure(Handle);
-    if (!Socket)
-    {
-        if (lpErrno)
-            *lpErrno = WSAENOTSOCK;
-        return SOCKET_ERROR;
-    }
     if (!lpNumberOfBytesRead && !lpOverlapped)
     {
         if (lpErrno)
@@ -530,6 +596,7 @@ WSPRecv(SOCKET Handle,
             APCContext->lpCompletionRoutine = lpCompletionRoutine;
             APCContext->lpOverlapped = lpOverlapped;
             APCContext->lpSocket = Socket;
+            MsafdReferenceSocket(Socket); /* given back by the APC */
             Event = NULL;
         }
         else
@@ -568,6 +635,10 @@ WSPRecv(SOCKET Handle,
                                    sizeof(RecvInfo),
                                    NULL,
                                    0);
+
+    /* A request that fails at once runs no APC: its context and its reference go here */
+    if (APCFunction && NT_ERROR(Status))
+        MsafdRecvApcContextUnused(APCContext);
 
     /* Wait for completion if not overlapped */
     if (!lpOverlapped && Status == STATUS_PENDING)
@@ -631,39 +702,20 @@ WSPRecv(SOCKET Handle,
     return Ret;
 }
 
-/*
- * The datagram receive of WSPRecvFrom and WSPRecvMsg. With a message, AFD also gets the
- * message's control buffer, control length and flags to fill in (see AFD_RECV_INFO_MSG), and
- * the socket's IP_PKTINFO setting; the address buffer may then be absent.
- */
-static
 int
-MsafdRecvFrom(SOCKET Handle,
-              LPWSABUF lpBuffers,
-              DWORD dwBufferCount,
-              LPDWORD lpNumberOfBytesRead,
-              LPDWORD ReceiveFlags,
-              struct sockaddr *SocketAddress,
-              int *SocketAddressLength,
-              LPWSAOVERLAPPED lpOverlapped,
-              LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
-              LPWSATHREADID lpThreadId,
-              LPINT lpErrno,
-              LPWSAMSG Msg)
+WSPAPI
+WSPRecv(SOCKET Handle,
+        LPWSABUF lpBuffers,
+        DWORD dwBufferCount,
+        LPDWORD lpNumberOfBytesRead,
+        LPDWORD ReceiveFlags,
+        LPWSAOVERLAPPED lpOverlapped,
+        LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
+        LPWSATHREADID lpThreadId,
+        LPINT lpErrno)
 {
-    PIO_STATUS_BLOCK            IOSB;
-    IO_STATUS_BLOCK             DummyIOSB;
-    AFD_RECV_INFO_MSG           RecvInfo;
-    NTSTATUS                    Status;
-    PMSAFD_RECV_APC_CONTEXT     APCContext;
-    PIO_APC_ROUTINE             APCFunction = NULL;
-    HANDLE                      Event = NULL;
-    HANDLE                      SockEvent;
-    PSOCKET_INFORMATION         Socket;
-    DWORD                       NumberOfBytesRead;
-    int                         Ret;
-
-    TRACE("WSPRecvFrom(%x)\n", Handle);
+    PSOCKET_INFORMATION Socket;
+    int Ret;
 
     /* Get the Socket Structure associate to this Socket*/
     Socket = GetSocketStructure(Handle);
@@ -673,6 +725,47 @@ MsafdRecvFrom(SOCKET Handle,
             *lpErrno = WSAENOTSOCK;
         return SOCKET_ERROR;
     }
+
+    Ret = MsafdDoRecv(Socket, Handle, lpBuffers, dwBufferCount, lpNumberOfBytesRead, ReceiveFlags, lpOverlapped, lpCompletionRoutine, lpThreadId, lpErrno);
+    MsafdReleaseSocket(Socket);
+    return Ret;
+}
+
+/*
+ * The datagram receive of WSPRecvFrom and WSPRecvMsg. With a message, AFD also gets the
+ * message's control buffer, control length and flags to fill in (see AFD_RECV_INFO_MSG), and
+ * the socket's IP_PKTINFO setting; the address buffer may then be absent.
+ */
+static
+int
+MsafdDoRecvFrom(
+    _In_ PSOCKET_INFORMATION Socket,
+    SOCKET Handle,
+    LPWSABUF lpBuffers,
+    DWORD dwBufferCount,
+    LPDWORD lpNumberOfBytesRead,
+    LPDWORD ReceiveFlags,
+    struct sockaddr *SocketAddress,
+    int *SocketAddressLength,
+    LPWSAOVERLAPPED lpOverlapped,
+    LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
+    LPWSATHREADID lpThreadId,
+    LPINT lpErrno,
+    LPWSAMSG Msg)
+{
+    PIO_STATUS_BLOCK            IOSB;
+    IO_STATUS_BLOCK             DummyIOSB;
+    AFD_RECV_INFO_MSG           RecvInfo;
+    NTSTATUS                    Status;
+    PMSAFD_RECV_APC_CONTEXT     APCContext;
+    PIO_APC_ROUTINE             APCFunction = NULL;
+    HANDLE                      Event = NULL;
+    HANDLE                      SockEvent;
+    DWORD                       NumberOfBytesRead;
+    int                         Ret;
+
+    TRACE("WSPRecvFrom(%x)\n", Handle);
+
     if (!lpNumberOfBytesRead && !lpOverlapped)
     {
         if (lpErrno)
@@ -850,6 +943,7 @@ MsafdRecvFrom(SOCKET Handle,
             APCContext->lpCompletionRoutine = lpCompletionRoutine;
             APCContext->lpOverlapped = lpOverlapped;
             APCContext->lpSocket = Socket;
+            MsafdReferenceSocket(Socket); /* given back by the APC */
             Event = NULL;
         }
         else
@@ -888,6 +982,10 @@ MsafdRecvFrom(SOCKET Handle,
                                     Msg ? sizeof(RecvInfo) : sizeof(RecvInfo.Udp),
                                     NULL,
                                     0);
+
+    /* A request that fails at once runs no APC: its context and its reference go here */
+    if (APCFunction && NT_ERROR(Status))
+        MsafdRecvApcContextUnused(APCContext);
 
     /* Wait for completion if not overlapped */
     if (!lpOverlapped && Status == STATUS_PENDING)
@@ -952,6 +1050,38 @@ MsafdRecvFrom(SOCKET Handle,
     return Ret;
 }
 
+static
+int
+MsafdRecvFrom(SOCKET Handle,
+              LPWSABUF lpBuffers,
+              DWORD dwBufferCount,
+              LPDWORD lpNumberOfBytesRead,
+              LPDWORD ReceiveFlags,
+              struct sockaddr *SocketAddress,
+              int *SocketAddressLength,
+              LPWSAOVERLAPPED lpOverlapped,
+              LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
+              LPWSATHREADID lpThreadId,
+              LPINT lpErrno,
+              LPWSAMSG Msg)
+{
+    PSOCKET_INFORMATION Socket;
+    int Ret;
+
+    /* Get the Socket Structure associate to this Socket*/
+    Socket = GetSocketStructure(Handle);
+    if (!Socket)
+    {
+        if (lpErrno)
+            *lpErrno = WSAENOTSOCK;
+        return SOCKET_ERROR;
+    }
+
+    Ret = MsafdDoRecvFrom(Socket, Handle, lpBuffers, dwBufferCount, lpNumberOfBytesRead, ReceiveFlags, SocketAddress, SocketAddressLength, lpOverlapped, lpCompletionRoutine, lpThreadId, lpErrno, Msg);
+    MsafdReleaseSocket(Socket);
+    return Ret;
+}
+
 int
 WSPAPI
 WSPRecvFrom(SOCKET Handle,
@@ -986,9 +1116,10 @@ WSPRecvFrom(SOCKET Handle,
  * the buffer takes as much as fits, and MSG_CTRUNC / MSG_TRUNC flag what was cut off, with
  * WSAEMSGSIZE (the received bytes are still counted).
  */
+static
 INT
-WSPAPI
-WSPRecvMsg(
+MsafdDoRecvMsg(
+    _In_ PSOCKET_INFORMATION Socket,
     _In_ SOCKET Handle,
     _Inout_ LPWSAMSG lpMsg,
     _Out_opt_ LPDWORD lpNumberOfBytesRecvd,
@@ -998,20 +1129,6 @@ WSPRecvMsg(
     DWORD Flags;
     INT Errno = NO_ERROR;
     INT Ret;
-    PSOCKET_INFORMATION Socket;
-
-    if (!lpMsg)
-    {
-        SetLastError(WSAEFAULT);
-        return SOCKET_ERROR;
-    }
-
-    Socket = GetSocketStructure(Handle);
-    if (!Socket)
-    {
-        SetLastError(WSAENOTSOCK);
-        return SOCKET_ERROR;
-    }
 
     /* Only datagram and raw sockets, as on Windows (an unconnected stream socket: WSAEINVAL) */
     if (!(Socket->SharedData->ServiceFlags1 & XP1_CONNECTIONLESS))
@@ -1052,6 +1169,36 @@ WSPRecvMsg(
     return SOCKET_ERROR;
 }
 
+INT
+WSPAPI
+WSPRecvMsg(
+    _In_ SOCKET Handle,
+    _Inout_ LPWSAMSG lpMsg,
+    _Out_opt_ LPDWORD lpNumberOfBytesRecvd,
+    _Inout_opt_ LPWSAOVERLAPPED lpOverlapped,
+    _In_opt_ LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
+{
+    PSOCKET_INFORMATION Socket;
+    INT Ret;
+
+    if (!lpMsg)
+    {
+        SetLastError(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+
+    Socket = GetSocketStructure(Handle);
+    if (!Socket)
+    {
+        SetLastError(WSAENOTSOCK);
+        return SOCKET_ERROR;
+    }
+
+    Ret = MsafdDoRecvMsg(Socket, Handle, lpMsg, lpNumberOfBytesRecvd, lpOverlapped, lpCompletionRoutine);
+    MsafdReleaseSocket(Socket);
+    return Ret;
+}
+
 /* The bytes the buffers of a send hold (saturated: a sum above 4 GB is as much as any send can take) */
 static
 ULONG
@@ -1067,17 +1214,19 @@ MsafdSendTotal(
     return Total > MAXULONG ? MAXULONG : (ULONG)Total;
 }
 
+static
 int
-WSPAPI
-WSPSend(SOCKET Handle,
-        LPWSABUF lpBuffers,
-        DWORD dwBufferCount,
-        LPDWORD lpNumberOfBytesSent,
-        DWORD iFlags,
-        LPWSAOVERLAPPED lpOverlapped,
-        LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
-        LPWSATHREADID lpThreadId,
-        LPINT lpErrno)
+MsafdDoSend(
+    _In_ PSOCKET_INFORMATION Socket,
+    SOCKET Handle,
+    LPWSABUF lpBuffers,
+    DWORD dwBufferCount,
+    LPDWORD lpNumberOfBytesSent,
+    DWORD iFlags,
+    LPWSAOVERLAPPED lpOverlapped,
+    LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
+    LPWSATHREADID lpThreadId,
+    LPINT lpErrno)
 {
     PIO_STATUS_BLOCK        IOSB;
     IO_STATUS_BLOCK         DummyIOSB;
@@ -1087,19 +1236,10 @@ WSPSend(SOCKET Handle,
     PIO_APC_ROUTINE         APCFunction = NULL;
     HANDLE                  Event = NULL;
     HANDLE                  SockEvent;
-    PSOCKET_INFORMATION     Socket;
     DWORD                   NumberOfBytesSent;
     
     TRACE("WSPSend(%x)\n", Handle);
 
-    /* Get the Socket Structure associate to this Socket*/
-    Socket = GetSocketStructure(Handle);
-    if (!Socket)
-    {
-        if (lpErrno)
-            *lpErrno = WSAENOTSOCK;
-        return SOCKET_ERROR;
-    }
     if (!lpNumberOfBytesSent && !lpOverlapped)
     {
         if (lpErrno)
@@ -1178,6 +1318,7 @@ WSPSend(SOCKET Handle,
             APCContext->lpCompletionRoutine = lpCompletionRoutine;
             APCContext->lpOverlapped = lpOverlapped;
             APCContext->lpSocket = Socket;
+            MsafdReferenceSocket(Socket); /* given back by the APC */
             APCContext->lpRemoteAddress = NULL;
             APCContext->lpRest = NULL;
             Event = NULL;
@@ -1253,6 +1394,10 @@ WSPSend(SOCKET Handle,
                                     NULL,
                                     0);
 
+    /* A request that fails at once runs no APC: its context and its reference go here */
+    if (APCFunction && NT_ERROR(Status))
+        MsafdSendApcContextUnused(APCContext);
+
     /* Wait for completion if not overlapped. A send waits for room in the buffers (a closed receive window
      * of the peer fills them), for SO_SNDTIMEO at most */
     if (!lpOverlapped && Status == STATUS_PENDING)
@@ -1320,17 +1465,48 @@ WSPSend(SOCKET Handle,
 
 int
 WSPAPI
-WSPSendTo(SOCKET Handle,
-          LPWSABUF lpBuffers,
-          DWORD dwBufferCount,
-          LPDWORD lpNumberOfBytesSent,
-          DWORD iFlags,
-          const struct sockaddr *SocketAddress,
-          int SocketAddressLength,
-          LPWSAOVERLAPPED lpOverlapped,
-          LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
-          LPWSATHREADID lpThreadId,
-          LPINT lpErrno)
+WSPSend(SOCKET Handle,
+        LPWSABUF lpBuffers,
+        DWORD dwBufferCount,
+        LPDWORD lpNumberOfBytesSent,
+        DWORD iFlags,
+        LPWSAOVERLAPPED lpOverlapped,
+        LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
+        LPWSATHREADID lpThreadId,
+        LPINT lpErrno)
+{
+    PSOCKET_INFORMATION Socket;
+    int Ret;
+
+    /* Get the Socket Structure associate to this Socket*/
+    Socket = GetSocketStructure(Handle);
+    if (!Socket)
+    {
+        if (lpErrno)
+            *lpErrno = WSAENOTSOCK;
+        return SOCKET_ERROR;
+    }
+
+    Ret = MsafdDoSend(Socket, Handle, lpBuffers, dwBufferCount, lpNumberOfBytesSent, iFlags, lpOverlapped, lpCompletionRoutine, lpThreadId, lpErrno);
+    MsafdReleaseSocket(Socket);
+    return Ret;
+}
+
+static
+int
+MsafdDoSendTo(
+    _In_ PSOCKET_INFORMATION Socket,
+    SOCKET Handle,
+    LPWSABUF lpBuffers,
+    DWORD dwBufferCount,
+    LPDWORD lpNumberOfBytesSent,
+    DWORD iFlags,
+    const struct sockaddr *SocketAddress,
+    int SocketAddressLength,
+    LPWSAOVERLAPPED lpOverlapped,
+    LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
+    LPWSATHREADID lpThreadId,
+    LPINT lpErrno)
 {
     PIO_STATUS_BLOCK        IOSB;
     IO_STATUS_BLOCK         DummyIOSB;
@@ -1341,20 +1517,11 @@ WSPSendTo(SOCKET Handle,
     HANDLE                  Event = NULL;
     PTRANSPORT_ADDRESS      RemoteAddress;
     HANDLE                  SockEvent;
-    PSOCKET_INFORMATION     Socket;
     DWORD                   NumberOfBytesSent;
     UCHAR                   Buffer[128];
 
     TRACE("WSPSendTo(%x)\n", Handle);
 
-    /* Get the Socket Structure associate to this Socket */
-    Socket = GetSocketStructure(Handle);
-    if (!Socket)
-    {
-        if (lpErrno)
-            *lpErrno = WSAENOTSOCK;
-        return SOCKET_ERROR;
-    }
     if (!lpNumberOfBytesSent && !lpOverlapped)
     {
         if (lpErrno)
@@ -1480,6 +1647,7 @@ WSPSendTo(SOCKET Handle,
             APCContext->lpCompletionRoutine = lpCompletionRoutine;
             APCContext->lpOverlapped = lpOverlapped;
             APCContext->lpSocket = Socket;
+            MsafdReferenceSocket(Socket); /* given back by the APC */
             APCContext->lpRemoteAddress = RemoteAddress;
             APCContext->lpRest = NULL;
             Event = NULL;
@@ -1521,6 +1689,10 @@ WSPSendTo(SOCKET Handle,
                                    NULL,
                                    0);
 
+    /* A request that fails at once runs no APC: its context and its reference go here */
+    if (APCFunction && NT_ERROR(Status))
+        MsafdSendApcContextUnused(APCContext);
+
     /* Wait for completion if not overlapped. A send waits for room in the buffers (a closed receive window
      * of the peer fills them), for SO_SNDTIMEO at most */
     if (!lpOverlapped && Status == STATUS_PENDING)
@@ -1545,6 +1717,37 @@ WSPSendTo(SOCKET Handle,
 
     TRACE("Leaving (%lx %ld)\n", Status, NumberOfBytesSent);
     return MsafdReturnWithErrno(Status, lpErrno, NumberOfBytesSent, lpNumberOfBytesSent);
+}
+
+int
+WSPAPI
+WSPSendTo(SOCKET Handle,
+          LPWSABUF lpBuffers,
+          DWORD dwBufferCount,
+          LPDWORD lpNumberOfBytesSent,
+          DWORD iFlags,
+          const struct sockaddr *SocketAddress,
+          int SocketAddressLength,
+          LPWSAOVERLAPPED lpOverlapped,
+          LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
+          LPWSATHREADID lpThreadId,
+          LPINT lpErrno)
+{
+    PSOCKET_INFORMATION Socket;
+    int Ret;
+
+    /* Get the Socket Structure associate to this Socket */
+    Socket = GetSocketStructure(Handle);
+    if (!Socket)
+    {
+        if (lpErrno)
+            *lpErrno = WSAENOTSOCK;
+        return SOCKET_ERROR;
+    }
+
+    Ret = MsafdDoSendTo(Socket, Handle, lpBuffers, dwBufferCount, lpNumberOfBytesSent, iFlags, SocketAddress, SocketAddressLength, lpOverlapped, lpCompletionRoutine, lpThreadId, lpErrno);
+    MsafdReleaseSocket(Socket);
+    return Ret;
 }
 
 INT

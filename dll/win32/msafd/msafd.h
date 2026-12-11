@@ -67,6 +67,14 @@ typedef struct _SOCKET_INFORMATION {
 	BOOLEAN ConnectFailed; /* the last connect() on the socket failed: there is no connection to update */
 	WSAPROTOCOL_INFOW ProtocolInfo;
 	struct _SOCKET_INFORMATION *NextSocket;
+	/* References to the structure: one of the socket list while the socket is in it, one of each call that looked
+	 * it up (GetSocketStructure) until the call ends, one of each pending request that uses it when it completes
+	 * (an APC context, a queued async select). The last one frees the structure and its shared data */
+	LONG RefCount;
+	/* WSPCloseSocket took it out of the list: no lookup finds it any more (set under SocketListLock) */
+	BOOLEAN Closed;
+	BOOLEAN FreeSharedData; /* the close was the last reference to the shared data */
+	PSOCK_SHARED_INFO RetiredSharedData; /* the heap copy WSPDuplicateSocket replaced by the mapping: a call may still read it */
 } SOCKET_INFORMATION, *PSOCKET_INFORMATION;
 
 /* misc/addrchg.c */
@@ -508,9 +516,14 @@ WSPGetAcceptExSockaddrs(
     OUT struct sockaddr **RemoteSockaddr,
     OUT LPINT RemoteSockaddrLength);
 
+/* The socket of a handle, with a reference the caller gives back with MsafdReleaseSocket; NULL for a handle that
+ * is no socket, or one that is being closed */
 PSOCKET_INFORMATION GetSocketStructure(
 	SOCKET Handle
 );
+
+VOID MsafdReferenceSocket(PSOCKET_INFORMATION Socket);
+VOID MsafdReleaseSocket(PSOCKET_INFORMATION Socket);
 
 INT TranslateNtStatusError( NTSTATUS Status );
 
