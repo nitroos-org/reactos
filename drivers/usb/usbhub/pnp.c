@@ -1022,6 +1022,39 @@ USBH_FdoStartDevice(IN PUSBHUB_FDO_EXTENSION HubExtension,
     return Status;
 }
 
+/*
+ * Take away from its port the PDO that USBH_CreateDevice made for a device that
+ * could not be enumerated and that is not going to be reported to PnP. The
+ * connect-change handler (USBH_ProcessPortStateChange, another thread) takes
+ * PortData->DeviceObject away and puts it on the PdoList under the same lock,
+ * so the PDO is claimed here under that lock too and is never deleted in place:
+ * it goes on the PdoList and USBH_FdoQueryBusRelations deletes it with the other
+ * PDOs of the list that were never reported (USBHUB_ENUM_FLAG_REPORTED).
+ */
+static
+VOID
+USBH_DropUnreportedPortPdo(
+    IN PUSBHUB_FDO_EXTENSION HubExtension,
+    IN PUSBHUB_PORT_DATA PortData)
+{
+    PDEVICE_OBJECT Pdo;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&HubExtension->RelationsWorkerSpinLock, &OldIrql);
+
+    Pdo = PortData->DeviceObject;
+
+    if (Pdo)
+    {
+        PortData->DeviceObject = NULL;
+        InsertTailList(&HubExtension->PdoList, &PdoExt(Pdo)->PortLink);
+    }
+
+    PortData->ConnectionStatus = NoDeviceConnected;
+
+    KeReleaseSpinLock(&HubExtension->RelationsWorkerSpinLock, OldIrql);
+}
+
 NTSTATUS
 NTAPI
 USBH_FdoQueryBusRelations(IN PUSBHUB_FDO_EXTENSION HubExtension,
@@ -1267,12 +1300,7 @@ EnumStart:
                         break;
                     }
 
-                    if (PortData->DeviceObject)
-                    {
-                        IoDeleteDevice(PortData->DeviceObject);
-                        PortData->DeviceObject = NULL;
-                        PortData->ConnectionStatus = NoDeviceConnected;
-                    }
+                    USBH_DropUnreportedPortPdo(HubExtension, PortData);
 
                     USBH_SyncResetPort(HubExtension, Port);
 
@@ -1318,6 +1346,26 @@ EnumStart:
                     continue;
                 }
             }
+        }
+
+        /*
+         * The enumeration failed. When the device was pulled meanwhile (a
+         * fast unplug and replug) no device is there any more: report no
+         * node for it. A failed-enumeration node (USB\Vid_0000&Pid_0000) is
+         * only meant for a device that is still connected, otherwise user
+         * mode PnP opens the New Hardware wizard for a device that is gone.
+         */
+        NtStatus = USBH_SyncGetPortStatus(HubExtension,
+                                          Port,
+                                          &PortData->PortStatus,
+                                          sizeof(USB_PORT_STATUS_AND_CHANGE));
+
+        if (NT_SUCCESS(NtStatus) &&
+            (!PortData->PortStatus.PortStatus.Usb20PortStatus.CurrentConnectStatus ||
+             PortData->PortStatus.PortChange.Usb20PortChange.ConnectStatusChange))
+        {
+            USBH_DropUnreportedPortPdo(HubExtension, PortData);
+            continue;
         }
 
         PortData->ConnectionStatus = DeviceFailedEnumeration;
