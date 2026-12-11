@@ -87,7 +87,13 @@ static BOOL CRYPT_HasVisibleWindowStation(void)
 {
     USEROBJECTFLAGS flags;
     DWORD needed;
-    HWINSTA station = GetProcessWindowStation();
+    HWINSTA station;
+
+    /* user32 is delay-loaded: a process that cannot initialise it (no access to
+     * a window station) has no visible one, and must not fault in the delay-load */
+    if (!GetModuleHandleW(L"user32.dll") && !LoadLibraryW(L"user32.dll"))
+        return FALSE;
+    station = GetProcessWindowStation();
 
     return station && GetUserObjectInformationW(station, UOI_FLAGS, &flags,
      sizeof(flags), &needed) && (flags.dwFlags & WSF_VISIBLE);
@@ -196,7 +202,7 @@ static void CRYPT_HashToStr(const BYTE *hash, LPWSTR asciiHash)
     assert(asciiHash);
 
     for (i = 0; i < 20; i++)
-        wsprintfW(asciiHash + i * 2, L"%02X", hash[i]);
+        swprintf(asciiHash + i * 2, 3, L"%02X", hash[i]);
 }
 
 void CRYPT_RegReadSerializedFromReg(HKEY key, DWORD contextType, HCERTSTORE store, DWORD disposition)
