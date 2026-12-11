@@ -257,7 +257,13 @@ static RPC_STATUS do_call(RPC_BINDING_HANDLE binding, int index, unsigned int pr
     status = I_RpcSendReceive(&msg);
     if (status == RPC_S_OK && msg.BufferLength >= sizeof(int))
         *result = *(int *)msg.Buffer;
+#ifdef __REACTOS__
     I_RpcFreeBuffer(&msg);
+#else
+    /* Windows frees the buffer itself when the call fails; ReactOS leaves it to the caller */
+    if (status == RPC_S_OK)
+        I_RpcFreeBuffer(&msg);
+#endif
     return status;
 }
 
