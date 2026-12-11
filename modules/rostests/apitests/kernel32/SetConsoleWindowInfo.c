@@ -59,10 +59,16 @@ ResizeTextConsole(
     }
     else
     {
-        /* Resize the console window according to user's wishes */
+        /*
+         * Resize the console window according to user's wishes, but not beyond the largest window the console
+         * allows now: the window recorded at the start of the test can be larger than that (a console that has
+         * just been created is not yet settled to the font and the monitor it ends up with), and the request to
+         * restore it then fails with ERROR_INVALID_PARAMETER.
+         */
+        GetConsoleScreenBufferInfo(hConOut, pcsbi);
         ConRect.Left   = ConRect.Top = 0;
-        ConRect.Right  = ConRect.Left + WindowSize->Right  - WindowSize->Left;
-        ConRect.Bottom = ConRect.Top  + WindowSize->Bottom - WindowSize->Top ;
+        ConRect.Right  = min(WindowSize->Right  - WindowSize->Left, pcsbi->dwMaximumWindowSize.X - 1);
+        ConRect.Bottom = min(WindowSize->Bottom - WindowSize->Top , pcsbi->dwMaximumWindowSize.Y - 1);
     }
 
     Success = SetConsoleWindowInfo(hConOut, TRUE, &ConRect);
