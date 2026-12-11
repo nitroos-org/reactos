@@ -215,7 +215,7 @@ START_TEST(AppxWorker)
 
     /* a package this system cannot run */
     strcpy(manifest, pk_default_manifest);
-    p = strstr(manifest, "\"x64\"");
+    p = strstr(manifest, "\"" PKG_ARCH "\"");
     ok(p != NULL, "no architecture in the manifest\n");
     if (p)
     {
