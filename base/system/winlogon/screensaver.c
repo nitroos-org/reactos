@@ -454,7 +454,11 @@ RunEmptyScreenSaver(
 
         Sleep(min(50, GracePeriod - Elapsed));
 
-        if (GetLastInputInfo(&InputInfo) && InputInfo.dwTime != LastInput)
+        /* This thread owns the SAS window: a request to lock the workstation or to log off, a hot key (Ctrl-Alt-Delete,
+         * Win+L) or another SAS that arrives now would wait here for the rest of the grace period. It ends the empty
+         * screen saver as input does (no lock for the saver; the request is handled when this function has returned) */
+        if (IsSasRequestPending(Session) ||
+            (GetLastInputInfo(&InputInfo) && InputInfo.dwTime != LastInput))
         {
             SwitchDesktop(Session->LogonState == STATE_LOCKED ? Session->WinlogonDesktop : Session->ApplicationDesktop);
             return FALSE;
