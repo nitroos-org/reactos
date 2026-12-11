@@ -166,6 +166,7 @@ list(APPEND SOURCE
     RedrawWindowThreadEnd.c
     RegisterClassEx.c
     RegisterHotKey.c
+    RestrictedTokenStart.c
     SaveBits.c
     ScrollBarRedraw.c
     ScrollBarWndExtra.c
@@ -280,6 +281,19 @@ set_module_type(user32_apitest_connect win32cui UNICODE)
 add_importlibs(user32_apitest_connect msvcrt kernel32)
 add_rostests_file(TARGET user32_apitest_connect)
 add_dependencies(user32_apitest user32_apitest_connect)
+
+add_executable(user32_apitest_rtku user32_apitest_rtk.c)
+target_compile_definitions(user32_apitest_rtku PRIVATE RTK_USER32)
+set_module_type(user32_apitest_rtku win32gui UNICODE)
+add_importlibs(user32_apitest_rtku user32 msvcrt kernel32)
+add_rostests_file(TARGET user32_apitest_rtku)
+add_dependencies(user32_apitest user32_apitest_rtku)
+
+add_executable(user32_apitest_rtkk user32_apitest_rtk.c)
+set_module_type(user32_apitest_rtkk win32gui UNICODE)
+add_importlibs(user32_apitest_rtkk msvcrt kernel32)
+add_rostests_file(TARGET user32_apitest_rtkk)
+add_dependencies(user32_apitest user32_apitest_rtkk)
 
 add_executable(user32_apitest_dpi user32_apitest_dpi.c)
 set_module_type(user32_apitest_dpi win32cui)

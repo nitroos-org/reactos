@@ -197,6 +197,7 @@ extern void func_RedrawWindow(void);
 extern void func_RedrawWindowThreadEnd(void);
 extern void func_RegisterHotKey(void);
 extern void func_RegisterClassEx(void);
+extern void func_RestrictedTokenStart(void);
 extern void func_SaveBits(void);
 extern void func_ScrollBarRedraw(void);
 extern void func_ScrollBarWndExtra(void);
@@ -481,6 +482,7 @@ const struct test winetest_testlist[] =
     { "RedrawWindowThreadEnd", func_RedrawWindowThreadEnd },
     { "RegisterHotKey", func_RegisterHotKey },
     { "RegisterClassEx", func_RegisterClassEx },
+    { "RestrictedTokenStart", func_RestrictedTokenStart },
     { "SaveBits", func_SaveBits },
     { "ScrollBarRedraw", func_ScrollBarRedraw },
     { "ScrollBarWndExtra", func_ScrollBarWndExtra },
