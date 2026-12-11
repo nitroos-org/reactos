@@ -76,6 +76,7 @@ list(APPEND SOURCE
     ConsoleVirtualTerminalInput.c
     ConPty.c
     ConsoleWriteLatency.c
+    ConsoleReadLargeBuffer.c
     CopyFile2.c
     CopyFile2Identity.c
     CreateEventMutexEx.c
