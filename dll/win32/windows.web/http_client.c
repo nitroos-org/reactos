@@ -30,7 +30,9 @@ static const GUID IID_IWeakReference_ = { 0x00000037, 0x0000, 0x0000, { 0xc0, 0x
  * performed on a thread pool thread, which completes the operation. Security properties: WinHTTP's defaults are used
  * throughout and nothing weakens them: the server certificate of an https request is validated by WinHTTP (no option
  * that turns checks off is offered or set), redirects follow WinHTTP's default policy, no credentials are sent
- * unless the caller put an Authorization header on the request, and every length the server controls is bounded:
+ * unless the caller put an Authorization header on the request, the Authorization and Cookie headers of the caller
+ * are dropped when a redirect leaves the origin (scheme, host, port) of the request (VERIFY ON ORACLE: what Windows
+ * does there is not measured), and every length the server controls is bounded:
  * a header section of HTTP_MAX_HEADER_BYTES, HTTP_MAX_HEADERS lines, and a body of at most HTTP_MAX_BODY_BYTES
  * (larger fails the operation with ERROR_FILE_TOO_LARGE).
  *
@@ -888,6 +890,47 @@ static HRESULT parse_response_headers( WCHAR *raw, struct http_headers *response
     return hr;
 }
 
+/* The origin (scheme, host, port) of the URL a request is at: WinHTTP follows redirects itself, and the server picks
+ * where the request goes next. */
+struct redirect_state
+{
+    INTERNET_SCHEME scheme;
+    INTERNET_PORT port;
+    WCHAR *host;
+};
+
+/* A redirect to another origin does not take the credential headers of the caller (Authorization, Cookie) along;
+ * a redirect within the origin keeps them. Called by WinHTTP on the worker thread before the next request is sent. */
+static void CALLBACK redirect_callback( HINTERNET request, DWORD_PTR context, DWORD status, void *info, DWORD len )
+{
+    struct redirect_state *state = (struct redirect_state *)context;
+    const WCHAR *location = info;
+    URL_COMPONENTS uc = {0};
+    WCHAR *host;
+
+    if (status != WINHTTP_CALLBACK_STATUS_REDIRECT || !state || !location) return;
+    uc.dwStructSize = sizeof(uc);
+    uc.dwSchemeLength = uc.dwHostNameLength = (DWORD)-1;
+    /* a location that is not an absolute URL stays on this origin (WinHTTP resolves it against the current host) */
+    if (!WinHttpCrackUrl( location, 0, 0, &uc ) || !uc.dwHostNameLength) return;
+    if (uc.nScheme == state->scheme && uc.nPort == state->port && state->host &&
+        uc.dwHostNameLength == wcslen( state->host ) && !_wcsnicmp( uc.lpszHostName, state->host, uc.dwHostNameLength ))
+        return;
+
+    TRACE( "redirect to another origin: %s\n", debugstr_w( location ) );
+    WinHttpAddRequestHeaders( request, L"Authorization:", (DWORD)-1, WINHTTP_ADDREQ_FLAG_REPLACE );
+    WinHttpAddRequestHeaders( request, L"Cookie:", (DWORD)-1, WINHTTP_ADDREQ_FLAG_REPLACE );
+    if ((host = malloc( (uc.dwHostNameLength + 1) * sizeof(WCHAR) )))
+    {
+        memcpy( host, uc.lpszHostName, uc.dwHostNameLength * sizeof(WCHAR) );
+        host[uc.dwHostNameLength] = 0;
+        free( state->host );
+        state->host = host;
+        state->scheme = uc.nScheme;
+        state->port = uc.nPort;
+    }
+}
+
 /* requests in flight are known to their client so that Close can cancel them */
 static BOOL client_register( struct send_ctx *ctx )
 {
@@ -952,6 +995,7 @@ void http_client_send( struct http_async *op, void *param )
     HRESULT hr = S_OK;
     HSTRING text = NULL;
     BOOL registered = FALSE;
+    struct redirect_state redirect = {0};
 
     ctx->op = op;
     if (!client_register( ctx )) { hr = RO_E_CLOSED_HR; goto done; }
@@ -976,6 +1020,9 @@ void http_client_send( struct http_async *op, void *param )
         memcpy( object + (uc.dwUrlPathLength ? uc.dwUrlPathLength : 1), uc.lpszExtraInfo,
                 uc.dwExtraInfoLength * sizeof(WCHAR) );
     object[(uc.dwUrlPathLength ? uc.dwUrlPathLength : 1) + uc.dwExtraInfoLength] = 0;
+    redirect.scheme = uc.nScheme;
+    redirect.port = uc.nPort;
+    redirect.host = wcsdup( host );
 
     if (!(connect = WinHttpConnect( ctx->session, host, uc.nPort, 0 ))) { hr = winhttp_error(); goto finish; }
     if (!(request = WinHttpOpenRequest( connect, ctx->method, object, NULL, WINHTTP_NO_REFERER,
@@ -987,6 +1034,7 @@ void http_client_send( struct http_async *op, void *param )
     }
     http_async_set_request( op, request );
     if (http_async_is_cancelled( op )) goto done;
+    WinHttpSetStatusCallback( request, redirect_callback, WINHTTP_CALLBACK_FLAG_REDIRECT, 0 );
 
     if (ctx->header_block &&
         !WinHttpAddRequestHeaders( request, ctx->header_block, (DWORD)-1,
@@ -997,7 +1045,7 @@ void http_client_send( struct http_async *op, void *param )
     }
 
     if (!WinHttpSendRequest( request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, ctx->body ? ctx->body : WINHTTP_NO_REQUEST_DATA,
-                             (DWORD)ctx->body_len, (DWORD)ctx->body_len, 0 ) ||
+                             (DWORD)ctx->body_len, (DWORD)ctx->body_len, (DWORD_PTR)&redirect ) ||
         !WinHttpReceiveResponse( request, NULL ))
     {
         hr = winhttp_error();
@@ -1126,6 +1174,7 @@ done:
     }
     free( body );
     free( host );
+    free( redirect.host );
     free( object );
     free( raw_headers );
     if (content) IHttpContent_Release( content );
