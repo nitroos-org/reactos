@@ -896,6 +896,51 @@ START_TEST(RollbackRedirect)
         DelTestUser(szUser);
     }
 
+    /* a folder of that name that a standard user made with the access list of the protected folder: the user stays its
+       owner (and can give itself access at any time), so it is not used either */
+    CleanUp();
+    ForgetFolder(g_cfg);
+    {
+        static const WCHAR szUser[] = L"rbowner";
+        SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+        HANDLE hToken;
+        BOOL bMade = FALSE;
+
+        if (!AddTestUser(szUser))
+            skip("owned folder: no standard user\n");
+        else if (!Prepare())
+            skip("owned folder: cannot prepare the directories (%lu)\n", GetLastError());
+        else if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", SDDL_REVISION_1,
+                                                                       &sa.lpSecurityDescriptor, NULL) ||
+                 !BecomeUser(szUser, &hToken))
+            skip("owned folder: cannot become the user (%lu)\n", GetLastError());
+        else
+        {
+            bMade = CreateDirectoryW(g_cfg, &sa);
+            RevertToSelf();
+            CloseHandle(hToken);
+            if (!bMade)
+                skip("owned folder: the user cannot make a folder at the root (%lu)\n", GetLastError());
+            else
+            {
+                WCHAR szResult[MAX_PATH], szProbe[4001], szText[128];
+
+                StringCchPrintfW(szResult, ARRAYSIZE(szResult), L"%s\\probe.txt", g_base);
+                DeleteFileW(szResult);
+                StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" RollbackBackupProbe \"%s\"", g_exe, szResult);
+                r = Install(szFail);
+                ok(r == ERROR_INSTALL_FAILURE, "owned folder: MsiInstallProductW returned %u\n", r);
+                ReadLarge(szResult, szProbe, ARRAYSIZE(szProbe));
+                ok(wcsstr(szProbe, L"backups=0\n") != NULL, "owned folder: a backup was put in a folder a user owns: %S\n", szProbe);
+                ReadText(g_target, L"b.txt", szText, ARRAYSIZE(szText));
+                ok(!wcscmp(szText, L"old"), "owned folder: b.txt is '%S' after the rollback\n", szText);
+            }
+            ForgetFolder(g_cfg);
+        }
+        LocalFree(sa.lpSecurityDescriptor);
+        DelTestUser(szUser);
+    }
+
     /* a folder of that name that an administrator made, that standard users can write: not used, not changed */
     CleanUp();
     ForgetFolder(g_cfg);
