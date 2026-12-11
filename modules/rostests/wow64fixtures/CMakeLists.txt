@@ -7,3 +7,45 @@ set_module_type(wow64_ntcont win32cui ENTRYPOINT mainCRTStartup)
 add_importlibs(wow64_ntcont kernel32)
 # RENAME: the guest build matches the name against syswow64.lst, and a name taken from the target is only known at generation time
 add_rostests_file(TARGET wow64_ntcont RENAME wow64_ntcont.exe)
+
+# The fixtures of kernel32_apitest that the tests look for in \SysWOW64. A full i386 tree defines them in
+# apitests/kernel32 (processed first); the guest build of SysWOW64, which has no test suite, defines them here.
+if(SYSWOW64_GUEST AND NOT TARGET wow64_hello)
+    set(K32TESTS ${CMAKE_CURRENT_SOURCE_DIR}/../apitests/kernel32)
+
+    add_executable(wow64_hello ${K32TESTS}/wow64_hello.c)
+    set_module_type(wow64_hello win32cui ENTRYPOINT mainCRTStartup)
+    add_importlibs(wow64_hello kernel32 ntdll)
+    add_rostests_file(TARGET wow64_hello RENAME wow64_hello.exe)
+
+    add_executable(wow64_dbgbp ${K32TESTS}/wow64_dbgbp.c)
+    set_module_type(wow64_dbgbp win32cui ENTRYPOINT mainCRTStartup)
+    add_importlibs(wow64_dbgbp kernel32)
+    add_rostests_file(TARGET wow64_dbgbp RENAME wow64_dbgbp.exe)
+
+    add_executable(wow64_errors ${K32TESTS}/wow64_errors.c)
+    set_module_type(wow64_errors win32cui ENTRYPOINT mainCRTStartup)
+    add_importlibs(wow64_errors kernel32 ntdll)
+    add_rostests_file(TARGET wow64_errors RENAME wow64_errors.exe)
+
+    spec2def(wow64_local.dll ../apitests/kernel32/wow64_local.spec ADD_IMPORTLIB)
+    add_library(wow64_local MODULE ${K32TESTS}/wow64_local.c ${CMAKE_CURRENT_BINARY_DIR}/wow64_local.def)
+    set_module_type(wow64_local win32dll ENTRYPOINT 0)
+    add_rostests_file(TARGET wow64_local RENAME wow64_local.dll)
+    add_executable(wow64_localhello ${K32TESTS}/wow64_localhello.c)
+    set_module_type(wow64_localhello win32cui ENTRYPOINT mainCRTStartup)
+    add_importlibs(wow64_localhello wow64_local kernel32)
+    add_rostests_file(TARGET wow64_localhello RENAME wow64_localhello.exe)
+
+    add_executable(wow64_procnum ${K32TESTS}/wow64_procnum.c)
+    set_module_type(wow64_procnum win32cui ENTRYPOINT mainCRTStartup)
+    add_importlibs(wow64_procnum msvcrt kernel32)
+    add_rostests_file(TARGET wow64_procnum RENAME wow64_procnum.exe)
+
+    # loaded by Wow64Threads of the 32-bit kernel32_wow64_apitest
+    spec2def(wow64_thread.dll ../apitests/kernel32/wow64_thread.spec ADD_IMPORTLIB)
+    add_library(wow64_thread MODULE ${K32TESTS}/wow64_thread.c ${CMAKE_CURRENT_BINARY_DIR}/wow64_thread.def)
+    set_module_type(wow64_thread win32dll ENTRYPOINT DllMain 12)
+    add_importlibs(wow64_thread kernel32)
+    add_rostests_file(TARGET wow64_thread RENAME wow64_thread.dll)
+endif()

@@ -2,6 +2,15 @@
 # sources without changing their assertions; use identical PE32 executables
 # for the native i386 and WoW64 comparison. The full suites also import GUI and
 # network libraries, whose WoW64 support is a separate gate.
+# On an amd64 image with SysWOW64 these programs are the PE32 builds of the 32-bit guest build (installed in SysWOW64,
+# modules/CMakeLists.txt and boot/bootdata/packages/syswow64.lst): a 64-bit program of the same name tests nothing
+# about WoW64. The 64-bit builds stay available as explicit targets and are not installed.
+if(ARCH STREQUAL "amd64" AND SYSWOW64)
+    set(WOW64_APITEST_EXCLUDE EXCLUDE_FROM_ALL)
+else()
+    set(WOW64_APITEST_EXCLUDE "")
+endif()
+
 function(add_wow64_apitest library)
     set(sources)
     set(testlist "#define STANDALONE\n#include <apitest.h>\n")
@@ -19,11 +28,13 @@ function(add_wow64_apitest library)
     string(APPEND testlist "    {0, 0}\n};\n")
     file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/${library}_testlist.c "${testlist}")
     set(target ${library}_wow64_apitest)
-    add_executable(${target} ${sources} ${CMAKE_CURRENT_BINARY_DIR}/${library}_testlist.c)
+    add_executable(${target} ${WOW64_APITEST_EXCLUDE} ${sources} ${CMAKE_CURRENT_BINARY_DIR}/${library}_testlist.c)
     target_link_libraries(${target} wine ${PSEH_LIB})
     set_module_type(${target} win32cui)
     add_importlibs(${target} advapi32 msvcrt kernel32 ntdll)
-    add_rostests_file(TARGET ${target})
+    if(NOT WOW64_APITEST_EXCLUDE)
+        add_rostests_file(TARGET ${target} RENAME ${target}.exe)
+    endif()
 endfunction()
 
 add_wow64_apitest(kernel32
@@ -106,13 +117,15 @@ if(ARCH STREQUAL "amd64" OR (ARCH STREQUAL "i386" AND NOT MSVC))
     if(ARCH STREQUAL "i386")
         add_asm_files(clientpfn_asm i386/ClientPfn.S)
     endif()
-    add_executable(win32k_wow64_apitest ClientPfn.c clientpfn_testlist.c ${clientpfn_asm})
+    add_executable(win32k_wow64_apitest ${WOW64_APITEST_EXCLUDE} ClientPfn.c clientpfn_testlist.c ${clientpfn_asm})
     target_include_directories(win32k_wow64_apitest PRIVATE ${REACTOS_SOURCE_DIR}/win32ss/include)
     target_link_libraries(win32k_wow64_apitest wine ${PSEH_LIB})
     set_module_type(win32k_wow64_apitest win32cui)
     add_importlibs(win32k_wow64_apitest msvcrt kernel32 ntdll)
     add_dependencies(win32k_wow64_apitest wow64_syscall_tables)
-    add_rostests_file(TARGET win32k_wow64_apitest)
+    if(NOT WOW64_APITEST_EXCLUDE)
+        add_rostests_file(TARGET win32k_wow64_apitest RENAME win32k_wow64_apitest.exe)
+    endif()
 endif()
 
 # Explicit GUI integration fixture; default image contents stay unchanged.
