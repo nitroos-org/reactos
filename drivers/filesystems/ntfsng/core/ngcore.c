@@ -90,6 +90,8 @@ struct ngc_vol {
 					   the write pass sets those bits (ngc_mark_unmarked) */
 	int stale;                      /* its only damage is stale names (ngfsck.h): the write pass removes them and frees
 					   what they leave leaked (ngc_mark_unmarked) */
+	int leaky;                      /* it found records or clusters marked in use that nothing uses (no damage) after an unclean
+					   end or on a dirty volume: the write pass frees them (ngc_mark_unmarked) */
 	int may_repair;                 /* the mount may remove stale names: the volume is dirty or a repair was asked for */
 	unsigned int stale_removed;     /* stale names removed on this mount (at the mount and by checks): reported by ngc_check */
 	unsigned int reconnected;       /* orphan records entered again in their directories on this mount, the same */
@@ -196,9 +198,10 @@ int ngc_check_always;
 /*
  * Runs the consistency check on the read-only mounted volume.  Returns a reason to stay read-only
  * (kept in @v), or NULL.  A check that cannot run (out of memory, an MFT too large) keeps the
- * volume writable, since nothing was found.
+ * volume writable, since nothing was found.  @free_leaks: the volume is dirty, a repair was asked for, or our own session
+ * did not end cleanly (the write pass must run): leaks found are freed by the write pass.
  */
-static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, struct block_device *b, int unclean)
+static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, struct block_device *b, int unclean, int free_leaks)
 {
 	struct ngc_fsck_res *r;
 	int err;
@@ -225,6 +228,18 @@ static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, s
 			printk(KERN_WARNING "CHECK: %u records and %llu clusters in use are free in their bitmaps: marked in use before the volume goes read-write\n",
 			       r->unmarked_records, r->unmarked_clusters);
 			v->unmarked = 1;
+		}
+		/*
+		 * Leaks after an unclean end of our own session, on a dirty volume or when a repair was asked for: a cut between
+		 * the commits of a repair at mount (the stale names removed, the leaks they leave not yet freed) leaves exactly
+		 * this, and nothing at a later mount freed it.  The write pass frees them as chkdsk /F does (NGC_FSCK_FIX: only
+		 * what nothing refers to, clusters only when every record was read and the cluster map was checked).  A volume
+		 * another system closed cleanly keeps its leaks, as Windows keeps them until a check.
+		 */
+		if (!r->fatal && free_leaks && (r->leaked_records || r->leaked_clusters)) {
+			printk(KERN_WARNING "CHECK: %u records and %llu clusters marked in use that nothing uses: the write pass frees them\n",
+			       r->leaked_records, r->leaked_clusters);
+			v->leaky = 1;
 		}
 		/*
 		 * Duplicate names alone are not damage: the same repair removes the copy a lookup does not reach.  An index block a
@@ -670,11 +685,11 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			 * check (it costs about a second per 100,000 files).
 			 */
 			*why_ro = ngc_mount_check(v, vol, b, need_write || dirty ||
-						 (jrec == NGJ_NONE && !(v->jv && v->jv->closed_clean)));
-		if (!*why_ro && pass == NGC_PASS_CHECK && (v->unmarked || v->stale)) {
-			/* The bits are set (and stale names removed) once the volume is writable (ngc_mount), always through the write pass. */
+						 (jrec == NGJ_NONE && !(v->jv && v->jv->closed_clean)), v->may_repair || need_write);
+		if (!*why_ro && pass == NGC_PASS_CHECK && (v->unmarked || v->stale || v->leaky)) {
+			/* The bits are set (and stale names removed, leaks freed) once the volume is writable (ngc_mount), always through the write pass. */
 			/* (4, a repair asked for, stays: the write pass needs it as well, see nolog_repair) */
-			*marks = (*marks & 4) | (v->stale ? 2 : 1);
+			*marks = (*marks & 4) | (v->stale ? 2 : 1) | (v->leaky ? 8 : 0);
 			need_write = 1;
 		}
 		if (!*why_ro && foreign && pass == NGC_PASS_CHECK) {
@@ -786,7 +801,7 @@ fail:
 	return err;
 }
 
-static int ngc_mark_unmarked(ngc_vol *v, int stale);
+static int ngc_mark_unmarked(ngc_vol *v, int stale, int leaks);
 static int ngc_commit(struct ngc_vol *v);
 
 /*
@@ -812,7 +827,7 @@ static void ngc_mount_mftbmp(ngc_vol *v)
 int ngc_mount(void *osdev, unsigned long long size, unsigned int sector_size, int want_rw,
 		ngc_vol **out, const char **why_ro)
 {
-	/* marks in: 4 = a repair was asked for; out: 1 = bits to set, 2 = stale names to remove (and bits) */
+	/* marks in: 4 = a repair was asked for; out: 1 = bits to set, 2 = stale names to remove (and bits), 8 = leaks to free */
 	int err, was_dirty = 0, marks = want_rw == NGC_MOUNT_REPAIR ? 4 : 0;
 	if (!want_rw)
 		return ngc_mount_pass(osdev, size, sector_size, NGC_PASS_RO, out, why_ro, &was_dirty, &marks);
@@ -824,7 +839,7 @@ int ngc_mount(void *osdev, unsigned long long size, unsigned int sector_size, in
 	}
 	err = ngc_mount_pass(osdev, size, sector_size, NGC_PASS_WRITE, out, why_ro, &was_dirty, &marks);
 	/* Before anything can allocate: what the check found in use but free in its bitmap is marked in use. */
-	if (!err && (marks & 3) && *out && !sb_rdonly((*out)->sb) && ngc_mark_unmarked(*out, (marks & 3) == 2))
+	if (!err && (marks & 3) && *out && !sb_rdonly((*out)->sb) && ngc_mark_unmarked(*out, (marks & 3) == 2, !!(marks & 8)))
 		*why_ro = (*out)->why;
 	if (!err && *out && !sb_rdonly((*out)->sb))
 		ngc_mount_mftbmp(*out);
@@ -6358,8 +6373,10 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
  * one commit), then the run above also frees the leaks they leave (NGC_FSCK_FIX: the file record and the clusters of a file
  * that never got in place), so that the volume ends consistent.  Each run must find nothing else; the second must find no
  * damage at all.
+ * @leaks: the check found records or clusters marked in use that nothing uses after an unclean end (ngc_mount_check):
+ * the run above frees them as well (NGC_FSCK_FIX), so that a cut between the commits of an earlier repair does not leave them.
  */
-static int ngc_mark_unmarked(ngc_vol *v, int stale)
+static int ngc_mark_unmarked(ngc_vol *v, int stale, int leaks)
 {
 	struct ntfs_volume *vol = NTFS_SB(v->sb);
 	struct ngc_fsck_res *r = kzalloc(sizeof(*r), GFP_KERNEL);
@@ -6410,7 +6427,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 			break;
 	}
 	if (!err)
-		err = ngc_fsck_ex(vol, v->bdev, r, stale ? NGC_FSCK_FIX : NGC_FSCK_MARKS);
+		err = ngc_fsck_ex(vol, v->bdev, r, stale || leaks ? NGC_FSCK_FIX : NGC_FSCK_MARKS);
 	if (!err && !r->fatal && !r->repair_errors) {
 		if (r->marked_records || r->marked_clusters || r->fixed_records || r->fixed_clusters)
 			err = ngc_commit(v);
