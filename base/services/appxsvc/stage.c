@@ -663,6 +663,8 @@ static DWORD begin_add(struct stage *s)
     if (!hash_copy(s, digest)) return GetLastError() ? GetLastError() : ERROR_INSTALL_FAILED;
     if (!CertGetCertificateContextProperty(s->signer, CERT_HASH_PROP_ID, thumb, &length)) return GetLastError();
     for (i = 0; i < length; i++) _snwprintf(thumbprint + i * 2, 3, L"%02X", thumb[i]);
+    /* a subject that does not fit is refused, never cut: a cut string could compare equal to another one */
+    if (CertNameToStrW(X509_ASN_ENCODING, &s->signer->pCertInfo->Subject, CERT_X500_NAME_STR, NULL, 0) > _countof(subject)) return ERROR_INSTALL_INVALID_PACKAGE;
     if (!CertNameToStrW(X509_ASN_ENCODING, &s->signer->pCertInfo->Subject, CERT_X500_NAME_STR, subject, _countof(subject))) return GetLastError();
     if (!ConvertSidToStringSidW(s->caller->user, &sid)) return GetLastError();
     memset(&input, 0, sizeof(input));

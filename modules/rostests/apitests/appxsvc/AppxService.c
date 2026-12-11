@@ -7,6 +7,7 @@
  */
 
 #include <apitest.h>
+#include <wincrypt.h>
 #include <winsvc.h>
 #include <sddl.h>
 #include <aclapi.h>
@@ -173,12 +174,36 @@ static BOOL IsAppPackages(PSID Sid)
            *GetSidSubAuthority(Sid, 0) == 2 && *GetSidSubAuthority(Sid, 1) == 1;
 }
 
-/* S-1-5-80-x: a service SID (only AppXSvc's is in the descriptor) */
-static BOOL IsServiceSid(PSID Sid)
+/* The service SID of NAME, by the rule the SCM uses: SHA-1 of the upper-case name in UTF-16LE, taken as five little-endian DWORDs after
+ * S-1-5-80 (so a wrong hash in the SCM's table cannot pass this row by being "some service SID") */
+static PSID ComputedServiceSid(PCWSTR Name)
 {
     SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+    HCRYPTPROV Prov = 0;
+    HCRYPTHASH Hash = 0;
+    WCHAR Upper[64];
+    BYTE Digest[20];
+    DWORD Length = sizeof(Digest), Sub[5], i;
+    PSID Sid = NULL;
 
-    return !memcmp(GetSidIdentifierAuthority(Sid), &Nt, sizeof(Nt)) && *GetSidSubAuthorityCount(Sid) == 6 && *GetSidSubAuthority(Sid, 0) == 80;
+    lstrcpynW(Upper, Name, 64);
+    _wcsupr(Upper);
+    if (CryptAcquireContextW(&Prov, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT) && CryptCreateHash(Prov, CALG_SHA1, 0, 0, &Hash) &&
+        CryptHashData(Hash, (BYTE *)Upper, lstrlenW(Upper) * sizeof(WCHAR), 0) && CryptGetHashParam(Hash, HP_HASHVAL, Digest, &Length, 0))
+    {
+        for (i = 0; i < 5; i++) memcpy(&Sub[i], Digest + i * 4, 4);
+        AllocateAndInitializeSid(&Nt, 6, 80, Sub[0], Sub[1], Sub[2], Sub[3], Sub[4], 0, 0, &Sid);
+    }
+    if (Hash) CryptDestroyHash(Hash);
+    if (Prov) CryptReleaseContext(Prov, 0);
+    return Sid;
+}
+
+static PSID g_service_sid;
+
+static BOOL IsServiceSid(PSID Sid)
+{
+    return g_service_sid && EqualSid(Sid, g_service_sid);
 }
 
 static void CheckServiceSd(SC_HANDLE Service)
@@ -191,6 +216,8 @@ static void CheckServiceSd(SC_HANDLE Service)
     PSID Iu = NULL, Su = NULL;
     SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
 
+    g_service_sid = ComputedServiceSid(L"AppXSvc");
+    ok(g_service_sid != NULL, "the service SID could not be computed\n");
     ok(QueryServiceObjectSecurity(Service, DACL_SECURITY_INFORMATION, Sd, sizeof(Buffer), &Needed),
        "QueryServiceObjectSecurity: %lu\n", GetLastError());
     if (!GetSecurityDescriptorDacl(Sd, &Present, &Dacl, &Defaulted) || !Present || !Dacl)
@@ -220,6 +247,8 @@ static void CheckServiceSd(SC_HANDLE Service)
     ok(Other == 0, "an entry for someone else: %lx\n", Other);
     FreeSid(Iu);
     FreeSid(Su);
+    if (g_service_sid) FreeSid(g_service_sid);
+    g_service_sid = NULL;
 }
 
 START_TEST(AppxService)
