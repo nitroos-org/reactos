@@ -438,11 +438,23 @@ static void test_negotiate(const char *address, const char *port)
                    own ? "own credentials" : "explicit account", levels[l], if_defs[ifs[k]].name, (unsigned long)status);
                 if (status != RPC_S_OK)
                     continue;
+#ifndef __REACTOS__
+                /* measured on Windows 10: SPNEGO to a server on the same machine raises the connect level to integrity */
+                if (own && levels[l] == RPC_C_AUTHN_LEVEL_CONNECT && result == ifs[k] * 100 + RPC_C_AUTHN_LEVEL_PKT_INTEGRITY)
+                    result = ifs[k] * 100 + (int)levels[l];
+#endif
                 ok(result == ifs[k] * 100 + (int)levels[l], "%s Negotiate %s level %lu %s: answer %d\n", address,
                    own ? "own credentials" : "explicit account", levels[l], if_defs[ifs[k]].name, result);
                 last = server_counts(address, port, 0, OP_LAST);
+#ifdef __REACTOS__
+                /* ours reports the package the client asked for */
                 ok(last / 10 == RPC_C_AUTHN_GSS_NEGOTIATE, "%s Negotiate %s level %lu: the server saw service %d\n",
                    address, own ? "own credentials" : "explicit account", levels[l], last / 10);
+#else
+                /* measured on Windows 10: the server reports NTLMSSP (10) for every Negotiate call, by name or by IP */
+                ok(last / 10 == RPC_C_AUTHN_WINNT, "%s Negotiate %s level %lu: the server saw service %d\n",
+                   address, own ? "own credentials" : "explicit account", levels[l], last / 10);
+#endif
                 /* the server impersonated the test account when that was the caller */
                 ok(last % 10 == ((own && !me_is_test_user) ? 0 : 1),
                    "%s Negotiate %s level %lu: impersonation of the test account %d (caller %ls)\n", address,
