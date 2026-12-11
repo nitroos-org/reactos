@@ -373,11 +373,15 @@ static RPC_STATUS process_bind_packet(RpcConnection *conn, RpcPktBindHdr *hdr,
  * oracle, evidence/rpcverify-20261110):
  * - RPC_IF_ALLOW_LOCAL_ONLY: ncalrpc and a local named pipe are local; a TCP client is not, not even over the
  *   loopback address or the machine's own address.
- * - RPC_IF_ALLOW_SECURE_ONLY: a caller that set no authentication over a named pipe or TCP is refused (RPC_S_ACCESS_DENIED,
- *   as every other refusal). NOT done: the refusal of unauthenticated callers of interfaces with a callback but without
- *   RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH over TCP: the rows of the interface_access test (callback interfaces with
- *   no flags, measured on the oracle) are served to unauthenticated callers, so what Windows refuses there is not
- *   known yet.
+ * - ncacn_ip_tcp, a caller that set no authentication (from another machine, the loopback address or the machine's own
+ *   address alike): refused with RPC_S_ACCESS_DENIED on every interface unless it was registered with
+ *   RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH, whatever its other flags and whether it has a callback or not. With that flag
+ *   the call goes on to the callback, if any, which then decides (it sees no authentication); RPC_IF_ALLOW_SECURE_ONLY
+ *   does not refuse such a caller then. Windows 10 does so with the default policy (no RestrictRemoteClients value),
+ *   measured with a client on another machine and on the loopback address. The bind is answered; the call is refused.
+ * - RPC_IF_ALLOW_SECURE_ONLY: a caller that set no authentication over a named pipe is refused (RPC_S_ACCESS_DENIED,
+ *   as every other refusal). NOT done for named pipes: the refusal of unauthenticated callers of interfaces with a
+ *   callback but without RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH (measured on the oracle for a local pipe).
  * - The interface security callback decides each client when the first call of a connection reaches the interface (not
  *   at bind). Its first argument points to the interface's RPC_SYNTAX_IDENTIFIER (UUID and version); the second is the
  *   binding handle of the call. A verdict other than RPC_S_OK refuses the call with RPC_S_ACCESS_DENIED.
@@ -399,7 +403,16 @@ static RPC_STATUS check_interface_access(RpcConnection *conn, RpcServerInterface
   /* a caller that set no authentication over a named pipe or TCP: the verdict is not kept (Windows asks for every call) */
   if (!conn->AuthInfo && strcmp(rpcrt4_conn_get_name(conn), "ncalrpc"))
   {
-    if (sif->Flags & RPC_IF_ALLOW_SECURE_ONLY)
+    if (!strcmp(rpcrt4_conn_get_name(conn), "ncacn_ip_tcp"))
+    {
+      if (!(sif->Flags & RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH))
+      {
+        WARN("unauthenticated TCP client refused by %s (no RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH)\n",
+             debugstr_guid(&sif->If->InterfaceId.SyntaxGUID));
+        return RPC_S_ACCESS_DENIED;
+      }
+    }
+    else if (sif->Flags & RPC_IF_ALLOW_SECURE_ONLY)
     {
       WARN("unauthenticated client refused by a secure-only interface %s\n", debugstr_guid(&sif->If->InterfaceId.SyntaxGUID));
       return RPC_S_ACCESS_DENIED;
