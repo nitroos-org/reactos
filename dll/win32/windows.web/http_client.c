@@ -872,7 +872,6 @@ static WCHAR *wcschr_n( WCHAR *p, WCHAR *end )
     return NULL;
 }
 
-/* splits the raw header text of a response into the two collections */
 /* Decodes a gzip or deflate body (the zlib wrapper or a bare deflate stream) of at most HTTP_MAX_BODY_BYTES decoded. */
 static HRESULT inflate_body( const BYTE *in, SIZE_T in_len, BYTE **out, SIZE_T *out_len )
 {
@@ -918,6 +917,7 @@ static HRESULT inflate_body( const BYTE *in, SIZE_T in_len, BYTE **out, SIZE_T *
     return HRESULT_FROM_WIN32( ERROR_WINHTTP_INVALID_SERVER_RESPONSE );
 }
 
+/* splits the raw header text of a response into the two collections */
 static HRESULT parse_response_headers( WCHAR *raw, struct http_headers *response, struct http_headers *content,
                                        BOOL skip_encoding )
 {
@@ -1206,6 +1206,14 @@ void http_client_send( struct http_async *op, void *param )
                                                  &response )))
         {
             resp_headers = NULL; resp_headers_iface = NULL; content = NULL;   /* the response owns them */
+            /* the request handle becomes ours before the operation completes, so that a Cancel can no longer close
+             * it (closed here once, after the body). NULL: a Cancel came first and closed it; the operation stays
+             * Canceled and the response goes (http_async_complete below drops it) */
+            if (!http_async_take_request( op ))
+            {
+                request = NULL;
+                goto done;
+            }
             early = TRUE;
             http_async_complete( op, S_OK, response, NULL, 0 );
             response = NULL;
@@ -1318,8 +1326,8 @@ done:
     {
         void *req = http_async_take_request( op );
 
-        if (req) WinHttpCloseHandle( req );   /* NULL: Cancel closed it */
-        else if (early) WinHttpCloseHandle( request );   /* the operation completed first: the request is ours */
+        if (req) WinHttpCloseHandle( req );   /* NULL: Cancel closed it, or it was taken at the headers */
+        else if (early) WinHttpCloseHandle( request );   /* taken before the operation completed at the headers */
     }
     if (early)
     {
