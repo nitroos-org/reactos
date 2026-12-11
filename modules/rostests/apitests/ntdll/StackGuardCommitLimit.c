@@ -30,6 +30,7 @@
 #define CHILD_NOT_EXHAUSTED 0x5a5a0002
 
 static HANDLE Started, Go;
+static ULONG FrameSize = 3000;
 static BOOLEAN UseVectoredHandler;
 
 static
@@ -37,12 +38,13 @@ ULONG
 NTAPI
 Dive(ULONG Depth)
 {
-    volatile UCHAR Buffer[3000];
+    volatile UCHAR *Buffer;
 
     if (Depth > 1000000)
         return 0;
-    RtlFillMemory((PVOID)Buffer, sizeof(Buffer), (UCHAR)Depth);
-    return Dive(Depth + 1) + Buffer[Depth % sizeof(Buffer)];
+    Buffer = (volatile UCHAR *)_alloca(FrameSize);
+    RtlFillMemory((PVOID)Buffer, FrameSize, (UCHAR)Depth);
+    return Dive(Depth + 1) + Buffer[Depth % FrameSize];
 }
 
 static
@@ -195,7 +197,7 @@ RunChild(ULONG SlackPages)
 /* Runs the child with SlackPages of commit given back; returns its exit code */
 static
 DWORD
-RunChildProcess(ULONG SlackPages)
+RunChildProcess(ULONG SlackPages, ULONG Frame)
 {
     STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
     PROCESS_INFORMATION ProcessInfo;
@@ -208,7 +210,8 @@ RunChildProcess(ULONG SlackPages)
     ok(CommandLine != NULL, "no memory\n");
     if (!CommandLine)
         return CHILD_NOT_EXHAUSTED;
-    _snwprintf(Value, ARRAYSIZE(Value), L"%lu", SlackPages + 1);
+    /* low byte: the pages to give back, plus 1; above it: the size of the stack frame of the dive (0: the default) */
+    _snwprintf(Value, ARRAYSIZE(Value), L"%lu", (Frame << 8) | (SlackPages + 1));
     SetEnvironmentVariableW(CHILD_VARIABLE, Value);
     if (!CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
     {
@@ -236,7 +239,13 @@ START_TEST(StackGuardCommitLimit)
     DWORD ExitCode;
 
     if (GetEnvironmentVariableW(CHILD_VARIABLE, Value, ARRAYSIZE(Value)) != 0)
-        RunChild(wcstoul(Value, NULL, 10) - 1);
+    {
+        ULONG Param = wcstoul(Value, NULL, 10);
+
+        if (Param >> 8)
+            FrameSize = Param >> 8;
+        RunChild((Param & 0xff) - 1);
+    }
 
     if (!HasFixedPagingFile())
     {
@@ -245,7 +254,7 @@ START_TEST(StackGuardCommitLimit)
     }
 
     /* Nothing left: the exception cannot always be delivered, any end of the process will do, the system goes on */
-    ExitCode = RunChildProcess(0);
+    ExitCode = RunChildProcess(0, 0);
     trace("the child (no commit left) ended with 0x%08lx\n", ExitCode);
     if (ExitCode == CHILD_NOT_EXHAUSTED)
     {
@@ -256,7 +265,7 @@ START_TEST(StackGuardCommitLimit)
        "the child ended with 0x%08lx\n", ExitCode);
 
     /* Two pages left: the handler of the thread runs, as on Windows */
-    ExitCode = RunChildProcess(2);
+    ExitCode = RunChildProcess(2, 0);
     trace("the child (two pages left) ended with 0x%08lx\n", ExitCode);
     if (ExitCode == CHILD_NOT_EXHAUSTED)
     {
@@ -265,4 +274,17 @@ START_TEST(StackGuardCommitLimit)
     }
     ok(ExitCode == CHILD_CAUGHT, "the child ended with 0x%08lx, expected the handler to run (0x%08lx)\n",
        ExitCode, CHILD_CAUGHT);
+
+    /* Where in its page the stack ends depends on the size of the frames: the handler must run for each */
+    {
+        static const ULONG Frames[] = { 2100, 1500, 700, 3900 };
+        ULONG k;
+
+        for (k = 0; k < ARRAYSIZE(Frames); k++)
+        {
+            ExitCode = RunChildProcess(2, Frames[k]);
+            ok(ExitCode == CHILD_CAUGHT, "frames of %lu bytes: the child ended with 0x%08lx, expected the handler to run\n",
+               Frames[k], ExitCode);
+        }
+    }
 }

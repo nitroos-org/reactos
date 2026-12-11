@@ -221,10 +221,6 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         LowestGuard = (PVOID)((ULONG_PTR)PAGE_ALIGN(DeallocationStack) +
                               MI_USER_STACK_END_PAGES * PAGE_SIZE + GuaranteedSize);
         GuardPages = MI_USER_STACK_GUARD_PAGES;
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-        /* The guest exception and callback code assumes the single guard page of a 32-bit stack */
-        if (GuestTeb) GuardPages = 1;
-#endif
         CommitFailed = FALSE;
         for (GuardCount = 1; GuardCount < GuardPages; GuardCount++)
         {
