@@ -2283,7 +2283,9 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         if (!GuestMemoryRange(Base, Size)) return GuestMemoryRefused(GuestMemoryProtect, Base);
         Status = NtFlushVirtualMemory(H(0), &Base, &Size, IoBegin(a[3], &Io));
         IoEnd(a[3], &Io);
-        if (NT_SUCCESS(Status)) { U(1) = PtrToUlong(Base); U(2) = Size; }
+        /* the service rounds the base before it looks for the view: a refusal (STATUS_NOT_MAPPED_VIEW) has the
+         * rounded base too, as for a 64-bit caller */
+        U(1) = PtrToUlong(Base); U(2) = Size;
         return Status;
     case W64_NtQueryVirtualMemory:
     {
