@@ -1,0 +1,5 @@
+@ stdcall GhGetMsgProc(long long long)
+@ stdcall GhCwpProc(long long long)
+@ stdcall GhCbtProc(long long long)
+@ stdcall GhWinEventProc(long long long long long long long)
+@ stdcall GhSeenMask()

@@ -428,12 +428,24 @@ co_HOOK_CallHookNext( PHOOK Hook,
                       LPARAM lParam,
                       PBOOL pBlocked)
 {
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
     TRACE("Calling Next HOOK %d\n", Hook->HookId);
+
+    /*
+     * CallNextHookEx reaches the hooks after the first one of the chain: the ones that must not run in this process
+     * (set by a process of a lower level, ...) are skipped here as they are at the first dispatch. Hooks of a thread
+     * and the global hooks of the types that are called in other processes; the other global types keep their way.
+     */
+    if (!IntHookMayRunIn(Hook, pti))
+    {
+        if (pBlocked)
+            *pBlocked = TRUE;
+        return 0;
+    }
 
     if (pBlocked)
     {
-        PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-
         if (pti && pti->rpdesk && pti->rpdesk->pDeskInfo &&
             co_HOOK_DebugBlocks(pti, pti->rpdesk, Hook, Hook->HookId, Code, wParam, lParam))
         {
@@ -1173,6 +1185,129 @@ IntGetNextHookToCall(PHOOK Hook)
     return next;
 }
 
+/*
+ * The modules of hooks that other processes set are kept loaded by user32, once per process, while a hook of the module
+ * is set. When the last hook of a module is gone from its desktop, every process that was called with a module (the
+ * flag HookModuleSent) is told to let go of it: a message to each of its threads that carries the module's path, the
+ * first thread that runs it releases the module (the others find nothing to release).
+ */
+typedef struct _HOOKMODULEPACK
+{
+    ULONG cbName;           /* bytes of Name without the terminator */
+    WCHAR Name[1];
+} HOOKMODULEPACK, *PHOOKMODULEPACK;
+
+VOID
+FASTCALL
+IntFreeHookModulePack(PVOID Pack)
+{
+    ExFreePoolWithTag(Pack, TAG_HOOK);
+}
+
+/* Runs in the thread that got the message: tells user32 to release the module, frees the pack */
+BOOL
+FASTCALL
+IntUnloadHookModule(PVOID Pack)
+{
+    PHOOKMODULEPACK pPack = Pack;
+    UNICODE_STRING Name;
+    BOOL Ret;
+
+    Name.Buffer = pPack->Name;
+    Name.Length = (USHORT)pPack->cbName;
+    Name.MaximumLength = (USHORT)(pPack->cbName + sizeof(WCHAR));
+
+    /* (the callback copies the name before it leaves the user lock) */
+    Ret = co_IntClientLoadLibrary(&Name, NULL, TRUE, FALSE);
+
+    IntFreeHookModulePack(pPack);
+    return Ret;
+}
+
+static
+BOOL
+FASTCALL
+IntHookModuleInChain(PLIST_ENTRY pHead, PUNICODE_STRING Name)
+{
+    PLIST_ENTRY pElem;
+
+    for (pElem = pHead->Flink; pElem != pHead; pElem = pElem->Flink)
+    {
+        PHOOK phk = CONTAINING_RECORD(pElem, HOOK, Chain);
+
+        if (!(phk->flags & HOOK_FLAG_REMOVED) && phk->ihmod && phk->ModuleName.Buffer &&
+            RtlEqualUnicodeString(&phk->ModuleName, Name, TRUE))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* TRUE when a hook of the desktop (a global one, or one of a thread of the desktop) is from the module */
+static
+BOOL
+FASTCALL
+IntHookModuleInUse(PDESKTOP pdesk, PUNICODE_STRING Name)
+{
+    PLIST_ENTRY ListEntry;
+    INT i;
+
+    for (i = 0; i < NB_HOOKS; i++)
+    {
+        if (pdesk->pDeskInfo && IntHookModuleInChain(&pdesk->pDeskInfo->aphkStart[i], Name))
+            return TRUE;
+    }
+    for (ListEntry = pdesk->PtiList.Flink; ListEntry != &pdesk->PtiList; ListEntry = ListEntry->Flink)
+    {
+        PTHREADINFO pti = CONTAINING_RECORD(ListEntry, THREADINFO, PtiLink);
+
+        for (i = 0; i < NB_HOOKS; i++)
+        {
+            if (IntHookModuleInChain(&pti->aphkStart[i], Name))
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* The last hook of the module is gone from the desktop: the processes that load it for their calls let go of it */
+static
+VOID
+FASTCALL
+IntHookModuleUnused(PDESKTOP pdesk, PUNICODE_STRING Name)
+{
+    PLIST_ENTRY ListEntry;
+    PPROCESSINFO ppiCsr;
+
+    if (!pdesk || !Name->Buffer || !Name->Length || Name->Length > 2 * MAX_PATH * sizeof(WCHAR))
+        return;
+    if (IntHookModuleInUse(pdesk, Name))
+        return;
+
+    ppiCsr = PsGetProcessWin32Process(gpepCSRSS);
+
+    for (ListEntry = pdesk->PtiList.Flink; ListEntry != &pdesk->PtiList; ListEntry = ListEntry->Flink)
+    {
+        PTHREADINFO ptiTarget = CONTAINING_RECORD(ListEntry, THREADINFO, PtiLink);
+        PHOOKMODULEPACK pPack;
+
+        if (!ptiTarget->ppi->HookModuleSent || ptiTarget->ppi == ppiCsr ||
+            PsIsSystemProcess(ptiTarget->ppi->peProcess) ||
+            (ptiTarget->TIF_flags & (TIF_INCLEANUP | TIF_CSRSSTHREAD | TIF_SYSTEMTHREAD)) ||
+            ptiTarget == gptiDesktopThread)
+            continue;
+
+        pPack = ExAllocatePoolWithTag(PagedPool, sizeof(HOOKMODULEPACK) + Name->Length, TAG_HOOK);
+        if (!pPack)
+            return;
+        pPack->cbName = Name->Length;
+        RtlCopyMemory(pPack->Name, Name->Buffer, Name->Length);
+        pPack->Name[Name->Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+        if (!co_MsqSendMessageAsync(ptiTarget, 0, 0, 0, (LPARAM)pPack, NULL, 0, FALSE, MSQ_UNLOADHOOKMODULE))
+            IntFreeHookModulePack(pPack);
+    }
+}
+
 /* Free a hook, removing it from its chain */
 static
 VOID
@@ -1194,8 +1329,15 @@ IntFreeHook(PHOOK Hook)
     RemoveEntryList(&Hook->Chain);
     if (Hook->ModuleName.Buffer)
     {
+       if (Hook->ihmod)
+          IntHookModuleUnused(Hook->ptiHooked ? Hook->ptiHooked->rpdesk : Hook->rpdesk, &Hook->ModuleName);
        ExFreePoolWithTag(Hook->ModuleName.Buffer, TAG_HOOK);
        Hook->ModuleName.Buffer = NULL;
+    }
+    if (Hook->InstallerSid)
+    {
+       ExFreePoolWithTag(Hook->InstallerSid, TAG_HOOK);
+       Hook->InstallerSid = NULL;
     }
     /* Close handle */
     UserDeleteObject(UserHMGetHandle(Hook), TYPE_HOOK);
@@ -1286,7 +1428,6 @@ co_HOOK_DebugBlocks(PTHREADINFO pti,
                     LPARAM lParam)
 {
     DEBUGHOOKINFO Debug;
-    PTHREADINFO ptiHook;
 
     switch (HookId)
     {
@@ -1306,18 +1447,357 @@ co_HOOK_DebugBlocks(PTHREADINFO pti,
     if (pti->sphkCurrent && pti->sphkCurrent->HookId == WH_DEBUG)
         return FALSE;
 
-    ptiHook = Hook->ptiHooked ? Hook->ptiHooked : Hook->head.pti;
-    if (!ptiHook || !ptiHook->pEThread)
-        ptiHook = pti;
-
+    /* The thread the hook is about to run in, whoever set the hook (as measured on Windows: the same for a hook of a
+       thread and for a global one); the installer is never reported */
     RtlZeroMemory(&Debug, sizeof(Debug));
-    Debug.idThread = PtrToUint(ptiHook->pEThread->Cid.UniqueThread);
-    Debug.idThreadInstaller = 0; /* as Windows, for the hooks of a thread */
+    Debug.idThread = PtrToUint(pti->pEThread->Cid.UniqueThread);
+    Debug.idThreadInstaller = 0;
     Debug.lParam = lParam;
     Debug.wParam = wParam;
     Debug.code = Code;
 
     return co_HOOK_CallHooks(WH_DEBUG, HC_ACTION, (WPARAM)(INT_PTR)HookId, (LPARAM)&Debug) != 0;
+}
+
+/* The mandatory level (RID) of the primary token of a process; 0 when it has none */
+ULONG
+FASTCALL
+IntHookProcessLevel(PEPROCESS Process)
+{
+    PACCESS_TOKEN Token = PsReferencePrimaryToken(Process);
+    ULONG Level = 0;
+
+    if (Token)
+    {
+        Level = ((PTOKEN)Token)->IntegrityLevel;
+        ObDereferenceObject(Token);
+    }
+    return Level;
+}
+
+/*
+ * TRUE when the primary token of a process is that of a sandbox: an AppContainer (lowbox) token or a restricted one.
+ * The code of such a process is not run in other processes: its level and user do not say what it may reach.
+ */
+BOOL
+FASTCALL
+IntHookProcessSandboxed(PEPROCESS Process)
+{
+    PACCESS_TOKEN Token = PsReferencePrimaryToken(Process);
+    BOOL Sandboxed = FALSE;
+
+    if (Token)
+    {
+        Sandboxed = (((PTOKEN)Token)->TokenFlags & (TOKEN_LOWBOX | TOKEN_IS_RESTRICTED)) != 0;
+        ObDereferenceObject(Token);
+    }
+    return Sandboxed;
+}
+
+/* A copy (pool, TAG_HOOK) of the user SID of the primary token of a process, NULL if there is none or no memory */
+static
+PSID
+IntHookCopyUserSid(PEPROCESS Process)
+{
+    PACCESS_TOKEN Token = PsReferencePrimaryToken(Process);
+    PTOKEN_USER User = NULL;
+    PSID Sid = NULL;
+
+    if (Token && NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID*)&User)))
+    {
+        ULONG Length = RtlLengthSid(User->User.Sid);
+
+        Sid = ExAllocatePoolWithTag(PagedPool, Length, TAG_HOOK);
+        if (Sid && !NT_SUCCESS(RtlCopySid(Length, Sid, User->User.Sid)))
+        {
+            ExFreePoolWithTag(Sid, TAG_HOOK);
+            Sid = NULL;
+        }
+    }
+    if (User)
+        ExFreePool(User);
+    if (Token)
+        ObDereferenceObject(Token);
+    return Sid;
+}
+
+/* TRUE when the primary token of a process is of the user Sid */
+static
+BOOL
+IntHookProcessUserIs(PEPROCESS Process, PSID Sid)
+{
+    PACCESS_TOKEN Token = PsReferencePrimaryToken(Process);
+    PTOKEN_USER User = NULL;
+    BOOL Same = FALSE;
+
+    if (Token && NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID*)&User)))
+        Same = RtlEqualSid(User->User.Sid, Sid);
+    if (User)
+        ExFreePool(User);
+    if (Token)
+        ObDereferenceObject(Token);
+    return Same;
+}
+
+/* TRUE when the primary tokens of the two processes are of the same user */
+static
+BOOL
+IntHookSameUser(PEPROCESS Process1, PEPROCESS Process2)
+{
+    PACCESS_TOKEN Token1 = PsReferencePrimaryToken(Process1);
+    PACCESS_TOKEN Token2 = PsReferencePrimaryToken(Process2);
+    PTOKEN_USER User1 = NULL, User2 = NULL;
+    BOOL Same = FALSE;
+
+    if (Token1 && Token2 &&
+        NT_SUCCESS(SeQueryInformationToken(Token1, TokenUser, (PVOID*)&User1)) &&
+        NT_SUCCESS(SeQueryInformationToken(Token2, TokenUser, (PVOID*)&User2)))
+    {
+        Same = RtlEqualSid(User1->User.Sid, User2->User.Sid);
+    }
+    if (User1)
+        ExFreePool(User1);
+    if (User2)
+        ExFreePool(User2);
+    if (Token1)
+        ObDereferenceObject(Token1);
+    if (Token2)
+        ObDereferenceObject(Token2);
+    return Same;
+}
+
+/*
+ * May the hook that a thread of another process set run in the thread pti (a thread of a process of the hook's desktop)?
+ *
+ * Measured on Windows (integrity levels as UIPI has them, same user, same session): a hook of a process whose level
+ * is not lower than that of the target is loaded into it and called; one of a lower level is accepted by
+ * SetWindowsHookEx but never called there, for a global hook and a thread hook alike. That is the rule for both here
+ * (the check is at the call, the hook is always accepted).
+ *
+ * A global hook is called in threads of other processes, which is new: for it only the hook types the DLL of which was
+ * measured to be loaded into the other processes are taken (WH_GETMESSAGE, WH_CALLWNDPROC, WH_CBT, WH_SHELL), into
+ * processes of the same user, session and bitness, not csrss, system or protected ones. Windows also loads the DLL of
+ * another user at the same level: not done (no decision for it yet). A hook of a thread set by another process takes
+ * the same rules (see IntHookMayRunIn).
+ */
+static
+BOOL
+IntHookCrossProcessAllowed(PHOOK Hook, PTHREADINFO ptiInstaller, PTHREADINFO pti, INT HookId, BOOL bGlobal)
+{
+    PEPROCESS peHook = ptiInstaller->ppi->peProcess;
+    PEPROCESS peCur = pti->ppi->peProcess;
+
+    if (ptiInstaller->ppi == pti->ppi)
+        return TRUE;
+
+    if (bGlobal)
+    {
+        switch (HookId)
+        {
+            case WH_GETMESSAGE:
+            case WH_CALLWNDPROC:
+            case WH_CBT:
+            case WH_SHELL:
+                break;
+            default:
+                return FALSE;
+        }
+
+        /* The module has to be there to be loaded (SetWindowsHookEx refuses a global hook without it) */
+        if (!Hook->ihmod || !Hook->offPfn || !Hook->ModuleName.Buffer)
+            return FALSE;
+
+        if (PsIsSystemProcess(peCur) || pti->ppi == PsGetProcessWin32Process(gpepCSRSS) || peCur->Protection != 0)
+            return FALSE;
+        if ((pti->TIF_flags & (TIF_CSRSSTHREAD | TIF_SYSTEMTHREAD)))
+            return FALSE;
+        if (PsGetProcessSessionId(peCur) != PsGetProcessSessionId(peHook))
+            return FALSE;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        /* The DLL is that of the process that set the hook: a 32-bit process takes only a 32-bit one and the other
+           way round */
+        if ((peCur->Wow64Process != NULL) != (peHook->Wow64Process != NULL))
+            return FALSE;
+#endif
+        if (!IntHookSameUser(peCur, peHook))
+            return FALSE;
+    }
+
+    /* A sandboxed process (AppContainer, restricted token) gets its code run in no other process */
+    if (IntHookProcessSandboxed(peHook))
+        return FALSE;
+
+    /* A process of a lower level never gets its code run in a process of a higher one */
+    return IntHookProcessLevel(peHook) >= IntHookProcessLevel(peCur);
+}
+
+/*
+ * TRUE when the procedure of a hook may run in the thread pti, whichever way it is reached (the first hook of a chain,
+ * CallNextHookEx). A global hook: the rules above with the thread that set it. A hook of a thread: its owner is the
+ * hooked thread and it only ever runs in that thread; the process that set it is described by what was recorded
+ * when it was set (it may be gone): set by the process of the thread itself, the hook runs; set by another process,
+ * the same rules as for a global hook: that process was not sandboxed, of the same user, session and bitness, of a
+ * level not below this one (measured on Windows: a lower one is accepted, never called), and this is not a system,
+ * csrss or protected process nor a csrss or system thread. Windows also calls the hook of another user at the same
+ * level: refused here as for a global hook.
+ */
+BOOL
+FASTCALL
+IntHookMayRunIn(PHOOK Hook, PTHREADINFO pti)
+{
+    if (!pti || !pti->ppi)
+        return TRUE;
+
+    if (Hook->ptiHooked)
+    {
+        PEPROCESS peCur = pti->ppi->peProcess;
+
+        if (Hook->InstallerFlags & HOOK_INSTALLER_SAME_PROCESS)
+            return TRUE;
+        if (Hook->InstallerFlags & HOOK_INSTALLER_SANDBOXED)
+            return FALSE;
+        if (PsIsSystemProcess(peCur) || pti->ppi == PsGetProcessWin32Process(gpepCSRSS) || peCur->Protection != 0)
+            return FALSE;
+        if (pti->TIF_flags & (TIF_CSRSSTHREAD | TIF_SYSTEMTHREAD))
+            return FALSE;
+        if (PsGetProcessSessionId(peCur) != Hook->InstallerSession)
+            return FALSE;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        if ((peCur->Wow64Process != NULL) != !!(Hook->InstallerFlags & HOOK_INSTALLER_WOW64))
+            return FALSE;
+#endif
+        if (!Hook->InstallerSid || !IntHookProcessUserIs(peCur, Hook->InstallerSid))
+            return FALSE;
+        return Hook->InstallerLevel >= IntHookProcessLevel(peCur);
+    }
+
+    if (!Hook->head.pti || Hook->head.pti->ppi == pti->ppi)
+        return TRUE;
+
+    switch (Hook->HookId)
+    {
+        case WH_GETMESSAGE:
+        case WH_CALLWNDPROC:
+        case WH_CBT:
+        case WH_SHELL:
+            /* called in the processes of the desktop: the rules of the first dispatch */
+            return IntHookCrossProcessAllowed(Hook, Hook->head.pti, pti, Hook->HookId, TRUE);
+        default:
+            /* the other global types keep their way (low-level and journal hooks run in the installer) */
+            return TRUE;
+    }
+}
+
+/* The global hooks of the desktop for a hook call of the thread pti: the ones of the process that set them run in this
+   thread, the other ones (low-level and journal hooks, hooks of other processes) as their types and the rules allow.
+   Returns the result of the last one. */
+static
+LRESULT
+FASTCALL
+co_HOOK_CallGlobalHooks(PTHREADINFO pti,
+                        PDESKTOP pdo,
+                        INT HookId,
+                        INT Code,
+                        WPARAM wParam,
+                        LPARAM lParam)
+{
+    PHOOK Hook;
+    LRESULT Result = 0;
+    USER_REFERENCE_ENTRY Ref;
+    PTHREADINFO ptiHook;
+    HHOOK *pHookHandles;
+    unsigned i;
+    USER_HELD_POOL_ENTRY HeldHandles;
+
+    /* Keep hooks in array because hooks can be destroyed in user world */
+    pHookHandles = IntGetGlobalHookHandles(pdo, HookId);
+    if(!pHookHandles)
+       return 0;
+    /* Held across the hook procedures: the thread can end inside one of them */
+    UserHoldPoolCo(pHookHandles, TAG_HOOK, &HeldHandles);
+
+   /* Performance goes down the drain. If more hooks are associated to this
+    * hook ID, this will have to post to each of the thread message queues
+    * or make a direct call.
+    */
+    for(i = 0; pHookHandles[i]; ++i)
+    {
+       Hook = (PHOOK)UserGetObject(gHandleTable, pHookHandles[i], TYPE_HOOK);
+       if(!Hook)
+       {
+           ERR("Invalid hook!\n");
+           continue;
+       }
+
+      /* Hook->Thread is null, we hax around this with Hook->head.pti. */
+       ptiHook = Hook->head.pti;
+
+       if ( (pti->TIF_flags & TIF_DISABLEHOOKS) || (ptiHook->TIF_flags & TIF_INCLEANUP))
+       {
+          TRACE("Next Hook %p, %p\n", ptiHook->rpdesk, pdo);
+          continue;
+       }
+       UserRefObjectCo(Hook, &Ref);
+
+       if (ptiHook != pti )
+       {
+                                               // Block | TimeOut
+          if ( HookId == WH_JOURNALPLAYBACK || //   1   |    0
+               HookId == WH_JOURNALRECORD   || //   1   |    0
+               HookId == WH_KEYBOARD        || //   1   |   200
+               HookId == WH_MOUSE           || //   1   |   200
+               HookId == WH_KEYBOARD_LL     || //   0   |   300
+               HookId == WH_MOUSE_LL )         //   0   |   300
+          {
+             TRACE("\nGlobal Hook posting to another Thread! %d\n",HookId );
+             if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
+                Result = 0;
+             else
+                Result = co_IntCallLowLevelHook(Hook, Code, wParam, lParam);
+          }
+          else if (IntHookCrossProcessAllowed(Hook, ptiHook, pti, HookId, TRUE))
+          {
+             TRACE("\nGlobal Hook calling to another Thread! %d\n",HookId );
+             /* ptiHook is kept by the held hook (a hook references the THREADINFO of its thread), and
+                is not used after the call; a reference of its own would never be given back when this
+                thread ends inside the hook procedure */
+             if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
+                Result = 0;
+             else
+                Result = co_IntCallHookProc( HookId,
+                                             Code,
+                                             wParam,
+                                             lParam,
+                                             Hook->Proc,
+                                             Hook->ihmod,
+                                             Hook->offPfn,
+                                             Hook->Ansi,
+                                            &Hook->ModuleName);
+          }
+       }
+       else
+       { /* Make the direct call. */
+          TRACE("Global going Local Hook calling to Thread! %d\n",HookId );
+          /* No reference on the running thread: see the local hooks above */
+          if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
+             Result = 0;
+          else
+             Result = co_IntCallHookProc( HookId,
+                                          Code,
+                                          wParam,
+                                          lParam,
+                                          Hook->Proc,
+                                          Hook->ihmod,
+                                          Hook->offPfn,
+                                          Hook->Ansi,
+                                         &Hook->ModuleName);
+       }
+       UserDerefObjectCo(Hook);
+    }
+    UserFreePoolCo(&HeldHandles);
+    TRACE("Ret: Global HookId %d Result 0x%x\n", HookId,Result);
+
+    return Result;
 }
 
 /*
@@ -1338,6 +1818,7 @@ co_HOOK_CallHooks( INT HookId,
     BOOL Local = FALSE, Global = FALSE;
     LRESULT Result = 0;
     USER_REFERENCE_ENTRY Ref, RefNext;
+    BOOLEAN SaveChainEnded = FALSE;
 
     ASSERT(WH_MINHOOK <= HookId && HookId <= WH_MAXHOOK);
 
@@ -1388,10 +1869,16 @@ co_HOOK_CallHooks( INT HookId,
     {
        PHOOK NextToTry;
 
+       /* The chain of the thread goes on into the global hooks only when its last hook calls CallNextHookEx
+          (measured on Windows); the result of the call is that of the first hook of the thread */
+       SaveChainEnded = pti->fHookChainEnded;
+       pti->fHookChainEnded = FALSE;
+
        pLastHead = &pti->aphkStart[HOOKID_TO_INDEX(HookId)];
        if (IsListEmpty(pLastHead))
        {
           ERR("No Local Hook Found!\n");
+          pti->fHookChainEnded = SaveChainEnded;
           goto Exit;
        }
 
@@ -1442,7 +1929,13 @@ co_HOOK_CallHooks( INT HookId,
              }
              _SEH2_END;
           }
-          if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
+          if (!IntHookMayRunIn(Hook, pti))
+          {
+             /* Set by a process of a lower level than this one: never called here, the chain goes on */
+             Blocked = TRUE;
+             Result = 0;
+          }
+          else if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
           {
              /* A debug hook keeps this hook from running: the next hook of the chain is tried, and debugged */
              Blocked = TRUE;
@@ -1481,106 +1974,37 @@ co_HOOK_CallHooks( INT HookId,
           UserDerefObjectCo(Hook);
 
           if (!Blocked || !NextToTry)
+          {
+             /* no hook left to run: the chain is at its end (all of them were skipped) */
+             if (Blocked)
+                pti->fHookChainEnded = TRUE;
              break;
+          }
           Hook = NextToTry;
        }
+
+       if (Global)
+       {
+          BOOLEAN Ended = pti->fHookChainEnded;
+
+          pti->fHookChainEnded = SaveChainEnded;
+          if (!Ended)
+             Global = FALSE;      /* a hook of the thread kept the chain from going on */
+          else
+          {
+             /* the global hooks run, but what they return is not the result: the first hook of the thread
+                returns it (a hook that wants the global result returns that of CallNextHookEx) */
+             co_HOOK_CallGlobalHooks(pti, pdo, HookId, Code, wParam, lParam);
+             Global = FALSE;
+          }
+       }
+       else
+          pti->fHookChainEnded = SaveChainEnded;
     }
 
     if ( Global )
-    {
-       PTHREADINFO ptiHook;
-       HHOOK *pHookHandles;
-       unsigned i;
-       USER_HELD_POOL_ENTRY HeldHandles;
+       Result = co_HOOK_CallGlobalHooks(pti, pdo, HookId, Code, wParam, lParam);
 
-       /* Keep hooks in array because hooks can be destroyed in user world */
-       pHookHandles = IntGetGlobalHookHandles(pdo, HookId);
-       if(!pHookHandles)
-          goto Exit;
-       /* Held across the hook procedures: the thread can end inside one of them */
-       UserHoldPoolCo(pHookHandles, TAG_HOOK, &HeldHandles);
-
-      /* Performance goes down the drain. If more hooks are associated to this
-       * hook ID, this will have to post to each of the thread message queues
-       * or make a direct call.
-       */
-       for(i = 0; pHookHandles[i]; ++i)
-       {
-          Hook = (PHOOK)UserGetObject(gHandleTable, pHookHandles[i], TYPE_HOOK);
-          if(!Hook)
-          {
-              ERR("Invalid hook!\n");
-              continue;
-          }
-
-         /* Hook->Thread is null, we hax around this with Hook->head.pti. */
-          ptiHook = Hook->head.pti;
-
-          if ( (pti->TIF_flags & TIF_DISABLEHOOKS) || (ptiHook->TIF_flags & TIF_INCLEANUP))
-          {
-             TRACE("Next Hook %p, %p\n", ptiHook->rpdesk, pdo);
-             continue;
-          }
-          UserRefObjectCo(Hook, &Ref);
-
-          if (ptiHook != pti )
-          {
-                                                  // Block | TimeOut
-             if ( HookId == WH_JOURNALPLAYBACK || //   1   |    0
-                  HookId == WH_JOURNALRECORD   || //   1   |    0
-                  HookId == WH_KEYBOARD        || //   1   |   200
-                  HookId == WH_MOUSE           || //   1   |   200
-                  HookId == WH_KEYBOARD_LL     || //   0   |   300
-                  HookId == WH_MOUSE_LL )         //   0   |   300
-             {
-                TRACE("\nGlobal Hook posting to another Thread! %d\n",HookId );
-                if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
-                   Result = 0;
-                else
-                   Result = co_IntCallLowLevelHook(Hook, Code, wParam, lParam);
-             }
-             else if (ptiHook->ppi == pti->ppi)
-             {
-                TRACE("\nGlobal Hook calling to another Thread! %d\n",HookId );
-                /* ptiHook is kept by the held hook (a hook references the THREADINFO of its thread), and
-                   is not used after the call; a reference of its own would never be given back when this
-                   thread ends inside the hook procedure */
-                if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
-                   Result = 0;
-                else
-                   Result = co_IntCallHookProc( HookId,
-                                                Code,
-                                                wParam,
-                                                lParam,
-                                                Hook->Proc,
-                                                Hook->ihmod,
-                                                Hook->offPfn,
-                                                Hook->Ansi,
-                                               &Hook->ModuleName);
-             }
-          }
-          else
-          { /* Make the direct call. */
-             TRACE("Global going Local Hook calling to Thread! %d\n",HookId );
-             /* No reference on the running thread: see the local hooks above */
-             if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
-                Result = 0;
-             else
-                Result = co_IntCallHookProc( HookId,
-                                             Code,
-                                             wParam,
-                                             lParam,
-                                             Hook->Proc,
-                                             Hook->ihmod,
-                                             Hook->offPfn,
-                                             Hook->Ansi,
-                                            &Hook->ModuleName);
-          }
-          UserDerefObjectCo(Hook);
-       }
-       UserFreePoolCo(&HeldHandles);
-       TRACE("Ret: Global HookId %d Result 0x%x\n", HookId,Result);
-    }
 Exit:
     return Result;
 }
@@ -1647,6 +2071,7 @@ NtUserCallNextHookEx( int Code,
     PHOOK HookObj, NextObj, SaveHook, NextNext;
     PCLIENTINFO ClientInfo;
     LRESULT lResult = 0;
+    BOOL bThreadChain;
 
     TRACE("Enter NtUserCallNextHookEx\n");
     UserEnterExclusive();
@@ -1671,6 +2096,7 @@ NtUserCallNextHookEx( int Code,
      * hook that unhooks itself and then calls CallNextHookEx must still run the
      * rest of the chain, matching Windows/base behaviour. */
     NextObj = IntGetNextHookToCall(HookObj);
+    bThreadChain = HookObj->ptiHooked != NULL;
 
     SaveHook = pti->sphkCurrent;
     pti->sphkCurrent = NextObj;
@@ -1738,6 +2164,10 @@ NtUserCallNextHookEx( int Code,
           _SEH2_END;
        }
     }
+
+    /* The chain of the thread ends here: the global hooks of the type go on from it (co_HOOK_CallHooks) */
+    if (bThreadChain && ClientInfo && !NextObj)
+       pti->fHookChainEnded = TRUE;
 
     /* SECURITY (ASTRA-hook-nexthook-uaf): restore sphkCurrent / phkCurrent so
      * that, after this hop returns, they again name this proc's (still
@@ -1956,6 +2386,16 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
 
     Hook->ihmod   = (INT_PTR)Mod; // Module Index from atom table, Do this for now.
     Hook->HookId  = HookId;
+    Hook->InstallerSid = NULL;
+    Hook->InstallerSession = PsGetCurrentProcessSessionId();
+    Hook->InstallerLevel = IntHookProcessLevel(PsGetCurrentProcess());
+    Hook->InstallerFlags = IntHookProcessSandboxed(PsGetCurrentProcess()) ? HOOK_INSTALLER_SANDBOXED : 0;
+    if (ptiHook->ppi == pti->ppi)
+        Hook->InstallerFlags |= HOOK_INSTALLER_SAME_PROCESS;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    if (PsGetCurrentProcess()->Wow64Process != NULL)
+        Hook->InstallerFlags |= HOOK_INSTALLER_WOW64;
+#endif
     Hook->rpdesk  = ptiHook->rpdesk;
     Hook->phkNext = NULL; /* Dont use as a chain! Use link lists for chaining. */
     Hook->Proc    = HookProc;
@@ -1968,6 +2408,7 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
        InsertHeadList(&ptiHook->aphkStart[HOOKID_TO_INDEX(HookId)], &Hook->Chain);
        ptiHook->sphkCurrent = NULL;
        Hook->ptiHooked = ptiHook;
+       Hook->flags |= HOOK_FLAG_THREAD;
        ptiHook->fsHooks |= HOOKID_TO_FLAG(HookId);
 
        if (ptiHook->pClientInfo)
@@ -2027,6 +2468,19 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
     }
 
     RtlInitUnicodeString(&Hook->ModuleName, NULL);
+
+    /* A hook of a thread of another process outlives the process that set it: its user is kept for the calls (a hook
+       without it is never called in that thread, see IntHookMayRunIn) */
+    if (ThreadId && ptiHook->ppi != pti->ppi)
+    {
+       Hook->InstallerSid = IntHookCopyUserSid(PsGetCurrentProcess());
+       if (!Hook->InstallerSid)
+       {
+          IntRemoveHook(Hook);
+          EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+          goto Cleanup; // Return NULL
+       }
+    }
 
     if (Mod)
     {

@@ -24,9 +24,24 @@ static HHOOK hMouseHookLL = NULL;
 static HHOOK hKbdHookLL = NULL;
 
 
-#define EXPECT_FOREGROUND(expected) ok(GetForegroundWindow() == expected, \
-                                       "Expected hwnd%d at the foreground, got hwnd%d\n", \
-                                       get_iwnd(expected), get_iwnd(GetForegroundWindow()));
+/* The window of another thread is activated by that thread, which handles the request as an event of its queue. When
+   a global hook of another program (kbswitch.exe has a WH_CBT one) is called in that thread during the activation, the
+   thread gives up the user lock in the hook and the caller can look at the foreground window while it is still empty.
+   A foreground window that stays empty is still reported. */
+static HWND GetForegroundSettled(void)
+{
+    DWORD start = GetTickCount();
+    HWND hwnd;
+
+    while (!(hwnd = GetForegroundWindow()) && GetTickCount() - start < 1000)
+        Sleep(10);
+    return hwnd;
+}
+
+#define EXPECT_FOREGROUND(expected) do { HWND hwndFg = GetForegroundSettled(); \
+                                         ok(hwndFg == expected, \
+                                            "Expected hwnd%d at the foreground, got hwnd%d\n", \
+                                            get_iwnd(expected), get_iwnd(hwndFg)); } while (0);
 
 #define EXPECT_ACTIVE(expected) ok(GetActiveWindow() == expected, \
                                    "Expected hwnd%d to be active, got hwnd%d\n", \

@@ -3623,9 +3623,11 @@ NtUserMessageCall( HWND hWnd,
                     CWPR.lResult = ClientInfo ? ClientInfo->dwHookData : 0;
                 }
 
-                Blocked = pti->rpdesk && pti->rpdesk->pDeskInfo &&
-                          co_HOOK_DebugBlocks(pti, pti->rpdesk, NextObj, NextObj->HookId, HC_ACTION, CurThread,
-                                              Hook->HookId == WH_CALLWNDPROC ? (LPARAM)&CWP : (LPARAM)&CWPR);
+                /* A hook that must not run in this process (set by one of a lower level, ...) is skipped */
+                Blocked = !IntHookMayRunIn(NextObj, pti) ||
+                          (pti->rpdesk && pti->rpdesk->pDeskInfo &&
+                           co_HOOK_DebugBlocks(pti, pti->rpdesk, NextObj, NextObj->HookId, HC_ACTION, CurThread,
+                                               Hook->HookId == WH_CALLWNDPROC ? (LPARAM)&CWP : (LPARAM)&CWPR));
                 if (Blocked)
                     lResult = 0;
                 else
