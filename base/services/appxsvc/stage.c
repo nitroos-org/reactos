@@ -28,6 +28,8 @@
 #include "appxdeploy.h"
 #include "stage.h"
 
+WINBASEAPI BOOL WINAPI CancelSynchronousIo(HANDLE Thread);
+
 #ifndef TRUST_E_NOSIGNATURE
 #define TRUST_E_NOSIGNATURE ((HRESULT)0x800B0100L)
 #endif
@@ -63,6 +65,7 @@ struct stage
     struct appx_writer *writer;
     ULONGLONG floor, written, next_check;
     WCHAR full_name[256];
+    volatile LONG progress;             /* counts what the operation has done, for the watchdog */
 };
 
 /* the code Windows shows for a refusal of the package: the specific one for a caller that has an administrator
@@ -138,18 +141,28 @@ static DWORD make_directory(PCWSTR path, PCWSTR sddl, BOOL hidden)
     return error;
 }
 
-/* the DACL of an existing directory is brought to the rule (an administrator may have changed it) */
+/* the DACL of an existing directory is brought to the rule (an administrator may have changed it). Done on a handle opened without
+ * following a reparse point: a junction put in place of the directory is refused, so the DACL cannot land on its target. */
 static DWORD set_dacl(PCWSTR path, PCWSTR sddl)
 {
     PSECURITY_DESCRIPTOR sd;
     PACL dacl;
     BOOL present, defaulted;
+    BY_HANDLE_FILE_INFORMATION info;
+    HANDLE handle;
     DWORD error;
 
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) return GetLastError();
     if (!GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted)) { error = GetLastError(); LocalFree(sd); return error; }
-    error = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                                  NULL, NULL, dacl, NULL);
+    handle = CreateFileW(path, WRITE_DAC | READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (handle == INVALID_HANDLE_VALUE) { error = GetLastError(); LocalFree(sd); return error; }
+    if (!GetFileInformationByHandle(handle, &info)) error = GetLastError();
+    else if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        error = ERROR_REPARSE_POINT_ENCOUNTERED;
+    else
+        error = SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, dacl, NULL);
+    CloseHandle(handle);
     LocalFree(sd);
     return error;
 }
@@ -217,6 +230,49 @@ static ULONGLONG floor_for(const WCHAR *path, ULONGLONG *free_bytes)
     return max(floor, MIN_FLOOR);
 }
 
+/* ---- the watchdog: the caller's file may stall the open or a read for ever (an oplock, a link to a share that does not answer) ---- */
+
+struct watchdog
+{
+    HANDLE thread, stop, target;
+    struct stage *stage;
+};
+
+#define WATCHDOG_IDLE_MS    60000
+
+static DWORD WINAPI watchdog_run(PVOID context)
+{
+    struct watchdog *w = context;
+    LONG last = w->stage->progress;
+    DWORD idle = 0;
+
+    while (WaitForSingleObject(w->stop, 500) == WAIT_TIMEOUT)
+    {
+        if (appx_operation_canceled(w->stage->operation)) { CancelSynchronousIo(w->target); continue; }
+        if (w->stage->progress != last) { last = w->stage->progress; idle = 0; continue; }
+        idle += 500;
+        if (idle >= WATCHDOG_IDLE_MS) { CancelSynchronousIo(w->target); idle = 0; }
+    }
+    return 0;
+}
+
+static BOOL watchdog_start(struct watchdog *w, struct stage *s)
+{
+    memset(w, 0, sizeof(*w));
+    w->stage = s;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &w->target, 0, FALSE, DUPLICATE_SAME_ACCESS)) return FALSE;
+    w->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    w->thread = w->stop ? CreateThread(NULL, 0, watchdog_run, w, 0, NULL) : NULL;
+    return w->thread != NULL;
+}
+
+static void watchdog_stop(struct watchdog *w)
+{
+    if (w->thread) { SetEvent(w->stop); WaitForSingleObject(w->thread, INFINITE); CloseHandle(w->thread); }
+    if (w->stop) CloseHandle(w->stop);
+    if (w->target) CloseHandle(w->target);
+}
+
 /* ---- the source and the copy ---- */
 
 static BOOL is_local_path(PCWSTR path)
@@ -226,6 +282,7 @@ static BOOL is_local_path(PCWSTR path)
 }
 
 ULONG NTAPI RtlIsDosDeviceName_U(PCWSTR Name);
+LONG NTAPI NtQueryVolumeInformationFile(HANDLE File, PVOID IoStatusBlock, PVOID Information, ULONG Length, ULONG Class);
 
 static DWORD open_source(struct stage *s, PCWSTR path, HANDLE *file)
 {
@@ -238,23 +295,24 @@ static DWORD open_source(struct stage *s, PCWSTR path, HANDLE *file)
     if (RtlIsDosDeviceName_U(path + (!wcsncmp(path, L"\\\\?\\", 4) ? 4 : 0))) return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
     /* as the caller: it can only install what it can read */
     if (!SetThreadToken(NULL, s->caller->token)) return GetLastError();
-    /* A drive letter that is a network share is refused like a UNC path. Asked as the caller, because a mapped drive belongs to
-     * the caller's logon session. VERIFY ON ORACLE: what Windows does with a package on a mapped drive is not measured; ours is
-     * the stricter side and may be reverted (own commit). */
-    {
-        const WCHAR *p = !wcsncmp(path, L"\\\\?\\", 4) ? path + 4 : path;
-        WCHAR volume[4] = { p[0], L':', L'\\', 0 };
-
-        if (GetDriveTypeW(volume) == DRIVE_REMOTE)
-        {
-            SetThreadToken(NULL, NULL);
-            return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
-        }
-    }
     *file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (*file == INVALID_HANDLE_VALUE) error = GetLastError();
     SetThreadToken(NULL, NULL);
     if (error) return error;
+    /* A source on a network file system is refused as a UNC path is, however the path got there (a drive letter, a symbolic link).
+     * Asked of the OPENED handle. VERIFY ON ORACLE: Windows installs from a share; refusing is the stricter side, its own commit. */
+    {
+        struct { ULONG DeviceType, Characteristics; } device = { 0, 0 };
+        struct { LONG Status; ULONG_PTR Information; } iosb;
+
+        if (NtQueryVolumeInformationFile(*file, &iosb, &device, sizeof(device), 4 /* FileFsDeviceInformation */) >= 0 &&
+            (device.DeviceType == 0x14 /* FILE_DEVICE_NETWORK_FILE_SYSTEM */ || (device.Characteristics & 0x10 /* FILE_REMOTE_DEVICE */)))
+        {
+            CloseHandle(*file);
+            *file = INVALID_HANDLE_VALUE;
+            return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
+        }
+    }
     if (GetFileType(*file) != FILE_TYPE_DISK || !GetFileInformationByHandle(*file, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
     {
         CloseHandle(*file);
@@ -290,8 +348,17 @@ static DWORD copy_package(struct stage *s, HANDLE source, PCWSTR source_path)
     if (out == INVALID_HANDLE_VALUE) { error = GetLastError(); HeapFree(GetProcessHeap(), 0, buffer); return error; }
     for (;;)
     {
-        if (!ReadFile(source, buffer, COPY_BUFFER, &got, NULL)) { error = GetLastError(); break; }
-        if (!got) break;
+        ULONGLONG remaining = s->source_size - copied;
+
+        /* no more than the size the free space was checked for: the source may be written by its owner while it is copied */
+        if (!remaining)
+        {
+            /* it must end here; a source that went on growing is not the package that was looked at */
+            if (!ReadFile(source, buffer, 1, &got, NULL) || got) error = ERROR_INSTALL_OPEN_PACKAGE_FAILED;
+            break;
+        }
+        if (!ReadFile(source, buffer, remaining < COPY_BUFFER ? (DWORD)remaining : COPY_BUFFER, &got, NULL)) { error = GetLastError(); break; }
+        if (!got) { error = ERROR_INSTALL_OPEN_PACKAGE_FAILED; break; }     /* it got shorter */
         if (!WriteFile(out, buffer, got, &written, NULL) || written != got)
         {
             error = GetLastError();
@@ -299,6 +366,7 @@ static DWORD copy_package(struct stage *s, HANDLE source, PCWSTR source_path)
             break;
         }
         copied += got;
+        InterlockedIncrement(&s->progress);
         if (appx_operation_canceled(s->operation)) { error = ERROR_INSTALL_CANCEL; break; }
         if (copied >= next_check)
         {
@@ -373,10 +441,12 @@ static BOOL signer_may_sign_code(PCCERT_CONTEXT cert)
     DWORD size = 0, i;
     BOOL ok = FALSE;
 
+    SetLastError(0);
     if (!CertGetEnhancedKeyUsage(cert, 0, NULL, &size))
         return GetLastError() == CRYPT_E_NOT_FOUND;    /* no extension and no property: any use */
     usage = HeapAlloc(GetProcessHeap(), 0, size);
     if (!usage) return FALSE;
+    SetLastError(0);
     if (CertGetEnhancedKeyUsage(cert, 0, usage, &size))
     {
         if (!usage->cUsageIdentifier) ok = GetLastError() == CRYPT_E_NOT_FOUND;
@@ -550,6 +620,7 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
     struct appxhost_options options;
     struct appxhost_sink sink = { sink_table, sink_file_begin, sink_data, sink_file_end };
     struct appxrec_state *state = NULL;
+    struct watchdog dog;
     WCHAR worker[MAX_PATH];
     HANDLE source = INVALID_HANDLE_VALUE, worker_token = NULL;
     DWORD error, status, worker_extended = 0;
@@ -566,14 +637,20 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
     if (error == ERROR_PACKAGE_NOT_SUPPORTED_ON_FILESYSTEM) { *extended = HRESULT_FROM_WIN32(error); return error; }
     if (error) { *extended = HRESULT_FROM_WIN32(error); return ERROR_INSTALL_FAILED; }
 
+    if (!watchdog_start(&dog, &s)) { watchdog_stop(&dog); *extended = HRESULT_FROM_WIN32(GetLastError()); return ERROR_INSTALL_FAILED; }
     error = open_source(&s, appx_operation_target(operation), &source);
     if (error)
     {
+        watchdog_stop(&dog);
+        if (error == ERROR_OPERATION_ABORTED && appx_operation_canceled(operation)) return ERROR_INSTALL_CANCEL;
         *extended = HRESULT_FROM_WIN32(error);
         return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
     }
+    InterlockedIncrement(&s.progress);
     error = copy_package(&s, source, appx_operation_target(operation));
     CloseHandle(source);
+    watchdog_stop(&dog);
+    if (error == ERROR_OPERATION_ABORTED) error = appx_operation_canceled(operation) ? ERROR_INSTALL_CANCEL : ERROR_INSTALL_OPEN_PACKAGE_FAILED;
     if (error)
     {
         *extended = HRESULT_FROM_WIN32(error);
