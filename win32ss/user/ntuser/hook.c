@@ -1411,7 +1411,6 @@ co_HOOK_DebugBlocks(PTHREADINFO pti,
                     LPARAM lParam)
 {
     DEBUGHOOKINFO Debug;
-    PTHREADINFO ptiHook;
 
     switch (HookId)
     {
@@ -1431,13 +1430,11 @@ co_HOOK_DebugBlocks(PTHREADINFO pti,
     if (pti->sphkCurrent && pti->sphkCurrent->HookId == WH_DEBUG)
         return FALSE;
 
-    ptiHook = Hook->ptiHooked ? Hook->ptiHooked : Hook->head.pti;
-    if (!ptiHook || !ptiHook->pEThread)
-        ptiHook = pti;
-
+    /* The thread the hook is about to run in, whoever set the hook (as measured on Windows: the same for a hook of a
+       thread and for a global one); the installer is never reported */
     RtlZeroMemory(&Debug, sizeof(Debug));
-    Debug.idThread = PtrToUint(ptiHook->pEThread->Cid.UniqueThread);
-    Debug.idThreadInstaller = 0; /* as Windows, for the hooks of a thread */
+    Debug.idThread = PtrToUint(pti->pEThread->Cid.UniqueThread);
+    Debug.idThreadInstaller = 0;
     Debug.lParam = lParam;
     Debug.wParam = wParam;
     Debug.code = Code;
