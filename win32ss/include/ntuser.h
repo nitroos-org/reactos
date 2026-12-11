@@ -291,12 +291,15 @@ typedef struct tagHOOK
     BOOLEAN Ansi; /* Is it an Ansi hook? */
     KUNICODE_STRING ModuleName; /* Module name for global hooks */
     /* The process that set the hook, as it was then: the owner (head.pti) of a hook of a thread is that thread */
-    ULONG idInstaller;     /* its id */
-    ULONG InstallerLevel;  /* its mandatory level */
-    ULONG InstallerFlags;  /* HOOK_INSTALLER_SANDBOXED */
+    ULONG InstallerSession; /* its session */
+    ULONG InstallerLevel;   /* its mandatory level */
+    ULONG InstallerFlags;   /* HOOK_INSTALLER_* */
+    KPTRFIELD(PSID, InstallerSid); /* a hook of a thread of another process: the user of the process that set it */
 } HOOK, *PHOOK;
 
-#define HOOK_INSTALLER_SANDBOXED 0x1 /* an AppContainer or restricted token */
+#define HOOK_INSTALLER_SANDBOXED    0x1 /* an AppContainer or restricted token */
+#define HOOK_INSTALLER_SAME_PROCESS 0x2 /* set by the process of the hooked thread (a hook of a thread) */
+#define HOOK_INSTALLER_WOW64        0x4 /* a 32-bit process on a 64-bit system */
 
 typedef struct tagCLIPBOARDDATA
 {

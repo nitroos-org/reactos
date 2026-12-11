@@ -1334,6 +1334,11 @@ IntFreeHook(PHOOK Hook)
        ExFreePoolWithTag(Hook->ModuleName.Buffer, TAG_HOOK);
        Hook->ModuleName.Buffer = NULL;
     }
+    if (Hook->InstallerSid)
+    {
+       ExFreePoolWithTag(Hook->InstallerSid, TAG_HOOK);
+       Hook->InstallerSid = NULL;
+    }
     /* Close handle */
     UserDeleteObject(UserHMGetHandle(Hook), TYPE_HOOK);
 }
@@ -1489,6 +1494,51 @@ IntHookProcessSandboxed(PEPROCESS Process)
     return Sandboxed;
 }
 
+/* A copy (pool, TAG_HOOK) of the user SID of the primary token of a process, NULL if there is none or no memory */
+static
+PSID
+IntHookCopyUserSid(PEPROCESS Process)
+{
+    PACCESS_TOKEN Token = PsReferencePrimaryToken(Process);
+    PTOKEN_USER User = NULL;
+    PSID Sid = NULL;
+
+    if (Token && NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID*)&User)))
+    {
+        ULONG Length = RtlLengthSid(User->User.Sid);
+
+        Sid = ExAllocatePoolWithTag(PagedPool, Length, TAG_HOOK);
+        if (Sid && !NT_SUCCESS(RtlCopySid(Length, Sid, User->User.Sid)))
+        {
+            ExFreePoolWithTag(Sid, TAG_HOOK);
+            Sid = NULL;
+        }
+    }
+    if (User)
+        ExFreePool(User);
+    if (Token)
+        ObDereferenceObject(Token);
+    return Sid;
+}
+
+/* TRUE when the primary token of a process is of the user Sid */
+static
+BOOL
+IntHookProcessUserIs(PEPROCESS Process, PSID Sid)
+{
+    PACCESS_TOKEN Token = PsReferencePrimaryToken(Process);
+    PTOKEN_USER User = NULL;
+    BOOL Same = FALSE;
+
+    if (Token && NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID*)&User)))
+        Same = RtlEqualSid(User->User.Sid, Sid);
+    if (User)
+        ExFreePool(User);
+    if (Token)
+        ObDereferenceObject(Token);
+    return Same;
+}
+
 /* TRUE when the primary tokens of the two processes are of the same user */
 static
 BOOL
@@ -1527,8 +1577,8 @@ IntHookSameUser(PEPROCESS Process1, PEPROCESS Process2)
  * A global hook is called in threads of other processes, which is new: for it only the hook types the DLL of which was
  * measured to be loaded into the other processes are taken (WH_GETMESSAGE, WH_CALLWNDPROC, WH_CBT, WH_SHELL), into
  * processes of the same user, session and bitness, not csrss, system or protected ones. Windows also loads the DLL of
- * another user at the same level: not done (no decision for it yet). A thread hook was always called in the process
- * of its thread: it only takes the level rule.
+ * another user at the same level: not done (no decision for it yet). A hook of a thread set by another process takes
+ * the same rules (see IntHookMayRunIn).
  */
 static
 BOOL
@@ -1584,9 +1634,12 @@ IntHookCrossProcessAllowed(PHOOK Hook, PTHREADINFO ptiInstaller, PTHREADINFO pti
 /*
  * TRUE when the procedure of a hook may run in the thread pti, whichever way it is reached (the first hook of a chain,
  * CallNextHookEx). A global hook: the rules above with the thread that set it. A hook of a thread: its owner is the
- * hooked thread, the process that set it is the one recorded when it was set; it runs in another process only if that
- * process was of a level not below this one (measured on Windows: a lower one is accepted, never called) and not
- * sandboxed.
+ * hooked thread and it only ever runs in that thread; the process that set it is described by what was recorded
+ * when it was set (it may be gone): set by the process of the thread itself, the hook runs; set by another process,
+ * the same rules as for a global hook: that process was not sandboxed, of the same user, session and bitness, of a
+ * level not below this one (measured on Windows: a lower one is accepted, never called), and this is not a system,
+ * csrss or protected process nor a csrss or system thread. Windows also calls the hook of another user at the same
+ * level: refused here as for a global hook.
  */
 BOOL
 FASTCALL
@@ -1599,9 +1652,21 @@ IntHookMayRunIn(PHOOK Hook, PTHREADINFO pti)
     {
         PEPROCESS peCur = pti->ppi->peProcess;
 
-        if (Hook->idInstaller == HandleToUlong(PsGetProcessId(peCur)))
+        if (Hook->InstallerFlags & HOOK_INSTALLER_SAME_PROCESS)
             return TRUE;
         if (Hook->InstallerFlags & HOOK_INSTALLER_SANDBOXED)
+            return FALSE;
+        if (PsIsSystemProcess(peCur) || pti->ppi == PsGetProcessWin32Process(gpepCSRSS) || peCur->Protection != 0)
+            return FALSE;
+        if (pti->TIF_flags & (TIF_CSRSSTHREAD | TIF_SYSTEMTHREAD))
+            return FALSE;
+        if (PsGetProcessSessionId(peCur) != Hook->InstallerSession)
+            return FALSE;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        if ((peCur->Wow64Process != NULL) != !!(Hook->InstallerFlags & HOOK_INSTALLER_WOW64))
+            return FALSE;
+#endif
+        if (!Hook->InstallerSid || !IntHookProcessUserIs(peCur, Hook->InstallerSid))
             return FALSE;
         return Hook->InstallerLevel >= IntHookProcessLevel(peCur);
     }
@@ -2321,9 +2386,16 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
 
     Hook->ihmod   = (INT_PTR)Mod; // Module Index from atom table, Do this for now.
     Hook->HookId  = HookId;
-    Hook->idInstaller = HandleToUlong(PsGetCurrentProcessId());
+    Hook->InstallerSid = NULL;
+    Hook->InstallerSession = PsGetCurrentProcessSessionId();
     Hook->InstallerLevel = IntHookProcessLevel(PsGetCurrentProcess());
     Hook->InstallerFlags = IntHookProcessSandboxed(PsGetCurrentProcess()) ? HOOK_INSTALLER_SANDBOXED : 0;
+    if (ptiHook->ppi == pti->ppi)
+        Hook->InstallerFlags |= HOOK_INSTALLER_SAME_PROCESS;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    if (PsGetCurrentProcess()->Wow64Process != NULL)
+        Hook->InstallerFlags |= HOOK_INSTALLER_WOW64;
+#endif
     Hook->rpdesk  = ptiHook->rpdesk;
     Hook->phkNext = NULL; /* Dont use as a chain! Use link lists for chaining. */
     Hook->Proc    = HookProc;
@@ -2396,6 +2468,19 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
     }
 
     RtlInitUnicodeString(&Hook->ModuleName, NULL);
+
+    /* A hook of a thread of another process outlives the process that set it: its user is kept for the calls (a hook
+       without it is never called in that thread, see IntHookMayRunIn) */
+    if (ThreadId && ptiHook->ppi != pti->ppi)
+    {
+       Hook->InstallerSid = IntHookCopyUserSid(PsGetCurrentProcess());
+       if (!Hook->InstallerSid)
+       {
+          IntRemoveHook(Hook);
+          EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+          goto Cleanup; // Return NULL
+       }
+    }
 
     if (Mod)
     {
