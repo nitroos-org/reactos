@@ -832,7 +832,12 @@ GetVolumePathNameW(IN LPCWSTR lpszFileName,
          * volume name which is not a valid DOS volume
          * A valid DOS name always starts with \\
          */
-        if (VolumeNameBuf[0] != UNICODE_NULL && (FullPath.Buffer[0] != L'\\' || FullPath.Buffer[1] != L'\\'))
+        /* A junction whose target is a directory (\??\C:\dir\), not a volume: the volume of the path is the one of
+         * the drive it is on, found by going up the path (Windows 10 returns "C:\" for C:\junction\file), so the
+         * target must not be looked up as the name of another volume (that returned "\\?\C:\") */
+        if (VolumeNameBuf[0] != UNICODE_NULL && (FullPath.Buffer[0] != L'\\' || FullPath.Buffer[1] != L'\\') &&
+            !(VolumeNameBuf[0] == L'\\' && VolumeNameBuf[1] == L'?' && VolumeNameBuf[2] == L'?' && VolumeNameBuf[3] == L'\\' &&
+              VolumeNameBuf[5] == L':' && VolumeNameBuf[6] == L'\\' && VolumeNameBuf[7] != UNICODE_NULL))
         {
             CHAR RootPathName[4];
 

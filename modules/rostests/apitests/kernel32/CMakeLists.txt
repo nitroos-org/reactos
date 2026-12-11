@@ -313,6 +313,7 @@ list(APPEND SOURCE
     ThreadTimesTimerResolution.c
     TunnelCache.c
     VolumeMountPoint.c
+    GetVolumePathNameJunction.c
     TzPrivilegedWriter.c
     TzSetPrivilege.c
     UEFIFirmware.c
