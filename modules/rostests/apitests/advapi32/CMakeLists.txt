@@ -74,6 +74,7 @@ list(APPEND SOURCE
     KeyCreateIntegrity.c
     OpenThreadTokenLeak.c
     Hash.c
+    CryptSimd.c
     HKEY_CLASSES_ROOT.c
     GetUserNameImpersonated.c
     IsTextUnicode.c
