@@ -503,6 +503,14 @@ static RPC_STATUS check_interface_access(RpcConnection *conn, RpcServerInterface
     WARN("remote client refused by a local-only interface %s\n", debugstr_guid(&sif->If->InterfaceId.SyntaxGUID));
     return RPC_S_ACCESS_DENIED;
   }
+  /* A caller whose security exchange is still going on (SPNEGO completes in an alter_context after the bind) is not yet
+   * authenticated, and it is not a caller without authentication either: it is refused until the exchange is complete
+   * (as the receive path already does for a request), and served as authenticated once it is. */
+  if (conn->AuthInfo && SecIsValidHandle(&conn->AuthInfo->cred) && !conn->auth_complete)
+  {
+    WARN("call before the end of the security exchange refused by %s\n", debugstr_guid(&sif->If->InterfaceId.SyntaxGUID));
+    return RPC_S_ACCESS_DENIED;
+  }
   /* a caller that set no authentication over a named pipe or TCP: the verdict is not kept (Windows asks for every call) */
   if (!conn->AuthInfo && strcmp(rpcrt4_conn_get_name(conn), "ncalrpc"))
   {
