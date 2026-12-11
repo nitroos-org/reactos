@@ -1,5 +1,5 @@
 
-add_executable(winhttp_apitest WinHttpOpen.c WinHttpRequest.c WinHttpCloseStress.c WinHttpNetconnReaders.c testlist.c)
+add_executable(winhttp_apitest WinHttpOpen.c WinHttpRequest.c WinHttpCloseStress.c WinHttpNetconnReaders.c WinHttpCloseBlocked.c testlist.c)
 target_link_libraries(winhttp_apitest wine uuid)
 set_module_type(winhttp_apitest win32cui)
 #add_delay_importlibs(winhttp_apitest winhttp)
