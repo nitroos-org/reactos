@@ -1,0 +1,31 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     Test list for appx_apitest
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+#define STANDALONE
+#include <apitest.h>
+
+extern void func_AppxTrust(void);
+extern void func_AppxPackageRules(void);
+extern void func_AppxProvision(void);
+extern void func_AppxRunning(void);
+extern void func_AppxAsync(void);
+extern void func_AppxNames(void);
+extern void func_AppxHold(void);
+extern void func_AppxWorker(void);
+
+const struct test winetest_testlist[] =
+{
+    { "AppxTrust", func_AppxTrust },
+    { "AppxPackageRules", func_AppxPackageRules },
+    { "AppxProvision", func_AppxProvision },
+    { "AppxRunning", func_AppxRunning },
+    { "AppxAsync", func_AppxAsync },
+    { "AppxNames", func_AppxNames },
+    { "AppxHold", func_AppxHold },
+    { "AppxWorker", func_AppxWorker },
+    { 0, 0 }
+};
