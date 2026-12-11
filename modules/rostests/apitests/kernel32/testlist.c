@@ -80,6 +80,7 @@ extern void func_ConsoleDisplayMode(void);
 extern void func_ConsoleKeyShortcuts(void);
 extern void func_ConsoleQuickEdit(void);
 extern void func_ConsoleViewFollow(void);
+extern void func_ConsoleViewWithinLargest(void);
 extern void func_ConsoleFramebufferCommit(void);
 extern void func_ConsoleVirtualTerminal(void);
 extern void func_ConsoleVirtualTerminalInput(void);
@@ -431,6 +432,7 @@ const struct test winetest_testlist[] =
     { "ConsoleKeyShortcuts",         func_ConsoleKeyShortcuts },
     { "ConsoleQuickEdit",            func_ConsoleQuickEdit },
     { "ConsoleViewFollow",           func_ConsoleViewFollow },
+    { "ConsoleViewWithinLargest",    func_ConsoleViewWithinLargest },
     { "ConsoleFramebufferCommit",    func_ConsoleFramebufferCommit },
     { "ConsoleVirtualTerminal",      func_ConsoleVirtualTerminal },
     { "ConsoleVirtualTerminalInput", func_ConsoleVirtualTerminalInput },

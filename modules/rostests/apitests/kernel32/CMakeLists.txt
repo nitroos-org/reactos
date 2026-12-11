@@ -71,6 +71,7 @@ list(APPEND SOURCE
     ConsoleKeyShortcuts.c
     ConsoleQuickEdit.c
     ConsoleViewFollow.c
+    ConsoleViewWithinLargest.c
     ConsoleFramebufferCommit.c
     ConsoleVirtualTerminal.c
     ConsoleVirtualTerminalInput.c
