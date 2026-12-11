@@ -271,6 +271,9 @@ struct _ETHREAD;
  * successor snapshot in phkNext instead of dereferencing stale/freed pool
  * (ASTRA-hook-nexthook-uaf). */
 #define HOOK_FLAG_REMOVED 0x00000001
+/* A hook of a thread (set with a thread id): the last one of its chain goes on into the global hooks when it calls
+ * CallNextHookEx, so user32 asks win32k even when the hook has no successor of its own */
+#define HOOK_FLAG_THREAD  0x00000002
 
 typedef struct tagHOOK
 {
@@ -287,7 +290,16 @@ typedef struct tagHOOK
     KFIELD(HOOKPROC, Proc); /* Hook function */
     BOOLEAN Ansi; /* Is it an Ansi hook? */
     KUNICODE_STRING ModuleName; /* Module name for global hooks */
+    /* The process that set the hook, as it was then: the owner (head.pti) of a hook of a thread is that thread */
+    ULONG InstallerSession; /* its session */
+    ULONG InstallerLevel;   /* its mandatory level */
+    ULONG InstallerFlags;   /* HOOK_INSTALLER_* */
+    KPTRFIELD(PSID, InstallerSid); /* a hook of a thread of another process: the user of the process that set it */
 } HOOK, *PHOOK;
+
+#define HOOK_INSTALLER_SANDBOXED    0x1 /* an AppContainer or restricted token */
+#define HOOK_INSTALLER_SAME_PROCESS 0x2 /* set by the process of the hooked thread (a hook of a thread) */
+#define HOOK_INSTALLER_WOW64        0x4 /* a 32-bit process on a 64-bit system */
 
 typedef struct tagCLIPBOARDDATA
 {
