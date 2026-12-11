@@ -241,6 +241,51 @@ static DWORD WINAPI worker(void *param)
     return 0;
 }
 
+/* Windows 10 (measured): WinHttpWebSocketCompleteUpgrade on a request that was never sent, one whose send failed and one answered
+ * with 200 instead of 101 returns NULL with ERROR_INVALID_OPERATION */
+static void test_upgrade_errors(void)
+{
+    HINTERNET session, connect, request, sock;
+    DWORD error;
+    BOOL ret;
+    int pass;
+
+    session = WinHttpOpen(L"upgrade-errors", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
+    ok(session != NULL, "WinHttpOpen: %lu\n", GetLastError());
+    WinHttpSetTimeouts(session, 3000, 3000, 3000, 3000);
+    for (pass = 0; pass < 3; pass++)
+    {
+        /* 0: never sent; 1: sent to a port nobody listens on; 2: answered 200 by the local server */
+        connect = WinHttpConnect(session, L"127.0.0.1", pass == 1 ? 1 : server_port, 0);
+        ok(connect != NULL, "pass %d: WinHttpConnect: %lu\n", pass, GetLastError());
+        request = WinHttpOpenRequest(connect, L"GET", L"/ok", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+        ok(request != NULL, "pass %d: WinHttpOpenRequest: %lu\n", pass, GetLastError());
+        ret = WinHttpSetOption(request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0);
+        ok(ret, "pass %d: UPGRADE_TO_WEB_SOCKET: %lu\n", pass, GetLastError());
+        if (pass)
+        {
+            ret = WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+            if (pass == 1)
+                ok(!ret, "pass 1: the send to a closed port worked\n");
+            else
+            {
+                ok(ret, "pass 2: WinHttpSendRequest: %lu\n", GetLastError());
+                ret = WinHttpReceiveResponse(request, NULL);
+                ok(ret, "pass 2: WinHttpReceiveResponse: %lu\n", GetLastError());
+            }
+        }
+        SetLastError(0xdeadbeef);
+        sock = WinHttpWebSocketCompleteUpgrade(request, 0);
+        error = GetLastError();
+        ok(sock == NULL, "pass %d: the upgrade worked\n", pass);
+        ok(error == ERROR_INVALID_OPERATION, "pass %d: error %lu, expected ERROR_INVALID_OPERATION\n", pass, error);
+        if (sock) WinHttpCloseHandle(sock);
+        WinHttpCloseHandle(request);
+        WinHttpCloseHandle(connect);
+    }
+    WinHttpCloseHandle(session);
+}
+
 START_TEST(WinHttpNetconnReaders)
 {
     HANDLE threads[4];
@@ -256,6 +301,7 @@ START_TEST(WinHttpNetconnReaders)
         return;
     }
     Sleep(200);
+    test_upgrade_errors();
     GetProcessHandleCount(GetCurrentProcess(), &before);
     start = GetTickCount();
     for (i = 0; i < 4; i++) threads[i] = CreateThread(NULL, 0, worker, (void *)(ULONG_PTR)(i + 1), 0, NULL);
