@@ -29,6 +29,9 @@
 #include "winbase.h"
 #include "winerror.h"
 #include "winuser.h"
+#include "winsock2.h"
+#include "ws2tcpip.h"
+#include "iphlpapi.h"
 
 #include "rpc.h"
 #include "rpcndr.h"
@@ -61,7 +64,8 @@ DWORD RPCRT4_GetHeaderSize(const RpcPktHdr *Header)
     sizeof(Header->request), 0, sizeof(Header->response),
     sizeof(Header->fault), 0, 0, 0, 0, 0, 0, 0, sizeof(Header->bind),
     sizeof(Header->bind_ack), sizeof(Header->bind_nack),
-    0, 0, sizeof(Header->auth3), 0, 0, 0, sizeof(Header->http)
+    /* alter_context and alter_context_resp have the layout of bind and bind_ack */
+    sizeof(Header->bind), sizeof(Header->bind_ack), sizeof(Header->auth3), 0, 0, 0, sizeof(Header->http)
   };
   ULONG ret = 0;
 
@@ -817,7 +821,7 @@ RPC_STATUS RPCRT4_SendWithAuth(RpcConnection *Connection, RpcPktHdr *Header,
     {
       RpcAuthVerifier *auth_hdr = (RpcAuthVerifier *)&pkt[Header->common.frag_len - alen];
 
-      auth_hdr->auth_type = Connection->AuthInfo->AuthnSvc;
+      auth_hdr->auth_type = rpcrt4_wire_authn_svc(Connection);
       auth_hdr->auth_level = Connection->AuthInfo->AuthnLevel;
       auth_hdr->auth_pad_length = auth_pad_len;
       auth_hdr->auth_reserved = 0;
@@ -858,6 +862,59 @@ write:
 
   RPCRT4_SetThreadCurrentConnection(NULL);
   return RPC_S_OK;
+}
+
+NTSYSAPI NTSTATUS WINAPI RtlIpv4StringToAddressA(const char *str, BOOLEAN strict, const char **terminator, void *address);
+NTSYSAPI NTSTATUS WINAPI RtlIpv6StringToAddressA(const char *str, const char **terminator, void *address);
+
+/* Is the network address of a binding this machine: no address, localhost, a name of this computer, a loopback address
+ * or an address of one of its adapters. A name that only resolves to one of them (a hosts entry, DNS) is not recognised. */
+static BOOL rpcrt4_address_is_local(const char *addr)
+{
+    static const COMPUTER_NAME_FORMAT formats[] = { ComputerNameNetBIOS, ComputerNameDnsHostname, ComputerNameDnsFullyQualified };
+    BYTE ip[16];
+    const char *term;
+    BOOL v6, found = FALSE;
+    unsigned int i;
+
+    if (!addr || !*addr || !strcmp(addr, ".") || !_stricmp(addr, "localhost"))
+        return TRUE;
+    while (*addr == '\\') addr++;  /* \\name of a named pipe */
+    for (i = 0; i < ARRAY_SIZE(formats); i++)
+    {
+        char name[256];
+        DWORD size = sizeof(name);
+        if (GetComputerNameExA(formats[i], name, &size) && !_stricmp(name, addr))
+            return TRUE;
+    }
+    v6 = strchr(addr, ':') != NULL;
+    if (v6 ? RtlIpv6StringToAddressA(addr, &term, ip) : RtlIpv4StringToAddressA(addr, TRUE, &term, ip))
+        return FALSE;
+    if (v6 ? !memcmp(ip, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\1", 16) : ip[0] == 127)
+        return TRUE;
+    {
+        ULONG size = 0;
+        IP_ADAPTER_ADDRESSES *list, *a;
+        IP_ADAPTER_UNICAST_ADDRESS *u;
+        const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+
+        GetAdaptersAddresses(AF_UNSPEC, flags, NULL, NULL, &size);
+        if (!size || !(list = malloc(size))) return FALSE;
+        if (!GetAdaptersAddresses(AF_UNSPEC, flags, NULL, list, &size))
+        {
+            for (a = list; a && !found; a = a->Next)
+                for (u = a->FirstUnicastAddress; u && !found; u = u->Next)
+                {
+                    const SOCKADDR *sa = u->Address.lpSockaddr;
+                    if (v6 && sa->sa_family == AF_INET6)
+                        found = !memcmp(&((const SOCKADDR_IN6 *)sa)->sin6_addr, ip, 16);
+                    else if (!v6 && sa->sa_family == AF_INET)
+                        found = !memcmp(&((const SOCKADDR_IN *)sa)->sin_addr, ip, 4);
+                }
+        }
+        free(list);
+    }
+    return found;
 }
 
 /***********************************************************************
@@ -916,11 +973,8 @@ RPC_STATUS RPCRT4_default_authorize(RpcConnection *conn, BOOL first_time,
                                 &inp_desc, context_req, SECURITY_NETWORK_DREP,
                                 &conn->ctx,
                                 &out_desc, &conn->attr, &conn->exp);
-      if (r == SEC_E_OK || r == SEC_I_COMPLETE_NEEDED)
-      {
-          /* authorisation done, so nothing more to send */
-          out.cbBuffer = 0;
-      }
+      /* A package may finish with a token for the client (SPNEGO's accept-completed and mechListMIC): it is kept;
+       * the caller sends it when the client's message has a reply (alter_context_resp) */
   }
   else
   {
@@ -932,9 +986,23 @@ RPC_STATUS RPCRT4_default_authorize(RpcConnection *conn, BOOL first_time,
       else if (conn->AuthInfo->AuthnLevel == RPC_C_AUTHN_LEVEL_PKT_PRIVACY)
           context_req |= ISC_REQ_CONFIDENTIALITY | ISC_REQ_INTEGRITY;
 
+      const WCHAR *target = NULL;
+      WCHAR remote[256];
+
+      /* No principal name set by the application: Windows' client sends raw NTLM (three legs) with the caller's own
+       * credentials to a server on another machine and SPNEGO (four legs) to one on this machine (measured, S1-S3 of
+       * orameas15). The rule here is that measured outcome, not a claim about how Windows builds its target: a server
+       * on another machine is named to the package by its network address, which makes Negotiate choose NTLM. */
+      if (first_time)
+      {
+          target = conn->AuthInfo->server_principal_name;
+          if (!target && conn->NetworkAddr && !rpcrt4_address_is_local(conn->NetworkAddr) &&
+              MultiByteToWideChar(CP_ACP, 0, conn->NetworkAddr, -1, remote, ARRAY_SIZE(remote)))
+              target = remote;
+      }
       r = InitializeSecurityContextW(&conn->AuthInfo->cred,
                                      first_time ? NULL: &conn->ctx,
-                                     first_time ? conn->AuthInfo->server_principal_name : NULL,
+                                     (SEC_WCHAR *)target,
                                      context_req, 0, SECURITY_NETWORK_DREP,
                                      first_time ? NULL : &inp_desc, 0, &conn->ctx,
                                      &out_desc, &conn->attr, &conn->exp);
@@ -944,6 +1012,11 @@ RPC_STATUS RPCRT4_default_authorize(RpcConnection *conn, BOOL first_time,
       WARN("InitializeSecurityContext failed with error 0x%08lx\n", r);
       goto failed;
   }
+
+  /* Negotiate that chose raw NTLM (a target that is not this machine) goes on the wire as NTLMSSP, as on Windows */
+  if (!conn->server && first_time && conn->AuthInfo->AuthnSvc == RPC_C_AUTHN_GSS_NEGOTIATE &&
+      out.cbBuffer >= 8 && !memcmp(out.pvBuffer, "NTLMSSP", 8))
+      conn->wire_authn_svc = RPC_C_AUTHN_WINNT;
 
   TRACE("r = 0x%08lx, attr = 0x%08lx\n", r, conn->attr);
   continue_needed = ((r == SEC_I_CONTINUE_NEEDED) ||
@@ -983,11 +1056,99 @@ failed:
   return ERROR_ACCESS_DENIED; /* FIXME: is this correct? */
 }
 
+/* The package needs one more leg after the bind_ack (SPNEGO: the AUTHENTICATE and the client's mechListMIC go out, the
+ * server's accept-completed comes back): the token goes in an alter_context of the same presentation context, and
+ * the alter_context_resp brings the server's last token, which must complete the exchange */
+static RPC_STATUS RPCRT4_ClientAlterContextAuth(RpcConnection *conn, const unsigned char *token, unsigned int token_len,
+                                                ULONG AssocGroupId, const RPC_SYNTAX_IDENTIFIER *InterfaceId,
+                                                const RPC_SYNTAX_IDENTIFIER *TransferSyntax)
+{
+  RpcPktHdr *hdr, *resp_hdr = NULL;
+  RPC_MESSAGE msg;
+  RPC_STATUS status;
+  unsigned char *auth_data = NULL, *out_buffer = NULL;
+  ULONG auth_length = 0, addr_len;
+  unsigned int out_len = 0;
+  const RpcResultList *results;
+
+  hdr = RPCRT4_BuildBindHeader(NDR_LOCAL_DATA_REPRESENTATION, RPC_MAX_PACKET_SIZE, RPC_MAX_PACKET_SIZE, AssocGroupId,
+                               InterfaceId, TransferSyntax);
+  if (!hdr) return RPC_S_OUT_OF_RESOURCES;
+  hdr->common.ptype = PKT_ALTER_CONTEXT;
+  status = RPCRT4_SendWithAuth(conn, hdr, NULL, 0, token, token_len);
+  free(hdr);
+  if (status != RPC_S_OK) return status;
+
+  memset(&msg, 0, sizeof(msg));
+  status = RPCRT4_ReceiveWithAuth(conn, &resp_hdr, &msg, &auth_data, &auth_length);
+  if (status != RPC_S_OK) return status;
+
+  if (resp_hdr->common.ptype != PKT_ALTER_CONTEXT_RESP)
+  {
+    WARN("packet type %u in answer to alter_context\n", resp_hdr->common.ptype);
+    status = (resp_hdr->common.ptype == PKT_FAULT) ? RPC_S_ACCESS_DENIED : RPC_S_PROTOCOL_ERROR;
+    goto done;
+  }
+
+  /* the server's data is checked against the length that came: secondary address, padding, one accepted result */
+  if (msg.BufferLength < FIELD_OFFSET(RpcAddressString, string[0]))
+  {
+    status = RPC_S_PROTOCOL_ERROR;
+    goto done;
+  }
+  addr_len = ROUND_UP(FIELD_OFFSET(RpcAddressString, string[((RpcAddressString *)msg.Buffer)->length]), 4);
+  if (msg.BufferLength < addr_len || msg.BufferLength - addr_len < FIELD_OFFSET(RpcResultList, results[1]))
+  {
+    status = RPC_S_PROTOCOL_ERROR;
+    goto done;
+  }
+  results = (const RpcResultList *)((unsigned char *)msg.Buffer + addr_len);
+  if (results->num_results != 1 || results->results[0].result != RESULT_ACCEPT)
+  {
+    WARN("alter_context refused (%u results, result %u)\n", results->num_results, results->results[0].result);
+    status = RPC_S_CALL_FAILED_DNE;
+    goto done;
+  }
+
+  /* the server's token goes to the package, which checks it (the mechListMIC of SPNEGO) */
+  if (!auth_length)
+  {
+    WARN("alter_context_resp without the token of the exchange\n");
+    status = RPC_S_PROTOCOL_ERROR;
+    goto done;
+  }
+  status = rpcrt4_conn_authorize(conn, FALSE, auth_data + sizeof(RpcAuthVerifier), auth_length, NULL, &out_len);
+  if (status != RPC_S_OK) goto done;
+  out_buffer = malloc(out_len);
+  if (!out_buffer)
+  {
+    status = RPC_S_OUT_OF_RESOURCES;
+    goto done;
+  }
+  status = rpcrt4_conn_authorize(conn, FALSE, auth_data + sizeof(RpcAuthVerifier), auth_length, out_buffer, &out_len);
+  if (status != RPC_S_OK) goto done;
+  /* there is no further leg: the exchange must be complete now, with nothing left to send */
+  if (!conn->auth_complete || out_len)
+  {
+    WARN("the exchange is not complete after alter_context_resp (%u bytes left)\n", out_len);
+    status = RPC_S_SEC_PKG_ERROR;
+  }
+
+done:
+  free(out_buffer);
+  I_RpcFree(msg.Buffer);
+  free(resp_hdr);
+  free(auth_data);
+  return status;
+}
+
 /***********************************************************************
  *           RPCRT4_ClientConnectionAuth (internal)
  */
 RPC_STATUS RPCRT4_ClientConnectionAuth(RpcConnection* conn, BYTE *challenge,
-                                       ULONG count)
+                                       ULONG count, ULONG AssocGroupId,
+                                       const RPC_SYNTAX_IDENTIFIER *InterfaceId,
+                                       const RPC_SYNTAX_IDENTIFIER *TransferSyntax)
 {
   RpcPktHdr *resp_hdr;
   RPC_STATUS status;
@@ -1001,7 +1162,18 @@ RPC_STATUS RPCRT4_ClientConnectionAuth(RpcConnection* conn, BYTE *challenge,
   out_buffer = malloc(out_len);
   if (!out_buffer) return RPC_S_OUT_OF_RESOURCES;
   status = rpcrt4_conn_authorize(conn, FALSE, challenge, count, out_buffer, &out_len);
-  if (status) return status;
+  if (status)
+  {
+    free(out_buffer);
+    return status;
+  }
+
+  if (!conn->auth_complete && out_len && SecIsValidHandle(&conn->ctx))
+  {
+    status = RPCRT4_ClientAlterContextAuth(conn, out_buffer, out_len, AssocGroupId, InterfaceId, TransferSyntax);
+    free(out_buffer);
+    return status;
+  }
 
   resp_hdr = RPCRT4_BuildAuthHeader(NDR_LOCAL_DATA_REPRESENTATION);
 
@@ -1054,6 +1226,7 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
             CredHandle cred;
             TimeStamp exp;
             ULONG max_token;
+            ULONG wire_svc = 0;
 
             if (!strcmp(rpcrt4_conn_get_name(conn), "ncalrpc"))
             {
@@ -1076,8 +1249,17 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
                 }
             }
             else
+            {
                 status = RPCRT4_ServerGetRegisteredAuthInfo(
                     auth_data_in->auth_type, &cred, &exp, &max_token);
+                if (status == RPC_S_UNKNOWN_AUTHN_SERVICE && auth_data_in->auth_type == RPC_C_AUTHN_WINNT)
+                {
+                    /* a client that goes to NTLM through Negotiate names NTLMSSP on the wire: a server that
+                     * registered only Negotiate answers it with that package and reports NTLMSSP */
+                    status = RPCRT4_ServerGetRegisteredAuthInfo(RPC_C_AUTHN_GSS_NEGOTIATE, &cred, &exp, &max_token);
+                    if (status == RPC_S_OK) wire_svc = RPC_C_AUTHN_WINNT;
+                }
+            }
             if (status != RPC_S_OK)
             {
                 ERR("unknown authentication service %u\n", auth_data_in->auth_type);
@@ -1085,7 +1267,7 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
             }
 
             status = RpcAuthInfo_Create(auth_data_in->auth_level,
-                                        auth_data_in->auth_type, cred, exp,
+                                        wire_svc ? RPC_C_AUTHN_GSS_NEGOTIATE : auth_data_in->auth_type, cred, exp,
                                         max_token, NULL, &conn->AuthInfo);
             if (status != RPC_S_OK)
             {
@@ -1096,6 +1278,7 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
 
             /* FIXME: should auth_data_in->auth_context_id be checked in the !start case? */
             conn->auth_context_id = auth_data_in->auth_context_id;
+            conn->wire_authn_svc = wire_svc;
         }
     }
 
@@ -1123,7 +1306,13 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
         return status;
     }
 
-    if (out_size && !auth_length_out)
+    if (out_size && !auth_length_out && conn->auth_complete)
+    {
+        /* auth3 has no reply: the last token of a complete exchange cannot reach the client */
+        TRACE("dropping the last token (%u bytes) of a complete exchange\n", out_size);
+        free(out_buffer);
+    }
+    else if (out_size && !auth_length_out)
     {
         ERR("expected authentication to be complete but SSP returned data of "
             "%u bytes to be sent back to client\n", out_size);
@@ -1249,7 +1438,23 @@ RPC_STATUS RPCRT4_default_inquire_auth_client(
         if (conn->AuthInfo->server_principal_name && !*server_princ_name) return ERROR_OUTOFMEMORY;
     }
     if (authn_level) *authn_level = conn->AuthInfo->AuthnLevel;
-    if (authn_svc) *authn_svc = conn->AuthInfo->AuthnSvc;
+    if (authn_svc)
+    {
+        *authn_svc = rpcrt4_wire_authn_svc(conn);
+        /* measured on Windows: a server reports NTLMSSP for every Negotiate call whose package is NTLM, whatever the
+         * wire carried (SPNEGO to the same machine as well) */
+        if (*authn_svc == RPC_C_AUTHN_GSS_NEGOTIATE && SecIsValidHandle(&conn->ctx))
+        {
+            SecPkgContext_NegotiationInfoW nego;
+
+            memset(&nego, 0, sizeof(nego));
+            if (QueryContextAttributesW(&conn->ctx, SECPKG_ATTR_NEGOTIATION_INFO, &nego) == SEC_E_OK && nego.PackageInfo)
+            {
+                if (nego.PackageInfo->wRPCID == RPC_C_AUTHN_WINNT) *authn_svc = RPC_C_AUTHN_WINNT;
+                FreeContextBuffer(nego.PackageInfo);
+            }
+        }
+    }
     if (authz_svc)
     {
         FIXME("authorization service not implemented\n");

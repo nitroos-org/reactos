@@ -558,7 +558,7 @@ done:
     free(r);
 }
 
-/* raw NTLM where Windows uses it: explicit credentials without a hint; and DCE style (rpcrt4) here */
+/* raw NTLM where Windows uses it: explicit credentials without a hint */
 static void test_raw(CredHandle *cc, CredHandle *sc, ULONG creq, ULONG sreq, const char *what)
 {
     run_t *r = calloc(1, sizeof(*r));
@@ -578,6 +578,83 @@ static void test_raw(CredHandle *cc, CredHandle *sc, ULONG creq, ULONG sreq, con
     ok(st == SEC_E_OK && ni.NegotiationState == SECPKG_NEGOTIATION_COMPLETE, "%s: state 0x%08lx %lu\n", what,
        (unsigned long)st, ni.NegotiationState);
     if (st == SEC_E_OK) FreeContextBuffer(ni.PackageInfo);
+    run_free(r);
+    free(r);
+}
+
+/* the two contexts of a DCE style exchange work together: signatures and sealed messages go through, an altered one
+ * does not */
+static void dce_messages(CtxtHandle *a, CtxtHandle *b, BOOL seal, const char *what)
+{
+    BYTE data[48], plain[48], sig[16];
+    SecBuffer bufs[2];
+    SecBufferDesc d = { SECBUFFER_VERSION, 2, bufs };
+    SECURITY_STATUS st;
+    ULONG qop, i;
+
+    for (i = 0; i < 3; i++)
+    {
+        memset(data, 'a' + i, sizeof(data));
+        bufs[0].BufferType = SECBUFFER_DATA; bufs[0].pvBuffer = data; bufs[0].cbBuffer = sizeof(data);
+        bufs[1].BufferType = SECBUFFER_TOKEN; bufs[1].pvBuffer = sig; bufs[1].cbBuffer = sizeof(sig);
+        st = MakeSignature(a, 0, &d, 0);
+        ok(st == SEC_E_OK, "%s: MakeSignature %lu: 0x%08lx\n", what, i, (unsigned long)st);
+        st = VerifySignature(b, &d, 0, &qop);
+        ok(st == SEC_E_OK, "%s: VerifySignature %lu: 0x%08lx\n", what, i, (unsigned long)st);
+    }
+    st = MakeSignature(a, 0, &d, 0);
+    data[1] ^= 1;
+    st = VerifySignature(b, &d, 0, &qop);
+    ok(st == SEC_E_MESSAGE_ALTERED, "%s: altered message: 0x%08lx\n", what, (unsigned long)st);
+    if (!seal) return;
+    for (i = 0; i < 3; i++)
+    {
+        memset(data, 'A' + i, sizeof(data));
+        memcpy(plain, data, sizeof(data));
+        bufs[0].BufferType = SECBUFFER_DATA; bufs[0].pvBuffer = data; bufs[0].cbBuffer = sizeof(data);
+        bufs[1].BufferType = SECBUFFER_TOKEN; bufs[1].pvBuffer = sig; bufs[1].cbBuffer = sizeof(sig);
+        st = EncryptMessage(a, 0, &d, 0);
+        ok(st == SEC_E_OK, "%s: EncryptMessage %lu: 0x%08lx\n", what, i, (unsigned long)st);
+        st = DecryptMessage(b, &d, 0, &qop);
+        ok(st == SEC_E_OK, "%s: DecryptMessage %lu: 0x%08lx\n", what, i, (unsigned long)st);
+        ok(!memcmp(data, plain, sizeof(data)), "%s: not restored\n", what);
+    }
+}
+
+/* DCE style (rpcrt4) with the caller's own credentials and no hint: SPNEGO in four legs, as Windows (measured); the
+ * fourth token, the server's accept-completed, is what completes the client */
+static void test_dce(CredHandle *cc, CredHandle *sc, ULONG creq, ULONG sreq, BOOL seal)
+{
+    run_t *r = calloc(1, sizeof(*r));
+    SecPkgContext_NegotiationInfoW ni;
+    SECURITY_STATUS st;
+    init_fields fi;
+    char what[64];
+
+    sprintf(what, "DCE style 0x%lx", creq);
+    r->cc = cc; r->sc = sc; r->creq = creq; r->sreq = sreq; r->mutate_index = -1;
+    run_exchange(r);
+    ok(r->cst == SEC_E_OK && r->sst == SEC_E_OK, "%s: client 0x%08lx server 0x%08lx\n", what, (unsigned long)r->cst,
+       (unsigned long)r->sst);
+    ok(r->n == 4, "%s: %d tokens\n", what, r->n);
+    if (r->n >= 1)
+    {
+        ok(r->tok[0][0] == 0x60 && memcmp(r->tok[0], "NTLMSSP", 7), "%s: the first token is not SPNEGO (0x%02x)\n",
+           what, r->tok[0][0]);
+        ok(parse_init(r->tok[0], r->len[0], &fi) && fi.mech_count >= 1 && fi.first_is_ntlm, "%s: init shape\n", what);
+    }
+    if (r->n >= 3) ok(r->st[2] == SEC_I_CONTINUE_NEEDED, "%s: client leg 2 0x%08lx\n", what, (unsigned long)r->st[2]);
+    if (r->n >= 4) ok(r->st[3] == SEC_E_OK, "%s: server leg 2 0x%08lx\n", what, (unsigned long)r->st[3]);
+    if (r->n == 4)
+    {
+        memset(&ni, 0, sizeof(ni));
+        st = QueryContextAttributesW(&r->cctx, SECPKG_ATTR_NEGOTIATION_INFO, &ni);
+        ok(st == SEC_E_OK && ni.NegotiationState == SECPKG_NEGOTIATION_COMPLETE, "%s: client state 0x%08lx %lu\n",
+           what, (unsigned long)st, ni.NegotiationState);
+        if (st == SEC_E_OK) FreeContextBuffer(ni.PackageInfo);
+        dce_messages(&r->cctx, &r->sctx, seal, what);
+        dce_messages(&r->sctx, &r->cctx, seal, what);
+    }
     run_free(r);
     free(r);
 }
@@ -941,6 +1018,56 @@ static void test_mixed(CredHandle *sc)
     free(r);
 }
 
+/* The first token of Negotiate by the target name (Windows 10, measured: orameas15 S1): the caller's own credentials give SPNEGO
+ * for no target or host/<this machine> and raw NTLM for another machine's host/ or RPCSS/ name, a bare name or an IP literal;
+ * explicit credentials give raw NTLM for every target. */
+static void test_target_choice(CredHandle *own, CredHandle *explicit_cred)
+{
+    WCHAR me[64], bare[2 * 64], hostme[2 * 64];
+    DWORD size = ARRAYSIZE(me);
+    struct { const WCHAR *target; BOOL own_spnego; } rows[7];
+    ULONG i, n = 0, cred;
+
+    if (!GetComputerNameExW(ComputerNameNetBIOS, me, &size)) return;
+    wcscpy(bare, me);
+    wcscpy(hostme, L"host/");
+    wcscat(hostme, me);
+    rows[n].target = NULL; rows[n++].own_spnego = TRUE;
+    rows[n].target = hostme; rows[n++].own_spnego = TRUE;
+    rows[n].target = L"host/NITROOTHER"; rows[n++].own_spnego = FALSE;
+    rows[n].target = L"RPCSS/NITROOTHER"; rows[n++].own_spnego = FALSE;
+    rows[n].target = L"NITROOTHER"; rows[n++].own_spnego = FALSE;
+    rows[n].target = L"192.0.2.7"; rows[n++].own_spnego = FALSE;
+    rows[n].target = bare; rows[n++].own_spnego = FALSE;
+    for (cred = 0; cred < 2; cred++)
+    {
+        for (i = 0; i < n; i++)
+        {
+            BYTE buffer[16384];
+            SecBuffer ob;
+            SecBufferDesc od;
+            CtxtHandle ctx;
+            TimeStamp ts;
+            ULONG attr = 0;
+            BOOL spnego;
+            SECURITY_STATUS st;
+
+            ob.BufferType = SECBUFFER_TOKEN; ob.pvBuffer = buffer; ob.cbBuffer = sizeof(buffer);
+            od.ulVersion = SECBUFFER_VERSION; od.cBuffers = 1; od.pBuffers = &ob;
+            st = InitializeSecurityContextW(cred ? explicit_cred : own, NULL, (SEC_WCHAR *)rows[i].target,
+                                            ISC_REQ_CONNECTION | ISC_REQ_USE_DCE_STYLE | ISC_REQ_MUTUAL_AUTH, 0,
+                                            SECURITY_NETWORK_DREP, NULL, 0, &ctx, &od, &attr, &ts);
+            ok(st == SEC_I_CONTINUE_NEEDED, "target row %lu (%s): status 0x%08lx\n", i, cred ? "explicit" : "own",
+               (unsigned long)st);
+            if (st != SEC_I_CONTINUE_NEEDED) continue;
+            spnego = ob.cbBuffer && buffer[0] == 0x60;
+            ok(spnego == (cred ? FALSE : rows[i].own_spnego), "target row %lu (%s): first token %s, target %ls\n", i,
+               cred ? "explicit" : "own", spnego ? "SPNEGO" : "raw NTLM", rows[i].target ? rows[i].target : L"(none)");
+            DeleteSecurityContext(&ctx);
+        }
+    }
+}
+
 START_TEST(NegotiateSpnego)
 {
     CredHandle cc, sc, dc, dsc;
@@ -975,8 +1102,20 @@ START_TEST(NegotiateSpnego)
     {
         for (i = 0; i < ARRAYSIZE(flags); i++)
             test_exchange(&dc, &dsc, FALSE, flags[i][0], flags[i][1], flags[i][2]);
-        test_raw(&dc, &dsc, ISC_REQ_CONNECTION | ISC_REQ_USE_DCE_STYLE | ISC_REQ_MUTUAL_AUTH | ISC_REQ_INTEGRITY,
-                 ASC_REQ_CONNECTION | ASC_REQ_USE_DCE_STYLE | ASC_REQ_INTEGRITY, "DCE style, own credentials");
+        test_dce(&dc, &dsc, ISC_REQ_CONNECTION | ISC_REQ_USE_DCE_STYLE | ISC_REQ_MUTUAL_AUTH | ISC_REQ_INTEGRITY,
+                 ASC_REQ_CONNECTION | ASC_REQ_USE_DCE_STYLE | ASC_REQ_INTEGRITY, FALSE);
+        test_dce(&dc, &dsc, ISC_REQ_CONNECTION | ISC_REQ_USE_DCE_STYLE | ISC_REQ_MUTUAL_AUTH | ISC_REQ_INTEGRITY |
+                 ISC_REQ_CONFIDENTIALITY, ASC_REQ_CONNECTION | ASC_REQ_USE_DCE_STYLE | ASC_REQ_INTEGRITY |
+                 ASC_REQ_CONFIDENTIALITY, TRUE);
+        {
+            CredHandle ec, esc;
+            if (acquire(&ec, &esc, TRUE))
+            {
+                test_target_choice(&dc, &ec);
+                FreeCredentialsHandle(&ec);
+                FreeCredentialsHandle(&esc);
+            }
+        }
         FreeCredentialsHandle(&dc);
         FreeCredentialsHandle(&dsc);
     }

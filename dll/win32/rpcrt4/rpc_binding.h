@@ -96,6 +96,8 @@ typedef struct _RpcConnection
   TimeStamp exp;
   ULONG attr;
   RpcAuthInfo *AuthInfo;
+  ULONG wire_authn_svc;    /* 0, or the auth_type on the wire when it differs from AuthInfo->AuthnSvc: Negotiate that
+                            * ends with raw NTLM goes out (and a server reports it) as NTLMSSP, as on Windows */
   ULONG auth_context_id;
   ULONG encryption_auth_len;
   ULONG signature_auth_len;
@@ -176,6 +178,11 @@ typedef struct _RpcBinding
 LPWSTR RPCRT4_strndupW(LPCWSTR src, INT len);
 LPSTR RPCRT4_strdupWtoA(LPCWSTR src);
 LPWSTR RPCRT4_strdupAtoW(LPCSTR src);
+
+static inline ULONG rpcrt4_wire_authn_svc(const RpcConnection *conn)
+{
+  return conn->wire_authn_svc ? conn->wire_authn_svc : conn->AuthInfo->AuthnSvc;
+}
 
 RPC_STATUS RpcAuthInfo_Create(ULONG AuthnLevel, ULONG AuthnSvc, CredHandle cred, TimeStamp exp, ULONG cbMaxToken, RPC_AUTH_IDENTITY_HANDLE identity, RpcAuthInfo **ret);
 ULONG RpcAuthInfo_AddRef(RpcAuthInfo *AuthInfo);
