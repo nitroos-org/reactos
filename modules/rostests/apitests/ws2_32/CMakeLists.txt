@@ -29,6 +29,7 @@ list(APPEND SOURCE
     closeaftersend.c
     closehold.c
     closeholdleak.c
+    closeblocked.c
     closerace.c
     connectex.c
     connectexhandles.c
