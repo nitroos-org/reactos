@@ -184,8 +184,10 @@ START_TEST(RestrictedWorkerToken)
 
     _snwprintf(Command, _countof(Command), L"\"%ls\" %Ix %Ix \"%ls\" \"%ls\"",
                Child, (ULONG_PTR)Input, (ULONG_PTR)PipeWrite, Unreadable, Medium);
+    /* detached, as the service starts its worker: with CREATE_NO_WINDOW Windows does not start a console program on
+     * this token (0xC0000142) */
     Created = CreateProcessAsUserW(Token, NULL, Command, NULL, NULL, TRUE,
-                                   CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                                   CREATE_SUSPENDED | DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT,
                                    NULL, Dir, &Si.StartupInfo, &Pi);
     Error = GetLastError();
     ok(Created, "CreateProcessAsUser on the worker token failed: %lu\n", Error);

@@ -102,6 +102,22 @@ BOOL appxhost_make_token(HANDLE source, HANDLE *worker_token)
     default_dacl.DefaultDacl = acl;
     if (!SetTokenInformation(result, TokenDefaultDacl, &default_dacl, sizeof(default_dacl))) { error = GetLastError(); goto done; }
 
+    /* The worker runs in our session, not in the caller's: a process of another session cannot be put in our job
+     * (AssignProcessToJobObject fails with ERROR_ACCESS_DENIED, measured on Windows 10 and here), and the worker
+     * stays out of the user's session objects. The service holds SeTcbPrivilege, which this needs; a caller whose
+     * token is of its own session (the tests) changes nothing. */
+    {
+        DWORD ours = 0, theirs = 0;
+        HANDLE self;
+
+        if (!GetTokenInformation(result, TokenSessionId, &theirs, sizeof(theirs), &length)) { error = GetLastError(); goto done; }
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &self)) { error = GetLastError(); goto done; }
+        if (!GetTokenInformation(self, TokenSessionId, &ours, sizeof(ours), &length)) error = GetLastError();
+        CloseHandle(self);
+        if (error) goto done;
+        if (theirs != ours && !SetTokenInformation(result, TokenSessionId, &ours, sizeof(ours))) { error = GetLastError(); goto done; }
+    }
+
     *worker_token = result;
     result = NULL;
     ok = TRUE;
@@ -130,6 +146,7 @@ struct pipe_reader
     DWORD start, total_ms;      /* GetTickCount at the start, and the time the whole run may take */
     SIZE_T memory_limit;
     BOOL over_limit;            /* the worker used more memory than allowed */
+    DWORD checked;              /* GetTickCount of the last look at the worker's memory */
 };
 
 /* the commit charge of the worker is watched here as well as in the job's limit: the job's limit may not be enforced by
@@ -164,6 +181,12 @@ static BOOL pipe_read(void *context, void *buffer, DWORD length, DWORD *error)
         HANDLE waits[2];
 
         if (elapsed >= r->total_ms) { *error = ERROR_TIMEOUT; return FALSE; }
+        /* a worker that keeps the pipe full is never waited for below: look at its memory here as well */
+        if (GetTickCount() - r->checked >= 100)
+        {
+            r->checked = GetTickCount();
+            if (worker_over_limit(r)) { r->over_limit = TRUE; *error = ERROR_NOT_ENOUGH_QUOTA; return FALSE; }
+        }
         ov.hEvent = r->event;
         ResetEvent(r->event);
         if (!ReadFile(r->pipe, p, length, &got, &ov))
@@ -306,8 +329,11 @@ DWORD appxhost_run(HANDLE worker_token, HANDLE package, const struct appxhost_op
     if (!command) { *extended = ERROR_OUTOFMEMORY; status = ERROR_INSTALL_FAILED; goto done; }
     _snwprintf(command, command_len - 1, L"\"%ls\" %Ix %Ix", options->worker, (ULONG_PTR)package_copy, (ULONG_PTR)client);
     command[command_len - 1] = 0;
+    /* DETACHED_PROCESS, not CREATE_NO_WINDOW: the worker needs no console, and on this token Windows refuses to set one
+     * up (0xC0000142 with CREATE_NO_WINDOW or CREATE_NEW_CONSOLE, measured as the user and from SYSTEM); detached it
+     * starts in every shape measured */
     if (!CreateProcessAsUserW(worker_token, NULL, command, NULL, NULL, TRUE,
-                              CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                              CREATE_SUSPENDED | DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT,
                               NULL, NULL, &si.StartupInfo, &pi))
     { *extended = GetLastError(); status = ERROR_INSTALL_FAILED; goto done; }
     started = TRUE;
@@ -333,6 +359,7 @@ DWORD appxhost_run(HANDLE worker_token, HANDLE package, const struct appxhost_op
     reader.memory_limit = options->memory_limit;
     reader.over_limit = FALSE;
     reader.start = GetTickCount();
+    reader.checked = reader.start;
     reader.total_ms = options->total_ms;
     io.read = pipe_read;
     io.context = &reader;
