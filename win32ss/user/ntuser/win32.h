@@ -173,6 +173,9 @@ typedef struct _THREADINFO
     BOOL fMenuInsideLoop;
     BOOL fMenuInEndMenu;
     ULONG cExclusiveLocks;
+    /* The hook chain of the call that runs (co_HOOK_CallHooks): TRUE once a hook of the thread's own chain has
+       called CallNextHookEx past its last hook, which is how the chain goes on into the global hooks */
+    BOOLEAN fHookChainEnded;
 #if DBG
     USHORT acExclusiveLockCount[GDIObjTypeTotal + 1];
     UINT cRefObjectCo;

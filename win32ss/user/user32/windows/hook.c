@@ -222,7 +222,12 @@ CallNextHookEx(
 
   pHook = DesktopPtrToUser(ClientInfo->phkCurrent);
 
-  if (!pHook->phkNext) return 0; // Nothing to do....
+  if (!pHook->phkNext)
+  {
+     /* Nothing after it in its chain; but the last hook of a thread goes on into the global hooks (win32k) */
+     if (!(pHook->flags & HOOK_FLAG_THREAD)) return 0;
+     return NtUserCallNextHookEx(Code, wParam, lParam, pHook->Ansi);
+  }
 
   phkNext = DesktopPtrToUser(pHook->phkNext);
 

@@ -271,6 +271,9 @@ struct _ETHREAD;
  * successor snapshot in phkNext instead of dereferencing stale/freed pool
  * (ASTRA-hook-nexthook-uaf). */
 #define HOOK_FLAG_REMOVED 0x00000001
+/* A hook of a thread (set with a thread id): the last one of its chain goes on into the global hooks when it calls
+ * CallNextHookEx, so user32 asks win32k even when the hook has no successor of its own */
+#define HOOK_FLAG_THREAD  0x00000002
 
 typedef struct tagHOOK
 {

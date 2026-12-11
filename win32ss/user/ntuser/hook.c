@@ -1546,6 +1546,118 @@ IntHookCrossProcessAllowed(PHOOK Hook, PTHREADINFO ptiInstaller, PTHREADINFO pti
     return IntHookProcessLevel(peHook) >= IntHookProcessLevel(peCur);
 }
 
+/* The global hooks of the desktop for a hook call of the thread pti: the ones of the process that set them run in this
+   thread, the other ones (low-level and journal hooks, hooks of other processes) as their types and the rules allow.
+   Returns the result of the last one. */
+static
+LRESULT
+FASTCALL
+co_HOOK_CallGlobalHooks(PTHREADINFO pti,
+                        PDESKTOP pdo,
+                        INT HookId,
+                        INT Code,
+                        WPARAM wParam,
+                        LPARAM lParam)
+{
+    PHOOK Hook;
+    LRESULT Result = 0;
+    USER_REFERENCE_ENTRY Ref;
+    PTHREADINFO ptiHook;
+    HHOOK *pHookHandles;
+    unsigned i;
+    USER_HELD_POOL_ENTRY HeldHandles;
+
+    /* Keep hooks in array because hooks can be destroyed in user world */
+    pHookHandles = IntGetGlobalHookHandles(pdo, HookId);
+    if(!pHookHandles)
+       return 0;
+    /* Held across the hook procedures: the thread can end inside one of them */
+    UserHoldPoolCo(pHookHandles, TAG_HOOK, &HeldHandles);
+
+   /* Performance goes down the drain. If more hooks are associated to this
+    * hook ID, this will have to post to each of the thread message queues
+    * or make a direct call.
+    */
+    for(i = 0; pHookHandles[i]; ++i)
+    {
+       Hook = (PHOOK)UserGetObject(gHandleTable, pHookHandles[i], TYPE_HOOK);
+       if(!Hook)
+       {
+           ERR("Invalid hook!\n");
+           continue;
+       }
+
+      /* Hook->Thread is null, we hax around this with Hook->head.pti. */
+       ptiHook = Hook->head.pti;
+
+       if ( (pti->TIF_flags & TIF_DISABLEHOOKS) || (ptiHook->TIF_flags & TIF_INCLEANUP))
+       {
+          TRACE("Next Hook %p, %p\n", ptiHook->rpdesk, pdo);
+          continue;
+       }
+       UserRefObjectCo(Hook, &Ref);
+
+       if (ptiHook != pti )
+       {
+                                               // Block | TimeOut
+          if ( HookId == WH_JOURNALPLAYBACK || //   1   |    0
+               HookId == WH_JOURNALRECORD   || //   1   |    0
+               HookId == WH_KEYBOARD        || //   1   |   200
+               HookId == WH_MOUSE           || //   1   |   200
+               HookId == WH_KEYBOARD_LL     || //   0   |   300
+               HookId == WH_MOUSE_LL )         //   0   |   300
+          {
+             TRACE("\nGlobal Hook posting to another Thread! %d\n",HookId );
+             if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
+                Result = 0;
+             else
+                Result = co_IntCallLowLevelHook(Hook, Code, wParam, lParam);
+          }
+          else if (IntHookCrossProcessAllowed(Hook, ptiHook, pti, HookId, TRUE))
+          {
+             TRACE("\nGlobal Hook calling to another Thread! %d\n",HookId );
+             /* ptiHook is kept by the held hook (a hook references the THREADINFO of its thread), and
+                is not used after the call; a reference of its own would never be given back when this
+                thread ends inside the hook procedure */
+             if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
+                Result = 0;
+             else
+                Result = co_IntCallHookProc( HookId,
+                                             Code,
+                                             wParam,
+                                             lParam,
+                                             Hook->Proc,
+                                             Hook->ihmod,
+                                             Hook->offPfn,
+                                             Hook->Ansi,
+                                            &Hook->ModuleName);
+          }
+       }
+       else
+       { /* Make the direct call. */
+          TRACE("Global going Local Hook calling to Thread! %d\n",HookId );
+          /* No reference on the running thread: see the local hooks above */
+          if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
+             Result = 0;
+          else
+             Result = co_IntCallHookProc( HookId,
+                                          Code,
+                                          wParam,
+                                          lParam,
+                                          Hook->Proc,
+                                          Hook->ihmod,
+                                          Hook->offPfn,
+                                          Hook->Ansi,
+                                         &Hook->ModuleName);
+       }
+       UserDerefObjectCo(Hook);
+    }
+    UserFreePoolCo(&HeldHandles);
+    TRACE("Ret: Global HookId %d Result 0x%x\n", HookId,Result);
+
+    return Result;
+}
+
 /*
   Win32k Kernel Space Hook Caller.
  */
@@ -1564,6 +1676,7 @@ co_HOOK_CallHooks( INT HookId,
     BOOL Local = FALSE, Global = FALSE;
     LRESULT Result = 0;
     USER_REFERENCE_ENTRY Ref, RefNext;
+    BOOLEAN SaveChainEnded = FALSE;
 
     ASSERT(WH_MINHOOK <= HookId && HookId <= WH_MAXHOOK);
 
@@ -1614,10 +1727,16 @@ co_HOOK_CallHooks( INT HookId,
     {
        PHOOK NextToTry;
 
+       /* The chain of the thread goes on into the global hooks only when its last hook calls CallNextHookEx
+          (measured on Windows); the result of the call is that of the first hook of the thread */
+       SaveChainEnded = pti->fHookChainEnded;
+       pti->fHookChainEnded = FALSE;
+
        pLastHead = &pti->aphkStart[HOOKID_TO_INDEX(HookId)];
        if (IsListEmpty(pLastHead))
        {
           ERR("No Local Hook Found!\n");
+          pti->fHookChainEnded = SaveChainEnded;
           goto Exit;
        }
 
@@ -1713,106 +1832,37 @@ co_HOOK_CallHooks( INT HookId,
           UserDerefObjectCo(Hook);
 
           if (!Blocked || !NextToTry)
+          {
+             /* no hook left to run: the chain is at its end (all of them were skipped) */
+             if (Blocked)
+                pti->fHookChainEnded = TRUE;
              break;
+          }
           Hook = NextToTry;
        }
+
+       if (Global)
+       {
+          BOOLEAN Ended = pti->fHookChainEnded;
+
+          pti->fHookChainEnded = SaveChainEnded;
+          if (!Ended)
+             Global = FALSE;      /* a hook of the thread kept the chain from going on */
+          else
+          {
+             /* the global hooks run, but what they return is not the result: the first hook of the thread
+                returns it (a hook that wants the global result returns that of CallNextHookEx) */
+             co_HOOK_CallGlobalHooks(pti, pdo, HookId, Code, wParam, lParam);
+             Global = FALSE;
+          }
+       }
+       else
+          pti->fHookChainEnded = SaveChainEnded;
     }
 
     if ( Global )
-    {
-       PTHREADINFO ptiHook;
-       HHOOK *pHookHandles;
-       unsigned i;
-       USER_HELD_POOL_ENTRY HeldHandles;
+       Result = co_HOOK_CallGlobalHooks(pti, pdo, HookId, Code, wParam, lParam);
 
-       /* Keep hooks in array because hooks can be destroyed in user world */
-       pHookHandles = IntGetGlobalHookHandles(pdo, HookId);
-       if(!pHookHandles)
-          goto Exit;
-       /* Held across the hook procedures: the thread can end inside one of them */
-       UserHoldPoolCo(pHookHandles, TAG_HOOK, &HeldHandles);
-
-      /* Performance goes down the drain. If more hooks are associated to this
-       * hook ID, this will have to post to each of the thread message queues
-       * or make a direct call.
-       */
-       for(i = 0; pHookHandles[i]; ++i)
-       {
-          Hook = (PHOOK)UserGetObject(gHandleTable, pHookHandles[i], TYPE_HOOK);
-          if(!Hook)
-          {
-              ERR("Invalid hook!\n");
-              continue;
-          }
-
-         /* Hook->Thread is null, we hax around this with Hook->head.pti. */
-          ptiHook = Hook->head.pti;
-
-          if ( (pti->TIF_flags & TIF_DISABLEHOOKS) || (ptiHook->TIF_flags & TIF_INCLEANUP))
-          {
-             TRACE("Next Hook %p, %p\n", ptiHook->rpdesk, pdo);
-             continue;
-          }
-          UserRefObjectCo(Hook, &Ref);
-
-          if (ptiHook != pti )
-          {
-                                                  // Block | TimeOut
-             if ( HookId == WH_JOURNALPLAYBACK || //   1   |    0
-                  HookId == WH_JOURNALRECORD   || //   1   |    0
-                  HookId == WH_KEYBOARD        || //   1   |   200
-                  HookId == WH_MOUSE           || //   1   |   200
-                  HookId == WH_KEYBOARD_LL     || //   0   |   300
-                  HookId == WH_MOUSE_LL )         //   0   |   300
-             {
-                TRACE("\nGlobal Hook posting to another Thread! %d\n",HookId );
-                if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
-                   Result = 0;
-                else
-                   Result = co_IntCallLowLevelHook(Hook, Code, wParam, lParam);
-             }
-             else if (IntHookCrossProcessAllowed(Hook, ptiHook, pti, HookId, TRUE))
-             {
-                TRACE("\nGlobal Hook calling to another Thread! %d\n",HookId );
-                /* ptiHook is kept by the held hook (a hook references the THREADINFO of its thread), and
-                   is not used after the call; a reference of its own would never be given back when this
-                   thread ends inside the hook procedure */
-                if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
-                   Result = 0;
-                else
-                   Result = co_IntCallHookProc( HookId,
-                                                Code,
-                                                wParam,
-                                                lParam,
-                                                Hook->Proc,
-                                                Hook->ihmod,
-                                                Hook->offPfn,
-                                                Hook->Ansi,
-                                               &Hook->ModuleName);
-             }
-          }
-          else
-          { /* Make the direct call. */
-             TRACE("Global going Local Hook calling to Thread! %d\n",HookId );
-             /* No reference on the running thread: see the local hooks above */
-             if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
-                Result = 0;
-             else
-                Result = co_IntCallHookProc( HookId,
-                                             Code,
-                                             wParam,
-                                             lParam,
-                                             Hook->Proc,
-                                             Hook->ihmod,
-                                             Hook->offPfn,
-                                             Hook->Ansi,
-                                            &Hook->ModuleName);
-          }
-          UserDerefObjectCo(Hook);
-       }
-       UserFreePoolCo(&HeldHandles);
-       TRACE("Ret: Global HookId %d Result 0x%x\n", HookId,Result);
-    }
 Exit:
     return Result;
 }
@@ -1879,6 +1929,7 @@ NtUserCallNextHookEx( int Code,
     PHOOK HookObj, NextObj, SaveHook, NextNext;
     PCLIENTINFO ClientInfo;
     LRESULT lResult = 0;
+    BOOL bThreadChain;
 
     TRACE("Enter NtUserCallNextHookEx\n");
     UserEnterExclusive();
@@ -1903,6 +1954,7 @@ NtUserCallNextHookEx( int Code,
      * hook that unhooks itself and then calls CallNextHookEx must still run the
      * rest of the chain, matching Windows/base behaviour. */
     NextObj = IntGetNextHookToCall(HookObj);
+    bThreadChain = HookObj->ptiHooked != NULL;
 
     SaveHook = pti->sphkCurrent;
     pti->sphkCurrent = NextObj;
@@ -1970,6 +2022,10 @@ NtUserCallNextHookEx( int Code,
           _SEH2_END;
        }
     }
+
+    /* The chain of the thread ends here: the global hooks of the type go on from it (co_HOOK_CallHooks) */
+    if (bThreadChain && ClientInfo && !NextObj)
+       pti->fHookChainEnded = TRUE;
 
     /* SECURITY (ASTRA-hook-nexthook-uaf): restore sphkCurrent / phkCurrent so
      * that, after this hop returns, they again name this proc's (still
@@ -2200,6 +2256,7 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
        InsertHeadList(&ptiHook->aphkStart[HOOKID_TO_INDEX(HookId)], &Hook->Chain);
        ptiHook->sphkCurrent = NULL;
        Hook->ptiHooked = ptiHook;
+       Hook->flags |= HOOK_FLAG_THREAD;
        ptiHook->fsHooks |= HOOKID_TO_FLAG(HookId);
 
        if (ptiHook->pClientInfo)
