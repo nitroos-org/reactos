@@ -18,6 +18,8 @@ extern void func_shell32(void);
 extern void func_windows_storage(void);
 extern void func_winrt_appservice(void);
 extern void func_winrt_composition(void);
+extern void func_winrt_launcher(void);
+extern void func_winrt_launcher_helper(void);
 extern void func_winrt_packagemanager(void);
 extern void func_winrt_profile(void);
 extern void func_winrt_ui(void);
@@ -41,6 +43,8 @@ const struct test winetest_testlist[] =
     { "windows_storage", func_windows_storage },
     { "winrt_appservice", func_winrt_appservice },
     { "winrt_composition", func_winrt_composition },
+    { "winrt_launcher", func_winrt_launcher },
+    { "winrt_launcher_helper", func_winrt_launcher_helper },
     { "winrt_packagemanager", func_winrt_packagemanager },
     { "winrt_profile", func_winrt_profile },
     { "winrt_ui", func_winrt_ui },
