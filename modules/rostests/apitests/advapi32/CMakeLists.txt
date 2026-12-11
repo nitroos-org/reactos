@@ -161,6 +161,7 @@ list(APPEND SOURCE
     RegSecurityEnforce.c
     RegSecurityQuerySet.c
     RegSharedKeyName.c
+    RestrictedWorkerToken.c
     RegGetValue.c
     RtlEncryptMemory.c
     RtlGenRandom.c
@@ -243,3 +244,9 @@ set_module_type(advapi32_apitest win32cui)
 add_importlibs(advapi32_apitest advapi32 user32 gdi32 iphlpapi ws2_32 netapi32 userenv rpcrt4 msvcrt kernel32 ntdll)
 add_pch(advapi32_apitest precomp.h "${PCH_SKIP_SOURCE}")
 add_rostests_file(TARGET advapi32_apitest)
+
+add_executable(restrictedworker_child restrictedworker_child.c)
+set_module_type(restrictedworker_child win32cui ENTRYPOINT mainCRTStartup)
+add_importlibs(restrictedworker_child advapi32 msvcrt kernel32)
+add_dependencies(advapi32_apitest restrictedworker_child)
+add_rostests_file(TARGET restrictedworker_child)
