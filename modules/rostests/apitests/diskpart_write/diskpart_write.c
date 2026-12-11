@@ -457,6 +457,28 @@ static void TestAlignAndLevels(void)
     ok(RunOnDisk("clean\r\n", Out, sizeof(Out)), "no clean\n");
 }
 
+/* Clean, create, format and assign again and again on one disk: every round assigns a drive letter. (The volume
+   numbers pass 9 after a few rounds: the volume of device number 10 and up was taken for the system volume, whose
+   device name \Device\HarddiskVolume1 it begins with, and `assign` refused it; and `assign` without a letter
+   removed the letter that was there and then did not find a new one.) */
+static void TestAssignRounds(void)
+{
+    static char Out[OUT_SIZE];
+    int Round;
+
+    for (Round = 1; Round <= 25; Round++)
+    {
+        ok(RunOnDisk("clean\r\nconvert mbr\r\ncreate partition primary size=16\r\nformat fs=fat quick label=dwround\r\nassign\r\n",
+                     Out, sizeof(Out)), "round %d: no script\n", Round);
+        ok(strstr(Out, "cannot reassign") == NULL, "round %d: assign refused:\n%s\n", Round, Out);
+        ok(strstr(Out, "could not assign") == NULL && strstr(Out, "no free drive letters") == NULL,
+           "round %d: assign failed:\n%s\n", Round, Out);
+        ok(strstr(Out, "successfully assigned") != NULL, "round %d: no letter assigned:\n%s\n", Round, Out);
+    }
+
+    ok(RunOnDisk("clean\r\n", Out, sizeof(Out)), "no clean\n");
+}
+
 START_TEST(diskpart_write)
 {
     static char Out[OUT_SIZE];
@@ -481,4 +503,5 @@ START_TEST(diskpart_write)
     TestMbrChanges();
     TestOptions();
     TestAlignAndLevels();
+    TestAssignRounds();
 }

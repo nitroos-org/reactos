@@ -2063,7 +2063,11 @@ IsVolumeSystem(
     DPRINT("SystemPartition: %S\n", szSystemPartition);
     DPRINT("DeviceName: %S\n", VolumeEntry->DeviceName);
 
-    if (_wcsnicmp(szSystemPartition, VolumeEntry->DeviceName, wcslen(szSystemPartition)) == 0)
+    /* The device of the system partition, not a device whose name only begins with it
+       (\Device\HarddiskVolume1 is the start of \Device\HarddiskVolume10 to \Device\HarddiskVolume19) */
+    dwLength = (DWORD)wcslen(szSystemPartition);
+    if (_wcsnicmp(szSystemPartition, VolumeEntry->DeviceName, dwLength) == 0 &&
+        (VolumeEntry->DeviceName[dwLength] == UNICODE_NULL || VolumeEntry->DeviceName[dwLength] == L'\\'))
     {
         VolumeEntry->IsSystem = TRUE;
 
