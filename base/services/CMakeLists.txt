@@ -1,4 +1,5 @@
 
+add_subdirectory(appxsvc)
 add_subdirectory(audiosrv)
 add_subdirectory(browser)
 add_subdirectory(dcomlaunch)

@@ -1,0 +1,401 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The service's reading of the package worker's records: what a worker that was taken over by a package may
+ *              send is refused, and what is refused leaves nothing behind
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * The records come from memory here, so every row is one byte stream; the process rows are in AppxWorker.
+ */
+
+#include <apitest.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wincrypt.h>
+#include "appxpkg.h"
+#include "appxhost.h"
+
+struct stream
+{
+    BYTE *d;
+    DWORD n, cap, pos;
+};
+
+static void add(struct stream *s, const void *p, DWORD n)
+{
+    if (s->n + n > s->cap)
+    {
+        s->cap = (s->n + n) * 2 + 256;
+        s->d = realloc(s->d, s->cap);
+    }
+    memcpy(s->d + s->n, p, n);
+    s->n += n;
+}
+
+static void a16(struct stream *s, DWORD v) { BYTE x[2] = { (BYTE)v, (BYTE)(v >> 8) }; add(s, x, 2); }
+static void a32(struct stream *s, DWORD v) { a16(s, v & 0xffff); a16(s, v >> 16); }
+static void a64(struct stream *s, ULONGLONG v) { a32(s, (DWORD)v); a32(s, (DWORD)(v >> 32)); }
+static void str(struct stream *s, const WCHAR *w)
+{
+    DWORD i, n = (DWORD)wcslen(w);
+
+    a32(s, n);
+    for (i = 0; i < n; i++) a16(s, w[i]);
+}
+
+static void record(struct stream *s, BYTE type, const struct stream *payload)
+{
+    add(s, &type, 1);
+    a32(s, payload->n);
+    if (payload->n) add(s, payload->d, payload->n);
+}
+
+static void index_record(struct stream *s, BYTE type, DWORD index)
+{
+    struct stream p = { 0 };
+
+    a32(&p, index);
+    record(s, type, &p);
+    free(p.d);
+}
+
+static void data_record(struct stream *s, DWORD length)
+{
+    struct stream p = { 0 };
+    DWORD i;
+
+    for (i = 0; i < length; i++) { BYTE b = (BYTE)i; add(&p, &b, 1); }
+    record(s, APPXW_DATA, &p);
+    free(p.d);
+}
+
+static void done_record(struct stream *s, DWORD status, DWORD extended)
+{
+    struct stream p = { 0 };
+
+    a32(&p, status);
+    a32(&p, extended);
+    record(s, APPXW_DONE, &p);
+    free(p.d);
+}
+
+/* What a row changes in the good stream (zero values: as the good stream) */
+struct variant
+{
+    DWORD hello_version;        /* default 1 */
+    BOOL skip_hello;
+    const WCHAR *path0, *path1; /* the table's names (default app\Tool.exe, AppxBlockMap.xml) */
+    const WCHAR *exec;          /* the manifest's executable (default app\Tool.exe) */
+    DWORD exec_file;            /* its table index (default 0); 99: none */
+    BOOL exec_file_set;
+    ULONGLONG size0;            /* declared size of file 0 (default 5) */
+    BOOL size0_set;
+    DWORD data0;                /* bytes sent for file 0 (default 5) */
+    BOOL data0_set;
+    DWORD table_count;          /* declared (default 2) */
+    BOOL table_count_set;
+    DWORD kind1;                /* default footprint */
+    BOOL kind1_set;
+    DWORD applications;         /* declared application count (default 1) */
+    BOOL applications_set;
+    BOOL data_before_file, swap_files, done_early, extra_data_record, empty_data, huge_data, huge_record;
+    DWORD done_status, done_extended;   /* a failing DONE instead of the files */
+    DWORD cut;                  /* bytes cut from the end of the stream */
+    DWORD architecture;         /* default 2 */
+    BOOL architecture_set;
+};
+
+static void package_record(struct stream *s, const struct variant *v)
+{
+    struct stream p = { 0 };
+    DWORD i;
+
+    a32(&p, v->architecture_set ? v->architecture : 2);
+    for (i = 0; i < 4; i++) a16(&p, i == 0 ? 1 : 0);
+    for (i = 0; i < 4; i++) a16(&p, 0);
+    a32(&p, 1);
+    a32(&p, 1);
+    a32(&p, v->applications_set ? v->applications : 1);
+    a32(&p, 0);
+    str(&p, L"Test.App");
+    str(&p, L"CN=Test");
+    str(&p, L"");
+    str(&p, L"Test");
+    str(&p, L"Test");
+    str(&p, L"Assets\\Logo.png");
+    /* one application (more declared than written is a truncated record) */
+    str(&p, L"App");
+    str(&p, v->exec ? v->exec : L"app\\Tool.exe");
+    str(&p, L"Tool");
+    a32(&p, v->exec_file_set ? v->exec_file : 0);
+    record(s, APPXW_PACKAGE, &p);
+    free(p.d);
+}
+
+static void build(struct stream *s, const struct variant *v)
+{
+    struct stream p = { 0 };
+    DWORD hello = v->hello_version ? v->hello_version : 1;
+    ULONGLONG size0 = v->size0_set ? v->size0 : 5;
+    DWORD data0 = v->data0_set ? v->data0 : 5;
+    DWORD i;
+
+    if (v->huge_record)
+    {
+        BYTE type = APPXW_HELLO;
+        DWORD len = APPXW_MAX_RECORD + 1;
+
+        add(s, &type, 1);
+        a32(s, len);
+        return;
+    }
+    if (!v->skip_hello)
+    {
+        a32(&p, hello);
+        record(s, APPXW_HELLO, &p);
+        p.n = 0;
+    }
+    package_record(s, v);
+    a32(&p, v->table_count_set ? v->table_count : 2);
+    a32(&p, 0);
+    record(s, APPXW_TABLE_BEGIN, &p);
+    p.n = 0;
+    a32(&p, 0); a32(&p, APPXW_KIND_PAYLOAD); a64(&p, size0);
+    str(&p, v->path0 ? v->path0 : L"app\\Tool.exe");
+    record(s, APPXW_TABLE_FILE, &p);
+    p.n = 0;
+    a32(&p, 1); a32(&p, v->kind1_set ? v->kind1 : APPXW_KIND_FOOTPRINT); a64(&p, 3);
+    str(&p, v->path1 ? v->path1 : L"AppxBlockMap.xml");
+    record(s, APPXW_TABLE_FILE, &p);
+    free(p.d);
+    if (v->done_status)
+    {
+        done_record(s, v->done_status, v->done_extended);
+        return;
+    }
+    if (v->data_before_file) data_record(s, 3);
+    if (v->swap_files)
+    {
+        index_record(s, APPXW_FILE, 1);
+        data_record(s, 3);
+        index_record(s, APPXW_END, 1);
+    }
+    index_record(s, APPXW_FILE, 0);
+    if (v->done_early) { done_record(s, 0, 0); goto cut; }
+    if (v->empty_data) data_record(s, 0);
+    if (v->huge_data) data_record(s, APPXW_MAX_DATA + 1);
+    if (data0) data_record(s, data0);
+    if (v->extra_data_record) data_record(s, 1);
+    index_record(s, APPXW_END, 0);
+    if (!v->swap_files)
+    {
+        index_record(s, APPXW_FILE, 1);
+        data_record(s, 3);
+        index_record(s, APPXW_END, 1);
+    }
+    done_record(s, 0, 0);
+cut:
+    for (i = 0; i < v->cut && s->n; i++) s->n--;
+}
+
+static BOOL stream_read(void *context, void *buffer, DWORD length, DWORD *error)
+{
+    struct stream *s = context;
+
+    if (s->n - s->pos < length)
+    {
+        *error = ERROR_BROKEN_PIPE;
+        return FALSE;
+    }
+    memcpy(buffer, s->d + s->pos, length);
+    s->pos += length;
+    return TRUE;
+}
+
+struct counters
+{
+    DWORD tables, begins, datas, ends;
+    DWORD reject;               /* 1: refuse data with ERROR_INSTALL_OUT_OF_DISK_SPACE */
+};
+
+static BOOL sink_table(void *context, const struct appxrec_package *package, const struct appxrec_table *table, DWORD *error)
+{
+    struct counters *c = context;
+    c->tables++;
+    return TRUE;
+}
+
+static BOOL sink_begin(void *context, DWORD index, DWORD *error) { ((struct counters *)context)->begins++; return TRUE; }
+
+static BOOL sink_data(void *context, DWORD index, const BYTE *data, DWORD length, DWORD *error)
+{
+    struct counters *c = context;
+
+    c->datas++;
+    if (c->reject)
+    {
+        *error = ERROR_INSTALL_OUT_OF_DISK_SPACE;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL sink_end(void *context, DWORD index, DWORD *error) { ((struct counters *)context)->ends++; return TRUE; }
+
+static const struct appxhost_sink g_sink = { sink_table, sink_begin, sink_data, sink_end };
+
+static DWORD Run(const struct variant *v, struct counters *c, DWORD *extended)
+{
+    struct stream s = { 0 };
+    struct appxrec_io io;
+    struct appxrec_state *state = NULL;
+    DWORD status;
+
+    build(&s, v);
+    io.read = stream_read;
+    io.context = &s;
+    memset(c, 0, sizeof(*c));
+    status = appxrec_run(&io, &g_sink, c, extended, &state);
+    ok((status == ERROR_SUCCESS) == (state != NULL), "state %p for status %lu\n", state, status);
+    if (state) appxrec_free(state);
+    free(s.d);
+    return status;
+}
+
+START_TEST(AppxRecords)
+{
+    struct counters c;
+    struct variant v;
+    DWORD status, extended;
+    DWORD i;
+    static const WCHAR *bad_paths[] =
+    {
+        L"..\\x", L"a\\..\\x", L".", L"\\x", L"C:\\x", L"a:b", L"con", L"aux.txt", L"a\\\\b", L"a\\", L"a.", L"a b ",
+        L"x*y", L"x?y", L"x|y", L"\\\\?\\C:\\x", L"a\x01z",
+    };
+
+    /* the good stream */
+    memset(&v, 0, sizeof(v));
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS, "good stream: status %lu\n", status);
+    ok(c.tables == 1 && c.begins == 2 && c.datas == 2 && c.ends == 2, "good stream: %lu %lu %lu %lu\n", c.tables, c.begins, c.datas, c.ends);
+
+    /* the worker says it refused the package: the class and the reader's code come through */
+    memset(&v, 0, sizeof(v));
+    v.done_status = ERROR_INSTALL_INVALID_PACKAGE;
+    v.done_extended = 42;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_INVALID_PACKAGE && extended == 42, "a refused package: %lu, %lu\n", status, extended);
+    memset(&v, 0, sizeof(v));
+    v.done_status = 5;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "another status: %lu\n", status);
+
+    /* order */
+    memset(&v, 0, sizeof(v)); v.skip_hello = TRUE;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "no HELLO: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.hello_version = 2;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "version 2: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.data_before_file = TRUE;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED && c.datas == 0, "DATA before FILE: %lu, %lu pieces taken\n", status, c.datas);
+    memset(&v, 0, sizeof(v)); v.swap_files = TRUE;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED && c.begins == 0, "files out of order: %lu, %lu begun\n", status, c.begins);
+    memset(&v, 0, sizeof(v)); v.done_early = TRUE;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "DONE before the files: %lu\n", status);
+
+    /* lengths */
+    memset(&v, 0, sizeof(v)); v.huge_record = TRUE;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a record over the limit: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.cut = 3;
+    status = Run(&v, &c, &extended);
+    ok(status != ERROR_SUCCESS, "a truncated stream: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.empty_data = TRUE;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "an empty DATA: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.huge_data = TRUE; v.size0_set = TRUE; v.size0 = 100000;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a DATA over 64 KB: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.data0_set = TRUE; v.data0 = 6;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "more data than the table's size: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.data0_set = TRUE; v.data0 = 4;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "less data than the table's size: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.extra_data_record = TRUE;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "one DATA more: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.size0_set = TRUE; v.size0 = APPXW_MAX_FILE_SIZE + 1;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a file of more than 2^40 bytes: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.table_count_set = TRUE; v.table_count = 0;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "an empty table: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.table_count_set = TRUE; v.table_count = APPXW_MAX_FILES + 1;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a table of 1M + 1 files: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.applications_set = TRUE; v.applications = 101;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "101 applications: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.architecture_set = TRUE; v.architecture = 3;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "architecture 3: %lu\n", status);
+
+    /* names: every path of the table passes the rules again */
+    for (i = 0; i < ARRAYSIZE(bad_paths); i++)
+    {
+        memset(&v, 0, sizeof(v));
+        v.path1 = bad_paths[i];
+        status = Run(&v, &c, &extended);
+        ok(status == ERROR_INSTALL_FAILED && c.tables == 0, "path %lu: status %lu\n", i, status);
+    }
+    memset(&v, 0, sizeof(v)); v.path1 = L"APP\\TOOL.EXE";
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "two names that differ in case: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.path1 = L"app";
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a file that is a directory of another: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.kind1_set = TRUE; v.kind1 = 2;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a kind 2: %lu\n", status);
+
+    /* the manifest's executable is a payload file of the table */
+    memset(&v, 0, sizeof(v)); v.exec_file_set = TRUE; v.exec_file = 5;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "an executable outside the table: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.exec_file_set = TRUE; v.exec_file = 1; v.exec = L"AppxBlockMap.xml";
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "an executable that is a footprint part: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.exec = L"other\\Tool.exe";
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "an executable that is not the file of the table: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.exec = L"..\\Tool.exe";
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "an executable with ..: %lu\n", status);
+    memset(&v, 0, sizeof(v)); v.exec = L"APP\\tool.EXE";
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS, "the executable in another case: %lu\n", status);
+
+    /* what the service does on its side with a refusal: the answer of the sink comes back, the reader stops */
+    {
+        struct stream s = { 0 };
+        struct appxrec_io io;
+        struct appxrec_state *state = NULL;
+        struct counters counters = { 0 };
+
+        memset(&v, 0, sizeof(v));
+        build(&s, &v);
+        io.read = stream_read;
+        io.context = &s;
+        counters.reject = 1;
+        status = appxrec_run(&io, &g_sink, &counters, &extended, &state);
+        ok(status == ERROR_INSTALL_OUT_OF_DISK_SPACE && !state, "the service refuses data: %lu\n", status);
+        ok(counters.datas == 1, "data after the refusal: %lu\n", counters.datas);
+        free(s.d);
+    }
+}
