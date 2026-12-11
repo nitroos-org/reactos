@@ -15,6 +15,10 @@ cpp_quote("#define APPXSVC_OP_DEPROVISION          5")
 cpp_quote("#define APPXSVC_OP_REMOVE               6")
 cpp_quote("#define APPXSVC_OP_REMOVE_ALL_USERS     7")
 
+cpp_quote("#define APPXSVC_FIND_ALL                1")
+cpp_quote("#define APPXSVC_FIND_USER               2")
+cpp_quote("#define APPXSVC_FIND_FAMILY             3")
+cpp_quote("#define APPXSVC_FIND_FULL_NAME          4")
 cpp_quote("#define APPXSVC_STATE_QUEUED            0")
 cpp_quote("#define APPXSVC_STATE_PROCESSING        1")
 cpp_quote("#define APPXSVC_STATE_COMPLETED         2")
@@ -33,6 +37,20 @@ typedef struct _APPXSVC_KEY
     DWORD State;                /* APPX_USER_* of the caller's key: 1 registered, 2 removal pending, 4 registration pending */
     WCHAR FullName[260];
 } APPXSVC_KEY, *PAPPXSVC_KEY;
+
+typedef struct _APPXSVC_PACKAGE
+{
+    WCHAR FullName[260];
+    WCHAR Family[260];
+    WCHAR Name[260];
+    WCHAR Publisher[512];
+    WCHAR PublisherId[16];
+    WCHAR ResourceId[100];
+    DWORD State;                /* APPX_PKG_* */
+    DWORD Architecture;         /* APPXPKG_ARCH_* */
+    DWORD VersionHigh;          /* major and minor */
+    DWORD VersionLow;           /* build and revision */
+} APPXSVC_PACKAGE, *PAPPXSVC_PACKAGE;
 
 typedef struct _APPXSVC_STATUS
 {
@@ -97,4 +115,16 @@ interface IAppxSvc
         [in] handle_t hBinding,
         [in, string, ref] WCHAR *pwszFullName,
         [in] DWORD dwOutcome);
+
+    /* Function 5: the package queries (3b): dwKind APPXSVC_FIND_*, pwszValue a SID (User; NULL or empty: the caller), a family name or a
+     * full name (not used for All); the dwIndex-th package the caller may see, or ERROR_NO_MORE_ITEMS. The service decides what the
+     * caller sees from its identification token (a standard user: own packages; another user's SID or All: ERROR_ACCESS_DENIED). */
+    DWORD
+    __stdcall
+    AppxFind(
+        [in] handle_t hBinding,
+        [in] DWORD dwKind,
+        [in, string, unique] WCHAR *pwszValue,
+        [in] DWORD dwIndex,
+        [out, ref] APPXSVC_PACKAGE *pPackage);
 }

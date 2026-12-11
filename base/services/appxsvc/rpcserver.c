@@ -133,3 +133,53 @@ DWORD __stdcall AppxReport(handle_t hBinding, WCHAR *pwszFullName, DWORD dwOutco
     appx_caller_free(&caller);
     return error;
 }
+
+struct find_state { DWORD wanted, seen; APPXSVC_PACKAGE *out; BOOL found; };
+
+static BOOL find_callback(void *context, const struct appx_found *found)
+{
+    struct find_state *f = context;
+    const struct appx_pkg_details *d = &found->details;
+
+    if (f->seen++ != f->wanted) return TRUE;
+    f->found = TRUE;
+    lstrcpynW(f->out->FullName, d->full_name, _countof(f->out->FullName));
+    lstrcpynW(f->out->Family, d->family, _countof(f->out->Family));
+    lstrcpynW(f->out->Name, d->name, _countof(f->out->Name));
+    lstrcpynW(f->out->Publisher, d->publisher, _countof(f->out->Publisher));
+    lstrcpynW(f->out->PublisherId, d->publisher_id, _countof(f->out->PublisherId));
+    lstrcpynW(f->out->ResourceId, d->resource_id, _countof(f->out->ResourceId));
+    f->out->State = d->state;
+    f->out->Architecture = d->architecture;
+    f->out->VersionHigh = (DWORD)(d->version >> 32);
+    f->out->VersionLow = (DWORD)d->version;
+    return FALSE;
+}
+
+DWORD __stdcall AppxFind(handle_t hBinding, DWORD dwKind, WCHAR *pwszValue, DWORD dwIndex, APPXSVC_PACKAGE *pPackage)
+{
+    struct appx_caller caller;
+    struct appx_find_query query;
+    struct find_state state;
+    WCHAR *sid = NULL;
+    DWORD error;
+
+    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
+    memset(pPackage, 0, sizeof(*pPackage));
+    if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    if (dwKind < APPXSVC_FIND_ALL || dwKind > APPXSVC_FIND_FULL_NAME) return ERROR_INVALID_PARAMETER;
+    error = appx_caller_from_rpc(hBinding, &caller);
+    if (error) return error;
+    if (!ConvertSidToStringSidW(caller.user, &sid)) { appx_caller_free(&caller); return GetLastError(); }
+    memset(&query, 0, sizeof(query));
+    query.kind = dwKind;
+    query.value = pwszValue && *pwszValue ? pwszValue : (dwKind == APPXSVC_FIND_USER ? sid : L"");
+    query.caller_sid = sid;
+    query.caller_administrator = caller.administrator;
+    state.wanted = dwIndex; state.seen = 0; state.out = pPackage; state.found = FALSE;
+    error = appx_find(&g_appx_env, &query, find_callback, &state);
+    if (!error && !state.found) error = ERROR_NO_MORE_ITEMS;
+    LocalFree(sid);
+    appx_caller_free(&caller);
+    return error;
+}
