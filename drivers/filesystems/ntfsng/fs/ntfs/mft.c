@@ -1224,6 +1224,7 @@ static int ntfs_mft_bitmap_extend_allocation_nolock(struct ntfs_volume *vol)
 	struct attr_record *a = NULL;
 	int ret, mp_size;
 	u32 old_alen = 0;
+	u64 resv_next;
 	u8 *b, tb;
 	struct {
 		u8 added_cluster:1;
@@ -1288,11 +1289,15 @@ static int ntfs_mft_bitmap_extend_allocation_nolock(struct ntfs_volume *vol)
 	tb = 1 << (lcn & 7ull);
 	/*
 	 * A page skipped by the initial scan has no free bits recorded.
-	 * Honor that and the space reserved for delayed allocation.
+	 * Honor that and the space reserved for delayed allocation.  A
+	 * cluster freed by a transaction that is not committed yet is not
+	 * taken either, as ntfs_cluster_alloc() does not (kshim_resv_note):
+	 * on disk it belongs to its file until that commit.
 	 */
 	if (*b != 0xff && !(*b & tb) &&
 	    vol->lcn_empty_bits_per_page[ll >> PAGE_SHIFT] &&
-	    ntfs_available_clusters_count(vol, 1) > 0) {
+	    ntfs_available_clusters_count(vol, 1) > 0 &&
+	    kshim_resv_skip(vol->sb->s_bdev, (u64)lcn, &resv_next) == (u64)lcn) {
 		/* Next cluster is free, allocate it. */
 		*b |= tb;
 		folio_mark_dirty(folio);
