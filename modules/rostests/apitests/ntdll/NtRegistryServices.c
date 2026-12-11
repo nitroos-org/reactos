@@ -272,7 +272,9 @@ static void Test_QueryOpenSubKeysEx(void)
     UNICODE_STRING Name;
     OBJECT_ATTRIBUTES Attributes;
     HANDLE Sub1, Sub2;
-    UCHAR Buffer[0x2000];
+    /* Every key any process holds open below HKLM\SOFTWARE is listed; what an earlier
+     * row of a suite run leaves running (user32 ProcessEndState) makes that exceed 8 KB */
+    static UCHAR Buffer[0x40000];
     TEST_OPEN_SUBKEYS *Info = (TEST_OPEN_SUBKEYS *)Buffer;
     ULONG Required, Count, i, Mine = 0, Saved;
     NTSTATUS Status;
@@ -308,6 +310,7 @@ static void Test_QueryOpenSubKeysEx(void)
     if (Status == STATUS_SUCCESS)
     {
         Count = Info->Count;
+        trace("%lu open keys, Required = %lu\n", Count, Required);
         ok(Count >= 2 && Count < 1000, "Count = %lu\n", Count);
         ok(Required >= sizeof(ULONG) + Count * sizeof(TEST_KEY_PID), "Required = %lu\n", Required);
         ok(Required <= sizeof(Buffer), "Required = %lu\n", Required);
