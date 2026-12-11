@@ -132,6 +132,9 @@ struct ngf {
 	u64 *pbd;		/* directories whose index bitmap marks blocks past the allocation (see past_bits) */
 	unsigned int npbd, maxpbd;
 	bool pbd_lost;
+	u64 *ubd;		/* directories whose non-resident index bitmap is initialized short of its size (see uninit_bits) */
+	unsigned int nubd, maxubd;
+	bool ubd_lost;
 	u64 fdir[16];		/* directories where a repair of this run failed: not written again in this run (ngf_dir_fail) */
 	unsigned int nfdir;
 	bool fdir_all;		/* more of them than fdir holds: no directory is written again in this run */
@@ -383,6 +386,26 @@ static void ngf_past_bits(struct ngf *f, u64 dir, const u8 *bits, u32 blen, u64 
 		f->pbd[f->npbd++] = dir;
 	else
 		f->pbd_lost = true;
+}
+
+/*
+ * Directory @dir's non-resident index bitmap is initialized up to @init of its @size bytes (see uninit_bits): reported and
+ * recorded for the repair.
+ */
+static void ngf_uninit_bits(struct ngf *f, u64 dir, s64 init, s64 size)
+{
+	if (init >= size)
+		return;
+	f->r->uninit_bits++;
+	if (f->r->uninit_bits <= NGF_MAX_REPORT)
+		printk(KERN_WARNING "CHECK (bitmap): directory %llu: its index bitmap is initialized up to byte %lld of %lld\n", dir,
+		       (long long)init, (long long)size);
+	if (!(f->fix & NGC_FSCK_DROP_STALE))
+		return;
+	if (ngf_grow((void **)&f->ubd, &f->maxubd, f->nubd, sizeof(u64), NGF_MAX_STALE))
+		f->ubd[f->nubd++] = dir;
+	else
+		f->ubd_lost = true;
 }
 
 static void ngf_outside(struct ngf *f, u64 dir, u64 node, s64 vcn)
@@ -1947,6 +1970,8 @@ static void ngf_dir_core(struct ngf *f, u64 dir)
 			goto out;
 		}
 		ngf_past_bits(f, dir, bits, (u32)bsize, (u64)(size / ibs));
+		if (NInoNonResident(NTFS_I(bm)))
+			ngf_uninit_bits(f, dir, NTFS_I(bm)->initialized_size, NTFS_I(bm)->data_size);
 		/*
 		 * The allocation's whole run list (its extents can be in extension records too), so that its blocks are read straight
 		 * from the device as for any other directory: one call per block through the page cache costs several times more.
@@ -2092,6 +2117,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		} else {
 			struct runlist_element *brl;
 			u64 bsz = le64_to_cpu(bmp->data.non_resident.data_size);
+			u64 binit = le64_to_cpu(bmp->data.non_resident.initialized_size);
 			if (bsz > 65536 || (s64)le64_to_cpu(bmp->data.non_resident.lowest_vcn)) {
 				ngf_skip(f, dir);
 				return;
@@ -2113,6 +2139,11 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 			}
 			kvfree(brl);
 			blen = (u32)bsz;
+			/* Past the initialized size the bitmap reads as zero, whatever the clusters hold (see uninit_bits). */
+			if (binit < bsz) {
+				memset(bits + binit, 0, bsz - binit);
+				ngf_uninit_bits(f, dir, (s64)binit, (s64)bsz);
+			}
 		}
 		rl = ntfs_mapping_pairs_decompress(vol, alloc, NULL, &cnt);
 		if (IS_ERR(rl)) {
@@ -2950,6 +2981,50 @@ static void ngf_clear_past_bits(struct ngf *f, u64 dir)
 	r->cleared_bits++;
 	printk(KERN_WARNING "CHECK (repair): directory %llu: its index bitmap cleared past the end of the allocation (%lld blocks)\n",
 	       dir, (long long)nblk);
+}
+
+/*
+ * Initializes directory @dir's non-resident index bitmap up to its data size (see uninit_bits): zeros from the initialized size
+ * on, through the core's attribute inode (as ngf_clear_past_bits).  Those bytes read as zero already: no bit changes.
+ */
+static void ngf_init_bits(struct ngf *f, u64 dir)
+{
+	static u8 zeros[64];
+	struct ngc_fsck_res *r = f->r;
+	struct inode *vi = ntfs_iget(f->vol->sb, dir), *bm;
+	struct ntfs_inode *ni, *bni;
+	s64 init = -1, size = -1;
+	bool done = false;
+	if (IS_ERR(vi)) {
+		ngf_rfail(f, "directory %llu: could not be opened to initialize its index bitmap (%ld)", dir, PTR_ERR(vi));
+		return;
+	}
+	ni = NTFS_I(vi);
+	mutex_lock(&ni->mrec_lock);
+	bm = ntfs_attr_iget(vi, AT_BITMAP, I30, 4);
+	if (!IS_ERR_OR_NULL(bm)) {
+		bni = NTFS_I(bm);
+		init = bni->initialized_size;
+		size = bni->data_size;
+		done = true;
+		while (NInoNonResident(bni) && bni->initialized_size < bni->data_size) {
+			s64 pos = bni->initialized_size, len = min_t(s64, bni->data_size - pos, sizeof(zeros));
+			if (ntfs_inode_attr_pwrite(bm, pos, len, zeros, false) != len) {
+				done = false;
+				break;
+			}
+		}
+		iput(bm);
+	}
+	mutex_unlock(&ni->mrec_lock);
+	iput(vi);
+	if (!done) {
+		ngf_rfail(f, "directory %llu: its index bitmap could not be initialized up to its size", dir);
+		return;
+	}
+	r->inited_bits++;
+	printk(KERN_WARNING "CHECK (repair): directory %llu: its index bitmap initialized from byte %lld up to its size %lld\n", dir,
+	       (long long)init, (long long)size);
 }
 
 /*
@@ -4869,6 +4944,8 @@ static void ngf_drop_stale(struct ngf *f)
 		return;
 	if (f->pbd_lost || f->npbd != r->past_bits)
 		return;
+	if (f->ubd_lost || f->nubd != r->uninit_bits)
+		return;
 	if (f->nless_lost || f->nnless != r->nameless)
 		return;
 	if (f->outn_lost || ((r->outside_subtrees || r->empty_leaves) && !f->noutn))
@@ -4891,6 +4968,9 @@ static void ngf_drop_stale(struct ngf *f)
 	/* Bits past the end of an index allocation: no block there, nothing an index write could take; cleared. */
 	for (i = 0; i < f->npbd; i++)
 		NGF_STEP(f->pbd[i], ngf_clear_past_bits(f, f->pbd[i]));
+	/* Index bitmaps initialized short of their size: zeros written up to it, no bit changes. */
+	for (i = 0; i < f->nubd; i++)
+		NGF_STEP(f->ubd[i], ngf_init_bits(f, f->ubd[i]));
 	/*
 	 * Then the subtrees outside the allocation (a lookup that descends there fails) and the empty leaves are cut out of their
 	 * nodes, and the names that went with them are entered again once no node points outside (below, with the lookups' tree
@@ -5633,6 +5713,7 @@ out:
 	kvfree(f.oext);
 	kvfree(f.cpast);
 	kvfree(f.pbd);
+	kvfree(f.ubd);
 	while (f.nnless)
 		kfree(f.nless[--f.nnless]);
 	kvfree(f.nless);

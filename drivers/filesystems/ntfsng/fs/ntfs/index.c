@@ -1708,6 +1708,27 @@ static int ntfs_ibm_modify(struct ntfs_index_context *icx, s64 vcn, int set, int
 		ntfs_error(icx->idx_ni->vol->sb, "Failed to write $Bitmap");
 		goto err;
 	}
+	/*
+	 * A non-resident index $BITMAP is initialized up to its data size: the write above initializes it only up to the byte it
+	 * wrote, and Windows' chkdsk reports an index whose $BITMAP has a smaller initialized size than its data size as an error
+	 * in that index ("Error detected in index $I30").  Zeros from the initialized size up to the data size (bytes there read as
+	 * zero already); this also brings a volume written before this change into line at its next index block change.
+	 */
+	if (NInoNonResident(bmp_ni) && bmp_ni->initialized_size < bmp_ni->data_size) {
+		static u8 zeros[64];
+		s64 zpos = bmp_ni->initialized_size;
+
+		while (zpos < bmp_ni->data_size) {
+			s64 zlen = min_t(s64, bmp_ni->data_size - zpos, sizeof(zeros));
+
+			if (ntfs_inode_attr_pwrite(bmp_vi, zpos, zlen, zeros, false) != zlen) {
+				ret = -EIO;
+				ntfs_error(icx->idx_ni->vol->sb, "Failed to initialize $Bitmap");
+				goto err;
+			}
+			zpos += zlen;
+		}
+	}
 	/* A block marked in use in a non-resident index $BITMAP: that page goes after the block, before its parent (kshim_jnl_order). */
 	if (set && NInoNonResident(bmp_ni) && icx->idx_ni->vol->sb->s_bdev->jnl && ntfs_index_ordered(icx)) {
 		s64 dev = ntfs_index_dev(icx->idx_ni->vol, bmp_ni, bpos);

@@ -124,6 +124,14 @@ struct ngc_fsck_res {
 	 */
 	unsigned int past_bits, cleared_bits;
 	/*
+	 * Index bitmaps initialized short: a directory whose non-resident index $BITMAP has an initialized size below its data
+	 * size (earlier versions of the driver initialized it only up to the last byte they wrote).  The bytes past the initialized
+	 * size read as zero, so nothing the core reads is wrong, but Windows' chkdsk reports such a directory as an error in its
+	 * index.  Not counted in @fatal; NGC_FSCK_DROP_STALE writes zeros up to the data size (@inited_bits directories), at every
+	 * mount that finds them.
+	 */
+	unsigned int uninit_bits, inited_bits;
+	/*
 	 * Nameless records: a directory entry names a base record in use (its sequence number) that holds no $FILE_NAME at all
 	 * (the extension record that held its names was lost: the list repair leaves the file without them).  Another system
 	 * cannot open such a file or directory.  Counted in @fatal; NGC_FSCK_DROP_STALE adds the entry's key - a whole copy of
@@ -159,7 +167,8 @@ struct ngc_fsck_res {
 /* ... or no damage and duplicate names, node splits cut short or unmarked index blocks (not damage, repaired by the same run). */
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
 				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \
-						  (r)->unmarked_iblocks || (r)->empty_leaves || (r)->past_bits)))
+						  (r)->unmarked_iblocks || (r)->empty_leaves || (r)->past_bits || \
+						  (r)->uninit_bits)))
 
 /* 0 when the check ran (r->fatal says whether the volume is damaged); a negative errno if it could not run. */
 int ngc_fsck(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_res *r);
