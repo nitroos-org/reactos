@@ -82,8 +82,14 @@ ConSrvApplyUserSettings(
         }
     }
 
-    // FIXME: Check ConsoleInfo->WindowSize with respect to
-    // TermGetLargestConsoleWindowSize(...).
+    /* The window is never larger than the largest console window the terminal allows */
+    {
+        COORD Largest = {0, 0};
+
+        TermGetLargestConsoleWindowSize((PCONSOLE)Console, &Largest);
+        if (Largest.X > 0 && ConsoleInfo->WindowSize.X > Largest.X) ConsoleInfo->WindowSize.X = Largest.X;
+        if (Largest.Y > 0 && ConsoleInfo->WindowSize.Y > Largest.Y) ConsoleInfo->WindowSize.Y = Largest.Y;
+    }
 
     if (GetType(ActiveBuffer) == TEXTMODE_BUFFER)
     {
