@@ -33,6 +33,10 @@ extern void func_HttpLimits(void);
 extern void func_HttpClientIdentity(void);
 extern void func_HttpHostile(void);
 extern void func_HttpHostileCaller(void);
+extern void func_HttpGzipHostile(void);
+extern void func_HttpCharsetHostile(void);
+extern void func_HttpProgressHostile(void);
+extern void func_HttpHeadersReadHostile(void);
 
 const struct test winetest_testlist[] =
 {
@@ -61,5 +65,9 @@ const struct test winetest_testlist[] =
     { "HttpClientIdentity", func_HttpClientIdentity },
     { "HttpHostile", func_HttpHostile },
     { "HttpHostileCaller", func_HttpHostileCaller },
+    { "HttpGzipHostile", func_HttpGzipHostile },
+    { "HttpCharsetHostile", func_HttpCharsetHostile },
+    { "HttpProgressHostile", func_HttpProgressHostile },
+    { "HttpHeadersReadHostile", func_HttpHeadersReadHostile },
     { 0, 0 }
 };
