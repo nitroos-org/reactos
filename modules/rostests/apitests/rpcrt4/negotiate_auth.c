@@ -526,10 +526,17 @@ static void wire(enum wire_case c, const char *row, BOOL tcp)
     default:
         pdu_len = build_pdu(pdu, PKT_ALTER_CONTEXT, &server_if.InterfaceId.SyntaxGUID, RPC_C_AUTHN_GSS_NEGOTIATE,
                             RPC_C_AUTHN_LEVEL_CONNECT, 0, tok, tok_len);
+        /* a call id other than the bind's: the answer carries the call id of the alter_context, as a bind_ack does
+           the bind's (a client matches the two) */
+        if (c == W_GOOD)
+            put_le32(pdu + 12, 7);
         break;
     }
     ok(send_pdu(&ch, pdu, pdu_len), "%s: send of the alter_context failed\n", name);
     type = recv_pdu(&ch, pdu, &len);
+    if (c == W_GOOD && type == PKT_ALTER_CONTEXT_RESP)
+        ok(len >= 16 && *(DWORD *)(pdu + 12) == 7, "%s: alter_context_resp with call id %lu, expected 7\n", name,
+           len >= 16 ? *(DWORD *)(pdu + 12) : 0);
 
     if (c == W_NO_AUTH || c == W_CONTEXT_ID || c == W_LEVEL || c == W_SERVICE || c == W_ELEMENTS || c == W_SYNTAXES ||
         c == W_REJECTED_BIND ||
