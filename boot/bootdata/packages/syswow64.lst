@@ -671,3 +671,24 @@ SysWOW64/WinMetadata/Windows.UI.Input.winmd
 
 # PE32 fixture of kernel32_apitest Wow64NtContinue (the test runs it from SysWOW64)
 SysWOW64/wow64_ntcont.exe
+
+# The 32-bit test programs named wow64: PE32 builds that run under WoW64 (the 64-bit builds of them are not installed
+# on an image with SysWOW64), and the 32-bit fixtures the tests of kernel32_apitest start from \SysWOW64
+SysWOW64/advapi32_wow64_apitest.exe
+SysWOW64/gdi32_wow64_apitest.exe
+SysWOW64/iphlpapi_wow64_apitest.exe
+SysWOW64/kernel32_wow64_apitest.exe
+SysWOW64/ntdll_wow64_apitest.exe
+SysWOW64/secur32_wow64_apitest.exe
+SysWOW64/user32_wow64_apitest.exe
+SysWOW64/win32k_wow64_apitest.exe
+SysWOW64/wintrust_wow64_apitest.exe
+SysWOW64/wow64com_apitest.exe
+SysWOW64/wow64_hello.exe
+SysWOW64/wow64_dbgbp.exe
+SysWOW64/wow64_errors.exe
+SysWOW64/wow64_local.dll
+SysWOW64/wow64_localhello.exe
+SysWOW64/wow64_procnum.exe
+SysWOW64/wow64_thread.dll
+SysWOW64/kernel32_tlsdyn.dll

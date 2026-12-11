@@ -93,8 +93,6 @@ static void TestVmCounters(void)
     Status = Query(ProcessVmCounters, &Vm, sizeof(Vm), &Ret);
     ok_ntstatus(Status, STATUS_SUCCESS);
     ok_long(Ret, sizeof(Vm));
-    /* The ReactOS memory manager does not count page faults, for 64-bit processes either */
-    todo_if(is_reactos())
     ok(Vm.PageFaultCount > 0, "PageFaultCount %lu\n", Vm.PageFaultCount);
     ok(Vm.VirtualSize > 0 && Vm.PeakVirtualSize >= Vm.VirtualSize, "Virtual %lx, peak %lx\n", Vm.VirtualSize, Vm.PeakVirtualSize);
     ok(Vm.WorkingSetSize > 0 && Vm.PeakWorkingSetSize >= Vm.WorkingSetSize, "Working set %lx, peak %lx\n",
