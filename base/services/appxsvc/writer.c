@@ -299,6 +299,15 @@ static void free_writer(struct appx_writer *w)
     HeapFree(GetProcessHeap(), 0, w);
 }
 
+/* PATH's first segment is microsoft.system.package.metadata (any case): the directory belongs to the system, the
+ * package may put nothing into it */
+static BOOL is_metadata_path(const WCHAR *path, DWORD len)
+{
+    const DWORD units = (sizeof(METADATA_NAME) / sizeof(WCHAR)) - 1;
+
+    return len >= units && (len == units || path[units] == L'\\') && !_wcsnicmp(path, METADATA_NAME, units);
+}
+
 static DWORD table_check(const struct appxrec_table *table)
 {
     struct appxpkg_path *paths;
@@ -314,8 +323,8 @@ static DWORD table_check(const struct appxrec_table *table)
 
         if (!f->path || f->size > APPXW_MAX_FILE_SIZE || (f->kind != APPXW_KIND_PAYLOAD && f->kind != APPXW_KIND_FOOTPRINT) ||
             appxpkg_check_path(f->path, f->path_len) != APPXPKG_OK ||
-            /* the name the writer itself puts into the package directory */
-            (f->path_len == (sizeof(METADATA_NAME) / sizeof(WCHAR)) - 1 && !_wcsnicmp(f->path, METADATA_NAME, f->path_len)))
+            /* the name the writer itself puts into the package directory, as a file or as a directory of a file */
+            is_metadata_path(f->path, f->path_len))
         {
             HeapFree(GetProcessHeap(), 0, paths);
             return ERROR_INSTALL_INVALID_PACKAGE;

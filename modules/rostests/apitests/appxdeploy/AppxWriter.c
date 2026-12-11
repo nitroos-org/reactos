@@ -413,6 +413,7 @@ static void test_hostile_tables(void)
     {
         L"..\\x.txt", L"a\\..\\x.txt", L"\\x.txt", L"C:\\x.txt", L"a:b", L"a\\b:s", L"CON", L"nul.txt", L"a\\com1.dat", L"a.", L"a ", L"a\\\\b",
         L"a\\", L"", L"x?", L"x*y", L"x|y", L"x\"y", L"x<y", L"microsoft.system.package.metadata", L"Microsoft.System.Package.Metadata",
+        L"microsoft.system.package.metadata\\x.dat", L"MICROSOFT.SYSTEM.PACKAGE.METADATA\\a\\b.dll",
     };
     static const WCHAR *bad_names[] = { L"", L"..", L".", L".hidden", L"a\\b", L"a/b", L"a b", L"x:y", L"Orm5.Test_1.0.0.0_x64__0123456789abc\\" };
     struct spec s[2];
