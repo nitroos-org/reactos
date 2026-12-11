@@ -153,6 +153,25 @@ BOOL appx_add_table(void *context, const struct appxrec_package *package, const 
 
     *error_code = ERROR_INSTALL_FAILED;
     if (a->package) return FALSE;                       /* one table per operation */
+    /* a service, firewall rules or the service capabilities: only an elevated administrator's install, before anything is
+     * written (measured S1/S3: 0x80073D19). The flag is the caller's, from the queue; nothing of the package sets it. */
+    if (package->needs_elevation && !a->input.caller_administrator)
+    {
+        *error_code = APPX_E_ELEVATION_REQUIRED;
+        return FALSE;
+    }
+    /* services and rules rest on the signed manifest (review D1): the pipeline must have verified its bytes */
+    if (!a->input.manifest_verified)
+    {
+        DWORD k;
+
+        for (k = 0; k < package->extension_count; k++)
+            if (package->extensions[k].kind == APPXPKG_EXTENSION_SERVICE || package->extensions[k].kind == APPXPKG_EXTENSION_FIREWALL_RULE)
+            {
+                *error_code = ERROR_INSTALL_INVALID_PACKAGE;
+                return FALSE;
+            }
+    }
     error = appx_package_names(package, a->full, _countof(a->full), a->family, _countof(a->family));
     if (error) { *error_code = ERROR_INSTALL_INVALID_PACKAGE; return FALSE; }
     version = ((ULONGLONG)package->version[0] << 48) | ((ULONGLONG)package->version[1] << 32) | ((ULONGLONG)package->version[2] << 16) | package->version[3];
@@ -170,6 +189,9 @@ BOOL appx_add_table(void *context, const struct appxrec_package *package, const 
     else
     {
         error = appx_pkg_check_family(&a->env, a->family, version, a->full);
+        if (error) { *error_code = error; return FALSE; }
+        /* a service name that exists on the system fails the install, before anything is written */
+        error = appx_extras_precheck(&a->env, package);
         if (error) { *error_code = error; return FALSE; }
     }
     a->package = package;
@@ -268,6 +290,13 @@ DWORD appx_add_finish(struct appx_add *a, DWORD reader_result)
         error = appx_pkg_commit(&a->env, &info);
         if (error) goto fail;
         error = appx_hook(&a->env, "add-record-committed");
+        if (error) return add_crashed(a, error);
+        /* the machine-wide parts of the package: its services and firewall rules (an elevated caller's only) */
+        error = appx_extras_verify_manifest(&a->env, a->full, a->package);
+        if (!error) error = appx_extras_install(&a->env, a->full);
+        if (error == ERROR_PROCESS_ABORTED) return add_crashed(a, error);
+        if (error) goto fail;
+        error = appx_hook(&a->env, "add-extras-installed");
         if (error) return add_crashed(a, error);
         error = appx_journal_step(a->env.store, &a->op, 3);
         if (error) goto fail;

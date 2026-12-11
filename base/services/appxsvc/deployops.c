@@ -44,6 +44,10 @@ DWORD appx_pkg_remove_files(const struct appx_env *env, const WCHAR *full_name)
     error = appx_pkg_set_state(env, full_name, APPX_PKG_REMOVING);
     if (error) return error;
     APPX_STEP(env, "package-removing");
+    /* what the package made on the machine goes before its files (a failure leaves State 2: retried at the next start) */
+    error = appx_extras_remove(env, full_name);
+    if (error) return error;
+    APPX_STEP(env, "extras-removed");
     if (UuidCreate(&id) != RPC_S_OK && UuidCreate(&id) != RPC_S_UUID_LOCAL_ONLY) return ERROR_GEN_FAILURE;
     retired = appx_dir_retire(env, full_name, &id, del);
     APPX_STEP(env, "dir-retired");
@@ -256,10 +260,11 @@ static BOOL replay(void *context, const GUID *id, DWORD kind, DWORD step, const 
                 appx_delete_tree(env->root, target);
             appx_pkg_delete(env, target);           /* a record cut before its State */
         }
-        else if (!error && kind == APPXSVC_OP_ADD && step >= 2)
+        else if (!error && step >= 2 && (kind == APPXSVC_OP_ADD || (step < 3 && appx_extras_present(env, target))))
         {
-            /* an add is done when the user is registered; if not, and nobody else uses it, it goes. Only an add that went past
-             * step 1 made the package itself: a reuse add (step 1 only) found it staged and must not delete it (review M1) */
+            /* an add is done when the user is registered; if not, and nobody else uses it, it goes. Only an operation that went
+             * past step 1 made the package itself: a reuse add (step 1 only) found it staged and must not delete it (review M1).
+             * A stage cut before its step 3 of a package with services or rules is undone as well: they may be half made. */
             if (appx_pkg_in_use(env, target, NULL, &in_use) == ERROR_SUCCESS && !in_use)
             {
                 WCHAR family[260];

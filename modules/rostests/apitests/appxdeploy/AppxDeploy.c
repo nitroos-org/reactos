@@ -19,6 +19,8 @@
 #include <shobjidl.h>
 #include <propkey.h>
 #include <rpc.h>
+#include <winsvc.h>
+#include <netfw.h>
 #include "appxdeploy.h"
 #include "appxcore.h"
 #include "appxsvc_s.h"
@@ -224,7 +226,12 @@ static void cleanup(void)
 /* ---- packages ---- */
 
 static struct appxrec_application g_app;
-static struct appxrec_extension g_ext[2];
+static struct appxrec_extension g_ext[8];
+static struct appxrec_extension g_more[4];     /* extensions a row adds (services, rules, tasks) */
+static DWORD g_more_n;
+static char g_manifest[600];                      /* the content of AppxManifest.xml the rows write (empty: an empty file) */
+static BOOL g_manifest_verified = TRUE;        /* run_add: the pipeline verified the manifest bytes */
+static BOOL g_run_admin;                       /* run_add: the caller is an elevated administrator */
 static struct appxrec_package g_pkg;
 static WCHAR g_display[300];
 
@@ -252,6 +259,18 @@ static void make_package_record(const WCHAR *display, const WCHAR *protocol)
         g_pkg.extensions = g_ext;
         g_pkg.extension_count = 1;
     }
+    if (g_more_n)
+    {
+        DWORD i;
+
+        for (i = 0; i < g_more_n; i++)
+        {
+            g_ext[g_pkg.extension_count++] = g_more[i];
+            if (g_more[i].kind == 6 || g_more[i].kind == 7) g_pkg.needs_elevation = TRUE;   /* APPXPKG_EXTENSION_SERVICE, FIREWALL_RULE */
+            if (g_more[i].kind == 6) g_pkg.capability_set |= 0x40;                           /* APPXPKG_CAP_PACKAGED_SERVICES */
+        }
+        g_pkg.extensions = g_ext;
+    }
 }
 
 static const BYTE g_digest[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
@@ -269,12 +288,13 @@ static BOOL install_package(const WCHAR *full, const WCHAR *family, WORD major, 
 
     memset(files, 0, sizeof(files));
     files[0].kind = 1; files[0].size = 10; files[0].path = (WCHAR *)L"app.exe"; files[0].path_len = 7;
-    files[1].kind = 0; files[1].size = 0; files[1].path = (WCHAR *)L"AppxManifest.xml"; files[1].path_len = 16;
-    table.files = files; table.count = 2; table.total = 10;
+    files[1].kind = 0; files[1].size = (DWORD)strlen(g_manifest); files[1].path = (WCHAR *)L"AppxManifest.xml"; files[1].path_len = 16;
+    table.files = files; table.count = 2; table.total = 10 + files[1].size;
     error = appx_writer_begin(&g_env, &id, full, &table, &w);
     if (error) return FALSE;
     if (!appx_writer_file_begin(w, 0, &e2) || !appx_writer_data(w, 0, data, 10, &e2) || !appx_writer_file_end(w, 0, &e2) ||
-        !appx_writer_file_begin(w, 1, &e2) || !appx_writer_file_end(w, 1, &e2))
+        !appx_writer_file_begin(w, 1, &e2) || (g_manifest[0] && !appx_writer_data(w, 1, (const BYTE *)g_manifest, (DWORD)strlen(g_manifest), &e2)) ||
+        !appx_writer_file_end(w, 1, &e2))
     {
         appx_writer_abort(w);
         return FALSE;
@@ -1190,10 +1210,10 @@ static void make_add_package(WORD major, const WCHAR *name)
     g_pkg.name = (WCHAR *)name;
     memset(g_afiles, 0, sizeof(g_afiles));
     g_afiles[0].kind = 1; g_afiles[0].size = 10; g_afiles[0].path = (WCHAR *)L"app.exe"; g_afiles[0].path_len = 7;
-    g_afiles[1].kind = 0; g_afiles[1].size = 0; g_afiles[1].path = (WCHAR *)L"AppxManifest.xml"; g_afiles[1].path_len = 16;
+    g_afiles[1].kind = 0; g_afiles[1].size = (DWORD)strlen(g_manifest); g_afiles[1].path = (WCHAR *)L"AppxManifest.xml"; g_afiles[1].path_len = 16;
     g_atable.files = g_afiles;
     g_atable.count = 2;
-    g_atable.total = 10;
+    g_atable.total = 10 + g_afiles[1].size;
     appx_package_names(&g_pkg, g_afull, _countof(g_afull), g_afamily, _countof(g_afamily));
 }
 
@@ -1203,7 +1223,8 @@ static BOOL feed_files(struct appx_add *a)
     BYTE data[10] = { 0 };
 
     return appx_add_file_begin(a, 0, &e) && appx_add_data(a, 0, data, 10, &e) && appx_add_file_end(a, 0, &e) &&
-           appx_add_file_begin(a, 1, &e) && appx_add_file_end(a, 1, &e);
+           appx_add_file_begin(a, 1, &e) && (!g_manifest[0] || appx_add_data(a, 1, (const BYTE *)g_manifest, (DWORD)strlen(g_manifest), &e)) &&
+           appx_add_file_end(a, 1, &e);
 }
 
 static DWORD journal_count(void)
@@ -1234,6 +1255,8 @@ static DWORD run_add(const struct appx_env *env, DWORD kind, const WCHAR *sid, c
     memset(&in, 0, sizeof(in));
     in.kind = kind; in.sid = sid; in.digest = digest; in.digest_length = digest_len;
     in.signer_thumbprint = L"00"; in.signer_subject = L"CN=Orm5 Test";
+    in.caller_administrator = g_run_admin;
+    in.manifest_verified = g_manifest_verified;
     error = appx_add_begin(env, &op, &in, &a);
     if (error) return error;
     good = appx_add_table(a, &g_pkg, &g_atable, &terr) && feed_files(a);
@@ -2090,6 +2113,500 @@ static void test_find(void)
 }
 
 
+/* ---- services and firewall rules of a package (step 3c) ---- */
+
+static BOOL service_exists_named(const WCHAR *name)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), s;
+    BOOL found = FALSE;
+
+    if (!scm) return FALSE;
+    s = OpenServiceW(scm, name, SERVICE_QUERY_STATUS);
+    if (s) { found = TRUE; CloseServiceHandle(s); }
+    CloseServiceHandle(scm);
+    return found;
+}
+
+/* the image path, start type and account of a service */
+static BOOL service_config(const WCHAR *name, WCHAR *path, DWORD units, DWORD *start, WCHAR *account, DWORD aunits)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), s;
+    QUERY_SERVICE_CONFIGW *cfg;
+    DWORD need = 0;
+    BOOL ok_ = FALSE;
+
+    if (!scm) return FALSE;
+    s = OpenServiceW(scm, name, SERVICE_QUERY_CONFIG);
+    if (s)
+    {
+        QueryServiceConfigW(s, NULL, 0, &need);
+        cfg = need ? HeapAlloc(GetProcessHeap(), 0, need) : NULL;
+        if (cfg && QueryServiceConfigW(s, cfg, need, &need))
+        {
+            wcsncpy(path, cfg->lpBinaryPathName, units - 1); path[units - 1] = 0;
+            *start = cfg->dwStartType;
+            wcsncpy(account, cfg->lpServiceStartName ? cfg->lpServiceStartName : L"", aunits - 1); account[aunits - 1] = 0;
+            ok_ = TRUE;
+        }
+        HeapFree(GetProcessHeap(), 0, cfg);
+        CloseServiceHandle(s);
+    }
+    CloseServiceHandle(scm);
+    return ok_;
+}
+
+static void delete_service_named(const WCHAR *name)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS), s;
+
+    if (!scm) return;
+    s = OpenServiceW(scm, name, DELETE);
+    if (s) { DeleteService(s); CloseServiceHandle(s); }
+    CloseServiceHandle(scm);
+}
+
+static BOOL create_foreign_service(const WCHAR *name)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS), s;
+
+    if (!scm) return FALSE;
+    s = CreateServiceW(scm, name, name, SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL,
+                       L"C:\\foreign\\orm5foreign.exe", NULL, NULL, NULL, NULL, NULL);
+    if (s) CloseServiceHandle(s);
+    CloseServiceHandle(scm);
+    return s != NULL;
+}
+
+static const GUID t_clsid_policy2 = { 0xE2B3C97F, 0x6AE1, 0x41AC, { 0x81, 0x7A, 0xF6, 0xF9, 0x21, 0x66, 0xD7, 0xDD } };
+static const GUID t_clsid_rule    = { 0x2C5BC43E, 0x3369, 0x4C33, { 0xAB, 0x0C, 0xBE, 0x94, 0x69, 0x67, 0x7A, 0xF4 } };
+static const GUID t_iid_policy2   = { 0x98325047, 0xC671, 0x4174, { 0x8D, 0x81, 0xDE, 0xFC, 0xD3, 0xF0, 0x31, 0x86 } };
+static const GUID t_iid_rule      = { 0xAF230D27, 0xBABA, 0x4E42, { 0xAC, 0xED, 0xF5, 0x24, 0xF2, 0x2C, 0xFC, 0xE2 } };
+
+static INetFwRules *fw_rules(INetFwPolicy2 **policy)
+{
+    INetFwRules *r = NULL;
+
+    *policy = NULL;
+    if (FAILED(CoCreateInstance(&t_clsid_policy2, NULL, CLSCTX_INPROC_SERVER, &t_iid_policy2, (void **)policy))) return NULL;
+    if (FAILED(INetFwPolicy2_get_Rules(*policy, &r))) { INetFwPolicy2_Release(*policy); *policy = NULL; return NULL; }
+    return r;
+}
+
+/* the rule NAME: its program (a BSTR the caller frees), protocol and direction; FALSE when there is none */
+static BOOL fw_rule_info(const WCHAR *name, WCHAR *program, DWORD units, LONG *protocol, LONG *direction, LONG *profiles, WCHAR *ports, DWORD punits)
+{
+    INetFwPolicy2 *p;
+    INetFwRules *r = fw_rules(&p);
+    INetFwRule *rule = NULL;
+    BSTR b = SysAllocString(name), app = NULL, lp = NULL;
+    BOOL found = FALSE;
+
+    if (r && SUCCEEDED(INetFwRules_Item(r, b, &rule)) && rule)
+    {
+        found = TRUE;
+        program[0] = 0; ports[0] = 0;
+        if (SUCCEEDED(INetFwRule_get_ApplicationName(rule, &app)) && app) { wcsncpy(program, app, units - 1); program[units - 1] = 0; }
+        if (SUCCEEDED(INetFwRule_get_LocalPorts(rule, &lp)) && lp) { wcsncpy(ports, lp, punits - 1); ports[punits - 1] = 0; }
+        INetFwRule_get_Protocol(rule, protocol);
+        { NET_FW_RULE_DIRECTION d = 0; INetFwRule_get_Direction(rule, &d); *direction = d; }
+        INetFwRule_get_Profiles(rule, profiles);
+        SysFreeString(app); SysFreeString(lp);
+        INetFwRule_Release(rule);
+    }
+    SysFreeString(b);
+    if (r) INetFwRules_Release(r);
+    if (p) INetFwPolicy2_Release(p);
+    return found;
+}
+
+static BOOL fw_rule_exists(const WCHAR *name)
+{
+    WCHAR program[600], ports[40];
+    LONG a, b, c;
+
+    return fw_rule_info(name, program, _countof(program), &a, &b, &c, ports, _countof(ports));
+}
+
+static void fw_rule_remove(const WCHAR *name)
+{
+    INetFwPolicy2 *p;
+    INetFwRules *r = fw_rules(&p);
+    BSTR b = SysAllocString(name);
+
+    if (r) INetFwRules_Remove(r, b);
+    SysFreeString(b);
+    if (r) INetFwRules_Release(r);
+    if (p) INetFwPolicy2_Release(p);
+}
+
+static BOOL fw_rule_add_foreign(const WCHAR *name, const WCHAR *program)
+{
+    INetFwPolicy2 *p;
+    INetFwRules *r = fw_rules(&p);
+    INetFwRule *rule = NULL;
+    BSTR b;
+    BOOL good = FALSE;
+
+    if (r && SUCCEEDED(CoCreateInstance(&t_clsid_rule, NULL, CLSCTX_INPROC_SERVER, &t_iid_rule, (void **)&rule)))
+    {
+        b = SysAllocString(name); INetFwRule_put_Name(rule, b); SysFreeString(b);
+        b = SysAllocString(program); INetFwRule_put_ApplicationName(rule, b); SysFreeString(b);
+        INetFwRule_put_Direction(rule, NET_FW_RULE_DIR_OUT);
+        INetFwRule_put_Protocol(rule, 6);
+        INetFwRule_put_Action(rule, NET_FW_ACTION_ALLOW);
+        INetFwRule_put_Enabled(rule, VARIANT_TRUE);
+        good = SUCCEEDED(INetFwRules_Add(r, rule));
+        INetFwRule_Release(rule);
+    }
+    if (r) INetFwRules_Release(r);
+    if (p) INetFwPolicy2_Release(p);
+    return good;
+}
+
+#define X_SVC   L"Orm5SvcT1"
+#define X_FOREIGN L"Orm5SvcForeign"
+
+static void set_extras(BOOL service, BOOL rule, BOOL task)
+{
+    g_more_n = 0;
+    g_manifest[0] = 0;
+    if (service) strcat(g_manifest, "<Extension Category=\"windows.service\" Executable=\"app.exe\"><Service Name=\"Orm5SvcT1\"/></Extension>");
+    if (rule) strcat(g_manifest, "<Extension Category=\"windows.firewallRules\"><Rule Executable=\"app.exe\"/></Extension>");
+    if (service)
+    {
+        memset(&g_more[g_more_n], 0, sizeof(g_more[0]));
+        g_more[g_more_n].application = 0;
+        g_more[g_more_n].kind = 6;                      /* APPXPKG_EXTENSION_SERVICE */
+        g_more[g_more_n].category = (WCHAR *)L"";
+        g_more[g_more_n].name = (WCHAR *)X_SVC;
+        g_more[g_more_n].value = (WCHAR *)L"app.exe";
+        g_more[g_more_n].flags = 0x20 | 0x200;          /* manual, LocalService */
+        g_more_n++;
+    }
+    if (rule)
+    {
+        memset(&g_more[g_more_n], 0, sizeof(g_more[0]));
+        g_more[g_more_n].application = 0xffffffff;      /* APPXPKG_PACKAGE_LEVEL */
+        g_more[g_more_n].kind = 7;                      /* APPXPKG_EXTENSION_FIREWALL_RULE */
+        g_more[g_more_n].category = (WCHAR *)L"";
+        g_more[g_more_n].name = (WCHAR *)L"app.exe";
+        g_more[g_more_n].value = (WCHAR *)L"";
+        g_more[g_more_n].flags = 0x2000 | 0x4000 | 0x10000 | 0x20000 | 0x40000;     /* out, TCP, all profiles */
+        g_more[g_more_n].port_min = 0;
+        g_more[g_more_n].port_max = 65535;
+        g_more_n++;
+    }
+    if (task)
+    {
+        memset(&g_more[g_more_n], 0, sizeof(g_more[0]));
+        g_more[g_more_n].application = 0;
+        g_more[g_more_n].kind = 5;                      /* APPXPKG_EXTENSION_STARTUP_TASK */
+        g_more[g_more_n].category = (WCHAR *)L"";
+        g_more[g_more_n].name = (WCHAR *)L"Orm5Task";
+        g_more[g_more_n].flags = 1;
+        g_more_n++;
+    }
+}
+
+static void rule_name(const WCHAR *full, DWORD n, WCHAR *out, DWORD units)
+{
+    _snwprintf(out, units, L"NitroAppx %ls %lu", full, n);
+    out[units - 1] = 0;
+}
+
+/* nothing of a package with extras is left: no record, no directory, no service, no rule */
+static BOOL extras_gone(const WCHAR *full)
+{
+    WCHAR rn[300];
+
+    rule_name(full, 0, rn, _countof(rn));
+    return !record_exists(full) && !dir_exists(full) && !service_exists_named(X_SVC) && !fw_rule_exists(rn);
+}
+
+static void test_extras(void)
+{
+    DWORD error, terr, start;
+    WCHAR path[600], account[100], expect[700], rn[300], program[600], ports[40];
+    LONG proto = 0, dir = 0, profiles = 0;
+    GUID op;
+    BOOL good;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    delete_service_named(X_SVC);
+    delete_service_named(X_FOREIGN);
+    g_run_admin = TRUE;
+
+    /* X1: an elevated administrator's Add: the service, the rule, the registration */
+    reset_world();
+    set_extras(TRUE, TRUE, TRUE);
+    make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, _countof(rn));
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS, "X1: add %lu (table %lu)\n", error, terr);
+    ok(user_state(g_sid, g_afull) == APPX_USER_REGISTERED, "X1: not registered\n");
+    ok(service_exists_named(X_SVC), "X1: no service\n");
+    if (service_config(X_SVC, path, _countof(path), &start, account, _countof(account)))
+    {
+        _snwprintf(expect, _countof(expect), L"\"%ls\\%ls\\app.exe\"", g_root, g_afull);
+        ok(!_wcsicmp(path, expect), "X1: image path %ls, expected %ls\n", path, expect);
+        ok(start == SERVICE_DEMAND_START, "X1: start type %lu\n", start);
+        ok(!_wcsicmp(account, L"NT AUTHORITY\\LocalService"), "X1: account %ls\n", account);
+    }
+    else ok(0, "X1: the service cannot be queried\n");
+    if (fw_rule_info(rn, program, _countof(program), &proto, &dir, &profiles, ports, _countof(ports)))
+    {
+        _snwprintf(expect, _countof(expect), L"%ls\\%ls\\app.exe", g_root, g_afull);
+        ok(!_wcsicmp(program, expect), "X1: rule program %ls\n", program);
+        ok(proto == 6 && dir == 2 && (profiles == 7 || profiles == 0x7fffffff) && (!ports[0] || !wcscmp(ports, L"*")), "X1: rule protocol %ld direction %ld profiles %ld ports %ls\n", proto, dir, profiles, ports);
+    }
+    else ok(0, "X1: no firewall rule %ls (COM %08lx)\n", rn, hr);
+    ok(appx_extras_present(&g_env, g_afull), "X1: no record of the extras\n");
+
+    /* X2: the last user's removal takes the service and the rule with the files */
+    op = next_guid();
+    error = rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    ok(error == ERROR_SUCCESS, "X2: remove %lu\n", error);
+    ok(extras_gone(g_afull), "X2: record %d dir %d service %d rule %d\n", record_exists(g_afull), dir_exists(g_afull), service_exists_named(X_SVC), fw_rule_exists(rn));
+
+    /* X3: a standard user: refused with the measured code before anything is written */
+    reset_world();
+    g_run_admin = FALSE;
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_std_token ? g_std_token : g_admin_token, &g_target, &terr);
+    ok(error == APPX_E_ELEVATION_REQUIRED && terr == APPX_E_ELEVATION_REQUIRED, "X3: a standard user's add: %lu (table %lu)\n", error, terr);
+    ok(extras_gone(g_afull) && journal_count() == 0 && count_entries(g_staging) == 0, "X3: something was written\n");
+    error = run_add(&g_env, APPXSVC_OP_STAGE, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == APPX_E_ELEVATION_REQUIRED, "X3: a standard user's stage: %lu\n", error);
+    /* the same package without a service or rule is allowed for a standard user */
+    set_extras(FALSE, FALSE, TRUE);
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && !service_exists_named(X_SVC), "X3: a package with a startup task only: %lu\n", error);
+    ok(appx_extras_present(&g_env, g_afull) == FALSE, "X3: a startup task is a service or rule record\n");
+    g_run_admin = TRUE;
+
+    /* X4: a service of that name exists: the install fails, the service is not touched, nothing of the package stays */
+    reset_world();
+    ok(create_foreign_service(X_SVC), "X4: cannot make the foreign service\n");
+    set_extras(TRUE, TRUE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, _countof(rn));
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SERVICE_EXISTS && terr == ERROR_SERVICE_EXISTS, "X4: %lu (table %lu)\n", error, terr);
+    ok(!record_exists(g_afull) && !dir_exists(g_afull) && !fw_rule_exists(rn) && journal_count() == 0, "X4: something of the package stays\n");
+    ok(service_config(X_SVC, path, _countof(path), &start, account, _countof(account)) && !_wcsicmp(path, L"C:\\foreign\\orm5foreign.exe"), "X4: the foreign service changed (%ls)\n", path);
+    delete_service_named(X_SVC);
+
+    /* X5: the name is taken between the check and the creation: the install fails, and the removal leaves the foreign service alone */
+    reset_world();
+    set_extras(TRUE, TRUE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, _countof(rn));
+    ok(install_package(g_afull, g_afamily, 1, L"Orm5 Test App", L"orm5test") || TRUE, "X5\n");
+    good = record_exists(g_afull);
+    ok(good, "X5: no record\n");
+    ok(create_foreign_service(X_SVC), "X5: cannot make the foreign service\n");
+    error = appx_extras_install(&g_env, g_afull);
+    ok(error == ERROR_SERVICE_EXISTS, "X5: install over a foreign service: %lu\n", error);
+    error = appx_extras_remove(&g_env, g_afull);
+    ok(error == ERROR_SUCCESS, "X5: remove: %lu\n", error);
+    ok(service_config(X_SVC, path, _countof(path), &start, account, _countof(account)) && !_wcsicmp(path, L"C:\\foreign\\orm5foreign.exe"), "X5: the foreign service was deleted or changed (%ls)\n", path);
+    ok(!fw_rule_exists(rn), "X5: the rule of the failed install stayed\n");
+    delete_service_named(X_SVC);
+
+    /* X6: a rule of our name for another program is not ours to remove */
+    reset_world();
+    set_extras(FALSE, TRUE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, _countof(rn));
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && fw_rule_exists(rn), "X6: add %lu\n", error);
+    fw_rule_remove(rn);
+    ok(fw_rule_add_foreign(rn, L"C:\\foreign\\other.exe"), "X6: cannot make the foreign rule\n");
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    ok(!record_exists(g_afull) && fw_rule_exists(rn), "X6: the foreign rule was removed (or the package stayed)\n");
+    fw_rule_remove(rn);
+
+    /* X7: a Stage of such a package by an administrator makes them too; the file phase removes them */
+    reset_world();
+    set_extras(TRUE, TRUE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, _countof(rn));
+    error = run_add(&g_env, APPXSVC_OP_STAGE, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && service_exists_named(X_SVC) && fw_rule_exists(rn) && !user_state(g_sid, g_afull), "X7: stage %lu\n", error);
+    error = appx_pkg_remove_files(&g_env, g_afull);
+    ok(error == ERROR_SUCCESS && extras_gone(g_afull), "X7: remove files %lu\n", error);
+    /* the service stays while another user has the package, goes with the last */
+    reset_world();
+    make_add_package(1, L"Orm5.DeployTest");
+    run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    op = next_guid();
+    reg_both(&g_env, &op, g_admin_token, SID2, g_afull, &g_target);
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    ok(service_exists_named(X_SVC) && fw_rule_exists(rn), "X7: the service or rule went while another user has the package\n");
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, SID2, g_afull, FALSE, &g_target);
+    ok(extras_gone(g_afull), "X7: the service or rule stayed after the last user\n");
+
+    /* X8: a bare key of that name below Services (not listed by the service manager) refuses the install (review D3) */
+    reset_world();
+    {
+        HKEY sk;
+        DWORD disp;
+        static const WCHAR skey[] = L"SYSTEM\\CurrentControlSet\\Services\\" X_SVC;
+
+        set_extras(TRUE, FALSE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, skey, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &sk, &disp) == ERROR_SUCCESS)
+        {
+            RegCloseKey(sk);
+            error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+            ok(error == ERROR_SERVICE_EXISTS, "X8: a bare Services key: %lu\n", error);
+            ok(!record_exists(g_afull) && !service_exists_named(X_SVC), "X8: something was made\n");
+            RegDeleteKeyW(HKEY_LOCAL_MACHINE, skey);
+        }
+        else ok(0, "X8: cannot make the key\n");
+    }
+    /* a name the system's ACLs may name is refused */
+    set_extras(TRUE, FALSE, FALSE);
+    g_more[0].name = (WCHAR *)L"TrustedInstaller";
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SERVICE_EXISTS && !record_exists(g_afull), "X8: TrustedInstaller: %lu\n", error);
+
+    /* X9: the signed manifest must say it (review D1): not verified by the pipeline, or no such category in the bytes */
+    reset_world();
+    set_extras(TRUE, TRUE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    g_manifest_verified = FALSE;
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_INSTALL_INVALID_PACKAGE && !record_exists(g_afull) && !service_exists_named(X_SVC), "X9: unverified manifest: %lu\n", error);
+    g_manifest_verified = TRUE;
+    strcpy(g_manifest, "<Package/>");
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull) && journal_count() == 0, "X9: a manifest without the categories: %lu\n", error);
+    set_extras(TRUE, FALSE, FALSE);
+    strcpy(g_manifest, "<Extension Category=\"windows.service\" Executable=\"app.exe\"/>");     /* the category, not this service's name */
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull), "X9: a manifest without the service's name: %lu\n", error);
+
+    /* X10: a second administrator's Add of the same package (reuse) neither fails on the service nor touches it (review D4) */
+    reset_world();
+    set_extras(TRUE, TRUE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, _countof(rn));
+    error = run_add(&g_env, APPXSVC_OP_STAGE, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS, "X10: stage %lu\n", error);
+    error = run_add(&g_env, APPXSVC_OP_ADD, SID2, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && user_state(SID2, g_afull) == APPX_USER_REGISTERED, "X10: second add %lu (table %lu)\n", error, terr);
+    ok(service_exists_named(X_SVC) && fw_rule_exists(rn), "X10: the service or the rule is gone\n");
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, SID2, g_afull, FALSE, &g_target);
+    ok(extras_gone(g_afull), "X10: the service or rule stayed after the last user\n");
+
+    g_more_n = 0;
+    g_manifest[0] = 0;
+    g_run_admin = FALSE;
+    reset_world();
+    delete_service_named(X_SVC);
+    if (SUCCEEDED(hr)) CoUninitialize();
+}
+
+static void test_extras_crashes(void)
+{
+    struct crash c;
+    struct appx_env env = g_env;
+    int total, k;
+    DWORD error, terr;
+    GUID op;
+    WCHAR rn[300];
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    env.step_hook = crash_hook;
+    env.step_context = &c;
+    g_run_admin = TRUE;
+    delete_service_named(X_SVC);
+
+    /* an Add with a service and a rule cut at every step */
+    reset_world();
+    set_extras(TRUE, TRUE, TRUE);
+    make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, _countof(rn));
+    c.target = -1; c.seen = 0;
+    run_add(&env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    total = c.seen;
+    ok(total >= 12, "an add with extras has only %d steps\n", total);
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    for (k = 1; k <= total; k++)
+    {
+        char step[40];
+
+        reset_world();
+        delete_service_named(X_SVC);
+        fw_rule_remove(rn);
+        make_add_package(1, L"Orm5.DeployTest");
+        c.target = k; c.seen = 0;
+        error = run_add(&env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        strcpy(step, c.names[k - 1]);
+        ok(error == ERROR_PROCESS_ABORTED, "extras add step %d (%s): went on (%lu)\n", k, step, error);
+        error = appx_recover(&g_env);
+        ok(error == ERROR_SUCCESS, "extras add step %d (%s): recover %lu\n", k, step, error);
+        sync_user(g_admin_token, g_sid, &g_target);
+        ok(journal_count() == 0 && count_entries(g_staging) == 0, "extras add step %d (%s): journal %lu staging %d\n", k, step, journal_count(), count_entries(g_staging));
+        if (user_state(g_sid, g_afull) == APPX_USER_REGISTERED)
+            ok(record_exists(g_afull) && dir_exists(g_afull) && service_exists_named(X_SVC) && fw_rule_exists(rn),
+               "extras add step %d (%s): registered but record %d dir %d service %d rule %d\n", k, step, record_exists(g_afull), dir_exists(g_afull), service_exists_named(X_SVC), fw_rule_exists(rn));
+        else
+            ok(extras_gone(g_afull), "extras add step %d (%s): not registered, but record %d dir %d service %d rule %d\n", k, step, record_exists(g_afull), dir_exists(g_afull), service_exists_named(X_SVC), fw_rule_exists(rn));
+    }
+
+    /* a removal cut at every step */
+    reset_world();
+    delete_service_named(X_SVC);
+    fw_rule_remove(rn);
+    make_add_package(1, L"Orm5.DeployTest");
+    run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    c.target = -1; c.seen = 0;
+    op = next_guid();
+    rem_both(&env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    total = c.seen;
+    ok(total >= 9, "a removal with extras has only %d steps\n", total);
+    for (k = 1; k <= total; k++)
+    {
+        char step[40];
+
+        reset_world();
+        delete_service_named(X_SVC);
+        fw_rule_remove(rn);
+        make_add_package(1, L"Orm5.DeployTest");
+        run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        c.target = k; c.seen = 0;
+        op = next_guid();
+        error = rem_both(&env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+        strcpy(step, c.names[k - 1]);
+        ok(error == ERROR_PROCESS_ABORTED, "extras remove step %d (%s): went on (%lu)\n", k, step, error);
+        error = appx_recover(&g_env);
+        ok(error == ERROR_SUCCESS, "extras remove step %d (%s): recover %lu\n", k, step, error);
+        sync_user(g_admin_token, g_sid, &g_target);
+        ok(journal_count() == 0, "extras remove step %d (%s): journal left\n", k, step);
+        if (user_state(g_sid, g_afull) == APPX_USER_REGISTERED)
+            ok(record_exists(g_afull) && service_exists_named(X_SVC) && fw_rule_exists(rn), "extras remove step %d (%s): registered but record %d service %d rule %d\n", k, step, record_exists(g_afull), service_exists_named(X_SVC), fw_rule_exists(rn));
+        else
+            ok(extras_gone(g_afull), "extras remove step %d (%s): record %d dir %d service %d rule %d\n", k, step, record_exists(g_afull), dir_exists(g_afull), service_exists_named(X_SVC), fw_rule_exists(rn));
+    }
+    g_more_n = 0;
+    g_manifest[0] = 0;
+    g_run_admin = FALSE;
+    reset_world();
+    delete_service_named(X_SVC);
+    fw_rule_remove(rn);
+    if (SUCCEEDED(hr)) CoUninitialize();
+}
 
 START_TEST(AppxDeploy)
 {
@@ -2114,5 +2631,7 @@ START_TEST(AppxDeploy)
     test_provision_crashes();
     test_split();
     test_find();
+    test_extras();
+    test_extras_crashes();
     cleanup();
 }

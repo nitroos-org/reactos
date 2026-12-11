@@ -268,6 +268,25 @@ DWORD appx_op_deprovision(const struct appx_env *env, const GUID *op, BOOL calle
                           const WCHAR *family);
 DWORD appx_machine_logon(const struct appx_env *env, const WCHAR *sid);
 
+/* ---- the package's machine-wide parts (step 3c, extras.c; note EARLY-R37-3C.md) ----
+ *
+ * A package with a service or firewall rules is installed (Stage or Add) only for an elevated administrator
+ * (appx_add_input.caller_administrator); a standard user gets APPX_E_ELEVATION_REQUIRED from appx_add_table before anything is
+ * written. What the package will make is recorded in its package record (values Services, FirewallRules, StartupTasks, as
+ * MULTI_SZ) with the record; after the record is committed appx_extras_install makes it: a service per record (image path
+ * "<root>\<full name>\<exe>", Manual or Disabled, the declared account), a rule per record through INetFwPolicy2 (the
+ * program only). A service name that exists fails the install (ERROR_SERVICE_EXISTS, before anything is written, and again
+ * at CreateService); the package is then removed again. appx_extras_remove (called by the file phase before the files go) deletes
+ * what is still the recorded thing and nothing else. Startup tasks are recorded and never run.
+ * Hooks: service-created, rule-added, add-extras-installed, extras-removed. */
+DWORD appx_extras_precheck(const struct appx_env *env, const struct appxrec_package *package);
+DWORD appx_extras_install(const struct appx_env *env, const WCHAR *full_name);
+/* The written AppxManifest.xml must contain what the worker says about services and firewall rules (note D1); needs
+ * appx_add_input.manifest_verified. ERROR_INSTALL_INVALID_PACKAGE when not. */
+DWORD appx_extras_verify_manifest(const struct appx_env *env, const WCHAR *full_name, const struct appxrec_package *package);
+DWORD appx_extras_remove(const struct appx_env *env, const WCHAR *full_name);
+BOOL appx_extras_present(const struct appx_env *env, const WCHAR *full_name);
+
 /* ---- the queries (step 3b) ----
  *
  * appx_find answers one query for a caller (CALLER_SID, CALLER_ADMINISTRATOR: the queue's values). KIND:
@@ -335,6 +354,8 @@ struct appx_add_input
     const BYTE *digest;                 /* the verified signed digest of the package file */
     DWORD digest_length;
     const WCHAR *signer_thumbprint, *signer_subject;
+    BOOL manifest_verified;             /* the pipeline checked that AppxManifest.xml's bytes are the signed ones (block map vs signature); needed for a package with a service or firewall rules */
+    BOOL caller_administrator;          /* the queue's flag: an elevated administrator (needed for a package with a service or firewall rules) */
 };
 DWORD appx_add_begin(const struct appx_env *env, const GUID *op, const struct appx_add_input *input, struct appx_add **add);
 BOOL appx_add_table(void *add, const struct appxrec_package *package, const struct appxrec_table *table, DWORD *error_code);
