@@ -141,6 +141,52 @@ Quit:
 }
 
 /**
+ * @brief
+ * Creates a security descriptor for a code page section: Everyone and RESTRICTED may map it for reading.
+ *
+ * @remark
+ * A token with restricting SIDs passes an access check only when its restricting SIDs are granted the access as
+ * well. A process whose token is restricted to RESTRICTED (S-1-5-12) alone could then neither open the section nor
+ * read the table file, and every program that loads msvcrt fails (its C locale needs code page 20127). On Windows
+ * the kernel maps the code page tables for every process, so any token gets them; the RESTRICTED entry gives such a
+ * token the same read-only tables, and nothing else (the KnownDlls sections carry such an entry on both systems).
+ */
+static NTSTATUS
+CreateNlsCodePageSectionSecurity(
+    _Out_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _In_ SIZE_T DescriptorSize)
+{
+    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    NTSTATUS Status;
+    PSID RestrictedSid;
+    PACL Dacl;
+    BOOLEAN DaclPresent, DaclDefaulted;
+
+    Status = CreateNlsSecurityDescriptor(SecurityDescriptor, DescriptorSize, SECTION_MAP_READ);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = RtlAllocateAndInitializeSid(&NtAuthority,
+                                         1,
+                                         SECURITY_RESTRICTED_CODE_RID,
+                                         0, 0, 0, 0, 0, 0, 0,
+                                         &RestrictedSid);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = RtlGetDaclSecurityDescriptor(SecurityDescriptor, &DaclPresent, &Dacl, &DaclDefaulted);
+    if (NT_SUCCESS(Status) && (!DaclPresent || !Dacl))
+        Status = STATUS_INVALID_SECURITY_DESCR;
+
+    /* The function verifies the DACL is large enough to accommodate it */
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, SECTION_MAP_READ, RestrictedSid);
+
+    RtlFreeSid(RestrictedSid);
+    return Status;
+}
+
+/**
  * @name NlsInit
  *
  * Internal NLS related stuff initialization.
@@ -300,7 +346,7 @@ IntGetCodePageEntry(UINT CodePage)
     union
     {
         SECURITY_DESCRIPTOR AlignedSd;
-        UCHAR Buffer[NLS_SECTION_SECURITY_DESCRIPTOR_SIZE];
+        UCHAR Buffer[NLS_SECTION_SECURITY_DESCRIPTOR_SIZE + NLS_SIZEOF_ACE_AND_SIDS(1)];
     } SecurityDescriptor;
     ANSI_STRING AnsiName;
     UNICODE_STRING UnicodeName;
@@ -387,12 +433,11 @@ IntGetCodePageEntry(UINT CodePage)
      * However since we do not do that, let the kernel32 do the job
      * by assigning security to NLS section names for the time being...
      */
-    Status = CreateNlsSecurityDescriptor(&SecurityDescriptor,
-                                         sizeof(SecurityDescriptor),
-                                         SECTION_MAP_READ);
+    Status = CreateNlsCodePageSectionSecurity(&SecurityDescriptor,
+                                              sizeof(SecurityDescriptor));
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("CreateNlsSecurityDescriptor FAILED! (Status 0x%08x)\n", Status);
+        DPRINT1("CreateNlsCodePageSectionSecurity FAILED! (Status 0x%08x)\n", Status);
         RtlLeaveCriticalSection(&CodePageListLock);
         return NULL;
     }
