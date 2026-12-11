@@ -773,7 +773,11 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
         status = ERROR_INSTALL_FAILED;
     }
     else if (appx_operation_canceled(operation))
+    {
+        /* reported as a cancel during the copy is: the same status and the same extended code */
+        *extended = HRESULT_FROM_WIN32(ERROR_INSTALL_CANCEL);
         status = ERROR_INSTALL_CANCEL;
+    }
     else
     {
         /* every file is written and every block was checked: the atomic switch. The package directory is renamed, without
@@ -795,8 +799,26 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
         {
             /* Registration does not exist yet, so a package left in the root would belong to nobody and block the next try: it is
              * deleted again. (Removed when the registration step is there.) */
-            appx_delete_tree(s.root, s.full_name);
-            *extended = (DWORD)E_NOTIMPL;
+            DWORD deleted = appx_delete_tree(s.root, s.full_name);
+
+            if (deleted)
+            {
+                /* once more: a scanner or an indexer may have held a file for a moment. If it still fails the directory stays and
+                 * belongs to nobody (every later install of this package would be refused as existing): the operation says so
+                 * instead of E_NOTIMPL, so it is seen, and the debugger sees the code. */
+                Sleep(200);
+                deleted = appx_delete_tree(s.root, s.full_name);
+            }
+            if (deleted)
+            {
+                WCHAR note[64];
+
+                _snwprintf(note, _countof(note), L"appxsvc: the package directory was not removed: %lu\n", deleted);
+                OutputDebugStringW(note);
+                *extended = HRESULT_FROM_WIN32(deleted);
+            }
+            else
+                *extended = (DWORD)E_NOTIMPL;
             status = ERROR_INSTALL_FAILED;
         }
     }
