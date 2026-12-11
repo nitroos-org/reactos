@@ -426,6 +426,7 @@ void stop_queue( struct queue * );
 
 void netconn_addref( struct netconn * );
 void netconn_release( struct netconn * );
+struct netconn *request_get_netconn( struct request * );
 DWORD netconn_create( struct hostdata *, const struct sockaddr_storage *, int, struct netconn ** );
 void netconn_unload( void );
 ULONG netconn_query_data_available( struct netconn * );

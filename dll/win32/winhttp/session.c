@@ -830,13 +830,15 @@ static BOOL request_query_option( struct object_header *hdr, DWORD option, void 
     {
         DWORD flags;
         int bits;
+        struct netconn *conn;
 
         if (!validate_buffer( buffer, buflen, sizeof(flags) )) return FALSE;
 
         flags = request->security_flags;
-        if (request->netconn)
+        if ((conn = request_get_netconn( request )))
         {
-            bits = netconn_get_cipher_strength( request->netconn );
+            bits = netconn_get_cipher_strength( conn );
+            netconn_release( conn );
             if (bits >= 128)
                 flags |= SECURITY_FLAG_STRENGTH_STRONG;
             else if (bits >= 56)
@@ -864,6 +866,7 @@ static BOOL request_query_option( struct object_header *hdr, DWORD option, void 
         const CERT_CONTEXT *cert = request->server_cert;
         const CRYPT_OID_INFO *oidInfo;
         WINHTTP_CERTIFICATE_INFO *ci = buffer;
+        struct netconn *conn;
 
         FIXME("partial stub\n");
 
@@ -880,16 +883,28 @@ static BOOL request_query_option( struct object_header *hdr, DWORD option, void 
         else
             ci->lpszSignatureAlgName  = NULL;
         ci->lpszEncryptionAlgName = NULL;
-        ci->dwKeySize = request->netconn ? netconn_get_cipher_strength( request->netconn ) : 0;
+        if ((conn = request_get_netconn( request )))
+        {
+            ci->dwKeySize = netconn_get_cipher_strength( conn );
+            netconn_release( conn );
+        }
+        else ci->dwKeySize = 0;
 
         *buflen = sizeof(*ci);
         return TRUE;
     }
     case WINHTTP_OPTION_SECURITY_KEY_BITNESS:
     {
+        struct netconn *conn;
+
         if (!validate_buffer( buffer, buflen, sizeof(DWORD) )) return FALSE;
 
-        *(DWORD *)buffer = request->netconn ? netconn_get_cipher_strength( request->netconn ) : 0;
+        if ((conn = request_get_netconn( request )))
+        {
+            *(DWORD *)buffer = netconn_get_cipher_strength( conn );
+            netconn_release( conn );
+        }
+        else *(DWORD *)buffer = 0;
         *buflen = sizeof(DWORD);
         return TRUE;
     }
@@ -900,19 +915,26 @@ static BOOL request_query_option( struct object_header *hdr, DWORD option, void 
         struct sockaddr_storage local;
         socklen_t len = sizeof(local);
         const struct sockaddr *remote;
+        struct netconn *conn;
 
         if (!validate_buffer( buffer, buflen, sizeof(*info) )) return FALSE;
 
-        if (!request->netconn)
+        if (!(conn = request_get_netconn( request )))
         {
             SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_STATE );
             return FALSE;
         }
-        /* the address of this request's connection: the connect object's may be another one of the server's */
-        remote = (const struct sockaddr *)&request->netconn->sockaddr;
-        if (getsockname( request->netconn->socket, (struct sockaddr *)&local, &len )) return FALSE;
-        if (!copy_sockaddr( (const struct sockaddr *)&local, &info->LocalAddress )) return FALSE;
-        if (!copy_sockaddr( remote, &info->RemoteAddress )) return FALSE;
+        /* the address of this request's connection: the connect object's may be another one of the server's.
+         * The reference taken above keeps the connection alive while another thread finishes the request. */
+        remote = (const struct sockaddr *)&conn->sockaddr;
+        if (getsockname( conn->socket, (struct sockaddr *)&local, &len ) ||
+            !copy_sockaddr( (const struct sockaddr *)&local, &info->LocalAddress ) ||
+            !copy_sockaddr( remote, &info->RemoteAddress ))
+        {
+            netconn_release( conn );
+            return FALSE;
+        }
+        netconn_release( conn );
         info->cbSize = sizeof(*info);
         return TRUE;
     }
@@ -2523,6 +2545,8 @@ BOOL WINAPI WinHttpSetTimeouts( HINTERNET handle, int resolve, int connect, int 
     case WINHTTP_HANDLE_TYPE_REQUEST:
     {
         struct request *request = (struct request *)hdr;
+        struct netconn *conn;
+
         request->connect_timeout = connect;
 
         if (resolve < 0) resolve = 0;
@@ -2534,10 +2558,11 @@ BOOL WINAPI WinHttpSetTimeouts( HINTERNET handle, int resolve, int connect, int 
         if (receive < 0) receive = 0;
         request->receive_timeout = receive;
 
-        if (request->netconn)
+        if ((conn = request_get_netconn( request )))
         {
-            if (netconn_set_timeout( request->netconn, TRUE, send )) ret = FALSE;
-            if (netconn_set_timeout( request->netconn, FALSE, receive )) ret = FALSE;
+            if (netconn_set_timeout( conn, TRUE, send )) ret = FALSE;
+            if (netconn_set_timeout( conn, FALSE, receive )) ret = FALSE;
+            netconn_release( conn );
         }
         break;
     }

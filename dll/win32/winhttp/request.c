@@ -585,8 +585,16 @@ static WCHAR *build_absolute_request_path( struct request *request, const WCHAR 
     const WCHAR *scheme;
     WCHAR *ret, *hostname;
     int len, offset;
+    struct netconn *conn;
+    BOOL secure;
 
-    scheme = (request->netconn ? request->netconn->secure : (request->hdr.flags & WINHTTP_FLAG_SECURE)) ? L"https" : L"http";
+    if ((conn = request_get_netconn( request )))
+    {
+        secure = conn->secure;
+        netconn_release( conn );
+    }
+    else secure = (request->hdr.flags & WINHTTP_FLAG_SECURE) != 0;
+    scheme = secure ? L"https" : L"http";
 
     if (!(hostname = host_for_header( request->connect->hostname ))) return NULL;
     len = lstrlenW( scheme ) + lstrlenW( hostname ) + 4; /* '://' + nul */
@@ -1879,6 +1887,18 @@ static struct netconn *request_take_netconn( struct request *request )
     return conn;
 }
 
+/* the connection of the request with a reference taken under the lock (NULL if there is none); the caller releases it.
+ * Every reader that can run on another thread than the one connecting and finishing the request uses this. */
+struct netconn *request_get_netconn( struct request *request )
+{
+    struct netconn *conn;
+
+    EnterCriticalSection( &request->netconn_cs );
+    if ((conn = request->netconn)) netconn_addref( conn );
+    LeaveCriticalSection( &request->netconn_cs );
+    return conn;
+}
+
 void close_connection( struct request *request )
 {
     struct netconn *conn = request_take_netconn( request );
@@ -3099,6 +3119,7 @@ static DWORD receive_response( struct request *request )
 {
     BOOL async_mode = request->connect->hdr.flags & WINHTTP_FLAG_ASYNC;
     DWORD ret, size, query, status;
+    struct netconn *conn;
 
     TRACE( "request state %d.\n", request->state );
 
@@ -3193,7 +3214,11 @@ done:
     if (!ret)
     {
         request->state = REQUEST_RESPONSE_STATE_RESPONSE_RECEIVED;
-        if (request->netconn) netconn_set_timeout( request->netconn, FALSE, request->receive_timeout );
+        if ((conn = request_get_netconn( request )))
+        {
+            netconn_set_timeout( conn, FALSE, request->receive_timeout );
+            netconn_release( conn );
+        }
     }
     if (async_mode)
     {
@@ -3252,10 +3277,15 @@ BOOL WINAPI WinHttpReceiveResponse( HINTERNET hrequest, LPVOID reserved )
 
 static DWORD query_data_ready( struct request *request )
 {
+    struct netconn *conn;
     DWORD count;
 
     count = get_available_data( request );
-    if (!request->read_chunked && request->netconn) count += netconn_query_data_available( request->netconn );
+    if (!request->read_chunked && (conn = request_get_netconn( request )))
+    {
+        count += netconn_query_data_available( conn );
+        netconn_release( conn );
+    }
 
     return count;
 }
@@ -3681,11 +3711,20 @@ HINTERNET WINAPI WinHttpWebSocketCompleteUpgrade( HINTERNET hrequest, DWORD_PTR 
     socket->hdr.flags = request->connect->hdr.flags & WINHTTP_FLAG_ASYNC;
     socket->keepalive_interval = 30000;
     socket->send_buffer_size = request->websocket_send_buffer_size;
+    /* the connection is referenced under the lock; a request without one cannot be upgraded */
+    if (!(socket->netconn = request_get_netconn( request )))
+    {
+        free( socket );
+        release_object( &request->hdr );
+        SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_STATE );
+        return NULL;
+    }
     if (request->read_size)
     {
         if (!(socket->read_buffer = malloc( request->read_size )))
         {
             ERR( "No memory.\n" );
+            netconn_release( socket->netconn );
             free( socket );
             release_object( &request->hdr );
             return NULL;
@@ -3697,8 +3736,6 @@ HINTERNET WINAPI WinHttpWebSocketCompleteUpgrade( HINTERNET hrequest, DWORD_PTR 
     InitializeSRWLock( &socket->send_lock );
     init_queue( &socket->send_q );
     init_queue( &socket->recv_q );
-    netconn_addref( request->netconn );
-    socket->netconn = request->netconn;
 
     netconn_set_timeout( socket->netconn, FALSE, socket->keepalive_interval );
 
