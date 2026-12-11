@@ -86,6 +86,7 @@ START_TEST(KeDetachApc)
     NTSTATUS Status;
     KAPC_STATE ApcState;
     ULONG i, Spin, Raced = 0;
+    LONG QueuedBefore, DeliveredBefore;
     LARGE_INTEGER Short;
 
     if (skip(KeNumberProcessors >= 2, "needs two processors, have %lu\n", (ULONG)KeNumberProcessors))
@@ -111,6 +112,8 @@ START_TEST(KeDetachApc)
 
     for (i = 0; i < ROUNDS; i++)
     {
+        QueuedBefore = Queued;
+        DeliveredBefore = Delivered;
         KeStackAttachProcess((PKPROCESS)PsInitialSystemProcess, &ApcState);
         KeEnterCriticalRegion();
         InterlockedExchange(&Phase, 1);
@@ -121,14 +124,16 @@ START_TEST(KeDetachApc)
             Raced++;
         KeUnstackDetachProcess(&ApcState);
         KeLeaveCriticalRegion();
-        /* Wait for the other processor to finish, then for its APC */
+        /* Wait for the other processor to finish, then for the APC of this round. Counted per round: an APC that
+         * stays in the environment it was queued for (see below) is never delivered, and with totals every later
+         * round would wait the whole bound (the test then ran for minutes, longer than a suite allows a test) */
         while (Phase == 3)
             YieldProcessor();
         InterlockedExchange(&Phase, 0);
         Short.QuadPart = 0;
-        for (Spin = 0; Spin < 100000 && Delivered != Queued; Spin++)
+        for (Spin = 0; Spin < 100000 && Delivered - DeliveredBefore < Queued - QueuedBefore; Spin++)
             YieldProcessor();
-        if (Delivered != Queued)
+        if (Delivered - DeliveredBefore < Queued - QueuedBefore)
             KeDelayExecutionThread(KernelMode, FALSE, &Short);
     }
 
