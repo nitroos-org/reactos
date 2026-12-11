@@ -76,6 +76,7 @@ list(APPEND SOURCE
     ShellExecuteEx.cpp
     ShellExecuteExLnk.cpp
     ShellExecuteLinkDir.cpp
+    ShellExecuteLongName.cpp
     ShellExecuteRunAs.cpp
     #ShellExecuteW.cpp # Broke on Windows
     ShellAboutVersion.cpp
