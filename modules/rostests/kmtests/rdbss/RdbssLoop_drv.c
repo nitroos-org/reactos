@@ -151,6 +151,20 @@ LoopFault(
     return TRUE;
 }
 
+/* TRUE (and counted) when a successful query or control is to report more than the buffer holds
+ * (LOOPRDR_OPT_BAD_INFO_COUNT) */
+static
+BOOLEAN
+LoopBadInfoCount(VOID)
+{
+    if (!BooleanFlagOn(LoopOptions, LOOPRDR_OPT_BAD_INFO_COUNT))
+    {
+        return FALSE;
+    }
+    CountUp(BadInfoCounts);
+    return TRUE;
+}
+
 /* A short random delay (a slow server), at PASSIVE_LEVEL only */
 static
 VOID
@@ -1753,6 +1767,10 @@ LoopEcho(
         Out[i] = Temp[Length - 1 - i];
     }
     RxContext->IoStatusBlock.Information = Length;
+    if (LoopBadInfoCount())
+    {
+        RxContext->IoStatusBlock.Information = Ctl->OutputBufferLength + 1;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -1977,6 +1995,11 @@ LoopQueryDirectory(
     if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW)
     {
         RxContext->Info.LengthRemaining -= (LONG)IoStatus.Information;
+        if (NT_SUCCESS(Status) && LoopBadInfoCount())
+        {
+            /* the length left is below zero: more bytes than the buffer holds */
+            RxContext->Info.LengthRemaining = -1;
+        }
     }
     return Status;
 }
@@ -2003,6 +2026,10 @@ LoopQueryVolumeInfo(
         Device->DeviceType = RxContext->pFcb->pNetRoot->DeviceType;
         Device->Characteristics = FILE_REMOTE_DEVICE;
         RxContext->Info.LengthRemaining -= sizeof(*Device);
+        if (LoopBadInfoCount())
+        {
+            RxContext->Info.LengthRemaining = -1;
+        }
         return STATUS_SUCCESS;
     }
 
@@ -2016,6 +2043,10 @@ LoopQueryVolumeInfo(
     if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW)
     {
         RxContext->Info.LengthRemaining -= (LONG)IoStatus.Information;
+        if (NT_SUCCESS(Status) && LoopBadInfoCount())
+        {
+            RxContext->Info.LengthRemaining = -1;
+        }
     }
     return Status;
 }
@@ -2086,6 +2117,11 @@ LoopQueryFileInfo(
     }
 
     RxContext->Info.LengthRemaining -= (LONG)IoStatus.Information;
+    if (NT_SUCCESS(Status) && LoopBadInfoCount())
+    {
+        /* more length left than the buffer had */
+        RxContext->Info.LengthRemaining += (LONG)IoStatus.Information + 1;
+    }
     return Status;
 }
 
@@ -2276,6 +2312,10 @@ LoopQuerySdInfo(
     Status = ZwQuerySecurityObject(Handle, RxContext->QuerySecurity.SecurityInformation,
                                    RxContext->Info.Buffer, RxContext->Info.LengthRemaining, &Needed);
     RxContext->InformationToReturn = (NT_SUCCESS(Status) || Status == STATUS_BUFFER_TOO_SMALL) ? Needed : 0;
+    if (NT_SUCCESS(Status) && LoopBadInfoCount())
+    {
+        RxContext->InformationToReturn = (ULONG_PTR)RxContext->Info.LengthRemaining + 1;
+    }
     return Status;
 }
 
@@ -2322,6 +2362,10 @@ LoopQueryEaInfo(
     if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW)
     {
         RxContext->Info.LengthRemaining -= (LONG)IoStatus.Information;
+        if (NT_SUCCESS(Status) && LoopBadInfoCount())
+        {
+            RxContext->Info.LengthRemaining = -1;
+        }
     }
     return Status;
 }
