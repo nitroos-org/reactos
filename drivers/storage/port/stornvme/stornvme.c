@@ -1601,7 +1601,23 @@ NvmeHwInterrupt(
 
     /* The line may be shared, and is masked while the driver polls */
     if (!Ext->Ready)
+    {
+        /*
+         * While the machine resets and re-enables the controller the interrupt is masked, but
+         * a controller may keep the level line asserted for an admin completion regardless of
+         * INTMS (VirtualBox does). Nobody then acknowledges it: the line fires again as soon as
+         * this routine returns, and the watchdog that consumes the completion never runs.
+         * Consuming the completions here deasserts the line; the machine finds the result in the
+         * slot as it would after polling the queue itself.
+         */
+        if (Ext->State == NvmeStateMachine)
+        {
+            Claimed = NvmeProcessCompletions(Ext, &Ext->IoQueue);
+            Claimed |= NvmeProcessCompletions(Ext, &Ext->AdminQueue);
+            return Claimed;
+        }
         return FALSE;
+    }
 
     Claimed = NvmeProcessCompletions(Ext, &Ext->IoQueue);
     Claimed |= NvmeProcessCompletions(Ext, &Ext->AdminQueue);
