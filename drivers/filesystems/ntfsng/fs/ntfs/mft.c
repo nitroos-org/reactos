@@ -542,6 +542,25 @@ err_out:
 }
 
 /*
+ * ntfs_mirror_after_primary - order an mft record before its $MFTMirr copy
+ * @vol:	ntfs volume whose record (one of the first mftmirr_size) was just sent to the device
+ *
+ * Called after the record itself is sent and before its mirror copy is.  Without a journal holding the
+ * two (a volume whose $LogFile the journal cannot use writes metadata in place), a power cut can keep
+ * either of two writes sent between flushes and drop the other.  A flush between them means a pair that
+ * differs after a cut always has the newer copy in $MFT, which the mount-time repair of record 0
+ * (ngj_mft_pair) relies on.  With a journal active both writes go to the same transaction: nothing to do.
+ */
+static int ntfs_mirror_after_primary(struct ntfs_volume *vol)
+{
+	struct block_device *b = vol->sb->s_bdev;
+
+	if (b->jnl)
+		return 0;
+	return blkdev_issue_flush(b);
+}
+
+/*
  * write_mft_record_nolock - write out a mapped (extent) mft record
  * @ni:		ntfs inode describing the mapped (extent) mft record
  * @m:		mapped (extent) mft record to write
@@ -610,14 +629,6 @@ int write_mft_record_nolock(struct ntfs_inode *ni, struct mft_record *m, int syn
 			goto put_bio_out;
 		}
 
-		/* Synchronize the mft mirror now if not @sync. */
-		if (!sync && ni->mft_no < vol->mftmirr_size) {
-			int sub_err = ntfs_sync_mft_mirror(vol, ni->mft_no,
-							   fixup_m);
-			if (unlikely(sub_err) && !err)
-				err = sub_err;
-		}
-
 		if (sync) {
 			int sub_err = submit_bio_wait(bio);
 
@@ -634,10 +645,12 @@ int write_mft_record_nolock(struct ntfs_inode *ni, struct mft_record *m, int syn
 		i++;
 	}
 
-	/* If @sync, now synchronize the mft mirror. */
-	if (sync && ni->mft_no < vol->mftmirr_size) {
-		int sub_err = ntfs_sync_mft_mirror(vol, ni->mft_no, fixup_m);
+	/* The mirror copy after the record itself (ntfs_mirror_after_primary). */
+	if (!err && ni->mft_no < vol->mftmirr_size) {
+		int sub_err = ntfs_mirror_after_primary(vol);
 
+		if (!sub_err)
+			sub_err = ntfs_sync_mft_mirror(vol, ni->mft_no, fixup_m);
 		if (unlikely(sub_err) && !err)
 			err = sub_err;
 	}
@@ -2530,6 +2543,23 @@ have_alloc_rec:
 				ll = (bit + 1) << vol->mft_record_size_bits;
 			}
 		}
+		/*
+		 * Initialize up to the end of the allocation (as far as $MFT:$BITMAP covers), as Windows keeps $MFT's
+		 * initialized size at its allocated size: record 0, and with it its $MFTMirr copy, is then written once per
+		 * allocation step instead of once per new record.
+		 */
+		{
+			s64 cap;
+
+			read_lock_irqsave(&mft_ni->size_lock, flags);
+			cap = mft_ni->allocated_size;
+			read_unlock_irqrestore(&mft_ni->size_lock, flags);
+			read_lock_irqsave(&mftbmp_ni->size_lock, flags);
+			cap = min_t(s64, cap, (mftbmp_ni->initialized_size << 3) << vol->mft_record_size_bits);
+			read_unlock_irqrestore(&mftbmp_ni->size_lock, flags);
+			if (cap > ll)
+				ll = cap;
+		}
 	} else if (ll > mft_ni->allocated_size) {
 		err = -ENOSPC;
 		goto undo_mftbmp_alloc_nolock;
@@ -3065,9 +3095,19 @@ static s64 lcn_from_index(struct ntfs_volume *vol, struct ntfs_inode *ni,
  * It handles writing one folio (normally 4KiB page) worth of MFT records
  * to the underlying block device.
  *
+ * @md (may be NULL): the writeback pass collects the records of this folio that have a $MFTMirr copy there,
+ * to write the copies after all the pass's folios (ntfs_mft_writepages); otherwise they are written after
+ * this folio's own writes.
+ *
  * Return: 0 on success, or -errno on error.
  */
-static int ntfs_write_mft_block(struct folio *folio, struct writeback_control *wbc)
+struct ntfs_mirr_defer {
+	u8 *buf;	/* mftmirr_size records, as written to $MFT */
+	u64 have;	/* bit n: record n is in @buf */
+};
+
+static int ntfs_write_mft_block(struct folio *folio, struct writeback_control *wbc,
+				struct ntfs_mirr_defer *md)
 {
 	struct address_space *mapping = folio->mapping;
 	struct inode *vi = mapping->host;
@@ -3092,6 +3132,10 @@ static int ntfs_write_mft_block(struct folio *folio, struct writeback_control *w
 	loff_t i_size = i_size_read(vi);
 	s64 rec_limit;
 	unsigned long flags;
+	/* Records of this folio that have a $MFTMirr copy: written after the folio's own writes. */
+	int mirr_ofs[PAGE_SIZE / NTFS_BLOCK_SIZE];
+	u64 mirr_no[PAGE_SIZE / NTFS_BLOCK_SIZE];
+	int nr_mirr = 0;
 
 	ntfs_debug("Entering for inode 0x%llx, attribute type 0x%x, folio index 0x%lx.",
 			ni->mft_no, ni->type, folio->index);
@@ -3222,11 +3266,8 @@ flush_bio:
 			prev_mft_ofs = mft_ofs;
 
 			if (mft_no < vol->mftmirr_size) {
-				int sub_err = ntfs_sync_mft_mirror(vol, mft_no,
-						(struct mft_record *)(kaddr + mft_ofs));
-
-				if (unlikely(sub_err) && !err)
-					err = sub_err;
+				mirr_no[nr_mirr] = mft_no;
+				mirr_ofs[nr_mirr++] = mft_ofs;
 			}
 		} else if (ref_inos[nr_ref_inos])
 			nr_ref_inos++;
@@ -3235,6 +3276,22 @@ flush_bio:
 	if (bio) {
 		bio->bi_end_io = ntfs_bio_end_io;
 		submit_bio(bio);
+	}
+	/* The mirror copies after the records themselves (ntfs_mirror_after_primary). */
+	if (nr_mirr && !err && md && md->buf) {
+		for (int i = 0; i < nr_mirr; i++) {
+			memcpy(md->buf + ((size_t)mirr_no[i] << vol->mft_record_size_bits), kaddr + mirr_ofs[i],
+			       vol->mft_record_size);
+			md->have |= 1ULL << mirr_no[i];
+		}
+	} else if (nr_mirr && !err) {
+		int sub_err = ntfs_mirror_after_primary(vol);
+
+		for (int i = 0; i < nr_mirr && !sub_err; i++)
+			sub_err = ntfs_sync_mft_mirror(vol, mirr_no[i],
+					(struct mft_record *)(kaddr + mirr_ofs[i]));
+		if (unlikely(sub_err) && !err)
+			err = sub_err;
 	}
 unm_done:
 	folio_mark_uptodate(folio);
@@ -3293,14 +3350,35 @@ unm_done:
 int ntfs_mft_writepages(struct address_space *mapping,
 		struct writeback_control *wbc)
 {
+	struct ntfs_volume *vol = NTFS_I(mapping->host)->vol;
+	struct ntfs_mirr_defer md = { NULL, 0 };
 	struct folio *folio = NULL;
 	int error;
 
-	if (NVolShutdown(NTFS_I(mapping->host)->vol))
+	if (NVolShutdown(vol))
 		return -EIO;
 
+	/*
+	 * Without a journal holding them, the $MFTMirr copies go after every record of the pass and a flush: a
+	 * record that the pass's other folios depend on (record 0 with the sizes of $MFT, a new record in a later
+	 * folio) is not flushed ahead of them, and a copy that differs after a cut is the older one.  Without
+	 * memory, each folio's copies follow that folio (ntfs_write_mft_block).
+	 */
+	if (!vol->sb->s_bdev->jnl && vol->mftmirr_size > 0 && vol->mftmirr_size <= 64)
+		md.buf = kmalloc((size_t)vol->mftmirr_size << vol->mft_record_size_bits, GFP_NOFS);
 	while ((folio = writeback_iter(mapping, wbc, folio, &error)))
-		error = ntfs_write_mft_block(folio, wbc);
+		error = ntfs_write_mft_block(folio, wbc, &md);
+	if (md.have) {
+		int sub_err = ntfs_mirror_after_primary(vol);
+
+		for (u64 no = 0; no < (u64)vol->mftmirr_size && !sub_err; no++)
+			if (md.have & (1ULL << no))
+				sub_err = ntfs_sync_mft_mirror(vol, no,
+						(struct mft_record *)(md.buf + ((size_t)no << vol->mft_record_size_bits)));
+		if (unlikely(sub_err) && !error)
+			error = sub_err;
+	}
+	kfree(md.buf);
 	return error;
 }
 
