@@ -200,9 +200,10 @@ KsCreatePin(HANDLE FilterHandle,
 
     BufferSize += DataFormat->FormatSize;
 
-#ifndef _WIN64
+#ifdef SYSWOW64_GUEST
     {
-        /* A 32-bit client on a 64-bit system: the pin driver reads the 64-bit layout of KSPIN_CONNECT */
+        /* The SysWOW64 build (a 32-bit client on a 64-bit system): the pin driver reads the 64-bit layout of KSPIN_CONNECT.
+           The i386 build of the 32-bit system keeps the native layout, its ks.sys reads that */
         PKSPIN_CONNECT64 Wire;
         DWORD Result;
         ULONG FormatSize = DataFormat->FormatSize;

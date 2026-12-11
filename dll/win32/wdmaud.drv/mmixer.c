@@ -920,9 +920,16 @@ WdmAudSetVolumeByMMixer(
     return Result;
 }
 
-/* The stream header as the 64-bit pin driver reads it: a 32-bit client (WoW64) sends the 64-bit layout, with the data
-   pointer zero-extended; on a 64-bit client it is the native structure (checked in kswire64.h) */
+/* The stream header as the pin driver reads it. The SysWOW64 build (a 32-bit client on a 64-bit system) sends the 64-bit
+   layout, with the data pointer zero-extended; the i386 build of the 32-bit system and the 64-bit build use the native
+   structure (checked against the 64-bit layout in kswire64.h) */
+#ifdef SYSWOW64_GUEST
 typedef KSSTREAM_HEADER64 KSSTREAM_HEADER_WIRE;
+#define KS_WIRE_DATA(p) ((ULONGLONG)(ULONG_PTR)(p))
+#else
+typedef KSSTREAM_HEADER KSSTREAM_HEADER_WIRE;
+#define KS_WIRE_DATA(p) (p)
+#endif
 
 
 static
@@ -982,7 +989,7 @@ WdmAudCommitWaveBufferByMMixer(
     lpHeader->Size = sizeof(KSSTREAM_HEADER_WIRE);
     lpHeader->PresentationTime.Numerator = 1;
     lpHeader->PresentationTime.Denominator = 1;
-    lpHeader->Data = (ULONG_PTR)OffsetPtr;
+    lpHeader->Data = KS_WIRE_DATA(OffsetPtr);
     lpHeader->FrameExtent = Length;
     Overlap->CompletionContext = lpHeader;
     Overlap->OriginalCompletionRoutine = CompletionRoutine;
