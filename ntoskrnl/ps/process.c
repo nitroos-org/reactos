@@ -2245,9 +2245,9 @@ NtGetNextProcess(
     /* Check if the user passed a process handle */
     if (ProcessHandle != NULL)
     {
-        /* Reference the processs */
+        /* Reference the process: the walk only needs a handle, it asks no access of it, as on Windows */
         Status = ObReferenceObjectByHandle(ProcessHandle,
-                                           PROCESS_QUERY_INFORMATION,
+                                           0,
                                            PsProcessType,
                                            PreviousMode,
                                            (PVOID*)&Process,
@@ -2266,34 +2266,49 @@ NtGetNextProcess(
     /* Get the next process (this will dereference the previous process) */
     NextProcess = PsGetNextProcessEx(Process, Reverse);
 
-    /* Skip a process that its creator has not inserted yet */
-    while (NextProcess != NULL && !PspIsObjectInserted(NextProcess))
+    for (;;)
     {
+        /* Skip a process that its creator has not inserted yet */
+        while (NextProcess != NULL && !PspIsObjectInserted(NextProcess))
+        {
+            NextProcess = PsGetNextProcessEx(NextProcess, Reverse);
+        }
+
+        /* Fail, if no process was found */
+        if (NextProcess == NULL)
+        {
+            return STATUS_NO_MORE_ENTRIES;
+        }
+
+        /* Open the process object */
+        Status = ObOpenObjectByPointer(NextProcess,
+                                       HandleAttributes,
+                                       NULL,
+                                       DesiredAccess,
+                                       PsProcessType,
+                                       PreviousMode,
+                                       &NextProcessHandle);
+        if (NT_SUCCESS(Status))
+        {
+            /* Dereference the next process */
+            ObDereferenceObject(NextProcess);
+            break;
+        }
+
+        /*
+         * A process the caller may not open with this access is not an error of the walk:
+         * it is passed over, as it is on Windows (the walk ends with STATUS_NO_MORE_ENTRIES).
+         * Any other failure is returned.
+         */
+        if (Status != STATUS_ACCESS_DENIED)
+        {
+            ObDereferenceObject(NextProcess);
+            DPRINT1("Failed to open next process object\n");
+            return Status;
+        }
+
+        /* Get the process after the denied one (this will dereference the denied one) */
         NextProcess = PsGetNextProcessEx(NextProcess, Reverse);
-    }
-
-    /* Fail, if no process was found */
-    if (NextProcess == NULL)
-    {
-        return STATUS_NO_MORE_ENTRIES;
-    }
-
-    /* Open the process object */
-    Status = ObOpenObjectByPointer(NextProcess,
-                                   HandleAttributes,
-                                   NULL,
-                                   DesiredAccess,
-                                   PsProcessType,
-                                   PreviousMode,
-                                   &NextProcessHandle);
-
-    /* Dereference the next process */
-    ObDereferenceObject(NextProcess);
-
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Failed to open next process object\n");
-        return Status;
     }
 
     /* Return the new process handle */

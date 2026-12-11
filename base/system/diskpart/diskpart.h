@@ -89,7 +89,9 @@ typedef enum _EXIT_CODE
     /* 0x80042416, the Virtual Disk Service error "The path is not found" (remove letter= of a letter the volume does not have) */
     EXIT_CMD_NOT_FOUND = -2147212266,
     /* 0x80042565, the Virtual Disk Service error "The specified partition type is not valid for this operation" (set id=42) */
-    EXIT_CMD_BAD_TYPE = -2147211931
+    EXIT_CMD_BAD_TYPE = -2147211931,
+    /* 0x8004255C, the Virtual Disk Service error "drive letter not free" (assign letter= of a letter another volume holds) */
+    EXIT_CMD_LETTER_NOT_FREE = -2147211940
 } EXIT_CODE;
 
 /* The level of a failing command in a script (Windows Server 2022, measured): bHideable failures are not an error with noerr */
