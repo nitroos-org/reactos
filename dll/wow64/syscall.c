@@ -2275,6 +2275,16 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
     }
     case W64_NtResetWriteWatch:
         return NtResetWriteWatch(H(0), P(1), a[2]);
+    case W64_NtGetNextProcess:
+        /* (process, access, attributes, flags, new process handle) */
+        PROBE(4);
+        Status = NtGetNextProcess(H(0), a[1], a[2], a[3], &Cleanup->Handle);
+        RETURN_HANDLE_AT(4);
+    case W64_NtGetNextThread:
+        /* (process, thread, access, attributes, flags, new thread handle) */
+        PROBE(5);
+        Status = NtGetNextThread(H(0), H(1), a[2], a[3], a[4], &Cleanup->Handle);
+        RETURN_HANDLE_AT(5);
     case W64_NtFlushVirtualMemory:
         /* FlushViewOfFile: the base and size are updated (rounded to pages) like NtProtectVirtualMemory's, and
          * the block describes the write that was started */
