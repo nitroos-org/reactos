@@ -14,4 +14,8 @@ DWORD appx_prepare_root(WCHAR *root, DWORD root_count, WCHAR *staging, DWORD sta
 /* Stages the package of an Add or Stage operation as far as the table the worker reads; see stage.c */
 DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended);
 
+struct appx_env;
+/* The service's env (root and staging prepared); FALSE when the root cannot be prepared */
+BOOL appx_service_env(struct appx_env *env, WCHAR *root, DWORD root_count, WCHAR *staging, DWORD staging_count);
+
 #endif

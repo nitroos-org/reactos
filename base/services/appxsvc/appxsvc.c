@@ -15,6 +15,7 @@
 #include "appxcore.h"
 #include "appxsvc_s.h"
 #include "stage.h"
+#include "appxdeploy.h"
 
 #define IDLE_LIMIT_MS       (5 * 60 * 1000)
 #define IDLE_POLL_MS        30000
@@ -36,24 +37,48 @@ static void report(DWORD state, DWORD exit_code, DWORD checkpoint)
 
 /* ---- what an operation does ---- */
 
+static WCHAR g_root[MAX_PATH], g_staging[MAX_PATH];
+static struct appx_env g_env;
+
+/* Remove, the machine side: the package files and record go when nothing registers or provisions the package. The user side of a
+ * removal (keys, links) is the caller's own client's, with the key marked "removal pending" (decision of the coordinator, option e);
+ * until the split of the library lands only a package without any user key can go, anything else is reported as in use. */
+static DWORD remove_machine_side(struct appx_operation *operation, DWORD *extended)
+{
+    const WCHAR *name = appx_operation_target(operation);
+    WCHAR family[260];
+    DWORD state, error;
+    BOOL in_use;
+
+    if (!name || !appx_valid_name(name)) { *extended = HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER); return ERROR_INVALID_PARAMETER; }
+    error = appx_pkg_query(&g_env, name, &state, NULL, family, _countof(family));
+    if (!error) error = appx_pkg_in_use(&g_env, name, family, &in_use);
+    if (!error) error = appx_pkg_remove_files(&g_env, name);
+    if (!error) return ERROR_SUCCESS;
+    *extended = HRESULT_FROM_WIN32(error);
+    return error == ERROR_PACKAGES_IN_USE ? error : ERROR_INSTALL_FAILED;
+}
+
 static DWORD run_operation(struct appx_operation *operation, DWORD *extended)
 {
     const struct appx_caller *caller = appx_operation_caller(operation);
+    DWORD kind = appx_operation_kind(operation);
     WCHAR *sid_text = NULL;
     DWORD error;
 
     *extended = 0;
     if (g_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    appx_operation_progress(operation, 0);
+    if (appx_operation_canceled(operation)) return ERROR_INSTALL_CANCEL;
+    /* Add and Stage are journaled by the library itself (its own entry from the table to the commit) */
+    if (kind == APPXSVC_OP_ADD || kind == APPXSVC_OP_STAGE) return appx_stage_run(operation, extended);
+
     if (!ConvertSidToStringSidW(caller->user, &sid_text)) return ERROR_INSTALL_FAILED;
     /* the journal entry stands from before the first effect to after the last */
-    error = appx_journal_begin(NULL, appx_operation_id(operation), appx_operation_kind(operation),
-                               appx_operation_target(operation), sid_text);
+    error = appx_journal_begin(NULL, appx_operation_id(operation), kind, appx_operation_target(operation), sid_text);
     LocalFree(sid_text);
     if (error) { *extended = HRESULT_FROM_WIN32(error); return ERROR_INSTALL_FAILED; }
-    appx_operation_progress(operation, 0);
-    if (appx_operation_canceled(operation)) error = ERROR_INSTALL_CANCEL;
-    else if (appx_operation_kind(operation) == APPXSVC_OP_ADD || appx_operation_kind(operation) == APPXSVC_OP_STAGE)
-        error = appx_stage_run(operation, extended);
+    if (kind == APPXSVC_OP_REMOVE || kind == APPXSVC_OP_REMOVE_ALL_USERS) error = remove_machine_side(operation, extended);
     else
     {
         /* the rest of the deployment is not there yet */
@@ -124,7 +149,12 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
         g_read_only = TRUE;
     else if (error)
         goto fail;
-    if (!g_read_only) appx_journal_recover(NULL, recover_entry, NULL);
+    if (!g_read_only)
+    {
+        /* the library's recovery: the journal's entries (an Add or Stage that did not end), the staging directory, retired directories */
+        if (appx_service_env(&g_env, g_root, _countof(g_root), g_staging, _countof(g_staging))) appx_recover(&g_env);
+        else g_read_only = TRUE;
+    }
 
     error = appx_queue_start(run_operation);
     if (error) goto fail;

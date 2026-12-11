@@ -27,6 +27,7 @@
 #include "appxpkg.h"
 #include "appxdeploy.h"
 #include "stage.h"
+#include "appxsvc_s.h"
 
 WINBASEAPI BOOL WINAPI CancelSynchronousIo(HANDLE Thread);
 BOOL WINAPI LogonUserExExW(LPWSTR, LPWSTR, LPWSTR, DWORD, DWORD, PTOKEN_GROUPS, PHANDLE, PSID *, PVOID *, LPDWORD, PQUOTA_LIMITS);
@@ -63,9 +64,8 @@ struct stage
     DWORD extended;
     GUID guid;                          /* names the copy and the extraction directory of this operation */
     struct appx_env env;                /* where the writer works; test is a constant FALSE, nothing turns it on */
-    struct appx_writer *writer;
+    struct appx_add *add;               /* the stage-2 library's operation: names, journal, writer, commit */
     ULONGLONG floor, written, next_check;
-    WCHAR full_name[256];
     volatile LONG progress;             /* counts what the operation has done, for the watchdog */
 };
 
@@ -574,49 +574,15 @@ static BOOL sink_table(void *context, const struct appxrec_package *package, con
         *error = ERROR_INSTALL_OUT_OF_DISK_SPACE;
         return FALSE;
     }
-    /* the package full name: Name_Version_Architecture_ResourceId_PublisherId. The publisher id is made from the manifest's
-     * Publisher string as it is written (measured: P-rows of PackageFamilyNameFromId); the string equals the signer's subject as
-     * a name, which was checked above. The writer refuses anything that is not one file name. */
-    {
-        PACKAGE_ID id;
-        UINT32 length = _countof(s->full_name);
-        LONG result;
-
-        memset(&id, 0, sizeof(id));
-        id.processorArchitecture = package->architecture == APPXPKG_ARCH_X64 ? PROCESSOR_ARCHITECTURE_AMD64 :
-                                   package->architecture == APPXPKG_ARCH_X86 ? PROCESSOR_ARCHITECTURE_INTEL : 11 /* neutral */;
-        id.version.Major = package->version[0];
-        id.version.Minor = package->version[1];
-        id.version.Build = package->version[2];
-        id.version.Revision = package->version[3];
-        id.name = package->name;
-        id.publisher = package->publisher;
-        id.resourceId = package->resource_id;
-        /* the publisher id is the part of the family name after the last underscore (computed from the publisher string) */
-        {
-            WCHAR family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1], *underscore;
-            UINT32 family_length = _countof(family);
-
-            result = PackageFamilyNameFromId(&id, &family_length, family);
-            underscore = result == ERROR_SUCCESS ? wcsrchr(family, L'_') : NULL;
-            if (underscore) id.publisherId = underscore + 1;
-            else if (result == ERROR_SUCCESS) result = ERROR_INVALID_PARAMETER;
-            if (result == ERROR_SUCCESS) result = PackageFullNameFromId(&id, &length, s->full_name);
-        }
-        if (result != ERROR_SUCCESS)
-        {
-            s->extended = refusal(s->caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
-            *error = ERROR_INSTALL_INVALID_PACKAGE;
-            return FALSE;
-        }
-    }
     s->floor = floor;
     s->next_check = 64 * 1024 * 1024;
-    *error = appx_writer_begin(&s->env, &s->guid, s->full_name, table, &s->writer);
-    if (*error)
+    /* the full and family name are computed by the library from the manifest summary (never from the worker's text), the family and
+     * digest rules applied, the journal entry written and the writer started */
+    if (!appx_add_table(s->add, package, table, error))
     {
-        s->extended = HRESULT_FROM_WIN32(*error);
-        if (*error == ERROR_INSTALL_INVALID_PACKAGE) s->extended = refusal(s->caller, s->extended);
+        if (*error == ERROR_INSTALL_INVALID_PACKAGE) s->extended = refusal(s->caller, HRESULT_FROM_WIN32(*error));
+        else if (*error == ERROR_INSTALL_CANCEL) s->extended = HRESULT_FROM_WIN32(*error);
+        else s->extended = HRESULT_FROM_WIN32(*error);
         return FALSE;
     }
     return TRUE;
@@ -629,7 +595,7 @@ static BOOL sink_file_begin(void *context, DWORD index, DWORD *error)
     struct stage *s = context;
 
     if (appx_operation_canceled(s->operation)) { *error = ERROR_INSTALL_CANCEL; return FALSE; }
-    return appx_writer_file_begin(s->writer, index, error);
+    return appx_add_file_begin(s->add, index, error);
 }
 
 static BOOL sink_data(void *context, DWORD index, const BYTE *data, DWORD length, DWORD *error)
@@ -637,7 +603,7 @@ static BOOL sink_data(void *context, DWORD index, const BYTE *data, DWORD length
     struct stage *s = context;
 
     if (appx_operation_canceled(s->operation)) { *error = ERROR_INSTALL_CANCEL; return FALSE; }
-    if (!appx_writer_data(s->writer, index, data, length, error)) return FALSE;
+    if (!appx_add_data(s->add, index, data, length, error)) return FALSE;
     s->written += length;
     if (s->written >= s->next_check)
     {
@@ -654,7 +620,61 @@ static BOOL sink_file_end(void *context, DWORD index, DWORD *error)
 {
     struct stage *s = context;
 
-    return appx_writer_file_end(s->writer, index, error);
+    return appx_add_file_end(s->add, index, error);
+}
+
+/* the digest of the verified package: SHA-256 of the service's own copy (opened deny-write, so what was verified is what is hashed).
+ * DESIGN 2.2 step 4 names the signed digest blob of the signature; this is the hash of the whole signed file, the same for the same
+ * file and never equal for two different ones, which is what the "same full name" rule needs. A re-signed copy of the same content is
+ * refused as a different package: the conservative side. */
+static BOOL hash_copy(struct stage *s, BYTE digest[32])
+{
+    HCRYPTPROV provider = 0;
+    HCRYPTHASH hash = 0;
+    BYTE *buffer = HeapAlloc(GetProcessHeap(), 0, COPY_BUFFER);
+    DWORD got, length = 32;
+    BOOL ok = FALSE;
+
+    if (!buffer) return FALSE;
+    if (!CryptAcquireContextW(&provider, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) || !CryptCreateHash(provider, CALG_SHA_256, 0, 0, &hash)) goto done;
+    if (SetFilePointer(s->copy_handle, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER) goto done;
+    for (;;)
+    {
+        if (!ReadFile(s->copy_handle, buffer, COPY_BUFFER, &got, NULL)) goto done;
+        if (!got) break;
+        if (!CryptHashData(hash, buffer, got, 0)) goto done;
+    }
+    ok = CryptGetHashParam(hash, HP_HASHVAL, digest, &length, 0) && length == 32;
+done:
+    if (hash) CryptDestroyHash(hash);
+    if (provider) CryptReleaseContext(provider, 0);
+    HeapFree(GetProcessHeap(), 0, buffer);
+    return ok;
+}
+
+/* the library's operation of this Add or Stage: the caller's SID (from the identification token), the digest and the signer */
+static DWORD begin_add(struct stage *s)
+{
+    struct appx_add_input input;
+    BYTE digest[32], thumb[20];
+    WCHAR thumbprint[64], subject[512], *sid = NULL;
+    DWORD length = sizeof(thumb), i, error;
+
+    if (!hash_copy(s, digest)) return GetLastError() ? GetLastError() : ERROR_INSTALL_FAILED;
+    if (!CertGetCertificateContextProperty(s->signer, CERT_HASH_PROP_ID, thumb, &length)) return GetLastError();
+    for (i = 0; i < length; i++) _snwprintf(thumbprint + i * 2, 3, L"%02X", thumb[i]);
+    if (!CertNameToStrW(X509_ASN_ENCODING, &s->signer->pCertInfo->Subject, CERT_X500_NAME_STR, subject, _countof(subject))) return GetLastError();
+    if (!ConvertSidToStringSidW(s->caller->user, &sid)) return GetLastError();
+    memset(&input, 0, sizeof(input));
+    input.kind = appx_operation_kind(s->operation);
+    input.sid = sid;
+    input.digest = digest;
+    input.digest_length = sizeof(digest);
+    input.signer_thumbprint = thumbprint;
+    input.signer_subject = subject;
+    error = appx_add_begin(&s->env, appx_operation_id(s->operation), &input, &s->add);
+    LocalFree(sid);
+    return error;
 }
 
 /* the specific code of a refusal by the worker, as Windows shows it where that is measured (rows P08c-P08j) */
@@ -681,7 +701,7 @@ static void stage_free(struct stage *s)
         s->trust_data.dwStateAction = WTD_STATEACTION_CLOSE;
         WinVerifyTrust(INVALID_HANDLE_VALUE, &s->trust_action, &s->trust_data);
     }
-    if (s->writer) appx_writer_abort(s->writer);    /* after a commit it only frees */
+    if (s->add) appx_add_abort(s->add);             /* an operation that did not finish: what it made goes */
     if (s->copy_handle) CloseHandle(s->copy_handle);
     if (s->copy[0]) DeleteFileW(s->copy);
 }
@@ -708,6 +728,15 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
     error = appx_prepare_root(s.root, _countof(s.root), s.staging, _countof(s.staging));
     if (error == ERROR_PACKAGE_NOT_SUPPORTED_ON_FILESYSTEM) { *extended = HRESULT_FROM_WIN32(error); return error; }
     if (error) { *extended = HRESULT_FROM_WIN32(error); return ERROR_INSTALL_FAILED; }
+
+    s.env.root = s.root;
+    s.env.staging = s.staging;
+    s.env.store = NULL;
+    /* constants: nothing in the service (registry value, file, environment variable, RPC argument) reaches these three, which exist
+     * for the tests that build their own struct appx_env */
+    s.env.step_hook = NULL;
+    s.env.step_context = NULL;
+    s.env.test_administrators = FALSE;
 
     if (!watchdog_start(&dog, &s)) { watchdog_stop(&dog); *extended = HRESULT_FROM_WIN32(GetLastError()); return ERROR_INSTALL_FAILED; }
     error = open_source(&s, appx_operation_target(operation), &source);
@@ -736,6 +765,8 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
     if (error) { stage_free(&s); return error; }
     appx_operation_progress(operation, 20);
     if (appx_operation_canceled(operation)) { stage_free(&s); return ERROR_INSTALL_CANCEL; }
+    error = begin_add(&s);
+    if (error) { *extended = HRESULT_FROM_WIN32(error); stage_free(&s); return ERROR_INSTALL_FAILED; }
 
     GetSystemDirectoryW(worker, _countof(worker));
     wcscat(worker, L"\\appxwork.exe");
@@ -756,14 +787,6 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
         stage_free(&s);
         return ERROR_INSTALL_FAILED;
     }
-    s.env.root = s.root;
-    s.env.staging = s.staging;
-    s.env.store = NULL;
-    /* constants: nothing in the service (registry value, file, environment variable, RPC argument) reaches these three, which exist
-     * for the tests that build their own struct appx_env */
-    s.env.step_hook = NULL;
-    s.env.step_context = NULL;
-    s.env.test_administrators = FALSE;
     status = appxhost_run(worker_token, s.copy_handle, &options, &sink, &s, &worker_extended, &state);
     CloseHandle(worker_token);
     CloseHandle(self_token);
@@ -774,7 +797,7 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
     }
     else if (status != ERROR_SUCCESS)
         *extended = s.extended ? s.extended : (worker_extended ? worker_extended : HRESULT_FROM_WIN32(status));
-    else if (!s.writer)
+    else if (!appx_add_full_name(s.add))
     {
         *extended = (DWORD)E_FAIL;
         status = ERROR_INSTALL_FAILED;
@@ -785,54 +808,43 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
         *extended = HRESULT_FROM_WIN32(ERROR_INSTALL_CANCEL);
         status = ERROR_INSTALL_CANCEL;
     }
+    else if (appx_operation_kind(operation) == APPXSVC_OP_ADD)
+    {
+        /* The per-user part of an Add (the user's keys, links and protocol entries) is done by the CLIENT in the caller's own process, on
+         * the library's user-side function (decision of the coordinator, option e); that split is not there yet. Nothing is kept. */
+        *extended = (DWORD)E_NOTIMPL;
+        status = ERROR_INSTALL_FAILED;
+    }
     else
     {
-        /* every file is written and every block was checked: the atomic switch. The package directory is renamed, without
-         * replacing, to its full name. */
-        error = appx_writer_commit(s.writer);
-        if (error == ERROR_ALREADY_EXISTS)
-        {
-            /* A package with this full name is installed. Reusing it when the content is the same (DESIGN 2.4) needs the store's
-             * record of the installed package's digest, which comes with the registration: until then it is refused. */
-            *extended = HRESULT_FROM_WIN32(ERROR_PACKAGE_ALREADY_EXISTS);
-            status = ERROR_PACKAGE_ALREADY_EXISTS;
-        }
-        else if (error)
-        {
-            *extended = HRESULT_FROM_WIN32(error);
-            status = error == ERROR_INSTALL_OUT_OF_DISK_SPACE ? error : ERROR_INSTALL_FAILED;
-        }
+        /* Stage: every file is written and every block was checked: the library renames the directory into the root (no replace),
+         * commits the package record and ends its journal entry. After it the package is staged. */
+        error = appx_add_finish(s.add, ERROR_SUCCESS);
+        s.add = NULL;                                       /* appx_add_finish frees the operation */
+        if (error == ERROR_SUCCESS) { *extended = 0; status = ERROR_SUCCESS; }
         else
         {
-            /* Registration does not exist yet, so a package left in the root would belong to nobody and block the next try: it is
-             * deleted again. (Removed when the registration step is there.) */
-            DWORD deleted = appx_delete_tree(s.root, s.full_name);
-
-            if (deleted)
-            {
-                /* once more: a scanner or an indexer may have held a file for a moment. If it still fails the directory stays and
-                 * belongs to nobody (every later install of this package would be refused as existing): the operation says so
-                 * instead of E_NOTIMPL, so it is seen, and the debugger sees the code. */
-                Sleep(200);
-                deleted = appx_delete_tree(s.root, s.full_name);
-            }
-            if (deleted)
-            {
-                WCHAR note[64];
-
-                _snwprintf(note, _countof(note), L"appxsvc: the package directory was not removed: %lu\n", deleted);
-                OutputDebugStringW(note);
-                *extended = HRESULT_FROM_WIN32(deleted);
-            }
-            else
-                *extended = (DWORD)E_NOTIMPL;
-            status = ERROR_INSTALL_FAILED;
+            *extended = HRESULT_FROM_WIN32(error);
+            status = error == ERROR_PACKAGE_ALREADY_EXISTS || error == ERROR_INSTALL_PACKAGE_DOWNGRADE || error == ERROR_PACKAGES_IN_USE ||
+                     error == ERROR_INSTALL_OUT_OF_DISK_SPACE ? error : ERROR_INSTALL_FAILED;
         }
     }
-    /* the writer is finished with the table (after a commit this only frees it); then the reader's copy goes */
-    if (s.writer) { appx_writer_abort(s.writer); s.writer = NULL; }
+    /* the library's operation ends (a no-op after appx_add_finish); then the reader's state, which the table belongs to, goes */
+    if (s.add) { appx_add_abort(s.add); s.add = NULL; }
     if (state) appxrec_free(state);
     appx_operation_progress(operation, 40);
     stage_free(&s);
     return status;
+}
+
+/* ---- the service's own view of the library ---- */
+
+/* The service's env: the root and staging made and protected, the three test constants off. FALSE: the root cannot be prepared. */
+BOOL appx_service_env(struct appx_env *env, WCHAR *root, DWORD root_count, WCHAR *staging, DWORD staging_count)
+{
+    if (appx_prepare_root(root, root_count, staging, staging_count)) return FALSE;
+    memset(env, 0, sizeof(*env));
+    env->root = root;
+    env->staging = staging;
+    return TRUE;
 }

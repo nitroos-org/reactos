@@ -301,6 +301,31 @@ static DWORD CountIn(BOOL Staging)
     return Count;
 }
 
+/* the name of the one directory in the package root (a staged package's full name) */
+static BOOL FirstRootEntry(PWSTR Name, DWORD Count)
+{
+    WCHAR Path[MAX_PATH], Root[MAX_PATH];
+    WIN32_FIND_DATAW Find;
+    HANDLE Handle;
+    BOOL Found = FALSE;
+
+    if (!GetEnvironmentVariableW(L"ProgramFiles", Root, MAX_PATH)) wcscpy(Root, L"C:\\Program Files");
+    _snwprintf(Path, MAX_PATH, L"%ls\\WindowsApps\\*", Root);
+    Handle = FindFirstFileW(Path, &Find);
+    if (Handle == INVALID_HANDLE_VALUE) return FALSE;
+    do
+    {
+        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && wcscmp(Find.cFileName, L".nitro-staging") && !Found)
+        {
+            wcsncpy(Name, Find.cFileName, Count);
+            Name[Count - 1] = 0;
+            Found = TRUE;
+        }
+    } while (FindNextFileW(Handle, &Find));
+    FindClose(Handle);
+    return Found;
+}
+
 static DWORD StagingCount(void) { return CountIn(TRUE); }
 static DWORD RootCount(void) { return CountIn(FALSE); }
 
@@ -452,6 +477,14 @@ START_TEST(AppxStage)
     ok(make_signer(&Eku, L"CN=Appx stage test server auth", TRUE, TRUE), "no EKU certificate: %lu\n", GetLastError());
     ok(make_signer(&Untrusted, L"CN=Appx stage test untrusted", FALSE, FALSE), "no untrusted certificate: %lu\n", GetLastError());
     ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
+    {
+        /* a run that was killed may have left a staged package: Remove it so that every row starts from an empty root */
+        WCHAR Left[MAX_PATH];
+        struct result Gone;
+        DWORD Tries;
+
+        for (Tries = 0; Tries < 8 && FirstRootEntry(Left, MAX_PATH); Tries++) Run(NULL, APPXSVC_OP_REMOVE, Left, &Gone);
+    }
     StdToken = LogonStandardUser(Std, _countof(Std));
     if (!StdToken) skip("no standard user: %lu\n", GetLastError());
 
@@ -673,7 +706,23 @@ START_TEST(AppxStage)
 
     /* the same operation with the stage kind runs the same way */
     Run(NULL, APPXSVC_OP_STAGE, Path, &R);
-    Expect("stage", &R, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "stage: begin %lx state %lu error %lu extended %lx\n", R.begin, R.state, R.error, R.extended);
+    ok(StagingCount() == 0, "stage: %lu items are left in the staging directory\n", StagingCount());
+    ok(RootCount() == 1, "stage: %lu items are in the package root, expected the one package\n", RootCount());
+    {
+        /* the staged package has no user key: Remove (machine side) deletes its files and record */
+        WCHAR Full[MAX_PATH];
+
+        if (FirstRootEntry(Full, MAX_PATH))
+        {
+            Run(NULL, APPXSVC_OP_REMOVE, Full, &R);
+            ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "remove of the staged package: begin %lx state %lu error %lu extended %lx\n", R.begin, R.state, R.error, R.extended);
+            ok(RootCount() == 0, "remove: %lu items are still in the package root\n", RootCount());
+            Run(NULL, APPXSVC_OP_REMOVE, Full, &R);
+            ok(R.state == APPXSVC_STATE_ERROR, "remove of a package that is not there: state %lu\n", R.state);
+        }
+        else skip("no package directory to remove\n");
+    }
 
     /* the root and the staging directory have their protection, owned by SYSTEM */
     {

@@ -22,9 +22,10 @@ target_include_directories(appxcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_C
 
 add_executable(appxsvc appxsvc.c rpcserver.c stage.c)
 set_module_type(appxsvc win32cui UNICODE)
-target_link_libraries(appxsvc appxcore appxhost appxdeploy)
+target_link_libraries(appxsvc appxcore appxhost appxdeploy uuid)
 add_dependencies(appxsvc appxcore)
-add_importlibs(appxsvc wintrust crypt32 advapi32 rpcrt4 msvcrt kernel32 ntdll)
+# shell32/ole32: userreg.c (the user part) is still linked until kbatch179 split moves it out of the service (EARLY-R37-IFACE4)
+add_importlibs(appxsvc wintrust crypt32 advapi32 rpcrt4 shell32 ole32 oleaut32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET appxsvc DESTINATION reactos/system32 FOR all)
 
 add_subdirectory(worker)

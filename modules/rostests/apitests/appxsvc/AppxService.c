@@ -262,8 +262,8 @@ START_TEST(AppxService)
     if (!Error)
     {
         Error = Wait(&Id, 20000, &Op);
-        ok(Error == ERROR_SUCCESS && Op.State == APPXSVC_STATE_ERROR && Op.ErrorCode == ERROR_INSTALL_FAILED && Op.ExtendedCode == E_NOTIMPL_VALUE,
-           "the operation: %lu, state %lu, error %lu, extended %lx\n", Error, Op.State, Op.ErrorCode, Op.ExtendedCode);
+        ok(Error == ERROR_SUCCESS && Op.State == APPXSVC_STATE_ERROR && Op.ErrorCode == ERROR_INSTALL_FAILED && Op.ExtendedCode == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
+           "remove of a package that is not there: %lu, state %lu, error %lu, extended %lx\n", Error, Op.State, Op.ErrorCode, Op.ExtendedCode);
     }
     Error = Begin(APPXSVC_OP_ADD, NULL, &Id, &Extended);
     ok(Error == ERROR_INVALID_PARAMETER, "no target: %lu\n", Error);
