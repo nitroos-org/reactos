@@ -41,6 +41,7 @@ BEGIN
     IDS_ASSIGN_INVALID_LETTER "\nA letra que especificou não é uma letra de volume válida.\n"
     IDS_ASSIGN_NO_MORE_LETTER "\nNão há letras de unidade livres para atribuir a este volume. Liberte uma letra de unidade e tente novamente.\n"
     IDS_ASSIGN_SYSTEM_VOLUME "\nO DiskPart não consegue reatribuir a letra de unidade num volume de sistema, de iniciação ou de ficheiro de paginação.\n"
+    IDS_ASSIGN_LETTER_NOT_FREE "\nThe drive letter is already in use by another volume.\nChoose a different drive letter and try again.\n"
 END
 
 /* AUTOMOUNT command strings */

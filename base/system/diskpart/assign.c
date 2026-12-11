@@ -136,6 +136,19 @@ assign_main(
                                     DriveLetter);
         if (bResult == FALSE)
         {
+            WCHAR szRoot[4] = { DriveLetter, L':', L'\\', UNICODE_NULL };
+
+            /*
+             * A letter that another volume holds: the Virtual Disk Service error "drive letter not free"
+             * (level 0x8004255C in a script, as measured on Windows; the volume has lost its old letter above).
+             * A letter without another reason to fail keeps the generic message.
+             */
+            if (GetDriveTypeW(szRoot) != DRIVE_NO_ROOT_DIR)
+            {
+                ConResPuts(StdOut, IDS_ASSIGN_LETTER_NOT_FREE);
+                return FAIL_LEVEL(bNoErr, TRUE, EXIT_CMD_LETTER_NOT_FREE);
+            }
+
             ConResPuts(StdOut, IDS_ASSIGN_FAIL);
             return EXIT_SUCCESS;
         }

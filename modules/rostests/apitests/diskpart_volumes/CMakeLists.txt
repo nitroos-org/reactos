@@ -1,5 +1,6 @@
 list(APPEND SOURCE
     diskpart_volumes.c
+    diskpart_assign.c
     testlist.c)
 
 add_executable(diskpart_volumes_apitest ${SOURCE})
