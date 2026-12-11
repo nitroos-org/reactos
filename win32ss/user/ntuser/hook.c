@@ -1443,8 +1443,8 @@ co_HOOK_DebugBlocks(PTHREADINFO pti,
 }
 
 /* The mandatory level (RID) of the primary token of a process; 0 when it has none */
-static
 ULONG
+FASTCALL
 IntHookProcessLevel(PEPROCESS Process)
 {
     PACCESS_TOKEN Token = PsReferencePrimaryToken(Process);

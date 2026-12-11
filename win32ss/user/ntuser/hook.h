@@ -44,6 +44,7 @@ typedef struct _NOTIFYEVENT
 
 LRESULT APIENTRY co_CallHook(INT HookId, INT Code, WPARAM wParam, LPARAM lParam);
 VOID FASTCALL IntFreeHookPack(PVOID Pack);
+ULONG FASTCALL IntHookProcessLevel(PEPROCESS Process);
 VOID FASTCALL IntFreeHookModulePack(PVOID Pack);
 BOOL FASTCALL IntUnloadHookModule(PVOID Pack);
 LRESULT APIENTRY co_HOOK_CallHooks(INT HookId, INT Code, WPARAM wParam, LPARAM lParam);

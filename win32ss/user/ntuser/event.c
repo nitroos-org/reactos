@@ -204,6 +204,10 @@ IntEventInContextAllowed(PEVENTHOOK pEH, PTHREADINFO ptiCurrent)
       return FALSE;
    if (PsGetProcessSessionId(peCur) != PsGetProcessSessionId(pEH->head.pti->ppi->peProcess))
       return FALSE;
+   /* The hook of a process of a lower integrity level is accepted but never called in a process of a higher one
+      (measured on Windows, as for the window hooks) */
+   if (IntHookProcessLevel(pEH->head.pti->ppi->peProcess) < IntHookProcessLevel(peCur))
+      return FALSE;
    return TRUE;
 }
 
