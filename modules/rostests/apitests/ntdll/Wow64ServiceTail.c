@@ -151,4 +151,52 @@ START_TEST(Wow64ServiceTail)
     SVC("NtCloseObjectAuditAlarm", "badname", NtCloseObjectAuditAlarm(BAD, (PVOID)(ULONG_PTR)0x1234, FALSE));
     SVC("NtDeleteObjectAuditAlarm", "name", NtDeleteObjectAuditAlarm(&Name, (PVOID)(ULONG_PTR)0x1234, FALSE));
     SVC("NtDeleteObjectAuditAlarm", "badname", NtDeleteObjectAuditAlarm(BAD, (PVOID)(ULONG_PTR)0x1234, FALSE));
+
+    /* Information classes a 32-bit process reads like a 64-bit one: the same statuses and return lengths for the
+     * right length, none, too small, too large, an unaligned buffer and bad pointers */
+    {
+        static const struct { ULONG Class; const char *Name; ULONG Size; } Classes[] =
+        {
+            { SystemDeviceInformation, "SystemDeviceInformation", 24 },
+            { SystemDpcBehaviorInformation, "SystemDpcBehaviorInformation", 20 },
+            { SystemKernelDebuggerInformation, "SystemKernelDebuggerInformation", 2 },
+            { SystemInterruptInformation, "SystemInterruptInformation", 24 },
+            { SystemProcessorIdleCycleTimeInformation, "SystemProcessorIdleCycleTimeInformation", 8 },
+            { SystemLookasideInformation, "SystemLookasideInformation", 28 },
+            { SystemRecommendedSharedDataAlignment, "SystemRecommendedSharedDataAlignment", 4 },
+            { SystemProcessorBrandString, "SystemProcessorBrandString", 49 },
+        };
+        UCHAR Buffer[512 + 16];
+        ULONG c, Returned, Sizes[] = { 0, 1, 0, 0, 512 };
+        char Case[32];
+
+        for (c = 0; c < ARRAYSIZE(Classes); c++)
+        {
+            ULONG k;
+            Sizes[2] = Classes[c].Size - 1;
+            Sizes[3] = Classes[c].Size;
+            for (k = 0; k < ARRAYSIZE(Sizes); k++)
+            {
+                RtlFillMemory(Buffer, sizeof(Buffer), 0x55);
+                Returned = 0x55555555;
+                Status = NtQuerySystemInformation(Classes[c].Class, Buffer, Sizes[k], &Returned);
+                sprintf(Case, "len%lu", Sizes[k]);
+                SVC(Classes[c].Name, Case, Status);
+                if (Status == STATUS_INFO_LENGTH_MISMATCH)
+                    trace("SVC %s %s returned %lu\n", Classes[c].Name, Case, Returned);
+            }
+            RtlFillMemory(Buffer, sizeof(Buffer), 0x55);
+            Status = NtQuerySystemInformation(Classes[c].Class, Buffer + 1, 512, &Returned);
+            SVC(Classes[c].Name, "unaligned", Status);
+            SVC(Classes[c].Name, "badbuf", NtQuerySystemInformation(Classes[c].Class, BAD, Classes[c].Size, &Returned));
+            SVC(Classes[c].Name, "badret", NtQuerySystemInformation(Classes[c].Class, Buffer, 512, BAD));
+            SVC(Classes[c].Name, "nullret", NtQuerySystemInformation(Classes[c].Class, Buffer, 512, NULL));
+            /* the call itself works */
+            Status = NtQuerySystemInformation(Classes[c].Class, Buffer, 512, &Returned);
+            ok(NT_SUCCESS(Status), "%s: %08lx\n", Classes[c].Name, Status);
+            /* the DPC behavior class returns no length here, in either bitness (compared above) */
+            if (Classes[c].Class != SystemDpcBehaviorInformation)
+                ok(Returned >= Classes[c].Size, "%s: returned %lu\n", Classes[c].Name, Returned);
+        }
+    }
 }
