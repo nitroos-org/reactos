@@ -21,6 +21,7 @@ list(APPEND SOURCE
     conn_reuse.c
     generic_handle.c
     generic_handle_srv.c
+    IdentifyLevelClient.c
     interface_access.c
     ntlm_auth.c
     PduAuthLenBounds.c
