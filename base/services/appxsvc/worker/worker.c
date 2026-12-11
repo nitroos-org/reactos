@@ -177,6 +177,7 @@ static BOOL build_package(struct record *r, const struct appxpkg_manifest *m, co
     for (i = 0; i < 4; i++) put16(r, m->min_version[i]);
     put32(r, m->full_trust_capability ? 1 : 0);
     put32(r, m->capabilities);
+    put32(r, m->capability_set);
     put32(r, m->application_count);
     put32(r, m->extension_count);
     if (!put_utf8(r, &m->name) || !put_utf8(r, &m->publisher) || !put_utf8(r, &m->resource_id) ||
@@ -196,7 +197,10 @@ static BOOL build_package(struct record *r, const struct appxpkg_manifest *m, co
 
         put32(r, e->application);
         put32(r, e->kind);
-        if (!put_utf8(r, &e->category) || !put_utf8(r, &e->name)) return FALSE;
+        if (!put_utf8(r, &e->category) || !put_utf8(r, &e->name) || !put_utf8(r, &e->value)) return FALSE;
+        put32(r, e->flags);
+        put32(r, e->port_min);
+        put32(r, e->port_max);
     }
     return !r->failed;
 }

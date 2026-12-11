@@ -873,15 +873,10 @@ static BOOL extension_executable(struct manifest_state *s, struct appxpkg_string
     return TRUE;
 }
 
-/* A service name: 1 to 256 characters, none below U+0020, no '/' or '\' */
+/* A service name: the rule of appxpkg_service_name_valid (ours, not measured: VERIFY ON ORACLE) */
 static BOOL service_name_ok(struct appxpkg_string n)
 {
-    DWORD i;
-
-    if (!n.len || utf8_chars(n.text, n.len) > 256) return FALSE;
-    for (i = 0; i < n.len; i++)
-        if ((BYTE)n.text[i] < 0x20 || n.text[i] == '/' || n.text[i] == '\\') return FALSE;
-    return TRUE;
+    return appxpkg_service_name_valid(n.text, NULL, n.len);
 }
 
 /* a port number attribute, absent: DEF */
