@@ -27,6 +27,118 @@ PRTL_ATOM_TABLE GlobalAtomTable;
 /* win32k: the private table of a job with JOB_OBJECT_UILIMIT_GLOBALATOMS, NULL for everyone else */
 PKWIN32_GLOBALATOMTABLE_CALLOUT ExpWin32GlobalAtomTableCallout;
 
+/*
+ * The global atom table of a session (Windows keeps one per window station, and a session has at least
+ * one: sessions are isolated from each other, measured on Windows Server 2022: a global atom of a service
+ * in session 0 is not found from session 1 and the reverse). A process that is in no session (the System
+ * process and its threads) keeps GlobalAtomTable. The tables of a session live until its last process is
+ * gone (ExpDeleteSessionAtomTable, called by the memory manager at that moment).
+ */
+typedef struct _EXP_SESSION_ATOM_TABLE
+{
+    LIST_ENTRY Link;
+    ULONG SessionId;
+    PRTL_ATOM_TABLE Table;
+} EXP_SESSION_ATOM_TABLE, *PEXP_SESSION_ATOM_TABLE;
+
+static LIST_ENTRY ExpSessionAtomTables = { &ExpSessionAtomTables, &ExpSessionAtomTables };
+static KSPIN_LOCK ExpSessionAtomTablesLock;
+
+static
+PEXP_SESSION_ATOM_TABLE
+ExpFindSessionAtomTableEntry(
+    _In_ ULONG SessionId)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = ExpSessionAtomTables.Flink; Entry != &ExpSessionAtomTables; Entry = Entry->Flink)
+    {
+        PEXP_SESSION_ATOM_TABLE Session = CONTAINING_RECORD(Entry, EXP_SESSION_ATOM_TABLE, Link);
+
+        if (Session->SessionId == SessionId)
+            return Session;
+    }
+
+    return NULL;
+}
+
+static
+PRTL_ATOM_TABLE
+ExpGetSessionAtomTable(
+    _In_ ULONG SessionId)
+{
+    PEXP_SESSION_ATOM_TABLE Session, New;
+    PRTL_ATOM_TABLE Table = NULL;
+    KIRQL OldIrql;
+    NTSTATUS Status;
+
+    KeAcquireSpinLock(&ExpSessionAtomTablesLock, &OldIrql);
+    Session = ExpFindSessionAtomTableEntry(SessionId);
+    if (Session)
+        Table = Session->Table;
+    KeReleaseSpinLock(&ExpSessionAtomTablesLock, OldIrql);
+    if (Table)
+        return Table;
+
+    /* The first atom of the session: make the table outside the lock, and drop it again if another thread was faster */
+    New = ExAllocatePoolWithTag(NonPagedPool, sizeof(*New), TAG_ATOM);
+    if (!New)
+        return NULL;
+
+    New->SessionId = SessionId;
+    New->Table = NULL; /* RtlCreateAtomTable leaves a table that is there alone */
+    Status = RtlCreateAtomTable(37, &New->Table);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(New, TAG_ATOM);
+        return NULL;
+    }
+
+    KeAcquireSpinLock(&ExpSessionAtomTablesLock, &OldIrql);
+    Session = ExpFindSessionAtomTableEntry(SessionId);
+    if (Session)
+    {
+        Table = Session->Table;
+    }
+    else
+    {
+        InsertTailList(&ExpSessionAtomTables, &New->Link);
+        Table = New->Table;
+        New = NULL;
+    }
+    KeReleaseSpinLock(&ExpSessionAtomTablesLock, OldIrql);
+
+    if (New)
+    {
+        RtlDestroyAtomTable(New->Table);
+        ExFreePoolWithTag(New, TAG_ATOM);
+    }
+
+    return Table;
+}
+
+/* The last process of the session is gone: nothing can reach its tables any more */
+VOID
+NTAPI
+ExpDeleteSessionAtomTable(
+    _In_ ULONG SessionId)
+{
+    PEXP_SESSION_ATOM_TABLE Session;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&ExpSessionAtomTablesLock, &OldIrql);
+    Session = ExpFindSessionAtomTableEntry(SessionId);
+    if (Session)
+        RemoveEntryList(&Session->Link);
+    KeReleaseSpinLock(&ExpSessionAtomTablesLock, OldIrql);
+
+    if (Session)
+    {
+        RtlDestroyAtomTable(Session->Table);
+        ExFreePoolWithTag(Session, TAG_ATOM);
+    }
+}
+
 /* PRIVATE FUNCTIONS *********************************************************/
 
 /*++
@@ -45,6 +157,7 @@ NTAPI
 ExpGetGlobalAtomTable(VOID)
 {
     NTSTATUS Status;
+    ULONG SessionId;
     PKWIN32_GLOBALATOMTABLE_CALLOUT Callout = ExpWin32GlobalAtomTableCallout;
 
     /* A process in a job with UI limits on global atoms has the job's own table (MSDN:
@@ -56,6 +169,11 @@ ExpGetGlobalAtomTable(VOID)
         PRTL_ATOM_TABLE JobTable = Callout();
         if (JobTable) return JobTable;
     }
+
+    /* A process of a session has the table of the session; one that is in no session has the system table */
+    SessionId = MmGetSessionIdEx(PsGetCurrentProcess());
+    if (SessionId != (ULONG)-1)
+        return ExpGetSessionAtomTable(SessionId);
 
     /* Return it if we have one */
     if (GlobalAtomTable) return GlobalAtomTable;
