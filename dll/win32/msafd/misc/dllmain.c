@@ -910,28 +910,10 @@ WSPCloseSocket(IN SOCKET Handle,
     /* HACK: Allow APC to be processed */
     SleepEx(0, TRUE);
 
-    /* The transmits of the socket first: their worker uses the helper's socket context (TCP_NODELAY for the transfer)
-     * under the transmit lock, and the close notification below and the cleanup further down take that context away
-     * (a worker that started its transfer as the socket was closed called the helper with a context of NULL). Asked
-     * again at the end for a transmit that starts meanwhile */
+    /* The transmits of the socket first: they are cancelled, their worker finds no socket any more. Asked again at
+     * the end for a transmit that starts meanwhile. The helper's close notification, which frees its socket context,
+     * is made when the last reference goes (MsafdReleaseSocket): a call that is still running uses that context */
     MsafdTransmitSocketClosing(Socket);
-
-    if (Socket->HelperEvents & WSH_NOTIFY_CLOSE)
-    {
-        Status = Socket->HelperData->WSHNotify(Socket->HelperContext,
-                                               Socket->Handle,
-                                               Socket->TdiAddressHandle,
-                                               Socket->TdiConnectionHandle,
-                                               WSH_NOTIFY_CLOSE);
-
-        if (Status)
-        {
-            ERR("WSHNotify failed. Error 0x%#x\n", Status);
-            MsafdCloseFailed(Socket);
-            if (lpErrno) *lpErrno = Status;
-            return SOCKET_ERROR;
-        }
-    }
 
     /* If a Close is already in Process, give up */
     if (Socket->SharedData->State == SocketClosed)
@@ -1066,14 +1048,8 @@ WSPCloseSocket(IN SOCKET Handle,
         }
     }
 
-    /* Cleanup Time! */
-    Socket->HelperContext = NULL;
+    /* Cleanup Time! The helper's context and the address handle WSPBind got stay until the last reference goes */
     Socket->SharedData->AsyncDisabledEvents = -1;
-    /* Only the handle WSPBind got is a handle of this process: AFD's own TDI handles are kernel handles */
-    if (Socket->TdiAddressHandle)
-        NtClose(Socket->TdiAddressHandle);
-    Socket->TdiAddressHandle = NULL;
-    Socket->TdiConnectionHandle = NULL;
 ok:
     /* Complete the address list change requests of the socket before it goes */
     MsafdAddrChangeSocketClosing(Socket);
@@ -5683,6 +5659,21 @@ MsafdReleaseSocket(PSOCKET_INFORMATION Socket)
         return;
 
     ASSERT(Socket->Closed);
+
+    /* The helper's socket context: no call uses it any more */
+    if (Socket->HelperContext && (Socket->HelperEvents & WSH_NOTIFY_CLOSE))
+    {
+        Socket->HelperData->WSHNotify(Socket->HelperContext,
+                                      INVALID_SOCKET,
+                                      NULL,
+                                      NULL,
+                                      WSH_NOTIFY_CLOSE);
+    }
+    Socket->HelperContext = NULL;
+
+    /* Only the handle WSPBind got is a handle of this process: AFD's own TDI handles are kernel handles */
+    if (Socket->TdiAddressHandle)
+        NtClose(Socket->TdiAddressHandle);
 
     if (Socket->SharedDataHandle != INVALID_HANDLE_VALUE)
     {
