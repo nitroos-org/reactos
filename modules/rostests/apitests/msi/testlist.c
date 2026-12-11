@@ -16,7 +16,9 @@ extern void func_NoImpersonateAction(void);
 extern void func_RefusedPackageLog(void);
 extern void func_RemoteRefusal(void);
 extern void func_RemoveUnknownProduct(void);
+extern void func_RollbackBackupProbe(void);
 extern void func_RollbackRedirect(void);
+extern void func_RollbackUserProbe(void);
 extern void func_Wow64Folders(void);
 
 const struct test winetest_testlist[] =
@@ -29,7 +31,9 @@ const struct test winetest_testlist[] =
     { "RefusedPackageLog", func_RefusedPackageLog },
     { "RemoteRefusal", func_RemoteRefusal },
     { "RemoveUnknownProduct", func_RemoveUnknownProduct },
+    { "RollbackBackupProbe", func_RollbackBackupProbe },
     { "RollbackRedirect", func_RollbackRedirect },
+    { "RollbackUserProbe", func_RollbackUserProbe },
     { "Wow64Folders", func_Wow64Folders },
     { 0, 0 }
 };
