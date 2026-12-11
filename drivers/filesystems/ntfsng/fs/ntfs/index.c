@@ -992,10 +992,15 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 				ret = kshim_jnl_stage_add(b, d, sect, 512);
 				continue;
 			}
+			/*
+			 * The bitmap and a non-resident attribute list are classed by whole clusters; a sector of the cluster past
+			 * their data (a list of 256 bytes in a 4 KiB cluster) holds nothing of theirs: zeros, as their writeback
+			 * writes the page past the data.
+			 */
 			pos = bmp_vi ? ntfs_index_rdev(vol, NTFS_I(bmp_vi), d) : -1;
 			if (pos >= 0) {
 				memset(sect, 0, sizeof(sect));
-				if (ntfs_inode_attr_pread(bmp_vi, pos, 512, sect) > 0) {
+				if (pos >= i_size_read(bmp_vi) || ntfs_inode_attr_pread(bmp_vi, pos, 512, sect) > 0) {
 					ret = kshim_jnl_stage_add(b, d, sect, 512);
 					continue;
 				}
@@ -1003,7 +1008,7 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 			pos = lst_vi ? ntfs_index_rdev(vol, NTFS_I(lst_vi), d) : -1;
 			if (pos >= 0) {
 				memset(sect, 0, sizeof(sect));
-				if (ntfs_inode_attr_pread(lst_vi, pos, 512, sect) > 0) {
+				if (pos >= i_size_read(lst_vi) || ntfs_inode_attr_pread(lst_vi, pos, 512, sect) > 0) {
 					ret = kshim_jnl_stage_add(b, d, sect, 512);
 					continue;
 				}
