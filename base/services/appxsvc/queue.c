@@ -232,7 +232,7 @@ DWORD appx_queue_begin(const struct appx_caller *caller, DWORD kind, DWORD optio
                        DWORD *extended)
 {
     struct appx_operation *op, *other;
-    DWORD pending = 0, kept = 0, length, size;
+    DWORD pending = 0, pending_all = 0, kept = 0, length, size;
 
     *extended = 0;
     memset(id, 0, sizeof(*id));
@@ -266,11 +266,14 @@ DWORD appx_queue_begin(const struct appx_caller *caller, DWORD kind, DWORD optio
     EnterCriticalSection(&g_lock);
     if (g_stopping) { LeaveCriticalSection(&g_lock); free_operation(op); return ERROR_SERVICE_NOT_ACTIVE; }
     for (other = g_first; other; other = other->next)
+    {
+        if (!is_ended(other)) pending_all++;
         if (EqualSid(other->caller.user, caller->user))
         {
             if (!is_ended(other)) pending++;
             else kept++;
         }
+    }
     /* the results a user keeps are bounded too: else Begin and Cancel in a loop would pile up operations (a copy of the
      * caller's token, an event, up to 64 KB of target each) for ten minutes. The oldest result nobody waits for goes. */
     while (kept >= APPX_MAX_KEPT_PER_USER)
@@ -287,7 +290,7 @@ DWORD appx_queue_begin(const struct appx_caller *caller, DWORD kind, DWORD optio
         g_last = NULL;
         for (other = g_first; other; other = other->next) g_last = other;
     }
-    if (pending >= APPX_MAX_PENDING_PER_USER || kept >= APPX_MAX_KEPT_PER_USER)
+    if (pending >= APPX_MAX_PENDING_PER_USER || pending_all >= APPX_MAX_PENDING_GLOBAL || kept >= APPX_MAX_KEPT_PER_USER)
     {
         LeaveCriticalSection(&g_lock);
         free_operation(op);
@@ -313,6 +316,16 @@ DWORD appx_queue_wait(const struct appx_caller *caller, const GUID *id, DWORD ti
     if (g_stopping) { LeaveCriticalSection(&g_lock); return ERROR_SERVICE_NOT_ACTIVE; }
     op = find(caller, id);
     if (!op) { LeaveCriticalSection(&g_lock); return ERROR_NOT_FOUND; }
+    if (timeout_ms)
+    {
+        struct appx_operation *other;
+        DWORD waits = 0;
+
+        /* a wait holds an RPC thread for up to a minute: one user cannot hold them all */
+        for (other = g_first; other; other = other->next)
+            if (other->waiters && EqualSid(other->caller.user, caller->user)) waits += other->waiters;
+        if (waits >= APPX_MAX_WAITS_PER_USER) { LeaveCriticalSection(&g_lock); return ERROR_NOT_ENOUGH_QUOTA; }
+    }
     op->waiters++;
     done = op->done;
     LeaveCriticalSection(&g_lock);
