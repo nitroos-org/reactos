@@ -3,8 +3,11 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     RPC_C_AUTHN_GSS_NEGOTIATE on connection-oriented RPC: with the caller's own credentials the exchange is
  *              SPNEGO in four legs (bind, bind_ack, alter_context, alter_context_resp) and calls work at every level
- *              over ncacn_np; with an explicit identity (raw NTLM) they work too. On the wire (the server's pipe), the
- *              server takes an alter_context only as the next leg of the exchange its bind began.
+ *              over ncacn_np and ncacn_ip_tcp; with an explicit identity (raw NTLM) they work too. On the wire (the
+ *              server's pipe and its TCP port), the server takes an alter_context only as the next leg of the exchange
+ *              its bind began; a request before the exchange is complete is not served, and one after it is served as
+ *              an authenticated call (over TCP an interface without RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH refuses
+ *              callers without authentication).
  *              The server and the clients live in this process; the account is a local one made for the test.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
@@ -12,6 +15,8 @@
 #include <apitest.h>
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <winsock2.h>
 #include <windows.h>
 #include <rpc.h>
 #include <rpcdcep.h>
@@ -26,6 +31,7 @@
 #define PDU_MAX 8192
 
 #define PKT_REQUEST 0
+#define PKT_RESPONSE 2
 #define PKT_BIND 11
 #define PKT_BIND_ACK 12
 #define PKT_ALTER_CONTEXT 14
@@ -40,7 +46,7 @@ static RPC_SERVER_INTERFACE server_if, server_if2;
 static RPC_CLIENT_INTERFACE client_if;
 static RPC_DISPATCH_TABLE dispatch_table;
 static WCHAR g_user[32];
-static char pipe_endpoint[64];
+static char pipe_endpoint[64], tcp_endpoint[16];
 static BYTE g_request[BIG_SIZE];
 static int g_expected_sum;
 
@@ -211,6 +217,13 @@ static ULONG build_pdu(BYTE *p, BYTE ptype, const GUID *if_id, BYTE auth_type, B
     return pos;
 }
 
+/* the wire client's connection: the server's pipe or its TCP port */
+struct chan
+{
+    HANDLE pipe;
+    SOCKET sock;
+};
+
 /* the pipe is in message mode: a PDU is one message each way. I/O that does not finish in 5 seconds is cancelled. */
 static BOOL pipe_io(HANDLE pipe, BOOL write, BYTE *p, ULONG len, ULONG *done)
 {
@@ -233,22 +246,61 @@ static BOOL pipe_io(HANDLE pipe, BOOL write, BYTE *p, ULONG len, ULONG *done)
     return r;
 }
 
+/* TCP: exactly len bytes (the socket has a 5 second receive timeout) */
+static BOOL sock_recv_all(SOCKET s, BYTE *p, ULONG len)
+{
+    int r;
+
+    while (len)
+    {
+        r = recv(s, (char *)p, len, 0);
+        if (r <= 0)
+            return FALSE;
+        p += r;
+        len -= r;
+    }
+    return TRUE;
+}
+
 /* one PDU; its type, or -1 when the server closed the connection or said nothing */
-static int recv_pdu(HANDLE pipe, BYTE *p, ULONG *len)
+static int recv_pdu(struct chan *ch, BYTE *p, ULONG *len)
 {
     ULONG got;
 
-    if (!pipe_io(pipe, FALSE, p, PDU_MAX, &got) || got < 16 || get_le16(p + 8) != got)
+    if (ch->sock != INVALID_SOCKET)
+    {
+        if (!sock_recv_all(ch->sock, p, 16) || get_le16(p + 8) < 16 || get_le16(p + 8) > PDU_MAX ||
+            !sock_recv_all(ch->sock, p + 16, get_le16(p + 8) - 16))
+            return -1;
+        *len = get_le16(p + 8);
+        return p[2];
+    }
+    if (!pipe_io(ch->pipe, FALSE, p, PDU_MAX, &got) || got < 16 || get_le16(p + 8) != got)
         return -1;
     *len = got;
     return p[2];
 }
 
-static BOOL send_pdu(HANDLE pipe, BYTE *p, ULONG len)
+static BOOL send_pdu(struct chan *ch, BYTE *p, ULONG len)
 {
     ULONG done;
 
-    return pipe_io(pipe, TRUE, p, len, &done) && done == len;
+    if (ch->sock != INVALID_SOCKET)
+        return send(ch->sock, (const char *)p, len, 0) == (int)len;
+    return pipe_io(ch->pipe, TRUE, p, len, &done) && done == len;
+}
+
+/* a request for operation 0 with the data 1, 2, 3 (the server answers their sum, 6), no verifier (connect level) */
+static ULONG build_request(BYTE *p, ULONG call_id)
+{
+    memset(p, 0, 27);
+    p[0] = 5; p[1] = 0; p[2] = PKT_REQUEST; p[3] = 3;
+    p[4] = 0x10;
+    put_le16(p + 8, 27);
+    put_le32(p + 12, call_id);
+    put_le32(p + 16, 3);
+    p[24] = 1; p[25] = 2; p[26] = 3;
+    return 27;
 }
 
 /* the token of a received PDU */
@@ -298,11 +350,13 @@ enum wire_case
     W_NO_ELEMENTS,  /* no presentation context at all */
     W_SYNTAXES,     /* a presentation context with more transfer syntaxes than the data holds */
     W_NTLM_LEG,     /* raw NTLM (explicit credentials): its last token sent in an alter_context, which needs no reply */
+    W_MID_REQUEST,  /* a request after the bind_ack, before the alter_context that completes the exchange */
+    W_DONE_REQUEST, /* a request after the fourth leg: an authenticated call */
 };
 
 static SEC_WINNT_AUTH_IDENTITY_W *g_identity;
 
-static void wire(enum wire_case c, const char *name)
+static void wire(enum wire_case c, const char *row, BOOL tcp)
 {
     static const GUID other_if = { 0x5ec0ad2f, 0x4321, 0x1234, { 0, 0, 0, 0, 0, 0, 0, 9 } };
     BYTE *pdu = malloc(PDU_MAX), *tok = malloc(PDU_MAX), *tok2 = malloc(PDU_MAX);
@@ -313,10 +367,13 @@ static void wire(enum wire_case c, const char *name)
     BOOL have_cred = FALSE, have_ctx = FALSE;
     SECURITY_STATUS st;
     TimeStamp ts;
-    HANDLE pipe = INVALID_HANDLE_VALUE;
+    struct chan ch = { INVALID_HANDLE_VALUE, INVALID_SOCKET };
     DWORD mode = PIPE_READMODE_MESSAGE;
-    char path[96];
+    char path[96], name[160];
     int type;
+    LONG calls_before = seen.calls;
+
+    sprintf(name, "%s %s", tcp ? "ncacn_ip_tcp" : "ncacn_np", row);
 
     st = AcquireCredentialsHandleW(NULL, (SEC_WCHAR *)L"Negotiate", SECPKG_CRED_OUTBOUND, NULL,
                                    c == W_NTLM_LEG ? g_identity : NULL, NULL, NULL, &cred, &ts);
@@ -324,11 +381,29 @@ static void wire(enum wire_case c, const char *name)
     if (st != SEC_E_OK) goto done;
     have_cred = TRUE;
 
-    sprintf(path, "\\\\.%s", pipe_endpoint);
-    pipe = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    ok(pipe != INVALID_HANDLE_VALUE, "%s: cannot open the server's pipe (%lu)\n", name, GetLastError());
-    if (pipe == INVALID_HANDLE_VALUE) goto done;
-    SetNamedPipeHandleState(pipe, &mode, NULL, NULL);
+    if (tcp)
+    {
+        struct sockaddr_in sin;
+        DWORD timeout = 5000;
+
+        ch.sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        memset(&sin, 0, sizeof(sin));
+        sin.sin_family = AF_INET;
+        sin.sin_port = htons((u_short)atoi(tcp_endpoint));
+        sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ok(ch.sock != INVALID_SOCKET && !connect(ch.sock, (struct sockaddr *)&sin, sizeof(sin)),
+           "%s: cannot connect to the server's port (%d)\n", name, WSAGetLastError());
+        if (ch.sock == INVALID_SOCKET) goto done;
+        setsockopt(ch.sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout));
+    }
+    else
+    {
+        sprintf(path, "\\\\.%s", pipe_endpoint);
+        ch.pipe = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+        ok(ch.pipe != INVALID_HANDLE_VALUE, "%s: cannot open the server's pipe (%lu)\n", name, GetLastError());
+        if (ch.pipe == INVALID_HANDLE_VALUE) goto done;
+        SetNamedPipeHandleState(ch.pipe, &mode, NULL, NULL);
+    }
 
     /* the client's first token */
     tok_len = PDU_MAX / 2;
@@ -341,8 +416,8 @@ static void wire(enum wire_case c, const char *name)
     {
         pdu_len = build_pdu(pdu, PKT_ALTER_CONTEXT, &server_if.InterfaceId.SyntaxGUID, RPC_C_AUTHN_GSS_NEGOTIATE,
                             RPC_C_AUTHN_LEVEL_CONNECT, 0, tok, tok_len);
-        send_pdu(pipe, pdu, pdu_len);
-        type = recv_pdu(pipe, pdu, &len);
+        send_pdu(&ch, pdu, pdu_len);
+        type = recv_pdu(&ch, pdu, &len);
         ok(type != PKT_ALTER_CONTEXT_RESP && type != PKT_BIND_ACK, "%s: answered with PDU type %d\n", name, type);
         goto done;
     }
@@ -351,22 +426,22 @@ static void wire(enum wire_case c, const char *name)
     {
         /* the bind has no verifier: the connection is bound, nothing is being authenticated */
         pdu_len = build_pdu(pdu, PKT_BIND, &server_if.InterfaceId.SyntaxGUID, 0, 0, 0, NULL, 0);
-        ok(send_pdu(pipe, pdu, pdu_len), "%s: send of the bind failed\n", name);
-        type = recv_pdu(pipe, pdu, &len);
+        ok(send_pdu(&ch, pdu, pdu_len), "%s: send of the bind failed\n", name);
+        type = recv_pdu(&ch, pdu, &len);
         ok(type == PKT_BIND_ACK, "%s: no bind_ack (type %d)\n", name, type);
         if (type != PKT_BIND_ACK) goto done;
         pdu_len = build_pdu(pdu, PKT_ALTER_CONTEXT, &server_if.InterfaceId.SyntaxGUID, RPC_C_AUTHN_GSS_NEGOTIATE,
                             RPC_C_AUTHN_LEVEL_CONNECT, 0, tok, tok_len);
-        send_pdu(pipe, pdu, pdu_len);
-        type = recv_pdu(pipe, pdu, &len);
+        send_pdu(&ch, pdu, pdu_len);
+        type = recv_pdu(&ch, pdu, &len);
         ok(type != PKT_ALTER_CONTEXT_RESP && type != PKT_BIND_ACK, "%s: answered with PDU type %d\n", name, type);
         goto done;
     }
 
     pdu_len = build_pdu(pdu, PKT_BIND, c == W_REJECTED_BIND ? &other_if : &server_if.InterfaceId.SyntaxGUID,
                         RPC_C_AUTHN_GSS_NEGOTIATE, RPC_C_AUTHN_LEVEL_CONNECT, 0, tok, tok_len);
-    ok(send_pdu(pipe, pdu, pdu_len), "%s: send of the bind failed\n", name);
-    type = recv_pdu(pipe, pdu, &len);
+    ok(send_pdu(&ch, pdu, pdu_len), "%s: send of the bind failed\n", name);
+    type = recv_pdu(&ch, pdu, &len);
     ok(type == PKT_BIND_ACK, "%s: no bind_ack (type %d)\n", name, type);
     if (type != PKT_BIND_ACK) goto done;
     in = pdu_token(pdu, len, &in_len);
@@ -383,8 +458,8 @@ static void wire(enum wire_case c, const char *name)
         if (st != SEC_E_OK || !tok_len) goto done;
         pdu_len = build_pdu(pdu, PKT_ALTER_CONTEXT, &server_if.InterfaceId.SyntaxGUID, RPC_C_AUTHN_GSS_NEGOTIATE,
                             RPC_C_AUTHN_LEVEL_CONNECT, 0, tok, tok_len);
-        send_pdu(pipe, pdu, pdu_len);
-        type = recv_pdu(pipe, pdu, &len);
+        send_pdu(&ch, pdu, pdu_len);
+        type = recv_pdu(&ch, pdu, &len);
         ok(type != PKT_ALTER_CONTEXT_RESP, "%s: the alter_context was answered\n", name);
         goto done;
     }
@@ -393,6 +468,20 @@ static void wire(enum wire_case c, const char *name)
     ok(st == SEC_I_CONTINUE_NEEDED && tok_len, "%s: ISC on the bind_ack 0x%08lx %lu (the exchange is not SPNEGO)\n",
        name, (unsigned long)st, tok_len);
     if (st != SEC_I_CONTINUE_NEEDED || !tok_len) goto done;
+
+    if (c == W_MID_REQUEST)
+    {
+        /* the server has not seen the third token: the caller is not authenticated yet, nor is it a caller without
+         * authentication; the request is not served (a fault or the end of the connection) */
+        pdu_len = build_request(pdu, 2);
+        send_pdu(&ch, pdu, pdu_len);
+        type = recv_pdu(&ch, pdu, &len);
+        ok(type != PKT_RESPONSE, "%s: a request before the end of the exchange was answered\n", name);
+        if (type == 3 && len >= 28)
+            ok(*(DWORD *)(pdu + 24) == RPC_S_ACCESS_DENIED, "%s: fault status %lu\n", name, *(DWORD *)(pdu + 24));
+        ok(seen.calls == calls_before, "%s: the server routine ran\n", name);
+        goto done;
+    }
 
     switch (c)
     {
@@ -439,8 +528,8 @@ static void wire(enum wire_case c, const char *name)
                             RPC_C_AUTHN_LEVEL_CONNECT, 0, tok, tok_len);
         break;
     }
-    ok(send_pdu(pipe, pdu, pdu_len), "%s: send of the alter_context failed\n", name);
-    type = recv_pdu(pipe, pdu, &len);
+    ok(send_pdu(&ch, pdu, pdu_len), "%s: send of the alter_context failed\n", name);
+    type = recv_pdu(&ch, pdu, &len);
 
     if (c == W_NO_AUTH || c == W_CONTEXT_ID || c == W_LEVEL || c == W_SERVICE || c == W_ELEMENTS || c == W_SYNTAXES ||
         c == W_REJECTED_BIND ||
@@ -473,18 +562,35 @@ static void wire(enum wire_case c, const char *name)
     st = isc(&cred, &ctx, FALSE, in, in_len, tok2, &tok2_len);
     ok(st == SEC_E_OK && !tok2_len, "%s: the server's last token: ISC 0x%08lx %lu\n", name, (unsigned long)st, tok2_len);
 
+    if (c == W_DONE_REQUEST && st == SEC_E_OK)
+    {
+        /* the exchange is complete: a call at connect level is served as an authenticated one, also over TCP by an
+         * interface without RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH */
+        pdu_len = build_request(pdu, 2);
+        ok(send_pdu(&ch, pdu, pdu_len), "%s: send of the request failed\n", name);
+        type = recv_pdu(&ch, pdu, &len);
+        ok(type == PKT_RESPONSE, "%s: no response to the request (type %d)\n", name, type);
+        if (type == PKT_RESPONSE)
+            ok(len >= 28 && *(int *)(pdu + 24) == 6, "%s: answer %d\n", name, len >= 28 ? *(int *)(pdu + 24) : -1);
+        if (type == 3 && len >= 28)
+            trace("%s: fault status %lu\n", name, *(DWORD *)(pdu + 24));
+        ok(seen.calls == calls_before + 1, "%s: the server routine ran %ld times\n", name, seen.calls - calls_before);
+        ok_eq_hex(seen.imp_status, RPC_S_OK);
+    }
+
     if (c == W_GOOD)
     {
         /* the exchange is complete: another alter_context with a token is not a leg of it */
         pdu_len = build_pdu(pdu, PKT_ALTER_CONTEXT, &server_if.InterfaceId.SyntaxGUID, RPC_C_AUTHN_GSS_NEGOTIATE,
                             RPC_C_AUTHN_LEVEL_CONNECT, 0, tok, tok_len);
-        send_pdu(pipe, pdu, pdu_len);
-        type = recv_pdu(pipe, pdu, &len);
+        send_pdu(&ch, pdu, pdu_len);
+        type = recv_pdu(&ch, pdu, &len);
         ok(type != PKT_ALTER_CONTEXT_RESP, "%s: an alter_context after the exchange was answered\n", name);
     }
 
 done:
-    if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
+    if (ch.pipe != INVALID_HANDLE_VALUE) CloseHandle(ch.pipe);
+    if (ch.sock != INVALID_SOCKET) closesocket(ch.sock);
     if (have_ctx) DeleteSecurityContext(&ctx);
     if (have_cred) FreeCredentialsHandle(&cred);
     free(pdu);
@@ -518,7 +624,9 @@ START_TEST(negotiate_auth)
     SEC_WINNT_AUTH_IDENTITY_W identity;
     RPC_STATUS status;
     DWORD pid = GetCurrentProcessId();
-    int i;
+    WSADATA wsa;
+    BOOL have_tcp;
+    int i, t;
 
     for (i = 0; i < BIG_SIZE; i++)
     {
@@ -530,6 +638,8 @@ START_TEST(negotiate_auth)
 
     init_interface();
     sprintf(pipe_endpoint, "\\pipe\\rpcrt4_nego_np_%lu", pid);
+    sprintf(tcp_endpoint, "%lu", 49000 + pid % 1000);
+    WSAStartup(MAKEWORD(2, 2), &wsa);
 
     memset(&identity, 0, sizeof(identity));
     identity.User = (unsigned short *)g_user;
@@ -542,6 +652,10 @@ START_TEST(negotiate_auth)
 
     status = RpcServerUseProtseqEpA((RPC_CSTR)"ncacn_np", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_CSTR)pipe_endpoint, NULL);
     ok_eq_hex(status, RPC_S_OK);
+    status = RpcServerUseProtseqEpA((RPC_CSTR)"ncacn_ip_tcp", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_CSTR)tcp_endpoint, NULL);
+    have_tcp = status == RPC_S_OK;
+    if (!have_tcp)
+        skip("ncacn_ip_tcp is not available (%ld)\n", (long)status);
     status = RpcServerRegisterAuthInfoW(NULL, RPC_C_AUTHN_GSS_NEGOTIATE, NULL, NULL);
     ok_eq_hex(status, RPC_S_OK);
     status = RpcServerRegisterAuthInfoW(NULL, RPC_C_AUTHN_WINNT, NULL, NULL);
@@ -557,21 +671,32 @@ START_TEST(negotiate_auth)
 
     test_calls("ncacn_np", "ncacn_np", NULL, pipe_endpoint, NULL);
     test_calls("ncacn_np", "ncacn_np", NULL, pipe_endpoint, &identity);
+    /* the interface has no RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH: over TCP only authenticated callers are served */
+    if (have_tcp)
+    {
+        test_calls("ncacn_ip_tcp", "ncacn_ip_tcp", "127.0.0.1", tcp_endpoint, NULL);
+        test_calls("ncacn_ip_tcp", "ncacn_ip_tcp", "127.0.0.1", tcp_endpoint, &identity);
+    }
     g_identity = &identity;
-    wire(W_GOOD, "the fourth leg");
-    wire(W_NO_BIND, "alter_context before a bind");
-    wire(W_NO_AUTH, "alter_context without a verifier");
-    wire(W_CONTEXT_ID, "alter_context of another context id");
-    wire(W_LEVEL, "alter_context of another level");
-    wire(W_SERVICE, "alter_context of another service");
-    wire(W_OTHER_IF, "alter_context of another interface");
-    wire(W_SECOND_IF, "alter_context of another registered interface");
-    wire(W_UNAUTH_BIND, "alter_context on a connection bound without authentication");
-    wire(W_REJECTED_BIND, "alter_context after a bind to an interface the server does not have");
-    wire(W_ELEMENTS, "alter_context with more presentation contexts than its data");
-    wire(W_SYNTAXES, "alter_context with more transfer syntaxes than its data");
-    wire(W_NO_ELEMENTS, "alter_context without a presentation context");
-    wire(W_NTLM_LEG, "the last raw NTLM token in an alter_context");
+    for (t = 0; t < (have_tcp ? 2 : 1); t++)
+    {
+        wire(W_GOOD, "the fourth leg", t);
+        wire(W_NO_BIND, "alter_context before a bind", t);
+        wire(W_NO_AUTH, "alter_context without a verifier", t);
+        wire(W_CONTEXT_ID, "alter_context of another context id", t);
+        wire(W_LEVEL, "alter_context of another level", t);
+        wire(W_SERVICE, "alter_context of another service", t);
+        wire(W_OTHER_IF, "alter_context of another interface", t);
+        wire(W_SECOND_IF, "alter_context of another registered interface", t);
+        wire(W_UNAUTH_BIND, "alter_context on a connection bound without authentication", t);
+        wire(W_REJECTED_BIND, "alter_context after a bind to an interface the server does not have", t);
+        wire(W_ELEMENTS, "alter_context with more presentation contexts than its data", t);
+        wire(W_SYNTAXES, "alter_context with more transfer syntaxes than its data", t);
+        wire(W_NO_ELEMENTS, "alter_context without a presentation context", t);
+        wire(W_NTLM_LEG, "the last raw NTLM token in an alter_context", t);
+        wire(W_MID_REQUEST, "a request before the end of the exchange", t);
+        wire(W_DONE_REQUEST, "a request after the fourth leg", t);
+    }
 
     RpcMgmtStopServerListening(NULL);
     RpcServerUnregisterIf((RPC_IF_HANDLE)&server_if2, NULL, FALSE);
