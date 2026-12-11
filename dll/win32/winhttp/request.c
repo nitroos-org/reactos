@@ -1870,9 +1870,14 @@ done:
 
 static void request_set_netconn( struct request *request, struct netconn *conn )
 {
+    BOOL cancel;
+
     EnterCriticalSection( &request->netconn_cs );
     request->netconn = conn;
+    /* the handle was closed while the connection was being made: the call that made it must not block on it */
+    cancel = conn && request->closing;
     LeaveCriticalSection( &request->netconn_cs );
+    if (cancel) netconn_cancel_io( conn );
 }
 
 /* detaches the connection; the caller owns the reference that the request held */
@@ -2109,7 +2114,7 @@ static void finished_reading( struct request *request )
 
     if (!conn) return;
 
-    if (conn->socket == -1) close = TRUE;
+    if (conn->socket == -1 || conn->cancelled) close = TRUE;   /* cancelled: never back to the pool */
     else if (request->hdr.disable_flags & WINHTTP_DISABLE_KEEP_ALIVE) close = TRUE;
     else if (!query_headers( request, WINHTTP_QUERY_CONNECTION, NULL, connection, &size, NULL ) ||
              !query_headers( request, WINHTTP_QUERY_PROXY_CONNECTION, NULL, connection, &size, NULL ))

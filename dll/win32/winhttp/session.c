@@ -669,8 +669,8 @@ end:
 }
 
 /* Closing the handle of a request that another thread is blocked in (WinHttpReceiveResponse, WinHttpReadData, ...)
- * ends that call: the connection is closed under it, so the caller returns with an error instead of waiting for
- * the server or the timeout. The request thread changes and releases the connection pointer only under netconn_cs
+ * ends that call: the connection is cancelled under it (netconn_cancel_io; the socket itself stays open until the
+ * connection is released), so the caller returns with an error instead of waiting for the server or the timeout. The request thread changes and releases the connection pointer only under netconn_cs
  * (request_set_netconn, request_take_netconn), so the reference taken here, under the same lock, keeps the
  * connection alive while it is cancelled. */
 static void request_handle_closing( struct object_header *hdr )
@@ -679,6 +679,7 @@ static void request_handle_closing( struct object_header *hdr )
     struct netconn *conn;
 
     EnterCriticalSection( &request->netconn_cs );
+    request->closing = TRUE;   /* a connection that is still being made is cancelled when it is set */
     if ((conn = request->netconn)) netconn_addref( conn );
     LeaveCriticalSection( &request->netconn_cs );
     if (!conn) return;
