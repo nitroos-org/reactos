@@ -550,6 +550,10 @@ err_out:
  * either of two writes sent between flushes and drop the other.  A flush between them means a pair that
  * differs after a cut always has the newer copy in $MFT, which the mount-time repair of record 0
  * (ngj_mft_pair) relies on.  With a journal active both writes go to the same transaction: nothing to do.
+ * Used for record 0 only: records 1-3 keep their copies in the record's own flush window (nothing repairs an
+ * unequal record 3 on an ordinary mount).  The flush orders the record before its copy only because the shim's
+ * submit_bio completes the write before it returns (kshim_bio_do); an asynchronous block layer would need to
+ * wait for the record's bio first.
  */
 static int ntfs_mirror_after_primary(struct ntfs_volume *vol)
 {
@@ -645,9 +649,12 @@ int write_mft_record_nolock(struct ntfs_inode *ni, struct mft_record *m, int syn
 		i++;
 	}
 
-	/* The mirror copy after the record itself (ntfs_mirror_after_primary). */
+	/*
+	 * The mirror copy after the record itself; only record 0 is flushed ahead of its copy (ntfs_mirror_after_primary),
+	 * records 1-3 and their copies share the flush window as before.
+	 */
 	if (!err && ni->mft_no < vol->mftmirr_size) {
-		int sub_err = ntfs_mirror_after_primary(vol);
+		int sub_err = ni->mft_no ? 0 : ntfs_mirror_after_primary(vol);
 
 		if (!sub_err)
 			sub_err = ntfs_sync_mft_mirror(vol, ni->mft_no, fixup_m);
@@ -3277,19 +3284,28 @@ flush_bio:
 		bio->bi_end_io = ntfs_bio_end_io;
 		submit_bio(bio);
 	}
-	/* The mirror copies after the records themselves (ntfs_mirror_after_primary). */
-	if (nr_mirr && !err && md && md->buf) {
-		for (int i = 0; i < nr_mirr; i++) {
-			memcpy(md->buf + ((size_t)mirr_no[i] << vol->mft_record_size_bits), kaddr + mirr_ofs[i],
-			       vol->mft_record_size);
-			md->have |= 1ULL << mirr_no[i];
-		}
-	} else if (nr_mirr && !err) {
-		int sub_err = ntfs_mirror_after_primary(vol);
+	/*
+	 * The mirror copies after the records themselves.  Only record 0's copy waits for a flush (ntfs_mirror_after_primary),
+	 * deferred to the end of the writeback pass when @md has room: an unequal record-0 pair is what the mount-time repair
+	 * (ngj_mft_pair) makes whole.  The copies of records 1-3 go out now, in the same flush window as their records, as
+	 * before this ordering: no flush boundary leaves those pairs unequal (nothing repairs record 3, the $Volume dirty
+	 * flag, on an ordinary mount).
+	 */
+	if (nr_mirr && !err) {
+		int sub_err = 0;
 
-		for (int i = 0; i < nr_mirr && !sub_err; i++)
-			sub_err = ntfs_sync_mft_mirror(vol, mirr_no[i],
-					(struct mft_record *)(kaddr + mirr_ofs[i]));
+		for (int i = 0; i < nr_mirr && !sub_err; i++) {
+			if (mirr_no[i] == 0 && md && md->buf) {
+				memcpy(md->buf, kaddr + mirr_ofs[i], vol->mft_record_size);
+				md->have |= 1;
+				continue;
+			}
+			if (mirr_no[i] == 0)
+				sub_err = ntfs_mirror_after_primary(vol);
+			if (!sub_err)
+				sub_err = ntfs_sync_mft_mirror(vol, mirr_no[i],
+						(struct mft_record *)(kaddr + mirr_ofs[i]));
+		}
 		if (unlikely(sub_err) && !err)
 			err = sub_err;
 	}
@@ -3359,9 +3375,9 @@ int ntfs_mft_writepages(struct address_space *mapping,
 		return -EIO;
 
 	/*
-	 * Without a journal holding them, the $MFTMirr copies go after every record of the pass and a flush: a
-	 * record that the pass's other folios depend on (record 0 with the sizes of $MFT, a new record in a later
-	 * folio) is not flushed ahead of them, and a copy that differs after a cut is the older one.  Without
+	 * Without a journal holding them, record 0's $MFTMirr copy goes after every record of the pass and a flush:
+	 * record 0 with the sizes of $MFT is not flushed ahead of the new records in later folios it covers, and a
+	 * copy that differs after a cut is the older one (records 1-3: see ntfs_write_mft_block).  Without
 	 * memory, each folio's copies follow that folio (ntfs_write_mft_block).
 	 */
 	if (!vol->sb->s_bdev->jnl && vol->mftmirr_size > 0 && vol->mftmirr_size <= 64)
