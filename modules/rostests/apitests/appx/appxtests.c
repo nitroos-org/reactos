@@ -212,7 +212,9 @@ START_TEST(AppxTrust)
     AppxPolicyReset();
 
     /* P00d: certificate only in the current user's Root store: needs a confirmation dialog */
-    skip("P00d (certificate only in CurrentUser\\Root, standard user): not measured, VERIFY ON ORACLE\n");
+    skip("P00d (certificate only in CurrentUser\\Root): measured (M36-41, round 36) 0x800B0109 for a standard user and for a non-elevated administrator, "
+         "the same code as with no trust at all; a root only in a user's own store is not honoured. Not run here: adding to the user Root store raises a "
+         "confirmation dialog that a test cannot answer\n");
 
     /* P00h: unsigned package with AllowDevelopmentWithoutDevLicense = 1 and no trust: still not signed */
     AppxPolicy(TRUE, L"AllowDevelopmentWithoutDevLicense", 1);
@@ -335,7 +337,8 @@ START_TEST(AppxPackageRules)
     }
 
     /* P08h: manifest publisher differs from the signer: the signer refuses to sign, no package exists */
-    skip("P08h (manifest publisher differs from the signer): SignerSignEx2 refuses (0x8007000B), cannot be built\n");
+    skip("P08h (manifest publisher differs from the signer): SignerSignEx2 refuses (0x8007000B), so this writer cannot build it signed. Measured "
+         "with a hand-built signature (M36-44 V1, round 36): 0x80073CF0 for both callers (inner reason 0x8007000B). Needs a hand-signing mode of the writer\n");
 
     /* P08i: MinVersion 10.0.99999.0 */
     s = base_spec(); s.deps = "<TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.99999.0\" MaxVersionTested=\"10.0.99999.0\"/>";
@@ -348,8 +351,17 @@ START_TEST(AppxPackageRules)
     if (build(&p, &s)) std_adm("P08j", &p, E_POLICY_STD, E_MISSING_DEP_ADM);
 
     /* P08k-t: the signer refuses these names/layouts/dates, only unsigned files exist */
-    skip("P08k..P08s (extra zip entry, block map entry missing, case/umlaut pairs, ..\\ names, separators, device names, trailing dot/space, colon, extension not in [Content_Types].xml): SignerSignEx2 refuses (0x800B0003), cannot be built signed\n");
-    skip("P08t (expired certificate): SignerSignEx2 refuses (0x800B0101), cannot be built\n");
+    skip("P08k..P08s (extra zip entry, block map entry missing, case/umlaut pairs, ..\\ names, separators, device names, trailing dot/space, colon, extension not in [Content_Types].xml): "
+         "SignerSignEx2 refuses (0x800B0003), so this writer cannot build them signed. Measured with a hand-built signature (M36-44, round 36), the SAME code for standard user "
+         "and elevated: 0x80080205 (package open failed) for P08k extra zip entry, P08l block-map file missing from the zip, P08m2 two non-ASCII names equal beyond ASCII case, "
+         "P08n1 '../x.txt', P08n2 'a/../../x.txt', P08o1 literal backslash, P08o2 %5C, P08o3 %2F, P08p1-3 CON.txt / nul / com1.dat, P08q1 'a.txt.', P08q2 'b.txt ', "
+         "P08r 'a.txt:s' (%3A), P08s extension not in [Content_Types].xml; 0x80073CF0 (corrupt package) for P08m1 'Data/A.txt' + 'data/a.txt' (inner 0x8007000D). "
+         "After each refusal no package, no folder and no loose file remained. Controls that complete: a name with U+007F, zip 'Data/A.txt' with block map 'Data\\a.txt', "
+         "one non-ASCII name. Needs a hand-signing mode of the writer\n");
+    skip("P08t (expired certificate, no time stamp): the signer refuses to build it. Measured with a hand-built signature (M36-44, round 36): 0x800B0101 for standard user "
+         "and elevated\n");
+    skip("P08x (certificate with a CRL distribution point nobody answers, M36-44 V15): measured COMPLETES for both callers (2.4 s and 0.5 s), registered, removed cleanly: "
+         "no revocation hard failure\n");
 
     /* P08u: certificate without the code-signing EKU, valid, in Root */
     if (AppxCreateCert(1) && AppxTrust(1, L"Root"))
@@ -373,7 +385,12 @@ START_TEST(AppxPackageRules)
     s.appAttr = " uap10:RuntimeBehavior=\"packagedClassicApp\" uap10:TrustLevel=\"mediumIL\"";
     if (build(&p, &s)) std_adm("P08v packagedClassicApp", &p, E_MINVER, E_MINVER);
 
-    /* P08w: reserved looking protocol names complete (standard user) */
+    /* P08w: reserved looking protocol names complete (standard user).
+     * OWNER DECISION PENDING (M36-43, round 36). Windows: the install of a package declaring http, ms-settings, shell, search-ms or ldap completes for a standard
+     * user and for an elevated administrator, the state repository gets a protocol row for the name, HKCU\Software\Classes\<scheme> (value "URL Protocol") is created
+     * for the registered user, UserChoice is not touched, and that class key is STILL THERE after the package is removed for all users. Ours (coordinator decision MSIX-6 D2):
+     * the package is taken but a reserved scheme is NOT registered (the skip is logged), and removal deletes the class keys that it created, so no HKCU key is left.
+     * The row below keeps the Windows value for the install; the registration and leftover-key behaviour is not asserted until the owner decides. */
     {
         static const char *protos[] = {"http", "ms-settings", "shell"};
         static const char *names[] = {"Orm5.ProtoA", "Orm5.ProtoB", "Orm5.ProtoC"};
@@ -461,6 +478,52 @@ out:
 
 /* ---------------------------------------------------------------------------------------------- provisioning and the stricter rules */
 
+static BOOL contains_i(const WCHAR *hay, const WCHAR *needle)
+{
+    size_t n = lstrlenW(needle), h = lstrlenW(hay), i;
+    for (i = 0; i + n <= h; i++)
+        if (CompareStringOrdinal(hay + i, (int)n, needle, (int)n, TRUE) == CSTR_EQUAL) return TRUE;
+    return FALSE;
+}
+
+/* M36-42: the service a package declares, read from the service control manager */
+static BOOL service_exists(const WCHAR *name)
+{
+    SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), v;
+    BOOL r = FALSE;
+    if (!m) return FALSE;
+    v = OpenServiceW(m, name, SERVICE_QUERY_CONFIG);
+    if (v) { r = TRUE; CloseServiceHandle(v); }
+    CloseServiceHandle(m);
+    return r;
+}
+
+static void check_service(const WCHAR *name, DWORD start, const WCHAR *account, const WCHAR *full)
+{
+    SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), v;
+    BYTE buf[8192];
+    DWORD need;
+    QUERY_SERVICE_CONFIGW *q = (QUERY_SERVICE_CONFIGW *)buf;
+    ok(m != NULL, "OpenSCManager failed: %lu\n", GetLastError());
+    if (!m) return;
+    v = OpenServiceW(m, name, SERVICE_QUERY_CONFIG);
+    ok(v != NULL, "M36-42: the service %ls does not exist after the elevated install (%lu)\n", name, GetLastError());
+    if (v)
+    {
+        if (QueryServiceConfigW(v, q, sizeof(buf), &need))
+        {
+            ok(q->dwStartType == start, "M36-42: start type %lu, expected %lu\n", q->dwStartType, start);
+            ok(account ? (q->lpServiceStartName && !lstrcmpiW(q->lpServiceStartName, account)) : (!q->lpServiceStartName || !lstrcmpiW(q->lpServiceStartName, L"LocalSystem")),
+               "M36-42: service account %ls\n", q->lpServiceStartName ? q->lpServiceStartName : L"(null)");
+            ok(q->lpBinaryPathName && contains_i(q->lpBinaryPathName, full), "M36-42: image path %ls does not name the package folder\n",
+               q->lpBinaryPathName ? q->lpBinaryPathName : L"(null)");
+        }
+        else ok(0, "QueryServiceConfig failed: %lu\n", GetLastError());
+        CloseServiceHandle(v);
+    }
+    CloseServiceHandle(m);
+}
+
 START_TEST(AppxProvision)
 {
     PKG t1, svc, fw;
@@ -539,20 +602,42 @@ START_TEST(AppxProvision)
     purge(&t1);
     skip("P11 registration of another user at an interactive logon, and the user-store root: not measured (needs an interactive logon), VERIFY ON ORACLE\n");
 
-    /* OUR RULE (decision: a package that declares a service or firewall rules needs an elevated caller):
-     * refused for a standard user. The elevated install of such a package completed on Windows only for a
-     * vendor package (P20), not for these synthetic ones: VERIFY ON ORACLE. */
+    /* Packages that declare a service or firewall rules (M36-42, round 36: synthetic packages with their own names, the service under the Application's Extensions,
+     * the firewall extension under the Package's Extensions; a service at Package level is refused 0x80080204).
+     * S1 service localSystem + packagedServices + localSystemServices: standard user 0x80073D19, elevated completes (service created, start type manual, account LocalSystem,
+     * image under WindowsApps), removal removes the service. S3 service localService +
+     * packagedServices: standard user 0x80073D19, elevated completes (account LocalService). Our refusal of a non-elevated caller equals the Windows value here. */
     s = base_spec(); s.name = "Orm5.Svc";
     s.ext = "<desktop6:Extension Category=\"windows.service\" Executable=\"app.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
             "<desktop6:Service Name=\"Orm5ApitestSvc\" StartupType=\"manual\" StartAccount=\"localSystem\"/></desktop6:Extension>";
     s.caps = "<rescap:Capability Name=\"runFullTrust\"/><rescap:Capability Name=\"packagedServices\"/><rescap:Capability Name=\"localSystemServices\"/>";
     if (build(&svc, &s))
     {
-        AppxDeploy(CALLER_STD, OP_ADD, svc.path, 0, 0, &d);
-        ok(FAILED(d.code), "OUR RULE: a windows.service package from a non-elevated caller must be refused, code 0x%08lx\n", (ULONG)d.code);
-        ok(d.code == (HRESULT)0x80073D19 && !AppxRegistered(CALLER_STD, svc.fam), "OUR RULE (msix-9 M2): refused with 0x80073D19 and no key left, code 0x%08lx\n", (ULONG)d.code);
+        expect_add("M36-42 S1", CALLER_STD, &svc, E_POLICY_STD);
+        ok(!AppxRegistered(CALLER_STD, svc.fam), "OUR RULE (msix-9 M2): refused with no key left\n");
         purge(&svc);
+        ok(!service_exists(L"Orm5ApitestSvc"), "M36-42 S1: a refused install left a service behind\n");
+        expect_add("M36-42 S1", CALLER_ADMIN, &svc, S_OK);
+        check_service(L"Orm5ApitestSvc", SERVICE_DEMAND_START, NULL, svc.full);
+        purge(&svc);
+        ok(!service_exists(L"Orm5ApitestSvc"), "M36-42 S1: removal left the service behind\n");
     }
+    s = base_spec(); s.name = "Orm5.SvcLs";
+    s.ext = "<desktop6:Extension Category=\"windows.service\" Executable=\"app.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+            "<desktop6:Service Name=\"Orm5ApitestSvcLs\" StartupType=\"manual\" StartAccount=\"localService\"/></desktop6:Extension>";
+    s.caps = "<rescap:Capability Name=\"runFullTrust\"/><rescap:Capability Name=\"packagedServices\"/>";
+    if (build(&svc, &s))
+    {
+        expect_add("M36-42 S3", CALLER_STD, &svc, E_POLICY_STD);
+        purge(&svc);
+        expect_add("M36-42 S3", CALLER_ADMIN, &svc, S_OK);
+        check_service(L"Orm5ApitestSvcLs", SERVICE_DEMAND_START, L"NT AUTHORITY\\LocalService", svc.full);
+        purge(&svc);
+        ok(!service_exists(L"Orm5ApitestSvcLs"), "M36-42 S3: removal left the service behind\n");
+    }
+
+    /* OUR RULE (msix-9 M2, landed): a package that declares firewall rules from a non-elevated caller is refused with 0x80073D19 and leaves no key.
+     * Windows completes it for a standard user (M36-42 F1, owner decision pending below); this row pins what the system does today. */
     s = base_spec(); s.name = "Orm5.Fw";
     s.pkgext = "<desktop2:Extension Category=\"windows.firewallRules\"><desktop2:FirewallRules Executable=\"app.exe\">"
                "<desktop2:Rule Direction=\"out\" IPProtocol=\"TCP\" Profile=\"all\"/></desktop2:FirewallRules></desktop2:Extension>";
@@ -563,7 +648,15 @@ START_TEST(AppxProvision)
         ok(d.code == (HRESULT)0x80073D19 && !AppxRegistered(CALLER_STD, fw.fam), "OUR RULE (msix-9 M2): refused with 0x80073D19 and no key left, code 0x%08lx\n", (ULONG)d.code);
         purge(&fw);
     }
-    skip("services and firewall rules from an elevated caller on a synthetic package: VERIFY ON ORACLE (P20 measured the vendor package only)\n");
+
+    /* Firewall rules.
+     * OWNER DECISION PENDING (M36-42 F1, round 36). Windows: a STANDARD user's install of a package whose manifest declares firewall rules for its program
+     * COMPLETES and Windows adds machine-wide rules (here one Inbound Allow TCP local ports 49701-49702 and one Outbound Allow UDP remote ports 49701-49702, enabled,
+     * profile any, Program = the package's executable under WindowsApps, display name = the package's DisplayName, GUID rule names; the same for an elevated caller).
+     * Removal by the registered user removes the rules when the LAST registered user removes the package (two users: the rules stay after the first removal). Ours
+     * (coordinator decision MSIX-3): firewall rules only for an install by an elevated administrator; a standard user is refused. Not asserted either way until the owner decides. */
+    skip("firewall rules for a standard user (M36-42 F1): OWNER DECISION PENDING, Windows completes and adds machine rules, ours refuses; the elevated install and the rule removal rows wait for the service line\n");
+    skip("services and firewall rules from an elevated caller of the vendor shape: P20 measured (completes, service created, removal removes service, rules and folder)\n");
 out:
     AppxCleanup();
 }
