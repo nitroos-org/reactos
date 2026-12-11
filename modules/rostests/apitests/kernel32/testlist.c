@@ -171,6 +171,8 @@ extern void func_GetCPInfo(void);
 extern void func_GetCurrentDirectory(void);
 extern void func_GetDriveType(void);
 extern void func_GetEnvironmentVariable(void);
+extern void func_GlobalAtomSession(void);
+extern void func_GlobalAtomSessionChild(void);
 extern void func_GetFileType(void);
 extern void func_GetFinalPathNameByHandle(void);
 extern void func_GetUserDefaultGeoName(void);
@@ -522,6 +524,8 @@ const struct test winetest_testlist[] =
     { "GetCurrentDirectory",         func_GetCurrentDirectory },
     { "GetDriveType",                func_GetDriveType },
     { "GetEnvironmentVariable",      func_GetEnvironmentVariable },
+    { "GlobalAtomSession",           func_GlobalAtomSession },
+    { "GlobalAtomSessionChild",      func_GlobalAtomSessionChild },
     { "GetFileType",                 func_GetFileType },
     { "GetFinalPathNameByHandle",    func_GetFinalPathNameByHandle },
     { "GetUserDefaultGeoName", func_GetUserDefaultGeoName },

@@ -370,6 +370,12 @@ VOID
 NTAPI
 ExShutdownSystem(VOID);
 
+/* ex/atom.c: the global atom table of a session, when its last process is gone */
+VOID
+NTAPI
+ExpDeleteSessionAtomTable(
+    _In_ ULONG SessionId);
+
 CODE_SEG("INIT")
 BOOLEAN
 NTAPI
