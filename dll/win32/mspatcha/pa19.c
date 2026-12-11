@@ -547,6 +547,26 @@ static BOOL pe32_normalize(BYTE *buf, size_t size, ULONG flags, ULONG base, ULON
  *  and for the bytes EB 0F 8x the walk goes on at the 0F, so that the conditional jump there is
  *  found (EB 0F is a short jump of two bytes, but the walk of Windows does not skip the 0F
  *  in this case; the other displacements are skipped).
+ *  Where the walk of Windows takes other bytes for an instruction than the x86 lengths say (found
+ *  by comparing, byte for byte, the old data the LZX stream copies with the output of
+ *  ApplyPatchToFileW for four files of Adobe Reader whose patches failed: every byte that differed
+ *  was explained by these rules, see the tests pe32_rules):
+ *   - an instruction of two bytes whose second byte is E9, or whose second and third bytes are 0F 8B,
+ *     and that jump has its target in a section with code: the walk goes on at the second byte (the
+ *     ModRM byte E9 of "or ebp, ecx"; a short jump with the displacement 0F before 8B). Not for
+ *     0F 8D, 0F 81 or 0F 89 (rows: the same files, where Windows left them alone);
+ *   - after a return (C3), after a jump (E9) that does not move, and after a call (E8) when the
+ *     stream translates calls, the bytes from the one after the opcode up to the end of the next
+ *     instruction are searched for E9 (E8 if calls are not translated) or 0F 80 to 0F 8F with a
+ *     target in code: the first one found is a jump (moved as any other) and the walk goes on
+ *     after it; if there is none the walk goes on with the next instruction (rows: the adjustor
+ *     thunks "83 E9 xx E9 rel" after a return or a jump, an E9 in the operand of a call).
+ *  A patch whose second option word has 0x20 (a file with resources only and no relocation table
+ *  in the rows; 0x10 on all the code patches) does not move the resource tree; instead the raw
+ *  data of every section is scanned byte by byte for 32-bit values that are the image base plus
+ *  an RVA inside a section, each one is moved like a relocated address and the scan goes on after
+ *  it (rows: the 907 positions of the old data of AcroRd32Res.dll that differed; a value that is
+ *  the image base itself is not taken, the scan goes on at the next byte).
  *  A span of the table (from one point to the next) in which the new file has less room
  *  than the old one by more than a limit is not used for calls and jumps; no limit and a
  *  limit of 4 KiB are tried in this order, the first one for which the CRC of the new file is
@@ -1082,6 +1102,18 @@ static BOOL rift_reloc_overlap(const struct rift_ctx *r, UINT32 first, UINT32 co
     return FALSE;
 }
 
+/* Is the 32-bit operand at code + at the operand of a call or jump of the given length into a section with code */
+static BOOL rift_target_in_code(const struct pe32_view *v, const BYTE *code, UINT32 raw_size, UINT32 va, UINT32 at,
+    unsigned rel, unsigned length, UINT32 image_size)
+{
+    UINT32 target;
+
+    if (at + length > raw_size)
+        return FALSE;
+    target = va + at + length + pe_get32(code + at + rel);
+    return target < image_size && pe32_in_code(v, target);
+}
+
 static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT32 image_size, BOOL e8_translated)
 {
     unsigned s;
@@ -1092,6 +1124,8 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
         UINT32 va = pe_get32(sh + 12), raw_size = pe_get32(sh + 16), raw_ptr = pe_get32(sh + 20);
         UINT32 flags = pe_get32(sh + 36), i;
         UINT32 vsize_lim = pe_get32(sh + 8);
+        UINT32 search_resume = 0, search_end = 0, search_from = 0;
+        BOOL searching = FALSE;
         BYTE *code;
 
         if (!(flags & 0x20000020) || raw_ptr > v->size || raw_size > v->size - raw_ptr)
@@ -1101,18 +1135,66 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
         {
             UINT32 site, target;
             unsigned length, rel;
+            BOOL search_next = FALSE;
 
-            /* the instructions are walked one after the other: a call or jump with a 32-bit operand
-             * is E8, E9, or 0F 80 to 0F 8F */
-            length = x86_length(code + i, raw_size - i, &rel);
-            if (!length)
+            if (searching && i >= search_end)
             {
-                ++i;
+                /* no call or jump in the bytes searched: the walk goes on with the instruction after the transfer */
+                searching = FALSE;
+                i = search_resume;
                 continue;
             }
-            if ((r->flags & RIFT_EB_JCC) && code[i] == 0xeb && length == 2 && raw_size - i >= 4
-                && code[i + 1] == 0x0f && code[i + 2] >= 0x80 && code[i + 2] <= 0x8f)
-                length = 1;
+            if (searching)
+            {
+                /* after a transfer (see below): the first byte E9 (E8 if the stream does not translate calls) or
+                 * 0F 80 to 0F 8F whose operand points into code is taken as a call or jump */
+                rel = 0;
+                if (code[i] == 0xe9 || (code[i] == 0xe8 && !e8_translated))
+                    rel = 1, length = 5;
+                else if (code[i] == 0x0f && i + 1 < raw_size && code[i + 1] >= 0x80 && code[i + 1] <= 0x8f)
+                    rel = 2, length = 6;
+                if (!rel || !rift_target_in_code(v, code, raw_size, va, i, rel, length, image_size))
+                {
+                    ++i;
+                    continue;
+                }
+                searching = FALSE;
+            }
+            else
+            {
+                /* the instructions are walked one after the other: a call or jump with a 32-bit operand
+                 * is E8, E9, or 0F 80 to 0F 8F */
+                length = x86_length(code + i, raw_size - i, &rel);
+                if (!length)
+                {
+                    ++i;
+                    continue;
+                }
+                /* a return, a jump that does not move and (when the stream translates calls) a call are followed by
+                 * a search for a call or jump in their operand and in the next instruction */
+                if (code[i] == 0xc3)
+                    search_next = TRUE;
+                else if (code[i] == 0xe9 && length == 5)
+                {
+                    target = va + i + 5 + pe_get32(code + i + 1);
+                    search_next = !(target < image_size && pe32_in_code(v, target)
+                        && rift_shift(r, target) != rift_shift(r, va + i + 5));
+                }
+                else if (code[i] == 0xe8 && length == 5 && e8_translated)
+                    search_next = TRUE;
+                /* an instruction of two bytes whose second byte starts a jump into code (E9, or 0F 8B): the walk
+                 * goes on at the second byte */
+                if (length == 2 && code[i + 1] == 0xe9 && rift_target_in_code(v, code, raw_size, va, i + 1, 1, 5, image_size))
+                    length = 1;
+                if ((r->flags & RIFT_EB_JCC) && code[i] == 0xeb && length == 2 && raw_size - i >= 4
+                    && code[i + 1] == 0x0f && code[i + 2] >= 0x80 && code[i + 2] <= 0x8f)
+                    length = 1;
+                if (length == 2 && raw_size - i >= 4 && code[i + 1] == 0x0f && code[i + 2] == 0x8b
+                    && rift_target_in_code(v, code, raw_size, va, i + 1, 2, 6, image_size))
+                    length = 1;
+                if (search_next)
+                    search_from = i + 1;
+            }
             if (rel)
             {
                 site = va + i;
@@ -1130,6 +1212,17 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
                 }
             }
             i += length;
+            if (search_next)
+            {
+                unsigned next_rel, next = i < raw_size ? x86_length(code + i, raw_size - i, &next_rel) : 0;
+
+                searching = TRUE;
+                search_resume = i;
+                search_end = i + (next ? next : 1);
+                /* a call or jump is searched from the byte after its opcode, a return from the next instruction */
+                if (code[search_from - 1] == 0xe8 || code[search_from - 1] == 0xe9)
+                    i = search_from;
+            }
         }
     }
 }
@@ -1155,9 +1248,60 @@ static const struct { UINT64 max_overlap; unsigned flags; } rift_variants[] =
 };
 #define RIFT_VARIANTS (sizeof(rift_variants) / sizeof(rift_variants[0]))
 
+/* The second option word of a patch with this bit: the resource tree is left alone and the addresses of the image
+ * are found in the data of the sections by a scan (see rift_address_scan) */
+#define PATCH_OPTION2_RIFT_ADDRESS_SCAN 0x20
+
+/* Is an RVA inside the virtual range of a section */
+static BOOL pe32_rva_in_section(const struct pe32_view *v, UINT32 rva)
+{
+    unsigned s;
+
+    for (s = 0; s < v->nsec; ++s)
+    {
+        const BYTE *sh = v->buf + v->sec + 40 * s;
+        UINT32 va = pe_get32(sh + 12), vsize = max(pe_get32(sh + 8), pe_get32(sh + 16));
+
+        if (rva >= va && rva - va < vsize)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* The raw data of each section is scanned byte by byte for 32-bit values that are the image base plus an RVA inside
+ * a section; each one is moved like a relocated address and the scan goes on after it (the values may overlap and
+ * are not aligned) */
+static void rift_address_scan(const struct pe32_view *v, const struct rift_ctx *r, UINT32 base)
+{
+    unsigned s;
+
+    for (s = 0; s < v->nsec; ++s)
+    {
+        const BYTE *sh = v->buf + v->sec + 40 * s;
+        UINT32 raw_size = pe_get32(sh + 16), raw_ptr = pe_get32(sh + 20), i;
+        BYTE *data;
+
+        if (raw_ptr > v->size || raw_size > v->size - raw_ptr)
+            continue;
+        data = v->buf + raw_ptr;
+        for (i = 0; raw_size >= 4 && i <= raw_size - 4;)
+        {
+            UINT32 value = pe_get32(data + i);
+
+            if (pe32_rva_in_section(v, value - base))
+            {
+                pe_put32(data + i, base + rift_map(r, value - base));
+                i += 4;
+            }
+            else
+                ++i;
+        }
+    }
+}
+
 /* Move the addresses of the (normalized) old file to the new file, see above */
 static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point *points, size_t point_count,
-    BOOL e8_translated, unsigned variant)
+    BOOL e8_translated, UINT32 options_2, unsigned variant)
 {
     struct pe32_view v;
     struct rift_ctx r;
@@ -1196,7 +1340,10 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
     pe32_walk_relocs(&v, rift_pointer_entry, &p);
     rift_exports(&v, &r);
     rift_imports(&v, &r);
-    rift_resources(&v, &r);
+    if (options_2 & PATCH_OPTION2_RIFT_ADDRESS_SCAN)
+        rift_address_scan(&v, &r, p.base);
+    else
+        rift_resources(&v, &r);
 
     /* the relocation table: collect, move, sort and write blocks again */
     if (!pe32_dir(&v, 5, &rva, &dsize) || !rva || !dsize || !pe32_rva_to_offset(&v, rva, dsize, &dir))
@@ -1315,6 +1462,7 @@ struct patch_file_header {
     DWORD rebase_time;       /* COFF time stamp of the new file */
     BOOL has_rebase;
     INT64 res_time_delta;    /* PATCH_OPTION_NO_RESTIMEFIX not set: the new file's COFF time minus its resource time */
+    DWORD options_2;         /* the second option word (PATCH_OPTION_EXTRA_FLAGS), 0 if there is none */
 #endif
     size_t patched_size;
     DWORD patched_crc32;
@@ -1482,11 +1630,17 @@ static int read_header(struct patch_file_header *ph, const BYTE *buf, size_t siz
     }
 
     /* additional 32-bit flag field */
+#ifdef __REACTOS__
+    ph->options_2 = 0;
+    if (ph->flags & PATCH_OPTION_EXTRA_FLAGS)
+        ph->options_2 = read_raw_uint32(ph);
+#else
     if (ph->flags & PATCH_OPTION_EXTRA_FLAGS)
     {
         TRACE("skipping extra flag field\n");
         (void)read_raw_uint32(ph);
     }
+#endif
 
     /* the meaning of PATCH_OPTION_NO_TIMESTAMP is inverted for decoding */
     if(ph->flags & PATCH_OPTION_NO_TIMESTAMP)
@@ -2066,7 +2220,7 @@ retry_rift:
 #ifdef __REACTOS__
     if (norm_buf != NULL && old_ref == norm_buf && file_info->rift != NULL
         && !pe32_rift_transform(decode_buf, file_info->input_size, file_info->rift, file_info->unknown_count,
-            stream_has_e8(file_info->stream_start, file_info->stream_size), rift_variant))
+            stream_has_e8(file_info->stream_start, file_info->stream_size), ph.options_2, rift_variant))
     {
         err = ERROR_OUTOFMEMORY;
         goto free_decode_buf;
