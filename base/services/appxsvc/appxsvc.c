@@ -108,6 +108,7 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
     HANDLE idle = NULL;
     DWORD error;
     BOOL listening = FALSE, registered = FALSE, queue = FALSE;
+    PSECURITY_DESCRIPTOR port_sd = NULL;
 
     g_status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
     g_status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
@@ -129,7 +130,13 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
     if (error) goto fail;
     queue = TRUE;
     /* local callers only; who may do what is decided from the caller's token at every call */
-    rpc = RpcServerUseProtseqEpW((RPC_WSTR)L"ncalrpc", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_WSTR)L"appxsvc", NULL);
+    /* the port descriptor (DESIGN-MSIX-CLIENT-TRUST option O5): SYSTEM and administrators everything, authenticated users read and
+     * write, and a mandatory label of Medium that keeps a process of a lower level from connecting at all (the service refuses
+     * it at the first call as well). It restricts who CONNECTS; it does nothing against a squatter that creates the name first,
+     * which is why the service only ever identifies its callers and the client checks who answers. */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)S:(ML;;NW;;;ME)", SDDL_REVISION_1, &port_sd, NULL))
+    { error = GetLastError(); goto fail; }
+    rpc = RpcServerUseProtseqEpW((RPC_WSTR)L"ncalrpc", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_WSTR)L"appxsvc", port_sd);
     if (rpc != RPC_S_OK && rpc != RPC_S_DUPLICATE_ENDPOINT) { error = rpc; goto fail; }
     rpc = RpcServerRegisterIf(IAppxSvc_v1_0_s_ifspec, NULL, NULL);
     if (rpc != RPC_S_OK) { error = rpc; goto fail; }
@@ -154,6 +161,7 @@ fail:
     if (queue) appx_queue_stop();
     if (idle) { WaitForSingleObject(idle, 5000); CloseHandle(idle); }
     CloseHandle(g_stop_event);
+    if (port_sd) LocalFree(port_sd);
     report(SERVICE_STOPPED, error, 0);
 }
 
