@@ -1,0 +1,582 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Staging a package through the deployment service: who may install what, the policy, the caller's file, the
+ *              signature and the signer, the worker's refusals; the codes are those Windows 10 shows where they were
+ *              measured, the others are ours
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * Packages are made here (a stored zip, a block map with real hashes) and signed with throwaway certificates that are in
+ * the machine's Root store while the test runs. A standard user is made, and logged on, for the rows that differ for it.
+ */
+
+#include <apitest.h>
+#include <winsvc.h>
+#include <sddl.h>
+#include <aclapi.h>
+#include <rpc.h>
+#include <lm.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <wine/mssign.h>
+#include "appxsvc_c.h"
+#include "pkgbuild.h"
+
+#define SIGNER_SUBJECT_FILE_VALUE 1
+
+typedef HRESULT (WINAPI *PFN_SignerSign)(SIGNER_SUBJECT_INFO *, SIGNER_CERT *, SIGNER_SIGNATURE_INFO *,
+                                         SIGNER_PROVIDER_INFO *, LPCWSTR, PCRYPT_ATTRIBUTES, void *);
+
+#define HR_GENERIC          0x80073D19
+#define HR_NOTIMPL          0x80004001
+#define HR_ACCESS_DENIED    0x80070005
+
+static PFN_SignerSign pSignerSign;
+static WCHAR g_dir[MAX_PATH];
+static WCHAR g_password[] = L"Appx-Stage-Test-2026!";
+
+/* ---- certificates ---- */
+
+struct signer
+{
+    WCHAR container[64];
+    const CERT_CONTEXT *cert;
+    HCERTSTORE store;
+    BOOL in_root;
+};
+
+static BOOL make_signer(struct signer *s, PCWSTR subject, BOOL server_auth_only, BOOL trusted)
+{
+    CRYPT_KEY_PROV_INFO key_prov = { s->container, (LPWSTR)MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, 0, 0, NULL, AT_SIGNATURE };
+    CRYPT_ALGORITHM_IDENTIFIER sig_alg = { (LPSTR)szOID_RSA_SHA256RSA, { 0, NULL } };
+    CERT_NAME_BLOB name = { 0 };
+    SYSTEMTIME start, end;
+    HCRYPTPROV prov;
+    HCRYPTKEY key = 0;
+    CERT_EXTENSIONS extensions = { 0 };
+    CERT_EXTENSION extension = { 0 };
+    CERT_ENHKEY_USAGE usage;
+    LPSTR usage_id = (LPSTR)szOID_PKIX_KP_SERVER_AUTH;
+    BOOL ok_ = FALSE;
+    static LONG counter;
+
+    memset(s, 0, sizeof(*s));
+    _snwprintf(s->container, _countof(s->container), L"AppxStageTest%08lx%ld", GetTickCount(), InterlockedIncrement(&counter));
+    if (!CryptAcquireContextW(&prov, s->container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_NEWKEYSET)) return FALSE;
+    if (!CryptGenKey(prov, AT_SIGNATURE, (2048 << 16), &key)) { CryptReleaseContext(prov, 0); return FALSE; }
+    CryptDestroyKey(key);
+    if (CertStrToNameW(X509_ASN_ENCODING, subject, CERT_X500_NAME_STR, NULL, NULL, &name.cbData, NULL) &&
+        (name.pbData = HeapAlloc(GetProcessHeap(), 0, name.cbData)) &&
+        CertStrToNameW(X509_ASN_ENCODING, subject, CERT_X500_NAME_STR, NULL, name.pbData, &name.cbData, NULL))
+    {
+        GetSystemTime(&start);
+        end = start;
+        end.wYear += 2;
+        if (server_auth_only)
+        {
+            usage.cUsageIdentifier = 1;
+            usage.rgpszUsageIdentifier = &usage_id;
+            if (CryptEncodeObjectEx(X509_ASN_ENCODING, X509_ENHANCED_KEY_USAGE, &usage, CRYPT_ENCODE_ALLOC_FLAG, NULL,
+                                    &extension.Value.pbData, &extension.Value.cbData))
+            {
+                extension.pszObjId = (LPSTR)szOID_ENHANCED_KEY_USAGE;
+                extensions.cExtension = 1;
+                extensions.rgExtension = &extension;
+            }
+        }
+        s->cert = CertCreateSelfSignCertificate(prov, &name, 0, &key_prov, &sig_alg, &start, &end, extensions.cExtension ? &extensions : NULL);
+        if (extension.Value.pbData) LocalFree(extension.Value.pbData);
+    }
+    HeapFree(GetProcessHeap(), 0, name.pbData);
+    CryptReleaseContext(prov, 0);
+    if (!s->cert) return FALSE;
+    s->store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    CertAddCertificateContextToStore(s->store, s->cert, CERT_STORE_ADD_ALWAYS, NULL);
+    if (trusted)
+    {
+        HCERTSTORE root = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"Root");
+
+        if (root)
+        {
+            s->in_root = CertAddCertificateContextToStore(root, s->cert, CERT_STORE_ADD_REPLACE_EXISTING, NULL);
+            CertCloseStore(root, 0);
+        }
+        ok_ = s->in_root;
+    }
+    else
+        ok_ = TRUE;
+    return ok_;
+}
+
+static void remove_from_root(struct signer *s)
+{
+    HCERTSTORE root;
+    PCCERT_CONTEXT found;
+
+    if (!s->in_root) return;
+    root = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"Root");
+    if (root)
+    {
+        found = CertFindCertificateInStore(root, X509_ASN_ENCODING, 0, CERT_FIND_EXISTING, s->cert, NULL);
+        if (found) CertDeleteCertificateFromStore(found);
+        CertCloseStore(root, 0);
+    }
+    s->in_root = FALSE;
+}
+
+static void free_signer(struct signer *s)
+{
+    HCRYPTPROV prov;
+
+    remove_from_root(s);
+    if (s->cert) CertFreeCertificateContext(s->cert);
+    if (s->store) CertCloseStore(s->store, 0);
+    CryptAcquireContextW(&prov, s->container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_DELETEKEYSET);
+}
+
+static HRESULT sign_file(PCWSTR path, const struct signer *s)
+{
+    SIGNER_FILE_INFO file_info = { sizeof(file_info), path, NULL };
+    DWORD index = 0;
+    SIGNER_SUBJECT_INFO subject = { sizeof(subject), &index, SIGNER_SUBJECT_FILE_VALUE, { &file_info } };
+    SIGNER_CERT_STORE_INFO store_info = { sizeof(store_info), s->cert, SIGNER_CERT_POLICY_CHAIN, s->store };
+    SIGNER_CERT cert = { sizeof(cert), SIGNER_CERT_STORE, { (const WCHAR *)&store_info }, NULL };
+    SIGNER_ATTR_AUTHCODE auth = { sizeof(auth), FALSE, FALSE, L"Appx stage test", NULL };
+    SIGNER_SIGNATURE_INFO sig = { sizeof(sig), CALG_SHA_256, SIGNER_AUTHCODE_ATTR, { &auth }, NULL, NULL };
+
+    cert.pCertStoreInfo = &store_info;
+    return pSignerSign(&subject, &cert, &sig, NULL, NULL, NULL, NULL);
+}
+
+/* ---- packages ---- */
+
+static const BYTE tool_exe[] = "MZ this is not a program";
+static BYTE big[65536 * 2 + 5];
+
+/* Builds a package of the manifest with PUBLISHER, writes it as NAME in the test directory and signs it (SIGNER NULL:
+ * not signed). FLAGS: 1 = a payload block that the block map does not describe. */
+static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR replace_to, DWORD flags,
+                         const struct signer *signer, WCHAR *path)
+{
+    struct pk_part parts[4];
+    char manifest[4096];
+    char *p;
+    DWORD size;
+    BYTE *data;
+    HANDLE file;
+    BOOL ok_ = FALSE;
+
+    memset(parts, 0, sizeof(parts));
+    parts[0].zip_name = "app/Tool.exe"; parts[0].data = tool_exe; parts[0].len = sizeof(tool_exe); parts[0].map_name = "app\\Tool.exe";
+    parts[1].zip_name = "Assets/Logo.png"; parts[1].data = (const BYTE *)"png"; parts[1].len = 3; parts[1].map_name = "Assets\\Logo.png";
+    parts[2].zip_name = "data/three.bin"; parts[2].data = big; parts[2].len = sizeof(big); parts[2].map_name = "data\\three.bin";
+    parts[2].tamper = flags & 1;
+    strcpy(manifest, pk_default_manifest);
+    p = strstr(manifest, "CN=Test");
+    if (p)
+    {
+        memmove(p + strlen(publisher), p + 7, strlen(p + 7) + 1);
+        memcpy(p, publisher, strlen(publisher));
+    }
+    if (replace_from && (p = strstr(manifest, replace_from)))
+    {
+        memmove(p + strlen(replace_to), p + strlen(replace_from), strlen(p + strlen(replace_from)) + 1);
+        memcpy(p, replace_to, strlen(replace_to));
+    }
+    data = pk_build(parts, 3, manifest, &size);
+    _snwprintf(path, MAX_PATH, L"%ls\\%ls", g_dir, name);
+    path[MAX_PATH - 1] = 0;
+    file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file != INVALID_HANDLE_VALUE)
+    {
+        DWORD written;
+
+        ok_ = WriteFile(file, data, size, &written, NULL) && written == size;
+        CloseHandle(file);
+    }
+    free(data);
+    if (ok_ && signer)
+    {
+        HRESULT hr = sign_file(path, signer);
+
+        ok(hr == S_OK, "SignerSign(%ls): %lx\n", name, hr);
+        ok_ = hr == S_OK;
+    }
+    return ok_;
+}
+
+/* ---- the service ---- */
+
+static handle_t Bind(void)
+{
+    RPC_WSTR String = NULL;
+    RPC_BINDING_HANDLE Binding = NULL;
+
+    if (RpcStringBindingComposeW(NULL, (RPC_WSTR)L"ncalrpc", NULL, (RPC_WSTR)L"appxsvc", NULL, &String) != RPC_S_OK) return NULL;
+    if (RpcBindingFromStringBindingW(String, &Binding) != RPC_S_OK) Binding = NULL;
+    RpcStringFreeW(&String);
+    return Binding;
+}
+
+struct result
+{
+    DWORD begin, state, error, extended;
+};
+
+/* Add (or another kind) of TARGET by the caller whose impersonation token is TOKEN (NULL: this process) */
+static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
+{
+    handle_t Binding;
+    APPXSVC_REQUEST Request = { Kind, 0, (WCHAR *)Target };
+    APPXSVC_STATUS Status = { 0 };
+    GUID Id;
+    DWORD Extended = 0;
+
+    memset(R, 0, sizeof(*R));
+    if (Token) SetThreadToken(NULL, Token);
+    Binding = Bind();
+    if (!Binding) { R->begin = 0xB1D00001; goto Done; }
+    RpcTryExcept
+    {
+        R->begin = AppxBegin(Binding, &Request, &Id, &Extended);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        R->begin = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    if (R->begin) { R->extended = Extended; goto Done; }
+    Binding = Bind();
+    if (!Binding) { R->begin = 0xB1D00002; goto Done; }
+    RpcTryExcept
+    {
+        R->begin = AppxWait(Binding, &Id, 60000, &Status);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        R->begin = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    R->state = Status.State;
+    R->error = Status.ErrorCode;
+    R->extended = Status.ExtendedCode;
+Done:
+    if (Token) RevertToSelf();
+}
+
+static BOOL StartIt(SC_HANDLE Service)
+{
+    SERVICE_STATUS Status;
+    DWORD i;
+
+    if (!StartServiceW(Service, 0, NULL) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) return FALSE;
+    for (i = 0; i < 300; i++)
+    {
+        if (QueryServiceStatus(Service, &Status) && Status.dwCurrentState == SERVICE_RUNNING) return TRUE;
+        Sleep(100);
+    }
+    return FALSE;
+}
+
+/* counts what is in the staging directory (the administrators may list it) */
+static DWORD StagingCount(void)
+{
+    WCHAR Path[MAX_PATH], Root[MAX_PATH];
+    WIN32_FIND_DATAW Find;
+    HANDLE Handle;
+    DWORD Count = 0, Length = GetEnvironmentVariableW(L"ProgramFiles", Root, MAX_PATH);
+
+    if (!Length) wcscpy(Root, L"C:\\Program Files");
+    _snwprintf(Path, MAX_PATH, L"%ls\\WindowsApps\\.nitro-staging\\*", Root);
+    Handle = FindFirstFileW(Path, &Find);
+    if (Handle == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ? 0 : 0xFFFF;
+    do
+    {
+        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..")) Count++;
+    } while (FindNextFileW(Handle, &Find));
+    FindClose(Handle);
+    return Count;
+}
+
+static void Expect(const char *What, const struct result *R, DWORD Error, DWORD Extended)
+{
+    ok(R->begin == 0, "%s: Begin/Wait failed: %lx\n", What, R->begin);
+    ok(R->state == APPXSVC_STATE_ERROR, "%s: state %lu\n", What, R->state);
+    if (Error) ok(R->error == Error, "%s: error %lu, expected %lu\n", What, R->error, Error);
+    ok(R->extended == Extended, "%s: extended %lx, expected %lx\n", What, R->extended, Extended);
+    ok(StagingCount() == 0, "%s: %lu items are left in the staging directory\n", What, StagingCount());
+}
+
+static HANDLE LogonStandardUser(PWSTR Name, DWORD NameLength)
+{
+    USER_INFO_1 Info;
+    NET_API_STATUS Status = NERR_UserExists;
+    DWORD Err, Try;
+    HANDLE Token = NULL;
+
+    for (Try = 0; Try < 5 && Status == NERR_UserExists; Try++)
+    {
+        _snwprintf(Name, NameLength, L"appxstd%lx", (GetTickCount() + Try * 7919) & 0xffffff);
+        memset(&Info, 0, sizeof(Info));
+        Info.usri1_name = Name;
+        Info.usri1_password = g_password;
+        Info.usri1_priv = USER_PRIV_USER;
+        Info.usri1_flags = UF_SCRIPT | UF_DONT_EXPIRE_PASSWD;
+        Status = NetUserAdd(NULL, 1, (PBYTE)&Info, &Err);
+    }
+    if (Status != NERR_Success) return NULL;
+    if (!LogonUserW(Name, L".", g_password, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, &Token))
+    {
+        NetUserDel(NULL, Name);
+        return NULL;
+    }
+    return Token;
+}
+
+static void SetPolicy(PCWSTR Name, DWORD Value, BOOL Delete)
+{
+    HKEY Key;
+
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Policies\\Microsoft\\Windows\\Appx", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, NULL) != ERROR_SUCCESS)
+        return;
+    if (Delete) RegDeleteValueW(Key, Name);
+    else RegSetValueExW(Key, Name, 0, REG_DWORD, (BYTE *)&Value, sizeof(Value));
+    RegCloseKey(Key);
+}
+
+START_TEST(AppxStage)
+{
+    HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
+    SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), Service = NULL;
+    struct signer Good, Eku, Untrusted;
+    WCHAR Path[MAX_PATH], Std[32] = L"", Other[MAX_PATH];
+    struct result Admin, User, R;
+    HANDLE StdToken;
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, FALSE };
+    SERVICE_STATUS ServiceStatus;
+    DWORD i;
+    BOOL Have;
+
+    pSignerSign = Mssign ? (PFN_SignerSign)GetProcAddress(Mssign, "SignerSign") : NULL;
+    if (!pSignerSign || !Manager)
+    {
+        skip("no mssign32 or no service manager\n");
+        return;
+    }
+    Service = OpenServiceW(Manager, L"AppXSvc", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP);
+    ok(Service != NULL, "OpenService: %lu\n", GetLastError());
+    if (!Service) return;
+    for (i = 0; i < sizeof(big); i++) big[i] = (BYTE)(i * 7 + (i >> 8));
+
+    /* a directory everybody reads, new for every run */
+    GetTempPathW(MAX_PATH, g_dir);
+    _snwprintf(g_dir + wcslen(g_dir), 64, L"appxstage-%lx", GetTickCount());
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;WD)", SDDL_REVISION_1, &Sa.lpSecurityDescriptor, NULL);
+    ok(CreateDirectoryW(g_dir, &Sa), "CreateDirectory(%ls): %lu\n", g_dir, GetLastError());
+    LocalFree(Sa.lpSecurityDescriptor);
+
+    Have = make_signer(&Good, L"CN=Appx stage test signer", FALSE, TRUE);
+    ok(Have, "no certificate: %lu\n", GetLastError());
+    if (!Have) return;
+    ok(make_signer(&Eku, L"CN=Appx stage test server auth", TRUE, TRUE), "no EKU certificate: %lu\n", GetLastError());
+    ok(make_signer(&Untrusted, L"CN=Appx stage test untrusted", FALSE, FALSE), "no untrusted certificate: %lu\n", GetLastError());
+    ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
+    StdToken = LogonStandardUser(Std, _countof(Std));
+    if (!StdToken) skip("no standard user: %lu\n", GetLastError());
+
+    /* a good package: the table is accepted, the rest is not there yet; the standard user may install too */
+    ok(make_package(L"good.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+    Run(NULL, APPXSVC_OP_ADD, Path, &Admin);
+    Expect("good (administrator)", &Admin, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &User);
+        Expect("good (standard user)", &User, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+    }
+
+    /* the signature: unsigned, a root nobody trusts, a certificate that is no code signing certificate */
+    make_package(L"unsigned.msix", "CN=Appx stage test signer", NULL, NULL, 0, NULL, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("unsigned", &R, ERROR_INSTALL_FAILED, 0x800B0100);
+    make_package(L"untrusted.msix", "CN=Appx stage test untrusted", NULL, NULL, 0, &Untrusted, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("untrusted root", &R, ERROR_INSTALL_FAILED, 0x800B0109);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("untrusted root (standard user)", &R, ERROR_INSTALL_FAILED, 0x800B0109);
+    }
+    make_package(L"eku.msix", "CN=Appx stage test server auth", NULL, NULL, 0, &Eku, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("no code signing EKU", &R, ERROR_INSTALL_FAILED, 0x800B0110);
+    /* the root removed after the signing: the machine no longer trusts the signer */
+    remove_from_root(&Good);
+    make_package(L"good2.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Other);
+    Run(NULL, APPXSVC_OP_ADD, Other, &R);
+    Expect("signer root removed", &R, ERROR_INSTALL_FAILED, 0x800B0109);
+    {
+        HCERTSTORE Root = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"Root");
+
+        Good.in_root = Root && CertAddCertificateContextToStore(Root, Good.cert, CERT_STORE_ADD_REPLACE_EXISTING, NULL);
+        if (Root) CertCloseStore(Root, 0);
+    }
+
+    /* the publisher is not the signer's subject */
+    make_package(L"publisher.msix", "CN=Somebody else", NULL, NULL, 0, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("publisher differs", &R, 0, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
+    ok(R.error == ERROR_INSTALL_INVALID_PACKAGE, "publisher differs: error %lu\n", R.error);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("publisher differs (standard user)", &R, 0, HR_GENERIC);
+    }
+
+    /* what the worker refuses, with the codes measured on Windows 10 for an administrator and for a standard user */
+    make_package(L"tampered.msix", "CN=Appx stage test signer", NULL, NULL, 1, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("a payload block the block map does not describe", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80080207);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("tampered block (standard user)", &R, ERROR_INSTALL_INVALID_PACKAGE, HR_GENERIC);
+    }
+    make_package(L"arm64.msix", "CN=Appx stage test signer", "\"" PKG_ARCH "\"", "\"arm64\"", 0, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("arm64", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80073D10);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("arm64 (standard user)", &R, ERROR_INSTALL_INVALID_PACKAGE, HR_GENERIC);
+    }
+    make_package(L"minver.msix", "CN=Appx stage test signer", "MinVersion=\"10.0.17763.0\"", "MinVersion=\"10.0.99999.0\"", 0, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("MinVersion above this system", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80080204);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("MinVersion (standard user)", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80080204);
+    }
+    make_package(L"dependency.msix", "CN=Appx stage test signer", "</Dependencies>",
+                 "<PackageDependency Name=\"Missing.Framework\" MinVersion=\"1.0.0.0\" Publisher=\"CN=Nobody\"/></Dependencies>", 0, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("a package dependency", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80073CF3);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("dependency (standard user)", &R, ERROR_INSTALL_INVALID_PACKAGE, HR_GENERIC);
+    }
+
+    /* the file: it is opened as the caller */
+    Run(NULL, APPXSVC_OP_ADD, L"C:\\no-such-directory\\no-such.msix", &R);
+    Expect("no such file", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+    Run(NULL, APPXSVC_OP_ADD, g_dir, &R);
+    Expect("a directory", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, 0x80070005);
+    Run(NULL, APPXSVC_OP_ADD, L"\\\\localhost\\c$\\x.msix", &R);
+    Expect("a UNC path", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED));
+    Run(NULL, APPXSVC_OP_ADD, L"relative.msix", &R);
+    Expect("a relative path", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED));
+    Run(NULL, APPXSVC_OP_ADD, L"C:\\CON", &R);
+    Expect("a device", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED));
+    if (StdToken)
+    {
+        /* a file that only administrators read: the standard user is refused as itself, whatever the service may read */
+        WCHAR Secret[MAX_PATH];
+        HANDLE File;
+
+        _snwprintf(Secret, MAX_PATH, L"%ls\\secret.msix", g_dir);
+        Sa.lpSecurityDescriptor = NULL;
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;SY)(A;;FA;;;BA)", SDDL_REVISION_1, &Sa.lpSecurityDescriptor, NULL);
+        File = CreateFileW(Secret, GENERIC_WRITE, 0, &Sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        LocalFree(Sa.lpSecurityDescriptor);
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            DWORD Written;
+
+            WriteFile(File, "secret", 6, &Written, NULL);
+            CloseHandle(File);
+            Run(StdToken, APPXSVC_OP_ADD, Secret, &R);
+            Expect("a file the caller cannot read", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HR_ACCESS_DENIED);
+        }
+    }
+
+    /* the policy: only Policies\Microsoft\Windows\Appx decides */
+    SetPolicy(L"AllowAllTrustedApps", 0, FALSE);
+    make_package(L"good3.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("sideloading off (administrator)", &R, ERROR_INSTALL_POLICY_FAILURE, 0x80073CFF);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("sideloading off (standard user)", &R, ERROR_INSTALL_POLICY_FAILURE, HR_GENERIC);
+    }
+    SetPolicy(L"AllowAllTrustedApps", 0, TRUE);
+    SetPolicy(L"BlockNonAdminUserInstall", 1, FALSE);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("only administrators may install (administrator)", &R, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("only administrators may install (standard user)", &R, ERROR_INSTALL_POLICY_FAILURE, HR_ACCESS_DENIED);
+    }
+    SetPolicy(L"BlockNonAdminUserInstall", 1, TRUE);
+
+    /* the same operation with the stage kind runs the same way */
+    Run(NULL, APPXSVC_OP_STAGE, Path, &R);
+    Expect("stage", &R, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+
+    /* the root and the staging directory have their protection, owned by SYSTEM */
+    {
+        WCHAR Root[MAX_PATH], ProgramFiles[MAX_PATH];
+        PSECURITY_DESCRIPTOR Sd;
+        PSID Owner;
+        SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+        PSID System;
+
+        if (!GetEnvironmentVariableW(L"ProgramFiles", ProgramFiles, MAX_PATH)) wcscpy(ProgramFiles, L"C:\\Program Files");
+        _snwprintf(Root, MAX_PATH, L"%ls\\WindowsApps", ProgramFiles);
+        AllocateAndInitializeSid(&Nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &System);
+        ok(GetNamedSecurityInfoW(Root, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &Owner, NULL, NULL, NULL, &Sd) == ERROR_SUCCESS && EqualSid(Owner, System),
+           "the package root is not owned by SYSTEM\n");
+        LocalFree(Sd);
+        FreeSid(System);
+    }
+
+    if (StdToken)
+    {
+        CloseHandle(StdToken);
+        NetUserDel(NULL, Std);
+    }
+    ControlService(Service, SERVICE_CONTROL_STOP, &ServiceStatus);
+    for (i = 0; i < 100; i++)
+    {
+        if (QueryServiceStatus(Service, &ServiceStatus) && ServiceStatus.dwCurrentState == SERVICE_STOPPED) break;
+        Sleep(100);
+    }
+    free_signer(&Good);
+    free_signer(&Eku);
+    free_signer(&Untrusted);
+    /* the test directory */
+    {
+        WCHAR Pattern[MAX_PATH], File[MAX_PATH];
+        WIN32_FIND_DATAW Find;
+        HANDLE Handle;
+
+        _snwprintf(Pattern, MAX_PATH, L"%ls\\*", g_dir);
+        Handle = FindFirstFileW(Pattern, &Find);
+        if (Handle != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                _snwprintf(File, MAX_PATH, L"%ls\\%ls", g_dir, Find.cFileName);
+                DeleteFileW(File);
+            } while (FindNextFileW(Handle, &Find));
+            FindClose(Handle);
+        }
+        RemoveDirectoryW(g_dir);
+    }
+    CloseServiceHandle(Service);
+    CloseServiceHandle(Manager);
+}

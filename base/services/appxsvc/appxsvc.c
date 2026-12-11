@@ -14,6 +14,7 @@
 #include <winerror.h>
 #include "appxcore.h"
 #include "appxsvc_s.h"
+#include "stage.h"
 
 #define IDLE_LIMIT_MS       (5 * 60 * 1000)
 #define IDLE_POLL_MS        30000
@@ -51,9 +52,11 @@ static DWORD run_operation(struct appx_operation *operation, DWORD *extended)
     if (error) { *extended = HRESULT_FROM_WIN32(error); return ERROR_INSTALL_FAILED; }
     appx_operation_progress(operation, 0);
     if (appx_operation_canceled(operation)) error = ERROR_INSTALL_CANCEL;
+    else if (appx_operation_kind(operation) == APPXSVC_OP_ADD || appx_operation_kind(operation) == APPXSVC_OP_STAGE)
+        error = appx_stage_run(operation, extended);
     else
     {
-        /* the deployment is not there yet */
+        /* the rest of the deployment is not there yet */
         *extended = (DWORD)E_NOTIMPL;
         error = ERROR_INSTALL_FAILED;
     }

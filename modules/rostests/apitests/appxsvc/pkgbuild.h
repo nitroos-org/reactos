@@ -25,4 +25,11 @@ BYTE *pk_build(const struct pk_part *parts, DWORD count, const char *manifest, D
  * PATH receives its name. */
 HANDLE pk_open(const BYTE *data, DWORD size, WCHAR *path);
 
+/* the architecture of the test packages: the one of this build (a 32-bit system refuses x64 packages) */
+#ifdef _WIN64
+#define PKG_ARCH "x64"
+#else
+#define PKG_ARCH "x86"
+#endif
+
 #endif

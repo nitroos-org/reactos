@@ -20,11 +20,11 @@ add_library(appxcore STATIC caller.c queue.c store.c ${CMAKE_CURRENT_BINARY_DIR}
 add_dependencies(appxcore psdk)
 target_include_directories(appxcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
 
-add_executable(appxsvc appxsvc.c rpcserver.c)
+add_executable(appxsvc appxsvc.c rpcserver.c stage.c)
 set_module_type(appxsvc win32cui UNICODE)
-target_link_libraries(appxsvc appxcore)
+target_link_libraries(appxsvc appxcore appxhost)
 add_dependencies(appxsvc appxcore)
-add_importlibs(appxsvc advapi32 rpcrt4 msvcrt kernel32 ntdll)
+add_importlibs(appxsvc wintrust crypt32 advapi32 rpcrt4 msvcrt kernel32 ntdll)
 add_cd_file(TARGET appxsvc DESTINATION reactos/system32 FOR all)
 
 add_subdirectory(worker)

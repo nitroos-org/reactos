@@ -42,10 +42,11 @@ DWORD appx_caller_from_token(HANDLE token, struct appx_caller *caller)
     SID_IDENTIFIER_AUTHORITY nt = { SECURITY_NT_AUTHORITY };
     PSID anonymous = NULL, administrators = NULL;
     TOKEN_USER *user = NULL;
+    TOKEN_GROUPS *groups = NULL;
     SECURITY_IMPERSONATION_LEVEL level;
     HANDLE copy = NULL;
     DWORD length, app_container = 0, error = ERROR_ACCESS_DENIED;
-    BOOL member = FALSE;
+    BOOL member = FALSE, account = FALSE;
     TOKEN_TYPE type;
 
     memset(caller, 0, sizeof(*caller));
@@ -70,12 +71,20 @@ DWORD appx_caller_from_token(HANDLE token, struct appx_caller *caller)
     length = sizeof(app_container);
     if (GetTokenInformation(copy, TokenIsAppContainer, &app_container, sizeof(app_container), &length) && app_container) goto done;
     if (!CheckTokenMembership(copy, administrators, &member)) member = FALSE;
+    if (query(copy, TokenGroups, (PVOID *)&groups))
+    {
+        DWORD i;
+
+        for (i = 0; i < groups->GroupCount; i++)
+            if (EqualSid(groups->Groups[i].Sid, administrators)) account = TRUE;
+    }
 
     length = GetLengthSid(user->User.Sid);
     caller->user = HeapAlloc(GetProcessHeap(), 0, length);
     if (!caller->user) { error = ERROR_OUTOFMEMORY; goto done; }
     CopySid(length, caller->user, user->User.Sid);
     caller->administrator = member;
+    caller->admin_account = account;
     caller->token = copy;
     copy = NULL;
     error = ERROR_SUCCESS;
@@ -84,6 +93,7 @@ done:
     if (anonymous) FreeSid(anonymous);
     if (administrators) FreeSid(administrators);
     HeapFree(GetProcessHeap(), 0, user);
+    HeapFree(GetProcessHeap(), 0, groups);
     return error;
 }
 

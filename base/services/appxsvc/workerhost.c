@@ -28,6 +28,9 @@ typedef BOOL (WINAPI *INITIALIZE_LIST)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWOR
 typedef BOOL (WINAPI *UPDATE_LIST)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD_PTR, PVOID, SIZE_T, PVOID, PSIZE_T);
 typedef VOID (WINAPI *DELETE_LIST)(LPPROC_THREAD_ATTRIBUTE_LIST);
 
+/* the step of appxhost_run that failed and the Win32 error: 0x8000SSEE, to find a failure in a service that has no console */
+#define HOST_FAILED(step) ((DWORD)(0x80000000 | ((step) << 16) | (GetLastError() & 0xFFFF)))
+
 /* ---- the token ---- */
 
 BOOL appxhost_make_token(HANDLE source, HANDLE *worker_token)
@@ -301,16 +304,16 @@ DWORD appxhost_run(HANDLE worker_token, HANDLE package, const struct appxhost_op
     pipe_name[_countof(pipe_name) - 1] = 0;
     server = CreateNamedPipeW(pipe_name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
                               PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 0, 128 * 1024, 0, NULL);
-    if (server == INVALID_HANDLE_VALUE) { *extended = GetLastError(); return ERROR_INSTALL_FAILED; }
+    if (server == INVALID_HANDLE_VALUE) { *extended = HOST_FAILED(1); return ERROR_INSTALL_FAILED; }
     client = CreateFileW(pipe_name, GENERIC_WRITE, 0, &inherit, OPEN_EXISTING, 0, NULL);
-    if (client == INVALID_HANDLE_VALUE) { *extended = GetLastError(); status = ERROR_INSTALL_FAILED; goto done; }
+    if (client == INVALID_HANDLE_VALUE) { *extended = HOST_FAILED(2); status = ERROR_INSTALL_FAILED; goto done; }
     /* the worker reads the package through this handle and nothing else */
     if (!DuplicateHandle(GetCurrentProcess(), package, GetCurrentProcess(), &package_copy,
                          FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, TRUE, 0))
-    { *extended = GetLastError(); status = ERROR_INSTALL_FAILED; goto done; }
+    { *extended = HOST_FAILED(3); status = ERROR_INSTALL_FAILED; goto done; }
 
     job = make_job(options->memory_limit);
-    if (!job) { *extended = GetLastError(); status = ERROR_INSTALL_FAILED; goto done; }
+    if (!job) { *extended = HOST_FAILED(4); status = ERROR_INSTALL_FAILED; goto done; }
 
     inherited[0] = package_copy;
     inherited[1] = client;
@@ -319,10 +322,10 @@ DWORD appxhost_run(HANDLE worker_token, HANDLE package, const struct appxhost_op
     si.StartupInfo.cb = sizeof(si);
     si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, attr_size);
     if (!si.lpAttributeList || !initialize(si.lpAttributeList, 1, 0, &attr_size))
-    { *extended = si.lpAttributeList ? GetLastError() : ERROR_OUTOFMEMORY; status = ERROR_INSTALL_FAILED; goto done; }
+    { *extended = HOST_FAILED(5); status = ERROR_INSTALL_FAILED; goto done; }
     attributes = TRUE;
     if (!update(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), NULL, NULL))
-    { *extended = GetLastError(); status = ERROR_INSTALL_FAILED; goto done; }
+    { *extended = HOST_FAILED(6); status = ERROR_INSTALL_FAILED; goto done; }
 
     command_len = wcslen(options->worker) + 64;
     command = HeapAlloc(GetProcessHeap(), 0, command_len * sizeof(WCHAR));
@@ -335,12 +338,12 @@ DWORD appxhost_run(HANDLE worker_token, HANDLE package, const struct appxhost_op
     if (!CreateProcessAsUserW(worker_token, NULL, command, NULL, NULL, TRUE,
                               CREATE_SUSPENDED | DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT,
                               NULL, NULL, &si.StartupInfo, &pi))
-    { *extended = GetLastError(); status = ERROR_INSTALL_FAILED; goto done; }
+    { *extended = HOST_FAILED(7); status = ERROR_INSTALL_FAILED; goto done; }
     started = TRUE;
     /* in the job before it runs: it can never have started a process outside it */
     if (!AssignProcessToJobObject(job, pi.hProcess))
     {
-        *extended = GetLastError();
+        *extended = HOST_FAILED(8);
         TerminateProcess(pi.hProcess, 1);
         status = ERROR_INSTALL_FAILED;
         goto done;

@@ -18,6 +18,8 @@ struct appx_caller
     HANDLE token;               /* an impersonation token of the caller, impersonation level or above */
     PSID user;                  /* its user (a copy) */
     BOOL administrator;         /* an elevated administrator: BUILTIN\Administrators is enabled in the token */
+    BOOL admin_account;         /* BUILTIN\Administrators is in the token, enabled or not (a limited administrator too):
+                                 * Windows gives these callers the specific error codes and the others a generic one */
 };
 
 /* Classifies the caller whose token is TOKEN (a primary or an impersonation token of that caller). ERROR_ACCESS_DENIED for

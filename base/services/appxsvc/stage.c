@@ -1,0 +1,526 @@
+/*
+ * PROJECT:     NitroOS app package deployment service
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Staging a package: policy, the caller's file, the service's copy, the signature, the worker's table
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ *   1. the policy settings Windows documents (sideloading, standard users)
+ *   2. the package file is opened AS THE CALLER (a user can only install what it can read), then copied into a
+ *      directory only SYSTEM can write; the copy is reopened once, deny-write, and every later read uses that handle
+ *   3. WinVerifyTrust on that handle, in the service's own context (machine stores only), then the publisher of the
+ *      manifest against the signer's certificate
+ *   4. the worker reads the copy (appxwork.exe, sandboxed); its table is checked against the disk and the system
+ * The files are read and checked but not written in this step: a package that gets through ends with E_NOTIMPL.
+ */
+
+#include <windows.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
+#include <sddl.h>
+#include <aclapi.h>
+#include <winerror.h>
+#include <stdio.h>
+#include "appxcore.h"
+#include "appxhost.h"
+#include "appxpkg.h"
+#include "stage.h"
+
+#ifndef TRUST_E_NOSIGNATURE
+#define TRUST_E_NOSIGNATURE ((HRESULT)0x800B0100L)
+#endif
+
+/* what Windows 10 gives a caller that is not an administrator, whatever went wrong with the package */
+#define HR_GENERIC_REFUSAL          ((DWORD)0x80073D19)
+#define HR_E_ACCESSDENIED           ((DWORD)0x80070005)
+#define HR_MIN_VERSION              ((DWORD)0x80080204)
+#define HR_BLOCK_HASH               ((DWORD)0x80080207)
+
+#define MIN_FLOOR                   ((ULONGLONG)2 * 1024 * 1024 * 1024)
+#define COPY_BUFFER                 (1024 * 1024)
+#define SDDL_ROOT                   L"O:SYD:P(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BA)(A;;0x100020;;;AU)"
+/* SYSTEM only, except that administrators may list the names in it (what is left behind can be seen) */
+#define SDDL_STAGING                L"O:SYD:P(A;OICI;FA;;;SY)(A;;0x100081;;;BA)"
+
+struct stage
+{
+    struct appx_operation *operation;
+    const struct appx_caller *caller;
+    WCHAR root[MAX_PATH], staging[MAX_PATH], copy[MAX_PATH];
+    HANDLE copy_handle;
+    HANDLE trust_state;                 /* the WinVerifyTrust state, closed at the end */
+    WINTRUST_FILE_INFO file_info;
+    WINTRUST_DATA trust_data;
+    GUID trust_action;
+    BOOL trust_open;
+    PCCERT_CONTEXT signer;
+    ULONGLONG source_size;
+    DWORD extended;
+};
+
+/* the code Windows shows for a refusal of the package: the specific one for a caller that has an administrator
+ * account, a generic one for the others */
+static DWORD refusal(const struct appx_caller *caller, DWORD specific)
+{
+    return caller->admin_account ? specific : HR_GENERIC_REFUSAL;
+}
+
+/* ---- the policy ---- */
+
+static BOOL read_dword(PCWSTR key_path, PCWSTR name, DWORD *value)
+{
+    HKEY key;
+    DWORD type, size = sizeof(*value);
+    BOOL found = FALSE;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key_path, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return FALSE;
+    if (RegQueryValueExW(key, name, NULL, &type, (BYTE *)value, &size) == ERROR_SUCCESS && type == REG_DWORD) found = TRUE;
+    RegCloseKey(key);
+    return found;
+}
+
+/* The settings of Windows (rows P00e, P00f of the measured set): Policies\...\Appx AllowAllTrustedApps = 0 refuses
+ * sideloading; BlockNonAdminUserInstall <> 0 refuses callers that have no administrator account. The values are read at
+ * every operation. AppModelUnlock decides nothing (rows P00e2, P00e3). */
+static DWORD check_policy(const struct appx_caller *caller, DWORD *extended)
+{
+    static const WCHAR key[] = L"SOFTWARE\\Policies\\Microsoft\\Windows\\Appx";
+    DWORD value;
+
+    if (read_dword(key, L"AllowAllTrustedApps", &value) && value == 0)
+    {
+        *extended = refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_POLICY_FAILURE));
+        return ERROR_INSTALL_POLICY_FAILURE;
+    }
+    if (!caller->admin_account && read_dword(key, L"BlockNonAdminUserInstall", &value) && value != 0)
+    {
+        *extended = HR_E_ACCESSDENIED;
+        return ERROR_INSTALL_POLICY_FAILURE;
+    }
+    return ERROR_SUCCESS;
+}
+
+/* ---- the directories ---- */
+
+static BOOL system_owns(PCWSTR path)
+{
+    SID_IDENTIFIER_AUTHORITY nt = { SECURITY_NT_AUTHORITY };
+    PSID owner = NULL, system = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    BOOL ok = FALSE;
+
+    if (GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &sd) != ERROR_SUCCESS) return FALSE;
+    if (AllocateAndInitializeSid(&nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &system))
+    {
+        ok = EqualSid(owner, system);
+        FreeSid(system);
+    }
+    LocalFree(sd);
+    return ok;
+}
+
+static DWORD make_directory(PCWSTR path, PCWSTR sddl, BOOL hidden)
+{
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+    DWORD error = ERROR_SUCCESS;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL)) return GetLastError();
+    if (!CreateDirectoryW(path, &sa)) error = GetLastError();
+    if (error == ERROR_SUCCESS && hidden) SetFileAttributesW(path, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+    LocalFree(sa.lpSecurityDescriptor);
+    return error;
+}
+
+/* the DACL of an existing directory is brought to the rule (an administrator may have changed it) */
+static DWORD set_dacl(PCWSTR path, PCWSTR sddl)
+{
+    PSECURITY_DESCRIPTOR sd;
+    PACL dacl;
+    BOOL present, defaulted;
+    DWORD error;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) return GetLastError();
+    if (!GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted)) { error = GetLastError(); LocalFree(sd); return error; }
+    error = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                  NULL, NULL, dacl, NULL);
+    LocalFree(sd);
+    return error;
+}
+
+/* %ProgramFiles%\WindowsApps and its .nitro-staging, owned by SYSTEM. A WindowsApps that exists with another owner was made
+ * by somebody else before the first install: it is renamed aside and made again. */
+DWORD appx_prepare_root(WCHAR *root, DWORD root_count, WCHAR *staging, DWORD staging_count)
+{
+    WCHAR program_files[MAX_PATH];
+    DWORD error, length;
+
+    length = GetEnvironmentVariableW(L"ProgramFiles", program_files, _countof(program_files));
+    if (!length || length >= _countof(program_files)) wcscpy(program_files, L"C:\\Program Files");
+    /* the package folders are protected by their ACLs: a volume that keeps none cannot hold them */
+    {
+        WCHAR volume[MAX_PATH];
+        DWORD flags = 0;
+
+        if (!GetVolumePathNameW(program_files, volume, _countof(volume)) ||
+            !GetVolumeInformationW(volume, NULL, 0, NULL, NULL, &flags, NULL, 0))
+            return GetLastError();
+        if (!(flags & FILE_PERSISTENT_ACLS)) return ERROR_PACKAGE_NOT_SUPPORTED_ON_FILESYSTEM;
+    }
+    if (_snwprintf(root, root_count, L"%ls\\WindowsApps", program_files) < 0) return ERROR_FILENAME_EXCED_RANGE;
+    root[root_count - 1] = 0;
+    if (_snwprintf(staging, staging_count, L"%ls\\.nitro-staging", root) < 0) return ERROR_FILENAME_EXCED_RANGE;
+    staging[staging_count - 1] = 0;
+
+    if (GetFileAttributesW(root) != INVALID_FILE_ATTRIBUTES && !system_owns(root))
+    {
+        WCHAR aside[MAX_PATH + 40];
+
+        _snwprintf(aside, _countof(aside), L"%ls.untrusted-%lu", root, GetTickCount());
+        aside[_countof(aside) - 1] = 0;
+        if (!MoveFileW(root, aside)) return GetLastError();
+    }
+    error = make_directory(root, SDDL_ROOT, FALSE);
+    if (error == ERROR_ALREADY_EXISTS) error = set_dacl(root, SDDL_ROOT);
+    if (error) return error;
+    if (GetFileAttributesW(staging) != INVALID_FILE_ATTRIBUTES && !system_owns(staging))
+    {
+        /* nobody but SYSTEM could have made it: whatever is in it is not ours */
+        WCHAR aside[MAX_PATH + 40];
+
+        _snwprintf(aside, _countof(aside), L"%ls.untrusted-%lu", staging, GetTickCount());
+        aside[_countof(aside) - 1] = 0;
+        if (!MoveFileW(staging, aside)) return GetLastError();
+    }
+    error = make_directory(staging, SDDL_STAGING, TRUE);
+    if (error == ERROR_ALREADY_EXISTS) error = set_dacl(staging, SDDL_STAGING);
+    return error;
+}
+
+/* ---- the disk ---- */
+
+static ULONGLONG floor_for(const WCHAR *path, ULONGLONG *free_bytes)
+{
+    ULARGE_INTEGER free_for_caller, total, total_free;
+    ULONGLONG floor;
+
+    *free_bytes = 0;
+    if (!GetDiskFreeSpaceExW(path, &free_for_caller, &total, &total_free)) return MIN_FLOOR;
+    *free_bytes = total_free.QuadPart;
+    floor = total.QuadPart / 20;
+    return max(floor, MIN_FLOOR);
+}
+
+/* ---- the source and the copy ---- */
+
+static BOOL is_local_path(PCWSTR path)
+{
+    if (!wcsncmp(path, L"\\\\?\\", 4)) path += 4;
+    return ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) && path[1] == L':' && path[2] == L'\\';
+}
+
+ULONG NTAPI RtlIsDosDeviceName_U(PCWSTR Name);
+
+static DWORD open_source(struct stage *s, PCWSTR path, HANDLE *file)
+{
+    BY_HANDLE_FILE_INFORMATION info;
+    DWORD error = ERROR_SUCCESS;
+
+    *file = INVALID_HANDLE_VALUE;
+    if (!is_local_path(path)) return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
+    /* a device (CON, NUL, COM1...) is not a package, and opening one may block or do something */
+    if (RtlIsDosDeviceName_U(path + (!wcsncmp(path, L"\\\\?\\", 4) ? 4 : 0))) return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
+    /* as the caller: it can only install what it can read */
+    if (!SetThreadToken(NULL, s->caller->token)) return GetLastError();
+    *file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (*file == INVALID_HANDLE_VALUE) error = GetLastError();
+    SetThreadToken(NULL, NULL);
+    if (error) return error;
+    if (GetFileType(*file) != FILE_TYPE_DISK || !GetFileInformationByHandle(*file, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        CloseHandle(*file);
+        *file = INVALID_HANDLE_VALUE;
+        return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
+    }
+    s->source_size = ((ULONGLONG)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    return ERROR_SUCCESS;
+}
+
+static DWORD copy_package(struct stage *s, HANDLE source, PCWSTR source_path)
+{
+    ULONGLONG floor, free_bytes, copied = 0, next_check = 64 * 1024 * 1024;
+    GUID id;
+    WCHAR name[48];
+    BYTE *buffer;
+    HANDLE out;
+    DWORD got, written, error = ERROR_SUCCESS;
+    size_t length = wcslen(source_path);
+    BOOL appx = length >= 5 && !_wcsicmp(source_path + length - 5, L".appx");
+
+    floor = floor_for(s->staging, &free_bytes);
+    if (free_bytes < floor || free_bytes - floor < s->source_size) return ERROR_INSTALL_OUT_OF_DISK_SPACE;
+    if (UuidCreate(&id) == RPC_S_UUID_NO_ADDRESS) return ERROR_OUTOFMEMORY;
+    _snwprintf(name, _countof(name), L"%08lX%04X%04X%02X%02X%02X%02X%02X%02X%02X%02X%ls", id.Data1, id.Data2, id.Data3, id.Data4[0],
+               id.Data4[1], id.Data4[2], id.Data4[3], id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7], appx ? L".appx" : L".msix");
+    name[_countof(name) - 1] = 0;
+    if (_snwprintf(s->copy, _countof(s->copy), L"%ls\\%ls", s->staging, name) < 0) return ERROR_FILENAME_EXCED_RANGE;
+    buffer = HeapAlloc(GetProcessHeap(), 0, COPY_BUFFER);
+    if (!buffer) return ERROR_OUTOFMEMORY;
+    out = CreateFileW(s->copy, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (out == INVALID_HANDLE_VALUE) { error = GetLastError(); HeapFree(GetProcessHeap(), 0, buffer); return error; }
+    for (;;)
+    {
+        if (!ReadFile(source, buffer, COPY_BUFFER, &got, NULL)) { error = GetLastError(); break; }
+        if (!got) break;
+        if (!WriteFile(out, buffer, got, &written, NULL) || written != got)
+        {
+            error = GetLastError();
+            if (error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL) error = ERROR_INSTALL_OUT_OF_DISK_SPACE;
+            break;
+        }
+        copied += got;
+        if (appx_operation_canceled(s->operation)) { error = ERROR_INSTALL_CANCEL; break; }
+        if (copied >= next_check)
+        {
+            /* somebody else filling the disk while we copy */
+            next_check += 64 * 1024 * 1024;
+            floor_for(s->staging, &free_bytes);
+            if (free_bytes < floor / 2) { error = ERROR_INSTALL_OUT_OF_DISK_SPACE; break; }
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, buffer);
+    if (!error && !FlushFileBuffers(out)) error = GetLastError();
+    CloseHandle(out);
+    if (error) return error;
+    /* the one handle: deny write and delete, nothing but SYSTEM could have changed the file in between */
+    s->copy_handle = CreateFileW(s->copy, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (s->copy_handle == INVALID_HANDLE_VALUE) { s->copy_handle = NULL; return GetLastError(); }
+    return ERROR_SUCCESS;
+}
+
+/* ---- the signature ---- */
+
+static BOOL signer_may_sign_code(PCCERT_CONTEXT cert);
+
+static DWORD verify_signature(struct stage *s, DWORD *extended)
+{
+    CRYPT_PROVIDER_DATA *provider;
+    CRYPT_PROVIDER_SGNR *signer;
+    LONG status;
+
+    memset(&s->file_info, 0, sizeof(s->file_info));
+    s->file_info.cbStruct = sizeof(s->file_info);
+    s->file_info.pcwszFilePath = s->copy;
+    s->file_info.hFile = s->copy_handle;
+    memset(&s->trust_data, 0, sizeof(s->trust_data));
+    s->trust_data.cbStruct = sizeof(s->trust_data);
+    s->trust_data.dwUIChoice = WTD_UI_NONE;
+    s->trust_data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    s->trust_data.dwUnionChoice = WTD_CHOICE_FILE;
+    s->trust_data.pFile = &s->file_info;
+    s->trust_data.dwStateAction = WTD_STATEACTION_VERIFY;
+    s->trust_action = (GUID)WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    status = WinVerifyTrust(INVALID_HANDLE_VALUE, &s->trust_action, &s->trust_data);
+    s->trust_open = TRUE;
+    s->trust_state = s->trust_data.hWVTStateData;
+    if (status != 0)
+    {
+        *extended = (DWORD)status;
+        return ERROR_INSTALL_FAILED;
+    }
+    provider = WTHelperProvDataFromStateData(s->trust_state);
+    signer = provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : NULL;
+    if (!signer || !signer->csCertChain || !signer->pasCertChain[0].pCert)
+    {
+        *extended = (DWORD)TRUST_E_NOSIGNATURE;
+        return ERROR_INSTALL_FAILED;
+    }
+    if (!signer_may_sign_code(signer->pasCertChain[0].pCert))
+    {
+        *extended = (DWORD)CERT_E_WRONG_USAGE;
+        return ERROR_INSTALL_FAILED;
+    }
+    s->signer = CertDuplicateCertificateContext(signer->pasCertChain[0].pCert);
+    return ERROR_SUCCESS;
+}
+
+/* The signer must be allowed to sign code: a certificate with an extended key usage extension must name code signing (or
+ * any usage); one without the extension is not restricted (the Authenticode policy; wintrust of this tree does not apply it
+ * to an appx signature, row "no code signing EKU") */
+static BOOL signer_may_sign_code(PCCERT_CONTEXT cert)
+{
+    CERT_ENHKEY_USAGE *usage;
+    DWORD size = 0, i;
+    BOOL ok = FALSE;
+
+    if (!CertGetEnhancedKeyUsage(cert, 0, NULL, &size))
+        return GetLastError() == CRYPT_E_NOT_FOUND;    /* no extension and no property: any use */
+    usage = HeapAlloc(GetProcessHeap(), 0, size);
+    if (!usage) return FALSE;
+    if (CertGetEnhancedKeyUsage(cert, 0, usage, &size))
+    {
+        if (!usage->cUsageIdentifier) ok = GetLastError() == CRYPT_E_NOT_FOUND;
+        for (i = 0; i < usage->cUsageIdentifier; i++)
+            if (!strcmp(usage->rgpszUsageIdentifier[i], szOID_PKIX_KP_CODE_SIGNING) || !strcmp(usage->rgpszUsageIdentifier[i], "2.5.29.37.0"))
+                ok = TRUE;
+    }
+    HeapFree(GetProcessHeap(), 0, usage);
+    return ok;
+}
+
+/* the Publisher of the manifest is the subject of the certificate that signed the package, compared as names */
+static BOOL publisher_matches(const struct stage *s, PCWSTR publisher)
+{
+    CERT_NAME_BLOB name = { 0 };
+    BOOL match = FALSE;
+
+    if (!s->signer) return FALSE;
+    if (!CertStrToNameW(X509_ASN_ENCODING, publisher, CERT_X500_NAME_STR, NULL, NULL, &name.cbData, NULL)) return FALSE;
+    name.pbData = HeapAlloc(GetProcessHeap(), 0, name.cbData);
+    if (name.pbData && CertStrToNameW(X509_ASN_ENCODING, publisher, CERT_X500_NAME_STR, NULL, name.pbData, &name.cbData, NULL))
+        match = CertCompareCertificateName(X509_ASN_ENCODING, &s->signer->pCertInfo->Subject, &name);
+    HeapFree(GetProcessHeap(), 0, name.pbData);
+    return match;
+}
+
+/* ---- the worker's table ---- */
+
+static BOOL sink_table(void *context, const struct appxrec_package *package, const struct appxrec_table *table, DWORD *error)
+{
+    struct stage *s = context;
+    ULONGLONG floor, free_bytes;
+
+    if (!publisher_matches(s, package->publisher))
+    {
+        s->extended = refusal(s->caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
+        *error = ERROR_INSTALL_INVALID_PACKAGE;
+        return FALSE;
+    }
+#ifndef _WIN64
+    if (package->architecture == APPXPKG_ARCH_X64)
+    {
+        s->extended = refusal(s->caller, HRESULT_FROM_WIN32(ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE));
+        *error = ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE;
+        return FALSE;
+    }
+#endif
+    /* the files, the footprint and what must be left on the disk */
+    floor = floor_for(s->staging, &free_bytes);
+    if (free_bytes < floor || free_bytes - floor < table->total)
+    {
+        s->extended = HRESULT_FROM_WIN32(ERROR_INSTALL_OUT_OF_DISK_SPACE);
+        *error = ERROR_INSTALL_OUT_OF_DISK_SPACE;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* Until the writer exists (next step) the files are taken and dropped: the worker still checks every block against the
+ * block map while it sends them, and the records reader still checks order and sizes, so a package whose payload does not
+ * match its block map is refused here as it will be when the files are written. */
+static BOOL sink_file_begin(void *context, DWORD index, DWORD *error) { return TRUE; }
+static BOOL sink_data(void *context, DWORD index, const BYTE *data, DWORD length, DWORD *error) { return TRUE; }
+static BOOL sink_file_end(void *context, DWORD index, DWORD *error) { return TRUE; }
+
+/* the specific code of a refusal by the worker, as Windows shows it where that is measured (rows P08c-P08j) */
+static DWORD worker_refusal(const struct appx_caller *caller, DWORD code)
+{
+    switch (code)
+    {
+    case APPXW_E_BLOCK_HASH: return caller->admin_account ? HR_BLOCK_HASH : HR_GENERIC_REFUSAL;
+    case APPXPKG_E_MANIFEST_ARCHITECTURE: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE));
+    case APPXPKG_E_MANIFEST_MIN_VERSION: return HR_MIN_VERSION;
+    case APPXPKG_E_MANIFEST_DEPENDENCY:
+    case APPXPKG_E_MANIFEST_FRAMEWORK: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_RESOLVE_DEPENDENCY_FAILED));
+    default: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
+    }
+}
+
+/* ---- the operation ---- */
+
+static void stage_free(struct stage *s)
+{
+    if (s->signer) CertFreeCertificateContext(s->signer);
+    if (s->trust_open)
+    {
+        s->trust_data.dwStateAction = WTD_STATEACTION_CLOSE;
+        WinVerifyTrust(INVALID_HANDLE_VALUE, &s->trust_action, &s->trust_data);
+    }
+    if (s->copy_handle) CloseHandle(s->copy_handle);
+    if (s->copy[0]) DeleteFileW(s->copy);
+}
+
+DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
+{
+    struct stage s;
+    struct appxhost_options options;
+    struct appxhost_sink sink = { sink_table, sink_file_begin, sink_data, sink_file_end };
+    struct appxrec_state *state = NULL;
+    WCHAR worker[MAX_PATH];
+    HANDLE source = INVALID_HANDLE_VALUE, worker_token = NULL;
+    DWORD error, status, worker_extended = 0;
+
+    memset(&s, 0, sizeof(s));
+    s.operation = operation;
+    s.caller = appx_operation_caller(operation);
+    *extended = 0;
+
+    error = check_policy(s.caller, extended);
+    if (error) return error;
+    appx_operation_progress(operation, 1);
+    error = appx_prepare_root(s.root, _countof(s.root), s.staging, _countof(s.staging));
+    if (error == ERROR_PACKAGE_NOT_SUPPORTED_ON_FILESYSTEM) { *extended = HRESULT_FROM_WIN32(error); return error; }
+    if (error) { *extended = HRESULT_FROM_WIN32(error); return ERROR_INSTALL_FAILED; }
+
+    error = open_source(&s, appx_operation_target(operation), &source);
+    if (error)
+    {
+        *extended = HRESULT_FROM_WIN32(error);
+        return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
+    }
+    error = copy_package(&s, source, appx_operation_target(operation));
+    CloseHandle(source);
+    if (error)
+    {
+        *extended = HRESULT_FROM_WIN32(error);
+        status = error == ERROR_INSTALL_CANCEL || error == ERROR_INSTALL_OUT_OF_DISK_SPACE ? error : ERROR_INSTALL_FAILED;
+        stage_free(&s);
+        return status;
+    }
+    appx_operation_progress(operation, 10);
+
+    error = verify_signature(&s, extended);
+    if (error) { stage_free(&s); return error; }
+    appx_operation_progress(operation, 20);
+    if (appx_operation_canceled(operation)) { stage_free(&s); return ERROR_INSTALL_CANCEL; }
+
+    GetSystemDirectoryW(worker, _countof(worker));
+    wcscat(worker, L"\\appxwork.exe");
+    options.worker = worker;
+    options.idle_ms = APPXHOST_IDLE_MS;
+    options.total_ms = APPXHOST_TOTAL_MS;
+    options.memory_limit = APPXHOST_MEMORY_LIMIT;
+    if (!appxhost_make_token(s.caller->token, &worker_token))
+    {
+        *extended = HRESULT_FROM_WIN32(GetLastError());
+        stage_free(&s);
+        return ERROR_INSTALL_FAILED;
+    }
+    status = appxhost_run(worker_token, s.copy_handle, &options, &sink, &s, &worker_extended, &state);
+    CloseHandle(worker_token);
+    if (state) appxrec_free(state);
+    if (status == ERROR_INSTALL_INVALID_PACKAGE)
+    {
+        if (s.extended) *extended = s.extended;      /* the sink refused (publisher, architecture) */
+        else *extended = worker_refusal(s.caller, worker_extended);
+    }
+    else if (status != ERROR_SUCCESS)
+        *extended = s.extended ? s.extended : (worker_extended ? worker_extended : HRESULT_FROM_WIN32(status));
+    else
+    {
+        *extended = (DWORD)E_NOTIMPL;
+        status = ERROR_INSTALL_FAILED;
+    }
+    appx_operation_progress(operation, 40);
+    stage_free(&s);
+    return status;
+}

@@ -167,15 +167,25 @@ START_TEST(AppxService)
 
     ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
 
-    /* the caller is the test: an operation is taken, journaled, runs and ends with "not implemented" (this step) */
-    Error = Begin(APPXSVC_OP_ADD, L"C:\\no-such-package.msix", &Id, &Extended);
+    /* the caller is the test: an operation is taken and journaled; a file that is not there ends it with that error; an
+     * operation of a kind the service does not do yet ends with "not implemented" */
+    Error = Begin(APPXSVC_OP_ADD, L"C:\\no-such-directory\\no-such-package.msix", &Id, &Extended);
     ok(Error == ERROR_SUCCESS, "Begin: %lu\n", Error);
     if (!Error)
     {
         Error = Wait(&Id, 20000, &Op);
         ok(Error == ERROR_SUCCESS, "Wait: %lu\n", Error);
-        ok(Op.State == APPXSVC_STATE_ERROR && Op.ErrorCode == ERROR_INSTALL_FAILED && Op.ExtendedCode == E_NOTIMPL_VALUE,
+        ok(Op.State == APPXSVC_STATE_ERROR && Op.ErrorCode == ERROR_INSTALL_OPEN_PACKAGE_FAILED &&
+           Op.ExtendedCode == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND),
            "the operation: state %lu, error %lu, extended %lx\n", Op.State, Op.ErrorCode, Op.ExtendedCode);
+    }
+    Error = Begin(APPXSVC_OP_REMOVE, L"Test.App_1.0.0.0_x64__0000000000000", &Id, &Extended);
+    ok(Error == ERROR_SUCCESS, "Begin(remove): %lu\n", Error);
+    if (!Error)
+    {
+        Error = Wait(&Id, 20000, &Op);
+        ok(Error == ERROR_SUCCESS && Op.State == APPXSVC_STATE_ERROR && Op.ErrorCode == ERROR_INSTALL_FAILED && Op.ExtendedCode == E_NOTIMPL_VALUE,
+           "the operation: %lu, state %lu, error %lu, extended %lx\n", Error, Op.State, Op.ErrorCode, Op.ExtendedCode);
     }
     Error = Begin(APPXSVC_OP_ADD, NULL, &Id, &Extended);
     ok(Error == ERROR_INVALID_PARAMETER, "no target: %lu\n", Error);

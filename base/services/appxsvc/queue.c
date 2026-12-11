@@ -260,6 +260,7 @@ DWORD appx_queue_begin(const struct appx_caller *caller, DWORD kind, DWORD optio
     op->target[length] = 0;
     CopySid(size, op->caller.user, caller->user);
     op->caller.administrator = caller->administrator;
+    op->caller.admin_account = caller->admin_account;
     op->status.state = APPXSVC_STATE_QUEUED;
 
     EnterCriticalSection(&g_lock);
