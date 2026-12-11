@@ -5,6 +5,12 @@ spec2def(windows.web.dll windows.web.spec)
 
 list(APPEND SOURCE
     main.c
+    http_async.c
+    http_buffer.c
+    http_client.c
+    http_headers.c
+    http_msgs.c
+    http_req.c
     json_array.c
     json_error.c
     json_object.c
@@ -14,7 +20,7 @@ list(APPEND SOURCE
 
 add_library(windows.web MODULE ${SOURCE})
 set_module_type(windows.web win32dll UNICODE ENTRYPOINT 0)
-target_link_libraries(windows.web uuid wine)
-add_importlibs(windows.web combase msvcrt kernel32 ntdll)
+target_link_libraries(windows.web uuid wine zlib)
+add_importlibs(windows.web combase winhttp msvcrt kernel32 ntdll)
 add_dependencies(windows.web psdk)
 add_cd_file(TARGET windows.web DESTINATION reactos/system32 FOR all)

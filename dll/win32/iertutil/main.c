@@ -18,6 +18,10 @@
 
 #include "private.h"
 #include "iertutil_classes.h"
+#include "shlwapi.h"
+
+/* the longest URL the combine accepts (INTERNET_MAX_URL_LENGTH of wininet.h) */
+#define IERTUTIL_MAX_URL 2084
 
 WINE_DEFAULT_DEBUG_CHANNEL(iertutil);
 
@@ -442,9 +446,45 @@ static HRESULT STDMETHODCALLTYPE uri_factory_CreateWithRelativeUri(IUriRuntimeCl
                                                                    HSTRING relative_uri,
                                                                    IUriRuntimeClass **instance)
 {
-    FIXME("iface %p, base_uri %s, relative_uri %s, instance %p stub!\n", iface,
+    WCHAR combined[IERTUTIL_MAX_URL];
+    DWORD combined_len = IERTUTIL_MAX_URL;
+    const WCHAR *base_raw, *relative_raw;
+    struct uri *uri_impl;
+    IUri *uri;
+    HRESULT hr;
+
+    TRACE("iface %p, base_uri %s, relative_uri %s, instance %p.\n", iface,
           debugstr_hstring(base_uri), debugstr_hstring(relative_uri), instance);
-    return E_NOTIMPL;
+
+    if (!instance)
+        return E_POINTER;
+    *instance = NULL;
+    if (!base_uri || !relative_uri)
+        return E_INVALIDARG;
+
+    /* the combined text is bounded by the buffer: UrlCombineW refuses a longer result */
+    base_raw = WindowsGetStringRawBuffer(base_uri, NULL);
+    relative_raw = WindowsGetStringRawBuffer(relative_uri, NULL);
+    if (FAILED(UrlCombineW(base_raw, relative_raw, combined, &combined_len, URL_ESCAPE_UNSAFE)))
+        return E_INVALIDARG;
+
+    hr = CreateUri(combined, Uri_CREATE_ALLOW_IMPLICIT_FILE_SCHEME | Uri_CREATE_NO_DECODE_EXTRA_INFO, 0, &uri);
+    if (FAILED(hr))
+        return E_INVALIDARG;
+
+    uri_impl = calloc(1, sizeof(*uri_impl));
+    if (!uri_impl)
+    {
+        IUri_Release(uri);
+        return E_OUTOFMEMORY;
+    }
+
+    uri_impl->IUriRuntimeClass_iface.lpVtbl = &uri_vtbl;
+    uri_impl->uri = uri;
+    uri_impl->ref = 1;
+
+    *instance = &uri_impl->IUriRuntimeClass_iface;
+    return S_OK;
 }
 
 static const struct IUriRuntimeClassFactoryVtbl uri_factory_vtbl =

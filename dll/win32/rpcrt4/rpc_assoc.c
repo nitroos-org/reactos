@@ -393,7 +393,9 @@ static RPC_STATUS RpcAssoc_BindConnection(const RpcAssoc *assoc, RpcConnection *
                     if (auth_length > sizeof(RpcAuthVerifier))
                         status = RPCRT4_ClientConnectionAuth(conn,
                                                              auth_data + sizeof(RpcAuthVerifier),
-                                                             auth_length);
+                                                             auth_length,
+                                                             response_hdr->bind_ack.assoc_gid,
+                                                             InterfaceId, TransferSyntax);
                     if (status == RPC_S_OK)
                     {
                         conn->assoc_group_id = response_hdr->bind_ack.assoc_gid;

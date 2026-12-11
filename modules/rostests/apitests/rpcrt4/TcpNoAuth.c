@@ -11,10 +11,16 @@
  *                is served;
  *              - an NTLM-authenticated caller is served by every interface but a local-only one or one whose callback
  *                refuses; a wrong password is not served.
+ *              - Negotiate (RPC_C_AUTHN_GSS_NEGOTIATE) with an explicit account (raw NTLM) and with the caller's own
+ *                credentials (SPNEGO, which completes in an alter_context) at connect, integrity and privacy level: served
+ *                by an interface without the flag, and the server impersonates the caller.
  *              The server is a second process: started by this test on this machine (the client calls the loopback
  *              address and the machine's own address), or on another machine with the environment variables below.
- *              Server: RPCRT4_TCPNOAUTH_SERVER=port [RPCRT4_TCPNOAUTH_READY=file] [RPCRT4_TCPNOAUTH_SECS=seconds]
- *              Client: RPCRT4_TCPNOAUTH_PEER=address RPCRT4_TCPNOAUTH_PORT=port
+ *              Server: RPCRT4_TCPNOAUTH_SERVER=port [RPCRT4_TCPNOAUTH_READY=file] [RPCRT4_TCPNOAUTH_SECS=seconds] [RPCRT4_TCPNOAUTH_NEGOONLY=1]
+ *              Client: RPCRT4_TCPNOAUTH_PEER=address RPCRT4_TCPNOAUTH_PORT=port [RPCRT4_TCPNOAUTH_WAIT=seconds the
+ *              server may take to answer] [RPCRT4_TCPNOAUTH_DOMAIN=domain of the explicit account, "." if not set]. Own credentials reach a server on another machine when the client runs as
+ *              the test account (same name and password on both machines). RPCRT4_TCPNOAUTH_NOQUIT=1: the server is left
+ *              running for another client.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -65,6 +71,7 @@ static const struct
 #define OP_COUNTS 1  /* in: interface index; out: callbacks * 1000 + calls served */
 #define OP_CB_INQ 2  /* in: interface index; out: what RpcBindingInqAuthClient told the last callback */
 #define OP_QUIT   3
+#define OP_LAST   4  /* out: authentication service of the last served call * 10 + 1 if it impersonated the test account */
 
 static const RPC_SYNTAX_IDENTIFIER ndr_syntax =
 {
@@ -76,6 +83,9 @@ static RPC_CLIENT_INTERFACE client_if[IF_COUNT];
 static RPC_DISPATCH_TABLE dispatch_table, control_table;
 static volatile LONG callback_count[IF_COUNT], dispatch_count[IF_COUNT];
 static volatile LONG callback_inq[IF_COUNT];
+static volatile LONG last_call;
+static BOOL g_remote;  /* the server is on another machine */
+static WCHAR g_domain[64] = L".";  /* of the explicit account: RPCRT4_TCPNOAUTH_DOMAIN, else "." */
 static HANDLE quit_event;
 
 static int index_of(const RPC_SYNTAX_IDENTIFIER *id)
@@ -102,13 +112,30 @@ static void WINAPI dispatch(PRPC_MESSAGE msg)
     switch (msg->ProcNum)
     {
     case 0:
+    {
+        ULONG svc = 0;
+        WCHAR user[64];
+        DWORD n = ARRAYSIZE(user);
+        int is_test_user = 0;
+
         InterlockedIncrement(&dispatch_count[i]);
-        status = RpcBindingInqAuthClientW(msg->Handle, NULL, NULL, &level, NULL, NULL);
+        status = RpcBindingInqAuthClientW(msg->Handle, NULL, NULL, &level, &svc, NULL);
         if (status == RPC_S_BINDING_HAS_NO_AUTH)
-            level = 0;
+            level = svc = 0;
         else if (status != RPC_S_OK)
             level = 99;
+        if (level && RpcImpersonateClient(msg->Handle) == RPC_S_OK)
+        {
+            if (GetUserNameW(user, &n) && !_wcsicmp(user, TEST_USER))
+                is_test_user = 1;
+            RpcRevertToSelf();
+        }
+        last_call = (LONG)svc * 10 + is_test_user;
         answer = i * 100 + (int)level;
+        break;
+    }
+    case OP_LAST:
+        answer = last_call;
         break;
     case OP_COUNTS:
         if (arg >= 0 && arg < IF_COUNT)
@@ -142,16 +169,16 @@ static RPC_STATUS CALLBACK if_callback(RPC_IF_HANDLE iface, void *context)
 
 static void init_interfaces(void)
 {
-    static RPC_DISPATCH_FUNCTION functions[4] =
+    static RPC_DISPATCH_FUNCTION functions[5] =
     {
         (RPC_DISPATCH_FUNCTION)dispatch, (RPC_DISPATCH_FUNCTION)dispatch,
-        (RPC_DISPATCH_FUNCTION)dispatch, (RPC_DISPATCH_FUNCTION)dispatch
+        (RPC_DISPATCH_FUNCTION)dispatch, (RPC_DISPATCH_FUNCTION)dispatch, (RPC_DISPATCH_FUNCTION)dispatch
     };
     int i;
 
     dispatch_table.DispatchTableCount = 1;
     dispatch_table.DispatchTable = functions;
-    control_table.DispatchTableCount = 4;
+    control_table.DispatchTableCount = 5;
     control_table.DispatchTable = functions;
     for (i = 0; i < IF_COUNT; i++)
     {
@@ -186,8 +213,14 @@ static int run_server(const char *port)
     ok(status == RPC_S_OK, "server: RpcServerUseProtseqEp(ncacn_ip_tcp, %s): %ld\n", port, (long)status);
     if (status != RPC_S_OK)
         return 1;
-    status = RpcServerRegisterAuthInfoW(NULL, RPC_C_AUTHN_WINNT, NULL, NULL);
-    ok(status == RPC_S_OK, "server: RpcServerRegisterAuthInfo: %ld\n", (long)status);
+    /* RPCRT4_TCPNOAUTH_NEGOONLY: only Negotiate is registered (a client that went to NTLM through Negotiate names NTLMSSP) */
+    if (!getenv("RPCRT4_TCPNOAUTH_NEGOONLY"))
+    {
+        status = RpcServerRegisterAuthInfoW(NULL, RPC_C_AUTHN_WINNT, NULL, NULL);
+        ok(status == RPC_S_OK, "server: RpcServerRegisterAuthInfo: %ld\n", (long)status);
+    }
+    status = RpcServerRegisterAuthInfoW(NULL, RPC_C_AUTHN_GSS_NEGOTIATE, NULL, NULL);
+    ok(status == RPC_S_OK, "server: RpcServerRegisterAuthInfo(Negotiate): %ld\n", (long)status);
     for (i = 0; i < IF_COUNT; i++)
     {
         status = RpcServerRegisterIf3((RPC_IF_HANDLE)&server_if[i], NULL, NULL, if_defs[i].flags,
@@ -267,7 +300,8 @@ static RPC_STATUS do_call(RPC_BINDING_HANDLE binding, int index, unsigned int pr
     return status;
 }
 
-static RPC_BINDING_HANDLE make_binding(const char *address, const char *port, ULONG level, const WCHAR *password)
+static RPC_BINDING_HANDLE make_binding_svc(const char *address, const char *port, ULONG level, ULONG svc,
+                                           const WCHAR *password)
 {
     SEC_WINNT_AUTH_IDENTITY_W identity;
     RPC_CSTR string = NULL;
@@ -284,15 +318,21 @@ static RPC_BINDING_HANDLE make_binding(const char *address, const char *port, UL
         memset(&identity, 0, sizeof(identity));
         identity.User = (unsigned short *)TEST_USER;
         identity.UserLength = lstrlenW(TEST_USER);
-        identity.Domain = (unsigned short *)L".";
-        identity.DomainLength = 1;
+        identity.Domain = (unsigned short *)g_domain;
+        identity.DomainLength = lstrlenW(g_domain);
         identity.Password = (unsigned short *)password;
         identity.PasswordLength = lstrlenW(password);
         identity.Flags = SEC_WINNT_AUTH_IDENTITY_UNICODE;
-        status = RpcBindingSetAuthInfoW(binding, NULL, level, RPC_C_AUTHN_WINNT, &identity, 0);
+        /* no password: the caller's own credentials */
+        status = RpcBindingSetAuthInfoW(binding, NULL, level, svc, password ? &identity : NULL, 0);
         ok(status == RPC_S_OK, "RpcBindingSetAuthInfo: %ld\n", (long)status);
     }
     return binding;
+}
+
+static RPC_BINDING_HANDLE make_binding(const char *address, const char *port, ULONG level, const WCHAR *password)
+{
+    return make_binding_svc(address, port, level, RPC_C_AUTHN_WINNT, password);
 }
 
 /* the server's counts of an interface, through the control interface (it serves any caller) */
@@ -367,6 +407,81 @@ static void test_caller(const char *address, const char *port, ULONG level)
     }
 }
 
+/* Negotiate, an explicit account and the caller's own credentials, at each level, to an interface without
+ * RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH and to one with a callback */
+static void test_negotiate(const char *address, const char *port)
+{
+    static const ULONG levels[] = { RPC_C_AUTHN_LEVEL_CONNECT, RPC_C_AUTHN_LEVEL_PKT_INTEGRITY,
+                                    RPC_C_AUTHN_LEVEL_PKT_PRIVACY };
+    static const int ifs[] = { IF_PLAIN, IF_CB_ALLOW };
+    WCHAR me[64];
+    DWORD n = ARRAYSIZE(me);
+    BOOL me_is_test_user;
+    RPC_BINDING_HANDLE binding;
+    RPC_STATUS status;
+    int own, l, k, result, last;
+
+    me[0] = 0;
+    GetUserNameW(me, &n);
+    me_is_test_user = !_wcsicmp(me, TEST_USER);
+    for (own = 0; own < 2; own++)
+    {
+        for (l = 0; l < ARRAYSIZE(levels); l++)
+        {
+            if (own && g_remote && !me_is_test_user)
+            {
+                skip("own credentials of %ls do not reach a server on another machine\n", me);
+                break;
+            }
+            for (k = 0; k < ARRAYSIZE(ifs); k++)
+            {
+                binding = make_binding_svc(address, port, levels[l], RPC_C_AUTHN_GSS_NEGOTIATE, own ? NULL : TEST_PASSWORD);
+                status = do_call(binding, ifs[k], 0, 0, &result);
+                RpcBindingFree(&binding);
+                ok(status == RPC_S_OK, "%s Negotiate %s level %lu %s: status %lu\n", address,
+                   own ? "own credentials" : "explicit account", levels[l], if_defs[ifs[k]].name, (unsigned long)status);
+                if (status != RPC_S_OK)
+                    continue;
+#ifndef __REACTOS__
+                /* measured on Windows 10: SPNEGO to a server on the same machine raises the connect level to integrity */
+                if (own && levels[l] == RPC_C_AUTHN_LEVEL_CONNECT && result == ifs[k] * 100 + RPC_C_AUTHN_LEVEL_PKT_INTEGRITY)
+                    result = ifs[k] * 100 + (int)levels[l];
+#endif
+                ok(result == ifs[k] * 100 + (int)levels[l], "%s Negotiate %s level %lu %s: answer %d\n", address,
+                   own ? "own credentials" : "explicit account", levels[l], if_defs[ifs[k]].name, result);
+                last = server_counts(address, port, 0, OP_LAST);
+                /* measured on Windows 10: the server reports NTLMSSP (10) for every Negotiate call, by name or by IP */
+                ok(last / 10 == RPC_C_AUTHN_WINNT, "%s Negotiate %s level %lu: the server saw service %d\n",
+                   address, own ? "own credentials" : "explicit account", levels[l], last / 10);
+                /* the server impersonated the test account when that was the caller */
+                ok(last % 10 == ((own && !me_is_test_user) ? 0 : 1),
+                   "%s Negotiate %s level %lu: impersonation of the test account %d (caller %ls)\n", address,
+                   own ? "own credentials" : "explicit account", levels[l], last % 10, me);
+            }
+        }
+    }
+}
+
+/* wait until the server answers (it may still be starting on another machine) */
+static BOOL wait_for_server(const char *address, const char *port, int seconds)
+{
+    RPC_BINDING_HANDLE binding;
+    int result, i;
+
+    for (i = 0; i < seconds; i += 5)
+    {
+        binding = make_binding(address, port, 0, NULL);
+        if (do_call(binding, IF_CONTROL, OP_COUNTS, 0, &result) == RPC_S_OK)
+        {
+            RpcBindingFree(&binding);
+            return TRUE;
+        }
+        RpcBindingFree(&binding);
+        Sleep(5000);
+    }
+    return FALSE;
+}
+
 static void test_client(const char *address, const char *port)
 {
     RPC_BINDING_HANDLE binding;
@@ -377,6 +492,7 @@ static void test_client(const char *address, const char *port)
     test_caller(address, port, 0);
     test_caller(address, port, RPC_C_AUTHN_LEVEL_CONNECT);
     test_caller(address, port, RPC_C_AUTHN_LEVEL_PKT_INTEGRITY);
+    test_negotiate(address, port);
 
     /* without authentication the callback is asked for every call on the connection */
     before = server_counts(address, port, IF_NOAUTH, OP_COUNTS);
@@ -466,9 +582,20 @@ START_TEST(TcpNoAuth)
     if (peer)
     {
         const char *peer_port = getenv("RPCRT4_TCPNOAUTH_PORT");
+        const char *wait = getenv("RPCRT4_TCPNOAUTH_WAIT");
+        const char *domain = getenv("RPCRT4_TCPNOAUTH_DOMAIN");
 
+        if (wait && !wait_for_server(peer, peer_port ? peer_port : "49710", atoi(wait)))
+        {
+            ok(0, "the server at %s does not answer\n", peer);
+            return;
+        }
+        g_remote = TRUE;
+        if (domain)
+            MultiByteToWideChar(CP_ACP, 0, domain, -1, g_domain, ARRAYSIZE(g_domain));
         test_client(peer, peer_port ? peer_port : "49710");
-        quit_server(peer, peer_port ? peer_port : "49710");
+        if (!getenv("RPCRT4_TCPNOAUTH_NOQUIT"))
+            quit_server(peer, peer_port ? peer_port : "49710");
         return;
     }
 

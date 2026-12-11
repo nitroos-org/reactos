@@ -179,7 +179,8 @@ done:
  *
  * Deliberate differences from Windows (on malformed input only; listed in the evidence): no indefinite-length
  * tokens, no reassembly of the server's tokens on the client side, a truncated hint is ignored.
- * ISC_REQ_USE_DCE_STYLE without a hint keeps raw NTLM: rpcrt4 has no alter_context leg for a fourth token.
+ * ISC_REQ_USE_DCE_STYLE is SPNEGO in four legs as well (Windows does the same, measured); rpcrt4 sends the third
+ * token in alter_context and takes the fourth from alter_context_resp.
  */
 
 #define NEGO_CONTEXT_MAGIC  0x4f47454e  /* 'NEGO' */
@@ -509,6 +510,32 @@ static BOOL nego_is_raw_ntlm(const BYTE *tok, ULONG len)
     return len >= sizeof(sig) && !memcmp(tok, sig, sizeof(sig));
 }
 
+/* The measured choice of Windows' package for the caller's own credentials without a hint (orameas15 S1): SPNEGO for no
+ * target name or "host/<this machine>", raw NTLM for every other target measured (another machine's host/ or RPCSS/ name,
+ * a bare name of either machine, an IP literal). Not measured: other service names with this machine's name (cifs/<this
+ * machine>, cifs/localhost): they keep SPNEGO, as before. This is the measured outcome only. */
+static BOOL nego_target_is_local(const SEC_WCHAR *target)
+{
+    static const COMPUTER_NAME_FORMAT formats[] = { ComputerNameNetBIOS, ComputerNameDnsHostname, ComputerNameDnsFullyQualified };
+    const WCHAR *slash, *end;
+    unsigned int i, len;
+
+    if (!target || !*target) return TRUE;
+    slash = wcschr(target, L'/');
+    if (!slash) return FALSE;  /* a bare name or address of this or another machine */
+    slash++;
+    end = wcschr(slash, L'/');
+    len = end ? (unsigned int)(end - slash) : lstrlenW(slash);
+    if (len == 9 && !_wcsnicmp(slash, L"localhost", 9)) return TRUE;
+    for (i = 0; i < ARRAYSIZE(formats); i++)
+    {
+        WCHAR name[256];
+        DWORD size = ARRAYSIZE(name);
+        if (GetComputerNameExW(formats[i], name, &size) && lstrlenW(name) == (int)len && !_wcsnicmp(name, slash, len)) return TRUE;
+    }
+    return FALSE;
+}
+
 /***********************************************************************
  * client
  */
@@ -553,9 +580,9 @@ static SECURITY_STATUS nego_client_first(PCredHandle phCredential, SEC_WCHAR *ps
         else
             TRACE("the input is not a NegTokenInit: ignored\n");
     }
-    /* without a hint, as Windows: SPNEGO for the caller's own credentials, raw NTLM for explicit ones; and raw NTLM
-     * for DCE style (rpcrt4 completes a three-leg exchange only) */
-    if (!use_spnego && !ntlm_CredentialsHaveIdentity(phCredential) && !(fContextReq & ISC_REQ_USE_DCE_STYLE))
+    /* without a hint, as Windows: SPNEGO for the caller's own credentials, raw NTLM for explicit ones; DCE style
+     * too (rpcrt4 carries the fourth token in alter_context / alter_context_resp) */
+    if (!use_spnego && !ntlm_CredentialsHaveIdentity(phCredential) && nego_target_is_local(pszTargetName))
         use_spnego = TRUE;
 
     ctx = nego_new_context(FALSE);

@@ -19,7 +19,7 @@
  */
 
 #include "initguid.h"
-#include "private.h"
+#include "http.h"
 
 #include "wine/debug.h"
 
@@ -93,6 +93,11 @@ HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **fa
     else if (is_class( classid, RuntimeClass_Windows_Data_Json_JsonObject )) found = json_object_factory;
     else if (is_class( classid, RuntimeClass_Windows_Data_Json_JsonValue )) found = json_value_factory;
     else if (is_class( classid, RuntimeClass_Windows_Data_Json_JsonError )) found = json_error_factory;
+
+    else if (is_class( classid, L"Windows.Web.Http.HttpClient" )) found = http_client_factory_iface;
+    else if (is_class( classid, L"Windows.Web.Http.HttpMethod" )) found = http_method_factory_iface;
+    else if (is_class( classid, L"Windows.Web.Http.HttpRequestMessage" )) found = http_request_factory_iface;
+    else if (is_class( classid, L"Windows.Web.Http.HttpStringContent" )) found = http_string_content_factory_iface;
 
     if (!found) return CLASS_E_CLASSNOTAVAILABLE;
     IActivationFactory_QueryInterface( found, &IID_IActivationFactory, (void **)factory );

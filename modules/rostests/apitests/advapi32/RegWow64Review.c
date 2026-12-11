@@ -228,12 +228,55 @@ static const struct { PCWSTR Path; BOOL Shared; } Matrix[] = {
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\PoliciesSibling", FALSE},
 };
 
+/* The shortest ancestor of Prefix (inclusive) that does not exist yet in the
+ * given view; empty when the whole path exists. The matrix creates the parent
+ * chain of its leaf and has to take the part it created away again, or a later
+ * test that needs a clean shared boundary (RegWow64SharedCreate) fails. */
+static void FirstAbsent(HKEY root, PCWSTR prefix, REGSAM view, WCHAR *absent)
+{
+    WCHAR part[300];
+    HKEY key;
+    size_t i, len = wcslen(prefix);
+    absent[0] = 0;
+    for (i = 1; i <= len; ++i)
+    {
+        if (prefix[i] != L'\\' && prefix[i] != 0) continue;
+        memcpy(part, prefix, i * sizeof(WCHAR));
+        part[i] = 0;
+        if (RegOpenKeyExW(root, part, 0, KEY_READ | view, &key) == ERROR_SUCCESS)
+        {
+            RegCloseKey(key);
+            continue;
+        }
+        wcscpy(absent, part);
+        return;
+    }
+}
+
+/* Delete Prefix and its parents up to and including Absent (empty keys only). */
+static void RemoveChain(HKEY root, PCWSTR prefix, REGSAM view, PCWSTR absent)
+{
+    WCHAR part[300];
+    size_t min = wcslen(absent);
+    wcscpy(part, prefix);
+    if (!min) return;
+    for (;;)
+    {
+        WCHAR *slash;
+        if (wcslen(part) < min) break;
+        RegDeleteKeyExW(root, part, view, 0);
+        slash = wcsrchr(part, L'\\');
+        if (!slash) break;
+        *slash = 0;
+    }
+}
+
 START_TEST(RegWow64Matrix)
 {
     SYSTEM_INFO native;
     BOOL wow64 = FALSE;
     DWORD i, view, which;
-    WCHAR path[300], leaf[80];
+    WCHAR path[300], leaf[80], absent64[300], absent32[300], physical[300];
     HKEY key[2], parent, opened, root, software32;
     LONG error;
     BOOL shared;
@@ -251,6 +294,13 @@ START_TEST(RegWow64Matrix)
         shared = Matrix[i].Shared || native.wProcessorArchitecture != PROCESSOR_ARCHITECTURE_AMD64;
         trace("matrix root %lu %S shared=%u\n", which, prefix, shared);
         key[0] = key[1] = NULL;
+        FirstAbsent(root, prefix, KEY_WOW64_64KEY, absent64);
+        absent32[0] = 0;
+        if (!which && !shared && !wcsncmp(prefix, L"Software", 8))
+        {
+            _snwprintf(physical, _countof(physical), L"Software\\Wow6432Node%ls", prefix + 8);
+            FirstAbsent(root, physical, KEY_WOW64_64KEY, absent32);
+        }
         for (view = 0; view < 2; ++view)
         {
             error = RegCreateKeyExW(root, prefix, 0, NULL, 0, KEY_ALL_ACCESS | KEY_WOW64_64KEY, NULL, &parent, NULL);
@@ -307,6 +357,8 @@ START_TEST(RegWow64Matrix)
         for (view = 0; view < 2; ++view) if (key[view]) RegCloseKey(key[view]);
         RegDeleteKeyExW(root, path, KEY_WOW64_32KEY, 0);
         if (!shared) RegDeleteKeyExW(root, path, KEY_WOW64_64KEY, 0);
+        RemoveChain(root, prefix, KEY_WOW64_64KEY, absent64);
+        if (absent32[0]) RemoveChain(root, physical, KEY_WOW64_64KEY, absent32);
     }
 }
 

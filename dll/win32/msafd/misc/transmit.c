@@ -39,6 +39,8 @@
 
 #include <msafd.h>
 
+#include <pseh/pseh2.h>
+
 #define TF_DEFAULT_SEND     0x10000
 #define TF_MAX_SEND         0x100000
 #define TF_KNOWN_FLAGS      (TF_DISCONNECT | TF_REUSE_SOCKET | TF_WRITE_BEHIND | \
@@ -204,28 +206,38 @@ TfSetNoDelay(
     _In_ PTF_REQUEST Request,
     _In_ BOOLEAN Enable)
 {
-    PSOCKET_INFORMATION Socket;
+    PSOCKET_INFORMATION Socket = NULL;
     BOOLEAN Value = Enable;
 
     EnterCriticalSection(&TransmitLock);
-    if (!Request->Cancelled && Request->Original != INVALID_SOCKET)
+    _SEH2_TRY
     {
-        Socket = GetSocketStructure(Request->Original);
-        if (Socket && Socket->HelperData && Socket->HelperContext &&
-            Socket->SharedData->SocketType == SOCK_STREAM && !Socket->SharedData->TcpNoDelay)
+        if (!Request->Cancelled && Request->Original != INVALID_SOCKET)
         {
-            Socket->HelperData->WSHSetSocketInformation(Socket->HelperContext,
-                                                        Socket->Handle,
-                                                        Socket->TdiAddressHandle,
-                                                        Socket->TdiConnectionHandle,
-                                                        IPPROTO_TCP,
-                                                        TCP_NODELAY,
-                                                        (PCHAR)&Value,
-                                                        sizeof(Value));
-            Request->NoDelaySet = Enable;
+            Socket = GetSocketStructure(Request->Original);
+            if (Socket && Socket->HelperData && Socket->HelperContext &&
+                Socket->SharedData->SocketType == SOCK_STREAM && !Socket->SharedData->TcpNoDelay)
+            {
+                Socket->HelperData->WSHSetSocketInformation(Socket->HelperContext,
+                                                            Socket->Handle,
+                                                            Socket->TdiAddressHandle,
+                                                            Socket->TdiConnectionHandle,
+                                                            IPPROTO_TCP,
+                                                            TCP_NODELAY,
+                                                            (PCHAR)&Value,
+                                                            sizeof(Value));
+                Request->NoDelaySet = Enable;
+            }
         }
     }
-    LeaveCriticalSection(&TransmitLock);
+    _SEH2_FINALLY
+    {
+        /* The lock and the reference are given back on every way out (the helper is called under the lock) */
+        if (Socket)
+            MsafdReleaseSocket(Socket);
+        LeaveCriticalSection(&TransmitLock);
+    }
+    _SEH2_END;
 }
 
 static
@@ -413,6 +425,7 @@ TfTransfer(
                 {
                     Socket->SharedData->SendShutdown = TRUE;
                     Socket->SharedData->ReceiveShutdown = TRUE;
+                    MsafdReleaseSocket(Socket);
                 }
             }
             LeaveCriticalSection(&TransmitLock);
@@ -639,27 +652,29 @@ TfStart(
         goto fail;
     }
 
+    Error = NO_ERROR;
+
     /* Only a stream (or sequenced packet) socket: the others have no connection to transmit on */
     if (Socket->SharedData->SocketType != SOCK_STREAM && Socket->SharedData->SocketType != SOCK_SEQPACKET)
     {
         Error = WSAENOTCONN;
-        goto fail;
     }
-
-    if (Socket->SharedData->SendShutdown)
+    else if (Socket->SharedData->SendShutdown)
     {
         /* Disconnected (by TF_DISCONNECT, or shutdown of both directions): not connected any more */
         Error = Socket->SharedData->ReceiveShutdown ? WSAENOTCONN : WSAESHUTDOWN;
-        goto fail;
     }
-
     /* Nothing to send is still a request on a connection (an AcceptEx socket not yet updated is not
      * refused when there is data: AFD decides) */
-    if (Count == 0 && Socket->SharedData->State != SocketConnected)
+    else if (Count == 0 && Socket->SharedData->State != SocketConnected)
     {
         Error = WSAENOTCONN;
-        goto fail;
     }
+
+    /* The request works on the handle (a duplicate of it), not on the socket structure */
+    MsafdReleaseSocket(Socket);
+    if (Error != NO_ERROR)
+        goto fail;
 
     Request = HeapAlloc(GlobalHeap, HEAP_ZERO_MEMORY, sizeof(*Request) + Count * sizeof(TF_ELEMENT));
     if (!Request)

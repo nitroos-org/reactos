@@ -53,6 +53,7 @@ extern IActivationFactory *json_array_factory;
 extern IActivationFactory *json_object_factory;
 extern IActivationFactory *json_value_factory;
 extern IActivationFactory *json_error_factory;
+extern IActivationFactory *http_client_factory_iface;
 
 HRESULT json_parse( HSTRING string, IJsonValue **value );
 

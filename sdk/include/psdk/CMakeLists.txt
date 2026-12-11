@@ -230,6 +230,7 @@ list(APPEND SOURCE
     windows.ui.core.idl
     windows.ui.idl
     windows.ui.input.idl
+    windows.web.http.idl
     windowscontracts.idl
     winsxs.idl
     wmcodecdsp.idl

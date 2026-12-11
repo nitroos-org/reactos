@@ -427,6 +427,7 @@ typedef struct tagMSIPACKAGE
     struct list filepatches;
     struct list tempfiles;
     struct list rollback_files;
+    WCHAR *rollback_dir;
     struct list folders;
     struct list binaries;
     struct list cabinet_streams;

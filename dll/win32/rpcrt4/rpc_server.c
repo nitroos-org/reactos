@@ -368,6 +368,111 @@ static RPC_STATUS process_bind_packet(RpcConnection *conn, RpcPktBindHdr *hdr,
     return status;
 }
 
+/* An alter_context is taken as the next leg of the authentication exchange the bind began (SPNEGO sends the
+ * AUTHENTICATE and its mechListMIC in it, and the reply carries the server's last token). Everything in it comes from
+ * the client: it is accepted only on a bound connection whose exchange is still going on, with the service, level and
+ * context id of the bind, and for the interface the connection is bound to. Anything else ends the connection. */
+static RPC_STATUS process_alter_context_packet(RpcConnection *conn, RpcPktBindHdr *hdr, RPC_MESSAGE *msg,
+                                               unsigned char *auth_data, ULONG auth_length)
+{
+    const RpcAuthVerifier *verifier = (const RpcAuthVerifier *)auth_data;
+    RpcContextElement *ctxt_elem;
+    RpcResult *results;
+    RpcPktHdr *response;
+    unsigned char *auth_data_out = NULL;
+    ULONG auth_length_out = 0, pos, i;
+    RPC_STATUS status;
+
+    if (UuidIsNil(&conn->ActiveInterface.SyntaxGUID, &status) || !conn->server_binding ||
+        !conn->server_binding->Assoc || !auth_length || !auth_data || !conn->AuthInfo ||
+        !SecIsValidHandle(&conn->ctx) || conn->auth_complete)
+    {
+        WARN("alter_context outside of an authentication exchange\n");
+        return RPC_S_PROTOCOL_ERROR;
+    }
+    if (verifier->auth_type != rpcrt4_wire_authn_svc(conn) || verifier->auth_level != conn->AuthInfo->AuthnLevel ||
+        verifier->auth_context_id != conn->auth_context_id)
+    {
+        WARN("alter_context of another authentication (service %u level %u context %u)\n", verifier->auth_type,
+             verifier->auth_level, verifier->auth_context_id);
+        return RPC_S_PROTOCOL_ERROR;
+    }
+
+    /* the presentation contexts, each wholly inside the data */
+    if (!hdr->num_elements)
+        return RPC_S_PROTOCOL_ERROR;
+    for (i = 0, pos = 0; i < hdr->num_elements; i++)
+    {
+        if (msg->BufferLength < pos || msg->BufferLength - pos < FIELD_OFFSET(RpcContextElement, transfer_syntaxes[0]))
+            return RPC_S_PROTOCOL_ERROR;
+        ctxt_elem = (RpcContextElement *)((unsigned char *)msg->Buffer + pos);
+        if (msg->BufferLength - pos < FIELD_OFFSET(RpcContextElement, transfer_syntaxes[ctxt_elem->num_syntaxes]))
+            return RPC_S_PROTOCOL_ERROR;
+        pos += FIELD_OFFSET(RpcContextElement, transfer_syntaxes[ctxt_elem->num_syntaxes]);
+    }
+
+    results = calloc(hdr->num_elements, sizeof(*results));
+    if (!results)
+        return RPC_S_OUT_OF_RESOURCES;
+    for (i = 0, pos = 0; i < hdr->num_elements; i++)
+    {
+        RpcServerInterface *sif = NULL;
+        unsigned int j;
+
+        ctxt_elem = (RpcContextElement *)((unsigned char *)msg->Buffer + pos);
+        pos += FIELD_OFFSET(RpcContextElement, transfer_syntaxes[ctxt_elem->num_syntaxes]);
+        results[i].result = RESULT_PROVIDER_REJECTION;
+        results[i].reason = REASON_ABSTRACT_SYNTAX_NOT_SUPPORTED;
+        /* only the interface of the bind: this connection serves one */
+        if (memcmp(&ctxt_elem->abstract_syntax, &conn->ActiveInterface, sizeof(conn->ActiveInterface)))
+            continue;
+        for (j = 0; !sif && j < ctxt_elem->num_syntaxes; j++)
+        {
+            sif = RPCRT4_find_interface(NULL, &ctxt_elem->abstract_syntax, &ctxt_elem->transfer_syntaxes[j], FALSE);
+            if (sif)
+            {
+                RPCRT4_release_server_interface(sif);
+                results[i].result = RESULT_ACCEPT;
+                results[i].reason = REASON_NONE;
+                results[i].transfer_syntax = ctxt_elem->transfer_syntaxes[j];
+            }
+        }
+        if (!sif)
+            results[i].reason = REASON_TRANSFER_SYNTAXES_NOT_SUPPORTED;
+    }
+
+    status = RPCRT4_ServerConnectionAuth(conn, FALSE, (RpcAuthVerifier *)auth_data, auth_length, &auth_data_out,
+                                         &auth_length_out);
+    if (status == RPC_S_OK && !auth_length_out)
+    {
+        /* the reply carries the next token; a package with nothing to say here is not one that takes this leg */
+        WARN("no token for alter_context_resp\n");
+        status = RPC_S_PROTOCOL_ERROR;
+    }
+    if (status != RPC_S_OK)
+    {
+        free(auth_data_out);
+        free(results);
+        return status;
+    }
+
+    response = RPCRT4_BuildBindAckHeader(NDR_LOCAL_DATA_REPRESENTATION, RPC_MAX_PACKET_SIZE, RPC_MAX_PACKET_SIZE,
+                                         conn->server_binding->Assoc->assoc_group_id, "", hdr->num_elements, results);
+    free(results);
+    if (!response)
+    {
+        free(auth_data_out);
+        return RPC_S_OUT_OF_RESOURCES;
+    }
+    response->common.ptype = PKT_ALTER_CONTEXT_RESP;
+    /* the answer carries the call id of the alter_context, as a bind_ack carries the bind's */
+    response->common.call_id = hdr->common.call_id;
+    status = RPCRT4_SendWithAuth(conn, response, NULL, 0, auth_data_out, auth_length_out);
+    free(response);
+    free(auth_data_out);
+    return status;
+}
+
 
 /* Enforce what the interface was registered with, as Windows 10 does for a call that reaches it (measured on the
  * oracle, evidence/rpcverify-20261110):
@@ -398,6 +503,14 @@ static RPC_STATUS check_interface_access(RpcConnection *conn, RpcServerInterface
   if ((sif->Flags & RPC_IF_ALLOW_LOCAL_ONLY) && !RPCRT4_IsLocalClient(conn))
   {
     WARN("remote client refused by a local-only interface %s\n", debugstr_guid(&sif->If->InterfaceId.SyntaxGUID));
+    return RPC_S_ACCESS_DENIED;
+  }
+  /* A caller whose security exchange is still going on (SPNEGO completes in an alter_context after the bind) is not yet
+   * authenticated, and it is not a caller without authentication either: it is refused until the exchange is complete
+   * (as the receive path already does for a request), and served as authenticated once it is. */
+  if (conn->AuthInfo && SecIsValidHandle(&conn->AuthInfo->cred) && !conn->auth_complete)
+  {
+    WARN("call before the end of the security exchange refused by %s\n", debugstr_guid(&sif->If->InterfaceId.SyntaxGUID));
     return RPC_S_ACCESS_DENIED;
   }
   /* a caller that set no authentication over a named pipe or TCP: the verdict is not kept (Windows asks for every call) */
@@ -724,6 +837,12 @@ static DWORD CALLBACK RPCRT4_io_thread(LPVOID the_arg)
 
       status = process_auth3_packet(conn, &hdr->common, msg, auth_data,
                                     auth_length);
+      break;
+
+    case PKT_ALTER_CONTEXT:
+      TRACE("got alter_context packet\n");
+
+      status = process_alter_context_packet(conn, &hdr->bind, msg, auth_data, auth_length);
       break;
     default:
       FIXME("unhandled packet type %u\n", hdr->common.ptype);
