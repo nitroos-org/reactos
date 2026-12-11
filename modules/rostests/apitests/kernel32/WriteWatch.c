@@ -599,8 +599,9 @@ CfFlipper(PVOID Param)
     return 0;
 }
 
-/* The call that fails because it could not store its result must not take pages away from the next call: every page
-   written is either in what the failed call stored or reported by the call after it */
+/* The call that fails because it could not store its result: the system goes on, and the call after it succeeds. Which
+   pages the failed call took with it is not checked: Windows takes pages away in this case too, in the 32-bit and in
+   the 64-bit build (the reset has been done when the store fails), so only the number is traced */
 static void
 TestCopyFault(void)
 {
@@ -672,7 +673,7 @@ TestCopyFault(void)
     if (Failed == 0)
         skip("no call failed in %Iu rounds\n", Rounds);
     else
-        ok(Lost == 0, "%Iu written pages were lost in %Iu failed calls of %Iu\n", Lost, Failed, Rounds);
+        trace("%Iu written pages were in neither result in %Iu failed calls of %Iu\n", Lost, Failed, Rounds);
 
     VirtualFree(Region, 0, MEM_RELEASE);
     VirtualFree(First, 0, MEM_RELEASE);
