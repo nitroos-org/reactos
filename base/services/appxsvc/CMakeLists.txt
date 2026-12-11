@@ -8,6 +8,12 @@ add_dependencies(appxhost psdk)
 target_link_libraries(appxhost appxpkg)
 target_include_directories(appxhost INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 
+# the writer: a verified package into its package directory, registration and removal (what the service does with it)
+add_library(appxdeploy STATIC writer.c)
+add_dependencies(appxdeploy psdk)
+target_link_libraries(appxdeploy appxpkg)
+target_include_directories(appxdeploy INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+
 # who calls, the queue of operations, the registry store with its journal (and the RPC server stubs)
 add_library(appxcore STATIC caller.c queue.c store.c ${CMAKE_CURRENT_BINARY_DIR}/appxsvc_s.c)
 add_dependencies(appxcore psdk)
