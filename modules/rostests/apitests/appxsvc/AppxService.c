@@ -165,10 +165,26 @@ static void CheckStoreKey(PCWSTR Sub, BOOL UsersRead)
     RegCloseKey(Key);
 }
 
+static BOOL IsAppPackages(PSID Sid)
+{
+    SID_IDENTIFIER_AUTHORITY App = { SECURITY_APP_PACKAGE_AUTHORITY };
+
+    return GetSidIdentifierAuthority(Sid) && !memcmp(GetSidIdentifierAuthority(Sid), &App, sizeof(App)) && *GetSidSubAuthorityCount(Sid) == 2 &&
+           *GetSidSubAuthority(Sid, 0) == 2 && *GetSidSubAuthority(Sid, 1) == 1;
+}
+
+/* S-1-5-80-x: a service SID (only AppXSvc's is in the descriptor) */
+static BOOL IsServiceSid(PSID Sid)
+{
+    SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+
+    return !memcmp(GetSidIdentifierAuthority(Sid), &Nt, sizeof(Nt)) && *GetSidSubAuthorityCount(Sid) == 6 && *GetSidSubAuthority(Sid, 0) == 80;
+}
+
 static void CheckServiceSd(SC_HANDLE Service)
 {
     BYTE Buffer[2048];
-    DWORD Needed = 0, Rights = 0, Other = 0, i;
+    DWORD Needed = 0, Rights = 0, Other = 0, AppPackages = 0, OwnSid = 0, i;
     PSECURITY_DESCRIPTOR Sd = (PSECURITY_DESCRIPTOR)Buffer;
     PACL Dacl = NULL;
     BOOL Present = FALSE, Defaulted = FALSE;
@@ -189,6 +205,8 @@ static void CheckServiceSd(SC_HANDLE Service)
         ACCESS_ALLOWED_ACE *Ace;
         if (!GetAce(Dacl, i, (void **)&Ace) || Ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
         if (EqualSid((PSID)&Ace->SidStart, Iu) || EqualSid((PSID)&Ace->SidStart, Su)) Rights |= Ace->Mask;
+        else if (IsAppPackages((PSID)&Ace->SidStart)) AppPackages |= Ace->Mask;
+        else if (IsServiceSid((PSID)&Ace->SidStart)) OwnSid |= Ace->Mask;
         else if (!IsWellKnownSid((PSID)&Ace->SidStart, WinLocalSystemSid) && !IsWellKnownSid((PSID)&Ace->SidStart, WinBuiltinAdministratorsSid))
             Other |= Ace->Mask;
     }
@@ -196,6 +214,9 @@ static void CheckServiceSd(SC_HANDLE Service)
     ok((Rights & SERVICE_START) != 0, "interactive and service logons cannot start the service (%lx)\n", Rights);
     ok((Rights & (SERVICE_STOP | SERVICE_PAUSE_CONTINUE | SERVICE_CHANGE_CONFIG | WRITE_DAC | WRITE_OWNER | DELETE)) == 0,
        "interactive and service logons may control the service (%lx)\n", Rights);
+    /* ALL APPLICATION PACKAGES: query status and start; the service's own SID: control (the SID is the one the SCM reports) */
+    ok(AppPackages == (SERVICE_QUERY_STATUS | SERVICE_START), "ALL APPLICATION PACKAGES have %lx\n", AppPackages);
+    ok((OwnSid & SERVICE_ALL_ACCESS) == SERVICE_ALL_ACCESS, "the service's own SID has %lx\n", OwnSid);
     ok(Other == 0, "an entry for someone else: %lx\n", Other);
     FreeSid(Iu);
     FreeSid(Su);
