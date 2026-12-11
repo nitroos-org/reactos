@@ -352,6 +352,7 @@ enum wire_case
     W_NTLM_LEG,     /* raw NTLM (explicit credentials): its last token sent in an alter_context, which needs no reply */
     W_MID_REQUEST,  /* a request after the bind_ack, before the alter_context that completes the exchange */
     W_DONE_REQUEST, /* a request after the fourth leg: an authenticated call */
+    W_KERBEROS_BIND, /* a bind naming Kerberos, which the server did not register, with a Negotiate token */
 };
 
 static SEC_WINNT_AUTH_IDENTITY_W *g_identity;
@@ -439,9 +440,18 @@ static void wire(enum wire_case c, const char *row, BOOL tcp)
     }
 
     pdu_len = build_pdu(pdu, PKT_BIND, c == W_REJECTED_BIND ? &other_if : &server_if.InterfaceId.SyntaxGUID,
-                        RPC_C_AUTHN_GSS_NEGOTIATE, RPC_C_AUTHN_LEVEL_CONNECT, 0, tok, tok_len);
+                        c == W_KERBEROS_BIND ? RPC_C_AUTHN_GSS_KERBEROS : RPC_C_AUTHN_GSS_NEGOTIATE,
+                        RPC_C_AUTHN_LEVEL_CONNECT, 0, tok, tok_len);
     ok(send_pdu(&ch, pdu, pdu_len), "%s: send of the bind failed\n", name);
     type = recv_pdu(&ch, pdu, &len);
+    if (c == W_KERBEROS_BIND)
+    {
+        /* the server registered Negotiate and NTLM only: a bind naming Kerberos is refused, even with a token that
+         * Negotiate would take (only NTLMSSP, the service a Negotiate client names when it goes to NTLM, is taken by
+         * Negotiate when no package is registered for it) */
+        ok(type != PKT_BIND_ACK, "%s: a bind naming a service the server did not register was accepted\n", name);
+        goto done;
+    }
     ok(type == PKT_BIND_ACK, "%s: no bind_ack (type %d)\n", name, type);
     if (type != PKT_BIND_ACK) goto done;
     in = pdu_token(pdu, len, &in_len);
@@ -701,6 +711,7 @@ START_TEST(negotiate_auth)
         wire(W_SYNTAXES, "alter_context with more transfer syntaxes than its data", t);
         wire(W_NO_ELEMENTS, "alter_context without a presentation context", t);
         wire(W_NTLM_LEG, "the last raw NTLM token in an alter_context", t);
+        wire(W_KERBEROS_BIND, "a bind naming a service the server did not register", t);
         wire(W_MID_REQUEST, "a request before the end of the exchange", t);
         wire(W_DONE_REQUEST, "a request after the fourth leg", t);
     }
