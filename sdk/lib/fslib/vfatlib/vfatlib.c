@@ -34,6 +34,11 @@
 
 #include "vfatlib.h"
 
+/* ExitStatus of a check that found errors and did not fix them (the same value NtfsChkdsk uses) */
+#ifndef NTFSCHK_STATUS_ERRORS
+#define NTFSCHK_STATUS_ERRORS ((NTSTATUS)0xE0000A03)
+#endif
+
 #define NDEBUG
 #include <debug.h>
 
@@ -504,10 +509,16 @@ VfatChkdsk(
 
     /* Close the volume. Changes that were written repaired it (a failed write ends the process);
      * changes that were not written mean that it is still corrupt. */
-    Status = (fs_close(FsCheckFlags & FSCHECK_READ_WRITE) == 0 || (FsCheckFlags & FSCHECK_READ_WRITE)) ?
-             STATUS_SUCCESS : STATUS_DISK_CORRUPT_ERROR;
-    *ExitStatus = (ULONG)Status;
-    return (Status == STATUS_SUCCESS);
+    if (fs_close(FsCheckFlags & FSCHECK_READ_WRITE) != 0 && !(FsCheckFlags & FSCHECK_READ_WRITE))
+    {
+        /* A read-only check that found errors is a finished check with a report (the text and the statistics
+         * are printed), not a failure to check: the caller ends with its "errors found, not fixed" result */
+        *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
+        return FALSE;
+    }
+
+    *ExitStatus = (ULONG)STATUS_SUCCESS;
+    return TRUE;
 }
 
 /* EOF */
