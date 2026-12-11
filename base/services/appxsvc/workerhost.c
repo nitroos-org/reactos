@@ -33,6 +33,39 @@ typedef VOID (WINAPI *DELETE_LIST)(LPPROC_THREAD_ATTRIBUTE_LIST);
 
 /* ---- the token ---- */
 
+/* What the worker token must never be: an administrator (the Administrators group enabled: the admin flag, which the kernel and
+ * drivers trust by itself) or SYSTEM (the user and the logon session). The service checks the token it made, before the worker is
+ * started; a deny-only Administrators group clears the flag and passes. */
+BOOL appxhost_token_is_safe(HANDLE worker_token)
+{
+    SID_IDENTIFIER_AUTHORITY nt = { SECURITY_NT_AUTHORITY };
+    PSID admins = NULL, system = NULL;
+    TOKEN_GROUPS *got = NULL;
+    TOKEN_USER *who = NULL;
+    BOOL safe = FALSE;
+    DWORD need = 0, k;
+
+    if (!AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins) ||
+        !AllocateAndInitializeSid(&nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &system))
+        goto done;
+    GetTokenInformation(worker_token, TokenGroups, NULL, 0, &need);
+    got = HeapAlloc(GetProcessHeap(), 0, need ? need : 1);
+    if (!got || !GetTokenInformation(worker_token, TokenGroups, got, need, &need)) goto done;
+    for (k = 0; k < got->GroupCount; k++)
+        if (EqualSid(got->Groups[k].Sid, admins) && (got->Groups[k].Attributes & SE_GROUP_ENABLED)) goto done;
+    need = 0;
+    GetTokenInformation(worker_token, TokenUser, NULL, 0, &need);
+    who = HeapAlloc(GetProcessHeap(), 0, need ? need : 1);
+    if (!who || !GetTokenInformation(worker_token, TokenUser, who, need, &need) || EqualSid(who->User.Sid, system)) goto done;
+    safe = TRUE;
+done:
+    HeapFree(GetProcessHeap(), 0, got);
+    HeapFree(GetProcessHeap(), 0, who);
+    if (admins) FreeSid(admins);
+    if (system) FreeSid(system);
+    return safe;
+}
+
 BOOL appxhost_make_token(HANDLE source, HANDLE *worker_token)
 {
     SID_IDENTIFIER_AUTHORITY world = { SECURITY_WORLD_SID_AUTHORITY }, nt = { SECURITY_NT_AUTHORITY };
@@ -78,17 +111,14 @@ BOOL appxhost_make_token(HANDLE source, HANDLE *worker_token)
 
     disable = HeapAlloc(GetProcessHeap(), 0, (groups->GroupCount + 1) * sizeof(*disable));
     if (!disable) { error = ERROR_OUTOFMEMORY; goto done; }
-    /* The worker is started from the SERVICE's token (the caller's is only an identification copy), which has no Users group,
-     * and the image is readable through Users, Administrators and SYSTEM only: Administrators stays ENABLED on the normal side so
-     * the image opens. It adds no access: a restricted token gets the intersection of the normal side and the restricting SIDs
-     * (Everyone, Users, RESTRICTED), so no object is open to the worker that is not open to those, and a write needs Medium
-     * integrity or above, which the label takes away. The user and every other group are deny-only. */
+    /* The user and every group except Everyone and Users are deny-only. The source is a LocalService logon (the caller makes it):
+     * no Administrators group at all, so no admin flag, and a user and a logon session that are no privileged identity. */
     disable[count].Sid = user->User.Sid;
     disable[count++].Attributes = 0;
     for (i = 0; i < groups->GroupCount; i++)
     {
         if (groups->Groups[i].Attributes & SE_GROUP_INTEGRITY) continue;
-        if (EqualSid(groups->Groups[i].Sid, everyone) || EqualSid(groups->Groups[i].Sid, users) || EqualSid(groups->Groups[i].Sid, admins)) continue;
+        if (EqualSid(groups->Groups[i].Sid, everyone) || EqualSid(groups->Groups[i].Sid, users)) continue;
         disable[count].Sid = groups->Groups[i].Sid;
         disable[count++].Attributes = 0;
     }

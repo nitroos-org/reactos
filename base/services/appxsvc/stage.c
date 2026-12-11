@@ -29,6 +29,7 @@
 #include "stage.h"
 
 WINBASEAPI BOOL WINAPI CancelSynchronousIo(HANDLE Thread);
+BOOL WINAPI LogonUserExExW(LPWSTR, LPWSTR, LPWSTR, DWORD, DWORD, PTOKEN_GROUPS, PHANDLE, PSID *, PVOID *, LPDWORD, PQUOTA_LIMITS);
 
 #ifndef TRUST_E_NOSIGNATURE
 #define TRUST_E_NOSIGNATURE ((HRESULT)0x800B0100L)
@@ -740,9 +741,13 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
     options.idle_ms = APPXHOST_IDLE_MS;
     options.total_ms = APPXHOST_TOTAL_MS;
     options.memory_limit = APPXHOST_MEMORY_LIMIT;
-    /* the worker's token is made from the service's own: the caller's token is only an identification copy */
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &self_token) ||
-        !appxhost_make_token(self_token, &worker_token))
+    /* The worker's token comes from a LocalService logon (as the SCM gets the token of a service account): no Administrators group and
+     * so no admin flag, a user and a logon session that are no privileged identity, BUILTIN\Users so the image opens. Not from the
+     * service's own token (SYSTEM: the admin flag, the identity and the logon session of SYSTEM) and not from the caller's, which is
+     * only an identification copy. (JOB_OBJECT_SECURITY_NO_ADMIN, asked by the reviewer, cannot be set: JobObjectSecurityLimitInformation is not implemented
+     * on this system, and the flag governs impersonation tokens, not the worker's own.) The worker runs in the service's session (0): the caller's session is no concern of the worker. */
+    if (!LogonUserExExW(L"LocalService", L"NT AUTHORITY", L"", LOGON32_LOGON_SERVICE, LOGON32_PROVIDER_DEFAULT, NULL, &self_token, NULL, NULL, NULL, NULL) ||
+        !appxhost_make_token(self_token, &worker_token) || !appxhost_token_is_safe(worker_token))
     {
         *extended = HRESULT_FROM_WIN32(GetLastError());
         if (self_token) CloseHandle(self_token);
