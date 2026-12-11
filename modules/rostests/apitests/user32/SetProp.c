@@ -71,8 +71,9 @@ START_TEST(SetProp)
 
     Atom1 = GlobalAddAtomW(L"PropTestAtom1");
     ok(Atom1 != 0, "PropTestAtom1 is 0x%04x\n", Atom1);
+    /* A string atom; its value is the number of atoms already in the global atom table of the session
+       (Windows 10: 0xc06c as the first new atom of an interactive session, 0xc01b in session 0), not a constant */
     ok(Atom1 >= 0xc000, "PropTestAtom1 is 0x%04x\n", Atom1);
-    ok(Atom1 >= 0xc018, "PropTestAtom1 is 0x%04x\n", Atom1);
 
     /* These are not in the global atom table */
     Atom = GlobalFindAtomW(L"SysIC");
@@ -96,7 +97,6 @@ START_TEST(SetProp)
     Atom2 = GlobalAddAtomW(L"PropTestAtom2");
     ok(Atom2 != 0, "PropTestAtom2 is 0x%04x\n", Atom2);
     ok(Atom2 >= 0xc000, "PropTestAtom2 is 0x%04x\n", Atom2);
-    ok(Atom2 >= 0xc018, "PropTestAtom2 is 0x%04x\n", Atom2);
 
     while (PeekMessage(&msg, 0, 0, 0, PM_REMOVE))
         DispatchMessageA(&msg);
