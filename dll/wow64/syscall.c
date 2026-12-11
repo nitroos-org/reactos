@@ -3848,6 +3848,15 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         case ProcessIoCounters: case ProcessTimes: case ProcessVmCounters: case ProcessDeviceMap:
         case ProcessImageFileName: case ProcessQuotaLimits:
             return QueryProcess32(H(0), a[1], a[2], a[3], a[4], Cleanup);
+        case 10: /* ProcessLdtInformation */
+            /* The statuses of these classes for a 32-bit program, measured on Windows Server 2022 */
+            return STATUS_NOT_IMPLEMENTED;
+        case 15: /* ProcessWorkingSetWatch */
+            return STATUS_UNSUCCESSFUL;
+        case 32: /* ProcessHandleTracing */
+            return STATUS_INVALID_PARAMETER;
+        case 35: /* ProcessTlsInformation */
+            return STATUS_INVALID_INFO_CLASS;
         default:
             /* A class that the native service itself does not have (no data comes back) is answered as Windows
              * answers it for a 32-bit program: STATUS_INVALID_INFO_CLASS, not STATUS_NOT_SUPPORTED */
