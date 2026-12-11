@@ -60,10 +60,13 @@ infinite_recursive(void)
     infinite_recursive();
 }
 
+static BOOLEAN RunsInThread;
+
 START_TEST(StackOverflow)
 {
     NTSTATUS Status;
     MEMORY_BASIC_INFORMATION MemoryBasicInfo;
+    BOOL Wow64 = FALSE, ThreeCommitted;
 
     /* Get the base of the stack */
     Status = NtQueryVirtualMemory(
@@ -81,11 +84,15 @@ START_TEST(StackOverflow)
     /* Check TEB attributes */
     ok_ptr(NtCurrentTeb()->DeallocationStack, StackAllocationBase);
     ok_ptr(NtCurrentTeb()->NtTib.StackBase, (PVOID)((ULONG_PTR)MemoryBasicInfo.BaseAddress + MemoryBasicInfo.RegionSize));
-#ifdef _WIN64
-    ok_ptr(NtCurrentTeb()->NtTib.StackLimit, (PVOID)((ULONG_PTR)MemoryBasicInfo.BaseAddress - 2 * PAGE_SIZE));
-#else
-    ok_ptr(NtCurrentTeb()->NtTib.StackLimit, (PVOID)((ULONG_PTR)MemoryBasicInfo.BaseAddress - PAGE_SIZE));
-#endif
+    /* The main thread starts with three committed pages and StackLimit at their base: on 64-bit Windows for a
+     * 64-bit and for a 32-bit program alike (the 32-bit one has two guard pages below, the 64-bit one three) */
+    IsWow64Process(GetCurrentProcess(), &Wow64);
+    /* (a thread other than the first has one committed page under WoW64: the old expectation holds for it) */
+    ThreeCommitted = (sizeof(PVOID) == 8) || (Wow64 && !RunsInThread);
+    if (ThreeCommitted)
+        ok_ptr(NtCurrentTeb()->NtTib.StackLimit, (PVOID)((ULONG_PTR)MemoryBasicInfo.BaseAddress - 2 * PAGE_SIZE));
+    else
+        ok_ptr(NtCurrentTeb()->NtTib.StackLimit, (PVOID)((ULONG_PTR)MemoryBasicInfo.BaseAddress - PAGE_SIZE));
     trace("Guaranteed stack size is %lu.\n", NtCurrentTeb()->GuaranteedStackBytes);
 
     /* Get its size */
@@ -117,11 +124,7 @@ START_TEST(StackOverflow)
     ok_ptr(MemoryBasicInfo.BaseAddress, NtCurrentTeb()->NtTib.StackLimit);
     ok_ptr(MemoryBasicInfo.AllocationBase, StackAllocationBase);
     ok_long(MemoryBasicInfo.AllocationProtect, PAGE_READWRITE);
-#ifdef _WIN64
-    ok_long(MemoryBasicInfo.RegionSize, 3 * PAGE_SIZE);
-#else
-    ok_long(MemoryBasicInfo.RegionSize, 2 * PAGE_SIZE);
-#endif
+    ok_long(MemoryBasicInfo.RegionSize, (ThreeCommitted ? 3 : 2) * PAGE_SIZE);
     ok_long(MemoryBasicInfo.State, MEM_COMMIT);
     ok_long(MemoryBasicInfo.Protect, PAGE_READWRITE);
     ok_long(MemoryBasicInfo.Type, MEM_PRIVATE);
@@ -205,6 +208,7 @@ static DWORD WINAPI StackOverflowThreadProc(PVOID Parameter)
 {
     UNREFERENCED_PARAMETER(Parameter);
     iteration = 0;
+    RunsInThread = TRUE;
     func_StackOverflow();
     return 0x50f;
 }
