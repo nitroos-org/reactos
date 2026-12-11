@@ -821,7 +821,7 @@ RPC_STATUS RPCRT4_SendWithAuth(RpcConnection *Connection, RpcPktHdr *Header,
     {
       RpcAuthVerifier *auth_hdr = (RpcAuthVerifier *)&pkt[Header->common.frag_len - alen];
 
-      auth_hdr->auth_type = Connection->AuthInfo->AuthnSvc;
+      auth_hdr->auth_type = rpcrt4_wire_authn_svc(Connection);
       auth_hdr->auth_level = Connection->AuthInfo->AuthnLevel;
       auth_hdr->auth_pad_length = auth_pad_len;
       auth_hdr->auth_reserved = 0;
@@ -1012,6 +1012,11 @@ RPC_STATUS RPCRT4_default_authorize(RpcConnection *conn, BOOL first_time,
       WARN("InitializeSecurityContext failed with error 0x%08lx\n", r);
       goto failed;
   }
+
+  /* Negotiate that chose raw NTLM (a target that is not this machine) goes on the wire as NTLMSSP, as on Windows */
+  if (!conn->server && first_time && conn->AuthInfo->AuthnSvc == RPC_C_AUTHN_GSS_NEGOTIATE &&
+      out.cbBuffer >= 8 && !memcmp(out.pvBuffer, "NTLMSSP", 8))
+      conn->wire_authn_svc = RPC_C_AUTHN_WINNT;
 
   TRACE("r = 0x%08lx, attr = 0x%08lx\n", r, conn->attr);
   continue_needed = ((r == SEC_I_CONTINUE_NEEDED) ||
@@ -1221,6 +1226,7 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
             CredHandle cred;
             TimeStamp exp;
             ULONG max_token;
+            ULONG wire_svc = 0;
 
             if (!strcmp(rpcrt4_conn_get_name(conn), "ncalrpc"))
             {
@@ -1243,8 +1249,17 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
                 }
             }
             else
+            {
                 status = RPCRT4_ServerGetRegisteredAuthInfo(
                     auth_data_in->auth_type, &cred, &exp, &max_token);
+                if (status == RPC_S_UNKNOWN_AUTHN_SERVICE && auth_data_in->auth_type == RPC_C_AUTHN_WINNT)
+                {
+                    /* a client that goes to NTLM through Negotiate names NTLMSSP on the wire: a server that
+                     * registered only Negotiate answers it with that package and reports NTLMSSP */
+                    status = RPCRT4_ServerGetRegisteredAuthInfo(RPC_C_AUTHN_GSS_NEGOTIATE, &cred, &exp, &max_token);
+                    if (status == RPC_S_OK) wire_svc = RPC_C_AUTHN_WINNT;
+                }
+            }
             if (status != RPC_S_OK)
             {
                 ERR("unknown authentication service %u\n", auth_data_in->auth_type);
@@ -1252,7 +1267,7 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
             }
 
             status = RpcAuthInfo_Create(auth_data_in->auth_level,
-                                        auth_data_in->auth_type, cred, exp,
+                                        wire_svc ? RPC_C_AUTHN_GSS_NEGOTIATE : auth_data_in->auth_type, cred, exp,
                                         max_token, NULL, &conn->AuthInfo);
             if (status != RPC_S_OK)
             {
@@ -1263,6 +1278,7 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
 
             /* FIXME: should auth_data_in->auth_context_id be checked in the !start case? */
             conn->auth_context_id = auth_data_in->auth_context_id;
+            conn->wire_authn_svc = wire_svc;
         }
     }
 
@@ -1422,7 +1438,23 @@ RPC_STATUS RPCRT4_default_inquire_auth_client(
         if (conn->AuthInfo->server_principal_name && !*server_princ_name) return ERROR_OUTOFMEMORY;
     }
     if (authn_level) *authn_level = conn->AuthInfo->AuthnLevel;
-    if (authn_svc) *authn_svc = conn->AuthInfo->AuthnSvc;
+    if (authn_svc)
+    {
+        *authn_svc = rpcrt4_wire_authn_svc(conn);
+        /* measured on Windows: a server reports NTLMSSP for every Negotiate call whose package is NTLM, whatever the
+         * wire carried (SPNEGO to the same machine as well) */
+        if (*authn_svc == RPC_C_AUTHN_GSS_NEGOTIATE && SecIsValidHandle(&conn->ctx))
+        {
+            SecPkgContext_NegotiationInfoW nego;
+
+            memset(&nego, 0, sizeof(nego));
+            if (QueryContextAttributesW(&conn->ctx, SECPKG_ATTR_NEGOTIATION_INFO, &nego) == SEC_E_OK && nego.PackageInfo)
+            {
+                if (nego.PackageInfo->wRPCID == RPC_C_AUTHN_WINNT) *authn_svc = RPC_C_AUTHN_WINNT;
+                FreeContextBuffer(nego.PackageInfo);
+            }
+        }
+    }
     if (authz_svc)
     {
         FIXME("authorization service not implemented\n");

@@ -390,7 +390,7 @@ static RPC_STATUS process_alter_context_packet(RpcConnection *conn, RpcPktBindHd
         WARN("alter_context outside of an authentication exchange\n");
         return RPC_S_PROTOCOL_ERROR;
     }
-    if (verifier->auth_type != conn->AuthInfo->AuthnSvc || verifier->auth_level != conn->AuthInfo->AuthnLevel ||
+    if (verifier->auth_type != rpcrt4_wire_authn_svc(conn) || verifier->auth_level != conn->AuthInfo->AuthnLevel ||
         verifier->auth_context_id != conn->auth_context_id)
     {
         WARN("alter_context of another authentication (service %u level %u context %u)\n", verifier->auth_type,

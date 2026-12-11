@@ -16,7 +16,7 @@
  *                by an interface without the flag, and the server impersonates the caller.
  *              The server is a second process: started by this test on this machine (the client calls the loopback
  *              address and the machine's own address), or on another machine with the environment variables below.
- *              Server: RPCRT4_TCPNOAUTH_SERVER=port [RPCRT4_TCPNOAUTH_READY=file] [RPCRT4_TCPNOAUTH_SECS=seconds]
+ *              Server: RPCRT4_TCPNOAUTH_SERVER=port [RPCRT4_TCPNOAUTH_READY=file] [RPCRT4_TCPNOAUTH_SECS=seconds] [RPCRT4_TCPNOAUTH_NEGOONLY=1]
  *              Client: RPCRT4_TCPNOAUTH_PEER=address RPCRT4_TCPNOAUTH_PORT=port [RPCRT4_TCPNOAUTH_WAIT=seconds the
  *              server may take to answer] [RPCRT4_TCPNOAUTH_DOMAIN=domain of the explicit account, "." if not set]. Own credentials reach a server on another machine when the client runs as
  *              the test account (same name and password on both machines). RPCRT4_TCPNOAUTH_NOQUIT=1: the server is left
@@ -213,8 +213,12 @@ static int run_server(const char *port)
     ok(status == RPC_S_OK, "server: RpcServerUseProtseqEp(ncacn_ip_tcp, %s): %ld\n", port, (long)status);
     if (status != RPC_S_OK)
         return 1;
-    status = RpcServerRegisterAuthInfoW(NULL, RPC_C_AUTHN_WINNT, NULL, NULL);
-    ok(status == RPC_S_OK, "server: RpcServerRegisterAuthInfo: %ld\n", (long)status);
+    /* RPCRT4_TCPNOAUTH_NEGOONLY: only Negotiate is registered (a client that went to NTLM through Negotiate names NTLMSSP) */
+    if (!getenv("RPCRT4_TCPNOAUTH_NEGOONLY"))
+    {
+        status = RpcServerRegisterAuthInfoW(NULL, RPC_C_AUTHN_WINNT, NULL, NULL);
+        ok(status == RPC_S_OK, "server: RpcServerRegisterAuthInfo: %ld\n", (long)status);
+    }
     status = RpcServerRegisterAuthInfoW(NULL, RPC_C_AUTHN_GSS_NEGOTIATE, NULL, NULL);
     ok(status == RPC_S_OK, "server: RpcServerRegisterAuthInfo(Negotiate): %ld\n", (long)status);
     for (i = 0; i < IF_COUNT; i++)
@@ -446,15 +450,9 @@ static void test_negotiate(const char *address, const char *port)
                 ok(result == ifs[k] * 100 + (int)levels[l], "%s Negotiate %s level %lu %s: answer %d\n", address,
                    own ? "own credentials" : "explicit account", levels[l], if_defs[ifs[k]].name, result);
                 last = server_counts(address, port, 0, OP_LAST);
-#ifdef __REACTOS__
-                /* ours reports the package the client asked for */
-                ok(last / 10 == RPC_C_AUTHN_GSS_NEGOTIATE, "%s Negotiate %s level %lu: the server saw service %d\n",
-                   address, own ? "own credentials" : "explicit account", levels[l], last / 10);
-#else
                 /* measured on Windows 10: the server reports NTLMSSP (10) for every Negotiate call, by name or by IP */
                 ok(last / 10 == RPC_C_AUTHN_WINNT, "%s Negotiate %s level %lu: the server saw service %d\n",
                    address, own ? "own credentials" : "explicit account", levels[l], last / 10);
-#endif
                 /* the server impersonated the test account when that was the caller */
                 ok(last % 10 == ((own && !me_is_test_user) ? 0 : 1),
                    "%s Negotiate %s level %lu: impersonation of the test account %d (caller %ls)\n", address,
