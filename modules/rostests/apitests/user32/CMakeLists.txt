@@ -194,6 +194,7 @@ list(APPEND SOURCE
     SetWindowPosOwned.c
     SetWindowPosThreadEnd.c
     BlindDcIsolation.c
+    DesktopSwitchStalePicture.c
     ScreenDesktopReads.c
     ScreenDesktopSerial.c
     ScreenSurfaceHandle.c
