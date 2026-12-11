@@ -4627,6 +4627,14 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         case SystemTimeAdjustmentInformation: /* { ULONG, ULONG, BOOLEAN }, no pointers. */
         case SystemProcessorPerformanceInformation: /* an array of 48-byte records of LARGE_INTEGER and ULONG fields, no pointers; Windows WoW64 returns the native records too. */
         case SystemFirmwareTableInformation: /* { ULONG Provider, Action, TableID, TableBufferLength; UCHAR TableBuffer[] }, no pointers, same layout; 32-bit processes on Windows read the same tables. */
+        case SystemDeviceInformation: /* six ULONG counts, no pointers. */
+        case SystemInterruptInformation: /* an array of six-ULONG records per processor, no pointers. */
+        case SystemDpcBehaviorInformation: /* five ULONGs, no pointers. */
+        case SystemKernelDebuggerInformation: /* two BOOLEANs, no pointers. */
+        case SystemProcessorIdleCycleTimeInformation: /* an array of ULONGLONG per processor, no pointers. */
+        case SystemLookasideInformation: /* an array of records of USHORT and ULONG fields, no pointers. */
+        case SystemRecommendedSharedDataAlignment: /* one ULONG. */
+        case SystemProcessorBrandString: /* a character array. */
             return NtQuerySystemInformation(a[0], P(1), a[2], P(3));
         default: UNSUPPORTED(CLASS, a[0]);
         }

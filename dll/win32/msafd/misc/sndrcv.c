@@ -623,6 +623,12 @@ WSPRecv(SOCKET Handle,
     Ret = MsafdReturnWithErrno(Status, lpErrno, NumberOfBytesRead,
                                (Status == STATUS_IO_TIMEOUT) ? NULL : lpNumberOfBytesRead);
 
+    /* A blocking receive that is cancelled (CancelIoEx on the socket handle, or the socket closed under it)
+     * is interrupted, as on Windows (measured on Windows 10: WSAEINTR), rather than aborted like an
+     * overlapped one */
+    if (!lpOverlapped && Status == STATUS_CANCELLED && lpErrno)
+        *lpErrno = WSAEINTR;
+
     /* A datagram larger than the buffers (a connected datagram socket): the failure
      * reports the bytes that were received, as Windows does */
     if (Status == STATUS_BUFFER_OVERFLOW && lpNumberOfBytesRead)

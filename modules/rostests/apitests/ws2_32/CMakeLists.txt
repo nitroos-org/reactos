@@ -50,6 +50,7 @@ list(APPEND SOURCE
     getsockname.c
     handleinherit.c
     sendcancel.c
+    recvcancel.c
     sendwhole.c
     sendorder.c
     routinectx.c
