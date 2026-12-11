@@ -255,7 +255,7 @@ static BOOL read_directory(struct package *pkg)
     }
 
     if (dir_offset > dir_end || dir_size != dir_end - dir_offset) return appxpkg_bad_format();
-    if (dir_size > MAX_DIRECTORY_SIZE || count > MAX_ENTRIES || count * DIR_HEADER_SIZE > dir_size)
+    if (dir_size > pkg->limits.max_directory_size || count > pkg->limits.max_entries || count * DIR_HEADER_SIZE > dir_size)
         return appxpkg_bad_format();
     pkg->dir_offset = dir_offset;
     pkg->dir_size = (DWORD)dir_size;
@@ -418,9 +418,29 @@ static BOOL check_layout(struct package *pkg)
 
 static BOOL check_block_map(struct package *pkg);
 
+/* a caller's value, or the default when it is 0 or above the library's own ceiling */
+static DWORD limit_or(DWORD value, DWORD ceiling)
+{
+    return (value && value < ceiling) ? value : ceiling;
+}
+
 BOOL appxpkg_open_package(struct package *pkg, const struct source *src)
 {
+    return appxpkg_open_package_ex(pkg, src, NULL);
+}
+
+BOOL appxpkg_open_package_ex(struct package *pkg, const struct source *src, const struct appxpkg_limits *limits)
+{
+    struct appxpkg_limits given = { 0 };
+
+    if (limits) given = *limits;
     memset(pkg, 0, sizeof(*pkg));
+    pkg->limits.max_directory_size = limit_or(given.max_directory_size, MAX_DIRECTORY_SIZE);
+    pkg->limits.max_entries = limit_or(given.max_entries, MAX_ENTRIES);
+    pkg->limits.max_block_map_size = limit_or(given.max_block_map_size, MAX_BLOCK_MAP_SIZE);
+    pkg->limits.max_manifest_size = limit_or(given.max_manifest_size, APPXPKG_MAX_MANIFEST_SIZE);
+    pkg->limits.max_table_size = (given.max_table_size && given.max_table_size < APPXPKG_MAX_TABLE_SIZE)
+                                 ? given.max_table_size : APPXPKG_MAX_TABLE_SIZE;
     pkg->src = *src;
     if (!read_directory(pkg) || !parse_entries(pkg))
     {
@@ -1270,7 +1290,7 @@ static BOOL check_block_map(struct package *pkg)
     int target = pkg->bundle_manifest >= 0 ? pkg->bundle_manifest : pkg->manifest;
     BOOL ret = FALSE;
 
-    if (target < 0 || map->usize > MAX_BLOCK_MAP_SIZE || pkg->entries[target].usize > MAX_PART_SIZE)
+    if (target < 0 || map->usize > pkg->limits.max_block_map_size || pkg->entries[target].usize > MAX_PART_SIZE)
         return appxpkg_bad_format();
     memset(&m, 0, sizeof(m));
     m.target = &pkg->entries[target];
@@ -1283,7 +1303,7 @@ static BOOL check_block_map(struct package *pkg)
         SetLastError(ERROR_OUTOFMEMORY);
         return FALSE;
     }
-    if (!appxpkg_read_part(pkg, map, MAX_BLOCK_MAP_SIZE, buffer_sink, &buf)) goto done;
+    if (!appxpkg_read_part(pkg, map, pkg->limits.max_block_map_size, buffer_sink, &buf)) goto done;
     if (buf.len != buf.cap || memchr(buf.data, 0, buf.len) || !parse_block_map(&m, (char *)buf.data, buf.len) ||
         m.found != 1 || m.blocks != m.blocks_expected)
     {

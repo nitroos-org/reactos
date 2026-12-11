@@ -86,6 +86,7 @@ extern void func_ConsoleVirtualTerminal(void);
 extern void func_ConsoleVirtualTerminalInput(void);
 extern void func_ConPty(void);
 extern void func_ConsoleWriteLatency(void);
+extern void func_ConsoleReadLargeBuffer(void);
 extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
 extern void func_CreateEventMutexEx(void);
@@ -319,6 +320,7 @@ extern void func_ThreadStartFrame(void);
 extern void func_ThreadTimesTimerResolution(void);
 extern void func_TunnelCache(void);
 extern void func_VolumeMountPoint(void);
+extern void func_GetVolumePathNameJunction(void);
 extern void func_WindowsDirJunction(void);
 extern void func_TzPrivilegedWriter(void);
 extern void func_TzSetPrivilege(void);
@@ -440,6 +442,7 @@ const struct test winetest_testlist[] =
     { "ConsoleVirtualTerminalInput", func_ConsoleVirtualTerminalInput },
     { "ConPty",                       func_ConPty },
     { "ConsoleWriteLatency",         func_ConsoleWriteLatency },
+    { "ConsoleReadLargeBuffer",      func_ConsoleReadLargeBuffer },
     { "CopyFile2",                   func_CopyFile2 },
     { "CopyFile2Identity",           func_CopyFile2Identity },
     { "CreateEventMutexEx",          func_CreateEventMutexEx },
@@ -673,6 +676,7 @@ const struct test winetest_testlist[] =
     { "ThreadContextObjects",        func_ThreadContextObjects },
     { "TunnelCache",                 func_TunnelCache },
     { "VolumeMountPoint",            func_VolumeMountPoint },
+    { "GetVolumePathNameJunction",   func_GetVolumePathNameJunction },
     { "TzPrivilegedWriter",          func_TzPrivilegedWriter },
     { "TzSetPrivilege",              func_TzSetPrivilege },
     { "UEFIFirmware",                func_UEFIFirmware },

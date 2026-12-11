@@ -488,6 +488,15 @@ DirReadParam(LPTSTR Line,               /* [IN] The line with the parameters & s
                     else
                         lpFlags->stAttribs.dwAttribVal |= FILE_ATTRIBUTE_SYSTEM;
                 }
+                else if (cCurUChar == _T('L'))
+                {
+                    /* Reparse points (junctions, symbolic links) */
+                    lpFlags->stAttribs.dwAttribMask |= FILE_ATTRIBUTE_REPARSE_POINT;
+                    if (bPNegative)
+                        lpFlags->stAttribs.dwAttribVal &= ~FILE_ATTRIBUTE_REPARSE_POINT;
+                    else
+                        lpFlags->stAttribs.dwAttribVal |= FILE_ATTRIBUTE_REPARSE_POINT;
+                }
                 else
                 {
                     error_parameter_format((TCHAR)_totupper (*Line));
@@ -1993,15 +2002,15 @@ CommandDir(LPTSTR rest)
 
         /* Print the footer */
         pszFilePart[-1] = _T('\0'); /* Truncate to directory name only */
-        PrintSummary(szFullPath,
-                     recurse_file_cnt,
-                     recurse_dir_cnt,
-                     recurse_bytes,
-                     &stFlags,
-                     TRUE);
+        /* The exit code is that of the last entry: 1 when it matched nothing (Windows prints
+         * "File Not Found" and ends with 1, measured with cmd /c dir for single and several entries) */
+        ret = PrintSummary(szFullPath,
+                           recurse_file_cnt,
+                           recurse_dir_cnt,
+                           recurse_bytes,
+                           &stFlags,
+                           TRUE) ? 1 : 0;
     }
-
-    ret = 0;
 
 cleanup:
     freep(params);

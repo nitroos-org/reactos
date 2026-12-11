@@ -77,6 +77,7 @@ list(APPEND SOURCE
     ConsoleVirtualTerminalInput.c
     ConPty.c
     ConsoleWriteLatency.c
+    ConsoleReadLargeBuffer.c
     CopyFile2.c
     CopyFile2Identity.c
     CreateEventMutexEx.c
@@ -313,6 +314,7 @@ list(APPEND SOURCE
     ThreadTimesTimerResolution.c
     TunnelCache.c
     VolumeMountPoint.c
+    GetVolumePathNameJunction.c
     TzPrivilegedWriter.c
     TzSetPrivilege.c
     UEFIFirmware.c

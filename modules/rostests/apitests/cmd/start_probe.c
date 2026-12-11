@@ -23,5 +23,28 @@ int wmain(void)
         return 2;
     WriteFile(hFile, pszCmdLine, lstrlenW(pszCmdLine) * sizeof(WCHAR), &cbWritten, NULL);
     CloseHandle(hFile);
+
+    /* Optionally the show state this process was started with */
+    if (GetEnvironmentVariableW(L"CMD_START_PROBE_SHOW", szPath, sizeof(szPath) / sizeof(szPath[0])))
+    {
+        STARTUPINFOW si;
+        char szText[32];
+        int cch;
+
+        GetStartupInfoW(&si);
+        /* "<flag> <wShowWindow>" without user32 (wsprintf) */
+        szText[0] = (si.dwFlags & STARTF_USESHOWWINDOW) ? '1' : '0';
+        szText[1] = ' ';
+        cch = 2;
+        if (si.wShowWindow >= 10)
+            szText[cch++] = (char)('0' + si.wShowWindow / 10);
+        szText[cch++] = (char)('0' + si.wShowWindow % 10);
+        hFile = CreateFileW(szPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hFile != INVALID_HANDLE_VALUE)
+        {
+            WriteFile(hFile, szText, cch, &cbWritten, NULL);
+            CloseHandle(hFile);
+        }
+    }
     return 42;
 }

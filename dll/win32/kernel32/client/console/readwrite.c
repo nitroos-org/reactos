@@ -31,6 +31,9 @@
  * Read functions *
  ******************/
 
+/* The smallest transfer buffer of a console read the retry with a smaller buffer goes down to (the CSR heap is 64 kB) */
+#define IN_READ_CAPTURE_MIN 0x400
+
 static
 BOOL
 IntReadConsole(IN HANDLE hConsoleInput,
@@ -91,7 +94,28 @@ IntReadConsole(IN HANDLE hConsoleInput,
     else
     {
         /* Allocate a Capture Buffer */
+        DWORD PreviousError = GetLastError();
+
         CaptureBuffer = CsrAllocateCaptureBuffer(1, SizeBytes);
+        if (CaptureBuffer == NULL && SizeBytes > IN_READ_CAPTURE_MIN)
+        {
+            /*
+             * The capture buffer lives in the 64 kB CSR heap, so a larger read can never get one
+             * (and less when the heap is in use). A console read returns what the input buffer
+             * holds (a line, or the pending keys), not necessarily as much as asked for, so ask
+             * for the most that fits. Programs such as Bun read their standard input with a
+             * buffer of 64 kB and more.
+             */
+            while (CaptureBuffer == NULL && SizeBytes > IN_READ_CAPTURE_MIN)
+            {
+                SizeBytes = (SizeBytes / 2) & ~(CharSize - 1);
+                CaptureBuffer = CsrAllocateCaptureBuffer(1, SizeBytes);
+            }
+            ReadConsoleRequest->CaptureBufferSize =
+            ReadConsoleRequest->NumBytes          = SizeBytes;
+            /* The smaller buffer is no failure: leave the last error as the caller had it */
+            if (CaptureBuffer) SetLastError(PreviousError);
+        }
         if (CaptureBuffer == NULL)
         {
             DPRINT1("CsrAllocateCaptureBuffer failed!\n");
@@ -280,9 +304,22 @@ IntGetConsoleInput(IN HANDLE hConsoleInput,
     else
     {
         ULONG Size = nLength * sizeof(INPUT_RECORD);
+        DWORD PreviousError = GetLastError();
 
         /* Allocate a Capture Buffer */
         CaptureBuffer = CsrAllocateCaptureBuffer(1, Size);
+        if (CaptureBuffer == NULL && Size > IN_READ_CAPTURE_MIN)
+        {
+            /* As for the characters of a read: ask for the most records that fit the CSR heap */
+            while (CaptureBuffer == NULL && Size > IN_READ_CAPTURE_MIN)
+            {
+                nLength /= 2;
+                Size = nLength * sizeof(INPUT_RECORD);
+                CaptureBuffer = CsrAllocateCaptureBuffer(1, Size);
+            }
+            GetInputRequest->NumRecords = nLength;
+            if (CaptureBuffer) SetLastError(PreviousError);
+        }
         if (CaptureBuffer == NULL)
         {
             DPRINT1("CsrAllocateCaptureBuffer failed!\n");

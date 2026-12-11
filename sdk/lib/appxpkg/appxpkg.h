@@ -30,6 +30,19 @@ static const char code_integrity_name[] = "AppxMetadata/CodeIntegrity.cat";
 static const char bundle_manifest_name[] = "AppxMetadata/AppxBundleManifest.xml";
 static const char manifest_name[] = "AppxManifest.xml";
 
+/* What reading one package may take into memory. Every value is a ceiling the library never exceeds; a value above the
+ * library's own ceiling (the default below) is taken as that ceiling, 0 as the default. */
+struct appxpkg_limits
+{
+    DWORD max_directory_size;   /* central directory bytes held (default and ceiling MAX_DIRECTORY_SIZE) */
+    DWORD max_entries;          /* zip entries (default and ceiling MAX_ENTRIES) */
+    DWORD max_block_map_size;   /* AppxBlockMap.xml bytes held (default and ceiling 16 MB) */
+    DWORD max_manifest_size;    /* AppxManifest.xml bytes held (default and ceiling APPXPKG_MAX_MANIFEST_SIZE) */
+    ULONGLONG max_table_size;   /* bytes of one file table: files, names and block hashes (default and ceiling 1 GB) */
+};
+
+#define APPXPKG_MAX_TABLE_SIZE  ((ULONGLONG)1024 * 1024 * 1024)
+
 struct source
 {
     HANDLE file;
@@ -74,6 +87,8 @@ struct package
     /* the block map's hash method: the digest algorithm of the package */
     ALG_ID map_alg;
     DWORD map_hash_len;
+    /* what the open function was given (appxpkg_open_package_ex), with the defaults filled in */
+    struct appxpkg_limits limits;
 };
 
 struct hasher
@@ -91,6 +106,10 @@ int appxpkg_fold(BYTE c);
 BOOL appxpkg_read_at(const struct source *src, ULONGLONG offset, void *buffer, DWORD len);
 /* reads the container of SRC and checks it and the block map's entry of the manifest */
 BOOL appxpkg_open_package(struct package *pkg, const struct source *src);
+/* appxpkg_open_package with the caller's LIMITS (NULL: the defaults); the package keeps them for appxpkg_read_table and
+ * appxpkg_read_manifest. A package over a limit is refused as a bad format (ERROR_BAD_FORMAT), as one over the library's
+ * own ceilings always was. */
+BOOL appxpkg_open_package_ex(struct package *pkg, const struct source *src, const struct appxpkg_limits *limits);
 void appxpkg_free_package(struct package *pkg);
 BOOL appxpkg_read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit, part_sink sink,
                        void *context);
@@ -138,6 +157,7 @@ void appxpkg_hasher_abort(struct hasher *h);
 #define APPXPKG_E_TABLE_NO_ENTRY        48  /* a File without a zip entry */
 #define APPXPKG_E_TABLE_SIZE            49  /* Size differs from the zip entry's size */
 #define APPXPKG_E_TABLE_LFH_SIZE        50  /* LfhSize differs from the size of the entry's local header */
+#define APPXPKG_E_TABLE_LIMIT           51  /* the file table would take more than the caller's max_table_size */
 
 /* the manifest (what stage 1 of the deployment installs: full-trust desktop applications) */
 #define APPXPKG_E_MANIFEST_XML          60  /* not a document the reader takes, or larger than 16 MB */

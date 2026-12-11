@@ -59,6 +59,7 @@ INT cmd_start (LPTSTR Rest)
     LPTSTR lpDirectory = NULL;
     LPTSTR lpEnvironment = NULL;
     WORD wShowWindow = SW_SHOWNORMAL;
+    BOOL bShowGiven = FALSE;   /* /MIN or /MAX: only then STARTF_USESHOWWINDOW is set, as Windows does */
 
     while (1)
     {
@@ -99,11 +100,14 @@ INT cmd_start (LPTSTR Rest)
             }
             else if (!_tcsicmp(option, _T("MIN")))
             {
-                wShowWindow = SW_MINIMIZE;
+                /* Windows passes SW_SHOWMINNOACTIVE (7): the window opens minimized without taking the focus */
+                wShowWindow = SW_SHOWMINNOACTIVE;
+                bShowGiven = TRUE;
             }
             else if (!_tcsicmp(option, _T("MAX")))
             {
                 wShowWindow = SW_MAXIMIZE;
+                bShowGiven = TRUE;
             }
             else if (!_tcsicmp(option, _T("AFFINITY")))
             {
@@ -267,7 +271,7 @@ INT cmd_start (LPTSTR Rest)
         /* fill startup info */
         memset (&stui, 0, sizeof (STARTUPINFO));
         stui.cb = sizeof (STARTUPINFO);
-        stui.dwFlags = STARTF_USESHOWWINDOW;
+        stui.dwFlags = bShowGiven ? STARTF_USESHOWWINDOW : 0;
         stui.lpTitle = lpTitle;
         stui.wShowWindow = wShowWindow;
 
