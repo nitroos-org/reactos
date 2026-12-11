@@ -78,6 +78,26 @@ static DWORD Wait(const GUID *Id, DWORD Timeout, APPXSVC_STATUS *Status)
     return Error;
 }
 
+static DWORD Cancel(const GUID *Id)
+{
+    handle_t Binding = Bind();
+    GUID Copy = *Id;
+    DWORD Error;
+
+    if (!Binding) return 0xB1D00001;
+    RpcTryExcept
+    {
+        Error = AppxCancel(Binding, &Copy);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Error = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    return Error;
+}
+
 static BOOL StartIt(SC_HANDLE Service)
 {
     SERVICE_STATUS Status;
@@ -237,6 +257,40 @@ START_TEST(AppxService)
                 CloseHandle(Imp);
             }
             CloseHandle(Restricted);
+        }
+        /* a caller at Low integrity: Add, Provision, Wait and Cancel are refused, also on the operation of the same user's
+         * Medium process (finding H4) */
+        {
+            SID_IDENTIFIER_AUTHORITY Label = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+            PSID LowSid;
+            HANDLE Imp;
+            GUID Mine;
+            DWORD MineExtended;
+
+            Error = Begin(APPXSVC_OP_STAGE, L"C:\\x.msix", &Mine, &MineExtended);
+            ok(Error == ERROR_SUCCESS, "stage by the Medium caller: %lu\n", Error);
+            AllocateAndInitializeSid(&Label, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &LowSid);
+            if (DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp))
+            {
+                TOKEN_MANDATORY_LABEL Mandatory = { { LowSid, SE_GROUP_INTEGRITY } };
+
+                ok(SetTokenInformation(Imp, TokenIntegrityLevel, &Mandatory, sizeof(Mandatory)), "Low integrity: %lu\n", GetLastError());
+                ok(SetThreadToken(NULL, Imp), "SetThreadToken\n");
+                Error = Begin(APPXSVC_OP_ADD, L"C:\\x.msix", &Id, &Extended);
+                ok(Error == ERROR_ACCESS_DENIED, "add by a Low integrity caller: %lu\n", Error);
+                Error = Begin(APPXSVC_OP_PROVISION, L"Family_x", &Id, &Extended);
+                ok(Error == ERROR_ACCESS_DENIED, "provision by a Low integrity caller: %lu\n", Error);
+                Error = Begin(APPXSVC_OP_STAGE, L"C:\\x.msix", &Id, &Extended);
+                ok(Error == ERROR_ACCESS_DENIED, "stage by a Low integrity caller: %lu\n", Error);
+                Error = Wait(&Mine, 0, &Op);
+                ok(Error == ERROR_ACCESS_DENIED, "wait on the Medium caller's operation by a Low integrity caller: %lu\n", Error);
+                Error = Cancel(&Mine);
+                ok(Error == ERROR_ACCESS_DENIED, "cancel of it by a Low integrity caller: %lu\n", Error);
+                RevertToSelf();
+                CloseHandle(Imp);
+            }
+            FreeSid(LowSid);
+            Wait(&Mine, 20000, &Op);
         }
         /* an administrator whose group is denied only: add yes, provision no */
         Disable.Sid = Admins;

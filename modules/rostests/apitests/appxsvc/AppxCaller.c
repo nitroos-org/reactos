@@ -104,6 +104,26 @@ START_TEST(AppxCaller)
         CloseHandle(Filtered);
     }
 
+    /* below Medium integrity: refused (finding H4); Medium is taken */
+    {
+        SID_IDENTIFIER_AUTHORITY Label = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+        PSID LowSid;
+        HANDLE LowToken;
+
+        AllocateAndInitializeSid(&Label, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &LowSid);
+        if (DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &LowToken))
+        {
+            TOKEN_MANDATORY_LABEL Mandatory = { { LowSid, SE_GROUP_INTEGRITY } };
+
+            ok(SetTokenInformation(LowToken, TokenIntegrityLevel, &Mandatory, sizeof(Mandatory)), "Low integrity: %lu\n", GetLastError());
+            Error = appx_caller_from_token(LowToken, &Caller);
+            ok(Error == ERROR_ACCESS_DENIED, "a Low integrity token: %lu\n", Error);
+            if (!Error) appx_caller_free(&Caller);
+            CloseHandle(LowToken);
+        }
+        FreeSid(LowSid);
+    }
+
     /* the anonymous user */
     if (ImpersonateAnonymousToken(GetCurrentThread()))
     {

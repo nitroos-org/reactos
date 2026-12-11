@@ -68,6 +68,23 @@ DWORD appx_caller_from_token(HANDLE token, struct appx_caller *caller)
     { error = GetLastError(); goto done; }
     if (EqualSid(user->User.Sid, anonymous)) goto done;
     if (IsTokenRestricted(copy)) goto done;
+    /* a caller below Medium integrity (a sandboxed process: protected-mode browser, a renderer) is refused for every operation,
+     * Wait and Cancel included: what it installs would run at Medium (finding H4; Windows' answer is not measured: VERIFY ON
+     * ORACLE, a Low-integrity AddPackage; ours stays on the stricter side until the owner decides) */
+    {
+        TOKEN_MANDATORY_LABEL *label = NULL;
+        BOOL medium = FALSE;
+
+        if (query(copy, TokenIntegrityLevel, (PVOID *)&label))
+        {
+            PSID sid = label->Label.Sid;
+
+            if (IsValidSid(sid) && *GetSidSubAuthorityCount(sid) > 0)
+                medium = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1) >= SECURITY_MANDATORY_MEDIUM_RID;
+            HeapFree(GetProcessHeap(), 0, label);
+        }
+        if (!medium) goto done;     /* no integrity level at all: refused too */
+    }
     length = sizeof(app_container);
     if (GetTokenInformation(copy, TokenIsAppContainer, &app_container, sizeof(app_container), &length) && app_container) goto done;
     if (!CheckTokenMembership(copy, administrators, &member)) member = FALSE;
