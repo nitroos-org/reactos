@@ -3653,6 +3653,12 @@ void ngc_set_dio_drain(ngc_vol *v, void (*fn)(void *ctx), void *ctx)
 	v->bdev->kshim_drain = fn;
 }
 
+/* The volume is the system boot volume (struct ntfs_volume boot_volume): the root keeps its index readable by the boot sector. */
+void ngc_set_boot_volume(ngc_vol *v, int on)
+{
+	WRITE_ONCE(NTFS_SB(v->sb)->boot_volume, !!on);
+}
+
 /* The narrowed wait of a cluster free (see kshim_drain_rng); the context is the one of ngc_set_dio_drain. */
 void ngc_set_dio_drain_range(ngc_vol *v, void (*fn)(void *ctx, unsigned long long off, unsigned long long len), void *ctx)
 {

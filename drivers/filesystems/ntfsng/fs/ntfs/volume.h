@@ -159,6 +159,11 @@ struct ntfs_volume {
 	 */
 	s64 delete_reserve;
 	void *reserve_user;
+	/*
+	 * The system boot volume (ngc_set_boot_volume): its boot sector reads the root's index blocks only through the run
+	 * list of the first $INDEX_ALLOCATION extent in record 5, so the root keeps that extent as large as it gets there.
+	 */
+	bool boot_volume;
 	u8 sparse_compression_unit;
 	unsigned int *lcn_empty_bits_per_page;
 	struct work_struct precalc_work;

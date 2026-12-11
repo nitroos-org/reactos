@@ -3911,8 +3911,11 @@ retry:
 		 * growth (a split can grow $INDEX_ROOT for a moment), so the attempts start early enough for one of them to find
 		 * it; a record 5 that never has the room is left as before.  With the list, the first extent keeps its size and
 		 * the extension records keep the list needed (it is dropped once every attribute is back in the base record).
+		 * Not on the system boot volume: its boot sector reads the root's index blocks through this run list alone, so
+		 * there the first extent grows as far as record 5 lets it, as before.
 		 */
-		if (ctx->ntfs_ino == base_ni && ni->type == AT_INDEX_ALLOCATION && ntfs_root_keeps_in_base(base_ni, a) &&
+		if (ctx->ntfs_ino == base_ni && ni->type == AT_INDEX_ALLOCATION && !base_ni->vol->boot_volume &&
+		    ntfs_root_keeps_in_base(base_ni, a) &&
 		    mp_size > cur_max_mp_size) {
 			int quarter = (int)le32_to_cpu(m->bytes_allocated) / 4;
 

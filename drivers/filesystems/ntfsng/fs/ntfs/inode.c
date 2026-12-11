@@ -3152,7 +3152,7 @@ int ntfs_inode_add_attrlist(struct ntfs_inode *ni)
 		 * make room for the list as a resident value, but it can make room for a non-resident one.  The record is added
 		 * empty; ntfs_attrlist_update below makes it non-resident when it writes the list (ntfs_resident_attr_resize).
 		 */
-		bool root_nonres = ni->mft_no == FILE_root;
+		bool root_nonres = ni->mft_no == FILE_root && !ni->vol->boot_volume;
 
 		if (ntfs_inode_free_space(ni, (int)attr_al_len) &&
 		    (!root_nonres || ntfs_inode_free_space(ni, (int)(sizeof(struct attr_record) + 16)))) {
@@ -3469,7 +3469,8 @@ int ntfs_root_attrlist_room(struct mft_record *m)
 		if (a->type == AT_END)
 			break;
 		len = le32_to_cpu(a->length);
-		if (!len || len & 7 || len > end - p)
+		/* (too short to hold name_length, read below: a damaged record) */
+		if (len < offsetof(struct attr_record, data) || len & 7 || len > end - p)
 			break;
 		al_len += (sizeof(struct attr_list_entry) + sizeof(__le16) * a->name_length + 7) & ~7;
 		p += len;
