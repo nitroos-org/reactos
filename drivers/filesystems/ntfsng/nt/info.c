@@ -535,13 +535,22 @@ static NTSTATUS NgSetDisposition(PNG_FCB Fcb, PNG_CCB Ccb, PFILE_OBJECT FileObje
         return STATUS_CANNOT_DELETE;
     if (Fcb->IsDirectory)
     {
+        /* Empty, and pending, in one exclusive CoreLock hold: a create in the directory (exclusive too) either comes
+         * first and the directory is not empty, or comes after and meets the pending delete (STATUS_DELETE_PENDING). */
+        BOOLEAN Marked;
         NgAcquireCore(Vcb);
         Empty = NgEnsureNode(Fcb);
         if (!Empty)
             Empty = ngc_dir_empty(Vcb->Core, Fcb->Node);
+        Marked = Empty == 1 && NgMarkDeletePending(Vcb, Fcb, !Fcb->Stream.Length && Fcb->Stat.nlink <= 1);
         NgReleaseCore(Vcb);
         if (Empty != 1)
             return Empty < 0 ? NgErrnoToStatus(Empty) : STATUS_DIRECTORY_NOT_EMPTY;
+        if (!Marked)
+            return STATUS_SHARING_VIOLATION;
+        NgSetDeletePending(Fcb, Ccb);
+        FileObject->DeletePending = TRUE;
+        return STATUS_SUCCESS;
     }
     else if (!MmFlushImageSection(&Fcb->SectionObjectPointers, MmFlushForDelete))
     {

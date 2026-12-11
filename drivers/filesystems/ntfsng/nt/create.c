@@ -588,6 +588,14 @@ static BOOLEAN NgBaseDeletePending(PNG_VCB Vcb, ULONGLONG MftNo)
     return Pending;
 }
 
+/* TRUE if Node is a file or directory whose delete is pending (by its base FCB). */
+static BOOLEAN NgNodeDeletePending(PNG_VCB Vcb, ngc_node *Node)
+{
+    struct ngc_stat S;
+    ngc_stat(Node, &S);
+    return NgBaseDeletePending(Vcb, S.mft_ref & 0xffffffffffffULL);
+}
+
 /* After an unlink freed record MftNo: its named-stream FCBs (except Self) are deleted and leave the lookup list. */
 VOID NgDeleteStreams(PNG_VCB Vcb, ULONGLONG MftNo, PNG_FCB Self)
 {
@@ -1391,6 +1399,16 @@ walk:
                          LastComp ? Real : NULL, LastComp ? &RealLen : NULL);
         if (Err)
         {
+            if (Err == -NGC_ENOENT && NgNodeDeletePending(Vcb, Node))
+            {
+                /*
+                 * A directory whose delete is pending is empty (the disposition is set only on an empty one) and stays so:
+                 * any name below it, to open or to create, is STATUS_DELETE_PENDING, as on Windows.  CoreLock (shared here)
+                 * keeps a disposition from being set meanwhile; a create walks again exclusive and meets this again.
+                 */
+                Status = STATUS_DELETE_PENDING;
+                break;
+            }
             if (LastComp && Err == -NGC_ENOENT)
             {
                 Missing = TRUE;
