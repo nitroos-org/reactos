@@ -282,6 +282,11 @@ NTSTATUS Wow64QueryThread(HANDLE Thread, ULONG Class, PVOID Buffer, ULONG Length
     case ThreadIsIoPending: case ThreadHideFromDebugger: case ThreadBreakOnTermination:
     case ThreadIsTerminated: case ThreadPerformanceCount:
         return NtQueryInformationThread(Thread, Class, Buffer, Length, ReturnLength);
+    case ThreadWow64Context: case ThreadHeterogeneousCpuPolicy: case ThreadSystemThreadInformation:
+    case ThreadActualGroupAffinity: case ThreadExplicitCaseSensitivity: case ThreadSubsystemInformation:
+        /* Classes of the native service that Windows does not pass to a 32-bit program (measured on Windows
+         * Server 2022: STATUS_INVALID_INFO_CLASS, although a 64-bit program gets an answer) */
+        return STATUS_INVALID_INFO_CLASS;
     default:
         /* A class that the native service does not have is answered as Windows answers it for a 32-bit program */
         Status = NtQueryInformationThread(Thread, Class, NULL, 0, NULL);

@@ -77,6 +77,43 @@ static void InvalidClasses(void)
     }
 }
 
+static void MeasuredStatuses(void)
+{
+    /* Classes that the native service has (or answers differently) and that a 32-bit program gets a fixed status
+     * for on Windows Server 2022 (own 32-bit probe, the process and the thread itself, a 64 byte buffer) */
+    static const struct { ULONG Class; NTSTATUS Status; } ProcessClasses[] =
+    {
+        { 10, STATUS_NOT_IMPLEMENTED },     /* ProcessLdtInformation */
+        { 15, STATUS_UNSUCCESSFUL },        /* ProcessWorkingSetWatch */
+        { 32, STATUS_INVALID_PARAMETER },   /* ProcessHandleTracing */
+        { 35, STATUS_INVALID_INFO_CLASS },  /* ProcessTlsInformation */
+    };
+    static const ULONG ThreadClasses[] =
+    {
+        29, /* ThreadWow64Context */
+        36, /* ThreadHeterogeneousCpuPolicy */
+        40, /* ThreadSystemThreadInformation */
+        41, /* ThreadActualGroupAffinity */
+        43, /* ThreadExplicitCaseSensitivity */
+        45, /* ThreadSubsystemInformation */
+    };
+    UCHAR Buffer[64];
+    ULONG i;
+    NTSTATUS Status;
+
+    for (i = 0; i < _countof(ProcessClasses); i++)
+    {
+        Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessClasses[i].Class, Buffer, sizeof(Buffer), NULL);
+        ok(Status == ProcessClasses[i].Status, "process class %lu: 0x%lx, expected 0x%lx\n",
+           ProcessClasses[i].Class, Status, ProcessClasses[i].Status);
+    }
+    for (i = 0; i < _countof(ThreadClasses); i++)
+    {
+        Status = NtQueryInformationThread(NtCurrentThread(), ThreadClasses[i], Buffer, sizeof(Buffer), NULL);
+        ok(Status == STATUS_INVALID_INFO_CLASS, "thread class %lu: 0x%lx\n", ThreadClasses[i], Status);
+    }
+}
+
 START_TEST(Wow64QueryInformationClasses)
 {
     IMAGE_INFORMATION32 Image;
@@ -92,6 +129,7 @@ START_TEST(Wow64QueryInformationClasses)
     }
 
     InvalidClasses();
+    MeasuredStatuses();
     ProcessClass(ProcessWx86InformationClass, 4, "ProcessWx86Information");
     ProcessClass(ProcessPriorityBoostClass, 4, "ProcessPriorityBoost");
     ProcessClass(ProcessLUIDDeviceMapsEnabledClass, 4, "ProcessLUIDDeviceMapsEnabled");
