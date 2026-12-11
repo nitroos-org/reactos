@@ -20,7 +20,7 @@ list(APPEND SOURCE
 
 add_library(windows.web MODULE ${SOURCE})
 set_module_type(windows.web win32dll UNICODE ENTRYPOINT 0)
-target_link_libraries(windows.web uuid wine)
+target_link_libraries(windows.web uuid wine zlib)
 add_importlibs(windows.web combase winhttp msvcrt kernel32 ntdll)
 add_dependencies(windows.web psdk)
 add_cd_file(TARGET windows.web DESTINATION reactos/system32 FOR all)

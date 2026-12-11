@@ -66,6 +66,8 @@ void http_async_addref( struct http_async *op );
 void http_async_release( struct http_async *op );
 /* the same as IAsyncInfo::Cancel */
 void http_async_cancel( struct http_async *op );
+/* reports a stage of the request to the progress handler of the operation (HttpProgress operations only) */
+void http_async_progress( struct http_async *op, int stage, UINT64 received );
 /* WinHTTP handle of the request in flight: closed by Cancel, so a blocked call returns */
 void http_async_set_request( struct http_async *op, void *request_handle );
 /* takes the request handle back (NULL if Cancel already closed it): the work function closes what it takes */
@@ -98,6 +100,12 @@ struct http_content;
 
 /* a content object holding BYTES (copied); the Content-Type of its headers is MEDIA_TYPE if not NULL */
 HRESULT http_content_create( const BYTE *bytes, SIZE_T len, const WCHAR *media_type, IHttpContent **out );
+/* a content object whose bytes are not there yet (the response of a request completed at its headers): its readers
+ * wait until http_content_finish gives it the bytes (which move in) or the error that ended the body */
+HRESULT http_content_create_pending( const WCHAR *media_type, IHttpContent **out );
+void http_content_finish( struct http_content *content, HRESULT hr, BYTE *bytes, SIZE_T len );
+/* TRUE when nobody but the one that makes the bytes holds the object any more */
+BOOL http_content_unused( struct http_content *content );
 struct http_content *http_content_from( IHttpContent *content );
 const BYTE *http_content_bytes( struct http_content *content, SIZE_T *len );
 struct http_headers *http_content_headers( struct http_content *content );
@@ -163,5 +171,6 @@ struct weak_source { const struct weak_source_vtbl *lpVtbl; };
 
 #define RO_E_CLOSED_HR ((HRESULT)0x80000013)
 #define E_ILLEGAL_METHOD_CALL_HR ((HRESULT)0x8000000E)
+#define E_ILLEGAL_STATE_CHANGE_HR ((HRESULT)0x8000000D)
 
 #endif

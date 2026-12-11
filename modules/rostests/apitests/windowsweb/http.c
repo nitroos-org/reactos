@@ -200,6 +200,44 @@ static DWORD WINAPI connection_thread(void *param)
         n += sprintf(out + n, "|%s", probe);
         reply(s, "200 OK", "Content-Type: text/plain; charset=utf-8\r\n", out, n);
     }
+    else if (!strcmp(path, "/reqhdrs"))
+    {
+        /* the header lines of the request, in their order, as one text with '|' between them */
+        char out[2048];
+        const char *p = strstr(buf, "\r\n"), *e;
+        int n = 0;
+
+        while (p && (p += 2) < buf + hdr_end - 2 && n < 1900)
+        {
+            e = strstr(p, "\r\n");
+            if (!e) break;
+            memcpy(out + n, p, e - p);
+            n += (int)(e - p);
+            out[n++] = '|';
+            p = e;
+        }
+        reply(s, "200 OK", "Content-Type: text/plain; charset=utf-8\r\n", out, n);
+    }
+    else if (!strcmp(path, "/gzip"))
+    {
+        /* gzip of "hello" (25 bytes), as a server answers a client that sent Accept-Encoding: gzip */
+        static const char gz[25] = { 0x1f, (char)0x8b, 8, 0, 0, 0, 0, 0, 0, 3, (char)0xcb, 0x48, (char)0xcd, (char)0xc9, (char)0xc9, 7, 0,
+                                     (char)0x86, (char)0xa6, 0x10, 0x36, 5, 0, 0, 0 };
+        if (find_header(buf, "Accept-Encoding", tmp, sizeof(tmp)) && strstr(tmp, "gzip"))
+            reply(s, "200 OK", "Content-Type: text/plain\r\nContent-Encoding: gzip\r\n", gz, 25);
+        else
+            reply(s, "200 OK", "Content-Type: text/plain\r\n", "hello", 5);
+    }
+    else if (!strcmp(path, "/badutf8"))
+        reply(s, "200 OK", "Content-Type: text/plain; charset=utf-8\r\n", "h\xff" "i", 3);
+    else if (!strcmp(path, "/slow"))
+    {
+        /* the headers at once, the body of 9 bytes after 2 seconds */
+        const char *head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 9\r\nConnection: close\r\n\r\n";
+        send_all(s, head, (int)strlen(head));
+        Sleep(2000);
+        send_all(s, "slow-body", 9);
+    }
     else if (!strcmp(path, "/hang"))
     {
         /* no answer: wait until the client goes away */
@@ -610,8 +648,16 @@ START_TEST(HttpGetBuffer)
                 if (data[i] != i) { ok(0, "byte %d is %u\n", i, data[i]); break; }
             access->lpVtbl->Release(access);
         }
+        {
+            HSTRING cls = NULL;
+
+            hr = IBuffer_GetRuntimeClassName(b, &cls);
+            ok(hr == S_OK && string_is(cls, L"Windows.Storage.Streams.IBuffer"), "runtime class name of the buffer: %lx, %ls\n", hr,
+               cls ? WindowsGetStringRawBuffer(cls, NULL) : L"(null)");
+            WindowsDeleteString(cls);
+        }
         hr = IBuffer_put_Length(b, cap + 1);
-        ok(hr == E_BOUNDS, "put_Length above the capacity returned %lx\n", hr);
+        ok(hr == E_INVALIDARG, "put_Length above the capacity returned %lx\n", hr);
         hr = IBuffer_put_Length(b, 10);
         ok(hr == S_OK, "put_Length returned %lx\n", hr);
         IBuffer_Release(b);
@@ -750,7 +796,7 @@ START_TEST(HttpPost)
                 n = WideCharToMultiByte(CP_UTF8, 0, raw, len, utf8, sizeof(utf8) - 1, NULL, NULL);
                 utf8[n] = 0;
                 ok(!strncmp(utf8, "POST|text/plain", 15), "echo: %s\n", utf8);
-                ok(strstr(utf8, "charset=utf-8") != NULL, "no charset in %s\n", utf8);
+                ok(strstr(utf8, "charset=UTF-8") != NULL, "no charset in %s\n", utf8);
                 ok(strstr(utf8, "|payload \xc3\xbc|") != NULL, "body not echoed: %s\n", utf8);
                 WindowsDeleteString(text);
             }
@@ -974,14 +1020,9 @@ START_TEST(HttpErrors)
         {
             op = NULL;
             hr = IHttpClient_GetStringAsync(client, ftp, &op);
-            if (SUCCEEDED(hr) && op)
-            {
-                status = wait_op(op, &err, 15000);
-                ok(status == Error && FAILED(err), "ftp: status %d, error %lx\n", status, err);
-                IInspectable_Release(op);
-            }
-            else
-                ok(FAILED(hr), "ftp: %lx\n", hr);
+            /* measured on Windows 10: the call itself fails with E_ILLEGAL_METHOD_CALL, no operation */
+            ok(hr == (HRESULT)0x8000000E && !op, "ftp: %lx, operation %p\n", hr, op);
+            if (op) IInspectable_Release(op);
             IUriRuntimeClass_Release(ftp);
         }
         if (uf) IUriRuntimeClassFactory_Release(uf);
@@ -1032,7 +1073,8 @@ START_TEST(HttpCancel)
             IAsyncInfo_Release(info);
         }
         hr = op_results(op, &text);
-        ok(hr == HRESULT_FROM_WIN32(ERROR_CANCELLED), "GetResults after Cancel returned %lx\n", hr);
+        /* measured on Windows 10: GetResults of a canceled operation is E_ILLEGAL_METHOD_CALL, as of a started one */
+        ok(hr == (HRESULT)0x8000000E, "GetResults after Cancel returned %lx\n", hr);
         /* the connection is closed: the server sees the client go */
         start = GetTickCount();
         while (!hang_closed && GetTickCount() - start < 6000) Sleep(20);
@@ -1053,9 +1095,12 @@ START_TEST(HttpClose)
     IHttpClient *client;
     IClosable *closable = NULL;
     IUriRuntimeClass *uri;
+    IHttpRequestHeaderCollection *headers = (void *)1;
     IInspectable *op = NULL, *op2 = NULL;
+    IAsyncInfo *info = NULL;
     AsyncStatus status;
     HRESULT hr, err = S_OK;
+    HSTRING text = NULL;
     DWORD start;
 
     if (!start_server()) return;
@@ -1072,7 +1117,8 @@ START_TEST(HttpClose)
     while (!hang_started && GetTickCount() - start < 10000) Sleep(20);
     ok(hang_started == 1, "the request did not reach the server\n");
 
-    /* Close while the request is in flight: the operation ends (it does not hang), the connection goes away */
+    /* Close while the request is in flight (measured on Windows 10): Close returns, the operation is not touched and
+     * stays Started, the connection stays */
     if (closable)
     {
         hr = IClosable_Close(closable);
@@ -1082,23 +1128,430 @@ START_TEST(HttpClose)
     }
     if (op)
     {
-        status = wait_op(op, &err, 8000);
-        ok(status != Started, "the operation was still running after Close\n");
-        ok(status == Error || status == Canceled, "status %d\n", status);
+        status = wait_op(op, &err, 1500);
+        ok(status == Started, "the operation is %d 1.5 s after Close of the client\n", status);
+        ok(hang_closed == 0, "the connection was closed by Close of the client\n");
+        hr = op_results(op, &text);
+        ok(hr == (HRESULT)0x8000000E, "GetResults of the started operation returned %lx\n", hr);
+        hr = IInspectable_QueryInterface(op, &IID_IAsyncInfo, (void **)&info);
+        ok(hr == S_OK && info, "QueryInterface(IAsyncInfo) returned %lx\n", hr);
+        if (info)
+        {
+            /* Close of a started operation fails and changes nothing */
+            hr = IAsyncInfo_Close(info);
+            ok(hr == (HRESULT)0x8000000D, "Close of a started operation returned %lx\n", hr);
+            hr = IAsyncInfo_get_Status(info, &status);
+            ok(hr == S_OK && status == Started, "status after that Close: %lx, %d\n", hr, status);
+            hr = IAsyncInfo_Cancel(info);
+            ok(hr == S_OK, "Cancel returned %lx\n", hr);
+            hr = IAsyncInfo_get_Status(info, &status);
+            ok(hr == S_OK && status == Canceled, "status after Cancel: %lx, %d\n", hr, status);
+            IAsyncInfo_Release(info);
+        }
+        hr = op_results(op, &text);
+        ok(hr == (HRESULT)0x8000000E, "GetResults after Cancel returned %lx\n", hr);
         IInspectable_Release(op);
     }
     start = GetTickCount();
     while (!hang_closed && GetTickCount() - start < 6000) Sleep(20);
-    ok(hang_closed == 1, "the request was not abandoned after Close\n");
+    ok(hang_closed == 1, "the request was not abandoned after Cancel\n");
 
-    /* a closed client refuses new requests */
+    /* a closed client refuses new requests and its DefaultRequestHeaders */
     hr = IHttpClient_GetStringAsync(client, uri, &op2);
     ok(hr == (HRESULT)0x80000013, "GetStringAsync on a closed client returned %lx\n", hr);
     ok(op2 == NULL, "an operation came back for a closed client\n");
+    hr = IHttpClient_get_DefaultRequestHeaders(client, &headers);
+    ok(hr == (HRESULT)0x80000013 && !headers, "DefaultRequestHeaders of a closed client returned %lx, %p\n", hr, headers);
 
     if (uri) IUriRuntimeClass_Release(uri);
     if (closable) IClosable_Release(closable);
     IHttpClient_Release(client);
+done:
+    stop_server();
+}
+
+/* the states of a finished operation after Cancel and Close (measured on Windows 10) */
+START_TEST(HttpOpStates)
+{
+    IHttpClient *client;
+    IUriRuntimeClass *uri;
+    IInspectable *op = NULL;
+    IAsyncInfo *info = NULL;
+    AsyncStatus status;
+    HRESULT hr, err = S_OK;
+    HSTRING text = NULL, text2 = NULL;
+
+    if (!start_server()) return;
+    client = new_client();
+    ok(client != NULL, "HttpClient was not created\n");
+    if (!client) goto done;
+    uri = new_uri(server_port, "/text");
+    hr = IHttpClient_GetStringAsync(client, uri, &op);
+    ok(hr == S_OK && op, "GetStringAsync returned %lx\n", hr);
+    if (op)
+    {
+        status = wait_op(op, &err, 15000);
+        ok(status == Completed, "status %d\n", status);
+        hr = op_results(op, &text);
+        ok(hr == S_OK, "GetResults returned %lx\n", hr);
+        hr = op_results(op, &text2);
+        ok(hr == S_OK, "second GetResults returned %lx\n", hr);
+        WindowsDeleteString(text);
+        WindowsDeleteString(text2);
+        text = text2 = NULL;
+        hr = IInspectable_QueryInterface(op, &IID_IAsyncInfo, (void **)&info);
+        ok(hr == S_OK && info, "QueryInterface(IAsyncInfo) returned %lx\n", hr);
+        if (info)
+        {
+            hr = IAsyncInfo_Cancel(info);
+            ok(hr == S_OK, "Cancel of a completed operation returned %lx\n", hr);
+            hr = IAsyncInfo_get_Status(info, &status);
+            ok(hr == S_OK && status == Completed, "status after that Cancel: %lx, %d\n", hr, status);
+            hr = IAsyncInfo_Close(info);
+            ok(hr == S_OK, "Close of a completed operation returned %lx\n", hr);
+            hr = op_results(op, &text);
+            ok(hr == (HRESULT)0x8000000E, "GetResults after Close returned %lx\n", hr);
+            hr = IAsyncInfo_get_Status(info, &status);
+            ok(hr == (HRESULT)0x8000000E, "get_Status after Close returned %lx\n", hr);
+            IAsyncInfo_Release(info);
+        }
+        IInspectable_Release(op);
+    }
+    if (uri) IUriRuntimeClass_Release(uri);
+    IHttpClient_Release(client);
+done:
+    stop_server();
+}
+
+static HSTRING get_text(IHttpClient *client, const char *path, AsyncStatus *status, HRESULT *err)
+{
+    IUriRuntimeClass *uri = new_uri(server_port, path);
+    IInspectable *op = NULL;
+    HSTRING text = NULL;
+    HRESULT hr = IHttpClient_GetStringAsync(client, uri, &op);
+
+    ok(hr == S_OK && op, "GetStringAsync(%s) returned %lx\n", path, hr);
+    *status = Started;
+    *err = S_OK;
+    if (op)
+    {
+        *status = wait_op(op, err, 15000);
+        if (*status == Completed) op_results(op, &text);
+        IInspectable_Release(op);
+    }
+    if (uri) IUriRuntimeClass_Release(uri);
+    return text;
+}
+
+static const char *utf8_of(HSTRING text, char *out, int cap)
+{
+    UINT32 len = 0;
+    const WCHAR *raw = text ? WindowsGetStringRawBuffer(text, &len) : L"";
+    int n = WideCharToMultiByte(CP_UTF8, 0, raw, len, out, cap - 1, NULL, NULL);
+
+    out[n] = 0;
+    return out;
+}
+
+/* what the client puts on the wire and does with the answer by default (measured on Windows 10) */
+START_TEST(HttpWireDefaults)
+{
+    IHttpClient *client;
+    IHttpRequestHeaderCollection *headers = NULL;
+    IMap_HSTRING_HSTRING *map = NULL;
+    AsyncStatus status;
+    HRESULT hr, err;
+    HSTRING text, k, v;
+    char utf8[2048];
+    boolean replaced;
+    const char *ae, *host, *dflt;
+
+    if (!start_server()) return;
+    client = new_client();
+    ok(client != NULL, "HttpClient was not created\n");
+    if (!client) goto done;
+
+    hr = IHttpClient_get_DefaultRequestHeaders(client, &headers);
+    ok(hr == S_OK && headers, "get_DefaultRequestHeaders returned %lx\n", hr);
+    if (headers)
+    {
+        hr = IHttpRequestHeaderCollection_QueryInterface(headers, &IID_IMap_HSTRING_HSTRING, (void **)&map);
+        ok(hr == S_OK && map, "QueryInterface(IMap) returned %lx\n", hr);
+        k = hs(L"X-Dflt");
+        v = hs(L"1");
+        if (map) hr = IMap_HSTRING_HSTRING_Insert(map, k, v, &replaced);
+        WindowsDeleteString(k);
+        WindowsDeleteString(v);
+        if (map) IMap_HSTRING_HSTRING_Release(map);
+        IHttpRequestHeaderCollection_Release(headers);
+    }
+
+    /* Accept-Encoding "gzip, deflate" first, then the default headers, Host, Connection; no User-Agent, no Accept */
+    text = get_text(client, "/reqhdrs", &status, &err);
+    ok(status == Completed && text, "status %d, error %lx\n", status, err);
+    utf8_of(text, utf8, sizeof(utf8));
+    trace("request headers: %s\n", utf8);
+    ok(!strncmp(utf8, "Accept-Encoding: gzip, deflate|", 31), "the first header is not Accept-Encoding: %s\n", utf8);
+    ae = strstr(utf8, "Accept-Encoding:");
+    dflt = strstr(utf8, "X-Dflt: 1|");
+    host = strstr(utf8, "Host: ");
+    ok(ae && dflt && host && ae < dflt && dflt < host, "wrong order of the lines: %s\n", utf8);
+    ok(!strstr(utf8, "User-Agent"), "a User-Agent header is sent: %s\n", utf8);
+    ok(!strstr(utf8, "Accept:"), "an Accept header is sent: %s\n", utf8);
+    ok(strstr(utf8, "Connection: Keep-Alive|") != NULL, "no Connection: Keep-Alive: %s\n", utf8);
+    WindowsDeleteString(text);
+
+    /* a gzip body is decoded and its Content-Encoding is gone */
+    text = get_text(client, "/gzip", &status, &err);
+    ok(status == Completed && string_is(text, L"hello"), "gzip body: status %d, error %lx, text %ls\n", status, err,
+       text ? WindowsGetStringRawBuffer(text, NULL) : L"(null)");
+    WindowsDeleteString(text);
+    {
+        IUriRuntimeClass *uri = new_uri(server_port, "/gzip");
+        IInspectable *op = NULL;
+        IHttpResponseMessage *response = NULL;
+        IHttpContent *content = NULL;
+        IHttpContentHeaderCollection *ch = NULL;
+        IMap_HSTRING_HSTRING *cmap = NULL;
+        boolean has = TRUE;
+
+        hr = IHttpClient_GetAsync(client, uri, &op);
+        ok(hr == S_OK && op, "GetAsync returned %lx\n", hr);
+        if (op)
+        {
+            status = wait_op(op, &err, 15000);
+            if (status == Completed) op_results(op, &response);
+            IInspectable_Release(op);
+        }
+        if (response && SUCCEEDED(IHttpResponseMessage_get_Content(response, &content)) && content &&
+            SUCCEEDED(IHttpContent_get_Headers(content, &ch)) && ch &&
+            SUCCEEDED(IHttpContentHeaderCollection_QueryInterface(ch, &IID_IMap_HSTRING_HSTRING, (void **)&cmap)) && cmap)
+        {
+            k = hs(L"Content-Encoding");
+            hr = IMap_HSTRING_HSTRING_HasKey(cmap, k, &has);
+            ok(hr == S_OK && !has, "Content-Encoding of the decoded body: %lx, %d\n", hr, has);
+            WindowsDeleteString(k);
+        }
+        else
+            ok(0, "the content headers of the gzip response could not be read\n");
+        if (cmap) IMap_HSTRING_HSTRING_Release(cmap);
+        if (ch) IHttpContentHeaderCollection_Release(ch);
+        if (content) IHttpContent_Release(content);
+        if (response) IHttpResponseMessage_Release(response);
+        if (uri) IUriRuntimeClass_Release(uri);
+    }
+
+    /* text that is not UTF-8 is an error, not replacement characters */
+    text = get_text(client, "/badutf8", &status, &err);
+    ok(status == Error && err == (HRESULT)0x80070459, "bad UTF-8: status %d, error %lx\n", status, err);
+    WindowsDeleteString(text);
+
+    /* a null Uri */
+    {
+        IInspectable *op = (void *)1;
+
+        hr = IHttpClient_GetAsync(client, NULL, &op);
+        ok(hr == E_POINTER && !op, "GetAsync(NULL) returned %lx, operation %p\n", hr, op);
+    }
+
+    /* a method of 65 characters is accepted */
+    {
+        IActivationFactory *f = get_factory(L"Windows.Web.Http.HttpMethod");
+        IHttpMethodFactory *mf = NULL;
+        IHttpMethod *method = NULL;
+        WCHAR name[66];
+        int i;
+
+        for (i = 0; i < 65; i++) name[i] = 'A';
+        name[65] = 0;
+        if (f)
+        {
+            IActivationFactory_QueryInterface(f, &IID_IHttpMethodFactory, (void **)&mf);
+            IActivationFactory_Release(f);
+        }
+        ok(mf != NULL, "no HttpMethod factory\n");
+        if (mf)
+        {
+            v = hs(name);
+            hr = IHttpMethodFactory_Create(mf, v, &method);
+            ok(hr == S_OK && method, "Create of a 65 character method returned %lx\n", hr);
+            WindowsDeleteString(v);
+            if (method) IHttpMethod_Release(method);
+            IHttpMethodFactory_Release(mf);
+        }
+    }
+    IHttpClient_Release(client);
+done:
+    stop_server();
+}
+
+/* a progress handler: IUnknown plus Invoke(info, HttpProgress) */
+struct test_progress_vtbl
+{
+    HRESULT (WINAPI *QueryInterface)(void *, REFIID, void **);
+    ULONG (WINAPI *AddRef)(void *);
+    ULONG (WINAPI *Release)(void *);
+    HRESULT (WINAPI *Invoke)(void *, void *, HttpProgress);
+};
+struct test_progress
+{
+    const struct test_progress_vtbl *lpVtbl;
+    LONG ref;
+    volatile LONG count;
+    int stage[32];
+    UINT64 sent[32], received[32];
+    UINT32 retries[32];
+};
+
+static HRESULT WINAPI progress_QI(void *iface, REFIID iid, void **out)
+{
+    *out = iface;
+    InterlockedIncrement(&((struct test_progress *)iface)->ref);
+    return S_OK;
+}
+static ULONG WINAPI progress_AddRef(void *iface) { return InterlockedIncrement(&((struct test_progress *)iface)->ref); }
+static ULONG WINAPI progress_Release(void *iface) { return InterlockedDecrement(&((struct test_progress *)iface)->ref); }
+static HRESULT WINAPI progress_Invoke(void *iface, void *info, HttpProgress progress)
+{
+    struct test_progress *h = iface;
+    LONG n = h->count;
+
+    if (n < 32)
+    {
+        h->stage[n] = progress.Stage;
+        h->sent[n] = progress.BytesSent;
+        h->received[n] = progress.BytesReceived;
+        h->retries[n] = progress.Retries;
+    }
+    InterlockedIncrement(&h->count);
+    return S_OK;
+}
+static const struct test_progress_vtbl progress_vtbl = { progress_QI, progress_AddRef, progress_Release, progress_Invoke };
+
+/* the progress of GetAsync (measured on Windows 10), also for a handler that is set after the call */
+START_TEST(HttpProgress)
+{
+    static const int stages[8] = { 10, 30, 50, 70, 80, 90, 90, 90 };
+    IHttpClient *client;
+    IUriRuntimeClass *uri;
+    IInspectable *op = NULL, *response = NULL;
+    struct test_progress handler = { &progress_vtbl, 1, 0 };
+    struct test_op *o;
+    AsyncStatus status;
+    HRESULT hr, err = S_OK;
+    int i;
+
+    if (!start_server()) return;
+    client = new_client();
+    ok(client != NULL, "HttpClient was not created\n");
+    if (!client) goto done;
+    uri = new_uri(server_port, "/text");
+    hr = IHttpClient_GetAsync(client, uri, &op);
+    ok(hr == S_OK && op, "GetAsync returned %lx\n", hr);
+    if (op)
+    {
+        o = (struct test_op *)op;
+        hr = o->lpVtbl->put_Progress(op, &handler);
+        ok(hr == S_OK, "put_Progress returned %lx\n", hr);
+        status = wait_op(op, &err, 15000);
+        ok(status == Completed, "status %d, error %lx\n", status, err);
+        Sleep(200);
+        ok(handler.count == 8, "%ld progress callbacks\n", handler.count);
+        for (i = 0; i < 8 && i < handler.count; i++)
+        {
+            ok(handler.stage[i] == stages[i], "callback %d: stage %d, expected %d\n", i, handler.stage[i], stages[i]);
+            ok(handler.sent[i] == 0 && handler.retries[i] == 0, "callback %d: sent %I64u, retries %u\n", i, handler.sent[i],
+               handler.retries[i]);
+            ok(handler.received[i] == (i >= 6 ? 11 : 0), "callback %d: received %I64u\n", i, handler.received[i]);
+        }
+        if (status == Completed) op_results(op, &response);
+        if (response) IInspectable_Release(response);
+        IInspectable_Release(op);
+    }
+    if (uri) IUriRuntimeClass_Release(uri);
+    IHttpClient_Release(client);
+done:
+    stop_server();
+}
+
+/* GetAsync with ResponseHeadersRead completes at the headers, the body is read later (measured on Windows 10: 14 ms against
+ * 5042 ms for the body that comes 5 s after the headers) */
+START_TEST(HttpHeadersRead)
+{
+    IHttpClient *client;
+    IUriRuntimeClass *uri;
+    IInspectable *op = NULL, *response = NULL;
+    IHttpResponseMessage *msg = NULL;
+    IHttpContent *content = NULL;
+    AsyncStatus status;
+    HRESULT hr, err = S_OK;
+    HSTRING text;
+    DWORD start;
+    INT32 code = 0;
+
+    if (!start_server()) return;
+    client = new_client();
+    ok(client != NULL, "HttpClient was not created\n");
+    if (!client) goto done;
+    uri = new_uri(server_port, "/slow");
+
+    start = GetTickCount();
+    hr = IHttpClient_GetWithOptionAsync(client, uri, HttpCompletionOption_ResponseHeadersRead, &op);
+    ok(hr == S_OK && op, "GetAsync(ResponseHeadersRead) returned %lx\n", hr);
+    if (op)
+    {
+        status = wait_op(op, &err, 15000);
+        ok(status == Completed, "status %d, error %lx\n", status, err);
+        ok(GetTickCount() - start < 1500, "the operation took %lu ms: it waited for the body\n", GetTickCount() - start);
+        if (status == Completed) op_results(op, &response);
+        IInspectable_Release(op);
+    }
+    if (response)
+    {
+        msg = (IHttpResponseMessage *)response;
+        hr = IHttpResponseMessage_get_StatusCode(msg, &code);
+        ok(hr == S_OK && code == 200, "StatusCode %lx, %d\n", hr, code);
+        hr = IHttpResponseMessage_get_Content(msg, &content);
+        ok(hr == S_OK && content, "get_Content returned %lx\n", hr);
+        if (content)
+        {
+            /* the reader waits for the body */
+            text = content_string(content, &status);
+            ok(status == Completed && string_is(text, L"slow-body"), "body: status %d, text %ls\n", status,
+               text ? WindowsGetStringRawBuffer(text, NULL) : L"(null)");
+            ok(GetTickCount() - start >= 1800, "the body was there after %lu ms\n", GetTickCount() - start);
+            WindowsDeleteString(text);
+            IHttpContent_Release(content);
+        }
+        IHttpResponseMessage_Release(msg);
+    }
+
+    /* the default option waits for the body */
+    op = NULL;
+    start = GetTickCount();
+    hr = IHttpClient_GetAsync(client, uri, &op);
+    ok(hr == S_OK && op, "GetAsync returned %lx\n", hr);
+    if (op)
+    {
+        status = wait_op(op, &err, 15000);
+        ok(status == Completed && GetTickCount() - start >= 1800, "default option: status %d after %lu ms\n", status,
+           GetTickCount() - start);
+        IInspectable_Release(op);
+    }
+
+    /* a response that is dropped before its body came does not hold the process */
+    op = NULL;
+    hr = IHttpClient_GetWithOptionAsync(client, uri, HttpCompletionOption_ResponseHeadersRead, &op);
+    if (op)
+    {
+        response = NULL;
+        status = wait_op(op, &err, 15000);
+        if (status == Completed && SUCCEEDED(op_results(op, &response)) && response) IInspectable_Release(response);
+        IInspectable_Release(op);
+    }
+    if (uri) IUriRuntimeClass_Release(uri);
+    IHttpClient_Release(client);
+    Sleep(2500);
 done:
     stop_server();
 }

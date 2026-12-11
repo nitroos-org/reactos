@@ -25,8 +25,10 @@ WINE_DEFAULT_DEBUG_CHANNEL(web);
 /*
  * A fixed-capacity byte buffer: IBuffer (Capacity, Length, put_Length up to the capacity) and the byte access
  * interface (the public IBufferByteAccess, {905a0fef-bc53-11df-8c49-001e4fc686da}) that gives the pointer.
- * Behaviour chosen where the documentation is silent (not measured on Windows): setting a Length above the capacity
- * fails with E_BOUNDS; the bytes beyond a shortened Length stay in the buffer.
+ * Measured on Windows 10 (the buffer GetBufferAsync returns): its runtime class name is Windows.Storage.Streams.IBuffer
+ * and setting a Length above the capacity fails with E_INVALIDARG. Not measured: its capacity (Windows reports 147456
+ * for a body of 100000 bytes; ours is the body length) and the interface list of GetIids. The bytes beyond a shortened
+ * Length stay in the buffer.
  */
 
 static const GUID IID_buffer_byte_access = { 0x905a0fef, 0xbc53, 0x11df, { 0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda } };
@@ -105,7 +107,7 @@ static HRESULT WINAPI buffer_GetIids( IBuffer *iface, ULONG *iid_count, IID **ii
 static HRESULT WINAPI buffer_GetRuntimeClassName( IBuffer *iface, HSTRING *class_name )
 {
     TRACE( "iface %p, class_name %p.\n", iface, class_name );
-    return json_get_class_name( L"Windows.Storage.Streams.Buffer", class_name );
+    return json_get_class_name( L"Windows.Storage.Streams.IBuffer", class_name );
 }
 
 static HRESULT WINAPI buffer_GetTrustLevel( IBuffer *iface, TrustLevel *trust_level )
@@ -135,7 +137,7 @@ static HRESULT WINAPI buffer_put_Length( IBuffer *iface, UINT32 value )
     struct http_buffer *impl = impl_from_IBuffer( iface );
 
     TRACE( "iface %p, value %u.\n", iface, value );
-    if (value > impl->capacity) return E_BOUNDS;
+    if (value > impl->capacity) return E_INVALIDARG;
     impl->length = value;
     return S_OK;
 }

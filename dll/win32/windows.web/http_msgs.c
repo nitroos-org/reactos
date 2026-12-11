@@ -33,9 +33,10 @@ WINE_DEFAULT_DEBUG_CHANNEL(web);
  *  - HttpStringContent: UTF-8 unless an encoding is given; Content-Type is "<media type>; charset=<encoding>" with
  *    "text/plain" when no media type is given; the byte order mark is not written.
  *  - ReadAsStringAsync decodes with the charset of the Content-Type header (utf-8 when absent or not known; utf-16,
- *    utf-16le, utf-16be, iso-8859-1 and us-ascii are known), an UTF-8 byte order mark is skipped, invalid sequences
- *    become U+FFFD.
- *  - HttpMethod: the text is kept as given (no case change); an empty text, text longer than 64 characters or text with
+ *    utf-16le, utf-16be, iso-8859-1 and us-ascii are known), an UTF-8 byte order mark is skipped, bytes that are not
+ *    UTF-8 fail with ERROR_NO_UNICODE_TRANSLATION (measured on Windows 10).
+ *  - HttpMethod: the text is kept as given (no case change); an empty text, text longer than 256 characters (Windows
+ *    10 accepts 65; its limit is not measured) or text with
  *    a character that is not a token character is E_INVALIDARG.
  *  - EnsureSuccessStatusCode fails with 0x80190000 + the status code (the HTTP_E_STATUS_* range of winerror.h).
  */
@@ -160,7 +161,7 @@ static BOOL is_token( const WCHAR *text, UINT32 len )
 {
     UINT32 i;
 
-    if (!len || len > 64) return FALSE;
+    if (!len || len > 256) return FALSE;
     for (i = 0; i < len; i++)
     {
         WCHAR c = text[i];
@@ -367,6 +368,8 @@ struct http_content
     SIZE_T len;
     struct http_headers *headers;
     IInspectable *headers_iface;
+    HANDLE ready;               /* NULL, or set once bytes and body_hr are final (a pending content) */
+    HRESULT body_hr;
 };
 
 static inline struct http_content *impl_from_IHttpContent( IHttpContent *iface )
@@ -410,6 +413,7 @@ static ULONG WINAPI content_Release( IHttpContent *iface )
     if (!ref)
     {
         IInspectable_Release( impl->headers_iface );
+        if (impl->ready) CloseHandle( impl->ready );
         free( impl->bytes );
         free( impl );
     }
@@ -444,35 +448,85 @@ static HRESULT WINAPI content_get_Headers( IHttpContent *iface, IHttpContentHead
     return S_OK;
 }
 
+static HRESULT decode_text( struct http_content *content, HSTRING *out );
+
+/* the content of a response that was completed at its headers: the readers wait for the body on a work item */
+enum read_what { READ_ALL, READ_BUFFER, READ_STRING };
+struct read_ctx { struct http_content *content; enum read_what what; };
+
+static BOOL content_is_ready( struct http_content *impl )
+{
+    return !impl->ready || WaitForSingleObject( impl->ready, 0 ) == WAIT_OBJECT_0;
+}
+
+static void content_complete_read( struct http_async *op, struct http_content *impl, enum read_what what )
+{
+    IInspectable *buffer = NULL;
+    HSTRING str = NULL;
+    HRESULT hr = impl->ready ? impl->body_hr : S_OK;
+
+    if (SUCCEEDED( hr ))
+    {
+        if (what == READ_BUFFER) hr = http_buffer_create( impl->bytes, impl->len, &buffer );
+        else if (what == READ_STRING) hr = decode_text( impl, &str );
+    }
+    http_async_complete( op, hr, buffer, str, what == READ_ALL ? impl->len : 0 );
+}
+
+static void content_read_work( struct http_async *op, void *param )
+{
+    struct read_ctx *ctx = param;
+
+    WaitForSingleObject( ctx->content->ready, INFINITE );
+    content_complete_read( op, ctx->content, ctx->what );
+    IHttpContent_Release( &ctx->content->IHttpContent_iface );
+    free( ctx );
+}
+
+static HRESULT content_start_read( struct http_content *impl, enum http_async_kind kind, enum read_what what,
+                                   IInspectable **operation )
+{
+    HRESULT hr;
+
+    if (!content_is_ready( impl ))
+    {
+        struct read_ctx *ctx;
+
+        if (!(ctx = malloc( sizeof(*ctx) ))) return E_OUTOFMEMORY;
+        ctx->content = impl;
+        ctx->what = what;
+        IHttpContent_AddRef( &impl->IHttpContent_iface );
+        if (FAILED(hr = http_async_create( kind, content_read_work, ctx, operation )))
+        {
+            IHttpContent_Release( &impl->IHttpContent_iface );
+            free( ctx );
+        }
+        return hr;
+    }
+    /* the bytes are in memory: the operation is finished at once */
+    if (FAILED(hr = http_async_create( kind, NULL, NULL, operation ))) return hr;
+    content_complete_read( http_async_from( *operation ), impl, what );
+    return S_OK;
+}
+
 static HRESULT WINAPI content_BufferAllAsync( IHttpContent *iface, IInspectable **operation )
 {
     struct http_content *impl = impl_from_IHttpContent( iface );
-    struct http_async *op;
-    HRESULT hr;
 
     TRACE( "iface %p, operation %p.\n", iface, operation );
 
     if (!operation) return E_POINTER;
-    /* the bytes are in memory already: the operation is finished at once */
-    if (FAILED(hr = http_async_create( ASYNC_UINT64, NULL, NULL, operation ))) return hr;
-    op = http_async_from( *operation );
-    http_async_complete( op, S_OK, NULL, NULL, impl->len );
-    return S_OK;
+    return content_start_read( impl, ASYNC_UINT64, READ_ALL, operation );
 }
 
 static HRESULT WINAPI content_ReadAsBufferAsync( IHttpContent *iface, IInspectable **operation )
 {
     struct http_content *impl = impl_from_IHttpContent( iface );
-    IInspectable *buffer = NULL;
-    HRESULT hr;
 
     TRACE( "iface %p, operation %p.\n", iface, operation );
 
     if (!operation) return E_POINTER;
-    if (FAILED(hr = http_async_create( ASYNC_BUFFER, NULL, NULL, operation ))) return hr;
-    hr = http_buffer_create( impl->bytes, impl->len, &buffer );
-    http_async_complete( http_async_from( *operation ), hr, buffer, NULL, 0 );
-    return S_OK;
+    return content_start_read( impl, ASYNC_BUFFER, READ_BUFFER, operation );
 }
 
 static HRESULT WINAPI content_ReadAsInputStreamAsync( IHttpContent *iface, IInspectable **operation )
@@ -512,9 +566,14 @@ static HRESULT decode_text( struct http_content *content, HSTRING *out )
     {
         if (len >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) { bytes += 3; len -= 3; }
         if (len > INT_MAX) return E_OUTOFMEMORY;
-        if (len) n = MultiByteToWideChar( CP_UTF8, 0, (const char *)bytes, (int)len, NULL, 0 );
+        /* bytes that are not UTF-8 are an error, not replacement characters (measured on Windows 10) */
+        if (len)
+        {
+            n = MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)bytes, (int)len, NULL, 0 );
+            if (!n) return HRESULT_FROM_WIN32( ERROR_NO_UNICODE_TRANSLATION );
+        }
         if (!(text = malloc( (n + 1) * sizeof(WCHAR) ))) return E_OUTOFMEMORY;
-        if (n) MultiByteToWideChar( CP_UTF8, 0, (const char *)bytes, (int)len, text, n );
+        if (n) MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)bytes, (int)len, text, n );
     }
     else if (enc == LATIN1)
     {
@@ -549,18 +608,11 @@ HRESULT http_content_text( struct http_content *content, HSTRING *out )
 static HRESULT WINAPI content_ReadAsStringAsync( IHttpContent *iface, IInspectable **operation )
 {
     struct http_content *impl = impl_from_IHttpContent( iface );
-    struct http_async *op;
-    HSTRING str = NULL;
-    HRESULT hr;
 
     TRACE( "iface %p, operation %p.\n", iface, operation );
 
     if (!operation) return E_POINTER;
-    if (FAILED(hr = http_async_create( ASYNC_STRING, NULL, NULL, operation ))) return hr;
-    op = http_async_from( *operation );
-    hr = decode_text( impl, &str );
-    http_async_complete( op, hr, NULL, str, 0 );
-    return S_OK;
+    return content_start_read( impl, ASYNC_STRING, READ_STRING, operation );
 }
 
 static HRESULT WINAPI content_TryComputeLength( IHttpContent *iface, UINT64 *length, boolean *succeeded )
@@ -568,8 +620,10 @@ static HRESULT WINAPI content_TryComputeLength( IHttpContent *iface, UINT64 *len
     struct http_content *impl = impl_from_IHttpContent( iface );
 
     if (!length || !succeeded) return E_POINTER;
+    /* the length of a body that is still arriving is not measured on Windows: this waits for the end of it */
+    if (impl->ready) WaitForSingleObject( impl->ready, INFINITE );
     *length = impl->len;
-    *succeeded = TRUE;
+    *succeeded = !impl->ready || SUCCEEDED( impl->body_hr );
     return S_OK;
 }
 
@@ -688,6 +742,37 @@ HRESULT http_content_create( const BYTE *bytes, SIZE_T len, const WCHAR *content
     return S_OK;
 }
 
+HRESULT http_content_create_pending( const WCHAR *content_type, IHttpContent **out )
+{
+    struct http_content *impl;
+    HRESULT hr;
+
+    *out = NULL;
+    if (FAILED(hr = content_new( L"Windows.Web.Http.HttpBufferContent", NULL, 0, content_type, &impl ))) return hr;
+    if (!(impl->ready = CreateEventW( NULL, TRUE, FALSE, NULL )))
+    {
+        hr = HRESULT_FROM_WIN32( GetLastError() );
+        IHttpContent_Release( &impl->IHttpContent_iface );
+        return hr;
+    }
+    *out = &impl->IHttpContent_iface;
+    return S_OK;
+}
+
+void http_content_finish( struct http_content *content, HRESULT hr, BYTE *bytes, SIZE_T len )
+{
+    free( content->bytes );
+    content->bytes = bytes;
+    content->len = len;
+    content->body_hr = hr;
+    if (content->ready) SetEvent( content->ready );
+}
+
+BOOL http_content_unused( struct http_content *content )
+{
+    return InterlockedCompareExchange( &content->ref, 1, 1 ) == 1;
+}
+
 struct http_content *http_content_from( IHttpContent *content )
 {
     if (!content || content->lpVtbl != &content_vtbl) return NULL;
@@ -707,7 +792,7 @@ struct http_headers *http_content_headers( struct http_content *content )
 
 HRESULT http_content_create_string( HSTRING text, UINT32 encoding, const WCHAR *media_type, IInspectable **out )
 {
-    static const WCHAR *charsets[] = { L"utf-8", L"utf-16LE", L"utf-16BE" };
+    static const WCHAR *charsets[] = { L"UTF-8", L"UTF-16LE", L"UTF-16BE" };
     struct http_content *impl;
     WCHAR content_type[256];
     const WCHAR *raw;

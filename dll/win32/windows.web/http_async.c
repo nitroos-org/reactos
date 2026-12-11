@@ -30,12 +30,18 @@ WINE_DEFAULT_DEBUG_CHANNEL(web);
  * to the other two result types, whose identifiers it generates): the response operation's are derived by hand
  * because widl cannot compute the signature of HttpProgress.
  *
- * Progress handlers are stored and returned by get_Progress but never called: no progress is reported yet.
+ * Progress (the operations with HttpProgress): the worker reports the stages of the request, see http_async_progress.
+ * Measured on Windows 10 for GetAsync of a 30000 byte body: DetectingProxy, ConnectingToServer, SendingHeaders,
+ * WaitingForResponse, ReceivingHeaders, ReceivingContent with 0 bytes received, then ReceivingContent with all the bytes
+ * received twice; BytesSent 0 and Retries 0. A handler set after the call still gets all of them, so the events are kept
+ * (at most MAX_PROGRESS) and replayed to a handler set later. Not measured: the two Total fields, other methods than
+ * GetAsync, a request with a body.
  * Behaviour chosen where the documentation is silent (not measured on Windows):
  *  - Cancel on a started operation sets the status Canceled; the completed handler is called with Canceled.
- *  - GetResults: Started -> E_ILLEGAL_METHOD_CALL, Canceled -> HRESULT_FROM_WIN32(ERROR_CANCELLED), Error -> the
- *    error HRESULT, Completed -> the result. The result can be taken more than once.
- *  - Close on a started operation cancels it first.
+ *  - GetResults: Started and Canceled -> E_ILLEGAL_METHOD_CALL (measured), Error -> the error HRESULT, Completed ->
+ *    the result. The result can be taken more than once.
+ *  - Close on a started operation fails with E_ILLEGAL_STATE_CHANGE and changes nothing; Close of a finished one makes
+ *    GetResults and get_Status fail with E_ILLEGAL_METHOD_CALL (measured on Windows 10).
  */
 
 static const GUID IID_op_response = { 0x5d144364, 0x77d7, 0x5eca, { 0x8b, 0x09, 0x93, 0x6a, 0x69, 0x44, 0x66, 0x52 } };
@@ -88,6 +94,19 @@ struct op_vtbl
 };
 struct op_iface { const struct op_vtbl *lpVtbl; };
 
+#define MAX_PROGRESS 16
+struct progress_event { int stage; UINT64 received; };
+
+/* the progress delegate: Invoke(this, info, HttpProgress) with the structure by value */
+struct progress_vtbl
+{
+    HRESULT (WINAPI *QueryInterface)( void *, REFIID, void ** );
+    ULONG (WINAPI *AddRef)( void * );
+    ULONG (WINAPI *Release)( void * );
+    HRESULT (WINAPI *Invoke)( void *, void *, HttpProgress );
+};
+struct progress_handler { const struct progress_vtbl *lpVtbl; };
+
 struct http_async
 {
     struct op_iface op_iface;
@@ -104,6 +123,9 @@ struct http_async
     IInspectable *result_obj;
     HSTRING result_str;
     UINT64 result_u64;
+    CRITICAL_SECTION pcs;       /* serializes the calls of the progress handler */
+    struct progress_event events[MAX_PROGRESS];
+    UINT32 event_count, event_delivered;
     void *request;              /* WinHTTP request handle in flight */
     http_async_work_fn work;
     void *ctx;
@@ -127,6 +149,7 @@ static void async_free( struct http_async *op )
     if (op->completed) op->completed->lpVtbl->Release( op->completed );
     if (op->result_obj) IInspectable_Release( op->result_obj );
     WindowsDeleteString( op->result_str );
+    DeleteCriticalSection( &op->pcs );
     DeleteCriticalSection( &op->cs );
     free( op );
 }
@@ -197,6 +220,54 @@ static HRESULT WINAPI op_GetTrustLevel( void *iface, TrustLevel *trust_level )
     return json_get_trust_level( trust_level );
 }
 
+static BOOL has_progress( struct http_async *op )
+{
+    return op->kind == ASYNC_RESPONSE || op->kind == ASYNC_STRING_P || op->kind == ASYNC_BUFFER_P;
+}
+
+/* calls the progress handler for every event it has not seen yet, in order */
+static void deliver_progress( struct http_async *op )
+{
+    EnterCriticalSection( &op->pcs );
+    for (;;)
+    {
+        struct progress_handler *handler;
+        struct progress_event event;
+        HttpProgress progress = {0};
+
+        EnterCriticalSection( &op->cs );
+        handler = (struct progress_handler *)op->progress;
+        if (!handler || op->event_delivered >= op->event_count)
+        {
+            LeaveCriticalSection( &op->cs );
+            break;
+        }
+        event = op->events[op->event_delivered++];
+        handler->lpVtbl->AddRef( handler );
+        LeaveCriticalSection( &op->cs );
+
+        progress.Stage = event.stage;
+        progress.BytesReceived = event.received;
+        handler->lpVtbl->Invoke( handler, &op->op_iface, progress );
+        handler->lpVtbl->Release( handler );
+    }
+    LeaveCriticalSection( &op->pcs );
+}
+
+void http_async_progress( struct http_async *op, int stage, UINT64 received )
+{
+    if (!has_progress( op )) return;
+    EnterCriticalSection( &op->cs );
+    if (op->status == Started && op->event_count < MAX_PROGRESS)
+    {
+        op->events[op->event_count].stage = stage;
+        op->events[op->event_count].received = received;
+        op->event_count++;
+    }
+    LeaveCriticalSection( &op->cs );
+    deliver_progress( op );
+}
+
 static HRESULT WINAPI op_put_Progress( void *iface, void *handler )
 {
     struct http_async *op = impl_from_op( iface );
@@ -210,6 +281,8 @@ static HRESULT WINAPI op_put_Progress( void *iface, void *handler )
     op->progress = new;
     LeaveCriticalSection( &op->cs );
     if (old) old->lpVtbl->Release( old );
+    /* the stages that came before the handler was set */
+    if (new) deliver_progress( op );
     return S_OK;
 }
 
@@ -285,10 +358,15 @@ static HRESULT WINAPI op_GetResults( void *iface, void *result )
 
     if (!result) return E_POINTER;
     EnterCriticalSection( &op->cs );
+    if (op->closed)
+    {
+        LeaveCriticalSection( &op->cs );
+        return E_ILLEGAL_METHOD_CALL_HR;
+    }
     switch (op->status)
     {
         case Started: hr = E_ILLEGAL_METHOD_CALL_HR; break;
-        case Canceled: hr = HRESULT_FROM_WIN32( ERROR_CANCELLED ); break;
+        case Canceled: hr = E_ILLEGAL_METHOD_CALL_HR; break;
         case Error: hr = op->error; break;
         default:
             switch (op->kind)
@@ -377,6 +455,11 @@ static HRESULT WINAPI info_get_Status( IAsyncInfo *iface, AsyncStatus *status )
 
     if (!status) return E_POINTER;
     EnterCriticalSection( &op->cs );
+    if (op->closed)
+    {
+        LeaveCriticalSection( &op->cs );
+        return E_ILLEGAL_METHOD_CALL_HR;
+    }
     *status = op->status;
     LeaveCriticalSection( &op->cs );
     return S_OK;
@@ -431,8 +514,14 @@ static HRESULT WINAPI info_Close( IAsyncInfo *iface )
 
     TRACE( "iface %p.\n", iface );
 
-    async_cancel( op );
+    /* measured on Windows: Close of an operation that is still started fails and changes nothing; Close of a
+     * finished one makes GetResults and Status fail */
     EnterCriticalSection( &op->cs );
+    if (op->status == Started)
+    {
+        LeaveCriticalSection( &op->cs );
+        return E_ILLEGAL_STATE_CHANGE_HR;
+    }
     op->closed = TRUE;
     LeaveCriticalSection( &op->cs );
     return S_OK;
@@ -565,6 +654,7 @@ HRESULT http_async_create( enum http_async_kind kind, http_async_work_fn work, v
     op->work = work;
     op->ctx = ctx;
     InitializeCriticalSectionEx( &op->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
+    InitializeCriticalSectionEx( &op->pcs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
     *out = (IInspectable *)&op->op_iface;
 
     if (work)

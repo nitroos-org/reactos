@@ -18,6 +18,7 @@
  */
 
 #include "http.h"
+#include <zlib.h>
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(web);
@@ -43,7 +44,8 @@ static const GUID IID_IWeakReference_ = { 0x00000037, 0x0000, 0x0000, { 0xc0, 0x
  *
  * Behaviour chosen where the documentation is silent (not measured on Windows):
  *  - GetStringAsync and GetBufferAsync fail with 0x80190000 + the status code when the status is not 2xx.
- *  - Close marks the client closed and closes its WinHTTP session; later requests fail with RO_E_CLOSED.
+ *  - Close marks the client closed; later requests and DefaultRequestHeaders fail with RO_E_CLOSED. A request in
+ *    flight is not cancelled (measured on Windows: its operation stays Started); the last one closes the session.
  *  - The default headers of the client are sent with every request; a header of the request of the same name replaces
  *    the default value.
  *  - A response header whose name starts with "Content-", or is Allow, Expires or Last-Modified, belongs to the
@@ -78,7 +80,7 @@ struct http_client
     HINTERNET session;
     struct http_headers *default_headers;
     IInspectable *default_headers_iface;
-    struct send_ctx **active;       /* requests in flight: Close cancels them */
+    struct send_ctx **active;       /* requests in flight: the last one closes the session of a closed client */
     UINT32 active_count, active_cap;
 };
 
@@ -96,6 +98,8 @@ struct send_ctx
     struct http_async *op;
     int result;                 /* 0 response, 1 string, 2 buffer */
     BOOL ensure_success;
+    BOOL headers_read;          /* ResponseHeadersRead: the operation completes at the headers, the body follows */
+    BOOL decode;                /* Accept-Encoding was added by the client: gzip and deflate bodies are decoded */
 };
 
 static void weak_block_release( struct weak_block *block );
@@ -242,6 +246,8 @@ static HRESULT client_start( struct http_client *client, const WCHAR *method, IU
 
     *operation = NULL;
     if (!(ctx = calloc( 1, sizeof(*ctx) ))) return E_OUTOFMEMORY;
+    ctx->headers_read = (result & 0x100) != 0;
+    result &= 0xff;
     ctx->result = result;
     ctx->ensure_success = result != 0;
 
@@ -253,7 +259,7 @@ static HRESULT client_start( struct http_client *client, const WCHAR *method, IU
         return RO_E_CLOSED_HR;
     }
     if (!client->session &&
-        !(client->session = WinHttpOpen( L"", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+        !(client->session = WinHttpOpen( NULL, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                                          WINHTTP_NO_PROXY_BYPASS, 0 )))
     {
         hr = HRESULT_FROM_WIN32( GetLastError() );
@@ -274,8 +280,14 @@ static HRESULT client_start( struct http_client *client, const WCHAR *method, IU
         IInspectable_AddRef( request_obj );
     }
 
-    if (!uri) { hr = E_INVALIDARG; goto done; }
+    if (!uri) { hr = E_POINTER; goto done; }
     if (FAILED(hr = IUriRuntimeClass_get_AbsoluteUri( uri, &absolute ))) goto done;
+    {
+        /* a scheme that is not http or https is refused at the call (measured on Windows 10 for ftp: 0x8000000E) */
+        const WCHAR *u = WindowsGetStringRawBuffer( absolute, NULL );
+
+        if (_wcsnicmp( u, L"http://", 7 ) && _wcsnicmp( u, L"https://", 8 )) { hr = E_ILLEGAL_METHOD_CALL_HR; goto done; }
+    }
     if (WindowsGetStringLen( absolute ) > HTTP_MAX_URL_CHARS) { hr = E_BOUNDS; goto done; }
     if (!(ctx->url = wcsdup( WindowsGetStringRawBuffer( absolute, NULL ) ))) { hr = E_OUTOFMEMORY; goto done; }
     if (!(ctx->method = wcsdup( method ))) { hr = E_OUTOFMEMORY; goto done; }
@@ -300,12 +312,26 @@ static HRESULT client_start( struct http_client *client, const WCHAR *method, IU
     }
 
     /* header lines: the content's, then the request's, then the client's defaults (the first of a name wins) */
-    if (content_headers && FAILED(hr = block_add_headers( &block, content_headers, NULL ))) goto done;
-    if (own_headers && FAILED(hr = block_add_headers( &block, own_headers, content_headers ))) goto done;
+    /* Accept-Encoding comes first, as on Windows 10 (the response is decoded: see http_client_send), unless the
+     * caller sets one of its own; then the client's defaults, then the request's lines (measured wire order on
+     * Windows 10: Accept-Encoding, default headers, request headers, Host, Connection; no User-Agent) */
     {
         struct http_headers *seen = own_headers ? own_headers : content_headers;
+        WCHAR *ae = NULL;
+        BOOL has_ae = FALSE;
+        struct http_headers *sets[3] = { content_headers, own_headers, client->default_headers };
+        int k;
 
+        for (k = 0; k < 3; k++)
+            if (sets[k] && (ae = http_headers_find( sets[k], L"Accept-Encoding" ))) { has_ae = TRUE; free( ae ); }
+        if (!has_ae)
+        {
+            ctx->decode = TRUE;
+            if (FAILED(hr = strbuf_append( &block, L"Accept-Encoding: gzip, deflate\r\n", 32 ))) goto done;
+        }
+        if (content_headers && FAILED(hr = block_add_headers( &block, content_headers, NULL ))) goto done;
         if (FAILED(hr = block_add_headers( &block, client->default_headers, seen ))) goto done;
+        if (own_headers && FAILED(hr = block_add_headers( &block, own_headers, content_headers ))) goto done;
     }
     if (block.len && !(ctx->header_block = wcsdup( block.str ))) { hr = E_OUTOFMEMORY; goto done; }
 
@@ -349,7 +375,8 @@ static HRESULT WINAPI client_GetWithOptionAsync( IHttpClient *iface, IUriRuntime
                                                  HttpCompletionOption option, IInspectable **operation )
 {
     TRACE( "iface %p, uri %p, option %d, operation %p.\n", iface, uri, option, operation );
-    return start_simple( iface, L"GET", uri, NULL, ASYNC_RESPONSE, 0, operation );
+    return start_simple( iface, L"GET", uri, NULL, ASYNC_RESPONSE, option == HttpCompletionOption_ResponseHeadersRead ? 0x100 : 0,
+                         operation );
 }
 
 static HRESULT WINAPI client_GetBufferAsync( IHttpClient *iface, IUriRuntimeClass *uri, IInspectable **operation )
@@ -385,7 +412,7 @@ static HRESULT WINAPI client_PutAsync( IHttpClient *iface, IUriRuntimeClass *uri
     return start_simple( iface, L"PUT", uri, content, ASYNC_RESPONSE, 0, operation );
 }
 
-static HRESULT send_request( IHttpClient *iface, IInspectable *request_obj, IInspectable **operation )
+static HRESULT send_request( IHttpClient *iface, IInspectable *request_obj, int flags, IInspectable **operation )
 {
     struct http_request *request;
 
@@ -397,21 +424,21 @@ static HRESULT send_request( IHttpClient *iface, IInspectable *request_obj, IIns
         FIXME( "request %p is not an object of this DLL: not implemented.\n", request_obj );
         return E_NOTIMPL;
     }
-    return client_start( impl_from_IHttpClient( iface ), NULL, NULL, request, NULL, ASYNC_RESPONSE, 0,
+    return client_start( impl_from_IHttpClient( iface ), NULL, NULL, request, NULL, ASYNC_RESPONSE, flags,
                          request_obj, operation );
 }
 
 static HRESULT WINAPI client_SendRequestAsync( IHttpClient *iface, IInspectable *request, IInspectable **operation )
 {
     TRACE( "iface %p, request %p, operation %p.\n", iface, request, operation );
-    return send_request( iface, request, operation );
+    return send_request( iface, request, 0, operation );
 }
 
 static HRESULT WINAPI client_SendRequestWithOptionAsync( IHttpClient *iface, IInspectable *request,
                                                          HttpCompletionOption option, IInspectable **operation )
 {
     TRACE( "iface %p, request %p, option %d, operation %p.\n", iface, request, option, operation );
-    return send_request( iface, request, operation );
+    return send_request( iface, request, option == HttpCompletionOption_ResponseHeadersRead ? 0x100 : 0, operation );
 }
 
 static HRESULT WINAPI client_get_DefaultRequestHeaders( IHttpClient *iface, IHttpRequestHeaderCollection **value )
@@ -421,6 +448,14 @@ static HRESULT WINAPI client_get_DefaultRequestHeaders( IHttpClient *iface, IHtt
     TRACE( "iface %p, value %p.\n", iface, value );
 
     if (!value) return E_POINTER;
+    EnterCriticalSection( &impl->cs );
+    if (impl->closed)
+    {
+        LeaveCriticalSection( &impl->cs );
+        *value = NULL;
+        return RO_E_CLOSED_HR;
+    }
+    LeaveCriticalSection( &impl->cs );
     *value = (IHttpRequestHeaderCollection *)impl->default_headers_iface;
     IInspectable_AddRef( impl->default_headers_iface );
     return S_OK;
@@ -455,12 +490,11 @@ static HRESULT WINAPI closable_Close( IClosable *iface )
 {
     struct http_client *impl = CONTAINING_RECORD( iface, struct http_client, IClosable_iface );
     HINTERNET session = NULL;   /* stays NULL while a request is in flight: the last worker closes the session */
-    struct http_async **ops = NULL;
-    UINT32 i, count = 0;
 
     TRACE( "iface %p.\n", iface );
 
-    /* closing twice is harmless; the requests in flight are cancelled */
+    /* closing twice is harmless. The requests in flight are not touched (measured on Windows: the operation stays
+     * Started after the client was closed); the last of them closes the session */
     EnterCriticalSection( &impl->cs );
     impl->closed = TRUE;
     /* the session stays open while a request is in flight (its worker still uses the handle, and a closed handle
@@ -470,21 +504,7 @@ static HRESULT WINAPI closable_Close( IClosable *iface )
         session = impl->session;
         impl->session = NULL;
     }
-    if (impl->active_count && (ops = malloc( impl->active_count * sizeof(*ops) )))
-    {
-        for (i = 0; i < impl->active_count; i++)
-        {
-            ops[count] = impl->active[i]->op;
-            http_async_addref( ops[count++] );
-        }
-    }
     LeaveCriticalSection( &impl->cs );
-    for (i = 0; i < count; i++)
-    {
-        http_async_cancel( ops[i] );
-        http_async_release( ops[i] );
-    }
-    free( ops );
     if (session) WinHttpCloseHandle( session );
     return S_OK;
 }
@@ -853,7 +873,53 @@ static WCHAR *wcschr_n( WCHAR *p, WCHAR *end )
 }
 
 /* splits the raw header text of a response into the two collections */
-static HRESULT parse_response_headers( WCHAR *raw, struct http_headers *response, struct http_headers *content )
+/* Decodes a gzip or deflate body (the zlib wrapper or a bare deflate stream) of at most HTTP_MAX_BODY_BYTES decoded. */
+static HRESULT inflate_body( const BYTE *in, SIZE_T in_len, BYTE **out, SIZE_T *out_len )
+{
+    int pass;
+
+    for (pass = 0; pass < 2; pass++)
+    {
+        z_stream z = {0};
+        BYTE *buf = NULL;
+        SIZE_T cap = 0, len = 0;
+        int ret;
+
+        /* pass 0: gzip or zlib header (detected); pass 1: a bare deflate stream, which some servers send */
+        if (inflateInit2( &z, pass ? -15 : 15 + 32 ) != Z_OK) return E_OUTOFMEMORY;
+        z.next_in = (Bytef *)in;
+        z.avail_in = (uInt)in_len;
+        do
+        {
+            if (len == cap)
+            {
+                BYTE *grown;
+
+                cap = cap ? cap * 2 : 65536;
+                if (cap > HTTP_MAX_BODY_BYTES) { ret = Z_MEM_ERROR; break; }
+                if (!(grown = realloc( buf, cap ))) { ret = Z_MEM_ERROR; break; }
+                buf = grown;
+            }
+            z.next_out = buf + len;
+            z.avail_out = (uInt)(cap - len);
+            ret = inflate( &z, Z_NO_FLUSH );
+            len = cap - z.avail_out;
+        } while (ret == Z_OK && len <= HTTP_MAX_BODY_BYTES);
+        inflateEnd( &z );
+        if (ret == Z_STREAM_END)
+        {
+            *out = buf;
+            *out_len = len;
+            return S_OK;
+        }
+        free( buf );
+        if (ret == Z_MEM_ERROR) return HRESULT_FROM_WIN32( ERROR_FILE_TOO_LARGE );
+    }
+    return HRESULT_FROM_WIN32( ERROR_WINHTTP_INVALID_SERVER_RESPONSE );
+}
+
+static HRESULT parse_response_headers( WCHAR *raw, struct http_headers *response, struct http_headers *content,
+                                       BOOL skip_encoding )
 {
     WCHAR *line = raw, *next;
     HRESULT hr = S_OK;
@@ -879,12 +945,15 @@ static HRESULT parse_response_headers( WCHAR *raw, struct http_headers *response
 
                 memcpy( name, line, name_len * sizeof(WCHAR) );
                 name[name_len] = 0;
+                /* a body that is decoded here no longer has the encoding the server named (measured on Windows 10) */
+                if (skip_encoding && !_wcsicmp( name, L"Content-Encoding" )) goto next_line;
                 hr = http_headers_append( is_content_header( name ) ? content : response, name, name_len, value,
                                           next - value );
                 /* a collection that is full ignores the rest: the response is still delivered */
                 if (hr == E_BOUNDS) hr = S_OK;
             }
         }
+    next_line:
         line = *next ? next + 2 : next;
     }
     return hr;
@@ -931,7 +1000,7 @@ static void CALLBACK redirect_callback( HINTERNET request, DWORD_PTR context, DW
     }
 }
 
-/* requests in flight are known to their client so that Close can cancel them */
+/* requests in flight are known to their client so that the last one can close the session of a closed client */
 static BOOL client_register( struct send_ctx *ctx )
 {
     struct http_client *client = ctx->owner;
@@ -979,6 +1048,23 @@ static void client_unregister( struct send_ctx *ctx )
     if (session) WinHttpCloseHandle( session );
 }
 
+/* the content headers of the response, but the Content-Type that the content was made with, go into the content */
+static void copy_content_headers( IHttpContent *c, struct http_headers *content_headers )
+{
+    struct http_headers *dst = http_content_headers( http_content_from( c ) );
+    struct http_header_copy *lines;
+    UINT32 i, count;
+
+    if (SUCCEEDED( http_headers_copy( content_headers, &lines, &count ) ))
+    {
+        for (i = 0; i < count; i++)
+            if (_wcsicmp( lines[i].name, L"Content-Type" ))
+                http_headers_append( dst, lines[i].name, wcslen( lines[i].name ), lines[i].value,
+                                     wcslen( lines[i].value ) );
+        http_headers_free_copy( lines, count );
+    }
+}
+
 void http_client_send( struct http_async *op, void *param )
 {
     struct send_ctx *ctx = param;
@@ -994,7 +1080,8 @@ void http_client_send( struct http_async *op, void *param )
     WCHAR reason[256] = L"";
     HRESULT hr = S_OK;
     HSTRING text = NULL;
-    BOOL registered = FALSE;
+    BOOL registered = FALSE, decode_body = FALSE, early = FALSE;
+    IHttpContent *pending = NULL;   /* the content of an operation completed at its headers: we fill it */
     struct redirect_state redirect = {0};
 
     ctx->op = op;
@@ -1024,7 +1111,9 @@ void http_client_send( struct http_async *op, void *param )
     redirect.port = uc.nPort;
     redirect.host = wcsdup( host );
 
+    http_async_progress( op, HttpProgressStage_DetectingProxy, 0 );
     if (!(connect = WinHttpConnect( ctx->session, host, uc.nPort, 0 ))) { hr = winhttp_error(); goto finish; }
+    http_async_progress( op, HttpProgressStage_ConnectingToServer, 0 );
     if (!(request = WinHttpOpenRequest( connect, ctx->method, object, NULL, WINHTTP_NO_REFERER,
                                         WINHTTP_DEFAULT_ACCEPT_TYPES,
                                         uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0 )))
@@ -1044,13 +1133,20 @@ void http_client_send( struct http_async *op, void *param )
         goto finish;
     }
 
+    http_async_progress( op, HttpProgressStage_SendingHeaders, 0 );
     if (!WinHttpSendRequest( request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, ctx->body ? ctx->body : WINHTTP_NO_REQUEST_DATA,
-                             (DWORD)ctx->body_len, (DWORD)ctx->body_len, (DWORD_PTR)&redirect ) ||
-        !WinHttpReceiveResponse( request, NULL ))
+                             (DWORD)ctx->body_len, (DWORD)ctx->body_len, (DWORD_PTR)&redirect ))
     {
         hr = winhttp_error();
         goto finish;
     }
+    http_async_progress( op, HttpProgressStage_WaitingForResponse, 0 );
+    if (!WinHttpReceiveResponse( request, NULL ))
+    {
+        hr = winhttp_error();
+        goto finish;
+    }
+    http_async_progress( op, HttpProgressStage_ReceivingHeaders, 0 );
 
     size = sizeof(status);
     if (!WinHttpQueryHeaders( request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
@@ -1079,12 +1175,57 @@ void http_client_send( struct http_async *op, void *param )
 
     if (FAILED(hr = http_headers_create( HEADERS_RESPONSE, &resp_headers, &resp_headers_iface ))) goto finish;
     if (FAILED(hr = http_headers_create( HEADERS_CONTENT, &content_headers, NULL ))) goto finish;
-    if (raw_headers && FAILED(hr = parse_response_headers( raw_headers, resp_headers, content_headers ))) goto finish;
+    /* the body is decoded when Accept-Encoding was ours and the server answered gzip or deflate */
+    if (ctx->decode)
+    {
+        WCHAR enc[32] = L"";
+
+        size = sizeof(enc) - sizeof(WCHAR);
+        if (WinHttpQueryHeaders( request, WINHTTP_QUERY_CONTENT_ENCODING, WINHTTP_HEADER_NAME_BY_INDEX, enc, &size,
+                                 WINHTTP_NO_HEADER_INDEX ) &&
+            (!_wcsicmp( enc, L"gzip" ) || !_wcsicmp( enc, L"x-gzip" ) || !_wcsicmp( enc, L"deflate" )))
+            decode_body = TRUE;
+    }
+    if (raw_headers && FAILED(hr = parse_response_headers( raw_headers, resp_headers, content_headers, decode_body )))
+        goto finish;
+
+    /* ResponseHeadersRead: the operation completes now with a response whose content gets its bytes below */
+    if (ctx->headers_read && ctx->result == 0)
+    {
+        WCHAR *type = http_headers_find( content_headers, L"Content-Type" );
+        IHttpContent *c;
+
+        hr = http_content_create_pending( type, &c );
+        free( type );
+        if (FAILED( hr )) goto finish;
+        copy_content_headers( c, content_headers );
+        IHttpContent_AddRef( c );
+        pending = c;
+        content = c;
+        if (SUCCEEDED(hr = http_response_create( status, reason, resp_headers, resp_headers_iface, content, ctx->request,
+                                                 &response )))
+        {
+            resp_headers = NULL; resp_headers_iface = NULL; content = NULL;   /* the response owns them */
+            early = TRUE;
+            http_async_complete( op, S_OK, response, NULL, 0 );
+            response = NULL;
+        }
+        else
+        {
+            resp_headers = NULL; resp_headers_iface = NULL; content = NULL;
+            goto finish;
+        }
+    }
 
     /* the body: read to the end, up to the bound */
+    http_async_progress( op, HttpProgressStage_ReceivingContent, 0 );
     for (;;)
     {
-        if (http_async_is_cancelled( op )) goto done;
+        if (early ? http_content_unused( http_content_from( pending ) ) : http_async_is_cancelled( op ))
+        {
+            if (early) hr = E_ABORT;
+            goto done;
+        }
         avail = 0;
         if (!WinHttpQueryDataAvailable( request, &avail )) { hr = winhttp_error(); goto finish; }
         if (!avail) break;
@@ -1121,6 +1262,26 @@ void http_client_send( struct http_async *op, void *param )
         }
     }
 
+    /* the bytes received, reported twice as Windows 10 does (the end of the content, then the end of the response) */
+    http_async_progress( op, HttpProgressStage_ReceivingContent, body_len );
+    http_async_progress( op, HttpProgressStage_ReceivingContent, body_len );
+
+    if (decode_body && body_len)
+    {
+        BYTE *plain = NULL;
+        SIZE_T plain_len = 0;
+
+        if (FAILED(hr = inflate_body( body, body_len, &plain, &plain_len ))) goto finish;
+        free( body );
+        body = plain;
+        body_len = plain_len;
+    }
+    if (early)
+    {
+        hr = S_OK;
+        goto finish;
+    }
+
     /* the content: an object whose headers are the content headers of the response */
     {
         IHttpContent *c;
@@ -1129,20 +1290,7 @@ void http_client_send( struct http_async *op, void *param )
         if (FAILED(hr = http_content_create( body, body_len, type, &c ))) { free( type ); goto finish; }
         free( type );
         content = c;
-        {
-            struct http_headers *dst = http_content_headers( http_content_from( c ) );
-            struct http_header_copy *lines;
-            UINT32 i, count;
-
-            if (SUCCEEDED( http_headers_copy( content_headers, &lines, &count ) ))
-            {
-                for (i = 0; i < count; i++)
-                    if (_wcsicmp( lines[i].name, L"Content-Type" ))
-                        http_headers_append( dst, lines[i].name, wcslen( lines[i].name ), lines[i].value,
-                                             wcslen( lines[i].value ) );
-                http_headers_free_copy( lines, count );
-            }
-        }
+        copy_content_headers( c, content_headers );
     }
 
     if (ctx->ensure_success && (status < 200 || status > 299))
@@ -1171,7 +1319,17 @@ done:
         void *req = http_async_take_request( op );
 
         if (req) WinHttpCloseHandle( req );   /* NULL: Cancel closed it */
+        else if (early) WinHttpCloseHandle( request );   /* the operation completed first: the request is ours */
     }
+    if (early)
+    {
+        /* the body (or the error that ended it) goes to the content; the operation completed at the headers */
+        http_content_finish( http_content_from( pending ), hr, body, body_len );
+        body = NULL;
+        IHttpContent_Release( pending );
+        pending = NULL;
+    }
+    if (pending) IHttpContent_Release( pending );   /* the response could not be made: nothing waits for it */
     free( body );
     free( host );
     free( redirect.host );
@@ -1181,7 +1339,7 @@ done:
     if (resp_headers_iface) IInspectable_Release( resp_headers_iface );
     if (content_headers) http_headers_release( content_headers );
     if (connect) WinHttpCloseHandle( connect );
-    http_async_complete( op, hr, response, text, 0 );
+    if (!early) http_async_complete( op, hr, response, text, 0 );
     if (registered) client_unregister( ctx );
     send_ctx_free( ctx );
 }

@@ -24,6 +24,10 @@ extern void func_HttpPost(void);
 extern void func_HttpErrors(void);
 extern void func_HttpCancel(void);
 extern void func_HttpClose(void);
+extern void func_HttpOpStates(void);
+extern void func_HttpWireDefaults(void);
+extern void func_HttpProgress(void);
+extern void func_HttpHeadersRead(void);
 extern void func_UriRelative(void);
 extern void func_HttpLimits(void);
 extern void func_HttpClientIdentity(void);
@@ -48,6 +52,10 @@ const struct test winetest_testlist[] =
     { "HttpErrors", func_HttpErrors },
     { "HttpCancel", func_HttpCancel },
     { "HttpClose", func_HttpClose },
+    { "HttpOpStates", func_HttpOpStates },
+    { "HttpWireDefaults", func_HttpWireDefaults },
+    { "HttpProgress", func_HttpProgress },
+    { "HttpHeadersRead", func_HttpHeadersRead },
     { "UriRelative", func_UriRelative },
     { "HttpLimits", func_HttpLimits },
     { "HttpClientIdentity", func_HttpClientIdentity },
