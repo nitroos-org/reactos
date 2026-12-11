@@ -3702,6 +3702,19 @@ HINTERNET WINAPI WinHttpWebSocketCompleteUpgrade( HINTERNET hrequest, DWORD_PTR 
         SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_TYPE );
         return NULL;
     }
+    /* Windows 10 (measured, a request never sent, one whose send failed, one answered 200): ERROR_INVALID_OPERATION unless the
+     * request was answered with 101 Switching Protocols */
+    {
+        DWORD code = 0, size = sizeof(code);
+
+        if (query_headers( request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &code, &size, NULL ) ||
+            code != HTTP_STATUS_SWITCH_PROTOCOLS)
+        {
+            release_object( &request->hdr );
+            SetLastError( ERROR_INVALID_OPERATION );
+            return NULL;
+        }
+    }
     if (!(socket = calloc( 1, sizeof(*socket) )))
     {
         release_object( &request->hdr );
@@ -3721,7 +3734,7 @@ HINTERNET WINAPI WinHttpWebSocketCompleteUpgrade( HINTERNET hrequest, DWORD_PTR 
     {
         free( socket );
         release_object( &request->hdr );
-        SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_STATE );
+        SetLastError( ERROR_INVALID_OPERATION );
         return NULL;
     }
     if (request->read_size)
