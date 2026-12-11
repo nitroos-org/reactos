@@ -820,6 +820,25 @@ static DWORD check_protocol(char *name, DWORD len)
     return APPXPKG_OK;
 }
 
+/* the reserved-scheme list again, for the service (UTF-16, any case) */
+BOOL appxpkg_scheme_reserved(const WCHAR *scheme)
+{
+    char name[48];
+    DWORD i, len = 0;
+
+    while (scheme[len]) len++;
+    if (len < 2 || len > 39) return TRUE;
+    for (i = 0; i < len; i++)
+    {
+        if (scheme[i] > 0x7f) return TRUE;
+        name[i] = (char)scheme[i];
+        if (name[i] >= 'A' && name[i] <= 'Z') name[i] = name[i] - 'A' + 'a';
+    }
+    for (i = 0; i < sizeof(reserved_schemes) / sizeof(reserved_schemes[0]); i++)
+        if (is(name, len, reserved_schemes[i])) return TRUE;
+    return FALSE;
+}
+
 static BOOL add_extension(struct manifest_state *s, DWORD kind, struct appxpkg_string category,
                           struct appxpkg_string name)
 {

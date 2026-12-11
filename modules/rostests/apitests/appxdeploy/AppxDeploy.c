@@ -900,6 +900,36 @@ static void test_user_plants(void)
         skip("no registry links\n");
 }
 
+/* review M3: a package does not take a scheme the system owns, nor one the machine's classes already define */
+static void test_protocol_guards(void)
+{
+    HKEY k;
+    DWORD d;
+    GUID op;
+    WCHAR cmd[MAX_PATH * 2];
+    static const WCHAR machine[] = L"SOFTWARE\\Classes\\orm5machine";
+
+    reset_world();
+    ok(RegCreateKeyExW(HKEY_LOCAL_MACHINE, machine, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, &d) == ERROR_SUCCESS, "PG: machine key\n");
+    RegCloseKey(k);
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5machine");
+    op = next_guid();
+    ok(reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "PG: register\n");
+    ok(!proto_key(L"orm5machine") && !read_command(L"orm5machine", cmd, _countof(cmd)), "PG: a scheme the machine defines was taken\n");
+    ok(user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED, "PG: the package was not registered\n");
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, machine);
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"http");
+    op = next_guid();
+    reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    ok(!proto_key(L"http"), "PG: a reserved scheme was taken\n");
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5free");
+    op = next_guid();
+    reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    ok(proto_key(L"orm5free"), "PG: a free scheme was not registered\n");
+}
+
 static void test_two_users(void)
 {
     GUID op;
@@ -1094,6 +1124,8 @@ static void test_crashes(void)
             { 1, 1, FALSE, FALSE, FALSE },      /* begun, nothing in the root */
             { 1, 2, FALSE, TRUE, FALSE },       /* renamed, no record: the directory is ours and goes */
             { 1, 3, TRUE, TRUE, FALSE },        /* committed, nobody registered: an add that did not finish is undone */
+            { 1, 2, TRUE, TRUE, FALSE },        /* committed (step 3 not written), nobody registered: undone as well */
+            { 1, 1, TRUE, TRUE, TRUE },         /* a reuse add that found the package staged and died: the package stays (review M1) */
             { 2, 3, TRUE, TRUE, TRUE },         /* a stage that was committed stays */
             { 2, 2, FALSE, TRUE, FALSE },
         };
@@ -2065,6 +2097,7 @@ START_TEST(AppxDeploy)
     test_display_names();
     test_user_plants();
     test_two_users();
+    test_protocol_guards();
     test_in_use_file();
     test_crashes();
     test_names();

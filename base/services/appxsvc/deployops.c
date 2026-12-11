@@ -252,9 +252,10 @@ static BOOL replay(void *context, const GUID *id, DWORD kind, DWORD step, const 
                 appx_delete_tree(env->root, target);
             appx_pkg_delete(env, target);           /* a record cut before its State */
         }
-        else if (!error && kind == APPXSVC_OP_ADD)
+        else if (!error && kind == APPXSVC_OP_ADD && step >= 2)
         {
-            /* an add is done when the user is registered; if not, and nobody else uses it, it goes */
+            /* an add is done when the user is registered; if not, and nobody else uses it, it goes. Only an add that went past
+             * step 1 made the package itself: a reuse add (step 1 only) found it staged and must not delete it (review M1) */
             if (appx_pkg_in_use(env, target, NULL, &in_use) == ERROR_SUCCESS && !in_use)
             {
                 WCHAR family[260];

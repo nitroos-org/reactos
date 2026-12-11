@@ -402,7 +402,7 @@ START_TEST(AppxRecords)
     /* extensions of protocol 2: each field is checked for its kind, and needs-elevation is the service's own */
 #define EXT(kind_, flags_, name_, value_, app_, pmin_, pmax_) \
     memset(&v, 0, sizeof(v)); v.has_ext = TRUE; v.ext_kind = (kind_); v.ext_flags = (flags_); v.ext_name = (name_); \
-    v.ext_value = (value_); v.ext_app = (app_); v.ext_pmin = (pmin_); v.ext_pmax = (pmax_)
+    v.ext_value = (value_); v.ext_app = (app_); v.ext_pmin = (pmin_); v.ext_pmax = (pmax_); v.capset = (kind_) == APPXPKG_EXTENSION_SERVICE ? (APPXPKG_CAP_PACKAGED_SERVICES | APPXPKG_CAP_LOCAL_SYSTEM_SERVICES) : 0
 #define SVC_OK (APPXPKG_SVC_START_MANUAL | APPXPKG_SVC_LOCAL_SERVICE)
 #define FW_OK (APPXPKG_FW_OUT | APPXPKG_FW_TCP | APPXPKG_FW_PRIVATE)
     memset(&v, 0, sizeof(v));
@@ -459,6 +459,21 @@ START_TEST(AppxRecords)
         status = Run(&v, &c, &extended);
         ok(status == ERROR_INSTALL_FAILED, "a service name of 81 characters: %lu\n", status);
     }
+    /* the account needs its capability (review P2) */
+    EXT(APPXPKG_EXTENSION_SERVICE, APPXPKG_SVC_START_MANUAL | APPXPKG_SVC_LOCAL_SYSTEM, L"Orm5Svc", L"app\\Tool.exe", 0, 0, 0);
+    v.capset = APPXPKG_CAP_PACKAGED_SERVICES;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "LocalSystem without localSystemServices: %lu\n", status);
+    v.capset = APPXPKG_CAP_LOCAL_SYSTEM_SERVICES;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS, "LocalSystem with localSystemServices: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"app\\Tool.exe", 0, 0, 0);
+    v.capset = APPXPKG_CAP_LOCAL_SYSTEM_SERVICES;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "LocalService without packagedServices: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc.", L"app\\Tool.exe", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a service name with a trailing dot: %lu\n", status);
     EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"app\\Tool.exe", 1, 0, 0);
     status = Run(&v, &c, &extended);
     ok(status == ERROR_INSTALL_FAILED, "a service of application 1 of 1: %lu\n", status);

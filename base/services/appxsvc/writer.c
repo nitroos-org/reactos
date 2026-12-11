@@ -568,8 +568,9 @@ BOOL appx_valid_name(const WCHAR *name)
 }
 
 /* Renames <root>\FULL_NAME to <staging>\{ID}.del in one call that replaces nothing. The directory is opened by handle
- * below the root's handle, as a directory that is not a reparse point; a running image below it does not stop a
- * rename (it would stop a delete). ERROR_FILE_NOT_FOUND: no such package directory; any other error: it stays where
+ * below the root's handle, as a directory that is not a reparse point; a running image below it may stop the rename on
+ * some file systems (NTFS refuses a directory rename with an open file below it; the caller then deletes in place) and
+ * always stops a delete. ERROR_FILE_NOT_FOUND: no such package directory; any other error: it stays where
  * it is and the caller deletes in place. */
 DWORD appx_dir_retire(const struct appx_env *env, const WCHAR *full_name, const GUID *id, WCHAR name_out[48])
 {

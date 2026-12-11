@@ -170,6 +170,10 @@ static BOOL check_extension(const struct appxrec_package *p, const struct appxre
             return FALSE;
         if (!ONE_OF(f, APPXPKG_SVC_START_AUTO, APPXPKG_SVC_START_MANUAL, APPXPKG_SVC_START_DISABLED)) return FALSE;
         if (!ONE_OF(f, APPXPKG_SVC_LOCAL_SYSTEM, APPXPKG_SVC_LOCAL_SERVICE, APPXPKG_SVC_NETWORK_SERVICE)) return FALSE;
+        /* the account needs its capability, whatever the worker says about the manifest (S2): LocalSystem the
+         * localSystemServices one, the other two packagedServices */
+        if ((f & APPXPKG_SVC_LOCAL_SYSTEM) && !(p->capability_set & APPXPKG_CAP_LOCAL_SYSTEM_SERVICES)) return FALSE;
+        if ((f & (APPXPKG_SVC_LOCAL_SERVICE | APPXPKG_SVC_NETWORK_SERVICE)) && !(p->capability_set & APPXPKG_CAP_PACKAGED_SERVICES)) return FALSE;
         return appxpkg_service_name_valid(NULL, e->name, (DWORD)wcslen(e->name)) && e->value[0];
     }
     if (e->value[0]) return FALSE;

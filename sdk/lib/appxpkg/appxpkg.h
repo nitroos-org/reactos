@@ -204,6 +204,8 @@ DWORD appxpkg_part_to_path(const char *name, DWORD len, WCHAR *out, DWORD *out_l
  * the package directory): a refusal refuses the whole package. Reads only the string: the service checks the
  * worker's names again with this function. */
 DWORD appxpkg_check_path(const WCHAR *path, DWORD len);
+/* TRUE for a scheme the system owns (the manifest reader's reserved list) or one that is not a scheme of 2 to 39 characters */
+BOOL appxpkg_scheme_reserved(const WCHAR *scheme);
 
 struct appxpkg_path
 {
@@ -312,13 +314,14 @@ struct appxpkg_application
 
 /* The service name rule, in one place: the manifest reader and the deployment service both use it. OUR RULE (what
  * Windows accepts is not measured: VERIFY ON ORACLE, row W37-05): 1 to 80 characters of [A-Za-z0-9._-], not
- * starting with '.'. Give either the UTF-8 text A or the UTF-16 text W. */
+ * starting or ending with '.'. Give either the UTF-8 text A or the UTF-16 text W. */
 #define APPXPKG_MAX_SERVICE_NAME        80
 static __inline BOOL appxpkg_service_name_valid(const char *a, const WCHAR *w, DWORD len)
 {
     DWORD i;
 
     if (!len || len > APPXPKG_MAX_SERVICE_NAME) return FALSE;
+    if ((a ? (BYTE)a[len - 1] : w[len - 1]) == '.') return FALSE;       /* no trailing dot either (file system and registry treat it unevenly) */
     for (i = 0; i < len; i++)
     {
         DWORD c = a ? (BYTE)a[i] : w[i];

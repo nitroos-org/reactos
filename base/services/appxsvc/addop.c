@@ -31,7 +31,7 @@
 /* ---- the names ---- */
 
 /* The publisher id of a package family: SHA-256 over the UTF-16 publisher string, the first 8 bytes as 13 groups of 5 bits
- * (the last padded with a zero bit) in the alphabet 0-9 and a-z without a, e, i, o, u... (measured: ten PackageFamilyNameFromId
+ * (the last padded with a zero bit) in the alphabet 0-9 and a-z without i, l, o and u (Crockford) (measured: ten PackageFamilyNameFromId
  * vectors of the oracle reproduce, row P23). OUT: 13 letters and a NUL. */
 DWORD appx_publisher_id(const WCHAR *publisher, WCHAR out[14])
 {

@@ -343,6 +343,20 @@ static HRESULT write_link(const WCHAR *file, const WCHAR *image, const WCHAR *di
     return hr;
 }
 
+/* a scheme that the machine's classes already define (HKLM\\SOFTWARE\\Classes\\<scheme>): until Windows is measured (W37-09) a package does
+ * not take over a handler that an installed program owns */
+static BOOL machine_scheme_exists(const WCHAR *scheme)
+{
+    WCHAR path[128];
+    HKEY k;
+
+    if (_snwprintf(path, _countof(path), L"SOFTWARE\\Classes\\%ls", scheme) < 0) return TRUE;
+    path[_countof(path) - 1] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return FALSE;
+    RegCloseKey(k);
+    return TRUE;
+}
+
 /* the artifact entries: "lnk:<name>|<hash>" and "proto:<scheme>|<command>" */
 static BOOL entry_is(const WCHAR *e, const WCHAR *prefix, const WCHAR **rest)
 {
@@ -423,7 +437,8 @@ static DWORD register_app(const struct appx_env *env, const struct appx_user_tar
         DWORD disposition;
         WCHAR def[64];
 
-        if (!valid_scheme(p)) continue;
+        if (!valid_scheme(p) || appxpkg_scheme_reserved(p)) continue;     /* the model's reserved list again (review M3) */
+        if (machine_scheme_exists(p)) continue;                            /* the machine's handler is not replaced for the user (M3) */
         /* a key that is there, whoever made it, is not touched */
         if (RegOpenKeyExW(target->classes, p, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS)
         {

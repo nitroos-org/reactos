@@ -27,8 +27,8 @@ struct appx_env
     BOOL (*step_hook)(void *context, const char *step);
     void *step_context;
     /* For the tests, which run as an administrator and not as SYSTEM: the package directory gives the administrators full
-     * control instead of read, so that the test can write into it and delete it (the file system checks the directory's
-     * DACL for the caller even with SeRestorePrivilege). Everything else about the owner and the DACL is the service's.
+     * control instead of read, so that the test can write into it and delete it (the writer creates without backup intent,
+     * so the file system checks the directory's DACL for an administrator's process; the delete path uses backup intent). Everything else about the owner and the DACL is the service's.
      * Set only by a program that builds its own struct appx_env: the service's env has FALSE here, constant, and no
      * registry value, file, environment variable, RPC argument or call reaches it. */
     BOOL test_administrators;
@@ -232,7 +232,8 @@ DWORD appx_machine_report(const struct appx_env *env, const WCHAR *sid, const WC
 /* Journaled: operation OP. The machine part of registering the staged package FULL_NAME for SID: its key in State 4 (a key in
  * State 1 or 4 stays). ERROR_FILE_NOT_FOUND: no such package; ERROR_PACKAGES_IN_USE: its removal is pending. */
 DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name);
-/* Journaled. The machine part of removing the registration of SID: its key goes to State 2; then, if nothing holds
+/* Journaled. ALL_USERS is for an elevated administrator only: the CALLER (the RPC wiring) must gate it with appx_caller_may.
+ * The machine part of removing the registration of SID: its key goes to State 2; then, if nothing holds
  * (State 1 or 4) or provisions the package any more, the files (DESIGN 2.9). ALL_USERS (the caller is an elevated
  * administrator): every other user's key goes to State 2 too and the Provisioned entry goes; their own sides are cleaned at
  * their next appx_user_sync. A package the user has no key for: ERROR_FILE_NOT_FOUND when ALL_USERS is FALSE. Files in use
