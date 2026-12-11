@@ -8,12 +8,20 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_AppxCaller(void);
+extern void func_AppxQueue(void);
 extern void func_AppxRecords(void);
+extern void func_AppxService(void);
+extern void func_AppxStore(void);
 extern void func_AppxWorker(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AppxCaller", func_AppxCaller },
+    { "AppxQueue", func_AppxQueue },
     { "AppxRecords", func_AppxRecords },
+    { "AppxService", func_AppxService },
+    { "AppxStore", func_AppxStore },
     { "AppxWorker", func_AppxWorker },
     { 0, 0 }
 };

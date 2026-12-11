@@ -1,0 +1,75 @@
+/*
+ * App package deployment service interface definition
+ *
+ * Every argument comes from the caller and is checked by the service; the caller is identified by impersonating it
+ * (RpcImpersonateClient), never by anything in these structures.
+ */
+
+#include <ms-dtyp.idl>
+
+cpp_quote("#define APPXSVC_OP_ADD                  1")
+cpp_quote("#define APPXSVC_OP_STAGE                2")
+cpp_quote("#define APPXSVC_OP_REGISTER             3")
+cpp_quote("#define APPXSVC_OP_PROVISION            4")
+cpp_quote("#define APPXSVC_OP_DEPROVISION          5")
+cpp_quote("#define APPXSVC_OP_REMOVE               6")
+cpp_quote("#define APPXSVC_OP_REMOVE_ALL_USERS     7")
+
+cpp_quote("#define APPXSVC_STATE_QUEUED            0")
+cpp_quote("#define APPXSVC_STATE_PROCESSING        1")
+cpp_quote("#define APPXSVC_STATE_COMPLETED         2")
+cpp_quote("#define APPXSVC_STATE_ERROR             3")
+cpp_quote("#define APPXSVC_STATE_CANCELED          4")
+
+typedef struct _APPXSVC_REQUEST
+{
+    DWORD Kind;                 /* APPXSVC_OP_* */
+    DWORD Options;
+    [string, unique] WCHAR *Target;     /* a file path (Add, Stage), a full name (Register, Remove) or a family name */
+} APPXSVC_REQUEST, *PAPPXSVC_REQUEST;
+
+typedef struct _APPXSVC_STATUS
+{
+    DWORD State;                /* APPXSVC_STATE_* */
+    DWORD Percent;
+    DWORD ErrorCode;            /* a Win32 error (15600..) when State is Error */
+    DWORD ExtendedCode;         /* an HRESULT or an NTSTATUS, whatever failed underneath */
+} APPXSVC_STATUS, *PAPPXSVC_STATUS;
+
+[
+    uuid(a269a10e-200e-4caa-b2f8-ae3f3be5f553),
+    version(1.0),
+    pointer_default(unique),
+    endpoint("ncalrpc:[appxsvc]")
+]
+interface IAppxSvc
+{
+    /* Function 0: queues an operation for the caller. Returns ERROR_SUCCESS and the operation's id, or a refusal:
+     * ERROR_ACCESS_DENIED (anonymous, identify-level, restricted or app container caller, or an operation that needs an
+     * elevated administrator), ERROR_INSTALL_FAILED with *pExtended = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) (the
+     * caller has four operations pending), ERROR_INVALID_PARAMETER. */
+    DWORD
+    __stdcall
+    AppxBegin(
+        [in] handle_t hBinding,
+        [in, ref] APPXSVC_REQUEST *pRequest,
+        [out, ref] GUID *pOperation,
+        [out, ref] DWORD *pExtended);
+
+    /* Function 1: waits up to dwTimeout milliseconds for the operation to end and returns its state. Only the caller
+     * of Begin (the same user) may ask. */
+    DWORD
+    __stdcall
+    AppxWait(
+        [in] handle_t hBinding,
+        [in, ref] GUID *pOperation,
+        [in] DWORD dwTimeout,
+        [out, ref] APPXSVC_STATUS *pStatus);
+
+    /* Function 2: asks for the operation to end; it ends Canceled once the service has cleaned up */
+    DWORD
+    __stdcall
+    AppxCancel(
+        [in] handle_t hBinding,
+        [in, ref] GUID *pOperation);
+}

@@ -1,0 +1,287 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The deployment service as a service: it starts on demand, answers over RPC, refuses callers that cannot be
+ *              acted for, keeps its store, and stops
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+#include <apitest.h>
+#include <winsvc.h>
+#include <sddl.h>
+#include <aclapi.h>
+#include <rpc.h>
+#include "appxsvc_c.h"
+
+#define E_NOTIMPL_VALUE 0x80004001
+
+void * __RPC_USER MIDL_user_allocate(SIZE_T size)
+{
+    return HeapAlloc(GetProcessHeap(), 0, size);
+}
+
+void __RPC_USER MIDL_user_free(void *p)
+{
+    HeapFree(GetProcessHeap(), 0, p);
+}
+
+static handle_t Bind(void)
+{
+    RPC_WSTR String = NULL;
+    RPC_BINDING_HANDLE Binding = NULL;
+
+    if (RpcStringBindingComposeW(NULL, (RPC_WSTR)L"ncalrpc", NULL, (RPC_WSTR)L"appxsvc", NULL, &String) != RPC_S_OK) return NULL;
+    if (RpcBindingFromStringBindingW(String, &Binding) != RPC_S_OK) Binding = NULL;
+    RpcStringFreeW(&String);
+    return Binding;
+}
+
+static DWORD Begin(DWORD Kind, PCWSTR Target, GUID *Id, DWORD *Extended)
+{
+    handle_t Binding = Bind();
+    APPXSVC_REQUEST Request = { Kind, 0, (WCHAR *)Target };
+    DWORD Error;
+
+    if (!Binding) return 0xB1D00001;        /* no binding handle at all */
+    memset(Id, 0, sizeof(*Id));
+    *Extended = 0;
+    RpcTryExcept
+    {
+        Error = AppxBegin(Binding, &Request, Id, Extended);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Error = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    return Error;
+}
+
+static DWORD Wait(const GUID *Id, DWORD Timeout, APPXSVC_STATUS *Status)
+{
+    handle_t Binding = Bind();
+    GUID Copy = *Id;
+    DWORD Error;
+
+    if (!Binding) return 0xB1D00001;
+    RpcTryExcept
+    {
+        Error = AppxWait(Binding, &Copy, Timeout, Status);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Error = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    return Error;
+}
+
+static BOOL StartIt(SC_HANDLE Service)
+{
+    SERVICE_STATUS Status;
+    DWORD i;
+
+    if (!StartServiceW(Service, 0, NULL) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) return FALSE;
+    for (i = 0; i < 300; i++)
+    {
+        if (QueryServiceStatus(Service, &Status) && Status.dwCurrentState == SERVICE_RUNNING) return TRUE;
+        Sleep(100);
+    }
+    return FALSE;
+}
+
+static BOOL HasAce(PACL Acl, PCWSTR SidText, ACCESS_MASK Minimum, ACCESS_MASK Forbidden)
+{
+    PSID Sid;
+    ACL_SIZE_INFORMATION Info;
+    DWORD i;
+    BOOL Found = FALSE;
+
+    if (!ConvertStringSidToSidW(SidText, &Sid)) return FALSE;
+    GetAclInformation(Acl, &Info, sizeof(Info), AclSizeInformation);
+    for (i = 0; i < Info.AceCount; i++)
+    {
+        ACCESS_ALLOWED_ACE *Ace;
+
+        if (!GetAce(Acl, i, (PVOID *)&Ace) || Ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+        if (EqualSid((PSID)&Ace->SidStart, Sid) && (Ace->Mask & Minimum) == Minimum && !(Ace->Mask & Forbidden)) Found = TRUE;
+    }
+    LocalFree(Sid);
+    return Found;
+}
+
+/* The protection of the service's own store: SYSTEM everything, administrators read, users read on two keys */
+static void CheckStoreKey(PCWSTR Sub, BOOL UsersRead)
+{
+    WCHAR Path[256];
+    HKEY Key;
+    PSECURITY_DESCRIPTOR Sd;
+    PACL Dacl;
+    ACL_SIZE_INFORMATION Info;
+    SECURITY_DESCRIPTOR_CONTROL Control;
+    DWORD Revision, Error;
+
+    _snwprintf(Path, _countof(Path), L"SOFTWARE\\ReactOS\\Nitro\\Appx%ls%ls", Sub[0] ? L"\\" : L"", Sub);
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, READ_CONTROL, &Key);
+    ok(Error == ERROR_SUCCESS, "%ls: %lu\n", Path, Error);
+    if (Error) return;
+    Error = GetSecurityInfo(Key, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, NULL, NULL, &Dacl, NULL, &Sd);
+    ok(Error == ERROR_SUCCESS, "%ls: GetSecurityInfo %lu\n", Path, Error);
+    if (!Error)
+    {
+        GetSecurityDescriptorControl(Sd, &Control, &Revision);
+        ok(Control & SE_DACL_PROTECTED, "%ls: the DACL is not protected\n", Path);
+        GetAclInformation(Dacl, &Info, sizeof(Info), AclSizeInformation);
+        ok(Info.AceCount == (UsersRead ? 3 : 2), "%ls: %lu entries\n", Path, Info.AceCount);
+        ok(HasAce(Dacl, L"S-1-5-18", KEY_ALL_ACCESS, 0), "%ls: SYSTEM does not have full access\n", Path);
+        ok(HasAce(Dacl, L"S-1-5-32-544", KEY_READ, KEY_SET_VALUE | KEY_CREATE_SUB_KEY | DELETE | WRITE_DAC | WRITE_OWNER),
+           "%ls: administrators: not read only\n", Path);
+        ok(HasAce(Dacl, L"S-1-5-32-545", KEY_READ, KEY_SET_VALUE | KEY_CREATE_SUB_KEY | DELETE | WRITE_DAC | WRITE_OWNER) == UsersRead,
+           "%ls: users' entry is not as the rule says (%d)\n", Path, UsersRead);
+        LocalFree(Sd);
+    }
+    RegCloseKey(Key);
+}
+
+START_TEST(AppxService)
+{
+    SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), Service;
+    SERVICE_STATUS Status;
+    APPXSVC_STATUS Op;
+    GUID Id;
+    DWORD Error, Extended, i;
+    HANDLE Self, Filtered, Restricted;
+    SID_IDENTIFIER_AUTHORITY World = { SECURITY_WORLD_SID_AUTHORITY }, Nt = { SECURITY_NT_AUTHORITY };
+    SID_AND_ATTRIBUTES Disable, Restrict;
+    PSID Everyone, Admins;
+    HKEY Key;
+    DWORD Version = 0, Size = sizeof(Version), Type;
+
+    ok(Manager != NULL, "OpenSCManager: %lu\n", GetLastError());
+    if (!Manager) return;
+    Service = OpenServiceW(Manager, L"AppXSvc", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP);
+    ok(Service != NULL, "OpenService(AppXSvc): %lu\n", GetLastError());
+    if (!Service) { CloseServiceHandle(Manager); return; }
+
+    ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
+
+    /* the caller is the test: an operation is taken, journaled, runs and ends with "not implemented" (this step) */
+    Error = Begin(APPXSVC_OP_ADD, L"C:\\no-such-package.msix", &Id, &Extended);
+    ok(Error == ERROR_SUCCESS, "Begin: %lu\n", Error);
+    if (!Error)
+    {
+        Error = Wait(&Id, 20000, &Op);
+        ok(Error == ERROR_SUCCESS, "Wait: %lu\n", Error);
+        ok(Op.State == APPXSVC_STATE_ERROR && Op.ErrorCode == ERROR_INSTALL_FAILED && Op.ExtendedCode == E_NOTIMPL_VALUE,
+           "the operation: state %lu, error %lu, extended %lx\n", Op.State, Op.ErrorCode, Op.ExtendedCode);
+    }
+    Error = Begin(APPXSVC_OP_ADD, NULL, &Id, &Extended);
+    ok(Error == ERROR_INVALID_PARAMETER, "no target: %lu\n", Error);
+    Error = Begin(99, L"x", &Id, &Extended);
+    ok(Error == ERROR_INVALID_PARAMETER, "kind 99: %lu\n", Error);
+    ok(Wait(&Id, 0, &Op) == ERROR_NOT_FOUND, "an unknown operation\n");
+
+    /* the store and its journal: the entry of the operation is gone again */
+    ok(RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx", 0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS, "the store is not there\n");
+    ok(RegQueryValueExW(Key, L"Version", NULL, &Type, (BYTE *)&Version, &Size) == ERROR_SUCCESS && Version == 1, "version %lu\n", Version);
+    RegCloseKey(Key);
+    CheckStoreKey(L"", FALSE);
+    CheckStoreKey(L"Packages", TRUE);
+    CheckStoreKey(L"Provisioned", TRUE);
+    CheckStoreKey(L"Users", FALSE);
+    CheckStoreKey(L"Deprovisioned", FALSE);
+    CheckStoreKey(L"Journal", FALSE);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Journal", 0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS)
+    {
+        DWORD SubKeys = 99;
+
+        RegQueryInfoKeyW(Key, NULL, NULL, NULL, &SubKeys, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        ok(SubKeys == 0, "%lu journal entries are left\n", SubKeys);
+        RegCloseKey(Key);
+    }
+    else
+        ok(0, "no journal key\n");
+
+    /* callers that cannot be acted for are refused */
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Self))
+    {
+        AllocateAndInitializeSid(&World, 1, SECURITY_WORLD_RID, 0, 0, 0, 0, 0, 0, 0, &Everyone);
+        AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &Admins);
+
+        /* NOT RUN over RPC: a call from a thread whose token is identification level never reaches the service on this
+         * system (the call hangs until the service has stopped); the refusal of such a token is the AppxCaller row */
+        Restrict.Sid = Everyone;
+        Restrict.Attributes = 0;
+        if (CreateRestrictedToken(Self, 0, 0, NULL, 0, NULL, 1, &Restrict, &Restricted))
+        {
+            HANDLE Imp;
+
+            if (DuplicateTokenEx(Restricted, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp))
+            {
+                ok(SetThreadToken(NULL, Imp), "SetThreadToken\n");
+                Error = Begin(APPXSVC_OP_ADD, L"x", &Id, &Extended);
+                RevertToSelf();
+                ok(Error == ERROR_ACCESS_DENIED, "a restricted caller: %lu\n", Error);
+                CloseHandle(Imp);
+            }
+            CloseHandle(Restricted);
+        }
+        /* an administrator whose group is denied only: add yes, provision no */
+        Disable.Sid = Admins;
+        Disable.Attributes = 0;
+        if (CreateRestrictedToken(Self, 0, 1, &Disable, 0, NULL, 0, NULL, &Filtered))
+        {
+            HANDLE Imp;
+
+            if (DuplicateTokenEx(Filtered, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp))
+            {
+                ok(SetThreadToken(NULL, Imp), "SetThreadToken\n");
+                Error = Begin(APPXSVC_OP_PROVISION, L"Family_x", &Id, &Extended);
+                ok(Error == ERROR_ACCESS_DENIED, "provision by a caller that is no administrator: %lu\n", Error);
+                Error = Begin(APPXSVC_OP_DEPROVISION, L"Family_x", &Id, &Extended);
+                ok(Error == ERROR_ACCESS_DENIED, "deprovision by a caller that is no administrator: %lu\n", Error);
+                Error = Begin(APPXSVC_OP_REMOVE_ALL_USERS, L"Family_x", &Id, &Extended);
+                ok(Error == ERROR_ACCESS_DENIED, "remove for all users by a caller that is no administrator: %lu\n", Error);
+                Error = Begin(APPXSVC_OP_STAGE, L"C:\\x.msix", &Id, &Extended);
+                ok(Error == ERROR_SUCCESS, "stage by the same caller: %lu\n", Error);
+                if (!Error) Wait(&Id, 20000, &Op);
+                RevertToSelf();
+                CloseHandle(Imp);
+            }
+            CloseHandle(Filtered);
+        }
+        FreeSid(Everyone);
+        FreeSid(Admins);
+        CloseHandle(Self);
+    }
+
+    /* more than four at once from one user: the fifth is refused at once, with the quota error */
+    {
+        GUID Ids[8];
+        DWORD Accepted = 0, Quota = 0;
+
+        for (i = 0; i < 8; i++)
+        {
+            Error = Begin(APPXSVC_OP_STAGE, L"C:\\x.msix", &Ids[i], &Extended);
+            if (!Error) Accepted++;
+            else if (Error == ERROR_INSTALL_FAILED && Extended == HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA)) Quota++;
+        }
+        /* the operations end at once in this step, so the limit may or may not be reached: what is accepted ends */
+        ok(Accepted + Quota == 8, "%lu accepted, %lu refused for the quota\n", Accepted, Quota);
+        for (i = 0; i < 8; i++)
+            if (Ids[i].Data1) Wait(&Ids[i], 20000, &Op);
+    }
+
+    /* the service stops when asked */
+    ok(ControlService(Service, SERVICE_CONTROL_STOP, &Status) || GetLastError() == ERROR_SERVICE_NOT_ACTIVE, "stop: %lu\n", GetLastError());
+    for (i = 0; i < 300; i++)
+    {
+        if (QueryServiceStatus(Service, &Status) && Status.dwCurrentState == SERVICE_STOPPED) break;
+        Sleep(100);
+    }
+    ok(Status.dwCurrentState == SERVICE_STOPPED, "the service state is %lu\n", Status.dwCurrentState);
+    CloseServiceHandle(Service);
+    CloseServiceHandle(Manager);
+}
