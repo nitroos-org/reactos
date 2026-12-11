@@ -182,6 +182,14 @@ void appxpkg_hasher_abort(struct hasher *h);
 #define APPXPKG_E_MANIFEST_LIMIT        78  /* more applications, extensions, capabilities or characters than taken */
 #define APPXPKG_E_MANIFEST_LOGO         79  /* a logo whose name fails the path rules */
 #define APPXPKG_E_MANIFEST_EXTENSION    80  /* an extension without what its category needs (an alias name, ...) */
+#define APPXPKG_E_MANIFEST_CAPABILITY   81  /* a capability not on the list this system handles (APPXPKG_CAP_*) */
+#define APPXPKG_E_MANIFEST_EXTENSION_UNKNOWN 82 /* an extension category not on the list this system handles */
+#define APPXPKG_E_MANIFEST_SERVICE      83  /* windows.service without a valid Name, StartupType, StartAccount or
+                                             * Executable (a file of the package, an .exe) */
+#define APPXPKG_E_MANIFEST_FIREWALL     84  /* windows.firewallRules: an Executable, Direction, IPProtocol, Profile or
+                                             * port that is not valid */
+#define APPXPKG_E_MANIFEST_SERVICE_CAPABILITY 85 /* windows.service in a package without the packagedServices
+                                             * capability */
 
 #define APPXPKG_MAX_PATH                2048
 #define APPXPKG_MAX_SEGMENT             255
@@ -262,24 +270,64 @@ struct appxpkg_string
 #define APPXPKG_ARCH_X86                1
 #define APPXPKG_ARCH_X64                2
 
+/* application kinds (struct appxpkg_application.kind) */
+#define APPXPKG_APP_FULL_TRUST          0   /* EntryPoint Windows.FullTrustApplication */
+#define APPXPKG_APP_WIN32               1   /* no EntryPoint: uap10:RuntimeBehavior win32App (TrustLevel mediumIL) */
+
 struct appxpkg_application
 {
     struct appxpkg_string id, executable, display_name;
     const struct appxpkg_file *file;    /* the Executable in the file table */
+    DWORD kind;                         /* APPXPKG_APP_* */
+    BOOL app_list_entry;                /* FALSE: VisualElements AppListEntry="none" */
 };
 
-#define APPXPKG_EXTENSION_OTHER         0   /* recorded by category only */
+#define APPXPKG_EXTENSION_OTHER         0   /* not used any more: an unknown category is refused */
 #define APPXPKG_EXTENSION_PROTOCOL      1   /* name: the scheme, in lower case */
 #define APPXPKG_EXTENSION_ALIAS         2   /* name: the alias, a file name ending in .exe */
 #define APPXPKG_EXTENSION_FILE_TYPES    3   /* name: the association's name */
 #define APPXPKG_EXTENSION_FILE_TYPE     4   /* name: one file type of the association before it */
+#define APPXPKG_EXTENSION_STARTUP_TASK  5   /* name: TaskId; flags: APPXPKG_EXT_ENABLED (recorded, never run) */
+#define APPXPKG_EXTENSION_SERVICE       6   /* name: the service Name; value: its Executable; flags: APPXPKG_SVC_* */
+#define APPXPKG_EXTENSION_FIREWALL_RULE 7   /* one per Rule, application = APPXPKG_PACKAGE_LEVEL; name: the rules'
+                                             * Executable; flags: APPXPKG_FW_*; port_min/port_max: LocalPortMin/Max
+                                             * (0 and 65535 when absent) */
+
+#define APPXPKG_PACKAGE_LEVEL           0xffffffff
+
+#define APPXPKG_EXT_ENABLED             0x00000001
+#define APPXPKG_SVC_START_AUTO          0x00000010
+#define APPXPKG_SVC_START_MANUAL        0x00000020
+#define APPXPKG_SVC_START_DISABLED      0x00000040
+#define APPXPKG_SVC_LOCAL_SYSTEM        0x00000100
+#define APPXPKG_SVC_LOCAL_SERVICE       0x00000200
+#define APPXPKG_SVC_NETWORK_SERVICE     0x00000400
+#define APPXPKG_FW_IN                   0x00001000
+#define APPXPKG_FW_OUT                  0x00002000
+#define APPXPKG_FW_TCP                  0x00004000
+#define APPXPKG_FW_UDP                  0x00008000
+#define APPXPKG_FW_DOMAIN               0x00010000
+#define APPXPKG_FW_PRIVATE              0x00020000
+#define APPXPKG_FW_PUBLIC               0x00040000
 
 struct appxpkg_extension
 {
-    DWORD application;                  /* index in applications */
+    DWORD application;                  /* index in applications, or APPXPKG_PACKAGE_LEVEL */
     DWORD kind;
     struct appxpkg_string category, name;
+    struct appxpkg_string value;        /* see the kinds */
+    DWORD flags;                        /* see the kinds */
+    WORD port_min, port_max;            /* APPXPKG_EXTENSION_FIREWALL_RULE */
 };
+
+/* capabilities (struct appxpkg_manifest.capability_set): the list this system handles; any other is refused */
+#define APPXPKG_CAP_RUN_FULL_TRUST              0x0001  /* rescap */
+#define APPXPKG_CAP_INTERNET_CLIENT             0x0002  /* foundation */
+#define APPXPKG_CAP_INTERNET_CLIENT_SERVER      0x0004  /* foundation */
+#define APPXPKG_CAP_PRIVATE_NETWORK             0x0008  /* foundation privateNetworkClientServer */
+#define APPXPKG_CAP_UNVIRTUALIZED_RESOURCES     0x0010  /* rescap */
+#define APPXPKG_CAP_LOCAL_SYSTEM_SERVICES       0x0020  /* rescap: only an elevated administrator installs it */
+#define APPXPKG_CAP_PACKAGED_SERVICES           0x0040  /* rescap: only an elevated administrator installs it */
 
 struct appxpkg_manifest
 {
@@ -295,6 +343,9 @@ struct appxpkg_manifest
     struct appxpkg_extension *extensions;
     DWORD extension_count;
     char *data, *text;                  /* what the strings point into */
+    DWORD capability_set;               /* APPXPKG_CAP_* */
+    BOOL needs_elevation;               /* a service, firewall rules, or the localSystemServices / packagedServices
+                                         * capability: only an elevated administrator installs the package */
 };
 
 /* Reads the manifest of an open package whose file table TABLE has been read: the elements stage 1 of the deployment
@@ -307,5 +358,12 @@ DWORD appxpkg_read_manifest(const struct package *pkg, const struct appxpkg_tabl
 DWORD appxpkg_parse_manifest(char *data, DWORD len, const struct appxpkg_table *table, const WORD system_version[4],
                              struct appxpkg_manifest *manifest);
 void appxpkg_free_manifest(struct appxpkg_manifest *manifest);
+
+/* The deployment's answer to a refusal STATUS of this library where Windows' answer is MEASURED, for an ELEVATED caller
+ * or not: APPXPKG_E_MANIFEST_MIN_VERSION 0x80080204 (rows P08i, P08v), APPXPKG_E_MANIFEST_ARCHITECTURE 0x80073D19 /
+ * elevated 0x80073D10 (P08e), APPXPKG_E_MANIFEST_DEPENDENCY 0x80073D19 / elevated 0x80073CF3 (P08j),
+ * APPXPKG_E_MANIFEST_SERVICE_CAPABILITY 0x80080204 (M36-42 S2). S_OK for every other status: not measured, the caller
+ * chooses (VERIFY ON ORACLE). */
+HRESULT appxpkg_refusal_hresult(DWORD status, BOOL elevated);
 
 #endif /* APPXPKG_H */

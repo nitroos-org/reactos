@@ -752,9 +752,16 @@ RtlOpenCurrentUser(IN ACCESS_MASK DesiredAccess,
         /* Free the path and return success if it worked */
         RtlFreeUnicodeString(&KeyPath);
         if (NT_SUCCESS(Status)) return STATUS_SUCCESS;
+
+        /*
+         * Only a user whose key is not loaded gets the default key. A caller that the
+         * user's key refuses (e.g. a restricted token whose user SID is deny-only) gets
+         * the error, as on Windows, not the settings of .DEFAULT instead.
+         */
+        if (Status != STATUS_OBJECT_NAME_NOT_FOUND) return Status;
     }
 
-    /* It didn't work, so use the default key */
+    /* The user's key is not loaded, so use the default key */
     RtlInitUnicodeString(&KeyPath, RtlpRegPaths[RTL_REGISTRY_USER]);
     InitializeObjectAttributes(&ObjectAttributes,
                                &KeyPath,

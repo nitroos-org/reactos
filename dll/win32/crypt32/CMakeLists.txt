@@ -39,6 +39,7 @@ list(APPEND SOURCE
     str.c
     reactos/bcryptkey.c
     reactos/cmsenv.c
+    reactos/loadstr.c
     reactos/pkcs12.c
     reactos/store.c
     reactos/timestamp.c
@@ -64,8 +65,8 @@ endif()
 
 set_module_type(crypt32 win32dll)
 target_link_libraries(crypt32 wine cryptlib ${PSEH_LIB} oldnames)
-add_delay_importlibs(crypt32 cryptnet ncrypt)
-add_importlibs(crypt32 bcrypt user32 advapi32 advapi32_vista msvcrt kernel32_vista kernel32 ntdll)
+add_delay_importlibs(crypt32 cryptnet ncrypt user32)
+add_importlibs(crypt32 bcrypt advapi32 advapi32_vista msvcrt kernel32_vista kernel32 ntdll)
 add_pch(crypt32 precomp.h "${PCH_SKIP_SOURCE}")
 add_cd_file(TARGET crypt32 DESTINATION reactos/system32 FOR all)
 set_wine_module_FIXME(crypt32) # CORE-5743: No ARRAY_SIZE macro

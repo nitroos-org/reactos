@@ -598,7 +598,8 @@ static const char uap10_ns[] = "http://schemas.microsoft.com/appx/manifest/uap/w
 enum element_kind
 {
     K_OTHER, K_PACKAGE, K_IDENTITY, K_PROPERTIES, K_PROPERTY, K_DEPENDENCIES, K_CAPABILITIES, K_APPLICATIONS,
-    K_APPLICATION, K_APP_EXTENSIONS, K_EXTENSION, K_ALIASES, K_FILE_TYPES, K_SUPPORTED_TYPES, K_FILE_TYPE
+    K_APPLICATION, K_APP_EXTENSIONS, K_EXTENSION, K_ALIASES, K_FILE_TYPES, K_SUPPORTED_TYPES, K_FILE_TYPE,
+    K_PKG_EXTENSIONS, K_PKG_EXTENSION, K_FIREWALL_RULES
 };
 
 enum property { P_DISPLAY_NAME, P_PUBLISHER_DISPLAY_NAME, P_LOGO, P_FRAMEWORK, P_RESOURCE_PACKAGE, P_COUNT };
@@ -618,6 +619,10 @@ struct manifest_state
     DWORD text_len, text_start;         /* the pool, and where the open text element's text starts */
     DWORD applications_cap, extensions_cap;
     DWORD file_types;                   /* the open association's index in extensions */
+    struct appxpkg_string ext_executable; /* the open windows.service extension's Executable */
+    BOOL ext_service_seen;              /* ... and whether its Service element came */
+    struct appxpkg_string fw_executable; /* the open FirewallRules element's Executable */
+    DWORD fw_rules;                     /* ... and its Rule elements */
 };
 
 static BOOL manifest_fail(struct manifest_state *s, DWORD status)
@@ -721,8 +726,9 @@ static int compare_versions(const WORD a[4], const WORD b[4])
     return 0;
 }
 
-/* A name that registration makes a registry key of (a file type, the name of a file type association): no
- * character below U+0020 and none that separates keys or that a file name cannot hold (\ / : * ? " < > |) */
+/* A name that registration makes a registry key of (a file type, the name of a file type association, a startup
+ * task's TaskId): no character below U+0020 and none that separates keys or that a file name cannot hold
+ * (\ / : * ? " < > |) */
 static BOOL key_name_ok(struct appxpkg_string s)
 {
     DWORD i;
@@ -810,12 +816,82 @@ static BOOL add_extension(struct manifest_state *s, DWORD kind, struct appxpkg_s
     if (!table_grow((void **)&m->extensions, &s->extensions_cap, m->extension_count + 1, sizeof(*m->extensions)))
         return manifest_fail(s, APPXPKG_E_NO_MEMORY);
     e = &m->extensions[m->extension_count++];
+    memset(e, 0, sizeof(*e));
     e->application = m->application_count - 1;
     e->kind = kind;
     e->category = category;
     e->name = name;
     return TRUE;
 }
+
+/* Whether an extension of KIND already has NAME, without ASCII case: the names registration makes keys, tasks or
+ * services of are unique in their package */
+static BOOL extension_name_taken(struct manifest_state *s, DWORD kind, struct appxpkg_string name)
+{
+    const struct appxpkg_manifest *m = s->out;
+    DWORD i, k;
+
+    for (i = 0; i < m->extension_count; i++)
+    {
+        const struct appxpkg_string *o = &m->extensions[i].name;
+
+        if (m->extensions[i].kind != kind || o->len != name.len) continue;
+        for (k = 0; k < name.len && appxpkg_fold(o->text[k]) == appxpkg_fold(name.text[k]); k++) ;
+        if (k == name.len) return TRUE;
+    }
+    return FALSE;
+}
+
+/* the extension add_extension made last */
+static struct appxpkg_extension *last_extension(struct manifest_state *s)
+{
+    return &s->out->extensions[s->out->extension_count - 1];
+}
+
+/* An Executable an extension names (a service's, firewall rules'): the path rules, a file of the package, an .exe */
+static BOOL extension_executable(struct manifest_state *s, struct appxpkg_string exe, DWORD refusal)
+{
+    WCHAR path[APPXPKG_MAX_PATH * 3 + 1];
+    DWORD path_len;
+
+    if (!exe.len || manifest_path(exe, path, &path_len) || !ends_with_exe(exe)) return manifest_fail(s, refusal);
+    if (s->table && !appxpkg_find_file(s->table, path, path_len)) return manifest_fail(s, refusal);
+    return TRUE;
+}
+
+/* A service name: 1 to 256 characters, none below U+0020, no '/' or '\' */
+static BOOL service_name_ok(struct appxpkg_string n)
+{
+    DWORD i;
+
+    if (!n.len || utf8_chars(n.text, n.len) > 256) return FALSE;
+    for (i = 0; i < n.len; i++)
+        if ((BYTE)n.text[i] < 0x20 || n.text[i] == '/' || n.text[i] == '\\') return FALSE;
+    return TRUE;
+}
+
+/* a port number attribute, absent: DEF */
+static BOOL port_of(const struct xml_attr *a, WORD def, WORD *out)
+{
+    ULONGLONG v;
+
+    if (!a) { *out = def; return TRUE; }
+    if (!appxpkg_parse_number(a, &v) || v > 65535) return FALSE;
+    *out = (WORD)v;
+    return TRUE;
+}
+
+/* the capabilities this system handles: namespace (foundation or rescap), name, flag */
+static const struct { BOOL rescap; const char *name; DWORD flag; } known_capabilities[] =
+{
+    { TRUE, "runFullTrust", APPXPKG_CAP_RUN_FULL_TRUST },
+    { FALSE, "internetClient", APPXPKG_CAP_INTERNET_CLIENT },
+    { FALSE, "internetClientServer", APPXPKG_CAP_INTERNET_CLIENT_SERVER },
+    { FALSE, "privateNetworkClientServer", APPXPKG_CAP_PRIVATE_NETWORK },
+    { TRUE, "unvirtualizedResources", APPXPKG_CAP_UNVIRTUALIZED_RESOURCES },
+    { TRUE, "localSystemServices", APPXPKG_CAP_LOCAL_SYSTEM_SERVICES },
+    { TRUE, "packagedServices", APPXPKG_CAP_PACKAGED_SERVICES },
+};
 
 /* Identity: Name, Publisher, Version, ProcessorArchitecture, ResourceId */
 static BOOL manifest_identity(struct manifest_state *s, const struct xml_attr *attrs, DWORD count)
@@ -917,11 +993,16 @@ static BOOL manifest_application(struct manifest_state *s, const struct xml_attr
     if (attr(attrs, count, NULL, "StartPage")) return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
     full_trust = entry ? is(entry->value, entry->value_len, "Windows.FullTrustApplication") : FALSE;
     if (entry && !full_trust) return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
+    app->kind = APPXPKG_APP_FULL_TRUST;
+    app->app_list_entry = TRUE;
     if (behavior)
     {
-        if (!is(behavior->value, behavior->value_len, "packagedClassicApp") &&
-            !is(behavior->value, behavior->value_len, "win32App"))
-            return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
+        /* packagedClassicApp needs a newer Windows than the one this system reports: Windows 10 19045 refuses it with
+         * its "needs a newer version" answer for every caller (measured, appx_apitest row P08v) */
+        if (is(behavior->value, behavior->value_len, "packagedClassicApp"))
+            return manifest_fail(s, APPXPKG_E_MANIFEST_MIN_VERSION);
+        if (!is(behavior->value, behavior->value_len, "win32App")) return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
+        if (!entry) app->kind = APPXPKG_APP_WIN32;
         full_trust = TRUE;
     }
     if (!full_trust) return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
@@ -945,6 +1026,8 @@ static BOOL manifest_logo(struct manifest_state *s, const struct xml_attr *a)
     if (a && manifest_path(string_of(a), path, &len)) return manifest_fail(s, APPXPKG_E_MANIFEST_LOGO);
     return TRUE;
 }
+
+static BOOL parse_boolean(struct appxpkg_string s, BOOL *value);
 
 static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_len, const char *local,
                            DWORD local_len, const struct xml_attr *attrs, DWORD count, BOOL empty)
@@ -987,6 +1070,7 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
             kind = K_DEPENDENCIES;
         }
         else if (is(local, local_len, "Capabilities")) kind = K_CAPABILITIES;
+        else if (is(local, local_len, "Extensions")) kind = K_PKG_EXTENSIONS;
         else if (is(local, local_len, "Applications"))
         {
             if (s->seen_applications) return manifest_fail(s, APPXPKG_E_MANIFEST_APPLICATION);
@@ -1018,11 +1102,24 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
         }
         return manifest_fail(s, APPXPKG_E_MANIFEST_DEPENDENCY);
     case K_CAPABILITIES:
+    {
+        /* only the capabilities this system handles; any other (and any DeviceCapability) refuses the package */
+        BOOL rescap = in_ns(uri, uri_len, rescap_ns);
+        DWORD i;
+
         if (++m->capabilities > APPXPKG_MAX_CAPABILITIES) return manifest_fail(s, APPXPKG_E_MANIFEST_LIMIT);
-        if (in_ns(uri, uri_len, rescap_ns) && is(local, local_len, "Capability") &&
-            (a = attr(attrs, count, NULL, "Name")) && is(a->value, a->value_len, "runFullTrust"))
-            m->full_trust_capability = TRUE;
+        if (!(rescap || core) || !is(local, local_len, "Capability") || !(a = attr(attrs, count, NULL, "Name")))
+            return manifest_fail(s, APPXPKG_E_MANIFEST_CAPABILITY);
+        for (i = 0; i < sizeof(known_capabilities) / sizeof(known_capabilities[0]); i++)
+            if (known_capabilities[i].rescap == rescap && is(a->value, a->value_len, known_capabilities[i].name)) break;
+        if (i == sizeof(known_capabilities) / sizeof(known_capabilities[0]))
+            return manifest_fail(s, APPXPKG_E_MANIFEST_CAPABILITY);
+        m->capability_set |= known_capabilities[i].flag;
+        if (known_capabilities[i].flag == APPXPKG_CAP_RUN_FULL_TRUST) m->full_trust_capability = TRUE;
+        if (known_capabilities[i].flag & (APPXPKG_CAP_LOCAL_SYSTEM_SERVICES | APPXPKG_CAP_PACKAGED_SERVICES))
+            m->needs_elevation = TRUE;
         break;
+    }
     case K_APPLICATIONS:
         if (!core || !is(local, local_len, "Application")) break;
         if (!manifest_application(s, attrs, count)) return FALSE;
@@ -1038,20 +1135,29 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
             if (!manifest_logo(s, attr(attrs, count, NULL, "Square150x150Logo")) ||
                 !manifest_logo(s, attr(attrs, count, NULL, "Square44x44Logo")))
                 return FALSE;
+            if ((a = attr(attrs, count, NULL, "AppListEntry")) && is(a->value, a->value_len, "none"))
+                m->applications[m->application_count - 1].app_list_entry = FALSE;
         }
         else if (core && is(local, local_len, "Extensions")) kind = K_APP_EXTENSIONS;
         break;
     case K_APP_EXTENSIONS:
     {
-        struct appxpkg_string category, none = { NULL, 0 };
-
         if (!family || !is(local, local_len, "Extension")) break;
         if (!(a = attr(attrs, count, NULL, "Category"))) return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
-        category = string_of(a);
         if (is(a->value, a->value_len, "windows.protocol")) sub = APPXPKG_EXTENSION_PROTOCOL;
         else if (is(a->value, a->value_len, "windows.appExecutionAlias")) sub = APPXPKG_EXTENSION_ALIAS;
         else if (is(a->value, a->value_len, "windows.fileTypeAssociation")) sub = APPXPKG_EXTENSION_FILE_TYPES;
-        else if (!add_extension(s, APPXPKG_EXTENSION_OTHER, category, none)) return FALSE;
+        else if (is(a->value, a->value_len, "windows.startupTask")) sub = APPXPKG_EXTENSION_STARTUP_TASK;
+        else if (is(a->value, a->value_len, "windows.service"))
+        {
+            /* a LocalSystem-capable service whose binary is in the package: only for an elevated installer */
+            s->ext_executable = string_of(attr(attrs, count, NULL, "Executable"));
+            s->ext_service_seen = FALSE;
+            if (!extension_executable(s, s->ext_executable, APPXPKG_E_MANIFEST_SERVICE)) return FALSE;
+            m->needs_elevation = TRUE;
+            sub = APPXPKG_EXTENSION_SERVICE;
+        }
+        else return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION_UNKNOWN);
         kind = K_EXTENSION;
         break;
     }
@@ -1069,6 +1175,44 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
         }
         else if (s->sub[depth - 1] == APPXPKG_EXTENSION_ALIAS && is(local, local_len, "AppExecutionAlias"))
             kind = K_ALIASES;
+        else if (s->sub[depth - 1] == APPXPKG_EXTENSION_STARTUP_TASK && is(local, local_len, "StartupTask"))
+        {
+            struct appxpkg_string id = string_of(attr(attrs, count, NULL, "TaskId"));
+            BOOL enabled = FALSE;
+
+            /* the TaskId names the task's state key: a key name, once per package */
+            if (!id.len || id.len > 255 || !key_name_ok(id) ||
+                extension_name_taken(s, APPXPKG_EXTENSION_STARTUP_TASK, id))
+                return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
+            if ((a = attr(attrs, count, NULL, "Enabled")) && !parse_boolean(string_of(a), &enabled))
+                return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
+            if (!add_extension(s, APPXPKG_EXTENSION_STARTUP_TASK, category, id)) return FALSE;
+            if (enabled) last_extension(s)->flags |= APPXPKG_EXT_ENABLED;
+        }
+        else if (s->sub[depth - 1] == APPXPKG_EXTENSION_SERVICE && is(local, local_len, "Service"))
+        {
+            struct appxpkg_string name = string_of(attr(attrs, count, NULL, "Name"));
+            const struct xml_attr *start = attr(attrs, count, NULL, "StartupType");
+            const struct xml_attr *account = attr(attrs, count, NULL, "StartAccount");
+            DWORD flags;
+
+            /* a service name once per package (the service manager compares names without case) */
+            if (s->ext_service_seen || !service_name_ok(name) || !start || !account ||
+                extension_name_taken(s, APPXPKG_EXTENSION_SERVICE, name))
+                return manifest_fail(s, APPXPKG_E_MANIFEST_SERVICE);
+            if (is(start->value, start->value_len, "auto")) flags = APPXPKG_SVC_START_AUTO;
+            else if (is(start->value, start->value_len, "manual")) flags = APPXPKG_SVC_START_MANUAL;
+            else if (is(start->value, start->value_len, "disabled")) flags = APPXPKG_SVC_START_DISABLED;
+            else return manifest_fail(s, APPXPKG_E_MANIFEST_SERVICE);
+            if (is(account->value, account->value_len, "localSystem")) flags |= APPXPKG_SVC_LOCAL_SYSTEM;
+            else if (is(account->value, account->value_len, "localService")) flags |= APPXPKG_SVC_LOCAL_SERVICE;
+            else if (is(account->value, account->value_len, "networkService")) flags |= APPXPKG_SVC_NETWORK_SERVICE;
+            else return manifest_fail(s, APPXPKG_E_MANIFEST_SERVICE);
+            if (!add_extension(s, APPXPKG_EXTENSION_SERVICE, category, name)) return FALSE;
+            last_extension(s)->value = s->ext_executable;
+            last_extension(s)->flags = flags;
+            s->ext_service_seen = TRUE;
+        }
         else if (s->sub[depth - 1] == APPXPKG_EXTENSION_FILE_TYPES && is(local, local_len, "FileTypeAssociation"))
         {
             if (!(a = attr(attrs, count, NULL, "Name")) || !a->value_len || a->value_len > 100 ||
@@ -1105,6 +1249,66 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
             kind = K_FILE_TYPE;
         }
         break;
+    case K_PKG_EXTENSIONS:
+        /* package-level extensions: only firewall rules (for an elevated installer) */
+        if (!family || !is(local, local_len, "Extension")) break;
+        if (!(a = attr(attrs, count, NULL, "Category"))) return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
+        if (!is(a->value, a->value_len, "windows.firewallRules"))
+            return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION_UNKNOWN);
+        m->needs_elevation = TRUE;
+        kind = K_PKG_EXTENSION;
+        break;
+    case K_PKG_EXTENSION:
+        if (!family || !is(local, local_len, "FirewallRules")) break;
+        s->fw_executable = string_of(attr(attrs, count, NULL, "Executable"));
+        s->fw_rules = 0;
+        if (!extension_executable(s, s->fw_executable, APPXPKG_E_MANIFEST_FIREWALL)) return FALSE;
+        kind = K_FIREWALL_RULES;
+        break;
+    case K_FIREWALL_RULES:
+    {
+        struct appxpkg_string category = { "windows.firewallRules", sizeof("windows.firewallRules") - 1 }, p;
+        const struct xml_attr *dir = attr(attrs, count, NULL, "Direction");
+        const struct xml_attr *proto = attr(attrs, count, NULL, "IPProtocol");
+        WORD port_min, port_max, remote_min, remote_max;
+        DWORD flags = 0, i;
+
+        if (!family || !is(local, local_len, "Rule")) break;
+        if (!dir || !proto) return manifest_fail(s, APPXPKG_E_MANIFEST_FIREWALL);
+        if (is(dir->value, dir->value_len, "in")) flags |= APPXPKG_FW_IN;
+        else if (is(dir->value, dir->value_len, "out")) flags |= APPXPKG_FW_OUT;
+        else return manifest_fail(s, APPXPKG_E_MANIFEST_FIREWALL);
+        if (is(proto->value, proto->value_len, "TCP")) flags |= APPXPKG_FW_TCP;
+        else if (is(proto->value, proto->value_len, "UDP")) flags |= APPXPKG_FW_UDP;
+        else return manifest_fail(s, APPXPKG_E_MANIFEST_FIREWALL);
+        /* Profile: "all", or space-separated domain / private / public */
+        p = string_of(attr(attrs, count, NULL, "Profile"));
+        if (!p.len) return manifest_fail(s, APPXPKG_E_MANIFEST_FIREWALL);
+        for (i = 0; i < p.len;)
+        {
+            DWORD j = i;
+
+            while (j < p.len && p.text[j] != ' ') j++;
+            if (is(p.text + i, j - i, "all")) flags |= APPXPKG_FW_DOMAIN | APPXPKG_FW_PRIVATE | APPXPKG_FW_PUBLIC;
+            else if (is(p.text + i, j - i, "domain")) flags |= APPXPKG_FW_DOMAIN;
+            else if (is(p.text + i, j - i, "private")) flags |= APPXPKG_FW_PRIVATE;
+            else if (is(p.text + i, j - i, "public")) flags |= APPXPKG_FW_PUBLIC;
+            else return manifest_fail(s, APPXPKG_E_MANIFEST_FIREWALL);
+            i = j + 1;
+        }
+        if (!port_of(attr(attrs, count, NULL, "LocalPortMin"), 0, &port_min) ||
+            !port_of(attr(attrs, count, NULL, "LocalPortMax"), 65535, &port_max) || port_min > port_max ||
+            !port_of(attr(attrs, count, NULL, "RemotePortMin"), 0, &remote_min) ||
+            !port_of(attr(attrs, count, NULL, "RemotePortMax"), 65535, &remote_max) || remote_min > remote_max)
+            return manifest_fail(s, APPXPKG_E_MANIFEST_FIREWALL);
+        if (!add_extension(s, APPXPKG_EXTENSION_FIREWALL_RULE, category, s->fw_executable)) return FALSE;
+        last_extension(s)->application = APPXPKG_PACKAGE_LEVEL;
+        last_extension(s)->flags = flags;
+        last_extension(s)->port_min = port_min;
+        last_extension(s)->port_max = port_max;
+        s->fw_rules++;
+        break;
+    }
     }
     s->kind[depth] = kind;
     s->sub[depth] = sub;
@@ -1141,6 +1345,13 @@ static BOOL manifest_end(void *context, int depth)
 
     switch (s->kind[depth])
     {
+    case K_EXTENSION:
+        if (s->sub[depth] == APPXPKG_EXTENSION_SERVICE && !s->ext_service_seen)
+            return manifest_fail(s, APPXPKG_E_MANIFEST_SERVICE);
+        break;
+    case K_FIREWALL_RULES:
+        if (!s->fw_rules) return manifest_fail(s, APPXPKG_E_MANIFEST_FIREWALL);
+        break;
     case K_PROPERTY:
         /* the text of a property, without the white space around it */
         while (text.len && appxpkg_xml_space(*text.text)) text.text++, text.len--;
@@ -1189,6 +1400,17 @@ static BOOL manifest_end(void *context, int depth)
         if (!s->family_ok)
             return manifest_fail(s, s->family_too_new ? APPXPKG_E_MANIFEST_MIN_VERSION : APPXPKG_E_MANIFEST_DEVICE_FAMILY);
         if (s->full_trust_app && !m->full_trust_capability) return manifest_fail(s, APPXPKG_E_MANIFEST_FULL_TRUST);
+        /* a service needs the packagedServices capability (measured: a localSystem service without the service
+         * capabilities is an invalid manifest for every caller, row M36-42 S2; packagedServices alone takes a
+         * localService one, S3). Whether localSystem also needs localSystemServices: VERIFY ON ORACLE. */
+        if (!(m->capability_set & APPXPKG_CAP_PACKAGED_SERVICES))
+        {
+            DWORD i;
+
+            for (i = 0; i < m->extension_count; i++)
+                if (m->extensions[i].kind == APPXPKG_EXTENSION_SERVICE)
+                    return manifest_fail(s, APPXPKG_E_MANIFEST_SERVICE_CAPABILITY);
+        }
         m->display_name = s->property[P_DISPLAY_NAME];
         m->publisher_display_name = s->property[P_PUBLISHER_DISPLAY_NAME];
         m->logo = s->property[P_LOGO];
@@ -1264,4 +1486,21 @@ DWORD appxpkg_read_manifest(const struct package *pkg, const struct appxpkg_tabl
     if (status) free(buf.data);
     else manifest->data = (char *)buf.data;
     return status;
+}
+
+/* Windows' measured answers (Windows 10 19045; appx_apitest rows), per caller class; S_OK: not measured */
+HRESULT appxpkg_refusal_hresult(DWORD status, BOOL elevated)
+{
+    switch (status)
+    {
+    case APPXPKG_E_MANIFEST_MIN_VERSION:    /* P08i (MinVersion above the system), P08v (packagedClassicApp) */
+        return (HRESULT)0x80080204;
+    case APPXPKG_E_MANIFEST_ARCHITECTURE:   /* P08e (arm64) */
+        return (HRESULT)(elevated ? 0x80073D10 : 0x80073D19);
+    case APPXPKG_E_MANIFEST_DEPENDENCY:     /* P08j (a missing framework) */
+        return (HRESULT)(elevated ? 0x80073CF3 : 0x80073D19);
+    case APPXPKG_E_MANIFEST_SERVICE_CAPABILITY: /* M36-42 S2, standard user and elevated */
+        return (HRESULT)0x80080204;
+    }
+    return S_OK;
 }

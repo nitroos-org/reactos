@@ -610,6 +610,14 @@ static void test_table(void)
     ROW(APPXPKG_E_PATH_DEVICE, P("dir/aux.txt", "dir\\aux.txt"));
     ROW(APPXPKG_E_PATH_STREAM, P("a.txt:s", "a.txt:s"));
     ROW(APPXPKG_E_PATH_ABSOLUTE, P("/a.txt", "\\a.txt"));
+    /* the hostile names Windows refuses at open (row M36-44, 0x80080205): a leading "..", device names without
+     * a directory and with an extension, a trailing dot, a trailing space */
+    ROW(APPXPKG_E_PATH_DOT_SEGMENT, P("../x.txt", "..\\x.txt"));
+    ROW(APPXPKG_E_PATH_DEVICE, P("nul", "nul"));
+    ROW(APPXPKG_E_PATH_DEVICE, P("com1.dat", "com1.dat"));
+    ROW(APPXPKG_E_PATH_DEVICE, P("CON.txt", "CON.txt"));
+    ROW(APPXPKG_E_PATH_TRAILING, P("a.txt.", "a.txt."));
+    ROW(APPXPKG_E_PATH_TRAILING, P("b.txt%20", "b.txt "));
     /* duplicates: without case beyond ASCII, only after decoding, a file that is a directory */
     ROW(APPXPKG_E_DUPLICATE_NAME, P("%C3%84.txt", "\xc3\x84.txt"), P("%C3%A4.txt", "\xc3\xa4.txt"));
     ROW(APPXPKG_E_DUPLICATE_NAME, P("a%41.txt", "aA.txt"), P("aA.txt", NULL));
@@ -707,7 +715,8 @@ static void test_manifest(void)
         "<uap:Extension Category=\"windows.fileTypeAssociation\"><uap:FileTypeAssociation Name=\"tooldoc\">"
         "<uap:SupportedFileTypes><uap:FileType>.tdoc</uap:FileType><uap:FileType ContentType=\"x\"> .tdx </uap:FileType>"
         "</uap:SupportedFileTypes></uap:FileTypeAssociation></uap:Extension>"
-        "<uap:Extension Category=\"windows.shareTarget\"/></Extensions>";
+        "<uap:Extension Category=\"windows.startupTask\"><uap:StartupTask TaskId=\"ToolStart\" Enabled=\"false\"/>"
+        "</uap:Extension></Extensions>";
     struct appxpkg_table table;
     struct appxpkg_manifest m;
     struct package pkg;
@@ -755,8 +764,8 @@ static void test_manifest(void)
             ok(m.extensions[2].kind == APPXPKG_EXTENSION_FILE_TYPES && str_is(m.extensions[2].name, "tooldoc"), "fta\n");
             ok(m.extensions[3].kind == APPXPKG_EXTENSION_FILE_TYPE && str_is(m.extensions[3].name, ".tdoc"), "type\n");
             ok(m.extensions[4].kind == APPXPKG_EXTENSION_FILE_TYPE && str_is(m.extensions[4].name, ".tdx"), "type 2\n");
-            ok(m.extensions[5].kind == APPXPKG_EXTENSION_OTHER && str_is(m.extensions[5].category, "windows.shareTarget"),
-               "other\n");
+            ok(m.extensions[5].kind == APPXPKG_EXTENSION_STARTUP_TASK && str_is(m.extensions[5].name, "ToolStart") &&
+               !(m.extensions[5].flags & APPXPKG_EXT_ENABLED), "startup task\n");
             ok(m.extensions[0].application == 0 && m.extensions[5].application == 0, "application index\n");
         }
         appxpkg_free_manifest(&m);
@@ -770,8 +779,12 @@ static void test_manifest(void)
 
     /* taken: the desktop runtime behaviour, a medium trust level, Universal, x86 and neutral, a resource id, text
      * split by a comment, references */
-    M2(APPXPKG_OK, "EntryPoint=\"Windows.FullTrustApplication\"",
+    /* packagedClassicApp needs a newer Windows (measured: refused with the "newer version" answer, row P08v) */
+    M2(APPXPKG_E_MANIFEST_MIN_VERSION, "EntryPoint=\"Windows.FullTrustApplication\"",
        "xmlns:uap10=\"http://schemas.microsoft.com/appx/manifest/uap/windows10/10\" uap10:RuntimeBehavior=\"packagedClassicApp\" "
+       "uap10:TrustLevel=\"mediumIL\"", NULL, NULL);
+    M2(APPXPKG_OK, "EntryPoint=\"Windows.FullTrustApplication\"",
+       "xmlns:uap10=\"http://schemas.microsoft.com/appx/manifest/uap/windows10/10\" uap10:RuntimeBehavior=\"win32App\" "
        "uap10:TrustLevel=\"mediumIL\"", NULL, NULL);
     M(APPXPKG_OK, "EntryPoint=\"Windows.FullTrustApplication\"",
       "xmlns:u=\"http://schemas.microsoft.com/appx/manifest/uap/windows10/10\" u:RuntimeBehavior=\"win32App\"");
@@ -958,11 +971,12 @@ static void test_manifest(void)
         }
         /* 1000 extensions and 1001, 1000 capabilities and 1001 (one is runFullTrust) */
         p = many + sprintf(many, "%s<Extensions>", app);
-        for (k = 0; k < APPXPKG_MAX_EXTENSIONS + i; k++) p += sprintf(p, "<uap:Extension Category=\"windows.x%lu\"/>", k);
+        for (k = 0; k < APPXPKG_MAX_EXTENSIONS + i; k++)
+            p += sprintf(p, "<uap:Extension Category=\"windows.startupTask\"><uap:StartupTask TaskId=\"t%lu\"/></uap:Extension>", k);
         sprintf(p, "</Extensions>");
         M(i ? APPXPKG_E_MANIFEST_LIMIT : APPXPKG_OK, app, many);
         p = many + sprintf(many, "<Capabilities><rescap:Capability Name=\"runFullTrust\"/>");
-        for (k = 1; k < APPXPKG_MAX_CAPABILITIES + i; k++) p += sprintf(p, "<Capability Name=\"c%lu\"/>", k);
+        for (k = 1; k < APPXPKG_MAX_CAPABILITIES + i; k++) p += sprintf(p, "<Capability Name=\"internetClient\"/>");
         sprintf(p, "</Capabilities>");
         M(i ? APPXPKG_E_MANIFEST_LIMIT : APPXPKG_OK, "<Capabilities><rescap:Capability Name=\"runFullTrust\"/></Capabilities>",
           many);
@@ -992,6 +1006,284 @@ static void test_manifest(void)
     free(data);
 }
 
+/* ---- the shapes of a real desktop installer's manifest (stage 1): written here, the element shapes of the measured
+ * inventory (P21), not a copy of any vendor file ---- */
+
+static const char shapes_manifest[] =
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n"
+    "<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\""
+    " xmlns:uap=\"http://schemas.microsoft.com/appx/manifest/uap/windows10\""
+    " xmlns:uap3=\"http://schemas.microsoft.com/appx/manifest/uap/windows10/3\""
+    " xmlns:uap5=\"http://schemas.microsoft.com/appx/manifest/uap/windows10/5\""
+    " xmlns:uap10=\"http://schemas.microsoft.com/appx/manifest/uap/windows10/10\""
+    " xmlns:desktop=\"http://schemas.microsoft.com/appx/manifest/desktop/windows10\""
+    " xmlns:desktop2=\"http://schemas.microsoft.com/appx/manifest/desktop/windows10/2\""
+    " xmlns:desktop6=\"http://schemas.microsoft.com/appx/manifest/desktop/windows10/6\""
+    " xmlns:virtualization=\"http://schemas.microsoft.com/appx/manifest/virtualization/windows10\""
+    " xmlns:rescap=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities\""
+    " IgnorableNamespaces=\"uap uap3 uap5 uap10 desktop desktop2 desktop6 virtualization rescap\">"
+    "<Identity Name=\"Example.Shapes\" Version=\"2.3.4.0\" ProcessorArchitecture=\"x64\""
+    " Publisher=\"CN=Example Corp, O=Example Corp, L=Town, S=State, C=US, SERIALNUMBER=1234567,"
+    " OID.2.5.4.15=Private Organization, OID.1.3.6.1.4.1.311.60.2.1.3=US\"/>"
+    "<Properties><DisplayName>Shapes</DisplayName><PublisherDisplayName>Example</PublisherDisplayName>"
+    "<Logo>Assets\\Logo.png</Logo><desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>"
+    "<virtualization:RegistryWriteVirtualization><virtualization:ExcludedKeys>"
+    "<virtualization:ExcludedKey>HKEY_CURRENT_USER\\Software\\Example</virtualization:ExcludedKey>"
+    "</virtualization:ExcludedKeys></virtualization:RegistryWriteVirtualization></Properties>"
+    "<Dependencies><TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.19041.0\""
+    " MaxVersionTested=\"10.0.22621.0\"/></Dependencies>"
+    "<Resources><Resource Language=\"en-us\"/></Resources>"
+    "<Capabilities><rescap:Capability Name=\"runFullTrust\"/><rescap:Capability Name=\"localSystemServices\"/>"
+    "<rescap:Capability Name=\"packagedServices\"/><rescap:Capability Name=\"unvirtualizedResources\"/>"
+    "<Capability Name=\"internetClient\"/></Capabilities>"
+    "<Applications>"
+    "<Application Id=\"Main\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+    "<uap:VisualElements DisplayName=\"Main\" Description=\"d\" BackgroundColor=\"transparent\""
+    " Square150x150Logo=\"Assets\\Logo.png\" Square44x44Logo=\"Assets\\Logo.png\"/>"
+    "<Extensions>"
+    "<uap5:Extension Category=\"windows.startupTask\"><uap5:StartupTask TaskId=\"MainStartup\" Enabled=\"false\""
+    " DisplayName=\"Main\"/></uap5:Extension>"
+    "<uap:Extension Category=\"windows.protocol\"><uap:Protocol Name=\"example-shapes\" Parameters=\"-- &quot;%1&quot;\"/>"
+    "</uap:Extension>"
+    "<uap3:Extension Category=\"windows.appExecutionAlias\" Executable=\"app\\Tool.exe\""
+    " EntryPoint=\"Windows.FullTrustApplication\"><uap3:AppExecutionAlias><desktop:ExecutionAlias Alias=\"shapes.exe\"/>"
+    "</uap3:AppExecutionAlias></uap3:Extension>"
+    "<desktop6:Extension Category=\"windows.service\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+    "<desktop6:Service Name=\"ExampleShapesSvc\" StartupType=\"auto\" StartAccount=\"localSystem\">"
+    "<desktop6:CustomTriggers><desktop6:CustomTrigger Type=\"etw\" Id=\"x\"><desktop6:Data Type=\"string\""
+    " Value=\"\\pipe\\example\"/></desktop6:CustomTrigger></desktop6:CustomTriggers></desktop6:Service>"
+    "</desktop6:Extension>"
+    "</Extensions></Application>"
+    "<Application Id=\"Helper1\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+    "<uap:VisualElements DisplayName=\"H1\" Description=\"d\" BackgroundColor=\"transparent\" AppListEntry=\"none\""
+    " Square150x150Logo=\"Assets\\Logo.png\" Square44x44Logo=\"Assets\\Logo.png\"/></Application>"
+    "<Application Id=\"Helper2\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+    "<uap:VisualElements DisplayName=\"H2\" Description=\"d\" BackgroundColor=\"transparent\" AppListEntry=\"none\""
+    " Square150x150Logo=\"Assets\\Logo.png\" Square44x44Logo=\"Assets\\Logo.png\"/></Application>"
+    "<Application Id=\"Win1\" Executable=\"app\\Tool.exe\" uap10:RuntimeBehavior=\"win32App\" uap10:TrustLevel=\"mediumIL\">"
+    "<uap:VisualElements DisplayName=\"W1\" Description=\"d\" BackgroundColor=\"transparent\" AppListEntry=\"none\""
+    " Square150x150Logo=\"Assets\\Logo.png\" Square44x44Logo=\"Assets\\Logo.png\"/></Application>"
+    "<Application Id=\"Win2\" Executable=\"app\\Tool.exe\" uap10:RuntimeBehavior=\"win32App\" uap10:TrustLevel=\"mediumIL\">"
+    "<uap:VisualElements DisplayName=\"W2\" Description=\"d\" BackgroundColor=\"transparent\" AppListEntry=\"none\""
+    " Square150x150Logo=\"Assets\\Logo.png\" Square44x44Logo=\"Assets\\Logo.png\"/></Application>"
+    "</Applications>"
+    "<Extensions>"
+    "<desktop2:Extension Category=\"windows.firewallRules\"><desktop2:FirewallRules Executable=\"app\\Tool.exe\">"
+    "<desktop2:Rule Direction=\"out\" IPProtocol=\"TCP\" Profile=\"all\"/></desktop2:FirewallRules></desktop2:Extension>"
+    "<desktop2:Extension Category=\"windows.firewallRules\"><desktop2:FirewallRules Executable=\"APP\\tool.exe\">"
+    "<desktop2:Rule Direction=\"in\" IPProtocol=\"UDP\" Profile=\"domain private\" LocalPortMin=\"5000\" LocalPortMax=\"5010\"/>"
+    "</desktop2:FirewallRules></desktop2:Extension>"
+    "</Extensions></Package>";
+
+/* the shapes manifest with FROM replaced by TO */
+static DWORD shapes_row(const char *from, const char *to)
+{
+    char *m = malloc(sizeof(shapes_manifest) + strlen(to) + 1), *p;
+    struct appxpkg_manifest out;
+    DWORD status;
+
+    p = strstr(shapes_manifest, from);
+    ok(p != NULL, "'%s' is not in the shapes manifest\n", from);
+    if (!p) { free(m); return 999; }
+    sprintf(m, "%.*s%s%s", (int)(p - shapes_manifest), shapes_manifest, to, p + strlen(from));
+    status = appxpkg_parse_manifest(m, strlen(m), manifest_table, system_version, &out);
+    if (!status) appxpkg_free_manifest(&out);
+    free(m);
+    return status;
+}
+
+static void test_manifest_shapes(void)
+{
+    struct appxpkg_table table;
+    struct appxpkg_manifest m;
+    struct package pkg;
+    BYTE *data;
+    BOOL opened;
+    DWORD status, i, rules = 0;
+    char *copy;
+
+    status = table_of(payload, ARRAY(payload), (ULONGLONG)1 << 40, &opened, &pkg, &data, &table);
+    ok(!status, "no table: %lu\n", status);
+    if (status) return;
+    manifest_table = &table;
+
+    copy = malloc(sizeof(shapes_manifest));
+    memcpy(copy, shapes_manifest, sizeof(shapes_manifest));
+    status = appxpkg_parse_manifest(copy, sizeof(shapes_manifest) - 1, &table, system_version, &m);
+    ok(status == APPXPKG_OK, "the shapes manifest: status %lu\n", status);
+    if (!status)
+    {
+        ok(m.application_count == 5, "%lu applications\n", m.application_count);
+        if (m.application_count == 5)
+        {
+            ok(m.applications[0].kind == APPXPKG_APP_FULL_TRUST && m.applications[0].app_list_entry, "Main\n");
+            ok(m.applications[1].kind == APPXPKG_APP_FULL_TRUST && !m.applications[1].app_list_entry, "Helper1\n");
+            ok(m.applications[3].kind == APPXPKG_APP_WIN32 && !m.applications[3].app_list_entry &&
+               m.applications[3].file == appxpkg_find_file(&table, L"app\\Tool.exe", 12), "Win1\n");
+            ok(m.applications[4].kind == APPXPKG_APP_WIN32, "Win2\n");
+        }
+        ok(m.capability_set == (APPXPKG_CAP_RUN_FULL_TRUST | APPXPKG_CAP_LOCAL_SYSTEM_SERVICES | APPXPKG_CAP_PACKAGED_SERVICES |
+                                APPXPKG_CAP_UNVIRTUALIZED_RESOURCES | APPXPKG_CAP_INTERNET_CLIENT),
+           "capabilities 0x%lx\n", m.capability_set);
+        ok(m.needs_elevation, "a service package does not need elevation\n");
+        ok(m.extension_count == 6, "%lu extensions\n", m.extension_count);
+        for (i = 0; i < m.extension_count; i++)
+        {
+            const struct appxpkg_extension *e = &m.extensions[i];
+
+            switch (e->kind)
+            {
+            case APPXPKG_EXTENSION_STARTUP_TASK:
+                ok(str_is(e->name, "MainStartup") && !(e->flags & APPXPKG_EXT_ENABLED) && e->application == 0, "task\n");
+                break;
+            case APPXPKG_EXTENSION_PROTOCOL:
+                ok(str_is(e->name, "example-shapes") && e->application == 0, "protocol\n");
+                break;
+            case APPXPKG_EXTENSION_ALIAS:
+                ok(str_is(e->name, "shapes.exe") && e->application == 0, "alias\n");
+                break;
+            case APPXPKG_EXTENSION_SERVICE:
+                ok(str_is(e->name, "ExampleShapesSvc") && str_is(e->value, "app\\Tool.exe") &&
+                   e->flags == (APPXPKG_SVC_START_AUTO | APPXPKG_SVC_LOCAL_SYSTEM) && e->application == 0,
+                   "service flags 0x%lx\n", e->flags);
+                break;
+            case APPXPKG_EXTENSION_FIREWALL_RULE:
+                ok(e->application == APPXPKG_PACKAGE_LEVEL, "firewall rule of application %lu\n", e->application);
+                if (rules++ == 0)
+                    ok(str_is(e->name, "app\\Tool.exe") && e->flags == (APPXPKG_FW_OUT | APPXPKG_FW_TCP | APPXPKG_FW_DOMAIN |
+                       APPXPKG_FW_PRIVATE | APPXPKG_FW_PUBLIC) && e->port_min == 0 && e->port_max == 65535,
+                       "rule 1 flags 0x%lx ports %u-%u\n", e->flags, e->port_min, e->port_max);
+                else
+                    ok(e->flags == (APPXPKG_FW_IN | APPXPKG_FW_UDP | APPXPKG_FW_DOMAIN | APPXPKG_FW_PRIVATE) &&
+                       e->port_min == 5000 && e->port_max == 5010, "rule 2 flags 0x%lx ports %u-%u\n", e->flags,
+                       e->port_min, e->port_max);
+                break;
+            default:
+                ok(0, "extension %lu of kind %lu\n", i, e->kind);
+            }
+        }
+        ok(rules == 2, "%lu firewall rules\n", rules);
+        appxpkg_free_manifest(&m);
+    }
+    else free(copy);
+
+#define SH(expected, from, to) do { status = shapes_row(from, to); \
+    ok(status == (expected), "line %d: status %lu, expected %lu\n", __LINE__, status, (DWORD)(expected)); } while (0)
+    /* capabilities: only the handled ones */
+    SH(APPXPKG_E_MANIFEST_CAPABILITY, "<Capability Name=\"internetClient\"/>", "<Capability Name=\"webcam\"/>");
+    SH(APPXPKG_E_MANIFEST_CAPABILITY, "<Capability Name=\"internetClient\"/>", "<DeviceCapability Name=\"microphone\"/>");
+    SH(APPXPKG_E_MANIFEST_CAPABILITY, "<Capability Name=\"internetClient\"/>", "<uap:Capability Name=\"documentsLibrary\"/>");
+    SH(APPXPKG_E_MANIFEST_CAPABILITY, "<Capability Name=\"internetClient\"/>", "<rescap:Capability Name=\"internetClient\"/>");
+    SH(APPXPKG_E_MANIFEST_CAPABILITY, "<Capability Name=\"internetClient\"/>", "<Capability Name=\"runFullTrust\"/>");
+    SH(APPXPKG_OK, "<Capability Name=\"internetClient\"/>",
+      "<Capability Name=\"internetClientServer\"/><Capability Name=\"privateNetworkClientServer\"/>");
+    /* extension categories: only the handled ones, at application and package level */
+    SH(APPXPKG_E_MANIFEST_EXTENSION_UNKNOWN, "<uap5:Extension Category=\"windows.startupTask\">",
+      "<uap:Extension Category=\"windows.shareTarget\"/><uap5:Extension Category=\"windows.startupTask\">");
+    SH(APPXPKG_E_MANIFEST_EXTENSION_UNKNOWN, "<desktop2:Extension Category=\"windows.firewallRules\">",
+      "<desktop2:Extension Category=\"windows.comServer\"/><desktop2:Extension Category=\"windows.firewallRules\">");
+    SH(APPXPKG_E_MANIFEST_EXTENSION_UNKNOWN, "</Extensions></Application>",
+      "<desktop2:Extension Category=\"windows.firewallRules\"/></Extensions></Application>");
+    SH(APPXPKG_E_MANIFEST_EXTENSION_UNKNOWN, "<desktop2:Extension Category=\"windows.firewallRules\">",
+      "<uap:Extension Category=\"windows.protocol\"/><desktop2:Extension Category=\"windows.firewallRules\">");
+    /* the service */
+    SH(APPXPKG_E_MANIFEST_SERVICE, "StartAccount=\"localSystem\"", "StartAccount=\"user\"");
+    SH(APPXPKG_E_MANIFEST_SERVICE, "StartupType=\"auto\"", "StartupType=\"boot\"");
+    SH(APPXPKG_E_MANIFEST_SERVICE, "Name=\"ExampleShapesSvc\"", "Name=\"Example\\Svc\"");
+    SH(APPXPKG_E_MANIFEST_SERVICE, "Name=\"ExampleShapesSvc\"", "Name=\"\"");
+    SH(APPXPKG_E_MANIFEST_SERVICE, " StartupType=\"auto\"", "");
+    SH(APPXPKG_E_MANIFEST_SERVICE, "Category=\"windows.service\" Executable=\"app\\Tool.exe\"",
+      "Category=\"windows.service\" Executable=\"app\\Missing.exe\"");
+    SH(APPXPKG_E_MANIFEST_SERVICE, "Category=\"windows.service\" Executable=\"app\\Tool.exe\"",
+      "Category=\"windows.service\" Executable=\"Assets\\Logo.png\"");
+    SH(APPXPKG_E_MANIFEST_SERVICE, "Category=\"windows.service\" Executable=\"app\\Tool.exe\"",
+      "Category=\"windows.service\" Executable=\"..\\app\\Tool.exe\"");
+    SH(APPXPKG_E_MANIFEST_SERVICE, "Category=\"windows.service\" Executable=\"app\\Tool.exe\"", "Category=\"windows.service\"");
+    SH(APPXPKG_E_MANIFEST_SERVICE, "</desktop6:Service>",
+      "</desktop6:Service><desktop6:Service Name=\"Two\" StartupType=\"manual\" StartAccount=\"localService\"/>");
+    /* a service extension without its Service element */
+    status = manifest_row("</Application>", "<Extensions><desktop6:Extension "
+                          "xmlns:desktop6=\"http://schemas.microsoft.com/appx/manifest/desktop/windows10/6\" "
+                          "Category=\"windows.service\" Executable=\"app\\Tool.exe\"/></Extensions></Application>",
+                          NULL, NULL, NULL, NULL);
+    ok(status == APPXPKG_E_MANIFEST_SERVICE, "service without Service: status %lu\n", status);
+    SH(APPXPKG_OK, "StartupType=\"auto\" StartAccount=\"localSystem\"", "StartupType=\"manual\" StartAccount=\"networkService\"");
+    /* the firewall rules */
+    SH(APPXPKG_E_MANIFEST_FIREWALL, "Direction=\"out\"", "Direction=\"both\"");
+    SH(APPXPKG_E_MANIFEST_FIREWALL, "IPProtocol=\"TCP\"", "IPProtocol=\"ICMPv4\"");
+    SH(APPXPKG_E_MANIFEST_FIREWALL, "Profile=\"all\"", "Profile=\"home\"");
+    SH(APPXPKG_E_MANIFEST_FIREWALL, "Profile=\"all\"", "Profile=\"\"");
+    SH(APPXPKG_E_MANIFEST_FIREWALL, "LocalPortMin=\"5000\"", "LocalPortMin=\"70000\"");
+    SH(APPXPKG_E_MANIFEST_FIREWALL, "LocalPortMin=\"5000\"", "LocalPortMin=\"6000\"");
+    SH(APPXPKG_E_MANIFEST_FIREWALL, "<desktop2:FirewallRules Executable=\"app\\Tool.exe\">",
+      "<desktop2:FirewallRules Executable=\"app\\Missing.exe\">");
+    SH(APPXPKG_E_MANIFEST_FIREWALL, "<desktop2:FirewallRules Executable=\"app\\Tool.exe\">", "<desktop2:FirewallRules>");
+    SH(APPXPKG_E_MANIFEST_FIREWALL, "<desktop2:Rule Direction=\"out\" IPProtocol=\"TCP\" Profile=\"all\"/>", "");
+    /* the startup task */
+    SH(APPXPKG_E_MANIFEST_EXTENSION, "TaskId=\"MainStartup\"", "TaskId=\"\"");
+    SH(APPXPKG_E_MANIFEST_EXTENSION, "Enabled=\"false\"", "Enabled=\"maybe\"");
+    /* a TaskId is a key name, once per package */
+    SH(APPXPKG_E_MANIFEST_EXTENSION, "TaskId=\"MainStartup\"", "TaskId=\"Main\\Startup\"");
+    SH(APPXPKG_E_MANIFEST_EXTENSION, "TaskId=\"MainStartup\"", "TaskId=\"..\\..\\Run\"");
+    SH(APPXPKG_E_MANIFEST_EXTENSION, "TaskId=\"MainStartup\"", "TaskId=\"Main:Startup\"");
+    SH(APPXPKG_E_MANIFEST_EXTENSION, "DisplayName=\"Main\"/></uap5:Extension>",
+      "DisplayName=\"Main\"/></uap5:Extension><uap5:Extension Category=\"windows.startupTask\">"
+      "<uap5:StartupTask TaskId=\"MAINSTARTUP\"/></uap5:Extension>");
+    SH(APPXPKG_OK, "DisplayName=\"Main\"/></uap5:Extension>",
+      "DisplayName=\"Main\"/></uap5:Extension><uap5:Extension Category=\"windows.startupTask\">"
+      "<uap5:StartupTask TaskId=\"OtherStartup\"/></uap5:Extension>");
+    /* a service needs packagedServices (measured, M36-42: S2 without the service capabilities is refused, S3 with
+     * packagedServices alone and a localService account completes) */
+    SH(APPXPKG_E_MANIFEST_SERVICE_CAPABILITY, "<rescap:Capability Name=\"localSystemServices\"/>"
+      "<rescap:Capability Name=\"packagedServices\"/>", "");
+    SH(APPXPKG_E_MANIFEST_SERVICE_CAPABILITY, "<rescap:Capability Name=\"packagedServices\"/>", "");
+    /* a localSystem service with packagedServices alone: taken today; whether Windows also wants localSystemServices
+     * for it is not measured (VERIFY ON ORACLE) */
+    SH(APPXPKG_OK, "<rescap:Capability Name=\"localSystemServices\"/>", "");
+    ok(appxpkg_refusal_hresult(APPXPKG_E_MANIFEST_SERVICE_CAPABILITY, FALSE) == (HRESULT)0x80080204 &&
+       appxpkg_refusal_hresult(APPXPKG_E_MANIFEST_SERVICE_CAPABILITY, TRUE) == (HRESULT)0x80080204,
+       "service capability answer\n");
+    /* a service name once per package, without case */
+    SH(APPXPKG_E_MANIFEST_SERVICE, "</desktop6:Extension>",
+      "</desktop6:Extension><desktop6:Extension Category=\"windows.service\" Executable=\"app\\Tool.exe\">"
+      "<desktop6:Service Name=\"exampleshapessvc\" StartupType=\"manual\" StartAccount=\"localService\"/>"
+      "</desktop6:Extension>");
+    SH(APPXPKG_OK, "</desktop6:Extension>",
+      "</desktop6:Extension><desktop6:Extension Category=\"windows.service\" Executable=\"app\\Tool.exe\">"
+      "<desktop6:Service Name=\"ExampleShapesSvc2\" StartupType=\"manual\" StartAccount=\"localService\"/>"
+      "</desktop6:Extension>");
+    /* a win32App with a full-trust EntryPoint is a full-trust application */
+    SH(APPXPKG_OK, "<Application Id=\"Win2\" Executable=\"app\\Tool.exe\"",
+      "<Application Id=\"Win2\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\"");
+#undef SH
+
+    /* elevation: what needs it, and the default package does not */
+    {
+        struct appxpkg_manifest d;
+        char *def = manifest_with(NULL, "", NULL, NULL);
+
+        status = appxpkg_parse_manifest(def, strlen(def), &table, system_version, &d);
+        ok(status == APPXPKG_OK && !d.needs_elevation && d.capability_set == APPXPKG_CAP_RUN_FULL_TRUST,
+           "default package: status %lu elevation %d\n", status, status ? -1 : d.needs_elevation);
+        if (!status) appxpkg_free_manifest(&d);
+        free(def);
+    }
+
+    /* the measured answers */
+    ok(appxpkg_refusal_hresult(APPXPKG_E_MANIFEST_MIN_VERSION, FALSE) == (HRESULT)0x80080204 &&
+       appxpkg_refusal_hresult(APPXPKG_E_MANIFEST_MIN_VERSION, TRUE) == (HRESULT)0x80080204, "min version\n");
+    ok(appxpkg_refusal_hresult(APPXPKG_E_MANIFEST_ARCHITECTURE, FALSE) == (HRESULT)0x80073D19 &&
+       appxpkg_refusal_hresult(APPXPKG_E_MANIFEST_ARCHITECTURE, TRUE) == (HRESULT)0x80073D10, "architecture\n");
+    ok(appxpkg_refusal_hresult(APPXPKG_E_MANIFEST_DEPENDENCY, FALSE) == (HRESULT)0x80073D19 &&
+       appxpkg_refusal_hresult(APPXPKG_E_MANIFEST_DEPENDENCY, TRUE) == (HRESULT)0x80073CF3, "dependency\n");
+    ok(appxpkg_refusal_hresult(APPXPKG_E_MANIFEST_SERVICE, TRUE) == S_OK, "an unmeasured refusal has an answer\n");
+
+    manifest_table = NULL;
+    appxpkg_free_table(&table);
+    appxpkg_free_package(&pkg);
+    free(data);
+}
+
 START_TEST(appxpkg)
 {
     test_part_names();
@@ -999,4 +1291,5 @@ START_TEST(appxpkg)
     test_duplicates();
     test_table();
     test_manifest();
+    test_manifest_shapes();
 }

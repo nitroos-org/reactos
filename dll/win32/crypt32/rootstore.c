@@ -825,7 +825,7 @@ static BOOL CRYPT_RootStoreDiffersFromReg(HKEY rootCerts, HCERTSTORE store)
         else
         {
             for (i = 0; i < 20; i++)
-                wsprintfW(name + i * 2, L"%02X", hash[i]);
+                swprintf(name + i * 2, 3, L"%02X", hash[i]);
             if (RegOpenKeyExW(rootCerts, name, 0, KEY_QUERY_VALUE, &key))
                 differs = TRUE;
             else

@@ -160,6 +160,7 @@ extern void func_RegEnforceGaps(void);
 extern void func_RegEnforceTransition(void);
 extern void func_RegHiveRootStamp(void);
 extern void func_RegSdTemplates(void);
+extern void func_RegOpenCurrentUserToken(void);
 extern void func_RegSecurityDump(void);
 extern void func_RegSecurityDefaultSd(void);
 extern void func_RegSecurityAccess(void);
@@ -169,6 +170,7 @@ extern void func_RegSecurityCreate(void);
 extern void func_RegSecurityEnforce(void);
 extern void func_RegSecurityQuerySet(void);
 extern void func_RegSharedKeyName(void);
+extern void func_RestrictedWorkerToken(void);
 extern void func_RestrictedSidsCopy(void);
 extern void func_RestrictedTokenAccess(void);
 extern void func_RestrictedTokenCrypt(void);
@@ -419,6 +421,7 @@ const struct test winetest_testlist[] =
     { "RegEnforceTransition", func_RegEnforceTransition },
     { "RegHiveRootStamp", func_RegHiveRootStamp },
     { "RegSdTemplates", func_RegSdTemplates },
+    { "RegOpenCurrentUserToken", func_RegOpenCurrentUserToken },
     { "RegSecurityDump", func_RegSecurityDump },
     { "RegSecurityDefaultSd", func_RegSecurityDefaultSd },
     { "RegSecurityAccess", func_RegSecurityAccess },
@@ -428,6 +431,7 @@ const struct test winetest_testlist[] =
     { "RegSecurityEnforce", func_RegSecurityEnforce },
     { "RegSecurityQuerySet", func_RegSecurityQuerySet },
     { "RegSharedKeyName", func_RegSharedKeyName },
+    { "RestrictedWorkerToken", func_RestrictedWorkerToken },
     { "RestrictedSidsCopy", func_RestrictedSidsCopy },
     { "RestrictedTokenAccess", func_RestrictedTokenAccess },
     { "RestrictedTokenCrypt", func_RestrictedTokenCrypt },

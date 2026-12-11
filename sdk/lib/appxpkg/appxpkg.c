@@ -460,6 +460,9 @@ BOOL appxpkg_open_package_ex(struct package *pkg, const struct source *src, cons
     return TRUE;
 }
 
+/* The hash functions are the CryptoAPI's, unless the program brings its own (APPXPKG_EXTERNAL_HASHER: the package
+ * worker runs where crypt32 and its window system dependency cannot load) */
+#ifndef APPXPKG_EXTERNAL_HASHER
 BOOL appxpkg_hasher_start(struct hasher *h, ALG_ID alg)
 {
     h->prov = 0;
@@ -495,6 +498,7 @@ void appxpkg_hasher_abort(struct hasher *h)
     h->hash = 0;
     h->prov = 0;
 }
+#endif /* APPXPKG_EXTERNAL_HASHER */
 
 /* Reads a part, inflating it if it is deflated, and passes the bytes to SINK. The inflated size must be the
  * directory's and at most LIMIT. */
