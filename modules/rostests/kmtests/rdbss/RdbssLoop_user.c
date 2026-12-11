@@ -3938,3 +3938,203 @@ START_TEST(RdbssLockTorture)
     LoopOptions(FCB_ALL_CACHE, 0);
     LoopTearDown(&Before);
 }
+
+/*
+ * Counts a mini-redirector reports for a query or a control: more bytes than the caller's buffer holds, as a faulty
+ * or hostile server could answer. The request fails (an unexpected network error) instead of handing the count to the
+ * I/O manager, which copies that many bytes out of the system buffer of a buffered request.
+ */
+/* A buffer of Length bytes (up to a page) that ends where an inaccessible page begins: a byte more than asked for
+ * written into it is a fault, not a silent overwrite */
+static
+PVOID
+GuardedBuffer(
+    _In_ ULONG Length)
+{
+    PUCHAR Base = VirtualAlloc(NULL, 2 * PAGE_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    DWORD Old;
+
+    if (Base == NULL)
+        return NULL;
+    VirtualProtect(Base + PAGE_SIZE, PAGE_SIZE, PAGE_NOACCESS, &Old);
+    return Base + PAGE_SIZE - Length;
+}
+
+static
+VOID
+GuardedFree(
+    _In_opt_ PVOID Buffer)
+{
+    if (Buffer != NULL)
+        VirtualFree((PVOID)((ULONG_PTR)Buffer & ~(ULONG_PTR)(PAGE_SIZE - 1)), 0, MEM_RELEASE);
+}
+
+START_TEST(RdbssBadInfo)
+{
+    POOL_SUM Before;
+    WCHAR U[MAX_PATH];
+    HANDLE H, Dir, HEa = NULL;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+    LOOPRDR_COUNTERS C;
+    DWORD Done, Needed;
+    PFILE_NETWORK_OPEN_INFORMATION Network;
+    PFILE_FS_SIZE_INFORMATION FsSize;
+    PFILE_FS_DEVICE_INFORMATION Device;
+    PUCHAR Buffer, Sd;
+    PCHAR Out;
+    CHAR In[] = "abcdef";
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES Attributes;
+    UCHAR EaBuffer[64];
+    PFILE_FULL_EA_INFORMATION Ea = (PFILE_FULL_EA_INFORMATION)EaBuffer;
+    WCHAR NtPath[MAX_PATH];
+
+    if (!LoopSetUp(&Before))
+        return;
+
+    Network = GuardedBuffer(sizeof(*Network));
+    FsSize = GuardedBuffer(sizeof(*FsSize));
+    Device = GuardedBuffer(sizeof(*Device));
+    Buffer = GuardedBuffer(1024);
+    Sd = GuardedBuffer(512);
+    Out = GuardedBuffer(16);
+    if (Network == NULL || FsSize == NULL || Device == NULL || Buffer == NULL || Sd == NULL || Out == NULL)
+    {
+        skip(FALSE, "no memory for the buffers\n");
+        LoopTearDown(&Before);
+        return;
+    }
+
+    H = CreateFileW(P(U, TRUE, L"badinfo.bin"), GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
+    ok(H != INVALID_HANDLE_VALUE, "create: %lu\n", GetLastError());
+    if (H == INVALID_HANDLE_VALUE)
+    {
+        LoopTearDown(&Before);
+        return;
+    }
+    Dir = CreateFileW(UNC_ROOT, FILE_LIST_DIRECTORY | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                      NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    ok(Dir != INVALID_HANDLE_VALUE, "share root open: %lu\n", GetLastError());
+
+    /* A file with an extended attribute, when the file system under the share has them */
+    RtlZeroMemory(EaBuffer, sizeof(EaBuffer));
+    Ea->EaNameLength = 4;
+    Ea->EaValueLength = 3;
+    memcpy(Ea->EaName, "TEST\0abc", 8);
+    StringCchPrintfW(NtPath, MAX_PATH, L"\\??\\UNC\\%s\\%s\\badinfo-ea.bin", LOOPRDR_SERVER, LOOPRDR_SHARE);
+    RtlInitUnicodeString(&Name, NtPath);
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(NtCreateFile(&HEa, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &Attributes, &Iosb, NULL, 0, 0,
+                                 FILE_OVERWRITE_IF, FILE_SYNCHRONOUS_IO_NONALERT, Ea, sizeof(EaBuffer))))
+    {
+        HEa = NULL;
+    }
+
+    /* The answers are right without the option */
+    Status = NtQueryInformationFile(H, &Iosb, Network, sizeof(*Network), FileNetworkOpenInformation);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Status = NtQueryVolumeInformationFile(H, &Iosb, Device, sizeof(*Device), FileFsDeviceInformation);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Status = NtQueryVolumeInformationFile(H, &Iosb, FsSize, sizeof(*FsSize), FileFsSizeInformation);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Status = NtQueryDirectoryFile(Dir, NULL, NULL, NULL, &Iosb, Buffer, 1024, FileNamesInformation,
+                                  FALSE, NULL, TRUE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(GetFileSecurityW(U, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, Sd, 512, &Needed),
+       "GetFileSecurity: %lu\n", GetLastError());
+
+    LoopOptions(0, LOOPRDR_OPT_BAD_INFO_COUNT);
+
+    /* Each of these used to report success with a count above the buffer */
+    RtlZeroMemory(&Iosb, sizeof(Iosb));
+    Status = NtQueryInformationFile(H, &Iosb, Network, sizeof(*Network), FileNetworkOpenInformation);
+    ok_eq_hex(Status, STATUS_UNEXPECTED_NETWORK_ERROR);
+    ok(Iosb.Information <= sizeof(*Network), "file information count %Iu\n", Iosb.Information);
+
+    RtlZeroMemory(&Iosb, sizeof(Iosb));
+    Status = NtQueryVolumeInformationFile(H, &Iosb, Device, sizeof(*Device), FileFsDeviceInformation);
+    ok_eq_hex(Status, STATUS_UNEXPECTED_NETWORK_ERROR);
+    ok(Iosb.Information <= sizeof(*Device), "volume information count %Iu\n", Iosb.Information);
+
+    RtlZeroMemory(&Iosb, sizeof(Iosb));
+    Status = NtQueryVolumeInformationFile(H, &Iosb, FsSize, sizeof(*FsSize), FileFsSizeInformation);
+    ok_eq_hex(Status, STATUS_UNEXPECTED_NETWORK_ERROR);
+    ok(Iosb.Information <= sizeof(*FsSize), "volume size count %Iu\n", Iosb.Information);
+
+    if (Dir != INVALID_HANDLE_VALUE)
+    {
+        RtlZeroMemory(&Iosb, sizeof(Iosb));
+        Status = NtQueryDirectoryFile(Dir, NULL, NULL, NULL, &Iosb, Buffer, 1024, FileNamesInformation,
+                                      FALSE, NULL, TRUE);
+        ok_eq_hex(Status, STATUS_UNEXPECTED_NETWORK_ERROR);
+        ok(Iosb.Information <= 1024, "directory count %Iu\n", Iosb.Information);
+    }
+
+    SetLastError(0);
+    ok(!GetFileSecurityW(U, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, Sd, 512, &Needed),
+       "security query with a count above the buffer succeeded\n");
+    ok(GetLastError() == ERROR_UNEXP_NET_ERR, "security query error %lu, expected %d\n", GetLastError(), ERROR_UNEXP_NET_ERR);
+
+    RtlZeroMemory(Out, 16);
+    RtlZeroMemory(&Iosb, sizeof(Iosb));
+    Status = NtFsControlFile(H, NULL, NULL, NULL, &Iosb, FSCTL_LOOPRDR_ECHO, In, 6, Out, 16);
+    ok_eq_hex(Status, STATUS_UNEXPECTED_NETWORK_ERROR);
+    ok(Iosb.Information <= 16, "FSCTL count %Iu\n", Iosb.Information);
+
+    SetLastError(0);
+    Done = 0xDEAD;
+    ok(!DeviceIoControl(H, IOCTL_LOOPRDR_FILE_ECHO, In, 6, Out, 16, &Done, NULL),
+       "IOCTL with a count above the buffer succeeded\n");
+    ok(GetLastError() == ERROR_UNEXP_NET_ERR, "IOCTL error %lu, expected %d\n", GetLastError(), ERROR_UNEXP_NET_ERR);
+
+    if (HEa != NULL)
+    {
+        RtlZeroMemory(Buffer, 1024);
+        Status = NtQueryEaFile(HEa, &Iosb, Buffer, 1024, FALSE, NULL, 0, NULL, TRUE);
+        if (Status != STATUS_NO_EAS_ON_FILE && Status != STATUS_EAS_NOT_SUPPORTED)
+            ok_eq_hex(Status, STATUS_UNEXPECTED_NETWORK_ERROR);
+        else
+            skip(FALSE, "the file system of the share keeps no EAs (%lx)\n", Status);
+    }
+
+    LoopOptions(0, 0);
+
+    /* Nothing is left behind: the same requests work */
+    Status = NtQueryInformationFile(H, &Iosb, Network, sizeof(*Network), FileNetworkOpenInformation);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Status = NtQueryVolumeInformationFile(H, &Iosb, FsSize, sizeof(*FsSize), FileFsSizeInformation);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (Dir != INVALID_HANDLE_VALUE)
+    {
+        Status = NtQueryDirectoryFile(Dir, NULL, NULL, NULL, &Iosb, Buffer, 1024, FileNamesInformation,
+                                      FALSE, NULL, TRUE);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+    }
+    ok(GetFileSecurityW(U, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, Sd, 512, &Needed),
+       "GetFileSecurity: %lu\n", GetLastError());
+    ok(DeviceIoControl(H, IOCTL_LOOPRDR_FILE_ECHO, In, 6, Out, 16, &Done, NULL) && Done == 6,
+       "IOCTL echo: %lu %lu\n", GetLastError(), Done);
+
+    LoopOptions(FCB_ALL_CACHE, 0);
+    LoopCounters(&C);
+    trace("queries and controls answered with a count above the buffer: %ld\n", C.BadInfoCounts);
+    ok(C.BadInfoCounts >= 7, "only %ld bad counts were reported\n", C.BadInfoCounts);
+
+    if (HEa != NULL)
+        NtClose(HEa);
+    if (Dir != INVALID_HANDLE_VALUE)
+        CloseHandle(Dir);
+    CloseHandle(H);
+    DeleteFileW(P(U, TRUE, L"badinfo.bin"));
+    DeleteFileW(P(U, TRUE, L"badinfo-ea.bin"));
+    GuardedFree(Network);
+    GuardedFree(FsSize);
+    GuardedFree(Device);
+    GuardedFree(Buffer);
+    GuardedFree(Sd);
+    GuardedFree(Out);
+
+    LoopTearDown(&Before);
+}
