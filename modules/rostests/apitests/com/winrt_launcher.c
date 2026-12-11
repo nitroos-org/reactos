@@ -236,14 +236,18 @@ static void set_uri(const WCHAR *text)
     lstrcpyW(g_uri, text);
 }
 
-/* Waits for the helper's file; returns its text or NULL */
-static BOOL wait_for_helper(char *text, DWORD size)
+/* Looks for the helper's file up to tries times, 100 ms apart; returns whether its text is there */
+static BOOL wait_for_helper(char *text, DWORD size, int tries)
 {
     int i;
 
-    for (i = 0; i < 100; i++)
+    for (i = 0; i < tries; i++)
     {
-        HANDLE file = CreateFileW(out_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        HANDLE file;
+
+        if (i)
+            Sleep(100);
+        file = CreateFileW(out_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
         if (file != INVALID_HANDLE_VALUE)
         {
             DWORD read = 0;
@@ -255,7 +259,6 @@ static BOOL wait_for_helper(char *text, DWORD size)
                 return TRUE;
             }
         }
-        Sleep(100);
     }
     return FALSE;
 }
@@ -271,8 +274,10 @@ static void expect_refused(ILauncher *launcher, const WCHAR *uri, const char *wh
     hr = launch(launcher, &result, NULL);
     ok(hr == S_OK, "%s: LaunchUriAsync returned 0x%08lx\n", what, hr);
     ok(result == 0, "%s: result %d, expected FALSE\n", what, result);
+    /* a handler that was started would have written its file within a moment (the launch itself is synchronous):
+       one look after half a second, not the ten seconds that a launch that is expected is given */
     Sleep(500);
-    ok(!wait_for_helper(text, sizeof(text)), "%s: the handler ran: %s\n", what, text);
+    ok(!wait_for_helper(text, sizeof(text), 1), "%s: the handler ran: %s\n", what, text);
 }
 
 /* The URI must reach the handler as the one argument, unchanged */
@@ -287,7 +292,7 @@ static void expect_launched(ILauncher *launcher, const WCHAR *uri, const char *e
     hr = launch(launcher, &result, NULL);
     ok(hr == S_OK, "%s: LaunchUriAsync returned 0x%08lx\n", what, hr);
     ok(result == 1, "%s: result %d, expected TRUE\n", what, result);
-    if (!wait_for_helper(text, sizeof(text)))
+    if (!wait_for_helper(text, sizeof(text), 100))
     {
         ok(0, "%s: the handler did not run\n", what);
         return;
@@ -312,6 +317,10 @@ START_TEST(winrt_launcher)
     int status = -1, result, i;
     HRESULT hr, code = E_FAIL;
     WCHAR big[3000];
+
+    /* Unbuffered: a runner that kills the test on a time limit must still see
+     * every check that ran (stdout redirected to a file is fully buffered). */
+    setvbuf(stdout, NULL, _IONBF, 0);
 
     if (!hCombase)
     {
