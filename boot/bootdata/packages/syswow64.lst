@@ -685,6 +685,7 @@ SysWOW64/ntdll_wow64_apitest.exe
 SysWOW64/secur32_wow64_apitest.exe
 SysWOW64/user32_wow64_apitest.exe
 SysWOW64/win32k_wow64_apitest.exe
+SysWOW64/winmm_wow64_apitest.exe
 SysWOW64/wintrust_wow64_apitest.exe
 SysWOW64/wow64com_apitest.exe
 SysWOW64/wow64_hello.exe
