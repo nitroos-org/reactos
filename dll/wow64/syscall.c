@@ -1736,8 +1736,13 @@ static NTSTATUS QueryOpenSubKeysEx32(const ULONG *a, WOW64_CLEANUP *Cleanup)
     NTSTATUS Status;
     int Attempt;
 
+    OBJECT_ATTRIBUTES ViewAttributes, *Use;
+    UNICODE_STRING EmptyName = { 0, 0, NULL };
+    HANDLE ViewKey = NULL;
+
     Status = Attributes32(&Attributes, &Name, &Descriptor, a[0]);
     if (!NT_SUCCESS(Status)) return Status;
+    Use = a[0] ? &Attributes : NULL;
     if (a[3]) ProbeOutput(a[3], sizeof(ULONG));
     if (GuestLength)
     {
@@ -1753,12 +1758,28 @@ static NTSTATUS QueryOpenSubKeysEx32(const ULONG *a, WOW64_CLEANUP *Cleanup)
         Native = Cleanup->Buffer = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, NativeLength);
         if (!Native) return STATUS_INSUFFICIENT_RESOURCES;
         Required = 0;
-        Status = NtQueryOpenSubKeysEx(a[0] ? &Attributes : NULL, NativeLength, Native, &Required);
+        Status = NtQueryOpenSubKeysEx(Use, NativeLength, Native, &Required);
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND && !ViewKey && a[0])
+        {
+            /* A name that exists only in the 32-bit registry view (a key below \Registry\Machine\Software): the
+             * service takes no access mask, so open the key in the view of the caller and name it relative to
+             * that handle, which keeps the view */
+            NTSTATUS OpenStatus = NtOpenKey(&ViewKey, KeyViewAccess(&Attributes, KEY_READ), &Attributes);
+            if (NT_SUCCESS(OpenStatus))
+            {
+                InitializeObjectAttributes(&ViewAttributes, &EmptyName, OBJ_CASE_INSENSITIVE, ViewKey, NULL);
+                Use = &ViewAttributes;
+                Status = NtQueryOpenSubKeysEx(Use, NativeLength, Native, &Required);
+            }
+            else
+                ViewKey = NULL;
+        }
         if ((Status != STATUS_BUFFER_TOO_SMALL && Status != STATUS_BUFFER_OVERFLOW) ||
             Required <= NativeLength || Required > 0x10000000 || Attempt == 2)
             break;
         NativeLength = Required;
     }
+    if (ViewKey) NtClose(ViewKey);
     if (!NT_SUCCESS(Status))
     {
         /* Nothing to convert; a size the kernel named is the native one, which the guest layout
