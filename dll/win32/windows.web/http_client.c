@@ -448,7 +448,7 @@ DEFINE_IINSPECTABLE_N( closable, IClosable, struct http_client, IHttpClient_ifac
 static HRESULT WINAPI closable_Close( IClosable *iface )
 {
     struct http_client *impl = CONTAINING_RECORD( iface, struct http_client, IClosable_iface );
-    HINTERNET session;
+    HINTERNET session = NULL;   /* stays NULL while a request is in flight: the last worker closes the session */
     struct http_async **ops = NULL;
     UINT32 i, count = 0;
 
