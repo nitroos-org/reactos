@@ -514,8 +514,10 @@ static LRESULT CALLBACK DebugProc(int code, WPARAM wParam, LPARAM lParam)
                     g_dbgRetBad++;
             }
         }
-        else if (id == WH_CBT && g_dbgCbtTrack && info->code == HCBT_CREATEWND)
+        else if (id == WH_CBT && g_dbgCbtTrack && info->code == HCBT_CREATEWND && g_dbgCbtCalls < 2)
         {
+            /* (the two hooks of this thread come first; a global WH_CBT hook of another program that runs here, as
+             * the one of kbswitch.exe does, is called after them and its debug calls are not counted) */
             /* a CBT_CREATEWND of the hook's lParam is readable; what its lpcs points to is not told: Windows
              * gives a pointer that cannot be read in user mode */
             if (!info->lParam || IsBadReadPtr((const void *)info->lParam, sizeof(CBT_CREATEWNDW)))
