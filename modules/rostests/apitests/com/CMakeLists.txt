@@ -19,6 +19,7 @@ list(APPEND SOURCE
     winrt_appservice.c
     winrt_packagemanager.c
     winrt_composition.c
+    winrt_launcher.c
     winrt_profile.c
     winrt_ui.c
     zipfldr.c)
