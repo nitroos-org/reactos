@@ -53,7 +53,7 @@ NckPrint(
     Callback(OUTPUT, 0, &TextOut);
 }
 
-/* Windows' "Phase duration" figure: milliseconds with two decimals, seconds from 1000 ms on. */
+/* The time a step took: milliseconds with two decimals, seconds from 1000 ms on (the same figures Windows gives). */
 static
 VOID
 NckPhase(
@@ -62,9 +62,9 @@ NckPhase(
     IN ULONG Ms)
 {
     if (Ms >= 1000)
-        NCK_OUT(" Phase duration (%s): %lu.%02lu seconds.\n", Name, Ms / 1000, (Ms % 1000) / 10);
+        NCK_OUT(" Time for the %s: %lu.%02lu s.\n", Name, Ms / 1000, (Ms % 1000) / 10);
     else
-        NCK_OUT(" Phase duration (%s): %lu.00 milliseconds.\n", Name, Ms);
+        NCK_OUT(" Time for the %s: %lu.00 ms.\n", Name, Ms);
 }
 
 static
@@ -108,7 +108,7 @@ NckCheck(
     return Status;
 }
 
-/* The volume label for the header ("Volume label is X."). */
+/* The volume label for the header line. */
 static
 VOID
 NckLabel(
@@ -260,9 +260,9 @@ NtfsChkdsk(
     }
 
     NckLabel(Volume, Label, sizeof(Label));
-    NCK_OUT("Volume label is %s.\n\n", Label);
+    NCK_OUT("Label of the volume: %s.\n\n", Label);
     if (!FixErrors)
-        NCK_OUT("WARNING!  /F parameter not specified.\nRunning CHKDSK in read-only mode.\n\n");
+        NCK_OUT("Note: without /F nothing is repaired.\nThis check only reads the volume.\n\n");
 
     Status = NckCheck(Volume, FixErrors ? NG_CHECK_FIX : 0, &R);
     if (!NT_SUCCESS(Status))
@@ -280,34 +280,34 @@ NtfsChkdsk(
     ClusterKb = R.ClusterSize / 1024;
     Problems = R.Fatal + R.Leaks;
 
-    NCK_OUT("Stage 1: Examining basic file system structure ...\n");
-    NCK_OUT("  %I64u file records processed.\n", R.Records);
-    NCK_OUT("File verification completed.\n");
-    NckPhase(Callback, "File record verification", R.PassMs[0] + R.PassMs[1]);
-    NCK_OUT("  %I64u large file records processed.\n", R.ExtRecords);
-    NckPhase(Callback, "Orphan file record recovery", 0);
-    NCK_OUT("  0 bad file records processed.\n");
-    NckPhase(Callback, "Bad file record checking", 0);
-    NCK_OUT("\nStage 2: Examining file name linkage ...\n");
-    NCK_OUT("  %I64u reparse records processed.\n", R.Reparse);
-    NCK_OUT("  %I64u index entries processed.\n", R.IndexEntries);
-    NCK_OUT("Index verification completed.\n");
-    NckPhase(Callback, "Index verification", R.PassMs[2]);
-    NCK_OUT("  0 unindexed files scanned.\n");
-    NckPhase(Callback, "Orphan reconnection", 0);
-    NCK_OUT("  0 unindexed files recovered to lost and found.\n");
-    NckPhase(Callback, "Orphan recovery to lost and found", 0);
-    NCK_OUT("  %I64u reparse records processed.\n", R.Reparse);
-    NckPhase(Callback, "Reparse point and Object ID verification", 0);
-    NCK_OUT("\nStage 3: Examining security descriptors ...\n");
-    NCK_OUT("Security descriptor verification completed.\n");
-    NckPhase(Callback, "Security descriptor verification", 0);
-    NCK_OUT("  %I64u data files processed.\n", R.InUse > R.Dirs + R.ExtRecords ? R.InUse - R.Dirs - R.ExtRecords : 0);
-    NckPhase(Callback, "Data attribute verification", 0);
-    NCK_OUT("CHKDSK is verifying Usn Journal...\n");
-    NCK_OUT("  0 USN bytes processed.\n");
-    NCK_OUT("Usn Journal verification completed.\n");
-    NckPhase(Callback, "USN journal verification", 0);
+    NCK_OUT("Step 1 of 3: file records ...\n");
+    NCK_OUT("  %I64u file records read.\n", R.Records);
+    NCK_OUT("File records checked.\n");
+    NckPhase(Callback, "file record check", R.PassMs[0] + R.PassMs[1]);
+    NCK_OUT("  %I64u extension records read.\n", R.ExtRecords);
+    NckPhase(Callback, "recovery of orphan records", 0);
+    NCK_OUT("  0 unreadable file records.\n");
+    NckPhase(Callback, "check of unreadable records", 0);
+    NCK_OUT("\nStep 2 of 3: names and directory indexes ...\n");
+    NCK_OUT("  %I64u reparse points read.\n", R.Reparse);
+    NCK_OUT("  %I64u index entries read.\n", R.IndexEntries);
+    NCK_OUT("Directory indexes checked.\n");
+    NckPhase(Callback, "index check", R.PassMs[2]);
+    NCK_OUT("  0 records without a directory entry looked at.\n");
+    NckPhase(Callback, "reconnection of records", 0);
+    NCK_OUT("  0 of them put into a found folder.\n");
+    NckPhase(Callback, "moves into a found folder", 0);
+    NCK_OUT("  %I64u reparse points read.\n", R.Reparse);
+    NckPhase(Callback, "reparse point and object ID check", 0);
+    NCK_OUT("\nStep 3 of 3: security descriptors ...\n");
+    NCK_OUT("Security descriptors checked.\n");
+    NckPhase(Callback, "security descriptor check", 0);
+    NCK_OUT("  %I64u files with data read.\n", R.InUse > R.Dirs + R.ExtRecords ? R.InUse - R.Dirs - R.ExtRecords : 0);
+    NckPhase(Callback, "data attribute check", 0);
+    NCK_OUT("Change journal ...\n");
+    NCK_OUT("  0 bytes of the change journal read.\n");
+    NCK_OUT("Change journal checked.\n");
+    NckPhase(Callback, "change journal check", 0);
 
     if (R.Fatal)
     {
@@ -335,15 +335,15 @@ NtfsChkdsk(
     }
     if (R.LeakedRecords)
     {
-        NCK_OUT("\nFree space marked as allocated in the master file table (MFT) bitmap.\n");
+        NCK_OUT("\nThe MFT bitmap marks records in use that hold no file.\n");
         if (R.FixedRecords)
-            NCK_OUT("The length was rounded up to a multiple of 8 bytes.\n");
+            NCK_OUT("Those records are now marked free in the MFT bitmap.\n");
     }
     if (R.LeakedClusters)
     {
-        NCK_OUT("%sFree space marked as allocated in the volume bitmap.\n", R.LeakedRecords ? "" : "\n");
+        NCK_OUT("%sThe volume bitmap marks clusters in use that nothing uses.\n", R.LeakedRecords ? "" : "\n");
         if (R.FixedClusters)
-            NCK_OUT("Correcting errors in the Volume Bitmap.\n");
+            NCK_OUT("Those clusters are now marked free in the volume bitmap.\n");
     }
     NCK_OUT("\n");
 
@@ -354,31 +354,31 @@ NtfsChkdsk(
         (R.StaleRemoved || R.Reconnected || R.ReplacedIndexBlocks || R.MovedToFound || R.DuplicatesRemoved ||
          (R.Flags & NG_CHK_CHANGED)))
     {
-        NCK_OUT("Windows has made corrections to the file system.\nNo further action is required.\n");
+        NCK_OUT("The file system was repaired.\nNothing else needs to be done.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_CORRECTED;
         Success = TRUE;
     }
     else if (Problems == 0 && (R.Flags & NG_CHK_READONLY) && R.Why[0])
     {
         /* Nothing the check sees, but the driver keeps the volume read-only for a reason of its own. */
-        NCK_OUT("Windows has scanned the file system and found no problems.\n"
+        NCK_OUT("The check found no problems in the file system.\n"
                 "The volume is read-only: %s.\n", R.Why);
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
     else if (Problems == 0)
     {
-        NCK_OUT("Windows has scanned the file system and found no problems.\nNo further action is required.\n");
+        NCK_OUT("The check found no problems in the file system.\nNothing needs to be done.\n");
         Success = TRUE;
     }
     else if (!FixErrors)
     {
-        NCK_OUT("Windows found problems with the file system.\nRun CHKDSK with the /F (fix) option to correct these.\n");
+        NCK_OUT("The check found problems in the file system.\nCHKDSK /F repairs them.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
     else if ((R.Fatal || Refused) && (R.Flags & (NG_CHK_CHANGED | NG_CHK_STALE_REMOVED)))
     {
         /* A repair wrote (this check, or when the volume was mounted) and something is left that it could not repair. */
-        NCK_OUT("Windows made corrections to the file system, but found problems that CHKDSK cannot repair.\n"
+        NCK_OUT("The file system was partly repaired; CHKDSK cannot repair the rest of the problems it found.\n"
                 "The volume is read-only.\n");
         if (R.Why[0])
             NCK_OUT("What blocks the repair: %s.\n", R.Why);
@@ -386,7 +386,7 @@ NtfsChkdsk(
     }
     else if (R.Fatal || Refused)
     {
-        NCK_OUT("Windows found problems with the file system that CHKDSK cannot repair.\n"
+        NCK_OUT("The check found problems in the file system that CHKDSK cannot repair.\n"
                 "Nothing was changed, and the volume is read-only.\n");
         if (R.Fatal && R.Why[0])
             NCK_OUT("What blocks the repair: %s.\n", R.Why);
@@ -416,13 +416,13 @@ NtfsChkdsk(
          * Problems that are not damage yet were found and none of them could be corrected (a name repeated where the repair
          * could not take it out).  Deleting such a file can leave the other copy naming a free record: not called harmless.
          */
-        NCK_OUT("Windows found problems with the file system that CHKDSK did not correct.\n"
+        NCK_OUT("The check found problems in the file system that CHKDSK did not repair.\n"
                 "The volume stays writable for now; a file listed twice should not be deleted until they are corrected.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
     }
     else
     {
-        NCK_OUT("Windows has made corrections to the file system.\nNo further action is required.\n");
+        NCK_OUT("The file system was repaired.\nNothing else needs to be done.\n");
         *ExitStatus = (ULONG)NTFSCHK_STATUS_CORRECTED;
         Success = TRUE;
     }
@@ -432,20 +432,20 @@ NtfsChkdsk(
         NCK_OUT("\nThe journal was replayed when the volume was mounted (%lu pages).\n", R.JournalReplayed);
 
     Kb = R.TotalClusters * ClusterKb;
-    NCK_OUT("\n%10I64u KB total disk space.\n", Kb);
-    NCK_OUT("%10I64u KB in %I64u files.\n",
+    NCK_OUT("\n%10I64u KB is the size of the volume.\n", Kb);
+    NCK_OUT("%10I64u KB used by %I64u files.\n",
             (R.Clusters > R.SysClusters + R.LogClusters + R.IndexClusters ?
              R.Clusters - R.SysClusters - R.LogClusters - R.IndexClusters : 0) * ClusterKb,
             R.InUse > R.Dirs + R.ExtRecords ? R.InUse - R.Dirs - R.ExtRecords : 0);
-    NCK_OUT("%10I64u KB in %I64u indexes.\n", R.IndexClusters * ClusterKb, R.Dirs);
-    NCK_OUT("%10I64u KB in bad sectors.\n", 0ULL);
-    NCK_OUT("%10I64u KB in use by the system.\n", R.SysClusters * ClusterKb);
-    NCK_OUT("%10I64u KB occupied by the log file.\n", R.LogClusters * ClusterKb);
-    NCK_OUT("%10I64u KB available on disk.\n\n", R.FreeClusters * ClusterKb);
-    NCK_OUT("%10lu bytes in each allocation unit.\n", R.ClusterSize);
-    NCK_OUT("%10I64u total allocation units on disk.\n", R.TotalClusters);
-    NCK_OUT("%10I64u allocation units available on disk.\n", R.FreeClusters);
-    NCK_OUT("Total duration: %lu.%02lu seconds (%lu ms).\n", TotalMs / 1000, (TotalMs % 1000) / 10, TotalMs);
+    NCK_OUT("%10I64u KB used by the indexes of %I64u directories.\n", R.IndexClusters * ClusterKb, R.Dirs);
+    NCK_OUT("%10I64u KB marked bad.\n", 0ULL);
+    NCK_OUT("%10I64u KB used by file system metadata.\n", R.SysClusters * ClusterKb);
+    NCK_OUT("%10I64u KB used by the journal ($LogFile).\n", R.LogClusters * ClusterKb);
+    NCK_OUT("%10I64u KB free.\n\n", R.FreeClusters * ClusterKb);
+    NCK_OUT("%10lu bytes per cluster.\n", R.ClusterSize);
+    NCK_OUT("%10I64u clusters on the volume.\n", R.TotalClusters);
+    NCK_OUT("%10I64u clusters free.\n", R.FreeClusters);
+    NCK_OUT("The whole check took %lu.%02lu s (%lu ms).\n", TotalMs / 1000, (TotalMs % 1000) / 10, TotalMs);
 
     NtClose(Volume);
     return Success;
