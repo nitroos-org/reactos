@@ -137,6 +137,8 @@ struct netconn
     char *peek_msg_mem;
     size_t peek_len;
     HANDLE port;
+    volatile LONG cancelled; /* netconn_cancel_io was called: the calls that follow fail */
+    volatile LONG io_busy;   /* calls on the socket in progress */
 };
 
 struct header
@@ -215,6 +217,8 @@ struct request
     void *optional;
     DWORD optional_len;
     struct netconn *netconn;
+    CRITICAL_SECTION netconn_cs;    /* guards the netconn pointer: a handle may be closed from another thread */
+    BOOL closing;                   /* under netconn_cs: the handle is closed, a connection set from now on is cancelled */
     DWORD security_flags;
     BOOL check_revocation;
     const CERT_CONTEXT *server_cert;
@@ -425,6 +429,7 @@ void stop_queue( struct queue * );
 
 void netconn_addref( struct netconn * );
 void netconn_release( struct netconn * );
+struct netconn *request_get_netconn( struct request * );
 DWORD netconn_create( struct hostdata *, const struct sockaddr_storage *, int, struct netconn ** );
 void netconn_unload( void );
 ULONG netconn_query_data_available( struct netconn * );
