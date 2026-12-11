@@ -198,12 +198,15 @@ static void send_ctx_free( struct send_ctx *ctx )
 /* appends the lines of HEADERS to the block; names already in the block (case-insensitive) are skipped */
 static HRESULT block_add_headers( struct strbuf *block, struct http_headers *headers, struct http_headers *seen )
 {
-    const WCHAR *name, *value;
-    UINT32 i;
-    HRESULT hr = S_OK;
+    struct http_header_copy *lines;
+    UINT32 i, count;
+    HRESULT hr;
 
-    for (i = 0; SUCCEEDED( hr ) && http_headers_get( headers, i, &name, &value ); i++)
+    /* the collections are shared with the caller, who may change them on another thread: work on a copy */
+    if (FAILED(hr = http_headers_copy( headers, &lines, &count ))) return hr;
+    for (i = 0; SUCCEEDED( hr ) && i < count; i++)
     {
+        const WCHAR *name = lines[i].name, *value = lines[i].value;
         WCHAR *dup;
 
         if (seen && (dup = http_headers_find( seen, name )))
@@ -216,6 +219,7 @@ static HRESULT block_add_headers( struct strbuf *block, struct http_headers *hea
         if (SUCCEEDED( hr )) hr = strbuf_append( block, value, wcslen( value ) );
         if (SUCCEEDED( hr )) hr = strbuf_append( block, L"\r\n", 2 );
     }
+    http_headers_free_copy( lines, count );
     return hr;
 }
 
@@ -1079,11 +1083,17 @@ void http_client_send( struct http_async *op, void *param )
         content = c;
         {
             struct http_headers *dst = http_content_headers( http_content_from( c ) );
-            const WCHAR *name, *value;
-            UINT32 i;
+            struct http_header_copy *lines;
+            UINT32 i, count;
 
-            for (i = 0; http_headers_get( content_headers, i, &name, &value ); i++)
-                if (_wcsicmp( name, L"Content-Type" )) http_headers_append( dst, name, wcslen( name ), value, wcslen( value ) );
+            if (SUCCEEDED( http_headers_copy( content_headers, &lines, &count ) ))
+            {
+                for (i = 0; i < count; i++)
+                    if (_wcsicmp( lines[i].name, L"Content-Type" ))
+                        http_headers_append( dst, lines[i].name, wcslen( lines[i].name ), lines[i].value,
+                                             wcslen( lines[i].value ) );
+                http_headers_free_copy( lines, count );
+            }
         }
     }
 

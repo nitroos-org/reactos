@@ -85,8 +85,10 @@ void http_headers_release( struct http_headers *headers );
 /* appends; an existing name (case-insensitive) gets ", value" added */
 HRESULT http_headers_append( struct http_headers *headers, const WCHAR *name, UINT32 name_len,
                              const WCHAR *value, UINT32 value_len );
-/* the n-th line, or FALSE; the strings stay valid until the collection changes */
-BOOL http_headers_get( struct http_headers *headers, UINT32 index, const WCHAR **name, const WCHAR **value );
+/* a copy of the lines, taken under the collection's lock (another thread may change the collection at any time) */
+struct http_header_copy { WCHAR *name; WCHAR *value; };
+HRESULT http_headers_copy( struct http_headers *headers, struct http_header_copy **lines, UINT32 *count );
+void http_headers_free_copy( struct http_header_copy *lines, UINT32 count );
 /* a copy of the value of NAME (case-insensitive); NULL if absent. Free with free(). */
 WCHAR *http_headers_find( struct http_headers *headers, const WCHAR *name );
 

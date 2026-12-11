@@ -853,18 +853,46 @@ void http_headers_release( struct http_headers *headers )
     headers_Release( &headers->typed_iface );
 }
 
-BOOL http_headers_get( struct http_headers *headers, UINT32 index, const WCHAR **name, const WCHAR **value )
+void http_headers_free_copy( struct http_header_copy *lines, UINT32 count )
 {
-    BOOL ok;
+    UINT32 i;
 
-    EnterCriticalSection( &headers->cs );
-    if ((ok = index < headers->count))
+    if (!lines) return;
+    for (i = 0; i < count; i++)
     {
-        *name = headers->lines[index].name;
-        *value = headers->lines[index].value;
+        free( lines[i].name );
+        free( lines[i].value );
+    }
+    free( lines );
+}
+
+/* The strings of a collection are freed or reallocated by Insert, Remove, Clear and Append on any thread, so a caller
+ * outside the lock works on copies taken under it. */
+HRESULT http_headers_copy( struct http_headers *headers, struct http_header_copy **lines, UINT32 *count )
+{
+    struct http_header_copy *copy = NULL;
+    HRESULT hr = S_OK;
+    UINT32 i, n = 0;
+
+    *lines = NULL;
+    *count = 0;
+    EnterCriticalSection( &headers->cs );
+    if (headers->count && !(copy = calloc( headers->count, sizeof(*copy) ))) hr = E_OUTOFMEMORY;
+    for (i = 0; SUCCEEDED( hr ) && i < headers->count; i++)
+    {
+        n = i + 1;
+        if (!(copy[i].name = wcsdup( headers->lines[i].name )) || !(copy[i].value = wcsdup( headers->lines[i].value )))
+            hr = E_OUTOFMEMORY;
     }
     LeaveCriticalSection( &headers->cs );
-    return ok;
+    if (FAILED( hr ))
+    {
+        http_headers_free_copy( copy, n );
+        return hr;
+    }
+    *lines = copy;
+    *count = n;
+    return S_OK;
 }
 
 WCHAR *http_headers_find( struct http_headers *headers, const WCHAR *name )
