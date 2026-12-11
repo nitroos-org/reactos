@@ -183,6 +183,60 @@ Quit:
     LocalFree(pszExpected);
 }
 
+/* Windows 10 (measured with a probe started by cmd /c start): /MIN hands the child SW_SHOWMINNOACTIVE (7),
+ * /MAX SW_MAXIMIZE (3), both with STARTF_USESHOWWINDOW; without either switch the flag is not set */
+static void Test_ShowState(PCWSTR pszProbe)
+{
+    static const struct { INT line; PCWSTR pszSwitch; PCSTR pszExpected; } s_Show[] =
+    {
+        { __LINE__, L"/min", "1 7" },
+        { __LINE__, L"/max", "1 3" },
+    };
+    WCHAR szShow[MAX_PATH], szCmd[MAX_PATH * 3];
+    UINT i;
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+
+    StringCchPrintfW(szShow, _countof(szShow), L"%s\\show.txt", s_Dir);
+    SetEnvironmentVariableW(L"CMD_START_PROBE_SHOW", szShow);
+    for (i = 0; i < _countof(s_Show) + 1; i++)
+    {
+        char szText[32] = "";
+        HANDLE hFile;
+        DWORD cb = 0;
+
+        StringCchPrintfW(szCmd, _countof(szCmd), L"\"%s\" /d /c start /wait %s \"\" \"%s\\probe.exe\"",
+                         s_ComSpec, i < _countof(s_Show) ? s_Show[i].pszSwitch : L"", s_Dir);
+        DeleteFileW(szShow);
+        ZeroMemory(&si, sizeof(si));
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        if (!CreateProcessW(NULL, szCmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+        {
+            skip("CreateProcess failed: %lu\n", GetLastError());
+            break;
+        }
+        WaitForSingleObject(pi.hProcess, 60000);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        hFile = CreateFileW(szShow, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (hFile != INVALID_HANDLE_VALUE)
+        {
+            ReadFile(hFile, szText, sizeof(szText) - 1, &cb, NULL);
+            CloseHandle(hFile);
+        }
+        szText[cb] = 0;
+        if (i < _countof(s_Show))
+            ok(!strcmp(szText, s_Show[i].pszExpected), "line %d: start %ls: probe saw '%s', expected '%s'\n",
+               s_Show[i].line, s_Show[i].pszSwitch, szText, s_Show[i].pszExpected);
+        else
+            ok(!strncmp(szText, "0 ", 2), "start without a switch: probe saw '%s', expected the show flag not set\n", szText);
+    }
+    SetEnvironmentVariableW(L"CMD_START_PROBE_SHOW", NULL);
+    DeleteFileW(szShow);
+}
+
 START_TEST(start)
 {
     WCHAR szTemp[MAX_PATH], szProbe[MAX_PATH], szCopy[MAX_PATH], szBat[MAX_PATH];
@@ -225,6 +279,8 @@ START_TEST(start)
 
     for (i = 0; i < _countof(s_Entries); i++)
         DoEntry(&s_Entries[i]);
+
+    Test_ShowState(szProbe);
 
     SetEnvironmentVariableW(L"CMD_START_PROBE_OUT", NULL);
     DeleteFileW(s_Out);
