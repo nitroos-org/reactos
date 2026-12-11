@@ -394,6 +394,11 @@ START_TEST(AppxPackageRules)
         if (build(&p, &s)) { expect_add("P22 255 character segment", CALLER_STD, &p, S_OK); purge(&p); }
     }
 
+#ifndef _WIN64
+    /* a 32-bit system refuses an x64 package: ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE (VERIFY ON ORACLE: measured on a 32-bit Windows) */
+    s = base_spec(); s.arch = "x64";
+    if (build(&p, &s)) { expect_add("P25 x64 on a 32-bit system", CALLER_STD, &p, HRESULT_FROM_WIN32(15632)); purge(&p); }
+#endif
     /* P25: x86 on x64 and neutral complete */
     s = base_spec(); s.arch = "x86";
     if (build(&p, &s)) { expect_add("P25 x86", CALLER_STD, &p, S_OK); purge(&p); }

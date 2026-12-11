@@ -228,7 +228,7 @@ static char *build_manifest(const PKGSPEC *s)
         "<Identity Name=\"%s\" Publisher=\"%s\" Version=\"%s\" ProcessorArchitecture=\"%s\"/>"
         "<Properties><DisplayName>orm5</DisplayName><PublisherDisplayName>orm5</PublisherDisplayName><Logo>logo.png</Logo></Properties>",
         s->name ? s->name : "Orm5.Probe", s->publisher ? s->publisher : g_subject[0],
-        s->version ? s->version : "1.0.0.0", s->arch ? s->arch : "x64");
+        s->version ? s->version : "1.0.0.0", s->arch ? s->arch : APPX_BUILD_ARCH);
     n += sprintf(x + n, "<Dependencies>%s</Dependencies><Resources><Resource Language=\"en-us\"/></Resources>",
         s->deps ? s->deps : "<TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.19041.0\"/>");
     n += sprintf(x + n, "<Applications><Application Id=\"App0\" Executable=\"app.exe\"%s%s%s%s>",
@@ -361,7 +361,7 @@ BOOL AppxBuild(const PKGSPEC *s, WCHAR *outPath, WCHAR *fullName, WCHAR *family)
     get_self();
     if (!d.name) d.name = "Orm5.Probe";
     if (!d.version) d.version = "1.0.0.0";
-    if (!d.arch) d.arch = "x64";
+    if (!d.arch) d.arch = APPX_BUILD_ARCH;
     if (!d.publisher) d.publisher = g_subject[0];
     AppxPublisherId(d.publisher, pubid);
     /* full name: Name_Version_Arch__PublisherId (resource id empty) */

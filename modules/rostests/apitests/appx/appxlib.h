@@ -13,6 +13,13 @@
 #ifndef APPXLIB_H
 #define APPXLIB_H
 
+/* the architecture of the test packages: the one of this build (a 32-bit system refuses x64 packages) */
+#ifdef _WIN64
+#define APPX_BUILD_ARCH "x64"
+#else
+#define APPX_BUILD_ARCH "x86"
+#endif
+
 #define WIN32_NO_STATUS
 #include <apitest.h>
 #include <windef.h>
@@ -73,7 +80,7 @@ typedef struct
 {
     const char *name;        /* identity name, default Orm5.Probe */
     const char *version;     /* default 1.0.0.0 */
-    const char *arch;        /* default x64 */
+    const char *arch;        /* default: the architecture of this build */
     const char *publisher;   /* default: the subject of the test certificate */
     const char *deps;        /* <Dependencies> body, default TargetDeviceFamily Windows.Desktop 10.0.17763.0 */
     const char *entry;       /* EntryPoint; (const char *)1 = none; default Windows.FullTrustApplication */
