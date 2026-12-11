@@ -1047,6 +1047,76 @@ IntWinStaGrantsUserAccess(
 }
 
 /*
+ * Whether the DACL of the window station has an entry that allows the token's own identity: its user
+ * or one of its enabled groups (deny-only groups and restricting SIDs do not count). When the window
+ * station refuses a process although such an entry exists, it is the restricting SIDs that refuse it.
+ * FALSE when this cannot be found out.
+ */
+static BOOLEAN
+IntWinStaDaclNamesTokenIdentity(
+    _In_ PEPROCESS Process,
+    _In_ PWINSTATION_OBJECT WinSta)
+{
+    PACCESS_TOKEN Token;
+    PTOKEN_USER User = NULL;
+    PTOKEN_GROUPS Groups = NULL;
+    PSECURITY_DESCRIPTOR Sd = NULL;
+    BOOLEAN SdAllocated = FALSE, DaclPresent = FALSE, DaclDefaulted, Found = FALSE;
+    PACL Dacl = NULL;
+    PACE_HEADER Ace;
+    PSID Sid;
+    ULONG i, j;
+
+    Token = PsReferencePrimaryToken(Process);
+    if (!Token)
+        return FALSE;
+    if (!NT_SUCCESS(SeQueryInformationToken(Token, TokenUser, (PVOID*)&User)) ||
+        !NT_SUCCESS(SeQueryInformationToken(Token, TokenGroups, (PVOID*)&Groups)))
+    {
+        goto Done;
+    }
+    if (!NT_SUCCESS(ObGetObjectSecurity(WinSta, &Sd, &SdAllocated)) || !Sd)
+        goto Done;
+    if (!NT_SUCCESS(RtlGetDaclSecurityDescriptor(Sd, &DaclPresent, &Dacl, &DaclDefaulted)) ||
+        !DaclPresent || !Dacl)
+    {
+        goto Done;
+    }
+
+    for (i = 0; !Found && i < Dacl->AceCount; i++)
+    {
+        if (!NT_SUCCESS(RtlGetAce(Dacl, i, (PVOID*)&Ace)))
+            break;
+        if (Ace->AceType != ACCESS_ALLOWED_ACE_TYPE || (Ace->AceFlags & INHERIT_ONLY_ACE) ||
+            ((PACCESS_ALLOWED_ACE)Ace)->Mask == 0)
+        {
+            continue;
+        }
+        Sid = (PSID)&((PACCESS_ALLOWED_ACE)Ace)->SidStart;
+        if (!(User->User.Attributes & SE_GROUP_USE_FOR_DENY_ONLY) && RtlEqualSid(Sid, User->User.Sid))
+            Found = TRUE;
+        for (j = 0; !Found && j < Groups->GroupCount; j++)
+        {
+            if ((Groups->Groups[j].Attributes & (SE_GROUP_ENABLED | SE_GROUP_USE_FOR_DENY_ONLY)) == SE_GROUP_ENABLED &&
+                RtlEqualSid(Sid, Groups->Groups[j].Sid))
+            {
+                Found = TRUE;
+            }
+        }
+    }
+
+Done:
+    if (Sd)
+        ObReleaseObjectSecurity(Sd, SdAllocated);
+    if (Groups)
+        ExFreePool(Groups);
+    if (User)
+        ExFreePool(User);
+    ObDereferenceObject(Token);
+    return Found;
+}
+
+/*
  * IntResolveDesktop
  *
  * The IntResolveDesktop function attempts to retrieve valid handles to
@@ -1139,6 +1209,7 @@ IntResolveDesktop(
     BOOLEAN bUseDefaultWinSta = FALSE;
     BOOLEAN bInteractive = FALSE;
     BOOLEAN bAccessAllowed = FALSE;
+    BOOLEAN bWinStaDenied = FALSE;
 
     ASSERT(UserIsEnteredExclusive());
 
@@ -1496,6 +1567,7 @@ IntResolveDesktop(
     if (!NT_SUCCESS(Status))
     {
         ERR("Failed to open the window station '%wZ', Status 0x%08lx\n", ObjectName, Status);
+        bWinStaDenied = (Status == STATUS_ACCESS_DENIED);
     }
     else
     {
@@ -1584,6 +1656,24 @@ IntResolveDesktop(
     {
         if (hWinSta == NULL && !bInteractive)
         {
+            /*
+             * A process of the interactive logon whose own identity the DACL of
+             * WinSta0 keeps out (a restricted token whose user, logon SID and
+             * groups are deny-only) does not get a non-interactive window station
+             * of its own instead: as on Windows, its connection to USER fails.
+             * A process that only its restricting SIDs keep out still gets one
+             * (on Windows the DACL of WinSta0 lets such tokens in through an
+             * entry for RESTRICTED, which this DACL does not have).
+             */
+            if (bWinStaDenied && InputWindowStation &&
+                RtlEqualLuid(&ProcessLuid, &InputWindowStation->luidUser) &&
+                !IntWinStaDaclNamesTokenIdentity(Process, InputWindowStation))
+            {
+                ERR("IntResolveDesktop: WinSta0 refuses a process of its own logon, no other window station\n");
+                Status = STATUS_ACCESS_DENIED;
+                goto Quit;
+            }
+
             /* Build a valid window station name from the LUID */
             Status = RtlStringCbPrintfW(ObjectName->Buffer,
                                         ObjectName->MaximumLength,
