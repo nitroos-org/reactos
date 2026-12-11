@@ -282,6 +282,7 @@ list(APPEND SOURCE
     ReadDirectoryChangesRename.c
     ReadFile.c
     ReplaceFile.c
+    RestrictedTokenAdvapi32.c
     RegisterWait.c
     ResolveDelayLoadedAPI.c
     RmapEntryFailure.c
