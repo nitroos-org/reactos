@@ -255,6 +255,9 @@ MiReleaseProcessReferenceToSessionDataPage(IN PMM_SESSION_SPACE SessionGlobal)
     SessionId = SessionGlobal->SessionId;
     DPRINT1("Last process in session %lu going down!!!\n", SessionId);
 
+    /* The global atoms of the session go with it (before its number can be used again) */
+    ExpDeleteSessionAtomTable(SessionId);
+
     /* Free the session page tables */
 #ifndef _M_AMD64
     ExFreePoolWithTag(SessionGlobal->PageTables, 'tHmM');

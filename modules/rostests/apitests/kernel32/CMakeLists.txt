@@ -165,6 +165,7 @@ list(APPEND SOURCE
     GetCurrentDirectory.c
     GetDriveType.c
     GetEnvironmentVariable.c
+    GlobalAtomSession.c
     GetFileType.c
     GetFinalPathNameByHandle.c
     GetUserDefaultGeoName.c
