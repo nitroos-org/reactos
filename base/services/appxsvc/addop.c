@@ -227,9 +227,9 @@ static DWORD add_crashed(struct appx_add *a, DWORD error)
     return error;
 }
 
-DWORD appx_add_finish(struct appx_add *a, DWORD reader_result, HANDLE token, const struct appx_user_target *target)
+DWORD appx_add_finish(struct appx_add *a, DWORD reader_result)
 {
-    DWORD error = ERROR_SUCCESS;
+    DWORD error = ERROR_SUCCESS, user_state;
     struct appx_pkg_commit_info info;
 
     if (reader_result == ERROR_PROCESS_ABORTED)
@@ -274,7 +274,9 @@ DWORD appx_add_finish(struct appx_add *a, DWORD reader_result, HANDLE token, con
     }
     if (a->input.kind == APPXSVC_OP_ADD)
     {
-        error = appx_user_register(&a->env, token, a->sid, a->full, target);
+        error = appx_user_get(&a->env, a->sid, a->full, &user_state, NULL, NULL);
+        if (error == ERROR_FILE_NOT_FOUND || (!error && user_state != APPX_USER_REGISTERED && user_state != APPX_USER_PENDING_REG))
+            error = appx_user_set(&a->env, a->sid, a->full, APPX_USER_PENDING_REG, NULL, 0);
         if (error == ERROR_PROCESS_ABORTED) return add_crashed(a, error);
         if (error) goto fail;
         error = appx_hook(&a->env, "add-registered");

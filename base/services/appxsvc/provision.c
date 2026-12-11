@@ -52,8 +52,8 @@ static BOOL find_staged(void *context, const struct appx_pkg_info *info)
     return TRUE;
 }
 
-DWORD appx_op_provision(const struct appx_env *env, const GUID *op, BOOL caller_administrator, HANDLE token, const WCHAR *sid,
-                        const WCHAR *family, const struct appx_user_target *target)
+DWORD appx_op_provision(const struct appx_env *env, const GUID *op, BOOL caller_administrator, const WCHAR *sid,
+                        const WCHAR *family)
 {
     struct find f;
     WCHAR before[260];
@@ -80,8 +80,12 @@ DWORD appx_op_provision(const struct appx_env *env, const GUID *op, BOOL caller_
     if (!error) error = appx_hook(env, "deprovisioned-cleared");
     if (!error)
     {
-        /* the caller has the package at once; their marker of an earlier removal goes with the registration */
-        error = appx_user_register(env, token, sid, f.best, target);
+        /* the caller has the package at once (the key; its user part follows); their marker of an earlier removal goes with it */
+        DWORD user_state;
+
+        error = appx_user_get(env, sid, f.best, &user_state, NULL, NULL);
+        if (error == ERROR_FILE_NOT_FOUND || (!error && user_state != APPX_USER_REGISTERED && user_state != APPX_USER_PENDING_REG))
+            error = appx_user_set(env, sid, f.best, APPX_USER_PENDING_REG, NULL, 0);
         if (!error) appx_removed_delete(env, sid, family);
     }
     if (error && error != ERROR_PROCESS_ABORTED)
@@ -136,18 +140,14 @@ static BOOL collect(void *context, const WCHAR *family, const WCHAR *full)
     return TRUE;
 }
 
-DWORD appx_op_register_pending_provisioned(const struct appx_env *env, HANDLE token, const WCHAR *sid,
-                                           const struct appx_user_target *target)
+DWORD appx_machine_logon(const struct appx_env *env, const WCHAR *sid)
 {
     struct logon *l;
     DWORD error, i, result = ERROR_SUCCESS;
 
-    if (!env || !appx_valid_sid(sid) || !target) return ERROR_INVALID_PARAMETER;
+    if (!env || !appx_valid_sid(sid)) return ERROR_INVALID_PARAMETER;
     l = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*l));
     if (!l) return ERROR_OUTOFMEMORY;
-    /* first what other removals left for this user (they are a user's own to clean: it needs the user's token) */
-    result = appx_op_unregister_pending(env, token, sid, target);
-    if (result == ERROR_PROCESS_ABORTED) { HeapFree(GetProcessHeap(), 0, l); return result; }
     error = appx_provisioned_enum(env, collect, l);
     for (i = 0; !error && i < l->count; i++)
     {
@@ -164,10 +164,10 @@ DWORD appx_op_register_pending_provisioned(const struct appx_env *env, HANDLE to
         if (appx_removed_get(env, sid, l->family[i], &removed) != ERROR_SUCCESS || removed) continue;
         if (appx_deprovisioned_get(env, l->family[i], &deprovisioned) != ERROR_SUCCESS || deprovisioned) continue;
         e = appx_user_get(env, sid, l->full[i], &user_state, NULL, NULL);
-        if (e == ERROR_SUCCESS) continue;                   /* registered, or a pending state that the cleanup above handled */
+        if (e == ERROR_SUCCESS) continue;                   /* a key in any state: the user's own part (appx_user_sync) handles it */
         if (e != ERROR_FILE_NOT_FOUND) { result = e; continue; }
         if (UuidCreate(&op) != RPC_S_OK && UuidCreate(&op) != RPC_S_UUID_LOCAL_ONLY) { result = ERROR_GEN_FAILURE; continue; }
-        e = appx_op_register(env, &op, token, sid, l->full[i], target);
+        e = appx_op_register(env, &op, sid, l->full[i]);
         if (e == ERROR_PROCESS_ABORTED) { result = e; break; }
         if (e) result = e;
     }

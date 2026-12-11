@@ -4,11 +4,12 @@
  * PURPOSE:     What a user gets of a package: the Start menu link and the protocol keys (DESIGN 2.6)
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
- * Everything below the user's hive and profile is written (and deleted) with the user's token on the thread, so a
- * junction or a registry link the user planted lands where the user could write anyway and never in the machine's
- * keys or folders. The service's own store is written without it. What is to be written is recorded first, in the
- * user's key, and what is recorded is only deleted if it is still what this code wrote: the link by the hash of its
- * bytes, the protocol key by its command line. No shell link of the user's is ever parsed here (a user could plant one),
+ * This is the USER part (EARLY-R37-IFACE4): it runs in the user's own process with the user's own token and does no
+ * impersonation. It reads the machine's records read-only (the package's applications, from Packages\<FullName>) and
+ * writes only below the user's hive and profile, so a junction or a registry link the user planted lands where the user
+ * could write anyway. What is to be written is recorded first, in the user's own hive (HKCU\Software\Nitro\Appx\
+ * Registrations), and what is recorded is only deleted if it is still what this code wrote: the link by the hash of its
+ * bytes, the protocol key by its command line. Nothing here is trusted by the service: it only reads its own records. No shell link of the user's is ever parsed here (a user could plant one),
  * the link this code writes is read back as bytes only.
  *
  * Strings of the package that are used: the application id (a key name, checked), the executable (the path rules
@@ -33,28 +34,15 @@
 /* System.AppUserModel.ID (propkey.h declares it extern only) */
 static const PROPERTYKEY pkey_aumid = { { 0x9f4c2855, 0x9f79, 0x4B39, { 0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3 } }, 5 };
 
-/* ---- impersonation ---- */
-
-static BOOL imp_on(HANDLE token)
-{
-    return SetThreadToken(NULL, token);
-}
-
-static void imp_off(void)
-{
-    SetThreadToken(NULL, NULL);
-}
-
 /* ---- the user's places ---- */
 
-DWORD appx_user_target_open(HANDLE token, struct appx_user_target *target)
+DWORD appx_user_target_open(struct appx_user_target *target)
 {
     HKEY hkcu = NULL;
     DWORD error;
     HRESULT hr;
 
     memset(target, 0, sizeof(*target));
-    if (!imp_on(token)) return GetLastError();
     error = RegOpenCurrentUser(KEY_ALL_ACCESS, &hkcu);
     if (error == ERROR_SUCCESS)
     {
@@ -62,14 +50,16 @@ DWORD appx_user_target_open(HANDLE token, struct appx_user_target *target)
 
         error = RegCreateKeyExW(hkcu, L"Software\\Classes", 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &target->classes,
                                 &disposition);
+        if (!error)
+            error = RegCreateKeyExW(hkcu, L"Software\\Nitro\\Appx\\Registrations", 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS,
+                                    NULL, &target->records, &disposition);
         RegCloseKey(hkcu);
     }
     if (error == ERROR_SUCCESS)
     {
-        hr = SHGetFolderPathW(NULL, CSIDL_PROGRAMS | CSIDL_FLAG_CREATE, token, SHGFP_TYPE_CURRENT, target->programs);
+        hr = SHGetFolderPathW(NULL, CSIDL_PROGRAMS | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, target->programs);
         if (FAILED(hr)) error = HRESULT_CODE(hr) ? HRESULT_CODE(hr) : ERROR_PATH_NOT_FOUND;
     }
-    imp_off();
     if (error) appx_user_target_close(target);
     return error;
 }
@@ -77,6 +67,7 @@ DWORD appx_user_target_open(HANDLE token, struct appx_user_target *target)
 void appx_user_target_close(struct appx_user_target *target)
 {
     if (target->classes) RegCloseKey(target->classes);
+    if (target->records) RegCloseKey(target->records);
     memset(target, 0, sizeof(*target));
 }
 
@@ -243,11 +234,38 @@ static DWORD list_add(struct list *l, const WCHAR *entry)
     return ERROR_SUCCESS;
 }
 
-static DWORD list_save(const struct appx_env *env, const WCHAR *sid, const WCHAR *full_name, DWORD state, const struct list *l)
+/* the user's own record of what this code wrote for FULL_NAME (a MULTI_SZ value of the Registrations key) */
+static DWORD rec_save(const struct appx_user_target *target, const WCHAR *full_name, const struct list *l)
 {
-    static const WCHAR none[1] = { 0 };
+    static const WCHAR none[2] = { 0, 0 };
 
-    return appx_user_set(env, sid, full_name, state, l->data ? l->data : none, l->data ? l->units * sizeof(WCHAR) : 0);
+    return RegSetValueExW(target->records, full_name, 0, REG_MULTI_SZ, l->data ? (const BYTE *)l->data : (const BYTE *)none,
+                          l->data ? l->units * sizeof(WCHAR) : sizeof(none));
+}
+
+/* ERROR_FILE_NOT_FOUND: there is no record; *OUT a heap copy (whole strings, two NULs at the end) */
+static DWORD rec_load(const struct appx_user_target *target, const WCHAR *full_name, WCHAR **out)
+{
+    DWORD type, size = 0, got, error;
+    WCHAR *buf;
+
+    *out = NULL;
+    error = RegQueryValueExW(target->records, full_name, NULL, &type, NULL, &size);
+    if (error == ERROR_FILE_NOT_FOUND) return ERROR_FILE_NOT_FOUND;
+    if (error) return error;
+    if (type != REG_MULTI_SZ || size > 64 * 1024) return ERROR_SUCCESS;       /* a record that is not one: nothing in it is trusted */
+    buf = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + 2 * sizeof(WCHAR));
+    if (!buf) return ERROR_OUTOFMEMORY;
+    got = size;
+    if (RegQueryValueExW(target->records, full_name, NULL, &type, (BYTE *)buf, &got) != ERROR_SUCCESS || type != REG_MULTI_SZ || got > size)
+    {
+        HeapFree(GetProcessHeap(), 0, buf);
+        return ERROR_SUCCESS;
+    }
+    buf[got / sizeof(WCHAR)] = 0;
+    buf[got / sizeof(WCHAR) + 1] = 0;
+    *out = buf;
+    return ERROR_SUCCESS;
 }
 
 /* ---- the hash of a file's bytes, read as the user ---- */
@@ -337,7 +355,7 @@ static BOOL entry_is(const WCHAR *e, const WCHAR *prefix, const WCHAR **rest)
 
 /* ---- registration ---- */
 
-static DWORD register_app(const struct appx_env *env, const struct appx_user_target *target, HANDLE token, const WCHAR *sid,
+static DWORD register_app(const struct appx_env *env, const struct appx_user_target *target,
                           const WCHAR *full_name, const WCHAR *family, const struct app *a, struct list *artifacts)
 {
     WCHAR image[MAX_PATH * 2], dir[MAX_PATH * 2], file[MAX_PATH * 2], name[160], aumid[400], hash[65], entry[600], cmd[MAX_PATH * 2 + 16];
@@ -364,11 +382,9 @@ static DWORD register_app(const struct appx_env *env, const struct appx_user_tar
         if (!link_name(a, n, name, _countof(name))) return ERROR_FILENAME_EXCED_RANGE;
         if (_snwprintf(file, _countof(file), L"%ls\\%ls", target->programs, name) < 0) return ERROR_FILENAME_EXCED_RANGE;
         file[_countof(file) - 1] = 0;
-        if (!imp_on(token)) return GetLastError();
         claim = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         error = claim == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
         if (claim != INVALID_HANDLE_VALUE) CloseHandle(claim);
-        imp_off();
         if (error == ERROR_SUCCESS) break;
         if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) return error;
     }
@@ -377,14 +393,12 @@ static DWORD register_app(const struct appx_env *env, const struct appx_user_tar
     _snwprintf(entry, _countof(entry), L"lnk:%ls|", name);
     entry[_countof(entry) - 1] = 0;
     error = list_add(artifacts, entry);
-    if (!error) error = list_save(env, sid, full_name, APPX_USER_REGISTERING, artifacts);
-    if (error) { if (imp_on(token)) { DeleteFileW(file); imp_off(); } return error; }
+    if (!error) error = rec_save(target, full_name, artifacts);
+    if (error) { DeleteFileW(file); return error; }
     APPX_STEP(env, "link-claimed");
-    if (!imp_on(token)) return GetLastError();
     hr = write_link(file, image, dir, aumid);
     hash[0] = 0;
     if (SUCCEEDED(hr) && !hex_hash_file(file, hash)) hr = HRESULT_FROM_WIN32(ERROR_READ_FAULT);
-    imp_off();
     if (FAILED(hr)) return HRESULT_CODE(hr) ? HRESULT_CODE(hr) : ERROR_INSTALL_FAILED;
     /* the entry just added gets its hash */
     {
@@ -395,7 +409,7 @@ static DWORD register_app(const struct appx_env *env, const struct appx_user_tar
         _snwprintf(entry, _countof(entry), L"lnk:%ls|%ls", name, hash);
         entry[_countof(entry) - 1] = 0;
         error = list_add(artifacts, entry);
-        if (!error) error = list_save(env, sid, full_name, APPX_USER_REGISTERING, artifacts);
+        if (!error) error = rec_save(target, full_name, artifacts);
         if (error) return error;
     }
     APPX_STEP(env, "link-written");
@@ -410,22 +424,18 @@ static DWORD register_app(const struct appx_env *env, const struct appx_user_tar
         WCHAR def[64];
 
         if (!valid_scheme(p)) continue;
-        if (!imp_on(token)) return GetLastError();
         /* a key that is there, whoever made it, is not touched */
         if (RegOpenKeyExW(target->classes, p, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS)
         {
             RegCloseKey(k);
-            imp_off();
             continue;
         }
-        imp_off();
         _snwprintf(entry, _countof(entry), L"proto:%ls|%ls", p, cmd);
         entry[_countof(entry) - 1] = 0;
         error = list_add(artifacts, entry);
-        if (!error) error = list_save(env, sid, full_name, APPX_USER_REGISTERING, artifacts);
+        if (!error) error = rec_save(target, full_name, artifacts);
         if (error) return error;
         APPX_STEP(env, "proto-recorded");
-        if (!imp_on(token)) return GetLastError();
         error = RegCreateKeyExW(target->classes, p, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &k, &disposition);
         if (error == ERROR_SUCCESS && disposition == REG_CREATED_NEW_KEY)
         {
@@ -441,7 +451,6 @@ static DWORD register_app(const struct appx_env *env, const struct appx_user_tar
             }
         }
         if (k) RegCloseKey(k);
-        imp_off();
         /* a failure of the user's own keys (a link planted there, a key made meanwhile) leaves that protocol out; what was
          * recorded is only deleted if it is this command line */
     }
@@ -449,7 +458,7 @@ static DWORD register_app(const struct appx_env *env, const struct appx_user_tar
 }
 
 /* removes what the artifacts name, as the user; what is not what was written stays */
-static void remove_artifacts(const struct appx_user_target *target, HANDLE token, const WCHAR *artifacts)
+static void remove_artifacts(const struct appx_user_target *target, const WCHAR *artifacts)
 {
     const WCHAR *e, *rest;
 
@@ -472,7 +481,6 @@ static void remove_artifacts(const struct appx_user_target *target, HANDLE token
             if (wcschr(name, L'\\') || wcschr(name, L'/') || appxpkg_check_path(name, (DWORD)nl)) continue;
             if (_snwprintf(file, _countof(file), L"%ls\\%ls", target->programs, name) < 0) continue;
             file[_countof(file) - 1] = 0;
-            if (!imp_on(token)) continue;
             if (hash[0])
             {
                 if (hex_hash_file(file, now) && !wcscmp(now, hash)) DeleteFileW(file);
@@ -486,7 +494,6 @@ static void remove_artifacts(const struct appx_user_target *target, HANDLE token
                     !(data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
                     DeleteFileW(file);
             }
-            imp_off();
         }
         else if (entry_is(e, L"proto:", &rest))
         {
@@ -504,7 +511,6 @@ static void remove_artifacts(const struct appx_user_target *target, HANDLE token
             if (!valid_scheme(scheme)) continue;
             wcsncpy(cmd, bar + 1, _countof(cmd) - 1);
             cmd[_countof(cmd) - 1] = 0;
-            if (!imp_on(token)) continue;
             _snwprintf(path, _countof(path), L"%ls\\shell\\open\\command", scheme);
             path[_countof(path) - 1] = 0;
             if (RegOpenKeyExW(target->classes, path, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS)
@@ -529,78 +535,232 @@ static void remove_artifacts(const struct appx_user_target *target, HANDLE token
                 else
                     RegCloseKey(k);
             }
-            imp_off();
         }
     }
 }
 
-/* the user's registration of FULL_NAME is taken away: the artifacts as the user, then the key */
-static DWORD unregister_user(const struct appx_env *env, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
-                             const struct appx_user_target *target)
+/* what the user's own record says this code wrote for FULL_NAME is taken away, then the record */
+static DWORD user_remove(const struct appx_env *env, const struct appx_user_target *target, const WCHAR *full_name)
 {
     WCHAR *artifacts = NULL;
-    DWORD state, bytes, error;
+    DWORD error;
 
-    error = appx_user_get(env, sid, full_name, &state, &artifacts, &bytes);
-    if (error == ERROR_FILE_NOT_FOUND) return ERROR_SUCCESS;
-    if (error) return error;
-    if (state == APPX_USER_REGISTERED)
-    {
-        error = appx_user_set(env, sid, full_name, APPX_USER_PENDING_UNREG, NULL, 0);
-        if (error) { HeapFree(GetProcessHeap(), 0, artifacts); return error; }
-    }
-    APPX_STEP(env, "unregister-marked");
-    remove_artifacts(target, token, artifacts);
+    error = rec_load(target, full_name, &artifacts);
+    if (error && error != ERROR_FILE_NOT_FOUND) return error;
+    error = appx_hook(env, "unregister-marked");
+    if (error) { HeapFree(GetProcessHeap(), 0, artifacts); return error; }
+    if (artifacts) remove_artifacts(target, artifacts);
     HeapFree(GetProcessHeap(), 0, artifacts);
-    APPX_STEP(env, "artifacts-removed");
-    return appx_user_delete(env, sid, full_name);
+    error = appx_hook(env, "artifacts-removed");
+    if (error) return error;
+    error = RegDeleteValueW(target->records, full_name);
+    return error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : error;
 }
 
-DWORD appx_user_unregister(const struct appx_env *env, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
-                           const struct appx_user_target *target)
+/* is everything the record names still there as it was written? (the link by its hash, the protocol by its command line) */
+static BOOL record_intact(const struct appx_user_target *target, const WCHAR *artifacts)
 {
-    return unregister_user(env, token, sid, full_name, target);
+    const WCHAR *e, *rest;
+    BOOL done = FALSE;
+
+    for (e = artifacts; e && *e; e += wcslen(e) + 1)
+    {
+        const WCHAR *bar;
+
+        if (!wcscmp(e, L"done:")) done = TRUE;
+        else if (entry_is(e, L"lnk:", &rest))
+        {
+            WCHAR name[160], now[65], file[MAX_PATH * 2];
+            size_t nl;
+
+            bar = wcschr(rest, L'|');
+            if (!bar || !bar[1]) return FALSE;                  /* a claim without its link */
+            nl = bar - rest;
+            if (!nl || nl >= _countof(name)) return FALSE;
+            memcpy(name, rest, nl * sizeof(WCHAR));
+            name[nl] = 0;
+            if (wcschr(name, L'\\') || wcschr(name, L'/') || appxpkg_check_path(name, (DWORD)nl)) return FALSE;
+            if (_snwprintf(file, _countof(file), L"%ls\\%ls", target->programs, name) < 0) return FALSE;
+            file[_countof(file) - 1] = 0;
+            if (!hex_hash_file(file, now) || wcscmp(now, bar + 1)) return FALSE;
+        }
+        else if (entry_is(e, L"proto:", &rest))
+        {
+            WCHAR scheme[64], have[MAX_PATH * 2 + 16], path[200];
+            HKEY k;
+            DWORD type, size;
+            size_t sl;
+
+            bar = wcschr(rest, L'|');
+            if (!bar) return FALSE;
+            sl = bar - rest;
+            if (sl >= _countof(scheme)) return FALSE;
+            memcpy(scheme, rest, sl * sizeof(WCHAR));
+            scheme[sl] = 0;
+            if (!valid_scheme(scheme)) return FALSE;
+            _snwprintf(path, _countof(path), L"%ls\\shell\\open\\command", scheme);
+            path[_countof(path) - 1] = 0;
+            if (RegOpenKeyExW(target->classes, path, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return FALSE;
+            size = sizeof(have) - sizeof(WCHAR);
+            if (RegQueryValueExW(k, NULL, NULL, &type, (BYTE *)have, &size) != ERROR_SUCCESS || type != REG_SZ) { RegCloseKey(k); return FALSE; }
+            RegCloseKey(k);
+            have[size / sizeof(WCHAR)] = 0;
+            if (wcscmp(have, bar + 1)) return FALSE;
+        }
+    }
+    return done;                /* a record without its end mark is a registration cut by a crash */
 }
 
-DWORD appx_user_register(const struct appx_env *env, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
-                         const struct appx_user_target *target)
+/* registers FULL_NAME for the caller: its applications from the machine's record, the link and the protocols, each recorded
+ * first in the user's own hive. A registration that is there as recorded is left alone (VERIFY_ONLY or not: this is idempotent). */
+static DWORD user_register(const struct appx_env *env, const struct appx_user_target *target, const WCHAR *full_name)
 {
     struct app *apps = NULL;
-    DWORD count = 0, error, state, i;
-    WCHAR family[260];
+    DWORD count = 0, error, i;
+    WCHAR family[260], *old = NULL;
     struct list artifacts = { NULL, 0 };
 
-    if (!appx_valid_sid(sid) || !appx_valid_name(full_name) || !target || !target->classes || !target->programs[0])
+    if (!appx_valid_name(full_name) || !target || !target->classes || !target->records || !target->programs[0])
         return ERROR_INVALID_PARAMETER;
     error = load_apps(env, full_name, &apps, &count, family, _countof(family));
     if (error) return error;
     if (!appx_valid_name(family)) { free_apps(apps, count); return ERROR_PACKAGE_REPOSITORY_CORRUPTED; }
-    error = appx_user_get(env, sid, full_name, &state, NULL, NULL);
+    error = rec_load(target, full_name, &old);
     if (error == ERROR_SUCCESS)
     {
-        if (state == APPX_USER_REGISTERED) { free_apps(apps, count); return ERROR_SUCCESS; }
-        /* what an earlier try or removal left is cleaned first */
-        error = unregister_user(env, token, sid, full_name, target);
+        BOOL intact = old && record_intact(target, old);
+
+        HeapFree(GetProcessHeap(), 0, old);
+        if (intact) { free_apps(apps, count); return ERROR_SUCCESS; }
+        /* what an earlier try, a removal or the user left is cleaned first */
+        error = user_remove(env, target, full_name);
         if (error) { free_apps(apps, count); return error; }
     }
     else if (error != ERROR_FILE_NOT_FOUND) { free_apps(apps, count); return error; }
-    error = list_save(env, sid, full_name, APPX_USER_REGISTERING, &artifacts);
+    error = rec_save(target, full_name, &artifacts);
     if (!error) error = appx_hook(env, "user-registering");
     for (i = 0; !error && i < count; i++)
-        error = register_app(env, target, token, sid, full_name, family, &apps[i], &artifacts);
+        error = register_app(env, target, full_name, family, &apps[i], &artifacts);
     if (!error) error = appx_hook(env, "artifacts-written");
-    if (!error) error = list_save(env, sid, full_name, APPX_USER_REGISTERED, &artifacts);
-    /* a user who registers a package again no longer has it marked as removed from the provisioned set */
-    if (!error) appx_removed_delete(env, sid, family);
+    if (!error) error = list_add(&artifacts, L"done:");
+    if (!error) error = rec_save(target, full_name, &artifacts);
     free_apps(apps, count);
     HeapFree(GetProcessHeap(), 0, artifacts.data);
     if (error == ERROR_PROCESS_ABORTED) return error;          /* a "crash": nothing is cleaned */
-    if (error)
-    {
-        /* undo what this call did, as far as it can; the key stays pending if that fails */
-        DWORD e2 = unregister_user(env, token, sid, full_name, target);
-
-        (void)e2;
-    }
+    if (error) user_remove(env, target, full_name);            /* undo as far as it goes; the key stays pending */
     return error;
+}
+
+/* ---- the sync ---- */
+
+struct keyset
+{
+    WCHAR names[APPX_LOGON_MAX][200];
+    DWORD states[APPX_LOGON_MAX];
+    DWORD count;
+};
+
+static BOOL collect_key(void *context, const WCHAR *full_name, DWORD state)
+{
+    struct keyset *k = context;
+
+    if (k->count < APPX_LOGON_MAX && wcslen(full_name) < 200)
+    {
+        wcscpy(k->names[k->count], full_name);
+        k->states[k->count++] = state;
+    }
+    return TRUE;
+}
+
+DWORD appx_user_sync(const struct appx_env *env, const WCHAR *sid, const struct appx_user_target *target,
+                     const struct appx_user_channel *channel)
+{
+    struct keyset *k;
+    DWORD error, i, result = ERROR_SUCCESS;
+
+    if (!env || !appx_valid_sid(sid) || !target || !channel || !channel->list || !channel->report) return ERROR_INVALID_PARAMETER;
+    k = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*k));
+    if (!k) return ERROR_OUTOFMEMORY;
+    error = channel->list(channel->context, collect_key, k);
+    for (i = 0; !error && i < k->count; i++)
+    {
+        DWORD e;
+
+        if (k->states[i] == APPX_USER_REGISTERED || k->states[i] == APPX_USER_PENDING_REG)
+        {
+            e = user_register(env, target, k->names[i]);
+            if (e == ERROR_PROCESS_ABORTED) { result = e; break; }
+            /* a package the machine does not hold as staged any more has nothing to register: the machine part cleans its key */
+            if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PACKAGES_IN_USE) continue;
+            if (e) { result = e; continue; }
+            if (k->states[i] == APPX_USER_PENDING_REG) e = channel->report(channel->context, k->names[i], APPX_REPORT_REGISTERED);
+        }
+        else
+        {
+            e = user_remove(env, target, k->names[i]);
+            if (e == ERROR_PROCESS_ABORTED) { result = e; break; }
+            if (!e) e = channel->report(channel->context, k->names[i], APPX_REPORT_REMOVED);
+        }
+        if (e == ERROR_PROCESS_ABORTED) { result = e; break; }
+        if (e) result = e;
+    }
+    HeapFree(GetProcessHeap(), 0, k);
+    return error ? error : result;
+}
+
+/* ---- the local channel ---- */
+
+struct local
+{
+    const struct appx_env *env;
+    WCHAR sid[200];
+};
+
+/* the channel is the service's side: it answers with the service's own identity, whatever the calling thread impersonates
+ * (a test's stand-in for the RPC; the real server never runs with the client's token) */
+static HANDLE leave_thread_token(void)
+{
+    HANDLE t = NULL;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE | TOKEN_QUERY, TRUE, &t)) return NULL;
+    SetThreadToken(NULL, NULL);
+    return t;
+}
+
+static void restore_thread_token(HANDLE t)
+{
+    if (!t) return;
+    SetThreadToken(NULL, t);
+    CloseHandle(t);
+}
+
+static DWORD local_list(void *context, appx_pending_callback callback, void *callback_context)
+{
+    struct local *l = context;
+    HANDLE t = leave_thread_token();
+    DWORD error = appx_user_keys(l->env, l->sid, callback, callback_context);
+
+    restore_thread_token(t);
+    return error;
+}
+
+static DWORD local_report(void *context, const WCHAR *full_name, DWORD outcome)
+{
+    struct local *l = context;
+    HANDLE t = leave_thread_token();
+    DWORD error = appx_machine_report(l->env, l->sid, full_name, outcome);
+
+    restore_thread_token(t);
+    return error;
+}
+
+void appx_user_channel_local(const struct appx_env *env, const WCHAR *sid, struct appx_user_channel *channel)
+{
+    static struct local l;          /* single-threaded users only (the tests); the wiring has its own RPC channel */
+
+    l.env = env;
+    wcsncpy(l.sid, sid, _countof(l.sid) - 1);
+    channel->list = local_list;
+    channel->report = local_report;
+    channel->context = &l;
 }

@@ -338,8 +338,9 @@ static DWORD user_key(const struct appx_env *env, const WCHAR *sid, const WCHAR 
     /* Users\<SID> with its own security, made before the package key below it */
     error = appx_store_path(env, L"Users", sid, NULL, path, _countof(path));
     if (error) return error;
-    _snwprintf(sddl, _countof(sddl), env->test_administrators ? L"D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;BA)(A;OICI;KR;;;%ls)" :
-                                                              L"D:P(A;OICI;KA;;;SY)(A;OICI;KR;;;BA)(A;OICI;KR;;;%ls)", sid);
+    /* no ACE for the user (REVIEW-MSIX-DECISION-E E2): who has what is private; the service answers "my keys" for the caller */
+    _snwprintf(sddl, _countof(sddl), env->test_administrators ? L"D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;BA)" :
+                                                              L"D:P(A;OICI;KA;;;SY)(A;OICI;KR;;;BA)");
     sddl[_countof(sddl) - 1] = 0;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL)) return GetLastError();
     error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, &sa, &key, &disposition);
@@ -359,7 +360,8 @@ DWORD appx_user_set(const struct appx_env *env, const WCHAR *sid, const WCHAR *f
     FILETIME now;
     static const WCHAR none[2] = { 0, 0 };
 
-    if (state != APPX_USER_REGISTERED && state != APPX_USER_PENDING_UNREG && state != APPX_USER_REGISTERING)
+    if (state != APPX_USER_REGISTERED && state != APPX_USER_PENDING_UNREG && state != APPX_USER_REGISTERING &&
+        state != APPX_USER_PENDING_REG)
         return ERROR_INVALID_PARAMETER;
     error = user_key(env, sid, full_name, TRUE, KEY_SET_VALUE, &key);
     if (error) return error;
@@ -367,7 +369,7 @@ DWORD appx_user_set(const struct appx_env *env, const WCHAR *sid, const WCHAR *f
         error = RegSetValueExW(key, L"Artifacts", 0, REG_MULTI_SZ, artifact_bytes ? (const BYTE *)artifacts : (const BYTE *)none,
                                artifact_bytes ? artifact_bytes : sizeof(none));
     GetSystemTimeAsFileTime(&now);
-    if (!error && state == APPX_USER_REGISTERED) error = RegSetValueExW(key, L"RegisteredTime", 0, REG_QWORD, (BYTE *)&now, sizeof(now));
+    if (!error && (state == APPX_USER_REGISTERED || state == APPX_USER_PENDING_REG)) error = RegSetValueExW(key, L"RegisteredTime", 0, REG_QWORD, (BYTE *)&now, sizeof(now));
     if (!error) error = put_dword(key, L"State", state);
     if (!error) error = RegFlushKey(key);
     RegCloseKey(key);
@@ -454,7 +456,7 @@ DWORD appx_pkg_users(const struct appx_env *env, const WCHAR *full_name, appx_us
     return error;
 }
 
-DWORD appx_user_pending(const struct appx_env *env, const WCHAR *sid, appx_pending_callback callback, void *context)
+DWORD appx_user_keys(const struct appx_env *env, const WCHAR *sid, appx_pending_callback callback, void *context)
 {
     HKEY user, key;
     WCHAR name[260];
@@ -472,9 +474,9 @@ DWORD appx_user_pending(const struct appx_env *env, const WCHAR *sid, appx_pendi
         if (error) break;
         if (!appx_valid_name(name)) continue;
         if (RegOpenKeyExW(user, name, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) continue;
-        if (!get_dword(key, L"State", &state)) state = APPX_USER_REGISTERING;      /* cut by a crash: cleaned like a registering one */
+        if (!get_dword(key, L"State", &state)) state = APPX_USER_REGISTERING;      /* cut by a crash: not a holder, cleaned as a removal */
         RegCloseKey(key);
-        if (state != APPX_USER_REGISTERED && !callback(context, name, state)) break;
+        if (!callback(context, name, state)) break;
     }
     RegCloseKey(user);
     return error;
@@ -497,7 +499,7 @@ DWORD appx_provisioned_set(const struct appx_env *env, const WCHAR *family, cons
 static BOOL found_cb(void *context, const WCHAR *sid, DWORD state)
 {
     (void)sid;
-    if (state != APPX_USER_REGISTERED) return TRUE;     /* a pending or half-made key does not keep the files */
+    if (state != APPX_USER_REGISTERED && state != APPX_USER_PENDING_REG) return TRUE;   /* a removal-pending key does not keep the files */
     *(BOOL *)context = TRUE;
     return FALSE;
 }

@@ -81,21 +81,49 @@ static DWORD begin(const struct appx_env *env, const GUID *op, DWORD kind, const
     return appx_hook(env, "journal-begun");
 }
 
-DWORD appx_op_register(const struct appx_env *env, const GUID *op, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
-                       const struct appx_user_target *target)
+DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name)
 {
-    DWORD error, state;
+    DWORD error, state, user_state;
+    WCHAR family[260];
 
     if (!env || !op || !appx_valid_sid(sid) || !appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
-    error = appx_pkg_query(env, full_name, &state, NULL, NULL, 0);
+    error = appx_pkg_query(env, full_name, &state, NULL, family, _countof(family));
     if (error) return error;
     if (state != APPX_PKG_STAGED) return ERROR_PACKAGES_IN_USE;
     error = begin(env, op, APPXSVC_OP_REGISTER, full_name, sid);
     if (error) return error;
-    error = appx_user_register(env, token, sid, full_name, target);
+    error = appx_user_get(env, sid, full_name, &user_state, NULL, NULL);
+    if (error == ERROR_FILE_NOT_FOUND || (!error && user_state != APPX_USER_REGISTERED && user_state != APPX_USER_PENDING_REG))
+        error = appx_user_set(env, sid, full_name, APPX_USER_PENDING_REG, NULL, 0);
+    /* a user who registers a package again no longer has it marked as removed from the provisioned set */
+    if (!error && appx_valid_name(family)) appx_removed_delete(env, sid, family);
+    if (!error) error = appx_hook(env, "register-pending");
     if (error == ERROR_PROCESS_ABORTED) return error;
     appx_journal_end(env->store, op);
     return error;
+}
+
+/* the machine part of the report: only SID's own key (E1: the report is the user's word, it clears a pending flag and nothing else) */
+DWORD appx_machine_report(const struct appx_env *env, const WCHAR *sid, const WCHAR *full_name, DWORD outcome)
+{
+    DWORD error, state, pkg_state;
+
+    if (!env || !appx_valid_sid(sid) || !appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
+    error = appx_user_get(env, sid, full_name, &state, NULL, NULL);
+    if (error == ERROR_FILE_NOT_FOUND) return ERROR_SUCCESS;
+    if (error) return error;
+    if (outcome == APPX_REPORT_REGISTERED)
+    {
+        if (state != APPX_USER_PENDING_REG) return ERROR_SUCCESS;
+        if (appx_pkg_query(env, full_name, &pkg_state, NULL, NULL, 0) || pkg_state != APPX_PKG_STAGED) return ERROR_SUCCESS;
+        return appx_user_set(env, sid, full_name, APPX_USER_REGISTERED, NULL, 0);
+    }
+    if (outcome == APPX_REPORT_REMOVED)
+    {
+        if (state == APPX_USER_REGISTERED || state == APPX_USER_PENDING_REG) return ERROR_SUCCESS;
+        return appx_user_delete(env, sid, full_name);
+    }
+    return ERROR_INVALID_PARAMETER;
 }
 
 struct mark
@@ -110,7 +138,7 @@ static BOOL mark_pending(void *context, const WCHAR *sid, DWORD state)
 {
     struct mark *m = context;
 
-    if (state != APPX_USER_REGISTERED || !_wcsicmp(sid, m->own)) return TRUE;
+    if ((state != APPX_USER_REGISTERED && state != APPX_USER_PENDING_REG) || !_wcsicmp(sid, m->own)) return TRUE;
     m->error = appx_user_set(m->env, sid, m->full_name, APPX_USER_PENDING_UNREG, NULL, 0);
     return m->error == ERROR_SUCCESS;
 }
@@ -142,8 +170,7 @@ static DWORD all_users_phase(const struct appx_env *env, const WCHAR *sid, const
     return error;
 }
 
-DWORD appx_op_remove(const struct appx_env *env, const GUID *op, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
-                     BOOL all_users, const struct appx_user_target *target)
+DWORD appx_op_remove(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL all_users)
 {
     DWORD error, state, user_state;
     WCHAR family[260], cur[260];
@@ -164,7 +191,10 @@ DWORD appx_op_remove(const struct appx_env *env, const GUID *op, HANDLE token, c
         if (!error) error = appx_hook(env, "removed-marked");
         if (error) goto done;
     }
-    error = appx_user_unregister(env, token, sid, full_name, target);
+    /* the caller's own key: removal pending (its user part follows in the caller's process, or at its next logon) */
+    error = appx_user_get(env, sid, full_name, &user_state, NULL, NULL);
+    if (!error && user_state != APPX_USER_PENDING_UNREG) error = appx_user_set(env, sid, full_name, APPX_USER_PENDING_UNREG, NULL, 0);
+    else if (error == ERROR_FILE_NOT_FOUND) error = ERROR_SUCCESS;
     if (error) goto done;
     error = appx_journal_step(env->store, op, 2);
     if (!error) error = appx_hook(env, "caller-unregistered");
@@ -180,49 +210,6 @@ done:
     if (error == ERROR_PROCESS_ABORTED) return error;
     appx_journal_end(env->store, op);
     return error;
-}
-
-struct pending
-{
-    const struct appx_env *env;
-    HANDLE token;
-    const WCHAR *sid;
-    const struct appx_user_target *target;
-    WCHAR names[16][200];
-    DWORD count;
-};
-
-static BOOL collect_pending(void *context, const WCHAR *full_name, DWORD state)
-{
-    struct pending *p = context;
-
-    (void)state;
-    if (p->count < _countof(p->names) && wcslen(full_name) < 200) wcscpy(p->names[p->count++], full_name);
-    return TRUE;
-}
-
-DWORD appx_op_unregister_pending(const struct appx_env *env, HANDLE token, const WCHAR *sid, const struct appx_user_target *target)
-{
-    struct pending *p;
-    DWORD error, i, result = ERROR_SUCCESS;
-
-    if (!env || !appx_valid_sid(sid)) return ERROR_INVALID_PARAMETER;
-    p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*p));
-    if (!p) return ERROR_OUTOFMEMORY;
-    p->env = env;
-    p->token = token;
-    p->sid = sid;
-    p->target = target;
-    error = appx_user_pending(env, sid, collect_pending, p);
-    for (i = 0; !error && i < p->count; i++)
-    {
-        DWORD e = appx_user_unregister(env, token, sid, p->names[i], target);
-
-        if (e == ERROR_PROCESS_ABORTED) { result = e; break; }
-        if (e) result = e;
-    }
-    HeapFree(GetProcessHeap(), 0, p);
-    return error ? error : result;
 }
 
 /* ---- start-up recovery ---- */
@@ -279,11 +266,7 @@ static BOOL replay(void *context, const GUID *id, DWORD kind, DWORD step, const 
         }
         break;
     case APPXSVC_OP_REGISTER:
-        /* a registration cut in the middle: the user's key (State 3, or State 1 not reached) is marked pending, the
-         * user's next call removes what it wrote */
-        if (appx_valid_sid(user_sid) && appx_user_get(env, user_sid, target, &state, NULL, NULL) == ERROR_SUCCESS &&
-            state != APPX_USER_REGISTERED)
-            appx_user_set(env, user_sid, target, APPX_USER_PENDING_UNREG, NULL, 0);
+        /* one key write: the key is there (State 4) or not, both are consistent states; nothing to undo */
         break;
     case APPXSVC_OP_PROVISION:
         /* the entry is the commit: if it names a package of the family the provisioning stands, and the caller's
@@ -299,9 +282,7 @@ static BOOL replay(void *context, const GUID *id, DWORD kind, DWORD step, const 
                 break;
             }
             appx_deprovisioned_delete(env, target);
-            if (appx_valid_sid(user_sid) && appx_user_get(env, user_sid, full, &state, NULL, NULL) == ERROR_SUCCESS &&
-                state != APPX_USER_REGISTERED)
-                appx_user_set(env, user_sid, full, APPX_USER_PENDING_UNREG, NULL, 0);
+            /* the caller's key, if the cut was before it, is not made: the caller's next logon function registers it */
         }
         break;
     case APPXSVC_OP_DEPROVISION:
@@ -314,11 +295,11 @@ static BOOL replay(void *context, const GUID *id, DWORD kind, DWORD step, const 
         break;
     case APPXSVC_OP_REMOVE:
     case APPXSVC_OP_REMOVE_ALL_USERS:
-        /* the caller's registration is going or gone (State 2, or no key); if it was still State 1 the removal had not
+        /* the caller's registration is going or gone (State 2, or no key); if it was still State 1 or 4 the removal had not
          * started and nothing is changed. Once nothing registers or provisions the package, the removal is finished; the
          * pending user's artifacts are removed at that user's next call, they need no package record. */
         error = appx_user_get(env, user_sid, target, &state, NULL, NULL);
-        if (error == ERROR_FILE_NOT_FOUND || (!error && state != APPX_USER_REGISTERED))
+        if (error == ERROR_FILE_NOT_FOUND || (!error && state != APPX_USER_REGISTERED && state != APPX_USER_PENDING_REG))
         {
             /* "for all users" is finished forward: the others are marked, the provisioned entry goes */
             if (kind == APPXSVC_OP_REMOVE_ALL_USERS && appx_valid_sid(user_sid)) all_users_phase(env, user_sid, target, FALSE);

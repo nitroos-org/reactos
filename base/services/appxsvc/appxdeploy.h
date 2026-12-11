@@ -101,7 +101,8 @@ DWORD appx_staging_clean(const struct appx_env *env);
 #define APPX_PKG_REMOVING           2
 #define APPX_USER_REGISTERED        1
 #define APPX_USER_PENDING_UNREG     2
-#define APPX_USER_REGISTERING       3
+#define APPX_USER_REGISTERING       3       /* not written any more (a key cut by a crash is read as 3: a removal) */
+#define APPX_USER_PENDING_REG       4       /* the machine part is done, the user's own side is pending */
 
 struct appx_pkg_commit_info
 {
@@ -142,9 +143,9 @@ DWORD appx_user_delete(const struct appx_env *env, const WCHAR *sid, const WCHAR
 /* Calls CALLBACK for every SID that has a key for FULL_NAME (all Users\<SID>), with its State */
 typedef BOOL (*appx_user_callback)(void *context, const WCHAR *sid, DWORD state);
 DWORD appx_pkg_users(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context);
-/* Calls CALLBACK for every package of SID that has State 2 or 3 (pending cleanup) */
+/* Calls CALLBACK for every package key of SID, with its State (1 registered, 4 registration pending, 2 removal pending) */
 typedef BOOL (*appx_pending_callback)(void *context, const WCHAR *full_name, DWORD state);
-DWORD appx_user_pending(const struct appx_env *env, const WCHAR *sid, appx_pending_callback callback, void *context);
+DWORD appx_user_keys(const struct appx_env *env, const WCHAR *sid, appx_pending_callback callback, void *context);
 /* The Provisioned values the tests (and the provisioning step, later) write */
 DWORD appx_provisioned_set(const struct appx_env *env, const WCHAR *family, const WCHAR *full_name);
 /* ERROR_FILE_NOT_FOUND: the family is not provisioned */
@@ -172,48 +173,61 @@ struct appx_pkg_info
 typedef BOOL (*appx_pkg_enum_callback)(void *context, const struct appx_pkg_info *info);
 DWORD appx_pkg_enum(const struct appx_env *env, appx_pkg_enum_callback callback, void *context);
 
-/* ---- registration for one user (DESIGN 2.6), written while impersonating that user ----
+/* ---- the machine part and the user part (EARLY-R37-IFACE4) ----
  *
- * A Start menu link per application (file name: the display name if it is one file name, else the application id;
- * target the package's executable; System.AppUserModel.ID = <family>!<AppId>) and a protocol key under the user's classes
- * per Protocol (default "URL:<scheme>", "URL Protocol", shell\open\command = "<exe>" "%1"). A protocol key that exists
- * and is not this package's is left alone and the protocol is not registered (the operation still succeeds). What is to
- * be written is recorded in the user's key BEFORE it is written, and what is recorded is deleted at removal only if it is
- * still what this package wrote (the link's AUMID, the key's command). Nothing of a display name, a Parameters attribute,
- * an extension's own Executable or a trigger is used.
+ * The service never impersonates. The MACHINE part runs in the service as SYSTEM and writes only the store: the package
+ * records, and Users\<SID>\<FullName> with a State: 1 registered, 4 registration pending (the user's own side is still to
+ * do), 2 removal pending (the user's own side is still to go). Nothing machine-side trusts what the user side writes or
+ * reports (identity, capabilities and the holders that keep the files all come from the machine records); the report
+ * changes only the caller's own pending key. Users\<SID> has no access for the user: the service answers "my keys" for the
+ * caller's SID (appx_user_keys, over RPC in the wiring).
  *
- * TOKEN: an impersonation token of the user; every write below the user's hive and profile runs with it set on the
- * thread. TARGET says where those are; appx_user_target_open finds them for TOKEN (HKCU\Software\Classes and the
- * Start Menu\Programs folder), a test builds its own. */
+ * The USER part, appx_user_sync, runs in the user's own process with the user's own token: HKCU\Software\Classes (protocol
+ * keys), the user's Start menu folder and HKCU\Software\Nitro\Appx\Registrations (what it wrote, recorded before each
+ * write). It writes nothing else. Idempotent and crash-safe.
+ *
+ * TARGET: where the user's things are, opened in the calling thread as the current user (no impersonation inside). */
 struct appx_user_target
 {
-    HKEY classes;                       /* the user's Software\Classes, opened with KEY_ALL_ACCESS while impersonating */
+    HKEY classes;                       /* the user's Software\Classes */
+    HKEY records;                       /* the user's Software\Nitro\Appx\Registrations: the record of what the user part wrote */
     WCHAR programs[MAX_PATH];           /* the user's Start Menu\Programs folder, an absolute path */
 };
-DWORD appx_user_target_open(HANDLE token, struct appx_user_target *target);
+DWORD appx_user_target_open(struct appx_user_target *target);
 void appx_user_target_close(struct appx_user_target *target);
 
-/* The two halves of appx_op_register and appx_op_remove without the journal: they write and delete the artifacts and the
- * user's key (the steps of the journaled operations). */
-DWORD appx_user_register(const struct appx_env *env, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
-                         const struct appx_user_target *target);
-DWORD appx_user_unregister(const struct appx_env *env, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
-                           const struct appx_user_target *target);
+/* what the user part learns from the machine and tells it: LIST calls back for every key of the caller's own SID with its
+ * State; REPORT says the user side of FULL_NAME is done (OUTCOME) */
+#define APPX_REPORT_REGISTERED      1
+#define APPX_REPORT_REMOVED         2
+struct appx_user_channel
+{
+    DWORD (*list)(void *context, appx_pending_callback callback, void *callback_context);
+    DWORD (*report)(void *context, const WCHAR *full_name, DWORD outcome);
+    void *context;
+};
+/* appx_user_sync: for every own key: 4 -> registers (link, protocols), reports REGISTERED; 1 -> checks the registration is
+ * still there and repairs it (the logon function runs this for every user whether anything is pending or not); 2 or
+ * anything else -> removes what the user's own record says it wrote (only what is still what was written), reports REMOVED.
+ * Packages the machine does not hold as staged are skipped. The first error is returned, the rest are still tried. */
+DWORD appx_user_sync(const struct appx_env *env, const WCHAR *sid, const struct appx_user_target *target,
+                     const struct appx_user_channel *channel);
+/* the channel for a caller in the service's own process (the tests, and the wiring before the RPC) */
+void appx_user_channel_local(const struct appx_env *env, const WCHAR *sid, struct appx_user_channel *channel);
 
-/* Journaled: operation OP. Registers the staged package FULL_NAME for SID. ERROR_SUCCESS also when it is registered
- * already. ERROR_FILE_NOT_FOUND: no such package; ERROR_PACKAGES_IN_USE: its removal is pending. */
-DWORD appx_op_register(const struct appx_env *env, const GUID *op, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
-                       const struct appx_user_target *target);
-/* Journaled. Removes the registration of SID (its artifacts, its user key); then, if nothing registers or provisions the
- * package any more, the files (DESIGN 2.9). ALL_USERS (the caller is an elevated administrator): every other user's key
- * is marked pending-unregister first, so the files can go; their artifacts are removed at that user's next call of
- * appx_op_unregister_pending. A package the user has no key for: ERROR_FILE_NOT_FOUND when SID is not registered and
- * ALL_USERS is FALSE. Files in use are renamed away and deleted at the next start; the result is still ERROR_SUCCESS. */
-DWORD appx_op_remove(const struct appx_env *env, const GUID *op, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
-                     BOOL all_users, const struct appx_user_target *target);
-/* Cleans up what a crash or another user's removal left for SID (State 2 and 3 keys): its artifacts under TOKEN, then
- * the key. The artifacts are all the record needs, the package record may be gone already. */
-DWORD appx_op_unregister_pending(const struct appx_env *env, HANDLE token, const WCHAR *sid, const struct appx_user_target *target);
+/* The machine part of "report": only the key of SID itself. REGISTERED: State 4 becomes 1 (a package that is staged); REMOVED:
+ * a key that is not a holder (not 1, not 4) is deleted. Anything else is ignored (ERROR_SUCCESS); a key is never created. */
+DWORD appx_machine_report(const struct appx_env *env, const WCHAR *sid, const WCHAR *full_name, DWORD outcome);
+
+/* Journaled: operation OP. The machine part of registering the staged package FULL_NAME for SID: its key in State 4 (a key in
+ * State 1 or 4 stays). ERROR_FILE_NOT_FOUND: no such package; ERROR_PACKAGES_IN_USE: its removal is pending. */
+DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name);
+/* Journaled. The machine part of removing the registration of SID: its key goes to State 2; then, if nothing holds
+ * (State 1 or 4) or provisions the package any more, the files (DESIGN 2.9). ALL_USERS (the caller is an elevated
+ * administrator): every other user's key goes to State 2 too and the Provisioned entry goes; their own sides are cleaned at
+ * their next appx_user_sync. A package the user has no key for: ERROR_FILE_NOT_FOUND when ALL_USERS is FALSE. Files in use
+ * are renamed away and deleted at the next start; the result is still ERROR_SUCCESS. */
+DWORD appx_op_remove(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL all_users);
 /* Removes the package files and record of FULL_NAME when nothing uses it (no key, no Provisioned entry): file phase
  * as DESIGN 2.9. ERROR_PACKAGES_IN_USE when something does. */
 DWORD appx_pkg_remove_files(const struct appx_env *env, const WCHAR *full_name);
@@ -223,24 +237,23 @@ DWORD appx_pkg_remove_files(const struct appx_env *env, const WCHAR *full_name);
  * Provision and Deprovision are for an elevated administrator (CALLER_ADMINISTRATOR, the queue's flag): Provision of a
  * standard user ERROR_ACCESS_DENIED (measured 0x80070005), Deprovision APPX_E_ELEVATION_REQUIRED (0x80073D19). Provision
  * takes a FAMILY name: the highest staged package of the family (ERROR_FILE_NOT_FOUND: none), writes Provisioned\<Family>
- * = full name, clears Deprovisioned\<Family> and registers the caller (TOKEN, TARGET) at once; if that fails the
+ * = full name, clears Deprovisioned\<Family> and gives the caller a registration key (State 4: the caller's user part follows) at once; if that fails the
  * provisioning is given back. Deprovision writes Deprovisioned\<Family> then deletes Provisioned\<Family> (success when the
  * family is not provisioned); registrations stay. Journaled (APPXSVC_OP_PROVISION / DEPROVISION, target = the family).
- * The hooks: provision: journal-begun, provision-recorded, provision-stepped, deprovisioned-cleared (+ user-registering,
- * artifacts-written of the registration); deprovision: journal-begun, deprovision-marked, deprovision-deleted.
+ * The hooks: provision: journal-begun, provision-recorded, provision-stepped, deprovisioned-cleared ; deprovision: journal-begun, deprovision-marked, deprovision-deleted.
  *
- * appx_op_register_pending_provisioned: what the per-logon child calls. For the user whose token it is given: first
- * appx_op_unregister_pending, then every provisioned package whose record is staged and of its family, that the user does
- * not have a key for and has not removed (Removed\<SID>\<Family>) and that is not deprovisioned, is registered with
- * appx_op_register (one journal entry each). The first error is returned, the rest are still tried. */
+ * appx_machine_logon: the machine part of the per-logon function (the user part is appx_user_sync, which the child runs
+ * after it, for every user, pending or not). For SID: every provisioned package whose record is staged and of its family,
+ * that SID has no key for and has not removed (Removed\<SID>\<Family>) and that is not deprovisioned, gets a key in State 4
+ * with appx_op_register (one journal entry each). Never touches another SID. The first error is returned, the rest are
+ * still tried. */
 #define APPX_E_ELEVATION_REQUIRED   15641L      /* 0x80073D19 as an HRESULT */
 #define APPX_LOGON_MAX              64
-DWORD appx_op_provision(const struct appx_env *env, const GUID *op, BOOL caller_administrator, HANDLE token, const WCHAR *sid,
-                        const WCHAR *family, const struct appx_user_target *target);
+DWORD appx_op_provision(const struct appx_env *env, const GUID *op, BOOL caller_administrator, const WCHAR *sid,
+                        const WCHAR *family);
 DWORD appx_op_deprovision(const struct appx_env *env, const GUID *op, BOOL caller_administrator, const WCHAR *sid,
                           const WCHAR *family);
-DWORD appx_op_register_pending_provisioned(const struct appx_env *env, HANDLE token, const WCHAR *sid,
-                                           const struct appx_user_target *target);
+DWORD appx_machine_logon(const struct appx_env *env, const WCHAR *sid);
 
 /* ---- start-up recovery (DESIGN 2.4.5) ----
  * The journal entries (an add before its commit is undone, a removal after it finished, a registration cut in the
@@ -260,7 +273,7 @@ DWORD appx_recover(const struct appx_env *env);
  * stay valid until appx_add_finish or appx_add_abort returns (they belong to the reader's state).
  *
  * appx_add_finish(READER_RESULT = what the reader returned): on an error, aborts. Else renames the finished directory into
- * the root, commits the package record, and for ADD registers the caller (TOKEN, TARGET); if that fails and nobody else
+ * the root, commits the package record, and for ADD gives the caller a key in State 4; if that fails and nobody else
  * uses the package, the package this operation staged is removed again. It frees the operation. After a "crash" of the step
  * hook (ERROR_PROCESS_ABORTED) nothing is cleaned and the operation is freed. */
 struct appx_add;
@@ -277,7 +290,7 @@ BOOL appx_add_table(void *add, const struct appxrec_package *package, const stru
 BOOL appx_add_file_begin(void *add, DWORD index, DWORD *error_code);
 BOOL appx_add_data(void *add, DWORD index, const BYTE *data, DWORD length, DWORD *error_code);
 BOOL appx_add_file_end(void *add, DWORD index, DWORD *error_code);
-DWORD appx_add_finish(struct appx_add *add, DWORD reader_result, HANDLE token, const struct appx_user_target *target);
+DWORD appx_add_finish(struct appx_add *add, DWORD reader_result);
 void appx_add_abort(struct appx_add *add);
 /* NULL before appx_add_table succeeded */
 const WCHAR *appx_add_full_name(const struct appx_add *add);

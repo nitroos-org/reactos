@@ -35,7 +35,8 @@ static const PROPERTYKEY pkey_aumid = { { 0x9f4c2855, 0x9f79, 0x4B39, { 0xa8, 0x
 static WCHAR g_base[MAX_PATH], g_root[MAX_PATH], g_staging[MAX_PATH], g_programs[MAX_PATH], g_outside[MAX_PATH];
 static WCHAR g_store[200], g_classes_path[200], g_sid[200];
 static struct appx_env g_env;
-static struct appx_user_target g_target;
+static struct appx_user_target g_target, g_target2;     /* the first user's places, and a second user's (SID2) */
+static WCHAR g_programs2[MAX_PATH];
 static HANDLE g_admin_token, g_std_token;
 static HKEY g_classes_root;
 static int g_guid_n;
@@ -177,6 +178,22 @@ static BOOL setup(void)
     g_classes_root = k;
     g_target.classes = k;
     wcscpy(g_target.programs, g_programs);
+    {
+        WCHAR p[300];
+
+        _snwprintf(p, _countof(p), L"SOFTWARE\\appxdeploy-test-%lu\\Records", GetCurrentProcessId());
+        error = RegCreateKeyExW(HKEY_CURRENT_USER, p, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &g_target.records, &d);
+        ok(error == ERROR_SUCCESS, "records key: %lu\n", error);
+        _snwprintf(p, _countof(p), L"SOFTWARE\\appxdeploy-test-%lu\\Classes2", GetCurrentProcessId());
+        error = RegCreateKeyExW(HKEY_CURRENT_USER, p, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &g_target2.classes, &d);
+        ok(error == ERROR_SUCCESS, "classes2 key: %lu\n", error);
+        _snwprintf(p, _countof(p), L"SOFTWARE\\appxdeploy-test-%lu\\Records2", GetCurrentProcessId());
+        error = RegCreateKeyExW(HKEY_CURRENT_USER, p, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &g_target2.records, &d);
+        ok(error == ERROR_SUCCESS, "records2 key: %lu\n", error);
+        _snwprintf(g_programs2, MAX_PATH, L"%ls\\programs2", g_base);
+        make_dir(g_programs2);
+        wcscpy(g_target2.programs, g_programs2);
+    }
     g_env.root = g_root;
     g_env.staging = g_staging;
     g_env.store = g_store;
@@ -190,6 +207,9 @@ static void cleanup(void)
     const WCHAR *slash = wcsrchr(g_base, L'\\');
 
     if (g_classes_root) RegCloseKey(g_classes_root);
+    if (g_target.records) RegCloseKey(g_target.records);
+    if (g_target2.classes) RegCloseKey(g_target2.classes);
+    if (g_target2.records) RegCloseKey(g_target2.records);
     _snwprintf(key, _countof(key), L"SOFTWARE\\appxdeploy-test-%lu", GetCurrentProcessId());
     appx_reg_delete_tree(HKEY_CURRENT_USER, key);
     appx_reg_delete_tree(HKEY_LOCAL_MACHINE, g_store);
@@ -298,6 +318,19 @@ static DWORD user_state(const WCHAR *sid, const WCHAR *full)
     return state;
 }
 
+/* what the user's own record (in the user's hive, not the machine's store) says this user's part wrote for FULL; NULL: no record */
+static WCHAR *user_artifacts(const WCHAR *sid, const WCHAR *full)
+{
+    const struct appx_user_target *t = !wcscmp(sid, SID2) ? &g_target2 : &g_target;
+    DWORD type, size = 0;
+    WCHAR *buf;
+
+    if (RegQueryValueExW(t->records, full, NULL, &type, NULL, &size) != ERROR_SUCCESS || type != REG_MULTI_SZ) return NULL;
+    buf = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + 2 * sizeof(WCHAR));
+    if (buf && RegQueryValueExW(t->records, full, NULL, &type, (BYTE *)buf, &size) != ERROR_SUCCESS) { HeapFree(GetProcessHeap(), 0, buf); buf = NULL; }
+    return buf;
+}
+
 /* the whole state of the test world back to nothing: the packages, their users, the staging directory, the user's places */
 static void reset_world(void)
 {
@@ -354,6 +387,36 @@ static void reset_world(void)
             if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..")) appx_delete_tree(g_programs, fd.cFileName);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
+    }
+    {
+        HKEY recs[2] = { g_target.records, g_target2.records };
+        HKEY cls2 = g_target2.classes;
+
+        for (i = 0; i < 2; i++)
+            for (;;)
+            {
+                DWORD len = _countof(name);
+
+                if (RegEnumValueW(recs[i], 0, name, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+                RegDeleteValueW(recs[i], name);
+            }
+        for (;;)
+        {
+            DWORD len = _countof(name);
+
+            if (RegEnumKeyExW(cls2, 0, name, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+            if (appx_reg_delete_tree(cls2, name) != ERROR_SUCCESS) break;
+        }
+        _snwprintf(pattern, _countof(pattern), L"%ls\\*", g_programs2);
+        h = FindFirstFileW(pattern, &fd);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..")) appx_delete_tree(g_programs2, fd.cFileName);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
     }
     for (i = 0;;)
     {
@@ -448,6 +511,53 @@ static BOOL contains_prefix(const WCHAR *multi, const WCHAR *prefix)
     return FALSE;
 }
 
+/* ---- the two parts together: what a client does after the service's machine part ---- */
+
+static DWORD sync_user_env(const struct appx_env *env, HANDLE token, const WCHAR *sid, const struct appx_user_target *t)
+{
+    struct appx_user_channel ch;
+    DWORD error;
+
+    if (!wcscmp(sid, SID2) && t == &g_target) t = &g_target2;           /* the second user has places of their own */
+    appx_user_channel_local(env, sid, &ch);
+    if (token) SetThreadToken(NULL, token);
+    error = appx_user_sync(env, sid, t, &ch);
+    if (token) SetThreadToken(NULL, NULL);
+    return error;
+}
+
+static DWORD sync_user(HANDLE token, const WCHAR *sid, const struct appx_user_target *t)
+{
+    return sync_user_env(&g_env, token, sid, t);
+}
+
+static DWORD reg_both(const struct appx_env *env, const GUID *op, HANDLE token, const WCHAR *sid, const WCHAR *full,
+                      const struct appx_user_target *t)
+{
+    DWORD error = appx_op_register(env, op, sid, full);
+
+    if (error) return error;
+    return sync_user_env(env, token, sid, t);
+}
+
+static DWORD rem_both(const struct appx_env *env, const GUID *op, HANDLE token, const WCHAR *sid, const WCHAR *full, BOOL all,
+                      const struct appx_user_target *t)
+{
+    DWORD error = appx_op_remove(env, op, sid, full, all);
+
+    if (error) return error;
+    return sync_user_env(env, token, sid, t);
+}
+
+static DWORD prov_both(const struct appx_env *env, const GUID *op, BOOL admin, HANDLE token, const WCHAR *sid, const WCHAR *family,
+                       const struct appx_user_target *t)
+{
+    DWORD error = appx_op_provision(env, op, admin, sid, family);
+
+    if (error) return error;
+    return sync_user_env(env, token, sid, t);
+}
+
 /* ---- rows ---- */
 
 static void test_records(void)
@@ -515,7 +625,7 @@ static void test_records(void)
     ok(appx_user_set(&g_env, L"S-1-5-21-1-2\\3", FULL_NAME, APPX_USER_REGISTERED, NULL, 0) == ERROR_INVALID_PARAMETER, "S4: a malformed SID was taken\n");
     ok(appx_user_set(&g_env, L"hello", FULL_NAME, APPX_USER_REGISTERED, NULL, 0) == ERROR_INVALID_PARAMETER, "S4: a non-SID was taken\n");
     ok(appx_user_set(&g_env, g_sid, L"a\\b", APPX_USER_REGISTERED, NULL, 0) == ERROR_INVALID_PARAMETER, "S4: a bad full name was taken\n");
-    /* the user's key: SYSTEM, administrators and that user only */
+    /* the user's key: SYSTEM and administrators only, no entry for the user (E2) */
     _snwprintf(path, _countof(path), L"%ls\\Users\\%ls", g_store, g_sid);
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, READ_CONTROL, &k) == ERROR_SUCCESS)
     {
@@ -531,7 +641,7 @@ static void test_records(void)
             GetSecurityDescriptorControl(sd, &control, &revision);
             ok(control & SE_DACL_PROTECTED, "S4: the user's key DACL is not protected\n");
             GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted);
-            ok(present && dacl && dacl->AceCount == 3, "S4: the user's key has %u entries, expected 3\n", dacl ? dacl->AceCount : 0);
+            ok(present && dacl && dacl->AceCount == 2, "S4: the user's key has %u entries, expected 2 (E2: none for the user)\n", dacl ? dacl->AceCount : 0);
         }
         RegCloseKey(k);
     }
@@ -560,10 +670,11 @@ static void test_register_remove(void)
     HANDLE f;
     HKEY k = NULL;
 
+    (void)bytes; (void)state;
     reset_world();
     ok(install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test"), "R1: install\n");
     op = next_guid();
-    error = appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    error = reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
     ok(error == ERROR_SUCCESS, "R1: register %lu\n", error);
     ok(user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED, "R1: the user's key is not State 1\n");
     ok(path_exists(g_programs, L"Orm5 Test App.lnk"), "R1: no Start menu link\n");
@@ -588,7 +699,7 @@ static void test_register_remove(void)
         ok(RegQueryValueExW(k, L"URL Protocol", NULL, NULL, NULL, NULL) == ERROR_SUCCESS, "R1: no URL Protocol value\n");
         RegCloseKey(k);
     }
-    ok(appx_user_get(&g_env, g_sid, FULL_NAME, &state, &artifacts, &bytes) == ERROR_SUCCESS && contains_prefix(artifacts, L"lnk:Orm5 Test App.lnk|") &&
+    ok((artifacts = user_artifacts(g_sid, FULL_NAME)) != NULL && contains_prefix(artifacts, L"lnk:Orm5 Test App.lnk|") &&
        contains_prefix(artifacts, L"proto:orm5test|"), "R1: the artifacts do not name the link and the protocol\n");
     if (artifacts)
     {
@@ -598,7 +709,7 @@ static void test_register_remove(void)
     }
     HeapFree(GetProcessHeap(), 0, artifacts);
     op = next_guid();
-    ok(appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "R2: a second registration failed\n");
+    ok(reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "R2: a second registration failed\n");
     ok(count_entries(g_programs) == 1, "R2: %d entries in the Start menu folder\n", count_entries(g_programs));
     {
         HKEY j;
@@ -614,7 +725,7 @@ static void test_register_remove(void)
 
     /* D1: removal */
     op = next_guid();
-    error = appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
+    error = rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
     ok(error == ERROR_SUCCESS, "D1: remove %lu\n", error);
     ok(count_entries(g_programs) == 0, "D1: %d entries left in the Start menu folder\n", count_entries(g_programs));
     ok(!proto_key(L"orm5test"), "D1: the protocol key is left\n");
@@ -623,7 +734,7 @@ static void test_register_remove(void)
     ok(!dir_exists(FULL_NAME), "D1: the package directory is left\n");
     ok(count_entries(g_staging) == 0, "D1: staging holds %d entries\n", count_entries(g_staging));
     op = next_guid();
-    ok(appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target) == ERROR_FILE_NOT_FOUND, "D1: a second removal gave another answer\n");
+    ok(rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target) == ERROR_FILE_NOT_FOUND, "D1: a second removal gave another answer\n");
 
     /* R3, R4: what is not ours stays */
     reset_world();
@@ -638,15 +749,15 @@ static void test_register_remove(void)
         if (f != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(f, "foreign", 7, &w, NULL); CloseHandle(f); }
     }
     op = next_guid();
-    ok(appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "R3: register\n");
+    ok(reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "R3: register\n");
     ok(!read_command(L"orm5test", cmd, _countof(cmd)), "R3: a foreign protocol key was given a command\n");
     ok(proto_key(L"orm5test"), "R3: the foreign key is gone\n");
     ok(path_exists(g_programs, L"Orm5 Test App (2).lnk"), "R4: the second link name was not used\n");
-    ok(appx_user_get(&g_env, g_sid, FULL_NAME, &state, &artifacts, &bytes) == ERROR_SUCCESS && !contains_prefix(artifacts, L"proto:"),
+    ok((artifacts = user_artifacts(g_sid, FULL_NAME)) != NULL && !contains_prefix(artifacts, L"proto:"),
        "R3: the foreign protocol was recorded as ours\n");
     HeapFree(GetProcessHeap(), 0, artifacts);
     op = next_guid();
-    ok(appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target) == ERROR_SUCCESS, "R4: remove\n");
+    ok(rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target) == ERROR_SUCCESS, "R4: remove\n");
     ok(path_exists(g_programs, L"Orm5 Test App.lnk"), "R4: the foreign file was deleted\n");
     ok(!path_exists(g_programs, L"Orm5 Test App (2).lnk"), "R4: our link is left\n");
     ok(proto_key(L"orm5test"), "R3: removal deleted the foreign key\n");
@@ -655,7 +766,7 @@ static void test_register_remove(void)
     reset_world();
     ok(install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", NULL), "R4b: install\n");
     op = next_guid();
-    ok(appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "R4b: register\n");
+    ok(reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "R4b: register\n");
     {
         WCHAR p[MAX_PATH * 2];
         _snwprintf(p, _countof(p), L"%ls\\Orm5 Test App.lnk", g_programs);
@@ -663,7 +774,7 @@ static void test_register_remove(void)
         if (f != INVALID_HANDLE_VALUE) { DWORD w; SetFilePointer(f, 0, NULL, FILE_END); WriteFile(f, "x", 1, &w, NULL); CloseHandle(f); }
     }
     op = next_guid();
-    appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
+    rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
     ok(path_exists(g_programs, L"Orm5 Test App.lnk"), "R4b: a link that is not what was written was deleted\n");
 }
 
@@ -689,9 +800,9 @@ static void test_display_names(void)
         reset_world();
         if (!install_package(FULL_NAME, FAMILY, 1, cases[i].display, NULL)) { ok(0, "R5: install %lu\n", i); continue; }
         op = next_guid();
-        ok(appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "R5: register for display name \"%ls\"\n", cases[i].display);
+        ok(reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "R5: register for display name \"%ls\"\n", cases[i].display);
         ok(count_entries(g_programs) == 1 && path_exists(g_programs, cases[i].file), "R5: display name \"%ls\" gave another file name than %ls\n", cases[i].display, cases[i].file);
-        ok(count_entries(g_base) == 3, "R5: something was made outside the Start menu folder (%d entries in the test directory)\n", count_entries(g_base));
+        ok(count_entries(g_base) == 4, "R5: something was made outside the Start menu folder (%d entries in the test directory)\n", count_entries(g_base));
     }
 }
 
@@ -755,11 +866,10 @@ static void test_user_plants(void)
         {
             wcscpy(t.programs, junction);
             op = next_guid();
-            error = appx_op_register(&g_env, &op, g_std_token, g_sid, FULL_NAME, &t);
+            error = reg_both(&g_env, &op, g_std_token, g_sid, FULL_NAME, &t);
             ok(error != ERROR_SUCCESS, "S3: registration through a junction to a protected folder succeeded\n");
             ok(count_entries(protected_dir) == 0, "S3: something was written below the protected folder (%d entries)\n", count_entries(protected_dir));
-            appx_op_unregister_pending(&g_env, g_std_token, g_sid, &t);
-            ok(!user_state(g_sid, FULL_NAME), "S3: the user's key is left after the failed registration\n");
+            ok(user_state(g_sid, FULL_NAME) == APPX_USER_PENDING_REG, "S3: the key is not pending after the failed user part\n");
         }
     }
 
@@ -774,7 +884,7 @@ static void test_user_plants(void)
         RegSetValueExW(k, L"SymbolicLinkValue", 0, REG_LINK, (const BYTE *)target, (DWORD)wcslen(target) * sizeof(WCHAR));
         RegCloseKey(k);
         op = next_guid();
-        error = appx_op_register(&g_env, &op, g_std_token, g_sid, FULL_NAME, &g_target);
+        error = reg_both(&g_env, &op, g_std_token, g_sid, FULL_NAME, &g_target);
         (void)error;
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, vpath, 0, KEY_READ, &k) == ERROR_SUCCESS)
         {
@@ -782,7 +892,7 @@ static void test_user_plants(void)
             RegCloseKey(k);
         }
         op = next_guid();
-        appx_op_remove(&g_env, &op, g_std_token, g_sid, FULL_NAME, FALSE, &g_target);
+        rem_both(&g_env, &op, g_std_token, g_sid, FULL_NAME, FALSE, &g_target);
         delete_link_key(g_classes_root, L"orm5link");
         RegDeleteKeyW(HKEY_LOCAL_MACHINE, vpath);
     }
@@ -797,20 +907,21 @@ static void test_two_users(void)
     WCHAR *artifacts;
     DWORD bytes, state;
 
+    (void)bytes; (void)state;
     /* D2: the package stays while another user has it */
     reset_world();
     ok(install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test"), "D2: install\n");
     op = next_guid();
-    ok(appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "D2: register 1\n");
+    ok(reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "D2: register 1\n");
     op = next_guid();
-    ok(appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target) == ERROR_SUCCESS, "D2: register 2\n");
+    ok(reg_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target) == ERROR_SUCCESS, "D2: register 2\n");
     op = next_guid();
-    error = appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
+    error = rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
     ok(error == ERROR_SUCCESS, "D2: remove 1: %lu\n", error);
     ok(dir_exists(FULL_NAME) && record_exists(FULL_NAME), "D2: the files went while another user has the package\n");
     ok(!user_state(g_sid, FULL_NAME) && user_state(SID2, FULL_NAME) == APPX_USER_REGISTERED, "D2: the users' keys are wrong\n");
     op = next_guid();
-    ok(appx_op_remove(&g_env, &op, g_admin_token, SID2, FULL_NAME, FALSE, &g_target) == ERROR_SUCCESS, "D2: remove 2\n");
+    ok(rem_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, FALSE, &g_target) == ERROR_SUCCESS, "D2: remove 2\n");
     ok(!dir_exists(FULL_NAME) && !record_exists(FULL_NAME), "D2: the files stayed after the last user\n");
     ok(count_entries(g_programs) == 0, "D2: %d entries left in the Start menu folder\n", count_entries(g_programs));
 
@@ -818,21 +929,21 @@ static void test_two_users(void)
     reset_world();
     ok(install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test"), "D3: install\n");
     op = next_guid();
-    appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
     op = next_guid();
-    appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+    reg_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
     op = next_guid();
-    error = appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+    error = rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
     ok(error == ERROR_SUCCESS, "D3: remove for all users: %lu\n", error);
     ok(!dir_exists(FULL_NAME) && !record_exists(FULL_NAME), "D3: the files stayed\n");
     ok(user_state(SID2, FULL_NAME) == APPX_USER_PENDING_UNREG, "D3: the other user's key is not pending (%lu)\n", user_state(SID2, FULL_NAME));
-    ok(count_entries(g_programs) == 1, "D3: the other user's link is gone before that user's next call (%d)\n", count_entries(g_programs));
-    ok(appx_user_get(&g_env, SID2, FULL_NAME, &state, &artifacts, &bytes) == ERROR_SUCCESS && artifacts, "D3: the pending key has no artifacts\n");
+    ok(count_entries(g_programs2) == 1, "D3: the other user's link is gone before that user's own part ran (%d)\n", count_entries(g_programs2));
+    ok((artifacts = user_artifacts(SID2, FULL_NAME)) != NULL, "D3: the other user's own record is gone before its own part ran\n");
     HeapFree(GetProcessHeap(), 0, artifacts);
-    error = appx_op_unregister_pending(&g_env, g_admin_token, SID2, &g_target);
+    error = sync_user(g_admin_token, SID2, &g_target);
     ok(error == ERROR_SUCCESS, "D3: unregister_pending %lu\n", error);
     ok(!user_state(SID2, FULL_NAME), "D3: the other user's key is left\n");
-    ok(count_entries(g_programs) == 0, "D3: the other user's link is left (%d)\n", count_entries(g_programs));
+    ok(count_entries(g_programs2) == 0 && count_entries(g_programs) == 0, "D3: a link is left (%d, %d)\n", count_entries(g_programs2), count_entries(g_programs));
 }
 
 static void test_in_use_file(void)
@@ -846,12 +957,12 @@ static void test_in_use_file(void)
     reset_world();
     ok(install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test"), "D4: install\n");
     op = next_guid();
-    appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
     _snwprintf(p, _countof(p), L"%ls\\%ls\\app.exe", g_root, FULL_NAME);
     f = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     ok(f != INVALID_HANDLE_VALUE, "D4: open %lu\n", GetLastError());
     op = next_guid();
-    error = appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
+    error = rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
     ok(error == ERROR_SUCCESS, "D4: remove while a file is open: %lu\n", error);
     ok(!user_state(g_sid, FULL_NAME) && count_entries(g_programs) == 0, "D4: the registration is left\n");
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
@@ -918,7 +1029,7 @@ static void test_crashes(void)
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     c.target = -1; c.seen = 0;
     op = next_guid();
-    appx_op_register(&env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    reg_both(&env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
     total = c.seen;
     ok(total >= 5, "C: a registration has only %d steps\n", total);
     for (k = 1; k <= total; k++)
@@ -929,12 +1040,12 @@ static void test_crashes(void)
         install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
         c.target = k; c.seen = 0;
         op = next_guid();
-        error = appx_op_register(&env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+        error = reg_both(&env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
         strcpy(step, c.names[k - 1]);
         ok(error == ERROR_PROCESS_ABORTED, "C register step %d (%s): the operation went on (%lu)\n", k, step, error);
         error = appx_recover(&g_env);
         ok(error == ERROR_SUCCESS, "C register step %d (%s): recover %lu\n", k, step, error);
-        error = appx_op_unregister_pending(&g_env, g_admin_token, g_sid, &g_target);
+        error = sync_user(g_admin_token, g_sid, &g_target);
         ok(error == ERROR_SUCCESS, "C register step %d (%s): pending %lu\n", k, step, error);
         check_invariants("C register", k, step);
     }
@@ -943,10 +1054,10 @@ static void test_crashes(void)
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
     c.target = -1; c.seen = 0;
     op = next_guid();
-    appx_op_remove(&env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
+    rem_both(&env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
     total = c.seen;
     ok(total >= 8, "C: a removal has only %d steps\n", total);
     for (k = 1; k <= total; k++)
@@ -956,22 +1067,22 @@ static void test_crashes(void)
         reset_world();
         install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
         op = next_guid();
-        appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+        reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
         c.target = k; c.seen = 0;
         op = next_guid();
-        error = appx_op_remove(&env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
+        error = rem_both(&env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
         strcpy(step, c.names[k - 1]);
         ok(error == ERROR_PROCESS_ABORTED, "C remove step %d (%s): the operation went on (%lu)\n", k, step, error);
         error = appx_recover(&g_env);
         ok(error == ERROR_SUCCESS, "C remove step %d (%s): recover %lu\n", k, step, error);
-        error = appx_op_unregister_pending(&g_env, g_admin_token, g_sid, &g_target);
+        error = sync_user(g_admin_token, g_sid, &g_target);
         ok(error == ERROR_SUCCESS, "C remove step %d (%s): pending %lu\n", k, step, error);
         check_invariants("C remove", k, step);
         /* and a removal that was cut can be asked again: the package ends up gone when the user asked for it */
         if (user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED)
         {
             op = next_guid();
-            error = appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
+            error = rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
             ok(error == ERROR_SUCCESS && !record_exists(FULL_NAME) && !dir_exists(FULL_NAME), "C remove step %d (%s): the second removal %lu\n", k, step, error);
         }
     }
@@ -1095,7 +1206,9 @@ static DWORD run_add(const struct appx_env *env, DWORD kind, const WCHAR *sid, c
     if (error) return error;
     good = appx_add_table(a, &g_pkg, &g_atable, &terr) && feed_files(a);
     if (table_error) *table_error = good ? 0 : terr;
-    return appx_add_finish(a, good ? ERROR_SUCCESS : (terr ? terr : ERROR_INSTALL_FAILED), token, target);
+    error = appx_add_finish(a, good ? ERROR_SUCCESS : (terr ? terr : ERROR_INSTALL_FAILED));
+    if (!error && kind == APPXSVC_OP_ADD) error = sync_user_env(env, token, sid, target);
+    return error;
 }
 
 static void test_names(void)
@@ -1126,6 +1239,7 @@ static void test_add(void)
     WCHAR *artifacts;
     DWORD bytes;
 
+    (void)bytes; (void)state;
     reset_world();
     make_add_package(1, L"Orm5.DeployTest");
     /* A1: Add */
@@ -1136,7 +1250,7 @@ static void test_add(void)
     ok(path_exists(g_programs, L"Orm5 Test App.lnk"), "A1: no link\n");
     ok(count_entries(g_staging) == 0 && journal_count() == 0, "A1: staging %d, journal %lu\n", count_entries(g_staging), journal_count());
     ok(appx_pkg_same_digest(&g_env, g_afull, g_digest, sizeof(g_digest), &same) == ERROR_SUCCESS && same, "A1: the digest was not recorded\n");
-    ok(appx_user_get(&g_env, g_sid, g_afull, &state, &artifacts, &bytes) == ERROR_SUCCESS && contains_prefix(artifacts, L"lnk:"), "A1: artifacts\n");
+    ok((artifacts = user_artifacts(g_sid, g_afull)) != NULL && contains_prefix(artifacts, L"lnk:"), "A1: artifacts\n");
     HeapFree(GetProcessHeap(), 0, artifacts);
 
     /* A2: the same package for a second user reuses it; other bytes under the same name are refused */
@@ -1180,12 +1294,12 @@ static void test_add(void)
         ok(appx_add_table(a, &g_pkg, &g_atable, &e), "A4: table %lu\n", e);
         appx_add_file_begin(a, 0, &e);
         appx_add_data(a, 0, data, 4, &e);
-        ok(appx_add_finish(a, ERROR_TIMEOUT, g_admin_token, &g_target) == ERROR_TIMEOUT, "A4: the reader's error was changed\n");
+        ok(appx_add_finish(a, ERROR_TIMEOUT) == ERROR_TIMEOUT, "A4: the reader's error was changed\n");
         ok(!dir_exists(g_afull) && !record_exists(g_afull) && count_entries(g_staging) == 0 && journal_count() == 0, "A4: a failed add left something\n");
     }
 
-    /* A5: the registration fails (the Start menu folder is not there): the package this add staged goes again; a package
-     * that another user has stays */
+    /* A5: the user part fails (the Start menu folder is not there): the machine part stands, the key stays State 4 (pending) and the
+     * user's next sync, with working places, finishes it; a package another user has is never touched by this */
     {
         struct appx_user_target bad = g_target;
 
@@ -1193,13 +1307,15 @@ static void test_add(void)
         wcscat(bad.programs, L"\\nonexistent");
         reset_world();
         error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &bad, &terr);
-        ok(error != ERROR_SUCCESS, "A5: the add succeeded without a Start menu folder\n");
-        ok(!dir_exists(g_afull) && !record_exists(g_afull) && !user_state(g_sid, g_afull) && journal_count() == 0 && count_entries(g_staging) == 0,
-           "A5: the failed add left something (dir %d record %d user %lu journal %lu)\n", dir_exists(g_afull), record_exists(g_afull), user_state(g_sid, g_afull), journal_count());
+        ok(error != ERROR_SUCCESS, "A5: the user part succeeded without a Start menu folder\n");
+        ok(dir_exists(g_afull) && record_exists(g_afull) && user_state(g_sid, g_afull) == APPX_USER_PENDING_REG && journal_count() == 0 &&
+           count_entries(g_staging) == 0,
+           "A5: the machine part did not stand (dir %d record %d user %lu journal %lu)\n", dir_exists(g_afull), record_exists(g_afull), user_state(g_sid, g_afull), journal_count());
         ok(run_add(&g_env, APPXSVC_OP_ADD, SID2, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr) == ERROR_SUCCESS, "A5: add for the second user\n");
-        error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &bad, &terr);
-        ok(error != ERROR_SUCCESS && dir_exists(g_afull) && record_exists(g_afull) && user_state(SID2, g_afull) == APPX_USER_REGISTERED,
-           "A5: a failed add removed a package another user has\n");
+        ok(user_state(SID2, g_afull) == APPX_USER_REGISTERED && user_state(g_sid, g_afull) == APPX_USER_PENDING_REG, "A5: the second user's add changed the first's key\n");
+        error = sync_user(g_admin_token, g_sid, &g_target);
+        ok(error == ERROR_SUCCESS && user_state(g_sid, g_afull) == APPX_USER_REGISTERED && path_exists(g_programs, L"Orm5 Test App.lnk"),
+           "A5: the next sync did not finish the registration (%lu)\n", error);
     }
 }
 
@@ -1231,7 +1347,7 @@ static void test_add_crashes(void)
         ok(error == ERROR_PROCESS_ABORTED, "C add step %d (%s): the operation went on (%lu)\n", k, step, error);
         error = appx_recover(&g_env);
         ok(error == ERROR_SUCCESS, "C add step %d (%s): recover %lu\n", k, step, error);
-        error = appx_op_unregister_pending(&g_env, g_admin_token, g_sid, &g_target);
+        error = sync_user(g_admin_token, g_sid, &g_target);
         ok(error == ERROR_SUCCESS, "C add step %d (%s): pending %lu\n", k, step, error);
         st = user_state(g_sid, g_afull);
         if (st == APPX_USER_REGISTERED)
@@ -1275,7 +1391,11 @@ static BOOL removed_is(const WCHAR *sid, const WCHAR *family)
 
 static DWORD logon(const struct appx_env *env, HANDLE token, const WCHAR *sid)
 {
-    return appx_op_register_pending_provisioned(env, token, sid, &g_target);
+    DWORD machine = appx_machine_logon(env, sid), user;
+
+    if (machine == ERROR_PROCESS_ABORTED) return machine;
+    user = sync_user_env(env, token, sid, &g_target);
+    return machine ? machine : user;
 }
 
 static void test_provision(void)
@@ -1290,7 +1410,7 @@ static void test_provision(void)
     ok(install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test"), "PV1: install\n");
     ok(!prov_is(FAMILY, NULL), "PV1: provisioned before the call\n");
     op = next_guid();
-    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     ok(error == ERROR_SUCCESS, "PV1: provision %lu\n", error);
     ok(prov_is(FAMILY, FULL_NAME), "PV1: no entry\n");
     ok(user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED, "PV1: the caller is not registered\n");
@@ -1298,14 +1418,14 @@ static void test_provision(void)
     ok(path_exists(g_programs, L"Orm5 Test App.lnk"), "PV1: no link for the caller\n");
     ok(journal_count() == 0, "PV1: journal entries left\n");
     op = next_guid();
-    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     ok(error == ERROR_SUCCESS && prov_is(FAMILY, FULL_NAME), "PV1: provision again %lu\n", error);
 
     /* PV2: a standard user: access denied, nothing changed */
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    error = appx_op_provision(&g_env, &op, FALSE, g_admin_token, g_sid, FAMILY, &g_target);
+    error = prov_both(&g_env, &op, FALSE, g_admin_token, g_sid, FAMILY, &g_target);
     ok(error == ERROR_ACCESS_DENIED, "PV2: provision by a standard user %lu\n", error);
     ok(!prov_is(FAMILY, NULL) && !user_state(g_sid, FULL_NAME) && journal_count() == 0, "PV2: something changed\n");
     op = next_guid();
@@ -1315,28 +1435,28 @@ static void test_provision(void)
     /* PV3: a family that is not staged; the highest staged version is taken; a package being removed is not */
     reset_world();
     op = next_guid();
-    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     ok(error == ERROR_FILE_NOT_FOUND && journal_count() == 0, "PV3: provision of nothing %lu\n", error);
     op = next_guid();
-    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, L"..\\x", &g_target);
+    error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, L"..\\x", &g_target);
     ok(error == ERROR_INVALID_PARAMETER, "PV3: a bad family %lu\n", error);
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     install_package(FULL_NAME2, FAMILY, 2, L"Orm5 Test App", L"orm5test2");
     op = next_guid();
-    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     ok(error == ERROR_SUCCESS && prov_is(FAMILY, FULL_NAME2), "PV3: the highest version is not provisioned (%lu)\n", error);
     ok(user_state(g_sid, FULL_NAME2) == APPX_USER_REGISTERED && !user_state(g_sid, FULL_NAME), "PV3: the caller has the wrong version\n");
     appx_pkg_set_state(&g_env, FULL_NAME2, APPX_PKG_REMOVING);
     appx_provisioned_delete(&g_env, FAMILY);
     op = next_guid();
-    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     ok(error == ERROR_SUCCESS && prov_is(FAMILY, FULL_NAME), "PV3: a package being removed was taken (%lu)\n", error);
 
     /* PV4: Deprovision keeps the registrations and the files; the marker; a later Provision clears it */
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     op = next_guid();
     error = appx_op_deprovision(&g_env, &op, TRUE, g_sid, FAMILY);
     ok(error == ERROR_SUCCESS, "PV4: deprovision %lu\n", error);
@@ -1346,14 +1466,14 @@ static void test_provision(void)
     ok(appx_op_deprovision(&g_env, &op, TRUE, g_sid, FAMILY) == ERROR_SUCCESS, "PV4: deprovision of a family that is not provisioned\n");
     ok(journal_count() == 0, "PV4: journal entries left\n");
     op = next_guid();
-    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     ok(error == ERROR_SUCCESS && prov_is(FAMILY, FULL_NAME) && !depro_is(FAMILY), "PV4: provision after deprovision %lu\n", error);
 
     /* PV5: the logon registration */
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     error = logon(&g_env, g_admin_token, SID2);
     ok(error == ERROR_SUCCESS, "PV5: logon %lu\n", error);
     ok(user_state(SID2, FULL_NAME) == APPX_USER_REGISTERED, "PV5: the user was not registered\n");
@@ -1372,10 +1492,10 @@ static void test_provision(void)
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     logon(&g_env, g_admin_token, SID2);
     op = next_guid();
-    error = appx_op_remove(&g_env, &op, g_admin_token, SID2, FULL_NAME, FALSE, &g_target);
+    error = rem_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, FALSE, &g_target);
     ok(error == ERROR_SUCCESS, "PV6: remove %lu\n", error);
     ok(removed_is(SID2, FAMILY), "PV6: no marker after a user removed a provisioned package\n");
     ok(prov_is(FAMILY, FULL_NAME) && dir_exists(FULL_NAME) && user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED, "PV6: the removal touched the others\n");
@@ -1383,18 +1503,18 @@ static void test_provision(void)
     ok(error == ERROR_SUCCESS && !user_state(SID2, FULL_NAME), "PV6: the user got it back at the logon (%lu)\n", error);
     /* the user asks for it again: the marker goes */
     op = next_guid();
-    ok(appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target) == ERROR_SUCCESS, "PV6: register\n");
+    ok(reg_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target) == ERROR_SUCCESS, "PV6: register\n");
     ok(!removed_is(SID2, FAMILY), "PV6: the marker stayed after a registration\n");
     op = next_guid();
-    appx_op_remove(&g_env, &op, g_admin_token, SID2, FULL_NAME, FALSE, &g_target);
+    rem_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, FALSE, &g_target);
     ok(removed_is(SID2, FAMILY), "PV6: no marker (2)\n");
     /* a package that is not provisioned: no marker */
     appx_removed_delete(&g_env, SID2, FAMILY);
     appx_provisioned_delete(&g_env, FAMILY);
     op = next_guid();
-    appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+    reg_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
     op = next_guid();
-    appx_op_remove(&g_env, &op, g_admin_token, SID2, FULL_NAME, FALSE, &g_target);
+    rem_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, FALSE, &g_target);
     ok(!removed_is(SID2, FAMILY), "PV6: a marker for a package that is not provisioned\n");
     /* entries the logon must not register */
     appx_provisioned_set(&g_env, FAMILY, FULL_NAME);
@@ -1419,11 +1539,11 @@ static void test_provision(void)
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
     op = next_guid();
-    appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+    reg_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
     op = next_guid();
-    appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+    rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
     ok(user_state(SID2, FULL_NAME) == APPX_USER_PENDING_UNREG, "PV7: not pending\n");
     error = logon(&g_env, g_admin_token, SID2);
     ok(error == ERROR_SUCCESS && !user_state(SID2, FULL_NAME) && count_entries(g_programs) == 0, "PV7: the logon left the other removal's leftovers (%lu, %d)\n", error, count_entries(g_programs));
@@ -1432,10 +1552,10 @@ static void test_provision(void)
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     logon(&g_env, g_admin_token, SID2);
     op = next_guid();
-    error = appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+    error = rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
     ok(error == ERROR_SUCCESS, "PV8: remove for all users %lu\n", error);
     ok(!prov_is(FAMILY, NULL) && depro_is(FAMILY), "PV8: entry %d marker %d\n", prov_is(FAMILY, NULL), depro_is(FAMILY));
     ok(!record_exists(FULL_NAME) && !dir_exists(FULL_NAME), "PV8: the files stayed\n");
@@ -1446,19 +1566,19 @@ static void test_provision(void)
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     op = next_guid();
     appx_op_deprovision(&g_env, &op, TRUE, g_sid, FAMILY);
     op = next_guid();
-    error = appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+    error = rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
     ok(error == ERROR_SUCCESS && !record_exists(FULL_NAME) && !dir_exists(FULL_NAME), "PV8: deprovision then remove: %lu\n", error);
     /* a provisioned package removed by one user is not removed for the others */
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     op = next_guid();
-    appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
+    rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
     ok(record_exists(FULL_NAME) && dir_exists(FULL_NAME) && prov_is(FAMILY, FULL_NAME), "PV8: a provisioned package went with its last user\n");
     ok(removed_is(g_sid, FAMILY), "PV8: no marker\n");
     (void)artifacts; (void)bytes; (void)state;
@@ -1507,7 +1627,7 @@ static void test_provision_crashes(void)
     appx_deprovisioned_set(&g_env, FAMILY);
     c.target = -1; c.seen = 0;
     op = next_guid();
-    appx_op_provision(&env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    prov_both(&env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     total = c.seen;
     ok(total >= 6, "a provisioning has only %d steps\n", total);
     for (k = 1; k <= total; k++)
@@ -1519,17 +1639,17 @@ static void test_provision_crashes(void)
         appx_deprovisioned_set(&g_env, FAMILY);
         c.target = k; c.seen = 0;
         op = next_guid();
-        error = appx_op_provision(&env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+        error = prov_both(&env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
         strcpy(step, c.names[k - 1]);
         ok(error == ERROR_PROCESS_ABORTED, "provision step %d (%s): the operation went on (%lu)\n", k, step, error);
         error = appx_recover(&g_env);
         ok(error == ERROR_SUCCESS, "provision step %d (%s): recover %lu\n", k, step, error);
-        error = appx_op_unregister_pending(&g_env, g_admin_token, g_sid, &g_target);
+        error = sync_user(g_admin_token, g_sid, &g_target);
         ok(error == ERROR_SUCCESS, "provision step %d (%s): pending %lu\n", k, step, error);
         prov_invariants("provision", k, step);
         /* whatever was cut, the caller can provision again */
         op = next_guid();
-        error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+        error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
         ok(error == ERROR_SUCCESS && prov_is(FAMILY, FULL_NAME) && !depro_is(FAMILY) &&
            user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED, "provision step %d (%s): provision again %lu\n", k, step, error);
     }
@@ -1538,7 +1658,7 @@ static void test_provision_crashes(void)
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     c.target = -1; c.seen = 0;
     op = next_guid();
     appx_op_deprovision(&env, &op, TRUE, g_sid, FAMILY);
@@ -1551,7 +1671,7 @@ static void test_provision_crashes(void)
         reset_world();
         install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
         op = next_guid();
-        appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+        prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
         c.target = k; c.seen = 0;
         op = next_guid();
         error = appx_op_deprovision(&env, &op, TRUE, g_sid, FAMILY);
@@ -1597,12 +1717,12 @@ static void test_provision_crashes(void)
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
     op = next_guid();
-    appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+    reg_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
     c.target = -1; c.seen = 0;
     op = next_guid();
-    appx_op_remove(&env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+    rem_both(&env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
     total = c.seen;
     ok(total >= 10, "a removal for all users has only %d steps\n", total);
     for (k = 1; k <= total; k++)
@@ -1612,18 +1732,18 @@ static void test_provision_crashes(void)
         reset_world();
         install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
         op = next_guid();
-        appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+        prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
         op = next_guid();
-        appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+        reg_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
         c.target = k; c.seen = 0;
         op = next_guid();
-        error = appx_op_remove(&env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+        error = rem_both(&env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
         strcpy(step, c.names[k - 1]);
         ok(error == ERROR_PROCESS_ABORTED, "remove-all step %d (%s): the operation went on (%lu)\n", k, step, error);
         error = appx_recover(&g_env);
         ok(error == ERROR_SUCCESS, "remove-all step %d (%s): recover %lu\n", k, step, error);
-        appx_op_unregister_pending(&g_env, g_admin_token, g_sid, &g_target);
-        appx_op_unregister_pending(&g_env, g_admin_token, SID2, &g_target);
+        sync_user(g_admin_token, g_sid, &g_target);
+        sync_user(g_admin_token, SID2, &g_target);
         prov_invariants("remove-all", k, step);
         {
             DWORD s2 = user_state(SID2, FULL_NAME);
@@ -1631,6 +1751,135 @@ static void test_provision_crashes(void)
             ok(!s2 || s2 == APPX_USER_REGISTERED, "remove-all step %d (%s): the other user's key is in State %lu\n", k, step, s2);
         }
     }
+}
+
+
+/* ---- the split (EARLY-R37-IFACE4) and the conditions of REVIEW-MSIX-DECISION-E ---- */
+
+static BOOL as_std_open(const WCHAR *sub, REGSAM access, DWORD *error)
+{
+    HKEY k;
+    WCHAR path[500];
+    BOOL opened;
+
+    _snwprintf(path, _countof(path), L"%ls\\%ls", g_store, sub);
+    SetThreadToken(NULL, g_std_token);
+    *error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, access, &k);
+    SetThreadToken(NULL, NULL);
+    opened = *error == ERROR_SUCCESS;
+    if (opened) RegCloseKey(k);
+    return opened;
+}
+
+static void test_split(void)
+{
+    GUID op;
+    DWORD error, err2;
+    BOOL in_use;
+    WCHAR sub[400], file[MAX_PATH * 2];
+
+    /* SP1: the client dies between the two parts: the machine part's key is State 4, nothing of the user's is there; the logon
+     * function (the sync) finishes it */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    error = appx_op_register(&g_env, &op, g_sid, FULL_NAME);
+    ok(error == ERROR_SUCCESS, "SP1: machine part %lu\n", error);
+    ok(user_state(g_sid, FULL_NAME) == APPX_USER_PENDING_REG && count_entries(g_programs) == 0 && !proto_key(L"orm5test"), "SP1: the machine part wrote user things (state %lu)\n", user_state(g_sid, FULL_NAME));
+    ok(appx_pkg_in_use(&g_env, FULL_NAME, FAMILY, &in_use) == ERROR_SUCCESS && in_use, "SP1: a pending registration does not hold the files\n");
+    ok(appx_pkg_remove_files(&g_env, FULL_NAME) == ERROR_PACKAGES_IN_USE, "SP1: the files went under a pending registration\n");
+    error = logon(&g_env, g_admin_token, g_sid);
+    ok(error == ERROR_SUCCESS && user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED && path_exists(g_programs, L"Orm5 Test App.lnk") && proto_key(L"orm5test"),
+       "SP1: the logon function did not finish it (%lu)\n", error);
+
+    /* SP2: removal for all users: the caller's side goes at once, the other user's key is State 2 and its side stays until its own sync;
+     * the sync of A never touches B */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid(); reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    op = next_guid(); reg_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+    op = next_guid();
+    error = rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+    ok(error == ERROR_SUCCESS && !user_state(g_sid, FULL_NAME) && count_entries(g_programs) == 0, "SP2: the caller's side is left (%lu)\n", error);
+    ok(user_state(SID2, FULL_NAME) == APPX_USER_PENDING_UNREG && count_entries(g_programs2) == 1, "SP2: the other user's side changed before its own sync\n");
+    error = sync_user(g_admin_token, g_sid, &g_target);
+    ok(error == ERROR_SUCCESS && user_state(SID2, FULL_NAME) == APPX_USER_PENDING_UNREG && count_entries(g_programs2) == 1,
+       "SP2: the sync of A touched B (%lu)\n", error);
+    error = logon(&g_env, g_admin_token, SID2);
+    ok(error == ERROR_SUCCESS && !user_state(SID2, FULL_NAME) && count_entries(g_programs2) == 0, "SP2: B's leftovers did not go at B's logon (%lu)\n", error);
+
+    /* SP3 (E2): a standard user cannot change machine records and cannot read the users' keys; the package records it needs are readable */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid(); reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    if (!g_std_token)
+        skip("no restricted token\n");
+    else
+    {
+        _snwprintf(sub, _countof(sub), L"Packages\\%ls", FULL_NAME);
+        ok(as_std_open(sub, KEY_QUERY_VALUE, &err2), "SP3: a standard user cannot read the package record (%lu)\n", err2);
+        ok(!as_std_open(sub, KEY_SET_VALUE, &err2) && err2 == ERROR_ACCESS_DENIED, "SP3: a standard user can write the package record (%lu)\n", err2);
+        _snwprintf(sub, _countof(sub), L"Users\\%ls\\%ls", g_sid, FULL_NAME);
+        ok(!as_std_open(sub, KEY_SET_VALUE, &err2) && err2 == ERROR_ACCESS_DENIED, "SP3: a standard user can write its own machine key (%lu)\n", err2);
+        ok(!as_std_open(sub, KEY_QUERY_VALUE, &err2) && err2 == ERROR_ACCESS_DENIED, "SP3/E2: a standard user can read the users' keys (%lu)\n", err2);
+        _snwprintf(sub, _countof(sub), L"Users\\%ls", SID2);
+        ok(!as_std_open(sub, KEY_QUERY_VALUE, &err2), "SP3/E2: a standard user can read another user's key\n");
+        ok(!as_std_open(L"Provisioned", KEY_SET_VALUE, &err2) && !as_std_open(L"Journal", KEY_QUERY_VALUE, &err2), "SP3: a standard user can reach the provisioned set or the journal\n");
+    }
+
+    /* E1: nothing machine-side trusts the report */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid(); reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    ok(appx_machine_report(&g_env, g_sid, FULL_NAME, APPX_REPORT_REMOVED) == ERROR_SUCCESS && user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED,
+       "E1: a false 'removed' report changed a registered key\n");
+    ok(appx_pkg_in_use(&g_env, FULL_NAME, FAMILY, &in_use) == ERROR_SUCCESS && in_use && appx_pkg_remove_files(&g_env, FULL_NAME) == ERROR_PACKAGES_IN_USE,
+       "E1: a false report released the files\n");
+    ok(appx_machine_report(&g_env, SID2, FULL_NAME, APPX_REPORT_REGISTERED) == ERROR_SUCCESS && !user_state(SID2, FULL_NAME) && user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED,
+       "E1: a report created a key or changed another SID's\n");
+    ok(appx_machine_report(&g_env, g_sid, L"Orm5.Nothing_1.0.0.0_x64__0123456789abc", APPX_REPORT_REGISTERED) == ERROR_SUCCESS &&
+       !user_state(g_sid, L"Orm5.Nothing_1.0.0.0_x64__0123456789abc"), "E1: a report for an unknown package made a key\n");
+    ok(appx_machine_report(&g_env, g_sid, FULL_NAME, 99) == ERROR_INVALID_PARAMETER, "E1: an unknown outcome was taken\n");
+    appx_user_set(&g_env, g_sid, FULL_NAME, APPX_USER_PENDING_UNREG, NULL, 0);
+    ok(appx_machine_report(&g_env, g_sid, FULL_NAME, APPX_REPORT_REGISTERED) == ERROR_SUCCESS && user_state(g_sid, FULL_NAME) == APPX_USER_PENDING_UNREG,
+       "E1: a 'registered' report revived a removal-pending key\n");
+    appx_user_set(&g_env, g_sid, FULL_NAME, APPX_USER_PENDING_REG, NULL, 0);
+    ok(appx_machine_report(&g_env, g_sid, FULL_NAME, APPX_REPORT_REGISTERED) == ERROR_SUCCESS && user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED,
+       "E1: the report did not clear the pending flag\n");
+    /* the logon function always runs the idempotent sync, also when nothing is pending: a link the user lost comes back */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid(); reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    _snwprintf(file, _countof(file), L"%ls\\Orm5 Test App.lnk", g_programs);
+    ok(DeleteFileW(file), "E1: could not delete the link\n");
+    error = logon(&g_env, g_admin_token, g_sid);
+    ok(error == ERROR_SUCCESS && path_exists(g_programs, L"Orm5 Test App.lnk") && user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED,
+       "E1: the logon function did not repair a registered user (%lu)\n", error);
+    /* a record planted in the user's own hive is not an instruction: the command line comes from the machine record */
+    {
+        static const WCHAR evil[] = L"proto:orm5test|\"C:\\evil.exe\" \"%1\"\0lnk:Orm5 Test App.lnk|0000\0";
+
+        RegSetValueExW(g_target.records, FULL_NAME, 0, REG_MULTI_SZ, (const BYTE *)evil, sizeof(evil));
+        DeleteFileW(file);
+        error = sync_user(g_admin_token, g_sid, &g_target);
+        {
+            WCHAR cmd[MAX_PATH * 2], expect[MAX_PATH * 2];
+
+            _snwprintf(expect, _countof(expect), L"\"%ls\\%ls\\app.exe\" \"%%1\"", g_root, FULL_NAME);
+            ok(error == ERROR_SUCCESS && read_command(L"orm5test", cmd, _countof(cmd)) && !wcscmp(cmd, expect) && path_exists(g_programs, L"Orm5 Test App.lnk"),
+               "E1: a planted record changed what was registered (%lu)\n", error);
+        }
+    }
+
+    /* E3: a key whose package is gone or being removed is not registered (nothing is written), and stays for the machine part to clean */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    appx_user_set(&g_env, g_sid, FULL_NAME2, APPX_USER_PENDING_REG, NULL, 0);          /* no record for FULL_NAME2 */
+    appx_pkg_set_state(&g_env, FULL_NAME, APPX_PKG_REMOVING);
+    appx_user_set(&g_env, g_sid, FULL_NAME, APPX_USER_PENDING_REG, NULL, 0);
+    error = sync_user(g_admin_token, g_sid, &g_target);
+    ok(error == ERROR_SUCCESS && count_entries(g_programs) == 0 && !proto_key(L"orm5test") && user_state(g_sid, FULL_NAME) == APPX_USER_PENDING_REG &&
+       user_state(g_sid, FULL_NAME2) == APPX_USER_PENDING_REG, "E3: a handler was written for a package that is gone or being removed (%lu)\n", error);
 }
 
 
@@ -1654,5 +1903,6 @@ START_TEST(AppxDeploy)
     test_add_crashes();
     test_provision();
     test_provision_crashes();
+    test_split();
     cleanup();
 }
