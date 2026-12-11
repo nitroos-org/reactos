@@ -12,6 +12,7 @@ extern void func_fc(void);
 extern void func_mklink(void);
 extern void func_mkdir(void);
 extern void func_dirstreams(void);
+extern void func_direxit(void);
 extern void func_pipe(void);
 extern void func_ftype(void);
 extern void func_prompt(void);
@@ -35,6 +36,7 @@ const struct test winetest_testlist[] =
     { "mklink", func_mklink },
     { "mkdir", func_mkdir },
     { "dirstreams", func_dirstreams },
+    { "direxit", func_direxit },
     { "pipe", func_pipe },
     { "ftype", func_ftype },
     { "prompt", func_prompt },
