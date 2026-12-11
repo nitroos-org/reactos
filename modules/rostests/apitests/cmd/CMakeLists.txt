@@ -12,6 +12,7 @@ list(APPEND SOURCE
     mklink.c
     mkdir.c
     dirstreams.c
+    direxit.c
     prompt.c
     ren.c
     start.c
