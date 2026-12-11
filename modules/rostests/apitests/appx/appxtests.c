@@ -139,6 +139,8 @@ START_TEST(AppxTrust)
     purge(&t1);
     skip("P00c limited administrator (medium integrity token): not run from this test, measured: completes\n");
 
+    skip("P00h Low-integrity caller of Add/Stage/Provision: not run from this test (no Low caller class), measured: refused at once with 0x80070005\n");
+
     /* P00g: only in LocalMachine\TrustedPeople, not in Root */
     AppxUntrust(0);
     if (AppxTrust(0, L"TrustedPeople"))
