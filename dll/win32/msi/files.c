@@ -813,7 +813,9 @@ static void rollback_finish_config_backup( MSIPACKAGE *package, const struct rol
                 if (!status && !(status = open_in_dir( dir, tmp, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES |
                                                        WRITE_DAC, FILE_NON_DIRECTORY_FILE, &copy )))
                 {
-                    status = rename_into( copy, dir, leaf, TRUE );
+                    /* opened again by name in a directory a user may write: only the plain file made above (not a
+                       hard link a user put there in its place), so the attributes and the access list go to it */
+                    status = is_own_file( copy ) ? rename_into( copy, dir, leaf, TRUE ) : STATUS_OBJECT_TYPE_MISMATCH;
                     if (status) delete_by_handle( copy );
                     else
                     {
