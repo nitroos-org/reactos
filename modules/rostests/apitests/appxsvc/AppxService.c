@@ -165,6 +165,42 @@ static void CheckStoreKey(PCWSTR Sub, BOOL UsersRead)
     RegCloseKey(Key);
 }
 
+static void CheckServiceSd(SC_HANDLE Service)
+{
+    BYTE Buffer[2048];
+    DWORD Needed = 0, Rights = 0, Other = 0, i;
+    PSECURITY_DESCRIPTOR Sd = (PSECURITY_DESCRIPTOR)Buffer;
+    PACL Dacl = NULL;
+    BOOL Present = FALSE, Defaulted = FALSE;
+    PSID Iu = NULL, Su = NULL;
+    SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+
+    ok(QueryServiceObjectSecurity(Service, DACL_SECURITY_INFORMATION, Sd, sizeof(Buffer), &Needed),
+       "QueryServiceObjectSecurity: %lu\n", GetLastError());
+    if (!GetSecurityDescriptorDacl(Sd, &Present, &Dacl, &Defaulted) || !Present || !Dacl)
+    {
+        ok(0, "the service has no DACL\n");
+        return;
+    }
+    ok(AllocateAndInitializeSid(&Nt, 1, SECURITY_INTERACTIVE_RID, 0, 0, 0, 0, 0, 0, 0, &Iu), "sid\n");
+    ok(AllocateAndInitializeSid(&Nt, 1, SECURITY_SERVICE_RID, 0, 0, 0, 0, 0, 0, 0, &Su), "sid\n");
+    for (i = 0; i < Dacl->AceCount; i++)
+    {
+        ACCESS_ALLOWED_ACE *Ace;
+        if (!GetAce(Dacl, i, (void **)&Ace) || Ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+        if (EqualSid((PSID)&Ace->SidStart, Iu) || EqualSid((PSID)&Ace->SidStart, Su)) Rights |= Ace->Mask;
+        else if (!IsWellKnownSid((PSID)&Ace->SidStart, WinLocalSystemSid) && !IsWellKnownSid((PSID)&Ace->SidStart, WinBuiltinAdministratorsSid))
+            Other |= Ace->Mask;
+    }
+    /* interactive and service logons may start the service and nothing that controls it; nobody else is given anything */
+    ok((Rights & SERVICE_START) != 0, "interactive and service logons cannot start the service (%lx)\n", Rights);
+    ok((Rights & (SERVICE_STOP | SERVICE_PAUSE_CONTINUE | SERVICE_CHANGE_CONFIG | WRITE_DAC | WRITE_OWNER | DELETE)) == 0,
+       "interactive and service logons may control the service (%lx)\n", Rights);
+    ok(Other == 0, "an entry for someone else: %lx\n", Other);
+    FreeSid(Iu);
+    FreeSid(Su);
+}
+
 START_TEST(AppxService)
 {
     SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), Service;
@@ -181,9 +217,10 @@ START_TEST(AppxService)
 
     ok(Manager != NULL, "OpenSCManager: %lu\n", GetLastError());
     if (!Manager) return;
-    Service = OpenServiceW(Manager, L"AppXSvc", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP);
+    Service = OpenServiceW(Manager, L"AppXSvc", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP | READ_CONTROL);
     ok(Service != NULL, "OpenService(AppXSvc): %lu\n", GetLastError());
     if (!Service) { CloseServiceHandle(Manager); return; }
+    CheckServiceSd(Service);
 
     ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
 
