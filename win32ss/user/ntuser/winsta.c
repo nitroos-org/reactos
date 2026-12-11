@@ -2619,9 +2619,14 @@ NtUserLockWorkStation(VOID)
     pdeskActive = IntGetActiveDesktop();
 
     /* The caller is on the desktop that has the input, or a screen saver runs on its own desktop (which has
-     * the input) and the caller is on the same window station: Windows locks in both cases */
+     * the input) and the caller is on the same window station: Windows locks in both cases. The empty screen
+     * saver (a secure setting without a saver file: winlogon shows the screen saver desktop and no process
+     * runs on it) is the same case; Windows runs no saver then, and LockWorkStation locks (measured: TRUE) */
     if (pti->rpdesk == pdeskActive ||
         (pdeskActive != NULL && ppiScrnSaver != NULL && ppiScrnSaver->rpdeskStartup == pdeskActive &&
+         pti->rpdesk != NULL && pti->rpdesk->rpwinstaParent == pdeskActive->rpwinstaParent) ||
+        (pdeskActive != NULL && pdeskActive->pDeskInfo != NULL &&
+         _wcsicmp(pdeskActive->pDeskInfo->szDesktopName, L"Screen-Saver") == 0 &&
          pti->rpdesk != NULL && pti->rpdesk->rpwinstaParent == pdeskActive->rpwinstaParent))
     {
         ret = UserPostMessage(hwndSAS, WM_LOGONNOTIFY, LN_LOCK_WORKSTATION, 0);
