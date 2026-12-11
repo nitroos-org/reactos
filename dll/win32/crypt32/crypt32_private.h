@@ -531,4 +531,12 @@ enum unix_funcs
 
 #define CRYPT32_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )
 
+#ifdef __REACTOS__
+/* crypt32 loads its strings at process attach. user32 is delay-loaded (a process that cannot
+ * initialise user32, e.g. on a restricted token, must still be able to use crypt32): the
+ * strings come from the resources directly (reactos/loadstr.c). */
+int CRYPT_LoadStringW(HINSTANCE instance, UINT id, LPWSTR buffer, int buflen) DECLSPEC_HIDDEN;
+#define LoadStringW CRYPT_LoadStringW
+#endif
+
 #endif

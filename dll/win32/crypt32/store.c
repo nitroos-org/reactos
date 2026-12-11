@@ -489,7 +489,7 @@ static WINECRYPT_CERTSTORE *CRYPT_SysRegOpenStoreW(HCRYPTPROV hCryptProv,
         if (dwFlags & CERT_STORE_DELETE_FLAG)
             sam = KEY_ALL_ACCESS; /* the delete is the write */
 
-        wsprintfW(storePath, L"%s\\%s", base, storeName);
+        swprintf(storePath, lstrlenW(base) + lstrlenW(storeName) + 2, L"%s\\%s", base, storeName);
         if (dwFlags & CERT_STORE_OPEN_EXISTING_FLAG)
             rc = RegOpenKeyExW(root, storePath, 0, sam, &key);
         else

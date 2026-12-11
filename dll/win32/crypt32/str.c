@@ -503,8 +503,14 @@ BOOL WINAPI CertStrToNameA(DWORD dwCertEncodingType, LPCSTR pszX500,
                     LONG i;
 
                     *ppszError = pszX500;
-                    for (i = 0; i < errorStr - x500; i++)
-                        *ppszError = CharNextA(*ppszError);
+                    for (i = 0; i < errorStr - x500 && **ppszError; i++)
+                    {
+                        /* CharNextA without user32 (delay-loaded): one character of the ANSI code page */
+                        if (IsDBCSLeadByte((BYTE)**ppszError) && (*ppszError)[1])
+                            *ppszError += 2;
+                        else
+                            *ppszError += 1;
+                    }
                 }
                 else
                     *ppszError = NULL;
