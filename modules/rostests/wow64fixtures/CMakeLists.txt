@@ -42,6 +42,11 @@ if(SYSWOW64_GUEST AND NOT TARGET wow64_hello)
     add_importlibs(wow64_procnum msvcrt kernel32)
     add_rostests_file(TARGET wow64_procnum RENAME wow64_procnum.exe)
 
+    # loaded by DynamicTls of the 32-bit kernel32_wow64_apitest (kernel32_tlsdyn.dll)
+    if(NOT TARGET tlsdyn)
+        add_subdirectory(../apitests/kernel32/tlsdyn tlsdyn)
+    endif()
+
     # loaded by Wow64Threads of the 32-bit kernel32_wow64_apitest
     spec2def(wow64_thread.dll ../apitests/kernel32/wow64_thread.spec ADD_IMPORTLIB)
     add_library(wow64_thread MODULE ${K32TESTS}/wow64_thread.c ${CMAKE_CURRENT_BINARY_DIR}/wow64_thread.def)
