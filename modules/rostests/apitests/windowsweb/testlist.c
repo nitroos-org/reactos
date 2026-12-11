@@ -27,6 +27,8 @@ extern void func_HttpClose(void);
 extern void func_UriRelative(void);
 extern void func_HttpLimits(void);
 extern void func_HttpClientIdentity(void);
+extern void func_HttpHostile(void);
+extern void func_HttpHostileCaller(void);
 
 const struct test winetest_testlist[] =
 {
@@ -49,5 +51,7 @@ const struct test winetest_testlist[] =
     { "UriRelative", func_UriRelative },
     { "HttpLimits", func_HttpLimits },
     { "HttpClientIdentity", func_HttpClientIdentity },
+    { "HttpHostile", func_HttpHostile },
+    { "HttpHostileCaller", func_HttpHostileCaller },
     { 0, 0 }
 };

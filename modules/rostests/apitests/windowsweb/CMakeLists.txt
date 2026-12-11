@@ -1,6 +1,7 @@
 list(APPEND SOURCE
     windowsweb.c
     http.c
+    http_review.c
     testlist.c)
 
 add_executable(windowsweb_apitest ${SOURCE})
