@@ -127,11 +127,12 @@ typedef struct _ACMDRVSTREAMHEADER {
   DWORD                fdwDriver;
   DWORD_PTR            dwDriver;
 
-  /* Internal fields for ACM */
+  /* Internal fields for ACM. The caller of the ACM functions passes an ACMSTREAMHEADER, and these fields live in
+   * its dwReservedDriver array: they must end inside it (the array is 15 DWORDs on 64 bit). The pointers are kept
+   * together, ordered so that no padding is needed. */
   DWORD                fdwPrepared;
-  DWORD_PTR            dwPrepared;
-  LPBYTE               pbPreparedSrc;
   DWORD                cbPreparedSrcLength;
+  LPBYTE               pbPreparedSrc;
   LPBYTE               pbPreparedDst;
   DWORD                cbPreparedDstLength;
 } ACMDRVSTREAMHEADER;

@@ -43,6 +43,10 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(msacm);
 
+/* The internal view of a stream header is written over the header the caller passed in: its last field must end
+ * inside that header (padding at the end of the internal view is never written) */
+typedef char acm_internal_header_fits[(FIELD_OFFSET(ACMDRVSTREAMHEADER, cbPreparedDstLength) + sizeof(DWORD) <= sizeof(ACMSTREAMHEADER)) ? 1 : -1];
+
 static PWINE_ACMSTREAM	ACM_GetStream(HACMSTREAM has)
 {
     TRACE("(%p)\n", has);
@@ -336,7 +340,6 @@ MMRESULT WINAPI acmStreamPrepareHeader(HACMSTREAM has, PACMSTREAMHEADER pash,
     padsh->fdwDriver = padsh->dwDriver = 0L;
 
     padsh->fdwPrepared = 0;
-    padsh->dwPrepared = 0;
     padsh->pbPreparedSrc = 0;
     padsh->cbPreparedSrcLength = 0;
     padsh->pbPreparedDst = 0;
@@ -348,14 +351,12 @@ MMRESULT WINAPI acmStreamPrepareHeader(HACMSTREAM has, PACMSTREAMHEADER pash,
 	padsh->fdwStatus &= ~ACMSTREAMHEADER_STATUSF_INQUEUE;
 	padsh->fdwStatus |= ACMSTREAMHEADER_STATUSF_PREPARED;
 	padsh->fdwPrepared = padsh->fdwStatus;
-	padsh->dwPrepared = 0;
 	padsh->pbPreparedSrc = padsh->pbSrc;
 	padsh->cbPreparedSrcLength = padsh->cbSrcLength;
 	padsh->pbPreparedDst = padsh->pbDst;
 	padsh->cbPreparedDstLength = padsh->cbDstLength;
     } else {
 	padsh->fdwPrepared = 0;
-	padsh->dwPrepared = 0;
 	padsh->pbPreparedSrc = 0;
 	padsh->cbPreparedSrcLength = 0;
 	padsh->pbPreparedDst = 0;

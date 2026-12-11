@@ -345,8 +345,8 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_PARSE_ADDR_ERR_TITLE "Проводник ReactOS"
-    IDS_PARSE_ADDR_ERR_TEXT "Проводник ReactOS не может найти '%1'. Проверьте правильность написания и попробуйте снова."
+    IDS_PARSE_ADDR_ERR_TITLE "Проводник NitroOS"
+    IDS_PARSE_ADDR_ERR_TEXT "Проводник NitroOS не может найти '%1'. Проверьте правильность написания и попробуйте снова."
     IDS_INSERTDISK_TITLE "Insert disk"
     IDS_INSERTDISK_TEXT "Please insert a disk into %s."
 END

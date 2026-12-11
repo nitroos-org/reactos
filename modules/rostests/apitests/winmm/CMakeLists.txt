@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    AcmStreamHeader.c
     DriverLoad.c
     LoadUnload.c
     MidiMapperLongMsg.c

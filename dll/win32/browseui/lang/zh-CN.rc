@@ -358,8 +358,8 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_PARSE_ADDR_ERR_TITLE "ReactOS 资源管理器"
-    IDS_PARSE_ADDR_ERR_TEXT "ReactOS 资源管理器找不到“%1”。请检查拼写，然后重试。"
+    IDS_PARSE_ADDR_ERR_TITLE "NitroOS 资源管理器"
+    IDS_PARSE_ADDR_ERR_TEXT "NitroOS 资源管理器找不到“%1”。请检查拼写，然后重试。"
     IDS_INSERTDISK_TITLE "Insert disk"
     IDS_INSERTDISK_TEXT "Please insert a disk into %s."
 END
