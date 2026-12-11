@@ -428,12 +428,24 @@ co_HOOK_CallHookNext( PHOOK Hook,
                       LPARAM lParam,
                       PBOOL pBlocked)
 {
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
     TRACE("Calling Next HOOK %d\n", Hook->HookId);
+
+    /*
+     * CallNextHookEx reaches the hooks after the first one of the chain: the ones that must not run in this process
+     * (set by a process of a lower level, ...) are skipped here as they are at the first dispatch. Hooks of a thread
+     * and the global hooks of the types that are called in other processes; the other global types keep their way.
+     */
+    if (!IntHookMayRunIn(Hook, pti))
+    {
+        if (pBlocked)
+            *pBlocked = TRUE;
+        return 0;
+    }
 
     if (pBlocked)
     {
-        PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-
         if (pti && pti->rpdesk && pti->rpdesk->pDeskInfo &&
             co_HOOK_DebugBlocks(pti, pti->rpdesk, Hook, Hook->HookId, Code, wParam, lParam))
         {
@@ -1546,6 +1558,45 @@ IntHookCrossProcessAllowed(PHOOK Hook, PTHREADINFO ptiInstaller, PTHREADINFO pti
     return IntHookProcessLevel(peHook) >= IntHookProcessLevel(peCur);
 }
 
+/*
+ * TRUE when the procedure of a hook may run in the thread pti, whichever way it is reached (the first hook of a chain,
+ * CallNextHookEx). A global hook: the rules above with the thread that set it. A hook of a thread: its owner is the
+ * hooked thread, the process that set it is the one recorded when it was set; it runs in another process only if that
+ * process was of a level not below this one (measured on Windows: a lower one is accepted, never called).
+ */
+BOOL
+FASTCALL
+IntHookMayRunIn(PHOOK Hook, PTHREADINFO pti)
+{
+    if (!pti || !pti->ppi)
+        return TRUE;
+
+    if (Hook->ptiHooked)
+    {
+        PEPROCESS peCur = pti->ppi->peProcess;
+
+        if (Hook->idInstaller == HandleToUlong(PsGetProcessId(peCur)))
+            return TRUE;
+        return Hook->InstallerLevel >= IntHookProcessLevel(peCur);
+    }
+
+    if (!Hook->head.pti || Hook->head.pti->ppi == pti->ppi)
+        return TRUE;
+
+    switch (Hook->HookId)
+    {
+        case WH_GETMESSAGE:
+        case WH_CALLWNDPROC:
+        case WH_CBT:
+        case WH_SHELL:
+            /* called in the processes of the desktop: the rules of the first dispatch */
+            return IntHookCrossProcessAllowed(Hook, Hook->head.pti, pti, Hook->HookId, TRUE);
+        default:
+            /* the other global types keep their way (low-level and journal hooks run in the installer) */
+            return TRUE;
+    }
+}
+
 /* The global hooks of the desktop for a hook call of the thread pti: the ones of the process that set them run in this
    thread, the other ones (low-level and journal hooks, hooks of other processes) as their types and the rules allow.
    Returns the result of the last one. */
@@ -1787,7 +1838,7 @@ co_HOOK_CallHooks( INT HookId,
              }
              _SEH2_END;
           }
-          if (Hook->head.pti && !IntHookCrossProcessAllowed(Hook, Hook->head.pti, pti, HookId, FALSE))
+          if (!IntHookMayRunIn(Hook, pti))
           {
              /* Set by a process of a lower level than this one: never called here, the chain goes on */
              Blocked = TRUE;
@@ -2244,6 +2295,8 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
 
     Hook->ihmod   = (INT_PTR)Mod; // Module Index from atom table, Do this for now.
     Hook->HookId  = HookId;
+    Hook->idInstaller = HandleToUlong(PsGetCurrentProcessId());
+    Hook->InstallerLevel = IntHookProcessLevel(PsGetCurrentProcess());
     Hook->rpdesk  = ptiHook->rpdesk;
     Hook->phkNext = NULL; /* Dont use as a chain! Use link lists for chaining. */
     Hook->Proc    = HookProc;

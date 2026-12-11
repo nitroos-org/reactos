@@ -290,6 +290,9 @@ typedef struct tagHOOK
     KFIELD(HOOKPROC, Proc); /* Hook function */
     BOOLEAN Ansi; /* Is it an Ansi hook? */
     KUNICODE_STRING ModuleName; /* Module name for global hooks */
+    /* The process that set the hook, as it was then: the owner (head.pti) of a hook of a thread is that thread */
+    ULONG idInstaller;     /* its id */
+    ULONG InstallerLevel;  /* its mandatory level */
 } HOOK, *PHOOK;
 
 typedef struct tagCLIPBOARDDATA
