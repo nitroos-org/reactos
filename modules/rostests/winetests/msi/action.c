@@ -5709,14 +5709,13 @@ error:
 }
 
 #ifdef __REACTOS__
-/* The backups of a crashed install are noted in the registry; the next install deletes them */
+/* The backups of an install that was stopped stay in the protected backup folder at the root of the system drive
+   (C:\\Config.Msi); the next install deletes the ones whose process is gone */
 static void test_rollback_stale_backups(void)
 {
-    static const char journal[] = "Software\\Microsoft\\Windows\\CurrentVersion\\Installer\\RosPendingBackups";
-    char backup[MAX_PATH], data[MAX_PATH + 16], live[MAX_PATH];
-    char other[MAX_PATH];
-    HKEY key;
-    LONG res;
+    static const char sddl[] = "O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+    char cfg[MAX_PATH], backup[MAX_PATH], live[MAX_PATH], other[MAX_PATH];
     UINT r;
 
     if (!is_process_elevated())
@@ -5725,6 +5724,22 @@ static void test_rollback_stale_backups(void)
         return;
     }
 
+    GetSystemWindowsDirectoryA(cfg, sizeof(cfg));
+    strcpy(cfg + 3, "Config.Msi");
+    if (GetFileAttributesA(cfg) != INVALID_FILE_ATTRIBUTES)
+    {
+        skip("%s exists\n", cfg);
+        return;
+    }
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(sddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL) ||
+        !CreateDirectoryA(cfg, &sa))
+    {
+        skip("cannot make %s (%lu)\n", cfg, GetLastError());
+        LocalFree(sa.lpSecurityDescriptor);
+        return;
+    }
+    LocalFree(sa.lpSecurityDescriptor);
+
     CreateDirectoryA("msitest", NULL);
     CreateDirectoryA("msitest\\first", NULL);
     create_file("msitest\\first\\one.txt", 1000);
@@ -5732,50 +5747,29 @@ static void test_rollback_stale_backups(void)
     create_database(msifile, rbc_tables, ARRAY_SIZE(rbc_tables));
     MsiSetInternalUI(INSTALLUILEVEL_NONE, NULL);
 
-    GetCurrentDirectoryA(sizeof(backup), backup);
-    strcat(backup, "\\msitest\\rbf1A2B.tmp");
-    strcpy(live, backup);
-    strcpy(strrchr(live, '\\') + 1, "rbf3C4D.tmp");
-    strcpy(other, backup);
-    strcpy(strrchr(other, '\\') + 1, "keepme.txt");
-    create_file("msitest\\rbf1A2B.tmp", 10); /* of a process that is gone */
-    create_file("msitest\\rbf3C4D.tmp", 10); /* of a running process (this one) */
-    create_file("msitest\\keepme.txt", 10);  /* named by a journal entry, but not a backup name */
-
-    res = RegCreateKeyExA(HKEY_LOCAL_MACHINE, journal, 0, NULL, 0, KEY_SET_VALUE | KEY_QUERY_VALUE | KEY_WOW64_64KEY, NULL, &key, NULL);
-    ok(!res, "got %ld\n", res);
-    if (res) goto error;
-    sprintf(data, "%lu|%s", 0x7ffffff0ul, "x");
-    RegSetValueExA(key, backup, 0, REG_SZ, (BYTE *)data, strlen(data) + 1);
-    sprintf(data, "%lu|%s", GetCurrentProcessId(), "x");
-    RegSetValueExA(key, live, 0, REG_SZ, (BYTE *)data, strlen(data) + 1);
-    sprintf(data, "%lu|%s", 0x7ffffff0ul, "x");
-    RegSetValueExA(key, other, 0, REG_SZ, (BYTE *)data, strlen(data) + 1);
+    sprintf(backup, "%s\\rbf000000010001.tmp", cfg);        /* of a process that is gone */
+    sprintf(live, "%s\\rbf%08lX0001.tmp", cfg, GetCurrentProcessId()); /* of a running process (this one) */
+    sprintf(other, "%s\\keepme.txt", cfg);                  /* no backup name */
+    create_file(backup, 10);
+    create_file(live, 10);
+    create_file(other, 10);
 
     r = MsiInstallProductA(msifile, "REMOVE=ALL");
     if (r == ERROR_INSTALL_PACKAGE_REJECTED)
     {
         skip("Not enough rights to perform tests\n");
-        RegCloseKey(key);
         goto error;
     }
 
     ok(GetFileAttributesA(backup) == INVALID_FILE_ATTRIBUTES, "stale backup not deleted\n");
     ok(GetFileAttributesA(live) != INVALID_FILE_ATTRIBUTES, "backup of a running process deleted\n");
     ok(GetFileAttributesA(other) != INVALID_FILE_ATTRIBUTES, "file that is not a backup deleted\n");
-    res = RegQueryValueExA(key, backup, NULL, NULL, NULL, NULL);
-    ok(res == ERROR_FILE_NOT_FOUND, "journal entry left, got %ld\n", res);
-    res = RegQueryValueExA(key, live, NULL, NULL, NULL, NULL);
-    ok(!res, "journal entry of a running process removed, got %ld\n", res);
-    RegDeleteValueA(key, live);
-    RegDeleteValueA(key, other);
-    RegDeleteValueA(key, backup);
-    RegCloseKey(key);
 
 error:
-    DeleteFileA("msitest\\rbf1A2B.tmp");
-    DeleteFileA("msitest\\rbf3C4D.tmp");
-    DeleteFileA("msitest\\keepme.txt");
+    DeleteFileA(backup);
+    DeleteFileA(live);
+    DeleteFileA(other);
+    RemoveDirectoryA(cfg);
     rollback_cleanup();
 }
 #endif

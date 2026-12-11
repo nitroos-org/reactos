@@ -46,6 +46,8 @@
 #include "winreg.h"
 #include "shlwapi.h"
 #include "patchapi.h"
+#include "aclapi.h"
+#include "sddl.h"
 #include "wine/debug.h"
 #ifdef __REACTOS__
 #include <ndk/iofuncs.h>
@@ -133,6 +135,8 @@ struct rollback_entry
     BYTE *data;
     DWORD data_size;
     BOOL had_value;
+    BOOL in_config;         /* ROLLBACK_FILE_REPLACED: the backup is a name in the protected backup folder */
+    DWORD attrs;            /* in_config: the attributes the file had */
 };
 
 /* The undo and the clean-up of stale backups act in directories that a user may be able to change (an install target
@@ -436,6 +440,394 @@ static BOOL is_backup_name( const WCHAR *path )
     return len > 7 && len <= 12 && !wcsnicmp( name, L"rbf", 3 ) && !wcsicmp( name + len - 4, L".tmp" );
 }
 
+
+/* ---- The protected folder that holds the backups of replaced files (as Windows keeps them in C:\Config.Msi) ----
+   A backup lives in a folder that only SYSTEM and Administrators own and can open (a folder of that name that is
+   not like that is never used, and never deleted or changed: another one is made), is made by handle from the
+   file that is opened without following a reparse point, and is given back from the folder by handle too. So a
+   user who can change the install directory cannot read, replace or redirect a backup. A caller that is not an
+   administrator (a per-user install that runs as the user, no more privileged than the one who controls the
+   directories) cannot make such a folder and keeps its backups next to the file as before. */
+static const WCHAR config_msi_name[] = L"Config.Msi";
+
+static BOOL is_privileged_caller( void )
+{
+    SID_IDENTIFIER_AUTHORITY nt = { SECURITY_NT_AUTHORITY };
+    PSID admins = NULL;
+    BOOL member = FALSE;
+
+    if (AllocateAndInitializeSid( &nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0,
+                                  &admins ))
+    {
+        if (!CheckTokenMembership( NULL, admins, &member )) member = FALSE;
+        FreeSid( admins );
+    }
+    return member;
+}
+
+static BOOL sid_is_trusted( PSID sid )
+{
+    return IsWellKnownSid( sid, WinLocalSystemSid ) || IsWellKnownSid( sid, WinBuiltinAdministratorsSid );
+}
+
+/* The system drive root, "X:\" */
+static BOOL get_system_root( WCHAR *root )
+{
+    WCHAR dir[MAX_PATH];
+
+    if (!GetSystemWindowsDirectoryW( dir, ARRAY_SIZE(dir) ) || dir[1] != ':') return FALSE;
+    root[0] = dir[0];
+    root[1] = ':';
+    root[2] = '\\';
+    root[3] = 0;
+    return TRUE;
+}
+
+/* A volume without access control lists cannot protect the folder; there is nobody to protect it from either */
+static BOOL root_has_acls( const WCHAR *root )
+{
+    DWORD flags = 0;
+
+    return !GetVolumeInformationW( root, NULL, 0, NULL, NULL, &flags, NULL, 0 ) || (flags & FILE_PERSISTENT_ACLS);
+}
+
+/* Owned by SYSTEM or the Administrators, and nobody else is granted anything but reading the attributes */
+static BOOL folder_is_protected( HANDLE h )
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PSID owner = NULL;
+    ACL *dacl = NULL;
+    BOOL ok;
+    DWORD i;
+
+    if (GetSecurityInfo( h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, NULL,
+                         &dacl, NULL, &sd ))
+        return FALSE;
+    ok = owner && sid_is_trusted( owner ) && dacl;
+    for (i = 0; ok && i < dacl->AceCount; i++)
+    {
+        ACCESS_ALLOWED_ACE *ace;
+
+        if (!GetAce( dacl, i, (void **)&ace )) { ok = FALSE; break; }
+        switch (ace->Header.AceType)
+        {
+        case ACCESS_ALLOWED_ACE_TYPE:
+            if ((ace->Mask & ~(SYNCHRONIZE | READ_CONTROL | FILE_READ_ATTRIBUTES)) && !sid_is_trusted( (PSID)&ace->SidStart ))
+                ok = FALSE;
+            break;
+        case ACCESS_DENIED_ACE_TYPE:
+            break;
+        default: /* any other kind of grant is not understood */
+            if (ace->Header.AceType < ACCESS_MAX_MS_V2_ACE_TYPE) break;
+            ok = FALSE;
+        }
+    }
+    LocalFree( sd );
+    return ok;
+}
+
+/* A folder that exists, as a directory that is not a reparse point and is protected, opened by handle */
+static HANDLE open_config_dir_path( const WCHAR *path, ACCESS_MASK access )
+{
+    BY_HANDLE_FILE_INFORMATION info;
+    WCHAR root[4];
+    HANDLE h;
+
+    h = CreateFileW( path, access | FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | READ_CONTROL |
+                     FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL );
+    if (h == INVALID_HANDLE_VALUE) return h;
+    if (!GetFileInformationByHandle( h, &info ) || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        (get_system_root( root ) && root_has_acls( root ) && !folder_is_protected( h )))
+    {
+        WARN("%s is not a protected folder: not used\n", debugstr_w(path));
+        CloseHandle( h );
+        SetLastError( ERROR_ACCESS_DENIED );
+        return INVALID_HANDLE_VALUE;
+    }
+    return h;
+}
+
+/* Make the folder, protected from the start; fails when something of that name is there */
+static HANDLE create_config_dir( const WCHAR *path, DWORD *error )
+{
+    static const WCHAR sddl[] = L"O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+    WCHAR root[4];
+    HANDLE h;
+    BOOL ok;
+
+    if (!get_system_root( root )) { *error = ERROR_PATH_NOT_FOUND; return INVALID_HANDLE_VALUE; }
+    if (root_has_acls( root ) &&
+        !ConvertStringSecurityDescriptorToSecurityDescriptorW( sddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL ))
+    {
+        *error = GetLastError();
+        return INVALID_HANDLE_VALUE;
+    }
+    ok = CreateDirectoryW( path, sa.lpSecurityDescriptor ? &sa : NULL );
+    *error = GetLastError();
+    LocalFree( sa.lpSecurityDescriptor );
+    if (!ok) return INVALID_HANDLE_VALUE;
+    if ((h = open_config_dir_path( path, 0 )) == INVALID_HANDLE_VALUE)
+    {
+        *error = GetLastError();
+        RemoveDirectoryW( path ); /* not what was asked for (no owner given, for instance) */
+    }
+    return h;
+}
+
+/* The backup folder of this install, opened and checked; made when create is set. A folder called Config.Msi that
+   is not protected is left alone and another name is made. */
+static LONG counter, backup_counter;
+
+static HANDLE get_backup_dir( MSIPACKAGE *package, BOOL create, DWORD *error )
+{
+    WCHAR root[4], path[MAX_PATH];
+    HANDLE h;
+    DWORD err = ERROR_SUCCESS;
+    int i;
+
+    if (error) *error = ERROR_SUCCESS;
+    if (package->rollback_dir) return open_config_dir_path( package->rollback_dir, 0 );
+    if (!get_system_root( root )) return INVALID_HANDLE_VALUE;
+    swprintf( path, ARRAY_SIZE(path), L"%s%s", root, config_msi_name );
+    if (!create) return open_config_dir_path( path, 0 );
+    for (i = 0; i < 9; i++)
+    {
+        if (i)
+        {
+            LARGE_INTEGER t;
+
+            QueryPerformanceCounter( &t );
+            swprintf( path, ARRAY_SIZE(path), L"%s%s.%08lX", root, config_msi_name,
+                      (DWORD)(t.LowPart ^ (GetCurrentProcessId() << 7) ^ (InterlockedIncrement( &counter ) * 0x9e3779b1u)) );
+        }
+        if ((h = create_config_dir( path, &err )) != INVALID_HANDLE_VALUE) break;
+        /* there already: use it when it is a protected one (left by a stopped install, or of another install) */
+        if (!i && err == ERROR_ALREADY_EXISTS && (h = open_config_dir_path( path, 0 )) != INVALID_HANDLE_VALUE) break;
+        if (err != ERROR_ALREADY_EXISTS) break; /* the caller cannot make such a folder */
+    }
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        if (error) *error = err;
+        return h;
+    }
+    package->rollback_dir = wcsdup( path );
+    return h;
+}
+
+enum backup_result { BACKUP_DONE, BACKUP_FAILED, BACKUP_LEGACY };
+
+/* Copy the file to a new file in the backup folder: the file is opened relative to its directory without following
+   a reparse point, and the copy is made by handle */
+static enum backup_result backup_in_config( MSIPACKAGE *package, const WCHAR *path, WCHAR **backup_name, DWORD *attrs )
+{
+    FILE_BASIC_INFORMATION basic;
+    UNICODE_STRING uname;
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io;
+    HANDLE cfg, dir, src, out;
+    const WCHAR *leaf;
+    WCHAR name[32];
+    NTSTATUS status;
+    DWORD err, got, put;
+    BOOL ok = TRUE;
+    BYTE *buf;
+
+    *backup_name = NULL;
+    if ((cfg = get_backup_dir( package, TRUE, &err )) == INVALID_HANDLE_VALUE)
+    {
+        if (!is_privileged_caller()) return BACKUP_LEGACY;
+        WARN("no protected folder for the backups (%lu): %s not backed up\n", err, debugstr_w(path));
+        return BACKUP_FAILED;
+    }
+    if ((dir = open_parent_dir( package, path, &leaf )) == INVALID_HANDLE_VALUE)
+    {
+        CloseHandle( cfg );
+        return BACKUP_FAILED;
+    }
+    status = open_in_dir( dir, leaf, FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_NON_DIRECTORY_FILE, &src );
+    CloseHandle( dir );
+    if (status)
+    {
+        CloseHandle( cfg );
+        return BACKUP_FAILED;
+    }
+    if (NtQueryInformationFile( src, &io, &basic, sizeof(basic), FileBasicInformation ) ||
+        (basic.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || !(buf = malloc( 65536 )))
+    {
+        NtClose( src );
+        CloseHandle( cfg );
+        return BACKUP_FAILED;
+    }
+    *attrs = basic.FileAttributes;
+    swprintf( name, ARRAY_SIZE(name), L"rbf%08lX%04lX.tmp", GetCurrentProcessId(),
+              (DWORD)InterlockedIncrement( &backup_counter ) & 0xffff );
+    RtlInitUnicodeString( &uname, name );
+    InitializeObjectAttributes( &attr, &uname, OBJ_CASE_INSENSITIVE, cfg, NULL );
+    status = NtCreateFile( &out, GENERIC_WRITE | DELETE | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, &attr, &io, NULL,
+                           FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM, 0, FILE_CREATE,
+                           FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT |
+                           FILE_SEQUENTIAL_ONLY, NULL, 0 );
+    if (!status)
+    {
+        while (ok && (ok = ReadFile( src, buf, 65536, &got, NULL )) && got)
+            ok = WriteFile( out, buf, got, &put, NULL ) && put == got;
+        if (ok)
+        {
+            /* the times of the file, the attributes of the backup stay hidden and system */
+            basic.FileAttributes = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+            NtSetInformationFile( out, &io, &basic, sizeof(basic), FileBasicInformation );
+        }
+        else
+            delete_by_handle( out );
+        NtClose( out );
+    }
+    else ok = FALSE;
+    free( buf );
+    NtClose( src );
+    CloseHandle( cfg );
+    if (!ok) return BACKUP_FAILED;
+    *backup_name = wcsdup( name );
+    return *backup_name ? BACKUP_DONE : BACKUP_FAILED;
+}
+
+/* The file that was replaced goes back from the backup folder under the file's name (undo) or the backup is deleted
+   (success) */
+static void rollback_finish_config_backup( MSIPACKAGE *package, const struct rollback_entry *e, BOOL undo )
+{
+    FILE_BASIC_INFORMATION basic;
+    IO_STATUS_BLOCK io;
+    HANDLE cfg, dir, backup, target;
+    const WCHAR *leaf;
+    NTSTATUS status;
+
+    if ((cfg = get_backup_dir( package, FALSE, NULL )) == INVALID_HANDLE_VALUE) return;
+    if (!undo)
+    {
+        delete_own_file( cfg, e->backup );
+        CloseHandle( cfg );
+        return;
+    }
+    if ((dir = open_recorded_dir( package, e->path, &e->dir, &leaf )) == INVALID_HANDLE_VALUE)
+    {
+        delete_own_file( cfg, e->backup );
+        CloseHandle( cfg );
+        return;
+    }
+    TRACE("rollback: restoring %s\n", debugstr_w(e->path));
+    status = open_in_dir( cfg, e->backup, DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                          FILE_NON_DIRECTORY_FILE, &backup );
+    if (!status)
+    {
+        if (!is_own_file( backup )) status = STATUS_OBJECT_TYPE_MISMATCH;
+        /* what is under the name now is a file (the one the install wrote) and not a directory or a reparse point */
+        else if (!open_in_dir( dir, leaf, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, 0, &target ))
+        {
+            if (NtQueryInformationFile( target, &io, &basic, sizeof(basic), FileBasicInformation ) ||
+                (basic.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+                status = STATUS_OBJECT_TYPE_MISMATCH;
+            else if (is_own_file( target ))
+                set_normal_attributes( target );
+            NtClose( target );
+        }
+        if (!status)
+        {
+            status = rename_into( backup, dir, leaf, TRUE );
+            if (status == STATUS_NOT_SAME_DEVICE)
+            {
+                /* the file is on another volume: a copy next to it, then under its name */
+                WCHAR tmp[32];
+                HANDLE copy;
+
+                swprintf( tmp, ARRAY_SIZE(tmp), L"~rbk%08lX.tmp", GetCurrentProcessId() );
+                status = copy_back( backup, dir, tmp );
+                if (!status && !(status = open_in_dir( dir, tmp, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                                                       FILE_NON_DIRECTORY_FILE, &copy )))
+                {
+                    status = rename_into( copy, dir, leaf, TRUE );
+                    if (status) delete_by_handle( copy );
+                    else
+                    {
+                        FILE_BASIC_INFORMATION restore;
+
+                        memset( &restore, 0, sizeof(restore) );
+                        restore.FileAttributes = e->attrs ? e->attrs : FILE_ATTRIBUTE_NORMAL;
+                        NtSetInformationFile( copy, &io, &restore, sizeof(restore), FileBasicInformation );
+                    }
+                    NtClose( copy );
+                }
+                if (!status) delete_own_file( cfg, e->backup );
+            }
+            else if (!status)
+            {
+                /* the attributes the file had, in place of hidden and system */
+                memset( &basic, 0, sizeof(basic) );
+                basic.FileAttributes = e->attrs ? e->attrs : FILE_ATTRIBUTE_NORMAL;
+                NtSetInformationFile( backup, &io, &basic, sizeof(basic), FileBasicInformation );
+            }
+        }
+        NtClose( backup );
+    }
+    if (status) WARN("failed to restore %s (0x%08lx)\n", debugstr_w(e->path), status);
+    CloseHandle( dir );
+    CloseHandle( cfg );
+}
+
+/* The folder is not needed any more: removed when it is empty (another install may have files in it) */
+static void backup_dir_release( MSIPACKAGE *package )
+{
+    HANDLE h;
+
+    if (!package->rollback_dir) return;
+    if ((h = open_config_dir_path( package->rollback_dir, DELETE )) != INVALID_HANDLE_VALUE)
+    {
+        delete_by_handle( h );
+        CloseHandle( h );
+    }
+    free( package->rollback_dir );
+    package->rollback_dir = NULL;
+}
+
+/* Install start: the backups of an install that was stopped (its process is gone) in the protected folder */
+static void cleanup_stale_config( MSIPACKAGE *package )
+{
+    WIN32_FIND_DATAW fd;
+    WCHAR root[4], pattern[MAX_PATH];
+    HANDLE cfg, find;
+
+    if (!get_system_root( root )) return;
+    if ((cfg = get_backup_dir( package, FALSE, NULL )) == INVALID_HANDLE_VALUE) return;
+    swprintf( pattern, ARRAY_SIZE(pattern), L"%s%s\\rbf*.tmp", root, config_msi_name );
+    if ((find = FindFirstFileW( pattern, &fd )) != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            WCHAR digits[9], *end;
+            DWORD pid;
+
+            /* "rbf", the process id (8 hex digits), a number (4 hex digits), ".tmp" */
+            if (wcslen( fd.cFileName ) != 19) continue;
+            memcpy( digits, fd.cFileName + 3, 8 * sizeof(WCHAR) );
+            digits[8] = 0;
+            pid = wcstoul( digits, &end, 16 );
+            if (*end || is_process_running( pid )) continue;
+            TRACE("deleting stale backup %s\n", debugstr_w(fd.cFileName));
+            delete_own_file( cfg, fd.cFileName );
+        } while (FindNextFileW( find, &fd ));
+        FindClose( find );
+    }
+    CloseHandle( cfg );
+    /* nothing of anybody left: the folder goes */
+    swprintf( pattern, ARRAY_SIZE(pattern), L"%s%s", root, config_msi_name );
+    if ((cfg = open_config_dir_path( pattern, DELETE )) != INVALID_HANDLE_VALUE)
+    {
+        delete_by_handle( cfg ); /* fails when something is in it */
+        CloseHandle( cfg );
+    }
+}
+
 /* Install start: delete the backups a crashed install left behind. */
 void msi_rollback_cleanup_stale( MSIPACKAGE *package )
 {
@@ -444,6 +836,12 @@ void msi_rollback_cleanup_stale( MSIPACKAGE *package )
     DWORD index, name_len, data_len, type;
     int i;
 
+    if (is_privileged_caller())
+    {
+        /* the journal is a key that a user may be able to write: a privileged install does not read it */
+        cleanup_stale_config( package );
+        return;
+    }
     if (!(name = malloc( 32768 * sizeof(WCHAR) ))) return;
     if (!(data = malloc( 32768 * sizeof(WCHAR) )))
     {
@@ -533,6 +931,42 @@ void msi_rollback_record_file( MSIPACKAGE *package, const WCHAR *path )
     }
     if (attrs & FILE_ATTRIBUTE_DIRECTORY) return;
 
+    {
+        WCHAR *name = NULL;
+        DWORD orig_attrs = 0;
+        enum backup_result result = backup_in_config( package, path, &name, &orig_attrs );
+
+        if (result == BACKUP_DONE)
+        {
+            struct rollback_entry *e = rollback_add( package, ROLLBACK_FILE_REPLACED, path, name );
+
+            TRACE("backed up %s as %s in the backup folder\n", debugstr_w(path), debugstr_w(name));
+            if (e)
+            {
+                e->in_config = TRUE;
+                e->attrs = orig_attrs;
+                record_parent_dir( package, path, &e->dir );
+            }
+            else
+            {
+                HANDLE cfg = get_backup_dir( package, FALSE, NULL );
+
+                if (cfg != INVALID_HANDLE_VALUE)
+                {
+                    delete_own_file( cfg, name );
+                    CloseHandle( cfg );
+                }
+                free( name );
+            }
+            return;
+        }
+        if (result == BACKUP_FAILED)
+        {
+            WARN("no backup of %s (%lu)\n", debugstr_w(path), GetLastError());
+            return;
+        }
+    }
+    /* a caller that is not an administrator makes no protected folder: its backup is next to the file */
     if (!(dir = wcsdup( path ))) return;
     if ((p = wcsrchr( dir, '\\' ))) *p = 0;
     if ((backup = malloc( (wcslen( dir ) + 16) * sizeof(WCHAR) )))
@@ -814,6 +1248,11 @@ void msi_rollback_finish( MSIPACKAGE *package, BOOL undo )
             if (undo) rollback_undo_created( package, e );
             break;
         case ROLLBACK_FILE_REPLACED:
+            if (e->in_config)
+            {
+                rollback_finish_config_backup( package, e, undo );
+                break;
+            }
             rollback_finish_replaced( package, e, undo );
             journal_remove( e->backup );
             break;
@@ -836,6 +1275,7 @@ void msi_rollback_finish( MSIPACKAGE *package, BOOL undo )
         free( e->data );
         free( e );
     }
+    backup_dir_release( package );
 }
 
 BOOL msi_remove_directory( MSIPACKAGE *package, const WCHAR *path )

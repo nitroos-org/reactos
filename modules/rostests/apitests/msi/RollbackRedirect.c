@@ -9,10 +9,13 @@
  * A package installs a.txt (new) and b.txt (replacing an older b.txt) into a target directory, moves m.txt into it
  * (MoveFile table), and then a deferred EXE action fails, so the installation is rolled back.
  * - Plain failure: the rollback restores the old b.txt, deletes a.txt, moves m.txt back and leaves no backup copy.
- * - The failing action first moves the backup copies to another directory ("victim"), replaces the target directory
- *   with a junction to the victim directory and then fails: the rollback must not delete or replace anything in the
- *   victim directory (a user who can write the target directory must not be able to send the installer's file
- *   operations elsewhere).
+ * - The failing action replaces the target directory with a junction to another directory ("victim") and then fails:
+ *   the rollback must not delete or replace anything in the victim directory (a user who can write the target
+ *   directory must not be able to send the installer's file operations elsewhere).
+ * - The backups are kept in a folder at the root of the system drive (Config.Msi) that only SYSTEM and the
+ *   Administrators own and can open: a probe program that the failing action runs reads its owner and access list and
+ *   what a standard user can do in it. A folder of that name that a standard user made (or a junction) is not used, nor
+ *   changed. The backups of an installation that was stopped are deleted by the next one.
  */
 
 #include <apitest.h>
@@ -23,14 +26,17 @@
 #include <msidefs.h>
 #include <msiquery.h>
 #include <strsafe.h>
+#include <aclapi.h>
+#include <sddl.h>
 
 #define CONTENT_A L"new-a, the file the package creates"
 #define CONTENT_B L"new-b, the file that replaces the older one"
 
 static WCHAR g_base[MAX_PATH], g_pkgdir[MAX_PATH], g_target[MAX_PATH], g_victim[MAX_PATH], g_mvsrc[MAX_PATH];
-static WCHAR g_stale[MAX_PATH], g_jdir[MAX_PATH], g_cmd[MAX_PATH];
+static WCHAR g_cmd[MAX_PATH];
 
-static const WCHAR g_journal[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Installer\\RosPendingBackups";
+static const WCHAR g_password[] = L"Rb#Journal1pw";
+static WCHAR g_cfg[MAX_PATH], g_exe[MAX_PATH];
 
 static BOOL RunQuery(MSIHANDLE hDatabase, LPCWSTR pszQuery, MSIHANDLE hRecord)
 {
@@ -134,15 +140,14 @@ static void CleanUp(void)
     RemoveDirectoryW(g_victim);
     EmptyDir(g_mvsrc);
     RemoveDirectoryW(g_mvsrc);
-    RemoveDirectoryW(g_jdir); /* a junction */
-    EmptyDir(g_stale);
-    RemoveDirectoryW(g_stale);
     StringCchPrintfW(szSrc, ARRAYSIZE(szSrc), L"%s\\src", g_pkgdir);
     EmptyDir(szSrc);
     RemoveDirectoryW(szSrc);
     StringCchPrintfW(szPkg, ARRAYSIZE(szPkg), L"%s\\rb.msi", g_pkgdir);
     DeleteFileW(szPkg);
     RemoveDirectoryW(g_pkgdir);
+    StringCchPrintfW(szPkg, ARRAYSIZE(szPkg), L"%s\\probe.txt", g_base);
+    DeleteFileW(szPkg);
     RemoveDirectoryW(g_base);
 }
 
@@ -337,63 +342,212 @@ typedef struct
 typedef DWORD (WINAPI *PFN_NETUSERADD)(LPCWSTR, DWORD, LPBYTE, LPDWORD);
 typedef DWORD (WINAPI *PFN_NETUSERDEL)(LPCWSTR, LPCWSTR);
 
-/* A standard user may not write the journal of backups (the clean-up of the next installation trusts its names) */
-static void TestJournalAccess(void)
+static BOOL AddTestUser(LPCWSTR pszUser)
 {
-    static const WCHAR szPassword[] = L"Rb#Journal1pw";
     HMODULE hNetapi = LoadLibraryW(L"netapi32.dll");
     PFN_NETUSERADD pNetUserAdd = hNetapi ? (PFN_NETUSERADD)GetProcAddress(hNetapi, "NetUserAdd") : NULL;
-    PFN_NETUSERDEL pNetUserDel = hNetapi ? (PFN_NETUSERDEL)GetProcAddress(hNetapi, "NetUserDel") : NULL;
     TEST_USER_INFO_1 ui;
-    WCHAR szUser[32];
-    HANDLE hToken;
-    HKEY hKey;
     DWORD dwErr;
-    LONG lr;
 
-    if (!pNetUserAdd || !pNetUserDel)
-    {
-        skip("journal access: no NetUserAdd\n");
-        return;
-    }
-    /* the key exists (an installation made it) */
-    lr = RegCreateKeyExW(HKEY_LOCAL_MACHINE, g_journal, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &hKey, NULL);
-    ok(lr == ERROR_SUCCESS, "journal access: RegCreateKeyExW %ld\n", lr);
-    if (lr == ERROR_SUCCESS)
-        RegCloseKey(hKey);
-
-    StringCchPrintfW(szUser, ARRAYSIZE(szUser), L"rbjrnl%lu", GetCurrentProcessId() % 100000);
+    if (!pNetUserAdd)
+        return FALSE;
     memset(&ui, 0, sizeof(ui));
-    ui.usri1_name = szUser;
-    ui.usri1_password = (LPWSTR)szPassword;
+    ui.usri1_name = (LPWSTR)pszUser;
+    ui.usri1_password = (LPWSTR)g_password;
     ui.usri1_priv = 1; /* USER_PRIV_USER */
     ui.usri1_flags = 0x0001 | 0x10000; /* UF_SCRIPT | UF_DONT_EXPIRE_PASSWD */
     dwErr = pNetUserAdd(NULL, 1, (LPBYTE)&ui, NULL);
-    ok(dwErr == 0, "journal access: NetUserAdd %lu\n", dwErr);
-    if (dwErr)
-        return;
-    if (LogonUserW(szUser, (LPWSTR)L".", (LPWSTR)szPassword, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &hToken))
+    ok(dwErr == 0, "NetUserAdd %lu\n", dwErr);
+    return dwErr == 0;
+}
+
+static void DelTestUser(LPCWSTR pszUser)
+{
+    HMODULE hNetapi = LoadLibraryW(L"netapi32.dll");
+    PFN_NETUSERDEL pNetUserDel = hNetapi ? (PFN_NETUSERDEL)GetProcAddress(hNetapi, "NetUserDel") : NULL;
+
+    if (pNetUserDel)
+        pNetUserDel(NULL, pszUser);
+}
+
+/* Becomes the user (standard user) for the calls that follow; RevertToSelf ends it */
+static BOOL BecomeUser(LPCWSTR pszUser, HANDLE *phToken)
+{
+    if (!LogonUserW((LPWSTR)pszUser, (LPWSTR)L".", (LPWSTR)g_password, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, phToken))
+        return FALSE;
+    if (!ImpersonateLoggedOnUser(*phToken))
     {
-        if (ImpersonateLoggedOnUser(hToken))
+        CloseHandle(*phToken);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* The text of a file, up to 4000 characters, "" when there is none */
+static void ReadLarge(LPCWSTR pszPath, WCHAR *pszText, DWORD cchText)
+{
+    char buf[4001];
+    DWORD cb = 0;
+    HANDLE hFile;
+
+    pszText[0] = UNICODE_NULL;
+    hFile = CreateFileW(pszPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return;
+    if (!ReadFile(hFile, buf, sizeof(buf) - 1, &cb, NULL))
+        cb = 0;
+    CloseHandle(hFile);
+    buf[cb] = 0;
+    MultiByteToWideChar(CP_ACP, 0, buf, -1, pszText, cchText);
+}
+
+static void ForgetFolder(LPCWSTR pszDir)
+{
+    EmptyDir(pszDir);
+    RemoveDirectoryW(pszDir); /* the folder, or a junction */
+}
+
+/* The words of a command line, in place ("a b" is one word); returns how many */
+static int SplitCommandLine(WCHAR *psz, WCHAR **argv, int cMax)
+{
+    int n = 0;
+
+    while (*psz && n < cMax)
+    {
+        while (*psz == L' ')
+            psz++;
+        if (!*psz)
+            break;
+        if (*psz == L'"')
         {
-            lr = RegOpenKeyExW(HKEY_LOCAL_MACHINE, g_journal, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &hKey);
-            ok(lr == ERROR_ACCESS_DENIED, "journal access: a standard user opens the journal to write: %ld\n", lr);
-            if (lr == ERROR_SUCCESS)
-                RegCloseKey(hKey);
-            lr = RegCreateKeyExW(HKEY_LOCAL_MACHINE, g_journal, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL,
-                                 &hKey, NULL);
-            ok(lr == ERROR_ACCESS_DENIED, "journal access: a standard user creates or opens the journal to write: %ld\n", lr);
-            if (lr == ERROR_SUCCESS)
-                RegCloseKey(hKey);
-            RevertToSelf();
+            argv[n++] = ++psz;
+            while (*psz && *psz != L'"')
+                psz++;
         }
         else
-            ok(0, "journal access: ImpersonateLoggedOnUser %lu\n", GetLastError());
-        CloseHandle(hToken);
+        {
+            argv[n++] = psz;
+            while (*psz && *psz != L' ')
+                psz++;
+        }
+        if (*psz)
+            *psz++ = 0;
+    }
+    return n;
+}
+
+/* The probe: run by the failing action while the backups exist (named in the package's custom action, then exits with
+   1, so the installation is rolled back). argv: test name, result file, standard user's name. What it finds is in the
+   result file, one "key=value" per line. */
+START_TEST(RollbackBackupProbe)
+{
+    WCHAR *argv[8];
+    WCHAR szOut[MAX_PATH], szUser[64], szCfg[MAX_PATH], szPat[MAX_PATH], szFile[MAX_PATH], szSd[512] = L"";
+    WCHAR szLine[1024];
+    WIN32_FIND_DATAW fd;
+    HANDLE hOut, hFind, hToken;
+    PSECURITY_DESCRIPTOR pSd = NULL;
+    LPWSTR pszSd = NULL;
+    DWORD cb, dwAttr, dwErr;
+    WCHAR szCmdLine[3 * MAX_PATH];
+    int argc;
+
+    StringCchCopyW(szCmdLine, ARRAYSIZE(szCmdLine), GetCommandLineW());
+    argc = SplitCommandLine(szCmdLine, argv, ARRAYSIZE(argv));
+    if (argc < 3)
+        ExitProcess(1);
+    StringCchCopyW(szOut, ARRAYSIZE(szOut), argv[2]);
+    szUser[0] = 0;
+    if (argc > 3)
+        StringCchCopyW(szUser, ARRAYSIZE(szUser), argv[3]);
+    hOut = CreateFileW(szOut, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hOut == INVALID_HANDLE_VALUE)
+        ExitProcess(1);
+#define PUT(...) do { char _b[1200]; int _n; StringCchPrintfW(szLine, ARRAYSIZE(szLine), __VA_ARGS__); \
+    _n = WideCharToMultiByte(CP_ACP, 0, szLine, -1, _b, sizeof(_b), NULL, NULL) - 1; \
+    if (_n > 0) WriteFile(hOut, _b, _n, &cb, NULL); } while (0)
+
+    GetSystemWindowsDirectoryW(szCfg, ARRAYSIZE(szCfg));
+    szCfg[3] = 0;
+    StringCchCatW(szCfg, ARRAYSIZE(szCfg), L"Config.Msi");
+    dwAttr = GetFileAttributesW(szCfg);
+    PUT(L"folder=%s\n", dwAttr == INVALID_FILE_ATTRIBUTES ? L"none" : (dwAttr & FILE_ATTRIBUTE_REPARSE_POINT) ? L"reparse" :
+        (dwAttr & FILE_ATTRIBUTE_DIRECTORY) ? L"directory" : L"file");
+    if (GetNamedSecurityInfoW(szCfg, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                              NULL, NULL, NULL, NULL, &pSd) == ERROR_SUCCESS)
+    {
+        if (ConvertSecurityDescriptorToStringSecurityDescriptorW(pSd, SDDL_REVISION_1,
+                                                                 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                                                                 &pszSd, NULL))
+        {
+            StringCchCopyW(szSd, ARRAYSIZE(szSd), pszSd);
+            LocalFree(pszSd);
+        }
+        LocalFree(pSd);
+    }
+    PUT(L"security=%s\n", szSd);
+
+    StringCchPrintfW(szPat, ARRAYSIZE(szPat), L"%s\\rbf*.tmp", szCfg);
+    hFind = FindFirstFileW(szPat, &fd);
+    szFile[0] = 0;
+    if (hFind != INVALID_HANDLE_VALUE)
+    {
+        int n = 0;
+
+        do
+        {
+            if (!n)
+                StringCchPrintfW(szFile, ARRAYSIZE(szFile), L"%s\\%s", szCfg, fd.cFileName);
+            n++;
+            PUT(L"backup=%s attrs=%lx size=%lu\n", fd.cFileName, fd.dwFileAttributes, fd.nFileSizeLow);
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+        PUT(L"backups=%d\n", n);
     }
     else
-        ok(0, "journal access: LogonUserW %lu\n", GetLastError());
-    pNetUserDel(NULL, szUser);
+        PUT(L"backups=0\n");
+    if (szFile[0])
+    {
+        WCHAR szText[128];
+
+        ReadLarge(szFile, szText, ARRAYSIZE(szText));
+        PUT(L"content=%s\n", szText);
+    }
+
+    /* what a standard user can do in the folder */
+    if (szUser[0] && szFile[0] && BecomeUser(szUser, &hToken))
+    {
+        HANDLE h;
+        WCHAR szNew[MAX_PATH], szMoved[MAX_PATH];
+
+        StringCchPrintfW(szNew, ARRAYSIZE(szNew), L"%s\\user.txt", szCfg);
+        StringCchPrintfW(szMoved, ARRAYSIZE(szMoved), L"%s.moved", szCfg);
+        h = CreateFileW(szFile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        dwErr = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        PUT(L"user_read=%lu\n", dwErr);
+        h = CreateFileW(szFile, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        dwErr = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        PUT(L"user_write=%lu\n", dwErr);
+        h = CreateFileW(szNew, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+        dwErr = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); DeleteFileW(szNew); }
+        PUT(L"user_create=%lu\n", dwErr);
+        dwErr = DeleteFileW(szFile) ? 0 : GetLastError();
+        PUT(L"user_delete=%lu\n", dwErr);
+        dwErr = MoveFileW(szCfg, szMoved) ? 0 : GetLastError();
+        if (!dwErr) MoveFileW(szMoved, szCfg);
+        PUT(L"user_rename=%lu\n", dwErr);
+        hFind = FindFirstFileW(szPat, &fd);
+        dwErr = hFind == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        if (hFind != INVALID_HANDLE_VALUE) FindClose(hFind);
+        PUT(L"user_list=%lu\n", dwErr);
+        RevertToSelf();
+        CloseHandle(hToken);
+    }
+    CloseHandle(hOut);
+    ExitProcess(1);
 }
 
 static BOOL IsElevatedAdministrator(void)
@@ -430,9 +584,11 @@ START_TEST(RollbackRedirect)
     StringCchPrintfW(g_target, ARRAYSIZE(g_target), L"%s\\target", g_base);
     StringCchPrintfW(g_victim, ARRAYSIZE(g_victim), L"%s\\victim", g_base);
     StringCchPrintfW(g_mvsrc, ARRAYSIZE(g_mvsrc), L"%s\\mvsrc", g_base);
-    StringCchPrintfW(g_stale, ARRAYSIZE(g_stale), L"%s\\stale", g_base);
-    StringCchPrintfW(g_jdir, ARRAYSIZE(g_jdir), L"%s\\jdir", g_base);
     StringCchCopyW(g_cmd, ARRAYSIZE(g_cmd), szCmd);
+    GetModuleFileNameW(NULL, g_exe, ARRAYSIZE(g_exe));
+    GetSystemWindowsDirectoryW(g_cfg, ARRAYSIZE(g_cfg));
+    g_cfg[3] = 0;
+    StringCchCatW(g_cfg, ARRAYSIZE(g_cfg), L"Config.Msi");
 
     /* the plain rollback */
     if (!Prepare())
@@ -464,8 +620,8 @@ START_TEST(RollbackRedirect)
         return;
     }
     StringCchPrintfW(szFail, ARRAYSIZE(szFail),
-                     L"\"%s\" /c move /y \"%s\\rbf*.tmp\" \"%s\" & rmdir /s /q \"%s\" & mklink /j \"%s\" \"%s\" & exit 1",
-                     szCmd, g_target, g_victim, g_target, g_target, g_victim);
+                     L"\"%s\" /c rmdir /s /q \"%s\" & mklink /j \"%s\" \"%s\" & exit 1",
+                     szCmd, g_target, g_target, g_victim);
     r = Install(szFail);
     ok(r == ERROR_INSTALL_FAILURE, "junction: MsiInstallProductW returned %u\n", r);
     ok((GetFileAttributesW(g_target) & FILE_ATTRIBUTE_REPARSE_POINT) && GetFileAttributesW(g_target) != INVALID_FILE_ATTRIBUTES,
@@ -511,48 +667,171 @@ START_TEST(RollbackRedirect)
         ok(IsReparsePoint(g_target, L"a.txt"), "symbolic link: the link a.txt was not left alone\n");
     }
 
-    /* the journal of backups left by a crashed install names a backup through a junction (a forged entry) and a real
-       one: the next install deletes the real one and nothing behind the junction */
+    /* the backups are in the protected folder: its owner and access list, what a standard user can do there, and the
+       folder is gone when the installation is over */
     CleanUp();
-    if (Prepare() && CreateDirectoryW(g_stale, NULL) && WriteText(g_stale, L"rbf5678.tmp", L"stale") &&
-        WriteText(g_victim, L"rbf1234.tmp", L"precious-r"))
+    ForgetFolder(g_cfg);
     {
-        WCHAR szLine[3 * MAX_PATH], szName[MAX_PATH];
-        HKEY hKey;
-        LONG lr;
+        static const WCHAR szProbeUser[] = L"rbprobe";
+        BOOL bUser = AddTestUser(szProbeUser);
+        WCHAR szProbe[6 * MAX_PATH], szResult[MAX_PATH], szText[4001];
 
-        StringCchPrintfW(szLine, ARRAYSIZE(szLine), L"mklink /j \"%s\" \"%s\"", g_jdir, g_victim);
-        RunCmd(szLine);
-        ok(IsReparsePoint(g_base, L"jdir"), "journal: the junction was not made\n");
-        lr = RegCreateKeyExW(HKEY_LOCAL_MACHINE, g_journal, 0, NULL, 0, KEY_SET_VALUE | KEY_QUERY_VALUE | KEY_WOW64_64KEY,
-                             NULL, &hKey, NULL);
-        ok(lr == ERROR_SUCCESS, "journal: RegCreateKeyExW %ld\n", lr);
-        if (lr == ERROR_SUCCESS)
+        if (Prepare())
         {
-            /* a process id of 0 is never running */
-            StringCchPrintfW(szName, ARRAYSIZE(szName), L"%s\\rbf1234.tmp", g_jdir);
-            RegSetValueExW(hKey, szName, 0, REG_SZ, (const BYTE *)L"0|x", 4 * sizeof(WCHAR));
-            StringCchPrintfW(szName, ARRAYSIZE(szName), L"%s\\rbf5678.tmp", g_stale);
-            RegSetValueExW(hKey, szName, 0, REG_SZ, (const BYTE *)L"0|y", 4 * sizeof(WCHAR));
-            StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" /c exit 1", szCmd);
-            r = Install(szFail);
-            ok(r == ERROR_INSTALL_FAILURE, "journal: MsiInstallProductW returned %u\n", r);
-            ReadText(g_victim, L"rbf1234.tmp", szText, ARRAYSIZE(szText));
-            ok(!wcscmp(szText, L"precious-r"), "journal: the clean-up deleted a file behind a junction ('%S')\n", szText);
-            ReadText(g_stale, L"rbf5678.tmp", szText, ARRAYSIZE(szText));
-            ok(!szText[0], "journal: the stale backup was not deleted ('%S')\n", szText);
-            StringCchPrintfW(szName, ARRAYSIZE(szName), L"%s\\rbf1234.tmp", g_jdir);
-            ok(RegQueryValueExW(hKey, szName, NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND,
-               "journal: the forged entry is still there\n");
-            RegDeleteValueW(hKey, szName);
-            StringCchPrintfW(szName, ARRAYSIZE(szName), L"%s\\rbf5678.tmp", g_stale);
-            RegDeleteValueW(hKey, szName);
-            RegCloseKey(hKey);
+            StringCchPrintfW(szResult, ARRAYSIZE(szResult), L"%s\\probe.txt", g_base);
+            DeleteFileW(szResult);
+            StringCchPrintfW(szProbe, ARRAYSIZE(szProbe), L"\"%s\" RollbackBackupProbe \"%s\" %s", g_exe, szResult,
+                             bUser ? szProbeUser : L"");
+            r = Install(szProbe);
+            ok(r == ERROR_INSTALL_FAILURE, "probe: MsiInstallProductW returned %u\n", r);
+            ReadLarge(szResult, szText, ARRAYSIZE(szText));
+            ok(wcsstr(szText, L"folder=directory\n") != NULL, "probe: the backup folder is not a directory: %S\n", szText);
+            ok(wcsstr(szText, L"security=O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)\n") != NULL ||
+               wcsstr(szText, L"security=O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)\n") != NULL,
+               "probe: owner or access list of the backup folder: %S\n", szText);
+            ok(wcsstr(szText, L"backups=1\n") != NULL, "probe: expected one backup in the folder: %S\n", szText);
+            ok(wcsstr(szText, L" attrs=6 ") != NULL || wcsstr(szText, L" attrs=26 ") != NULL, "probe: the backup is not hidden and system: %S\n", szText);
+            ok(wcsstr(szText, L"content=old\n") != NULL, "probe: the backup does not hold the old file: %S\n", szText);
+            if (bUser)
+            {
+                ok(wcsstr(szText, L"user_read=5\n") != NULL, "probe: a standard user can read a backup: %S\n", szText);
+                ok(wcsstr(szText, L"user_write=5\n") != NULL, "probe: a standard user can write a backup: %S\n", szText);
+                ok(wcsstr(szText, L"user_create=5\n") != NULL, "probe: a standard user can add a file: %S\n", szText);
+                ok(wcsstr(szText, L"user_delete=5\n") != NULL, "probe: a standard user can delete a backup: %S\n", szText);
+                ok(wcsstr(szText, L"user_rename=5\n") != NULL, "probe: a standard user can rename the folder: %S\n", szText);
+                ok(wcsstr(szText, L"user_list=5\n") != NULL, "probe: a standard user can list the folder: %S\n", szText);
+            }
+            else
+                skip("probe: no standard user\n");
+            ReadText(g_target, L"b.txt", szText, 128);
+            ok(!wcscmp(szText, L"old"), "probe: b.txt is '%S' after the rollback\n", szText);
+            ok(GetFileAttributesW(g_cfg) == INVALID_FILE_ATTRIBUTES, "probe: the backup folder is still there (0x%lx)\n", GetFileAttributesW(g_cfg));
         }
+        else
+            skip("probe: cannot prepare the directories (%lu)\n", GetLastError());
+        if (bUser)
+            DelTestUser(szProbeUser);
+    }
+
+    /* a successful installation replaces the file, keeps no backup and leaves no folder */
+    CleanUp();
+    if (Prepare())
+    {
+        WCHAR szOk[2 * MAX_PATH], szText[128];
+
+        StringCchPrintfW(szOk, ARRAYSIZE(szOk), L"\"%s\" /c exit 0", szCmd);
+        r = Install(szOk);
+        ok(r == ERROR_SUCCESS, "success: MsiInstallProductW returned %u\n", r);
+        ReadText(g_target, L"b.txt", szText, ARRAYSIZE(szText));
+        ok(!wcscmp(szText, CONTENT_B), "success: b.txt is '%S'\n", szText);
+        ok(GetFileAttributesW(g_cfg) == INVALID_FILE_ATTRIBUTES, "success: the backup folder is still there\n");
+        ok(CountBackups(g_target) == 0, "success: %d backup copies in the target directory\n", CountBackups(g_target));
     }
     else
-        skip("journal: cannot prepare the directories (%lu)\n", GetLastError());
+        skip("success: cannot prepare the directories (%lu)\n", GetLastError());
+
+    /* a folder of that name that a standard user made is not used, and not changed; the rollback still works */
+    CleanUp();
+    ForgetFolder(g_cfg);
+    {
+        static const WCHAR szUser[] = L"rbhostile";
+        HANDLE hToken;
+        WCHAR szText[128];
+
+        if (!AddTestUser(szUser))
+            skip("hostile folder: no standard user\n");
+        else if (!Prepare())
+            skip("hostile folder: cannot prepare the directories (%lu)\n", GetLastError());
+        else if (!BecomeUser(szUser, &hToken))
+            skip("hostile folder: cannot become the user (%lu)\n", GetLastError());
+        else
+        {
+            BOOL bMade = CreateDirectoryW(g_cfg, NULL);
+
+            if (bMade)
+                WriteText(g_cfg, L"x.txt", L"user-file");
+            RevertToSelf();
+            CloseHandle(hToken);
+            if (!bMade)
+                skip("hostile folder: the user cannot make a folder at the root (%lu)\n", GetLastError());
+            else
+            {
+                StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" /c exit 1", szCmd);
+                r = Install(szFail);
+                ok(r == ERROR_INSTALL_FAILURE, "hostile folder: MsiInstallProductW returned %u\n", r);
+                ReadText(g_target, L"b.txt", szText, ARRAYSIZE(szText));
+                ok(!wcscmp(szText, L"old"), "hostile folder: b.txt is '%S' after the rollback\n", szText);
+                ReadText(g_cfg, L"x.txt", szText, ARRAYSIZE(szText));
+                ok(!wcscmp(szText, L"user-file"), "hostile folder: the folder of the user was changed ('%S')\n", szText);
+                ok(CountBackups(g_cfg) == 0, "hostile folder: %d backups in the folder of the user\n", CountBackups(g_cfg));
+            }
+            ForgetFolder(g_cfg);
+        }
+        DelTestUser(szUser);
+    }
+
+    /* a junction of that name: nothing is put behind it */
+    CleanUp();
+    ForgetFolder(g_cfg);
+    if (Prepare())
+    {
+        WCHAR szLine[3 * MAX_PATH], szText[128];
+
+        StringCchPrintfW(szLine, ARRAYSIZE(szLine), L"mklink /j \"%s\" \"%s\"", g_cfg, g_victim);
+        RunCmd(szLine);
+        if (!(GetFileAttributesW(g_cfg) & FILE_ATTRIBUTE_REPARSE_POINT))
+            skip("junction folder: the junction was not made\n");
+        else
+        {
+            StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" /c exit 1", szCmd);
+            r = Install(szFail);
+            ok(r == ERROR_INSTALL_FAILURE, "junction folder: MsiInstallProductW returned %u\n", r);
+            ReadText(g_target, L"b.txt", szText, ARRAYSIZE(szText));
+            ok(!wcscmp(szText, L"old"), "junction folder: b.txt is '%S' after the rollback\n", szText);
+            ok(CountBackups(g_victim) == 0, "junction folder: %d backups were put behind the junction\n", CountBackups(g_victim));
+            ReadText(g_victim, L"a.txt", szText, ARRAYSIZE(szText));
+            ok(!wcscmp(szText, L"precious-a"), "junction folder: a file behind the junction changed ('%S')\n", szText);
+        }
+        ForgetFolder(g_cfg);
+    }
+    else
+        skip("junction folder: cannot prepare the directories (%lu)\n", GetLastError());
+
+    /* the backups of an installation that was stopped are deleted by the next one, the others stay */
+    CleanUp();
+    ForgetFolder(g_cfg);
+    if (Prepare())
+    {
+        static const WCHAR szSddl[] = L"O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+        SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+        WCHAR szOwn[40], szText[128];
+
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(szSddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL) &&
+            CreateDirectoryW(g_cfg, &sa))
+        {
+            StringCchPrintfW(szOwn, ARRAYSIZE(szOwn), L"rbf%08lX0001.tmp", GetCurrentProcessId());
+            WriteText(g_cfg, L"rbf000000000001.tmp", L"stale");  /* no such process */
+            WriteText(g_cfg, szOwn, L"running");              /* a process that runs */
+            WriteText(g_cfg, L"keep.txt", L"other");
+            StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" /c exit 1", szCmd);
+            r = Install(szFail);
+            ok(r == ERROR_INSTALL_FAILURE, "stale: MsiInstallProductW returned %u\n", r);
+            ReadText(g_cfg, L"rbf000000000001.tmp", szText, ARRAYSIZE(szText));
+            ok(!szText[0], "stale: the backup of a stopped installation was not deleted ('%S')\n", szText);
+            ReadText(g_cfg, szOwn, szText, ARRAYSIZE(szText));
+            ok(!wcscmp(szText, L"running"), "stale: the backup of a running process was deleted ('%S')\n", szText);
+            ReadText(g_cfg, L"keep.txt", szText, ARRAYSIZE(szText));
+            ok(!wcscmp(szText, L"other"), "stale: a file that is no backup was deleted ('%S')\n", szText);
+            ReadText(g_target, L"b.txt", szText, ARRAYSIZE(szText));
+            ok(!wcscmp(szText, L"old"), "stale: b.txt is '%S' after the rollback\n", szText);
+        }
+        else
+            skip("stale: cannot make the folder (%lu)\n", GetLastError());
+        LocalFree(sa.lpSecurityDescriptor);
+        ForgetFolder(g_cfg);
+    }
+    else
+        skip("stale: cannot prepare the directories (%lu)\n", GetLastError());
 
     CleanUp();
-    TestJournalAccess();
 }
