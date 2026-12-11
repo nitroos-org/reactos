@@ -726,8 +726,9 @@ static int compare_versions(const WORD a[4], const WORD b[4])
     return 0;
 }
 
-/* A name that registration makes a registry key of (a file type, the name of a file type association): no
- * character below U+0020 and none that separates keys or that a file name cannot hold (\ / : * ? " < > |) */
+/* A name that registration makes a registry key of (a file type, the name of a file type association, a startup
+ * task's TaskId): no character below U+0020 and none that separates keys or that a file name cannot hold
+ * (\ / : * ? " < > |) */
 static BOOL key_name_ok(struct appxpkg_string s)
 {
     DWORD i;
@@ -821,6 +822,24 @@ static BOOL add_extension(struct manifest_state *s, DWORD kind, struct appxpkg_s
     e->category = category;
     e->name = name;
     return TRUE;
+}
+
+/* Whether an extension of KIND already has NAME, without ASCII case: the names registration makes keys, tasks or
+ * services of are unique in their package */
+static BOOL extension_name_taken(struct manifest_state *s, DWORD kind, struct appxpkg_string name)
+{
+    const struct appxpkg_manifest *m = s->out;
+    DWORD i, k;
+
+    for (i = 0; i < m->extension_count; i++)
+    {
+        const struct appxpkg_string *o = &m->extensions[i].name;
+
+        if (m->extensions[i].kind != kind || o->len != name.len) continue;
+        for (k = 0; k < name.len && appxpkg_fold(o->text[k]) == appxpkg_fold(name.text[k]); k++) ;
+        if (k == name.len) return TRUE;
+    }
+    return FALSE;
 }
 
 /* the extension add_extension made last */
@@ -1160,11 +1179,11 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
         {
             struct appxpkg_string id = string_of(attr(attrs, count, NULL, "TaskId"));
             BOOL enabled = FALSE;
-            DWORD i;
 
-            if (!id.len || id.len > 255) return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
-            for (i = 0; i < id.len; i++)
-                if ((BYTE)id.text[i] < 0x20) return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
+            /* the TaskId names the task's state key: a key name, once per package */
+            if (!id.len || id.len > 255 || !key_name_ok(id) ||
+                extension_name_taken(s, APPXPKG_EXTENSION_STARTUP_TASK, id))
+                return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
             if ((a = attr(attrs, count, NULL, "Enabled")) && !parse_boolean(string_of(a), &enabled))
                 return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
             if (!add_extension(s, APPXPKG_EXTENSION_STARTUP_TASK, category, id)) return FALSE;
@@ -1177,7 +1196,9 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
             const struct xml_attr *account = attr(attrs, count, NULL, "StartAccount");
             DWORD flags;
 
-            if (s->ext_service_seen || !service_name_ok(name) || !start || !account)
+            /* a service name once per package (the service manager compares names without case) */
+            if (s->ext_service_seen || !service_name_ok(name) || !start || !account ||
+                extension_name_taken(s, APPXPKG_EXTENSION_SERVICE, name))
                 return manifest_fail(s, APPXPKG_E_MANIFEST_SERVICE);
             if (is(start->value, start->value_len, "auto")) flags = APPXPKG_SVC_START_AUTO;
             else if (is(start->value, start->value_len, "manual")) flags = APPXPKG_SVC_START_MANUAL;

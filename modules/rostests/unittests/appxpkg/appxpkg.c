@@ -610,6 +610,14 @@ static void test_table(void)
     ROW(APPXPKG_E_PATH_DEVICE, P("dir/aux.txt", "dir\\aux.txt"));
     ROW(APPXPKG_E_PATH_STREAM, P("a.txt:s", "a.txt:s"));
     ROW(APPXPKG_E_PATH_ABSOLUTE, P("/a.txt", "\\a.txt"));
+    /* the hostile names Windows refuses at open (row M36-44, 0x80080205): a leading "..", device names without
+     * a directory and with an extension, a trailing dot, a trailing space */
+    ROW(APPXPKG_E_PATH_DOT_SEGMENT, P("../x.txt", "..\\x.txt"));
+    ROW(APPXPKG_E_PATH_DEVICE, P("nul", "nul"));
+    ROW(APPXPKG_E_PATH_DEVICE, P("com1.dat", "com1.dat"));
+    ROW(APPXPKG_E_PATH_DEVICE, P("CON.txt", "CON.txt"));
+    ROW(APPXPKG_E_PATH_TRAILING, P("a.txt.", "a.txt."));
+    ROW(APPXPKG_E_PATH_TRAILING, P("b.txt%20", "b.txt "));
     /* duplicates: without case beyond ASCII, only after decoding, a file that is a directory */
     ROW(APPXPKG_E_DUPLICATE_NAME, P("%C3%84.txt", "\xc3\x84.txt"), P("%C3%A4.txt", "\xc3\xa4.txt"));
     ROW(APPXPKG_E_DUPLICATE_NAME, P("a%41.txt", "aA.txt"), P("aA.txt", NULL));
@@ -1214,6 +1222,25 @@ static void test_manifest_shapes(void)
     /* the startup task */
     SH(APPXPKG_E_MANIFEST_EXTENSION, "TaskId=\"MainStartup\"", "TaskId=\"\"");
     SH(APPXPKG_E_MANIFEST_EXTENSION, "Enabled=\"false\"", "Enabled=\"maybe\"");
+    /* a TaskId is a key name, once per package */
+    SH(APPXPKG_E_MANIFEST_EXTENSION, "TaskId=\"MainStartup\"", "TaskId=\"Main\\Startup\"");
+    SH(APPXPKG_E_MANIFEST_EXTENSION, "TaskId=\"MainStartup\"", "TaskId=\"..\\..\\Run\"");
+    SH(APPXPKG_E_MANIFEST_EXTENSION, "TaskId=\"MainStartup\"", "TaskId=\"Main:Startup\"");
+    SH(APPXPKG_E_MANIFEST_EXTENSION, "DisplayName=\"Main\"/></uap5:Extension>",
+      "DisplayName=\"Main\"/></uap5:Extension><uap5:Extension Category=\"windows.startupTask\">"
+      "<uap5:StartupTask TaskId=\"MAINSTARTUP\"/></uap5:Extension>");
+    SH(APPXPKG_OK, "DisplayName=\"Main\"/></uap5:Extension>",
+      "DisplayName=\"Main\"/></uap5:Extension><uap5:Extension Category=\"windows.startupTask\">"
+      "<uap5:StartupTask TaskId=\"OtherStartup\"/></uap5:Extension>");
+    /* a service name once per package, without case */
+    SH(APPXPKG_E_MANIFEST_SERVICE, "</desktop6:Extension>",
+      "</desktop6:Extension><desktop6:Extension Category=\"windows.service\" Executable=\"app\\Tool.exe\">"
+      "<desktop6:Service Name=\"exampleshapessvc\" StartupType=\"manual\" StartAccount=\"localService\"/>"
+      "</desktop6:Extension>");
+    SH(APPXPKG_OK, "</desktop6:Extension>",
+      "</desktop6:Extension><desktop6:Extension Category=\"windows.service\" Executable=\"app\\Tool.exe\">"
+      "<desktop6:Service Name=\"ExampleShapesSvc2\" StartupType=\"manual\" StartAccount=\"localService\"/>"
+      "</desktop6:Extension>");
     /* a win32App with a full-trust EntryPoint is a full-trust application */
     SH(APPXPKG_OK, "<Application Id=\"Win2\" Executable=\"app\\Tool.exe\"",
       "<Application Id=\"Win2\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\"");
