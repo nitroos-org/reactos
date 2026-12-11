@@ -231,6 +231,19 @@ static DWORD open_source(struct stage *s, PCWSTR path, HANDLE *file)
     if (RtlIsDosDeviceName_U(path + (!wcsncmp(path, L"\\\\?\\", 4) ? 4 : 0))) return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
     /* as the caller: it can only install what it can read */
     if (!SetThreadToken(NULL, s->caller->token)) return GetLastError();
+    /* A drive letter that is a network share is refused like a UNC path. Asked as the caller, because a mapped drive belongs to
+     * the caller's logon session. VERIFY ON ORACLE: what Windows does with a package on a mapped drive is not measured; ours is
+     * the stricter side and may be reverted (own commit). */
+    {
+        const WCHAR *p = !wcsncmp(path, L"\\\\?\\", 4) ? path + 4 : path;
+        WCHAR volume[4] = { p[0], L':', L'\\', 0 };
+
+        if (GetDriveTypeW(volume) == DRIVE_REMOTE)
+        {
+            SetThreadToken(NULL, NULL);
+            return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
+        }
+    }
     *file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (*file == INVALID_HANDLE_VALUE) error = GetLastError();
     SetThreadToken(NULL, NULL);
