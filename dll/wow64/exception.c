@@ -545,13 +545,19 @@ VOID NTAPI Wow64PrepareForException(PEXCEPTION_RECORD Record, PCONTEXT Context)
         ULONG OldProtect;
         NTSTATUS Status = STATUS_SUCCESS;
 
-        /* Below the guard page nothing is committed; the guard page loses its guard */
+        /* Below the guard pages nothing may be committed yet; the pages that are committed already (guard pages
+         * armed earlier) answer STATUS_ALREADY_COMMITTED. All guard pages (the stack arms three, as the 64-bit
+         * one) lose their guard. */
         if (Size)
+        {
             Status = NtAllocateVirtualMemory(NtCurrentProcess(), &Base, 0, &Size, MEM_COMMIT, PAGE_READWRITE);
+            if (Status == STATUS_ALREADY_COMMITTED)
+                Status = STATUS_SUCCESS;
+        }
         if (NT_SUCCESS(Status))
         {
-            Base = (PVOID)(ULONG_PTR)(Teb32->NtTib.StackLimit - PAGE_SIZE);
-            Size = PAGE_SIZE;
+            Base = (PVOID)(ULONG_PTR)GuestStackFloor(Teb32);
+            Size = Teb32->NtTib.StackLimit - GuestStackFloor(Teb32);
             Status = NtProtectVirtualMemory(NtCurrentProcess(), &Base, &Size, PAGE_READWRITE, &OldProtect);
         }
         if (!NT_SUCCESS(Status))
@@ -567,7 +573,19 @@ VOID NTAPI Wow64PrepareForException(PEXCEPTION_RECORD Record, PCONTEXT Context)
     }
     else
     {
-        WOW64_GROW_GUEST_STACK(Teb32, Low);
+        /* The touches can raise the stack overflow natively (no commit left for the next guard page): the guest
+         * gets it as the exception to dispatch; MM has made the pages that are armed usable by then */
+        _SEH2_TRY
+        {
+            WOW64_GROW_GUEST_STACK(Teb32, Low);
+        }
+        _SEH2_EXCEPT(_SEH2_GetExceptionCode() == STATUS_STACK_OVERFLOW ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+        {
+            Record->ExceptionCode = STATUS_STACK_OVERFLOW;
+            Record->ExceptionFlags = 0;
+            Record->NumberParameters = 0;
+        }
+        _SEH2_END;
     }
     if (WithXState && Record->ExceptionCode != STATUS_STACK_OVERFLOW)
         DispatchGuestExceptionXState(Record, Context, Teb32);
