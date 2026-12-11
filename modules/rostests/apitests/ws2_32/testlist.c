@@ -55,6 +55,7 @@ extern void func_getservbyport(void);
 extern void func_getsockname(void);
 extern void func_handleinherit(void);
 extern void func_sendcancel(void);
+extern void func_recvcancel(void);
 extern void func_sendwhole(void);
 extern void func_sendorder(void);
 extern void func_routinectx(void);
@@ -183,6 +184,7 @@ const struct test winetest_testlist[] =
     { "getsockname", func_getsockname },
     { "handleinherit", func_handleinherit },
     { "sendcancel", func_sendcancel },
+    { "recvcancel", func_recvcancel },
     { "sendwhole", func_sendwhole },
     { "sendorder", func_sendorder },
     { "routinectx", func_routinectx },
