@@ -24,6 +24,15 @@ HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","midim
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","wavemapper",0x00000000,"msacm32.drv"
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","wave1",0x00000000,"wdmaud.drv"
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","midi",0x00000000,"beepmidi.dll"
+; the ACM and video codecs of the 64-bit view (their 32-bit DLLs are in SysWOW64)
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","msacm.msadpcm",0x00000000,"msadp32.acm"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","msacm.msg711",0x00000000,"msg711.acm"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","msacm.msgsm610",0x00000000,"msgsm32.acm"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","msacm.imaadpcm",0x00000000,"imaadp32.acm"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","msacm.l3acm",0x00000000,"l3codeca.acm"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","vidc.cvid",0x00000000,"iccvid.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","vidc.mrle",0x00000000,"msrle32.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","vidc.msvc",0x00000000,"msvidc32.dll"
 
 ; The 32-bit view of the HideDesktopIcons values of hivesft.inf for CLSID_Internet: shell32 in SysWOW64 reads
 ; Wow6432Node, and uses the value to leave the Internet item out of the Desktop folder enumeration (32-bit file dialogs).
