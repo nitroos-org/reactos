@@ -354,8 +354,8 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_PARSE_ADDR_ERR_TITLE "ReactOS Intéző"
-    IDS_PARSE_ADDR_ERR_TEXT "A ReactOS Intéző nem találja a következőt: '%1'. Ellenőrizze az elgépeléseket és próbálja újra."
+    IDS_PARSE_ADDR_ERR_TITLE "NitroOS Intéző"
+    IDS_PARSE_ADDR_ERR_TEXT "A NitroOS Intéző nem találja a következőt: '%1'. Ellenőrizze az elgépeléseket és próbálja újra."
     IDS_INSERTDISK_TITLE "Insert disk"
     IDS_INSERTDISK_TEXT "Please insert a disk into %s."
 END

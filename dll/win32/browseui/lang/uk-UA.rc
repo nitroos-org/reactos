@@ -345,8 +345,8 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_PARSE_ADDR_ERR_TITLE "ReactOS Explorer"
-    IDS_PARSE_ADDR_ERR_TEXT "ReactOS Explorer не може знайти '%1'. Перевірте правильність написання та спробуйте ще раз."
+    IDS_PARSE_ADDR_ERR_TITLE "NitroOS Explorer"
+    IDS_PARSE_ADDR_ERR_TEXT "NitroOS Explorer не може знайти '%1'. Перевірте правильність написання та спробуйте ще раз."
     IDS_INSERTDISK_TITLE "Insert disk"
     IDS_INSERTDISK_TEXT "Please insert a disk into %s."
 END

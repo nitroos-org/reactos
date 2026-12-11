@@ -346,8 +346,8 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_PARSE_ADDR_ERR_TITLE "ReactOS Gezgini"
-    IDS_PARSE_ADDR_ERR_TEXT "ReactOS Gezgini '%1' ögesini bulamadı. Girdiğiniz değeri kontrol edin ve yeniden arayın."
+    IDS_PARSE_ADDR_ERR_TITLE "NitroOS Gezgini"
+    IDS_PARSE_ADDR_ERR_TEXT "NitroOS Gezgini '%1' ögesini bulamadı. Girdiğiniz değeri kontrol edin ve yeniden arayın."
     IDS_INSERTDISK_TITLE "Insert disk"
     IDS_INSERTDISK_TEXT "Please insert a disk into %s."
 END
