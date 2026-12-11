@@ -1018,6 +1018,56 @@ static void test_mixed(CredHandle *sc)
     free(r);
 }
 
+/* The first token of Negotiate by the target name (Windows 10, measured: orameas15 S1): the caller's own credentials give SPNEGO
+ * for no target or host/<this machine> and raw NTLM for another machine's host/ or RPCSS/ name, a bare name or an IP literal;
+ * explicit credentials give raw NTLM for every target. */
+static void test_target_choice(CredHandle *own, CredHandle *explicit_cred)
+{
+    WCHAR me[64], bare[2 * 64], hostme[2 * 64];
+    DWORD size = ARRAYSIZE(me);
+    struct { const WCHAR *target; BOOL own_spnego; } rows[7];
+    ULONG i, n = 0, cred;
+
+    if (!GetComputerNameExW(ComputerNameNetBIOS, me, &size)) return;
+    wcscpy(bare, me);
+    wcscpy(hostme, L"host/");
+    wcscat(hostme, me);
+    rows[n].target = NULL; rows[n++].own_spnego = TRUE;
+    rows[n].target = hostme; rows[n++].own_spnego = TRUE;
+    rows[n].target = L"host/NITROOTHER"; rows[n++].own_spnego = FALSE;
+    rows[n].target = L"RPCSS/NITROOTHER"; rows[n++].own_spnego = FALSE;
+    rows[n].target = L"NITROOTHER"; rows[n++].own_spnego = FALSE;
+    rows[n].target = L"192.0.2.7"; rows[n++].own_spnego = FALSE;
+    rows[n].target = bare; rows[n++].own_spnego = FALSE;
+    for (cred = 0; cred < 2; cred++)
+    {
+        for (i = 0; i < n; i++)
+        {
+            BYTE buffer[16384];
+            SecBuffer ob;
+            SecBufferDesc od;
+            CtxtHandle ctx;
+            TimeStamp ts;
+            ULONG attr = 0;
+            BOOL spnego;
+            SECURITY_STATUS st;
+
+            ob.BufferType = SECBUFFER_TOKEN; ob.pvBuffer = buffer; ob.cbBuffer = sizeof(buffer);
+            od.ulVersion = SECBUFFER_VERSION; od.cBuffers = 1; od.pBuffers = &ob;
+            st = InitializeSecurityContextW(cred ? explicit_cred : own, NULL, (SEC_WCHAR *)rows[i].target,
+                                            ISC_REQ_CONNECTION | ISC_REQ_USE_DCE_STYLE | ISC_REQ_MUTUAL_AUTH, 0,
+                                            SECURITY_NETWORK_DREP, NULL, 0, &ctx, &od, &attr, &ts);
+            ok(st == SEC_I_CONTINUE_NEEDED, "target row %lu (%s): status 0x%08lx\n", i, cred ? "explicit" : "own",
+               (unsigned long)st);
+            if (st != SEC_I_CONTINUE_NEEDED) continue;
+            spnego = ob.cbBuffer && buffer[0] == 0x60;
+            ok(spnego == (cred ? FALSE : rows[i].own_spnego), "target row %lu (%s): first token %s, target %ls\n", i,
+               cred ? "explicit" : "own", spnego ? "SPNEGO" : "raw NTLM", rows[i].target ? rows[i].target : L"(none)");
+            DeleteSecurityContext(&ctx);
+        }
+    }
+}
+
 START_TEST(NegotiateSpnego)
 {
     CredHandle cc, sc, dc, dsc;
@@ -1057,6 +1107,15 @@ START_TEST(NegotiateSpnego)
         test_dce(&dc, &dsc, ISC_REQ_CONNECTION | ISC_REQ_USE_DCE_STYLE | ISC_REQ_MUTUAL_AUTH | ISC_REQ_INTEGRITY |
                  ISC_REQ_CONFIDENTIALITY, ASC_REQ_CONNECTION | ASC_REQ_USE_DCE_STYLE | ASC_REQ_INTEGRITY |
                  ASC_REQ_CONFIDENTIALITY, TRUE);
+        {
+            CredHandle ec, esc;
+            if (acquire(&ec, &esc, TRUE))
+            {
+                test_target_choice(&dc, &ec);
+                FreeCredentialsHandle(&ec);
+                FreeCredentialsHandle(&esc);
+            }
+        }
         FreeCredentialsHandle(&dc);
         FreeCredentialsHandle(&dsc);
     }

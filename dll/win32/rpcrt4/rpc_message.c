@@ -29,6 +29,9 @@
 #include "winbase.h"
 #include "winerror.h"
 #include "winuser.h"
+#include "winsock2.h"
+#include "ws2tcpip.h"
+#include "iphlpapi.h"
 
 #include "rpc.h"
 #include "rpcndr.h"
@@ -861,6 +864,59 @@ write:
   return RPC_S_OK;
 }
 
+NTSYSAPI NTSTATUS WINAPI RtlIpv4StringToAddressA(const char *str, BOOLEAN strict, const char **terminator, void *address);
+NTSYSAPI NTSTATUS WINAPI RtlIpv6StringToAddressA(const char *str, const char **terminator, void *address);
+
+/* Is the network address of a binding this machine: no address, localhost, a name of this computer, a loopback address
+ * or an address of one of its adapters. A name that only resolves to one of them (a hosts entry, DNS) is not recognised. */
+static BOOL rpcrt4_address_is_local(const char *addr)
+{
+    static const COMPUTER_NAME_FORMAT formats[] = { ComputerNameNetBIOS, ComputerNameDnsHostname, ComputerNameDnsFullyQualified };
+    BYTE ip[16];
+    const char *term;
+    BOOL v6, found = FALSE;
+    unsigned int i;
+
+    if (!addr || !*addr || !strcmp(addr, ".") || !_stricmp(addr, "localhost"))
+        return TRUE;
+    while (*addr == '\\') addr++;  /* \\name of a named pipe */
+    for (i = 0; i < ARRAY_SIZE(formats); i++)
+    {
+        char name[256];
+        DWORD size = sizeof(name);
+        if (GetComputerNameExA(formats[i], name, &size) && !_stricmp(name, addr))
+            return TRUE;
+    }
+    v6 = strchr(addr, ':') != NULL;
+    if (v6 ? RtlIpv6StringToAddressA(addr, &term, ip) : RtlIpv4StringToAddressA(addr, TRUE, &term, ip))
+        return FALSE;
+    if (v6 ? !memcmp(ip, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\1", 16) : ip[0] == 127)
+        return TRUE;
+    {
+        ULONG size = 0;
+        IP_ADAPTER_ADDRESSES *list, *a;
+        IP_ADAPTER_UNICAST_ADDRESS *u;
+        const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+
+        GetAdaptersAddresses(AF_UNSPEC, flags, NULL, NULL, &size);
+        if (!size || !(list = malloc(size))) return FALSE;
+        if (!GetAdaptersAddresses(AF_UNSPEC, flags, NULL, list, &size))
+        {
+            for (a = list; a && !found; a = a->Next)
+                for (u = a->FirstUnicastAddress; u && !found; u = u->Next)
+                {
+                    const SOCKADDR *sa = u->Address.lpSockaddr;
+                    if (v6 && sa->sa_family == AF_INET6)
+                        found = !memcmp(&((const SOCKADDR_IN6 *)sa)->sin6_addr, ip, 16);
+                    else if (!v6 && sa->sa_family == AF_INET)
+                        found = !memcmp(&((const SOCKADDR_IN *)sa)->sin_addr, ip, 4);
+                }
+        }
+        free(list);
+    }
+    return found;
+}
+
 /***********************************************************************
  *           RPCRT4_default_authorize (internal)
  *
@@ -930,9 +986,23 @@ RPC_STATUS RPCRT4_default_authorize(RpcConnection *conn, BOOL first_time,
       else if (conn->AuthInfo->AuthnLevel == RPC_C_AUTHN_LEVEL_PKT_PRIVACY)
           context_req |= ISC_REQ_CONFIDENTIALITY | ISC_REQ_INTEGRITY;
 
+      const WCHAR *target = NULL;
+      WCHAR remote[256];
+
+      /* No principal name set by the application: Windows' client sends raw NTLM (three legs) with the caller's own
+       * credentials to a server on another machine and SPNEGO (four legs) to one on this machine (measured, S1-S3 of
+       * orameas15). The rule here is that measured outcome, not a claim about how Windows builds its target: a server
+       * on another machine is named to the package by its network address, which makes Negotiate choose NTLM. */
+      if (first_time)
+      {
+          target = conn->AuthInfo->server_principal_name;
+          if (!target && conn->NetworkAddr && !rpcrt4_address_is_local(conn->NetworkAddr) &&
+              MultiByteToWideChar(CP_ACP, 0, conn->NetworkAddr, -1, remote, ARRAY_SIZE(remote)))
+              target = remote;
+      }
       r = InitializeSecurityContextW(&conn->AuthInfo->cred,
                                      first_time ? NULL: &conn->ctx,
-                                     first_time ? conn->AuthInfo->server_principal_name : NULL,
+                                     (SEC_WCHAR *)target,
                                      context_req, 0, SECURITY_NETWORK_DREP,
                                      first_time ? NULL : &inp_desc, 0, &conn->ctx,
                                      &out_desc, &conn->attr, &conn->exp);
