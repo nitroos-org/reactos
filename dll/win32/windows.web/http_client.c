@@ -1060,6 +1060,20 @@ static void client_unregister( struct send_ctx *ctx )
     if (session) WinHttpCloseHandle( session );
 }
 
+/* The body of a response completed at its headers is still read for whoever holds the content. The operation holds
+ * the response as its result and the response holds the content, and the worker holds the operation until it returns,
+ * so the content's own count never falls to the worker's alone while the response is there: the body is abandoned
+ * when the caller holds neither the operation nor the response nor the content. Checked in that order: once the
+ * operation is the worker's alone nobody can take the response from it again, and once the response is the
+ * operation's alone nobody can take the content from it again. */
+static BOOL body_abandoned( struct http_async *op, IInspectable *response, IHttpContent *pending )
+{
+    struct http_content *content = http_content_from( pending );
+
+    if (http_content_refs( content ) == 1) return TRUE;
+    return http_async_unused( op ) && http_response_unused( response, pending ) && http_content_refs( content ) == 2;
+}
+
 /* the content headers of the response, but the Content-Type that the content was made with, go into the content */
 static void copy_content_headers( IHttpContent *c, struct http_headers *content_headers )
 {
@@ -1094,6 +1108,7 @@ void http_client_send( struct http_async *op, void *param )
     HSTRING text = NULL;
     BOOL registered = FALSE, decode_body = FALSE, early = FALSE;
     IHttpContent *pending = NULL;   /* the content of an operation completed at its headers: we fill it */
+    IInspectable *early_response = NULL;   /* its response, kept alive by the operation (not counted here) */
     struct redirect_state redirect = {0};
 
     ctx->op = op;
@@ -1241,8 +1256,18 @@ void http_client_send( struct http_async *op, void *param )
                 goto done;
             }
             early = TRUE;
+            early_response = response;
             http_async_complete( op, S_OK, response, NULL, 0 );
             response = NULL;
+            /* a Cancel that came between taking the request and completing left the operation Canceled and the
+             * response was dropped: nobody can reach the content any more. Otherwise the operation holds the response
+             * (its result) as long as this worker holds the operation. */
+            if (http_async_is_cancelled( op ))
+            {
+                early_response = NULL;
+                hr = E_ABORT;
+                goto done;
+            }
         }
         else
         {
@@ -1255,7 +1280,7 @@ void http_client_send( struct http_async *op, void *param )
     http_async_progress( op, HttpProgressStage_ReceivingContent, 0 );
     for (;;)
     {
-        if (early ? http_content_unused( http_content_from( pending ) ) : http_async_is_cancelled( op ))
+        if (early ? body_abandoned( op, early_response, pending ) : http_async_is_cancelled( op ))
         {
             if (early) hr = E_ABORT;
             goto done;

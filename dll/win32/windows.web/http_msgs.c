@@ -789,9 +789,9 @@ HRESULT http_content_wait( struct http_content *content, struct http_async *op )
     return content->body_hr;
 }
 
-BOOL http_content_unused( struct http_content *content )
+LONG http_content_refs( struct http_content *content )
 {
-    return InterlockedCompareExchange( &content->ref, 1, 1 ) == 1;
+    return InterlockedCompareExchange( &content->ref, 0, 0 );
 }
 
 struct http_content *http_content_from( IHttpContent *content )

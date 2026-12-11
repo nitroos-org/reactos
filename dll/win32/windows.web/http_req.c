@@ -813,6 +813,14 @@ static const IStringableVtbl response_str_vtbl =
     response_str_ToString,
 };
 
+BOOL http_response_unused( IInspectable *response, IHttpContent *content )
+{
+    struct http_response *impl = CONTAINING_RECORD( (IHttpResponseMessage *)response, struct http_response,
+                                                    IHttpResponseMessage_iface );
+
+    return InterlockedCompareExchange( &impl->ref, 0, 0 ) == 1 && impl->content == content;
+}
+
 /* headers and content move into the response (the caller's references are consumed) */
 HRESULT http_response_create( int status, const WCHAR *reason, struct http_headers *headers, IInspectable *headers_iface,
                               IHttpContent *content, IInspectable *request, IInspectable **out )

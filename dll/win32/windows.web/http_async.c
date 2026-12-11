@@ -559,6 +559,11 @@ void http_async_release( struct http_async *op )
     IInspectable_Release( (IInspectable *)&op->op_iface );
 }
 
+BOOL http_async_unused( struct http_async *op )
+{
+    return InterlockedCompareExchange( &op->ref, 0, 0 ) == 1;
+}
+
 void http_async_cancel( struct http_async *op )
 {
     async_cancel( op );

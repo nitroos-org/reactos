@@ -66,6 +66,8 @@ void http_async_addref( struct http_async *op );
 void http_async_release( struct http_async *op );
 /* the same as IAsyncInfo::Cancel */
 void http_async_cancel( struct http_async *op );
+/* TRUE when the worker's reference is the only one left (the caller released the operation) */
+BOOL http_async_unused( struct http_async *op );
 /* reports a stage of the request to the progress handler of the operation (HttpProgress operations only) */
 void http_async_progress( struct http_async *op, int stage, UINT64 received );
 /* WinHTTP handle of the request in flight: closed by Cancel, so a blocked call returns */
@@ -108,8 +110,8 @@ void http_content_finish( struct http_content *content, HRESULT hr, BYTE *bytes,
 BOOL http_content_pending( struct http_content *content );
 /* waits until the bytes are final (S_OK or the error that ended the body), or until OP is cancelled (E_ABORT) */
 HRESULT http_content_wait( struct http_content *content, struct http_async *op );
-/* TRUE when nobody but the one that makes the bytes holds the object any more */
-BOOL http_content_unused( struct http_content *content );
+/* the references to the object (for the worker that makes its bytes: see body_abandoned in http_client.c) */
+LONG http_content_refs( struct http_content *content );
 struct http_content *http_content_from( IHttpContent *content );
 const BYTE *http_content_bytes( struct http_content *content, SIZE_T *len );
 struct http_headers *http_content_headers( struct http_content *content );
@@ -133,6 +135,8 @@ HRESULT http_request_create( IHttpMethod *method, IUriRuntimeClass *uri, IInspec
 HRESULT http_request_get( struct http_request *req, WCHAR **method, IUriRuntimeClass **uri,
                           struct http_headers **headers, IHttpContent **content );
 
+/* TRUE when RESPONSE has one reference (the operation's result) and CONTENT is its content */
+BOOL http_response_unused( IInspectable *response, IHttpContent *content );
 HRESULT http_response_create( int status, const WCHAR *reason, struct http_headers *headers, IInspectable *headers_iface,
                               IHttpContent *content, IInspectable *request, IInspectable **out );
 
