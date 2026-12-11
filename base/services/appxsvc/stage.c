@@ -23,7 +23,9 @@
 #include <stdio.h>
 #include "appxcore.h"
 #include "appxhost.h"
+#include <appmodel.h>
 #include "appxpkg.h"
+#include "appxdeploy.h"
 #include "stage.h"
 
 #ifndef TRUST_E_NOSIGNATURE
@@ -56,6 +58,11 @@ struct stage
     PCCERT_CONTEXT signer;
     ULONGLONG source_size;
     DWORD extended;
+    GUID guid;                          /* names the copy and the extraction directory of this operation */
+    struct appx_env env;                /* where the writer works; test is a constant FALSE, nothing turns it on */
+    struct appx_writer *writer;
+    ULONGLONG floor, written, next_check;
+    WCHAR full_name[256];
 };
 
 /* the code Windows shows for a refusal of the package: the specific one for a caller that has an administrator
@@ -272,6 +279,7 @@ static DWORD copy_package(struct stage *s, HANDLE source, PCWSTR source_path)
     floor = floor_for(s->staging, &free_bytes);
     if (free_bytes < floor || free_bytes - floor < s->source_size) return ERROR_INSTALL_OUT_OF_DISK_SPACE;
     if (UuidCreate(&id) == RPC_S_UUID_NO_ADDRESS) return ERROR_OUTOFMEMORY;
+    s->guid = id;
     _snwprintf(name, _countof(name), L"%08lX%04X%04X%02X%02X%02X%02X%02X%02X%02X%02X%ls", id.Data1, id.Data2, id.Data3, id.Data4[0],
                id.Data4[1], id.Data4[2], id.Data4[3], id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7], appx ? L".appx" : L".msix");
     name[_countof(name) - 1] = 0;
@@ -424,15 +432,88 @@ static BOOL sink_table(void *context, const struct appxrec_package *package, con
         *error = ERROR_INSTALL_OUT_OF_DISK_SPACE;
         return FALSE;
     }
+    /* the package full name: Name_Version_Architecture_ResourceId_PublisherId. The publisher id is made from the manifest's
+     * Publisher string as it is written (measured: P-rows of PackageFamilyNameFromId); the string equals the signer's subject as
+     * a name, which was checked above. The writer refuses anything that is not one file name. */
+    {
+        PACKAGE_ID id;
+        UINT32 length = _countof(s->full_name);
+        LONG result;
+
+        memset(&id, 0, sizeof(id));
+        id.processorArchitecture = package->architecture == APPXPKG_ARCH_X64 ? PROCESSOR_ARCHITECTURE_AMD64 :
+                                   package->architecture == APPXPKG_ARCH_X86 ? PROCESSOR_ARCHITECTURE_INTEL : 11 /* neutral */;
+        id.version.Major = package->version[0];
+        id.version.Minor = package->version[1];
+        id.version.Build = package->version[2];
+        id.version.Revision = package->version[3];
+        id.name = package->name;
+        id.publisher = package->publisher;
+        id.resourceId = package->resource_id;
+        /* the publisher id is the part of the family name after the last underscore (computed from the publisher string) */
+        {
+            WCHAR family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1], *underscore;
+            UINT32 family_length = _countof(family);
+
+            result = PackageFamilyNameFromId(&id, &family_length, family);
+            underscore = result == ERROR_SUCCESS ? wcsrchr(family, L'_') : NULL;
+            if (underscore) id.publisherId = underscore + 1;
+            else if (result == ERROR_SUCCESS) result = ERROR_INVALID_PARAMETER;
+            if (result == ERROR_SUCCESS) result = PackageFullNameFromId(&id, &length, s->full_name);
+        }
+        if (result != ERROR_SUCCESS)
+        {
+            s->extended = refusal(s->caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
+            *error = ERROR_INSTALL_INVALID_PACKAGE;
+            return FALSE;
+        }
+    }
+    s->floor = floor;
+    s->next_check = 64 * 1024 * 1024;
+    *error = appx_writer_begin(&s->env, &s->guid, s->full_name, table, &s->writer);
+    if (*error)
+    {
+        s->extended = HRESULT_FROM_WIN32(*error);
+        if (*error == ERROR_INSTALL_INVALID_PACKAGE) s->extended = refusal(s->caller, s->extended);
+        return FALSE;
+    }
     return TRUE;
 }
 
-/* Until the writer exists (next step) the files are taken and dropped: the worker still checks every block against the
- * block map while it sends them, and the records reader still checks order and sizes, so a package whose payload does not
- * match its block map is refused here as it will be when the files are written. */
-static BOOL sink_file_begin(void *context, DWORD index, DWORD *error) { return TRUE; }
-static BOOL sink_data(void *context, DWORD index, const BYTE *data, DWORD length, DWORD *error) { return TRUE; }
-static BOOL sink_file_end(void *context, DWORD index, DWORD *error) { return TRUE; }
+/* The files go to the writer, in table order, as they come from the worker (which checks every block against the block map
+ * before it sends it). A cancel, or the disk running below half of the floor while somebody else fills it, ends the run. */
+static BOOL sink_file_begin(void *context, DWORD index, DWORD *error)
+{
+    struct stage *s = context;
+
+    if (appx_operation_canceled(s->operation)) { *error = ERROR_INSTALL_CANCEL; return FALSE; }
+    return appx_writer_file_begin(s->writer, index, error);
+}
+
+static BOOL sink_data(void *context, DWORD index, const BYTE *data, DWORD length, DWORD *error)
+{
+    struct stage *s = context;
+
+    if (appx_operation_canceled(s->operation)) { *error = ERROR_INSTALL_CANCEL; return FALSE; }
+    if (!appx_writer_data(s->writer, index, data, length, error)) return FALSE;
+    s->written += length;
+    if (s->written >= s->next_check)
+    {
+        ULONGLONG free_bytes;
+
+        s->next_check += 64 * 1024 * 1024;
+        floor_for(s->staging, &free_bytes);
+        if (free_bytes < s->floor / 2) { *error = ERROR_INSTALL_OUT_OF_DISK_SPACE; return FALSE; }
+    }
+    return TRUE;
+}
+
+static BOOL sink_file_end(void *context, DWORD index, DWORD *error)
+{
+    struct stage *s = context;
+
+    return appx_writer_file_end(s->writer, index, error);
+}
 
 /* the specific code of a refusal by the worker, as Windows shows it where that is measured (rows P08c-P08j) */
 static DWORD worker_refusal(const struct appx_caller *caller, DWORD code)
@@ -458,6 +539,7 @@ static void stage_free(struct stage *s)
         s->trust_data.dwStateAction = WTD_STATEACTION_CLOSE;
         WinVerifyTrust(INVALID_HANDLE_VALUE, &s->trust_action, &s->trust_data);
     }
+    if (s->writer) appx_writer_abort(s->writer);    /* after a commit it only frees */
     if (s->copy_handle) CloseHandle(s->copy_handle);
     if (s->copy[0]) DeleteFileW(s->copy);
 }
@@ -518,21 +600,59 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
         stage_free(&s);
         return ERROR_INSTALL_FAILED;
     }
+    s.env.root = s.root;
+    s.env.staging = s.staging;
+    s.env.store = NULL;
+    /* constants: nothing in the service (registry value, file, environment variable, RPC argument) reaches these three, which exist
+     * for the tests that build their own struct appx_env */
+    s.env.step_hook = NULL;
+    s.env.step_context = NULL;
+    s.env.test_administrators = FALSE;
     status = appxhost_run(worker_token, s.copy_handle, &options, &sink, &s, &worker_extended, &state);
     CloseHandle(worker_token);
-    if (state) appxrec_free(state);
     if (status == ERROR_INSTALL_INVALID_PACKAGE)
     {
-        if (s.extended) *extended = s.extended;      /* the sink refused (publisher, architecture) */
+        if (s.extended) *extended = s.extended;      /* the sink refused (publisher, architecture, a name) */
         else *extended = worker_refusal(s.caller, worker_extended);
     }
     else if (status != ERROR_SUCCESS)
         *extended = s.extended ? s.extended : (worker_extended ? worker_extended : HRESULT_FROM_WIN32(status));
-    else
+    else if (!s.writer)
     {
-        *extended = (DWORD)E_NOTIMPL;
+        *extended = (DWORD)E_FAIL;
         status = ERROR_INSTALL_FAILED;
     }
+    else if (appx_operation_canceled(operation))
+        status = ERROR_INSTALL_CANCEL;
+    else
+    {
+        /* every file is written and every block was checked: the atomic switch. The package directory is renamed, without
+         * replacing, to its full name. */
+        error = appx_writer_commit(s.writer);
+        if (error == ERROR_ALREADY_EXISTS)
+        {
+            /* A package with this full name is installed. Reusing it when the content is the same (DESIGN 2.4) needs the store's
+             * record of the installed package's digest, which comes with the registration: until then it is refused. */
+            *extended = HRESULT_FROM_WIN32(ERROR_PACKAGE_ALREADY_EXISTS);
+            status = ERROR_PACKAGE_ALREADY_EXISTS;
+        }
+        else if (error)
+        {
+            *extended = HRESULT_FROM_WIN32(error);
+            status = error == ERROR_INSTALL_OUT_OF_DISK_SPACE ? error : ERROR_INSTALL_FAILED;
+        }
+        else
+        {
+            /* Registration does not exist yet, so a package left in the root would belong to nobody and block the next try: it is
+             * deleted again. (Removed when the registration step is there.) */
+            appx_delete_tree(s.root, s.full_name);
+            *extended = (DWORD)E_NOTIMPL;
+            status = ERROR_INSTALL_FAILED;
+        }
+    }
+    /* the writer is finished with the table (after a commit this only frees it); then the reader's copy goes */
+    if (s.writer) { appx_writer_abort(s.writer); s.writer = NULL; }
+    if (state) appxrec_free(state);
     appx_operation_progress(operation, 40);
     stage_free(&s);
     return status;

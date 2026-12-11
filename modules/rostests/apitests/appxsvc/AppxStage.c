@@ -280,8 +280,9 @@ static BOOL StartIt(SC_HANDLE Service)
     return FALSE;
 }
 
-/* counts what is in the staging directory (the administrators may list it) */
-static DWORD StagingCount(void)
+/* counts what is in a directory of the package root (the administrators may list it): the staging directory, or the root itself
+ * (without the staging directory) */
+static DWORD CountIn(BOOL Staging)
 {
     WCHAR Path[MAX_PATH], Root[MAX_PATH];
     WIN32_FIND_DATAW Find;
@@ -289,16 +290,19 @@ static DWORD StagingCount(void)
     DWORD Count = 0, Length = GetEnvironmentVariableW(L"ProgramFiles", Root, MAX_PATH);
 
     if (!Length) wcscpy(Root, L"C:\\Program Files");
-    _snwprintf(Path, MAX_PATH, L"%ls\\WindowsApps\\.nitro-staging\\*", Root);
+    _snwprintf(Path, MAX_PATH, L"%ls\\WindowsApps%ls\\*", Root, Staging ? L"\\.nitro-staging" : L"");
     Handle = FindFirstFileW(Path, &Find);
     if (Handle == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ? 0 : 0xFFFF;
     do
     {
-        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..")) Count++;
+        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && (Staging || wcscmp(Find.cFileName, L".nitro-staging"))) Count++;
     } while (FindNextFileW(Handle, &Find));
     FindClose(Handle);
     return Count;
 }
+
+static DWORD StagingCount(void) { return CountIn(TRUE); }
+static DWORD RootCount(void) { return CountIn(FALSE); }
 
 static void Expect(const char *What, const struct result *R, DWORD Error, DWORD Extended)
 {
@@ -307,6 +311,7 @@ static void Expect(const char *What, const struct result *R, DWORD Error, DWORD 
     if (Error) ok(R->error == Error, "%s: error %lu, expected %lu\n", What, R->error, Error);
     ok(R->extended == Extended, "%s: extended %lx, expected %lx\n", What, R->extended, Extended);
     ok(StagingCount() == 0, "%s: %lu items are left in the staging directory\n", What, StagingCount());
+    ok(RootCount() == 0, "%s: %lu items are in the package root (nothing is registered, so nothing may stay)\n", What, RootCount());
 }
 
 static HANDLE LogonStandardUser(PWSTR Name, DWORD NameLength)
