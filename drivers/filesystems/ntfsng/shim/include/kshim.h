@@ -160,6 +160,13 @@ static inline u64 div_u64_rem(u64 a, u32 b, u32 *r) { *r = a % b; return a / b; 
 #define check_add_overflow(a, b, d) __builtin_add_overflow(a, b, d)
 #define check_mul_overflow(a, b, d) __builtin_mul_overflow(a, b, d)
 #define check_sub_overflow(a, b, d) __builtin_sub_overflow(a, b, d)
+/* *d = a << s; true when a is negative, s does not fit the width of *d, the result is negative or bits were lost. */
+#define check_shl_overflow(a, s, d) ({ \
+	__typeof__(a) _cs_a = (a); __typeof__(d) _cs_d = (d); \
+	unsigned long long _cs_s = (unsigned long long)(s); \
+	unsigned int _cs_n = _cs_s < 8 * sizeof(*_cs_d) ? (unsigned int)_cs_s : 0; \
+	*_cs_d = (__typeof__(*_cs_d))((unsigned long long)_cs_a << _cs_n); \
+	_cs_n != _cs_s || _cs_a < 0 || *_cs_d < 0 || (*_cs_d >> _cs_n) != _cs_a; })
 #define overflows_type(x, T) ((__typeof__(x))(__typeof__(T))(x) != (x))
 static inline int ilog2_u64(u64 v) { return 63 - __builtin_clzll(v); }
 #define ilog2(v) ilog2_u64((u64)(v))
