@@ -920,6 +920,18 @@ WdmAudSetVolumeByMMixer(
     return Result;
 }
 
+/* The stream header as the pin driver reads it. The SysWOW64 build (a 32-bit client on a 64-bit system) sends the 64-bit
+   layout, with the data pointer zero-extended; the i386 build of the 32-bit system and the 64-bit build use the native
+   structure (checked against the 64-bit layout in kswire64.h) */
+#ifdef SYSWOW64_GUEST
+typedef KSSTREAM_HEADER64 KSSTREAM_HEADER_WIRE;
+#define KS_WIRE_DATA(p) ((ULONGLONG)(ULONG_PTR)(p))
+#else
+typedef KSSTREAM_HEADER KSSTREAM_HEADER_WIRE;
+#define KS_WIRE_DATA(p) (p)
+#endif
+
+
 static
 VOID WINAPI
 CommitWaveBufferApc(PVOID ApcContext,
@@ -928,7 +940,7 @@ CommitWaveBufferApc(PVOID ApcContext,
 {
     DWORD dwErrorCode;
     PSOUND_OVERLAPPED Overlap;
-    KSSTREAM_HEADER* lpHeader;
+    KSSTREAM_HEADER_WIRE* lpHeader;
 
     dwErrorCode = RtlNtStatusToDosError(IoStatusBlock->Status);
     Overlap = (PSOUND_OVERLAPPED)IoStatusBlock;
@@ -953,7 +965,7 @@ WdmAudCommitWaveBufferByMMixer(
     MMDEVICE_TYPE DeviceType;
     MMRESULT Result;
     ULONG IoCtl;
-    KSSTREAM_HEADER* lpHeader;
+    KSSTREAM_HEADER_WIRE* lpHeader;
     NTSTATUS Status;
 
     Result = GetSoundDeviceFromInstance(SoundDeviceInstance, &SoundDevice);
@@ -966,7 +978,7 @@ WdmAudCommitWaveBufferByMMixer(
     Result = GetSoundDeviceType(SoundDevice, &DeviceType);
     SND_ASSERT( Result == MMSYSERR_NOERROR );
 
-    lpHeader = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(KSSTREAM_HEADER));
+    lpHeader = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(KSSTREAM_HEADER_WIRE));
     if ( ! lpHeader )
     {
         /* no memory */
@@ -974,10 +986,10 @@ WdmAudCommitWaveBufferByMMixer(
     }
 
     /* setup stream packet */
-    lpHeader->Size = sizeof(KSSTREAM_HEADER);
+    lpHeader->Size = sizeof(KSSTREAM_HEADER_WIRE);
     lpHeader->PresentationTime.Numerator = 1;
     lpHeader->PresentationTime.Denominator = 1;
-    lpHeader->Data = OffsetPtr;
+    lpHeader->Data = KS_WIRE_DATA(OffsetPtr);
     lpHeader->FrameExtent = Length;
     Overlap->CompletionContext = lpHeader;
     Overlap->OriginalCompletionRoutine = CompletionRoutine;
@@ -997,7 +1009,7 @@ WdmAudCommitWaveBufferByMMixer(
                                    NULL,
                                    0,
                                    lpHeader,
-                                   sizeof(KSSTREAM_HEADER));
+                                   sizeof(KSSTREAM_HEADER_WIRE));
 
     if (!NT_SUCCESS(Status))
     {

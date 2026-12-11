@@ -15,6 +15,7 @@
 #include <mmddk.h>
 #include <mmebuddy.h>
 #include <ks.h>
+#include <kswire64.h>
 #include <ksmedia.h>
 #include <interface.h>
 #include <devioctl.h>

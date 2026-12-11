@@ -61,6 +61,10 @@ add_wow64_apitest(wintrust WTHelperGetFileHash)
 add_wow64_apitest(iphlpapi NeighborEntry2)
 add_wow64_apitest(secur32 SetCredentialsAttributes)
 
+# The audio devices of a 32-bit program (the audio driver and the ACM codecs of the 32-bit view)
+add_wow64_apitest(winmm WaveDevices)
+add_importlibs(winmm_wow64_apitest winmm)
+
 # The D3DKMT calls need a window station, so this one links the GUI libraries
 add_wow64_apitest(gdi32 D3DKMTCreateDCFromMemory D3DKMTWow64Thunks)
 target_include_directories(gdi32_wow64_apitest PRIVATE ${REACTOS_SOURCE_DIR}/win32ss)
