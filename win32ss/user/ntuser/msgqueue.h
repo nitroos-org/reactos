@@ -6,6 +6,7 @@
 #define MSQ_NORMAL      0
 #define MSQ_ISHOOK      1
 #define MSQ_INJECTMODULE 2
+#define MSQ_UNLOADHOOKMODULE 3   /* lParam: a pack made by IntHookModuleUnused, the receiver frees it */
 
 typedef struct _USER_MESSAGE
 {

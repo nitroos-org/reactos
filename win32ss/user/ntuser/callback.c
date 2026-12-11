@@ -835,6 +835,10 @@ co_IntCallHookProc(INT HookId,
       return 0;
    }
 
+   /* The process may keep the module of the hook loaded from now on (see IntHookModuleUnused) */
+   if (ModuleName && ModuleName->Buffer && offPfn)
+      pti->ppi->HookModuleSent = TRUE;
+
    ArgumentLength = sizeof(HOOKPROC_CALLBACK_ARGUMENTS);
 
    switch(HookId)

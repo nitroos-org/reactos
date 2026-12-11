@@ -996,6 +996,11 @@ FreeUserMessage(PUSER_SENT_MESSAGE Message)
       IntFreeHookPack((PVOID)Message->Msg.lParam);
       Message->Msg.lParam = 0;
    }
+   else if (Message->HookMessage == MSQ_UNLOADHOOKMODULE && Message->Msg.lParam)
+   {
+      IntFreeHookModulePack((PVOID)Message->Msg.lParam);
+      Message->Msg.lParam = 0;
+   }
 
    /* Remove it from the list */
    RemoveEntryList(&Message->ListEntry);
@@ -1130,6 +1135,14 @@ co_MsqDispatchOneSentMessage(
                             HandleToLong(Message->Msg.hwnd), // Code
                             Message->Msg.wParam,
                             HookPack);
+   }
+   else if (Message->HookMessage == MSQ_UNLOADHOOKMODULE)
+   {
+      PVOID Pack = (PVOID)Message->Msg.lParam;
+
+      /* IntUnloadHookModule frees the pack: the message does not own it any more */
+      Message->Msg.lParam = 0;
+      Result = Pack ? IntUnloadHookModule(Pack) : 0;
    }
    else if(Message->HookMessage == MSQ_INJECTMODULE)
    {

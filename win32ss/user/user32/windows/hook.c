@@ -434,6 +434,168 @@ SetWindowsHookExW(
   return IntSetWindowsHook(idHook, lpfn, hMod, dwThreadId, FALSE);
 }
 
+/*
+ * The modules this process loaded for hooks that other processes set: one reference per module, kept from the first
+ * call that needed it until the kernel says that no hook of that module is left (ClientLoadLibrary, unload of a
+ * module that is not the user api hook), or until the process ends. A call does not load or free anything.
+ */
+typedef struct _HOOKMODULE
+{
+    struct _HOOKMODULE *Next;
+    HMODULE hMod;
+    LONG Calls;     /* hook calls that run code of the module right now */
+    BOOL Dying;     /* the kernel let go of it while a call was running: the last call frees it */
+    WCHAR Path[1];
+} HOOKMODULE, *PHOOKMODULE;
+
+static PHOOKMODULE g_HookModules = NULL;
+static RTL_SRWLOCK g_HookModulesLock = RTL_SRWLOCK_INIT;
+
+/* Called with the lock held */
+static PHOOKMODULE
+User32FindHookModule(LPCWSTR Path)
+{
+    PHOOKMODULE p;
+
+    for (p = g_HookModules; p; p = p->Next)
+    {
+        if (!_wcsicmp(p->Path, Path))
+            return p;
+    }
+    return NULL;
+}
+
+/* Called with the lock held, the entry is not used: out of the list, and the reference goes (after the lock) */
+static HMODULE
+User32UnlinkHookModule(PHOOKMODULE Entry)
+{
+    PHOOKMODULE p, *pp;
+    HMODULE hMod = Entry->hMod;
+
+    for (pp = &g_HookModules; (p = *pp) != NULL; pp = &p->Next)
+    {
+        if (p == Entry)
+        {
+            *pp = p->Next;
+            break;
+        }
+    }
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Entry);
+    return hMod;
+}
+
+/*
+ * The module of a hook that another process set, loaded here (once), with a call counted on it: *phm is the entry to
+ * hand to User32EndHookModuleCall (NULL when the process had the module loaded itself, then nothing is ours). Returns
+ * NULL when the module cannot be loaded.
+ */
+static HMODULE
+User32AcquireHookModule(LPCWSTR Path, PHOOKMODULE *phm)
+{
+    PHOOKMODULE p;
+    HMODULE hMod;
+    SIZE_T cb;
+
+    *phm = NULL;
+
+    RtlAcquireSRWLockExclusive(&g_HookModulesLock);
+    p = User32FindHookModule(Path);
+    if (p)
+    {
+        p->Calls++;
+        p->Dying = FALSE;       /* a call: a hook of the module is set again */
+        *phm = p;
+        hMod = p->hMod;
+    }
+    RtlReleaseSRWLockExclusive(&g_HookModulesLock);
+    if (p)
+        return hMod;
+
+    /* The process has it loaded for its own reasons: that reference is not ours to free */
+    if ((hMod = GetModuleHandleW(Path)) != NULL)
+        return hMod;
+
+    if (!(hMod = LoadLibraryExW(Path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH)))
+    {
+        ERR("Failed to load Hook Module.\n");
+        return NULL;
+    }
+
+    cb = FIELD_OFFSET(HOOKMODULE, Path) + (wcslen(Path) + 1) * sizeof(WCHAR);
+    p = RtlAllocateHeap(RtlGetProcessHeap(), 0, cb);
+    if (!p)
+    {
+        /* No memory to remember it: the call is not made */
+        FreeLibrary(hMod);
+        return NULL;
+    }
+    p->hMod = hMod;
+    p->Calls = 1;
+    p->Dying = FALSE;
+    wcscpy(p->Path, Path);
+
+    RtlAcquireSRWLockExclusive(&g_HookModulesLock);
+    {
+        PHOOKMODULE other = User32FindHookModule(Path);
+
+        if (other)
+        {
+            /* another thread was first: its entry stands, this load is the extra reference */
+            other->Calls++;
+            other->Dying = FALSE;
+            *phm = other;
+            RtlReleaseSRWLockExclusive(&g_HookModulesLock);
+            RtlFreeHeap(RtlGetProcessHeap(), 0, p);
+            FreeLibrary(hMod);
+            return other->hMod;
+        }
+        p->Next = g_HookModules;
+        g_HookModules = p;
+        *phm = p;
+    }
+    RtlReleaseSRWLockExclusive(&g_HookModulesLock);
+    return hMod;
+}
+
+/* The call is over (nothing of the module runs for it any more) */
+static VOID
+User32EndHookModuleCall(PHOOKMODULE Entry)
+{
+    HMODULE hMod = NULL;
+
+    if (!Entry)
+        return;
+
+    RtlAcquireSRWLockExclusive(&g_HookModulesLock);
+    if (--Entry->Calls == 0 && Entry->Dying)
+        hMod = User32UnlinkHookModule(Entry);
+    RtlReleaseSRWLockExclusive(&g_HookModulesLock);
+
+    if (hMod)
+        FreeLibrary(hMod);
+}
+
+/* The kernel has no hook left that uses the module: let go of our reference (after a running call) */
+static BOOL
+User32ReleaseHookModule(LPCWSTR Path)
+{
+    PHOOKMODULE p;
+    HMODULE hMod = NULL;
+
+    RtlAcquireSRWLockExclusive(&g_HookModulesLock);
+    p = User32FindHookModule(Path);
+    if (p)
+    {
+        if (p->Calls == 0)
+            hMod = User32UnlinkHookModule(p);
+        else
+            p->Dying = TRUE;
+    }
+    RtlReleaseSRWLockExclusive(&g_HookModulesLock);
+
+    return hMod ? FreeLibrary(hMod) : TRUE;
+}
+
 static
 BOOL
 ClientLoadLibrary(
@@ -451,8 +613,8 @@ ClientLoadLibrary(
     TRACE("ClientLoadLibrary: pid: %d, strLibraryName: %S, "
           "strInitFuncName: %S, bUnload: %d, bApiHook:%d\n",
           GetCurrentProcessId(),
-          pstrLibName->Buffer,
-          pstrInitFunc->Buffer,
+          pstrLibName ? pstrLibName->Buffer : NULL,
+          pstrInitFunc ? pstrInitFunc->Buffer : NULL,
           bUnload,
           bApiHook);
 
@@ -519,12 +681,10 @@ ClientLoadLibrary(
         }
         else
         {
-            /* Get the library handle from the name */
-            hLibrary = GetModuleHandle(pstrLibName->Buffer);
-            if (hLibrary == NULL)
-            {
+            /* The kernel has no hook left that uses this module: our reference goes */
+            if (!pstrLibName || !pstrLibName->Buffer)
                 return FALSE;
-            }
+            return User32ReleaseHookModule(pstrLibName->Buffer);
         }
 
         bResult = FreeLibrary(hLibrary);
@@ -634,8 +794,9 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
   WPARAM wParam = 0;
   LPARAM lParam = 0;
   LRESULT Result = 0;
-  BOOL Hit = FALSE, Loaded = FALSE;
+  BOOL Hit = FALSE;
   HMODULE mod = NULL;
+  PHOOKMODULE phm = NULL;
   NTSTATUS Status = STATUS_SUCCESS;
 
   Common = (PHOOKPROC_CALLBACK_ARGUMENTS) Arguments;
@@ -644,22 +805,17 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
   // HookProc Justin Case module is from another process.
   if (Common->offPfn && Common->Mod && !User32HookProcIsInModule(Common))
   {
-     if (!(mod = GetModuleHandleW((LPCWSTR)Common->ModuleName)))
-     {
-        TRACE("Reloading Hook Module.\n");
-        if (!(mod = LoadLibraryExW((LPCWSTR)Common->ModuleName, NULL, LOAD_WITH_ALTERED_SEARCH_PATH)))
-        {
-           ERR("Failed to load Hook Module.\n");
-        }
-        else
-        {
-           Loaded = TRUE; // Free it only when loaded.
-        }
-     }
-     if (mod)
+     /* The module stays loaded here while a hook of it is set (User32AcquireHookModule), nothing is freed after the call */
+     if ((mod = User32AcquireHookModule((LPCWSTR)Common->ModuleName, &phm)))
      {
         TRACE("Loading Hook Module. %S\n",Common->ModuleName);
         Proc = (HOOKPROC)((char *)mod + Common->offPfn);
+     }
+     else
+     {
+        /* The address means nothing in this process (e.g. a DLL of another bitness): no call */
+        Common->Result = 0;
+        return ZwCallbackReturn(Arguments, ArgumentLength, STATUS_SUCCESS);
      }
   }
 
@@ -712,8 +868,8 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
             lParam = Common->lParam;
             break;
         default:
-          if (Loaded) FreeLibrary(mod);
           ERR("HCBT_ not supported = %d\n", Common->Code);
+          User32EndHookModuleCall(phm);
           return ZwCallbackReturn(NULL, 0, STATUS_NOT_SUPPORTED);
       }
 
@@ -858,8 +1014,8 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, Common->lParam);
       break;
     default:
-      if (Loaded) FreeLibrary(mod);
-      ERR("WH_ not supported = %d\n", Common->HookId);
+          ERR("WH_ not supported = %d\n", Common->HookId);
+      User32EndHookModuleCall(phm);
       return ZwCallbackReturn(NULL, 0, STATUS_NOT_SUPPORTED);
   }
   if (Hit)
@@ -867,7 +1023,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
      ERR("Hook Exception! Id: %d, Code %d, Proc 0x%x\n",Common->HookId,Common->Code,Proc);
      Status = STATUS_UNSUCCESSFUL;
   }
-  if (Loaded) FreeLibrary(mod);
+  User32EndHookModuleCall(phm);
   Common->Result = Result;
   return ZwCallbackReturn(Arguments, ArgumentLength, Status);
 }

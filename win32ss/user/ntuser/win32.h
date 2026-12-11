@@ -362,6 +362,10 @@ typedef struct _PROCESSINFO
     /* Tick count of the process creation, for the startup time of W32PF_APPSTARTING */
     DWORD AppStartTick;
 
+    /* A hook call was made in this process with a module that another process may have set: user32 keeps the module
+       loaded until the kernel says that no hook of it is left (IntHookModuleUnused) */
+    BOOLEAN HookModuleSent;
+
 #if DBG
     BYTE DbgChannelLevel[DbgChCount];
 #ifndef __cplusplus

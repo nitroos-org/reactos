@@ -1173,6 +1173,129 @@ IntGetNextHookToCall(PHOOK Hook)
     return next;
 }
 
+/*
+ * The modules of hooks that other processes set are kept loaded by user32, once per process, while a hook of the module
+ * is set. When the last hook of a module is gone from its desktop, every process that was called with a module (the
+ * flag HookModuleSent) is told to let go of it: a message to each of its threads that carries the module's path, the
+ * first thread that runs it releases the module (the others find nothing to release).
+ */
+typedef struct _HOOKMODULEPACK
+{
+    ULONG cbName;           /* bytes of Name without the terminator */
+    WCHAR Name[1];
+} HOOKMODULEPACK, *PHOOKMODULEPACK;
+
+VOID
+FASTCALL
+IntFreeHookModulePack(PVOID Pack)
+{
+    ExFreePoolWithTag(Pack, TAG_HOOK);
+}
+
+/* Runs in the thread that got the message: tells user32 to release the module, frees the pack */
+BOOL
+FASTCALL
+IntUnloadHookModule(PVOID Pack)
+{
+    PHOOKMODULEPACK pPack = Pack;
+    UNICODE_STRING Name;
+    BOOL Ret;
+
+    Name.Buffer = pPack->Name;
+    Name.Length = (USHORT)pPack->cbName;
+    Name.MaximumLength = (USHORT)(pPack->cbName + sizeof(WCHAR));
+
+    /* (the callback copies the name before it leaves the user lock) */
+    Ret = co_IntClientLoadLibrary(&Name, NULL, TRUE, FALSE);
+
+    IntFreeHookModulePack(pPack);
+    return Ret;
+}
+
+static
+BOOL
+FASTCALL
+IntHookModuleInChain(PLIST_ENTRY pHead, PUNICODE_STRING Name)
+{
+    PLIST_ENTRY pElem;
+
+    for (pElem = pHead->Flink; pElem != pHead; pElem = pElem->Flink)
+    {
+        PHOOK phk = CONTAINING_RECORD(pElem, HOOK, Chain);
+
+        if (!(phk->flags & HOOK_FLAG_REMOVED) && phk->ihmod && phk->ModuleName.Buffer &&
+            RtlEqualUnicodeString(&phk->ModuleName, Name, TRUE))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* TRUE when a hook of the desktop (a global one, or one of a thread of the desktop) is from the module */
+static
+BOOL
+FASTCALL
+IntHookModuleInUse(PDESKTOP pdesk, PUNICODE_STRING Name)
+{
+    PLIST_ENTRY ListEntry;
+    INT i;
+
+    for (i = 0; i < NB_HOOKS; i++)
+    {
+        if (pdesk->pDeskInfo && IntHookModuleInChain(&pdesk->pDeskInfo->aphkStart[i], Name))
+            return TRUE;
+    }
+    for (ListEntry = pdesk->PtiList.Flink; ListEntry != &pdesk->PtiList; ListEntry = ListEntry->Flink)
+    {
+        PTHREADINFO pti = CONTAINING_RECORD(ListEntry, THREADINFO, PtiLink);
+
+        for (i = 0; i < NB_HOOKS; i++)
+        {
+            if (IntHookModuleInChain(&pti->aphkStart[i], Name))
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* The last hook of the module is gone from the desktop: the processes that load it for their calls let go of it */
+static
+VOID
+FASTCALL
+IntHookModuleUnused(PDESKTOP pdesk, PUNICODE_STRING Name)
+{
+    PLIST_ENTRY ListEntry;
+    PPROCESSINFO ppiCsr;
+
+    if (!pdesk || !Name->Buffer || !Name->Length || Name->Length > 2 * MAX_PATH * sizeof(WCHAR))
+        return;
+    if (IntHookModuleInUse(pdesk, Name))
+        return;
+
+    ppiCsr = PsGetProcessWin32Process(gpepCSRSS);
+
+    for (ListEntry = pdesk->PtiList.Flink; ListEntry != &pdesk->PtiList; ListEntry = ListEntry->Flink)
+    {
+        PTHREADINFO ptiTarget = CONTAINING_RECORD(ListEntry, THREADINFO, PtiLink);
+        PHOOKMODULEPACK pPack;
+
+        if (!ptiTarget->ppi->HookModuleSent || ptiTarget->ppi == ppiCsr ||
+            PsIsSystemProcess(ptiTarget->ppi->peProcess) ||
+            (ptiTarget->TIF_flags & (TIF_INCLEANUP | TIF_CSRSSTHREAD | TIF_SYSTEMTHREAD)) ||
+            ptiTarget == gptiDesktopThread)
+            continue;
+
+        pPack = ExAllocatePoolWithTag(PagedPool, sizeof(HOOKMODULEPACK) + Name->Length, TAG_HOOK);
+        if (!pPack)
+            return;
+        pPack->cbName = Name->Length;
+        RtlCopyMemory(pPack->Name, Name->Buffer, Name->Length);
+        pPack->Name[Name->Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+        if (!co_MsqSendMessageAsync(ptiTarget, 0, 0, 0, (LPARAM)pPack, NULL, 0, FALSE, MSQ_UNLOADHOOKMODULE))
+            IntFreeHookModulePack(pPack);
+    }
+}
+
 /* Free a hook, removing it from its chain */
 static
 VOID
@@ -1194,6 +1317,8 @@ IntFreeHook(PHOOK Hook)
     RemoveEntryList(&Hook->Chain);
     if (Hook->ModuleName.Buffer)
     {
+       if (Hook->ihmod)
+          IntHookModuleUnused(Hook->ptiHooked ? Hook->ptiHooked->rpdesk : Hook->rpdesk, &Hook->ModuleName);
        ExFreePoolWithTag(Hook->ModuleName.Buffer, TAG_HOOK);
        Hook->ModuleName.Buffer = NULL;
     }
