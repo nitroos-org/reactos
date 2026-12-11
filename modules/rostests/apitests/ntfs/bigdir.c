@@ -6,6 +6,8 @@
  */
 
 #include "precomp.h"
+#include <winioctl.h>
+#include <reactos/ntfsng_check.h>
 
 #define BIG_FILES   60000
 #define BIG_NAMELEN 105
@@ -46,6 +48,39 @@ static LONG BigCount(PCWSTR Dir, PCWSTR Pattern, PULONG Error)
 }
 
 /*
+ * The driver's consistency check (FSCTL_NG_CHECK without repair) of the test volume must not find a directory whose index
+ * bitmap is initialized short of its size: Windows' chkdsk reports such a directory as an error in its index.  The bitmap of a
+ * directory this large is non-resident.  Skipped where the volume is not an NTFS-NG volume.
+ */
+static VOID BigCheckIndexBitmaps(VOID)
+{
+    WCHAR V[8];
+    UCHAR Buffer[sizeof(NG_CHECK_RESULT)];
+    NG_CHECK_REQUEST Request;
+    PNG_CHECK_RESULT Result = (PNG_CHECK_RESULT)Buffer;
+    HANDLE Vol;
+    DWORD Bytes;
+
+    _snwprintf(V, RTL_NUMBER_OF(V), L"\\\\.\\%c:", NtTestDir()[0]);
+    Vol = CreateFileW(V, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (Vol == INVALID_HANDLE_VALUE)
+    {
+        skip("Opening %ls failed: %lu\n", V, GetLastError());
+        return;
+    }
+    ZeroMemory(Buffer, sizeof(Buffer));
+    Request.Version = NG_CHECK_VERSION;
+    Request.Flags = 0;
+    CopyMemory(Buffer, &Request, sizeof(Request));
+    if (!DeviceIoControl(Vol, FSCTL_NG_CHECK, Buffer, sizeof(Buffer), Buffer, sizeof(Buffer), &Bytes, NULL))
+        skip("The consistency check of %ls is not available: %lu\n", V, GetLastError());
+    else
+        ok(!(Result->Flags & NG_CHK_IBMP_INIT), "The check of %ls found an index bitmap initialized short (flags 0x%lx)\n",
+           V, Result->Flags);
+    CloseHandle(Vol);
+}
+
+/*
  * A listing took the inode of every entry whose state the file system did not have and kept all of them (nonpaged pool,
  * about 2.7 KB each) until the end of the query, and it collected the entries in buffers as large as the directory: on a
  * 32-bit system a directory of 50,000 names ran the nonpaged pool out, and the next listings failed with
@@ -81,6 +116,7 @@ START_TEST(NtfsBigDirectory)
         CloseHandle(File);
     }
     trace("%d files created in %lu ms\n", BIG_FILES, GetTickCount() - Tick);
+    BigCheckIndexBitmaps();
 
     for (Pass = 0; Pass < 4; Pass++)
     {
