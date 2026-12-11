@@ -115,34 +115,60 @@ static BOOL mark_pending(void *context, const WCHAR *sid, DWORD state)
     return m->error == ERROR_SUCCESS;
 }
 
+/* "for all users": every other registered user's key is marked pending, and a provisioned entry that names this package
+ * goes (with the Deprovisioned marker), because a package removed for all users must not come back at the next logon */
+static DWORD all_users_phase(const struct appx_env *env, const WCHAR *sid, const WCHAR *full_name, BOOL op_hooks)
+{
+    struct mark m;
+    WCHAR family[260], cur[260];
+    DWORD error;
+
+    m.env = env;
+    m.full_name = full_name;
+    m.own = sid;
+    m.error = ERROR_SUCCESS;
+    error = appx_pkg_users(env, full_name, mark_pending, &m);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) error = ERROR_SUCCESS;
+    if (!error) error = m.error;
+    if (!error && op_hooks) error = appx_hook(env, "others-marked");
+    if (error) return error;
+    if (appx_pkg_query(env, full_name, NULL, NULL, family, _countof(family)) == ERROR_SUCCESS && appx_valid_name(family) &&
+        appx_provisioned_get(env, family, cur, _countof(cur)) == ERROR_SUCCESS && !_wcsicmp(cur, full_name))
+    {
+        error = appx_deprovisioned_set(env, family);
+        if (!error) error = appx_provisioned_delete(env, family);
+        if (!error && op_hooks) error = appx_hook(env, "provision-dropped");
+    }
+    return error;
+}
+
 DWORD appx_op_remove(const struct appx_env *env, const GUID *op, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
                      BOOL all_users, const struct appx_user_target *target)
 {
     DWORD error, state, user_state;
-    struct mark m;
+    WCHAR family[260], cur[260];
 
     if (!env || !op || !appx_valid_sid(sid) || !appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
-    error = appx_pkg_query(env, full_name, &state, NULL, NULL, 0);
+    error = appx_pkg_query(env, full_name, &state, NULL, family, _countof(family));
     if (error) return error;
     error = appx_user_get(env, sid, full_name, &user_state, NULL, NULL);
     if (error == ERROR_FILE_NOT_FOUND && !all_users) return ERROR_FILE_NOT_FOUND;
     if (error && error != ERROR_FILE_NOT_FOUND) return error;
     error = begin(env, op, all_users ? APPXSVC_OP_REMOVE_ALL_USERS : APPXSVC_OP_REMOVE, full_name, sid);
     if (error) return error;
+    /* a user who removes a provisioned package for themselves is not given it again at logon (marker first: a crash
+     * after it leaves a registered user with a marker, which only matters once they are unregistered) */
+    if (!all_users && appx_valid_name(family) && appx_provisioned_get(env, family, cur, _countof(cur)) == ERROR_SUCCESS)
+    {
+        error = appx_removed_set(env, sid, family);
+        if (!error) error = appx_hook(env, "removed-marked");
+        if (error) goto done;
+    }
     error = appx_user_unregister(env, token, sid, full_name, target);
     if (error) goto done;
     error = appx_journal_step(env->store, op, 2);
     if (!error) error = appx_hook(env, "caller-unregistered");
-    if (!error && all_users)
-    {
-        m.env = env;
-        m.full_name = full_name;
-        m.own = sid;
-        m.error = ERROR_SUCCESS;
-        error = appx_pkg_users(env, full_name, mark_pending, &m);
-        if (!error) error = m.error;
-        if (!error) error = appx_hook(env, "others-marked");
-    }
+    if (!error && all_users) error = all_users_phase(env, sid, full_name, TRUE);
     if (!error) error = appx_journal_step(env->store, op, 3);
     if (!error)
     {
@@ -259,6 +285,33 @@ static BOOL replay(void *context, const GUID *id, DWORD kind, DWORD step, const 
             state != APPX_USER_REGISTERED)
             appx_user_set(env, user_sid, target, APPX_USER_PENDING_UNREG, NULL, 0);
         break;
+    case APPXSVC_OP_PROVISION:
+        /* the entry is the commit: if it names a package of the family the provisioning stands, and the caller's
+         * registration, if cut, is marked pending like a cut registration */
+        {
+            WCHAR full[260], family[260];
+
+            if (!appx_valid_name(target) || appx_provisioned_get(env, target, full, _countof(full)) != ERROR_SUCCESS) break;
+            if (appx_pkg_query(env, full, &state, NULL, family, _countof(family)) != ERROR_SUCCESS || _wcsicmp(family, target))
+            {
+                /* the entry names nothing of this family: a half-made provisioning is given back */
+                appx_provisioned_delete(env, target);
+                break;
+            }
+            appx_deprovisioned_delete(env, target);
+            if (appx_valid_sid(user_sid) && appx_user_get(env, user_sid, full, &state, NULL, NULL) == ERROR_SUCCESS &&
+                state != APPX_USER_REGISTERED)
+                appx_user_set(env, user_sid, full, APPX_USER_PENDING_UNREG, NULL, 0);
+        }
+        break;
+    case APPXSVC_OP_DEPROVISION:
+        /* the marker comes first: with it, the entry goes */
+        {
+            BOOL marked;
+
+            if (appx_deprovisioned_get(env, target, &marked) == ERROR_SUCCESS && marked) appx_provisioned_delete(env, target);
+        }
+        break;
     case APPXSVC_OP_REMOVE:
     case APPXSVC_OP_REMOVE_ALL_USERS:
         /* the caller's registration is going or gone (State 2, or no key); if it was still State 1 the removal had not
@@ -266,7 +319,11 @@ static BOOL replay(void *context, const GUID *id, DWORD kind, DWORD step, const 
          * pending user's artifacts are removed at that user's next call, they need no package record. */
         error = appx_user_get(env, user_sid, target, &state, NULL, NULL);
         if (error == ERROR_FILE_NOT_FOUND || (!error && state != APPX_USER_REGISTERED))
+        {
+            /* "for all users" is finished forward: the others are marked, the provisioned entry goes */
+            if (kind == APPXSVC_OP_REMOVE_ALL_USERS && appx_valid_sid(user_sid)) all_users_phase(env, user_sid, target, FALSE);
             appx_pkg_remove_files(env, target);
+        }
         break;
     default:
         break;

@@ -528,3 +528,203 @@ DWORD appx_pkg_in_use(const struct appx_env *env, const WCHAR *full_name, const 
     }
     return ERROR_SUCCESS;
 }
+
+/* ---- enumeration, provisioned / deprovisioned families, removed markers (step 3) ---- */
+
+DWORD appx_pkg_enum(const struct appx_env *env, appx_pkg_enum_callback callback, void *context)
+{
+    HKEY packages;
+    WCHAR (*names)[260];
+    DWORD error, count = 0, len, i, index = 0;
+
+    names = HeapAlloc(GetProcessHeap(), 0, APPX_ENUM_MAX * sizeof(*names));
+    if (!names) return ERROR_OUTOFMEMORY;
+    error = open_key(env, L"Packages", NULL, NULL, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &packages);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) error = ERROR_SUCCESS;
+    else if (!error)
+    {
+        /* the names first, so that the callback may change the store */
+        for (;;)
+        {
+            len = 260;
+            error = RegEnumKeyExW(packages, index++, names[count], &len, NULL, NULL, NULL, NULL);
+            if (error == ERROR_NO_MORE_ITEMS) { error = ERROR_SUCCESS; break; }
+            if (error) break;
+            if (appx_valid_name(names[count]) && ++count == APPX_ENUM_MAX) break;
+        }
+        RegCloseKey(packages);
+    }
+    for (i = 0; !error && i < count; i++)
+    {
+        struct appx_pkg_info info;
+
+        memset(&info, 0, sizeof(info));
+        if (appx_pkg_query(env, names[i], &info.state, &info.version, info.family, _countof(info.family)) != ERROR_SUCCESS) continue;
+        wcscpy(info.full_name, names[i]);
+        if (!callback(context, &info)) break;
+    }
+    HeapFree(GetProcessHeap(), 0, names);
+    return error;
+}
+
+DWORD appx_provisioned_get(const struct appx_env *env, const WCHAR *family, WCHAR *full_name, DWORD units)
+{
+    HKEY key;
+    DWORD error;
+
+    if (!appx_valid_name(family)) return ERROR_INVALID_PARAMETER;
+    error = open_key(env, L"Provisioned", NULL, NULL, KEY_QUERY_VALUE, &key);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return ERROR_FILE_NOT_FOUND;
+    if (error) return error;
+    error = get_string(key, family, full_name, units) && appx_valid_name(full_name) ? ERROR_SUCCESS : ERROR_FILE_NOT_FOUND;
+    RegCloseKey(key);
+    return error;
+}
+
+DWORD appx_provisioned_delete(const struct appx_env *env, const WCHAR *family)
+{
+    HKEY key;
+    DWORD error;
+
+    if (!appx_valid_name(family)) return ERROR_INVALID_PARAMETER;
+    error = open_key(env, L"Provisioned", NULL, NULL, KEY_SET_VALUE, &key);
+    if (error) return error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : error;
+    error = RegDeleteValueW(key, family);
+    if (error == ERROR_FILE_NOT_FOUND) error = ERROR_SUCCESS;
+    if (!error) error = RegFlushKey(key);
+    RegCloseKey(key);
+    return error;
+}
+
+DWORD appx_provisioned_enum(const struct appx_env *env, appx_provisioned_callback callback, void *context)
+{
+    HKEY key;
+    struct { WCHAR family[260], full[260]; } *list;
+    DWORD error, count = 0, i, index = 0, nlen, type, size;
+
+    list = HeapAlloc(GetProcessHeap(), 0, APPX_ENUM_MAX * sizeof(*list));
+    if (!list) return ERROR_OUTOFMEMORY;
+    error = open_key(env, L"Provisioned", NULL, NULL, KEY_QUERY_VALUE, &key);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) error = ERROR_SUCCESS;
+    else if (!error)
+    {
+        for (;;)
+        {
+            nlen = 260;
+            size = sizeof(list[count].full) - sizeof(WCHAR);
+            error = RegEnumValueW(key, index++, list[count].family, &nlen, NULL, &type, (BYTE *)list[count].full, &size);
+            if (error == ERROR_NO_MORE_ITEMS) { error = ERROR_SUCCESS; break; }
+            if (error == ERROR_MORE_DATA) { error = ERROR_SUCCESS; continue; }
+            if (error) break;
+            list[count].full[size / sizeof(WCHAR)] = 0;
+            if (type == REG_SZ && appx_valid_name(list[count].family) && appx_valid_name(list[count].full) &&
+                ++count == APPX_ENUM_MAX)
+                break;
+        }
+        RegCloseKey(key);
+    }
+    for (i = 0; !error && i < count; i++)
+        if (!callback(context, list[i].family, list[i].full)) break;
+    HeapFree(GetProcessHeap(), 0, list);
+    return error;
+}
+
+static DWORD put_time(HKEY key, const WCHAR *name)
+{
+    FILETIME now;
+
+    GetSystemTimeAsFileTime(&now);
+    return RegSetValueExW(key, name, 0, REG_QWORD, (BYTE *)&now, sizeof(now));
+}
+
+DWORD appx_deprovisioned_set(const struct appx_env *env, const WCHAR *family)
+{
+    HKEY key;
+    DWORD error;
+
+    if (!appx_valid_name(family)) return ERROR_INVALID_PARAMETER;
+    error = open_key(env, L"Deprovisioned", NULL, NULL, KEY_SET_VALUE, &key);
+    if (error) return error;
+    error = put_time(key, family);
+    if (!error) error = RegFlushKey(key);
+    RegCloseKey(key);
+    return error;
+}
+
+DWORD appx_deprovisioned_get(const struct appx_env *env, const WCHAR *family, BOOL *present)
+{
+    HKEY key;
+    DWORD error, type;
+
+    *present = FALSE;
+    if (!appx_valid_name(family)) return ERROR_INVALID_PARAMETER;
+    error = open_key(env, L"Deprovisioned", NULL, NULL, KEY_QUERY_VALUE, &key);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return ERROR_SUCCESS;
+    if (error) return error;
+    *present = RegQueryValueExW(key, family, NULL, &type, NULL, NULL) == ERROR_SUCCESS;
+    RegCloseKey(key);
+    return ERROR_SUCCESS;
+}
+
+DWORD appx_deprovisioned_delete(const struct appx_env *env, const WCHAR *family)
+{
+    HKEY key;
+    DWORD error;
+
+    if (!appx_valid_name(family)) return ERROR_INVALID_PARAMETER;
+    error = open_key(env, L"Deprovisioned", NULL, NULL, KEY_SET_VALUE, &key);
+    if (error) return error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : error;
+    error = RegDeleteValueW(key, family);
+    if (error == ERROR_FILE_NOT_FOUND) error = ERROR_SUCCESS;
+    if (!error) error = RegFlushKey(key);
+    RegCloseKey(key);
+    return error;
+}
+
+/* Removed\<SID> has one value per family the user removed from the provisioned set */
+DWORD appx_removed_set(const struct appx_env *env, const WCHAR *sid, const WCHAR *family)
+{
+    WCHAR path[700];
+    HKEY key;
+    DWORD error, disposition;
+
+    if (!appx_valid_sid(sid) || !appx_valid_name(family)) return ERROR_INVALID_PARAMETER;
+    error = appx_store_path(env, L"Removed", sid, NULL, path, _countof(path));
+    if (error) return error;
+    error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, NULL, &key, &disposition);
+    if (error) return error;
+    error = put_time(key, family);
+    if (!error) error = RegFlushKey(key);
+    RegCloseKey(key);
+    return error;
+}
+
+DWORD appx_removed_get(const struct appx_env *env, const WCHAR *sid, const WCHAR *family, BOOL *present)
+{
+    HKEY key;
+    DWORD error, type;
+
+    *present = FALSE;
+    if (!appx_valid_sid(sid) || !appx_valid_name(family)) return ERROR_INVALID_PARAMETER;
+    error = open_key(env, L"Removed", sid, NULL, KEY_QUERY_VALUE, &key);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return ERROR_SUCCESS;
+    if (error) return error;
+    *present = RegQueryValueExW(key, family, NULL, &type, NULL, NULL) == ERROR_SUCCESS;
+    RegCloseKey(key);
+    return ERROR_SUCCESS;
+}
+
+DWORD appx_removed_delete(const struct appx_env *env, const WCHAR *sid, const WCHAR *family)
+{
+    HKEY key;
+    DWORD error;
+
+    if (!appx_valid_sid(sid) || !appx_valid_name(family)) return ERROR_INVALID_PARAMETER;
+    error = open_key(env, L"Removed", sid, NULL, KEY_SET_VALUE, &key);
+    if (error) return (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) ? ERROR_SUCCESS : error;
+    error = RegDeleteValueW(key, family);
+    if (error == ERROR_FILE_NOT_FOUND) error = ERROR_SUCCESS;
+    if (!error) error = RegFlushKey(key);
+    RegCloseKey(key);
+    return error;
+}

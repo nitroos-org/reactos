@@ -590,6 +590,8 @@ DWORD appx_user_register(const struct appx_env *env, HANDLE token, const WCHAR *
         error = register_app(env, target, token, sid, full_name, family, &apps[i], &artifacts);
     if (!error) error = appx_hook(env, "artifacts-written");
     if (!error) error = list_save(env, sid, full_name, APPX_USER_REGISTERED, &artifacts);
+    /* a user who registers a package again no longer has it marked as removed from the provisioned set */
+    if (!error) appx_removed_delete(env, sid, family);
     free_apps(apps, count);
     HeapFree(GetProcessHeap(), 0, artifacts.data);
     if (error == ERROR_PROCESS_ABORTED) return error;          /* a "crash": nothing is cleaned */

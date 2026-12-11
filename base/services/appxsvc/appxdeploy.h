@@ -147,6 +147,30 @@ typedef BOOL (*appx_pending_callback)(void *context, const WCHAR *full_name, DWO
 DWORD appx_user_pending(const struct appx_env *env, const WCHAR *sid, appx_pending_callback callback, void *context);
 /* The Provisioned values the tests (and the provisioning step, later) write */
 DWORD appx_provisioned_set(const struct appx_env *env, const WCHAR *family, const WCHAR *full_name);
+/* ERROR_FILE_NOT_FOUND: the family is not provisioned */
+DWORD appx_provisioned_get(const struct appx_env *env, const WCHAR *family, WCHAR *full_name, DWORD units);
+DWORD appx_provisioned_delete(const struct appx_env *env, const WCHAR *family);       /* ERROR_SUCCESS when it is not there */
+typedef BOOL (*appx_provisioned_callback)(void *context, const WCHAR *family, const WCHAR *full_name);
+DWORD appx_provisioned_enum(const struct appx_env *env, appx_provisioned_callback callback, void *context);
+/* Deprovisioned\<Family> = the time (a later Stage of the family is not registered for new users) */
+DWORD appx_deprovisioned_set(const struct appx_env *env, const WCHAR *family);
+DWORD appx_deprovisioned_get(const struct appx_env *env, const WCHAR *family, BOOL *present);
+DWORD appx_deprovisioned_delete(const struct appx_env *env, const WCHAR *family);
+/* Removed\<SID>: the families a user removed from the provisioned set; the logon registration skips them */
+DWORD appx_removed_set(const struct appx_env *env, const WCHAR *sid, const WCHAR *family);
+DWORD appx_removed_get(const struct appx_env *env, const WCHAR *sid, const WCHAR *family, BOOL *present);
+DWORD appx_removed_delete(const struct appx_env *env, const WCHAR *sid, const WCHAR *family);
+
+/* Every package record that has a State (at most APPX_ENUM_MAX; the callback may change the store) */
+#define APPX_ENUM_MAX 1024
+struct appx_pkg_info
+{
+    WCHAR full_name[260], family[260];
+    DWORD state;                        /* APPX_PKG_* */
+    ULONGLONG version;
+};
+typedef BOOL (*appx_pkg_enum_callback)(void *context, const struct appx_pkg_info *info);
+DWORD appx_pkg_enum(const struct appx_env *env, appx_pkg_enum_callback callback, void *context);
 
 /* ---- registration for one user (DESIGN 2.6), written while impersonating that user ----
  *
@@ -193,6 +217,30 @@ DWORD appx_op_unregister_pending(const struct appx_env *env, HANDLE token, const
 /* Removes the package files and record of FULL_NAME when nothing uses it (no key, no Provisioned entry): file phase
  * as DESIGN 2.9. ERROR_PACKAGES_IN_USE when something does. */
 DWORD appx_pkg_remove_files(const struct appx_env *env, const WCHAR *full_name);
+
+/* ---- provisioning for all users and the logon registration (step 3a) ----
+ *
+ * Provision and Deprovision are for an elevated administrator (CALLER_ADMINISTRATOR, the queue's flag): Provision of a
+ * standard user ERROR_ACCESS_DENIED (measured 0x80070005), Deprovision APPX_E_ELEVATION_REQUIRED (0x80073D19). Provision
+ * takes a FAMILY name: the highest staged package of the family (ERROR_FILE_NOT_FOUND: none), writes Provisioned\<Family>
+ * = full name, clears Deprovisioned\<Family> and registers the caller (TOKEN, TARGET) at once; if that fails the
+ * provisioning is given back. Deprovision writes Deprovisioned\<Family> then deletes Provisioned\<Family> (success when the
+ * family is not provisioned); registrations stay. Journaled (APPXSVC_OP_PROVISION / DEPROVISION, target = the family).
+ * The hooks: provision: journal-begun, provision-recorded, provision-stepped, deprovisioned-cleared (+ user-registering,
+ * artifacts-written of the registration); deprovision: journal-begun, deprovision-marked, deprovision-deleted.
+ *
+ * appx_op_register_pending_provisioned: what the per-logon child calls. For the user whose token it is given: first
+ * appx_op_unregister_pending, then every provisioned package whose record is staged and of its family, that the user does
+ * not have a key for and has not removed (Removed\<SID>\<Family>) and that is not deprovisioned, is registered with
+ * appx_op_register (one journal entry each). The first error is returned, the rest are still tried. */
+#define APPX_E_ELEVATION_REQUIRED   15641L      /* 0x80073D19 as an HRESULT */
+#define APPX_LOGON_MAX              64
+DWORD appx_op_provision(const struct appx_env *env, const GUID *op, BOOL caller_administrator, HANDLE token, const WCHAR *sid,
+                        const WCHAR *family, const struct appx_user_target *target);
+DWORD appx_op_deprovision(const struct appx_env *env, const GUID *op, BOOL caller_administrator, const WCHAR *sid,
+                          const WCHAR *family);
+DWORD appx_op_register_pending_provisioned(const struct appx_env *env, HANDLE token, const WCHAR *sid,
+                                           const struct appx_user_target *target);
 
 /* ---- start-up recovery (DESIGN 2.4.5) ----
  * The journal entries (an add before its commit is undone, a removal after it finished, a registration cut in the

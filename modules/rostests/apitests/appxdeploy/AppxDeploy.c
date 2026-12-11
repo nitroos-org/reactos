@@ -307,7 +307,7 @@ static void reset_world(void)
     HKEY k;
     DWORD i, error;
     WCHAR name[200];
-    static const WCHAR *subkeys[] = { L"Packages", L"Users", L"Provisioned", L"Journal", L"Orphans" };
+    static const WCHAR *subkeys[] = { L"Packages", L"Users", L"Provisioned", L"Deprovisioned", L"Removed", L"Journal", L"Orphans" };
 
     for (i = 0; i < _countof(subkeys); i++)
     {
@@ -1247,6 +1247,393 @@ static void test_add_crashes(void)
     }
 }
 
+
+/* ---- provisioning for all users and the logon registration (step 3a) ---- */
+
+static BOOL prov_is(const WCHAR *family, const WCHAR *full)
+{
+    WCHAR cur[260];
+
+    return appx_provisioned_get(&g_env, family, cur, _countof(cur)) == ERROR_SUCCESS && (!full || !_wcsicmp(cur, full));
+}
+
+static BOOL depro_is(const WCHAR *family)
+{
+    BOOL present = FALSE;
+
+    appx_deprovisioned_get(&g_env, family, &present);
+    return present;
+}
+
+static BOOL removed_is(const WCHAR *sid, const WCHAR *family)
+{
+    BOOL present = FALSE;
+
+    appx_removed_get(&g_env, sid, family, &present);
+    return present;
+}
+
+static DWORD logon(const struct appx_env *env, HANDLE token, const WCHAR *sid)
+{
+    return appx_op_register_pending_provisioned(env, token, sid, &g_target);
+}
+
+static void test_provision(void)
+{
+    GUID op;
+    DWORD error;
+    WCHAR *artifacts;
+    DWORD bytes, state;
+
+    /* PV1: Provision by an administrator: the entry, the caller registered at once, nobody else */
+    reset_world();
+    ok(install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test"), "PV1: install\n");
+    ok(!prov_is(FAMILY, NULL), "PV1: provisioned before the call\n");
+    op = next_guid();
+    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    ok(error == ERROR_SUCCESS, "PV1: provision %lu\n", error);
+    ok(prov_is(FAMILY, FULL_NAME), "PV1: no entry\n");
+    ok(user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED, "PV1: the caller is not registered\n");
+    ok(!user_state(SID2, FULL_NAME), "PV1: another user got it at the call\n");
+    ok(path_exists(g_programs, L"Orm5 Test App.lnk"), "PV1: no link for the caller\n");
+    ok(journal_count() == 0, "PV1: journal entries left\n");
+    op = next_guid();
+    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    ok(error == ERROR_SUCCESS && prov_is(FAMILY, FULL_NAME), "PV1: provision again %lu\n", error);
+
+    /* PV2: a standard user: access denied, nothing changed */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    error = appx_op_provision(&g_env, &op, FALSE, g_admin_token, g_sid, FAMILY, &g_target);
+    ok(error == ERROR_ACCESS_DENIED, "PV2: provision by a standard user %lu\n", error);
+    ok(!prov_is(FAMILY, NULL) && !user_state(g_sid, FULL_NAME) && journal_count() == 0, "PV2: something changed\n");
+    op = next_guid();
+    error = appx_op_deprovision(&g_env, &op, FALSE, g_sid, FAMILY);
+    ok(error == APPX_E_ELEVATION_REQUIRED, "PV2: deprovision by a standard user %lu\n", error);
+
+    /* PV3: a family that is not staged; the highest staged version is taken; a package being removed is not */
+    reset_world();
+    op = next_guid();
+    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    ok(error == ERROR_FILE_NOT_FOUND && journal_count() == 0, "PV3: provision of nothing %lu\n", error);
+    op = next_guid();
+    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, L"..\\x", &g_target);
+    ok(error == ERROR_INVALID_PARAMETER, "PV3: a bad family %lu\n", error);
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    install_package(FULL_NAME2, FAMILY, 2, L"Orm5 Test App", L"orm5test2");
+    op = next_guid();
+    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    ok(error == ERROR_SUCCESS && prov_is(FAMILY, FULL_NAME2), "PV3: the highest version is not provisioned (%lu)\n", error);
+    ok(user_state(g_sid, FULL_NAME2) == APPX_USER_REGISTERED && !user_state(g_sid, FULL_NAME), "PV3: the caller has the wrong version\n");
+    appx_pkg_set_state(&g_env, FULL_NAME2, APPX_PKG_REMOVING);
+    appx_provisioned_delete(&g_env, FAMILY);
+    op = next_guid();
+    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    ok(error == ERROR_SUCCESS && prov_is(FAMILY, FULL_NAME), "PV3: a package being removed was taken (%lu)\n", error);
+
+    /* PV4: Deprovision keeps the registrations and the files; the marker; a later Provision clears it */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    op = next_guid();
+    error = appx_op_deprovision(&g_env, &op, TRUE, g_sid, FAMILY);
+    ok(error == ERROR_SUCCESS, "PV4: deprovision %lu\n", error);
+    ok(!prov_is(FAMILY, NULL) && depro_is(FAMILY), "PV4: entry %d marker %d\n", prov_is(FAMILY, NULL), depro_is(FAMILY));
+    ok(user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED && dir_exists(FULL_NAME) && record_exists(FULL_NAME), "PV4: the registration or the files went\n");
+    op = next_guid();
+    ok(appx_op_deprovision(&g_env, &op, TRUE, g_sid, FAMILY) == ERROR_SUCCESS, "PV4: deprovision of a family that is not provisioned\n");
+    ok(journal_count() == 0, "PV4: journal entries left\n");
+    op = next_guid();
+    error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    ok(error == ERROR_SUCCESS && prov_is(FAMILY, FULL_NAME) && !depro_is(FAMILY), "PV4: provision after deprovision %lu\n", error);
+
+    /* PV5: the logon registration */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    error = logon(&g_env, g_admin_token, SID2);
+    ok(error == ERROR_SUCCESS, "PV5: logon %lu\n", error);
+    ok(user_state(SID2, FULL_NAME) == APPX_USER_REGISTERED, "PV5: the user was not registered\n");
+    ok(journal_count() == 0, "PV5: journal entries left\n");
+    error = logon(&g_env, g_admin_token, SID2);
+    ok(error == ERROR_SUCCESS && user_state(SID2, FULL_NAME) == APPX_USER_REGISTERED, "PV5: the second logon %lu\n", error);
+    ok(count_entries(g_programs) == 2 || count_entries(g_programs) == 1, "PV5: %d links\n", count_entries(g_programs));
+    /* the same with the restricted token (a standard user's) for the caller who is registered already: nothing to do */
+    if (g_std_token)
+    {
+        error = logon(&g_env, g_std_token, g_sid);
+        ok(error == ERROR_SUCCESS, "PV5: logon with the restricted token %lu\n", error);
+    }
+
+    /* PV6: not for a user who removed it, not when deprovisioned, not for a package being removed or of another family */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    logon(&g_env, g_admin_token, SID2);
+    op = next_guid();
+    error = appx_op_remove(&g_env, &op, g_admin_token, SID2, FULL_NAME, FALSE, &g_target);
+    ok(error == ERROR_SUCCESS, "PV6: remove %lu\n", error);
+    ok(removed_is(SID2, FAMILY), "PV6: no marker after a user removed a provisioned package\n");
+    ok(prov_is(FAMILY, FULL_NAME) && dir_exists(FULL_NAME) && user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED, "PV6: the removal touched the others\n");
+    error = logon(&g_env, g_admin_token, SID2);
+    ok(error == ERROR_SUCCESS && !user_state(SID2, FULL_NAME), "PV6: the user got it back at the logon (%lu)\n", error);
+    /* the user asks for it again: the marker goes */
+    op = next_guid();
+    ok(appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target) == ERROR_SUCCESS, "PV6: register\n");
+    ok(!removed_is(SID2, FAMILY), "PV6: the marker stayed after a registration\n");
+    op = next_guid();
+    appx_op_remove(&g_env, &op, g_admin_token, SID2, FULL_NAME, FALSE, &g_target);
+    ok(removed_is(SID2, FAMILY), "PV6: no marker (2)\n");
+    /* a package that is not provisioned: no marker */
+    appx_removed_delete(&g_env, SID2, FAMILY);
+    appx_provisioned_delete(&g_env, FAMILY);
+    op = next_guid();
+    appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+    op = next_guid();
+    appx_op_remove(&g_env, &op, g_admin_token, SID2, FULL_NAME, FALSE, &g_target);
+    ok(!removed_is(SID2, FAMILY), "PV6: a marker for a package that is not provisioned\n");
+    /* entries the logon must not register */
+    appx_provisioned_set(&g_env, FAMILY, FULL_NAME);
+    appx_deprovisioned_set(&g_env, FAMILY);
+    logon(&g_env, g_admin_token, SID2);
+    ok(!user_state(SID2, FULL_NAME), "PV6: registered although deprovisioned\n");
+    appx_deprovisioned_delete(&g_env, FAMILY);
+    appx_pkg_set_state(&g_env, FULL_NAME, APPX_PKG_REMOVING);
+    logon(&g_env, g_admin_token, SID2);
+    ok(!user_state(SID2, FULL_NAME), "PV6: registered a package being removed\n");
+    appx_pkg_set_state(&g_env, FULL_NAME, APPX_PKG_STAGED);
+    appx_provisioned_delete(&g_env, FAMILY);
+    appx_provisioned_set(&g_env, L"Other.Family_0123456789abc", FULL_NAME);        /* an entry under the wrong family */
+    logon(&g_env, g_admin_token, SID2);
+    ok(!user_state(SID2, FULL_NAME), "PV6: registered through an entry of another family\n");
+    appx_provisioned_delete(&g_env, L"Other.Family_0123456789abc");
+    appx_provisioned_set(&g_env, FAMILY, L"Orm5.Gone_1.0.0.0_x64__0123456789abc");   /* an entry naming no package */
+    error = logon(&g_env, g_admin_token, SID2);
+    ok(error == ERROR_SUCCESS, "PV6: an entry naming no package: %lu\n", error);
+
+    /* PV7: the logon cleans what a removal for all users left for that user */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    appx_op_register(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    op = next_guid();
+    appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+    op = next_guid();
+    appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+    ok(user_state(SID2, FULL_NAME) == APPX_USER_PENDING_UNREG, "PV7: not pending\n");
+    error = logon(&g_env, g_admin_token, SID2);
+    ok(error == ERROR_SUCCESS && !user_state(SID2, FULL_NAME) && count_entries(g_programs) == 0, "PV7: the logon left the other removal's leftovers (%lu, %d)\n", error, count_entries(g_programs));
+
+    /* PV8: remove for all users of a provisioned package: the entry goes with the marker, the files go */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    logon(&g_env, g_admin_token, SID2);
+    op = next_guid();
+    error = appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+    ok(error == ERROR_SUCCESS, "PV8: remove for all users %lu\n", error);
+    ok(!prov_is(FAMILY, NULL) && depro_is(FAMILY), "PV8: entry %d marker %d\n", prov_is(FAMILY, NULL), depro_is(FAMILY));
+    ok(!record_exists(FULL_NAME) && !dir_exists(FULL_NAME), "PV8: the files stayed\n");
+    ok(user_state(SID2, FULL_NAME) == APPX_USER_PENDING_UNREG, "PV8: the other user is not pending\n");
+    error = logon(&g_env, g_admin_token, SID2);
+    ok(error == ERROR_SUCCESS && !user_state(SID2, FULL_NAME), "PV8: logon %lu\n", error);
+    /* the order of the installer: deprovision, then remove for all users */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    op = next_guid();
+    appx_op_deprovision(&g_env, &op, TRUE, g_sid, FAMILY);
+    op = next_guid();
+    error = appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+    ok(error == ERROR_SUCCESS && !record_exists(FULL_NAME) && !dir_exists(FULL_NAME), "PV8: deprovision then remove: %lu\n", error);
+    /* a provisioned package removed by one user is not removed for the others */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    op = next_guid();
+    appx_op_remove(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target);
+    ok(record_exists(FULL_NAME) && dir_exists(FULL_NAME) && prov_is(FAMILY, FULL_NAME), "PV8: a provisioned package went with its last user\n");
+    ok(removed_is(g_sid, FAMILY), "PV8: no marker\n");
+    (void)artifacts; (void)bytes; (void)state;
+}
+
+/* the state a cut operation must leave after the recovery and the user's cleanup */
+static void prov_invariants(const char *what, int k, const char *step)
+{
+    ok(journal_count() == 0, "%s step %d (%s): journal entries left\n", what, k, step);
+    ok(!(prov_is(FAMILY, NULL) && depro_is(FAMILY)), "%s step %d (%s): provisioned and deprovisioned\n", what, k, step);
+    if (prov_is(FAMILY, NULL))
+    {
+        WCHAR cur[260];
+
+        appx_provisioned_get(&g_env, FAMILY, cur, _countof(cur));
+        ok(record_exists(cur) && dir_exists(cur), "%s step %d (%s): the entry names a package that is gone\n", what, k, step);
+    }
+    ok(!record_exists(FULL_NAME) || dir_exists(FULL_NAME), "%s step %d (%s): a record without its directory\n", what, k, step);
+    ok(!dir_exists(FULL_NAME) || record_exists(FULL_NAME), "%s step %d (%s): a directory without its record\n", what, k, step);
+    {
+        DWORD st = user_state(g_sid, FULL_NAME);
+
+        ok(!st || st == APPX_USER_REGISTERED, "%s step %d (%s): the caller's key is in State %lu\n", what, k, step, st);
+        if (st == APPX_USER_REGISTERED)
+            ok(path_exists(g_programs, L"Orm5 Test App.lnk"), "%s step %d (%s): registered without its link\n", what, k, step);
+        else
+            ok(!path_exists(g_programs, L"Orm5 Test App.lnk"), "%s step %d (%s): a link is left\n", what, k, step);
+    }
+    ok(count_entries(g_staging) == 0, "%s step %d (%s): staging holds %d entries\n", what, k, step, count_entries(g_staging));
+}
+
+static void test_provision_crashes(void)
+{
+    struct crash c;
+    struct appx_env env = g_env;
+    int total, k;
+    GUID op;
+    DWORD error;
+
+    env.step_hook = crash_hook;
+    env.step_context = &c;
+
+    /* Provision cut at every step */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    appx_deprovisioned_set(&g_env, FAMILY);
+    c.target = -1; c.seen = 0;
+    op = next_guid();
+    appx_op_provision(&env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    total = c.seen;
+    ok(total >= 6, "a provisioning has only %d steps\n", total);
+    for (k = 1; k <= total; k++)
+    {
+        char step[40];
+
+        reset_world();
+        install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+        appx_deprovisioned_set(&g_env, FAMILY);
+        c.target = k; c.seen = 0;
+        op = next_guid();
+        error = appx_op_provision(&env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+        strcpy(step, c.names[k - 1]);
+        ok(error == ERROR_PROCESS_ABORTED, "provision step %d (%s): the operation went on (%lu)\n", k, step, error);
+        error = appx_recover(&g_env);
+        ok(error == ERROR_SUCCESS, "provision step %d (%s): recover %lu\n", k, step, error);
+        error = appx_op_unregister_pending(&g_env, g_admin_token, g_sid, &g_target);
+        ok(error == ERROR_SUCCESS, "provision step %d (%s): pending %lu\n", k, step, error);
+        prov_invariants("provision", k, step);
+        /* whatever was cut, the caller can provision again */
+        op = next_guid();
+        error = appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+        ok(error == ERROR_SUCCESS && prov_is(FAMILY, FULL_NAME) && !depro_is(FAMILY) &&
+           user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED, "provision step %d (%s): provision again %lu\n", k, step, error);
+    }
+
+    /* Deprovision cut at every step */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    c.target = -1; c.seen = 0;
+    op = next_guid();
+    appx_op_deprovision(&env, &op, TRUE, g_sid, FAMILY);
+    total = c.seen;
+    ok(total >= 3, "a deprovisioning has only %d steps\n", total);
+    for (k = 1; k <= total; k++)
+    {
+        char step[40];
+
+        reset_world();
+        install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+        op = next_guid();
+        appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+        c.target = k; c.seen = 0;
+        op = next_guid();
+        error = appx_op_deprovision(&env, &op, TRUE, g_sid, FAMILY);
+        strcpy(step, c.names[k - 1]);
+        ok(error == ERROR_PROCESS_ABORTED, "deprovision step %d (%s): the operation went on (%lu)\n", k, step, error);
+        error = appx_recover(&g_env);
+        ok(error == ERROR_SUCCESS, "deprovision step %d (%s): recover %lu\n", k, step, error);
+        prov_invariants("deprovision", k, step);
+        ok(user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED, "deprovision step %d (%s): the registration went\n", k, step);
+        op = next_guid();
+        error = appx_op_deprovision(&g_env, &op, TRUE, g_sid, FAMILY);
+        ok(error == ERROR_SUCCESS && !prov_is(FAMILY, NULL), "deprovision step %d (%s): deprovision again %lu\n", k, step, error);
+    }
+
+    /* the logon registration cut at every step */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    appx_provisioned_set(&g_env, FAMILY, FULL_NAME);
+    c.target = -1; c.seen = 0;
+    logon(&env, g_admin_token, g_sid);
+    total = c.seen;
+    ok(total >= 5, "a logon registration has only %d steps\n", total);
+    for (k = 1; k <= total; k++)
+    {
+        char step[40];
+
+        reset_world();
+        install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+        appx_provisioned_set(&g_env, FAMILY, FULL_NAME);
+        c.target = k; c.seen = 0;
+        error = logon(&env, g_admin_token, g_sid);
+        strcpy(step, c.names[k - 1]);
+        ok(error == ERROR_PROCESS_ABORTED, "logon step %d (%s): the operation went on (%lu)\n", k, step, error);
+        error = appx_recover(&g_env);
+        ok(error == ERROR_SUCCESS, "logon step %d (%s): recover %lu\n", k, step, error);
+        error = logon(&g_env, g_admin_token, g_sid);
+        ok(error == ERROR_SUCCESS, "logon step %d (%s): the next logon %lu\n", k, step, error);
+        prov_invariants("logon", k, step);
+        ok(user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED, "logon step %d (%s): not registered after the next logon\n", k, step);
+    }
+
+    /* a removal for all users of a provisioned package cut at every step, two users */
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+    op = next_guid();
+    appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+    c.target = -1; c.seen = 0;
+    op = next_guid();
+    appx_op_remove(&env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+    total = c.seen;
+    ok(total >= 10, "a removal for all users has only %d steps\n", total);
+    for (k = 1; k <= total; k++)
+    {
+        char step[40];
+
+        reset_world();
+        install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+        op = next_guid();
+        appx_op_provision(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
+        op = next_guid();
+        appx_op_register(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+        c.target = k; c.seen = 0;
+        op = next_guid();
+        error = appx_op_remove(&env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);
+        strcpy(step, c.names[k - 1]);
+        ok(error == ERROR_PROCESS_ABORTED, "remove-all step %d (%s): the operation went on (%lu)\n", k, step, error);
+        error = appx_recover(&g_env);
+        ok(error == ERROR_SUCCESS, "remove-all step %d (%s): recover %lu\n", k, step, error);
+        appx_op_unregister_pending(&g_env, g_admin_token, g_sid, &g_target);
+        appx_op_unregister_pending(&g_env, g_admin_token, SID2, &g_target);
+        prov_invariants("remove-all", k, step);
+        {
+            DWORD s2 = user_state(SID2, FULL_NAME);
+
+            ok(!s2 || s2 == APPX_USER_REGISTERED, "remove-all step %d (%s): the other user's key is in State %lu\n", k, step, s2);
+        }
+    }
+}
+
+
 START_TEST(AppxDeploy)
 {
     if (!setup())
@@ -1265,5 +1652,7 @@ START_TEST(AppxDeploy)
     test_names();
     test_add();
     test_add_crashes();
+    test_provision();
+    test_provision_crashes();
     cleanup();
 }
