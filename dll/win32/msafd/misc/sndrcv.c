@@ -484,6 +484,7 @@ MsafdDoRecv(
     HANDLE                  SockEvent;
     DWORD                   NumberOfBytesRead;
     int                     Ret;
+    BOOLEAN                 Interrupted = FALSE;
 
     TRACE("WSPRecv(%x)\n", Handle);
 
@@ -646,6 +647,10 @@ MsafdDoRecv(
         MsafdWaitForRequest((HANDLE)Handle, SockEvent, IOSB,
                             MsafdSocketTimeout(Socket, Socket->SharedData->RecvTimeout));
         Status = IOSB->Status;
+
+        /* A blocking receive that another thread cancelled (CancelIoEx) is interrupted: WSAEINTR, as on Windows
+         * (measured on Windows 10), not the WSA_OPERATION_ABORTED of an overlapped one */
+        Interrupted = (Status == STATUS_CANCELLED);
     }
 
     NtClose(SockEvent);
@@ -693,6 +698,8 @@ MsafdDoRecv(
     /* A timed out receive leaves the caller's byte count unchanged */
     Ret = MsafdReturnWithErrno(Status, lpErrno, NumberOfBytesRead,
                                (Status == STATUS_IO_TIMEOUT) ? NULL : lpNumberOfBytesRead);
+    if (Interrupted && lpErrno)
+        *lpErrno = WSAEINTR;
 
     /* A datagram larger than the buffers (a connected datagram socket): the failure
      * reports the bytes that were received, as Windows does */
@@ -763,6 +770,7 @@ MsafdDoRecvFrom(
     HANDLE                      SockEvent;
     DWORD                       NumberOfBytesRead;
     int                         Ret;
+    BOOLEAN                     Interrupted = FALSE;
 
     TRACE("WSPRecvFrom(%x)\n", Handle);
 
@@ -993,6 +1001,10 @@ MsafdDoRecvFrom(
         MsafdWaitForRequest((HANDLE)Handle, SockEvent, IOSB,
                             MsafdSocketTimeout(Socket, Socket->SharedData->RecvTimeout));
         Status = IOSB->Status;
+
+        /* A blocking receive that another thread cancelled (CancelIoEx) is interrupted: WSAEINTR, as on Windows
+         * (measured on Windows 10), not the WSA_OPERATION_ABORTED of an overlapped one */
+        Interrupted = (Status == STATUS_CANCELLED);
     }
 
     /* Return the Flags */
@@ -1041,6 +1053,8 @@ MsafdDoRecvFrom(
     /* A timed out receive leaves the caller's byte count unchanged */
     Ret = MsafdReturnWithErrno(Status, lpErrno, NumberOfBytesRead,
                                (Status == STATUS_IO_TIMEOUT) ? NULL : lpNumberOfBytesRead);
+    if (Interrupted && lpErrno)
+        *lpErrno = WSAEINTR;
 
     /* A datagram larger than the buffers: the failure reports the bytes that were
      * received, as Windows does */
