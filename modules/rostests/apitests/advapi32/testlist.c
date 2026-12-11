@@ -160,6 +160,7 @@ extern void func_RegEnforceGaps(void);
 extern void func_RegEnforceTransition(void);
 extern void func_RegHiveRootStamp(void);
 extern void func_RegSdTemplates(void);
+extern void func_RegOpenCurrentUserToken(void);
 extern void func_RegSecurityDump(void);
 extern void func_RegSecurityDefaultSd(void);
 extern void func_RegSecurityAccess(void);
@@ -419,6 +420,7 @@ const struct test winetest_testlist[] =
     { "RegEnforceTransition", func_RegEnforceTransition },
     { "RegHiveRootStamp", func_RegHiveRootStamp },
     { "RegSdTemplates", func_RegSdTemplates },
+    { "RegOpenCurrentUserToken", func_RegOpenCurrentUserToken },
     { "RegSecurityDump", func_RegSecurityDump },
     { "RegSecurityDefaultSd", func_RegSecurityDefaultSd },
     { "RegSecurityAccess", func_RegSecurityAccess },

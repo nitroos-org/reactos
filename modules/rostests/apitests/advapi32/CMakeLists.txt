@@ -156,6 +156,7 @@ list(APPEND SOURCE
     RegEnforceGaps.c
     RegEnforceTransition.c
     RegHiveRootStamp.c
+    RegOpenCurrentUserToken.c
     RegSdTemplates.c
     RegSecurity.c
     RegSecurityEnforce.c
