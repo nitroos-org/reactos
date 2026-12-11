@@ -82,6 +82,12 @@ HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.G
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Globalization.ApplicationLanguages","DllPath",0x00020000,"%SystemRoot%\SysWOW64\Windows.Globalization.dll"
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Globalization.ApplicationLanguages","Threading",0x00010001,0
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Globalization.ApplicationLanguages","TrustLevel",0x00010001,0
+; The 32-bit view of the Windows.System.Launcher class (see hivesft.inf).
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Launcher","ActivationType",0x00010001,0
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Launcher","DllPath",0x00020000,"%SystemRoot%\SysWOW64\windows.system.launcher.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Launcher","Threading",0x00010001,0
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Launcher","TrustLevel",0x00010001,0
+
 ; The 32-bit view of the PlatformDiagnosticsAndUsageDataSettings class (see hivesft.inf): SysWOW64\Windows.System.Profile.PlatformDiagnosticsAndUsageDataSettings.dll.
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Profile.PlatformDiagnosticsAndUsageDataSettings","ActivationType",0x00010001,0
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Profile.PlatformDiagnosticsAndUsageDataSettings","DllPath",0x00020000,"%SystemRoot%\SysWOW64\Windows.System.Profile.PlatformDiagnosticsAndUsageDataSettings.dll"

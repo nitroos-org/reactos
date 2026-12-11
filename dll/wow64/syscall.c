@@ -155,6 +155,25 @@ static UNICODE_STRING *String32(UNICODE_STRING *To, const WOW64_STRING *From)
     return To;
 }
 
+/* A UNICODE_STRING pointer argument of a service that the service itself reads only after other checks: when the
+ * guest block cannot be read, the address goes on as it is, so that the service answers as it does to a 64-bit
+ * caller with that address (the status of its other checks, or the access violation of its own probe) */
+static UNICODE_STRING *String32OrRaw(UNICODE_STRING *To, ULONG Address)
+{
+    UNICODE_STRING *Result = To;
+    if (!Address) return NULL;
+    _SEH2_TRY
+    {
+        Result = String32(To, PTR32(Address));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Result = (UNICODE_STRING *)(ULONG_PTR)Address;
+    }
+    _SEH2_END;
+    return Result;
+}
+
 static PSECURITY_DESCRIPTOR Security32(SECURITY_DESCRIPTOR *To, PSECURITY_DESCRIPTOR From)
 {
     /* Self-relative descriptors have a fixed-width representation. Absolute
@@ -2275,6 +2294,16 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
     }
     case W64_NtResetWriteWatch:
         return NtResetWriteWatch(H(0), P(1), a[2]);
+    case W64_NtGetNextProcess:
+        /* (process, access, attributes, flags, new process handle) */
+        PROBE(4);
+        Status = NtGetNextProcess(H(0), a[1], a[2], a[3], &Cleanup->Handle);
+        RETURN_HANDLE_AT(4);
+    case W64_NtGetNextThread:
+        /* (process, thread, access, attributes, flags, new thread handle) */
+        PROBE(5);
+        Status = NtGetNextThread(H(0), H(1), a[2], a[3], a[4], &Cleanup->Handle);
+        RETURN_HANDLE_AT(5);
     case W64_NtFlushVirtualMemory:
         /* FlushViewOfFile: the base and size are updated (rounded to pages) like NtProtectVirtualMemory's, and
          * the block describes the write that was started */
@@ -3378,6 +3407,29 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
 #undef GuestQuad
         return NtFsControlFile(H(0), H(1), Routine, P(3), (PVOID)(0x8000000000000000ULL | a[4]),
                                a[5], Input, InputLength, P(8), a[9]);
+    }
+    case W64_NtQuerySystemEnvironmentValue:
+    {
+        /* (name, value buffer, length, return length): the name is a UNICODE_STRING of the guest */
+        UNICODE_STRING Name;
+        return NtQuerySystemEnvironmentValue(String32OrRaw(&Name, a[0]), P(1), a[2], P(3));
+    }
+    case W64_NtQuerySystemEnvironmentValueEx:
+    {
+        /* (name, vendor GUID, value buffer, return length, attributes) */
+        UNICODE_STRING Name;
+        return NtQuerySystemEnvironmentValueEx(String32OrRaw(&Name, a[0]), P(1), P(2), P(3), P(4));
+    }
+    case W64_NtCloseObjectAuditAlarm:
+    {
+        /* (subsystem name, handle id, generate on close): the id is a value, not a pointer to anything */
+        UNICODE_STRING Name;
+        return NtCloseObjectAuditAlarm(String32OrRaw(&Name, a[0]), PTR32(a[1]), (BOOLEAN)(a[2] & 0xff));
+    }
+    case W64_NtDeleteObjectAuditAlarm:
+    {
+        UNICODE_STRING Name;
+        return NtDeleteObjectAuditAlarm(String32OrRaw(&Name, a[0]), PTR32(a[1]), (BOOLEAN)(a[2] & 0xff));
     }
     case W64_NtQueryAttributesFile:
         FILEATTR(0); return NtQueryAttributesFile(OA(0), P(1));

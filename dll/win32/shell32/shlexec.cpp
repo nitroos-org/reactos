@@ -1139,6 +1139,14 @@ static UINT SHELL_FindExecutable(LPCWSTR lpPath, LPCWSTR lpFile, LPCWSTR lpVerb,
         return ERROR_FILE_NOT_FOUND; /* File not found. Close enough, I guess. */
     }
 
+    /* A name of MAX_PATH characters or more can be neither resolved into xlpFile nor be an App Paths name below;
+       it used to overflow both buffers (a long URL passed to ShellExecute). Fail as for a name that is not found. */
+    if (wcslen(lpFile) >= ARRAY_SIZE(xlpFile))
+    {
+        WARN("name too long (%u characters)\n", (UINT)wcslen(lpFile));
+        return SE_ERR_FNF;
+    }
+
     if (SHELL_TryAppPathW( lpFile, lpResult, env ))
     {
         TRACE("found %s via App Paths\n", debugstr_w(lpResult));
@@ -1567,7 +1575,9 @@ static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env,
                                  SHELL_ExecuteW32 execfunc,
                                  LPSHELLEXECUTEINFOW psei, LPSHELLEXECUTEINFOW psei_out)
 {
-    WCHAR cmd[256], param[1024], ddeexec[256];
+    WCHAR cmd[256], paramBuffer[1024], ddeexec[256];
+    LPWSTR param = paramBuffer;
+    CHeapPtr<WCHAR, CLocalAllocator> paramAlloc;
     DWORD cmdlen = sizeof(cmd), ddeexeclen = sizeof(ddeexec);
     UINT_PTR retval = SE_ERR_NOASSOC;
     DWORD resultLen;
@@ -1589,10 +1599,20 @@ static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env,
         if (cmdlen >= ARRAY_SIZE(cmd))
             cmdlen = ARRAY_SIZE(cmd) - 1;
         cmd[cmdlen] = '\0';
-        SHELL_ArgifyW(param, ARRAY_SIZE(param), cmd, lpFile, (LPITEMIDLIST)psei->lpIDList, szCommandline, &resultLen,
+        SHELL_ArgifyW(param, ARRAY_SIZE(paramBuffer), cmd, lpFile, (LPITEMIDLIST)psei->lpIDList, szCommandline, &resultLen,
                       (psei->lpDirectory && *psei->lpDirectory) ? psei->lpDirectory : NULL);
-        if (resultLen > ARRAY_SIZE(param))
-            ERR("Argify buffer not large enough, truncating\n");
+        if (resultLen > ARRAY_SIZE(paramBuffer))
+        {
+            /* A long file name or URL: expand again into a buffer that holds the whole command, never a cut one */
+            if (paramAlloc.Allocate(resultLen))
+            {
+                param = paramAlloc;
+                SHELL_ArgifyW(param, resultLen, cmd, lpFile, (LPITEMIDLIST)psei->lpIDList, szCommandline, NULL,
+                              (psei->lpDirectory && *psei->lpDirectory) ? psei->lpDirectory : NULL);
+            }
+            else
+                ERR("Argify buffer not large enough, truncating\n");
+        }
     }
 
     /* Get the parameters needed by the application
