@@ -1442,6 +1442,110 @@ co_HOOK_DebugBlocks(PTHREADINFO pti,
     return co_HOOK_CallHooks(WH_DEBUG, HC_ACTION, (WPARAM)(INT_PTR)HookId, (LPARAM)&Debug) != 0;
 }
 
+/* The mandatory level (RID) of the primary token of a process; 0 when it has none */
+static
+ULONG
+IntHookProcessLevel(PEPROCESS Process)
+{
+    PACCESS_TOKEN Token = PsReferencePrimaryToken(Process);
+    ULONG Level = 0;
+
+    if (Token)
+    {
+        Level = ((PTOKEN)Token)->IntegrityLevel;
+        ObDereferenceObject(Token);
+    }
+    return Level;
+}
+
+/* TRUE when the primary tokens of the two processes are of the same user */
+static
+BOOL
+IntHookSameUser(PEPROCESS Process1, PEPROCESS Process2)
+{
+    PACCESS_TOKEN Token1 = PsReferencePrimaryToken(Process1);
+    PACCESS_TOKEN Token2 = PsReferencePrimaryToken(Process2);
+    PTOKEN_USER User1 = NULL, User2 = NULL;
+    BOOL Same = FALSE;
+
+    if (Token1 && Token2 &&
+        NT_SUCCESS(SeQueryInformationToken(Token1, TokenUser, (PVOID*)&User1)) &&
+        NT_SUCCESS(SeQueryInformationToken(Token2, TokenUser, (PVOID*)&User2)))
+    {
+        Same = RtlEqualSid(User1->User.Sid, User2->User.Sid);
+    }
+    if (User1)
+        ExFreePool(User1);
+    if (User2)
+        ExFreePool(User2);
+    if (Token1)
+        ObDereferenceObject(Token1);
+    if (Token2)
+        ObDereferenceObject(Token2);
+    return Same;
+}
+
+/*
+ * May the hook that a thread of another process set run in the thread pti (a thread of a process of the hook's desktop)?
+ *
+ * Measured on Windows (integrity levels as UIPI has them, same user, same session): a hook of a process whose level
+ * is not lower than that of the target is loaded into it and called; one of a lower level is accepted by
+ * SetWindowsHookEx but never called there, for a global hook and a thread hook alike. That is the rule for both here
+ * (the check is at the call, the hook is always accepted).
+ *
+ * A global hook is called in threads of other processes, which is new: for it only the hook types the DLL of which was
+ * measured to be loaded into the other processes are taken (WH_GETMESSAGE, WH_CALLWNDPROC, WH_CBT, WH_SHELL), into
+ * processes of the same user, session and bitness, not csrss, system or protected ones. Windows also loads the DLL of
+ * another user at the same level: not done (no decision for it yet). A thread hook was always called in the process
+ * of its thread: it only takes the level rule.
+ */
+static
+BOOL
+IntHookCrossProcessAllowed(PHOOK Hook, PTHREADINFO ptiInstaller, PTHREADINFO pti, INT HookId, BOOL bGlobal)
+{
+    PEPROCESS peHook = ptiInstaller->ppi->peProcess;
+    PEPROCESS peCur = pti->ppi->peProcess;
+
+    if (ptiInstaller->ppi == pti->ppi)
+        return TRUE;
+
+    if (bGlobal)
+    {
+        switch (HookId)
+        {
+            case WH_GETMESSAGE:
+            case WH_CALLWNDPROC:
+            case WH_CBT:
+            case WH_SHELL:
+                break;
+            default:
+                return FALSE;
+        }
+
+        /* The module has to be there to be loaded (SetWindowsHookEx refuses a global hook without it) */
+        if (!Hook->ihmod || !Hook->offPfn || !Hook->ModuleName.Buffer)
+            return FALSE;
+
+        if (PsIsSystemProcess(peCur) || pti->ppi == PsGetProcessWin32Process(gpepCSRSS) || peCur->Protection != 0)
+            return FALSE;
+        if ((pti->TIF_flags & (TIF_CSRSSTHREAD | TIF_SYSTEMTHREAD)))
+            return FALSE;
+        if (PsGetProcessSessionId(peCur) != PsGetProcessSessionId(peHook))
+            return FALSE;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        /* The DLL is that of the process that set the hook: a 32-bit process takes only a 32-bit one and the other
+           way round */
+        if ((peCur->Wow64Process != NULL) != (peHook->Wow64Process != NULL))
+            return FALSE;
+#endif
+        if (!IntHookSameUser(peCur, peHook))
+            return FALSE;
+    }
+
+    /* A process of a lower level never gets its code run in a process of a higher one */
+    return IntHookProcessLevel(peHook) >= IntHookProcessLevel(peCur);
+}
+
 /*
   Win32k Kernel Space Hook Caller.
  */
@@ -1564,7 +1668,13 @@ co_HOOK_CallHooks( INT HookId,
              }
              _SEH2_END;
           }
-          if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
+          if (Hook->head.pti && !IntHookCrossProcessAllowed(Hook, Hook->head.pti, pti, HookId, FALSE))
+          {
+             /* Set by a process of a lower level than this one: never called here, the chain goes on */
+             Blocked = TRUE;
+             Result = 0;
+          }
+          else if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
           {
              /* A debug hook keeps this hook from running: the next hook of the chain is tried, and debugged */
              Blocked = TRUE;
@@ -1661,7 +1771,7 @@ co_HOOK_CallHooks( INT HookId,
                 else
                    Result = co_IntCallLowLevelHook(Hook, Code, wParam, lParam);
              }
-             else if (ptiHook->ppi == pti->ppi)
+             else if (IntHookCrossProcessAllowed(Hook, ptiHook, pti, HookId, TRUE))
              {
                 TRACE("\nGlobal Hook calling to another Thread! %d\n",HookId );
                 /* ptiHook is kept by the held hook (a hook references the THREADINFO of its thread), and
