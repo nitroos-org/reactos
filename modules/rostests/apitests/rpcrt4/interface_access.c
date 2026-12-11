@@ -10,8 +10,9 @@
  *              (The low-level I_RpcSendReceive path is not used for a refusal: on Windows 10 it faults.)
  *
  * The server and the clients live in this process, over ncalrpc, ncacn_np and ncacn_ip_tcp on the loopback
- * address. A remote client cannot be made from one machine; the remote refusal is covered by the decision
- * function only through the loopback cases below (they must be allowed).
+ * address. The TCP clients here set no authentication, so every interface of this test refuses them; the
+ * interfaces that serve such callers (RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH) and authenticated TCP callers, also
+ * from another machine, are in the test TcpNoAuth.
  */
 
 #include <apitest.h>
@@ -195,7 +196,33 @@ struct transport
     BOOL usable;
     BOOL local;       /* counts as local for RPC_IF_ALLOW_LOCAL_ONLY */
     BOOL cached;      /* the callback verdict is kept for the connection (unauthenticated callers: ncalrpc only) */
+    BOOL noauth_refused; /* a caller without authentication is refused by every interface here (TCP) */
 };
+
+/* ncacn_ip_tcp, no authentication: none of these interfaces has RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH, so each refuses
+ * the call with RPC_S_ACCESS_DENIED before its callback runs and the server routine is not reached (measured on
+ * Windows 10 over the loopback address and the machine's own address, every interface of this test; and from another
+ * machine). The interfaces with that flag are in the test TcpNoAuth. */
+static void test_noauth_refused(struct transport *t)
+{
+    RPC_BINDING_HANDLE binding;
+    RPC_STATUS status;
+    int result, i;
+
+    for (i = 0; i < IF_COUNT; i++)
+    {
+        callback_count[i] = 0;
+        dispatch_count[i] = 0;
+        binding = make_binding(t->protseq, t->address, t->endpoint);
+        status = do_ndr_call(binding, i, &result);
+        ok(status == RPC_S_ACCESS_DENIED, "%s %s: status %lu\n", t->name, if_defs[i].name, (unsigned long)status);
+        ok(result == -1, "%s %s: result %d\n", t->name, if_defs[i].name, result);
+        RpcBindingFree(&binding);
+        ok(callback_count[i] == 0, "%s %s: the callback ran %ld times\n", t->name, if_defs[i].name, (long)callback_count[i]);
+        ok(dispatch_count[i] == 0, "%s %s: served %ld times\n", t->name, if_defs[i].name, (long)dispatch_count[i]);
+    }
+    ok_eq_long(callback_wrong_iface, 0);
+}
 
 static void reset_counts(void)
 {
@@ -215,6 +242,11 @@ static void test_transport(struct transport *t)
     int result, i;
 
     trace("transport %s\n", t->name);
+    if (t->noauth_refused)
+    {
+        test_noauth_refused(t);
+        return;
+    }
 
     /* an interface without callback and flags */
     reset_counts();
@@ -343,6 +375,7 @@ START_TEST(interface_access)
         transports[count].protseq = "ncacn_ip_tcp";
         transports[count].address = "127.0.0.1";
         transports[count].endpoint = tcp_endpoint;
+        transports[count].noauth_refused = TRUE;
         count++;
     }
     else

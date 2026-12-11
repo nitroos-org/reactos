@@ -356,6 +356,9 @@ static RPC_STATUS process_bind_packet(RpcConnection *conn, RpcPktBindHdr *hdr,
                                          &auth_length_out);
     if (status != RPC_S_OK)
         response = handle_bind_error(conn, status);
+    /* the answer carries the call id of the bind (a client matches the two) */
+    if (response)
+        response->common.call_id = hdr->common.call_id;
     if (response)
         status = RPCRT4_SendWithAuth(conn, response, NULL, 0, auth_data_out, auth_length_out);
     else
@@ -370,11 +373,15 @@ static RPC_STATUS process_bind_packet(RpcConnection *conn, RpcPktBindHdr *hdr,
  * oracle, evidence/rpcverify-20261110):
  * - RPC_IF_ALLOW_LOCAL_ONLY: ncalrpc and a local named pipe are local; a TCP client is not, not even over the
  *   loopback address or the machine's own address.
- * - RPC_IF_ALLOW_SECURE_ONLY: a caller that set no authentication over a named pipe or TCP is refused (RPC_S_ACCESS_DENIED,
- *   as every other refusal). NOT done: the refusal of unauthenticated callers of interfaces with a callback but without
- *   RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH over TCP: the rows of the interface_access test (callback interfaces with
- *   no flags, measured on the oracle) are served to unauthenticated callers, so what Windows refuses there is not
- *   known yet.
+ * - ncacn_ip_tcp, a caller that set no authentication (from another machine, the loopback address or the machine's own
+ *   address alike): refused with RPC_S_ACCESS_DENIED on every interface unless it was registered with
+ *   RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH, whatever its other flags and whether it has a callback or not. With that flag
+ *   the call goes on to the callback, if any, which then decides (it sees no authentication); RPC_IF_ALLOW_SECURE_ONLY
+ *   does not refuse such a caller then. Windows 10 does so with the default policy (no RestrictRemoteClients value),
+ *   measured with a client on another machine and on the loopback address. The bind is answered; the call is refused.
+ * - RPC_IF_ALLOW_SECURE_ONLY: a caller that set no authentication over a named pipe is refused (RPC_S_ACCESS_DENIED,
+ *   as every other refusal). NOT done for named pipes: the refusal of unauthenticated callers of interfaces with a
+ *   callback but without RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH (measured on the oracle for a local pipe).
  * - The interface security callback decides each client when the first call of a connection reaches the interface (not
  *   at bind). Its first argument points to the interface's RPC_SYNTAX_IDENTIFIER (UUID and version); the second is the
  *   binding handle of the call. A verdict other than RPC_S_OK refuses the call with RPC_S_ACCESS_DENIED.
@@ -396,7 +403,16 @@ static RPC_STATUS check_interface_access(RpcConnection *conn, RpcServerInterface
   /* a caller that set no authentication over a named pipe or TCP: the verdict is not kept (Windows asks for every call) */
   if (!conn->AuthInfo && strcmp(rpcrt4_conn_get_name(conn), "ncalrpc"))
   {
-    if (sif->Flags & RPC_IF_ALLOW_SECURE_ONLY)
+    if (!strcmp(rpcrt4_conn_get_name(conn), "ncacn_ip_tcp"))
+    {
+      if (!(sif->Flags & RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH))
+      {
+        WARN("unauthenticated TCP client refused by %s (no RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH)\n",
+             debugstr_guid(&sif->If->InterfaceId.SyntaxGUID));
+        return RPC_S_ACCESS_DENIED;
+      }
+    }
+    else if (sif->Flags & RPC_IF_ALLOW_SECURE_ONLY)
     {
       WARN("unauthenticated client refused by a secure-only interface %s\n", debugstr_guid(&sif->If->InterfaceId.SyntaxGUID));
       return RPC_S_ACCESS_DENIED;
@@ -459,6 +475,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     /* FIXME: should send BindNack instead */
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        status);
+    if (response) response->common.call_id = hdr->common.call_id;
 
     RPCRT4_Send(conn, response, NULL, 0);
     free(response);
@@ -476,6 +493,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     WARN("interface %s no longer registered, returning fault packet\n", debugstr_guid(&conn->ActiveInterface.SyntaxGUID));
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        NCA_S_UNK_IF);
+    if (response) response->common.call_id = hdr->common.call_id;
 
     RPCRT4_Send(conn, response, NULL, 0);
     free(response);
@@ -485,6 +503,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
   if (status != RPC_S_OK) {
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        RPC2NCA_STATUS(status));
+    if (response) response->common.call_id = hdr->common.call_id;
 
     RPCRT4_Send(conn, response, NULL, 0);
     free(response);
@@ -509,6 +528,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
       WARN("invalid procnum (%d/%d)\n", msg->ProcNum, sif->If->DispatchTable->DispatchTableCount);
       response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                          NCA_S_OP_RNG_ERROR);
+    if (response) response->common.call_id = hdr->common.call_id;
 
       RPCRT4_Send(conn, response, NULL, 0);
       free(response);
@@ -540,6 +560,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
       status = GetExceptionCode();
     response = RPCRT4_BuildFaultHeader(msg->DataRepresentation,
                                        RPC2NCA_STATUS(status));
+    if (response) response->common.call_id = hdr->common.call_id;
   } __ENDTRY
     RPCRT4_SetThreadCurrentCallHandle(NULL);
 
@@ -548,8 +569,11 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     RpcServerAssoc_ReleaseContextHandle(conn->server_binding->Assoc, context_handle, TRUE);
 
   if (!exception)
+  {
     response = RPCRT4_BuildResponseHeader(msg->DataRepresentation,
                                           msg->BufferLength);
+    if (response) response->common.call_id = hdr->common.call_id;
+  }
 
   /* send response packet */
   if (response) {
@@ -914,6 +938,22 @@ static RPC_STATUS RPCRT4_stop_listen(BOOL auto_listen)
   return RPC_S_OK;
 }
 
+/* A protocol sequence can listen on one port with several sockets (ncacn_ip_tcp: one for IPv6, one for IPv4); they make
+ * one binding, so only the first listener of an endpoint is counted and exported. The caller holds ps->cs. */
+static BOOL is_secondary_listener(RpcServerProtseq *ps, RpcConnection *conn)
+{
+  RpcConnection *other;
+
+  LIST_FOR_EACH_ENTRY(other, &ps->listeners, RpcConnection, protseq_entry)
+  {
+    if (other == conn)
+      return FALSE;
+    if (other->Endpoint && conn->Endpoint && !strcmp(other->Endpoint, conn->Endpoint))
+      return TRUE;
+  }
+  return FALSE;
+}
+
 static BOOL RPCRT4_protseq_is_endpoint_registered(RpcServerProtseq *protseq, const char *endpoint)
 {
   RpcConnection *conn;
@@ -976,7 +1016,8 @@ RPC_STATUS WINAPI RpcServerInqBindings( RPC_BINDING_VECTOR** BindingVector )
   LIST_FOR_EACH_ENTRY(ps, &protseqs, RpcServerProtseq, entry) {
     EnterCriticalSection(&ps->cs);
     LIST_FOR_EACH_ENTRY(conn, &ps->listeners, RpcConnection, protseq_entry)
-      count++;
+      if (!is_secondary_listener(ps, conn))
+        count++;
     LeaveCriticalSection(&ps->cs);
   }
   if (count) {
@@ -987,6 +1028,8 @@ RPC_STATUS WINAPI RpcServerInqBindings( RPC_BINDING_VECTOR** BindingVector )
     LIST_FOR_EACH_ENTRY(ps, &protseqs, RpcServerProtseq, entry) {
       EnterCriticalSection(&ps->cs);
       LIST_FOR_EACH_ENTRY(conn, &ps->listeners, RpcConnection, protseq_entry) {
+       if (is_secondary_listener(ps, conn))
+         continue;
        RPCRT4_MakeBinding((RpcBinding**)&(*BindingVector)->BindingH[count],
                           conn);
        count++;

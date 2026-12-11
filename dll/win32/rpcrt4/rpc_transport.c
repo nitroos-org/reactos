@@ -1855,6 +1855,9 @@ static RPC_STATUS rpcrt4_protseq_ncacn_ip_tcp_open_endpoint(RpcServerProtseq *pr
     struct addrinfo *ai;
     struct addrinfo *ai_cur;
     struct addrinfo hints;
+    unsigned int listeners = 0;
+    BOOL in_use = FALSE;
+    char port_service[NI_MAXSERV] = "";
 
     TRACE("(%p, %s)\n", protseq, endpoint);
 
@@ -1904,19 +1907,53 @@ static RPC_STATUS rpcrt4_protseq_ncacn_ip_tcp_open_endpoint(RpcServerProtseq *pr
         if (sock == -1)
         {
             WARN("socket() failed: %u\n", WSAGetLastError());
-            status = RPC_S_CANT_CREATE_ENDPOINT;
+            if (!listeners)
+                status = RPC_S_CANT_CREATE_ENDPOINT;
             continue;
+        }
+
+        /* an IPv6 socket serves only IPv6 clients (as on Windows): the IPv4 address of the list gets its own
+         * listener, so that the two do not need a dual-stack socket */
+        if (ai_cur->ai_family == AF_INET6)
+        {
+            DWORD v6only = 1;
+            if (setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only)) == SOCKET_ERROR)
+            {
+                /* a dual-stack socket would take the IPv4 clients of the port too: leave this address out */
+                WARN("IPV6_V6ONLY failed: %u\n", WSAGetLastError());
+                closesocket(sock);
+                if (!listeners)
+                    status = RPC_S_CANT_CREATE_ENDPOINT;
+                continue;
+            }
+        }
+
+        /* a dynamic port is chosen once: the next listeners use it */
+        if (listeners && port_service[0])
+        {
+            USHORT port = htons((USHORT)atoi(port_service));
+            if (ai_cur->ai_family == AF_INET6)
+                ((struct sockaddr_in6 *)ai_cur->ai_addr)->sin6_port = port;
+            else
+                ((struct sockaddr_in *)ai_cur->ai_addr)->sin_port = port;
         }
 
         ret = bind(sock, ai_cur->ai_addr, ai_cur->ai_addrlen);
         if (ret < 0)
         {
-            WARN("bind failed: %u\n", WSAGetLastError());
+            int err = WSAGetLastError();
+
+            WARN("bind failed: %u\n", err);
             closesocket(sock);
-            if (WSAGetLastError() == WSAEADDRINUSE)
-              status = RPC_S_DUPLICATE_ENDPOINT;
-            else
-              status = RPC_S_CANT_CREATE_ENDPOINT;
+            if (err == WSAEADDRINUSE && endpoint)
+                in_use = TRUE;
+            if (!listeners)
+            {
+              if (err == WSAEADDRINUSE)
+                status = RPC_S_DUPLICATE_ENDPOINT;
+              else
+                status = RPC_S_CANT_CREATE_ENDPOINT;
+            }
             continue;
         }
 
@@ -1978,15 +2015,36 @@ static RPC_STATUS rpcrt4_protseq_ncacn_ip_tcp_open_endpoint(RpcServerProtseq *pr
         tcpc->common.protseq = protseq;
         LeaveCriticalSection(&protseq->cs);
 
-        freeaddrinfo(ai);
-
-        /* since IPv4 and IPv6 share the same port space, we only need one
-         * successful bind to listen for both */
+        if (!listeners)
+            strcpy(port_service, service);
+        listeners++;
         TRACE("listening on %s\n", endpoint);
-        return RPC_S_OK;
     }
 
     freeaddrinfo(ai);
+    if (listeners && in_use)
+    {
+        /* another socket holds the port the caller named for one address family: it would get the clients of that
+         * family. Such an endpoint listens on every address or on none */
+        RpcConnection *conn, *next;
+
+        WARN("port %s is in use for one address family, the endpoint is not made\n", endpoint);
+        EnterCriticalSection(&protseq->cs);
+        LIST_FOR_EACH_ENTRY_SAFE(conn, next, &protseq->listeners, RpcConnection, protseq_entry)
+        {
+            if (conn->Endpoint && !strcmp(conn->Endpoint, port_service))
+            {
+                list_remove(&conn->protseq_entry);
+                list_init(&conn->protseq_entry);
+                conn->protseq = NULL;
+                RPCRT4_ReleaseConnection(conn);
+            }
+        }
+        LeaveCriticalSection(&protseq->cs);
+        return RPC_S_DUPLICATE_ENDPOINT;
+    }
+    if (listeners)
+        return RPC_S_OK;
     ERR("couldn't listen on port %s\n", endpoint);
     return status;
 }
@@ -1994,17 +2052,19 @@ static RPC_STATUS rpcrt4_protseq_ncacn_ip_tcp_open_endpoint(RpcServerProtseq *pr
 static RPC_STATUS rpcrt4_conn_tcp_handoff(RpcConnection *old_conn, RpcConnection *new_conn)
 {
   int ret;
-  struct sockaddr_in address;
+  struct sockaddr_storage address;
   socklen_t addrsize;
   RpcConnection_tcp *server = (RpcConnection_tcp*) old_conn;
   RpcConnection_tcp *client = (RpcConnection_tcp*) new_conn;
   u_long nonblocking;
 
+  /* the peer of an IPv6 listener is a sockaddr_in6: a buffer of the IPv4 size makes accept() fail and leaves the
+   * connection waiting in the listen queue for ever */
   addrsize = sizeof(address);
   ret = accept(server->sock, (struct sockaddr*) &address, &addrsize);
   if (ret < 0)
   {
-    ERR("Failed to accept a TCP connection: error %d\n", ret);
+    ERR("Failed to accept a TCP connection: error %d\n", WSAGetLastError());
     return RPC_S_OUT_OF_RESOURCES;
   }
 
@@ -2020,17 +2080,30 @@ static RPC_STATUS rpcrt4_conn_tcp_handoff(RpcConnection *old_conn, RpcConnection
     return RPC_S_OUT_OF_RESOURCES;
   }
 
-  /* the client is local when it comes from 127.0.0.0/8, or from the address it connected to (our own) */
+  /* the client is local when it comes from 127.0.0.0/8 or ::1, or from the address it connected to (our own) */
   client->peer_local = FALSE;
-  if (address.sin_family == AF_INET)
+  if (address.ss_family == AF_INET)
   {
+    struct sockaddr_in *peer = (struct sockaddr_in *)&address;
     struct sockaddr_in self;
     socklen_t selfsize = sizeof(self);
 
-    if ((ntohl(address.sin_addr.s_addr) >> 24) == 127)
+    if ((ntohl(peer->sin_addr.s_addr) >> 24) == 127)
       client->peer_local = TRUE;
     else if (!getsockname(client->sock, (struct sockaddr *)&self, &selfsize) && self.sin_family == AF_INET &&
-             self.sin_addr.s_addr == address.sin_addr.s_addr)
+             self.sin_addr.s_addr == peer->sin_addr.s_addr)
+      client->peer_local = TRUE;
+  }
+  else if (address.ss_family == AF_INET6)
+  {
+    struct sockaddr_in6 *peer = (struct sockaddr_in6 *)&address;
+    struct sockaddr_in6 self;
+    socklen_t selfsize = sizeof(self);
+
+    if (IN6_IS_ADDR_LOOPBACK(&peer->sin6_addr))
+      client->peer_local = TRUE;
+    else if (!getsockname(client->sock, (struct sockaddr *)&self, &selfsize) && self.sin6_family == AF_INET6 &&
+             !memcmp(&self.sin6_addr, &peer->sin6_addr, sizeof(peer->sin6_addr)))
       client->peer_local = TRUE;
   }
 
