@@ -89,13 +89,6 @@ static DWORD run_operation(struct appx_operation *operation, DWORD *extended)
     return error;
 }
 
-/* An operation that was still in the journal when the service started did not end: nothing was written yet by this
- * step, so there is nothing to undo; later steps undo or finish by the recorded step. */
-static BOOL recover_entry(void *context, const GUID *id, DWORD kind, DWORD step, const WCHAR *target, const WCHAR *user_sid)
-{
-    return TRUE;
-}
-
 /* ---- the service ---- */
 
 static DWORD WINAPI idle_watch(PVOID unused)
