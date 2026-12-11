@@ -39,8 +39,10 @@
 #define CONTENT_TYPES   L"[Content_Types].xml"
 
 /* Package directory: owner SYSTEM, protected, inherited by everything below. FRFX = file generic read and execute.
- * S-1-15-2-1 is ALL APPLICATION PACKAGES. A test gives the administrators full control instead of read. */
+ * S-1-15-2-1 is ALL APPLICATION PACKAGES.
+ * Deleting opens with backup intent, so a caller with SeRestorePrivilege (SYSTEM, or a test) can delete it. */
 #define SDDL_PACKAGE_DIR  L"O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FRFX;;;BA)(A;OICI;FRFX;;;BU)(A;OICI;FRFX;;;S-1-15-2-1)"
+/* The same with full control for the administrators, for env->test_administrators (see appxdeploy.h) */
 #define SDDL_PACKAGE_TEST L"O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)(A;OICI;FRFX;;;S-1-15-2-1)"
 /* everything below the package directory: the owner only, the DACL is inherited */
 #define SDDL_OWNER_ONLY   L"O:SY"
@@ -125,8 +127,8 @@ static NTSTATUS check_not_reparse(HANDLE h)
 /* Opens or creates the NAME below PARENT (NULL: NAME is an NT path). DISPOSITION: FILE_OPEN, FILE_OPEN_IF, FILE_CREATE.
  * OPTIONS: FILE_DIRECTORY_FILE or FILE_NON_DIRECTORY_FILE or 0 (either), plus whatever else. SD: the owner (and DACL)
  * of an object this call creates, or NULL. The handle of a directory is never a reparse point. */
-static NTSTATUS open_at(HANDLE parent, const UNICODE_STRING *name, ACCESS_MASK access, ULONG disposition, ULONG options,
-                        PSECURITY_DESCRIPTOR sd, HANDLE *out)
+static NTSTATUS open_at_share(HANDLE parent, const UNICODE_STRING *name, ACCESS_MASK access, ULONG share, ULONG disposition,
+                              ULONG options, PSECURITY_DESCRIPTOR sd, HANDLE *out)
 {
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK iosb;
@@ -134,7 +136,7 @@ static NTSTATUS open_at(HANDLE parent, const UNICODE_STRING *name, ACCESS_MASK a
     UNICODE_STRING n = *name;
 
     InitializeObjectAttributes(&oa, &n, OBJ_CASE_INSENSITIVE, parent, sd);
-    status = NtCreateFile(out, access, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, SHARE_ALL, disposition,
+    status = NtCreateFile(out, access, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, share, disposition,
                           options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
     if (!NT_SUCCESS(status)) return status;
     if (options & FILE_DIRECTORY_FILE)
@@ -147,6 +149,12 @@ static NTSTATUS open_at(HANDLE parent, const UNICODE_STRING *name, ACCESS_MASK a
         }
     }
     return status;
+}
+
+static NTSTATUS open_at(HANDLE parent, const UNICODE_STRING *name, ACCESS_MASK access, ULONG disposition, ULONG options,
+                        PSECURITY_DESCRIPTOR sd, HANDLE *out)
+{
+    return open_at_share(parent, name, access, SHARE_ALL, disposition, options, sd, out);
 }
 
 static NTSTATUS open_dos_dir(const WCHAR *dos, ACCESS_MASK access, HANDLE *out)
@@ -192,8 +200,9 @@ static NTSTATUS delete_children(HANDLE dir, DWORD depth)
             {
                 seen++;
                 status = delete_entry(dir, info->FileName, units, depth + 1);
-                if (!NT_SUCCESS(status)) goto done;
-                removed++;
+                if (status == STATUS_OBJECT_NAME_NOT_FOUND) status = STATUS_SUCCESS;     /* listed, gone: not counted, so a scan that only finds such names ends */
+                else if (!NT_SUCCESS(status)) goto done;
+                else removed++;
             }
             if (!info->NextEntryOffset) break;
             info = (FILE_DIRECTORY_INFORMATION *)((BYTE *)info + info->NextEntryOffset);
@@ -216,9 +225,8 @@ static NTSTATUS delete_entry(HANDLE parent, const WCHAR *name, SIZE_T units, DWO
     NTSTATUS status;
 
     init_name(&n, name, units);
-    status = open_at(parent, &n, DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, 0, NULL, &h);
-    if (status == STATUS_OBJECT_NAME_NOT_FOUND) return STATUS_SUCCESS;
-    if (!NT_SUCCESS(status)) return status;
+    status = open_at(parent, &n, DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, NULL, &h);
+    if (!NT_SUCCESS(status)) return status;             /* STATUS_OBJECT_NAME_NOT_FOUND included: the callers decide */
     status = NtQueryInformationFile(h, &iosb, &tag, sizeof(tag), FileAttributeTagInformation);
     if (NT_SUCCESS(status) && (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
         status = delete_children(h, depth);
@@ -242,6 +250,7 @@ DWORD appx_delete_tree(const WCHAR *parent, const WCHAR *name)
     if (!NT_SUCCESS(status)) return status == STATUS_OBJECT_NAME_NOT_FOUND || status == STATUS_OBJECT_PATH_NOT_FOUND ? ERROR_SUCCESS : appx_error_from_status(status);
     status = delete_entry(dir, name, wcslen(name), 0);
     NtClose(dir);
+    if (status == STATUS_OBJECT_NAME_NOT_FOUND) return ERROR_SUCCESS;
     return NT_SUCCESS(status) ? ERROR_SUCCESS : appx_error_from_status(status);
 }
 
@@ -355,7 +364,7 @@ DWORD appx_writer_begin(const struct appx_env *env, const GUID *operation, const
     w->table = table;
     wcscpy(w->full_name, full_name);
     guid_dir_name(operation, w->name);
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(env->test ? SDDL_PACKAGE_TEST : SDDL_PACKAGE_DIR, SDDL_REVISION_1, &w->dir_sd, NULL) ||
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(env->test_administrators ? SDDL_PACKAGE_TEST : SDDL_PACKAGE_DIR, SDDL_REVISION_1, &w->dir_sd, NULL) ||
         !ConvertStringSecurityDescriptorToSecurityDescriptorW(SDDL_OWNER_ONLY, SDDL_REVISION_1, &w->owner_sd, NULL))
     {
         error = GetLastError();
@@ -413,8 +422,8 @@ static NTSTATUS create_file(struct appx_writer *w, const struct appxrec_file *f,
         if (p == end)
         {
             /* the file: it must not exist, nothing is followed, nobody else may open it while it is written */
-            status = open_at(parent, &n, GENERIC_WRITE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_CREATE,
-                             FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY, w->owner_sd, &next);
+            status = open_at_share(parent, &n, GENERIC_WRITE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, 0, FILE_CREATE,
+                                   FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY, w->owner_sd, &next);
             if (NT_SUCCESS(status)) *file = next;
             break;
         }
@@ -502,6 +511,12 @@ BOOL appx_writer_file_end(void *context, DWORD index, DWORD *error_code)
     return TRUE;
 }
 
+/* closes what the writer holds and leaves what it made (the tests' "crash") */
+void appx_writer_abandon(struct appx_writer *w)
+{
+    if (w) free_writer(w);
+}
+
 DWORD appx_writer_commit(struct appx_writer *w)
 {
     UNICODE_STRING n;
@@ -543,4 +558,64 @@ void appx_writer_abort(struct appx_writer *w)
         if (w->staging) delete_entry(w->staging, w->name, wcslen(w->name), 0);
     }
     free_writer(w);
+}
+
+/* ---- what removal needs of the same handles ---- */
+
+BOOL appx_valid_name(const WCHAR *name)
+{
+    return valid_full_name(name);
+}
+
+/* Renames <root>\FULL_NAME to <staging>\{ID}.del in one call that replaces nothing. The directory is opened by handle
+ * below the root's handle, as a directory that is not a reparse point; a running image below it does not stop a
+ * rename (it would stop a delete). ERROR_FILE_NOT_FOUND: no such package directory; any other error: it stays where
+ * it is and the caller deletes in place. */
+DWORD appx_dir_retire(const struct appx_env *env, const WCHAR *full_name, const GUID *id, WCHAR name_out[48])
+{
+    UNICODE_STRING n;
+    HANDLE root = NULL, staging = NULL, dir = NULL;
+    IO_STATUS_BLOCK iosb;
+    FILE_RENAME_INFORMATION *info;
+    WCHAR del[48];
+    SIZE_T units, size;
+    NTSTATUS status;
+    DWORD error;
+
+    if (!env || !env->root || !env->staging || !id || !valid_full_name(full_name) || !staging_below_root(env->root, env->staging))
+        return ERROR_INVALID_PARAMETER;
+    guid_dir_name(id, del);
+    wcscpy(del + 38, L".del");              /* "{guid}" is 38 units */
+    status = open_dos_dir(env->root, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &root);
+    if (NT_SUCCESS(status))
+        status = open_dos_dir(env->staging, FILE_LIST_DIRECTORY | FILE_ADD_SUBDIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &staging);
+    if (NT_SUCCESS(status))
+    {
+        init_name(&n, full_name, wcslen(full_name));
+        status = open_at(root, &n, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT, NULL, &dir);
+    }
+    if (status == STATUS_OBJECT_NAME_NOT_FOUND) error = ERROR_FILE_NOT_FOUND;
+    else if (!NT_SUCCESS(status)) error = appx_error_from_status(status);
+    else
+    {
+        units = wcslen(del);
+        size = FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + units * sizeof(WCHAR);
+        info = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
+        if (!info) error = ERROR_OUTOFMEMORY;
+        else
+        {
+            info->ReplaceIfExists = FALSE;
+            info->RootDirectory = staging;
+            info->FileNameLength = (ULONG)(units * sizeof(WCHAR));
+            memcpy(info->FileName, del, units * sizeof(WCHAR));
+            status = NtSetInformationFile(dir, &iosb, info, (ULONG)size, FileRenameInformation);
+            HeapFree(GetProcessHeap(), 0, info);
+            error = NT_SUCCESS(status) ? ERROR_SUCCESS : appx_error_from_status(status);
+            if (NT_SUCCESS(status) && name_out) wcscpy(name_out, del);
+        }
+    }
+    close_handle(&dir);
+    close_handle(&staging);
+    close_handle(&root);
+    return error;
 }

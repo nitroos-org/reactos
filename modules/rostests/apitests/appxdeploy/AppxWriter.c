@@ -7,8 +7,8 @@
  *
  * The writer is called here the way the service calls it: with a table (the worker's, here made by the test) and the
  * records' bytes in order. The test runs as an administrator and gives the writer an environment of its own (a
- * directory below %TEMP%), with the "test" flag that lets administrators delete what the service's own
- * rules would only let SYSTEM delete; owner, protection and inheritance are the service's.
+ * directory below %TEMP%), with test_administrators: the package directory gives the administrators full control instead of
+ * read so that this administrator can write into it and delete it. Owner, protection and inheritance are the service's.
  */
 
 #include <apitest.h>
@@ -70,7 +70,7 @@ static BOOL setup(void)
     g_env.root = g_root;
     g_env.staging = g_staging;
     g_env.store = NULL;
-    g_env.test = TRUE;
+    g_env.test_administrators = TRUE;
     return GetFileAttributesW(g_staging) != INVALID_FILE_ATTRIBUTES;
 }
 

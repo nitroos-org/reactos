@@ -9,9 +9,11 @@
 #include <apitest.h>
 
 extern void func_AppxWriter(void);
+extern void func_AppxDeploy(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AppxDeploy", func_AppxDeploy },
     { "AppxWriter", func_AppxWriter },
     { 0, 0 }
 };

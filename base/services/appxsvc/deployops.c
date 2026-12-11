@@ -1,0 +1,380 @@
+/*
+ * PROJECT:     NitroOS app package deployment service
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Registration and removal as journaled operations, and the start-up recovery (DESIGN 2.4, 2.9)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * The order of a removal is: journal, the user's registration (the key marked, its artifacts removed as the user, the
+ * key deleted), then, if nothing registers or provisions the package any more, the file phase (the package key State 2,
+ * the directory renamed to <staging>\{guid}.del, deleted, the package key deleted), then the journal entry deleted. A
+ * crash leaves the package registered or not, and files are never deleted while a registered user's key (State 1) or a
+ * Provisioned entry points at them. What a crash leaves is finished by appx_recover at the next start.
+ */
+
+#include <windows.h>
+#include <winerror.h>
+#include <rpc.h>
+#include <stdio.h>
+#include "appxcore.h"
+#include "appxdeploy.h"
+#include "appxint.h"
+#include "appxsvc_s.h"
+
+#ifndef ERROR_PACKAGES_IN_USE
+#define ERROR_PACKAGES_IN_USE 15618L
+#endif
+
+/* ---- the file phase ---- */
+
+DWORD appx_pkg_remove_files(const struct appx_env *env, const WCHAR *full_name)
+{
+    WCHAR family[260], del[48];
+    DWORD state, error, retired;
+    BOOL in_use;
+    GUID id;
+
+    if (!appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
+    error = appx_pkg_query(env, full_name, &state, NULL, family, _countof(family));
+    if (error == ERROR_FILE_NOT_FOUND) return ERROR_SUCCESS;
+    if (error) return error;
+    error = appx_pkg_in_use(env, full_name, family[0] ? family : NULL, &in_use);
+    if (error) return error;
+    if (in_use) return ERROR_PACKAGES_IN_USE;
+    /* from here the package is being removed: a key with State 2 is retried at every start */
+    error = appx_pkg_set_state(env, full_name, APPX_PKG_REMOVING);
+    if (error) return error;
+    APPX_STEP(env, "package-removing");
+    if (UuidCreate(&id) != RPC_S_OK && UuidCreate(&id) != RPC_S_UUID_LOCAL_ONLY) return ERROR_GEN_FAILURE;
+    retired = appx_dir_retire(env, full_name, &id, del);
+    APPX_STEP(env, "dir-retired");
+    if (retired == ERROR_SUCCESS)
+    {
+        /* the directory has a name of the service's own now; what cannot be deleted (a mapped image) stays there and is
+         * deleted by the staging clean at the next start; the package is gone for everybody */
+        appx_delete_tree(env->staging, del);
+        APPX_STEP(env, "files-deleted");
+    }
+    else if (retired == ERROR_FILE_NOT_FOUND)
+    {
+        /* no directory (a crash cut an earlier removal after the rename) */
+    }
+    else
+    {
+        /* the file system refused the rename (something below is open): delete in place, as far as it goes; the key stays
+         * State 2 until the directory is gone */
+        error = appx_delete_tree(env->root, full_name);
+        APPX_STEP(env, "files-deleted");
+        if (error) return ERROR_SUCCESS;
+    }
+    error = appx_pkg_delete(env, full_name);
+    APPX_STEP(env, "record-deleted");
+    return error;
+}
+
+/* ---- the operations ---- */
+
+static DWORD begin(const struct appx_env *env, const GUID *op, DWORD kind, const WCHAR *full_name, const WCHAR *sid)
+{
+    DWORD error = appx_journal_begin(env->store, op, kind, full_name, sid);
+
+    if (error) return error;
+    return appx_hook(env, "journal-begun");
+}
+
+DWORD appx_op_register(const struct appx_env *env, const GUID *op, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
+                       const struct appx_user_target *target)
+{
+    DWORD error, state;
+
+    if (!env || !op || !appx_valid_sid(sid) || !appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
+    error = appx_pkg_query(env, full_name, &state, NULL, NULL, 0);
+    if (error) return error;
+    if (state != APPX_PKG_STAGED) return ERROR_PACKAGES_IN_USE;
+    error = begin(env, op, APPXSVC_OP_REGISTER, full_name, sid);
+    if (error) return error;
+    error = appx_user_register(env, token, sid, full_name, target);
+    if (error == ERROR_PROCESS_ABORTED) return error;
+    appx_journal_end(env->store, op);
+    return error;
+}
+
+struct mark
+{
+    const struct appx_env *env;
+    const WCHAR *full_name;
+    const WCHAR *own;
+    DWORD error;
+};
+
+static BOOL mark_pending(void *context, const WCHAR *sid, DWORD state)
+{
+    struct mark *m = context;
+
+    if (state != APPX_USER_REGISTERED || !_wcsicmp(sid, m->own)) return TRUE;
+    m->error = appx_user_set(m->env, sid, m->full_name, APPX_USER_PENDING_UNREG, NULL, 0);
+    return m->error == ERROR_SUCCESS;
+}
+
+DWORD appx_op_remove(const struct appx_env *env, const GUID *op, HANDLE token, const WCHAR *sid, const WCHAR *full_name,
+                     BOOL all_users, const struct appx_user_target *target)
+{
+    DWORD error, state, user_state;
+    struct mark m;
+
+    if (!env || !op || !appx_valid_sid(sid) || !appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
+    error = appx_pkg_query(env, full_name, &state, NULL, NULL, 0);
+    if (error) return error;
+    error = appx_user_get(env, sid, full_name, &user_state, NULL, NULL);
+    if (error == ERROR_FILE_NOT_FOUND && !all_users) return ERROR_FILE_NOT_FOUND;
+    if (error && error != ERROR_FILE_NOT_FOUND) return error;
+    error = begin(env, op, all_users ? APPXSVC_OP_REMOVE_ALL_USERS : APPXSVC_OP_REMOVE, full_name, sid);
+    if (error) return error;
+    error = appx_user_unregister(env, token, sid, full_name, target);
+    if (error) goto done;
+    error = appx_journal_step(env->store, op, 2);
+    if (!error) error = appx_hook(env, "caller-unregistered");
+    if (!error && all_users)
+    {
+        m.env = env;
+        m.full_name = full_name;
+        m.own = sid;
+        m.error = ERROR_SUCCESS;
+        error = appx_pkg_users(env, full_name, mark_pending, &m);
+        if (!error) error = m.error;
+        if (!error) error = appx_hook(env, "others-marked");
+    }
+    if (!error) error = appx_journal_step(env->store, op, 3);
+    if (!error)
+    {
+        error = appx_pkg_remove_files(env, full_name);
+        /* the package is still used by another registered user: that is the answer of a removal for one user */
+        if (error == ERROR_PACKAGES_IN_USE) error = ERROR_SUCCESS;
+    }
+done:
+    if (error == ERROR_PROCESS_ABORTED) return error;
+    appx_journal_end(env->store, op);
+    return error;
+}
+
+struct pending
+{
+    const struct appx_env *env;
+    HANDLE token;
+    const WCHAR *sid;
+    const struct appx_user_target *target;
+    WCHAR names[16][200];
+    DWORD count;
+};
+
+static BOOL collect_pending(void *context, const WCHAR *full_name, DWORD state)
+{
+    struct pending *p = context;
+
+    (void)state;
+    if (p->count < _countof(p->names) && wcslen(full_name) < 200) wcscpy(p->names[p->count++], full_name);
+    return TRUE;
+}
+
+DWORD appx_op_unregister_pending(const struct appx_env *env, HANDLE token, const WCHAR *sid, const struct appx_user_target *target)
+{
+    struct pending *p;
+    DWORD error, i, result = ERROR_SUCCESS;
+
+    if (!env || !appx_valid_sid(sid)) return ERROR_INVALID_PARAMETER;
+    p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*p));
+    if (!p) return ERROR_OUTOFMEMORY;
+    p->env = env;
+    p->token = token;
+    p->sid = sid;
+    p->target = target;
+    error = appx_user_pending(env, sid, collect_pending, p);
+    for (i = 0; !error && i < p->count; i++)
+    {
+        DWORD e = appx_user_unregister(env, token, sid, p->names[i], target);
+
+        if (e == ERROR_PROCESS_ABORTED) { result = e; break; }
+        if (e) result = e;
+    }
+    HeapFree(GetProcessHeap(), 0, p);
+    return error ? error : result;
+}
+
+/* ---- start-up recovery ---- */
+
+struct recover
+{
+    const struct appx_env *env;
+    BOOL abort;
+};
+
+static BOOL package_dir_exists(const struct appx_env *env, const WCHAR *full_name)
+{
+    WCHAR path[600];
+    DWORD attr;
+
+    if (_snwprintf(path, _countof(path), L"%ls\\%ls", env->root, full_name) < 0) return FALSE;
+    path[_countof(path) - 1] = 0;
+    attr = GetFileAttributesW(path);
+    return attr != INVALID_FILE_ATTRIBUTES;
+}
+
+static BOOL replay(void *context, const GUID *id, DWORD kind, DWORD step, const WCHAR *target, const WCHAR *user_sid)
+{
+    struct recover *r = context;
+    const struct appx_env *env = r->env;
+    DWORD state, error;
+    BOOL in_use;
+
+    (void)id;
+    if (kind == 0 || !appx_valid_name(target)) return TRUE;
+    switch (kind)
+    {
+    case APPXSVC_OP_ADD:
+    case APPXSVC_OP_STAGE:
+        error = appx_pkg_query(env, target, &state, NULL, NULL, 0);
+        if (error == ERROR_FILE_NOT_FOUND)
+        {
+            /* before the commit: the directory, if the rename happened, has no record and is ours (step 2 and later) */
+            if (step >= 2 && package_dir_exists(env, target))
+                appx_delete_tree(env->root, target);
+            appx_pkg_delete(env, target);           /* a record cut before its State */
+        }
+        else if (!error && kind == APPXSVC_OP_ADD)
+        {
+            /* an add is done when the user is registered; if not, and nobody else uses it, it goes */
+            if (appx_pkg_in_use(env, target, NULL, &in_use) == ERROR_SUCCESS && !in_use)
+            {
+                WCHAR family[260];
+
+                if (appx_pkg_query(env, target, &state, NULL, family, _countof(family)) == ERROR_SUCCESS &&
+                    appx_pkg_in_use(env, target, family[0] ? family : NULL, &in_use) == ERROR_SUCCESS && !in_use)
+                    appx_pkg_remove_files(env, target);
+            }
+        }
+        break;
+    case APPXSVC_OP_REGISTER:
+        /* a registration cut in the middle: the user's key (State 3, or State 1 not reached) is marked pending, the
+         * user's next call removes what it wrote */
+        if (appx_valid_sid(user_sid) && appx_user_get(env, user_sid, target, &state, NULL, NULL) == ERROR_SUCCESS &&
+            state != APPX_USER_REGISTERED)
+            appx_user_set(env, user_sid, target, APPX_USER_PENDING_UNREG, NULL, 0);
+        break;
+    case APPXSVC_OP_REMOVE:
+    case APPXSVC_OP_REMOVE_ALL_USERS:
+        /* the caller's registration is going or gone (State 2, or no key); if it was still State 1 the removal had not
+         * started and nothing is changed. Once nothing registers or provisions the package, the removal is finished; the
+         * pending user's artifacts are removed at that user's next call, they need no package record. */
+        error = appx_user_get(env, user_sid, target, &state, NULL, NULL);
+        if (error == ERROR_FILE_NOT_FOUND || (!error && state != APPX_USER_REGISTERED))
+            appx_pkg_remove_files(env, target);
+        break;
+    default:
+        break;
+    }
+    return TRUE;
+}
+
+struct state2
+{
+    WCHAR names[64][200];
+    BOOL cut[64];               /* a record without a State: deleted, not finished */
+    DWORD count;
+};
+
+DWORD appx_recover(const struct appx_env *env)
+{
+    struct recover r;
+    HKEY packages;
+    WCHAR path[700], name[260];
+    DWORD error, index = 0, len, state, i;
+    struct state2 *s2;
+    WIN32_FIND_DATAW fd;
+    HANDLE find;
+    HKEY orphans = NULL;
+
+    if (!env || !env->root || !env->staging) return ERROR_INVALID_PARAMETER;
+    r.env = env;
+    r.abort = FALSE;
+    error = appx_journal_recover(env->store, replay, &r);
+    if (error == ERROR_FILE_NOT_FOUND) error = ERROR_SUCCESS;        /* no journal key: no store yet */
+    if (error) return error;
+    APPX_STEP(env, "journal-replayed");
+
+    /* packages in State 2 are finished, records without a State (a crash cut the commit) are deleted */
+    s2 = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*s2));
+    if (!s2) return ERROR_OUTOFMEMORY;
+    error = appx_store_path(env, L"Packages", NULL, NULL, path, _countof(path));
+    if (!error) error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &packages);
+    if (error == ERROR_SUCCESS)
+    {
+        for (;;)
+        {
+            HKEY k;
+            DWORD type, size = sizeof(state);
+
+            len = _countof(name);
+            error = RegEnumKeyExW(packages, index++, name, &len, NULL, NULL, NULL, NULL);
+            if (error == ERROR_NO_MORE_ITEMS) { error = ERROR_SUCCESS; break; }
+            if (error) break;
+            if (!appx_valid_name(name) || RegOpenKeyExW(packages, name, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) continue;
+            if (RegQueryValueExW(k, L"State", NULL, &type, (BYTE *)&state, &size) != ERROR_SUCCESS || type != REG_DWORD) state = 0;
+            RegCloseKey(k);
+            if (s2->count < _countof(s2->names) && wcslen(name) < 200 && (state == APPX_PKG_REMOVING || state == 0))
+            {
+                s2->cut[s2->count] = state == 0;
+                wcscpy(s2->names[s2->count++], name);
+            }
+            if (s2->count == _countof(s2->names)) break;
+        }
+        RegCloseKey(packages);
+    }
+    else if (error == ERROR_FILE_NOT_FOUND) error = ERROR_SUCCESS;
+    for (i = 0; !error && i < s2->count; i++)
+    {
+        if (s2->cut[i]) error = appx_pkg_delete(env, s2->names[i]);
+        else
+        {
+            error = appx_pkg_remove_files(env, s2->names[i]);
+            if (error == ERROR_PACKAGES_IN_USE) error = ERROR_SUCCESS;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, s2);
+    if (error) return error;
+    APPX_STEP(env, "removals-finished");
+
+    /* nothing in staging belongs to an operation that is still running (there is none at start) */
+    error = appx_staging_clean(env);
+    if (error) return error;
+    APPX_STEP(env, "staging-clean");
+
+    /* package directories that no record names are listed, never deleted (a repair install may have recreated the hive) */
+    error = appx_store_path(env, L"Orphans", NULL, NULL, path, _countof(path));
+    if (error) return error;
+    appx_reg_delete_tree(HKEY_LOCAL_MACHINE, path);
+    if (_snwprintf(path, _countof(path), L"%ls\\*", env->root) < 0) return ERROR_FILENAME_EXCED_RANGE;
+    path[_countof(path) - 1] = 0;
+    find = FindFirstFileW(path, &fd);
+    if (find != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+                !appx_valid_name(fd.cFileName))
+                continue;
+            if (appx_pkg_query(env, fd.cFileName, &state, NULL, NULL, 0) == ERROR_SUCCESS) continue;
+            if (!orphans)
+            {
+                DWORD disposition;
+                WCHAR key[700];
+
+                if (appx_store_path(env, L"Orphans", NULL, NULL, key, _countof(key)) ||
+                    RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, NULL, &orphans, &disposition))
+                    break;
+            }
+            RegSetValueExW(orphans, fd.cFileName, 0, REG_SZ, (const BYTE *)L"", sizeof(WCHAR));
+        } while (FindNextFileW(find, &fd));
+        FindClose(find);
+    }
+    if (orphans) RegCloseKey(orphans);
+    return ERROR_SUCCESS;
+}
