@@ -6,6 +6,7 @@ extern void func_autolisten(void);
 extern void func_BindServerBounds(void);
 extern void func_conn_reuse(void);
 extern void func_generic_handle(void);
+extern void func_IdentifyLevelClient(void);
 extern void func_interface_access(void);
 extern void func_negotiate_auth(void);
 extern void func_ntlm_auth(void);
@@ -25,6 +26,7 @@ const struct test winetest_testlist[] =
     { "BindServerBounds", func_BindServerBounds },
     { "conn_reuse", func_conn_reuse },
     { "generic_handle", func_generic_handle },
+    { "IdentifyLevelClient", func_IdentifyLevelClient },
     { "interface_access", func_interface_access },
     { "negotiate_auth", func_negotiate_auth },
     { "ntlm_auth", func_ntlm_auth },
