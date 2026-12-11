@@ -627,11 +627,73 @@
 #define IOCTL_VCDROM_ATTACH_IMAGE     CTL_CODE(0x2, 0xCC5, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_VCDROM_QUERY_IMAGE      CTL_CODE(0x2, 0xCC6, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+/*
+ * Kernel Streaming (the WDM audio stack: sysaudio, portcls, ks.sys; winmm's wdmaud.drv drives it from user mode).
+ * A property request is a KSPROPERTY (set GUID, id, flags) followed by a set-specific payload. The sets and ids
+ * below carry integers, GUIDs, flat KSMULTIPLE_ITEM lists and KSDATARANGEs only, so the same bytes work in both
+ * ABIs. Every other set (allocators, clocks, the real-time audio buffers and so on return handles or pointers) is
+ * refused. A stream request (KSSTREAM_HEADER array in the output buffer) is passed only when every header has the
+ * 64-bit size: the header holds a data pointer, a 32-bit client builds the 64-bit layout itself with the pointer
+ * zero-extended (sdk/include/reactos/libs/sound/kswire64.h; ksuser.dll does the same for KsCreatePin), and a header
+ * in the 32-bit layout is refused here instead of being read as 64-bit by the driver.
+ */
+#define WOW64_KS_HEADER_SIZE64 56
+
+static const GUID Wow64KsSetPin =        {0x8C134960, 0x51AD, 0x11CF, {0x87, 0x8A, 0x94, 0xF8, 0x01, 0xC1, 0x00, 0x00}};
+static const GUID Wow64KsSetTopology =   {0x720D4AC0, 0x7533, 0x11D0, {0xA5, 0xD6, 0x28, 0xDB, 0x04, 0xC1, 0x00, 0x00}};
+static const GUID Wow64KsSetConnection = {0x1D58C920, 0xAC9B, 0x11CF, {0xA5, 0xD6, 0x28, 0xDB, 0x04, 0xC1, 0x00, 0x00}};
+static const GUID Wow64KsSetGeneral =    {0x1464EDA5, 0x6A8F, 0x11D1, {0x9A, 0xA7, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96}};
+static const GUID Wow64KsSetAudio =      {0x45FFAAA0, 0x6E1B, 0x11D0, {0xBC, 0xF2, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+
+/* Input/Output are guest pointers already probed for their lengths (a stream request: Output only) */
+BOOLEAN Wow64IsPlainKsRequest(ULONG Code, const VOID *Input, ULONG InputLength, const VOID *Output, ULONG OutputLength)
+{
+    switch (Code)
+    {
+    case CTL_CODE(0x2F, 0x000, METHOD_NEITHER, FILE_ANY_ACCESS): /* IOCTL_KS_PROPERTY */
+    {
+        GUID Set;
+        ULONG Id;
+        /* KSPROPERTY: GUID Set, ULONG Id, ULONG Flags; a shorter one is for the driver to refuse */
+        if (InputLength < sizeof(GUID) + 2 * sizeof(ULONG)) return TRUE;
+        RtlCopyMemory(&Set, Input, sizeof(Set));
+        RtlCopyMemory(&Id, (const UCHAR *)Input + sizeof(Set), sizeof(Id));
+        if (IsEqualGUID(&Set, &Wow64KsSetPin) || IsEqualGUID(&Set, &Wow64KsSetTopology) ||
+            IsEqualGUID(&Set, &Wow64KsSetAudio))
+            return TRUE;
+        /* KSPROPERTY_CONNECTION_STATE (0) only: the other connection properties name allocators and clocks */
+        if (IsEqualGUID(&Set, &Wow64KsSetConnection)) return Id == 0;
+        /* KSPROPERTY_GENERAL_COMPONENTID (0) */
+        if (IsEqualGUID(&Set, &Wow64KsSetGeneral)) return Id == 0;
+        return FALSE;
+    }
+    case CTL_CODE(0x2F, 0x004, METHOD_NEITHER, FILE_WRITE_ACCESS): /* IOCTL_KS_WRITE_STREAM */
+    case CTL_CODE(0x2F, 0x005, METHOD_NEITHER, FILE_READ_ACCESS): /* IOCTL_KS_READ_STREAM */
+    {
+        ULONG Offset = 0;
+        if (OutputLength < WOW64_KS_HEADER_SIZE64) return FALSE;
+        while (Offset + WOW64_KS_HEADER_SIZE64 <= OutputLength)
+        {
+            ULONG Size;
+            RtlCopyMemory(&Size, (const UCHAR *)Output + Offset, sizeof(Size));
+            if (Size != WOW64_KS_HEADER_SIZE64) return FALSE;
+            Offset += Size;
+        }
+        return Offset == OutputLength;
+    }
+    case CTL_CODE(0x2F, 0x006, METHOD_NEITHER, FILE_ANY_ACCESS): /* IOCTL_KS_RESET_STATE: a KSRESET (ULONG) */
+        return TRUE;
+    }
+    return FALSE;
+}
+
 /* Plain pass-through for NtDeviceIoControlFile */
 BOOLEAN Wow64IsPlainIoctl(ULONG Code)
 {
     switch (Code)
     {
+    /* The beep driver: BEEP_SET_PARAMETERS is two ULONGs (beepmidi.dll, the MIDI synthesizer, and Beep) */
+    case IOCTL_BEEP_SET:
     /* CD-ROM */
     case IOCTL_CDROM_DISK_TYPE:
     case IOCTL_CDROM_READ_TOC:

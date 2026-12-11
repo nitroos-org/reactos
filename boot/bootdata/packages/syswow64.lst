@@ -497,6 +497,9 @@ SysWOW64/msg711.acm
 SysWOW64/msgsm32.acm
 SysWOW64/msacm32.drv
 SysWOW64/midimap.dll
+SysWOW64/wdmaud.drv
+SysWOW64/beepmidi.dll
+SysWOW64/ksuser.dll
 SysWOW64/mciavi32.dll
 SysWOW64/mcicda.dll
 SysWOW64/mciqtz32.dll

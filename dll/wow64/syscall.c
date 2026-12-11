@@ -3322,6 +3322,26 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
              * so a guest APC routine cannot be called back: refused as a QueryDirectoryFile does. */
             if (a[2]) UNSUPPORTED(MODE, 1);
             return Wow64ScsiPassThrough(a);
+        case CTL_CODE(0x2F, 0x000, METHOD_NEITHER, FILE_ANY_ACCESS): /* IOCTL_KS_PROPERTY */
+        case CTL_CODE(0x2F, 0x004, METHOD_NEITHER, FILE_WRITE_ACCESS): /* IOCTL_KS_WRITE_STREAM */
+        case CTL_CODE(0x2F, 0x005, METHOD_NEITHER, FILE_READ_ACCESS): /* IOCTL_KS_READ_STREAM */
+        case CTL_CODE(0x2F, 0x006, METHOD_NEITHER, FILE_ANY_ACCESS): /* IOCTL_KS_RESET_STATE */
+            /* Kernel Streaming (ioctl.c): the known pointer-free properties and 64-bit-layout stream headers only.
+             * The guest spans are checked here, so the layout test reads memory that is there. */
+            if (a[5] == CTL_CODE(0x2F, 0x000, METHOD_NEITHER, FILE_ANY_ACCESS))
+            {
+                /* A shorter input is refused by the driver itself, as in a 64-bit process */
+                if (InputLength && !GuestSpan(a[6], InputLength)) return STATUS_ACCESS_VIOLATION;
+                if (InputLength) ProbeInput(a[6], InputLength);
+            }
+            else if (a[5] != CTL_CODE(0x2F, 0x006, METHOD_NEITHER, FILE_ANY_ACCESS))
+            {
+                if (!a[9] || !GuestSpan(a[8], a[9])) return STATUS_ACCESS_VIOLATION;
+                ProbeOutput(a[8], a[9]);
+            }
+            if (!Wow64IsPlainKsRequest(a[5], Input, InputLength, P(8), a[9]))
+                UNSUPPORTED(IOCTL, a[5]);
+            break;
         default:
             /* Codes whose buffers are pointer-free and the same in both ABIs (ioctl.c) */
             if (!Wow64IsPlainIoctl(a[5]))

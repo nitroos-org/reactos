@@ -19,6 +19,11 @@ HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion","CompositionEdit
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion","DisplayVersion",2,"22H2"
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion","UBR",0x00010003,5247
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion","BuildLabEx",2,"19041.1.amd64fre.vb_release.191206-1406"
+;32-bit view of Drivers32: the mapper DLLs and the WDM audio driver. Without wave1 a 32-bit program sees no wave, midi, mixer, aux or DirectSound device
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","midimapper",0x00000000,"midimap.dll"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","wavemapper",0x00000000,"msacm32.drv"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","wave1",0x00000000,"wdmaud.drv"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","midi",0x00000000,"beepmidi.dll"
 
 ; The 32-bit view of the HideDesktopIcons values of hivesft.inf for CLSID_Internet: shell32 in SysWOW64 reads
 ; Wow6432Node, and uses the value to leave the Internet item out of the Desktop folder enumeration (32-bit file dialogs).

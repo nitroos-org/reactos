@@ -1,6 +1,8 @@
 
 spec2def(ksuser.dll ksuser.spec ADD_IMPORTLIB)
 
+include_directories(${REACTOS_SOURCE_DIR}/sdk/include/reactos/libs/sound)
+
 add_library(ksuser MODULE
     ksuser.c
     ksuser.rc

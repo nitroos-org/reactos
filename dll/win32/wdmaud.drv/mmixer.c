@@ -920,6 +920,11 @@ WdmAudSetVolumeByMMixer(
     return Result;
 }
 
+/* The stream header as the 64-bit pin driver reads it: a 32-bit client (WoW64) sends the 64-bit layout, with the data
+   pointer zero-extended; on a 64-bit client it is the native structure (checked in kswire64.h) */
+typedef KSSTREAM_HEADER64 KSSTREAM_HEADER_WIRE;
+
+
 static
 VOID WINAPI
 CommitWaveBufferApc(PVOID ApcContext,
@@ -928,7 +933,7 @@ CommitWaveBufferApc(PVOID ApcContext,
 {
     DWORD dwErrorCode;
     PSOUND_OVERLAPPED Overlap;
-    KSSTREAM_HEADER* lpHeader;
+    KSSTREAM_HEADER_WIRE* lpHeader;
 
     dwErrorCode = RtlNtStatusToDosError(IoStatusBlock->Status);
     Overlap = (PSOUND_OVERLAPPED)IoStatusBlock;
@@ -953,7 +958,7 @@ WdmAudCommitWaveBufferByMMixer(
     MMDEVICE_TYPE DeviceType;
     MMRESULT Result;
     ULONG IoCtl;
-    KSSTREAM_HEADER* lpHeader;
+    KSSTREAM_HEADER_WIRE* lpHeader;
     NTSTATUS Status;
 
     Result = GetSoundDeviceFromInstance(SoundDeviceInstance, &SoundDevice);
@@ -966,7 +971,7 @@ WdmAudCommitWaveBufferByMMixer(
     Result = GetSoundDeviceType(SoundDevice, &DeviceType);
     SND_ASSERT( Result == MMSYSERR_NOERROR );
 
-    lpHeader = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(KSSTREAM_HEADER));
+    lpHeader = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(KSSTREAM_HEADER_WIRE));
     if ( ! lpHeader )
     {
         /* no memory */
@@ -974,10 +979,10 @@ WdmAudCommitWaveBufferByMMixer(
     }
 
     /* setup stream packet */
-    lpHeader->Size = sizeof(KSSTREAM_HEADER);
+    lpHeader->Size = sizeof(KSSTREAM_HEADER_WIRE);
     lpHeader->PresentationTime.Numerator = 1;
     lpHeader->PresentationTime.Denominator = 1;
-    lpHeader->Data = OffsetPtr;
+    lpHeader->Data = (ULONG_PTR)OffsetPtr;
     lpHeader->FrameExtent = Length;
     Overlap->CompletionContext = lpHeader;
     Overlap->OriginalCompletionRoutine = CompletionRoutine;
@@ -997,7 +1002,7 @@ WdmAudCommitWaveBufferByMMixer(
                                    NULL,
                                    0,
                                    lpHeader,
-                                   sizeof(KSSTREAM_HEADER));
+                                   sizeof(KSSTREAM_HEADER_WIRE));
 
     if (!NT_SUCCESS(Status))
     {
