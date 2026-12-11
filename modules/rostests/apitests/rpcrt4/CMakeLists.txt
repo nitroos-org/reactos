@@ -30,6 +30,7 @@ list(APPEND SOURCE
     SetAuthInfoRows.c
     BindAckBounds.c
     TcpBindWire.c
+    TcpNoAuth.c
     ${CMAKE_CURRENT_BINARY_DIR}/appcontainer_client_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/appcontainer_client_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_c.c

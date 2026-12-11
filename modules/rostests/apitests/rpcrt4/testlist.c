@@ -15,6 +15,7 @@ extern void func_RestrictedServerPipe(void);
 extern void func_SetAuthInfoRows(void);
 extern void func_BindAckBounds(void);
 extern void func_TcpBindWire(void);
+extern void func_TcpNoAuth(void);
 
 const struct test winetest_testlist[] =
 {
@@ -32,5 +33,6 @@ const struct test winetest_testlist[] =
     { "SetAuthInfoRows", func_SetAuthInfoRows },
     { "BindAckBounds", func_BindAckBounds },
     { "TcpBindWire", func_TcpBindWire },
+    { "TcpNoAuth", func_TcpNoAuth },
     { 0, 0 }
 };

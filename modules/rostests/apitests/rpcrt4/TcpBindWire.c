@@ -263,7 +263,10 @@ START_TEST(TcpBindWire)
     }
     status = RpcServerRegisterAuthInfoA(NULL, RPC_C_AUTHN_WINNT, NULL, NULL);
     ok(status == RPC_S_OK, "RpcServerRegisterAuthInfo: %ld\n", (long)status);
-    status = RpcServerRegisterIf2((RPC_IF_HANDLE)&server_if, NULL, NULL, 0, RPC_C_LISTEN_MAX_CALLS_DEFAULT, (UINT)-1, NULL);
+    /* the calls below are made without authentication: over TCP only an interface registered with
+     * RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH serves them (as on Windows 10) */
+    status = RpcServerRegisterIf2((RPC_IF_HANDLE)&server_if, NULL, NULL, RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH,
+                                  RPC_C_LISTEN_MAX_CALLS_DEFAULT, (UINT)-1, NULL);
     ok(status == RPC_S_OK, "RpcServerRegisterIf2: %ld\n", (long)status);
     status = RpcServerListen(1, RPC_C_LISTEN_MAX_CALLS_DEFAULT, TRUE);
     ok(status == RPC_S_OK, "RpcServerListen: %ld\n", (long)status);
