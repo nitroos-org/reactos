@@ -1982,3 +1982,96 @@ START_TEST(NewInterfaces)
         }
     }
 }
+
+/*
+ * Windows.Web.Http.HttpClient: activation and the object's identity interfaces. The IID of IHttpClient is that of the public
+ * Windows SDK metadata. Only what any implementation of the class must do is pinned here (activation succeeds, the object
+ * answers IHttpClient, IClosable and IStringable, the runtime class name is the class name, Close can be called twice);
+ * the request methods are not tested yet.
+ */
+DEFINE_GUID(IID_IHttpClient_Test, 0x7fda1151, 0x3574, 0x4880, 0xa8, 0xba, 0xe6, 0xb1, 0xe0, 0x06, 0x1f, 0x3d);
+DEFINE_GUID(IID_IHttpClientFactory_Test, 0xc30c4eca, 0xe3fa, 0x4f99, 0xaf, 0xb4, 0x63, 0xcc, 0x65, 0x00, 0x94, 0x62);
+DEFINE_GUID(IID_Unlisted_Test, 0x12345678, 0x9abc, 0xdef0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0);
+
+START_TEST(HttpClient)
+{
+    IActivationFactory *factory = NULL;
+    IInspectable *client = NULL, *same = NULL;
+    IUnknown *stringable_unk = NULL;
+    IClosable *closable = NULL;
+    HSTRING cls, name = NULL;
+    HRESULT hr;
+    void *factory2 = NULL, *none = NULL;
+    const WCHAR *raw;
+    UINT32 len;
+
+    hr = RoInitialize(RO_INIT_MULTITHREADED);
+    if (FAILED(hr) && hr != S_FALSE)
+    {
+        skip("RoInitialize returned %lx\n", hr);
+        return;
+    }
+
+    cls = mkstrz(L"Windows.Web.Http.HttpClient");
+    hr = RoGetActivationFactory(cls, &IID_IActivationFactory, (void **)&factory);
+    /* Windows 10 and this system register the class: not registered is a failure, not a skip */
+    ok(hr == S_OK, "RoGetActivationFactory returned %lx\n", hr);
+    if (!factory)
+    {
+        WindowsDeleteString(cls);
+        return;
+    }
+
+    hr = IActivationFactory_QueryInterface(factory, &IID_IHttpClientFactory_Test, &factory2);
+    ok(hr == S_OK, "QueryInterface(IHttpClientFactory) returned %lx\n", hr);
+    if (factory2)
+        IUnknown_Release((IUnknown *)factory2);
+
+    hr = IActivationFactory_ActivateInstance(factory, &client);
+    ok(hr == S_OK, "ActivateInstance returned %lx\n", hr);
+    ok(client != NULL, "no instance\n");
+    IActivationFactory_Release(factory);
+    if (!client)
+    {
+        WindowsDeleteString(cls);
+        return;
+    }
+
+    hr = IInspectable_QueryInterface(client, &IID_IHttpClient_Test, (void **)&same);
+    ok(hr == S_OK, "QueryInterface(IHttpClient) returned %lx\n", hr);
+    if (same)
+        IInspectable_Release(same);
+
+    hr = IInspectable_QueryInterface(client, &IID_IStringable, (void **)&stringable_unk);
+    ok(hr == S_OK, "QueryInterface(IStringable) returned %lx\n", hr);
+    if (stringable_unk)
+        IUnknown_Release(stringable_unk);
+
+    hr = IInspectable_QueryInterface(client, &IID_IClosable, (void **)&closable);
+    ok(hr == S_OK, "QueryInterface(IClosable) returned %lx\n", hr);
+    if (closable)
+    {
+        hr = IClosable_Close(closable);
+        ok(hr == S_OK, "Close returned %lx\n", hr);
+        hr = IClosable_Close(closable);
+        ok(hr == S_OK, "second Close returned %lx\n", hr);
+        IClosable_Release(closable);
+    }
+
+    hr = IInspectable_QueryInterface(client, &IID_Unlisted_Test, &none);
+    ok(hr == E_NOINTERFACE, "QueryInterface(unlisted) returned %lx\n", hr);
+    ok(none == NULL, "unlisted interface returned %p\n", none);
+
+    hr = IInspectable_GetRuntimeClassName(client, &name);
+    ok(hr == S_OK, "GetRuntimeClassName returned %lx\n", hr);
+    if (name)
+    {
+        raw = WindowsGetStringRawBuffer(name, &len);
+        ok(len == wcslen(L"Windows.Web.Http.HttpClient") && !wcscmp(raw, L"Windows.Web.Http.HttpClient"),
+           "class name %ls\n", raw);
+        WindowsDeleteString(name);
+    }
+
+    IInspectable_Release(client);
+    WindowsDeleteString(cls);
+}
