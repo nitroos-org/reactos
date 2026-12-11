@@ -550,6 +550,125 @@ START_TEST(RollbackBackupProbe)
     ExitProcess(1);
 }
 
+/* The access list of a file as a string, "" when it cannot be read */
+static void GetDaclString(LPCWSTR pszPath, WCHAR *pszSd, DWORD cchSd)
+{
+    PSECURITY_DESCRIPTOR pSd = NULL;
+    LPWSTR psz = NULL;
+
+    pszSd[0] = UNICODE_NULL;
+    if (GetNamedSecurityInfoW((LPWSTR)pszPath, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL,
+                              &pSd) != ERROR_SUCCESS)
+        return;
+    if (ConvertSecurityDescriptorToStringSecurityDescriptorW(pSd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &psz, NULL))
+    {
+        StringCchCopyW(pszSd, cchSd, psz);
+        LocalFree(psz);
+    }
+    LocalFree(pSd);
+}
+
+/* What the user can do with a file: 0 when it can open it for reading, the error otherwise */
+static DWORD UserReadError(LPCWSTR pszUser, LPCWSTR pszPath)
+{
+    HANDLE hToken, hFile;
+    DWORD dwErr;
+
+    if (!BecomeUser(pszUser, &hToken))
+        return (DWORD)-1;
+    hFile = CreateFileW(pszPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                        0, NULL);
+    dwErr = hFile == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    if (hFile != INVALID_HANDLE_VALUE)
+        CloseHandle(hFile);
+    RevertToSelf();
+    CloseHandle(hToken);
+    return dwErr;
+}
+
+/* A file that only SYSTEM, the Administrators and the user can open */
+static BOOL MakePrivate(LPCWSTR pszPath, LPCWSTR pszUser)
+{
+    BYTE sid[SECURITY_MAX_SID_SIZE];
+    WCHAR szDomain[64], szSddl[256];
+    LPWSTR pszSid = NULL;
+    DWORD cbSid = sizeof(sid), cchDomain = ARRAYSIZE(szDomain);
+    SID_NAME_USE use;
+    PSECURITY_DESCRIPTOR pSd = NULL;
+    BOOL bOk;
+
+    if (!LookupAccountNameW(NULL, pszUser, sid, &cbSid, szDomain, &cchDomain, &use) || !ConvertSidToStringSidW(sid, &pszSid))
+        return FALSE;
+    StringCchPrintfW(szSddl, ARRAYSIZE(szSddl), L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;%s)", pszSid);
+    LocalFree(pszSid);
+    bOk = ConvertStringSecurityDescriptorToSecurityDescriptorW(szSddl, SDDL_REVISION_1, &pSd, NULL) &&
+          SetFileSecurityW(pszPath, DACL_SECURITY_INFORMATION, pSd);
+    LocalFree(pSd);
+    return bOk;
+}
+
+/* The probe of an installation run by a standard user, run by its failing action: how many backups are next to the file
+   and whether another standard user can read one. argv: test name, result file, directory, the other user. */
+START_TEST(RollbackUserProbe)
+{
+    WCHAR *argv[8], szCmdLine[3 * MAX_PATH], szPat[MAX_PATH], szFile[MAX_PATH] = L"", szLine[512];
+    WIN32_FIND_DATAW fd;
+    HANDLE hOut, hFind;
+    DWORD cb;
+    char buf[1024];
+    int argc, n = 0, cch;
+
+    StringCchCopyW(szCmdLine, ARRAYSIZE(szCmdLine), GetCommandLineW());
+    argc = SplitCommandLine(szCmdLine, argv, ARRAYSIZE(argv));
+    if (argc < 5)
+        ExitProcess(1);
+    hOut = CreateFileW(argv[2], GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hOut == INVALID_HANDLE_VALUE)
+        ExitProcess(1);
+    StringCchPrintfW(szPat, ARRAYSIZE(szPat), L"%s\\rbf*.tmp", argv[3]);
+    hFind = FindFirstFileW(szPat, &fd);
+    if (hFind != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (!n++)
+                StringCchPrintfW(szFile, ARRAYSIZE(szFile), L"%s\\%s", argv[3], fd.cFileName);
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+    }
+    StringCchPrintfW(szLine, ARRAYSIZE(szLine), L"backups=%d\nother_read=%ld\n", n,
+                     szFile[0] ? (LONG)UserReadError(argv[4], szFile) : -2L);
+    cch = WideCharToMultiByte(CP_ACP, 0, szLine, -1, buf, sizeof(buf), NULL, NULL) - 1;
+    if (cch > 0)
+        WriteFile(hOut, buf, cch, &cb, NULL);
+    CloseHandle(hOut);
+    ExitProcess(1);
+}
+
+/* msiexec run as a standard user; returns its exit code */
+static DWORD RunMsiexecAs(LPCWSTR pszUser, LPCWSTR pszPkg)
+{
+    WCHAR szLine[4 * MAX_PATH], szSys[MAX_PATH];
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    DWORD dwExit = (DWORD)-1;
+
+    GetSystemDirectoryW(szSys, ARRAYSIZE(szSys));
+    StringCchPrintfW(szLine, ARRAYSIZE(szLine), L"\"%s\\msiexec.exe\" /i \"%s\" /qn INSTALLDIR=\"%s\" MVSRC=\"%s\"",
+                     szSys, pszPkg, g_target, g_mvsrc);
+    if (!CreateProcessWithLogonW(pszUser, L".", g_password, LOGON_WITH_PROFILE, NULL, szLine, CREATE_NO_WINDOW, NULL,
+                                 szSys, &si, &pi))
+    {
+        trace("CreateProcessWithLogonW failed: %lu\n", GetLastError());
+        return dwExit;
+    }
+    if (WaitForSingleObject(pi.hProcess, 180000) == WAIT_OBJECT_0)
+        GetExitCodeProcess(pi.hProcess, &dwExit);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return dwExit;
+}
+
 static BOOL IsElevatedAdministrator(void)
 {
     HANDLE hToken;
@@ -832,6 +951,111 @@ START_TEST(RollbackRedirect)
     }
     else
         skip("stale: cannot prepare the directories (%lu)\n", GetLastError());
+
+    /* the file that the rollback gives back keeps the access list it had: a standard user who could read it still can */
+    CleanUp();
+    ForgetFolder(g_cfg);
+    if (Prepare())
+    {
+        static const WCHAR szUser[] = L"rbacl";
+        BOOL bUser = AddTestUser(szUser);
+        WCHAR szPath[MAX_PATH], szBefore[512], szAfter[512];
+        PSECURITY_DESCRIPTOR pSd = NULL;
+
+        StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\b.txt", g_target);
+        if (bUser &&
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)", SDDL_REVISION_1,
+                                                                 &pSd, NULL) &&
+            SetFileSecurityW(szPath, DACL_SECURITY_INFORMATION, pSd) && UserReadError(szUser, szPath) == 0)
+        {
+            GetDaclString(szPath, szBefore, ARRAYSIZE(szBefore));
+            StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" /c exit 1", szCmd);
+            r = Install(szFail);
+            ok(r == ERROR_INSTALL_FAILURE, "acl: MsiInstallProductW returned %u\n", r);
+            ReadText(g_target, L"b.txt", szText, ARRAYSIZE(szText));
+            ok(!wcscmp(szText, L"old"), "acl: b.txt is '%S' after the rollback\n", szText);
+            GetDaclString(szPath, szAfter, ARRAYSIZE(szAfter));
+            ok(!wcscmp(szBefore, szAfter), "acl: b.txt had %S, after the rollback %S\n", szBefore, szAfter);
+            ok(UserReadError(szUser, szPath) == 0, "acl: a standard user cannot read b.txt after the rollback (%lu)\n",
+               UserReadError(szUser, szPath));
+        }
+        else
+            skip("acl: cannot set up the file (%lu)\n", GetLastError());
+        LocalFree(pSd);
+        if (bUser)
+            DelTestUser(szUser);
+    }
+    else
+        skip("acl: cannot prepare the directories (%lu)\n", GetLastError());
+
+    /* an installation run by a standard user (msiexec as the user) into a directory that another standard user can write
+       too: a failed one gives the old file back with its own access list, nobody else can read the backup while it
+       exists, and a successful one replaces the file */
+    CleanUp();
+    ForgetFolder(g_cfg);
+    {
+        static const WCHAR szUser[] = L"rbinst", szOther[] = L"rbother";
+        WCHAR szRoot[MAX_PATH], szPkg[MAX_PATH], szPath[MAX_PATH], szResult[MAX_PATH], szProbe[6 * MAX_PATH], szOut[512];
+        SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+        BOOL bUser = AddTestUser(szUser), bOther = AddTestUser(szOther);
+        DWORD dwExit;
+
+        StringCchCopyW(szRoot, ARRAYSIZE(szRoot), g_cfg);
+        StringCchCopyW(szRoot + 3, ARRAYSIZE(szRoot) - 3, L"msirbuser");
+        StringCchPrintfW(g_base, ARRAYSIZE(g_base), L"%s\\b", szRoot);
+        StringCchPrintfW(g_pkgdir, ARRAYSIZE(g_pkgdir), L"%s\\pkg", g_base);
+        StringCchPrintfW(g_target, ARRAYSIZE(g_target), L"%s\\target", g_base);
+        StringCchPrintfW(g_victim, ARRAYSIZE(g_victim), L"%s\\victim", g_base);
+        StringCchPrintfW(g_mvsrc, ARRAYSIZE(g_mvsrc), L"%s\\mvsrc", g_base);
+        StringCchPrintfW(szPkg, ARRAYSIZE(szPkg), L"%s\\rb.msi", g_pkgdir);
+        StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\b.txt", g_target);
+        StringCchPrintfW(szResult, ARRAYSIZE(szResult), L"%s\\probe.txt", g_base);
+        if (bUser && bOther &&
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;AU)",
+                                                                 SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL) &&
+            (CreateDirectoryW(szRoot, &sa) || GetLastError() == ERROR_ALREADY_EXISTS) && Prepare() &&
+            MakePrivate(szPath, szUser) && UserReadError(szOther, szPath) != 0)
+        {
+            GetDaclString(szPath, szOut, ARRAYSIZE(szOut));
+            StringCchPrintfW(szProbe, ARRAYSIZE(szProbe), L"\"%s\" RollbackUserProbe \"%s\" \"%s\" %s", g_exe, szResult,
+                             g_target, szOther);
+            if (CreatePackage(szPkg, szProbe))
+            {
+                WCHAR szAfter[512];
+
+                dwExit = RunMsiexecAs(szUser, szPkg);
+                ok(dwExit == ERROR_INSTALL_FAILURE, "user: msiexec returned %lu\n", dwExit);
+                ReadText(g_target, L"b.txt", szText, ARRAYSIZE(szText));
+                ok(!wcscmp(szText, L"old"), "user: b.txt is '%S' after the rollback\n", szText);
+                ReadLarge(szResult, szProbe, ARRAYSIZE(szProbe));
+                trace("user: probe %S", szProbe);
+                ok(wcsstr(szProbe, L"backups=0\n") != NULL || wcsstr(szProbe, L"other_read=5\n") != NULL,
+                   "user: another standard user can read the backup next to the file: %S\n", szProbe);
+                GetDaclString(szPath, szAfter, ARRAYSIZE(szAfter));
+                ok(!wcscmp(szOut, szAfter), "user: b.txt had %S, after the rollback %S\n", szOut, szAfter);
+                ok(UserReadError(szOther, szPath) != 0, "user: another standard user can read b.txt after the rollback\n");
+                ok(CountBackups(g_target) == 0, "user: %d backup copies left\n", CountBackups(g_target));
+            }
+            StringCchPrintfW(szProbe, ARRAYSIZE(szProbe), L"\"%s\" /c exit 0", szCmd);
+            if (CreatePackage(szPkg, szProbe))
+            {
+                dwExit = RunMsiexecAs(szUser, szPkg);
+                ok(dwExit == ERROR_SUCCESS, "user success: msiexec returned %lu\n", dwExit);
+                ReadText(g_target, L"b.txt", szText, ARRAYSIZE(szText));
+                ok(!wcscmp(szText, CONTENT_B), "user success: b.txt is '%S'\n", szText);
+                ok(CountBackups(g_target) == 0, "user success: %d backup copies left\n", CountBackups(g_target));
+            }
+        }
+        else
+            skip("user: cannot set up the users or the directories (%lu)\n", GetLastError());
+        LocalFree(sa.lpSecurityDescriptor);
+        CleanUp();
+        RemoveDirectoryW(szRoot);
+        if (bUser)
+            DelTestUser(szUser);
+        if (bOther)
+            DelTestUser(szOther);
+    }
 
     CleanUp();
 }
