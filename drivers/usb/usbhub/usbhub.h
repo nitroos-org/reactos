@@ -83,6 +83,7 @@
 
 #define USBHUB_ENUM_FLAG_DEVICE_PRESENT   0x01
 #define USBHUB_ENUM_FLAG_GHOST_DEVICE     0x02
+#define USBHUB_ENUM_FLAG_REPORTED         0x04
 
 /* Hub Class Feature Selectors */
 #define USBHUB_FEATURE_C_HUB_LOCAL_POWER  0

@@ -1372,6 +1372,7 @@ RelationsWorker:
         for (Port = 0; Port < DeviceRelations->Count; Port++)
         {
             PdoDevice = DeviceRelations->Objects[Port];
+            PdoExt(PdoDevice)->EnumFlags |= USBHUB_ENUM_FLAG_REPORTED;
             Entry = HubExtension->PdoList.Flink;
 
             while (Entry != &HubExtension->PdoList)
@@ -1435,8 +1436,11 @@ RelationsWorker:
 
         PdoExtension->EnumFlags &= ~USBHUB_ENUM_FLAG_DEVICE_PRESENT;
 
-        if (PdoExtension->EnumFlags & USBHUB_ENUM_FLAG_GHOST_DEVICE)
+        if ((PdoExtension->EnumFlags & USBHUB_ENUM_FLAG_GHOST_DEVICE) ||
+            !(PdoExtension->EnumFlags & USBHUB_ENUM_FLAG_REPORTED))
         {
+            /* A PDO that was never reported to PnP (its device was pulled while it was being enumerated, and the
+               port change took it away from the port) is not known to PnP: no remove will ever come for it */
             InsertTailList(&GhostPdoList, &PdoExtension->PortLink);
         }
     }
