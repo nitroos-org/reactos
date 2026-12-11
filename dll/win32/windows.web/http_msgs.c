@@ -743,6 +743,9 @@ HRESULT http_content_create_string( HSTRING text, UINT32 encoding, const WCHAR *
 
     if (media_type && !*media_type) media_type = NULL;
     if (media_type && wcslen( media_type ) > 128) { free( bytes ); return E_INVALIDARG; }
+    /* the media type becomes the Content-Type line of the request: a CR or LF would end that line and start another
+     * header of the caller's choosing (WinHTTP splits added headers at each of them) */
+    if (media_type && wcspbrk( media_type, L"\r\n" )) { free( bytes ); return E_INVALIDARG; }
     swprintf( content_type, ARRAY_SIZE(content_type), L"%ls; charset=%ls", media_type ? media_type : L"text/plain",
               charsets[encoding] );
     if (FAILED(hr = content_new( L"Windows.Web.Http.HttpStringContent", bytes, len, content_type, &impl ))) return hr;
