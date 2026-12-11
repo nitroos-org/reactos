@@ -37,7 +37,7 @@ BOOL appxhost_make_token(HANDLE source, HANDLE *worker_token)
 {
     SID_IDENTIFIER_AUTHORITY world = { SECURITY_WORLD_SID_AUTHORITY }, nt = { SECURITY_NT_AUTHORITY };
     SID_IDENTIFIER_AUTHORITY label = { SECURITY_MANDATORY_LABEL_AUTHORITY };
-    PSID everyone = NULL, users = NULL, restricted = NULL, low = NULL, system = NULL;
+    PSID everyone = NULL, users = NULL, restricted = NULL, low = NULL, system = NULL, admins = NULL;
     HANDLE primary = NULL, result = NULL;
     TOKEN_GROUPS *groups = NULL;
     TOKEN_USER *user = NULL;
@@ -72,18 +72,23 @@ BOOL appxhost_make_token(HANDLE source, HANDLE *worker_token)
         !AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_USERS, 0, 0, 0, 0, 0, 0, &users) ||
         !AllocateAndInitializeSid(&nt, 1, SECURITY_RESTRICTED_CODE_RID, 0, 0, 0, 0, 0, 0, 0, &restricted) ||
         !AllocateAndInitializeSid(&nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &system) ||
+        !AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins) ||
         !AllocateAndInitializeSid(&label, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &low))
     { error = GetLastError(); goto done; }
 
     disable = HeapAlloc(GetProcessHeap(), 0, (groups->GroupCount + 1) * sizeof(*disable));
     if (!disable) { error = ERROR_OUTOFMEMORY; goto done; }
-    /* the user and every group except Everyone and Users are deny-only */
+    /* The worker is started from the SERVICE's token (the caller's is only an identification copy), which has no Users group,
+     * and the image is readable through Users, Administrators and SYSTEM only: Administrators stays ENABLED on the normal side so
+     * the image opens. It adds no access: a restricted token gets the intersection of the normal side and the restricting SIDs
+     * (Everyone, Users, RESTRICTED), so no object is open to the worker that is not open to those, and a write needs Medium
+     * integrity or above, which the label takes away. The user and every other group are deny-only. */
     disable[count].Sid = user->User.Sid;
     disable[count++].Attributes = 0;
     for (i = 0; i < groups->GroupCount; i++)
     {
         if (groups->Groups[i].Attributes & SE_GROUP_INTEGRITY) continue;
-        if (EqualSid(groups->Groups[i].Sid, everyone) || EqualSid(groups->Groups[i].Sid, users)) continue;
+        if (EqualSid(groups->Groups[i].Sid, everyone) || EqualSid(groups->Groups[i].Sid, users) || EqualSid(groups->Groups[i].Sid, admins)) continue;
         disable[count].Sid = groups->Groups[i].Sid;
         disable[count++].Attributes = 0;
     }
@@ -93,6 +98,12 @@ BOOL appxhost_make_token(HANDLE source, HANDLE *worker_token)
     if (!CreateRestrictedToken(source, DISABLE_MAX_PRIVILEGE, count, disable, 0, NULL, 3, restricting, &result))
     { error = GetLastError(); goto done; }
 
+    {
+        HANDLE dup = NULL;
+        /* The handle CreateRestrictedToken returns for the token of a SYSTEM service does not carry TOKEN_ADJUST_DEFAULT (the label
+         * below is refused with ERROR_ACCESS_DENIED): a duplicate with every right the service has is the one that is adjusted. */
+        if (DuplicateTokenEx(result, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &dup)) { CloseHandle(result); result = dup; }
+    }
     mandatory.Label.Sid = low;
     mandatory.Label.Attributes = SE_GROUP_INTEGRITY;
     if (!SetTokenInformation(result, TokenIntegrityLevel, &mandatory, sizeof(mandatory))) { error = GetLastError(); goto done; }
@@ -132,6 +143,7 @@ done:
     if (restricted) FreeSid(restricted);
     if (system) FreeSid(system);
     if (low) FreeSid(low);
+    if (admins) FreeSid(admins);
     HeapFree(GetProcessHeap(), 0, groups);
     HeapFree(GetProcessHeap(), 0, user);
     HeapFree(GetProcessHeap(), 0, disable);

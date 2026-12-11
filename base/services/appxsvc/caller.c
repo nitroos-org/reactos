@@ -50,16 +50,19 @@ DWORD appx_caller_from_token(HANDLE token, struct appx_caller *caller)
     TOKEN_TYPE type;
 
     memset(caller, 0, sizeof(*caller));
-    /* an impersonation token of our own to ask CheckTokenMembership about, whatever the kind of the one given */
+    /* an identification token of our own to ask CheckTokenMembership about, whatever the kind of the one given */
     if (!GetTokenInformation(token, TokenType, &type, sizeof(type), &length)) return ERROR_ACCESS_DENIED;
     if (type == TokenImpersonation)
     {
         if (!GetTokenInformation(token, TokenImpersonationLevel, &level, sizeof(level), &length)) return ERROR_ACCESS_DENIED;
-        /* a caller that only lets us identify it cannot be acted for */
-        if (level < SecurityImpersonation) return ERROR_ACCESS_DENIED;
+        /* an anonymous-level token says nothing about who calls */
+        if (level < SecurityIdentification) return ERROR_ACCESS_DENIED;
     }
-    if (!DuplicateTokenEx(token, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, NULL, SecurityImpersonation,
-                          TokenImpersonation, &copy))
+    /* The service only ever IDENTIFIES a caller (DESIGN-MSIX-CLIENT-TRUST option O1): what it keeps is an identification-level
+     * copy with TOKEN_QUERY only. It can be asked questions (groups, integrity, AccessCheck) and can never be impersonated, so
+     * whoever owns the endpoint, a caller that grants more than that gains nothing and the service cannot act as a caller by a
+     * mistake. A primary token is copied the same way. */
+    if (!DuplicateTokenEx(token, TOKEN_QUERY, NULL, SecurityIdentification, TokenImpersonation, &copy))
         return ERROR_ACCESS_DENIED;
 
     if (!query(copy, TokenUser, (PVOID *)&user)) goto done;
@@ -122,7 +125,7 @@ DWORD appx_caller_from_rpc(RPC_BINDING_HANDLE binding, struct appx_caller *calle
     memset(caller, 0, sizeof(*caller));
     if (RpcImpersonateClient(binding) != RPC_S_OK) return ERROR_ACCESS_DENIED;
     /* as ourselves: the token of an identify-level caller opens too, and is refused by its level */
-    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, TRUE, &token))
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_DUPLICATE, TRUE, &token))
         token = NULL;
     RpcRevertToSelf();
     if (!token) return ERROR_ACCESS_DENIED;

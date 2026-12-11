@@ -351,6 +351,70 @@ static void SetPolicy(PCWSTR Name, DWORD Value, BOOL Delete)
     RegCloseKey(Key);
 }
 
+
+/* the DACL of a file, protected, from SDDL */
+static BOOL ProtectFile(PCWSTR File, PCWSTR Sddl)
+{
+    PSECURITY_DESCRIPTOR Sd;
+    PACL Dacl;
+    BOOL Present, Defaulted, Ok;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(Sddl, SDDL_REVISION_1, &Sd, NULL)) return FALSE;
+    Ok = GetSecurityDescriptorDacl(Sd, &Present, &Dacl, &Defaulted) &&
+         SetNamedSecurityInfoW((PWSTR)File, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, Dacl, NULL) == ERROR_SUCCESS;
+    LocalFree(Sd);
+    return Ok;
+}
+
+/* the mandatory label of a file from SDDL ("S:(ML;;NR;;;HI)") */
+static DWORD LabelFile(PCWSTR File, PCWSTR Sddl)
+{
+    PSECURITY_DESCRIPTOR Sd;
+    PACL Sacl;
+    BOOL Present, Defaulted;
+    DWORD Error;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(Sddl, SDDL_REVISION_1, &Sd, NULL)) return GetLastError();
+    if (!GetSecurityDescriptorSacl(Sd, &Present, &Sacl, &Defaulted)) { Error = GetLastError(); LocalFree(Sd); return Error; }
+    Error = SetNamedSecurityInfoW((PWSTR)File, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, NULL, NULL, NULL, Sacl);
+    LocalFree(Sd);
+    return Error;
+}
+
+/* the token of this process at an integrity level, as an impersonation token a call can be made with */
+static HANDLE ImpersonationAt(DWORD Rid, BOOL DenyAdministrators)
+{
+    SID_IDENTIFIER_AUTHORITY Label = { SECURITY_MANDATORY_LABEL_AUTHORITY }, Nt = { SECURITY_NT_AUTHORITY };
+    HANDLE Self, Filtered = NULL, Imp = NULL;
+    PSID Sid = NULL, Admins = NULL;
+    SID_AND_ATTRIBUTES Disable;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Self)) return NULL;
+    if (DenyAdministrators)
+    {
+        AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &Admins);
+        Disable.Sid = Admins;
+        Disable.Attributes = 0;
+        if (!CreateRestrictedToken(Self, 0, 1, &Disable, 0, NULL, 0, NULL, &Filtered)) Filtered = NULL;
+        FreeSid(Admins);
+        CloseHandle(Self);
+        Self = Filtered;
+        if (!Self) return NULL;
+    }
+    if (DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp) && Rid)
+    {
+        TOKEN_MANDATORY_LABEL Mandatory;
+
+        AllocateAndInitializeSid(&Label, 1, Rid, 0, 0, 0, 0, 0, 0, 0, &Sid);
+        Mandatory.Label.Sid = Sid;
+        Mandatory.Label.Attributes = SE_GROUP_INTEGRITY;
+        if (!SetTokenInformation(Imp, TokenIntegrityLevel, &Mandatory, sizeof(Mandatory))) { CloseHandle(Imp); Imp = NULL; }
+        FreeSid(Sid);
+    }
+    CloseHandle(Self);
+    return Imp;
+}
+
 START_TEST(AppxStage)
 {
     HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
@@ -399,6 +463,85 @@ START_TEST(AppxStage)
     {
         Run(StdToken, APPXSVC_OP_ADD, Path, &User);
         Expect("good (standard user)", &User, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+    }
+
+    /* The service opens the source ITSELF and judges the opened file against the caller's identification token: a file the
+     * caller cannot read is refused with the code the caller's own open gave, whatever the path says */
+    ok(make_package(L"private.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+    ok(ProtectFile(Path, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)"), "protect: %lu\n", GetLastError());
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("a file only administrators read (administrator)", &R, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("a file only administrators read (standard user)", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HR_ACCESS_DENIED);
+    }
+    {
+        /* readable only through a group that is deny-only in the caller's token */
+        HANDLE Denied = ImpersonationAt(0, TRUE);
+
+        if (Denied)
+        {
+            Run(Denied, APPXSVC_OP_ADD, Path, &R);
+            Expect("readable only through a deny-only group", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HR_ACCESS_DENIED);
+            CloseHandle(Denied);
+        }
+        else skip("no token with Administrators denied only\n");
+    }
+    {
+        /* the mandatory label: a Medium caller does not read a file marked no-read-up at High, and does read one at Medium */
+        HANDLE Medium = ImpersonationAt(SECURITY_MANDATORY_MEDIUM_RID, FALSE);
+        DWORD Error;
+
+        ok(make_package(L"label.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+        Error = LabelFile(Path, L"S:(ML;;NR;;;HI)");
+        if (Error || !Medium) skip("cannot label the file (%lu) or lower a token\n", Error);
+        else
+        {
+            {
+                /* does the system's AccessCheck honour the label by itself? (the service compares the label explicitly either way) */
+                BYTE Buffer[2048];
+                DWORD Needed = 0, Granted = 0, PrivLength = sizeof(PRIVILEGE_SET);
+                PRIVILEGE_SET Priv;
+                BOOL Allowed = FALSE;
+                GENERIC_MAPPING Map = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+                HANDLE Query = NULL;
+
+                if (GetFileSecurityW(Path, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+                                     (PSECURITY_DESCRIPTOR)Buffer, sizeof(Buffer), &Needed) &&
+                    DuplicateTokenEx(Medium, MAXIMUM_ALLOWED, NULL, SecurityIdentification, TokenImpersonation, &Query))
+                {
+                    BOOL Called = AccessCheck((PSECURITY_DESCRIPTOR)Buffer, Query, FILE_GENERIC_READ, &Map, &Priv, &PrivLength, &Granted, &Allowed);
+
+                    trace("AccessCheck alone, identification token at Medium, file no-read-up at High: call %d, allowed %d, granted %lx\n", Called, Allowed, Granted);
+                    CloseHandle(Query);
+                }
+                else trace("the AccessCheck probe could not be set up: %lu\n", GetLastError());
+            }
+            Run(Medium, APPXSVC_OP_ADD, Path, &R);
+            Expect("a Medium caller, a file no-read-up at High", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HR_ACCESS_DENIED);
+            ok(LabelFile(Path, L"S:(ML;;NR;;;ME)") == ERROR_SUCCESS, "relabel\n");
+            Run(Medium, APPXSVC_OP_ADD, Path, &R);
+            Expect("a Medium caller, a file no-read-up at Medium", &R, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+        }
+        if (Medium) CloseHandle(Medium);
+    }
+    {
+        /* a caller that keeps the file open for writing cannot park the service: the open is retried for a bounded time, then
+         * refused, and the next operation runs */
+        HANDLE Held;
+        DWORD Start;
+
+        ok(make_package(L"held.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+        Held = CreateFileW(Path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        ok(Held != INVALID_HANDLE_VALUE, "open for writing: %lu\n", GetLastError());
+        Start = GetTickCount();
+        Run(NULL, APPXSVC_OP_ADD, Path, &R);
+        Expect("a file held open for writing", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION));
+        ok(GetTickCount() - Start < 30000, "the refusal took %lu ms\n", GetTickCount() - Start);
+        CloseHandle(Held);
+        Run(NULL, APPXSVC_OP_ADD, Path, &R);
+        Expect("the same file after the caller let go", &R, ERROR_INSTALL_FAILED, HR_NOTIMPL);
     }
 
     /* the signature: unsigned, a root nobody trusts, a certificate that is no code signing certificate */

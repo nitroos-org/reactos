@@ -239,6 +239,7 @@ struct watchdog
 };
 
 #define WATCHDOG_IDLE_MS    60000
+#define WATCHDOG_OPEN_MS    15000       /* the open itself: an oplock that is not given up, a link to a share that does not answer */
 
 static DWORD WINAPI watchdog_run(PVOID context)
 {
@@ -251,7 +252,7 @@ static DWORD WINAPI watchdog_run(PVOID context)
         if (appx_operation_canceled(w->stage->operation)) { CancelSynchronousIo(w->target); continue; }
         if (w->stage->progress != last) { last = w->stage->progress; idle = 0; continue; }
         idle += 500;
-        if (idle >= WATCHDOG_IDLE_MS) { CancelSynchronousIo(w->target); idle = 0; }
+        if (idle >= (last ? WATCHDOG_IDLE_MS : WATCHDOG_OPEN_MS)) { CancelSynchronousIo(w->target); idle = 0; }
     }
     return 0;
 }
@@ -284,40 +285,108 @@ static BOOL is_local_path(PCWSTR path)
 ULONG NTAPI RtlIsDosDeviceName_U(PCWSTR Name);
 LONG NTAPI NtQueryVolumeInformationFile(HANDLE File, PVOID IoStatusBlock, PVOID Information, ULONG Length, ULONG Class);
 
+#ifndef SYSTEM_MANDATORY_LABEL_NO_READ_UP
+#define SYSTEM_MANDATORY_LABEL_NO_READ_UP 0x2
+#endif
+
+/* May the caller read the OPENED file? Decided on the object the handle names, never on the path: AccessCheck of the caller's
+ * identification token for FILE_GENERIC_READ against the owner, group, DACL and label read from the handle, plus the
+ * mandatory label compared explicitly (a caller of a lower integrity level does not read a file marked no-read-up above it;
+ * the rows say whether the system's AccessCheck does that by itself). */
+static BOOL caller_may_read(const struct appx_caller *caller, HANDLE file)
+{
+    GENERIC_MAPPING mapping = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+    PRIVILEGE_SET privileges;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    TOKEN_MANDATORY_LABEL *level = NULL;
+    DWORD length = 0, granted = 0, privileges_length = sizeof(privileges), token_level = 0, needed = 0;
+    BOOL allowed = FALSE, result = FALSE, present = FALSE, defaulted = FALSE;
+    PACL sacl = NULL;
+    SECURITY_INFORMATION info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
+                                LABEL_SECURITY_INFORMATION;
+
+    GetKernelObjectSecurity(file, info, NULL, 0, &length);
+    if (!length || length > 64 * 1024) return FALSE;
+    sd = HeapAlloc(GetProcessHeap(), 0, length);
+    if (!sd) return FALSE;
+    if (!GetKernelObjectSecurity(file, info, sd, length, &length)) goto done;
+    if (!AccessCheck(sd, caller->token, FILE_GENERIC_READ, &mapping, &privileges, &privileges_length, &granted, &allowed) || !allowed ||
+        (granted & FILE_GENERIC_READ) != FILE_GENERIC_READ)
+        goto done;
+
+    /* the mandatory label of the object against the integrity level of the caller */
+    GetTokenInformation(caller->token, TokenIntegrityLevel, NULL, 0, &needed);
+    if (!needed) goto done;
+    level = HeapAlloc(GetProcessHeap(), 0, needed);
+    if (!level || !GetTokenInformation(caller->token, TokenIntegrityLevel, level, needed, &needed)) goto done;
+    token_level = *GetSidSubAuthority(level->Label.Sid, *GetSidSubAuthorityCount(level->Label.Sid) - 1);
+    if (GetSecurityDescriptorSacl(sd, &present, &sacl, &defaulted) && present && sacl)
+    {
+        DWORD i;
+
+        for (i = 0; i < sacl->AceCount; i++)
+        {
+            SYSTEM_MANDATORY_LABEL_ACE *ace;
+
+            if (!GetAce(sacl, i, (void **)&ace) || ace->Header.AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE) continue;
+            if ((ace->Mask & SYSTEM_MANDATORY_LABEL_NO_READ_UP) &&
+                *GetSidSubAuthority((PSID)&ace->SidStart, *GetSidSubAuthorityCount((PSID)&ace->SidStart) - 1) > token_level)
+                goto done;
+        }
+    }
+    result = TRUE;
+done:
+    HeapFree(GetProcessHeap(), 0, level);
+    HeapFree(GetProcessHeap(), 0, sd);
+    return result;
+}
+
+#define OPEN_RETRY_MS       250
+#define OPEN_RETRY_COUNT    20      /* a file the caller holds open exclusively: five seconds, then it is refused */
+
+/* The service opens the path ITSELF, as SYSTEM, read only, sharing read, and decides on the opened object alone (the caller's
+ * DosDevices are never consulted, there is no second lookup to race, and the token of the caller is never impersonated): the
+ * caller may install what it can read. */
 static DWORD open_source(struct stage *s, PCWSTR path, HANDLE *file)
 {
     BY_HANDLE_FILE_INFORMATION info;
-    DWORD error = ERROR_SUCCESS;
+    struct { ULONG DeviceType, Characteristics; } device = { 0, 0 };
+    struct { LONG Status; ULONG_PTR Information; } iosb;
+    DWORD error = ERROR_SUCCESS, tries;
 
     *file = INVALID_HANDLE_VALUE;
     if (!is_local_path(path)) return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
     /* a device (CON, NUL, COM1...) is not a package, and opening one may block or do something */
     if (RtlIsDosDeviceName_U(path + (!wcsncmp(path, L"\\\\?\\", 4) ? 4 : 0))) return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
-    /* as the caller: it can only install what it can read */
-    if (!SetThreadToken(NULL, s->caller->token)) return GetLastError();
-    *file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (*file == INVALID_HANDLE_VALUE) error = GetLastError();
-    SetThreadToken(NULL, NULL);
-    if (error) return error;
-    /* A source on a network file system is refused as a UNC path is, however the path got there (a drive letter, a symbolic link).
-     * Asked of the OPENED handle. VERIFY ON ORACLE: Windows installs from a share; refusing is the stricter side, its own commit. */
+    for (tries = 0;; tries++)
     {
-        struct { ULONG DeviceType, Characteristics; } device = { 0, 0 };
-        struct { LONG Status; ULONG_PTR Information; } iosb;
-
-        if (NtQueryVolumeInformationFile(*file, &iosb, &device, sizeof(device), 4 /* FileFsDeviceInformation */) >= 0 &&
-            (device.DeviceType == 0x14 /* FILE_DEVICE_NETWORK_FILE_SYSTEM */ || (device.Characteristics & 0x10 /* FILE_REMOTE_DEVICE */)))
-        {
-            CloseHandle(*file);
-            *file = INVALID_HANDLE_VALUE;
-            return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
-        }
+        *file = CreateFileW(path, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                            FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+        if (*file != INVALID_HANDLE_VALUE) break;
+        error = GetLastError();
+        /* a sharing violation is the caller holding the file open for writing: a bounded wait, so the caller cannot park the
+         * service's one operation thread on it */
+        if (error != ERROR_SHARING_VIOLATION || tries >= OPEN_RETRY_COUNT) return error;
+        if (appx_operation_canceled(s->operation)) return ERROR_OPERATION_ABORTED;
+        Sleep(OPEN_RETRY_MS);
     }
-    if (GetFileType(*file) != FILE_TYPE_DISK || !GetFileInformationByHandle(*file, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+    /* what was opened: a regular file on a local disk (a network file system, a virtual device and anything else is refused), asked of the handle, whatever the path was: a drive letter, a
+     * symbolic link, a junction), not a directory and not a reparse point left unfollowed */
+    if (NtQueryVolumeInformationFile(*file, &iosb, &device, sizeof(device), 4 /* FileFsDeviceInformation */) < 0 ||
+        (device.DeviceType != 0x07 /* FILE_DEVICE_DISK */ && device.DeviceType != 0x02 /* FILE_DEVICE_CD_ROM */) ||
+        (device.Characteristics & 0x10 /* FILE_REMOTE_DEVICE */) ||
+        GetFileType(*file) != FILE_TYPE_DISK || !GetFileInformationByHandle(*file, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
     {
         CloseHandle(*file);
         *file = INVALID_HANDLE_VALUE;
         return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
+    }
+    if (!caller_may_read(s->caller, *file))
+    {
+        CloseHandle(*file);
+        *file = INVALID_HANDLE_VALUE;
+        return ERROR_ACCESS_DENIED;
     }
     s->source_size = ((ULONGLONG)info.nFileSizeHigh << 32) | info.nFileSizeLow;
     return ERROR_SUCCESS;
@@ -622,7 +691,7 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
     struct appxrec_state *state = NULL;
     struct watchdog dog;
     WCHAR worker[MAX_PATH];
-    HANDLE source = INVALID_HANDLE_VALUE, worker_token = NULL;
+    HANDLE source = INVALID_HANDLE_VALUE, worker_token = NULL, self_token = NULL;
     DWORD error, status, worker_extended = 0;
 
     memset(&s, 0, sizeof(s));
@@ -671,9 +740,12 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
     options.idle_ms = APPXHOST_IDLE_MS;
     options.total_ms = APPXHOST_TOTAL_MS;
     options.memory_limit = APPXHOST_MEMORY_LIMIT;
-    if (!appxhost_make_token(s.caller->token, &worker_token))
+    /* the worker's token is made from the service's own: the caller's token is only an identification copy */
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &self_token) ||
+        !appxhost_make_token(self_token, &worker_token))
     {
         *extended = HRESULT_FROM_WIN32(GetLastError());
+        if (self_token) CloseHandle(self_token);
         stage_free(&s);
         return ERROR_INSTALL_FAILED;
     }
@@ -687,6 +759,7 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
     s.env.test_administrators = FALSE;
     status = appxhost_run(worker_token, s.copy_handle, &options, &sink, &s, &worker_extended, &state);
     CloseHandle(worker_token);
+    CloseHandle(self_token);
     if (status == ERROR_INSTALL_INVALID_PACKAGE)
     {
         if (s.extended) *extended = s.extended;      /* the sink refused (publisher, architecture, a name) */

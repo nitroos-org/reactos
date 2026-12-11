@@ -15,7 +15,7 @@
 
 struct appx_caller
 {
-    HANDLE token;               /* an impersonation token of the caller, impersonation level or above */
+    HANDLE token;               /* an identification-level copy of the caller token, TOKEN_QUERY only: for questions, never to act as the caller */
     PSID user;                  /* its user (a copy) */
     BOOL administrator;         /* an elevated administrator: BUILTIN\Administrators is enabled in the token */
     BOOL admin_account;         /* BUILTIN\Administrators is in the token, enabled or not (a limited administrator too):
