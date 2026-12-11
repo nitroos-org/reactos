@@ -875,9 +875,16 @@ START_TEST(RollbackRedirect)
                 skip("hostile folder: the user cannot make a folder at the root (%lu)\n", GetLastError());
             else
             {
-                StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" /c exit 1", szCmd);
+                WCHAR szResult[MAX_PATH], szProbe[4001];
+
+                /* the probe looks into the folder while the installation runs */
+                StringCchPrintfW(szResult, ARRAYSIZE(szResult), L"%s\\probe.txt", g_base);
+                DeleteFileW(szResult);
+                StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" RollbackBackupProbe \"%s\"", g_exe, szResult);
                 r = Install(szFail);
                 ok(r == ERROR_INSTALL_FAILURE, "hostile folder: MsiInstallProductW returned %u\n", r);
+                ReadLarge(szResult, szProbe, ARRAYSIZE(szProbe));
+                ok(wcsstr(szProbe, L"backups=0\n") != NULL, "hostile folder: a backup was put in the folder of the user: %S\n", szProbe);
                 ReadText(g_target, L"b.txt", szText, ARRAYSIZE(szText));
                 ok(!wcscmp(szText, L"old"), "hostile folder: b.txt is '%S' after the rollback\n", szText);
                 ReadText(g_cfg, L"x.txt", szText, ARRAYSIZE(szText));
@@ -888,6 +895,70 @@ START_TEST(RollbackRedirect)
         }
         DelTestUser(szUser);
     }
+
+    /* a folder of that name that an administrator made, that standard users can write: not used, not changed */
+    CleanUp();
+    ForgetFolder(g_cfg);
+    if (Prepare())
+    {
+        static const WCHAR szSddl[] = L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;BU)";
+        SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+        WCHAR szResult[MAX_PATH], szProbe[4001], szText[128];
+
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(szSddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL) &&
+            CreateDirectoryW(g_cfg, &sa) && WriteText(g_cfg, L"x.txt", L"admin-file"))
+        {
+            StringCchPrintfW(szResult, ARRAYSIZE(szResult), L"%s\\probe.txt", g_base);
+            DeleteFileW(szResult);
+            StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" RollbackBackupProbe \"%s\"", g_exe, szResult);
+            r = Install(szFail);
+            ok(r == ERROR_INSTALL_FAILURE, "loose folder: MsiInstallProductW returned %u\n", r);
+            ReadLarge(szResult, szProbe, ARRAYSIZE(szProbe));
+            ok(wcsstr(szProbe, L"backups=0\n") != NULL, "loose folder: a backup was put in a folder users can write: %S\n", szProbe);
+            ReadText(g_target, L"b.txt", szText, ARRAYSIZE(szText));
+            ok(!wcscmp(szText, L"old"), "loose folder: b.txt is '%S' after the rollback\n", szText);
+            ReadText(g_cfg, L"x.txt", szText, ARRAYSIZE(szText));
+            ok(!wcscmp(szText, L"admin-file"), "loose folder: the folder was changed ('%S')\n", szText);
+        }
+        else
+            skip("loose folder: cannot make the folder (%lu)\n", GetLastError());
+        LocalFree(sa.lpSecurityDescriptor);
+        ForgetFolder(g_cfg);
+    }
+    else
+        skip("loose folder: cannot prepare the directories (%lu)\n", GetLastError());
+
+    /* an administrator's installation does not act on the registry journal of backups (a key a user may be able to
+       write): a file it names, of a process that is gone, is left alone */
+    CleanUp();
+    ForgetFolder(g_cfg);
+    if (Prepare())
+    {
+        static const WCHAR szJournal[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Installer\\RosPendingBackups";
+        WCHAR szPath[MAX_PATH], szData[64], szText[128];
+        HKEY hKey;
+        LONG res;
+
+        StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\rbf1A2B.tmp", g_victim);
+        WriteText(g_victim, L"rbf1A2B.tmp", L"named-by-journal");
+        res = RegCreateKeyExW(HKEY_LOCAL_MACHINE, szJournal, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &hKey, NULL);
+        if (!res)
+        {
+            StringCchPrintfW(szData, ARRAYSIZE(szData), L"%lu|x", 0x7ffffff0ul);
+            RegSetValueExW(hKey, szPath, 0, REG_SZ, (BYTE *)szData, (lstrlenW(szData) + 1) * sizeof(WCHAR));
+            StringCchPrintfW(szFail, ARRAYSIZE(szFail), L"\"%s\" /c exit 1", szCmd);
+            r = Install(szFail);
+            ok(r == ERROR_INSTALL_FAILURE, "journal: MsiInstallProductW returned %u\n", r);
+            ReadText(g_victim, L"rbf1A2B.tmp", szText, ARRAYSIZE(szText));
+            ok(!wcscmp(szText, L"named-by-journal"), "journal: an administrator's installation deleted a file the journal names ('%S')\n", szText);
+            RegDeleteValueW(hKey, szPath);
+            RegCloseKey(hKey);
+        }
+        else
+            skip("journal: cannot open the key (%ld)\n", res);
+    }
+    else
+        skip("journal: cannot prepare the directories (%lu)\n", GetLastError());
 
     /* a junction of that name: nothing is put behind it */
     CleanUp();
