@@ -137,6 +137,7 @@ struct rollback_entry
     BOOL had_value;
     BOOL in_config;         /* ROLLBACK_FILE_REPLACED: the backup is a name in the protected backup folder */
     DWORD attrs;            /* in_config: the attributes the file had */
+    PSECURITY_DESCRIPTOR sd; /* in_config: the access list the file had, given back with it */
 };
 
 /* The undo and the clean-up of stale backups act in directories that a user may be able to change (an install target
@@ -447,7 +448,9 @@ static BOOL is_backup_name( const WCHAR *path )
    file that is opened without following a reparse point, and is given back from the folder by handle too. So a
    user who can change the install directory cannot read, replace or redirect a backup. A caller that is not an
    administrator (a per-user install that runs as the user, no more privileged than the one who controls the
-   directories) cannot make such a folder and keeps its backups next to the file as before. */
+   directories) keeps them in a folder of the same kind in its own temporary directory, that only SYSTEM, the
+   Administrators and the user can open: another user who can write the install directory cannot read or replace them
+   either. */
 static const WCHAR config_msi_name[] = L"Config.Msi";
 
 static BOOL is_privileged_caller( void )
@@ -465,16 +468,48 @@ static BOOL is_privileged_caller( void )
     return member;
 }
 
-static BOOL sid_is_trusted( PSID sid )
+/* The user of the caller's token (the thread's when it impersonates), allocated */
+static PSID get_caller_sid( void )
 {
-    return IsWellKnownSid( sid, WinLocalSystemSid ) || IsWellKnownSid( sid, WinBuiltinAdministratorsSid );
+    TOKEN_USER *user;
+    HANDLE token;
+    DWORD size = 0;
+    PSID sid = NULL;
+
+    if (!OpenThreadToken( GetCurrentThread(), TOKEN_QUERY, TRUE, &token ) &&
+        !OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &token ))
+        return NULL;
+    GetTokenInformation( token, TokenUser, NULL, 0, &size );
+    if (size && (user = malloc( size )))
+    {
+        if (GetTokenInformation( token, TokenUser, user, size, &size ) &&
+            (sid = malloc( GetLengthSid( user->User.Sid ) )))
+            CopySid( GetLengthSid( user->User.Sid ), sid, user->User.Sid );
+        free( user );
+    }
+    CloseHandle( token );
+    return sid;
 }
 
-/* The system drive root, "X:\" */
+/* SYSTEM, the Administrators, and for a caller that is not an administrator the caller itself */
+static BOOL sid_is_trusted( PSID sid, PSID caller )
+{
+    return IsWellKnownSid( sid, WinLocalSystemSid ) || IsWellKnownSid( sid, WinBuiltinAdministratorsSid ) ||
+           (caller && EqualSid( sid, caller ));
+}
+
+/* Where the folder is made, ending with a backslash: the system drive root "X:\" for an administrator, the temporary
+   directory of the caller otherwise */
 static BOOL get_system_root( WCHAR *root )
 {
     WCHAR dir[MAX_PATH];
+    DWORD len;
 
+    if (!is_privileged_caller())
+    {
+        len = GetTempPathW( MAX_PATH, root );
+        return len && len < MAX_PATH - 16 && root[len - 1] == '\\';
+    }
     if (!GetSystemWindowsDirectoryW( dir, ARRAY_SIZE(dir) ) || dir[1] != ':') return FALSE;
     root[0] = dir[0];
     root[1] = ':';
@@ -486,16 +521,18 @@ static BOOL get_system_root( WCHAR *root )
 /* A volume without access control lists cannot protect the folder; there is nobody to protect it from either */
 static BOOL root_has_acls( const WCHAR *root )
 {
+    WCHAR volume[MAX_PATH];
     DWORD flags = 0;
 
-    return !GetVolumeInformationW( root, NULL, 0, NULL, NULL, &flags, NULL, 0 ) || (flags & FILE_PERSISTENT_ACLS);
+    if (!GetVolumePathNameW( root, volume, ARRAY_SIZE(volume) )) return TRUE;
+    return !GetVolumeInformationW( volume, NULL, 0, NULL, NULL, &flags, NULL, 0 ) || (flags & FILE_PERSISTENT_ACLS);
 }
 
 /* Owned by SYSTEM or the Administrators, and nobody else is granted anything but reading the attributes */
 static BOOL folder_is_protected( HANDLE h )
 {
     PSECURITY_DESCRIPTOR sd = NULL;
-    PSID owner = NULL;
+    PSID owner = NULL, caller = NULL;
     ACL *dacl = NULL;
     BOOL ok;
     DWORD i;
@@ -503,7 +540,8 @@ static BOOL folder_is_protected( HANDLE h )
     if (GetSecurityInfo( h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, NULL,
                          &dacl, NULL, &sd ))
         return FALSE;
-    ok = owner && sid_is_trusted( owner ) && dacl;
+    if (!is_privileged_caller()) caller = get_caller_sid();
+    ok = owner && sid_is_trusted( owner, caller ) && dacl;
     for (i = 0; ok && i < dacl->AceCount; i++)
     {
         ACCESS_ALLOWED_ACE *ace;
@@ -512,7 +550,7 @@ static BOOL folder_is_protected( HANDLE h )
         switch (ace->Header.AceType)
         {
         case ACCESS_ALLOWED_ACE_TYPE:
-            if ((ace->Mask & ~(SYNCHRONIZE | READ_CONTROL | FILE_READ_ATTRIBUTES)) && !sid_is_trusted( (PSID)&ace->SidStart ))
+            if ((ace->Mask & ~(SYNCHRONIZE | READ_CONTROL | FILE_READ_ATTRIBUTES)) && !sid_is_trusted( (PSID)&ace->SidStart, caller ))
                 ok = FALSE;
             break;
         case ACCESS_DENIED_ACE_TYPE:
@@ -523,6 +561,7 @@ static BOOL folder_is_protected( HANDLE h )
         }
     }
     LocalFree( sd );
+    free( caller );
     return ok;
 }
 
@@ -530,7 +569,7 @@ static BOOL folder_is_protected( HANDLE h )
 static HANDLE open_config_dir_path( const WCHAR *path, ACCESS_MASK access )
 {
     BY_HANDLE_FILE_INFORMATION info;
-    WCHAR root[4];
+    WCHAR root[MAX_PATH];
     HANDLE h;
 
     h = CreateFileW( path, access | FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | READ_CONTROL |
@@ -554,16 +593,35 @@ static HANDLE create_config_dir( const WCHAR *path, DWORD *error )
 {
     static const WCHAR sddl[] = L"O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
-    WCHAR root[4];
+    WCHAR root[MAX_PATH], user_sddl[160], *str;
+    const WCHAR *use = sddl;
+    PSID caller;
     HANDLE h;
     BOOL ok;
 
     if (!get_system_root( root )) { *error = ERROR_PATH_NOT_FOUND; return INVALID_HANDLE_VALUE; }
-    if (root_has_acls( root ) &&
-        !ConvertStringSecurityDescriptorToSecurityDescriptorW( sddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL ))
+    if (root_has_acls( root ))
     {
-        *error = GetLastError();
-        return INVALID_HANDLE_VALUE;
+        /* a caller that is not an administrator: its own folder, owned by it (the owner its token gives) */
+        if (!is_privileged_caller())
+        {
+            if (!(caller = get_caller_sid()) || !ConvertSidToStringSidW( caller, &str ))
+            {
+                free( caller );
+                *error = ERROR_INVALID_SID;
+                return INVALID_HANDLE_VALUE;
+            }
+            swprintf( user_sddl, ARRAY_SIZE(user_sddl), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;%s)", str );
+            use = user_sddl;
+            LocalFree( str );
+            free( caller );
+        }
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW( use, SDDL_REVISION_1,
+                                                                   &sa.lpSecurityDescriptor, NULL ))
+        {
+            *error = GetLastError();
+            return INVALID_HANDLE_VALUE;
+        }
     }
     ok = CreateDirectoryW( path, sa.lpSecurityDescriptor ? &sa : NULL );
     *error = GetLastError();
@@ -583,7 +641,7 @@ static LONG counter, backup_counter;
 
 static HANDLE get_backup_dir( MSIPACKAGE *package, BOOL create, DWORD *error )
 {
-    WCHAR root[4], path[MAX_PATH];
+    WCHAR root[MAX_PATH], path[MAX_PATH];
     HANDLE h;
     DWORD err = ERROR_SUCCESS;
     int i;
@@ -621,7 +679,8 @@ enum backup_result { BACKUP_DONE, BACKUP_FAILED, BACKUP_LEGACY };
 
 /* Copy the file to a new file in the backup folder: the file is opened relative to its directory without following
    a reparse point, and the copy is made by handle */
-static enum backup_result backup_in_config( MSIPACKAGE *package, const WCHAR *path, WCHAR **backup_name, DWORD *attrs )
+static enum backup_result backup_in_config( MSIPACKAGE *package, const WCHAR *path, WCHAR **backup_name, DWORD *attrs,
+                                            PSECURITY_DESCRIPTOR *sd )
 {
     FILE_BASIC_INFORMATION basic;
     UNICODE_STRING uname;
@@ -636,6 +695,7 @@ static enum backup_result backup_in_config( MSIPACKAGE *package, const WCHAR *pa
     BYTE *buf;
 
     *backup_name = NULL;
+    *sd = NULL;
     if ((cfg = get_backup_dir( package, TRUE, &err )) == INVALID_HANDLE_VALUE)
     {
         if (!is_privileged_caller()) return BACKUP_LEGACY;
@@ -647,7 +707,7 @@ static enum backup_result backup_in_config( MSIPACKAGE *package, const WCHAR *pa
         CloseHandle( cfg );
         return BACKUP_FAILED;
     }
-    status = open_in_dir( dir, leaf, FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_NON_DIRECTORY_FILE, &src );
+    status = open_in_dir( dir, leaf, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL, FILE_NON_DIRECTORY_FILE, &src );
     CloseHandle( dir );
     if (status)
     {
@@ -662,6 +722,8 @@ static enum backup_result backup_in_config( MSIPACKAGE *package, const WCHAR *pa
         return BACKUP_FAILED;
     }
     *attrs = basic.FileAttributes;
+    /* the backup gets the access list of the folder: the one of the file goes back with it */
+    if (GetSecurityInfo( src, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, sd )) *sd = NULL;
     swprintf( name, ARRAY_SIZE(name), L"rbf%08lX%04lX.tmp", GetCurrentProcessId(),
               (DWORD)InterlockedIncrement( &backup_counter ) & 0xffff );
     RtlInitUnicodeString( &uname, name );
@@ -688,9 +750,14 @@ static enum backup_result backup_in_config( MSIPACKAGE *package, const WCHAR *pa
     free( buf );
     NtClose( src );
     CloseHandle( cfg );
-    if (!ok) return BACKUP_FAILED;
-    *backup_name = wcsdup( name );
-    return *backup_name ? BACKUP_DONE : BACKUP_FAILED;
+    if (ok && !(*backup_name = wcsdup( name ))) ok = FALSE;
+    if (!ok)
+    {
+        LocalFree( *sd );
+        *sd = NULL;
+        return BACKUP_FAILED;
+    }
+    return BACKUP_DONE;
 }
 
 /* The file that was replaced goes back from the backup folder under the file's name (undo) or the backup is deleted
@@ -717,7 +784,7 @@ static void rollback_finish_config_backup( MSIPACKAGE *package, const struct rol
         return;
     }
     TRACE("rollback: restoring %s\n", debugstr_w(e->path));
-    status = open_in_dir( cfg, e->backup, DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+    status = open_in_dir( cfg, e->backup, DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | WRITE_DAC,
                           FILE_NON_DIRECTORY_FILE, &backup );
     if (!status)
     {
@@ -743,8 +810,8 @@ static void rollback_finish_config_backup( MSIPACKAGE *package, const struct rol
 
                 swprintf( tmp, ARRAY_SIZE(tmp), L"~rbk%08lX.tmp", GetCurrentProcessId() );
                 status = copy_back( backup, dir, tmp );
-                if (!status && !(status = open_in_dir( dir, tmp, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
-                                                       FILE_NON_DIRECTORY_FILE, &copy )))
+                if (!status && !(status = open_in_dir( dir, tmp, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES |
+                                                       WRITE_DAC, FILE_NON_DIRECTORY_FILE, &copy )))
                 {
                     status = rename_into( copy, dir, leaf, TRUE );
                     if (status) delete_by_handle( copy );
@@ -755,6 +822,7 @@ static void rollback_finish_config_backup( MSIPACKAGE *package, const struct rol
                         memset( &restore, 0, sizeof(restore) );
                         restore.FileAttributes = e->attrs ? e->attrs : FILE_ATTRIBUTE_NORMAL;
                         NtSetInformationFile( copy, &io, &restore, sizeof(restore), FileBasicInformation );
+                        if (e->sd) NtSetSecurityObject( copy, DACL_SECURITY_INFORMATION, e->sd );
                     }
                     NtClose( copy );
                 }
@@ -766,6 +834,8 @@ static void rollback_finish_config_backup( MSIPACKAGE *package, const struct rol
                 memset( &basic, 0, sizeof(basic) );
                 basic.FileAttributes = e->attrs ? e->attrs : FILE_ATTRIBUTE_NORMAL;
                 NtSetInformationFile( backup, &io, &basic, sizeof(basic), FileBasicInformation );
+                /* the access list the file had, in place of the folder's */
+                if (e->sd) NtSetSecurityObject( backup, DACL_SECURITY_INFORMATION, e->sd );
             }
         }
         NtClose( backup );
@@ -794,7 +864,7 @@ static void backup_dir_release( MSIPACKAGE *package )
 static void cleanup_stale_config( MSIPACKAGE *package )
 {
     WIN32_FIND_DATAW fd;
-    WCHAR root[4], pattern[MAX_PATH];
+    WCHAR root[MAX_PATH], pattern[MAX_PATH];
     HANDLE cfg, find;
 
     if (!get_system_root( root )) return;
@@ -836,12 +906,10 @@ void msi_rollback_cleanup_stale( MSIPACKAGE *package )
     DWORD index, name_len, data_len, type;
     int i;
 
-    if (is_privileged_caller())
-    {
-        /* the journal is a key that a user may be able to write: a privileged install does not read it */
-        cleanup_stale_config( package );
-        return;
-    }
+    /* the folder of the caller: the system drive's for an administrator, its own temporary directory's otherwise */
+    cleanup_stale_config( package );
+    /* the journal is a key that a user may be able to write: a privileged install does not read it */
+    if (is_privileged_caller()) return;
     if (!(name = malloc( 32768 * sizeof(WCHAR) ))) return;
     if (!(data = malloc( 32768 * sizeof(WCHAR) )))
     {
@@ -934,7 +1002,8 @@ void msi_rollback_record_file( MSIPACKAGE *package, const WCHAR *path )
     {
         WCHAR *name = NULL;
         DWORD orig_attrs = 0;
-        enum backup_result result = backup_in_config( package, path, &name, &orig_attrs );
+        PSECURITY_DESCRIPTOR sd = NULL;
+        enum backup_result result = backup_in_config( package, path, &name, &orig_attrs, &sd );
 
         if (result == BACKUP_DONE)
         {
@@ -945,6 +1014,7 @@ void msi_rollback_record_file( MSIPACKAGE *package, const WCHAR *path )
             {
                 e->in_config = TRUE;
                 e->attrs = orig_attrs;
+                e->sd = sd;
                 record_parent_dir( package, path, &e->dir );
             }
             else
@@ -957,6 +1027,7 @@ void msi_rollback_record_file( MSIPACKAGE *package, const WCHAR *path )
                     CloseHandle( cfg );
                 }
                 free( name );
+                LocalFree( sd );
             }
             return;
         }
@@ -1273,6 +1344,7 @@ void msi_rollback_finish( MSIPACKAGE *package, BOOL undo )
         free( e->backup );
         free( e->name );
         free( e->data );
+        LocalFree( e->sd );
         free( e );
     }
     backup_dir_release( package );
