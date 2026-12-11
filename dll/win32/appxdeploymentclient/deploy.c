@@ -260,3 +260,45 @@ DWORD deploy_user_part(void)
     HeapFree(GetProcessHeap(), 0, user);
     return error;
 }
+
+DWORD deploy_find(DWORD kind, const WCHAR *value, APPXSVC_PACKAGE **items, DWORD *count)
+{
+    APPXSVC_PACKAGE *list = NULL;
+    DWORD n = 0, cap = 0, error = ensure_service(), index;
+
+    *items = NULL;
+    *count = 0;
+    if (error) return error;
+    for (index = 0;; index++)
+    {
+        handle_t binding = bind_service();
+        APPXSVC_PACKAGE *one;
+
+        if (!binding) { error = ERROR_NOT_CONNECTED; break; }
+        if (n == cap)
+        {
+            APPXSVC_PACKAGE *bigger = list ? HeapReAlloc(GetProcessHeap(), 0, list, (cap + 8) * sizeof(*list)) : HeapAlloc(GetProcessHeap(), 0, 8 * sizeof(*list));
+            if (!bigger) { RpcBindingFree(&binding); error = ERROR_OUTOFMEMORY; break; }
+            list = bigger;
+            cap += 8;
+        }
+        one = &list[n];
+        RpcTryExcept
+        {
+            error = AppxFind(binding, kind, (WCHAR *)value, index, one);
+        }
+        RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+        {
+            error = RpcExceptionCode();
+        }
+        RpcEndExcept
+        RpcBindingFree(&binding);
+        if (error == ERROR_NO_MORE_ITEMS) { error = ERROR_SUCCESS; break; }
+        if (error) break;
+        n++;
+    }
+    if (error) { HeapFree(GetProcessHeap(), 0, list); return error; }
+    *items = list;
+    *count = n;
+    return ERROR_SUCCESS;
+}

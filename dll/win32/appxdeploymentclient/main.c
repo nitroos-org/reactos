@@ -83,9 +83,13 @@ typedef struct
     const GUID *iid;           /* IIterable<T> or IIterator<T> */
     const WCHAR *name;
     BOOL users;                /* T is PackageUserInformation, else Package */
+    APPXSVC_PACKAGE *items;    /* the packages (a Package collection; the iterator has its own copy) */
+    UINT32 count, pos;
 } collection;
 
 static HRESULT collection_create(BOOL users, BOOL iterator, void **out);
+static HRESULT packages_collection(APPXSVC_PACKAGE *items, UINT32 count, void **out);
+static HRESULT package_create(const APPXSVC_PACKAGE *info, void **out);
 
 static collection *impl_from_object(object *iface)
 {
@@ -121,7 +125,10 @@ static ULONG STDMETHODCALLTYPE collection_Release(object *iface)
     ULONG ref = InterlockedDecrement(&This->ref);
 
     if (!ref)
+    {
+        HeapFree(GetProcessHeap(), 0, This->items);
         HeapFree(GetProcessHeap(), 0, This);
+    }
     return ref;
 }
 
@@ -162,39 +169,76 @@ static HRESULT STDMETHODCALLTYPE iterable_First(object *iface, void **iterator)
 {
     if (!iterator)
         return E_POINTER;
-    return collection_create(impl_from_object(iface)->users, TRUE, iterator);
+    collection *This = impl_from_object(iface);
+    collection *it;
+    HRESULT hr = collection_create(This->users, TRUE, iterator);
+
+    if (FAILED(hr) || !This->count)
+        return hr;
+    it = impl_from_object(*iterator);
+    it->items = HeapAlloc(GetProcessHeap(), 0, This->count * sizeof(*it->items));
+    if (!it->items)
+    {
+        collection_Release(*iterator);
+        *iterator = NULL;
+        return E_OUTOFMEMORY;
+    }
+    memcpy(it->items, This->items, This->count * sizeof(*it->items));
+    it->count = This->count;
+    return S_OK;
 }
 
 /* IIterator<T>: an iterator of an empty collection is past its end from the start */
 static HRESULT STDMETHODCALLTYPE iterator_get_Current(object *iface, void **current)
 {
+    collection *This = impl_from_object(iface);
+
     if (!current)
         return E_POINTER;
     *current = NULL;
-    return E_BOUNDS;
+    if (This->users || This->pos >= This->count)
+        return E_BOUNDS;
+    return package_create(&This->items[This->pos], current);
 }
 
 static HRESULT STDMETHODCALLTYPE iterator_get_HasCurrent(object *iface, BOOLEAN *has)
 {
+    collection *This = impl_from_object(iface);
+
     if (!has)
         return E_POINTER;
-    *has = FALSE;
+    *has = !This->users && This->pos < This->count;
     return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE iterator_MoveNext(object *iface, BOOLEAN *has)
 {
+    collection *This = impl_from_object(iface);
+
     if (!has)
         return E_POINTER;
-    *has = FALSE;
+    if (This->pos < This->count)
+        This->pos++;
+    *has = !This->users && This->pos < This->count;
     return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE iterator_GetMany(object *iface, UINT32 capacity, void **items, UINT32 *count)
 {
+    collection *This = impl_from_object(iface);
+    UINT32 n = 0;
+
     if (!count)
         return E_POINTER;
-    *count = 0;
+    while (!This->users && n < capacity && This->pos < This->count)
+    {
+        HRESULT hr = package_create(&This->items[This->pos], &items[n]);
+        if (FAILED(hr))
+            break;
+        n++;
+        This->pos++;
+    }
+    *count = n;
     return S_OK;
 }
 
@@ -247,9 +291,275 @@ static HRESULT collection_create(BOOL users, BOOL iterator, void **out)
     else
         This->iid = iterator ? &IID_IIterator_Package : &IID_IIterable_Package;
     This->name = users ? users_class_name : packages_class_name;
+    This->items = NULL;
+    This->count = This->pos = 0;
     *out = &This->iface;
     return S_OK;
 }
+
+/* an iterable of the packages ITEMS (a heap array, owned from here on) */
+static HRESULT packages_collection(APPXSVC_PACKAGE *items, UINT32 count, void **out)
+{
+    HRESULT hr = collection_create(FALSE, FALSE, out);
+
+    if (FAILED(hr))
+    {
+        HeapFree(GetProcessHeap(), 0, items);
+        return hr;
+    }
+    impl_from_object(*out)->items = items;
+    impl_from_object(*out)->count = count;
+    return S_OK;
+}
+
+/* ---- Windows.ApplicationModel.Package (IPackage) and PackageId (IPackageId) ---- */
+
+DEFINE_GUID(IID_IPackage_, 0x163c792f, 0xbd75, 0x413c, 0xbf, 0x23, 0xb1, 0xfe, 0x7b, 0x95, 0xd8, 0x25);
+DEFINE_GUID(IID_IPackageId_, 0x1adb665e, 0x37c7, 0x4790, 0x99, 0x80, 0xdd, 0x7a, 0xe7, 0x4e, 0x8b, 0xb2);
+
+typedef struct { UINT16 Major, Minor, Build, Revision; } package_version;
+
+typedef struct
+{
+    object iface;
+    LONG ref;
+    BOOL id;                   /* a PackageId, else a Package */
+    APPXSVC_PACKAGE info;
+} package_object;
+
+static HRESULT STDMETHODCALLTYPE package_QueryInterface(object *iface, REFIID iid, void **out)
+{
+    package_object *This = CONTAINING_RECORD(iface, package_object, iface);
+
+    if (!out)
+        return E_POINTER;
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IInspectable) || IsEqualGUID(iid, &IID_IAgileObject) ||
+        IsEqualGUID(iid, This->id ? &IID_IPackageId_ : &IID_IPackage_))
+    {
+        *out = iface;
+        InterlockedIncrement(&This->ref);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE package_AddRef(object *iface)
+{
+    return InterlockedIncrement(&CONTAINING_RECORD(iface, package_object, iface)->ref);
+}
+
+static ULONG STDMETHODCALLTYPE package_Release(object *iface)
+{
+    package_object *This = CONTAINING_RECORD(iface, package_object, iface);
+    ULONG ref = InterlockedDecrement(&This->ref);
+
+    if (!ref)
+        HeapFree(GetProcessHeap(), 0, This);
+    return ref;
+}
+
+static HRESULT STDMETHODCALLTYPE package_GetIids(object *iface, ULONG *count, IID **iids)
+{
+    package_object *This = CONTAINING_RECORD(iface, package_object, iface);
+    IID *list;
+
+    if (!count || !iids)
+        return E_POINTER;
+    list = CoTaskMemAlloc(sizeof(IID));
+    if (!list)
+        return E_OUTOFMEMORY;
+    list[0] = This->id ? IID_IPackageId_ : IID_IPackage_;
+    *count = 1;
+    *iids = list;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE package_GetRuntimeClassName(object *iface, HSTRING *name)
+{
+    static const WCHAR package_name[] = L"Windows.ApplicationModel.Package";
+    static const WCHAR id_name[] = L"Windows.ApplicationModel.PackageId";
+    package_object *This = CONTAINING_RECORD(iface, package_object, iface);
+
+    if (!name)
+        return E_POINTER;
+    return This->id ? WindowsCreateString(id_name, ARRAYSIZE(id_name) - 1, name) : WindowsCreateString(package_name, ARRAYSIZE(package_name) - 1, name);
+}
+
+static HRESULT STDMETHODCALLTYPE package_GetTrustLevel(object *iface, TrustLevel *level)
+{
+    if (!level)
+        return E_POINTER;
+    *level = BaseTrust;
+    return S_OK;
+}
+
+static HRESULT package_object_create(const APPXSVC_PACKAGE *info, BOOL id, const void *vtbl, void **out)
+{
+    package_object *This = HeapAlloc(GetProcessHeap(), 0, sizeof(*This));
+
+    *out = NULL;
+    if (!This)
+        return E_OUTOFMEMORY;
+    This->iface.vtbl = vtbl;
+    This->ref = 1;
+    This->id = id;
+    This->info = *info;
+    *out = &This->iface;
+    return S_OK;
+}
+
+static HRESULT id_create(const APPXSVC_PACKAGE *info, void **out);
+
+static HRESULT STDMETHODCALLTYPE package_get_Id(object *iface, void **id)
+{
+    if (!id)
+        return E_POINTER;
+    return id_create(&CONTAINING_RECORD(iface, package_object, iface)->info, id);
+}
+
+static HRESULT STDMETHODCALLTYPE package_get_InstalledLocation(object *iface, void **folder)
+{
+    FIXME("InstalledLocation: not implemented\n");
+    if (folder)
+        *folder = NULL;
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE package_get_IsFramework(object *iface, BOOLEAN *value)
+{
+    if (!value)
+        return E_POINTER;
+    *value = FALSE;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE package_get_Dependencies(object *iface, void **dependencies)
+{
+    FIXME("Dependencies: not implemented\n");
+    if (dependencies)
+        *dependencies = NULL;
+    return E_NOTIMPL;
+}
+
+static const struct { object_vtbl base; void *methods[4]; } package_vtbl =
+{
+    { package_QueryInterface, package_AddRef, package_Release, package_GetIids, package_GetRuntimeClassName, package_GetTrustLevel },
+    { (void *)package_get_Id, (void *)package_get_InstalledLocation, (void *)package_get_IsFramework, (void *)package_get_Dependencies },
+};
+
+static HRESULT package_create(const APPXSVC_PACKAGE *info, void **out)
+{
+    return package_object_create(info, FALSE, &package_vtbl.base, out);
+}
+
+static HRESULT id_string(object *iface, int which, HSTRING *value)
+{
+    const APPXSVC_PACKAGE *info = &CONTAINING_RECORD(iface, package_object, iface)->info;
+    const WCHAR *text = which == 0 ? info->Name : which == 1 ? info->ResourceId : which == 2 ? info->Publisher : which == 3 ? info->PublisherId :
+                        which == 4 ? info->FullName : info->Family;
+
+    if (!value)
+        return E_POINTER;
+    return WindowsCreateString(text, lstrlenW(text), value);
+}
+
+static HRESULT STDMETHODCALLTYPE id_get_Name(object *iface, HSTRING *v) { return id_string(iface, 0, v); }
+static HRESULT STDMETHODCALLTYPE id_get_ResourceId(object *iface, HSTRING *v) { return id_string(iface, 1, v); }
+static HRESULT STDMETHODCALLTYPE id_get_Publisher(object *iface, HSTRING *v) { return id_string(iface, 2, v); }
+static HRESULT STDMETHODCALLTYPE id_get_PublisherId(object *iface, HSTRING *v) { return id_string(iface, 3, v); }
+static HRESULT STDMETHODCALLTYPE id_get_FullName(object *iface, HSTRING *v) { return id_string(iface, 4, v); }
+static HRESULT STDMETHODCALLTYPE id_get_FamilyName(object *iface, HSTRING *v) { return id_string(iface, 5, v); }
+
+static HRESULT STDMETHODCALLTYPE id_get_Version(object *iface, package_version *version)
+{
+    const APPXSVC_PACKAGE *info = &CONTAINING_RECORD(iface, package_object, iface)->info;
+
+    if (!version)
+        return E_POINTER;
+    version->Major = (UINT16)(info->VersionHigh >> 16);
+    version->Minor = (UINT16)info->VersionHigh;
+    version->Build = (UINT16)(info->VersionLow >> 16);
+    version->Revision = (UINT16)info->VersionLow;
+    return S_OK;
+}
+
+/* Windows.System.ProcessorArchitecture: X86 0, X64 9, Neutral 11 */
+static HRESULT STDMETHODCALLTYPE id_get_Architecture(object *iface, int *arch)
+{
+    const APPXSVC_PACKAGE *info = &CONTAINING_RECORD(iface, package_object, iface)->info;
+
+    if (!arch)
+        return E_POINTER;
+    *arch = info->Architecture == 1 ? 0 : info->Architecture == 2 ? 9 : 11;
+    return S_OK;
+}
+
+static const struct { object_vtbl base; void *methods[8]; } package_id_vtbl =
+{
+    { package_QueryInterface, package_AddRef, package_Release, package_GetIids, package_GetRuntimeClassName, package_GetTrustLevel },
+    { (void *)id_get_Name, (void *)id_get_Version, (void *)id_get_Architecture, (void *)id_get_ResourceId, (void *)id_get_Publisher,
+      (void *)id_get_PublisherId, (void *)id_get_FullName, (void *)id_get_FamilyName },
+};
+
+static HRESULT id_create(const APPXSVC_PACKAGE *info, void **out)
+{
+    return package_object_create(info, TRUE, &package_id_vtbl.base, out);
+}
+
+/* ---- the queries over the service (the service decides what the caller sees) ---- */
+
+static HRESULT query_hr(DWORD error)
+{
+    return error == ERROR_ACCESS_DENIED ? E_ACCESSDENIED : HRESULT_FROM_WIN32(error);
+}
+
+static HRESULT find_one(DWORD kind, const WCHAR *text, void **package)
+{
+    APPXSVC_PACKAGE *items;
+    DWORD count, error;
+    HRESULT hr = S_OK;
+
+    if (!package)
+        return E_POINTER;
+    *package = NULL;
+    error = deploy_find(kind, text, &items, &count);
+    if (error)
+        return query_hr(error);
+    if (count)
+        hr = package_create(&items[0], package);
+    HeapFree(GetProcessHeap(), 0, items);
+    return hr;
+}
+
+/* the FILTER_* arguments keep only the matching packages of the list (NULL: all) */
+static HRESULT find_packages(DWORD kind, HSTRING value, const WCHAR *filter_family, const WCHAR *filter_name, const WCHAR *filter_publisher, void **packages)
+{
+    APPXSVC_PACKAGE *items;
+    DWORD count, error, i, kept = 0;
+    const WCHAR *text = value ? WindowsGetStringRawBuffer(value, NULL) : NULL;
+
+    if (!packages)
+        return E_POINTER;
+    *packages = NULL;
+    error = deploy_find(kind, text, &items, &count);
+    if (error)
+        return query_hr(error);
+    for (i = 0; i < count; i++)
+    {
+        if ((filter_family && lstrcmpiW(items[i].Family, filter_family)) || (filter_name && lstrcmpiW(items[i].Name, filter_name)) ||
+            (filter_publisher && lstrcmpW(items[i].Publisher, filter_publisher)))
+            continue;
+        items[kept++] = items[i];
+    }
+    if (!kept)
+    {
+        HeapFree(GetProcessHeap(), 0, items);
+        return collection_create(FALSE, FALSE, packages);
+    }
+    return packages_collection(items, kept, packages);
+}
+
 
 /* ---- PackageManager: IPackageManager and IPackageManager2 ---- */
 
@@ -362,22 +672,6 @@ static BOOL is_empty(HSTRING str)
     return WindowsGetStringLen(str) == 0;
 }
 
-/* The answer for any package query: nothing is installed */
-static HRESULT no_packages(void **packages)
-{
-    if (!packages)
-        return E_POINTER;
-    return collection_create(FALSE, FALSE, packages);
-}
-
-static HRESULT no_package(void **package)
-{
-    if (!package)
-        return E_POINTER;
-    *package = NULL;
-    return S_OK;
-}
-
 static HRESULT uri_operation(DWORD kind, void *uri, UINT32 options, void **operation);
 static HRESULT string_operation(DWORD kind, HSTRING name, UINT32 options, void **operation);
 
@@ -447,14 +741,14 @@ static HRESULT STDMETHODCALLTYPE pm_RegisterPackageAsync(object *iface, void *ur
 static HRESULT STDMETHODCALLTYPE pm_FindPackages(object *iface, void **packages)
 {
     TRACE("(%p)\n", packages);
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_ALL, NULL, NULL, NULL, NULL, packages);
 }
 
 /* An empty security identifier means the current user */
 static HRESULT STDMETHODCALLTYPE pm_FindPackagesByUserSecurityId(object *iface, HSTRING sid, void **packages)
 {
     TRACE("(%s, %p)\n", debugstr_hstring(sid), packages);
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_USER, sid, NULL, NULL, NULL, packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_FindPackagesByNamePublisher(object *iface, HSTRING name, HSTRING publisher, void **packages)
@@ -464,7 +758,7 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackagesByNamePublisher(object *iface, H
         return E_POINTER;
     if (is_empty(name) || is_empty(publisher))
         return E_INVALIDARG;
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_USER, NULL, NULL, WindowsGetStringRawBuffer(name, NULL), WindowsGetStringRawBuffer(publisher, NULL), packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_FindPackagesByUserSecurityIdNamePublisher(object *iface, HSTRING sid, HSTRING name, HSTRING publisher, void **packages)
@@ -474,7 +768,7 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackagesByUserSecurityIdNamePublisher(ob
         return E_POINTER;
     if (is_empty(name) || is_empty(publisher))
         return E_INVALIDARG;
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_USER, sid, NULL, WindowsGetStringRawBuffer(name, NULL), WindowsGetStringRawBuffer(publisher, NULL), packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_FindUsers(object *iface, HSTRING name, void **users)
@@ -499,7 +793,7 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackageByPackageFullName(object *iface, 
         return E_POINTER;
     if (is_empty(name))
         return E_INVALIDARG;
-    return no_package(package);
+    return find_one(APPXSVC_FIND_FULL_NAME, WindowsGetStringRawBuffer(name, NULL), package);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_CleanupPackageForUserAsync(object *iface, HSTRING name, HSTRING sid, void **operation)
@@ -514,7 +808,7 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackagesByPackageFamilyName(object *ifac
         return E_POINTER;
     if (is_empty(family))
         return E_INVALIDARG;
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_FAMILY, family, NULL, NULL, NULL, packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_FindPackagesByUserSecurityIdPackageFamilyName(object *iface, HSTRING sid, HSTRING family, void **packages)
@@ -524,7 +818,7 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackagesByUserSecurityIdPackageFamilyNam
         return E_POINTER;
     if (is_empty(family))
         return E_INVALIDARG;
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_USER, sid, WindowsGetStringRawBuffer(family, NULL), NULL, NULL, packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_FindPackageByUserSecurityIdPackageFullName(object *iface, HSTRING sid, HSTRING name, void **package)
@@ -534,7 +828,24 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackageByUserSecurityIdPackageFullName(o
         return E_POINTER;
     if (is_empty(name))
         return E_INVALIDARG;
-    return no_package(package);
+    {
+        APPXSVC_PACKAGE *items;
+        DWORD count, error, i;
+        HRESULT hr = S_OK;
+
+        *package = NULL;
+        error = deploy_find(APPXSVC_FIND_USER, WindowsGetStringRawBuffer(sid, NULL), &items, &count);
+        if (error)
+            return query_hr(error);
+        for (i = 0; i < count; i++)
+            if (!lstrcmpiW(items[i].FullName, WindowsGetStringRawBuffer(name, NULL)))
+            {
+                hr = package_create(&items[i], package);
+                break;
+            }
+        HeapFree(GetProcessHeap(), 0, items);
+        return hr;
+    }
 }
 
 static const struct
@@ -621,13 +932,13 @@ static HRESULT STDMETHODCALLTYPE pm2_RegisterPackageByFullNameAsync(object *ifac
 static HRESULT STDMETHODCALLTYPE pm2_FindPackagesWithPackageTypes(object *iface, UINT32 types, void **packages)
 {
     TRACE("(%#x, %p)\n", types, packages);
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_ALL, NULL, NULL, NULL, NULL, packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm2_FindPackagesByUserSecurityIdWithPackageTypes(object *iface, HSTRING sid, UINT32 types, void **packages)
 {
     TRACE("(%s, %#x, %p)\n", debugstr_hstring(sid), types, packages);
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_USER, sid, NULL, NULL, NULL, packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm2_FindPackagesByNamePublisherWithPackageTypes(object *iface, HSTRING name, HSTRING publisher, UINT32 types, void **packages)

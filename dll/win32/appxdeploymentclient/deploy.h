@@ -16,4 +16,7 @@ DWORD deploy_cancel(const GUID *id);
  * list/report calls. ERROR_ACCESS_DENIED below Medium integrity. Runs before the operation completes. */
 DWORD deploy_user_part(void);
 
+/* The packages of a query (APPXSVC_FIND_*): a heap array the caller frees with HeapFree; the service starts when needed */
+DWORD deploy_find(DWORD kind, const WCHAR *value, APPXSVC_PACKAGE **items, DWORD *count);
+
 #endif
