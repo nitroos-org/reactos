@@ -35,7 +35,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(web);
  * WaitingForResponse, ReceivingHeaders, ReceivingContent with 0 bytes received, then ReceivingContent with all the bytes
  * received twice; BytesSent 0 and Retries 0. A handler set after the call still gets all of them, so the events are kept
  * (at most MAX_PROGRESS) and replayed to a handler set later. Not measured: the two Total fields, other methods than
- * GetAsync, a request with a body.
+ * GetAsync, a request with a body, the thread of the calls (here the worker's, or the thread that sets a handler while
+ * no call runs; the probe set its handler 1 ms after the call, so whether Windows replays is not shown either).
  * Behaviour chosen where the documentation is silent (not measured on Windows):
  *  - Cancel on a started operation sets the status Canceled; the completed handler is called with Canceled.
  *  - GetResults: Started and Canceled -> E_ILLEGAL_METHOD_CALL (measured), Error -> the error HRESULT, Completed ->
@@ -123,9 +124,9 @@ struct http_async
     IInspectable *result_obj;
     HSTRING result_str;
     UINT64 result_u64;
-    CRITICAL_SECTION pcs;       /* serializes the calls of the progress handler */
     struct progress_event events[MAX_PROGRESS];
     UINT32 event_count, event_delivered;
+    BOOL delivering;            /* a thread is calling the progress handler (guarded by cs) */
     void *request;              /* WinHTTP request handle in flight */
     http_async_work_fn work;
     void *ctx;
@@ -149,7 +150,6 @@ static void async_free( struct http_async *op )
     if (op->completed) op->completed->lpVtbl->Release( op->completed );
     if (op->result_obj) IInspectable_Release( op->result_obj );
     WindowsDeleteString( op->result_str );
-    DeleteCriticalSection( &op->pcs );
     DeleteCriticalSection( &op->cs );
     free( op );
 }
@@ -225,23 +225,26 @@ static BOOL has_progress( struct http_async *op )
     return op->kind == ASYNC_RESPONSE || op->kind == ASYNC_STRING_P || op->kind == ASYNC_BUFFER_P;
 }
 
-/* calls the progress handler for every event it has not seen yet, in order */
+/* calls the progress handler for every event it has not seen yet, in order, one call at a time and with no lock
+ * held: a handler may block, call back into the operation or set another handler. Only one thread delivers; a
+ * thread that finds another one delivering leaves the new events (or the new handler) to it, which checks for them
+ * under the same lock before it stops. */
 static void deliver_progress( struct http_async *op )
 {
-    EnterCriticalSection( &op->pcs );
+    EnterCriticalSection( &op->cs );
+    if (op->delivering)
+    {
+        LeaveCriticalSection( &op->cs );
+        return;
+    }
+    op->delivering = TRUE;
     for (;;)
     {
-        struct progress_handler *handler;
+        struct progress_handler *handler = (struct progress_handler *)op->progress;
         struct progress_event event;
         HttpProgress progress = {0};
 
-        EnterCriticalSection( &op->cs );
-        handler = (struct progress_handler *)op->progress;
-        if (!handler || op->event_delivered >= op->event_count)
-        {
-            LeaveCriticalSection( &op->cs );
-            break;
-        }
+        if (!handler || op->event_delivered >= op->event_count) break;
         event = op->events[op->event_delivered++];
         handler->lpVtbl->AddRef( handler );
         LeaveCriticalSection( &op->cs );
@@ -250,8 +253,10 @@ static void deliver_progress( struct http_async *op )
         progress.BytesReceived = event.received;
         handler->lpVtbl->Invoke( handler, &op->op_iface, progress );
         handler->lpVtbl->Release( handler );
+        EnterCriticalSection( &op->cs );
     }
-    LeaveCriticalSection( &op->pcs );
+    op->delivering = FALSE;
+    LeaveCriticalSection( &op->cs );
 }
 
 void http_async_progress( struct http_async *op, int stage, UINT64 received )
@@ -654,7 +659,6 @@ HRESULT http_async_create( enum http_async_kind kind, http_async_work_fn work, v
     op->work = work;
     op->ctx = ctx;
     InitializeCriticalSectionEx( &op->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
-    InitializeCriticalSectionEx( &op->pcs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
     *out = (IInspectable *)&op->op_iface;
 
     if (work)
