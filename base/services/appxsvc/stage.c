@@ -362,7 +362,9 @@ static DWORD open_source(struct stage *s, PCWSTR path, HANDLE *file)
     for (tries = 0;; tries++)
     {
         *file = CreateFileW(path, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                            FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+                            FILE_FLAG_SEQUENTIAL_SCAN | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, NULL);   /* the open is SYSTEM's of a path the caller chose: a
+                                                                                                          * junction may lead it to a server of the caller's, which then gets no
+                                                                                                          * identity (kopus18 msix-5 M1) */
         if (*file != INVALID_HANDLE_VALUE) break;
         error = GetLastError();
         /* a sharing violation is the caller holding the file open for writing: a bounded wait, so the caller cannot park the

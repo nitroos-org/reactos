@@ -316,6 +316,54 @@ START_TEST(AppxService)
             }
             CloseHandle(Restricted);
         }
+        /* the port: a Low-integrity token cannot open the endpoint for writing, a Medium one can, and the descriptor is the one the service set
+         * (kopus18 msix-5, 3) */
+        {
+            SID_IDENTIFIER_AUTHORITY LabelAuth = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+            PSID LowSid2;
+            HANDLE ImpLow, ImpMed;
+
+            AllocateAndInitializeSid(&LabelAuth, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &LowSid2);
+            if (DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &ImpLow))
+            {
+                TOKEN_MANDATORY_LABEL M = { { LowSid2, SE_GROUP_INTEGRITY } };
+                HANDLE Pipe;
+                DWORD E1 = 0;
+
+                ok(SetTokenInformation(ImpLow, TokenIntegrityLevel, &M, sizeof(M)), "Low integrity\n");
+                ok(SetThreadToken(NULL, ImpLow), "SetThreadToken\n");
+                Pipe = CreateFileW(L"\\\\.\\pipe\\lrpc\\appxsvc", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+                if (Pipe == INVALID_HANDLE_VALUE) E1 = GetLastError(); else CloseHandle(Pipe);
+                RevertToSelf();
+                ok(Pipe == INVALID_HANDLE_VALUE && E1 == ERROR_ACCESS_DENIED, "a Low integrity open of the endpoint: handle %p, error %lu\n", Pipe, E1);
+                CloseHandle(ImpLow);
+            }
+            FreeSid(LowSid2);
+            (void)ImpMed;
+            {
+                HANDLE Pipe = CreateFileW(L"\\\\.\\pipe\\lrpc\\appxsvc", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+                ok(Pipe != INVALID_HANDLE_VALUE, "the Medium open of the endpoint: %lu\n", GetLastError());
+                if (Pipe != INVALID_HANDLE_VALUE)
+                {
+                    BYTE Sd[1024];
+                    DWORD Needed = 0;
+                    PSID Owner;
+                    PACL Dacl, Sacl;
+                    PSECURITY_DESCRIPTOR P = NULL;
+
+                    (void)Sd; (void)Needed;
+                    ok(GetSecurityInfo(Pipe, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION, &Owner, NULL, &Dacl, &Sacl, &P) == ERROR_SUCCESS,
+                       "GetSecurityInfo on the endpoint: %lu\n", GetLastError());
+                    if (P)
+                    {
+                        trace("the endpoint has %lu DACL entries and %lu SACL entries\n", Dacl ? Dacl->AceCount : 0, Sacl ? Sacl->AceCount : 0);
+                        ok(Dacl && Dacl->AceCount == 3, "the endpoint's DACL has %lu entries\n", Dacl ? Dacl->AceCount : 0);
+                        LocalFree(P);
+                    }
+                    CloseHandle(Pipe);
+                }
+            }
+        }
         /* a caller at Low integrity: Add, Provision, Wait and Cancel are refused, also on the operation of the same user's
          * Medium process (finding H4) */
         {
