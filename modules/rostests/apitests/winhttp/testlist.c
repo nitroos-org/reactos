@@ -4,11 +4,19 @@
 
 extern void func_WinHttpOpen(void);
 extern void func_WinHttpRequest(void);
+extern void func_WinHttpCloseStress(void);
+extern void func_WinHttpNetconnReaders(void);
+extern void func_WinHttpCloseBlocked(void);
+extern void func_WinHttpCloseBlockedWebSocket(void);
 
 const struct test winetest_testlist[] =
 {
     { "WinHttpOpen", func_WinHttpOpen },
     { "WinHttpRequest", func_WinHttpRequest },
+    { "WinHttpCloseStress", func_WinHttpCloseStress },
+    { "WinHttpNetconnReaders", func_WinHttpNetconnReaders },
+    { "WinHttpCloseBlocked", func_WinHttpCloseBlocked },
+    { "WinHttpCloseBlockedWebSocket", func_WinHttpCloseBlockedWebSocket },
 
     { 0, 0 }
 };

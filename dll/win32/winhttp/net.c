@@ -32,23 +32,47 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(winhttp);
 
-static int sock_send(int fd, const void *msg, size_t len, WSAOVERLAPPED *ovr)
+/* A connection is cancelled from another thread when its request or websocket handle is closed. The socket is not
+ * closed then, only by netconn_release: a call in flight on it would go on with a socket value that the next new
+ * socket of the process gets, and the Winsock provider frees the state of a closed socket that a call in flight still
+ * uses. The connection is marked cancelled, which fails the calls that follow, and the call in flight is ended with
+ * CancelIoEx. io_busy counts the calls between the check of the mark and their return. */
+static BOOL io_begin( struct netconn *conn )
+{
+    InterlockedIncrement( &conn->io_busy );
+    if (!conn->cancelled && conn->socket != -1) return TRUE;
+    InterlockedDecrement( &conn->io_busy );
+    WSASetLastError( WSAECONNABORTED );
+    return FALSE;
+}
+
+static void io_end( struct netconn *conn )
+{
+    InterlockedDecrement( &conn->io_busy );
+}
+
+static int sock_send(struct netconn *conn, const void *msg, size_t len, WSAOVERLAPPED *ovr)
 {
     WSABUF wsabuf;
     DWORD size;
-    int err;
+    int err, ret = -1;
 
     wsabuf.len = len;
     wsabuf.buf = (void *)msg;
 
-    if (!WSASend( (SOCKET)fd, &wsabuf, 1, &size, 0, ovr, NULL ))
+    if (!io_begin( conn )) return -1;
+    if (!WSASend( (SOCKET)conn->socket, &wsabuf, 1, &size, 0, ovr, NULL ))
     {
         assert( size == len );
-        return size;
+        ret = size;
     }
-    err = WSAGetLastError();
-    if (!(ovr && err == WSA_IO_PENDING)) WARN( "send error %d\n", err );
-    return -1;
+    else
+    {
+        err = WSAGetLastError();
+        if (!(ovr && err == WSA_IO_PENDING)) WARN( "send error %d\n", err );
+    }
+    io_end( conn );
+    return ret;
 }
 
 BOOL netconn_wait_overlapped_result( struct netconn *conn, WSAOVERLAPPED *ovr, DWORD *len )
@@ -70,14 +94,17 @@ BOOL netconn_wait_overlapped_result( struct netconn *conn, WSAOVERLAPPED *ovr, D
     return TRUE;
 }
 
-static int sock_recv(int fd, void *msg, size_t len, int flags)
+static int sock_recv(struct netconn *conn, void *msg, size_t len, int flags)
 {
     int ret;
+
+    if (!io_begin( conn )) return -1;
     do
     {
-        if ((ret = recv(fd, msg, len, flags)) == -1) WARN( "recv error %d\n", WSAGetLastError() );
+        if ((ret = recv(conn->socket, msg, len, flags)) == -1) WARN( "recv error %d\n", WSAGetLastError() );
     }
-    while(ret == -1 && WSAGetLastError() == WSAEINTR);
+    while(ret == -1 && WSAGetLastError() == WSAEINTR && !conn->cancelled);
+    io_end( conn );
     return ret;
 }
 
@@ -346,7 +373,7 @@ DWORD netconn_secure_connect( struct netconn *conn, WCHAR *hostname, DWORD secur
 
             TRACE( "sending %lu bytes\n", out_buf.cbBuffer );
 
-            size = sock_send(conn->socket, out_buf.pvBuffer, out_buf.cbBuffer, NULL);
+            size = sock_send(conn, out_buf.pvBuffer, out_buf.cbBuffer, NULL);
             if(size != out_buf.cbBuffer) {
                 ERR("send failed\n");
                 res = ERROR_WINHTTP_SECURE_CHANNEL_ERROR;
@@ -390,7 +417,7 @@ DWORD netconn_secure_connect( struct netconn *conn, WCHAR *hostname, DWORD secur
             read_buf_size += 1024;
         }
 
-        size = sock_recv(conn->socket, read_buf+in_bufs[0].cbBuffer, read_buf_size-in_bufs[0].cbBuffer, 0);
+        size = sock_recv(conn, read_buf+in_bufs[0].cbBuffer, read_buf_size-in_bufs[0].cbBuffer, 0);
         if(size < 1) {
             status = ERROR_WINHTTP_SECURE_CHANNEL_ERROR;
             break;
@@ -480,7 +507,7 @@ static DWORD send_ssl_chunk( struct netconn *conn, const void *msg, size_t size,
         return res;
     }
 
-    if (sock_send( conn->socket, conn->ssl_write_buf, bufs[0].cbBuffer + bufs[1].cbBuffer + bufs[2].cbBuffer, ovr ) < 1)
+    if (sock_send( conn, conn->ssl_write_buf, bufs[0].cbBuffer + bufs[1].cbBuffer + bufs[2].cbBuffer, ovr ) < 1)
     {
         WARN("send failed\n");
         return WSAGetLastError();
@@ -522,7 +549,7 @@ DWORD netconn_send( struct netconn *conn, const void *msg, size_t len, int *sent
         return ERROR_SUCCESS;
     }
 
-    if ((*sent = sock_send( conn->socket, msg, len, ovr )) < 0)
+    if ((*sent = sock_send( conn, msg, len, ovr )) < 0)
     {
         err = WSAGetLastError();
         *sent = (err == WSA_IO_PENDING) ? len : 0;
@@ -549,7 +576,7 @@ static DWORD read_ssl_chunk( struct netconn *conn, void *buf, SIZE_T buf_size, S
         free(conn->extra_buf);
         conn->extra_buf = NULL;
     }else {
-        if ((buf_len = sock_recv( conn->socket, conn->ssl_read_buf + conn->extra_len, ssl_buf_size - conn->extra_len, 0)) < 0)
+        if ((buf_len = sock_recv( conn, conn->ssl_read_buf + conn->extra_len, ssl_buf_size - conn->extra_len, 0)) < 0)
             return WSAGetLastError();
 
         if (!buf_len)
@@ -585,7 +612,7 @@ static DWORD read_ssl_chunk( struct netconn *conn, void *buf, SIZE_T buf_size, S
         case SEC_E_INCOMPLETE_MESSAGE:
             assert(buf_len < ssl_buf_size);
 
-            if ((size = sock_recv( conn->socket, conn->ssl_read_buf + buf_len, ssl_buf_size - buf_len, 0 )) < 1)
+            if ((size = sock_recv( conn, conn->ssl_read_buf + buf_len, ssl_buf_size - buf_len, 0 )) < 1)
                 return SEC_E_INCOMPLETE_MESSAGE;
 
             buf_len += size;
@@ -680,15 +707,37 @@ DWORD netconn_recv( struct netconn *conn, void *buf, size_t len, int flags, int 
         return ERROR_SUCCESS;
     }
 
-    if ((*recvd = sock_recv( conn->socket, buf, len, flags )) < 0) return WSAGetLastError();
+    if ((*recvd = sock_recv( conn, buf, len, flags )) < 0) return WSAGetLastError();
     return ERROR_SUCCESS;
 }
 
 void netconn_cancel_io( struct netconn *conn )
 {
-    SOCKET socket = InterlockedExchange( (LONG *)&conn->socket, -1 );
+    BOOL (WINAPI *cancel_io_ex)( HANDLE, OVERLAPPED * ) =
+        (void *)GetProcAddress( GetModuleHandleW( L"kernel32.dll" ), "CancelIoEx" );
+    DWORD start = GetTickCount();
+    unsigned int tries;
 
-    closesocket( socket );
+    if (!cancel_io_ex)
+    {
+        /* no way to end a call on another thread but closing its socket */
+        SOCKET socket = InterlockedExchange( (LONG *)&conn->socket, -1 );
+
+        if (socket != -1) closesocket( socket );
+        return;
+    }
+    InterlockedExchange( &conn->cancelled, 1 );
+    /* a call that passed the check before the mark may not have reached the provider yet: cancel until it is out */
+    for (tries = 0; conn->io_busy && GetTickCount() - start < 5000; tries++)
+    {
+        cancel_io_ex( (HANDLE)(ULONG_PTR)conn->socket, NULL );
+        if (!conn->io_busy) break;
+        /* the cancelled call returns at once: let it run before falling back to sleeping */
+        if (tries < 64) SwitchToThread();
+        else Sleep( 1 );
+    }
+    /* overlapped I/O started before the mark is still pending after its call returned */
+    cancel_io_ex( (HANDLE)(ULONG_PTR)conn->socket, NULL );
 }
 
 ULONG netconn_query_data_available( struct netconn *conn )
@@ -735,7 +784,7 @@ BOOL netconn_is_alive( struct netconn *netconn )
             return FALSE;
         }
     }
-    len = sock_recv( netconn->socket, &b, 1, MSG_PEEK );
+    len = sock_recv( netconn, &b, 1, MSG_PEEK );
     err = WSAGetLastError();
     set_blocking( netconn, TRUE );
 
