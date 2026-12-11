@@ -13,6 +13,7 @@ extern void func_LoadUnload(void);
 extern void func_MidiMapperLongMsg(void);
 extern void func_timeBeginPeriod(void);
 extern void func_timeGetTime(void);
+extern void func_WaveDevices(void);
 
 const struct test winetest_testlist[] =
 {
@@ -21,6 +22,7 @@ const struct test winetest_testlist[] =
     { "MidiMapperLongMsg", func_MidiMapperLongMsg },
     { "timeBeginPeriod", func_timeBeginPeriod },
     { "timeGetTime", func_timeGetTime },
+    { "WaveDevices", func_WaveDevices },
 
     { 0, 0 }
 };

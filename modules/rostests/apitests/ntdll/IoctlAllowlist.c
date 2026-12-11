@@ -684,6 +684,79 @@ static void TestAddedCodes(void)
     NtClose(Null);
 }
 
+/* Kernel streaming requests (the audio stack of a 32-bit program): the WoW64 layer passes the property sets of
+ * the audio filters and stream headers in the 64-bit layout (Size 56), and refuses everything else. The
+ * requests go to the null device, which answers a request that reaches it with its own status. */
+static void TestKsRequests(void)
+{
+    static const GUID SetPin = {0x8C134960, 0x51AD, 0x11CF, {0x87, 0x8A, 0x94, 0xF8, 0x01, 0xC1, 0x00, 0x00}};
+    static const GUID SetUnknown = {0x1AA8F8E0, 0x5B2A, 0x4F2B, {0x8A, 0x0C, 0x37, 0xAB, 0x41, 0xD6, 0x07, 0x11}};
+    static const struct
+    {
+        const char *Name;
+        ULONG Code;
+        int Kind;           /* 0 pin property, 1 other property, 2 stream, 3 reset */
+        ULONG InLength;
+        ULONG HeaderSize;
+        ULONG OutLength;
+        BOOL Passed;
+    } Rows[] =
+    {
+        { "property, pin set",                  CTL_CODE(0x2F, 0, METHOD_NEITHER, FILE_ANY_ACCESS), 0, 24, 0, 0, TRUE },
+        { "property, set that is not allowed",  CTL_CODE(0x2F, 0, METHOD_NEITHER, FILE_ANY_ACCESS), 1, 24, 0, 0, FALSE },
+        { "property, input too short",          CTL_CODE(0x2F, 0, METHOD_NEITHER, FILE_ANY_ACCESS), 0, 8, 0, 0, TRUE },
+        { "write stream, one header of 56",     CTL_CODE(0x2F, 4, METHOD_NEITHER, FILE_WRITE_ACCESS), 2, 0, 56, 56, TRUE },
+        { "write stream, two headers of 56",    CTL_CODE(0x2F, 4, METHOD_NEITHER, FILE_WRITE_ACCESS), 2, 0, 56, 112, TRUE },
+        { "write stream, header of 48",         CTL_CODE(0x2F, 4, METHOD_NEITHER, FILE_WRITE_ACCESS), 2, 0, 48, 48, FALSE },
+        { "read stream, length of 60",          CTL_CODE(0x2F, 5, METHOD_NEITHER, FILE_READ_ACCESS), 2, 0, 56, 60, FALSE },
+        { "reset state",                        CTL_CODE(0x2F, 6, METHOD_NEITHER, FILE_ANY_ACCESS), 3, 4, 0, 0, TRUE },
+    };
+    HANDLE Null;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES Attributes;
+    BOOL Wow64 = FALSE;
+    ULONG i;
+
+    IsWow64Process(GetCurrentProcess(), &Wow64);
+    RtlInitUnicodeString(&Name, L"\\Device\\Null");
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&Null, SYNCHRONIZE | FILE_READ_DATA | FILE_WRITE_DATA, &Attributes, &Iosb,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT);
+    ok(NT_SUCCESS(Status), "opening the null device returned %lx\n", Status);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    for (i = 0; i < RTL_NUMBER_OF(Rows); ++i)
+    {
+        ULONG Buffer[32] = {0}, j;
+        PVOID In = NULL, Out = NULL;
+
+        if (Rows[i].Kind <= 1)
+        {
+            RtlCopyMemory(Buffer, Rows[i].Kind ? &SetUnknown : &SetPin, sizeof(GUID));
+            In = Buffer;
+        }
+        else if (Rows[i].Kind == 2)
+        {
+            for (j = 0; j + 56 <= sizeof(Buffer); j += 56)
+                Buffer[j / 4] = Rows[i].HeaderSize;
+            Out = Buffer;
+        }
+        else
+            In = Buffer;
+
+        RtlZeroMemory(&Iosb, sizeof(Iosb));
+        Status = NtDeviceIoControlFile(Null, NULL, NULL, NULL, &Iosb, Rows[i].Code, In, Rows[i].InLength,
+                                       Out, Rows[i].OutLength);
+        trace("IOCL ks %-44s passed=%d\n", Rows[i].Name, Status != STATUS_NOT_SUPPORTED);
+        if (Wow64)
+            ok((Status != STATUS_NOT_SUPPORTED) == Rows[i].Passed, "%s: status %lx\n", Rows[i].Name, Status);
+    }
+    NtClose(Null);
+}
+
 START_TEST(IoctlAllowlist)
 {
     TestDisk();
@@ -693,4 +766,5 @@ START_TEST(IoctlAllowlist)
     TestMemoryEncryption();
     TestInputDevices();
     TestAddedCodes();
+    TestKsRequests();
 }

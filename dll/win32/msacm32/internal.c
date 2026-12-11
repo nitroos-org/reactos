@@ -384,10 +384,12 @@ void MSACM_RegisterAllDrivers(void)
 	    MSACM_RegisterDriver(buf, name + 1, 0);
 	}
 	i = 0;
-	cnt = ARRAY_SIZE(valname);
-	bufLen = sizeof(buf);
-	while(RegEnumValueW(hKey, i, valname, &cnt, 0,
-		    &type, (BYTE*)buf, &bufLen) == ERROR_SUCCESS){
+	/* the sizes are in/out parameters: set them again for every value, or the first value that has a longer
+	 * name than the one before ends the loop (the msacm.* values after midi were never registered) */
+	for (;;) {
+	    cnt = ARRAY_SIZE(valname);
+	    bufLen = sizeof(buf);
+	    if (RegEnumValueW(hKey, i, valname, &cnt, 0, &type, (BYTE*)buf, &bufLen) != ERROR_SUCCESS) break;
 	    if (!_wcsnicmp(valname, msacmW, ARRAY_SIZE(msacmW)))
 		MSACM_RegisterDriver(valname, buf, 0);
 	    ++i;

@@ -64,6 +64,7 @@ NTSTATUS Wow64Unsupported(ULONG Service, ULONG Kind, ULONG Value, BOOLEAN *Repor
 /* ioctl.c: control codes passed to the native call without translation */
 BOOLEAN Wow64IsPlainIoctl(ULONG Code);
 BOOLEAN Wow64IsPlainFsctl(ULONG Code);
+BOOLEAN Wow64IsPlainKsRequest(ULONG Code, const VOID *Input, ULONG InputLength, const VOID *Output, ULONG OutputLength);
 NTSTATUS Wow64Allocate(SIZE_T Size, PVOID *Base);
 /* syscall.c guest-memory helpers used by scsi.c */
 VOID ProbeInput(ULONG Address, ULONG Size);

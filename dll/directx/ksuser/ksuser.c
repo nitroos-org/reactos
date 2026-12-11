@@ -7,6 +7,7 @@
  */
 
 #include "ksuser.h"
+#include <kswire64.h>
 #define NDEBUG
 #include <debug.h>
 
@@ -198,6 +199,40 @@ KsCreatePin(HANDLE FilterHandle,
     PKSDATAFORMAT DataFormat = (PKSDATAFORMAT)(Connect + 1);
 
     BufferSize += DataFormat->FormatSize;
+
+#ifdef SYSWOW64_GUEST
+    {
+        /* The SysWOW64 build (a 32-bit client on a 64-bit system): the pin driver reads the 64-bit layout of KSPIN_CONNECT.
+           The i386 build of the 32-bit system keeps the native layout, its ks.sys reads that */
+        PKSPIN_CONNECT64 Wire;
+        DWORD Result;
+        ULONG FormatSize = DataFormat->FormatSize;
+
+        /* the sum below must not wrap */
+        if (FormatSize > 0x100000)
+            return ERROR_INVALID_PARAMETER;
+
+        Wire = (PKSPIN_CONNECT64)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Wire) + FormatSize);
+        if (!Wire)
+            return ERROR_NOT_ENOUGH_MEMORY;
+
+        Wire->Interface = Connect->Interface;
+        Wire->Medium = Connect->Medium;
+        Wire->PinId = Connect->PinId;
+        Wire->PinToHandle = (ULONG_PTR)Connect->PinToHandle;
+        Wire->Priority = Connect->Priority;
+        RtlMoveMemory(Wire + 1, DataFormat, FormatSize);
+
+        Result = KsiCreateObjectType(FilterHandle,
+                                     KSSTRING_Pin,
+                                     Wire,
+                                     sizeof(*Wire) + FormatSize,
+                                     DesiredAccess,
+                                     ConnectionHandle);
+        HeapFree(GetProcessHeap(), 0, Wire);
+        return Result;
+    }
+#endif
 
     return KsiCreateObjectType(FilterHandle,
                                KSSTRING_Pin,

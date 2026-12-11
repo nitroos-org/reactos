@@ -5,6 +5,7 @@ list(APPEND SOURCE
     MidiMapperLongMsg.c
     timeBeginPeriod.c
     timeGetTime.c
+    WaveDevices.c
     testlist.c)
 
 add_executable(winmm_apitest ${SOURCE})
