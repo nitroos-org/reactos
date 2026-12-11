@@ -1258,6 +1258,10 @@ static DWORD WINAPI async_thread(void *context)
                 Sleep(200);
                 continue;
             }
+            /* the machine side may have completed: the user's own side is still owed (a best effort; the logon sync finishes it otherwise) */
+            if (This->kind == APPXSVC_OP_ADD || This->kind == APPXSVC_OP_REGISTER || This->kind == APPXSVC_OP_PROVISION ||
+                This->kind == APPXSVC_OP_REMOVE || This->kind == APPXSVC_OP_REMOVE_ALL_USERS)
+                deploy_user_part();
             async_finish(This, ASYNC_STATUS_ERROR, HRESULT_FROM_WIN32(error), HRESULT_FROM_WIN32(error));
             break;
         }
@@ -1372,14 +1376,20 @@ static BOOL path_from_file_uri(const WCHAR *uri, WCHAR **path_out)
     {
         if (uri[i] == '%' && hex_value(uri[i + 1]) >= 0 && hex_value(uri[i + 2]) >= 0)
         {
-            bytes[n++] = (char)(hex_value(uri[i + 1]) * 16 + hex_value(uri[i + 2]));
+            char c = (char)(hex_value(uri[i + 1]) * 16 + hex_value(uri[i + 2]));
+            if (!c) { HeapFree(GetProcessHeap(), 0, bytes); return FALSE; }       /* %00 would cut the path */
+            bytes[n++] = c;
             i += 2;
         }
         else if (uri[i] > 0x7f)
         {
-            WCHAR w = uri[i];
-            int k = WideCharToMultiByte(CP_UTF8, 0, &w, 1, bytes + n, 4, NULL, NULL);
+            /* the whole run of non-ASCII units at once: a surrogate pair must stay a pair */
+            int run = 0, k;
+            while (uri[i + run] > 0x7f) run++;
+            k = WideCharToMultiByte(CP_UTF8, 0, uri + i, run, bytes + n, run * 3, NULL, NULL);
+            if (k <= 0) { HeapFree(GetProcessHeap(), 0, bytes); return FALSE; }
             n += k;
+            i += run - 1;
         }
         else bytes[n++] = uri[i] == '/' ? '\\' : (char)uri[i];
     }
