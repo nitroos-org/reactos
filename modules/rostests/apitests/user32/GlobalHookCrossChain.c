@@ -1,20 +1,25 @@
 /*
  * PROJECT:         ReactOS api tests
  * LICENSE:         GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:         A hook that must not run in a process is not called there, first in the chain or through
- *                  CallNextHookEx of a hook that may run there:
+ * PURPOSE:         A hook that must not run in a process is not reached through CallNextHookEx of a hook that may,
+ *                  and a hook of a program in an AppContainer does not run in a program outside it:
  *                  - a program of Low integrity sets thread hooks on a thread of a program of Medium integrity, then
  *                    this (Medium) program sets thread hooks of the same types on that thread; its procedures call
  *                    CallNextHookEx: the Low program's procedures must not run in the Medium program, neither alone
- *                    nor reached through CallNextHookEx (Windows: accepted, never called).
+ *                    nor reached through CallNextHookEx (Windows: accepted, never called);
+ *                  - a program in an AppContainer sets global window hooks; they must not run in a Low program that
+ *                    is not in the container.
  * COPYRIGHT:       Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"
 
 #include <winnt.h>
+#include <sddl.h>
+#include <aclapi.h>
 
 #define CHILD_CLASS L"GhChainChild"
+#define PACKAGE_SID L"S-1-15-2-1617181920-2122232425-2627282930-3132333435-3637383940-4142434445-464748498"
 
 static const struct { int id; const char *name; const char *proc; } g_hooks[] =
 {
@@ -185,6 +190,72 @@ static HANDLE LowToken(void)
     return dup;
 }
 
+typedef struct
+{
+    PSID AppContainerSid;
+    PSID_AND_ATTRIBUTES Capabilities;
+    DWORD CapabilityCount;
+    DWORD Reserved;
+} SECCAPS;
+typedef BOOL (WINAPI *PFN_CreateAppContainerToken)(HANDLE, PVOID, PHANDLE);
+
+/* an AppContainer (lowbox) token made from this process's token; NULL when the system has none */
+static HANDLE AppContainerToken(void)
+{
+    PFN_CreateAppContainerToken pCreate;
+    SECCAPS Caps;
+    PSID Package = NULL;
+    HANDLE Token = NULL;
+
+    pCreate = (PFN_CreateAppContainerToken)GetProcAddress(LoadLibraryW(L"kernelbase.dll"), "CreateAppContainerToken");
+    if (!pCreate)
+        return NULL;
+    if (!ConvertStringSidToSidW(PACKAGE_SID, &Package))
+        return NULL;
+    memset(&Caps, 0, sizeof(Caps));
+    Caps.AppContainerSid = Package;
+    if (!pCreate(NULL, &Caps, &Token))
+        Token = NULL;
+    LocalFree(Package);
+    return Token;
+}
+
+/* gives the package and all AppContainers read and execute access to a file or directory */
+static BOOL GrantAppContainers(LPWSTR Path)
+{
+    EXPLICIT_ACCESSW ea[2];
+    PSID Package = NULL, AllPackages = NULL;
+    PACL OldAcl = NULL, NewAcl = NULL;
+    PSECURITY_DESCRIPTOR Sd = NULL;
+    BOOL Ret = FALSE;
+
+    if (!ConvertStringSidToSidW(PACKAGE_SID, &Package) || !ConvertStringSidToSidW(L"S-1-15-2-1", &AllPackages))
+        goto done;
+    if (GetNamedSecurityInfoW(Path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &OldAcl, NULL, &Sd))
+        goto done;
+    memset(ea, 0, sizeof(ea));
+    ea[0].grfAccessPermissions = GENERIC_READ | GENERIC_EXECUTE;
+    ea[0].grfAccessMode = GRANT_ACCESS;
+    ea[0].grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    ea[0].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    ea[0].Trustee.ptstrName = (LPWSTR)Package;
+    ea[1] = ea[0];
+    ea[1].Trustee.ptstrName = (LPWSTR)AllPackages;
+    if (SetEntriesInAclW(2, ea, OldAcl, &NewAcl))
+        goto done;
+    Ret = !SetNamedSecurityInfoW(Path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, NewAcl, NULL);
+done:
+    if (NewAcl)
+        LocalFree(NewAcl);
+    if (Sd)
+        LocalFree(Sd);
+    if (Package)
+        LocalFree(Package);
+    if (AllPackages)
+        LocalFree(AllPackages);
+    return Ret;
+}
+
 static BOOL StartTool(HANDLE tok, const char *args, PROCESS_INFORMATION *pi)
 {
     CHAR Path[MAX_PATH], CmdLine[2 * MAX_PATH + 100];
@@ -227,12 +298,13 @@ static void StopProcess(PROCESS_INFORMATION *pi)
 }
 
 #define CELL_LOW_CHAINED 0  /* thread hooks: a Low program's first, then this (Medium) program's, which chain on */
+#define CELL_APPCONTAINER 1 /* global hooks of a program in an AppContainer, the target is a Low program outside it */
 
 static void run_cell(int cell)
 {
     PROCESS_INFORMATION child, inst;
     char Title[64], Args[2 * MAX_PATH + 40];
-    WCHAR Dll2[MAX_PATH];
+    WCHAR Dll2[MAX_PATH], Dir[MAX_PATH];
     HWND hwnd;
     HANDLE instTok, childTok = NULL;
     DWORD code = 0xdeadbeef, mine, low, tid;
@@ -243,11 +315,29 @@ static void run_cell(int cell)
         skip("user32_ghook.dll / user32_ghook2.dll are not available (%lu)\n", GetLastError());
         return;
     }
-    instTok = LowToken();
+    instTok = cell == CELL_LOW_CHAINED ? LowToken() : AppContainerToken();
     if (!instTok)
     {
-        skip("no Low token (%lu)\n", GetLastError());
+        skip("no %s token (%lu)\n", cell == CELL_LOW_CHAINED ? "Low" : "AppContainer", GetLastError());
         return;
+    }
+    if (cell == CELL_APPCONTAINER)
+    {
+        /* a copy of the DLL that the AppContainer may read and run */
+        GetTempPathW(MAX_PATH, Dir);
+        lstrcatW(Dir, L"ghac");
+        CreateDirectoryW(Dir, NULL);
+        GrantAppContainers(Dir);
+        lstrcatW(Dir, L"\\user32_ghook2.dll");
+        CopyFileW(Dll2, Dir, FALSE);
+        GrantAppContainers(Dir);
+        lstrcpyW(Dll2, Dir);
+        if (!(childTok = LowToken()))
+        {
+            skip("no Low token (%lu)\n", GetLastError());
+            CloseHandle(instTok);
+            return;
+        }
     }
 
     sprintf(Title, "GhChainChild_%lu_%d", GetCurrentProcessId(), cell);
@@ -300,6 +390,11 @@ static void run_cell(int cell)
                "%s of a program of Low integrity was called in a program of higher integrity (first or through CallNextHookEx)\n",
                g_hooks[i].name);
         }
+        else
+        {
+            ok(!((low >> g_hooks[i].id) & 1),
+               "%s of a program in an AppContainer was called in a program outside it\n", g_hooks[i].name);
+        }
     }
     StopProcess(&child);
 done:
@@ -327,4 +422,5 @@ START_TEST(GlobalHookCrossChain)
     }
 
     run_cell(CELL_LOW_CHAINED);
+    run_cell(CELL_APPCONTAINER);
 }

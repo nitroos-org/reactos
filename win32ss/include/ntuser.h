@@ -293,7 +293,10 @@ typedef struct tagHOOK
     /* The process that set the hook, as it was then: the owner (head.pti) of a hook of a thread is that thread */
     ULONG idInstaller;     /* its id */
     ULONG InstallerLevel;  /* its mandatory level */
+    ULONG InstallerFlags;  /* HOOK_INSTALLER_SANDBOXED */
 } HOOK, *PHOOK;
+
+#define HOOK_INSTALLER_SANDBOXED 0x1 /* an AppContainer or restricted token */
 
 typedef struct tagCLIPBOARDDATA
 {

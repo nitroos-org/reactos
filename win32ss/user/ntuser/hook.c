@@ -1470,6 +1470,25 @@ IntHookProcessLevel(PEPROCESS Process)
     return Level;
 }
 
+/*
+ * TRUE when the primary token of a process is that of a sandbox: an AppContainer (lowbox) token or a restricted one.
+ * The code of such a process is not run in other processes: its level and user do not say what it may reach.
+ */
+BOOL
+FASTCALL
+IntHookProcessSandboxed(PEPROCESS Process)
+{
+    PACCESS_TOKEN Token = PsReferencePrimaryToken(Process);
+    BOOL Sandboxed = FALSE;
+
+    if (Token)
+    {
+        Sandboxed = (((PTOKEN)Token)->TokenFlags & (TOKEN_LOWBOX | TOKEN_IS_RESTRICTED)) != 0;
+        ObDereferenceObject(Token);
+    }
+    return Sandboxed;
+}
+
 /* TRUE when the primary tokens of the two processes are of the same user */
 static
 BOOL
@@ -1554,6 +1573,10 @@ IntHookCrossProcessAllowed(PHOOK Hook, PTHREADINFO ptiInstaller, PTHREADINFO pti
             return FALSE;
     }
 
+    /* A sandboxed process (AppContainer, restricted token) gets its code run in no other process */
+    if (IntHookProcessSandboxed(peHook))
+        return FALSE;
+
     /* A process of a lower level never gets its code run in a process of a higher one */
     return IntHookProcessLevel(peHook) >= IntHookProcessLevel(peCur);
 }
@@ -1562,7 +1585,8 @@ IntHookCrossProcessAllowed(PHOOK Hook, PTHREADINFO ptiInstaller, PTHREADINFO pti
  * TRUE when the procedure of a hook may run in the thread pti, whichever way it is reached (the first hook of a chain,
  * CallNextHookEx). A global hook: the rules above with the thread that set it. A hook of a thread: its owner is the
  * hooked thread, the process that set it is the one recorded when it was set; it runs in another process only if that
- * process was of a level not below this one (measured on Windows: a lower one is accepted, never called).
+ * process was of a level not below this one (measured on Windows: a lower one is accepted, never called) and not
+ * sandboxed.
  */
 BOOL
 FASTCALL
@@ -1577,6 +1601,8 @@ IntHookMayRunIn(PHOOK Hook, PTHREADINFO pti)
 
         if (Hook->idInstaller == HandleToUlong(PsGetProcessId(peCur)))
             return TRUE;
+        if (Hook->InstallerFlags & HOOK_INSTALLER_SANDBOXED)
+            return FALSE;
         return Hook->InstallerLevel >= IntHookProcessLevel(peCur);
     }
 
@@ -2297,6 +2323,7 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
     Hook->HookId  = HookId;
     Hook->idInstaller = HandleToUlong(PsGetCurrentProcessId());
     Hook->InstallerLevel = IntHookProcessLevel(PsGetCurrentProcess());
+    Hook->InstallerFlags = IntHookProcessSandboxed(PsGetCurrentProcess()) ? HOOK_INSTALLER_SANDBOXED : 0;
     Hook->rpdesk  = ptiHook->rpdesk;
     Hook->phkNext = NULL; /* Dont use as a chain! Use link lists for chaining. */
     Hook->Proc    = HookProc;

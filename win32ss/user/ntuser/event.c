@@ -208,6 +208,9 @@ IntEventInContextAllowed(PEVENTHOOK pEH, PTHREADINFO ptiCurrent)
       (measured on Windows, as for the window hooks) */
    if (IntHookProcessLevel(pEH->head.pti->ppi->peProcess) < IntHookProcessLevel(peCur))
       return FALSE;
+   /* nor is the hook of a sandboxed process (AppContainer, restricted token) */
+   if (IntHookProcessSandboxed(pEH->head.pti->ppi->peProcess))
+      return FALSE;
    return TRUE;
 }
 
