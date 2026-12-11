@@ -279,12 +279,25 @@ struct table_state
     DWORD names_len, names_cap;
     BOOL in_file;
     ULONGLONG max_file_size;
+    ULONGLONG max_table_size;   /* the caller's (package.limits): files, names and hashes together */
 };
 
 static BOOL table_fail(struct table_state *t, DWORD status)
 {
     if (!t->status) t->status = status;
     return FALSE;
+}
+
+/* Before a growth of the array whose capacity is *CAP (elements of SIZE bytes) to hold NEED: the three arrays together,
+ * with that one at the capacity table_grow would give it, stay within the caller's limit */
+static BOOL table_room(struct table_state *t, const DWORD *cap, DWORD need, DWORD size)
+{
+    ULONGLONG n = *cap ? *cap : 16, used;
+
+    while (n < need) n *= 2;
+    used = (ULONGLONG)t->cap * sizeof(*t->files) + (ULONGLONG)t->names_cap * sizeof(WCHAR) +
+           (ULONGLONG)t->blocks_cap * t->m.hash_len - (ULONGLONG)*cap * size + n * size;
+    return used <= t->max_table_size || table_fail(t, APPXPKG_E_TABLE_LIMIT);
 }
 
 static BOOL table_grow(void **p, DWORD *cap, DWORD need, DWORD size)
@@ -310,6 +323,7 @@ static BOOL table_add_name(struct table_state *t, const char *s, DWORD len, DWOR
     DWORD i = 0;
 
     if (len > APPXPKG_MAX_PATH * 3) return table_fail(t, APPXPKG_E_PATH_LENGTH);
+    if (!table_room(t, &t->names_cap, t->names_len + len + 1, sizeof(WCHAR))) return FALSE;
     if (!table_grow((void **)&t->names, &t->names_cap, t->names_len + len + 1, sizeof(WCHAR)))
         return table_fail(t, APPXPKG_E_NO_MEMORY);
     *offset = t->names_len;
@@ -352,6 +366,7 @@ static BOOL table_start(void *context, int depth, const char *uri, DWORD uri_len
         ULONGLONG lfh;
         DWORD offset;
 
+        if (!table_room(t, &t->cap, t->count + 1, sizeof(*t->files))) return FALSE;
         if (!table_grow((void **)&t->files, &t->cap, t->count + 1, sizeof(*t->files)))
             return table_fail(t, APPXPKG_E_NO_MEMORY);
         f = &t->files[t->count];
@@ -375,6 +390,7 @@ static BOOL table_start(void *context, int depth, const char *uri, DWORD uri_len
 
         /* never more blocks than the size needs */
         if ((ULONGLONG)f->blocks >= (f->size + BLOCK_SIZE - 1) / BLOCK_SIZE) return table_fail(t, APPXPKG_E_TABLE_BLOCKS);
+        if (!table_room(t, &t->blocks_cap, t->blocks + 1, t->m.hash_len)) return FALSE;
         if (!table_grow((void **)&t->hashes, &t->blocks_cap, t->blocks + 1, t->m.hash_len))
             return table_fail(t, APPXPKG_E_NO_MEMORY);
         if (!appxpkg_base64_decode(appxpkg_xml_find(attrs, count, "Hash"),
@@ -494,16 +510,17 @@ DWORD appxpkg_read_table(const struct package *pkg, ULONGLONG max_file_size, str
     if (pkg->block_map < 0 || pkg->manifest < 0) return APPXPKG_E_CONTAINER;
     map = &pkg->entries[pkg->block_map];
     target = pkg->manifest;
-    if (map->usize > MAX_BLOCK_MAP_SIZE) return APPXPKG_E_BLOCK_MAP;
+    if (map->usize > pkg->limits.max_block_map_size) return APPXPKG_E_BLOCK_MAP;
 
     memset(&t, 0, sizeof(t));
     t.max_file_size = min(max_file_size, APPXPKG_MAX_FILE_SIZE);
+    t.max_table_size = pkg->limits.max_table_size;
     t.m.target = &pkg->entries[target];
     t.m.target_name = manifest_name;
     t.m.blocks_expected = (DWORD)((t.m.target->usize + BLOCK_SIZE - 1) / BLOCK_SIZE);
     buf.cap = (DWORD)map->usize;
     if (!(buf.data = malloc(buf.cap ? buf.cap : 1))) return APPXPKG_E_NO_MEMORY;
-    if (!appxpkg_read_part(pkg, map, MAX_BLOCK_MAP_SIZE, appxpkg_buffer_sink, &buf) || buf.len != buf.cap ||
+    if (!appxpkg_read_part(pkg, map, pkg->limits.max_block_map_size, appxpkg_buffer_sink, &buf) || buf.len != buf.cap ||
         memchr(buf.data, 0, buf.len))
         status = APPXPKG_E_BLOCK_MAP;
     else if (!appxpkg_walk_block_map(&handler, &t, (char *)buf.data, buf.len))
@@ -1235,10 +1252,10 @@ DWORD appxpkg_read_manifest(const struct package *pkg, const struct appxpkg_tabl
     memset(manifest, 0, sizeof(*manifest));
     if (pkg->manifest < 0 || pkg->bundle_manifest >= 0) return APPXPKG_E_CONTAINER;
     e = &pkg->entries[pkg->manifest];
-    if (e->usize > APPXPKG_MAX_MANIFEST_SIZE) return APPXPKG_E_MANIFEST_XML;
+    if (e->usize > pkg->limits.max_manifest_size) return APPXPKG_E_MANIFEST_XML;
     buf.cap = (DWORD)e->usize;
     if (!(buf.data = malloc(buf.cap ? buf.cap : 1))) return APPXPKG_E_NO_MEMORY;
-    if (!appxpkg_read_part(pkg, e, APPXPKG_MAX_MANIFEST_SIZE, appxpkg_buffer_sink, &buf) || buf.len != buf.cap)
+    if (!appxpkg_read_part(pkg, e, pkg->limits.max_manifest_size, appxpkg_buffer_sink, &buf) || buf.len != buf.cap)
     {
         free(buf.data);
         return GetLastError() == ERROR_OUTOFMEMORY ? APPXPKG_E_NO_MEMORY : APPXPKG_E_CONTAINER;
