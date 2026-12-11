@@ -465,6 +465,8 @@ static RPC_STATUS process_alter_context_packet(RpcConnection *conn, RpcPktBindHd
         return RPC_S_OUT_OF_RESOURCES;
     }
     response->common.ptype = PKT_ALTER_CONTEXT_RESP;
+    /* the answer carries the call id of the alter_context, as a bind_ack carries the bind's */
+    response->common.call_id = hdr->common.call_id;
     status = RPCRT4_SendWithAuth(conn, response, NULL, 0, auth_data_out, auth_length_out);
     free(response);
     free(auth_data_out);
