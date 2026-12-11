@@ -338,8 +338,18 @@ static void test_other_security(struct transport *t)
     else
     {
         /* an unauthenticated caller does not get the connection of an authenticated one (the callback runs for
-         * every call of the caller that is not, so the count is of no use: only the calls are checked) */
-        calls_with(t, 0, NULL, "no security");
+         * every call of the caller that is not, so the count is of no use: only the calls are checked). Over TCP
+         * the interface (no RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH) refuses such a caller, as Windows 10 does. */
+        if (!strcmp(t->protseq, "ncacn_ip_tcp"))
+        {
+            RPC_BINDING_HANDLE binding = new_handle(t, 0, NULL);
+            int result;
+
+            ok_eq_hex(do_call(binding, &result), RPC_S_ACCESS_DENIED);
+            RpcBindingFree(&binding);
+        }
+        else
+            calls_with(t, 0, NULL, "no security");
         n = calls_with(t, RPC_C_AUTHN_LEVEL_CONNECT, NULL, "NTLM default, connect after no security");
         ok_eq_long(n, 0);
     }
