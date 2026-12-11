@@ -35,6 +35,23 @@ static DWORD runner(struct appx_operation *operation, DWORD *extended)
     return ERROR_SUCCESS;
 }
 
+/* a caller that waits a minute for an operation while the queue stops */
+struct waiter
+{
+    const struct appx_caller *Caller;
+    const GUID *Id;
+    DWORD Error;
+};
+
+static DWORD WINAPI WaitThread(PVOID Param)
+{
+    struct waiter *W = Param;
+    struct appx_status Status;
+
+    W->Error = appx_queue_wait(W->Caller, W->Id, 60000, &Status);
+    return 0;
+}
+
 static struct appx_caller MakeCaller(HANDLE Token)
 {
     struct appx_caller Caller;
@@ -154,12 +171,43 @@ START_TEST(AppxQueue)
         FreeSid(Admins);
     }
 
-    /* stopping with work in the queue: what waits ends canceled, what runs is asked to stop */
+    /* Begin and Cancel in a loop (any user can): every Begin is taken, and what the queue holds for the user stays bounded,
+     * the oldest results going first */
+    {
+        DWORD Taken = 0;
+
+        for (i = 0; i < 100; i++)
+        {
+            Error = appx_queue_begin(&A, APPXSVC_OP_ADD, 0, L"x", &Id, &Extended);
+            if (Error != ERROR_SUCCESS) continue;
+            Taken++;
+            appx_queue_cancel(&A, &Id);
+            appx_queue_wait(&A, &Id, 20000, &Status);
+        }
+        ok(Taken == 100, "%lu of 100 taken\n", Taken);
+        ok(appx_queue_held(&A) <= APPX_MAX_KEPT_PER_USER + APPX_MAX_PENDING_PER_USER, "the queue holds %lu operations of the user\n",
+           appx_queue_held(&A));
+    }
+
+    /* stopping with work in the queue: what waits ends canceled, what runs is asked to stop, and a caller waiting for an
+     * operation returns at once instead of holding it while it is freed */
     ResetEvent(g_gate);
     for (i = 0; i < 3; i++)
         appx_queue_begin(&A, APPXSVC_OP_ADD, 0, L"x", &Ids[i], &Extended);
     Sleep(100);
-    appx_queue_stop();
+    {
+        struct waiter W = { &A, &Ids[0] };
+        HANDLE Thread = CreateThread(NULL, 0, WaitThread, &W, 0, NULL);
+        DWORD Start;
+
+        Sleep(200);
+        Start = GetTickCount();
+        appx_queue_stop();
+        ok(GetTickCount() - Start < 10000, "stop took %lu ms\n", GetTickCount() - Start);
+        ok(Thread && WaitForSingleObject(Thread, 10000) == WAIT_OBJECT_0, "the waiting caller did not return\n");
+        ok(W.Error == ERROR_SUCCESS, "the waiting caller: %lu\n", W.Error);
+        if (Thread) CloseHandle(Thread);
+    }
     ok(1, "stopped\n");
     appx_caller_free(&A);
     CloseHandle(g_gate);

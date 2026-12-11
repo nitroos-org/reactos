@@ -32,6 +32,7 @@ BOOL appx_caller_may(const struct appx_caller *caller, DWORD kind);
 /* ---- the queue ---- */
 
 #define APPX_MAX_PENDING_PER_USER   4       /* one running and three queued */
+#define APPX_MAX_KEPT_PER_USER      16      /* ended operations whose result is kept; the oldest goes first */
 #define APPX_RESULT_KEEP_MS         (10 * 60 * 1000)
 
 struct appx_operation;
@@ -53,7 +54,13 @@ void appx_operation_progress(struct appx_operation *operation, DWORD percent);
 BOOL appx_operation_canceled(const struct appx_operation *operation);
 
 DWORD appx_queue_start(appx_runner runner);
+/* Stops taking calls: queued operations end canceled, the running one is asked to stop, every Wait returns at once and
+ * later calls get ERROR_SERVICE_NOT_ACTIVE. Nothing is freed; the service then waits for its RPC calls to end. */
+void appx_queue_quiesce(void);
+/* appx_queue_quiesce, then waits for the runner and frees everything */
 void appx_queue_stop(void);
+/* the number of operations of the caller's user that the queue holds, running, queued or ended (the tests ask) */
+DWORD appx_queue_held(const struct appx_caller *caller);
 /* queues an operation; the queue keeps a copy of CALLER and TARGET */
 DWORD appx_queue_begin(const struct appx_caller *caller, DWORD kind, DWORD options, const WCHAR *target, GUID *id,
                        DWORD *extended);
@@ -78,8 +85,10 @@ DWORD appx_journal_begin(const WCHAR *root, const GUID *id, DWORD kind, const WC
 DWORD appx_journal_step(const WCHAR *root, const GUID *id, DWORD step);
 DWORD appx_journal_end(const WCHAR *root, const GUID *id);
 /* Calls HANDLER once for every journal entry that is still there (an operation that did not end), then deletes the entry
- * if HANDLER returns TRUE. */
-typedef BOOL (*appx_journal_handler)(void *context, const GUID *id, DWORD kind, DWORD step, const WCHAR *target);
+ * if HANDLER returns TRUE. TARGET and USER_SID are whole ("" when missing). KIND is 0 for an entry a crash cut before it
+ * was complete (a value missing): nothing of that operation was done, as the entry is flushed before the first effect. */
+typedef BOOL (*appx_journal_handler)(void *context, const GUID *id, DWORD kind, DWORD step, const WCHAR *target,
+                                     const WCHAR *user_sid);
 DWORD appx_journal_recover(const WCHAR *root, appx_journal_handler handler, void *context);
 
 #endif

@@ -73,12 +73,33 @@ static DWORD g_recovered;
 static GUID g_recovered_ids[8];
 static BOOL g_recover_answer;
 
-static BOOL recover(void *context, const GUID *id, DWORD kind, DWORD step, const WCHAR *target)
+static BOOL recover(void *context, const GUID *id, DWORD kind, DWORD step, const WCHAR *target, const WCHAR *user_sid)
 {
     if (g_recovered < 8) g_recovered_ids[g_recovered] = *id;
     g_recovered++;
     ok(kind == 4 && step == 2 && !wcscmp(target, L"Family_x"), "entry: kind %lu step %lu target %ls\n", kind, step, target);
+    ok(!wcscmp(user_sid, L"S-1-5-21-1-2-3-1000"), "entry: user %ls\n", user_sid);
     return g_recover_answer;
+}
+
+/* the entries of the second recovery: a long target, and one a crash cut short */
+static WCHAR g_long_target[20001];
+static DWORD g_seen_long, g_seen_cut;
+
+static BOOL recover2(void *context, const GUID *id, DWORD kind, DWORD step, const WCHAR *target, const WCHAR *user_sid)
+{
+    if (id->Data1 == 0x55555555)
+    {
+        g_seen_long++;
+        ok(kind == 1 && !wcscmp(target, g_long_target) && !wcscmp(user_sid, L"S-1-5-21-1-2-3-1000"),
+           "long entry: kind %lu, target of %Iu units, user %ls\n", kind, wcslen(target), user_sid);
+    }
+    else
+    {
+        g_seen_cut++;
+        ok(kind == 0 && !target[0] && !user_sid[0], "cut entry: kind %lu target %ls user %ls\n", kind, target, user_sid);
+    }
+    return TRUE;
 }
 
 START_TEST(AppxStore)
@@ -160,6 +181,26 @@ START_TEST(AppxStore)
     ok(RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &key) == ERROR_SUCCESS, "the strange name was removed\n");
     RegCloseKey(key);
     RegDeleteKeyW(HKEY_LOCAL_MACHINE, path);
+
+    /* recovery gets a target of any length whole, and the user; an entry a crash cut before its values were written
+     * comes as kind 0 */
+    {
+        GUID id3 = { 0x55555555, 1, 2, { 3, 4, 5, 6, 7, 8, 9, 10 } };
+        DWORD i, step = 1;
+
+        for (i = 0; i < _countof(g_long_target) - 1; i++) g_long_target[i] = L'a' + (WCHAR)(i % 26);
+        ok(appx_journal_begin(g_root, &id3, 1, g_long_target, L"S-1-5-21-1-2-3-1000") == ERROR_SUCCESS, "journal begin, long target\n");
+        _snwprintf(path, _countof(path), L"%ls\\Journal\\{66666666-0001-0002-0304-05060708090A}", g_root);
+        error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
+        ok(error == ERROR_SUCCESS, "create a cut entry: %lu\n", error);
+        if (!error)
+        {
+            RegSetValueExW(key, L"Step", 0, REG_DWORD, (BYTE *)&step, sizeof(step));
+            RegCloseKey(key);
+        }
+        error = appx_journal_recover(g_root, recover2, NULL);
+        ok(error == ERROR_SUCCESS && g_seen_long == 1 && g_seen_cut == 1, "recover: %lu, long %lu, cut %lu\n", error, g_seen_long, g_seen_cut);
+    }
 
     /* a version this service does not know: refused, nothing changed */
     error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, g_root, 0, KEY_SET_VALUE, &key);

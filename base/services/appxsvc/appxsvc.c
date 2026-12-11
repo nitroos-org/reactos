@@ -63,7 +63,7 @@ static DWORD run_operation(struct appx_operation *operation, DWORD *extended)
 
 /* An operation that was still in the journal when the service started did not end: nothing was written yet by this
  * step, so there is nothing to undo; later steps undo or finish by the recorded step. */
-static BOOL recover_entry(void *context, const GUID *id, DWORD kind, DWORD step, const WCHAR *target)
+static BOOL recover_entry(void *context, const GUID *id, DWORD kind, DWORD step, const WCHAR *target, const WCHAR *user_sid)
 {
     return TRUE;
 }
@@ -144,7 +144,10 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
 fail:
     SetEvent(g_stop_event);
     if (listening) RpcMgmtStopServerListening(NULL);
-    if (registered) RpcServerUnregisterIf(NULL, NULL, FALSE);
+    /* the calls still in the service (a Wait holds an operation for up to a minute) end before anything is freed:
+     * the queue makes them return at once, then the interface goes once they have */
+    if (queue) appx_queue_quiesce();
+    if (registered) RpcServerUnregisterIf(NULL, NULL, TRUE);
     if (queue) appx_queue_stop();
     if (idle) { WaitForSingleObject(idle, 5000); CloseHandle(idle); }
     CloseHandle(g_stop_event);
@@ -155,6 +158,9 @@ int wmain(int argc, WCHAR **argv)
 {
     SERVICE_TABLE_ENTRYW table[] = { { g_service_name, service_main }, { NULL, NULL } };
 
+    /* no error box for us or for the package worker, which inherits this: a worker that cannot start ends at once and
+     * is reported, instead of waiting in a box nobody sees until the idle deadline */
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     StartServiceCtrlDispatcherW(table);
     return 0;
 }

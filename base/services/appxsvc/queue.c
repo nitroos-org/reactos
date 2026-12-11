@@ -29,6 +29,7 @@ struct appx_operation
 static CRITICAL_SECTION g_lock;
 static struct appx_operation *g_first, *g_last;
 static HANDLE g_wake, g_thread;
+static HANDLE g_quit;           /* manual reset: set when the queue stops; every wait ends then */
 static BOOL g_started, g_stopping;
 static appx_runner g_runner;
 
@@ -151,26 +152,35 @@ DWORD appx_queue_start(appx_runner runner)
     g_first = g_last = NULL;
     g_wake = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!g_wake) return GetLastError();
-    g_thread = CreateThread(NULL, 0, worker, NULL, 0, NULL);
-    if (!g_thread)
+    g_quit = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!g_quit)
     {
         DWORD error = GetLastError();
 
         CloseHandle(g_wake);
         return error;
     }
+    g_thread = CreateThread(NULL, 0, worker, NULL, 0, NULL);
+    if (!g_thread)
+    {
+        DWORD error = GetLastError();
+
+        CloseHandle(g_wake);
+        CloseHandle(g_quit);
+        return error;
+    }
     g_started = TRUE;
     return ERROR_SUCCESS;
 }
 
-void appx_queue_stop(void)
+void appx_queue_quiesce(void)
 {
-    struct appx_operation *op, *next;
+    struct appx_operation *op;
 
     if (!g_started) return;
     EnterCriticalSection(&g_lock);
     g_stopping = TRUE;
-    /* what is queued ends canceled; what runs is asked to stop */
+    /* what is queued ends canceled; what runs is asked to stop; every Wait returns */
     for (op = g_first; op; op = op->next)
     {
         op->cancel = TRUE;
@@ -182,11 +192,32 @@ void appx_queue_stop(void)
             SetEvent(op->done);
         }
     }
+    SetEvent(g_quit);
     SetEvent(g_wake);
     LeaveCriticalSection(&g_lock);
+}
+
+void appx_queue_stop(void)
+{
+    struct appx_operation *op, *next;
+    DWORD i, waiters;
+
+    if (!g_started) return;
+    appx_queue_quiesce();
     WaitForSingleObject(g_thread, INFINITE);
     CloseHandle(g_thread);
     CloseHandle(g_wake);
+    /* a caller still inside appx_queue_wait holds an operation: it returns at once now (g_quit), and nothing is freed
+     * under it. The service waits for its RPC calls before it gets here; this covers callers in the same process. */
+    for (i = 0; i < 700; i++)
+    {
+        EnterCriticalSection(&g_lock);
+        for (waiters = 0, op = g_first; op; op = op->next) waiters += op->waiters;
+        LeaveCriticalSection(&g_lock);
+        if (!waiters) break;
+        Sleep(100);
+    }
+    CloseHandle(g_quit);
     for (op = g_first; op; op = next)
     {
         next = op->next;
@@ -201,7 +232,7 @@ DWORD appx_queue_begin(const struct appx_caller *caller, DWORD kind, DWORD optio
                        DWORD *extended)
 {
     struct appx_operation *op, *other;
-    DWORD pending = 0, length, size;
+    DWORD pending = 0, kept = 0, length, size;
 
     *extended = 0;
     memset(id, 0, sizeof(*id));
@@ -234,8 +265,28 @@ DWORD appx_queue_begin(const struct appx_caller *caller, DWORD kind, DWORD optio
     EnterCriticalSection(&g_lock);
     if (g_stopping) { LeaveCriticalSection(&g_lock); free_operation(op); return ERROR_SERVICE_NOT_ACTIVE; }
     for (other = g_first; other; other = other->next)
-        if (!is_ended(other) && EqualSid(other->caller.user, caller->user)) pending++;
-    if (pending >= APPX_MAX_PENDING_PER_USER)
+        if (EqualSid(other->caller.user, caller->user))
+        {
+            if (!is_ended(other)) pending++;
+            else kept++;
+        }
+    /* the results a user keeps are bounded too: else Begin and Cancel in a loop would pile up operations (a copy of the
+     * caller's token, an event, up to 64 KB of target each) for ten minutes. The oldest result nobody waits for goes. */
+    while (kept >= APPX_MAX_KEPT_PER_USER)
+    {
+        struct appx_operation **link;
+
+        for (link = &g_first; *link; link = &(*link)->next)
+            if (is_ended(*link) && !(*link)->waiters && EqualSid((*link)->caller.user, caller->user)) break;
+        if (!*link) break;
+        other = *link;
+        *link = other->next;
+        free_operation(other);
+        kept--;
+        g_last = NULL;
+        for (other = g_first; other; other = other->next) g_last = other;
+    }
+    if (pending >= APPX_MAX_PENDING_PER_USER || kept >= APPX_MAX_KEPT_PER_USER)
     {
         LeaveCriticalSection(&g_lock);
         free_operation(op);
@@ -255,14 +306,19 @@ DWORD appx_queue_wait(const struct appx_caller *caller, const GUID *id, DWORD ti
     struct appx_operation *op;
     HANDLE done;
 
+    HANDLE waits[2];
+
     EnterCriticalSection(&g_lock);
+    if (g_stopping) { LeaveCriticalSection(&g_lock); return ERROR_SERVICE_NOT_ACTIVE; }
     op = find(caller, id);
     if (!op) { LeaveCriticalSection(&g_lock); return ERROR_NOT_FOUND; }
     op->waiters++;
     done = op->done;
     LeaveCriticalSection(&g_lock);
 
-    WaitForSingleObject(done, timeout_ms);
+    waits[0] = done;
+    waits[1] = g_quit;
+    WaitForMultipleObjects(2, waits, FALSE, timeout_ms);
 
     EnterCriticalSection(&g_lock);
     *status = op->status;
@@ -276,6 +332,7 @@ DWORD appx_queue_cancel(const struct appx_caller *caller, const GUID *id)
     struct appx_operation *op;
 
     EnterCriticalSection(&g_lock);
+    if (g_stopping) { LeaveCriticalSection(&g_lock); return ERROR_SERVICE_NOT_ACTIVE; }
     op = find(caller, id);
     if (!op) { LeaveCriticalSection(&g_lock); return ERROR_NOT_FOUND; }
     if (!is_ended(op))
@@ -291,6 +348,18 @@ DWORD appx_queue_cancel(const struct appx_caller *caller, const GUID *id)
     }
     LeaveCriticalSection(&g_lock);
     return ERROR_SUCCESS;
+}
+
+DWORD appx_queue_held(const struct appx_caller *caller)
+{
+    struct appx_operation *op;
+    DWORD held = 0;
+
+    EnterCriticalSection(&g_lock);
+    for (op = g_first; op; op = op->next)
+        if (EqualSid(op->caller.user, caller->user)) held++;
+    LeaveCriticalSection(&g_lock);
+    return held;
 }
 
 DWORD appx_queue_pending(void)

@@ -235,9 +235,28 @@ static BOOL parse_guid(const WCHAR *name, GUID *id)
     return TRUE;
 }
 
+/* a REG_SZ value of a journal entry, whole (a target may have 32767 units), NUL-terminated; "" when it is missing, of
+ * another type or too long; NULL only when there is no memory */
+static WCHAR *read_string(HKEY key, PCWSTR name)
+{
+    DWORD size = 0, type, got;
+    WCHAR *s;
+
+    if (RegQueryValueExW(key, name, NULL, &type, NULL, &size) != ERROR_SUCCESS || type != REG_SZ ||
+        size > (32768 + 1) * sizeof(WCHAR))
+        size = 0;
+    s = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + sizeof(WCHAR));
+    if (!s || !size) return s;
+    got = size;
+    if (RegQueryValueExW(key, name, NULL, &type, (BYTE *)s, &got) != ERROR_SUCCESS || type != REG_SZ || got > size)
+        got = 0;
+    s[got / sizeof(WCHAR)] = 0;
+    return s;
+}
+
 DWORD appx_journal_recover(const WCHAR *root, appx_journal_handler handler, void *context)
 {
-    WCHAR path[512], name[64], target[512];
+    WCHAR path[512], name[64], *target, *user;
     HKEY journal, entry;
     DWORD error, index = 0, length;
 
@@ -257,18 +276,29 @@ DWORD appx_journal_recover(const WCHAR *root, appx_journal_handler handler, void
         /* only names the service made are looked at; anything else stays where it is */
         if (!parse_guid(name, &id)) { index++; continue; }
         if (RegOpenKeyExW(journal, name, 0, KEY_QUERY_VALUE, &entry) != ERROR_SUCCESS) { index++; continue; }
+        /* an entry cut by a crash between its creation and its flush has some values only: kind 0 then (nothing of
+         * the operation was done, the entry is flushed before the first effect) */
         size = sizeof(kind);
-        RegQueryValueExW(entry, L"Kind", NULL, &type, (BYTE *)&kind, &size);
+        if (RegQueryValueExW(entry, L"Kind", NULL, &type, (BYTE *)&kind, &size) != ERROR_SUCCESS || type != REG_DWORD) kind = 0;
         size = sizeof(step);
-        RegQueryValueExW(entry, L"Step", NULL, &type, (BYTE *)&step, &size);
-        size = sizeof(target) - sizeof(WCHAR);
-        memset(target, 0, sizeof(target));
-        if (RegQueryValueExW(entry, L"Target", NULL, &type, (BYTE *)target, &size) != ERROR_SUCCESS || type != REG_SZ) target[0] = 0;
+        if (RegQueryValueExW(entry, L"Step", NULL, &type, (BYTE *)&step, &size) != ERROR_SUCCESS || type != REG_DWORD) step = 0;
+        target = read_string(entry, L"Target");
+        user = read_string(entry, L"User");
         RegCloseKey(entry);
-        if (handler(context, &id, kind, step, target))
+        if (!target || !user)
+        {
+            HeapFree(GetProcessHeap(), 0, target);
+            HeapFree(GetProcessHeap(), 0, user);
+            error = ERROR_OUTOFMEMORY;
+            break;
+        }
+        if (!target[0] || !user[0]) kind = 0;
+        if (handler(context, &id, kind, step, target, user))
             RegDeleteKeyW(journal, name);
         else
             index++;
+        HeapFree(GetProcessHeap(), 0, target);
+        HeapFree(GetProcessHeap(), 0, user);
     }
     RegCloseKey(journal);
     return error;
