@@ -2787,6 +2787,19 @@ mft_rec_already_initialized:
 
 		(*ni)->mrec = kmemdup(m, vol->mft_record_size, GFP_NOFS);
 		if (!(*ni)->mrec) {
+			/*
+			 * The record was marked in use above and the bit is given back below: the record goes
+			 * back to what it was, as when the extent record cannot be mapped, or it would be found
+			 * in use with a free bit by the next allocation (the volume is then marked for repair
+			 * and the bit stays set for a record that holds no file).
+			 */
+			if (forced_reserved_record) {
+				m->base_mft_record = 0;
+			} else {
+				m->flags &= cpu_to_le16(~le16_to_cpu(MFT_RECORD_IN_USE));
+				m->flags &= cpu_to_le16(~le16_to_cpu(MFT_RECORD_IS_DIRECTORY));
+			}
+			ntfs_mft_mark_dirty(folio);
 			folio_unlock(folio);
 			kunmap_local(m);
 			folio_put(folio);
