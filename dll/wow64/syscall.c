@@ -3491,6 +3491,40 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         UNICODE_STRING Name;
         return NtDeleteObjectAuditAlarm(String32OrRaw(&Name, a[0]), PTR32(a[1]), (BOOLEAN)(a[2] & 0xff));
     }
+    /* The three audit alarms of an object access: names are 32-bit UNICODE_STRINGs, the descriptor is converted as
+     * for NtAccessCheck, the PRIVILEGE_SET (two ULONGs and 12-byte LUID_AND_ATTRIBUTES entries) and the BOOLEAN
+     * output have the same layout in both ABIs, the handle id is a value */
+    case W64_NtOpenObjectAuditAlarm:
+    {
+        UNICODE_STRING Names[3];
+        PSECURITY_DESCRIPTOR volatile Sd = P(4);
+        /* a descriptor that cannot be read goes on as the raw address, like the names: the service answers
+         * to it as it does to a 64-bit caller */
+        _SEH2_TRY
+        {
+            Sd = Security32(&Descriptor, P(4));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Sd = P(4);
+        }
+        _SEH2_END;
+        return NtOpenObjectAuditAlarm(String32OrRaw(&Names[0], a[0]), PTR32(a[1]), String32OrRaw(&Names[1], a[2]),
+                                      String32OrRaw(&Names[2], a[3]), Sd, H(5), a[6], a[7],
+                                      P(8), (BOOLEAN)(a[9] & 0xff), (BOOLEAN)(a[10] & 0xff), P(11));
+    }
+    case W64_NtPrivilegedServiceAuditAlarm:
+    {
+        UNICODE_STRING Names[2];
+        return NtPrivilegedServiceAuditAlarm(String32OrRaw(&Names[0], a[0]), String32OrRaw(&Names[1], a[1]), H(2),
+                                             P(3), (BOOLEAN)(a[4] & 0xff));
+    }
+    case W64_NtPrivilegeObjectAuditAlarm:
+    {
+        UNICODE_STRING Name;
+        return NtPrivilegeObjectAuditAlarm(String32OrRaw(&Name, a[0]), PTR32(a[1]), H(2), a[3], P(4),
+                                           (BOOLEAN)(a[5] & 0xff));
+    }
     case W64_NtQueryAttributesFile:
         FILEATTR(0); return NtQueryAttributesFile(OA(0), P(1));
     case W64_NtQueryFullAttributesFile:
