@@ -9,6 +9,7 @@
 KMT_TESTFUNC Test_KeSystemCall32;
 KMT_TESTFUNC Test_KeProfile;
 KMT_TESTFUNC Test_KeApcLost;
+KMT_TESTFUNC Test_KeDetachStress;
 KMT_TESTFUNC Test_KeTrapFrame;
 
 KMT_TESTFUNC Test_CcCopyRead;
@@ -113,6 +114,7 @@ const KMT_TEST TestList[] =
     { "KeApcLost",                    Test_KeApcLost },
     { "KeTrapFrame",                  Test_KeTrapFrame },
     { "KeProfile",                    Test_KeProfile },
+    { "-KeDetachStress",              Test_KeDetachStress },
     { "KeSystemCall32",               Test_KeSystemCall32 },
     { "MmContiguousStandby",          Test_MmContiguousStandby },
     { "MmMapLockedPagesProcessExit",  Test_MmMapLockedPagesProcessExit },

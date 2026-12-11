@@ -128,6 +128,8 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ke/KeApc.c
     ntos_ke/KeApcDelivery.c
     ntos_ke/KeBugCheckCallback.c
+    ntos_ke/KeDetachApc.c
+    ntos_ke/KeDetachStress.c
     ntos_ke/KeDelayExecution.c
     ntos_ke/KeWaitApcTimeout.c
     ntos_ke/KeDbgPrintIrql.c
@@ -287,6 +289,7 @@ list(APPEND KMTEST_SOURCE
     ntos_ke/KeSystemCall32_user.c
     ntos_ke/KeProfile_user.c
     ntos_ke/KeApcLost/KeApcLost_user.c
+    ntos_ke/KeDetachStress_user.c
     ntos_ke/KeTrapFrame/KeTrapFrame_user.c
     ntos_mm/MmMapLockedPagesSpecifyCache_user.c
     ntos_mm/MmContiguousStandby_user.c

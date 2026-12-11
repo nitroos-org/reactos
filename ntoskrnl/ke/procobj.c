@@ -806,8 +806,18 @@ KeUnstackDetachProcess(IN PRKAPC_STATE ApcState)
         /* Check if a kernel APC is pending */
         if (Thread->ApcState.KernelApcPending)
         {
-            /* Check if kernel APC should be delivered */
-            if (!(Thread->KernelApcDisable) && (ApcLock.OldIrql <= APC_LEVEL))
+            /*
+             * Check if kernel APC should be delivered: a critical region holds back normal kernel
+             * APCs only, special ones (I/O completion) still run, so only a guarded region keeps them.
+             * Special APCs are queued ahead of normal ones: in a critical region, look at the first.
+             * Releasing the lock delivers it only if that goes below APC_LEVEL: a caller at APC_LEVEL
+             * would wait here forever, so it gets the stop below instead.
+             */
+            if (!(Thread->SpecialApcDisable) && (ApcLock.OldIrql == PASSIVE_LEVEL) &&
+                (!(Thread->KernelApcDisable) ||
+                 (!IsListEmpty(&Thread->ApcState.ApcListHead[KernelMode]) &&
+                  !CONTAINING_RECORD(Thread->ApcState.ApcListHead[KernelMode].Flink,
+                                     KAPC, ApcListEntry)->NormalRoutine)))
             {
                 /* Release the APC lock so that the APC can be delivered */
                 KiReleaseApcLock(&ApcLock);
