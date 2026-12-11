@@ -1487,7 +1487,7 @@ START_TEST(HttpHeadersRead)
     HRESULT hr, err = S_OK;
     HSTRING text;
     DWORD start;
-    INT32 code = 0;
+    HttpStatusCode code = 0;
 
     if (!start_server()) return;
     client = new_client();
