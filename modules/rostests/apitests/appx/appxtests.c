@@ -1,0 +1,779 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     MSIX deployment acceptance tests: measured Windows 10 22H2 rows of the PackageManager
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * Every check names its measurement row (P00b ... P27) and expects what Windows gave, per caller class:
+ * "standard user" is a throw-away local account (the call runs in a second process of this program, logged
+ * on with CreateProcessWithLogonW), "elevated" is the test process itself. Where the project decided to be
+ * stricter than Windows the line says OUR RULE and names the decision. Rows that were not measured are
+ * skipped with their id (VERIFY ON ORACLE).
+ *
+ * Packages, certificates and keys are built and removed at run time; nothing is stored in the tree and the
+ * network is not used. A failing run cleans up in every path (AppxCleanup, also from atexit and an
+ * unhandled exception).
+ */
+
+#include "appxlib.h"
+
+/* The result codes of the measured rows */
+#define E_UNTRUSTED_ROOT      0x800B0109
+#define E_NOT_SIGNED          0x800B0100
+#define E_BAD_EKU             0x800B0110
+#define E_POLICY_STD          0x80073D19
+#define E_POLICY_ADM          0x80073CFF
+#define E_ACCESSDENIED_       0x80070005
+#define E_BLOCKMAP_HASH_ADM   0x80080207
+#define E_ARCH_ADM            0x80073D10
+#define E_DOWNGRADE_ADM       0x80073D06
+#define E_SAMEID_ADM          0x80073CFB
+#define E_MINVER              0x80080204
+#define E_MISSING_DEP_ADM     0x80073CF3
+#define E_CANCELED            0x80073CF8
+#define E_CORRUPT_ZIP         0x80073CF0
+
+static LONG g_hooked;
+
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep)
+{
+    AppxCleanup();
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void at_exit(void) { AppxCleanup(); }
+
+static BOOL setup(BOOL users, BOOL trusted)
+{
+    if (!g_hooked)
+    {
+        g_hooked = 1;
+        atexit(at_exit);
+        SetUnhandledExceptionFilter(crash_filter);
+    }
+    if (!AppxInit()) { ok(0, "AppxInit: no WinRT (combase) or no work directory\n"); return FALSE; }
+    if (!AppxCreateCert(0)) { ok(0, "creating the test certificate failed: %lu\n", GetLastError()); return FALSE; }
+    if (users && !AppxCreateUsers()) { ok(0, "creating the two standard users failed\n"); return FALSE; }
+    if (trusted && !AppxTrust(0, L"Root")) { ok(0, "adding the test certificate to LocalMachine\\Root failed: %lu\n", GetLastError()); return FALSE; }
+    return TRUE;
+}
+
+typedef struct { WCHAR path[MAX_PATH]; WCHAR full[200]; WCHAR fam[200]; } PKG;
+
+static int g_tag;
+
+static PKGSPEC base_spec(void)
+{
+    PKGSPEC s;
+    memset(&s, 0, sizeof(s));
+    s.sign = 1;
+    s.ext = T1_EXT;
+    s.tag = ++g_tag;
+    return s;
+}
+
+static BOOL build(PKG *p, const PKGSPEC *s)
+{
+    BOOL r = AppxBuild(s, p->path, p->full, p->fam);
+    ok(r, "building the package failed (signing: 0x%08lx)\n", (ULONG)AppxLastSignResult());
+    return r;
+}
+
+static DEPLOY add(CALLER who, const PKG *p)
+{
+    DEPLOY d;
+    AppxDeploy(who, OP_ADD, p->path, 0, 0, &d);
+    return d;
+}
+
+static void purge(const PKG *p) { AppxPurge(p->full, p->fam); }
+
+/* registration for the provisioning user follows the call by a moment */
+static BOOL registered_soon(CALLER who, const WCHAR *fam)
+{
+    int i;
+    for (i = 0; i < 30; i++)
+    {
+        if (AppxRegistered(who, fam)) return TRUE;
+        Sleep(500);
+    }
+    return FALSE;
+}
+
+#define CALLER_NAME(w) ((w) == CALLER_ADMIN ? "elevated" : "standard user")
+
+/* Install under one caller and compare the code; registered for that caller afterwards when it completed */
+static void expect_add(const char *row, CALLER who, const PKG *p, HRESULT expected)
+{
+    DEPLOY d = add(who, p);
+    EXPECT_CODE(row, who, d, expected);
+    if (expected == S_OK && d.code == S_OK)
+        ok(AppxRegistered(who, p->fam), "%s %s: completed but the package is not registered for the caller\n", row, CALLER_NAME(who));
+}
+
+/* ---------------------------------------------------------------------------------------------- trust and policy */
+
+START_TEST(AppxTrust)
+{
+    PKG t1, unsigned1;
+    PKGSPEC s;
+    DEPLOY d;
+
+    if (!setup(TRUE, FALSE)) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+    s = base_spec(); s.sign = 0;
+    build(&unsigned1, &s);
+
+    /* P08b / S0: the certificate is in no store */
+    expect_add("P08b", CALLER_STD, &t1, E_UNTRUSTED_ROOT);
+    purge(&t1);
+    expect_add("P08b", CALLER_ADMIN, &t1, E_UNTRUSTED_ROOT);
+    purge(&t1);
+
+    /* P00b, P00c: certificate in LocalMachine\Root */
+    if (!AppxTrust(0, L"Root")) { ok(0, "adding to Root failed\n"); goto out; }
+    expect_add("P00b", CALLER_STD, &t1, S_OK);
+    purge(&t1);
+    expect_add("P00c", CALLER_ADMIN, &t1, S_OK);
+    purge(&t1);
+    skip("P00c limited administrator (medium integrity token): not run from this test, measured: completes\n");
+
+    /* P00g: only in LocalMachine\TrustedPeople, not in Root */
+    AppxUntrust(0);
+    if (AppxTrust(0, L"TrustedPeople"))
+    {
+        expect_add("P00g", CALLER_STD, &t1, S_OK);
+        purge(&t1);
+    }
+    else ok(0, "adding to TrustedPeople failed\n");
+    AppxUntrust(0);
+    AppxTrust(0, L"Root");
+
+    /* P00e1: Policies\Appx AllowAllTrustedApps = 0 */
+    AppxPolicy(FALSE, L"AllowAllTrustedApps", 0);
+    expect_add("P00e1", CALLER_STD, &t1, E_POLICY_STD);
+    purge(&t1);
+    expect_add("P00e1", CALLER_ADMIN, &t1, E_POLICY_ADM);
+    purge(&t1);
+    AppxPolicyReset();
+
+    /* P00e2: AppModelUnlock AllowAllTrustedApps = 0 only: no effect */
+    AppxPolicy(TRUE, L"AllowAllTrustedApps", 0);
+    expect_add("P00e2", CALLER_STD, &t1, S_OK);
+    purge(&t1);
+    expect_add("P00e2", CALLER_ADMIN, &t1, S_OK);
+    purge(&t1);
+    AppxPolicyReset();
+
+    /* P00e3: Policies = 1 and AppModelUnlock = 0: complete */
+    AppxPolicy(FALSE, L"AllowAllTrustedApps", 1);
+    AppxPolicy(TRUE, L"AllowAllTrustedApps", 0);
+    expect_add("P00e3", CALLER_STD, &t1, S_OK);
+    purge(&t1);
+    expect_add("P00e3", CALLER_ADMIN, &t1, S_OK);
+    purge(&t1);
+    AppxPolicyReset();
+
+    /* P00e4: Policies = 0 and AppModelUnlock = 1: refused */
+    AppxPolicy(FALSE, L"AllowAllTrustedApps", 0);
+    AppxPolicy(TRUE, L"AllowAllTrustedApps", 1);
+    expect_add("P00e4", CALLER_STD, &t1, E_POLICY_STD);
+    purge(&t1);
+    expect_add("P00e4", CALLER_ADMIN, &t1, E_POLICY_ADM);
+    purge(&t1);
+    AppxPolicyReset();
+
+    /* P00f: BlockNonAdminUserInstall = 1 */
+    AppxPolicy(FALSE, L"BlockNonAdminUserInstall", 1);
+    expect_add("P00f", CALLER_STD, &t1, E_ACCESSDENIED_);
+    purge(&t1);
+    expect_add("P00f", CALLER_ADMIN, &t1, S_OK);
+    purge(&t1);
+    AppxPolicyReset();
+
+    /* P00d: certificate only in the current user's Root store: needs a confirmation dialog */
+    skip("P00d (certificate only in CurrentUser\\Root, standard user): not measured, VERIFY ON ORACLE\n");
+
+    /* P00h: unsigned package with AllowDevelopmentWithoutDevLicense = 1 and no trust: still not signed */
+    AppxPolicy(TRUE, L"AllowDevelopmentWithoutDevLicense", 1);
+    expect_add("P00h", CALLER_ADMIN, &unsigned1, E_NOT_SIGNED);
+    purge(&unsigned1);
+    expect_add("P00h", CALLER_STD, &unsigned1, E_NOT_SIGNED);
+    purge(&unsigned1);
+    AppxPolicyReset();
+    (void)d;
+out:
+    AppxCleanup();
+}
+
+/* ---------------------------------------------------------------------------------------------- package rules */
+
+static void std_adm(const char *row, const PKG *p, HRESULT std, HRESULT adm)
+{
+    expect_add(row, CALLER_STD, p, std);
+    purge(p);
+    if (adm == (HRESULT)-1) { skip("%s elevated: not measured, VERIFY ON ORACLE\n", row); return; }
+    expect_add(row, CALLER_ADMIN, p, adm);
+    purge(p);
+}
+
+static void long_name(char *zip, char *bm, int total)
+{
+    int n = total - 4, k = 0, j;
+    while (n > 0)
+    {
+        int seg = n > 200 ? 200 : n;
+        for (j = 0; j < seg; j++) zip[k++] = 'd';
+        n -= seg;
+        if (n > 0) { zip[k++] = '/'; n--; }
+    }
+    strcpy(zip + k, ".txt");
+    strcpy(bm, zip);
+    for (k = 0; bm[k]; k++) if (bm[k] == '/') bm[k] = '\\';
+}
+
+START_TEST(AppxPackageRules)
+{
+    PKG p, p2;
+    PKGSPEC s;
+    DEPLOY d;
+    int i;
+    char zip[600], bm[600];
+
+    if (!setup(TRUE, TRUE)) goto out;
+
+    /* P08 plain control and P02: the folder after an install */
+    s = base_spec();
+    if (!build(&p, &s)) goto out;
+    d = add(CALLER_STD, &p);
+    EXPECT_CODE("P08 control", CALLER_STD, d, S_OK);
+    if (d.code == S_OK)
+    {
+        static const WCHAR *names[] = {L"app.exe", L"AppxBlockMap.xml", L"AppxManifest.xml", L"AppxMetadata\\CodeIntegrity.cat",
+                                       L"AppxSignature.p7x", L"data\\a.txt", L"logo.png", L"microsoft.system.package.metadata"};
+        WCHAR dir[MAX_PATH], f[MAX_PATH];
+        AppxFolderPath(p.full, dir);
+        for (i = 0; i < 8; i++)
+        {
+            _snwprintf(f, MAX_PATH, L"%ls\\%ls", dir, names[i]);
+            ok(GetFileAttributesW(f) != INVALID_FILE_ATTRIBUTES, "P02: %ls is missing from the package folder\n", names[i]);
+        }
+        _snwprintf(f, MAX_PATH, L"%ls\\[Content_Types].xml", dir);
+        ok(GetFileAttributesW(f) == INVALID_FILE_ATTRIBUTES, "P02: [Content_Types].xml must not be in the package folder\n");
+    }
+    purge(&p);
+
+    /* P08a: unsigned */
+    s = base_spec(); s.sign = 0;
+    if (build(&p, &s)) std_adm("P08a", &p, E_NOT_SIGNED, E_NOT_SIGNED);
+
+    /* P08c: signed, then one payload byte changed (the zip CRC of that entry is stale). The R33 row (std 0x80073D19, elevated
+     * 0x80080207) came from a hand-edited file; the same change made on a package of this writer measured 0x80073CF0
+     * (ExtendedErrorCode 0x8007000D, invalid data) for both callers on Windows 10, so that is asserted. The wrong block hash
+     * with a consistent CRC is row P08d. */
+    s = base_spec(); s.tamper = 1;
+    if (build(&p, &s)) std_adm("P08c", &p, E_CORRUPT_ZIP, E_CORRUPT_ZIP);
+
+    /* P08d: signed over a block map with a wrong hash */
+    s = base_spec(); s.corruptBlock = 1;
+    if (build(&p, &s)) std_adm("P08d", &p, E_POLICY_STD, E_BLOCKMAP_HASH_ADM);
+
+    /* P08e: ProcessorArchitecture arm64 */
+    s = base_spec(); s.arch = "arm64";
+    if (build(&p, &s)) std_adm("P08e", &p, E_POLICY_STD, E_ARCH_ADM);
+
+    /* P08f: version 1.0.1.0 first, then 0.9.0.0 */
+    s = base_spec(); s.version = "1.0.1.0";
+    if (build(&p, &s))
+    {
+        s = base_spec(); s.version = "0.9.0.0";
+        if (build(&p2, &s))
+        {
+            expect_add("P08f v2", CALLER_STD, &p, S_OK);
+            expect_add("P08f v0", CALLER_STD, &p2, E_POLICY_STD);
+            purge(&p); purge(&p2);
+            expect_add("P08f v2", CALLER_ADMIN, &p, S_OK);
+            expect_add("P08f v0", CALLER_ADMIN, &p2, E_DOWNGRADE_ADM);
+            purge(&p); purge(&p2);
+        }
+    }
+
+    /* P08g: the same full name with another payload */
+    s = base_spec();
+    if (build(&p, &s))
+    {
+        s = base_spec(); s.payload = "y";
+        if (build(&p2, &s))
+        {
+            expect_add("P08g first", CALLER_STD, &p, S_OK);
+            expect_add("P08g b", CALLER_STD, &p2, E_POLICY_STD);
+            purge(&p); purge(&p2);
+            expect_add("P08g first", CALLER_ADMIN, &p, S_OK);
+            expect_add("P08g b", CALLER_ADMIN, &p2, E_SAMEID_ADM);
+            purge(&p); purge(&p2);
+        }
+    }
+
+    /* P08h: manifest publisher differs from the signer: the signer refuses to sign, no package exists */
+    skip("P08h (manifest publisher differs from the signer): SignerSignEx2 refuses (0x8007000B), cannot be built\n");
+
+    /* P08i: MinVersion 10.0.99999.0 */
+    s = base_spec(); s.deps = "<TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.99999.0\" MaxVersionTested=\"10.0.99999.0\"/>";
+    if (build(&p, &s)) std_adm("P08i", &p, E_MINVER, E_MINVER);
+
+    /* P08j: a dependency on a missing framework */
+    s = base_spec();
+    s.deps = "<TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.19041.0\"/>"
+             "<PackageDependency Name=\"Orm5.NoSuchFramework\" MinVersion=\"1.0.0.0\" Publisher=\"CN=Orm5Probe\"/>";
+    if (build(&p, &s)) std_adm("P08j", &p, E_POLICY_STD, E_MISSING_DEP_ADM);
+
+    /* P08k-t: the signer refuses these names/layouts/dates, only unsigned files exist */
+    skip("P08k..P08s (extra zip entry, block map entry missing, case/umlaut pairs, ..\\ names, separators, device names, trailing dot/space, colon, extension not in [Content_Types].xml): SignerSignEx2 refuses (0x800B0003), cannot be built signed\n");
+    skip("P08t (expired certificate): SignerSignEx2 refuses (0x800B0101), cannot be built\n");
+
+    /* P08u: certificate without the code-signing EKU, valid, in Root */
+    if (AppxCreateCert(1) && AppxTrust(1, L"Root"))
+    {
+        s = base_spec(); s.sign = 2; s.publisher = AppxCertSubject(1);
+        if (build(&p, &s))
+        {
+            expect_add("P08u", CALLER_STD, &p, E_BAD_EKU);
+            purge(&p);
+            skip("P08u elevated: not measured, VERIFY ON ORACLE\n");
+        }
+        AppxUntrust(1);
+    }
+    else ok(0, "creating or trusting the certificate without the code-signing EKU failed\n");
+
+    /* P08v: UWP style EntryPoint completes (standard user); packagedClassicApp without EntryPoint is refused */
+    s = base_spec(); s.entry = "Orm5.App"; s.ext = NULL; s.name = "Orm5.UwpStyle";
+    if (build(&p, &s)) { expect_add("P08v EntryPoint Orm5.App", CALLER_STD, &p, S_OK); purge(&p); }
+    skip("P08v EntryPoint Orm5.App elevated: not measured, VERIFY ON ORACLE\n");
+    s = base_spec(); s.entry = (const char *)1; s.ext = NULL; s.name = "Orm5.Classic";
+    s.appAttr = " uap10:RuntimeBehavior=\"packagedClassicApp\" uap10:TrustLevel=\"mediumIL\"";
+    if (build(&p, &s)) std_adm("P08v packagedClassicApp", &p, E_MINVER, E_MINVER);
+
+    /* P08w: reserved looking protocol names complete (standard user) */
+    {
+        static const char *protos[] = {"http", "ms-settings", "shell"};
+        static const char *names[] = {"Orm5.ProtoA", "Orm5.ProtoB", "Orm5.ProtoC"};
+        char ext[300];
+        for (i = 0; i < 3; i++)
+        {
+            sprintf(ext, "<uap:Extension Category=\"windows.protocol\"><uap:Protocol Name=\"%s\"/></uap:Extension>", protos[i]);
+            s = base_spec(); s.ext = ext; s.name = names[i];
+            if (build(&p, &s))
+            {
+                char row[32];
+                sprintf(row, "P08w %s", protos[i]);
+                expect_add(row, CALLER_STD, &p, S_OK);
+                purge(&p);
+            }
+        }
+    }
+    skip("P08w elevated: not measured, VERIFY ON ORACLE\n");
+
+    /* P22: long relative payload paths complete */
+    {
+        static const int lens[] = {259, 260, 400};
+        for (i = 0; i < 3; i++)
+        {
+            char row[32];
+            long_name(zip, bm, lens[i]);
+            s = base_spec(); s.extraName = zip; s.extraBlock = bm;
+            if (build(&p, &s))
+            {
+                sprintf(row, "P22 length %d", lens[i]);
+                expect_add(row, CALLER_STD, &p, S_OK);
+                purge(&p);
+            }
+        }
+        memset(zip, 'd', 251); strcpy(zip + 251, ".txt"); strcpy(bm, zip);
+        s = base_spec(); s.extraName = zip; s.extraBlock = bm;
+        if (build(&p, &s)) { expect_add("P22 255 character segment", CALLER_STD, &p, S_OK); purge(&p); }
+    }
+
+    /* P25: x86 on x64 and neutral complete */
+    s = base_spec(); s.arch = "x86";
+    if (build(&p, &s)) { expect_add("P25 x86", CALLER_STD, &p, S_OK); purge(&p); }
+    s = base_spec(); s.arch = "neutral";
+    if (build(&p, &s)) { expect_add("P25 neutral", CALLER_STD, &p, S_OK); purge(&p); }
+
+    /* Twice the same file completes both times (measured, no row id) */
+    s = base_spec();
+    if (build(&p, &s))
+    {
+        expect_add("P08 same file twice (1)", CALLER_STD, &p, S_OK);
+        expect_add("P08 same file twice (2)", CALLER_STD, &p, S_OK);
+        purge(&p);
+    }
+    (void)d;
+out:
+    AppxCleanup();
+}
+
+/* ---------------------------------------------------------------------------------------------- provisioning and the stricter rules */
+
+START_TEST(AppxProvision)
+{
+    PKG t1, svc, fw;
+    PKGSPEC s;
+    DEPLOY d;
+
+    if (!setup(TRUE, TRUE)) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+
+    /* P12: standard user */
+    AppxDeploy(CALLER_STD, OP_STAGE, t1.path, 0, 0, &d);
+    EXPECT_CODE("P12 stage", CALLER_STD, d, S_OK);
+    AppxDeploy(CALLER_STD, OP_PROVISION, t1.fam, 0, 0, &d);
+    EXPECT_CODE("P12 provision", CALLER_STD, d, E_ACCESSDENIED_);
+    AppxDeploy(CALLER_STD, OP_DEPROVISION, t1.fam, 0, 0, &d);
+    EXPECT_CODE("P12 deprovision", CALLER_STD, d, E_POLICY_STD);
+    purge(&t1);
+
+    /* P12: removal of the package of ANOTHER user.
+     * Windows completes the call (the other user's registration then shows "pending removal").
+     * OUR RULE (decision: stay stricter than Windows, a standard user cannot remove another user's package): refused,
+     * the other user's registration is untouched. */
+    expect_add("P12 setup (second user installs)", CALLER_STD2, &t1, S_OK);
+    AppxDeploy(CALLER_STD, OP_REMOVE, t1.full, 0, 0, &d);
+    ok(FAILED(d.code), "P12 OUR RULE: removing another user's package must be refused, code 0x%08lx\n", (ULONG)d.code);
+    ok(AppxRegistered(CALLER_STD2, t1.fam), "P12 OUR RULE: the other user's registration must stay\n");
+    AppxDeploy(CALLER_STD, OP_REMOVE_ALL, t1.full, 0x80000, 0, &d);
+    EXPECT_CODE("P12 remove for all users", CALLER_STD, d, E_POLICY_STD);
+    purge(&t1);
+
+    /* P27: elevated RemoveForAllUsers while two users have it registered and neither is logged on interactively */
+    expect_add("P27 setup", CALLER_STD, &t1, S_OK);
+    expect_add("P27 setup", CALLER_STD2, &t1, S_OK);
+    AppxDeploy(CALLER_ADMIN, OP_REMOVE_ALL, t1.full, 0x80000, 0, &d);
+    EXPECT_CODE("P27", CALLER_ADMIN, d, S_OK);
+    ok(!AppxRegistered(CALLER_STD2, t1.fam), "P27: the package is still registered for the second user\n");
+    ok(!AppxRegistered(CALLER_STD, t1.fam), "P27: the package is still registered for the first user\n");
+    ok(!AppxFolderExists(t1.full), "P27: the package folder is still there\n");
+    purge(&t1);
+
+    /* P11: stage and provision as the elevated user complete, the elevated user is registered at once, deprovision
+     * completes and the registration stays */
+    AppxDeploy(CALLER_ADMIN, OP_STAGE, t1.path, 0, 0, &d);
+    EXPECT_CODE("P11 stage", CALLER_ADMIN, d, S_OK);
+    AppxDeploy(CALLER_ADMIN, OP_PROVISION, t1.fam, 0, 0, &d);
+    EXPECT_CODE("P11 provision", CALLER_ADMIN, d, S_OK);
+    ok(registered_soon(CALLER_ADMIN, t1.fam), "P11: the provisioning user is not registered (waited 15 s)\n");
+    AppxDeploy(CALLER_ADMIN, OP_DEPROVISION, t1.fam, 0, 0, &d);
+    EXPECT_CODE("P11 deprovision", CALLER_ADMIN, d, S_OK);
+    ok(AppxRegistered(CALLER_ADMIN, t1.fam), "P11: the deprovision removed the existing registration\n");
+    purge(&t1);
+    skip("P11 registration of another user at an interactive logon, and the user-store root: not measured (needs an interactive logon), VERIFY ON ORACLE\n");
+
+    /* OUR RULE (decision: a package that declares a service or firewall rules needs an elevated caller):
+     * refused for a standard user. The elevated install of such a package completed on Windows only for a
+     * vendor package (P20), not for these synthetic ones: VERIFY ON ORACLE. */
+    s = base_spec(); s.name = "Orm5.Svc";
+    s.ext = "<desktop6:Extension Category=\"windows.service\" Executable=\"app.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+            "<desktop6:Service Name=\"Orm5ApitestSvc\" StartupType=\"manual\" StartAccount=\"localSystem\"/></desktop6:Extension>";
+    s.caps = "<rescap:Capability Name=\"runFullTrust\"/><rescap:Capability Name=\"packagedServices\"/><rescap:Capability Name=\"localSystemServices\"/>";
+    if (build(&svc, &s))
+    {
+        AppxDeploy(CALLER_STD, OP_ADD, svc.path, 0, 0, &d);
+        ok(FAILED(d.code), "OUR RULE: a windows.service package from a non-elevated caller must be refused, code 0x%08lx\n", (ULONG)d.code);
+        purge(&svc);
+    }
+    s = base_spec(); s.name = "Orm5.Fw";
+    s.pkgext = "<desktop2:Extension Category=\"windows.firewallRules\"><desktop2:FirewallRules Executable=\"app.exe\">"
+               "<desktop2:Rule Direction=\"out\" IPProtocol=\"TCP\" Profile=\"all\"/></desktop2:FirewallRules></desktop2:Extension>";
+    if (build(&fw, &s))
+    {
+        AppxDeploy(CALLER_STD, OP_ADD, fw.path, 0, 0, &d);
+        ok(FAILED(d.code), "OUR RULE: a firewall-rule package from a non-elevated caller must be refused, code 0x%08lx\n", (ULONG)d.code);
+        purge(&fw);
+    }
+    skip("services and firewall rules from an elevated caller on a synthetic package: VERIFY ON ORACLE (P20 measured the vendor package only)\n");
+out:
+    AppxCleanup();
+}
+
+/* ---------------------------------------------------------------------------------------------- running, second user, folder access */
+
+static FILETIME folder_ctime(const WCHAR *full)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    WCHAR p[MAX_PATH];
+    FILETIME z = {0, 0};
+    AppxFolderPath(full, p);
+    if (!GetFileAttributesExW(p, GetFileExInfoStandard, &fa)) return z;
+    return fa.ftCreationTime;
+}
+
+static BYTE first_byte(const WCHAR *full)
+{
+    WCHAR p[MAX_PATH];
+    HANDLE h;
+    BYTE b = 0;
+    DWORD got;
+    AppxFolderPath(full, p);
+    lstrcatW(p, L"\\data\\a.txt");
+    h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    ReadFile(h, &b, 1, &got, NULL);
+    CloseHandle(h);
+    return b;
+}
+
+static BOOL alive(DWORD pid)
+{
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    BOOL r;
+    if (!h) return FALSE;
+    r = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    CloseHandle(h);
+    return r;
+}
+
+START_TEST(AppxHold)
+{
+    /* The payload program of the test packages (app.exe is a copy of this program): waits until the flag file is gone */
+    WCHAR flag[MAX_PATH], win[MAX_PATH];
+    int i;
+    GetWindowsDirectoryW(win, MAX_PATH);
+    _snwprintf(flag, MAX_PATH, L"%ls\\Temp\\AppxApitest\\hold.flag", win);
+    for (i = 0; i < 1200 && GetFileAttributesW(flag) != INVALID_FILE_ATTRIBUTES; i++) Sleep(100);
+}
+
+START_TEST(AppxRunning)
+{
+    PKG t1, t1b;
+    PKGSPEC s;
+    DEPLOY d, d2;
+    FILETIME c1, c2;
+    WCHAR flag[MAX_PATH], cmd[MAX_PATH * 2], exe[MAX_PATH];
+    HANDLE h;
+    DWORD pid;
+
+    if (!setup(TRUE, TRUE)) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+    s = base_spec(); s.payload = "y";
+    if (!build(&t1b, &s)) goto out;
+
+    /* P17: a second user installs the same file; another payload under the same full name is refused */
+    expect_add("P17 first user", CALLER_STD, &t1, S_OK);
+    c1 = folder_ctime(t1.full);
+    expect_add("P17 second user, same file", CALLER_STD2, &t1, S_OK);
+    c2 = folder_ctime(t1.full);
+    ok(CompareFileTime(&c1, &c2) == 0, "P17: the package folder was created again by the second install\n");
+    d = add(CALLER_STD2, &t1b);
+    EXPECT_CODE("P17 second user, same full name, other payload", CALLER_STD2, d, E_POLICY_STD);
+    ok(first_byte(t1.full) == 'x', "P17: the content of the installed package changed (first byte 0x%02x)\n", first_byte(t1.full));
+    purge(&t1);
+
+    /* P18: file operations on the package folder (std first, the elevated delete changes the folder, so it is last) */
+    expect_add("P18 setup", CALLER_STD, &t1, S_OK);
+    {
+        WCHAR dir[MAX_PATH], app[MAX_PATH];
+        AppxFolderPath(t1.full, dir);
+        _snwprintf(app, MAX_PATH, L"%ls\\app.exe", dir);
+        AppxDeploy(CALLER_STD, OP_FILEOPS, app, 0, 0, &d);
+        ok(d.done && d.fe[0] == 0, "P18 standard user: open app.exe for read: error %lu, expected 0\n", d.fe[0]);
+        ok(d.fe[1] == ERROR_ACCESS_DENIED, "P18 standard user: open for write: error %lu, expected 5\n", d.fe[1]);
+        ok(d.fe[2] == ERROR_ACCESS_DENIED, "P18 standard user: create a file in the package folder: error %lu, expected 5\n", d.fe[2]);
+        ok(d.fe[3] == ERROR_ACCESS_DENIED, "P18 standard user: create a directory: error %lu, expected 5\n", d.fe[3]);
+        ok(d.fe[4] == ERROR_ACCESS_DENIED, "P18 standard user: delete app.exe: error %lu, expected 5\n", d.fe[4]);
+        /* the measured elevated rows used a package that the elevated user installed itself */
+        purge(&t1);
+        expect_add("P18 setup (elevated install)", CALLER_ADMIN, &t1, S_OK);
+        AppxDeploy(CALLER_ADMIN, OP_FILEOPS, app, 0, 0, &d2);
+        ok(d2.done && d2.fe[0] == 0, "P18 elevated: open app.exe for read: error %lu, expected 0\n", d2.fe[0]);
+        ok(d2.fe[1] == ERROR_ACCESS_DENIED, "P18 elevated: open for write: error %lu, expected 5\n", d2.fe[1]);
+        ok(d2.fe[2] == ERROR_ACCESS_DENIED, "P18 elevated: create a file in the package folder: error %lu, expected 5\n", d2.fe[2]);
+        /* measured (R33): over an ssh logon of the administrator both succeed; in an interactive elevated task of the same
+         * account (this test, run by the harness or by hand) Windows 10 answers 5 for both (the folder ACL gives the
+         * Administrators read access only). Both answers are accepted. */
+        ok(d2.fe[3] == 0 || d2.fe[3] == ERROR_ACCESS_DENIED, "P18 elevated: create a directory: error %lu, expected 0 (ssh logon) or 5 (interactive task)\n", d2.fe[3]);
+        ok(d2.fe[4] == 0 || d2.fe[4] == ERROR_ACCESS_DENIED, "P18 elevated: delete app.exe: error %lu, expected 0 (ssh logon) or 5 (interactive task)\n", d2.fe[4]);
+    }
+    purge(&t1);
+
+    /* P13: removal while the package's process runs: the call completes, the process lives on, the folder is gone */
+    _snwprintf(flag, MAX_PATH, L"%ls\\hold.flag", AppxWorkDir());
+    h = CreateFileW(flag, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    lstrcpyW(exe, L"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\orm5probe.exe");
+    _snwprintf(cmd, MAX_PATH * 2, L"%ls AppxHold", exe);
+
+    expect_add("P13a setup", CALLER_STD, &t1, S_OK);
+    AppxDeploy(CALLER_STD, OP_START, cmd, 0, 0, &d);
+    pid = d.pid;
+    ok(pid != 0, "P13a: the alias process did not start: 0x%08lx\n", (ULONG)d.code);
+    AppxDeploy(CALLER_STD, OP_REMOVE, t1.full, 0, 0, &d);
+    EXPECT_CODE("P13a standard user removes its own package while it runs", CALLER_STD, d, S_OK);
+    ok(pid && alive(pid), "P13a: the process of the package did not survive the removal\n");
+    ok(!AppxFolderExists(t1.full), "P13a: the package folder is still listed after the removal\n");
+    if (pid) AppxKillPid(pid);
+    purge(&t1);
+
+    expect_add("P13b setup", CALLER_STD, &t1, S_OK);
+    AppxDeploy(CALLER_STD, OP_START, cmd, 0, 0, &d);
+    pid = d.pid;
+    ok(pid != 0, "P13b: the alias process did not start: 0x%08lx\n", (ULONG)d.code);
+    AppxDeploy(CALLER_ADMIN, OP_REMOVE_ALL, t1.full, 0x80000, 0, &d);
+    EXPECT_CODE("P13b elevated RemoveForAllUsers while it runs", CALLER_ADMIN, d, S_OK);
+    ok(pid && alive(pid), "P13b: the process of the package did not survive the removal\n");
+    ok(!AppxFolderExists(t1.full), "P13b: the package folder is still listed after the removal\n");
+    if (pid) AppxKillPid(pid);
+    purge(&t1);
+    skip("P19 (update over a running package, ForceApplicationShutdown): measured, not asserted here; the old process lives on\n");
+    DeleteFileW(flag);
+out:
+    AppxCleanup();
+}
+
+/* ---------------------------------------------------------------------------------------------- asynchronous shape */
+
+START_TEST(AppxAsync)
+{
+    PKG t1, bad, uns, big;
+    PKGSPEC s;
+    DEPLOY d;
+    int i;
+    static const DWORD cancelAt[2] = {300, 600};
+
+    if (!setup(FALSE, TRUE)) goto out;
+
+    /* P16: a good package, called from this (multi-threaded apartment) thread */
+    s = base_spec();
+    if (build(&t1, &s))
+    {
+        d = add(CALLER_ADMIN, &t1);
+        EXPECT_CODE("P16 good package", CALLER_ADMIN, d, S_OK);
+        ok(d.status == 1, "P16: status %d, expected Completed (1)\n", d.status);
+        ok(d.errorCode == 0, "P16: ErrorCode 0x%08lx, expected 0\n", (ULONG)d.errorCode);
+        ok(d.haveResult && d.extended == 0, "P16: result %d, ExtendedErrorCode 0x%08lx, expected a result with 0\n", d.haveResult, (ULONG)d.extended);
+        ok(d.textEmpty, "P16: ErrorText of a successful result is not empty\n");
+        ok(d.activityId, "P16: ActivityId is the null GUID\n");
+        ok(d.progressCalls > 0, "P16: no progress calls (Windows made 16)\n");
+        ok(d.firstState == 0, "P16: first progress state %lu, expected Queued (0)\n", d.firstState);
+        ok(d.lastState == 1 && d.lastPercent == 100, "P16: last progress %lu/%lu, expected Processing/100\n", d.lastState, d.lastPercent);
+        ok(d.monotonic, "P16: a percentage went down inside a state\n");
+        ok(AppxRegistered(CALLER_ADMIN, t1.fam), "P16: not registered after the completed operation\n");
+        purge(&t1);
+    }
+
+    /* P16 error path, unsigned: no progress, Error, 0x800B0100, a result with the same code and a text */
+    s = base_spec(); s.sign = 0;
+    if (build(&uns, &s))
+    {
+        d = add(CALLER_ADMIN, &uns);
+        ok(d.status == 3, "P16 unsigned: status %d, expected Error (3)\n", d.status);
+        ok(d.errorCode == (HRESULT)E_NOT_SIGNED, "P16 unsigned: ErrorCode 0x%08lx, expected 0x800B0100\n", (ULONG)d.errorCode);
+        ok(d.progressCalls == 0, "P16 unsigned: %lu progress calls, expected none\n", d.progressCalls);
+        ok(d.haveResult && d.extended == (HRESULT)E_NOT_SIGNED, "P16 unsigned: result %d, ExtendedErrorCode 0x%08lx, expected a result with 0x800B0100\n", d.haveResult, (ULONG)d.extended);
+        ok(!d.textEmpty, "P16 unsigned: ErrorText is empty\n");
+        ok(d.activityId, "P16 unsigned: ActivityId is the null GUID\n");
+        ok(!AppxRegistered(CALLER_ADMIN, uns.fam), "P16 unsigned: registered\n");
+        purge(&uns);
+    }
+
+    /* P16 bad block hash: progress up to Processing/20, then Error 0x80080207 */
+    s = base_spec(); s.corruptBlock = 1;
+    if (build(&bad, &s))
+    {
+        d = add(CALLER_ADMIN, &bad);
+        ok(d.status == 3 && d.errorCode == (HRESULT)E_BLOCKMAP_HASH_ADM, "P16 bad block hash: status %d ErrorCode 0x%08lx, expected Error 0x80080207\n", d.status, (ULONG)d.errorCode);
+        /* Windows made 9 calls up to 20 % for the measured package and 7 up to 12 % for this smaller one: the point where the
+         * block hash is checked depends on the size, so only the shape is asserted */
+        ok(d.progressCalls > 0 && d.lastState == 1 && d.maxPercent < 100, "P16 bad block hash: %lu progress calls, up to state %lu / %lu %%, expected Processing, below 100 %%\n", d.progressCalls, d.lastState, d.maxPercent);
+        ok(d.haveResult && d.extended == (HRESULT)E_BLOCKMAP_HASH_ADM && !d.textEmpty, "P16 bad block hash: result shape\n");
+        purge(&bad);
+    }
+
+    /* P16 cancel during a 200 MB install, at 300 ms and 600 ms: Cancel returns at once with status Started, the operation
+     * then ends Canceled with ExtendedErrorCode 0x80073CF8 and nothing is left. Cancel at 99 % completes the install in
+     * Windows (timing bound, not asserted). */
+    s = base_spec(); s.version = "1.0.2.0"; s.bigSize = 200u * 1024 * 1024;
+    if (build(&big, &s))
+    {
+        for (i = 0; i < 2; i++)
+        {
+            AppxDeploy(CALLER_ADMIN, OP_ADD, big.path, 0, cancelAt[i], &d);
+            ok(d.statusAfterCancel == 0, "P16 cancel at %lu ms: status right after Cancel %d, expected Started (0)\n", cancelAt[i], d.statusAfterCancel);
+            ok(d.status == 2, "P16 cancel at %lu ms: final status %d, expected Canceled (2)\n", cancelAt[i], d.status);
+            ok(d.errorCode == 0, "P16 cancel: ErrorCode 0x%08lx, expected 0\n", (ULONG)d.errorCode);
+            ok(d.haveResult && d.extended == (HRESULT)E_CANCELED, "P16 cancel: ExtendedErrorCode 0x%08lx, expected 0x80073CF8\n", (ULONG)d.extended);
+            ok(!d.textEmpty, "P16 cancel: ErrorText is empty\n");
+            ok(!AppxRegistered(CALLER_ADMIN, big.fam), "P16 cancel: the package is registered\n");
+            ok(!AppxFolderExists(big.full), "P16 cancel: the package folder was left\n");
+            purge(&big);
+        }
+    }
+out:
+    AppxCleanup();
+}
+
+/* ---------------------------------------------------------------------------------------------- package family names */
+
+typedef struct { UINT32 reserved; UINT32 processorArchitecture; ULONGLONG version; PWSTR name; PWSTR publisher; PWSTR resourceId; PWSTR publisherId; } PKGID;
+typedef LONG (WINAPI *PFN_FAMILY)(const PKGID *, UINT32 *, PWSTR);
+
+START_TEST(AppxNames)
+{
+    static const struct { const char *publisher; const char *id; } v[] =
+    {
+        {"CN=Orm5Probe", "0p58frx9e3epj"}, {"Orm5Probe", "7bem0njzk3k7t"}, {"cn=orm5probe", "r53qv65rb2gdc"},
+        {"CN=A, O=B", "y533yccfq58st"}, {"CN=A,O=B", "853dx2g92f54w"}, {"CN=\"A,B\"", "9024f7jgfay2j"},
+        {"CN=A;O=B", "b1ysh83d4a3aa"}, {"not a dn at all", "yc8jrfsaym0m0"}, {"CN=Orm5Probe ", "ekkg3byet6yj8"},
+        {" CN=Orm5Probe", "c5vxa00av7bm0"},
+    };
+    PFN_FAMILY pFamily = (PFN_FAMILY)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PackageFamilyNameFromId");
+    int i;
+
+    /* P23: the id is hashed as given (case, spaces and separators all change it) */
+    for (i = 0; i < (int)(sizeof(v) / sizeof(v[0])); i++)
+    {
+        char id[16];
+        AppxPublisherId(v[i].publisher, id);
+        ok(!strcmp(id, v[i].id), "P23: publisher id of \"%s\" is %s, expected %s\n", v[i].publisher, id, v[i].id);
+    }
+    ok(pFamily != NULL, "P23: kernel32 has no PackageFamilyNameFromId\n");
+    if (pFamily)
+    {
+        for (i = 0; i < (int)(sizeof(v) / sizeof(v[0])); i++)
+        {
+            WCHAR pub[100], fam[100], want[100];
+            PKGID pid;
+            UINT32 len = 100;
+            LONG rc;
+            MultiByteToWideChar(CP_UTF8, 0, v[i].publisher, -1, pub, 100);
+            memset(&pid, 0, sizeof(pid));
+            pid.processorArchitecture = 9;   /* x64 */
+            pid.name = (PWSTR)L"Orm5.Probe";
+            pid.publisher = pub;
+            pid.resourceId = (PWSTR)L"";
+            rc = pFamily(&pid, &len, fam);
+            _snwprintf(want, 100, L"Orm5.Probe_%S", v[i].id);
+            ok(rc == 0 && !lstrcmpW(fam, want), "P23: PackageFamilyNameFromId(\"%s\") rc %ld family %ls, expected %ls\n", v[i].publisher, rc, fam, want);
+        }
+        {
+            PKGID pid;
+            WCHAR fam[100];
+            UINT32 len = 100;
+            memset(&pid, 0, sizeof(pid));
+            pid.processorArchitecture = 9;
+            pid.name = (PWSTR)L"Orm5.Probe";
+            pid.publisher = (PWSTR)L"";
+            pid.resourceId = (PWSTR)L"";
+            ok(pFamily(&pid, &len, fam) == ERROR_INVALID_PARAMETER, "P23: an empty publisher must fail with 87\n");
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------------------------------- the second process */
+
+START_TEST(AppxWorker)
+{
+    /* Started by the other tests in the account of a standard user; does nothing when run by hand */
+    AppxWorkerMain();
+}
