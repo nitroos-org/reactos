@@ -2615,6 +2615,19 @@ OnSize(PGUI_CONSOLE_DATA GuiData, WPARAM wParam, LPARAM lParam)
         if ((windx % WidthUnit ) >= (WidthUnit  / 2)) ++charx;
         if ((windy % HeightUnit) >= (HeightUnit / 2)) ++chary;
 
+        /*
+         * The view is never larger than the largest console window the console reports. A size message of a window
+         * that was created larger than that (the default 120x30 window on a small screen) can arrive after the
+         * view has been cut to the largest window and would give the larger view back for a moment.
+         */
+        {
+            COORD Largest = {0, 0};
+
+            TermGetLargestConsoleWindowSize((PCONSOLE)Console, &Largest);
+            if (Largest.X > 0 && charx > (DWORD)Largest.X) charx = Largest.X;
+            if (Largest.Y > 0 && chary > (DWORD)Largest.Y) chary = Largest.Y;
+        }
+
         /* Resize window */
         if ((charx != Buff->ViewSize.X) || (chary != Buff->ViewSize.Y))
         {
