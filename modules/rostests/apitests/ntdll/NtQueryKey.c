@@ -85,7 +85,33 @@ Test_KeyFullInformation(void)
     ok(FullInformation->TitleIndex == 0, "TitleIndex = %lu\n", FullInformation->TitleIndex);
     ok(FullInformation->ClassOffset == 0xffffffff, "ClassOffset = %lu\n", FullInformation->ClassOffset);
     ok(FullInformation->ClassLength == 0, "ClassLength = %lu\n", FullInformation->ClassLength);
-    ok(FullInformation->SubKeys >= 5 && FullInformation->SubKeys < 1000, "SubKeys = %lu\n", FullInformation->SubKeys);
+    {
+        BOOL Wow64 = FALSE;
+
+        IsWow64Process(GetCurrentProcess(), &Wow64);
+        if (Wow64)
+        {
+            /* A 32-bit program on 64-bit Windows sees the Wow6432Node view of Software, and how many keys that
+             * holds depends on what is installed (measured on Windows 10: 7 keys there, 15 for a 64-bit program).
+             * The count is what NtEnumerateKey gives for the same handle, and at least one. */
+            UCHAR Buffer[1024];
+            ULONG Counted = 0, Returned;
+            NTSTATUS EnumStatus;
+
+            for (;;)
+            {
+                EnumStatus = NtEnumerateKey(HKLM_Software_Key, Counted, KeyBasicInformation, Buffer, sizeof(Buffer), &Returned);
+                if (EnumStatus != STATUS_SUCCESS && EnumStatus != STATUS_BUFFER_OVERFLOW)
+                    break;
+                Counted++;
+            }
+            ok_ntstatus(EnumStatus, STATUS_NO_MORE_ENTRIES);
+            ok(Counted >= 1, "Counted = %lu\n", Counted);
+            ok(FullInformation->SubKeys == Counted, "SubKeys = %lu, enumerated %lu\n", FullInformation->SubKeys, Counted);
+        }
+        else
+            ok(FullInformation->SubKeys >= 5 && FullInformation->SubKeys < 1000, "SubKeys = %lu\n", FullInformation->SubKeys);
+    }
     ok(FullInformation->MaxNameLen >= 8 * sizeof(WCHAR), "MaxNameLen = %lu\n", FullInformation->MaxNameLen);
     ok(FullInformation->MaxClassLen != 0x55555555 && FullInformation->MaxClassLen % sizeof(WCHAR) == 0, "MaxClassLen = %lu\n", FullInformation->MaxClassLen);
     ok(FullInformation->Values != 0x55555555, "Values = %lu\n", FullInformation->Values);

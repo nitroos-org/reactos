@@ -72,6 +72,9 @@ static const UCHAR ServiceSlots[] =
 /* Large enough for every service (the most is 17) */
 #define WOW64_MAX_ARGUMENTS 24
 
+/* The most process ids of a job that one JobObjectBasicProcessIdList query of a 32-bit caller returns */
+#define WOW64_JOB_ID_LIST_MAX 4096
+
 static ULONG ServiceArgumentCount(ULONG Number)
 {
     ULONG Count;
@@ -1733,8 +1736,13 @@ static NTSTATUS QueryOpenSubKeysEx32(const ULONG *a, WOW64_CLEANUP *Cleanup)
     NTSTATUS Status;
     int Attempt;
 
+    OBJECT_ATTRIBUTES ViewAttributes, *Use;
+    UNICODE_STRING EmptyName = { 0, 0, NULL };
+    HANDLE ViewKey = NULL;
+
     Status = Attributes32(&Attributes, &Name, &Descriptor, a[0]);
     if (!NT_SUCCESS(Status)) return Status;
+    Use = a[0] ? &Attributes : NULL;
     if (a[3]) ProbeOutput(a[3], sizeof(ULONG));
     if (GuestLength)
     {
@@ -1750,12 +1758,28 @@ static NTSTATUS QueryOpenSubKeysEx32(const ULONG *a, WOW64_CLEANUP *Cleanup)
         Native = Cleanup->Buffer = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, NativeLength);
         if (!Native) return STATUS_INSUFFICIENT_RESOURCES;
         Required = 0;
-        Status = NtQueryOpenSubKeysEx(a[0] ? &Attributes : NULL, NativeLength, Native, &Required);
+        Status = NtQueryOpenSubKeysEx(Use, NativeLength, Native, &Required);
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND && !ViewKey && a[0])
+        {
+            /* A name that exists only in the 32-bit registry view (a key below \Registry\Machine\Software): the
+             * service takes no access mask, so open the key in the view of the caller and name it relative to
+             * that handle, which keeps the view */
+            NTSTATUS OpenStatus = NtOpenKey(&ViewKey, KeyViewAccess(&Attributes, KEY_READ), &Attributes);
+            if (NT_SUCCESS(OpenStatus))
+            {
+                InitializeObjectAttributes(&ViewAttributes, &EmptyName, OBJ_CASE_INSENSITIVE, ViewKey, NULL);
+                Use = &ViewAttributes;
+                Status = NtQueryOpenSubKeysEx(Use, NativeLength, Native, &Required);
+            }
+            else
+                ViewKey = NULL;
+        }
         if ((Status != STATUS_BUFFER_TOO_SMALL && Status != STATUS_BUFFER_OVERFLOW) ||
             Required <= NativeLength || Required > 0x10000000 || Attempt == 2)
             break;
         NativeLength = Required;
     }
+    if (ViewKey) NtClose(ViewKey);
     if (!NT_SUCCESS(Status))
     {
         /* Nothing to convert; a size the kernel named is the native one, which the guest layout
@@ -2834,6 +2858,42 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         case JobObjectBasicAndIoAccountingInformation:
             if (!GuestRange32(Buffer, Length)) return STATUS_ACCESS_VIOLATION;
             return NtQueryInformationJobObject(Job, Class, PTR32(Buffer), Length, PTR32(ReturnLength));
+        case JobObjectBasicProcessIdList:
+        {
+            /* { ULONG Assigned; ULONG InList; ULONG_PTR Ids[]; }: the ids are 4 bytes in the guest and 8 natively. The
+             * native call fills a buffer of as many 8-byte entries as the guest buffer has 4-byte ones (at most
+             * WOW64_JOB_ID_LIST_MAX: a job with more members is reported with that many entries and the status of
+             * the native call, STATUS_BUFFER_OVERFLOW when they do not all fit) */
+            ULONG *To = PTR32(Buffer), Count, Native, i;
+            JOBOBJECT_BASIC_PROCESS_ID_LIST *From;
+            if (ReturnLength) ProbeOutput(ReturnLength, sizeof(ULONG));
+            if (Length < 3 * sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+            if (!GuestRange32(Buffer, Length)) return STATUS_ACCESS_VIOLATION;
+            Count = min((Length - 2 * sizeof(ULONG)) / sizeof(ULONG), (ULONG)WOW64_JOB_ID_LIST_MAX);
+            Native = FIELD_OFFSET(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) + Count * sizeof(ULONG_PTR);
+            From = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, Native);
+            if (!From) return STATUS_NO_MEMORY;
+            Status = NtQueryInformationJobObject(Job, Class, From, Native, NULL);
+            if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW)
+            {
+                Count = min(From->NumberOfProcessIdsInList, Count);
+                _SEH2_TRY
+                {
+                    ProbeOutput(Buffer, 2 * sizeof(ULONG) + Count * sizeof(ULONG));
+                    To[0] = From->NumberOfAssignedProcesses;
+                    To[1] = Count;
+                    for (i = 0; i < Count; i++) To[2 + i] = (ULONG)From->ProcessIdList[i];
+                    if (ReturnLength) *(ULONG *)PTR32(ReturnLength) = 2 * sizeof(ULONG) + Count * sizeof(ULONG);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = STATUS_ACCESS_VIOLATION;
+                }
+                _SEH2_END;
+            }
+            RtlFreeHeap(RtlGetProcessHeap(), 0, From);
+            return Status;
+        }
         case 11: /* JobObjectGroupInformation: an array of USHORT, same layout */
         case 15: /* JobObjectCpuRateControlInformation: two ULONGs, same layout */
             if (!GuestRange32(Buffer, Length)) return STATUS_ACCESS_VIOLATION;

@@ -1039,14 +1039,14 @@ Test_HandleAndPointerClasses(void)
     /* FileDispositionInformationEx: one ULONG of flags */
     Flags = FILE_DISPOSITION_DELETE;
     Status = SetInfo(File, FileDispositionInformationEx, &Flags, sizeof(Flags), &Iosb);
-    todo_if(is_reactos()) ok_hex(Status, STATUS_SUCCESS);
+    ok_hex(Status, STATUS_SUCCESS);
     if (NT_SUCCESS(Status)) CheckStandard(File, 5000, MAXULONG, 1, "FileDispositionInformationEx(DELETE)");
     Flags = 0;
     Status = SetInfo(File, FileDispositionInformationEx, &Flags, sizeof(Flags), &Iosb);
-    todo_if(is_reactos()) ok_hex(Status, STATUS_SUCCESS);
+    ok_hex(Status, STATUS_SUCCESS);
     if (NT_SUCCESS(Status)) CheckStandard(File, 5000, 1, 0, "FileDispositionInformationEx(0)");
     Status = SetInfo(File, FileDispositionInformationEx, &Flags, 3, &Iosb);
-    todo_if(is_reactos()) ok_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
+    ok_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
     CloseHandle(File);
     DeleteFileW(TempFile);
 
