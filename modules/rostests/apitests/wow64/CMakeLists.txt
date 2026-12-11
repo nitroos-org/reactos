@@ -62,7 +62,7 @@ add_wow64_apitest(iphlpapi NeighborEntry2)
 add_wow64_apitest(secur32 SetCredentialsAttributes)
 
 # The audio devices of a 32-bit program (the audio driver and the ACM codecs of the 32-bit view)
-add_wow64_apitest(winmm WaveDevices)
+add_wow64_apitest(winmm WaveDevices AcmStreamHeader)
 add_importlibs(winmm_wow64_apitest winmm)
 
 # The D3DKMT calls need a window station, so this one links the GUI libraries
