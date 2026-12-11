@@ -3036,14 +3036,17 @@ bitmap_rollback:
 	memalloc_flags = memalloc_nofs_save();
 	if (base_ni->mft_no != FILE_MFT)
 		down_write(&vol->mftbmp_lock);
-	if (ntfs_bitmap_set_bit(vol->mftbmp_ino, mft_no))
+	if (ntfs_bitmap_set_bit(vol->mftbmp_ino, mft_no)) {
 		ntfs_error(vol->sb, "ntfs_bitmap_set_bit failed in bitmap_rollback\n");
+		NVolSetErrors(vol);
+	}
 	if (base_ni->mft_no != FILE_MFT)
 		up_write(&vol->mftbmp_lock);
 	memalloc_nofs_restore(memalloc_flags);
 sync_rollback:
 	ntfs_error(vol->sb,
 		"Eeek! Rollback failed in %s. Leaving inconsistent metadata!\n", __func__);
+	NVolSetErrors(vol);
 	ni_mrec->flags |= MFT_RECORD_IN_USE;
 	ni_mrec->sequence_number = old_seq_no;
 	ni_mrec->base_mft_record = old_base_mft_record;

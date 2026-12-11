@@ -712,14 +712,18 @@ err_out:
 		int err2;
 
 		err2 = ntfs_mft_record_free(ni->vol, *(ni->ext.extent_ntfs_inos));
-		if (err2)
+		if (err2) {
 			ntfs_error(sb,
 				"Failed to free extent MFT record. Leaving inconsistent metadata.\n");
+			NVolSetErrors(ni->vol);
+		}
 		ntfs_inode_close(*(ni->ext.extent_ntfs_inos));
 	}
-	if (ntfs_mft_record_free(ni->vol, ni))
+	if (ntfs_mft_record_free(ni->vol, ni)) {
 		ntfs_error(sb,
 			"Failed to free MFT record. Leaving inconsistent metadata. Run chkdsk.\n");
+		NVolSetErrors(ni->vol);
+	}
 	unmap_mft_record(ni);
 	kfree(fn);
 	kfree(si);
@@ -1256,6 +1260,7 @@ static int __ntfs_link(struct ntfs_inode *ni, struct ntfs_inode *dir_ni,
 	return 0;
 rollback_failed:
 	ntfs_error(sb, "Rollback failed. Leaving inconsistent metadata.\n");
+	NVolSetErrors(ni->vol);
 err_out:
 	kfree(fn);
 	if (!IS_ERR_OR_NULL(ni_mrec))

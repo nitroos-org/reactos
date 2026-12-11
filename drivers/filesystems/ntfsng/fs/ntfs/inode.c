@@ -345,9 +345,11 @@ static int ntfs_non_resident_dealloc_clusters(struct ntfs_inode *ni)
 	 */
 	if (NInoRunlistDirty(ni)) {
 		err = ntfs_cluster_free_from_rl(ni->vol, ni->runlist.rl);
-		if (err)
+		if (err) {
 			ntfs_error(sb,
 					"Failed to free clusters. Leaving inconsistent metadata.\n");
+			NVolSetErrors(ni->vol);
+		}
 	}
 
 	while ((err = ntfs_attrs_walk(actx)) == 0) {
@@ -362,13 +364,16 @@ static int ntfs_non_resident_dealloc_clusters(struct ntfs_inode *ni)
 				err = PTR_ERR(rl);
 				ntfs_error(sb,
 					   "Failed to decompress runlist. Leaving inconsistent metadata.\n");
+				NVolSetErrors(ni->vol);
 				continue;
 			}
 
 			err = ntfs_cluster_free_from_rl(ni->vol, rl);
-			if (err)
+			if (err) {
 				ntfs_error(sb,
 					   "Failed to free attribute clusters. Leaving inconsistent metadata.\n");
+				NVolSetErrors(ni->vol);
+			}
 			kvfree(rl);
 		}
 	}
@@ -2273,16 +2278,20 @@ static int ntfs_delete_base_inode(struct ntfs_inode *ni)
 	 */
 	while (ni->nr_extents) {
 		err = ntfs_mft_record_free(ni->vol, *(ni->ext.extent_ntfs_inos));
-		if (err)
+		if (err) {
 			ntfs_error(sb,
 				"Failed to free extent MFT record. Leaving inconsistent metadata.\n");
+			NVolSetErrors(ni->vol);
+		}
 		ntfs_inode_close(*(ni->ext.extent_ntfs_inos));
 	}
 
 	/* Deallocate base mft record */
 	err = ntfs_mft_record_free(ni->vol, ni);
-	if (err)
+	if (err) {
 		ntfs_error(sb, "Failed to free base MFT record. Leaving inconsistent metadata.\n");
+		NVolSetErrors(ni->vol);
+	}
 	return err;
 }
 
