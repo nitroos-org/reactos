@@ -1381,6 +1381,8 @@ static int ntfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 
 		ntfs_error(sb, "Failed to delete old ntfs inode(%llu) in old dir, err : %d\n",
 				old_ni->mft_no, err);
+		/* How far the delete got is not known: the volume is left marked for repair. */
+		NVolSetErrors(vol);
 		err2 = ntfs_delete(old_ni, new_dir_ni, uname_new, new_name_len, false);
 		if (err2)
 			ntfs_error(sb, "Failed to delete old ntfs inode in new dir, err : %d\n",
