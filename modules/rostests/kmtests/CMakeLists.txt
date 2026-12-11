@@ -12,6 +12,7 @@ add_subdirectory(mup)
 add_subdirectory(ntos_cc)
 add_subdirectory(ntos_cm)
 add_subdirectory(ntos_io)
+add_subdirectory(ntos_ke/KeApcLost)
 add_subdirectory(ntos_ke/KeTrapFrame)
 add_subdirectory(ntos_mm)
 add_subdirectory(ntos_po)
@@ -285,6 +286,7 @@ list(APPEND KMTEST_SOURCE
     ntos_kd/NtSystemDebugControl.c
     ntos_ke/KeSystemCall32_user.c
     ntos_ke/KeProfile_user.c
+    ntos_ke/KeApcLost/KeApcLost_user.c
     ntos_ke/KeTrapFrame/KeTrapFrame_user.c
     ntos_mm/MmMapLockedPagesSpecifyCache_user.c
     ntos_mm/MmContiguousStandby_user.c

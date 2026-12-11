@@ -127,8 +127,10 @@ PUBLIC KiUserCallbackExit
     pxor xmm14, xmm14
     pxor xmm15, xmm15
 
-    /* Check for pending user APC (KiInitiateUserApc enables interrupts while it delivers
-       APCs and returns with them disabled) */
+    /* Check for pending user APC with interrupts disabled, and keep them disabled up to the
+       return: an APC interrupt taken after the check could make one pending (KiInitiateUserApc
+       enables interrupts while it delivers APCs and returns with them disabled) */
+    cli
     mov rdx, gs:[PcCurrentThread]
     HANDLE_USER_APCS rdx, rsp
 

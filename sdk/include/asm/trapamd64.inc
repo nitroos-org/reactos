@@ -372,6 +372,11 @@ MACRO(ExitTrap, Flags)
     jz kernel_mode_return
 
     if (Flags AND TF_CHECKUSERAPC)
+        /* With interrupts disabled from the check to the return: an APC interrupt taken after
+           the check runs kernel APCs that can make a user APC pending (the termination of a
+           thread does), and the thread would return to user mode with it pending.
+           KiInitiateUserApc enables interrupts while it delivers and returns with them disabled */
+        cli
         mov r10, gs:[PcCurrentThread]
         HANDLE_USER_APCS r10, rbp
     endif
