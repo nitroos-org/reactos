@@ -1400,6 +1400,17 @@ static BOOL manifest_end(void *context, int depth)
         if (!s->family_ok)
             return manifest_fail(s, s->family_too_new ? APPXPKG_E_MANIFEST_MIN_VERSION : APPXPKG_E_MANIFEST_DEVICE_FAMILY);
         if (s->full_trust_app && !m->full_trust_capability) return manifest_fail(s, APPXPKG_E_MANIFEST_FULL_TRUST);
+        /* a service needs the packagedServices capability (measured: a localSystem service without the service
+         * capabilities is an invalid manifest for every caller, row M36-42 S2; packagedServices alone takes a
+         * localService one, S3). Whether localSystem also needs localSystemServices: VERIFY ON ORACLE. */
+        if (!(m->capability_set & APPXPKG_CAP_PACKAGED_SERVICES))
+        {
+            DWORD i;
+
+            for (i = 0; i < m->extension_count; i++)
+                if (m->extensions[i].kind == APPXPKG_EXTENSION_SERVICE)
+                    return manifest_fail(s, APPXPKG_E_MANIFEST_SERVICE_CAPABILITY);
+        }
         m->display_name = s->property[P_DISPLAY_NAME];
         m->publisher_display_name = s->property[P_PUBLISHER_DISPLAY_NAME];
         m->logo = s->property[P_LOGO];
@@ -1488,6 +1499,8 @@ HRESULT appxpkg_refusal_hresult(DWORD status, BOOL elevated)
         return (HRESULT)(elevated ? 0x80073D10 : 0x80073D19);
     case APPXPKG_E_MANIFEST_DEPENDENCY:     /* P08j (a missing framework) */
         return (HRESULT)(elevated ? 0x80073CF3 : 0x80073D19);
+    case APPXPKG_E_MANIFEST_SERVICE_CAPABILITY: /* M36-42 S2, standard user and elevated */
+        return (HRESULT)0x80080204;
     }
     return S_OK;
 }

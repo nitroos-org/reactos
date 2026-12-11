@@ -188,6 +188,8 @@ void appxpkg_hasher_abort(struct hasher *h);
                                              * Executable (a file of the package, an .exe) */
 #define APPXPKG_E_MANIFEST_FIREWALL     84  /* windows.firewallRules: an Executable, Direction, IPProtocol, Profile or
                                              * port that is not valid */
+#define APPXPKG_E_MANIFEST_SERVICE_CAPABILITY 85 /* windows.service in a package without the packagedServices
+                                             * capability */
 
 #define APPXPKG_MAX_PATH                2048
 #define APPXPKG_MAX_SEGMENT             255
@@ -359,8 +361,9 @@ void appxpkg_free_manifest(struct appxpkg_manifest *manifest);
 
 /* The deployment's answer to a refusal STATUS of this library where Windows' answer is MEASURED, for an ELEVATED caller
  * or not: APPXPKG_E_MANIFEST_MIN_VERSION 0x80080204 (rows P08i, P08v), APPXPKG_E_MANIFEST_ARCHITECTURE 0x80073D19 /
- * elevated 0x80073D10 (P08e), APPXPKG_E_MANIFEST_DEPENDENCY 0x80073D19 / elevated 0x80073CF3 (P08j). S_OK for every other
- * status: not measured, the caller chooses (VERIFY ON ORACLE). */
+ * elevated 0x80073D10 (P08e), APPXPKG_E_MANIFEST_DEPENDENCY 0x80073D19 / elevated 0x80073CF3 (P08j),
+ * APPXPKG_E_MANIFEST_SERVICE_CAPABILITY 0x80080204 (M36-42 S2). S_OK for every other status: not measured, the caller
+ * chooses (VERIFY ON ORACLE). */
 HRESULT appxpkg_refusal_hresult(DWORD status, BOOL elevated);
 
 #endif /* APPXPKG_H */

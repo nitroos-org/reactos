@@ -1232,6 +1232,17 @@ static void test_manifest_shapes(void)
     SH(APPXPKG_OK, "DisplayName=\"Main\"/></uap5:Extension>",
       "DisplayName=\"Main\"/></uap5:Extension><uap5:Extension Category=\"windows.startupTask\">"
       "<uap5:StartupTask TaskId=\"OtherStartup\"/></uap5:Extension>");
+    /* a service needs packagedServices (measured, M36-42: S2 without the service capabilities is refused, S3 with
+     * packagedServices alone and a localService account completes) */
+    SH(APPXPKG_E_MANIFEST_SERVICE_CAPABILITY, "<rescap:Capability Name=\"localSystemServices\"/>"
+      "<rescap:Capability Name=\"packagedServices\"/>", "");
+    SH(APPXPKG_E_MANIFEST_SERVICE_CAPABILITY, "<rescap:Capability Name=\"packagedServices\"/>", "");
+    /* a localSystem service with packagedServices alone: taken today; whether Windows also wants localSystemServices
+     * for it is not measured (VERIFY ON ORACLE) */
+    SH(APPXPKG_OK, "<rescap:Capability Name=\"localSystemServices\"/>", "");
+    ok(appxpkg_refusal_hresult(APPXPKG_E_MANIFEST_SERVICE_CAPABILITY, FALSE) == (HRESULT)0x80080204 &&
+       appxpkg_refusal_hresult(APPXPKG_E_MANIFEST_SERVICE_CAPABILITY, TRUE) == (HRESULT)0x80080204,
+       "service capability answer\n");
     /* a service name once per package, without case */
     SH(APPXPKG_E_MANIFEST_SERVICE, "</desktop6:Extension>",
       "</desktop6:Extension><desktop6:Extension Category=\"windows.service\" Executable=\"app\\Tool.exe\">"
