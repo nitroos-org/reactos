@@ -309,11 +309,14 @@ static inline void ntfs_drain_clusters(struct ntfs_volume *vol, s64 lcn, s64 nr)
 		kshim_resv_note(vol->sb->s_bdev, (u64)lcn, (u64)nr, (u64)kshim_watch_count(&vol->free_clusters) + 1);
 }
 
+static inline void ntfs_name_reserve_rearm(struct ntfs_volume *vol);
+
 static inline void ntfs_inc_free_clusters(struct ntfs_volume *vol, s64 nr)
 {
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));
 	atomic64_add(nr, &vol->free_clusters);
+	ntfs_name_reserve_rearm(vol);
 }
 
 static inline void ntfs_dec_free_clusters(struct ntfs_volume *vol, s64 nr)
@@ -403,6 +406,20 @@ static inline void ntfs_name_reserve_charge(struct ntfs_volume *vol, s64 nr)
 		WRITE_ONCE(vol->name_used, min_t(s64, READ_ONCE(vol->name_used) + nr, READ_ONCE(vol->name_reserve)));
 }
 
+/*
+ * Clusters came back (a free, or delayed allocations released): once the clusters other allocations may take are at least
+ * the reserve again, the reserve is whole again, as ntfs_name_reserve_charge decides on an allocation.  Without this a reserve
+ * spent while the volume filled stayed spent until an index grew on a volume that was no longer full.
+ */
+static inline void ntfs_name_reserve_rearm(struct ntfs_volume *vol)
+{
+	if (!READ_ONCE(vol->name_used))
+		return;
+	if (atomic64_read(&vol->free_clusters) - atomic64_read(&vol->dirty_clusters) - READ_ONCE(vol->delete_reserve) -
+	    ntfs_name_reserve_left(vol) >= READ_ONCE(vol->name_reserve))
+		WRITE_ONCE(vol->name_used, 0);
+}
+
 /* Free clusters an allocation by the calling thread may take: not promised to delayed allocations, not reserved. */
 static inline s64 ntfs_clusters_avail(struct ntfs_volume *vol)
 {
@@ -470,6 +487,7 @@ static __always_inline void ntfs_release_dirty_clusters(struct ntfs_volume *vol,
 		atomic64_set(&vol->dirty_clusters, 0);
 	else
 		atomic64_sub(nr_clusters, &vol->dirty_clusters);
+	ntfs_name_reserve_rearm(vol);
 }
 
 s64 ntfs_available_clusters_count(struct ntfs_volume *vol, s64 nr_clusters);
