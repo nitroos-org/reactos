@@ -28,6 +28,12 @@ typedef struct _APPXSVC_REQUEST
     [string, unique] WCHAR *Target;     /* a file path (Add, Stage), a full name (Register, Remove) or a family name */
 } APPXSVC_REQUEST, *PAPPXSVC_REQUEST;
 
+typedef struct _APPXSVC_KEY
+{
+    DWORD State;                /* APPX_USER_* of the caller's key: 1 registered, 2 removal pending, 4 registration pending */
+    WCHAR FullName[260];
+} APPXSVC_KEY, *PAPPXSVC_KEY;
+
 typedef struct _APPXSVC_STATUS
 {
     DWORD State;                /* APPXSVC_STATE_* */
@@ -72,4 +78,23 @@ interface IAppxSvc
     AppxCancel(
         [in] handle_t hBinding,
         [in, ref] GUID *pOperation);
+
+    /* Function 3: the caller's own keys, one by one (the service answers for the SID of the caller's identification token and
+     * for no other): ERROR_SUCCESS and the key number dwIndex, or ERROR_NO_MORE_ITEMS. The user side of a registration
+     * reads its work here (decision E). */
+    DWORD
+    __stdcall
+    AppxKey(
+        [in] handle_t hBinding,
+        [in] DWORD dwIndex,
+        [out, ref] APPXSVC_KEY *pKey);
+
+    /* Function 4: the user side of FullName is done: Outcome 1 registered, 2 removed. Changes only the caller's own pending key
+     * and nothing else (the service trusts nothing the user side wrote); an outcome that does not fit the key is ignored. */
+    DWORD
+    __stdcall
+    AppxReport(
+        [in] handle_t hBinding,
+        [in, string, ref] WCHAR *pwszFullName,
+        [in] DWORD dwOutcome);
 }

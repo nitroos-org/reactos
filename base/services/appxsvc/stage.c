@@ -808,17 +808,12 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
         *extended = HRESULT_FROM_WIN32(ERROR_INSTALL_CANCEL);
         status = ERROR_INSTALL_CANCEL;
     }
-    else if (appx_operation_kind(operation) == APPXSVC_OP_ADD)
-    {
-        /* The per-user part of an Add (the user's keys, links and protocol entries) is done by the CLIENT in the caller's own process, on
-         * the library's user-side function (decision of the coordinator, option e); that split is not there yet. Nothing is kept. */
-        *extended = (DWORD)E_NOTIMPL;
-        status = ERROR_INSTALL_FAILED;
-    }
     else
     {
-        /* Stage: every file is written and every block was checked: the library renames the directory into the root (no replace),
-         * commits the package record and ends its journal entry. After it the package is staged. */
+        /* Every file is written and every block was checked: the library renames the directory into the root (no replace), commits
+         * the package record and ends its journal entry; for Add the caller's key goes to State 4 ("the user's own side is pending"):
+         * the user side (link, protocol entries) is done by the client in the caller's own process and reported back, never by this
+         * service (decision E). */
         error = appx_add_finish(s.add, ERROR_SUCCESS);
         s.add = NULL;                                       /* appx_add_finish frees the operation */
         if (error == ERROR_SUCCESS) { *extended = 0; status = ERROR_SUCCESS; }
@@ -829,6 +824,7 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
                      error == ERROR_INSTALL_OUT_OF_DISK_SPACE ? error : ERROR_INSTALL_FAILED;
         }
     }
+
     /* the library's operation ends (a no-op after appx_add_finish); then the reader's state, which the table belongs to, goes */
     if (s.add) { appx_add_abort(s.add); s.add = NULL; }
     if (state) appxrec_free(state);

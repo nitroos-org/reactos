@@ -14,7 +14,7 @@ list(APPEND SOURCE
 
 add_library(appxdeploymentclient MODULE ${SOURCE})
 set_module_type(appxdeploymentclient win32dll UNICODE ENTRYPOINT DllMain 12)
-target_link_libraries(appxdeploymentclient uuid wine ${PSEH_LIB})
-add_importlibs(appxdeploymentclient combase ole32 rpcrt4 advapi32 msvcrt kernel32 ntdll)
+target_link_libraries(appxdeploymentclient uuid wine appxuser ${PSEH_LIB})
+add_importlibs(appxdeploymentclient combase ole32 oleaut32 rpcrt4 advapi32 shell32 crypt32 msvcrt kernel32 ntdll)
 add_dependencies(appxdeploymentclient psdk)
 add_cd_file(TARGET appxdeploymentclient DESTINATION reactos/system32 FOR all)

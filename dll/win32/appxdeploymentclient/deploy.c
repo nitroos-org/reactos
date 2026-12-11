@@ -10,13 +10,14 @@
  */
 
 #include <stdarg.h>
-#include <windef.h>
-#include <winbase.h>
+#include <windows.h>
 #include <winsvc.h>
 #include <winerror.h>
 #include <rpc.h>
 #include <rpcndr.h>
 #include "appxsvc_c.h"
+#include <sddl.h>
+#include "appxdeploy.h"
 #include "deploy.h"
 
 #define SERVICE_START_WAIT_MS 30000
@@ -142,3 +143,120 @@ DWORD deploy_cancel(const GUID *id)
 
 void *__RPC_USER MIDL_user_allocate(SIZE_T size) { return HeapAlloc(GetProcessHeap(), 0, size); }
 void __RPC_USER MIDL_user_free(void *ptr) { HeapFree(GetProcessHeap(), 0, ptr); }
+
+/* ---- the user part ---- */
+
+static DWORD key_list(void *context, appx_pending_callback callback, void *callback_context)
+{
+    DWORD index;
+
+    for (index = 0;; index++)
+    {
+        APPXSVC_KEY key;
+        handle_t binding = bind_service();
+        DWORD error;
+
+        if (!binding) return ERROR_NOT_CONNECTED;
+        RpcTryExcept
+        {
+            error = AppxKey(binding, index, &key);
+        }
+        RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+        {
+            error = RpcExceptionCode();
+        }
+        RpcEndExcept
+        RpcBindingFree(&binding);
+        if (error == ERROR_NO_MORE_ITEMS) return ERROR_SUCCESS;
+        if (error) return error;
+        key.FullName[_countof(key.FullName) - 1] = 0;
+        if (!callback(callback_context, key.FullName, key.State)) return ERROR_SUCCESS;
+    }
+}
+
+static DWORD key_report(void *context, const WCHAR *full_name, DWORD outcome)
+{
+    handle_t binding = bind_service();
+    WCHAR name[260];
+    DWORD error;
+
+    if (!binding) return ERROR_NOT_CONNECTED;
+    lstrcpynW(name, full_name, _countof(name));
+    RpcTryExcept
+    {
+        error = AppxReport(binding, name, outcome);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        error = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&binding);
+    return error;
+}
+
+/* the token this thread acts with: its own (impersonation) token, else the process's */
+static HANDLE own_token(void)
+{
+    HANDLE token = NULL;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) &&
+        !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return NULL;
+    return token;
+}
+
+DWORD deploy_user_part(void)
+{
+    struct appx_env env;
+    struct appx_user_target target;
+    struct appx_user_channel channel;
+    WCHAR root[MAX_PATH], staging[MAX_PATH], *sid = NULL;
+    HANDLE token = own_token();
+    TOKEN_MANDATORY_LABEL *label = NULL;
+    TOKEN_USER *user = NULL;
+    DWORD size = 0, error = ERROR_SUCCESS, length;
+
+    if (!token) return GetLastError();
+    /* below Medium (Low, an app container) the user hive is not writable anyway: refuse cleanly (the service refused it too) */
+    GetTokenInformation(token, TokenIntegrityLevel, NULL, 0, &size);
+    label = HeapAlloc(GetProcessHeap(), 0, size ? size : 1);
+    if (label && GetTokenInformation(token, TokenIntegrityLevel, label, size, &size))
+    {
+        DWORD rid = *GetSidSubAuthority(label->Label.Sid, *GetSidSubAuthorityCount(label->Label.Sid) - 1);
+        if (rid < SECURITY_MANDATORY_MEDIUM_RID) error = ERROR_ACCESS_DENIED;
+    }
+    else error = GetLastError();
+    HeapFree(GetProcessHeap(), 0, label);
+    if (!error)
+    {
+        size = 0;
+        GetTokenInformation(token, TokenUser, NULL, 0, &size);
+        user = HeapAlloc(GetProcessHeap(), 0, size ? size : 1);
+        if (!user || !GetTokenInformation(token, TokenUser, user, size, &size) || !ConvertSidToStringSidW(user->User.Sid, &sid))
+            error = GetLastError();
+    }
+    CloseHandle(token);
+    if (error) { HeapFree(GetProcessHeap(), 0, user); return error; }
+
+    length = GetEnvironmentVariableW(L"ProgramFiles", root, MAX_PATH - 32);
+    if (!length || length >= MAX_PATH - 32) lstrcpyW(root, L"C:\\Program Files");
+    lstrcatW(root, L"\\WindowsApps");
+    lstrcpyW(staging, root);
+    lstrcatW(staging, L"\\.nitro-staging");
+    memset(&env, 0, sizeof(env));
+    env.root = root;                    /* read-only view: the user part only reads the machine records and the package root */
+    env.staging = staging;
+    memset(&channel, 0, sizeof(channel));
+    channel.list = key_list;
+    channel.report = key_report;
+    error = appx_user_target_open(&target);
+    if (!error)
+    {
+        error = appx_user_sync(&env, sid, &target, &channel);
+        appx_user_target_close(&target);
+    }
+    LocalFree(sid);
+    HeapFree(GetProcessHeap(), 0, user);
+    return error;
+}

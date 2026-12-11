@@ -12,4 +12,8 @@ DWORD deploy_begin(DWORD kind, DWORD options, const WCHAR *target, GUID *id, DWO
 DWORD deploy_wait(const GUID *id, DWORD timeout, APPXSVC_STATUS *status);
 DWORD deploy_cancel(const GUID *id);
 
+/* The USER side of a registration or removal, in this process with this process's token (decision E): appx_user_sync over the service's
+ * list/report calls. ERROR_ACCESS_DENIED below Medium integrity. Runs before the operation completes. */
+DWORD deploy_user_part(void);
+
 #endif

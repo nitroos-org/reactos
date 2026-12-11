@@ -21,6 +21,8 @@
 #include <wine/mssign.h>
 #include "appxsvc_c.h"
 #include "pkgbuild.h"
+#define APPX_REPORT_REGISTERED 1
+#define APPX_REPORT_REMOVED 2
 
 #define SIGNER_SUBJECT_FILE_VALUE 1
 
@@ -329,6 +331,90 @@ static BOOL FirstRootEntry(PWSTR Name, DWORD Count)
 static DWORD StagingCount(void) { return CountIn(TRUE); }
 static DWORD RootCount(void) { return CountIn(FALSE); }
 
+/* the caller's own keys and the report (decision E, E1): the key is State 4 after an Add; a report changes only that key and a wrong one is ignored */
+static DWORD KeyAt(HANDLE Token, DWORD Index, APPXSVC_KEY *Key)
+{
+    handle_t Binding;
+    DWORD Error;
+
+    memset(Key, 0, sizeof(*Key));
+    if (Token) SetThreadToken(NULL, Token);
+    Binding = Bind();
+    if (!Binding) { if (Token) RevertToSelf(); return 0xB1D00001; }
+    RpcTryExcept
+    {
+        Error = AppxKey(Binding, Index, Key);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Error = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    if (Token) RevertToSelf();
+    return Error;
+}
+
+static DWORD ReportAs(HANDLE Token, PCWSTR Full, DWORD Outcome)
+{
+    handle_t Binding;
+    DWORD Error;
+    WCHAR Name[300];
+
+    lstrcpynW(Name, Full, 300);
+    if (Token) SetThreadToken(NULL, Token);
+    Binding = Bind();
+    if (!Binding) { if (Token) RevertToSelf(); return 0xB1D00001; }
+    RpcTryExcept
+    {
+        Error = AppxReport(Binding, Name, Outcome);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Error = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    if (Token) RevertToSelf();
+    return Error;
+}
+
+static void KeyRows(const char *What, HANDLE Token, PCWSTR Full)
+{
+    APPXSVC_KEY Key;
+    DWORD Error = KeyAt(Token, 0, &Key);
+
+    ok(Error == ERROR_SUCCESS && Key.State == 4 && !wcscmp(Key.FullName, Full), "%s: own key: %lu state %lu name %ls (expected State 4, the package)\n", What, Error, Key.State, Key.FullName);
+    ok(KeyAt(Token, 1, &Key) == ERROR_NO_MORE_ITEMS, "%s: a second key\n", What);
+    ok(ReportAs(Token, Full, 99) == ERROR_INVALID_PARAMETER, "%s: an unknown outcome\n", What);
+    ok(ReportAs(Token, L"Nobody.Else_1.0.0.0_x64__0000000000000", APPX_REPORT_REGISTERED) == ERROR_SUCCESS, "%s: a report for a package without a key\n", What);
+    ok(KeyAt(Token, 1, &Key) == ERROR_NO_MORE_ITEMS, "%s: that report made a key\n", What);
+    ok(ReportAs(Token, Full, APPX_REPORT_REMOVED) == ERROR_SUCCESS, "%s: a REMOVED report for a pending registration\n", What);
+    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 4, "%s: a REMOVED report changed a registration that is pending (State %lu)\n", What, Key.State);
+    ok(ReportAs(Token, Full, APPX_REPORT_REGISTERED) == ERROR_SUCCESS, "%s: the report\n", What);
+    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: the report did not clear the pending flag (State %lu)\n", What, Key.State);
+    ok(ReportAs(Token, Full, APPX_REPORT_REMOVED) == ERROR_SUCCESS, "%s: a REMOVED report for a holder\n", What);
+    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: a false REMOVED report changed a registered key (State %lu)\n", What, Key.State);
+}
+
+/* an Add that completed: the package is staged and the caller has a key (user side pending); the same caller's Remove takes both away */
+static void ExpectAdded(const char *What, HANDLE Token, const struct result *R)
+{
+    WCHAR Full[MAX_PATH];
+    struct result Gone;
+
+    ok(R->begin == 0 && R->state == APPXSVC_STATE_COMPLETED, "%s: begin %lx state %lu error %lu extended %lx\n", What, R->begin, R->state, R->error, R->extended);
+    ok(StagingCount() == 0, "%s: %lu items are left in the staging directory\n", What, StagingCount());
+    ok(RootCount() == 1, "%s: %lu items are in the package root, expected the package\n", What, RootCount());
+    if (FirstRootEntry(Full, MAX_PATH))
+    {
+        KeyRows(What, Token, Full);
+        Run(Token, APPXSVC_OP_REMOVE, Full, &Gone);
+        ok(Gone.begin == 0 && Gone.state == APPXSVC_STATE_COMPLETED, "%s: remove: begin %lx state %lu error %lu extended %lx\n", What, Gone.begin, Gone.state, Gone.error, Gone.extended);
+    }
+    ok(RootCount() == 0, "%s: %lu items are still in the package root after the caller's Remove\n", What, RootCount());
+}
+
 static void Expect(const char *What, const struct result *R, DWORD Error, DWORD Extended)
 {
     ok(R->begin == 0, "%s: Begin/Wait failed: %lx\n", What, R->begin);
@@ -483,7 +569,7 @@ START_TEST(AppxStage)
         struct result Gone;
         DWORD Tries;
 
-        for (Tries = 0; Tries < 8 && FirstRootEntry(Left, MAX_PATH); Tries++) Run(NULL, APPXSVC_OP_REMOVE, Left, &Gone);
+        for (Tries = 0; Tries < 8 && FirstRootEntry(Left, MAX_PATH); Tries++) Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Left, &Gone);
     }
     StdToken = LogonStandardUser(Std, _countof(Std));
     if (!StdToken) skip("no standard user: %lu\n", GetLastError());
@@ -491,11 +577,11 @@ START_TEST(AppxStage)
     /* a good package: the table is accepted, the rest is not there yet; the standard user may install too */
     ok(make_package(L"good.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
     Run(NULL, APPXSVC_OP_ADD, Path, &Admin);
-    Expect("good (administrator)", &Admin, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+    ExpectAdded("good (administrator)", NULL, &Admin);
     if (StdToken)
     {
         Run(StdToken, APPXSVC_OP_ADD, Path, &User);
-        Expect("good (standard user)", &User, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+        ExpectAdded("good (standard user)", StdToken, &User);
     }
 
     /* The service opens the source ITSELF and judges the opened file against the caller's identification token: a file the
@@ -503,7 +589,7 @@ START_TEST(AppxStage)
     ok(make_package(L"private.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
     ok(ProtectFile(Path, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)"), "protect: %lu\n", GetLastError());
     Run(NULL, APPXSVC_OP_ADD, Path, &R);
-    Expect("a file only administrators read (administrator)", &R, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+    ExpectAdded("a file only administrators read (administrator)", NULL, &R);
     if (StdToken)
     {
         Run(StdToken, APPXSVC_OP_ADD, Path, &R);
@@ -555,7 +641,7 @@ START_TEST(AppxStage)
             Expect("a Medium caller, a file no-read-up at High", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HR_ACCESS_DENIED);
             ok(LabelFile(Path, L"S:(ML;;NR;;;ME)") == ERROR_SUCCESS, "relabel\n");
             Run(Medium, APPXSVC_OP_ADD, Path, &R);
-            Expect("a Medium caller, a file no-read-up at Medium", &R, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+            ExpectAdded("a Medium caller, a file no-read-up at Medium", Medium, &R);
         }
         if (Medium) CloseHandle(Medium);
     }
@@ -574,7 +660,7 @@ START_TEST(AppxStage)
         ok(GetTickCount() - Start < 30000, "the refusal took %lu ms\n", GetTickCount() - Start);
         CloseHandle(Held);
         Run(NULL, APPXSVC_OP_ADD, Path, &R);
-        Expect("the same file after the caller let go", &R, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+        ExpectAdded("the same file after the caller let go", NULL, &R);
     }
 
     /* the signature: unsigned, a root nobody trusts, a certificate that is no code signing certificate */
@@ -696,7 +782,7 @@ START_TEST(AppxStage)
     SetPolicy(L"AllowAllTrustedApps", 0, TRUE);
     SetPolicy(L"BlockNonAdminUserInstall", 1, FALSE);
     Run(NULL, APPXSVC_OP_ADD, Path, &R);
-    Expect("only administrators may install (administrator)", &R, ERROR_INSTALL_FAILED, HR_NOTIMPL);
+    ExpectAdded("only administrators may install (administrator)", NULL, &R);
     if (StdToken)
     {
         Run(StdToken, APPXSVC_OP_ADD, Path, &R);
@@ -705,20 +791,32 @@ START_TEST(AppxStage)
     SetPolicy(L"BlockNonAdminUserInstall", 1, TRUE);
 
     /* the same operation with the stage kind runs the same way */
+    /* a package of its own identity: nobody holds a key for it (the keys of the earlier rows stay in State 2 until a user side runs) */
+    ok(make_package(L"keyless.msix", "CN=Appx stage test signer", "Test.App", "Test.Keyless", 0, &Good, Path), "package\n");
     Run(NULL, APPXSVC_OP_STAGE, Path, &R);
     ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "stage: begin %lx state %lu error %lu extended %lx\n", R.begin, R.state, R.error, R.extended);
     ok(StagingCount() == 0, "stage: %lu items are left in the staging directory\n", StagingCount());
     ok(RootCount() == 1, "stage: %lu items are in the package root, expected the one package\n", RootCount());
     {
-        /* the staged package has no user key: Remove (machine side) deletes its files and record */
+        /* a Stage gives nobody a key: a Remove by a caller without a key finds nothing and changes nothing (msix-7 review M1); an elevated
+         * administrator's RemoveForAllUsers deletes the staged package's files and record */
         WCHAR Full[MAX_PATH];
 
         if (FirstRootEntry(Full, MAX_PATH))
         {
             Run(NULL, APPXSVC_OP_REMOVE, Full, &R);
-            ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "remove of the staged package: begin %lx state %lu error %lu extended %lx\n", R.begin, R.state, R.error, R.extended);
+            ok(R.state == APPXSVC_STATE_ERROR && R.extended == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), "remove of a staged package without a key: state %lu error %lu extended %lx\n", R.state, R.error, R.extended);
+            ok(RootCount() == 1, "the package must stay: %lu\n", RootCount());
+            if (StdToken)
+            {
+                Run(StdToken, APPXSVC_OP_REMOVE_ALL_USERS, Full, &R);
+                ok(R.begin == ERROR_ACCESS_DENIED, "a standard user's RemoveForAllUsers is refused at the door: begin %lu state %lu\n", R.begin, R.state);
+                ok(RootCount() == 1, "the package must stay after a standard user's RemoveForAllUsers: %lu\n", RootCount());
+            }
+            Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &R);
+            ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "remove for all users of the staged package: begin %lx state %lu error %lu extended %lx\n", R.begin, R.state, R.error, R.extended);
             ok(RootCount() == 0, "remove: %lu items are still in the package root\n", RootCount());
-            Run(NULL, APPXSVC_OP_REMOVE, Full, &R);
+            Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &R);
             ok(R.state == APPXSVC_STATE_ERROR, "remove of a package that is not there: state %lu\n", R.state);
         }
         else skip("no package directory to remove\n");

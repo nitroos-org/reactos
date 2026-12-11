@@ -24,7 +24,7 @@ static SERVICE_STATUS_HANDLE g_status_handle;
 static SERVICE_STATUS g_status;
 static WCHAR g_service_name[] = L"AppXSvc";
 static HANDLE g_stop_event;
-static BOOL g_read_only;                /* the store has a version this service does not know: queries only */
+BOOL g_appx_read_only;                  /* the store has a version this service does not know: queries only */
 volatile LONG g_appx_activity;
 
 static void report(DWORD state, DWORD exit_code, DWORD checkpoint)
@@ -38,55 +38,55 @@ static void report(DWORD state, DWORD exit_code, DWORD checkpoint)
 /* ---- what an operation does ---- */
 
 static WCHAR g_root[MAX_PATH], g_staging[MAX_PATH];
-static struct appx_env g_env;
-
-/* Remove, the machine side: the package files and record go when nothing registers or provisions the package. The user side of a
- * removal (keys, links) is the caller's own client's, with the key marked "removal pending" (decision of the coordinator, option e);
- * until the split of the library lands only a package without any user key can go, anything else is reported as in use. */
-static DWORD remove_machine_side(struct appx_operation *operation, DWORD *extended)
-{
-    const WCHAR *name = appx_operation_target(operation);
-    WCHAR family[260];
-    DWORD state, error;
-    BOOL in_use;
-
-    if (!name || !appx_valid_name(name)) { *extended = HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER); return ERROR_INVALID_PARAMETER; }
-    error = appx_pkg_query(&g_env, name, &state, NULL, family, _countof(family));
-    if (!error) error = appx_pkg_in_use(&g_env, name, family, &in_use);
-    if (!error) error = appx_pkg_remove_files(&g_env, name);
-    if (!error) return ERROR_SUCCESS;
-    *extended = HRESULT_FROM_WIN32(error);
-    return error == ERROR_PACKAGES_IN_USE ? error : ERROR_INSTALL_FAILED;
-}
+struct appx_env g_appx_env;
 
 static DWORD run_operation(struct appx_operation *operation, DWORD *extended)
 {
     const struct appx_caller *caller = appx_operation_caller(operation);
     DWORD kind = appx_operation_kind(operation);
+    const WCHAR *target = appx_operation_target(operation);
     WCHAR *sid_text = NULL;
     DWORD error;
 
     *extended = 0;
-    if (g_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
     appx_operation_progress(operation, 0);
     if (appx_operation_canceled(operation)) return ERROR_INSTALL_CANCEL;
     /* Add and Stage are journaled by the library itself (its own entry from the table to the commit) */
     if (kind == APPXSVC_OP_ADD || kind == APPXSVC_OP_STAGE) return appx_stage_run(operation, extended);
 
+    /* The rest is the MACHINE part only (decision E): the service never impersonates and never touches a user's hive; the user's own
+     * side is the client's (appx_user_sync in the caller's process), reported back through AppxReport. The library journals each. */
+    if (!target || !*target) { *extended = HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER); return ERROR_INVALID_PARAMETER; }
     if (!ConvertSidToStringSidW(caller->user, &sid_text)) return ERROR_INSTALL_FAILED;
-    /* the journal entry stands from before the first effect to after the last */
-    error = appx_journal_begin(NULL, appx_operation_id(operation), kind, appx_operation_target(operation), sid_text);
-    LocalFree(sid_text);
-    if (error) { *extended = HRESULT_FROM_WIN32(error); return ERROR_INSTALL_FAILED; }
-    if (kind == APPXSVC_OP_REMOVE || kind == APPXSVC_OP_REMOVE_ALL_USERS) error = remove_machine_side(operation, extended);
-    else
+    switch (kind)
     {
-        /* the rest of the deployment is not there yet */
+    case APPXSVC_OP_REGISTER:
+        if (!appx_valid_name(target)) error = ERROR_INVALID_PARAMETER;
+        else error = appx_op_register(&g_appx_env, appx_operation_id(operation), sid_text, target, caller->administrator);
+        break;
+    case APPXSVC_OP_REMOVE:
+    case APPXSVC_OP_REMOVE_ALL_USERS:
+        /* a caller without a key of its own for the package finds nothing (ERROR_FILE_NOT_FOUND, no state change); only an
+         * elevated administrator removes for all users (the queue's gate) */
+        if (!appx_valid_name(target)) error = ERROR_INVALID_PARAMETER;
+        else error = appx_op_remove(&g_appx_env, appx_operation_id(operation), sid_text, target, kind == APPXSVC_OP_REMOVE_ALL_USERS, caller->administrator);
+        break;
+    case APPXSVC_OP_PROVISION:
+        error = appx_op_provision(&g_appx_env, appx_operation_id(operation), caller->administrator, sid_text, target);
+        break;
+    case APPXSVC_OP_DEPROVISION:
+        error = appx_op_deprovision(&g_appx_env, appx_operation_id(operation), caller->administrator, sid_text, target);
+        break;
+    default:
         *extended = (DWORD)E_NOTIMPL;
-        error = ERROR_INSTALL_FAILED;
+        LocalFree(sid_text);
+        return ERROR_INSTALL_FAILED;
     }
-    appx_journal_end(NULL, appx_operation_id(operation));
-    return error;
+    LocalFree(sid_text);
+    if (!error) return ERROR_SUCCESS;
+    *extended = HRESULT_FROM_WIN32(error);
+    return error == ERROR_PACKAGES_IN_USE || error == ERROR_ACCESS_DENIED || error == APPX_E_ELEVATION_REQUIRED ? error : ERROR_INSTALL_FAILED;
 }
 
 /* ---- the service ---- */
@@ -139,14 +139,14 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
 
     error = appx_store_open(NULL);
     if (error == ERROR_PACKAGE_REPOSITORY_CORRUPTED)
-        g_read_only = TRUE;
+        g_appx_read_only = TRUE;
     else if (error)
         goto fail;
-    if (!g_read_only)
+    if (!g_appx_read_only)
     {
         /* the library's recovery: the journal's entries (an Add or Stage that did not end), the staging directory, retired directories */
-        if (appx_service_env(&g_env, g_root, _countof(g_root), g_staging, _countof(g_staging))) appx_recover(&g_env);
-        else g_read_only = TRUE;
+        if (appx_service_env(&g_appx_env, g_root, _countof(g_root), g_staging, _countof(g_staging))) appx_recover(&g_appx_env);
+        else g_appx_read_only = TRUE;
     }
 
     error = appx_queue_start(run_operation);

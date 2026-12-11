@@ -7,7 +7,9 @@
 
 #include <windows.h>
 #include <winerror.h>
+#include <sddl.h>
 #include "appxcore.h"
+#include "appxdeploy.h"
 #include "appxsvc_s.h"
 
 #define MAX_WAIT_MS     60000
@@ -71,6 +73,63 @@ DWORD __stdcall AppxCancel(handle_t hBinding, GUID *pOperation)
     error = appx_caller_from_rpc(hBinding, &caller);
     if (error) return error;
     error = appx_queue_cancel(&caller, pOperation);
+    appx_caller_free(&caller);
+    return error;
+}
+
+/* the service's env (appxsvc.c) */
+extern struct appx_env g_appx_env;
+extern BOOL g_appx_read_only;
+
+struct key_find { DWORD wanted, seen; APPXSVC_KEY *key; BOOL found; };
+
+static BOOL key_callback(void *context, const WCHAR *full_name, DWORD state)
+{
+    struct key_find *find = context;
+
+    if (find->seen++ != find->wanted) return TRUE;
+    find->found = TRUE;
+    find->key->State = state;
+    lstrcpynW(find->key->FullName, full_name, _countof(find->key->FullName));
+    return FALSE;
+}
+
+DWORD __stdcall AppxKey(handle_t hBinding, DWORD dwIndex, APPXSVC_KEY *pKey)
+{
+    struct appx_caller caller;
+    struct key_find find;
+    WCHAR *sid = NULL;
+    DWORD error;
+
+    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
+    memset(pKey, 0, sizeof(*pKey));
+    if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    error = appx_caller_from_rpc(hBinding, &caller);
+    if (error) return error;
+    if (!ConvertSidToStringSidW(caller.user, &sid)) { appx_caller_free(&caller); return GetLastError(); }
+    find.wanted = dwIndex; find.seen = 0; find.key = pKey; find.found = FALSE;
+    error = appx_user_keys(&g_appx_env, sid, key_callback, &find);
+    if (!error && !find.found) error = ERROR_NO_MORE_ITEMS;
+    LocalFree(sid);
+    appx_caller_free(&caller);
+    return error;
+}
+
+DWORD __stdcall AppxReport(handle_t hBinding, WCHAR *pwszFullName, DWORD dwOutcome)
+{
+    struct appx_caller caller;
+    WCHAR *sid = NULL;
+    DWORD error;
+
+    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
+    if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    if (!appx_valid_name(pwszFullName) || (dwOutcome != APPX_REPORT_REGISTERED && dwOutcome != APPX_REPORT_REMOVED)) return ERROR_INVALID_PARAMETER;
+    error = appx_caller_from_rpc(hBinding, &caller);
+    if (error) return error;
+    if (!ConvertSidToStringSidW(caller.user, &sid)) { appx_caller_free(&caller); return GetLastError(); }
+    /* only the caller's own key; nothing else the user side says is taken */
+    error = appx_machine_report(&g_appx_env, sid, pwszFullName, dwOutcome);
+    LocalFree(sid);
     appx_caller_free(&caller);
     return error;
 }

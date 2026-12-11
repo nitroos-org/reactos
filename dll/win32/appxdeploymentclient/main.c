@@ -1195,13 +1195,32 @@ static void async_end_from_service(async_operation *This, const APPXSVC_STATUS *
     if (status->State == APPXSVC_STATE_COMPLETED)
         async_finish(This, ASYNC_STATUS_COMPLETED, S_OK, S_OK);
     else if (status->State == APPXSVC_STATE_CANCELED)
-        async_finish(This, ASYNC_STATUS_CANCELED, HRESULT_FROM_WIN32(ERROR_CANCELLED),
-                     status->ExtendedCode ? (HRESULT)status->ExtendedCode : HRESULT_FROM_WIN32(ERROR_CANCELLED));
+        /* Canceled: ErrorCode 0, the extended code says which cancel (ERROR_INSTALL_CANCEL, 0x80073CF8) */
+        async_finish(This, ASYNC_STATUS_CANCELED, S_OK,
+                     status->ExtendedCode ? (HRESULT)status->ExtendedCode : HRESULT_FROM_WIN32(ERROR_INSTALL_CANCEL));
     else
     {
         /* the operation's ErrorCode is the specific HRESULT (the extended one when the service gave one), as the acceptance rows read it */
         HRESULT code = status->ExtendedCode ? (HRESULT)status->ExtendedCode : HRESULT_FROM_WIN32(status->ErrorCode);
         async_finish(This, ASYNC_STATUS_ERROR, code, code);
+    }
+}
+
+/* Nothing is reported before the package's signature is accepted (the service's 20 %); then Queued, then Processing with the
+ * service's percentage (what Windows shows: no progress at all for an unsigned package) */
+static void report_progress(async_operation *This, int *last_state, DWORD percent)
+{
+    if (percent < 20)
+        return;
+    if (*last_state < 0)
+    {
+        *last_state = 0;
+        async_progress(This, 0, 0);
+    }
+    if (*last_state == 0 || percent != This->percent)
+    {
+        *last_state = 1;
+        async_progress(This, 1, percent);
     }
 }
 
@@ -1245,15 +1264,30 @@ static DWORD WINAPI async_thread(void *context)
         tries = 0;
         if (status.State == APPXSVC_STATE_QUEUED || status.State == APPXSVC_STATE_PROCESSING)
         {
-            if ((int)status.State != last_state || status.Percent != This->percent)
-            {
-                last_state = status.State;
-                async_progress(This, status.State == APPXSVC_STATE_QUEUED ? 0 : 1, status.Percent);
-            }
+            report_progress(This, &last_state, status.Percent);
             continue;
         }
+        /* an operation that failed after the signature was checked made its progress too */
+        if (status.State == APPXSVC_STATE_ERROR)
+            report_progress(This, &last_state, status.Percent);
         if (status.State == APPXSVC_STATE_COMPLETED)
-            async_progress(This, 1, 100);
+        {
+            /* The user's own side of an Add, Register, Provision or Remove is done here, in the caller's process, BEFORE the operation
+             * completes (decision E): the service made the machine records and marked this user's key pending; a failure here is the
+             * operation's failure, and a client that dies leaves the key pending for the next logon's sync. */
+            if (This->kind == APPXSVC_OP_ADD || This->kind == APPXSVC_OP_REGISTER || This->kind == APPXSVC_OP_PROVISION ||
+                This->kind == APPXSVC_OP_REMOVE || This->kind == APPXSVC_OP_REMOVE_ALL_USERS)
+            {
+                DWORD user_error = deploy_user_part();
+                if (user_error)
+                {
+                    HRESULT code = HRESULT_FROM_WIN32(user_error);
+                    async_finish(This, ASYNC_STATUS_ERROR, code, code);
+                    break;
+                }
+            }
+            report_progress(This, &last_state, 100);
+        }
         async_end_from_service(This, &status);
         break;
     }
