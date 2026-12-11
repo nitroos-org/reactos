@@ -8,8 +8,11 @@
  *                    CallNextHookEx: the Low program's procedures must not run in the Medium program, neither alone
  *                    nor reached through CallNextHookEx (Windows: accepted, never called);
  *                  - a program in an AppContainer sets global window hooks; they must not run in a Low program that
- *                    is not in the container.
- * COPYRIGHT:       Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *                    is not in the container;
+ *                  - a program of another user (a temporary account) sets thread hooks on a thread of a program of
+ *                    this user at the same level: they are not called there, as global hooks of another user are
+ *                    not (Windows calls them: that cell is kept as it is until the owner decides).
+ * COPYRIGHT:      Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"
@@ -159,7 +162,8 @@ static DWORD Seen(HWND child, int Which)
     return wcstoul(bar + 1, NULL, 16);
 }
 
-static HANDLE LowToken(void)
+/* a primary token of this process at the integrity level Rid */
+static HANDLE LevelToken(DWORD Rid)
 {
     HANDLE tok, dup = NULL;
     SID_IDENTIFIER_AUTHORITY auth = { SECURITY_MANDATORY_LABEL_AUTHORITY };
@@ -173,7 +177,7 @@ static HANDLE LowToken(void)
     CloseHandle(tok);
     if (!dup)
         return NULL;
-    if (!AllocateAndInitializeSid(&auth, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &sid))
+    if (!AllocateAndInitializeSid(&auth, 1, Rid, 0, 0, 0, 0, 0, 0, 0, &sid))
     {
         CloseHandle(dup);
         return NULL;
@@ -188,6 +192,52 @@ static HANDLE LowToken(void)
     }
     FreeSid(sid);
     return dup;
+}
+
+static HANDLE LowToken(void)
+{
+    return LevelToken(SECURITY_MANDATORY_LOW_RID);
+}
+
+/* a temporary standard user (netapi32 is loaded here: user32_apitest does not import it) */
+typedef struct
+{
+    LPWSTR name, password;
+    DWORD password_age, priv;
+    LPWSTR home_dir, comment;
+    DWORD flags;
+    LPWSTR script_path;
+} USERINFO1;
+typedef DWORD (WINAPI *PFN_NetUserAdd)(LPCWSTR, DWORD, LPBYTE, LPDWORD);
+typedef DWORD (WINAPI *PFN_NetUserDel)(LPCWSTR, LPCWSTR);
+static WCHAR g_otherUser[32];
+static WCHAR g_otherPassword[] = L"GlobalHook-Test-2026!";
+
+static BOOL CreateOtherUser(void)
+{
+    PFN_NetUserAdd pAdd = (PFN_NetUserAdd)GetProcAddress(LoadLibraryW(L"netapi32.dll"), "NetUserAdd");
+    USERINFO1 info;
+    DWORD status = 2224 /* NERR_UserExists */, err, i;
+
+    for (i = 0; pAdd && i < 5 && status == 2224; i++)
+    {
+        wsprintfW(g_otherUser, L"ghk%lx", (GetTickCount() + i * 7919) & 0xffffff);
+        memset(&info, 0, sizeof(info));
+        info.name = g_otherUser;
+        info.password = g_otherPassword;
+        info.priv = 1 /* USER_PRIV_USER */;
+        info.flags = 0x1 | 0x10000 /* UF_SCRIPT | UF_DONT_EXPIRE_PASSWD */;
+        status = pAdd(NULL, 1, (LPBYTE)&info, &err);
+    }
+    return pAdd && status == 0;
+}
+
+static void DeleteOtherUser(void)
+{
+    PFN_NetUserDel pDel = (PFN_NetUserDel)GetProcAddress(LoadLibraryW(L"netapi32.dll"), "NetUserDel");
+
+    if (pDel)
+        pDel(NULL, g_otherUser);
 }
 
 typedef struct
@@ -268,6 +318,18 @@ static BOOL StartTool(HANDLE tok, const char *args, PROCESS_INFORMATION *pi)
     return CreateProcessA(NULL, CmdLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, pi);
 }
 
+/* the tool started as the temporary user, on this desktop */
+static BOOL StartToolAsOtherUser(const char *args, PROCESS_INFORMATION *pi)
+{
+    WCHAR Path[MAX_PATH], CmdLine[2 * MAX_PATH + 100], Desktop[] = L"WinSta0\\Default";
+    STARTUPINFOW si = { sizeof(si) };
+
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    wsprintfW(CmdLine, L"\"%s\" GlobalHookCrossChain %S", Path, args);
+    si.lpDesktop = Desktop;
+    return CreateProcessWithLogonW(g_otherUser, L".", g_otherPassword, 0, NULL, CmdLine, 0, NULL, NULL, &si, pi);
+}
+
 static BOOL StartChild(const char *title, PROCESS_INFORMATION *pi, HWND *child, HANDLE tok)
 {
     char args[100];
@@ -299,6 +361,9 @@ static void StopProcess(PROCESS_INFORMATION *pi)
 
 #define CELL_LOW_CHAINED 0  /* thread hooks: a Low program's first, then this (Medium) program's, which chain on */
 #define CELL_APPCONTAINER 1 /* global hooks of a program in an AppContainer, the target is a Low program outside it */
+#define CELL_OTHER_USER 2   /* thread hooks of a program of another user, the target is a program of this user at the
+                             * same level (Medium). Windows calls them (measured); refused here as global hooks of
+                             * another user are: kept until the owner decides that cell */
 
 static void run_cell(int cell)
 {
@@ -315,11 +380,29 @@ static void run_cell(int cell)
         skip("user32_ghook.dll / user32_ghook2.dll are not available (%lu)\n", GetLastError());
         return;
     }
-    instTok = cell == CELL_LOW_CHAINED ? LowToken() : AppContainerToken();
-    if (!instTok)
+    if (cell == CELL_OTHER_USER)
     {
-        skip("no %s token (%lu)\n", cell == CELL_LOW_CHAINED ? "Low" : "AppContainer", GetLastError());
-        return;
+        instTok = NULL;
+        if (!(childTok = LevelToken(SECURITY_MANDATORY_MEDIUM_RID)))
+        {
+            skip("no Medium token (%lu)\n", GetLastError());
+            return;
+        }
+        if (!CreateOtherUser())
+        {
+            skip("cannot create a user (an elevated administrator is needed)\n");
+            CloseHandle(childTok);
+            return;
+        }
+    }
+    else
+    {
+        instTok = cell == CELL_LOW_CHAINED ? LowToken() : AppContainerToken();
+        if (!instTok)
+        {
+            skip("no %s token (%lu)\n", cell == CELL_LOW_CHAINED ? "Low" : "AppContainer", GetLastError());
+            return;
+        }
     }
     if (cell == CELL_APPCONTAINER)
     {
@@ -346,9 +429,9 @@ static void run_cell(int cell)
         skip("cannot start the target program (%lu)\n", GetLastError());
         goto done;
     }
-    tid = cell == CELL_LOW_CHAINED ? GetWindowThreadProcessId(hwnd, NULL) : 0;
+    tid = cell != CELL_APPCONTAINER ? GetWindowThreadProcessId(hwnd, NULL) : 0;
     sprintf(Args, "installer 6000 %lu \"%ls\"", tid, Dll2);
-    if (!StartTool(instTok, Args, &inst))
+    if (cell == CELL_OTHER_USER ? !StartToolAsOtherUser(Args, &inst) : !StartTool(instTok, Args, &inst))
     {
         skip("cannot start the installer (%lu)\n", GetLastError());
         StopProcess(&child);
@@ -390,6 +473,12 @@ static void run_cell(int cell)
                "%s of a program of Low integrity was called in a program of higher integrity (first or through CallNextHookEx)\n",
                g_hooks[i].name);
         }
+        else if (cell == CELL_OTHER_USER)
+        {
+            ok(!((low >> g_hooks[i].id) & 1),
+               "%s of a program of another user (thread hook) was called in a program at the same level\n",
+               g_hooks[i].name);
+        }
         else
         {
             ok(!((low >> g_hooks[i].id) & 1),
@@ -398,9 +487,12 @@ static void run_cell(int cell)
     }
     StopProcess(&child);
 done:
-    CloseHandle(instTok);
+    if (instTok)
+        CloseHandle(instTok);
     if (childTok)
         CloseHandle(childTok);
+    if (cell == CELL_OTHER_USER)
+        DeleteOtherUser();
 }
 
 START_TEST(GlobalHookCrossChain)
@@ -423,4 +515,5 @@ START_TEST(GlobalHookCrossChain)
 
     run_cell(CELL_LOW_CHAINED);
     run_cell(CELL_APPCONTAINER);
+    run_cell(CELL_OTHER_USER);
 }
