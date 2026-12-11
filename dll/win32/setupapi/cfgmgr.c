@@ -650,7 +650,7 @@ CMP_RegisterNotification(
     DWORD dwError;
     CONFIGRET ret = CR_SUCCESS;
 
-    FIXME("CMP_RegisterNotification(%p %p %lu %p)\n",
+    TRACE("CMP_RegisterNotification(%p %p %lu %p)\n",
           hRecipient, lpvNotificationFilter, ulFlags, phDevNotify);
 
     if ((hRecipient == NULL) ||
