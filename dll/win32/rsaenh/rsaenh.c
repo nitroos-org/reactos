@@ -3605,9 +3605,11 @@ BOOL WINAPI RSAENH_CPGenKey(HCRYPTPROV hProv, ALG_ID Algid, DWORD dwFlags, HCRYP
                     return FALSE;
                 }
                 setup_key(pCryptKey);
+                /* the key pair is persisted when it is generated (as Windows does), not only when the container handle is
+                 * released: another handle on the container (CryptAcquireCertificatePrivateKey) must find it at once */
                 release_and_install_key(hProv, *phKey,
                                         &pKeyContainer->hSignatureKeyPair,
-                                        FALSE);
+                                        !(pKeyContainer->dwFlags & CRYPT_VERIFYCONTEXT));
             }
             break;
 
@@ -3622,9 +3624,11 @@ BOOL WINAPI RSAENH_CPGenKey(HCRYPTPROV hProv, ALG_ID Algid, DWORD dwFlags, HCRYP
                     return FALSE;
                 }
                 setup_key(pCryptKey);
+                /* the key pair is persisted when it is generated (as Windows does), not only when the container handle is
+                 * released: another handle on the container (CryptAcquireCertificatePrivateKey) must find it at once */
                 release_and_install_key(hProv, *phKey,
                                         &pKeyContainer->hKeyExchangeKeyPair,
-                                        FALSE);
+                                        !(pKeyContainer->dwFlags & CRYPT_VERIFYCONTEXT));
             }
             break;
 
