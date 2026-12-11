@@ -124,6 +124,7 @@ list(APPEND SOURCE
     DeviceOpenDescriptor.c
     NtFreeVirtualMemory.c
     NtGetCurrentProcessorNumberEx.c
+    NtGetNextProcess.c
     NtGetNextThread.c
     NtImpersonateAnonymousToken.c
     NtKeyedEvent.c
