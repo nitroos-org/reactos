@@ -679,6 +679,14 @@ static HRESULT WINAPI content_str_ToString( IStringable *iface, HSTRING *value )
     struct http_content *impl = CONTAINING_RECORD( iface, struct http_content, IStringable_iface );
 
     if (!value) return E_POINTER;
+    /* the bytes of a body that is still arriving are not final: this waits for the end of it, as TryComputeLength */
+    if (impl->ready)
+    {
+        HRESULT hr;
+
+        WaitForSingleObject( impl->ready, INFINITE );
+        if (FAILED(hr = impl->body_hr)) return hr;
+    }
     return decode_text( impl, value );
 }
 
@@ -766,6 +774,19 @@ void http_content_finish( struct http_content *content, HRESULT hr, BYTE *bytes,
     content->len = len;
     content->body_hr = hr;
     if (content->ready) SetEvent( content->ready );
+}
+
+BOOL http_content_pending( struct http_content *content )
+{
+    return !content_is_ready( content );
+}
+
+HRESULT http_content_wait( struct http_content *content, struct http_async *op )
+{
+    if (!content->ready) return S_OK;
+    while (WaitForSingleObject( content->ready, 100 ) == WAIT_TIMEOUT)
+        if (op && http_async_is_cancelled( op )) return E_ABORT;
+    return content->body_hr;
 }
 
 BOOL http_content_unused( struct http_content *content )

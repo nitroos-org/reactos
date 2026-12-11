@@ -93,6 +93,7 @@ struct send_ctx
     WCHAR *header_block;        /* "Name: value\r\n" lines, or NULL */
     BYTE *body;
     SIZE_T body_len;
+    IHttpContent *body_content; /* a content whose bytes are still arriving: the worker waits for them, then copies */
     IInspectable *request;
     struct http_client *owner;  /* the client (kept alive by client_ref) */
     struct http_async *op;
@@ -194,6 +195,7 @@ static void send_ctx_free( struct send_ctx *ctx )
 {
     if (ctx->client) IHttpClient_Release( ctx->client );
     if (ctx->request) IInspectable_Release( ctx->request );
+    if (ctx->body_content) IHttpContent_Release( ctx->body_content );
     free( ctx->method );
     free( ctx->url );
     free( ctx->header_block );
@@ -304,10 +306,20 @@ static HRESULT client_start( struct http_client *client, const WCHAR *method, IU
             hr = E_NOTIMPL;
             goto done;
         }
-        bytes = http_content_bytes( ours, &len );
-        if (len && !(ctx->body = malloc( len ))) { hr = E_OUTOFMEMORY; goto done; }
-        if (len) memcpy( ctx->body, bytes, len );
-        ctx->body_len = len;
+        if (http_content_pending( ours ))
+        {
+            /* the content of a response completed at its headers, whose body is still arriving: its bytes are not
+             * final, so they are not read here; the worker waits for them */
+            IHttpContent_AddRef( content );
+            ctx->body_content = content;
+        }
+        else
+        {
+            bytes = http_content_bytes( ours, &len );
+            if (len && !(ctx->body = malloc( len ))) { hr = E_OUTOFMEMORY; goto done; }
+            if (len) memcpy( ctx->body, bytes, len );
+            ctx->body_len = len;
+        }
         content_headers = http_content_headers( ours );
     }
 
@@ -1088,6 +1100,20 @@ void http_client_send( struct http_async *op, void *param )
     if (!client_register( ctx )) { hr = RO_E_CLOSED_HR; goto done; }
     registered = TRUE;
     if (http_async_is_cancelled( op )) goto done;
+
+    if (ctx->body_content)
+    {
+        struct http_content *src = http_content_from( ctx->body_content );
+        const BYTE *bytes;
+        SIZE_T len;
+
+        /* the body of the request is the content of another response that is still arriving */
+        if (FAILED(hr = http_content_wait( src, op ))) goto finish;
+        bytes = http_content_bytes( src, &len );
+        if (len && !(ctx->body = malloc( len ))) { hr = E_OUTOFMEMORY; goto finish; }
+        if (len) memcpy( ctx->body, bytes, len );
+        ctx->body_len = len;
+    }
 
     uc.dwStructSize = sizeof(uc);
     uc.dwSchemeLength = uc.dwHostNameLength = uc.dwUrlPathLength = uc.dwExtraInfoLength = (DWORD)-1;

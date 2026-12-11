@@ -104,6 +104,10 @@ HRESULT http_content_create( const BYTE *bytes, SIZE_T len, const WCHAR *media_t
  * wait until http_content_finish gives it the bytes (which move in) or the error that ended the body */
 HRESULT http_content_create_pending( const WCHAR *media_type, IHttpContent **out );
 void http_content_finish( struct http_content *content, HRESULT hr, BYTE *bytes, SIZE_T len );
+/* TRUE while the bytes of a content made by http_content_create_pending are not final */
+BOOL http_content_pending( struct http_content *content );
+/* waits until the bytes are final (S_OK or the error that ended the body), or until OP is cancelled (E_ABORT) */
+HRESULT http_content_wait( struct http_content *content, struct http_async *op );
 /* TRUE when nobody but the one that makes the bytes holds the object any more */
 BOOL http_content_unused( struct http_content *content );
 struct http_content *http_content_from( IHttpContent *content );
