@@ -170,6 +170,16 @@ struct appx_pkg_info
     DWORD state;                        /* APPX_PKG_* */
     ULONGLONG version;
 };
+/* everything a query tells about a package record (strings cut at the sizes; ERROR_FILE_NOT_FOUND: no record with a State) */
+struct appx_pkg_details
+{
+    WCHAR full_name[260], family[260], name[260], publisher[512], publisher_id[16], resource_id[100];
+    DWORD state, architecture;          /* APPX_PKG_*, APPXPKG_ARCH_* */
+    ULONGLONG version, staged_time;     /* version: four 16-bit parts; staged_time: a FILETIME */
+};
+DWORD appx_pkg_details(const struct appx_env *env, const WCHAR *full_name, struct appx_pkg_details *details);
+/* Calls CALLBACK for every package of SID with its State in the user's key (1, 2 or 3), at most APPX_ENUM_MAX */
+DWORD appx_user_packages(const struct appx_env *env, const WCHAR *sid, appx_pending_callback callback, void *context);
 typedef BOOL (*appx_pkg_enum_callback)(void *context, const struct appx_pkg_info *info);
 DWORD appx_pkg_enum(const struct appx_env *env, appx_pkg_enum_callback callback, void *context);
 
@@ -254,6 +264,44 @@ DWORD appx_op_provision(const struct appx_env *env, const GUID *op, BOOL caller_
 DWORD appx_op_deprovision(const struct appx_env *env, const GUID *op, BOOL caller_administrator, const WCHAR *sid,
                           const WCHAR *family);
 DWORD appx_machine_logon(const struct appx_env *env, const WCHAR *sid);
+
+/* ---- the queries (step 3b) ----
+ *
+ * appx_find answers one query for a caller (CALLER_SID, CALLER_ADMINISTRATOR: the queue's values). KIND:
+ *   APPX_FIND_ALL        every package: administrator only (ERROR_ACCESS_DENIED, measured P24)
+ *   APPX_FIND_USER       VALUE = a SID: the packages that user has (State 1 or 2); another user's SID needs an
+ *                        administrator (ERROR_ACCESS_DENIED, measured P24); the answer lists that user only
+ *   APPX_FIND_FAMILY     VALUE = a family name; APPX_FIND_FULL_NAME: VALUE = a full name (no match: success, no call)
+ * What a caller sees is in find.c (a standard user: their own packages only; VERIFY ON ORACLE W37-07). Packages in State 2
+ * are never listed. CALLBACK returns FALSE to stop. The struct appx_found is valid during the call only. */
+#define APPX_FIND_ALL           1
+#define APPX_FIND_USER          2
+#define APPX_FIND_FAMILY        3
+#define APPX_FIND_FULL_NAME     4
+#define APPX_FIND_MAX_USERS     16
+struct appx_find_query
+{
+    DWORD kind;
+    const WCHAR *value;
+    const WCHAR *caller_sid;
+    BOOL caller_administrator;
+};
+struct appx_found_user
+{
+    WCHAR sid[190];
+    DWORD state;                        /* APPX_USER_REGISTERED or APPX_USER_PENDING_UNREG */
+};
+struct appx_found
+{
+    struct appx_pkg_details details;
+    BOOL provisioned;                   /* Provisioned\<Family> names this package */
+    DWORD user_count;                   /* all that the caller may see; users[] has the first APPX_FIND_MAX_USERS */
+    struct appx_found_user users[APPX_FIND_MAX_USERS];
+};
+typedef BOOL (*appx_find_callback)(void *context, const struct appx_found *found);
+DWORD appx_find(const struct appx_env *env, const struct appx_find_query *query, appx_find_callback callback, void *context);
+/* The provisioned families and their packages: administrator only (ERROR_ACCESS_DENIED; VERIFY ON ORACLE W37-07) */
+DWORD appx_find_provisioned(const struct appx_env *env, BOOL caller_administrator, appx_provisioned_callback callback, void *context);
 
 /* ---- start-up recovery (DESIGN 2.4.5) ----
  * The journal entries (an add before its commit is undone, a removal after it finished, a registration cut in the

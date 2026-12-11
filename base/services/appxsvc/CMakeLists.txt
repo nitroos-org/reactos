@@ -9,7 +9,7 @@ target_link_libraries(appxhost appxpkg)
 target_include_directories(appxhost INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # the writer: a verified package into its package directory, registration and removal (what the service does with it)
-add_library(appxdeploy STATIC writer.c pkgstore.c userreg.c deployops.c addop.c provision.c)
+add_library(appxdeploy STATIC writer.c pkgstore.c userreg.c deployops.c addop.c provision.c find.c)
 add_dependencies(appxdeploy psdk appxcore)
 target_link_libraries(appxdeploy appxpkg appxcore)
 target_include_directories(appxdeploy PRIVATE ${CMAKE_CURRENT_BINARY_DIR})

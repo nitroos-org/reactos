@@ -730,3 +730,73 @@ DWORD appx_removed_delete(const struct appx_env *env, const WCHAR *sid, const WC
     RegCloseKey(key);
     return error;
 }
+
+/* ---- what a query returns about one package, and one user's packages (step 3b) ---- */
+
+DWORD appx_pkg_details(const struct appx_env *env, const WCHAR *full_name, struct appx_pkg_details *d)
+{
+    HKEY key;
+    DWORD error, type, size;
+
+    if (!appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
+    memset(d, 0, sizeof(*d));
+    error = open_key(env, L"Packages", full_name, NULL, KEY_QUERY_VALUE, &key);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return ERROR_FILE_NOT_FOUND;
+    if (error) return error;
+    if (!get_dword(key, L"State", &d->state) || (d->state != APPX_PKG_STAGED && d->state != APPX_PKG_REMOVING))
+    {
+        RegCloseKey(key);
+        return ERROR_FILE_NOT_FOUND;
+    }
+    wcscpy(d->full_name, full_name);
+    get_string(key, L"Family", d->family, _countof(d->family));
+    get_string(key, L"Name", d->name, _countof(d->name));
+    get_string(key, L"Publisher", d->publisher, _countof(d->publisher));
+    get_string(key, L"PublisherId", d->publisher_id, _countof(d->publisher_id));
+    get_string(key, L"ResourceId", d->resource_id, _countof(d->resource_id));
+    size = sizeof(d->version);
+    if (RegQueryValueExW(key, L"Version", NULL, &type, (BYTE *)&d->version, &size) != ERROR_SUCCESS || type != REG_QWORD) d->version = 0;
+    if (!get_dword(key, L"Architecture", &d->architecture)) d->architecture = 0;
+    size = sizeof(d->staged_time);
+    if (RegQueryValueExW(key, L"StagedTime", NULL, &type, (BYTE *)&d->staged_time, &size) != ERROR_SUCCESS || type != REG_QWORD) d->staged_time = 0;
+    RegCloseKey(key);
+    return ERROR_SUCCESS;
+}
+
+DWORD appx_user_packages(const struct appx_env *env, const WCHAR *sid, appx_pending_callback callback, void *context)
+{
+    HKEY user, key;
+    WCHAR (*names)[260];
+    DWORD (*states);
+    DWORD error, count = 0, index = 0, len, i;
+
+    if (!appx_valid_sid(sid)) return ERROR_INVALID_PARAMETER;
+    names = HeapAlloc(GetProcessHeap(), 0, APPX_ENUM_MAX * sizeof(*names));
+    states = HeapAlloc(GetProcessHeap(), 0, APPX_ENUM_MAX * sizeof(*states));
+    if (!names || !states) { HeapFree(GetProcessHeap(), 0, names); HeapFree(GetProcessHeap(), 0, states); return ERROR_OUTOFMEMORY; }
+    error = open_key(env, L"Users", sid, NULL, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &user);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) error = ERROR_SUCCESS;
+    else if (!error)
+    {
+        for (;;)
+        {
+            DWORD state;
+
+            len = 260;
+            error = RegEnumKeyExW(user, index++, names[count], &len, NULL, NULL, NULL, NULL);
+            if (error == ERROR_NO_MORE_ITEMS) { error = ERROR_SUCCESS; break; }
+            if (error) break;
+            if (!appx_valid_name(names[count]) || RegOpenKeyExW(user, names[count], 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) continue;
+            if (!get_dword(key, L"State", &state)) state = APPX_USER_REGISTERING;
+            RegCloseKey(key);
+            states[count] = state;
+            if (++count == APPX_ENUM_MAX) break;
+        }
+        RegCloseKey(user);
+    }
+    for (i = 0; !error && i < count; i++)
+        if (!callback(context, names[i], states[i])) break;
+    HeapFree(GetProcessHeap(), 0, names);
+    HeapFree(GetProcessHeap(), 0, states);
+    return error;
+}

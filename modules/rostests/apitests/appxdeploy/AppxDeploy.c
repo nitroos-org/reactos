@@ -1883,6 +1883,175 @@ static void test_split(void)
 }
 
 
+/* ---- the queries (step 3b) ---- */
+
+#define FULL_OTHER  L"Orm5.Other_1.0.0.0_x64__0123456789abc"
+#define FAMILY_OTHER L"Orm5.Other_0123456789abc"
+
+struct found_list
+{
+    DWORD count;
+    WCHAR names[8][260];
+    DWORD users[8];
+    BOOL provisioned[8];
+    WCHAR first_user[8][190];
+    DWORD first_state[8];
+    ULONGLONG version[8];
+    BOOL stop_after_first;
+};
+
+static BOOL collect_found(void *context, const struct appx_found *f)
+{
+    struct found_list *l = context;
+
+    if (l->count < 8)
+    {
+        wcscpy(l->names[l->count], f->details.full_name);
+        l->users[l->count] = f->user_count;
+        l->provisioned[l->count] = f->provisioned;
+        l->version[l->count] = f->details.version;
+        wcscpy(l->first_user[l->count], f->user_count ? f->users[0].sid : L"");
+        l->first_state[l->count] = f->user_count ? f->users[0].state : 0;
+    }
+    l->count++;
+    return !l->stop_after_first;
+}
+
+static DWORD find(struct found_list *l, DWORD kind, const WCHAR *value, const WCHAR *caller, BOOL admin)
+{
+    struct appx_find_query q;
+
+    memset(l, 0, sizeof(*l));
+    q.kind = kind;
+    q.value = value;
+    q.caller_sid = caller;
+    q.caller_administrator = admin;
+    return appx_find(&g_env, &q, collect_found, l);
+}
+
+static int index_of(const struct found_list *l, const WCHAR *full)
+{
+    DWORD i;
+
+    for (i = 0; i < l->count && i < 8; i++) if (!_wcsicmp(l->names[i], full)) return (int)i;
+    return -1;
+}
+
+#define SID3 L"S-1-5-21-111111111-222222222-333333333-1002"
+
+static void test_find(void)
+{
+    struct found_list l;
+    GUID op;
+    DWORD error;
+    int i;
+
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    install_package(FULL_NAME2, FAMILY, 2, L"Orm5 Test App", L"orm5test2");
+    install_package(FULL_OTHER, FAMILY_OTHER, 1, L"Orm5 Other", NULL);
+    op = next_guid(); reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    op = next_guid(); reg_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+    op = next_guid(); reg_both(&g_env, &op, g_admin_token, SID2, FULL_OTHER, &g_target);
+
+    /* by full name: an administrator sees every user; a user only themselves; a user without it nothing */
+    error = find(&l, APPX_FIND_FULL_NAME, FULL_NAME, g_sid, TRUE);
+    ok(error == ERROR_SUCCESS && l.count == 1 && l.users[0] == 2, "FD1: admin by full name: %lu, %lu found, %lu users\n", error, l.count, l.users[0]);
+    ok(l.version[0] == ((ULONGLONG)1 << 48), "FD1: version %I64x\n", l.version[0]);
+    error = find(&l, APPX_FIND_FULL_NAME, FULL_NAME, SID2, FALSE);
+    ok(error == ERROR_SUCCESS && l.count == 1 && l.users[0] == 1 && !_wcsicmp(l.first_user[0], SID2), "FD2: a user by full name: %lu, %lu found, %lu users\n", error, l.count, l.users[0]);
+    error = find(&l, APPX_FIND_FULL_NAME, FULL_NAME, SID3, FALSE);
+    ok(error == ERROR_SUCCESS && l.count == 0, "FD3: a user without the package sees %lu\n", l.count);
+    error = find(&l, APPX_FIND_FULL_NAME, FULL_NAME2, SID2, FALSE);
+    ok(error == ERROR_SUCCESS && l.count == 0, "FD3: a user sees a staged package nobody has\n");
+    error = find(&l, APPX_FIND_FULL_NAME, FULL_NAME2, g_sid, TRUE);
+    ok(error == ERROR_SUCCESS && l.count == 1 && l.users[0] == 0, "FD3: the administrator does not see a staged package\n");
+    error = find(&l, APPX_FIND_FULL_NAME, L"Orm5.Nothing_1.0.0.0_x64__0123456789abc", g_sid, TRUE);
+    ok(error == ERROR_SUCCESS && l.count == 0, "FD3: a package that is not there\n");
+    error = find(&l, APPX_FIND_FULL_NAME, L"..\\x", g_sid, TRUE);
+    ok(error == ERROR_INVALID_PARAMETER, "FD3: a bad full name %lu\n", error);
+
+    /* by family */
+    error = find(&l, APPX_FIND_FAMILY, FAMILY, g_sid, TRUE);
+    ok(error == ERROR_SUCCESS && l.count == 2 && index_of(&l, FULL_NAME) >= 0 && index_of(&l, FULL_NAME2) >= 0, "FD4: admin by family: %lu, %lu\n", error, l.count);
+    error = find(&l, APPX_FIND_FAMILY, FAMILY, SID2, FALSE);
+    ok(error == ERROR_SUCCESS && l.count == 1 && index_of(&l, FULL_NAME) == 0, "FD4: a user by family: %lu, %lu\n", error, l.count);
+    error = find(&l, APPX_FIND_FAMILY, L"orm5.deploytest_0123456789ABC", g_sid, TRUE);
+    ok(error == ERROR_SUCCESS && l.count == 2, "FD4: a family name in another case: %lu\n", l.count);
+
+    /* by user: own ok, another user's needs an administrator (measured P24) */
+    error = find(&l, APPX_FIND_USER, SID2, SID2, FALSE);
+    ok(error == ERROR_SUCCESS && l.count == 2 && index_of(&l, FULL_NAME) >= 0 && index_of(&l, FULL_OTHER) >= 0, "FD5: own packages: %lu, %lu\n", error, l.count);
+    error = find(&l, APPX_FIND_USER, SID2, g_sid, FALSE);
+    ok(error == ERROR_ACCESS_DENIED && l.count == 0, "FD5: another user's packages by a standard user: %lu\n", error);
+    error = find(&l, APPX_FIND_USER, SID2, g_sid, TRUE);
+    ok(error == ERROR_SUCCESS && l.count == 2 && l.users[0] == 1, "FD5: another user's packages by an administrator: %lu, %lu, users %lu\n", error, l.count, l.users[0]);
+    error = find(&l, APPX_FIND_USER, SID3, SID3, FALSE);
+    ok(error == ERROR_SUCCESS && l.count == 0, "FD5: a user with nothing\n");
+    error = find(&l, APPX_FIND_USER, L"not a sid", g_sid, TRUE);
+    ok(error == ERROR_INVALID_PARAMETER, "FD5: a bad SID %lu\n", error);
+
+    /* all: administrator only (measured P24) */
+    error = find(&l, APPX_FIND_ALL, NULL, g_sid, FALSE);
+    ok(error == ERROR_ACCESS_DENIED && l.count == 0, "FD6: all by a standard user: %lu\n", error);
+    error = find(&l, APPX_FIND_ALL, NULL, g_sid, TRUE);
+    ok(error == ERROR_SUCCESS && l.count == 3, "FD6: all by an administrator: %lu, %lu\n", error, l.count);
+    l.count = 0;
+    {
+        struct appx_find_query q = { APPX_FIND_ALL, NULL, g_sid, TRUE };
+
+        memset(&l, 0, sizeof(l));
+        l.stop_after_first = TRUE;
+        error = appx_find(&g_env, &q, collect_found, &l);
+        ok(error == ERROR_SUCCESS && l.count == 1, "FD6: the callback did not stop the query: %lu found\n", l.count);
+    }
+
+    /* a pending removal is listed with its state; a package being removed is not listed at all */
+    op = next_guid(); rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, TRUE, &g_target);      /* SID2 pending, files gone */
+    error = find(&l, APPX_FIND_USER, SID2, SID2, FALSE);
+    ok(error == ERROR_SUCCESS && l.count == 1 && index_of(&l, FULL_OTHER) == 0, "FD7: after remove for all users: %lu found\n", l.count);
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid(); reg_both(&g_env, &op, g_admin_token, SID2, FULL_NAME, &g_target);
+    appx_user_set(&g_env, SID2, FULL_NAME, APPX_USER_PENDING_UNREG, NULL, 0);
+    error = find(&l, APPX_FIND_USER, SID2, SID2, FALSE);
+    ok(error == ERROR_SUCCESS && l.count == 1 && l.first_state[0] == APPX_USER_PENDING_UNREG, "FD7: a pending user: %lu found, state %lu\n", l.count, l.first_state[0]);
+    appx_user_set(&g_env, SID2, FULL_NAME, APPX_USER_REGISTERING, NULL, 0);
+    error = find(&l, APPX_FIND_USER, SID2, SID2, FALSE);
+    ok(error == ERROR_SUCCESS && l.count == 0, "FD7: a registration in progress is listed\n");
+    appx_user_set(&g_env, SID2, FULL_NAME, APPX_USER_REGISTERED, NULL, 0);
+    appx_pkg_set_state(&g_env, FULL_NAME, APPX_PKG_REMOVING);
+    error = find(&l, APPX_FIND_ALL, NULL, g_sid, TRUE);
+    ok(error == ERROR_SUCCESS && l.count == 0, "FD7: a package being removed is listed (%lu)\n", l.count);
+    error = find(&l, APPX_FIND_USER, SID2, SID2, FALSE);
+    ok(error == ERROR_SUCCESS && l.count == 0, "FD7: a package being removed is listed for its user\n");
+    appx_pkg_set_state(&g_env, FULL_NAME, APPX_PKG_STAGED);
+
+    /* the provisioned flag and the provisioned list */
+    op = next_guid();
+    ok(prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target) == ERROR_SUCCESS, "FD8: provision\n");
+    error = find(&l, APPX_FIND_FULL_NAME, FULL_NAME, g_sid, TRUE);
+    ok(error == ERROR_SUCCESS && l.count == 1 && l.provisioned[0], "FD8: no provisioned flag\n");
+    i = 0;
+    {
+        struct appx_find_query q = { APPX_FIND_USER, SID2, SID2, FALSE };
+
+        memset(&l, 0, sizeof(l));
+        appx_find(&g_env, &q, collect_found, &l);
+        i = l.count == 1 && l.provisioned[0];
+    }
+    ok(i, "FD8: a user does not see the provisioned flag\n");
+    {
+        struct found_list pl;
+
+        memset(&pl, 0, sizeof(pl));
+        error = appx_find_provisioned(&g_env, FALSE, (appx_provisioned_callback)NULL, &pl);
+        ok(error == ERROR_ACCESS_DENIED, "FD8: the provisioned list for a standard user: %lu\n", error);
+    }
+}
+
+
+
 START_TEST(AppxDeploy)
 {
     if (!setup())
@@ -1904,5 +2073,6 @@ START_TEST(AppxDeploy)
     test_provision();
     test_provision_crashes();
     test_split();
+    test_find();
     cleanup();
 }
