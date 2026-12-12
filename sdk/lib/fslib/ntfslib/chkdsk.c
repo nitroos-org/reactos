@@ -32,6 +32,9 @@
 
 #define NCK_OUT(...) NckPrint(Callback, __VA_ARGS__)
 
+/* sizes are counted in bytes and divided only when printed: a cluster can be smaller than 1 KB */
+#define NCK_KB(Clusters) ((((ULONGLONG)(Clusters)) * R.ClusterSize) / 1024)
+
 static
 VOID
 NckPrint(
@@ -175,7 +178,7 @@ NtfsChkdsk(
     NTSTATUS Status;
     CHAR Label[40];
     LARGE_INTEGER Start, End;
-    ULONGLONG Kb, ClusterKb;
+    ULONGLONG Kb;
     ULONG Problems, TotalMs;
     BOOLEAN Success = FALSE, Fixed = FALSE, Refused = FALSE;
 
@@ -277,7 +280,6 @@ NtfsChkdsk(
     }
     NtQuerySystemTime(&End);
     TotalMs = (ULONG)((End.QuadPart - Start.QuadPart) / 10000);
-    ClusterKb = R.ClusterSize / 1024;
     Problems = R.Fatal + R.Leaks;
 
     NCK_OUT("Step 1 of 3: file records ...\n");
@@ -431,17 +433,17 @@ NtfsChkdsk(
     if (R.JournalReplayed)
         NCK_OUT("\nThe journal was replayed when the volume was mounted (%lu pages).\n", R.JournalReplayed);
 
-    Kb = R.TotalClusters * ClusterKb;
+    Kb = NCK_KB(R.TotalClusters);
     NCK_OUT("\n%10I64u KB is the size of the volume.\n", Kb);
     NCK_OUT("%10I64u KB used by %I64u files.\n",
-            (R.Clusters > R.SysClusters + R.LogClusters + R.IndexClusters ?
-             R.Clusters - R.SysClusters - R.LogClusters - R.IndexClusters : 0) * ClusterKb,
+            NCK_KB(R.Clusters > R.SysClusters + R.LogClusters + R.IndexClusters ?
+             R.Clusters - R.SysClusters - R.LogClusters - R.IndexClusters : 0),
             R.InUse > R.Dirs + R.ExtRecords ? R.InUse - R.Dirs - R.ExtRecords : 0);
-    NCK_OUT("%10I64u KB used by the indexes of %I64u directories.\n", R.IndexClusters * ClusterKb, R.Dirs);
+    NCK_OUT("%10I64u KB used by the indexes of %I64u directories.\n", NCK_KB(R.IndexClusters), R.Dirs);
     NCK_OUT("%10I64u KB marked bad.\n", 0ULL);
-    NCK_OUT("%10I64u KB used by file system metadata.\n", R.SysClusters * ClusterKb);
-    NCK_OUT("%10I64u KB used by the journal ($LogFile).\n", R.LogClusters * ClusterKb);
-    NCK_OUT("%10I64u KB free.\n\n", R.FreeClusters * ClusterKb);
+    NCK_OUT("%10I64u KB used by file system metadata.\n", NCK_KB(R.SysClusters));
+    NCK_OUT("%10I64u KB used by the journal ($LogFile).\n", NCK_KB(R.LogClusters));
+    NCK_OUT("%10I64u KB free.\n\n", NCK_KB(R.FreeClusters));
     NCK_OUT("%10lu bytes per cluster.\n", R.ClusterSize);
     NCK_OUT("%10I64u clusters on the volume.\n", R.TotalClusters);
     NCK_OUT("%10I64u clusters free.\n", R.FreeClusters);
