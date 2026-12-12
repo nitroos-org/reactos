@@ -483,6 +483,30 @@ START_TEST(AppxProvision)
     ok(!AppxFolderExists(t1.full), "P27: the package folder is still there\n");
     purge(&t1);
 
+    /* the per-logon function (the child userinit starts), run as the user */
+    expect_add("L1 setup", CALLER_STD2, &t1, S_OK);
+    AppxDeploy(CALLER_STD2, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("L1 a user who has it registered: the logon function leaves it", CALLER_STD2, d, S_OK);
+    ok(d.found && AppxRegistered(CALLER_STD2, t1.fam), "L1: the registration is gone after the logon function\n");
+    AppxDeploy(CALLER_ADMIN, OP_REMOVE_ALL, t1.full, 0x80000, 0, &d);
+    EXPECT_CODE("L2 removal for all users", CALLER_ADMIN, d, S_OK);
+    AppxDeploy(CALLER_STD2, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("L2 the other user's logon after the removal for all users", CALLER_STD2, d, S_OK);
+    ok(!d.found && !AppxRegistered(CALLER_STD2, t1.fam), "L2: the other user still has the package or its protocol after their own logon function\n");
+    purge(&t1);
+
+    /* a user who is new after Provision: the logon function gives them the provisioned package */
+    AppxDeploy(CALLER_ADMIN, OP_STAGE, t1.path, 0, 0, &d);
+    EXPECT_CODE("L3 stage", CALLER_ADMIN, d, S_OK);
+    AppxDeploy(CALLER_ADMIN, OP_PROVISION, t1.fam, 0, 0, &d);
+    EXPECT_CODE("L3 provision", CALLER_ADMIN, d, S_OK);
+    ok(!AppxRegistered(CALLER_STD2, t1.fam), "L3: the second user has the package before their logon\n");
+    AppxDeploy(CALLER_STD2, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("L3 the new user's logon function", CALLER_STD2, d, S_OK);
+    ok(d.found && AppxRegistered(CALLER_STD2, t1.fam), "L3: the new user did not get the provisioned package (protocol %d)\n", d.found);
+    AppxDeploy(CALLER_ADMIN, OP_DEPROVISION, t1.fam, 0, 0, &d);
+    purge(&t1);
+
     /* P11: stage and provision as the elevated user complete, the elevated user is registered at once, deprovision
      * completes and the registration stays */
     AppxDeploy(CALLER_ADMIN, OP_STAGE, t1.path, 0, 0, &d);

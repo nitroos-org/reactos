@@ -468,6 +468,22 @@ static void local_op(DEPLOY_OP op, const WCHAR *arg, DWORD opts, DWORD cancelMs,
         d->done = TRUE;
         return;
     }
+    if (op == OP_LOGON)
+    {
+        DWORD (WINAPI *logon)(void);
+        HMODULE client = LoadLibraryW(L"appxdeploymentclient.dll");
+        HKEY key;
+
+        logon = client ? (DWORD (WINAPI *)(void))GetProcAddress(client, "AppxLogonSync") : NULL;
+        DWORD raw = logon ? logon() : ERROR_PROC_NOT_FOUND;
+
+        d->extended = raw;     /* the raw value: a Win32 error of the service or the user part, or an HRESULT of the shell */
+        d->callHr = d->code = raw ? ((raw & 0x80000000) ? (HRESULT)raw : HRESULT_FROM_WIN32(raw)) : S_OK;
+        d->found = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe", 0, KEY_QUERY_VALUE, &key) == ERROR_SUCCESS;
+        if (d->found) RegCloseKey(key);
+        d->done = TRUE;
+        return;
+    }
     if (op == OP_START)
     {
         STARTUPINFOW si;

@@ -48,7 +48,8 @@ typedef enum
     OP_REMOVE_ALL,        /* RemovePackageWithOptionsAsync(full name, RemoveForAllUsers) */
     OP_FIND,              /* FindPackagesByUserSecurityIdPackageFamilyName(own SID, family) */
     OP_START,             /* CreateProcess of an execution alias (environment variables expanded), left running */
-    OP_FILEOPS            /* file operations on a package folder: arg = path of app.exe; results in fe[] */
+    OP_FILEOPS,           /* file operations on a package folder: arg = path of app.exe; results in fe[] */
+    OP_LOGON              /* the per-logon function of the caller (appxdeploymentclient AppxLogonSync); found = the protocol orm5probe is registered for the caller */
 } DEPLOY_OP;
 
 typedef struct

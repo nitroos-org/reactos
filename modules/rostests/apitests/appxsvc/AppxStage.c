@@ -584,6 +584,32 @@ START_TEST(AppxStage)
         ExpectAdded("good (standard user)", StdToken, &User);
     }
 
+    /* The client died between the two parts: the machine part stands (the key is State 4, the files are held), nothing user-side was
+     * written; the per-logon function of the same user (the export appxlogon.exe calls) finishes it, and the key is State 1 */
+    ok(make_package(L"died.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    {
+        WCHAR Full[MAX_PATH];
+        APPXSVC_KEY Key;
+        HMODULE Client = LoadLibraryW(L"appxdeploymentclient.dll");
+        DWORD (WINAPI *Logon)(void) = Client ? (DWORD (WINAPI *)(void))GetProcAddress(Client, "AppxLogonSync") : NULL;
+
+        ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED && FirstRootEntry(Full, MAX_PATH), "client died: the add: begin %lx state %lu\n", R.begin, R.state);
+        ok(KeyAt(NULL, 0, &Key) == ERROR_SUCCESS && Key.State == 4, "client died: the key is not State 4 (%lu)\n", Key.State);
+        ok(Logon != NULL, "client died: AppxLogonSync is not exported by the client (%lu)\n", GetLastError());
+        if (Logon)
+        {
+            DWORD Error = Logon();
+
+            ok(Error == ERROR_SUCCESS, "client died: the per-logon function: %lu\n", Error);
+            ok(KeyAt(NULL, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "client died: the logon function did not finish the registration (State %lu)\n", Key.State);
+        }
+        Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &R);
+        ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "client died: remove: begin %lx state %lu\n", R.begin, R.state);
+        ok(RootCount() == 0, "client died: %lu items are left in the root\n", RootCount());
+        if (Client) FreeLibrary(Client);
+    }
+
     /* The service opens the source ITSELF and judges the opened file against the caller's identification token: a file the
      * caller cannot read is refused with the code the caller's own open gave, whatever the path says */
     ok(make_package(L"private.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
