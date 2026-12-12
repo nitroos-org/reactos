@@ -1295,6 +1295,66 @@ static void test_CertStrToNameW_oid_keys(void)
     ok(ret, "2.5.4.3=1 with CERT_OID_NAME_STR: %08lx\n", GetLastError());
 }
 
+/* A quoted value is followed by its separator (CertNameToStr writes O="Name, Inc.", C=XX): the separator is not the start of the next key */
+static void test_CertStrToNameW_quoted_values(void)
+{
+    static const struct
+    {
+        const WCHAR *str;
+        DWORD flags;
+        const WCHAR *values[6];     /* the decoded values in order, NULL after the last */
+    } tests[] =
+    {
+        { L"CN=\"Example Corp, Inc.\", O=\"Example Corp, Inc.\", C=XX", CERT_X500_NAME_STR, { L"Example Corp, Inc.", L"Example Corp, Inc.", L"XX" } },
+        { L"CN=\"Example Corp, Inc.\" , C=XX", CERT_X500_NAME_STR, { L"Example Corp, Inc.", L"XX" } },
+        { L"CN=\"Example Corp, Inc.\",C=XX", CERT_X500_NAME_STR, { L"Example Corp, Inc.", L"XX" } },
+        { L"CN=\"Example Corp, Inc.\"", CERT_X500_NAME_STR, { L"Example Corp, Inc." } },
+        { L"CN=\"Example \"\"Quoted\"\" Corp\", C=XX", CERT_X500_NAME_STR, { L"Example \"Quoted\" Corp", L"XX" } },
+        { L"CN=\"a; b\"; C=XX", CERT_X500_NAME_STR | CERT_NAME_STR_SEMICOLON_FLAG, { L"a; b", L"XX" } },
+        { L"CN=\"a, b\"\r\nC=XX", CERT_X500_NAME_STR | CERT_NAME_STR_CRLF_FLAG, { L"a, b", L"XX" } },
+        { L"CN=\"a + b\", C=XX", CERT_X500_NAME_STR, { L"a + b", L"XX" } },
+        { L"CN=\"a, b\" + C=XX", CERT_X500_NAME_STR, { L"a, b", L"XX" } },
+        { L"CN=a b, O=\"x, y\", L=Town, S=State, C=XX", CERT_X500_NAME_STR, { L"a b", L"x, y", L"Town", L"State", L"XX" } },
+    };
+    static const WCHAR *const bad[] = { L"CN=\"a, C=XX", L"CN=\"a\" b, C=XX" };
+    BYTE buf[600];
+    DWORD size, i, j, rdns;
+    CERT_NAME_INFO *info;
+    LPCWSTR errorPtr;
+    BOOL ret;
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        size = sizeof(buf);
+        SetLastError(0xdeadbeef);
+        ret = CertStrToNameW(X509_ASN_ENCODING, tests[i].str, tests[i].flags, NULL, buf, &size, &errorPtr);
+        ok(ret, "%lu: %s: %08lx, error at %s\n", i, wine_dbgstr_w(tests[i].str), GetLastError(),
+           ret ? "" : wine_dbgstr_w(errorPtr));
+        if (!ret) continue;
+        info = NULL;
+        if (!oid_name_attrs(buf, size, &rdns, &info))
+        {
+            ok(0, "%lu: does not decode: %08lx\n", i, GetLastError());
+            continue;
+        }
+        for (j = 0; j < 6 && tests[i].values[j]; j++);
+        ok(rdns == j, "%lu: %lu RDNs, expected %lu\n", i, rdns, j);
+        for (j = 0; j < rdns && j < 6 && tests[i].values[j]; j++)
+            ok(info->rgRDN[j].rgRDNAttr[0].Value.cbData == lstrlenW(tests[i].values[j]) * sizeof(WCHAR) &&
+               !memcmp(info->rgRDN[j].rgRDNAttr[0].Value.pbData, tests[i].values[j], lstrlenW(tests[i].values[j]) * sizeof(WCHAR)),
+               "%lu: value %lu is not %s\n", i, j, wine_dbgstr_w(tests[i].values[j]));
+        LocalFree(info);
+    }
+    /* an unterminated quote and text after the closing quote stay refused */
+    for (i = 0; i < ARRAY_SIZE(bad); i++)
+    {
+        size = sizeof(buf);
+        SetLastError(0xdeadbeef);
+        ret = CertStrToNameW(X509_ASN_ENCODING, bad[i], CERT_X500_NAME_STR, NULL, buf, &size, NULL);
+        ok(!ret && GetLastError() == CRYPT_E_INVALID_X500_STRING, "%s: ret %d, error %08lx\n", wine_dbgstr_w(bad[i]), ret, GetLastError());
+    }
+}
+
 START_TEST(str)
 {
     test_quoted_RDN();
@@ -1305,5 +1365,6 @@ START_TEST(str)
     test_CertStrToNameA();
     test_CertStrToNameW();
     test_CertStrToNameW_oid_keys();
+    test_CertStrToNameW_quoted_values();
     test_CertGetNameString();
 }
