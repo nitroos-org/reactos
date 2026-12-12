@@ -788,6 +788,41 @@ static BOOL CRYPT_ValueToRDN(DWORD dwCertEncodingType, PCERT_NAME_INFO info,
     return ret;
 }
 
+/* An X.500 key that is an object identifier: "OID.1.2.3.4" (what CertNameToStr writes for an attribute without a key name; also
+ * accepted in the other string types) or, with CERT_OID_NAME_STR, the bare dotted form "1.2.3.4". Returns a CryptMemAlloc'd ANSI
+ * copy of the dotted OID, or NULL when KEY is not one: no empty arc, digits only, at least two arcs, a first arc of 0 to 2,
+ * and no arc over 10 digits or longer than the DER encoder takes (the encoder checks the value again). */
+static LPSTR CRYPT_OidFromKeyW(LPCWSTR key, DWORD dwStrType)
+{
+    DWORD len, arcs = 1, arc_len = 0, i;
+    LPSTR oid;
+
+    if (!_wcsnicmp(key, L"OID.", 4)) key += 4;
+    else if ((dwStrType & 0xff) != CERT_OID_NAME_STR) return NULL;
+    len = lstrlenW(key);
+    if (!len || len > 128) return NULL;
+    for (i = 0; i < len; i++)
+    {
+        if (key[i] == '.')
+        {
+            if (!arc_len) return NULL;
+            arcs++;
+            arc_len = 0;
+        }
+        else if (key[i] >= '0' && key[i] <= '9')
+        {
+            if (++arc_len > 10) return NULL;
+        }
+        else return NULL;
+    }
+    if (!arc_len || arcs < 2) return NULL;
+    if (key[0] > '2' || (len > 1 && key[1] != '.')) return NULL;
+    if (!(oid = CryptMemAlloc(len + 1))) return NULL;
+    for (i = 0; i < len; i++) oid[i] = (char)key[i];
+    oid[len] = 0;
+    return oid;
+}
+
 BOOL WINAPI CertStrToNameW(DWORD dwCertEncodingType, LPCWSTR pszX500,
  DWORD dwStrType, void *pvReserved, BYTE *pbEncoded, DWORD *pcbEncoded,
  LPCWSTR *ppszError)
@@ -797,6 +832,9 @@ BOOL WINAPI CertStrToNameW(DWORD dwCertEncodingType, LPCWSTR pszX500,
     struct KeynameKeeper keeper;
     DWORD i;
     BOOL ret = TRUE;
+    LPSTR *owned_oids = NULL;       /* the dotted OIDs of keys that are not in the table; the encoder reads them at the end */
+    DWORD owned_count = 0;
+    CRYPT_OID_INFO custom_oid;
 
     TRACE("(%08lx, %s, %08lx, %p, %p, %p, %p)\n", dwCertEncodingType,
      debugstr_w(pszX500), dwStrType, pvReserved, pbEncoded, pcbEncoded,
@@ -816,6 +854,37 @@ BOOL WINAPI CertStrToNameW(DWORD dwCertEncodingType, LPCWSTR pszX500,
             CRYPT_KeynameKeeperFromTokenW(&keeper, &token);
             keyOID = CryptFindOIDInfo(CRYPT_OID_INFO_NAME_KEY, keeper.keyName,
              CRYPT_RDN_ATTR_OID_GROUP_ID);
+            if (!keyOID)
+            {
+                LPSTR oid = CRYPT_OidFromKeyW(keeper.keyName, dwStrType);
+
+                if (oid)
+                {
+                    /* a key that is an object identifier: the attribute's own string types when the OID has a table entry,
+                     * else the defaults (printable, then BMP) */
+                    keyOID = CryptFindOIDInfo(CRYPT_OID_INFO_OID_KEY, oid, CRYPT_RDN_ATTR_OID_GROUP_ID);
+                    if (keyOID) CryptMemFree(oid);
+                    else
+                    {
+                        LPSTR *grown = owned_oids ? CryptMemRealloc(owned_oids, (owned_count + 1) * sizeof(*grown)) :
+                                                    CryptMemAlloc(sizeof(*grown));
+                        if (!grown)
+                        {
+                            CryptMemFree(oid);
+                            SetLastError(ERROR_OUTOFMEMORY);
+                            ret = FALSE;
+                            break;
+                        }
+                        owned_oids = grown;
+                        owned_oids[owned_count++] = oid;
+                        memset(&custom_oid, 0, sizeof(custom_oid));
+                        custom_oid.cbSize = sizeof(custom_oid);
+                        custom_oid.pszOID = oid;
+                        custom_oid.dwGroupId = CRYPT_RDN_ATTR_OID_GROUP_ID;
+                        keyOID = &custom_oid;
+                    }
+                }
+            }
             if (!keyOID)
             {
                 if (ppszError)
@@ -883,6 +952,8 @@ BOOL WINAPI CertStrToNameW(DWORD dwCertEncodingType, LPCWSTR pszX500,
         CryptMemFree(info.rgRDN[i].rgRDNAttr);
     }
     CryptMemFree(info.rgRDN);
+    for (i = 0; i < owned_count; i++) CryptMemFree(owned_oids[i]);
+    CryptMemFree(owned_oids);
     return ret;
 }
 
