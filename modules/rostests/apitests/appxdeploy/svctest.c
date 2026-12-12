@@ -37,7 +37,7 @@ static void WINAPI service_main(DWORD argc, LPWSTR *argv)
     g_handle = RegisterServiceCtrlHandlerExW(L"", handler, NULL);
     if (!g_handle) return;
     {
-        /* a test mode in a file the test writes: 'h' = hangs in its start (START_PENDING for 8 s), 'x' = runs and exits at once */
+        /* a test mode in a file the test writes: 'h' = hangs in its start (START_PENDING for 8 s), 'x' = runs and exits at once (wmain: 'n' = never connects to the service controller) */
         char mode = 0;
         DWORD got;
         HANDLE file = CreateFileW(L"C:\\Windows\\Temp\\orm5svc.mode", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -75,6 +75,23 @@ int wmain(void)
     static WCHAR name[] = L"";
     SERVICE_TABLE_ENTRYW table[] = { { name, service_main }, { NULL, NULL } };
 
+    /* a test mode 'n': the image never connects to the service controller (it stays alive for 35 s, the start times out after 30 s) */
+    {
+        char mode = 0;
+        DWORD got;
+        HANDLE file = CreateFileW(L"C:\\Windows\\Temp\\orm5svc.mode", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+
+        if (file != INVALID_HANDLE_VALUE)
+        {
+            if (!ReadFile(file, &mode, 1, &got, NULL) || !got) mode = 0;
+            CloseHandle(file);
+        }
+        if (mode == 'n')
+        {
+            Sleep(35000);
+            return 0;
+        }
+    }
     /* run by hand (not by the service manager): nothing to do */
     StartServiceCtrlDispatcherW(table);
     return 0;

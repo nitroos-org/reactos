@@ -2626,6 +2626,21 @@ static void test_extras(void)
 
 /* ---- D5: a package service with a real image reaches RUNNING; a real second standard account ---- */
 
+/* The mode file of the test service image (svctest.c). The image runs as LocalService: the file is made readable by everyone, or the
+ * image never sees its mode and every mode row passes for the wrong reason. */
+static HANDLE create_mode_file(void)
+{
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+    HANDLE file;
+
+    DeleteFileW(L"C:\\Windows\\Temp\\orm5svc.mode");
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;WD)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL))
+        sa.lpSecurityDescriptor = NULL;
+    file = CreateFileW(L"C:\\Windows\\Temp\\orm5svc.mode", GENERIC_WRITE, 0, &sa, CREATE_ALWAYS, 0, NULL);
+    LocalFree(sa.lpSecurityDescriptor);
+    return file;
+}
+
 static BOOL load_service_image(void)
 {
     WCHAR path[MAX_PATH], *slash;
@@ -2800,7 +2815,7 @@ static void test_service_autostart(void)
         DWORD t0, elapsed;
         HANDLE file;
 
-        file = CreateFileW(L"C:\\Windows\\Temp\\orm5svc.mode", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        file = create_mode_file();
         if (file != INVALID_HANDLE_VALUE)
         {
             DWORD put;
@@ -2828,7 +2843,7 @@ static void test_service_autostart(void)
             rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
             ok(extras_gone(g_afull), "D8: the service stayed after the removal\n");
 
-            file = CreateFileW(L"C:\\Windows\\Temp\\orm5svc.mode", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            file = create_mode_file();
             if (file != INVALID_HANDLE_VALUE)
             {
                 WriteFile(file, &quick, 1, &put, NULL);
@@ -2844,6 +2859,41 @@ static void test_service_autostart(void)
                 op = next_guid();
                 rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
                 ok(extras_gone(g_afull), "D8: the quick service stayed after the removal\n");
+            }
+            /* L1: an image that never connects to the service controller (35 s in main before the dispatcher): the add completes at once,
+             * and the next operation is not held by the start that times out (30 s). On code that starts the service inside the operation the
+             * add takes 30 s (the service manager waits for the connection) and this row fails. */
+            {
+                static const char never = 'n';
+                DWORD t_add;
+
+                file = create_mode_file();
+                if (file != INVALID_HANDLE_VALUE)
+                {
+                    WriteFile(file, &never, 1, &put, NULL);
+                    CloseHandle(file);
+                    reset_world();
+                    g_svc_flags = 0x10 | 0x200;
+                    set_extras(TRUE, FALSE, FALSE);
+                    make_add_package(1, L"Orm5.DeployTest");
+                    t0 = t_add = GetTickCount();
+                    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+                    elapsed = GetTickCount() - t0;
+                    ok(error == ERROR_SUCCESS, "L1: add with an image that never connects %lu (table %lu)\n", error, terr);
+                    trace("L1: add took %lu ms, service state %lu\n", elapsed, service_state_named(X_SVC));
+                    ok(elapsed < 5000, "L1: the add was held %lu ms by the start\n", elapsed);
+                    ok(user_state(g_sid, g_afull) != 0, "L1: the caller is not registered after the add\n");
+                    op = next_guid();
+                    t0 = GetTickCount();
+                    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+                    elapsed = GetTickCount() - t0;
+                    trace("L1: removal took %lu ms, service state %lu\n", elapsed, service_state_named(X_SVC));
+                    ok(elapsed < 10000, "L1: the next operation waited %lu ms for the start\n", elapsed);
+                    /* the start (30 s) and the image (35 s) go on after the removal: the service entry and the package folder are gone when they
+                     * have ended, and the next rows wait for that */
+                    while (GetTickCount() - t_add < 40000) Sleep(500);
+                    ok(extras_gone(g_afull), "L1: the service stayed after the removal\n");
+                }
             }
             DeleteFileW(L"C:\\Windows\\Temp\\orm5svc.mode");
         }
