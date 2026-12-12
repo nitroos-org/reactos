@@ -284,6 +284,8 @@ list(APPEND SOURCE
     ReadDirectoryChangesRename.c
     ReadFile.c
     ReplaceFile.c
+    RestrictedTokenAdvapi32.c
+    NlsDirectory.c
     RegisterWait.c
     ResolveDelayLoadedAPI.c
     RmapEntryFailure.c
@@ -367,6 +369,12 @@ add_message_rc_deps(kernel32_apitest.rc FormatMessage)
 set_source_files_properties(CopyFile2Identity.c PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/copy2_embedded")
 add_pch(kernel32_apitest precomp.h "${PCH_SKIP_SOURCE}")
 add_rostests_file(TARGET kernel32_apitest)
+
+add_executable(nls_codepage_child nls_codepage_child.c)
+set_module_type(nls_codepage_child win32cui ENTRYPOINT ChildEntry 0)
+add_importlibs(nls_codepage_child kernel32)
+add_dependencies(kernel32_apitest nls_codepage_child)
+add_rostests_file(TARGET nls_codepage_child)
 
 add_executable(win32klock_child win32klock_child.c)
 set_module_type(win32klock_child win32cui ENTRYPOINT mainCRTStartup)

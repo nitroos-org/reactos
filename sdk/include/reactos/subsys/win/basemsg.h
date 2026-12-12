@@ -270,6 +270,9 @@ typedef struct _BASE_NLS_CREATE_SECTION
     ULONG LocaleId;
 } BASE_NLS_CREATE_SECTION, *PBASE_NLS_CREATE_SECTION;
 
+/* BASE_NLS_CREATE_SECTION.Type of a code page table; LocaleId holds the code page number */
+#define BASE_NLS_SECTION_CODEPAGE 11
+
 typedef struct _BASE_NLS_GET_USER_INFO
 {
     PVOID /*PNLS_USER_INFO*/ NlsUserInfo;
