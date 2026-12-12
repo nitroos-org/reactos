@@ -17,7 +17,7 @@ list(APPEND SOURCE
 add_executable(appxsvc_apitest ${SOURCE})
 set_module_type(appxsvc_apitest win32cui)
 target_link_libraries(appxsvc_apitest appxcore appxhost appxpkg uuid zlib ${PSEH_LIB})
-add_importlibs(appxsvc_apitest crypt32 netapi32 advapi32 rpcrt4 ole32 oleaut32 virtdisk msvcrt kernel32 ntdll)
+add_importlibs(appxsvc_apitest crypt32 netapi32 advapi32 rpcrt4 ole32 oleaut32 shell32 user32 virtdisk msvcrt kernel32 ntdll)
 add_dependencies(appxsvc_apitest appxwork appxsvc appxsvc_badworker appxsvc_lyingworker)
 add_rostests_file(TARGET appxsvc_apitest)
 

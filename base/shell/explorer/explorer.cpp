@@ -19,6 +19,7 @@
  */
 
 #include "precomp.h"
+#include <sddl.h>
 #include <browseui_undoc.h>
 
 HINSTANCE hExplorerInstance;
@@ -201,11 +202,43 @@ TryExecuteNonFolder(IN EXPLORER_CMDLINE_PARSE_RESULTS *pResults, OUT PBOOL pbRes
     return TRUE;
 }
 
+/* "explorer.exe shell:AppsFolder\<PackageFamilyName>!<ApplicationId>" starts that application. It is not a folder to
+ * browse to: when the application cannot be started no folder window opens either. */
+static BOOL
+TryStartPackagedApp(OUT PBOOL pbResult)
+{
+    int argc = 0;
+    BOOL fHandled = FALSE;
+    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+
+    if (!argv)
+        return FALSE;
+    for (int i = 1; i < argc; i++)
+    {
+        if (StrCmpNIW(argv[i], L"shell:AppsFolder\\", 17) != 0)
+            continue;
+        SHELLEXECUTEINFOW sei = { sizeof(sei) };
+        sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        sei.lpFile = argv[i];
+        sei.nShow = SW_SHOWNORMAL;
+        OleInitialize(NULL);
+        *pbResult = ShellExecuteExW(&sei);
+        OleUninitialize();
+        fHandled = TRUE;
+        break;
+    }
+    LocalFree(argv);
+    return fHandled;
+}
+
 static INT
 StartWithCommandLine(IN HINSTANCE hInstance)
 {
     BOOL b = FALSE;
     EXPLORER_CMDLINE_PARSE_RESULTS parseResults = { 0 };
+
+    if (TryStartPackagedApp(&b))
+        return b;
 
     if (SHExplorerParseCmdLine(&parseResults))
     {
@@ -225,6 +258,194 @@ StartWithCommandLine(IN HINSTANCE hInstance)
     return b;
 }
 #endif
+
+/* The requests of other processes to start an application of an installed package (shell32, SHELL_ActivatePackagedApp): a process whose
+ * token is above this shell's, or is not of this user, hands the name to the shell, and the application starts with the shell's own
+ * token. The pipe is the session's: only an authenticated client of this session at Medium integrity or above is answered, and the
+ * request cannot make this shell do more than its own user could ask it to. */
+#define SHELL_ACTIVATION_REQUEST_MAX 4096
+
+static BOOL
+IsActivationClientAcceptable(HANDLE hPipe)
+{
+    BOOL fOk = FALSE;
+    HANDLE hToken = NULL;
+    DWORD cb, dwClientSession = 0, dwSession = 0;
+    BYTE UserBuf[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)], OwnBuf[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)];
+    BYTE Label[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_MANDATORY_LABEL)];
+    TOKEN_ELEVATION Elevation;
+    DWORD dwIntegrity = 0;      /* a label that cannot be read is no label: refused */
+    DWORD dwAppContainer = 1;   /* so is an answer that cannot be read */
+    HANDLE hOwn = NULL;
+
+    if (!ImpersonateNamedPipeClient(hPipe))
+        return FALSE;
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken))
+        hToken = NULL;
+    RevertToSelf();
+    if (!hToken)
+        return FALSE;
+    /* a client that runs with less than its user's rights (a restricted token, an AppContainer) must not get the shell to start a program
+     * that has more: refused, whoever the user is */
+    if (IsTokenRestricted(hToken) ||
+        !GetTokenInformation(hToken, TokenIsAppContainer, &dwAppContainer, sizeof(dwAppContainer), &cb) || dwAppContainer)
+    {
+        CloseHandle(hToken);
+        return FALSE;
+    }
+    if (GetTokenInformation(hToken, TokenUser, UserBuf, sizeof(UserBuf), &cb) &&
+        GetTokenInformation(hToken, TokenSessionId, &dwClientSession, sizeof(dwClientSession), &cb) &&
+        ProcessIdToSessionId(GetCurrentProcessId(), &dwSession) && dwSession == dwClientSession &&
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hOwn) &&
+        GetTokenInformation(hOwn, TokenUser, OwnBuf, sizeof(OwnBuf), &cb))
+    {
+        if (GetTokenInformation(hToken, TokenIntegrityLevel, Label, sizeof(Label), &cb))
+        {
+            PSID pSid = ((TOKEN_MANDATORY_LABEL *)Label)->Label.Sid;
+            dwIntegrity = *GetSidSubAuthority(pSid, *GetSidSubAuthorityCount(pSid) - 1);
+        }
+        /* this shell's user, or a caller that is elevated (an administrator who runs a program as the other user) */
+        fOk = dwIntegrity >= SECURITY_MANDATORY_MEDIUM_RID &&
+              (EqualSid(((TOKEN_USER *)UserBuf)->User.Sid, ((TOKEN_USER *)OwnBuf)->User.Sid) ||
+               (GetTokenInformation(hToken, TokenElevation, &Elevation, sizeof(Elevation), &cb) && Elevation.TokenIsElevated));
+    }
+    if (hOwn)
+        CloseHandle(hOwn);
+    CloseHandle(hToken);
+    return fOk;
+}
+
+/* one part of an AppUserModelID: becomes a key name and a path part in the shell, so no separators, no drive, no "!", no dot parts */
+static BOOL
+IsPlainAumidPart(LPCWSTR psz, DWORD cchMax)
+{
+    DWORD cch = lstrlenW(psz), i;
+
+    if (!cch || cch > cchMax || psz[0] == L'.' || psz[cch - 1] == L'.' || psz[cch - 1] == L' ')
+        return FALSE;
+    for (i = 0; i < cch; i++)
+    {
+        if (psz[i] < 0x20 || wcschr(L"\\/:*?\"<>|!", psz[i]))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static HRESULT
+StartRequestedApplication(LPCWSTR pszRequest, DWORD cch)
+{
+    LPCWSTR pszAumid = pszRequest, pszArgs, pszBang;
+    DWORD cchAumid = lstrlenW(pszAumid), dwPid = 0;
+    WCHAR szFamily[256];
+    IApplicationActivationManager *pManager = NULL;
+    HRESULT hr;
+
+    if (cchAumid + 1 >= cch)
+        return E_INVALIDARG;
+    pszArgs = pszAumid + cchAumid + 1;
+    if (cchAumid + 1 + lstrlenW(pszArgs) + 1 > cch)
+        return E_INVALIDARG;
+    /* exactly "<PackageFamilyName>!<ApplicationId>", each a plain name: nothing else goes on (no ShellExecute, no class or handler lookup of a
+     * string the client chose) */
+    pszBang = wcschr(pszAumid, L'!');
+    if (!pszBang || wcschr(pszBang + 1, L'!') || (SIZE_T)(pszBang - pszAumid) >= _countof(szFamily))
+        return E_INVALIDARG;
+    StringCchCopyNW(szFamily, _countof(szFamily), pszAumid, pszBang - pszAumid);
+    if (!IsPlainAumidPart(szFamily, 255) || !IsPlainAumidPart(pszBang + 1, 128))
+        return E_INVALIDARG;
+    /* the activation manager starts a package that is registered for this shell's user, with the shell's own token (the route it takes is
+     * direct: the caller is the shell). The control panel's name is not a package. */
+    if (!lstrcmpiW(pszAumid, L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"))
+        return E_INVALIDARG;
+    hr = CoCreateInstance(CLSID_ApplicationActivationManager, NULL, CLSCTX_INPROC_SERVER,
+                          IID_IApplicationActivationManager, (void **)&pManager);
+    if (FAILED(hr))
+        return hr;
+    hr = pManager->ActivateApplication(pszAumid, *pszArgs ? pszArgs : NULL, AO_NONE, &dwPid);
+    pManager->Release();
+    return hr;
+}
+
+static DWORD WINAPI
+ShellActivationServerThread(LPVOID Parameter)
+{
+    WCHAR szPipe[64];
+    DWORD dwSession;
+    BOOL fFirst = TRUE;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+
+    UNREFERENCED_PARAMETER(Parameter);
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &dwSession))
+        return 1;
+    StringCchPrintfW(szPipe, _countof(szPipe), L"\\\\.\\pipe\\NitroShellActivation.%lu", dwSession);
+    /* the clients read and write the pipe: they cannot make an instance of it (FILE_CREATE_PIPE_INSTANCE is not granted) */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;0x1201bb;;;AU)(A;;GA;;;SY)(A;;GA;;;BA)",
+                                                              SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL))
+        return 1;
+    OleInitialize(NULL);
+    for (;;)
+    {
+        WCHAR szRequest[SHELL_ACTIVATION_REQUEST_MAX / sizeof(WCHAR)];
+        DWORD cbRead = 0;
+        HRESULT hr = E_ACCESSDENIED;
+        OVERLAPPED ov = { 0 };
+        HANDLE hPipe = CreateNamedPipeW(szPipe,
+                                        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (fFirst ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+                                        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | 8 /* PIPE_REJECT_REMOTE_CLIENTS */,
+                                        2, 64, SHELL_ACTIVATION_REQUEST_MAX, 0, &sa);
+        if (hPipe == INVALID_HANDLE_VALUE)
+        {
+            /* the name is taken by another process (the first instance), or the system cannot: no server */
+            if (fFirst)
+                break;
+            Sleep(1000);
+            continue;
+        }
+        fFirst = FALSE;
+        ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (ov.hEvent)
+        {
+            BOOL fConnected = ConnectNamedPipe(hPipe, &ov);
+            if (!fConnected && GetLastError() == ERROR_IO_PENDING)
+            {
+                WaitForSingleObject(ov.hEvent, INFINITE);
+                fConnected = TRUE;
+            }
+            else if (!fConnected && GetLastError() == ERROR_PIPE_CONNECTED)
+                fConnected = TRUE;
+            if (fConnected)
+            {
+                ResetEvent(ov.hEvent);
+                BOOL fRead = ReadFile(hPipe, szRequest, sizeof(szRequest) - sizeof(WCHAR), &cbRead, &ov);
+                if (!fRead && GetLastError() == ERROR_IO_PENDING)
+                {
+                    /* a client that sends nothing does not hold the server */
+                    if (WaitForSingleObject(ov.hEvent, 10000) == WAIT_OBJECT_0)
+                        fRead = GetOverlappedResult(hPipe, &ov, &cbRead, FALSE);
+                    else
+                        CancelIo(hPipe);
+                }
+                if (fRead && cbRead >= 2 * sizeof(WCHAR) && !(cbRead & 1))
+                {
+                    szRequest[cbRead / sizeof(WCHAR)] = 0;
+                    if (IsActivationClientAcceptable(hPipe))
+                        hr = StartRequestedApplication(szRequest, cbRead / sizeof(WCHAR));
+                }
+                DWORD cbWritten = 0;
+                ResetEvent(ov.hEvent);
+                if (!WriteFile(hPipe, &hr, sizeof(hr), &cbWritten, &ov) && GetLastError() == ERROR_IO_PENDING)
+                    WaitForSingleObject(ov.hEvent, 10000);
+                FlushFileBuffers(hPipe);
+                DisconnectNamedPipe(hPipe);
+            }
+            CloseHandle(ov.hEvent);
+        }
+        CloseHandle(hPipe);
+    }
+    OleUninitialize();
+    LocalFree(sa.lpSecurityDescriptor);
+    return 0;
+}
 
 /* The user's remembered network drives (HKCU\Network), once per logon, in the background: a server
  * that is away must not hold up the desktop */
@@ -315,6 +536,12 @@ StartWithDesktop(IN HINSTANCE hInstance)
         hShellDesktop = DesktopCreateWindow(Tray);
 
     RestoreNetworkDrives();
+
+    {
+        HANDLE hServer = CreateThread(NULL, 0, ShellActivationServerThread, NULL, 0, NULL);
+        if (hServer)
+            CloseHandle(hServer);
+    }
 
     /* WinXP: Notify msgina to hide the welcome screen */
     if (!SetShellReadyEvent(L"msgina: ShellReadyEvent"))
