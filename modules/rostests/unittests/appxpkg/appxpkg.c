@@ -829,6 +829,12 @@ static void test_manifest(void)
     M(APPXPKG_E_MANIFEST_DEPENDENCY, "</Dependencies>", "<PackageDependency Name=\"Microsoft.VCLibs.140.00\" "
       "MinVersion=\"14.0.0.0\" Publisher=\"CN=Microsoft Corporation\"/></Dependencies>");
     M(APPXPKG_E_MANIFEST_MIN_VERSION, "MinVersion=\"10.0.17763.0\"", "MinVersion=\"10.0.22000.0\"");
+    /* P08i (measured): both versions with a part above 65535 */
+    M(APPXPKG_E_MANIFEST_MIN_VERSION, "MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.19041.0\"", "MinVersion=\"10.0.99999.0\" MaxVersionTested=\"10.0.99999.0\"");
+    M(APPXPKG_E_MANIFEST_MIN_VERSION, "MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.19041.0\"", "MinVersion=\"10.0.65536.0\" MaxVersionTested=\"10.0.65536.0\"");
+    /* not measured, still refused: six digits, a negative or signed part */
+    M(APPXPKG_E_MANIFEST_DEVICE_FAMILY, "MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.19041.0\"", "MinVersion=\"10.0.100000.0\" MaxVersionTested=\"10.0.100000.0\"");
+    M(APPXPKG_E_MANIFEST_DEVICE_FAMILY, "MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.19041.0\"", "MinVersion=\"10.0.-1.0\" MaxVersionTested=\"10.0.19041.0\"");
     M(APPXPKG_E_MANIFEST_DEVICE_FAMILY, "Windows.Desktop", "Windows.Xbox");
     M(APPXPKG_E_MANIFEST_DEVICE_FAMILY, "MinVersion=\"10.0.17763.0\"", "MinVersion=\"10.0\"");
     /* applications */
@@ -841,7 +847,7 @@ static void test_manifest(void)
     M(APPXPKG_E_MANIFEST_APPLICATION, "Id=\"App\"", "Id=\"1App\"");
     M(APPXPKG_E_MANIFEST_APPLICATION, "</Application>", "</Application><Application Id=\"app\" "
       "Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\"/>");
-    M(APPXPKG_E_MANIFEST_UWP, "EntryPoint=\"Windows.FullTrustApplication\"", "EntryPoint=\"Tool.App\"");
+    M(APPXPKG_OK, "EntryPoint=\"Windows.FullTrustApplication\"", "EntryPoint=\"Tool.App\"");
     M(APPXPKG_E_MANIFEST_UWP, "EntryPoint=\"Windows.FullTrustApplication\"", "");
     M(APPXPKG_E_MANIFEST_UWP, "EntryPoint=\"Windows.FullTrustApplication\"",
       "xmlns:uap10=\"http://schemas.microsoft.com/appx/manifest/uap/windows10/10\" uap10:RuntimeBehavior=\"windowsApp\"");
@@ -850,10 +856,10 @@ static void test_manifest(void)
       "uap10:TrustLevel=\"appContainer\"");
     M(APPXPKG_E_MANIFEST_FULL_TRUST, "<rescap:Capability Name=\"runFullTrust\"/>", "<Capability Name=\"internetClient\"/>");
     /* extensions */
-    M(APPXPKG_E_MANIFEST_PROTOCOL_RESERVED, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "
+    M(APPXPKG_OK, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "
       "EntryPoint=\"Windows.FullTrustApplication\"><Extensions><uap:Extension Category=\"windows.protocol\">"
       "<uap:Protocol Name=\"HTTP\"/></uap:Extension></Extensions>");
-    M(APPXPKG_E_MANIFEST_PROTOCOL_RESERVED, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "
+    M(APPXPKG_OK, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "
       "EntryPoint=\"Windows.FullTrustApplication\"><Extensions><uap:Extension Category=\"windows.protocol\">"
       "<uap:Protocol Name=\"ms-settings\"/></uap:Extension></Extensions>");
     M(APPXPKG_E_MANIFEST_PROTOCOL, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "

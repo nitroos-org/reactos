@@ -103,6 +103,10 @@ struct variant
     DWORD cut;                  /* bytes cut from the end of the stream */
     DWORD architecture;         /* default 2 */
     BOOL architecture_set;
+    DWORD capset;               /* the capability set (default 0) */
+    BOOL has_ext;               /* one extension: */
+    DWORD ext_app, ext_kind, ext_flags, ext_pmin, ext_pmax;
+    const WCHAR *ext_name, *ext_value;
 };
 
 static void package_record(struct stream *s, const struct variant *v)
@@ -115,8 +119,9 @@ static void package_record(struct stream *s, const struct variant *v)
     for (i = 0; i < 4; i++) a16(&p, 0);
     a32(&p, 1);
     a32(&p, 1);
+    a32(&p, v->capset);
     a32(&p, v->applications_set ? v->applications : 1);
-    a32(&p, 0);
+    a32(&p, v->has_ext ? 1 : 0);
     str(&p, L"Test.App");
     str(&p, L"CN=Test");
     str(&p, L"");
@@ -128,6 +133,18 @@ static void package_record(struct stream *s, const struct variant *v)
     str(&p, v->exec ? v->exec : L"app\\Tool.exe");
     str(&p, L"Tool");
     a32(&p, v->exec_file_set ? v->exec_file : 0);
+    a32(&p, 0);
+    if (v->has_ext)
+    {
+        a32(&p, v->ext_app);
+        a32(&p, v->ext_kind);
+        str(&p, L"");
+        str(&p, v->ext_name ? v->ext_name : L"");
+        str(&p, v->ext_value ? v->ext_value : L"");
+        a32(&p, v->ext_flags);
+        a32(&p, v->ext_pmin);
+        a32(&p, v->ext_pmax);
+    }
     record(s, APPXW_PACKAGE, &p);
     free(p.d);
 }
@@ -135,7 +152,7 @@ static void package_record(struct stream *s, const struct variant *v)
 static void build(struct stream *s, const struct variant *v)
 {
     struct stream p = { 0 };
-    DWORD hello = v->hello_version ? v->hello_version : 1;
+    DWORD hello = v->hello_version ? v->hello_version : APPXW_VERSION;
     ULONGLONG size0 = v->size0_set ? v->size0 : 5;
     DWORD data0 = v->data0_set ? v->data0 : 5;
     DWORD i;
@@ -216,12 +233,14 @@ struct counters
 {
     DWORD tables, begins, datas, ends;
     DWORD reject;               /* 1: refuse data with ERROR_INSTALL_OUT_OF_DISK_SPACE */
+    BOOL elevation;             /* what the service worked out */
 };
 
 static BOOL sink_table(void *context, const struct appxrec_package *package, const struct appxrec_table *table, DWORD *error)
 {
     struct counters *c = context;
     c->tables++;
+    c->elevation = package->needs_elevation;
     return TRUE;
 }
 
@@ -295,9 +314,9 @@ START_TEST(AppxRecords)
     memset(&v, 0, sizeof(v)); v.skip_hello = TRUE;
     status = Run(&v, &c, &extended);
     ok(status == ERROR_INSTALL_FAILED, "no HELLO: %lu\n", status);
-    memset(&v, 0, sizeof(v)); v.hello_version = 2;
+    memset(&v, 0, sizeof(v)); v.hello_version = APPXW_VERSION + 1;
     status = Run(&v, &c, &extended);
-    ok(status == ERROR_INSTALL_FAILED, "version 2: %lu\n", status);
+    ok(status == ERROR_INSTALL_FAILED, "a newer version: %lu\n", status);
     memset(&v, 0, sizeof(v)); v.data_before_file = TRUE;
     status = Run(&v, &c, &extended);
     ok(status == ERROR_INSTALL_FAILED && c.datas == 0, "DATA before FILE: %lu, %lu pieces taken\n", status, c.datas);
@@ -380,6 +399,153 @@ START_TEST(AppxRecords)
     memset(&v, 0, sizeof(v)); v.exec = L"APP\\tool.EXE";
     status = Run(&v, &c, &extended);
     ok(status == ERROR_SUCCESS, "the executable in another case: %lu\n", status);
+
+    /* extensions of protocol 2: each field is checked for its kind, and needs-elevation is the service's own */
+#define EXT(kind_, flags_, name_, value_, app_, pmin_, pmax_) \
+    memset(&v, 0, sizeof(v)); v.has_ext = TRUE; v.ext_kind = (kind_); v.ext_flags = (flags_); v.ext_name = (name_); \
+    v.ext_value = (value_); v.ext_app = (app_); v.ext_pmin = (pmin_); v.ext_pmax = (pmax_); v.capset = (kind_) == APPXPKG_EXTENSION_SERVICE ? (APPXPKG_CAP_PACKAGED_SERVICES | APPXPKG_CAP_LOCAL_SYSTEM_SERVICES) : 0
+#define SVC_OK (APPXPKG_SVC_START_MANUAL | APPXPKG_SVC_LOCAL_SERVICE)
+#define FW_OK (APPXPKG_FW_OUT | APPXPKG_FW_TCP | APPXPKG_FW_PRIVATE)
+    memset(&v, 0, sizeof(v));
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS && !c.elevation, "no extension: %lu, elevation %d\n", status, c.elevation);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"app\\Tool.exe", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS && c.elevation, "a service: %lu, elevation %d\n", status, c.elevation);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"APP\\tool.EXE", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS, "a service executable in another case: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"app\\Other.exe", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a service executable not in the table: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"AppxBlockMap.xml", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a service executable that is a footprint part: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"..\\Tool.exe", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a service executable with ..: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a service without an executable: %lu\n", status);
+    {
+        static const DWORD bad_flags[] =
+        {
+            0, APPXPKG_SVC_LOCAL_SERVICE, APPXPKG_SVC_START_MANUAL, SVC_OK | APPXPKG_SVC_START_AUTO,
+            SVC_OK | APPXPKG_SVC_LOCAL_SYSTEM, SVC_OK | APPXPKG_FW_IN, SVC_OK | APPXPKG_EXT_ENABLED, SVC_OK | 0x80000000,
+        };
+        static const WCHAR *bad_names[] = { L"", L".x", L"a b", L"a/b", L"a\\b", L"\xe9", L"a\"b", L"Svc$" };
+
+        for (i = 0; i < ARRAYSIZE(bad_flags); i++)
+        {
+            EXT(APPXPKG_EXTENSION_SERVICE, bad_flags[i], L"Orm5Svc", L"app\\Tool.exe", 0, 0, 0);
+            status = Run(&v, &c, &extended);
+            ok(status == ERROR_INSTALL_FAILED, "service flags %#lx: %lu\n", bad_flags[i], status);
+        }
+        for (i = 0; i < ARRAYSIZE(bad_names); i++)
+        {
+            EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, bad_names[i], L"app\\Tool.exe", 0, 0, 0);
+            status = Run(&v, &c, &extended);
+            ok(status == ERROR_INSTALL_FAILED, "service name %lu: %lu\n", i, status);
+        }
+    }
+    {
+        WCHAR longname[82];
+
+        for (i = 0; i < 81; i++) longname[i] = 'a';
+        longname[81] = 0;
+        EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, longname + 1, L"app\\Tool.exe", 0, 0, 0);
+        status = Run(&v, &c, &extended);
+        ok(status == ERROR_SUCCESS, "a service name of 80 characters: %lu\n", status);
+        EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, longname, L"app\\Tool.exe", 0, 0, 0);
+        status = Run(&v, &c, &extended);
+        ok(status == ERROR_INSTALL_FAILED, "a service name of 81 characters: %lu\n", status);
+    }
+    /* the account needs its capability (review P2) */
+    EXT(APPXPKG_EXTENSION_SERVICE, APPXPKG_SVC_START_MANUAL | APPXPKG_SVC_LOCAL_SYSTEM, L"Orm5Svc", L"app\\Tool.exe", 0, 0, 0);
+    v.capset = APPXPKG_CAP_PACKAGED_SERVICES;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "LocalSystem without localSystemServices: %lu\n", status);
+    v.capset = APPXPKG_CAP_LOCAL_SYSTEM_SERVICES;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS, "LocalSystem with localSystemServices: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"app\\Tool.exe", 0, 0, 0);
+    v.capset = APPXPKG_CAP_LOCAL_SYSTEM_SERVICES;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "LocalService without packagedServices: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc.", L"app\\Tool.exe", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a service name with a trailing dot: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"app\\Tool.exe", 1, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a service of application 1 of 1: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"app\\Tool.exe", 0, 1, 2);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a service with ports: %lu\n", status);
+
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Tool.exe", L"", APPXPKG_PACKAGE_LEVEL, 0, 65535);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS && c.elevation, "a firewall rule: %lu, elevation %d\n", status, c.elevation);
+    {
+        static const DWORD bad_fw[] =
+        {
+            0, APPXPKG_FW_TCP | APPXPKG_FW_PRIVATE, APPXPKG_FW_OUT | APPXPKG_FW_PRIVATE, APPXPKG_FW_OUT | APPXPKG_FW_TCP,
+            FW_OK | APPXPKG_FW_IN, FW_OK | APPXPKG_FW_UDP, FW_OK | APPXPKG_SVC_LOCAL_SYSTEM, FW_OK | 0x80000000,
+        };
+
+        for (i = 0; i < ARRAYSIZE(bad_fw); i++)
+        {
+            EXT(APPXPKG_EXTENSION_FIREWALL_RULE, bad_fw[i], L"app\\Tool.exe", L"", APPXPKG_PACKAGE_LEVEL, 0, 65535);
+            status = Run(&v, &c, &extended);
+            ok(status == ERROR_INSTALL_FAILED, "firewall flags %#lx: %lu\n", bad_fw[i], status);
+        }
+    }
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Tool.exe", L"", APPXPKG_PACKAGE_LEVEL, 5, 4);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "ports 5 > 4: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Tool.exe", L"", APPXPKG_PACKAGE_LEVEL, 0, 65536);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "port 65536: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Tool.exe", L"", 0, 0, 65535);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a firewall rule of an application: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Other.exe", L"", APPXPKG_PACKAGE_LEVEL, 0, 65535);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a firewall program not in the table: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"C:\\Windows\\System32\\cmd.exe", L"", APPXPKG_PACKAGE_LEVEL, 0, 65535);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a firewall program outside the package: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Tool.exe", L"x", APPXPKG_PACKAGE_LEVEL, 0, 65535);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a firewall rule with a value: %lu\n", status);
+
+    EXT(APPXPKG_EXTENSION_STARTUP_TASK, APPXPKG_EXT_ENABLED, L"Task1", L"", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS && !c.elevation, "a startup task: %lu, elevation %d\n", status, c.elevation);
+    EXT(APPXPKG_EXTENSION_STARTUP_TASK, APPXPKG_SVC_START_AUTO, L"Task1", L"", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a startup task with a service flag: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_PROTOCOL, 0, L"orm5", L"", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS && !c.elevation, "a protocol: %lu, elevation %d\n", status, c.elevation);
+    EXT(APPXPKG_EXTENSION_PROTOCOL, 1, L"orm5", L"", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a protocol with flags: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_PROTOCOL, 0, L"orm5", L"v", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a protocol with a value: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE + 1, 0, L"x", L"", 0, 0, 0);
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "an unknown kind: %lu\n", status);
+
+    memset(&v, 0, sizeof(v)); v.capset = APPXPKG_CAP_PACKAGED_SERVICES;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS && c.elevation, "packagedServices: %lu, elevation %d\n", status, c.elevation);
+    memset(&v, 0, sizeof(v)); v.capset = APPXPKG_CAP_INTERNET_CLIENT | APPXPKG_CAP_RUN_FULL_TRUST;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS && !c.elevation, "plain capabilities: %lu, elevation %d\n", status, c.elevation);
+    memset(&v, 0, sizeof(v)); v.capset = 0x80;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "an unknown capability bit: %lu\n", status);
 
     /* what the service does on its side with a refusal: the answer of the sink comes back, the reader stops */
     {

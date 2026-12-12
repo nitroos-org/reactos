@@ -75,9 +75,40 @@ START_TEST(AppxCaller)
     ok(Error == ERROR_SUCCESS, "an impersonation token: %lu\n", Error);
     if (!Error) appx_caller_free(&Caller);
     ok(DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityIdentification, TokenImpersonation, &Identify), "DuplicateTokenEx failed\n");
+    /* the service only identifies callers (option O1): an identification-level token is taken, and what the service keeps of any
+     * caller is an identification-level copy that can be asked questions but never impersonated */
     Error = appx_caller_from_token(Identify, &Caller);
-    ok(Error == ERROR_ACCESS_DENIED, "an identify-level token: %lu\n", Error);
-    if (!Error) appx_caller_free(&Caller);
+    ok(Error == ERROR_SUCCESS, "an identify-level token: %lu\n", Error);
+    if (!Error)
+    {
+        SECURITY_IMPERSONATION_LEVEL Level = SecurityImpersonation;
+        DWORD Length;
+
+        ok(GetTokenInformation(Caller.token, TokenImpersonationLevel, &Level, sizeof(Level), &Length) && Level == SecurityIdentification,
+           "the kept token is at level %d\n", Level);
+        appx_caller_free(&Caller);
+    }
+    Error = appx_caller_from_token(Impersonate, &Caller);
+    if (!Error)
+    {
+        SECURITY_IMPERSONATION_LEVEL Level = SecurityImpersonation;
+        DWORD Length;
+
+        ok(GetTokenInformation(Caller.token, TokenImpersonationLevel, &Level, sizeof(Level), &Length) && Level == SecurityIdentification,
+           "the token kept of an impersonation-level caller is at level %d\n", Level);
+        appx_caller_free(&Caller);
+    }
+    {
+        HANDLE Anon;
+
+        if (DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityAnonymous, TokenImpersonation, &Anon))
+        {
+            Error = appx_caller_from_token(Anon, &Caller);
+            ok(Error == ERROR_ACCESS_DENIED, "an anonymous-level token: %lu\n", Error);
+            if (!Error) appx_caller_free(&Caller);
+            CloseHandle(Anon);
+        }
+    }
 
     /* a restricted token (restricting SIDs), then the token of an elevated administrator that has Administrators denied only */
     Restrict.Sid = Everyone;
@@ -102,6 +133,26 @@ START_TEST(AppxCaller)
             appx_caller_free(&Caller);
         }
         CloseHandle(Filtered);
+    }
+
+    /* below Medium integrity: refused (finding H4); Medium is taken */
+    {
+        SID_IDENTIFIER_AUTHORITY Label = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+        PSID LowSid;
+        HANDLE LowToken;
+
+        AllocateAndInitializeSid(&Label, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &LowSid);
+        if (DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &LowToken))
+        {
+            TOKEN_MANDATORY_LABEL Mandatory = { { LowSid, SE_GROUP_INTEGRITY } };
+
+            ok(SetTokenInformation(LowToken, TokenIntegrityLevel, &Mandatory, sizeof(Mandatory)), "Low integrity: %lu\n", GetLastError());
+            Error = appx_caller_from_token(LowToken, &Caller);
+            ok(Error == ERROR_ACCESS_DENIED, "a Low integrity token: %lu\n", Error);
+            if (!Error) appx_caller_free(&Caller);
+            CloseHandle(LowToken);
+        }
+        FreeSid(LowSid);
     }
 
     /* the anonymous user */

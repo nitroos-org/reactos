@@ -39,7 +39,7 @@ int main(void)
     PCWSTR Text = GetCommandLineW();
     WCHAR Mode[32];
     HANDLE Package, Pipe;
-    static const BYTE Hello[4] = { 1, 0, 0, 0 };
+    static const BYTE Hello[4] = { 2, 0, 0, 0 };    /* APPXW_VERSION */
 
     if (*Text == L'"')
     {
@@ -55,6 +55,29 @@ int main(void)
     if (!GetEnvironmentVariableW(L"APPXSVC_BADWORKER_MODE", Mode, 32)) return 20;
 
     if (!lstrcmpW(Mode, L"exit5")) return 5;
+    if (!lstrcmpW(Mode, L"probe"))
+    {
+        /* what a worker that was taken over can reach (kopus18 EARLY-R13-MSIX5 R-b, R-d): the exit code is 100 plus a bit for each thing
+         * that worked: 1 a named object in the worker's \BaseNamedObjects, 2 the virtual CD-ROM control device opened, 4 an empty
+         * virtual drive created through it (a bug if it happens), 8 a handle to the System process opened for reading */
+        DWORD Bits = 0, Got;
+        HANDLE Object, Device, Process;
+
+        Object = CreateMutexW(NULL, FALSE, L"appxsvc-worker-probe");
+        if (Object) { Bits |= 1; CloseHandle(Object); }
+        Device = CreateFileW(L"\\\\.\\VirtualCdRom", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (Device != INVALID_HANDLE_VALUE)
+        {
+            WCHAR Out[4];
+
+            Bits |= 2;
+            if (DeviceIoControl(Device, CTL_CODE(2, 0xCC0, METHOD_BUFFERED, FILE_ANY_ACCESS), NULL, 0, Out, sizeof(Out), &Got, NULL)) Bits |= 4;
+            CloseHandle(Device);
+        }
+        Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 4);
+        if (Process) { Bits |= 8; CloseHandle(Process); }
+        return 100 + Bits;
+    }
     Send(Pipe, 1, Hello, 4);
     if (!lstrcmpW(Mode, L"crash"))
         *(volatile int *)0 = 1;

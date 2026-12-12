@@ -14,6 +14,7 @@
  */
 
 #include <stdarg.h>
+#include <stdio.h>
 
 #include "windef.h"
 #include "winbase.h"
@@ -24,6 +25,8 @@
 #include "activation.h"
 #include "winstring.h"
 #include "wine/debug.h"
+#include "appxsvc_c.h"
+#include "deploy.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(appx);
 
@@ -38,6 +41,9 @@ static const WCHAR users_class_name[] = L"Windows.Foundation.Collections.IVector
 DEFINE_GUID(IID_IPackageManager, 0x9a7d4b65, 0x5e8f, 0x4fc7, 0xa2, 0xe5, 0x7f, 0x69, 0x25, 0xcb, 0x8b, 0x53);
 DEFINE_GUID(IID_IPackageManager2, 0xf7aad08d, 0x0840, 0x46f2, 0xb5, 0xd8, 0xca, 0xd4, 0x76, 0x93, 0xa0, 0x95);
 DEFINE_GUID(IID_IAsyncInfo_, 0x00000036, 0x0000, 0x0000, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46);
+/* pinterface IID of IAsyncOperationWithProgress<DeploymentResult, DeploymentProgress>: computed (SHA-1 rule of WinRT parameterized types, checked against the known IID of IAsyncOperation<AppServiceConnectionStatus>), VERIFY ON ORACLE */
+DEFINE_GUID(IID_IAsyncOperationWithProgress_Deployment, 0x5a97aab7, 0xb6ea, 0x55ac, 0xa5, 0xdc, 0xd5, 0xb1, 0x64, 0xd9, 0x4e, 0x94);
+DEFINE_GUID(IID_IDeploymentResult, 0x2563b9ae, 0xb77d, 0x4c1f, 0x8a, 0x7b, 0x20, 0xe6, 0xad, 0x51, 0x5e, 0xf3);
 DEFINE_GUID(IID_IPackageManager3, 0xdaad9948, 0x36f1, 0x41a7, 0x91, 0x88, 0xbc, 0x26, 0x3e, 0x0d, 0xcb, 0x72);
 DEFINE_GUID(IID_IPackageManager4, 0x3c719963, 0xbab6, 0x46bf, 0x8f, 0xf7, 0xda, 0x47, 0x19, 0x23, 0x0a, 0xe6);
 DEFINE_GUID(IID_IPackageManager5, 0x711f3117, 0x1afd, 0x4313, 0x97, 0x8c, 0x9b, 0xb6, 0xe1, 0xb8, 0x64, 0xa7);
@@ -77,9 +83,13 @@ typedef struct
     const GUID *iid;           /* IIterable<T> or IIterator<T> */
     const WCHAR *name;
     BOOL users;                /* T is PackageUserInformation, else Package */
+    APPXSVC_PACKAGE *items;    /* the packages (a Package collection; the iterator has its own copy) */
+    UINT32 count, pos;
 } collection;
 
 static HRESULT collection_create(BOOL users, BOOL iterator, void **out);
+static HRESULT packages_collection(APPXSVC_PACKAGE *items, UINT32 count, void **out);
+static HRESULT package_create(const APPXSVC_PACKAGE *info, void **out);
 
 static collection *impl_from_object(object *iface)
 {
@@ -115,7 +125,10 @@ static ULONG STDMETHODCALLTYPE collection_Release(object *iface)
     ULONG ref = InterlockedDecrement(&This->ref);
 
     if (!ref)
+    {
+        HeapFree(GetProcessHeap(), 0, This->items);
         HeapFree(GetProcessHeap(), 0, This);
+    }
     return ref;
 }
 
@@ -156,39 +169,76 @@ static HRESULT STDMETHODCALLTYPE iterable_First(object *iface, void **iterator)
 {
     if (!iterator)
         return E_POINTER;
-    return collection_create(impl_from_object(iface)->users, TRUE, iterator);
+    collection *This = impl_from_object(iface);
+    collection *it;
+    HRESULT hr = collection_create(This->users, TRUE, iterator);
+
+    if (FAILED(hr) || !This->count)
+        return hr;
+    it = impl_from_object(*iterator);
+    it->items = HeapAlloc(GetProcessHeap(), 0, This->count * sizeof(*it->items));
+    if (!it->items)
+    {
+        collection_Release(*iterator);
+        *iterator = NULL;
+        return E_OUTOFMEMORY;
+    }
+    memcpy(it->items, This->items, This->count * sizeof(*it->items));
+    it->count = This->count;
+    return S_OK;
 }
 
 /* IIterator<T>: an iterator of an empty collection is past its end from the start */
 static HRESULT STDMETHODCALLTYPE iterator_get_Current(object *iface, void **current)
 {
+    collection *This = impl_from_object(iface);
+
     if (!current)
         return E_POINTER;
     *current = NULL;
-    return E_BOUNDS;
+    if (This->users || This->pos >= This->count)
+        return E_BOUNDS;
+    return package_create(&This->items[This->pos], current);
 }
 
 static HRESULT STDMETHODCALLTYPE iterator_get_HasCurrent(object *iface, BOOLEAN *has)
 {
+    collection *This = impl_from_object(iface);
+
     if (!has)
         return E_POINTER;
-    *has = FALSE;
+    *has = !This->users && This->pos < This->count;
     return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE iterator_MoveNext(object *iface, BOOLEAN *has)
 {
+    collection *This = impl_from_object(iface);
+
     if (!has)
         return E_POINTER;
-    *has = FALSE;
+    if (This->pos < This->count)
+        This->pos++;
+    *has = !This->users && This->pos < This->count;
     return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE iterator_GetMany(object *iface, UINT32 capacity, void **items, UINT32 *count)
 {
+    collection *This = impl_from_object(iface);
+    UINT32 n = 0;
+
     if (!count)
         return E_POINTER;
-    *count = 0;
+    while (!This->users && n < capacity && This->pos < This->count)
+    {
+        HRESULT hr = package_create(&This->items[This->pos], &items[n]);
+        if (FAILED(hr))
+            break;
+        n++;
+        This->pos++;
+    }
+    *count = n;
     return S_OK;
 }
 
@@ -241,9 +291,275 @@ static HRESULT collection_create(BOOL users, BOOL iterator, void **out)
     else
         This->iid = iterator ? &IID_IIterator_Package : &IID_IIterable_Package;
     This->name = users ? users_class_name : packages_class_name;
+    This->items = NULL;
+    This->count = This->pos = 0;
     *out = &This->iface;
     return S_OK;
 }
+
+/* an iterable of the packages ITEMS (a heap array, owned from here on) */
+static HRESULT packages_collection(APPXSVC_PACKAGE *items, UINT32 count, void **out)
+{
+    HRESULT hr = collection_create(FALSE, FALSE, out);
+
+    if (FAILED(hr))
+    {
+        HeapFree(GetProcessHeap(), 0, items);
+        return hr;
+    }
+    impl_from_object(*out)->items = items;
+    impl_from_object(*out)->count = count;
+    return S_OK;
+}
+
+/* ---- Windows.ApplicationModel.Package (IPackage) and PackageId (IPackageId) ---- */
+
+DEFINE_GUID(IID_IPackage_, 0x163c792f, 0xbd75, 0x413c, 0xbf, 0x23, 0xb1, 0xfe, 0x7b, 0x95, 0xd8, 0x25);
+DEFINE_GUID(IID_IPackageId_, 0x1adb665e, 0x37c7, 0x4790, 0x99, 0x80, 0xdd, 0x7a, 0xe7, 0x4e, 0x8b, 0xb2);
+
+typedef struct { UINT16 Major, Minor, Build, Revision; } package_version;
+
+typedef struct
+{
+    object iface;
+    LONG ref;
+    BOOL id;                   /* a PackageId, else a Package */
+    APPXSVC_PACKAGE info;
+} package_object;
+
+static HRESULT STDMETHODCALLTYPE package_QueryInterface(object *iface, REFIID iid, void **out)
+{
+    package_object *This = CONTAINING_RECORD(iface, package_object, iface);
+
+    if (!out)
+        return E_POINTER;
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IInspectable) || IsEqualGUID(iid, &IID_IAgileObject) ||
+        IsEqualGUID(iid, This->id ? &IID_IPackageId_ : &IID_IPackage_))
+    {
+        *out = iface;
+        InterlockedIncrement(&This->ref);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE package_AddRef(object *iface)
+{
+    return InterlockedIncrement(&CONTAINING_RECORD(iface, package_object, iface)->ref);
+}
+
+static ULONG STDMETHODCALLTYPE package_Release(object *iface)
+{
+    package_object *This = CONTAINING_RECORD(iface, package_object, iface);
+    ULONG ref = InterlockedDecrement(&This->ref);
+
+    if (!ref)
+        HeapFree(GetProcessHeap(), 0, This);
+    return ref;
+}
+
+static HRESULT STDMETHODCALLTYPE package_GetIids(object *iface, ULONG *count, IID **iids)
+{
+    package_object *This = CONTAINING_RECORD(iface, package_object, iface);
+    IID *list;
+
+    if (!count || !iids)
+        return E_POINTER;
+    list = CoTaskMemAlloc(sizeof(IID));
+    if (!list)
+        return E_OUTOFMEMORY;
+    list[0] = This->id ? IID_IPackageId_ : IID_IPackage_;
+    *count = 1;
+    *iids = list;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE package_GetRuntimeClassName(object *iface, HSTRING *name)
+{
+    static const WCHAR package_name[] = L"Windows.ApplicationModel.Package";
+    static const WCHAR id_name[] = L"Windows.ApplicationModel.PackageId";
+    package_object *This = CONTAINING_RECORD(iface, package_object, iface);
+
+    if (!name)
+        return E_POINTER;
+    return This->id ? WindowsCreateString(id_name, ARRAYSIZE(id_name) - 1, name) : WindowsCreateString(package_name, ARRAYSIZE(package_name) - 1, name);
+}
+
+static HRESULT STDMETHODCALLTYPE package_GetTrustLevel(object *iface, TrustLevel *level)
+{
+    if (!level)
+        return E_POINTER;
+    *level = BaseTrust;
+    return S_OK;
+}
+
+static HRESULT package_object_create(const APPXSVC_PACKAGE *info, BOOL id, const void *vtbl, void **out)
+{
+    package_object *This = HeapAlloc(GetProcessHeap(), 0, sizeof(*This));
+
+    *out = NULL;
+    if (!This)
+        return E_OUTOFMEMORY;
+    This->iface.vtbl = vtbl;
+    This->ref = 1;
+    This->id = id;
+    This->info = *info;
+    *out = &This->iface;
+    return S_OK;
+}
+
+static HRESULT id_create(const APPXSVC_PACKAGE *info, void **out);
+
+static HRESULT STDMETHODCALLTYPE package_get_Id(object *iface, void **id)
+{
+    if (!id)
+        return E_POINTER;
+    return id_create(&CONTAINING_RECORD(iface, package_object, iface)->info, id);
+}
+
+static HRESULT STDMETHODCALLTYPE package_get_InstalledLocation(object *iface, void **folder)
+{
+    FIXME("InstalledLocation: not implemented\n");
+    if (folder)
+        *folder = NULL;
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE package_get_IsFramework(object *iface, BOOLEAN *value)
+{
+    if (!value)
+        return E_POINTER;
+    *value = FALSE;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE package_get_Dependencies(object *iface, void **dependencies)
+{
+    FIXME("Dependencies: not implemented\n");
+    if (dependencies)
+        *dependencies = NULL;
+    return E_NOTIMPL;
+}
+
+static const struct { object_vtbl base; void *methods[4]; } package_vtbl =
+{
+    { package_QueryInterface, package_AddRef, package_Release, package_GetIids, package_GetRuntimeClassName, package_GetTrustLevel },
+    { (void *)package_get_Id, (void *)package_get_InstalledLocation, (void *)package_get_IsFramework, (void *)package_get_Dependencies },
+};
+
+static HRESULT package_create(const APPXSVC_PACKAGE *info, void **out)
+{
+    return package_object_create(info, FALSE, &package_vtbl.base, out);
+}
+
+static HRESULT id_string(object *iface, int which, HSTRING *value)
+{
+    const APPXSVC_PACKAGE *info = &CONTAINING_RECORD(iface, package_object, iface)->info;
+    const WCHAR *text = which == 0 ? info->Name : which == 1 ? info->ResourceId : which == 2 ? info->Publisher : which == 3 ? info->PublisherId :
+                        which == 4 ? info->FullName : info->Family;
+
+    if (!value)
+        return E_POINTER;
+    return WindowsCreateString(text, lstrlenW(text), value);
+}
+
+static HRESULT STDMETHODCALLTYPE id_get_Name(object *iface, HSTRING *v) { return id_string(iface, 0, v); }
+static HRESULT STDMETHODCALLTYPE id_get_ResourceId(object *iface, HSTRING *v) { return id_string(iface, 1, v); }
+static HRESULT STDMETHODCALLTYPE id_get_Publisher(object *iface, HSTRING *v) { return id_string(iface, 2, v); }
+static HRESULT STDMETHODCALLTYPE id_get_PublisherId(object *iface, HSTRING *v) { return id_string(iface, 3, v); }
+static HRESULT STDMETHODCALLTYPE id_get_FullName(object *iface, HSTRING *v) { return id_string(iface, 4, v); }
+static HRESULT STDMETHODCALLTYPE id_get_FamilyName(object *iface, HSTRING *v) { return id_string(iface, 5, v); }
+
+static HRESULT STDMETHODCALLTYPE id_get_Version(object *iface, package_version *version)
+{
+    const APPXSVC_PACKAGE *info = &CONTAINING_RECORD(iface, package_object, iface)->info;
+
+    if (!version)
+        return E_POINTER;
+    version->Major = (UINT16)(info->VersionHigh >> 16);
+    version->Minor = (UINT16)info->VersionHigh;
+    version->Build = (UINT16)(info->VersionLow >> 16);
+    version->Revision = (UINT16)info->VersionLow;
+    return S_OK;
+}
+
+/* Windows.System.ProcessorArchitecture: X86 0, X64 9, Neutral 11 */
+static HRESULT STDMETHODCALLTYPE id_get_Architecture(object *iface, int *arch)
+{
+    const APPXSVC_PACKAGE *info = &CONTAINING_RECORD(iface, package_object, iface)->info;
+
+    if (!arch)
+        return E_POINTER;
+    *arch = info->Architecture == 1 ? 0 : info->Architecture == 2 ? 9 : 11;
+    return S_OK;
+}
+
+static const struct { object_vtbl base; void *methods[8]; } package_id_vtbl =
+{
+    { package_QueryInterface, package_AddRef, package_Release, package_GetIids, package_GetRuntimeClassName, package_GetTrustLevel },
+    { (void *)id_get_Name, (void *)id_get_Version, (void *)id_get_Architecture, (void *)id_get_ResourceId, (void *)id_get_Publisher,
+      (void *)id_get_PublisherId, (void *)id_get_FullName, (void *)id_get_FamilyName },
+};
+
+static HRESULT id_create(const APPXSVC_PACKAGE *info, void **out)
+{
+    return package_object_create(info, TRUE, &package_id_vtbl.base, out);
+}
+
+/* ---- the queries over the service (the service decides what the caller sees) ---- */
+
+static HRESULT query_hr(DWORD error)
+{
+    return error == ERROR_ACCESS_DENIED ? E_ACCESSDENIED : HRESULT_FROM_WIN32(error);
+}
+
+static HRESULT find_one(DWORD kind, const WCHAR *text, void **package)
+{
+    APPXSVC_PACKAGE *items;
+    DWORD count, error;
+    HRESULT hr = S_OK;
+
+    if (!package)
+        return E_POINTER;
+    *package = NULL;
+    error = deploy_find(kind, text, &items, &count);
+    if (error)
+        return query_hr(error);
+    if (count)
+        hr = package_create(&items[0], package);
+    HeapFree(GetProcessHeap(), 0, items);
+    return hr;
+}
+
+/* the FILTER_* arguments keep only the matching packages of the list (NULL: all) */
+static HRESULT find_packages(DWORD kind, HSTRING value, const WCHAR *filter_family, const WCHAR *filter_name, const WCHAR *filter_publisher, void **packages)
+{
+    APPXSVC_PACKAGE *items;
+    DWORD count, error, i, kept = 0;
+    const WCHAR *text = value ? WindowsGetStringRawBuffer(value, NULL) : NULL;
+
+    if (!packages)
+        return E_POINTER;
+    *packages = NULL;
+    error = deploy_find(kind, text, &items, &count);
+    if (error)
+        return query_hr(error);
+    for (i = 0; i < count; i++)
+    {
+        if ((filter_family && lstrcmpiW(items[i].Family, filter_family)) || (filter_name && lstrcmpiW(items[i].Name, filter_name)) ||
+            (filter_publisher && lstrcmpW(items[i].Publisher, filter_publisher)))
+            continue;
+        items[kept++] = items[i];
+    }
+    if (!kept)
+    {
+        HeapFree(GetProcessHeap(), 0, items);
+        return collection_create(FALSE, FALSE, packages);
+    }
+    return packages_collection(items, kept, packages);
+}
+
 
 /* ---- PackageManager: IPackageManager and IPackageManager2 ---- */
 
@@ -356,21 +672,8 @@ static BOOL is_empty(HSTRING str)
     return WindowsGetStringLen(str) == 0;
 }
 
-/* The answer for any package query: nothing is installed */
-static HRESULT no_packages(void **packages)
-{
-    if (!packages)
-        return E_POINTER;
-    return collection_create(FALSE, FALSE, packages);
-}
-
-static HRESULT no_package(void **package)
-{
-    if (!package)
-        return E_POINTER;
-    *package = NULL;
-    return S_OK;
-}
+static HRESULT uri_operation(DWORD kind, void *uri, UINT32 options, void **operation);
+static HRESULT string_operation(DWORD kind, HSTRING name, UINT32 options, void **operation);
 
 static HRESULT not_implemented(const char *method, void **operation)
 {
@@ -412,7 +715,7 @@ static HRESULT STDMETHODCALLTYPE pm_GetTrustLevel(object *iface, TrustLevel *lev
 
 static HRESULT STDMETHODCALLTYPE pm_AddPackageAsync(object *iface, void *uri, void *dependencies, UINT32 options, void **operation)
 {
-    return not_implemented("AddPackageAsync", operation);
+    return uri_operation(APPXSVC_OP_ADD, uri, options, operation);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_UpdatePackageAsync(object *iface, void *uri, void *dependencies, UINT32 options, void **operation)
@@ -422,12 +725,12 @@ static HRESULT STDMETHODCALLTYPE pm_UpdatePackageAsync(object *iface, void *uri,
 
 static HRESULT STDMETHODCALLTYPE pm_RemovePackageAsync(object *iface, HSTRING name, void **operation)
 {
-    return not_implemented("RemovePackageAsync", operation);
+    return string_operation(APPXSVC_OP_REMOVE, name, 0, operation);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_StagePackageAsync(object *iface, void *uri, void *dependencies, void **operation)
 {
-    return not_implemented("StagePackageAsync", operation);
+    return uri_operation(APPXSVC_OP_STAGE, uri, 0, operation);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_RegisterPackageAsync(object *iface, void *uri, void *dependencies, UINT32 options, void **operation)
@@ -438,14 +741,14 @@ static HRESULT STDMETHODCALLTYPE pm_RegisterPackageAsync(object *iface, void *ur
 static HRESULT STDMETHODCALLTYPE pm_FindPackages(object *iface, void **packages)
 {
     TRACE("(%p)\n", packages);
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_ALL, NULL, NULL, NULL, NULL, packages);
 }
 
 /* An empty security identifier means the current user */
 static HRESULT STDMETHODCALLTYPE pm_FindPackagesByUserSecurityId(object *iface, HSTRING sid, void **packages)
 {
     TRACE("(%s, %p)\n", debugstr_hstring(sid), packages);
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_USER, sid, NULL, NULL, NULL, packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_FindPackagesByNamePublisher(object *iface, HSTRING name, HSTRING publisher, void **packages)
@@ -455,7 +758,9 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackagesByNamePublisher(object *iface, H
         return E_POINTER;
     if (is_empty(name) || is_empty(publisher))
         return E_INVALIDARG;
-    return no_packages(packages);
+    /* without a user this is the all-users query, as on Windows: the service answers an elevated administrator and refuses a standard user
+     * with access denied (kopus18 r38-find consequence 1; the name and publisher filter is VERIFY ON ORACLE) */
+    return find_packages(APPXSVC_FIND_ALL, NULL, NULL, WindowsGetStringRawBuffer(name, NULL), WindowsGetStringRawBuffer(publisher, NULL), packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_FindPackagesByUserSecurityIdNamePublisher(object *iface, HSTRING sid, HSTRING name, HSTRING publisher, void **packages)
@@ -465,7 +770,7 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackagesByUserSecurityIdNamePublisher(ob
         return E_POINTER;
     if (is_empty(name) || is_empty(publisher))
         return E_INVALIDARG;
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_USER, sid, NULL, WindowsGetStringRawBuffer(name, NULL), WindowsGetStringRawBuffer(publisher, NULL), packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_FindUsers(object *iface, HSTRING name, void **users)
@@ -490,7 +795,7 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackageByPackageFullName(object *iface, 
         return E_POINTER;
     if (is_empty(name))
         return E_INVALIDARG;
-    return no_package(package);
+    return find_one(APPXSVC_FIND_FULL_NAME, WindowsGetStringRawBuffer(name, NULL), package);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_CleanupPackageForUserAsync(object *iface, HSTRING name, HSTRING sid, void **operation)
@@ -505,7 +810,7 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackagesByPackageFamilyName(object *ifac
         return E_POINTER;
     if (is_empty(family))
         return E_INVALIDARG;
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_FAMILY, family, NULL, NULL, NULL, packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_FindPackagesByUserSecurityIdPackageFamilyName(object *iface, HSTRING sid, HSTRING family, void **packages)
@@ -515,7 +820,7 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackagesByUserSecurityIdPackageFamilyNam
         return E_POINTER;
     if (is_empty(family))
         return E_INVALIDARG;
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_USER, sid, WindowsGetStringRawBuffer(family, NULL), NULL, NULL, packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_FindPackageByUserSecurityIdPackageFullName(object *iface, HSTRING sid, HSTRING name, void **package)
@@ -525,7 +830,24 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackageByUserSecurityIdPackageFullName(o
         return E_POINTER;
     if (is_empty(name))
         return E_INVALIDARG;
-    return no_package(package);
+    {
+        APPXSVC_PACKAGE *items;
+        DWORD count, error, i;
+        HRESULT hr = S_OK;
+
+        *package = NULL;
+        error = deploy_find(APPXSVC_FIND_USER, WindowsGetStringRawBuffer(sid, NULL), &items, &count);
+        if (error)
+            return query_hr(error);
+        for (i = 0; i < count; i++)
+            if (!lstrcmpiW(items[i].FullName, WindowsGetStringRawBuffer(name, NULL)))
+            {
+                hr = package_create(&items[i], package);
+                break;
+            }
+        HeapFree(GetProcessHeap(), 0, items);
+        return hr;
+    }
 }
 
 static const struct
@@ -595,7 +917,8 @@ static HRESULT STDMETHODCALLTYPE pm2_GetTrustLevel(object *iface, TrustLevel *le
 
 static HRESULT STDMETHODCALLTYPE pm2_RemovePackageWithOptionsAsync(object *iface, HSTRING name, UINT32 options, void **operation)
 {
-    return not_implemented("RemovePackageWithOptionsAsync", operation);
+    /* RemovalOptions::RemoveForAllUsers (0x80000) */
+    return string_operation(options & 0x80000 ? APPXSVC_OP_REMOVE_ALL_USERS : APPXSVC_OP_REMOVE, name, options, operation);
 }
 
 static HRESULT STDMETHODCALLTYPE pm2_StagePackageWithOptionsAsync(object *iface, void *uri, void *dependencies, UINT32 options, void **operation)
@@ -611,13 +934,13 @@ static HRESULT STDMETHODCALLTYPE pm2_RegisterPackageByFullNameAsync(object *ifac
 static HRESULT STDMETHODCALLTYPE pm2_FindPackagesWithPackageTypes(object *iface, UINT32 types, void **packages)
 {
     TRACE("(%#x, %p)\n", types, packages);
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_ALL, NULL, NULL, NULL, NULL, packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm2_FindPackagesByUserSecurityIdWithPackageTypes(object *iface, HSTRING sid, UINT32 types, void **packages)
 {
     TRACE("(%s, %#x, %p)\n", debugstr_hstring(sid), types, packages);
-    return no_packages(packages);
+    return find_packages(APPXSVC_FIND_USER, sid, NULL, NULL, NULL, packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm2_FindPackagesByNamePublisherWithPackageTypes(object *iface, HSTRING name, HSTRING publisher, UINT32 types, void **packages)
@@ -696,12 +1019,32 @@ typedef struct
 
 typedef HRESULT (STDMETHODCALLTYPE *handler_invoke)(handler_object *This, object *operation, int status);
 
+#define ASYNC_STATUS_STARTED   0
+#define ASYNC_STATUS_COMPLETED 1
+#define ASYNC_STATUS_CANCELED  2
+
+typedef struct { int state; UINT32 percentage; } deployment_progress;
+typedef HRESULT (STDMETHODCALLTYPE *progress_invoke)(handler_object *This, object *operation, deployment_progress progress);
+
+/* Every operation is a thread that queues the work at the service (identification-level binding) and polls it. The Completed
+ * handler is called once, on that thread, or at once when it is set after the end. */
 typedef struct
 {
-    object operation_iface;   /* IAsyncOperationWithProgress<...> */
+    object operation_iface;   /* IAsyncOperationWithProgress<DeploymentResult, DeploymentProgress> */
     object info_iface;        /* IAsyncInfo */
     LONG ref;
-    handler_object *completed;
+    CRITICAL_SECTION cs;
+    handler_object *completed, *progress;
+    int status;               /* AsyncStatus */
+    HRESULT error_code;       /* IAsyncInfo::ErrorCode */
+    HRESULT extended;         /* DeploymentResult::ExtendedErrorCode */
+    BOOL stub;                /* an operation that was never queued: GetResults fails with the error */
+    BOOL delivered;           /* the Completed handler has been called */
+    BOOL cancel_requested, have_id;
+    UINT32 percent;
+    GUID id, activity;
+    DWORD kind, options;
+    WCHAR *target;
 } async_operation;
 
 static async_operation *async_from_op(object *iface)
@@ -718,7 +1061,8 @@ static HRESULT async_query_interface(async_operation *This, REFIID iid, void **o
 {
     if (!out)
         return E_POINTER;
-    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IInspectable) || IsEqualGUID(iid, &IID_IAgileObject))
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IInspectable) || IsEqualGUID(iid, &IID_IAgileObject) ||
+        IsEqualGUID(iid, &IID_IAsyncOperationWithProgress_Deployment))
         *out = &This->operation_iface;
     else if (IsEqualGUID(iid, &IID_IAsyncInfo_))
         *out = &This->info_iface;
@@ -739,6 +1083,10 @@ static ULONG async_release(async_operation *This)
     {
         if (This->completed)
             ((ULONG (STDMETHODCALLTYPE *)(handler_object *))This->completed->vtbl[2])(This->completed);
+        if (This->progress)
+            ((ULONG (STDMETHODCALLTYPE *)(handler_object *))This->progress->vtbl[2])(This->progress);
+        DeleteCriticalSection(&This->cs);
+        HeapFree(GetProcessHeap(), 0, This->target);
         HeapFree(GetProcessHeap(), 0, This);
     }
     return ref;
@@ -791,30 +1139,66 @@ static HRESULT STDMETHODCALLTYPE async_GetTrustLevel(object *iface, TrustLevel *
     return S_OK;
 }
 
-static HRESULT STDMETHODCALLTYPE aop_put_Progress(object *iface, void *handler)
+/* the progress handler is kept by the operation and called by the polling thread when the percentage moves */
+static HRESULT STDMETHODCALLTYPE aop_put_Progress(object *iface, handler_object *handler)
 {
+    async_operation *This = async_from_op(iface);
+    handler_object *old;
+
+    if (handler)
+        ((ULONG (STDMETHODCALLTYPE *)(handler_object *))handler->vtbl[1])(handler);
+    EnterCriticalSection(&This->cs);
+    old = This->progress;
+    This->progress = handler;
+    LeaveCriticalSection(&This->cs);
+    if (old)
+        ((ULONG (STDMETHODCALLTYPE *)(handler_object *))old->vtbl[2])(old);
     return S_OK;
 }
 
-static HRESULT STDMETHODCALLTYPE aop_get_Progress(object *iface, void **handler)
+static HRESULT STDMETHODCALLTYPE aop_get_Progress(object *iface, handler_object **handler)
 {
+    async_operation *This = async_from_op(iface);
+
     if (!handler)
         return E_POINTER;
-    *handler = NULL;
+    EnterCriticalSection(&This->cs);
+    *handler = This->progress;
+    if (*handler)
+        ((ULONG (STDMETHODCALLTYPE *)(handler_object *))(*handler)->vtbl[1])(*handler);
+    LeaveCriticalSection(&This->cs);
     return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE aop_put_Completed(object *iface, handler_object *handler)
 {
     async_operation *This = async_from_op(iface);
+    BOOL call = FALSE;
+    int status;
 
+    EnterCriticalSection(&This->cs);
     if (This->completed)
+    {
+        LeaveCriticalSection(&This->cs);
         return ((HRESULT)0x80000018L);
+    }
     if (!handler)
+    {
+        LeaveCriticalSection(&This->cs);
         return S_OK;
+    }
     ((ULONG (STDMETHODCALLTYPE *)(handler_object *))handler->vtbl[1])(handler);
     This->completed = handler;
-    ((handler_invoke)handler->vtbl[3])(handler, iface, ASYNC_STATUS_ERROR);
+    status = This->status;
+    if (status != ASYNC_STATUS_STARTED && !This->delivered)
+    {
+        This->delivered = TRUE;
+        call = TRUE;
+    }
+    LeaveCriticalSection(&This->cs);
+    /* the operation is done: the handler runs now, as for any operation that ended before it was set */
+    if (call)
+        ((handler_invoke)handler->vtbl[3])(handler, iface, status);
     return S_OK;
 }
 
@@ -824,18 +1208,150 @@ static HRESULT STDMETHODCALLTYPE aop_get_Completed(object *iface, handler_object
 
     if (!handler)
         return E_POINTER;
+    EnterCriticalSection(&This->cs);
     *handler = This->completed;
     if (*handler)
         ((ULONG (STDMETHODCALLTYPE *)(handler_object *))(*handler)->vtbl[1])(*handler);
+    LeaveCriticalSection(&This->cs);
     return S_OK;
 }
 
+/* ---- DeploymentResult: IDeploymentResult (ErrorText, ActivityId, ExtendedErrorCode) ---- */
+
+typedef struct
+{
+    object iface;
+    LONG ref;
+    GUID activity;
+    HRESULT extended;
+    WCHAR text[64];
+} deployment_result;
+
+static HRESULT STDMETHODCALLTYPE result_QueryInterface(object *iface, REFIID iid, void **out)
+{
+    deployment_result *This = CONTAINING_RECORD(iface, deployment_result, iface);
+
+    if (!out)
+        return E_POINTER;
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IInspectable) || IsEqualGUID(iid, &IID_IAgileObject) ||
+        IsEqualGUID(iid, &IID_IDeploymentResult))
+    {
+        *out = iface;
+        InterlockedIncrement(&This->ref);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE result_AddRef(object *iface)
+{
+    return InterlockedIncrement(&CONTAINING_RECORD(iface, deployment_result, iface)->ref);
+}
+
+static ULONG STDMETHODCALLTYPE result_Release(object *iface)
+{
+    deployment_result *This = CONTAINING_RECORD(iface, deployment_result, iface);
+    ULONG ref = InterlockedDecrement(&This->ref);
+
+    if (!ref)
+        HeapFree(GetProcessHeap(), 0, This);
+    return ref;
+}
+
+static HRESULT STDMETHODCALLTYPE result_GetIids(object *iface, ULONG *count, IID **iids)
+{
+    IID *list;
+
+    if (!count || !iids)
+        return E_POINTER;
+    list = CoTaskMemAlloc(sizeof(IID));
+    if (!list)
+        return E_OUTOFMEMORY;
+    list[0] = IID_IDeploymentResult;
+    *count = 1;
+    *iids = list;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE result_GetRuntimeClassName(object *iface, HSTRING *name)
+{
+    static const WCHAR str[] = L"Windows.Management.Deployment.DeploymentResult";
+
+    if (!name)
+        return E_POINTER;
+    return WindowsCreateString(str, ARRAYSIZE(str) - 1, name);
+}
+
+static HRESULT STDMETHODCALLTYPE result_get_ErrorText(object *iface, HSTRING *text)
+{
+    deployment_result *This = CONTAINING_RECORD(iface, deployment_result, iface);
+
+    if (!text)
+        return E_POINTER;
+    return WindowsCreateString(This->text, lstrlenW(This->text), text);
+}
+
+static HRESULT STDMETHODCALLTYPE result_get_ActivityId(object *iface, GUID *id)
+{
+    if (!id)
+        return E_POINTER;
+    *id = CONTAINING_RECORD(iface, deployment_result, iface)->activity;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE result_get_ExtendedErrorCode(object *iface, HRESULT *code)
+{
+    if (!code)
+        return E_POINTER;
+    *code = CONTAINING_RECORD(iface, deployment_result, iface)->extended;
+    return S_OK;
+}
+
+static const struct
+{
+    object_vtbl base;
+    void *methods[3];
+} result_vtbl =
+{
+    { result_QueryInterface, result_AddRef, result_Release, result_GetIids, result_GetRuntimeClassName, async_GetTrustLevel },
+    { (void *)result_get_ErrorText, (void *)result_get_ActivityId, (void *)result_get_ExtendedErrorCode },
+};
+
 static HRESULT STDMETHODCALLTYPE aop_GetResults(object *iface, void **result)
 {
+    async_operation *This = async_from_op(iface);
+    deployment_result *object_;
+    HRESULT extended;
+    int status;
+    GUID activity;
+    BOOL stub;
+
     if (!result)
         return E_POINTER;
     *result = NULL;
-    return DEPLOY_ERROR_UNKNOWN_PACKAGE;
+    EnterCriticalSection(&This->cs);
+    status = This->status;
+    extended = This->extended;
+    activity = This->activity;
+    stub = This->stub;
+    LeaveCriticalSection(&This->cs);
+    if (stub)
+        return DEPLOY_ERROR_UNKNOWN_PACKAGE;
+    if (status == ASYNC_STATUS_STARTED)
+        return ((HRESULT)0x8000000EL);          /* E_ILLEGAL_METHOD_CALL: not finished */
+    object_ = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*object_));
+    if (!object_)
+        return E_OUTOFMEMORY;
+    object_->iface.vtbl = &result_vtbl.base;
+    object_->ref = 1;
+    object_->activity = activity;
+    object_->extended = extended;
+    /* our own words: the code, nothing else */
+    if (FAILED(extended))
+        _snwprintf(object_->text, ARRAYSIZE(object_->text), L"Deployment failed with HRESULT 0x%08X", (UINT)extended);
+    *result = &object_->iface;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE ainfo_QueryInterface(object *iface, REFIID iid, void **out)
@@ -857,28 +1373,48 @@ static HRESULT STDMETHODCALLTYPE ainfo_get_Id(object *iface, UINT32 *id)
 {
     if (!id)
         return E_POINTER;
-    *id = 1;
+    *id = async_from_info(iface)->id.Data1 | 1;
     return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE ainfo_get_Status(object *iface, int *status)
 {
+    async_operation *This = async_from_info(iface);
+
     if (!status)
         return E_POINTER;
-    *status = ASYNC_STATUS_ERROR;
+    EnterCriticalSection(&This->cs);
+    *status = This->status;
+    LeaveCriticalSection(&This->cs);
     return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE ainfo_get_ErrorCode(object *iface, HRESULT *code)
 {
+    async_operation *This = async_from_info(iface);
+
     if (!code)
         return E_POINTER;
-    *code = DEPLOY_ERROR_UNKNOWN_PACKAGE;
+    EnterCriticalSection(&This->cs);
+    *code = This->error_code;
+    LeaveCriticalSection(&This->cs);
     return S_OK;
 }
 
+/* asks the service to end the operation; it becomes Canceled once the service has cleaned up (the polling thread sees it) */
 static HRESULT STDMETHODCALLTYPE ainfo_Cancel(object *iface)
 {
+    async_operation *This = async_from_info(iface);
+    BOOL send;
+    GUID id;
+
+    EnterCriticalSection(&This->cs);
+    This->cancel_requested = TRUE;
+    send = This->have_id && This->status == ASYNC_STATUS_STARTED;
+    id = This->id;
+    LeaveCriticalSection(&This->cs);
+    if (send)
+        deploy_cancel(&id);
     return S_OK;
 }
 
@@ -907,7 +1443,321 @@ static const struct
     { (void *)ainfo_get_Id, (void *)ainfo_get_Status, (void *)ainfo_get_ErrorCode, (void *)ainfo_Cancel, (void *)ainfo_Close },
 };
 
-/* The answer of a deployment operation: the call succeeds, the operation has completed with an error */
+static async_operation *async_create(void)
+{
+    async_operation *This = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*This));
+
+    if (!This)
+        return NULL;
+    This->operation_iface.vtbl = &aop_vtbl.base;
+    This->info_iface.vtbl = &ainfo_vtbl.base;
+    This->ref = 1;
+    InitializeCriticalSection(&This->cs);
+    UuidCreate(&This->activity);
+    return This;
+}
+
+/* the operation has ended: records the outcome and calls the Completed handler once */
+static void async_finish(async_operation *This, int status, HRESULT error_code, HRESULT extended)
+{
+    handler_object *handler = NULL;
+
+    EnterCriticalSection(&This->cs);
+    This->status = status;
+    This->error_code = error_code;
+    This->extended = extended;
+    if (This->completed && !This->delivered)
+    {
+        This->delivered = TRUE;
+        handler = This->completed;
+        ((ULONG (STDMETHODCALLTYPE *)(handler_object *))handler->vtbl[1])(handler);
+    }
+    LeaveCriticalSection(&This->cs);
+    if (handler)
+    {
+        ((handler_invoke)handler->vtbl[3])(handler, &This->operation_iface, status);
+        ((ULONG (STDMETHODCALLTYPE *)(handler_object *))handler->vtbl[2])(handler);
+    }
+}
+
+static void async_progress(async_operation *This, int state, UINT32 percent)
+{
+    handler_object *handler = NULL;
+    deployment_progress progress;
+
+    EnterCriticalSection(&This->cs);
+    if (This->progress)
+    {
+        handler = This->progress;
+        ((ULONG (STDMETHODCALLTYPE *)(handler_object *))handler->vtbl[1])(handler);
+    }
+    This->percent = percent;
+    LeaveCriticalSection(&This->cs);
+    if (handler)
+    {
+        progress.state = state;                 /* Queued (0), Processing (1) */
+        progress.percentage = percent;
+        ((progress_invoke)handler->vtbl[3])(handler, &This->operation_iface, progress);
+        ((ULONG (STDMETHODCALLTYPE *)(handler_object *))handler->vtbl[2])(handler);
+    }
+}
+
+/* the service's answer, as the operation's end (the codes are ours until measured: VERIFY ON ORACLE) */
+static void async_end_from_service(async_operation *This, const APPXSVC_STATUS *status)
+{
+    if (status->State == APPXSVC_STATE_COMPLETED)
+        async_finish(This, ASYNC_STATUS_COMPLETED, S_OK, S_OK);
+    else if (status->State == APPXSVC_STATE_CANCELED)
+        /* Canceled: ErrorCode 0, the extended code says which cancel (ERROR_INSTALL_CANCEL, 0x80073CF8) */
+        async_finish(This, ASYNC_STATUS_CANCELED, S_OK,
+                     status->ExtendedCode ? (HRESULT)status->ExtendedCode : HRESULT_FROM_WIN32(ERROR_INSTALL_CANCEL));
+    else
+    {
+        /* the operation's ErrorCode is the specific HRESULT (the extended one when the service gave one), as the acceptance rows read it */
+        HRESULT code = status->ExtendedCode ? (HRESULT)status->ExtendedCode : HRESULT_FROM_WIN32(status->ErrorCode);
+        async_finish(This, ASYNC_STATUS_ERROR, code, code);
+    }
+}
+
+/* Nothing is reported before the package's signature is accepted (the service's 20 %); then Queued, then Processing with the
+ * service's percentage (what Windows shows: no progress at all for an unsigned package) */
+static void report_progress(async_operation *This, int *last_state, DWORD percent)
+{
+    if (percent < 20)
+        return;
+    if (*last_state < 0)
+    {
+        *last_state = 0;
+        async_progress(This, 0, 0);
+    }
+    if (*last_state == 0 || percent != This->percent)
+    {
+        *last_state = 1;
+        async_progress(This, 1, percent);
+    }
+}
+
+static DWORD WINAPI async_thread(void *context)
+{
+    async_operation *This = context;
+    APPXSVC_STATUS status;
+    DWORD error, extended, tries = 0;
+    int last_state = -1;
+    BOOL cancel_sent = FALSE;
+
+    error = deploy_begin(This->kind, This->options, This->target, &This->id, &extended);
+    if (error)
+    {
+        HRESULT code = error == ERROR_ACCESS_DENIED ? E_ACCESSDENIED : HRESULT_FROM_WIN32(error);
+        /* measured P12: provisioning by a standard user is access denied; the removal for all users and deprovisioning are the generic
+         * refusal 0x80073D19 */
+        if (error == ERROR_ACCESS_DENIED && (This->kind == APPXSVC_OP_DEPROVISION || This->kind == APPXSVC_OP_REMOVE_ALL_USERS))
+            code = extended = 0x80073D19;
+        async_finish(This, ASYNC_STATUS_ERROR, code, extended ? (HRESULT)extended : code);
+        async_release(This);
+        return 0;
+    }
+    EnterCriticalSection(&This->cs);
+    This->have_id = TRUE;
+    cancel_sent = This->cancel_requested;
+    LeaveCriticalSection(&This->cs);
+    if (cancel_sent)
+        deploy_cancel(&This->id);
+    for (;;)
+    {
+        memset(&status, 0, sizeof(status));
+        error = deploy_wait(&This->id, 500, &status);
+        if (error)
+        {
+            /* the service went away or the call failed: a few tries, then the operation ends with that error */
+            if (++tries < 5)
+            {
+                Sleep(200);
+                continue;
+            }
+            /* the machine side may have completed: the user's own side is still owed (a best effort; the logon sync finishes it otherwise) */
+            if (This->kind == APPXSVC_OP_ADD || This->kind == APPXSVC_OP_REGISTER || This->kind == APPXSVC_OP_PROVISION ||
+                This->kind == APPXSVC_OP_REMOVE || This->kind == APPXSVC_OP_REMOVE_ALL_USERS)
+                deploy_user_part();
+            async_finish(This, ASYNC_STATUS_ERROR, HRESULT_FROM_WIN32(error), HRESULT_FROM_WIN32(error));
+            break;
+        }
+        tries = 0;
+        if (status.State == APPXSVC_STATE_QUEUED || status.State == APPXSVC_STATE_PROCESSING)
+        {
+            report_progress(This, &last_state, status.Percent);
+            continue;
+        }
+        /* an operation that failed after the signature was checked made its progress too */
+        if (status.State == APPXSVC_STATE_ERROR)
+            report_progress(This, &last_state, status.Percent);
+        if (status.State == APPXSVC_STATE_COMPLETED)
+        {
+            /* The user's own side of an Add, Register, Provision or Remove is done here, in the caller's process, BEFORE the operation
+             * completes (decision E): the service made the machine records and marked this user's key pending; a failure here is the
+             * operation's failure, and a client that dies leaves the key pending for the next logon's sync. */
+            if (This->kind == APPXSVC_OP_ADD || This->kind == APPXSVC_OP_REGISTER || This->kind == APPXSVC_OP_PROVISION ||
+                This->kind == APPXSVC_OP_REMOVE || This->kind == APPXSVC_OP_REMOVE_ALL_USERS)
+            {
+                DWORD user_error = deploy_user_part();
+                if (user_error)
+                {
+                    HRESULT code = HRESULT_FROM_WIN32(user_error);
+                    async_finish(This, ASYNC_STATUS_ERROR, code, code);
+                    break;
+                }
+            }
+            report_progress(This, &last_state, 100);
+        }
+        async_end_from_service(This, &status);
+        break;
+    }
+    async_release(This);
+    return 0;
+}
+
+/* The operation of KIND on TARGET (wide copy made here), running on its own thread */
+static HRESULT start_operation(DWORD kind, DWORD options, const WCHAR *target, void **operation)
+{
+    async_operation *This;
+    HANDLE thread;
+
+    if (!operation)
+        return E_POINTER;
+    *operation = NULL;
+    This = async_create();
+    if (!This)
+        return E_OUTOFMEMORY;
+    This->kind = kind;
+    This->options = options;
+    This->target = HeapAlloc(GetProcessHeap(), 0, (lstrlenW(target) + 1) * sizeof(WCHAR));
+    if (!This->target)
+    {
+        async_release(This);
+        return E_OUTOFMEMORY;
+    }
+    lstrcpyW(This->target, target);
+    InterlockedIncrement(&This->ref);               /* the thread's */
+    thread = CreateThread(NULL, 0, async_thread, This, 0, NULL);
+    if (!thread)
+    {
+        InterlockedDecrement(&This->ref);
+        async_release(This);
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
+    CloseHandle(thread);
+    *operation = &This->operation_iface;
+    return S_OK;
+}
+
+static HRESULT string_operation(DWORD kind, HSTRING name, UINT32 options, void **operation)
+{
+    const WCHAR *text;
+    UINT32 length;
+
+    if (!operation)
+        return E_POINTER;
+    *operation = NULL;
+    text = WindowsGetStringRawBuffer(name, &length);
+    if (!text || !length)
+        return E_INVALIDARG;
+    return start_operation(kind, options, text, operation);
+}
+
+static int hex_value(WCHAR c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* file:///C:/dir/p.msix -> C:\dir\p.msix, file://server/share/p.msix -> \\server\share\p.msix; percent escapes are UTF-8 */
+static BOOL path_from_file_uri(const WCHAR *uri, WCHAR **path_out)
+{
+    static const WCHAR scheme[] = L"file:";
+    char *bytes;
+    WCHAR *path;
+    int length = lstrlenW(uri), i, n = 0, wide;
+    BOOL unc = FALSE;
+
+    if (length < 8 || _wcsnicmp(uri, scheme, 5)) return FALSE;
+    uri += 5;
+    if (uri[0] != '/' || uri[1] != '/') return FALSE;
+    uri += 2;
+    if (uri[0] == '/') uri++;               /* file:///C:/... */
+    else unc = TRUE;                        /* file://server/... */
+    bytes = HeapAlloc(GetProcessHeap(), 0, lstrlenW(uri) * 3 + 4);
+    if (!bytes) return FALSE;
+    for (i = 0; uri[i] && uri[i] != '?' && uri[i] != '#'; i++)
+    {
+        if (uri[i] == '%' && hex_value(uri[i + 1]) >= 0 && hex_value(uri[i + 2]) >= 0)
+        {
+            char c = (char)(hex_value(uri[i + 1]) * 16 + hex_value(uri[i + 2]));
+            if (!c) { HeapFree(GetProcessHeap(), 0, bytes); return FALSE; }       /* %00 would cut the path */
+            bytes[n++] = c;
+            i += 2;
+        }
+        else if (uri[i] > 0x7f)
+        {
+            /* the whole run of non-ASCII units at once: a surrogate pair must stay a pair */
+            int run = 0, k;
+            while (uri[i + run] > 0x7f) run++;
+            k = WideCharToMultiByte(CP_UTF8, 0, uri + i, run, bytes + n, run * 3, NULL, NULL);
+            if (k <= 0) { HeapFree(GetProcessHeap(), 0, bytes); return FALSE; }
+            n += k;
+            i += run - 1;
+        }
+        else bytes[n++] = uri[i] == '/' ? '\\' : (char)uri[i];
+    }
+    path = HeapAlloc(GetProcessHeap(), 0, (n + 3) * sizeof(WCHAR));
+    if (!path) { HeapFree(GetProcessHeap(), 0, bytes); return FALSE; }
+    if (unc) { path[0] = '\\'; path[1] = '\\'; }
+    wide = MultiByteToWideChar(CP_UTF8, 0, bytes, n, path + (unc ? 2 : 0), n);
+    path[wide + (unc ? 2 : 0)] = 0;
+    HeapFree(GetProcessHeap(), 0, bytes);
+    *path_out = path;
+    return wide > 0;
+}
+
+DEFINE_GUID(IID_IUriRuntimeClass_, 0x9e365e57, 0x48b2, 0x4160, 0x95, 0x6f, 0xc7, 0x38, 0x51, 0x20, 0xbb, 0xfc);
+
+/* A Windows.Foundation.Uri to a package file: only file: Uris are supported here */
+static HRESULT uri_operation(DWORD kind, void *uri, UINT32 options, void **operation)
+{
+    object *runtime;
+    HSTRING absolute = NULL;
+    WCHAR *path = NULL;
+    const WCHAR *text;
+    UINT32 length;
+    HRESULT hr;
+
+    if (!operation)
+        return E_POINTER;
+    *operation = NULL;
+    if (!uri)
+        return E_INVALIDARG;
+    hr = ((object *)uri)->vtbl->QueryInterface((object *)uri, &IID_IUriRuntimeClass_, (void **)&runtime);
+    if (FAILED(hr))
+        return hr;
+    /* IUriRuntimeClass::get_AbsoluteUri is the first method after IInspectable */
+    hr = ((HRESULT (STDMETHODCALLTYPE *)(object *, HSTRING *))((void **)runtime->vtbl)[6])(runtime, &absolute);
+    runtime->vtbl->Release(runtime);
+    if (FAILED(hr))
+        return hr;
+    text = WindowsGetStringRawBuffer(absolute, &length);
+    if (!text || !path_from_file_uri(text, &path))
+    {
+        WindowsDeleteString(absolute);
+        return E_INVALIDARG;
+    }
+    WindowsDeleteString(absolute);
+    hr = start_operation(kind, options, path, operation);
+    HeapFree(GetProcessHeap(), 0, path);
+    return hr;
+}
+
+/* The answer of a deployment operation that is not available: the call succeeds, the operation has completed with an error */
 static HRESULT failed_operation(const char *method, void **operation)
 {
     async_operation *This;
@@ -916,12 +1766,12 @@ static HRESULT failed_operation(const char *method, void **operation)
     if (!operation)
         return E_POINTER;
     *operation = NULL;
-    This = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*This));
+    This = async_create();
     if (!This)
         return E_OUTOFMEMORY;
-    This->operation_iface.vtbl = &aop_vtbl.base;
-    This->info_iface.vtbl = &ainfo_vtbl.base;
-    This->ref = 1;
+    This->stub = TRUE;
+    This->status = ASYNC_STATUS_ERROR;
+    This->error_code = This->extended = DEPLOY_ERROR_UNKNOWN_PACKAGE;
     *operation = &This->operation_iface;
     return S_OK;
 }
@@ -1037,7 +1887,7 @@ static HRESULT STDMETHODCALLTYPE pm5_get_DebugSettings(object *iface, void *a1)
 
 static HRESULT STDMETHODCALLTYPE pm6_ProvisionPackageForAllUsersAsync(object *iface, void *a1, void *a2)
 {
-    return failed_operation("ProvisionPackageForAllUsersAsync", (void **)a2);
+    return string_operation(APPXSVC_OP_PROVISION, (HSTRING)a1, 0, (void **)a2);
 }
 
 static HRESULT STDMETHODCALLTYPE pm6_AddPackageByAppInstallerFileAsync(object *iface, void *a1, void *a2, void *a3, void *a4)
@@ -1072,7 +1922,7 @@ static HRESULT STDMETHODCALLTYPE pm7_RequestAddPackageAsync(object *iface, void 
 
 static HRESULT STDMETHODCALLTYPE pm8_DeprovisionPackageForAllUsersAsync(object *iface, void *a1, void *a2)
 {
-    return failed_operation("DeprovisionPackageForAllUsersAsync", (void **)a2);
+    return string_operation(APPXSVC_OP_DEPROVISION, (HSTRING)a1, 0, (void **)a2);
 }
 
 static HRESULT STDMETHODCALLTYPE pm9_FindProvisionedPackages(object *iface, void *a1)
@@ -1603,4 +2453,26 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
             break;
     }
     return TRUE;
+}
+
+/* The export of the per-logon child (appxlogon.exe, started by userinit): 0 on success. The work runs on a thread of its own with no COM
+ * initialisation, as the operations of the client do: the shell link of the user part initialises its own single-threaded apartment, and
+ * the shell link does not take the property store in the multithreaded one, which is what a caller's thread may be in */
+static DWORD WINAPI logon_thread(void *context)
+{
+    return deploy_logon();
+}
+
+DWORD WINAPI AppxLogonSync(void)
+{
+    DWORD error = ERROR_OUTOFMEMORY;
+    HANDLE thread = CreateThread(NULL, 0, logon_thread, NULL, 0, NULL);
+
+    if (thread)
+    {
+        WaitForSingleObject(thread, INFINITE);
+        GetExitCodeThread(thread, &error);
+        CloseHandle(thread);
+    }
+    return error;
 }

@@ -6,7 +6,7 @@
  *
  *   HKLM\SOFTWARE\ReactOS\Nitro\Appx
  *     Version                   DWORD 1
- *     Packages, Users, Provisioned, Deprovisioned, Journal
+ *     Packages, Users, Provisioned, Deprovisioned, Removed, Journal
  * Only the service (SYSTEM) writes it; administrators read it; users read Packages and Provisioned.
  */
 
@@ -31,6 +31,7 @@ static const struct { PCWSTR name; BOOL users_read; } g_subkeys[] =
     { L"Users", FALSE },
     { L"Provisioned", TRUE },
     { L"Deprovisioned", FALSE },
+    { L"Removed", FALSE },
     { L"Journal", FALSE },
 };
 

@@ -7,7 +7,9 @@
 
 #include <windows.h>
 #include <winerror.h>
+#include <sddl.h>
 #include "appxcore.h"
+#include "appxdeploy.h"
 #include "appxsvc_s.h"
 
 #define MAX_WAIT_MS     60000
@@ -71,6 +73,135 @@ DWORD __stdcall AppxCancel(handle_t hBinding, GUID *pOperation)
     error = appx_caller_from_rpc(hBinding, &caller);
     if (error) return error;
     error = appx_queue_cancel(&caller, pOperation);
+    appx_caller_free(&caller);
+    return error;
+}
+
+/* the service's env (appxsvc.c) */
+extern struct appx_env g_appx_env;
+extern BOOL g_appx_read_only;
+
+/* the most entries one caller can step through with AppxKey or AppxFind (msix-9 L2) */
+#define APPX_MAX_QUERY_INDEX 4096
+
+struct key_find { DWORD wanted, seen; APPXSVC_KEY *key; BOOL found; };
+
+static BOOL key_callback(void *context, const WCHAR *full_name, DWORD state)
+{
+    struct key_find *find = context;
+
+    if (find->seen++ != find->wanted) return TRUE;
+    find->found = TRUE;
+    find->key->State = state;
+    lstrcpynW(find->key->FullName, full_name, _countof(find->key->FullName));
+    return FALSE;
+}
+
+DWORD __stdcall AppxKey(handle_t hBinding, DWORD dwIndex, APPXSVC_KEY *pKey)
+{
+    struct appx_caller caller;
+    struct key_find find;
+    WCHAR *sid = NULL;
+    DWORD error;
+
+    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
+    memset(pKey, 0, sizeof(*pKey));
+    if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    if (dwIndex >= APPX_MAX_QUERY_INDEX) return ERROR_NO_MORE_ITEMS;       /* a client loop cannot make the service enumerate without end */
+    error = appx_caller_from_rpc(hBinding, &caller);
+    if (error) return error;
+    if (!ConvertSidToStringSidW(caller.user, &sid)) { appx_caller_free(&caller); return GetLastError(); }
+    find.wanted = dwIndex; find.seen = 0; find.key = pKey; find.found = FALSE;
+    error = appx_user_keys(&g_appx_env, sid, key_callback, &find);
+    if (!error && !find.found) error = ERROR_NO_MORE_ITEMS;
+    LocalFree(sid);
+    appx_caller_free(&caller);
+    return error;
+}
+
+DWORD __stdcall AppxReport(handle_t hBinding, WCHAR *pwszFullName, DWORD dwOutcome)
+{
+    struct appx_caller caller;
+    WCHAR *sid = NULL;
+    DWORD error;
+
+    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
+    if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    if (!appx_valid_name(pwszFullName) || (dwOutcome != APPX_REPORT_REGISTERED && dwOutcome != APPX_REPORT_REMOVED)) return ERROR_INVALID_PARAMETER;
+    error = appx_caller_from_rpc(hBinding, &caller);
+    if (error) return error;
+    if (!ConvertSidToStringSidW(caller.user, &sid)) { appx_caller_free(&caller); return GetLastError(); }
+    /* only the caller's own key; nothing else the user side says is taken */
+    error = appx_machine_report(&g_appx_env, sid, pwszFullName, dwOutcome);
+    LocalFree(sid);
+    appx_caller_free(&caller);
+    return error;
+}
+
+struct find_state { DWORD wanted, seen; APPXSVC_PACKAGE *out; BOOL found; };
+
+static BOOL find_callback(void *context, const struct appx_found *found)
+{
+    struct find_state *f = context;
+    const struct appx_pkg_details *d = &found->details;
+
+    if (f->seen++ != f->wanted) return TRUE;
+    f->found = TRUE;
+    lstrcpynW(f->out->FullName, d->full_name, _countof(f->out->FullName));
+    lstrcpynW(f->out->Family, d->family, _countof(f->out->Family));
+    lstrcpynW(f->out->Name, d->name, _countof(f->out->Name));
+    lstrcpynW(f->out->Publisher, d->publisher, _countof(f->out->Publisher));
+    lstrcpynW(f->out->PublisherId, d->publisher_id, _countof(f->out->PublisherId));
+    lstrcpynW(f->out->ResourceId, d->resource_id, _countof(f->out->ResourceId));
+    f->out->State = d->state;
+    f->out->Architecture = d->architecture;
+    f->out->VersionHigh = (DWORD)(d->version >> 32);
+    f->out->VersionLow = (DWORD)d->version;
+    return FALSE;
+}
+
+DWORD __stdcall AppxFind(handle_t hBinding, DWORD dwKind, WCHAR *pwszValue, DWORD dwIndex, APPXSVC_PACKAGE *pPackage)
+{
+    struct appx_caller caller;
+    struct appx_find_query query;
+    struct find_state state;
+    WCHAR *sid = NULL;
+    DWORD error;
+
+    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
+    memset(pPackage, 0, sizeof(*pPackage));
+    if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    if (dwIndex >= APPX_MAX_QUERY_INDEX) return ERROR_NO_MORE_ITEMS;
+    if (dwKind < APPXSVC_FIND_ALL || dwKind > APPXSVC_FIND_FULL_NAME) return ERROR_INVALID_PARAMETER;
+    error = appx_caller_from_rpc(hBinding, &caller);
+    if (error) return error;
+    if (!ConvertSidToStringSidW(caller.user, &sid)) { appx_caller_free(&caller); return GetLastError(); }
+    memset(&query, 0, sizeof(query));
+    query.kind = dwKind;
+    query.value = pwszValue && *pwszValue ? pwszValue : (dwKind == APPXSVC_FIND_USER ? sid : L"");
+    query.caller_sid = sid;
+    query.caller_administrator = caller.administrator;
+    state.wanted = dwIndex; state.seen = 0; state.out = pPackage; state.found = FALSE;
+    error = appx_find(&g_appx_env, &query, find_callback, &state);
+    if (!error && !state.found) error = ERROR_NO_MORE_ITEMS;
+    LocalFree(sid);
+    appx_caller_free(&caller);
+    return error;
+}
+
+DWORD __stdcall AppxLogon(handle_t hBinding)
+{
+    struct appx_caller caller;
+    WCHAR *sid = NULL;
+    DWORD error;
+
+    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
+    if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    error = appx_caller_from_rpc(hBinding, &caller);
+    if (error) return error;
+    if (!ConvertSidToStringSidW(caller.user, &sid)) { appx_caller_free(&caller); return GetLastError(); }
+    error = appx_machine_logon(&g_appx_env, sid);
+    LocalFree(sid);
     appx_caller_free(&caller);
     return error;
 }

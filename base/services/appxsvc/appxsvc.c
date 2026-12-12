@@ -14,6 +14,8 @@
 #include <winerror.h>
 #include "appxcore.h"
 #include "appxsvc_s.h"
+#include "stage.h"
+#include "appxdeploy.h"
 
 #define IDLE_LIMIT_MS       (5 * 60 * 1000)
 #define IDLE_POLL_MS        30000
@@ -22,7 +24,7 @@ static SERVICE_STATUS_HANDLE g_status_handle;
 static SERVICE_STATUS g_status;
 static WCHAR g_service_name[] = L"AppXSvc";
 static HANDLE g_stop_event;
-static BOOL g_read_only;                /* the store has a version this service does not know: queries only */
+BOOL g_appx_read_only;                  /* the store has a version this service does not know: queries only */
 volatile LONG g_appx_activity;
 
 static void report(DWORD state, DWORD exit_code, DWORD checkpoint)
@@ -35,37 +37,56 @@ static void report(DWORD state, DWORD exit_code, DWORD checkpoint)
 
 /* ---- what an operation does ---- */
 
+static WCHAR g_root[MAX_PATH], g_staging[MAX_PATH];
+struct appx_env g_appx_env;
+
 static DWORD run_operation(struct appx_operation *operation, DWORD *extended)
 {
     const struct appx_caller *caller = appx_operation_caller(operation);
+    DWORD kind = appx_operation_kind(operation);
+    const WCHAR *target = appx_operation_target(operation);
     WCHAR *sid_text = NULL;
     DWORD error;
 
     *extended = 0;
-    if (g_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
-    if (!ConvertSidToStringSidW(caller->user, &sid_text)) return ERROR_INSTALL_FAILED;
-    /* the journal entry stands from before the first effect to after the last */
-    error = appx_journal_begin(NULL, appx_operation_id(operation), appx_operation_kind(operation),
-                               appx_operation_target(operation), sid_text);
-    LocalFree(sid_text);
-    if (error) { *extended = HRESULT_FROM_WIN32(error); return ERROR_INSTALL_FAILED; }
+    if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
     appx_operation_progress(operation, 0);
-    if (appx_operation_canceled(operation)) error = ERROR_INSTALL_CANCEL;
-    else
-    {
-        /* the deployment is not there yet */
-        *extended = (DWORD)E_NOTIMPL;
-        error = ERROR_INSTALL_FAILED;
-    }
-    appx_journal_end(NULL, appx_operation_id(operation));
-    return error;
-}
+    if (appx_operation_canceled(operation)) return ERROR_INSTALL_CANCEL;
+    /* Add and Stage are journaled by the library itself (its own entry from the table to the commit) */
+    if (kind == APPXSVC_OP_ADD || kind == APPXSVC_OP_STAGE) return appx_stage_run(operation, extended);
 
-/* An operation that was still in the journal when the service started did not end: nothing was written yet by this
- * step, so there is nothing to undo; later steps undo or finish by the recorded step. */
-static BOOL recover_entry(void *context, const GUID *id, DWORD kind, DWORD step, const WCHAR *target, const WCHAR *user_sid)
-{
-    return TRUE;
+    /* The rest is the MACHINE part only (decision E): the service never impersonates and never touches a user's hive; the user's own
+     * side is the client's (appx_user_sync in the caller's process), reported back through AppxReport. The library journals each. */
+    if (!target || !*target) { *extended = HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER); return ERROR_INVALID_PARAMETER; }
+    if (!ConvertSidToStringSidW(caller->user, &sid_text)) return ERROR_INSTALL_FAILED;
+    switch (kind)
+    {
+    case APPXSVC_OP_REGISTER:
+        if (!appx_valid_name(target)) error = ERROR_INVALID_PARAMETER;
+        else error = appx_op_register(&g_appx_env, appx_operation_id(operation), sid_text, target, caller->administrator);
+        break;
+    case APPXSVC_OP_REMOVE:
+    case APPXSVC_OP_REMOVE_ALL_USERS:
+        /* a caller without a key of its own for the package finds nothing (ERROR_FILE_NOT_FOUND, no state change); only an
+         * elevated administrator removes for all users (the queue's gate) */
+        if (!appx_valid_name(target)) error = ERROR_INVALID_PARAMETER;
+        else error = appx_op_remove(&g_appx_env, appx_operation_id(operation), sid_text, target, kind == APPXSVC_OP_REMOVE_ALL_USERS, caller->administrator);
+        break;
+    case APPXSVC_OP_PROVISION:
+        error = appx_op_provision(&g_appx_env, appx_operation_id(operation), caller->administrator, sid_text, target);
+        break;
+    case APPXSVC_OP_DEPROVISION:
+        error = appx_op_deprovision(&g_appx_env, appx_operation_id(operation), caller->administrator, sid_text, target);
+        break;
+    default:
+        *extended = (DWORD)E_NOTIMPL;
+        LocalFree(sid_text);
+        return ERROR_INSTALL_FAILED;
+    }
+    LocalFree(sid_text);
+    if (!error) return ERROR_SUCCESS;
+    *extended = HRESULT_FROM_WIN32(error);
+    return error == ERROR_PACKAGES_IN_USE || error == ERROR_ACCESS_DENIED || error == APPX_E_ELEVATION_REQUIRED ? error : ERROR_INSTALL_FAILED;
 }
 
 /* ---- the service ---- */
@@ -105,6 +126,7 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
     HANDLE idle = NULL;
     DWORD error;
     BOOL listening = FALSE, registered = FALSE, queue = FALSE;
+    PSECURITY_DESCRIPTOR port_sd = NULL;
 
     g_status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
     g_status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
@@ -117,16 +139,29 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
 
     error = appx_store_open(NULL);
     if (error == ERROR_PACKAGE_REPOSITORY_CORRUPTED)
-        g_read_only = TRUE;
+        g_appx_read_only = TRUE;
     else if (error)
         goto fail;
-    if (!g_read_only) appx_journal_recover(NULL, recover_entry, NULL);
+    if (!g_appx_read_only)
+    {
+        /* the library's recovery: the journal's entries (an Add or Stage that did not end), the staging directory, retired directories */
+        if (appx_service_env(&g_appx_env, g_root, _countof(g_root), g_staging, _countof(g_staging))) appx_recover(&g_appx_env);
+        else g_appx_read_only = TRUE;
+    }
 
     error = appx_queue_start(run_operation);
     if (error) goto fail;
     queue = TRUE;
     /* local callers only; who may do what is decided from the caller's token at every call */
-    rpc = RpcServerUseProtseqEpW((RPC_WSTR)L"ncalrpc", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_WSTR)L"appxsvc", NULL);
+    /* the port descriptor (DESIGN-MSIX-CLIENT-TRUST option O5): SYSTEM and administrators everything, authenticated users read and
+     * write WITHOUT FILE_CREATE_PIPE_INSTANCE (= FILE_APPEND_DATA, part of GENERIC_WRITE: with it any user could add a server instance
+     * of this endpoint and answer clients in the service's place; the runtime's own default descriptor leaves it out for the same
+     * reason), and a mandatory label of Medium that keeps a process of a lower level from connecting at all (the service refuses
+     * it at the first call as well). It restricts who CONNECTS; it does nothing against a squatter that creates the name first while
+     * the service is stopped, which is why the service only ever identifies its callers. The client does not check who answers yet. */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)S:(ML;;NW;;;ME)", SDDL_REVISION_1, &port_sd, NULL))
+    { error = GetLastError(); goto fail; }
+    rpc = RpcServerUseProtseqEpW((RPC_WSTR)L"ncalrpc", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_WSTR)L"appxsvc", port_sd);
     if (rpc != RPC_S_OK && rpc != RPC_S_DUPLICATE_ENDPOINT) { error = rpc; goto fail; }
     rpc = RpcServerRegisterIf(IAppxSvc_v1_0_s_ifspec, NULL, NULL);
     if (rpc != RPC_S_OK) { error = rpc; goto fail; }
@@ -151,6 +186,7 @@ fail:
     if (queue) appx_queue_stop();
     if (idle) { WaitForSingleObject(idle, 5000); CloseHandle(idle); }
     CloseHandle(g_stop_event);
+    if (port_sd) LocalFree(port_sd);
     report(SERVICE_STOPPED, error, 0);
 }
 

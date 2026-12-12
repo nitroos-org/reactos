@@ -20,16 +20,17 @@
  * A DONE with a status may come at any point, instead of what is next.
  *
  * PACKAGE: DWORD architecture, WORD version[4], WORD min_version[4], DWORD full_trust, DWORD capabilities,
- * DWORD application count, DWORD extension count; then the strings name, publisher, resource id, display name,
+ * DWORD capability set (APPXPKG_CAP_*), DWORD application count, DWORD extension count; then the strings name, publisher, resource id, display name,
  * publisher display name, logo (a string is a DWORD length in UTF-16 units and the units, no NUL); then per
  * application: id, executable, display name (strings) and DWORD table index of the executable; then per extension:
- * DWORD application, DWORD kind, category and name (strings).
+ * DWORD application, DWORD kind, category, name and value (strings), DWORD flags, DWORD port_min, DWORD port_max.
+ * (Version 2. The service checks every one of these again; "needs elevation" is not sent, the service works it out.)
  */
 
 #ifndef APPXPROTO_H
 #define APPXPROTO_H
 
-#define APPXW_VERSION           1
+#define APPXW_VERSION           2
 
 #define APPXW_HELLO             1
 #define APPXW_PACKAGE           2
@@ -55,6 +56,7 @@
 #define APPXW_E_HASHER          1002    /* the hash could not be computed */
 #define APPXW_E_PIPE            1003    /* the pipe to the service failed */
 #define APPXW_E_PART_READ       1004    /* a part that cannot be read (damaged zip data, wrong size) */
+#define APPXW_E_CRC             1005    /* the CRC-32 of a part is not the zip directory's */
 #define APPXW_E_SYSTEM          0x10000 /* ORed with the Win32 error of a system call that failed in the worker */
 
 /* the version of the system the manifest's TargetDeviceFamily MinVersion is compared with */

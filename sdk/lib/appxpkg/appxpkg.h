@@ -204,6 +204,8 @@ DWORD appxpkg_part_to_path(const char *name, DWORD len, WCHAR *out, DWORD *out_l
  * the package directory): a refusal refuses the whole package. Reads only the string: the service checks the
  * worker's names again with this function. */
 DWORD appxpkg_check_path(const WCHAR *path, DWORD len);
+/* TRUE for a scheme the system owns (the manifest reader's reserved list) or one that is not a scheme of 2 to 39 characters */
+BOOL appxpkg_scheme_reserved(const WCHAR *scheme);
 
 struct appxpkg_path
 {
@@ -272,6 +274,7 @@ struct appxpkg_string
 
 /* application kinds (struct appxpkg_application.kind) */
 #define APPXPKG_APP_FULL_TRUST          0   /* EntryPoint Windows.FullTrustApplication */
+#define APPXPKG_APP_UWP                 2   /* any other EntryPoint: taken, never launchable, no link and no protocol */
 #define APPXPKG_APP_WIN32               1   /* no EntryPoint: uap10:RuntimeBehavior win32App (TrustLevel mediumIL) */
 
 struct appxpkg_application
@@ -310,6 +313,27 @@ struct appxpkg_application
 #define APPXPKG_FW_PRIVATE              0x00020000
 #define APPXPKG_FW_PUBLIC               0x00040000
 
+/* The service name rule, in one place: the manifest reader and the deployment service both use it. OUR RULE (what
+ * Windows accepts is not measured: VERIFY ON ORACLE, row W37-05): 1 to 80 characters of [A-Za-z0-9._-], not
+ * starting or ending with '.'. Give either the UTF-8 text A or the UTF-16 text W. */
+#define APPXPKG_MAX_SERVICE_NAME        80
+static __inline BOOL appxpkg_service_name_valid(const char *a, const WCHAR *w, DWORD len)
+{
+    DWORD i;
+
+    if (!len || len > APPXPKG_MAX_SERVICE_NAME) return FALSE;
+    if ((a ? (BYTE)a[len - 1] : w[len - 1]) == '.') return FALSE;       /* no trailing dot either (file system and registry treat it unevenly) */
+    for (i = 0; i < len; i++)
+    {
+        DWORD c = a ? (BYTE)a[i] : w[i];
+
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+              (c == '.' && i)))
+            return FALSE;
+    }
+    return TRUE;
+}
+
 struct appxpkg_extension
 {
     DWORD application;                  /* index in applications, or APPXPKG_PACKAGE_LEVEL */
@@ -328,6 +352,7 @@ struct appxpkg_extension
 #define APPXPKG_CAP_UNVIRTUALIZED_RESOURCES     0x0010  /* rescap */
 #define APPXPKG_CAP_LOCAL_SYSTEM_SERVICES       0x0020  /* rescap: only an elevated administrator installs it */
 #define APPXPKG_CAP_PACKAGED_SERVICES           0x0040  /* rescap: only an elevated administrator installs it */
+#define APPXPKG_CAP_ALL                         0x007f
 
 struct appxpkg_manifest
 {

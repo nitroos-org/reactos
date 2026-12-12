@@ -147,6 +147,25 @@ START_TEST(AppxTrust)
         purge(&t1);
     }
     else ok(0, "adding to TrustedPeople failed\n");
+    /* a signer that is expired is not trusted because it is in TrustedPeople: it is made while valid (80 s), the package is added when it is not.
+     * The code is VERIFY ON ORACLE (CERT_E_EXPIRED 0x800B0101 expected); that it is refused and not registered is the row */
+    if (AppxCreateCert(2) && AppxTrust(2, L"TrustedPeople"))
+    {
+        PKG ex;
+
+        s = base_spec(); s.sign = 3; s.publisher = AppxCertSubject(2);
+        if (build(&ex, &s))
+        {
+            expect_add("P00g control (valid for the moment)", CALLER_ADMIN, &ex, S_OK);
+            purge(&ex);
+            Sleep(85000);
+            d = add(CALLER_ADMIN, &ex);
+            ok(FAILED(d.code) && !AppxRegistered(CALLER_ADMIN, ex.fam), "P00g expired signer in TrustedPeople: code 0x%08lx, registered %d\n", (ULONG)d.code, AppxRegistered(CALLER_ADMIN, ex.fam));
+            purge(&ex);
+        }
+        AppxUntrust(2);
+    }
+    else ok(0, "creating or trusting the short-lived certificate failed\n");
     AppxUntrust(0);
     AppxTrust(0, L"Root");
 
@@ -394,6 +413,11 @@ START_TEST(AppxPackageRules)
         if (build(&p, &s)) { expect_add("P22 255 character segment", CALLER_STD, &p, S_OK); purge(&p); }
     }
 
+#ifndef _WIN64
+    /* a 32-bit system refuses an x64 package: ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE (VERIFY ON ORACLE: measured on a 32-bit Windows) */
+    s = base_spec(); s.arch = "x64";
+    if (build(&p, &s)) { expect_add("P25 x64 on a 32-bit system", CALLER_ADMIN, &p, HRESULT_FROM_WIN32(15632)); purge(&p); }
+#endif
     /* P25: x86 on x64 and neutral complete */
     s = base_spec(); s.arch = "x86";
     if (build(&p, &s)) { expect_add("P25 x86", CALLER_STD, &p, S_OK); purge(&p); }
@@ -406,6 +430,28 @@ START_TEST(AppxPackageRules)
     {
         expect_add("P08 same file twice (1)", CALLER_STD, &p, S_OK);
         expect_add("P08 same file twice (2)", CALLER_STD, &p, S_OK);
+        purge(&p);
+    }
+    /* review msix-9 M1: the registration names the machine's package root, whatever the caller's %ProgramFiles% says (a 32-bit caller has
+     * "Program Files (x86)" there, any caller can change it) */
+    s = base_spec();
+    if (build(&p, &s))
+    {
+        WCHAR old_pf[MAX_PATH], want[MAX_PATH], cmd[2 * MAX_PATH];
+        DWORD got = GetEnvironmentVariableW(L"ProgramFiles", old_pf, MAX_PATH), size = sizeof(cmd);
+        HKEY key;
+
+        SetEnvironmentVariableW(L"ProgramFiles", L"C:\\Orm5Bogus");
+        expect_add("M1 protocol root", CALLER_ADMIN, &p, S_OK);
+        if (got && got < MAX_PATH) SetEnvironmentVariableW(L"ProgramFiles", old_pf);
+        AppxFolderPath(p.full, want);
+        cmd[0] = 0;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell\\open\\command", 0, KEY_QUERY_VALUE, &key) == ERROR_SUCCESS)
+        {
+            RegQueryValueExW(key, NULL, NULL, NULL, (BYTE *)cmd, &size);
+            RegCloseKey(key);
+        }
+        ok(cmd[0] && wcsstr(cmd, want) && !wcsstr(cmd, L"Orm5Bogus"), "M1: the protocol command names %ls, not the machine's root: %ls\n", want, cmd);
         purge(&p);
     }
     (void)d;
@@ -456,6 +502,30 @@ START_TEST(AppxProvision)
     ok(!AppxFolderExists(t1.full), "P27: the package folder is still there\n");
     purge(&t1);
 
+    /* the per-logon function (the child userinit starts), run as the user */
+    expect_add("L1 setup", CALLER_STD2, &t1, S_OK);
+    AppxDeploy(CALLER_STD2, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("L1 a user who has it registered: the logon function leaves it", CALLER_STD2, d, S_OK);
+    ok(d.found && AppxRegistered(CALLER_STD2, t1.fam), "L1: the registration is gone after the logon function\n");
+    AppxDeploy(CALLER_ADMIN, OP_REMOVE_ALL, t1.full, 0x80000, 0, &d);
+    EXPECT_CODE("L2 removal for all users", CALLER_ADMIN, d, S_OK);
+    AppxDeploy(CALLER_STD2, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("L2 the other user's logon after the removal for all users", CALLER_STD2, d, S_OK);
+    ok(!d.found && !AppxRegistered(CALLER_STD2, t1.fam), "L2: the other user still has the package or its protocol after their own logon function\n");
+    purge(&t1);
+
+    /* a user who is new after Provision: the logon function gives them the provisioned package */
+    AppxDeploy(CALLER_ADMIN, OP_STAGE, t1.path, 0, 0, &d);
+    EXPECT_CODE("L3 stage", CALLER_ADMIN, d, S_OK);
+    AppxDeploy(CALLER_ADMIN, OP_PROVISION, t1.fam, 0, 0, &d);
+    EXPECT_CODE("L3 provision", CALLER_ADMIN, d, S_OK);
+    ok(!AppxRegistered(CALLER_STD2, t1.fam), "L3: the second user has the package before their logon\n");
+    AppxDeploy(CALLER_STD2, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("L3 the new user's logon function", CALLER_STD2, d, S_OK);
+    ok(d.found && AppxRegistered(CALLER_STD2, t1.fam), "L3: the new user did not get the provisioned package (protocol %d)\n", d.found);
+    AppxDeploy(CALLER_ADMIN, OP_DEPROVISION, t1.fam, 0, 0, &d);
+    purge(&t1);
+
     /* P11: stage and provision as the elevated user complete, the elevated user is registered at once, deprovision
      * completes and the registration stays */
     AppxDeploy(CALLER_ADMIN, OP_STAGE, t1.path, 0, 0, &d);
@@ -480,6 +550,7 @@ START_TEST(AppxProvision)
     {
         AppxDeploy(CALLER_STD, OP_ADD, svc.path, 0, 0, &d);
         ok(FAILED(d.code), "OUR RULE: a windows.service package from a non-elevated caller must be refused, code 0x%08lx\n", (ULONG)d.code);
+        ok(d.code == (HRESULT)0x80073D19 && !AppxRegistered(CALLER_STD, svc.fam), "OUR RULE (msix-9 M2): refused with 0x80073D19 and no key left, code 0x%08lx\n", (ULONG)d.code);
         purge(&svc);
     }
     s = base_spec(); s.name = "Orm5.Fw";
@@ -489,6 +560,7 @@ START_TEST(AppxProvision)
     {
         AppxDeploy(CALLER_STD, OP_ADD, fw.path, 0, 0, &d);
         ok(FAILED(d.code), "OUR RULE: a firewall-rule package from a non-elevated caller must be refused, code 0x%08lx\n", (ULONG)d.code);
+        ok(d.code == (HRESULT)0x80073D19 && !AppxRegistered(CALLER_STD, fw.fam), "OUR RULE (msix-9 M2): refused with 0x80073D19 and no key left, code 0x%08lx\n", (ULONG)d.code);
         purge(&fw);
     }
     skip("services and firewall rules from an elevated caller on a synthetic package: VERIFY ON ORACLE (P20 measured the vendor package only)\n");
@@ -776,4 +848,63 @@ START_TEST(AppxWorker)
 {
     /* Started by the other tests in the account of a standard user; does nothing when run by hand */
     AppxWorkerMain();
+}
+
+/* Housekeeping, not a test: remove the packages named in APPX_PURGE (full names, ';' between) for all users. Leftovers of an
+ * interrupted run of the groups above make later rows fail with "package already exists". */
+START_TEST(AppxPurge)
+{
+    WCHAR list[4096], *name, *next;
+
+    if (!GetEnvironmentVariableW(L"APPX_PURGE", list, ARRAYSIZE(list))) return;
+    if (!setup(FALSE, FALSE)) goto out;
+    for (name = list; name && *name; name = next)
+    {
+        next = wcschr(name, L';');
+        if (next) *next++ = 0;
+        {
+            DEPLOY d;
+            AppxDeploy(CALLER_ADMIN, OP_REMOVE_ALL, name, 0x80000, 0, &d);
+            ok(SUCCEEDED(d.code), "%ls: 0x%08lx (call 0x%08lx)\n", name, (ULONG)d.code, (ULONG)d.callHr);
+        }
+    }
+out:
+    AppxCleanup();
+}
+
+/* ---------------------------------------------------------------------------------------------- the queries of the client */
+
+/* What a standard user may ask (W37-07a/b, measured on Windows 10): FindPackage(full name), FindPackages(family) and the all-users
+ * FindPackages(name, publisher) are access denied for it, and the client passes the denial on (E_ACCESSDENIED), not an empty result;
+ * an elevated administrator is answered. The name and publisher call itself is VERIFY ON ORACLE (the measured calls were the full name,
+ * the family and the all-users list). */
+START_TEST(AppxFind)
+{
+    PKG t1;
+    PKGSPEC s;
+    DEPLOY d;
+    WCHAR name_publisher[MAX_PATH];
+
+    if (!setup(TRUE, TRUE)) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+    expect_add("FIND setup", CALLER_ADMIN, &t1, S_OK);
+    _snwprintf(name_publisher, MAX_PATH, L"Orm5.Probe|%hs", AppxCertSubject(0));
+
+    AppxDeploy(CALLER_ADMIN, OP_FIND_FULL, t1.full, 0, 0, &d);
+    ok(d.code == S_OK && d.found, "FIND full name, elevated: 0x%08lx found %d\n", (ULONG)d.code, d.found);
+    AppxDeploy(CALLER_ADMIN, OP_FIND_FAMILY, t1.fam, 0, 0, &d);
+    ok(d.code == S_OK && d.found, "FIND family, elevated: 0x%08lx found %d\n", (ULONG)d.code, d.found);
+    AppxDeploy(CALLER_ADMIN, OP_FIND_NAME, name_publisher, 0, 0, &d);
+    ok(d.code == S_OK && d.found, "FIND name and publisher, elevated: 0x%08lx found %d\n", (ULONG)d.code, d.found);
+
+    AppxDeploy(CALLER_STD, OP_FIND_FULL, t1.full, 0, 0, &d);
+    ok(d.code == (HRESULT)E_ACCESSDENIED_ && !d.found, "FIND full name, standard user: 0x%08lx found %d (access denied expected)\n", (ULONG)d.code, d.found);
+    AppxDeploy(CALLER_STD, OP_FIND_FAMILY, t1.fam, 0, 0, &d);
+    ok(d.code == (HRESULT)E_ACCESSDENIED_ && !d.found, "FIND family, standard user: 0x%08lx found %d (access denied expected)\n", (ULONG)d.code, d.found);
+    AppxDeploy(CALLER_STD, OP_FIND_NAME, name_publisher, 0, 0, &d);
+    ok(d.code == (HRESULT)E_ACCESSDENIED_ && !d.found, "FIND name and publisher, standard user: 0x%08lx found %d (access denied expected)\n", (ULONG)d.code, d.found);
+    purge(&t1);
+out:
+    AppxCleanup();
 }

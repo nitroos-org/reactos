@@ -176,6 +176,27 @@ GetShell(
     }
 }
 
+/* The per-logon registration of app packages (provisioned or removed for this user), in the user's own process: nothing waits for it and a
+ * system without it (no file) does without */
+static VOID
+StartAppxLogon(VOID)
+{
+    WCHAR Path[MAX_PATH];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+
+    if (!GetSystemDirectoryW(Path, ARRAYSIZE(Path) - 16))
+        return;
+    StringCchCatW(Path, ARRAYSIZE(Path), L"\\appxlogon.exe");
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    if (CreateProcessW(Path, NULL, NULL, NULL, FALSE, NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+    {
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+}
+
 static BOOL
 StartProcess(
     _In_ PCWSTR CommandLine,
@@ -587,6 +608,8 @@ Restart:
                 WARN("CreateEnvironmentBlock() failed, fall back to default (error %lu)\n",
                      GetLastError());
             }
+            if (!bIsLiveCD)
+                StartAppxLogon();
             Success = StartShell(pEnvironment);
             if (pEnvironment)
                 DestroyEnvironmentBlock(pEnvironment);
