@@ -57,7 +57,13 @@ DWORD appx_user_target_open(struct appx_user_target *target)
     }
     if (error == ERROR_SUCCESS)
     {
-        hr = SHGetFolderPathW(NULL, CSIDL_PROGRAMS | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, target->programs);
+        /* the Start menu of the SAME user as HKCU: HKCU follows the thread token, so the folder is asked with it too
+         * (review split L1); without an impersonation the process token is used */
+        HANDLE token = NULL;
+
+        if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_DUPLICATE, TRUE, &token)) token = NULL;
+        hr = SHGetFolderPathW(NULL, CSIDL_PROGRAMS | CSIDL_FLAG_CREATE, token, SHGFP_TYPE_CURRENT, target->programs);
+        if (token) CloseHandle(token);
         if (FAILED(hr)) error = HRESULT_CODE(hr) ? HRESULT_CODE(hr) : ERROR_PATH_NOT_FOUND;
     }
     if (error) appx_user_target_close(target);
@@ -721,61 +727,4 @@ DWORD appx_user_sync(const struct appx_env *env, const WCHAR *sid, const struct 
     }
     HeapFree(GetProcessHeap(), 0, k);
     return error ? error : result;
-}
-
-/* ---- the local channel ---- */
-
-struct local
-{
-    const struct appx_env *env;
-    WCHAR sid[200];
-};
-
-/* the channel is the service's side: it answers with the service's own identity, whatever the calling thread impersonates
- * (a test's stand-in for the RPC; the real server never runs with the client's token) */
-static HANDLE leave_thread_token(void)
-{
-    HANDLE t = NULL;
-
-    if (!OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE | TOKEN_QUERY, TRUE, &t)) return NULL;
-    SetThreadToken(NULL, NULL);
-    return t;
-}
-
-static void restore_thread_token(HANDLE t)
-{
-    if (!t) return;
-    SetThreadToken(NULL, t);
-    CloseHandle(t);
-}
-
-static DWORD local_list(void *context, appx_pending_callback callback, void *callback_context)
-{
-    struct local *l = context;
-    HANDLE t = leave_thread_token();
-    DWORD error = appx_user_keys(l->env, l->sid, callback, callback_context);
-
-    restore_thread_token(t);
-    return error;
-}
-
-static DWORD local_report(void *context, const WCHAR *full_name, DWORD outcome)
-{
-    struct local *l = context;
-    HANDLE t = leave_thread_token();
-    DWORD error = appx_machine_report(l->env, l->sid, full_name, outcome);
-
-    restore_thread_token(t);
-    return error;
-}
-
-void appx_user_channel_local(const struct appx_env *env, const WCHAR *sid, struct appx_user_channel *channel)
-{
-    static struct local l;          /* single-threaded users only (the tests); the wiring has its own RPC channel */
-
-    l.env = env;
-    wcsncpy(l.sid, sid, _countof(l.sid) - 1);
-    channel->list = local_list;
-    channel->report = local_report;
-    channel->context = &l;
 }

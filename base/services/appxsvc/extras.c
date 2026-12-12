@@ -81,15 +81,13 @@ static DWORD put_multi(HKEY key, const WCHAR *name, WCHAR *buf, DWORD used)
     return RegSetValueExW(key, name, 0, REG_MULTI_SZ, (const BYTE *)buf, (used + 1) * sizeof(WCHAR));
 }
 
-/* Names whose NT SERVICE\\<name> SID the system's own ACLs may grant (review D3). A fixed list of the services this tree and Windows ship
- * with such grants: a stopgap until the list is built from the shipped ACLs at build time. */
+/* Names whose NT SERVICE\\<name> SID the system's own ACLs may grant (review D3, L2): generated from the services this tree
+ * installs, the NT SERVICE names its code and .inf files use, and the names Windows images ship (gen-reserved-services.sh). */
 static BOOL reserved_service_name(const WCHAR *name)
 {
     static const WCHAR *const list[] =
     {
-        L"TrustedInstaller", L"WinDefend", L"MpsSvc", L"SamSs", L"Schedule", L"EventLog", L"wuauserv", L"BITS", L"W32Time",
-        L"Dnscache", L"LanmanServer", L"LanmanWorkstation", L"RpcSs", L"Winmgmt", L"Spooler", L"AppXSvc", L"CryptSvc",
-        L"TermService", L"Netlogon", L"PlugPlay", L"seclogon", L"SecurityHealthService", L"Sense", L"WdNisSvc"
+#include "reserved_services.h"
     };
     DWORD i;
 
@@ -227,6 +225,9 @@ static DWORD service_exists(SC_HANDLE scm, const WCHAR *name)
     SC_HANDLE s;
     DWORD error;
 
+    /* OWNER DECISION PENDING (W37-05, duplicate service name): on Windows 10 (measured 2026-12-12) installing a second package that
+     * declares the name of an existing service COMPLETES and repoints that service's image path to the second package. Ours refuses
+     * (a service takeover shape) until the owner answers. */
     if (reserved_service_name(name) || services_key_exists(name)) return ERROR_SERVICE_EXISTS;
     s = OpenServiceW(scm, name, SERVICE_QUERY_STATUS);
     if (s) { CloseServiceHandle(s); return ERROR_SERVICE_EXISTS; }
@@ -570,6 +571,23 @@ DWORD appx_extras_verify_manifest(const struct appx_env *env, const WCHAR *full_
         if (e->kind == APPXPKG_EXTENSION_SERVICE &&
             (!contains_w(buf, size, e->name) || !contains_w(buf, size, e->value)))
             error = ERROR_INSTALL_INVALID_PACKAGE;
+        /* the account and the capability the manifest bytes themselves name (review 3c M2, extension): a table that is wrong
+         * about the account must not produce a LocalSystem service from an honest LocalService manifest */
+        if (!error && e->kind == APPXPKG_EXTENSION_SERVICE)
+        {
+            if (e->flags & APPXPKG_SVC_LOCAL_SYSTEM)
+            {
+                if (!contains(buf, size, "localSystemServices") || !contains(buf, size, "\"localSystem\"")) error = ERROR_INSTALL_INVALID_PACKAGE;
+            }
+            else if (e->flags & APPXPKG_SVC_LOCAL_SERVICE)
+            {
+                if (!contains(buf, size, "packagedServices") || !contains(buf, size, "\"localService\"")) error = ERROR_INSTALL_INVALID_PACKAGE;
+            }
+            else if (e->flags & APPXPKG_SVC_NETWORK_SERVICE)
+            {
+                if (!contains(buf, size, "packagedServices") || !contains(buf, size, "\"networkService\"")) error = ERROR_INSTALL_INVALID_PACKAGE;
+            }
+        }
         if (e->kind == APPXPKG_EXTENSION_FIREWALL_RULE && !contains_w(buf, size, e->name)) error = ERROR_INSTALL_INVALID_PACKAGE;
     }
     HeapFree(GetProcessHeap(), 0, buf);

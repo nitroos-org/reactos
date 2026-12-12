@@ -892,7 +892,10 @@ static BOOL extension_executable(struct manifest_state *s, struct appxpkg_string
     return TRUE;
 }
 
-/* A service name: the rule of appxpkg_service_name_valid (ours, not measured: VERIFY ON ORACLE) */
+/* A service name: the rule of appxpkg_service_name_valid (OURS: 1-80 characters of [A-Za-z0-9._-], no leading or trailing dot).
+ * OWNER DECISION PENDING (W37-05): Windows 10 (measured 2026-12-12) accepted, from an elevated administrator, a name with a space,
+ * a leading dot, a non-ASCII letter, 81 characters, `$`, `#` and a trailing dot; the service was created Manual/LocalSystem.
+ * Ours stays stricter until the owner answers. */
 static BOOL service_name_ok(struct appxpkg_string n)
 {
     return appxpkg_service_name_valid(n.text, NULL, n.len);

@@ -222,8 +222,6 @@ struct appx_user_channel
  * Packages the machine does not hold as staged are skipped. The first error is returned, the rest are still tried. */
 DWORD appx_user_sync(const struct appx_env *env, const WCHAR *sid, const struct appx_user_target *target,
                      const struct appx_user_channel *channel);
-/* the channel for a caller in the service's own process (the tests, and the wiring before the RPC) */
-void appx_user_channel_local(const struct appx_env *env, const WCHAR *sid, struct appx_user_channel *channel);
 
 /* The machine part of "report": only the key of SID itself. REGISTERED: State 4 becomes 1 (a package that is staged); REMOVED:
  * a key that is not a holder (not 1, not 4) is deleted. Anything else is ignored (ERROR_SUCCESS); a key is never created. */
@@ -231,14 +229,16 @@ DWORD appx_machine_report(const struct appx_env *env, const WCHAR *sid, const WC
 
 /* Journaled: operation OP. The machine part of registering the staged package FULL_NAME for SID: its key in State 4 (a key in
  * State 1 or 4 stays). ERROR_FILE_NOT_FOUND: no such package; ERROR_PACKAGES_IN_USE: its removal is pending. */
-DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name);
+DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name,
+                       BOOL caller_administrator);
 /* Journaled. ALL_USERS is for an elevated administrator only: the CALLER (the RPC wiring) must gate it with appx_caller_may.
  * The machine part of removing the registration of SID: its key goes to State 2; then, if nothing holds
  * (State 1 or 4) or provisions the package any more, the files (DESIGN 2.9). ALL_USERS (the caller is an elevated
  * administrator): every other user's key goes to State 2 too and the Provisioned entry goes; their own sides are cleaned at
  * their next appx_user_sync. A package the user has no key for: ERROR_FILE_NOT_FOUND when ALL_USERS is FALSE. Files in use
  * are renamed away and deleted at the next start; the result is still ERROR_SUCCESS. */
-DWORD appx_op_remove(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL all_users);
+DWORD appx_op_remove(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL all_users,
+                     BOOL caller_administrator);   /* both: a package with extras needs an elevated administrator (APPX_E_ELEVATION_REQUIRED) */
 /* Removes the package files and record of FULL_NAME when nothing uses it (no key, no Provisioned entry): file phase
  * as DESIGN 2.9. ERROR_PACKAGES_IN_USE when something does. */
 DWORD appx_pkg_remove_files(const struct appx_env *env, const WCHAR *full_name);

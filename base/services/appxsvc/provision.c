@@ -168,7 +168,7 @@ DWORD appx_machine_logon(const struct appx_env *env, const WCHAR *sid)
         if (e == ERROR_SUCCESS) continue;                   /* a key in any state: the user's own part (appx_user_sync) handles it */
         if (e != ERROR_FILE_NOT_FOUND) { result = e; continue; }
         if (UuidCreate(&op) != RPC_S_OK && UuidCreate(&op) != RPC_S_UUID_LOCAL_ONLY) { result = ERROR_GEN_FAILURE; continue; }
-        e = appx_op_register(env, &op, sid, l->full[i]);
+        e = appx_op_register(env, &op, sid, l->full[i], TRUE);   /* the administrator authorized it at Provision */
         if (e == ERROR_PROCESS_ABORTED) { result = e; break; }
         if (e) result = e;
     }

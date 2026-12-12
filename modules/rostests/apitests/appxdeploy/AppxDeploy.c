@@ -21,6 +21,7 @@
 #include <rpc.h>
 #include <winsvc.h>
 #include <netfw.h>
+#include <lm.h>
 #include "appxdeploy.h"
 #include "appxcore.h"
 #include "appxsvc_s.h"
@@ -30,6 +31,8 @@ static const PROPERTYKEY pkey_aumid = { { 0x9f4c2855, 0x9f79, 0x4B39, { 0xa8, 0x
 
 #define FULL_NAME   L"Orm5.DeployTest_1.0.0.0_x64__0123456789abc"
 #define FULL_NAME2  L"Orm5.DeployTest_2.0.0.0_x64__0123456789abc"
+#define FULL_OTHER  L"Orm5.Other_1.0.0.0_x64__0123456789abc"
+#define FAMILY_OTHER L"Orm5.Other_0123456789abc"
 #define FULL_OLD    L"Orm5.DeployTest_0.9.0.0_x64__0123456789abc"
 #define FAMILY      L"Orm5.DeployTest_0123456789abc"
 #define SID2        L"S-1-5-21-111111111-222222222-333333333-1001"
@@ -229,7 +232,9 @@ static struct appxrec_application g_app;
 static struct appxrec_extension g_ext[8];
 static struct appxrec_extension g_more[4];     /* extensions a row adds (services, rules, tasks) */
 static DWORD g_more_n;
-static char g_manifest[600];                      /* the content of AppxManifest.xml the rows write (empty: an empty file) */
+static BYTE *g_exe;                              /* a real image for app.exe (NULL: ten zero bytes) */
+static DWORD g_exe_size;
+static char g_manifest[1000];                      /* the content of AppxManifest.xml the rows write (empty: an empty file) */
 static BOOL g_manifest_verified = TRUE;        /* run_add: the pipeline verified the manifest bytes */
 static BOOL g_run_admin;                       /* run_add: the caller is an elevated administrator */
 static struct appxrec_package g_pkg;
@@ -531,6 +536,63 @@ static BOOL contains_prefix(const WCHAR *multi, const WCHAR *prefix)
     return FALSE;
 }
 
+/* ---- the local channel: the test's stand-in for the RPC (it lives here, not in the library: review split L2) ---- */
+
+struct local
+{
+    const struct appx_env *env;
+    WCHAR sid[200];
+};
+
+/* the channel is the service's side: it answers with the service's own identity, whatever the calling thread impersonates
+ * (a test's stand-in for the RPC; the real server never runs with the client's token) */
+static HANDLE leave_thread_token(void)
+{
+    HANDLE t = NULL;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE | TOKEN_QUERY, TRUE, &t)) return NULL;
+    SetThreadToken(NULL, NULL);
+    return t;
+}
+
+static void restore_thread_token(HANDLE t)
+{
+    if (!t) return;
+    SetThreadToken(NULL, t);
+    CloseHandle(t);
+}
+
+static DWORD local_list(void *context, appx_pending_callback callback, void *callback_context)
+{
+    struct local *l = context;
+    HANDLE t = leave_thread_token();
+    DWORD error = appx_user_keys(l->env, l->sid, callback, callback_context);
+
+    restore_thread_token(t);
+    return error;
+}
+
+static DWORD local_report(void *context, const WCHAR *full_name, DWORD outcome)
+{
+    struct local *l = context;
+    HANDLE t = leave_thread_token();
+    DWORD error = appx_machine_report(l->env, l->sid, full_name, outcome);
+
+    restore_thread_token(t);
+    return error;
+}
+
+static void appx_user_channel_local(const struct appx_env *env, const WCHAR *sid, struct appx_user_channel *channel)
+{
+    static struct local l;          /* single-threaded users only (the tests); the wiring has its own RPC channel */
+
+    l.env = env;
+    wcsncpy(l.sid, sid, _countof(l.sid) - 1);
+    channel->list = local_list;
+    channel->report = local_report;
+    channel->context = &l;
+}
+
 /* ---- the two parts together: what a client does after the service's machine part ---- */
 
 static DWORD sync_user_env(const struct appx_env *env, HANDLE token, const WCHAR *sid, const struct appx_user_target *t)
@@ -554,7 +616,7 @@ static DWORD sync_user(HANDLE token, const WCHAR *sid, const struct appx_user_ta
 static DWORD reg_both(const struct appx_env *env, const GUID *op, HANDLE token, const WCHAR *sid, const WCHAR *full,
                       const struct appx_user_target *t)
 {
-    DWORD error = appx_op_register(env, op, sid, full);
+    DWORD error = appx_op_register(env, op, sid, full, TRUE);
 
     if (error) return error;
     return sync_user_env(env, token, sid, t);
@@ -563,7 +625,7 @@ static DWORD reg_both(const struct appx_env *env, const GUID *op, HANDLE token, 
 static DWORD rem_both(const struct appx_env *env, const GUID *op, HANDLE token, const WCHAR *sid, const WCHAR *full, BOOL all,
                       const struct appx_user_target *t)
 {
-    DWORD error = appx_op_remove(env, op, sid, full, all);
+    DWORD error = appx_op_remove(env, op, sid, full, all, TRUE);
 
     if (error) return error;
     return sync_user_env(env, token, sid, t);
@@ -1209,11 +1271,11 @@ static void make_add_package(WORD major, const WCHAR *name)
     g_pkg.version[0] = major;
     g_pkg.name = (WCHAR *)name;
     memset(g_afiles, 0, sizeof(g_afiles));
-    g_afiles[0].kind = 1; g_afiles[0].size = 10; g_afiles[0].path = (WCHAR *)L"app.exe"; g_afiles[0].path_len = 7;
+    g_afiles[0].kind = 1; g_afiles[0].size = g_exe ? g_exe_size : 10; g_afiles[0].path = (WCHAR *)L"app.exe"; g_afiles[0].path_len = 7;
     g_afiles[1].kind = 0; g_afiles[1].size = (DWORD)strlen(g_manifest); g_afiles[1].path = (WCHAR *)L"AppxManifest.xml"; g_afiles[1].path_len = 16;
     g_atable.files = g_afiles;
     g_atable.count = 2;
-    g_atable.total = 10 + g_afiles[1].size;
+    g_atable.total = g_afiles[0].size + g_afiles[1].size;
     appx_package_names(&g_pkg, g_afull, _countof(g_afull), g_afamily, _countof(g_afamily));
 }
 
@@ -1222,7 +1284,7 @@ static BOOL feed_files(struct appx_add *a)
     DWORD e = 0;
     BYTE data[10] = { 0 };
 
-    return appx_add_file_begin(a, 0, &e) && appx_add_data(a, 0, data, 10, &e) && appx_add_file_end(a, 0, &e) &&
+    return appx_add_file_begin(a, 0, &e) && appx_add_data(a, 0, g_exe ? g_exe : data, g_exe ? g_exe_size : 10, &e) && appx_add_file_end(a, 0, &e) &&
            appx_add_file_begin(a, 1, &e) && (!g_manifest[0] || appx_add_data(a, 1, (const BYTE *)g_manifest, (DWORD)strlen(g_manifest), &e)) &&
            appx_add_file_end(a, 1, &e);
 }
@@ -1843,7 +1905,7 @@ static void test_split(void)
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid();
-    error = appx_op_register(&g_env, &op, g_sid, FULL_NAME);
+    error = appx_op_register(&g_env, &op, g_sid, FULL_NAME, TRUE);
     ok(error == ERROR_SUCCESS, "SP1: machine part %lu\n", error);
     ok(user_state(g_sid, FULL_NAME) == APPX_USER_PENDING_REG && count_entries(g_programs) == 0 && !proto_key(L"orm5test"), "SP1: the machine part wrote user things (state %lu)\n", user_state(g_sid, FULL_NAME));
     ok(appx_pkg_in_use(&g_env, FULL_NAME, FAMILY, &in_use) == ERROR_SUCCESS && in_use, "SP1: a pending registration does not hold the files\n");
@@ -1940,13 +2002,24 @@ static void test_split(void)
     error = sync_user(g_admin_token, g_sid, &g_target);
     ok(error == ERROR_SUCCESS && count_entries(g_programs) == 0 && !proto_key(L"orm5test") && user_state(g_sid, FULL_NAME) == APPX_USER_PENDING_REG &&
        user_state(g_sid, FULL_NAME2) == APPX_USER_PENDING_REG, "E3: a handler was written for a package that is gone or being removed (%lu)\n", error);
+
+    /* L4 (review split): the machine part's recovery turns a State 4 key whose package record is gone into a pending removal,
+     * so the user's own part cleans it; a State 4 key holds its package (FULL_NAME is being removed but the key keeps it) and
+     * the key of a package that is there stays */
+    install_package(FULL_NAME2, FAMILY, 2, L"Orm5 Test App", L"orm5test2");
+    appx_user_set(&g_env, g_sid, FULL_NAME2, APPX_USER_PENDING_REG, NULL, 0);
+    appx_pkg_delete(&g_env, FULL_NAME2);                /* the record goes, the key stays */
+    install_package(FULL_OTHER, FAMILY_OTHER, 1, L"Orm5 Other", NULL);
+    appx_user_set(&g_env, g_sid, FULL_OTHER, APPX_USER_PENDING_REG, NULL, 0);
+    error = appx_recover(&g_env);
+    ok(error == ERROR_SUCCESS && user_state(g_sid, FULL_NAME2) == APPX_USER_PENDING_UNREG && user_state(g_sid, FULL_NAME) == APPX_USER_PENDING_REG &&
+       user_state(g_sid, FULL_OTHER) == APPX_USER_PENDING_REG,
+       "L4: a key of a missing package stayed State 4 or a live one changed (%lu, %lu, %lu, %lu)\n", error, user_state(g_sid, FULL_NAME2), user_state(g_sid, FULL_NAME), user_state(g_sid, FULL_OTHER));
 }
 
 
 /* ---- the queries (step 3b) ---- */
 
-#define FULL_OTHER  L"Orm5.Other_1.0.0.0_x64__0123456789abc"
-#define FAMILY_OTHER L"Orm5.Other_0123456789abc"
 
 struct found_list
 {
@@ -2270,7 +2343,7 @@ static void set_extras(BOOL service, BOOL rule, BOOL task)
 {
     g_more_n = 0;
     g_manifest[0] = 0;
-    if (service) strcat(g_manifest, "<Extension Category=\"windows.service\" Executable=\"app.exe\"><Service Name=\"Orm5SvcT1\"/></Extension>");
+    if (service) strcat(g_manifest, "<Capabilities><Capability Name=\"packagedServices\"/></Capabilities><Extension Category=\"windows.service\" Executable=\"app.exe\"><Service Name=\"Orm5SvcT1\" StartAccount=\"localService\"/></Extension>");
     if (rule) strcat(g_manifest, "<Extension Category=\"windows.firewallRules\"><Rule Executable=\"app.exe\"/></Extension>");
     if (service)
     {
@@ -2494,6 +2567,19 @@ static void test_extras(void)
     error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
     ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull), "X9: a manifest without the service's name: %lu\n", error);
 
+    /* X9b: the account and the capability must be in the manifest bytes too (review 3c M2): a table that says LocalService
+     * for a manifest that names localSystem, or a manifest without the capability, is refused */
+    set_extras(TRUE, FALSE, FALSE);
+    strcpy(g_manifest, "<Capabilities><Capability Name=\"packagedServices\"/></Capabilities><Extension Category=\"windows.service\" Executable=\"app.exe\"><Service Name=\"Orm5SvcT1\" StartAccount=\"localSystem\"/></Extension>");
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull), "X9b: the manifest names another account than the table: %lu\n", error);
+    set_extras(TRUE, FALSE, FALSE);
+    strcpy(g_manifest, "<Extension Category=\"windows.service\" Executable=\"app.exe\"><Service Name=\"Orm5SvcT1\" StartAccount=\"localService\"/></Extension>");
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull), "X9b: the manifest without the capability: %lu\n", error);
+
     /* X10: a second administrator's Add of the same package (reuse) neither fails on the service nor touches it (review D4) */
     reset_world();
     set_extras(TRUE, TRUE, FALSE);
@@ -2508,12 +2594,192 @@ static void test_extras(void)
     rem_both(&g_env, &op, g_admin_token, SID2, g_afull, FALSE, &g_target);
     ok(extras_gone(g_afull), "X10: the service or rule stayed after the last user\n");
 
+    /* X11: a standard user neither registers nor removes a package that has a service or rules (review 3c M1) */
+    reset_world();
+    set_extras(TRUE, TRUE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, _countof(rn));
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && service_exists_named(X_SVC), "X11: admin add %lu\n", error);
+    op = next_guid();
+    error = appx_op_register(&g_env, &op, SID2, g_afull, FALSE);
+    ok(error == APPX_E_ELEVATION_REQUIRED && !user_state(SID2, g_afull) && journal_count() == 0, "X11: a standard user registered it (%lu)\n", error);
+    op = next_guid();
+    ok(reg_both(&g_env, &op, g_admin_token, SID2, g_afull, &g_target) == ERROR_SUCCESS, "X11: admin registers for the second user\n");
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    op = next_guid();
+    error = appx_op_remove(&g_env, &op, SID2, g_afull, FALSE, FALSE);
+    ok(error == APPX_E_ELEVATION_REQUIRED && service_exists_named(X_SVC) && fw_rule_exists(rn) && user_state(SID2, g_afull), "X11: a standard user removed the last holder (%lu)\n", error);
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, SID2, g_afull, FALSE, &g_target);
+    ok(extras_gone(g_afull), "X11: the administrator's removal left something\n");
+
     g_more_n = 0;
     g_manifest[0] = 0;
     g_run_admin = FALSE;
     reset_world();
     delete_service_named(X_SVC);
     if (SUCCEEDED(hr)) CoUninitialize();
+}
+
+/* ---- D5: a package service with a real image reaches RUNNING; a real second standard account ---- */
+
+static BOOL load_service_image(void)
+{
+    WCHAR path[MAX_PATH], *slash;
+    HANDLE h;
+    DWORD got = 0;
+
+    if (g_exe) return TRUE;
+    if (!GetModuleFileNameW(NULL, path, _countof(path))) return FALSE;
+    slash = wcsrchr(path, L'\\');
+    if (!slash) return FALSE;
+    wcscpy(slash + 1, L"appxdeploy_svctest.exe");
+    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    g_exe_size = GetFileSize(h, NULL);
+    if (g_exe_size == INVALID_FILE_SIZE || !g_exe_size || g_exe_size > 4 * 1024 * 1024 || !(g_exe = HeapAlloc(GetProcessHeap(), 0, g_exe_size)) ||
+        !ReadFile(h, g_exe, g_exe_size, &got, NULL) || got != g_exe_size)
+    {
+        if (g_exe) HeapFree(GetProcessHeap(), 0, g_exe);
+        g_exe = NULL;
+        CloseHandle(h);
+        return FALSE;
+    }
+    CloseHandle(h);
+    return TRUE;
+}
+
+static void test_service_runs(void)
+{
+    SC_HANDLE scm, svc;
+    SERVICE_STATUS st;
+    DWORD error, terr, i, state = 0;
+    GUID op;
+
+    if (!load_service_image()) { skip("D5: appxdeploy_svctest.exe is not next to the test\n"); return; }
+    reset_world();
+    delete_service_named(X_SVC);
+    g_run_admin = TRUE;
+    set_extras(TRUE, FALSE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && service_exists_named(X_SVC), "D5: add of a package with a real service image: %lu\n", error);
+    scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    svc = scm ? OpenServiceW(scm, X_SVC, SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP) : NULL;
+    if (svc)
+    {
+        ok(StartServiceW(svc, 0, NULL), "D5: the LocalService package service does not start (%lu)\n", GetLastError());
+        for (i = 0; i < 40; i++)
+        {
+            if (QueryServiceStatus(svc, &st)) state = st.dwCurrentState;
+            if (state == SERVICE_RUNNING) break;
+            Sleep(500);
+        }
+        ok(state == SERVICE_RUNNING, "D5: the service state is %lu, not RUNNING\n", state);
+        ControlService(svc, SERVICE_CONTROL_STOP, &st);
+        for (i = 0; i < 40 && QueryServiceStatus(svc, &st) && st.dwCurrentState != SERVICE_STOPPED; i++) Sleep(500);
+        CloseServiceHandle(svc);
+    }
+    else ok(0, "D5: no service to open (%lu)\n", GetLastError());
+    if (scm) CloseServiceHandle(scm);
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    ok(extras_gone(g_afull), "D5: the service stayed after the removal\n");
+    HeapFree(GetProcessHeap(), 0, g_exe);
+    g_exe = NULL;
+    g_more_n = 0;
+    g_manifest[0] = 0;
+    g_run_admin = FALSE;
+}
+
+#define R38_USER L"orm5r38b"
+
+static BOOL real_account_sid(HANDLE *token, WCHAR *sid, DWORD units)
+{
+    USER_INFO_1 ui;
+    DWORD err = 0, len = 0;
+    WCHAR pw[40];
+    TOKEN_USER *tu;
+    WCHAR *str = NULL;
+    NET_API_STATUS st;
+    BOOL ok_ = FALSE;
+
+    _snwprintf(pw, _countof(pw), L"Orm5!%08lx%04lx", GetTickCount(), GetCurrentProcessId() & 0xffff);
+    memset(&ui, 0, sizeof(ui));
+    ui.usri1_name = (LPWSTR)R38_USER;
+    ui.usri1_password = pw;
+    ui.usri1_priv = USER_PRIV_USER;
+    ui.usri1_flags = UF_SCRIPT | UF_DONT_EXPIRE_PASSWD;
+    st = NetUserAdd(NULL, 1, (LPBYTE)&ui, &err);
+    if (st == NERR_UserExists) { NetUserDel(NULL, R38_USER); st = NetUserAdd(NULL, 1, (LPBYTE)&ui, &err); }
+    if (st != NERR_Success) return FALSE;
+    if (!LogonUserW(R38_USER, L".", pw, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, token) &&
+        !LogonUserW(R38_USER, L".", pw, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, token))
+    {
+        NetUserDel(NULL, R38_USER);
+        return FALSE;
+    }
+    GetTokenInformation(*token, TokenUser, NULL, 0, &len);
+    tu = len ? HeapAlloc(GetProcessHeap(), 0, len) : NULL;
+    if (tu && GetTokenInformation(*token, TokenUser, tu, len, &len) && ConvertSidToStringSidW(tu->User.Sid, &str))
+    {
+        wcsncpy(sid, str, units - 1);
+        sid[units - 1] = 0;
+        LocalFree(str);
+        ok_ = TRUE;
+    }
+    if (tu) HeapFree(GetProcessHeap(), 0, tu);
+    if (!ok_) { CloseHandle(*token); NetUserDel(NULL, R38_USER); }
+    return ok_;
+}
+
+/* a standard user that is a real account (not a restricted copy of the test's own): what the service library decides for
+ * the caller's SID and the queue's administrator flag */
+static void test_real_account(void)
+{
+    HANDLE token = NULL;
+    WCHAR sid[200];
+    struct found_list l;
+    DWORD error;
+    GUID op;
+
+    if (!real_account_sid(&token, sid, _countof(sid))) { skip("R38: cannot create or log on a second account\n"); return; }
+    reset_world();
+    install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
+    op = next_guid();
+    ok(appx_op_register(&g_env, &op, sid, FULL_NAME, FALSE) == ERROR_SUCCESS, "R38: a real standard account registers a package without extras\n");
+    error = find(&l, APPX_FIND_USER, sid, sid, FALSE);
+    ok(error == ERROR_SUCCESS && l.count == 1, "R38: own packages by the real account: %lu, %lu\n", error, l.count);
+    error = find(&l, APPX_FIND_USER, g_sid, sid, FALSE);
+    ok(error == ERROR_ACCESS_DENIED, "R38: another user's packages by the real account: %lu\n", error);
+    error = find(&l, APPX_FIND_FULL_NAME, FULL_NAME, sid, FALSE);
+    ok(error == ERROR_ACCESS_DENIED, "R38: full name by the real account (W37-07a/b): %lu\n", error);
+    error = find(&l, APPX_FIND_FAMILY, FAMILY, sid, FALSE);
+    ok(error == ERROR_ACCESS_DENIED, "R38: family by the real account (W37-07a/b): %lu\n", error);
+    error = find(&l, APPX_FIND_ALL, NULL, sid, FALSE);
+    ok(error == ERROR_ACCESS_DENIED, "R38: all by the real account: %lu\n", error);
+    op = next_guid();
+    ok(appx_op_provision(&g_env, &op, FALSE, sid, FAMILY) == ERROR_ACCESS_DENIED, "R38: provision by the real account\n");
+    op = next_guid();
+    ok(appx_op_deprovision(&g_env, &op, FALSE, sid, FAMILY) == APPX_E_PACKAGE_NOT_FOUND, "R38: deprovision of a family not provisioned (W37-06)\n");
+    /* the real account cannot read the machine's key of its own package (E2), nor another's */
+    if (ImpersonateLoggedOnUser(token))
+    {
+        HKEY k;
+        WCHAR path[500];
+        LONG r;
+
+        _snwprintf(path, _countof(path), L"%ls\\Users\\%ls", g_store, sid);
+        r = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k);
+        ok(r == ERROR_ACCESS_DENIED, "R38: the real account opened its own users key: %ld\n", r);
+        if (r == ERROR_SUCCESS) RegCloseKey(k);
+        RevertToSelf();
+    }
+    CloseHandle(token);
+    NetUserDel(NULL, R38_USER);
+    reset_world();
 }
 
 static void test_extras_crashes(void)
@@ -2632,6 +2898,8 @@ START_TEST(AppxDeploy)
     test_split();
     test_find();
     test_extras();
+    test_service_runs();
+    test_real_account();
     test_extras_crashes();
     cleanup();
 }

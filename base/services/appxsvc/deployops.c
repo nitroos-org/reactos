@@ -87,7 +87,8 @@ static DWORD begin(const struct appx_env *env, const GUID *op, DWORD kind, const
 
 /* Registers for ONE user (the caller's key, State 4); no call registers a package for another user, others get it only
  * through the provisioning at their logon (measured on Windows 10, W37-10). */
-DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name)
+DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name,
+                       BOOL caller_administrator)
 {
     DWORD error, state, user_state;
     WCHAR family[260];
@@ -96,6 +97,8 @@ DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *
     error = appx_pkg_query(env, full_name, &state, NULL, family, _countof(family));
     if (error) return error;
     if (state != APPX_PKG_STAGED) return ERROR_PACKAGES_IN_USE;
+    /* a package with a service or firewall rules is an administrator's to take (review 3c M1; 0x80073D19 expected on Windows) */
+    if (!caller_administrator && appx_extras_present(env, full_name)) return APPX_E_ELEVATION_REQUIRED;
     error = begin(env, op, APPXSVC_OP_REGISTER, full_name, sid);
     if (error) return error;
     error = appx_user_get(env, sid, full_name, &user_state, NULL, NULL);
@@ -178,7 +181,8 @@ static DWORD all_users_phase(const struct appx_env *env, const WCHAR *sid, const
 
 /* Remove for all users also drops the family's provisioned entry; a later Stage leaves a staged package only (measured on
  * Windows 10, W37-07c). */
-DWORD appx_op_remove(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL all_users)
+DWORD appx_op_remove(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL all_users,
+                     BOOL caller_administrator)
 {
     DWORD error, state, user_state;
     WCHAR family[260], cur[260];
@@ -186,6 +190,8 @@ DWORD appx_op_remove(const struct appx_env *env, const GUID *op, const WCHAR *si
     if (!env || !op || !appx_valid_sid(sid) || !appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
     error = appx_pkg_query(env, full_name, &state, NULL, family, _countof(family));
     if (error) return error;
+    /* the last holder's removal deletes the package's service and rules: not for a standard user (review 3c M1) */
+    if (!caller_administrator && appx_extras_present(env, full_name)) return APPX_E_ELEVATION_REQUIRED;
     error = appx_user_get(env, sid, full_name, &user_state, NULL, NULL);
     if (error == ERROR_FILE_NOT_FOUND && !all_users) return ERROR_FILE_NOT_FOUND;
     if (error && error != ERROR_FILE_NOT_FOUND) return error;
@@ -329,6 +335,60 @@ struct state2
     DWORD count;
 };
 
+/* A user's State 4 key (registration pending) for a package whose record is gone: nobody can register it and it holds nothing.
+ * The machine part turns it into State 2 (removal pending): the user's own part then removes whatever it half wrote and its
+ * report deletes the key (review split L4). A State 2 key (the user part still has to clean) and a State 1 key are not touched.
+ * Bounded per user; the next start takes the rest. */
+struct orphan_keys
+{
+    const struct appx_env *env;
+    WCHAR names[64][260];
+    DWORD count;
+};
+
+static BOOL orphan_cb(void *context, const WCHAR *full_name, DWORD state)
+{
+    struct orphan_keys *o = context;
+
+    DWORD pkg_state;
+
+    if (state == APPX_USER_PENDING_REG && o->count < _countof(o->names) &&
+        appx_pkg_query(o->env, full_name, &pkg_state, NULL, NULL, 0) == ERROR_FILE_NOT_FOUND)
+        wcscpy(o->names[o->count++], full_name);
+    return TRUE;
+}
+
+static DWORD sweep_user_keys(const struct appx_env *env)
+{
+    HKEY users;
+    WCHAR path[700], sid[260];
+    DWORD index = 0, len, error, i;
+    struct orphan_keys *o;
+
+    error = appx_store_path(env, L"Users", NULL, NULL, path, _countof(path));
+    if (error) return error;
+    error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &users);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return ERROR_SUCCESS;
+    if (error) return error;
+    o = HeapAlloc(GetProcessHeap(), 0, sizeof(*o));
+    if (!o) { RegCloseKey(users); return ERROR_OUTOFMEMORY; }
+    for (;;)
+    {
+        len = _countof(sid);
+        error = RegEnumKeyExW(users, index++, sid, &len, NULL, NULL, NULL, NULL);
+        if (error == ERROR_NO_MORE_ITEMS) { error = ERROR_SUCCESS; break; }
+        if (error) break;
+        if (!appx_valid_sid(sid)) continue;
+        o->env = env;
+        o->count = 0;
+        appx_user_keys(env, sid, orphan_cb, o);
+        for (i = 0; i < o->count; i++) appx_user_set(env, sid, o->names[i], APPX_USER_PENDING_UNREG, NULL, 0);
+    }
+    HeapFree(GetProcessHeap(), 0, o);
+    RegCloseKey(users);
+    return error;
+}
+
 DWORD appx_recover(const struct appx_env *env)
 {
     struct recover r;
@@ -389,6 +449,8 @@ DWORD appx_recover(const struct appx_env *env)
     HeapFree(GetProcessHeap(), 0, s2);
     if (error) return error;
     APPX_STEP(env, "removals-finished");
+    error = sweep_user_keys(env);
+    if (error) return error;
 
     /* nothing in staging belongs to an operation that is still running (there is none at start) */
     error = appx_staging_clean(env);
