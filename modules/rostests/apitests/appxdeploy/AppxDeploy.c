@@ -2727,6 +2727,22 @@ static void reconcile_end(const char *what)
     ok(extras_gone(g_afull), "%s: something stayed after the removal\n", what);
 }
 
+static BOOL load_service_image(void);
+static DWORD service_state_named(const WCHAR *name);
+static void stop_service_named(const WCHAR *name);
+
+static BOOL wait_service_state(const WCHAR *name, DWORD want)
+{
+    DWORD i;
+
+    for (i = 0; i < 60; i++)
+    {
+        if (service_state_named(name) == want) return TRUE;
+        Sleep(500);
+    }
+    return FALSE;
+}
+
 static void test_reconcile(void)
 {
     static const struct { const char *name; DWORD nth; const WCHAR *remote; BOOL new_record; const char *what; } cuts[] =
@@ -2790,6 +2806,98 @@ static void test_reconcile(void)
     else ok(0, "R1 plain: no rule %ls\n", rn);
     ok(service_exists_named(X_SVC) && plant_old_rules(g_afull), "R1 plain: service %d or record format\n", service_exists_named(X_SVC));
     reconcile_end("R1 plain");
+
+    /* F-1: the converge of the replay fails (the rule's name is taken by another program after the cut) and the journal entry is gone; an add
+     * whose record matches the manifest then makes the machine what the record says */
+    reconcile_plant(rn);
+    memset(&n, 0, sizeof(n));
+    n.name = "extras-reconciled"; n.nth = 1; n.cut = TRUE;
+    error = run_add(&env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_PROCESS_ABORTED, "F-1: the operation went on (%lu)\n", error);
+    ok(fw_rule_add_foreign(rn, L"C:\\foreign-orm5.exe"), "F-1: the other program's rule was not made\n");
+    error = appx_recover(&g_env);
+    ok(error == ERROR_SUCCESS, "F-1: recover %lu\n", error);
+    ok(journal_count() == 0, "F-1: the journal entry stays (%lu)\n", journal_count());
+    ok(fw_rule_info(rn, program, _countof(program), &proto, &dir, &profiles, ports, _countof(ports)) && !_wcsicmp(program, L"C:\\foreign-orm5.exe"),
+       "F-1: the other program's rule was touched ('%ls')\n", program);
+    fw_rule_remove(rn);
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS, "F-1: add again %lu\n", error);
+    reconcile_check("F-1 add again after a failed replay", rn, L"6000-6001", TRUE);
+    reconcile_end("F-1 add again after a failed replay");
+
+    /* F-2a: a second user has the package registered while a reconcile of the first user's add is cut: after the replay the machine and the
+     * record agree and the second user still has the package */
+    reconcile_plant(rn);
+    op = next_guid();
+    error = reg_both(&g_env, &op, g_admin_token, SID2, g_afull, &g_target);
+    ok(error == ERROR_SUCCESS && user_state(SID2, g_afull) == APPX_USER_REGISTERED, "F-2: the second user's registration: %lu\n", error);
+    memset(&n, 0, sizeof(n));
+    n.name = "extras-reconcile-removed"; n.nth = 1; n.cut = TRUE;
+    error = run_add(&env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_PROCESS_ABORTED, "F-2 second user: the operation went on (%lu)\n", error);
+    error = appx_recover(&g_env);
+    ok(error == ERROR_SUCCESS, "F-2 second user: recover %lu\n", error);
+    ok(user_state(SID2, g_afull) == APPX_USER_REGISTERED && record_exists(g_afull) && dir_exists(g_afull), "F-2 second user: the package or the second user's registration is gone\n");
+    reconcile_check("F-2 second user, after the replay", rn, L"*", FALSE);
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && user_state(SID2, g_afull) == APPX_USER_REGISTERED && user_state(g_sid, g_afull) == APPX_USER_REGISTERED,
+       "F-2 second user: add again %lu\n", error);
+    reconcile_check("F-2 second user, add again", rn, L"6000-6001", TRUE);
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+    ok(extras_gone(g_afull), "F-2 second user: something stayed after the removal\n");
+
+    /* F-2b: a RUNNING service is taken away by a reconcile that is cut after the removal: the replay makes it again and starts it again (it ran
+     * before; the machine is as it was, apart from what the manifest changes) */
+    if (load_service_image())
+    {
+        SC_HANDLE scm, svc;
+
+        reset_world();
+        delete_service_named(X_SVC);
+        g_run_admin = TRUE;
+        set_extras(TRUE, FALSE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        error = run_add(&g_env, APPXSVC_OP_STAGE, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        ok(error == ERROR_SUCCESS && service_exists_named(X_SVC), "F-2 running service: stage %lu\n", error);
+        scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+        svc = scm ? OpenServiceW(scm, X_SVC, SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP) : NULL;
+        ok(svc && StartServiceW(svc, 0, NULL) && wait_service_state(X_SVC, SERVICE_RUNNING), "F-2 running service: it does not run before the cut\n");
+        /* no handle stays open: a service whose handle is open is only marked for deletion */
+        if (svc) CloseServiceHandle(svc);
+        if (scm) CloseServiceHandle(scm);
+        svc = NULL; scm = NULL;
+        /* the manifest of the add that follows declares the service to start by itself: the record's line differs from it */
+        g_svc_flags = 0x10 | 0x200;
+        set_extras(TRUE, FALSE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        g_svc_flags = 0;
+        g_force_derive = TRUE;
+        memset(&n, 0, sizeof(n));
+        n.name = "extras-reconcile-removed"; n.nth = 1; n.cut = TRUE;
+        error = run_add(&env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        ok(error == ERROR_PROCESS_ABORTED, "F-2 running service: the operation went on (%lu)\n", error);
+        error = appx_recover(&g_env);
+        ok(error == ERROR_SUCCESS && service_exists_named(X_SVC), "F-2 running service: recover %lu, the service is not made again\n", error);
+        ok(wait_service_state(X_SVC, SERVICE_RUNNING), "F-2 running service: the service is %lu after the replay, not running again\n", service_state_named(X_SVC));
+        error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        ok(error == ERROR_SUCCESS && service_exists_named(X_SVC), "F-2 running service: add again %lu\n", error);
+        ok(wait_service_state(X_SVC, SERVICE_RUNNING), "F-2 running service: the service is %lu after the add, not running\n", service_state_named(X_SVC));
+        g_force_derive = FALSE;
+        if (svc) CloseServiceHandle(svc);
+        if (scm) CloseServiceHandle(scm);
+        stop_service_named(X_SVC);
+        op = next_guid();
+        rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+        ok(extras_gone(g_afull), "F-2 running service: something stayed after the removal\n");
+        HeapFree(GetProcessHeap(), 0, g_exe);
+        g_exe = NULL;
+        g_more_n = 0;
+        g_manifest[0] = 0;
+    }
+    else skip("F-2: appxdeploy_svctest.exe is not next to the test\n");
+    g_run_admin = TRUE;
 
     /* a standard user never removes a machine-wide service or rule: the record has them, the signed manifest declares none */
     g_run_admin = TRUE;
