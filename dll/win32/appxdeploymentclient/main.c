@@ -1547,6 +1547,10 @@ static DWORD WINAPI async_thread(void *context)
     if (error)
     {
         HRESULT code = error == ERROR_ACCESS_DENIED ? E_ACCESSDENIED : HRESULT_FROM_WIN32(error);
+        /* measured P12: provisioning by a standard user is access denied; the removal for all users and deprovisioning are the generic
+         * refusal 0x80073D19 */
+        if (error == ERROR_ACCESS_DENIED && (This->kind == APPXSVC_OP_DEPROVISION || This->kind == APPXSVC_OP_REMOVE_ALL_USERS))
+            code = extended = 0x80073D19;
         async_finish(This, ASYNC_STATUS_ERROR, code, extended ? (HRESULT)extended : code);
         async_release(This);
         return 0;
