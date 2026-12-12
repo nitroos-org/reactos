@@ -4743,9 +4743,22 @@ StartScan:
                 HANDLE Handle = Source[HandleIndex];
                 if (!Handle) EmptyList = TRUE;
                 if (IsConsoleHandle(Handle))
+                {
+                    OBJECT_HANDLE_FLAG_INFORMATION WaitFlags;
+
+                    /* The child inherits the real handle behind a console handle with it */
                     ConsoleHandleList[ConsoleHandleCount++] = Handle;
+                    if (NT_SUCCESS(NtQueryObject(ConsoleHandleWaitObject(Handle), ObjectHandleFlagInformation,
+                                                 &WaitFlags, sizeof(WaitFlags), NULL)) &&
+                        WaitFlags.Inherit)
+                    {
+                        KernelHandleList[KernelHandleCount++] = ConsoleHandleWaitObject(Handle);
+                    }
+                }
                 else
+                {
                     KernelHandleList[KernelHandleCount++] = Handle;
+                }
             }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)

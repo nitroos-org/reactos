@@ -78,6 +78,7 @@ list(APPEND SOURCE
     ConPty.c
     ConsoleWriteLatency.c
     ConsoleReadLargeBuffer.c
+    ConsoleWaitHandle.c
     CopyFile2.c
     CopyFile2Identity.c
     CreateEventMutexEx.c
