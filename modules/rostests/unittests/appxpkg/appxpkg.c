@@ -812,6 +812,34 @@ static void test_manifest(void)
     M(APPXPKG_E_MANIFEST_IDENTITY, "Name=\"Test.App\"", "Name=\"Te\"");
     M(APPXPKG_E_MANIFEST_IDENTITY, "Name=\"Test.App\"", "Name=\"Test_App\"");
     M(APPXPKG_E_MANIFEST_IDENTITY, "Publisher=\"CN=Test\"", "Publisher=\"\"");
+    /* the key names of the Publisher are the canonical spellings (measured on Windows 10: cn=, o=, c=, POSTALCODE=, DESCRIPTION=, Street= and
+     * an unquoted '=' in a value are an invalid manifest, 0x80080204 for an elevated caller; PostalCode=, Description=, STREET= and a quoted '='
+     * install) */
+    M(APPXPKG_OK, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, O=Org, C=US\"");
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"cn=Test, o=Org, c=US\"");
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, o=Org\"");
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, oid.2.5.4.15=x\"");
+    M(APPXPKG_OK, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, PostalCode=12345, C=US\"");
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, POSTALCODE=12345, C=US\"");
+    M(APPXPKG_OK, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, STREET=Main 1, C=US\"");
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, Street=Main 1, C=US\"");
+    M(APPXPKG_OK, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, Description=desc, C=US\"");
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, DESCRIPTION=desc, C=US\"");
+    M(APPXPKG_OK, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, POBox=1, Phone=2, X21Address=3, dnQualifier=q, SERIALNUMBER=4\"");
+    M(APPXPKG_OK, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, SN=a, G=b, I=c, T=d, S=e, L=f, OU=g, E=h, DC=i\"");
+    M(APPXPKG_OK, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, OID.2.5.4.15=lower, OID.1.3.6.1.4.1.311.60.2.1.3=XX\"");
+    /* the aliases of crypt32's table are not measured and not taken (VERIFY ON ORACLE) */
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, ST=State\"");
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, Email=a@b\"");
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, OID.=x\"");
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, OID.2..5=x\"");
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, X=y\"");
+    M(APPXPKG_OK, "Publisher=\"CN=Test\"", "Publisher=\"CN=&quot;a, b=c&quot; , O=lower value, OID.2.5.4.15=lower\"");
+    M(APPXPKG_OK, "Publisher=\"CN=Test\"", "Publisher=\"CN=&quot;a=b&quot;, O=x, C=US\"");
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=a=b, O=x, C=US\"");
+    /* A backslash does not escape a separator (neither in the string reader of crypt32 nor here): "O=Foo\, inc" is a value "Foo\" and a
+     * component " inc" that has no key, which is refused as an invalid manifest. Intended; what Windows does with it is VERIFY ON ORACLE. */
+    M(APPXPKG_E_MANIFEST_PUBLISHER_KEY, "Publisher=\"CN=Test\"", "Publisher=\"CN=Test, O=Foo\\, inc\"");
     M(APPXPKG_E_MANIFEST_IDENTITY, "ProcessorArchitecture=\"x64\"", "ProcessorArchitecture=\"X64\"");
     M(APPXPKG_E_MANIFEST_IDENTITY, "<Properties>", "<Identity Name=\"Other\" Publisher=\"CN=x\" Version=\"1.0.0.0\"/><Properties>");
     M(APPXPKG_E_MANIFEST_IDENTITY, "<Identity Name", "<Identityx Name");
@@ -945,7 +973,7 @@ static void test_manifest(void)
 
         sprintf(many, "Name=\"%s\"", repeat("a", 50 + i));
         M(i ? APPXPKG_E_MANIFEST_IDENTITY : APPXPKG_OK, "Name=\"Test.App\"", many);
-        sprintf(many, "Publisher=\"%s\"", repeat("\xc3\xa4", 8192 + i));
+        sprintf(many, "Publisher=\"CN=%s\"", repeat("\xc3\xa4", 8192 - 3 + i));
         M(i ? APPXPKG_E_MANIFEST_IDENTITY : APPXPKG_OK, "Publisher=\"CN=Test\"", many);
         sprintf(many, " ResourceId=\"%s\"/>", repeat("r", 30 + i));
         M(i ? APPXPKG_E_MANIFEST_IDENTITY : APPXPKG_OK, "/><Properties>", strcat(many, "<Properties>"));

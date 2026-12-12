@@ -924,6 +924,75 @@ static const struct { BOOL rescap; const char *name; DWORD flag; } known_capabil
     { TRUE, "packagedServices", APPXPKG_CAP_PACKAGED_SERVICES },
 };
 
+/* The key names of an X.500 Publisher string are the canonical names crypt32 prints (CN, L, O, OU, E, C, S, STREET, T, G, I, SN, DC,
+ * Description, PostalCode, POBox, Phone, X21Address, dnQualifier, SERIALNUMBER) or OID. and a dotted number, compared with their exact
+ * spelling (measured on Windows: PostalCode= and Description= install; POSTALCODE=, DESCRIPTION=, Street= and cn= are an invalid manifest,
+ * before the signer is looked at). The aliases of crypt32's table (Email, ST, Title, GN, GivenName, Initials) are not measured, so they
+ * are not taken (VERIFY ON ORACLE). An unquoted value that contains an '=' is an invalid manifest too (measured: CN=a=b), and so is a
+ * component that has no key at all. A key is what stands before the '=' that begins a component; a value may be quoted, with "" for a
+ * quote inside it. */
+static BOOL publisher_key_valid(const char *key, DWORD len)
+{
+    static const char *const names[] =
+    {
+        "CN", "L", "O", "OU", "E", "C", "S", "STREET", "T", "G", "I", "SN", "DC",
+        "Description", "PostalCode", "POBox", "Phone", "X21Address", "dnQualifier", "SERIALNUMBER"
+    };
+    DWORD i;
+
+    while (len && (key[len - 1] == ' ' || key[len - 1] == '\t')) len--;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (strlen(names[i]) == len && !memcmp(key, names[i], len)) return TRUE;
+    if (len > 4 && !memcmp(key, "OID.", 4))
+    {
+        BOOL digit = FALSE;
+
+        for (i = 4; i < len; i++)
+        {
+            if (key[i] >= '0' && key[i] <= '9') digit = TRUE;
+            else if (key[i] == '.' && digit) digit = FALSE;
+            else return FALSE;
+        }
+        return digit;
+    }
+    return FALSE;
+}
+
+static BOOL publisher_keys_valid(const char *t, DWORD len)
+{
+    DWORD i = 0, start;
+
+    while (i < len)
+    {
+        while (i < len && (t[i] == ' ' || t[i] == '\t')) i++;
+        start = i;
+        for (; i < len && t[i] != '=' && t[i] != ',' && t[i] != ';' && t[i] != '+'; i++) ;
+        if (i >= len || t[i] != '=')
+        {
+            if (i > start) return FALSE;       /* a component without a key (an empty one, as after a last separator, is nothing) */
+            if (i < len) i++;
+            continue;
+        }
+        if (!publisher_key_valid(t + start, i - start)) return FALSE;
+        i++;
+        while (i < len && (t[i] == ' ' || t[i] == '\t')) i++;
+        if (i < len && t[i] == '"')
+        {
+            for (i++; i < len; i++)
+            {
+                if (t[i] != '"') continue;
+                if (i + 1 < len && t[i + 1] == '"') { i++; continue; }
+                break;
+            }
+            if (i < len) i++;
+        }
+        for (; i < len && t[i] != ',' && t[i] != ';' && t[i] != '+'; i++)
+            if (t[i] == '=') return FALSE;
+        if (i < len) i++;
+    }
+    return TRUE;
+}
+
 /* Identity: Name, Publisher, Version, ProcessorArchitecture, ResourceId */
 static BOOL manifest_identity(struct manifest_state *s, const struct xml_attr *attrs, DWORD count)
 {
@@ -939,6 +1008,7 @@ static BOOL manifest_identity(struct manifest_state *s, const struct xml_attr *a
     if (!id_chars(m->name, 3, 50) || !m->publisher.len || utf8_chars(m->publisher.text, m->publisher.len) > 8192 ||
         !parse_version(string_of(attr(attrs, count, NULL, "Version")), m->version))
         return manifest_fail(s, APPXPKG_E_MANIFEST_IDENTITY);
+    if (!publisher_keys_valid(m->publisher.text, m->publisher.len)) return manifest_fail(s, APPXPKG_E_MANIFEST_PUBLISHER_KEY);
     if ((a = attr(attrs, count, NULL, "ResourceId")))
     {
         m->resource_id = string_of(a);
