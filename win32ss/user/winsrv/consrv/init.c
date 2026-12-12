@@ -627,6 +627,12 @@ ConSrvConnectInternal(IN PCSR_PROCESS CsrProcess,
             DPRINT1("Console inheritance failed\n");
             return Status;
         }
+
+        /* The client sent its standard handles: give back the new values of
+           those that inheriting had to renumber (ConSrvInheritHandlesTable) */
+        ConSrvRemapInheritedHandle(ProcessData, &ConnectInfo->ConsoleStartInfo.InputHandle);
+        ConSrvRemapInheritedHandle(ProcessData, &ConnectInfo->ConsoleStartInfo.OutputHandle);
+        ConSrvRemapInheritedHandle(ProcessData, &ConnectInfo->ConsoleStartInfo.ErrorHandle);
     }
 
     /* Set the Property-Dialog and the IME handlers */

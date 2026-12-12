@@ -308,7 +308,8 @@ static VOID TestConsole(VOID)
     {
         FinishChild(&Pi);
         ok(Report->ConsoleMode[0] && Report->ConsoleMode[1], "Listed console handles unusable\n");
-        ok(Report->ConsoleMode[2] == !IsWin8,
+        /* Windows 8+ (measured on Windows 10) and ReactOS do not give the child an unlisted console handle */
+        ok(Report->ConsoleMode[2] == !(IsWin8 || IsReactOS),
            "Unlisted console inheritance: %lu\n", Report->ConsoleMode[2]);
     }
     Handles[1] = Handles[0];
@@ -367,8 +368,12 @@ static VOID TestMovedStandardHandles(VOID)
         ok(Ret, "Moved std handles (%lu): %lu\n", Explicit, Error);
         if (!Ret) continue;
         FinishChild(&Pi);
-        /* Windows 8+ filters console handles along with native handles. */
-        if (!IsWin8)
+        /* Windows 8+ filters console handles along with native handles. Measured on Windows 10: without
+         * STARTF_USESTDHANDLES the child gets a usable standard output with a new value that writes to the
+         * moved buffer; a standard output named with STARTF_USESTDHANDLES but not listed is unusable.
+         * ReactOS filters unlisted console handles too, and gives the child its standard handles under new
+         * values in both cases: an explicitly named standard output stays usable. */
+        if (!IsWin8 && !IsReactOS)
         {
             ok(Report->StandardOutput == Moved[1], "Moved output value changed\n");
             ok(Report->StandardInputMode, "Moved input is unusable\n");
@@ -378,12 +383,18 @@ static VOID TestMovedStandardHandles(VOID)
             ReadConsoleOutputCharacterW(Moved[1], &Character, 1, Origin, &Read);
             ok(Read == 1 && Character == L'H', "Output went to the wrong buffer: %x\n", Character);
         }
-        else if (Explicit)
+        else if (Explicit && !IsReactOS)
             ok(!Report->StandardOutputMode && !Report->StandardOutputWritten,
                "Unlisted explicit output inherited on Windows 8+\n");
         else
+        {
             ok(Report->StandardOutputMode && Report->StandardOutputWritten,
-               "Default Windows 8+ output is unusable\n");
+               "Moved output is unusable (%lu)\n", Explicit);
+            ok(Report->StandardInputMode, "Moved input is unusable (%lu)\n", Explicit);
+            Character = 0;
+            ReadConsoleOutputCharacterW(Moved[1], &Character, 1, Origin, &Read);
+            ok(Read == 1 && Character == L'H', "Output went to the wrong buffer (%lu): %x\n", Explicit, Character);
+        }
     }
     Report->WriteStandardOutput = FALSE;
     for (i = 0; i < 3; ++i) SetStdHandle(STD_INPUT_HANDLE - i, Saved[i]);
@@ -590,10 +601,8 @@ START_TEST(HandleList)
     GetVersionExW(&Version);
     IsReactOS = is_reactos();
     /* Windows 8+ filters console handles with the explicit list and gives the child fresh
-     * default standard handles. ReactOS keeps the Windows 7 behavior at every reported
-     * version: it inherits console handles separately from the list, so a child's
-     * standard handles stay usable. Filtering them without the fresh-default-handle half
-     * leaves a child with a list unable to use the console, so it is not done. */
+     * default standard handles. ReactOS filters unlisted console handles as well and gives
+     * the child its standard handles under new values, so they stay usable. */
     IsWin8 = !IsReactOS && (Version.dwMajorVersion > 6 ||
                             (Version.dwMajorVersion == 6 && Version.dwMinorVersion >= 2));
     GetModuleFileNameW(NULL, Image, _countof(Image));
