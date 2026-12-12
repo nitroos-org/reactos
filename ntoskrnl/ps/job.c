@@ -25,6 +25,11 @@ POBJECT_TYPE PsJobType = NULL;
 LIST_ENTRY PsJobListHead;
 static FAST_MUTEX PsJobListLock;
 
+/* Serialises every change that can give a chain of jobs a job with UI limits (see
+   PspJobHasUILimits): setting UI limits on a job and nesting a process in a job. Taken
+   before any job lock. */
+static ERESOURCE PspJobUILimitsLock;
+
 BOOLEAN PspUseJobSchedulingClasses;
 
 CHAR PspJobSchedulingClasses[PSP_JOB_SCHEDULING_CLASSES] =
@@ -142,6 +147,28 @@ PspInitializeJobStructures(VOID)
 {
     InitializeListHead(&PsJobListHead);
     ExInitializeFastMutex(&PsJobListLock);
+    ExInitializeResourceLite(&PspJobUILimitsLock);
+}
+
+/*!
+ * Whether a job counts as a job with UI limits for the rule that only one job of a
+ * chain has them.
+ *
+ * @remarks
+ *     Measured on Windows 10 22H2: a job whose UI limits were set and cleared again
+ *     still counts, both for nesting and for setting UI limits on a job above or below
+ *     it. Such a job keeps its state in win32k until it goes (PSP_JOB_WIN32_STATE), so
+ *     once this is TRUE for a job it stays TRUE. It only becomes TRUE under
+ *     PspJobUILimitsLock.
+ */
+static
+BOOLEAN
+PspJobHasUILimits(
+    _In_ PEJOB Job
+)
+{
+    return (*(volatile ULONG *)&Job->UIRestrictionsClass != 0) ||
+           FlagOn(*(volatile ULONG *)&Job->JobFlags, PSP_JOB_WIN32_STATE);
 }
 
 /*!
@@ -812,6 +839,10 @@ Exit:
  * @param[in] Target
  *     Pointer to the job the process becomes a direct member of.
  *
+ * @param[out] Terminate
+ *     Set to TRUE if the process was moved into Target but win32k could not be
+ *     told about the UI limits of Target: the caller must end the process.
+ *
  * @returns
  *     STATUS_SUCCESS if the process is in Target afterwards (including when it
  *     already was in it or in one of its ancestors, which Windows accepts),
@@ -830,17 +861,23 @@ Exit:
  *     Locks are taken parent first, then child, like everywhere else. When
  *     the jobs are not yet related there is no such order, and the second
  *     lock is only tried (see the loop below).
+ *
+ *     The caller holds PspJobUILimitsLock.
  */
 static
 NTSTATUS
 PspNestProcessInJob(
     _In_ PEPROCESS Process,
-    _In_ PEJOB Target
+    _In_ PEJOB Target,
+    _Out_ PBOOLEAN Terminate
 )
 {
-    PEJOB Leaf, Walk, Parent;
+    PEJOB Leaf, Walk, Parent, UIJob;
     NTSTATUS Status = STATUS_SUCCESS;
-    BOOLEAN Attach = FALSE, Moved = FALSE;
+    NTSTATUS CalloutStatus = STATUS_SUCCESS;
+    BOOLEAN Attach = FALSE, Moved = FALSE, ChainHasUILimits;
+
+    *Terminate = FALSE;
 
     if (!ExAcquireRundownProtection(&Process->RundownProtect))
     {
@@ -941,26 +978,34 @@ PspNestProcessInJob(
         goto Exit;
     }
 
-    /* Jobs nest only if neither sets UI limits, and a process that is already
-       in a job cannot join one that has them (MSDN: Nested Jobs;
-       AssignProcessToJobObject). The UI limits of a job are only changed under
-       its own lock; those of the jobs above Leaf are read unlocked, which is
-       enough to refuse: a process under UI limits stays under them. */
-    if (Target->UIRestrictionsClass != 0)
+    /* Only one job of a chain may set UI limits. Measured on Windows Server 2022 and
+       Windows 10 22H2: a process whose jobs set UI limits cannot join a job that sets them
+       too (ERROR_NOT_SUPPORTED), but it may join a job without them, and a process whose
+       jobs set none may join a job that sets them (a sandbox broker that runs in a job
+       puts each of its children in a job with UI limits). win32k enforces the limits of
+       every job of the chain, so either way the process stays under all of them. A job
+       whose UI limits were set and cleared again still counts (measured on Windows 10
+       22H2, both ways round, see PspJobHasUILimits). The
+       caller holds PspJobUILimitsLock, so no job of the chain and not Target can become
+       a job with UI limits meanwhile, and none ever stops being one. */
+    ChainHasUILimits = FALSE;
+    for (Walk = Leaf; Walk != NULL; Walk = Walk->ParentJob)
     {
-        /* Windows Server 2022 answers ERROR_NOT_SUPPORTED (50) here, not ERROR_ACCESS_DENIED
-           (a process of a job with UI limits joining a second job with UI limits, measured) */
+        if (PspJobHasUILimits(Walk))
+        {
+            ChainHasUILimits = TRUE;
+            break;
+        }
+    }
+    if (ChainHasUILimits && PspJobHasUILimits(Target))
+    {
         Status = STATUS_NOT_SUPPORTED;
         goto Exit;
     }
-    for (Walk = Leaf; Walk != NULL; Walk = Walk->ParentJob)
-    {
-        if (Walk->UIRestrictionsClass != 0)
-        {
-            Status = STATUS_ACCESS_DENIED;
-            goto Exit;
-        }
-    }
+
+    /* Target is then the only job of the chain whose UI limits may be in force. Otherwise
+       the innermost job with UI limits stays the one win32k has the process in. */
+    UIJob = (Target->UIRestrictionsClass != 0) ? Target : NULL;
 
     if (Target->ParentJob == Leaf)
     {
@@ -1024,7 +1069,15 @@ PspNestProcessInJob(
                                       FALSE);
     }
 
-    /* Neither job has UI limits (checked above), so win32k has nothing to learn */
+    /* Target is the first job of the chain with UI limits: hand the process to win32k, as
+       for a process put in its first job. One that has not connected to win32k yet is
+       picked up when it does. */
+    if (UIJob != NULL && Process->Win32Process != NULL)
+    {
+        CalloutStatus = PspInvokeW32JobCallout(UIJob,
+                                               PsW32JobCalloutAddProcess,
+                                               Process->Win32Process);
+    }
 
 Exit:
     ExReleaseResourceAndLeaveCriticalRegion(&Target->JobLock);
@@ -1035,6 +1088,18 @@ Exit:
     {
         /* Leaf stays referenced by Target's reference on its parent */
         ObDereferenceObject(Leaf);
+    }
+
+    /* The process is in Target, but win32k will not be enforcing its UI limits, so the
+       process must not run at all (as for a process put in its first job). The caller
+       ends it once it dropped PspJobUILimitsLock: the process may be the current one. */
+    if (!NT_SUCCESS(CalloutStatus))
+    {
+        DPRINT1("Failed to apply the UI restrictions of job %p to process %p: 0x%lx\n",
+                Target, Process, CalloutStatus);
+
+        *Terminate = TRUE;
+        Status = CalloutStatus;
     }
 
     return Status;
@@ -1070,7 +1135,18 @@ PspAssignProcessToJob(
     {
         if (Process->Job != NULL)
         {
-            Status = PspNestProcessInJob(Process, Job);
+            BOOLEAN Terminate;
+
+            /* Nesting may give the process's chain a job with UI limits */
+            ExEnterCriticalRegionAndAcquireResourceExclusive(&PspJobUILimitsLock);
+            Status = PspNestProcessInJob(Process, Job, &Terminate);
+            ExReleaseResourceAndLeaveCriticalRegion(&PspJobUILimitsLock);
+
+            if (Terminate)
+            {
+                (VOID)PsTerminateProcess(Process, Status);
+                return Status;
+            }
         }
         else
         {
@@ -2422,6 +2498,62 @@ PspInvokeW32JobCallout(
     return Status;
 }
 
+/*
+ * Whether a job below Job (at any depth) has UI limits (PspJobHasUILimits). The caller
+ * holds PspJobUILimitsLock, and Job's lock, so no child can be attached to Job itself
+ * meanwhile.
+ *
+ * The tree is walked without recursion, going back up through ParentJob (which never
+ * changes once set), so the stack it takes does not depend on how deep user mode nests
+ * jobs. Every job on the way down from Job is referenced, and the reference is handed
+ * to PspGetNextChildJob again on the way up.
+ */
+static
+BOOLEAN
+PspJobBelowHasUILimits(
+    _In_ PEJOB Job
+)
+{
+    PEJOB Walk = Job, Child = NULL, Parent;
+
+    for (;;)
+    {
+        /* Releases the reference on the previous child */
+        Child = PspGetNextChildJob(Walk, Child);
+        if (Child == NULL)
+        {
+            /* Walk is done: go on with its next sibling */
+            if (Walk == Job)
+            {
+                return FALSE;
+            }
+            Child = Walk;
+            Walk = Walk->ParentJob;
+            continue;
+        }
+
+        if (PspJobHasUILimits(Child))
+        {
+            break;
+        }
+
+        /* Down into Child, which keeps its reference */
+        Walk = Child;
+        Child = NULL;
+    }
+
+    /* Drop Child and the references taken on the way down */
+    ObDereferenceObject(Child);
+    while (Walk != Job)
+    {
+        Parent = Walk->ParentJob;
+        ObDereferenceObject(Walk);
+        Walk = Parent;
+    }
+
+    return TRUE;
+}
+
 /*!
  * Applies a new basic UI restrictions class to a job object.
  *
@@ -2434,11 +2566,18 @@ PspInvokeW32JobCallout(
  * @returns
  *     STATUS_SUCCESS if the restrictions were applied.
  *     STATUS_INVALID_PARAMETER if unknown restriction flags were given.
+ *     STATUS_NOT_SUPPORTED if a job above or below Job has UI limits.
  *     An appropriate NTSTATUS error code otherwise.
  *
  * @remarks
  *     The restrictions are only stored once win32k has accepted them, as it
  *     may fail to allocate the per-job state it needs to enforce them.
+ *
+ *     Only one job of a chain has UI limits (see PspNestProcessInJob). Measured
+ *     on Windows 10 22H2: setting them on a job when a job above it or below it
+ *     has them fails with ERROR_NOT_SUPPORTED, also when they were set there and
+ *     cleared again (PspJobHasUILimits); changing or clearing those of the job
+ *     that has them succeeds.
  */
 static
 NTSTATUS
@@ -2455,7 +2594,40 @@ PspSetJobUIRestrictions(
         return STATUS_INVALID_PARAMETER;
     }
 
+    /* Setting UI limits may make Job a job with UI limits: no other job of its chain
+       may become one meanwhile (two threads setting them on a job and on one below it
+       would each find the other without them) */
+    if (UIRestrictionsClass != 0)
+    {
+        ExEnterCriticalRegionAndAcquireResourceExclusive(&PspJobUILimitsLock);
+    }
+
     ExEnterCriticalRegionAndAcquireResourceExclusive(&Job->JobLock);
+
+    if (UIRestrictionsClass != 0)
+    {
+        PEJOB Walk;
+
+        /* ParentJob never changes once set */
+        for (Walk = Job->ParentJob; Walk != NULL; Walk = Walk->ParentJob)
+        {
+            if (PspJobHasUILimits(Walk))
+            {
+                Status = STATUS_NOT_SUPPORTED;
+                break;
+            }
+        }
+        if (NT_SUCCESS(Status) && PspJobBelowHasUILimits(Job))
+        {
+            Status = STATUS_NOT_SUPPORTED;
+        }
+        if (!NT_SUCCESS(Status))
+        {
+            ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+            ExReleaseResourceAndLeaveCriticalRegion(&PspJobUILimitsLock);
+            return Status;
+        }
+    }
 
     /* Only bother win32k if something actually changes */
     if (Job->UIRestrictionsClass != UIRestrictionsClass)
@@ -2474,6 +2646,11 @@ PspSetJobUIRestrictions(
     }
 
     ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+
+    if (UIRestrictionsClass != 0)
+    {
+        ExReleaseResourceAndLeaveCriticalRegion(&PspJobUILimitsLock);
+    }
 
     return Status;
 }
