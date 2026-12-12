@@ -248,16 +248,12 @@ BasepCreateFile(LPCWSTR lpFileName,
 
    if(dwFlagsAndAttributes & FILE_FLAG_BACKUP_SEMANTICS)
    {
-      if(dwDesiredAccess & GENERIC_ALL)
-         Flags |= FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REMOTE_INSTANCE;
-      else
-      {
-         if(dwDesiredAccess & GENERIC_READ)
-            Flags |= FILE_OPEN_FOR_BACKUP_INTENT;
+      /* the flag alone gives backup intent, whatever access is asked (measured: with SeBackupPrivilege enabled a directory
+         whose DACL grants the caller nothing opens for READ_CONTROL only) */
+      Flags |= FILE_OPEN_FOR_BACKUP_INTENT;
 
-         if(dwDesiredAccess & GENERIC_WRITE)
-            Flags |= FILE_OPEN_REMOTE_INSTANCE;
-      }
+      if(dwDesiredAccess & (GENERIC_ALL | GENERIC_WRITE))
+         Flags |= FILE_OPEN_REMOTE_INSTANCE;
    }
    else
       Flags |= FILE_NON_DIRECTORY_FILE;

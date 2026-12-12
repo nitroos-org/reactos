@@ -91,6 +91,7 @@ extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
 extern void func_CreateEventMutexEx(void);
 extern void func_CreateFile2(void);
+extern void func_CreateFileBackupIntent(void);
 extern void func_CreateFileDirectory(void);
 extern void func_CreateRemoteThreadEx(void);
 extern void func_CreateThreadFromUserThread(void);
@@ -447,6 +448,7 @@ const struct test winetest_testlist[] =
     { "CopyFile2Identity",           func_CopyFile2Identity },
     { "CreateEventMutexEx",          func_CreateEventMutexEx },
     { "CreateFile2",                 func_CreateFile2 },
+    { "CreateFileBackupIntent",      func_CreateFileBackupIntent },
     { "CreateFileDirectory",         func_CreateFileDirectory },
     { "CreateRemoteThreadEx",        func_CreateRemoteThreadEx },
     { "CreateThreadFromUserThread",  func_CreateThreadFromUserThread },
