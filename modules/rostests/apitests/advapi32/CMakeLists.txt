@@ -77,6 +77,7 @@ list(APPEND SOURCE
     CryptSimd.c
     HKEY_CLASSES_ROOT.c
     GetUserNameImpersonated.c
+    ImpersonateRestrictedToken.c
     IsTextUnicode.c
     LockServiceDatabase.c
     InheritedAceFlags.c

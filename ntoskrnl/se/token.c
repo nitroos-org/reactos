@@ -3195,14 +3195,19 @@ SeTokenCanImpersonate(
         }
 
         /*
-         * Make sure the tokens haven't diverged in terms of restrictions
-         * that is one token is restricted but the other one isn't. If that
-         * would have been the case then the server would have impersonated
-         * a less restricted client thus potentially triggering an elevation,
-         * which is not what we want.
+         * A restricted server must not impersonate a client that is not
+         * restricted: that would be a way out of its restrictions. A process
+         * that is not restricted may impersonate a restricted token of the
+         * same user, which is how a sandboxed child gets its initial token set
+         * before it runs. That token may grant more than the process token
+         * (a filtered token with deny-only groups and no privileges): having a
+         * handle to it with TOKEN_IMPERSONATE is what allows that, as for a
+         * token that is not restricted. Measured on Windows 10 22H2: both are
+         * impersonated at the impersonation level, also when the token enables
+         * Administrators or a privilege the process token lacks.
          */
-        if (SeTokenIsRestricted(ProcessToken) !=
-            SeTokenIsRestricted(TokenToImpersonate))
+        if (SeTokenIsRestricted(ProcessToken) &&
+            !SeTokenIsRestricted(TokenToImpersonate))
         {
             DPRINT1("Attempting to impersonate a less restricted client token, bail out!\n");
             CanImpersonate = FALSE;
