@@ -10,6 +10,7 @@
  * the machine's Root store while the test runs. A standard user is made, and logged on, for the rows that differ for it.
  */
 
+#include <virtdisk.h>
 #include <apitest.h>
 #include <winsvc.h>
 #include <sddl.h>
@@ -526,6 +527,255 @@ static HANDLE ImpersonationAt(DWORD Rid, BOOL DenyAdministrators)
     return Imp;
 }
 
+
+/* ---- sources on other volumes: a virtual CD-ROM (the drive belongs to the user who mounted it) and a FAT volume ---- */
+
+#define ISO_SECTOR 2048
+#define ISO_PT_L 18
+#define ISO_PT_M 19
+#define ISO_ROOT 20
+#define ISO_FILE 21
+#define ISO_NAME "GOOD.MSX"
+
+static void IsoPut733(BYTE *p, DWORD v)
+{
+    p[0] = (BYTE)v; p[1] = (BYTE)(v >> 8); p[2] = (BYTE)(v >> 16); p[3] = (BYTE)(v >> 24);
+    p[4] = (BYTE)(v >> 24); p[5] = (BYTE)(v >> 16); p[6] = (BYTE)(v >> 8); p[7] = (BYTE)v;
+}
+
+static void IsoPut723(BYTE *p, WORD v)
+{
+    p[0] = (BYTE)v; p[1] = (BYTE)(v >> 8); p[2] = (BYTE)(v >> 8); p[3] = (BYTE)v;
+}
+
+static DWORD IsoRecord(BYTE *p, DWORD Lba, DWORD Size, BYTE Flags, const char *Name, DWORD NameLen)
+{
+    DWORD Len = 33 + NameLen;
+
+    if (Len & 1) Len++;
+    memset(p, 0, Len);
+    p[0] = (BYTE)Len;
+    IsoPut733(p + 2, Lba);
+    IsoPut733(p + 10, Size);
+    p[18] = 126; p[19] = 1; p[20] = 1;
+    p[25] = Flags;
+    IsoPut723(p + 28, 1);
+    p[32] = (BYTE)NameLen;
+    memcpy(p + 33, Name, NameLen);
+    return Len;
+}
+
+/* an ISO 9660 level 1 image with the one file ISO_NAME holding DATA */
+static BYTE *BuildIso(const BYTE *Data, DWORD Length, DWORD *Size)
+{
+    DWORD Sectors = ISO_FILE + (Length + ISO_SECTOR - 1) / ISO_SECTOR + 2, i, Off;
+    BYTE *Iso = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Sectors * ISO_SECTOR), *Pvd, *Dir, *Pt;
+
+    if (!Iso) return NULL;
+    Pvd = Iso + 16 * ISO_SECTOR;
+    Pvd[0] = 1; memcpy(Pvd + 1, "CD001", 5); Pvd[6] = 1;
+    memset(Pvd + 8, ' ', 64);
+    memcpy(Pvd + 40, "APPXTEST", 8);
+    IsoPut733(Pvd + 80, Sectors);
+    IsoPut723(Pvd + 120, 1);
+    IsoPut723(Pvd + 124, 1);
+    IsoPut723(Pvd + 128, ISO_SECTOR);
+    IsoPut733(Pvd + 132, 10);
+    *(DWORD *)(Pvd + 140) = ISO_PT_L;
+    Pvd[148] = 0; Pvd[149] = 0; Pvd[150] = 0; Pvd[151] = ISO_PT_M;
+    IsoRecord(Pvd + 156, ISO_ROOT, ISO_SECTOR, 2, "\0", 1);
+    Pvd[156] = 34;
+    memset(Pvd + 190, ' ', 813 - 190);
+    for (i = 0; i < 4; i++) memset(Pvd + 813 + i * 17, '0', 16);
+    memcpy(Pvd + 813, "2026010100000000", 16);
+    memcpy(Pvd + 830, "2026010100000000", 16);
+    Pvd[881] = 1;
+    Iso[17 * ISO_SECTOR] = 255; memcpy(Iso + 17 * ISO_SECTOR + 1, "CD001", 5); Iso[17 * ISO_SECTOR + 6] = 1;
+    Pt = Iso + ISO_PT_L * ISO_SECTOR;
+    Pt[0] = 1; *(DWORD *)(Pt + 2) = ISO_ROOT; Pt[6] = 1; Pt[7] = 0;
+    Pt = Iso + ISO_PT_M * ISO_SECTOR;
+    Pt[0] = 1; Pt[2] = 0; Pt[3] = 0; Pt[4] = 0; Pt[5] = ISO_ROOT; Pt[6] = 0; Pt[7] = 1;
+    Dir = Iso + ISO_ROOT * ISO_SECTOR;
+    Off = IsoRecord(Dir, ISO_ROOT, ISO_SECTOR, 2, "\0", 1);
+    Off += IsoRecord(Dir + Off, ISO_ROOT, ISO_SECTOR, 2, "\1", 1);
+    IsoRecord(Dir + Off, ISO_FILE, Length, 0, ISO_NAME ";1", sizeof(ISO_NAME ";1") - 1);
+    memcpy(Iso + ISO_FILE * ISO_SECTOR, Data, Length);
+    *Size = Sectors * ISO_SECTOR;
+    return Iso;
+}
+
+/* the package PATH as an image, mounted as a virtual CD-ROM for the caller (the drive then belongs to the caller; SD, if given, is the
+ * descriptor of the drive); the drive letter, 0 if it cannot be done */
+static WCHAR MountPackage(PCWSTR Package, PSECURITY_DESCRIPTOR Sd, HANDLE *Disk, WCHAR *Image)
+{
+    static const GUID Microsoft = { 0xEC984AEC, 0xA0F9, 0x47e9, { 0x90, 0x1F, 0x71, 0x41, 0x5A, 0x66, 0x34, 0x5B } };
+    VIRTUAL_STORAGE_TYPE Type;
+    WCHAR Physical[16], Dir[MAX_PATH];
+    ULONG Bytes = sizeof(Physical);
+    DWORD Size, Read, Written;
+    BYTE *Data = NULL, *Iso;
+    HANDLE File;
+
+    *Disk = NULL;
+    File = CreateFileW(Package, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE) return 0;
+    Size = GetFileSize(File, NULL);
+    Data = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (!Data || !ReadFile(File, Data, Size, &Read, NULL) || Read != Size) { CloseHandle(File); HeapFree(GetProcessHeap(), 0, Data); return 0; }
+    CloseHandle(File);
+    Iso = BuildIso(Data, Size, &Size);
+    HeapFree(GetProcessHeap(), 0, Data);
+    if (!Iso) return 0;
+    GetTempPathW(MAX_PATH, Dir);
+    if (!GetTempFileNameW(Dir, L"axi", 0, Image)) { HeapFree(GetProcessHeap(), 0, Iso); return 0; }
+    File = CreateFileW(Image, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File == INVALID_HANDLE_VALUE || !WriteFile(File, Iso, Size, &Written, NULL) || Written != Size)
+    {
+        if (File != INVALID_HANDLE_VALUE) CloseHandle(File);
+        HeapFree(GetProcessHeap(), 0, Iso);
+        return 0;
+    }
+    CloseHandle(File);
+    HeapFree(GetProcessHeap(), 0, Iso);
+    Type.DeviceId = VIRTUAL_STORAGE_TYPE_DEVICE_ISO;
+    Type.VendorId = Microsoft;
+    if (OpenVirtualDisk(&Type, Image, VIRTUAL_DISK_ACCESS_ATTACH_RO | VIRTUAL_DISK_ACCESS_GET_INFO | VIRTUAL_DISK_ACCESS_DETACH,
+                        OPEN_VIRTUAL_DISK_FLAG_NONE, NULL, Disk) != ERROR_SUCCESS)
+        return 0;
+    if (AttachVirtualDisk(*Disk, Sd, ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY | ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME, 0, NULL, NULL) != ERROR_SUCCESS ||
+        GetVirtualDiskPhysicalPath(*Disk, &Bytes, Physical) != ERROR_SUCCESS)
+    {
+        CloseHandle(*Disk);
+        *Disk = NULL;
+        return 0;
+    }
+    return Physical[4];
+}
+
+static void UnmountPackage(HANDLE Disk, PCWSTR Image)
+{
+    if (Disk)
+    {
+        DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+        CloseHandle(Disk);
+    }
+    DeleteFileW(Image);
+}
+
+/* the first fixed or removable volume with a FAT file system, 0 if the machine has none */
+static WCHAR FatDrive(void)
+{
+    DWORD Drives = GetLogicalDrives(), i;
+
+    for (i = 2; i < 26; i++)
+    {
+        WCHAR Root[4] = { (WCHAR)(L'A' + i), L':', L'\\', 0 }, Fs[32];
+        UINT Type;
+
+        if (!(Drives & (1 << i))) continue;
+        Type = GetDriveTypeW(Root);
+        if ((Type == DRIVE_FIXED || Type == DRIVE_REMOVABLE) && GetVolumeInformationW(Root, NULL, 0, NULL, NULL, NULL, Fs, _countof(Fs)) && !_wcsnicmp(Fs, L"FAT", 3))
+            return Root[0];
+    }
+    return 0;
+}
+
+/* a junction: DIR (empty, existing) becomes a mount point that leads to TARGET (an NT path) */
+static BOOL MakeJunction(PCWSTR Dir, PCWSTR Target)
+{
+    struct
+    {
+        DWORD Tag;
+        WORD DataLength, Reserved, SubstituteOffset, SubstituteLength, PrintOffset, PrintLength;
+        WCHAR Path[MAX_PATH];
+    } Reparse;
+    HANDLE Handle = CreateFileW(Dir, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    WORD Length = (WORD)(wcslen(Target) * sizeof(WCHAR));
+    DWORD Bytes;
+    BOOL Done;
+
+    if (Handle == INVALID_HANDLE_VALUE) return FALSE;
+    memset(&Reparse, 0, sizeof(Reparse));
+    Reparse.Tag = 0xA0000003;           /* IO_REPARSE_TAG_MOUNT_POINT */
+    Reparse.SubstituteLength = Length;
+    memcpy(Reparse.Path, Target, Length);
+    Reparse.PrintOffset = Length + sizeof(WCHAR);
+    Reparse.DataLength = 8 + Length + 2 * sizeof(WCHAR);
+    Done = DeviceIoControl(Handle, 0x900A4 /* FSCTL_SET_REPARSE_POINT */, &Reparse, 8 + Reparse.DataLength, NULL, 0, &Bytes, NULL);
+    CloseHandle(Handle);
+    return Done;
+}
+
+/* a pipe server that records what it was given: the impersonation level of the client that opened it (-1: nobody came or no impersonation) */
+struct pipe_spy
+{
+    HANDLE pipe, stop, thread;
+    LONG level;
+    BOOL connected;
+};
+
+static DWORD WINAPI PipeSpy(void *Context)
+{
+    struct pipe_spy *Spy = Context;
+    OVERLAPPED Ov;
+    HANDLE Wait[2];
+    DWORD Got;
+
+    memset(&Ov, 0, sizeof(Ov));
+    Ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ConnectNamedPipe(Spy->pipe, &Ov) && GetLastError() == ERROR_IO_PENDING)
+    {
+        Wait[0] = Ov.hEvent;
+        Wait[1] = Spy->stop;
+        if (WaitForMultipleObjects(2, Wait, FALSE, INFINITE) != WAIT_OBJECT_0)
+        {
+            CancelIo(Spy->pipe);
+            CloseHandle(Ov.hEvent);
+            return 0;
+        }
+        GetOverlappedResult(Spy->pipe, &Ov, &Got, FALSE);
+        Spy->connected = TRUE;
+    }
+    else Spy->connected = GetLastError() == ERROR_PIPE_CONNECTED;
+    if (Spy->connected && ImpersonateNamedPipeClient(Spy->pipe))
+    {
+        HANDLE Token = NULL;
+        SECURITY_IMPERSONATION_LEVEL Level;
+        DWORD Length;
+
+        if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token) &&
+            GetTokenInformation(Token, TokenImpersonationLevel, &Level, sizeof(Level), &Length))
+            Spy->level = (LONG)Level;
+        if (Token) CloseHandle(Token);
+        RevertToSelf();
+    }
+    if (Spy->connected) DisconnectNamedPipe(Spy->pipe);
+    CloseHandle(Ov.hEvent);
+    return 0;
+}
+
+static BOOL SpyStart(struct pipe_spy *Spy, PCWSTR Name)
+{
+    DWORD Id;
+
+    memset(Spy, 0, sizeof(*Spy));
+    Spy->level = -1;
+    Spy->pipe = CreateNamedPipeW(Name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, NULL);
+    if (Spy->pipe == INVALID_HANDLE_VALUE) return FALSE;
+    Spy->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Spy->thread = CreateThread(NULL, 0, PipeSpy, Spy, 0, &Id);
+    return Spy->thread != NULL;
+}
+
+static void SpyStop(struct pipe_spy *Spy)
+{
+    SetEvent(Spy->stop);
+    WaitForSingleObject(Spy->thread, 5000);
+    CloseHandle(Spy->thread);
+    CloseHandle(Spy->stop);
+    CloseHandle(Spy->pipe);
+}
+
 START_TEST(AppxStage)
 {
     HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
@@ -687,6 +937,138 @@ START_TEST(AppxStage)
         CloseHandle(Held);
         Run(NULL, APPXSVC_OP_ADD, Path, &R);
         ExpectAdded("the same file after the caller let go", NULL, &R);
+    }
+
+
+    /* The source on another volume. The SYSTEM open skips the descriptor of the volume device, so the service checks the caller against it
+     * too (kopus18 msix-5 M2): a drive that a virtual CD-ROM mounted for one user is not a source for another user; a drive that grants
+     * access, an ordinary volume and a FAT volume are sources for everybody who can read the file (M3, VERIFY ON ORACLE for Windows). */
+    {
+        HANDLE Disk = NULL;
+        WCHAR Image[MAX_PATH], Drive, Source[MAX_PATH];
+        PSECURITY_DESCRIPTOR Everybody = NULL;
+
+        ok(make_package(L"iso.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+        Drive = MountPackage(Path, NULL, &Disk, Image);
+        if (!Drive) skip("cannot mount an image as a virtual CD-ROM: %lu\n", GetLastError());
+        else
+        {
+            _snwprintf(Source, MAX_PATH, L"%c:\\%hs", Drive, ISO_NAME);
+            Run(NULL, APPXSVC_OP_ADD, Source, &R);
+            ExpectAdded("a package on a mounted ISO (the user who mounted it)", NULL, &R);
+            if (StdToken)
+            {
+                Run(StdToken, APPXSVC_OP_ADD, Source, &R);
+                Expect("a package on another user's mounted ISO", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HR_ACCESS_DENIED);
+            }
+            UnmountPackage(Disk, Image);
+        }
+        if (Drive && StdToken &&
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;FA;;;WD)", SDDL_REVISION_1, &Everybody, NULL))
+        {
+            Drive = MountPackage(Path, Everybody, &Disk, Image);
+            if (Drive)
+            {
+                _snwprintf(Source, MAX_PATH, L"%c:\\%hs", Drive, ISO_NAME);
+                Run(StdToken, APPXSVC_OP_ADD, Source, &R);
+                ExpectAdded("a package on a mounted ISO whose drive grants access (standard user)", StdToken, &R);
+                UnmountPackage(Disk, Image);
+            }
+            else skip("cannot mount the second image: %lu\n", GetLastError());
+            LocalFree(Everybody);
+        }
+        Drive = FatDrive();
+        if (!Drive) skip("no FAT volume on this machine\n");
+        else
+        {
+            ok(make_package(L"fat.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+            _snwprintf(Source, MAX_PATH, L"%c:\\appxstage-fat.msix", Drive);
+            ok(CopyFileW(Path, Source, FALSE), "copy to %ls: %lu\n", Source, GetLastError());
+            Run(NULL, APPXSVC_OP_ADD, Source, &R);
+            ExpectAdded("a package on a FAT volume (administrator)", NULL, &R);
+            if (StdToken)
+            {
+                Run(StdToken, APPXSVC_OP_ADD, Source, &R);
+                ExpectAdded("a package on a FAT volume (standard user)", StdToken, &R);
+            }
+            DeleteFileW(Source);
+        }
+    }
+    {
+        /* a junction under the caller's directory that leads to \Device\NamedPipe, and a pipe server of the caller's behind it: the open the
+         * service makes as SYSTEM must give that server no identity above anonymous (kopus18 msix-5 M1), and the deploy is refused */
+        WCHAR Junction[MAX_PATH], Source[MAX_PATH];
+        struct pipe_spy Spy;
+
+        _snwprintf(Junction, MAX_PATH, L"%ls\\junction", g_dir);
+        _snwprintf(Source, MAX_PATH, L"%ls\\appxjunction", Junction);
+        if (!CreateDirectoryW(Junction, NULL) || !MakeJunction(Junction, L"\\Device\\NamedPipe"))
+            skip("no junction: %lu\n", GetLastError());
+        else if (!SpyStart(&Spy, L"\\\\.\\pipe\\appxjunction"))
+            skip("no pipe: %lu\n", GetLastError());
+        else
+        {
+            Run(NULL, APPXSVC_OP_ADD, Source, &R);
+            Expect("a junction to the pipe device", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_INVALID_REPARSE_DATA));
+            SpyStop(&Spy);
+            trace("junction to \\Device\\NamedPipe: the pipe server was %s, impersonation level %ld\n", Spy.connected ? "opened" : "not opened", Spy.level);
+            ok(Spy.level <= (LONG)SecurityAnonymous, "the pipe server behind a junction got impersonation level %ld (anonymous is %d)\n", Spy.level, SecurityAnonymous);
+        }
+        RemoveDirectoryW(Junction);
+    }
+
+
+    {
+        /* a process that squats the service's endpoint before the service runs sees the client connect: it must see no more than the
+         * identification level, so it cannot act as the caller. The binding is built as the client DLL builds its own (bind_service in
+         * appxdeploymentclient/deploy.c: RPC_C_IMP_LEVEL_IDENTIFY, static identity tracking); the client itself cannot be used here, it starts
+         * the service before it binds */
+        struct pipe_spy Spy;
+        RPC_WSTR String = NULL;
+        RPC_BINDING_HANDLE Binding = NULL;
+        RPC_SECURITY_QOS Qos;
+        APPXSVC_REQUEST Request = { APPXSVC_OP_ADD, 0, (WCHAR *)L"C:\\x.msix" };
+        GUID Id;
+        DWORD Extended = 0, Error = 0;
+
+        ControlService(Service, SERVICE_CONTROL_STOP, &ServiceStatus);
+        for (i = 0; i < 100; i++)
+        {
+            if (QueryServiceStatus(Service, &ServiceStatus) && ServiceStatus.dwCurrentState == SERVICE_STOPPED) break;
+            Sleep(100);
+        }
+        if (!SpyStart(&Spy, L"\\\\.\\pipe\\lrpc\\appxsvc")) skip("cannot squat the endpoint: %lu\n", GetLastError());
+        else
+        {
+            if (RpcStringBindingComposeW(NULL, (RPC_WSTR)L"ncalrpc", NULL, (RPC_WSTR)L"appxsvc", NULL, &String) == RPC_S_OK &&
+                RpcBindingFromStringBindingW(String, &Binding) == RPC_S_OK)
+            {
+                memset(&Qos, 0, sizeof(Qos));
+                Qos.Version = RPC_C_SECURITY_QOS_VERSION;
+                Qos.Capabilities = RPC_C_QOS_CAPABILITIES_DEFAULT;
+                Qos.IdentityTracking = RPC_C_QOS_IDENTITY_STATIC;
+                Qos.ImpersonationType = RPC_C_IMP_LEVEL_IDENTIFY;
+                if (RpcBindingSetAuthInfoExW(Binding, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_AUTHN_WINNT, NULL, 0, &Qos) == RPC_S_OK)
+                {
+                    RpcTryExcept
+                    {
+                        Error = AppxBegin(Binding, &Request, &Id, &Extended);
+                    }
+                    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+                    {
+                        Error = RpcExceptionCode();
+                    }
+                    RpcEndExcept
+                }
+                RpcBindingFree(&Binding);
+            }
+            if (String) RpcStringFreeW(&String);
+            SpyStop(&Spy);
+            trace("squatting endpoint: the client %s, impersonation level %ld, its call returned %lu\n", Spy.connected ? "connected" : "did not connect", Spy.level, Error);
+            ok(Spy.connected, "the client never reached the squatting server\n");
+            ok(Spy.level <= (LONG)SecurityIdentification, "a squatting server got impersonation level %ld (identification is %d)\n", Spy.level, SecurityIdentification);
+        }
+        ok(StartIt(Service), "the service did not start again: %lu\n", GetLastError());
     }
 
     /* the signature: unsigned, a root nobody trusts, a certificate that is no code signing certificate */
