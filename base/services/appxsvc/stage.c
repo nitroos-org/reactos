@@ -488,6 +488,16 @@ static BOOL in_trusted_people(PCCERT_CONTEXT cert)
     return found != NULL;
 }
 
+/* WinVerifyTrust gives one status: the override of the untrusted root must not hide another error of the chain (expired, revoked, a bad
+ * signature on an intermediate). The chain's own error bits may be the untrusted root and a partial chain only, and the signer's
+ * certificate must be valid in time now (review msix-10 M1). No chain context: no override. */
+static BOOL chain_only_untrusted(CRYPT_PROVIDER_SGNR *signer)
+{
+    if (!signer->pChainContext) return FALSE;
+    if (signer->pChainContext->TrustStatus.dwErrorStatus & ~(DWORD)(CERT_TRUST_IS_UNTRUSTED_ROOT | CERT_TRUST_IS_PARTIAL_CHAIN)) return FALSE;
+    return CertVerifyTimeValidity(NULL, signer->pasCertChain[0].pCert->pCertInfo) == 0;
+}
+
 static DWORD verify_signature(struct stage *s, DWORD *extended)
 {
     CRYPT_PROVIDER_DATA *provider;
@@ -513,7 +523,7 @@ static DWORD verify_signature(struct stage *s, DWORD *extended)
     signer = provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : NULL;
     /* a signer that is itself in the machine's Trusted People store needs no trusted root (measured P00g) */
     if (status == (LONG)CERT_E_UNTRUSTEDROOT && signer && signer->csCertChain && signer->pasCertChain[0].pCert &&
-        in_trusted_people(signer->pasCertChain[0].pCert))
+        in_trusted_people(signer->pasCertChain[0].pCert) && chain_only_untrusted(signer))
         status = 0;
     if (status != 0)
     {
