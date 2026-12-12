@@ -346,7 +346,7 @@ START_TEST(AppxService)
             CloseHandle(Restricted);
         }
         /* the port: a Low-integrity token cannot open the endpoint for writing, a Medium one can, and the descriptor is the one the service set
-         * (kopus18 msix-5, 3) */
+         * (security review, section 3) */
         {
             SID_IDENTIFIER_AUTHORITY LabelAuth = { SECURITY_MANDATORY_LABEL_AUTHORITY };
             PSID LowSid2;
@@ -447,7 +447,7 @@ START_TEST(AppxService)
                 ok(Error == ERROR_SUCCESS, "stage by the same caller: %lu\n", Error);
                 if (!Error) Wait(&Id, 20000, &Op);
                 /* a caller that is no administrator cannot add a server instance to the service's endpoint: clients that connect
-                 * to the name could otherwise reach that instance instead of the service (kopus18 landing-13 R1) */
+                 * to the name could otherwise reach that instance instead of the service */
                 {
                     HANDLE Rogue = CreateNamedPipeW(L"\\\\.\\pipe\\lrpc\\appxsvc", PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
                                                     PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, NULL);
@@ -483,6 +483,60 @@ START_TEST(AppxService)
             if (Ids[i].Data1) Wait(&Ids[i], 20000, &Op);
     }
 
+    /* the machine part of the per-logon function runs under the lock of the operations: while a Stage waits for a source file the
+     * caller holds open exclusively (the service retries the open for some seconds), AppxLogon waits for it */
+    {
+        WCHAR Dir[MAX_PATH], Path[MAX_PATH];
+        HANDLE Held;
+        DWORD Written, Start, Took = 0, LogonError = 0xB1D00001;
+        static const BYTE Junk[16] = { 'P', 'K', 3, 4 };
+
+        GetTempPathW(_countof(Dir), Dir);
+        GetTempFileNameW(Dir, L"axl", 0, Path);
+        Held = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        ok(Held != INVALID_HANDLE_VALUE, "the held file: %lu\n", GetLastError());
+        if (Held != INVALID_HANDLE_VALUE)
+        {
+            WriteFile(Held, Junk, sizeof(Junk), &Written, NULL);
+            Error = Begin(APPXSVC_OP_STAGE, Path, &Id, &Extended);
+            ok(Error == ERROR_SUCCESS, "stage of the held file: %lu\n", Error);
+            if (!Error)
+            {
+                for (i = 0; i < 50; i++)
+                {
+                    if (Wait(&Id, 0, &Op) == ERROR_SUCCESS && Op.State == APPXSVC_STATE_PROCESSING) break;
+                    Sleep(20);
+                }
+                ok(Op.State == APPXSVC_STATE_PROCESSING, "the stage is not running (state %lu)\n", Op.State);
+                {
+                    handle_t Binding = Bind();
+
+                    Start = GetTickCount();
+                    if (Binding)
+                    {
+                        RpcTryExcept
+                        {
+                            LogonError = AppxLogon(Binding);
+                        }
+                        RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+                        {
+                            LogonError = RpcExceptionCode();
+                        }
+                        RpcEndExcept
+                        RpcBindingFree(&Binding);
+                    }
+                    Took = GetTickCount() - Start;
+                }
+                Wait(&Id, 30000, &Op);
+                ok(LogonError == ERROR_SUCCESS, "AppxLogon: %lu\n", LogonError);
+                ok(Took >= 1500, "AppxLogon did not wait for the running operation (%lu ms)\n", Took);
+                trace("AppxLogon took %lu ms behind the stage (ended in state %lu, error %lu)\n", Took, Op.State, Op.ErrorCode);
+            }
+            CloseHandle(Held);
+        }
+        DeleteFileW(Path);
+    }
+
     /* the service stops when asked */
     ok(ControlService(Service, SERVICE_CONTROL_STOP, &Status) || GetLastError() == ERROR_SERVICE_NOT_ACTIVE, "stop: %lu\n", GetLastError());
     for (i = 0; i < 300; i++)
@@ -491,6 +545,47 @@ START_TEST(AppxService)
         Sleep(100);
     }
     ok(Status.dwCurrentState == SERVICE_STOPPED, "the service state is %lu\n", Status.dwCurrentState);
+
+    /* a name another process made while the service was stopped: the service does not run on it, and the client gives up instead of
+     * talking to that process */
+    {
+        HANDLE Squat = CreateNamedPipeW(L"\\\\.\\pipe\\lrpc\\appxsvc", PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                                        PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, NULL);
+
+        ok(Squat != INVALID_HANDLE_VALUE, "the squatting pipe: %lu\n", GetLastError());
+        if (Squat != INVALID_HANDLE_VALUE)
+        {
+            HMODULE Client = LoadLibraryW(L"appxdeploymentclient.dll");
+            DWORD (WINAPI *Logon)(void) = Client ? (DWORD (WINAPI *)(void))GetProcAddress(Client, "AppxLogonSync") : NULL;
+
+            ok(StartServiceW(Service, 0, NULL), "start under the squatter: %lu\n", GetLastError());
+            for (i = 0; i < 300; i++)
+            {
+                if (QueryServiceStatus(Service, &Status) && Status.dwCurrentState == SERVICE_STOPPED) break;
+                Sleep(100);
+            }
+            ok(Status.dwCurrentState == SERVICE_STOPPED && Status.dwWin32ExitCode == RPC_S_DUPLICATE_ENDPOINT,
+               "the service under a squatted name: state %lu, exit code %lu\n", Status.dwCurrentState, Status.dwWin32ExitCode);
+            ok(Logon != NULL, "AppxLogonSync: %lu\n", GetLastError());
+            if (Logon)
+            {
+                DWORD Result = Logon();
+
+                ok(Result != ERROR_SUCCESS, "the client took the squatted name\n");
+                trace("AppxLogonSync under a squatted name: %lu\n", Result);
+            }
+            if (Client) FreeLibrary(Client);
+            CloseHandle(Squat);
+            /* the name is free again: the service runs */
+            ok(StartIt(Service), "the service after the squatter left\n");
+            ControlService(Service, SERVICE_CONTROL_STOP, &Status);
+            for (i = 0; i < 300; i++)
+            {
+                if (QueryServiceStatus(Service, &Status) && Status.dwCurrentState == SERVICE_STOPPED) break;
+                Sleep(100);
+            }
+        }
+    }
     CloseServiceHandle(Service);
     CloseServiceHandle(Manager);
 }
