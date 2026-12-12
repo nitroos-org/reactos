@@ -19,6 +19,9 @@ DWORD deploy_user_part(void);
 /* The packages of a query (APPXSVC_FIND_*): a heap array the caller frees with HeapFree; the service starts when needed */
 DWORD deploy_find(DWORD kind, const WCHAR *value, APPXSVC_PACKAGE **items, DWORD *count);
 
+/* The service's record of the calling user: is FULL_NAME registered for this user (shell32 starts only such an application) */
+DWORD deploy_user_registered(const WCHAR *full_name, BOOL *registered);
+
 /* The per-logon function: AppxLogon over RPC, then the user part (see AppxLogonSync, the export appxlogon.exe calls) */
 DWORD deploy_logon(void);
 
