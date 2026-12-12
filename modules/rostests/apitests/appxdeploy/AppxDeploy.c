@@ -239,6 +239,8 @@ static DWORD g_exe_size;
 static char g_manifest[1000];                      /* the content of AppxManifest.xml the rows write (empty: an empty file) */
 static BOOL g_manifest_verified = TRUE;        /* run_add: the service could read the signed manifest (it parses it itself) */
 static void (*g_lie)(struct appxrec_package *worker);   /* run_add: what a worker that was taken over does to its summary */
+static BOOL g_force_derive;                    /* run_add: the service derives the summary from the signed manifest also for a package without privileged parts (as the service always does)
+ */
 static BOOL g_run_admin;                       /* run_add: the caller is an elevated administrator */
 static struct appxrec_package g_pkg;
 static WCHAR g_display[300];
@@ -1438,7 +1440,7 @@ static DWORD run_add(const struct appx_env *env, DWORD kind, const WCHAR *sid, c
     in.caller_administrator = g_run_admin;
     error = appx_add_begin(env, &op, &in, &a);
     if (error) return error;
-    if (g_manifest_verified && privileged_package(&g_pkg))
+    if (g_manifest_verified && (g_force_derive || privileged_package(&g_pkg)))
     {
         struct appxpkg_manifest m;
         struct appxrec_package derived, worker;
@@ -2589,6 +2591,41 @@ static void lie_name(struct appxrec_package *w) { w->name = (WCHAR *)L"Orm5.Depl
 static void lie_service_executable(struct appxrec_package *w) { ext_of(w, APPXPKG_EXTENSION_SERVICE)->value = (WCHAR *)L"other.exe"; }
 
 /* the startup tasks of the package's record: the value is there or not */
+/* turns the stored FirewallRules of FULL into the older format (no remote ports on the line), as a record made before the service derived
+ * them looks; returns FALSE when there is no such record or line */
+static BOOL plant_old_rules(const WCHAR *full)
+{
+    WCHAR path[600], buf[1400], *bar = NULL, *r;
+    DWORD type, size = sizeof(buf) - 4, i;
+    HKEY k;
+    BOOL done = FALSE;
+
+    _snwprintf(path, _countof(path), L"%ls\\Packages\\%ls", g_store, full);
+    path[_countof(path) - 1] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &k)) return FALSE;
+    memset(buf, 0, sizeof(buf));
+    if (!RegQueryValueExW(k, L"FirewallRules", NULL, &type, (BYTE *)buf, &size) && type == REG_MULTI_SZ)
+    {
+        r = buf;
+        for (i = 0; i < 4 && r; i++) { bar = wcschr(r, L'|'); r = bar ? bar + 1 : NULL; }
+        /* r: "rmin|rmax|path" */
+        if (r)
+        {
+            WCHAR *b1 = wcschr(r, L'|'), *b2 = b1 ? wcschr(b1 + 1, L'|') : NULL;
+
+            if (b2)
+            {
+                memmove(r, b2 + 1, (wcslen(b2 + 1) + 1) * sizeof(WCHAR));
+                size = (DWORD)((wcslen(buf) + 2) * sizeof(WCHAR));
+                buf[wcslen(buf) + 1] = 0;
+                done = !RegSetValueExW(k, L"FirewallRules", 0, REG_MULTI_SZ, (const BYTE *)buf, size);
+            }
+        }
+    }
+    RegCloseKey(k);
+    return done;
+}
+
 static BOOL task_recorded(const WCHAR *full)
 {
     WCHAR path[700];
@@ -2602,6 +2639,182 @@ static BOOL task_recorded(const WCHAR *full)
     has = RegQueryValueExW(k, L"StartupTasks", NULL, &type, NULL, &size) == ERROR_SUCCESS;
     RegCloseKey(k);
     return has;
+}
+
+/* ---- the reconcile of a package that is staged already (review R1) ---- */
+
+static void fw_rule_set_remote(const WCHAR *name, const WCHAR *ports)
+{
+    INetFwPolicy2 *p;
+    INetFwRules *r = fw_rules(&p);
+    INetFwRule *rule = NULL;
+    BSTR b = SysAllocString(name), v;
+
+    if (r && SUCCEEDED(INetFwRules_Item(r, b, &rule)) && rule)
+    {
+        v = SysAllocString(ports);
+        INetFwRule_put_RemotePorts(rule, v);
+        SysFreeString(v);
+        INetFwRule_Release(rule);
+    }
+    SysFreeString(b);
+    if (r) INetFwRules_Release(r);
+    if (p) INetFwPolicy2_Release(p);
+}
+
+struct named_step
+{
+    const char *name;           /* the step that is cut (or acted on) */
+    DWORD nth, seen;
+    BOOL cut;                   /* TRUE: the operation stops there (as a crash); FALSE: ACTION runs and it goes on */
+    const WCHAR *foreign_rule;  /* ACTION: a rule of another program with this name is made */
+    DWORD service_created, rule_added;
+};
+
+static BOOL named_hook(void *context, const char *step)
+{
+    struct named_step *n = context;
+
+    if (!strcmp(step, "service-created")) n->service_created++;
+    if (!strcmp(step, "rule-added")) n->rule_added++;
+    if (n->name && !strcmp(step, n->name) && ++n->seen == n->nth)
+    {
+        if (n->cut) return FALSE;
+        if (n->foreign_rule) fw_rule_add_foreign(n->foreign_rule, L"C:\\foreign-orm5.exe");
+    }
+    return TRUE;
+}
+
+/* a package with a service and a rule (local 5000-5001, remote 6000-6001) is staged; its record is made the older shape (no remote ports on the
+ * line) and the real rule is made the older shape too (any remote port) */
+static void reconcile_plant(WCHAR *rn)
+{
+    DWORD error, terr;
+
+    g_run_admin = TRUE;
+    reset_world();
+    set_extras(TRUE, TRUE, FALSE);
+    g_more[1].remote_min = 6000;
+    g_more[1].remote_max = 6001;
+    g_more[1].port_min = 5000;
+    g_more[1].port_max = 5001;
+    make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, 300);
+    error = run_add(&g_env, APPXSVC_OP_STAGE, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS, "R1: stage %lu\n", error);
+    ok(plant_old_rules(g_afull), "R1: the old-style record was not planted\n");
+    fw_rule_set_remote(rn, L"*");
+}
+
+static void reconcile_check(const char *what, const WCHAR *rn, const WCHAR *remote, BOOL new_record)
+{
+    WCHAR program[600], ports[40];
+    LONG proto = 0, dir = 0, profiles = 0;
+
+    ok(service_exists_named(X_SVC), "%s: the service is gone\n", what);
+    if (fw_rule_info(rn, program, _countof(program), &proto, &dir, &profiles, ports, _countof(ports)))
+        ok(!wcscmp(g_fw_remote, remote), "%s: remote ports '%ls', expected '%ls'\n", what, g_fw_remote, remote);
+    else ok(0, "%s: no rule %ls\n", what, rn);
+    ok(plant_old_rules(g_afull) == new_record, "%s: the record is %s\n", what, new_record ? "not in the new format" : "not the old one");
+    ok(journal_count() == 0, "%s: journal %lu\n", what, journal_count());
+}
+
+static void reconcile_end(const char *what)
+{
+    GUID op = next_guid();
+
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+    ok(extras_gone(g_afull), "%s: something stayed after the removal\n", what);
+}
+
+static void test_reconcile(void)
+{
+    static const struct { const char *name; DWORD nth; const WCHAR *remote; BOOL new_record; const char *what; } cuts[] =
+    {
+        { "extras-reconcile-begun",   1, L"*",         FALSE, "R1 cut at the start" },
+        { "extras-reconcile-removed", 1, L"*",         FALSE, "R1 cut after the removal, before the record" },
+        { "extras-reconciled",        1, L"6000-6001", TRUE,  "R1 cut after the record" },
+        { "rule-added",               1, L"6000-6001", TRUE,  "R1 cut while the rule is made" },
+    };
+    WCHAR rn[300], program[600], ports[40];
+    LONG proto = 0, dir = 0, profiles = 0;
+    DWORD error, terr, i;
+    struct named_step n;
+    struct appx_env env = g_env;
+    GUID op;
+
+    env.step_hook = named_hook;
+    env.step_context = &n;
+
+    /* a cut inside the reconcile is finished by the replay: the machine and the record agree, whichever the cut, and the add can be repeated */
+    for (i = 0; i < ARRAYSIZE(cuts); i++)
+    {
+        reconcile_plant(rn);
+        memset(&n, 0, sizeof(n));
+        n.name = cuts[i].name; n.nth = cuts[i].nth; n.cut = TRUE;
+        error = run_add(&env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        ok(error == ERROR_PROCESS_ABORTED, "%s: the operation went on (%lu)\n", cuts[i].what, error);
+        error = appx_recover(&g_env);
+        ok(error == ERROR_SUCCESS, "%s: recover %lu\n", cuts[i].what, error);
+        reconcile_check(cuts[i].what, rn, cuts[i].remote, cuts[i].new_record);
+        /* the add again ends in the declared state */
+        error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        ok(error == ERROR_SUCCESS, "%s: add again %lu\n", cuts[i].what, error);
+        reconcile_check(cuts[i].what, rn, L"6000-6001", TRUE);
+        reconcile_end(cuts[i].what);
+    }
+
+    /* a failure while the rule is made (its name was taken in the meantime by a rule of another program): the add fails, the old record is back,
+     * the service is as it was, the other program's rule is untouched */
+    reconcile_plant(rn);
+    memset(&n, 0, sizeof(n));
+    n.name = "extras-reconcile-removed"; n.nth = 1; n.foreign_rule = rn;
+    error = run_add(&env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error != ERROR_SUCCESS && error != ERROR_PROCESS_ABORTED, "R1 failure while making: %lu\n", error);
+    ok(service_exists_named(X_SVC), "R1 failure while making: the service is gone\n");
+    ok(!plant_old_rules(g_afull), "R1 failure while making: the record is not the old one\n");
+    ok(fw_rule_info(rn, program, _countof(program), &proto, &dir, &profiles, ports, _countof(ports)) && !_wcsicmp(program, L"C:\\foreign-orm5.exe"),
+       "R1 failure while making: the other program's rule is not as it was ('%ls')\n", program);
+    ok(user_state(g_sid, g_afull) != APPX_USER_REGISTERED && journal_count() == 0, "R1 failure while making: registered or journal left\n");
+    fw_rule_remove(rn);
+    reconcile_end("R1 failure while making");
+
+    /* the plain case: only the rule is made again (the declared remote ports), the service is not stopped, deleted or made again */
+    reconcile_plant(rn);
+    memset(&n, 0, sizeof(n));
+    error = run_add(&env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS, "R1 plain: add %lu\n", error);
+    ok(n.service_created == 0 && n.rule_added == 1, "R1 plain: %lu services and %lu rules were made\n", n.service_created, n.rule_added);
+    if (fw_rule_info(rn, program, _countof(program), &proto, &dir, &profiles, ports, _countof(ports)))
+        ok(!wcscmp(ports, L"5000-5001") && !wcscmp(g_fw_remote, L"6000-6001"), "R1 plain: local ports '%ls', remote ports '%ls' (the rule was '*')\n", ports, g_fw_remote);
+    else ok(0, "R1 plain: no rule %ls\n", rn);
+    ok(service_exists_named(X_SVC) && plant_old_rules(g_afull), "R1 plain: service %d or record format\n", service_exists_named(X_SVC));
+    reconcile_end("R1 plain");
+
+    /* a standard user never removes a machine-wide service or rule: the record has them, the signed manifest declares none */
+    g_run_admin = TRUE;
+    reset_world();
+    set_extras(TRUE, TRUE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, _countof(rn));
+    error = run_add(&g_env, APPXSVC_OP_STAGE, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && service_exists_named(X_SVC) && fw_rule_exists(rn), "R1 standard user: stage %lu\n", error);
+    set_extras(FALSE, FALSE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    g_force_derive = TRUE;
+    g_run_admin = FALSE;
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == APPX_E_ELEVATION_REQUIRED, "R1 standard user: %lu (expected %lu)\n", error, (DWORD)APPX_E_ELEVATION_REQUIRED);
+    ok(service_exists_named(X_SVC) && fw_rule_exists(rn) && appx_extras_present(&g_env, g_afull) && user_state(g_sid, g_afull) != APPX_USER_REGISTERED &&
+       journal_count() == 0, "R1 standard user: something changed\n");
+    g_run_admin = TRUE;
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && !service_exists_named(X_SVC) && !fw_rule_exists(rn) && !appx_extras_present(&g_env, g_afull),
+       "R1 administrator: %lu, service %d, rule %d\n", error, service_exists_named(X_SVC), fw_rule_exists(rn));
+    g_force_derive = FALSE;
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+    ok(extras_gone(g_afull), "R1 administrator: something stayed after the removal\n");
 }
 
 static void test_extras(void)
@@ -2819,6 +3032,24 @@ static void test_extras(void)
     op = next_guid();
     rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
     ok(extras_gone(g_afull), "X9c: the rule stayed after the removal\n");
+
+    /* X9e: a package staged with a service record, added again with the manifest unreadable: refused, no registration (what the staging made
+     * is the staging's, and goes with the package) */
+    reset_world();
+    set_extras(TRUE, TRUE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_STAGE, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS, "X9e: stage %lu\n", error);
+    g_manifest_verified = FALSE;
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    g_manifest_verified = TRUE;
+    ok(error == ERROR_INSTALL_INVALID_PACKAGE && user_state(g_sid, g_afull) != APPX_USER_REGISTERED && journal_count() == 0,
+       "X9e: untied reuse: %lu, state %lu\n", error, user_state(g_sid, g_afull));
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+    ok(extras_gone(g_afull), "X9e: something stayed after the removal\n");
+
+    test_reconcile();
 
     /* X10: a second administrator's Add of the same package (reuse) neither fails on the service nor touches it (review D4) */
     reset_world();

@@ -285,6 +285,17 @@ DWORD appx_extras_install(const struct appx_env *env, const WCHAR *full_name);
 DWORD appx_extras_remove(const struct appx_env *env, const WCHAR *full_name);
 /* starts the package's auto-start services after a registration (a failure is not reported) */
 void appx_extras_start(const struct appx_env *env, const WCHAR *full_name);
+/* A package that is staged already is added again (same digest) with its signed manifest read by the service: the extras record the package
+ * has must be the one DERIVED gives. When it is not, only what differs is changed: what the old record has and the manifest does not
+ * declare is removed (administrator only: APPX_E_ELEVATION_REQUIRED before anything is touched, a standard user never removes a
+ * machine-wide service or rule), the record is rewritten and what it names is made (a rule with other ports is made again, a service that
+ * is unchanged is left running). OP's journal entry is set to APPX_JSTEP_RECONCILE first, so a cut is finished by appx_recover through
+ * appx_extras_converge, and a failure writes the old record back. Hooks: extras-reconcile-begun, extras-reconcile-removed, extras-reconciled. */
+#define APPX_JSTEP_RECONCILE 8
+DWORD appx_extras_reconcile(const struct appx_env *env, const WCHAR *full_name, const struct appxrec_package *derived, BOOL administrator,
+                            const GUID *op);
+/* the machine is made what the record says (safe to repeat) */
+DWORD appx_extras_converge(const struct appx_env *env, const WCHAR *full_name);
 BOOL appx_extras_present(const struct appx_env *env, const WCHAR *full_name);
 
 /* ---- the queries (step 3b) ----

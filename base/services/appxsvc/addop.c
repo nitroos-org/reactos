@@ -332,6 +332,18 @@ DWORD appx_add_finish(struct appx_add *a, DWORD reader_result)
         error = appx_journal_step(a->env.store, &a->op, 3);
         if (error) goto fail;
     }
+    else if (!a->has_derived)
+    {
+        /* a package staged before whose manifest the service could not read: a record with services or rules cannot be checked, so no add */
+        if (appx_extras_present(&a->env, a->full)) { error = ERROR_INSTALL_INVALID_PACKAGE; goto fail; }
+    }
+    else
+    {
+        /* a package staged before: its record is brought to what the signed manifest gives, never trusted as it is */
+        error = appx_extras_reconcile(&a->env, a->full, a->package, a->input.caller_administrator, &a->op);
+        if (error == ERROR_PROCESS_ABORTED) return add_crashed(a, error);
+        if (error) goto fail;
+    }
     if (a->input.kind == APPXSVC_OP_ADD)
     {
         error = appx_user_get(&a->env, a->sid, a->full, &user_state, NULL, NULL);
