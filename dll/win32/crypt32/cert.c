@@ -1100,7 +1100,8 @@ static BOOL CRYPT_AcquirePrivateKeyFromProvInfo(PCCERT_CONTEXT pCert, DWORD dwFl
         HCRYPTPROV prov;
 
         ret = CryptAcquireContextW(&prov, info->pwszContainerName,
-         info->pwszProvName, info->dwProvType, (dwFlags & CRYPT_ACQUIRE_SILENT_FLAG) ? CRYPT_SILENT : 0);
+         info->pwszProvName, info->dwProvType,
+         (info->dwFlags & CRYPT_MACHINE_KEYSET) | ((dwFlags & CRYPT_ACQUIRE_SILENT_FLAG) ? CRYPT_SILENT : 0));
         if (ret)
         {
             DWORD i;
