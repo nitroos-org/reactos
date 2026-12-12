@@ -14,6 +14,7 @@
 #include <virtdisk.h>
 #include <tlhelp32.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <apitest.h>
 #include <ole2.h>
 #include <oleauto.h>
@@ -1803,6 +1804,34 @@ static void SweepRow(SC_HANDLE Service, const struct signer *Signer, PWSTR Path)
     for (i = 0; i < 100 && QueryServiceStatus(Service, &Status) && Status.dwCurrentState != SERVICE_STOPPED; i++) Sleep(100);
 }
 
+/* the folder windows (class CabinetWClass) of the session whose title is the Documents folder's name; Close ends them */
+struct folder_windows { WCHAR Title[MAX_PATH]; int Count; BOOL Close; };
+
+static BOOL CALLBACK CountFolderWindow(HWND Window, LPARAM Param)
+{
+    struct folder_windows *Windows = (struct folder_windows *)Param;
+    WCHAR Class[64], Title[MAX_PATH];
+
+    if (!IsWindowVisible(Window) || !GetClassNameW(Window, Class, _countof(Class)) || wcscmp(Class, L"CabinetWClass")) return TRUE;
+    if (!GetWindowTextW(Window, Title, _countof(Title)) || _wcsicmp(Title, Windows->Title)) return TRUE;
+    Windows->Count++;
+    if (Windows->Close) PostMessageW(Window, WM_CLOSE, 0, 0);
+    return TRUE;
+}
+
+static int DocumentsWindows(BOOL Close)
+{
+    struct folder_windows Windows = { L"", 0, Close };
+    WCHAR Path[MAX_PATH];
+    SHFILEINFOW Info;
+
+    if (SHGetFolderPathW(NULL, CSIDL_PERSONAL, NULL, SHGFP_TYPE_CURRENT, Path) != S_OK) return -1;
+    if (!SHGetFileInfoW(Path, 0, &Info, sizeof(Info), SHGFI_DISPLAYNAME)) return -1;
+    wcscpy(Windows.Title, Info.szDisplayName);
+    EnumWindows(CountFolderWindow, (LPARAM)&Windows);
+    return Windows.Count;
+}
+
 static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR Path)
 {
     WCHAR Full[MAX_PATH], Family[MAX_PATH], Aumid[MAX_PATH], Windir[MAX_PATH], Explorer[MAX_PATH * 2], Cmd[MAX_PATH];
@@ -1870,6 +1899,8 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
         STARTUPINFOW Startup = { sizeof(Startup) };
         PROCESS_INFORMATION Info;
 
+        int Before = DocumentsWindows(FALSE);
+
         ok(!FindToolProcess(FALSE), "activation: a program of a package runs already\n");
         if (CreateProcessW(NULL, Explorer, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Info))
         {
@@ -1880,6 +1911,8 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
             CloseHandle(Info.hProcess);
             for (Tries = 0; Tries < 20 && !FindToolProcess(FALSE); Tries++) Sleep(250);
             ok(FindToolProcess(TRUE), "activation: explorer.exe shell:AppsFolder started nothing\n");
+            Sleep(1500);
+            ok(DocumentsWindows(FALSE) == Before, "activation: explorer.exe, installed name: a folder window opened\n");
         }
         else ok(0, "activation: explorer.exe: %lu\n", GetLastError());
         for (Tries = 0; Tries < 20 && FindToolProcess(FALSE); Tries++) Sleep(250);
@@ -1893,6 +1926,34 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
     ok(!ShellStart(Explorer, NULL, &Process, &Error, &InstApp), "activation: unknown application of a package started\n");
     ok(InstApp == 2 && !Process, "activation: unknown application of a package: hInstApp %lu\n", (DWORD)InstApp);
     if (Process) CloseHandle(Process);
+    /* the same names through explorer.exe: exit code 1 as for a started application, nothing started, and one new window of the Documents
+     * folder (measured on Windows 10 22H2, 3 of 3); ShellExecute of the name above opened no window */
+    {
+        STARTUPINFOW Startup = { sizeof(Startup) };
+        PROCESS_INFORMATION Info;
+        int Before = DocumentsWindows(FALSE), After = -1, Tries;
+
+        _snwprintf(Explorer, _countof(Explorer), L"\"%ls\\explorer.exe\" shell:AppsFolder\\Nitro.NoSuchApp_nitrotest0001!App", Windir);
+        if (CreateProcessW(NULL, Explorer, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Info))
+        {
+            Exit = 0xdead;
+            if (WaitForSingleObject(Info.hProcess, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(Info.hProcess, &Exit);
+            ok(Exit == 1, "activation: explorer.exe, unknown name: exit code %lu\n", Exit);
+            CloseHandle(Info.hThread);
+            CloseHandle(Info.hProcess);
+            ok(!FindToolProcess(FALSE), "activation: explorer.exe, unknown name: a program runs\n");
+            for (Tries = 0; Tries < 40; Tries++)
+            {
+                After = DocumentsWindows(FALSE);
+                if (After > Before) break;
+                Sleep(250);
+            }
+            ok(Before >= 0 && After == Before + 1, "activation: explorer.exe, unknown name: Documents windows before %d after %d\n", Before, After);
+            DocumentsWindows(TRUE);
+            for (Tries = 0; Tries < 20 && DocumentsWindows(FALSE) > Before; Tries++) Sleep(250);
+        }
+        else ok(0, "activation: explorer.exe, unknown name: %lu\n", GetLastError());
+    }
 
     /* a package that is registered for another user only: a value the user writes in its own key does not register it */
     Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &Gone);
