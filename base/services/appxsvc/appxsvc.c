@@ -118,11 +118,29 @@ static DWORD endpoint_server_process(void)
     return pid;
 }
 
+/* the sweep of packages that nobody registered (quota.c), under the lock the operations run under; it never counts as activity */
+static DWORD sweep_locked(void *unused)
+{
+    DWORD removed;
+
+    return appx_sweep(&g_appx_env, NULL, APPX_SWEEP_BATCH, g_stop_event, &removed);
+}
+
 static DWORD WINAPI idle_watch(PVOID unused)
 {
+    DWORD last_sweep = 0;
+    BOOL swept = FALSE;
+
     for (;;)
     {
-        if (WaitForSingleObject(g_stop_event, IDLE_POLL_MS) == WAIT_OBJECT_0) return 0;
+        if (WaitForSingleObject(g_stop_event, swept ? IDLE_POLL_MS : 2000) == WAIT_OBJECT_0) return 0;
+        /* once after the service runs (not before: removing packages must not hold up the start), then every APPX_SWEEP_PERIOD_MS */
+        if (!g_appx_read_only && (!swept || GetTickCount() - last_sweep >= APPX_SWEEP_PERIOD_MS))
+        {
+            swept = TRUE;
+            last_sweep = GetTickCount();
+            appx_queue_exclusive(sweep_locked, NULL);
+        }
         if (!appx_queue_pending() && GetTickCount() - (DWORD)g_appx_activity >= IDLE_LIMIT_MS)
         {
             SetEvent(g_stop_event);

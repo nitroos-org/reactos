@@ -161,7 +161,8 @@ DWORD appx_pkg_commit(const struct appx_env *env, const struct appx_pkg_commit_i
     FILETIME now;
 
     if (!env || !info || !info->package || !appx_valid_name(info->full_name) || !appx_valid_name(info->family_name) ||
-        !info->digest || !info->digest_length || info->digest_length > 4096 || !info->signer_thumbprint || !info->signer_subject)
+        !info->digest || !info->digest_length || info->digest_length > 4096 || !info->signer_thumbprint || !info->signer_subject ||
+        (info->staged_by && !appx_valid_sid(info->staged_by)))
         return ERROR_INVALID_PARAMETER;
     pkg = info->package;
     for (i = 0; i < pkg->application_count; i++)
@@ -192,6 +193,8 @@ DWORD appx_pkg_commit(const struct appx_env *env, const struct appx_pkg_commit_i
     if (!error) error = put_string(key, L"SignerThumbprint", info->signer_thumbprint);
     if (!error) error = put_string(key, L"SignerSubject", info->signer_subject);
     if (!error) error = RegSetValueExW(key, L"StagedTime", 0, REG_QWORD, (BYTE *)&now, sizeof(now));
+    if (!error && info->staged_by) error = put_string(key, L"StagedBy", info->staged_by);
+    if (!error) error = RegSetValueExW(key, L"StagedBytes", 0, REG_QWORD, (const BYTE *)&info->staged_bytes, sizeof(info->staged_bytes));
     if (!error) error = RegCreateKeyExW(key, L"Applications", 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &apps, &disposition);
     for (i = 0; !error && i < pkg->application_count; i++)
     {
