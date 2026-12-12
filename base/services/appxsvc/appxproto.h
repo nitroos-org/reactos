@@ -56,6 +56,7 @@
 #define APPXW_E_HASHER          1002    /* the hash could not be computed */
 #define APPXW_E_PIPE            1003    /* the pipe to the service failed */
 #define APPXW_E_PART_READ       1004    /* a part that cannot be read (damaged zip data, wrong size) */
+#define APPXW_E_CRC             1005    /* the CRC-32 of a part is not the zip directory's */
 #define APPXW_E_SYSTEM          0x10000 /* ORed with the Win32 error of a system call that failed in the worker */
 
 /* the version of the system the manifest's TargetDeviceFamily MinVersion is compared with */

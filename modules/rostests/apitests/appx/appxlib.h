@@ -13,6 +13,13 @@
 #ifndef APPXLIB_H
 #define APPXLIB_H
 
+/* the architecture of the test packages: the one of this build (a 32-bit system refuses x64 packages) */
+#ifdef _WIN64
+#define APPX_BUILD_ARCH "x64"
+#else
+#define APPX_BUILD_ARCH "x86"
+#endif
+
 #define WIN32_NO_STATUS
 #include <apitest.h>
 #include <windef.h>
@@ -41,7 +48,11 @@ typedef enum
     OP_REMOVE_ALL,        /* RemovePackageWithOptionsAsync(full name, RemoveForAllUsers) */
     OP_FIND,              /* FindPackagesByUserSecurityIdPackageFamilyName(own SID, family) */
     OP_START,             /* CreateProcess of an execution alias (environment variables expanded), left running */
-    OP_FILEOPS            /* file operations on a package folder: arg = path of app.exe; results in fe[] */
+    OP_FILEOPS,           /* file operations on a package folder: arg = path of app.exe; results in fe[] */
+    OP_LOGON,             /* the per-logon function of the caller (appxdeploymentclient AppxLogonSync); found = the protocol orm5probe is registered for the caller */
+    OP_FIND_FULL,         /* FindPackageByPackageFullName(full name): found = the package object came back */
+    OP_FIND_FAMILY,       /* FindPackagesByPackageFamilyName(family): found = the list is not empty */
+    OP_FIND_NAME          /* FindPackagesByNamePublisher(name, publisher), arg = "name|publisher": found = the list is not empty */
 } DEPLOY_OP;
 
 typedef struct
@@ -73,7 +84,7 @@ typedef struct
 {
     const char *name;        /* identity name, default Orm5.Probe */
     const char *version;     /* default 1.0.0.0 */
-    const char *arch;        /* default x64 */
+    const char *arch;        /* default: the architecture of this build */
     const char *publisher;   /* default: the subject of the test certificate */
     const char *deps;        /* <Dependencies> body, default TargetDeviceFamily Windows.Desktop 10.0.17763.0 */
     const char *entry;       /* EntryPoint; (const char *)1 = none; default Windows.FullTrustApplication */
@@ -86,7 +97,7 @@ typedef struct
     const char *extraBlock;  /* ... and its block map name (backslashes), NULL = same as zip name */
     DWORD       extraSize;   /* ... and its size (pattern 'e') */
     DWORD       bigSize;     /* extra payload big.txt of this size (pattern 'q') */
-    int         sign;        /* 0 unsigned, 1 signed with the main certificate, 2 with the certificate without code-signing EKU */
+    int         sign;        /* 0 unsigned, 1 signed with the main certificate, 2 with the certificate without code-signing EKU, 3 with the 80-second certificate */
     int         corruptBlock;/* the block map has a wrong hash for data\a.txt (signed over it) */
     int         tamper;      /* change one byte of the payload program (the byte 10 after the first "data/a.txt" of the file, as measured) after signing */
     int         noStarDefault;/* [Content_Types].xml without the Default Extension="*" entry */
@@ -97,7 +108,7 @@ typedef struct
 BOOL AppxInit(void);              /* work directory, WinRT, cleanup hook; FALSE: the rest cannot run */
 void AppxCleanup(void);           /* removes everything the tests created; safe to call twice */
 
-/* certificates: index 0 = main (code signing), 1 = no code-signing EKU */
+/* certificates: index 0 = main (code signing), 1 = no code-signing EKU, 2 = code signing, valid for 80 seconds only */
 BOOL AppxCreateCert(int idx);
 BOOL AppxTrust(int idx, const WCHAR *store);   /* L"Root" or L"TrustedPeople" in LocalMachine */
 void AppxUntrust(int idx);

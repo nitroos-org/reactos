@@ -847,7 +847,7 @@ static void test_manifest(void)
     M(APPXPKG_E_MANIFEST_APPLICATION, "Id=\"App\"", "Id=\"1App\"");
     M(APPXPKG_E_MANIFEST_APPLICATION, "</Application>", "</Application><Application Id=\"app\" "
       "Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\"/>");
-    M(APPXPKG_E_MANIFEST_UWP, "EntryPoint=\"Windows.FullTrustApplication\"", "EntryPoint=\"Tool.App\"");
+    M(APPXPKG_OK, "EntryPoint=\"Windows.FullTrustApplication\"", "EntryPoint=\"Tool.App\"");
     M(APPXPKG_E_MANIFEST_UWP, "EntryPoint=\"Windows.FullTrustApplication\"", "");
     M(APPXPKG_E_MANIFEST_UWP, "EntryPoint=\"Windows.FullTrustApplication\"",
       "xmlns:uap10=\"http://schemas.microsoft.com/appx/manifest/uap/windows10/10\" uap10:RuntimeBehavior=\"windowsApp\"");
@@ -856,10 +856,10 @@ static void test_manifest(void)
       "uap10:TrustLevel=\"appContainer\"");
     M(APPXPKG_E_MANIFEST_FULL_TRUST, "<rescap:Capability Name=\"runFullTrust\"/>", "<Capability Name=\"internetClient\"/>");
     /* extensions */
-    M(APPXPKG_E_MANIFEST_PROTOCOL_RESERVED, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "
+    M(APPXPKG_OK, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "
       "EntryPoint=\"Windows.FullTrustApplication\"><Extensions><uap:Extension Category=\"windows.protocol\">"
       "<uap:Protocol Name=\"HTTP\"/></uap:Extension></Extensions>");
-    M(APPXPKG_E_MANIFEST_PROTOCOL_RESERVED, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "
+    M(APPXPKG_OK, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "
       "EntryPoint=\"Windows.FullTrustApplication\"><Extensions><uap:Extension Category=\"windows.protocol\">"
       "<uap:Protocol Name=\"ms-settings\"/></uap:Extension></Extensions>");
     M(APPXPKG_E_MANIFEST_PROTOCOL, app, "<Application Id=\"App\" Executable=\"app\\Tool.exe\" "

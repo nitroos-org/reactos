@@ -192,12 +192,12 @@ const char T1_EXT[] =
 
 static WCHAR g_work[MAX_PATH];
 static HRESULT g_lastSign = S_OK;
-static PCCERT_CONTEXT g_cert[2];
-static HCRYPTPROV g_certProv[2];
-static WCHAR g_container[2][64];
-static BYTE g_thumb[2][20];
-static char g_subject[2][64];
-static BOOL g_trusted[2][2];     /* [cert][0 = Root, 1 = TrustedPeople] */
+static PCCERT_CONTEXT g_cert[3];
+static HCRYPTPROV g_certProv[3];
+static WCHAR g_container[3][64];
+static BYTE g_thumb[3][20];
+static char g_subject[3][64];
+static BOOL g_trusted[3][2];     /* [cert][0 = Root, 1 = TrustedPeople] */
 static BYTE *g_self;
 static DWORD g_selfn;
 
@@ -228,7 +228,7 @@ static char *build_manifest(const PKGSPEC *s)
         "<Identity Name=\"%s\" Publisher=\"%s\" Version=\"%s\" ProcessorArchitecture=\"%s\"/>"
         "<Properties><DisplayName>orm5</DisplayName><PublisherDisplayName>orm5</PublisherDisplayName><Logo>logo.png</Logo></Properties>",
         s->name ? s->name : "Orm5.Probe", s->publisher ? s->publisher : g_subject[0],
-        s->version ? s->version : "1.0.0.0", s->arch ? s->arch : "x64");
+        s->version ? s->version : "1.0.0.0", s->arch ? s->arch : APPX_BUILD_ARCH);
     n += sprintf(x + n, "<Dependencies>%s</Dependencies><Resources><Resource Language=\"en-us\"/></Resources>",
         s->deps ? s->deps : "<TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.19041.0\"/>");
     n += sprintf(x + n, "<Applications><Application Id=\"App0\" Executable=\"app.exe\"%s%s%s%s>",
@@ -361,7 +361,7 @@ BOOL AppxBuild(const PKGSPEC *s, WCHAR *outPath, WCHAR *fullName, WCHAR *family)
     get_self();
     if (!d.name) d.name = "Orm5.Probe";
     if (!d.version) d.version = "1.0.0.0";
-    if (!d.arch) d.arch = "x64";
+    if (!d.arch) d.arch = APPX_BUILD_ARCH;
     if (!d.publisher) d.publisher = g_subject[0];
     AppxPublisherId(d.publisher, pubid);
     /* full name: Name_Version_Arch__PublisherId (resource id empty) */
@@ -475,7 +475,7 @@ BOOL AppxBuild(const PKGSPEC *s, WCHAR *outPath, WCHAR *fullName, WCHAR *family)
     good = write_file(path, z, outn);
     if (good && d.sign)
     {
-        PCCERT_CONTEXT c = g_cert[d.sign == 2 ? 1 : 0];
+        PCCERT_CONTEXT c = g_cert[d.sign == 3 ? 2 : d.sign == 2 ? 1 : 0];
         g_lastSign = c ? sign_file(path, c) : E_FAIL;
         if (good && d.tamper && tamperOff && SUCCEEDED(g_lastSign))
         {
@@ -502,7 +502,7 @@ BOOL AppxBuild(const PKGSPEC *s, WCHAR *outPath, WCHAR *fullName, WCHAR *family)
 
 BOOL AppxCreateCert(int idx)
 {
-    static const char *eku[2] = {"1.3.6.1.5.5.7.3.3", "1.3.6.1.5.5.7.3.2"};   /* code signing / client authentication */
+    static const char *eku[3] = {"1.3.6.1.5.5.7.3.3", "1.3.6.1.5.5.7.3.2", "1.3.6.1.5.5.7.3.3"};   /* code signing / client authentication */
     HCRYPTPROV prov = 0;
     HCRYPTKEY key = 0;
     CERT_NAME_BLOB nameBlob = {0};
@@ -523,7 +523,7 @@ BOOL AppxCreateCert(int idx)
 
     if (g_cert[idx]) return TRUE;
     _snwprintf(g_container[idx], 64, L"AppxApitest%lu_%d", GetCurrentProcessId(), idx);
-    sprintf(g_subject[idx], "CN=AppxApitest%lu%s", GetCurrentProcessId(), idx ? "Other" : "");
+    sprintf(g_subject[idx], "CN=AppxApitest%lu%s", GetCurrentProcessId(), idx == 2 ? "Short" : idx ? "Other" : "");
     MultiByteToWideChar(CP_UTF8, 0, g_subject[idx], -1, subj, 80);
     CryptAcquireContextW(&prov, g_container[idx], MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_DELETEKEYSET | CRYPT_MACHINE_KEYSET);
     prov = 0;
@@ -549,7 +549,7 @@ BOOL AppxCreateCert(int idx)
     u.QuadPart -= 2ULL * 3600 * 10000000;                      /* NotBefore two hours ago (clock skew) */
     ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
     FileTimeToSystemTime(&ft, &st);
-    u.QuadPart += (2ULL * 3600 + 8760ULL * 3600) * 10000000;   /* one year */
+    u.QuadPart += (2ULL * 3600 + (idx == 2 ? 80ULL : 8760ULL * 3600)) * 10000000;   /* one year; certificate 2: 80 seconds (the expired signer row) */
     ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
     FileTimeToSystemTime(&ft, &en);
     usage.cUsageIdentifier = 1;
@@ -613,7 +613,7 @@ void AppxUntrust(int idx)
 void AppxCertCleanup(void)
 {
     int i;
-    for (i = 0; i < 2; i++)
+    for (i = 0; i < 3; i++)
     {
         AppxUntrust(i);
         if (g_cert[i]) { CertFreeCertificateContext(g_cert[i]); g_cert[i] = NULL; }

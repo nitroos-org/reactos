@@ -28,13 +28,49 @@ typedef BOOL (WINAPI *INITIALIZE_LIST)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWOR
 typedef BOOL (WINAPI *UPDATE_LIST)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD_PTR, PVOID, SIZE_T, PVOID, PSIZE_T);
 typedef VOID (WINAPI *DELETE_LIST)(LPPROC_THREAD_ATTRIBUTE_LIST);
 
+/* the step of appxhost_run that failed and the Win32 error: 0x8000SSEE, to find a failure in a service that has no console */
+#define HOST_FAILED(step) ((DWORD)(0x80000000 | ((step) << 16) | (GetLastError() & 0xFFFF)))
+
 /* ---- the token ---- */
+
+/* What the worker token must never be: an administrator (the Administrators group enabled: the admin flag, which the kernel and
+ * drivers trust by itself) or SYSTEM (the user and the logon session). The service checks the token it made, before the worker is
+ * started; a deny-only Administrators group clears the flag and passes. */
+BOOL appxhost_token_is_safe(HANDLE worker_token)
+{
+    SID_IDENTIFIER_AUTHORITY nt = { SECURITY_NT_AUTHORITY };
+    PSID admins = NULL, system = NULL;
+    TOKEN_GROUPS *got = NULL;
+    TOKEN_USER *who = NULL;
+    BOOL safe = FALSE;
+    DWORD need = 0, k;
+
+    if (!AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins) ||
+        !AllocateAndInitializeSid(&nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &system))
+        goto done;
+    GetTokenInformation(worker_token, TokenGroups, NULL, 0, &need);
+    got = HeapAlloc(GetProcessHeap(), 0, need ? need : 1);
+    if (!got || !GetTokenInformation(worker_token, TokenGroups, got, need, &need)) goto done;
+    for (k = 0; k < got->GroupCount; k++)
+        if (EqualSid(got->Groups[k].Sid, admins) && (got->Groups[k].Attributes & SE_GROUP_ENABLED)) goto done;
+    need = 0;
+    GetTokenInformation(worker_token, TokenUser, NULL, 0, &need);
+    who = HeapAlloc(GetProcessHeap(), 0, need ? need : 1);
+    if (!who || !GetTokenInformation(worker_token, TokenUser, who, need, &need) || EqualSid(who->User.Sid, system)) goto done;
+    safe = TRUE;
+done:
+    HeapFree(GetProcessHeap(), 0, got);
+    HeapFree(GetProcessHeap(), 0, who);
+    if (admins) FreeSid(admins);
+    if (system) FreeSid(system);
+    return safe;
+}
 
 BOOL appxhost_make_token(HANDLE source, HANDLE *worker_token)
 {
     SID_IDENTIFIER_AUTHORITY world = { SECURITY_WORLD_SID_AUTHORITY }, nt = { SECURITY_NT_AUTHORITY };
     SID_IDENTIFIER_AUTHORITY label = { SECURITY_MANDATORY_LABEL_AUTHORITY };
-    PSID everyone = NULL, users = NULL, restricted = NULL, low = NULL, system = NULL;
+    PSID everyone = NULL, users = NULL, restricted = NULL, low = NULL, system = NULL, admins = NULL;
     HANDLE primary = NULL, result = NULL;
     TOKEN_GROUPS *groups = NULL;
     TOKEN_USER *user = NULL;
@@ -69,12 +105,14 @@ BOOL appxhost_make_token(HANDLE source, HANDLE *worker_token)
         !AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_USERS, 0, 0, 0, 0, 0, 0, &users) ||
         !AllocateAndInitializeSid(&nt, 1, SECURITY_RESTRICTED_CODE_RID, 0, 0, 0, 0, 0, 0, 0, &restricted) ||
         !AllocateAndInitializeSid(&nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &system) ||
+        !AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins) ||
         !AllocateAndInitializeSid(&label, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &low))
     { error = GetLastError(); goto done; }
 
     disable = HeapAlloc(GetProcessHeap(), 0, (groups->GroupCount + 1) * sizeof(*disable));
     if (!disable) { error = ERROR_OUTOFMEMORY; goto done; }
-    /* the user and every group except Everyone and Users are deny-only */
+    /* The user and every group except Everyone and Users are deny-only. The source is a LocalService logon (the caller makes it):
+     * no Administrators group at all, so no admin flag, and a user and a logon session that are no privileged identity. */
     disable[count].Sid = user->User.Sid;
     disable[count++].Attributes = 0;
     for (i = 0; i < groups->GroupCount; i++)
@@ -90,6 +128,12 @@ BOOL appxhost_make_token(HANDLE source, HANDLE *worker_token)
     if (!CreateRestrictedToken(source, DISABLE_MAX_PRIVILEGE, count, disable, 0, NULL, 3, restricting, &result))
     { error = GetLastError(); goto done; }
 
+    {
+        HANDLE dup = NULL;
+        /* The handle CreateRestrictedToken returns for the token of a SYSTEM service does not carry TOKEN_ADJUST_DEFAULT (the label
+         * below is refused with ERROR_ACCESS_DENIED): a duplicate with every right the service has is the one that is adjusted. */
+        if (DuplicateTokenEx(result, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &dup)) { CloseHandle(result); result = dup; }
+    }
     mandatory.Label.Sid = low;
     mandatory.Label.Attributes = SE_GROUP_INTEGRITY;
     if (!SetTokenInformation(result, TokenIntegrityLevel, &mandatory, sizeof(mandatory))) { error = GetLastError(); goto done; }
@@ -129,6 +173,7 @@ done:
     if (restricted) FreeSid(restricted);
     if (system) FreeSid(system);
     if (low) FreeSid(low);
+    if (admins) FreeSid(admins);
     HeapFree(GetProcessHeap(), 0, groups);
     HeapFree(GetProcessHeap(), 0, user);
     HeapFree(GetProcessHeap(), 0, disable);
@@ -301,16 +346,16 @@ DWORD appxhost_run(HANDLE worker_token, HANDLE package, const struct appxhost_op
     pipe_name[_countof(pipe_name) - 1] = 0;
     server = CreateNamedPipeW(pipe_name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
                               PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 0, 128 * 1024, 0, NULL);
-    if (server == INVALID_HANDLE_VALUE) { *extended = GetLastError(); return ERROR_INSTALL_FAILED; }
+    if (server == INVALID_HANDLE_VALUE) { *extended = HOST_FAILED(1); return ERROR_INSTALL_FAILED; }
     client = CreateFileW(pipe_name, GENERIC_WRITE, 0, &inherit, OPEN_EXISTING, 0, NULL);
-    if (client == INVALID_HANDLE_VALUE) { *extended = GetLastError(); status = ERROR_INSTALL_FAILED; goto done; }
+    if (client == INVALID_HANDLE_VALUE) { *extended = HOST_FAILED(2); status = ERROR_INSTALL_FAILED; goto done; }
     /* the worker reads the package through this handle and nothing else */
     if (!DuplicateHandle(GetCurrentProcess(), package, GetCurrentProcess(), &package_copy,
                          FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, TRUE, 0))
-    { *extended = GetLastError(); status = ERROR_INSTALL_FAILED; goto done; }
+    { *extended = HOST_FAILED(3); status = ERROR_INSTALL_FAILED; goto done; }
 
     job = make_job(options->memory_limit);
-    if (!job) { *extended = GetLastError(); status = ERROR_INSTALL_FAILED; goto done; }
+    if (!job) { *extended = HOST_FAILED(4); status = ERROR_INSTALL_FAILED; goto done; }
 
     inherited[0] = package_copy;
     inherited[1] = client;
@@ -319,10 +364,10 @@ DWORD appxhost_run(HANDLE worker_token, HANDLE package, const struct appxhost_op
     si.StartupInfo.cb = sizeof(si);
     si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, attr_size);
     if (!si.lpAttributeList || !initialize(si.lpAttributeList, 1, 0, &attr_size))
-    { *extended = si.lpAttributeList ? GetLastError() : ERROR_OUTOFMEMORY; status = ERROR_INSTALL_FAILED; goto done; }
+    { *extended = HOST_FAILED(5); status = ERROR_INSTALL_FAILED; goto done; }
     attributes = TRUE;
     if (!update(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), NULL, NULL))
-    { *extended = GetLastError(); status = ERROR_INSTALL_FAILED; goto done; }
+    { *extended = HOST_FAILED(6); status = ERROR_INSTALL_FAILED; goto done; }
 
     command_len = wcslen(options->worker) + 64;
     command = HeapAlloc(GetProcessHeap(), 0, command_len * sizeof(WCHAR));
@@ -335,12 +380,12 @@ DWORD appxhost_run(HANDLE worker_token, HANDLE package, const struct appxhost_op
     if (!CreateProcessAsUserW(worker_token, NULL, command, NULL, NULL, TRUE,
                               CREATE_SUSPENDED | DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT,
                               NULL, NULL, &si.StartupInfo, &pi))
-    { *extended = GetLastError(); status = ERROR_INSTALL_FAILED; goto done; }
+    { *extended = HOST_FAILED(7); status = ERROR_INSTALL_FAILED; goto done; }
     started = TRUE;
     /* in the job before it runs: it can never have started a process outside it */
     if (!AssignProcessToJobObject(job, pi.hProcess))
     {
-        *extended = GetLastError();
+        *extended = HOST_FAILED(8);
         TerminateProcess(pi.hProcess, 1);
         status = ERROR_INSTALL_FAILED;
         goto done;

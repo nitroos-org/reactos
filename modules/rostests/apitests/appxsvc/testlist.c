@@ -12,6 +12,7 @@ extern void func_AppxCaller(void);
 extern void func_AppxQueue(void);
 extern void func_AppxRecords(void);
 extern void func_AppxService(void);
+extern void func_AppxStage(void);
 extern void func_AppxStore(void);
 extern void func_AppxWorker(void);
 
@@ -21,6 +22,7 @@ const struct test winetest_testlist[] =
     { "AppxQueue", func_AppxQueue },
     { "AppxRecords", func_AppxRecords },
     { "AppxService", func_AppxService },
+    { "AppxStage", func_AppxStage },
     { "AppxStore", func_AppxStore },
     { "AppxWorker", func_AppxWorker },
     { 0, 0 }

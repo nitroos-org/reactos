@@ -42,23 +42,27 @@ DWORD appx_caller_from_token(HANDLE token, struct appx_caller *caller)
     SID_IDENTIFIER_AUTHORITY nt = { SECURITY_NT_AUTHORITY };
     PSID anonymous = NULL, administrators = NULL;
     TOKEN_USER *user = NULL;
+    TOKEN_GROUPS *groups = NULL;
     SECURITY_IMPERSONATION_LEVEL level;
     HANDLE copy = NULL;
     DWORD length, app_container = 0, error = ERROR_ACCESS_DENIED;
-    BOOL member = FALSE;
+    BOOL member = FALSE, account = FALSE;
     TOKEN_TYPE type;
 
     memset(caller, 0, sizeof(*caller));
-    /* an impersonation token of our own to ask CheckTokenMembership about, whatever the kind of the one given */
+    /* an identification token of our own to ask CheckTokenMembership about, whatever the kind of the one given */
     if (!GetTokenInformation(token, TokenType, &type, sizeof(type), &length)) return ERROR_ACCESS_DENIED;
     if (type == TokenImpersonation)
     {
         if (!GetTokenInformation(token, TokenImpersonationLevel, &level, sizeof(level), &length)) return ERROR_ACCESS_DENIED;
-        /* a caller that only lets us identify it cannot be acted for */
-        if (level < SecurityImpersonation) return ERROR_ACCESS_DENIED;
+        /* an anonymous-level token says nothing about who calls */
+        if (level < SecurityIdentification) return ERROR_ACCESS_DENIED;
     }
-    if (!DuplicateTokenEx(token, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, NULL, SecurityImpersonation,
-                          TokenImpersonation, &copy))
+    /* The service only ever IDENTIFIES a caller (DESIGN-MSIX-CLIENT-TRUST option O1): what it keeps is an identification-level
+     * copy with TOKEN_QUERY only. It can be asked questions (groups, integrity, AccessCheck) and can never be impersonated, so
+     * whoever owns the endpoint, a caller that grants more than that gains nothing and the service cannot act as a caller by a
+     * mistake. A primary token is copied the same way. */
+    if (!DuplicateTokenEx(token, TOKEN_QUERY, NULL, SecurityIdentification, TokenImpersonation, &copy))
         return ERROR_ACCESS_DENIED;
 
     if (!query(copy, TokenUser, (PVOID *)&user)) goto done;
@@ -67,15 +71,40 @@ DWORD appx_caller_from_token(HANDLE token, struct appx_caller *caller)
     { error = GetLastError(); goto done; }
     if (EqualSid(user->User.Sid, anonymous)) goto done;
     if (IsTokenRestricted(copy)) goto done;
+    /* a caller below Medium integrity (a sandboxed process: protected-mode browser, a renderer) is refused for every operation,
+     * Wait and Cancel included: what it installs would run at Medium (finding H4). Windows 10 does the same: a Low-integrity
+     * Add, Stage or Provision is refused with 0x80070005 before the package is looked at (measured, kopus18 round 13). */
+    {
+        TOKEN_MANDATORY_LABEL *label = NULL;
+        BOOL medium = FALSE;
+
+        if (query(copy, TokenIntegrityLevel, (PVOID *)&label))
+        {
+            PSID sid = label->Label.Sid;
+
+            if (IsValidSid(sid) && *GetSidSubAuthorityCount(sid) > 0)
+                medium = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1) >= SECURITY_MANDATORY_MEDIUM_RID;
+            HeapFree(GetProcessHeap(), 0, label);
+        }
+        if (!medium) goto done;     /* no integrity level at all: refused too */
+    }
     length = sizeof(app_container);
     if (GetTokenInformation(copy, TokenIsAppContainer, &app_container, sizeof(app_container), &length) && app_container) goto done;
     if (!CheckTokenMembership(copy, administrators, &member)) member = FALSE;
+    if (query(copy, TokenGroups, (PVOID *)&groups))
+    {
+        DWORD i;
+
+        for (i = 0; i < groups->GroupCount; i++)
+            if (EqualSid(groups->Groups[i].Sid, administrators)) account = TRUE;
+    }
 
     length = GetLengthSid(user->User.Sid);
     caller->user = HeapAlloc(GetProcessHeap(), 0, length);
     if (!caller->user) { error = ERROR_OUTOFMEMORY; goto done; }
     CopySid(length, caller->user, user->User.Sid);
     caller->administrator = member;
+    caller->admin_account = account;
     caller->token = copy;
     copy = NULL;
     error = ERROR_SUCCESS;
@@ -84,6 +113,7 @@ done:
     if (anonymous) FreeSid(anonymous);
     if (administrators) FreeSid(administrators);
     HeapFree(GetProcessHeap(), 0, user);
+    HeapFree(GetProcessHeap(), 0, groups);
     return error;
 }
 
@@ -95,7 +125,7 @@ DWORD appx_caller_from_rpc(RPC_BINDING_HANDLE binding, struct appx_caller *calle
     memset(caller, 0, sizeof(*caller));
     if (RpcImpersonateClient(binding) != RPC_S_OK) return ERROR_ACCESS_DENIED;
     /* as ourselves: the token of an identify-level caller opens too, and is refused by its level */
-    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, TRUE, &token))
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_DUPLICATE, TRUE, &token))
         token = NULL;
     RpcRevertToSelf();
     if (!token) return ERROR_ACCESS_DENIED;

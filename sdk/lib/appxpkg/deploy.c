@@ -1026,9 +1026,15 @@ static BOOL manifest_application(struct manifest_state *s, const struct xml_attr
     /* the kind of application: Windows.FullTrustApplication, or a desktop runtime behaviour, at medium integrity */
     if (attr(attrs, count, NULL, "StartPage")) return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
     full_trust = entry ? is(entry->value, entry->value_len, "Windows.FullTrustApplication") : FALSE;
-    if (entry && !full_trust) return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
     app->kind = APPXPKG_APP_FULL_TRUST;
     app->app_list_entry = TRUE;
+    if (entry && !full_trust)
+    {
+        /* a UWP entry point: Windows completes the deployment (row P08v). Nothing of it can run here, so it gets no
+         * Start link and no protocol and is not launchable; its Executable is still a file of the package */
+        app->kind = APPXPKG_APP_UWP;
+        app->app_list_entry = FALSE;
+    }
     if (behavior)
     {
         /* packagedClassicApp needs a newer Windows than the one this system reports: Windows 10 19045 refuses it with
@@ -1039,9 +1045,12 @@ static BOOL manifest_application(struct manifest_state *s, const struct xml_attr
         if (!entry) app->kind = APPXPKG_APP_WIN32;
         full_trust = TRUE;
     }
-    if (!full_trust) return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
-    if (trust && !is(trust->value, trust->value_len, "mediumIL")) return manifest_fail(s, APPXPKG_E_MANIFEST_APPCONTAINER);
-    s->full_trust_app = TRUE;
+    if (app->kind != APPXPKG_APP_UWP)
+    {
+        if (!full_trust) return manifest_fail(s, APPXPKG_E_MANIFEST_UWP);
+        if (trust && !is(trust->value, trust->value_len, "mediumIL")) return manifest_fail(s, APPXPKG_E_MANIFEST_APPCONTAINER);
+        s->full_trust_app = TRUE;
+    }
 
     /* the Executable: a file of the package, an .exe */
     if (!app->executable.len) return manifest_fail(s, APPXPKG_E_MANIFEST_APPLICATION);
@@ -1204,7 +1213,11 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
         if (s->sub[depth - 1] == APPXPKG_EXTENSION_PROTOCOL && is(local, local_len, "Protocol"))
         {
             if (!(a = attr(attrs, count, NULL, "Name"))) return manifest_fail(s, APPXPKG_E_MANIFEST_PROTOCOL);
-            if ((status = check_protocol(a->value, a->value_len))) return manifest_fail(s, status);
+            status = check_protocol(a->value, a->value_len);
+            /* a scheme of the system (http, ms-settings, shell ...): the package is taken, as Windows takes it (row P08w), and the scheme is
+             * not recorded: nothing is ever registered for it, so it cannot be hijacked */
+            if (status == APPXPKG_E_MANIFEST_PROTOCOL_RESERVED) break;
+            if (status) return manifest_fail(s, status);
             if (!add_extension(s, APPXPKG_EXTENSION_PROTOCOL, category, string_of(a))) return FALSE;
         }
         else if (s->sub[depth - 1] == APPXPKG_EXTENSION_ALIAS && is(local, local_len, "AppExecutionAlias"))

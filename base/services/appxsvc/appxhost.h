@@ -17,6 +17,7 @@ struct appxrec_application
 {
     WCHAR *id, *executable, *display_name;
     DWORD file;                 /* index of the executable in the table; always a payload file */
+    DWORD kind;                 /* APPXPKG_APP_*: a UWP application is kept without a launch record */
 };
 
 struct appxrec_extension
@@ -106,6 +107,8 @@ struct appxhost_options
  * deny-only except Everyone and Users, restricting SIDs Everyone, Users and RESTRICTED, no privileges, low
  * integrity. The worker can then open nothing but what it is given. */
 BOOL appxhost_make_token(HANDLE source, HANDLE *worker_token);
+/* FALSE for a token with the Administrators group enabled or with SYSTEM as its user */
+BOOL appxhost_token_is_safe(HANDLE worker_token);
 
 /* Starts the worker on WORKER_TOKEN with the handle PACKAGE (a read handle of the copy, which the caller keeps
  * deny-write) and a pipe, in a job that allows one process and OPTIONS->memory_limit, and reads its records into SINK.

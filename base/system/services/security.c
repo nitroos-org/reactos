@@ -75,6 +75,10 @@ static const struct
     /* Windows gives administrators less here but still grants them OpenService(SERVICE_ALL_ACCESS) (measured):
        administrators keep every right, the grants to users are Windows' */
     { L"MSIServer",     L"O:SYG:SYD:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPLOCRRC;;;IU)(A;;CCLCSWRPLOCRRC;;;SU)" },
+    /* AppXSvc: interactive and service logons may start it (a standard user can; measured on Windows: IU and SU get
+       CCLCSWRPLOCRRC, ALL APPLICATION PACKAGES LCRP, the service's own SID everything (sc showsid appxsvc, the same hash of
+       the name the SCM uses for the service SID), nobody else but SYSTEM and administrators a right); administrators and SYSTEM control it */
+    { L"AppXSvc",      L"O:SYG:SYD:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPLOCRRC;;;IU)(A;;CCLCSWRPLOCRRC;;;SU)(A;;LCRP;;;AC)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;S-1-5-80-1949724575-2387902436-65106593-1201171665-3967308604)" },
     { L"RpcSs",         L"O:SYG:SYD:(A;;CCLCLORC;;;AU)(A;;CCDCLCSWRPWPDTLORCWDWO;;;SY)(A;;CCLCSWRPWPDTLORCWDWO;;;BA)(A;;CCLCLO;;;BU)" },
     { L"SamSs",         L"O:SYG:SYD:(A;;CCLCSWLORC;;;AU)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLO;;;IU)(A;;CCLCSWLO;;;BU)" },
     { L"SCardSvr",      L"O:BAG:BAD:(A;CI;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCDCLCSWRPWPDTLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)" },

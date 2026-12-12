@@ -189,6 +189,86 @@ START_TEST(AppxQueue)
            appx_queue_held(&A));
     }
 
+    /* the queue is bounded for all users together: users with sids of their own take four each and the thirty-third is refused;
+     * the one running holds the others, so the gate stays closed */
+    {
+        struct appx_caller U[10];
+        DWORD n, Taken = 0, Refused = 0;
+        GUID Mark[APPX_MAX_PENDING_GLOBAL + 8];
+        BYTE Sid[10][SECURITY_MAX_SID_SIZE];
+        SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+
+        ResetEvent(g_gate);
+        for (n = 0; n < _countof(U); n++)
+        {
+            DWORD Size = sizeof(Sid[n]);
+
+            U[n] = A;
+            ok(CreateWellKnownSid(WinNullSid, NULL, Sid[n], &Size), "sid\n");
+            /* a SID of its own per user: S-1-5-21-1-2-3-(1000 + n) */
+            ((PISID)Sid[n])->IdentifierAuthority = Nt;
+            ((PISID)Sid[n])->SubAuthorityCount = 5;
+            ((PISID)Sid[n])->SubAuthority[0] = 21;
+            ((PISID)Sid[n])->SubAuthority[1] = 4242;
+            ((PISID)Sid[n])->SubAuthority[2] = 4243;
+            ((PISID)Sid[n])->SubAuthority[3] = 4244;
+            ((PISID)Sid[n])->SubAuthority[4] = 1000 + n;
+            U[n].user = (PSID)Sid[n];
+            U[n].administrator = FALSE;
+        }
+        for (n = 0; n < _countof(U); n++)
+            for (i = 0; i < APPX_MAX_PENDING_PER_USER; i++)
+            {
+                Error = appx_queue_begin(&U[n], APPXSVC_OP_ADD, 0, L"x", &Mark[Taken], &Extended);
+                if (Error == ERROR_SUCCESS) Taken++;
+                else
+                {
+                    Refused++;
+                    ok(Error == ERROR_INSTALL_FAILED && Extended == HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA), "refused with %lu, %lx\n", Error, Extended);
+                }
+            }
+        ok(Taken == APPX_MAX_PENDING_GLOBAL && Refused == _countof(U) * APPX_MAX_PENDING_PER_USER - APPX_MAX_PENDING_GLOBAL,
+           "taken %lu, refused %lu\n", Taken, Refused);
+        ok(appx_queue_pending() == APPX_MAX_PENDING_GLOBAL, "pending %lu\n", appx_queue_pending());
+        /* the user that is already served is refused too, by the global bound */
+        Error = appx_queue_begin(&A, APPXSVC_OP_ADD, 0, L"x", &Id, &Extended);
+        ok(Error == ERROR_INSTALL_FAILED, "a user with nothing pending, queue full: %lu\n", Error);
+
+        /* one user cannot hold all the RPC threads with waits: eight wait, the ninth is refused at once, a poll still works */
+        {
+            struct waiter W[APPX_MAX_WAITS_PER_USER];
+            HANDLE T[APPX_MAX_WAITS_PER_USER];
+            struct appx_status St;
+
+            for (n = 0; n < APPX_MAX_WAITS_PER_USER; n++)
+            {
+                W[n].Caller = &U[0];
+                W[n].Id = &Mark[3];         /* U[0]s last, still queued behind the running one */
+                W[n].Error = 0xFFFF;
+                T[n] = CreateThread(NULL, 0, WaitThread, &W[n], 0, NULL);
+            }
+            Sleep(500);
+            Error = appx_queue_wait(&U[0], &Mark[3], 5000, &St);
+            ok(Error == ERROR_NOT_ENOUGH_QUOTA, "the ninth wait: %lu\n", Error);
+            Error = appx_queue_wait(&U[0], &Mark[3], 0, &St);
+            ok(Error == ERROR_SUCCESS && St.state == APPXSVC_STATE_QUEUED, "a poll: %lu, state %lu\n", Error, St.state);
+            Error = appx_queue_wait(&U[1], &Mark[7], 0, &St);
+            ok(Error == ERROR_SUCCESS || Error == ERROR_NOT_FOUND, "another user polls: %lu\n", Error);
+            /* the end of the operation lets the eight go */
+            appx_queue_cancel(&U[0], &Mark[3]);
+            for (n = 0; n < APPX_MAX_WAITS_PER_USER; n++)
+            {
+                ok(WaitForSingleObject(T[n], 20000) == WAIT_OBJECT_0 && W[n].Error == ERROR_SUCCESS, "waiter %lu: %lu\n", n, W[n].Error);
+                CloseHandle(T[n]);
+            }
+        }
+        for (n = 0; n < Taken; n++) appx_queue_cancel(&A, &Mark[n]);   /* not theirs: refused as not found */
+        for (n = 0; n < _countof(U); n++)
+            for (i = 0; i < Taken; i++) appx_queue_cancel(&U[n], &Mark[i]);
+        for (n = 0; n < 200 && appx_queue_pending(); n++) Sleep(100);
+        ok(appx_queue_pending() == 0, "pending after the cancels: %lu\n", appx_queue_pending());
+    }
+
     /* stopping with work in the queue: what waits ends canceled, what runs is asked to stop, and a caller waiting for an
      * operation returns at once instead of holding it while it is freed */
     ResetEvent(g_gate);

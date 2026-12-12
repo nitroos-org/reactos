@@ -1,0 +1,1285 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Staging a package through the deployment service: who may install what, the policy, the caller's file, the
+ *              signature and the signer, the worker's refusals; the codes are those Windows 10 shows where they were
+ *              measured, the others are ours
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * Packages are made here (a stored zip, a block map with real hashes) and signed with throwaway certificates that are in
+ * the machine's Root store while the test runs. A standard user is made, and logged on, for the rows that differ for it.
+ */
+
+#include <virtdisk.h>
+#include <apitest.h>
+#include <winsvc.h>
+#include <sddl.h>
+#include <aclapi.h>
+#include <rpc.h>
+#include <lm.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <wine/mssign.h>
+#include "appxsvc_c.h"
+#include "pkgbuild.h"
+#define APPX_REPORT_REGISTERED 1
+#define APPX_REPORT_REMOVED 2
+
+#define SIGNER_SUBJECT_FILE_VALUE 1
+
+typedef HRESULT (WINAPI *PFN_SignerSign)(SIGNER_SUBJECT_INFO *, SIGNER_CERT *, SIGNER_SIGNATURE_INFO *,
+                                         SIGNER_PROVIDER_INFO *, LPCWSTR, PCRYPT_ATTRIBUTES, void *);
+
+#define HR_GENERIC          0x80073D19
+#define HR_NOTIMPL          0x80004001
+#define HR_ACCESS_DENIED    0x80070005
+
+static PFN_SignerSign pSignerSign;
+static WCHAR g_dir[MAX_PATH];
+static WCHAR g_password[] = L"Appx-Stage-Test-2026!";
+
+/* ---- certificates ---- */
+
+struct signer
+{
+    WCHAR container[64];
+    const CERT_CONTEXT *cert;
+    HCERTSTORE store;
+    BOOL in_root;
+};
+
+static BOOL make_signer(struct signer *s, PCWSTR subject, BOOL server_auth_only, BOOL trusted)
+{
+    CRYPT_KEY_PROV_INFO key_prov = { s->container, (LPWSTR)MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, 0, 0, NULL, AT_SIGNATURE };
+    CRYPT_ALGORITHM_IDENTIFIER sig_alg = { (LPSTR)szOID_RSA_SHA256RSA, { 0, NULL } };
+    CERT_NAME_BLOB name = { 0 };
+    SYSTEMTIME start, end;
+    HCRYPTPROV prov;
+    HCRYPTKEY key = 0;
+    CERT_EXTENSIONS extensions = { 0 };
+    CERT_EXTENSION extension = { 0 };
+    CERT_ENHKEY_USAGE usage;
+    LPSTR usage_id = (LPSTR)szOID_PKIX_KP_SERVER_AUTH;
+    BOOL ok_ = FALSE;
+    static LONG counter;
+
+    memset(s, 0, sizeof(*s));
+    _snwprintf(s->container, _countof(s->container), L"AppxStageTest%08lx%ld", GetTickCount(), InterlockedIncrement(&counter));
+    if (!CryptAcquireContextW(&prov, s->container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_NEWKEYSET)) return FALSE;
+    if (!CryptGenKey(prov, AT_SIGNATURE, (2048 << 16), &key)) { CryptReleaseContext(prov, 0); return FALSE; }
+    CryptDestroyKey(key);
+    if (CertStrToNameW(X509_ASN_ENCODING, subject, CERT_X500_NAME_STR, NULL, NULL, &name.cbData, NULL) &&
+        (name.pbData = HeapAlloc(GetProcessHeap(), 0, name.cbData)) &&
+        CertStrToNameW(X509_ASN_ENCODING, subject, CERT_X500_NAME_STR, NULL, name.pbData, &name.cbData, NULL))
+    {
+        GetSystemTime(&start);
+        end = start;
+        end.wYear += 2;
+        if (server_auth_only)
+        {
+            usage.cUsageIdentifier = 1;
+            usage.rgpszUsageIdentifier = &usage_id;
+            if (CryptEncodeObjectEx(X509_ASN_ENCODING, X509_ENHANCED_KEY_USAGE, &usage, CRYPT_ENCODE_ALLOC_FLAG, NULL,
+                                    &extension.Value.pbData, &extension.Value.cbData))
+            {
+                extension.pszObjId = (LPSTR)szOID_ENHANCED_KEY_USAGE;
+                extensions.cExtension = 1;
+                extensions.rgExtension = &extension;
+            }
+        }
+        s->cert = CertCreateSelfSignCertificate(prov, &name, 0, &key_prov, &sig_alg, &start, &end, extensions.cExtension ? &extensions : NULL);
+        if (extension.Value.pbData) LocalFree(extension.Value.pbData);
+    }
+    HeapFree(GetProcessHeap(), 0, name.pbData);
+    CryptReleaseContext(prov, 0);
+    if (!s->cert) return FALSE;
+    s->store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    CertAddCertificateContextToStore(s->store, s->cert, CERT_STORE_ADD_ALWAYS, NULL);
+    if (trusted)
+    {
+        HCERTSTORE root = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"Root");
+
+        if (root)
+        {
+            s->in_root = CertAddCertificateContextToStore(root, s->cert, CERT_STORE_ADD_REPLACE_EXISTING, NULL);
+            CertCloseStore(root, 0);
+        }
+        ok_ = s->in_root;
+    }
+    else
+        ok_ = TRUE;
+    return ok_;
+}
+
+static void remove_from_root(struct signer *s)
+{
+    HCERTSTORE root;
+    PCCERT_CONTEXT found;
+
+    if (!s->in_root) return;
+    root = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"Root");
+    if (root)
+    {
+        found = CertFindCertificateInStore(root, X509_ASN_ENCODING, 0, CERT_FIND_EXISTING, s->cert, NULL);
+        if (found) CertDeleteCertificateFromStore(found);
+        CertCloseStore(root, 0);
+    }
+    s->in_root = FALSE;
+}
+
+static void free_signer(struct signer *s)
+{
+    HCRYPTPROV prov;
+
+    remove_from_root(s);
+    if (s->cert) CertFreeCertificateContext(s->cert);
+    if (s->store) CertCloseStore(s->store, 0);
+    CryptAcquireContextW(&prov, s->container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_DELETEKEYSET);
+}
+
+static HRESULT sign_file(PCWSTR path, const struct signer *s)
+{
+    SIGNER_FILE_INFO file_info = { sizeof(file_info), path, NULL };
+    DWORD index = 0;
+    SIGNER_SUBJECT_INFO subject = { sizeof(subject), &index, SIGNER_SUBJECT_FILE_VALUE, { &file_info } };
+    SIGNER_CERT_STORE_INFO store_info = { sizeof(store_info), s->cert, SIGNER_CERT_POLICY_CHAIN, s->store };
+    SIGNER_CERT cert = { sizeof(cert), SIGNER_CERT_STORE, { (const WCHAR *)&store_info }, NULL };
+    SIGNER_ATTR_AUTHCODE auth = { sizeof(auth), FALSE, FALSE, L"Appx stage test", NULL };
+    SIGNER_SIGNATURE_INFO sig = { sizeof(sig), CALG_SHA_256, SIGNER_AUTHCODE_ATTR, { &auth }, NULL, NULL };
+
+    cert.pCertStoreInfo = &store_info;
+    return pSignerSign(&subject, &cert, &sig, NULL, NULL, NULL, NULL);
+}
+
+/* ---- packages ---- */
+
+static const BYTE tool_exe[] = "MZ this is not a program";
+static BYTE big[65536 * 2 + 5];
+
+/* Builds a package of the manifest with PUBLISHER, writes it as NAME in the test directory and signs it (SIGNER NULL:
+ * not signed). FLAGS: 1 = a payload block that the block map does not describe. */
+static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR replace_to, DWORD flags,
+                         const struct signer *signer, WCHAR *path)
+{
+    struct pk_part parts[4];
+    char manifest[4096];
+    char *p;
+    DWORD size;
+    BYTE *data;
+    HANDLE file;
+    BOOL ok_ = FALSE;
+
+    memset(parts, 0, sizeof(parts));
+    parts[0].zip_name = "app/Tool.exe"; parts[0].data = tool_exe; parts[0].len = sizeof(tool_exe); parts[0].map_name = "app\\Tool.exe";
+    parts[1].zip_name = "Assets/Logo.png"; parts[1].data = (const BYTE *)"png"; parts[1].len = 3; parts[1].map_name = "Assets\\Logo.png";
+    parts[2].zip_name = "data/three.bin"; parts[2].data = big; parts[2].len = sizeof(big); parts[2].map_name = "data\\three.bin";
+    parts[2].tamper = flags & 1;
+    strcpy(manifest, pk_default_manifest);
+    p = strstr(manifest, "CN=Test");
+    if (p)
+    {
+        memmove(p + strlen(publisher), p + 7, strlen(p + 7) + 1);
+        memcpy(p, publisher, strlen(publisher));
+    }
+    if (replace_from && (p = strstr(manifest, replace_from)))
+    {
+        memmove(p + strlen(replace_to), p + strlen(replace_from), strlen(p + strlen(replace_from)) + 1);
+        memcpy(p, replace_to, strlen(replace_to));
+    }
+    data = pk_build(parts, 3, manifest, &size);
+    _snwprintf(path, MAX_PATH, L"%ls\\%ls", g_dir, name);
+    path[MAX_PATH - 1] = 0;
+    file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file != INVALID_HANDLE_VALUE)
+    {
+        DWORD written;
+
+        ok_ = WriteFile(file, data, size, &written, NULL) && written == size;
+        CloseHandle(file);
+    }
+    free(data);
+    if (ok_ && signer)
+    {
+        HRESULT hr = sign_file(path, signer);
+
+        ok(hr == S_OK, "SignerSign(%ls): %lx\n", name, hr);
+        ok_ = hr == S_OK;
+    }
+    return ok_;
+}
+
+/* ---- the service ---- */
+
+static handle_t Bind(void)
+{
+    RPC_WSTR String = NULL;
+    RPC_BINDING_HANDLE Binding = NULL;
+
+    if (RpcStringBindingComposeW(NULL, (RPC_WSTR)L"ncalrpc", NULL, (RPC_WSTR)L"appxsvc", NULL, &String) != RPC_S_OK) return NULL;
+    if (RpcBindingFromStringBindingW(String, &Binding) != RPC_S_OK) Binding = NULL;
+    RpcStringFreeW(&String);
+    return Binding;
+}
+
+struct result
+{
+    DWORD begin, state, error, extended;
+};
+
+/* Add (or another kind) of TARGET by the caller whose impersonation token is TOKEN (NULL: this process) */
+static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
+{
+    handle_t Binding;
+    APPXSVC_REQUEST Request = { Kind, 0, (WCHAR *)Target };
+    APPXSVC_STATUS Status = { 0 };
+    GUID Id;
+    DWORD Extended = 0;
+
+    memset(R, 0, sizeof(*R));
+    if (Token) SetThreadToken(NULL, Token);
+    Binding = Bind();
+    if (!Binding) { R->begin = 0xB1D00001; goto Done; }
+    RpcTryExcept
+    {
+        R->begin = AppxBegin(Binding, &Request, &Id, &Extended);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        R->begin = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    if (R->begin) { R->extended = Extended; goto Done; }
+    Binding = Bind();
+    if (!Binding) { R->begin = 0xB1D00002; goto Done; }
+    RpcTryExcept
+    {
+        R->begin = AppxWait(Binding, &Id, 60000, &Status);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        R->begin = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    R->state = Status.State;
+    R->error = Status.ErrorCode;
+    R->extended = Status.ExtendedCode;
+Done:
+    if (Token) RevertToSelf();
+}
+
+static BOOL StartIt(SC_HANDLE Service)
+{
+    SERVICE_STATUS Status;
+    DWORD i;
+
+    if (!StartServiceW(Service, 0, NULL) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) return FALSE;
+    for (i = 0; i < 300; i++)
+    {
+        if (QueryServiceStatus(Service, &Status) && Status.dwCurrentState == SERVICE_RUNNING) return TRUE;
+        Sleep(100);
+    }
+    return FALSE;
+}
+
+/* counts what is in a directory of the package root (the administrators may list it): the staging directory, or the root itself
+ * (without the staging directory) */
+static DWORD CountIn(BOOL Staging)
+{
+    WCHAR Path[MAX_PATH], Root[MAX_PATH];
+    WIN32_FIND_DATAW Find;
+    HANDLE Handle;
+    DWORD Count = 0, Length = GetEnvironmentVariableW(L"ProgramFiles", Root, MAX_PATH);
+
+    if (!Length) wcscpy(Root, L"C:\\Program Files");
+    _snwprintf(Path, MAX_PATH, L"%ls\\WindowsApps%ls\\*", Root, Staging ? L"\\.nitro-staging" : L"");
+    Handle = FindFirstFileW(Path, &Find);
+    if (Handle == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ? 0 : 0xFFFF;
+    do
+    {
+        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && (Staging || wcscmp(Find.cFileName, L".nitro-staging"))) Count++;
+    } while (FindNextFileW(Handle, &Find));
+    FindClose(Handle);
+    return Count;
+}
+
+/* the name of the one directory in the package root (a staged package's full name) */
+static BOOL FirstRootEntry(PWSTR Name, DWORD Count)
+{
+    WCHAR Path[MAX_PATH], Root[MAX_PATH];
+    WIN32_FIND_DATAW Find;
+    HANDLE Handle;
+    BOOL Found = FALSE;
+
+    if (!GetEnvironmentVariableW(L"ProgramFiles", Root, MAX_PATH)) wcscpy(Root, L"C:\\Program Files");
+    _snwprintf(Path, MAX_PATH, L"%ls\\WindowsApps\\*", Root);
+    Handle = FindFirstFileW(Path, &Find);
+    if (Handle == INVALID_HANDLE_VALUE) return FALSE;
+    do
+    {
+        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && wcscmp(Find.cFileName, L".nitro-staging") && !Found)
+        {
+            wcsncpy(Name, Find.cFileName, Count);
+            Name[Count - 1] = 0;
+            Found = TRUE;
+        }
+    } while (FindNextFileW(Handle, &Find));
+    FindClose(Handle);
+    return Found;
+}
+
+static DWORD StagingCount(void) { return CountIn(TRUE); }
+static DWORD RootCount(void) { return CountIn(FALSE); }
+
+/* the caller's own keys and the report (decision E, E1): the key is State 4 after an Add; a report changes only that key and a wrong one is ignored */
+static DWORD KeyAt(HANDLE Token, DWORD Index, APPXSVC_KEY *Key)
+{
+    handle_t Binding;
+    DWORD Error;
+
+    memset(Key, 0, sizeof(*Key));
+    if (Token) SetThreadToken(NULL, Token);
+    Binding = Bind();
+    if (!Binding) { if (Token) RevertToSelf(); return 0xB1D00001; }
+    RpcTryExcept
+    {
+        Error = AppxKey(Binding, Index, Key);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Error = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    if (Token) RevertToSelf();
+    return Error;
+}
+
+static DWORD ReportAs(HANDLE Token, PCWSTR Full, DWORD Outcome)
+{
+    handle_t Binding;
+    DWORD Error;
+    WCHAR Name[300];
+
+    lstrcpynW(Name, Full, 300);
+    if (Token) SetThreadToken(NULL, Token);
+    Binding = Bind();
+    if (!Binding) { if (Token) RevertToSelf(); return 0xB1D00001; }
+    RpcTryExcept
+    {
+        Error = AppxReport(Binding, Name, Outcome);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Error = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    if (Token) RevertToSelf();
+    return Error;
+}
+
+static void KeyRows(const char *What, HANDLE Token, PCWSTR Full)
+{
+    APPXSVC_KEY Key;
+    DWORD Error = KeyAt(Token, 0, &Key);
+
+    ok(Error == ERROR_SUCCESS && Key.State == 4 && !wcscmp(Key.FullName, Full), "%s: own key: %lu state %lu name %ls (expected State 4, the package)\n", What, Error, Key.State, Key.FullName);
+    ok(KeyAt(Token, 1, &Key) == ERROR_NO_MORE_ITEMS, "%s: a second key\n", What);
+    ok(ReportAs(Token, Full, 99) == ERROR_INVALID_PARAMETER, "%s: an unknown outcome\n", What);
+    ok(ReportAs(Token, L"Nobody.Else_1.0.0.0_x64__0000000000000", APPX_REPORT_REGISTERED) == ERROR_SUCCESS, "%s: a report for a package without a key\n", What);
+    ok(KeyAt(Token, 1, &Key) == ERROR_NO_MORE_ITEMS, "%s: that report made a key\n", What);
+    ok(ReportAs(Token, Full, APPX_REPORT_REMOVED) == ERROR_SUCCESS, "%s: a REMOVED report for a pending registration\n", What);
+    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 4, "%s: a REMOVED report changed a registration that is pending (State %lu)\n", What, Key.State);
+    ok(ReportAs(Token, Full, APPX_REPORT_REGISTERED) == ERROR_SUCCESS, "%s: the report\n", What);
+    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: the report did not clear the pending flag (State %lu)\n", What, Key.State);
+    ok(ReportAs(Token, Full, APPX_REPORT_REMOVED) == ERROR_SUCCESS, "%s: a REMOVED report for a holder\n", What);
+    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: a false REMOVED report changed a registered key (State %lu)\n", What, Key.State);
+}
+
+/* an Add that completed: the package is staged and the caller has a key (user side pending); the same caller's Remove takes both away */
+static void ExpectAdded(const char *What, HANDLE Token, const struct result *R)
+{
+    WCHAR Full[MAX_PATH];
+    struct result Gone;
+
+    ok(R->begin == 0 && R->state == APPXSVC_STATE_COMPLETED, "%s: begin %lx state %lu error %lu extended %lx\n", What, R->begin, R->state, R->error, R->extended);
+    ok(StagingCount() == 0, "%s: %lu items are left in the staging directory\n", What, StagingCount());
+    ok(RootCount() == 1, "%s: %lu items are in the package root, expected the package\n", What, RootCount());
+    if (FirstRootEntry(Full, MAX_PATH))
+    {
+        KeyRows(What, Token, Full);
+        Run(Token, APPXSVC_OP_REMOVE, Full, &Gone);
+        ok(Gone.begin == 0 && Gone.state == APPXSVC_STATE_COMPLETED, "%s: remove: begin %lx state %lu error %lu extended %lx\n", What, Gone.begin, Gone.state, Gone.error, Gone.extended);
+    }
+    ok(RootCount() == 0, "%s: %lu items are still in the package root after the caller's Remove\n", What, RootCount());
+}
+
+static void Expect(const char *What, const struct result *R, DWORD Error, DWORD Extended)
+{
+    ok(R->begin == 0, "%s: Begin/Wait failed: %lx\n", What, R->begin);
+    ok(R->state == APPXSVC_STATE_ERROR, "%s: state %lu\n", What, R->state);
+    if (Error) ok(R->error == Error, "%s: error %lu, expected %lu\n", What, R->error, Error);
+    ok(R->extended == Extended, "%s: extended %lx, expected %lx\n", What, R->extended, Extended);
+    ok(StagingCount() == 0, "%s: %lu items are left in the staging directory\n", What, StagingCount());
+    ok(RootCount() == 0, "%s: %lu items are in the package root (nothing is registered, so nothing may stay)\n", What, RootCount());
+}
+
+static HANDLE LogonStandardUser(PWSTR Name, DWORD NameLength)
+{
+    USER_INFO_1 Info;
+    NET_API_STATUS Status = NERR_UserExists;
+    DWORD Err, Try;
+    HANDLE Token = NULL;
+
+    for (Try = 0; Try < 5 && Status == NERR_UserExists; Try++)
+    {
+        _snwprintf(Name, NameLength, L"appxstd%lx", (GetTickCount() + Try * 7919) & 0xffffff);
+        memset(&Info, 0, sizeof(Info));
+        Info.usri1_name = Name;
+        Info.usri1_password = g_password;
+        Info.usri1_priv = USER_PRIV_USER;
+        Info.usri1_flags = UF_SCRIPT | UF_DONT_EXPIRE_PASSWD;
+        Status = NetUserAdd(NULL, 1, (PBYTE)&Info, &Err);
+    }
+    if (Status != NERR_Success) return NULL;
+    if (!LogonUserW(Name, L".", g_password, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, &Token))
+    {
+        NetUserDel(NULL, Name);
+        return NULL;
+    }
+    return Token;
+}
+
+static void SetPolicy(PCWSTR Name, DWORD Value, BOOL Delete)
+{
+    HKEY Key;
+
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Policies\\Microsoft\\Windows\\Appx", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, NULL) != ERROR_SUCCESS)
+        return;
+    if (Delete) RegDeleteValueW(Key, Name);
+    else RegSetValueExW(Key, Name, 0, REG_DWORD, (BYTE *)&Value, sizeof(Value));
+    RegCloseKey(Key);
+}
+
+
+/* the DACL of a file, protected, from SDDL */
+static BOOL ProtectFile(PCWSTR File, PCWSTR Sddl)
+{
+    PSECURITY_DESCRIPTOR Sd;
+    PACL Dacl;
+    BOOL Present, Defaulted, Ok;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(Sddl, SDDL_REVISION_1, &Sd, NULL)) return FALSE;
+    Ok = GetSecurityDescriptorDacl(Sd, &Present, &Dacl, &Defaulted) &&
+         SetNamedSecurityInfoW((PWSTR)File, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, Dacl, NULL) == ERROR_SUCCESS;
+    LocalFree(Sd);
+    return Ok;
+}
+
+/* the mandatory label of a file from SDDL ("S:(ML;;NR;;;HI)") */
+static DWORD LabelFile(PCWSTR File, PCWSTR Sddl)
+{
+    PSECURITY_DESCRIPTOR Sd;
+    PACL Sacl;
+    BOOL Present, Defaulted;
+    DWORD Error;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(Sddl, SDDL_REVISION_1, &Sd, NULL)) return GetLastError();
+    if (!GetSecurityDescriptorSacl(Sd, &Present, &Sacl, &Defaulted)) { Error = GetLastError(); LocalFree(Sd); return Error; }
+    Error = SetNamedSecurityInfoW((PWSTR)File, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, NULL, NULL, NULL, Sacl);
+    LocalFree(Sd);
+    return Error;
+}
+
+/* the token of this process at an integrity level, as an impersonation token a call can be made with */
+static HANDLE ImpersonationAt(DWORD Rid, BOOL DenyAdministrators)
+{
+    SID_IDENTIFIER_AUTHORITY Label = { SECURITY_MANDATORY_LABEL_AUTHORITY }, Nt = { SECURITY_NT_AUTHORITY };
+    HANDLE Self, Filtered = NULL, Imp = NULL;
+    PSID Sid = NULL, Admins = NULL;
+    SID_AND_ATTRIBUTES Disable;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Self)) return NULL;
+    if (DenyAdministrators)
+    {
+        AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &Admins);
+        Disable.Sid = Admins;
+        Disable.Attributes = 0;
+        if (!CreateRestrictedToken(Self, 0, 1, &Disable, 0, NULL, 0, NULL, &Filtered)) Filtered = NULL;
+        FreeSid(Admins);
+        CloseHandle(Self);
+        Self = Filtered;
+        if (!Self) return NULL;
+    }
+    if (DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp) && Rid)
+    {
+        TOKEN_MANDATORY_LABEL Mandatory;
+
+        AllocateAndInitializeSid(&Label, 1, Rid, 0, 0, 0, 0, 0, 0, 0, &Sid);
+        Mandatory.Label.Sid = Sid;
+        Mandatory.Label.Attributes = SE_GROUP_INTEGRITY;
+        if (!SetTokenInformation(Imp, TokenIntegrityLevel, &Mandatory, sizeof(Mandatory))) { CloseHandle(Imp); Imp = NULL; }
+        FreeSid(Sid);
+    }
+    CloseHandle(Self);
+    return Imp;
+}
+
+
+/* ---- sources on other volumes: a virtual CD-ROM (the drive belongs to the user who mounted it) and a FAT volume ---- */
+
+#define ISO_SECTOR 2048
+#define ISO_PT_L 18
+#define ISO_PT_M 19
+#define ISO_ROOT 20
+#define ISO_FILE 21
+#define ISO_NAME "GOOD.MSX"
+
+static void IsoPut733(BYTE *p, DWORD v)
+{
+    p[0] = (BYTE)v; p[1] = (BYTE)(v >> 8); p[2] = (BYTE)(v >> 16); p[3] = (BYTE)(v >> 24);
+    p[4] = (BYTE)(v >> 24); p[5] = (BYTE)(v >> 16); p[6] = (BYTE)(v >> 8); p[7] = (BYTE)v;
+}
+
+static void IsoPut723(BYTE *p, WORD v)
+{
+    p[0] = (BYTE)v; p[1] = (BYTE)(v >> 8); p[2] = (BYTE)(v >> 8); p[3] = (BYTE)v;
+}
+
+static DWORD IsoRecord(BYTE *p, DWORD Lba, DWORD Size, BYTE Flags, const char *Name, DWORD NameLen)
+{
+    DWORD Len = 33 + NameLen;
+
+    if (Len & 1) Len++;
+    memset(p, 0, Len);
+    p[0] = (BYTE)Len;
+    IsoPut733(p + 2, Lba);
+    IsoPut733(p + 10, Size);
+    p[18] = 126; p[19] = 1; p[20] = 1;
+    p[25] = Flags;
+    IsoPut723(p + 28, 1);
+    p[32] = (BYTE)NameLen;
+    memcpy(p + 33, Name, NameLen);
+    return Len;
+}
+
+/* an ISO 9660 level 1 image with the one file ISO_NAME holding DATA */
+static BYTE *BuildIso(const BYTE *Data, DWORD Length, DWORD *Size)
+{
+    DWORD Sectors = ISO_FILE + (Length + ISO_SECTOR - 1) / ISO_SECTOR + 2, i, Off;
+    BYTE *Iso = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Sectors * ISO_SECTOR), *Pvd, *Dir, *Pt;
+
+    if (!Iso) return NULL;
+    Pvd = Iso + 16 * ISO_SECTOR;
+    Pvd[0] = 1; memcpy(Pvd + 1, "CD001", 5); Pvd[6] = 1;
+    memset(Pvd + 8, ' ', 64);
+    memcpy(Pvd + 40, "APPXTEST", 8);
+    IsoPut733(Pvd + 80, Sectors);
+    IsoPut723(Pvd + 120, 1);
+    IsoPut723(Pvd + 124, 1);
+    IsoPut723(Pvd + 128, ISO_SECTOR);
+    IsoPut733(Pvd + 132, 10);
+    *(DWORD *)(Pvd + 140) = ISO_PT_L;
+    Pvd[148] = 0; Pvd[149] = 0; Pvd[150] = 0; Pvd[151] = ISO_PT_M;
+    IsoRecord(Pvd + 156, ISO_ROOT, ISO_SECTOR, 2, "\0", 1);
+    Pvd[156] = 34;
+    memset(Pvd + 190, ' ', 813 - 190);
+    for (i = 0; i < 4; i++) memset(Pvd + 813 + i * 17, '0', 16);
+    memcpy(Pvd + 813, "2026010100000000", 16);
+    memcpy(Pvd + 830, "2026010100000000", 16);
+    Pvd[881] = 1;
+    Iso[17 * ISO_SECTOR] = 255; memcpy(Iso + 17 * ISO_SECTOR + 1, "CD001", 5); Iso[17 * ISO_SECTOR + 6] = 1;
+    Pt = Iso + ISO_PT_L * ISO_SECTOR;
+    Pt[0] = 1; *(DWORD *)(Pt + 2) = ISO_ROOT; Pt[6] = 1; Pt[7] = 0;
+    Pt = Iso + ISO_PT_M * ISO_SECTOR;
+    Pt[0] = 1; Pt[2] = 0; Pt[3] = 0; Pt[4] = 0; Pt[5] = ISO_ROOT; Pt[6] = 0; Pt[7] = 1;
+    Dir = Iso + ISO_ROOT * ISO_SECTOR;
+    Off = IsoRecord(Dir, ISO_ROOT, ISO_SECTOR, 2, "\0", 1);
+    Off += IsoRecord(Dir + Off, ISO_ROOT, ISO_SECTOR, 2, "\1", 1);
+    IsoRecord(Dir + Off, ISO_FILE, Length, 0, ISO_NAME ";1", sizeof(ISO_NAME ";1") - 1);
+    memcpy(Iso + ISO_FILE * ISO_SECTOR, Data, Length);
+    *Size = Sectors * ISO_SECTOR;
+    return Iso;
+}
+
+/* the package PATH as an image, mounted as a virtual CD-ROM for the caller (the drive then belongs to the caller; SD, if given, is the
+ * descriptor of the drive); the drive letter, 0 if it cannot be done */
+static WCHAR MountPackage(PCWSTR Package, PSECURITY_DESCRIPTOR Sd, HANDLE *Disk, WCHAR *Image)
+{
+    static const GUID Microsoft = { 0xEC984AEC, 0xA0F9, 0x47e9, { 0x90, 0x1F, 0x71, 0x41, 0x5A, 0x66, 0x34, 0x5B } };
+    VIRTUAL_STORAGE_TYPE Type;
+    WCHAR Physical[16], Dir[MAX_PATH];
+    ULONG Bytes = sizeof(Physical);
+    DWORD Size, Read, Written;
+    BYTE *Data = NULL, *Iso;
+    HANDLE File;
+
+    *Disk = NULL;
+    File = CreateFileW(Package, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE) return 0;
+    Size = GetFileSize(File, NULL);
+    Data = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (!Data || !ReadFile(File, Data, Size, &Read, NULL) || Read != Size) { CloseHandle(File); HeapFree(GetProcessHeap(), 0, Data); return 0; }
+    CloseHandle(File);
+    Iso = BuildIso(Data, Size, &Size);
+    HeapFree(GetProcessHeap(), 0, Data);
+    if (!Iso) return 0;
+    GetTempPathW(MAX_PATH, Dir);
+    if (!GetTempFileNameW(Dir, L"axi", 0, Image)) { HeapFree(GetProcessHeap(), 0, Iso); return 0; }
+    File = CreateFileW(Image, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File == INVALID_HANDLE_VALUE || !WriteFile(File, Iso, Size, &Written, NULL) || Written != Size)
+    {
+        if (File != INVALID_HANDLE_VALUE) CloseHandle(File);
+        HeapFree(GetProcessHeap(), 0, Iso);
+        return 0;
+    }
+    CloseHandle(File);
+    HeapFree(GetProcessHeap(), 0, Iso);
+    Type.DeviceId = VIRTUAL_STORAGE_TYPE_DEVICE_ISO;
+    Type.VendorId = Microsoft;
+    if (OpenVirtualDisk(&Type, Image, VIRTUAL_DISK_ACCESS_ATTACH_RO | VIRTUAL_DISK_ACCESS_GET_INFO | VIRTUAL_DISK_ACCESS_DETACH,
+                        OPEN_VIRTUAL_DISK_FLAG_NONE, NULL, Disk) != ERROR_SUCCESS)
+        return 0;
+    if (AttachVirtualDisk(*Disk, Sd, ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY | ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME, 0, NULL, NULL) != ERROR_SUCCESS ||
+        GetVirtualDiskPhysicalPath(*Disk, &Bytes, Physical) != ERROR_SUCCESS)
+    {
+        CloseHandle(*Disk);
+        *Disk = NULL;
+        return 0;
+    }
+    return Physical[4];
+}
+
+static void UnmountPackage(HANDLE Disk, PCWSTR Image)
+{
+    if (Disk)
+    {
+        DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+        CloseHandle(Disk);
+    }
+    DeleteFileW(Image);
+}
+
+/* the first fixed or removable volume with a FAT file system, 0 if the machine has none */
+static WCHAR FatDrive(void)
+{
+    DWORD Drives = GetLogicalDrives(), i;
+
+    for (i = 2; i < 26; i++)
+    {
+        WCHAR Root[4] = { (WCHAR)(L'A' + i), L':', L'\\', 0 }, Fs[32];
+        UINT Type;
+
+        if (!(Drives & (1 << i))) continue;
+        Type = GetDriveTypeW(Root);
+        if ((Type == DRIVE_FIXED || Type == DRIVE_REMOVABLE) && GetVolumeInformationW(Root, NULL, 0, NULL, NULL, NULL, Fs, _countof(Fs)) && !_wcsnicmp(Fs, L"FAT", 3))
+            return Root[0];
+    }
+    return 0;
+}
+
+/* a junction: DIR (empty, existing) becomes a mount point that leads to TARGET (an NT path) */
+static BOOL MakeJunction(PCWSTR Dir, PCWSTR Target)
+{
+    struct
+    {
+        DWORD Tag;
+        WORD DataLength, Reserved, SubstituteOffset, SubstituteLength, PrintOffset, PrintLength;
+        WCHAR Path[MAX_PATH];
+    } Reparse;
+    HANDLE Handle = CreateFileW(Dir, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    WORD Length = (WORD)(wcslen(Target) * sizeof(WCHAR));
+    DWORD Bytes;
+    BOOL Done;
+
+    if (Handle == INVALID_HANDLE_VALUE) return FALSE;
+    memset(&Reparse, 0, sizeof(Reparse));
+    Reparse.Tag = 0xA0000003;           /* IO_REPARSE_TAG_MOUNT_POINT */
+    Reparse.SubstituteLength = Length;
+    memcpy(Reparse.Path, Target, Length);
+    Reparse.PrintOffset = Length + sizeof(WCHAR);
+    Reparse.DataLength = 8 + Length + 2 * sizeof(WCHAR);
+    Done = DeviceIoControl(Handle, 0x900A4 /* FSCTL_SET_REPARSE_POINT */, &Reparse, 8 + Reparse.DataLength, NULL, 0, &Bytes, NULL);
+    CloseHandle(Handle);
+    return Done;
+}
+
+/* a pipe server that records what it was given: the impersonation level of the client that opened it (-1: nobody came or no impersonation) */
+struct pipe_spy
+{
+    HANDLE pipe, stop, thread;
+    LONG level;
+    BOOL connected;
+};
+
+static DWORD WINAPI PipeSpy(void *Context)
+{
+    struct pipe_spy *Spy = Context;
+    OVERLAPPED Ov;
+    HANDLE Wait[2];
+    DWORD Got;
+
+    memset(&Ov, 0, sizeof(Ov));
+    Ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ConnectNamedPipe(Spy->pipe, &Ov) && GetLastError() == ERROR_IO_PENDING)
+    {
+        Wait[0] = Ov.hEvent;
+        Wait[1] = Spy->stop;
+        if (WaitForMultipleObjects(2, Wait, FALSE, INFINITE) != WAIT_OBJECT_0)
+        {
+            CancelIo(Spy->pipe);
+            CloseHandle(Ov.hEvent);
+            return 0;
+        }
+        GetOverlappedResult(Spy->pipe, &Ov, &Got, FALSE);
+        Spy->connected = TRUE;
+    }
+    else Spy->connected = GetLastError() == ERROR_PIPE_CONNECTED;
+    if (Spy->connected && ImpersonateNamedPipeClient(Spy->pipe))
+    {
+        HANDLE Token = NULL;
+        SECURITY_IMPERSONATION_LEVEL Level;
+        DWORD Length;
+
+        if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token) &&
+            GetTokenInformation(Token, TokenImpersonationLevel, &Level, sizeof(Level), &Length))
+            Spy->level = (LONG)Level;
+        if (Token) CloseHandle(Token);
+        RevertToSelf();
+    }
+    if (Spy->connected) DisconnectNamedPipe(Spy->pipe);
+    CloseHandle(Ov.hEvent);
+    return 0;
+}
+
+static BOOL SpyStart(struct pipe_spy *Spy, PCWSTR Name)
+{
+    DWORD Id;
+
+    memset(Spy, 0, sizeof(*Spy));
+    Spy->level = -1;
+    Spy->pipe = CreateNamedPipeW(Name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, NULL);
+    if (Spy->pipe == INVALID_HANDLE_VALUE) return FALSE;
+    Spy->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Spy->thread = CreateThread(NULL, 0, PipeSpy, Spy, 0, &Id);
+    return Spy->thread != NULL;
+}
+
+static void SpyStop(struct pipe_spy *Spy)
+{
+    SetEvent(Spy->stop);
+    WaitForSingleObject(Spy->thread, 5000);
+    CloseHandle(Spy->thread);
+    CloseHandle(Spy->stop);
+    CloseHandle(Spy->pipe);
+}
+
+START_TEST(AppxStage)
+{
+    HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
+    SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), Service = NULL;
+    struct signer Good, Eku, Untrusted;
+    WCHAR Path[MAX_PATH], Std[32] = L"", Other[MAX_PATH];
+    struct result Admin, User, R;
+    HANDLE StdToken;
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, FALSE };
+    SERVICE_STATUS ServiceStatus;
+    DWORD i;
+    BOOL Have;
+
+    pSignerSign = Mssign ? (PFN_SignerSign)GetProcAddress(Mssign, "SignerSign") : NULL;
+    if (!pSignerSign || !Manager)
+    {
+        skip("no mssign32 or no service manager\n");
+        return;
+    }
+    Service = OpenServiceW(Manager, L"AppXSvc", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP);
+    ok(Service != NULL, "OpenService: %lu\n", GetLastError());
+    if (!Service) return;
+    for (i = 0; i < sizeof(big); i++) big[i] = (BYTE)(i * 7 + (i >> 8));
+
+    /* a directory everybody reads, new for every run */
+    GetTempPathW(MAX_PATH, g_dir);
+    _snwprintf(g_dir + wcslen(g_dir), 64, L"appxstage-%lx", GetTickCount());
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;WD)", SDDL_REVISION_1, &Sa.lpSecurityDescriptor, NULL);
+    ok(CreateDirectoryW(g_dir, &Sa), "CreateDirectory(%ls): %lu\n", g_dir, GetLastError());
+    LocalFree(Sa.lpSecurityDescriptor);
+
+    Have = make_signer(&Good, L"CN=Appx stage test signer", FALSE, TRUE);
+    ok(Have, "no certificate: %lu\n", GetLastError());
+    if (!Have) return;
+    ok(make_signer(&Eku, L"CN=Appx stage test server auth", TRUE, TRUE), "no EKU certificate: %lu\n", GetLastError());
+    ok(make_signer(&Untrusted, L"CN=Appx stage test untrusted", FALSE, FALSE), "no untrusted certificate: %lu\n", GetLastError());
+    ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
+    {
+        /* a run that was killed may have left a staged package: Remove it so that every row starts from an empty root */
+        WCHAR Left[MAX_PATH];
+        struct result Gone;
+        DWORD Tries;
+
+        for (Tries = 0; Tries < 8 && FirstRootEntry(Left, MAX_PATH); Tries++) Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Left, &Gone);
+    }
+    StdToken = LogonStandardUser(Std, _countof(Std));
+    if (!StdToken) skip("no standard user: %lu\n", GetLastError());
+
+    /* a good package: the table is accepted, the rest is not there yet; the standard user may install too */
+    ok(make_package(L"good.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+    Run(NULL, APPXSVC_OP_ADD, Path, &Admin);
+    ExpectAdded("good (administrator)", NULL, &Admin);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &User);
+        ExpectAdded("good (standard user)", StdToken, &User);
+    }
+
+    /* The client died between the two parts: the machine part stands (the key is State 4, the files are held), nothing user-side was
+     * written; the per-logon function of the same user (the export appxlogon.exe calls) finishes it, and the key is State 1 */
+    ok(make_package(L"died.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    {
+        WCHAR Full[MAX_PATH];
+        APPXSVC_KEY Key;
+        HMODULE Client = LoadLibraryW(L"appxdeploymentclient.dll");
+        DWORD (WINAPI *Logon)(void) = Client ? (DWORD (WINAPI *)(void))GetProcAddress(Client, "AppxLogonSync") : NULL;
+
+        ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED && FirstRootEntry(Full, MAX_PATH), "client died: the add: begin %lx state %lu\n", R.begin, R.state);
+        ok(KeyAt(NULL, 0, &Key) == ERROR_SUCCESS && Key.State == 4, "client died: the key is not State 4 (%lu)\n", Key.State);
+        ok(Logon != NULL, "client died: AppxLogonSync is not exported by the client (%lu)\n", GetLastError());
+        if (Logon)
+        {
+            DWORD Error = Logon();
+
+            ok(Error == ERROR_SUCCESS, "client died: the per-logon function: %lu\n", Error);
+            ok(KeyAt(NULL, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "client died: the logon function did not finish the registration (State %lu)\n", Key.State);
+        }
+        Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &R);
+        ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "client died: remove: begin %lx state %lu\n", R.begin, R.state);
+        ok(RootCount() == 0, "client died: %lu items are left in the root\n", RootCount());
+        if (Client) FreeLibrary(Client);
+    }
+
+    /* The service opens the source ITSELF and judges the opened file against the caller's identification token: a file the
+     * caller cannot read is refused with the code the caller's own open gave, whatever the path says */
+    ok(make_package(L"private.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+    ok(ProtectFile(Path, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)"), "protect: %lu\n", GetLastError());
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    ExpectAdded("a file only administrators read (administrator)", NULL, &R);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("a file only administrators read (standard user)", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HR_ACCESS_DENIED);
+    }
+    {
+        /* readable only through a group that is deny-only in the caller's token */
+        HANDLE Denied = ImpersonationAt(0, TRUE);
+
+        if (Denied)
+        {
+            Run(Denied, APPXSVC_OP_ADD, Path, &R);
+            Expect("readable only through a deny-only group", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HR_ACCESS_DENIED);
+            CloseHandle(Denied);
+        }
+        else skip("no token with Administrators denied only\n");
+    }
+    {
+        /* the mandatory label: a Medium caller does not read a file marked no-read-up at High, and does read one at Medium */
+        HANDLE Medium = ImpersonationAt(SECURITY_MANDATORY_MEDIUM_RID, FALSE);
+        DWORD Error;
+
+        ok(make_package(L"label.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+        Error = LabelFile(Path, L"S:(ML;;NR;;;HI)");
+        if (Error || !Medium) skip("cannot label the file (%lu) or lower a token\n", Error);
+        else
+        {
+            {
+                /* does the system's AccessCheck honour the label by itself? (the service compares the label explicitly either way) */
+                BYTE Buffer[2048];
+                DWORD Needed = 0, Granted = 0, PrivLength = sizeof(PRIVILEGE_SET);
+                PRIVILEGE_SET Priv;
+                BOOL Allowed = FALSE;
+                GENERIC_MAPPING Map = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+                HANDLE Query = NULL;
+
+                if (GetFileSecurityW(Path, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+                                     (PSECURITY_DESCRIPTOR)Buffer, sizeof(Buffer), &Needed) &&
+                    DuplicateTokenEx(Medium, MAXIMUM_ALLOWED, NULL, SecurityIdentification, TokenImpersonation, &Query))
+                {
+                    BOOL Called = AccessCheck((PSECURITY_DESCRIPTOR)Buffer, Query, FILE_GENERIC_READ, &Map, &Priv, &PrivLength, &Granted, &Allowed);
+
+                    trace("AccessCheck alone, identification token at Medium, file no-read-up at High: call %d, allowed %d, granted %lx\n", Called, Allowed, Granted);
+                    CloseHandle(Query);
+                }
+                else trace("the AccessCheck probe could not be set up: %lu\n", GetLastError());
+            }
+            Run(Medium, APPXSVC_OP_ADD, Path, &R);
+            Expect("a Medium caller, a file no-read-up at High", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HR_ACCESS_DENIED);
+            ok(LabelFile(Path, L"S:(ML;;NR;;;ME)") == ERROR_SUCCESS, "relabel\n");
+            Run(Medium, APPXSVC_OP_ADD, Path, &R);
+            ExpectAdded("a Medium caller, a file no-read-up at Medium", Medium, &R);
+        }
+        if (Medium) CloseHandle(Medium);
+    }
+    {
+        /* a caller that keeps the file open for writing cannot park the service: the open is retried for a bounded time, then
+         * refused, and the next operation runs */
+        HANDLE Held;
+        DWORD Start;
+
+        ok(make_package(L"held.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+        Held = CreateFileW(Path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        ok(Held != INVALID_HANDLE_VALUE, "open for writing: %lu\n", GetLastError());
+        Start = GetTickCount();
+        Run(NULL, APPXSVC_OP_ADD, Path, &R);
+        Expect("a file held open for writing", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION));
+        ok(GetTickCount() - Start < 30000, "the refusal took %lu ms\n", GetTickCount() - Start);
+        CloseHandle(Held);
+        Run(NULL, APPXSVC_OP_ADD, Path, &R);
+        ExpectAdded("the same file after the caller let go", NULL, &R);
+    }
+
+
+    /* The source on another volume. The SYSTEM open skips the descriptor of the volume device, so the service checks the caller against it
+     * too (kopus18 msix-5 M2): a drive that a virtual CD-ROM mounted for one user is not a source for another user; a drive that grants
+     * access, an ordinary volume and a FAT volume are sources for everybody who can read the file (M3, VERIFY ON ORACLE for Windows). */
+    {
+        HANDLE Disk = NULL;
+        WCHAR Image[MAX_PATH], Drive, Source[MAX_PATH];
+        PSECURITY_DESCRIPTOR Everybody = NULL;
+
+        ok(make_package(L"iso.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+        Drive = MountPackage(Path, NULL, &Disk, Image);
+        if (!Drive) skip("cannot mount an image as a virtual CD-ROM: %lu\n", GetLastError());
+        else
+        {
+            _snwprintf(Source, MAX_PATH, L"%c:\\%hs", Drive, ISO_NAME);
+            Run(NULL, APPXSVC_OP_ADD, Source, &R);
+            ExpectAdded("a package on a mounted ISO (the user who mounted it)", NULL, &R);
+            if (StdToken)
+            {
+                Run(StdToken, APPXSVC_OP_ADD, Source, &R);
+                Expect("a package on another user's mounted ISO", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HR_ACCESS_DENIED);
+            }
+            UnmountPackage(Disk, Image);
+        }
+        if (Drive && StdToken &&
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;FA;;;WD)", SDDL_REVISION_1, &Everybody, NULL))
+        {
+            Drive = MountPackage(Path, Everybody, &Disk, Image);
+            if (Drive)
+            {
+                _snwprintf(Source, MAX_PATH, L"%c:\\%hs", Drive, ISO_NAME);
+                Run(StdToken, APPXSVC_OP_ADD, Source, &R);
+                ExpectAdded("a package on a mounted ISO whose drive grants access (standard user)", StdToken, &R);
+                UnmountPackage(Disk, Image);
+            }
+            else skip("cannot mount the second image: %lu\n", GetLastError());
+            LocalFree(Everybody);
+        }
+        Drive = FatDrive();
+        if (!Drive) skip("no FAT volume on this machine\n");
+        else
+        {
+            ok(make_package(L"fat.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path), "package\n");
+            _snwprintf(Source, MAX_PATH, L"%c:\\appxstage-fat.msix", Drive);
+            ok(CopyFileW(Path, Source, FALSE), "copy to %ls: %lu\n", Source, GetLastError());
+            Run(NULL, APPXSVC_OP_ADD, Source, &R);
+            ExpectAdded("a package on a FAT volume (administrator)", NULL, &R);
+            if (StdToken)
+            {
+                Run(StdToken, APPXSVC_OP_ADD, Source, &R);
+                ExpectAdded("a package on a FAT volume (standard user)", StdToken, &R);
+            }
+            DeleteFileW(Source);
+        }
+    }
+    {
+        /* a junction under the caller's directory that leads to \Device\NamedPipe, and a pipe server of the caller's behind it: the open the
+         * service makes as SYSTEM must give that server no identity above anonymous (kopus18 msix-5 M1), and the deploy is refused */
+        WCHAR Junction[MAX_PATH], Source[MAX_PATH];
+        struct pipe_spy Spy;
+
+        _snwprintf(Junction, MAX_PATH, L"%ls\\junction", g_dir);
+        _snwprintf(Source, MAX_PATH, L"%ls\\appxjunction", Junction);
+        if (!CreateDirectoryW(Junction, NULL) || !MakeJunction(Junction, L"\\Device\\NamedPipe"))
+            skip("no junction: %lu\n", GetLastError());
+        else if (!SpyStart(&Spy, L"\\\\.\\pipe\\appxjunction"))
+            skip("no pipe: %lu\n", GetLastError());
+        else
+        {
+            Run(NULL, APPXSVC_OP_ADD, Source, &R);
+            Expect("a junction to the pipe device", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_INVALID_REPARSE_DATA));
+            SpyStop(&Spy);
+            trace("junction to \\Device\\NamedPipe: the pipe server was %s, impersonation level %ld\n", Spy.connected ? "opened" : "not opened", Spy.level);
+            ok(Spy.level <= (LONG)SecurityAnonymous, "the pipe server behind a junction got impersonation level %ld (anonymous is %d)\n", Spy.level, SecurityAnonymous);
+        }
+        RemoveDirectoryW(Junction);
+    }
+
+
+    {
+        /* a process that squats the service's endpoint before the service runs sees the client connect: it must see no more than the
+         * identification level, so it cannot act as the caller. The binding is built as the client DLL builds its own (bind_service in
+         * appxdeploymentclient/deploy.c: RPC_C_IMP_LEVEL_IDENTIFY, static identity tracking); the client itself cannot be used here, it starts
+         * the service before it binds */
+        struct pipe_spy Spy;
+        RPC_WSTR String = NULL;
+        RPC_BINDING_HANDLE Binding = NULL;
+        RPC_SECURITY_QOS Qos;
+        APPXSVC_REQUEST Request = { APPXSVC_OP_ADD, 0, (WCHAR *)L"C:\\x.msix" };
+        GUID Id;
+        DWORD Extended = 0, Error = 0;
+
+        ControlService(Service, SERVICE_CONTROL_STOP, &ServiceStatus);
+        for (i = 0; i < 100; i++)
+        {
+            if (QueryServiceStatus(Service, &ServiceStatus) && ServiceStatus.dwCurrentState == SERVICE_STOPPED) break;
+            Sleep(100);
+        }
+        if (!SpyStart(&Spy, L"\\\\.\\pipe\\lrpc\\appxsvc")) skip("cannot squat the endpoint: %lu\n", GetLastError());
+        else
+        {
+            if (RpcStringBindingComposeW(NULL, (RPC_WSTR)L"ncalrpc", NULL, (RPC_WSTR)L"appxsvc", NULL, &String) == RPC_S_OK &&
+                RpcBindingFromStringBindingW(String, &Binding) == RPC_S_OK)
+            {
+                memset(&Qos, 0, sizeof(Qos));
+                Qos.Version = RPC_C_SECURITY_QOS_VERSION;
+                Qos.Capabilities = RPC_C_QOS_CAPABILITIES_DEFAULT;
+                Qos.IdentityTracking = RPC_C_QOS_IDENTITY_STATIC;
+                Qos.ImpersonationType = RPC_C_IMP_LEVEL_IDENTIFY;
+                if (RpcBindingSetAuthInfoExW(Binding, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_AUTHN_WINNT, NULL, 0, &Qos) == RPC_S_OK)
+                {
+                    RpcTryExcept
+                    {
+                        Error = AppxBegin(Binding, &Request, &Id, &Extended);
+                    }
+                    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+                    {
+                        Error = RpcExceptionCode();
+                    }
+                    RpcEndExcept
+                }
+                RpcBindingFree(&Binding);
+            }
+            if (String) RpcStringFreeW(&String);
+            SpyStop(&Spy);
+            trace("squatting endpoint: the client %s, impersonation level %ld, its call returned %lu\n", Spy.connected ? "connected" : "did not connect", Spy.level, Error);
+            ok(Spy.connected, "the client never reached the squatting server\n");
+            ok(Spy.level <= (LONG)SecurityIdentification, "a squatting server got impersonation level %ld (identification is %d)\n", Spy.level, SecurityIdentification);
+        }
+        ok(StartIt(Service), "the service did not start again: %lu\n", GetLastError());
+    }
+
+    /* the signature: unsigned, a root nobody trusts, a certificate that is no code signing certificate */
+    make_package(L"unsigned.msix", "CN=Appx stage test signer", NULL, NULL, 0, NULL, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("unsigned", &R, ERROR_INSTALL_FAILED, 0x800B0100);
+    make_package(L"untrusted.msix", "CN=Appx stage test untrusted", NULL, NULL, 0, &Untrusted, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("untrusted root", &R, ERROR_INSTALL_FAILED, 0x800B0109);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("untrusted root (standard user)", &R, ERROR_INSTALL_FAILED, 0x800B0109);
+    }
+    make_package(L"eku.msix", "CN=Appx stage test server auth", NULL, NULL, 0, &Eku, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("no code signing EKU", &R, ERROR_INSTALL_FAILED, 0x800B0110);
+    /* the root removed after the signing: the machine no longer trusts the signer */
+    remove_from_root(&Good);
+    make_package(L"good2.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Other);
+    Run(NULL, APPXSVC_OP_ADD, Other, &R);
+    Expect("signer root removed", &R, ERROR_INSTALL_FAILED, 0x800B0109);
+    {
+        HCERTSTORE Root = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"Root");
+
+        Good.in_root = Root && CertAddCertificateContextToStore(Root, Good.cert, CERT_STORE_ADD_REPLACE_EXISTING, NULL);
+        if (Root) CertCloseStore(Root, 0);
+    }
+
+    /* the publisher is not the signer's subject */
+    make_package(L"publisher.msix", "CN=Somebody else", NULL, NULL, 0, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("publisher differs", &R, 0, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
+    ok(R.error == ERROR_INSTALL_INVALID_PACKAGE, "publisher differs: error %lu\n", R.error);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("publisher differs (standard user)", &R, 0, HR_GENERIC);
+    }
+
+    /* what the worker refuses, with the codes measured on Windows 10 for an administrator and for a standard user */
+    make_package(L"tampered.msix", "CN=Appx stage test signer", NULL, NULL, 1, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("a payload block the block map does not describe", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80080207);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("tampered block (standard user)", &R, ERROR_INSTALL_INVALID_PACKAGE, HR_GENERIC);
+    }
+    make_package(L"arm64.msix", "CN=Appx stage test signer", "\"" PKG_ARCH "\"", "\"arm64\"", 0, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("arm64", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80073D10);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("arm64 (standard user)", &R, ERROR_INSTALL_INVALID_PACKAGE, HR_GENERIC);
+    }
+    make_package(L"minver.msix", "CN=Appx stage test signer", "MinVersion=\"10.0.17763.0\"", "MinVersion=\"10.0.99999.0\"", 0, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("MinVersion above this system", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80080204);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("MinVersion (standard user)", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80080204);
+    }
+    make_package(L"dependency.msix", "CN=Appx stage test signer", "</Dependencies>",
+                 "<PackageDependency Name=\"Missing.Framework\" MinVersion=\"1.0.0.0\" Publisher=\"CN=Nobody\"/></Dependencies>", 0, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("a package dependency", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80073CF3);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("dependency (standard user)", &R, ERROR_INSTALL_INVALID_PACKAGE, HR_GENERIC);
+    }
+
+    /* the file: it is opened as the caller */
+    Run(NULL, APPXSVC_OP_ADD, L"C:\\no-such-directory\\no-such.msix", &R);
+    Expect("no such file", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+    Run(NULL, APPXSVC_OP_ADD, g_dir, &R);
+    Expect("a directory", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, 0x80070005);
+    Run(NULL, APPXSVC_OP_ADD, L"\\\\localhost\\c$\\x.msix", &R);
+    Expect("a UNC path", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED));
+    Run(NULL, APPXSVC_OP_ADD, L"relative.msix", &R);
+    Expect("a relative path", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED));
+    Run(NULL, APPXSVC_OP_ADD, L"C:\\CON", &R);
+    Expect("a device", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED));
+    if (StdToken)
+    {
+        /* a file that only administrators read: the standard user is refused as itself, whatever the service may read */
+        WCHAR Secret[MAX_PATH];
+        HANDLE File;
+
+        _snwprintf(Secret, MAX_PATH, L"%ls\\secret.msix", g_dir);
+        Sa.lpSecurityDescriptor = NULL;
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;SY)(A;;FA;;;BA)", SDDL_REVISION_1, &Sa.lpSecurityDescriptor, NULL);
+        File = CreateFileW(Secret, GENERIC_WRITE, 0, &Sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        LocalFree(Sa.lpSecurityDescriptor);
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            DWORD Written;
+
+            WriteFile(File, "secret", 6, &Written, NULL);
+            CloseHandle(File);
+            Run(StdToken, APPXSVC_OP_ADD, Secret, &R);
+            Expect("a file the caller cannot read", &R, ERROR_INSTALL_OPEN_PACKAGE_FAILED, HR_ACCESS_DENIED);
+        }
+    }
+
+    /* the policy: only Policies\Microsoft\Windows\Appx decides */
+    SetPolicy(L"AllowAllTrustedApps", 0, FALSE);
+    make_package(L"good3.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("sideloading off (administrator)", &R, ERROR_INSTALL_POLICY_FAILURE, 0x80073CFF);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("sideloading off (standard user)", &R, ERROR_INSTALL_POLICY_FAILURE, HR_GENERIC);
+    }
+    SetPolicy(L"AllowAllTrustedApps", 0, TRUE);
+    SetPolicy(L"BlockNonAdminUserInstall", 1, FALSE);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    ExpectAdded("only administrators may install (administrator)", NULL, &R);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("only administrators may install (standard user)", &R, ERROR_INSTALL_POLICY_FAILURE, HR_ACCESS_DENIED);
+    }
+    SetPolicy(L"BlockNonAdminUserInstall", 1, TRUE);
+
+    /* the same operation with the stage kind runs the same way */
+    /* a package of its own identity: nobody holds a key for it (the keys of the earlier rows stay in State 2 until a user side runs) */
+    ok(make_package(L"keyless.msix", "CN=Appx stage test signer", "Test.App", "Test.Keyless", 0, &Good, Path), "package\n");
+    Run(NULL, APPXSVC_OP_STAGE, Path, &R);
+    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "stage: begin %lx state %lu error %lu extended %lx\n", R.begin, R.state, R.error, R.extended);
+    ok(StagingCount() == 0, "stage: %lu items are left in the staging directory\n", StagingCount());
+    ok(RootCount() == 1, "stage: %lu items are in the package root, expected the one package\n", RootCount());
+    {
+        /* a Stage gives nobody a key: a Remove by a caller without a key finds nothing and changes nothing (msix-7 review M1); an elevated
+         * administrator's RemoveForAllUsers deletes the staged package's files and record */
+        WCHAR Full[MAX_PATH];
+
+        if (FirstRootEntry(Full, MAX_PATH))
+        {
+            Run(NULL, APPXSVC_OP_REMOVE, Full, &R);
+            ok(R.state == APPXSVC_STATE_ERROR && R.extended == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), "remove of a staged package without a key: state %lu error %lu extended %lx\n", R.state, R.error, R.extended);
+            ok(RootCount() == 1, "the package must stay: %lu\n", RootCount());
+            if (StdToken)
+            {
+                Run(StdToken, APPXSVC_OP_REMOVE_ALL_USERS, Full, &R);
+                ok(R.begin == ERROR_ACCESS_DENIED, "a standard user's RemoveForAllUsers is refused at the door: begin %lu state %lu\n", R.begin, R.state);
+                ok(RootCount() == 1, "the package must stay after a standard user's RemoveForAllUsers: %lu\n", RootCount());
+            }
+            Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &R);
+            ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "remove for all users of the staged package: begin %lx state %lu error %lu extended %lx\n", R.begin, R.state, R.error, R.extended);
+            ok(RootCount() == 0, "remove: %lu items are still in the package root\n", RootCount());
+            Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &R);
+            ok(R.state == APPXSVC_STATE_ERROR, "remove of a package that is not there: state %lu\n", R.state);
+        }
+        else skip("no package directory to remove\n");
+    }
+
+    /* the root and the staging directory have their protection, owned by SYSTEM */
+    {
+        WCHAR Root[MAX_PATH], ProgramFiles[MAX_PATH];
+        PSECURITY_DESCRIPTOR Sd;
+        PSID Owner;
+        SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+        PSID System;
+
+        if (!GetEnvironmentVariableW(L"ProgramFiles", ProgramFiles, MAX_PATH)) wcscpy(ProgramFiles, L"C:\\Program Files");
+        _snwprintf(Root, MAX_PATH, L"%ls\\WindowsApps", ProgramFiles);
+        AllocateAndInitializeSid(&Nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &System);
+        ok(GetNamedSecurityInfoW(Root, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &Owner, NULL, NULL, NULL, &Sd) == ERROR_SUCCESS && EqualSid(Owner, System),
+           "the package root is not owned by SYSTEM\n");
+        LocalFree(Sd);
+        FreeSid(System);
+    }
+
+    if (StdToken)
+    {
+        CloseHandle(StdToken);
+        NetUserDel(NULL, Std);
+    }
+    ControlService(Service, SERVICE_CONTROL_STOP, &ServiceStatus);
+    for (i = 0; i < 100; i++)
+    {
+        if (QueryServiceStatus(Service, &ServiceStatus) && ServiceStatus.dwCurrentState == SERVICE_STOPPED) break;
+        Sleep(100);
+    }
+    free_signer(&Good);
+    free_signer(&Eku);
+    free_signer(&Untrusted);
+    /* the test directory */
+    {
+        WCHAR Pattern[MAX_PATH], File[MAX_PATH];
+        WIN32_FIND_DATAW Find;
+        HANDLE Handle;
+
+        _snwprintf(Pattern, MAX_PATH, L"%ls\\*", g_dir);
+        Handle = FindFirstFileW(Pattern, &Find);
+        if (Handle != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                _snwprintf(File, MAX_PATH, L"%ls\\%ls", g_dir, Find.cFileName);
+                DeleteFileW(File);
+            } while (FindNextFileW(Handle, &Find));
+            FindClose(Handle);
+        }
+        RemoveDirectoryW(g_dir);
+    }
+    CloseServiceHandle(Service);
+    CloseServiceHandle(Manager);
+}

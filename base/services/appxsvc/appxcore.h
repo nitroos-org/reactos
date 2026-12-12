@@ -15,9 +15,11 @@
 
 struct appx_caller
 {
-    HANDLE token;               /* an impersonation token of the caller, impersonation level or above */
+    HANDLE token;               /* an identification-level copy of the caller token, TOKEN_QUERY only: for questions, never to act as the caller */
     PSID user;                  /* its user (a copy) */
     BOOL administrator;         /* an elevated administrator: BUILTIN\Administrators is enabled in the token */
+    BOOL admin_account;         /* BUILTIN\Administrators is in the token, enabled or not (a limited administrator too):
+                                 * Windows gives these callers the specific error codes and the others a generic one */
 };
 
 /* Classifies the caller whose token is TOKEN (a primary or an impersonation token of that caller). ERROR_ACCESS_DENIED for
@@ -32,6 +34,8 @@ BOOL appx_caller_may(const struct appx_caller *caller, DWORD kind);
 /* ---- the queue ---- */
 
 #define APPX_MAX_PENDING_PER_USER   4       /* one running and three queued */
+#define APPX_MAX_PENDING_GLOBAL     32      /* pending operations of all users together: the users take turns but cannot fill the queue */
+#define APPX_MAX_WAITS_PER_USER     8       /* calls of one user waiting at once (each holds an RPC thread for up to a minute) */
 #define APPX_MAX_KEPT_PER_USER      16      /* ended operations whose result is kept; the oldest goes first */
 #define APPX_RESULT_KEEP_MS         (10 * 60 * 1000)
 

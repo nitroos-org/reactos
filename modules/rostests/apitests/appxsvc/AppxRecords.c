@@ -133,6 +133,7 @@ static void package_record(struct stream *s, const struct variant *v)
     str(&p, v->exec ? v->exec : L"app\\Tool.exe");
     str(&p, L"Tool");
     a32(&p, v->exec_file_set ? v->exec_file : 0);
+    a32(&p, 0);
     if (v->has_ext)
     {
         a32(&p, v->ext_app);

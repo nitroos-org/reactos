@@ -116,6 +116,7 @@ struct transfer
     DWORD in_block, block_number;
     ULONGLONG sent;
     DWORD failure;                      /* the code of what failed (APPXW_E_*) */
+    BOOL block_bad;                     /* a block differed: the rest is read (the CRC of the part is checked first), not sent */
     BYTE block[CHUNK];                  /* last: the fields above are cleared for every file */
 };
 
@@ -125,6 +126,7 @@ static BOOL flush_block(struct transfer *t)
     BYTE hash[MAX_HASH];
 
     if (!t->in_block) return TRUE;
+    if (t->block_bad) { t->in_block = 0; return TRUE; }
     if (t->file)
     {
         const BYTE *expected;
@@ -140,7 +142,7 @@ static BOOL flush_block(struct transfer *t)
             if (!ok) appxpkg_hasher_abort(&h);
         }
         if (!ok) { t->failure = APPXW_E_HASHER; return FALSE; }
-        if (memcmp(hash, expected, t->table->hash_len)) { t->failure = APPXW_E_BLOCK_HASH; return FALSE; }
+        if (memcmp(hash, expected, t->table->hash_len)) { t->block_bad = TRUE; t->in_block = 0; return TRUE; }
     }
     if (!send_record(t->pipe, APPXW_DATA, t->block, t->in_block)) { t->failure = APPXW_E_PIPE; return FALSE; }
     t->sent += t->in_block;
@@ -190,6 +192,7 @@ static BOOL build_package(struct record *r, const struct appxpkg_manifest *m, co
         if (!put_utf8(r, &a->id) || !put_utf8(r, &a->executable) || !put_utf8(r, &a->display_name)) return FALSE;
         if (!a->file) return FALSE;
         put32(r, (DWORD)(a->file - table->files));
+        put32(r, a->kind);
     }
     for (i = 0; i < m->extension_count; i++)
     {
@@ -337,9 +340,10 @@ DWORD appxwork_run(HANDLE package, HANDLE pipe)
         if (!ok)
         {
             if (t->failure == APPXW_E_PIPE) { result = ERROR_BROKEN_PIPE; goto done; }
-            result = fail(pipe, ERROR_INSTALL_INVALID_PACKAGE, t->failure ? t->failure : APPXW_E_PART_READ);
+            result = fail(pipe, ERROR_INSTALL_INVALID_PACKAGE, t->failure ? t->failure : GetLastError() == ERROR_CRC ? APPXW_E_CRC : APPXW_E_PART_READ);
             goto done;
         }
+        if (t->block_bad) { result = fail(pipe, ERROR_INSTALL_INVALID_PACKAGE, APPXW_E_BLOCK_HASH); goto done; }
         /* all the bytes of the file, and (payload) exactly the blocks of the block map */
         if (t->sent != it->size || (it->file && t->block_number != it->file->blocks))
         { result = fail(pipe, ERROR_INSTALL_INVALID_PACKAGE, APPXW_E_BLOCK_HASH); goto done; }

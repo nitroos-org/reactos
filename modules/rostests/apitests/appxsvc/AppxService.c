@@ -7,6 +7,7 @@
  */
 
 #include <apitest.h>
+#include <wincrypt.h>
 #include <winsvc.h>
 #include <sddl.h>
 #include <aclapi.h>
@@ -68,6 +69,26 @@ static DWORD Wait(const GUID *Id, DWORD Timeout, APPXSVC_STATUS *Status)
     RpcTryExcept
     {
         Error = AppxWait(Binding, &Copy, Timeout, Status);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Error = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&Binding);
+    return Error;
+}
+
+static DWORD Cancel(const GUID *Id)
+{
+    handle_t Binding = Bind();
+    GUID Copy = *Id;
+    DWORD Error;
+
+    if (!Binding) return 0xB1D00001;
+    RpcTryExcept
+    {
+        Error = AppxCancel(Binding, &Copy);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -145,6 +166,91 @@ static void CheckStoreKey(PCWSTR Sub, BOOL UsersRead)
     RegCloseKey(Key);
 }
 
+static BOOL IsAppPackages(PSID Sid)
+{
+    SID_IDENTIFIER_AUTHORITY App = { SECURITY_APP_PACKAGE_AUTHORITY };
+
+    return GetSidIdentifierAuthority(Sid) && !memcmp(GetSidIdentifierAuthority(Sid), &App, sizeof(App)) && *GetSidSubAuthorityCount(Sid) == 2 &&
+           *GetSidSubAuthority(Sid, 0) == 2 && *GetSidSubAuthority(Sid, 1) == 1;
+}
+
+/* The service SID of NAME, by the rule the SCM uses: SHA-1 of the upper-case name in UTF-16LE, taken as five little-endian DWORDs after
+ * S-1-5-80 (so a wrong hash in the SCM's table cannot pass this row by being "some service SID") */
+static PSID ComputedServiceSid(PCWSTR Name)
+{
+    SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+    HCRYPTPROV Prov = 0;
+    HCRYPTHASH Hash = 0;
+    WCHAR Upper[64];
+    BYTE Digest[20];
+    DWORD Length = sizeof(Digest), Sub[5], i;
+    PSID Sid = NULL;
+
+    lstrcpynW(Upper, Name, 64);
+    _wcsupr(Upper);
+    if (CryptAcquireContextW(&Prov, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT) && CryptCreateHash(Prov, CALG_SHA1, 0, 0, &Hash) &&
+        CryptHashData(Hash, (BYTE *)Upper, lstrlenW(Upper) * sizeof(WCHAR), 0) && CryptGetHashParam(Hash, HP_HASHVAL, Digest, &Length, 0))
+    {
+        for (i = 0; i < 5; i++) memcpy(&Sub[i], Digest + i * 4, 4);
+        AllocateAndInitializeSid(&Nt, 6, 80, Sub[0], Sub[1], Sub[2], Sub[3], Sub[4], 0, 0, &Sid);
+    }
+    if (Hash) CryptDestroyHash(Hash);
+    if (Prov) CryptReleaseContext(Prov, 0);
+    return Sid;
+}
+
+static PSID g_service_sid;
+
+static BOOL IsServiceSid(PSID Sid)
+{
+    return g_service_sid && EqualSid(Sid, g_service_sid);
+}
+
+static void CheckServiceSd(SC_HANDLE Service)
+{
+    BYTE Buffer[2048];
+    DWORD Needed = 0, Rights = 0, Other = 0, AppPackages = 0, OwnSid = 0, i;
+    PSECURITY_DESCRIPTOR Sd = (PSECURITY_DESCRIPTOR)Buffer;
+    PACL Dacl = NULL;
+    BOOL Present = FALSE, Defaulted = FALSE;
+    PSID Iu = NULL, Su = NULL;
+    SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+
+    g_service_sid = ComputedServiceSid(L"AppXSvc");
+    ok(g_service_sid != NULL, "the service SID could not be computed\n");
+    ok(QueryServiceObjectSecurity(Service, DACL_SECURITY_INFORMATION, Sd, sizeof(Buffer), &Needed),
+       "QueryServiceObjectSecurity: %lu\n", GetLastError());
+    if (!GetSecurityDescriptorDacl(Sd, &Present, &Dacl, &Defaulted) || !Present || !Dacl)
+    {
+        ok(0, "the service has no DACL\n");
+        return;
+    }
+    ok(AllocateAndInitializeSid(&Nt, 1, SECURITY_INTERACTIVE_RID, 0, 0, 0, 0, 0, 0, 0, &Iu), "sid\n");
+    ok(AllocateAndInitializeSid(&Nt, 1, SECURITY_SERVICE_RID, 0, 0, 0, 0, 0, 0, 0, &Su), "sid\n");
+    for (i = 0; i < Dacl->AceCount; i++)
+    {
+        ACCESS_ALLOWED_ACE *Ace;
+        if (!GetAce(Dacl, i, (void **)&Ace) || Ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+        if (EqualSid((PSID)&Ace->SidStart, Iu) || EqualSid((PSID)&Ace->SidStart, Su)) Rights |= Ace->Mask;
+        else if (IsAppPackages((PSID)&Ace->SidStart)) AppPackages |= Ace->Mask;
+        else if (IsServiceSid((PSID)&Ace->SidStart)) OwnSid |= Ace->Mask;
+        else if (!IsWellKnownSid((PSID)&Ace->SidStart, WinLocalSystemSid) && !IsWellKnownSid((PSID)&Ace->SidStart, WinBuiltinAdministratorsSid))
+            Other |= Ace->Mask;
+    }
+    /* interactive and service logons may start the service and nothing that controls it; nobody else is given anything */
+    ok((Rights & SERVICE_START) != 0, "interactive and service logons cannot start the service (%lx)\n", Rights);
+    ok((Rights & (SERVICE_STOP | SERVICE_PAUSE_CONTINUE | SERVICE_CHANGE_CONFIG | WRITE_DAC | WRITE_OWNER | DELETE)) == 0,
+       "interactive and service logons may control the service (%lx)\n", Rights);
+    /* ALL APPLICATION PACKAGES: query status and start; the service's own SID: control (the SID is the one the SCM reports) */
+    ok(AppPackages == (SERVICE_QUERY_STATUS | SERVICE_START), "ALL APPLICATION PACKAGES have %lx\n", AppPackages);
+    ok((OwnSid & SERVICE_ALL_ACCESS) == SERVICE_ALL_ACCESS, "the service's own SID has %lx\n", OwnSid);
+    ok(Other == 0, "an entry for someone else: %lx\n", Other);
+    FreeSid(Iu);
+    FreeSid(Su);
+    if (g_service_sid) FreeSid(g_service_sid);
+    g_service_sid = NULL;
+}
+
 START_TEST(AppxService)
 {
     SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), Service;
@@ -161,21 +267,32 @@ START_TEST(AppxService)
 
     ok(Manager != NULL, "OpenSCManager: %lu\n", GetLastError());
     if (!Manager) return;
-    Service = OpenServiceW(Manager, L"AppXSvc", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP);
+    Service = OpenServiceW(Manager, L"AppXSvc", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP | READ_CONTROL);
     ok(Service != NULL, "OpenService(AppXSvc): %lu\n", GetLastError());
     if (!Service) { CloseServiceHandle(Manager); return; }
+    CheckServiceSd(Service);
 
     ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
 
-    /* the caller is the test: an operation is taken, journaled, runs and ends with "not implemented" (this step) */
-    Error = Begin(APPXSVC_OP_ADD, L"C:\\no-such-package.msix", &Id, &Extended);
+    /* the caller is the test: an operation is taken and journaled; a file that is not there ends it with that error; an
+     * operation of a kind the service does not do yet ends with "not implemented" */
+    Error = Begin(APPXSVC_OP_ADD, L"C:\\no-such-directory\\no-such-package.msix", &Id, &Extended);
     ok(Error == ERROR_SUCCESS, "Begin: %lu\n", Error);
     if (!Error)
     {
         Error = Wait(&Id, 20000, &Op);
         ok(Error == ERROR_SUCCESS, "Wait: %lu\n", Error);
-        ok(Op.State == APPXSVC_STATE_ERROR && Op.ErrorCode == ERROR_INSTALL_FAILED && Op.ExtendedCode == E_NOTIMPL_VALUE,
+        ok(Op.State == APPXSVC_STATE_ERROR && Op.ErrorCode == ERROR_INSTALL_OPEN_PACKAGE_FAILED &&
+           Op.ExtendedCode == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND),
            "the operation: state %lu, error %lu, extended %lx\n", Op.State, Op.ErrorCode, Op.ExtendedCode);
+    }
+    Error = Begin(APPXSVC_OP_REMOVE, L"Test.App_1.0.0.0_x64__0000000000000", &Id, &Extended);
+    ok(Error == ERROR_SUCCESS, "Begin(remove): %lu\n", Error);
+    if (!Error)
+    {
+        Error = Wait(&Id, 20000, &Op);
+        ok(Error == ERROR_SUCCESS && Op.State == APPXSVC_STATE_ERROR && Op.ErrorCode == ERROR_INSTALL_FAILED && Op.ExtendedCode == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
+           "remove of a package that is not there: %lu, state %lu, error %lu, extended %lx\n", Error, Op.State, Op.ErrorCode, Op.ExtendedCode);
     }
     Error = Begin(APPXSVC_OP_ADD, NULL, &Id, &Extended);
     ok(Error == ERROR_INVALID_PARAMETER, "no target: %lu\n", Error);
@@ -227,6 +344,88 @@ START_TEST(AppxService)
                 CloseHandle(Imp);
             }
             CloseHandle(Restricted);
+        }
+        /* the port: a Low-integrity token cannot open the endpoint for writing, a Medium one can, and the descriptor is the one the service set
+         * (kopus18 msix-5, 3) */
+        {
+            SID_IDENTIFIER_AUTHORITY LabelAuth = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+            PSID LowSid2;
+            HANDLE ImpLow, ImpMed;
+
+            AllocateAndInitializeSid(&LabelAuth, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &LowSid2);
+            if (DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &ImpLow))
+            {
+                TOKEN_MANDATORY_LABEL M = { { LowSid2, SE_GROUP_INTEGRITY } };
+                HANDLE Pipe;
+                DWORD E1 = 0;
+
+                ok(SetTokenInformation(ImpLow, TokenIntegrityLevel, &M, sizeof(M)), "Low integrity\n");
+                ok(SetThreadToken(NULL, ImpLow), "SetThreadToken\n");
+                Pipe = CreateFileW(L"\\\\.\\pipe\\lrpc\\appxsvc", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+                if (Pipe == INVALID_HANDLE_VALUE) E1 = GetLastError(); else CloseHandle(Pipe);
+                RevertToSelf();
+                ok(Pipe == INVALID_HANDLE_VALUE && E1 == ERROR_ACCESS_DENIED, "a Low integrity open of the endpoint: handle %p, error %lu\n", Pipe, E1);
+                CloseHandle(ImpLow);
+            }
+            FreeSid(LowSid2);
+            (void)ImpMed;
+            {
+                HANDLE Pipe = CreateFileW(L"\\\\.\\pipe\\lrpc\\appxsvc", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+                ok(Pipe != INVALID_HANDLE_VALUE, "the Medium open of the endpoint: %lu\n", GetLastError());
+                if (Pipe != INVALID_HANDLE_VALUE)
+                {
+                    BYTE Sd[1024];
+                    DWORD Needed = 0;
+                    PSID Owner;
+                    PACL Dacl, Sacl;
+                    PSECURITY_DESCRIPTOR P = NULL;
+
+                    (void)Sd; (void)Needed;
+                    ok(GetSecurityInfo(Pipe, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION, &Owner, NULL, &Dacl, &Sacl, &P) == ERROR_SUCCESS,
+                       "GetSecurityInfo on the endpoint: %lu\n", GetLastError());
+                    if (P)
+                    {
+                        trace("the endpoint has %lu DACL entries and %lu SACL entries\n", Dacl ? Dacl->AceCount : 0, Sacl ? Sacl->AceCount : 0);
+                        ok(Dacl && Dacl->AceCount == 3, "the endpoint's DACL has %lu entries\n", Dacl ? Dacl->AceCount : 0);
+                        LocalFree(P);
+                    }
+                    CloseHandle(Pipe);
+                }
+            }
+        }
+        /* a caller at Low integrity: Add, Provision, Wait and Cancel are refused, also on the operation of the same user's
+         * Medium process (finding H4) */
+        {
+            SID_IDENTIFIER_AUTHORITY Label = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+            PSID LowSid;
+            HANDLE Imp;
+            GUID Mine;
+            DWORD MineExtended;
+
+            Error = Begin(APPXSVC_OP_STAGE, L"C:\\x.msix", &Mine, &MineExtended);
+            ok(Error == ERROR_SUCCESS, "stage by the Medium caller: %lu\n", Error);
+            AllocateAndInitializeSid(&Label, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &LowSid);
+            if (DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp))
+            {
+                TOKEN_MANDATORY_LABEL Mandatory = { { LowSid, SE_GROUP_INTEGRITY } };
+
+                ok(SetTokenInformation(Imp, TokenIntegrityLevel, &Mandatory, sizeof(Mandatory)), "Low integrity: %lu\n", GetLastError());
+                ok(SetThreadToken(NULL, Imp), "SetThreadToken\n");
+                Error = Begin(APPXSVC_OP_ADD, L"C:\\x.msix", &Id, &Extended);
+                ok(Error == ERROR_ACCESS_DENIED, "add by a Low integrity caller: %lu\n", Error);
+                Error = Begin(APPXSVC_OP_PROVISION, L"Family_x", &Id, &Extended);
+                ok(Error == ERROR_ACCESS_DENIED, "provision by a Low integrity caller: %lu\n", Error);
+                Error = Begin(APPXSVC_OP_STAGE, L"C:\\x.msix", &Id, &Extended);
+                ok(Error == ERROR_ACCESS_DENIED, "stage by a Low integrity caller: %lu\n", Error);
+                Error = Wait(&Mine, 0, &Op);
+                ok(Error == ERROR_ACCESS_DENIED, "wait on the Medium caller's operation by a Low integrity caller: %lu\n", Error);
+                Error = Cancel(&Mine);
+                ok(Error == ERROR_ACCESS_DENIED, "cancel of it by a Low integrity caller: %lu\n", Error);
+                RevertToSelf();
+                CloseHandle(Imp);
+            }
+            FreeSid(LowSid);
+            Wait(&Mine, 20000, &Op);
         }
         /* an administrator whose group is denied only: add yes, provision no */
         Disable.Sid = Admins;

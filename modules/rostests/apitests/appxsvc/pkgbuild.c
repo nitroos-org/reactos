@@ -20,7 +20,7 @@ const char pk_default_manifest[] =
     " xmlns:uap=\"http://schemas.microsoft.com/appx/manifest/uap/windows10\""
     " xmlns:rescap=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities\""
     " IgnorableNamespaces=\"uap rescap\">"
-    "<Identity Name=\"Test.App\" Publisher=\"CN=Test\" Version=\"1.2.3.4\" ProcessorArchitecture=\"x64\"/>"
+    "<Identity Name=\"Test.App\" Publisher=\"CN=Test\" Version=\"1.2.3.4\" ProcessorArchitecture=\"" PKG_ARCH "\"/>"
     "<Properties><DisplayName>Test</DisplayName><PublisherDisplayName>Test</PublisherDisplayName>"
     "<Logo>Assets\\Logo.png</Logo></Properties>"
     "<Dependencies><TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.17763.0\" "
