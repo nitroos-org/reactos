@@ -941,7 +941,7 @@ START_TEST(AppxStage)
 
 
     /* The source on another volume. The SYSTEM open skips the descriptor of the volume device, so the service checks the caller against it
-     * too (kopus18 msix-5 M2): a drive that a virtual CD-ROM mounted for one user is not a source for another user; a drive that grants
+     * too (security review M2): a drive that a virtual CD-ROM mounted for one user is not a source for another user; a drive that grants
      * access, an ordinary volume and a FAT volume are sources for everybody who can read the file (M3, VERIFY ON ORACLE for Windows). */
     {
         HANDLE Disk = NULL;
@@ -996,7 +996,7 @@ START_TEST(AppxStage)
     }
     {
         /* a junction under the caller's directory that leads to \Device\NamedPipe, and a pipe server of the caller's behind it: the open the
-         * service makes as SYSTEM must give that server no identity above anonymous (kopus18 msix-5 M1), and the deploy is refused */
+         * service makes as SYSTEM must give that server no identity above anonymous (security review M1), and the deploy is refused */
         WCHAR Junction[MAX_PATH], Source[MAX_PATH];
         struct pipe_spy Spy;
 

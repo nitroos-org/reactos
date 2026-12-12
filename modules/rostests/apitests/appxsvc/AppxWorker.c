@@ -145,7 +145,7 @@ static HANDLE OpenSelfToken(void)
     }
     {
         /* the gate runs as an administrator: the logon is made as SYSTEM, so that the rows on the LocalService identity run and are not
-         * skipped (kopus18 msix-5 T2) */
+         * skipped (security review T2) */
         BOOL logged;
 
         g_system = SystemImpersonation();

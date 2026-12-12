@@ -57,7 +57,7 @@ int main(void)
     if (!lstrcmpW(Mode, L"exit5")) return 5;
     if (!lstrcmpW(Mode, L"probe"))
     {
-        /* what a worker that was taken over can reach (kopus18 EARLY-R13-MSIX5 R-b, R-d): the exit code is 100 plus a bit for each thing
+        /* what a worker that was taken over can reach (security review, R-b and R-d): the exit code is 100 plus a bit for each thing
          * that worked: 1 a named object in the worker's \BaseNamedObjects, 2 the virtual CD-ROM control device opened, 4 an empty
          * virtual drive created through it (a bug if it happens), 8 a handle to the System process opened for reading */
         DWORD Bits = 0, Got;

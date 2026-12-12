@@ -72,6 +72,9 @@ DWORD appx_queue_wait(const struct appx_caller *caller, const GUID *id, DWORD ti
 DWORD appx_queue_cancel(const struct appx_caller *caller, const GUID *id);
 /* the number of operations that are queued or running (the idle timer of the service asks) */
 DWORD appx_queue_pending(void);
+/* runs FN(CONTEXT) under the lock the operations run under (waits for the running one); ERROR_SERVICE_NOT_ACTIVE when the queue
+ * is not started or stops */
+DWORD appx_queue_exclusive(DWORD (*fn)(void *context), void *context);
 
 /* ---- the store ---- */
 

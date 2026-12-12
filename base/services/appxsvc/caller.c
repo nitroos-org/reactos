@@ -73,7 +73,7 @@ DWORD appx_caller_from_token(HANDLE token, struct appx_caller *caller)
     if (IsTokenRestricted(copy)) goto done;
     /* a caller below Medium integrity (a sandboxed process: protected-mode browser, a renderer) is refused for every operation,
      * Wait and Cancel included: what it installs would run at Medium (finding H4). Windows 10 does the same: a Low-integrity
-     * Add, Stage or Provision is refused with 0x80070005 before the package is looked at (measured, kopus18 round 13). */
+     * Add, Stage or Provision is refused with 0x80070005 before the package is looked at (measured). */
     {
         TOKEN_MANDATORY_LABEL *label = NULL;
         BOOL medium = FALSE;
