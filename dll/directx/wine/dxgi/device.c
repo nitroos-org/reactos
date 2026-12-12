@@ -513,6 +513,10 @@ HRESULT dxgi_device_init(struct dxgi_device *device, struct dxgi_device_layer *l
     device->IWineDXGIDevice_iface.lpVtbl = &dxgi_device_vtbl;
     device->IWineDXGISwapChainFactory_iface.lpVtbl = &dxgi_swapchain_factory_vtbl;
     device->refcount = 1;
+
+    /* before taking the wined3d mutex: the window is created by a thread of its own, which the caller waits for */
+    window = dxgi_factory_get_device_window(dxgi_factory);
+
     wined3d_mutex_lock();
     wined3d_private_store_init(&device->private_store);
 
@@ -551,7 +555,6 @@ HRESULT dxgi_device_init(struct dxgi_device *device, struct dxgi_device_layer *l
         return hr;
     }
 
-    window = dxgi_factory_get_device_window(dxgi_factory);
     if (FAILED(hr = dxgi_get_output_from_window(&dxgi_factory->IWineDXGIFactory_iface, window, &output)))
     {
         ERR("Failed to get output from window %p.\n", window);
