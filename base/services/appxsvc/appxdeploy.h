@@ -90,7 +90,8 @@ DWORD appx_staging_clean(const struct appx_env *env);
 /* ---- the package and user records (DESIGN 2.4) ----
  *
  *   Packages\<FullName>        Family, Name, PublisherId, Publisher, Version (QWORD), Architecture, ResourceId, Directory,
- *                              SignedDigest (BINARY), SignerThumbprint, SignerSubject, StagedTime, State (written LAST)
+ *                              SignedDigest (BINARY), SignerThumbprint, SignerSubject, StagedTime, StagedBy (the SID string of the caller
+ *                              who staged it), StagedBytes (QWORD: the sum of the file sizes), State (written LAST)
  *     Applications\<AppId>     Executable, DisplayName, Protocols (MULTI_SZ)
  *   Users\<SID>\<FullName>     State, RegisteredTime, Artifacts (MULTI_SZ: "lnk:<file name>", "proto:<scheme>")
  *
@@ -113,6 +114,8 @@ struct appx_pkg_commit_info
     const BYTE *digest;                 /* the verified signed digest of the package (DESIGN 2.2 step 4) */
     DWORD digest_length;
     const WCHAR *signer_thumbprint, *signer_subject;
+    const WCHAR *staged_by;             /* the caller's SID string (a valid one), recorded as StagedBy; NULL: not recorded (older records have none) */
+    ULONGLONG staged_bytes;             /* the sum of the file sizes of the package, recorded as StagedBytes */
 };
 
 /* ERROR_ALREADY_EXISTS: a record of that full name is there; ERROR_PACKAGES_IN_USE: it is there with State 2 (removal
@@ -130,6 +133,29 @@ DWORD appx_pkg_set_state(const struct appx_env *env, const WCHAR *full_name, DWO
 DWORD appx_pkg_delete(const struct appx_env *env, const WCHAR *full_name);
 /* *IN_USE: a Users\<SID>\<FullName> key in State 1 (registered; a pending or half-made one does not count) or Provisioned\<Family> = FullName names the package */
 DWORD appx_pkg_in_use(const struct appx_env *env, const WCHAR *full_name, const WCHAR *family, BOOL *in_use);
+
+/* ---- what a standard user may keep staged, and the sweep of what nobody registered (quota.c) ----
+ *
+ * A package is charged to the user who staged it (StagedBy) while its State is 1, no user key of it is registered or pending, and no
+ * provisioning names it. The charge is worked out from the records every time (no counter in the store). A standard user (not an elevated
+ * administrator) that stages a new package is refused with ERROR_INSTALL_OUT_OF_DISK_SPACE beyond APPX_QUOTA_PACKAGES packages or
+ * min(APPX_QUOTA_BYTES_MAX, a tenth of the staging volume) bytes, after the packages of that user that are old enough were swept. Records
+ * without StagedBy (staged before) are charged to nobody. */
+#define APPX_QUOTA_PACKAGES         16
+#define APPX_QUOTA_BYTES_MAX        (8ULL * 1024 * 1024 * 1024)
+#define APPX_QUOTA_VOLUME_DIVISOR   10
+#define APPX_SWEEP_AGE              (7ULL * 24 * 3600 * 10000000ULL)        /* 100 ns units */
+#define APPX_SWEEP_PERIOD_MS        (6UL * 3600 * 1000)
+#define APPX_SWEEP_BATCH            64
+DWORD appx_pkg_charge(const struct appx_env *env, const WCHAR *sid, DWORD *count, ULONGLONG *bytes);
+ULONGLONG appx_quota_limit_bytes(const struct appx_env *env);
+/* ERROR_SUCCESS, or ERROR_INSTALL_OUT_OF_DISK_SPACE when a package of NEW_BYTES would go beyond the limit of SID (after its own old packages were swept) */
+DWORD appx_quota_check(const struct appx_env *env, const WCHAR *sid, ULONGLONG new_bytes);
+/* Removes (through the removal path of appx_pkg_remove_files) at most MAX packages that are staged, older than APPX_SWEEP_AGE (a record with no
+ * time counts as old, a time in the future as new), that no user has registered or has pending in any way, that no provisioning names and that
+ * no journal entry names. ONLY_SID: only packages that this user staged; NULL: all. STOP: a handle that ends the pass when it is set (may be
+ * NULL). The caller holds the lock every operation runs under. Hooks: sweep-begun, sweep-removed (after each), sweep-done. */
+DWORD appx_sweep(const struct appx_env *env, const WCHAR *only_sid, DWORD max, HANDLE stop, DWORD *removed);
 
 /* Deletes the key PARENT\\SUB and everything below it (ERROR_SUCCESS when it is not there) */
 DWORD appx_reg_delete_tree(HKEY parent, const WCHAR *sub);
