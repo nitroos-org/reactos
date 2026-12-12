@@ -23,9 +23,21 @@
 /* ---- names ----
  *
  * The parts of a package are named by OPC part names: '/'-separated, with bytes outside the URI characters
- * percent-encoded; the block map names the same files with '\'. A part name stands for exactly one file name, and
- * two different zip names may never stand for the same one: a literal '\' and the escapes of the separators (%2F,
- * %5C) are refused. */
+ * percent-encoded; the block map names the same files with '\'. What Windows makes of a zip entry name was measured
+ * (rows of the zip-name table, Windows 10, one package per name, hand-signed):
+ *   - a name is a part name when every byte is an unreserved character (A-Z a-z 0-9 - . _ ~), a '/', or a %XX
+ *     escape (either case of the hex digits) of a byte that is not unreserved, not '/' or '\' and not NUL. Everything
+ *     else is NOT a part name (a literal space, control character, " # % < > ? [ \ ] ^ ` { | } or byte above 0x7E,
+ *     a % without two hex digits, the escape of an unreserved character, of '/', of '\', of NUL): such an entry is
+ *     ignored when the block map does not list a file under its name, and nothing can list it (a File of the block
+ *     map decodes to a name that no zip entry has: refused 0x80080205). Only the one spelling of a name exists: an
+ *     unreserved character is only literal, any other only escaped, so two zip names never stand for one file name.
+ *   - a literal ! $ & ' ( ) * + , ; = : or @ is refused (0x80080205) whether or not the entry is listed;
+ *   - an escape that decodes to bytes that are not UTF-8 (a lone lead byte, an overlong form, a surrogate, a value
+ *     above U+10FFFF) is refused the same way (0x80080205); an escape is decoded once (%2541 names "%41").
+ *   - a zip name whose bytes are not UTF-8 (a lone 0x80, 0xFF, a lead byte with a literal continuation) makes the package
+ *     corrupt (0x80073CF0), listed or not; a literal valid UTF-8 character is only not a part name (ignored).
+ * Not measured is refused: a name that is of both kinds (ignored and refused) is refused. */
 
 static int hex_digit(char c)
 {
@@ -35,28 +47,86 @@ static int hex_digit(char c)
     return -1;
 }
 
-/* the next byte of the name, %XX decoded; *ESCAPED says whether it was escaped */
+static BOOL is_unreserved(BYTE b)
+{
+    return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~';
+}
+
+static BOOL is_sub_delim(BYTE b)
+{
+    return b && strchr("!$&'()*+,;=:@", b) != NULL;
+}
+
+/* the next byte of the name: a literal byte of a part name, or an escaped one. The status is APPXPKG_OK, or the class of
+ * the name (the caller keeps the refused kinds over the ignored ones) */
 static DWORD name_byte(const char *name, DWORD len, DWORD *i, BYTE *b, BOOL *escaped)
 {
     int hi, lo;
+    BYTE v;
 
     *escaped = name[*i] == '%';
     if (!*escaped)
     {
-        *b = name[(*i)++];
-        return APPXPKG_OK;
+        v = (BYTE)name[(*i)++];
+        *b = v;
+        if (v == '/' || is_unreserved(v)) return APPXPKG_OK;
+        if (is_sub_delim(v)) return APPXPKG_E_NAME_RESERVED;
+        return v == '\\' ? APPXPKG_E_NAME_SEPARATOR : APPXPKG_E_NAME_CHARACTER;
     }
     if (len - *i < 3 || (hi = hex_digit(name[*i + 1])) < 0 || (lo = hex_digit(name[*i + 2])) < 0)
+    {
+        (*i)++;
+        *b = 0;
         return APPXPKG_E_NAME_ESCAPE;
-    *b = (BYTE)(hi << 4 | lo);
+    }
+    v = (BYTE)(hi << 4 | lo);
+    *b = v;
     *i += 3;
+    if (v == '/' || v == '\\') return APPXPKG_E_NAME_SEPARATOR;
+    if (!v || is_unreserved(v)) return APPXPKG_E_NAME_CHARACTER;
     return APPXPKG_OK;
+}
+
+/* TRUE: the bytes are UTF-8 (shortest forms, no surrogates, nothing above U+10FFFF) */
+static BOOL valid_utf8(const char *s, DWORD len)
+{
+    DWORD i = 0, n, k;
+    ULONG c;
+
+    while (i < len)
+    {
+        BYTE b = (BYTE)s[i++];
+
+        if (b < 0x80) continue;
+        if ((b & 0xe0) == 0xc0) { c = b & 0x1f; n = 1; }
+        else if ((b & 0xf0) == 0xe0) { c = b & 0x0f; n = 2; }
+        else if ((b & 0xf8) == 0xf0) { c = b & 0x07; n = 3; }
+        else return FALSE;
+        for (k = 0; k < n; k++)
+        {
+            if (i == len || ((BYTE)s[i] & 0xc0) != 0x80) return FALSE;
+            c = (c << 6) | ((BYTE)s[i++] & 0x3f);
+        }
+        if ((n == 1 && c < 0x80) || (n == 2 && c < 0x800) || (n == 3 && c < 0x10000) || c > 0x10ffff ||
+            (c >= 0xd800 && c <= 0xdfff))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* a refused kind beats an ignored one */
+static DWORD worse_class(DWORD old, DWORD status)
+{
+    if (!old) return status;
+    if (old == APPXPKG_E_NAME_RESERVED || old == APPXPKG_E_NAME_ENCODING) return old;
+    return status == APPXPKG_E_NAME_RESERVED || status == APPXPKG_E_NAME_ENCODING ? status : old;
 }
 
 DWORD appxpkg_part_to_path(const char *name, DWORD len, WCHAR *out, DWORD *out_len)
 {
-    DWORD i = 0, o = 0, status;
+    DWORD i = 0, o = 0, status, verdict = APPXPKG_OK;
 
+    if (!valid_utf8(name, len)) return APPXPKG_E_NAME_RAW_ENCODING;
     while (i < len)
     {
         BYTE b;
@@ -64,29 +134,35 @@ DWORD appxpkg_part_to_path(const char *name, DWORD len, WCHAR *out, DWORD *out_l
         ULONG c;
         DWORD n, k;
 
-        if ((status = name_byte(name, len, &i, &b, &escaped))) return status;
-        if (b == '\\' || (b == '/' && escaped)) return APPXPKG_E_NAME_SEPARATOR;
-        if (!b) return APPXPKG_E_NAME_ENCODING;
+        status = name_byte(name, len, &i, &b, &escaped);
+        if (status) { verdict = worse_class(verdict, status); continue; }
         if (b < 0x80)
         {
-            out[o++] = b == '/' ? '\\' : b;
+            if (!verdict) out[o++] = b == '/' ? '\\' : b;
             continue;
         }
-        /* UTF-8: the shortest form, no surrogates, at most U+10FFFF */
+        if (!escaped) { verdict = worse_class(verdict, APPXPKG_E_NAME_CHARACTER); continue; }
+        /* UTF-8: the shortest form, no surrogates, at most U+10FFFF; every byte of it escaped */
         if ((b & 0xe0) == 0xc0) { c = b & 0x1f; n = 1; }
         else if ((b & 0xf0) == 0xe0) { c = b & 0x0f; n = 2; }
         else if ((b & 0xf8) == 0xf0) { c = b & 0x07; n = 3; }
-        else return APPXPKG_E_NAME_ENCODING;
+        else { verdict = worse_class(verdict, APPXPKG_E_NAME_ENCODING); continue; }
         for (k = 0; k < n; k++)
         {
-            if (i == len) return APPXPKG_E_NAME_ENCODING;
-            if ((status = name_byte(name, len, &i, &b, &escaped))) return status;
-            if ((b & 0xc0) != 0x80) return APPXPKG_E_NAME_ENCODING;
+            if (i == len || name[i] != '%') { verdict = worse_class(verdict, APPXPKG_E_NAME_ENCODING); break; }
+            status = name_byte(name, len, &i, &b, &escaped);
+            if (status) { verdict = worse_class(verdict, status); break; }
+            if ((b & 0xc0) != 0x80) { verdict = worse_class(verdict, APPXPKG_E_NAME_ENCODING); break; }
             c = (c << 6) | (b & 0x3f);
         }
+        if (k < n) continue;
         if ((n == 1 && c < 0x80) || (n == 2 && c < 0x800) || (n == 3 && c < 0x10000) || c > 0x10ffff ||
             (c >= 0xd800 && c <= 0xdfff))
-            return APPXPKG_E_NAME_ENCODING;
+        {
+            verdict = worse_class(verdict, APPXPKG_E_NAME_ENCODING);
+            continue;
+        }
+        if (verdict) continue;
         if (c < 0x10000) out[o++] = (WCHAR)c;
         else
         {
@@ -96,6 +172,7 @@ DWORD appxpkg_part_to_path(const char *name, DWORD len, WCHAR *out, DWORD *out_l
             out[o++] = (WCHAR)(0xdc00 | (c & 0x3ff));
         }
     }
+    if (verdict) return verdict;
     out[o] = 0;
     *out_len = o;
     return APPXPKG_OK;
@@ -592,6 +669,22 @@ static BOOL unlisted_entry_ignored(const struct package *pkg, struct ctype_state
     return TRUE;
 }
 
+/* TRUE: a content-type Override names the zip entry E (its name as written, without case) */
+static BOOL entry_named_by_override(const struct package *pkg, struct ctype_state *c, BOOL *loaded, BOOL *loaded_ok, const struct entry *e)
+{
+    DWORD i;
+
+    if (!*loaded)
+    {
+        *loaded = TRUE;
+        *loaded_ok = ctype_load(pkg, c);
+    }
+    if (!*loaded_ok) return FALSE;
+    for (i = 0; i < c->count; i++)
+        if (c->items[i].override && text_equal_ci(c->pool + c->items[i].offset, c->items[i].len, e->name, e->name_len)) return TRUE;
+    return FALSE;
+}
+
 /* every zip entry but the footprint parts is one File (except the unlisted ones that Windows ignores), and every File one entry */
 static DWORD bind_entries(const struct package *pkg, struct appxpkg_table *table)
 {
@@ -617,7 +710,18 @@ static DWORD bind_entries(const struct package *pkg, struct appxpkg_table *table
         if ((int)i == pkg->signature || (int)i == pkg->content_types || (int)i == pkg->block_map ||
             (int)i == pkg->code_integrity)
             continue;
-        if ((status = appxpkg_part_to_path(e->name, e->name_len, name, &key.name.len))) break;
+        status = appxpkg_part_to_path(e->name, e->name_len, name, &key.name.len);
+        if (status == APPXPKG_E_NAME_ESCAPE || status == APPXPKG_E_NAME_SEPARATOR || status == APPXPKG_E_NAME_CHARACTER)
+        {
+            /* not a part name: ignored (no File can name it), unless a content-type Override names it (measured 0x80073CF0
+             * for an escaped dot; the other kinds were not measured and are refused the same way) */
+            if (entry_named_by_override(pkg, &ctypes, &ctypes_loaded, &ctypes_ok, e)) status = APPXPKG_E_NAME_OVERRIDE;
+            else { status = APPXPKG_OK; continue; }
+        }
+        else if (status == APPXPKG_E_NAME_RESERVED || status == APPXPKG_E_NAME_ENCODING)
+            status = APPXPKG_E_TABLE_NO_FILE;       /* measured: refused 0x80080205, listed or not */
+        /* (APPXPKG_E_NAME_RAW_ENCODING stays: the package is corrupt) */
+        if (status) break;
         key.name.path = name;
         found = table->count ? bsearch(&pkey, sorted, table->count, sizeof(*sorted), compare_file_names) : NULL;
         if (!found)

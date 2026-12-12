@@ -622,8 +622,9 @@ static void test_names(void)
         { "device name", "app/CON.txt", "app\\CON.txt", 0, 200 + APPXPKG_E_PATH_DEVICE },
         { "device name, trailing space", "app/aux .txt", "app\\aux .txt", 0, 200 + APPXPKG_E_PATH_DEVICE },
         { "alternate stream", "app/x.txt:s", "app\\x.txt:s", 0, 200 + APPXPKG_E_PATH_STREAM },
-        { "escaped separator", "app%2Fx.txt", "app\\x.txt", 0, 200 + APPXPKG_E_NAME_SEPARATOR },
-        { "literal backslash", "app\\x.txt", "app\\x.txt", 0, 200 + APPXPKG_E_NAME_SEPARATOR },
+        /* not part names (Windows table): nothing is listed under them, so the File has no entry */
+        { "escaped separator", "app%2Fx.txt", "app\\x.txt", 0, 200 + APPXPKG_E_TABLE_NO_ENTRY },
+        { "literal backslash", "app\\x.txt", "app\\x.txt", 0, 200 + APPXPKG_E_TABLE_NO_ENTRY },
     };
     DWORD i;
 

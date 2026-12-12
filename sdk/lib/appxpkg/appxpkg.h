@@ -124,9 +124,13 @@ void appxpkg_hasher_abort(struct hasher *h);
 #define APPXPKG_OK                      0
 #define APPXPKG_E_NO_MEMORY             1
 /* zip names of payload parts */
-#define APPXPKG_E_NAME_ESCAPE           2   /* '%' not followed by two hexadecimal digits */
-#define APPXPKG_E_NAME_ENCODING         3   /* not UTF-8, or a NUL */
-#define APPXPKG_E_NAME_SEPARATOR        4   /* a literal '\', or '/' or '\' escaped (%2F, %5C) */
+#define APPXPKG_E_NAME_ESCAPE           2   /* '%' not followed by two hexadecimal digits: not a part name (ignored if not listed) */
+#define APPXPKG_E_NAME_ENCODING         3   /* an escape that decodes to bytes that are not UTF-8: refused */
+#define APPXPKG_E_NAME_SEPARATOR        4   /* a literal '\', or '/' or '\' escaped (%2F, %5C): not a part name */
+#define APPXPKG_E_NAME_CHARACTER        5   /* a literal byte or an escape that a part name does not have (space, control, unreserved
+                                             * escaped, NUL escaped, ...): not a part name */
+#define APPXPKG_E_NAME_RESERVED         6   /* a literal ! $ & ' ( ) * + , ; = : @ : refused, listed or not */
+#define APPXPKG_E_NAME_RAW_ENCODING     7   /* the zip name itself is not UTF-8: the package is refused (0x80073CF0) */
 /* file names (relative paths, '\'-separated) */
 #define APPXPKG_E_PATH_LENGTH           10  /* more than APPXPKG_MAX_PATH units */
 #define APPXPKG_E_PATH_ABSOLUTE         11  /* starts with '\' (also \\?\, \\.\ and UNC forms) */
@@ -158,6 +162,7 @@ void appxpkg_hasher_abort(struct hasher *h);
 #define APPXPKG_E_TABLE_SIZE            49  /* Size differs from the zip entry's size */
 #define APPXPKG_E_TABLE_LFH_SIZE        50  /* LfhSize differs from the size of the entry's local header */
 #define APPXPKG_E_TABLE_LIMIT           51  /* the file table would take more than the caller's max_table_size */
+#define APPXPKG_E_NAME_OVERRIDE         52  /* a content-type Override names a zip entry whose name is not a part name */
 
 /* the manifest (what stage 1 of the deployment installs: full-trust desktop applications) */
 #define APPXPKG_E_MANIFEST_XML          60  /* not a document the reader takes, or larger than 16 MB */

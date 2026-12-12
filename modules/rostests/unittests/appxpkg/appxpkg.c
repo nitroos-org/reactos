@@ -59,31 +59,88 @@ static void test_part_names(void)
     {
         { "AppxManifest.xml", APPXPKG_OK, L"AppxManifest.xml" },
         { "dir/sub/file.txt", APPXPKG_OK, L"dir\\sub\\file.txt" },
+        /* the rows below are the zip-name table measured on Windows 10: one hand-signed package per name */
         { "My%20File.txt", APPXPKG_OK, L"My File.txt" },
-        { "%41%62c", APPXPKG_OK, L"Abc" },
         { "%c3%a4.txt", APPXPKG_OK, L"\x00e4.txt" },
-        { "\xc3\xa4.txt", APPXPKG_OK, L"\x00e4.txt" },
+        { "caf%C3%A9.txt", APPXPKG_OK, L"caf\x00e9.txt" },
+        { "caf%c3%a9.txt", APPXPKG_OK, L"caf\x00e9.txt" },
         { "%25.txt", APPXPKG_OK, L"%.txt" },
-        /* a literal '\', and the separators escaped */
+        { "a%2541.txt", APPXPKG_OK, L"a%41.txt" },                  /* decoded once */
+        { "a%252Etxt", APPXPKG_OK, L"a%2Etxt" },
+        { "a%23b", APPXPKG_OK, L"a#b" },
+        { "a%5Bb%5Dc", APPXPKG_OK, L"a[b]c" },
+        { "a%2Bb", APPXPKG_OK, L"a+b" },
+        { "a%2bb", APPXPKG_OK, L"a+b" },
+        { "a%21b", APPXPKG_OK, L"a!b" },
+        { "a%7Fb", APPXPKG_OK, L"a\x7f" L"b" },
+        { "a%7Bb%7Dc%5Ed%60e", APPXPKG_OK, L"a{b}c^d`e" },
+        { "a%F4%8F%BF%BFb", APPXPKG_OK, L"a\xdbff\xdfff" L"b" },
+        { "a%C2%80b", APPXPKG_OK, L"a\x0080" L"b" },
+        { "a%EF%BB%BFb", APPXPKG_OK, L"a\xfeff" L"b" },
+        { "a-b_c~d.txt", APPXPKG_OK, L"a-b_c~d.txt" },
+        /* not a part name (ignored when the block map does not list it): an unreserved character escaped, '/', '\\' and NUL
+         * escaped, a literal character that a part name does not have, a '%' without two hexadecimal digits */
+        { "%41%62c", APPXPKG_E_NAME_CHARACTER },
+        { "a%61b", APPXPKG_E_NAME_CHARACTER },
+        { "a%30b", APPXPKG_E_NAME_CHARACTER },
+        { "a%2Eb", APPXPKG_E_NAME_CHARACTER },
+        { "a%2eb", APPXPKG_E_NAME_CHARACTER },
+        { "a%2Db", APPXPKG_E_NAME_CHARACTER },
+        { "a%5Fb", APPXPKG_E_NAME_CHARACTER },
+        { "a%7Eb", APPXPKG_E_NAME_CHARACTER },
+        { "a%00b", APPXPKG_E_NAME_CHARACTER },
+        { "a b", APPXPKG_E_NAME_CHARACTER },
+        { "a#b", APPXPKG_E_NAME_CHARACTER },
+        { "a<b", APPXPKG_E_NAME_CHARACTER },
+        { "a?b", APPXPKG_E_NAME_CHARACTER },
+        { "a[b", APPXPKG_E_NAME_CHARACTER },
+        { "a{b", APPXPKG_E_NAME_CHARACTER },
+        { "a`b", APPXPKG_E_NAME_CHARACTER },
+        { "a\"b", APPXPKG_E_NAME_CHARACTER },
+        { "a\x7f" "b", APPXPKG_E_NAME_CHARACTER },
+        { "a\x01" "b", APPXPKG_E_NAME_CHARACTER },
+        { "\xc3\xa4.txt", APPXPKG_E_NAME_CHARACTER },               /* a literal e-acute (UTF-8) */
+        { "a\xf0\x9f\x98\x80", APPXPKG_E_NAME_CHARACTER },           /* a literal emoji */
         { "dir\\file.txt", APPXPKG_E_NAME_SEPARATOR },
         { "dir%5Cfile.txt", APPXPKG_E_NAME_SEPARATOR },
         { "dir%5cfile.txt", APPXPKG_E_NAME_SEPARATOR },
         { "dir%2Ffile.txt", APPXPKG_E_NAME_SEPARATOR },
         { "dir%2ffile.txt", APPXPKG_E_NAME_SEPARATOR },
-        /* invalid escapes */
         { "a%", APPXPKG_E_NAME_ESCAPE },
         { "a%4", APPXPKG_E_NAME_ESCAPE },
         { "a%4g", APPXPKG_E_NAME_ESCAPE },
+        { "a%zz", APPXPKG_E_NAME_ESCAPE },
         { "a%%41", APPXPKG_E_NAME_ESCAPE },
         { "a% 1", APPXPKG_E_NAME_ESCAPE },
-        /* not UTF-8, or a NUL */
-        { "a%00b", APPXPKG_E_NAME_ENCODING },
+        /* refused, listed or not: a literal sub-delimiter, and an escape whose bytes are not UTF-8 */
+        { "a+b", APPXPKG_E_NAME_RESERVED },
+        { "a!b", APPXPKG_E_NAME_RESERVED },
+        { "a$b", APPXPKG_E_NAME_RESERVED },
+        { "a&b", APPXPKG_E_NAME_RESERVED },
+        { "a'b", APPXPKG_E_NAME_RESERVED },
+        { "a(b)", APPXPKG_E_NAME_RESERVED },
+        { "a*b", APPXPKG_E_NAME_RESERVED },
+        { "a,b", APPXPKG_E_NAME_RESERVED },
+        { "a;b", APPXPKG_E_NAME_RESERVED },
+        { "a=b", APPXPKG_E_NAME_RESERVED },
+        { "a:b", APPXPKG_E_NAME_RESERVED },
+        { "a@b", APPXPKG_E_NAME_RESERVED },
+        { "a+%zz", APPXPKG_E_NAME_RESERVED },                        /* not measured: the refused kind wins */
+        { "a%zz+", APPXPKG_E_NAME_RESERVED },
+        { "a b%C3", APPXPKG_E_NAME_ENCODING },
         { "a%C3", APPXPKG_E_NAME_ENCODING },
+        { "a%C3%28", APPXPKG_E_NAME_ENCODING },
+        { "a%80b", APPXPKG_E_NAME_ENCODING },
         { "a%FFb", APPXPKG_E_NAME_ENCODING },
         { "a%C0%AFb", APPXPKG_E_NAME_ENCODING },
         { "a%ED%A0%80b", APPXPKG_E_NAME_ENCODING },
         { "a%F4%90%80%80", APPXPKG_E_NAME_ENCODING },
-        { "a\xe4.txt", APPXPKG_E_NAME_ENCODING },
+        { "a%F8%88%80%80%80", APPXPKG_E_NAME_ENCODING },
+        /* a zip name that is not UTF-8 itself: the package is corrupt (0x80073CF0) */
+        { "a\xe4.txt", APPXPKG_E_NAME_RAW_ENCODING },
+        { "a\x80" "b", APPXPKG_E_NAME_RAW_ENCODING },
+        { "a\xff" "b", APPXPKG_E_NAME_RAW_ENCODING },
+        { "a%C3\xa9", APPXPKG_E_NAME_RAW_ENCODING },                 /* a lead escaped, a lone continuation byte literal */
     };
     WCHAR out[300];
     DWORD i, len, status;
@@ -588,7 +645,57 @@ static void test_table(void)
     ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("./[Content_Types].old", NULL));
     ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("sub/../unlisted.old", NULL));
     ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("[Content_Types].old/../x.txt", NULL));
-    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("x[Content_Types].txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("x[Content_Types].txt", NULL));      /* a literal [ is not a part name (measured): ignored */
+    /* the zip-name table (Windows 10): an entry that is not a part name is ignored when unlisted (nothing lands), and a File cannot name it */
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%41.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%61.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%30.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%2Etxt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%2etxt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%2Fc.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%5Cc.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%00c.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%4.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%zz.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b c.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b#c.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b[c].txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b\xc3\xa9.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b\x7f.txt", NULL));
+    ROW(APPXPKG_E_TABLE_NO_ENTRY, P("b%41.txt", "bA.txt"));
+    ROW(APPXPKG_E_TABLE_NO_ENTRY, P("b%2Etxt", "b.txt"));
+    ROW(APPXPKG_E_TABLE_NO_ENTRY, P("b c.txt", "b c.txt"));
+    ROW(APPXPKG_E_TABLE_NO_ENTRY, P("b\xc3\xa9.txt", "b\xc3\xa9.txt"));
+    /* a valid escape is listed under the decoded name, and an unlisted one is refused like any unlisted entry of a type */
+    ROW(APPXPKG_OK, P("b%20c.txt", "b c.txt"));
+    ROW(APPXPKG_OK, P("b%23c.txt", "b#c.txt"), P("b%2Bc.txt", "b+c.txt"), P("b%5Bc%5D.txt", "b[c].txt"));
+    ROW(APPXPKG_OK, P("b%C3%A9.txt", "b\xc3\xa9.txt"), P("b%7F.txt", "b\x7f.txt"));
+    ROW(APPXPKG_OK, P("b%2541.txt", "b%41.txt"));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b%20c.txt", NULL));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b%23c.txt", NULL));
+    /* refused, listed or not: a literal sub-delimiter, an escape that is not UTF-8 */
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b+c.txt", NULL));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("b+c.txt", "b+c.txt"));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b%C3c.txt", NULL));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b%80.txt", NULL));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b%F4%90%80%80.txt", NULL));
+    /* a zip name that is not UTF-8: the package is corrupt */
+    ROW(APPXPKG_E_NAME_RAW_ENCODING, P("a.txt", "a.txt"), P("b\x80.txt", NULL));
+    ROW(APPXPKG_E_NAME_RAW_ENCODING, P("a.txt", "a.txt"), P("b%C3\xa9.txt", NULL));
+    /* a content-type Override that names an entry that is not a part name: 0x80073CF0 (a valid name is the normal refusal) */
+    g_types = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+              "<Default Extension=\"txt\" ContentType=\"x\"/><Override PartName=\"/b%2Etxt\" ContentType=\"x\"/>"
+              "<Override PartName=\"/b%41.txt\" ContentType=\"x\"/><Override PartName=\"/b c.txt\" ContentType=\"x\"/>"
+              "<Override PartName=\"/b%zz.txt\" ContentType=\"x\"/><Override PartName=\"/b%20c.txt\" ContentType=\"x\"/></Types>";
+    ROW(APPXPKG_E_NAME_OVERRIDE, P("a.txt", "a.txt"), P("b%2Etxt", NULL));
+    ROW(APPXPKG_E_NAME_OVERRIDE, P("a.txt", "a.txt"), P("B%2ETXT", NULL));
+    ROW(APPXPKG_E_NAME_OVERRIDE, P("a.txt", "a.txt"), P("b%41.txt", NULL));
+    ROW(APPXPKG_E_NAME_OVERRIDE, P("a.txt", "a.txt"), P("b c.txt", NULL));
+    ROW(APPXPKG_E_NAME_OVERRIDE, P("a.txt", "a.txt"), P("b%zz.txt", NULL));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b%20c.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b%2Fc.txt", NULL));                      /* no Override for this one */
+    g_types = NULL;
     /* a "*" default does not give a type; the old unlisted entry is refused again when a Default names its extension */
     g_types = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"old\" ContentType=\"x\"/></Types>";
     ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b.old", NULL));
@@ -641,10 +748,10 @@ static void test_table(void)
     ROW(APPXPKG_E_CONTAINER, P("appxblockmap.xml", "appxblockmap.xml"));
     ROW(APPXPKG_E_CONTAINER, P("[content_types].XML", "[content_types].XML"));
     /* names: the path rules and the escapes of the zip names */
-    ROW(APPXPKG_E_NAME_SEPARATOR, P("dir\\a.txt", "dir\\a.txt"));
-    ROW(APPXPKG_E_NAME_SEPARATOR, P("dir%5Ca.txt", "dir\\a.txt"));
-    ROW(APPXPKG_E_NAME_SEPARATOR, P("dir%2Fa.txt", "dir\\a.txt"));
-    ROW(APPXPKG_E_NAME_ESCAPE, P("a%zz.txt", "a%zz.txt"));
+    ROW(APPXPKG_E_TABLE_NO_ENTRY, P("dir\\a.txt", "dir\\a.txt"));
+    ROW(APPXPKG_E_TABLE_NO_ENTRY, P("dir%5Ca.txt", "dir\\a.txt"));
+    ROW(APPXPKG_E_TABLE_NO_ENTRY, P("dir%2Fa.txt", "dir\\a.txt"));
+    ROW(APPXPKG_E_TABLE_NO_ENTRY, P("a%zz.txt", "a%zz.txt"));
     ROW(APPXPKG_E_PATH_DOT_SEGMENT, P("dir/../a.txt", "dir\\..\\a.txt"));
     ROW(APPXPKG_E_PATH_DEVICE, P("dir/aux.txt", "dir\\aux.txt"));
     ROW(APPXPKG_E_PATH_STREAM, P("a.txt:s", "a.txt:s"));
@@ -659,7 +766,9 @@ static void test_table(void)
     ROW(APPXPKG_E_PATH_TRAILING, P("b.txt%20", "b.txt "));
     /* duplicates: without case beyond ASCII, only after decoding, a file that is a directory */
     ROW(APPXPKG_E_DUPLICATE_NAME, P("%C3%84.txt", "\xc3\x84.txt"), P("%C3%A4.txt", "\xc3\xa4.txt"));
-    ROW(APPXPKG_E_DUPLICATE_NAME, P("a%41.txt", "aA.txt"), P("aA.txt", NULL));
+    /* a%41.txt is not a part name: nothing is listed under it, and aA.txt (unlisted, txt has a Default) is refused */
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("aA.txt", NULL), P("b.txt", "b.txt"));
+    ROW(APPXPKG_E_TABLE_NO_ENTRY, P("a%41.txt", "aA.txt"));
     ROW(APPXPKG_E_FILE_IS_DIRECTORY, P("a", "a"), P("a/b", "a\\b"));
     /* the signature check refuses names equal in ASCII case already: no table */
     ROW(APPXPKG_E_CONTAINER, P("a.txt", "a.txt"), P("A.TXT", "A.TXT"));
