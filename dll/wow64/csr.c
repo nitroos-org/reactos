@@ -299,6 +299,25 @@ static NTSTATUS GuestBuffer(ULONG Address, ULONG64 Size, BOOLEAN Write, PVOID *B
     return STATUS_SUCCESS;
 }
 
+/* GuestBuffer for a caller that holds a capture buffer: a buffer that cannot be reached faults, and the capture buffer, which lives in the
+ * 64 kB CSR heap, is freed on the way out (the exception would otherwise end in the dispatcher with the capture buffer still allocated) */
+static NTSTATUS GuestBufferFreeing(ULONG Address, ULONG64 Size, BOOLEAN Write, PVOID *Buffer, PCSR_CAPTURE_BUFFER Capture)
+{
+    NTSTATUS Status;
+
+    _SEH2_TRY
+    {
+        Status = GuestBuffer(Address, Size, Write, Buffer);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status)) CsrFreeCaptureBuffer(Capture);
+    return Status;
+}
+
 /* The member tables below describe console requests that need no other conversion than:
  * handles widened (sign-extended, as HANDLE32) on the way in and narrowed on the way out; values
  * copied in and back; and buffers in the guest capture buffer, sized by a guest length member
@@ -606,6 +625,9 @@ static ULONG64 RegionCells(const SMALL_RECT *Region)
     return (ULONG64)Width * (ULONG64)Height;
 }
 
+/* The smallest transfer buffer a console read goes down to when the CSR heap cannot hold the one asked for */
+#define WOW64_CONSOLE_READ_MIN 0x400
+
 /* ReadConsole: the static buffer carries the executable name (and the initial characters of a
  * continued read) in, and the characters out when no more than 80 bytes are read */
 static NTSTATUS ReadConsole32(WOW64_CONSOLE_READCONSOLE *Guest)
@@ -621,11 +643,26 @@ static NTSTATUS ReadConsole32(WOW64_CONSOLE_READCONSOLE *Guest)
     if (NumBytes > Size || Initial > NumBytes) return STATUS_INVALID_PARAMETER;
     if (Size > sizeof(Read->StaticBuffer))
     {
-        if (Size > WOW64_MAX_INFO_BUFFER) return STATUS_NO_MEMORY;
-        Status = GuestBuffer(Guest->Buffer, Size, TRUE, &GuestData);
-        if (!NT_SUCCESS(Status)) return Status;
+        const ULONG Align = Guest->Unicode ? sizeof(WCHAR) : 1;
+
+        /* The native capture buffer lives in the 64 kB CSR heap, which the guest's buffer need not fit: a 32-bit program takes its capture
+         * buffers from its own heap, so the console client's retry with a smaller buffer never runs for it, and one that reads 64 kB from its
+         * standard input (findstr, sort) failed with ERROR_NOT_ENOUGH_MEMORY. A console read returns what the input holds, not necessarily as
+         * much as was asked for, so a read the thunk cannot carry (more than it carries, or no room in the heap) asks for the largest
+         * buffer that fits: halving down to 1 kB, a multiple of the character size, never below the characters to continue from. */
+        if (Size > WOW64_MAX_INFO_BUFFER) Size = WOW64_MAX_INFO_BUFFER;
+        if (Initial > Size) return STATUS_NO_MEMORY;
         Capture = CsrAllocateCaptureBuffer(1, Size);
+        while (!Capture && Size > WOW64_CONSOLE_READ_MIN && ((Size / 2) & ~(Align - 1)) >= Initial)
+        {
+            Size = (Size / 2) & ~(Align - 1);
+            Capture = CsrAllocateCaptureBuffer(1, Size);
+        }
         if (!Capture) return STATUS_NO_MEMORY;
+        /* only what is used is probed: the buffer the guest gave is as long as it said, the read may be shorter */
+        Status = GuestBufferFreeing(Guest->Buffer, Size, TRUE, &GuestData, Capture);
+        if (!NT_SUCCESS(Status)) return Status;
+        if (NumBytes > Size) NumBytes = Size;
         CsrCaptureMessageBuffer(Capture, GuestData, Size, &Read->Buffer);
         NativeData = Read->Buffer;
     }
@@ -672,12 +709,24 @@ static NTSTATUS ConsoleInput32(ULONG Api, PVOID Request)
 
     if (Count > RTL_NUMBER_OF(Get->RecordStaticBuffer))
     {
-        if (Count > WOW64_MAX_INFO_BUFFER / sizeof(INPUT_RECORD)) return STATUS_NO_MEMORY;
+        if (Count > WOW64_MAX_INFO_BUFFER / sizeof(INPUT_RECORD))
+        {
+            if (Write) return STATUS_NO_MEMORY;
+            Count = WOW64_MAX_INFO_BUFFER / sizeof(INPUT_RECORD);   /* a read of records returns what the input holds */
+        }
         Size = Count * sizeof(INPUT_RECORD);
-        Status = GuestBuffer(GuestPointer, Size, !Write, &GuestData);
-        if (!NT_SUCCESS(Status)) return Status;
         Capture = CsrAllocateCaptureBuffer(1, Size);
+        /* A read of records returns what the input holds: when the native buffer does not fit the CSR heap, ask for the most records that do */
+        while (!Capture && !Write && Count > WOW64_CONSOLE_READ_MIN / sizeof(INPUT_RECORD))
+        {
+            Count /= 2;
+            Size = Count * sizeof(INPUT_RECORD);
+            Capture = CsrAllocateCaptureBuffer(1, Size);
+        }
         if (!Capture) return STATUS_NO_MEMORY;
+        /* only what is used is probed */
+        Status = GuestBufferFreeing(GuestPointer, Size, !Write, &GuestData, Capture);
+        if (!NT_SUCCESS(Status)) return Status;
         CsrCaptureMessageBuffer(Capture, GuestData, Size, NativePointer);
         NativeData = *NativePointer;
     }
