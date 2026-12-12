@@ -274,7 +274,8 @@ IsActivationClientAcceptable(HANDLE hPipe)
     BYTE UserBuf[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)], OwnBuf[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)];
     BYTE Label[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_MANDATORY_LABEL)];
     TOKEN_ELEVATION Elevation;
-    DWORD dwIntegrity = SECURITY_MANDATORY_MEDIUM_RID;
+    DWORD dwIntegrity = 0;      /* a label that cannot be read is no label: refused */
+    DWORD dwAppContainer = 1;   /* so is an answer that cannot be read */
     HANDLE hOwn = NULL;
 
     if (!ImpersonateNamedPipeClient(hPipe))
@@ -284,6 +285,14 @@ IsActivationClientAcceptable(HANDLE hPipe)
     RevertToSelf();
     if (!hToken)
         return FALSE;
+    /* a client that runs with less than its user's rights (a restricted token, an AppContainer) must not get the shell to start a program
+     * that has more: refused, whoever the user is */
+    if (IsTokenRestricted(hToken) ||
+        !GetTokenInformation(hToken, TokenIsAppContainer, &dwAppContainer, sizeof(dwAppContainer), &cb) || dwAppContainer)
+    {
+        CloseHandle(hToken);
+        return FALSE;
+    }
     if (GetTokenInformation(hToken, TokenUser, UserBuf, sizeof(UserBuf), &cb) &&
         GetTokenInformation(hToken, TokenSessionId, &dwClientSession, sizeof(dwClientSession), &cb) &&
         ProcessIdToSessionId(GetCurrentProcessId(), &dwSession) && dwSession == dwClientSession &&
@@ -306,28 +315,55 @@ IsActivationClientAcceptable(HANDLE hPipe)
     return fOk;
 }
 
+/* one part of an AppUserModelID: becomes a key name and a path part in the shell, so no separators, no drive, no "!", no dot parts */
+static BOOL
+IsPlainAumidPart(LPCWSTR psz, DWORD cchMax)
+{
+    DWORD cch = lstrlenW(psz), i;
+
+    if (!cch || cch > cchMax || psz[0] == L'.' || psz[cch - 1] == L'.' || psz[cch - 1] == L' ')
+        return FALSE;
+    for (i = 0; i < cch; i++)
+    {
+        if (psz[i] < 0x20 || wcschr(L"\\/:*?\"<>|!", psz[i]))
+            return FALSE;
+    }
+    return TRUE;
+}
+
 static HRESULT
 StartRequestedApplication(LPCWSTR pszRequest, DWORD cch)
 {
-    WCHAR szName[SHELL_ACTIVATION_REQUEST_MAX / sizeof(WCHAR) + 32];
-    LPCWSTR pszAumid = pszRequest, pszArgs;
-    SHELLEXECUTEINFOW sei = { sizeof(sei) };
-    DWORD cchAumid = lstrlenW(pszAumid);
+    LPCWSTR pszAumid = pszRequest, pszArgs, pszBang;
+    DWORD cchAumid = lstrlenW(pszAumid), dwPid = 0;
+    WCHAR szFamily[256];
+    IApplicationActivationManager *pManager = NULL;
+    HRESULT hr;
 
     if (cchAumid + 1 >= cch)
         return E_INVALIDARG;
     pszArgs = pszAumid + cchAumid + 1;
     if (cchAumid + 1 + lstrlenW(pszArgs) + 1 > cch)
         return E_INVALIDARG;
-    if (FAILED(StringCchPrintfW(szName, _countof(szName), L"shell:AppsFolder\\%s", pszAumid)))
+    /* exactly "<PackageFamilyName>!<ApplicationId>", each a plain name: nothing else goes on (no ShellExecute, no class or handler lookup of a
+     * string the client chose) */
+    pszBang = wcschr(pszAumid, L'!');
+    if (!pszBang || wcschr(pszBang + 1, L'!') || (SIZE_T)(pszBang - pszAumid) >= _countof(szFamily))
         return E_INVALIDARG;
-    sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-    sei.lpFile = szName;
-    sei.lpParameters = *pszArgs ? pszArgs : NULL;
-    sei.nShow = SW_SHOWNORMAL;
-    if (ShellExecuteExW(&sei))
-        return S_OK;
-    return GetLastError() == ERROR_FILE_NOT_FOUND ? (HRESULT)0x80073CF1L : HRESULT_FROM_WIN32(GetLastError());
+    StringCchCopyNW(szFamily, _countof(szFamily), pszAumid, pszBang - pszAumid);
+    if (!IsPlainAumidPart(szFamily, 255) || !IsPlainAumidPart(pszBang + 1, 128))
+        return E_INVALIDARG;
+    /* the activation manager starts a package that is registered for this shell's user, with the shell's own token (the route it takes is
+     * direct: the caller is the shell). The control panel's name is not a package. */
+    if (!lstrcmpiW(pszAumid, L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"))
+        return E_INVALIDARG;
+    hr = CoCreateInstance(CLSID_ApplicationActivationManager, NULL, CLSCTX_INPROC_SERVER,
+                          IID_IApplicationActivationManager, (void **)&pManager);
+    if (FAILED(hr))
+        return hr;
+    hr = pManager->ActivateApplication(pszAumid, *pszArgs ? pszArgs : NULL, AO_NONE, &dwPid);
+    pManager->Release();
+    return hr;
 }
 
 static DWORD WINAPI
