@@ -112,6 +112,39 @@ typedef enum _DETACH_VIRTUAL_DISK_FLAG
     DETACH_VIRTUAL_DISK_FLAG_NONE = 0x00000000
 } DETACH_VIRTUAL_DISK_FLAG;
 
+typedef enum _CREATE_VIRTUAL_DISK_FLAG
+{
+    CREATE_VIRTUAL_DISK_FLAG_NONE = 0x00000000,
+    CREATE_VIRTUAL_DISK_FLAG_FULL_PHYSICAL_ALLOCATION = 0x00000001
+} CREATE_VIRTUAL_DISK_FLAG;
+
+typedef enum _CREATE_VIRTUAL_DISK_VERSION
+{
+    CREATE_VIRTUAL_DISK_VERSION_UNSPECIFIED = 0,
+    CREATE_VIRTUAL_DISK_VERSION_1 = 1
+} CREATE_VIRTUAL_DISK_VERSION;
+
+typedef struct _CREATE_VIRTUAL_DISK_PARAMETERS
+{
+    CREATE_VIRTUAL_DISK_VERSION Version;
+    union
+    {
+        struct
+        {
+            GUID UniqueId;
+            ULONGLONG MaximumSize;
+            ULONG BlockSizeInBytes;
+            ULONG SectorSizeInBytes;
+            PCWSTR ParentPath;
+            PCWSTR SourcePath;
+        } Version1;
+    };
+} CREATE_VIRTUAL_DISK_PARAMETERS, *PCREATE_VIRTUAL_DISK_PARAMETERS;
+
+DWORD WINAPI CreateVirtualDisk(PVIRTUAL_STORAGE_TYPE VirtualStorageType, PCWSTR Path,
+                               VIRTUAL_DISK_ACCESS_MASK VirtualDiskAccessMask, PSECURITY_DESCRIPTOR SecurityDescriptor,
+                               CREATE_VIRTUAL_DISK_FLAG Flags, ULONG ProviderSpecificFlags,
+                               PCREATE_VIRTUAL_DISK_PARAMETERS Parameters, LPOVERLAPPED Overlapped, PHANDLE Handle);
 DWORD WINAPI OpenVirtualDisk(PVIRTUAL_STORAGE_TYPE VirtualStorageType, PCWSTR Path,
                              VIRTUAL_DISK_ACCESS_MASK VirtualDiskAccessMask, OPEN_VIRTUAL_DISK_FLAG Flags,
                              POPEN_VIRTUAL_DISK_PARAMETERS Parameters, PHANDLE Handle);
