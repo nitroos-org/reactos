@@ -397,7 +397,7 @@ START_TEST(AppxPackageRules)
 #ifndef _WIN64
     /* a 32-bit system refuses an x64 package: ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE (VERIFY ON ORACLE: measured on a 32-bit Windows) */
     s = base_spec(); s.arch = "x64";
-    if (build(&p, &s)) { expect_add("P25 x64 on a 32-bit system", CALLER_STD, &p, HRESULT_FROM_WIN32(15632)); purge(&p); }
+    if (build(&p, &s)) { expect_add("P25 x64 on a 32-bit system", CALLER_ADMIN, &p, HRESULT_FROM_WIN32(15632)); purge(&p); }
 #endif
     /* P25: x86 on x64 and neutral complete */
     s = base_spec(); s.arch = "x86";
@@ -781,4 +781,26 @@ START_TEST(AppxWorker)
 {
     /* Started by the other tests in the account of a standard user; does nothing when run by hand */
     AppxWorkerMain();
+}
+
+/* Housekeeping, not a test: remove the packages named in APPX_PURGE (full names, ';' between) for all users. Leftovers of an
+ * interrupted run of the groups above make later rows fail with "package already exists". */
+START_TEST(AppxPurge)
+{
+    WCHAR list[4096], *name, *next;
+
+    if (!GetEnvironmentVariableW(L"APPX_PURGE", list, ARRAYSIZE(list))) return;
+    if (!setup(FALSE, FALSE)) goto out;
+    for (name = list; name && *name; name = next)
+    {
+        next = wcschr(name, L';');
+        if (next) *next++ = 0;
+        {
+            DEPLOY d;
+            AppxDeploy(CALLER_ADMIN, OP_REMOVE_ALL, name, 0x80000, 0, &d);
+            ok(SUCCEEDED(d.code), "%ls: 0x%08lx (call 0x%08lx)\n", name, (ULONG)d.code, (ULONG)d.callHr);
+        }
+    }
+out:
+    AppxCleanup();
 }
