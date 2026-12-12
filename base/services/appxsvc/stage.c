@@ -32,6 +32,9 @@
 WINBASEAPI BOOL WINAPI CancelSynchronousIo(HANDLE Thread);
 BOOL WINAPI LogonUserExExW(LPWSTR, LPWSTR, LPWSTR, DWORD, DWORD, PTOKEN_GROUPS, PHANDLE, PSID *, PVOID *, LPDWORD, PQUOTA_LIMITS);
 
+#ifndef TRUST_E_BAD_DIGEST
+#define TRUST_E_BAD_DIGEST ((HRESULT)0x80096010L)
+#endif
 #ifndef TRUST_E_NOSIGNATURE
 #define TRUST_E_NOSIGNATURE ((HRESULT)0x800B0100L)
 #endif
@@ -74,6 +77,15 @@ struct stage
 static DWORD refusal(const struct appx_caller *caller, DWORD specific)
 {
     return caller->admin_account ? specific : HR_GENERIC_REFUSAL;
+}
+
+/* the code of a package-state refusal of the library (same name, a lower version, in use): the specific code for an administrator
+ * and the generic one for anyone else (rows P08f, P08g); other failures (disk, the system) are shown as they are */
+static DWORD state_refusal(const struct appx_caller *caller, DWORD error)
+{
+    if (error == ERROR_ALREADY_EXISTS || error == ERROR_PACKAGE_ALREADY_EXISTS || error == ERROR_INSTALL_PACKAGE_DOWNGRADE || error == ERROR_PACKAGES_IN_USE)
+        return refusal(caller, HRESULT_FROM_WIN32(error));
+    return HRESULT_FROM_WIN32(error);
 }
 
 /* ---- the policy ---- */
@@ -462,6 +474,20 @@ static DWORD copy_package(struct stage *s, HANDLE source, PCWSTR source_path)
 
 static BOOL signer_may_sign_code(PCCERT_CONTEXT cert);
 
+/* The certificate itself (the same encoded certificate) is in LocalMachine\\TrustedPeople */
+static BOOL in_trusted_people(PCCERT_CONTEXT cert)
+{
+    HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_OPEN_EXISTING_FLAG |
+                                     CERT_STORE_READONLY_FLAG, L"TrustedPeople");
+    PCCERT_CONTEXT found;
+
+    if (!store) return FALSE;
+    found = CertFindCertificateInStore(store, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0, CERT_FIND_EXISTING, cert, NULL);
+    if (found) CertFreeCertificateContext(found);
+    CertCloseStore(store, 0);
+    return found != NULL;
+}
+
 static DWORD verify_signature(struct stage *s, DWORD *extended)
 {
     CRYPT_PROVIDER_DATA *provider;
@@ -483,13 +509,17 @@ static DWORD verify_signature(struct stage *s, DWORD *extended)
     status = WinVerifyTrust(INVALID_HANDLE_VALUE, &s->trust_action, &s->trust_data);
     s->trust_open = TRUE;
     s->trust_state = s->trust_data.hWVTStateData;
+    provider = s->trust_state ? WTHelperProvDataFromStateData(s->trust_state) : NULL;
+    signer = provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : NULL;
+    /* a signer that is itself in the machine's Trusted People store needs no trusted root (measured P00g) */
+    if (status == (LONG)CERT_E_UNTRUSTEDROOT && signer && signer->csCertChain && signer->pasCertChain[0].pCert &&
+        in_trusted_people(signer->pasCertChain[0].pCert))
+        status = 0;
     if (status != 0)
     {
         *extended = (DWORD)status;
         return ERROR_INSTALL_FAILED;
     }
-    provider = WTHelperProvDataFromStateData(s->trust_state);
-    signer = provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : NULL;
     if (!signer || !signer->csCertChain || !signer->pasCertChain[0].pCert)
     {
         *extended = (DWORD)TRUST_E_NOSIGNATURE;
@@ -558,6 +588,14 @@ static BOOL sink_table(void *context, const struct appxrec_package *package, con
         *error = ERROR_INSTALL_INVALID_PACKAGE;
         return FALSE;
     }
+    /* OUR RULE: a package that declares a service or firewall rules, or the capabilities for them, needs an elevated caller (the
+     * generic refusal of a standard user; the elevated install on a synthetic package is VERIFY ON ORACLE) */
+    if (package->needs_elevation && !s->caller->administrator)
+    {
+        s->extended = HR_GENERIC_REFUSAL;
+        *error = ERROR_INSTALL_INVALID_PACKAGE;
+        return FALSE;
+    }
 #ifndef _WIN64
     if (package->architecture == APPXPKG_ARCH_X64)
     {
@@ -581,8 +619,7 @@ static BOOL sink_table(void *context, const struct appxrec_package *package, con
     if (!appx_add_table(s->add, package, table, error))
     {
         if (*error == ERROR_INSTALL_INVALID_PACKAGE) s->extended = refusal(s->caller, HRESULT_FROM_WIN32(*error));
-        else if (*error == ERROR_INSTALL_CANCEL) s->extended = HRESULT_FROM_WIN32(*error);
-        else s->extended = HRESULT_FROM_WIN32(*error);
+        else s->extended = state_refusal(s->caller, *error);
         return FALSE;
     }
     return TRUE;
@@ -684,6 +721,7 @@ static DWORD worker_refusal(const struct appx_caller *caller, DWORD code)
 {
     switch (code)
     {
+    case APPXW_E_CRC: return (DWORD)HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED);     /* measured P08c: the same for every caller */
     case APPXW_E_BLOCK_HASH: return caller->admin_account ? HR_BLOCK_HASH : HR_GENERIC_REFUSAL;
     case APPXPKG_E_MANIFEST_ARCHITECTURE: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE));
     case APPXPKG_E_MANIFEST_MIN_VERSION: return HR_MIN_VERSION;
@@ -706,6 +744,43 @@ static void stage_free(struct stage *s)
     if (s->add) appx_add_abort(s->add);             /* an operation that did not finish: what it made goes */
     if (s->copy_handle) CloseHandle(s->copy_handle);
     if (s->copy[0]) DeleteFileW(s->copy);
+}
+
+/* ---- a probe for damaged zip data ---- */
+
+static BOOL probe_table(void *context, const struct appxrec_package *package, const struct appxrec_table *table, DWORD *error) { return TRUE; }
+static BOOL probe_begin(void *context, DWORD index, DWORD *error) { return TRUE; }
+static BOOL probe_data(void *context, DWORD index, const BYTE *data, DWORD length, DWORD *error) { return TRUE; }
+static BOOL probe_end(void *context, DWORD index, DWORD *error) { return TRUE; }
+
+/* Run the worker over the copy with a sink that keeps nothing: TRUE when it refuses the package for a stale CRC */
+static BOOL crc_probe(struct stage *s)
+{
+    struct appxhost_options options;
+    struct appxhost_sink sink = { probe_table, probe_begin, probe_data, probe_end };
+    struct appxrec_state *state = NULL;
+    WCHAR worker[MAX_PATH];
+    HANDLE self_token = NULL, worker_token = NULL;
+    DWORD status, worker_extended = 0;
+
+    GetSystemDirectoryW(worker, _countof(worker));
+    wcscat(worker, L"\\appxwork.exe");
+    options.worker = worker;
+    options.idle_ms = APPXHOST_IDLE_MS;
+    options.total_ms = APPXHOST_TOTAL_MS;
+    options.memory_limit = APPXHOST_MEMORY_LIMIT;
+    if (!LogonUserExExW(L"LocalService", L"NT AUTHORITY", L"", LOGON32_LOGON_SERVICE, LOGON32_PROVIDER_DEFAULT, NULL, &self_token, NULL, NULL, NULL, NULL) ||
+        !appxhost_make_token(self_token, &worker_token) || !appxhost_token_is_safe(worker_token))
+    {
+        if (self_token) CloseHandle(self_token);
+        if (worker_token) CloseHandle(worker_token);
+        return FALSE;
+    }
+    status = appxhost_run(worker_token, s->copy_handle, &options, &sink, s, &worker_extended, &state);
+    CloseHandle(worker_token);
+    CloseHandle(self_token);
+    if (state) appxrec_free(state);
+    return status == ERROR_INSTALL_INVALID_PACKAGE && worker_extended == APPXW_E_CRC;
 }
 
 DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
@@ -764,11 +839,17 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
     appx_operation_progress(operation, 10);
 
     error = verify_signature(&s, extended);
-    if (error) { stage_free(&s); return error; }
+    if (error)
+    {
+        /* a digest that does not match may be damaged zip data: Windows reads the zip first (a stale CRC is 0x80073CF0) */
+        if (*extended == (DWORD)TRUST_E_BAD_DIGEST && crc_probe(&s)) *extended = worker_refusal(s.caller, APPXW_E_CRC);
+        stage_free(&s);
+        return error;
+    }
     appx_operation_progress(operation, 20);
     if (appx_operation_canceled(operation)) { stage_free(&s); return ERROR_INSTALL_CANCEL; }
     error = begin_add(&s);
-    if (error) { *extended = HRESULT_FROM_WIN32(error); stage_free(&s); return ERROR_INSTALL_FAILED; }
+    if (error) { *extended = state_refusal(s.caller, error); stage_free(&s); return ERROR_INSTALL_FAILED; }
 
     GetSystemDirectoryW(worker, _countof(worker));
     wcscat(worker, L"\\appxwork.exe");
@@ -821,7 +902,7 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
         if (error == ERROR_SUCCESS) { *extended = 0; status = ERROR_SUCCESS; }
         else
         {
-            *extended = HRESULT_FROM_WIN32(error);
+            *extended = state_refusal(s.caller, error);
             status = error == ERROR_PACKAGE_ALREADY_EXISTS || error == ERROR_INSTALL_PACKAGE_DOWNGRADE || error == ERROR_PACKAGES_IN_USE ||
                      error == ERROR_INSTALL_OUT_OF_DISK_SPACE ? error : ERROR_INSTALL_FAILED;
         }
