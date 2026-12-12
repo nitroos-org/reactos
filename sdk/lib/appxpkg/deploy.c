@@ -698,7 +698,7 @@ static BOOL id_chars(struct appxpkg_string s, DWORD min, DWORD max)
 /* four numbers 0-65535 separated by '.', without signs or leading zeros. With OVER (not NULL) a part of up to five
  * digits above 65535 is accepted too, is stored as 65535, and *OVER is set: Windows 10 19045 takes a TargetDeviceFamily
  * MinVersion="10.0.99999.0" with MaxVersionTested="10.0.99999.0" as a version above this system's and answers
- * 0x80080204 (kbatch179 P08i). That one shape is what was measured; every other out-of-range shape stays a refusal. */
+ * 0x80080204 (row P08i). That one shape is what was measured; every other out-of-range shape stays a refusal. */
 static BOOL parse_version_ex(struct appxpkg_string s, WORD out[4], BOOL *over)
 {
     DWORD i = 0, part;

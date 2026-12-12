@@ -408,7 +408,7 @@ static HANDLE open_device_of(HANDLE file)
 
 /* May the caller read the VOLUME? The SYSTEM open skips the descriptor of the volume device, and some volumes keep their only guard
  * there (a drive the virtual CD-ROM driver mounted for one user, an attached disk with a restricted descriptor), so the caller
- * is also checked against the descriptor of the device the file lives on (kopus18 msix-5 M2). A volume that cannot be named or opened
+ * is also checked against the descriptor of the device the file lives on (security review M2). A volume that cannot be named or opened
  * this way is refused. */
 static BOOL caller_may_read_volume(const struct appx_caller *caller, HANDLE file)
 {
@@ -458,7 +458,7 @@ static DWORD open_source(struct stage *s, PCWSTR path, HANDLE *file)
         *file = CreateFileW(path, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                             FILE_FLAG_SEQUENTIAL_SCAN | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, NULL);   /* the open is SYSTEM's of a path the caller chose: a
                                                                                                           * junction may lead it to a server of the caller's, which then gets no
-                                                                                                          * identity (kopus18 msix-5 M1) */
+                                                                                                          * identity (security review M1) */
         if (*file != INVALID_HANDLE_VALUE) break;
         error = GetLastError();
         /* a sharing violation is the caller holding the file open for writing: a bounded wait, so the caller cannot park the
