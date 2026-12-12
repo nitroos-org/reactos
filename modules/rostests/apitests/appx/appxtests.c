@@ -507,6 +507,7 @@ START_TEST(AppxProvision)
     {
         AppxDeploy(CALLER_STD, OP_ADD, svc.path, 0, 0, &d);
         ok(FAILED(d.code), "OUR RULE: a windows.service package from a non-elevated caller must be refused, code 0x%08lx\n", (ULONG)d.code);
+        ok(d.code == (HRESULT)0x80073D19 && !AppxRegistered(CALLER_STD, svc.fam), "OUR RULE (msix-9 M2): refused with 0x80073D19 and no key left, code 0x%08lx\n", (ULONG)d.code);
         purge(&svc);
     }
     s = base_spec(); s.name = "Orm5.Fw";
@@ -516,6 +517,7 @@ START_TEST(AppxProvision)
     {
         AppxDeploy(CALLER_STD, OP_ADD, fw.path, 0, 0, &d);
         ok(FAILED(d.code), "OUR RULE: a firewall-rule package from a non-elevated caller must be refused, code 0x%08lx\n", (ULONG)d.code);
+        ok(d.code == (HRESULT)0x80073D19 && !AppxRegistered(CALLER_STD, fw.fam), "OUR RULE (msix-9 M2): refused with 0x80073D19 and no key left, code 0x%08lx\n", (ULONG)d.code);
         purge(&fw);
     }
     skip("services and firewall rules from an elevated caller on a synthetic package: VERIFY ON ORACLE (P20 measured the vendor package only)\n");
