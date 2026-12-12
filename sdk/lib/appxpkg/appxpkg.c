@@ -500,9 +500,44 @@ void appxpkg_hasher_abort(struct hasher *h)
 }
 #endif /* APPXPKG_EXTERNAL_HASHER */
 
+/* The CRC-32 of the inflated bytes is the directory's: a part whose data changed after the zip was written is damaged zip data
+ * (Windows: 0x80073CF0 before it looks at any signature digest or block hash) */
+struct crc_context
+{
+    part_sink sink;
+    void *context;
+    ULONG crc;
+};
+
+static BOOL crc_sink(void *context, const BYTE *data, DWORD len)
+{
+    struct crc_context *c = context;
+
+    c->crc = crc32(c->crc, data, len);
+    return c->sink(c->context, data, len);
+}
+
+static BOOL read_part_raw(const struct package *pkg, const struct entry *e, ULONGLONG limit, part_sink sink, void *context);
+
 /* Reads a part, inflating it if it is deflated, and passes the bytes to SINK. The inflated size must be the
- * directory's and at most LIMIT. */
+ * directory's and at most LIMIT, and the CRC-32 the directory's (checked when the last byte has gone to SINK). */
 BOOL appxpkg_read_part(const struct package *pkg, const struct entry *e, ULONGLONG limit, part_sink sink, void *context)
+{
+    struct crc_context c;
+
+    c.sink = sink;
+    c.context = context;
+    c.crc = crc32(0, NULL, 0);
+    if (!read_part_raw(pkg, e, limit, crc_sink, &c)) return FALSE;
+    if (c.crc != e->crc)
+    {
+        SetLastError(ERROR_CRC);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL read_part_raw(const struct package *pkg, const struct entry *e, ULONGLONG limit, part_sink sink, void *context)
 {
     BYTE *in, *out;
     ULONGLONG left, produced = 0;
