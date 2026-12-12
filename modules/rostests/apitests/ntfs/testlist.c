@@ -27,6 +27,7 @@ extern void func_NtfsDirRename(void);
 extern void func_NtfsFailedExtendingWrite(void);
 extern void func_NtfsFlushHome(void);
 extern void func_NtfsFlushHomeKnown(void);
+extern void func_NtfsFullVolumeReuse(void);
 extern void func_NtfsHardLink(void);
 extern void func_NtfsInherit(void);
 extern void func_NtfsNormalizedName(void);
@@ -80,6 +81,7 @@ const struct test winetest_testlist[] =
     { "NtfsFailedExtendingWrite", func_NtfsFailedExtendingWrite },
     { "NtfsFlushHome", func_NtfsFlushHome },
     { "NtfsFlushHomeKnown", func_NtfsFlushHomeKnown },
+    { "NtfsFullVolumeReuse", func_NtfsFullVolumeReuse },
     { "NtfsHardLink", func_NtfsHardLink },
     { "NtfsInherit", func_NtfsInherit },
     { "NtfsNormalizedName", func_NtfsNormalizedName },
