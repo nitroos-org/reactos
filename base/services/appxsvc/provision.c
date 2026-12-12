@@ -66,7 +66,7 @@ DWORD appx_op_provision(const struct appx_env *env, const GUID *op, BOOL caller_
     f.family = family;
     error = appx_pkg_enum(env, find_staged, &f);
     if (error) return error;
-    if (!f.found) return ERROR_FILE_NOT_FOUND;      /* a family that is not staged (Windows' code not measured: VERIFY ON ORACLE) */
+    if (!f.found) return APPX_E_PACKAGE_NOT_FOUND;  /* a family that is not staged: 0x80073CF1 (measured W37-06, admin) */
     had_before = appx_provisioned_get(env, family, before, _countof(before)) == ERROR_SUCCESS;
     error = begin(env, op, APPXSVC_OP_PROVISION, family, sid);
     if (error) return error;
@@ -107,9 +107,10 @@ DWORD appx_op_deprovision(const struct appx_env *env, const GUID *op, BOOL calle
     DWORD error;
 
     if (!env || !op || !appx_valid_sid(sid) || !appx_valid_name(family)) return ERROR_INVALID_PARAMETER;
-    if (!caller_administrator) return APPX_E_ELEVATION_REQUIRED;        /* measured P12: 0x80073D19 */
-    /* a family that is not provisioned: nothing to do (Windows' answer not measured: VERIFY ON ORACLE) */
-    if (appx_provisioned_get(env, family, cur, _countof(cur)) == ERROR_FILE_NOT_FOUND) return ERROR_SUCCESS;
+    /* a family that is not provisioned: 0x80073CF1 for an administrator AND for a standard user, the standard user does not
+     * get 0x80073D19 first (measured W37-06 on Windows 10, both callers) */
+    if (appx_provisioned_get(env, family, cur, _countof(cur)) == ERROR_FILE_NOT_FOUND) return APPX_E_PACKAGE_NOT_FOUND;
+    if (!caller_administrator) return APPX_E_ELEVATION_REQUIRED;        /* measured P12: 0x80073D19 (provisioned family) */
     error = begin(env, op, APPXSVC_OP_DEPROVISION, family, sid);
     if (error) return error;
     error = appx_deprovisioned_set(env, family);

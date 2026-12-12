@@ -81,6 +81,8 @@ static DWORD begin(const struct appx_env *env, const GUID *op, DWORD kind, const
     return appx_hook(env, "journal-begun");
 }
 
+/* Registers for ONE user (the caller's key, State 4); no call registers a package for another user, others get it only
+ * through the provisioning at their logon (measured on Windows 10, W37-10). */
 DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name)
 {
     DWORD error, state, user_state;
@@ -170,6 +172,8 @@ static DWORD all_users_phase(const struct appx_env *env, const WCHAR *sid, const
     return error;
 }
 
+/* Remove for all users also drops the family's provisioned entry; a later Stage leaves a staged package only (measured on
+ * Windows 10, W37-07c). */
 DWORD appx_op_remove(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL all_users)
 {
     DWORD error, state, user_state;

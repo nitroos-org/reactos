@@ -4,11 +4,12 @@
  * PURPOSE:     The queries of the package manager: by full name, family name, user, and all (step 3b)
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
- * Who sees what. Measured on Windows 10 (P24): FindPackagesForUser of another user's SID and FindPackages() (all users)
- * are access denied (0x80070005) for a standard user and work for an elevated administrator; FindPackagesForUser of one's
- * own SID works for both. NOT measured: FindPackage(full name) and FindPackages(family) of a package that only other
- * users have, for a standard user; ours shows a standard user only the packages that have THEIR registration (State 1
- * registered, State 2 pending removal), and an elevated administrator every staged package. VERIFY ON ORACLE (W37-07).
+ * Who sees what. Measured on Windows 10 (P24, W37-07a/b): for a standard user FindPackagesForUser of another user's SID,
+ * FindPackage(full name), FindPackages(family) and FindPackages() (all users) are ALL access denied (0x80070005), even for a
+ * package that user has; they work for an elevated administrator. FindPackagesForUser of one's own SID (and the empty
+ * user string, which means the caller) works for both, and lists the caller's own registrations (Get-AppxPackage, W37-07d).
+ * So here APPX_FIND_USER with the caller's own SID is the only query a standard user gets answered, and it lists that user
+ * only; an elevated administrator sees every staged package in the other queries.
  * A package record in State 2 (removal in progress) is listed to nobody. A user key counts as the user's registration in
  * State 1 (registered), State 4 (the machine part is done, the user's own side is pending) and State 2 (removal pending:
  * the user side has not been cleaned yet); a key cut by a crash is none. The answer for one user lists that user only: a
@@ -17,7 +18,7 @@
  * These filters are API parity, not a security boundary (REVIEW-MSIX stage-3b L1): Packages and Provisioned are readable
  * by BUILTIN\Users in the store (the user part reads the package records there), so a standard user could list every staged
  * package in the registry directly. The users' keys (who has what) are private (SYSTEM and Administrators only); only the
- * service reads them for a caller. Whether Windows' own repository is readable by a standard user: VERIFY ON ORACLE (W37-09).
+ * service reads them for a caller. On Windows a standard user cannot list the repository (W37-09), but can read every user's key in its store; ours keeps the users' keys private (stricter, kept).
  * The RPC wiring must clamp user_count to the users[] array (APPX_FIND_MAX_USERS, review L2).
  */
 
@@ -128,7 +129,7 @@ DWORD appx_find(const struct appx_env *env, const struct appx_find_query *query,
     switch (query->kind)
     {
     case APPX_FIND_ALL:
-        if (!query->caller_administrator) return ERROR_ACCESS_DENIED;               /* measured P24 */
+        if (!query->caller_administrator) return ERROR_ACCESS_DENIED;               /* measured P24, W37-07a/b */
         return appx_pkg_enum(env, enum_cb, &f);
     case APPX_FIND_USER:
     {
@@ -140,12 +141,14 @@ DWORD appx_find(const struct appx_env *env, const struct appx_find_query *query,
         return appx_user_packages(env, query->value, userpkg_cb, &up);
     }
     case APPX_FIND_FAMILY:
+        if (!query->caller_administrator) return ERROR_ACCESS_DENIED;               /* measured W37-07a/b */
         if (!appx_valid_name(query->value)) return ERROR_INVALID_PARAMETER;
         return appx_pkg_enum(env, enum_cb, &f);
     case APPX_FIND_FULL_NAME:
     {
         struct appx_pkg_details d;
 
+        if (!query->caller_administrator) return ERROR_ACCESS_DENIED;               /* measured W37-07a/b */
         if (!appx_valid_name(query->value)) return ERROR_INVALID_PARAMETER;
         error = appx_pkg_details(env, query->value, &d);
         if (error == ERROR_FILE_NOT_FOUND) return ERROR_SUCCESS;
@@ -160,7 +163,7 @@ DWORD appx_find(const struct appx_env *env, const struct appx_find_query *query,
 
 DWORD appx_find_provisioned(const struct appx_env *env, BOOL caller_administrator, appx_provisioned_callback callback, void *context)
 {
-    /* the list of what every new user gets: an administrator's (Windows' rule not measured: VERIFY ON ORACLE, W37-07) */
+    /* the list of what every new user gets: an administrator's (standard user: access denied, measured W37-07a/b) */
     if (!caller_administrator) return ERROR_ACCESS_DENIED;
     return appx_provisioned_enum(env, callback, context);
 }

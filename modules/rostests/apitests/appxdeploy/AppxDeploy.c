@@ -1462,13 +1462,18 @@ static void test_provision(void)
     ok(!prov_is(FAMILY, NULL) && !user_state(g_sid, FULL_NAME) && journal_count() == 0, "PV2: something changed\n");
     op = next_guid();
     error = appx_op_deprovision(&g_env, &op, FALSE, g_sid, FAMILY);
-    ok(error == APPX_E_ELEVATION_REQUIRED, "PV2: deprovision by a standard user %lu\n", error);
+    ok(error == APPX_E_PACKAGE_NOT_FOUND, "PV2: deprovision by a standard user of a family that is not provisioned (W37-06) %lu\n", error);
+    op = next_guid();
+    ok(prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target) == ERROR_SUCCESS, "PV2: provision for the next row\n");
+    op = next_guid();
+    error = appx_op_deprovision(&g_env, &op, FALSE, g_sid, FAMILY);
+    ok(error == APPX_E_ELEVATION_REQUIRED && prov_is(FAMILY, FULL_NAME), "PV2: deprovision by a standard user of a provisioned family %lu\n", error);
 
     /* PV3: a family that is not staged; the highest staged version is taken; a package being removed is not */
     reset_world();
     op = next_guid();
     error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
-    ok(error == ERROR_FILE_NOT_FOUND && journal_count() == 0, "PV3: provision of nothing %lu\n", error);
+    ok(error == APPX_E_PACKAGE_NOT_FOUND && journal_count() == 0, "PV3: provision of nothing (W37-06) %lu\n", error);
     op = next_guid();
     error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, L"..\\x", &g_target);
     ok(error == ERROR_INVALID_PARAMETER, "PV3: a bad family %lu\n", error);
@@ -1495,7 +1500,7 @@ static void test_provision(void)
     ok(!prov_is(FAMILY, NULL) && depro_is(FAMILY), "PV4: entry %d marker %d\n", prov_is(FAMILY, NULL), depro_is(FAMILY));
     ok(user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED && dir_exists(FULL_NAME) && record_exists(FULL_NAME), "PV4: the registration or the files went\n");
     op = next_guid();
-    ok(appx_op_deprovision(&g_env, &op, TRUE, g_sid, FAMILY) == ERROR_SUCCESS, "PV4: deprovision of a family that is not provisioned\n");
+    ok(appx_op_deprovision(&g_env, &op, TRUE, g_sid, FAMILY) == APPX_E_PACKAGE_NOT_FOUND, "PV4: deprovision of a family that is not provisioned (W37-06)\n");
     ok(journal_count() == 0, "PV4: journal entries left\n");
     op = next_guid();
     error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, FAMILY, &g_target);
@@ -1715,7 +1720,7 @@ static void test_provision_crashes(void)
         ok(user_state(g_sid, FULL_NAME) == APPX_USER_REGISTERED, "deprovision step %d (%s): the registration went\n", k, step);
         op = next_guid();
         error = appx_op_deprovision(&g_env, &op, TRUE, g_sid, FAMILY);
-        ok(error == ERROR_SUCCESS && !prov_is(FAMILY, NULL), "deprovision step %d (%s): deprovision again %lu\n", k, step, error);
+        ok((error == ERROR_SUCCESS || error == APPX_E_PACKAGE_NOT_FOUND) && !prov_is(FAMILY, NULL), "deprovision step %d (%s): deprovision again %lu\n", k, step, error);   /* recovery may have finished it: then not provisioned (W37-06) */
     }
 
     /* the logon registration cut at every step */
@@ -1991,11 +1996,11 @@ static void test_find(void)
     ok(error == ERROR_SUCCESS && l.count == 1 && l.users[0] == 2, "FD1: admin by full name: %lu, %lu found, %lu users\n", error, l.count, l.users[0]);
     ok(l.version[0] == ((ULONGLONG)1 << 48), "FD1: version %I64x\n", l.version[0]);
     error = find(&l, APPX_FIND_FULL_NAME, FULL_NAME, SID2, FALSE);
-    ok(error == ERROR_SUCCESS && l.count == 1 && l.users[0] == 1 && !_wcsicmp(l.first_user[0], SID2), "FD2: a user by full name: %lu, %lu found, %lu users\n", error, l.count, l.users[0]);
+    ok(error == ERROR_ACCESS_DENIED && l.count == 0, "FD2: a user by full name (W37-07a/b, access denied): %lu, %lu found\n", error, l.count);
     error = find(&l, APPX_FIND_FULL_NAME, FULL_NAME, SID3, FALSE);
-    ok(error == ERROR_SUCCESS && l.count == 0, "FD3: a user without the package sees %lu\n", l.count);
+    ok(error == ERROR_ACCESS_DENIED && l.count == 0, "FD3: a user without the package by full name: %lu\n", error);
     error = find(&l, APPX_FIND_FULL_NAME, FULL_NAME2, SID2, FALSE);
-    ok(error == ERROR_SUCCESS && l.count == 0, "FD3: a user sees a staged package nobody has\n");
+    ok(error == ERROR_ACCESS_DENIED && l.count == 0, "FD3: a user by the full name of a staged package nobody has: %lu\n", error);
     error = find(&l, APPX_FIND_FULL_NAME, FULL_NAME2, g_sid, TRUE);
     ok(error == ERROR_SUCCESS && l.count == 1 && l.users[0] == 0, "FD3: the administrator does not see a staged package\n");
     error = find(&l, APPX_FIND_FULL_NAME, L"Orm5.Nothing_1.0.0.0_x64__0123456789abc", g_sid, TRUE);
@@ -2007,7 +2012,9 @@ static void test_find(void)
     error = find(&l, APPX_FIND_FAMILY, FAMILY, g_sid, TRUE);
     ok(error == ERROR_SUCCESS && l.count == 2 && index_of(&l, FULL_NAME) >= 0 && index_of(&l, FULL_NAME2) >= 0, "FD4: admin by family: %lu, %lu\n", error, l.count);
     error = find(&l, APPX_FIND_FAMILY, FAMILY, SID2, FALSE);
-    ok(error == ERROR_SUCCESS && l.count == 1 && index_of(&l, FULL_NAME) == 0, "FD4: a user by family: %lu, %lu\n", error, l.count);
+    ok(error == ERROR_ACCESS_DENIED && l.count == 0, "FD4: a user by family (W37-07a/b, access denied): %lu, %lu\n", error, l.count);
+    error = find(&l, APPX_FIND_FAMILY, L"..\\x", SID2, FALSE);
+    ok(error == ERROR_ACCESS_DENIED, "FD4: a user, a bad family: access denied first (%lu)\n", error);
     error = find(&l, APPX_FIND_FAMILY, L"orm5.deploytest_0123456789ABC", g_sid, TRUE);
     ok(error == ERROR_SUCCESS && l.count == 2, "FD4: a family name in another case: %lu\n", l.count);
 

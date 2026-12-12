@@ -247,7 +247,8 @@ DWORD appx_pkg_remove_files(const struct appx_env *env, const WCHAR *full_name);
  *
  * Provision and Deprovision are for an elevated administrator (CALLER_ADMINISTRATOR, the queue's flag): Provision of a
  * standard user ERROR_ACCESS_DENIED (measured 0x80070005), Deprovision APPX_E_ELEVATION_REQUIRED (0x80073D19). Provision
- * takes a FAMILY name: the highest staged package of the family (ERROR_FILE_NOT_FOUND: none), writes Provisioned\<Family>
+ * takes a FAMILY name: the highest staged package of the family (APPX_E_PACKAGE_NOT_FOUND 0x80073CF1: none, W37-06; Deprovision
+ * of a family that is not provisioned gives the same to an administrator and to a standard user, before the elevation check), writes Provisioned\<Family>
  * = full name, clears Deprovisioned\<Family> and gives the caller a registration key (State 4: the caller's user part follows) at once; if that fails the
  * provisioning is given back. Deprovision writes Deprovisioned\<Family> then deletes Provisioned\<Family> (success when the
  * family is not provisioned); registrations stay. Journaled (APPXSVC_OP_PROVISION / DEPROVISION, target = the family).
@@ -259,6 +260,7 @@ DWORD appx_pkg_remove_files(const struct appx_env *env, const WCHAR *full_name);
  * with appx_op_register (one journal entry each). Never touches another SID. The first error is returned, the rest are
  * still tried. */
 #define APPX_E_ELEVATION_REQUIRED   15641L      /* 0x80073D19 as an HRESULT */
+#define APPX_E_PACKAGE_NOT_FOUND    15601L      /* 0x80073CF1: a family not staged (Provision) or not provisioned (Deprovision), W37-06 */
 #define APPX_LOGON_MAX              64
 DWORD appx_op_provision(const struct appx_env *env, const GUID *op, BOOL caller_administrator, const WCHAR *sid,
                         const WCHAR *family);
@@ -273,7 +275,7 @@ DWORD appx_machine_logon(const struct appx_env *env, const WCHAR *sid);
  *   APPX_FIND_USER       VALUE = a SID: the packages that user has (State 1 or 2); another user's SID needs an
  *                        administrator (ERROR_ACCESS_DENIED, measured P24); the answer lists that user only
  *   APPX_FIND_FAMILY     VALUE = a family name; APPX_FIND_FULL_NAME: VALUE = a full name (no match: success, no call)
- * What a caller sees is in find.c (a standard user: their own packages only; VERIFY ON ORACLE W37-07). Packages in State 2
+ * What a caller sees is in find.c (a standard user: own packages through APPX_FIND_USER only; W37-07). Packages in State 2
  * are never listed. CALLBACK returns FALSE to stop. The struct appx_found is valid during the call only. */
 #define APPX_FIND_ALL           1
 #define APPX_FIND_USER          2
@@ -301,7 +303,7 @@ struct appx_found
 };
 typedef BOOL (*appx_find_callback)(void *context, const struct appx_found *found);
 DWORD appx_find(const struct appx_env *env, const struct appx_find_query *query, appx_find_callback callback, void *context);
-/* The provisioned families and their packages: administrator only (ERROR_ACCESS_DENIED; VERIFY ON ORACLE W37-07) */
+/* The provisioned families and their packages: administrator only (ERROR_ACCESS_DENIED; measured W37-07a/b) */
 DWORD appx_find_provisioned(const struct appx_env *env, BOOL caller_administrator, appx_provisioned_callback callback, void *context);
 
 /* ---- start-up recovery (DESIGN 2.4.5) ----
