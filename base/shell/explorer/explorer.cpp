@@ -202,8 +202,10 @@ TryExecuteNonFolder(IN EXPLORER_CMDLINE_PARSE_RESULTS *pResults, OUT PBOOL pbRes
     return TRUE;
 }
 
-/* "explorer.exe shell:AppsFolder\<PackageFamilyName>!<ApplicationId>" starts that application. It is not a folder to
- * browse to: when the application cannot be started no folder window opens either. */
+/* "explorer.exe shell:AppsFolder\<PackageFamilyName>!<ApplicationId>" starts that application and ends with exit code 1, started or not
+ * (measured on Windows 10 22H2). A name that starts nothing opens the Documents folder, as the real explorer does for a name it cannot
+ * browse to; the application of a name that is installed opens no folder window. The same name given to ShellExecute (and to the
+ * shell's request pipe) is refused without a window: only this command line falls back to a folder. */
 static BOOL
 TryStartPackagedApp(OUT PBOOL pbResult)
 {
@@ -222,8 +224,20 @@ TryStartPackagedApp(OUT PBOOL pbResult)
         sei.lpFile = argv[i];
         sei.nShow = SW_SHOWNORMAL;
         OleInitialize(NULL);
-        *pbResult = ShellExecuteExW(&sei);
+        if (!ShellExecuteExW(&sei))
+        {
+            WCHAR szDocuments[MAX_PATH];
+            if (SHGetFolderPathW(NULL, CSIDL_PERSONAL, NULL, SHGFP_TYPE_CURRENT, szDocuments) == S_OK)
+            {
+                SHELLEXECUTEINFOW folder = { sizeof(folder) };
+                folder.fMask = SEE_MASK_NOASYNC;
+                folder.lpFile = szDocuments;
+                folder.nShow = SW_SHOWNORMAL;
+                ShellExecuteExW(&folder);
+            }
+        }
         OleUninitialize();
+        *pbResult = TRUE;
         fHandled = TRUE;
         break;
     }
