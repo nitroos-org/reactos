@@ -260,6 +260,12 @@ static BOOL replay(void *context, const GUID *id, DWORD kind, DWORD step, const 
     case APPXSVC_OP_ADD:
     case APPXSVC_OP_STAGE:
         error = appx_pkg_query(env, target, &state, NULL, NULL, 0);
+        if (step == APPX_JSTEP_RECONCILE)
+        {
+            /* a staged package's extras record was being rewritten (a re-add): the machine is made what the record says, nothing is deleted */
+            if (!error) appx_extras_converge(env, target);
+            break;
+        }
         if (error == ERROR_FILE_NOT_FOUND)
         {
             /* before the commit: the directory, if the rename happened, has no record and is ours (step 2 and later) */

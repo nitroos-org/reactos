@@ -15,6 +15,7 @@ extern void func_AppxService(void);
 extern void func_AppxStage(void);
 extern void func_AppxStore(void);
 extern void func_AppxWorker(void);
+extern void func_AppxLyingWorker(void);
 
 const struct test winetest_testlist[] =
 {
@@ -25,5 +26,6 @@ const struct test winetest_testlist[] =
     { "AppxStage", func_AppxStage },
     { "AppxStore", func_AppxStore },
     { "AppxWorker", func_AppxWorker },
+    { "AppxLyingWorker", func_AppxLyingWorker },
     { 0, 0 }
 };

@@ -1689,6 +1689,8 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
         last_extension(s)->flags = flags;
         last_extension(s)->port_min = port_min;
         last_extension(s)->port_max = port_max;
+        last_extension(s)->remote_min = remote_min;
+        last_extension(s)->remote_max = remote_max;
         s->fw_rules++;
         break;
     }

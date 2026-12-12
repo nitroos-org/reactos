@@ -109,6 +109,7 @@ struct appx_pkg_commit_info
     const WCHAR *full_name;
     const WCHAR *family_name;           /* Name_PublisherId; the service computed both */
     const struct appxrec_package *package;
+    BOOL manifest_derived;              /* PACKAGE is the service's own summary of the signed manifest: its startup tasks are recorded */
     const BYTE *digest;                 /* the verified signed digest of the package (DESIGN 2.2 step 4) */
     DWORD digest_length;
     const WCHAR *signer_thumbprint, *signer_subject;
@@ -281,12 +282,20 @@ DWORD appx_machine_logon(const struct appx_env *env, const WCHAR *sid);
  * Hooks: service-created, rule-added, add-extras-installed, extras-removed. */
 DWORD appx_extras_precheck(const struct appx_env *env, const struct appxrec_package *package);
 DWORD appx_extras_install(const struct appx_env *env, const WCHAR *full_name);
-/* The written AppxManifest.xml must contain what the worker says about services and firewall rules (note D1); needs
- * appx_add_input.manifest_verified. ERROR_INSTALL_INVALID_PACKAGE when not. */
-DWORD appx_extras_verify_manifest(const struct appx_env *env, const WCHAR *full_name, const struct appxrec_package *package);
 DWORD appx_extras_remove(const struct appx_env *env, const WCHAR *full_name);
 /* starts the package's auto-start services after a registration (a failure is not reported) */
 void appx_extras_start(const struct appx_env *env, const WCHAR *full_name);
+/* A package that is staged already is added again (same digest) with its signed manifest read by the service: the extras record the package
+ * has must be the one DERIVED gives. When it is not, only what differs is changed: what the old record has and the manifest does not
+ * declare is removed (administrator only: APPX_E_ELEVATION_REQUIRED before anything is touched, a standard user never removes a
+ * machine-wide service or rule), the record is rewritten and what it names is made (a rule with other ports is made again, a service that
+ * is unchanged is left running). OP's journal entry is set to APPX_JSTEP_RECONCILE first, so a cut is finished by appx_recover through
+ * appx_extras_converge, and a failure writes the old record back. Hooks: extras-reconcile-begun, extras-reconcile-removed, extras-reconciled. */
+#define APPX_JSTEP_RECONCILE 8
+DWORD appx_extras_reconcile(const struct appx_env *env, const WCHAR *full_name, const struct appxrec_package *derived, BOOL administrator,
+                            const GUID *op);
+/* the machine is made what the record says (safe to repeat) */
+DWORD appx_extras_converge(const struct appx_env *env, const WCHAR *full_name);
 BOOL appx_extras_present(const struct appx_env *env, const WCHAR *full_name);
 
 /* ---- the queries (step 3b) ----
@@ -349,6 +358,7 @@ DWORD appx_recover(const struct appx_env *env);
  * uses the package, the package this operation staged is removed again. It frees the operation. After a "crash" of the step
  * hook (ERROR_PROCESS_ABORTED) nothing is cleaned and the operation is freed. */
 struct appx_add;
+struct appxpkg_manifest;
 struct appx_add_input
 {
     DWORD kind;                         /* APPXSVC_OP_ADD or APPXSVC_OP_STAGE */
@@ -356,10 +366,15 @@ struct appx_add_input
     const BYTE *digest;                 /* the verified signed digest of the package file */
     DWORD digest_length;
     const WCHAR *signer_thumbprint, *signer_subject;
-    BOOL manifest_verified;             /* the pipeline checked that AppxManifest.xml's bytes are the signed ones (block map vs signature); needed for a package with a service or firewall rules */
     BOOL caller_administrator;          /* the queue's flag: an elevated administrator (needed for a package with a service or firewall rules) */
 };
 DWORD appx_add_begin(const struct appx_env *env, const GUID *op, const struct appx_add_input *input, struct appx_add **add);
+/* The signed manifest, parsed by the service itself (manifesttie.c): MANIFEST is the summary of the manifest bytes the pipeline has tied to
+ * the signature, PACKAGE the worker's. ERROR_INSTALL_INVALID_PACKAGE when the manifest does not make a summary or when the two differ in
+ * any field. Call it before appx_add_table; from then on the package is the one made from MANIFEST: its needs-elevation flag, its services,
+ * firewall rules and startup tasks are recorded from it and nothing of those is taken from the worker. Without this call (the manifest could
+ * not be read) a package with a service, firewall rules or a service capability is refused by appx_add_table and no startup task is recorded. */
+DWORD appx_add_manifest(struct appx_add *add, const struct appxpkg_manifest *manifest, const struct appxrec_package *package);
 BOOL appx_add_table(void *add, const struct appxrec_package *package, const struct appxrec_table *table, DWORD *error_code);
 BOOL appx_add_file_begin(void *add, DWORD index, DWORD *error_code);
 BOOL appx_add_data(void *add, DWORD index, const BYTE *data, DWORD length, DWORD *error_code);

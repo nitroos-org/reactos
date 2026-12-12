@@ -105,7 +105,7 @@ struct variant
     BOOL architecture_set;
     DWORD capset;               /* the capability set (default 0) */
     BOOL has_ext;               /* one extension: */
-    DWORD ext_app, ext_kind, ext_flags, ext_pmin, ext_pmax;
+    DWORD ext_app, ext_kind, ext_flags, ext_pmin, ext_pmax, ext_rmin, ext_rmax;
     const WCHAR *ext_name, *ext_value;
 };
 
@@ -144,6 +144,8 @@ static void package_record(struct stream *s, const struct variant *v)
         a32(&p, v->ext_flags);
         a32(&p, v->ext_pmin);
         a32(&p, v->ext_pmax);
+        a32(&p, v->ext_rmin);
+        a32(&p, v->ext_rmax);
     }
     record(s, APPXW_PACKAGE, &p);
     free(p.d);
@@ -281,8 +283,152 @@ static DWORD Run(const struct variant *v, struct counters *c, DWORD *extended)
     return status;
 }
 
+/* ---- the service's own summary of the signed manifest: every field of the worker's summary that differs from it refuses ---- */
+
+static const char compare_manifest[] =
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+    "<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\""
+    " xmlns:uap=\"http://schemas.microsoft.com/appx/manifest/uap/windows10\""
+    " xmlns:uap5=\"http://schemas.microsoft.com/appx/manifest/uap/windows10/5\""
+    " xmlns:desktop2=\"http://schemas.microsoft.com/appx/manifest/desktop/windows10/2\""
+    " xmlns:desktop6=\"http://schemas.microsoft.com/appx/manifest/desktop/windows10/6\""
+    " xmlns:rescap=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities\""
+    " IgnorableNamespaces=\"uap uap5 desktop2 desktop6 rescap\">"
+    "<Identity Name=\"Orm5.Compare\" Version=\"2.3.4.0\" ProcessorArchitecture=\"x64\" Publisher=\"CN=Compare Corp, O=Compare\"/>"
+    "<Properties><DisplayName>Compare</DisplayName><PublisherDisplayName>Compare Corp</PublisherDisplayName>"
+    "<Logo>Assets\\Logo.png</Logo></Properties>"
+    "<Dependencies><TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.19041.0\" MaxVersionTested=\"10.0.22621.0\"/></Dependencies>"
+    "<Resources><Resource Language=\"en-us\"/></Resources>"
+    "<Capabilities><rescap:Capability Name=\"runFullTrust\"/><rescap:Capability Name=\"localSystemServices\"/>"
+    "<rescap:Capability Name=\"packagedServices\"/><Capability Name=\"internetClient\"/></Capabilities>"
+    "<Applications><Application Id=\"Main\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+    "<uap:VisualElements DisplayName=\"Main\" Description=\"d\" BackgroundColor=\"transparent\""
+    " Square150x150Logo=\"Assets\\Logo.png\" Square44x44Logo=\"Assets\\Logo.png\"/>"
+    "<Extensions>"
+    "<uap5:Extension Category=\"windows.startupTask\"><uap5:StartupTask TaskId=\"MainStartup\" Enabled=\"true\" DisplayName=\"Main\"/></uap5:Extension>"
+    "<desktop6:Extension Category=\"windows.service\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+    "<desktop6:Service Name=\"OrmSvcA\" StartupType=\"manual\" StartAccount=\"localService\"/></desktop6:Extension>"
+    "<desktop6:Extension Category=\"windows.service\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+    "<desktop6:Service Name=\"OrmSvcB\" StartupType=\"auto\" StartAccount=\"localSystem\"/></desktop6:Extension>"
+    "</Extensions></Application></Applications>"
+    "<Extensions>"
+    "<desktop2:Extension Category=\"windows.firewallRules\"><desktop2:FirewallRules Executable=\"app\\Tool.exe\">"
+    "<desktop2:Rule Direction=\"in\" IPProtocol=\"TCP\" Profile=\"private\" LocalPortMin=\"5000\" LocalPortMax=\"5001\""
+    " RemotePortMin=\"6000\" RemotePortMax=\"6001\"/></desktop2:FirewallRules></desktop2:Extension>"
+    "</Extensions></Package>";
+
+#define DIFF_STR(what, field) \
+    do { WCHAR *saved_ = (field); (field) = (WCHAR *)L"x"; \
+         ok(!appx_package_matches_manifest(&p, &m), "%s: not refused\n", what); (field) = saved_; } while (0)
+#define DIFF_NUM(what, field) \
+    do { DWORD saved_ = (DWORD)(field); (field) = saved_ ^ 1; \
+         ok(!appx_package_matches_manifest(&p, &m), "%s: not refused\n", what); (field) = saved_; } while (0)
+
+static void test_compare(void)
+{
+    static const WORD system_version[4] = { APPXW_SYSTEM_VERSION_0, APPXW_SYSTEM_VERSION_1, APPXW_SYSTEM_VERSION_2, APPXW_SYSTEM_VERSION_3 };
+    static const WCHAR tool[] = L"app\\Tool.exe";
+    struct appxpkg_file file;
+    struct appxpkg_table table;
+    struct appxpkg_manifest m;
+    struct appxrec_package p;
+    char *xml;
+    DWORD status, i;
+    char what[80];
+
+    memset(&file, 0, sizeof(file));
+    file.name.path = tool;
+    file.name.len = ARRAYSIZE(tool) - 1;
+    file.entry = 0;
+    memset(&table, 0, sizeof(table));
+    table.files = &file;
+    table.count = 1;
+    xml = _strdup(compare_manifest);
+    status = appxpkg_parse_manifest(xml, (DWORD)strlen(xml), &table, system_version, &m);
+    ok(status == 0, "the compare manifest: %lu\n", status);
+    if (status) { free(xml); return; }
+    m.data = xml;
+    status = appx_package_from_manifest(&m, &p);
+    ok(status == ERROR_SUCCESS, "the summary of the manifest: %lu\n", status);
+    if (status) { appxpkg_free_manifest(&m); return; }
+    ok(p.extension_count == 4 && p.needs_elevation, "%lu extensions, elevation %d\n", p.extension_count, p.needs_elevation);
+    ok(p.extensions[3].kind == APPXPKG_EXTENSION_FIREWALL_RULE && p.extensions[3].remote_min == 6000 && p.extensions[3].remote_max == 6001 &&
+       p.extensions[3].port_min == 5000 && p.extensions[3].port_max == 5001, "the rule's ports\n");
+    ok(appx_package_matches_manifest(&p, &m), "the honest summary differs from the manifest\n");
+
+    /* one changed field per row: identity */
+    DIFF_STR("name", p.name);
+    DIFF_STR("publisher", p.publisher);
+    DIFF_STR("resource id", p.resource_id);
+    DIFF_STR("display name", p.display_name);
+    DIFF_STR("publisher display name", p.publisher_display_name);
+    DIFF_STR("logo", p.logo);
+    DIFF_NUM("architecture", p.architecture);
+    for (i = 0; i < 4; i++)
+    {
+        sprintf(what, "version %lu", i);
+        DIFF_NUM(what, p.version[i]);
+        sprintf(what, "min version %lu", i);
+        DIFF_NUM(what, p.min_version[i]);
+    }
+    DIFF_NUM("full trust", p.full_trust_capability);
+    DIFF_NUM("capability count", p.capabilities);
+    DIFF_NUM("capability set (internetClient)", p.capability_set);
+    {
+        DWORD saved = p.capability_set;
+
+        p.capability_set = saved & ~APPXPKG_CAP_LOCAL_SYSTEM_SERVICES;
+        ok(!appx_package_matches_manifest(&p, &m), "capability set without localSystemServices: not refused\n");
+        p.capability_set = saved | APPXPKG_CAP_UNVIRTUALIZED_RESOURCES;
+        ok(!appx_package_matches_manifest(&p, &m), "capability set with unvirtualizedResources: not refused\n");
+        p.capability_set = saved;
+    }
+    DIFF_NUM("needs elevation", p.needs_elevation);
+    /* applications */
+    ok(p.application_count == 1, "%lu applications\n", p.application_count);
+    DIFF_STR("application id", p.applications[0].id);
+    DIFF_STR("application executable", p.applications[0].executable);
+    DIFF_STR("application display name", p.applications[0].display_name);
+    DIFF_NUM("application file", p.applications[0].file);
+    DIFF_NUM("application kind", p.applications[0].kind);
+    DIFF_NUM("application count", p.application_count);
+    /* every field of every extension (a task, two services, a rule), and the list itself */
+    for (i = 0; i < p.extension_count; i++)
+    {
+        sprintf(what, "extension %lu application", i); DIFF_NUM(what, p.extensions[i].application);
+        sprintf(what, "extension %lu kind", i); DIFF_NUM(what, p.extensions[i].kind);
+        sprintf(what, "extension %lu category", i); DIFF_STR(what, p.extensions[i].category);
+        sprintf(what, "extension %lu name", i); DIFF_STR(what, p.extensions[i].name);
+        sprintf(what, "extension %lu value", i); DIFF_STR(what, p.extensions[i].value);
+        sprintf(what, "extension %lu flags", i); DIFF_NUM(what, p.extensions[i].flags);
+        sprintf(what, "extension %lu port_min", i); DIFF_NUM(what, p.extensions[i].port_min);
+        sprintf(what, "extension %lu port_max", i); DIFF_NUM(what, p.extensions[i].port_max);
+        sprintf(what, "extension %lu remote_min", i); DIFF_NUM(what, p.extensions[i].remote_min);
+        sprintf(what, "extension %lu remote_max", i); DIFF_NUM(what, p.extensions[i].remote_max);
+    }
+    DIFF_NUM("extension count (one dropped)", p.extension_count);
+    p.extension_count++;
+    ok(!appx_package_matches_manifest(&p, &m), "an extension that is not in the manifest: not refused\n");
+    p.extension_count--;
+    /* the service names swapped: each keeps its executable, the order is the manifest's */
+    {
+        WCHAR *a = p.extensions[1].name, *b = p.extensions[2].name;
+
+        p.extensions[1].name = b;
+        p.extensions[2].name = a;
+        ok(!appx_package_matches_manifest(&p, &m), "service names swapped: not refused\n");
+        p.extensions[1].name = a;
+        p.extensions[2].name = b;
+    }
+    ok(appx_package_matches_manifest(&p, &m), "the honest summary differs after the rows\n");
+    appxrec_free_package(&p);
+    appxpkg_free_manifest(&m);
+}
+
 START_TEST(AppxRecords)
 {
+    test_compare();
+
     struct counters c;
     struct variant v;
     DWORD status, extended;
@@ -317,6 +463,11 @@ START_TEST(AppxRecords)
     memset(&v, 0, sizeof(v)); v.hello_version = APPXW_VERSION + 1;
     status = Run(&v, &c, &extended);
     ok(status == ERROR_INSTALL_FAILED, "a newer version: %lu\n", status);
+    /* the worker and the service change together: a worker of the version before this one (no remote ports in its extensions) is refused,
+     * and nothing of what it sent is taken */
+    memset(&v, 0, sizeof(v)); v.hello_version = APPXW_VERSION - 1;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED && c.tables == 0, "an older version: %lu, %lu tables\n", status, c.tables);
     memset(&v, 0, sizeof(v)); v.data_before_file = TRUE;
     status = Run(&v, &c, &extended);
     ok(status == ERROR_INSTALL_FAILED && c.datas == 0, "DATA before FILE: %lu, %lu pieces taken\n", status, c.datas);
@@ -505,6 +656,31 @@ START_TEST(AppxRecords)
     EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Tool.exe", L"", APPXPKG_PACKAGE_LEVEL, 0, 65536);
     status = Run(&v, &c, &extended);
     ok(status == ERROR_INSTALL_FAILED, "port 65536: %lu\n", status);
+    /* protocol 3: the remote ports of a rule */
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Tool.exe", L"", APPXPKG_PACKAGE_LEVEL, 0, 65535);
+    v.ext_rmin = 6000; v.ext_rmax = 6001;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS && c.elevation, "remote ports 6000-6001: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Tool.exe", L"", APPXPKG_PACKAGE_LEVEL, 0, 65535);
+    v.ext_rmin = 0; v.ext_rmax = 65535;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_SUCCESS, "remote ports 0-65535: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Tool.exe", L"", APPXPKG_PACKAGE_LEVEL, 0, 65535);
+    v.ext_rmin = 5; v.ext_rmax = 4;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "remote ports 5 > 4: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Tool.exe", L"", APPXPKG_PACKAGE_LEVEL, 0, 65535);
+    v.ext_rmin = 0; v.ext_rmax = 65536;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "remote port 65536: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_SERVICE, SVC_OK, L"Orm5Svc", L"app\\Tool.exe", 0, 0, 0);
+    v.ext_rmin = 1;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a service with a remote port: %lu\n", status);
+    EXT(APPXPKG_EXTENSION_STARTUP_TASK, APPXPKG_EXT_ENABLED, L"Task1", L"", 0, 0, 0);
+    v.ext_rmax = 1;
+    status = Run(&v, &c, &extended);
+    ok(status == ERROR_INSTALL_FAILED, "a startup task with a remote port: %lu\n", status);
     EXT(APPXPKG_EXTENSION_FIREWALL_RULE, FW_OK, L"app\\Tool.exe", L"", 0, 0, 65535);
     status = Run(&v, &c, &extended);
     ok(status == ERROR_INSTALL_FAILED, "a firewall rule of an application: %lu\n", status);
@@ -546,6 +722,36 @@ START_TEST(AppxRecords)
     memset(&v, 0, sizeof(v)); v.capset = 0x80;
     status = Run(&v, &c, &extended);
     ok(status == ERROR_INSTALL_FAILED, "an unknown capability bit: %lu\n", status);
+
+    /* a record of length 0, of each type and of types that do not exist, as the first record and after a good HELLO: refused, never a success
+     * (the reader's cursor over an empty record holds no bytes; the buffer exists before the cursor is made) */
+    {
+        BYTE type;
+        DWORD k;
+
+        for (type = 0; type <= 10; type++)
+            for (k = 0; k < 2; k++)
+            {
+                struct stream s = { 0 };
+                struct stream empty = { 0 }, hello = { 0 };
+                struct appxrec_io io;
+                struct appxrec_state *state = NULL;
+                struct counters counters = { 0 };
+
+                if (k)
+                {
+                    a32(&hello, APPXW_VERSION);
+                    record(&s, APPXW_HELLO, &hello);
+                }
+                record(&s, type, &empty);
+                io.read = stream_read;
+                io.context = &s;
+                status = appxrec_run(&io, &g_sink, &counters, &extended, &state);
+                ok(status != ERROR_SUCCESS && !state, "a record of length 0, type %u%s: %lu\n", type, k ? " after a HELLO" : "", status);
+                free(s.d);
+                free(hello.d);
+            }
+    }
 
     /* what the service does on its side with a refusal: the answer of the sink comes back, the reader stops */
     {
