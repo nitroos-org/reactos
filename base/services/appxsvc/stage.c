@@ -323,6 +323,22 @@ static BOOL caller_may_read(const struct appx_caller *caller, HANDLE file)
     sd = HeapAlloc(GetProcessHeap(), 0, length);
     if (!sd) return FALSE;
     if (!GetKernelObjectSecurity(file, info, sd, length, &length)) goto done;
+    {
+        /* a file system may report generic rights in the ACEs of its descriptor (FAT reports GENERIC_ALL for Everyone): they are mapped to
+         * the file rights first, in this copy, as the access check expects specific rights */
+        PACL dacl = NULL;
+        BOOL dacl_present = FALSE, dacl_defaulted = FALSE;
+        DWORD k;
+
+        if (GetSecurityDescriptorDacl(sd, &dacl_present, &dacl, &dacl_defaulted) && dacl_present && dacl)
+            for (k = 0; k < dacl->AceCount; k++)
+            {
+                ACCESS_ALLOWED_ACE *ace;
+
+                if (GetAce(dacl, k, (void **)&ace) && (ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE || ace->Header.AceType == ACCESS_DENIED_ACE_TYPE))
+                    MapGenericMask(&ace->Mask, &mapping);
+            }
+    }
     if (!AccessCheck(sd, caller->token, FILE_GENERIC_READ, &mapping, &privileges, &privileges_length, &granted, &allowed) || !allowed ||
         (granted & FILE_GENERIC_READ) != FILE_GENERIC_READ)
         goto done;
@@ -351,6 +367,72 @@ static BOOL caller_may_read(const struct appx_caller *caller, HANDLE file)
 done:
     HeapFree(GetProcessHeap(), 0, level);
     HeapFree(GetProcessHeap(), 0, sd);
+    return result;
+}
+
+/* The device a file lives on, from the object name of the OPENED file (\Device\Name\path -> \Device\Name), opened for READ_CONTROL only:
+ * nothing is read from it. Not taken from the path the caller gave, and not from the drive letter: a junction can lead the path to another
+ * volume. */
+struct nt_ustr { USHORT Length, MaximumLength; PWSTR Buffer; };
+struct nt_oa { ULONG Length; HANDLE Root; struct nt_ustr *Name; ULONG Attributes; PVOID Sd, Sqos; };
+LONG NTAPI NtQueryObject(HANDLE Handle, ULONG Class, PVOID Information, ULONG Length, PULONG Returned);
+LONG NTAPI NtOpenFile(PHANDLE File, ACCESS_MASK Access, struct nt_oa *Attributes, PVOID IoStatus, ULONG Share, ULONG Options);
+
+static HANDLE open_device_of(HANDLE file)
+{
+    struct { struct nt_ustr Name; WCHAR Buffer[MAX_PATH + 64]; } info;
+    struct nt_ustr device;
+    struct nt_oa oa;
+    struct { LONG Status; ULONG_PTR Information; } iosb;
+    HANDLE volume = NULL;
+    ULONG returned = 0, units, i, slashes = 0;
+    WCHAR *name;
+
+    if (NtQueryObject(file, 1 /* ObjectNameInformation */, &info, sizeof(info), &returned) < 0 || !info.Name.Buffer) return NULL;
+    name = info.Name.Buffer;
+    units = info.Name.Length / sizeof(WCHAR);
+    if (units < 9 || _wcsnicmp(name, L"\\Device\\", 8)) return NULL;
+    for (i = 0; i < units; i++)
+        if (name[i] == L'\\' && ++slashes == 3) break;
+    if (slashes < 2 || i <= 8) return NULL;
+    device.Buffer = name;
+    device.Length = device.MaximumLength = (USHORT)(i * sizeof(WCHAR));
+    memset(&oa, 0, sizeof(oa));
+    oa.Length = sizeof(oa);
+    oa.Name = &device;
+    oa.Attributes = 0x40;               /* OBJ_CASE_INSENSITIVE */
+    if (NtOpenFile(&volume, READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0x20 /* FILE_SYNCHRONOUS_IO_NONALERT */) < 0)
+        return NULL;
+    return volume;
+}
+
+/* May the caller read the VOLUME? The SYSTEM open skips the descriptor of the volume device, and some volumes keep their only guard
+ * there (a drive the virtual CD-ROM driver mounted for one user, an attached disk with a restricted descriptor), so the caller
+ * is also checked against the descriptor of the device the file lives on (kopus18 msix-5 M2). A volume that cannot be named or opened
+ * this way is refused. */
+static BOOL caller_may_read_volume(const struct appx_caller *caller, HANDLE file)
+{
+    GENERIC_MAPPING mapping = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+    PRIVILEGE_SET privileges;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD length = 0, granted = 0, privileges_length = sizeof(privileges), want = FILE_READ_ATTRIBUTES | FILE_EXECUTE;
+    BOOL allowed = FALSE, result = FALSE;
+    HANDLE volume = open_device_of(file);
+    SECURITY_INFORMATION info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+
+    if (!volume) return FALSE;
+    GetKernelObjectSecurity(volume, info, NULL, 0, &length);
+    if (length && length <= 64 * 1024 && (sd = HeapAlloc(GetProcessHeap(), 0, length)) &&
+        GetKernelObjectSecurity(volume, info, sd, length, &length))
+    {
+        /* a device without a DACL lets everyone in, as AccessCheck says. What the caller needs is what every user holds on an
+         * ordinary volume (Everyone: read attributes and traverse, no read of the raw volume): a descriptor that keeps other users
+         * off a volume, as a private virtual drive does, gives them none of it */
+        result = AccessCheck(sd, caller->token, want, &mapping, &privileges, &privileges_length, &granted, &allowed) &&
+                 allowed && (granted & want) == want;
+    }
+    HeapFree(GetProcessHeap(), 0, sd);
+    CloseHandle(volume);
     return result;
 }
 
@@ -397,7 +479,7 @@ static DWORD open_source(struct stage *s, PCWSTR path, HANDLE *file)
         *file = INVALID_HANDLE_VALUE;
         return ERROR_INSTALL_OPEN_PACKAGE_FAILED;
     }
-    if (!caller_may_read(s->caller, *file))
+    if (!caller_may_read_volume(s->caller, *file) || !caller_may_read(s->caller, *file))
     {
         CloseHandle(*file);
         *file = INVALID_HANDLE_VALUE;
