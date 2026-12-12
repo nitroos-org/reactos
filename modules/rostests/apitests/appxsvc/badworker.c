@@ -39,7 +39,7 @@ int main(void)
     PCWSTR Text = GetCommandLineW();
     WCHAR Mode[32];
     HANDLE Package, Pipe;
-    static const BYTE Hello[4] = { 2, 0, 0, 0 };    /* APPXW_VERSION */
+    static const BYTE Hello[4] = { 3, 0, 0, 0 };    /* APPXW_VERSION */
 
     if (*Text == L'"')
     {

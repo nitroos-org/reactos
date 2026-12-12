@@ -102,6 +102,60 @@ BOOL appx_tie_end(struct manifest_tie *tie, DWORD index)
     return (LONG)index != tie->index || tie->pos == tie->length;
 }
 
+DWORD appx_tie_parse(struct manifest_tie *tie, const struct appxrec_table *table, struct tie_manifest *out)
+{
+    static const WORD system_version[4] = { APPXW_SYSTEM_VERSION_0, APPXW_SYSTEM_VERSION_1, APPXW_SYSTEM_VERSION_2, APPXW_SYSTEM_VERSION_3 };
+    struct appxpkg_table t;
+    char *copy;
+    DWORD i, n = 0, status;
+
+    memset(out, 0, sizeof(*out));
+    if (!tie->length || tie->length > MANIFEST_LIMIT) return APPXPKG_E_MANIFEST_XML;
+    /* the parser changes its buffer and keeps strings in it: it gets a copy (malloc, as the library frees it) */
+    copy = malloc(tie->length);
+    out->files = malloc(((size_t)table->count + 1) * sizeof(*out->files));
+    if (!copy || !out->files)
+    {
+        free(copy);
+        free(out->files);
+        out->files = NULL;
+        return APPXPKG_E_NO_MEMORY;
+    }
+    memcpy(copy, tie->data, tie->length);
+    for (i = 0; i < table->count; i++)
+    {
+        struct appxpkg_file *f;
+
+        if (table->files[i].kind != APPXW_KIND_PAYLOAD) continue;
+        f = &out->files[n++];
+        memset(f, 0, sizeof(*f));
+        f->name.path = table->files[i].path;
+        f->name.len = table->files[i].path_len;
+        f->size = table->files[i].size;
+        f->entry = i;
+    }
+    memset(&t, 0, sizeof(t));
+    t.files = out->files;
+    t.count = n;
+    status = appxpkg_parse_manifest(copy, tie->length, &t, system_version, &out->manifest);
+    if (status)
+    {
+        free(copy);
+        free(out->files);
+        memset(out, 0, sizeof(*out));
+        return status;
+    }
+    out->manifest.data = copy;
+    return ERROR_SUCCESS;
+}
+
+void appx_tie_manifest_free(struct tie_manifest *parsed)
+{
+    appxpkg_free_manifest(&parsed->manifest);
+    free(parsed->files);
+    memset(parsed, 0, sizeof(*parsed));
+}
+
 void appx_tie_free(struct manifest_tie *tie)
 {
     if (!tie) return;

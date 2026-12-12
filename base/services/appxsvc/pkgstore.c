@@ -206,7 +206,7 @@ DWORD appx_pkg_commit(const struct appx_env *env, const struct appx_pkg_commit_i
     }
     if (apps) RegCloseKey(apps);
     /* the services and firewall rules the package will get, recorded before anything is made (step 3c) */
-    if (!error) error = appx_extras_record(env, key, info->full_name, info->package);
+    if (!error) error = appx_extras_record(env, key, info->full_name, info->package, info->manifest_derived);
     if (!error) error = RegFlushKey(key);
     /* the commit: State, written last */
     if (!error) error = put_dword(key, L"State", APPX_PKG_STAGED);

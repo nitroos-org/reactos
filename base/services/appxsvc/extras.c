@@ -109,11 +109,29 @@ static BOOL services_key_exists(const WCHAR *name)
     return TRUE;
 }
 
-DWORD appx_extras_record(const struct appx_env *env, HKEY key, const WCHAR *full_name, const struct appxrec_package *pkg)
+/* what the package record says about the machine-wide parts: the three MULTI_SZ lists of PKG (NULL when empty) */
+struct extras_lists
+{
+    WCHAR *services, *rules, *tasks;
+    DWORD su, ru, tu;
+};
+
+static void free_lists(struct extras_lists *l)
+{
+    HeapFree(GetProcessHeap(), 0, l->services);
+    HeapFree(GetProcessHeap(), 0, l->rules);
+    HeapFree(GetProcessHeap(), 0, l->tasks);
+    memset(l, 0, sizeof(*l));
+}
+
+static DWORD build_lists(const struct appx_env *env, const WCHAR *full_name, const struct appxrec_package *pkg, BOOL manifest_derived,
+                         struct extras_lists *out)
 {
     WCHAR *services = NULL, *rules = NULL, *tasks = NULL;
     DWORD su = 0, sc = 0, ru = 0, rc = 0, tu = 0, tc = 0, i, error = ERROR_SUCCESS, rule_n = 0;
     WCHAR path[MAX_PATH_UNITS], line[1400];
+
+    memset(out, 0, sizeof(*out));
 
     for (i = 0; !error && i < pkg->extension_count; i++)
     {
@@ -133,24 +151,35 @@ DWORD appx_extras_record(const struct appx_env *env, HKEY key, const WCHAR *full
         else if (e->kind == APPXPKG_EXTENSION_FIREWALL_RULE)
         {
             if (!e->name || !package_path(env, full_name, e->name, path, _countof(path))) { error = ERROR_INVALID_PARAMETER; break; }
-            _snwprintf(line, _countof(line), L"NitroAppx %ls %lu|%lx|%lu|%lu|%ls", full_name, rule_n++, e->flags,
-                       (DWORD)e->port_min, (DWORD)e->port_max, path);
+            _snwprintf(line, _countof(line), L"NitroAppx %ls %lu|%lx|%lu|%lu|%lu|%lu|%ls", full_name, rule_n++, e->flags,
+                       e->port_min, e->port_max, e->remote_min, e->remote_max, path);
             line[_countof(line) - 1] = 0;
             error = multi_append(&rules, &ru, &rc, line);
         }
-        else if (e->kind == APPXPKG_EXTENSION_STARTUP_TASK && e->name)
+        else if (e->kind == APPXPKG_EXTENSION_STARTUP_TASK && e->name && manifest_derived)
         {
             _snwprintf(line, _countof(line), L"%ls|%u", e->name, (e->flags & APPXPKG_EXT_ENABLED) ? 1 : 0);
             line[_countof(line) - 1] = 0;
             error = multi_append(&tasks, &tu, &tc, line);
         }
     }
-    if (!error) error = put_multi(key, L"Services", services, su);
-    if (!error) error = put_multi(key, L"FirewallRules", rules, ru);
-    if (!error) error = put_multi(key, L"StartupTasks", tasks, tu);
-    HeapFree(GetProcessHeap(), 0, services);
-    HeapFree(GetProcessHeap(), 0, rules);
-    HeapFree(GetProcessHeap(), 0, tasks);
+    out->services = services; out->rules = rules; out->tasks = tasks;
+    out->su = su; out->ru = ru; out->tu = tu;
+    if (error) free_lists(out);
+    return error;
+}
+
+DWORD appx_extras_record(const struct appx_env *env, HKEY key, const WCHAR *full_name, const struct appxrec_package *pkg,
+                         BOOL manifest_derived)
+{
+    struct extras_lists l;
+    DWORD error = build_lists(env, full_name, pkg, manifest_derived, &l);
+
+    if (error) return error;
+    error = put_multi(key, L"Services", l.services, l.su);
+    if (!error) error = put_multi(key, L"FirewallRules", l.rules, l.ru);
+    if (!error) error = put_multi(key, L"StartupTasks", l.tasks, l.tu);
+    free_lists(&l);
     return error;
 }
 
@@ -175,6 +204,29 @@ static WCHAR *read_multi(const struct appx_env *env, const WCHAR *full_name, con
     }
     RegCloseKey(key);
     return buf;
+}
+
+/* the same list of lines (NULL is the empty list) */
+static BOOL multi_equal(const WCHAR *a, const WCHAR *b)
+{
+    static const WCHAR empty[2] = { 0, 0 };
+
+    if (!a) a = empty;
+    if (!b) b = empty;
+    while (*a || *b)
+    {
+        if (wcscmp(a, b)) return FALSE;
+        a += wcslen(a) + 1;
+        b += wcslen(b) + 1;
+    }
+    return TRUE;
+}
+
+static DWORD set_multi(HKEY key, const WCHAR *name, WCHAR *buf, DWORD used)
+{
+    DWORD error = used ? put_multi(key, name, buf, used) : RegDeleteValueW(key, name);
+
+    return error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : error;
 }
 
 BOOL appx_extras_present(const struct appx_env *env, const WCHAR *full_name)
@@ -253,9 +305,28 @@ DWORD appx_extras_precheck(const struct appx_env *env, const struct appxrec_pack
     return error;
 }
 
-static DWORD install_services(const struct appx_env *env, const WCHAR *full_name)
+/* a service of that name whose image path is the recorded one */
+static BOOL service_is_ours(SC_HANDLE scm, const WCHAR *name, const WCHAR *path)
 {
-    WCHAR *multi = read_multi(env, full_name, L"Services"), *p, *next;
+    SC_HANDLE s = OpenServiceW(scm, name, SERVICE_QUERY_CONFIG);
+    DWORD need = 0;
+    QUERY_SERVICE_CONFIGW *cfg;
+    BOOL ours = FALSE;
+
+    if (!s) return FALSE;
+    QueryServiceConfigW(s, NULL, 0, &need);
+    cfg = need ? HeapAlloc(GetProcessHeap(), 0, need) : NULL;
+    ours = cfg && QueryServiceConfigW(s, cfg, need, &need) && cfg->lpBinaryPathName && !_wcsicmp(cfg->lpBinaryPathName, path);
+    HeapFree(GetProcessHeap(), 0, cfg);
+    CloseServiceHandle(s);
+    return ours;
+}
+
+/* MULTI (heap, freed here) lists the services to create. CONVERGE: one that exists and is the recorded one counts as made (a replay or a
+ * rewrite of the record may find the work half done); a service of that name that is not ours is still ERROR_SERVICE_EXISTS. */
+static DWORD install_services_in(const struct appx_env *env, WCHAR *multi, BOOL converge)
+{
+    WCHAR *p, *next;
     SC_HANDLE scm;
     DWORD error = ERROR_SUCCESS;
 
@@ -275,7 +346,12 @@ static DWORD install_services(const struct appx_env *env, const WCHAR *full_name
         start = (flags & APPXPKG_SVC_START_DISABLED) ? SERVICE_DISABLED : (flags & APPXPKG_SVC_START_AUTO) ? SERVICE_AUTO_START : SERVICE_DEMAND_START;
         account = (flags & APPXPKG_SVC_LOCAL_SERVICE) ? L"NT AUTHORITY\\LocalService" :
                   (flags & APPXPKG_SVC_NETWORK_SERVICE) ? L"NT AUTHORITY\\NetworkService" : NULL;
-        if (services_key_exists(name)) { error = ERROR_SERVICE_EXISTS; break; }      /* even if the manager does not list it */
+        if (services_key_exists(name))                                              /* even if the manager does not list it */
+        {
+            if (converge && service_is_ours(scm, name, path)) continue;
+            error = ERROR_SERVICE_EXISTS;
+            break;
+        }
         s = CreateServiceW(scm, name, name, SERVICE_QUERY_CONFIG | DELETE, SERVICE_WIN32_OWN_PROCESS, start, SERVICE_ERROR_NORMAL,
                            path, NULL, NULL, NULL, account, NULL);
         if (!s)
@@ -292,9 +368,16 @@ static DWORD install_services(const struct appx_env *env, const WCHAR *full_name
     return error;
 }
 
+struct start_job
+{
+    WCHAR *multi;
+    BOOL any;           /* every line is started (a service made again that ran before), not only the auto-start ones */
+};
+
 static DWORD WINAPI extras_start_thread(void *param)
 {
-    WCHAR *multi = param, *p, *next;
+    struct start_job *job = param;
+    WCHAR *multi = job->multi, *p, *next;
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
 
     for (p = multi, next = p + wcslen(p) + 1; scm && *p; p = next, next = p + wcslen(p) + 1)
@@ -305,19 +388,34 @@ static DWORD WINAPI extras_start_thread(void *param)
         SC_HANDLE s;
         BOOL ours;
 
-        if (!split_service(p, &name, &flags, &path) || !(flags & APPXPKG_SVC_START_AUTO)) continue;
+        if (!split_service(p, &name, &flags, &path) || (!job->any && !(flags & APPXPKG_SVC_START_AUTO))) continue;
         if (!(s = OpenServiceW(scm, name, SERVICE_QUERY_CONFIG | SERVICE_START))) continue;
         QueryServiceConfigW(s, NULL, 0, &need);
         cfg = need ? HeapAlloc(GetProcessHeap(), 0, need) : NULL;
         ours = cfg && QueryServiceConfigW(s, cfg, need, &need) && cfg->lpBinaryPathName && !_wcsicmp(cfg->lpBinaryPathName, path) &&
-               cfg->dwStartType == SERVICE_AUTO_START;
+               (job->any || cfg->dwStartType == SERVICE_AUTO_START);
         HeapFree(GetProcessHeap(), 0, cfg);
         if (ours) StartServiceW(s, 0, NULL);
         CloseServiceHandle(s);
     }
     if (scm) CloseServiceHandle(scm);
     HeapFree(GetProcessHeap(), 0, multi);
+    HeapFree(GetProcessHeap(), 0, job);
     return 0;
+}
+
+/* MULTI (heap, taken over) on a thread of its own */
+static void start_multi(WCHAR *multi, BOOL any)
+{
+    struct start_job *job = multi ? HeapAlloc(GetProcessHeap(), 0, sizeof(*job)) : NULL;
+    HANDLE thread;
+
+    if (!job) { HeapFree(GetProcessHeap(), 0, multi); return; }
+    job->multi = multi;
+    job->any = any;
+    thread = CreateThread(NULL, 0, extras_start_thread, job, 0, NULL);
+    if (thread) CloseHandle(thread);
+    else { HeapFree(GetProcessHeap(), 0, multi); HeapFree(GetProcessHeap(), 0, job); }
 }
 
 /* After a registration (and after the operation's journal end): the services of the package that start automatically are started (rows
@@ -328,18 +426,18 @@ static DWORD WINAPI extras_start_thread(void *param)
 void appx_extras_start(const struct appx_env *env, const WCHAR *full_name)
 {
     WCHAR *multi;
-    HANDLE thread;
 
     if (!appx_valid_name(full_name) || !(multi = read_multi(env, full_name, L"Services"))) return;
-    thread = CreateThread(NULL, 0, extras_start_thread, multi, 0, NULL);
-    if (thread) CloseHandle(thread);
-    else HeapFree(GetProcessHeap(), 0, multi);
+    start_multi(multi, FALSE);
 }
 
-static DWORD remove_services(const struct appx_env *env, const WCHAR *full_name)
+/* MULTI (a heap buffer, freed here; NULL is nothing) lists the services to stop and delete */
+static DWORD remove_services_in(const struct appx_env *env, WCHAR *multi)
 {
-    WCHAR *multi = read_multi(env, full_name, L"Services"), *p, *next;
+    WCHAR *p, *next;
     SC_HANDLE scm;
+
+    (void)env;
     DWORD result = ERROR_SUCCESS;
 
     if (!multi) return ERROR_SUCCESS;
@@ -392,6 +490,11 @@ static DWORD remove_services(const struct appx_env *env, const WCHAR *full_name)
     return result;
 }
 
+static DWORD remove_services(const struct appx_env *env, const WCHAR *full_name)
+{
+    return remove_services_in(env, read_multi(env, full_name, L"Services"));
+}
+
 /* ---- firewall rules (INetFwPolicy2) ---- */
 
 struct fw
@@ -423,21 +526,21 @@ static DWORD fw_open(struct fw *f)
     return ERROR_SUCCESS;
 }
 
-/* "name|flags|pmin|pmax|path" */
-static BOOL split_rule(WCHAR *line, WCHAR **name, DWORD *flags, DWORD *pmin, DWORD *pmax, WCHAR **path)
+/* "name|flags|pmin|pmax|rmin|rmax|path"; a record made before the remote ports were kept has "name|flags|pmin|pmax|path" (remote 0-65535) */
+static BOOL split_rule(WCHAR *line, WCHAR **name, DWORD *flags, DWORD *pmin, DWORD *pmax, DWORD *rmin, DWORD *rmax, WCHAR **path)
 {
-    WCHAR *p[4], *end;
+    WCHAR *p[4], *end, *rest, *bar;
     DWORD i;
 
     p[0] = line;
     for (i = 0; i < 4; i++)
     {
-        WCHAR *bar = wcschr(p[i], L'|');
+        bar = wcschr(p[i], L'|');
 
         if (!bar) return FALSE;
         *bar = 0;
         if (i < 3) p[i + 1] = bar + 1;
-        else *path = bar + 1;
+        else rest = bar + 1;
     }
     *name = line;
     *flags = wcstoul(p[1], &end, 16);
@@ -446,10 +549,49 @@ static BOOL split_rule(WCHAR *line, WCHAR **name, DWORD *flags, DWORD *pmin, DWO
     if (*end) return FALSE;
     *pmax = wcstoul(p[3], &end, 10);
     if (*end || *pmin > 65535 || *pmax > 65535 || *pmin > *pmax) return FALSE;
+    *rmin = 0;
+    *rmax = 65535;
+    *path = rest;
+    /* two numbers and a bar each, then the path (a path never starts with digits and a bar) */
+    {
+        WCHAR *n1 = rest, *e1, *e2;
+        DWORD v1 = wcstoul(n1, &e1, 10), v2;
+
+        if (e1 != n1 && *e1 == L'|')
+        {
+            WCHAR *n2 = e1 + 1;
+
+            v2 = wcstoul(n2, &e2, 10);
+            if (e2 != n2 && *e2 == L'|')
+            {
+                if (v1 > 65535 || v2 > 65535 || v1 > v2) return FALSE;
+                *e1 = 0;
+                *e2 = 0;
+                *rmin = v1;
+                *rmax = v2;
+                *path = e2 + 1;
+            }
+        }
+    }
     return wcsncmp(*name, L"NitroAppx ", 10) == 0;
 }
 
-static DWORD fw_add(struct fw *f, const WCHAR *name, DWORD flags, DWORD pmin, DWORD pmax, const WCHAR *path)
+static void port_range(WCHAR *out, DWORD units, DWORD min, DWORD max)
+{
+    if (min == max) _snwprintf(out, units, L"%lu", min);
+    else _snwprintf(out, units, L"%lu-%lu", min, max);
+    out[units - 1] = 0;
+}
+
+static BOOL ports_are(BSTR got, const WCHAR *want)
+{
+    if (!wcscmp(want, L"*")) return !got || !got[0] || !wcscmp(got, L"*");
+    return got && !wcscmp(got, want);
+}
+
+/* CONVERGE: a rule of that name for the same program with the same ports counts as made, with other ports it is removed and made again,
+ * for another program it is not ours (ERROR_ALREADY_EXISTS) */
+static DWORD fw_add(struct fw *f, const WCHAR *name, DWORD flags, DWORD pmin, DWORD pmax, DWORD rmin, DWORD rmax, const WCHAR *path, BOOL converge)
 {
     INetFwRule *rule = NULL;
     HRESULT hr;
@@ -461,7 +603,31 @@ static DWORD fw_add(struct fw *f, const WCHAR *name, DWORD flags, DWORD pmin, DW
     b = SysAllocString(name);
     hr = INetFwRules_Item(f->rules, b, &rule);
     SysFreeString(b);
-    if (SUCCEEDED(hr) && rule) { INetFwRule_Release(rule); return ERROR_ALREADY_EXISTS; }
+    if (SUCCEEDED(hr) && rule)
+    {
+        BSTR app = NULL, lp = NULL, rp = NULL;
+        BOOL ours, same = FALSE;
+        WCHAR want_l[24], want_r[24];
+
+        if (!converge) { INetFwRule_Release(rule); return ERROR_ALREADY_EXISTS; }
+        ours = SUCCEEDED(INetFwRule_get_ApplicationName(rule, &app)) && app && !_wcsicmp(app, path);
+        if (ours)
+        {
+            if (pmin == 0 && pmax == 65535) wcscpy(want_l, L"*"); else port_range(want_l, _countof(want_l), pmin, pmax);
+            if (rmin == 0 && rmax == 65535) wcscpy(want_r, L"*"); else port_range(want_r, _countof(want_r), rmin, rmax);
+            INetFwRule_get_LocalPorts(rule, &lp);
+            INetFwRule_get_RemotePorts(rule, &rp);
+            same = ports_are(lp, want_l) && ports_are(rp, want_r);
+        }
+        SysFreeString(app); SysFreeString(lp); SysFreeString(rp);
+        INetFwRule_Release(rule);
+        if (!ours) return ERROR_ALREADY_EXISTS;
+        if (same) return ERROR_SUCCESS;
+        b = SysAllocString(name);
+        hr = INetFwRules_Remove(f->rules, b);
+        SysFreeString(b);
+        if (FAILED(hr)) return ERROR_GEN_FAILURE;
+    }
     rule = NULL;
     hr = CoCreateInstance(&fw_clsid_rule, NULL, CLSCTX_INPROC_SERVER, &fw_iid_rule, (void **)&rule);
     if (FAILED(hr)) return ERROR_GEN_FAILURE;
@@ -476,10 +642,14 @@ static DWORD fw_add(struct fw *f, const WCHAR *name, DWORD flags, DWORD pmin, DW
     if (SUCCEEDED(hr)) hr = INetFwRule_put_Action(rule, NET_FW_ACTION_ALLOW);
     if (SUCCEEDED(hr) && (pmin != 0 || pmax != 65535))
     {
-        if (pmin == pmax) _snwprintf(ports, _countof(ports), L"%lu", pmin);
-        else _snwprintf(ports, _countof(ports), L"%lu-%lu", pmin, pmax);
-        ports[_countof(ports) - 1] = 0;
+        port_range(ports, _countof(ports), pmin, pmax);
         b = SysAllocString(ports); hr = INetFwRule_put_LocalPorts(rule, b); SysFreeString(b);
+    }
+    /* the remote ports as declared ("*", the default of a rule, only for all of them) */
+    if (SUCCEEDED(hr) && (rmin != 0 || rmax != 65535))
+    {
+        port_range(ports, _countof(ports), rmin, rmax);
+        b = SysAllocString(ports); hr = INetFwRule_put_RemotePorts(rule, b); SysFreeString(b);
     }
     /* the content is pinned (review D8): no edge traversal, any remote address, all interface types, no group */
     if (SUCCEEDED(hr)) hr = INetFwRule_put_EdgeTraversal(rule, VARIANT_FALSE);
@@ -492,9 +662,10 @@ static DWORD fw_add(struct fw *f, const WCHAR *name, DWORD flags, DWORD pmin, DW
     return SUCCEEDED(hr) ? ERROR_SUCCESS : ERROR_GEN_FAILURE;
 }
 
-static DWORD install_rules(const struct appx_env *env, const WCHAR *full_name)
+/* MULTI (heap, freed here) lists the rules to make; CONVERGE as for fw_add */
+static DWORD install_rules_in(const struct appx_env *env, WCHAR *multi, BOOL converge)
 {
-    WCHAR *multi = read_multi(env, full_name, L"FirewallRules"), *p, *next;
+    WCHAR *p, *next;
     struct fw f;
     DWORD error = ERROR_SUCCESS;
 
@@ -503,10 +674,10 @@ static DWORD install_rules(const struct appx_env *env, const WCHAR *full_name)
     for (p = multi, next = p + wcslen(p) + 1; !error && *p; p = next, next = p + wcslen(p) + 1)
     {
         WCHAR *name, *path;
-        DWORD flags, pmin, pmax;
+        DWORD flags, pmin, pmax, rmin, rmax;
 
-        if (!split_rule(p, &name, &flags, &pmin, &pmax, &path)) { error = ERROR_INVALID_DATA; break; }
-        error = fw_add(&f, name, flags, pmin, pmax, path);
+        if (!split_rule(p, &name, &flags, &pmin, &pmax, &rmin, &rmax, &path)) { error = ERROR_INVALID_DATA; break; }
+        error = fw_add(&f, name, flags, pmin, pmax, rmin, rmax, path, converge);
         if (!error) error = appx_hook(env, "rule-added");
     }
     fw_close(&f);
@@ -514,24 +685,26 @@ static DWORD install_rules(const struct appx_env *env, const WCHAR *full_name)
     return error;
 }
 
-static DWORD remove_rules(const struct appx_env *env, const WCHAR *full_name)
+/* MULTI (a heap buffer, freed here; NULL is nothing) lists the rules to remove */
+static DWORD remove_rules_in(const struct appx_env *env, WCHAR *multi)
 {
-    WCHAR *multi = read_multi(env, full_name, L"FirewallRules"), *p, *next;
+    WCHAR *p, *next;
     struct fw f;
     DWORD result;
 
+    (void)env;
     if (!multi) return ERROR_SUCCESS;
     result = fw_open(&f);
     if (result) { HeapFree(GetProcessHeap(), 0, multi); return result; }
     for (p = multi, next = p + wcslen(p) + 1; *p; p = next, next = p + wcslen(p) + 1)
     {
         WCHAR *name, *path;
-        DWORD flags, pmin, pmax;
+        DWORD flags, pmin, pmax, rmin, rmax;
         INetFwRule *rule = NULL;
         BSTR b, app = NULL;
         HRESULT hr;
 
-        if (!split_rule(p, &name, &flags, &pmin, &pmax, &path)) continue;
+        if (!split_rule(p, &name, &flags, &pmin, &pmax, &rmin, &rmax, &path)) continue;
         b = SysAllocString(name);
         hr = INetFwRules_Item(f.rules, b, &rule);
         if (SUCCEEDED(hr) && rule)
@@ -552,91 +725,19 @@ static DWORD remove_rules(const struct appx_env *env, const WCHAR *full_name)
     return result;
 }
 
-/* ---- the signed manifest says so (review D1) ---- */
-
-static BOOL contains(const BYTE *hay, DWORD hay_len, const char *needle)
+static DWORD remove_rules(const struct appx_env *env, const WCHAR *full_name)
 {
-    DWORD n = (DWORD)strlen(needle), i;
-
-    if (!n || hay_len < n) return FALSE;
-    for (i = 0; i + n <= hay_len; i++)
-        if (!memcmp(hay + i, needle, n)) return TRUE;
-    return FALSE;
+    return remove_rules_in(env, read_multi(env, full_name, L"FirewallRules"));
 }
 
-static BOOL contains_w(const BYTE *hay, DWORD hay_len, const WCHAR *text)
+static DWORD install_services(const struct appx_env *env, const WCHAR *full_name)
 {
-    char a[600];
-    DWORD i, n = (DWORD)wcslen(text);
-
-    if (!n || n >= sizeof(a)) return FALSE;
-    for (i = 0; i < n; i++)
-    {
-        if (text[i] > 0x7f) return FALSE;
-        a[i] = (char)text[i];
-    }
-    a[n] = 0;
-    return contains(hay, hay_len, a);
+    return install_services_in(env, read_multi(env, full_name, L"Services"), FALSE);
 }
 
-/* The worker's word decides what runs as SYSTEM, so the service does not take that a package declares a service or rules from
- * the worker alone: it reads the AppxManifest.xml it wrote (up to 1 MB) and needs the categories (windows.service,
- * windows.firewallRules) and every service name, Executable and rule program to be in its bytes. This only means something once
- * the caller has verified that those bytes are the signed ones (the block map entry of AppxManifest.xml against the signature's
- * block map digest): appx_add_input.manifest_verified says so, and without it a package with extras is refused. */
-DWORD appx_extras_verify_manifest(const struct appx_env *env, const WCHAR *full_name, const struct appxrec_package *pkg)
+static DWORD install_rules(const struct appx_env *env, const WCHAR *full_name)
 {
-    WCHAR path[MAX_PATH_UNITS];
-    HANDLE h;
-    BYTE *buf;
-    DWORD size, got = 0, i, error = ERROR_SUCCESS;
-    BOOL need_service = FALSE, need_firewall = FALSE;
-
-    for (i = 0; i < pkg->extension_count; i++)
-    {
-        if (pkg->extensions[i].kind == APPXPKG_EXTENSION_SERVICE) need_service = TRUE;
-        if (pkg->extensions[i].kind == APPXPKG_EXTENSION_FIREWALL_RULE) need_firewall = TRUE;
-    }
-    if (!need_service && !need_firewall) return ERROR_SUCCESS;
-    if (_snwprintf(path, _countof(path), L"%ls\\%ls\\AppxManifest.xml", env->root, full_name) < 0) return ERROR_INSTALL_INVALID_PACKAGE;
-    path[_countof(path) - 1] = 0;
-    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (h == INVALID_HANDLE_VALUE) return ERROR_INSTALL_INVALID_PACKAGE;
-    size = GetFileSize(h, NULL);
-    if (size == INVALID_FILE_SIZE || !size || size > 1024 * 1024) { CloseHandle(h); return ERROR_INSTALL_INVALID_PACKAGE; }
-    buf = HeapAlloc(GetProcessHeap(), 0, size);
-    if (!buf || !ReadFile(h, buf, size, &got, NULL) || got != size) error = ERROR_INSTALL_INVALID_PACKAGE;
-    CloseHandle(h);
-    if (!error && need_service && !contains(buf, size, "windows.service")) error = ERROR_INSTALL_INVALID_PACKAGE;
-    if (!error && need_firewall && !contains(buf, size, "windows.firewallRules")) error = ERROR_INSTALL_INVALID_PACKAGE;
-    for (i = 0; !error && i < pkg->extension_count; i++)
-    {
-        const struct appxrec_extension *e = &pkg->extensions[i];
-
-        if (e->kind == APPXPKG_EXTENSION_SERVICE &&
-            (!contains_w(buf, size, e->name) || !contains_w(buf, size, e->value)))
-            error = ERROR_INSTALL_INVALID_PACKAGE;
-        /* the account and the capability the manifest bytes themselves name (review 3c M2, extension): a table that is wrong
-         * about the account must not produce a LocalSystem service from an honest LocalService manifest */
-        if (!error && e->kind == APPXPKG_EXTENSION_SERVICE)
-        {
-            if (e->flags & APPXPKG_SVC_LOCAL_SYSTEM)
-            {
-                if (!contains(buf, size, "localSystemServices") || !contains(buf, size, "\"localSystem\"")) error = ERROR_INSTALL_INVALID_PACKAGE;
-            }
-            else if (e->flags & APPXPKG_SVC_LOCAL_SERVICE)
-            {
-                if (!contains(buf, size, "packagedServices") || !contains(buf, size, "\"localService\"")) error = ERROR_INSTALL_INVALID_PACKAGE;
-            }
-            else if (e->flags & APPXPKG_SVC_NETWORK_SERVICE)
-            {
-                if (!contains(buf, size, "packagedServices") || !contains(buf, size, "\"networkService\"")) error = ERROR_INSTALL_INVALID_PACKAGE;
-            }
-        }
-        if (e->kind == APPXPKG_EXTENSION_FIREWALL_RULE && !contains_w(buf, size, e->name)) error = ERROR_INSTALL_INVALID_PACKAGE;
-    }
-    HeapFree(GetProcessHeap(), 0, buf);
-    return error;
+    return install_rules_in(env, read_multi(env, full_name, L"FirewallRules"), FALSE);
 }
 
 /* ---- the entry points ---- */
@@ -661,4 +762,222 @@ DWORD appx_extras_remove(const struct appx_env *env, const WCHAR *full_name)
     e1 = remove_rules(env, full_name);
     e2 = remove_services(env, full_name);
     return e1 ? e1 : e2;
+}
+
+static DWORD multi_units(const WCHAR *m)
+{
+    DWORD n = 0;
+
+    if (!m) return 0;
+    while (*m) { DWORD l = (DWORD)wcslen(m) + 1; n += l; m += l; }
+    return n;
+}
+
+static WCHAR *multi_dup(const WCHAR *m)
+{
+    DWORD n = multi_units(m);
+    WCHAR *d;
+
+    if (!n) return NULL;
+    d = HeapAlloc(GetProcessHeap(), 0, (n + 1) * sizeof(WCHAR));
+    if (d) { memcpy(d, m, n * sizeof(WCHAR)); d[n] = 0; }
+    return d;
+}
+
+/* a rule line in the newer format ("name|flags|pmin|pmax|rmin|rmax|path"): an older line has no remote ports, which is all of them */
+static void canon_rule(const WCHAR *line, WCHAR *out, DWORD units)
+{
+    WCHAR tmp[1500], *name, *path;
+    DWORD flags, pmin, pmax, rmin, rmax;
+
+    wcsncpy(tmp, line, _countof(tmp) - 1);
+    tmp[_countof(tmp) - 1] = 0;
+    if (split_rule(tmp, &name, &flags, &pmin, &pmax, &rmin, &rmax, &path))
+        _snwprintf(out, units, L"%ls|%lx|%lu|%lu|%lu|%lu|%ls", name, flags, pmin, pmax, rmin, rmax, path);
+    else
+        wcsncpy(out, line, units - 1);
+    out[units - 1] = 0;
+}
+
+static BOOL same_line(const WCHAR *a, const WCHAR *b, BOOL rules)
+{
+    WCHAR ca[1500], cb[1500];
+
+    if (!rules) return !wcscmp(a, b);
+    canon_rule(a, ca, _countof(ca));
+    canon_rule(b, cb, _countof(cb));
+    return !wcscmp(ca, cb);
+}
+
+/* the lines of A that are no line of B (heap multi; NULL when there are none) */
+static WCHAR *multi_minus(const WCHAR *a, const WCHAR *b, BOOL rules)
+{
+    WCHAR *out = NULL;
+    DWORD used = 0, cap = 0;
+
+    for (; a && *a; a += wcslen(a) + 1)
+    {
+        const WCHAR *q;
+        BOOL found = FALSE;
+
+        for (q = b; q && *q; q += wcslen(q) + 1)
+            if (same_line(a, q, rules)) { found = TRUE; break; }
+        if (!found && multi_append(&out, &used, &cap, a)) break;
+    }
+    return out;
+}
+
+static BOOL name_listed(const WCHAR *names, const WCHAR *name)
+{
+    for (; names && *names; names += wcslen(names) + 1)
+        if (!wcscmp(names, name)) return TRUE;
+    return FALSE;
+}
+
+/* the names of the services in LINES that are not stopped */
+static WCHAR *names_running(const WCHAR *lines)
+{
+    WCHAR *out = NULL;
+    DWORD used = 0, cap = 0;
+    SC_HANDLE scm;
+
+    if (!lines || !*lines || !(scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT))) return NULL;
+    for (; *lines; lines += wcslen(lines) + 1)
+    {
+        WCHAR tmp[1500], *name, *path;
+        DWORD flags;
+        SC_HANDLE s;
+        SERVICE_STATUS st;
+
+        wcsncpy(tmp, lines, _countof(tmp) - 1);
+        tmp[_countof(tmp) - 1] = 0;
+        if (!split_service(tmp, &name, &flags, &path)) continue;
+        s = OpenServiceW(scm, name, SERVICE_QUERY_STATUS);
+        if (!s) continue;
+        if (QueryServiceStatus(s, &st) && st.dwCurrentState != SERVICE_STOPPED) multi_append(&out, &used, &cap, name);
+        CloseServiceHandle(s);
+    }
+    CloseServiceHandle(scm);
+    return out;
+}
+
+/* the lines of SERVICES that were running before, or start by themselves */
+static WCHAR *services_to_start(const WCHAR *services, const WCHAR *running)
+{
+    WCHAR *out = NULL;
+    DWORD used = 0, cap = 0;
+
+    for (; services && *services; services += wcslen(services) + 1)
+    {
+        WCHAR tmp[1500], *name, *path;
+        DWORD flags;
+
+        wcsncpy(tmp, services, _countof(tmp) - 1);
+        tmp[_countof(tmp) - 1] = 0;
+        if (!split_service(tmp, &name, &flags, &path)) continue;
+        if ((flags & APPXPKG_SVC_START_AUTO) || name_listed(running, name))
+            if (multi_append(&out, &used, &cap, services)) break;
+    }
+    return out;
+}
+
+static DWORD put_record(const struct appx_env *env, const WCHAR *full_name, WCHAR *s, WCHAR *r, WCHAR *t)
+{
+    WCHAR path[700];
+    HKEY key;
+    DWORD error = appx_store_path(env, L"Packages", full_name, NULL, path, _countof(path));
+
+    if (!error) error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_SET_VALUE, &key);
+    if (error) return error;
+    error = set_multi(key, L"Services", s, multi_units(s));
+    if (!error) error = set_multi(key, L"FirewallRules", r, multi_units(r));
+    if (!error) error = set_multi(key, L"StartupTasks", t, multi_units(t));
+    if (!error) error = RegFlushKey(key);
+    RegCloseKey(key);
+    return error;
+}
+
+/* The machine is brought to what the record says: a service or rule that is there and is the recorded one counts as made, a rule with other
+ * ports is made again, a missing one is made. Safe to repeat (the replay of a journal entry that was cut inside a reconcile). */
+DWORD appx_extras_converge(const struct appx_env *env, const WCHAR *full_name)
+{
+    DWORD error;
+
+    if (!appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
+    error = install_services_in(env, read_multi(env, full_name, L"Services"), TRUE);
+    if (!error) error = install_rules_in(env, read_multi(env, full_name, L"FirewallRules"), TRUE);
+    return error;
+}
+
+DWORD appx_extras_reconcile(const struct appx_env *env, const WCHAR *full_name, const struct appxrec_package *derived, BOOL administrator,
+                            const GUID *op)
+{
+    struct extras_lists l;
+    WCHAR *so, *ro, *to, *rem_s, *rem_r, *add_s, *add_r, *running = NULL, *start;
+    DWORD error;
+    BOOL machine, record;
+
+    if (!appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
+    error = build_lists(env, full_name, derived, TRUE, &l);
+    if (error) return error;
+    so = read_multi(env, full_name, L"Services");
+    ro = read_multi(env, full_name, L"FirewallRules");
+    to = read_multi(env, full_name, L"StartupTasks");
+    rem_s = multi_minus(so, l.services, FALSE);
+    add_s = multi_minus(l.services, so, FALSE);
+    rem_r = multi_minus(ro, l.rules, TRUE);
+    add_r = multi_minus(l.rules, ro, TRUE);
+    machine = rem_s || add_s || rem_r || add_r;
+    record = machine || !multi_equal(so, l.services) || !multi_equal(ro, l.rules) || !multi_equal(to, l.tasks);
+    error = ERROR_SUCCESS;
+
+    if (!record) goto done;
+    if (!machine)
+    {
+        /* only the text of the record differs (an older format, the tasks): nothing on the machine changes */
+        error = put_record(env, full_name, l.services, l.rules, l.tasks);
+        goto done;
+    }
+    /* what the record has and the signed manifest does not declare goes: a machine-wide change that an administrator's add makes, never a
+     * standard user's (checked before anything is touched) */
+    if ((rem_s || rem_r) && !administrator) { error = APPX_E_ELEVATION_REQUIRED; goto done; }
+
+    /* The journal entry is marked first: a cut anywhere below is finished by the replay, which makes the machine what the record says. The
+     * record is rewritten only after what it made goes, and only what differs is touched (a service that is unchanged is not stopped). */
+    if (op) error = appx_journal_step(env->store, op, APPX_JSTEP_RECONCILE);
+    if (!error) error = appx_hook(env, "extras-reconcile-begun");
+    if (error) goto done;
+    running = names_running(rem_s);
+    error = remove_rules_in(env, multi_dup(rem_r));
+    if (!error) error = remove_services_in(env, multi_dup(rem_s));
+    if (!error) error = appx_hook(env, "extras-reconcile-removed");
+    if (!error) error = put_record(env, full_name, l.services, l.rules, l.tasks);
+    if (!error) error = appx_hook(env, "extras-reconciled");
+    if (!error) error = appx_extras_converge(env, full_name);
+    if (error == ERROR_PROCESS_ABORTED) goto done;              /* a cut (a test's): the replay finishes it */
+    if (error)
+    {
+        /* a failure: what this made goes, the old record is written back and made again as far as it can be (a rule name taken in
+         * the meantime by someone else stays theirs); the add fails */
+        remove_rules_in(env, multi_dup(add_r));
+        remove_services_in(env, multi_dup(add_s));
+        put_record(env, full_name, so, ro, to);
+        appx_extras_converge(env, full_name);
+        goto done;
+    }
+    /* a service made again that ran before or starts by itself is started again */
+    start = services_to_start(add_s, running);
+    start_multi(start, TRUE);
+
+done:
+    free_lists(&l);
+    HeapFree(GetProcessHeap(), 0, so);
+    HeapFree(GetProcessHeap(), 0, ro);
+    HeapFree(GetProcessHeap(), 0, to);
+    HeapFree(GetProcessHeap(), 0, rem_s);
+    HeapFree(GetProcessHeap(), 0, rem_r);
+    HeapFree(GetProcessHeap(), 0, add_s);
+    HeapFree(GetProcessHeap(), 0, add_r);
+    HeapFree(GetProcessHeap(), 0, running);
+    return error;
 }

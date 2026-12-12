@@ -23,14 +23,17 @@
  * DWORD capability set (APPXPKG_CAP_*), DWORD application count, DWORD extension count; then the strings name, publisher, resource id, display name,
  * publisher display name, logo (a string is a DWORD length in UTF-16 units and the units, no NUL); then per
  * application: id, executable, display name (strings) and DWORD table index of the executable; then per extension:
- * DWORD application, DWORD kind, category, name and value (strings), DWORD flags, DWORD port_min, DWORD port_max.
- * (Version 2. The service checks every one of these again; "needs elevation" is not sent, the service works it out.)
+ * DWORD application, DWORD kind, category, name and value (strings), DWORD flags, DWORD port_min, DWORD port_max,
+ * DWORD remote_min, DWORD remote_max (the local and the remote ports of a firewall rule; 0 and 0 for every other kind).
+ * (Version 3. The service checks every one of these again, parses the signed manifest itself and refuses the package when
+ * its own summary differs from this one in any field; "needs elevation" is not sent, the service works it out. A worker of
+ * another version is refused at HELLO.)
  */
 
 #ifndef APPXPROTO_H
 #define APPXPROTO_H
 
-#define APPXW_VERSION           2
+#define APPXW_VERSION           3
 
 #define APPXW_HELLO             1
 #define APPXW_PACKAGE           2

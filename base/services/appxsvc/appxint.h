@@ -17,6 +17,7 @@ BOOL appx_valid_sid(const WCHAR *sid);
 DWORD appx_store_path(const struct appx_env *env, const WCHAR *a, const WCHAR *b, const WCHAR *c, WCHAR *out, DWORD count);
 
 /* step 3c: the package's services, firewall rules and startup tasks (extras.c) */
-DWORD appx_extras_record(const struct appx_env *env, HKEY package_key, const WCHAR *full_name, const struct appxrec_package *package);
+DWORD appx_extras_record(const struct appx_env *env, HKEY package_key, const WCHAR *full_name, const struct appxrec_package *package,
+                         BOOL manifest_derived);
 
 #endif

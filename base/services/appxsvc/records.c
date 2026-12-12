@@ -12,6 +12,7 @@
 #include <windows.h>
 #include <wincrypt.h>
 #include <winerror.h>
+#include <wchar.h>
 #include "appxpkg.h"
 #include "appxhost.h"
 
@@ -96,7 +97,7 @@ static WCHAR *get_string(struct cursor *c, DWORD max, DWORD *length, BOOL *no_me
     return s;
 }
 
-static void free_package(struct appxrec_package *p)
+void appxrec_free_package(struct appxrec_package *p)
 {
     DWORD i;
 #define F(x) HeapFree(GetProcessHeap(), 0, x)
@@ -128,7 +129,7 @@ static void free_table(struct appxrec_table *t)
 void appxrec_free(struct appxrec_state *state)
 {
     if (!state) return;
-    free_package(&state->package);
+    appxrec_free_package(&state->package);
     free_table(&state->table);
     HeapFree(GetProcessHeap(), 0, state->record);
     HeapFree(GetProcessHeap(), 0, state);
@@ -158,11 +159,12 @@ static BOOL check_extension(const struct appxrec_package *p, const struct appxre
         if (!dir || (dir & (dir - 1)) || !proto || (proto & (proto - 1))) return FALSE;
         if (!(f & (APPXPKG_FW_DOMAIN | APPXPKG_FW_PRIVATE | APPXPKG_FW_PUBLIC))) return FALSE;
         if (e->port_min > 65535 || e->port_max > 65535 || e->port_min > e->port_max) return FALSE;
+        if (e->remote_min > 65535 || e->remote_max > 65535 || e->remote_min > e->remote_max) return FALSE;
         if (e->value[0]) return FALSE;
         return TRUE;
     }
     if (e->application >= p->application_count) return FALSE;
-    if (e->port_min || e->port_max) return FALSE;
+    if (e->port_min || e->port_max || e->remote_min || e->remote_max) return FALSE;
     if (e->kind == APPXPKG_EXTENSION_SERVICE)
     {
         if (f & ~(APPXPKG_SVC_START_AUTO | APPXPKG_SVC_START_MANUAL | APPXPKG_SVC_START_DISABLED |
@@ -181,13 +183,53 @@ static BOOL check_extension(const struct appxrec_package *p, const struct appxre
     return !f;
 }
 
+/* the numbers of a summary, which bound what is taken for it */
+static BOOL header_ok(const struct appxrec_package *p)
+{
+    return p->architecture <= APPXPKG_ARCH_X64 && p->full_trust_capability <= 1 &&
+           p->application_count <= APPXPKG_MAX_APPLICATIONS && p->extension_count <= APPXPKG_MAX_EXTENSIONS &&
+           p->capabilities <= APPXPKG_MAX_CAPABILITIES && !(p->capability_set & ~APPXPKG_CAP_ALL);
+}
+
+/* What a summary must be, whoever made it (the worker, or the service from the signed manifest): every string is there, the names are
+ * not empty, every extension has what its kind allows, and the paths pass the path rule. Works out needs_elevation. The executables are
+ * checked against the table once it is complete (check_table). */
+static DWORD validate_package(struct appxrec_package *p)
+{
+    DWORD i;
+
+    if (!header_ok(p) || !p->name || !p->publisher || !p->resource_id || !p->display_name || !p->publisher_display_name || !p->logo)
+        return ERROR_INSTALL_FAILED;
+    if (!p->name[0] || !p->publisher[0]) return ERROR_INSTALL_FAILED;
+    p->needs_elevation = FALSE;
+    for (i = 0; i < p->application_count; i++)
+    {
+        const struct appxrec_application *a = &p->applications[i];
+
+        if (!a->id || !a->executable || !a->display_name || a->kind > APPXPKG_APP_UWP) return ERROR_INSTALL_FAILED;
+        if (!a->id[0] || !a->executable[0]) return ERROR_INSTALL_FAILED;
+    }
+    for (i = 0; i < p->extension_count; i++)
+    {
+        const struct appxrec_extension *e = &p->extensions[i];
+
+        if (!e->category || !e->name || !e->value) return ERROR_INSTALL_FAILED;
+        if (!check_extension(p, e)) return ERROR_INSTALL_FAILED;
+        if (e->kind == APPXPKG_EXTENSION_SERVICE || e->kind == APPXPKG_EXTENSION_FIREWALL_RULE) p->needs_elevation = TRUE;
+    }
+    if (p->capability_set & (APPXPKG_CAP_LOCAL_SYSTEM_SERVICES | APPXPKG_CAP_PACKAGED_SERVICES)) p->needs_elevation = TRUE;
+    /* the paths the manifest names pass the same rule as the package's files */
+    if (p->logo[0] && appxpkg_check_path(p->logo, (DWORD)wcslen(p->logo))) return ERROR_INSTALL_FAILED;
+    return ERROR_SUCCESS;
+}
+
 /* the counts are read here; the executables are checked against the table once it is complete */
 static DWORD parse_package(struct appxrec_state *st, const BYTE *data, DWORD len)
 {
     struct appxrec_package *p = &st->package;
     struct cursor c = { data, data + len, FALSE };
     BOOL no_memory = FALSE;
-    DWORD i;
+    DWORD i, code;
 
     p->architecture = get32(&c);
     for (i = 0; i < 4; i++) p->version[i] = get16(&c);
@@ -197,10 +239,7 @@ static DWORD parse_package(struct appxrec_state *st, const BYTE *data, DWORD len
     p->capability_set = get32(&c);
     p->application_count = get32(&c);
     p->extension_count = get32(&c);
-    if (c.bad || p->architecture > APPXPKG_ARCH_X64 || p->full_trust_capability > 1 ||
-        p->application_count > APPXPKG_MAX_APPLICATIONS || p->extension_count > APPXPKG_MAX_EXTENSIONS ||
-        p->capabilities > APPXPKG_MAX_CAPABILITIES || (p->capability_set & ~APPXPKG_CAP_ALL))
-        return ERROR_INSTALL_FAILED;
+    if (c.bad || !header_ok(p)) return ERROR_INSTALL_FAILED;
     p->name = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
     p->publisher = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
     p->resource_id = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
@@ -208,7 +247,6 @@ static DWORD parse_package(struct appxrec_state *st, const BYTE *data, DWORD len
     p->publisher_display_name = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
     p->logo = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
     if (c.bad) return no_memory ? ERROR_OUTOFMEMORY : ERROR_INSTALL_FAILED;
-    if (!p->name[0] || !p->publisher[0]) return ERROR_INSTALL_FAILED;
 
     p->applications = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (p->application_count + 1) * sizeof(*p->applications));
     p->extensions = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (p->extension_count + 1) * sizeof(*p->extensions));
@@ -222,9 +260,7 @@ static DWORD parse_package(struct appxrec_state *st, const BYTE *data, DWORD len
         a->display_name = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
         a->file = get32(&c);
         a->kind = get32(&c);
-        if (a->kind > APPXPKG_APP_UWP) return ERROR_INSTALL_FAILED;
         if (c.bad) return no_memory ? ERROR_OUTOFMEMORY : ERROR_INSTALL_FAILED;
-        if (!a->id[0] || !a->executable[0]) return ERROR_INSTALL_FAILED;
     }
     for (i = 0; i < p->extension_count; i++)
     {
@@ -238,15 +274,148 @@ static DWORD parse_package(struct appxrec_state *st, const BYTE *data, DWORD len
         e->flags = get32(&c);
         e->port_min = get32(&c);
         e->port_max = get32(&c);
+        e->remote_min = get32(&c);
+        e->remote_max = get32(&c);
         if (c.bad) return no_memory ? ERROR_OUTOFMEMORY : ERROR_INSTALL_FAILED;
-        if (!check_extension(p, e)) return ERROR_INSTALL_FAILED;
-        if (e->kind == APPXPKG_EXTENSION_SERVICE || e->kind == APPXPKG_EXTENSION_FIREWALL_RULE) p->needs_elevation = TRUE;
     }
-    if (p->capability_set & (APPXPKG_CAP_LOCAL_SYSTEM_SERVICES | APPXPKG_CAP_PACKAGED_SERVICES)) p->needs_elevation = TRUE;
     if (c.p != c.end) return ERROR_INSTALL_FAILED;
-    /* the paths the manifest names pass the same rule as the package's files */
-    if (p->logo[0] && appxpkg_check_path(p->logo, (DWORD)wcslen(p->logo))) return ERROR_INSTALL_FAILED;
+    code = validate_package(p);
+    return code;
+}
+
+/* ---- the summary the service makes from the signed manifest ---- */
+
+/* a manifest string (UTF-8, from the service's own parse) as a NUL-terminated UTF-16 copy, by the conversion the worker sends it with */
+static WCHAR *utf16_of(const struct appxpkg_string *s, BOOL *failed)
+{
+    WCHAR *w;
+    int n = 0;
+
+    if (*failed) return NULL;
+    if (s->len)
+    {
+        n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s->text, s->len, NULL, 0);
+        if (n <= 0 || n > APPXW_MAX_STRING) { *failed = TRUE; return NULL; }
+    }
+    w = HeapAlloc(GetProcessHeap(), 0, ((SIZE_T)n + 1) * sizeof(WCHAR));
+    if (!w) { *failed = TRUE; return NULL; }
+    if (n && (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s->text, s->len, w, n) != n || wmemchr(w, 0, n)))
+    {
+        HeapFree(GetProcessHeap(), 0, w);
+        *failed = TRUE;
+        return NULL;
+    }
+    w[n] = 0;
+    return w;
+}
+
+DWORD appx_package_from_manifest(const struct appxpkg_manifest *m, struct appxrec_package *p)
+{
+    BOOL failed = FALSE;
+    DWORD i;
+
+    memset(p, 0, sizeof(*p));
+    p->architecture = m->architecture;
+    for (i = 0; i < 4; i++) { p->version[i] = m->version[i]; p->min_version[i] = m->min_version[i]; }
+    p->full_trust_capability = m->full_trust_capability ? 1 : 0;
+    p->capabilities = m->capabilities;
+    p->capability_set = m->capability_set;
+    p->application_count = m->application_count;
+    p->extension_count = m->extension_count;
+    if (!header_ok(p)) { memset(p, 0, sizeof(*p)); return ERROR_INSTALL_INVALID_PACKAGE; }
+    p->name = utf16_of(&m->name, &failed);
+    p->publisher = utf16_of(&m->publisher, &failed);
+    p->resource_id = utf16_of(&m->resource_id, &failed);
+    p->display_name = utf16_of(&m->display_name, &failed);
+    p->publisher_display_name = utf16_of(&m->publisher_display_name, &failed);
+    p->logo = utf16_of(&m->logo, &failed);
+    p->applications = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, ((SIZE_T)p->application_count + 1) * sizeof(*p->applications));
+    p->extensions = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, ((SIZE_T)p->extension_count + 1) * sizeof(*p->extensions));
+    if (!p->applications || !p->extensions) failed = TRUE;
+    for (i = 0; !failed && i < m->application_count; i++)
+    {
+        const struct appxpkg_application *src = &m->applications[i];
+        struct appxrec_application *a = &p->applications[i];
+
+        a->id = utf16_of(&src->id, &failed);
+        a->executable = utf16_of(&src->executable, &failed);
+        a->display_name = utf16_of(&src->display_name, &failed);
+        if (!src->file) failed = TRUE;
+        else a->file = src->file->entry;
+        a->kind = src->kind;
+    }
+    for (i = 0; !failed && i < m->extension_count; i++)
+    {
+        const struct appxpkg_extension *src = &m->extensions[i];
+        struct appxrec_extension *e = &p->extensions[i];
+
+        e->application = src->application;
+        e->kind = src->kind;
+        e->category = utf16_of(&src->category, &failed);
+        e->name = utf16_of(&src->name, &failed);
+        e->value = utf16_of(&src->value, &failed);
+        e->flags = src->flags;
+        e->port_min = src->port_min;
+        e->port_max = src->port_max;
+        e->remote_min = src->remote_min;
+        e->remote_max = src->remote_max;
+    }
+    if (failed || validate_package(p))
+    {
+        appxrec_free_package(p);
+        return ERROR_INSTALL_INVALID_PACKAGE;
+    }
     return ERROR_SUCCESS;
+}
+
+static BOOL same_text(const WCHAR *a, const WCHAR *b)
+{
+    return a && b && !wcscmp(a, b);
+}
+
+BOOL appx_package_same(const struct appxrec_package *a, const struct appxrec_package *b)
+{
+    DWORD i;
+
+    if (a->architecture != b->architecture || memcmp(a->version, b->version, sizeof(a->version)) ||
+        memcmp(a->min_version, b->min_version, sizeof(a->min_version)) || a->full_trust_capability != b->full_trust_capability ||
+        a->capabilities != b->capabilities || a->capability_set != b->capability_set || !a->needs_elevation != !b->needs_elevation ||
+        a->application_count != b->application_count || a->extension_count != b->extension_count)
+        return FALSE;
+    if (!same_text(a->name, b->name) || !same_text(a->publisher, b->publisher) || !same_text(a->resource_id, b->resource_id) ||
+        !same_text(a->display_name, b->display_name) || !same_text(a->publisher_display_name, b->publisher_display_name) ||
+        !same_text(a->logo, b->logo))
+        return FALSE;
+    for (i = 0; i < a->application_count; i++)
+    {
+        const struct appxrec_application *x = &a->applications[i], *y = &b->applications[i];
+
+        if (!same_text(x->id, y->id) || !same_text(x->executable, y->executable) || !same_text(x->display_name, y->display_name) ||
+            x->file != y->file || x->kind != y->kind)
+            return FALSE;
+    }
+    for (i = 0; i < a->extension_count; i++)
+    {
+        const struct appxrec_extension *x = &a->extensions[i], *y = &b->extensions[i];
+
+        if (x->application != y->application || x->kind != y->kind || !same_text(x->category, y->category) ||
+            !same_text(x->name, y->name) || !same_text(x->value, y->value) || x->flags != y->flags ||
+            x->port_min != y->port_min || x->port_max != y->port_max || x->remote_min != y->remote_min ||
+            x->remote_max != y->remote_max)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL appx_package_matches_manifest(const struct appxrec_package *p, const struct appxpkg_manifest *m)
+{
+    struct appxrec_package d;
+    BOOL same;
+
+    if (appx_package_from_manifest(m, &d)) return FALSE;
+    same = appx_package_same(p, &d);
+    appxrec_free_package(&d);
+    return same;
 }
 
 /* the table is complete: names, then what the manifest names must be in it */
@@ -333,13 +502,15 @@ DWORD appxrec_run(const struct appxrec_io *io, const struct appxhost_sink *sink,
         type = header[0];
         len = header[1] | (header[2] << 8) | (header[3] << 16) | ((DWORD)header[4] << 24);
         if (len > APPXW_MAX_RECORD) { status = ERROR_INSTALL_FAILED; goto fail; }
-        if (len > st->record_size)
+        /* the buffer exists before the cursor is made from it (a record of length 0 is a cursor of no bytes, not NULL + 0) */
+        if (!st->record || len > st->record_size)
         {
-            BYTE *n = st->record ? HeapReAlloc(GetProcessHeap(), 0, st->record, len) : HeapAlloc(GetProcessHeap(), 0, len);
+            DWORD want = len ? len : 1;
+            BYTE *n = st->record ? HeapReAlloc(GetProcessHeap(), 0, st->record, want) : HeapAlloc(GetProcessHeap(), 0, want);
 
             if (!n) { status = ERROR_OUTOFMEMORY; goto fail; }
             st->record = n;
-            st->record_size = len;
+            st->record_size = want;
         }
         if (len && !io->read(io->context, st->record, len, &error)) { status = error; goto fail; }
         c.p = st->record;

@@ -299,8 +299,8 @@ struct appxpkg_application
 #define APPXPKG_EXTENSION_STARTUP_TASK  5   /* name: TaskId; flags: APPXPKG_EXT_ENABLED (recorded, never run) */
 #define APPXPKG_EXTENSION_SERVICE       6   /* name: the service Name; value: its Executable; flags: APPXPKG_SVC_* */
 #define APPXPKG_EXTENSION_FIREWALL_RULE 7   /* one per Rule, application = APPXPKG_PACKAGE_LEVEL; name: the rules'
-                                             * Executable; flags: APPXPKG_FW_*; port_min/port_max: LocalPortMin/Max
-                                             * (0 and 65535 when absent) */
+                                             * Executable; flags: APPXPKG_FW_*; port_min/port_max: LocalPortMin/Max,
+                                             * remote_min/remote_max: RemotePortMin/Max (0 and 65535 when absent) */
 
 #define APPXPKG_PACKAGE_LEVEL           0xffffffff
 
@@ -347,7 +347,8 @@ struct appxpkg_extension
     struct appxpkg_string category, name;
     struct appxpkg_string value;        /* see the kinds */
     DWORD flags;                        /* see the kinds */
-    WORD port_min, port_max;            /* APPXPKG_EXTENSION_FIREWALL_RULE */
+    WORD port_min, port_max;            /* APPXPKG_EXTENSION_FIREWALL_RULE: the local ports */
+    WORD remote_min, remote_max;        /* APPXPKG_EXTENSION_FIREWALL_RULE: the remote ports */
 };
 
 /* capabilities (struct appxpkg_manifest.capability_set): the list this system handles; any other is refused */

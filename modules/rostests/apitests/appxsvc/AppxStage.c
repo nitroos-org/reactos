@@ -10,8 +10,12 @@
  * the machine's Root store while the test runs. A standard user is made, and logged on, for the rows that differ for it.
  */
 
+#define COBJMACROS
 #include <virtdisk.h>
 #include <apitest.h>
+#include <ole2.h>
+#include <oleauto.h>
+#include <netfw.h>
 #include <winsvc.h>
 #include <sddl.h>
 #include <aclapi.h>
@@ -160,6 +164,7 @@ static const BYTE tool_exe[] = "MZ this is not a program";
 static BYTE big[65536 * 2 + 5];
 
 static const char *g_base_manifest;     /* when set, the manifest to start from (instead of pk_default_manifest) */
+static const char *g_lie_mode;          /* when set, the package has the part lie/mode with this text (AppxLyingWorker) */
 
 /* Builds a package of the manifest with PUBLISHER, writes it as NAME in the test directory and signs it (SIGNER NULL:
  * not signed). FLAGS: 1 = a payload block that the block map does not describe; 2 = a zip entry "extra.old" and 4 = a zip entry "extra.txt"
@@ -167,7 +172,7 @@ static const char *g_base_manifest;     /* when set, the manifest to start from 
 static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR replace_to, DWORD flags,
                          const struct signer *signer, WCHAR *path)
 {
-    struct pk_part parts[4];
+    struct pk_part parts[5];
     DWORD count = 3;
     char manifest[4096];
     char *p;
@@ -187,6 +192,11 @@ static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR
         count = 4;
         pk_content_types = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
                            "<Default Extension=\"txt\" ContentType=\"text/plain\"/><Default Extension=\"exe\" ContentType=\"application/x-msdownload\"/></Types>";
+    }
+    else if (g_lie_mode)
+    {
+        parts[3].zip_name = "lie/mode"; parts[3].data = (const BYTE *)g_lie_mode; parts[3].len = (DWORD)strlen(g_lie_mode); parts[3].map_name = "lie\\mode";
+        count = 4;
     }
     strcpy(manifest, g_base_manifest ? g_base_manifest : pk_default_manifest);
     p = strstr(manifest, "CN=Test");
@@ -221,6 +231,34 @@ static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR
         ok_ = hr == S_OK;
     }
     return ok_;
+}
+
+/* changes the second byte of the first TEXT in the file (a stored part of the zip) */
+/* the signature check's answer for a damaged package (ours; VERIFY ON ORACLE: the row asserts the refusal before the parse and the empty root, not this code) */
+#define MANIFEST_CHANGED_EXTENDED 0x800B0003
+static BOOL ChangeStoredText(PCWSTR Path, const char *Text)
+{
+    HANDLE File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD Size, Got, At;
+    BYTE *Data;
+    BOOL Done = FALSE;
+
+    if (File == INVALID_HANDLE_VALUE) return FALSE;
+    Size = GetFileSize(File, NULL);
+    Data = malloc(Size);
+    if (Data && ReadFile(File, Data, Size, &Got, NULL) && Got == Size)
+    {
+        for (At = 0; At + strlen(Text) <= Size && !Done; At++)
+        {
+            if (memcmp(Data + At, Text, strlen(Text))) continue;
+            Data[At + 1] ^= 0x20;
+            SetFilePointer(File, At + 1, NULL, FILE_BEGIN);
+            Done = WriteFile(File, Data + At + 1, 1, &Got, NULL);
+        }
+    }
+    free(Data);
+    CloseHandle(File);
+    return Done;
 }
 
 /* ---- the service ---- */
@@ -1581,6 +1619,12 @@ START_TEST(AppxStage)
         Run(StdToken, APPXSVC_OP_ADD, Path, &R);
         Expect("tampered block (standard user)", &R, ERROR_INSTALL_INVALID_PACKAGE, HR_GENERIC);
     }
+    /* the service parses the signed manifest only after the signature has been verified on its own copy: a manifest changed after the package
+     * was signed (one byte of its stored data) never reaches the parse, the worker or the journal */
+    make_package(L"manifest-changed.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path);
+    ok(ChangeStoredText(Path, "<Identity"), "manifest-changed: the manifest is not in the package as text\n");
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("a manifest changed after signing", &R, ERROR_INSTALL_FAILED, MANIFEST_CHANGED_EXTENDED);
     make_package(L"arm64.msix", "CN=Appx stage test signer", "\"" PKG_ARCH "\"", "\"arm64\"", 0, &Good, Path);
     Run(NULL, APPXSVC_OP_ADD, Path, &R);
     Expect("arm64", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80073D10);
@@ -1745,4 +1789,273 @@ START_TEST(AppxStage)
     }
     CloseServiceHandle(Service);
     CloseServiceHandle(Manager);
+}
+
+/* ---- AppxLyingWorker: a package worker that was taken over (B3) ----
+ *
+ * The product always runs %SystemRoot%\System32\appxwork.exe. This test, only when it is named on the command line and only for an elevated
+ * administrator, moves that file aside, puts appxsvc_lyingworker.exe (the same worker, built to alter the manifest summary it sends: see
+ * worker.c, APPXWORK_LIE; nothing of it is in the product) in its place, and installs a package that declares two services and a firewall rule.
+ * Whatever the worker says, nothing the signed manifest does not say may be made. The original worker is put back in every way out of the test
+ * (also by an atexit handler), and a left-over from an earlier run that was killed is put back first. Throwaway VMs only. */
+
+#define WORKER_NAME     L"\\System32\\appxwork.exe"
+#define WORKER_KEPT     L"\\System32\\appxwork.exe.k18orig"
+#define LIE_SVC_A       L"Orm5LieSvcA"
+#define LIE_SVC_B       L"Orm5LieSvcB"
+
+static WCHAR g_worker[MAX_PATH], g_worker_kept[MAX_PATH];
+static BOOL g_worker_swapped;
+
+static void RestoreWorker(void)
+{
+    if (!g_worker[0] || GetFileAttributesW(g_worker_kept) == INVALID_FILE_ATTRIBUTES) return;
+    DeleteFileW(g_worker);
+    if (!MoveFileExW(g_worker_kept, g_worker, MOVEFILE_REPLACE_EXISTING)) trace("RESTORE OF %ls FAILED: %lu\n", g_worker, GetLastError());
+    g_worker_swapped = FALSE;
+}
+
+static BOOL SwapWorker(void)
+{
+    WCHAR Lying[MAX_PATH], *Slash;
+
+    GetModuleFileNameW(NULL, Lying, MAX_PATH);
+    Slash = wcsrchr(Lying, L'\\');
+    if (!Slash) return FALSE;
+    wcscpy(Slash + 1, L"appxsvc_lyingworker.exe");
+    if (GetFileAttributesW(Lying) == INVALID_FILE_ATTRIBUTES) return FALSE;
+    if (!MoveFileExW(g_worker, g_worker_kept, MOVEFILE_REPLACE_EXISTING)) return FALSE;
+    g_worker_swapped = TRUE;
+    if (!CopyFileW(Lying, g_worker, FALSE)) { RestoreWorker(); return FALSE; }
+    return TRUE;
+}
+
+static BOOL IsElevatedAdministrator(void)
+{
+    SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+    PSID Admins = NULL;
+    BOOL Member = FALSE;
+
+    if (AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &Admins))
+    {
+        CheckTokenMembership(NULL, Admins, &Member);
+        FreeSid(Admins);
+    }
+    return Member;
+}
+
+static BOOL ServiceMissing(PCWSTR Name)
+{
+    SC_HANDLE Scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), S;
+    BOOL Missing = FALSE;
+
+    if (!Scm) return FALSE;
+    S = OpenServiceW(Scm, Name, SERVICE_QUERY_STATUS);
+    if (S) CloseServiceHandle(S);
+    else Missing = GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST;
+    CloseServiceHandle(Scm);
+    return Missing;
+}
+
+/* the ports of the first rule of ours OurRules found */
+static WCHAR g_rule_local[40], g_rule_remote[40];
+
+/* how many firewall rules of ours (NitroAppx ...) exist; -1: the firewall could not be read */
+static LONG OurRules(void)
+{
+    static const GUID ClsidPolicy = { 0xE2B3C97F, 0x6AE1, 0x41AC, { 0x81, 0x7A, 0xF6, 0xF9, 0x21, 0x66, 0xD7, 0xDD } };
+    static const GUID IidPolicy = { 0x98325047, 0xC671, 0x4174, { 0x8D, 0x81, 0xDE, 0xFC, 0xD3, 0xF0, 0x31, 0x86 } };
+    static const GUID IidRule = { 0xAF230D27, 0xBABA, 0x4E42, { 0xAC, 0xED, 0xF5, 0x24, 0xF2, 0x2C, 0xFC, 0xE2 } };
+    INetFwPolicy2 *Policy = NULL;
+    INetFwRules *Rules = NULL;
+    IUnknown *Unknown = NULL;
+    IEnumVARIANT *Enum = NULL;
+    LONG Count = -1;
+    VARIANT V;
+    ULONG Got;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    g_rule_local[0] = g_rule_remote[0] = 0;
+    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return -1;
+    if (SUCCEEDED(CoCreateInstance(&ClsidPolicy, NULL, CLSCTX_INPROC_SERVER, &IidPolicy, (void **)&Policy)) &&
+        SUCCEEDED(INetFwPolicy2_get_Rules(Policy, &Rules)) && SUCCEEDED(INetFwRules_get__NewEnum(Rules, &Unknown)) && Unknown &&
+        SUCCEEDED(IUnknown_QueryInterface(Unknown, &IID_IEnumVARIANT, (void **)&Enum)))
+    {
+        Count = 0;
+        VariantInit(&V);
+        while (IEnumVARIANT_Next(Enum, 1, &V, &Got) == S_OK && Got == 1)
+        {
+            INetFwRule *Rule = NULL;
+
+            if (V_VT(&V) == VT_DISPATCH && V_DISPATCH(&V) &&
+                SUCCEEDED(IDispatch_QueryInterface(V_DISPATCH(&V), &IidRule, (void **)&Rule)) && Rule)
+            {
+                BSTR Name = NULL;
+
+                if (SUCCEEDED(INetFwRule_get_Name(Rule, &Name)) && Name && !wcsncmp(Name, L"NitroAppx ", 10))
+                {
+                    BSTR Local = NULL, Remote = NULL;
+
+                    if (++Count == 1)
+                    {
+                        if (SUCCEEDED(INetFwRule_get_LocalPorts(Rule, &Local)) && Local) { wcsncpy(g_rule_local, Local, 39); g_rule_local[39] = 0; }
+                        if (SUCCEEDED(INetFwRule_get_RemotePorts(Rule, &Remote)) && Remote) { wcsncpy(g_rule_remote, Remote, 39); g_rule_remote[39] = 0; }
+                    }
+                    SysFreeString(Local);
+                    SysFreeString(Remote);
+                }
+                SysFreeString(Name);
+                INetFwRule_Release(Rule);
+            }
+            VariantClear(&V);
+        }
+    }
+    if (Enum) IEnumVARIANT_Release(Enum);
+    if (Unknown) IUnknown_Release(Unknown);
+    if (Rules) INetFwRules_Release(Rules);
+    if (Policy) INetFwPolicy2_Release(Policy);
+    if (SUCCEEDED(hr)) CoUninitialize();
+    return Count;
+}
+
+/* the package records of the store: how many */
+static DWORD StoredPackages(void)
+{
+    HKEY Key;
+    DWORD Count = 0;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages", 0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS)
+    {
+        RegQueryInfoKeyW(Key, NULL, NULL, NULL, &Count, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        RegCloseKey(Key);
+    }
+    return Count;
+}
+
+static void CleanLie(void)
+{
+    WCHAR Left[MAX_PATH];
+    struct result Gone;
+    DWORD Tries;
+
+    for (Tries = 0; Tries < 4 && FirstRootEntry(Left, MAX_PATH); Tries++) Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Left, &Gone);
+    DropService(LIE_SVC_A);
+    DropService(LIE_SVC_B);
+}
+
+/* the package of the rows: service A (LocalService), service B (LocalSystem, with localSystemServices), one rule (TCP in 5000-5001, private) */
+static BOOL make_lie_package(const char *Mode, const struct signer *Signer, WCHAR *Path)
+{
+    static char Manifest[4096];
+    char Ext[2048];
+    BOOL Ok;
+
+    strcpy(Manifest, pk_default_manifest);
+    ReplaceOnce(Manifest, "IgnorableNamespaces=\"uap rescap\"", NS_DESKTOP6 NS_DESKTOP2 "IgnorableNamespaces=\"uap rescap desktop6 desktop2\"");
+    ReplaceOnce(Manifest, "<rescap:Capability Name=\"runFullTrust\"/>",
+                "<rescap:Capability Name=\"runFullTrust\"/><rescap:Capability Name=\"packagedServices\"/><rescap:Capability Name=\"localSystemServices\"/>");
+    strcpy(Ext, "<Extensions>"
+           "<desktop6:Extension Category=\"windows.service\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+           "<desktop6:Service Name=\"" "Orm5LieSvcA" "\" StartupType=\"manual\" StartAccount=\"localService\"/></desktop6:Extension>"
+           "<desktop6:Extension Category=\"windows.service\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+           "<desktop6:Service Name=\"" "Orm5LieSvcB" "\" StartupType=\"manual\" StartAccount=\"localSystem\"/></desktop6:Extension>"
+           "</Extensions></Application></Applications>"
+           "<Extensions><desktop2:Extension Category=\"windows.firewallRules\"><desktop2:FirewallRules Executable=\"app\\Tool.exe\">"
+           "<desktop2:Rule Direction=\"in\" IPProtocol=\"TCP\" Profile=\"private\" LocalPortMin=\"5000\" LocalPortMax=\"5001\" RemotePortMin=\"6000\" RemotePortMax=\"6001\"/>"
+           "</desktop2:FirewallRules></desktop2:Extension></Extensions>");
+    ReplaceOnce(Manifest, "</Application></Applications>", Ext);
+    g_base_manifest = Manifest;
+    g_lie_mode = Mode;
+    Ok = make_package(L"lie.msix", "CN=Appx stage test signer", NULL, NULL, 0, Signer, Path);
+    g_lie_mode = NULL;
+    g_base_manifest = NULL;
+    return Ok;
+}
+
+START_TEST(AppxLyingWorker)
+{
+    static const char *const Names[] =
+    {
+        "none (control)", "a service account LocalService to LocalSystem", "the names of the two services swapped", "the rule's ports 5000-5001 to 1-65535",
+        "the rule's direction and profile", "an extra rule", "a capability the manifest does not have", "the services and the rule dropped", "the identity's name",
+    };
+    HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
+    SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), Service = NULL;
+    struct signer Good;
+    WCHAR Path[MAX_PATH], Windows[MAX_PATH];
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, FALSE };
+    char **argv;
+    int argc = winetest_get_mainargs(&argv);
+    struct result R;
+    DWORD i, Packages;
+    char Mode[4];
+
+    if (argc < 2 || _stricmp(argv[1], "AppxLyingWorker"))
+    {
+        skip("AppxLyingWorker replaces the system's package worker: it runs only when it is named on the command line\n");
+        return;
+    }
+    pSignerSign = Mssign ? (PFN_SignerSign)GetProcAddress(Mssign, "SignerSign") : NULL;
+    if (!pSignerSign || !Manager) { skip("no mssign32 or no service manager\n"); return; }
+    if (!IsElevatedAdministrator()) { skip("an elevated administrator is needed\n"); return; }
+    Service = OpenServiceW(Manager, L"AppXSvc", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP);
+    ok(Service != NULL, "OpenService: %lu\n", GetLastError());
+    if (!Service) return;
+    GetSystemWindowsDirectoryW(Windows, MAX_PATH);
+    _snwprintf(g_worker, MAX_PATH, L"%ls%ls", Windows, WORKER_NAME);
+    _snwprintf(g_worker_kept, MAX_PATH, L"%ls%ls", Windows, WORKER_KEPT);
+    RestoreWorker();                    /* a left-over of a run that was killed */
+    atexit(RestoreWorker);
+    for (i = 0; i < sizeof(big); i++) big[i] = (BYTE)(i * 7 + (i >> 8));
+
+    GetTempPathW(MAX_PATH, g_dir);
+    _snwprintf(g_dir + wcslen(g_dir), 64, L"appxlie-%lx", GetTickCount());
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;WD)", SDDL_REVISION_1, &Sa.lpSecurityDescriptor, NULL);
+    ok(CreateDirectoryW(g_dir, &Sa), "CreateDirectory(%ls): %lu\n", g_dir, GetLastError());
+    LocalFree(Sa.lpSecurityDescriptor);
+    if (!make_signer(&Good, L"CN=Appx stage test signer", FALSE, TRUE)) { ok(0, "no certificate: %lu\n", GetLastError()); return; }
+    ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
+    CleanLie();
+    ok(RootCount() == 0 && StagingCount() == 0, "the root or the staging directory is not empty before the rows\n");
+    Packages = StoredPackages();
+    ok(Packages == 0, "%lu package records before the rows\n", Packages);
+
+    if (!SwapWorker()) { skip("appxsvc_lyingworker.exe is not next to the test, or the worker cannot be replaced: %lu\n", GetLastError()); free_signer(&Good); return; }
+    for (i = 0; i <= 8; i++)
+    {
+        sprintf(Mode, "%lu", i);
+        DropService(LIE_SVC_A);
+        DropService(LIE_SVC_B);
+        ok(make_lie_package(Mode, &Good, Path), "package\n");
+        Run(NULL, APPXSVC_OP_ADD, Path, &R);
+        if (i == 0)
+        {
+            WCHAR Image[MAX_PATH * 2], Account[100];
+            DWORD Start;
+
+            ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "mode 0: begin %lx state %lu error %lu extended %lx\n", R.begin, R.state, R.error, R.extended);
+            ok(ServiceConfig(LIE_SVC_A, Image, _countof(Image), &Start, Account, _countof(Account)) && !_wcsicmp(Account, L"NT AUTHORITY\\LocalService"), "mode 0: service A\n");
+            ok(ServiceConfig(LIE_SVC_B, Image, _countof(Image), &Start, Account, _countof(Account)) && !_wcsicmp(Account, L"LocalSystem"), "mode 0: service B\n");
+            ok(OurRules() == 1, "mode 0: %ld rules\n", OurRules());
+            ok(!wcscmp(g_rule_local, L"5000-5001") && !wcscmp(g_rule_remote, L"6000-6001"),
+               "mode 0: the rule has local ports '%ls' and remote ports '%ls', declared 5000-5001 and 6000-6001\n", g_rule_local, g_rule_remote);
+            ok(StoredPackages() == 1, "mode 0: %lu package records\n", StoredPackages());
+            CleanLie();
+        }
+        else
+        {
+            char What[120];
+
+            /* refused as an invalid package, and nothing of it is made: no staging directory, no package, no record, no service, no rule */
+            sprintf(What, "a worker that lies (%s)", Names[i]);
+            Expect(What, &R, ERROR_INSTALL_INVALID_PACKAGE, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
+            ok(ServiceMissing(LIE_SVC_A) && ServiceMissing(LIE_SVC_B), "%s: a service was made\n", What);
+            ok(OurRules() == 0, "%s: %ld firewall rules were made\n", What, OurRules());
+            ok(StoredPackages() == 0, "%s: %lu package records\n", What, StoredPackages());
+            CleanLie();
+        }
+    }
+    RestoreWorker();
+    ok(GetFileAttributesW(g_worker_kept) == INVALID_FILE_ATTRIBUTES, "the original worker was not put back\n");
+    free_signer(&Good);
 }
