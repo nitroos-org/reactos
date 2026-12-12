@@ -67,123 +67,37 @@ CreateNlsSecurityDescriptor(
 
 /**
  * @brief
- * Creates a security descriptor for the NLS object directory.
- *
- * @param[out]  SecurityDescriptor
- * @param[in]   DescriptorSize
- * Same parameters as for CreateNlsSecurityDescriptor().
+ * Asks the Base Server to make (or open) the section \NLS\NlsSectionCP<CodePage> and to give this process a handle.
  *
  * @remark
- * Everyone (World SID) is given read access to the NLS directory,
- * whereas Admins are given full access.
+ * Only the system creates names in \NLS, so no process can decide the table that later processes map for a code
+ * page. The server makes the section from the table file listed for the code page; its descriptor lets Everyone and
+ * RESTRICTED map it for reading (a token restricted to RESTRICTED alone needs that entry: every program that loads
+ * msvcrt asks for code page 20127). The handle also works for a token that may not open the name.
  */
 static NTSTATUS
-CreateNlsDirectorySecurity(
-    _Out_ PSECURITY_DESCRIPTOR SecurityDescriptor,
-    _In_ SIZE_T DescriptorSize)
+BasepNlsCreateCodePageSection(
+    _In_ UINT CodePage,
+    _Out_ PHANDLE SectionHandle)
 {
-    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
-    NTSTATUS Status;
-    PSID AdminsSid;
-    PACL Dacl;
-    BOOLEAN DaclPresent, DaclDefaulted;
+    BASE_API_MESSAGE ApiMessage;
+    PBASE_NLS_CREATE_SECTION Request = &ApiMessage.Data.NlsCreateSection;
 
-    /* Give everyone basic directory access */
-    Status = CreateNlsSecurityDescriptor(SecurityDescriptor,
-                                         DescriptorSize,
-                                         DIRECTORY_TRAVERSE | DIRECTORY_CREATE_OBJECT);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Failed to create basic NLS SD (Status 0x%08x)\n", Status);
-        return Status;
-    }
+    *SectionHandle = NULL;
+    Request->SectionHandle = NULL;
+    Request->Type = BASE_NLS_SECTION_CODEPAGE;
+    Request->LocaleId = CodePage;
+    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+                        NULL,
+                        CSR_CREATE_API_NUMBER(BASESRV_SERVERDLL_INDEX, BasepNlsCreateSection),
+                        sizeof(*Request));
+    if (!NT_SUCCESS(ApiMessage.Status))
+        return ApiMessage.Status;
+    if (Request->SectionHandle == NULL)
+        return STATUS_UNSUCCESSFUL;
 
-    /* Create the Admins SID */
-    // NOTE: Win <= 2k3 uses SYSTEM instead (SECURITY_LOCAL_SYSTEM_RID with one SubAuthority)
-    Status = RtlAllocateAndInitializeSid(&NtAuthority,
-                                         2,
-                                         SECURITY_BUILTIN_DOMAIN_RID,
-                                         DOMAIN_ALIAS_RID_ADMINS,
-                                         0, 0, 0, 0, 0, 0,
-                                         &AdminsSid);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Failed to create Admins SID (Status 0x%08x)\n", Status);
-        goto Quit;
-    }
-
-    /* Retrieve the DACL from the descriptor */
-    Status = RtlGetDaclSecurityDescriptor(SecurityDescriptor,
-                                          &DaclPresent,
-                                          &Dacl,
-                                          &DaclDefaulted);
-    if (!NT_SUCCESS(Status) || !DaclPresent || !Dacl)
-    {
-        DPRINT1("Failed to get DACL from descriptor (Status 0x%08x)\n", Status);
-        goto Quit;
-    }
-
-    /* Add an allowed access ACE to the Admins SID with full access.
-     * The function verifies the DACL is large enough to accommodate it. */
-    Status = RtlAddAccessAllowedAce(Dacl,
-                                    ACL_REVISION,
-                                    DIRECTORY_ALL_ACCESS,
-                                    AdminsSid);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Failed to add allowed access ACE for Admins SID (Status 0x%08x)\n", Status);
-        goto Quit;
-    }
-
-Quit:
-    RtlFreeSid(AdminsSid);
-    return Status;
-}
-
-/**
- * @brief
- * Creates a security descriptor for a code page section: Everyone and RESTRICTED may map it for reading.
- *
- * @remark
- * A token with restricting SIDs passes an access check only when its restricting SIDs are granted the access as
- * well. A process whose token is restricted to RESTRICTED (S-1-5-12) alone could then neither open the section nor
- * read the table file, and every program that loads msvcrt fails (its C locale needs code page 20127). On Windows
- * the kernel maps the code page tables for every process, so any token gets them; the RESTRICTED entry gives such a
- * token the same read-only tables, and nothing else (the KnownDlls sections carry such an entry on both systems).
- */
-static NTSTATUS
-CreateNlsCodePageSectionSecurity(
-    _Out_ PSECURITY_DESCRIPTOR SecurityDescriptor,
-    _In_ SIZE_T DescriptorSize)
-{
-    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
-    NTSTATUS Status;
-    PSID RestrictedSid;
-    PACL Dacl;
-    BOOLEAN DaclPresent, DaclDefaulted;
-
-    Status = CreateNlsSecurityDescriptor(SecurityDescriptor, DescriptorSize, SECTION_MAP_READ);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    Status = RtlAllocateAndInitializeSid(&NtAuthority,
-                                         1,
-                                         SECURITY_RESTRICTED_CODE_RID,
-                                         0, 0, 0, 0, 0, 0, 0,
-                                         &RestrictedSid);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    Status = RtlGetDaclSecurityDescriptor(SecurityDescriptor, &DaclPresent, &Dacl, &DaclDefaulted);
-    if (NT_SUCCESS(Status) && (!DaclPresent || !Dacl))
-        Status = STATUS_INVALID_SECURITY_DESCR;
-
-    /* The function verifies the DACL is large enough to accommodate it */
-    if (NT_SUCCESS(Status))
-        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, SECTION_MAP_READ, RestrictedSid);
-
-    RtlFreeSid(RestrictedSid);
-    return Status;
+    *SectionHandle = Request->SectionHandle;
+    return STATUS_SUCCESS;
 }
 
 /**
@@ -196,45 +110,10 @@ BOOL
 FASTCALL
 NlsInit(VOID)
 {
-    NTSTATUS Status;
-    UNICODE_STRING DirName;
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    HANDLE Handle;
-    UCHAR SecurityDescriptor[NLS_SECTION_SECURITY_DESCRIPTOR_SIZE +
-                             NLS_SIZEOF_ACE_AND_SIDS(2)];
-
     InitializeListHead(&CodePageListHead);
     RtlInitializeCriticalSection(&CodePageListLock);
 
-    /*
-     * FIXME: Eventually this should be done only for the NLS Server
-     * process, but since we don't have anything like that (yet?) we
-     * always try to create the "\NLS" directory here.
-     */
-    RtlInitUnicodeString(&DirName, L"\\NLS");
-
-    /* Create a security descriptor for the NLS directory */
-    Status = CreateNlsDirectorySecurity(&SecurityDescriptor,
-                                        sizeof(SecurityDescriptor));
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Failed to create NLS directory security (Status 0x%08x)\n", Status);
-        return FALSE;
-    }
-
-    InitializeObjectAttributes(&ObjectAttributes,
-                               &DirName,
-                               OBJ_CASE_INSENSITIVE | OBJ_PERMANENT,
-                               NULL,
-                               &SecurityDescriptor);
-
-    Status = NtCreateDirectoryObject(&Handle,
-                                     DIRECTORY_TRAVERSE | DIRECTORY_CREATE_OBJECT,
-                                     &ObjectAttributes);
-    if (NT_SUCCESS(Status))
-    {
-        NtClose(Handle);
-    }
+    /* The "\NLS" directory and the code page sections in it are made by the Base Server (basesrv) */
 
     /* Setup ANSI code page. */
     AnsiCodePage.SectionHandle = NULL;
@@ -343,11 +222,6 @@ IntGetCodePageEntry(UINT CodePage)
     HANDLE SectionHandle = INVALID_HANDLE_VALUE, FileHandle;
     PBYTE SectionMapping;
     OBJECT_ATTRIBUTES ObjectAttributes;
-    union
-    {
-        SECURITY_DESCRIPTOR AlignedSd;
-        UCHAR Buffer[NLS_SECTION_SECURITY_DESCRIPTOR_SIZE + NLS_SIZEOF_ACE_AND_SIDS(1)];
-    } SecurityDescriptor;
     ANSI_STRING AnsiName;
     UNICODE_STRING UnicodeName;
     WCHAR FileName[MAX_PATH + 1];
@@ -424,29 +298,11 @@ IntGetCodePageEntry(UINT CodePage)
     RtlInitAnsiString(&AnsiName, SectionName);
     RtlAnsiStringToUnicodeString(&UnicodeName, &AnsiName, TRUE);
 
-    /*
-     * FIXME: IntGetCodePageEntry should not create any security
-     * descriptor here but instead this responsibility should be
-     * assigned to Base Server API (aka basesrv.dll). That is,
-     * kernel32 must instruct basesrv.dll on creating NLS section
-     * names that do not exist through API message communication.
-     * However since we do not do that, let the kernel32 do the job
-     * by assigning security to NLS section names for the time being...
-     */
-    Status = CreateNlsCodePageSectionSecurity(&SecurityDescriptor,
-                                              sizeof(SecurityDescriptor));
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("CreateNlsCodePageSectionSecurity FAILED! (Status 0x%08x)\n", Status);
-        RtlLeaveCriticalSection(&CodePageListLock);
-        return NULL;
-    }
-
     InitializeObjectAttributes(&ObjectAttributes,
                                &UnicodeName,
                                OBJ_CASE_INSENSITIVE,
                                NULL,
-                               &SecurityDescriptor);
+                               NULL);
 
     /* Try to open the section first */
     Status = NtOpenSection(&SectionHandle,
@@ -461,12 +317,23 @@ IntGetCodePageEntry(UINT CodePage)
      */
     PrivateSection = (Status == STATUS_ACCESS_DENIED);
 
-    /* If the section doesn't exist, try to create it. */
-    if (PrivateSection ||
-        Status == STATUS_UNSUCCESSFUL ||
+    /* If the section doesn't exist, the Base Server makes it (processes cannot create names in \NLS) */
+    if (Status == STATUS_UNSUCCESSFUL ||
         Status == STATUS_OBJECT_NAME_NOT_FOUND ||
         Status == STATUS_OBJECT_PATH_NOT_FOUND)
     {
+        Status = BasepNlsCreateCodePageSection(CodePage, &SectionHandle);
+        if (!NT_SUCCESS(Status))
+        {
+            /* The server did not make it: the table file, if this process may read it, as a section of its own */
+            DPRINT("The Base Server did not make the section of code page %u (Status 0x%08lx)\n", CodePage, Status);
+            PrivateSection = TRUE;
+        }
+    }
+
+    if (PrivateSection)
+    {
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
         FileNamePos = GetSystemDirectoryW(FileName, MAX_PATH);
         if (GetCPFileNameFromRegistry(CodePage,
                                       FileName + FileNamePos + 1,
@@ -481,36 +348,17 @@ IntGetCodePageEntry(UINT CodePage)
                                      OPEN_EXISTING,
                                      0,
                                      NULL);
-
-            if (PrivateSection && FileHandle == INVALID_HANDLE_VALUE)
-            {
-                Status = STATUS_OBJECT_NAME_NOT_FOUND;
-            }
-            else
+            if (FileHandle != INVALID_HANDLE_VALUE)
             {
                 Status = NtCreateSection(&SectionHandle,
                                          SECTION_MAP_READ,
-                                         PrivateSection ? NULL : &ObjectAttributes,
+                                         NULL,
                                          NULL,
                                          PAGE_READONLY,
                                          SEC_COMMIT,
                                          FileHandle);
                 /* The section keeps the file open */
-                if (PrivateSection)
-                    NtClose(FileHandle);
-            }
-
-            /* HACK: Check if another process was faster
-             * and already created this section. See bug 3626 for details */
-            if (!PrivateSection && Status == STATUS_OBJECT_NAME_COLLISION)
-            {
-                /* Close the file then */
                 NtClose(FileHandle);
-
-                /* And open the section */
-                Status = NtOpenSection(&SectionHandle,
-                                       SECTION_MAP_READ,
-                                       &ObjectAttributes);
             }
         }
     }
