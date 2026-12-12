@@ -213,6 +213,24 @@ START_TEST(OpenValidation)
     Type.DeviceId = VIRTUAL_STORAGE_TYPE_DEVICE_ISO;
     Type.VendorId = VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT;
 
+    /* CreateVirtualDisk is exported and says "not supported" (no virtual disk provider of a hypervisor platform here); NULL pointers are invalid */
+    {
+        CREATE_VIRTUAL_DISK_PARAMETERS Create;
+        HANDLE Made = NULL;
+        VIRTUAL_STORAGE_TYPE Vhdx = { VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT };
+
+        ZeroMemory(&Create, sizeof(Create));
+        Create.Version = CREATE_VIRTUAL_DISK_VERSION_1;
+        Create.Version1.MaximumSize = 64 * 1024 * 1024;
+        Error = CreateVirtualDisk(&Vhdx, L"x.vhdx", 0, NULL, CREATE_VIRTUAL_DISK_FLAG_NONE, 0, &Create, NULL, &Made);
+        ok_dec(Error, ERROR_NOT_SUPPORTED);
+        ok(Made == INVALID_HANDLE_VALUE, "the handle is %p\n", Made);
+        Error = CreateVirtualDisk(NULL, L"x.vhdx", 0, NULL, CREATE_VIRTUAL_DISK_FLAG_NONE, 0, &Create, NULL, &Made);
+        ok_dec(Error, ERROR_INVALID_PARAMETER);
+        Error = CreateVirtualDisk(&Vhdx, L"x.vhdx", 0, NULL, CREATE_VIRTUAL_DISK_FLAG_NONE, 0, &Create, NULL, NULL);
+        ok_dec(Error, ERROR_INVALID_PARAMETER);
+    }
+
     /* NULL pointers and bad masks, flags and versions: ERROR_INVALID_PARAMETER (documented) */
     Error = OpenVirtualDisk(NULL, L"x.iso", VIRTUAL_DISK_ACCESS_ATTACH_RO, 0, NULL, &Disk);
     ok_dec(Error, ERROR_INVALID_PARAMETER);
