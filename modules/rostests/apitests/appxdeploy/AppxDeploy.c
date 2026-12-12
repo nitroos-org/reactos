@@ -230,6 +230,7 @@ static void cleanup(void)
 
 static struct appxrec_application g_app;
 static struct appxrec_extension g_ext[8];
+static DWORD g_svc_flags;                        /* the StartupType and account flags of the service a row adds (0: manual, LocalService) */
 static struct appxrec_extension g_more[4];     /* extensions a row adds (services, rules, tasks) */
 static DWORD g_more_n;
 static BYTE *g_exe;                              /* a real image for app.exe (NULL: ten zero bytes) */
@@ -2353,7 +2354,7 @@ static void set_extras(BOOL service, BOOL rule, BOOL task)
         g_more[g_more_n].category = (WCHAR *)L"";
         g_more[g_more_n].name = (WCHAR *)X_SVC;
         g_more[g_more_n].value = (WCHAR *)L"app.exe";
-        g_more[g_more_n].flags = 0x20 | 0x200;          /* manual, LocalService */
+        g_more[g_more_n].flags = g_svc_flags ? g_svc_flags : (0x20 | 0x200);     /* default: manual, LocalService */
         g_more_n++;
     }
     if (rule)
@@ -2625,6 +2626,21 @@ static void test_extras(void)
 
 /* ---- D5: a package service with a real image reaches RUNNING; a real second standard account ---- */
 
+/* The mode file of the test service image (svctest.c). The image runs as LocalService: the file is made readable by everyone, or the
+ * image never sees its mode and every mode row passes for the wrong reason. */
+static HANDLE create_mode_file(void)
+{
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+    HANDLE file;
+
+    DeleteFileW(L"C:\\Windows\\Temp\\orm5svc.mode");
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;WD)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL))
+        sa.lpSecurityDescriptor = NULL;
+    file = CreateFileW(L"C:\\Windows\\Temp\\orm5svc.mode", GENERIC_WRITE, 0, &sa, CREATE_ALWAYS, 0, NULL);
+    LocalFree(sa.lpSecurityDescriptor);
+    return file;
+}
+
 static BOOL load_service_image(void)
 {
     WCHAR path[MAX_PATH], *slash;
@@ -2689,6 +2705,203 @@ static void test_service_runs(void)
     ok(extras_gone(g_afull), "D5: the service stayed after the removal\n");
     HeapFree(GetProcessHeap(), 0, g_exe);
     g_exe = NULL;
+    g_more_n = 0;
+    g_manifest[0] = 0;
+    g_run_admin = FALSE;
+}
+
+static DWORD service_state_named(const WCHAR *name)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), svc;
+    SERVICE_STATUS st;
+    DWORD state = 0;
+
+    if (!scm) return 0;
+    if ((svc = OpenServiceW(scm, name, SERVICE_QUERY_STATUS)))
+    {
+        if (QueryServiceStatus(svc, &st)) state = st.dwCurrentState;
+        CloseServiceHandle(svc);
+    }
+    CloseServiceHandle(scm);
+    return state;
+}
+
+static void stop_service_named(const WCHAR *name)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), svc;
+    SERVICE_STATUS st;
+    DWORD i;
+
+    if (!scm) return;
+    if ((svc = OpenServiceW(scm, name, SERVICE_STOP | SERVICE_QUERY_STATUS)))
+    {
+        ControlService(svc, SERVICE_CONTROL_STOP, &st);
+        for (i = 0; i < 40 && QueryServiceStatus(svc, &st) && st.dwCurrentState != SERVICE_STOPPED; i++) Sleep(500);
+        CloseServiceHandle(svc);
+    }
+    CloseServiceHandle(scm);
+}
+
+/* D6: a service with StartupType auto is created AUTO_START and is running after the registration of the caller (rows A3); a manual
+ * one is created DEMAND_START and is not started; D7: the same for the registration that Provision makes for the caller */
+static void test_service_autostart(void)
+{
+    DWORD error, terr, i, state = 0, start = 0;
+    WCHAR path[600], account[100];
+    GUID op;
+
+    if (!load_service_image()) { skip("D6: appxdeploy_svctest.exe is not next to the test\n"); return; }
+    g_run_admin = TRUE;
+
+    reset_world();
+    delete_service_named(X_SVC);
+    g_svc_flags = 0x10 | 0x200;                                     /* auto, LocalService */
+    set_extras(TRUE, FALSE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && service_exists_named(X_SVC), "D6: add %lu (table %lu)\n", error, terr);
+    ok(service_config(X_SVC, path, _countof(path), &start, account, _countof(account)) && start == SERVICE_AUTO_START, "D6: start type %lu\n", start);
+    for (i = 0; i < 40; i++)
+    {
+        if ((state = service_state_named(X_SVC)) == SERVICE_RUNNING) break;
+        Sleep(500);
+    }
+    ok(state == SERVICE_RUNNING, "D6: the auto-start service is not running after the add (state %lu)\n", state);
+    stop_service_named(X_SVC);
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    ok(extras_gone(g_afull), "D6: the service stayed after the removal\n");
+
+    /* a manual service is not started by the registration */
+    reset_world();
+    g_svc_flags = 0x20 | 0x200;
+    set_extras(TRUE, FALSE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS, "D6: add of a manual service %lu\n", error);
+    ok(service_config(X_SVC, path, _countof(path), &start, account, _countof(account)) && start == SERVICE_DEMAND_START, "D6: manual start type %lu\n", start);
+    Sleep(1500);
+    ok(service_state_named(X_SVC) == SERVICE_STOPPED, "D6: a manual service was started (state %lu)\n", service_state_named(X_SVC));
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    ok(extras_gone(g_afull), "D6: the manual service stayed after the removal\n");
+
+    /* D7: Stage, then Provision: the caller's registration starts the auto-start service */
+    reset_world();
+    g_svc_flags = 0x10 | 0x200;
+    set_extras(TRUE, FALSE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_STAGE, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS, "D7: stage %lu (table %lu)\n", error, terr);
+    ok(service_state_named(X_SVC) == SERVICE_STOPPED, "D7: the service runs after a stage (state %lu)\n", service_state_named(X_SVC));
+    op = next_guid();
+    error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, g_afamily, &g_target);
+    ok(error == ERROR_SUCCESS, "D7: provision %lu\n", error);
+    for (i = 0, state = 0; i < 40; i++)
+    {
+        if ((state = service_state_named(X_SVC)) == SERVICE_RUNNING) break;
+        Sleep(500);
+    }
+    ok(state == SERVICE_RUNNING, "D7: the auto-start service is not running after the provision (state %lu)\n", state);
+    stop_service_named(X_SVC);
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+    ok(extras_gone(g_afull), "D7: the service stayed after the removal\n");
+
+    /* D8: a service that hangs in its start (8 s in START_PENDING): the add completes at once, the operation is not held;
+     * a service that exits at once: the add completes and nothing is left unfinished */
+    {
+        static const char hang = 'h', quick = 'x';
+        DWORD t0, elapsed;
+        HANDLE file;
+
+        file = create_mode_file();
+        if (file != INVALID_HANDLE_VALUE)
+        {
+            DWORD put;
+
+            WriteFile(file, &hang, 1, &put, NULL);
+            CloseHandle(file);
+            reset_world();
+            g_svc_flags = 0x10 | 0x200;
+            set_extras(TRUE, FALSE, FALSE);
+            make_add_package(1, L"Orm5.DeployTest");
+            t0 = GetTickCount();
+            error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+            elapsed = GetTickCount() - t0;
+            ok(error == ERROR_SUCCESS, "D8: add with a hanging service %lu (table %lu)\n", error, terr);
+            ok(elapsed < 5000, "D8: the add was held %lu ms by the hanging start\n", elapsed);
+            ok(user_state(g_sid, g_afull) != 0, "D8: the caller is not registered after the add\n");
+            for (i = 0, state = 0; i < 40; i++)
+            {
+                if ((state = service_state_named(X_SVC)) == SERVICE_RUNNING) break;
+                Sleep(500);
+            }
+            ok(state == SERVICE_RUNNING, "D8: the service never came to running (state %lu)\n", state);
+            stop_service_named(X_SVC);
+            op = next_guid();
+            rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+            ok(extras_gone(g_afull), "D8: the service stayed after the removal\n");
+
+            file = create_mode_file();
+            if (file != INVALID_HANDLE_VALUE)
+            {
+                WriteFile(file, &quick, 1, &put, NULL);
+                CloseHandle(file);
+                reset_world();
+                g_svc_flags = 0x10 | 0x200;
+                set_extras(TRUE, FALSE, FALSE);
+                make_add_package(1, L"Orm5.DeployTest");
+                error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+                ok(error == ERROR_SUCCESS, "D8: add with a service that exits at once %lu (table %lu)\n", error, terr);
+                ok(user_state(g_sid, g_afull) != 0, "D8: the caller is not registered after the add (exit)\n");
+                Sleep(1500);
+                op = next_guid();
+                rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+                ok(extras_gone(g_afull), "D8: the quick service stayed after the removal\n");
+            }
+            /* L1: an image that never connects to the service controller (35 s in main before the dispatcher): the add completes at once,
+             * and the next operation is not held by the start that times out (30 s). On code that starts the service inside the operation the
+             * add takes 30 s (the service manager waits for the connection) and this row fails. */
+            {
+                static const char never = 'n';
+                DWORD t_add;
+
+                file = create_mode_file();
+                if (file != INVALID_HANDLE_VALUE)
+                {
+                    WriteFile(file, &never, 1, &put, NULL);
+                    CloseHandle(file);
+                    reset_world();
+                    g_svc_flags = 0x10 | 0x200;
+                    set_extras(TRUE, FALSE, FALSE);
+                    make_add_package(1, L"Orm5.DeployTest");
+                    t0 = t_add = GetTickCount();
+                    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+                    elapsed = GetTickCount() - t0;
+                    ok(error == ERROR_SUCCESS, "L1: add with an image that never connects %lu (table %lu)\n", error, terr);
+                    trace("L1: add took %lu ms, service state %lu\n", elapsed, service_state_named(X_SVC));
+                    ok(elapsed < 5000, "L1: the add was held %lu ms by the start\n", elapsed);
+                    ok(user_state(g_sid, g_afull) != 0, "L1: the caller is not registered after the add\n");
+                    op = next_guid();
+                    t0 = GetTickCount();
+                    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+                    elapsed = GetTickCount() - t0;
+                    trace("L1: removal took %lu ms, service state %lu\n", elapsed, service_state_named(X_SVC));
+                    ok(elapsed < 10000, "L1: the next operation waited %lu ms for the start\n", elapsed);
+                    /* the start (30 s) and the image (35 s) go on after the removal: the service entry and the package folder are gone when they
+                     * have ended, and the next rows wait for that */
+                    while (GetTickCount() - t_add < 40000) Sleep(500);
+                    ok(extras_gone(g_afull), "L1: the service stayed after the removal\n");
+                }
+            }
+            DeleteFileW(L"C:\\Windows\\Temp\\orm5svc.mode");
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, g_exe);
+    g_exe = NULL;
+    g_svc_flags = 0;
     g_more_n = 0;
     g_manifest[0] = 0;
     g_run_admin = FALSE;
@@ -2899,6 +3112,7 @@ START_TEST(AppxDeploy)
     test_find();
     test_extras();
     test_service_runs();
+    test_service_autostart();
     test_real_account();
     test_extras_crashes();
     cleanup();

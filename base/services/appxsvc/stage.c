@@ -45,6 +45,7 @@ BOOL WINAPI LogonUserExExW(LPWSTR, LPWSTR, LPWSTR, DWORD, DWORD, PTOKEN_GROUPS, 
 #define HR_GENERIC_REFUSAL          ((DWORD)0x80073D19)
 #define HR_E_ACCESSDENIED           ((DWORD)0x80070005)
 #define HR_MIN_VERSION              ((DWORD)0x80080204)
+#define HR_UNLISTED_PART            ((DWORD)0x80080205)
 #define HR_BLOCK_HASH               ((DWORD)0x80080207)
 
 #define MIN_FLOOR                   ((ULONGLONG)2 * 1024 * 1024 * 1024)
@@ -828,6 +829,8 @@ static DWORD worker_refusal(const struct appx_caller *caller, DWORD code)
     case APPXPKG_E_MANIFEST_ARCHITECTURE: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE));
     case APPXPKG_E_MANIFEST_MIN_VERSION: return HR_MIN_VERSION;
     case APPXPKG_E_MANIFEST_PUBLISHER_KEY: return refusal(caller, HR_MIN_VERSION);     /* 0x80080204 (invalid manifest), measured elevated */
+    /* a zip entry with a content type that the block map does not list (rows A1: 0x80080205 for AddPackage and StagePackage) */
+    case APPXPKG_E_TABLE_NO_FILE: return refusal(caller, HR_UNLISTED_PART);
     case APPXPKG_E_MANIFEST_DEPENDENCY:
     case APPXPKG_E_MANIFEST_FRAMEWORK: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_RESOLVE_DEPENDENCY_FAILED));
     default: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));

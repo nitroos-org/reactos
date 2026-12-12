@@ -271,7 +271,8 @@ static DWORD install_services(const struct appx_env *env, const WCHAR *full_name
 
         if (!split_service(p, &name, &flags, &path)) { error = ERROR_INVALID_DATA; break; }
         if (!regular_file(path)) { error = ERROR_INVALID_DATA; break; }
-        start = (flags & APPXPKG_SVC_START_DISABLED) ? SERVICE_DISABLED : SERVICE_DEMAND_START;
+        /* the manifest's StartupType (rows A3: the packaged service of the measured package is AUTO_START) */
+        start = (flags & APPXPKG_SVC_START_DISABLED) ? SERVICE_DISABLED : (flags & APPXPKG_SVC_START_AUTO) ? SERVICE_AUTO_START : SERVICE_DEMAND_START;
         account = (flags & APPXPKG_SVC_LOCAL_SERVICE) ? L"NT AUTHORITY\\LocalService" :
                   (flags & APPXPKG_SVC_NETWORK_SERVICE) ? L"NT AUTHORITY\\NetworkService" : NULL;
         if (services_key_exists(name)) { error = ERROR_SERVICE_EXISTS; break; }      /* even if the manager does not list it */
@@ -289,6 +290,50 @@ static DWORD install_services(const struct appx_env *env, const WCHAR *full_name
     CloseServiceHandle(scm);
     HeapFree(GetProcessHeap(), 0, multi);
     return error;
+}
+
+static DWORD WINAPI extras_start_thread(void *param)
+{
+    WCHAR *multi = param, *p, *next;
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+
+    for (p = multi, next = p + wcslen(p) + 1; scm && *p; p = next, next = p + wcslen(p) + 1)
+    {
+        WCHAR *name, *path;
+        DWORD flags, need = 0;
+        QUERY_SERVICE_CONFIGW *cfg;
+        SC_HANDLE s;
+        BOOL ours;
+
+        if (!split_service(p, &name, &flags, &path) || !(flags & APPXPKG_SVC_START_AUTO)) continue;
+        if (!(s = OpenServiceW(scm, name, SERVICE_QUERY_CONFIG | SERVICE_START))) continue;
+        QueryServiceConfigW(s, NULL, 0, &need);
+        cfg = need ? HeapAlloc(GetProcessHeap(), 0, need) : NULL;
+        ours = cfg && QueryServiceConfigW(s, cfg, need, &need) && cfg->lpBinaryPathName && !_wcsicmp(cfg->lpBinaryPathName, path) &&
+               cfg->dwStartType == SERVICE_AUTO_START;
+        HeapFree(GetProcessHeap(), 0, cfg);
+        if (ours) StartServiceW(s, 0, NULL);
+        CloseServiceHandle(s);
+    }
+    if (scm) CloseServiceHandle(scm);
+    HeapFree(GetProcessHeap(), 0, multi);
+    return 0;
+}
+
+/* After a registration (and after the operation's journal end): the services of the package that start automatically are started (rows
+ * A3: the measured package's AUTO_START service goes STOPPED to RUNNING within a second of the registration, with the installer still
+ * running, and nothing in the installer's log starts it). Only a service of our own record whose image path is the recorded one. The
+ * start runs on a thread of its own: a service that hangs in its start never holds the operation or the queue; a failure to start is
+ * not a failure of the deployment (the service manager starts it at the next boot anyway). */
+void appx_extras_start(const struct appx_env *env, const WCHAR *full_name)
+{
+    WCHAR *multi;
+    HANDLE thread;
+
+    if (!appx_valid_name(full_name) || !(multi = read_multi(env, full_name, L"Services"))) return;
+    thread = CreateThread(NULL, 0, extras_start_thread, multi, 0, NULL);
+    if (thread) CloseHandle(thread);
+    else HeapFree(GetProcessHeap(), 0, multi);
 }
 
 static DWORD remove_services(const struct appx_env *env, const WCHAR *full_name)
