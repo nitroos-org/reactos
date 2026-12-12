@@ -310,10 +310,11 @@ DWORD appx_add_finish(struct appx_add *a, DWORD reader_result)
         if (error) goto fail;
         error = appx_hook(&a->env, "add-registered");
         if (error) return add_crashed(a, error);
-        appx_extras_start(&a->env, a->full);
     }
     a->finished = TRUE;
     appx_journal_end(a->env.store, &a->op);
+    /* after the journal end: the start of a service never holds an unfinished operation */
+    if (a->input.kind == APPXSVC_OP_ADD) appx_extras_start(&a->env, a->full);
     free_add(a);
     return ERROR_SUCCESS;
 

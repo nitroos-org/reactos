@@ -583,6 +583,11 @@ static void test_table(void)
     ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("noext", NULL));            /* an Override for the part name */
     ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("noext2", NULL));                        /* no Default, no Override */
     ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("AppxMetadataX/b.txt", NULL));
+    /* an escaped name decodes before the rules: A%2EOLD is A.OLD, unlisted beside the listed a.old (names are compared as they are) */
+    ROW(APPXPKG_OK, P("a.old", "a.old"), P("A%2EOLD", NULL));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.old", "a.old"), P("A%2ETXT", NULL));
+    /* a dot segment below AppxMetadata/ is a path error, not an ignored entry */
+    ROW(APPXPKG_E_PATH_DOT_SEGMENT, P("a.txt", "a.txt"), P("AppxMetadata/../x", NULL));
     ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("x[Content_Types].txt", NULL));
     /* a "*" default does not give a type; the old unlisted entry is refused again when a Default names its extension */
     g_types = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"old\" ContentType=\"x\"/></Types>";

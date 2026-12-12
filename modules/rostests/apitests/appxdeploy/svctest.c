@@ -36,6 +36,35 @@ static void WINAPI service_main(DWORD argc, LPWSTR *argv)
     g_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     g_handle = RegisterServiceCtrlHandlerExW(L"", handler, NULL);
     if (!g_handle) return;
+    {
+        /* a test mode in a file the test writes: 'h' = hangs in its start (START_PENDING for 8 s), 'x' = runs and exits at once */
+        char mode = 0;
+        DWORD got;
+        HANDLE file = CreateFileW(L"C:\\Windows\\Temp\\orm5svc.mode", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+
+        if (file != INVALID_HANDLE_VALUE)
+        {
+            if (!ReadFile(file, &mode, 1, &got, NULL) || !got) mode = 0;
+            CloseHandle(file);
+        }
+        if (mode == 'h')
+        {
+            SERVICE_STATUS st;
+
+            ZeroMemory(&st, sizeof(st));
+            st.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+            st.dwCurrentState = SERVICE_START_PENDING;
+            st.dwWaitHint = 20000;
+            SetServiceStatus(g_handle, &st);
+            Sleep(8000);
+        }
+        else if (mode == 'x')
+        {
+            set_status(SERVICE_RUNNING, SERVICE_ACCEPT_STOP);
+            set_status(SERVICE_STOPPED, 0);
+            return;
+        }
+    }
     set_status(SERVICE_RUNNING, SERVICE_ACCEPT_STOP);
     WaitForSingleObject(g_stop, 120000);
     set_status(SERVICE_STOPPED, 0);

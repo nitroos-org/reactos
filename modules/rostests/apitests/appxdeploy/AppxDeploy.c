@@ -2793,6 +2793,62 @@ static void test_service_autostart(void)
     rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
     ok(extras_gone(g_afull), "D7: the service stayed after the removal\n");
 
+    /* D8: a service that hangs in its start (8 s in START_PENDING): the add completes at once, the operation is not held;
+     * a service that exits at once: the add completes and nothing is left unfinished */
+    {
+        static const char hang = 'h', quick = 'x';
+        DWORD t0, elapsed;
+        HANDLE file;
+
+        file = CreateFileW(L"C:\\Windows\\Temp\\orm5svc.mode", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        if (file != INVALID_HANDLE_VALUE)
+        {
+            DWORD put;
+
+            WriteFile(file, &hang, 1, &put, NULL);
+            CloseHandle(file);
+            reset_world();
+            g_svc_flags = 0x10 | 0x200;
+            set_extras(TRUE, FALSE, FALSE);
+            make_add_package(1, L"Orm5.DeployTest");
+            t0 = GetTickCount();
+            error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+            elapsed = GetTickCount() - t0;
+            ok(error == ERROR_SUCCESS, "D8: add with a hanging service %lu (table %lu)\n", error, terr);
+            ok(elapsed < 5000, "D8: the add was held %lu ms by the hanging start\n", elapsed);
+            ok(user_state(g_sid, g_afull) != 0, "D8: the caller is not registered after the add\n");
+            for (i = 0, state = 0; i < 40; i++)
+            {
+                if ((state = service_state_named(X_SVC)) == SERVICE_RUNNING) break;
+                Sleep(500);
+            }
+            ok(state == SERVICE_RUNNING, "D8: the service never came to running (state %lu)\n", state);
+            stop_service_named(X_SVC);
+            op = next_guid();
+            rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+            ok(extras_gone(g_afull), "D8: the service stayed after the removal\n");
+
+            file = CreateFileW(L"C:\\Windows\\Temp\\orm5svc.mode", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            if (file != INVALID_HANDLE_VALUE)
+            {
+                WriteFile(file, &quick, 1, &put, NULL);
+                CloseHandle(file);
+                reset_world();
+                g_svc_flags = 0x10 | 0x200;
+                set_extras(TRUE, FALSE, FALSE);
+                make_add_package(1, L"Orm5.DeployTest");
+                error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+                ok(error == ERROR_SUCCESS, "D8: add with a service that exits at once %lu (table %lu)\n", error, terr);
+                ok(user_state(g_sid, g_afull) != 0, "D8: the caller is not registered after the add (exit)\n");
+                Sleep(1500);
+                op = next_guid();
+                rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+                ok(extras_gone(g_afull), "D8: the quick service stayed after the removal\n");
+            }
+            DeleteFileW(L"C:\\Windows\\Temp\\orm5svc.mode");
+        }
+    }
+
     HeapFree(GetProcessHeap(), 0, g_exe);
     g_exe = NULL;
     g_svc_flags = 0;

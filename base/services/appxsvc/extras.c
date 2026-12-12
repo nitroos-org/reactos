@@ -292,17 +292,11 @@ static DWORD install_services(const struct appx_env *env, const WCHAR *full_name
     return error;
 }
 
-/* After a registration: the services of the package that start automatically are started (rows A3: the measured package's AUTO_START
- * service goes STOPPED to RUNNING within a second of the registration, with the installer still running, and nothing in the installer's
- * log starts it). Only a service of our own record whose image path is the recorded one; a failure to start is not a failure of the
- * deployment (the service manager starts it at the next boot anyway). */
-void appx_extras_start(const struct appx_env *env, const WCHAR *full_name)
+static DWORD WINAPI extras_start_thread(void *param)
 {
-    WCHAR *multi, *p, *next;
-    SC_HANDLE scm;
+    WCHAR *multi = param, *p, *next;
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
 
-    if (!appx_valid_name(full_name) || !(multi = read_multi(env, full_name, L"Services"))) return;
-    scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
     for (p = multi, next = p + wcslen(p) + 1; scm && *p; p = next, next = p + wcslen(p) + 1)
     {
         WCHAR *name, *path;
@@ -323,6 +317,23 @@ void appx_extras_start(const struct appx_env *env, const WCHAR *full_name)
     }
     if (scm) CloseServiceHandle(scm);
     HeapFree(GetProcessHeap(), 0, multi);
+    return 0;
+}
+
+/* After a registration (and after the operation's journal end): the services of the package that start automatically are started (rows
+ * A3: the measured package's AUTO_START service goes STOPPED to RUNNING within a second of the registration, with the installer still
+ * running, and nothing in the installer's log starts it). Only a service of our own record whose image path is the recorded one. The
+ * start runs on a thread of its own: a service that hangs in its start never holds the operation or the queue; a failure to start is
+ * not a failure of the deployment (the service manager starts it at the next boot anyway). */
+void appx_extras_start(const struct appx_env *env, const WCHAR *full_name)
+{
+    WCHAR *multi;
+    HANDLE thread;
+
+    if (!appx_valid_name(full_name) || !(multi = read_multi(env, full_name, L"Services"))) return;
+    thread = CreateThread(NULL, 0, extras_start_thread, multi, 0, NULL);
+    if (thread) CloseHandle(thread);
+    else HeapFree(GetProcessHeap(), 0, multi);
 }
 
 static DWORD remove_services(const struct appx_env *env, const WCHAR *full_name)
