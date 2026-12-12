@@ -758,7 +758,9 @@ static HRESULT STDMETHODCALLTYPE pm_FindPackagesByNamePublisher(object *iface, H
         return E_POINTER;
     if (is_empty(name) || is_empty(publisher))
         return E_INVALIDARG;
-    return find_packages(APPXSVC_FIND_USER, NULL, NULL, WindowsGetStringRawBuffer(name, NULL), WindowsGetStringRawBuffer(publisher, NULL), packages);
+    /* without a user this is the all-users query, as on Windows: the service answers an elevated administrator and refuses a standard user
+     * with access denied (kopus18 r38-find consequence 1; the name and publisher filter is VERIFY ON ORACLE) */
+    return find_packages(APPXSVC_FIND_ALL, NULL, NULL, WindowsGetStringRawBuffer(name, NULL), WindowsGetStringRawBuffer(publisher, NULL), packages);
 }
 
 static HRESULT STDMETHODCALLTYPE pm_FindPackagesByUserSecurityIdNamePublisher(object *iface, HSTRING sid, HSTRING name, HSTRING publisher, void **packages)
