@@ -994,7 +994,9 @@ DWORD appx_stage_run(struct appx_operation *operation, DWORD *extended)
         !appxhost_make_token(self_token, &worker_token) || !appxhost_token_is_safe(worker_token))
     {
         *extended = HRESULT_FROM_WIN32(GetLastError());
+        /* both handles on every way out: the token that was made but found unsafe is the one that leaked, once per refused stage */
         if (self_token) CloseHandle(self_token);
+        if (worker_token) CloseHandle(worker_token);
         stage_free(&s);
         return ERROR_INSTALL_FAILED;
     }

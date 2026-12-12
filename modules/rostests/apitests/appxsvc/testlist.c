@@ -17,6 +17,7 @@ extern void func_AppxStore(void);
 extern void func_AppxWorker(void);
 extern void func_AppxLyingWorker(void);
 extern void func_AppxUpgrade(void);
+extern void func_AppxQuotaPost(void);
 
 const struct test winetest_testlist[] =
 {
@@ -29,5 +30,6 @@ const struct test winetest_testlist[] =
     { "AppxWorker", func_AppxWorker },
     { "AppxLyingWorker", func_AppxLyingWorker },
     { "AppxUpgrade", func_AppxUpgrade },
+    { "AppxQuotaPost", func_AppxQuotaPost },
     { 0, 0 }
 };
