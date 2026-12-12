@@ -7,6 +7,7 @@ add_subdirectory(tlsdyn)
 add_message_headers(ANSI FormatMessage.mc)
 
 list(APPEND SOURCE
+    AlertableWaitOrder.c
     GetFileInformationByHandleEx.c
     LoadLibrarySearchOrder.c
     VirtualAlloc2.c
