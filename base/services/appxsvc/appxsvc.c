@@ -91,6 +91,33 @@ static DWORD run_operation(struct appx_operation *operation, DWORD *extended)
 
 /* ---- the service ---- */
 
+#define APPX_ENDPOINT_PIPE                  L"\\\\.\\pipe\\lrpc\\appxsvc"
+#define APPX_FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE 0x110030      /* CTL_CODE(FILE_DEVICE_NAMED_PIPE, 12, METHOD_BUFFERED, FILE_ANY_ACCESS) */
+LONG NTAPI NtFsControlFile(HANDLE File, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatus, ULONG Code,
+                           PVOID Input, ULONG InputLength, PVOID Output, ULONG OutputLength);
+
+/* The process that made the server end of the endpoint, as the pipe file system recorded it (nothing the server says); 0 when
+ * there is none. The open is anonymous: a server that is not ours learns nothing about this process. */
+static DWORD endpoint_server_process(void)
+{
+    struct { LONG Status; ULONG_PTR Information; } iosb;
+    ULONG pid = 0;
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    DWORD i;
+
+    for (i = 0; i < 5 && pipe == INVALID_HANDLE_VALUE; i++)
+    {
+        pipe = CreateFileW(APPX_ENDPOINT_PIPE, GENERIC_READ, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, NULL);
+        if (pipe == INVALID_HANDLE_VALUE && (GetLastError() != ERROR_PIPE_BUSY || !WaitNamedPipeW(APPX_ENDPOINT_PIPE, 2000))) break;
+    }
+    if (pipe == INVALID_HANDLE_VALUE) return 0;
+    if (NtFsControlFile(pipe, NULL, NULL, NULL, &iosb, APPX_FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE, (PVOID)"ServerProcessId",
+                        sizeof("ServerProcessId"), &pid, sizeof(pid)) < 0)
+        pid = 0;
+    CloseHandle(pipe);
+    return pid;
+}
+
 static DWORD WINAPI idle_watch(PVOID unused)
 {
     for (;;)
@@ -157,8 +184,9 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
      * write WITHOUT FILE_CREATE_PIPE_INSTANCE (= FILE_APPEND_DATA, part of GENERIC_WRITE: with it any user could add a server instance
      * of this endpoint and answer clients in the service's place; the runtime's own default descriptor leaves it out for the same
      * reason), and a mandatory label of Medium that keeps a process of a lower level from connecting at all (the service refuses
-     * it at the first call as well). It restricts who CONNECTS; it does nothing against a squatter that creates the name first while
-     * the service is stopped, which is why the service only ever identifies its callers. The client does not check who answers yet. */
+     * it at the first call as well). It restricts who CONNECTS; a squatter that created the name first while the service was
+     * stopped is dealt with below (the service does not run on a name it does not hold) and by the client, which checks that the
+     * server end of the pipe belongs to the process the service control manager started. */
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)S:(ML;;NW;;;ME)", SDDL_REVISION_1, &port_sd, NULL))
     { error = GetLastError(); goto fail; }
     rpc = RpcServerUseProtseqEpW((RPC_WSTR)L"ncalrpc", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_WSTR)L"appxsvc", port_sd);
@@ -169,6 +197,10 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
     rpc = RpcServerListen(1, RPC_C_LISTEN_MAX_CALLS_DEFAULT, TRUE);
     if (rpc != RPC_S_OK && rpc != RPC_S_ALREADY_LISTENING) { error = rpc; goto fail; }
     listening = TRUE;
+    /* RPC_S_DUPLICATE_ENDPOINT above is also what a name that another process made first gives. The service runs only when the
+     * server end of its endpoint is its own: otherwise it stops with that error, and a client that waits for RUNNING never binds to
+     * the other process (the client checks the process as well). */
+    if (endpoint_server_process() != GetCurrentProcessId()) { error = RPC_S_DUPLICATE_ENDPOINT; goto fail; }
 
     idle = CreateThread(NULL, 0, idle_watch, NULL, 0, NULL);
     report(SERVICE_RUNNING, NO_ERROR, 0);
