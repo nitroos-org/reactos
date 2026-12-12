@@ -296,7 +296,14 @@ DWORD appxwork_run(HANDLE package, HANDLE pipe)
         e = &pkg.entries[footprint[i]];
         footprint_paths[i] = malloc(((SIZE_T)e->name_len + 1) * sizeof(WCHAR));
         if (!footprint_paths[i]) { result = fail(pipe, ERROR_INSTALL_FAILED, ERROR_OUTOFMEMORY); goto done; }
-        status = appxpkg_part_to_path(e->name, e->name_len, footprint_paths[i], &path_len);
+        if (e->name_len == 19 && !memcmp(e->name, "[Content_Types].xml", 19))
+        {
+            /* the one footprint name with brackets, which a part name has not: it is the package's own name for the content types */
+            for (path_len = 0; path_len < e->name_len; path_len++) footprint_paths[i][path_len] = (BYTE)e->name[path_len];
+            footprint_paths[i][path_len] = 0;
+            status = APPXPKG_OK;
+        }
+        else status = appxpkg_part_to_path(e->name, e->name_len, footprint_paths[i], &path_len);
         if (status) { result = fail(pipe, ERROR_INSTALL_INVALID_PACKAGE, status); goto done; }
         status = appxpkg_check_path(footprint_paths[i], path_len);
         if (status) { result = fail(pipe, ERROR_INSTALL_INVALID_PACKAGE, status); goto done; }
