@@ -210,6 +210,7 @@ extern void func_IsApiSetImplemented(void);
 extern void func_IsDBCSLeadByteEx(void);
 extern void func_JapaneseCalendar(void);
 extern void func_JobList(void);
+extern void func_IsProcessInJobRights(void);
 extern void func_JobObject(void);
 extern void func_LCMapString(void);
 extern void func_LCMapStringHash(void);
@@ -567,6 +568,7 @@ const struct test winetest_testlist[] =
     { "IsDBCSLeadByteEx",            func_IsDBCSLeadByteEx },
     { "JapaneseCalendar",            func_JapaneseCalendar },
     { "JobList",                    func_JobList },
+    { "IsProcessInJobRights",        func_IsProcessInJobRights },
     { "JobObject",                   func_JobObject },
     { "LCMapString",                 func_LCMapString },
     { "LCMapStringHash",             func_LCMapStringHash },

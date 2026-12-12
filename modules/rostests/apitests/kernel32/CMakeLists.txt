@@ -203,6 +203,7 @@ list(APPEND SOURCE
     IsDBCSLeadByteEx.c
     JapaneseCalendar.c
     JobList.c
+    IsProcessInJobRights.c
     JobObject.c
     LCMapString.c
     LCMapStringHash.c
