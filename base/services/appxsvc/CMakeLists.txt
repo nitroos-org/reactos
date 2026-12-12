@@ -35,3 +35,4 @@ add_importlibs(appxsvc wintrust crypt32 advapi32 rpcrt4 ole32 oleaut32 msvcrt ke
 add_cd_file(TARGET appxsvc DESTINATION reactos/system32 FOR all)
 
 add_subdirectory(worker)
+add_subdirectory(logon)
