@@ -1924,7 +1924,7 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\Environment","WGPU_BACKEN
 
 
 ; Known DLLs: the Windows 10 list where the file exists here, and the DLLs Windows makes known through the imports of
-; that list where our imports do not reach them (bcrypt bcryptprimitives cfgmgr32 win32u wintrust). A name without a
+; that list where our imports do not reach them (bcrypt bcryptprimitives cfgmgr32 msvcp_win ucrtbase win32u wintrust). A name without a
 ; file (the wow64 ones on a system without WoW64) is skipped. lz32, olecli32, olesvr32, olethk32, url, urlmon, version
 ; and wininet are known here only.
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","DllDirectory",0x00020000,"%SystemRoot%\system32"
@@ -1943,6 +1943,7 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","imm32",0x0000
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","kernel32",0x00000000,"kernel32.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","lz32",0x00000000,"lz32.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","msctf",0x00000000,"msctf.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","msvcp_win",0x00000000,"msvcp_win.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","msvcrt",0x00000000,"msvcrt.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","normaliz",0x00000000,"normaliz.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","ole32",0x00000000,"ole32.dll"
@@ -1957,6 +1958,7 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","setupapi",0x0
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","shcore",0x00000000,"shcore.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","shell32",0x00000000,"shell32.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","shlwapi",0x00000000,"shlwapi.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","ucrtbase",0x00000000,"ucrtbase.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","url",0x00000000,"url.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","urlmon",0x00000000,"urlmon.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\KnownDlls","user32",0x00000000,"user32.dll"
