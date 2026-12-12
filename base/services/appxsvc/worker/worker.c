@@ -227,6 +227,95 @@ static DWORD fail(HANDLE pipe, DWORD status, DWORD extended)
     return status;
 }
 
+#ifdef APPXWORK_LIE
+/* TEST ONLY (appxsvc_lyingworker, never installed, never part of appxwork.exe): a worker that was taken over by the package it reads. After its
+ * honest parse it reads the part lie\mode (a decimal number) and alters the manifest summary it is about to send, the way an exploit would:
+ *   0 nothing     1 service A's account becomes LocalSystem    2 the names of the two services swapped    3 the rule's local ports 1-65535
+ *   4 the rule's direction and profile    5 an extra rule    6 a capability the manifest does not have    7 the services and rules dropped
+ *   8 the identity's name
+ * A package without the part gets an honest worker. */
+struct lie_text { char text[16]; DWORD length; };
+
+static BOOL lie_sink(void *context, const BYTE *data, DWORD length)
+{
+    struct lie_text *t = context;
+
+    if (length > sizeof(t->text) - 1 - t->length) return FALSE;
+    memcpy(t->text + t->length, data, length);
+    t->length += length;
+    return TRUE;
+}
+
+static void lie_apply(const struct package *pkg, const struct appxpkg_table *table, struct appxpkg_manifest *m)
+{
+    const struct appxpkg_file *f = appxpkg_find_file(table, L"lie\\mode", 8);
+    struct lie_text t = { { 0 }, 0 };
+    struct appxpkg_extension *svc[2] = { NULL, NULL }, *rule = NULL;
+    DWORD i, mode, n = 0;
+
+    if (!f || !appxpkg_read_part(pkg, &pkg->entries[f->entry], 15, lie_sink, &t)) return;
+    t.text[t.length] = 0;
+    mode = (DWORD)atoi(t.text);
+    for (i = 0; i < m->extension_count; i++)
+    {
+        if (m->extensions[i].kind == APPXPKG_EXTENSION_SERVICE && n < 2) svc[n++] = &m->extensions[i];
+        else if (m->extensions[i].kind == APPXPKG_EXTENSION_FIREWALL_RULE && !rule) rule = &m->extensions[i];
+    }
+    switch (mode)
+    {
+    case 1:
+        if (svc[0]) svc[0]->flags = (svc[0]->flags & ~(DWORD)APPXPKG_SVC_LOCAL_SERVICE) | APPXPKG_SVC_LOCAL_SYSTEM;
+        break;
+    case 2:
+        if (svc[0] && svc[1])
+        {
+            struct appxpkg_string name = svc[0]->name;
+
+            svc[0]->name = svc[1]->name;
+            svc[1]->name = name;
+        }
+        break;
+    case 3:
+        if (rule) { rule->port_min = 1; rule->port_max = 65535; }
+        break;
+    case 4:
+        if (rule) rule->flags = (rule->flags & ~(DWORD)(APPXPKG_FW_IN | APPXPKG_FW_PRIVATE)) | APPXPKG_FW_OUT | APPXPKG_FW_PUBLIC;
+        break;
+    case 5:
+        if (rule)
+        {
+            struct appxpkg_extension *more = realloc(m->extensions, ((SIZE_T)m->extension_count + 1) * sizeof(*more));
+
+            if (more)
+            {
+                m->extensions = more;
+                for (i = 0; i < m->extension_count; i++)
+                    if (more[i].kind == APPXPKG_EXTENSION_FIREWALL_RULE) { more[m->extension_count] = more[i]; break; }
+                more[m->extension_count].port_min = 7000;
+                more[m->extension_count].port_max = 7001;
+                m->extension_count++;
+            }
+        }
+        break;
+    case 6:
+        m->capability_set |= APPXPKG_CAP_UNVIRTUALIZED_RESOURCES;
+        break;
+    case 7:
+        for (i = 0, n = 0; i < m->extension_count; i++)
+            if (m->extensions[i].kind != APPXPKG_EXTENSION_SERVICE && m->extensions[i].kind != APPXPKG_EXTENSION_FIREWALL_RULE)
+                m->extensions[n++] = m->extensions[i];
+        m->extension_count = n;
+        m->capability_set &= ~(DWORD)(APPXPKG_CAP_LOCAL_SYSTEM_SERVICES | APPXPKG_CAP_PACKAGED_SERVICES);
+        m->needs_elevation = FALSE;
+        break;
+    case 8:
+        m->name.text = "Lied.Name";
+        m->name.len = 9;
+        break;
+    }
+}
+#endif
+
 DWORD appxwork_run(HANDLE package, HANDLE pipe)
 {
     static const WORD system_version[4] = { APPXW_SYSTEM_VERSION_0, APPXW_SYSTEM_VERSION_1, APPXW_SYSTEM_VERSION_2, APPXW_SYSTEM_VERSION_3 };
@@ -265,6 +354,9 @@ DWORD appxwork_run(HANDLE package, HANDLE pipe)
     status = appxpkg_read_manifest(&pkg, &table, system_version, &manifest);
     if (status) { result = fail(pipe, ERROR_INSTALL_INVALID_PACKAGE, status); goto done; }
     have_manifest = TRUE;
+#ifdef APPXWORK_LIE
+    lie_apply(&pkg, &table, &manifest);
+#endif
 
     /* the footprint parts that are stored with the package, after its files */
     footprint[0] = pkg.content_types;

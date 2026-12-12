@@ -16,10 +16,21 @@ list(APPEND SOURCE
 
 add_executable(appxsvc_apitest ${SOURCE})
 set_module_type(appxsvc_apitest win32cui)
-target_link_libraries(appxsvc_apitest appxcore appxhost appxpkg zlib ${PSEH_LIB})
+target_link_libraries(appxsvc_apitest appxcore appxhost appxpkg uuid zlib ${PSEH_LIB})
 add_importlibs(appxsvc_apitest crypt32 netapi32 advapi32 rpcrt4 ole32 oleaut32 virtdisk msvcrt kernel32 ntdll)
-add_dependencies(appxsvc_apitest appxwork appxsvc appxsvc_badworker)
+add_dependencies(appxsvc_apitest appxwork appxsvc appxsvc_badworker appxsvc_lyingworker)
 add_rostests_file(TARGET appxsvc_apitest)
+
+# the package worker built to lie about the manifest it read (row AppxLyingWorker): never installed, the test swaps it in for appxwork.exe
+add_executable(appxsvc_lyingworker
+    ${REACTOS_SOURCE_DIR}/base/services/appxsvc/worker/main.c
+    ${REACTOS_SOURCE_DIR}/base/services/appxsvc/worker/worker.c
+    ${REACTOS_SOURCE_DIR}/base/services/appxsvc/worker/hasher.c)
+target_compile_definitions(appxsvc_lyingworker PRIVATE APPXWORK_LIE=1)
+set_module_type(appxsvc_lyingworker win32cui)
+target_link_libraries(appxsvc_lyingworker appxpkg_nohash symcrypt zlib)
+add_importlibs(appxsvc_lyingworker msvcrt kernel32 ntdll)
+add_rostests_file(TARGET appxsvc_lyingworker)
 
 # a worker that misbehaves, for the tests
 add_executable(appxsvc_badworker badworker.c)
