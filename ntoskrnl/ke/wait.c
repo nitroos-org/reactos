@@ -486,9 +486,16 @@ KeWaitForSingleObject(IN PVOID Object,
      * count, no owner), so the dispatcher lock, the raise to SYNCH_LEVEL and the exit from the
      * dispatcher have nothing to protect: the answer is the signal state at the moment it was read,
      * as if the wait had run just before a concurrent reset. A thread with a kernel APC pending
-     * takes the full path, which delivers the APC when the lock is released.
+     * takes the full path, which delivers the APC when the lock is released. So does an alertable
+     * user-mode wait of a thread that is alerted or has a user APC queued: those end the wait even
+     * when the object is signaled (measured on Windows 10 22H2 for every object type and wait form).
+     * Read without the lock, an alert or an APC that comes at the same time is one that came just
+     * after the wait.
      */
     if (!Thread->WaitNext &&
+        !(Alertable && (WaitMode != KernelMode) &&
+          (Thread->Alerted[UserMode] || Thread->Alerted[KernelMode] ||
+           !IsListEmpty(&Thread->ApcState.ApcListHead[UserMode]))) &&
         CurrentObject->Header.Type == EventNotificationObject &&
         CurrentObject->Header.SignalState > 0 &&
         !Thread->ApcState.KernelApcPending)
@@ -526,6 +533,13 @@ KeWaitForSingleObject(IN PVOID Object,
         }
         else
         {
+            /* An alertable user-mode wait ends with an alert or a queued user APC before the object is looked at */
+            if (Alertable && (WaitMode != KernelMode))
+            {
+                WaitStatus = KiCheckAlertability(Thread, Alertable, WaitMode);
+                if (WaitStatus != STATUS_WAIT_0) break;
+            }
+
             /* Check if it's a mutant (a queue, as an object, is signalled while it holds an entry and not changed by a wait) */
             if (CurrentObject->Header.Type == MutantObject)
             {
@@ -743,6 +757,13 @@ KeWaitForMultipleObjects(IN ULONG Count,
         }
         else
         {
+            /* An alertable user-mode wait ends with an alert or a queued user APC before the objects are looked at */
+            if (Alertable && (WaitMode != KernelMode))
+            {
+                WaitStatus = KiCheckAlertability(Thread, Alertable, WaitMode);
+                if (WaitStatus != STATUS_WAIT_0) break;
+            }
+
             /* Check what kind of wait this is */
             Index = 0;
             if (WaitType == WaitAny)

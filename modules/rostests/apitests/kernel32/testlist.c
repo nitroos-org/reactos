@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_AlertableWaitOrder(void);
 extern void func_GetFileInformationByHandleEx(void);
 extern void func_LoadLibrarySearchOrder(void);
 extern void func_VirtualAlloc2(void);
@@ -360,6 +361,7 @@ extern void func_WriteFile(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AlertableWaitOrder",          func_AlertableWaitOrder },
     { "GetFileInformationByHandleEx", func_GetFileInformationByHandleEx },
     { "LoadLibrarySearchOrder", func_LoadLibrarySearchOrder },
     { "VirtualAlloc2",               func_VirtualAlloc2 },
