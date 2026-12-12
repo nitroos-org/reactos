@@ -147,6 +147,25 @@ START_TEST(AppxTrust)
         purge(&t1);
     }
     else ok(0, "adding to TrustedPeople failed\n");
+    /* a signer that is expired is not trusted because it is in TrustedPeople: it is made while valid (80 s), the package is added when it is not.
+     * The code is VERIFY ON ORACLE (CERT_E_EXPIRED 0x800B0101 expected); that it is refused and not registered is the row */
+    if (AppxCreateCert(2) && AppxTrust(2, L"TrustedPeople"))
+    {
+        PKG ex;
+
+        s = base_spec(); s.sign = 3; s.publisher = AppxCertSubject(2);
+        if (build(&ex, &s))
+        {
+            expect_add("P00g control (valid for the moment)", CALLER_ADMIN, &ex, S_OK);
+            purge(&ex);
+            Sleep(85000);
+            d = add(CALLER_ADMIN, &ex);
+            ok(FAILED(d.code) && !AppxRegistered(CALLER_ADMIN, ex.fam), "P00g expired signer in TrustedPeople: code 0x%08lx, registered %d\n", (ULONG)d.code, AppxRegistered(CALLER_ADMIN, ex.fam));
+            purge(&ex);
+        }
+        AppxUntrust(2);
+    }
+    else ok(0, "creating or trusting the short-lived certificate failed\n");
     AppxUntrust(0);
     AppxTrust(0, L"Root");
 

@@ -94,7 +94,7 @@ typedef struct
     const char *extraBlock;  /* ... and its block map name (backslashes), NULL = same as zip name */
     DWORD       extraSize;   /* ... and its size (pattern 'e') */
     DWORD       bigSize;     /* extra payload big.txt of this size (pattern 'q') */
-    int         sign;        /* 0 unsigned, 1 signed with the main certificate, 2 with the certificate without code-signing EKU */
+    int         sign;        /* 0 unsigned, 1 signed with the main certificate, 2 with the certificate without code-signing EKU, 3 with the 80-second certificate */
     int         corruptBlock;/* the block map has a wrong hash for data\a.txt (signed over it) */
     int         tamper;      /* change one byte of the payload program (the byte 10 after the first "data/a.txt" of the file, as measured) after signing */
     int         noStarDefault;/* [Content_Types].xml without the Default Extension="*" entry */
@@ -105,7 +105,7 @@ typedef struct
 BOOL AppxInit(void);              /* work directory, WinRT, cleanup hook; FALSE: the rest cannot run */
 void AppxCleanup(void);           /* removes everything the tests created; safe to call twice */
 
-/* certificates: index 0 = main (code signing), 1 = no code-signing EKU */
+/* certificates: index 0 = main (code signing), 1 = no code-signing EKU, 2 = code signing, valid for 80 seconds only */
 BOOL AppxCreateCert(int idx);
 BOOL AppxTrust(int idx, const WCHAR *store);   /* L"Root" or L"TrustedPeople" in LocalMachine */
 void AppxUntrust(int idx);
