@@ -413,6 +413,28 @@ START_TEST(AppxPackageRules)
         expect_add("P08 same file twice (2)", CALLER_STD, &p, S_OK);
         purge(&p);
     }
+    /* review msix-9 M1: the registration names the machine's package root, whatever the caller's %ProgramFiles% says (a 32-bit caller has
+     * "Program Files (x86)" there, any caller can change it) */
+    s = base_spec();
+    if (build(&p, &s))
+    {
+        WCHAR old_pf[MAX_PATH], want[MAX_PATH], cmd[2 * MAX_PATH];
+        DWORD got = GetEnvironmentVariableW(L"ProgramFiles", old_pf, MAX_PATH), size = sizeof(cmd);
+        HKEY key;
+
+        SetEnvironmentVariableW(L"ProgramFiles", L"C:\\Orm5Bogus");
+        expect_add("M1 protocol root", CALLER_ADMIN, &p, S_OK);
+        if (got && got < MAX_PATH) SetEnvironmentVariableW(L"ProgramFiles", old_pf);
+        AppxFolderPath(p.full, want);
+        cmd[0] = 0;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell\\open\\command", 0, KEY_QUERY_VALUE, &key) == ERROR_SUCCESS)
+        {
+            RegQueryValueExW(key, NULL, NULL, NULL, (BYTE *)cmd, &size);
+            RegCloseKey(key);
+        }
+        ok(cmd[0] && wcsstr(cmd, want) && !wcsstr(cmd, L"Orm5Bogus"), "M1: the protocol command names %ls, not the machine's root: %ls\n", want, cmd);
+        purge(&p);
+    }
     (void)d;
 out:
     AppxCleanup();

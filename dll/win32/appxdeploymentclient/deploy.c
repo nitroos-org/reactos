@@ -206,6 +206,25 @@ static HANDLE own_token(void)
     return token;
 }
 
+/* The package root's parent is the machine's own 64-bit Program Files, from the machine's registry: not the caller's %ProgramFiles%
+ * (a 32-bit caller has "Program Files (x86)" there, and any caller can set its own environment) */
+static void machine_program_files(WCHAR *out, DWORD units)
+{
+    static const WCHAR fallback[] = L"C:\\Program Files";
+    HKEY key;
+    DWORD type, size = (units - 1) * sizeof(WCHAR);
+
+    lstrcpyW(out, fallback);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key))
+        return;
+    if (RegQueryValueExW(key, L"ProgramFilesDir", NULL, &type, (BYTE *)out, &size) || type != REG_SZ ||
+        size < sizeof(WCHAR) || size >= units * sizeof(WCHAR))
+        lstrcpyW(out, fallback);
+    else
+        out[size / sizeof(WCHAR)] = 0;
+    RegCloseKey(key);
+}
+
 DWORD deploy_user_part(void)
 {
     struct appx_env env;
@@ -215,7 +234,7 @@ DWORD deploy_user_part(void)
     HANDLE token = own_token();
     TOKEN_MANDATORY_LABEL *label = NULL;
     TOKEN_USER *user = NULL;
-    DWORD size = 0, error = ERROR_SUCCESS, length;
+    DWORD size = 0, error = ERROR_SUCCESS;
 
     if (!token) return GetLastError();
     /* below Medium (Low, an app container) the user hive is not writable anyway: refuse cleanly (the service refused it too) */
@@ -239,8 +258,7 @@ DWORD deploy_user_part(void)
     CloseHandle(token);
     if (error) { HeapFree(GetProcessHeap(), 0, user); return error; }
 
-    length = GetEnvironmentVariableW(L"ProgramFiles", root, MAX_PATH - 32);
-    if (!length || length >= MAX_PATH - 32) lstrcpyW(root, L"C:\\Program Files");
+    machine_program_files(root, MAX_PATH - 32);
     lstrcatW(root, L"\\WindowsApps");
     lstrcpyW(staging, root);
     lstrcatW(staging, L"\\.nitro-staging");
