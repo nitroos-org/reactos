@@ -20,17 +20,142 @@
 
 /* GLOBALS ********************************************************************/
 
-/* Console handle */
+/*
+ * Console handle.
+ *
+ * The value of a console handle is a real handle in the client process with
+ * the low two bits set (IsConsoleHandle). The kernel ignores those two bits,
+ * so a wait on the value made below kernel32 (NtWaitForSingleObject, a wait
+ * completion packet, a thread pool wait) waits on that real handle: for an
+ * input handle the console's input event, signaled while input is queued, and
+ * for a screen buffer handle an event that is never signaled. Measured on
+ * Windows 10 22H2 in a console window: both kinds of console handles can be
+ * waited on that way, with these states (a pseudo console answers a screen
+ * buffer wait as signaled; a console window does not). The real handle has
+ * SYNCHRONIZE access only, so the
+ * client cannot set or reset the events, and it is inheritable when the
+ * console handle is, so that a child inherits it at the same value.
+ */
 typedef struct _CONSOLE_IO_HANDLE
 {
     PCONSOLE_IO_OBJECT Object;   /* The object on which the handle points to */
     ULONG   Access;
     ULONG   ShareMode;
     BOOLEAN Inheritable;
+    HANDLE  Value;               /* The console handle value: the client's wait handle | 3 */
+    HANDLE  InheritedValue;      /* The parent's value, when inheriting gave the handle a new one */
 } CONSOLE_IO_HANDLE, *PCONSOLE_IO_HANDLE;
+
+/* The object behind the console handles of screen buffers: never signaled */
+static HANDLE ConSrvOutputWaitEvent = NULL;
 
 
 /* PRIVATE FUNCTIONS **********************************************************/
+
+/* The event a console handle to Object stands for in the client process */
+static HANDLE
+ConSrvWaitObjectOf(IN PCONSOLE_IO_OBJECT Object)
+{
+    HANDLE Event;
+
+    if (Object->Type == INPUT_BUFFER)
+        return Object->Console->InputBuffer.ActiveEvent;
+
+    if (ConSrvOutputWaitEvent == NULL)
+    {
+        if (!NT_SUCCESS(NtCreateEvent(&Event, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE)))
+            return NULL;
+        if (InterlockedCompareExchangePointer(&ConSrvOutputWaitEvent, Event, NULL) != NULL)
+            NtClose(Event);
+    }
+    return ConSrvOutputWaitEvent;
+}
+
+/* Makes the client's wait handle for a new console handle to Object and returns the console handle value */
+static NTSTATUS
+ConSrvCreateHandleValue(IN PCONSOLE_PROCESS_DATA ProcessData,
+                        IN PCONSOLE_IO_OBJECT Object,
+                        IN BOOLEAN Inheritable,
+                        OUT PHANDLE Value)
+{
+    HANDLE Source = ConSrvWaitObjectOf(Object), Target = NULL;
+    NTSTATUS Status;
+
+    if (Source == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Status = NtDuplicateObject(NtCurrentProcess(), Source,
+                               ProcessData->Process->ProcessHandle, &Target,
+                               SYNCHRONIZE, Inheritable ? OBJ_INHERIT : 0, 0);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("NtDuplicateObject(console wait handle) failed: 0x%08lx\n", Status);
+        return Status;
+    }
+    *Value = (HANDLE)((ULONG_PTR)Target | 0x3);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * Whether the client's handle at a console handle value is the wait object of
+ * Object. It is not when the client closed it itself (NtClose on the value)
+ * and the slot was reused, or when the kernel did not give an inheriting
+ * process the parent's handle (no inheritance, or not in its handle list).
+ */
+static BOOLEAN
+ConSrvHandleValueIsLive(IN PCONSOLE_PROCESS_DATA ProcessData,
+                        IN HANDLE Value,
+                        IN PCONSOLE_IO_OBJECT Object)
+{
+    HANDLE Target = (HANDLE)((ULONG_PTR)Value & ~(ULONG_PTR)0x3);
+    HANDLE Source, Copy = NULL;
+    BOOLEAN Live;
+
+    if (Object == NULL || Target == NULL || ProcessData->Process == NULL)
+        return FALSE;
+    Source = ConSrvWaitObjectOf(Object);
+    if (Source == NULL ||
+        !NT_SUCCESS(NtDuplicateObject(ProcessData->Process->ProcessHandle, Target,
+                                      NtCurrentProcess(), &Copy, 0, 0, DUPLICATE_SAME_ACCESS)))
+    {
+        return FALSE;
+    }
+    Live = (NtCompareObjects(Copy, Source) == STATUS_SUCCESS);
+    NtClose(Copy);
+    return Live;
+}
+
+/* Closes the client's wait handle of a console handle, if the client still has it */
+static VOID
+ConSrvCloseHandleValue(IN PCONSOLE_PROCESS_DATA ProcessData,
+                       IN PCONSOLE_IO_HANDLE Handle)
+{
+    if (ConSrvHandleValueIsLive(ProcessData, Handle->Value, Handle->Object))
+    {
+        NtDuplicateObject(ProcessData->Process->ProcessHandle,
+                          (HANDLE)((ULONG_PTR)Handle->Value & ~(ULONG_PTR)0x3),
+                          NULL, NULL, 0, 0, DUPLICATE_CLOSE_SOURCE);
+    }
+}
+
+/* The entry of a console handle value, or NULL; the caller holds HandleTableLock */
+static PCONSOLE_IO_HANDLE
+ConSrvFindHandle(IN PCONSOLE_PROCESS_DATA ProcessData,
+                 IN HANDLE Handle)
+{
+    ULONG i;
+
+    if (!IsConsoleHandle(Handle) || ProcessData->HandleTable == NULL)
+        return NULL;
+    for (i = 0; i < ProcessData->HandleTableSize; i++)
+    {
+        if (ProcessData->HandleTable[i].Object != NULL &&
+            ProcessData->HandleTable[i].Value == Handle)
+        {
+            return &ProcessData->HandleTable[i];
+        }
+    }
+    return NULL;
+}
 
 static LONG
 AdjustHandleCounts(IN PCONSOLE_IO_HANDLE Handle,
@@ -54,11 +179,14 @@ AdjustHandleCounts(IN PCONSOLE_IO_HANDLE Handle,
 }
 
 static VOID
-ConSrvCloseHandle(IN PCONSOLE_IO_HANDLE Handle)
+ConSrvCloseHandle(IN PCONSOLE_PROCESS_DATA ProcessData,
+                  IN PCONSOLE_IO_HANDLE Handle)
 {
     PCONSOLE_IO_OBJECT Object = Handle->Object;
     if (Object != NULL)
     {
+        ConSrvCloseHandleValue(ProcessData, Handle);
+
         /*
          * If this is a input handle, notify and dereference
          * all the waits related to this handle.
@@ -160,16 +288,14 @@ ConSrvInheritHandlesTable(IN PCONSOLE_PROCESS_DATA SourceProcessData,
         /* Validate and copy while the parent table remains locked. */
         for (i = 0; i < TargetProcess->InheritHandleCount; ++i)
         {
-            ULONG_PTR Index = (ULONG_PTR)TargetProcess->InheritHandleList[i] >> 2;
+            PCONSOLE_IO_HANDLE Listed = ConSrvFindHandle(SourceProcessData,
+                                                         TargetProcess->InheritHandleList[i]);
             if (i && TargetProcess->InheritHandleList[i - 1] == TargetProcess->InheritHandleList[i])
             {
                 Status = STATUS_INVALID_PARAMETER;
                 goto Quit;
             }
-            if (!IsConsoleHandle(TargetProcess->InheritHandleList[i]) ||
-                Index >= SourceProcessData->HandleTableSize ||
-                !SourceProcessData->HandleTable[Index].Object ||
-                !SourceProcessData->HandleTable[Index].Inheritable)
+            if (Listed == NULL || !Listed->Inheritable)
             {
                 Status = STATUS_INVALID_PARAMETER;
                 goto Quit;
@@ -205,16 +331,68 @@ ConSrvInheritHandlesTable(IN PCONSOLE_PROCESS_DATA SourceProcessData,
             /* Windows 7 inherits console handles separately from the native
              * list. Preserve their values, including unlisted standard handles.
              * Keep the legacy path unchanged when there is no attribute. */
+            PCONSOLE_IO_HANDLE Entry;
+
             if (TargetProcess->HandleListPresent) j = i;
-            TargetProcessData->HandleTable[j] = SourceProcessData->HandleTable[i];
-            AdjustHandleCounts(&TargetProcessData->HandleTable[j], +1);
+            Entry = &TargetProcessData->HandleTable[j];
+            *Entry = SourceProcessData->HandleTable[i];
+            Entry->InheritedValue = NULL;
+            AdjustHandleCounts(Entry, +1);
             ++j;
+
+            /*
+             * The kernel gave the child the wait handle of the parent only if it
+             * inherited handles at all and this one was listed. Otherwise the
+             * value names nothing, or another object, in the child: the entry
+             * gets a wait handle of its own and so a new value, and the child
+             * learns the new values of its standard handles when it connects
+             * (ConSrvRemapInheritedHandle), as a child that does not inherit
+             * handles gets new standard handles on Windows.
+             */
+            if (!ConSrvHandleValueIsLive(TargetProcessData, Entry->Value, Entry->Object))
+            {
+                HANDLE NewValue;
+
+                if (NT_SUCCESS(ConSrvCreateHandleValue(TargetProcessData, Entry->Object,
+                                                       Entry->Inheritable, &NewValue)))
+                {
+                    Entry->InheritedValue = Entry->Value;
+                    Entry->Value = NewValue;
+                }
+            }
         }
     }
 
 Quit:
     RtlLeaveCriticalSection(&SourceProcessData->HandleTableLock);
     return Status;
+}
+
+/*
+ * The value a standard handle of an inheriting process has now: a console
+ * handle that ConSrvInheritHandlesTable gave a new value is replaced by it.
+ * Anything else is left as it is.
+ */
+VOID
+ConSrvRemapInheritedHandle(IN PCONSOLE_PROCESS_DATA ProcessData,
+                           IN OUT PHANDLE Handle)
+{
+    ULONG i;
+
+    if (!IsConsoleHandle(*Handle))
+        return;
+
+    RtlEnterCriticalSection(&ProcessData->HandleTableLock);
+    for (i = 0; i < ProcessData->HandleTableSize; i++)
+    {
+        if (ProcessData->HandleTable[i].Object != NULL &&
+            ProcessData->HandleTable[i].InheritedValue == *Handle)
+        {
+            *Handle = ProcessData->HandleTable[i].Value;
+            break;
+        }
+    }
+    RtlLeaveCriticalSection(&ProcessData->HandleTableLock);
 }
 
 VOID
@@ -237,7 +415,7 @@ ConSrvFreeHandlesTable(IN PCONSOLE_PROCESS_DATA ProcessData)
             /* Close all the console handles */
             for (i = 0; i < ProcessData->HandleTableSize; i++)
             {
-                ConSrvCloseHandle(&ProcessData->HandleTable[i]);
+                ConSrvCloseHandle(ProcessData, &ProcessData->HandleTable[i]);
             }
         }
         /* Free the handles table memory */
@@ -284,12 +462,18 @@ ConSrvInsertObject(IN PCONSOLE_PROCESS_DATA ProcessData,
 
     ULONG i = 0;
     PCONSOLE_IO_HANDLE Block;
+    HANDLE Value;
+    NTSTATUS Status;
 
     // NOTE: Commented out because calling code always lock HandleTableLock before.
     // RtlEnterCriticalSection(&ProcessData->HandleTableLock);
 
     ASSERT( (ProcessData->HandleTable == NULL && ProcessData->HandleTableSize == 0) ||
             (ProcessData->HandleTable != NULL && ProcessData->HandleTableSize != 0) );
+
+    Status = ConSrvCreateHandleValue(ProcessData, Object, Inheritable, &Value);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     if (ProcessData->HandleTable)
     {
@@ -308,6 +492,8 @@ ConSrvInsertObject(IN PCONSOLE_PROCESS_DATA ProcessData,
                                     IO_HANDLES_INCREMENT) * sizeof(CONSOLE_IO_HANDLE));
         if (Block == NULL)
         {
+            CONSOLE_IO_HANDLE Unused = { Object, Access, ShareMode, Inheritable, Value };
+            ConSrvCloseHandleValue(ProcessData, &Unused);
             // RtlLeaveCriticalSection(&ProcessData->HandleTableLock);
             return STATUS_UNSUCCESSFUL;
         }
@@ -329,8 +515,9 @@ ConSrvInsertObject(IN PCONSOLE_PROCESS_DATA ProcessData,
     ProcessData->HandleTable[i].Access      = Access;
     ProcessData->HandleTable[i].Inheritable = Inheritable;
     ProcessData->HandleTable[i].ShareMode   = ShareMode;
+    ProcessData->HandleTable[i].Value       = Value;
     AdjustHandleCounts(&ProcessData->HandleTable[i], +1);
-    *Handle = ULongToHandle((i << 2) | 0x3);
+    *Handle = Value;
 
     // RtlLeaveCriticalSection(&ProcessData->HandleTableLock);
 
@@ -341,7 +528,7 @@ NTSTATUS
 ConSrvRemoveObject(IN PCONSOLE_PROCESS_DATA ProcessData,
                    IN HANDLE Handle)
 {
-    ULONG Index = HandleToULong(Handle) >> 2;
+    PCONSOLE_IO_HANDLE Entry;
 
     RtlEnterCriticalSection(&ProcessData->HandleTableLock);
 
@@ -349,15 +536,15 @@ ConSrvRemoveObject(IN PCONSOLE_PROCESS_DATA ProcessData,
     // ASSERT( (ProcessData->HandleTable == NULL && ProcessData->HandleTableSize == 0) ||
     //         (ProcessData->HandleTable != NULL && ProcessData->HandleTableSize != 0) );
 
-    if (Index >= ProcessData->HandleTableSize ||
-        ProcessData->HandleTable[Index].Object == NULL)
+    Entry = ConSrvFindHandle(ProcessData, Handle);
+    if (Entry == NULL)
     {
         RtlLeaveCriticalSection(&ProcessData->HandleTableLock);
         return STATUS_INVALID_HANDLE;
     }
 
     ASSERT(ProcessData->ConsoleHandle);
-    ConSrvCloseHandle(&ProcessData->HandleTable[Index]);
+    ConSrvCloseHandle(ProcessData, Entry);
 
     RtlLeaveCriticalSection(&ProcessData->HandleTableLock);
     return STATUS_SUCCESS;
@@ -379,17 +566,15 @@ ConSrvGetObjectOfLockedConsole(IN PCONSOLE_PROCESS_DATA ProcessData,
                                IN CONSOLE_IO_OBJECT_TYPE Type)
 {
     NTSTATUS Status = STATUS_INVALID_HANDLE;
-    ULONG Index = HandleToULong(Handle) >> 2;
     PCONSOLE_IO_HANDLE HandleEntry;
 
     *Object = NULL;
 
     RtlEnterCriticalSection(&ProcessData->HandleTableLock);
-    if (IsConsoleHandle(Handle) && Index < ProcessData->HandleTableSize)
+    HandleEntry = ConSrvFindHandle(ProcessData, Handle);
+    if (HandleEntry != NULL)
     {
-        HandleEntry = &ProcessData->HandleTable[Index];
-        if (HandleEntry->Object &&
-            HandleEntry->Object->Console == Console &&
+        if (HandleEntry->Object->Console == Console &&
             (HandleEntry->Access & Access) != 0 &&
             (Type == 0 || (HandleEntry->Object->Type & Type) != 0))
         {
@@ -412,7 +597,6 @@ ConSrvGetObject(IN PCONSOLE_PROCESS_DATA ProcessData,
                 IN CONSOLE_IO_OBJECT_TYPE Type)
 {
     // NTSTATUS Status;
-    ULONG Index = HandleToULong(Handle) >> 2;
     PCONSOLE_IO_HANDLE HandleEntry = NULL;
     PCONSOLE_IO_OBJECT ObjectEntry = NULL;
     // PCONSRV_CONSOLE ObjectConsole;
@@ -424,12 +608,9 @@ ConSrvGetObject(IN PCONSOLE_PROCESS_DATA ProcessData,
 
     RtlEnterCriticalSection(&ProcessData->HandleTableLock);
 
-    if ( IsConsoleHandle(Handle) &&
-         Index < ProcessData->HandleTableSize )
-    {
-        HandleEntry = &ProcessData->HandleTable[Index];
+    HandleEntry = ConSrvFindHandle(ProcessData, Handle);
+    if (HandleEntry != NULL)
         ObjectEntry = HandleEntry->Object;
-    }
 
     if ( HandleEntry == NULL ||
          ObjectEntry == NULL ||
@@ -536,7 +717,6 @@ CON_API(SrvDuplicateHandle,
 {
     NTSTATUS Status;
     HANDLE SourceHandle = DuplicateHandleRequest->SourceHandle;
-    ULONG Index = HandleToULong(SourceHandle) >> 2;
     PCONSOLE_IO_HANDLE Entry;
     DWORD DesiredAccess;
 
@@ -547,9 +727,8 @@ CON_API(SrvDuplicateHandle,
     // ASSERT( (ProcessData->HandleTable == NULL && ProcessData->HandleTableSize == 0) ||
     //         (ProcessData->HandleTable != NULL && ProcessData->HandleTableSize != 0) );
 
-    if ( /** !IsConsoleHandle(SourceHandle)   || **/
-        Index >= ProcessData->HandleTableSize ||
-        (Entry = &ProcessData->HandleTable[Index])->Object == NULL)
+    Entry = ConSrvFindHandle(ProcessData, SourceHandle);
+    if (Entry == NULL)
     {
         DPRINT1("Couldn't duplicate invalid handle 0x%p\n", SourceHandle);
         Status = STATUS_INVALID_HANDLE;
@@ -583,8 +762,10 @@ CON_API(SrvDuplicateHandle,
     if (NT_SUCCESS(Status) &&
         (DuplicateHandleRequest->Options & DUPLICATE_CLOSE_SOURCE))
     {
-        /* Close the original handle if needed */
-        ConSrvCloseHandle(Entry);
+        /* Close the original handle if needed; the insertion may have moved the table */
+        Entry = ConSrvFindHandle(ProcessData, SourceHandle);
+        if (Entry != NULL)
+            ConSrvCloseHandle(ProcessData, Entry);
     }
 
 Quit:
@@ -599,7 +780,6 @@ CON_API(SrvGetHandleInformation,
 {
     NTSTATUS Status;
     HANDLE Handle = GetHandleInfoRequest->Handle;
-    ULONG Index = HandleToULong(Handle) >> 2;
     PCONSOLE_IO_HANDLE Entry;
 
     RtlEnterCriticalSection(&ProcessData->HandleTableLock);
@@ -608,9 +788,8 @@ CON_API(SrvGetHandleInformation,
     // ASSERT( (ProcessData->HandleTable == NULL && ProcessData->HandleTableSize == 0) ||
     //         (ProcessData->HandleTable != NULL && ProcessData->HandleTableSize != 0) );
 
-    if (!IsConsoleHandle(Handle)              ||
-        Index >= ProcessData->HandleTableSize ||
-        (Entry = &ProcessData->HandleTable[Index])->Object == NULL)
+    Entry = ConSrvFindHandle(ProcessData, Handle);
+    if (Entry == NULL)
     {
         Status = STATUS_INVALID_HANDLE;
         goto Quit;
@@ -637,7 +816,6 @@ CON_API(SrvSetHandleInformation,
 {
     NTSTATUS Status;
     HANDLE Handle = SetHandleInfoRequest->Handle;
-    ULONG Index = HandleToULong(Handle) >> 2;
     PCONSOLE_IO_HANDLE Entry;
 
     RtlEnterCriticalSection(&ProcessData->HandleTableLock);
@@ -646,9 +824,8 @@ CON_API(SrvSetHandleInformation,
     // ASSERT( (ProcessData->HandleTable == NULL && ProcessData->HandleTableSize == 0) ||
     //         (ProcessData->HandleTable != NULL && ProcessData->HandleTableSize != 0) );
 
-    if (!IsConsoleHandle(Handle)              ||
-        Index >= ProcessData->HandleTableSize ||
-        (Entry = &ProcessData->HandleTable[Index])->Object == NULL)
+    Entry = ConSrvFindHandle(ProcessData, Handle);
+    if (Entry == NULL)
     {
         Status = STATUS_INVALID_HANDLE;
         goto Quit;
@@ -683,7 +860,6 @@ CON_API(SrvVerifyConsoleIoHandle,
         CONSOLE_VERIFYHANDLE, VerifyHandleRequest)
 {
     HANDLE IoHandle = VerifyHandleRequest->Handle;
-    ULONG Index = HandleToULong(IoHandle) >> 2;
 
     VerifyHandleRequest->IsValid = FALSE;
 
@@ -692,9 +868,7 @@ CON_API(SrvVerifyConsoleIoHandle,
     // ASSERT( (ProcessData->HandleTable == NULL && ProcessData->HandleTableSize == 0) ||
     //         (ProcessData->HandleTable != NULL && ProcessData->HandleTableSize != 0) );
 
-    if (!IsConsoleHandle(IoHandle)            ||
-        Index >= ProcessData->HandleTableSize ||
-        ProcessData->HandleTable[Index].Object == NULL)
+    if (ConSrvFindHandle(ProcessData, IoHandle) == NULL)
     {
         DPRINT("SrvVerifyConsoleIoHandle failed\n");
     }

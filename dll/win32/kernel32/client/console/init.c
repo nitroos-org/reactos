@@ -747,6 +747,18 @@ ConDllInitialize(IN ULONG Reason,
         ConnectInfo.DesktopLength = 0;
     }
 
+    /*
+     * Joining the parent's console: send the standard handles, the server gives
+     * back new values for the console handles it had to renumber (their wait
+     * handles were not inherited, see consrv's ConSrvInheritHandlesTable).
+     */
+    if (ConnectInfo.IsConsoleApp && Parameters->ConsoleHandle != NULL && !ConDrvAttached)
+    {
+        ConnectInfo.ConsoleStartInfo.InputHandle  = Parameters->StandardInput;
+        ConnectInfo.ConsoleStartInfo.OutputHandle = Parameters->StandardOutput;
+        ConnectInfo.ConsoleStartInfo.ErrorHandle  = Parameters->StandardError;
+    }
+
     /* Initialize the Input EXE name */
     if (ConnectInfo.IsConsoleApp)
     {
@@ -792,7 +804,19 @@ ConDllInitialize(IN ULONG Reason,
     {
         /* ... set the handles that we got */
         if (Parameters->ConsoleHandle == NULL)
+        {
             SetUpHandles(&ConnectInfo.ConsoleStartInfo);
+        }
+        else if (!ConDrvAttached)
+        {
+            /* Renumbered console handles of the parent's console (see above) */
+            if (IsConsoleHandle(Parameters->StandardInput) && IsConsoleHandle(ConnectInfo.ConsoleStartInfo.InputHandle))
+                Parameters->StandardInput = ConnectInfo.ConsoleStartInfo.InputHandle;
+            if (IsConsoleHandle(Parameters->StandardOutput) && IsConsoleHandle(ConnectInfo.ConsoleStartInfo.OutputHandle))
+                Parameters->StandardOutput = ConnectInfo.ConsoleStartInfo.OutputHandle;
+            if (IsConsoleHandle(Parameters->StandardError) && IsConsoleHandle(ConnectInfo.ConsoleStartInfo.ErrorHandle))
+                Parameters->StandardError = ConnectInfo.ConsoleStartInfo.ErrorHandle;
+        }
 
         InputWaitHandle = ConnectInfo.ConsoleStartInfo.InputWaitHandle;
 

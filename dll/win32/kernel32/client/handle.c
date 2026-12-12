@@ -87,7 +87,23 @@ SetHandleInformation(IN HANDLE hObject,
 
     if (IsConsoleHandle(hObject))
     {
-        return SetConsoleHandleInformation(hObject, dwMask, dwFlags);
+        if (!SetConsoleHandleInformation(hObject, dwMask, dwFlags))
+            return FALSE;
+
+        /*
+         * Without its two low bits the value of a console handle is the real
+         * handle that waits on it reach. A child inherits that handle with
+         * the console handle, so it is inheritable when the console handle is.
+         */
+        if ((dwMask & HANDLE_FLAG_INHERIT) &&
+            NT_SUCCESS(NtQueryObject(ConsoleHandleWaitObject(hObject), ObjectHandleFlagInformation,
+                                     &HandleFlags, sizeof(HandleFlags), &BytesWritten)))
+        {
+            HandleFlags.Inherit = (dwFlags & HANDLE_FLAG_INHERIT) != 0;
+            NtSetInformationObject(ConsoleHandleWaitObject(hObject), ObjectHandleFlagInformation,
+                                   &HandleFlags, sizeof(HandleFlags));
+        }
+        return TRUE;
     }
 
     Status = NtQueryObject(hObject,

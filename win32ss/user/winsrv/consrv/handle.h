@@ -15,6 +15,10 @@ ConSrvInheritHandlesTable(IN PCONSOLE_PROCESS_DATA SourceProcessData,
                           IN PCONSOLE_PROCESS_DATA TargetProcessData);
 
 VOID
+ConSrvRemapInheritedHandle(IN PCONSOLE_PROCESS_DATA ProcessData,
+                           IN OUT PHANDLE Handle);
+
+VOID
 ConSrvFreeHandlesTable(IN PCONSOLE_PROCESS_DATA ProcessData);
 
 
