@@ -21,6 +21,8 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(dxgi);
 
+static void dxgi_destroy_device_window(HWND window);
+
 static inline struct dxgi_factory *impl_from_IWineDXGIFactory(IWineDXGIFactory *iface)
 {
     return CONTAINING_RECORD(iface, struct dxgi_factory, IWineDXGIFactory_iface);
@@ -75,7 +77,7 @@ static ULONG STDMETHODCALLTYPE dxgi_factory_Release(IWineDXGIFactory *iface)
     if (!refcount)
     {
         if (factory->device_window)
-            DestroyWindow(factory->device_window);
+            dxgi_destroy_device_window(factory->device_window);
 
         wined3d_decref(factory->wined3d);
         wined3d_private_store_cleanup(&factory->private_store);
@@ -720,23 +722,107 @@ HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended)
     return hr;
 }
 
+struct device_window_data
+{
+    HMODULE module;
+    HANDLE event;
+    HWND window;
+};
+
+/* The device window is a hidden top-level window. Created on the thread that creates the device, it would
+ * belong to a thread that may never pump messages (a renderer or GPU thread): the window would be reported
+ * hung, and a broadcast sent without a timeout would wait for it. So it has a thread of its own that does
+ * nothing but own the window and pump its messages until it is closed, as the composition windows do. */
+static DWORD WINAPI dxgi_device_window_thread(void *param)
+{
+    struct device_window_data *data = param;
+    HMODULE module = data->module;
+    HWND window;
+    MSG msg;
+
+    window = CreateWindowA("static", "DXGI device window", WS_DISABLED, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    data->window = window;
+    SetEvent(data->event); /* data belongs to the creator from here on */
+
+    if (window)
+    {
+        while (GetMessageW(&msg, NULL, 0, 0) > 0)
+        {
+            /* dxgi_destroy_device_window(): the window goes, and the thread with it */
+            if (msg.hwnd == window && msg.message == WM_CLOSE)
+                break;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        DestroyWindow(window);
+    }
+    FreeLibraryAndExitThread(module, 0);
+}
+
+static HWND dxgi_create_device_window(void)
+{
+    struct device_window_data data = {0};
+    HANDLE thread;
+
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)dxgi_device_window_thread,
+            &data.module))
+        return NULL;
+
+    if (!(data.event = CreateEventW(NULL, FALSE, FALSE, NULL)))
+    {
+        FreeLibrary(data.module);
+        return NULL;
+    }
+    /* the thread holds the reference to the module that GetModuleHandleExW took */
+    if (!(thread = CreateThread(NULL, 0, dxgi_device_window_thread, &data, 0, NULL)))
+    {
+        ERR("Failed to create the device window thread, error %lu.\n", GetLastError());
+        CloseHandle(data.event);
+        FreeLibrary(data.module);
+        return NULL;
+    }
+    CloseHandle(thread);
+    WaitForSingleObject(data.event, INFINITE);
+    CloseHandle(data.event);
+    return data.window;
+}
+
+/* Callable from any thread: the thread that owns the window destroys it. */
+static void dxgi_destroy_device_window(HWND window)
+{
+    PostMessageW(window, WM_CLOSE, 0, 0);
+}
+
+/* Called without the wined3d mutex held: the caller waits for the window thread, which must not need it. */
 HWND dxgi_factory_get_device_window(struct dxgi_factory *factory)
 {
-    wined3d_mutex_lock();
+    HWND window;
 
-    if (!factory->device_window)
+    wined3d_mutex_lock();
+    window = factory->device_window;
+    wined3d_mutex_unlock();
+    if (window)
+        return window;
+
+    if (!(window = dxgi_create_device_window()))
     {
-        if (!(factory->device_window = CreateWindowA("static", "DXGI device window",
-                WS_DISABLED, 0, 0, 0, 0, NULL, NULL, NULL, NULL)))
-        {
-            wined3d_mutex_unlock();
-            ERR("Failed to create a window.\n");
-            return NULL;
-        }
-        TRACE("Created device window %p for factory %p.\n", factory->device_window, factory);
+        ERR("Failed to create a window.\n");
+        return NULL;
     }
 
+    wined3d_mutex_lock();
+    if (!factory->device_window)
+    {
+        factory->device_window = window;
+        TRACE("Created device window %p for factory %p.\n", window, factory);
+    }
+    else
+    {
+        /* another thread was first */
+        dxgi_destroy_device_window(window);
+        window = factory->device_window;
+    }
     wined3d_mutex_unlock();
 
-    return factory->device_window;
+    return window;
 }

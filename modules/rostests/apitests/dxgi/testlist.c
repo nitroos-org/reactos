@@ -10,6 +10,7 @@
 
 extern void func_CreateSwapChainForComposition(void);
 extern void func_D3D11StencilRefOption(void);
+extern void func_DeviceWindowPumped(void);
 extern void func_EnumWarpAdapter(void);
 extern void func_SharedResource(void);
 extern void func_SharedResourceChild(void);
@@ -18,6 +19,7 @@ const struct test winetest_testlist[] =
 {
     { "CreateSwapChainForComposition", func_CreateSwapChainForComposition },
     { "D3D11StencilRefOption", func_D3D11StencilRefOption },
+    { "DeviceWindowPumped", func_DeviceWindowPumped },
     { "EnumWarpAdapter", func_EnumWarpAdapter },
     { "SharedResource", func_SharedResource },
     { "SharedResourceChild", func_SharedResourceChild },
