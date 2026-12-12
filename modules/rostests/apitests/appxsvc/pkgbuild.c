@@ -112,6 +112,8 @@ static void map_file(struct buf *map, const struct pk_part *p)
     addf(map, "</File>");
 }
 
+const char *pk_content_types;
+
 BYTE *pk_build(const struct pk_part *parts, DWORD count, const char *manifest, DWORD *size)
 {
     struct pk_part all[32];
@@ -138,8 +140,8 @@ BYTE *pk_build(const struct pk_part *parts, DWORD count, const char *manifest, D
     all[n++].len = map.n;
     memset(&all[n], 0, sizeof(all[n]));
     all[n].zip_name = "[Content_Types].xml";
-    all[n].data = (const BYTE *)types;
-    all[n++].len = sizeof(types) - 1;
+    all[n].data = (const BYTE *)(pk_content_types ? pk_content_types : types);
+    all[n++].len = pk_content_types ? (DWORD)strlen(pk_content_types) : sizeof(types) - 1;
 
     for (i = 0; i < n; i++)
     {

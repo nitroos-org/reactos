@@ -302,6 +302,8 @@ static void addf(struct buf *b, const char *fmt, ...)
 static void a16(struct buf *b, DWORD v) { BYTE x[2] = { (BYTE)v, (BYTE)(v >> 8) }; add(b, x, 2); }
 static void a32(struct buf *b, DWORD v) { a16(b, v & 0xffff); a16(b, v >> 16); }
 
+static const char *g_types;    /* the package builder's [Content_Types].xml (NULL: the default below) */
+
 /* A part of a test package. MAP_NAME: its File in the block map (NULL: none; ZIP_NAME NULL: a File without an
  * entry). The deltas falsify one value of the File. */
 struct part
@@ -400,7 +402,10 @@ static BYTE *build(const struct part *parts, DWORD count, const char *manifest, 
     struct part all[24];
     struct buf zip = { 0 }, map = { 0 }, dir = { 0 };
     DWORD offsets[24], i, n = 0, map_index;
-    static const char types[] = "<?xml version=\"1.0\"?><Types/>";
+    static const char types[] = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+        "<Default Extension=\"txt\" ContentType=\"text/plain\"/><Default Extension=\"dat\" ContentType=\"application/x-dat\"/>"
+        "<Default Extension=\"*\" ContentType=\"application/octet-stream\"/><Override PartName=\"/noext\" ContentType=\"application/x-noext\"/></Types>";
+    const char *types_text = g_types ? g_types : types;
     static const char bundle_manifest[] = "<Bundle/>";
 
     if (!manifest) manifest = default_manifest;
@@ -431,8 +436,8 @@ static BYTE *build(const struct part *parts, DWORD count, const char *manifest, 
     all[n++].len = map.n;
     memset(&all[n], 0, sizeof(all[n]));
     all[n].zip_name = "[Content_Types].xml";
-    all[n].data = (const BYTE *)types;
-    all[n++].len = sizeof(types) - 1;
+    all[n].data = (const BYTE *)types_text;
+    all[n++].len = strlen(types_text);
 
     for (i = 0; i < n; i++)
     {
@@ -559,6 +564,35 @@ static void test_table(void)
     /* the zip entry's decoded name has to be the File's name exactly */
     ROW(APPXPKG_E_TABLE_NO_FILE, P("a%20b.txt", "a%20b.txt"));
     ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "A.txt"));
+
+    /* zip entries that the block map does not list (rows A1 on Windows): ignored without an extraction when the content types give no type
+     * for them, refused when they do; "[Content_Types]..." and AppxMetadata/ names are always ignored */
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b.old", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b.OLD", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("[Content_Types].old", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("dir/b.old", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("AppxBlockMap.old", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("[Content_Types].txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("[content_types]x.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("[Content_Types]/a.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("AppxMetadata/other.txt", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("appxmetadata/other.txt", NULL));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b.TXT", NULL));            /* the extension's Default, case does not matter */
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("dir/b.txt", NULL));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b.dat", NULL));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("noext", NULL));            /* an Override for the part name */
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("noext2", NULL));                        /* no Default, no Override */
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("AppxMetadataX/b.txt", NULL));
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("x[Content_Types].txt", NULL));
+    /* a "*" default does not give a type; the old unlisted entry is refused again when a Default names its extension */
+    g_types = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"old\" ContentType=\"x\"/></Types>";
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b.old", NULL));
+    ROW(APPXPKG_OK, P("a.txt", "a.txt"), P("b.txt", NULL));                         /* txt has no Default in this document */
+    g_types = "<?xml version=\"1.0\"?><Types><Default Extension=\"txt\" ContentType=\"x\"/></Types>";   /* no namespace: not a content types document */
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b.old", NULL));
+    g_types = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"txt\"";
+    ROW(APPXPKG_E_TABLE_NO_FILE, P("a.txt", "a.txt"), P("b.old", NULL));            /* unreadable content types: nothing is ignored by type */
+    g_types = NULL;
     /* the block map names files with '\' only */
     ROW(APPXPKG_E_PATH_RESERVED_CHAR, P("dir/a.txt", "dir/a.txt"));
     /* sizes */

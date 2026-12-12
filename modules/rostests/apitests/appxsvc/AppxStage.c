@@ -159,14 +159,16 @@ static HRESULT sign_file(PCWSTR path, const struct signer *s)
 static const BYTE tool_exe[] = "MZ this is not a program";
 static BYTE big[65536 * 2 + 5];
 
-/* Builds a package of the manifest with PUBLISHER, writes it as NAME in the test directory and signs it (SIGNER NULL:
- * not signed). FLAGS: 1 = a payload block that the block map does not describe. */
 static const char *g_base_manifest;     /* when set, the manifest to start from (instead of pk_default_manifest) */
 
+/* Builds a package of the manifest with PUBLISHER, writes it as NAME in the test directory and signs it (SIGNER NULL:
+ * not signed). FLAGS: 1 = a payload block that the block map does not describe; 2 = a zip entry "extra.old" and 4 = a zip entry "extra.txt"
+ * that the block map does not list (the content types name txt only). */
 static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR replace_to, DWORD flags,
                          const struct signer *signer, WCHAR *path)
 {
     struct pk_part parts[4];
+    DWORD count = 3;
     char manifest[4096];
     char *p;
     DWORD size;
@@ -179,6 +181,13 @@ static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR
     parts[1].zip_name = "Assets/Logo.png"; parts[1].data = (const BYTE *)"png"; parts[1].len = 3; parts[1].map_name = "Assets\\Logo.png";
     parts[2].zip_name = "data/three.bin"; parts[2].data = big; parts[2].len = sizeof(big); parts[2].map_name = "data\\three.bin";
     parts[2].tamper = flags & 1;
+    if (flags & 6)
+    {
+        parts[3].zip_name = (flags & 2) ? "extra.old" : "extra.txt"; parts[3].data = (const BYTE *)"xyz"; parts[3].len = 3; parts[3].map_name = NULL;
+        count = 4;
+        pk_content_types = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+                           "<Default Extension=\"txt\" ContentType=\"text/plain\"/><Default Extension=\"exe\" ContentType=\"application/x-msdownload\"/></Types>";
+    }
     strcpy(manifest, g_base_manifest ? g_base_manifest : pk_default_manifest);
     p = strstr(manifest, "CN=Test");
     if (p)
@@ -191,7 +200,8 @@ static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR
         memmove(p + strlen(replace_to), p + strlen(replace_from), strlen(p + strlen(replace_from)) + 1);
         memcpy(p, replace_to, strlen(replace_to));
     }
-    data = pk_build(parts, 3, manifest, &size);
+    data = pk_build(parts, count, manifest, &size);
+    pk_content_types = NULL;
     _snwprintf(path, MAX_PATH, L"%ls\\%ls", g_dir, name);
     path[MAX_PATH - 1] = 0;
     file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1533,6 +1543,33 @@ START_TEST(AppxStage)
     {
         Run(StdToken, APPXSVC_OP_ADD, Path, &R);
         Expect("publisher differs (standard user)", &R, 0, HR_GENERIC);
+    }
+
+    /* a zip entry that the block map does not list (rows A1): one without a content type is ignored and not extracted, one with a content type is
+     * refused with 0x80080205 for an administrator (the generic code for a standard user) */
+    make_package(L"unlisted-old.msix", "CN=Appx stage test signer", NULL, NULL, 2, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    {
+        WCHAR Full[MAX_PATH], File[MAX_PATH], Root[MAX_PATH];
+
+        ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "an unlisted entry without a content type: begin %lx state %lu error %lu extended %lx\n", R.begin, R.state, R.error, R.extended);
+        if (FirstRootEntry(Full, MAX_PATH))
+        {
+            if (!GetEnvironmentVariableW(L"ProgramFiles", Root, MAX_PATH)) wcscpy(Root, L"C:\\Program Files");
+            _snwprintf(File, MAX_PATH, L"%ls\\WindowsApps\\%ls\\extra.old", Root, Full);
+            ok(GetFileAttributesW(File) == INVALID_FILE_ATTRIBUTES, "the unlisted entry was extracted\n");
+            _snwprintf(File, MAX_PATH, L"%ls\\WindowsApps\\%ls\\data\\three.bin", Root, Full);
+            ok(GetFileAttributesW(File) != INVALID_FILE_ATTRIBUTES, "a listed file is missing\n");
+        }
+    }
+    ExpectAdded("an unlisted entry without a content type", NULL, &R);
+    make_package(L"unlisted-txt.msix", "CN=Appx stage test signer", NULL, NULL, 4, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("an unlisted entry with a content type", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80080205);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("an unlisted entry with a content type (standard user)", &R, ERROR_INSTALL_INVALID_PACKAGE, HR_GENERIC);
     }
 
     /* what the worker refuses, with the codes measured on Windows 10 for an administrator and for a standard user */
