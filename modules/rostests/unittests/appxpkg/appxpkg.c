@@ -1253,7 +1253,8 @@ static const char shapes_manifest[] =
     "<desktop2:Extension Category=\"windows.firewallRules\"><desktop2:FirewallRules Executable=\"app\\Tool.exe\">"
     "<desktop2:Rule Direction=\"out\" IPProtocol=\"TCP\" Profile=\"all\"/></desktop2:FirewallRules></desktop2:Extension>"
     "<desktop2:Extension Category=\"windows.firewallRules\"><desktop2:FirewallRules Executable=\"APP\\tool.exe\">"
-    "<desktop2:Rule Direction=\"in\" IPProtocol=\"UDP\" Profile=\"domain private\" LocalPortMin=\"5000\" LocalPortMax=\"5010\"/>"
+    "<desktop2:Rule Direction=\"in\" IPProtocol=\"UDP\" Profile=\"domain private\" LocalPortMin=\"5000\" LocalPortMax=\"5010\""
+    " RemotePortMin=\"6000\" RemotePortMax=\"6001\"/>"
     "</desktop2:FirewallRules></desktop2:Extension>"
     "</Extensions></Package>";
 
@@ -1333,12 +1334,15 @@ static void test_manifest_shapes(void)
                 ok(e->application == APPXPKG_PACKAGE_LEVEL, "firewall rule of application %lu\n", e->application);
                 if (rules++ == 0)
                     ok(str_is(e->name, "app\\Tool.exe") && e->flags == (APPXPKG_FW_OUT | APPXPKG_FW_TCP | APPXPKG_FW_DOMAIN |
-                       APPXPKG_FW_PRIVATE | APPXPKG_FW_PUBLIC) && e->port_min == 0 && e->port_max == 65535,
-                       "rule 1 flags 0x%lx ports %u-%u\n", e->flags, e->port_min, e->port_max);
+                       APPXPKG_FW_PRIVATE | APPXPKG_FW_PUBLIC) && e->port_min == 0 && e->port_max == 65535 &&
+                       e->remote_min == 0 && e->remote_max == 65535,
+                       "rule 1 flags 0x%lx ports %u-%u remote %u-%u\n", e->flags, e->port_min, e->port_max,
+                       e->remote_min, e->remote_max);
                 else
                     ok(e->flags == (APPXPKG_FW_IN | APPXPKG_FW_UDP | APPXPKG_FW_DOMAIN | APPXPKG_FW_PRIVATE) &&
-                       e->port_min == 5000 && e->port_max == 5010, "rule 2 flags 0x%lx ports %u-%u\n", e->flags,
-                       e->port_min, e->port_max);
+                       e->port_min == 5000 && e->port_max == 5010 && e->remote_min == 6000 && e->remote_max == 6001,
+                       "rule 2 flags 0x%lx ports %u-%u remote %u-%u\n", e->flags, e->port_min, e->port_max,
+                       e->remote_min, e->remote_max);
                 break;
             default:
                 ok(0, "extension %lu of kind %lu\n", i, e->kind);
