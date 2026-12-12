@@ -17,6 +17,7 @@ struct appxrec_application
 {
     WCHAR *id, *executable, *display_name;
     DWORD file;                 /* index of the executable in the table; always a payload file */
+    DWORD kind;                 /* APPXPKG_APP_*: a UWP application is kept without a launch record */
 };
 
 struct appxrec_extension

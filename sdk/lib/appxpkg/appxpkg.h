@@ -274,6 +274,7 @@ struct appxpkg_string
 
 /* application kinds (struct appxpkg_application.kind) */
 #define APPXPKG_APP_FULL_TRUST          0   /* EntryPoint Windows.FullTrustApplication */
+#define APPXPKG_APP_UWP                 2   /* any other EntryPoint: taken, never launchable, no link and no protocol */
 #define APPXPKG_APP_WIN32               1   /* no EntryPoint: uap10:RuntimeBehavior win32App (TrustLevel mediumIL) */
 
 struct appxpkg_application

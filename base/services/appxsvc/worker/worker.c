@@ -192,6 +192,7 @@ static BOOL build_package(struct record *r, const struct appxpkg_manifest *m, co
         if (!put_utf8(r, &a->id) || !put_utf8(r, &a->executable) || !put_utf8(r, &a->display_name)) return FALSE;
         if (!a->file) return FALSE;
         put32(r, (DWORD)(a->file - table->files));
+        put32(r, a->kind);
     }
     for (i = 0; i < m->extension_count; i++)
     {

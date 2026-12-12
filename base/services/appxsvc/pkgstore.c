@@ -195,6 +195,8 @@ DWORD appx_pkg_commit(const struct appx_env *env, const struct appx_pkg_commit_i
     if (!error) error = RegCreateKeyExW(key, L"Applications", 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &apps, &disposition);
     for (i = 0; !error && i < pkg->application_count; i++)
     {
+        /* a UWP application is not launchable: no record, so no link and no protocol is ever made for it */
+        if (pkg->applications[i].kind == APPXPKG_APP_UWP) continue;
         error = RegCreateKeyExW(apps, pkg->applications[i].id, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &app, &disposition);
         if (error) break;
         error = put_string(app, L"Executable", pkg->applications[i].executable ? pkg->applications[i].executable : L"");

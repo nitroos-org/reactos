@@ -221,6 +221,8 @@ static DWORD parse_package(struct appxrec_state *st, const BYTE *data, DWORD len
         a->executable = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
         a->display_name = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
         a->file = get32(&c);
+        a->kind = get32(&c);
+        if (a->kind > APPXPKG_APP_UWP) return ERROR_INSTALL_FAILED;
         if (c.bad) return no_memory ? ERROR_OUTOFMEMORY : ERROR_INSTALL_FAILED;
         if (!a->id[0] || !a->executable[0]) return ERROR_INSTALL_FAILED;
     }
