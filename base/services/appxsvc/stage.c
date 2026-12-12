@@ -588,14 +588,6 @@ static BOOL sink_table(void *context, const struct appxrec_package *package, con
         *error = ERROR_INSTALL_INVALID_PACKAGE;
         return FALSE;
     }
-    /* OUR RULE: a package that declares a service or firewall rules, or the capabilities for them, needs an elevated caller (the
-     * generic refusal of a standard user; the elevated install on a synthetic package is VERIFY ON ORACLE) */
-    if (package->needs_elevation && !s->caller->administrator)
-    {
-        s->extended = HR_GENERIC_REFUSAL;
-        *error = ERROR_INSTALL_INVALID_PACKAGE;
-        return FALSE;
-    }
 #ifndef _WIN64
     if (package->architecture == APPXPKG_ARCH_X64)
     {
@@ -708,6 +700,7 @@ static DWORD begin_add(struct stage *s)
     input.kind = appx_operation_kind(s->operation);
     input.sid = sid;
     input.digest = digest;
+    input.caller_administrator = s->caller->administrator;      /* the library refuses a package with a service or firewall rules to anyone else (0x80073D19) */
     input.digest_length = sizeof(digest);
     input.signer_thumbprint = thumbprint;
     input.signer_subject = subject;
