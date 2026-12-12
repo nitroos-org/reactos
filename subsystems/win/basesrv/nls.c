@@ -10,6 +10,8 @@
 
 #include "basesrv.h"
 
+#include <winreg.h>
+#include <ndk/iofuncs.h>
 #include <ndk/mmfuncs.h>
 
 #define NDEBUG
@@ -112,6 +114,255 @@ BaseSrvDelayLoadKernel32(VOID)
     return Status;
 }
 
+/*
+ * The descriptors of the NLS objects that the server creates. Only the system creates names in \NLS:
+ * - \NLS: SYSTEM and Administrators get all access, Everyone may traverse it (and create nothing in it);
+ * - \NLS\NlsSectionCP<n>: Everyone and RESTRICTED may map it for reading. A token whose restricting SIDs
+ *   include RESTRICTED passes the check only when RESTRICTED is granted the access as well.
+ */
+static NTSTATUS
+BaseSrvNlsCreateSecurity(
+    _In_ BOOLEAN Directory,
+    _Out_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _Out_writes_bytes_(AclSize) PACL Acl,
+    _In_ ULONG AclSize)
+{
+    static SID_IDENTIFIER_AUTHORITY WorldAuthority = {SECURITY_WORLD_SID_AUTHORITY};
+    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    /* Room for a SID of two subauthorities each */
+    ULONG WorldBuffer[4], SystemBuffer[4], AdminsBuffer[4], RestrictedBuffer[4];
+    PSID WorldSid = (PSID)WorldBuffer;
+    PSID SystemSid = (PSID)SystemBuffer;
+    PSID AdminsSid = (PSID)AdminsBuffer;
+    PSID RestrictedSid = (PSID)RestrictedBuffer;
+    NTSTATUS Status;
+
+    RtlInitializeSid(WorldSid, &WorldAuthority, 1);
+    *RtlSubAuthoritySid(WorldSid, 0) = SECURITY_WORLD_RID;
+    RtlInitializeSid(SystemSid, &NtAuthority, 1);
+    *RtlSubAuthoritySid(SystemSid, 0) = SECURITY_LOCAL_SYSTEM_RID;
+    RtlInitializeSid(AdminsSid, &NtAuthority, 2);
+    *RtlSubAuthoritySid(AdminsSid, 0) = SECURITY_BUILTIN_DOMAIN_RID;
+    *RtlSubAuthoritySid(AdminsSid, 1) = DOMAIN_ALIAS_RID_ADMINS;
+    RtlInitializeSid(RestrictedSid, &NtAuthority, 1);
+    *RtlSubAuthoritySid(RestrictedSid, 0) = SECURITY_RESTRICTED_CODE_RID;
+
+    Status = RtlCreateSecurityDescriptor(SecurityDescriptor, SECURITY_DESCRIPTOR_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateAcl(Acl, AclSize, ACL_REVISION);
+
+    if (Directory)
+    {
+        if (NT_SUCCESS(Status))
+            Status = RtlAddAccessAllowedAce(Acl, ACL_REVISION, DIRECTORY_ALL_ACCESS, SystemSid);
+        if (NT_SUCCESS(Status))
+            Status = RtlAddAccessAllowedAce(Acl, ACL_REVISION, DIRECTORY_ALL_ACCESS, AdminsSid);
+        if (NT_SUCCESS(Status))
+            Status = RtlAddAccessAllowedAce(Acl, ACL_REVISION, DIRECTORY_TRAVERSE, WorldSid);
+    }
+    else
+    {
+        if (NT_SUCCESS(Status))
+            Status = RtlAddAccessAllowedAce(Acl, ACL_REVISION, SECTION_MAP_READ, WorldSid);
+        if (NT_SUCCESS(Status))
+            Status = RtlAddAccessAllowedAce(Acl, ACL_REVISION, SECTION_MAP_READ, RestrictedSid);
+    }
+
+    if (NT_SUCCESS(Status))
+        Status = RtlSetDaclSecurityDescriptor(SecurityDescriptor, TRUE, Acl, FALSE);
+
+    return Status;
+}
+
+/* The server makes \NLS before any client process runs, so the descriptor above is the one it has */
+static VOID
+BaseSrvNlsCreateDirectory(VOID)
+{
+    UNICODE_STRING DirectoryName = RTL_CONSTANT_STRING(L"\\NLS");
+    SECURITY_DESCRIPTOR SecurityDescriptor;
+    ULONG AclBuffer[64];
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE DirectoryHandle;
+    NTSTATUS Status;
+
+    Status = BaseSrvNlsCreateSecurity(TRUE, &SecurityDescriptor, (PACL)AclBuffer, sizeof(AclBuffer));
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("NLS: Failed to create the descriptor of \\NLS (Status 0x%08lx)\n", Status);
+        return;
+    }
+
+    /* The server of another session finds the directory made by the first one */
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &DirectoryName,
+                               OBJ_CASE_INSENSITIVE | OBJ_PERMANENT | OBJ_OPENIF,
+                               NULL,
+                               &SecurityDescriptor);
+    Status = NtCreateDirectoryObject(&DirectoryHandle, DIRECTORY_TRAVERSE, &ObjectAttributes);
+    if (NT_SUCCESS(Status))
+        NtClose(DirectoryHandle);
+    else
+        DPRINT1("NLS: Failed to create \\NLS (Status 0x%08lx)\n", Status);
+}
+
+/*
+ * Makes (or opens) the section \NLS\NlsSectionCP<CodePage> of a code page listed in
+ * HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage, from its table file in the system directory.
+ */
+static NTSTATUS
+BaseSrvNlsCreateCodePageSection(
+    _In_ ULONG CodePage,
+    _Out_ PHANDLE SectionHandle)
+{
+    UNICODE_STRING KeyName =
+        RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage");
+    ULONG ValueBuffer[(sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 64 * sizeof(WCHAR)) / sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION Value = (PKEY_VALUE_PARTIAL_INFORMATION)ValueBuffer;
+    WCHAR NumberBuffer[11], FileNameBuffer[96], SectionNameBuffer[40];
+    UNICODE_STRING Number, TableName, FileName, SectionName;
+    SECURITY_DESCRIPTOR SecurityDescriptor;
+    ULONG AclBuffer[32];
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE KeyHandle, FileHandle;
+    PWCHAR TableFile;
+    ULONG Length, Chars, i;
+    NTSTATUS Status;
+
+    *SectionHandle = NULL;
+
+    RtlInitEmptyUnicodeString(&Number, NumberBuffer, sizeof(NumberBuffer));
+    Status = RtlIntegerToUnicodeString(CodePage, 10, &Number);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* The table file of the code page, from the list of the system */
+    InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenKey(&KeyHandle, KEY_QUERY_VALUE, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = NtQueryValueKey(KeyHandle,
+                             &Number,
+                             KeyValuePartialInformation,
+                             Value,
+                             sizeof(ValueBuffer),
+                             &Length);
+    NtClose(KeyHandle);
+    if (!NT_SUCCESS(Status))
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (Value->Type != REG_SZ || Value->DataLength > 64 * sizeof(WCHAR))
+        return STATUS_INVALID_PARAMETER;
+
+    /* A code page that is listed without a file is not installed */
+    TableFile = (PWCHAR)Value->Data;
+    Chars = Value->DataLength / sizeof(WCHAR);
+    while (Chars > 0 && TableFile[Chars - 1] == UNICODE_NULL)
+        Chars--;
+    if (Chars == 0)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    /* A file name in the system directory, nothing else */
+    for (i = 0; i < Chars; i++)
+    {
+        if (TableFile[i] == L'\\' || TableFile[i] == L'/' || TableFile[i] == L':' || TableFile[i] == UNICODE_NULL)
+            return STATUS_INVALID_PARAMETER;
+    }
+    TableName.Buffer = TableFile;
+    TableName.Length = TableName.MaximumLength = (USHORT)(Chars * sizeof(WCHAR));
+
+    RtlInitEmptyUnicodeString(&FileName, FileNameBuffer, sizeof(FileNameBuffer));
+    Status = RtlAppendUnicodeToString(&FileName, L"\\SystemRoot\\System32\\");
+    if (NT_SUCCESS(Status))
+        Status = RtlAppendUnicodeStringToString(&FileName, &TableName);
+    if (!NT_SUCCESS(Status))
+        return STATUS_INVALID_PARAMETER;
+
+    RtlInitEmptyUnicodeString(&SectionName, SectionNameBuffer, sizeof(SectionNameBuffer));
+    Status = RtlAppendUnicodeToString(&SectionName, L"\\NLS\\NlsSectionCP");
+    if (NT_SUCCESS(Status))
+        Status = RtlAppendUnicodeStringToString(&SectionName, &Number);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = BaseSrvNlsCreateSecurity(FALSE, &SecurityDescriptor, (PACL)AclBuffer, sizeof(AclBuffer));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    InitializeObjectAttributes(&ObjectAttributes, &FileName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&FileHandle,
+                        FILE_GENERIC_READ,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ,
+                        FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("NLS: Failed to open %wZ (Status 0x%08lx)\n", &FileName, Status);
+        return Status;
+    }
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &SectionName,
+                               OBJ_CASE_INSENSITIVE | OBJ_PERMANENT,
+                               NULL,
+                               &SecurityDescriptor);
+    Status = NtCreateSection(SectionHandle,
+                             SECTION_MAP_READ,
+                             &ObjectAttributes,
+                             NULL,
+                             PAGE_READONLY,
+                             SEC_COMMIT,
+                             FileHandle);
+    NtClose(FileHandle);
+
+    /* Another request made it first: the name can only be the system's */
+    if (Status == STATUS_OBJECT_NAME_COLLISION)
+    {
+        InitializeObjectAttributes(&ObjectAttributes, &SectionName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+        Status = NtOpenSection(SectionHandle, SECTION_MAP_READ, &ObjectAttributes);
+    }
+
+    if (!NT_SUCCESS(Status))
+        *SectionHandle = NULL;
+    return Status;
+}
+
+/* Gives the calling process a handle to the section; the server's own handle is closed */
+static NTSTATUS
+BaseSrvNlsGiveSection(
+    _In_ PCSR_API_MESSAGE ApiMessage,
+    _In_ HANDLE SectionHandle,
+    _Out_ PHANDLE ClientHandle)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE ProcessHandle;
+    NTSTATUS Status;
+
+    /* Open a handle to the calling process */
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    Status = NtOpenProcess(&ProcessHandle,
+                           PROCESS_DUP_HANDLE,
+                           &ObjectAttributes,
+                           &ApiMessage->Header.ClientId);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("NLS: Failed to open process! %lx\n", Status);
+        NtClose(SectionHandle);
+        return Status;
+    }
+
+    /* Duplicate the handle to the section object into it */
+    Status = NtDuplicateObject(NtCurrentProcess(),
+                               SectionHandle,
+                               ProcessHandle,
+                               ClientHandle,
+                               0,
+                               0,
+                               DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE);
+    NtClose(ProcessHandle);
+    return Status;
+}
+
 VOID
 NTAPI
 BaseSrvNLSInit(IN PBASE_STATIC_SERVER_DATA StaticData)
@@ -133,6 +384,9 @@ BaseSrvNLSInit(IN PBASE_STATIC_SERVER_DATA StaticData)
 
     /* Get the LCID */
     NtQueryDefaultLocale(0, &pNlsRegUserInfo->UserLocaleId);
+
+    /* The object directory of the NLS sections */
+    BaseSrvNlsCreateDirectory();
 }
 
 NTSTATUS
@@ -162,15 +416,23 @@ CSR_API(BaseSrvNlsSetMultipleUserInfo)
 CSR_API(BaseSrvNlsCreateSection)
 {
     NTSTATUS Status;
-    HANDLE SectionHandle, ProcessHandle, FileHandle;
+    HANDLE SectionHandle, FileHandle;
     ULONG LocaleId;
     UNICODE_STRING NlsSectionName;
     PWCHAR NlsFileName;
     UCHAR SecurityDescriptor[NLS_SECTION_SECURITY_DESCRIPTOR_SIZE];
     OBJECT_ATTRIBUTES ObjectAttributes;
-    WCHAR FileNameBuffer[32];
-    WCHAR NlsSectionNameBuffer[32];
     PBASE_NLS_CREATE_SECTION NlsMsg = &((PBASE_API_MESSAGE)ApiMessage)->Data.NlsCreateSection;
+
+    /* A code page table: the server makes it from the table file, without kernel32 */
+    if (NlsMsg->Type == BASE_NLS_SECTION_CODEPAGE)
+    {
+        NlsMsg->SectionHandle = NULL;
+        Status = BaseSrvNlsCreateCodePageSection(NlsMsg->LocaleId, &SectionHandle);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        return BaseSrvNlsGiveSection(ApiMessage, SectionHandle, &NlsMsg->SectionHandle);
+    }
 
     /* Load kernel32 first and import the NLS routines */
     Status = BaseSrvDelayLoadKernel32();
@@ -229,35 +491,7 @@ CSR_API(BaseSrvNlsCreateSection)
         case 10:
             DPRINT1("This type not yet supported\n");
             return STATUS_NOT_IMPLEMENTED;
-        case 11:
-            /* Get the filename for this locale */
-            if (!pGetCPFileNameFromRegistry(NlsMsg->LocaleId,
-                                            FileNameBuffer,
-                                            RTL_NUMBER_OF(FileNameBuffer)))
-            {
-                DPRINT1("File name query failed\n");
-                return STATUS_INVALID_PARAMETER;
-            }
-
-            /* Get the name of the section for this locale */
-            DPRINT1("File name: %S\n", FileNameBuffer);
-            Status = pGetNlsSectionName(NlsMsg->LocaleId,
-                                        10,
-                                        0,
-                                        L"\\NLS\\NlsSectionCP",
-                                        NlsSectionNameBuffer,
-                                        RTL_NUMBER_OF(NlsSectionNameBuffer));
-            if (!NT_SUCCESS(Status))
-            {
-                DPRINT1("Section name query failed: %lx\n", Status);
-                return Status;
-            }
-
-            /* Setup the name and go open it */
-            NlsFileName = FileNameBuffer;
-            DPRINT1("Section name: %S\n", NlsSectionNameBuffer);
-            RtlInitUnicodeString(&NlsSectionName, NlsSectionNameBuffer);
-            break;
+        /* BASE_NLS_SECTION_CODEPAGE (11) is handled above */
         case 12:
             RtlInitUnicodeString(&NlsSectionName, L"\\NLS\\NlsSectionGeo");
             NlsFileName = L"geo.nls";
@@ -306,29 +540,7 @@ CSR_API(BaseSrvNlsCreateSection)
         return Status;
     }
 
-    /* Open a handle to the calling process */
-    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
-    Status = NtOpenProcess(&ProcessHandle,
-                           PROCESS_DUP_HANDLE,
-                           &ObjectAttributes,
-                           &ApiMessage->Header.ClientId);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("NLS: Failed to open process! %lx\n", Status);
-        NtClose(SectionHandle);
-        return Status;
-    }
-
-    /* Duplicate the handle to the section object into it */
-    Status = NtDuplicateObject(NtCurrentProcess(),
-                               SectionHandle,
-                               ProcessHandle,
-                               &NlsMsg->SectionHandle,
-                               0,
-                               0,
-                               3);
-    NtClose(ProcessHandle);
-    return Status;
+    return BaseSrvNlsGiveSection(ApiMessage, SectionHandle, &NlsMsg->SectionHandle);
 }
 
 CSR_API(BaseSrvNlsUpdateCacheCount)

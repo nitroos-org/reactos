@@ -1033,6 +1033,17 @@ static NTSTATUS Call(ULONG *a, BOOLEAN *Reported)
         Data[0] = BaseMessage.Data.GetTempFileRequest.UniqueID;
         return Status;
     }
+    case CSR_CREATE_API_NUMBER(BASESRV_SERVERDLL_INDEX, BasepNlsCreateSection):
+    {
+        /* The section handle (out), the type and the locale or code page */
+        BASE_API_MESSAGE BaseMessage = {0};
+        if (a[3] != 3 * sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        BaseMessage.Data.NlsCreateSection.Type = Data[1];
+        BaseMessage.Data.NlsCreateSection.LocaleId = Data[2];
+        Status = CsrClientCallServer((PCSR_API_MESSAGE)&BaseMessage, NULL, Api, sizeof(BASE_NLS_CREATE_SECTION));
+        Data[0] = NT_SUCCESS(Status) ? HandleToUlong(BaseMessage.Data.NlsCreateSection.SectionHandle) : 0;
+        return Status;
+    }
     case CSR_CREATE_API_NUMBER(BASESRV_SERVERDLL_INDEX, BasepSetProcessShutdownParam):
     case CSR_CREATE_API_NUMBER(BASESRV_SERVERDLL_INDEX, BasepGetProcessShutdownParam):
     {
