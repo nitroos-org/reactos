@@ -1236,6 +1236,17 @@ static BOOL FindToolProcess(BOOL Kill)
     {
         do
         {
+            /* a program that the package's program started (it waits with ping: its directory is the package's) is ended with it */
+            if (Kill && !_wcsicmp(Entry.szExeFile, L"ping.exe"))
+            {
+                HANDLE Process = OpenProcess(PROCESS_TERMINATE, FALSE, Entry.th32ProcessID);
+
+                if (Process)
+                {
+                    TerminateProcess(Process, 1);
+                    CloseHandle(Process);
+                }
+            }
             if (!_wcsicmp(Entry.szExeFile, L"Tool.exe"))
             {
                 HANDLE Process = OpenProcess(PROCESS_TERMINATE, FALSE, Entry.th32ProcessID);
@@ -1300,6 +1311,358 @@ static BOOL ShellStart(PCWSTR Name, PCWSTR Parameters, HANDLE *Process, DWORD *E
     return Ok;
 }
 
+/* the program that a SYSTEM task runs: starts the application by its name through ShellExecuteEx, and writes what it saw to a file */
+static void HandoffChild(const char *AumidA, const char *ResultA)
+{
+    WCHAR Aumid[MAX_PATH], Result[MAX_PATH], Temp[MAX_PATH + 8];
+    HANDLE Process, File;
+    DWORD Error, Session = 0, Written;
+    DWORD_PTR InstApp;
+    BOOL Started;
+    char Text[160];
+
+    MultiByteToWideChar(CP_ACP, 0, AumidA, -1, Aumid, MAX_PATH);
+    MultiByteToWideChar(CP_ACP, 0, ResultA, -1, Result, MAX_PATH);
+    Started = ShellStart(Aumid, L"/c ping -n 40 127.0.0.1 >nul", &Process, &Error, &InstApp);
+    ProcessIdToSessionId(GetCurrentProcessId(), &Session);
+    sprintf(Text, "started=%d error=%lu inst=%lu session=%lu\n", Started, Error, (DWORD)InstApp, Session);
+    if (Process) CloseHandle(Process);
+    wcscpy(Temp, Result);
+    wcscat(Temp, L".tmp");
+    File = CreateFileW(Temp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE) return;
+    WriteFile(File, Text, strlen(Text), &Written, NULL);
+    CloseHandle(File);
+    MoveFileExW(Temp, Result, MOVEFILE_REPLACE_EXISTING);
+}
+
+/* the program of the task in session 0: starts the program of HandoffChild as SYSTEM in the session of the shell (with the token of the
+ * winlogon.exe of that session), in the desktop */
+static void HandoffLaunch(const char *SessionA, const char *AumidA, const char *ResultA)
+{
+    WCHAR Exe[MAX_PATH], Command[MAX_PATH * 4], Aumid[MAX_PATH], Result[MAX_PATH], Desktop[] = L"winsta0\\default";
+    PROCESSENTRY32W Entry = { sizeof(Entry) };
+    HANDLE Snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), Process, Token = NULL, Primary = NULL;
+    DWORD Wanted = (DWORD)atoi(SessionA), Session;
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Info;
+
+    if (Snap == INVALID_HANDLE_VALUE) return;
+    if (Process32FirstW(Snap, &Entry))
+    {
+        do
+        {
+            if (_wcsicmp(Entry.szExeFile, L"winlogon.exe") || !ProcessIdToSessionId(Entry.th32ProcessID, &Session) || Session != Wanted) continue;
+            Process = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, Entry.th32ProcessID);
+            if (Process)
+            {
+                if (OpenProcessToken(Process, TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &Token)) break;
+                CloseHandle(Process);
+            }
+        } while (Process32NextW(Snap, &Entry));
+    }
+    CloseHandle(Snap);
+    if (!Token) return;
+    if (DuplicateTokenEx(Token, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &Primary))
+    {
+        MultiByteToWideChar(CP_ACP, 0, AumidA, -1, Aumid, MAX_PATH);
+        MultiByteToWideChar(CP_ACP, 0, ResultA, -1, Result, MAX_PATH);
+        GetModuleFileNameW(NULL, Exe, MAX_PATH);
+        _snwprintf(Command, _countof(Command), L"%ls AppxStage handoff %ls %ls", Exe, Aumid, Result);
+        Startup.lpDesktop = Desktop;
+        Startup.dwFlags = STARTF_USESHOWWINDOW;
+        Startup.wShowWindow = SW_HIDE;
+        if (CreateProcessAsUserW(Primary, NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info))
+        {
+            CloseHandle(Info.hThread);
+            CloseHandle(Info.hProcess);
+        }
+        CloseHandle(Primary);
+    }
+    CloseHandle(Token);
+}
+
+static DWORD RunWait(PWSTR Command, DWORD Timeout)
+{
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Info;
+    DWORD Exit = 0xdead;
+
+    Startup.dwFlags = STARTF_USESHOWWINDOW;
+    Startup.wShowWindow = SW_HIDE;
+    if (!CreateProcessW(NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info)) return 0xbad;
+    if (WaitForSingleObject(Info.hProcess, Timeout) == WAIT_OBJECT_0) GetExitCodeProcess(Info.hProcess, &Exit);
+    else TerminateProcess(Info.hProcess, 1);
+    CloseHandle(Info.hThread);
+    CloseHandle(Info.hProcess);
+    return Exit;
+}
+
+/* the first Tool.exe: its pid, 0 when none */
+static DWORD ToolPid(void)
+{
+    PROCESSENTRY32W Entry = { sizeof(Entry) };
+    HANDLE Snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    DWORD Pid = 0;
+
+    if (Snap == INVALID_HANDLE_VALUE) return 0;
+    if (Process32FirstW(Snap, &Entry))
+    {
+        do
+        {
+            if (!_wcsicmp(Entry.szExeFile, L"Tool.exe")) { Pid = Entry.th32ProcessID; break; }
+        } while (Process32NextW(Snap, &Entry));
+    }
+    CloseHandle(Snap);
+    return Pid;
+}
+
+/* runs this program as SYSTEM, in the desktop session (Interactive) or in session 0, through a task; returns the text the program wrote.
+ * While the program runs, the pid of a Tool.exe it started is written to *ToolPidOut. */
+static BOOL RunAsSystem(DWORD Session, BOOL Interactive, PCWSTR Aumid, char *Text, DWORD TextSize, DWORD *ToolPidOut)
+{
+    WCHAR Exe[MAX_PATH], Result[MAX_PATH], Command[MAX_PATH * 4];
+    HANDLE File;
+    DWORD Tries, Read = 0;
+    BOOL Got = FALSE;
+
+    *ToolPidOut = 0;
+    GetModuleFileNameW(NULL, Exe, MAX_PATH);
+    _snwprintf(Result, _countof(Result), L"%ls\\handoff-%lu.txt", g_dir, Interactive);
+    if (wcschr(Exe, L' ') || wcschr(Result, L' ') || wcschr(Aumid, L' ')) { skip("a path with a blank: no task\n"); return FALSE; }
+    DeleteFileW(Result);
+    _snwprintf(Command, _countof(Command),
+               L"schtasks.exe /create /tn NitroHandoff /tr \"%ls AppxStage %ls %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f",
+               Exe, Interactive ? L"handoff-launch" : L"handoff", Aumid, Result);
+    if (Interactive)
+    {
+        /* the session goes in as the first of the arguments: handoff-launch SESSION AUMID RESULT */
+        _snwprintf(Command, _countof(Command),
+                   L"schtasks.exe /create /tn NitroHandoff /tr \"%ls AppxStage handoff-launch %lu %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f",
+                   Exe, Session, Aumid, Result);
+    }
+    if (RunWait(Command, 30000) != 0) { ok(0, "handoff: the task was not made\n"); return FALSE; }
+    wcscpy(Command, L"schtasks.exe /run /tn NitroHandoff");
+    if (RunWait(Command, 30000) != 0) ok(0, "handoff: the task did not run\n");
+    for (Tries = 0; Tries < 240 && !Got; Tries++)
+    {
+        File = CreateFileW(Result, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            Got = ReadFile(File, Text, TextSize - 1, &Read, NULL) && Read;
+            CloseHandle(File);
+        }
+        else
+        {
+            if (!*ToolPidOut) *ToolPidOut = ToolPid();
+            Sleep(500);
+        }
+    }
+    Text[Got ? Read : 0] = 0;
+    if (Got && !*ToolPidOut)
+    {
+        for (Tries = 0; Tries < 20 && !*ToolPidOut; Tries++) { *ToolPidOut = ToolPid(); if (!*ToolPidOut) Sleep(250); }
+    }
+    wcscpy(Command, L"schtasks.exe /delete /tn NitroHandoff /f");
+    RunWait(Command, 30000);
+    return Got;
+}
+
+/* a client of the shell's pipe: the request as the user of this program with a token made from its own (Kind: 0 as is, 1 low integrity, 2 restricted),
+ * the reply of the shell in *Reply; FALSE when there was none */
+static BOOL PipeClient(int Kind, PCWSTR Aumid, PCWSTR Args, BOOL WithTerminator, HRESULT *Reply, DWORD *OpenError)
+{
+    HANDLE Own = NULL, Imp = NULL, Pipe;
+    WCHAR Name[64], Request[1024];
+    DWORD Session = 0, Read = 0, Size;
+    BOOL Ok = FALSE;
+
+    *Reply = 0;
+    *OpenError = 0xffff;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Own)) return FALSE;
+    if (!DuplicateTokenEx(Own, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp)) { CloseHandle(Own); return FALSE; }
+    CloseHandle(Own);
+    if (Kind == 1)
+    {
+        PSID Low = NULL;
+        TOKEN_MANDATORY_LABEL Label;
+
+        if (!ConvertStringSidToSidW(L"S-1-16-4096", &Low)) { CloseHandle(Imp); return FALSE; }
+        Label.Label.Sid = Low;
+        Label.Label.Attributes = SE_GROUP_INTEGRITY;
+        Ok = SetTokenInformation(Imp, TokenIntegrityLevel, &Label, sizeof(Label) + GetLengthSid(Low));
+        LocalFree(Low);
+        if (!Ok) { CloseHandle(Imp); return FALSE; }
+    }
+    else if (Kind == 2 || Kind == 3)
+    {
+        /* 2: restricted to Everyone, which the pipe's security does not name: the pipe is not opened. 3: restricted to the groups the pipe's
+         * security does name (authenticated users, administrators): the pipe is opened, and the shell must see the restriction */
+        SID_IDENTIFIER_AUTHORITY World = { SECURITY_WORLD_SID_AUTHORITY }, Nt = { SECURITY_NT_AUTHORITY };
+        PSID Everyone = NULL, Users = NULL, Admins = NULL;
+        SID_AND_ATTRIBUTES Restrict[2];
+        HANDLE Restricted = NULL;
+        DWORD Count = 1;
+
+        AllocateAndInitializeSid(&World, 1, SECURITY_WORLD_RID, 0, 0, 0, 0, 0, 0, 0, &Everyone);
+        AllocateAndInitializeSid(&Nt, 1, SECURITY_AUTHENTICATED_USER_RID, 0, 0, 0, 0, 0, 0, 0, &Users);
+        AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &Admins);
+        Restrict[0].Sid = Everyone;
+        Restrict[0].Attributes = 0;
+        Restrict[1].Attributes = 0;
+        if (Kind == 3) { Restrict[0].Sid = Users; Restrict[1].Sid = Admins; Count = 2; }
+        Ok = CreateRestrictedToken(Imp, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, Count, Restrict, &Restricted);
+        FreeSid(Everyone);
+        FreeSid(Users);
+        FreeSid(Admins);
+        CloseHandle(Imp);
+        if (!Ok) return FALSE;
+        Imp = Restricted;
+        ok(IsTokenRestricted(Imp), "pipe client: the restricted copy is not restricted\n");
+    }
+    ProcessIdToSessionId(GetCurrentProcessId(), &Session);
+    _snwprintf(Name, _countof(Name), L"\\\\.\\pipe\\NitroShellActivation.%lu", Session);
+    Size = (DWORD)(wcslen(Aumid) + 1);
+    memcpy(Request, Aumid, Size * sizeof(WCHAR));
+    if (WithTerminator)
+    {
+        wcscpy(Request + Size, Args);
+        Size += (DWORD)wcslen(Args) + 1;
+    }
+    Ok = FALSE;
+    if (SetThreadToken(NULL, Imp))
+    {
+        DWORD Tries;
+
+        /* the shell serves one client at a time and makes the next instance of the pipe after it: a client that comes between waits */
+        for (Tries = 0; Tries < 50; Tries++)
+        {
+            Pipe = CreateFileW(Name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+            if (Pipe != INVALID_HANDLE_VALUE || (GetLastError() != ERROR_PIPE_BUSY && GetLastError() != ERROR_FILE_NOT_FOUND)) break;
+            Sleep(100);
+        }
+        RevertToSelf();
+        if (Pipe != INVALID_HANDLE_VALUE)
+        {
+            DWORD Mode = PIPE_READMODE_MESSAGE;
+
+            SetNamedPipeHandleState(Pipe, &Mode, NULL, NULL);
+            *OpenError = 0;
+            Ok = TransactNamedPipe(Pipe, Request, Size * sizeof(WCHAR), Reply, sizeof(*Reply), &Read, NULL) && Read == sizeof(*Reply);
+            CloseHandle(Pipe);
+        }
+        else *OpenError = GetLastError();
+    }
+    CloseHandle(Imp);
+    return Ok;
+}
+
+/* nothing of the package runs: a Tool.exe that got started would be there for 40 s */
+static BOOL NothingStarted(void)
+{
+    BOOL Found;
+
+    Sleep(1500);
+    Found = ToolPid() != 0;
+    if (Found) FindToolProcess(TRUE);
+    return !Found;
+}
+
+static void HandoffRows(PCWSTR Aumid, DWORD ShellPid, DWORD ShellElevated, DWORD ShellLevel)
+{
+    static const WCHAR Long[] = L"/c ping -n 40 127.0.0.1 >nul";
+    char Text[200];
+    DWORD Tool, Elevated, Level, ShellSession = 0, Started, Error, Inst, Session, OpenError;
+    HRESULT Reply;
+    WCHAR Bare[MAX_PATH], Family[MAX_PATH], Bad[MAX_PATH];
+    PWSTR Bang;
+    int Kind;
+    static const struct { PCWSTR Format; PCWSTR What; } Names[] = {
+        { L"%ls!App!More", L"two exclamation marks" },
+        { L"%ls", L"no exclamation mark" },
+        { L"%ls!", L"an empty application id" },
+        { L"!App", L"an empty family" },
+        { L"..\\%ls!App", L"a family with a path in it" },
+        { L"%ls!..\\App", L"an application id with a path in it" },
+        { L"%ls!App\\Tool", L"an application id with a backslash" },
+        { L"c:%ls!App", L"a family with a drive" },
+        { L"%ls!.App", L"an application id with a leading dot" },
+        { L"%ls!App.", L"an application id with a trailing dot" },
+        { L"%ls!A*", L"an application id with a wildcard" },
+        { L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", L"the control panel" },
+    };
+    unsigned i;
+
+    ProcessIdToSessionId(ShellPid, &ShellSession);
+    wcscpy(Bare, Aumid + 17);
+    wcscpy(Family, Bare);
+    Bang = wcschr(Family, L'!');
+    if (Bang) *Bang = 0;
+
+    /* SYSTEM in the desktop session: the application starts, with no more than the shell has */
+    Started = 0xffff;
+    if (RunAsSystem(ShellSession, TRUE, Aumid, Text, sizeof(Text), &Tool))
+    {
+        Error = Inst = 0xffff; Session = 0xffff;
+        sscanf(Text, "started=%lu error=%lu inst=%lu session=%lu", &Started, &Error, &Inst, &Session);
+        ok(Started == 1 && Inst == 42, "handoff: SYSTEM in the desktop session: %s", Text);
+        ok(Session == ShellSession, "handoff: the caller runs in session %lu, the shell in %lu\n", Session, ShellSession);
+        ok(Tool != 0, "handoff: SYSTEM in the desktop session started nothing\n");
+        if (Tool)
+        {
+            ok(ProcessLevel(Tool, &Elevated, &Level), "handoff: the token of the application\n");
+            ok(Elevated <= ShellElevated && Level <= ShellLevel, "handoff: the application runs above the shell: elevated %lu level %lx, the shell's %lu %lx\n", Elevated, Level, ShellElevated, ShellLevel);
+        }
+        FindToolProcess(TRUE);
+        Sleep(500);
+    }
+    /* SYSTEM in session 0 has no shell to ask: refused, nothing starts */
+    if (RunAsSystem(0, FALSE, Aumid, Text, sizeof(Text), &Tool))
+    {
+        Error = Inst = 0xffff; Session = 0xffff; Started = 0xffff;
+        sscanf(Text, "started=%lu error=%lu inst=%lu session=%lu", &Started, &Error, &Inst, &Session);
+        ok(Session == 0, "handoff: the caller of session 0 runs in session %lu\n", Session);
+        ok(Started == 0 && Error == ERROR_ACCESS_DENIED && Inst == SE_ERR_ACCESSDENIED, "handoff: SYSTEM in session 0: %s", Text);
+        ok(Tool == 0, "handoff: SYSTEM in session 0 started something\n");
+        FindToolProcess(TRUE);
+        Sleep(500);
+    }
+
+    /* clients of the pipe itself, as the shell's user: the unchanged token is served; a lowered or a restricted copy of it is not (a copy that
+     * the pipe's own security turns away at the open is as good as one the shell refuses; one restricted to groups the pipe names must reach
+     * the shell, which refuses it) */
+    FindToolProcess(TRUE);
+    Sleep(500);
+    ok(PipeClient(0, Bare, L"/c exit 7", TRUE, &Reply, &OpenError) && Reply == S_OK, "pipe client: own token: reply %lx, open error %lu\n", Reply, OpenError);
+    for (i = 0; i < 20 && FindToolProcess(FALSE); i++) Sleep(250);
+    for (Kind = 1; Kind <= 3; Kind++)
+    {
+        static const char *Kinds[] = { "", "low integrity", "restricted to everyone", "restricted to users and administrators" };
+        BOOL Replied;
+
+        Reply = 0;
+        Replied = PipeClient(Kind, Bare, Long, TRUE, &Reply, &OpenError);
+        trace("pipe client: %s: replied %d, reply %lx, open error %lu\n", Kinds[Kind], Replied, Reply, OpenError);
+        if (Kind == 3)
+            ok(Replied && Reply == E_ACCESSDENIED, "pipe client: %s: reply %lx (open error %lu)\n", Kinds[Kind], Reply, OpenError);
+        else
+            ok((Replied && Reply == E_ACCESSDENIED) || (!Replied && OpenError == ERROR_ACCESS_DENIED), "pipe client: %s: reply %lx, open error %lu\n", Kinds[Kind], Reply, OpenError);
+        ok(NothingStarted(), "pipe client: %s: an application started\n", Kinds[Kind]);
+    }
+    /* names that are not a family and an application: refused before anything is looked up, nothing starts */
+    for (i = 0; i < _countof(Names); i++)
+    {
+        _snwprintf(Bad, _countof(Bad), Names[i].Format, Family);
+        Reply = 0;
+        ok(PipeClient(0, Bad, Long, TRUE, &Reply, &OpenError) && Reply == E_INVALIDARG, "pipe client: %ls (%ls): reply %lx\n", Names[i].What, Bad, Reply);
+    }
+    Reply = 0;
+    ok(PipeClient(0, Bare, L"", FALSE, &Reply, &OpenError) && Reply == E_INVALIDARG, "pipe client: a request without the end of the name: reply %lx\n", Reply);
+    ok(NothingStarted(), "pipe client: a bad name started an application\n");
+    FindToolProcess(TRUE);
+    Sleep(1000);
+}
+
 static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR Path)
 {
     WCHAR Full[MAX_PATH], Family[MAX_PATH], Aumid[MAX_PATH], Windir[MAX_PATH], Explorer[MAX_PATH * 2], Cmd[MAX_PATH];
@@ -1357,6 +1720,8 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
         ok(Exit == 7, "activation: exit code %lu\n", Exit);
         CloseHandle(Process);
     }
+
+    HandoffRows(Aumid, ShellPid, ShellElevated, ShellLevel);
 
     /* the same through a second explorer.exe, which hands the name on (it drops the arguments: the program runs until it is ended) */
     GetWindowsDirectoryW(Windir, MAX_PATH);
@@ -1434,7 +1799,21 @@ START_TEST(AppxStage)
     SERVICE_STATUS ServiceStatus;
     DWORD i;
     BOOL Have;
+    char **argv;
 
+    /* the program of a task: starts the application, writes what it saw (HandoffRows) */
+    int argc = winetest_get_mainargs(&argv);
+
+    if (argc >= 5 && !strcmp(argv[2], "handoff"))
+    {
+        HandoffChild(argv[3], argv[4]);
+        return;
+    }
+    if (argc >= 6 && !strcmp(argv[2], "handoff-launch"))
+    {
+        HandoffLaunch(argv[3], argv[4], argv[5]);
+        return;
+    }
     pSignerSign = Mssign ? (PFN_SignerSign)GetProcAddress(Mssign, "SignerSign") : NULL;
     if (!pSignerSign || !Manager)
     {
