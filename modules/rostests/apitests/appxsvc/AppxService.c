@@ -251,6 +251,26 @@ static void CheckServiceSd(SC_HANDLE Service)
     g_service_sid = NULL;
 }
 
+/* opens the endpoint and closes it at once, 1500 times or 60 seconds; counts the opens */
+static DWORD WINAPI OpenAndClose(void *Param)
+{
+    DWORD *Opened = Param, Start = GetTickCount(), n;
+
+    for (n = 0; n < 1500 && GetTickCount() - Start < 60000; n++)
+    {
+        HANDLE Pipe = CreateFileW(L"\\\\.\\pipe\\lrpc\\appxsvc", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+
+        if (Pipe != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(Pipe);
+            (*Opened)++;
+        }
+        else if (GetLastError() == ERROR_PIPE_BUSY) WaitNamedPipeW(L"\\\\.\\pipe\\lrpc\\appxsvc", 200);
+        else Sleep(10);
+    }
+    return 0;
+}
+
 START_TEST(AppxService)
 {
     SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), Service;
@@ -299,6 +319,26 @@ START_TEST(AppxService)
     Error = Begin(99, L"x", &Id, &Extended);
     ok(Error == ERROR_INVALID_PARAMETER, "kind 99: %lu\n", Error);
     ok(Wait(&Id, 0, &Op) == ERROR_NOT_FOUND, "an unknown operation\n");
+
+    /* clients that open the endpoint and close it again at once, some of them before the service listens on the new
+     * instance: the service goes on taking clients */
+    {
+        HANDLE Threads[2];
+        DWORD Opened[2] = { 0, 0 };
+
+        for (i = 0; i < 2; i++) Threads[i] = CreateThread(NULL, 0, OpenAndClose, &Opened[i], 0, NULL);
+        for (i = 0; i < 2; i++)
+        {
+            if (!Threads[i]) continue;
+            WaitForSingleObject(Threads[i], 120000);
+            CloseHandle(Threads[i]);
+        }
+        trace("the endpoint was opened and closed %lu times\n", Opened[0] + Opened[1]);
+        ok(Opened[0] + Opened[1] > 200, "the endpoint was opened %lu times\n", Opened[0] + Opened[1]);
+        memset(&Id, 0, sizeof(Id));
+        Error = Wait(&Id, 0, &Op);
+        ok(Error == ERROR_NOT_FOUND, "a call after the clients that left at once: %lu\n", Error);
+    }
 
     /* the store and its journal: the entry of the operation is gone again */
     ok(RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx", 0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS, "the store is not there\n");
