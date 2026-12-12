@@ -82,6 +82,7 @@ list(APPEND SOURCE
     CopyFile2Identity.c
     CreateEventMutexEx.c
     CreateFile2.c
+    CreateFileBackupIntent.c
     CreateFileDirectory.c
     CreateRemoteThreadEx.c
     CreateThreadFromUserThread.c
