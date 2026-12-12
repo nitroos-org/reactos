@@ -723,6 +723,36 @@ START_TEST(AppxRecords)
     status = Run(&v, &c, &extended);
     ok(status == ERROR_INSTALL_FAILED, "an unknown capability bit: %lu\n", status);
 
+    /* a record of length 0, of each type and of types that do not exist, as the first record and after a good HELLO: refused, never a success
+     * (the reader's cursor over an empty record holds no bytes; the buffer exists before the cursor is made) */
+    {
+        BYTE type;
+        DWORD k;
+
+        for (type = 0; type <= 10; type++)
+            for (k = 0; k < 2; k++)
+            {
+                struct stream s = { 0 };
+                struct stream empty = { 0 }, hello = { 0 };
+                struct appxrec_io io;
+                struct appxrec_state *state = NULL;
+                struct counters counters = { 0 };
+
+                if (k)
+                {
+                    a32(&hello, APPXW_VERSION);
+                    record(&s, APPXW_HELLO, &hello);
+                }
+                record(&s, type, &empty);
+                io.read = stream_read;
+                io.context = &s;
+                status = appxrec_run(&io, &g_sink, &counters, &extended, &state);
+                ok(status != ERROR_SUCCESS && !state, "a record of length 0, type %u%s: %lu\n", type, k ? " after a HELLO" : "", status);
+                free(s.d);
+                free(hello.d);
+            }
+    }
+
     /* what the service does on its side with a refusal: the answer of the sink comes back, the reader stops */
     {
         struct stream s = { 0 };

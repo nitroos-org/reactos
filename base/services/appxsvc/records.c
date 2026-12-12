@@ -502,13 +502,15 @@ DWORD appxrec_run(const struct appxrec_io *io, const struct appxhost_sink *sink,
         type = header[0];
         len = header[1] | (header[2] << 8) | (header[3] << 16) | ((DWORD)header[4] << 24);
         if (len > APPXW_MAX_RECORD) { status = ERROR_INSTALL_FAILED; goto fail; }
-        if (len > st->record_size)
+        /* the buffer exists before the cursor is made from it (a record of length 0 is a cursor of no bytes, not NULL + 0) */
+        if (!st->record || len > st->record_size)
         {
-            BYTE *n = st->record ? HeapReAlloc(GetProcessHeap(), 0, st->record, len) : HeapAlloc(GetProcessHeap(), 0, len);
+            DWORD want = len ? len : 1;
+            BYTE *n = st->record ? HeapReAlloc(GetProcessHeap(), 0, st->record, want) : HeapAlloc(GetProcessHeap(), 0, want);
 
             if (!n) { status = ERROR_OUTOFMEMORY; goto fail; }
             st->record = n;
-            st->record_size = len;
+            st->record_size = want;
         }
         if (len && !io->read(io->context, st->record, len, &error)) { status = error; goto fail; }
         c.p = st->record;
