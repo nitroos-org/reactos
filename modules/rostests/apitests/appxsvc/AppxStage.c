@@ -12,6 +12,8 @@
 
 #define COBJMACROS
 #include <virtdisk.h>
+#include <tlhelp32.h>
+#include <shellapi.h>
 #include <apitest.h>
 #include <ole2.h>
 #include <oleauto.h>
@@ -161,6 +163,8 @@ static HRESULT sign_file(PCWSTR path, const struct signer *s)
 /* ---- packages ---- */
 
 static const BYTE tool_exe[] = "MZ this is not a program";
+static const BYTE *g_tool_data;         /* when set, the program of the package (instead of tool_exe) */
+static DWORD g_tool_len;
 static BYTE big[65536 * 2 + 5];
 
 static const char *g_base_manifest;     /* when set, the manifest to start from (instead of pk_default_manifest) */
@@ -182,7 +186,7 @@ static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR
     BOOL ok_ = FALSE;
 
     memset(parts, 0, sizeof(parts));
-    parts[0].zip_name = "app/Tool.exe"; parts[0].data = tool_exe; parts[0].len = sizeof(tool_exe); parts[0].map_name = "app\\Tool.exe";
+    parts[0].zip_name = "app/Tool.exe"; parts[0].data = g_tool_data ? g_tool_data : tool_exe; parts[0].len = g_tool_data ? g_tool_len : sizeof(tool_exe); parts[0].map_name = "app\\Tool.exe";
     parts[1].zip_name = "Assets/Logo.png"; parts[1].data = (const BYTE *)"png"; parts[1].len = 3; parts[1].map_name = "Assets\\Logo.png";
     parts[2].zip_name = "data/three.bin"; parts[2].data = big; parts[2].len = sizeof(big); parts[2].map_name = "data\\three.bin";
     parts[2].tamper = flags & 1;
@@ -1219,6 +1223,205 @@ static void PublisherRows(void)
     ok(!appx_publisher_matches(L"CN=Example Corp", NULL), "a NULL subject matches\n");
 }
 
+/* ---- the shell starts an application of an installed package (shell32 SHELL_ActivatePackagedApp, explorer.exe shell:AppsFolder\...) ---- */
+
+static BOOL FindToolProcess(BOOL Kill)
+{
+    PROCESSENTRY32W Entry = { sizeof(Entry) };
+    HANDLE Snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    BOOL Found = FALSE;
+
+    if (Snap == INVALID_HANDLE_VALUE) return FALSE;
+    if (Process32FirstW(Snap, &Entry))
+    {
+        do
+        {
+            if (!_wcsicmp(Entry.szExeFile, L"Tool.exe"))
+            {
+                HANDLE Process = OpenProcess(PROCESS_TERMINATE, FALSE, Entry.th32ProcessID);
+
+                Found = TRUE;
+                if (Process)
+                {
+                    if (Kill) TerminateProcess(Process, 1);
+                    CloseHandle(Process);
+                }
+            }
+        } while (Process32NextW(Snap, &Entry));
+    }
+    CloseHandle(Snap);
+    return Found;
+}
+
+/* the elevation and the integrity level of the token of a process */
+static BOOL ProcessLevel(DWORD Pid, DWORD *Elevated, DWORD *Level)
+{
+    HANDLE Process = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, Pid), Token;
+    TOKEN_ELEVATION Elevation;
+    BYTE Label[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_MANDATORY_LABEL)];
+    DWORD Size;
+    BOOL Ok = FALSE;
+
+    *Elevated = 0;
+    *Level = SECURITY_MANDATORY_MEDIUM_RID;
+    if (!Process) return FALSE;
+    if (OpenProcessToken(Process, TOKEN_QUERY, &Token))
+    {
+        if (GetTokenInformation(Token, TokenElevation, &Elevation, sizeof(Elevation), &Size)) *Elevated = Elevation.TokenIsElevated;
+        if (GetTokenInformation(Token, TokenIntegrityLevel, Label, sizeof(Label), &Size))
+        {
+            PSID Sid = ((TOKEN_MANDATORY_LABEL *)Label)->Label.Sid;
+
+            *Level = *GetSidSubAuthority(Sid, *GetSidSubAuthorityCount(Sid) - 1);
+        }
+        Ok = TRUE;
+        CloseHandle(Token);
+    }
+    CloseHandle(Process);
+    return Ok;
+}
+
+static BOOL ShellStart(PCWSTR Name, PCWSTR Parameters, HANDLE *Process, DWORD *Error, DWORD_PTR *InstApp)
+{
+    SHELLEXECUTEINFOW Info;
+    BOOL Ok;
+
+    memset(&Info, 0, sizeof(Info));
+    Info.cbSize = sizeof(Info);
+    Info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    Info.lpFile = Name;
+    Info.lpParameters = Parameters;
+    Info.nShow = SW_HIDE;
+    SetLastError(0);
+    Ok = ShellExecuteExW(&Info);
+    *Error = GetLastError();
+    *Process = Info.hProcess;
+    *InstApp = (DWORD_PTR)Info.hInstApp;
+    return Ok;
+}
+
+static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR Path)
+{
+    WCHAR Full[MAX_PATH], Family[MAX_PATH], Aumid[MAX_PATH], Windir[MAX_PATH], Explorer[MAX_PATH * 2], Cmd[MAX_PATH];
+    struct result Admin, Gone;
+    HANDLE Program, Process;
+    BYTE *Data = NULL;
+    DWORD Size = 0, Read = 0, Error, Exit, Elevated, Level, ShellPid = 0, ShellElevated, ShellLevel, Tries;
+    DWORD_PTR InstApp;
+    HWND Shell = GetShellWindow();
+    PWSTR Under, Tail;
+
+    GetSystemDirectoryW(Cmd, MAX_PATH);
+    wcscat(Cmd, L"\\cmd.exe");
+    Program = CreateFileW(Cmd, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (Program != INVALID_HANDLE_VALUE)
+    {
+        Size = GetFileSize(Program, NULL);
+        Data = malloc(Size);
+        if (Data && !ReadFile(Program, Data, Size, &Read, NULL)) Read = 0;
+        CloseHandle(Program);
+    }
+    if (!Data || Read != Size) { skip("no program to put in the package\n"); free(Data); return; }
+    if (!Shell) { skip("no shell runs in this session: the application of a package is started by an unelevated caller only\n"); free(Data); return; }
+    GetWindowThreadProcessId(Shell, &ShellPid);
+    ProcessLevel(ShellPid, &ShellElevated, &ShellLevel);
+
+    g_tool_data = Data;
+    g_tool_len = Size;
+    ok(make_package(L"activate.msix", "CN=Appx stage test signer", NULL, NULL, 0, Signer, Path), "package\n");
+    g_tool_data = NULL;
+    Run(NULL, APPXSVC_OP_ADD, Path, &Admin);
+    ok(Admin.begin == 0 && Admin.state == APPXSVC_STATE_COMPLETED, "activation package: begin %lx state %lu error %lu extended %lx\n", Admin.begin, Admin.state, Admin.error, Admin.extended);
+    if (!FirstRootEntry(Full, MAX_PATH)) { free(Data); return; }
+    /* "Name_Version_Arch_ResourceId_PublisherId": the family is Name_PublisherId */
+    Under = wcschr(Full, L'_');
+    Tail = wcsrchr(Full, L'_');
+    if (!Under || !Tail) { free(Data); return; }
+    wcsncpy(Family, Full, Under - Full);
+    Family[Under - Full] = 0;
+    wcscat(Family, Tail);
+    _snwprintf(Aumid, _countof(Aumid), L"shell:AppsFolder\\%ls!App", Family);
+
+    /* the machine part is done; the user's side reports, and the service's record of the user says "registered" */
+    ok(ReportAs(NULL, Full, APPX_REPORT_REGISTERED) == ERROR_SUCCESS, "activation: the report\n");
+
+    /* registered for this user: started, with the caller's token, which is the shell's: no more than the shell has */
+    ok(ShellStart(Aumid, L"/c exit 7", &Process, &Error, &InstApp), "activation: registered application: %lu\n", Error);
+    ok(InstApp == 42, "activation: registered application: hInstApp %lu\n", (DWORD)InstApp);
+    if (Process)
+    {
+        ok(ProcessLevel(GetProcessId(Process), &Elevated, &Level), "activation: the token of the application\n");
+        ok(Elevated <= ShellElevated && Level <= ShellLevel, "activation: the application runs above the shell: elevated %lu level %lx, the shell's %lu %lx\n", Elevated, Level, ShellElevated, ShellLevel);
+        Exit = 0xdead;
+        if (WaitForSingleObject(Process, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(Process, &Exit);
+        ok(Exit == 7, "activation: exit code %lu\n", Exit);
+        CloseHandle(Process);
+    }
+
+    /* the same through a second explorer.exe, which hands the name on (it drops the arguments: the program runs until it is ended) */
+    GetWindowsDirectoryW(Windir, MAX_PATH);
+    _snwprintf(Explorer, _countof(Explorer), L"\"%ls\\explorer.exe\" %ls", Windir, Aumid);
+    {
+        STARTUPINFOW Startup = { sizeof(Startup) };
+        PROCESS_INFORMATION Info;
+
+        ok(!FindToolProcess(FALSE), "activation: a program of a package runs already\n");
+        if (CreateProcessW(NULL, Explorer, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Info))
+        {
+            Exit = 0xdead;
+            if (WaitForSingleObject(Info.hProcess, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(Info.hProcess, &Exit);
+            ok(Exit == 1, "activation: explorer.exe exit code %lu\n", Exit);
+            CloseHandle(Info.hThread);
+            CloseHandle(Info.hProcess);
+            for (Tries = 0; Tries < 20 && !FindToolProcess(FALSE); Tries++) Sleep(250);
+            ok(FindToolProcess(TRUE), "activation: explorer.exe shell:AppsFolder started nothing\n");
+        }
+        else ok(0, "activation: explorer.exe: %lu\n", GetLastError());
+        for (Tries = 0; Tries < 20 && FindToolProcess(FALSE); Tries++) Sleep(250);
+    }
+
+    /* an application that is not installed: 2 (not found), no window, nothing started */
+    ok(!ShellStart(L"shell:AppsFolder\\Nitro.NoSuchApp_nitrotest0001!App", NULL, &Process, &Error, &InstApp), "activation: unknown name started\n");
+    ok(InstApp == 2 && Error == ERROR_FILE_NOT_FOUND && !Process, "activation: unknown name: hInstApp %lu error %lu\n", (DWORD)InstApp, Error);
+    if (Process) CloseHandle(Process);
+    _snwprintf(Explorer, _countof(Explorer), L"shell:AppsFolder\\%ls!NoSuchId", Family);
+    ok(!ShellStart(Explorer, NULL, &Process, &Error, &InstApp), "activation: unknown application of a package started\n");
+    ok(InstApp == 2 && !Process, "activation: unknown application of a package: hInstApp %lu\n", (DWORD)InstApp);
+    if (Process) CloseHandle(Process);
+
+    /* a package that is registered for another user only: a value the user writes in its own key does not register it */
+    Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &Gone);
+    if (StdToken)
+    {
+        HKEY User;
+
+        g_tool_data = Data;
+        g_tool_len = Size;
+        ok(make_package(L"activate2.msix", "CN=Appx stage test signer", NULL, NULL, 0, Signer, Path), "package\n");
+        g_tool_data = NULL;
+        Run(StdToken, APPXSVC_OP_ADD, Path, &Admin);
+        if (Admin.begin == 0 && Admin.state == APPXSVC_STATE_COMPLETED && FirstRootEntry(Full, MAX_PATH))
+        {
+            ok(ReportAs(StdToken, Full, APPX_REPORT_REGISTERED) == ERROR_SUCCESS, "activation: the standard user's report\n");
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Nitro\\Appx\\Registrations", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &User, NULL) == ERROR_SUCCESS)
+            {
+                RegSetValueExW(User, Full, 0, REG_MULTI_SZ, (const BYTE *)L"\0", 2 * sizeof(WCHAR));
+                ok(!ShellStart(Aumid, L"/c exit 5", &Process, &Error, &InstApp), "activation: another user's package started\n");
+                ok(InstApp == 2 && !Process, "activation: another user's package: hInstApp %lu error %lu\n", (DWORD)InstApp, Error);
+                if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+                RegDeleteValueW(User, Full);
+                RegCloseKey(User);
+            }
+            Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &Gone);
+        }
+    }
+    else skip("no standard user\n");
+    /* after the removal nothing is left to start */
+    ok(!ShellStart(Aumid, NULL, &Process, &Error, &InstApp), "activation: a removed package started\n");
+    if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+    free(Data);
+}
+
 START_TEST(AppxStage)
 {
     HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
@@ -1278,6 +1481,7 @@ START_TEST(AppxStage)
     }
     TieRows();
     ServiceRows(&Good, StdToken, Path);
+    ActivationRows(&Good, StdToken, Path);
     PublisherRows();
     /* an extended-validation shaped publisher (made up): keys written as OID.<dotted>; the manifest's Publisher is the signer's subject in
      * the direction of APPX_PUBLISHER_STRING_IS_REVERSE; the other direction and another case are refused (measured: 0x80073CF0) */
