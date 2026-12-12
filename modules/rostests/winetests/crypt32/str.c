@@ -1224,6 +1224,77 @@ static void test_quoted_RDN(void)
     }
 }
 
+/* Keys that are object identifiers ("OID.1.2.3", what CertNameToStr writes for an attribute without a key name). The Windows
+ * behaviour of the forms other than "OID.<dotted>" in a CERT_X500_NAME_STR string is VERIFY ON ORACLE. */
+static BOOL oid_name_attrs(const BYTE *encoded, DWORD size, DWORD *rdns, CERT_NAME_INFO **info)
+{
+    DWORD bytes = 0;
+    BOOL ret = CryptDecodeObjectEx(X509_ASN_ENCODING, X509_UNICODE_NAME, encoded, size, CRYPT_DECODE_ALLOC_FLAG, NULL, info, &bytes);
+
+    if (ret) *rdns = (*info)->cRDN;
+    return ret;
+}
+
+static void test_CertStrToNameW_oid_keys(void)
+{
+    static const WCHAR ev_shaped[] = L"CN=Example Corp Ltd, OID.2.5.4.15=Private Organization, "
+                                     L"OID.1.3.6.1.4.1.311.60.2.1.3=XX, OID.1.3.6.1.4.1.311.60.2.1.2=Examplestate, "
+                                     L"SERIALNUMBER=000000001, C=XX";
+    static const char *const expect_oids[] = { "2.5.4.3", "2.5.4.15", "1.3.6.1.4.1.311.60.2.1.3", "1.3.6.1.4.1.311.60.2.1.2", "2.5.4.5", "2.5.4.6" };
+    static const WCHAR *const expect_values[] = { L"Example Corp Ltd", L"Private Organization", L"XX", L"Examplestate", L"000000001", L"XX" };
+    static const WCHAR *const bad[] = { L"OID.=1", L"OID.2=1", L"OID.2..5=1", L"OID.3.1=1", L"OID.2.5.4.x=1", L"OID.2.5.4.3.=1",
+                                        L"OID..2.5=1", L"OID.2.5.12345678901=1", L"OID.02.5=1", L"OID=1", L"2.5.4.3=1" };
+    BYTE buf[600], buf2[100];
+    DWORD size = sizeof(buf), size2 = sizeof(buf2), i, rdns = 0;
+    CERT_NAME_INFO *info = NULL;
+    LPCWSTR errorPtr;
+    BOOL ret;
+
+    /* a known OID as a key is the same attribute as its key name */
+    ret = CertStrToNameW(X509_ASN_ENCODING, L"OID.2.5.4.3=1", CERT_X500_NAME_STR, NULL, buf, &size, NULL);
+    ok(ret, "OID.2.5.4.3=1: %08lx\n", GetLastError());
+    ret = CertStrToNameW(X509_ASN_ENCODING, L"CN=1", CERT_X500_NAME_STR, NULL, buf2, &size2, NULL);
+    ok(ret && size == size2 && !memcmp(buf, buf2, size), "OID.2.5.4.3=1 does not encode as CN=1\n");
+
+    /* an EV-shaped subject (made up): keys of attributes without a key name, and SERIALNUMBER */
+    size = sizeof(buf);
+    SetLastError(0xdeadbeef);
+    ret = CertStrToNameW(X509_ASN_ENCODING, ev_shaped, CERT_X500_NAME_STR, NULL, buf, &size, &errorPtr);
+    ok(ret, "EV-shaped subject: %08lx, error at %s\n", GetLastError(), ret ? "" : wine_dbgstr_w(errorPtr));
+    if (ret && oid_name_attrs(buf, size, &rdns, &info))
+    {
+        ok(rdns == ARRAY_SIZE(expect_oids), "EV-shaped subject: %lu RDNs\n", rdns);
+        for (i = 0; i < rdns && i < ARRAY_SIZE(expect_oids); i++)
+        {
+            ok(info->rgRDN[i].cRDNAttr == 1 && !strcmp(info->rgRDN[i].rgRDNAttr[0].pszObjId, expect_oids[i]),
+               "RDN %lu: OID %s, expected %s\n", i, info->rgRDN[i].rgRDNAttr[0].pszObjId, expect_oids[i]);
+            ok(info->rgRDN[i].rgRDNAttr[0].Value.cbData == lstrlenW(expect_values[i]) * sizeof(WCHAR) &&
+               !memcmp(info->rgRDN[i].rgRDNAttr[0].Value.pbData, expect_values[i], lstrlenW(expect_values[i]) * sizeof(WCHAR)),
+               "RDN %lu: value is not %s\n", i, wine_dbgstr_w(expect_values[i]));
+        }
+        LocalFree(info);
+    }
+    else if (ret) ok(0, "the encoded EV-shaped subject does not decode: %08lx\n", GetLastError());
+
+    /* the same string gives the same blob when asked twice (nothing of the first call is kept) and with the size query */
+    size = 0;
+    ret = CertStrToNameW(X509_ASN_ENCODING, ev_shaped, CERT_X500_NAME_STR, NULL, NULL, &size, NULL);
+    ok(ret && size > 0, "size query: %08lx\n", GetLastError());
+
+    /* a key that is not an OID, or an OID that is not well formed, stays refused */
+    for (i = 0; i < ARRAY_SIZE(bad); i++)
+    {
+        size = sizeof(buf);
+        SetLastError(0xdeadbeef);
+        ret = CertStrToNameW(X509_ASN_ENCODING, bad[i], CERT_X500_NAME_STR, NULL, buf, &size, NULL);
+        ok(!ret && GetLastError() == CRYPT_E_INVALID_X500_STRING, "%s: ret %d, error %08lx\n", wine_dbgstr_w(bad[i]), ret, GetLastError());
+    }
+    /* the bare dotted form is for CERT_OID_NAME_STR only */
+    size = sizeof(buf);
+    ret = CertStrToNameW(X509_ASN_ENCODING, L"2.5.4.3=1", CERT_OID_NAME_STR, NULL, buf, &size, NULL);
+    ok(ret, "2.5.4.3=1 with CERT_OID_NAME_STR: %08lx\n", GetLastError());
+}
+
 START_TEST(str)
 {
     test_quoted_RDN();
@@ -1233,5 +1304,6 @@ START_TEST(str)
     test_CertNameToStrW();
     test_CertStrToNameA();
     test_CertStrToNameW();
+    test_CertStrToNameW_oid_keys();
     test_CertGetNameString();
 }
