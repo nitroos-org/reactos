@@ -1740,6 +1740,69 @@ static void HandoffRows(PCWSTR Aumid, DWORD ShellPid, DWORD ShellElevated, DWORD
     }
 }
 
+/* a staged package that nobody registers is removed by the service once it is older than seven days: the clock goes forward eight days, the
+ * service is started again, and the package is gone (the sweep runs a moment after the service runs). The clock goes back in every case. */
+static BOOL SetClock(ULONGLONG Value)
+{
+    FILETIME Ft;
+    SYSTEMTIME St;
+    HANDLE Token;
+    TOKEN_PRIVILEGES Privileges;
+
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &Token))
+    {
+        Privileges.PrivilegeCount = 1;
+        Privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        LookupPrivilegeValueW(NULL, L"SeSystemtimePrivilege", &Privileges.Privileges[0].Luid);
+        AdjustTokenPrivileges(Token, FALSE, &Privileges, 0, NULL, NULL);
+        CloseHandle(Token);
+    }
+    Ft.dwLowDateTime = (DWORD)Value;
+    Ft.dwHighDateTime = (DWORD)(Value >> 32);
+    return FileTimeToSystemTime(&Ft, &St) && SetSystemTime(&St);
+}
+
+static void SweepRow(SC_HANDLE Service, const struct signer *Signer, PWSTR Path)
+{
+    struct result Staged;
+    SERVICE_STATUS Status;
+    FILETIME Now;
+    ULONGLONG Before, Tick;
+    DWORD Base, i, Count = 0;
+    BOOL Moved;
+
+    if (!Service) { skip("no service handle: no sweep row\n"); return; }
+    Base = RootCount();
+    ok(make_package(L"sweep.msix", "CN=Appx stage test signer", "Test.App", "Test.Sweep", 0, Signer, Path), "sweep: package\n");
+    Run(NULL, APPXSVC_OP_STAGE, Path, &Staged);
+    ok(Staged.begin == 0 && Staged.state == APPXSVC_STATE_COMPLETED, "sweep: stage: begin %lx state %lu error %lu\n", Staged.begin, Staged.state, Staged.error);
+    ok(RootCount() == Base + 1, "sweep: the package is not in the root (%lu, was %lu)\n", RootCount(), Base);
+    /* a restart now (the package is new) leaves it */
+    ControlService(Service, SERVICE_CONTROL_STOP, &Status);
+    for (i = 0; i < 100 && QueryServiceStatus(Service, &Status) && Status.dwCurrentState != SERVICE_STOPPED; i++) Sleep(100);
+    ok(StartIt(Service), "sweep: the service does not start\n");
+    Sleep(6000);
+    ok(RootCount() == Base + 1, "sweep: a package that was staged a moment ago was swept\n");
+    ControlService(Service, SERVICE_CONTROL_STOP, &Status);
+    for (i = 0; i < 100 && QueryServiceStatus(Service, &Status) && Status.dwCurrentState != SERVICE_STOPPED; i++) Sleep(100);
+    /* eight days later */
+    GetSystemTimeAsFileTime(&Now);
+    Before = ((ULONGLONG)Now.dwHighDateTime << 32) | Now.dwLowDateTime;
+    Tick = GetTickCount();
+    Moved = SetClock(Before + 8ULL * 24 * 3600 * 10000000ULL);
+    if (!Moved) skip("sweep: the clock cannot be set: %lu\n", GetLastError());
+    else
+    {
+        ok(StartIt(Service), "sweep: the service does not start after the clock was moved\n");
+        for (i = 0; i < 60 && (Count = RootCount()) != Base; i++) Sleep(500);
+        SetClock(Before + (ULONGLONG)(GetTickCount() - Tick) * 10000);
+        ok(Count == Base, "sweep: the package of eight days ago is still in the root (%lu, was %lu)\n", Count, Base);
+        ok(StagingCount() == 0, "sweep: the staging directory is not empty\n");
+    }
+    ControlService(Service, SERVICE_CONTROL_STOP, &Status);
+    for (i = 0; i < 100 && QueryServiceStatus(Service, &Status) && Status.dwCurrentState != SERVICE_STOPPED; i++) Sleep(100);
+}
+
 static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR Path)
 {
     WCHAR Full[MAX_PATH], Family[MAX_PATH], Aumid[MAX_PATH], Windir[MAX_PATH], Explorer[MAX_PATH * 2], Cmd[MAX_PATH];
@@ -2413,6 +2476,8 @@ START_TEST(AppxStage)
         LocalFree(Sd);
         FreeSid(System);
     }
+
+    SweepRow(Service, &Good, Path);
 
     if (StdToken)
     {

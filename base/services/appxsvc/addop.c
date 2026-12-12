@@ -95,6 +95,7 @@ struct appx_add
     const struct appxrec_package *package;
     struct appxrec_package derived;     /* the summary made from the signed manifest, when appx_add_manifest was called */
     BOOL has_derived;
+    ULONGLONG staged_bytes;     /* the sum of the file sizes of the table: the charge of a staged package */
     WCHAR full[MAX_FULL_NAME + 1], family[MAX_FULL_NAME + 1];
     struct appx_writer *writer;
     BOOL begun;                 /* the journal entry is written */
@@ -224,7 +225,15 @@ BOOL appx_add_table(void *context, const struct appxrec_package *package, const 
         /* a service name that exists on the system fails the install, before anything is written */
         error = appx_extras_precheck(&a->env, package);
         if (error) { *error_code = error; return FALSE; }
+        /* a standard user keeps a bounded number of staged packages that nobody registered; an elevated administrator is not bounded. After the
+         * elevation refusal (the more specific reason first) and before the journal (a refusal writes nothing) */
+        if (a->input.kind == APPXSVC_OP_STAGE && !a->input.caller_administrator)
+        {
+            error = appx_quota_check(&a->env, a->sid, table->total);
+            if (error) { *error_code = error; return FALSE; }
+        }
     }
+    a->staged_bytes = table->total;
     a->package = package;
     error = appx_journal_begin(a->env.store, &a->op, a->input.kind, a->full, a->sid);
     if (error) { *error_code = error; return FALSE; }
@@ -319,6 +328,8 @@ DWORD appx_add_finish(struct appx_add *a, DWORD reader_result)
         info.digest_length = a->input.digest_length;
         info.signer_thumbprint = a->input.signer_thumbprint;
         info.signer_subject = a->input.signer_subject;
+        info.staged_by = a->sid;
+        info.staged_bytes = a->staged_bytes;
         error = appx_pkg_commit(&a->env, &info);
         if (error) goto fail;
         error = appx_hook(&a->env, "add-record-committed");

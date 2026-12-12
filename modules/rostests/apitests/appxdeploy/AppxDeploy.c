@@ -3665,6 +3665,259 @@ static void test_extras_crashes(void)
     if (SUCCEEDED(hr)) CoUninitialize();
 }
 
+/* ---- the quota of staged packages and the sweep (quota.c) ---- */
+
+static void plant_pkg_value(const WCHAR *full, const WCHAR *name, const ULONGLONG *qword, BOOL remove)
+{
+    WCHAR path[500];
+    HKEY k;
+
+    _snwprintf(path, _countof(path), L"%ls\\Packages\\%ls", g_store, full);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) { ok(0, "quota: no record to plant in: %ls\n", full); return; }
+    if (remove) RegDeleteValueW(k, name);
+    else RegSetValueExW(k, name, 0, REG_QWORD, (const BYTE *)qword, sizeof(*qword));
+    RegCloseKey(k);
+}
+
+static ULONGLONG now_value(void)
+{
+    FILETIME ft;
+
+    GetSystemTimeAsFileTime(&ft);
+    return ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+}
+
+static void make_old(const WCHAR *full)
+{
+    ULONGLONG t = now_value() - 8ULL * 24 * 3600 * 10000000ULL;
+
+    plant_pkg_value(full, L"StagedTime", &t, FALSE);
+}
+
+/* the Nth plain package of the rows, staged by SID: the error of the whole operation; FULL gets its full name */
+static DWORD stage_quota(const WCHAR *sid, int index, WCHAR *full, DWORD *table_error)
+{
+    WCHAR name[40];
+    DWORD error;
+
+    _snwprintf(name, _countof(name), L"Orm5.Quota%02d", index);
+    make_add_package(1, name);
+    if (full) wcscpy(full, g_afull);
+    error = run_add(&g_env, APPXSVC_OP_STAGE, sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, table_error);
+    return error;
+}
+
+static void quota_nothing_left(const WCHAR *what, const WCHAR *full)
+{
+    ok(!record_exists(full) && !dir_exists(full) && count_entries(g_staging) == 0 && journal_count() == 0, "%ls: a refused stage left something (record %d dir %d staging %d journal %lu)\n",
+       what, record_exists(full), dir_exists(full), count_entries(g_staging), journal_count());
+}
+
+static void test_quota(void)
+{
+    static WCHAR fulls[40][200];
+    DWORD error, terr, count, removed, i;
+    ULONGLONG bytes, limit, t;
+    struct named_step n;
+    struct appx_env env = g_env;
+    GUID op;
+
+    env.step_hook = named_hook;
+    env.step_context = &n;
+    g_run_admin = FALSE;
+    g_manifest[0] = 0;
+    g_more_n = 0;
+    limit = appx_quota_limit_bytes(&g_env);
+    ok(limit && limit <= APPX_QUOTA_BYTES_MAX, "Q: the limit is %I64u\n", limit);
+
+    /* Q1: sixteen packages are staged by a standard user, the next is refused and leaves nothing */
+    reset_world();
+    for (i = 0; i < APPX_QUOTA_PACKAGES; i++)
+    {
+        error = stage_quota(g_sid, (int)i, fulls[i], &terr);
+        ok(error == ERROR_SUCCESS, "Q1: stage %lu gave %lu (table %lu)\n", i, error, terr);
+    }
+    ok(appx_pkg_charge(&g_env, g_sid, &count, &bytes) == ERROR_SUCCESS && count == 16 && bytes > 0, "Q1: charge %lu packages %I64u bytes\n", count, bytes);
+    ok(appx_pkg_charge(&g_env, SID2, &count, &bytes) == ERROR_SUCCESS && count == 0 && bytes == 0, "Q1: the other user is charged %lu\n", count);
+    error = stage_quota(g_sid, 16, fulls[16], &terr);
+    ok(error == ERROR_INSTALL_OUT_OF_DISK_SPACE && terr == ERROR_INSTALL_OUT_OF_DISK_SPACE, "Q1: the 17th gave %lu (table %lu)\n", error, terr);
+    quota_nothing_left(L"Q1", fulls[16]);
+    /* an ADD is not checked: it ends registered, so it is not charged */
+    make_add_package(1, L"Orm5.Quota16");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS, "Q1: an add at the limit gave %lu\n", error);
+
+    /* Q2: registering one frees its place; the 18th is refused again */
+    op = next_guid();
+    ok(reg_both(&g_env, &op, g_admin_token, g_sid, fulls[0], &g_target) == ERROR_SUCCESS, "Q2: register\n");
+    ok(appx_pkg_charge(&g_env, g_sid, &count, &bytes) == ERROR_SUCCESS && count == 15, "Q2: charge %lu\n", count);
+    error = stage_quota(g_sid, 17, fulls[17], &terr);
+    ok(error == ERROR_SUCCESS, "Q2: the 17th after a register gave %lu\n", error);
+    error = stage_quota(g_sid, 18, fulls[18], &terr);
+    ok(error == ERROR_INSTALL_OUT_OF_DISK_SPACE, "Q2: the 18th gave %lu\n", error);
+    quota_nothing_left(L"Q2", fulls[18]);
+
+    /* Q2b: a second user is not affected by the first one's charge */
+    error = stage_quota(SID2, 19, fulls[19], &terr);
+    ok(error == ERROR_SUCCESS, "Q2b: the second user's stage gave %lu\n", error);
+    ok(appx_pkg_charge(&g_env, SID2, &count, &bytes) == ERROR_SUCCESS && count == 1, "Q2b: charge %lu\n", count);
+
+    /* Q5: an elevated administrator is not bounded (a limited one is the caller of the rows above: the flag is the queue's) */
+    reset_world();
+    g_run_admin = TRUE;
+    for (i = 0; i <= APPX_QUOTA_PACKAGES + 1; i++)
+    {
+        error = stage_quota(g_sid, (int)i, fulls[i], &terr);
+        ok(error == ERROR_SUCCESS, "Q5: an administrator's stage %lu gave %lu\n", i, error);
+    }
+    g_run_admin = FALSE;
+
+    /* Q6: records of an earlier build have no StagedBy: charged to nobody, so a user with sixteen of them can stage */
+    reset_world();
+    for (i = 0; i < APPX_QUOTA_PACKAGES; i++) stage_quota(g_sid, (int)i, fulls[i], &terr);
+    for (i = 0; i < APPX_QUOTA_PACKAGES; i++)
+    {
+        plant_pkg_value(fulls[i], L"StagedBy", NULL, TRUE);
+        plant_pkg_value(fulls[i], L"StagedBytes", NULL, TRUE);
+    }
+    ok(appx_pkg_charge(&g_env, g_sid, &count, &bytes) == ERROR_SUCCESS && count == 0, "Q6: old records are charged: %lu\n", count);
+    error = stage_quota(g_sid, 16, fulls[16], &terr);
+    ok(error == ERROR_SUCCESS, "Q6: a stage after sixteen old records gave %lu\n", error);
+
+    /* Q3: the bytes. The package that crosses the limit by a byte is refused with nothing written, the one that reaches it is not; a package
+     * larger than the limit by itself is refused when nothing is charged */
+    reset_world();
+    error = stage_quota(g_sid, 0, fulls[0], &terr);
+    ok(error == ERROR_SUCCESS, "Q3: first stage %lu\n", error);
+    make_add_package(1, L"Orm5.Quota01");
+    t = limit - g_atable.total + 1;
+    plant_pkg_value(fulls[0], L"StagedBytes", &t, FALSE);
+    error = stage_quota(g_sid, 1, fulls[1], &terr);
+    ok(error == ERROR_INSTALL_OUT_OF_DISK_SPACE, "Q3: one byte over the limit gave %lu\n", error);
+    quota_nothing_left(L"Q3", fulls[1]);
+    t = limit - g_atable.total;
+    plant_pkg_value(fulls[0], L"StagedBytes", &t, FALSE);
+    error = stage_quota(g_sid, 1, fulls[1], &terr);
+    ok(error == ERROR_SUCCESS, "Q3: a package that reaches the limit gave %lu\n", error);
+    reset_world();
+    make_add_package(1, L"Orm5.Quota02");
+    wcscpy(fulls[2], g_afull);
+    g_atable.total = limit + 1;
+    {
+        struct appx_add_input in;
+        struct appx_add *a;
+        GUID g = next_guid();
+        DWORD terr2 = 0;
+        BOOL good;
+
+        memset(&in, 0, sizeof(in));
+        in.kind = APPXSVC_OP_STAGE; in.sid = g_sid; in.digest = g_digest; in.digest_length = sizeof(g_digest);
+        in.signer_thumbprint = L"00"; in.signer_subject = L"CN=Orm5 Test";
+        ok(appx_add_begin(&g_env, &g, &in, &a) == ERROR_SUCCESS, "Q3: begin\n");
+        good = appx_add_table(a, &g_pkg, &g_atable, &terr2);
+        ok(!good && terr2 == ERROR_INSTALL_OUT_OF_DISK_SPACE, "Q3: a package larger than the limit: %d, %lu\n", good, terr2);
+        appx_add_abort(a);
+    }
+    make_add_package(1, L"Orm5.Quota02");
+    quota_nothing_left(L"Q3", fulls[2]);
+
+    /* Q4: the sweep. A abandoned, B registered, C provisioned, D a user key in State 2, E an old record, G young, H from the future, F (a service
+     * and a rule) staged by an administrator */
+    reset_world();
+    for (i = 0; i < 5; i++) stage_quota(g_sid, (int)i, fulls[i], &terr);
+    for (i = 0; i < 5; i++) make_old(fulls[i]);
+    op = next_guid();
+    ok(reg_both(&g_env, &op, g_admin_token, g_sid, fulls[1], &g_target) == ERROR_SUCCESS, "Q4: register B\n");
+    {
+        WCHAR family[260];
+
+        make_add_package(1, L"Orm5.Quota02");
+        wcscpy(family, g_afamily);
+        ok(appx_provisioned_set(&g_env, family, fulls[2]) == ERROR_SUCCESS, "Q4: provision C\n");
+    }
+    ok(appx_user_set(&g_env, SID2, fulls[3], APPX_USER_PENDING_UNREG, NULL, 0) == ERROR_SUCCESS, "Q4: a removal-pending key for D\n");
+    plant_pkg_value(fulls[4], L"StagedBy", NULL, TRUE);
+    plant_pkg_value(fulls[4], L"StagedTime", NULL, TRUE);
+    stage_quota(g_sid, 5, fulls[5], &terr);                         /* G: young */
+    stage_quota(g_sid, 6, fulls[6], &terr);                         /* H: a time ahead of the clock */
+    t = now_value() + 24ULL * 3600 * 10000000ULL;
+    plant_pkg_value(fulls[6], L"StagedTime", &t, FALSE);
+    removed = 0;
+    if (load_service_image())
+    {
+        delete_service_named(X_SVC);
+        g_run_admin = TRUE;
+        set_extras(TRUE, TRUE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        wcscpy(fulls[7], g_afull);
+        error = run_add(&g_env, APPXSVC_OP_STAGE, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        ok(error == ERROR_SUCCESS && service_exists_named(X_SVC), "Q4: stage F %lu\n", error);
+        g_run_admin = FALSE;
+        make_old(fulls[7]);
+    }
+    else skip("Q4: appxdeploy_svctest.exe is not next to the test: no package with a service\n");
+    error = appx_sweep(&g_env, NULL, APPX_SWEEP_BATCH, NULL, &removed);
+    ok(error == ERROR_SUCCESS, "Q4: sweep %lu\n", error);
+    ok(removed == (fulls[7][0] ? 3UL : 2UL), "Q4: %lu removed\n", removed);
+    ok(!record_exists(fulls[0]) && !dir_exists(fulls[0]), "Q4: A (abandoned) is still there\n");
+    ok(record_exists(fulls[1]) && dir_exists(fulls[1]), "Q4: B (registered) was removed\n");
+    ok(record_exists(fulls[2]) && dir_exists(fulls[2]), "Q4: C (provisioned) was removed\n");
+    ok(record_exists(fulls[3]) && dir_exists(fulls[3]), "Q4: D (a removal pending for a user) was removed\n");
+    ok(!record_exists(fulls[4]) && !dir_exists(fulls[4]), "Q4: E (no StagedBy, no time) is still there\n");
+    ok(record_exists(fulls[5]) && dir_exists(fulls[5]), "Q4: G (young) was removed\n");
+    ok(record_exists(fulls[6]) && dir_exists(fulls[6]), "Q4: H (a time in the future) was removed\n");
+    if (fulls[7][0] && !record_exists(fulls[7]))
+        ok(extras_gone(fulls[7]) && !service_exists_named(X_SVC), "Q4: the service or the rule of F is still there\n");
+    ok(count_entries(g_staging) == 0 && journal_count() == 0, "Q4: staging %d, journal %lu\n", count_entries(g_staging), journal_count());
+    memset(fulls[7], 0, sizeof(fulls[7]));
+    stop_service_named(X_SVC);
+    delete_service_named(X_SVC);
+    HeapFree(GetProcessHeap(), 0, g_exe);
+    g_exe = NULL;
+    g_more_n = 0;
+    g_manifest[0] = 0;
+    g_force_derive = FALSE;
+
+    /* Q4: a pass takes at most MAX, a cut in the middle of a removal is finished by the recovery, the rest by the next pass */
+    reset_world();
+    for (i = 0; i < 3; i++) { stage_quota(g_sid, (int)i, fulls[i], &terr); make_old(fulls[i]); }
+    ok(appx_sweep(&g_env, NULL, 1, NULL, &removed) == ERROR_SUCCESS && removed == 1, "Q4: a pass of one removed %lu\n", removed);
+    memset(&n, 0, sizeof(n));
+    n.name = "package-removing"; n.nth = 1; n.cut = TRUE;
+    error = appx_sweep(&env, NULL, APPX_SWEEP_BATCH, NULL, &removed);
+    ok(error == ERROR_PROCESS_ABORTED, "Q4: the cut sweep gave %lu\n", error);
+    error = appx_recover(&g_env);
+    ok(error == ERROR_SUCCESS, "Q4: recover %lu\n", error);
+    ok(appx_sweep(&g_env, NULL, APPX_SWEEP_BATCH, NULL, &removed) == ERROR_SUCCESS, "Q4: the pass after the restart\n");
+    for (i = 0; i < 3; i++) ok(!record_exists(fulls[i]) && !dir_exists(fulls[i]), "Q4: package %lu is there after the cut and the restart\n", i);
+    ok(count_entries(g_staging) == 0 && journal_count() == 0, "Q4: staging %d, journal %lu after the cut\n", count_entries(g_staging), journal_count());
+    /* the hooks: begun, removed (after each), done */
+    for (i = 0; i < 2; i++) { stage_quota(g_sid, (int)i, fulls[i], &terr); make_old(fulls[i]); }
+    memset(&n, 0, sizeof(n));
+    n.name = "sweep-removed"; n.nth = 1; n.cut = TRUE;
+    error = appx_sweep(&env, NULL, APPX_SWEEP_BATCH, NULL, &removed);
+    ok(error == ERROR_PROCESS_ABORTED && removed == 1, "Q4: a cut after the first removal: %lu, %lu removed\n", error, removed);
+    ok(appx_sweep(&g_env, NULL, APPX_SWEEP_BATCH, NULL, &removed) == ERROR_SUCCESS && removed == 1, "Q4: the pass after a cut after a removal removed %lu\n", removed);
+
+    /* Q4b: the sweep a refused Stage makes is the caller's own packages only */
+    reset_world();
+    stage_quota(SID2, 30, fulls[30], &terr);
+    g_run_admin = TRUE;
+    stage_quota(SID2, 31, fulls[31], &terr);                 /* an administrator is another user: the sweep of g_sid does not take theirs */
+    g_run_admin = FALSE;
+    make_old(fulls[30]);
+    make_old(fulls[31]);
+    for (i = 0; i < APPX_QUOTA_PACKAGES; i++) { error = stage_quota(g_sid, (int)i, fulls[i], &terr); ok(error == ERROR_SUCCESS, "Q4b: stage %lu gave %lu\n", i, error); }
+    error = stage_quota(g_sid, 16, fulls[16], &terr);
+    ok(error == ERROR_INSTALL_OUT_OF_DISK_SPACE, "Q4b: the 17th with nothing old gave %lu\n", error);
+    make_old(fulls[0]);
+    error = stage_quota(g_sid, 16, fulls[16], &terr);
+    ok(error == ERROR_SUCCESS, "Q4b: the 17th with an old package of its own gave %lu\n", error);
+    ok(!record_exists(fulls[0]) && record_exists(fulls[16]), "Q4b: the old package stayed or the new one is missing\n");
+    ok(record_exists(fulls[30]) && record_exists(fulls[31]), "Q4b: the Stage of one user removed the old package of another user or of an administrator\n");
+    g_run_admin = TRUE;
+}
+
 START_TEST(AppxDeploy)
 {
     if (!setup())
@@ -3693,5 +3946,6 @@ START_TEST(AppxDeploy)
     test_service_autostart();
     test_real_account();
     test_extras_crashes();
+    test_quota();
     cleanup();
 }
