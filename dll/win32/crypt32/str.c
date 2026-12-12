@@ -611,7 +611,12 @@ static BOOL CRYPT_GetNextValueW(LPCWSTR str, DWORD dwFlags, LPCWSTR separators,
     TRACE("(%s, %s, %p, %p)\n", debugstr_w(str), debugstr_w(separators), token,
      ppszError);
 
+    WCHAR map[256] = { 0 };
+    LPCWSTR sep_scan;
+
     *separator_used = 0;
+    for (sep_scan = separators; *sep_scan; sep_scan++)
+        if (*sep_scan < 256) map[*sep_scan] = 1;
     while (*str && iswspace(*str))
         str++;
     if (*str)
@@ -641,13 +646,22 @@ static BOOL CRYPT_GetNextValueW(LPCWSTR str, DWORD dwFlags, LPCWSTR separators,
                     ret = FALSE;
                 }
             }
+#ifdef __REACTOS__
+            /* The separator that follows the closing quote (CertNameToStr writes O="Name, Inc.", C=XX): spaces may stand
+             * between them. Without it the separator was taken for the start of the next key. */
+            if (ret)
+            {
+                LPCWSTR after = token->end;
+
+                while (*after && iswspace(*after) && (*after >= 256 || !map[*after]))
+                    after++;
+                if (*after && *after < 256 && map[*after])
+                    *separator_used = *after;
+            }
+#endif
         }
         else
         {
-            WCHAR map[256] = { 0 };
-
-            while (*separators)
-                map[*separators++] = 1;
             while (*str && (*str >= 0xff || !map[*str]))
                 str++;
             token->end = str;
@@ -926,7 +940,17 @@ BOOL WINAPI CertStrToNameW(DWORD dwCertEncodingType, LPCWSTR pszX500,
                     {
                         str = token.end;
                         /* if token.end points to the separator, skip it */
+#ifdef __REACTOS__
+                        /* after a quoted value the separator may follow spaces */
+                        if (str && sep_used)
+                        {
+                            while (*str && *str != sep_used && iswspace(*str))
+                                str++;
+                            if (*str == sep_used) str++;
+                        }
+#else
                         if (str && sep_used && *str == sep_used) str++;
+#endif
 
                         ret = CRYPT_ValueToRDN(dwCertEncodingType, &info,
                          keyOID, &token, dwStrType, ppszError);
