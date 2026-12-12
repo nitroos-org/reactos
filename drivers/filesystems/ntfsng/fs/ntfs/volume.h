@@ -332,6 +332,15 @@ static inline s64 ntfs_delete_reserve_size(struct ntfs_volume *vol)
 	return min_t(s64, r, vol->nr_clusters / 64);
 }
 
+/*
+ * Clusters a new file's record leaves free above the delete reserve when it grows $MFT: half the delete reserve, room for the
+ * directory index growth of creates that reuse records freed by deletes (ntfs_mft_data_extend_allocation_nolock).
+ */
+static inline s64 ntfs_create_slack(struct ntfs_volume *vol)
+{
+	return READ_ONCE(vol->delete_reserve) / 2;
+}
+
 /* Clusters the calling thread must leave free: the delete reserve, unless it is removing a name (ntfs_reserve_begin). */
 static inline s64 ntfs_clusters_reserved(struct ntfs_volume *vol)
 {

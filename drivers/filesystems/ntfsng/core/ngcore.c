@@ -112,6 +112,8 @@ struct ngc_vol {
 	unsigned long room_writebacks, room_commits, stage_retries, stage_refused, hard_writebacks;
 	/* ngc_before_create: commits asked of the flusher, and made before a create, for freed MFT records not in place yet */
 	unsigned long held_kicks, held_commits;
+	/* ngc_create: creates run again after a commit because they found no room while frees were not in place */
+	unsigned long create_retries;
 	char why[160];
 	int failed;                     /* a consistency point was abandoned for good: every later one fails */
 	int label_read;                 /* label holds $VOLUME_NAME as on disk */
@@ -3100,8 +3102,8 @@ void ngc_jnl_report(ngc_vol *v)
 	       v->room_writebacks, v->room_commits, v->stage_retries, v->stage_refused, v->hard_writebacks);
 	unsigned long same, held, peak;
 	kshim_mresv_counts(v->bdev, &same, &held, &peak);
-	printk(KERN_WARNING "journal: freed MFT records not in place: %lu commits asked of the flusher, %lu made before a create; %lu held (%lu at most at once), %lu freed in the transaction that made them\n",
-	       v->held_kicks, v->held_commits, held, peak, same);
+	printk(KERN_WARNING "journal: freed MFT records not in place: %lu commits asked of the flusher, %lu made before a create; %lu held (%lu at most at once), %lu freed in the transaction that made them; %lu creates run again after a commit for room\n",
+	       v->held_kicks, v->held_commits, held, peak, same, v->create_retries);
 }
 
 /* Every run of a non-resident stream (-EINVAL while it is resident). */
@@ -6070,6 +6072,19 @@ int ngc_create(ngc_vol *v, ngc_node *dirn, const unsigned short *name, unsigned 
 	int r = ngc_create_impl(v, dirn, name, len, is_dir, out);
 	if (r == KJ_ESTAGE && !ngc_stage_retry(v, r))
 		r = ngc_create_impl(v, dirn, name, len, is_dir, out);
+	/*
+	 * No room: the clusters of frees that are not in place yet are left out of every allocation (kshim_resv_skip), and
+	 * a create's own growth (its directory's index, $MFT) does not wait for them as the growth of a file does
+	 * (ngc_before_alloc_grow).  On a full volume a delete followed by a create of another name then fails with the
+	 * delete's clusters free.  Commit once, as the growth of a file does: the frees are in place when it returns, so
+	 * their clusters may be taken; then run the create again (the failed one left nothing behind).
+	 */
+	if (r == -ENOSPC && kshim_resv_state(v->bdev) != 0 && !ngc_before_alloc(v)) {
+		v->create_retries++;
+		r = ngc_create_impl(v, dirn, name, len, is_dir, out);
+		if (r == KJ_ESTAGE && !ngc_stage_retry(v, r))
+			r = ngc_create_impl(v, dirn, name, len, is_dir, out);
+	}
 	r = ngc_stage_refused(v, r);
 	ngos_prof(NGP_CREATE, t0, 0);
 	return r;
