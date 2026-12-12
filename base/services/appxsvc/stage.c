@@ -831,6 +831,11 @@ static DWORD worker_refusal(const struct appx_caller *caller, DWORD code)
     case APPXPKG_E_MANIFEST_PUBLISHER_KEY: return refusal(caller, HR_MIN_VERSION);     /* 0x80080204 (invalid manifest), measured elevated */
     /* a zip entry with a content type that the block map does not list (rows A1: 0x80080205 for AddPackage and StagePackage) */
     case APPXPKG_E_TABLE_NO_FILE: return refusal(caller, HR_UNLISTED_PART);
+    /* a File of the block map that no zip entry answers to, also one whose entry is not a part name (zip-name rows: 0x80080205) */
+    case APPXPKG_E_TABLE_NO_ENTRY: return refusal(caller, HR_UNLISTED_PART);
+    /* a content-type Override that names an entry that is not a part (zip-name rows: 0x80073CF0, the same for every caller) */
+    case APPXPKG_E_NAME_RAW_ENCODING:       /* a zip name that is not UTF-8 (zip-name rows: 0x80073CF0 too) */
+    case APPXPKG_E_NAME_OVERRIDE: return (DWORD)HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED);
     case APPXPKG_E_MANIFEST_DEPENDENCY:
     case APPXPKG_E_MANIFEST_FRAMEWORK: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_RESOLVE_DEPENDENCY_FAILED));
     default: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
