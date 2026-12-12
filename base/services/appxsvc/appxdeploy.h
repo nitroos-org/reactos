@@ -285,6 +285,8 @@ DWORD appx_extras_install(const struct appx_env *env, const WCHAR *full_name);
  * appx_add_input.manifest_verified. ERROR_INSTALL_INVALID_PACKAGE when not. */
 DWORD appx_extras_verify_manifest(const struct appx_env *env, const WCHAR *full_name, const struct appxrec_package *package);
 DWORD appx_extras_remove(const struct appx_env *env, const WCHAR *full_name);
+/* starts the package's auto-start services after a registration (a failure is not reported) */
+void appx_extras_start(const struct appx_env *env, const WCHAR *full_name);
 BOOL appx_extras_present(const struct appx_env *env, const WCHAR *full_name);
 
 /* ---- the queries (step 3b) ----

@@ -109,6 +109,7 @@ DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *
     if (!error) error = appx_hook(env, "register-pending");
     if (error == ERROR_PROCESS_ABORTED) return error;
     appx_journal_end(env->store, op);
+    if (!error) appx_extras_start(env, full_name);
     return error;
 }
 

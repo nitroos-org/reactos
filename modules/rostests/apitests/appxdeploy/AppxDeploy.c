@@ -230,6 +230,7 @@ static void cleanup(void)
 
 static struct appxrec_application g_app;
 static struct appxrec_extension g_ext[8];
+static DWORD g_svc_flags;                        /* the StartupType and account flags of the service a row adds (0: manual, LocalService) */
 static struct appxrec_extension g_more[4];     /* extensions a row adds (services, rules, tasks) */
 static DWORD g_more_n;
 static BYTE *g_exe;                              /* a real image for app.exe (NULL: ten zero bytes) */
@@ -2353,7 +2354,7 @@ static void set_extras(BOOL service, BOOL rule, BOOL task)
         g_more[g_more_n].category = (WCHAR *)L"";
         g_more[g_more_n].name = (WCHAR *)X_SVC;
         g_more[g_more_n].value = (WCHAR *)L"app.exe";
-        g_more[g_more_n].flags = 0x20 | 0x200;          /* manual, LocalService */
+        g_more[g_more_n].flags = g_svc_flags ? g_svc_flags : (0x20 | 0x200);     /* default: manual, LocalService */
         g_more_n++;
     }
     if (rule)
@@ -2694,6 +2695,112 @@ static void test_service_runs(void)
     g_run_admin = FALSE;
 }
 
+static DWORD service_state_named(const WCHAR *name)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), svc;
+    SERVICE_STATUS st;
+    DWORD state = 0;
+
+    if (!scm) return 0;
+    if ((svc = OpenServiceW(scm, name, SERVICE_QUERY_STATUS)))
+    {
+        if (QueryServiceStatus(svc, &st)) state = st.dwCurrentState;
+        CloseServiceHandle(svc);
+    }
+    CloseServiceHandle(scm);
+    return state;
+}
+
+static void stop_service_named(const WCHAR *name)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), svc;
+    SERVICE_STATUS st;
+    DWORD i;
+
+    if (!scm) return;
+    if ((svc = OpenServiceW(scm, name, SERVICE_STOP | SERVICE_QUERY_STATUS)))
+    {
+        ControlService(svc, SERVICE_CONTROL_STOP, &st);
+        for (i = 0; i < 40 && QueryServiceStatus(svc, &st) && st.dwCurrentState != SERVICE_STOPPED; i++) Sleep(500);
+        CloseServiceHandle(svc);
+    }
+    CloseServiceHandle(scm);
+}
+
+/* D6: a service with StartupType auto is created AUTO_START and is running after the registration of the caller (rows A3); a manual
+ * one is created DEMAND_START and is not started; D7: the same for the registration that Provision makes for the caller */
+static void test_service_autostart(void)
+{
+    DWORD error, terr, i, state = 0, start = 0;
+    WCHAR path[600], account[100];
+    GUID op;
+
+    if (!load_service_image()) { skip("D6: appxdeploy_svctest.exe is not next to the test\n"); return; }
+    g_run_admin = TRUE;
+
+    reset_world();
+    delete_service_named(X_SVC);
+    g_svc_flags = 0x10 | 0x200;                                     /* auto, LocalService */
+    set_extras(TRUE, FALSE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && service_exists_named(X_SVC), "D6: add %lu (table %lu)\n", error, terr);
+    ok(service_config(X_SVC, path, _countof(path), &start, account, _countof(account)) && start == SERVICE_AUTO_START, "D6: start type %lu\n", start);
+    for (i = 0; i < 40; i++)
+    {
+        if ((state = service_state_named(X_SVC)) == SERVICE_RUNNING) break;
+        Sleep(500);
+    }
+    ok(state == SERVICE_RUNNING, "D6: the auto-start service is not running after the add (state %lu)\n", state);
+    stop_service_named(X_SVC);
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    ok(extras_gone(g_afull), "D6: the service stayed after the removal\n");
+
+    /* a manual service is not started by the registration */
+    reset_world();
+    g_svc_flags = 0x20 | 0x200;
+    set_extras(TRUE, FALSE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS, "D6: add of a manual service %lu\n", error);
+    ok(service_config(X_SVC, path, _countof(path), &start, account, _countof(account)) && start == SERVICE_DEMAND_START, "D6: manual start type %lu\n", start);
+    Sleep(1500);
+    ok(service_state_named(X_SVC) == SERVICE_STOPPED, "D6: a manual service was started (state %lu)\n", service_state_named(X_SVC));
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    ok(extras_gone(g_afull), "D6: the manual service stayed after the removal\n");
+
+    /* D7: Stage, then Provision: the caller's registration starts the auto-start service */
+    reset_world();
+    g_svc_flags = 0x10 | 0x200;
+    set_extras(TRUE, FALSE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_STAGE, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS, "D7: stage %lu (table %lu)\n", error, terr);
+    ok(service_state_named(X_SVC) == SERVICE_STOPPED, "D7: the service runs after a stage (state %lu)\n", service_state_named(X_SVC));
+    op = next_guid();
+    error = prov_both(&g_env, &op, TRUE, g_admin_token, g_sid, g_afamily, &g_target);
+    ok(error == ERROR_SUCCESS, "D7: provision %lu\n", error);
+    for (i = 0, state = 0; i < 40; i++)
+    {
+        if ((state = service_state_named(X_SVC)) == SERVICE_RUNNING) break;
+        Sleep(500);
+    }
+    ok(state == SERVICE_RUNNING, "D7: the auto-start service is not running after the provision (state %lu)\n", state);
+    stop_service_named(X_SVC);
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+    ok(extras_gone(g_afull), "D7: the service stayed after the removal\n");
+
+    HeapFree(GetProcessHeap(), 0, g_exe);
+    g_exe = NULL;
+    g_svc_flags = 0;
+    g_more_n = 0;
+    g_manifest[0] = 0;
+    g_run_admin = FALSE;
+}
+
 #define R38_USER L"orm5r38b"
 
 static BOOL real_account_sid(HANDLE *token, WCHAR *sid, DWORD units)
@@ -2899,6 +3006,7 @@ START_TEST(AppxDeploy)
     test_find();
     test_extras();
     test_service_runs();
+    test_service_autostart();
     test_real_account();
     test_extras_crashes();
     cleanup();

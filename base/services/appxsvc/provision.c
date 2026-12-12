@@ -97,6 +97,7 @@ DWORD appx_op_provision(const struct appx_env *env, const GUID *op, BOOL caller_
 done:
     if (error == ERROR_PROCESS_ABORTED) return error;
     appx_journal_end(env->store, op);
+    if (!error) appx_extras_start(env, f.best);
     return error;
 }
 
