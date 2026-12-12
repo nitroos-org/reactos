@@ -915,8 +915,8 @@ static HRESULT STDMETHODCALLTYPE pm2_GetTrustLevel(object *iface, TrustLevel *le
 
 static HRESULT STDMETHODCALLTYPE pm2_RemovePackageWithOptionsAsync(object *iface, HSTRING name, UINT32 options, void **operation)
 {
-    /* RemovalOptions::RemoveForAllUsers */
-    return string_operation(options & 0x80 ? APPXSVC_OP_REMOVE_ALL_USERS : APPXSVC_OP_REMOVE, name, options, operation);
+    /* RemovalOptions::RemoveForAllUsers (0x80000) */
+    return string_operation(options & 0x80000 ? APPXSVC_OP_REMOVE_ALL_USERS : APPXSVC_OP_REMOVE, name, options, operation);
 }
 
 static HRESULT STDMETHODCALLTYPE pm2_StagePackageWithOptionsAsync(object *iface, void *uri, void *dependencies, UINT32 options, void **operation)
