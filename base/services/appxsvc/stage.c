@@ -792,6 +792,9 @@ static DWORD begin_add(struct stage *s)
     input.kind = appx_operation_kind(s->operation);
     input.sid = sid;
     input.digest = digest;
+    /* input.manifest_verified stays FALSE (3c review M2): nothing here ties the bytes of the written AppxManifest.xml to the signature
+     * without trusting the worker, so a package with a service or firewall rules is refused by the library until that is done (the
+     * AXBM block-map digest of the manifest read by the service itself) */
     input.caller_administrator = s->caller->administrator;      /* the library refuses a package with a service or firewall rules to anyone else (0x80073D19) */
     input.digest_length = sizeof(digest);
     input.signer_thumbprint = thumbprint;
