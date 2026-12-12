@@ -881,6 +881,35 @@ static WCHAR *services_to_start(const WCHAR *services, const WCHAR *running)
     return out;
 }
 
+/* The names of the services that were running when a reconcile took them away (they are made again stopped). They are kept in the record until
+ * the machine is made what the record says: the replay of a cut, or a re-add after a failure, starts them again. */
+static DWORD set_ran(const struct appx_env *env, const WCHAR *full_name, WCHAR *names)
+{
+    WCHAR path[700];
+    HKEY key;
+    DWORD error = appx_store_path(env, L"Packages", full_name, NULL, path, _countof(path));
+
+    if (!error) error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_SET_VALUE, &key);
+    if (error) return error;
+    error = set_multi(key, L"RanBeforeReconcile", names, multi_units(names));
+    if (!error) error = RegFlushKey(key);
+    RegCloseKey(key);
+    return error;
+}
+
+static void start_ran(const struct appx_env *env, const WCHAR *full_name)
+{
+    WCHAR *ran = read_multi(env, full_name, L"RanBeforeReconcile"), *services, *start;
+
+    if (!ran) return;
+    services = read_multi(env, full_name, L"Services");
+    start = services_to_start(services, ran);
+    start_multi(start, TRUE);
+    set_ran(env, full_name, NULL);
+    HeapFree(GetProcessHeap(), 0, services);
+    HeapFree(GetProcessHeap(), 0, ran);
+}
+
 static DWORD put_record(const struct appx_env *env, const WCHAR *full_name, WCHAR *s, WCHAR *r, WCHAR *t)
 {
     WCHAR path[700];
@@ -906,6 +935,8 @@ DWORD appx_extras_converge(const struct appx_env *env, const WCHAR *full_name)
     if (!appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
     error = install_services_in(env, read_multi(env, full_name, L"Services"), TRUE);
     if (!error) error = install_rules_in(env, read_multi(env, full_name, L"FirewallRules"), TRUE);
+    /* made: the services that ran before a reconcile took them away run again */
+    if (!error) start_ran(env, full_name);
     return error;
 }
 
@@ -931,11 +962,18 @@ DWORD appx_extras_reconcile(const struct appx_env *env, const WCHAR *full_name, 
     record = machine || !multi_equal(so, l.services) || !multi_equal(ro, l.rules) || !multi_equal(to, l.tasks);
     error = ERROR_SUCCESS;
 
-    if (!record) goto done;
+    if (!record)
+    {
+        /* nothing differs: but an earlier reconcile may have been cut or failed after it wrote the record (the replay's converge failed, the
+         * journal entry is gone): the machine is made what the record says, as far as it is not already */
+        if (administrator) error = appx_extras_converge(env, full_name);
+        goto done;
+    }
     if (!machine)
     {
         /* only the text of the record differs (an older format, the tasks): nothing on the machine changes */
         error = put_record(env, full_name, l.services, l.rules, l.tasks);
+        if (!error && administrator) error = appx_extras_converge(env, full_name);
         goto done;
     }
     /* what the record has and the signed manifest does not declare goes: a machine-wide change that an administrator's add makes, never a
@@ -948,6 +986,7 @@ DWORD appx_extras_reconcile(const struct appx_env *env, const WCHAR *full_name, 
     if (!error) error = appx_hook(env, "extras-reconcile-begun");
     if (error) goto done;
     running = names_running(rem_s);
+    if (running && (error = set_ran(env, full_name, running)) != ERROR_SUCCESS) goto done;
     error = remove_rules_in(env, multi_dup(rem_r));
     if (!error) error = remove_services_in(env, multi_dup(rem_s));
     if (!error) error = appx_hook(env, "extras-reconcile-removed");
