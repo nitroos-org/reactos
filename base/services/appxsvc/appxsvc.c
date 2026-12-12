@@ -154,10 +154,12 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
     queue = TRUE;
     /* local callers only; who may do what is decided from the caller's token at every call */
     /* the port descriptor (DESIGN-MSIX-CLIENT-TRUST option O5): SYSTEM and administrators everything, authenticated users read and
-     * write, and a mandatory label of Medium that keeps a process of a lower level from connecting at all (the service refuses
-     * it at the first call as well). It restricts who CONNECTS; it does nothing against a squatter that creates the name first,
-     * which is why the service only ever identifies its callers and the client checks who answers. */
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)S:(ML;;NW;;;ME)", SDDL_REVISION_1, &port_sd, NULL))
+     * write WITHOUT FILE_CREATE_PIPE_INSTANCE (= FILE_APPEND_DATA, part of GENERIC_WRITE: with it any user could add a server instance
+     * of this endpoint and answer clients in the service's place; the runtime's own default descriptor leaves it out for the same
+     * reason), and a mandatory label of Medium that keeps a process of a lower level from connecting at all (the service refuses
+     * it at the first call as well). It restricts who CONNECTS; it does nothing against a squatter that creates the name first while
+     * the service is stopped, which is why the service only ever identifies its callers. The client does not check who answers yet. */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)S:(ML;;NW;;;ME)", SDDL_REVISION_1, &port_sd, NULL))
     { error = GetLastError(); goto fail; }
     rpc = RpcServerUseProtseqEpW((RPC_WSTR)L"ncalrpc", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_WSTR)L"appxsvc", port_sd);
     if (rpc != RPC_S_OK && rpc != RPC_S_DUPLICATE_ENDPOINT) { error = rpc; goto fail; }

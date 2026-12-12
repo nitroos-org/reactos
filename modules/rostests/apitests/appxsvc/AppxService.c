@@ -446,6 +446,16 @@ START_TEST(AppxService)
                 Error = Begin(APPXSVC_OP_STAGE, L"C:\\x.msix", &Id, &Extended);
                 ok(Error == ERROR_SUCCESS, "stage by the same caller: %lu\n", Error);
                 if (!Error) Wait(&Id, 20000, &Op);
+                /* a caller that is no administrator cannot add a server instance to the service's endpoint: clients that connect
+                 * to the name could otherwise reach that instance instead of the service (kopus18 landing-13 R1) */
+                {
+                    HANDLE Rogue = CreateNamedPipeW(L"\\\\.\\pipe\\lrpc\\appxsvc", PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                                                    PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, NULL);
+                    DWORD E2 = (Rogue == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+
+                    if (Rogue != INVALID_HANDLE_VALUE) CloseHandle(Rogue);
+                    ok(Rogue == INVALID_HANDLE_VALUE && E2 == ERROR_ACCESS_DENIED, "a second server instance of the endpoint by a caller that is no administrator: handle %p, error %lu\n", Rogue, E2);
+                }
                 RevertToSelf();
                 CloseHandle(Imp);
             }
