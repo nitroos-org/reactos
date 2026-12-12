@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     CreateSwapChainForComposition.c
+    DeviceWindowPumped.c
     EnumWarpAdapter.c
     D3D11StencilRefOption.c
     SharedResource.c
