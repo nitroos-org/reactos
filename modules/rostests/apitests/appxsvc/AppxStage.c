@@ -223,6 +223,34 @@ static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR
     return ok_;
 }
 
+/* changes the second byte of the first TEXT in the file (a stored part of the zip) */
+/* the signature check's answer for a damaged package (ours; VERIFY ON ORACLE: the row asserts the refusal before the parse and the empty root, not this code) */
+#define MANIFEST_CHANGED_EXTENDED 0x800B0003
+static BOOL ChangeStoredText(PCWSTR Path, const char *Text)
+{
+    HANDLE File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD Size, Got, At;
+    BYTE *Data;
+    BOOL Done = FALSE;
+
+    if (File == INVALID_HANDLE_VALUE) return FALSE;
+    Size = GetFileSize(File, NULL);
+    Data = malloc(Size);
+    if (Data && ReadFile(File, Data, Size, &Got, NULL) && Got == Size)
+    {
+        for (At = 0; At + strlen(Text) <= Size && !Done; At++)
+        {
+            if (memcmp(Data + At, Text, strlen(Text))) continue;
+            Data[At + 1] ^= 0x20;
+            SetFilePointer(File, At + 1, NULL, FILE_BEGIN);
+            Done = WriteFile(File, Data + At + 1, 1, &Got, NULL);
+        }
+    }
+    free(Data);
+    CloseHandle(File);
+    return Done;
+}
+
 /* ---- the service ---- */
 
 static handle_t Bind(void)
@@ -1581,6 +1609,12 @@ START_TEST(AppxStage)
         Run(StdToken, APPXSVC_OP_ADD, Path, &R);
         Expect("tampered block (standard user)", &R, ERROR_INSTALL_INVALID_PACKAGE, HR_GENERIC);
     }
+    /* the service parses the signed manifest only after the signature has been verified on its own copy: a manifest changed after the package
+     * was signed (one byte of its stored data) never reaches the parse, the worker or the journal */
+    make_package(L"manifest-changed.msix", "CN=Appx stage test signer", NULL, NULL, 0, &Good, Path);
+    ok(ChangeStoredText(Path, "<Identity"), "manifest-changed: the manifest is not in the package as text\n");
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    Expect("a manifest changed after signing", &R, ERROR_INSTALL_FAILED, MANIFEST_CHANGED_EXTENDED);
     make_package(L"arm64.msix", "CN=Appx stage test signer", "\"" PKG_ARCH "\"", "\"arm64\"", 0, &Good, Path);
     Run(NULL, APPXSVC_OP_ADD, Path, &R);
     Expect("arm64", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80073D10);

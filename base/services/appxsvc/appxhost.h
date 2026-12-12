@@ -25,7 +25,8 @@ struct appxrec_extension
     DWORD application, kind;    /* APPXPKG_EXTENSION_* */
     WCHAR *category, *name, *value;
     DWORD flags;                /* APPXPKG_SVC_* / APPXPKG_FW_* / APPXPKG_EXT_ENABLED; checked for the kind */
-    DWORD port_min, port_max;   /* a firewall rule; 0 and 0 otherwise */
+    DWORD port_min, port_max;   /* a firewall rule: the local ports; 0 and 0 otherwise */
+    DWORD remote_min, remote_max;   /* a firewall rule: the remote ports; 0 and 0 otherwise */
 };
 
 struct appxrec_package
@@ -82,6 +83,18 @@ struct appxrec_io
  * table's size; or the sink's answer), ERROR_TIMEOUT (the io timed out), or the io's error. PACKAGE and TABLE are
  * the reader's own copies, valid until appxrec_free. */
 struct appxrec_state;
+struct appxpkg_manifest;
+/* ---- the service's own summary of the signed manifest ----
+ *
+ * The manifest the service parses itself (manifesttie.c) gives the same summary the worker sends. appx_package_from_manifest builds it in the
+ * records' form and with the checks the reader applies to the worker's (ERROR_INSTALL_INVALID_PACKAGE when the manifest fails them; the
+ * Executable of an application is the file of the manifest's table whose ENTRY is its index in the worker's table). appx_package_same compares
+ * two summaries in every field. appx_package_matches_manifest is both. What reaches SYSTEM is recorded from the derived summary, never from
+ * the worker's. */
+DWORD appx_package_from_manifest(const struct appxpkg_manifest *manifest, struct appxrec_package *package);
+BOOL appx_package_same(const struct appxrec_package *a, const struct appxrec_package *b);
+BOOL appx_package_matches_manifest(const struct appxrec_package *package, const struct appxpkg_manifest *manifest);
+void appxrec_free_package(struct appxrec_package *package);
 DWORD appxrec_run(const struct appxrec_io *io, const struct appxhost_sink *sink, void *context, DWORD *extended,
                   struct appxrec_state **state);
 const struct appxrec_package *appxrec_get_package(const struct appxrec_state *state);

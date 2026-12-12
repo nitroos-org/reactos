@@ -9,6 +9,7 @@
 #define _APPXSVC_MANIFESTTIE_H
 
 #include "appxhost.h"
+#include "appxpkg.h"
 
 /* The signature (WinVerifyTrust on the service's deny-write copy of the package) covers every local file record of the zip, so the
  * inflated AppxManifest.xml of that copy is the signed manifest. The service reads it itself (the zip reader is the one the
@@ -26,5 +27,19 @@ BOOL appx_tie_data(struct manifest_tie *tie, DWORD index, const BYTE *data, DWOR
 /* End of file INDEX: for the manifest, FALSE when fewer bytes than the signed manifest came. */
 BOOL appx_tie_end(struct manifest_tie *tie, DWORD index);
 void appx_tie_free(struct manifest_tie *tie);
+
+/* The service parses the signed manifest itself, with the parser the worker uses (appxpkg_parse_manifest, sdk/lib/appxpkg/deploy.c, the
+ * one entry point of that library the service calls on package bytes besides appxpkg_open_package / appxpkg_read_part of appx_tie_load),
+ * on its own copy of the bytes, under the limits of the worker's parse: at most MANIFEST_LIMIT (1 MB) of manifest, 32 levels of elements,
+ * 64 attributes, 512 namespaces, 1000 extensions, 100 applications. TABLE is the worker's table, already tied (appx_tie_table): its payload
+ * files are what an Executable is looked up in, and the ENTRY of such a file is its index in TABLE. */
+struct tie_manifest
+{
+    struct appxpkg_manifest manifest;
+    struct appxpkg_file *files;         /* what manifest.applications[].file point into */
+};
+/* ERROR_SUCCESS, or the library's refusal (APPXPKG_E_*) */
+DWORD appx_tie_parse(struct manifest_tie *tie, const struct appxrec_table *table, struct tie_manifest *out);
+void appx_tie_manifest_free(struct tie_manifest *parsed);
 
 #endif

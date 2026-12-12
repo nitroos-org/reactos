@@ -109,7 +109,8 @@ static BOOL services_key_exists(const WCHAR *name)
     return TRUE;
 }
 
-DWORD appx_extras_record(const struct appx_env *env, HKEY key, const WCHAR *full_name, const struct appxrec_package *pkg)
+DWORD appx_extras_record(const struct appx_env *env, HKEY key, const WCHAR *full_name, const struct appxrec_package *pkg,
+                         BOOL manifest_derived)
 {
     WCHAR *services = NULL, *rules = NULL, *tasks = NULL;
     DWORD su = 0, sc = 0, ru = 0, rc = 0, tu = 0, tc = 0, i, error = ERROR_SUCCESS, rule_n = 0;
@@ -133,12 +134,12 @@ DWORD appx_extras_record(const struct appx_env *env, HKEY key, const WCHAR *full
         else if (e->kind == APPXPKG_EXTENSION_FIREWALL_RULE)
         {
             if (!e->name || !package_path(env, full_name, e->name, path, _countof(path))) { error = ERROR_INVALID_PARAMETER; break; }
-            _snwprintf(line, _countof(line), L"NitroAppx %ls %lu|%lx|%lu|%lu|%ls", full_name, rule_n++, e->flags,
-                       (DWORD)e->port_min, (DWORD)e->port_max, path);
+            _snwprintf(line, _countof(line), L"NitroAppx %ls %lu|%lx|%lu|%lu|%lu|%lu|%ls", full_name, rule_n++, e->flags,
+                       e->port_min, e->port_max, e->remote_min, e->remote_max, path);
             line[_countof(line) - 1] = 0;
             error = multi_append(&rules, &ru, &rc, line);
         }
-        else if (e->kind == APPXPKG_EXTENSION_STARTUP_TASK && e->name)
+        else if (e->kind == APPXPKG_EXTENSION_STARTUP_TASK && e->name && manifest_derived)
         {
             _snwprintf(line, _countof(line), L"%ls|%u", e->name, (e->flags & APPXPKG_EXT_ENABLED) ? 1 : 0);
             line[_countof(line) - 1] = 0;
@@ -423,21 +424,21 @@ static DWORD fw_open(struct fw *f)
     return ERROR_SUCCESS;
 }
 
-/* "name|flags|pmin|pmax|path" */
-static BOOL split_rule(WCHAR *line, WCHAR **name, DWORD *flags, DWORD *pmin, DWORD *pmax, WCHAR **path)
+/* "name|flags|pmin|pmax|rmin|rmax|path"; a record made before the remote ports were kept has "name|flags|pmin|pmax|path" (remote 0-65535) */
+static BOOL split_rule(WCHAR *line, WCHAR **name, DWORD *flags, DWORD *pmin, DWORD *pmax, DWORD *rmin, DWORD *rmax, WCHAR **path)
 {
-    WCHAR *p[4], *end;
+    WCHAR *p[4], *end, *rest, *bar;
     DWORD i;
 
     p[0] = line;
     for (i = 0; i < 4; i++)
     {
-        WCHAR *bar = wcschr(p[i], L'|');
+        bar = wcschr(p[i], L'|');
 
         if (!bar) return FALSE;
         *bar = 0;
         if (i < 3) p[i + 1] = bar + 1;
-        else *path = bar + 1;
+        else rest = bar + 1;
     }
     *name = line;
     *flags = wcstoul(p[1], &end, 16);
@@ -446,10 +447,41 @@ static BOOL split_rule(WCHAR *line, WCHAR **name, DWORD *flags, DWORD *pmin, DWO
     if (*end) return FALSE;
     *pmax = wcstoul(p[3], &end, 10);
     if (*end || *pmin > 65535 || *pmax > 65535 || *pmin > *pmax) return FALSE;
+    *rmin = 0;
+    *rmax = 65535;
+    *path = rest;
+    /* two numbers and a bar each, then the path (a path never starts with digits and a bar) */
+    {
+        WCHAR *n1 = rest, *e1, *e2;
+        DWORD v1 = wcstoul(n1, &e1, 10), v2;
+
+        if (e1 != n1 && *e1 == L'|')
+        {
+            WCHAR *n2 = e1 + 1;
+
+            v2 = wcstoul(n2, &e2, 10);
+            if (e2 != n2 && *e2 == L'|')
+            {
+                if (v1 > 65535 || v2 > 65535 || v1 > v2) return FALSE;
+                *e1 = 0;
+                *e2 = 0;
+                *rmin = v1;
+                *rmax = v2;
+                *path = e2 + 1;
+            }
+        }
+    }
     return wcsncmp(*name, L"NitroAppx ", 10) == 0;
 }
 
-static DWORD fw_add(struct fw *f, const WCHAR *name, DWORD flags, DWORD pmin, DWORD pmax, const WCHAR *path)
+static void port_range(WCHAR *out, DWORD units, DWORD min, DWORD max)
+{
+    if (min == max) _snwprintf(out, units, L"%lu", min);
+    else _snwprintf(out, units, L"%lu-%lu", min, max);
+    out[units - 1] = 0;
+}
+
+static DWORD fw_add(struct fw *f, const WCHAR *name, DWORD flags, DWORD pmin, DWORD pmax, DWORD rmin, DWORD rmax, const WCHAR *path)
 {
     INetFwRule *rule = NULL;
     HRESULT hr;
@@ -476,10 +508,14 @@ static DWORD fw_add(struct fw *f, const WCHAR *name, DWORD flags, DWORD pmin, DW
     if (SUCCEEDED(hr)) hr = INetFwRule_put_Action(rule, NET_FW_ACTION_ALLOW);
     if (SUCCEEDED(hr) && (pmin != 0 || pmax != 65535))
     {
-        if (pmin == pmax) _snwprintf(ports, _countof(ports), L"%lu", pmin);
-        else _snwprintf(ports, _countof(ports), L"%lu-%lu", pmin, pmax);
-        ports[_countof(ports) - 1] = 0;
+        port_range(ports, _countof(ports), pmin, pmax);
         b = SysAllocString(ports); hr = INetFwRule_put_LocalPorts(rule, b); SysFreeString(b);
+    }
+    /* the remote ports as declared ("*", the default of a rule, only for all of them) */
+    if (SUCCEEDED(hr) && (rmin != 0 || rmax != 65535))
+    {
+        port_range(ports, _countof(ports), rmin, rmax);
+        b = SysAllocString(ports); hr = INetFwRule_put_RemotePorts(rule, b); SysFreeString(b);
     }
     /* the content is pinned (review D8): no edge traversal, any remote address, all interface types, no group */
     if (SUCCEEDED(hr)) hr = INetFwRule_put_EdgeTraversal(rule, VARIANT_FALSE);
@@ -503,10 +539,10 @@ static DWORD install_rules(const struct appx_env *env, const WCHAR *full_name)
     for (p = multi, next = p + wcslen(p) + 1; !error && *p; p = next, next = p + wcslen(p) + 1)
     {
         WCHAR *name, *path;
-        DWORD flags, pmin, pmax;
+        DWORD flags, pmin, pmax, rmin, rmax;
 
-        if (!split_rule(p, &name, &flags, &pmin, &pmax, &path)) { error = ERROR_INVALID_DATA; break; }
-        error = fw_add(&f, name, flags, pmin, pmax, path);
+        if (!split_rule(p, &name, &flags, &pmin, &pmax, &rmin, &rmax, &path)) { error = ERROR_INVALID_DATA; break; }
+        error = fw_add(&f, name, flags, pmin, pmax, rmin, rmax, path);
         if (!error) error = appx_hook(env, "rule-added");
     }
     fw_close(&f);
@@ -526,12 +562,12 @@ static DWORD remove_rules(const struct appx_env *env, const WCHAR *full_name)
     for (p = multi, next = p + wcslen(p) + 1; *p; p = next, next = p + wcslen(p) + 1)
     {
         WCHAR *name, *path;
-        DWORD flags, pmin, pmax;
+        DWORD flags, pmin, pmax, rmin, rmax;
         INetFwRule *rule = NULL;
         BSTR b, app = NULL;
         HRESULT hr;
 
-        if (!split_rule(p, &name, &flags, &pmin, &pmax, &path)) continue;
+        if (!split_rule(p, &name, &flags, &pmin, &pmax, &rmin, &rmax, &path)) continue;
         b = SysAllocString(name);
         hr = INetFwRules_Item(f.rules, b, &rule);
         if (SUCCEEDED(hr) && rule)
@@ -550,93 +586,6 @@ static DWORD remove_rules(const struct appx_env *env, const WCHAR *full_name)
     fw_close(&f);
     HeapFree(GetProcessHeap(), 0, multi);
     return result;
-}
-
-/* ---- the signed manifest says so (review D1) ---- */
-
-static BOOL contains(const BYTE *hay, DWORD hay_len, const char *needle)
-{
-    DWORD n = (DWORD)strlen(needle), i;
-
-    if (!n || hay_len < n) return FALSE;
-    for (i = 0; i + n <= hay_len; i++)
-        if (!memcmp(hay + i, needle, n)) return TRUE;
-    return FALSE;
-}
-
-static BOOL contains_w(const BYTE *hay, DWORD hay_len, const WCHAR *text)
-{
-    char a[600];
-    DWORD i, n = (DWORD)wcslen(text);
-
-    if (!n || n >= sizeof(a)) return FALSE;
-    for (i = 0; i < n; i++)
-    {
-        if (text[i] > 0x7f) return FALSE;
-        a[i] = (char)text[i];
-    }
-    a[n] = 0;
-    return contains(hay, hay_len, a);
-}
-
-/* The worker's word decides what runs as SYSTEM, so the service does not take that a package declares a service or rules from
- * the worker alone: it reads the AppxManifest.xml it wrote (up to 1 MB) and needs the categories (windows.service,
- * windows.firewallRules) and every service name, Executable and rule program to be in its bytes. This only means something once
- * the caller has verified that those bytes are the signed ones (the block map entry of AppxManifest.xml against the signature's
- * block map digest): appx_add_input.manifest_verified says so, and without it a package with extras is refused. */
-DWORD appx_extras_verify_manifest(const struct appx_env *env, const WCHAR *full_name, const struct appxrec_package *pkg)
-{
-    WCHAR path[MAX_PATH_UNITS];
-    HANDLE h;
-    BYTE *buf;
-    DWORD size, got = 0, i, error = ERROR_SUCCESS;
-    BOOL need_service = FALSE, need_firewall = FALSE;
-
-    for (i = 0; i < pkg->extension_count; i++)
-    {
-        if (pkg->extensions[i].kind == APPXPKG_EXTENSION_SERVICE) need_service = TRUE;
-        if (pkg->extensions[i].kind == APPXPKG_EXTENSION_FIREWALL_RULE) need_firewall = TRUE;
-    }
-    if (!need_service && !need_firewall) return ERROR_SUCCESS;
-    if (_snwprintf(path, _countof(path), L"%ls\\%ls\\AppxManifest.xml", env->root, full_name) < 0) return ERROR_INSTALL_INVALID_PACKAGE;
-    path[_countof(path) - 1] = 0;
-    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (h == INVALID_HANDLE_VALUE) return ERROR_INSTALL_INVALID_PACKAGE;
-    size = GetFileSize(h, NULL);
-    if (size == INVALID_FILE_SIZE || !size || size > 1024 * 1024) { CloseHandle(h); return ERROR_INSTALL_INVALID_PACKAGE; }
-    buf = HeapAlloc(GetProcessHeap(), 0, size);
-    if (!buf || !ReadFile(h, buf, size, &got, NULL) || got != size) error = ERROR_INSTALL_INVALID_PACKAGE;
-    CloseHandle(h);
-    if (!error && need_service && !contains(buf, size, "windows.service")) error = ERROR_INSTALL_INVALID_PACKAGE;
-    if (!error && need_firewall && !contains(buf, size, "windows.firewallRules")) error = ERROR_INSTALL_INVALID_PACKAGE;
-    for (i = 0; !error && i < pkg->extension_count; i++)
-    {
-        const struct appxrec_extension *e = &pkg->extensions[i];
-
-        if (e->kind == APPXPKG_EXTENSION_SERVICE &&
-            (!contains_w(buf, size, e->name) || !contains_w(buf, size, e->value)))
-            error = ERROR_INSTALL_INVALID_PACKAGE;
-        /* the account and the capability the manifest bytes themselves name (review 3c M2, extension): a table that is wrong
-         * about the account must not produce a LocalSystem service from an honest LocalService manifest */
-        if (!error && e->kind == APPXPKG_EXTENSION_SERVICE)
-        {
-            if (e->flags & APPXPKG_SVC_LOCAL_SYSTEM)
-            {
-                if (!contains(buf, size, "localSystemServices") || !contains(buf, size, "\"localSystem\"")) error = ERROR_INSTALL_INVALID_PACKAGE;
-            }
-            else if (e->flags & APPXPKG_SVC_LOCAL_SERVICE)
-            {
-                if (!contains(buf, size, "packagedServices") || !contains(buf, size, "\"localService\"")) error = ERROR_INSTALL_INVALID_PACKAGE;
-            }
-            else if (e->flags & APPXPKG_SVC_NETWORK_SERVICE)
-            {
-                if (!contains(buf, size, "packagedServices") || !contains(buf, size, "\"networkService\"")) error = ERROR_INSTALL_INVALID_PACKAGE;
-            }
-        }
-        if (e->kind == APPXPKG_EXTENSION_FIREWALL_RULE && !contains_w(buf, size, e->name)) error = ERROR_INSTALL_INVALID_PACKAGE;
-    }
-    HeapFree(GetProcessHeap(), 0, buf);
-    return error;
 }
 
 /* ---- the entry points ---- */

@@ -22,6 +22,7 @@
 #include <winsvc.h>
 #include <netfw.h>
 #include <lm.h>
+#include "appxpkg.h"
 #include "appxdeploy.h"
 #include "appxcore.h"
 #include "appxsvc_s.h"
@@ -236,7 +237,8 @@ static DWORD g_more_n;
 static BYTE *g_exe;                              /* a real image for app.exe (NULL: ten zero bytes) */
 static DWORD g_exe_size;
 static char g_manifest[1000];                      /* the content of AppxManifest.xml the rows write (empty: an empty file) */
-static BOOL g_manifest_verified = TRUE;        /* run_add: the pipeline verified the manifest bytes */
+static BOOL g_manifest_verified = TRUE;        /* run_add: the service could read the signed manifest (it parses it itself) */
+static void (*g_lie)(struct appxrec_package *worker);   /* run_add: what a worker that was taken over does to its summary */
 static BOOL g_run_admin;                       /* run_add: the caller is an elevated administrator */
 static struct appxrec_package g_pkg;
 static WCHAR g_display[300];
@@ -1305,6 +1307,121 @@ static DWORD journal_count(void)
     return n;
 }
 
+
+/* ---- the signed manifest the service parses itself ----
+ *
+ * A package with a service, firewall rules or a startup task is installed from the service's own summary of its signed manifest, and the
+ * worker's must be the same in every field. The rows have the summary the worker would send as g_pkg; here the manifest a signed package
+ * with that summary would have is written (its identity, its application and its extensions), the service parses it (the way manifesttie.c
+ * does) and the worker's summary of the run is the one made from it, so an honest worker is exact and a row alters it with g_lie. */
+
+static BOOL privileged_package(const struct appxrec_package *p)
+{
+    DWORD i;
+
+    for (i = 0; i < p->extension_count; i++)
+        if (p->extensions[i].kind == APPXPKG_EXTENSION_STARTUP_TASK || p->extensions[i].kind == APPXPKG_EXTENSION_SERVICE ||
+            p->extensions[i].kind == APPXPKG_EXTENSION_FIREWALL_RULE)
+            return TRUE;
+    return FALSE;
+}
+
+static char *signed_manifest_xml(const struct appxrec_package *p)
+{
+    static const char *const archs[] = { "neutral", "x86", "x64" };
+    char *x = malloc(16384);
+    DWORD i, n = 0;
+    BOOL svc = FALSE, lss = FALSE;
+
+    for (i = 0; i < p->extension_count; i++)
+        if (p->extensions[i].kind == APPXPKG_EXTENSION_SERVICE)
+        {
+            svc = TRUE;
+            if (p->extensions[i].flags & APPXPKG_SVC_LOCAL_SYSTEM) lss = TRUE;
+        }
+    n += sprintf(x + n, "<?xml version=\"1.0\" encoding=\"utf-8\"?><Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\""
+                 " xmlns:uap=\"http://schemas.microsoft.com/appx/manifest/uap/windows10\""
+                 " xmlns:uap5=\"http://schemas.microsoft.com/appx/manifest/uap/windows10/5\""
+                 " xmlns:desktop2=\"http://schemas.microsoft.com/appx/manifest/desktop/windows10/2\""
+                 " xmlns:desktop6=\"http://schemas.microsoft.com/appx/manifest/desktop/windows10/6\""
+                 " xmlns:rescap=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities\""
+                 " IgnorableNamespaces=\"uap uap5 desktop2 desktop6 rescap\">");
+    n += sprintf(x + n, "<Identity Name=\"%ls\" Version=\"%u.%u.%u.%u\" ProcessorArchitecture=\"%s\" Publisher=\"%ls\"", p->name, p->version[0],
+                 p->version[1], p->version[2], p->version[3], archs[p->architecture], p->publisher);
+    if (p->resource_id && p->resource_id[0]) n += sprintf(x + n, " ResourceId=\"%ls\"", p->resource_id);
+    n += sprintf(x + n, "/><Properties><DisplayName>Orm5</DisplayName><PublisherDisplayName>Orm5</PublisherDisplayName>"
+                 "<Logo>Assets\\Logo.png</Logo></Properties><Dependencies><TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.0.0\""
+                 " MaxVersionTested=\"10.0.22621.0\"/></Dependencies><Resources><Resource Language=\"en-us\"/></Resources><Capabilities>"
+                 "<rescap:Capability Name=\"runFullTrust\"/>");
+    if (svc) n += sprintf(x + n, "<rescap:Capability Name=\"packagedServices\"/>");
+    if (lss) n += sprintf(x + n, "<rescap:Capability Name=\"localSystemServices\"/>");
+    n += sprintf(x + n, "</Capabilities><Applications><Application Id=\"%ls\" Executable=\"%ls\" EntryPoint=\"Windows.FullTrustApplication\">"
+                 "<uap:VisualElements DisplayName=\"%ls\" Description=\"d\" BackgroundColor=\"transparent\" Square150x150Logo=\"Assets\\Logo.png\""
+                 " Square44x44Logo=\"Assets\\Logo.png\"/><Extensions>", p->applications[0].id, p->applications[0].executable,
+                 p->applications[0].display_name);
+    for (i = 0; i < p->extension_count; i++)
+    {
+        const struct appxrec_extension *e = &p->extensions[i];
+
+        if (e->kind == APPXPKG_EXTENSION_PROTOCOL)
+            n += sprintf(x + n, "<uap:Extension Category=\"windows.protocol\"><uap:Protocol Name=\"%ls\"/></uap:Extension>", e->name);
+        else if (e->kind == APPXPKG_EXTENSION_STARTUP_TASK)
+            n += sprintf(x + n, "<uap5:Extension Category=\"windows.startupTask\"><uap5:StartupTask TaskId=\"%ls\" Enabled=\"%s\" DisplayName=\"t\"/>"
+                         "</uap5:Extension>", e->name, (e->flags & APPXPKG_EXT_ENABLED) ? "true" : "false");
+        else if (e->kind == APPXPKG_EXTENSION_SERVICE)
+            n += sprintf(x + n, "<desktop6:Extension Category=\"windows.service\" Executable=\"%ls\" EntryPoint=\"Windows.FullTrustApplication\">"
+                         "<desktop6:Service Name=\"%ls\" StartupType=\"%s\" StartAccount=\"%s\"/></desktop6:Extension>", e->value, e->name,
+                         (e->flags & APPXPKG_SVC_START_AUTO) ? "auto" : (e->flags & APPXPKG_SVC_START_DISABLED) ? "disabled" : "manual",
+                         (e->flags & APPXPKG_SVC_LOCAL_SYSTEM) ? "localSystem" : (e->flags & APPXPKG_SVC_NETWORK_SERVICE) ? "networkService" : "localService");
+    }
+    n += sprintf(x + n, "</Extensions></Application></Applications><Extensions>");
+    for (i = 0; i < p->extension_count; i++)
+    {
+        const struct appxrec_extension *e = &p->extensions[i];
+
+        if (e->kind != APPXPKG_EXTENSION_FIREWALL_RULE) continue;
+        n += sprintf(x + n, "<desktop2:Extension Category=\"windows.firewallRules\"><desktop2:FirewallRules Executable=\"%ls\"><desktop2:Rule"
+                     " Direction=\"%s\" IPProtocol=\"%s\" Profile=\"%s%s%s\" LocalPortMin=\"%lu\" LocalPortMax=\"%lu\" RemotePortMin=\"%lu\""
+                     " RemotePortMax=\"%lu\"/></desktop2:FirewallRules></desktop2:Extension>", e->name,
+                     (e->flags & APPXPKG_FW_IN) ? "in" : "out", (e->flags & APPXPKG_FW_UDP) ? "UDP" : "TCP",
+                     (e->flags & APPXPKG_FW_DOMAIN) ? "domain " : "", (e->flags & APPXPKG_FW_PRIVATE) ? "private " : "",
+                     (e->flags & APPXPKG_FW_PUBLIC) ? "public" : "", e->port_min, e->port_max, e->remote_min, e->remote_max);
+    }
+    n += sprintf(x + n, "</Extensions></Package>");
+    return x;
+}
+
+/* the worker's summary of a run: made from the signed manifest of P (the honest worker), then altered by G_LIE. WORKER's arrays are its
+ * own copies; the strings are the derived summary's, which DERIVED keeps. */
+static BOOL worker_summary(const struct appxrec_package *p, struct appxrec_package *derived, struct appxrec_package *worker,
+                           struct appxpkg_manifest *m, DWORD *status)
+{
+    struct appxpkg_file file;
+    struct appxpkg_table table;
+    static const WORD version[4] = { 10, 0, 19045, 0 };
+    char *xml = signed_manifest_xml(p);
+
+    memset(&file, 0, sizeof(file));
+    file.name.path = L"app.exe";
+    file.name.len = 7;
+    file.entry = 0;
+    memset(&table, 0, sizeof(table));
+    table.files = &file;
+    table.count = 1;
+    *status = appxpkg_parse_manifest(xml, (DWORD)strlen(xml), &table, version, m);
+    if (*status) { free(xml); return FALSE; }
+    m->data = xml;
+    *status = appx_package_from_manifest(m, derived);
+    if (*status) { appxpkg_free_manifest(m); return FALSE; }
+    *worker = *derived;
+    worker->applications = HeapAlloc(GetProcessHeap(), 0, ((SIZE_T)derived->application_count + 1) * sizeof(*worker->applications));
+    worker->extensions = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, ((SIZE_T)derived->extension_count + 1) * sizeof(*worker->extensions));
+    memcpy(worker->applications, derived->applications, ((SIZE_T)derived->application_count + 1) * sizeof(*worker->applications));
+    memcpy(worker->extensions, derived->extensions, (SIZE_T)derived->extension_count * sizeof(*worker->extensions));
+    if (g_lie) g_lie(worker);
+    return TRUE;
+}
+
 /* a whole add: begin, table, files, finish. *TABLE_ERROR: what the table step said. */
 static DWORD run_add(const struct appx_env *env, DWORD kind, const WCHAR *sid, const BYTE *digest, DWORD digest_len, HANDLE token,
                      const struct appx_user_target *target, DWORD *table_error)
@@ -1319,9 +1436,33 @@ static DWORD run_add(const struct appx_env *env, DWORD kind, const WCHAR *sid, c
     in.kind = kind; in.sid = sid; in.digest = digest; in.digest_length = digest_len;
     in.signer_thumbprint = L"00"; in.signer_subject = L"CN=Orm5 Test";
     in.caller_administrator = g_run_admin;
-    in.manifest_verified = g_manifest_verified;
     error = appx_add_begin(env, &op, &in, &a);
     if (error) return error;
+    if (g_manifest_verified && privileged_package(&g_pkg))
+    {
+        struct appxpkg_manifest m;
+        struct appxrec_package derived, worker;
+        DWORD status;
+
+        if (worker_summary(&g_pkg, &derived, &worker, &m, &status))
+        {
+            /* the compare, then the table of what the service made from the manifest */
+            status = appx_add_manifest(a, &m, &worker);
+            good = !status && appx_add_table(a, &worker, &g_atable, &terr) && feed_files(a);
+            if (status) terr = status;
+            if (table_error) *table_error = good ? 0 : terr;
+            error = appx_add_finish(a, good ? ERROR_SUCCESS : (terr ? terr : ERROR_INSTALL_FAILED));
+            if (!error && kind == APPXSVC_OP_ADD) error = sync_user_env(env, token, sid, target);
+            HeapFree(GetProcessHeap(), 0, worker.applications);
+            HeapFree(GetProcessHeap(), 0, worker.extensions);
+            appxrec_free_package(&derived);
+            appxpkg_free_manifest(&m);
+            return error;
+        }
+        ok(0, "the signed manifest of the row does not parse: %lu\n", status);
+        appx_add_abort(a);
+        return status;
+    }
     good = appx_add_table(a, &g_pkg, &g_atable, &terr) && feed_files(a);
     if (table_error) *table_error = good ? 0 : terr;
     error = appx_add_finish(a, good ? ERROR_SUCCESS : (terr ? terr : ERROR_INSTALL_FAILED));
@@ -2267,18 +2408,23 @@ static INetFwRules *fw_rules(INetFwPolicy2 **policy)
 }
 
 /* the rule NAME: its program (a BSTR the caller frees), protocol and direction; FALSE when there is none */
+static WCHAR g_fw_remote[40];                      /* fw_rule_info: the remote ports of the rule it found */
+
 static BOOL fw_rule_info(const WCHAR *name, WCHAR *program, DWORD units, LONG *protocol, LONG *direction, LONG *profiles, WCHAR *ports, DWORD punits)
 {
     INetFwPolicy2 *p;
     INetFwRules *r = fw_rules(&p);
     INetFwRule *rule = NULL;
-    BSTR b = SysAllocString(name), app = NULL, lp = NULL;
+    BSTR b = SysAllocString(name), app = NULL, lp = NULL, rp = NULL;
     BOOL found = FALSE;
 
+    g_fw_remote[0] = 0;
     if (r && SUCCEEDED(INetFwRules_Item(r, b, &rule)) && rule)
     {
         found = TRUE;
         program[0] = 0; ports[0] = 0;
+        if (SUCCEEDED(INetFwRule_get_RemotePorts(rule, &rp)) && rp) { wcsncpy(g_fw_remote, rp, _countof(g_fw_remote) - 1); g_fw_remote[_countof(g_fw_remote) - 1] = 0; }
+        SysFreeString(rp);
         if (SUCCEEDED(INetFwRule_get_ApplicationName(rule, &app)) && app) { wcsncpy(program, app, units - 1); program[units - 1] = 0; }
         if (SUCCEEDED(INetFwRule_get_LocalPorts(rule, &lp)) && lp) { wcsncpy(ports, lp, punits - 1); ports[punits - 1] = 0; }
         INetFwRule_get_Protocol(rule, protocol);
@@ -2344,8 +2490,6 @@ static void set_extras(BOOL service, BOOL rule, BOOL task)
 {
     g_more_n = 0;
     g_manifest[0] = 0;
-    if (service) strcat(g_manifest, "<Capabilities><Capability Name=\"packagedServices\"/></Capabilities><Extension Category=\"windows.service\" Executable=\"app.exe\"><Service Name=\"Orm5SvcT1\" StartAccount=\"localService\"/></Extension>");
-    if (rule) strcat(g_manifest, "<Extension Category=\"windows.firewallRules\"><Rule Executable=\"app.exe\"/></Extension>");
     if (service)
     {
         memset(&g_more[g_more_n], 0, sizeof(g_more[0]));
@@ -2368,6 +2512,8 @@ static void set_extras(BOOL service, BOOL rule, BOOL task)
         g_more[g_more_n].flags = 0x2000 | 0x4000 | 0x10000 | 0x20000 | 0x40000;     /* out, TCP, all profiles */
         g_more[g_more_n].port_min = 0;
         g_more[g_more_n].port_max = 65535;
+        g_more[g_more_n].remote_min = 0;
+        g_more[g_more_n].remote_max = 65535;
         g_more_n++;
     }
     if (task)
@@ -2395,6 +2541,67 @@ static BOOL extras_gone(const WCHAR *full)
 
     rule_name(full, 0, rn, _countof(rn));
     return !record_exists(full) && !dir_exists(full) && !service_exists_named(X_SVC) && !fw_rule_exists(rn);
+}
+
+/* what a worker that was taken over does to its summary (worker_summary hands them a copy that is theirs to change) */
+static struct appxrec_extension *ext_of(struct appxrec_package *w, DWORD kind)
+{
+    DWORD i;
+
+    for (i = 0; i < w->extension_count; i++)
+        if (w->extensions[i].kind == kind) return &w->extensions[i];
+    return NULL;
+}
+static void lie_account(struct appxrec_package *w)
+{
+    struct appxrec_extension *e = ext_of(w, APPXPKG_EXTENSION_SERVICE);
+
+    e->flags = (e->flags & ~APPXPKG_SVC_LOCAL_SERVICE) | APPXPKG_SVC_LOCAL_SYSTEM;
+}
+static void lie_rule_ports(struct appxrec_package *w) { struct appxrec_extension *e = ext_of(w, APPXPKG_EXTENSION_FIREWALL_RULE); e->port_min = 1; e->port_max = 65535; }
+static void lie_rule_remote(struct appxrec_package *w) { struct appxrec_extension *e = ext_of(w, APPXPKG_EXTENSION_FIREWALL_RULE); e->remote_min = 1; }
+static void lie_rule_direction(struct appxrec_package *w)
+{
+    struct appxrec_extension *e = ext_of(w, APPXPKG_EXTENSION_FIREWALL_RULE);
+
+    e->flags = (e->flags & ~(APPXPKG_FW_OUT | APPXPKG_FW_PRIVATE)) | APPXPKG_FW_IN | APPXPKG_FW_PUBLIC;
+}
+static void lie_extra_rule(struct appxrec_package *w)
+{
+    struct appxrec_extension *e = ext_of(w, APPXPKG_EXTENSION_FIREWALL_RULE);
+
+    w->extensions[w->extension_count] = *e;
+    w->extension_count++;
+}
+static void lie_capability(struct appxrec_package *w) { w->capability_set |= APPXPKG_CAP_LOCAL_SYSTEM_SERVICES; }
+static void lie_extras_dropped(struct appxrec_package *w)
+{
+    DWORD i, n = 0;
+
+    for (i = 0; i < w->extension_count; i++)
+        if (w->extensions[i].kind != APPXPKG_EXTENSION_SERVICE && w->extensions[i].kind != APPXPKG_EXTENSION_FIREWALL_RULE)
+            w->extensions[n++] = w->extensions[i];
+    w->extension_count = n;
+    w->needs_elevation = FALSE;
+    w->capability_set = APPXPKG_CAP_RUN_FULL_TRUST;
+}
+static void lie_name(struct appxrec_package *w) { w->name = (WCHAR *)L"Orm5.DeployTest2"; }
+static void lie_service_executable(struct appxrec_package *w) { ext_of(w, APPXPKG_EXTENSION_SERVICE)->value = (WCHAR *)L"other.exe"; }
+
+/* the startup tasks of the package's record: the value is there or not */
+static BOOL task_recorded(const WCHAR *full)
+{
+    WCHAR path[700];
+    HKEY k;
+    DWORD type, size = 0;
+    BOOL has = FALSE;
+
+    _snwprintf(path, _countof(path), L"%ls\\Packages\\%ls", g_store, full);
+    path[_countof(path) - 1] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return FALSE;
+    has = RegQueryValueExW(k, L"StartupTasks", NULL, &type, NULL, &size) == ERROR_SUCCESS;
+    RegCloseKey(k);
+    return has;
 }
 
 static void test_extras(void)
@@ -2550,36 +2757,68 @@ static void test_extras(void)
     error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
     ok(error == ERROR_SERVICE_EXISTS && !record_exists(g_afull), "X8: TrustedInstaller: %lu\n", error);
 
-    /* X9: the signed manifest must say it (review D1): not verified by the pipeline, or no such category in the bytes */
+    /* X9: the service parses the signed manifest itself; when it could not read it, a package with a service or rules is refused and a package
+     * without them gets no startup task recorded */
     reset_world();
     set_extras(TRUE, TRUE, FALSE);
     make_add_package(1, L"Orm5.DeployTest");
     g_manifest_verified = FALSE;
     error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
-    ok(error == ERROR_INSTALL_INVALID_PACKAGE && !record_exists(g_afull) && !service_exists_named(X_SVC), "X9: unverified manifest: %lu\n", error);
+    ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull) && journal_count() == 0, "X9: unreadable manifest, service and rule: %lu\n", error);
+    set_extras(FALSE, TRUE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull), "X9: unreadable manifest, rule only: %lu\n", error);
+    set_extras(FALSE, FALSE, TRUE);
+    make_add_package(1, L"Orm5.DeployTest");
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && record_exists(g_afull) && !task_recorded(g_afull), "X9: unreadable manifest, startup task: %lu, recorded %d\n", error, task_recorded(g_afull));
     g_manifest_verified = TRUE;
-    strcpy(g_manifest, "<Package/>");
+    reset_world();
+    set_extras(FALSE, FALSE, TRUE);
     make_add_package(1, L"Orm5.DeployTest");
     error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
-    ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull) && journal_count() == 0, "X9: a manifest without the categories: %lu\n", error);
-    set_extras(TRUE, FALSE, FALSE);
-    strcpy(g_manifest, "<Extension Category=\"windows.service\" Executable=\"app.exe\"/>");     /* the category, not this service's name */
-    make_add_package(1, L"Orm5.DeployTest");
-    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
-    ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull), "X9: a manifest without the service's name: %lu\n", error);
+    ok(error == ERROR_SUCCESS && task_recorded(g_afull), "X9: readable manifest, startup task: %lu, recorded %d\n", error, task_recorded(g_afull));
 
-    /* X9b: the account and the capability must be in the manifest bytes too (review 3c M2): a table that says LocalService
-     * for a manifest that names localSystem, or a manifest without the capability, is refused */
-    set_extras(TRUE, FALSE, FALSE);
-    strcpy(g_manifest, "<Capabilities><Capability Name=\"packagedServices\"/></Capabilities><Extension Category=\"windows.service\" Executable=\"app.exe\"><Service Name=\"Orm5SvcT1\" StartAccount=\"localSystem\"/></Extension>");
+    /* X9b: a worker summary that differs from the signed manifest in any field is refused before the journal begins, whatever the field
+     * (B3 at the library level: the process level is AppxLyingWorker). Nothing is made. */
+    {
+        static void (*const lies[])(struct appxrec_package *) = { lie_account, lie_rule_ports, lie_rule_remote, lie_rule_direction, lie_extra_rule,
+                                                                  lie_capability, lie_extras_dropped, lie_name, lie_service_executable };
+        static const char *const names[] = { "a service account", "a rule's local ports", "a rule's remote ports", "a rule's direction and profile",
+                                             "an extra rule", "the capability set", "the extras dropped", "the identity's name",
+                                             "a service's executable" };
+        DWORD i;
+
+        for (i = 0; i < ARRAYSIZE(lies); i++)
+        {
+            reset_world();
+            set_extras(TRUE, TRUE, TRUE);
+            make_add_package(1, L"Orm5.DeployTest");
+            g_lie = lies[i];
+            error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+            g_lie = NULL;
+            ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull) && journal_count() == 0, "X9b: %s: %lu\n", names[i], error);
+        }
+    }
+
+    /* X9c: what is recorded and made comes from the manifest: the rule has the remote ports it declares */
+    reset_world();
+    set_extras(FALSE, TRUE, FALSE);
+    g_more[0].remote_min = 6000;
+    g_more[0].remote_max = 6001;
+    g_more[0].port_min = 5000;
+    g_more[0].port_max = 5001;
     make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, _countof(rn));
     error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
-    ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull), "X9b: the manifest names another account than the table: %lu\n", error);
-    set_extras(TRUE, FALSE, FALSE);
-    strcpy(g_manifest, "<Extension Category=\"windows.service\" Executable=\"app.exe\"><Service Name=\"Orm5SvcT1\" StartAccount=\"localService\"/></Extension>");
-    make_add_package(1, L"Orm5.DeployTest");
-    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
-    ok(error == ERROR_INSTALL_INVALID_PACKAGE && extras_gone(g_afull), "X9b: the manifest without the capability: %lu\n", error);
+    ok(error == ERROR_SUCCESS, "X9c: add %lu\n", error);
+    if (fw_rule_info(rn, program, _countof(program), &proto, &dir, &profiles, ports, _countof(ports)))
+        ok(!wcscmp(ports, L"5000-5001") && !wcscmp(g_fw_remote, L"6000-6001"), "X9c: local ports '%ls', remote ports '%ls'\n", ports, g_fw_remote);
+    else ok(0, "X9c: no rule %ls\n", rn);
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    ok(extras_gone(g_afull), "X9c: the rule stayed after the removal\n");
 
     /* X10: a second administrator's Add of the same package (reuse) neither fails on the service nor touches it (review D4) */
     reset_world();

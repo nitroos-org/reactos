@@ -669,6 +669,26 @@ static BOOL sink_table(void *context, const struct appxrec_package *package, con
     struct stage *s = context;
     ULONGLONG floor, free_bytes;
 
+    /* The signed manifest is parsed by the service itself and the worker's summary must be the same in every field (the tie
+     * above makes the manifest the writer gets the signed one): what runs as SYSTEM comes from the service's own summary. A
+     * manifest that could not be read leaves the package without privileged parts (appx_add_table). */
+    if (s->tie)
+    {
+        struct tie_manifest parsed;
+        DWORD status = appx_tie_table(s->tie, table) ? appx_tie_parse(s->tie, table, &parsed) : ERROR_INSTALL_INVALID_PACKAGE;
+
+        if (!status)
+        {
+            status = appx_add_manifest(s->add, &parsed.manifest, package);
+            appx_tie_manifest_free(&parsed);
+        }
+        if (status)
+        {
+            s->extended = refusal(s->caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
+            *error = ERROR_INSTALL_INVALID_PACKAGE;
+            return FALSE;
+        }
+    }
     if (!publisher_matches(s, package->publisher))
     {
         /* measured: a Publisher in the reversed order or differing in the case of a value is 0x80073CF0 (open package failed) */
@@ -684,12 +704,6 @@ static BOOL sink_table(void *context, const struct appxrec_package *package, con
         return FALSE;
     }
 #endif
-    if (s->tie && !appx_tie_table(s->tie, table))
-    {
-        s->extended = refusal(s->caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
-        *error = ERROR_INSTALL_INVALID_PACKAGE;
-        return FALSE;
-    }
     /* the files, the footprint and what must be left on the disk */
     floor = floor_for(s->staging, &free_bytes);
     if (free_bytes < floor || free_bytes - floor < table->total)
@@ -808,8 +822,10 @@ static DWORD begin_add(struct stage *s)
     input.sid = sid;
     input.digest = digest;
     /* 3c review M2: the signed manifest read by the service itself; the sinks refuse any other bytes for AppxManifest.xml, so what the
-     * library registers is the signed manifest. Without it (not readable) a package with a service or firewall rules is refused. */
-    input.manifest_verified = appx_tie_load(s->copy_handle, &s->tie);
+     * library registers is the signed manifest, and sink_table parses it and refuses a worker summary that differs from it. Without it
+     * (not readable, or over 1 MB) a package with a service, firewall rules or a service capability is refused. The copy was verified
+     * (WinVerifyTrust on the deny-write copy) before this operation began. */
+    appx_tie_load(s->copy_handle, &s->tie);
     input.caller_administrator = s->caller->administrator;      /* the library refuses a package with a service or firewall rules to anyone else (0x80073D19) */
     input.digest_length = sizeof(digest);
     input.signer_thumbprint = thumbprint;

@@ -93,6 +93,8 @@ struct appx_add
     BYTE *digest;
     WCHAR thumbprint[128], subject[1024];
     const struct appxrec_package *package;
+    struct appxrec_package derived;     /* the summary made from the signed manifest, when appx_add_manifest was called */
+    BOOL has_derived;
     WCHAR full[MAX_FULL_NAME + 1], family[MAX_FULL_NAME + 1];
     struct appx_writer *writer;
     BOOL begun;                 /* the journal entry is written */
@@ -132,6 +134,7 @@ DWORD appx_add_begin(const struct appx_env *env, const GUID *op, const struct ap
 static void free_add(struct appx_add *a)
 {
     if (a->writer) appx_writer_abort(a->writer);
+    if (a->has_derived) appxrec_free_package(&a->derived);
     HeapFree(GetProcessHeap(), 0, a->digest);
     HeapFree(GetProcessHeap(), 0, a);
 }
@@ -144,6 +147,22 @@ void appx_add_abort(struct appx_add *a)
     free_add(a);
 }
 
+/* The worker's word never decides what runs as SYSTEM: the service parsed the signed manifest itself (the pipeline tied the bytes the
+ * writer gets to the signature, and WinVerifyTrust succeeded on the service's deny-write copy before this operation began), and a
+ * worker summary that differs from it in any field is refused. */
+DWORD appx_add_manifest(struct appx_add *a, const struct appxpkg_manifest *manifest, const struct appxrec_package *package)
+{
+    if (a->has_derived || a->package) return ERROR_INVALID_PARAMETER;
+    if (appx_package_from_manifest(manifest, &a->derived)) return ERROR_INSTALL_INVALID_PACKAGE;
+    if (!appx_package_same(package, &a->derived))
+    {
+        appxrec_free_package(&a->derived);
+        return ERROR_INSTALL_INVALID_PACKAGE;
+    }
+    a->has_derived = TRUE;
+    return ERROR_SUCCESS;
+}
+
 BOOL appx_add_table(void *context, const struct appxrec_package *package, const struct appxrec_table *table, DWORD *error_code)
 {
     struct appx_add *a = context;
@@ -153,6 +172,12 @@ BOOL appx_add_table(void *context, const struct appxrec_package *package, const 
 
     *error_code = ERROR_INSTALL_FAILED;
     if (a->package) return FALSE;                       /* one table per operation */
+    if (a->has_derived)
+    {
+        /* from here on the package is the one made from the signed manifest (the compare is repeated: this is the one place that matters) */
+        if (!appx_package_same(package, &a->derived)) { *error_code = ERROR_INSTALL_INVALID_PACKAGE; return FALSE; }
+        package = &a->derived;
+    }
     /* a service, firewall rules or the service capabilities: only an elevated administrator's install, before anything is
      * written (measured S1/S3: 0x80073D19). The flag is the caller's, from the queue; nothing of the package sets it. */
     if (package->needs_elevation && !a->input.caller_administrator)
@@ -160,11 +185,17 @@ BOOL appx_add_table(void *context, const struct appxrec_package *package, const 
         *error_code = APPX_E_ELEVATION_REQUIRED;
         return FALSE;
     }
-    /* services and rules rest on the signed manifest (review D1): the pipeline must have verified its bytes */
-    if (!a->input.manifest_verified)
+    /* services, rules and the service capabilities rest on the signed manifest the service parsed itself: when it could not be read, a
+     * package that has any of them is refused (a package larger than 1 MB with a service or firewall rules is not installed) */
+    if (!a->has_derived)
     {
         DWORD k;
 
+        if (package->capability_set & (APPXPKG_CAP_LOCAL_SYSTEM_SERVICES | APPXPKG_CAP_PACKAGED_SERVICES))
+        {
+            *error_code = ERROR_INSTALL_INVALID_PACKAGE;
+            return FALSE;
+        }
         for (k = 0; k < package->extension_count; k++)
             if (package->extensions[k].kind == APPXPKG_EXTENSION_SERVICE || package->extensions[k].kind == APPXPKG_EXTENSION_FIREWALL_RULE)
             {
@@ -283,6 +314,7 @@ DWORD appx_add_finish(struct appx_add *a, DWORD reader_result)
         info.full_name = a->full;
         info.family_name = a->family;
         info.package = a->package;
+        info.manifest_derived = a->has_derived;
         info.digest = a->input.digest;
         info.digest_length = a->input.digest_length;
         info.signer_thumbprint = a->input.signer_thumbprint;
@@ -292,8 +324,7 @@ DWORD appx_add_finish(struct appx_add *a, DWORD reader_result)
         error = appx_hook(&a->env, "add-record-committed");
         if (error) return add_crashed(a, error);
         /* the machine-wide parts of the package: its services and firewall rules (an elevated caller's only) */
-        error = appx_extras_verify_manifest(&a->env, a->full, a->package);
-        if (!error) error = appx_extras_install(&a->env, a->full);
+        error = appx_extras_install(&a->env, a->full);
         if (error == ERROR_PROCESS_ABORTED) return add_crashed(a, error);
         if (error) goto fail;
         error = appx_hook(&a->env, "add-extras-installed");

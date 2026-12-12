@@ -204,6 +204,8 @@ static BOOL build_package(struct record *r, const struct appxpkg_manifest *m, co
         put32(r, e->flags);
         put32(r, e->port_min);
         put32(r, e->port_max);
+        put32(r, e->remote_min);
+        put32(r, e->remote_max);
     }
     return !r->failed;
 }
