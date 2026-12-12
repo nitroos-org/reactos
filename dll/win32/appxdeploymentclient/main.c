@@ -2452,3 +2452,25 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
     }
     return TRUE;
 }
+
+/* The export of the per-logon child (appxlogon.exe, started by userinit): 0 on success. The work runs on a thread of its own with no COM
+ * initialisation, as the operations of the client do: the shell link of the user part initialises its own single-threaded apartment, and
+ * the shell link does not take the property store in the multithreaded one, which is what a caller's thread may be in */
+static DWORD WINAPI logon_thread(void *context)
+{
+    return deploy_logon();
+}
+
+DWORD WINAPI AppxLogonSync(void)
+{
+    DWORD error = ERROR_OUTOFMEMORY;
+    HANDLE thread = CreateThread(NULL, 0, logon_thread, NULL, 0, NULL);
+
+    if (thread)
+    {
+        WaitForSingleObject(thread, INFINITE);
+        GetExitCodeThread(thread, &error);
+        CloseHandle(thread);
+    }
+    return error;
+}

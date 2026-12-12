@@ -320,3 +320,30 @@ DWORD deploy_find(DWORD kind, const WCHAR *value, APPXSVC_PACKAGE **items, DWORD
     *count = n;
     return ERROR_SUCCESS;
 }
+
+/* The per-logon function (the child that userinit starts): the machine part over RPC for this user's own SID, then the user part in this
+ * process. Both are best effort: a system without the service (or one that cannot start) leaves the user part to the next operation. */
+DWORD deploy_logon(void)
+{
+    handle_t binding;
+    DWORD error = ensure_service();
+
+    if (error) return error;
+    binding = bind_service();
+    if (!binding) return RPC_S_SERVER_UNAVAILABLE;
+    RpcTryExcept
+    {
+        error = AppxLogon(binding);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        error = RpcExceptionCode();
+    }
+    RpcEndExcept
+    RpcBindingFree(&binding);
+    /* the machine part failing (the first of several keys) does not stop the user part: whatever is pending is finished */
+    {
+        DWORD user = deploy_user_part();
+        return error ? error : user;
+    }
+}
