@@ -886,6 +886,372 @@ test_NestedAssignment(void)
 }
 
 static
+HANDLE
+CreateUIJob(DWORD UIRestrictions)
+{
+    JOBOBJECT_BASIC_UI_RESTRICTIONS Info;
+    HANDLE hJob = CreateJobWithFlags(0, 0);
+
+    Info.UIRestrictionsClass = UIRestrictions;
+    if (hJob && UIRestrictions)
+        ok(SetInformationJobObject(hJob, JobObjectBasicUIRestrictions, &Info, sizeof(Info)),
+           "setting UI limits 0x%lx failed with %lu\n", UIRestrictions, GetLastError());
+    return hJob;
+}
+
+/*
+ * Only one job of a chain sets UI limits. Measured on Windows 10 22H2, also when the test
+ * runs in a job of its own without UI limits: a process may join a job with UI limits when
+ * none of its jobs has them, and a job without them when one of its jobs has them; joining
+ * a job with UI limits when one of its jobs has them fails with ERROR_NOT_SUPPORTED.
+ */
+static
+void
+test_NestedUILimits(void)
+{
+    static const struct
+    {
+        DWORD First, Second, Third;
+        BOOL HasThird, SecondOk, ThirdOk;
+    } Rows[] =
+    {
+        { 0, JOB_OBJECT_UILIMIT_READCLIPBOARD, 0, FALSE, TRUE, FALSE },
+        { JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD, 0, FALSE, FALSE, FALSE },
+        { JOB_OBJECT_UILIMIT_HANDLES, 0, 0, FALSE, TRUE, FALSE },
+        { 0, JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_HANDLES, TRUE, TRUE, FALSE },
+        { 0, JOB_OBJECT_UILIMIT_READCLIPBOARD, 0, TRUE, TRUE, TRUE },
+        { JOB_OBJECT_UILIMIT_HANDLES, 0, JOB_OBJECT_UILIMIT_READCLIPBOARD, TRUE, TRUE, FALSE },
+    };
+    PROCESS_INFORMATION Child;
+    HANDLE hFirst, hSecond, hThird;
+    BOOL Success;
+    UINT i;
+
+    for (i = 0; i < _countof(Rows); i++)
+    {
+        hFirst = CreateUIJob(Rows[i].First);
+        hSecond = CreateUIJob(Rows[i].Second);
+        hThird = Rows[i].HasThird ? CreateUIJob(Rows[i].Third) : NULL;
+        if (!CreateSleepChild(0, &Child))
+        {
+            skip("%u: CreateProcess failed with %lu\n", i, GetLastError());
+            break;
+        }
+
+        ok(AssignProcessToJobObject(hFirst, Child.hProcess), "%u: first job failed with %lu\n", i, GetLastError());
+
+        SetLastError(0xDEADBEEF);
+        Success = AssignProcessToJobObject(hSecond, Child.hProcess);
+        ok(Success == Rows[i].SecondOk, "%u: second job %s\n", i, Success ? "took the process" : "failed");
+        if (!Rows[i].SecondOk)
+            ok(GetLastError() == ERROR_NOT_SUPPORTED, "%u: second job error %lu\n", i, GetLastError());
+        ok(!!InJob(Child.hProcess, hSecond) == Rows[i].SecondOk, "%u: membership of the second job\n", i);
+        ok(InJob(Child.hProcess, hFirst), "%u: the process left the first job\n", i);
+
+        if (Rows[i].HasThird)
+        {
+            SetLastError(0xDEADBEEF);
+            Success = AssignProcessToJobObject(hThird, Child.hProcess);
+            ok(Success == Rows[i].ThirdOk, "%u: third job %s\n", i, Success ? "took the process" : "failed");
+            if (!Rows[i].ThirdOk)
+                ok(GetLastError() == ERROR_NOT_SUPPORTED, "%u: third job error %lu\n", i, GetLastError());
+            ok(!!InJob(Child.hProcess, hThird) == Rows[i].ThirdOk, "%u: membership of the third job\n", i);
+        }
+
+        KillAndClose(&Child);
+        if (hThird) CloseHandle(hThird);
+        CloseHandle(hSecond);
+        CloseHandle(hFirst);
+    }
+}
+
+/*
+ * UI limits set after the nesting, measured on Windows 10 22H2: they may be set on a
+ * job of a chain where no other job has them, and changed or cleared on the job that
+ * has them; setting them on a job when a job above or below it has them fails with
+ * ERROR_NOT_SUPPORTED.
+ */
+static
+void
+test_NestedUILimitsLater(void)
+{
+    static const struct
+    {
+        DWORD Ui[3];
+        UINT Count, SetIndex;
+        DWORD SetUi;
+        BOOL SetOk;
+    } Rows[] =
+    {
+        { { 0, 0, 0 }, 2, 0, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, TRUE },
+        { { 0, 0, 0 }, 2, 1, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, TRUE },
+        { { 0, JOB_OBJECT_UILIMIT_HANDLES, 0 }, 2, 0, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, FALSE },
+        { { JOB_OBJECT_UILIMIT_HANDLES, 0, 0 }, 2, 1, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, FALSE },
+        { { 0, JOB_OBJECT_UILIMIT_HANDLES, 0 }, 2, 1, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, TRUE },
+        { { 0, JOB_OBJECT_UILIMIT_HANDLES, 0 }, 2, 1, 0, TRUE },
+        { { 0, 0, JOB_OBJECT_UILIMIT_HANDLES }, 3, 1, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, FALSE },
+    };
+    JOBOBJECT_BASIC_UI_RESTRICTIONS Info;
+    PROCESS_INFORMATION Child;
+    HANDLE hJob[3];
+    BOOL Success;
+    UINT i, j;
+
+    for (i = 0; i < _countof(Rows); i++)
+    {
+        if (!CreateSleepChild(0, &Child))
+        {
+            skip("%u: CreateProcess failed with %lu\n", i, GetLastError());
+            break;
+        }
+        for (j = 0; j < Rows[i].Count; j++)
+        {
+            hJob[j] = CreateUIJob(Rows[i].Ui[j]);
+            ok(AssignProcessToJobObject(hJob[j], Child.hProcess), "%u: job %u failed with %lu\n", i, j, GetLastError());
+        }
+
+        Info.UIRestrictionsClass = Rows[i].SetUi;
+        SetLastError(0xDEADBEEF);
+        Success = SetInformationJobObject(hJob[Rows[i].SetIndex], JobObjectBasicUIRestrictions, &Info, sizeof(Info));
+        ok(Success == Rows[i].SetOk, "%u: setting UI limits %s\n", i, Success ? "succeeded" : "failed");
+        if (!Rows[i].SetOk)
+            ok(GetLastError() == ERROR_NOT_SUPPORTED, "%u: error %lu\n", i, GetLastError());
+
+        ok(QueryInformationJobObject(hJob[Rows[i].SetIndex], JobObjectBasicUIRestrictions, &Info, sizeof(Info), NULL),
+           "%u: query failed with %lu\n", i, GetLastError());
+        ok(Info.UIRestrictionsClass == (Rows[i].SetOk ? Rows[i].SetUi : Rows[i].Ui[Rows[i].SetIndex]),
+           "%u: UI limits 0x%lx\n", i, Info.UIRestrictionsClass);
+
+        KillAndClose(&Child);
+        for (j = 0; j < Rows[i].Count; j++)
+            CloseHandle(hJob[j]);
+    }
+}
+
+static
+BOOL
+SetUILimits(
+    _In_ HANDLE hJob,
+    _In_ DWORD UIRestrictions)
+{
+    JOBOBJECT_BASIC_UI_RESTRICTIONS Info;
+
+    Info.UIRestrictionsClass = UIRestrictions;
+    return SetInformationJobObject(hJob, JobObjectBasicUIRestrictions, &Info, sizeof(Info));
+}
+
+/*
+ * A job whose UI limits were set and cleared again still counts as a job with UI limits
+ * of its chain, measured on Windows 10 22H2: for setting them on a job above or below it,
+ * and for nesting either way round. A job never given UI limits does not.
+ */
+static
+void
+test_NestedUILimitsCleared(void)
+{
+    PROCESS_INFORMATION Child, Second;
+    HANDLE hOuter, hInner, hLimited;
+    BOOL Success;
+    UINT Row;
+
+    for (Row = 0; Row < 3; Row++)
+    {
+        if (!CreateSleepChild(0, &Child))
+        {
+            skip("%u: CreateProcess failed with %lu\n", Row, GetLastError());
+            return;
+        }
+        hOuter = CreateUIJob(0);
+        hInner = CreateUIJob(0);
+        ok(AssignProcessToJobObject(hOuter, Child.hProcess), "%u: outer job failed with %lu\n", Row, GetLastError());
+        ok(AssignProcessToJobObject(hInner, Child.hProcess), "%u: inner job failed with %lu\n", Row, GetLastError());
+
+        /* Rows 0 and 2: set and cleared on the inner job; row 1: on the outer one */
+        ok(SetUILimits(Row == 1 ? hOuter : hInner, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS),
+           "%u: setting UI limits failed with %lu\n", Row, GetLastError());
+        ok(SetUILimits(Row == 1 ? hOuter : hInner, 0), "%u: clearing UI limits failed with %lu\n", Row, GetLastError());
+
+        if (Row < 2)
+        {
+            SetLastError(0xDEADBEEF);
+            Success = SetUILimits(Row == 1 ? hInner : hOuter, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS);
+            ok(!Success, "%u: UI limits were set on the other job\n", Row);
+            ok_err(ERROR_NOT_SUPPORTED);
+        }
+        else if (CreateSleepChild(0, &Second))
+        {
+            /* A second process of the inner job may not join a job with UI limits below it */
+            hLimited = CreateUIJob(JOB_OBJECT_UILIMIT_HANDLES);
+            ok(AssignProcessToJobObject(hInner, Second.hProcess), "inner job failed with %lu\n", GetLastError());
+            SetLastError(0xDEADBEEF);
+            Success = AssignProcessToJobObject(hLimited, Second.hProcess);
+            ok(!Success, "a job with UI limits took a process of a job whose limits were cleared\n");
+            ok_err(ERROR_NOT_SUPPORTED);
+            KillAndClose(&Second);
+            CloseHandle(hLimited);
+        }
+
+        KillAndClose(&Child);
+        CloseHandle(hInner);
+        CloseHandle(hOuter);
+    }
+
+    /* The other way round: a process of a job with UI limits joins a job whose UI limits
+       were set and cleared (refused), or one never given any (allowed); a process of a
+       plain job joins the cleared one (allowed) */
+    for (Row = 0; Row < 3; Row++)
+    {
+        if (!CreateSleepChild(0, &Child))
+        {
+            skip("%u: CreateProcess failed with %lu\n", Row, GetLastError());
+            return;
+        }
+        hOuter = CreateUIJob(Row == 1 ? 0 : JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS);
+        hInner = CreateUIJob(0);
+        if (Row != 2)
+        {
+            ok(SetUILimits(hInner, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS), "%u: setting failed with %lu\n", Row, GetLastError());
+            ok(SetUILimits(hInner, 0), "%u: clearing failed with %lu\n", Row, GetLastError());
+        }
+        ok(AssignProcessToJobObject(hOuter, Child.hProcess), "%u: first job failed with %lu\n", Row, GetLastError());
+        SetLastError(0xDEADBEEF);
+        Success = AssignProcessToJobObject(hInner, Child.hProcess);
+        ok(Success == (Row != 0), "%u: the second job %s\n", Row, Success ? "took the process" : "failed");
+        if (Row == 0)
+            ok_err(ERROR_NOT_SUPPORTED);
+
+        KillAndClose(&Child);
+        CloseHandle(hInner);
+        CloseHandle(hOuter);
+    }
+}
+
+/*
+ * A deep chain (Windows 10 22H2 nests 100 jobs and refuses the 101st with ERROR_NOT_SUPPORTED;
+ * 32 are nested here): the jobs below the top one are all looked at when UI limits are set on it.
+ */
+#define DEEP_CHAIN 32
+
+static
+void
+test_NestedUILimitsDeep(void)
+{
+    PROCESS_INFORMATION Child;
+    HANDLE hJob[DEEP_CHAIN];
+    UINT Count, i;
+    BOOL Success;
+
+    if (!CreateSleepChild(0, &Child))
+    {
+        skip("CreateProcess failed with %lu\n", GetLastError());
+        return;
+    }
+    for (Count = 0; Count < DEEP_CHAIN; Count++)
+    {
+        hJob[Count] = CreateUIJob(0);
+        if (!AssignProcessToJobObject(hJob[Count], Child.hProcess))
+        {
+            ok(0, "job %u of the chain failed with %lu\n", Count, GetLastError());
+            CloseHandle(hJob[Count]);
+            break;
+        }
+    }
+
+    if (Count == DEEP_CHAIN)
+    {
+        ok(SetUILimits(hJob[Count - 1], JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS),
+           "setting UI limits on the deepest job failed with %lu\n", GetLastError());
+        SetLastError(0xDEADBEEF);
+        Success = SetUILimits(hJob[0], JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS);
+        ok(!Success, "UI limits were set on the top job above the deepest one\n");
+        ok_err(ERROR_NOT_SUPPORTED);
+        SetLastError(0xDEADBEEF);
+        Success = SetUILimits(hJob[Count / 2], JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS);
+        ok(!Success, "UI limits were set on a job in the middle\n");
+        ok_err(ERROR_NOT_SUPPORTED);
+    }
+
+    KillAndClose(&Child);
+    for (i = 0; i < Count; i++)
+        CloseHandle(hJob[i]);
+}
+
+typedef struct _UI_RACE
+{
+    HANDLE hStart;
+    HANDLE hJob;
+    BOOL Success;
+} UI_RACE;
+
+static
+DWORD
+WINAPI
+UIRaceThread(
+    _In_ LPVOID Param)
+{
+    UI_RACE *Race = Param;
+
+    WaitForSingleObject(Race->hStart, INFINITE);
+    Race->Success = SetUILimits(Race->hJob, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS);
+    return 0;
+}
+
+/* Two threads setting UI limits at once on a job and on one two levels below it: never both */
+static
+void
+test_NestedUILimitsRace(void)
+{
+    PROCESS_INFORMATION Child;
+    UI_RACE Race[2];
+    HANDLE hJob[3], hThread[2], hStart;
+    UINT Round, i, Both = 0, Neither = 0;
+
+    if (!CreateSleepChild(0, &Child))
+    {
+        skip("CreateProcess failed with %lu\n", GetLastError());
+        return;
+    }
+    for (Round = 0; Round < 200; Round++)
+    {
+        for (i = 0; i < 3; i++)
+        {
+            hJob[i] = CreateUIJob(0);
+            AssignProcessToJobObject(hJob[i], Child.hProcess);
+        }
+        hStart = CreateEventW(NULL, TRUE, FALSE, NULL);
+        for (i = 0; i < 2; i++)
+        {
+            Race[i].hStart = hStart;
+            Race[i].hJob = hJob[i * 2];
+            Race[i].Success = FALSE;
+            hThread[i] = CreateThread(NULL, 0, UIRaceThread, &Race[i], 0, NULL);
+        }
+        SetEvent(hStart);
+        WaitForMultipleObjects(2, hThread, TRUE, INFINITE);
+        if (Race[0].Success && Race[1].Success)
+            Both++;
+        if (!Race[0].Success && !Race[1].Success)
+            Neither++;
+        for (i = 0; i < 2; i++)
+            CloseHandle(hThread[i]);
+        CloseHandle(hStart);
+
+        /* The next round needs a fresh child: it stays a member of these jobs */
+        KillAndClose(&Child);
+        for (i = 0; i < 3; i++)
+            CloseHandle(hJob[i]);
+        if (!CreateSleepChild(0, &Child))
+        {
+            skip("CreateProcess failed with %lu\n", GetLastError());
+            return;
+        }
+    }
+    ok(Both == 0, "both jobs of a chain got UI limits in %u of 200 rounds\n", Both);
+    ok(Neither == 0, "neither job got UI limits in %u of 200 rounds\n", Neither);
+    KillAndClose(&Child);
+}
+
+static
 void
 test_NestedKillOnClose(void)
 {
@@ -1222,6 +1588,11 @@ START_TEST(JobObject)
     test_SandboxPolicies();
     test_KillOnClose();
     test_NestedAssignment();
+    test_NestedUILimits();
+    test_NestedUILimitsLater();
+    test_NestedUILimitsCleared();
+    test_NestedUILimitsDeep();
+    test_NestedUILimitsRace();
     test_NestedKillOnClose();
     test_NestedBreakaway();
     test_CrossAssignStress();

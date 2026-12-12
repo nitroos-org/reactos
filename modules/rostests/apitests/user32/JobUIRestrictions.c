@@ -41,9 +41,13 @@
 #define CHILD_EXITWINDOWS   2
 #define CHILD_GRANT         3
 #define CHILD_PROBE         4
+#define CHILD_MOVED         5
 
 static HWND g_hWnd;
 static BOOL g_bEnforced = FALSE;
+
+static BOOL StartChild(_In_ DWORD Mode, _In_ DWORD Restricted, _In_ ULONG_PTR Extra, _Out_ PROCESS_INFORMATION *pi);
+static void Finish(_In_ PROCESS_INFORMATION *pi);
 
 /* ---------------------------------------------------------------- child --- */
 
@@ -235,6 +239,36 @@ RunChild(
             BOOL bBeep = FALSE;
             SystemParametersInfoW(SPI_GETBEEP, 0, &bBeep, 0);
             ExitProcess(SystemParametersInfoW(SPI_SETBEEP, bBeep, NULL, 0) ? 1 : 0);
+        }
+
+        case CHILD_MOVED:
+        {
+            /* Connected to win32k (user32 is loaded) in a job with UI limits; the parent then
+               nests the process in a job without them. Still restricted afterwards, and so is a
+               child it starts in that job, which connects to win32k only then. */
+            HANDLE hGo = OpenEventW(SYNCHRONIZE, FALSE, GO_EVENT);
+            HANDLE hDone = OpenEventW(EVENT_MODIFY_STATE, FALSE, DONE_EVENT);
+            PROCESS_INFORMATION pi;
+            BOOL bInJob = FALSE;
+
+            ok(hGo != NULL && hDone != NULL, "Events missing\n");
+            if (!hGo || !hDone)
+                break;
+            ok(IsWindow(GetDesktopWindow()), "No desktop window before the move\n");
+            SetEvent(hDone);
+            ok(WaitForSingleObject(hGo, 30000) == WAIT_OBJECT_0, "The parent did not go on\n");
+            CheckRows(Restricted, hOuter);
+
+            g_hWnd = hOuter;
+            if (StartChild(CHILD_ROWS, Restricted, 0, &pi))
+            {
+                ok(IsProcessInJob(pi.hProcess, NULL, &bInJob) && bInJob, "The grandchild is in no job\n");
+                ResumeThread(pi.hThread);
+                Finish(&pi);
+            }
+            CloseHandle(hGo);
+            CloseHandle(hDone);
+            break;
         }
 
         case CHILD_EXITWINDOWS:
@@ -461,8 +495,8 @@ Cleanup:
     if (hDone) CloseHandle(hDone);
 }
 
-/* Nested jobs: a job with UI limits does not take a process that is in a job
-   already; limits set later on the outer job of a nest apply to the inner one */
+/* Nested jobs: only one job of a chain sets UI limits; limits set later on the
+   outer job of a nest apply to the inner one */
 static
 void
 RunNested(void)
@@ -484,15 +518,34 @@ RunNested(void)
     {
         BOOL bResult;
 
+        PROCESS_INFORMATION Other;
+
         /* Unrestricted jobs nest */
         ok(AssignProcessToJobObject(hInner, pi.hProcess), "Nesting failed with %lu\n", GetLastError());
 
-        /* MSDN (AssignProcessToJobObject): a process in a job cannot join a job with UI limits */
-        SetLastError(0xdeadbeef);
-        bResult = AssignProcessToJobObject(hLimited, pi.hProcess);
-        ok(bResult == FALSE, "A job with UI limits took a process of another job\n");
-        /* Windows Server 2022: ERROR_NOT_SUPPORTED (measured with a process in a job with HANDLES limits and a second job with GLOBALATOMS) */
-        ok(GetLastError() == ERROR_NOT_SUPPORTED, "AssignProcessToJobObject error %lu\n", GetLastError());
+        /* Only one job of a chain sets UI limits: a process whose jobs set none may join a job
+           that sets them, one whose jobs set them may not (Windows Server 2022: ERROR_NOT_SUPPORTED,
+           measured with a process in a job with HANDLES limits and a second job with GLOBALATOMS;
+           Windows 10 22H2 the same, and it took a process of a job without UI limits).
+           A child that never runs, so the rows of the child above stay as they are. */
+        if (StartChild(CHILD_TWO_ROUNDS, 0, 0, &Other))
+        {
+            HANDLE hPlain = MakeJob(FALSE, 0), hSecond = MakeJob(FALSE, JOB_OBJECT_UILIMIT_HANDLES);
+
+            ok(AssignProcessToJobObject(hPlain, Other.hProcess), "Plain job failed with %lu\n", GetLastError());
+            ok(AssignProcessToJobObject(hLimited, Other.hProcess),
+               "A job with UI limits did not take a process of a job without them: %lu\n", GetLastError());
+            SetLastError(0xdeadbeef);
+            bResult = AssignProcessToJobObject(hSecond, Other.hProcess);
+            ok(bResult == FALSE, "A second job with UI limits took the process\n");
+            ok(GetLastError() == ERROR_NOT_SUPPORTED, "AssignProcessToJobObject error %lu\n", GetLastError());
+            TerminateProcess(Other.hProcess, 0);
+            WaitForSingleObject(Other.hProcess, 5000);
+            CloseHandle(Other.hProcess);
+            CloseHandle(Other.hThread);
+            if (hSecond) CloseHandle(hSecond);
+            if (hPlain) CloseHandle(hPlain);
+        }
 
         ResumeThread(pi.hThread);
         ok(WaitPumping(hDone, 30000) == WAIT_OBJECT_0, "The child did not check its rows\n");
@@ -515,6 +568,65 @@ Cleanup:
     if (hLimited) CloseHandle(hLimited);
     if (hInner) CloseHandle(hInner);
     if (hOuter) CloseHandle(hOuter);
+    if (hGo) CloseHandle(hGo);
+    if (hDone) CloseHandle(hDone);
+}
+
+/*
+ * A process under UI limits that joins a job without them (allowed, measured on Windows 10
+ * 22H2) stays under them, and so does a child it starts later in that job: here every job of
+ * the chain is enforced. Windows 10 22H2 was measured enforcing only the limits of a process's
+ * own job (an outer job's SYSTEMPARAMETERS limit did not stop SPI_SETBEEP in a limit-free inner
+ * job); this implementation stays stricter, as a sandboxed process could otherwise shed its
+ * limits by joining a job of its own.
+ */
+static
+void
+RunNestedOut(void)
+{
+    PROCESS_INFORMATION pi;
+    HANDLE hUI, hFree, hGo, hDone;
+    BOOL bInJob;
+
+    hGo = CreateEventW(NULL, TRUE, FALSE, GO_EVENT);
+    hDone = CreateEventW(NULL, TRUE, FALSE, DONE_EVENT);
+    hUI = MakeJob(FALSE, UI_ALL_BUT_EXIT);
+    hFree = MakeJob(FALSE, 0);
+    if (!hGo || !hDone || !hUI || !hFree)
+        goto Cleanup;
+
+    /* Moved after it connected to win32k */
+    PutText();
+    if (StartChild(CHILD_MOVED, UI_ALL_BUT_EXIT, 0, &pi) && Assign(hUI, &pi))
+    {
+        ResumeThread(pi.hThread);
+        ok(WaitPumping(hDone, 30000) == WAIT_OBJECT_0, "The child did not connect\n");
+        ok(AssignProcessToJobObject(hFree, pi.hProcess), "Joining the job without UI limits failed with %lu\n",
+           GetLastError());
+        bInJob = FALSE;
+        ok(IsProcessInJob(pi.hProcess, hFree, &bInJob) && bInJob, "The child is not in the job without UI limits\n");
+        PutText();
+        SetEvent(hGo);
+        Finish(&pi);
+    }
+    CloseHandle(hFree);
+
+    /* Moved before it connected */
+    ResetEvent(hGo);
+    ResetEvent(hDone);
+    hFree = MakeJob(FALSE, 0);
+    PutText();
+    if (hFree && StartChild(CHILD_ROWS, UI_ALL_BUT_EXIT, 0, &pi) && Assign(hUI, &pi))
+    {
+        ok(AssignProcessToJobObject(hFree, pi.hProcess), "Joining the job without UI limits failed with %lu\n",
+           GetLastError());
+        ResumeThread(pi.hThread);
+        Finish(&pi);
+    }
+
+Cleanup:
+    if (hFree) CloseHandle(hFree);
+    if (hUI) CloseHandle(hUI);
     if (hGo) CloseHandle(hGo);
     if (hDone) CloseHandle(hDone);
 }
@@ -603,6 +715,7 @@ START_TEST(JobUIRestrictions)
 
     RunLateAndCleared();
     RunNested();
+    RunNestedOut();
     RunGrant();
 
     /* Only once the system was seen to enforce the restrictions: without
