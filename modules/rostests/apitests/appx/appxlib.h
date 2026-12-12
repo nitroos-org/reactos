@@ -49,7 +49,10 @@ typedef enum
     OP_FIND,              /* FindPackagesByUserSecurityIdPackageFamilyName(own SID, family) */
     OP_START,             /* CreateProcess of an execution alias (environment variables expanded), left running */
     OP_FILEOPS,           /* file operations on a package folder: arg = path of app.exe; results in fe[] */
-    OP_LOGON              /* the per-logon function of the caller (appxdeploymentclient AppxLogonSync); found = the protocol orm5probe is registered for the caller */
+    OP_LOGON,             /* the per-logon function of the caller (appxdeploymentclient AppxLogonSync); found = the protocol orm5probe is registered for the caller */
+    OP_FIND_FULL,         /* FindPackageByPackageFullName(full name): found = the package object came back */
+    OP_FIND_FAMILY,       /* FindPackagesByPackageFamilyName(family): found = the list is not empty */
+    OP_FIND_NAME          /* FindPackagesByNamePublisher(name, publisher), arg = "name|publisher": found = the list is not empty */
 } DEPLOY_OP;
 
 typedef struct

@@ -871,3 +871,40 @@ START_TEST(AppxPurge)
 out:
     AppxCleanup();
 }
+
+/* ---------------------------------------------------------------------------------------------- the queries of the client */
+
+/* What a standard user may ask (W37-07a/b, measured on Windows 10): FindPackage(full name), FindPackages(family) and the all-users
+ * FindPackages(name, publisher) are access denied for it, and the client passes the denial on (E_ACCESSDENIED), not an empty result;
+ * an elevated administrator is answered. The name and publisher call itself is VERIFY ON ORACLE (the measured calls were the full name,
+ * the family and the all-users list). */
+START_TEST(AppxFind)
+{
+    PKG t1;
+    PKGSPEC s;
+    DEPLOY d;
+    WCHAR name_publisher[MAX_PATH];
+
+    if (!setup(TRUE, TRUE)) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+    expect_add("FIND setup", CALLER_ADMIN, &t1, S_OK);
+    _snwprintf(name_publisher, MAX_PATH, L"Orm5.Probe|%hs", AppxCertSubject(0));
+
+    AppxDeploy(CALLER_ADMIN, OP_FIND_FULL, t1.full, 0, 0, &d);
+    ok(d.code == S_OK && d.found, "FIND full name, elevated: 0x%08lx found %d\n", (ULONG)d.code, d.found);
+    AppxDeploy(CALLER_ADMIN, OP_FIND_FAMILY, t1.fam, 0, 0, &d);
+    ok(d.code == S_OK && d.found, "FIND family, elevated: 0x%08lx found %d\n", (ULONG)d.code, d.found);
+    AppxDeploy(CALLER_ADMIN, OP_FIND_NAME, name_publisher, 0, 0, &d);
+    ok(d.code == S_OK && d.found, "FIND name and publisher, elevated: 0x%08lx found %d\n", (ULONG)d.code, d.found);
+
+    AppxDeploy(CALLER_STD, OP_FIND_FULL, t1.full, 0, 0, &d);
+    ok(d.code == (HRESULT)E_ACCESSDENIED_ && !d.found, "FIND full name, standard user: 0x%08lx found %d (access denied expected)\n", (ULONG)d.code, d.found);
+    AppxDeploy(CALLER_STD, OP_FIND_FAMILY, t1.fam, 0, 0, &d);
+    ok(d.code == (HRESULT)E_ACCESSDENIED_ && !d.found, "FIND family, standard user: 0x%08lx found %d (access denied expected)\n", (ULONG)d.code, d.found);
+    AppxDeploy(CALLER_STD, OP_FIND_NAME, name_publisher, 0, 0, &d);
+    ok(d.code == (HRESULT)E_ACCESSDENIED_ && !d.found, "FIND name and publisher, standard user: 0x%08lx found %d (access denied expected)\n", (ULONG)d.code, d.found);
+    purge(&t1);
+out:
+    AppxCleanup();
+}

@@ -552,6 +552,53 @@ static void local_op(DEPLOY_OP op, const WCHAR *arg, DWORD opts, DWORD cancelMs,
         d->done = TRUE;
         return;
     }
+    case OP_FIND_FULL:
+    {
+        PVOID hfull = hs(arg);
+        IObj *package = NULL;
+
+        hr = M(pm, 17, FN_STR_OUT)(pm, hfull, &package);
+        pWindowsDeleteString(hfull);
+        d->callHr = d->code = hr;
+        d->found = SUCCEEDED(hr) && package != NULL;
+        if (package) M(package, 2, FN_REL)(package);
+        d->done = TRUE;
+        return;
+    }
+    case OP_FIND_FAMILY:
+    case OP_FIND_NAME:
+    {
+        WCHAR first[MAX_PATH], *bar;
+        PVOID h1, h2 = NULL;
+        IObj *list = NULL, *it = NULL;
+        BOOLEAN has = FALSE;
+
+        lstrcpynW(first, arg, MAX_PATH);
+        bar = wcschr(first, L'|');
+        if (bar) *bar = 0;
+        h1 = hs(first);
+        if (op == OP_FIND_FAMILY) hr = M(pm, 19, FN_STR_OUT)(pm, h1, &list);
+        else
+        {
+            h2 = hs(bar ? bar + 1 : L"");
+            hr = M(pm, 13, FN_FIND_SID_FAMILY)(pm, h1, h2, &list);
+            pWindowsDeleteString(h2);
+        }
+        pWindowsDeleteString(h1);
+        d->callHr = d->code = hr;
+        if (SUCCEEDED(hr) && list)
+        {
+            if (SUCCEEDED(M(list, 6, FN_RESULTS)(list, &it)) && it)
+            {
+                M(it, 7, FN_BOOLEAN)(it, &has);
+                M(it, 2, FN_REL)(it);
+            }
+            M(list, 2, FN_REL)(list);
+        }
+        d->found = has;
+        d->done = TRUE;
+        return;
+    }
     default:
         break;
     }

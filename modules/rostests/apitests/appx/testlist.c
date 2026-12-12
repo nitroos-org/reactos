@@ -17,6 +17,7 @@ extern void func_AppxNames(void);
 extern void func_AppxHold(void);
 extern void func_AppxWorker(void);
 extern void func_AppxPurge(void);
+extern void func_AppxFind(void);
 
 const struct test winetest_testlist[] =
 {
@@ -29,5 +30,6 @@ const struct test winetest_testlist[] =
     { "AppxHold", func_AppxHold },
     { "AppxWorker", func_AppxWorker },
     { "AppxPurge", func_AppxPurge },
+    { "AppxFind", func_AppxFind },
     { 0, 0 }
 };
