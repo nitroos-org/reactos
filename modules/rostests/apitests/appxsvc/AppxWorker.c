@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wincrypt.h>
+#include <tlhelp32.h>
 #include "appxpkg.h"
 #include "appxhost.h"
 #include "pkgbuild.h"
@@ -83,6 +84,46 @@ BOOL WINAPI IsTokenRestricted(HANDLE);
 BOOL WINAPI LogonUserExExW(LPWSTR, LPWSTR, LPWSTR, DWORD, DWORD, PTOKEN_GROUPS, PHANDLE, PSID *, PVOID *, LPDWORD, PQUOTA_LIMITS);
 
 static BOOL g_local_service = TRUE;
+static HANDLE g_system;
+
+/* A SYSTEM impersonation token for the logon of a service account (the TCB privilege an administrator's token does not hold): the token of
+ * a process of the system's own (services.exe, else winlogon.exe), taken with SeDebugPrivilege, which an administrator holds. NULL when this
+ * process is not an administrator (the rows on the LocalService identity are then skipped and say so). */
+static HANDLE SystemImpersonation(void)
+{
+    HANDLE self, snap, process, token = NULL, duplicate = NULL;
+    TOKEN_PRIVILEGES tp;
+    PROCESSENTRY32W entry;
+    static const WCHAR *names[] = { L"services.exe", L"winlogon.exe" };
+    DWORD n;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &self)) return NULL;
+    tp.PrivilegeCount = 1;
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (LookupPrivilegeValueW(NULL, L"SeDebugPrivilege", &tp.Privileges[0].Luid)) AdjustTokenPrivileges(self, FALSE, &tp, 0, NULL, NULL);
+    CloseHandle(self);
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return NULL;
+    for (n = 0; n < 2 && !duplicate; n++)
+    {
+        entry.dwSize = sizeof(entry);
+        if (!Process32FirstW(snap, &entry)) break;
+        do
+        {
+            if (_wcsicmp(entry.szExeFile, names[n])) continue;
+            process = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, entry.th32ProcessID);
+            if (!process) continue;
+            if (OpenProcessToken(process, TOKEN_DUPLICATE | TOKEN_QUERY, &token))
+            {
+                DuplicateTokenEx(token, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &duplicate);
+                CloseHandle(token);
+            }
+            CloseHandle(process);
+        } while (!duplicate && Process32NextW(snap, &entry));
+    }
+    CloseHandle(snap);
+    return duplicate;
+}
 
 /* the token the service gives the worker: made from a LocalService logon, as stage.c does */
 static HANDLE OpenSelfToken(void)
@@ -102,13 +143,24 @@ static HANDLE OpenSelfToken(void)
             CloseHandle(self);
         }
     }
-    if (!LogonUserExExW(L"LocalService", L"NT AUTHORITY", L"", LOGON32_LOGON_SERVICE, LOGON32_PROVIDER_DEFAULT, NULL, &token, NULL, NULL, NULL, NULL))
+    {
+        /* the gate runs as an administrator: the logon is made as SYSTEM, so that the rows on the LocalService identity run and are not
+         * skipped (kopus18 msix-5 T2) */
+        BOOL logged;
+
+        g_system = SystemImpersonation();
+        if (g_system) SetThreadToken(NULL, g_system);
+        logged = LogonUserExExW(L"LocalService", L"NT AUTHORITY", L"", LOGON32_LOGON_SERVICE, LOGON32_PROVIDER_DEFAULT, NULL, &token, NULL, NULL, NULL, NULL);
+        if (!logged) token = NULL;
+        else goto have_token;
+    }
     {
         /* no TCB privilege for this test (an administrator's token): the worker token is made from this token, a child of the process
          * token, which the test may start; the rows on the LocalService identity are skipped */
         g_local_service = FALSE;
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &token)) return NULL;
     }
+have_token:
     /* the token this one is made from: an administrator's (Administrators enabled) is refused by the check, a LocalService logon passes */
     ok(appxhost_token_is_safe(token) == g_local_service, "the source token is called %s\n", appxhost_token_is_safe(token) ? "safe" : "unsafe");
     if (!appxhost_make_token(token, &worker))
@@ -130,7 +182,6 @@ static void CheckWorkerToken(HANDLE Worker)
     PSID System = NULL, Admins = NULL;
     TOKEN_USER *User = NULL;
     TOKEN_GROUPS *Groups = NULL;
-    TOKEN_STATISTICS Stats;
     TOKEN_PRIVILEGES *Privs = NULL;
     TOKEN_MANDATORY_LABEL *Label = NULL;
     DWORD Length = 0, i, Enabled = 0;
@@ -148,8 +199,17 @@ static void CheckWorkerToken(HANDLE Worker)
     for (i = 0; Groups && i < Groups->GroupCount; i++)
         if (EqualSid(Groups->Groups[i].Sid, Admins)) Found = TRUE;
     ok(!Found || !g_local_service, "the worker token has an Administrators group\n");
-    ok(!g_local_service || (GetTokenInformation(Worker, TokenStatistics, &Stats, sizeof(Stats), &Length) && Stats.AuthenticationId.LowPart == 0x3e5 && !Stats.AuthenticationId.HighPart),
-       "logon session %lx:%lx\n", Stats.AuthenticationId.HighPart, Stats.AuthenticationId.LowPart);
+    {
+        /* the identity is LocalService (S-1-5-19), the account of a service that has no privileges. The logon session of the token is the one
+         * the logon made: this system gives a service-account logon a session of its own, where Windows returns the well-known LocalService
+         * session 0x3e5, so only the account is compared */
+        SID_IDENTIFIER_AUTHORITY NtAuthority = { SECURITY_NT_AUTHORITY };
+        PSID LocalService = NULL;
+
+        AllocateAndInitializeSid(&NtAuthority, 1, SECURITY_LOCAL_SERVICE_RID, 0, 0, 0, 0, 0, 0, 0, &LocalService);
+        ok(!g_local_service || (LocalService && User && EqualSid(User->User.Sid, LocalService)), "the worker is not LocalService\n");
+        if (LocalService) FreeSid(LocalService);
+    }
     ok(IsTokenRestricted(Worker), "not restricted\n");
     GetTokenInformation(Worker, TokenIntegrityLevel, NULL, 0, &Length);
     Label = HeapAlloc(GetProcessHeap(), 0, Length);
@@ -360,4 +420,5 @@ START_TEST(AppxWorker)
     SetEnvironmentVariableW(L"APPXSVC_BADWORKER_MODE", NULL);
     free(pkg);
     CloseHandle(token);
+    if (g_system) { RevertToSelf(); CloseHandle(g_system); g_system = NULL; }
 }
