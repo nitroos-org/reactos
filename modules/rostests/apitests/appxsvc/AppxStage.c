@@ -2442,6 +2442,8 @@ static BOOL ServiceMissing(PCWSTR Name)
 
 /* the ports of the first rule of ours OurRules found */
 static WCHAR g_rule_local[40], g_rule_remote[40];
+static const WCHAR *g_set_remote;        /* when set, OurRules gives the first rule of ours these remote ports */
+static BOOL g_no_remote;                 /* make_lie_package: the rule declares no remote ports */
 
 /* how many firewall rules of ours (NitroAppx ...) exist; -1: the firewall could not be read */
 static LONG OurRules(void)
@@ -2481,6 +2483,13 @@ static LONG OurRules(void)
 
                     if (++Count == 1)
                     {
+                        if (g_set_remote)
+                        {
+                            BSTR Put = SysAllocString(g_set_remote);
+
+                            INetFwRule_put_RemotePorts(Rule, Put);
+                            SysFreeString(Put);
+                        }
                         if (SUCCEEDED(INetFwRule_get_LocalPorts(Rule, &Local)) && Local) { wcsncpy(g_rule_local, Local, 39); g_rule_local[39] = 0; }
                         if (SUCCEEDED(INetFwRule_get_RemotePorts(Rule, &Remote)) && Remote) { wcsncpy(g_rule_remote, Remote, 39); g_rule_remote[39] = 0; }
                     }
@@ -2547,6 +2556,7 @@ static BOOL make_lie_package(const char *Mode, const struct signer *Signer, WCHA
            "<desktop2:Rule Direction=\"in\" IPProtocol=\"TCP\" Profile=\"private\" LocalPortMin=\"5000\" LocalPortMax=\"5001\" RemotePortMin=\"6000\" RemotePortMax=\"6001\"/>"
            "</desktop2:FirewallRules></desktop2:Extension></Extensions>");
     ReplaceOnce(Manifest, "</Application></Applications>", Ext);
+    if (g_no_remote) ReplaceOnce(Manifest, " RemotePortMin=\"6000\" RemotePortMax=\"6001\"", "");
     g_base_manifest = Manifest;
     g_lie_mode = Mode;
     Ok = make_package(L"lie.msix", "CN=Appx stage test signer", NULL, NULL, 0, Signer, Path);
@@ -2640,5 +2650,191 @@ START_TEST(AppxLyingWorker)
     }
     RestoreWorker();
     ok(GetFileAttributesW(g_worker_kept) == INVALID_FILE_ATTRIBUTES, "the original worker was not put back\n");
+    free_signer(&Good);
+}
+
+/* ---- AppxUpgrade: a package staged by an earlier build (a record in the older format) is added again by the present service ----
+ *
+ * Named only, elevated administrator, throwaway VMs. The record of a package that was staged by an earlier service has no remote ports on the
+ * line of its firewall rule, and its rule has none either. This test stages the package with the present service, then makes the record and
+ * the rule look like that (the record's line is cut back to the older format by hand; the rule's remote ports are put back to "*"), and adds
+ * the package again: for a standard user and for an administrator. */
+
+static BOOL PlantOldRecord(PCWSTR Full)
+{
+    WCHAR Path[700], Buf[1400], *Bar = NULL, *R;
+    DWORD Type, Size = sizeof(Buf) - 4, i;
+    HKEY Key;
+    BOOL Done = FALSE;
+
+    _snwprintf(Path, _countof(Path), L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages\\%ls", Full);
+    Path[_countof(Path) - 1] = 0;
+    DWORD Err = RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &Key);
+
+    if (Err) return FALSE;
+    memset(Buf, 0, sizeof(Buf));
+    Err = RegQueryValueExW(Key, L"FirewallRules", NULL, &Type, (BYTE *)Buf, &Size);
+    if (!Err && Type == REG_MULTI_SZ)
+    {
+        R = Buf;
+        for (i = 0; i < 4 && R; i++) { Bar = wcschr(R, L'|'); R = Bar ? Bar + 1 : NULL; }
+        if (R)
+        {
+            WCHAR *B1 = wcschr(R, L'|'), *B2 = B1 ? wcschr(B1 + 1, L'|') : NULL;
+
+            if (B2)
+            {
+                memmove(R, B2 + 1, (wcslen(B2 + 1) + 1) * sizeof(WCHAR));
+                Size = (DWORD)((wcslen(Buf) + 2) * sizeof(WCHAR));
+                Buf[wcslen(Buf) + 1] = 0;
+                Done = !RegSetValueExW(Key, L"FirewallRules", 0, REG_MULTI_SZ, (const BYTE *)Buf, Size);
+            }
+        }
+    }
+    RegCloseKey(Key);
+    return Done;
+}
+
+/* the package's record is written by the service alone (an administrator cannot open it for writing): the older format is planted by a SYSTEM
+ * task that runs this program with "plant" */
+static BOOL PlantAsSystem(PCWSTR Full)
+{
+    WCHAR Exe[MAX_PATH], Result[MAX_PATH], Command[MAX_PATH * 3];
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Info;
+    HANDLE File;
+    DWORD Tries, Read = 0;
+    char Text[8] = "";
+    BOOL Done = FALSE;
+
+    GetModuleFileNameW(NULL, Exe, MAX_PATH);
+    _snwprintf(Result, _countof(Result), L"%ls\\plant.txt", g_dir);
+    DeleteFileW(Result);
+    if (wcschr(Exe, L' ') || wcschr(Result, L' ')) return FALSE;
+    _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroUpgrade /tr \"%ls AppxUpgrade plant %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f", Exe, Full, Result);
+    Startup.dwFlags = STARTF_USESHOWWINDOW;
+    Startup.wShowWindow = SW_HIDE;
+    if (CreateProcessW(NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info))
+    {
+        WaitForSingleObject(Info.hProcess, 30000);
+        CloseHandle(Info.hThread); CloseHandle(Info.hProcess);
+    }
+    wcscpy(Command, L"schtasks.exe /run /tn NitroUpgrade");
+    if (CreateProcessW(NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info))
+    {
+        WaitForSingleObject(Info.hProcess, 30000);
+        CloseHandle(Info.hThread); CloseHandle(Info.hProcess);
+    }
+    for (Tries = 0; Tries < 120 && !Done; Tries++)
+    {
+        File = CreateFileW(Result, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            Done = ReadFile(File, Text, sizeof(Text) - 1, &Read, NULL) && Read;
+            CloseHandle(File);
+        }
+        if (!Done) Sleep(500);
+    }
+    wcscpy(Command, L"schtasks.exe /delete /tn NitroUpgrade /f");
+    if (CreateProcessW(NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info))
+    {
+        WaitForSingleObject(Info.hProcess, 30000);
+        CloseHandle(Info.hThread); CloseHandle(Info.hProcess);
+    }
+    return Done && Text[0] == '1';
+}
+
+static void UpgradeCase(const char *What, BOOL Declared, const struct signer *Good, HANDLE StdToken, PWSTR Path)
+{
+    struct result R, Gone;
+    WCHAR Full[MAX_PATH];
+
+    CleanLie();
+    g_no_remote = !Declared;
+    ok(make_lie_package(NULL, Good, Path), "%s: package\n", What);
+    g_no_remote = FALSE;
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "%s: first add: begin %lx state %lu error %lu extended %lx\n", What, R.begin, R.state, R.error, R.extended);
+    if (!FirstRootEntry(Full, MAX_PATH)) { ok(0, "%s: no package\n", What); return; }
+    ok(OurRules() == 1, "%s: %ld rules\n", What, OurRules());
+    ok(!Declared || !wcscmp(g_rule_remote, L"6000-6001"), "%s: the rule's remote ports '%ls'\n", What, g_rule_remote);
+    /* an earlier service made the rule without remote ports and the record without them on the line */
+    ok(PlantAsSystem(Full), "%s: the old-format record was not planted\n", What);
+    g_set_remote = L"*";
+    OurRules();
+    g_set_remote = NULL;
+    OurRules();
+    ok(!wcscmp(g_rule_remote, L"*"), "%s: the rule's remote ports '%ls' after planting\n", What, g_rule_remote);
+    ok(ServiceMissing(LIE_SVC_A) == FALSE, "%s: the service is gone\n", What);
+
+    if (StdToken)
+    {
+        /* a package that has a service or a rule is added by an administrator only, staged before or not (the record is never changed by a
+         * standard user): refused with the measured code, and the machine and the record are as they were */
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        ok(R.begin == 0 && R.state == APPXSVC_STATE_ERROR && R.extended == HR_GENERIC, "%s: standard user re-add: begin %lx state %lu error %lu extended %lx (expected refused 0x80073D19)\n", What, R.begin, R.state, R.error, R.extended);
+        ok(OurRules() == 1 && !wcscmp(g_rule_remote, L"*") && !ServiceMissing(LIE_SVC_A), "%s: the refused re-add changed the machine: %ld rules, remote '%ls'\n", What, OurRules(), g_rule_remote);
+    }
+    else skip("no standard user\n");
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "%s: administrator re-add: begin %lx state %lu error %lu extended %lx\n", What, R.begin, R.state, R.error, R.extended);
+    ok(OurRules() == 1 && !ServiceMissing(LIE_SVC_A), "%s: after the administrator's re-add: %ld rules\n", What, OurRules());
+    if (Declared) ok(!wcscmp(g_rule_remote, L"6000-6001"), "%s: the rule's remote ports '%ls', declared 6000-6001\n", What, g_rule_remote);
+    Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &Gone);
+    ok(Gone.begin == 0 && Gone.state == APPXSVC_STATE_COMPLETED, "%s: remove: %lx %lu\n", What, Gone.begin, Gone.state);
+    ok(OurRules() == 0 && StoredPackages() == 0 && ServiceMissing(LIE_SVC_A), "%s: something stayed after the removal\n", What);
+    CleanLie();
+}
+
+START_TEST(AppxUpgrade)
+{
+    HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
+    SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), Service = NULL;
+    struct signer Good;
+    WCHAR Path[MAX_PATH], Std[32] = L"";
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, FALSE };
+    char **argv;
+    int argc = winetest_get_mainargs(&argv);
+    HANDLE StdToken;
+    DWORD i;
+
+    if (argc >= 5 && !_stricmp(argv[1], "AppxUpgrade") && !strcmp(argv[2], "plant"))
+    {
+        WCHAR Full[MAX_PATH], Result[MAX_PATH];
+        HANDLE File;
+        DWORD Written;
+        BOOL Done;
+
+        MultiByteToWideChar(CP_ACP, 0, argv[3], -1, Full, MAX_PATH);
+        MultiByteToWideChar(CP_ACP, 0, argv[4], -1, Result, MAX_PATH);
+        Done = PlantOldRecord(Full);
+        File = CreateFileW(Result, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        if (File != INVALID_HANDLE_VALUE) { WriteFile(File, Done ? "1" : "0", 1, &Written, NULL); CloseHandle(File); }
+        return;
+    }
+    if (argc < 2 || _stricmp(argv[1], "AppxUpgrade"))
+    {
+        skip("AppxUpgrade changes the machine's records: it runs only when it is named on the command line\n");
+        return;
+    }
+    pSignerSign = Mssign ? (PFN_SignerSign)GetProcAddress(Mssign, "SignerSign") : NULL;
+    if (!pSignerSign || !Manager) { skip("no mssign32 or no service manager\n"); return; }
+    if (!IsElevatedAdministrator()) { skip("an elevated administrator is needed\n"); return; }
+    Service = OpenServiceW(Manager, L"AppXSvc", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP);
+    ok(Service != NULL, "OpenService: %lu\n", GetLastError());
+    if (!Service) return;
+    for (i = 0; i < sizeof(big); i++) big[i] = (BYTE)(i * 7 + (i >> 8));
+    GetTempPathW(MAX_PATH, g_dir);
+    _snwprintf(g_dir + wcslen(g_dir), 64, L"appxup-%lx", GetTickCount());
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;WD)", SDDL_REVISION_1, &Sa.lpSecurityDescriptor, NULL);
+    ok(CreateDirectoryW(g_dir, &Sa), "CreateDirectory(%ls): %lu\n", g_dir, GetLastError());
+    LocalFree(Sa.lpSecurityDescriptor);
+    if (!make_signer(&Good, L"CN=Appx stage test signer", FALSE, TRUE)) { ok(0, "no certificate: %lu\n", GetLastError()); return; }
+    ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
+    CleanLie();
+    ok(RootCount() == 0 && StoredPackages() == 0, "the root or the store is not empty before the rows\n");
+    StdToken = LogonStandardUser(Std, _countof(Std));
+    UpgradeCase("rule with declared remote ports", TRUE, &Good, StdToken, Path);
+    UpgradeCase("rule without remote ports", FALSE, &Good, StdToken, Path);
     free_signer(&Good);
 }
