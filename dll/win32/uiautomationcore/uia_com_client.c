@@ -440,6 +440,16 @@ static HRESULT create_uia_property_condition_iface(IUIAutomationCondition **out_
             return E_INVALIDARG;
         break;
 
+    case UIAutomationType_Int:
+        if (V_VT(&val) != VT_I4)
+            return E_INVALIDARG;
+        break;
+
+    case UIAutomationType_String:
+        if (V_VT(&val) != VT_BSTR)
+            return E_INVALIDARG;
+        break;
+
     default:
         FIXME("Property condition evaluation for property type %#x unimplemented\n", prop_info->type);
         return E_NOTIMPL;
@@ -2271,8 +2281,23 @@ static HRESULT WINAPI uia_element_get_CurrentIsPassword(IUIAutomationElement9 *i
 
 static HRESULT WINAPI uia_element_get_CurrentNativeWindowHandle(IUIAutomationElement9 *iface, UIA_HWND *ret_val)
 {
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
+    struct uia_element *element = impl_from_IUIAutomationElement9(iface);
+    HRESULT hr;
+    VARIANT v;
+
+    TRACE("%p, %p\n", iface, ret_val);
+
+    if (!ret_val)
+        return E_POINTER;
+
+    *ret_val = NULL;
+    VariantInit(&v);
+    hr = UiaGetPropertyValue(element->node, UIA_NativeWindowHandlePropertyId, &v);
+    if (SUCCEEDED(hr) && V_VT(&v) == VT_I4)
+        *ret_val = (UIA_HWND)(ULONG_PTR)(ULONG)V_I4(&v);
+    VariantClear(&v);
+
+    return hr;
 }
 
 static HRESULT WINAPI uia_element_get_CurrentItemType(IUIAutomationElement9 *iface, BSTR *ret_val)
@@ -3494,10 +3519,56 @@ static HRESULT WINAPI uia_iface_ElementFromHandle(IUIAutomation6 *iface, UIA_HWN
     return create_uia_element(out_elem, uia_iface->is_cui8, node);
 }
 
+static HRESULT uia_element_from_point(IUIAutomation6 *iface, POINT pt, IUIAutomationCacheRequest *cache_req,
+        BOOL use_default_cache_req, IUIAutomationElement **out_elem)
+{
+    struct uia_iface *uia_iface = impl_from_IUIAutomation6(iface);
+    struct UiaCacheRequest *cache_req_struct;
+    BSTR tree_struct = NULL;
+    SAFEARRAY *sa = NULL;
+    HRESULT hr;
+
+    if (!out_elem)
+        return E_POINTER;
+
+    *out_elem = NULL;
+    if (use_default_cache_req)
+    {
+        hr = create_uia_cache_request_iface(&cache_req);
+        if (FAILED(hr))
+            return hr;
+    }
+
+    hr = get_uia_cache_request_struct_from_iface(cache_req, &cache_req_struct);
+    if (FAILED(hr))
+        goto exit;
+
+    hr = UiaNodeFromPoint(pt.x, pt.y, cache_req_struct, &sa, &tree_struct);
+    if (SUCCEEDED(hr))
+    {
+        if (!sa)
+        {
+            SysFreeString(tree_struct);
+            hr = UIA_E_ELEMENTNOTAVAILABLE;
+            goto exit;
+        }
+
+        hr = create_uia_element_from_cache_req(out_elem, uia_iface->is_cui8, cache_req_struct, 0, sa, tree_struct);
+        SafeArrayDestroy(sa);
+    }
+
+exit:
+    if (use_default_cache_req)
+        IUIAutomationCacheRequest_Release(cache_req);
+
+    return hr;
+}
+
 static HRESULT WINAPI uia_iface_ElementFromPoint(IUIAutomation6 *iface, POINT pt, IUIAutomationElement **out_elem)
 {
-    FIXME("%p, %s, %p: stub\n", iface, wine_dbgstr_point(&pt), out_elem);
-    return E_NOTIMPL;
+    TRACE("%p, %s, %p\n", iface, wine_dbgstr_point(&pt), out_elem);
+
+    return uia_element_from_point(iface, pt, NULL, TRUE, out_elem);
 }
 
 static HRESULT uia_get_focused_element(IUIAutomation6 *iface, IUIAutomationCacheRequest *cache_req,
@@ -3574,8 +3645,9 @@ static HRESULT WINAPI uia_iface_ElementFromHandleBuildCache(IUIAutomation6 *ifac
 static HRESULT WINAPI uia_iface_ElementFromPointBuildCache(IUIAutomation6 *iface, POINT pt,
         IUIAutomationCacheRequest *cache_req, IUIAutomationElement **out_elem)
 {
-    FIXME("%p, %s, %p, %p: stub\n", iface, wine_dbgstr_point(&pt), cache_req, out_elem);
-    return E_NOTIMPL;
+    TRACE("%p, %s, %p, %p\n", iface, wine_dbgstr_point(&pt), cache_req, out_elem);
+
+    return uia_element_from_point(iface, pt, cache_req, FALSE, out_elem);
 }
 
 static HRESULT WINAPI uia_iface_GetFocusedElementBuildCache(IUIAutomation6 *iface,
@@ -3594,10 +3666,32 @@ static HRESULT WINAPI uia_iface_CreateTreeWalker(IUIAutomation6 *iface, IUIAutom
     return create_uia_tree_walker(out_walker, cond);
 }
 
+static HRESULT uia_view_walker(IUIAutomation6 *iface, BOOL control_view, IUIAutomationTreeWalker **out_walker)
+{
+    IUIAutomationCondition *cond;
+    HRESULT hr;
+
+    if (!out_walker)
+        return E_POINTER;
+
+    *out_walker = NULL;
+    if (control_view)
+        hr = create_control_view_condition_iface(&cond);
+    else
+        hr = create_uia_bool_condition_iface(&cond, ConditionType_True);
+    if (FAILED(hr))
+        return hr;
+
+    hr = create_uia_tree_walker(out_walker, cond);
+    IUIAutomationCondition_Release(cond);
+    return hr;
+}
+
 static HRESULT WINAPI uia_iface_get_ControlViewWalker(IUIAutomation6 *iface, IUIAutomationTreeWalker **out_walker)
 {
-    FIXME("%p, %p: stub\n", iface, out_walker);
-    return E_NOTIMPL;
+    TRACE("%p, %p\n", iface, out_walker);
+
+    return uia_view_walker(iface, TRUE, out_walker);
 }
 
 static HRESULT WINAPI uia_iface_get_ContentViewWalker(IUIAutomation6 *iface, IUIAutomationTreeWalker **out_walker)
@@ -3608,8 +3702,9 @@ static HRESULT WINAPI uia_iface_get_ContentViewWalker(IUIAutomation6 *iface, IUI
 
 static HRESULT WINAPI uia_iface_get_RawViewWalker(IUIAutomation6 *iface, IUIAutomationTreeWalker **out_walker)
 {
-    FIXME("%p, %p: stub\n", iface, out_walker);
-    return E_NOTIMPL;
+    TRACE("%p, %p\n", iface, out_walker);
+
+    return uia_view_walker(iface, FALSE, out_walker);
 }
 
 static HRESULT WINAPI uia_iface_get_RawViewCondition(IUIAutomation6 *iface, IUIAutomationCondition **out_condition)
@@ -3677,8 +3772,9 @@ static HRESULT WINAPI uia_iface_CreatePropertyCondition(IUIAutomation6 *iface, P
 static HRESULT WINAPI uia_iface_CreatePropertyConditionEx(IUIAutomation6 *iface, PROPERTYID prop_id, VARIANT val,
         enum PropertyConditionFlags flags, IUIAutomationCondition **out_condition)
 {
-    FIXME("%p, %d, %s, %#x, %p: stub\n", iface, prop_id, debugstr_variant(&val), flags, out_condition);
-    return E_NOTIMPL;
+    TRACE("%p, %d, %s, %#x, %p\n", iface, prop_id, debugstr_variant(&val), flags, out_condition);
+
+    return create_uia_property_condition_iface(out_condition, prop_id, val, flags);
 }
 
 static HRESULT WINAPI uia_iface_CreateAndCondition(IUIAutomation6 *iface, IUIAutomationCondition *cond1,

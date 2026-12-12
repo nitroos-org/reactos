@@ -1066,8 +1066,34 @@ static HRESULT conditional_navigate_uia_node(struct uia_node *node, int nav_dir,
     case NavigateDirection_LastChild:
         if (cond->ConditionType != ConditionType_True)
         {
-            FIXME("ConditionType %d based navigation for dir %d is not implemented.\n", cond->ConditionType, nav_dir);
-            return E_NOTIMPL;
+            /* Walk the siblings in the requested direction until one satisfies the condition. */
+            const int step = (nav_dir == NavigateDirection_PreviousSibling || nav_dir == NavigateDirection_LastChild) ?
+                    NavigateDirection_PreviousSibling : NavigateDirection_NextSibling;
+            HUIANODE cur = NULL, next;
+
+            hr = navigate_uia_node(node, nav_dir, &cur);
+            while (SUCCEEDED(hr) && cur)
+            {
+                hr = uia_condition_check(cur, cond);
+                if (FAILED(hr))
+                    break;
+
+                if (uia_condition_matched(hr))
+                {
+                    *out_node = cur;
+                    cur = NULL;
+                    hr = S_OK;
+                    break;
+                }
+
+                next = NULL;
+                hr = navigate_uia_node(unsafe_impl_from_IWineUiaNode((IWineUiaNode *)cur), step, &next);
+                UiaNodeRelease(cur);
+                cur = next;
+            }
+            if (FAILED(hr) && cur)
+                UiaNodeRelease(cur);
+            break;
         }
 
         hr = navigate_uia_node(node, nav_dir, out_node);
@@ -2892,6 +2918,52 @@ exit:
 }
 
 /***********************************************************************
+ *          UiaNodeFromPoint (uiautomationcore.@)
+ */
+HRESULT WINAPI UiaNodeFromPoint(double x, double y, struct UiaCacheRequest *cache_req, SAFEARRAY **out_req,
+        BSTR *tree_struct)
+{
+    HUIANODE node;
+    HWND hwnd, child;
+    POINT pt;
+    HRESULT hr;
+
+    TRACE("(%f, %f, %p, %p, %p)\n", x, y, cache_req, out_req, tree_struct);
+
+    if (!cache_req || !out_req || !tree_struct)
+        return E_INVALIDARG;
+
+    *out_req = NULL;
+    *tree_struct = NULL;
+
+    pt.x = (LONG)x;
+    pt.y = (LONG)y;
+    if (!(hwnd = WindowFromPoint(pt)))
+        hwnd = GetDesktopWindow();
+
+    /* WindowFromPoint can stop at a parent; descend to the deepest visible child. */
+    while (1)
+    {
+        POINT cpt = pt;
+
+        ScreenToClient(hwnd, &cpt);
+        child = ChildWindowFromPointEx(hwnd, cpt, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
+        if (!child || child == hwnd)
+            break;
+        hwnd = child;
+    }
+
+    hr = UiaNodeFromHandle(hwnd, &node);
+    if (FAILED(hr))
+        return hr;
+
+    hr = UiaGetUpdatedCache(node, cache_req, NormalizeState_View, NULL, out_req, tree_struct);
+    UiaNodeRelease(node);
+
+    return hr;
+}
+
+/***********************************************************************
  *          UiaNodeRelease (uiautomationcore.@)
  */
 BOOL WINAPI UiaNodeRelease(HUIANODE huianode)
@@ -3341,6 +3413,8 @@ static HRESULT uia_property_condition_check(HUIANODE node, struct UiaPropertyCon
     {
     case UIAutomationType_Bool:
     case UIAutomationType_IntArray:
+    case UIAutomationType_Int:
+    case UIAutomationType_String:
         break;
 
     default:
@@ -3356,6 +3430,19 @@ static HRESULT uia_property_condition_check(HUIANODE node, struct UiaPropertyCon
     {
         switch (prop_info->type)
         {
+        case UIAutomationType_Int:
+            hr = (V_I4(&v) == V_I4(&prop_cond->Value)) ? S_OK : S_FALSE;
+            break;
+
+        case UIAutomationType_String:
+        {
+            const WCHAR *a = V_BSTR(&v) ? V_BSTR(&v) : L"", *b = V_BSTR(&prop_cond->Value) ? V_BSTR(&prop_cond->Value) : L"";
+            const BOOL ic = (prop_cond->Flags & PropertyConditionFlags_IgnoreCase) != 0;
+
+            hr = (ic ? _wcsicmp(a, b) : wcscmp(a, b)) ? S_FALSE : S_OK;
+            break;
+        }
+
         case UIAutomationType_Bool:
             if (V_BOOL(&v) == V_BOOL(&prop_cond->Value))
                 hr = S_OK;

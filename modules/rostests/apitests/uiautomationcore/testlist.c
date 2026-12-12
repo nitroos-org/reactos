@@ -8,10 +8,12 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_UiaClientWalk(void);
 extern void func_UiaDisconnectAllProviders(void);
 
 const struct test winetest_testlist[] =
 {
+    { "UiaClientWalk", func_UiaClientWalk },
     { "UiaDisconnectAllProviders", func_UiaDisconnectAllProviders },
     { 0, 0 }
 };
