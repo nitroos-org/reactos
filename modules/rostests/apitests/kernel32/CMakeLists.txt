@@ -31,6 +31,7 @@ list(APPEND SOURCE
     Wow64Debugger.c
     Wow64CreateThreadAccess.c
     Wow64Environment.c
+    Wow64Tools.c
     BindIoCompletionCallback.c
     CacheMapFailure.c
     CancelIo.c
