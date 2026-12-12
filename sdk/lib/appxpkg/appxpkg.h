@@ -190,6 +190,7 @@ void appxpkg_hasher_abort(struct hasher *h);
                                              * port that is not valid */
 #define APPXPKG_E_MANIFEST_SERVICE_CAPABILITY 85 /* windows.service in a package without the packagedServices
                                              * capability */
+#define APPXPKG_E_MANIFEST_PUBLISHER_KEY 86 /* a key name of the Publisher string that is not a canonical one, an unquoted = in a value, a component without a key */
 
 #define APPXPKG_MAX_PATH                2048
 #define APPXPKG_MAX_SEGMENT             255
