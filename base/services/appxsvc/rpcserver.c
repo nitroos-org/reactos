@@ -81,6 +81,9 @@ DWORD __stdcall AppxCancel(handle_t hBinding, GUID *pOperation)
 extern struct appx_env g_appx_env;
 extern BOOL g_appx_read_only;
 
+/* the most entries one caller can step through with AppxKey or AppxFind (msix-9 L2) */
+#define APPX_MAX_QUERY_INDEX 4096
+
 struct key_find { DWORD wanted, seen; APPXSVC_KEY *key; BOOL found; };
 
 static BOOL key_callback(void *context, const WCHAR *full_name, DWORD state)
@@ -104,6 +107,7 @@ DWORD __stdcall AppxKey(handle_t hBinding, DWORD dwIndex, APPXSVC_KEY *pKey)
     InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
     memset(pKey, 0, sizeof(*pKey));
     if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    if (dwIndex >= APPX_MAX_QUERY_INDEX) return ERROR_NO_MORE_ITEMS;       /* a client loop cannot make the service enumerate without end */
     error = appx_caller_from_rpc(hBinding, &caller);
     if (error) return error;
     if (!ConvertSidToStringSidW(caller.user, &sid)) { appx_caller_free(&caller); return GetLastError(); }
@@ -167,6 +171,7 @@ DWORD __stdcall AppxFind(handle_t hBinding, DWORD dwKind, WCHAR *pwszValue, DWOR
     InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
     memset(pPackage, 0, sizeof(*pPackage));
     if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    if (dwIndex >= APPX_MAX_QUERY_INDEX) return ERROR_NO_MORE_ITEMS;
     if (dwKind < APPXSVC_FIND_ALL || dwKind > APPXSVC_FIND_FULL_NAME) return ERROR_INVALID_PARAMETER;
     error = appx_caller_from_rpc(hBinding, &caller);
     if (error) return error;
