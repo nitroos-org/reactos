@@ -24,6 +24,7 @@
 #include "pkgbuild.h"
 #include "manifesttie.h"
 #include "appxproto.h"
+#include "publisher.h"
 #define APPX_REPORT_REGISTERED 1
 #define APPX_REPORT_REMOVED 2
 
@@ -957,11 +958,224 @@ static void TieRows(void)
     appx_tie_free(Tie);
 }
 
+/* ---- the Publisher of a manifest against the Subject of the signer (publisher.h) ---- */
+
+/* the publisher strings of the EV-shaped end-to-end rows (the signer's subject is encoded C first; ENC is that order, REV its reverse) */
+#define EV_ENC(country, cn) "C=" country ", OID.1.3.6.1.4.1.311.60.2.1.2=Examplestate, OID.1.3.6.1.4.1.311.60.2.1.3=XX, " \
+                            "OID.2.5.4.15=Private Organization, SERIALNUMBER=000000001, CN=" cn
+#define EV_REV(country, cn) "CN=" cn ", SERIALNUMBER=000000001, OID.2.5.4.15=Private Organization, " \
+                            "OID.1.3.6.1.4.1.311.60.2.1.3=XX, OID.1.3.6.1.4.1.311.60.2.1.2=Examplestate, C=" country
+#if APPX_PUBLISHER_STRING_IS_REVERSE
+#define EV_ACCEPTED(country)  EV_REV(country, "Example Corp Ltd")
+#define EV_REFUSED(country)   EV_ENC(country, "Example Corp Ltd")
+#define EV_ACCEPTED_CASE()    EV_REV("XX", "example corp ltd")
+#else
+#define EV_ACCEPTED(country)  EV_ENC(country, "Example Corp Ltd")
+#define EV_REFUSED(country)   EV_REV(country, "Example Corp Ltd")
+#define EV_ACCEPTED_CASE()    EV_ENC("XX", "example corp ltd")
+#endif
+
+
+struct pub_attr { PCSTR oid; PCWSTR text; DWORD type; DWORD length; };    /* LENGTH 0: wcslen(TEXT) */
+
+/* the DER name of ATTRS (one attribute per RDN), in the order given or reversed */
+static BOOL EncodeSubject(const struct pub_attr *Attrs, DWORD Count, BOOL Reverse, CERT_NAME_BLOB *Blob)
+{
+    CERT_RDN Rdns[70];
+    CERT_RDN_ATTR Items[70];
+    CERT_NAME_INFO Info = { Count, Rdns };
+    DWORD i;
+    BOOL Blob_raw = FALSE;
+
+    Blob->pbData = NULL;
+    Blob->cbData = 0;
+    for (i = 0; i < Count; i++)
+    {
+        const struct pub_attr *a = &Attrs[Reverse ? Count - 1 - i : i];
+
+        Items[i].pszObjId = (LPSTR)a->oid;
+        Items[i].dwValueType = a->type;
+        if (a->type == CERT_RDN_ENCODED_BLOB) { Items[i].Value.cbData = a->length; Blob_raw = TRUE; }
+        else Items[i].Value.cbData = (a->length ? a->length : (DWORD)wcslen(a->text)) * sizeof(WCHAR);
+        Items[i].Value.pbData = (BYTE *)a->text;
+        Rdns[i].cRDNAttr = 1;
+        Rdns[i].rgRDNAttr = &Items[i];
+    }
+    return CryptEncodeObjectEx(X509_ASN_ENCODING, Blob_raw ? X509_NAME : X509_UNICODE_NAME, &Info, CRYPT_ENCODE_ALLOC_FLAG, NULL, &Blob->pbData, &Blob->cbData);
+}
+
+static BOOL EncodeSubjectMany(const struct pub_attr *Attrs, DWORD Count, CERT_NAME_BLOB *Blob)
+{
+    return EncodeSubject(Attrs, Count, FALSE, Blob);
+}
+
+static void PublisherRow(const char *What, PCWSTR Publisher, const struct pub_attr *Attrs, DWORD Count, BOOL Reverse, BOOL Expected)
+{
+    CERT_NAME_BLOB Subject;
+    BOOL Result;
+
+    if (!EncodeSubject(Attrs, Count, Reverse, &Subject)) { ok(0, "%s: the test subject does not encode: %lu\n", What, GetLastError()); return; }
+    Result = appx_publisher_matches(Publisher, &Subject);
+    ok(Result == Expected, "%s: matches %d, expected %d\n", What, Result, Expected);
+    LocalFree(Subject.pbData);
+}
+
+
+/* ---- names made by hand (CryptEncodeObject cannot write these) ---- */
+
+static void RawRow(const char *What, PCWSTR Publisher, const BYTE *Der, DWORD Length, BOOL Expected)
+{
+    CERT_NAME_BLOB Subject;
+    BOOL Result;
+
+    Subject.pbData = (BYTE *)Der;
+    Subject.cbData = Length;
+    Result = appx_publisher_matches(Publisher, &Subject);
+    ok(Result == Expected, "%s: matches %d, expected %d\n", What, Result, Expected);
+}
+
+/* Name { RDN { SEQUENCE { OID 2.5.4.3, value } } }; VARIANT 1: the value length in long form (not the shortest), 2: a byte after the value */
+static DWORD DerCn(BYTE *Out, BYTE Tag, const BYTE *Value, BYTE Length, int Variant)
+{
+    BYTE Inner[64];
+    DWORD n = 0, m;
+
+    Inner[n++] = 0x06; Inner[n++] = 0x03; Inner[n++] = 0x55; Inner[n++] = 0x04; Inner[n++] = 0x03;
+    Inner[n++] = Tag;
+    if (Variant == 1) Inner[n++] = 0x81;
+    Inner[n++] = Length;
+    memcpy(Inner + n, Value, Length);
+    n += Length;
+    if (Variant == 2) Inner[n++] = 0x05;
+    m = 0;
+    Out[m++] = 0x30; Out[m++] = (BYTE)(n + 4 + 0);     /* Name */
+    Out[m++] = 0x31; Out[m++] = (BYTE)(n + 2);         /* RDN */
+    Out[m++] = 0x30; Out[m++] = (BYTE)n;               /* attribute */
+    memcpy(Out + m, Inner, n);
+    return m + n;
+}
+
+static void RawNameRows(void)
+{
+    BYTE Der[128];
+    DWORD n;
+    /* a multi-valued RDN: SET { CN = "Example Corp", C = "XX" } */
+    static const BYTE Multi[] = { 0x30, 0x22, 0x31, 0x20,
+        0x30, 0x13, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x0c, 'E','x','a','m','p','l','e',' ','C','o','r','p',
+        0x30, 0x09, 0x06, 0x03, 0x55, 0x04, 0x06, 0x13, 0x02, 'X','X' };
+
+    RawRow("a multi-valued RDN against a string of its attributes", L"CN=Example Corp, C=XX", Multi, sizeof(Multi), FALSE);
+    RawRow("a multi-valued RDN against its first attribute", L"CN=Example Corp", Multi, sizeof(Multi), FALSE);
+
+    n = DerCn(Der, 0x0c, (const BYTE *)"Example Corp", 12, 0);
+    RawRow("the hand-made name itself (control)", L"CN=Example Corp", Der, n, TRUE);
+    n = DerCn(Der, 0x0c, (const BYTE *)"Example Corp", 12, 1);
+    RawRow("a length in long form that is not the shortest", L"CN=Example Corp", Der, n, FALSE);
+    n = DerCn(Der, 0x0c, (const BYTE *)"Example Corp", 12, 2);
+    RawRow("a byte after the value", L"CN=Example Corp", Der, n, FALSE);
+    n = DerCn(Der, 0x14, (const BYTE *)"\xe9", 1, 0);
+    RawRow("a Teletex value with a byte of 0x80 or more", L"CN=\x00e9", Der, n, FALSE);
+    n = DerCn(Der, 0x0c, (const BYTE *)"\xc0\xaf", 2, 0);
+    RawRow("an overlong UTF-8 value", L"CN=/", Der, n, FALSE);
+    n = DerCn(Der, 0x0c, (const BYTE *)"/", 1, 0);
+    RawRow("the same value, not overlong (control)", L"CN=/", Der, n, TRUE);
+}
+
+/* the edges of the 64 RDN cap, on both sides */
+static void CapRows(void)
+{
+    struct pub_attr Many[70];
+    WCHAR Text[70 * 12 + 1];
+    DWORD i, Count;
+
+    for (Count = 64; Count <= 65; Count++)
+    {
+        CERT_NAME_BLOB Subject;
+        BOOL Result;
+
+        Text[0] = 0;
+        for (i = 0; i < Count; i++)
+        {
+            Many[i].oid = "2.5.4.3"; Many[i].text = L"Example Corp"; Many[i].type = CERT_RDN_UTF8_STRING; Many[i].length = 0;
+            lstrcatW(Text, i ? L", CN=a" : L"CN=a");
+            Many[i].text = L"a";
+        }
+        if (!EncodeSubjectMany(Many, Count, &Subject)) { ok(0, "%lu RDNs do not encode: %lu\n", Count, GetLastError()); continue; }
+        Result = appx_publisher_matches(Text, &Subject);
+        ok(Result == (Count == 64), "%lu RDNs: matches %d\n", Count, Result);
+        LocalFree(Subject.pbData);
+    }
+}
+
+/* the direction of the Publisher string is APPX_PUBLISHER_STRING_IS_REVERSE (publisher.h): the rows follow it */
+#define ACCEPT_REV (APPX_PUBLISHER_STRING_IS_REVERSE != 0)
+
+static void PublisherRows(void)
+{
+    static const WCHAR Nul[] = L"Example Corp\0Evil";
+    struct pub_attr Ev[] = {
+        { "2.5.4.6", L"XX", CERT_RDN_PRINTABLE_STRING, 0 },
+        { "1.3.6.1.4.1.311.60.2.1.2", L"Examplestate", CERT_RDN_UTF8_STRING, 0 },
+        { "1.3.6.1.4.1.311.60.2.1.3", L"XX", CERT_RDN_PRINTABLE_STRING, 0 },
+        { "2.5.4.15", L"Private Organization", CERT_RDN_UTF8_STRING, 0 },
+        { "2.5.4.5", L"000000001", CERT_RDN_PRINTABLE_STRING, 0 },
+        { "2.5.4.3", L"Example Corp Ltd", CERT_RDN_UTF8_STRING, 0 },
+    };
+    /* the string of the subject, last RDN first (what a tool writes with the reverse flag) */
+    static const WCHAR EvText[] = L"CN=Example Corp Ltd, SERIALNUMBER=000000001, OID.2.5.4.15=Private Organization, "
+                                  L"OID.1.3.6.1.4.1.311.60.2.1.3=XX, OID.1.3.6.1.4.1.311.60.2.1.2=Examplestate, C=XX";
+    static const WCHAR EvForward[] = L"C=XX, OID.1.3.6.1.4.1.311.60.2.1.2=Examplestate, OID.1.3.6.1.4.1.311.60.2.1.3=XX, "
+                                     L"OID.2.5.4.15=Private Organization, SERIALNUMBER=000000001, CN=Example Corp Ltd";
+    static const WCHAR EvTextShort[] = L"CN=Example Corp Ltd, SERIALNUMBER=000000001, OID.2.5.4.15=Private Organization";
+    static const WCHAR EvForwardShort[] = L"C=XX, OID.1.3.6.1.4.1.311.60.2.1.2=Examplestate, OID.1.3.6.1.4.1.311.60.2.1.3=XX, "
+                                          L"OID.2.5.4.15=Private Organization, SERIALNUMBER=000000001";
+    /* the string the compare accepts for the subject Ev (encoded C first), and the same with one attribute less */
+    const WCHAR *EvAccepted = ACCEPT_REV ? EvText : EvForward;
+    const WCHAR *EvAcceptedShort = ACCEPT_REV ? EvTextShort : EvForwardShort;
+    struct pub_attr Mod[6];
+    struct pub_attr One[] = { { "2.5.4.3", L"Example Corp", CERT_RDN_UTF8_STRING, 0 } };
+    struct pub_attr Octets[] = { { "2.5.4.3", (PCWSTR)"\x04\x03" "abc", CERT_RDN_ENCODED_BLOB, 5 } };
+    struct pub_attr WithNul[] = { { "2.5.4.3", Nul, CERT_RDN_BMP_STRING, 17 } };
+    struct pub_attr Two[] = { { "2.5.4.3", L"Example Corp", CERT_RDN_PRINTABLE_STRING, 0 }, { "2.5.4.6", L"XX", CERT_RDN_PRINTABLE_STRING, 0 } };
+
+    /* the made-up EV-shaped subject: UTF8 and Printable values against the string, in the reverse and in the encoded order */
+    PublisherRow("EV subject, string in the encoded order", EvForward, Ev, 6, FALSE, !ACCEPT_REV);
+    PublisherRow("EV subject, string in the reverse of the encoded order", EvText, Ev, 6, FALSE, ACCEPT_REV);
+    PublisherRow("EV subject encoded the other way round (string = encoded order)", EvText, Ev, 6, TRUE, !ACCEPT_REV);
+    PublisherRow("EV subject encoded the other way round (string = its reverse)", EvForward, Ev, 6, TRUE, ACCEPT_REV);
+    memcpy(Mod, Ev, sizeof(Mod));
+    Mod[1].type = CERT_RDN_PRINTABLE_STRING; Mod[3].type = CERT_RDN_BMP_STRING; Mod[5].type = CERT_RDN_PRINTABLE_STRING;
+    PublisherRow("other string types, same text", EvAccepted, Mod, 6, FALSE, TRUE);
+    /* two different subjects never match */
+    memcpy(Mod, Ev, sizeof(Mod)); Mod[5].text = L"Example Corp Ltd.";
+    PublisherRow("a value with one more character", EvAccepted, Mod, 6, FALSE, FALSE);
+    memcpy(Mod, Ev, sizeof(Mod)); Mod[5].text = L"example corp ltd";
+    PublisherRow("a value in another case", EvAccepted, Mod, 6, FALSE, FALSE);
+    memcpy(Mod, Ev, sizeof(Mod)); Mod[3].oid = "2.5.4.16";
+    PublisherRow("another OID", EvAccepted, Mod, 6, FALSE, FALSE);
+    memcpy(Mod, Ev, sizeof(Mod)); Mod[1] = Ev[2]; Mod[2] = Ev[1];
+    PublisherRow("two attributes swapped", EvAccepted, Mod, 6, FALSE, FALSE);
+    PublisherRow("a subject with one attribute less", EvAccepted, Ev, 5, FALSE, FALSE);
+    PublisherRow("a string with one attribute less", EvAcceptedShort, Ev, 6, FALSE, FALSE);
+    PublisherRow("one attribute", L"CN=Example Corp", One, 1, FALSE, TRUE);
+    PublisherRow("a value with an embedded NUL against its prefix", L"CN=Example Corp", WithNul, 1, FALSE, FALSE);
+    PublisherRow("a value that is an octet string", L"CN=Example Corp", Octets, 1, FALSE, FALSE);
+    PublisherRow("two attributes, string = the encoded order", L"CN=Example Corp, C=XX", Two, 2, FALSE, !ACCEPT_REV);
+    PublisherRow("two attributes, string = the reverse of the encoded order", L"C=XX, CN=Example Corp", Two, 2, FALSE, ACCEPT_REV);
+    PublisherRow("a string that names CN twice against a CN and a C", L"CN=Example Corp, OID.2.5.4.3=Example Corp", Two, 2, FALSE, FALSE);
+    RawNameRows();
+    CapRows();
+    PublisherRow("an empty string", L"", One, 1, FALSE, FALSE);
+    PublisherRow("not an X.500 string", L"Example Corp", One, 1, FALSE, FALSE);
+    PublisherRow("an unknown key name", L"X=Example Corp", One, 1, FALSE, FALSE);
+    ok(!appx_publisher_matches(L"CN=Example Corp", NULL), "a NULL subject matches\n");
+}
+
 START_TEST(AppxStage)
 {
     HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
     SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), Service = NULL;
-    struct signer Good, Eku, Untrusted;
+    struct signer Good, Eku, Untrusted, Ev;
     WCHAR Path[MAX_PATH], Std[32] = L"", Other[MAX_PATH];
     struct result Admin, User, R;
     HANDLE StdToken;
@@ -1016,6 +1230,35 @@ START_TEST(AppxStage)
     }
     TieRows();
     ServiceRows(&Good, StdToken, Path);
+    PublisherRows();
+    /* an extended-validation shaped publisher (made up): keys written as OID.<dotted>; the manifest's Publisher is the signer's subject in
+     * the direction of APPX_PUBLISHER_STRING_IS_REVERSE; the other direction and another case are refused (measured: 0x80073CF0) */
+    if (make_signer(&Ev, L"C=XX, OID.1.3.6.1.4.1.311.60.2.1.2=Examplestate, OID.1.3.6.1.4.1.311.60.2.1.3=XX, OID.2.5.4.15=Private Organization, "
+                         L"SERIALNUMBER=000000001, CN=Example Corp Ltd", FALSE, TRUE))
+    {
+        ok(make_package(L"ev.msix", EV_ACCEPTED("XX"), NULL, NULL, 0, &Ev, Path), "package\n");
+        Run(NULL, APPXSVC_OP_ADD, Path, &Admin);
+        ok(Admin.begin == 0 && Admin.state == APPXSVC_STATE_COMPLETED, "an extended-validation shaped publisher: begin %lx state %lu error %lu extended %lx\n", Admin.begin, Admin.state, Admin.error, Admin.extended);
+        ok(RootCount() == 1, "an extended-validation shaped publisher: %lu items in the package root\n", RootCount());
+        {
+            WCHAR Full[MAX_PATH];
+            struct result Gone;
+
+            if (FirstRootEntry(Full, MAX_PATH)) Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &Gone);
+        }
+        ok(RootCount() == 0, "an extended-validation shaped publisher: %lu items left after the remove\n", RootCount());
+        ok(make_package(L"ev2.msix", EV_ACCEPTED("YY"), NULL, NULL, 0, &Ev, Path), "package\n");
+        Run(NULL, APPXSVC_OP_ADD, Path, &Admin);
+        Expect("an extended-validation shaped publisher that is not the signer's", &Admin, 0, HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED));
+        ok(make_package(L"ev3.msix", EV_REFUSED("XX"), NULL, NULL, 0, &Ev, Path), "package\n");
+        Run(NULL, APPXSVC_OP_ADD, Path, &Admin);
+        Expect("an extended-validation shaped publisher in the reversed order", &Admin, 0, HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED));
+        ok(make_package(L"ev4.msix", EV_ACCEPTED_CASE(), NULL, NULL, 0, &Ev, Path), "package\n");
+        Run(NULL, APPXSVC_OP_ADD, Path, &Admin);
+        Expect("an extended-validation shaped publisher with a value in another case", &Admin, 0, HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED));
+        free_signer(&Ev);
+    }
+    else ok(0, "no EV-shaped certificate: %lu\n", GetLastError());
 
     /* The client died between the two parts: the machine part stands (the key is State 4, the files are held), nothing user-side was
      * written; the per-logon function of the same user (the export appxlogon.exe calls) finishes it, and the key is State 1 */
@@ -1284,8 +1527,8 @@ START_TEST(AppxStage)
     /* the publisher is not the signer's subject */
     make_package(L"publisher.msix", "CN=Somebody else", NULL, NULL, 0, &Good, Path);
     Run(NULL, APPXSVC_OP_ADD, Path, &R);
-    Expect("publisher differs", &R, 0, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
-    ok(R.error == ERROR_INSTALL_INVALID_PACKAGE, "publisher differs: error %lu\n", R.error);
+    Expect("publisher differs", &R, 0, HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED));
+    ok(R.error == ERROR_INSTALL_OPEN_PACKAGE_FAILED, "publisher differs: error %lu\n", R.error);
     if (StdToken)
     {
         Run(StdToken, APPXSVC_OP_ADD, Path, &R);

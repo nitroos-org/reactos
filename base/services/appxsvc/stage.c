@@ -26,6 +26,7 @@
 #include <appmodel.h>
 #include "appxpkg.h"
 #include "manifesttie.h"
+#include "publisher.h"
 #include "appxdeploy.h"
 #include "stage.h"
 #include "appxsvc_s.h"
@@ -654,19 +655,10 @@ static BOOL signer_may_sign_code(PCCERT_CONTEXT cert)
     return ok;
 }
 
-/* the Publisher of the manifest is the subject of the certificate that signed the package, compared as names */
+/* the Publisher of the manifest is the subject of the certificate that signed the package (what is compared: publisher.h) */
 static BOOL publisher_matches(const struct stage *s, PCWSTR publisher)
 {
-    CERT_NAME_BLOB name = { 0 };
-    BOOL match = FALSE;
-
-    if (!s->signer) return FALSE;
-    if (!CertStrToNameW(X509_ASN_ENCODING, publisher, CERT_X500_NAME_STR, NULL, NULL, &name.cbData, NULL)) return FALSE;
-    name.pbData = HeapAlloc(GetProcessHeap(), 0, name.cbData);
-    if (name.pbData && CertStrToNameW(X509_ASN_ENCODING, publisher, CERT_X500_NAME_STR, NULL, name.pbData, &name.cbData, NULL))
-        match = CertCompareCertificateName(X509_ASN_ENCODING, &s->signer->pCertInfo->Subject, &name);
-    HeapFree(GetProcessHeap(), 0, name.pbData);
-    return match;
+    return s->signer && appx_publisher_matches(publisher, &s->signer->pCertInfo->Subject);
 }
 
 /* ---- the worker's table ---- */
@@ -678,8 +670,9 @@ static BOOL sink_table(void *context, const struct appxrec_package *package, con
 
     if (!publisher_matches(s, package->publisher))
     {
-        s->extended = refusal(s->caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
-        *error = ERROR_INSTALL_INVALID_PACKAGE;
+        /* measured: a Publisher in the reversed order or differing in the case of a value is 0x80073CF0 (open package failed) */
+        s->extended = refusal(s->caller, HRESULT_FROM_WIN32(ERROR_INSTALL_OPEN_PACKAGE_FAILED));
+        *error = ERROR_INSTALL_OPEN_PACKAGE_FAILED;
         return FALSE;
     }
 #ifndef _WIN64
@@ -834,6 +827,7 @@ static DWORD worker_refusal(const struct appx_caller *caller, DWORD code)
     case APPXW_E_BLOCK_HASH: return caller->admin_account ? HR_BLOCK_HASH : HR_GENERIC_REFUSAL;
     case APPXPKG_E_MANIFEST_ARCHITECTURE: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE));
     case APPXPKG_E_MANIFEST_MIN_VERSION: return HR_MIN_VERSION;
+    case APPXPKG_E_MANIFEST_PUBLISHER_KEY: return refusal(caller, HR_MIN_VERSION);     /* 0x80080204 (invalid manifest), measured elevated */
     case APPXPKG_E_MANIFEST_DEPENDENCY:
     case APPXPKG_E_MANIFEST_FRAMEWORK: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_RESOLVE_DEPENDENCY_FAILED));
     default: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
