@@ -2744,10 +2744,30 @@ static BOOL PlantAsSystem(PCWSTR Full)
     return Done && Text[0] == '1';
 }
 
+/* the id of the firewall rule of ours (the name of its value in the rule store); empty when there is none */
+static void OurRuleId(WCHAR *Id, DWORD Units)
+{
+    HKEY Key;
+    DWORD Index, NameLen, DataLen, Type;
+    WCHAR Name[200], Data[2048];
+
+    Id[0] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\FirewallRules", 0, KEY_QUERY_VALUE, &Key)) return;
+    for (Index = 0; ; Index++)
+    {
+        NameLen = _countof(Name);
+        DataLen = sizeof(Data) - sizeof(WCHAR);
+        if (RegEnumValueW(Key, Index, Name, &NameLen, NULL, &Type, (BYTE *)Data, &DataLen)) break;
+        Data[DataLen / sizeof(WCHAR)] = 0;
+        if ((Type == REG_SZ || Type == REG_MULTI_SZ) && wcsstr(Data, L"Name=NitroAppx ")) { wcsncpy(Id, Name, Units - 1); Id[Units - 1] = 0; break; }
+    }
+    RegCloseKey(Key);
+}
+
 static void UpgradeCase(const char *What, BOOL Declared, const struct signer *Good, HANDLE StdToken, PWSTR Path)
 {
     struct result R, Gone;
-    WCHAR Full[MAX_PATH];
+    WCHAR Full[MAX_PATH], Id1[200], Id2[200], Id3[200], Id5[200];
 
     CleanLie();
     g_no_remote = !Declared;
@@ -2758,6 +2778,13 @@ static void UpgradeCase(const char *What, BOOL Declared, const struct signer *Go
     if (!FirstRootEntry(Full, MAX_PATH)) { ok(0, "%s: no package\n", What); return; }
     ok(OurRules() == 1, "%s: %ld rules\n", What, OurRules());
     ok(!Declared || !wcscmp(g_rule_remote, L"6000-6001"), "%s: the rule's remote ports '%ls'\n", What, g_rule_remote);
+    /* the package added again, nothing changed: the rule is the same rule (the same id in the rule store) */
+    OurRuleId(Id1, _countof(Id1));
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "%s: second add: begin %lx state %lu error %lu extended %lx\n", What, R.begin, R.state, R.error, R.extended);
+    OurRuleId(Id2, _countof(Id2));
+    trace("%s: rule id %ls, after the second add %ls\n", What, Id1, Id2);
+    ok(Id1[0] && !wcscmp(Id1, Id2), "%s: the rule id changed on an add of an unchanged package: %ls to %ls\n", What, Id1, Id2);
     /* an earlier service made the rule without remote ports and the record without them on the line */
     ok(PlantAsSystem(Full), "%s: the old-format record was not planted\n", What);
     g_set_remote = L"*";
@@ -2765,6 +2792,7 @@ static void UpgradeCase(const char *What, BOOL Declared, const struct signer *Go
     g_set_remote = NULL;
     OurRules();
     ok(!wcscmp(g_rule_remote, L"*"), "%s: the rule's remote ports '%ls' after planting\n", What, g_rule_remote);
+    OurRuleId(Id3, _countof(Id3));
     ok(ServiceMissing(LIE_SVC_A) == FALSE, "%s: the service is gone\n", What);
 
     if (StdToken)
@@ -2779,6 +2807,10 @@ static void UpgradeCase(const char *What, BOOL Declared, const struct signer *Go
     Run(NULL, APPXSVC_OP_ADD, Path, &R);
     ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "%s: administrator re-add: begin %lx state %lu error %lu extended %lx\n", What, R.begin, R.state, R.error, R.extended);
     ok(OurRules() == 1 && !ServiceMissing(LIE_SVC_A), "%s: after the administrator's re-add: %ld rules\n", What, OurRules());
+    OurRuleId(Id5, _countof(Id5));
+    trace("%s: rule id after planting %ls, after the administrator's re-add %ls\n", What, Id3, Id5);
+    /* nothing differs but the format of the record (no remote ports declared, and the rule has all of them): the rule is not made again */
+    if (!Declared) ok(Id3[0] && !wcscmp(Id3, Id5), "%s: the rule was made again: id %ls to %ls\n", What, Id3, Id5);
     if (Declared) ok(!wcscmp(g_rule_remote, L"6000-6001"), "%s: the rule's remote ports '%ls', declared 6000-6001\n", What, g_rule_remote);
     Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &Gone);
     ok(Gone.begin == 0 && Gone.state == APPXSVC_STATE_COMPLETED, "%s: remove: %lx %lu\n", What, Gone.begin, Gone.state);
