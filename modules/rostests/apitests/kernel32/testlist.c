@@ -352,6 +352,7 @@ extern void func_Wow64ChildEnvironment(void);
 extern void func_ReadFile(void);
 extern void func_ReplaceFile(void);
 extern void func_RestrictedTokenAdvapi32(void);
+extern void func_NlsDirectory(void);
 extern void func_SetSearchPathMode(void);
 extern void func_WriteFile(void);
 
@@ -705,7 +706,8 @@ const struct test winetest_testlist[] =
     { "ReadFile",                    func_ReadFile },
     { "ReplaceFile",                 func_ReplaceFile },
     { "RestrictedTokenAdvapi32",     func_RestrictedTokenAdvapi32 },
-    { "SetSearchPathMode",           func_SetSearchPathMode },
+    { "NlsDirectory",                func_NlsDirectory },
+    { "SetSearchPathMode",          func_SetSearchPathMode },
     { "WriteFile",                   func_WriteFile },
     { 0, 0 }
 };
