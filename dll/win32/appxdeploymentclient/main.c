@@ -2476,3 +2476,16 @@ DWORD WINAPI AppxLogonSync(void)
     }
     return error;
 }
+
+/* shell32: the packaged application of a user is started only when the service's own record of the calling user says the package is
+ * registered for that user. ERROR_SUCCESS: registered; ERROR_NOT_FOUND: not; another code: the service could not say. */
+DWORD WINAPI AppxIsPackageRegisteredForUser(const WCHAR *full_name)
+{
+    BOOL registered;
+    DWORD error;
+
+    if (!full_name) return ERROR_INVALID_PARAMETER;
+    error = deploy_user_registered(full_name, &registered);
+    if (error) return error;
+    return registered ? ERROR_SUCCESS : ERROR_NOT_FOUND;
+}

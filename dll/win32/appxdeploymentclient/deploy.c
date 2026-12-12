@@ -249,6 +249,39 @@ static DWORD key_list(void *context, appx_pending_callback callback, void *callb
     return error;
 }
 
+/* ---- is a package registered for the caller: the service's own record of the caller ---- */
+
+struct registered_query
+{
+    const WCHAR *full_name;
+    BOOL registered;
+};
+
+static BOOL registered_callback(void *context, const WCHAR *full_name, DWORD state)
+{
+    struct registered_query *query = context;
+
+    if (_wcsicmp(full_name, query->full_name) || state != APPX_USER_REGISTERED) return TRUE;
+    query->registered = TRUE;
+    return FALSE;
+}
+
+/* ERROR_SUCCESS and *REGISTERED: the service's key for the calling user holds FULL_NAME in the registered state (the service answers
+ * from the caller's identity; a state the user wrote itself plays no part). The service starts when needed. */
+DWORD deploy_user_registered(const WCHAR *full_name, BOOL *registered)
+{
+    struct registered_query query;
+    DWORD error = ensure_service();
+
+    *registered = FALSE;
+    if (error) return error;
+    query.full_name = full_name;
+    query.registered = FALSE;
+    error = key_list(NULL, registered_callback, &query);
+    if (!error) *registered = query.registered;
+    return error;
+}
+
 static DWORD key_report(void *context, const WCHAR *full_name, DWORD outcome)
 {
     DWORD error, pid;
