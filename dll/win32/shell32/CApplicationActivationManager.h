@@ -8,6 +8,8 @@
 #ifndef _CAPPLICATIONACTIVATIONMANAGER_H_
 #define _CAPPLICATIONACTIVATIONMANAGER_H_
 
+HRESULT SHELL_ActivatePackagedApp(LPCWSTR pszAumid, LPCWSTR pszArguments, HANDLE *phProcess);
+
 class CApplicationActivationManager :
     public CComCoClass<CApplicationActivationManager, &CLSID_ApplicationActivationManager>,
     public CComObjectRootEx<CComMultiThreadModelNoCS>,

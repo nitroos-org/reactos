@@ -9,6 +9,16 @@
  * (Chrome: windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel,
  * arguments "page=SettingsPageAppsDefaults..."). That page is the browser chooser, which is
  * what an ms-settings:defaultapps link opens as well.
+ *
+ * An app of an installed package (the deployment service's records) is started here too, for the
+ * user it is registered for. The machine record says what the package is and which of its
+ * applications can be started; that the package is registered for the user is the deployment
+ * service's own record of the calling user (nothing the user can write decides it). The application
+ * never gets a token above the one of the logon session's shell: a caller whose token is the shell's
+ * (same user and session, not more elevated, not a higher integrity level) starts it itself; any other
+ * caller hands the name to the running shell, which starts it with its own token; when no shell runs,
+ * only a caller that is not elevated starts it. An application that has no record (a UWP application is
+ * never launchable) is answered like an unknown one.
  */
 
 #include "precomp.h"
@@ -21,6 +31,324 @@ WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
 static const WCHAR s_szSettingsAumid[] =
     L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+
+#define APPX_STORE_PACKAGES L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages"
+#define APPX_PKG_STAGED     1
+
+// A name that becomes a key name or a path part: no separators, no drive, no dot parts
+static BOOL IsPlainName(LPCWSTR psz, size_t cchMax)
+{
+    size_t cch = wcslen(psz);
+    if (!cch || cch > cchMax || psz[0] == L'.')
+        return FALSE;
+    for (size_t i = 0; i < cch; i++)
+    {
+        if (psz[i] < 0x20 || wcschr(L"\\/:*?\"<>|", psz[i]))
+            return FALSE;
+    }
+    return psz[cch - 1] != L'.' && psz[cch - 1] != L' ';
+}
+
+// A relative path below the package directory: plain parts only
+static BOOL IsPlainRelativePath(LPCWSTR psz)
+{
+    WCHAR sz[MAX_PATH];
+    if (FAILED(StringCchCopyW(sz, _countof(sz), psz)))
+        return FALSE;
+    for (LPWSTR p = sz; ; )
+    {
+        LPWSTR pSep = wcspbrk(p, L"\\/");
+        if (pSep)
+            *pSep = 0;
+        if (!IsPlainName(p, 255))
+            return FALSE;
+        if (!pSep)
+            return TRUE;
+        p = pSep + 1;
+    }
+}
+
+static BOOL GetRegString(HKEY hKey, LPCWSTR pszName, LPWSTR psz, DWORD cch)
+{
+    DWORD dwType, cb = (cch - 1) * sizeof(WCHAR);
+    if (RegQueryValueExW(hKey, pszName, NULL, &dwType, (LPBYTE)psz, &cb) != ERROR_SUCCESS || dwType != REG_SZ)
+        return FALSE;
+    psz[cb / sizeof(WCHAR)] = 0;
+    return TRUE;
+}
+
+// What the deployment service says about the calling user: ERROR_SUCCESS when FULL_NAME is registered for this user
+static DWORD IsRegisteredForUser(LPCWSTR pszFullName)
+{
+    typedef DWORD (WINAPI *PFN_REGISTERED)(LPCWSTR);
+    WCHAR szDll[MAX_PATH];
+    DWORD dwError = ERROR_NOT_FOUND;
+
+    // by full path: the system's own client, whatever the caller's directory holds
+    if (!GetSystemDirectoryW(szDll, _countof(szDll)) || FAILED(StringCchCatW(szDll, _countof(szDll), L"\\appxdeploymentclient.dll")))
+        return ERROR_NOT_FOUND;
+    HMODULE hClient = LoadLibraryW(szDll);
+    if (!hClient)
+        return GetLastError();
+    PFN_REGISTERED pfn = (PFN_REGISTERED)GetProcAddress(hClient, "AppxIsPackageRegisteredForUser");
+    if (pfn)
+        dwError = pfn(pszFullName);
+    FreeLibrary(hClient);
+    return dwError;
+}
+
+struct TOKEN_FACTS
+{
+    BYTE UserBuffer[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)];
+    DWORD dwSession;
+    BOOL fElevated;
+    DWORD dwIntegrity;
+};
+
+static BOOL ReadTokenFacts(HANDLE hToken, TOKEN_FACTS *pFacts)
+{
+    DWORD cb;
+    TOKEN_ELEVATION Elevation;
+    BYTE Label[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_MANDATORY_LABEL)];
+
+    ZeroMemory(pFacts, sizeof(*pFacts));
+    if (!GetTokenInformation(hToken, TokenUser, pFacts->UserBuffer, sizeof(pFacts->UserBuffer), &cb) ||
+        !GetTokenInformation(hToken, TokenSessionId, &pFacts->dwSession, sizeof(pFacts->dwSession), &cb))
+        return FALSE;
+    pFacts->fElevated = GetTokenInformation(hToken, TokenElevation, &Elevation, sizeof(Elevation), &cb) && Elevation.TokenIsElevated;
+    // a token without a label is a medium one
+    pFacts->dwIntegrity = SECURITY_MANDATORY_MEDIUM_RID;
+    if (GetTokenInformation(hToken, TokenIntegrityLevel, Label, sizeof(Label), &cb))
+    {
+        PSID pSid = ((TOKEN_MANDATORY_LABEL *)Label)->Label.Sid;
+        pFacts->dwIntegrity = *GetSidSubAuthority(pSid, *GetSidSubAuthorityCount(pSid) - 1);
+    }
+    return TRUE;
+}
+
+enum ACTIVATION_ROUTE { ROUTE_DIRECT, ROUTE_SHELL, ROUTE_REFUSE };
+
+// Who starts the application. The token of this process is never above the one of the session's shell
+// for a direct start; with no shell only a caller that is not elevated starts it.
+static ACTIVATION_ROUTE GetActivationRoute(DWORD *pdwShellPid)
+{
+    HANDLE hOwn = NULL, hShell = NULL, hShellToken = NULL;
+    TOKEN_FACTS Own, Shell;
+    DWORD dwPid = 0;
+    HWND hwndShell;
+    ACTIVATION_ROUTE Route = ROUTE_REFUSE;
+
+    *pdwShellPid = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hOwn) || !ReadTokenFacts(hOwn, &Own))
+        goto Done;
+    hwndShell = GetShellWindow();
+    if (hwndShell)
+        GetWindowThreadProcessId(hwndShell, &dwPid);
+    if (!dwPid)
+    {
+        Route = Own.fElevated ? ROUTE_REFUSE : ROUTE_DIRECT;
+        goto Done;
+    }
+    *pdwShellPid = dwPid;
+    // a shell whose token cannot be read is a shell this caller is not equal to
+    Route = ROUTE_SHELL;
+    hShell = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, dwPid);
+    if (!hShell || !OpenProcessToken(hShell, TOKEN_QUERY, &hShellToken) || !ReadTokenFacts(hShellToken, &Shell))
+        goto Done;
+    if (EqualSid(((TOKEN_USER *)Own.UserBuffer)->User.Sid, ((TOKEN_USER *)Shell.UserBuffer)->User.Sid) &&
+        Own.dwSession == Shell.dwSession &&
+        (!Own.fElevated || Shell.fElevated) &&
+        Own.dwIntegrity <= Shell.dwIntegrity)
+        Route = ROUTE_DIRECT;
+Done:
+    if (hShellToken)
+        CloseHandle(hShellToken);
+    if (hShell)
+        CloseHandle(hShell);
+    if (hOwn)
+        CloseHandle(hOwn);
+    return Route;
+}
+
+// The request to the running shell (explorer.exe: a pipe it makes for its session), answered with an HRESULT
+static HRESULT ForwardToShell(DWORD dwShellPid, LPCWSTR pszAumid, LPCWSTR pszArguments)
+{
+    WCHAR szPipe[64], szRequest[2048];
+    DWORD dwSession, dwServer = 0, cbRead = 0, cch;
+    HRESULT hrReply = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &dwSession))
+        return HRESULT_FROM_WIN32(GetLastError());
+    StringCchPrintfW(szPipe, _countof(szPipe), L"\\\\.\\pipe\\NitroShellActivation.%lu", dwSession);
+    if (!pszArguments)
+        pszArguments = L"";
+    cch = lstrlenW(pszAumid) + 1;
+    if (cch + lstrlenW(pszArguments) + 1 > _countof(szRequest))
+        return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+    CopyMemory(szRequest, pszAumid, cch * sizeof(WCHAR));
+    lstrcpyW(szRequest + cch, pszArguments);
+    cch += lstrlenW(pszArguments) + 1;
+
+    HANDLE hPipe = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < 5; i++)
+    {
+        // the shell may identify us (it reads the token of the request) but may not act as us
+        hPipe = CreateFileW(szPipe, FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                            0, NULL, OPEN_EXISTING,
+                            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | FILE_FLAG_OVERLAPPED, NULL);
+        if (hPipe != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY || !WaitNamedPipeW(szPipe, 2000))
+            break;
+    }
+    if (hPipe == INVALID_HANDLE_VALUE)
+        return HRESULT_FROM_WIN32(GetLastError());
+    // the server end must belong to the shell of this session: a pipe name belongs to whoever made it first
+    typedef BOOL (WINAPI *PFN_SERVERPID)(HANDLE, PULONG);
+    PFN_SERVERPID pfnServerPid = (PFN_SERVERPID)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetNamedPipeServerProcessId");
+    if (pfnServerPid && pfnServerPid(hPipe, (PULONG)&dwServer) && dwServer == dwShellPid)
+    {
+        DWORD dwMode = PIPE_READMODE_MESSAGE;
+        OVERLAPPED ov = { 0 };
+        ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+        SetNamedPipeHandleState(hPipe, &dwMode, NULL, NULL);
+        if (ov.hEvent)
+        {
+            BOOL fOk = TransactNamedPipe(hPipe, szRequest, cch * sizeof(WCHAR), &hrReply, sizeof(hrReply), &cbRead, &ov);
+            if (!fOk && GetLastError() == ERROR_IO_PENDING)
+            {
+                if (WaitForSingleObject(ov.hEvent, 30000) == WAIT_OBJECT_0)
+                    fOk = GetOverlappedResult(hPipe, &ov, &cbRead, FALSE);
+                else
+                    CancelIo(hPipe);
+            }
+            if (!fOk || cbRead != sizeof(hrReply))
+                hrReply = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+            CloseHandle(ov.hEvent);
+        }
+    }
+    CloseHandle(hPipe);
+    return hrReply;
+}
+
+// Starts the application PackageFamilyName!ApplicationId of an installed package that is registered
+// for the calling user. ACTIVATION_ERR_NOT_REGISTERED: no such application for this user.
+HRESULT SHELL_ActivatePackagedApp(LPCWSTR pszAumid, LPCWSTR pszArguments, HANDLE *phProcess)
+{
+    WCHAR szFamily[256], szBestExe[MAX_PATH], szBestDir[MAX_PATH], szName[256];
+    HKEY hPackages = NULL;
+    ULONGLONG qwBest = 0;
+    BOOL fFound = FALSE;
+    HRESULT hr = ACTIVATION_ERR_NOT_REGISTERED;
+    DWORD dwShellPid;
+
+    if (phProcess)
+        *phProcess = NULL;
+
+    LPCWSTR pszBang = wcschr(pszAumid, L'!');
+    if (!pszBang || pszBang == pszAumid || pszBang - pszAumid >= (int)_countof(szFamily))
+        return hr;
+    LPCWSTR pszApp = pszBang + 1;
+    if (!IsPlainName(pszApp, 128))
+        return hr;
+    StringCchCopyNW(szFamily, _countof(szFamily), pszAumid, pszBang - pszAumid);
+
+    // who starts it: this process, or the running shell with its own token
+    ACTIVATION_ROUTE Route = GetActivationRoute(&dwShellPid);
+    if (Route == ROUTE_REFUSE)
+        return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+    if (Route == ROUTE_SHELL)
+        return ForwardToShell(dwShellPid, pszAumid, pszArguments);
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPX_STORE_PACKAGES, 0, KEY_READ | KEY_WOW64_64KEY, &hPackages) != ERROR_SUCCESS)
+        return hr;
+
+    for (DWORD i = 0; RegEnumKeyW(hPackages, i, szName, _countof(szName)) == ERROR_SUCCESS; i++)
+    {
+        HKEY hPkg, hApp;
+        WCHAR szValue[MAX_PATH], szExe[MAX_PATH], szDir[MAX_PATH];
+        DWORD dwState = 0, cb = sizeof(dwState), dwType;
+        ULONGLONG qwVersion = 0;
+
+        if (!IsPlainName(szName, 200) || RegOpenKeyExW(hPackages, szName, 0, KEY_READ, &hPkg) != ERROR_SUCCESS)
+            continue;
+        cb = sizeof(dwState);
+        if (RegQueryValueExW(hPkg, L"State", NULL, &dwType, (LPBYTE)&dwState, &cb) == ERROR_SUCCESS &&
+            dwType == REG_DWORD && dwState == APPX_PKG_STAGED &&
+            GetRegString(hPkg, L"Family", szValue, _countof(szValue)) && !lstrcmpiW(szValue, szFamily) &&
+            // a UWP application has no key below Applications
+            RegOpenKeyExW(hPkg, L"Applications", 0, KEY_READ, &hApp) == ERROR_SUCCESS)
+        {
+            HKEY hOne;
+            if (RegOpenKeyExW(hApp, pszApp, 0, KEY_QUERY_VALUE, &hOne) == ERROR_SUCCESS)
+            {
+                cb = sizeof(qwVersion);
+                if (RegQueryValueExW(hPkg, L"Version", NULL, &dwType, (LPBYTE)&qwVersion, &cb) != ERROR_SUCCESS ||
+                    dwType != REG_QWORD)
+                    qwVersion = 0;
+                if (GetRegString(hOne, L"Executable", szExe, _countof(szExe)) && IsPlainRelativePath(szExe) &&
+                    GetRegString(hPkg, L"Directory", szDir, _countof(szDir)) && IsPlainName(szDir, 200) &&
+                    (!fFound || qwVersion > qwBest) &&
+                    // registered for this user: the service's own record of the calling user
+                    IsRegisteredForUser(szName) == ERROR_SUCCESS)
+                {
+                    fFound = TRUE;
+                    qwBest = qwVersion;
+                    StringCchCopyW(szBestExe, _countof(szBestExe), szExe);
+                    StringCchCopyW(szBestDir, _countof(szBestDir), szDir);
+                }
+                RegCloseKey(hOne);
+            }
+            RegCloseKey(hApp);
+        }
+        RegCloseKey(hPkg);
+    }
+    RegCloseKey(hPackages);
+    if (!fFound)
+        return hr;
+
+    WCHAR szRoot[MAX_PATH], szPath[MAX_PATH], szWork[MAX_PATH];
+    // The package root is below the machine's own 64-bit Program Files, from the machine's registry: not the
+    // caller's environment, and not "Program Files (x86)" for a 32-bit caller
+    lstrcpyW(szRoot, L"C:\\Program Files");
+    {
+        HKEY hCv;
+        WCHAR szDirValue[MAX_PATH];
+        DWORD cb = sizeof(szDirValue) - sizeof(WCHAR), dwType;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0,
+                          KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hCv) == ERROR_SUCCESS)
+        {
+            if (RegQueryValueExW(hCv, L"ProgramFilesDir", NULL, &dwType, (LPBYTE)szDirValue, &cb) == ERROR_SUCCESS &&
+                dwType == REG_SZ && cb >= sizeof(WCHAR))
+            {
+                szDirValue[cb / sizeof(WCHAR)] = 0;
+                StringCchCopyW(szRoot, _countof(szRoot) - 32, szDirValue);
+            }
+            RegCloseKey(hCv);
+        }
+    }
+    if (FAILED(StringCchPrintfW(szWork, _countof(szWork), L"%s\\WindowsApps\\%s", szRoot, szBestDir)) ||
+        FAILED(StringCchPrintfW(szPath, _countof(szPath), L"%s\\%s", szWork, szBestExe)))
+        return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+
+    CStringW strCmd;
+    strCmd.Format(L"\"%s\"", szPath);
+    if (pszArguments && *pszArguments)
+    {
+        strCmd += L" ";
+        strCmd += pszArguments;
+    }
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    // This process's token, which the route above found to be no more than the shell's: a program that asks for
+    // elevation is not started by this call
+    if (!CreateProcessW(szPath, strCmd.GetBuffer(), NULL, NULL, FALSE, 0, NULL, szWork, &si, &pi))
+        return HRESULT_FROM_WIN32(GetLastError());
+    CloseHandle(pi.hThread);
+    if (phProcess)
+        *phProcess = pi.hProcess;
+    else
+        CloseHandle(pi.hProcess);
+    return S_OK;
+}
 
 CApplicationActivationManager::CApplicationActivationManager()
 {
@@ -42,7 +370,16 @@ CApplicationActivationManager::ActivateApplication(LPCWSTR pszAppUserModelId, LP
     *pdwProcessId = 0;
 
     if (lstrcmpiW(pszAppUserModelId, s_szSettingsAumid))
-        return ACTIVATION_ERR_NOT_REGISTERED;
+    {
+        HANDLE hProcess;
+        HRESULT hrApp = SHELL_ActivatePackagedApp(pszAppUserModelId, pszArguments, &hProcess);
+        if (SUCCEEDED(hrApp) && hProcess)
+        {
+            *pdwProcessId = GetProcessId(hProcess);
+            CloseHandle(hProcess);
+        }
+        return hrApp;
+    }
 
     // Only the "Default apps" pages have something behind them (the browser chooser).
     LPCWSTR pszUri = L"ms-settings:";
