@@ -1431,6 +1431,9 @@ static BOOL RunAsSystem(DWORD Session, BOOL Interactive, PCWSTR Aumid, char *Tex
     _snwprintf(Result, _countof(Result), L"%ls\\handoff-%lu.txt", g_dir, Interactive);
     if (wcschr(Exe, L' ') || wcschr(Result, L' ') || wcschr(Aumid, L' ')) { skip("a path with a blank: no task\n"); return FALSE; }
     DeleteFileW(Result);
+    /* a task of an earlier run that was cut short must not be there: a leftover runs again at its time */
+    wcscpy(Command, L"schtasks.exe /delete /tn NitroHandoff /f");
+    RunWait(Command, 30000);
     _snwprintf(Command, _countof(Command),
                L"schtasks.exe /create /tn NitroHandoff /tr \"%ls AppxStage %ls %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f",
                Exe, Interactive ? L"handoff-launch" : L"handoff", Aumid, Result);
@@ -1444,6 +1447,9 @@ static BOOL RunAsSystem(DWORD Session, BOOL Interactive, PCWSTR Aumid, char *Tex
     if (RunWait(Command, 30000) != 0) { ok(0, "handoff: the task was not made\n"); return FALSE; }
     wcscpy(Command, L"schtasks.exe /run /tn NitroHandoff");
     if (RunWait(Command, 30000) != 0) ok(0, "handoff: the task did not run\n");
+    /* the task has started: it is not wanted any more, whatever becomes of the run */
+    wcscpy(Command, L"schtasks.exe /delete /tn NitroHandoff /f");
+    RunWait(Command, 30000);
     for (Tries = 0; Tries < 240 && !Got; Tries++)
     {
         File = CreateFileW(Result, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -1468,8 +1474,14 @@ static BOOL RunAsSystem(DWORD Session, BOOL Interactive, PCWSTR Aumid, char *Tex
     return Got;
 }
 
-/* a client of the shell's pipe: the request as the user of this program with a token made from its own (Kind: 0 as is, 1 low integrity, 2 restricted),
- * the reply of the shell in *Reply; FALSE when there was none */
+typedef LONG (NTAPI *PFN_StageLowBox)(PHANDLE, HANDLE, ACCESS_MASK, PVOID, PSID, ULONG, PVOID, ULONG, HANDLE *);
+static UCHAR g_ac_package[] = { 1, 8, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0,
+                                4, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 7, 0, 0, 0 };
+/* when set, the clients of PipeClient start from this primary token instead of the token of this program */
+static HANDLE g_pipe_base;
+
+/* a client of the shell's pipe: the request as the user of this program with a token made from its own (Kind: 0 as is, 1 low integrity, 2 restricted,
+ * 3 restricted to groups the pipe names, 4 an app container), the reply of the shell in *Reply; FALSE when there was none */
 static BOOL PipeClient(int Kind, PCWSTR Aumid, PCWSTR Args, BOOL WithTerminator, HRESULT *Reply, DWORD *OpenError)
 {
     HANDLE Own = NULL, Imp = NULL, Pipe;
@@ -1479,9 +1491,34 @@ static BOOL PipeClient(int Kind, PCWSTR Aumid, PCWSTR Args, BOOL WithTerminator,
 
     *Reply = 0;
     *OpenError = 0xffff;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Own)) return FALSE;
-    if (!DuplicateTokenEx(Own, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp)) { CloseHandle(Own); return FALSE; }
-    CloseHandle(Own);
+    if (g_pipe_base) Own = g_pipe_base;
+    else if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Own)) return FALSE;
+    if (Kind == 4)
+    {
+        PFN_StageLowBox pCreate = (PFN_StageLowBox)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateLowBoxToken");
+        HANDLE Primary = NULL, Box = NULL;
+        LONG Status = -1;
+
+        if (pCreate && DuplicateTokenEx(Own, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &Primary))
+        {
+            Status = pCreate(&Box, Primary, TOKEN_ALL_ACCESS, NULL, (PSID)g_ac_package, 0, NULL, 0, NULL);
+            CloseHandle(Primary);
+        }
+        if (Status == 0)
+        {
+            if (!DuplicateTokenEx(Box, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp)) Imp = NULL;
+            CloseHandle(Box);
+        }
+        if (!g_pipe_base) CloseHandle(Own);
+        if (!Imp) return FALSE;
+    }
+    else
+    {
+        BOOL Dup = DuplicateTokenEx(Own, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &Imp);
+
+        if (!g_pipe_base) CloseHandle(Own);
+        if (!Dup) return FALSE;
+    }
     if (Kind == 1)
     {
         PSID Low = NULL;
@@ -1568,7 +1605,7 @@ static BOOL NothingStarted(void)
     return !Found;
 }
 
-static void HandoffRows(PCWSTR Aumid, DWORD ShellPid, DWORD ShellElevated, DWORD ShellLevel)
+static void HandoffRows(PCWSTR Aumid, DWORD ShellPid, DWORD ShellElevated, DWORD ShellLevel, HANDLE StdToken)
 {
     static const WCHAR Long[] = L"/c ping -n 40 127.0.0.1 >nul";
     char Text[200];
@@ -1649,6 +1686,40 @@ static void HandoffRows(PCWSTR Aumid, DWORD ShellPid, DWORD ShellElevated, DWORD
             ok((Replied && Reply == E_ACCESSDENIED) || (!Replied && OpenError == ERROR_ACCESS_DENIED), "pipe client: %s: reply %lx, open error %lu\n", Kinds[Kind], Reply, OpenError);
         ok(NothingStarted(), "pipe client: %s: an application started\n", Kinds[Kind]);
     }
+    /* an app container: refused. Whether the security of the pipe turns it away at the open or the shell refuses it after the open is
+     * recorded (the trace), either is a refusal */
+    {
+        BOOL Replied;
+
+        Reply = 0;
+        Replied = PipeClient(4, Bare, Long, TRUE, &Reply, &OpenError);
+        trace("pipe client: app container: replied %d, reply %lx, open error %lu (%s)\n", Replied, Reply, OpenError,
+              Replied ? "refused by the shell" : OpenError == ERROR_ACCESS_DENIED ? "refused by the security of the pipe" : "other");
+        ok((Replied && Reply == E_ACCESSDENIED) || (!Replied && OpenError == ERROR_ACCESS_DENIED), "pipe client: app container: replied %d, reply %lx, open error %lu\n", Replied, Reply, OpenError);
+        ok(NothingStarted(), "pipe client: an app container started an application\n");
+    }
+    /* a standard user, in this session or not: the pipe is the shell's of another user, and the client is not elevated: refused */
+    if (StdToken)
+    {
+        BOOL Replied;
+
+        g_pipe_base = StdToken;
+        Reply = 0;
+        Replied = PipeClient(0, Bare, Long, TRUE, &Reply, &OpenError);
+        trace("pipe client: standard user: replied %d, reply %lx, open error %lu\n", Replied, Reply, OpenError);
+        ok((Replied && Reply == E_ACCESSDENIED) || (!Replied && OpenError == ERROR_ACCESS_DENIED), "pipe client: standard user: replied %d, reply %lx, open error %lu\n", Replied, Reply, OpenError);
+        ok(NothingStarted(), "pipe client: a standard user started an application\n");
+        Reply = 0;
+        Replied = PipeClient(0, Bare, L"/c exit 7", TRUE, &Reply, &OpenError);
+        ok((Replied && Reply == E_ACCESSDENIED) || (!Replied && OpenError == ERROR_ACCESS_DENIED), "pipe client: standard user, a short program: replied %d, reply %lx, open error %lu\n", Replied, Reply, OpenError);
+        ok(NothingStarted(), "pipe client: a standard user started an application (short)\n");
+        g_pipe_base = NULL;
+    }
+    else
+        skip("no standard user: no pipe client of one\n");
+    /* a client of a second session cannot be made here: the guest has one interactive session, and a token cannot be moved to another without
+     * SeTcbPrivilege, which the harness's agent does not hold. The pipe is named by the session of the client: the client of another session
+     * asks for a pipe of its own session, not this shell's. The session 0 caller above is the one such client there is. */
     /* names that are not a family and an application: refused before anything is looked up, nothing starts */
     for (i = 0; i < _countof(Names); i++)
     {
@@ -1661,6 +1732,12 @@ static void HandoffRows(PCWSTR Aumid, DWORD ShellPid, DWORD ShellElevated, DWORD
     ok(NothingStarted(), "pipe client: a bad name started an application\n");
     FindToolProcess(TRUE);
     Sleep(1000);
+    /* no task of the hand-off is left behind */
+    {
+        WCHAR Query[] = L"schtasks.exe /query /tn NitroHandoff";
+
+        ok(RunWait(Query, 30000) != 0, "handoff: the task NitroHandoff is still there\n");
+    }
 }
 
 static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR Path)
@@ -1721,7 +1798,7 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
         CloseHandle(Process);
     }
 
-    HandoffRows(Aumid, ShellPid, ShellElevated, ShellLevel);
+    HandoffRows(Aumid, ShellPid, ShellElevated, ShellLevel, StdToken);
 
     /* the same through a second explorer.exe, which hands the name on (it drops the arguments: the program runs until it is ended) */
     GetWindowsDirectoryW(Windir, MAX_PATH);
@@ -2711,6 +2788,12 @@ static BOOL PlantAsSystem(PCWSTR Full)
     _snwprintf(Result, _countof(Result), L"%ls\\plant.txt", g_dir);
     DeleteFileW(Result);
     if (wcschr(Exe, L' ') || wcschr(Result, L' ')) return FALSE;
+    wcscpy(Command, L"schtasks.exe /delete /tn NitroUpgrade /f");
+    if (CreateProcessW(NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info))
+    {
+        WaitForSingleObject(Info.hProcess, 30000);
+        CloseHandle(Info.hThread); CloseHandle(Info.hProcess);
+    }
     _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroUpgrade /tr \"%ls AppxUpgrade plant %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f", Exe, Full, Result);
     Startup.dwFlags = STARTF_USESHOWWINDOW;
     Startup.wShowWindow = SW_HIDE;
