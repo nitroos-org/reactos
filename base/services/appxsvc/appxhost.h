@@ -22,7 +22,9 @@ struct appxrec_application
 struct appxrec_extension
 {
     DWORD application, kind;    /* APPXPKG_EXTENSION_* */
-    WCHAR *category, *name;
+    WCHAR *category, *name, *value;
+    DWORD flags;                /* APPXPKG_SVC_* / APPXPKG_FW_* / APPXPKG_EXT_ENABLED; checked for the kind */
+    DWORD port_min, port_max;   /* a firewall rule; 0 and 0 otherwise */
 };
 
 struct appxrec_package
@@ -30,6 +32,8 @@ struct appxrec_package
     WCHAR *name, *publisher, *resource_id, *display_name, *publisher_display_name, *logo;
     WORD version[4], min_version[4];
     DWORD architecture, full_trust_capability, capabilities;
+    DWORD capability_set;       /* APPXPKG_CAP_*, only the known bits */
+    BOOL needs_elevation;       /* worked out by the service from the extensions and the capability set, never sent */
     struct appxrec_application *applications;
     DWORD application_count;
     struct appxrec_extension *extensions;

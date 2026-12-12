@@ -108,7 +108,7 @@ static void free_package(struct appxrec_package *p)
     F(p->applications);
     for (i = 0; p->extensions && i < p->extension_count; i++)
     {
-        F(p->extensions[i].category); F(p->extensions[i].name);
+        F(p->extensions[i].category); F(p->extensions[i].name); F(p->extensions[i].value);
     }
     F(p->extensions);
 #undef F
@@ -139,6 +139,48 @@ const struct appxrec_table *appxrec_get_table(const struct appxrec_state *state)
 
 /* ---- PACKAGE ---- */
 
+#define ONE_OF(f, a, b, c) (((f) & ((a) | (b) | (c))) && !(((f) & ((a) | (b) | (c))) & (((f) & ((a) | (b) | (c))) - 1)))
+
+/* what the worker says about one extension, for its kind: a closed set of flags and nothing where nothing belongs */
+static BOOL check_extension(const struct appxrec_package *p, const struct appxrec_extension *e)
+{
+    DWORD f = e->flags;
+
+    if (e->kind > APPXPKG_EXTENSION_FIREWALL_RULE) return FALSE;
+    if (e->kind == APPXPKG_EXTENSION_FIREWALL_RULE)
+    {
+        DWORD dir = f & (APPXPKG_FW_IN | APPXPKG_FW_OUT), proto = f & (APPXPKG_FW_TCP | APPXPKG_FW_UDP);
+
+        if (e->application != APPXPKG_PACKAGE_LEVEL) return FALSE;
+        if (f & ~(APPXPKG_FW_IN | APPXPKG_FW_OUT | APPXPKG_FW_TCP | APPXPKG_FW_UDP | APPXPKG_FW_DOMAIN |
+                  APPXPKG_FW_PRIVATE | APPXPKG_FW_PUBLIC))
+            return FALSE;
+        if (!dir || (dir & (dir - 1)) || !proto || (proto & (proto - 1))) return FALSE;
+        if (!(f & (APPXPKG_FW_DOMAIN | APPXPKG_FW_PRIVATE | APPXPKG_FW_PUBLIC))) return FALSE;
+        if (e->port_min > 65535 || e->port_max > 65535 || e->port_min > e->port_max) return FALSE;
+        if (e->value[0]) return FALSE;
+        return TRUE;
+    }
+    if (e->application >= p->application_count) return FALSE;
+    if (e->port_min || e->port_max) return FALSE;
+    if (e->kind == APPXPKG_EXTENSION_SERVICE)
+    {
+        if (f & ~(APPXPKG_SVC_START_AUTO | APPXPKG_SVC_START_MANUAL | APPXPKG_SVC_START_DISABLED |
+                  APPXPKG_SVC_LOCAL_SYSTEM | APPXPKG_SVC_LOCAL_SERVICE | APPXPKG_SVC_NETWORK_SERVICE))
+            return FALSE;
+        if (!ONE_OF(f, APPXPKG_SVC_START_AUTO, APPXPKG_SVC_START_MANUAL, APPXPKG_SVC_START_DISABLED)) return FALSE;
+        if (!ONE_OF(f, APPXPKG_SVC_LOCAL_SYSTEM, APPXPKG_SVC_LOCAL_SERVICE, APPXPKG_SVC_NETWORK_SERVICE)) return FALSE;
+        /* the account needs its capability, whatever the worker says about the manifest (S2): LocalSystem the
+         * localSystemServices one, the other two packagedServices */
+        if ((f & APPXPKG_SVC_LOCAL_SYSTEM) && !(p->capability_set & APPXPKG_CAP_LOCAL_SYSTEM_SERVICES)) return FALSE;
+        if ((f & (APPXPKG_SVC_LOCAL_SERVICE | APPXPKG_SVC_NETWORK_SERVICE)) && !(p->capability_set & APPXPKG_CAP_PACKAGED_SERVICES)) return FALSE;
+        return appxpkg_service_name_valid(NULL, e->name, (DWORD)wcslen(e->name)) && e->value[0];
+    }
+    if (e->value[0]) return FALSE;
+    if (e->kind == APPXPKG_EXTENSION_STARTUP_TASK) return !(f & ~APPXPKG_EXT_ENABLED);
+    return !f;
+}
+
 /* the counts are read here; the executables are checked against the table once it is complete */
 static DWORD parse_package(struct appxrec_state *st, const BYTE *data, DWORD len)
 {
@@ -152,11 +194,12 @@ static DWORD parse_package(struct appxrec_state *st, const BYTE *data, DWORD len
     for (i = 0; i < 4; i++) p->min_version[i] = get16(&c);
     p->full_trust_capability = get32(&c);
     p->capabilities = get32(&c);
+    p->capability_set = get32(&c);
     p->application_count = get32(&c);
     p->extension_count = get32(&c);
     if (c.bad || p->architecture > APPXPKG_ARCH_X64 || p->full_trust_capability > 1 ||
         p->application_count > APPXPKG_MAX_APPLICATIONS || p->extension_count > APPXPKG_MAX_EXTENSIONS ||
-        p->capabilities > APPXPKG_MAX_CAPABILITIES)
+        p->capabilities > APPXPKG_MAX_CAPABILITIES || (p->capability_set & ~APPXPKG_CAP_ALL))
         return ERROR_INSTALL_FAILED;
     p->name = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
     p->publisher = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
@@ -189,10 +232,15 @@ static DWORD parse_package(struct appxrec_state *st, const BYTE *data, DWORD len
         e->kind = get32(&c);
         e->category = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
         e->name = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
+        e->value = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
+        e->flags = get32(&c);
+        e->port_min = get32(&c);
+        e->port_max = get32(&c);
         if (c.bad) return no_memory ? ERROR_OUTOFMEMORY : ERROR_INSTALL_FAILED;
-        if (e->application >= p->application_count || e->kind > APPXPKG_EXTENSION_FILE_TYPE)
-            return ERROR_INSTALL_FAILED;
+        if (!check_extension(p, e)) return ERROR_INSTALL_FAILED;
+        if (e->kind == APPXPKG_EXTENSION_SERVICE || e->kind == APPXPKG_EXTENSION_FIREWALL_RULE) p->needs_elevation = TRUE;
     }
+    if (p->capability_set & (APPXPKG_CAP_LOCAL_SYSTEM_SERVICES | APPXPKG_CAP_PACKAGED_SERVICES)) p->needs_elevation = TRUE;
     if (c.p != c.end) return ERROR_INSTALL_FAILED;
     /* the paths the manifest names pass the same rule as the package's files */
     if (p->logo[0] && appxpkg_check_path(p->logo, (DWORD)wcslen(p->logo))) return ERROR_INSTALL_FAILED;
@@ -230,6 +278,28 @@ static DWORD check_table(struct appxrec_state *st)
         pair[0].path = a->executable; pair[0].len = exe_len;
         pair[1].path = t->files[a->file].path; pair[1].len = t->files[a->file].path_len;
         if (appxpkg_check_unique(pair, 2, NULL, NULL) != APPXPKG_E_DUPLICATE_NAME) return ERROR_INSTALL_FAILED;
+    }
+    /* a service's Executable and a firewall rule's program are payload files of the table, ending in .exe */
+    for (i = 0; i < p->extension_count; i++)
+    {
+        const struct appxrec_extension *e = &p->extensions[i];
+        const WCHAR *exe = e->kind == APPXPKG_EXTENSION_SERVICE ? e->value :
+                           e->kind == APPXPKG_EXTENSION_FIREWALL_RULE ? e->name : NULL;
+        struct appxpkg_path pair[2];
+        DWORD exe_len, k;
+
+        if (!exe) continue;
+        exe_len = (DWORD)wcslen(exe);
+        if (!exe_len || appxpkg_check_path(exe, exe_len)) return ERROR_INSTALL_FAILED;
+        if (exe_len < 4 || _wcsicmp(exe + exe_len - 4, L".exe")) return ERROR_INSTALL_FAILED;
+        for (k = 0; k < t->count; k++)
+        {
+            if (t->files[k].kind != APPXW_KIND_PAYLOAD) continue;
+            pair[0].path = exe; pair[0].len = exe_len;
+            pair[1].path = t->files[k].path; pair[1].len = t->files[k].path_len;
+            if (appxpkg_check_unique(pair, 2, NULL, NULL) == APPXPKG_E_DUPLICATE_NAME) break;
+        }
+        if (k == t->count) return ERROR_INSTALL_FAILED;
     }
     return ERROR_SUCCESS;
 }

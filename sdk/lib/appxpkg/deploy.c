@@ -695,11 +695,15 @@ static BOOL id_chars(struct appxpkg_string s, DWORD min, DWORD max)
     return TRUE;
 }
 
-/* four numbers 0-65535 separated by '.', without signs or leading zeros */
-static BOOL parse_version(struct appxpkg_string s, WORD out[4])
+/* four numbers 0-65535 separated by '.', without signs or leading zeros. With OVER (not NULL) a part of up to five
+ * digits above 65535 is accepted too, is stored as 65535, and *OVER is set: Windows 10 19045 takes a TargetDeviceFamily
+ * MinVersion="10.0.99999.0" with MaxVersionTested="10.0.99999.0" as a version above this system's and answers
+ * 0x80080204 (kbatch179 P08i). That one shape is what was measured; every other out-of-range shape stays a refusal. */
+static BOOL parse_version_ex(struct appxpkg_string s, WORD out[4], BOOL *over)
 {
     DWORD i = 0, part;
 
+    if (over) *over = FALSE;
     for (part = 0; part < 4; part++)
     {
         DWORD v = 0, digits = 0;
@@ -709,12 +713,22 @@ static BOOL parse_version(struct appxpkg_string s, WORD out[4])
         {
             if (digits && !v) return FALSE;     /* a leading zero */
             v = v * 10 + (s.text[i++] - '0');
-            if (++digits > 5 || v > 0xffff) return FALSE;
+            if (++digits > 5) return FALSE;
+            if (v > 0xffff)
+            {
+                if (!over) return FALSE;
+                *over = TRUE;
+            }
         }
         if (!digits) return FALSE;
-        out[part] = (WORD)v;
+        out[part] = v > 0xffff ? 0xffff : (WORD)v;
     }
     return i == s.len;
+}
+
+static BOOL parse_version(struct appxpkg_string s, WORD out[4])
+{
+    return parse_version_ex(s, out, NULL);
 }
 
 static int compare_versions(const WORD a[4], const WORD b[4])
@@ -806,6 +820,25 @@ static DWORD check_protocol(char *name, DWORD len)
     return APPXPKG_OK;
 }
 
+/* the reserved-scheme list again, for the service (UTF-16, any case) */
+BOOL appxpkg_scheme_reserved(const WCHAR *scheme)
+{
+    char name[48];
+    DWORD i, len = 0;
+
+    while (scheme[len]) len++;
+    if (len < 2 || len > 39) return TRUE;
+    for (i = 0; i < len; i++)
+    {
+        if (scheme[i] > 0x7f) return TRUE;
+        name[i] = (char)scheme[i];
+        if (name[i] >= 'A' && name[i] <= 'Z') name[i] = name[i] - 'A' + 'a';
+    }
+    for (i = 0; i < sizeof(reserved_schemes) / sizeof(reserved_schemes[0]); i++)
+        if (is(name, len, reserved_schemes[i])) return TRUE;
+    return FALSE;
+}
+
 static BOOL add_extension(struct manifest_state *s, DWORD kind, struct appxpkg_string category,
                           struct appxpkg_string name)
 {
@@ -859,15 +892,13 @@ static BOOL extension_executable(struct manifest_state *s, struct appxpkg_string
     return TRUE;
 }
 
-/* A service name: 1 to 256 characters, none below U+0020, no '/' or '\' */
+/* A service name: the rule of appxpkg_service_name_valid (OURS: 1-80 characters of [A-Za-z0-9._-], no leading or trailing dot).
+ * OWNER DECISION PENDING (W37-05): Windows 10 (measured 2026-12-12) accepted, from an elevated administrator, a name with a space,
+ * a leading dot, a non-ASCII letter, 81 characters, `$`, `#` and a trailing dot; the service was created Manual/LocalSystem.
+ * Ours stays stricter until the owner answers. */
 static BOOL service_name_ok(struct appxpkg_string n)
 {
-    DWORD i;
-
-    if (!n.len || utf8_chars(n.text, n.len) > 256) return FALSE;
-    for (i = 0; i < n.len; i++)
-        if ((BYTE)n.text[i] < 0x20 || n.text[i] == '/' || n.text[i] == '\\') return FALSE;
-    return TRUE;
+    return appxpkg_service_name_valid(n.text, NULL, n.len);
 }
 
 /* a port number attribute, absent: DEF */
@@ -932,13 +963,16 @@ static BOOL manifest_family(struct manifest_state *s, const struct xml_attr *att
 {
     const struct xml_attr *name = attr(attrs, count, NULL, "Name");
     WORD min[4], max[4];
+    BOOL min_over, max_over;
 
-    if (!name || !parse_version(string_of(attr(attrs, count, NULL, "MinVersion")), min) ||
-        !parse_version(string_of(attr(attrs, count, NULL, "MaxVersionTested")), max))
+    if (!name || !parse_version_ex(string_of(attr(attrs, count, NULL, "MinVersion")), min, &min_over) ||
+        !parse_version_ex(string_of(attr(attrs, count, NULL, "MaxVersionTested")), max, &max_over))
         return manifest_fail(s, APPXPKG_E_MANIFEST_DEVICE_FAMILY);
     if (!is(name->value, name->value_len, "Windows.Desktop") && !is(name->value, name->value_len, "Windows.Universal"))
         return TRUE;
-    if (compare_versions(min, s->system_version) > 0)
+    /* a part above 65535 is above any version this system reports (VERIFY ON ORACLE for MaxVersionTested alone, and for
+     * MinVersion with a valid MaxVersionTested: only both out of range were measured) */
+    if (min_over || compare_versions(min, s->system_version) > 0)
     {
         s->family_too_new = TRUE;
         return TRUE;

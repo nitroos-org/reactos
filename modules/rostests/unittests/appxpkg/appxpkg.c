@@ -829,6 +829,12 @@ static void test_manifest(void)
     M(APPXPKG_E_MANIFEST_DEPENDENCY, "</Dependencies>", "<PackageDependency Name=\"Microsoft.VCLibs.140.00\" "
       "MinVersion=\"14.0.0.0\" Publisher=\"CN=Microsoft Corporation\"/></Dependencies>");
     M(APPXPKG_E_MANIFEST_MIN_VERSION, "MinVersion=\"10.0.17763.0\"", "MinVersion=\"10.0.22000.0\"");
+    /* P08i (measured): both versions with a part above 65535 */
+    M(APPXPKG_E_MANIFEST_MIN_VERSION, "MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.19041.0\"", "MinVersion=\"10.0.99999.0\" MaxVersionTested=\"10.0.99999.0\"");
+    M(APPXPKG_E_MANIFEST_MIN_VERSION, "MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.19041.0\"", "MinVersion=\"10.0.65536.0\" MaxVersionTested=\"10.0.65536.0\"");
+    /* not measured, still refused: six digits, a negative or signed part */
+    M(APPXPKG_E_MANIFEST_DEVICE_FAMILY, "MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.19041.0\"", "MinVersion=\"10.0.100000.0\" MaxVersionTested=\"10.0.100000.0\"");
+    M(APPXPKG_E_MANIFEST_DEVICE_FAMILY, "MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.19041.0\"", "MinVersion=\"10.0.-1.0\" MaxVersionTested=\"10.0.19041.0\"");
     M(APPXPKG_E_MANIFEST_DEVICE_FAMILY, "Windows.Desktop", "Windows.Xbox");
     M(APPXPKG_E_MANIFEST_DEVICE_FAMILY, "MinVersion=\"10.0.17763.0\"", "MinVersion=\"10.0\"");
     /* applications */
