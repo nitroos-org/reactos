@@ -22,6 +22,8 @@
 #include <wine/mssign.h>
 #include "appxsvc_c.h"
 #include "pkgbuild.h"
+#include "manifesttie.h"
+#include "appxproto.h"
 #define APPX_REPORT_REGISTERED 1
 #define APPX_REPORT_REMOVED 2
 
@@ -158,6 +160,8 @@ static BYTE big[65536 * 2 + 5];
 
 /* Builds a package of the manifest with PUBLISHER, writes it as NAME in the test directory and signs it (SIGNER NULL:
  * not signed). FLAGS: 1 = a payload block that the block map does not describe. */
+static const char *g_base_manifest;     /* when set, the manifest to start from (instead of pk_default_manifest) */
+
 static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR replace_to, DWORD flags,
                          const struct signer *signer, WCHAR *path)
 {
@@ -174,7 +178,7 @@ static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR
     parts[1].zip_name = "Assets/Logo.png"; parts[1].data = (const BYTE *)"png"; parts[1].len = 3; parts[1].map_name = "Assets\\Logo.png";
     parts[2].zip_name = "data/three.bin"; parts[2].data = big; parts[2].len = sizeof(big); parts[2].map_name = "data\\three.bin";
     parts[2].tamper = flags & 1;
-    strcpy(manifest, pk_default_manifest);
+    strcpy(manifest, g_base_manifest ? g_base_manifest : pk_default_manifest);
     p = strstr(manifest, "CN=Test");
     if (p)
     {
@@ -776,6 +780,183 @@ static void SpyStop(struct pipe_spy *Spy)
     CloseHandle(Spy->pipe);
 }
 
+/* ---- the signed manifest, and packages with a service (review 3c M2, manifest_verified) ---- */
+
+static void ReplaceOnce(char *Text, const char *From, const char *To)
+{
+    char *At = strstr(Text, From);
+
+    if (!At) return;
+    memmove(At + strlen(To), At + strlen(From), strlen(At + strlen(From)) + 1);
+    memcpy(At, To, strlen(To));
+}
+
+#define NS_DESKTOP6 "xmlns:desktop6=\"http://schemas.microsoft.com/appx/manifest/desktop/windows10/6\" "
+#define NS_DESKTOP2 "xmlns:desktop2=\"http://schemas.microsoft.com/appx/manifest/desktop/windows10/2\" "
+
+/* a package whose application declares the packaged service NAME under ACCOUNT ("localService" or "localSystem"), and with RULES a firewall rule */
+static BOOL make_service_package(PCWSTR File, PCSTR Name, PCSTR Account, BOOL Rules, const struct signer *Signer, WCHAR *Path)
+{
+    static char Manifest[4096];
+    char Ext[1024], Caps[256], PkgExt[512];
+    BOOL System = !strcmp(Account, "localSystem"), Ok;
+
+    strcpy(Manifest, pk_default_manifest);
+    ReplaceOnce(Manifest, "IgnorableNamespaces=\"uap rescap\"", NS_DESKTOP6 NS_DESKTOP2 "IgnorableNamespaces=\"uap rescap desktop6 desktop2\"");
+    sprintf(Caps, "<rescap:Capability Name=\"runFullTrust\"/><rescap:Capability Name=\"packagedServices\"/>%s",
+            System ? "<rescap:Capability Name=\"localSystemServices\"/>" : "");
+    ReplaceOnce(Manifest, "<rescap:Capability Name=\"runFullTrust\"/>", Caps);
+    sprintf(Ext, "<Extensions><desktop6:Extension Category=\"windows.service\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+            "<desktop6:Service Name=\"%s\" StartupType=\"manual\" StartAccount=\"%s\"/></desktop6:Extension></Extensions></Application></Applications>", Name, Account);
+    PkgExt[0] = 0;
+    if (Rules)
+        strcpy(PkgExt, "<Extensions><desktop2:Extension Category=\"windows.firewallRules\"><desktop2:FirewallRules Executable=\"app\\Tool.exe\">"
+               "<desktop2:Rule Direction=\"out\" IPProtocol=\"TCP\" Profile=\"all\"/></desktop2:FirewallRules></desktop2:Extension></Extensions>");
+    strcat(Ext, PkgExt);
+    ReplaceOnce(Manifest, "</Application></Applications>", Ext);
+    g_base_manifest = Manifest;
+    Ok = make_package(File, "CN=Appx stage test signer", NULL, NULL, 0, Signer, Path);
+    g_base_manifest = NULL;
+    return Ok;
+}
+
+static BOOL ServiceConfig(PCWSTR Name, PWSTR Image, DWORD Units, DWORD *Start, PWSTR Account, DWORD AccountUnits)
+{
+    SC_HANDLE Scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), S;
+    QUERY_SERVICE_CONFIGW *Config;
+    DWORD Need = 0;
+    BOOL Ok = FALSE;
+
+    if (!Scm) return FALSE;
+    S = OpenServiceW(Scm, Name, SERVICE_QUERY_CONFIG);
+    if (S)
+    {
+        QueryServiceConfigW(S, NULL, 0, &Need);
+        Config = Need ? HeapAlloc(GetProcessHeap(), 0, Need) : NULL;
+        if (Config && QueryServiceConfigW(S, Config, Need, &Need))
+        {
+            wcsncpy(Image, Config->lpBinaryPathName, Units - 1); Image[Units - 1] = 0;
+            *Start = Config->dwStartType;
+            wcsncpy(Account, Config->lpServiceStartName ? Config->lpServiceStartName : L"", AccountUnits - 1); Account[AccountUnits - 1] = 0;
+            Ok = TRUE;
+        }
+        HeapFree(GetProcessHeap(), 0, Config);
+        CloseServiceHandle(S);
+    }
+    CloseServiceHandle(Scm);
+    return Ok;
+}
+
+static void DropService(PCWSTR Name)
+{
+    SC_HANDLE Scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS), S;
+
+    if (!Scm) return;
+    S = OpenServiceW(Scm, Name, DELETE);
+    if (S) { DeleteService(S); CloseServiceHandle(S); }
+    CloseServiceHandle(Scm);
+}
+
+/* An elevated administrator's Add of a package with a packaged service (and rules) completes: the service exists, Manual, with the declared
+ * account and its image inside the package folder; the package's Remove takes it away. */
+static void ExpectServiceAdded(const char *What, PCWSTR Service, PCWSTR Account, const struct result *R)
+{
+    WCHAR Full[MAX_PATH], Image[MAX_PATH * 2], Expected[MAX_PATH * 2], Root[MAX_PATH], Name[100];
+    DWORD Start = 0;
+    struct result Gone;
+
+    ok(R->begin == 0 && R->state == APPXSVC_STATE_COMPLETED, "%s: begin %lx state %lu error %lu extended %lx\n", What, R->begin, R->state, R->error, R->extended);
+    ok(StagingCount() == 0, "%s: %lu items are left in the staging directory\n", What, StagingCount());
+    ok(RootCount() == 1, "%s: %lu items are in the package root, expected the package\n", What, RootCount());
+    if (!FirstRootEntry(Full, MAX_PATH)) { DropService(Service); return; }
+    if (!GetEnvironmentVariableW(L"ProgramFiles", Root, MAX_PATH)) wcscpy(Root, L"C:\\Program Files");
+    if (ServiceConfig(Service, Image, _countof(Image), &Start, Name, _countof(Name)))
+    {
+        _snwprintf(Expected, _countof(Expected), L"\"%ls\\WindowsApps\\%ls\\app\\Tool.exe\"", Root, Full);
+        ok(!_wcsicmp(Image, Expected), "%s: image path %ls, expected %ls\n", What, Image, Expected);
+        ok(Start == SERVICE_DEMAND_START, "%s: start type %lu, expected Manual\n", What, Start);
+        ok(!_wcsicmp(Name, Account), "%s: account %ls, expected %ls\n", What, Name, Account);
+    }
+    else ok(0, "%s: the service %ls does not exist (%lu)\n", What, Service, GetLastError());
+    Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &Gone);
+    ok(Gone.begin == 0 && Gone.state == APPXSVC_STATE_COMPLETED, "%s: remove: begin %lx state %lu error %lu extended %lx\n", What, Gone.begin, Gone.state, Gone.error, Gone.extended);
+    ok(RootCount() == 0, "%s: %lu items are still in the package root after the Remove\n", What, RootCount());
+    ok(!ServiceConfig(Service, Image, _countof(Image), &Start, Name, _countof(Name)), "%s: the service stayed after the Remove\n", What);
+    DropService(Service);
+}
+
+static void ServiceRows(const struct signer *Good, HANDLE StdToken, PWSTR Path)
+{
+    struct result R;
+
+    DropService(L"Orm5StageSvcA");
+    DropService(L"Orm5StageSvcB");
+    ok(make_service_package(L"svc-a.msix", "Orm5StageSvcA", "localService", FALSE, Good, Path), "package\n");
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    ExpectServiceAdded("a LocalService service (administrator)", L"Orm5StageSvcA", L"NT AUTHORITY\\LocalService", &R);
+    ok(make_service_package(L"svc-b.msix", "Orm5StageSvcB", "localSystem", TRUE, Good, Path), "package\n");
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    ExpectServiceAdded("a LocalSystem service and a firewall rule (administrator)", L"Orm5StageSvcB", L"LocalSystem", &R);
+    if (StdToken)
+    {
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("a LocalSystem service and a firewall rule (standard user)", &R, 0, HR_GENERIC);
+        ok(make_service_package(L"svc-a2.msix", "Orm5StageSvcA", "localService", FALSE, Good, Path), "package\n");
+        Run(StdToken, APPXSVC_OP_ADD, Path, &R);
+        Expect("a LocalService service (standard user)", &R, 0, HR_GENERIC);
+    }
+}
+
+/* The tie itself (what the service does with the worker's stream): the signed manifest of the copy against what comes. The default
+ * manifest of the builder with the default publisher is the manifest of the package. */
+static void TieRows(void)
+{
+    struct manifest_tie *Tie = NULL;
+    WCHAR Path[MAX_PATH];
+    HANDLE File;
+    struct appxrec_file Files[3];
+    struct appxrec_table Table = { Files, 2, 0 };
+    BYTE Altered[4096];
+    DWORD Length = (DWORD)strlen(pk_default_manifest), Half = Length / 2;
+
+    ok(make_package(L"tie.msix", "CN=Test", NULL, NULL, 0, NULL, Path), "package\n");
+    File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "tie: open %ls: %lu\n", Path, GetLastError());
+    if (File == INVALID_HANDLE_VALUE) return;
+    ok(appx_tie_load(File, &Tie) && Tie, "tie: the signed manifest is not read: %lu\n", GetLastError());
+    CloseHandle(File);
+    if (!Tie) return;
+    memset(Files, 0, sizeof(Files));
+    Files[0].kind = APPXW_KIND_PAYLOAD; Files[0].size = 3; Files[0].path = (WCHAR *)L"Assets\\Logo.png";
+    Files[1].kind = APPXW_KIND_PAYLOAD; Files[1].size = Length; Files[1].path = (WCHAR *)L"AppxManifest.xml";
+    ok(appx_tie_table(Tie, &Table), "tie: a table with the manifest of the signed size is refused\n");
+    ok(appx_tie_data(Tie, 0, (const BYTE *)"png", 3), "tie: another file's data is refused\n");
+    ok(appx_tie_data(Tie, 1, (const BYTE *)pk_default_manifest, Half) && appx_tie_data(Tie, 1, (const BYTE *)pk_default_manifest + Half, Length - Half) &&
+       appx_tie_end(Tie, 1), "tie: the signed bytes in two pieces are refused\n");
+    ok(!appx_tie_data(Tie, 1, (const BYTE *)"x", 1), "tie: a byte beyond the signed manifest is accepted\n");
+
+    /* a manifest that differs: one byte, in the middle of the stream */
+    ok(appx_tie_table(Tie, &Table), "tie: table\n");
+    memcpy(Altered, pk_default_manifest, Length);
+    Altered[Half] ^= 1;
+    ok(!appx_tie_data(Tie, 1, Altered, Length), "tie: a manifest that differs in one byte is accepted\n");
+    ok(appx_tie_table(Tie, &Table), "tie: table\n");
+    ok(appx_tie_data(Tie, 1, (const BYTE *)pk_default_manifest, Length - 1) && !appx_tie_end(Tie, 1), "tie: a manifest one byte short is accepted\n");
+    /* the table: a manifest of another size, two manifests, none, or the name only in a footprint part */
+    Files[1].size = Length + 1;
+    ok(!appx_tie_table(Tie, &Table), "tie: a table with a manifest of another size is accepted\n");
+    Files[1].size = Length;
+    Files[2] = Files[1];
+    Table.count = 3;
+    ok(!appx_tie_table(Tie, &Table), "tie: a table with two manifests is accepted\n");
+    Table.count = 1;
+    ok(!appx_tie_table(Tie, &Table), "tie: a table without a manifest is accepted\n");
+    Table.count = 2;
+    Files[1].kind = APPXW_KIND_FOOTPRINT;
+    ok(!appx_tie_table(Tie, &Table), "tie: a footprint part named like the manifest is taken for it\n");
+    appx_tie_free(Tie);
+}
+
 START_TEST(AppxStage)
 {
     HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
@@ -833,6 +1014,8 @@ START_TEST(AppxStage)
         Run(StdToken, APPXSVC_OP_ADD, Path, &User);
         ExpectAdded("good (standard user)", StdToken, &User);
     }
+    TieRows();
+    ServiceRows(&Good, StdToken, Path);
 
     /* The client died between the two parts: the machine part stands (the key is State 4, the files are held), nothing user-side was
      * written; the per-logon function of the same user (the export appxlogon.exe calls) finishes it, and the key is State 1 */
@@ -941,7 +1124,7 @@ START_TEST(AppxStage)
 
 
     /* The source on another volume. The SYSTEM open skips the descriptor of the volume device, so the service checks the caller against it
-     * too (kopus18 msix-5 M2): a drive that a virtual CD-ROM mounted for one user is not a source for another user; a drive that grants
+     * too (security review M2): a drive that a virtual CD-ROM mounted for one user is not a source for another user; a drive that grants
      * access, an ordinary volume and a FAT volume are sources for everybody who can read the file (M3, VERIFY ON ORACLE for Windows). */
     {
         HANDLE Disk = NULL;
@@ -996,7 +1179,7 @@ START_TEST(AppxStage)
     }
     {
         /* a junction under the caller's directory that leads to \Device\NamedPipe, and a pipe server of the caller's behind it: the open the
-         * service makes as SYSTEM must give that server no identity above anonymous (kopus18 msix-5 M1), and the deploy is refused */
+         * service makes as SYSTEM must give that server no identity above anonymous (security review M1), and the deploy is refused */
         WCHAR Junction[MAX_PATH], Source[MAX_PATH];
         struct pipe_spy Spy;
 

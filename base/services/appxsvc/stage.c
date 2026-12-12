@@ -25,6 +25,7 @@
 #include "appxhost.h"
 #include <appmodel.h>
 #include "appxpkg.h"
+#include "manifesttie.h"
 #include "appxdeploy.h"
 #include "stage.h"
 #include "appxsvc_s.h"
@@ -70,6 +71,7 @@ struct stage
     struct appx_add *add;               /* the stage-2 library's operation: names, journal, writer, commit */
     ULONGLONG floor, written, next_check;
     volatile LONG progress;             /* counts what the operation has done, for the watchdog */
+    struct manifest_tie *tie;           /* the signed manifest (manifesttie.c), NULL when it could not be read */
 };
 
 /* the code Windows shows for a refusal of the package: the specific one for a caller that has an administrator
@@ -408,7 +410,7 @@ static HANDLE open_device_of(HANDLE file)
 
 /* May the caller read the VOLUME? The SYSTEM open skips the descriptor of the volume device, and some volumes keep their only guard
  * there (a drive the virtual CD-ROM driver mounted for one user, an attached disk with a restricted descriptor), so the caller
- * is also checked against the descriptor of the device the file lives on (kopus18 msix-5 M2). A volume that cannot be named or opened
+ * is also checked against the descriptor of the device the file lives on (security review M2). A volume that cannot be named or opened
  * this way is refused. */
 static BOOL caller_may_read_volume(const struct appx_caller *caller, HANDLE file)
 {
@@ -458,7 +460,7 @@ static DWORD open_source(struct stage *s, PCWSTR path, HANDLE *file)
         *file = CreateFileW(path, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                             FILE_FLAG_SEQUENTIAL_SCAN | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, NULL);   /* the open is SYSTEM's of a path the caller chose: a
                                                                                                           * junction may lead it to a server of the caller's, which then gets no
-                                                                                                          * identity (kopus18 msix-5 M1) */
+                                                                                                          * identity (security review M1) */
         if (*file != INVALID_HANDLE_VALUE) break;
         error = GetLastError();
         /* a sharing violation is the caller holding the file open for writing: a bounded wait, so the caller cannot park the
@@ -688,6 +690,12 @@ static BOOL sink_table(void *context, const struct appxrec_package *package, con
         return FALSE;
     }
 #endif
+    if (s->tie && !appx_tie_table(s->tie, table))
+    {
+        s->extended = refusal(s->caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
+        *error = ERROR_INSTALL_INVALID_PACKAGE;
+        return FALSE;
+    }
     /* the files, the footprint and what must be left on the disk */
     floor = floor_for(s->staging, &free_bytes);
     if (free_bytes < floor || free_bytes - floor < table->total)
@@ -724,6 +732,13 @@ static BOOL sink_data(void *context, DWORD index, const BYTE *data, DWORD length
     struct stage *s = context;
 
     if (appx_operation_canceled(s->operation)) { *error = ERROR_INSTALL_CANCEL; return FALSE; }
+    if (s->tie && !appx_tie_data(s->tie, index, data, length))
+    {
+        /* the manifest the writer gets must be the signed one, byte for byte */
+        s->extended = refusal(s->caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
+        *error = ERROR_INSTALL_INVALID_PACKAGE;
+        return FALSE;
+    }
     if (!appx_add_data(s->add, index, data, length, error)) return FALSE;
     s->written += length;
     if (s->written >= s->next_check)
@@ -741,6 +756,12 @@ static BOOL sink_file_end(void *context, DWORD index, DWORD *error)
 {
     struct stage *s = context;
 
+    if (s->tie && !appx_tie_end(s->tie, index))
+    {
+        s->extended = refusal(s->caller, HRESULT_FROM_WIN32(ERROR_INSTALL_INVALID_PACKAGE));
+        *error = ERROR_INSTALL_INVALID_PACKAGE;
+        return FALSE;
+    }
     return appx_add_file_end(s->add, index, error);
 }
 
@@ -792,9 +813,9 @@ static DWORD begin_add(struct stage *s)
     input.kind = appx_operation_kind(s->operation);
     input.sid = sid;
     input.digest = digest;
-    /* input.manifest_verified stays FALSE (3c review M2): nothing here ties the bytes of the written AppxManifest.xml to the signature
-     * without trusting the worker, so a package with a service or firewall rules is refused by the library until that is done (the
-     * AXBM block-map digest of the manifest read by the service itself) */
+    /* 3c review M2: the signed manifest read by the service itself; the sinks refuse any other bytes for AppxManifest.xml, so what the
+     * library registers is the signed manifest. Without it (not readable) a package with a service or firewall rules is refused. */
+    input.manifest_verified = appx_tie_load(s->copy_handle, &s->tie);
     input.caller_administrator = s->caller->administrator;      /* the library refuses a package with a service or firewall rules to anyone else (0x80073D19) */
     input.digest_length = sizeof(digest);
     input.signer_thumbprint = thumbprint;
@@ -830,6 +851,7 @@ static void stage_free(struct stage *s)
         WinVerifyTrust(INVALID_HANDLE_VALUE, &s->trust_action, &s->trust_data);
     }
     if (s->add) appx_add_abort(s->add);             /* an operation that did not finish: what it made goes */
+    appx_tie_free(s->tie);
     if (s->copy_handle) CloseHandle(s->copy_handle);
     if (s->copy[0]) DeleteFileW(s->copy);
 }

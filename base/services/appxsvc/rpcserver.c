@@ -119,9 +119,27 @@ DWORD __stdcall AppxKey(handle_t hBinding, DWORD dwIndex, APPXSVC_KEY *pKey)
     return error;
 }
 
+/* the machine parts that are not queued operations run under the queue's operation lock (appx_queue_exclusive) */
+struct machine_call { const WCHAR *sid, *full_name; DWORD outcome; };
+
+static DWORD run_report(void *context)
+{
+    struct machine_call *c = context;
+
+    return appx_machine_report(&g_appx_env, c->sid, c->full_name, c->outcome);
+}
+
+static DWORD run_logon(void *context)
+{
+    struct machine_call *c = context;
+
+    return appx_machine_logon(&g_appx_env, c->sid);
+}
+
 DWORD __stdcall AppxReport(handle_t hBinding, WCHAR *pwszFullName, DWORD dwOutcome)
 {
     struct appx_caller caller;
+    struct machine_call call;
     WCHAR *sid = NULL;
     DWORD error;
 
@@ -132,7 +150,8 @@ DWORD __stdcall AppxReport(handle_t hBinding, WCHAR *pwszFullName, DWORD dwOutco
     if (error) return error;
     if (!ConvertSidToStringSidW(caller.user, &sid)) { appx_caller_free(&caller); return GetLastError(); }
     /* only the caller's own key; nothing else the user side says is taken */
-    error = appx_machine_report(&g_appx_env, sid, pwszFullName, dwOutcome);
+    call.sid = sid; call.full_name = pwszFullName; call.outcome = dwOutcome;
+    error = appx_queue_exclusive(run_report, &call);
     LocalFree(sid);
     appx_caller_free(&caller);
     return error;
@@ -192,6 +211,7 @@ DWORD __stdcall AppxFind(handle_t hBinding, DWORD dwKind, WCHAR *pwszValue, DWOR
 DWORD __stdcall AppxLogon(handle_t hBinding)
 {
     struct appx_caller caller;
+    struct machine_call call;
     WCHAR *sid = NULL;
     DWORD error;
 
@@ -200,7 +220,8 @@ DWORD __stdcall AppxLogon(handle_t hBinding)
     error = appx_caller_from_rpc(hBinding, &caller);
     if (error) return error;
     if (!ConvertSidToStringSidW(caller.user, &sid)) { appx_caller_free(&caller); return GetLastError(); }
-    error = appx_machine_logon(&g_appx_env, sid);
+    call.sid = sid; call.full_name = NULL; call.outcome = 0;
+    error = appx_queue_exclusive(run_logon, &call);
     LocalFree(sid);
     appx_caller_free(&caller);
     return error;

@@ -1292,7 +1292,34 @@ static void *rpcrt4_protseq_np_get_wait_array(RpcServerProtseq *protseq, void *p
             case STATUS_PENDING:
                 break;
             default:
+#ifdef __REACTOS__
+                /* A client that opened the new instance and closed it again before the listen leaves the instance
+                 * closing (STATUS_PIPE_CLOSING): disconnect it and listen again, as a pipe server does after
+                 * ConnectNamedPipe fails with ERROR_NO_DATA. Without that the endpoint takes no client any more */
+                if (status == STATUS_PIPE_CLOSING || status == STATUS_PIPE_BROKEN)
+                {
+                    IO_STATUS_BLOCK disconnect_io;
+
+                    NtFsControlFile(conn->pipe, NULL, NULL, NULL, &disconnect_io, FSCTL_PIPE_DISCONNECT, NULL, 0, NULL, 0);
+                    status = NtFsControlFile(conn->pipe, event, NULL, NULL, &conn->io_status, FSCTL_PIPE_LISTEN, NULL, 0, NULL, 0);
+                    if (status == STATUS_PENDING)
+                        break;
+                    if (status == STATUS_SUCCESS || status == STATUS_PIPE_CONNECTED)
+                    {
+                        conn->io_status.Status = status;
+                        SetEvent(event);
+                        break;
+                    }
+                }
+#endif
                 ERR("pipe listen error %lx\n", status);
+#ifdef __REACTOS__
+                /* Any other failure: the instance is done with; the next round makes another */
+                release_np_event(conn, event);
+                CloseHandle(conn->pipe);
+                conn->pipe = NULL;
+                npps->retry = TRUE;
+#endif
                 continue;
             }
 
@@ -1380,7 +1407,16 @@ static int rpcrt4_protseq_np_wait_for_new_connection(RpcServerProtseq *protseq, 
                 if (conn->io_status.Status == STATUS_SUCCESS || conn->io_status.Status == STATUS_PIPE_CONNECTED)
                     cconn = rpcrt4_spawn_connection(&conn->common);
                 else
+                {
                     ERR("listen failed %lx\n", conn->io_status.Status);
+#ifdef __REACTOS__
+                    /* The same for a listen that ends without a client: the next instance, not the end of the server */
+                    CloseHandle(conn->pipe);
+                    conn->pipe = NULL;
+                    LeaveCriticalSection(&protseq->cs);
+                    return 1;
+#endif
+                }
                 break;
             }
         }

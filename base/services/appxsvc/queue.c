@@ -27,6 +27,7 @@ struct appx_operation
 };
 
 static CRITICAL_SECTION g_lock;
+static CRITICAL_SECTION g_run;  /* held while an operation runs, and by appx_queue_exclusive: one change of the machine state at a time */
 static struct appx_operation *g_first, *g_last;
 static HANDLE g_wake, g_thread;
 static HANDLE g_quit;           /* manual reset: set when the queue stops; every wait ends then */
@@ -120,7 +121,9 @@ static DWORD WINAPI worker(PVOID unused)
         op->status.state = APPXSVC_STATE_PROCESSING;
         LeaveCriticalSection(&g_lock);
 
+        EnterCriticalSection(&g_run);
         error = g_runner(op, &extended);
+        LeaveCriticalSection(&g_run);
 
         EnterCriticalSection(&g_lock);
         op->status.error = error;
@@ -147,6 +150,7 @@ DWORD appx_queue_start(appx_runner runner)
 {
     if (g_started) return ERROR_ALREADY_EXISTS;
     InitializeCriticalSection(&g_lock);
+    InitializeCriticalSection(&g_run);
     g_runner = runner;
     g_stopping = FALSE;
     g_first = g_last = NULL;
@@ -225,7 +229,26 @@ void appx_queue_stop(void)
     }
     g_first = g_last = NULL;
     g_started = FALSE;
+    DeleteCriticalSection(&g_run);
     DeleteCriticalSection(&g_lock);
+}
+
+/* Runs FN under the lock the queue's operations run under: a change of the machine state made outside the queue (the machine part
+ * of the per-logon function, a user's report) never interleaves with an operation. It waits for the operation that runs; the RPC
+ * calls end before the queue stops (service_main), so the lock is there for every caller. */
+DWORD appx_queue_exclusive(DWORD (*fn)(void *context), void *context)
+{
+    BOOL stopping;
+    DWORD error;
+
+    if (!g_started) return ERROR_SERVICE_NOT_ACTIVE;
+    EnterCriticalSection(&g_run);
+    EnterCriticalSection(&g_lock);
+    stopping = g_stopping;
+    LeaveCriticalSection(&g_lock);
+    error = stopping ? ERROR_SERVICE_NOT_ACTIVE : fn(context);
+    LeaveCriticalSection(&g_run);
+    return error;
 }
 
 DWORD appx_queue_begin(const struct appx_caller *caller, DWORD kind, DWORD options, const WCHAR *target, GUID *id,

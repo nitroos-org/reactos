@@ -52,13 +52,77 @@ static DWORD ensure_service(void)
     return error;
 }
 
-/* a binding to the service at the identification level; NULL: none */
-static handle_t bind_service(void)
+/* ---- who answers ----
+ * ncalrpc is a named pipe here, and a pipe name belongs to whoever makes it first: a user's process can make \pipe\lrpc\appxsvc while
+ * the service is stopped. Before a binding is used, the server end of the pipe must belong to the process the service control manager
+ * runs the service in, and after the calls the service must still be running in that process; a result from anything else is not
+ * taken. The process of the server end comes from the pipe file system, not from anything the server says. */
+
+#define APPX_ENDPOINT_PIPE                  L"\\\\.\\pipe\\lrpc\\appxsvc"
+#define APPX_FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE 0x110030      /* CTL_CODE(FILE_DEVICE_NAMED_PIPE, 12, METHOD_BUFFERED, FILE_ANY_ACCESS) */
+LONG NTAPI NtFsControlFile(HANDLE File, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatus, ULONG Code,
+                           PVOID Input, ULONG InputLength, PVOID Output, ULONG OutputLength);
+
+/* the process the service runs in (RUNNING only); 0 otherwise */
+static DWORD service_process(void)
+{
+    SC_HANDLE manager, service;
+    SERVICE_STATUS_PROCESS status;
+    DWORD needed, pid = 0;
+
+    manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!manager) return 0;
+    service = OpenServiceW(manager, L"AppXSvc", SERVICE_QUERY_STATUS);
+    if (service)
+    {
+        if (QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE *)&status, sizeof(status), &needed) &&
+            status.dwCurrentState == SERVICE_RUNNING)
+            pid = status.dwProcessId;
+        CloseServiceHandle(service);
+    }
+    CloseServiceHandle(manager);
+    return pid;
+}
+
+/* the process that made the server end of the endpoint, from the pipe file system; 0: none. The open is anonymous, so a server that
+ * is not the service learns nothing about this process from it. */
+static DWORD endpoint_server_process(void)
+{
+    struct { LONG Status; ULONG_PTR Information; } iosb;
+    ULONG pid = 0;
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    DWORD i;
+
+    for (i = 0; i < 5 && pipe == INVALID_HANDLE_VALUE; i++)
+    {
+        pipe = CreateFileW(APPX_ENDPOINT_PIPE, GENERIC_READ, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, NULL);
+        if (pipe == INVALID_HANDLE_VALUE && (GetLastError() != ERROR_PIPE_BUSY || !WaitNamedPipeW(APPX_ENDPOINT_PIPE, 2000))) break;
+    }
+    if (pipe == INVALID_HANDLE_VALUE) return 0;
+    if (NtFsControlFile(pipe, NULL, NULL, NULL, &iosb, APPX_FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE, (PVOID)"ServerProcessId",
+                        sizeof("ServerProcessId"), &pid, sizeof(pid)) < 0)
+        pid = 0;
+    CloseHandle(pipe);
+    return pid;
+}
+
+/* after the calls on a binding of bind_service: the service still runs in the process it ran in before them. Only the service and
+ * administrators can add a server end to its pipe, so while it runs in that process every connection reached it. */
+static BOOL still_service(DWORD pid)
+{
+    return pid && service_process() == pid;
+}
+
+/* a binding to the service at the identification level, after the check of who answers (*PID: the service's process, for
+ * still_service); NULL: none */
+static handle_t bind_service(DWORD *pid)
 {
     RPC_WSTR string = NULL;
     RPC_BINDING_HANDLE binding = NULL;
     RPC_SECURITY_QOS qos;
 
+    *pid = service_process();
+    if (!*pid || endpoint_server_process() != *pid) return NULL;
     if (RpcStringBindingComposeW(NULL, (RPC_WSTR)L"ncalrpc", NULL, (RPC_WSTR)L"appxsvc", NULL, &string) != RPC_S_OK) return NULL;
     if (RpcBindingFromStringBindingW(string, &binding) != RPC_S_OK) binding = NULL;
     RpcStringFreeW(&string);
@@ -80,12 +144,12 @@ DWORD deploy_begin(DWORD kind, DWORD options, const WCHAR *target, GUID *id, DWO
 {
     APPXSVC_REQUEST request = { kind, options, (WCHAR *)target };
     handle_t binding;
-    DWORD error = ensure_service();
+    DWORD error = ensure_service(), pid;
 
     *extended = 0;
     memset(id, 0, sizeof(*id));
     if (error) { *extended = HRESULT_FROM_WIN32(error); return error; }
-    binding = bind_service();
+    binding = bind_service(&pid);
     if (!binding) { *extended = HRESULT_FROM_WIN32(ERROR_NOT_CONNECTED); return ERROR_NOT_CONNECTED; }
     RpcTryExcept
     {
@@ -98,14 +162,20 @@ DWORD deploy_begin(DWORD kind, DWORD options, const WCHAR *target, GUID *id, DWO
     }
     RpcEndExcept
     RpcBindingFree(&binding);
+    if (!still_service(pid))
+    {
+        memset(id, 0, sizeof(*id));
+        *extended = HRESULT_FROM_WIN32(ERROR_NOT_CONNECTED);
+        return ERROR_NOT_CONNECTED;
+    }
     return error;
 }
 
 DWORD deploy_wait(const GUID *id, DWORD timeout, APPXSVC_STATUS *status)
 {
-    handle_t binding = bind_service();
+    DWORD error, pid;
+    handle_t binding = bind_service(&pid);
     GUID copy = *id;
-    DWORD error;
 
     if (!binding) return ERROR_NOT_CONNECTED;
     RpcTryExcept
@@ -118,14 +188,15 @@ DWORD deploy_wait(const GUID *id, DWORD timeout, APPXSVC_STATUS *status)
     }
     RpcEndExcept
     RpcBindingFree(&binding);
+    if (!still_service(pid)) { memset(status, 0, sizeof(*status)); return ERROR_NOT_CONNECTED; }
     return error;
 }
 
 DWORD deploy_cancel(const GUID *id)
 {
-    handle_t binding = bind_service();
+    DWORD error, pid;
+    handle_t binding = bind_service(&pid);
     GUID copy = *id;
-    DWORD error;
 
     if (!binding) return ERROR_NOT_CONNECTED;
     RpcTryExcept
@@ -138,6 +209,7 @@ DWORD deploy_cancel(const GUID *id)
     }
     RpcEndExcept
     RpcBindingFree(&binding);
+    if (!still_service(pid)) return ERROR_NOT_CONNECTED;
     return error;
 }
 
@@ -146,17 +218,18 @@ void __RPC_USER MIDL_user_free(void *ptr) { HeapFree(GetProcessHeap(), 0, ptr); 
 
 /* ---- the user part ---- */
 
+/* one binding for the whole list; the keys are only collected here (appx_user_sync acts after the list returned), so a list that
+ * did not come from the service throughout is refused before anything is done with it */
 static DWORD key_list(void *context, appx_pending_callback callback, void *callback_context)
 {
-    DWORD index;
+    DWORD index, error = ERROR_SUCCESS, pid;
+    handle_t binding = bind_service(&pid);
 
+    if (!binding) return ERROR_NOT_CONNECTED;
     for (index = 0;; index++)
     {
         APPXSVC_KEY key;
-        handle_t binding = bind_service();
-        DWORD error;
 
-        if (!binding) return ERROR_NOT_CONNECTED;
         RpcTryExcept
         {
             error = AppxKey(binding, index, &key);
@@ -166,19 +239,21 @@ static DWORD key_list(void *context, appx_pending_callback callback, void *callb
             error = RpcExceptionCode();
         }
         RpcEndExcept
-        RpcBindingFree(&binding);
-        if (error == ERROR_NO_MORE_ITEMS) return ERROR_SUCCESS;
-        if (error) return error;
+        if (error == ERROR_NO_MORE_ITEMS) { error = ERROR_SUCCESS; break; }
+        if (error) break;
         key.FullName[_countof(key.FullName) - 1] = 0;
-        if (!callback(callback_context, key.FullName, key.State)) return ERROR_SUCCESS;
+        if (!callback(callback_context, key.FullName, key.State)) break;
     }
+    RpcBindingFree(&binding);
+    if (!still_service(pid)) return ERROR_NOT_CONNECTED;
+    return error;
 }
 
 static DWORD key_report(void *context, const WCHAR *full_name, DWORD outcome)
 {
-    handle_t binding = bind_service();
+    DWORD error, pid;
+    handle_t binding = bind_service(&pid);
     WCHAR name[260];
-    DWORD error;
 
     if (!binding) return ERROR_NOT_CONNECTED;
     lstrcpynW(name, full_name, _countof(name));
@@ -192,6 +267,7 @@ static DWORD key_report(void *context, const WCHAR *full_name, DWORD outcome)
     }
     RpcEndExcept
     RpcBindingFree(&binding);
+    if (!still_service(pid)) return ERROR_NOT_CONNECTED;
     return error;
 }
 
@@ -282,21 +358,22 @@ DWORD deploy_user_part(void)
 DWORD deploy_find(DWORD kind, const WCHAR *value, APPXSVC_PACKAGE **items, DWORD *count)
 {
     APPXSVC_PACKAGE *list = NULL;
-    DWORD n = 0, cap = 0, error = ensure_service(), index;
+    DWORD n = 0, cap = 0, error = ensure_service(), index, pid;
+    handle_t binding;
 
     *items = NULL;
     *count = 0;
     if (error) return error;
+    binding = bind_service(&pid);
+    if (!binding) return ERROR_NOT_CONNECTED;
     for (index = 0;; index++)
     {
-        handle_t binding = bind_service();
         APPXSVC_PACKAGE *one;
 
-        if (!binding) { error = ERROR_NOT_CONNECTED; break; }
         if (n == cap)
         {
             APPXSVC_PACKAGE *bigger = list ? HeapReAlloc(GetProcessHeap(), 0, list, (cap + 8) * sizeof(*list)) : HeapAlloc(GetProcessHeap(), 0, 8 * sizeof(*list));
-            if (!bigger) { RpcBindingFree(&binding); error = ERROR_OUTOFMEMORY; break; }
+            if (!bigger) { error = ERROR_OUTOFMEMORY; break; }
             list = bigger;
             cap += 8;
         }
@@ -310,11 +387,12 @@ DWORD deploy_find(DWORD kind, const WCHAR *value, APPXSVC_PACKAGE **items, DWORD
             error = RpcExceptionCode();
         }
         RpcEndExcept
-        RpcBindingFree(&binding);
         if (error == ERROR_NO_MORE_ITEMS) { error = ERROR_SUCCESS; break; }
         if (error) break;
         n++;
     }
+    RpcBindingFree(&binding);
+    if (!error && !still_service(pid)) error = ERROR_NOT_CONNECTED;
     if (error) { HeapFree(GetProcessHeap(), 0, list); return error; }
     *items = list;
     *count = n;
@@ -326,11 +404,11 @@ DWORD deploy_find(DWORD kind, const WCHAR *value, APPXSVC_PACKAGE **items, DWORD
 DWORD deploy_logon(void)
 {
     handle_t binding;
-    DWORD error = ensure_service();
+    DWORD error = ensure_service(), pid;
 
     if (error) return error;
-    binding = bind_service();
-    if (!binding) return RPC_S_SERVER_UNAVAILABLE;
+    binding = bind_service(&pid);
+    if (!binding) return ERROR_NOT_CONNECTED;      /* not the service: nothing of the user part either (its list comes from there) */
     RpcTryExcept
     {
         error = AppxLogon(binding);
@@ -341,6 +419,7 @@ DWORD deploy_logon(void)
     }
     RpcEndExcept
     RpcBindingFree(&binding);
+    if (!still_service(pid)) return ERROR_NOT_CONNECTED;
     /* the machine part failing (the first of several keys) does not stop the user part: whatever is pending is finished */
     {
         DWORD user = deploy_user_part();
