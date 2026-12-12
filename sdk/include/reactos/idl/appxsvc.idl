@@ -127,4 +127,12 @@ interface IAppxSvc
         [in, string, unique] WCHAR *pwszValue,
         [in] DWORD dwIndex,
         [out, ref] APPXSVC_PACKAGE *pPackage);
+
+    /* Function 6: the per-logon function, machine part (step 4): the caller's SID gets a key (State 4) for every provisioned package it
+     * has none for and has not removed; what the user side owes (this and any other pending state) is done by the caller itself
+     * afterwards (appx_user_sync). Only ever for the caller's own SID. */
+    DWORD
+    __stdcall
+    AppxLogon(
+        [in] handle_t hBinding);
 }

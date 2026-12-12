@@ -188,3 +188,20 @@ DWORD __stdcall AppxFind(handle_t hBinding, DWORD dwKind, WCHAR *pwszValue, DWOR
     appx_caller_free(&caller);
     return error;
 }
+
+DWORD __stdcall AppxLogon(handle_t hBinding)
+{
+    struct appx_caller caller;
+    WCHAR *sid = NULL;
+    DWORD error;
+
+    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
+    if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
+    error = appx_caller_from_rpc(hBinding, &caller);
+    if (error) return error;
+    if (!ConvertSidToStringSidW(caller.user, &sid)) { appx_caller_free(&caller); return GetLastError(); }
+    error = appx_machine_logon(&g_appx_env, sid);
+    LocalFree(sid);
+    appx_caller_free(&caller);
+    return error;
+}
