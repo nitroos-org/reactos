@@ -169,6 +169,7 @@ static BYTE big[65536 * 2 + 5];
 
 static const char *g_base_manifest;     /* when set, the manifest to start from (instead of pk_default_manifest) */
 static const char *g_lie_mode;          /* when set, the package has the part lie/mode with this text (AppxLyingWorker) */
+static DWORD g_extra_files;             /* when set, the package has this many more one-byte files under many/ (AppxQuotaPost) */
 
 /* Builds a package of the manifest with PUBLISHER, writes it as NAME in the test directory and signs it (SIGNER NULL:
  * not signed). FLAGS: 1 = a payload block that the block map does not describe; 2 = a zip entry "extra.old" and 4 = a zip entry "extra.txt"
@@ -176,7 +177,7 @@ static const char *g_lie_mode;          /* when set, the package has the part li
 static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR replace_to, DWORD flags,
                          const struct signer *signer, WCHAR *path)
 {
-    struct pk_part parts[5];
+    struct pk_part parts_[5], *parts = parts_;
     DWORD count = 3;
     char manifest[4096];
     char *p;
@@ -185,7 +186,7 @@ static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR
     HANDLE file;
     BOOL ok_ = FALSE;
 
-    memset(parts, 0, sizeof(parts));
+    memset(parts_, 0, sizeof(parts_));
     parts[0].zip_name = "app/Tool.exe"; parts[0].data = g_tool_data ? g_tool_data : tool_exe; parts[0].len = g_tool_data ? g_tool_len : sizeof(tool_exe); parts[0].map_name = "app\\Tool.exe";
     parts[1].zip_name = "Assets/Logo.png"; parts[1].data = (const BYTE *)"png"; parts[1].len = 3; parts[1].map_name = "Assets\\Logo.png";
     parts[2].zip_name = "data/three.bin"; parts[2].data = big; parts[2].len = sizeof(big); parts[2].map_name = "data\\three.bin";
@@ -201,6 +202,29 @@ static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR
     {
         parts[3].zip_name = "lie/mode"; parts[3].data = (const BYTE *)g_lie_mode; parts[3].len = (DWORD)strlen(g_lie_mode); parts[3].map_name = "lie\\mode";
         count = 4;
+    }
+    if (g_extra_files)
+    {
+        DWORD n;
+        char (*names)[24], (*maps)[28];
+
+        /* the names stay allocated until the process ends: a test program */
+        parts = calloc(count + g_extra_files, sizeof(*parts));
+        names = calloc(g_extra_files, sizeof(*names));
+        maps = calloc(g_extra_files, sizeof(*maps));
+        memcpy(parts, parts_, count * sizeof(*parts));
+        for (n = 0; n < g_extra_files; n++)
+        {
+            sprintf(names[n], "many/%07lu.t", n);
+            sprintf(maps[n], "many\\%07lu.t", n);
+            parts[count + n].zip_name = names[n];
+            parts[count + n].data = (const BYTE *)"x";
+            parts[count + n].len = 1;
+            parts[count + n].map_name = maps[n];
+        }
+        count += g_extra_files;
+        pk_content_types = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+                           "<Default Extension=\"t\" ContentType=\"text/plain\"/><Default Extension=\"exe\" ContentType=\"application/x-msdownload\"/></Types>";
     }
     strcpy(manifest, g_base_manifest ? g_base_manifest : pk_default_manifest);
     p = strstr(manifest, "CN=Test");
@@ -3016,5 +3040,587 @@ START_TEST(AppxUpgrade)
     StdToken = LogonStandardUser(Std, _countof(Std));
     UpgradeCase("rule with declared remote ports", TRUE, &Good, StdToken, Path);
     UpgradeCase("rule without remote ports", FALSE, &Good, StdToken, Path);
+    free_signer(&Good);
+}
+
+/* ---- AppxQuotaPost: the post-land rows of the review of the quota and the sweep (REVIEW-O4.md, "Post-land rows") ----
+ * Named only, elevated administrator, throwaway VMs. The record of a package is written by the service alone: the records are changed by a
+ * SYSTEM task that runs this program with "plant" (as AppxUpgrade does). */
+
+/* the measurements go to a file (the harness prints it after the run): the test output of a passing run is only the count */
+static void Note(const char *Format, ...)
+{
+    char Text[512];
+    va_list Args;
+    HANDLE File;
+    DWORD Written;
+
+    va_start(Args, Format);
+    vsnprintf(Text, sizeof(Text), Format, Args);
+    va_end(Args);
+    File = CreateFileW(L"C:\\chk\\q\\info.txt", FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
+    if (File != INVALID_HANDLE_VALUE)
+    {
+        WriteFile(File, Text, (DWORD)strlen(Text), &Written, NULL);
+        CloseHandle(File);
+    }
+}
+
+static BOOL PlantMode(PCWSTR Mode, PCWSTR Full)
+{
+    WCHAR Path[700], Family[260], Prov[300];
+    DWORD Type, Size, Index, Len;
+    HKEY Key, Packages;
+    BOOL Done = FALSE;
+    WCHAR Name[300];
+
+    if (!wcscmp(Mode, L"oldall"))
+    {
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages", 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &Packages)) return FALSE;
+        Done = TRUE;
+        for (Index = 0; ; Index++)
+        {
+            Len = _countof(Name);
+            if (RegEnumKeyExW(Packages, Index, Name, &Len, NULL, NULL, NULL, NULL)) break;
+            if (!RegOpenKeyExW(Packages, Name, 0, KEY_SET_VALUE, &Key))
+            {
+                RegDeleteValueW(Key, L"StagedBy");
+                RegDeleteValueW(Key, L"StagedBytes");
+                RegDeleteValueW(Key, L"StagedTime");
+                RegCloseKey(Key);
+            }
+            else Done = FALSE;
+        }
+        RegCloseKey(Packages);
+        return Done;
+    }
+    _snwprintf(Path, _countof(Path), L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages\\%ls", Full);
+    Path[_countof(Path) - 1] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &Key)) return FALSE;
+    if (!wcscmp(Mode, L"old"))
+    {
+        RegDeleteValueW(Key, L"StagedBy");
+        RegDeleteValueW(Key, L"StagedBytes");
+        RegDeleteValueW(Key, L"StagedTime");
+        Done = TRUE;
+    }
+    else if (!wcscmp(Mode, L"prov") || !wcscmp(Mode, L"unprov"))
+    {
+        HKEY ProvKey;
+
+        Size = sizeof(Family) - sizeof(WCHAR);
+        memset(Family, 0, sizeof(Family));
+        if (!RegQueryValueExW(Key, L"Family", NULL, &Type, (BYTE *)Family, &Size) && Type == REG_SZ)
+        {
+            _snwprintf(Prov, _countof(Prov), L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Provisioned");
+            if (!wcscmp(Mode, L"prov"))
+                Done = !RegCreateKeyExW(HKEY_LOCAL_MACHINE, Prov, 0, NULL, 0, KEY_SET_VALUE, NULL, &ProvKey, NULL) &&
+                       !RegSetValueExW(ProvKey, Family, 0, REG_SZ, (const BYTE *)Full, (DWORD)(wcslen(Full) + 1) * sizeof(WCHAR));
+            else
+                Done = !RegOpenKeyExW(HKEY_LOCAL_MACHINE, Prov, 0, KEY_SET_VALUE, &ProvKey) && !RegDeleteValueW(ProvKey, Family);
+            if (Done) RegCloseKey(ProvKey);
+        }
+    }
+    RegCloseKey(Key);
+    return Done;
+}
+
+static BOOL PlantAsSystemMode(PCWSTR Mode, PCWSTR Full)
+{
+    WCHAR Exe[MAX_PATH], Result[MAX_PATH], Command[MAX_PATH * 3];
+    HANDLE File;
+    DWORD Tries, Read = 0;
+    char Text[8] = "";
+    BOOL Done = FALSE;
+
+    GetModuleFileNameW(NULL, Exe, MAX_PATH);
+    _snwprintf(Result, _countof(Result), L"%ls\\plantq.txt", g_dir);
+    DeleteFileW(Result);
+    if (wcschr(Exe, L' ') || wcschr(Result, L' ')) return FALSE;
+    wcscpy(Command, L"schtasks.exe /delete /tn NitroQuotaPost /f");
+    RunWait(Command, 30000);
+    _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroQuotaPost /tr \"%ls AppxQuotaPost plant %ls %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f", Exe, Mode, Full ? Full : L"-", Result);
+    RunWait(Command, 30000);
+    wcscpy(Command, L"schtasks.exe /run /tn NitroQuotaPost");
+    RunWait(Command, 30000);
+    for (Tries = 0; Tries < 120 && !Done; Tries++)
+    {
+        File = CreateFileW(Result, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            Done = ReadFile(File, Text, sizeof(Text) - 1, &Read, NULL) && Read;
+            CloseHandle(File);
+        }
+        if (!Done) Sleep(500);
+    }
+    wcscpy(Command, L"schtasks.exe /delete /tn NitroQuotaPost /f");
+    RunWait(Command, 30000);
+    return Done && Text[0] == '1';
+}
+
+static void StopIt(SC_HANDLE Service)
+{
+    SERVICE_STATUS Status;
+    DWORD i;
+
+    ControlService(Service, SERVICE_CONTROL_STOP, &Status);
+    for (i = 0; i < 100 && QueryServiceStatus(Service, &Status) && Status.dwCurrentState != SERVICE_STOPPED; i++) Sleep(100);
+}
+
+/* waits up to Seconds for the root to hold Count entries */
+static BOOL WaitRoot(DWORD Count, DWORD Seconds)
+{
+    DWORD i;
+
+    for (i = 0; i < Seconds * 2 && RootCount() != Count; i++) Sleep(500);
+    return RootCount() == Count;
+}
+
+static void EmptyRoot(void)
+{
+    WCHAR Left[MAX_PATH];
+    struct result Gone;
+    DWORD Tries;
+
+    for (Tries = 0; Tries < 200 && FirstRootEntry(Left, MAX_PATH); Tries++) Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Left, &Gone);
+}
+
+static DWORD RecordState(PCWSTR Full)
+{
+    WCHAR Path[700];
+    HKEY Key;
+    DWORD State = 0, Size = sizeof(State), Type;
+
+    _snwprintf(Path, _countof(Path), L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages\\%ls", Full);
+    Path[_countof(Path) - 1] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_QUERY_VALUE, &Key)) return 0;
+    if (RegQueryValueExW(Key, L"State", NULL, &Type, (BYTE *)&State, &Size) || Type != REG_DWORD) State = 0;
+    RegCloseKey(Key);
+    return State;
+}
+
+static BOOL RecordHas(PCWSTR Full, PCWSTR Value)
+{
+    WCHAR Path[700];
+    HKEY Key;
+    BOOL Has;
+
+    _snwprintf(Path, _countof(Path), L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages\\%ls", Full);
+    Path[_countof(Path) - 1] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_QUERY_VALUE, &Key)) return FALSE;
+    Has = !RegQueryValueExW(Key, Value, NULL, NULL, NULL, NULL);
+    RegCloseKey(Key);
+    return Has;
+}
+
+static BOOL StageNamed(PCWSTR File, PCSTR Name, const struct signer *Good, struct result *R)
+{
+    WCHAR Path[MAX_PATH];
+    char Id[64];
+
+    sprintf(Id, "Test.%s", Name);
+    if (!make_package(File, "CN=Appx stage test signer", "Test.App", Id, 0, Good, Path)) return FALSE;
+    Run(NULL, APPXSVC_OP_STAGE, Path, R);
+    return TRUE;
+}
+
+/* row 2: the record of an earlier service (no StagedBy) that is older than the limit: swept at the first start; a provisioned one stays */
+static void UpgradeRows(SC_HANDLE Service, const struct signer *Good)
+{
+    struct result R;
+    WCHAR Full[MAX_PATH];
+
+    EmptyRoot();
+    ok(StageNamed(L"up1.msix", "Up1", Good, &R) && R.state == APPXSVC_STATE_COMPLETED, "U1: stage: %lx %lu %lu\n", R.begin, R.state, R.error);
+    ok(FirstRootEntry(Full, MAX_PATH) && RecordHas(Full, L"StagedBy"), "U1: the record has no StagedBy to begin with\n");
+    ok(PlantAsSystemMode(L"old", Full), "U1: the record was not changed to the older format\n");
+    ok(!RecordHas(Full, L"StagedBy") && !RecordHas(Full, L"StagedTime"), "U1: the record still has StagedBy or StagedTime\n");
+    StopIt(Service);
+    ok(StartIt(Service), "U1: the service does not start\n");
+    ok(WaitRoot(0, 30), "U1: the record without StagedBy and without a time is still in the root (%lu)\n", RootCount());
+    ok(StagingCount() == 0, "U1: the staging directory is not empty\n");
+    ok(RecordState(Full) == 0, "U1: the record is still there (state %lu)\n", RecordState(Full));
+
+    /* provisioned: stays; no longer provisioned: goes at the next start */
+    ok(StageNamed(L"up2.msix", "Up2", Good, &R) && R.state == APPXSVC_STATE_COMPLETED, "U2: stage: %lx %lu %lu\n", R.begin, R.state, R.error);
+    ok(FirstRootEntry(Full, MAX_PATH), "U2: no package\n");
+    ok(PlantAsSystemMode(L"old", Full), "U2: old\n");
+    ok(PlantAsSystemMode(L"prov", Full), "U2: provisioning was not planted\n");
+    StopIt(Service);
+    ok(StartIt(Service), "U2: the service does not start\n");
+    Sleep(8000);
+    ok(RootCount() == 1 && RecordState(Full) == 1, "U2: the provisioned package was swept (root %lu, state %lu)\n", RootCount(), RecordState(Full));
+    ok(PlantAsSystemMode(L"unprov", Full), "U2: provisioning was not removed\n");
+    StopIt(Service);
+    ok(StartIt(Service), "U2: the service does not start\n");
+    ok(WaitRoot(0, 30), "U2: the package that is no longer provisioned is still in the root (%lu)\n", RootCount());
+    StopIt(Service);
+    EmptyRoot();
+}
+
+/* row 3: a filtered administrator is a limited caller: the 17th Stage is refused */
+static void FilteredRow(const struct signer *Good)
+{
+    HANDLE Token = ImpersonationAt(0, TRUE);
+    struct result R;
+    WCHAR Path[MAX_PATH];
+    char Id[32];
+    DWORD i, Refused = 0;
+
+    EmptyRoot();
+    if (!Token) { skip("no filtered token: %lu\n", GetLastError()); return; }
+    for (i = 0; i < 16; i++)
+    {
+        sprintf(Id, "Test.Fa%02lu", i);
+        if (!make_package(L"fa.msix", "CN=Appx stage test signer", "Test.App", Id, 0, Good, Path)) { ok(0, "F: package %lu\n", i); break; }
+        Run(Token, APPXSVC_OP_STAGE, Path, &R);
+        ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "F: stage %lu by the filtered administrator: begin %lx state %lu error %lu extended %lx\n", i, R.begin, R.state, R.error, R.extended);
+    }
+    ok(RootCount() == 16, "F: %lu packages after 16 stages\n", RootCount());
+    make_package(L"fa17.msix", "CN=Appx stage test signer", "Test.App", "Test.Fa17", 0, Good, Path);
+    Run(Token, APPXSVC_OP_STAGE, Path, &R);
+    Refused = (R.state == APPXSVC_STATE_ERROR) && (R.error == 0x80073CF4 || R.extended == 0x80073CF4 || R.error == ERROR_INSTALL_OUT_OF_DISK_SPACE);
+    ok(Refused, "F: the 17th stage of the filtered administrator: begin %lx state %lu error %lx extended %lx (expected refused 0x80073CF4)\n", R.begin, R.state, R.error, R.extended);
+    ok(RootCount() == 16, "F: %lu packages after the refusal\n", RootCount());
+    /* the elevated administrator is not limited */
+    Run(NULL, APPXSVC_OP_STAGE, Path, &R);
+    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "F: the elevated administrator's 17th: begin %lx state %lu error %lx extended %lx\n", R.begin, R.state, R.error, R.extended);
+    CloseHandle(Token);
+    EmptyRoot();
+}
+
+/* row 4: the program of a staged package runs when the sweep comes */
+static void RunningRow(SC_HANDLE Service, const struct signer *Good)
+{
+    struct result R;
+    WCHAR Full[MAX_PATH], Exe[MAX_PATH], Self[MAX_PATH], Root[MAX_PATH], Command[MAX_PATH * 2];
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Info;
+    HANDLE File;
+    DWORD Size, Read, i;
+    BYTE *Data;
+
+    EmptyRoot();
+    GetModuleFileNameW(NULL, Self, MAX_PATH);
+    File = CreateFileW(Self, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE) { skip("cannot read this program\n"); return; }
+    Size = GetFileSize(File, NULL);
+    Data = malloc(Size);
+    ok(ReadFile(File, Data, Size, &Read, NULL) && Read == Size, "W: read of this program\n");
+    CloseHandle(File);
+    g_tool_data = Data;
+    g_tool_len = Size;
+    {
+        /* what the file system says to a delete of a program that runs (Windows refuses it with a sharing or access error: VERIFY ON ORACLE) */
+        WCHAR Probe[MAX_PATH], Cmd[MAX_PATH * 2];
+        STARTUPINFOW Su = { sizeof(Su) };
+        PROCESS_INFORMATION Pi;
+        DWORD Err;
+
+        _snwprintf(Probe, _countof(Probe), L"%ls\\probe.exe", g_dir);
+        if (CopyFileW(Self, Probe, FALSE))
+        {
+            _snwprintf(Cmd, _countof(Cmd), L"\"%ls\" AppxQuotaPost hold", Probe);
+            Su.dwFlags = STARTF_USESHOWWINDOW;
+            Su.wShowWindow = SW_HIDE;
+            if (CreateProcessW(NULL, Cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Su, &Pi))
+            {
+                Sleep(1500);
+                SetLastError(0);
+                Err = DeleteFileW(Probe) ? 0 : GetLastError();
+                Note("W: DeleteFile of a running program: %s, error %lu\n", Err ? "failed" : "succeeded", Err);
+                if (Err)
+                {
+                    Err = MoveFileExW(Probe, L"C:\\chk\\q\\moved.exe", 0) ? 0 : GetLastError();
+                    Note("W: MoveFile of the running program: error %lu\n", Err);
+                }
+                TerminateProcess(Pi.hProcess, 0);
+                WaitForSingleObject(Pi.hProcess, 10000);
+                CloseHandle(Pi.hThread);
+                CloseHandle(Pi.hProcess);
+            }
+            DeleteFileW(Probe);
+            DeleteFileW(L"C:\\chk\\q\\moved.exe");
+        }
+    }
+    ok(StageNamed(L"run.msix", "Run1", Good, &R) && R.state == APPXSVC_STATE_COMPLETED, "W: stage: %lx %lu %lu\n", R.begin, R.state, R.error);
+    g_tool_data = NULL;
+    g_tool_len = 0;
+    free(Data);
+    ok(FirstRootEntry(Full, MAX_PATH), "W: no package\n");
+    if (!GetEnvironmentVariableW(L"ProgramFiles", Root, MAX_PATH)) wcscpy(Root, L"C:\\Program Files");
+    _snwprintf(Exe, _countof(Exe), L"%ls\\WindowsApps\\%ls\\app\\Tool.exe", Root, Full);
+    _snwprintf(Command, _countof(Command), L"\"%ls\" AppxQuotaPost hold", Exe);
+    Startup.dwFlags = STARTF_USESHOWWINDOW;
+    Startup.wShowWindow = SW_HIDE;
+    if (!CreateProcessW(NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info))
+    {
+        ok(0, "W: the program of the staged package does not start: %lu (%ls)\n", GetLastError(), Exe);
+        EmptyRoot();
+        return;
+    }
+    Sleep(1500);
+    ok(WaitForSingleObject(Info.hProcess, 0) == WAIT_TIMEOUT, "W: the program ended by itself\n");
+    ok(PlantAsSystemMode(L"old", Full), "W: old\n");
+    StopIt(Service);
+    ok(StartIt(Service), "W: the service does not start\n");
+    Sleep(10000);
+    ok(WaitForSingleObject(Info.hProcess, 0) == WAIT_TIMEOUT, "W: the running program was ended by the sweep\n");
+    /* either the removal could not finish (the directory is there and the record is State 2, retried at the next start) or it finished */
+    ok((RootCount() == 1 && RecordState(Full) == 2) || (RootCount() == 0 && RecordState(Full) == 0),
+       "W: half a removal while the program runs: root %lu, record state %lu\n", RootCount(), RecordState(Full));
+    Note("W: staging directory entries %lu\n", StagingCount());
+    Note("W: while the program runs: root %lu, record state %lu, Tool.exe %s\n", RootCount(), RecordState(Full), GetFileAttributesW(Exe) == INVALID_FILE_ATTRIBUTES ? "gone" : "there");
+    TerminateProcess(Info.hProcess, 0);
+    WaitForSingleObject(Info.hProcess, 10000);
+    CloseHandle(Info.hThread);
+    CloseHandle(Info.hProcess);
+    StopIt(Service);
+    ok(StartIt(Service), "W: the service does not start after the program ended\n");
+    for (i = 0; i < 60 && (RootCount() || RecordState(Full)); i++) Sleep(500);
+    ok(RootCount() == 0 && RecordState(Full) == 0, "W: the package is still there after the program ended and the service restarted (root %lu, state %lu)\n", RootCount(), RecordState(Full));
+    for (i = 0; i < 40 && StagingCount(); i++) Sleep(500);
+    ok(StagingCount() == 0, "W: %lu entries stay in the staging directory after the program ended and the service restarted\n", StagingCount());
+    StopIt(Service);
+    EmptyRoot();
+}
+
+/* row 5: how many files a package may have. The parser takes 1048576 entries and a 64 MiB directory (appxpkg.c MAX_ENTRIES and
+ * MAX_DIRECTORY_SIZE, writer APPXW_MAX_FILES); here: what a package of many small files costs, and what it is charged */
+static void ManyRow(const struct signer *Good, DWORD Files)
+{
+    struct result R, Gone;
+    WCHAR Full[MAX_PATH];
+    DWORD Start, Took, Removed;
+    char Id[32];
+
+    EmptyRoot();
+    g_extra_files = Files;
+    sprintf(Id, "Many%lu", Files);
+    {
+        WCHAR Path[MAX_PATH];
+        char Name[48];
+
+        sprintf(Name, "Test.%s", Id);
+        Start = GetTickCount();
+        ok(make_package(L"many.msix", "CN=Appx stage test signer", "Test.App", Name, 0, Good, Path), "M: package of %lu files\n", Files);
+        Note("M: %lu files: make and sign %lu ms\n", Files, GetTickCount() - Start);
+        g_extra_files = 0;
+        Start = GetTickCount();
+        Run(NULL, APPXSVC_OP_STAGE, Path, &R);
+        Took = GetTickCount() - Start;
+    }
+    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "M: stage of %lu files: begin %lx state %lu error %lx extended %lx\n", Files, R.begin, R.state, R.error, R.extended);
+    Note("M: %lu files: stage %lu ms\n", Files, Took);
+    if (R.state == APPXSVC_STATE_COMPLETED && FirstRootEntry(Full, MAX_PATH))
+    {
+        WCHAR Path[700];
+        HKEY Key;
+        ULONGLONG Bytes = 0;
+        DWORD Size = sizeof(Bytes), Type;
+
+        _snwprintf(Path, _countof(Path), L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages\\%ls", Full);
+        Path[_countof(Path) - 1] = 0;
+        if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_QUERY_VALUE, &Key))
+        {
+            if (RegQueryValueExW(Key, L"StagedBytes", NULL, &Type, (BYTE *)&Bytes, &Size) || Type != REG_QWORD) Bytes = 0;
+            RegCloseKey(Key);
+        }
+        Note("M: %lu files are charged %I64u bytes\n", Files, Bytes);
+        /* the charge is not only the payload: each file also costs its share of the file table (a name and a hash), so it grows with the file count */
+        ok(Bytes >= Files * 16ULL && Bytes < 1024ULL * 1024 + Files * 512ULL, "M: charged %I64u bytes for %lu one-byte files\n", Bytes, Files);
+        Start = GetTickCount();
+        Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &Gone);
+        Removed = GetTickCount() - Start;
+        Note("M: remove %lu ms\n", Removed);
+        ok(Gone.begin == 0 && Gone.state == APPXSVC_STATE_COMPLETED, "M: remove: %lx %lu\n", Gone.begin, Gone.state);
+    }
+    EmptyRoot();
+}
+
+/* row 6: the first operation after a start of the service with many old staged packages */
+static void SweepTimeRow(SC_HANDLE Service, const struct signer *Good, DWORD Count)
+{
+    struct result R;
+    DWORD i, t0, Idle, Busy, First = 0, SweepEnd = 0;
+    char Id[32];
+    WCHAR Path[MAX_PATH];
+
+    EmptyRoot();
+    StopIt(Service);
+    ok(StartIt(Service), "T: the service does not start\n");
+    Sleep(3000);
+    /* control: the same operation with nothing to sweep, 2.5 s after the start */
+    StopIt(Service);
+    ok(StartIt(Service), "T: the service does not start\n");
+    Sleep(2500);
+    make_package(L"tc.msix", "CN=Appx stage test signer", "Test.App", "Test.TimeC", 0, Good, Path);
+    t0 = GetTickCount();
+    Run(NULL, APPXSVC_OP_STAGE, Path, &R);
+    Idle = GetTickCount() - t0;
+    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "T: control stage: %lx %lu %lu\n", R.begin, R.state, R.error);
+    EmptyRoot();
+    for (i = 0; i < Count; i++)
+    {
+        sprintf(Id, "Test.Time%02lu", i);
+        make_package(L"tm.msix", "CN=Appx stage test signer", "Test.App", Id, 0, Good, Path);
+        Run(NULL, APPXSVC_OP_STAGE, Path, &R);
+        if (R.state != APPXSVC_STATE_COMPLETED) { ok(0, "T: stage %lu: %lx %lu %lu\n", i, R.begin, R.state, R.error); break; }
+    }
+    ok(RootCount() == Count, "T: %lu packages staged, expected %lu\n", RootCount(), Count);
+    ok(PlantAsSystemMode(L"oldall", NULL), "T: records not changed\n");
+    StopIt(Service);
+    ok(StartIt(Service), "T: the service does not start\n");
+    t0 = GetTickCount();
+    /* poll for the first removal and send an operation at that moment: it meets the sweep */
+    for (i = 0; i < 1000 && RootCount() == Count; i++) Sleep(10);
+    First = GetTickCount() - t0;
+    make_package(L"tb.msix", "CN=Appx stage test signer", "Test.App", "Test.TimeB", 0, Good, Path);
+    {
+        DWORD t1 = GetTickCount();
+
+        Run(NULL, APPXSVC_OP_STAGE, Path, &R);
+        Busy = GetTickCount() - t1;
+    }
+    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "T: stage during the sweep: %lx %lu %lu\n", R.begin, R.state, R.error);
+    for (i = 0; i < 240 && RootCount() > 1; i++) Sleep(100);
+    SweepEnd = GetTickCount() - t0;
+    Note("T: %lu old packages: first removal %lu ms after the start, an operation sent then took %lu ms (control without a sweep: %lu ms), root has %lu entries %lu ms after the start\n", Count, First, Busy, Idle, RootCount(), SweepEnd);
+    ok(RootCount() == 1, "T: %lu entries in the root after the sweep, expected only the new package\n", RootCount());
+    ok(Busy < 30000, "T: the first operation after the start took %lu ms\n", Busy);
+    StopIt(Service);
+    EmptyRoot();
+}
+
+/* row 7: the handles of the service do not grow with refused stages. The path that leaked (a worker token that was made and found unsafe)
+ * cannot be reached from outside: the token comes from a LocalService logon and is never an administrator's or SYSTEM's. What the row shows is
+ * that the refusals that can be reached (a package nothing signed, a package whose block map does not match) leave the count where it was. */
+static DWORD ServiceHandles(SC_HANDLE Service)
+{
+    SERVICE_STATUS_PROCESS Status;
+    DWORD Needed, Count = 0;
+    HANDLE Process;
+
+    if (!QueryServiceStatusEx(Service, SC_STATUS_PROCESS_INFO, (BYTE *)&Status, sizeof(Status), &Needed) || !Status.dwProcessId) return 0;
+    Process = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, Status.dwProcessId);
+    if (!Process)
+    {
+        HANDLE Self;
+        TOKEN_PRIVILEGES Privileges;
+
+        /* a SYSTEM service is opened by an administrator with SeDebugPrivilege */
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &Self))
+        {
+            Privileges.PrivilegeCount = 1;
+            Privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            LookupPrivilegeValueW(NULL, L"SeDebugPrivilege", &Privileges.Privileges[0].Luid);
+            AdjustTokenPrivileges(Self, FALSE, &Privileges, 0, NULL, NULL);
+            CloseHandle(Self);
+        }
+        Process = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, Status.dwProcessId);
+    }
+    if (!Process) return 0;
+    if (!GetProcessHandleCount(Process, &Count)) Count = 0;
+    CloseHandle(Process);
+    return Count;
+}
+
+static DWORD g_rounds = 120;
+static DWORD g_variant;     /* 1: only unsigned packages, 2: only packages with a damaged block, 3: a good package that is removed again, 0: the first two alternately */
+
+static void HandleRow(SC_HANDLE Service, const struct signer *Good)
+{
+    struct result R;
+    WCHAR Path[MAX_PATH];
+    DWORD i, Before, After, Refused = 0;
+    const DWORD Rounds = g_rounds;
+
+    EmptyRoot();
+    ok(StartIt(Service), "H: the service does not start\n");
+    /* warm-up: the first refusal of each kind makes the service allocate what it keeps (the count of a fresh service grows by about 18 over the first refusals and then stays: 106 in every run) */
+    for (i = 0; i < 40; i++)
+    {
+        make_package(L"hd.msix", "CN=Appx stage test signer", "Test.App", "Test.Hd", (i & 1) ? 1 : 0, (i & 1) ? Good : NULL, Path);
+        Run(NULL, APPXSVC_OP_STAGE, Path, &R);
+    }
+    Before = ServiceHandles(Service);
+    ok(Before != 0, "H: the handle count of the service cannot be read: %lu\n", GetLastError());
+    for (i = 0; i < Rounds; i++)
+    {
+        BOOL Damaged = g_variant == 2 || (!g_variant && (i & 1));
+
+        make_package(L"hd.msix", "CN=Appx stage test signer", "Test.App", "Test.Hd", Damaged ? 1 : 0, Damaged || g_variant == 3 ? Good : NULL, Path);
+        Run(NULL, APPXSVC_OP_STAGE, Path, &R);
+        if (R.begin || R.state == APPXSVC_STATE_ERROR) Refused++;
+        else if (g_variant == 3) { WCHAR Left[MAX_PATH]; struct result Gone; if (FirstRootEntry(Left, MAX_PATH)) Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Left, &Gone); Refused++; }
+    }
+    After = ServiceHandles(Service);
+    Note("H: %lu stages, %lu refused; handles of the service %lu before, %lu after\n", Rounds, Refused, Before, After);
+    Note("H: variant %lu\n", g_variant);
+    ok(Refused == Rounds, "H: %lu of %lu stages were refused\n", Refused, Rounds);
+    ok(After <= Before + 8, "H: the service's handles grew from %lu to %lu over %lu refused stages\n", Before, After, Rounds);
+    ok(RootCount() == 0, "H: %lu entries in the root after the refusals\n", RootCount());
+    EmptyRoot();
+}
+
+START_TEST(AppxQuotaPost)
+{
+    HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
+    SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), Service = NULL;
+    struct signer Good;
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, FALSE };
+    char **argv;
+    int argc = winetest_get_mainargs(&argv);
+    DWORD i;
+    BOOL All = argc < 3 || !strcmp(argv[2], "all");
+    DWORD Many = 20000;
+
+    if (argc >= 3 && !strcmp(argv[2], "hold"))
+    {
+        Sleep(300000);
+        return;
+    }
+    if (argc >= 6 && !strcmp(argv[2], "plant"))
+    {
+        WCHAR Mode[32], Full[MAX_PATH], Result[MAX_PATH];
+        HANDLE File;
+        DWORD Written;
+        BOOL Done;
+
+        MultiByteToWideChar(CP_ACP, 0, argv[3], -1, Mode, 32);
+        MultiByteToWideChar(CP_ACP, 0, argv[4], -1, Full, MAX_PATH);
+        MultiByteToWideChar(CP_ACP, 0, argv[5], -1, Result, MAX_PATH);
+        Done = PlantMode(Mode, Full);
+        File = CreateFileW(Result, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        if (File != INVALID_HANDLE_VALUE) { WriteFile(File, Done ? "1" : "0", 1, &Written, NULL); CloseHandle(File); }
+        return;
+    }
+    if (argc < 2 || _stricmp(argv[1], "AppxQuotaPost"))
+    {
+        skip("AppxQuotaPost changes the machine's records: it runs only when it is named on the command line\n");
+        return;
+    }
+    pSignerSign = Mssign ? (PFN_SignerSign)GetProcAddress(Mssign, "SignerSign") : NULL;
+    if (!pSignerSign || !Manager) { skip("no mssign32 or no service manager\n"); return; }
+    if (!IsElevatedAdministrator()) { skip("an elevated administrator is needed\n"); return; }
+    Service = OpenServiceW(Manager, L"AppXSvc", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP);
+    ok(Service != NULL, "OpenService: %lu\n", GetLastError());
+    if (!Service) return;
+    for (i = 0; i < sizeof(big); i++) big[i] = (BYTE)(i * 7 + (i >> 8));
+    GetTempPathW(MAX_PATH, g_dir);
+    _snwprintf(g_dir + wcslen(g_dir), 64, L"appxqp-%lx", GetTickCount());
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;WD)", SDDL_REVISION_1, &Sa.lpSecurityDescriptor, NULL);
+    ok(CreateDirectoryW(g_dir, &Sa), "CreateDirectory(%ls): %lu\n", g_dir, GetLastError());
+    LocalFree(Sa.lpSecurityDescriptor);
+    if (!make_signer(&Good, L"CN=Appx stage test signer", FALSE, TRUE)) { ok(0, "no certificate: %lu\n", GetLastError()); return; }
+    ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
+    if (argc >= 4) Many = (DWORD)atol(argv[3]);
+    if (All || !strcmp(argv[2], "upgrade")) UpgradeRows(Service, &Good);
+    if (All || !strcmp(argv[2], "filtered")) FilteredRow(&Good);
+    if (All || !strcmp(argv[2], "running")) RunningRow(Service, &Good);
+    if (All || !strcmp(argv[2], "many")) ManyRow(&Good, Many);
+    if (All || !strcmp(argv[2], "time")) SweepTimeRow(Service, &Good, 64);
+    if (All || !strcmp(argv[2], "handles")) { if (argc >= 4 && !strcmp(argv[2], "handles")) { g_variant = (DWORD)atol(argv[3]); if (argc >= 5) g_rounds = (DWORD)atol(argv[4]); } HandleRow(Service, &Good); }
+    StartIt(Service);
     free_signer(&Good);
 }

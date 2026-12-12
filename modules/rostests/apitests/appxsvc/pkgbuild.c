@@ -116,9 +116,9 @@ const char *pk_content_types;
 
 BYTE *pk_build(const struct pk_part *parts, DWORD count, const char *manifest, DWORD *size)
 {
-    struct pk_part all[32];
+    struct pk_part *all = calloc(count + 8, sizeof(*all));
     struct buf zip = { 0 }, map = { 0 }, dir = { 0 };
-    DWORD offsets[32], i, n = 0, dir_offset;
+    DWORD *offsets = calloc(count + 8, sizeof(*offsets)), i, n = 0, dir_offset;
     static const char types[] = "<?xml version=\"1.0\"?><Types/>";
 
     if (!manifest) manifest = pk_default_manifest;
@@ -175,6 +175,8 @@ BYTE *pk_build(const struct pk_part *parts, DWORD count, const char *manifest, D
     a32(&zip, dir.n); a32(&zip, dir_offset); a16(&zip, 0);
     free(map.d);
     free(dir.d);
+    free(all);
+    free(offsets);
     *size = zip.n;
     return zip.d;
 }
