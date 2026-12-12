@@ -70,6 +70,7 @@ extern void func_Hash(void);
 extern void func_CryptSimd(void);
 extern void func_HKEY_CLASSES_ROOT(void);
 extern void func_GetUserNameImpersonated(void);
+extern void func_ImpersonateRestrictedToken(void);
 extern void func_IsTextUnicode(void);
 extern void func_LockServiceDatabase(void);
 extern void func_InheritedAceFlags(void);
@@ -331,6 +332,7 @@ const struct test winetest_testlist[] =
     { "CryptSimd", func_CryptSimd },
     { "HKEY_CLASSES_ROOT", func_HKEY_CLASSES_ROOT },
     { "GetUserNameImpersonated", func_GetUserNameImpersonated },
+    { "ImpersonateRestrictedToken", func_ImpersonateRestrictedToken },
     { "IsTextUnicode" , func_IsTextUnicode },
     { "LockServiceDatabase" , func_LockServiceDatabase },
     { "InheritedAceFlags", func_InheritedAceFlags },
