@@ -436,12 +436,170 @@ static int __cdecl compare_file_names(const void *a, const void *b)
     return (x->name.len > y->name.len) - (x->name.len < y->name.len);
 }
 
-/* every zip entry but the footprint parts is one File, and every File one entry */
+/* ---- zip entries that the block map does not list ----
+ *
+ * Measured (rows A1, hand-signed packages): such an entry is neither extracted nor an error when its name starts with
+ * "[Content_Types]" or lies under "AppxMetadata/" (ASCII case-insensitive), or when [Content_Types].xml gives its type neither by a
+ * Default for its extension nor by an Override for its part name (the "*" default does not count). Every other unlisted entry
+ * is refused: it is a part with a content type that the block map does not know. */
+
+static const char content_types_ns[] = "http://schemas.openxmlformats.org/package/2006/content-types";
+
+struct ctype_item
+{
+    DWORD offset, len;
+    BOOL override;                      /* a PartName (with its leading "/" removed); else a Default's Extension */
+};
+
+struct ctype_state
+{
+    char *pool;
+    DWORD pool_len, pool_cap;
+    struct ctype_item *items;
+    DWORD count, cap;
+    BOOL failed;
+};
+
+static BOOL ctype_add(struct ctype_state *c, const char *text, DWORD len, BOOL override)
+{
+    if (c->count == c->cap)
+    {
+        struct ctype_item *n = realloc(c->items, (c->cap ? c->cap * 2 : 64) * sizeof(*n));
+
+        if (!n) return FALSE;
+        c->items = n;
+        c->cap = c->cap ? c->cap * 2 : 64;
+    }
+    if (c->pool_len + len > c->pool_cap)
+    {
+        char *n = realloc(c->pool, c->pool_cap ? c->pool_cap * 2 + len : 4096 + len);
+
+        if (!n) return FALSE;
+        c->pool = n;
+        c->pool_cap = c->pool_cap ? c->pool_cap * 2 + len : 4096 + len;
+    }
+    memcpy(c->pool + c->pool_len, text, len);
+    c->items[c->count].offset = c->pool_len;
+    c->items[c->count].len = len;
+    c->items[c->count].override = override;
+    c->count++;
+    c->pool_len += len;
+    return TRUE;
+}
+
+static BOOL ctype_start(void *context, int depth, const char *uri, DWORD uri_len, const char *local, DWORD local_len,
+                        const struct xml_attr *attrs, DWORD count, BOOL empty)
+{
+    struct ctype_state *c = context;
+    const struct xml_attr *a;
+    BOOL in_ns = uri_len == sizeof(content_types_ns) - 1 && !memcmp(uri, content_types_ns, uri_len);
+
+    if (depth == 0)
+    {
+        /* the root has to be Types in the content types namespace: nothing is ignored by type from any other document */
+        if (!in_ns || !appxpkg_xml_local_name_is(local, local_len, "Types")) c->failed = TRUE;
+        return !c->failed;
+    }
+    if (depth != 1 || !in_ns) return TRUE;
+    if (appxpkg_xml_local_name_is(local, local_len, "Default"))
+    {
+        if ((a = appxpkg_xml_find(attrs, count, "Extension")) && a->value_len && !ctype_add(c, a->value, a->value_len, FALSE))
+            c->failed = TRUE;
+    }
+    else if (appxpkg_xml_local_name_is(local, local_len, "Override"))
+    {
+        if ((a = appxpkg_xml_find(attrs, count, "PartName")) && a->value_len > 1 && a->value[0] == '/' &&
+            !ctype_add(c, a->value + 1, a->value_len - 1, TRUE))
+            c->failed = TRUE;
+    }
+    return !c->failed;
+}
+
+static BOOL ctype_end(void *context, int depth)
+{
+    return TRUE;
+}
+
+static BOOL name_prefix_ci(const char *name, DWORD len, const char *prefix)
+{
+    DWORD i, n = (DWORD)strlen(prefix);
+
+    if (len < n) return FALSE;
+    for (i = 0; i < n; i++)
+        if (appxpkg_fold((BYTE)name[i]) != appxpkg_fold((BYTE)prefix[i])) return FALSE;
+    return TRUE;
+}
+
+static BOOL text_equal_ci(const char *a, DWORD an, const char *b, DWORD bn)
+{
+    DWORD i;
+
+    if (an != bn) return FALSE;
+    for (i = 0; i < an; i++)
+        if (appxpkg_fold((BYTE)a[i]) != appxpkg_fold((BYTE)b[i])) return FALSE;
+    return TRUE;
+}
+
+/* reads and walks [Content_Types].xml once; FALSE: it cannot be read (then no unlisted entry is ignored) */
+static BOOL ctype_load(const struct package *pkg, struct ctype_state *c)
+{
+    static const struct xml_handler handler = { MAX_XML_DEPTH, MAX_ATTRIBUTES, ctype_start, ctype_end, NULL };
+    const struct entry *e;
+    struct buffer_sink buf = { NULL, 0, 0 };
+    BOOL ok = FALSE;
+
+    if (pkg->content_types < 0) return FALSE;
+    e = &pkg->entries[pkg->content_types];
+    if (e->usize > pkg->limits.max_block_map_size) return FALSE;
+    buf.cap = (DWORD)e->usize;
+    if (!(buf.data = malloc(buf.cap ? buf.cap : 1))) return FALSE;
+    if (appxpkg_read_part(pkg, e, pkg->limits.max_block_map_size, appxpkg_buffer_sink, &buf) && buf.len == buf.cap &&
+        !memchr(buf.data, 0, buf.len))
+        ok = appxpkg_walk_block_map(&handler, c, (char *)buf.data, buf.len) && !c->failed;
+    free(buf.data);
+    return ok;
+}
+
+/* TRUE: the unlisted entry E is ignored */
+static BOOL unlisted_entry_ignored(const struct package *pkg, struct ctype_state *c, BOOL *loaded, BOOL *loaded_ok, const struct entry *e)
+{
+    const char *seg = e->name, *dot = NULL;
+    DWORD i, seg_len = e->name_len;
+
+    if (name_prefix_ci(e->name, e->name_len, "[Content_Types]") || name_prefix_ci(e->name, e->name_len, "AppxMetadata/")) return TRUE;
+    if (!*loaded)
+    {
+        *loaded = TRUE;
+        *loaded_ok = ctype_load(pkg, c);
+    }
+    if (!*loaded_ok) return FALSE;
+    for (i = 0; i < e->name_len; i++)
+        if (e->name[i] == '/') { seg = e->name + i + 1; dot = NULL; }
+        else if (e->name[i] == '.') dot = e->name + i + 1;
+    seg_len = (DWORD)(e->name + e->name_len - seg);
+    for (i = 0; i < c->count; i++)
+    {
+        const struct ctype_item *it = &c->items[i];
+
+        if (it->override)
+        {
+            if (text_equal_ci(c->pool + it->offset, it->len, e->name, e->name_len)) return FALSE;
+        }
+        else if (dot && dot >= seg && dot <= seg + seg_len &&
+                 text_equal_ci(c->pool + it->offset, it->len, dot, (DWORD)(e->name + e->name_len - dot)))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* every zip entry but the footprint parts is one File (except the unlisted ones that Windows ignores), and every File one entry */
 static DWORD bind_entries(const struct package *pkg, struct appxpkg_table *table)
 {
     struct appxpkg_file **sorted, key, *pkey = &key;
     BYTE *bound;
     WCHAR *name;
+    struct ctype_state ctypes = { 0 };
+    BOOL ctypes_loaded = FALSE, ctypes_ok = FALSE;
     DWORD i, status = APPXPKG_OK;
 
     sorted = malloc((table->count ? table->count : 1) * sizeof(*sorted));
@@ -464,6 +622,8 @@ static DWORD bind_entries(const struct package *pkg, struct appxpkg_table *table
         found = table->count ? bsearch(&pkey, sorted, table->count, sizeof(*sorted), compare_file_names) : NULL;
         if (!found)
         {
+            /* an entry that Windows ignores (rows A1) is neither extracted nor an error */
+            if (unlisted_entry_ignored(pkg, &ctypes, &ctypes_loaded, &ctypes_ok, e)) continue;
             status = APPXPKG_E_TABLE_NO_FILE;
             break;
         }
@@ -481,6 +641,8 @@ static DWORD bind_entries(const struct package *pkg, struct appxpkg_table *table
     }
     for (i = 0; i < table->count && !status; i++)
         if (!bound[i]) status = APPXPKG_E_TABLE_NO_ENTRY;
+    free(ctypes.pool);
+    free(ctypes.items);
     free(name);
     free(bound);
     free(sorted);

@@ -18,6 +18,8 @@ struct pk_part
 };
 
 extern const char pk_default_manifest[];
+/* the package's [Content_Types].xml (NULL: an empty Types element without a namespace) */
+extern const char *pk_content_types;
 
 /* A package of PARTS and a manifest (NULL: pk_default_manifest), with its block map; FREE the result with free() */
 BYTE *pk_build(const struct pk_part *parts, DWORD count, const char *manifest, DWORD *size);
