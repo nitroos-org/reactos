@@ -249,6 +249,27 @@ OwnerRemove(HANDLE Disk)
     }
 }
 
+/* Creating a virtual disk needs the virtual disk provider of a hypervisor platform, which this system does not have: the call
+ * says so and makes nothing. (The application that asks, a VM service, treats the answer as "no VM platform".) */
+DWORD
+WINAPI
+CreateVirtualDisk(
+    _In_ PVIRTUAL_STORAGE_TYPE VirtualStorageType,
+    _In_ PCWSTR Path,
+    _In_ VIRTUAL_DISK_ACCESS_MASK VirtualDiskAccessMask,
+    _In_opt_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _In_ CREATE_VIRTUAL_DISK_FLAG Flags,
+    _In_ ULONG ProviderSpecificFlags,
+    _In_ PCREATE_VIRTUAL_DISK_PARAMETERS Parameters,
+    _In_opt_ LPOVERLAPPED Overlapped,
+    _Out_ PHANDLE Handle)
+{
+    if (VirtualStorageType == NULL || Path == NULL || Parameters == NULL || Handle == NULL)
+        return ERROR_INVALID_PARAMETER;
+    *Handle = INVALID_HANDLE_VALUE;
+    return ERROR_NOT_SUPPORTED;
+}
+
 DWORD
 WINAPI
 OpenVirtualDisk(
