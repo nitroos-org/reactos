@@ -340,6 +340,103 @@ static VOID RgZeroAccess(VOID)
     }
 }
 
+/* Zero data against byte-range locks (measured on Windows: a lock of another handle anywhere in the clipped range, shared or
+   exclusive, gives error 33 and no byte changes; a lock of the calling handle, or one past the clipped range, does not) */
+static VOID RgLockRow(PCSTR Name, LONGLONG ZA, LONGLONG ZB, LONGLONG LockOff, DWORD LockLen, BOOL Exclusive, BOOL Own, DWORD Error,
+                      DWORD ExpZero)
+{
+    HANDLE A = RgMake(L"lk.bin", RG_SIZE, GENERIC_READ | GENERIC_WRITE), B;
+    WCHAR Path[MAX_PATH];
+    OVERLAPPED Ov;
+
+    if (A == INVALID_HANDLE_VALUE)
+        return;
+    NtPath(Path, L"lk.bin");
+    B = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    ok(B != INVALID_HANDLE_VALUE, "%s: second handle: %lu\n", Name, GetLastError());
+    memset(&Ov, 0, sizeof(Ov));
+    Ov.Offset = (DWORD)LockOff;
+    Ov.OffsetHigh = (DWORD)(LockOff >> 32);
+    ok(LockFileEx(Own ? A : B, (Exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0) | LOCKFILE_FAIL_IMMEDIATELY, 0, LockLen, 0, &Ov),
+       "%s: LockFileEx: %lu\n", Name, GetLastError());
+    RgZero(Name, A, ZA, ZB, Error);
+    UnlockFileEx(Own ? A : B, 0, LockLen, 0, &Ov);
+    CloseHandle(B);
+    CloseHandle(A);
+    RgCount(Name, L"lk.bin", 0, RG_SIZE, RG_SIZE, ExpZero, RG_SIZE - ExpZero);
+}
+
+static VOID RgLockRows(VOID)
+{
+    RgLockRow("lock in the middle", 0, RG_SIZE, 500000, 4096, TRUE, FALSE, ERROR_LOCK_VIOLATION, 0);
+    RgLockRow("lock at the start", 0, RG_SIZE, 0, 4096, TRUE, FALSE, ERROR_LOCK_VIOLATION, 0);
+    RgLockRow("lock at the end", 0, RG_SIZE, RG_SIZE - 4096, 4096, TRUE, FALSE, ERROR_LOCK_VIOLATION, 0);
+    RgLockRow("lock on the last byte", 0, RG_SIZE, RG_SIZE - 1, 1, TRUE, FALSE, ERROR_LOCK_VIOLATION, 0);
+    RgLockRow("shared lock in the middle", 0, RG_SIZE, 500000, 4096, FALSE, FALSE, ERROR_LOCK_VIOLATION, 0);
+    RgLockRow("own lock in the middle", 0, RG_SIZE, 500000, 4096, TRUE, TRUE, 0, RG_SIZE);
+    RgLockRow("lock after the range", 0, 100000, 500000, 4096, TRUE, FALSE, 0, 100000);
+    RgLockRow("lock before the range", 800000, RG_SIZE, 500000, 4096, TRUE, FALSE, 0, 200000);
+    RgLockRow("lock past the end, range past the end", 0, 2 * RG_SIZE, 1500000, 4096, TRUE, FALSE, 0, RG_SIZE);
+}
+
+/* Bad and empty buffers of the query (measured on Windows: unreadable input and unwritable output are ERROR_INVALID_USER_BUFFER;
+   a non-zero output length is probed before the answer is looked at; an empty answer succeeds with 0 bytes whatever the output
+   length; a non-empty answer needs 16 bytes) */
+static VOID RgPtrRow(PCSTR Name, HANDLE H, LONGLONG Off, LONGLONG Len, PVOID In, DWORD InSize, PVOID Out, DWORD OutSize, DWORD Error)
+{
+    FILE_ALLOCATED_RANGE_BUFFER Good;
+    DWORD Ret = 0xdead;
+    BOOL Ok;
+
+    Good.FileOffset.QuadPart = Off;
+    Good.Length.QuadPart = Len;
+    SetLastError(0xdeadbeef);
+    Ok = DeviceIoControl(H, FSCTL_QUERY_ALLOCATED_RANGES, In ? In : &Good, InSize, Out, OutSize, &Ret, NULL);
+    if (Error)
+        ok(!Ok && GetLastError() == Error, "%s: query returned %d, error %lu, expected %lu\n", Name, Ok, GetLastError(), Error);
+    else
+        ok(Ok && Ret == 0, "%s: query returned %d, error %lu, %lu bytes, expected success with 0\n", Name, Ok, GetLastError(), Ret);
+}
+
+static VOID RgPointerRows(VOID)
+{
+    HANDLE H = RgMake(L"pq.bin", RG_SIZE, GENERIC_READ), E;
+    PVOID Ro = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY);
+    PVOID Kernel = (PVOID)(ULONG_PTR)(sizeof(PVOID) == 8 ? 0xFFFFF78000000000ULL : 0x80001000UL);
+    FILE_ALLOCATED_RANGE_BUFFER Out[4];
+    DWORD S = sizeof(FILE_ALLOCATED_RANGE_BUFFER);
+
+    if (H == INVALID_HANDLE_VALUE)
+        return;
+    ok(Ro != NULL, "VirtualAlloc: %lu\n", GetLastError());
+    RgPtrRow("input 0x1", H, 0, 1000, (PVOID)1, S, Out, 64, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("input 0x10", H, 0, 1000, (PVOID)0x10, S, Out, 64, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("input kernel", H, 0, 1000, Kernel, S, Out, 64, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("output 0x10", H, 0, 1000, NULL, S, (PVOID)0x10, 64, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("output kernel", H, 0, 1000, NULL, S, Kernel, 64, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("output read-only page", H, 0, 1000, NULL, S, Ro, 64, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("output 0x10 length 8, non-empty answer", H, 0, 1000, NULL, S, (PVOID)0x10, 8, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("output NULL length 64, non-empty answer", H, 0, 1000, NULL, S, NULL, 64, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("output NULL length 0, non-empty answer", H, 0, 1000, NULL, S, NULL, 0, ERROR_INSUFFICIENT_BUFFER);
+    RgPtrRow("output valid length 8, non-empty answer", H, 0, 1000, NULL, S, Out, 8, ERROR_INSUFFICIENT_BUFFER);
+    RgPtrRow("input read-only page", H, 0, 1000, Ro, S, Out, 64, 0);
+    /* an empty answer */
+    RgPtrRow("empty: output NULL length 0", H, RG_SIZE, 10, NULL, S, NULL, 0, 0);
+    RgPtrRow("empty: length 0, output NULL length 0", H, 0, 0, NULL, S, NULL, 0, 0);
+    RgPtrRow("empty: output valid length 8", H, RG_SIZE, 10, NULL, S, Out, 8, 0);
+    RgPtrRow("empty: output 0x10 length 8", H, RG_SIZE, 10, NULL, S, (PVOID)0x10, 8, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("empty: output read-only page", H, RG_SIZE, 10, NULL, S, Ro, 64, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("empty: output NULL length 64", H, RG_SIZE, 10, NULL, S, NULL, 64, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("empty: input 0x10, output NULL length 0", H, 0, 0, (PVOID)0x10, S, NULL, 0, ERROR_INVALID_USER_BUFFER);
+    RgPtrRow("empty: input of 8 bytes, output NULL length 0", H, 0, 0, NULL, 8, NULL, 0, ERROR_INVALID_PARAMETER);
+    CloseHandle(H);
+    E = RgMake(L"pq0.bin", 0, GENERIC_READ);
+    RgPtrRow("empty file: output NULL length 0", E, 0, 4096, NULL, S, NULL, 0, 0);
+    RgPtrRow("empty file: output read-only page", E, 0, 4096, NULL, S, Ro, 64, ERROR_INVALID_USER_BUFFER);
+    CloseHandle(E);
+    VirtualFree(Ro, 0, MEM_RELEASE);
+}
+
 START_TEST(NtfsAllocatedRanges)
 {
     if (!NtInit("NtfsAllocatedRanges"))
@@ -348,5 +445,7 @@ START_TEST(NtfsAllocatedRanges)
     RgQueryAccess();
     RgZeroRows();
     RgZeroAccess();
+    RgLockRows();
+    RgPointerRows();
     NtCleanup();
 }

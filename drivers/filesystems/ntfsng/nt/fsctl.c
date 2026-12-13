@@ -1742,21 +1742,30 @@ static NTSTATUS NgQueryAllocatedRanges(PNG_FCB Fcb, PNG_CCB Ccb, PIRP Irp, PIO_S
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        /* measured: an unreadable input is ERROR_INVALID_USER_BUFFER, whatever the exception was */
+        _SEH2_YIELD(return STATUS_INVALID_USER_BUFFER);
     }
     _SEH2_END;
     if (Off < 0 || Len < 0 || Off > MAXLONGLONG - Len)
         return STATUS_INVALID_PARAMETER;
-    if (!Out || OutLen < sizeof(*Out))
-        return STATUS_BUFFER_TOO_SMALL;
     ExAcquireResourceSharedLite(Fcb->Header.Resource, TRUE);
     Size = Fcb->Header.FileSize.QuadPart;
     ExReleaseResourceLite(Fcb->Header.Resource);
     End = min(Off + Len, Size);
+    /* measured: a non-zero output length is probed first (a NULL, kernel or read-only output is a bad user buffer even when the
+     * answer is empty, and even when it is too short); then an empty answer succeeds with nothing written, whatever the
+     * output length (0 and NULL included); only a non-empty answer needs 16 bytes (error 122) */
     _SEH2_TRY
     {
-        if (Irp->RequestorMode != KernelMode)
-            ProbeForWrite(Out, sizeof(*Out), sizeof(UCHAR));
+        if (OutLen > 0)
+        {
+            if (Irp->RequestorMode != KernelMode)
+                ProbeForWrite(Out, OutLen, sizeof(UCHAR));
+            else if (!Out)
+                _SEH2_YIELD(return STATUS_INVALID_USER_BUFFER);
+        }
+        if (Len > 0 && Off < End && (!Out || OutLen < sizeof(*Out)))
+            _SEH2_YIELD(return STATUS_BUFFER_TOO_SMALL);
         if (Len > 0 && Off < End)
         {
             Out->FileOffset.QuadPart = Off;
@@ -1768,7 +1777,7 @@ static NTSTATUS NgQueryAllocatedRanges(PNG_FCB Fcb, PNG_CCB Ccb, PIRP Irp, PIO_S
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        Status = _SEH2_GetExceptionCode();
+        Status = STATUS_INVALID_USER_BUFFER;
         Irp->IoStatus.Information = 0;
     }
     _SEH2_END;
@@ -1792,6 +1801,7 @@ static NTSTATUS NgSetZeroData(PDEVICE_OBJECT DeviceObject, PNG_VCB Vcb, PNG_FCB 
     LONGLONG Pos, End;
     LARGE_INTEGER SavedPosition;
     PUCHAR Zeros;
+    BOOLEAN First = TRUE;
     NTSTATUS Status = STATUS_SUCCESS;
 
     if (!Fcb || Fcb->IsVolume || Fcb->IsDirectory || !Fcb->HasNode)
@@ -1820,6 +1830,17 @@ static NTSTATUS NgSetZeroData(PDEVICE_OBJECT DeviceObject, PNG_VCB Vcb, PNG_FCB 
     ExReleaseResourceLite(Fcb->Header.Resource);
     if (Pos >= End)
         return STATUS_SUCCESS;
+    /* byte-range locks: the whole clipped range is checked once, before anything is written (measured: a lock of another handle
+     * anywhere in the range, shared or exclusive, refuses the call with error 33 and no byte changes; a lock of this handle, or
+     * one beyond the clipped range, does not).  A lock taken after this check is still seen per piece by NgWrite. */
+    {
+        LARGE_INTEGER LockStart, LockLength;
+
+        LockStart.QuadPart = Pos;
+        LockLength.QuadPart = End - Pos;
+        if (!FsRtlFastCheckLockForWrite(&Fcb->FileLock, &LockStart, &LockLength, 0, FileObject, IoGetRequestorProcess(Irp)))
+            return STATUS_FILE_LOCK_CONFLICT;
+    }
     Zeros = ExAllocatePoolWithTag(NonPagedPool, NG_ZERO_PIECE, TAG_NTFSNG);
     if (!Zeros)
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -1828,8 +1849,25 @@ static NTSTATUS NgSetZeroData(PDEVICE_OBJECT DeviceObject, PNG_VCB Vcb, PNG_FCB 
     while (Pos < End && NT_SUCCESS(Status))
     {
         ULONG Piece = (ULONG)min(End - Pos, (LONGLONG)NG_ZERO_PIECE);
-        PIRP Write = IoAllocateIrp(1, FALSE);
+        PIRP Write;
         PIO_STACK_LOCATION WStack;
+
+        /* between the pieces only: a volume that was removed, or a thread that is being terminated, ends the call here */
+        if (!First)
+        {
+            if (Vcb->Dismounted)
+            {
+                Status = STATUS_VOLUME_DISMOUNTED;
+                break;
+            }
+            if (PsIsThreadTerminating(PsGetCurrentThread()))
+            {
+                Status = STATUS_THREAD_IS_TERMINATING;
+                break;
+            }
+        }
+        First = FALSE;
+        Write = IoAllocateIrp(1, FALSE);
 
         if (!Write)
         {
