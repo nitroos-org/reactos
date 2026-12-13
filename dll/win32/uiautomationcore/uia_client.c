@@ -2820,7 +2820,11 @@ static HRESULT uia_get_provider_from_hwnd(struct uia_node *node)
 
     SetLastError(NOERROR);
     args.lr = SendMessageW(node->hwnd, WM_GETOBJECT, 0, UiaRootObjectId);
-    if (GetLastError() == ERROR_INVALID_WINDOW_HANDLE)
+    /*
+     * SendMessage can leave ERROR_INVALID_WINDOW_HANDLE behind although the message was delivered (seen for the desktop
+     * after a window with child windows was destroyed): the window itself decides, not the left-over error.
+     */
+    if (GetLastError() == ERROR_INVALID_WINDOW_HANDLE && !IsWindow(node->hwnd))
     {
         uia_stop_client_thread();
         return UIA_E_ELEMENTNOTAVAILABLE;
