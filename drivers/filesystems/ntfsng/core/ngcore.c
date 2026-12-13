@@ -4093,15 +4093,29 @@ void ngc_free(void *p)
 	kvfree(p);
 }
 
+/* Unnamed attribute @type of base inode @ni: 1 present, 0 not there, < 0 the lookup failed (no memory is not "not there"). */
+static int ngc_attr_present(struct ntfs_inode *ni, __le32 type)
+{
+	struct ntfs_attr_search_ctx *ctx = ntfs_attr_get_search_ctx(ni, NULL);
+	int err;
+
+	if (!ctx)
+		return -ENOMEM;
+	err = ntfs_attr_lookup(type, AT_UNNAMED, 0, CASE_SENSITIVE, 0, NULL, 0, ctx);
+	ntfs_attr_put_search_ctx(ctx);
+	return !err ? 1 : err == -ENOENT ? 0 : err;
+}
+
 /*
  * Stores a self-relative security descriptor as the file's own $SECURITY_DESCRIPTOR attribute
  * (the format the core gives new files); a $Secure security_id in $STANDARD_INFORMATION is
- * cleared so that every reader uses the new descriptor.
+ * cleared so that every reader uses the new descriptor.  A lookup of the old descriptor that
+ * fails fails the call: the new one is never added beside an old one.
  */
 static int ngc_set_security_impl(ngc_vol *v, ngc_node *n, const void *sd, unsigned int len)
 {
 	struct ntfs_inode *ni = NTFS_I((struct inode *)n);
-	int err;
+	int err, had;
 	if (sb_rdonly(v->sb))
 		return -EROFS;
 	if (len < 20 || len > 0x10000)
@@ -4115,7 +4129,10 @@ static int ngc_set_security_impl(ngc_vol *v, ngc_node *n, const void *sd, unsign
 		return err;
 	ngc_sdc_drop(v, ni->mft_no);
 	mutex_lock(&ni->mrec_lock);
-	if (ntfs_attr_exist(ni, AT_SECURITY_DESCRIPTOR, AT_UNNAMED, 0))
+	had = ngc_attr_present(ni, AT_SECURITY_DESCRIPTOR);
+	if (had < 0)
+		err = had;
+	else if (had)
 		err = ntfs_attr_remove(ni, AT_SECURITY_DESCRIPTOR, AT_UNNAMED, 0);
 	if (!err)
 		err = ntfs_attr_add(ni, AT_SECURITY_DESCRIPTOR, AT_UNNAMED, 0, (u8 *)sd, len);
@@ -5398,17 +5415,37 @@ static int ngc_index_errno(ngc_vol *v, int err)
  * The core gives every new file WSL EAs ($LXUID, $LXGID, $LXMOD and $EA_INFORMATION); no option
  * turns that off.  Files created through NT carry none (as on Windows): remove them in the same
  * transaction, with the packed EA size in the $FILE_NAME attributes and the parent's index entries.
+ * $EA and $EA_INFORMATION go together or not at all: a lookup or a first removal that fails leaves
+ * both (a valid pair, the file keeps its EAs); a second removal that fails leaves one of them, which
+ * Windows' check reports as damage: the volume is then marked for repair (the check removes it).
  */
 static void ngc_strip_wsl_eas(struct inode *vi)
 {
 	struct ntfs_inode *ni = NTFS_I(vi);
 	struct ntfs_attr_search_ctx *ctx;
+	int ea, info, err = 0;
 
 	mutex_lock(&ni->mrec_lock);
-	if (ntfs_attr_exist(ni, AT_EA, AT_UNNAMED, 0))
-		ntfs_attr_remove(ni, AT_EA, AT_UNNAMED, 0);
-	if (ntfs_attr_exist(ni, AT_EA_INFORMATION, AT_UNNAMED, 0))
-		ntfs_attr_remove(ni, AT_EA_INFORMATION, AT_UNNAMED, 0);
+	ea = ngc_attr_present(ni, AT_EA);
+	info = ngc_attr_present(ni, AT_EA_INFORMATION);
+	if (ea < 0 || info < 0)
+		goto out;
+	if (ea) {
+		err = ntfs_attr_remove(ni, AT_EA, AT_UNNAMED, 0);
+		if (err)
+			goto out;
+	}
+	if (info) {
+		err = ntfs_attr_remove(ni, AT_EA_INFORMATION, AT_UNNAMED, 0);
+		if (err && ea) {
+			printk(KERN_ERR "ngc: record %llu: $EA removed, $EA_INFORMATION not (%d): the volume needs repair\n",
+			       (unsigned long long)ni->mft_no, err);
+			NVolSetErrors(NTFS_SB(vi->i_sb));
+			kshim_jnl_mark_errors(vi->i_sb->s_bdev);
+		}
+		if (err)
+			goto out;
+	}
 	NInoClearHasEA(ni);
 	ctx = ntfs_attr_get_search_ctx(ni, NULL);
 	if (ctx) {
@@ -5423,6 +5460,7 @@ static void ngc_strip_wsl_eas(struct inode *vi)
 		ntfs_attr_put_search_ctx(ctx);
 	}
 	NInoSetFileNameDirty(ni);
+out:
 	mutex_unlock(&ni->mrec_lock);
 	mark_inode_dirty(vi);
 }
@@ -6204,7 +6242,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 					err = ngc_rehome(v, r);
 				if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
 				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts || r->cut_pasts ||
-				    r->cleared_bits || r->restored_names || r->two_parent_cut) {
+				    r->cleared_bits || r->restored_names || r->two_parent_cut || r->fixed_eas) {
 					int e;
 					v->stale_removed += r->dropped_entries;
 					v->reconnected += r->reconnected;
@@ -6225,7 +6263,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 				 * ngc_mark_unmarked).
 				 */
 				if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts && !r->cut_pasts &&
-				    !r->two_parent_cut && !r->dropped_entries)
+				    !r->two_parent_cut && !r->dropped_entries && !r->fixed_eas)
 					break;
 			}
 			if (!err)
@@ -6388,7 +6426,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		dups += r->dropped_dups;
 		if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
 		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts || r->cut_pasts ||
-		    r->cleared_bits || r->restored_names || r->two_parent_cut) {
+		    r->cleared_bits || r->restored_names || r->two_parent_cut || r->fixed_eas) {
 			/* Additions (and the removals of a complete run) are committed even when a later step failed. */
 			int e = ngc_commit(v);
 			if (!err)
@@ -6406,7 +6444,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale)
 		 * (same names, another sequence number) counted as entered in this run, and is an orphan only now.
 		 */
 		if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts && !r->cut_pasts &&
-		    !r->two_parent_cut && !r->dropped_entries)
+		    !r->two_parent_cut && !r->dropped_entries && !r->fixed_eas)
 			break;
 	}
 	if (!err)
