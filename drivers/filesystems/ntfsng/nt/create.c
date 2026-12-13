@@ -960,10 +960,18 @@ static NTSTATUS NgMountPointReparse(PNG_VCB Vcb, ngc_node *Node, PIRP Irp, PFILE
     void *Data;
     unsigned int Len;
     ULONG Path, Hdr, Sub, SubOff, PrintLen, PrintOff;
+    int Err;
 
     if (!ngc_is_reparse(Node) || Tail > FileObject->FileName.Length)
         return STATUS_SUCCESS;
-    if (ngc_get_reparse(Node, &Data, &Len))
+    /*
+     * Out of memory fails the open: going on would open the link itself, or create below the junction's own directory,
+     * instead of following it.  A link whose data is missing or damaged opens itself, as before.
+     */
+    Err = ngc_get_reparse(Node, &Data, &Len);
+    if (Err == -NGC_ENOMEM)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    if (Err)
         return STATUS_SUCCESS;
     Rp = Data;
     if (Rp->ReparseTag != IO_REPARSE_TAG_MOUNT_POINT && Rp->ReparseTag != IO_REPARSE_TAG_SYMLINK)

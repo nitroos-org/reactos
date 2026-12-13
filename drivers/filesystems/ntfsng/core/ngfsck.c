@@ -1994,10 +1994,17 @@ static void ngf_dir_core(struct ngf *f, u64 dir)
 		if (ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
 			goto out;
 		/* The core refuses (and reports an error) an index allocation without its bitmap: damage of the structure. */
-		if (!ntfs_attr_exist(dni, AT_BITMAP, I30, 4) || !ntfs_attr_exist(dni, AT_INDEX_ALLOCATION, I30, 4)) {
-			ngf_struct(f, dir, "directory %llu: a large index without its $INDEX_ALLOCATION or $BITMAP", dir);
-			walked = true;
-			goto out;
+		{
+			/* A lookup that failed (no memory) is not "missing": the directory is not walked, never damage. */
+			int hb = ntfs_attr_present(dni, AT_BITMAP, I30, 4);
+			int ha = hb < 0 ? 0 : ntfs_attr_present(dni, AT_INDEX_ALLOCATION, I30, 4);
+			if (hb < 0 || ha < 0)
+				goto out;
+			if (!hb || !ha) {
+				ngf_struct(f, dir, "directory %llu: a large index without its $INDEX_ALLOCATION or $BITMAP", dir);
+				walked = true;
+				goto out;
+			}
 		}
 		ia = ntfs_index_iget(dvi, I30, 4);
 		if (IS_ERR(ia))

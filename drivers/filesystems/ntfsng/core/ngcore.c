@@ -3993,7 +3993,13 @@ static int ngc_get_security_uncached(ngc_vol *v, ngc_node *n, void **out, unsign
 	if (NInoAttr(ni))
 		ni = ni->ext.base_ntfs_ino;
 	mutex_lock(&ni->mrec_lock);
-	if (ntfs_attr_exist(ni, AT_SECURITY_DESCRIPTOR, AT_UNNAMED, 0)) {
+	/* A failed lookup is an error, not "no descriptor of its own": that would give the file the default descriptor. */
+	err = ntfs_attr_present(ni, AT_SECURITY_DESCRIPTOR, AT_UNNAMED, 0);
+	if (err < 0) {
+		mutex_unlock(&ni->mrec_lock);
+		return err;
+	}
+	if (err) {
 		sd = ntfs_attr_readall(ni, AT_SECURITY_DESCRIPTOR, AT_UNNAMED, 0, &size);
 		mutex_unlock(&ni->mrec_lock);
 		if (IS_ERR(sd))
@@ -4096,14 +4102,7 @@ void ngc_free(void *p)
 /* Unnamed attribute @type of base inode @ni: 1 present, 0 not there, < 0 the lookup failed (no memory is not "not there"). */
 static int ngc_attr_present(struct ntfs_inode *ni, __le32 type)
 {
-	struct ntfs_attr_search_ctx *ctx = ntfs_attr_get_search_ctx(ni, NULL);
-	int err;
-
-	if (!ctx)
-		return -ENOMEM;
-	err = ntfs_attr_lookup(type, AT_UNNAMED, 0, CASE_SENSITIVE, 0, NULL, 0, ctx);
-	ntfs_attr_put_search_ctx(ctx);
-	return !err ? 1 : err == -ENOENT ? 0 : err;
+	return ntfs_attr_present(ni, type, AT_UNNAMED, 0);
 }
 
 /*
@@ -4770,20 +4769,28 @@ int ngc_is_reparse(ngc_node *n)
 	return !!(ni->flags & FILE_ATTR_REPARSE_POINT);
 }
 
-/* The raw $REPARSE_POINT value (REPARSE_DATA_BUFFER layout); -ENODATA when there is none. */
+/*
+ * The raw $REPARSE_POINT value (REPARSE_DATA_BUFFER layout); -ENODATA when there is none, another error when it could not
+ * be read (a lookup that failed for lack of memory is not "none": the caller would open the link itself).
+ */
 int ngc_get_reparse(ngc_node *n, void **out, unsigned int *len)
 {
 	struct ntfs_inode *ni = NTFS_I((struct inode *)n);
 	void *buf = NULL;
 	s64 size = 0;
+	int had = 0;
 	*out = NULL;
 	*len = 0;
 	if (NInoAttr(ni))
 		ni = ni->ext.base_ntfs_ino;
 	mutex_lock(&ni->mrec_lock);
-	if ((ni->flags & FILE_ATTR_REPARSE_POINT) && ntfs_attr_exist(ni, AT_REPARSE_POINT, AT_UNNAMED, 0))
+	if (ni->flags & FILE_ATTR_REPARSE_POINT)
+		had = ntfs_attr_present(ni, AT_REPARSE_POINT, AT_UNNAMED, 0);
+	if (had > 0)
 		buf = ntfs_attr_readall(ni, AT_REPARSE_POINT, AT_UNNAMED, 0, &size);
 	mutex_unlock(&ni->mrec_lock);
+	if (had < 0)
+		return had;
 	if (!buf)
 		return -ENODATA;
 	if (IS_ERR(buf))
@@ -4886,7 +4893,7 @@ static int ngc_set_reparse_impl(ngc_vol *v, ngc_node *n, const void *data, unsig
 	__le32 tag = ((const struct reparse_point *)data)->reparse_tag;
 	struct inode *rp;
 	unsigned int mode;
-	int err;
+	int err, had;
 
 	if (sb_rdonly(v->sb))
 		return -EROFS;
@@ -4907,7 +4914,13 @@ static int ngc_set_reparse_impl(ngc_vol *v, ngc_node *n, const void *data, unsig
 	}
 	mutex_lock(&ni->mrec_lock);
 	mutex_lock_nested(&xrni->mrec_lock, NTFS_EXTEND_MUTEX_PARENT);
-	if (ntfs_attr_exist(ni, AT_REPARSE_POINT, AT_UNNAMED, 0)) {
+	/* A lookup that failed fails the call: "not there" would add the new reparse point beside the old one. */
+	had = ntfs_attr_present(ni, AT_REPARSE_POINT, AT_UNNAMED, 0);
+	if (had < 0) {
+		err = had;
+		goto out;
+	}
+	if (had) {
 		void *old;
 		s64 size = 0;
 		__le32 otag;
@@ -4960,8 +4973,20 @@ static int ngc_set_reparse_impl(ngc_vol *v, ngc_node *n, const void *data, unsig
 	if (!err)
 		goto done;
 fail:
-	if (ntfs_attr_exist(ni, AT_REPARSE_POINT, AT_UNNAMED, 0))
-		ngc_reparse_attr_rm(ni);
+	/*
+	 * The flag goes, so the attribute must go too.  A lookup that failed tries the removal as well; a removal that fails
+	 * leaves a $REPARSE_POINT on a file without the flag, which the check reports: the volume is marked for repair.
+	 */
+	had = ntfs_attr_present(ni, AT_REPARSE_POINT, AT_UNNAMED, 0);
+	if (had) {
+		int e = ngc_reparse_attr_rm(ni);
+		if (e && !(had < 0 && e == -ENOENT)) {
+			printk(KERN_ERR "ngc: record %llu: $REPARSE_POINT not removed after a failed set (%d): the volume needs repair\n",
+			       (unsigned long long)ni->mft_no, e);
+			NVolSetErrors(vol);
+			kshim_jnl_mark_errors(v->sb->s_bdev);
+		}
+	}
 	ni->flags &= ~FILE_ATTR_REPARSE_POINT;
 done:
 	ngc_reparse_retype(ni);

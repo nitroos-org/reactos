@@ -5577,6 +5577,28 @@ int ntfs_attr_exist(struct ntfs_inode *ni, const __le32 type, __le16 *name,
 	return !ret;
 }
 
+/*
+ * As ntfs_attr_exist, but a lookup that fails is not "not there": 1 when the attribute is present, 0 when it is not, a
+ * negative errno when the lookup failed (no memory, an unreadable record).  Callers that add or remove an attribute
+ * depending on the answer must use this one: "not there" after a failed lookup adds a second copy, or keeps an old one.
+ */
+int ntfs_attr_present(struct ntfs_inode *ni, const __le32 type, __le16 *name,
+		u32 name_len)
+{
+	struct ntfs_attr_search_ctx *ctx;
+	int ret;
+
+	if (NInoAttr(ni))
+		ni = ni->ext.base_ntfs_ino;
+	ctx = ntfs_attr_get_search_ctx(ni, NULL);
+	if (!ctx)
+		return -ENOMEM;
+	ret = ntfs_attr_lookup(type, name, name_len, CASE_SENSITIVE,
+			0, NULL, 0, ctx);
+	ntfs_attr_put_search_ctx(ctx);
+	return !ret ? 1 : ret == -ENOENT ? 0 : ret;
+}
+
 int ntfs_attr_remove(struct ntfs_inode *ni, const __le32 type, __le16 *name,
 		u32 name_len)
 {
