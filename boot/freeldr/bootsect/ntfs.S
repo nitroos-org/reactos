@@ -316,6 +316,7 @@ BootFlagSignature:
 // and takes the two first clusters of the volume (which means
 // 16 sectors, checked on Windows and mkfs.ntfs from ntfsutils)
 
+#define ATTRIBUTE_LIST HEX(20)
 #define ATTRIBUTE_DATA HEX(80)
 #define ATTRIBUTE_INDEX_ROOT HEX(90)
 #define ATTRIBUTE_INDEX_ALLOCATION HEX(A0)
@@ -325,6 +326,13 @@ BootFlagSignature:
 // Scratch segment holding $MFT record 0, kept resident so ReadInode can walk
 // $MFT's own $DATA run list (the MFT may be fragmented).
 #define MFT0_SEG HEX(1000)
+// Scratch segments for a root index that an attribute list describes: the
+// record holding an $INDEX_ALLOCATION extent, and a non-resident list itself.
+#define EXT_SEG HEX(3000)
+#define LIST_SEG HEX(4000)
+// A non-resident list larger than this is damage: read cluster by cluster, it
+// must stay inside LIST_SEG's 64 KiB with room for one entry header past its end.
+#define LIST_MAX HEX(F000)
 StartSearch:
     // Paragraphs per cluster: the stride of cluster-by-cluster reads
     mov   ax, word ptr [BytesPerSector]
@@ -525,8 +533,9 @@ ExploreIndexRoot:
     
     mov   ebx, ATTRIBUTE_INDEX_ALLOCATION
     call  FindAttributeHdr
+    mov   word ptr [bp - allocationRunList], ax // 0: not in this record (only an attribute list can map it)
     test  ax, ax
-    jz    PrintFileSystemError                  // No INDEX_ALLOCATION found
+    jz    ExploreNext
 
     mov   si, ax
     cmp   byte ptr es:[si + 8], 1
@@ -581,12 +590,12 @@ ExploreIndexRoot:
         mov   ecx, dword ptr es:[si - 8]
 
         // Read the fixed up LCN
-        mov   bx, word ptr [bp - allocationRunList]
         mov   ax, word ptr [bp - fileRecordBase]
         mov   es, ax
-        mov   ax, HEX(9000)
-        mov   fs, ax
-        mov   ax, bx
+        mov   ax, word ptr [bp - allocationRunList]
+        call  MapIndexVcn
+        mov   bx, HEX(9000)
+        mov   fs, bx
         xor   bx, bx
         call  ReadINDX
 
@@ -861,6 +870,7 @@ ReadNonResidentAttribute:
     mov  bx, word ptr [bp - offsetWrite]
     call ReadCluster
     pop  es
+    mov  ax, 1                                  // found (ReadSectors leaves the next sector's low word in AX, maybe 0)
     jmp  RunSearchEnd
     NotFound:
     xor  ax, ax
@@ -988,6 +998,117 @@ ReadINDX:
     mov   es, ax
     call  ApplyFixups
     pop   es
+    ret
+
+// Maps a VCN of the root's $INDEX_ALLOCATION to the extent that holds it.
+// Without an $ATTRIBUTE_LIST the extent in the root record is the only one.
+// With one, the list names the record of every extent: take the last
+// $INDEX_ALLOCATION entry whose first VCN is not above the VCN, read that
+// record and use its extent.
+// INPUT:
+//  - ES:[0]  : the root's MFT record
+//  - ES:[AX] : run list of the extent in that record (0 if none there)
+//  - ECX     : VCN
+// OUTPUT:
+//  - ES:[AX] : run list of the extent holding the VCN
+//  - ECX     : VCN from the start of that extent
+MapIndexVcn:
+    push  ax
+    xor   ax, ax
+    mov   ebx, ATTRIBUTE_LIST
+    call  FindAttributeHdr
+    pop   bx
+    test  ax, ax
+    jnz   MapIndexVcnList
+    test  bx, bx
+    jz    PrintFileSystemError                  // no extent here and no list
+    mov   ax, bx
+    ret
+
+    MapIndexVcnList:
+    push  ecx
+    mov   si, ax
+    push  LIST_SEG
+    pop   fs
+    xor   di, di
+    cmp   byte ptr es:[si + 8], 0
+    jnz   ListNonResident
+    mov   edx, dword ptr es:[si + HEX(10)]      // resident: value length
+    add   si, word ptr es:[si + HEX(14)]
+    movzx eax, si
+    add   eax, edx                              // the value must end inside the bytes in use of the record
+    jc    PrintFileSystemError
+    cmp   eax, dword ptr es:[HEX(18)]
+    ja    PrintFileSystemError
+    push  es
+    pop   fs
+    mov   di, si                                // FS:DI = the list
+    jmp   ListWalkStart
+
+    ListNonResident:
+    mov   edx, dword ptr es:[si + HEX(30)]      // data size (low 32 bits)
+    cmp   edx, LIST_MAX                         // the clusters read must fit the buffer at LIST_SEG
+    jae   PrintFileSystemError
+    add   ax, word ptr es:[si + HEX(20)]        // ES:AX = the list's run list
+    xor   ecx, ecx
+    xor   bx, bx
+    ListReadNext:
+        pushad
+        call  ReadNonResidentAttribute
+        test  ax, ax
+        popad
+        jz    PrintFileSystemError
+        mov   si, fs
+        add   si, word ptr [ClusterParas]
+        mov   fs, si
+        inc   ecx
+        movzx esi, word ptr [ClusterParas]
+        shl   esi, 4
+        imul  esi, ecx
+        cmp   esi, edx
+        jb    ListReadNext
+    push  LIST_SEG
+    pop   fs                                    // FS:DI = the list (DI = 0)
+
+    ListWalkStart:
+    pop   ecx
+    add   dx, di                                // DX = end of the list
+    xor   ebx, ebx
+    ListWalk:
+        lea   ax, [di + HEX(18)]                // an entry's header must lie inside the list
+        cmp   ax, dx
+        ja    ListWalkDone
+        cmp   dword ptr fs:[di], ATTRIBUTE_INDEX_ALLOCATION
+        jne   ListWalkNext
+        cmp   dword ptr fs:[di + 8], ecx        // first VCN of the extent (low 32 bits)
+        ja    ListWalkNext
+        mov   ebx, dword ptr fs:[di + HEX(10)]  // its MFT record (low 32 bits)
+        ListWalkNext:
+        mov   ax, word ptr fs:[di + 4]
+        cmp   ax, HEX(18)                       // no entry is shorter than its header
+        jb    PrintFileSystemError
+        add   di, ax
+        jc    PrintFileSystemError
+        jmp   ListWalk
+    ListWalkDone:
+    test  ebx, ebx
+    jz    PrintFileSystemError
+
+    push  ecx
+    push  EXT_SEG
+    pop   es
+    mov   eax, ebx
+    xor   bx, bx
+    call  ReadInode
+    pop   ecx
+    xor   ax, ax
+    mov   ebx, ATTRIBUTE_INDEX_ALLOCATION
+    call  FindAttributeHdr
+    test  ax, ax
+    jz    PrintFileSystemError
+    mov   si, ax
+    sub   ecx, dword ptr es:[si + HEX(10)]      // VCN from the extent's first VCN
+    add   ax, word ptr es:[si + HEX(20)]        // ES:AX = the extent's run list
     ret
 
 // Finds an attribute header into the MFT
