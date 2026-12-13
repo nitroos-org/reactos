@@ -201,7 +201,7 @@ static void test_matrix(void)
     check_matrix("menuitem", ROLE_SYSTEM_MENUITEM, 0, 0x01);
     check_matrix("edit", ROLE_SYSTEM_TEXT, STATE_SYSTEM_FOCUSABLE, 0x02);
     check_matrix("combobox", ROLE_SYSTEM_COMBOBOX, 0, 0x02);
-    check_matrix("checkbox", ROLE_SYSTEM_CHECKBUTTON, 0, 0x04);
+    check_matrix("checkbox", ROLE_SYSTEM_CHECKBUTTON, 0, 0x05);
     check_matrix("radio", ROLE_SYSTEM_RADIOBUTTON, 0, 0x10);
     check_matrix("listitem", ROLE_SYSTEM_LISTITEM, STATE_SYSTEM_SELECTABLE, 0x10);
     check_matrix("tab", ROLE_SYSTEM_PAGETAB, 0, 0x10);
@@ -505,7 +505,7 @@ static void test_client_patterns(void)
         ok(pUiaPatternRelease(obj), "UiaPatternRelease\n");
     }
     obj = (HUIAPATTERNOBJECT)(ULONG_PTR)1;
-    hr = pUiaGetPatternProvider(node, UIA_InvokePatternId, &obj);
+    hr = pUiaGetPatternProvider(node, UIA_ValuePatternId, &obj);
     ok(hr == S_OK && !obj, "unsupported pattern: %#lx %p\n", hr, obj);
     obj = (HUIAPATTERNOBJECT)(ULONG_PTR)1;
     hr = pUiaGetPatternProvider(node, 99999, &obj);
