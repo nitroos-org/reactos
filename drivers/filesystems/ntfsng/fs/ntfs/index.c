@@ -1067,10 +1067,18 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 				ret = kshim_jnl_stage_add(b, d, sect, 512);
 				continue;
 			}
+			/*
+			 * The bitmap and a non-resident attribute list are classed by whole clusters (a new cluster of the root's
+			 * attributes, ntfs_index_new_runs); a sector of such a cluster past their data (a list of 304 bytes in a 4 KiB
+			 * cluster) holds nothing of theirs and their writeback does not write it: zeros.  ntfs_index_rdev finds only
+			 * allocated clusters of the attribute, and only a sector inside its allocated size is taken: this never stands
+			 * in for a sector of something else.
+			 */
 			pos = bmp_vi ? ntfs_index_rdev(vol, NTFS_I(bmp_vi), d) : -1;
 			if (pos >= 0) {
 				memset(sect, 0, sizeof(sect));
-				if (ntfs_inode_attr_pread(bmp_vi, pos, 512, sect) > 0) {
+				if ((pos >= i_size_read(bmp_vi) && pos < NTFS_I(bmp_vi)->allocated_size) ||
+				    ntfs_inode_attr_pread(bmp_vi, pos, 512, sect) > 0) {
 					ret = kshim_jnl_stage_add(b, d, sect, 512);
 					continue;
 				}
@@ -1078,7 +1086,8 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 			pos = lst_vi ? ntfs_index_rdev(vol, NTFS_I(lst_vi), d) : -1;
 			if (pos >= 0) {
 				memset(sect, 0, sizeof(sect));
-				if (ntfs_inode_attr_pread(lst_vi, pos, 512, sect) > 0) {
+				if ((pos >= i_size_read(lst_vi) && pos < NTFS_I(lst_vi)->allocated_size) ||
+				    ntfs_inode_attr_pread(lst_vi, pos, 512, sect) > 0) {
 					ret = kshim_jnl_stage_add(b, d, sect, 512);
 					continue;
 				}
