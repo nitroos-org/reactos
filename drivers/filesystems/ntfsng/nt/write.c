@@ -1725,6 +1725,17 @@ NTSTATUS NgWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         goto out_unlock;
     }
     End = Offset.QuadPart + Length;
+    /* A write of this driver's own that must not grow the file (FSCTL_SET_ZERO_DATA): cut at the size now, under the resource */
+    if (Irp->Tail.Overlay.DriverContext[0] == NG_IRP_NOGROW && End > Fcb->Header.FileSize.QuadPart)
+    {
+        if (Offset.QuadPart >= Fcb->Header.FileSize.QuadPart)
+        {
+            Irp->IoStatus.Information = 0;
+            goto out_unlock;
+        }
+        Length = (ULONG)(Fcb->Header.FileSize.QuadPart - Offset.QuadPart);
+        End = Offset.QuadPart + Length;
+    }
     OldSize = Fcb->Header.FileSize.QuadPart;
     if (End > Fcb->Header.FileSize.QuadPart)
     {
