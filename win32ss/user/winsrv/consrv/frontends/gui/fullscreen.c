@@ -17,40 +17,24 @@
 
 /* FUNCTIONS ******************************************************************/
 
+/*
+ * A console that goes full screen keeps the display mode: its window covers the screen, and the screen
+ * buffer and the window follow the size of the screen (see SwitchFullScreen).
+ */
 BOOL
 EnterFullScreen(PGUI_CONSOLE_DATA GuiData)
 {
-    DEVMODEW DevMode;
-
-    ZeroMemory(&DevMode, sizeof(DevMode));
-    DevMode.dmSize = sizeof(DevMode);
-
-    DevMode.dmDisplayFixedOutput = DMDFO_CENTER; // DMDFO_STRETCH // DMDFO_DEFAULT
-    // DevMode.dmDisplayFlags = DMDISPLAYFLAGS_TEXTMODE;
-    DevMode.dmPelsWidth  = 640; // GuiData->ActiveBuffer->ViewSize.X * GuiData->CharWidth;
-    DevMode.dmPelsHeight = 480; // GuiData->ActiveBuffer->ViewSize.Y * GuiData->CharHeight;
-    // DevMode.dmBitsPerPel = 32;
-    DevMode.dmFields     = DM_DISPLAYFIXEDOUTPUT | /* DM_DISPLAYFLAGS | DM_BITSPERPEL | */ DM_PELSWIDTH | DM_PELSHEIGHT;
-
-    /*
-     * A display that has no such mode (a firmware framebuffer, or any driver with one mode) keeps the mode
-     * it has, and the console still goes full screen in it (the window is centred on a black backdrop,
-     * see ShowBackdrop): a refused mode change is not a refused full screen.
-     */
-    ChangeDisplaySettingsW(&DevMode, CDS_FULLSCREEN);
     return TRUE;
 }
 
 VOID
 LeaveFullScreen(PGUI_CONSOLE_DATA GuiData)
 {
-    ChangeDisplaySettingsW(NULL, CDS_RESET);
 }
 
 /*
- * A display that has no mode of the console's size keeps its mode, and the console window, which is as big
- * as its text grid, does not cover the screen. A black window behind the console covers the rest, and the
- * console window is centred on it (see ResizeConWnd).
+ * The console window is as big as its text grid, which does not cover the screen to the last pixel. A black
+ * window behind the console covers the rest, and the console window is centred on it (see ResizeConWnd).
  */
 #define GUI_BACKDROP_CLASS  L"ConsoleFullScreenBackdrop"
 
@@ -95,6 +79,114 @@ HideBackdrop(PGUI_CONSOLE_DATA GuiData)
     }
 }
 
+
+/*
+ * The text screen buffer takes the width of the window that covers the screen when that is wider than
+ * the buffer (the buffer is never made narrower; Windows 10 re-wraps the text into a narrower buffer, here nothing is re-wrapped), and
+ * keeps its height. The window is as large as the screen allows. A program is told with one
+ * WINDOW_BUFFER_SIZE_EVENT and finds the window and the buffer the same width. What each buffer was is
+ * kept in the buffer itself: a program that switches buffers in full screen has them all restored.
+ * The console is locked.
+ */
+VOID
+FullScreenFit(PGUI_CONSOLE_DATA GuiData, PCONSOLE_SCREEN_BUFFER Buff)
+{
+    PCONSRV_CONSOLE Console = GuiData->Console;
+    UINT WidthUnit, HeightUnit;
+    COORD View, NewSize;
+    BOOLEAN Resized = FALSE;
+
+    if (!Buff || GetType(Buff) != TEXTMODE_BUFFER || Buff->FullScreenFitted)
+        return;
+
+    Buff->FullScreenSavedSize = Buff->ScreenBufferSize;
+    Buff->FullScreenSavedView = Buff->ViewSize;
+
+    GetScreenBufferSizeUnits(Buff, GuiData, &WidthUnit, &HeightUnit);
+    /* The window has a vertical scroll bar when the buffer has more rows than the window */
+    View.X = (SHORT)((GetSystemMetrics(SM_CXSCREEN) - GetSystemMetrics(SM_CXVSCROLL)) / (int)WidthUnit);
+    View.Y = (SHORT)(GetSystemMetrics(SM_CYSCREEN) / (int)HeightUnit);
+    if (View.X < 1) View.X = 1;
+    if (View.Y < 1) View.Y = 1;
+
+    NewSize.X = max(View.X, Buff->ScreenBufferSize.X);
+    /* ... and a horizontal one when the buffer is wider than the screen */
+    if (NewSize.X > View.X)
+        View.Y = (SHORT)max(1, (GetSystemMetrics(SM_CYSCREEN) - GetSystemMetrics(SM_CYHSCROLL)) / (int)HeightUnit);
+    NewSize.Y = max(View.Y, Buff->ScreenBufferSize.Y);
+
+    if (NewSize.X != Buff->ScreenBufferSize.X || NewSize.Y != Buff->ScreenBufferSize.Y)
+    {
+        /* Not narrower than the buffer, so the view fits in it already */
+        if (NT_SUCCESS(ConioResizeBuffer((PCONSOLE)Console, (PTEXTMODE_SCREEN_BUFFER)Buff, NewSize)))
+            Resized = TRUE;
+    }
+    View.X = min(View.X, Buff->ScreenBufferSize.X);
+    View.Y = min(View.Y, Buff->ScreenBufferSize.Y);
+    Buff->ViewSize = View;
+    Buff->ViewOrigin.X = 0;
+    if (Buff->ViewOrigin.Y > Buff->ScreenBufferSize.Y - View.Y)
+        Buff->ViewOrigin.Y = Buff->ScreenBufferSize.Y - View.Y;
+    if (Buff->CursorPosition.Y >= Buff->ViewOrigin.Y + View.Y)
+        Buff->ViewOrigin.Y = Buff->CursorPosition.Y - View.Y + 1;
+
+    /* The window changed even where the buffer did not */
+    if (!Resized)
+        ConioNotifyBufferSize((PCONSOLE)Console, (PTEXTMODE_SCREEN_BUFFER)Buff);
+
+    Buff->FullScreenFitted = TRUE;
+}
+
+/*
+ * One buffer as it was before the switch to full screen. A size the program asked for in full screen is
+ * dropped: the saved size comes back (as on Windows 10). The console is locked.
+ */
+static VOID
+FullScreenRestoreBuffer(PGUI_CONSOLE_DATA GuiData, PCONSOLE_SCREEN_BUFFER Buff)
+{
+    PCONSRV_CONSOLE Console = GuiData->Console;
+    COORD Target = Buff->FullScreenSavedSize;
+    COORD View = Buff->FullScreenSavedView;
+    BOOLEAN Resized = FALSE;
+
+    Buff->FullScreenFitted = FALSE;
+
+    if (Target.X <= 0 || Target.Y <= 0)
+        return;
+    View.X = min(View.X, Target.X);
+    View.Y = min(View.Y, Target.Y);
+    Buff->ViewSize = View;
+    if (Target.X != Buff->ScreenBufferSize.X || Target.Y != Buff->ScreenBufferSize.Y)
+    {
+        if (NT_SUCCESS(ConioResizeBuffer((PCONSOLE)Console, (PTEXTMODE_SCREEN_BUFFER)Buff, Target)))
+            Resized = TRUE;
+    }
+    Buff->ViewSize.X = min(View.X, Buff->ScreenBufferSize.X);
+    Buff->ViewSize.Y = min(View.Y, Buff->ScreenBufferSize.Y);
+    if (Buff->ViewOrigin.X > Buff->ScreenBufferSize.X - Buff->ViewSize.X)
+        Buff->ViewOrigin.X = Buff->ScreenBufferSize.X - Buff->ViewSize.X;
+    if (Buff->ViewOrigin.Y > Buff->ScreenBufferSize.Y - Buff->ViewSize.Y)
+        Buff->ViewOrigin.Y = Buff->ScreenBufferSize.Y - Buff->ViewSize.Y;
+    if (Buff->CursorPosition.Y >= Buff->ViewOrigin.Y + Buff->ViewSize.Y)
+        Buff->ViewOrigin.Y = Buff->CursorPosition.Y - Buff->ViewSize.Y + 1;
+    if (!Resized)
+        ConioNotifyBufferSize((PCONSOLE)Console, (PTEXTMODE_SCREEN_BUFFER)Buff);
+}
+
+/* Every buffer that was fitted, the active one or not. The console is locked. */
+static VOID
+FullScreenRestore(PGUI_CONSOLE_DATA GuiData)
+{
+    PCONSRV_CONSOLE Console = GuiData->Console;
+    PLIST_ENTRY Entry;
+
+    for (Entry = Console->BufferList.Flink; Entry != &Console->BufferList; Entry = Entry->Flink)
+    {
+        PCONSOLE_SCREEN_BUFFER Buff = CONTAINING_RECORD(Entry, CONSOLE_SCREEN_BUFFER, ListEntry);
+        if (GetType(Buff) == TEXTMODE_BUFFER && Buff->FullScreenFitted)
+            FullScreenRestoreBuffer(GuiData, Buff);
+    }
+}
 
 // static VOID
 // GuiConsoleResize(PGUI_CONSOLE_DATA GuiData, WPARAM wParam, LPARAM lParam);
@@ -141,12 +233,14 @@ SwitchFullScreen(PGUI_CONSOLE_DATA GuiData, BOOL FullScreen)
         /* Switch to full screen */
         if (EnterFullScreen(GuiData))
         {
-            /* Save the new state */
-            Console->FixedSize = TRUE;
+            /* Save the new state (the largest window is the screen once the console is full screen) */
             GuiData->GuiInfo.FullScreen = TRUE;
 
             GuiData->ActiveBuffer->OldViewSize = GuiData->ActiveBuffer->ViewSize;
             // GuiData->ActiveBuffer->OldScreenBufferSize = GuiData->ActiveBuffer->ScreenBufferSize;
+
+            /* The buffer and the window follow the screen; a program may still ask for another buffer size */
+            FullScreenFit(GuiData, GuiData->ActiveBuffer);
 
             /* Cover what the console window does not (created before the window goes topmost, so below it) */
             ShowBackdrop(GuiData);
@@ -194,11 +288,10 @@ SwitchFullScreen(PGUI_CONSOLE_DATA GuiData, BOOL FullScreen)
         Console->FixedSize = FALSE;
 
         /*
-         * Restore possible saved dimensions
-         * of the active screen buffer view.
+         * Restore the saved dimensions of the screen buffer
+         * and of its view (the console is not fixed any more).
          */
-        GuiData->ActiveBuffer->ViewSize = GuiData->ActiveBuffer->OldViewSize;
-        // GuiData->ActiveBuffer->ScreenBufferSize = GuiData->ActiveBuffer->OldScreenBufferSize;
+        FullScreenRestore(GuiData);
 
         /* Restore the window styles */
         SetWindowLongPtr(GuiData->hWindow, GWL_STYLE,

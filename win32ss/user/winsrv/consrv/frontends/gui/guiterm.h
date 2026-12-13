@@ -56,6 +56,9 @@ SmallRectToRect(PGUI_CONSOLE_DATA GuiData, PRECT Rect, PSMALL_RECT SmallRect)
 
 /* FUNCTIONS ******************************************************************/
 
+/* fullscreen.c */
+VOID FullScreenFit(PGUI_CONSOLE_DATA GuiData, PCONSOLE_SCREEN_BUFFER Buff);
+
 /* guiterm.c */
 
 VOID
