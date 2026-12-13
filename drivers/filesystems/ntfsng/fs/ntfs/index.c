@@ -941,6 +941,21 @@ static struct inode *ntfs_index_list(struct ntfs_inode *base)
 }
 
 /*
+ * A sector of $MFT record @mft_no (@rofs bytes into the record) just went into the stage: when the record has a copy in $MFTMirr
+ * (the first mftmirr_size records; the root's stage takes record 0), the copy's sector goes into the same stage with the same
+ * bytes.  A stage is written in place in a round of its own, and the record is not dirty for it: written alone it carried the
+ * update sequence number of the stage's image while its copy kept the one before, and the next mount found the two unequal
+ * (read-only for good).  The mirror is one run from mftmirr_lcn (check_mft_mirror).
+ */
+static int ntfs_index_stage_mirror(struct ntfs_volume *vol, u64 mft_no, u32 rofs, const void *data)
+{
+	if (mft_no >= (u64)vol->mftmirr_size)
+		return 0;
+	return kshim_jnl_stage_add(vol->sb->s_bdev,
+				   NTFS_CLU_TO_B(vol, vol->mftmirr_lcn) + (mft_no << vol->mft_record_size_bits) + rofs, data, 512);
+}
+
+/*
  * A stage of the in-place pass (kshim_jnl_stage_end): the sectors the journal holds index-order classes of this index for, as
  * they are now, handed over to be written in place in their own round before what follows.  Only between two operations on the
  * index (the B-tree whole).  Sources: the MFT records of ntfs_index_records (their in-memory copies, with the update sequence
@@ -1039,7 +1054,11 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 
 			for (int k = 0; k < nr && !done; k++)
 				if (rdev[k] >= 0 && d >= (u64)rdev[k] && d < (u64)rdev[k] + rs) {
-					ret = kshim_jnl_stage_add(b, d, rimg + (size_t)k * rs + (d - (u64)rdev[k]), 512);
+					const u8 *img = rimg + (size_t)k * rs + (d - (u64)rdev[k]);
+
+					ret = kshim_jnl_stage_add(b, d, img, 512);
+					if (!ret)
+						ret = ntfs_index_stage_mirror(vol, recs[k]->mft_no, (u32)(d - (u64)rdev[k]), img);
 					done = true;
 				}
 			if (done)
@@ -1059,6 +1078,9 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 					kunmap_local(addr);
 					folio_put(f);
 					ret = kshim_jnl_stage_add(b, d, sect, 512);
+					if (!ret)
+						ret = ntfs_index_stage_mirror(vol, (u64)pos >> vol->mft_record_size_bits,
+									      (u32)(pos & (vol->mft_record_size - 1)), sect);
 					continue;
 				}
 			}
