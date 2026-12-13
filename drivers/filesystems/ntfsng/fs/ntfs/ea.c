@@ -403,8 +403,12 @@ alloc_new_ea:
 
 	/*
 	 * no EA or EA_INFORMATION : add them
+	 * (a lookup that failed is not "not there": that would add a second $EA)
 	 */
-	if (!ntfs_attr_exist(ni, AT_EA, AT_UNNAMED, 0)) {
+	err = ntfs_attr_present(ni, AT_EA, AT_UNNAMED, 0);
+	if (err < 0)
+		goto out;
+	if (!err) {
 		err = ntfs_attr_add(ni, AT_EA, AT_UNNAMED, 0, ea_buf,
 				ea_info_qsize + new_ea_size);
 		if (err)
