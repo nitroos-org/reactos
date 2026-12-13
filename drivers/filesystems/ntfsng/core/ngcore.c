@@ -5394,21 +5394,54 @@ static int ngc_index_errno(ngc_vol *v, int err)
 	return -ENOSPC;
 }
 
+/* Unnamed attribute @type of base inode @ni: 1 present, 0 not there, < 0 the lookup failed (no memory is not "not there"). */
+static int ngc_attr_present(struct ntfs_inode *ni, __le32 type)
+{
+	struct ntfs_attr_search_ctx *ctx = ntfs_attr_get_search_ctx(ni, NULL);
+	int err;
+
+	if (!ctx)
+		return -ENOMEM;
+	err = ntfs_attr_lookup(type, AT_UNNAMED, 0, CASE_SENSITIVE, 0, NULL, 0, ctx);
+	ntfs_attr_put_search_ctx(ctx);
+	return !err ? 1 : err == -ENOENT ? 0 : err;
+}
+
 /*
  * The core gives every new file WSL EAs ($LXUID, $LXGID, $LXMOD and $EA_INFORMATION); no option
  * turns that off.  Files created through NT carry none (as on Windows): remove them in the same
  * transaction, with the packed EA size in the $FILE_NAME attributes and the parent's index entries.
+ * $EA and $EA_INFORMATION go together or not at all: a lookup or a first removal that fails leaves
+ * both (a valid pair, the file keeps its EAs); a second removal that fails leaves one of them, which
+ * Windows' check reports as damage: the volume is then marked for repair (the check removes it).
  */
 static void ngc_strip_wsl_eas(struct inode *vi)
 {
 	struct ntfs_inode *ni = NTFS_I(vi);
 	struct ntfs_attr_search_ctx *ctx;
+	int ea, info, err = 0;
 
 	mutex_lock(&ni->mrec_lock);
-	if (ntfs_attr_exist(ni, AT_EA, AT_UNNAMED, 0))
-		ntfs_attr_remove(ni, AT_EA, AT_UNNAMED, 0);
-	if (ntfs_attr_exist(ni, AT_EA_INFORMATION, AT_UNNAMED, 0))
-		ntfs_attr_remove(ni, AT_EA_INFORMATION, AT_UNNAMED, 0);
+	ea = ngc_attr_present(ni, AT_EA);
+	info = ngc_attr_present(ni, AT_EA_INFORMATION);
+	if (ea < 0 || info < 0)
+		goto out;
+	if (ea) {
+		err = ntfs_attr_remove(ni, AT_EA, AT_UNNAMED, 0);
+		if (err)
+			goto out;
+	}
+	if (info) {
+		err = ntfs_attr_remove(ni, AT_EA_INFORMATION, AT_UNNAMED, 0);
+		if (err && ea) {
+			printk(KERN_ERR "ngc: record %llu: $EA removed, $EA_INFORMATION not (%d): the volume needs repair\n",
+			       (unsigned long long)ni->mft_no, err);
+			NVolSetErrors(NTFS_SB(vi->i_sb));
+			kshim_jnl_mark_errors(vi->i_sb->s_bdev);
+		}
+		if (err)
+			goto out;
+	}
 	NInoClearHasEA(ni);
 	ctx = ntfs_attr_get_search_ctx(ni, NULL);
 	if (ctx) {
@@ -5423,6 +5456,7 @@ static void ngc_strip_wsl_eas(struct inode *vi)
 		ntfs_attr_put_search_ctx(ctx);
 	}
 	NInoSetFileNameDirty(ni);
+out:
 	mutex_unlock(&ni->mrec_lock);
 	mark_inode_dirty(vi);
 }
