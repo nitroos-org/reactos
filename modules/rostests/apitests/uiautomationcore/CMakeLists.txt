@@ -4,6 +4,7 @@ list(APPEND SOURCE
     UiaDisconnectAllProviders.c
     UiaMsaaPatterns.c
     UiaDesktopChildren.c
+    UiaRealControls.c
     testlist.c)
 
 add_executable(uiautomationcore_apitest ${SOURCE})

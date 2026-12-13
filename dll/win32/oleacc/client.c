@@ -50,6 +50,8 @@ struct win_class_vtbl {
     HRESULT (*get_kbd_shortcut)(Client*, VARIANT, BSTR*);
     HRESULT (*get_value)(Client*, VARIANT, BSTR*);
     HRESULT (*put_value)(Client*, VARIANT, BSTR);
+    HRESULT (*do_default_action)(Client*, VARIANT);
+    HRESULT (*select)(Client*, LONG, VARIANT);
 };
 
 static HRESULT win_get_name(HWND hwnd, BSTR *name)
@@ -408,6 +410,10 @@ static HRESULT WINAPI Client_get_accDefaultAction(IAccessible *iface,
 static HRESULT WINAPI Client_accSelect(IAccessible *iface, LONG flagsSelect, VARIANT varID)
 {
     Client *This = impl_from_Client(iface);
+
+    if(This->vtbl && This->vtbl->select)
+        return This->vtbl->select(This, flagsSelect, varID);
+
     FIXME("(%p)->(%lx %s)\n", This, flagsSelect, debugstr_variant(&varID));
     return E_NOTIMPL;
 }
@@ -480,6 +486,10 @@ static HRESULT WINAPI Client_accHitTest(IAccessible *iface,
 static HRESULT WINAPI Client_accDoDefaultAction(IAccessible *iface, VARIANT varID)
 {
     Client *This = impl_from_Client(iface);
+
+    if(This->vtbl && This->vtbl->do_default_action)
+        return This->vtbl->do_default_action(This, varID);
+
     FIXME("(%p)->(%s)\n", This, debugstr_variant(&varID));
     return E_NOTIMPL;
 }
@@ -869,10 +879,105 @@ static const win_class_vtbl edit_vtbl = {
     edit_put_value,
 };
 
+/*
+ * Button controls: the role follows the button style, the state carries the check state, and the default action
+ * and the selection of a radio button click the control. The click is sent with a time limit: a click that opens a
+ * modal dialog does not hold the caller back.
+ */
+static void button_init(Client *client)
+{
+    switch(GetWindowLongW(client->hwnd, GWL_STYLE) & BS_TYPEMASK) {
+    case BS_CHECKBOX:
+    case BS_AUTOCHECKBOX:
+    case BS_3STATE:
+    case BS_AUTO3STATE:
+        client->role = ROLE_SYSTEM_CHECKBUTTON;
+        break;
+    case BS_RADIOBUTTON:
+    case BS_AUTORADIOBUTTON:
+        client->role = ROLE_SYSTEM_RADIOBUTTON;
+        break;
+    case BS_GROUPBOX:
+        client->role = ROLE_SYSTEM_GROUPING;
+        break;
+    default:
+        client->role = ROLE_SYSTEM_PUSHBUTTON;
+        break;
+    }
+}
+
+static HRESULT button_get_state(Client *client, VARIANT id, VARIANT *state)
+{
+    HRESULT hres;
+    LRESULT check;
+
+    hres = client_get_state(client, id, state);
+    if(FAILED(hres))
+        return hres;
+
+    assert(V_VT(state) == VT_I4);
+
+    if(client->role == ROLE_SYSTEM_CHECKBUTTON || client->role == ROLE_SYSTEM_RADIOBUTTON) {
+        check = SendMessageW(client->hwnd, BM_GETCHECK, 0, 0);
+        if(check == BST_CHECKED)
+            V_I4(state) |= STATE_SYSTEM_CHECKED;
+        else if(check == BST_INDETERMINATE)
+            V_I4(state) |= STATE_SYSTEM_MIXED;
+    }
+    if(client->role == ROLE_SYSTEM_PUSHBUTTON && (GetWindowLongW(client->hwnd, GWL_STYLE) & BS_TYPEMASK) == BS_DEFPUSHBUTTON)
+        V_I4(state) |= STATE_SYSTEM_DEFAULT;
+    return S_OK;
+}
+
+static HRESULT button_click(Client *client)
+{
+    DWORD_PTR result;
+
+    if(GetWindowLongW(client->hwnd, GWL_STYLE) & WS_DISABLED)
+        return S_FALSE;
+    if(!SendMessageTimeoutW(client->hwnd, BM_CLICK, 0, 0, SMTO_ABORTIFHUNG, 2000, &result)
+            && GetLastError() != ERROR_TIMEOUT)
+        return E_FAIL;
+    return S_OK;
+}
+
+static HRESULT button_do_default_action(Client *client, VARIANT id)
+{
+    if(convert_child_id(&id) != CHILDID_SELF || !IsWindow(client->hwnd))
+        return E_INVALIDARG;
+    if(client->role == ROLE_SYSTEM_GROUPING)
+        return E_NOTIMPL;
+    return button_click(client);
+}
+
+static HRESULT button_select(Client *client, LONG flags, VARIANT id)
+{
+    if(convert_child_id(&id) != CHILDID_SELF || !IsWindow(client->hwnd))
+        return E_INVALIDARG;
+    if(client->role != ROLE_SYSTEM_RADIOBUTTON)
+        return E_NOTIMPL;
+    if(flags & (SELFLAG_ADDSELECTION | SELFLAG_REMOVESELECTION | SELFLAG_EXTENDSELECTION))
+        return E_INVALIDARG;
+    if((flags & SELFLAG_TAKESELECTION) && SendMessageW(client->hwnd, BM_GETCHECK, 0, 0) != BST_CHECKED)
+        return button_click(client);
+    return S_OK;
+}
+
+static const win_class_vtbl button_vtbl = {
+    button_init,
+    button_get_state,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    button_do_default_action,
+    button_select,
+};
+
 static const struct win_class_data classes[] = {
     {WC_LISTBOXW,           0x10000, TRUE},
     {L"#32768",             0x10001, TRUE}, /* menu */
-    {WC_BUTTONW,            0x10002, TRUE},
+    {WC_BUTTONW,            0x10002, FALSE, &button_vtbl},
     {WC_STATICW,            0x10003, TRUE},
     {WC_EDITW,              0x10004, FALSE, &edit_vtbl},
     {WC_COMBOBOXW,          0x10005, TRUE},
