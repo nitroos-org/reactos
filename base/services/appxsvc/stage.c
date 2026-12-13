@@ -844,6 +844,9 @@ static DWORD worker_refusal(const struct appx_caller *caller, DWORD code)
     case APPXW_E_BLOCK_HASH: return caller->admin_account ? HR_BLOCK_HASH : HR_GENERIC_REFUSAL;
     case APPXPKG_E_MANIFEST_ARCHITECTURE: return refusal(caller, HRESULT_FROM_WIN32(ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE));
     case APPXPKG_E_MANIFEST_MIN_VERSION: return HR_MIN_VERSION;
+    /* a windows.service extension without the packagedServices capability: an invalid manifest for every caller, before the elevation
+     * refusal (row M36-42 S2, Windows 10 19045: 0x80080204 for a standard user and for an administrator) */
+    case APPXPKG_E_MANIFEST_SERVICE_CAPABILITY: return HR_MIN_VERSION;
     case APPXPKG_E_MANIFEST_PUBLISHER_KEY: return refusal(caller, HR_MIN_VERSION);     /* 0x80080204 (invalid manifest), measured elevated */
     /* a zip entry with a content type that the block map does not list (rows A1: 0x80080205 for AddPackage and StagePackage) */
     case APPXPKG_E_TABLE_NO_FILE: return refusal(caller, HR_UNLISTED_PART);
