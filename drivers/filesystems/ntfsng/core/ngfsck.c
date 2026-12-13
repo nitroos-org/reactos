@@ -72,6 +72,7 @@ struct ngf {
 	bool marks;		/* unmarked records and clusters are counted (and maybe repaired), not damage */
 	bool mft_whole;	/* every record of $MFT was checked (the record count is the $MFT size) */
 	u64 nrec;
+	u64 tail_leaks;	/* bits set in $MFT:$BITMAP past the end of $MFT (records nrec and up) */
 	u8 *rec;		/* one record */
 	u8 *chunk;		/* records being walked */
 	u8 *ib;			/* one index block */
@@ -5241,6 +5242,21 @@ static void ngf_repair(struct ngf *f)
 		}
 		up_write(&vol->mftbmp_lock);
 	}
+	if (f->tail_leaks && !r->repair_errors) {
+		/* Past the end of $MFT: not counted free (the growth that reaches the record counts it), so only the bit is cleared. */
+		down_write(&vol->mftbmp_lock);
+		for (i = f->nrec; i < f->mftbmp_bits; i++) {
+			if (!tbit(f->mftbmp, i))
+				continue;
+			if (ntfs_bitmap_clear_bit(vol->mftbmp_ino, (s64)i)) {
+				ngf_rfail(f, "record %llu could not be freed in $MFT:$BITMAP", (unsigned long long)i);
+				break;
+			}
+			r->fixed_records++;
+			printk(KERN_WARNING "CHECK (repair): record %llu (past the end of $MFT) freed in $MFT:$BITMAP\n", i);
+		}
+		up_write(&vol->mftbmp_lock);
+	}
 	if (!r->leaked_clusters)
 		return;
 	if (!f->ref || !f->mft_whole) {
@@ -5562,6 +5578,19 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 				f.orph_lost = true;
 			else
 				f.orph[f.norph++] = i;
+		}
+	}
+	/*
+	 * Bits set in $MFT:$BITMAP past the end of $MFT (a record allocated whose $MFT growth did not reach the disk): no record is
+	 * there, so each is a leak.  Left alone, the growth that next reaches it formats the record free under a set bit.
+	 */
+	if (!err && f.mft_whole) {
+		for (i = f.nrec; i < f.mftbmp_bits; i++) {
+			if (!tbit(f.mftbmp, i))
+				continue;
+			ngf_leak(&f, "record %llu: marked in $MFT:$BITMAP past the end of $MFT", i);
+			r->leaked_records++;
+			f.tail_leaks++;
 		}
 	}
 	/* Clusters marked used that no record references: leaks. */
