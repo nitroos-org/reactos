@@ -335,6 +335,12 @@ NtfsChkdsk(
         if (R.Flags & NG_CHK_MFTBMP_FIXED)
             NCK_OUT("The length was rounded up to a multiple of 8 bytes.\n");
     }
+    if (R.Flags & NG_CHK_IBMP_INIT)
+    {
+        NCK_OUT("\nThe index bitmap of a large folder is written only partly up to its length.\n");
+        if (R.Flags & NG_CHK_IBMP_INITED)
+            NCK_OUT("Zeros were written up to its length; no index block changed.\n");
+    }
     if (R.LeakedRecords)
     {
         NCK_OUT("\nThe MFT bitmap marks records in use that hold no file.\n");
