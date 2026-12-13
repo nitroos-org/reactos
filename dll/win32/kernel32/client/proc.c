@@ -2969,7 +2969,7 @@ BasepResolveAppExecLink(
     ULONG Info, DataLength, Version, Pos, i;
     const WCHAR *Part[4];
     ULONG PartLength[4];
-    WCHAR Files[MAX_PATH + 32];
+    WCHAR Files[MAX_PATH + 32], Canon[MAX_PATH + 32];
     ULONG RootLength, NameLength, Underscores, Cut[5], Family, Dir;
     BOOLEAN Result = FALSE;
 
@@ -3019,8 +3019,40 @@ BasepResolveAppExecLink(
         goto Quickie;
     /* the application user model id is "<family>!<application>" */
     if (!BasepAliasEquals(Part[0], Part[1], PartLength[0]) || Part[1][PartLength[0]] != L'!') goto Quickie;
-    /* the target is a full path */
+    /* the target is a full path with a drive letter ("\\?\" and device prefixes are other path types and fail here) */
     if (RtlDetermineDosPathNameType_U(Part[2]) != RtlPathTypeDriveAbsolute) goto Quickie;
+    /*
+     * Refuse, in the raw string, everything the path normalisation would later rewrite or reinterpret: forward slashes, a
+     * colon other than the drive's (alternate streams), wildcards and other characters no file name has, control
+     * characters, empty components, "." and "..", and components ending in a dot or a space.
+     */
+    if (!((Part[2][0] >= L'A' && Part[2][0] <= L'Z') || (Part[2][0] >= L'a' && Part[2][0] <= L'z')) || Part[2][1] != L':' ||
+        Part[2][2] != L'\\')
+        goto Quickie;
+    for (Dir = 3; Dir < PartLength[2]; )
+    {
+        ULONG End = Dir;
+
+        while (End < PartLength[2] && Part[2][End] != L'\\')
+        {
+            WCHAR c = Part[2][End];
+
+            if (c < L' ' || c == L'/' || c == L':' || c == L'*' || c == L'?' || c == L'"' || c == L'<' || c == L'>' || c == L'|')
+                goto Quickie;
+            End++;
+        }
+        if (End == Dir || Part[2][End - 1] == L'.' || Part[2][End - 1] == L' ') goto Quickie;   /* also "." and ".." */
+        Dir = End + 1;
+    }
+    /* canonicalise once; the checks below and the open use this string and nothing else */
+    {
+        ULONG Bytes = RtlGetFullPathName_U(Part[2], sizeof(Canon), Canon, NULL);
+
+        if (!Bytes || Bytes >= sizeof(Canon) || Bytes / sizeof(WCHAR) != PartLength[2] ||
+            !BasepAliasEquals(Canon, Part[2], PartLength[2]))
+            goto Quickie;
+        Part[2] = Canon;
+    }
 
     /* ... below <ProgramFiles>\WindowsApps\<full name>\ , where the full name's family is the family the alias names */
     BasepAliasProgramFiles(Files, MAX_PATH);
@@ -3831,8 +3863,20 @@ StartScan:
         WCHAR AliasTarget[MAX_PATH];
         UNICODE_STRING NtTarget;
 
-        if (BasepResolveAppExecLink(&PathName, SxsWin32RelativePath.ContainingDirectory, AliasTarget, MAX_PATH) &&
-            RtlDosPathNameToNtPathName_U(AliasTarget, &NtTarget, NULL, NULL))
+        NtTarget.Buffer = NULL;
+        if (BasepResolveAppExecLink(&PathName, SxsWin32RelativePath.ContainingDirectory, AliasTarget, MAX_PATH))
+        {
+            /* the NT name is "\??\" + the string that was checked; no second normalisation happens between check and open */
+            NtTarget.MaximumLength = (USHORT)((wcslen(AliasTarget) + 5) * sizeof(WCHAR));
+            NtTarget.Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, NtTarget.MaximumLength);
+            if (NtTarget.Buffer)
+            {
+                wcscpy(NtTarget.Buffer, L"\\??\\");
+                wcscat(NtTarget.Buffer, AliasTarget);
+                NtTarget.Length = NtTarget.MaximumLength - sizeof(WCHAR);
+            }
+        }
+        if (NtTarget.Buffer)
         {
             InitializeObjectAttributes(&LocalObjectAttributes, &NtTarget, OBJ_CASE_INSENSITIVE, NULL, NULL);
             Status = NtOpenFile(&FileHandle,

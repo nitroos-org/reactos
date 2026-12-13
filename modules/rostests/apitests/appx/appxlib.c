@@ -552,6 +552,27 @@ static void alias_op(DEPLOY_OP op, const WCHAR *arg, DEPLOY *d)
         }
         else if (mode == 'f')
             lstrcpyW(strings[0], L"Orm5.Nope_0p58frx9e3epj"), lstrcpyW(strings[1], L"Orm5.Nope_0p58frx9e3epj!App0");
+        else if (mode == 'u' || mode == 'l' || mode == 'a' || mode == 't' || mode == 'd')
+        {
+            /* the real target with one flaw each: "x\..\..\..\.." climbing out to a copy of this program ('u'), the same with
+             * forward slashes ('l'), a stream suffix ('a'), a trailing dot ('t'), a "\\?\" prefix ('d') */
+            WCHAR *root = wcsstr(strings[2], L"\\WindowsApps\\"), *cut = NULL;
+            WCHAR t[320];
+
+            if (root) cut = wcschr(root + 13, L'\\');
+            if (!cut) { d->callHr = d->code = HRESULT_FROM_WIN32(ERROR_NOT_FOUND); d->done = TRUE; return; }
+            if (mode == 'u' || mode == 'l')
+            {
+                *cut = 0;
+                CopyFileW(me, plain, FALSE);
+                /* the scratch folder is below the temp folder of the caller; climb to the drive root and walk down to it */
+                _snwprintf(t, _countof(t), mode == 'u' ? L"%ls\\x\\..\\..\\..\\..\\%ls" : L"%ls\\x/../../../../%ls", strings[2], plain + 3);
+                lstrcpynW(strings[2], t, 320);
+            }
+            else if (mode == 'a') lstrcatW(strings[2], L":s");
+            else if (mode == 't') lstrcatW(strings[2], L".");
+            else { _snwprintf(t, _countof(t), L"\\\\?\\%ls", strings[2]); lstrcpynW(strings[2], t, 320); }
+        }
         /* the data again: header, version 3, the four strings */
         memset(out, 0, sizeof(out));
         *(DWORD *)out = 0x8000001B;

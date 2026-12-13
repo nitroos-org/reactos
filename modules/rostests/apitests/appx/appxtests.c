@@ -852,6 +852,11 @@ START_TEST(AppxAlias)
         { 'c', "A9 the unchanged data in another folder", 0 },
         { 'o', "A10 the target is a program outside the package folder", ERROR_CANT_ACCESS_FILE },
         { 'f', "A11 the family name is not a package", ERROR_CANT_ACCESS_FILE },
+        { 'u', "A21 the target climbs out of the package folder with \\..\\", ERROR_CANT_ACCESS_FILE },
+        { 'l', "A22 the target climbs out of the package folder with /../", ERROR_CANT_ACCESS_FILE },
+        { 'a', "A23 the target names an alternate stream", ERROR_CANT_ACCESS_FILE },
+        { 't', "A24 the target ends in a dot", ERROR_CANT_ACCESS_FILE },
+        { 'd', "A25 the target has a device prefix", ERROR_CANT_ACCESS_FILE },
     };
 
     if (!setup(TRUE, TRUE)) goto out;
