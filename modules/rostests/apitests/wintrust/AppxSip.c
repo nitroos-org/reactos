@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <winuser.h>
 #include <wincrypt.h>
+#include <winioctl.h>
 #include <wintrust.h>
 #include <softpub.h>
 #include <mssip.h>
@@ -1743,6 +1744,219 @@ static void TestBigManifest(void)
     MakeBlockMap();
 }
 
+/* ---- packages over 4 GiB: the zip64 forms of the signature record (sparse file) ---- */
+
+#define SPARSE_PART_SIZE (0x100000000ULL + 0x10000ULL)
+
+static BOOL WriteChunk(HANDLE File, const void *Data, DWORD Len)
+{
+    DWORD Written = 0;
+
+    return WriteFile(File, Data, Len, &Written, NULL) && Written == Len;
+}
+
+/* A signed package whose directory begins after the 4 GiB mark: the signature record is written with the wide (zip64)
+ * fields, and verified. The package is the standard one plus a stored part of 4 GiB + 64 KiB that is a hole of a sparse
+ * file, or real zeros where the volume has no sparse files. It writes 4 GiB, so it runs only when the environment
+ * variable APPXSIP_APITEST_BIGDIR names a directory (on a volume with 5 GiB free); otherwise it skips with one line.
+ * Run time on a 16 GiB NTFS volume (amd64): about 1 minute (sign 32 s, verify 17 s, the writing of the zeros 10 s). */
+static void TestSparseZip64(LONG PeStatus)
+{
+    PART Parts[8];
+    PACKAGE Pkg, Tail = { 0 };
+    WCHAR Path[MAX_PATH], Big[MAX_PATH];
+    HANDLE File;
+    ULONGLONG Free = 0, NewDir;
+    LARGE_INTEGER Pos;
+    DWORD Count, DirSize, Crc = 0, Bytes, i, Xor = 0, Got;
+    BYTE *Zero;
+    LONG Res;
+    HRESULT hr;
+    BOOL Sparse = TRUE;
+    DWORD Ticks;
+
+    if (!GetEnvironmentVariableW(L"APPXSIP_APITEST_BIGDIR", Big, ARRAYSIZE(Big)) || !Big[0])
+    {
+        skip("over 4 GiB: set APPXSIP_APITEST_BIGDIR to a directory on a volume with 5 GiB free\n");
+        return;
+    }
+    if (!GetDiskFreeSpaceExW(Big, (PULARGE_INTEGER)&Free, NULL, NULL) || Free < 5ULL * 1024 * 1024 * 1024)
+    {
+        skip("over 4 GiB: %ls has less than 5 GiB free\n", Big);
+        return;
+    }
+    Count = StandardParts(Parts, NULL, NULL, 0);
+    BuildPackage(&Pkg, Parts, Count, FORM_ZIP64);
+    wsprintfW(Path, L"%ls\\appx-huge-%lx.msix", Big, GetCurrentProcessId());
+    File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+    {
+        skip("cannot create %ls, error %lu\n", Path, GetLastError());
+        FreePackage(&Pkg);
+        return;
+    }
+    if (!DeviceIoControl(File, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &Got, NULL))
+    {
+        /* no sparse files (the NTFS of this system has none yet): the part is written as zeros and needs the room */
+        Sparse = FALSE;
+    }
+    Zero = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 1024 * 1024);
+    for (i = 0; Zero && i < SPARSE_PART_SIZE / (1024 * 1024); i++) Crc = crc32(Crc, Zero, 1024 * 1024);
+    if (Zero) Crc = crc32(Crc, Zero, (DWORD)(SPARSE_PART_SIZE % (1024 * 1024)));
+    HeapFree(GetProcessHeap(), 0, Zero);
+
+    /* the standard parts, then the local header of the big part, then the hole (or the zeros) */
+    ok(WriteChunk(File, Pkg.Data, Pkg.DirOffset), "write failed\n");
+    {
+        PACKAGE Head = { 0 };
+
+        Add(&Head, "PK\3\4", 4); Add16(&Head, 45); Add16(&Head, 0); Add16(&Head, 0); Add16(&Head, 0x6000); Add16(&Head, 0x5988);
+        Add32(&Head, Crc); Add32(&Head, 0xffffffff); Add32(&Head, 0xffffffff); Add16(&Head, 7); Add16(&Head, 20);
+        Add(&Head, "big.dat", 7); Add16(&Head, 1); Add16(&Head, 16); Add64(&Head, SPARSE_PART_SIZE); Add64(&Head, SPARSE_PART_SIZE);
+        ok(WriteChunk(File, Head.Data, Head.Len), "write failed\n");
+        NewDir = Pkg.DirOffset + Head.Len + SPARSE_PART_SIZE;
+        FreePackage(&Head);
+    }
+    Pos.QuadPart = NewDir;
+    if (Sparse)
+    {
+        if (!SetFilePointerEx(File, Pos, NULL, FILE_BEGIN))
+        {
+            skip("the file cannot grow past 4 GiB, error %lu\n", GetLastError());
+            goto done;
+        }
+    }
+    else
+    {
+        Zero = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 1024 * 1024);
+        for (i = 0; Zero && i < SPARSE_PART_SIZE / (1024 * 1024); i++)
+            if (!WriteChunk(File, Zero, 1024 * 1024)) break;
+        if (!Zero || i != SPARSE_PART_SIZE / (1024 * 1024) || !WriteChunk(File, Zero, (DWORD)(SPARSE_PART_SIZE % (1024 * 1024))))
+        {
+            skip("the 4 GiB part cannot be written: error %lu after %lu MiB\n", GetLastError(), i);
+            HeapFree(GetProcessHeap(), 0, Zero);
+            goto done;
+        }
+        HeapFree(GetProcessHeap(), 0, Zero);
+    }
+    /* the directory: the standard entries and the entry of the big part, then the zip64 end records */
+    DirSize = Pkg.End64Offset - Pkg.DirOffset;
+    Add(&Tail, Pkg.Data + Pkg.DirOffset, DirSize);
+    Add(&Tail, "PK\1\2", 4); Add16(&Tail, 45); Add16(&Tail, 45); Add16(&Tail, 0); Add16(&Tail, 0); Add16(&Tail, 0x6000);
+    Add16(&Tail, 0x5988); Add32(&Tail, Crc); Add32(&Tail, 0xffffffff); Add32(&Tail, 0xffffffff); Add16(&Tail, 7); Add16(&Tail, 20);
+    Add16(&Tail, 0); Add16(&Tail, 0); Add16(&Tail, 0); Add32(&Tail, 0); Add32(&Tail, Pkg.DirOffset);
+    Add(&Tail, "big.dat", 7); Add16(&Tail, 1); Add16(&Tail, 16); Add64(&Tail, SPARSE_PART_SIZE); Add64(&Tail, SPARSE_PART_SIZE);
+    DirSize = Tail.Len;
+    Add(&Tail, "PK\6\6", 4); Add64(&Tail, 44); Add16(&Tail, 45); Add16(&Tail, 45); Add32(&Tail, 0); Add32(&Tail, 0);
+    Add64(&Tail, Count + 1); Add64(&Tail, Count + 1); Add64(&Tail, DirSize); Add64(&Tail, NewDir);
+    Add(&Tail, "PK\6\7", 4); Add32(&Tail, 0); Add64(&Tail, NewDir + DirSize); Add32(&Tail, 1);
+    Add(&Tail, "PK\5\6", 4); Add16(&Tail, 0xffff); Add16(&Tail, 0xffff); Add16(&Tail, 0xffff); Add16(&Tail, 0xffff);
+    Add32(&Tail, 0xffffffff); Add32(&Tail, 0xffffffff); Add16(&Tail, 0);
+    ok(WriteChunk(File, Tail.Data, Tail.Len), "write failed\n");
+    CloseHandle(File);
+    File = INVALID_HANDLE_VALUE;
+
+    Res = Verify(Path);
+    ok(Res == TRUST_E_NOSIGNATURE, "over 4 GiB: unsigned package: 0x%08lx\n", Res);
+    Ticks = GetTickCount();
+    hr = SignFile(Path, CALG_SHA_256);
+    ok(hr == S_OK, "over 4 GiB: signing failed, 0x%08lx\n", hr);
+    trace("over 4 GiB: sparse %d, directory at %I64u, signing took %lu ms\n", Sparse, NewDir, GetTickCount() - Ticks);
+    if (hr == S_OK)
+    {
+        LARGE_INTEGER Size = { 0 };
+
+        File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        ok(File != INVALID_HANDLE_VALUE && GetFileSizeEx(File, &Size) && Size.QuadPart > (LONGLONG)(NewDir + DirSize),
+           "over 4 GiB: the signed package is not larger: %I64d\n", Size.QuadPart);
+        if (File != INVALID_HANDLE_VALUE) CloseHandle(File);
+        Ticks = GetTickCount();
+        Res = Verify(Path);
+        trace("over 4 GiB: signed package %I64d bytes, verify took %lu ms: 0x%08lx\n", Size.QuadPart, GetTickCount() - Ticks, Res);
+        ok(Res == PeStatus, "over 4 GiB: signed package: 0x%08lx, a PE file with the same certificate gives 0x%08lx\n", Res, PeStatus);
+        /* a byte of the payload file in the first 4 GiB changed after signing */
+        File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            Pos.QuadPart = Pkg.DataOffset[P_HELLO] + 3;
+            if (SetFilePointerEx(File, Pos, NULL, FILE_BEGIN) && ReadFile(File, &Xor, 1, &Got, NULL) && Got == 1)
+            {
+                BYTE b = (BYTE)Xor ^ 0x20;
+
+                SetFilePointerEx(File, Pos, NULL, FILE_BEGIN);
+                WriteFile(File, &b, 1, &Bytes, NULL);
+            }
+            CloseHandle(File);
+            Res = Verify(Path);
+            ok(Res == TRUST_E_BAD_DIGEST, "over 4 GiB: payload byte changed: 0x%08lx\n", Res);
+        }
+    }
+done:
+    if (File != INVALID_HANDLE_VALUE) CloseHandle(File);
+    DeleteFileW(Path);
+    FreePackage(&Tail);
+    FreePackage(&Pkg);
+}
+
+/* Caller errors of the write and read calls (ours; VERIFY ON ORACLE): a signature message over 4 MiB is refused and the
+ * package stays as it was; a handle that has no size (a pipe) is not a package */
+static void TestCallerErrors(void)
+{
+    PART Parts[8];
+    PACKAGE Pkg;
+    WCHAR Path[MAX_PATH];
+    SIP_DISPATCH_INFO Sip = { sizeof(Sip) };
+    SIP_SUBJECTINFO Info = { sizeof(Info) };
+    GUID Subject = PackageSubject;
+    DWORD Count, Index = 7, Size = 0, Before = 0, After = 0, Enc = 0;
+    BYTE *Message;
+    BOOL Ret;
+    HANDLE Read, Write;
+    BYTE *Data;
+
+    Count = StandardParts(Parts, NULL, NULL, 0);
+    BuildPackage(&Pkg, Parts, Count, FORM_TOOL);
+    MakePath(Path, L"appx-caller.msix");
+    ok(WriteData(Path, Pkg.Data, Pkg.Len), "write failed\n");
+    if (!CryptSIPLoad(&Subject, 0, &Sip) || !Sip.pfPut || !Sip.pfGet)
+    {
+        skip("the package SIP is not available\n");
+        goto out;
+    }
+    Info.pgSubjectType = &Subject;
+    Info.pwsFileName = Path;
+    Info.DigestAlgorithm.pszObjId = (LPSTR)szOID_NIST_sha256;
+    Message = VirtualAlloc(NULL, 4 * 1024 * 1024 + 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (Message)
+    {
+        Data = ReadData(Path, &Before);
+        SetLastError(0xdeadbeef);
+        Ret = Sip.pfPut(&Info, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, &Index, 4 * 1024 * 1024 + 1, Message);
+        ok(!Ret && GetLastError() == ERROR_INVALID_PARAMETER, "a message over 4 MiB: %d, error %lu\n", Ret, GetLastError());
+        HeapFree(GetProcessHeap(), 0, Data);
+        Data = ReadData(Path, &After);
+        ok(Before == After && Before == Pkg.Len, "a message over 4 MiB: the package changed (%lu to %lu)\n", Before, After);
+        HeapFree(GetProcessHeap(), 0, Data);
+        VirtualFree(Message, 0, MEM_RELEASE);
+    }
+    if (CreatePipe(&Read, &Write, NULL, 0))
+    {
+        SIP_SUBJECTINFO Pipe = { sizeof(Pipe) };
+
+        Pipe.pgSubjectType = &Subject;
+        Pipe.hFile = Read;
+        Pipe.DigestAlgorithm.pszObjId = (LPSTR)szOID_NIST_sha256;
+        SetLastError(0xdeadbeef);
+        Ret = Sip.pfGet(&Pipe, &Enc, 0, &Size, NULL);
+        ok(!Ret, "a pipe as the package: the message was read\n");
+        CloseHandle(Read);
+        CloseHandle(Write);
+    }
+out:
+    DeleteFileW(Path);
+    FreePackage(&Pkg);
+}
+
 START_TEST(AppxSip)
 {
     HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
@@ -1799,6 +2013,8 @@ START_TEST(AppxSip)
     TestBadLayouts(Untrusted);
     TestRefusals();
     TestBlockMap(Untrusted);
+    TestCallerErrors();
+    TestSparseZip64(Untrusted);
 
     /* the root trusted: trusted */
     Root = OpenRoot();
