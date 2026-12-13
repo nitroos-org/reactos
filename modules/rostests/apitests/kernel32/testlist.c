@@ -87,6 +87,7 @@ extern void func_ConsoleVirtualTerminal(void);
 extern void func_ConsoleVirtualTerminalInput(void);
 extern void func_ConPty(void);
 extern void func_ConsoleWriteLatency(void);
+extern void func_ConsoleBadBuffer(void);
 extern void func_ConsoleReadLargeBuffer(void);
 extern void func_ConsoleWaitHandle(void);
 extern void func_CopyFile2(void);
@@ -451,6 +452,7 @@ const struct test winetest_testlist[] =
     { "ConsoleVirtualTerminalInput", func_ConsoleVirtualTerminalInput },
     { "ConPty",                       func_ConPty },
     { "ConsoleWriteLatency",         func_ConsoleWriteLatency },
+    { "ConsoleBadBuffer",            func_ConsoleBadBuffer },
     { "ConsoleReadLargeBuffer",      func_ConsoleReadLargeBuffer },
     { "ConsoleWaitHandle",           func_ConsoleWaitHandle },
     { "CopyFile2",                   func_CopyFile2 },
