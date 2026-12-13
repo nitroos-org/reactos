@@ -48,6 +48,8 @@
 #define NG_CHK_REPAIR_ARMED   0x2000  /* NG_CHECK_REPAIR_MOUNT was taken: the next mount of the volume is a repair mount (dismount and reopen) */
 #define NG_CHK_MFTBMP_LENGTH  0x4000  /* the length of $MFT:$BITMAP is not a multiple of 8 bytes (counted in Leaks: a problem, not damage) */
 #define NG_CHK_MFTBMP_FIXED   0x8000  /* ... and this check rounded it up (NG_CHECK_FIX; a read-write mount does the same) */
+#define NG_CHK_IBMP_INIT      0x10000 /* a directory's index bitmap is initialized short of its size (counted in Leaks: a problem, not damage) */
+#define NG_CHK_IBMP_INITED    0x20000 /* ... and this check initialized it up to its size (NG_CHECK_FIX; a read-write mount does the same) */
 
 typedef struct _NG_CHECK_REQUEST
 {
