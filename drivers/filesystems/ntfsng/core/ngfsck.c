@@ -76,6 +76,10 @@ struct ngf {
 	u64 *eafix;
 	unsigned int neafix;
 	bool eafix_lost;
+	/* With NGC_FSCK_DROP_STALE, the base records whose reparse flag the repair sets (rp_noflag; NGF_RP_* in eafl). */
+	u64 *rpfix;
+	unsigned int nrpfix;
+	bool rpfix_lost;
 	int fix;		/* the NGC_FSCK_* bits of the caller */
 	bool marks;		/* unmarked records and clusters are counted (and maybe repaired), not damage */
 	bool mft_whole;	/* every record of $MFT was checked (the record count is the $MFT size) */
@@ -558,7 +562,7 @@ struct ngf_stale {
 static unsigned int ngf_rsum(const struct ngc_fsck_res *r)
 {
 	return r->stale_entries + r->orphans + r->lost_iblocks + r->outside_subtrees + r->rebuild_fatal + r->bad_alists +
-	       r->orphan_exts + r->past_extents + r->nameless + r->bad_eas;
+	       r->orphan_exts + r->past_extents + r->nameless + r->bad_eas + r->rp_noflag;
 }
 
 /*
@@ -827,6 +831,9 @@ static bool ngf_attr_same_name(const struct attr_record *a, const struct attr_re
 #define NGF_EA_INFO	1	/* eafl: $EA_INFORMATION seen */
 #define NGF_EA_DATA	2	/* eafl: $EA seen */
 #define NGF_EA_KEEP	4	/* eafl: one of them non-resident or in an extension record */
+#define NGF_RP_ATTR	8	/* eafl: a $REPARSE_POINT seen (base or extension record) */
+#define NGF_RP_FLAG	16	/* eafl: the base record's resident $STANDARD_INFORMATION carries FILE_ATTR_REPARSE_POINT */
+#define NGF_RP_SIRES	32	/* eafl: the base record holds a resident $STANDARD_INFORMATION (the flag can be set there) */
 #define NGF_ORD_MAX	32	/* attributes of one record compared with each other for duplicates */
 
 /*
@@ -880,6 +887,17 @@ static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 				f->eafl[base] |= NGF_EA_DATA;
 			if ((a->type == AT_EA_INFORMATION || a->type == AT_EA) && (a->non_resident || ext))
 				f->eafl[base] |= NGF_EA_KEEP;
+			if (a->type == AT_REPARSE_POINT)
+				f->eafl[base] |= NGF_RP_ATTR;
+			if (a->type == AT_STANDARD_INFORMATION && !ext && !a->non_resident) {
+				u32 vl;
+				struct standard_information *sinf = (struct standard_information *)ngf_res_val(a, &vl);
+				if (sinf && vl >= offsetof(struct standard_information, file_attributes) + sizeof(__le32)) {
+					f->eafl[base] |= NGF_RP_SIRES;
+					if (sinf->file_attributes & FILE_ATTR_REPARSE_POINT)
+						f->eafl[base] |= NGF_RP_FLAG;
+				}
+			}
 		}
 		if (a->type == AT_REPARSE_POINT)
 			f->r->reparse++;
@@ -4219,6 +4237,36 @@ static void ngf_eas(struct ngf *f)
 }
 
 /*
+ * After pass 1: every file in use with a $REPARSE_POINT whose $STANDARD_INFORMATION lacks the reparse flag (see rp_noflag).
+ * Repaired (the flag set, ngf_rpflag_fix) where the $STANDARD_INFORMATION is resident in the base record.
+ */
+static void ngf_rpflags(struct ngf *f)
+{
+	u64 i;
+	if (!f->eafl)
+		return;
+	for (i = 0; i < f->nrec; i++) {
+		u8 fl = f->eafl[i];
+		if (!(fl & NGF_RP_ATTR) || (fl & NGF_RP_FLAG))
+			continue;
+		if (!f->seq[i] || !tbit(f->ok, i))
+			continue;
+		ngf_fatal(f, "record %llu: $REPARSE_POINT without the reparse flag", i);
+		if (!(fl & NGF_RP_SIRES)) {
+			f->r->rp_noflag_kept++;
+			continue;
+		}
+		f->r->rp_noflag++;
+		if (!(f->fix & NGC_FSCK_DROP_STALE))
+			continue;
+		if (!f->rpfix || f->nrpfix >= NGF_MAX_STALE)
+			f->rpfix_lost = true;
+		else
+			f->rpfix[f->nrpfix++] = i;
+	}
+}
+
+/*
  * After pass 1: every base record with an attribute list, judged against its records (see bad_alists).  A list that does not
  * parse, names a record that is not an extension of this one (or not in use, or another sequence number), or does not list
  * exactly the attributes of the base and extension records, is damage the repair writes again (ngf_alist_fix).
@@ -4629,6 +4677,68 @@ out:
 }
 
 /*
+ * The reparse flag of base record @no set (see rp_noflag): FILE_ATTR_REPARSE_POINT in its resident $STANDARD_INFORMATION, the
+ * reparse point kept, as a Windows repair leaves it (measured).  The names and their index entries are left as they are: the
+ * core writes them from the inode's flags at the next change of the file.  The record is written whole or not at all.
+ */
+static void ngf_rpflag_fix(struct ngf *f, u64 no)
+{
+	struct ntfs_volume *vol = f->vol;
+	u32 rs = vol->mft_record_size;
+	struct inode *mvi = vol->mft_ino;
+	struct folio *folio;
+	u8 *rec = kvmalloc(rs, GFP_KERNEL), *addr;
+	struct mft_record *m = (struct mft_record *)rec;
+	u32 used, ofs;
+	struct attr_record *a;
+	struct standard_information *sinf = NULL;
+	bool bad;
+	int done = 0;
+	if (!rec)
+		goto out;
+	folio = read_mapping_folio(mvi->i_mapping, NTFS_MFT_NR_TO_PIDX(vol, no), NULL);
+	if (IS_ERR(folio))
+		goto out;
+	folio_lock(folio);
+	addr = kmap_local_folio(folio, 0);
+	memcpy(rec, addr + NTFS_MFT_NR_TO_POFS(vol, no), rs);
+	if (!ntfs_is_file_record(m->magic) || post_read_mst_fixup((struct ntfs_record *)rec, rs) ||
+	    !(m->flags & MFT_RECORD_IN_USE) || ngf_rec_is_ext(m) || no >= f->nrec || !tbit(f->ok, no) ||
+	    !ngf_rec_valid(m, rs) || !ngf_rec_hdr(m, rs, &used, &ofs))
+		goto unlock;
+	/* Again, on the record as it is now: a resident $STANDARD_INFORMATION large enough for the attributes. */
+	while ((a = ngf_attr_next(m, used, &ofs, &bad))) {
+		if (a->type == AT_STANDARD_INFORMATION && !a->non_resident && !sinf) {
+			u32 vl;
+			sinf = (struct standard_information *)ngf_res_val(a, &vl);
+			if (sinf && vl < offsetof(struct standard_information, file_attributes) + sizeof(__le32))
+				sinf = NULL;
+		}
+	}
+	/* The $REPARSE_POINT may be in an extension record (pass 1 saw it there): only the flag is written here. */
+	if (bad || !sinf || (sinf->file_attributes & FILE_ATTR_REPARSE_POINT))
+		goto unlock;
+	sinf->file_attributes |= FILE_ATTR_REPARSE_POINT;
+	if (!pre_write_mst_fixup((struct ntfs_record *)rec, rs)) {
+		memcpy(addr + NTFS_MFT_NR_TO_POFS(vol, no), rec, rs);
+		ntfs_mft_mark_dirty(folio);
+		done = 1;
+	}
+unlock:
+	kunmap_local(addr);
+	folio_unlock(folio);
+	folio_put(folio);
+out:
+	kvfree(rec);
+	if (done) {
+		f->r->fixed_rpflags++;
+		printk(KERN_WARNING "CHECK (repair): record %llu: the reparse flag of its reparse point set\n", no);
+	} else {
+		ngf_rfail(f, "record %llu: the reparse flag of its reparse point could not be set", no);
+	}
+}
+
+/*
  * The index allocation of directory @dir cut back to its allocated size (see past_extents; ngf_past_exact said it is exact):
  * through the core, as its own shrink does - the whole run list mapped, the clusters at and past the size freed in $Bitmap,
  * the run list truncated there and the mapping pairs written again over the base and extension records.
@@ -5023,12 +5133,15 @@ static void ngf_drop_stale(struct ngf *f)
 	 * comes back from the records, so nothing else found in it is to be repaired before the check after the rebuild.  Before
 	 * even that, attribute lists that do not match their records are written again: no file can be opened before.
 	 */
-	if (r->bad_alists || r->orphan_exts || r->past_extents || r->bad_eas) {
+	if (r->bad_alists || r->orphan_exts || r->past_extents || r->bad_eas || r->rp_noflag) {
 		if (!NGC_FSCK_REPAIRABLE(r) || f->al_lost || f->nbadal != r->bad_alists || f->oext_lost || f->noext != r->orphan_exts ||
-		    f->ncpast != r->past_extents || f->eafix_lost || f->neafix != r->bad_eas)
+		    f->ncpast != r->past_extents || f->eafix_lost || f->neafix != r->bad_eas || f->rpfix_lost ||
+		    f->nrpfix != r->rp_noflag)
 			return;
 		for (i = 0; i < f->neafix && r->repair_errors < NGF_MAX_RFAIL; i++)
 			ngf_ea_fix(f, f->eafix[i]);
+		for (i = 0; i < f->nrpfix && r->repair_errors < NGF_MAX_RFAIL; i++)
+			ngf_rpflag_fix(f, f->rpfix[i]);
 		/*
 		 * Each of these writes one file's records and is complete or not done: one that fails does not stop the others
 		 * (that file is then what the check after the repair finds and names).
@@ -5550,6 +5663,7 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 		f.umib = kvmalloc(NGF_MAX_STALE * sizeof(*f.umib), GFP_KERNEL);
 		f.outn = kvmalloc(NGF_MAX_STALE * sizeof(*f.outn), GFP_KERNEL);
 		f.eafix = kvmalloc(NGF_MAX_STALE * sizeof(*f.eafix), GFP_KERNEL);
+		f.rpfix = kvmalloc(NGF_MAX_STALE * sizeof(*f.rpfix), GFP_KERNEL);
 	}
 	/* The extended attribute pair check (a byte per record) is left out when there is no memory. */
 	f.eafl = kvmalloc((size_t)f.nrec, GFP_KERNEL);
@@ -5618,6 +5732,7 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 		 */
 		if (pass == 2 && r->fatal <= 1000) {
 			ngf_eas(&f);
+			ngf_rpflags(&f);
 			ngf_orphan_exts(&f);
 			ngf_alists(&f);
 		}
@@ -5837,6 +5952,7 @@ out:
 	kvfree(f.oext);
 	kvfree(f.eafl);
 	kvfree(f.eafix);
+	kvfree(f.rpfix);
 	kvfree(f.cpast);
 	kvfree(f.pbd);
 	while (f.nnless)

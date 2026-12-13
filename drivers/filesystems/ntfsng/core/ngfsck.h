@@ -139,6 +139,14 @@ struct ngc_fsck_res {
 	 */
 	unsigned int bad_eas, fixed_eas, bad_eas_kept;
 	/*
+	 * Reparse points without the reparse flag: a file with a $REPARSE_POINT whose $STANDARD_INFORMATION does not carry
+	 * FILE_ATTR_REPARSE_POINT.  Windows' check reports it as damage; after its repair the reparse point is kept and the flag
+	 * set (measured).  Counted in @fatal.  @rp_noflag: the $STANDARD_INFORMATION is resident in the base record:
+	 * NGC_FSCK_DROP_STALE sets the flag there (@fixed_rpflags); the reparse point and the names are left as they are.
+	 * @rp_noflag_kept: no such $STANDARD_INFORMATION, not repaired.
+	 */
+	unsigned int rp_noflag, fixed_rpflags, rp_noflag_kept;
+	/*
 	 * Damage that no repair here covers (counted in @fatal), each reported as damage by Windows' check (measured): the
 	 * attribute records of a record out of type order or the same attribute twice (@attr_order), a base record in use that
 	 * holds no $STANDARD_INFORMATION (@no_stdinfo), a non-resident attribute whose data size is larger than its allocated
@@ -170,7 +178,8 @@ struct ngc_fsck_res {
 /* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
 #define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks + \
 							(r)->outside_subtrees + (r)->rebuild_fatal + (r)->bad_alists + \
-							(r)->orphan_exts + (r)->past_extents + (r)->nameless + (r)->bad_eas)
+							(r)->orphan_exts + (r)->past_extents + (r)->nameless + (r)->bad_eas + \
+							(r)->rp_noflag)
 /* ... or no damage and duplicate names, node splits cut short or unmarked index blocks (not damage, repaired by the same run). */
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
 				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \
