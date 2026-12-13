@@ -89,9 +89,10 @@ ConsoleBufferUsable(IN CONST VOID *Buffer,
     } while (0)
 
 /*
- * A write needs no check of the buffer before the call: the copy of the text into the request is made under SEH and a
- * buffer the caller cannot read ends the call with ERROR_NOACCESS. Only when no capture buffer could be had, the
- * buffer is looked at, so that a buffer that cannot be read is reported as that and not as a lack of memory.
+ * A write that goes to the server in one request needs no check of the buffer before the call: the copy of the text
+ * into the request is made under SEH and a buffer the caller cannot read ends the call with ERROR_NOACCESS. Only when
+ * no capture buffer could be had, the buffer is looked at, so that a buffer that cannot be read is reported as that and
+ * not as a lack of memory. (A write that has to be cut into several requests is checked once, before the first.)
  */
 #define CONSOLE_NO_CAPTURE_BUFFER(Buffer, Size) \
     SetLastError(ConsoleBufferUsable((Buffer), (Size), FALSE) ? ERROR_NOT_ENOUGH_MEMORY : ERROR_NOACCESS)
@@ -706,14 +707,17 @@ IntReadConsoleOutputCode(IN HANDLE hConsoleOutput,
  * Write functions *
  *******************/
 
+/* The most characters of one write request to the console server (the transfer buffer is a CSR capture buffer, and the CSR heap is 64 kB) */
+#define OUT_WRITE_CHUNK_MAX  0x4000
+
 static
 BOOL
-IntWriteConsole(IN HANDLE hConsoleOutput,
-                IN PVOID lpBuffer,
-                IN DWORD nNumberOfCharsToWrite,
-                OUT LPDWORD lpNumberOfCharsWritten,
-                LPVOID lpReserved,
-                IN BOOLEAN bUnicode)
+IntWriteConsoleChunk(IN HANDLE hConsoleOutput,
+                     IN PVOID lpBuffer,
+                     IN DWORD nNumberOfCharsToWrite,
+                     OUT LPDWORD lpNumberOfCharsWritten,
+                     LPVOID lpReserved,
+                     IN BOOLEAN bUnicode)
 {
     BOOL Success;
     CONSOLE_API_MESSAGE ApiMessage;
@@ -825,6 +829,134 @@ IntWriteConsole(IN HANDLE hConsoleOutput,
     }
 
     /* Return success status */
+    return Success;
+}
+
+
+/* Whether a byte is a lead byte, from the lead byte ranges of GetCPInfo (pairs, ended by a pair of zeros) */
+static
+BOOL
+IntIsLeadByte(IN const BYTE *LeadByte, IN BYTE Byte)
+{
+    ULONG i;
+
+    for (i = 0; i < MAX_LEADBYTES && (LeadByte[i] || LeadByte[i + 1]); i += 2)
+    {
+        if (Byte >= LeadByte[i] && Byte <= LeadByte[i + 1]) return TRUE;
+    }
+    return FALSE;
+}
+
+/*
+ * A write of any size: the text goes to the console server in pieces that fit a capture buffer, one after the other, so
+ * that all of it is written (WriteConsole documents no size limit). A piece never ends inside a character: not between
+ * the two units of a surrogate pair, and, for the ANSI form, not inside a multibyte character of the output code page.
+ *
+ * The pieces are separate requests to the server, and the server takes the console lock for each one. Two threads that
+ * each write a large text to one console can therefore interleave at the boundary of a piece (16384 characters at most).
+ */
+static
+BOOL
+IntWriteConsole(IN HANDLE hConsoleOutput,
+                IN PVOID lpBuffer,
+                IN DWORD nNumberOfCharsToWrite,
+                OUT LPDWORD lpNumberOfCharsWritten,
+                LPVOID lpReserved,
+                IN BOOLEAN bUnicode)
+{
+    DWORD Done = 0, Piece, Written, Limit = OUT_WRITE_CHUNK_MAX;
+    UINT CodePage = 0;
+    CPINFO CpInfo;
+    BOOL Dbcs = FALSE, Utf8 = FALSE;
+    BOOL Success = TRUE;
+
+    if (nNumberOfCharsToWrite <= OUT_WRITE_CHUNK_MAX)
+    {
+        return IntWriteConsoleChunk(hConsoleOutput, lpBuffer, nNumberOfCharsToWrite,
+                                    lpNumberOfCharsWritten, lpReserved, bUnicode);
+    }
+
+    CONSOLE_CHECK_BUFFER(lpBuffer, (ULONGLONG)nNumberOfCharsToWrite * (bUnicode ? sizeof(WCHAR) : sizeof(CHAR)), FALSE);
+
+    if (!bUnicode)
+    {
+        CodePage = GetConsoleOutputCP();
+        if (CodePage == CP_UTF8)
+        {
+            Utf8 = TRUE;
+        }
+        else if (CodePage != CP_UTF7)
+        {
+            /* Only a double byte code page needs a walk over the text; the query must not change the last error */
+            DWORD LastError = GetLastError();
+
+            Dbcs = GetCPInfo(CodePage, &CpInfo) && CpInfo.MaxCharSize == 2;
+            SetLastError(LastError);
+        }
+    }
+
+    while (Done < nNumberOfCharsToWrite)
+    {
+        Piece = min(nNumberOfCharsToWrite - Done, Limit);
+        if (Done + Piece < nNumberOfCharsToWrite)
+        {
+            /* not the last piece: do not cut a character */
+            if (bUnicode)
+            {
+                const WCHAR *Text = (const WCHAR *)lpBuffer + Done;
+
+                if (Piece > 1 && IS_HIGH_SURROGATE(Text[Piece - 1]) && IS_LOW_SURROGATE(Text[Piece])) Piece--;
+            }
+            else if (Utf8)
+            {
+                const BYTE *Text = (const BYTE *)lpBuffer + Done;
+
+                /* the next piece must not begin with a continuation byte */
+                while (Piece > 1 && (Text[Piece] & 0xC0) == 0x80) Piece--;
+            }
+            else if (Dbcs)
+            {
+                const BYTE *Text = (const BYTE *)lpBuffer + Done;
+                DWORD At = 0;
+
+                /* find where the character that contains the cut begins (the piece starts on a character) */
+                while (At < Piece)
+                {
+                    DWORD Next = At + (IntIsLeadByte(CpInfo.LeadByte, Text[At]) ? 2 : 1);
+
+                    if (Next > Piece) { if (At) Piece = At; break; }
+                    At = Next;
+                }
+            }
+        }
+
+        Written = 0;
+        Success = IntWriteConsoleChunk(hConsoleOutput, (PUCHAR)lpBuffer + (ULONG_PTR)Done * (bUnicode ? sizeof(WCHAR) : sizeof(CHAR)),
+                                       Piece, &Written, lpReserved, bUnicode);
+        if (!Success && GetLastError() == ERROR_NOT_ENOUGH_MEMORY && Limit > 0x400)
+        {
+            /* the CSR heap is in use by others: a smaller piece */
+            Limit /= 2;
+            continue;
+        }
+        if (!Success) break;
+        Done += Written;
+        if (Written < Piece) break;
+    }
+
+    if (lpNumberOfCharsWritten)
+    {
+        _SEH2_TRY
+        {
+            *lpNumberOfCharsWritten = Done;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            SetLastError(ERROR_INVALID_ACCESS);
+            Success = FALSE;
+        }
+        _SEH2_END;
+    }
     return Success;
 }
 

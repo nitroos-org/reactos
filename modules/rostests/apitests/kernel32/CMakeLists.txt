@@ -79,6 +79,7 @@ list(APPEND SOURCE
     ConPty.c
     ConsoleWriteLatency.c
     ConsoleBadBuffer.c
+    ConsoleBigWrite.c
     ConsoleReadLargeBuffer.c
     ConsoleWaitHandle.c
     CopyFile2.c
