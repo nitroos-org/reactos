@@ -180,6 +180,7 @@ list(APPEND SOURCE
     SendMessageCallbackReceiverExit.c
     SendMessageSenderDied.c
     SendMessageTimeout.c
+    SendMessageDeadWindow.c
     SendMessageCopyData.c
     SendMessageGetText.c
     SentMessageCopyFailure.c

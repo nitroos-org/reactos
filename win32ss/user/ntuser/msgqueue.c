@@ -1185,6 +1185,7 @@ co_MsqDispatchOneSentMessage(
       LPARAM lParamCopy = 0;
       USER_HELD_POOL_ENTRY HeldCopy;
       BOOL bHaveCopy = TRUE;
+      ULONG SavedLastError = EngGetLastError();
 
       /* The sender can be gone when the procedure returns (it ended, or its timeout expired): the window
          procedure writes to a copy, which goes back only to a sender that still waits */
@@ -1205,6 +1206,13 @@ co_MsqDispatchOneSentMessage(
          /* No copy (short of memory): the procedure would write into the sender's buffer, which may be
             gone by then. The message is not delivered; the sender gets 0. */
          ERR("No copy of the lParam of message 0x%x from another thread: not delivered\n", Message->Msg.message);
+         Result = 0;
+      }
+      else if (Message->Msg.hwnd && !UserGetWindowObject(Message->Msg.hwnd))
+      {
+         /* The window was destroyed after the message was queued: the sender gets 0, and the last error of this
+            thread stays as it was (Windows leaves it alone; the lookup above set ERROR_INVALID_WINDOW_HANDLE) */
+         EngSetLastError(SavedLastError);
          Result = 0;
       }
       else
