@@ -82,6 +82,7 @@ list(APPEND SOURCE
     ConsoleBadBuffer.c
     ConsoleBigWrite.c
     ConsoleBigCellWrite.c
+    ConsoleLastRowWide.c
     ConsoleReadLargeBuffer.c
     ConsoleWaitHandle.c
     CopyFile2.c
