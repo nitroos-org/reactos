@@ -870,6 +870,7 @@ ReadNonResidentAttribute:
     mov  bx, word ptr [bp - offsetWrite]
     call ReadCluster
     pop  es
+    mov  ax, 1                                  // found (ReadSectors leaves the next sector's low word in AX, maybe 0)
     jmp  RunSearchEnd
     NotFound:
     xor  ax, ax
