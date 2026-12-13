@@ -219,6 +219,8 @@ typedef BOOL
 /* Globally save the # of dirs, files and bytes,
  * probably later pass them to functions. Rob Lake  */
 static ULONG recurse_dir_cnt;
+/* The error of the first search that found nothing because it failed, 0 if it succeeded: the summary names it. */
+static DWORD dwSearchError;
 static ULONG recurse_file_cnt;
 static ULONGLONG recurse_bytes;
 
@@ -792,7 +794,30 @@ PrintSummary(LPCTSTR szPath,
     if (!(ulFiles + ulDirs))
     {
         if (!lpFlags->bRecursive || (TotalSummary && lpFlags->bRecursive))
-            error_file_not_found();
+        {
+            switch (dwSearchError)
+            {
+                /* Nothing matched, or the name is not one: as before */
+                case ERROR_SUCCESS:
+                case ERROR_FILE_NOT_FOUND:
+                case ERROR_PATH_NOT_FOUND:
+                case ERROR_INVALID_NAME:
+                case ERROR_BAD_PATHNAME:
+                case ERROR_DIRECTORY:
+                case ERROR_NO_MORE_FILES:
+                case ERROR_NOT_FOUND:
+                case ERROR_BAD_NETPATH:
+                case ERROR_BAD_NET_NAME:
+                    error_file_not_found();
+                    break;
+
+                /* The search itself failed (access denied, no resources, a device error): say which error */
+                default:
+                    ErrorMessage(dwSearchError, NULL);
+                    nErrorLevel = 1;
+                    break;
+            }
+        }
         return 1;
     }
 
@@ -1416,6 +1441,8 @@ DirList(IN OUT LPTSTR szFullPath,   /* [IN] The full path we are listing with tr
 
     /* Collect the results for the current directory */
     hSearch = FindFirstFile(szFullPath, &wfdFileInfo);
+    if (hSearch == INVALID_HANDLE_VALUE && !dwSearchError)
+        dwSearchError = GetLastError();
     if (hSearch != INVALID_HANDLE_VALUE)
     {
         do
@@ -1994,6 +2021,7 @@ CommandDir(LPTSTR rest)
         pszFilePart[-1] = cPathSep;
 
         /* Perform the actual directory listing */
+        dwSearchError = ERROR_SUCCESS;
         if (DirList(szFullPath, pszFilePart, &stFlags) != 0)
         {
             nErrorLevel = 1;
