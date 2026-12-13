@@ -261,6 +261,7 @@ int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv)
 			goto out;
 		err = -EINVAL;
 		jv->lf_pages = lfsize / KJ_PAGE;
+		jv->lf_size = lfsize;
 		/* Runs in pages: a page must not straddle two runs (clusters below 4 KiB need contiguous runs). */
 		for (int i = 0; i < n && jv->next < NGJ_MAXRUNS; i++) {
 			u64 vb = (u64)lr[i].vcn * jv->cluster, len = (u64)lr[i].len * jv->cluster;
@@ -800,13 +801,26 @@ int ngj_recover(struct ngj_vol *jv, struct block_device *b, int write, int repai
 	jv->bdev = b;
 	if (!pg || !dp)
 		goto out;
-	/* Restart pages in use (Windows, or anything else that wrote a log): not ours. */
+	/*
+	 * Restart pages in use (Windows, or anything else that wrote a log): not ours.  Two forms are ours: 0xff (the first 4 bytes),
+	 * and OUR clean page (kj_rstr_fill: this volume's serial and $LogFile size), compared byte for byte - the one place where a
+	 * page that is not 0xff counts as ours.  The journal writes such a page only while its header page is retired and its mark
+	 * gone, and makes both pages 0xff again (flushed) before the mark or any header (the invariant at kj_rstr_dev in
+	 * kshim_jnl.c): with our clean page there, there is nothing to replay, and the header page read below is retired.  Taking
+	 * it as ours only lets the clean-close stamp below count, and that still needs $Volume's update sequence number to match
+	 * (another system that wrote the volume changed it).  Any other content, a torn page included: NGJ_NONE, as before.
+	 */
 	for (u64 p = 0; p < 2; p++) {
 		if (lf_read(jv, p, pg))
 			goto out;
 		if (g32(pg) != 0xffffffffu) {
-			res = NGJ_NONE;
-			goto out;
+			kj_rstr_fill(dp, jv->serial, jv->lf_size);
+			if (memcmp(pg, dp, KJ_PAGE)) {
+				jv->rstr_ours = 0;
+				res = NGJ_NONE;
+				goto out;
+			}
+			jv->rstr_ours = 1;
 		}
 	}
 	/* The mark page: retired (0xff) or our mark; anything else is another system's log. */

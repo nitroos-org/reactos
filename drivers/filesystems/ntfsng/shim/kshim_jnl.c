@@ -106,6 +106,13 @@ struct kshim_jnl {
 	int keep;			/* the dirty flag is a real request (KJ_FL_KEEP): every header says so */
 	int readonly;			/* only a replay overlay for a read-only mount: no journal writes */
 	int retired;			/* the header page is 0xff: the volume was clean when it was written */
+	/*
+	 * Clean NTFS restart pages ($LogFile pages 0 and 1, kj_rstr_fill): lf_size is the $LogFile size they name (0: not written);
+	 * rstr_ok: they may be written in this session (cleared for good by a flush that failed); rstr_on: some of their bytes may
+	 * be on the medium, so they are made 0xff again (kj_rstr_clear) before the mark or any header goes out.
+	 */
+	u64 lf_size;
+	int rstr_ok, rstr_on;
 	int mark_on;			/* the mark (KJ_MARK_PAGE) is durable: headers carry KJ_FL_MARK; retire clears it */
 	int failed;			/* a metadata write could not be protected: no write may reach the device */
 	int errors_durable;		/* a header with the errors mark has reached the medium */
@@ -306,7 +313,11 @@ static int kj_dev_write_fua(struct block_device *b, u64 off, void *buf, unsigned
 }
 static int kj_dev_flush(struct block_device *b)
 {
-	return b->kshim_gone || ngos_dev_flush(b->osdev);
+	int err = b->kshim_gone || ngos_dev_flush(b->osdev);
+	/* A flush that failed once: no clean restart pages for the rest of the session (see kj_rstr_write). */
+	if (err && b->jnl)
+		b->jnl->rstr_ok = 0;
+	return err;
 }
 
 /*
@@ -410,6 +421,67 @@ int kj_clean_valid(const u8 *page, u64 serial, u16 *vol_usn)
 		return 0;
 	*vol_usn = (u16)(s[16] | s[17] << 8);
 	return 1;
+}
+
+static void kj_p16(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
+static void kj_p32(u8 *p, u32 v) { kj_p16(p, (u16)v); kj_p16(p + 2, (u16)(v >> 16)); }
+static void kj_p64(u8 *p, u64 v) { kj_p32(p, (u32)v); kj_p32(p + 4, (u32)(v >> 32)); }
+
+/*
+ * One of the two clean NTFS restart pages ($LogFile pages 0 and 1) as this driver writes them, as it lies on the medium (update
+ * sequence array applied, 512-byte stride as for every NTFS multi-sector record).  Fields as in a clean log of version 1.1 with
+ * one client "NTFS" and nothing logged: every LSN 0, the restart area flagged clean; seq_number_bits 67 - (bit length of the
+ * $LogFile size @lf_size) and file_size @lf_size (both must be exact: measured); the open count derived from @serial, so that
+ * the page is this volume's and ngj_recover can tell it from any other system's.  The rest of the page is zero, except one
+ * word at each offset inside the page where an NTFS restart-page scan looks for a record (512, 1024 and 2048: the core's
+ * ntfs_check_logfile reads $LogFile offsets 0, 512, 1024, 2048, 4096, ...): 0xffffffff, an empty record, so that those offsets
+ * read empty whether a sector of the page is written yet or not (the write order at kj_rstr_dev relies on it).
+ */
+void kj_rstr_fill(u8 *page, u64 serial, u64 lf_size)
+{
+	u8 *ra = page + 0x30, *cl = ra + 0x40;
+	unsigned int bits = 0;
+	u16 usn = 1;
+	for (u64 s = lf_size; s; s >>= 1)
+		bits++;
+	memset(page, 0, KJ_PAGE);
+	memcpy(page, "RSTR", 4);
+	kj_p16(page + 0x04, 0x1e);		/* update sequence array offset */
+	kj_p16(page + 0x06, KJ_PAGE / 512 + 1);	/* its count */
+	kj_p64(page + 0x08, 0);			/* chkdsk LSN */
+	kj_p32(page + 0x10, KJ_PAGE);		/* system page size */
+	kj_p32(page + 0x14, KJ_PAGE);		/* log page size */
+	kj_p16(page + 0x18, 0x30);		/* restart area offset */
+	kj_p16(page + 0x1a, 1);			/* minor version */
+	kj_p16(page + 0x1c, 1);			/* major version */
+	kj_p64(ra + 0x00, 0);			/* current LSN */
+	kj_p16(ra + 0x08, 1);			/* log clients */
+	kj_p16(ra + 0x0a, 0xffff);		/* client free list: none */
+	kj_p16(ra + 0x0c, 0);			/* client in-use list: client 0 */
+	kj_p16(ra + 0x0e, 0x0002);		/* flags: clean */
+	kj_p32(ra + 0x10, 67 - bits);		/* seq_number_bits */
+	kj_p16(ra + 0x14, 0xe0);		/* restart area length */
+	kj_p16(ra + 0x16, 0x40);		/* client array offset */
+	kj_p64(ra + 0x18, lf_size);		/* file size */
+	kj_p32(ra + 0x20, 0x70);		/* last LSN data length */
+	kj_p16(ra + 0x24, 0x30);		/* log record header length */
+	kj_p16(ra + 0x26, 0x40);		/* log page data offset */
+	kj_p32(ra + 0x28, (u32)(serial ^ (serial >> 32)) ^ 0x4e47524eu);	/* open count: this volume's */
+	kj_p64(cl + 0x00, 0);			/* client 0: oldest LSN */
+	kj_p64(cl + 0x08, 0);			/* restart LSN */
+	kj_p16(cl + 0x10, 0xffff);		/* previous client */
+	kj_p16(cl + 0x12, 0xffff);		/* next client */
+	kj_p32(cl + 0x1c, 8);			/* name length in bytes */
+	memcpy(cl + 0x20, "N\0T\0F\0S\0", 8);
+	for (unsigned int o = 512; o < KJ_PAGE; o <<= 1)
+		kj_p32(page + o, 0xffffffffu);	/* empty record where a scan looks */
+	/* update sequence array: each 512-byte stride's last word saved (all zero here) and replaced by the number */
+	kj_p16(page + 0x1e, usn);
+	for (unsigned int i = 1; i <= KJ_PAGE / 512; i++) {
+		page[0x1e + 2 * i] = page[i * 512 - 2];
+		page[0x1e + 2 * i + 1] = page[i * 512 - 1];
+		kj_p16(page + i * 512 - 2, usn);
+	}
 }
 
 /* $Volume's number as it is on the device (at activation, before the overlay holds anything). */
@@ -1400,6 +1472,75 @@ static void kj_drop_all(struct kshim_jnl *j)
 	kj_period_end(j);
 }
 
+/*
+ * Clean restart pages and the journal (see kj_rstr_fill).  INVARIANT: a header of ours that may need acting on (any header page
+ * that is not retired) and our mark are on the medium only while both restart pages read as 0xff (their first 4 bytes, all that
+ * ngj_recover and the boot loader look at); our clean pages are on the medium only while the header page is retired and the mark
+ * is gone.  So ngj_recover, which takes OUR clean page (compared byte for byte) as it takes 0xff, can never skip a replay by it:
+ * whenever such a page is there, there is nothing to replay.
+ *
+ * The write order keeps every state a power cut can leave one that the readers accept, given that the device writes one sector
+ * (the logical sector the journal already uses, kj_unit: 512 bytes on a 512e disk) whole or not at all.  ngj_recover and the
+ * boot loader read the first 4 bytes of each page: 0xff or (ngj_recover) our whole page.  The core's restart-page scan
+ * (ntfs_check_logfile) reads $LogFile offsets 0, 512, 1024, 2048, 4096, 8192, ...: an empty record (0xffffffff) or a valid
+ * restart page at each, the log empty if all are empty; a record that is neither, followed by an empty one, ends the scan
+ * without a restart page, and the log is then not usable.  Our page has an empty record at 512, 1024 and 2048 (kj_rstr_fill),
+ * so in page 0 only offset 0 can be a problem, and in page 1 only its first sector is read.  A page goes out in two steps, its
+ * first sector last: "put" = the sectors after the first, flush, then the first sector, flush (one write and flush when the
+ * sector is the page); "drop" = the first sector to 0xff, flush.  Neither leaves a page whose first sector is written without
+ * the rest of it.
+ *
+ * kj_rstr_write, after the retired header page and the cleared mark are flushed (kshim_jnl_retire): put page 1, put page 0.
+ * kj_rstr_clear, before the mark or any header: drop page 0, drop page 1.
+ *
+ *   page 0 first sector   page 1 first sector    core scan          ngj_recover / boot loader
+ *   0xff                  0xff                   empty log          0xff: nothing of another system's
+ *   0xff                  ours (whole page 1)    page 1 valid       0xff + our page
+ *   ours (whole page 0)   ours                   page 0 valid       our pages
+ * (the sectors after a first sector that is 0xff: ours, 0xff, or a mix; no scan reads them as anything but empty).
+ * A flush that fails ends the clean pages for the session (rstr_ok); what is on the medium then is one of these states.
+ */
+static int kj_rstr_dev(struct kshim_jnl *j, u64 page, u64 *dev)
+{
+	return kj_page_dev(j->ext, j->next, page, dev);
+}
+
+static int kj_rstr_put(struct block_device *b, u64 dev, u8 *buf, unsigned int u)
+{
+	if (u < KJ_PAGE && (kj_dev_write(b, dev + u, buf + u, KJ_PAGE - u) || kj_dev_flush(b)))
+		return -EIO;
+	return kj_dev_write(b, dev, buf, u < KJ_PAGE ? u : KJ_PAGE) || kj_dev_flush(b) ? -EIO : 0;
+}
+
+static void kj_rstr_write(struct block_device *b, struct kshim_jnl *j)
+{
+	unsigned int u = kj_unit(b);
+	u64 d0, d1;
+	if (!j->rstr_ok || !j->lf_size || kj_rstr_dev(j, 0, &d0) || kj_rstr_dev(j, 1, &d1))
+		return;
+	kj_rstr_fill(j->hdrpage, j->serial, j->lf_size);
+	j->rstr_on = 1;
+	if (kj_rstr_put(b, d1, j->hdrpage, u) || kj_rstr_put(b, d0, j->hdrpage, u)) {
+		j->rstr_ok = 0;
+		printk(KERN_WARNING "journal: clean restart pages not written (device error); none for the rest of this session\n");
+	}
+}
+
+static int kj_rstr_clear(struct block_device *b, struct kshim_jnl *j)
+{
+	unsigned int u = kj_unit(b);
+	u64 d0, d1;
+	if (!j->rstr_on)
+		return 0;
+	if (kj_rstr_dev(j, 0, &d0) || kj_rstr_dev(j, 1, &d1))
+		return -EIO;
+	memset(j->hdrpage, 0xff, u);
+	if (kj_dev_write(b, d0, j->hdrpage, u) || kj_dev_flush(b) || kj_dev_write(b, d1, j->hdrpage, u) || kj_dev_flush(b))
+		return -EIO;
+	j->rstr_on = 0;
+	return 0;
+}
+
 static int kj_hdr_write(struct block_device *b, struct kshim_jnl *j, u32 state, u32 npages, u32 ndesc,
 		u32 pcrc, int flush, u16 usn_new)
 {
@@ -1408,6 +1549,9 @@ static int kj_hdr_write(struct block_device *b, struct kshim_jnl *j, u32 state, 
 	u64 dev;
 	if (j->readonly)
 		return -EROFS;
+	/* No header while our clean restart pages may be there (the invariant above). */
+	if (kj_rstr_clear(b, j))
+		return -EIO;
 	if (j->errors && state == KJ_ST_ACTIVE)
 		state = KJ_ST_ERRORS;
 	memset(j->hdrpage, 0, KJ_PAGE);
@@ -1462,6 +1606,9 @@ static int kj_hdr_write(struct block_device *b, struct kshim_jnl *j, u32 state, 
 static int kj_mark_write(struct block_device *b, struct kshim_jnl *j, int set, int fua)
 {
 	u64 dev;
+	/* No mark while our clean restart pages may be there (the invariant above kj_rstr_dev). */
+	if (set && kj_rstr_clear(b, j))
+		return -EIO;
 	kj_mark_fill(j->hdrpage, j->serial, set);
 	if (kj_page_dev(j->ext, j->next, KJ_MARK_PAGE, &dev))
 		return -EIO;
@@ -1510,10 +1657,15 @@ int kshim_jnl_retire(struct block_device *b)
 	    kj_mark_write(b, j, 0, 0) || kj_dev_flush(b))
 		return -EIO;
 	j->retired = 1;
+	/*
+	 * Only now, with the retired header and the cleared mark durable, the clean restart pages: another system then finds a clean
+	 * log it can mount read-only (and write without marking the volume dirty).  Their failure does not undo the retire.
+	 */
+	kj_rstr_write(b, j);
 	return 0;
 }
 
-int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int next, u64 lf_pages,
+int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int next, u64 lf_pages, u64 lf_size,
 		u64 serial, u64 seq, u64 vol_rec_off)
 {
 	struct kshim_jnl *j;
@@ -1544,6 +1696,13 @@ int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int nex
 	j->serial = serial;
 	j->seq = seq;
 	j->vol_rec_off = vol_rec_off;
+	/*
+	 * Clean restart pages: the activation's retire writes them (the volume is clean at activation).  What pages 0 and 1 hold
+	 * before is not known here (the core emptied the log, but this does not rely on it): the first header clears them anyway.
+	 */
+	j->lf_size = lf_size;
+	j->rstr_ok = 1;
+	j->rstr_on = 1;
 	j->nbm = j->npbm = -1;	/* bitmap locations not known until the core gives them */
 	j->mrec_gen = 1;
 	j->mresv_rel = S64_MAX;

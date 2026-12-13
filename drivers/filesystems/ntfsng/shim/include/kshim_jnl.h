@@ -182,8 +182,14 @@ u64 kj_slot_page(u64 slot);
 int kj_rec_usn(const u8 *rec, size_t avail, u16 *usn);
 int kj_page_dev(const struct kj_ext *ext, int next, u64 page, u64 *dev);
 
-int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int next, u64 lf_pages,
+/* @lf_size: the $LogFile data size (the clean restart pages name it; 0: none are written). */
+int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int next, u64 lf_pages, u64 lf_size,
 		u64 serial, u64 seq, u64 vol_rec_off);
+/*
+ * One clean NTFS restart page as this driver writes it at a clean close ($LogFile pages 0 and 1 are the same), on-medium form;
+ * ngj_recover compares a page with it (see the invariant at kj_rstr_dev in kshim_jnl.c).
+ */
+void kj_rstr_fill(u8 *page, u64 serial, u64 lf_size);
 int kshim_jnl_retire(struct block_device *b);
 void kshim_jnl_set_keep(struct block_device *b, int keep);
 int kshim_jnl_retire_pending(struct block_device *b);

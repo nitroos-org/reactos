@@ -756,6 +756,12 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 				rc->root = v->sb->s_root;
 				rc->purpose = FS_CONTEXT_FOR_RECONFIGURE;
 				rc->sb_flags = 0;
+				/*
+				 * Our clean restart pages (ngj_recover: nothing to replay) are an empty log to us, as 0xff pages are: the
+				 * core need not write 0xff over all of $LogFile.  The journal's first header makes them 0xff (kj_rstr_clear).
+				 */
+				if (v->jv && v->jv->rstr_ours)
+					NVolSetLogFileEmpty(vol);
 				b->kshim_remounting = 1;
 				err = fc->ops->reconfigure(rc);
 				b->kshim_remounting = 0;
@@ -775,7 +781,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		if (vol->logfile_ino)
 			truncate_inode_pages(vol->logfile_ino->i_mapping, 0);
 		if (!jerr)
-			jerr = kshim_jnl_activate(b, v->jv->ext, v->jv->next, v->jv->lf_pages, v->jv->serial, jseq + 1,
+			jerr = kshim_jnl_activate(b, v->jv->ext, v->jv->next, v->jv->lf_pages, v->jv->lf_size, v->jv->serial, jseq + 1,
 						  v->jv->mft_lcn * v->jv->cluster + 3 * v->jv->recsz);
 		if (jerr == -EROFS) {
 			/* Only a read-only replay view is there (kshim_jnl_activate): writes would be captured and never committed. */
