@@ -782,6 +782,50 @@ out:
 }
 
 /*
+ * A volume without a journal of ours because its $LogFile cannot hold one (mkntfs makes it so with 512-byte clusters): records
+ * 1-3 of $MFT ($MFTMirr, $LogFile, $Volume) and their $MFTMirr copies are two in-place writes each, so a power cut between them
+ * leaves a pair unequal, and the core's $MFTMirr check then keeps the volume read-only on every mount.  Windows writes $MFT over
+ * an unequal mirror when it mounts such a volume.  Here the primary is the copy the core reads and the consistency check sees:
+ * when it is an intact record in use (update sequence checks out), it is written over its mirror copy (and flushed) with @write,
+ * otherwise shown in the mirror's place through the read-only overlay of jv->bdev; the caller's check pass then checks the
+ * volume as the primary has it, and only a volume that passes reaches the write pass.  A torn or unused primary is left to the
+ * core (read-only, as before), also when its mirror copy is intact.
+ * One writer per mirror sector at mount: record 0 is ngj_mft_pair's (on every volume without a journal of ours), records 1-3 of
+ * a volume whose $LogFile cannot hold our journal are this function's; on a volume whose $LogFile can, record 3 is
+ * ngj_foreign_pair's and this function is not called.  Returns the number of records made (or shown) equal, or -errno.
+ */
+int ngj_foreign_mirror(struct ngj_vol *jv, int write)
+{
+	u32 rs = jv->recsz;
+	u8 *rp = kmalloc(rs, GFP_KERNEL), *rm = kmalloc(rs, GFP_KERNEL), *a = kmalloc(rs, GFP_KERNEL);
+	int err = rp && rm && a ? 0 : -ENOMEM, n = 0;
+	for (u32 no = 1; !err && no <= 3; no++) {
+		u64 po = jv->mft_lcn * jv->cluster + (u64)no * rs, mo = jv->mirr_lcn * jv->cluster + (u64)no * rs;
+		if (dread(jv, po, rp, rs) || dread(jv, mo, rm, rs)) {
+			err = -EIO;
+			break;
+		}
+		if (!memcmp(rp, rm, rs))
+			continue;
+		memcpy(a, rp, rs);
+		if (unfix(a, rs) || !(g16(a + 0x16) & 1))
+			continue;	/* a torn or unused primary: left to the core */
+		if (write)
+			err = dwrite(jv, mo, rp, rs) ? -EIO : 0;
+		else
+			err = show_bytes(jv, mo, rp, rs);
+		if (!err)
+			n++;
+	}
+	if (!err && n && write && ngos_dev_flush(jv->osdev))
+		err = -EIO;
+	kfree(rp);
+	kfree(rm);
+	kfree(a);
+	return err ? err : n;
+}
+
+/*
  * Returns NGJ_NONE (no journal of ours: the caller's usual dirty-volume policy applies), NGJ_UNREAD
  * (the log or $Volume could not be read, or no memory: whether a journal is pending is unknown),
  * NGJ_CLEAN (consistent after an optional replay; dirty flag cleared when @write) or

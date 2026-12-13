@@ -88,6 +88,8 @@ struct ngc_vol {
 	int checked;                    /* the mount-time consistency check ran to its verdict */
 	int mft_pair;                   /* the check pass shows $MFT record 0 in its mirror's place (ngj_mft_pair): the write pass
 					   writes it there only after that check ran and passed */
+	int mirr_shown;                 /* the check pass shows $MFT records 1-3 in their mirror copies' place (ngj_foreign_mirror): the
+					   same rule as mft_pair */
 	int unmarked;                   /* it found records or clusters in use that their bitmap marks free (no damage else):
 					   the write pass sets those bits (ngc_mark_unmarked) */
 	int stale;                      /* its only damage is stale names (ngfsck.h): the write pass removes them and frees
@@ -534,6 +536,24 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	} else {
 		if (want_rw)
 			printk(KERN_WARNING "journal: $LogFile not usable for the journal; metadata goes in place\n");
+		/*
+		 * Metadata goes in place on such a volume, so a power cut can leave $MFT records 1-3 and their $MFTMirr copies unequal
+		 * (each is two writes), and the core's $MFTMirr check would keep the volume read-only for good.  The check pass shows
+		 * the primary in the mirror's place, the write pass (reached only when the check ran and passed) writes it.  Record 0
+		 * is ngj_mft_pair's below: each mirror sector has one writer at mount.
+		 */
+		if (want_rw && v->jv && v->jv->geom_ok && (!jerr0 || jerr0 == -EINVAL)) {
+			int e;
+			v->jv->bdev = b;
+			e = ngj_foreign_mirror(v->jv, pass == NGC_PASS_WRITE);
+			if (e > 0) {
+				v->mirr_shown = pass == NGC_PASS_CHECK;
+				printk(KERN_WARNING "%d of $MFT records 1-3 differ from $MFTMirr: %s\n", e,
+				       pass == NGC_PASS_WRITE ? "mirror rewritten from $MFT" : "$MFT is used in both places for the check");
+			} else if (e < 0) {
+				printk(KERN_ERR "$MFT records 1-3 and $MFTMirr could not be compared (%d)\n", e);
+			}
+		}
 		kfree(v->jv);
 		v->jv = NULL;
 	}
@@ -704,6 +724,8 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		}
 		if (!*why_ro && v->mft_pair && !v->checked)
 			*why_ro = "$MFT record 0 differs from its mirror copy and the mount-time check could not run";
+		if (!*why_ro && v->mirr_shown && !v->checked)
+			*why_ro = "$MFT records 1-3 differ from their mirror copies and the mount-time check could not run";
 		/*
 		 * The journal demands a repair, or cannot say whether one is needed, or the volume reaches past its
 		 * device: read-only for good, as a volume the check found damaged, so a system volume still boots
