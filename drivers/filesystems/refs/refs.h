@@ -13,6 +13,7 @@ typedef struct
     struct refs_volume *Core;
     struct refs_ns *Namespace;
     PDEVICE_OBJECT Device;
+    PDEVICE_OBJECT Real;    /* the VPB's real device, referenced for the life of the volume (Mount, Destroy) */
     PVPB Vpb, Spare;
     PIO_WORKITEM Reaper;
     LIST_ENTRY Retired;     /* on the retired list: unpinned, the VPB still referenced by an open in flight (Reap) */
@@ -67,6 +68,8 @@ NTSTATUS RefsCreate(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack);
 VOID RefsCleanup(REFS_VOLUME *Volume, PIRP Irp, PFILE_OBJECT Object);
 VOID RefsClose(REFS_VOLUME *Volume, PFILE_OBJECT Object);
 VOID RefsUnpin(REFS_VOLUME *Volume);
+VOID RefsPurgeFiles(REFS_VOLUME *Volume);
+VOID RefsPurgeFile(REFS_FILE *File);
 NTSTATUS RefsRead(REFS_FILE *File, PIRP Irp, PIO_STACK_LOCATION Stack);
 NTSTATUS RefsDirectory(REFS_FILE *File, PIRP Irp, PIO_STACK_LOCATION Stack);
 NTSTATUS RefsQuery(REFS_FILE *File, PIRP Irp, PIO_STACK_LOCATION Stack);

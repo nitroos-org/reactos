@@ -12,7 +12,7 @@ static PDEVICE_OBJECT ControlDevice;
  */
 static VOID Destroy(REFS_VOLUME *Volume)
 {
-    PDEVICE_OBJECT Target = Volume->Disk.Target;
+    PDEVICE_OBJECT Target = Volume->Disk.Target, Real = Volume->Real;
     refs_ns_close(Volume->Namespace);
     refs_volume_close(Volume->Core);
     if (Volume->NotifySync)
@@ -25,6 +25,9 @@ static VOID Destroy(REFS_VOLUME *Volume)
     IoDeleteDevice(Volume->Device);
     if (Target)
         ObDereferenceObject(Target);
+    /* Last: the real device may go with this reference, and with it the spare VPB Dismount gave it (IopDeleteDevice). */
+    if (Real)
+        ObDereferenceObject(Real);
 }
 
 /*
@@ -138,6 +141,12 @@ static NTSTATUS Mount(PIO_STACK_LOCATION Stack)
         goto Fail;
     /* Held for the life of the volume: every disk request and the PnP pass-down use it; Destroy releases it once. */
     ObReferenceObject(Target);
+    /*
+     * The real device too: Dismount and Release read and write its VPB pointer, and a removed disk can be deleted before the
+     * volume hears of the removal.  Its delete routine then runs at Destroy, after the spare VPB is in place, and frees it.
+     */
+    Volume->Real = Vpb->RealDevice;
+    ObReferenceObject(Volume->Real);
     Error = refs_volume_open(&Volume->Disk.Device, NULL, &Volume->Core);
     if (!Error)
         Error = refs_ns_open(Volume->Core, &Volume->Namespace);
@@ -217,6 +226,7 @@ static NTSTATUS FsControl(REFS_VOLUME *Volume, REFS_FILE *File, PIRP Irp, PIO_ST
         ExAcquireResourceExclusiveLite(&Volume->Gate, TRUE);
         Dismount(Volume);
         ExReleaseResourceLite(&Volume->Gate);
+        RefsPurgeFiles(Volume);
         return STATUS_WRONG_VOLUME;
     }
     if (!File || Stack->MinorFunction != IRP_MN_USER_FS_REQUEST)
@@ -264,6 +274,8 @@ static NTSTATUS FsControl(REFS_VOLUME *Volume, REFS_FILE *File, PIRP Irp, PIO_ST
             Status = STATUS_MEDIA_WRITE_PROTECTED;
     }
     ExReleaseResourceLite(&Volume->Gate);
+    if (Code == FSCTL_DISMOUNT_VOLUME && NT_SUCCESS(Status))
+        RefsPurgeFiles(Volume);
     return Status;
 }
 
@@ -283,6 +295,8 @@ static NTSTATUS Pnp(REFS_VOLUME *Volume, UCHAR Minor)
     else if (Minor == IRP_MN_REMOVE_DEVICE || Minor == IRP_MN_SURPRISE_REMOVAL)
         Dismount(Volume);
     ExReleaseResourceLite(&Volume->Gate);
+    if (Volume->Gone)
+        RefsPurgeFiles(Volume);
     return Status;
 }
 

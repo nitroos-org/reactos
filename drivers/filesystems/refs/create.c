@@ -275,6 +275,48 @@ NTSTATUS RefsCreate(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack)
     return Status;
 }
 
+/*
+ * The cache and the data section of a file of a dismounted volume, so that they let go of the file object they hold and the
+ * volume can be torn down (Reap): called without the volume gate, from a request that pins the volume.  A section still mapped
+ * stays (MmForceSectionClosed refuses it) until its last view goes and the next cleanup or dismount purges it.
+ */
+VOID RefsPurgeFile(REFS_FILE *File)
+{
+    CcPurgeCacheSection(&File->Sections, NULL, 0, FALSE);
+    MmForceSectionClosed(&File->Sections, TRUE);
+}
+
+VOID RefsPurgeFiles(REFS_VOLUME *Volume)
+{
+    REFS_FILE **List = NULL;
+    PLIST_ENTRY Link;
+    ULONG Count = 0, Index;
+
+    ExAcquireResourceExclusiveLite(&Volume->Gate, TRUE);
+    for (Link = Volume->Files.Flink; Link != &Volume->Files; Link = Link->Flink)
+        Count++;
+    if (Count)
+        List = ExAllocatePoolWithTag(NonPagedPool, Count * sizeof(*List), REFS_TAG);
+    Count = 0;
+    if (List)
+        for (Link = Volume->Files.Flink; Link != &Volume->Files; Link = Link->Flink)
+        {
+            List[Count] = CONTAINING_RECORD(Link, REFS_FILE, Link);
+            List[Count++]->References++;    /* kept while the purge may close file objects (RefsClose) */
+        }
+    ExReleaseResourceLite(&Volume->Gate);
+    for (Index = 0; Index < Count; Index++)
+        if (!List[Index]->Raw && !List[Index]->Entry.is_dir)
+            RefsPurgeFile(List[Index]);
+    ExAcquireResourceExclusiveLite(&Volume->Gate, TRUE);
+    for (Index = 0; Index < Count; Index++)
+        if (!--List[Index]->References)
+            FreeFile(List[Index]);
+    ExReleaseResourceLite(&Volume->Gate);
+    if (List)
+        ExFreePoolWithTag(List, REFS_TAG);
+}
+
 VOID RefsCleanup(REFS_VOLUME *Volume, PIRP Irp, PFILE_OBJECT Object)
 {
     REFS_FILE *File = Object->FsContext;
@@ -295,6 +337,9 @@ VOID RefsCleanup(REFS_VOLUME *Volume, PIRP Irp, PFILE_OBJECT Object)
         FsRtlFastUnlockAll(&File->Locks, Object, IoGetRequestorProcess(Irp), NULL);
     if (Object->PrivateCacheMap)
         CcUninitializeCacheMap(Object, NULL, NULL);
+    /* the volume is gone (dismounted, removed): its cache and section go with the handle (RefsPurgeFile) */
+    if (Volume->Gone && !File->Raw && !File->Entry.is_dir)
+        RefsPurgeFile(File);
     Object->Flags |= FO_CLEANUP_COMPLETE;
 }
 
