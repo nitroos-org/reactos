@@ -89,6 +89,42 @@ START_TEST(ScmContextHandleKinds)
         }
     }
 
+    /* The handle of a notification is a number, not an address: every place that takes a handle for a service, a manager
+       or a lock refuses it by its type before it reads anything, whatever the number is. The four of them, by name, and
+       the service control manager still answers afterwards */
+    if (Handles[3])
+    {
+        static const char *HelperPaths[] =
+        {
+            "RCloseServiceHandle",        /* manager handle and service handle */
+            "RLockServiceDatabase",       /* manager handle */
+            "RQueryServiceStatus",        /* service handle */
+            "RNotifyServiceStatusChange", /* service or manager handle of the registration */
+            "RUnlockServiceDatabase",     /* lock handle */
+        };
+        UINT n;
+
+        for (n = 0; n < RTL_NUMBER_OF(HelperPaths); n++)
+        {
+            for (Case = 0; Case < ScmKindCaseCount(); Case++)
+                if (!strcmp(ScmKindCaseName(Case), HelperPaths[n]))
+                    break;
+            ok(Case < ScmKindCaseCount(), "no case for %s\n", HelperPaths[n]);
+            if (Case == ScmKindCaseCount())
+                continue;
+            Copy = Handles[3];
+            Err = ScmKindCall(Case, &Copy);
+            ok(Err == ScmKindCaseExpected(Case), "%s with a notification handle returned %lu, expected %lu\n",
+               HelperPaths[n], Err, ScmKindCaseExpected(Case));
+            ok(Copy == Handles[3], "%s forgot the notification handle that was passed to it\n", HelperPaths[n]);
+        }
+
+        hOpen = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+        ok(hOpen != NULL, "the service control manager does not answer after the notification handle (%lu)\n", GetLastError());
+        if (hOpen)
+            CloseServiceHandle(hOpen);
+    }
+
     /* nothing was freed, changed or deleted: all four handles work, the service is there and was not started */
     if (Handles[0])
     {
