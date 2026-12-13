@@ -117,6 +117,7 @@ list(APPEND SOURCE
     ipv6udp.c
     v4afterv6.c
     udpoptions.c
+    unicastif.c
     connectcycle.c
     ephport.c
     ephportremote.c

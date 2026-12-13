@@ -490,6 +490,31 @@ PIP_INTERFACE IPReferenceDefaultInterface(VOID)
    return IF;
 }
 
+/* The interface with this index (IP_INTERFACE.Index, the one GetIfTable reports), referenced for the caller
+   (IPDereferenceInterface), or NULL when there is none (IP_UNICAST_IF of an IPv4 socket) */
+PIP_INTERFACE IPReferenceInterfaceByIndex(ULONG Index)
+{
+   KIRQL OldIrql;
+   PIP_INTERFACE Found = NULL;
+   IF_LIST_ITER(CurrentIF);
+
+   if (!Index)
+       return NULL;
+
+   TcpipAcquireSpinLock(&InterfaceListLock, &OldIrql);
+   ForEachInterface(CurrentIF) {
+       if (CurrentIF->Index == Index)
+       {
+           IPReferenceInterface(CurrentIF);
+           Found = CurrentIF;
+           break;
+       }
+   } EndFor(CurrentIF);
+   TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
+
+   return Found;
+}
+
 BOOLEAN
 HasLoopbackPrefix(
     PIP_ADDRESS Address,

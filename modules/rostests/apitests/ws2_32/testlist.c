@@ -120,6 +120,7 @@ extern void func_ipv6tcp(void);
 extern void func_ipv6udp(void);
 extern void func_v4afterv6(void);
 extern void func_udpoptions(void);
+extern void func_unicastif(void);
 extern void func_connectcycle(void);
 extern void func_ephport(void);
 extern void func_ephportremote(void);
@@ -258,6 +259,7 @@ const struct test winetest_testlist[] =
     { "ipv6udp", func_ipv6udp },
     { "v4afterv6", func_v4afterv6 },
     { "udpoptions", func_udpoptions },
+    { "unicastif", func_unicastif },
     { "connectcycle", func_connectcycle },
     { "ephport", func_ephport },
     { "ephportremote", func_ephportremote },
