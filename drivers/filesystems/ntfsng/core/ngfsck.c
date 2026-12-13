@@ -147,6 +147,18 @@ struct ngf {
 	u64 *ubd;		/* directories whose non-resident index bitmap is initialized short of its size (see uninit_bits) */
 	unsigned int nubd, maxubd;
 	bool ubd_lost;
+	/*
+	 * Unlinked index blocks (see unlinked_iblocks), per directory while its blocks are walked (ngf_dir), one bit per block
+	 * number below NGF_ULB_BITS: lrefb, a node entry of the root or of a block in use points at it; lokb, a block in use
+	 * with INDX magic and good fixups; ldupb, every entry of the block is a copy of a name a lookup finds elsewhere (only
+	 * then may the repair clear its bit).  lhi: one past the highest block number touched (what is cleared afterwards).
+	 */
+	u8 *lrefb, *lokb, *ldupb;
+	u64 lhi;
+	u32 lvbits, libs;	/* the directory's subnode VCN shift and index block size, for the node entries */
+	u64 (*ulb)[2];		/* with NGC_FSCK_DROP_STALE: unlinked index blocks the repair clears (directory, block number) */
+	unsigned int nulb, maxulb;
+	bool ulb_lost;
 	u64 fdir[16];		/* directories where a repair of this run failed: not written again in this run (ngf_dir_fail) */
 	unsigned int nfdir;
 	bool fdir_all;		/* more of them than fdir holds: no directory is written again in this run */
@@ -398,6 +410,49 @@ static void ngf_past_bits(struct ngf *f, u64 dir, const u8 *bits, u32 blen, u64 
 		f->pbd[f->npbd++] = dir;
 	else
 		f->pbd_lost = true;
+}
+
+/* Block numbers the unlinked-block bits cover (8 KiB per bitmap): a directory index of more blocks is not judged past it. */
+#define NGF_ULB_BITS (65536u)
+static inline void sbit(u8 *m, u64 i);
+static s64 ngf_ie_vcn(const struct index_entry *ie, u32 len);
+
+/* A node entry @ie (@len bytes) of the root or of a block in use points at a block: noted (see lrefb). */
+static void ngf_ulb_ref(struct ngf *f, const struct index_entry *ie, u32 len)
+{
+	s64 vcn = ngf_ie_vcn(ie, len);
+	u64 bn;
+	if (!f->lrefb || vcn < 0 || !f->libs)
+		return;
+	bn = ngf_vcn_bn(vcn, f->lvbits, f->libs);
+	if (bn < NGF_ULB_BITS) {
+		sbit(f->lrefb, bn);
+		if (bn + 1 > f->lhi)
+			f->lhi = bn + 1;
+	}
+}
+
+/*
+ * Directory @dir's index block @bn is in use (its bit set), an index block (INDX magic, good fixups) and no node entry of the
+ * root or of a block in use points at it: an unlinked index block (see unlinked_iblocks).  Reported; recorded for the repair
+ * only when @clear: every entry it holds was judged, by a walk that finished, an entry a lookup does not reach (unreach_entries)
+ * or a duplicate.  Such an entry is not a name of its record: a record that only this block named is an orphan, which the
+ * repair enters again before any removal.  An entry not so judged (a stale name, a key not judged) keeps the block.
+ */
+static void ngf_unlinked_iblock(struct ngf *f, u64 dir, u64 bn, bool clear)
+{
+	f->r->unlinked_iblocks++;
+	if (f->r->unlinked_iblocks <= NGF_MAX_REPORT)
+		printk(KERN_WARNING "CHECK (unlinked): directory %llu: index block %llu marked in use, no node points at it%s\n",
+		       dir, (unsigned long long)bn, clear ? "" : " (holds names found nowhere else, or not judged: left)");
+	if (!(f->fix & NGC_FSCK_DROP_STALE) || !clear)
+		return;
+	if (ngf_grow((void **)&f->ulb, &f->maxulb, f->nulb, sizeof(*f->ulb), NGF_MAX_STALE)) {
+		f->ulb[f->nulb][0] = dir;
+		f->ulb[f->nulb++][1] = bn;
+	} else {
+		f->ulb_lost = true;
+	}
 }
 
 /*
@@ -1064,15 +1119,29 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 		struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
 		u64 t;
 		u16 s;
+		u32 dup0 = ~0u;
 		if (!ie) {
 			ngf_struct(f, dir, "directory %llu: index entry at %u lies outside its block (or its key outside the entry)", dir,
 				   ofs);
 			return;
 		}
+		if (ie->flags & INDEX_ENTRY_NODE)
+			ngf_ulb_ref(f, ie, len);
 		if (ie->flags & INDEX_ENTRY_END)
 			return;
-		if (f->trim_cur && f->cur_node == f->trim_bn && ofs >= f->trim_ofs)
-			return;		/* the moved entries of a node split cut short: the trim removes them */
+		if (f->trim_cur && f->cur_node == f->trim_bn && ofs >= f->trim_ofs) {
+			/* the moved entries of a node split cut short: the trim removes them (their subnodes still count as linked) */
+			for (ofs += len; (ie = ngf_ie_at(ih, ofs, end, &len)); ofs += len) {
+				if (ie->flags & INDEX_ENTRY_NODE)
+					ngf_ulb_ref(f, ie, len);
+				if (ie->flags & INDEX_ENTRY_END)
+					break;
+			}
+			return;
+		}
+		/* An entry of a block that is not judged a copy below: that block's bit is never cleared as unlinked. */
+		if (f->cur_node >= 0 && (u64)f->cur_node < NGF_ULB_BITS && f->ldupb)
+			dup0 = f->r->unreach_entries + f->r->dup_entries;
 		t = MREF_LE(ie->data.dir.indexed_file);
 		s = MSEQNO_LE(ie->data.dir.indexed_file);
 		f->r->ientries++;
@@ -1146,6 +1215,8 @@ static void ngf_entries(struct ngf *f, u64 dir, struct index_header *ih, u32 roo
 				}
 			}
 		}
+		if (dup0 != ~0u && f->r->unreach_entries + f->r->dup_entries == dup0)
+			f->ldupb[(u64)f->cur_node >> 3] &= (u8)~(1u << ((u64)f->cur_node & 7));
 		ofs += len;
 	}
 }
@@ -2142,6 +2213,15 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 	struct attr_record *alloc = NULL, *bmp = NULL, *a;
 	u8 *bits = NULL;
 	bool alist = false, bad;
+	/* The unlinked-block bits start empty for each directory (an earlier one may have returned before clearing them). */
+	if (f->lokb && f->lhi) {
+		size_t nb = (size_t)((f->lhi + 7) / 8);
+		memset(f->lrefb, 0, nb);
+		memset(f->lokb, 0, nb);
+		memset(f->ldupb, 0, nb);
+	}
+	f->lhi = 0;
+	f->libs = 0;
 	/* Pass 1 validated this record (f->ok); walked again through the accessors all the same. */
 	if (!ngf_rec_hdr(m, vol->mft_record_size, &used, &ofs))
 		return;
@@ -2158,6 +2238,8 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 				return;
 			}
 			ibs = le32_to_cpu(ir->index_block_size);
+			f->libs = ibs;
+			f->lvbits = vol->cluster_size <= ibs ? vol->cluster_size_bits : vol->sector_size_bits;
 			f->cur_node = -1;
 			ngf_entries(f, dir, &ir->index, vlen - offsetof(struct index_root, index));
 		} else if (a->name_length == 4 && a->type == AT_INDEX_ALLOCATION && a->non_resident &&
@@ -2277,12 +2359,38 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 				continue;
 			}
 			f->cur_node = (s64)bn;
+			if (f->lokb && bn < NGF_ULB_BITS) {
+				sbit(f->lokb, bn);
+				sbit(f->ldupb, bn);	/* cleared by the first entry of the block that is not a copy */
+				if (bn + 1 > f->lhi)
+					f->lhi = bn + 1;
+			}
 			ngf_entries(f, dir, &ib->index, ibs - offsetof(struct index_block, index));
+		}
+		/*
+		 * Every block in use was read (no read error ended the loop above): a valid block in use that no node entry of the
+		 * root or of a block in use points at is unlinked.  A lookup never reads it; another system that enumerates the
+		 * blocks by the bitmap, or checks them, finds a block outside the tree (Windows' chkdsk: an error in the index).
+		 */
+		if (f->lokb && limit >= ibs && pos > limit - ibs) {
+			bool walked = f->ow_on || f->dv;
+			u64 n = min_t(u64, size / ibs, NGF_ULB_BITS);
+			for (u64 bn = 0; bn < n; bn++)
+				if (tbit(bits, bn) && tbit(f->lokb, bn) && !tbit(f->lrefb, bn))
+					ngf_unlinked_iblock(f, dir, bn, walked && tbit(f->ldupb, bn));
 		}
 		kvfree(rl);
 		if (bmp->non_resident)
 			kfree(bits);
 	}
+	if (f->lokb && f->lhi) {
+		size_t nb = (size_t)((f->lhi + 7) / 8);
+		memset(f->lrefb, 0, nb);
+		memset(f->lokb, 0, nb);
+		memset(f->ldupb, 0, nb);
+	}
+	f->lhi = 0;
+	f->libs = 0;
 }
 
 /*
@@ -3075,6 +3183,58 @@ static void ngf_clear_past_bits(struct ngf *f, u64 dir)
 	r->cleared_bits++;
 	printk(KERN_WARNING "CHECK (repair): directory %llu: its index bitmap cleared past the end of the allocation (%lld blocks)\n",
 	       dir, (long long)nblk);
+}
+
+/*
+ * Clears the bit of directory @dir's unlinked index block @bn (see unlinked_iblocks) in its index bitmap, through the core's
+ * attribute inode (as ngf_clear_past_bits).  No node points at the block, so no lookup reads it: the tree does not change.
+ * The block's clusters stay in the index allocation (its size and the bitmap's size do not change); a later split takes the
+ * block again as a free one.  Only the one bit changes (its byte is read and written back).
+ */
+static void ngf_clear_iblock(struct ngf *f, u64 dir, u64 bn)
+{
+	struct ngc_fsck_res *r = f->r;
+	struct inode *vi = ntfs_iget(f->vol->sb, dir), *bm, *ia;
+	struct ntfs_inode *ni;
+	s64 nblk = -1;
+	u8 byte;
+	int done = 0;
+	if (IS_ERR(vi)) {
+		ngf_rfail(f, "directory %llu: could not be opened to free its unlinked index block %llu (%ld)", dir,
+			  (unsigned long long)bn, PTR_ERR(vi));
+		return;
+	}
+	ni = NTFS_I(vi);
+	mutex_lock(&ni->mrec_lock);
+	ia = ntfs_index_iget(vi, I30, 4);
+	if (!IS_ERR_OR_NULL(ia)) {
+		if (ni->itype.index.block_size)
+			nblk = i_size_read(ia) / ni->itype.index.block_size;
+		iput(ia);
+	}
+	bm = ntfs_attr_iget(vi, AT_BITMAP, I30, 4);
+	if (!IS_ERR_OR_NULL(bm) && nblk >= 0 && (s64)bn < nblk && (s64)(bn >> 3) < i_size_read(bm) &&
+	    ntfs_inode_attr_pread(bm, bn >> 3, 1, &byte) == 1) {
+		if (!(byte & (1u << (bn & 7)))) {
+			done = 2;	/* clear already */
+		} else {
+			byte &= (u8)~(1u << (bn & 7));
+			done = ntfs_inode_attr_pwrite(bm, bn >> 3, 1, &byte, false) == 1;
+		}
+	}
+	if (!IS_ERR_OR_NULL(bm))
+		iput(bm);
+	mutex_unlock(&ni->mrec_lock);
+	iput(vi);
+	if (!done) {
+		ngf_rfail(f, "directory %llu: the bit of its unlinked index block %llu could not be cleared", dir, (unsigned long long)bn);
+		return;
+	}
+	if (done == 1) {
+		r->freed_iblocks++;
+		printk(KERN_WARNING "CHECK (repair): directory %llu: unlinked index block %llu freed in the index $BITMAP\n", dir,
+		       (unsigned long long)bn);
+	}
 }
 
 /*
@@ -5370,8 +5530,19 @@ static void ngf_drop_stale(struct ngf *f)
 		if (!f->dups[i].done)
 			ngf_drop_dup(f, &f->dups[i], NGF_DUP_NODES);
 	/* The directories where a copy could not be removed exactly: rebuilt from the records (the caller checks again). */
-	if (f->nrbd && !r->repair_errors)
+	if (f->nrbd && !r->repair_errors) {
 		ngf_rebuild(f);
+		return;
+	}
+	/*
+	 * Very last, the unlinked index blocks: each held only copies of names a lookup finds elsewhere (or a name its orphan
+	 * record just got back above, a removal that only ran because every addition worked), and those copies are gone now.
+	 * Its bit is cleared; nothing a lookup reads changes.  Not after a failure, and not from a list that ran out.
+	 */
+	if (!r->repair_errors && !f->ulb_lost && f->nulb == r->unlinked_iblocks)
+		for (i = 0; i < f->nulb && !r->repair_errors; i++)
+			if (!ngf_dir_failed(f, f->ulb[i][0]))
+				ngf_clear_iblock(f, f->ulb[i][0], f->ulb[i][1]);
 }
 
 /*
@@ -5751,6 +5922,16 @@ int ngc_fsck_ex(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck
 	f.eafl = kvmalloc((size_t)f.nrec, GFP_KERNEL);
 	if (f.eafl)
 		memset(f.eafl, 0, (size_t)f.nrec);
+	/* The unlinked index block check (3 x 8 KiB) is left out when there is no memory. */
+	f.lrefb = kvzalloc(NGF_ULB_BITS / 8, GFP_KERNEL);
+	f.lokb = kvzalloc(NGF_ULB_BITS / 8, GFP_KERNEL);
+	f.ldupb = kvzalloc(NGF_ULB_BITS / 8, GFP_KERNEL);
+	if (!f.lrefb || !f.lokb || !f.ldupb) {
+		kvfree(f.lrefb);
+		kvfree(f.lokb);
+		kvfree(f.ldupb);
+		f.lrefb = f.lokb = f.ldupb = NULL;
+	}
 	/*
 	 * The name check (per record 2 bits + 4 bytes of index, per name 16 bytes; at most NGF_MAX_NAMES names) is left out when
 	 * there is no memory.
@@ -6038,6 +6219,10 @@ out:
 	kvfree(f.cpast);
 	kvfree(f.pbd);
 	kvfree(f.ubd);
+	kvfree(f.ulb);
+	kvfree(f.lrefb);
+	kvfree(f.lokb);
+	kvfree(f.ldupb);
 	while (f.nnless)
 		kfree(f.nless[--f.nnless]);
 	kvfree(f.nless);
