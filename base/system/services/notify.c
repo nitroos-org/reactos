@@ -337,6 +337,15 @@ ScmNotifyCreateContext(PSERVICE pService, DWORD dwMask, PVOID *ppOwner, SC_NOTIF
         HeapFree(GetProcessHeap(), 0, Ctx);
         return ERROR_NOT_ENOUGH_MEMORY;
     }
+    /* The value of the handle is as wide as a pointer: 64 bits on amd64, where it does not run out; 32 bits on i386, where the
+       counter stops at its limit with an error and never wraps (a number would be handed out twice, and a stale handle could
+       close a newer registration) */
+    if (g_NotifyNextId > (ULONG_PTR)-4)
+    {
+        LeaveCriticalSection(&g_NotifyCs);
+        HeapFree(GetProcessHeap(), 0, Ctx);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
     if (Client == NULL)
         Client = NotifyClient(ulClientPid, TRUE);
     if (Client == NULL)
@@ -345,13 +354,8 @@ ScmNotifyCreateContext(PSERVICE pService, DWORD dwMask, PVOID *ppOwner, SC_NOTIF
         HeapFree(GetProcessHeap(), 0, Ctx);
         return ERROR_NOT_ENOUGH_MEMORY;
     }
-    /* the next number that is odd and not in use (the counter wraps after about two thousand million registrations) */
-    do
-    {
-        g_NotifyNextId += 2;
-        if (g_NotifyNextId < 3)
-            g_NotifyNextId = 3;
-    } while (NotifyFind(g_NotifyNextId) != NULL);
+    /* the next odd number: the counter only moves up, so a number is never handed out twice */
+    g_NotifyNextId = (g_NotifyNextId < 3) ? 3 : g_NotifyNextId + 2;
     Ctx->Id = g_NotifyNextId;
     Client->dwCount++;
     g_NotifyContextCount++;
