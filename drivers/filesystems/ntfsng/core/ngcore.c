@@ -4093,15 +4093,29 @@ void ngc_free(void *p)
 	kvfree(p);
 }
 
+/* Unnamed attribute @type of base inode @ni: 1 present, 0 not there, < 0 the lookup failed (no memory is not "not there"). */
+static int ngc_attr_present(struct ntfs_inode *ni, __le32 type)
+{
+	struct ntfs_attr_search_ctx *ctx = ntfs_attr_get_search_ctx(ni, NULL);
+	int err;
+
+	if (!ctx)
+		return -ENOMEM;
+	err = ntfs_attr_lookup(type, AT_UNNAMED, 0, CASE_SENSITIVE, 0, NULL, 0, ctx);
+	ntfs_attr_put_search_ctx(ctx);
+	return !err ? 1 : err == -ENOENT ? 0 : err;
+}
+
 /*
  * Stores a self-relative security descriptor as the file's own $SECURITY_DESCRIPTOR attribute
  * (the format the core gives new files); a $Secure security_id in $STANDARD_INFORMATION is
- * cleared so that every reader uses the new descriptor.
+ * cleared so that every reader uses the new descriptor.  A lookup of the old descriptor that
+ * fails fails the call: the new one is never added beside an old one.
  */
 static int ngc_set_security_impl(ngc_vol *v, ngc_node *n, const void *sd, unsigned int len)
 {
 	struct ntfs_inode *ni = NTFS_I((struct inode *)n);
-	int err;
+	int err, had;
 	if (sb_rdonly(v->sb))
 		return -EROFS;
 	if (len < 20 || len > 0x10000)
@@ -4115,7 +4129,10 @@ static int ngc_set_security_impl(ngc_vol *v, ngc_node *n, const void *sd, unsign
 		return err;
 	ngc_sdc_drop(v, ni->mft_no);
 	mutex_lock(&ni->mrec_lock);
-	if (ntfs_attr_exist(ni, AT_SECURITY_DESCRIPTOR, AT_UNNAMED, 0))
+	had = ngc_attr_present(ni, AT_SECURITY_DESCRIPTOR);
+	if (had < 0)
+		err = had;
+	else if (had)
 		err = ntfs_attr_remove(ni, AT_SECURITY_DESCRIPTOR, AT_UNNAMED, 0);
 	if (!err)
 		err = ntfs_attr_add(ni, AT_SECURITY_DESCRIPTOR, AT_UNNAMED, 0, (u8 *)sd, len);
@@ -5392,19 +5409,6 @@ static int ngc_index_errno(ngc_vol *v, int err)
 	    atomic64_read(&vol->free_clusters) - atomic64_read(&vol->dirty_clusters) >= NGC_INDEX_ROOM)
 		return -ENOMEM;
 	return -ENOSPC;
-}
-
-/* Unnamed attribute @type of base inode @ni: 1 present, 0 not there, < 0 the lookup failed (no memory is not "not there"). */
-static int ngc_attr_present(struct ntfs_inode *ni, __le32 type)
-{
-	struct ntfs_attr_search_ctx *ctx = ntfs_attr_get_search_ctx(ni, NULL);
-	int err;
-
-	if (!ctx)
-		return -ENOMEM;
-	err = ntfs_attr_lookup(type, AT_UNNAMED, 0, CASE_SENSITIVE, 0, NULL, 0, ctx);
-	ntfs_attr_put_search_ctx(ctx);
-	return !err ? 1 : err == -ENOENT ? 0 : err;
 }
 
 /*
