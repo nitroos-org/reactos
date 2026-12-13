@@ -131,6 +131,21 @@ struct ngc_fsck_res {
 	 */
 	unsigned int nameless, restored_names;
 	/*
+	 * Extended attributes whose pair is broken: a file with $EA_INFORMATION and no $EA, or $EA and no $EA_INFORMATION (an EA
+	 * removal that failed between its two attributes).  Windows' check reports it as damage and its repair deletes both
+	 * (measured).  Counted in @fatal.  @bad_eas: what is there is resident in the base record: NGC_FSCK_DROP_STALE removes
+	 * it, as Windows does (@fixed_eas), and writes the file's attribute list again if it has one.  @bad_eas_kept:
+	 * non-resident or in an extension record, not repaired.
+	 */
+	unsigned int bad_eas, fixed_eas, bad_eas_kept;
+	/*
+	 * Damage that no repair here covers (counted in @fatal), each reported as damage by Windows' check (measured): the
+	 * attribute records of a record out of type order or the same attribute twice (@attr_order), a base record in use that
+	 * holds no $STANDARD_INFORMATION (@no_stdinfo), a non-resident attribute whose data size is larger than its allocated
+	 * size (@size_past_alloc).
+	 */
+	unsigned int attr_order, no_stdinfo, size_past_alloc;
+	/*
 	 * Entries that name a record by one of its names but that a lookup does not reach (out of key order, or in a block no node
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
@@ -155,7 +170,7 @@ struct ngc_fsck_res {
 /* The only damage found is stale names and orphans: what NGC_FSCK_DROP_STALE repairs. */
 #define NGC_FSCK_NAMES_ONLY(r)	((r)->fatal && (r)->fatal == (r)->stale_entries + (r)->orphans + (r)->lost_iblocks + \
 							(r)->outside_subtrees + (r)->rebuild_fatal + (r)->bad_alists + \
-							(r)->orphan_exts + (r)->past_extents + (r)->nameless)
+							(r)->orphan_exts + (r)->past_extents + (r)->nameless + (r)->bad_eas)
 /* ... or no damage and duplicate names, node splits cut short or unmarked index blocks (not damage, repaired by the same run). */
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
 				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \
