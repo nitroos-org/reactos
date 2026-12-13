@@ -4944,8 +4944,6 @@ static void ngf_drop_stale(struct ngf *f)
 		return;
 	if (f->pbd_lost || f->npbd != r->past_bits)
 		return;
-	if (f->ubd_lost || f->nubd != r->uninit_bits)
-		return;
 	if (f->nless_lost || f->nnless != r->nameless)
 		return;
 	if (f->outn_lost || ((r->outside_subtrees || r->empty_leaves) && !f->noutn))
@@ -4968,9 +4966,13 @@ static void ngf_drop_stale(struct ngf *f)
 	/* Bits past the end of an index allocation: no block there, nothing an index write could take; cleared. */
 	for (i = 0; i < f->npbd; i++)
 		NGF_STEP(f->pbd[i], ngf_clear_past_bits(f, f->pbd[i]));
-	/* Index bitmaps initialized short of their size: zeros written up to it, no bit changes. */
-	for (i = 0; i < f->nubd; i++)
-		NGF_STEP(f->ubd[i], ngf_init_bits(f, f->ubd[i]));
+	/*
+	 * Index bitmaps initialized short of their size: zeros written up to it, no bit changes.  Only from a whole list: the step
+	 * changes no bit, so a list that ran out holds back this step alone, never the repairs around it.
+	 */
+	if (!f->ubd_lost && f->nubd == r->uninit_bits)
+		for (i = 0; i < f->nubd; i++)
+			NGF_STEP(f->ubd[i], ngf_init_bits(f, f->ubd[i]));
 	/*
 	 * Then the subtrees outside the allocation (a lookup that descends there fails) and the empty leaves are cut out of their
 	 * nodes, and the names that went with them are entered again once no node points outside (below, with the lookups' tree
