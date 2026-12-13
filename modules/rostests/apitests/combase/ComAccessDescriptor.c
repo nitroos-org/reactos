@@ -179,7 +179,7 @@ static void Server(const char *Variant)
     if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Object)) || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Out)))
         ExitProcess(0xe1);
     /* "late": the descriptor of "all", given only after the first marshal (the endpoint is the default one then);
-       "latenolabel": that of "nolabel" */
+       "latenolabel": that of "nolabel"; "latemedium": that of "aconly" (label Medium) */
     Late = !strncmp(Variant, "late", 4);
     if (Late)
     {
@@ -188,13 +188,14 @@ static void Server(const char *Variant)
             ExitProcess(hr);
     }
     /* "locked": a descriptor whose masks fail the call, which leaves the process refusing every other one */
-    Sd = VariantDescriptor(Late ? (!strcmp(Variant, "latenolabel") ? "nolabel" : "all") :
+    Sd = VariantDescriptor(Late ? (!strcmp(Variant, "latenolabel") ? "nolabel" :
+                                   !strcmp(Variant, "latemedium") ? "aconly" : "all") :
                            !strcmp(Variant, "locked") ? "deny1" : Variant, FORM_ABSOLUTE);
     if (Sd)
     {
         hr = CoInitializeSecurity(Sd, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IDENTIFY, NULL, EOAC_NONE,
                                   NULL);
-        /* after the first marshal the call is too late, and its descriptor still applies to the calls */
+        /* after the first marshal the call is too late, and the default stays (Windows 10 row Z09) */
         if (Late && hr == RPC_E_TOO_LATE)
             hr = S_OK;
         if (!strcmp(Variant, "locked"))
@@ -783,7 +784,10 @@ static void TestEndpointRows(const char *Exe, HANDLE TokenA, HANDLE TokenB, HAND
         { "all",         TRUE,  TRUE,  TRUE,  TRUE,  FALSE, 0,                   FALSE },
         { "achigh",      TRUE,  FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, TRUE },
         { "acio",        TRUE,  FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, TRUE },
-        { "latenolabel", TRUE,  FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, FALSE },
+        /* after the first marshal the default stays whatever the descriptor says (Z09: same token and Low admitted,
+           AppContainer refused); an Untrusted client is refused (as the reviewer measured) */
+        { "latenolabel", TRUE,  FALSE, FALSE, TRUE,  FALSE, ERROR_ACCESS_DENIED, FALSE },
+        { "latemedium",  TRUE,  FALSE, FALSE, TRUE,  FALSE, ERROR_ACCESS_DENIED, FALSE },
         { "locked",      FALSE, FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, FALSE },
         { "sysonly",     FALSE, FALSE, FALSE, FALSE, FALSE, ERROR_ACCESS_DENIED, FALSE },
     };
@@ -824,7 +828,7 @@ static void TestEndpointRows(const char *Exe, HANDLE TokenA, HANDLE TokenB, HAND
 
 START_TEST(ComAccessDescriptor)
 {
-    static const char *Order[] = { "none", "all", "noac", "nolabel", "denya", "onlyb", "aconly", "late" };
+    static const char *Order[] = { "none", "all", "noac", "nolabel", "denya", "onlyb", "aconly", "late", "latemedium" };
     HANDLE TokenA, TokenB, TokenLow, TokenUntrusted;
     char Exe[MAX_PATH], **Argv;
     int Argc, i;

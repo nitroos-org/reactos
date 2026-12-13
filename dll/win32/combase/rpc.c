@@ -2580,13 +2580,39 @@ static void rpc_lock_access(void)
  * nothing. A descriptor must be in the absolute form (the self-relative one is ERROR_BAD_DESCRIPTOR_FORMAT) and have an
  * owner or a group (E_INVALIDARG); then nothing is kept and a later call may still succeed. A descriptor whose masks
  * fail rpc_access_masks_valid is E_INVALIDARG and locks the process (rpc_lock_access). A descriptor that is not valid,
- * or that cannot be kept, is ignored as before. A descriptor given after the first marshal is RPC_E_TOO_LATE (measured)
- * but is kept all the same and applied to the calls (the endpoints exist already): that refuses more callers than
- * without it; whether Windows applies it is not measured.
+ * or that cannot be kept, is ignored as before. A descriptor given after the first marshal is RPC_E_TOO_LATE and is not
+ * applied (measured: the default stays): the process keeps the access permission of the default endpoint instead
+ * (rpc_default_access_descriptor), which also refuses an Untrusted caller.
  */
+/* The access permission that a process keeps when its call of CoInitializeSecurity came too late (a COM object was
+   marshaled already): the one of the default endpoint for the user of the process, SYSTEM and the administrators, and
+   the label of Low (an Untrusted caller is refused, an AppContainer caller has no entry). LocalFree the result. */
+static PSECURITY_DESCRIPTOR rpc_default_access_descriptor(void)
+{
+    union { TOKEN_USER user; BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } user;
+    PSECURITY_DESCRIPTOR result = NULL;
+    WCHAR sddl[160], *sid;
+    HANDLE token;
+    DWORD len;
+    BOOL ok;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return NULL;
+    ok = GetTokenInformation(token, TokenUser, &user, sizeof(user), &len);
+    CloseHandle(token);
+    if (!ok || !ConvertSidToStringSidW(user.user.User.Sid, &sid))
+        return NULL;
+    swprintf(sddl, ARRAY_SIZE(sddl), L"D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)S:(ML;;NX;;;LW)", sid);
+    LocalFree(sid);
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &result, NULL))
+        return NULL;
+    return result;
+}
+
 HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
 {
     SECURITY_DESCRIPTOR_CONTROL control;
+    PSECURITY_DESCRIPTOR default_sd = NULL;
     PSID owner = NULL, group = NULL;
     PSECURITY_DESCRIPTOR copy, nolabel = NULL;
     BOOL defaulted, present, label, unused, package_only, ac_grant;
@@ -2615,12 +2641,25 @@ HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
         return E_INVALIDARG;
     }
 
+    /* After the first marshal the call is too late and the process keeps the default (measured: with a descriptor of
+       Medium or of Low, clients are judged as by the default endpoint: the same token and a Low caller admitted,
+       AppContainer callers refused); an Untrusted caller stays refused */
+    if (com_remoting_started)
+    {
+        if (!(default_sd = rpc_default_access_descriptor()))
+            return RPC_E_TOO_LATE;
+        sd = default_sd;
+    }
     if (!(copy = rpc_copy_access_descriptor(sd, TRUE, &label)))
+    {
+        LocalFree(default_sd);
         return S_OK;
+    }
     rpc_access_facts(copy, &label_rid, &package_only, &ac_grant);
     /* A label of Medium does not keep an AppContainer caller out (measured); a caller of another kind below it is refused */
     if (label_rid == SECURITY_MANDATORY_MEDIUM_RID)
         nolabel = rpc_copy_access_descriptor(sd, FALSE, &unused);
+    LocalFree(default_sd);
     if (InterlockedCompareExchange(&com_access_gate, 1, 0))
     {
         free(copy);
