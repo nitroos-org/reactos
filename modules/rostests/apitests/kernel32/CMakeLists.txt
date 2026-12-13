@@ -69,6 +69,7 @@ list(APPEND SOURCE
     ConsoleCsrRequests.c
     ConsoleCtrlEventRace.c
     ConsoleCtrlHandler.c
+    ConsoleAltEnter.c
     ConsoleDisplayMode.c
     ConsoleKeyShortcuts.c
     ConsoleQuickEdit.c
