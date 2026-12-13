@@ -811,6 +811,26 @@ ConioWriteText(PFRONTEND FrontEnd,
             {
                 if (bWrap)
                 {
+                    /*
+                     * The last cell of the row stays blank, as padding: the row is wrapped, and the blank is not text
+                     * when the rows are joined again (a two-cell character moves whole to the next row).
+                     */
+                    Ptr = ConioCoordToPointer(Buff, Buff->ScreenBufferSize.X - 1, Buff->CursorPosition.Y);
+                    if (Ptr->Attributes & COMMON_LVB_TRAILING_BYTE)
+                    {
+                        /* The last cell is the second half of a two-cell character: both halves go */
+                        if (Buff->ScreenBufferSize.X >= 2)
+                        {
+                            PCHAR_INFO Lead = ConioCoordToPointer(Buff, Buff->ScreenBufferSize.X - 2, Buff->CursorPosition.Y);
+
+                            Lead->Char.UnicodeChar = L' ';
+                            Lead->Attributes &= ~COMMON_LVB_SBCSDBCS;
+                        }
+                    }
+                    Ptr->Char.UnicodeChar = L' ';
+                    Ptr->Attributes &= ~COMMON_LVB_SBCSDBCS;
+                    ConioRowFlagsUpdate(Buff, Buff->CursorPosition.Y, CONIO_ROW_WRAP | CONIO_ROW_PAD, 0);
+
                     /* Wrapping mode: Go to next line */
                     Buff->CursorPosition.X = 0;
                     CursorStartX = Buff->CursorPosition.X;
@@ -904,6 +924,10 @@ ConioWriteText(PFRONTEND FrontEnd,
             }
             Ptr->Attributes &= ~COMMON_LVB_SBCSDBCS;
         }
+
+        /* Text that reached the last column of the row goes on in the next one: the row is wrapped (measured) */
+        if (Buff->CursorPosition.X >= Buff->ScreenBufferSize.X - 1 && (Vt || (Buff->Mode & ENABLE_WRAP_AT_EOL_OUTPUT)))
+            ConioRowFlagsUpdate(Buff, Buff->CursorPosition.Y, CONIO_ROW_WRAP, CONIO_ROW_PAD);
 
         if (Vt && Buff->CursorPosition.X >= Buff->ScreenBufferSize.X - 1)
         {

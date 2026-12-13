@@ -275,6 +275,25 @@ UpdateSelection(PGUI_CONSOLE_DATA GuiData,
                 PCOORD SelectionAnchor OPTIONAL,
                 PCOORD coord);
 
+/*
+ * A change of the width of the screen buffer re-wraps its text, so the cells of a selection are not where they were:
+ * the selection is cleared (as on Windows 10, and not given back when the width comes back). A change of the height
+ * alone keeps it. The console must be locked.
+ */
+static VOID
+ClearSelectionOnWidthChange(PGUI_CONSOLE_DATA GuiData)
+{
+    PCONSOLE_SCREEN_BUFFER Buff = GuiData->ActiveBuffer;
+
+    if (!Buff || GetType(Buff) != TEXTMODE_BUFFER) return;
+    if (GuiData->SelectionBufferWidth != 0 && GuiData->SelectionBufferWidth != Buff->ScreenBufferSize.X &&
+        GuiData->Selection.dwFlags != CONSOLE_NO_SELECTION)
+    {
+        UpdateSelection(GuiData, NULL, NULL);
+    }
+    GuiData->SelectionBufferWidth = Buff->ScreenBufferSize.X;
+}
+
 /* The console must be locked */
 static VOID
 Mark(PGUI_CONSOLE_DATA GuiData, PCONSOLE_SCREEN_BUFFER ActiveBuffer)
@@ -439,6 +458,10 @@ ResizeConWnd(PGUI_CONSOLE_DATA GuiData, PCONWND_GEOMETRY Geo)
     SCROLLINFO sInfo;
 
     DWORD Width, Height;
+
+    /* The width in characters the console set the window to; a size message narrower than this is the user's (see OnSize) */
+    if (!GuiData->GuiInfo.FullScreen)
+        GuiData->WindowViewWidth = Geo->ViewSize.X;
 
     /* A full screen window has no frame and no caption */
     Width  = Geo->ViewSize.X * Geo->WidthUnit;
@@ -1112,6 +1135,7 @@ UpdateSelection(PGUI_CONSOLE_DATA GuiData,
             }
 
             GuiData->Selection.dwFlags |= CONSOLE_SELECTION_IN_PROGRESS;
+            if (GuiData->ActiveBuffer) GuiData->SelectionBufferWidth = GuiData->ActiveBuffer->ScreenBufferSize.X;
             ConioPause(Console, PAUSED_FROM_SELECTION);
         }
     }
@@ -1667,6 +1691,9 @@ GuiProcessWork(PGUI_CONSOLE_DATA GuiData, BOOLEAN BlinkTick)
     if (Work & GUI_WORK_RESIZE) GuiResizeFrame(GuiData);
 
     if (!ConDrvValidateConsoleUnsafe((PCONSOLE)Console, CONSOLE_RUNNING, TRUE)) goto Done;
+
+    /* The buffer may have got another width (SetConsoleScreenBufferSize): the selection does not survive it */
+    ClearSelectionOnWidthChange(GuiData);
 
     /* A hidden window keeps its title and leader information, but is not painted */
     Buff = GuiData->IsWindowVisible ? GuiData->ActiveBuffer : NULL;
@@ -2589,15 +2616,96 @@ OnGetMinMaxInfo(PGUI_CONSOLE_DATA GuiData, PMINMAXINFO minMaxInfo)
     LeaveCriticalSection(&Console->Lock);
 }
 
+/*
+ * The user let go of the window frame: a window that is narrower than the buffer it was dragged to narrows the
+ * buffer once, to the width the drag ended at, and the text is re-wrapped to it (ConioResizeBuffer). Only a narrow
+ * that was recorded for the buffer as it still is applies: a program that set a size, or switched the active buffer,
+ * since the window was resized has cancelled it.
+ */
+static VOID
+OnExitSizeMove(PGUI_CONSOLE_DATA GuiData)
+{
+    PCONSRV_CONSOLE Console = GuiData->Console;
+    PCONSOLE_SCREEN_BUFFER Buff;
+    SHORT Chars = GuiData->PendingNarrowChars;
+
+    GuiData->InSizeMove = FALSE;
+    GuiData->PendingNarrowChars = 0;
+    if (Chars <= 0) return;
+
+    if (!ConDrvValidateConsoleUnsafe((PCONSOLE)Console, CONSOLE_RUNNING, TRUE)) return;
+
+    Buff = GuiData->ActiveBuffer;
+    if (!GuiData->WindowSizeLock && !GuiData->GuiInfo.FullScreen && Buff && Buff == GuiData->PendingNarrowBuffer &&
+        GetType(Buff) == TEXTMODE_BUFFER &&
+        Buff->ScreenBufferSize.X == GuiData->PendingNarrowFrom && Chars < Buff->ScreenBufferSize.X)
+    {
+        COORD NewSize;
+        CONWND_GEOMETRY Geo;
+
+        GuiData->WindowSizeLock = TRUE;
+        NewSize.X = Chars;
+        NewSize.Y = Buff->ScreenBufferSize.Y;
+        /* The buffer is never narrower than the view: the view narrows first */
+        if (NewSize.X < Buff->ViewSize.X)
+            Buff->ViewSize.X = NewSize.X;
+        if (!NT_SUCCESS(ConioResizeBuffer((PCONSOLE)Console, (PTEXTMODE_SCREEN_BUFFER)Buff, NewSize)))
+            DPRINT1("Cannot change the screen buffer to %d columns\n", NewSize.X);
+        ClearSelectionOnWidthChange(GuiData);
+        if (Buff->ViewOrigin.X > Buff->ScreenBufferSize.X - Buff->ViewSize.X)
+            Buff->ViewOrigin.X = Buff->ScreenBufferSize.X - Buff->ViewSize.X;
+        GetConWndGeometry(GuiData, Buff, &Geo);
+        ResizeConWnd(GuiData, &Geo);
+        InvalidateRect(GuiData->hWindow, NULL, TRUE);
+        GuiData->WindowSizeLock = FALSE;
+    }
+
+    LeaveCriticalSection(&Console->Lock);
+}
+
+/* The width in characters a size message gives the window (what OnSize derives from it) */
+static DWORD
+WindowCharsOfSizeMessage(PGUI_CONSOLE_DATA GuiData, PCONSOLE_SCREEN_BUFFER Buff, LPARAM lParam)
+{
+    DWORD windx = LOWORD(lParam), charx;
+    UINT WidthUnit, HeightUnit;
+    COORD Largest = {0, 0};
+
+    GetScreenBufferSizeUnits(Buff, GuiData, &WidthUnit, &HeightUnit);
+    if (Buff->ViewSize.Y < Buff->ScreenBufferSize.Y) windx += GetSystemMetrics(SM_CXVSCROLL);
+    charx = windx / (int)WidthUnit;
+    if ((windx % WidthUnit) >= (WidthUnit / 2)) ++charx;
+    TermGetLargestConsoleWindowSize((PCONSOLE)GuiData->Console, &Largest);
+    if (Largest.X > 0 && charx > (DWORD)Largest.X) charx = Largest.X;
+    return charx;
+}
+
 static VOID
 OnSize(PGUI_CONSOLE_DATA GuiData, WPARAM wParam, LPARAM lParam)
 {
     PCONSRV_CONSOLE Console = GuiData->Console;
+    BOOL WindowNarrower = FALSE;
 
     /* Do nothing if the window is hidden */
     if (!GuiData->IsWindowVisible || IsIconic(GuiData->hWindow)) return;
 
     if (!ConDrvValidateConsoleUnsafe((PCONSOLE)Console, CONSOLE_RUNNING, TRUE)) return;
+
+    /*
+     * The window is narrower than it was at the previous size message: whoever made it so (the user, a program through
+     * SetWindowPos), not the console asking for a width the screen cannot give. A window that the console resized
+     * itself (the lock is held) and the full screen switch only set the width that the next message is compared with.
+     */
+    if ((wParam == SIZE_RESTORED || wParam == SIZE_MAXIMIZED) && GuiData->ActiveBuffer &&
+        GetType(GuiData->ActiveBuffer) == TEXTMODE_BUFFER)
+    {
+        DWORD Seen = WindowCharsOfSizeMessage(GuiData, GuiData->ActiveBuffer, lParam);
+
+        if (GuiData->LastWindowChars != 0 && Seen < (DWORD)GuiData->LastWindowChars &&
+            !GuiData->WindowSizeLock && !GuiData->GuiInfo.FullScreen)
+            WindowNarrower = TRUE;
+        GuiData->LastWindowChars = GuiData->GuiInfo.FullScreen ? 0 : (SHORT)min(Seen, (DWORD)0x7FFF);
+    }
 
     if (!GuiData->WindowSizeLock &&
         (wParam == SIZE_RESTORED || wParam == SIZE_MAXIMIZED || wParam == SIZE_MINIMIZED))
@@ -2649,19 +2757,60 @@ OnSize(PGUI_CONSOLE_DATA GuiData, WPARAM wParam, LPARAM lParam)
         }
 
         /*
-         * A window that got wider than the screen buffer widens the buffer to the window, as Windows does, and
-         * the program is told with one WINDOW_BUFFER_SIZE_EVENT (ConioResizeBuffer). A narrower window does not
-         * narrow the buffer: the text is kept (Windows re-wraps it, which is not done here). A change of the
-         * height alone changes nothing in the buffer.
+         * The screen buffer follows the width of the window, as Windows does, and the text is re-wrapped to it
+         * (ConioResizeBuffer): a wider window widens the buffer, a window that the user made narrower than
+         * the console had set it narrows it, even when the buffer was wider than the window already (measured on Windows 10: a
+         * 300 column buffer is cut to the window width). A size message that is not narrower than the width the console set
+         * the window to (the default 120 columns on a small screen, the transitional sizes while the console leaves full
+         * screen) leaves the buffer as it is. The program is told with one WINDOW_BUFFER_SIZE_EVENT. A change of the height alone changes
+         * nothing in the buffer. The width is bounded here: a size message is not trusted to be a width a SHORT can hold.
          */
-        if (!GuiData->GuiInfo.FullScreen && GetType(Buff) == TEXTMODE_BUFFER && charx > (DWORD)Buff->ScreenBufferSize.X)
+        if (!GuiData->GuiInfo.FullScreen && GetType(Buff) == TEXTMODE_BUFFER &&
+            charx > 0 && charx <= (DWORD)0x7FFF && charx > (DWORD)Buff->ScreenBufferSize.X)
         {
             COORD NewSize;
 
             NewSize.X = (SHORT)charx;
             NewSize.Y = Buff->ScreenBufferSize.Y;
             if (!NT_SUCCESS(ConioResizeBuffer((PCONSOLE)Console, (PTEXTMODE_SCREEN_BUFFER)Buff, NewSize)))
-                DPRINT1("Cannot widen the screen buffer to %d columns\n", NewSize.X);
+                DPRINT1("Cannot change the screen buffer to %d columns\n", NewSize.X);
+            ClearSelectionOnWidthChange(GuiData);
+        }
+
+        /*
+         * A window that is made narrower than the buffer narrows the buffer, as Windows does even when the buffer
+         * was wider than the window already (measured: a 300 column buffer in a window of 80 columns, the window made
+         * 20 columns narrower: 60 columns). Only a size message that made the window narrower than it was counts (the
+         * width the console asked for and the screen did not give is not a narrowing), and the window must have been shown
+         * (the sizes a window comes out with while it is created are not the user's). Inside the user's size loop the narrow is
+         * recorded and applied once, when the loop ends (OnExitSizeMove); a size message outside of it applies at once.
+         * A size the program sets through the API never narrows anything: it is not a size message.
+         */
+        if (!GuiData->GuiInfo.FullScreen && GuiData->NarrowReady && GetType(Buff) == TEXTMODE_BUFFER &&
+            charx > 0 && charx <= (DWORD)0x7FFF && charx < (DWORD)Buff->ScreenBufferSize.X && WindowNarrower)
+        {
+            if (GuiData->InSizeMove)
+            {
+                GuiData->PendingNarrowChars  = (SHORT)charx;
+                GuiData->PendingNarrowBuffer = Buff;
+                GuiData->PendingNarrowFrom   = Buff->ScreenBufferSize.X;
+            }
+            else
+            {
+                COORD NewSize;
+
+                NewSize.X = (SHORT)charx;
+                NewSize.Y = Buff->ScreenBufferSize.Y;
+                if (NewSize.X < Buff->ViewSize.X)
+                    Buff->ViewSize.X = NewSize.X;
+                if (!NT_SUCCESS(ConioResizeBuffer((PCONSOLE)Console, (PTEXTMODE_SCREEN_BUFFER)Buff, NewSize)))
+                    DPRINT1("Cannot change the screen buffer to %d columns\n", NewSize.X);
+                ClearSelectionOnWidthChange(GuiData);
+            }
+        }
+        else
+        {
+            GuiData->PendingNarrowChars = 0;
         }
 
         /* Resize window (the view of a full screen console is set by the switch, see SwitchFullScreen) */
@@ -2831,6 +2980,19 @@ ConWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         case WM_TIMER:
             OnTimer(GuiData);
             break;
+
+        case WM_ENTERSIZEMOVE:
+            GuiData->InSizeMove = TRUE;
+            GuiData->PendingNarrowChars = 0;
+            break;
+
+        case WM_EXITSIZEMOVE:
+            OnExitSizeMove(GuiData);
+            break;
+
+        case WM_SHOWWINDOW:
+            if (wParam) GuiData->NarrowReady = TRUE;
+            goto Default;
 
         case WM_PALETTECHANGED:
         {

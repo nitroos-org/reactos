@@ -191,6 +191,7 @@ typedef struct _CONSOLE_VT_STATE
     COORD   AltMainViewOrigin;
     PCONSOLE_EXT_CELL AltMainExt;   /* Extended colors of the saved main buffer, or NULL */
     ULONG   AltMainExtCount;
+    PUCHAR  AltMainRowFlags;        /* The row flags of the saved main buffer */
 } CONSOLE_VT_STATE, *PCONSOLE_VT_STATE;
 
 typedef struct _TEXTMODE_SCREEN_BUFFER
@@ -218,6 +219,14 @@ typedef struct _TEXTMODE_SCREEN_BUFFER
      */
     PCONSOLE_EXT_CELL ExtCells;
     ULONG      ExtCount;        /* entries of ExtCells (must be the number of cells of Buffer to be used) */
+
+    /*
+     * One byte per PHYSICAL row of Buffer (the same index as the ring of Buffer, so a row keeps its flags when
+     * VirtualY rotates): CONIO_ROW_WRAP and CONIO_ROW_PAD, see ConioRowFlagsUpdate. They let the text be
+     * re-wrapped when the width of the buffer changes (ConioReflowBuffer).
+     */
+    PUCHAR     RowFlags;
+    ULONG      ReflowSkipped;   /* width changes that were too big to re-wrap (counted, see CONIO_REFLOW_MAX_CELLS) */
     PCONSOLE_EXT_CELL ScrollExt;
     SIZE_T     ExtraBytes;
 } TEXTMODE_SCREEN_BUFFER, *PTEXTMODE_SCREEN_BUFFER;
@@ -430,6 +439,15 @@ VOID ConioStampExt(PTEXTMODE_SCREEN_BUFFER Buff, PCHAR_INFO Ptr);
 VOID ConioClearExt(PTEXTMODE_SCREEN_BUFFER Buff, PCHAR_INFO Ptr, ULONG Count);
 VOID ConioMoveExt(PTEXTMODE_SCREEN_BUFFER Buff, PCHAR_INFO Dst, PCHAR_INFO Src, ULONG Count);
 BOOLEAN ConioExtIsUsable(PTEXTMODE_SCREEN_BUFFER Buff);
+/*
+ * Row flags. WRAP: a write reached the last column of the row, the text goes on in the next row (also when that row
+ * is empty: the line break after a full row). PAD: the row ends with a blank that only pads it because a
+ * two-cell character did not fit. Both are measured on Windows 10 (see ConsoleReflow.c).
+ */
+#define CONIO_ROW_WRAP  0x01
+#define CONIO_ROW_PAD   0x02
+VOID ConioRowFlagsUpdate(PTEXTMODE_SCREEN_BUFFER Buff, ULONG Y, UCHAR Set, UCHAR Clear);
+VOID ConioRowFlagsCopy(PTEXTMODE_SCREEN_BUFFER Buff, ULONG DstY, ULONG SrcY);
 NTSTATUS ConioResizeBuffer(PCONSOLE Console,
                            PTEXTMODE_SCREEN_BUFFER ScreenBuffer,
                            COORD Size);

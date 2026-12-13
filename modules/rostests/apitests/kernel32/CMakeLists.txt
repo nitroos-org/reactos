@@ -73,6 +73,7 @@ list(APPEND SOURCE
     ConsoleDisplayMode.c
     ConsoleKeyShortcuts.c
     ConsoleQuickEdit.c
+    ConsoleReflow.c
     ConsoleResize.c
     ConsoleViewFollow.c
     ConsoleViewWithinLargest.c
@@ -84,6 +85,8 @@ list(APPEND SOURCE
     ConsoleBadBuffer.c
     ConsoleBigWrite.c
     ConsoleBigCellWrite.c
+    ConsoleFillWide.c
+    ConsoleBufferWidthKept.c
     ConsoleLastRowWide.c
     ConsoleReadLargeBuffer.c
     ConsoleWaitHandle.c
