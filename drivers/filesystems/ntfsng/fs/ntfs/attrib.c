@@ -3829,6 +3829,7 @@ static int __ntfs_attr_update_mapping_pairs(struct ntfs_inode *ni,
 	int err = 0, mp_size, cur_max_mp_size, exp_max_mp_size;
 	bool finished_build;
 	bool first_updated = false;
+	bool al_dirty = false;
 	struct super_block *sb;
 	struct runlist_element *start_rl;
 	unsigned int de_cluster_count = 0;
@@ -4012,12 +4013,15 @@ retry:
 		/* Update lowest vcn. */
 		a->data.non_resident.lowest_vcn = cpu_to_le64(stop_vcn);
 		mark_mft_record_dirty(ctx->ntfs_ino);
+		/*
+		 * The attribute list is written once the loop is done: writing it resizes the $ATTRIBUTE_LIST
+		 * record, which moves the records behind it in the base mft record, @a among them, and the
+		 * mapping pairs below were then built at a stale address (past the end of the mft record).
+		 */
 		if ((ctx->ntfs_ino->nr_extents == -1 || NInoAttrList(ctx->ntfs_ino)) &&
 		    ctx->attr->type != AT_ATTRIBUTE_LIST) {
 			ctx->al_entry->lowest_vcn = cpu_to_le64(stop_vcn);
-			err = ntfs_attrlist_update_locked(base_ni, locked_ni);
-			if (err)
-				goto put_err_out;
+			al_dirty = true;
 		}
 
 		/*
@@ -4042,6 +4046,13 @@ retry:
 	if (err && err != -ENOENT) {
 		ntfs_error(sb, "%s: Attribute lookup failed", __func__);
 		goto put_err_out;
+	}
+
+	/* Every use of the search context below starts it again: the update may move the records. */
+	if (al_dirty) {
+		err = ntfs_attrlist_update_locked(base_ni, locked_ni);
+		if (err)
+			goto put_err_out;
 	}
 
 	/*
