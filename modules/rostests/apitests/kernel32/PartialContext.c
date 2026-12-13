@@ -115,13 +115,15 @@ static void PartialContextCheck(const PC_CASE *Case, BOOL Rtl, const ULONG64 *Re
 #define PC_MARK_B   0xB0B0B0B0UL
 #define PC_MARK_D   0xD0D0D0D0UL
 #define PC_MARK_X6  0x66666666UL
+#define PC_MARK_X0  0x5a5a5a5aUL    /* XMM0 when the call is made */
+#define PC_MARK_X0C 0x77777777UL    /* XMM0 in the context */
 #define PC_MARK_MXC 0x3f80
 #define PC_MARK_FCW 0x17f
 #define PC_EXTENDED 32
 
 /* Record: 0 EAX, 1 EBX, 2 EDI, 3 x87 control word, 4 MXCSR, 5 EFLAGS, 6 1 if the context's EIP was reached,
  * 7 low half of XMM6, 8 and 9 in: addresses of the context's ESP and EIP, which the stub sets to its own frame and
- * landing label */
+ * landing label, 10 low half of XMM0 on return (the stub loads PC_MARK_X0 before the call) */
 extern void __cdecl PartialContextRun(void *Function, PCONTEXT Context, ULONG Arg2, ULONG *Record);
 __asm__(
 ".intel_syntax noprefix\n"
@@ -136,6 +138,7 @@ __asm__(
 " fnstcw [esp+0x1c]\n"
 " movups [esp+0x20],xmm6\n"
 " mov ecx,[eax+0x20]\n mov [ecx],esp\n"
+" mov edx,0x5a5a5a5a\n movd xmm0,edx\n"
 " mov ecx,[eax+0x24]\n lea edx,PartialContextLand\n mov [ecx],edx\n"
 " push dword ptr [esp+0x5c]\n"
 " push dword ptr [esp+0x5c]\n"
@@ -151,6 +154,7 @@ __asm__(
 " pushfd\n pop edx\n mov [ecx+20],edx\n"
 " mov edx,[esp+0x14]\n mov [ecx+24],edx\n"
 " movd [ecx+28],xmm6\n"
+" movd [ecx+40],xmm0\n"
 " cld\n"
 " ldmxcsr [esp+0x18]\n fldcw [esp+0x1c]\n movups xmm6,[esp+0x20]\n"
 " add esp,0x40\n"
@@ -171,6 +175,7 @@ static void PartialContextFill(PCONTEXT Context, ULONG *Record)
     Context->FloatSave.ControlWord = PC_MARK_FCW;
     *(ULONG *)&Context->ExtendedRegisters[24] = PC_MARK_MXC;
     *(ULONG *)&Context->ExtendedRegisters[160 + 96] = PC_MARK_X6;
+    *(ULONG *)&Context->ExtendedRegisters[160] = PC_MARK_X0C;
     Record[8] = (ULONG)(ULONG_PTR)&Context->Esp;
     Record[9] = (ULONG)(ULONG_PTR)&Context->Eip;
 }
@@ -189,6 +194,8 @@ static void PartialContextCheck(const PC_CASE *Case, BOOL Rtl, const ULONG *Reco
     ok(((Record[4] & 0xffff) == PC_MARK_MXC) == !!(Groups & PC_EXTENDED), "%s %s: MXCSR is %lx\n", Api, Case->Name,
        Record[4]);
     ok((Record[7] == PC_MARK_X6) == !!(Groups & PC_EXTENDED), "%s %s: XMM6 is %lx\n", Api, Case->Name, Record[7]);
+    /* a register the context does not name is left as it was (the translation layer uses XMM0-XMM5 itself) */
+    ok(Record[10] == ((Groups & PC_EXTENDED) ? PC_MARK_X0C : PC_MARK_X0), "%s %s: XMM0 is %lx\n", Api, Case->Name, Record[10]);
 }
 
 #endif
