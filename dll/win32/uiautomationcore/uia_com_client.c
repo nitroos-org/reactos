@@ -2290,11 +2290,94 @@ static HRESULT WINAPI uia_element_BuildUpdatedCache(IUIAutomationElement9 *iface
     return S_OK;
 }
 
+static HRESULT get_element_variant_from_node_variant(VARIANT *var, BOOL from_cui8, int prop_type);
+
+static BOOL uia_variant_is_not_supported(VARIANT *v)
+{
+    IUnknown *unk = NULL;
+
+    UiaGetReservedNotSupportedValue(&unk);
+    return V_VT(v) == VT_UNKNOWN && V_UNKNOWN(v) == unk;
+}
+
+/*
+ * The value GetCurrentPropertyValue returns for a property the provider does not supply (measured on Windows 10 for
+ * the MSAA proxy of a button, an edit, a static and a check box): "" for strings, FALSE for booleans except
+ * IsControlElement and IsContentElement (TRUE), 0 for integers except the toggle state (2, indeterminate), NULL for
+ * elements. Other types (a point such as ClickablePoint) are VT_EMPTY. Not measured: the properties that no
+ * control of the test supplied and that are not of one of these types, and the arrays of elements.
+ */
+static void uia_elem_default_prop_val(const struct uia_prop_info *prop_info, VARIANT *v)
+{
+    VariantInit(v);
+    switch (prop_info->prop_id)
+    {
+    case UIA_IsControlElementPropertyId:
+    case UIA_IsContentElementPropertyId:
+        V_VT(v) = VT_BOOL;
+        V_BOOL(v) = VARIANT_TRUE;
+        return;
+
+    case UIA_ToggleToggleStatePropertyId:
+        V_VT(v) = VT_I4;
+        V_I4(v) = ToggleState_Indeterminate;
+        return;
+
+    default:
+        break;
+    }
+
+    switch (prop_info->type)
+    {
+    case UIAutomationType_String:
+        V_VT(v) = VT_BSTR;
+        V_BSTR(v) = SysAllocString(L"");
+        break;
+
+    case UIAutomationType_Bool:
+        V_VT(v) = VT_BOOL;
+        V_BOOL(v) = VARIANT_FALSE;
+        break;
+
+    case UIAutomationType_Int:
+        V_VT(v) = VT_I4;
+        V_I4(v) = 0;
+        break;
+
+    case UIAutomationType_Double:
+        V_VT(v) = VT_R8;
+        V_R8(v) = 0.0;
+        break;
+
+    case UIAutomationType_Element:
+        V_VT(v) = VT_UNKNOWN;
+        V_UNKNOWN(v) = NULL;
+        break;
+
+    default:
+        break;
+    }
+}
+
+/* Replaces a "not supported" value by the default of the property. */
+static void uia_elem_apply_default(const struct uia_prop_info *prop_info, VARIANT *v)
+{
+    VARIANT def;
+
+    if (!uia_variant_is_not_supported(v))
+        return;
+
+    uia_elem_default_prop_val(prop_info, &def);
+    VariantClear(v);
+    *v = def;
+}
+
 static HRESULT WINAPI uia_element_GetCurrentPropertyValue(IUIAutomationElement9 *iface, PROPERTYID prop_id,
         VARIANT *ret_val)
 {
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
+    TRACE("%p, %d, %p\n", iface, prop_id, ret_val);
+
+    return IUIAutomationElement9_GetCurrentPropertyValueEx(iface, prop_id, FALSE, ret_val);
 }
 
 static HRESULT create_uia_element(IUIAutomationElement **iface, BOOL from_cui8, HUIANODE node);
@@ -2390,15 +2473,41 @@ static HRESULT WINAPI uia_element_GetCurrentPropertyValueEx(IUIAutomationElement
     if (!prop_info)
         return E_INVALIDARG;
 
-    if (!ignore_default)
-        FIXME("Default values currently unimplemented\n");
-
     hr = UiaGetPropertyValue(element->node, prop_id, ret_val);
+    /* A property without a type (ClickablePoint) that nothing supplies: UiaGetPropertyValue left the not supported
+       value in ret_val */
+    if (hr == E_NOTIMPL && prop_info->prop_type == PROP_TYPE_UNKNOWN)
+        hr = S_OK;
     if (FAILED(hr))
         return hr;
 
+    /* A pattern that is not available is a not supported value, not FALSE. */
+    switch (prop_id)
+    {
+    case UIA_IsInvokePatternAvailablePropertyId:
+    case UIA_IsValuePatternAvailablePropertyId:
+    case UIA_IsTogglePatternAvailablePropertyId:
+    case UIA_IsExpandCollapsePatternAvailablePropertyId:
+    case UIA_IsSelectionItemPatternAvailablePropertyId:
+        if (V_VT(ret_val) == VT_BOOL && V_BOOL(ret_val) == VARIANT_FALSE)
+        {
+            IUnknown *unk = NULL;
+
+            UiaGetReservedNotSupportedValue(&unk);
+            V_VT(ret_val) = VT_UNKNOWN;
+            V_UNKNOWN(ret_val) = unk;
+        }
+        break;
+
+    default:
+        break;
+    }
+
     if ((prop_info->type == UIAutomationType_Element) || (prop_info->type == UIAutomationType_ElementArray))
         hr = get_element_variant_from_node_variant(ret_val, element->from_cui8, prop_info->type);
+
+    if (SUCCEEDED(hr) && !ignore_default)
+        uia_elem_apply_default(prop_info, ret_val);
 
     return hr;
 }
@@ -2433,22 +2542,411 @@ static HRESULT WINAPI uia_element_GetCachedPropertyValueEx(IUIAutomationElement9
     if (!uia_prop_info_from_id(prop_id) || !element->cached_props)
         return E_INVALIDARG;
 
-    if (!ignore_default)
-        FIXME("Default values currently unimplemented\n");
-
     if (!(cache_prop = bsearch(&prop_id, element->cached_props, element->cached_props_count, sizeof(*cache_prop),
             uia_cached_property_id_compare)))
         return E_INVALIDARG;
 
     VariantCopy(ret_val, &cache_prop->prop_val);
+    if (!ignore_default)
+        uia_elem_apply_default(uia_prop_info_from_id(prop_id), ret_val);
+    return S_OK;
+}
+
+/*
+ * Pattern objects of the client interface (IUIAutomationInvokePattern ...): the object holds the element it came from
+ * and the pattern object UiaGetPatternProvider returned. The actions go through the pattern functions, the current
+ * values through the property values of the element. The cached values are not implemented.
+ */
+struct uia_pattern_com {
+    const void *lpVtbl;
+    LONG ref;
+    const IID *iid;
+    IUIAutomationElement *elem;
+    HUIAPATTERNOBJECT obj;
+};
+
+static struct uia_pattern_com *impl_from_pattern(void *iface)
+{
+    return (struct uia_pattern_com *)iface;
+}
+
+static HRESULT WINAPI uia_pattern_QueryInterface(IUnknown *iface, REFIID riid, void **ppv)
+{
+    struct uia_pattern_com *pat = impl_from_pattern(iface);
+
+    *ppv = NULL;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, pat->iid))
+        *ppv = iface;
+    else
+        return E_NOINTERFACE;
+
+    IUnknown_AddRef(iface);
+    return S_OK;
+}
+
+static ULONG WINAPI uia_pattern_AddRef(IUnknown *iface)
+{
+    struct uia_pattern_com *pat = impl_from_pattern(iface);
+
+    return InterlockedIncrement(&pat->ref);
+}
+
+static ULONG WINAPI uia_pattern_Release(IUnknown *iface)
+{
+    struct uia_pattern_com *pat = impl_from_pattern(iface);
+    ULONG ref = InterlockedDecrement(&pat->ref);
+
+    if (!ref)
+    {
+        UiaPatternRelease(pat->obj);
+        IUIAutomationElement_Release(pat->elem);
+        free(pat);
+    }
+    return ref;
+}
+
+static HRESULT uia_pattern_cur_val(void *iface, PROPERTYID prop_id, VARIANT *v)
+{
+    VariantInit(v);
+    return IUIAutomationElement_GetCurrentPropertyValue(impl_from_pattern(iface)->elem, prop_id, v);
+}
+
+static HRESULT uia_pattern_cur_bool(void *iface, PROPERTYID prop_id, BOOL *ret_val)
+{
+    HRESULT hr;
+    VARIANT v;
+
+    if (!ret_val)
+        return E_POINTER;
+
+    *ret_val = FALSE;
+    hr = uia_pattern_cur_val(iface, prop_id, &v);
+    if (SUCCEEDED(hr) && V_VT(&v) == VT_BOOL)
+        *ret_val = V_BOOL(&v) != VARIANT_FALSE;
+    VariantClear(&v);
+    return hr;
+}
+
+static HRESULT uia_pattern_cur_int(void *iface, PROPERTYID prop_id, int *ret_val)
+{
+    HRESULT hr;
+    VARIANT v;
+
+    if (!ret_val)
+        return E_POINTER;
+
+    *ret_val = 0;
+    hr = uia_pattern_cur_val(iface, prop_id, &v);
+    if (SUCCEEDED(hr) && V_VT(&v) == VT_I4)
+        *ret_val = V_I4(&v);
+    VariantClear(&v);
+    return hr;
+}
+
+/* IUIAutomationInvokePattern */
+static HRESULT WINAPI uia_invoke_pattern_Invoke(IUIAutomationInvokePattern *iface)
+{
+    TRACE("%p\n", iface);
+
+    return InvokePattern_Invoke(impl_from_pattern(iface)->obj);
+}
+
+static const IUIAutomationInvokePatternVtbl uia_invoke_pattern_vtbl = {
+    (void *)uia_pattern_QueryInterface,
+    (void *)uia_pattern_AddRef,
+    (void *)uia_pattern_Release,
+    uia_invoke_pattern_Invoke,
+};
+
+/* IUIAutomationTogglePattern */
+static HRESULT WINAPI uia_toggle_pattern_Toggle(IUIAutomationTogglePattern *iface)
+{
+    TRACE("%p\n", iface);
+
+    return TogglePattern_Toggle(impl_from_pattern(iface)->obj);
+}
+
+static HRESULT WINAPI uia_toggle_pattern_get_CurrentToggleState(IUIAutomationTogglePattern *iface,
+        enum ToggleState *ret_val)
+{
+    TRACE("%p, %p\n", iface, ret_val);
+
+    return uia_pattern_cur_int(iface, UIA_ToggleToggleStatePropertyId, (int *)ret_val);
+}
+
+static HRESULT WINAPI uia_toggle_pattern_get_CachedToggleState(IUIAutomationTogglePattern *iface,
+        enum ToggleState *ret_val)
+{
+    FIXME("%p, %p: stub\n", iface, ret_val);
+    return E_NOTIMPL;
+}
+
+static const IUIAutomationTogglePatternVtbl uia_toggle_pattern_vtbl = {
+    (void *)uia_pattern_QueryInterface,
+    (void *)uia_pattern_AddRef,
+    (void *)uia_pattern_Release,
+    uia_toggle_pattern_Toggle,
+    uia_toggle_pattern_get_CurrentToggleState,
+    uia_toggle_pattern_get_CachedToggleState,
+};
+
+/* IUIAutomationValuePattern */
+static HRESULT WINAPI uia_value_pattern_SetValue(IUIAutomationValuePattern *iface, BSTR val)
+{
+    TRACE("%p, %s\n", iface, debugstr_w(val));
+
+    return ValuePattern_SetValue(impl_from_pattern(iface)->obj, val);
+}
+
+static HRESULT WINAPI uia_value_pattern_get_CurrentValue(IUIAutomationValuePattern *iface, BSTR *ret_val)
+{
+    HRESULT hr;
+    VARIANT v;
+
+    TRACE("%p, %p\n", iface, ret_val);
+
+    if (!ret_val)
+        return E_POINTER;
+
+    *ret_val = NULL;
+    hr = uia_pattern_cur_val(iface, UIA_ValueValuePropertyId, &v);
+    if (SUCCEEDED(hr))
+        *ret_val = SysAllocString((V_VT(&v) == VT_BSTR && V_BSTR(&v)) ? V_BSTR(&v) : L"");
+    VariantClear(&v);
+    return hr;
+}
+
+static HRESULT WINAPI uia_value_pattern_get_CurrentIsReadOnly(IUIAutomationValuePattern *iface, BOOL *ret_val)
+{
+    TRACE("%p, %p\n", iface, ret_val);
+
+    return uia_pattern_cur_bool(iface, UIA_ValueIsReadOnlyPropertyId, ret_val);
+}
+
+static HRESULT WINAPI uia_value_pattern_get_CachedValue(IUIAutomationValuePattern *iface, BSTR *ret_val)
+{
+    FIXME("%p, %p: stub\n", iface, ret_val);
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI uia_value_pattern_get_CachedIsReadOnly(IUIAutomationValuePattern *iface, BOOL *ret_val)
+{
+    FIXME("%p, %p: stub\n", iface, ret_val);
+    return E_NOTIMPL;
+}
+
+static const IUIAutomationValuePatternVtbl uia_value_pattern_vtbl = {
+    (void *)uia_pattern_QueryInterface,
+    (void *)uia_pattern_AddRef,
+    (void *)uia_pattern_Release,
+    uia_value_pattern_SetValue,
+    uia_value_pattern_get_CurrentValue,
+    uia_value_pattern_get_CurrentIsReadOnly,
+    uia_value_pattern_get_CachedValue,
+    uia_value_pattern_get_CachedIsReadOnly,
+};
+
+/* IUIAutomationExpandCollapsePattern */
+static HRESULT WINAPI uia_expand_collapse_pattern_Expand(IUIAutomationExpandCollapsePattern *iface)
+{
+    TRACE("%p\n", iface);
+
+    return ExpandCollapsePattern_Expand(impl_from_pattern(iface)->obj);
+}
+
+static HRESULT WINAPI uia_expand_collapse_pattern_Collapse(IUIAutomationExpandCollapsePattern *iface)
+{
+    TRACE("%p\n", iface);
+
+    return ExpandCollapsePattern_Collapse(impl_from_pattern(iface)->obj);
+}
+
+static HRESULT WINAPI uia_expand_collapse_pattern_get_CurrentExpandCollapseState(
+        IUIAutomationExpandCollapsePattern *iface, enum ExpandCollapseState *ret_val)
+{
+    TRACE("%p, %p\n", iface, ret_val);
+
+    return uia_pattern_cur_int(iface, UIA_ExpandCollapseExpandCollapseStatePropertyId, (int *)ret_val);
+}
+
+static HRESULT WINAPI uia_expand_collapse_pattern_get_CachedExpandCollapseState(
+        IUIAutomationExpandCollapsePattern *iface, enum ExpandCollapseState *ret_val)
+{
+    FIXME("%p, %p: stub\n", iface, ret_val);
+    return E_NOTIMPL;
+}
+
+static const IUIAutomationExpandCollapsePatternVtbl uia_expand_collapse_pattern_vtbl = {
+    (void *)uia_pattern_QueryInterface,
+    (void *)uia_pattern_AddRef,
+    (void *)uia_pattern_Release,
+    uia_expand_collapse_pattern_Expand,
+    uia_expand_collapse_pattern_Collapse,
+    uia_expand_collapse_pattern_get_CurrentExpandCollapseState,
+    uia_expand_collapse_pattern_get_CachedExpandCollapseState,
+};
+
+/* IUIAutomationSelectionItemPattern */
+static HRESULT WINAPI uia_selection_item_pattern_Select(IUIAutomationSelectionItemPattern *iface)
+{
+    TRACE("%p\n", iface);
+
+    return SelectionItemPattern_Select(impl_from_pattern(iface)->obj);
+}
+
+static HRESULT WINAPI uia_selection_item_pattern_AddToSelection(IUIAutomationSelectionItemPattern *iface)
+{
+    TRACE("%p\n", iface);
+
+    return SelectionItemPattern_AddToSelection(impl_from_pattern(iface)->obj);
+}
+
+static HRESULT WINAPI uia_selection_item_pattern_RemoveFromSelection(IUIAutomationSelectionItemPattern *iface)
+{
+    TRACE("%p\n", iface);
+
+    return SelectionItemPattern_RemoveFromSelection(impl_from_pattern(iface)->obj);
+}
+
+static HRESULT WINAPI uia_selection_item_pattern_get_CurrentIsSelected(IUIAutomationSelectionItemPattern *iface,
+        BOOL *ret_val)
+{
+    TRACE("%p, %p\n", iface, ret_val);
+
+    return uia_pattern_cur_bool(iface, UIA_SelectionItemIsSelectedPropertyId, ret_val);
+}
+
+static HRESULT WINAPI uia_selection_item_pattern_get_CurrentSelectionContainer(
+        IUIAutomationSelectionItemPattern *iface, IUIAutomationElement **ret_val)
+{
+    HRESULT hr;
+    VARIANT v;
+
+    TRACE("%p, %p\n", iface, ret_val);
+
+    if (!ret_val)
+        return E_POINTER;
+
+    *ret_val = NULL;
+    hr = uia_pattern_cur_val(iface, UIA_SelectionItemSelectionContainerPropertyId, &v);
+    if (SUCCEEDED(hr) && V_VT(&v) == VT_UNKNOWN && V_UNKNOWN(&v))
+        hr = IUnknown_QueryInterface(V_UNKNOWN(&v), &IID_IUIAutomationElement, (void **)ret_val);
+    VariantClear(&v);
+    return hr;
+}
+
+static HRESULT WINAPI uia_selection_item_pattern_get_CachedIsSelected(IUIAutomationSelectionItemPattern *iface,
+        BOOL *ret_val)
+{
+    FIXME("%p, %p: stub\n", iface, ret_val);
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI uia_selection_item_pattern_get_CachedSelectionContainer(
+        IUIAutomationSelectionItemPattern *iface, IUIAutomationElement **ret_val)
+{
+    FIXME("%p, %p: stub\n", iface, ret_val);
+    return E_NOTIMPL;
+}
+
+static const IUIAutomationSelectionItemPatternVtbl uia_selection_item_pattern_vtbl = {
+    (void *)uia_pattern_QueryInterface,
+    (void *)uia_pattern_AddRef,
+    (void *)uia_pattern_Release,
+    uia_selection_item_pattern_Select,
+    uia_selection_item_pattern_AddToSelection,
+    uia_selection_item_pattern_RemoveFromSelection,
+    uia_selection_item_pattern_get_CurrentIsSelected,
+    uia_selection_item_pattern_get_CurrentSelectionContainer,
+    uia_selection_item_pattern_get_CachedIsSelected,
+    uia_selection_item_pattern_get_CachedSelectionContainer,
+};
+
+static HRESULT uia_element_create_pattern(IUIAutomationElement9 *iface, PATTERNID pattern_id, IUnknown **out_pattern)
+{
+    struct uia_element *element = impl_from_IUIAutomationElement9(iface);
+    struct uia_pattern_com *pat;
+    const void *vtbl;
+    const IID *iid;
+    HUIAPATTERNOBJECT obj = NULL;
+    HRESULT hr;
+
+    *out_pattern = NULL;
+    if (!uia_pattern_info_from_id(pattern_id))
+        return E_INVALIDARG;
+
+    switch (pattern_id)
+    {
+    case UIA_InvokePatternId:
+        vtbl = &uia_invoke_pattern_vtbl;
+        iid = &IID_IUIAutomationInvokePattern;
+        break;
+    case UIA_TogglePatternId:
+        vtbl = &uia_toggle_pattern_vtbl;
+        iid = &IID_IUIAutomationTogglePattern;
+        break;
+    case UIA_ValuePatternId:
+        vtbl = &uia_value_pattern_vtbl;
+        iid = &IID_IUIAutomationValuePattern;
+        break;
+    case UIA_ExpandCollapsePatternId:
+        vtbl = &uia_expand_collapse_pattern_vtbl;
+        iid = &IID_IUIAutomationExpandCollapsePattern;
+        break;
+    case UIA_SelectionItemPatternId:
+        vtbl = &uia_selection_item_pattern_vtbl;
+        iid = &IID_IUIAutomationSelectionItemPattern;
+        break;
+    default:
+        /* No wrapper for this pattern: no pattern on the element is the answer that is right, an offered one is not. */
+        hr = UiaGetPatternProvider(element->node, pattern_id, &obj);
+        if (FAILED(hr) || !obj)
+            return hr;
+        UiaPatternRelease(obj);
+        FIXME("Pattern %d is not implemented\n", pattern_id);
+        return E_NOTIMPL;
+    }
+
+    /* Only the providers of this process give a pattern object; no object is the same as no pattern, as on Windows. */
+    hr = UiaGetPatternProvider(element->node, pattern_id, &obj);
+    if (FAILED(hr) || !obj)
+        return hr;
+
+    if (!(pat = calloc(1, sizeof(*pat))))
+    {
+        UiaPatternRelease(obj);
+        return E_OUTOFMEMORY;
+    }
+
+    pat->lpVtbl = vtbl;
+    pat->ref = 1;
+    pat->iid = iid;
+    pat->obj = obj;
+    pat->elem = (IUIAutomationElement *)iface;
+    IUIAutomationElement_AddRef(pat->elem);
+    *out_pattern = (IUnknown *)pat;
     return S_OK;
 }
 
 static HRESULT WINAPI uia_element_GetCurrentPatternAs(IUIAutomationElement9 *iface, PATTERNID pattern_id,
         REFIID riid, void **out_pattern)
 {
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
+    IUnknown *unk;
+    HRESULT hr;
+
+    TRACE("%p, %d, %s, %p\n", iface, pattern_id, debugstr_guid(riid), out_pattern);
+
+    if (!out_pattern)
+        return E_POINTER;
+
+    *out_pattern = NULL;
+    hr = uia_element_create_pattern(iface, pattern_id, &unk);
+    if (FAILED(hr) || !unk)
+        return hr;
+
+    hr = IUnknown_QueryInterface(unk, riid, out_pattern);
+    IUnknown_Release(unk);
+    return hr;
 }
 
 static HRESULT WINAPI uia_element_GetCachedPatternAs(IUIAutomationElement9 *iface, PATTERNID pattern_id,
@@ -2461,8 +2959,12 @@ static HRESULT WINAPI uia_element_GetCachedPatternAs(IUIAutomationElement9 *ifac
 static HRESULT WINAPI uia_element_GetCurrentPattern(IUIAutomationElement9 *iface, PATTERNID pattern_id,
         IUnknown **out_pattern)
 {
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
+    TRACE("%p, %d, %p\n", iface, pattern_id, out_pattern);
+
+    if (!out_pattern)
+        return E_POINTER;
+
+    return uia_element_create_pattern(iface, pattern_id, out_pattern);
 }
 
 static HRESULT WINAPI uia_element_GetCachedPattern(IUIAutomationElement9 *iface, PATTERNID pattern_id,
@@ -2480,12 +2982,6 @@ static HRESULT WINAPI uia_element_GetCachedParent(IUIAutomationElement9 *iface, 
 
 static HRESULT WINAPI uia_element_GetCachedChildren(IUIAutomationElement9 *iface,
         IUIAutomationElementArray **children)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CurrentProcessId(IUIAutomationElement9 *iface, int *ret_val)
 {
     FIXME("%p: stub\n", iface);
     return E_NOTIMPL;
@@ -2513,18 +3009,15 @@ static HRESULT WINAPI uia_element_get_CurrentControlType(IUIAutomationElement9 *
 
     TRACE("%p, %p\n", iface, ret_val);
 
+    if (!ret_val)
+        return E_POINTER;
+
     VariantInit(&v);
     hr = UiaGetPropertyValue(element->node, UIA_ControlTypePropertyId, &v);
     uia_elem_get_control_type(&v, ret_val);
     VariantClear(&v);
 
     return hr;
-}
-
-static HRESULT WINAPI uia_element_get_CurrentLocalizedControlType(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
 }
 
 static HRESULT WINAPI uia_element_get_CurrentName(IUIAutomationElement9 *iface, BSTR *ret_val)
@@ -2534,6 +3027,9 @@ static HRESULT WINAPI uia_element_get_CurrentName(IUIAutomationElement9 *iface, 
     VARIANT v;
 
     TRACE("%p, %p\n", iface, ret_val);
+
+    if (!ret_val)
+        return E_POINTER;
 
     VariantInit(&v);
     hr = UiaGetPropertyValue(element->node, UIA_NamePropertyId, &v);
@@ -2546,77 +3042,196 @@ static HRESULT WINAPI uia_element_get_CurrentName(IUIAutomationElement9 *iface, 
     return hr;
 }
 
-static HRESULT WINAPI uia_element_get_CurrentAcceleratorKey(IUIAutomationElement9 *iface, BSTR *ret_val)
+static HRESULT uia_element_get_cur_val(IUIAutomationElement9 *iface, PROPERTYID prop_id, VARIANT *v)
 {
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
+    return IUIAutomationElement9_GetCurrentPropertyValueEx(iface, prop_id, FALSE, v);
 }
 
-static HRESULT WINAPI uia_element_get_CurrentAccessKey(IUIAutomationElement9 *iface, BSTR *ret_val)
+static HRESULT uia_element_get_cached_val(IUIAutomationElement9 *iface, PROPERTYID prop_id, VARIANT *v)
 {
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
+    return IUIAutomationElement9_GetCachedPropertyValueEx(iface, prop_id, FALSE, v);
 }
 
-static HRESULT WINAPI uia_element_get_CurrentHasKeyboardFocus(IUIAutomationElement9 *iface, BOOL *ret_val)
+typedef HRESULT (*uia_get_val_func)(IUIAutomationElement9 *, PROPERTYID, VARIANT *);
+
+static HRESULT uia_elem_prop_bstr(IUIAutomationElement9 *iface, uia_get_val_func get, PROPERTYID prop_id, BSTR *ret_val)
 {
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
+    HRESULT hr;
+    VARIANT v;
+
+    if (!ret_val)
+        return E_POINTER;
+
+    *ret_val = NULL;
+    VariantInit(&v);
+    hr = get(iface, prop_id, &v);
+    if (SUCCEEDED(hr))
+    {
+        if (V_VT(&v) == VT_BSTR && V_BSTR(&v))
+            *ret_val = SysAllocString(V_BSTR(&v));
+        else
+            *ret_val = SysAllocString(L"");
+        if (!*ret_val)
+            hr = E_OUTOFMEMORY;
+    }
+    VariantClear(&v);
+    return hr;
 }
 
-static HRESULT WINAPI uia_element_get_CurrentIsKeyboardFocusable(IUIAutomationElement9 *iface, BOOL *ret_val)
+static HRESULT uia_elem_prop_bool(IUIAutomationElement9 *iface, uia_get_val_func get, PROPERTYID prop_id, BOOL *ret_val)
 {
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
+    HRESULT hr;
+    VARIANT v;
+
+    if (!ret_val)
+        return E_POINTER;
+
+    *ret_val = FALSE;
+    VariantInit(&v);
+    hr = get(iface, prop_id, &v);
+    if (SUCCEEDED(hr) && V_VT(&v) == VT_BOOL)
+        *ret_val = V_BOOL(&v) != VARIANT_FALSE;
+    VariantClear(&v);
+    return hr;
 }
 
-static HRESULT WINAPI uia_element_get_CurrentIsEnabled(IUIAutomationElement9 *iface, BOOL *ret_val)
+static HRESULT uia_elem_prop_int(IUIAutomationElement9 *iface, uia_get_val_func get, PROPERTYID prop_id, int *ret_val)
 {
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
+    HRESULT hr;
+    VARIANT v;
+
+    if (!ret_val)
+        return E_POINTER;
+
+    *ret_val = 0;
+    VariantInit(&v);
+    hr = get(iface, prop_id, &v);
+    if (SUCCEEDED(hr) && V_VT(&v) == VT_I4)
+        *ret_val = V_I4(&v);
+    VariantClear(&v);
+    return hr;
 }
 
-static HRESULT WINAPI uia_element_get_CurrentAutomationId(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
+#define UIA_ELEM_GETTER_BSTR(name, prop_id) \
+static HRESULT WINAPI uia_element_get_Current##name(IUIAutomationElement9 *iface, BSTR *ret_val) \
+{ \
+    TRACE("%p, %p\n", iface, ret_val); \
+    return uia_elem_prop_bstr(iface, uia_element_get_cur_val, prop_id, ret_val); \
+}
+#define UIA_ELEM_GETTER_BOOL(name, prop_id) \
+static HRESULT WINAPI uia_element_get_Current##name(IUIAutomationElement9 *iface, BOOL *ret_val) \
+{ \
+    TRACE("%p, %p\n", iface, ret_val); \
+    return uia_elem_prop_bool(iface, uia_element_get_cur_val, prop_id, ret_val); \
+}
+#define UIA_ELEM_GETTER_INT(name, prop_id) \
+static HRESULT WINAPI uia_element_get_Current##name(IUIAutomationElement9 *iface, int *ret_val) \
+{ \
+    TRACE("%p, %p\n", iface, ret_val); \
+    return uia_elem_prop_int(iface, uia_element_get_cur_val, prop_id, ret_val); \
+}
+#define UIA_ELEM_CACHED_BSTR(name, prop_id) \
+static HRESULT WINAPI uia_element_get_Cached##name(IUIAutomationElement9 *iface, BSTR *ret_val) \
+{ \
+    TRACE("%p, %p\n", iface, ret_val); \
+    return uia_elem_prop_bstr(iface, uia_element_get_cached_val, prop_id, ret_val); \
+}
+#define UIA_ELEM_CACHED_BOOL(name, prop_id) \
+static HRESULT WINAPI uia_element_get_Cached##name(IUIAutomationElement9 *iface, BOOL *ret_val) \
+{ \
+    TRACE("%p, %p\n", iface, ret_val); \
+    return uia_elem_prop_bool(iface, uia_element_get_cached_val, prop_id, ret_val); \
+}
+#define UIA_ELEM_CACHED_INT(name, prop_id) \
+static HRESULT WINAPI uia_element_get_Cached##name(IUIAutomationElement9 *iface, int *ret_val) \
+{ \
+    TRACE("%p, %p\n", iface, ret_val); \
+    return uia_elem_prop_int(iface, uia_element_get_cached_val, prop_id, ret_val); \
 }
 
-static HRESULT WINAPI uia_element_get_CurrentClassName(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
+UIA_ELEM_GETTER_INT(ProcessId, UIA_ProcessIdPropertyId)
 
-static HRESULT WINAPI uia_element_get_CurrentHelpText(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
+UIA_ELEM_GETTER_BSTR(LocalizedControlType, UIA_LocalizedControlTypePropertyId)
 
-static HRESULT WINAPI uia_element_get_CurrentCulture(IUIAutomationElement9 *iface, int *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
+UIA_ELEM_GETTER_BSTR(AcceleratorKey, UIA_AcceleratorKeyPropertyId)
 
-static HRESULT WINAPI uia_element_get_CurrentIsControlElement(IUIAutomationElement9 *iface, BOOL *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
+UIA_ELEM_GETTER_BSTR(AccessKey, UIA_AccessKeyPropertyId)
 
-static HRESULT WINAPI uia_element_get_CurrentIsContentElement(IUIAutomationElement9 *iface, BOOL *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
+UIA_ELEM_GETTER_BOOL(HasKeyboardFocus, UIA_HasKeyboardFocusPropertyId)
 
-static HRESULT WINAPI uia_element_get_CurrentIsPassword(IUIAutomationElement9 *iface, BOOL *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
+UIA_ELEM_GETTER_BOOL(IsKeyboardFocusable, UIA_IsKeyboardFocusablePropertyId)
+
+UIA_ELEM_GETTER_BOOL(IsEnabled, UIA_IsEnabledPropertyId)
+
+UIA_ELEM_GETTER_BSTR(AutomationId, UIA_AutomationIdPropertyId)
+
+UIA_ELEM_GETTER_BSTR(ClassName, UIA_ClassNamePropertyId)
+
+UIA_ELEM_GETTER_BSTR(HelpText, UIA_HelpTextPropertyId)
+
+UIA_ELEM_GETTER_INT(Culture, UIA_CulturePropertyId)
+
+UIA_ELEM_GETTER_BOOL(IsControlElement, UIA_IsControlElementPropertyId)
+
+UIA_ELEM_GETTER_BOOL(IsContentElement, UIA_IsContentElementPropertyId)
+
+UIA_ELEM_GETTER_BOOL(IsPassword, UIA_IsPasswordPropertyId)
+
+UIA_ELEM_GETTER_BSTR(ItemType, UIA_ItemTypePropertyId)
+
+UIA_ELEM_GETTER_BOOL(IsOffscreen, UIA_IsOffscreenPropertyId)
+
+UIA_ELEM_GETTER_BSTR(FrameworkId, UIA_FrameworkIdPropertyId)
+
+UIA_ELEM_GETTER_BOOL(IsRequiredForForm, UIA_IsRequiredForFormPropertyId)
+
+UIA_ELEM_GETTER_BSTR(ItemStatus, UIA_ItemStatusPropertyId)
+
+UIA_ELEM_GETTER_BSTR(AriaRole, UIA_AriaRolePropertyId)
+
+UIA_ELEM_GETTER_BSTR(AriaProperties, UIA_AriaPropertiesPropertyId)
+
+UIA_ELEM_GETTER_BOOL(IsDataValidForForm, UIA_IsDataValidForFormPropertyId)
+
+UIA_ELEM_CACHED_INT(ProcessId, UIA_ProcessIdPropertyId)
+
+UIA_ELEM_CACHED_BSTR(LocalizedControlType, UIA_LocalizedControlTypePropertyId)
+
+UIA_ELEM_CACHED_BSTR(AcceleratorKey, UIA_AcceleratorKeyPropertyId)
+
+UIA_ELEM_CACHED_BSTR(AccessKey, UIA_AccessKeyPropertyId)
+
+UIA_ELEM_CACHED_BOOL(IsEnabled, UIA_IsEnabledPropertyId)
+
+UIA_ELEM_CACHED_BSTR(AutomationId, UIA_AutomationIdPropertyId)
+
+UIA_ELEM_CACHED_BSTR(ClassName, UIA_ClassNamePropertyId)
+
+UIA_ELEM_CACHED_BSTR(HelpText, UIA_HelpTextPropertyId)
+
+UIA_ELEM_CACHED_INT(Culture, UIA_CulturePropertyId)
+
+UIA_ELEM_CACHED_BOOL(IsControlElement, UIA_IsControlElementPropertyId)
+
+UIA_ELEM_CACHED_BOOL(IsContentElement, UIA_IsContentElementPropertyId)
+
+UIA_ELEM_CACHED_BOOL(IsPassword, UIA_IsPasswordPropertyId)
+
+UIA_ELEM_CACHED_BSTR(ItemType, UIA_ItemTypePropertyId)
+
+UIA_ELEM_CACHED_BOOL(IsOffscreen, UIA_IsOffscreenPropertyId)
+
+UIA_ELEM_CACHED_BSTR(FrameworkId, UIA_FrameworkIdPropertyId)
+
+UIA_ELEM_CACHED_BOOL(IsRequiredForForm, UIA_IsRequiredForFormPropertyId)
+
+UIA_ELEM_CACHED_BSTR(ItemStatus, UIA_ItemStatusPropertyId)
+
+UIA_ELEM_CACHED_BSTR(AriaRole, UIA_AriaRolePropertyId)
+
+UIA_ELEM_CACHED_BSTR(AriaProperties, UIA_AriaPropertiesPropertyId)
+
+UIA_ELEM_CACHED_BOOL(IsDataValidForForm, UIA_IsDataValidForFormPropertyId)
 
 static HRESULT WINAPI uia_element_get_CurrentNativeWindowHandle(IUIAutomationElement9 *iface, UIA_HWND *ret_val)
 {
@@ -2641,37 +3256,7 @@ static HRESULT WINAPI uia_element_get_CurrentNativeWindowHandle(IUIAutomationEle
     return hr;
 }
 
-static HRESULT WINAPI uia_element_get_CurrentItemType(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CurrentIsOffscreen(IUIAutomationElement9 *iface, BOOL *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
 static HRESULT WINAPI uia_element_get_CurrentOrientation(IUIAutomationElement9 *iface, enum OrientationType *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CurrentFrameworkId(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CurrentIsRequiredForForm(IUIAutomationElement9 *iface, BOOL *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CurrentItemStatus(IUIAutomationElement9 *iface, BSTR *ret_val)
 {
     FIXME("%p: stub\n", iface);
     return E_NOTIMPL;
@@ -2711,6 +3296,9 @@ static HRESULT WINAPI uia_element_get_CurrentBoundingRectangle(IUIAutomationElem
 
     TRACE("%p, %p\n", element, ret_val);
 
+    if (!ret_val)
+        return E_POINTER;
+
     VariantInit(&v);
     hr = UiaGetPropertyValue(element->node, UIA_BoundingRectanglePropertyId, &v);
     uia_variant_rect_to_rect(&v, ret_val);
@@ -2720,24 +3308,6 @@ static HRESULT WINAPI uia_element_get_CurrentBoundingRectangle(IUIAutomationElem
 }
 
 static HRESULT WINAPI uia_element_get_CurrentLabeledBy(IUIAutomationElement9 *iface, IUIAutomationElement **ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CurrentAriaRole(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CurrentAriaProperties(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CurrentIsDataValidForForm(IUIAutomationElement9 *iface, BOOL *ret_val)
 {
     FIXME("%p: stub\n", iface);
     return E_NOTIMPL;
@@ -2769,12 +3339,6 @@ static HRESULT WINAPI uia_element_get_CurrentProviderDescription(IUIAutomationEl
     return E_NOTIMPL;
 }
 
-static HRESULT WINAPI uia_element_get_CachedProcessId(IUIAutomationElement9 *iface, int *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
 static HRESULT WINAPI uia_element_get_CachedControlType(IUIAutomationElement9 *iface, CONTROLTYPEID *ret_val)
 {
     struct uia_element *element = impl_from_IUIAutomationElement9(iface);
@@ -2792,12 +3356,6 @@ static HRESULT WINAPI uia_element_get_CachedControlType(IUIAutomationElement9 *i
 
     uia_elem_get_control_type(&cache_prop->prop_val, ret_val);
     return S_OK;
-}
-
-static HRESULT WINAPI uia_element_get_CachedLocalizedControlType(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
 }
 
 static HRESULT WINAPI uia_element_get_CachedName(IUIAutomationElement9 *iface, BSTR *ret_val)
@@ -2821,18 +3379,6 @@ static HRESULT WINAPI uia_element_get_CachedName(IUIAutomationElement9 *iface, B
         *ret_val = SysAllocString(L"");
 
     return S_OK;
-}
-
-static HRESULT WINAPI uia_element_get_CachedAcceleratorKey(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedAccessKey(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
 }
 
 static HRESULT WINAPI uia_element_get_CachedHasKeyboardFocus(IUIAutomationElement9 *iface, BOOL *ret_val)
@@ -2873,67 +3419,7 @@ static HRESULT WINAPI uia_element_get_CachedIsKeyboardFocusable(IUIAutomationEle
     return S_OK;
 }
 
-static HRESULT WINAPI uia_element_get_CachedIsEnabled(IUIAutomationElement9 *iface, BOOL *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedAutomationId(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedClassName(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedHelpText(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedCulture(IUIAutomationElement9 *iface, int *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedIsControlElement(IUIAutomationElement9 *iface, BOOL *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedIsContentElement(IUIAutomationElement9 *iface, BOOL *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedIsPassword(IUIAutomationElement9 *iface, BOOL *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
 static HRESULT WINAPI uia_element_get_CachedNativeWindowHandle(IUIAutomationElement9 *iface, UIA_HWND *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedItemType(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedIsOffscreen(IUIAutomationElement9 *iface, BOOL *ret_val)
 {
     FIXME("%p: stub\n", iface);
     return E_NOTIMPL;
@@ -2941,24 +3427,6 @@ static HRESULT WINAPI uia_element_get_CachedIsOffscreen(IUIAutomationElement9 *i
 
 static HRESULT WINAPI uia_element_get_CachedOrientation(IUIAutomationElement9 *iface,
         enum OrientationType *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedFrameworkId(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedIsRequiredForForm(IUIAutomationElement9 *iface, BOOL *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedItemStatus(IUIAutomationElement9 *iface, BSTR *ret_val)
 {
     FIXME("%p: stub\n", iface);
     return E_NOTIMPL;
@@ -2984,24 +3452,6 @@ static HRESULT WINAPI uia_element_get_CachedBoundingRectangle(IUIAutomationEleme
 }
 
 static HRESULT WINAPI uia_element_get_CachedLabeledBy(IUIAutomationElement9 *iface, IUIAutomationElement **ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedAriaRole(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedAriaProperties(IUIAutomationElement9 *iface, BSTR *ret_val)
-{
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
-}
-
-static HRESULT WINAPI uia_element_get_CachedIsDataValidForForm(IUIAutomationElement9 *iface, BOOL *ret_val)
 {
     FIXME("%p: stub\n", iface);
     return E_NOTIMPL;
