@@ -3,11 +3,11 @@
 @ stdcall -private DllRegisterServer()
 @ stdcall -private DllUnregisterServer()
 @ stub DockPattern_SetDockPosition
-@ stub ExpandCollapsePattern_Collapse
-@ stub ExpandCollapsePattern_Expand
+@ stdcall ExpandCollapsePattern_Collapse(ptr)
+@ stdcall ExpandCollapsePattern_Expand(ptr)
 @ stub GridPattern_GetItem
 #@ stub IgnoreLeaksInCurrentlyTrackedMemory
-@ stub InvokePattern_Invoke
+@ stdcall InvokePattern_Invoke(ptr)
 @ stub ItemContainerPattern_FindItemByProperty
 @ stub LegacyIAccessiblePattern_DoDefaultAction
 @ stub LegacyIAccessiblePattern_GetIAccessible
@@ -20,9 +20,9 @@
 @ stub ScrollItemPattern_ScrollIntoView
 @ stub ScrollPattern_Scroll
 @ stub ScrollPattern_SetScrollPercent
-@ stub SelectionItemPattern_AddToSelection
-@ stub SelectionItemPattern_RemoveFromSelection
-@ stub SelectionItemPattern_Select
+@ stdcall SelectionItemPattern_AddToSelection(ptr)
+@ stdcall SelectionItemPattern_RemoveFromSelection(ptr)
+@ stdcall SelectionItemPattern_Select(ptr)
 @ stub SynchronizedInputPattern_Cancel
 @ stub SynchronizedInputPattern_StartListening
 @ stub TextPattern_GetSelection
@@ -49,7 +49,7 @@
 @ stub TextRange_RemoveFromSelection
 @ stub TextRange_ScrollIntoView
 @ stub TextRange_Select
-@ stub TogglePattern_Toggle
+@ stdcall TogglePattern_Toggle(ptr)
 @ stub TransformPattern_Move
 @ stub TransformPattern_Resize
 @ stub TransformPattern_Rotate
@@ -61,7 +61,7 @@
 @ stdcall UiaEventRemoveWindow(ptr long)
 @ stdcall UiaFind(ptr ptr ptr ptr ptr ptr)
 @ stub UiaGetErrorDescription
-@ stub UiaGetPatternProvider
+@ stdcall UiaGetPatternProvider(ptr long ptr)
 @ stdcall UiaGetPropertyValue(ptr long ptr)
 @ stdcall UiaGetReservedMixedAttributeValue(ptr)
 @ stdcall UiaGetReservedNotSupportedValue(ptr)
@@ -81,7 +81,7 @@
 @ stdcall UiaNodeFromPoint(double double ptr ptr ptr)
 @ stdcall UiaNodeFromProvider(ptr ptr)
 @ stdcall UiaNodeRelease(ptr)
-@ stub UiaPatternRelease
+@ stdcall UiaPatternRelease(ptr)
 #@ stub UiaProviderForNonClient
 @ stdcall UiaProviderFromIAccessible(ptr long long ptr)
 @ stdcall UiaRaiseAsyncContentLoadedEvent(ptr long double)
@@ -97,7 +97,7 @@
 @ stub UiaSetFocus
 @ stub UiaTextRangeRelease
 #@ stub UpdateErrorLoggingCallback
-@ stub ValuePattern_SetValue
+@ stdcall ValuePattern_SetValue(ptr wstr)
 @ stub VirtualizedItemPattern_Realize
 @ stub WindowPattern_Close
 @ stub WindowPattern_SetWindowVisualState

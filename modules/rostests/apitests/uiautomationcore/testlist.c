@@ -10,10 +10,14 @@
 
 extern void func_UiaClientWalk(void);
 extern void func_UiaDisconnectAllProviders(void);
+extern void func_UiaMsaaPatterns(void);
+extern void func_UiaDesktopChildren(void);
 
 const struct test winetest_testlist[] =
 {
     { "UiaClientWalk", func_UiaClientWalk },
     { "UiaDisconnectAllProviders", func_UiaDisconnectAllProviders },
+    { "UiaMsaaPatterns", func_UiaMsaaPatterns },
+    { "UiaDesktopChildren", func_UiaDesktopChildren },
     { 0, 0 }
 };
