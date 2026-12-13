@@ -419,6 +419,19 @@ static VOID Phase1(VOID)
     Add(&Before, Rep('F', BUFW)); Add(&Before, Rep('F', 10)); Add(&Before, "");
     AddSplit(&Narrow, Rep('F', BUFW + 10), NARROWW); Add(&Narrow, "");
 
+    /* d3: FillConsoleOutputCharacterW of a full-width character wraps like text as well (55 characters: 50 cells pairs fill a row) */
+    r = Before.n;
+    Fill(0x4E2D, 55, 0, r);
+    Add(&Before, Rep('@', BUFW / 2)); Add(&Before, Rep('@', 5)); Add(&Before, "");
+    Add(&Narrow, Rep('@', NARROWW / 2)); Add(&Narrow, Rep('@', 55 - NARROWW / 2)); Add(&Narrow, "");
+
+    /* d4: from the last cell of a row the cell is left blank and the characters go on in the next row: the row is not wrapped */
+    r = Before.n;
+    Api(0, r, Rep('k', BUFW - 1));
+    Fill(0x4E2D, 3, BUFW - 1, r);
+    Add(&Before, Rep('k', BUFW - 1)); Add(&Before, Rep('@', 3)); Add(&Before, "");
+    AddSplit(&Narrow, Rep('k', BUFW - 1), NARROWW); Add(&Narrow, Rep('@', 3)); Add(&Narrow, "");   /* measured: the row is not wrapped, the padding blank ends it */
+
     /* d2: a Fill with blanks (a cls) of a whole row marks nothing */
     r = Before.n;
     Fill(L' ', BUFW, 0, r);
