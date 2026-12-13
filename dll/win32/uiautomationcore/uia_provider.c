@@ -634,9 +634,389 @@ HRESULT WINAPI msaa_provider_get_ProviderOptions(IRawElementProviderSimple *ifac
     return S_OK;
 }
 
+/*
+ * Pattern providers backed by the MSAA proxy: derived from the role, the
+ * state bits and the default action of the IAccessible.
+ */
+enum msaa_pat_kind { MSAA_PAT_INVOKE, MSAA_PAT_VALUE, MSAA_PAT_TOGGLE, MSAA_PAT_EXPCOL, MSAA_PAT_SELITEM };
+
+struct msaa_pattern {
+    IInvokeProvider IInvokeProvider_iface;
+    IValueProvider IValueProvider_iface;
+    IToggleProvider IToggleProvider_iface;
+    IExpandCollapseProvider IExpandCollapseProvider_iface;
+    ISelectionItemProvider ISelectionItemProvider_iface;
+    LONG refcount;
+    enum msaa_pat_kind kind;
+    IAccessible *acc;
+    VARIANT cid;
+};
+
+static HRESULT msaa_pat_get_state(struct msaa_pattern *p, LONG *state)
+{
+    VARIANT v;
+    HRESULT hr;
+
+    VariantInit(&v);
+    *state = 0;
+    hr = IAccessible_get_accState(p->acc, p->cid, &v);
+    if (FAILED(hr))
+        return UIA_E_ELEMENTNOTAVAILABLE;
+    if (V_VT(&v) == VT_I4)
+        *state = V_I4(&v);
+    return S_OK;
+}
+
+static HRESULT msaa_pat_do_default(struct msaa_pattern *p)
+{
+    HRESULT hr = IAccessible_accDoDefaultAction(p->acc, p->cid);
+    return FAILED(hr) ? UIA_E_ELEMENTNOTAVAILABLE : S_OK;
+}
+
+static HRESULT msaa_pat_check_enabled(struct msaa_pattern *p)
+{
+    LONG state;
+    HRESULT hr = msaa_pat_get_state(p, &state);
+
+    if (FAILED(hr))
+        return hr;
+    return (state & STATE_SYSTEM_UNAVAILABLE) ? UIA_E_ELEMENTNOTENABLED : S_OK;
+}
+
+static struct msaa_pattern *msaa_pat_from(IUnknown *iface, enum msaa_pat_kind kind)
+{
+    switch (kind)
+    {
+    case MSAA_PAT_INVOKE: return CONTAINING_RECORD((IInvokeProvider *)iface, struct msaa_pattern, IInvokeProvider_iface);
+    case MSAA_PAT_VALUE: return CONTAINING_RECORD((IValueProvider *)iface, struct msaa_pattern, IValueProvider_iface);
+    case MSAA_PAT_TOGGLE: return CONTAINING_RECORD((IToggleProvider *)iface, struct msaa_pattern, IToggleProvider_iface);
+    case MSAA_PAT_EXPCOL: return CONTAINING_RECORD((IExpandCollapseProvider *)iface, struct msaa_pattern, IExpandCollapseProvider_iface);
+    default: return CONTAINING_RECORD((ISelectionItemProvider *)iface, struct msaa_pattern, ISelectionItemProvider_iface);
+    }
+}
+
+static HRESULT msaa_pat_qi(struct msaa_pattern *p, enum msaa_pat_kind kind, REFIID riid, void **ppv)
+{
+    *ppv = NULL;
+    if (IsEqualIID(riid, &IID_IUnknown))
+    {
+        switch (kind)
+        {
+        case MSAA_PAT_INVOKE: *ppv = &p->IInvokeProvider_iface; break;
+        case MSAA_PAT_VALUE: *ppv = &p->IValueProvider_iface; break;
+        case MSAA_PAT_TOGGLE: *ppv = &p->IToggleProvider_iface; break;
+        case MSAA_PAT_EXPCOL: *ppv = &p->IExpandCollapseProvider_iface; break;
+        default: *ppv = &p->ISelectionItemProvider_iface; break;
+        }
+    }
+    else if (kind == MSAA_PAT_INVOKE && IsEqualIID(riid, &IID_IInvokeProvider))
+        *ppv = &p->IInvokeProvider_iface;
+    else if (kind == MSAA_PAT_VALUE && IsEqualIID(riid, &IID_IValueProvider))
+        *ppv = &p->IValueProvider_iface;
+    else if (kind == MSAA_PAT_TOGGLE && IsEqualIID(riid, &IID_IToggleProvider))
+        *ppv = &p->IToggleProvider_iface;
+    else if (kind == MSAA_PAT_EXPCOL && IsEqualIID(riid, &IID_IExpandCollapseProvider))
+        *ppv = &p->IExpandCollapseProvider_iface;
+    else if (kind == MSAA_PAT_SELITEM && IsEqualIID(riid, &IID_ISelectionItemProvider))
+        *ppv = &p->ISelectionItemProvider_iface;
+    else
+        return E_NOINTERFACE;
+
+    InterlockedIncrement(&p->refcount);
+    return S_OK;
+}
+
+static ULONG msaa_pat_release(struct msaa_pattern *p)
+{
+    ULONG ref = InterlockedDecrement(&p->refcount);
+
+    if (!ref)
+    {
+        IAccessible_Release(p->acc);
+        free(p);
+    }
+    return ref;
+}
+
+#define MSAA_PAT_COMMON(name, kind, field, itype) \
+static HRESULT WINAPI name##_QueryInterface(itype *iface, REFIID riid, void **ppv) \
+{ return msaa_pat_qi(msaa_pat_from((IUnknown *)iface, kind), kind, riid, ppv); } \
+static ULONG WINAPI name##_AddRef(itype *iface) \
+{ return InterlockedIncrement(&msaa_pat_from((IUnknown *)iface, kind)->refcount); } \
+static ULONG WINAPI name##_Release(itype *iface) \
+{ return msaa_pat_release(msaa_pat_from((IUnknown *)iface, kind)); }
+
+MSAA_PAT_COMMON(msaa_invoke, MSAA_PAT_INVOKE, IInvokeProvider_iface, IInvokeProvider)
+MSAA_PAT_COMMON(msaa_value, MSAA_PAT_VALUE, IValueProvider_iface, IValueProvider)
+MSAA_PAT_COMMON(msaa_toggle, MSAA_PAT_TOGGLE, IToggleProvider_iface, IToggleProvider)
+MSAA_PAT_COMMON(msaa_expcol, MSAA_PAT_EXPCOL, IExpandCollapseProvider_iface, IExpandCollapseProvider)
+MSAA_PAT_COMMON(msaa_selitem, MSAA_PAT_SELITEM, ISelectionItemProvider_iface, ISelectionItemProvider)
+
+static HRESULT WINAPI msaa_invoke_Invoke(IInvokeProvider *iface)
+{
+    struct msaa_pattern *p = msaa_pat_from((IUnknown *)iface, MSAA_PAT_INVOKE);
+    HRESULT hr = msaa_pat_check_enabled(p);
+
+    return FAILED(hr) ? hr : msaa_pat_do_default(p);
+}
+
+static const IInvokeProviderVtbl msaa_invoke_vtbl = {
+    msaa_invoke_QueryInterface, msaa_invoke_AddRef, msaa_invoke_Release, msaa_invoke_Invoke,
+};
+
+static HRESULT WINAPI msaa_value_SetValue(IValueProvider *iface, LPCWSTR val)
+{
+    struct msaa_pattern *p = msaa_pat_from((IUnknown *)iface, MSAA_PAT_VALUE);
+    LONG state;
+    BSTR str;
+    HRESULT hr;
+
+    hr = msaa_pat_get_state(p, &state);
+    if (FAILED(hr))
+        return hr;
+    if (state & STATE_SYSTEM_UNAVAILABLE)
+        return UIA_E_ELEMENTNOTENABLED;
+    if (state & STATE_SYSTEM_READONLY)
+        return UIA_E_NOTSUPPORTED;
+
+    if (!(str = SysAllocString(val ? val : L"")))
+        return E_OUTOFMEMORY;
+    hr = IAccessible_put_accValue(p->acc, p->cid, str);
+    SysFreeString(str);
+    return FAILED(hr) ? UIA_E_ELEMENTNOTAVAILABLE : S_OK;
+}
+
+static HRESULT WINAPI msaa_value_get_Value(IValueProvider *iface, BSTR *ret)
+{
+    struct msaa_pattern *p = msaa_pat_from((IUnknown *)iface, MSAA_PAT_VALUE);
+    HRESULT hr;
+
+    *ret = NULL;
+    hr = IAccessible_get_accValue(p->acc, p->cid, ret);
+    if (FAILED(hr))
+        return UIA_E_ELEMENTNOTAVAILABLE;
+    if (!*ret)
+        *ret = SysAllocString(L"");
+    return *ret ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI msaa_value_get_IsReadOnly(IValueProvider *iface, BOOL *ret)
+{
+    struct msaa_pattern *p = msaa_pat_from((IUnknown *)iface, MSAA_PAT_VALUE);
+    LONG state;
+    HRESULT hr = msaa_pat_get_state(p, &state);
+
+    if (FAILED(hr))
+        return hr;
+    *ret = !!(state & STATE_SYSTEM_READONLY);
+    return S_OK;
+}
+
+static const IValueProviderVtbl msaa_value_vtbl = {
+    msaa_value_QueryInterface, msaa_value_AddRef, msaa_value_Release,
+    msaa_value_SetValue, msaa_value_get_Value, msaa_value_get_IsReadOnly,
+};
+
+static HRESULT WINAPI msaa_toggle_get_ToggleState(IToggleProvider *iface, enum ToggleState *ret)
+{
+    struct msaa_pattern *p = msaa_pat_from((IUnknown *)iface, MSAA_PAT_TOGGLE);
+    LONG state;
+    HRESULT hr = msaa_pat_get_state(p, &state);
+
+    if (FAILED(hr))
+        return hr;
+    if (state & STATE_SYSTEM_MIXED)
+        *ret = ToggleState_Indeterminate;
+    else if (state & STATE_SYSTEM_CHECKED)
+        *ret = ToggleState_On;
+    else
+        *ret = ToggleState_Off;
+    return S_OK;
+}
+
+static HRESULT WINAPI msaa_toggle_Toggle(IToggleProvider *iface)
+{
+    struct msaa_pattern *p = msaa_pat_from((IUnknown *)iface, MSAA_PAT_TOGGLE);
+    HRESULT hr = msaa_pat_check_enabled(p);
+
+    return FAILED(hr) ? hr : msaa_pat_do_default(p);
+}
+
+static const IToggleProviderVtbl msaa_toggle_vtbl = {
+    msaa_toggle_QueryInterface, msaa_toggle_AddRef, msaa_toggle_Release,
+    msaa_toggle_Toggle, msaa_toggle_get_ToggleState,
+};
+
+static HRESULT WINAPI msaa_expcol_Expand(IExpandCollapseProvider *iface)
+{
+    struct msaa_pattern *p = msaa_pat_from((IUnknown *)iface, MSAA_PAT_EXPCOL);
+    LONG state;
+    HRESULT hr = msaa_pat_check_enabled(p);
+
+    if (FAILED(hr) || FAILED(hr = msaa_pat_get_state(p, &state)))
+        return hr;
+    if (state & STATE_SYSTEM_EXPANDED)
+        return S_OK;
+    return msaa_pat_do_default(p);
+}
+
+static HRESULT WINAPI msaa_expcol_Collapse(IExpandCollapseProvider *iface)
+{
+    struct msaa_pattern *p = msaa_pat_from((IUnknown *)iface, MSAA_PAT_EXPCOL);
+    LONG state;
+    HRESULT hr = msaa_pat_check_enabled(p);
+
+    if (FAILED(hr) || FAILED(hr = msaa_pat_get_state(p, &state)))
+        return hr;
+    if (!(state & STATE_SYSTEM_EXPANDED))
+        return S_OK;
+    return msaa_pat_do_default(p);
+}
+
+static HRESULT WINAPI msaa_expcol_get_ExpandCollapseState(IExpandCollapseProvider *iface,
+        enum ExpandCollapseState *ret)
+{
+    struct msaa_pattern *p = msaa_pat_from((IUnknown *)iface, MSAA_PAT_EXPCOL);
+    LONG state;
+    HRESULT hr = msaa_pat_get_state(p, &state);
+
+    if (FAILED(hr))
+        return hr;
+    *ret = (state & STATE_SYSTEM_EXPANDED) ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
+    return S_OK;
+}
+
+static const IExpandCollapseProviderVtbl msaa_expcol_vtbl = {
+    msaa_expcol_QueryInterface, msaa_expcol_AddRef, msaa_expcol_Release,
+    msaa_expcol_Expand, msaa_expcol_Collapse, msaa_expcol_get_ExpandCollapseState,
+};
+
+static HRESULT msaa_selitem_select(struct msaa_pattern *p, LONG flags)
+{
+    VARIANT cid = p->cid;
+    HRESULT hr = msaa_pat_check_enabled(p);
+
+    if (FAILED(hr))
+        return hr;
+    hr = IAccessible_accSelect(p->acc, flags, cid);
+    return FAILED(hr) ? UIA_E_ELEMENTNOTAVAILABLE : S_OK;
+}
+
+static HRESULT WINAPI msaa_selitem_Select(ISelectionItemProvider *iface)
+{
+    return msaa_selitem_select(msaa_pat_from((IUnknown *)iface, MSAA_PAT_SELITEM),
+            SELFLAG_TAKEFOCUS | SELFLAG_TAKESELECTION);
+}
+
+static HRESULT WINAPI msaa_selitem_AddToSelection(ISelectionItemProvider *iface)
+{
+    return msaa_selitem_select(msaa_pat_from((IUnknown *)iface, MSAA_PAT_SELITEM), SELFLAG_ADDSELECTION);
+}
+
+static HRESULT WINAPI msaa_selitem_RemoveFromSelection(ISelectionItemProvider *iface)
+{
+    return msaa_selitem_select(msaa_pat_from((IUnknown *)iface, MSAA_PAT_SELITEM), SELFLAG_REMOVESELECTION);
+}
+
+static HRESULT WINAPI msaa_selitem_get_IsSelected(ISelectionItemProvider *iface, BOOL *ret)
+{
+    struct msaa_pattern *p = msaa_pat_from((IUnknown *)iface, MSAA_PAT_SELITEM);
+    LONG state;
+    HRESULT hr = msaa_pat_get_state(p, &state);
+
+    if (FAILED(hr))
+        return hr;
+    *ret = !!(state & (STATE_SYSTEM_SELECTED | STATE_SYSTEM_CHECKED));
+    return S_OK;
+}
+
+static HRESULT WINAPI msaa_selitem_get_SelectionContainer(ISelectionItemProvider *iface,
+        IRawElementProviderSimple **ret)
+{
+    *ret = NULL;
+    return S_OK;
+}
+
+static const ISelectionItemProviderVtbl msaa_selitem_vtbl = {
+    msaa_selitem_QueryInterface, msaa_selitem_AddRef, msaa_selitem_Release,
+    msaa_selitem_Select, msaa_selitem_AddToSelection, msaa_selitem_RemoveFromSelection,
+    msaa_selitem_get_IsSelected, msaa_selitem_get_SelectionContainer,
+};
+
+/* Which pattern does the proxy offer for this element? */
+static BOOL msaa_pattern_kind_from_id(PATTERNID id, enum msaa_pat_kind *kind)
+{
+    switch (id)
+    {
+    case UIA_InvokePatternId: *kind = MSAA_PAT_INVOKE; return TRUE;
+    case UIA_ValuePatternId: *kind = MSAA_PAT_VALUE; return TRUE;
+    case UIA_TogglePatternId: *kind = MSAA_PAT_TOGGLE; return TRUE;
+    case UIA_ExpandCollapsePatternId: *kind = MSAA_PAT_EXPCOL; return TRUE;
+    case UIA_SelectionItemPatternId: *kind = MSAA_PAT_SELITEM; return TRUE;
+    default: return FALSE;
+    }
+}
+
+static BOOL msaa_pattern_supported(struct msaa_provider *prov, enum msaa_pat_kind kind)
+{
+    VARIANT v;
+    LONG role = 0, state = 0;
+    HRESULT hr;
+
+    VariantInit(&v);
+    hr = IAccessible_get_accRole(prov->acc, prov->cid, &v);
+    if (FAILED(hr) || V_VT(&v) != VT_I4)
+        return FALSE;
+    role = V_I4(&v);
+    VariantInit(&v);
+    if (SUCCEEDED(IAccessible_get_accState(prov->acc, prov->cid, &v)) && V_VT(&v) == VT_I4)
+        state = V_I4(&v);
+
+    switch (kind)
+    {
+    case MSAA_PAT_INVOKE:
+        if (state & (STATE_SYSTEM_EXPANDED | STATE_SYSTEM_COLLAPSED))
+            return FALSE;
+        return role == ROLE_SYSTEM_PUSHBUTTON || role == ROLE_SYSTEM_LINK || role == ROLE_SYSTEM_MENUITEM
+                || role == ROLE_SYSTEM_BUTTONMENU || role == ROLE_SYSTEM_BUTTONDROPDOWN;
+    case MSAA_PAT_VALUE:
+        return role == ROLE_SYSTEM_TEXT || role == ROLE_SYSTEM_COMBOBOX;
+    case MSAA_PAT_TOGGLE:
+        return role == ROLE_SYSTEM_CHECKBUTTON;
+    case MSAA_PAT_EXPCOL:
+        return !!(state & (STATE_SYSTEM_EXPANDED | STATE_SYSTEM_COLLAPSED));
+    case MSAA_PAT_SELITEM:
+        return role == ROLE_SYSTEM_RADIOBUTTON || role == ROLE_SYSTEM_LISTITEM || role == ROLE_SYSTEM_PAGETAB
+                || (state & STATE_SYSTEM_SELECTABLE);
+    }
+    return FALSE;
+}
+
+static HRESULT msaa_create_pattern(struct msaa_provider *prov, enum msaa_pat_kind kind, IUnknown **ret)
+{
+    struct msaa_pattern *p;
+
+    if (!(p = calloc(1, sizeof(*p))))
+        return E_OUTOFMEMORY;
+    p->IInvokeProvider_iface.lpVtbl = &msaa_invoke_vtbl;
+    p->IValueProvider_iface.lpVtbl = &msaa_value_vtbl;
+    p->IToggleProvider_iface.lpVtbl = &msaa_toggle_vtbl;
+    p->IExpandCollapseProvider_iface.lpVtbl = &msaa_expcol_vtbl;
+    p->ISelectionItemProvider_iface.lpVtbl = &msaa_selitem_vtbl;
+    p->refcount = 1;
+    p->kind = kind;
+    p->acc = prov->acc;
+    IAccessible_AddRef(p->acc);
+    p->cid = prov->cid;
+    return msaa_pat_qi(p, kind, &IID_IUnknown, (void **)ret) == S_OK ? (msaa_pat_release(p), S_OK) : E_FAIL;
+}
+
 HRESULT WINAPI msaa_provider_GetPatternProvider(IRawElementProviderSimple *iface,
         PATTERNID pattern_id, IUnknown **ret_val)
 {
+    struct msaa_provider *msaa_prov = impl_from_msaa_provider(iface);
+    enum msaa_pat_kind kind;
+
     TRACE("%p, %d, %p\n", iface, pattern_id, ret_val);
 
     *ret_val = NULL;
@@ -646,6 +1026,12 @@ HRESULT WINAPI msaa_provider_GetPatternProvider(IRawElementProviderSimple *iface
         return IRawElementProviderSimple_QueryInterface(iface, &IID_IUnknown, (void **)ret_val);
 
     default:
+        if (msaa_pattern_kind_from_id(pattern_id, &kind))
+        {
+            if (msaa_pattern_supported(msaa_prov, kind))
+                return msaa_create_pattern(msaa_prov, kind, ret_val);
+            break;
+        }
         FIXME("Unimplemented patternId %d\n", pattern_id);
         break;
     }
@@ -1793,6 +2179,57 @@ static ULONG WINAPI base_hwnd_fragment_Release(IRawElementProviderFragment *ifac
     return IRawElementProviderSimple_Release(&base_hwnd_prov->IRawElementProviderSimple_iface);
 }
 
+/*
+ * Child windows form the children of an HWND element, in z-order. Invisible windows are left out; top-level windows
+ * with an owner are children of their owner (see NavigateDirection_Parent) and not of the desktop. Whether Windows
+ * keeps invisible windows in the raw view is VERIFY ON ORACLE.
+ */
+static BOOL base_hwnd_child_ok(HWND child, BOOL parent_is_desktop)
+{
+    if (!IsWindowVisible(child))
+        return FALSE;
+    if (parent_is_desktop && GetWindow(child, GW_OWNER))
+        return FALSE;
+    return TRUE;
+}
+
+static HWND base_hwnd_navigate_hwnd(HWND hwnd, enum NavigateDirection direction)
+{
+    HWND cur, parent;
+    BOOL forward, desktop_parent;
+
+    switch (direction)
+    {
+    case NavigateDirection_FirstChild:
+    case NavigateDirection_LastChild:
+        parent = hwnd;
+        cur = GetWindow(hwnd, GW_CHILD);
+        if (cur && direction == NavigateDirection_LastChild)
+            cur = GetWindow(cur, GW_HWNDLAST);
+        forward = direction == NavigateDirection_FirstChild;
+        break;
+
+    case NavigateDirection_NextSibling:
+    case NavigateDirection_PreviousSibling:
+        if (hwnd == GetDesktopWindow() || !(parent = GetAncestor(hwnd, GA_PARENT)))
+            return NULL;
+        if (parent == GetDesktopWindow() && GetWindow(hwnd, GW_OWNER))
+            return NULL;
+        forward = direction == NavigateDirection_NextSibling;
+        cur = GetWindow(hwnd, forward ? GW_HWNDNEXT : GW_HWNDPREV);
+        break;
+
+    default:
+        return NULL;
+    }
+
+    desktop_parent = parent == GetDesktopWindow();
+    while (cur && !base_hwnd_child_ok(cur, desktop_parent))
+        cur = GetWindow(cur, forward ? GW_HWNDNEXT : GW_HWNDPREV);
+
+    return cur;
+}
+
 static HRESULT WINAPI base_hwnd_fragment_Navigate(IRawElementProviderFragment *iface,
         enum NavigateDirection direction, IRawElementProviderFragment **ret_val)
 {
@@ -1828,8 +2265,13 @@ static HRESULT WINAPI base_hwnd_fragment_Navigate(IRawElementProviderFragment *i
     case NavigateDirection_LastChild:
     case NavigateDirection_PreviousSibling:
     case NavigateDirection_NextSibling:
-        FIXME("Unimplemented NavigateDirection %d\n", direction);
-        return E_NOTIMPL;
+    {
+        HWND other = base_hwnd_navigate_hwnd(base_hwnd_prov->hwnd, direction);
+
+        if (other)
+            hr = create_base_hwnd_provider(other, &elprov);
+        break;
+    }
 
     default:
         FIXME("Invalid NavigateDirection %d\n", direction);
