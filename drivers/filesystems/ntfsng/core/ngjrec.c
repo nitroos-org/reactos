@@ -659,6 +659,128 @@ out:
 	return err;
 }
 
+/* Runs one $MFT record 0 attribute can hold (a 4 KiB record of two-byte runs), for ngj_mft_pair. */
+#define NGJ_MFT_RUNS 2048
+
+/*
+ * Attribute @type of the unfixed record @p maps every cluster the same attribute of @m maps, to the same place, and none of
+ * its sizes is smaller: @p is @m grown (or the same).  For $DATA, *@lcn0 gets where @p's first run starts.  0 when not, or
+ * when either does not decode.
+ */
+static int mft_attr_covers(u32 rs, u8 *p, u8 *m, u32 type, struct ngj_run *rp, struct ngj_run *rm, s64 *lcn0)
+{
+	u8 *a = find_attr(p, rs, type), *b = find_attr(m, rs, type);
+	int np, nm, i = 0;
+	if (!a || !b)
+		return !a && !b && type != AT_DATA_T;
+	if (a[8] != b[8])
+		return 0;
+	if (!a[8])
+		return g32(a + 0x10) >= g32(b + 0x10);
+	if (g64(a + 0x10) || g64(b + 0x10) || g64(a + 0x28) < g64(b + 0x28) || g64(a + 0x30) < g64(b + 0x30) ||
+	    g64(a + 0x38) < g64(b + 0x38))
+		return 0;
+	np = decode_runs(a, g32(a + 4), rp, NGJ_MFT_RUNS);
+	nm = decode_runs(b, g32(b + 4), rm, NGJ_MFT_RUNS);
+	if (np <= 0 || nm < 0)
+		return 0;
+	if (lcn0)
+		*lcn0 = rp[0].lcn;
+	for (int k = 0; k < nm; k++) {
+		s64 v = rm[k].vcn, end = rm[k].vcn + rm[k].len;
+		if (rm[k].lcn < 0)
+			return 0;
+		while (v < end) {
+			while (i < np && rp[i].vcn + rp[i].len <= v)
+				i++;
+			if (i == np || rp[i].vcn > v || rp[i].lcn < 0 || rp[i].lcn + (v - rp[i].vcn) != rm[k].lcn + (v - rm[k].vcn))
+				return 0;
+			v = min_t(s64, end, rp[i].vcn + rp[i].len);
+		}
+	}
+	return 1;
+}
+
+/*
+ * A volume without a journal of ours whose $MFT record 0 differs from its $MFTMirr copy.  Without a journal, record 0 is
+ * written in place when $MFT grows, the record first and flushed, then the copy (ntfs_mirror_after_primary): a cut between
+ * the two leaves the copy older, and the core's $MFTMirr check keeps the volume read-only for good.  Windows writes $MFT
+ * over an unequal mirror when it mounts such a volume (measured: no message, the mirror equal afterwards).  Here the record
+ * is kept only when both copies check out, both are in use, the record's $DATA and $BITMAP map everything the copy's map
+ * (to the same clusters, sizes not smaller) and $DATA starts where the boot sector puts $MFT: the copy is then the same
+ * record before a growth.  A copy that maps something the record does not (the record would lose records), a torn copy or
+ * anything else is left to the core (read-only, as before).  With @write the record is written over the copy and flushed;
+ * otherwise it is shown in the copy's place through the read-only overlay of @b, and the caller's consistency check decides
+ * on that view.  1 when made (or shown) equal, 0 when there was nothing to do or it is not this case, -errno on a failed
+ * read or write.
+ */
+int ngj_mft_pair(void *osdev, u64 size, unsigned int devsec, struct block_device *b, int write)
+{
+	struct ngj_vol *jv = kmalloc(sizeof(*jv), GFP_KERNEL);
+	struct ngj_run *rp = NULL, *rm = NULL;
+	u8 *p = NULL, *m = NULL, *a = NULL, *c = NULL;
+	u64 po, mo;
+	s64 lcn0 = -1;
+	u32 rs;
+	int err;
+	if (!jv)
+		return -ENOMEM;
+	err = ngj_probe(osdev, size, devsec, jv);
+	if (err == -ENOMEM)
+		goto out;
+	/*
+	 * Only the boot sector's geometry is needed, checked again here: whatever the probe says about $LogFile (a $LogFile our
+	 * journal cannot use is the case this is for).  A volume larger than its device or a $LogFile over its metadata (-ERANGE)
+	 * stays read-only anyway; unreadable records (-EIO) are left alone.
+	 */
+	if (err == -ERANGE || err == -EIO || !pow2(jv->bps) || jv->bps < devsec || !pow2(jv->cluster) || jv->cluster > 2u << 20 ||
+	    jv->recsz < 1024 || jv->recsz > 4096 || jv->recsz % devsec || jv->mft_lcn >= size / jv->cluster ||
+	    jv->mirr_lcn >= size / jv->cluster) {
+		err = 0;
+		goto out;
+	}
+	rs = jv->recsz;
+	po = jv->mft_lcn * jv->cluster;
+	mo = jv->mirr_lcn * jv->cluster;
+	err = -ENOMEM;
+	p = kmalloc(rs, GFP_KERNEL);
+	m = kmalloc(rs, GFP_KERNEL);
+	a = kmalloc(rs, GFP_KERNEL);
+	c = kmalloc(rs, GFP_KERNEL);
+	rp = kmalloc_array(NGJ_MFT_RUNS, sizeof(*rp), GFP_KERNEL);
+	rm = kmalloc_array(NGJ_MFT_RUNS, sizeof(*rm), GFP_KERNEL);
+	if (!p || !m || !a || !c || !rp || !rm)
+		goto out;
+	err = -EIO;
+	if (dread(jv, po, p, rs) || dread(jv, mo, m, rs))
+		goto out;
+	err = 0;
+	if (!memcmp(p, m, rs))
+		goto out;
+	memcpy(a, p, rs);
+	memcpy(c, m, rs);
+	if (unfix(a, rs) || unfix(c, rs) || !(g16(a + 0x16) & 1) || !(g16(c + 0x16) & 1))
+		goto out;
+	if (!mft_attr_covers(rs, a, c, AT_DATA_T, rp, rm, &lcn0) || lcn0 != (s64)jv->mft_lcn ||
+	    !mft_attr_covers(rs, a, c, AT_BITMAP_T, rp, rm, NULL))
+		goto out;
+	if (write) {
+		err = dwrite(jv, mo, p, rs) || ngos_dev_flush(jv->osdev) ? -EIO : 1;
+	} else {
+		jv->bdev = b;
+		err = show_bytes(jv, mo, p, rs) ? -EIO : 1;
+	}
+out:
+	kfree(rp);
+	kfree(rm);
+	kfree(p);
+	kfree(m);
+	kfree(a);
+	kfree(c);
+	kfree(jv);
+	return err;
+}
+
 /*
  * Returns NGJ_NONE (no journal of ours: the caller's usual dirty-volume policy applies), NGJ_UNREAD
  * (the log or $Volume could not be read, or no memory: whether a journal is pending is unknown),

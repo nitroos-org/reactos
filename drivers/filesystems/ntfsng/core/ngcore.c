@@ -86,6 +86,8 @@ struct ngc_vol {
 	int jrepair;                    /* damaged only because the journal header says "needs repair" (chkdsk /f may ask for a
 					   repair mount when its check finds nothing: ngj_recover @repair) */
 	int checked;                    /* the mount-time consistency check ran to its verdict */
+	int mft_pair;                   /* the check pass shows $MFT record 0 in its mirror's place (ngj_mft_pair): the write pass
+					   writes it there only after that check ran and passed */
 	int unmarked;                   /* it found records or clusters in use that their bitmap marks free (no damage else):
 					   the write pass sets those bits (ngc_mark_unmarked) */
 	int stale;                      /* its only damage is stale names (ngfsck.h): the write pass removes them and frees
@@ -548,6 +550,23 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			printk(KERN_ERR "$Volume and its mirror could not be compared (%d)\n", e);
 	}
 	/*
+	 * No journal of ours and $MFT record 0 different from its $MFTMirr copy, where the record maps everything the copy maps
+	 * (a cut between the two writes when $MFT grew: the record goes first and is flushed, ntfs_mirror_after_primary): the
+	 * check pass shows the record in both places and the consistency check decides; only a write pass after a check that
+	 * ran and passed writes it over the copy.  Windows writes $MFT over an unequal mirror at mount (measured); a copy that
+	 * maps more than the record, or a torn one, is left to the core (read-only, as before).
+	 */
+	if (want_rw && jrec == NGJ_NONE) {
+		int e = ngj_mft_pair(osdev, size, sector_size, b, pass == NGC_PASS_WRITE);
+		if (e > 0) {
+			v->mft_pair = pass == NGC_PASS_CHECK;
+			printk(KERN_WARNING "$MFT record 0: its mirror copy is older (the record maps all it maps and more): %s\n",
+			       pass == NGC_PASS_WRITE ? "rewritten from the record" : "the record is used in both places for the check");
+		} else if (e < 0) {
+			printk(KERN_ERR "$MFT record 0 and its mirror copy could not be compared (%d)\n", e);
+		}
+	}
+	/*
 	 * A $LogFile our journal cannot use (-EINVAL from the probe: its runs do not fit pages, as mkntfs makes it with
 	 * 512-byte clusters): every session of ours writes metadata in place, so the dirty flag that a crash or a failed
 	 * session leaves has no journal of ours behind it either.  Only a repair asked for (chkdsk /f, NGC_MOUNT_REPAIR)
@@ -683,6 +702,8 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			else
 				printk(KERN_WARNING "dirty flag without a journal of ours: $LogFile clean, consistency check passed, the write pass clears the flag\n");
 		}
+		if (!*why_ro && v->mft_pair && !v->checked)
+			*why_ro = "$MFT record 0 differs from its mirror copy and the mount-time check could not run";
 		/*
 		 * The journal demands a repair, or cannot say whether one is needed, or the volume reaches past its
 		 * device: read-only for good, as a volume the check found damaged, so a system volume still boots
