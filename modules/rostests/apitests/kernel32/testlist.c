@@ -90,6 +90,7 @@ extern void func_ConsoleWriteLatency(void);
 extern void func_ConsoleBadBuffer(void);
 extern void func_ConsoleBigWrite(void);
 extern void func_ConsoleBigCellWrite(void);
+extern void func_ConsoleLastRowWide(void);
 extern void func_ConsoleReadLargeBuffer(void);
 extern void func_ConsoleWaitHandle(void);
 extern void func_CopyFile2(void);
@@ -457,6 +458,7 @@ const struct test winetest_testlist[] =
     { "ConsoleBadBuffer",            func_ConsoleBadBuffer },
     { "ConsoleBigWrite",             func_ConsoleBigWrite },
     { "ConsoleBigCellWrite",         func_ConsoleBigCellWrite },
+    { "ConsoleLastRowWide",          func_ConsoleLastRowWide },
     { "ConsoleReadLargeBuffer",      func_ConsoleReadLargeBuffer },
     { "ConsoleWaitHandle",           func_ConsoleWaitHandle },
     { "CopyFile2",                   func_CopyFile2 },
