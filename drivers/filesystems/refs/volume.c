@@ -1,0 +1,337 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+#include "refs.h"
+
+static PDEVICE_OBJECT ControlDevice;
+
+static VOID Destroy(REFS_VOLUME *Volume)
+{
+    refs_ns_close(Volume->Namespace);
+    refs_volume_close(Volume->Core);
+    if (Volume->NotifySync)
+        FsRtlNotifyUninitializeSync(&Volume->NotifySync);
+    ExDeleteResourceLite(&Volume->Gate);
+    if (Volume->Spare)
+        ExFreePool(Volume->Spare);
+    if (Volume->Reaper)
+        IoFreeWorkItem(Volume->Reaper);
+    IoDeleteDevice(Volume->Device);
+}
+
+static VOID NTAPI Reap(PDEVICE_OBJECT Device, PVOID Context)
+{
+    REFS_VOLUME *Volume = Context;
+    PVPB Vpb = Volume->Vpb;
+    LARGE_INTEGER Delay;
+    KIRQL Level;
+    BOOLEAN Ready;
+
+    Delay.QuadPart = -100000;
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    IoAcquireVpbSpinLock(&Level);
+    Ready = !Volume->Pins && Vpb->ReferenceCount == 1 && !(Vpb->Flags & VPB_PERSISTENT);
+    if (Ready)
+        Vpb->ReferenceCount--;
+    IoReleaseVpbSpinLock(Level);
+    if (!Ready)
+    {
+        IoQueueWorkItem(Volume->Reaper, Reap, DelayedWorkQueue, Volume);
+        return;
+    }
+    ExFreePool(Vpb);
+    ObDereferenceObject(Volume->Disk.Target);
+    Destroy(Volume);
+}
+
+VOID RefsUnpin(REFS_VOLUME *Volume)
+{
+    if (!InterlockedDecrement(&Volume->Pins) && !InterlockedExchange(&Volume->Queued, 1))
+        IoQueueWorkItem(Volume->Reaper, Reap, DelayedWorkQueue, Volume);
+}
+
+static NTSTATUS Mount(PIO_STACK_LOCATION Stack)
+{
+    PVPB Vpb = Stack->Parameters.MountVolume.Vpb;
+    PDEVICE_OBJECT Target = Stack->Parameters.MountVolume.DeviceObject, Device;
+    REFS_VOLUME *Volume;
+    WCHAR Label[REFS_LABEL_MAX_UNITS];
+    u32 Units = 0;
+    NTSTATUS Status;
+    KIRQL Level;
+    int Error;
+
+    Status = IoCreateDevice(ControlDevice->DriverObject, sizeof(*Volume), NULL,
+                            FILE_DEVICE_DISK_FILE_SYSTEM, FILE_READ_ONLY_DEVICE, FALSE, &Device);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Volume = Device->DeviceExtension;
+    Volume->Device = Device;
+    Volume->Vpb = Vpb;
+    Volume->Pins = 1;
+    InitializeListHead(&Volume->Files);
+    InitializeListHead(&Volume->Notifications);
+    ExInitializeResourceLite(&Volume->Gate);
+    Status = RefsInitDisk(&Volume->Disk, Target);
+    if (!NT_SUCCESS(Status))
+        goto Fail;
+    Error = refs_volume_open(&Volume->Disk.Device, NULL, &Volume->Core);
+    if (!Error)
+        Error = refs_ns_open(Volume->Core, &Volume->Namespace);
+    if (Error || Volume->Core->vbr.sector_size != Volume->Disk.Sector)
+    {
+        Status = Error == -ENOMEM ? STATUS_INSUFFICIENT_RESOURCES : STATUS_UNRECOGNIZED_VOLUME;
+        goto Fail;
+    }
+    Volume->Spare = ExAllocatePoolWithTag(NonPagedPool, sizeof(VPB), ' BPV');
+    Volume->Reaper = IoAllocateWorkItem(Device);
+    if (!Volume->Spare || !Volume->Reaper)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Fail;
+    }
+    RtlZeroMemory(Volume->Spare, sizeof(VPB));
+    Volume->Spare->Type = IO_TYPE_VPB;
+    Volume->Spare->Size = sizeof(VPB);
+    Volume->Spare->RealDevice = Vpb->RealDevice;
+    _SEH2_TRY
+    {
+        FsRtlNotifyInitializeSync(&Volume->NotifySync);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        goto Fail;
+    if (refs_volume_label(Volume->Core, (u8 *)Label, &Units))
+        Units = 0;
+    Vpb->VolumeLabelLength = min(Units * sizeof(WCHAR), sizeof(Vpb->VolumeLabel));
+    RtlCopyMemory(Vpb->VolumeLabel, Label, Vpb->VolumeLabelLength);
+    Vpb->SerialNumber = (ULONG)Volume->Core->vbr.serial;
+    Device->StackSize = Target->StackSize + 1;
+    Device->AlignmentRequirement = Target->AlignmentRequirement;
+    Device->SectorSize = (USHORT)Volume->Disk.Sector;
+    IoAcquireVpbSpinLock(&Level);
+    Vpb->ReferenceCount++;
+    Vpb->DeviceObject = Device;
+    IoReleaseVpbSpinLock(Level);
+    Device->Flags &= ~DO_DEVICE_INITIALIZING;
+    DbgPrint("ReFS: %u.%u read-only, checkpoint %I64u, no log replay\n",
+             Volume->Core->vbr.major, Volume->Core->vbr.minor, Volume->Core->ck.clock);
+    return STATUS_SUCCESS;
+Fail:
+    Destroy(Volume);
+    return Status;
+}
+
+static VOID Dismount(REFS_VOLUME *Volume)
+{
+    KIRQL Level;
+    PVPB Old = Volume->Vpb;
+    if (Volume->Gone)
+        return;
+    Volume->Gone = TRUE;
+    IoAcquireVpbSpinLock(&Level);
+    if (Old->RealDevice->Vpb == Old)
+    {
+        Volume->Spare->Flags = Old->Flags & VPB_REMOVE_PENDING;
+        Old->RealDevice->Vpb = Volume->Spare;
+        Volume->Spare = NULL;
+    }
+    IoReleaseVpbSpinLock(Level);
+    RefsUnpin(Volume);
+}
+
+static NTSTATUS FsControl(REFS_VOLUME *Volume, REFS_FILE *File, PIRP Irp, PIO_STACK_LOCATION Stack)
+{
+    ULONG Code = Stack->Parameters.FileSystemControl.FsControlCode;
+    NTSTATUS Status = STATUS_SUCCESS;
+    if (Stack->MinorFunction == IRP_MN_VERIFY_VOLUME)
+    {
+        ExAcquireResourceExclusiveLite(&Volume->Gate, TRUE);
+        Dismount(Volume);
+        ExReleaseResourceLite(&Volume->Gate);
+        return STATUS_WRONG_VOLUME;
+    }
+    if (!File || Stack->MinorFunction != IRP_MN_USER_FS_REQUEST)
+        return STATUS_INVALID_DEVICE_REQUEST;
+    ExAcquireResourceExclusiveLite(&Volume->Gate, TRUE);
+    switch (Code)
+    {
+        case FSCTL_IS_VOLUME_MOUNTED:
+            break;
+        case FSCTL_GET_REPARSE_POINT:
+            Status = RefsReparse(Volume, &File->Entry, Irp, Stack->Parameters.FileSystemControl.OutputBufferLength, FALSE);
+            break;
+        case FSCTL_LOCK_VOLUME:
+            if (!File->Raw || Volume->Handles != 1 || Volume->LockOwner)
+                Status = STATUS_ACCESS_DENIED;
+            else
+                Volume->LockOwner = Stack->FileObject;
+            break;
+        case FSCTL_UNLOCK_VOLUME:
+            if (Volume->LockOwner != Stack->FileObject)
+                Status = STATUS_NOT_LOCKED;
+            else
+                Volume->LockOwner = NULL;
+            break;
+        case FSCTL_DISMOUNT_VOLUME:
+            if (!File->Raw || (Volume->LockOwner && Volume->LockOwner != Stack->FileObject))
+                Status = STATUS_ACCESS_DENIED;
+            else
+                Dismount(Volume);
+            break;
+        case FSCTL_GET_COMPRESSION:
+            if (Stack->Parameters.FileSystemControl.OutputBufferLength < sizeof(USHORT))
+                Status = STATUS_BUFFER_TOO_SMALL;
+            else
+            {
+                *(PUSHORT)Irp->AssociatedIrp.SystemBuffer = COMPRESSION_FORMAT_NONE;
+                Irp->IoStatus.Information = sizeof(USHORT);
+            }
+            break;
+        default:
+            Status = STATUS_MEDIA_WRITE_PROTECTED;
+    }
+    ExReleaseResourceLite(&Volume->Gate);
+    return Status;
+}
+
+static NTSTATUS Pnp(REFS_VOLUME *Volume, UCHAR Minor)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    ExAcquireResourceExclusiveLite(&Volume->Gate, TRUE);
+    if (Minor == IRP_MN_QUERY_REMOVE_DEVICE)
+    {
+        if (!IsListEmpty(&Volume->Files))
+            Status = STATUS_DEVICE_BUSY;
+        else
+            Volume->Removing = TRUE;
+    }
+    else if (Minor == IRP_MN_CANCEL_REMOVE_DEVICE)
+        Volume->Removing = FALSE;
+    else if (Minor == IRP_MN_REMOVE_DEVICE || Minor == IRP_MN_SURPRISE_REMOVAL)
+        Dismount(Volume);
+    ExReleaseResourceLite(&Volume->Gate);
+    return Status;
+}
+
+static NTSTATUS Request(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack)
+{
+    PFILE_OBJECT Object = Stack->FileObject;
+    REFS_FILE *File = Object ? Object->FsContext : NULL;
+    switch (Stack->MajorFunction)
+    {
+        case IRP_MJ_CLOSE:
+            if (File)
+                RefsClose(Volume, Object);
+            return STATUS_SUCCESS;
+        case IRP_MJ_CLEANUP:
+            if (File)
+                RefsCleanup(Volume, Irp, Object);
+            return STATUS_SUCCESS;
+        case IRP_MJ_SHUTDOWN:
+        case IRP_MJ_FLUSH_BUFFERS:
+            return STATUS_SUCCESS;
+        case IRP_MJ_WRITE:
+        case IRP_MJ_SET_INFORMATION:
+        case IRP_MJ_SET_VOLUME_INFORMATION:
+        case IRP_MJ_SET_EA:
+        case IRP_MJ_SET_SECURITY:
+            return STATUS_MEDIA_WRITE_PROTECTED;
+    }
+    if (Volume->Gone)
+        return STATUS_VOLUME_DISMOUNTED;
+    if (Stack->MajorFunction == IRP_MJ_CREATE)
+        return RefsCreate(Volume, Irp, Stack);
+    if (Stack->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL)
+        return FsControl(Volume, File, Irp, Stack);
+    if (!File)
+        return STATUS_INVALID_DEVICE_REQUEST;
+    switch (Stack->MajorFunction)
+    {
+        case IRP_MJ_READ: return RefsRead(File, Irp, Stack);
+        case IRP_MJ_DIRECTORY_CONTROL: return RefsDirectory(File, Irp, Stack);
+        case IRP_MJ_QUERY_INFORMATION: return RefsQuery(File, Irp, Stack);
+        case IRP_MJ_QUERY_VOLUME_INFORMATION: return RefsQueryVolume(Volume, Irp, Stack);
+        case IRP_MJ_QUERY_SECURITY: return RefsQuerySecurity(File, Irp, Stack);
+        case IRP_MJ_QUERY_EA: return STATUS_NO_EAS_ON_FILE;
+        case IRP_MJ_DEVICE_CONTROL:
+            return STATUS_MEDIA_WRITE_PROTECTED;
+        default: return STATUS_INVALID_DEVICE_REQUEST;
+    }
+}
+
+static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    REFS_VOLUME *Volume = Device->DeviceExtension;
+    NTSTATUS Status = STATUS_INVALID_DEVICE_REQUEST;
+    BOOLEAN Complete = TRUE, Top = IoGetTopLevelIrp() == NULL;
+    FsRtlEnterFileSystem();
+    if (Top)
+        IoSetTopLevelIrp(Irp);
+    Irp->IoStatus.Information = 0;
+    if (Device == ControlDevice)
+    {
+        if (Stack->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL && Stack->MinorFunction == IRP_MN_MOUNT_VOLUME)
+            Status = Mount(Stack);
+        else if (Stack->MajorFunction == IRP_MJ_CREATE || Stack->MajorFunction == IRP_MJ_CLEANUP ||
+                 Stack->MajorFunction == IRP_MJ_CLOSE || Stack->MajorFunction == IRP_MJ_SHUTDOWN)
+            Status = STATUS_SUCCESS;
+    }
+    else
+    {
+        InterlockedIncrement(&Volume->Pins);
+        if (Stack->MajorFunction == IRP_MJ_PNP)
+        {
+            Status = Pnp(Volume, Stack->MinorFunction);
+            if (NT_SUCCESS(Status))
+            {
+                Complete = FALSE;
+                IoSkipCurrentIrpStackLocation(Irp);
+                Status = IoCallDriver(Volume->Disk.Target, Irp);
+            }
+        }
+        else if (Stack->MajorFunction == IRP_MJ_LOCK_CONTROL && Stack->FileObject &&
+                 Stack->FileObject->FsContext && !Volume->Gone)
+        {
+            REFS_FILE *File = Stack->FileObject->FsContext;
+            Complete = FALSE;
+            Status = FsRtlProcessFileLock(&File->Locks, Irp, NULL);
+        }
+        else
+            Status = Request(Volume, Irp, Stack);
+        RefsUnpin(Volume);
+    }
+    if (Top)
+        IoSetTopLevelIrp(NULL);
+    FsRtlExitFileSystem();
+    if (Complete && Status != STATUS_PENDING)
+    {
+        Irp->IoStatus.Status = Status;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    }
+    return Status;
+}
+
+NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING RegistryPath)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\ReFS");
+    ULONG Index;
+    NTSTATUS Status;
+#ifdef REFS_FIXTURE
+    refs_vbr_any_container_size = true;
+#endif
+    Status = IoCreateDevice(Driver, 0, &Name, FILE_DEVICE_DISK_FILE_SYSTEM, 0, FALSE, &ControlDevice);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    for (Index = 0; Index <= IRP_MJ_MAXIMUM_FUNCTION; Index++)
+        Driver->MajorFunction[Index] = Dispatch;
+    Driver->FastIoDispatch = &RefsFastIo;
+    ControlDevice->Flags &= ~DO_DEVICE_INITIALIZING;
+    IoRegisterFileSystem(ControlDevice);
+    return STATUS_SUCCESS;
+}

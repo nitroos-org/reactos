@@ -18,3 +18,16 @@ add_library(refszstd STATIC
     ../btrfs/zstd/zstd_common.c ../btrfs/zstd/zstd_ddict.c
     ../btrfs/zstd/zstd_decompress.c ../btrfs/zstd/zstd_decompress_block.c)
 add_dependencies(refszstd psdk)
+
+function(add_refs_driver target)
+    add_library(${target} MODULE backend.c device.c volume.c create.c security.c
+        directory.c read.c info.c ../btrfs/xxhash.c)
+    set_module_type(${target} kernelmodedriver)
+    target_link_libraries(${target} refscore refszstd chkstk ${PSEH_LIB})
+    add_importlibs(${target} ntoskrnl hal)
+endfunction()
+add_refs_driver(refs)
+if(ENABLE_ROSTESTS)
+    add_refs_driver(refstest)
+    target_compile_definitions(refstest PRIVATE REFS_FIXTURE)
+endif()
