@@ -664,6 +664,14 @@ START_TEST(AppxProvision)
         ok(!service_exists(L"Orm5ApitestSvcLs"), "M36-42 S3: removal left the service behind\n");
     }
 
+    /* M36-42 S2 (Windows 10 19045): a service localSystem with only runFullTrust, no service capability, is an invalid manifest (0x80080204) for a standard user
+     * and for an elevated administrator alike: the manifest is read before the elevation rule is applied. */
+    s = base_spec(); s.name = "Orm5.SvcNoCap";
+    s.ext = "<desktop6:Extension Category=\"windows.service\" Executable=\"app.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+            "<desktop6:Service Name=\"Orm5ApitestSvcNc\" StartupType=\"manual\" StartAccount=\"localSystem\"/></desktop6:Extension>";
+    if (build(&svc, &s)) std_adm("M36-42 S2", &svc, E_MINVER, E_MINVER);
+    ok(!service_exists(L"Orm5ApitestSvcNc"), "M36-42 S2: a refused install left a service behind\n");
+
     /* OUR RULE (msix-9 M2, landed): a package that declares firewall rules from a non-elevated caller is refused with 0x80073D19 and leaves no key.
      * Windows completes it for a standard user (M36-42 F1, owner decision pending below); this row pins what the system does today. */
     s = base_spec(); s.name = "Orm5.Fw";
