@@ -697,6 +697,8 @@ static struct ntfs_inode *__ntfs_create(struct mnt_idmap *idmap, struct inode *d
 	return ni;
 
 err_out:
+	/* The roll back below ignores the errors of its steps: a lack of memory marks the volume whether it worked or not. */
+	ntfs_mark_if_failed(ni->vol, err);
 	if (rollback_sd)
 		ntfs_attr_remove(ni, AT_SECURITY_DESCRIPTOR, AT_UNNAMED, 0);
 
@@ -714,14 +716,18 @@ err_out:
 		int err2;
 
 		err2 = ntfs_mft_record_free(ni->vol, *(ni->ext.extent_ntfs_inos));
-		if (err2)
+		if (err2) {
 			ntfs_error(sb,
 				"Failed to free extent MFT record. Leaving inconsistent metadata.\n");
+			NVolSetErrors(ni->vol);
+		}
 		ntfs_inode_close(*(ni->ext.extent_ntfs_inos));
 	}
-	if (ntfs_mft_record_free(ni->vol, ni))
+	if (ntfs_mft_record_free(ni->vol, ni)) {
 		ntfs_error(sb,
 			"Failed to free MFT record. Leaving inconsistent metadata. Run chkdsk.\n");
+		NVolSetErrors(ni->vol);
+	}
 	unmap_mft_record(ni);
 	kfree(fn);
 	kfree(si);
@@ -1013,6 +1019,8 @@ search:
 	ntfs_debug("Done.\n");
 	return 0;
 err_out:
+	/* Names, index entries and attributes are removed one by one, none of it is put back. */
+	ntfs_mark_if_failed(ni->vol, err);
 	ntfs_attr_put_search_ctx(actx);
 	if (need_lock) {
 		mutex_unlock(&dir_ni->mrec_lock);
@@ -1258,7 +1266,9 @@ static int __ntfs_link(struct ntfs_inode *ni, struct ntfs_inode *dir_ni,
 	return 0;
 rollback_failed:
 	ntfs_error(sb, "Rollback failed. Leaving inconsistent metadata.\n");
+	NVolSetErrors(ni->vol);
 err_out:
+	ntfs_mark_if_failed(ni->vol, err);
 	kfree(fn);
 	if (!IS_ERR_OR_NULL(ni_mrec))
 		unmap_mft_record(ni);
@@ -1378,6 +1388,8 @@ static int ntfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 
 		ntfs_error(sb, "Failed to delete old ntfs inode(%llu) in old dir, err : %d\n",
 				old_ni->mft_no, err);
+		/* How far the delete got is not known: the volume is left marked for repair. */
+		NVolSetErrors(vol);
 		err2 = ntfs_delete(old_ni, new_dir_ni, uname_new, new_name_len, false);
 		if (err2)
 			ntfs_error(sb, "Failed to delete old ntfs inode in new dir, err : %d\n",
@@ -1396,6 +1408,8 @@ static int ntfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 	inode_inc_iversion(new_dir);
 
 err_out:
+	/* The delete of an old target, the link and the delete of the old name are not undone as a whole. */
+	ntfs_mark_if_failed(vol, err);
 	if (old_dir == new_dir) {
 		mutex_unlock(&old_dir_ni->mrec_lock);
 	} else if (new_dir_first) {

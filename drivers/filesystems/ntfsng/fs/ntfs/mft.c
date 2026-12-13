@@ -2835,6 +2835,19 @@ mft_rec_already_initialized:
 
 		(*ni)->mrec = kmemdup(m, vol->mft_record_size, GFP_NOFS);
 		if (!(*ni)->mrec) {
+			/*
+			 * The record was marked in use above and the bit is given back below: the record goes
+			 * back to what it was, as when the extent record cannot be mapped, or it would be found
+			 * in use with a free bit by the next allocation (the volume is then marked for repair
+			 * and the bit stays set for a record that holds no file).
+			 */
+			if (forced_reserved_record) {
+				m->base_mft_record = 0;
+			} else {
+				m->flags &= cpu_to_le16(~le16_to_cpu(MFT_RECORD_IN_USE));
+				m->flags &= cpu_to_le16(~le16_to_cpu(MFT_RECORD_IS_DIRECTORY));
+			}
+			ntfs_mft_mark_dirty(folio);
 			folio_unlock(folio);
 			kunmap_local(m);
 			folio_put(folio);
@@ -3071,14 +3084,17 @@ bitmap_rollback:
 	memalloc_flags = memalloc_nofs_save();
 	if (base_ni->mft_no != FILE_MFT)
 		down_write(&vol->mftbmp_lock);
-	if (ntfs_bitmap_set_bit(vol->mftbmp_ino, mft_no))
+	if (ntfs_bitmap_set_bit(vol->mftbmp_ino, mft_no)) {
 		ntfs_error(vol->sb, "ntfs_bitmap_set_bit failed in bitmap_rollback\n");
+		NVolSetErrors(vol);
+	}
 	if (base_ni->mft_no != FILE_MFT)
 		up_write(&vol->mftbmp_lock);
 	memalloc_nofs_restore(memalloc_flags);
 sync_rollback:
 	ntfs_error(vol->sb,
 		"Eeek! Rollback failed in %s. Leaving inconsistent metadata!\n", __func__);
+	NVolSetErrors(vol);
 	ni_mrec->flags |= MFT_RECORD_IN_USE;
 	ni_mrec->sequence_number = old_seq_no;
 	ni_mrec->base_mft_record = old_base_mft_record;
