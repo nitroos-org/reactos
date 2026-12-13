@@ -208,6 +208,11 @@ ScmGetServiceManagerFromHandle(SC_RPC_HANDLE Handle)
 {
     PMANAGER_HANDLE pManager = NULL;
 
+    /* An object of ours is at least 8-byte aligned. A context handle of another kind (a notification: its value is an odd
+       number, not an address) is no manager handle, and is not read */
+    if (((ULONG_PTR)Handle & 1) != 0)
+        return NULL;
+
     _SEH2_TRY
     {
         if (((PMANAGER_HANDLE)Handle)->Handle.Tag == MANAGER_TAG)
@@ -227,6 +232,10 @@ static PSERVICE_HANDLE
 ScmGetServiceFromHandle(SC_RPC_HANDLE Handle)
 {
     PSERVICE_HANDLE pService = NULL;
+
+    /* see ScmGetServiceManagerFromHandle: an odd value is the handle of a notification, not an address */
+    if (((ULONG_PTR)Handle & 1) != 0)
+        return NULL;
 
     _SEH2_TRY
     {
@@ -8270,6 +8279,8 @@ RNotifyServiceStatusChange(
 
     /* A service handle or the handle of the service control manager */
     pHandle = (SCMGR_HANDLE *)hService;
+    if (((ULONG_PTR)hService & 1) != 0)
+        return ERROR_INVALID_HANDLE;
     _SEH2_TRY
     {
         if (pHandle->Tag != SERVICE_TAG && pHandle->Tag != MANAGER_TAG)
