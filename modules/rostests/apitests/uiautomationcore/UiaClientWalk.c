@@ -577,6 +577,13 @@ START_TEST(UiaClientWalk)
     if (top)
     {
         test_from_point(uia);
+        /*
+         * The children of the window element are the provider's elements followed by the visible child windows;
+         * the search and walker rows below are about the provider's tree, so the child windows go away first.
+         */
+        ShowWindow(g_static, SW_HIDE);
+        ShowWindow(g_edit, SW_HIDE);
+        ShowWindow(g_button, SW_HIDE);
         test_find(uia, top);
         test_walker(uia, top);
         IUIAutomationElement_Release(top);
