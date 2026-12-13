@@ -81,6 +81,7 @@ extern void func_ConsoleAltEnter(void);
 extern void func_ConsoleDisplayMode(void);
 extern void func_ConsoleKeyShortcuts(void);
 extern void func_ConsoleQuickEdit(void);
+extern void func_ConsoleResize(void);
 extern void func_ConsoleViewFollow(void);
 extern void func_ConsoleViewWithinLargest(void);
 extern void func_ConsoleFramebufferCommit(void);
@@ -446,6 +447,7 @@ const struct test winetest_testlist[] =
     { "ConsoleAltEnter",             func_ConsoleAltEnter },
     { "ConsoleDisplayMode",          func_ConsoleDisplayMode },
     { "ConsoleKeyShortcuts",         func_ConsoleKeyShortcuts },
+    { "ConsoleResize",               func_ConsoleResize },
     { "ConsoleQuickEdit",            func_ConsoleQuickEdit },
     { "ConsoleViewFollow",           func_ConsoleViewFollow },
     { "ConsoleViewWithinLargest",    func_ConsoleViewWithinLargest },
