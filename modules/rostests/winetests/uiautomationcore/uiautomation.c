@@ -2400,13 +2400,10 @@ HRESULT WINAPI ProviderSimple_GetPropertyValue(IRawElementProviderSimple *iface,
 
     case UIA_ProviderDescriptionPropertyId:
     {
-#ifdef __REACTOS__
         WCHAR buf[1024];
-#else
-        WCHAR buf[1024] = {};
-        memset(&buf, 0, sizeof(buf));
-#endif
 
+        /* mbstowcs() does not terminate the string when the name fills the count it is given. */
+        memset(buf, 0, sizeof(buf));
         mbstowcs(buf, This->prov_name, strlen(This->prov_name));
         V_VT(ret_val) = VT_BSTR;
         V_BSTR(ret_val) = SysAllocString(buf);
