@@ -186,6 +186,8 @@ typedef struct _ADDRESS_FILE {
     UCHAR McastHops;
     BOOLEAN McastLoop;
     ULONG McastIf;
+    ULONG UnicastIf;                      /* IPv4 IP_UNICAST_IF: the interface index (IP_INTERFACE.Index) the socket's
+                                             datagrams leave by, 0 = the route decides (udp.c) */
     struct _UDP6_MEMBERSHIPS *Groups6;
     /* The IPv4 groups a UDP or raw socket (or a dual stack IPv6 one) joined, each with its source filter (udp.c;
        allocated with the first one, changed under the object lock and the core lock) */

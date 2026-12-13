@@ -375,6 +375,7 @@ WSHGetSockaddrType(
 #define WSH_SET_URECVSZ 0x100
 #define WSH_SET_MTUD    0x200
 #define WSH_SET_MIF     0x400
+#define WSH_SET_UCASTIF 0x800
 
 /* Finds the kept value of an option; Boolean is TRUE when it is a switch, Default what an unset one reads */
 static
@@ -403,6 +404,8 @@ WshKeptOption(
             case IP_MULTICAST_LOOP: *Bit = WSH_SET_MLOOP; *Default = 1; *Boolean = TRUE; return &Context->IpMulticastLoop;
             case IP_MULTICAST_TTL:  *Bit = WSH_SET_MTTL; *Default = 1; return &Context->IpMulticastTtl;
             case IP_MULTICAST_IF:   *Bit = WSH_SET_MIF; return &Context->IpMulticastIf;
+            /* IP_UNICAST_IF: kept as the interface index in host order (the option itself takes network order) */
+            case IP_UNICAST_IF:     *Bit = WSH_SET_UCASTIF; return &Context->IpUnicastIf;
             default: break;
         }
     }
@@ -628,6 +631,10 @@ GetTdiTypeId(
              case IP_MULTICAST_TTL:  *TdiId = AO_OPTION_MCASTTTL; return;
              case IP_MULTICAST_LOOP: *TdiId = AO_OPTION_MCASTLOOP; return;
              case IP_MULTICAST_IF:   *TdiId = AO_OPTION_MCASTIF; return;
+
+             case IP_UNICAST_IF:
+                 *TdiId = AO_OPTION_IP_UCASTIF;
+                 return;
 
              default:
                 break;
@@ -1363,6 +1370,7 @@ WSHSetSocketInformation(
     INT Status;
     PTCP_REQUEST_SET_INFORMATION_EX Info;
     PQUEUED_REQUEST Queued, NextQueued;
+    ULONG UnicastIfIndex;
 
     DPRINT("WSHSetSocketInformation\n");
 
@@ -1421,7 +1429,25 @@ WSHSetSocketInformation(
                 Context->IpHdrIncl = ((OptionLength >= (INT)sizeof(LONG)) ? *(PLONG)OptionValue
                                                                           : *(PUCHAR)OptionValue) != 0;
             }
-            if (OptionName != IP_HDRINCL)
+            /* IP_UNICAST_IF: the interface index in NETWORK byte order (Windows Server 2022 peer: 0x0b000000 for index
+             * 11; getsockopt gives 11); 0 takes it back. An index no interface has: WSAEINVAL, and WSAEADDRNOTAVAIL
+             * once the index (read in host order) is 0x01000000 or more, which is what a host order index looks like
+             * (measured: 0x00ffffff WSAEINVAL, 0x01000000 and 0x80000000 WSAEADDRNOTAVAIL). Windows maps the two
+             * values 0x7fffffff and 0xffffffff to an interface it picks (the get returned 1 and 4); not done here.
+             * The stack gets the index in host order */
+            if (OptionName == IP_UNICAST_IF)
+            {
+                if (!OptionValue || OptionLength < (INT)sizeof(ULONG))
+                    return WSAEFAULT;
+                UnicastIfIndex = RtlUlongByteSwap(*(PULONG)OptionValue);
+                if (UnicastIfIndex != 0 && !WshInterfaceExists(UnicastIfIndex))
+                    return (UnicastIfIndex >= 0x01000000) ? WSAEADDRNOTAVAIL : WSAEINVAL;
+                Context->IpUnicastIf = (LONG)UnicastIfIndex;
+                Context->OptionsSet |= WSH_SET_UCASTIF;
+                OptionValue = (PCHAR)&UnicastIfIndex;
+                OptionLength = sizeof(ULONG);
+            }
+            else if (OptionName != IP_HDRINCL)
             {
                 PLONG Kept;
                 DWORD Bit;
@@ -1525,6 +1551,7 @@ WSHSetSocketInformation(
                 case IP_MULTICAST_TTL:
                 case IP_MULTICAST_LOOP:
                 case IP_MULTICAST_IF:
+                case IP_UNICAST_IF:
                     /* Send these to TCPIP */
                     break;
 
