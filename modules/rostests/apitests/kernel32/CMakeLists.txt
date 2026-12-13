@@ -69,6 +69,7 @@ list(APPEND SOURCE
     ConsoleCsrRequests.c
     ConsoleCtrlEventRace.c
     ConsoleCtrlHandler.c
+    ConsoleAltEnter.c
     ConsoleDisplayMode.c
     ConsoleKeyShortcuts.c
     ConsoleQuickEdit.c
@@ -82,6 +83,7 @@ list(APPEND SOURCE
     ConsoleBadBuffer.c
     ConsoleBigWrite.c
     ConsoleBigCellWrite.c
+    ConsoleLastRowWide.c
     ConsoleReadLargeBuffer.c
     ConsoleWaitHandle.c
     CopyFile2.c

@@ -65,6 +65,11 @@ typedef struct _CONSOLE_SCREEN_BUFFER
     COORD   OldScreenBufferSize;        /* Old size of this screen buffer */
     COORD   OldViewSize;                /* Old associated view size */
 
+    /* The console is full screen and this buffer was fitted to the screen (see frontends/gui/fullscreen.c) */
+    BOOLEAN FullScreenFitted;
+    COORD   FullScreenSavedSize;        /* Screen buffer size before it was fitted */
+    COORD   FullScreenSavedView;        /* View size before it was fitted */
+
     COORD   ViewOrigin;                 /* Beginning offset for the actual display area */
 
 /***** Put that VV in TEXTMODE_SCREEN_BUFFER ?? *****/
@@ -428,6 +433,7 @@ BOOLEAN ConioExtIsUsable(PTEXTMODE_SCREEN_BUFFER Buff);
 NTSTATUS ConioResizeBuffer(PCONSOLE Console,
                            PTEXTMODE_SCREEN_BUFFER ScreenBuffer,
                            COORD Size);
+VOID ConioNotifyBufferSize(PCONSOLE Console, PTEXTMODE_SCREEN_BUFFER ScreenBuffer);
 
 /* wcwidth.c */
 int mk_wcwidth(wchar_t ucs);

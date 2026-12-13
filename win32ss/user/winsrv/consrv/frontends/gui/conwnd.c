@@ -440,10 +440,14 @@ ResizeConWnd(PGUI_CONSOLE_DATA GuiData, PCONWND_GEOMETRY Geo)
 
     DWORD Width, Height;
 
-    Width  = Geo->ViewSize.X * Geo->WidthUnit  +
-             2 * (GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXEDGE));
-    Height = Geo->ViewSize.Y * Geo->HeightUnit +
-             2 * (GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CYEDGE)) + GetSystemMetrics(SM_CYCAPTION);
+    /* A full screen window has no frame and no caption */
+    Width  = Geo->ViewSize.X * Geo->WidthUnit;
+    Height = Geo->ViewSize.Y * Geo->HeightUnit;
+    if (!GuiData->GuiInfo.FullScreen)
+    {
+        Width  += 2 * (GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXEDGE));
+        Height += 2 * (GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CYEDGE)) + GetSystemMetrics(SM_CYCAPTION);
+    }
 
     /* Set scrollbar sizes */
     sInfo.cbSize = sizeof(sInfo);
@@ -2628,8 +2632,8 @@ OnSize(PGUI_CONSOLE_DATA GuiData, WPARAM wParam, LPARAM lParam)
             if (Largest.Y > 0 && chary > (DWORD)Largest.Y) chary = Largest.Y;
         }
 
-        /* Resize window */
-        if ((charx != Buff->ViewSize.X) || (chary != Buff->ViewSize.Y))
+        /* Resize window (the view of a full screen console is set by the switch, see SwitchFullScreen) */
+        if (!GuiData->GuiInfo.FullScreen && ((charx != Buff->ViewSize.X) || (chary != Buff->ViewSize.Y)))
         {
             Buff->ViewSize.X = (charx <= (DWORD)Buff->ScreenBufferSize.X) ? charx : Buff->ScreenBufferSize.X;
             Buff->ViewSize.Y = (chary <= (DWORD)Buff->ScreenBufferSize.Y) ? chary : Buff->ScreenBufferSize.Y;

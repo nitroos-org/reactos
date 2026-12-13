@@ -555,6 +555,29 @@ ConDrvWriteConsoleInput(IN PCONSOLE Console,
                         IN ULONG NumEventsToWrite,
                         OUT PULONG NumEventsWritten OPTIONAL);
 
+/* The program reads a WINDOW_BUFFER_SIZE_EVENT with the size of the screen buffer (when it asked for window input) */
+VOID
+ConioNotifyBufferSize(PCONSOLE Console,
+                      PTEXTMODE_SCREEN_BUFFER ScreenBuffer)
+{
+    if (Console->InputBuffer.Mode & ENABLE_WINDOW_INPUT)
+    {
+        ULONG NumEventsWritten;
+        INPUT_RECORD er;
+
+        er.EventType = WINDOW_BUFFER_SIZE_EVENT;
+        er.Event.WindowBufferSizeEvent.dwSize = ScreenBuffer->ScreenBufferSize;
+
+        // ConioProcessInputEvent(Console, &er);
+        ConDrvWriteConsoleInput(Console,
+                                &Console->InputBuffer,
+                                TRUE,
+                                &er,
+                                1,
+                                &NumEventsWritten);
+    }
+}
+
 NTSTATUS
 ConioResizeBuffer(PCONSOLE Console,
                   PTEXTMODE_SCREEN_BUFFER ScreenBuffer,
@@ -691,25 +714,8 @@ ConioResizeBuffer(PCONSOLE Console,
     ScreenBuffer->ViewOrigin.X = min(ScreenBuffer->ViewOrigin.X, Size.X - ScreenBuffer->ViewSize.X);
     ScreenBuffer->ViewOrigin.Y = min(ScreenBuffer->ViewOrigin.Y, Size.Y - ScreenBuffer->ViewSize.Y);
 
-    /*
-     * Trigger a buffer resize event
-     */
-    if (Console->InputBuffer.Mode & ENABLE_WINDOW_INPUT)
-    {
-        ULONG NumEventsWritten;
-        INPUT_RECORD er;
-
-        er.EventType = WINDOW_BUFFER_SIZE_EVENT;
-        er.Event.WindowBufferSizeEvent.dwSize = ScreenBuffer->ScreenBufferSize;
-
-        // ConioProcessInputEvent(Console, &er);
-        ConDrvWriteConsoleInput(Console,
-                                &Console->InputBuffer,
-                                TRUE,
-                                &er,
-                                1,
-                                &NumEventsWritten);
-    }
+    /* Trigger a buffer resize event */
+    ConioNotifyBufferSize(Console, ScreenBuffer);
 
     return STATUS_SUCCESS;
 }
@@ -1470,11 +1476,11 @@ ConDrvWriteConsoleOutputString(
     if (!StringBuffer || (NumCodesToWrite == 0))
         return STATUS_SUCCESS; // Nothing to do!
 
-    /* Do nothing if the writing starting point is outside of the screen buffer */
+    /* A starting point outside of the screen buffer: nothing is written, the call fails (Windows: ERROR_INVALID_PARAMETER, count 0) */
     if ( WriteCoord->X < 0 || WriteCoord->X >= Buffer->ScreenBufferSize.X ||
          WriteCoord->Y < 0 || WriteCoord->Y >= Buffer->ScreenBufferSize.Y )
     {
-        return STATUS_SUCCESS;
+        return STATUS_INVALID_PARAMETER;
     }
 
     NumCodesToWrite = min(NumCodesToWrite, (ULONG)Buffer->ScreenBufferSize.X * Buffer->ScreenBufferSize.Y);

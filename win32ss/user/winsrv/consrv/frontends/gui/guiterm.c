@@ -1246,6 +1246,10 @@ GuiSetActiveScreenBuffer(IN OUT PFRONTEND This)
     InterlockedExchangePointer((PVOID*)&GuiData->ActiveBuffer, ActiveBuffer);
     LeaveCriticalSection(&GuiData->Lock);
 
+    /* A buffer activated in full screen is fitted to the screen like the one that was active at the switch */
+    if (GuiData->GuiInfo.FullScreen)
+        FullScreenFit(GuiData, ActiveBuffer);
+
     /* Change the current palette */
     if (ActiveBuffer->PaletteHandle == NULL)
         hPalette = GuiData->hSysPalette;
@@ -1470,6 +1474,14 @@ GuiGetLargestConsoleWindowSize(IN OUT PFRONTEND This,
         WidthUnit = HeightUnit = 1;
 #endif
 
+    if (GuiData->GuiInfo.FullScreen)
+    {
+        /* The window covers the screen, without a frame, a caption or a task bar */
+        pSize->X = (SHORT)(GetSystemMetrics(SM_CXSCREEN) / (int)WidthUnit);
+        pSize->Y = (SHORT)(GetSystemMetrics(SM_CYSCREEN) / (int)HeightUnit);
+        return;
+    }
+
     Width  -= (2 * (GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXEDGE)));
     Height -= (2 * (GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CYEDGE)) + GetSystemMetrics(SM_CYCAPTION));
 
@@ -1559,7 +1571,7 @@ GuiGetDisplayMode(IN OUT PFRONTEND This)
     ULONG DisplayMode = 0;
 
     if (GuiData->GuiInfo.FullScreen)
-        DisplayMode |= CONSOLE_FULLSCREEN_HARDWARE; // CONSOLE_FULLSCREEN
+        DisplayMode |= CONSOLE_FULLSCREEN;
     else
         DisplayMode |= CONSOLE_WINDOWED;
 
