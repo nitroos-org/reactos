@@ -1586,6 +1586,34 @@ static HRESULT uia_provider_get_special_prop_val(struct uia_provider *prov,
 
     switch (prop_info->prop_id)
     {
+    case UIA_IsInvokePatternAvailablePropertyId:
+    case UIA_IsValuePatternAvailablePropertyId:
+    case UIA_IsTogglePatternAvailablePropertyId:
+    case UIA_IsExpandCollapsePatternAvailablePropertyId:
+    case UIA_IsSelectionItemPatternAvailablePropertyId:
+    {
+        static const struct { PROPERTYID prop; PATTERNID pattern; } avail[] = {
+            { UIA_IsInvokePatternAvailablePropertyId, UIA_InvokePatternId },
+            { UIA_IsValuePatternAvailablePropertyId, UIA_ValuePatternId },
+            { UIA_IsTogglePatternAvailablePropertyId, UIA_TogglePatternId },
+            { UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_ExpandCollapsePatternId },
+            { UIA_IsSelectionItemPatternAvailablePropertyId, UIA_SelectionItemPatternId },
+        };
+        IUnknown *unk = NULL;
+        PATTERNID pattern = 0;
+        unsigned int i;
+
+        for (i = 0; i < ARRAY_SIZE(avail); i++)
+            if (avail[i].prop == prop_info->prop_id)
+                pattern = avail[i].pattern;
+
+        hr = IRawElementProviderSimple_GetPatternProvider(prov->elprov, pattern, &unk);
+        variant_init_bool(ret_val, SUCCEEDED(hr) && unk);
+        if (unk)
+            IUnknown_Release(unk);
+        break;
+    }
+
     case UIA_RuntimeIdPropertyId:
     {
         IRawElementProviderFragment *elfrag;
@@ -1746,6 +1774,49 @@ static HRESULT uia_provider_get_pattern_prop_val(struct uia_provider *prov,
         hr = IValueProvider_get_IsReadOnly((IValueProvider *)pattern_prov, &val);
         if (SUCCEEDED(hr))
             variant_init_bool(ret_val, val);
+        break;
+    }
+
+    case UIA_ToggleToggleStatePropertyId:
+    {
+        enum ToggleState val;
+
+        hr = IToggleProvider_get_ToggleState((IToggleProvider *)pattern_prov, &val);
+        if (SUCCEEDED(hr))
+            variant_init_i4(ret_val, val);
+        break;
+    }
+
+    case UIA_ExpandCollapseExpandCollapseStatePropertyId:
+    {
+        enum ExpandCollapseState val;
+
+        hr = IExpandCollapseProvider_get_ExpandCollapseState((IExpandCollapseProvider *)pattern_prov, &val);
+        if (SUCCEEDED(hr))
+            variant_init_i4(ret_val, val);
+        break;
+    }
+
+    case UIA_SelectionItemIsSelectedPropertyId:
+    {
+        BOOL val;
+
+        hr = ISelectionItemProvider_get_IsSelected((ISelectionItemProvider *)pattern_prov, &val);
+        if (SUCCEEDED(hr))
+            variant_init_bool(ret_val, val);
+        break;
+    }
+
+    case UIA_ValueValuePropertyId:
+    {
+        BSTR val = NULL;
+
+        hr = IValueProvider_get_Value((IValueProvider *)pattern_prov, &val);
+        if (SUCCEEDED(hr) && val)
+        {
+            V_VT(ret_val) = VT_BSTR;
+            V_BSTR(ret_val) = val;
+        }
         break;
     }
 
@@ -3899,4 +3970,158 @@ HRESULT WINAPI UiaEventRemoveWindow(HUIAEVENT huiaevent, HWND hwnd)
 {
     FIXME("(%p, %p): stub\n", huiaevent, hwnd);
     return E_NOTIMPL;
+}
+
+/*
+ * Pattern objects for nodes whose providers live in this process: the object keeps the pattern provider that
+ * the element returned from GetPatternProvider.
+ */
+struct uia_pattern_obj {
+    IUnknown *pattern;
+    PATTERNID pattern_id;
+};
+
+HRESULT WINAPI UiaGetPatternProvider(HUIANODE huianode, PATTERNID pattern_id, HUIAPATTERNOBJECT *huiapatternobj)
+{
+    struct uia_node *node = unsafe_impl_from_IWineUiaNode((IWineUiaNode *)huianode);
+    const struct uia_pattern_info *info;
+    struct uia_pattern_obj *obj;
+    int i;
+
+    TRACE("(%p, %d, %p)\n", huianode, pattern_id, huiapatternobj);
+
+    if (huiapatternobj)
+        *huiapatternobj = NULL;
+    if (!node || !huiapatternobj)
+        return E_INVALIDARG;
+
+    if (!(info = uia_pattern_info_from_id(pattern_id)))
+        return E_INVALIDARG;
+
+    for (i = 0; i < node->prov_count; i++)
+    {
+        IWineUiaProvider *wprov;
+        IUnknown *unk = NULL;
+        HRESULT hr;
+
+        hr = IWineUiaNode_get_provider(&node->IWineUiaNode_iface, i, &wprov);
+        if (FAILED(hr))
+            continue;
+
+        if (wprov->lpVtbl != &uia_provider_vtbl)
+        {
+            IWineUiaProvider_Release(wprov);
+            continue;
+        }
+
+        hr = IRawElementProviderSimple_GetPatternProvider(impl_from_IWineUiaProvider(wprov)->elprov,
+                pattern_id, &unk);
+        IWineUiaProvider_Release(wprov);
+        if (FAILED(hr) || !unk)
+            continue;
+
+        if (!(obj = calloc(1, sizeof(*obj))))
+        {
+            IUnknown_Release(unk);
+            return E_OUTOFMEMORY;
+        }
+        hr = IUnknown_QueryInterface(unk, info->pattern_iid, (void **)&obj->pattern);
+        IUnknown_Release(unk);
+        if (FAILED(hr) || !obj->pattern)
+        {
+            free(obj);
+            continue;
+        }
+        obj->pattern_id = pattern_id;
+        *huiapatternobj = (HUIAPATTERNOBJECT)obj;
+        return S_OK;
+    }
+
+    return S_OK;
+}
+
+BOOL WINAPI UiaPatternRelease(HUIAPATTERNOBJECT huiapatternobj)
+{
+    struct uia_pattern_obj *obj = (struct uia_pattern_obj *)huiapatternobj;
+
+    TRACE("(%p)\n", huiapatternobj);
+
+    if (!obj)
+        return FALSE;
+    IUnknown_Release(obj->pattern);
+    free(obj);
+    return TRUE;
+}
+
+static struct uia_pattern_obj *uia_pattern_obj_check(HUIAPATTERNOBJECT hobj, PATTERNID pattern_id)
+{
+    struct uia_pattern_obj *obj = (struct uia_pattern_obj *)hobj;
+
+    if (!obj || obj->pattern_id != pattern_id)
+        return NULL;
+    return obj;
+}
+
+HRESULT WINAPI InvokePattern_Invoke(HUIAPATTERNOBJECT hobj)
+{
+    struct uia_pattern_obj *obj = uia_pattern_obj_check(hobj, UIA_InvokePatternId);
+
+    TRACE("(%p)\n", hobj);
+    return obj ? IInvokeProvider_Invoke((IInvokeProvider *)obj->pattern) : E_INVALIDARG;
+}
+
+HRESULT WINAPI TogglePattern_Toggle(HUIAPATTERNOBJECT hobj)
+{
+    struct uia_pattern_obj *obj = uia_pattern_obj_check(hobj, UIA_TogglePatternId);
+
+    TRACE("(%p)\n", hobj);
+    return obj ? IToggleProvider_Toggle((IToggleProvider *)obj->pattern) : E_INVALIDARG;
+}
+
+HRESULT WINAPI ValuePattern_SetValue(HUIAPATTERNOBJECT hobj, LPCWSTR val)
+{
+    struct uia_pattern_obj *obj = uia_pattern_obj_check(hobj, UIA_ValuePatternId);
+
+    TRACE("(%p, %s)\n", hobj, debugstr_w(val));
+    return obj ? IValueProvider_SetValue((IValueProvider *)obj->pattern, val) : E_INVALIDARG;
+}
+
+HRESULT WINAPI ExpandCollapsePattern_Expand(HUIAPATTERNOBJECT hobj)
+{
+    struct uia_pattern_obj *obj = uia_pattern_obj_check(hobj, UIA_ExpandCollapsePatternId);
+
+    TRACE("(%p)\n", hobj);
+    return obj ? IExpandCollapseProvider_Expand((IExpandCollapseProvider *)obj->pattern) : E_INVALIDARG;
+}
+
+HRESULT WINAPI ExpandCollapsePattern_Collapse(HUIAPATTERNOBJECT hobj)
+{
+    struct uia_pattern_obj *obj = uia_pattern_obj_check(hobj, UIA_ExpandCollapsePatternId);
+
+    TRACE("(%p)\n", hobj);
+    return obj ? IExpandCollapseProvider_Collapse((IExpandCollapseProvider *)obj->pattern) : E_INVALIDARG;
+}
+
+HRESULT WINAPI SelectionItemPattern_Select(HUIAPATTERNOBJECT hobj)
+{
+    struct uia_pattern_obj *obj = uia_pattern_obj_check(hobj, UIA_SelectionItemPatternId);
+
+    TRACE("(%p)\n", hobj);
+    return obj ? ISelectionItemProvider_Select((ISelectionItemProvider *)obj->pattern) : E_INVALIDARG;
+}
+
+HRESULT WINAPI SelectionItemPattern_AddToSelection(HUIAPATTERNOBJECT hobj)
+{
+    struct uia_pattern_obj *obj = uia_pattern_obj_check(hobj, UIA_SelectionItemPatternId);
+
+    TRACE("(%p)\n", hobj);
+    return obj ? ISelectionItemProvider_AddToSelection((ISelectionItemProvider *)obj->pattern) : E_INVALIDARG;
+}
+
+HRESULT WINAPI SelectionItemPattern_RemoveFromSelection(HUIAPATTERNOBJECT hobj)
+{
+    struct uia_pattern_obj *obj = uia_pattern_obj_check(hobj, UIA_SelectionItemPatternId);
+
+    TRACE("(%p)\n", hobj);
+    return obj ? ISelectionItemProvider_RemoveFromSelection((ISelectionItemProvider *)obj->pattern) : E_INVALIDARG;
 }
