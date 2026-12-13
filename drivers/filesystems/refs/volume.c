@@ -5,8 +5,14 @@
 
 static PDEVICE_OBJECT ControlDevice;
 
+/*
+ * The last step of a volume, on the failure path of Mount and after the last reference at teardown: everything Mount took is
+ * released here and only here, the target device reference (taken once RefsInitDisk has succeeded) included.  The device
+ * extension holds the volume, so the target is read before the device goes.
+ */
 static VOID Destroy(REFS_VOLUME *Volume)
 {
+    PDEVICE_OBJECT Target = Volume->Disk.Target;
     refs_ns_close(Volume->Namespace);
     refs_volume_close(Volume->Core);
     if (Volume->NotifySync)
@@ -17,6 +23,8 @@ static VOID Destroy(REFS_VOLUME *Volume)
     if (Volume->Reaper)
         IoFreeWorkItem(Volume->Reaper);
     IoDeleteDevice(Volume->Device);
+    if (Target)
+        ObDereferenceObject(Target);
 }
 
 static VOID NTAPI Reap(PDEVICE_OBJECT Device, PVOID Context)
@@ -40,7 +48,6 @@ static VOID NTAPI Reap(PDEVICE_OBJECT Device, PVOID Context)
         return;
     }
     ExFreePool(Vpb);
-    ObDereferenceObject(Volume->Disk.Target);
     Destroy(Volume);
 }
 
@@ -75,6 +82,8 @@ static NTSTATUS Mount(PIO_STACK_LOCATION Stack)
     Status = RefsInitDisk(&Volume->Disk, Target);
     if (!NT_SUCCESS(Status))
         goto Fail;
+    /* Held for the life of the volume: every disk request and the PnP pass-down use it; Destroy releases it once. */
+    ObReferenceObject(Target);
     Error = refs_volume_open(&Volume->Disk.Device, NULL, &Volume->Core);
     if (!Error)
         Error = refs_ns_open(Volume->Core, &Volume->Namespace);
