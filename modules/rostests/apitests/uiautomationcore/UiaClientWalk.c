@@ -86,6 +86,14 @@ static HRESULT WINAPI Simple_GetPropertyValue(IRawElementProviderSimple *iface, 
         V_VT(ret) = VT_BSTR;
         V_BSTR(ret) = SysAllocString(child_names[p->idx]);
         break;
+    case UIA_IsContentElementPropertyId:
+        /* Beta is a control but not content: the content view walker skips it, the control view one does not */
+        if (p->idx == 2)
+        {
+            V_VT(ret) = VT_BOOL;
+            V_BOOL(ret) = VARIANT_FALSE;
+        }
+        break;
     case UIA_ClassNamePropertyId:
         V_VT(ret) = VT_BSTR;
         V_BSTR(ret) = SysAllocString(child_classes[p->idx]);
@@ -508,6 +516,42 @@ static void test_walker(IUIAutomation *uia, IUIAutomationElement *top)
     }
     walk_check(walker, top, OP_LAST, L"Gamma", "last child", NULL);
     IUIAutomationTreeWalker_Release(walker);
+
+    /* The content view walker leaves out Beta (IsContentElement is FALSE), the control view walker above keeps it. */
+    hr = IUIAutomation_get_ContentViewWalker(uia, &walker);
+    ok(hr == S_OK, "get_ContentViewWalker returned %#lx\n", hr);
+    ok(walker != NULL, "get_ContentViewWalker returned no walker\n");
+    if (SUCCEEDED(hr) && walker)
+    {
+        a = c = NULL;
+        walk_check(walker, top, OP_FIRST, L"Alpha", "content first child", &a);
+        if (a)
+        {
+            walk_check(walker, a, OP_NEXT, L"Gamma", "content next of Alpha", &c);
+            IUIAutomationElement_Release(a);
+        }
+        if (c)
+        {
+            walk_check(walker, c, OP_NEXT, NULL, "content next of Gamma", NULL);
+            walk_check(walker, c, OP_PREV, L"Alpha", "content previous of Gamma", NULL);
+            IUIAutomationElement_Release(c);
+        }
+        walk_check(walker, top, OP_LAST, L"Gamma", "content last child", NULL);
+        IUIAutomationTreeWalker_Release(walker);
+    }
+
+    hr = IUIAutomation_get_ContentViewCondition(uia, &cond);
+    ok(hr == S_OK, "get_ContentViewCondition returned %#lx\n", hr);
+    if (SUCCEEDED(hr))
+    {
+        IUIAutomationNotCondition *not_cond = NULL;
+
+        hr = IUIAutomationCondition_QueryInterface(cond, &IID_IUIAutomationNotCondition, (void **)&not_cond);
+        ok(hr == S_OK, "the content view condition is not a Not condition: %#lx\n", hr);
+        if (not_cond)
+            IUIAutomationNotCondition_Release(not_cond);
+        IUIAutomationCondition_Release(cond);
+    }
 
     /* A walker whose condition skips the Edit: the siblings that match are returned in order. */
     V_VT(&v) = VT_I4;

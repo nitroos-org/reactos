@@ -125,7 +125,8 @@ static void check_parent(const char *what, HWND hwnd, HWND parent)
     IUIAutomation_get_ContentViewWalker(ui, &walkers[2]);
     for (i = 0; i < 3; i++)
     {
-        if (!walkers[i]) /* the content view walker is not implemented */
+        ok(walkers[i] != NULL, "%s: no %s view walker\n", what, names[i]);
+        if (!walkers[i])
             continue;
         p = NULL;
         IUIAutomationTreeWalker_GetParentElement(walkers[i], e, &p);
@@ -208,7 +209,8 @@ static void check_children(const char *what, IUIAutomationElement *e, HWND *want
     IUIAutomation_get_ContentViewWalker(ui, &w[2]);
     for (i = 0; i < 3; i++)
     {
-        if (!w[i]) /* the content view walker is not implemented */
+        ok(w[i] != NULL, "%s: no %s view walker\n", what, names[i]);
+        if (!w[i])
             continue;
         n = walk_children(w[i], e, got);
         sprintf(buf, "%s, %s walker", what, names[i]);
