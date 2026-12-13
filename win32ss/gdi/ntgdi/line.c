@@ -590,6 +590,13 @@ NtGdiLineTo(HDC  hDC,
         return FALSE;
     }
 
+    /* IntGdiLineTo draws at the wrapped end points: the rectangle that keeps the mouse pointer away must
+     * be the one of the wrapped points */
+    rcLockRect.left = IntWrapShapeCoord(rcLockRect.left);
+    rcLockRect.top = IntWrapShapeCoord(rcLockRect.top);
+    rcLockRect.right = IntWrapShapeCoord(rcLockRect.right);
+    rcLockRect.bottom = IntWrapShapeCoord(rcLockRect.bottom);
+
     /* The DCOrg is in device coordinates */
     rcLockRect.left += dc->ptlDCOrig.x;
     rcLockRect.top += dc->ptlDCOrig.y;
