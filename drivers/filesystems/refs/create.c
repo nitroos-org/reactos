@@ -211,7 +211,7 @@ static NTSTATUS OpenFile(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack
         File->Raw = Raw;
         File->Volume = Volume;
         InsertTailList(&Volume->Files, &File->Link);
-        Status = RefsGetSecurity(Volume, &Entry.rec, &File->Security);
+        Status = Raw ? RefsDeviceSecurity(Volume, &File->Security) : RefsGetSecurity(Volume, &Entry.rec, &File->Security);
         if (!NT_SUCCESS(Status))
             goto Failed;
     }
@@ -223,6 +223,8 @@ static NTSTATUS OpenFile(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack
     Status = IoCheckShareAccess(Desired, Stack->Parameters.Create.ShareAccess, Object, &File->Sharing, TRUE);
     if (!NT_SUCCESS(Status))
         goto Failed;
+    if (Raw)
+        Handle->ManageVolume = RefsManageVolume(Volume, Irp, Stack);
     File->References++;
     Volume->Handles++;
     InterlockedIncrement(&Volume->Pins);
@@ -250,10 +252,14 @@ static VOID FreeHandle(REFS_HANDLE *Handle)
 NTSTATUS RefsCreate(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack)
 {
     ULONG Options = Stack->Parameters.Create.Options;
+    PFILE_OBJECT Object = Stack->FileObject;
+    ACCESS_MASK Refused = REFS_WRITE_MASK;
     REFS_HANDLE *Handle;
     NTSTATUS Status;
+    if (!Object->RelatedFileObject && !Object->FileName.Length)
+        Refused &= ~REFS_RAW_WRITE_OK;
     if ((Options >> 24) != FILE_OPEN || (Options & FILE_DELETE_ON_CLOSE) ||
-        (Stack->Parameters.Create.SecurityContext->DesiredAccess & REFS_WRITE_MASK) ||
+        (Stack->Parameters.Create.SecurityContext->DesiredAccess & Refused) ||
         (Stack->Flags & SL_OPEN_TARGET_DIRECTORY))
         return STATUS_MEDIA_WRITE_PROTECTED;
     if ((Options & FILE_OPEN_BY_FILE_ID) || (Stack->Flags & SL_OPEN_PAGING_FILE))

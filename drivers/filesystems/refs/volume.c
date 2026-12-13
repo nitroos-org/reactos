@@ -156,6 +156,7 @@ static VOID Dismount(REFS_VOLUME *Volume)
 static NTSTATUS FsControl(REFS_VOLUME *Volume, REFS_FILE *File, PIRP Irp, PIO_STACK_LOCATION Stack)
 {
     ULONG Code = Stack->Parameters.FileSystemControl.FsControlCode;
+    REFS_HANDLE *Handle = Stack->FileObject ? Stack->FileObject->FsContext2 : NULL;
     NTSTATUS Status = STATUS_SUCCESS;
     if (Stack->MinorFunction == IRP_MN_VERIFY_VOLUME)
     {
@@ -174,20 +175,24 @@ static NTSTATUS FsControl(REFS_VOLUME *Volume, REFS_FILE *File, PIRP Irp, PIO_ST
         case FSCTL_GET_REPARSE_POINT:
             Status = RefsReparse(Volume, &File->Entry, Irp, Stack->Parameters.FileSystemControl.OutputBufferLength, FALSE);
             break;
+        /* Lock, unlock and dismount: a raw volume handle with manage-volume access only (RefsManageVolume). */
         case FSCTL_LOCK_VOLUME:
-            if (!File->Raw || Volume->Handles != 1 || Volume->LockOwner)
+            if (!File->Raw || !Handle || !Handle->ManageVolume || Volume->Handles != 1 || Volume->LockOwner)
                 Status = STATUS_ACCESS_DENIED;
             else
                 Volume->LockOwner = Stack->FileObject;
             break;
         case FSCTL_UNLOCK_VOLUME:
-            if (Volume->LockOwner != Stack->FileObject)
+            if (!File->Raw || !Handle || !Handle->ManageVolume)
+                Status = STATUS_ACCESS_DENIED;
+            else if (Volume->LockOwner != Stack->FileObject)
                 Status = STATUS_NOT_LOCKED;
             else
                 Volume->LockOwner = NULL;
             break;
         case FSCTL_DISMOUNT_VOLUME:
-            if (!File->Raw || (Volume->LockOwner && Volume->LockOwner != Stack->FileObject))
+            if (!File->Raw || !Handle || !Handle->ManageVolume ||
+                (Volume->LockOwner && Volume->LockOwner != Stack->FileObject))
                 Status = STATUS_ACCESS_DENIED;
             else
                 Dismount(Volume);

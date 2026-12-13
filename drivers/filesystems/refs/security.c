@@ -89,6 +89,81 @@ NTSTATUS RefsAccess(PIRP Irp, PIO_STACK_LOCATION Stack, PSECURITY_DESCRIPTOR Sec
     return STATUS_SUCCESS;
 }
 
+/*
+ * The descriptor of a raw volume open: a self-relative copy of the volume device's own descriptor (ObGetObjectSecurity), never
+ * one of this driver's, so the volume handle grants nothing the device does not (the I/O manager checked the open against
+ * the same descriptor, IopParseDevice).  No descriptor on the device: the open is refused.
+ */
+NTSTATUS RefsDeviceSecurity(REFS_VOLUME *Volume, PSECURITY_DESCRIPTOR *Result)
+{
+    PSECURITY_DESCRIPTOR Device;
+    BOOLEAN Allocated;
+    ULONG Length = 0;
+    NTSTATUS Status;
+    *Result = NULL;
+    Status = ObGetObjectSecurity(Volume->Vpb->RealDevice, &Device, &Allocated);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (!Device)
+        return STATUS_ACCESS_DENIED;
+    if (((PISECURITY_DESCRIPTOR)Device)->Control & SE_SELF_RELATIVE)
+        Length = RtlLengthSecurityDescriptor(Device);
+    else
+        RtlAbsoluteToSelfRelativeSD(Device, NULL, &Length);
+    *Result = Length ? refs_alloc(Length) : NULL;
+    if (!*Result)
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+    else if (((PISECURITY_DESCRIPTOR)Device)->Control & SE_SELF_RELATIVE)
+    {
+        RtlCopyMemory(*Result, Device, Length);
+        Status = STATUS_SUCCESS;
+    }
+    else
+        Status = RtlAbsoluteToSelfRelativeSD(Device, *Result, &Length);
+    ObReleaseObjectSecurity(Device, Allocated);
+    if (!NT_SUCCESS(Status))
+    {
+        refs_free(*Result);
+        *Result = NULL;
+    }
+    return Status;
+}
+
+/*
+ * Whether a raw volume open may lock, unlock and dismount the volume.  The rule is ntfsng's (nt/create.c, NgOpenVolume):
+ * a kernel-mode open that is not checked; SeManageVolumePrivilege held and enabled; or the volume device's descriptor
+ * granting the opener both FILE_READ_DATA and FILE_WRITE_DATA, whatever the handle was opened for.  fastfat accepts any
+ * specific right other than traverse that the open was granted (acchksup.c, FatExplicitDeviceAccessGranted), and cdfs
+ * checks nothing for lock and dismount; both are weaker than this rule (noted for the platform ticket on raw volume opens).
+ */
+BOOLEAN RefsManageVolume(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack)
+{
+    PACCESS_STATE State = Stack->Parameters.Create.SecurityContext->AccessState;
+    PRIVILEGE_SET Privileges;
+    PSECURITY_DESCRIPTOR Device;
+    ACCESS_MASK Granted;
+    BOOLEAN Allocated, Allowed;
+    NTSTATUS Status;
+    if (Irp->RequestorMode == KernelMode && !(Stack->Flags & SL_FORCE_ACCESS_CHECK))
+        return TRUE;
+    if (!State)
+        return FALSE;
+    Privileges.PrivilegeCount = 1;
+    Privileges.Control = PRIVILEGE_SET_ALL_NECESSARY;
+    Privileges.Privilege[0].Luid = SeExports->SeManageVolumePrivilege;
+    Privileges.Privilege[0].Attributes = 0;
+    if (SePrivilegeCheck(&Privileges, &State->SubjectSecurityContext, UserMode))
+        return TRUE;
+    if (!NT_SUCCESS(ObGetObjectSecurity(Volume->Vpb->RealDevice, &Device, &Allocated)) || !Device)
+        return FALSE;
+    SeLockSubjectContext(&State->SubjectSecurityContext);
+    Allowed = SeAccessCheck(Device, &State->SubjectSecurityContext, TRUE, FILE_READ_DATA | FILE_WRITE_DATA, 0, NULL,
+                            IoGetFileObjectGenericMapping(), UserMode, &Granted, &Status);
+    SeUnlockSubjectContext(&State->SubjectSecurityContext);
+    ObReleaseObjectSecurity(Device, Allocated);
+    return Allowed;
+}
+
 NTSTATUS RefsQuerySecurity(REFS_FILE *File, PIRP Irp, PIO_STACK_LOCATION Stack)
 {
     ULONG Length = Stack->Parameters.QuerySecurity.Length;
