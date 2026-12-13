@@ -14,6 +14,7 @@ struct pk_part
     const BYTE *data;
     DWORD len;
     const char *map_name;       /* the File name in the block map (NULL: the part is not in the map) */
+    BOOL deflate;               /* the zip holds the part deflated (method 8); the block map describes the inflated bytes */
     BOOL tamper;                /* the zip holds the data with its first byte changed; the block map has the real hashes */
 };
 
