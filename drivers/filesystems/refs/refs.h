@@ -15,6 +15,7 @@ typedef struct
     PDEVICE_OBJECT Device;
     PVPB Vpb, Spare;
     PIO_WORKITEM Reaper;
+    LIST_ENTRY Retired;     /* on the retired list: unpinned, the VPB still referenced by an open in flight (Reap) */
     LONG Pins, Queued;
     volatile BOOLEAN Gone;
     BOOLEAN Removing;

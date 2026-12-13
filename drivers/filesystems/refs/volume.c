@@ -27,28 +27,82 @@ static VOID Destroy(REFS_VOLUME *Volume)
         ObDereferenceObject(Target);
 }
 
+/*
+ * Teardown, driven by references only (no timer, no polling).  A volume goes once it is unpinned (dismounted, every file
+ * object closed, no request inside the driver) and the VPB holds no reference but the one Mount took.  The I/O manager drops
+ * a file object's VPB reference before it sends IRP_MJ_CLOSE, so after the last close that is normally true at once.  An open
+ * that took the VPB before the dismount swapped it out still holds a reference until its create has come back: such a volume
+ * waits on the retired list and is looked at again on the next mount request, as fastfat and cdfs look at their dismounted
+ * volumes when a mount comes in.  The VPB itself goes as cdfs leaves it: freed here when it was swapped out and this was its
+ * last reference, else left to the I/O manager (IopDereferenceVpbAndFree frees a swapped-out VPB at its last reference).
+ */
+static LIST_ENTRY RetiredVolumes;
+static KSPIN_LOCK RetiredLock;
+
+static BOOLEAN Release(REFS_VOLUME *Volume)
+{
+    PVPB Vpb = Volume->Vpb;
+    KIRQL Level;
+    BOOLEAN Ready, Free = FALSE;
+
+    IoAcquireVpbSpinLock(&Level);
+    Ready = !Volume->Pins && Vpb->ReferenceCount == 1;
+    if (Ready)
+    {
+        Vpb->ReferenceCount--;
+        if (Vpb->RealDevice->Vpb == Vpb)
+        {
+            /* not swapped out (no spare was needed): the device keeps its VPB, unmounted, for the next mount */
+            Vpb->DeviceObject = NULL;
+            Vpb->Flags &= ~(VPB_MOUNTED | VPB_LOCKED);
+        }
+        else
+            Free = !(Vpb->Flags & VPB_PERSISTENT);
+    }
+    IoReleaseVpbSpinLock(Level);
+    if (!Ready)
+        return FALSE;
+    if (Free)
+        ExFreePool(Vpb);
+    Destroy(Volume);
+    return TRUE;
+}
+
+/* The volumes the reaper could not release yet, at the next mount request: each is released or put back. */
+static VOID ReleaseRetired(VOID)
+{
+    LIST_ENTRY Batch, *Link;
+    KIRQL Level;
+
+    InitializeListHead(&Batch);
+    KeAcquireSpinLock(&RetiredLock, &Level);
+    while (!IsListEmpty(&RetiredVolumes))
+        InsertTailList(&Batch, RemoveHeadList(&RetiredVolumes));
+    KeReleaseSpinLock(&RetiredLock, Level);
+    while (!IsListEmpty(&Batch))
+    {
+        Link = RemoveHeadList(&Batch);
+        if (!Release(CONTAINING_RECORD(Link, REFS_VOLUME, Retired)))
+        {
+            KeAcquireSpinLock(&RetiredLock, &Level);
+            InsertTailList(&RetiredVolumes, Link);
+            KeReleaseSpinLock(&RetiredLock, Level);
+        }
+    }
+}
+
+/* Queued once, when the volume became unpinned (RefsUnpin); the work item holds the device until it returns. */
 static VOID NTAPI Reap(PDEVICE_OBJECT Device, PVOID Context)
 {
     REFS_VOLUME *Volume = Context;
-    PVPB Vpb = Volume->Vpb;
-    LARGE_INTEGER Delay;
     KIRQL Level;
-    BOOLEAN Ready;
 
-    Delay.QuadPart = -100000;
-    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
-    IoAcquireVpbSpinLock(&Level);
-    Ready = !Volume->Pins && Vpb->ReferenceCount == 1 && !(Vpb->Flags & VPB_PERSISTENT);
-    if (Ready)
-        Vpb->ReferenceCount--;
-    IoReleaseVpbSpinLock(Level);
-    if (!Ready)
-    {
-        IoQueueWorkItem(Volume->Reaper, Reap, DelayedWorkQueue, Volume);
+    UNREFERENCED_PARAMETER(Device);
+    if (Release(Volume))
         return;
-    }
-    ExFreePool(Vpb);
-    Destroy(Volume);
+    KeAcquireSpinLock(&RetiredLock, &Level);
+    InsertTailList(&RetiredVolumes, &Volume->Retired);
+    KeReleaseSpinLock(&RetiredLock, Level);
 }
 
 VOID RefsUnpin(REFS_VOLUME *Volume)
@@ -291,7 +345,10 @@ static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
     if (Device == ControlDevice)
     {
         if (Stack->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL && Stack->MinorFunction == IRP_MN_MOUNT_VOLUME)
+        {
+            ReleaseRetired();
             Status = Mount(Stack);
+        }
         else if (Stack->MajorFunction == IRP_MJ_CREATE || Stack->MajorFunction == IRP_MJ_CLEANUP ||
                  Stack->MajorFunction == IRP_MJ_CLOSE || Stack->MajorFunction == IRP_MJ_SHUTDOWN)
             Status = STATUS_SUCCESS;
@@ -339,6 +396,8 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING RegistryPath)
 #ifdef REFS_FIXTURE
     refs_vbr_any_container_size = true;
 #endif
+    InitializeListHead(&RetiredVolumes);
+    KeInitializeSpinLock(&RetiredLock);
     Status = IoCreateDevice(Driver, 0, &Name, FILE_DEVICE_DISK_FILE_SYSTEM, 0, FALSE, &ControlDevice);
     if (!NT_SUCCESS(Status))
         return Status;
