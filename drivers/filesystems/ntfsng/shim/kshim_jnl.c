@@ -241,6 +241,8 @@ unsigned long kshim_jnl_hdr_fail;	/* the next n COMMITTED header writes complete
 unsigned long kshim_jnl_hdr_fail_after;	/* ... from the commit with this number on (JournalHdrFailAfter) */
 unsigned long kshim_jnl_stage_refuse;	/* every Nth stage refused for room (JournalStageRefuse) */
 unsigned long kshim_jnl_retry_fault;	/* every Nth pass with stages fails once after its first round (JournalRetryFault) */
+unsigned long kshim_jnl_start_fail;	/* the journal's start after the remount fails at step 1 sync, 2 flush, 3 activation (JournalStartFail) */
+unsigned long kshim_jnl_drop_fail;	/* kshim_jnl_rstr_drop fails at step 1..4: write, flush of page 0; write, flush of page 1 (JournalDropFail) */
 static unsigned long kj_refuse_n, kj_retry_n;
 #endif
 static void kj_mrec_gen_next(struct kshim_jnl *j);
@@ -1492,6 +1494,8 @@ static void kj_drop_all(struct kshim_jnl *j)
  *
  * kj_rstr_write, after the retired header page and the cleared mark are flushed (kshim_jnl_retire): put page 1, put page 0.
  * kj_rstr_clear, before the mark or any header: drop page 0, drop page 1.
+ * kshim_jnl_rstr_drop, when the journal does not start after the remount (metadata would go in place): the same as kj_rstr_clear;
+ * if it fails, the session stays read-only (ngc_mount).
  *
  *   page 0 first sector   page 1 first sector    core scan          ngj_recover / boot loader
  *   0xff                  0xff                   empty log          0xff: nothing of another system's
@@ -1539,6 +1543,46 @@ static int kj_rstr_clear(struct block_device *b, struct kshim_jnl *j)
 		return -EIO;
 	j->rstr_on = 0;
 	return 0;
+}
+
+/* One step of kshim_jnl_rstr_drop: the first sector of a page to 0xff, flush.  @op numbers the write; op + 1 is its flush. */
+static int kj_rstr_drop_one(struct block_device *b, u64 dev, u8 *ff, unsigned int u, unsigned long op)
+{
+#if DBG
+	if (kshim_jnl_drop_fail == op)
+		return -EIO;	/* the write reports a failure and did not reach the medium */
+#endif
+	if (kj_dev_write(b, dev, ff, u))
+		return -EIO;
+#if DBG
+	if (kshim_jnl_drop_fail == op + 1)
+		return -EIO;	/* the flush reports a failure; the write may be on the medium */
+#endif
+	return kj_dev_flush(b) ? -EIO : 0;
+}
+
+/*
+ * The journal did not start after the remount (kshim_jnl_activate or the sync before it failed): the session would write metadata in
+ * place with no header of ours, while our clean restart pages, which say "closed cleanly, nothing to replay", are still on the medium
+ * (the mount took them as an empty log, ngj_recover).  Drop them as kj_rstr_clear does, in the same order with the same flushes: page
+ * 0's first sector to 0xff, flush, then page 1's, flush.  Every state this leaves is one of the table above kj_rstr_dev, and at the
+ * end both pages read as 0xff, as after a clear.  Not 0: the pages may still be there, and the caller keeps the volume read-only.
+ */
+int kshim_jnl_rstr_drop(struct block_device *b, const struct kj_ext *ext, int next)
+{
+	unsigned int u = kj_unit(b);
+	u64 d0, d1;
+	u8 *ff;
+	int err;
+	if (kj_page_dev(ext, next, 0, &d0) || kj_page_dev(ext, next, 1, &d1))
+		return -EIO;
+	ff = kmalloc(u, GFP_KERNEL);
+	if (!ff)
+		return -ENOMEM;
+	memset(ff, 0xff, u);
+	err = kj_rstr_drop_one(b, d0, ff, u, 1) || kj_rstr_drop_one(b, d1, ff, u, 3) ? -EIO : 0;
+	kfree(ff);
+	return err;
 }
 
 static int kj_hdr_write(struct block_device *b, struct kshim_jnl *j, u32 state, u32 npages, u32 ndesc,

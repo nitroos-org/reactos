@@ -776,8 +776,18 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	if (!sb_rdonly(v->sb) && v->jv) {
 		/* The core's own mount-time writes ($LogFile emptied) go in place before the journal starts. */
 		int jerr = kshim_sync(v->sb);
+#if DBG
+		if (!jerr && kshim_jnl_start_fail == 1)
+			jerr = -EIO;
+#endif
 		if (!jerr)
 			jerr = blkdev_issue_flush(b);
+#if DBG
+		if (!jerr && kshim_jnl_start_fail == 2)
+			jerr = -EIO;
+		if (!jerr && kshim_jnl_start_fail == 3)
+			jerr = -ENOMEM;
+#endif
 		if (vol->logfile_ino)
 			truncate_inode_pages(vol->logfile_ino->i_mapping, 0);
 		if (!jerr)
@@ -788,8 +798,20 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 			v->sb->s_flags |= SB_RDONLY;
 			*why_ro = "the journal cannot start over a read-only replay view";
 			printk(KERN_ERR "journal: %s\n", *why_ro);
+		} else if (jerr && v->jv->rstr_ours && kshim_jnl_rstr_drop(b, v->jv->ext, v->jv->next)) {
+			/*
+			 * The session would write in place with no journal while our clean restart pages ("closed cleanly, nothing to
+			 * replay") may still be on the medium: not read-write then.  With our clean pages the core writes nothing at the
+			 * remount: LogFileEmpty is set (above), so ntfs_empty_logfile returns at once, and nothing else is written before
+			 * the first change, which a read-only session never makes.  The medium stays as our clean close left it, except
+			 * that the first sector of page 0, or of both pages, may read 0xff (a clean log or an empty one).
+			 */
+			v->sb->s_flags |= SB_RDONLY;
+			*why_ro = "the journal did not start and the clean restart pages could not be dropped";
+			printk(KERN_ERR "journal: not active (%d); %s\n", jerr, *why_ro);
 		} else if (jerr) {
-			printk(KERN_ERR "journal: not active (%d); metadata goes in place\n", jerr);
+			printk(KERN_ERR "journal: not active (%d); metadata goes in place%s\n", jerr,
+			       v->jv->rstr_ours ? " (clean restart pages dropped)" : "");
 		} else if (!kshim_watch_add(&vol->free_clusters)) {
 			v->watched = &vol->free_clusters;
 			kshim_jnl_set_aux(b, kshim_watch_count(v->watched));
@@ -3169,6 +3191,12 @@ void ngc_set_journal_hdr_fail(unsigned long n, unsigned long after)
 {
 	kshim_jnl_hdr_fail_after = after;
 	kshim_jnl_hdr_fail = n;
+}
+
+void ngc_set_journal_start_test(unsigned long start_fail, unsigned long drop_fail)
+{
+	kshim_jnl_start_fail = start_fail;
+	kshim_jnl_drop_fail = drop_fail;
 }
 #endif
 
