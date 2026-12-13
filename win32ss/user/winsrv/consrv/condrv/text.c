@@ -1248,16 +1248,20 @@ IntWriteConsoleOutputStringChars(
     IN BOOLEAN Unicode,
     IN ULONG NumCodesToWrite,
     IN PCOORD WriteCoord,
+    OUT PCOORD EndCoord,
     OUT PULONG NumCodesWritten OPTIONAL)
 {
     NTSTATUS Status = STATUS_SUCCESS;
     PWCHAR WriteBuffer = NULL;
     PWCHAR tmpString = NULL;
     ULONG Length;
+    ULONG NumBytes = NumCodesToWrite;
     SHORT X, Y;
     SHORT XStart = WriteCoord->X;
     ULONG nNumChars = 0;
     PCHAR_INFO Ptr;
+
+    *EndCoord = *WriteCoord;
 
     /* Convert the string to UNICODE */
     if (Unicode)
@@ -1293,7 +1297,12 @@ IntWriteConsoleOutputStringChars(
         for (X = XStart; X < Buffer->ScreenBufferSize.X; ++X)
         {
             if (nNumChars >= NumCodesToWrite)
+            {
+                /* the cell that follows the last one written */
+                EndCoord->X = X;
+                EndCoord->Y = Y;
                 goto Quit;
+            }
 
             /* For Chinese, Japanese and Korean */
             if (CON_IS_FULL_WIDTH(Console, *WriteBuffer))
@@ -1315,6 +1324,9 @@ IntWriteConsoleOutputStringChars(
                 Ptr->Char.UnicodeChar = L' ';
                 Ptr->Attributes &= ~COMMON_LVB_SBCSDBCS;
                 Ptr->Attributes |= COMMON_LVB_TRAILING_BYTE;
+
+                /* The character took two cells: the column moves two (the loop moves it by one more) */
+                ++X;
             }
             else
             {
@@ -1329,12 +1341,43 @@ IntWriteConsoleOutputStringChars(
         /* Restart at the beginning of the next line */
         XStart = 0;
     }
+    /* the end of the screen buffer: the cell after the last one is below it */
+    EndCoord->X = 0;
+    EndCoord->Y = Buffer->ScreenBufferSize.Y;
 Quit:
 
     if (tmpString)
     {
         ASSERT(!Unicode);
         ConsoleFreeHeap(tmpString);
+    }
+
+    /*
+     * The count is of the codes that were sent: characters for a Unicode text, and bytes for an ANSI text, as on
+     * Windows (measured: 30 bytes of UTF-8 for ten pairs of "a" and U+00E9 give 30, and 20 bytes of ten Japanese
+     * characters in code page 932 give 20).
+     */
+    if (!Unicode && !NT_SUCCESS(Status))
+    {
+        nNumChars = 0;
+    }
+    else if (!Unicode && nNumChars < NumCodesToWrite)
+    {
+        /* not all of it fit: the bytes that make the characters that did */
+        ULONG Low = 0, High = NumBytes;
+
+        while (Low < High)
+        {
+            ULONG Mid = Low + (High - Low + 1) / 2;
+            ULONG Chars = MultiByteToWideChar(Console->OutputCodePage, 0, (PCHAR)StringBuffer, Mid, NULL, 0);
+
+            if (Chars <= nNumChars) Low = Mid; else High = Mid - 1;
+        }
+        nNumChars = Low;
+    }
+    else if (!Unicode)
+    {
+        nNumChars = NumBytes;
     }
 
     if (NumCodesWritten)
@@ -1350,6 +1393,7 @@ IntWriteConsoleOutputStringAttribute(
     IN PWORD StringBuffer,
     IN ULONG NumCodesToWrite,
     IN PCOORD WriteCoord,
+    OUT PCOORD EndCoord,
     OUT PULONG NumCodesWritten OPTIONAL)
 {
     SHORT X, Y;
@@ -1357,13 +1401,20 @@ IntWriteConsoleOutputStringAttribute(
     ULONG nNumChars = 0;
     PCHAR_INFO Ptr;
 
+    *EndCoord = *WriteCoord;
+
     for (Y = WriteCoord->Y; Y < Buffer->ScreenBufferSize.Y; ++Y)
     {
         Ptr = ConioCoordToPointer(Buffer, XStart, Y);
         for (X = XStart; X < Buffer->ScreenBufferSize.X; ++X)
         {
             if (nNumChars >= NumCodesToWrite)
+            {
+                /* the cell that follows the last one written */
+                EndCoord->X = X;
+                EndCoord->Y = Y;
                 goto Quit;
+            }
 
             Ptr->Attributes &= COMMON_LVB_SBCSDBCS;
             Ptr->Attributes |= (*StringBuffer & ~COMMON_LVB_SBCSDBCS);
@@ -1377,6 +1428,9 @@ IntWriteConsoleOutputStringAttribute(
         /* Restart at the beginning of the next line */
         XStart = 0;
     }
+    /* the end of the screen buffer: the cell after the last one is below it */
+    EndCoord->X = 0;
+    EndCoord->Y = Buffer->ScreenBufferSize.Y;
 Quit:
 
     if (NumCodesWritten)
@@ -1393,14 +1447,18 @@ ConDrvWriteConsoleOutputString(
     IN PVOID StringBuffer,
     IN ULONG NumCodesToWrite,
     IN PCOORD WriteCoord,
+    OUT PCOORD EndCoord,
     OUT PULONG NumCodesWritten OPTIONAL)
 {
     NTSTATUS Status;
 
-    if (Console == NULL || Buffer == NULL || WriteCoord == NULL /* || EndCoord == NULL */)
+    if (Console == NULL || Buffer == NULL || WriteCoord == NULL || EndCoord == NULL)
     {
         return STATUS_INVALID_PARAMETER;
     }
+
+    /* Where nothing is written, the cell that follows the last one is the starting point */
+    *EndCoord = *WriteCoord;
 
     /* Validity checks */
     ASSERT(Console == Buffer->Header.Console);
@@ -1432,6 +1490,7 @@ ConDrvWriteConsoleOutputString(
                                                       FALSE,
                                                       NumCodesToWrite,
                                                       WriteCoord,
+                                                      EndCoord,
                                                       NumCodesWritten);
             break;
         }
@@ -1445,6 +1504,7 @@ ConDrvWriteConsoleOutputString(
                                                       TRUE,
                                                       NumCodesToWrite,
                                                       WriteCoord,
+                                                      EndCoord,
                                                       NumCodesWritten);
             break;
         }
@@ -1457,6 +1517,7 @@ ConDrvWriteConsoleOutputString(
                                                           (PWORD)StringBuffer,
                                                           NumCodesToWrite,
                                                           WriteCoord,
+                                                          EndCoord,
                                                           NumCodesWritten);
             break;
         }
@@ -1468,8 +1529,14 @@ ConDrvWriteConsoleOutputString(
     if ((PCONSOLE_SCREEN_BUFFER)Buffer == Console->ActiveBuffer)
     {
         SMALL_RECT UpdateRect;
-        ConioComputeUpdateRect(Buffer, &UpdateRect, WriteCoord, NumCodesToWrite);
-        TermDrawRegion(Console, &UpdateRect);
+        /* The cells that were written (a full-width character takes two), up to the cell that follows the last one */
+        LONG Cells = ((LONG)EndCoord->Y - WriteCoord->Y) * Buffer->ScreenBufferSize.X + ((LONG)EndCoord->X - WriteCoord->X);
+
+        if (Cells > 0)
+        {
+            ConioComputeUpdateRect(Buffer, &UpdateRect, WriteCoord, (UINT)Cells);
+            TermDrawRegion(Console, &UpdateRect);
+        }
     }
 
     return Status;

@@ -177,9 +177,6 @@ RunChild(VOID)
 
                 if (ReadOnlyWrite && Call != CallWriteConsoleInput)
                 {
-                    /* A write of 64 KB fails with ERROR_NOT_ENOUGH_MEMORY here (the request buffer is limited to the CSR heap): not this test */
-                    if (Lengths[Index] > 32768)
-                        continue;
                     Expected = TRUE;
                 }
                 else if (ReadOnlyWrite)
