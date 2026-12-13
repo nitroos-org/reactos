@@ -71,7 +71,10 @@ static const struct { const char *name; const char *dacl; } Variants[] =
 {
     { "all",     "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)" },
     { "noac",    "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)S:(ML;;NX;;;LW)" },
+    /* No label entry: the entries alone decide (Windows 10 rows Y05 "nolabel" and "wdnolabel", Z08) */
     { "nolabel", "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)" },
+    { "nolabelnoac", "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)" },
+    { "wdnolabel", "D:(A;;CCDC;;;WD)" },
     { "denya",   "D:(D;;CCDC;;;" PACKAGE_A ")(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)" },
     { "onlyb",   "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;" PACKAGE_B ")S:(ML;;NX;;;LW)" },
     { "aconly",  "D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)(A;;CCDC;;;AC)S:(ML;;NX;;;ME)" },
@@ -710,7 +713,7 @@ static void TestVariant(const char *Exe, const char *Variant, HANDLE TokenA, HAN
     /* An AppContainer client that the descriptor lets call the COM objects is still refused by an interface that is
        not COM's, at the call, through the same endpoint (the descriptor is COM's) */
     Code = RunClient(TokenA, Exe, "client", Server.Hex);
-    if (!strcmp(Variant, "all") || !strcmp(Variant, "aconly"))
+    if (!strcmp(Variant, "all") || !strcmp(Variant, "aconly") || !strcmp(Variant, "nolabel"))
     {
         ALLOWED(Code, "AppContainer A");
         Code = RunClient(TokenA, Exe, "rpc", Server.Endpoint);
@@ -721,7 +724,8 @@ static void TestVariant(const char *Exe, const char *Variant, HANDLE TokenA, HAN
         REFUSED(Code, "AppContainer A");
 
     Code = RunClient(TokenB, Exe, "client", Server.Hex);
-    if (!strcmp(Variant, "all") || !strcmp(Variant, "denya") || !strcmp(Variant, "onlyb") || !strcmp(Variant, "aconly"))
+    if (!strcmp(Variant, "all") || !strcmp(Variant, "denya") || !strcmp(Variant, "onlyb") || !strcmp(Variant, "aconly") ||
+        !strcmp(Variant, "nolabel"))
     {
         ALLOWED(Code, "AppContainer B");
         Code = RunClient(TokenB, Exe, "rpc", Server.Endpoint);
@@ -732,12 +736,14 @@ static void TestVariant(const char *Exe, const char *Variant, HANDLE TokenA, HAN
         REFUSED(Code, "AppContainer B");
 
     /* Without a descriptor the endpoint is the default ncalrpc one, whose label is Untrusted: a Low client reaches the
-       server (unchanged); a descriptor without a label leaves its endpoint at Medium (Windows lets such a client in:
-       not matched, the stricter result stays). Measured on Windows: a Low client that is not an AppContainer is refused
-       when the label of the descriptor is Medium ("aconly": the AppContainer client passes it) and when the descriptor
-       names one package and not ALL APPLICATION PACKAGES ("onlyb"), also when its entry for the user would admit it */
+       server (unchanged). A descriptor without a label has no label check: its entries alone decide, so a Low client
+       that an entry admits gets in (Windows 10 rows Y05 "nolabel", "wdnolabel", Z08 "nolabel and no AC entry": the Low
+       client is admitted in all three, the AppContainer ones where the entries admit them). Measured on Windows: a Low
+       client that is not an AppContainer is refused when the label of the descriptor is Medium ("aconly": the
+       AppContainer client passes it) and when the descriptor names one package and not ALL APPLICATION PACKAGES
+       ("onlyb"), also when its entry for the user would admit it */
     Code = RunClient(TokenLow, Exe, "client", Server.Hex);
-    if (!strcmp(Variant, "nolabel") || !strcmp(Variant, "aconly") || !strcmp(Variant, "onlyb"))
+    if (!strcmp(Variant, "aconly") || !strcmp(Variant, "onlyb"))
         REFUSED(Code, "Low integrity");
     else
         ALLOWED(Code, "Low integrity");
@@ -828,7 +834,7 @@ static void TestEndpointRows(const char *Exe, HANDLE TokenA, HANDLE TokenB, HAND
 
 START_TEST(ComAccessDescriptor)
 {
-    static const char *Order[] = { "none", "all", "noac", "nolabel", "denya", "onlyb", "aconly", "late", "latemedium" };
+    static const char *Order[] = { "none", "all", "noac", "nolabel", "nolabelnoac", "wdnolabel", "denya", "onlyb", "aconly", "late", "latemedium" };
     HANDLE TokenA, TokenB, TokenLow, TokenUntrusted;
     char Exe[MAX_PATH], **Argv;
     int Argc, i;

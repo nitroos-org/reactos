@@ -2356,9 +2356,9 @@ HRESULT rpc_resolve_oxid(OXID oxid, OXID_INFO *oxid_info)
  * label, and every call from another process is checked against it; without one the endpoint is the default one.
  */
 static PSECURITY_DESCRIPTOR com_access_descriptor;
-/* Whether a caller below the integrity label of the descriptor is refused: when it has a label, or a DACL (its endpoint
-   then has no label, which counts as Medium); a NULL DACL without a label gets the default endpoint, which admits every
-   level */
+/* Whether a caller below the integrity label of the descriptor is refused: when it has a label. Without one the entries
+   of its DACL alone decide (its endpoint then has the label of Low); a NULL DACL gets the default endpoint, which admits
+   every level */
 static BOOL com_access_label_applies;
 
 /* A descriptor was kept, or is being kept: CoInitializeSecurity decides once per process */
@@ -2426,8 +2426,9 @@ static PSECURITY_DESCRIPTOR rpc_copy_access_descriptor(PSECURITY_DESCRIPTOR sd, 
         return NULL;
     }
 
-    /* An entry of the SACL that cannot be read counts as a label */
-    label = (dacl != NULL);
+    /* An entry of the SACL that cannot be read counts as a label. A descriptor without one has no label check, whatever
+       its DACL (measured: its entries alone decide, a Low caller and an AppContainer one that an entry admits get in) */
+    label = FALSE;
     for (i = 0; sacl && !label && i < sacl->AceCount; i++)
         label = !GetAce(sacl, i, &ace) || ((ACE_HEADER *)ace)->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE;
     *label_applies = label;
@@ -2731,8 +2732,12 @@ static PSECURITY_DESCRIPTOR rpc_endpoint_descriptor(void)
         swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"(A;;0x12019b;;;%s)", sid);
         LocalFree(sid);
     }
-    /* The label that the access check of each call applies (rpc_descriptor_label), not just the first label entry */
-    if (label_found)
+    /* The label that the access check of each call applies (rpc_descriptor_label), not just the first label entry.
+       Without one there is no label check (measured: a Low caller and an AppContainer one that an entry admits get in):
+       the pipe has the label of Low then, so that its own check lets them through and the DACL decides */
+    if (!label_found)
+        swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"S:(ML;;NW;;;LW)");
+    else
     {
         /* A label of Medium does not keep an AppContainer caller out (measured), but the label of the pipe would (an
            AppContainer token is Low): the pipe has the label of Low then, and the check of each call refuses a caller
