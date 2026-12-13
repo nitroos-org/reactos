@@ -12,6 +12,7 @@ list(APPEND SOURCE
     normname.c
     notify.c
     pagingwrite.c
+    ranges.c
     recreuse.c
     relopen.c
     reparse.c
