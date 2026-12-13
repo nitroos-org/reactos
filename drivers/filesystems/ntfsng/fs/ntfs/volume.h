@@ -420,6 +420,26 @@ static inline void ntfs_name_reserve_rearm(struct ntfs_volume *vol)
 		WRITE_ONCE(vol->name_used, 0);
 }
 
+/*
+ * At a mount the reserve starts whole, while the volume may already be full (filled before, by this driver or by another
+ * system): the free clusters then do not cover the delete reserve and the name reserve, and every allocation for file data was
+ * refused until frees had given back the whole missing part, where main refuses none (the root row: 27, and 4 with the $MFT
+ * slack, of 500 creates refused).  So the part the free clusters do not cover counts as taken (@name_used), as if index blocks
+ * had taken it while the volume filled; it is made whole again as any taken part is (ntfs_name_reserve_rearm).  Nothing promised
+ * to delayed allocations and nothing of the delete reserve is counted as room.  Once the free count is known
+ * (get_nr_free_clusters) and once the reserve is set (ngc_mount_pass), whichever comes last does it.
+ */
+static inline void ntfs_name_reserve_settle(struct ntfs_volume *vol)
+{
+	s64 room;
+
+	if (!NVolFreeClusterKnown(vol) || !READ_ONCE(vol->name_reserve))
+		return;
+	room = atomic64_read(&vol->free_clusters) - atomic64_read(&vol->dirty_clusters) - READ_ONCE(vol->delete_reserve);
+	if (room < ntfs_name_reserve_left(vol))
+		WRITE_ONCE(vol->name_used, READ_ONCE(vol->name_reserve) - max_t(s64, room, 0));
+}
+
 /* Free clusters an allocation by the calling thread may take: not promised to delayed allocations, not reserved. */
 static inline s64 ntfs_clusters_avail(struct ntfs_volume *vol)
 {
