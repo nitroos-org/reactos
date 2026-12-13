@@ -235,6 +235,7 @@ SwitchFullScreen(PGUI_CONSOLE_DATA GuiData, BOOL FullScreen)
         {
             /* Save the new state (the largest window is the screen once the console is full screen) */
             GuiData->GuiInfo.FullScreen = TRUE;
+            GuiData->LastWindowChars = 0;
 
             GuiData->ActiveBuffer->OldViewSize = GuiData->ActiveBuffer->ViewSize;
             // GuiData->ActiveBuffer->OldScreenBufferSize = GuiData->ActiveBuffer->ScreenBufferSize;
@@ -285,6 +286,7 @@ SwitchFullScreen(PGUI_CONSOLE_DATA GuiData, BOOL FullScreen)
 
         /* Save the new state */
         GuiData->GuiInfo.FullScreen = FALSE;
+        GuiData->LastWindowChars = 0;
         Console->FixedSize = FALSE;
 
         /*

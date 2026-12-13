@@ -44,6 +44,8 @@ do { \
 #define CONIO_EXTRA_CONSOLE_MAX     (32 * 1024 * 1024)
 #define CONIO_EXTRA_SERVER_MAX      (256 * 1024 * 1024)
 #define CONIO_EXT_MAX_CELLS         (1024 * 1024)   /* the largest buffer that keeps extended colors */
+#define CONIO_REFLOW_MAX_CELLS      (4UL * 1024 * 1024)             /* the most cells one re-wrap reads or writes */
+#define CONIO_BUFFER_MAX_BYTES      (256ULL * 1024 * 1024)          /* the most a resize allocates for the cells */
 
 static volatile LONG ConioExtraServerBytes = 0;
 
@@ -272,6 +274,15 @@ TEXTMODE_BUFFER_Initialize(OUT PCONSOLE_SCREEN_BUFFER* Buffer,
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    NewBuffer->RowFlags = ConsoleAllocHeap(HEAP_ZERO_MEMORY, TextModeInfo->ScreenBufferSize.Y);
+    if (NewBuffer->RowFlags == NULL)
+    {
+        ConsoleFreeHeap(NewBuffer->Buffer);
+        NewBuffer->Buffer = NULL;
+        CONSOLE_SCREEN_BUFFER_Destroy((PCONSOLE_SCREEN_BUFFER)NewBuffer);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
     NewBuffer->ScreenBufferSize = TextModeInfo->ScreenBufferSize;
     NewBuffer->OldScreenBufferSize = NewBuffer->ScreenBufferSize;
 
@@ -322,12 +333,16 @@ TEXTMODE_BUFFER_Destroy(IN OUT PCONSOLE_SCREEN_BUFFER Buffer)
     Buffer->Header.Type = SCREEN_BUFFER;
 
     ConsoleFreeHeap(Buff->Buffer);
+    ConsoleFreeHeap(Buff->RowFlags);
+    Buff->RowFlags = NULL;
     ConioDropScrollback(Buff);
     ConioFreeExtra(Buff, Buff->ExtCells, (SIZE_T)Buff->ExtCount * sizeof(CONSOLE_EXT_CELL));
     Buff->ExtCells = NULL;
     /* The main buffer saved while the alternate screen buffer is shown */
     if (Buff->Vt.AltMainBuffer)
         ConsoleFreeHeap(Buff->Vt.AltMainBuffer);
+    ConsoleFreeHeap(Buff->Vt.AltMainRowFlags);
+    Buff->Vt.AltMainRowFlags = NULL;
     ConioFreeExtra(Buff, Buff->Vt.AltMainExt, (SIZE_T)Buff->Vt.AltMainExtCount * sizeof(CONSOLE_EXT_CELL));
     Buff->Vt.AltMainExt = NULL;
 
@@ -341,6 +356,26 @@ ConioCoordToPointer(PTEXTMODE_SCREEN_BUFFER Buff, ULONG X, ULONG Y)
     ASSERT(X < Buff->ScreenBufferSize.X);
     ASSERT(Y < Buff->ScreenBufferSize.Y);
     return &Buff->Buffer[((Y + Buff->VirtualY) % Buff->ScreenBufferSize.Y) * Buff->ScreenBufferSize.X + X];
+}
+
+/* Set and clear flags of row Y (counted from the top of the buffer; the flags belong to the physical row) */
+VOID
+ConioRowFlagsUpdate(PTEXTMODE_SCREEN_BUFFER Buff, ULONG Y, UCHAR Set, UCHAR Clear)
+{
+    PUCHAR Flags;
+
+    if (!Buff->RowFlags || Y >= (ULONG)Buff->ScreenBufferSize.Y) return;
+    Flags = &Buff->RowFlags[(Y + Buff->VirtualY) % Buff->ScreenBufferSize.Y];
+    *Flags = (UCHAR)((*Flags & ~Clear) | Set);
+}
+
+/* The row SrcY moved to DstY: its flags went with it */
+VOID
+ConioRowFlagsCopy(PTEXTMODE_SCREEN_BUFFER Buff, ULONG DstY, ULONG SrcY)
+{
+    if (!Buff->RowFlags || DstY >= (ULONG)Buff->ScreenBufferSize.Y || SrcY >= (ULONG)Buff->ScreenBufferSize.Y) return;
+    Buff->RowFlags[(DstY + Buff->VirtualY) % Buff->ScreenBufferSize.Y] =
+        Buff->RowFlags[(SrcY + Buff->VirtualY) % Buff->ScreenBufferSize.Y];
 }
 
 /*static*/ VOID
@@ -357,6 +392,8 @@ ClearLineBuffer(PTEXTMODE_SCREEN_BUFFER Buff)
         /* A new line has the current colors, which may be extended ones */
         ConioStampExt(Buff, Ptr);
     }
+    /* A new line is not wrapped */
+    ConioRowFlagsUpdate(Buff, Buff->CursorPosition.Y, 0, CONIO_ROW_WRAP | CONIO_ROW_PAD);
 }
 
 static VOID
@@ -482,6 +519,12 @@ ConioCopyRegion(
         RtlMoveMemory(PtrDst, PtrSrc, Width * sizeof(CHAR_INFO));
         ConioMoveExt(ScreenBuffer, PtrDst, PtrSrc, Width);
 #endif
+
+        /* A whole row that moved takes its wrap with it; part of a row does not (not measured: no wrap) */
+        if (SrcRegion->Left == 0 && DstOrigin->X == 0 && Width == (UINT)ScreenBuffer->ScreenBufferSize.X)
+            ConioRowFlagsCopy(ScreenBuffer, DY, SY);
+        else
+            ConioRowFlagsUpdate(ScreenBuffer, DY, 0, CONIO_ROW_WRAP | CONIO_ROW_PAD);
     }
 }
 
@@ -541,6 +584,19 @@ ConioFillRegion(
 
             ++Ptr;
         }
+
+        /*
+         * A row filled to its last column: with a blank it is erased (not wrapped), with another character it is
+         * wrapped like text that reached the last column. A row that had cells left out keeps what the copy gave it.
+         */
+        if (Region->Right >= ScreenBuffer->ScreenBufferSize.X - 1 &&
+            (!ExcludeRegion || Y < ExcludeRegion->Top || Y > ExcludeRegion->Bottom))
+        {
+            if (FillChar.Char.UnicodeChar == L' ')
+                ConioRowFlagsUpdate(ScreenBuffer, Y, 0, CONIO_ROW_WRAP | CONIO_ROW_PAD);
+            else if (Region->Left == 0)
+                ConioRowFlagsUpdate(ScreenBuffer, Y, CONIO_ROW_WRAP, CONIO_ROW_PAD);
+        }
     }
 }
 
@@ -578,10 +634,398 @@ ConioNotifyBufferSize(PCONSOLE Console,
     }
 }
 
-NTSTATUS
-ConioResizeBuffer(PCONSOLE Console,
-                  PTEXTMODE_SCREEN_BUFFER ScreenBuffer,
-                  COORD Size)
+/*
+ * RE-WRAPPING THE TEXT WHEN THE WIDTH OF THE BUFFER CHANGES (rows measured on Windows 10: ConsoleReflow.c)
+ *
+ * A logical line is a row plus the rows that follow it while the row is marked CONIO_ROW_WRAP (a write reached its
+ * last column). The cells of the rows are joined (the blank that pads a row ending before a two-cell character, marked
+ * CONIO_ROW_PAD, is dropped), the blanks after the last non-blank cell of the line are dropped, and the line is cut
+ * again at the new width: every row but the last of the line is marked, a two-cell character that would straddle the
+ * boundary moves whole to the next row and leaves a padding blank. A line that ends exactly at the end of a row and
+ * had an empty row after it (the line break after a full row) gets that row back. When the new rows do not fit the
+ * new height the OLDEST rows are dropped. The cursor keeps its place in the text of its line.
+ *
+ * The work is bounded: above CONIO_REFLOW_MAX_CELLS cells the width changes the way it did before (cells cut or
+ * padded, flags cleared) and ReflowSkipped counts it. All sizes are 64-bit and checked before anything is allocated;
+ * the new cells, flags, extended colors and the cursor are built on the side and swapped in at once (the console
+ * is locked by the caller), so a failure leaves the buffer as it was and sends no event.
+ */
+
+typedef struct _CONIO_REFLOW
+{
+    PTEXTMODE_SCREEN_BUFFER Buff;
+    ULONG W0, H0, W1, H1;
+    ULONG Last;                 /* the last old row that holds something (or the cursor) */
+
+    BOOLEAN Write;              /* FALSE: only count the rows */
+    PCHAR_INFO NewBuffer;
+    PCONSOLE_EXT_CELL NewExt;   /* may be NULL */
+    PUCHAR NewFlags;
+    ULONGLONG Skip;             /* the oldest rows that do not fit */
+    ULONGLONG Rows;             /* rows produced so far */
+
+    ULONG CursorRow, CursorCol; /* the cursor in the old buffer */
+    BOOLEAN CursorFound;
+    ULONGLONG CursorNewRow;     /* in rows produced (before Skip) */
+    ULONG CursorNewCol;
+} CONIO_REFLOW, *PCONIO_REFLOW;
+
+#define REFLOW_OLD_PHYS(c, y)   (((ULONG)(y) + (c)->Buff->VirtualY) % (c)->H0)
+#define REFLOW_OLD_ROW(c, y)    (&(c)->Buff->Buffer[(ULONGLONG)REFLOW_OLD_PHYS(c, y) * (c)->W0])
+#define REFLOW_OLD_FLAGS(c, y)  ((c)->Buff->RowFlags ? (c)->Buff->RowFlags[REFLOW_OLD_PHYS(c, y)] : 0)
+
+static __inline BOOLEAN
+ConioIsBlankCell(const CHAR_INFO *Cell)
+{
+    return !(Cell->Attributes & (COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE)) &&
+           (Cell->Char.UnicodeChar == L' ' || Cell->Char.UnicodeChar == UNICODE_NULL);
+}
+
+/* The row is complete: fill what is left of it with blanks and give it its flags */
+static VOID
+ConioReflowEndRow(PCONIO_REFLOW Ctx, ULONG Used, UCHAR Flags, WORD TailAttr)
+{
+    ULONGLONG Index = Ctx->Rows++;
+
+    if (!Ctx->Write || Index < Ctx->Skip) return;
+    Index -= Ctx->Skip;
+    if (Index >= Ctx->H1) return;       /* cannot happen (the count pass says how many rows there are) */
+
+    if (Used < Ctx->W1)
+    {
+        PCHAR_INFO Cell = &Ctx->NewBuffer[Index * Ctx->W1 + Used];
+        ULONG i;
+
+        for (i = Used; i < Ctx->W1; ++i, ++Cell)
+        {
+            Cell->Char.UnicodeChar = L' ';
+            Cell->Attributes = TailAttr;
+        }
+    }
+    Ctx->NewFlags[Index] = Flags;
+}
+
+/*
+ * Re-wrap the logical line that starts at row FirstRow of the old buffer. Returns the first row after the line.
+ * CursorOffset is the position of the cursor in the cells of the line (or MAXULONG when it is not in the line).
+ */
+static ULONG
+ConioReflowLine(PCONIO_REFLOW Ctx, ULONG FirstRow, ULONG CursorOffset)
+{
+    ULONG End = FirstRow, Row, Total = 0, Len = 0, i, Col;
+    WORD TailAttr;
+    BOOLEAN CursorHere = (CursorOffset != MAXULONG);
+
+    /* The rows of the line: a marked row goes on in the next one (an empty row too) */
+    while (End + 1 < Ctx->H0 && (REFLOW_OLD_FLAGS(Ctx, End) & CONIO_ROW_WRAP))
+        ++End;
+
+    /* The cells of the line (without the padding blanks) */
+    for (Row = FirstRow; Row <= End; ++Row)
+    {
+        Total += Ctx->W0;
+        if (Row != End && (REFLOW_OLD_FLAGS(Ctx, Row) & CONIO_ROW_PAD)) --Total;
+    }
+
+    /* The blanks after the last non-blank cell are not part of the text */
+    {
+        ULONG RowEnd = Total;
+
+        for (Row = End + 1; Row-- > FirstRow; )
+        {
+            ULONG Cells = Ctx->W0 - ((Row != End && (REFLOW_OLD_FLAGS(Ctx, Row) & CONIO_ROW_PAD)) ? 1 : 0);
+            PCHAR_INFO Cell = REFLOW_OLD_ROW(Ctx, Row);
+            ULONG RowStart = RowEnd - Cells, k;
+
+            for (k = Cells; k-- > 0; )
+            {
+                if (!ConioIsBlankCell(&Cell[k]))
+                {
+                    Len = RowStart + k + 1;
+                    break;
+                }
+            }
+            if (Len) break;
+            RowEnd = RowStart;
+        }
+    }
+
+    TailAttr = (WORD)(REFLOW_OLD_ROW(Ctx, End)[Ctx->W0 - 1].Attributes & ~COMMON_LVB_SBCSDBCS);
+
+    /* Cut it at the new width */
+    {
+        ULONG R = FirstRow, K = 0, RowCells;
+
+        Col = 0;
+        RowCells = Ctx->W0 - ((R != End && (REFLOW_OLD_FLAGS(Ctx, R) & CONIO_ROW_PAD)) ? 1 : 0);
+        for (i = 0; i < Len; )
+        {
+            PCHAR_INFO Cell = &REFLOW_OLD_ROW(Ctx, R)[K];
+            ULONG Need = (Cell->Attributes & COMMON_LVB_LEADING_BYTE) ? 2 : 1, n;
+
+            /* A leading cell without its trailing cell (not a character of two cells) is one cell */
+            if (Need == 2 && (K + 1 >= RowCells || !(Cell[1].Attributes & COMMON_LVB_TRAILING_BYTE)))
+                Need = 1;
+
+            if (Col + Need > Ctx->W1)
+            {
+                /* The row is full, or a two-cell character does not fit its last cell (padding blank) */
+                ConioReflowEndRow(Ctx, Col, (UCHAR)(CONIO_ROW_WRAP | (Col < Ctx->W1 ? CONIO_ROW_PAD : 0)), TailAttr);
+                Col = 0;
+            }
+
+            if (CursorHere && CursorOffset >= i && CursorOffset < i + Need)
+            {
+                Ctx->CursorFound = TRUE;
+                Ctx->CursorNewRow = Ctx->Rows;
+                Ctx->CursorNewCol = Col + (CursorOffset - i);
+            }
+
+            if (Ctx->Write && Ctx->Rows >= Ctx->Skip && Ctx->Rows - Ctx->Skip < Ctx->H1)
+            {
+                ULONGLONG Dst = (Ctx->Rows - Ctx->Skip) * Ctx->W1 + Col;
+
+                for (n = 0; n < Need; ++n)
+                {
+                    Ctx->NewBuffer[Dst + n] = Cell[n];
+                    if (Ctx->NewExt)
+                    {
+                        ULONGLONG Src = (ULONGLONG)(&Cell[n] - Ctx->Buff->Buffer);
+                        Ctx->NewExt[Dst + n] = Ctx->Buff->ExtCells[Src];
+                    }
+                }
+                if (Need == 1)
+                    Ctx->NewBuffer[Dst].Attributes &= ~(COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE);
+            }
+            Col += Need;
+            i += Need;
+            K += Need;
+            while (K >= RowCells && i < Len)
+            {
+                ++R;
+                K = 0;
+                RowCells = Ctx->W0 - ((R != End && (REFLOW_OLD_FLAGS(Ctx, R) & CONIO_ROW_PAD)) ? 1 : 0);
+            }
+        }
+
+        /*
+         * A line that fills its rows exactly is followed by an empty row of the line (the row of the line break, or
+         * the one the cursor waits in): measured, widening brings back the empty row that narrowing consumed.
+         */
+        if (Len != 0 && Col == Ctx->W1)
+        {
+            ConioReflowEndRow(Ctx, Col, CONIO_ROW_WRAP, TailAttr);
+            Col = 0;
+        }
+
+        if (CursorHere && CursorOffset >= Len)
+        {
+            /* The cursor is after the text of the line (at its end, or in the blanks that were cut) */
+            ULONGLONG At = (ULONGLONG)Col + (CursorOffset - Len);
+
+            Ctx->CursorFound = TRUE;
+            Ctx->CursorNewRow = Ctx->Rows;
+            Ctx->CursorNewCol = (At < Ctx->W1) ? (ULONG)At : (Ctx->W1 - 1);
+        }
+        ConioReflowEndRow(Ctx, Col, 0, TailAttr);
+    }
+    return End + 1;
+}
+
+/*
+ * Re-wrap the text of Buff to Size (the width differs from the one of the buffer). Returns STATUS_SUCCESS with
+ * *Done TRUE when it is done, *Done FALSE when it was too big (nothing was changed), or an error status.
+ */
+static NTSTATUS
+ConioReflowBuffer(PCONSOLE Console,
+                  PTEXTMODE_SCREEN_BUFFER Buff,
+                  COORD Size,
+                  PBOOLEAN Done)
+{
+    CONIO_REFLOW Ctx;
+    ULONG y, Row;
+    ULONGLONG Rows, Cells;
+    PCHAR_INFO NewBuffer, OldBuffer;
+    PUCHAR NewFlags, OldFlags;
+    PCONSOLE_EXT_CELL NewExt = NULL;
+    WORD BottomAttr;
+    COORD NewCursor;
+    SHORT OldCursorY = Buff->CursorPosition.Y, OldTop = Buff->ViewOrigin.Y;
+    ULONGLONG i;
+
+    *Done = FALSE;
+    RtlZeroMemory(&Ctx, sizeof(Ctx));
+    Ctx.Buff = Buff;
+    Ctx.W0 = Buff->ScreenBufferSize.X;
+    Ctx.H0 = Buff->ScreenBufferSize.Y;
+    Ctx.W1 = (ULONG)Size.X;
+    Ctx.H1 = (ULONG)Size.Y;
+    if (Ctx.W0 == 0 || Ctx.H0 == 0 || Ctx.W1 < 2 || Ctx.H1 == 0 || !Buff->RowFlags || !Buff->Buffer)
+        return STATUS_SUCCESS;
+    if ((ULONGLONG)Ctx.W1 * Ctx.H1 * sizeof(CHAR_INFO) > CONIO_BUFFER_MAX_BYTES)
+        return STATUS_NO_MEMORY;
+
+    Ctx.CursorRow = (ULONG)min(max((SHORT)0, Buff->CursorPosition.Y), (SHORT)(Ctx.H0 - 1));
+    Ctx.CursorCol = (ULONG)min(max((SHORT)0, Buff->CursorPosition.X), (SHORT)(Ctx.W0 - 1));
+
+    /* The last row that holds text, a mark or the cursor; what is below is blank */
+    for (Row = Ctx.H0 - 1; Row > 0; --Row)
+    {
+        PCHAR_INFO Cell = REFLOW_OLD_ROW(&Ctx, Row);
+        ULONG k;
+        BOOLEAN Used = (REFLOW_OLD_FLAGS(&Ctx, Row) != 0);
+
+        for (k = 0; !Used && k < Ctx.W0; ++k)
+            Used = !ConioIsBlankCell(&Cell[k]);
+        if (Used) break;
+    }
+    Ctx.Last = max(Row, Ctx.CursorRow);
+    BottomAttr = (WORD)(REFLOW_OLD_ROW(&Ctx, Ctx.H0 - 1)[Ctx.W0 - 1].Attributes & ~COMMON_LVB_SBCSDBCS);
+
+    /* The work is bounded (the rows read and the rows written) */
+    Cells = (ULONGLONG)(Ctx.Last + 1) * max(Ctx.W0, Ctx.W1);
+    if (Cells > CONIO_REFLOW_MAX_CELLS)
+    {
+        Buff->ReflowSkipped++;
+        return STATUS_SUCCESS;
+    }
+
+    /* Pass 1: how many rows the text needs, and where the cursor goes */
+    y = 0;
+    while (y <= Ctx.Last)
+    {
+        ULONG Next, Offset = MAXULONG, e = y, Count, r;
+
+        /* Is the cursor in this line? Its position is counted in the cells of the line */
+        while (e + 1 < Ctx.H0 && (REFLOW_OLD_FLAGS(&Ctx, e) & CONIO_ROW_WRAP)) ++e;
+        if (Ctx.CursorRow >= y && Ctx.CursorRow <= e)
+        {
+            Offset = 0;
+            for (r = y; r < Ctx.CursorRow; ++r)
+                Offset += Ctx.W0 - ((REFLOW_OLD_FLAGS(&Ctx, r) & CONIO_ROW_PAD) ? 1 : 0);
+            Count = Ctx.W0 - ((Ctx.CursorRow != e && (REFLOW_OLD_FLAGS(&Ctx, Ctx.CursorRow) & CONIO_ROW_PAD)) ? 1 : 0);
+            Offset += min(Ctx.CursorCol, Count);
+        }
+        Next = ConioReflowLine(&Ctx, y, Offset);
+        if (Next <= y) break;           /* cannot happen */
+        y = Next;
+    }
+    Rows = Ctx.Rows;
+    if (Rows * Ctx.W1 > CONIO_REFLOW_MAX_CELLS)
+    {
+        Buff->ReflowSkipped++;
+        return STATUS_SUCCESS;
+    }
+
+    /* The new buffer, built on the side */
+    NewBuffer = ConsoleAllocHeap(0, (SIZE_T)Ctx.W1 * Ctx.H1 * sizeof(CHAR_INFO));
+    if (!NewBuffer) return STATUS_NO_MEMORY;
+    NewFlags = ConsoleAllocHeap(HEAP_ZERO_MEMORY, Ctx.H1);
+    if (!NewFlags)
+    {
+        ConsoleFreeHeap(NewBuffer);
+        return STATUS_NO_MEMORY;
+    }
+    for (i = 0; i < (ULONGLONG)Ctx.W1 * Ctx.H1; ++i)
+    {
+        NewBuffer[i].Char.UnicodeChar = L' ';
+        NewBuffer[i].Attributes = BottomAttr;
+    }
+    if (ConioExtIsUsable(Buff) && (ULONGLONG)Ctx.W1 * Ctx.H1 <= CONIO_EXT_MAX_CELLS)
+        NewExt = ConioAllocExtra(Buff, (SIZE_T)Ctx.W1 * Ctx.H1 * sizeof(CONSOLE_EXT_CELL));
+
+    /* Pass 2: write the rows; the oldest ones that do not fit are dropped */
+    Ctx.Write = TRUE;
+    Ctx.NewBuffer = NewBuffer;
+    Ctx.NewFlags = NewFlags;
+    Ctx.NewExt = NewExt;
+    Ctx.Skip = (Rows > Ctx.H1) ? (Rows - Ctx.H1) : 0;
+    Ctx.Rows = 0;
+    Ctx.CursorFound = FALSE;
+    y = 0;
+    while (y <= Ctx.Last)
+    {
+        ULONG Next, Offset = MAXULONG, e = y, r, Count;
+
+        while (e + 1 < Ctx.H0 && (REFLOW_OLD_FLAGS(&Ctx, e) & CONIO_ROW_WRAP)) ++e;
+        if (Ctx.CursorRow >= y && Ctx.CursorRow <= e)
+        {
+            Offset = 0;
+            for (r = y; r < Ctx.CursorRow; ++r)
+                Offset += Ctx.W0 - ((REFLOW_OLD_FLAGS(&Ctx, r) & CONIO_ROW_PAD) ? 1 : 0);
+            Count = Ctx.W0 - ((Ctx.CursorRow != e && (REFLOW_OLD_FLAGS(&Ctx, Ctx.CursorRow) & CONIO_ROW_PAD)) ? 1 : 0);
+            Offset += min(Ctx.CursorCol, Count);
+        }
+        Next = ConioReflowLine(&Ctx, y, Offset);
+        if (Next <= y) break;
+        y = Next;
+    }
+
+    /* ONE swap (the console is locked): cells, flags, extended colors, cursor, view */
+    OldBuffer = Buff->Buffer;
+    OldFlags = Buff->RowFlags;
+    ConioFreeExtra(Buff, Buff->ExtCells, (SIZE_T)Buff->ExtCount * sizeof(CONSOLE_EXT_CELL));
+    Buff->ExtCells = NewExt;
+    Buff->ExtCount = NewExt ? Ctx.W1 * Ctx.H1 : 0;
+    Buff->RowFlags = NewFlags;
+    (void)InterlockedExchangePointer((PVOID volatile*)&Buff->Buffer, NewBuffer);
+    Buff->ScreenBufferSize = Buff->OldScreenBufferSize = Size;
+    Buff->VirtualY = 0;
+
+    if (Ctx.CursorFound)
+    {
+        ULONGLONG CRow = (Ctx.CursorNewRow >= Ctx.Skip) ? (Ctx.CursorNewRow - Ctx.Skip) : 0;
+
+        NewCursor.Y = (SHORT)min(CRow, (ULONGLONG)(Ctx.H1 - 1));
+        NewCursor.X = (SHORT)min(Ctx.CursorNewCol, Ctx.W1 - 1);
+    }
+    else
+    {
+        NewCursor.X = (SHORT)min((ULONG)Buff->CursorPosition.X, Ctx.W1 - 1);
+        NewCursor.Y = (SHORT)min((ULONG)Buff->CursorPosition.Y, Ctx.H1 - 1);
+    }
+    Buff->CursorPosition = NewCursor;
+    Buff->Vt.DelayedWrap = FALSE;
+
+    /* The view keeps its place relative to the cursor when the cursor was in it, and shows the cursor */
+    {
+        SHORT Delta = OldCursorY - OldTop;
+        SHORT Top;
+        SHORT MaxTop = (SHORT)(Ctx.H1 - Buff->ViewSize.Y);
+        SHORT MaxLeft = (SHORT)(Ctx.W1 - Buff->ViewSize.X);
+
+        if (Delta >= 0 && Delta < Buff->ViewSize.Y)
+        {
+            Top = NewCursor.Y - Delta;
+            if (Top > MaxTop) Top = MaxTop;
+            if (Top < 0) Top = 0;
+            if (NewCursor.Y < Top) Top = NewCursor.Y;
+            if (NewCursor.Y > Top + Buff->ViewSize.Y - 1) Top = NewCursor.Y - Buff->ViewSize.Y + 1;
+        }
+        else
+        {
+            Top = min(OldTop, MaxTop);
+        }
+        if (Top < 0) Top = 0;
+        Buff->ViewOrigin.Y = Top;
+        Buff->ViewOrigin.X = max((SHORT)0, min(Buff->ViewOrigin.X, MaxLeft));
+    }
+
+    ConsoleFreeHeap(OldBuffer);
+    ConsoleFreeHeap(OldFlags);
+
+    /* One event for the new width */
+    ConioNotifyBufferSize(Console, Buff);
+
+    *Done = TRUE;
+    return STATUS_SUCCESS;
+}
+
+/* The width (or only the height) changes without re-wrapping: cells cut or padded, the wrap flags cleared on a width change */
+static NTSTATUS
+ConioResizePlain(PCONSOLE Console,
+                 PTEXTMODE_SCREEN_BUFFER ScreenBuffer,
+                 COORD Size)
 {
     PCHAR_INFO Buffer;
     PCHAR_INFO Ptr;
@@ -593,33 +1037,20 @@ ConioResizeBuffer(PCONSOLE Console,
     DWORD i;
     DWORD diff;
 
-    /* Zero size is invalid */
-    if (Size.X == 0 || Size.Y == 0)
-        return STATUS_INVALID_PARAMETER;
+    PUCHAR NewFlags, OldFlags;
+    USHORT OldVirtualY;
 
-    /* Buffer size is not allowed to be smaller than the view size */
-    if (Size.X < ScreenBuffer->ViewSize.X || Size.Y < ScreenBuffer->ViewSize.Y)
-        return STATUS_INVALID_PARAMETER;
+    if ((ULONGLONG)Size.X * Size.Y * sizeof(CHAR_INFO) > CONIO_BUFFER_MAX_BYTES)
+        return STATUS_NO_MEMORY;
 
-    if (Size.X == ScreenBuffer->ScreenBufferSize.X && Size.Y == ScreenBuffer->ScreenBufferSize.Y)
-    {
-        // FIXME: Trigger a buffer resize event ??
-        return STATUS_SUCCESS;
-    }
-
-    if (Console->FixedSize)
-    {
-        /*
-         * The console is in fixed-size mode, so we cannot resize anything
-         * at the moment. However, keep those settings somewhere so that
-         * we can try to set them up when we will be allowed to do so.
-         */
-        ScreenBuffer->OldScreenBufferSize = Size;
-        return STATUS_NOT_SUPPORTED; // STATUS_SUCCESS
-    }
-
-    Buffer = ConsoleAllocHeap(HEAP_ZERO_MEMORY, Size.X * Size.Y * sizeof(CHAR_INFO));
+    Buffer = ConsoleAllocHeap(HEAP_ZERO_MEMORY, (SIZE_T)Size.X * Size.Y * sizeof(CHAR_INFO));
     if (!Buffer) return STATUS_NO_MEMORY;
+    NewFlags = ConsoleAllocHeap(HEAP_ZERO_MEMORY, Size.Y);
+    if (!NewFlags)
+    {
+        ConsoleFreeHeap(Buffer);
+        return STATUS_NO_MEMORY;
+    }
 
     DPRINT("Resizing (%d,%d) to (%d,%d)\n", ScreenBuffer->ScreenBufferSize.X, ScreenBuffer->ScreenBufferSize.Y, Size.X, Size.Y);
 
@@ -703,6 +1134,17 @@ ConioResizeBuffer(PCONSOLE Console,
     ScreenBuffer->ExtCells = NewExt;
     ScreenBuffer->ExtCount = NewExt ? (ULONG)Size.X * Size.Y : 0;
 
+    /* The rows keep their flags when only the height changes (they are in the order of the new ring) */
+    OldFlags = ScreenBuffer->RowFlags;
+    OldVirtualY = ScreenBuffer->VirtualY;
+    if (OldFlags && Size.X == ScreenBuffer->ScreenBufferSize.X)
+    {
+        for (CurrentY = 0; CurrentY < ScreenBuffer->ScreenBufferSize.Y && CurrentY < Size.Y; CurrentY++)
+            NewFlags[CurrentY] = OldFlags[(CurrentY + OldVirtualY) % ScreenBuffer->ScreenBufferSize.Y];
+    }
+    ScreenBuffer->RowFlags = NewFlags;
+    ConsoleFreeHeap(OldFlags);
+
     (void)InterlockedExchangePointer((PVOID volatile*)&ScreenBuffer->Buffer, Buffer);
     ConsoleFreeHeap(OldBuffer);
     ScreenBuffer->ScreenBufferSize = ScreenBuffer->OldScreenBufferSize = Size;
@@ -718,6 +1160,51 @@ ConioResizeBuffer(PCONSOLE Console,
     ConioNotifyBufferSize(Console, ScreenBuffer);
 
     return STATUS_SUCCESS;
+}
+
+
+NTSTATUS
+ConioResizeBuffer(PCONSOLE Console,
+                  PTEXTMODE_SCREEN_BUFFER ScreenBuffer,
+                  COORD Size)
+{
+    /* Zero size is invalid */
+    if (Size.X == 0 || Size.Y == 0)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Buffer size is not allowed to be smaller than the view size */
+    if (Size.X < ScreenBuffer->ViewSize.X || Size.Y < ScreenBuffer->ViewSize.Y)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Size.X == ScreenBuffer->ScreenBufferSize.X && Size.Y == ScreenBuffer->ScreenBufferSize.Y)
+    {
+        // FIXME: Trigger a buffer resize event ??
+        return STATUS_SUCCESS;
+    }
+
+    if (Console->FixedSize)
+    {
+        /*
+         * The console is in fixed-size mode, so we cannot resize anything
+         * at the moment. However, keep those settings somewhere so that
+         * we can try to set them up when we will be allowed to do so.
+         */
+        ScreenBuffer->OldScreenBufferSize = Size;
+        return STATUS_NOT_SUPPORTED; // STATUS_SUCCESS
+    }
+
+    /*
+     * A change of the width re-wraps the text of the active screen buffer. The alternate screen of the virtual
+     * terminal sequences is not re-wrapped (the program repaints it); a change of the height alone keeps every row.
+     */
+    if (Size.X != ScreenBuffer->ScreenBufferSize.X && !ScreenBuffer->Vt.InAltBuffer)
+    {
+        BOOLEAN Done;
+        NTSTATUS Status = ConioReflowBuffer(Console, ScreenBuffer, Size, &Done);
+
+        if (!NT_SUCCESS(Status) || Done) return Status;
+    }
+    return ConioResizePlain(Console, ScreenBuffer, Size);
 }
 
 NTSTATUS NTAPI
@@ -923,6 +1410,9 @@ ConDrvWriteConsoleOutput(IN PCONSOLE Console,
             ++Ptr;
             ++CurCharInfo;
         }
+        /* A row written up to its last column is wrapped (measured, as for text) */
+        if (CapturedWriteRegion.Right >= Buffer->ScreenBufferSize.X - 1)
+            ConioRowFlagsUpdate(Buffer, Y, CONIO_ROW_WRAP, 0);
     }
 
     TermDrawRegion(Console, &CapturedWriteRegion);
@@ -988,6 +1478,8 @@ ConDrvWriteConsoleOutputVDM(IN PCONSOLE Console,
             ++Ptr;
             ++CurCharInfo;
         }
+        if (CapturedWriteRegion.Right >= Buffer->ScreenBufferSize.X - 1)
+            ConioRowFlagsUpdate(Buffer, Y, CONIO_ROW_WRAP, 0);
     }
 
     return STATUS_SUCCESS;
@@ -1344,6 +1836,9 @@ IntWriteConsoleOutputStringChars(
             ++WriteBuffer;
             ++nNumChars;
         }
+        /* The text went through the last column of the row: the row is wrapped (measured) */
+        if (X >= Buffer->ScreenBufferSize.X)
+            ConioRowFlagsUpdate(Buffer, Y, CONIO_ROW_WRAP, 0);
         /* Restart at the beginning of the next line */
         XStart = 0;
     }
@@ -1632,11 +2127,20 @@ ConDrvFillConsoleOutput(IN PCONSOLE Console,
         {
             if (X + 1 >= Width)
             {
+                /*
+                 * The fill goes on in the next row: this one wraps like text when the characters filled it up to
+                 * its last cell; a blank cell left at its end ends the row (measured: the row is not wrapped)
+                 */
                 if (X == Width - 1)
                 {
                     Ptr = ConioCoordToPointer(Buffer, X, Y);
                     Ptr->Char.UnicodeChar = L' ';
                     Ptr->Attributes &= ~COMMON_LVB_SBCSDBCS;
+                    ConioRowFlagsUpdate(Buffer, Y, 0, CONIO_ROW_WRAP | CONIO_ROW_PAD);
+                }
+                else
+                {
+                    ConioRowFlagsUpdate(Buffer, Y, CONIO_ROW_WRAP, CONIO_ROW_PAD);
                 }
                 X = 0;
                 ++Y;
@@ -1654,6 +2158,10 @@ ConDrvFillConsoleOutput(IN PCONSOLE Console,
             X += 2;
             ++nNumChars;
         }
+
+        /* The characters filled the row up to its last cell and the count ended there: the row wraps like text */
+        if (nNumChars > 0 && X >= Width && Y < Height)
+            ConioRowFlagsUpdate(Buffer, Y, CONIO_ROW_WRAP, CONIO_ROW_PAD);
 
         /* The cells from the start to where the fill stopped, for the part of the window to redraw */
         nCells = ((ULONG)Y * Width + X) - ((ULONG)WriteCoord->Y * Width + WriteCoord->X);
@@ -1694,6 +2202,17 @@ ConDrvFillConsoleOutput(IN PCONSOLE Console,
             ++Ptr;
 
             ++nNumChars;
+        }
+        /*
+         * A fill that went through the last column of the row: with a character it wraps the row like text, with a
+         * blank (a cls) it erases it. The attributes alone change nothing.
+         */
+        if (X >= Buffer->ScreenBufferSize.X && CodeType != CODE_ATTRIBUTE)
+        {
+            if (Code.UnicodeChar == L' ')
+                ConioRowFlagsUpdate(Buffer, Y, 0, CONIO_ROW_WRAP | CONIO_ROW_PAD);
+            else
+                ConioRowFlagsUpdate(Buffer, Y, CONIO_ROW_WRAP, CONIO_ROW_PAD);
         }
         /* Restart at the beginning of the next line */
         XStart = 0;
@@ -1992,6 +2511,10 @@ ConDrvSetConsoleWindowInfo(IN PCONSOLE Console,
     Buffer->ViewSize.Y = ConioRectHeight(&CapturedWindowRect);
 
     TermResizeTerminal(Console);
+
+    /* As on Windows 10 the program is told with one event that carries the size of the buffer (unchanged here) */
+    if ((PCONSOLE_SCREEN_BUFFER)Buffer == Console->ActiveBuffer)
+        ConioNotifyBufferSize(Console, Buffer);
 
     return STATUS_SUCCESS;
 }

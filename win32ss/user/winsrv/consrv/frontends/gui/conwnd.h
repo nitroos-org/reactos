@@ -127,6 +127,14 @@ typedef struct _GUI_CONSOLE_DATA
     PCONSOLE_SCREEN_BUFFER ActiveBuffer;    /* Pointer to the active screen buffer (then maybe the previous Console member is redundant?? Or not...) */
     CONSOLE_SELECTION_INFO Selection;       /* Contains information about the selection */
     COORD dwSelectionCursor;                /* Selection cursor position, most of the time different from Selection.dwSelectionAnchor */
+    SHORT PendingNarrowChars;               /* Window width in characters the buffer is to be narrowed to when the user lets go of the window frame (0: none) */
+    SHORT PendingNarrowFrom;                /* Width of the buffer the pending narrow was recorded for: another width cancels it */
+    PCONSOLE_SCREEN_BUFFER PendingNarrowBuffer; /* The buffer the pending narrow was recorded for */
+    SHORT LastWindowChars;                  /* Width in characters the window had at the previous size message (0: not known, e.g. after a full screen switch) */
+    BOOL  InSizeMove;                       /* The user is in the size loop of the window frame */
+    BOOL  NarrowReady;                      /* The window has been shown: its size messages are the user's from now on */
+    SHORT WindowViewWidth;                  /* Width of the view in characters the console last set the window to (windowed; 0: not known) */
+    SHORT SelectionBufferWidth;             /* Width of the screen buffer the selection was made in (0: not known); a change of it clears the selection */
     BOOL  LineSelection;                    /* TRUE if line-oriented selection (a la *nix terminals), FALSE if block-oriented selection (default on Windows) */
     BOOL  CopyNoTrim;                       /* The copy being made (Ctrl+Shift+C) keeps the blanks that end the lines */
     WORD  SwallowKey;                       /* Virtual key whose WM_CHAR and key-up belong to a shortcut the window took (Ctrl+C, Ctrl+V...) and must not reach the program; 0 if none */
