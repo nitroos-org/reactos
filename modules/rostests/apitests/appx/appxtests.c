@@ -967,6 +967,30 @@ START_TEST(AppxAlias)
         AppxDeploy(CALLER_STD, OP_REMOVE, full, 0, 0, &d);
         EXPECT_CODE("A12 the user removes the package", CALLER_STD, d, S_OK);
     }
+    /* A30 to A33: whose registration counts. A plain CreateProcess gives the new process the PROCESS token, whoever the thread
+     * impersonates: the elevated test process (no registration) impersonating the first user (registered) gets 1920; once it
+     * is registered itself, impersonating the second user (not registered) starts the program. A 32-bit caller (WoW64) is
+     * judged like a 64-bit one (the registry view is not the caller's). */
+    _snwprintf(arg, _countof(arg), L"1|orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+    ok(d.pid == 0, "A30: the process token has no registration and the impersonated user has: the program started\n");
+    if (d.pid) AppxKillPid(d.pid);
+    ok(d.code == HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE), "A30: 0x%08lx, expected 0x%08lx\n", (ULONG)d.code, (ULONG)HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE));
+    {
+        HRESULT hr;
+
+        AppxDeploy(CALLER_ADMIN, OP_ADD, t1.path, 0, 0, &d);
+        hr = d.code;
+        ok(hr == S_OK, "A31 setup: the elevated process could not register the package: 0x%08lx\n", (ULONG)hr);
+        if (hr == S_OK)
+        {
+            _snwprintf(arg, _countof(arg), L"2|orm5probe.exe|%ls", t1.fam);
+            AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+            ok(d.pid != 0, "A31: the process token has the registration, the impersonated user has not: 0x%08lx\n", (ULONG)d.code);
+            if (d.pid) AppxKillPid(d.pid);
+            AppxDeploy(CALLER_ADMIN, OP_REMOVE, t1.full, 0, 0, &d);
+        }
+    }
     /* A29: the copy again, now that nothing is registered for the user (measured on Windows 10: 1920) */
     _snwprintf(arg, _countof(arg), L"r|orm5probe.exe|%ls", t1.fam);
     AppxDeploy(CALLER_STD, OP_ALIAS_START, arg, 0, 0, &d);
@@ -974,6 +998,34 @@ START_TEST(AppxAlias)
     if (d.pid) AppxKillPid(d.pid);
     ok(d.code == HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE), "A29: 0x%08lx, expected 0x%08lx\n", (ULONG)d.code, (ULONG)HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE));
     AppxDeploy(CALLER_STD, OP_ALIAS_START, L"D|orm5probe.exe|x", 0, 0, &d);
+    {
+        WCHAR win[MAX_PATH], wow[MAX_PATH];
+
+        GetWindowsDirectoryW(win, MAX_PATH);
+        _snwprintf(wow, MAX_PATH, L"%ls\\SysWOW64\\cmd.exe", win);
+        if (GetFileAttributesW(wow) == INVALID_FILE_ATTRIBUTES)
+            skip("A32/A33: no SysWOW64 here\n");
+        else
+        {
+            /* registered for the elevated test process (A31 removed it): its copy of the alias, started by a 32-bit command
+             * interpreter of that process (a registered caller) and by the second user (not registered) */
+            AppxDeploy(CALLER_ADMIN, OP_ADD, t1.path, 0, 0, &d);
+            ok(d.code == S_OK, "A32 setup: the elevated process could not register the package: 0x%08lx\n", (ULONG)d.code);
+            _snwprintf(arg, _countof(arg), L"w|orm5probe.exe|%ls", t1.fam);
+            AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+            EXPECT_CODE("A32 the copy is written", CALLER_ADMIN, d, S_OK);
+            _snwprintf(arg, _countof(arg), L"x|orm5probe.exe|%ls", t1.fam);
+            AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+            ok(d.pid != 0, "A32: a 32-bit caller registered for the package: the program did not start (0x%08lx)\n", (ULONG)d.code);
+            if (d.pid) AppxKillPid(d.pid);
+            AppxDeploy(CALLER_STD2, OP_ALIAS_START, arg, 0, 0, &d);
+            ok(d.pid == 0, "A33: a 32-bit caller not registered for the package: the program started\n");
+            if (d.pid) AppxKillPid(d.pid);
+            _snwprintf(arg, _countof(arg), L"D|orm5probe.exe|%ls", t1.fam);
+            AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+            AppxDeploy(CALLER_ADMIN, OP_REMOVE, t1.full, 0, 0, &d);
+        }
+    }
     _snwprintf(arg, _countof(arg), L"orm5probe.exe|%ls", t1.fam);
     AppxDeploy(CALLER_STD, OP_ALIAS, arg, 0, 0, &d);
     ok(d.alAttr == INVALID_FILE_ATTRIBUTES, "A12: the alias is still there after the removal (0x%08lx)\n", d.alAttr);

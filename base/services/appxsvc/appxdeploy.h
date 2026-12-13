@@ -167,6 +167,8 @@ DWORD appx_user_set(const struct appx_env *env, const WCHAR *sid, const WCHAR *f
 DWORD appx_user_get(const struct appx_env *env, const WCHAR *sid, const WCHAR *full_name, DWORD *state, WCHAR **artifacts,
                     DWORD *artifact_bytes);
 DWORD appx_user_delete(const struct appx_env *env, const WCHAR *sid, const WCHAR *full_name);
+/* Makes Registered\<SID>\<FullName> exist for exactly the Users keys in State 1 (the service's start) */
+DWORD appx_registered_sync(const struct appx_env *env);
 /* Calls CALLBACK for every SID that has a key for FULL_NAME (all Users\<SID>), with its State */
 typedef BOOL (*appx_user_callback)(void *context, const WCHAR *sid, DWORD state);
 DWORD appx_pkg_users(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context);

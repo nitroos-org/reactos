@@ -528,23 +528,57 @@ static void alias_op(DEPLOY_OP op, const WCHAR *arg, DEPLOY *d)
         return;
     }
     /* OP_ALIAS_START 'r': start the shared copy that 'w' made (as this caller, whoever it is); 'D': delete it */
-    if (op == OP_ALIAS_START && (mode == 'r' || mode == 'D'))
+    if (op == OP_ALIAS_START && (mode == 'r' || mode == 'D' || mode == '1' || mode == '2' || mode == 'x'))
     {
         WCHAR shared[MAX_PATH * 2], cmd[MAX_PATH * 3];
         STARTUPINFOW si;
         PROCESS_INFORMATION pi;
+        HANDLE imp = NULL;
 
         GetWindowsDirectoryW(shared, MAX_PATH);
         lstrcatW(shared, L"\\Temp\\AppxApitest\\shared_alias.exe");
         if (mode == 'D') { DeleteFileW(shared); d->callHr = d->code = S_OK; d->done = TRUE; return; }
         memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
         _snwprintf(cmd, _countof(cmd), L"\"%ls\" AppxHold", shared);
+        if (mode == '1' || mode == '2')
+        {
+            /* a plain CreateProcess while this thread impersonates the other test user: the new process gets THIS process's token */
+            int who = mode - '0';
+
+            if (!g_haveUsers || !LogonUserW((LPWSTR)g_user[who], L".", g_pw[who], LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &imp) ||
+                !ImpersonateLoggedOnUser(imp))
+            {
+                d->callHr = d->code = HRESULT_FROM_WIN32(GetLastError());
+                if (imp) CloseHandle(imp);
+                d->done = TRUE;
+                return;
+            }
+        }
+        else if (mode == 'x')
+        {
+            /* a 32-bit caller (the WoW64 command interpreter) starts the copy; it waits for it, so it is alive while the program runs */
+            WCHAR win[MAX_PATH];
+
+            GetWindowsDirectoryW(win, MAX_PATH);
+            _snwprintf(cmd, _countof(cmd), L"%ls\\SysWOW64\\cmd.exe /c \"\"%ls\" AppxHold\"", win, shared);
+        }
         if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
         {
             d->pid = pi.dwProcessId; d->callHr = d->code = S_OK;
+            if (mode == 'x')
+            {
+                DWORD ec = 0;
+
+                Sleep(2000);
+                if (!GetExitCodeProcess(pi.hProcess, &ec) || ec != 259)
+                {
+                    d->pid = 0; d->callHr = d->code = HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE);
+                }
+            }
             CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         }
         else d->callHr = d->code = HRESULT_FROM_WIN32(GetLastError());
+        if (imp) { RevertToSelf(); CloseHandle(imp); }
         d->done = TRUE;
         return;
     }

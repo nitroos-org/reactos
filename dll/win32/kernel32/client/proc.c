@@ -2952,19 +2952,20 @@ BasepAliasProgramFiles(
 
 /*
  * Is the package FullName (FullLength units, a name the caller has already checked) registered for the user of the new
- * process? The record is Users\<SID>\<full name> in the deployment store (HKLM, written by the service only; the user's
- * key gives that user read access and nothing else, so a standard user cannot add one), State 1. The user is the owner of
- * TOKEN (the token the new process gets: CreateProcessAsUser and the secondary logon pass the target's), else of the
- * token this thread runs with (impersonation) or the process token. Anything unreadable counts as "not registered".
+ * process? The record is the empty key Registered\<SID>\<full name> in the deployment store (HKLM, written by the service
+ * only: SYSTEM full, administrators read; the key of that SID adds read for that user and nothing else). The user is the
+ * owner of TOKEN, the token the new process gets from CreateProcessAsUser or the secondary logon; with no token the new
+ * process gets the PROCESS token (a plain CreateProcess ignores an impersonation token), so that is the one asked. The
+ * 64-bit registry view is read whatever the caller. Anything unreadable counts as "not registered".
  */
 static BOOLEAN
-BasepAliasRegisteredForUser(
+BasepAliasRegisteredForUserAsProcess(
     _In_opt_ HANDLE Token,
     _In_reads_(FullLength) const WCHAR *FullName,
     _In_ ULONG FullLength)
 {
-    static const WCHAR Store[] = L"\\Registry\\Machine\\SOFTWARE\\ReactOS\\Nitro\\Appx\\Users\\";
-    UNICODE_STRING SidString = {0, 0, NULL}, KeyName = RTL_CONSTANT_STRING(L"State");
+    static const WCHAR Store[] = L"\\Registry\\Machine\\SOFTWARE\\ReactOS\\Nitro\\Appx\\Registered\\";
+    UNICODE_STRING SidString = {0, 0, NULL};
     UNICODE_STRING Path;
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE Own = NULL, Key;
@@ -2976,18 +2977,12 @@ BasepAliasRegisteredForUser(
         TOKEN_USER User;
         UCHAR Sid[SECURITY_MAX_SID_SIZE];
     } UserInfo;
-    struct
-    {
-        KEY_VALUE_PARTIAL_INFORMATION Info;
-        ULONG More;
-    } Value;
     WCHAR *Buffer;
 
     if (!FullLength || FullLength > 128) return FALSE;
     if (!Token)
     {
-        Status = NtOpenThreadToken(NtCurrentThread(), TOKEN_QUERY, FALSE, &Own);
-        if (!NT_SUCCESS(Status)) Status = NtOpenProcessToken(NtCurrentProcess(), TOKEN_QUERY, &Own);
+        Status = NtOpenProcessToken(NtCurrentProcess(), TOKEN_QUERY, &Own);
         if (!NT_SUCCESS(Status)) return FALSE;
         Token = Own;
     }
@@ -3012,15 +3007,43 @@ BasepAliasRegisteredForUser(
     RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
     if (NT_SUCCESS(Status))
     {
-        Status = NtQueryValueKey(Key, &KeyName, KeyValuePartialInformation, &Value, sizeof(Value), &Length);
         NtClose(Key);
-        Result = NT_SUCCESS(Status) && Value.Info.Type == REG_DWORD && Value.Info.DataLength == sizeof(ULONG) &&
-                 *(PULONG)Value.Info.Data == 1 /* APPX_USER_REGISTERED */;
+        Result = TRUE;
     }
 
 Quickie:
     RtlFreeUnicodeString(&SidString);
     return Result;
+}
+
+/*
+ * The question above, asked as the process: a thread that impersonates has the impersonation put aside for the whole of it
+ * (opening the process token and the key are both checked against the thread's effective token) and put back at once; if it
+ * cannot be put aside the answer is no. With a token given (CreateProcessAsUser, the secondary logon) nothing is put aside.
+ */
+static BOOLEAN
+BasepAliasRegisteredForUser(
+    _In_opt_ HANDLE Token,
+    _In_reads_(FullLength) const WCHAR *FullName,
+    _In_ ULONG FullLength)
+{
+    HANDLE Impersonation = NULL, NoToken = NULL;
+    BOOLEAN Result;
+
+    if (Token) return BasepAliasRegisteredForUserAsProcess(Token, FullName, FullLength);
+    if (NT_SUCCESS(NtOpenThreadToken(NtCurrentThread(), TOKEN_IMPERSONATE, TRUE, &Impersonation)))
+    {
+        if (!NT_SUCCESS(NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &NoToken, sizeof(NoToken))))
+        {
+            NtClose(Impersonation);
+            return FALSE;
+        }
+        Result = BasepAliasRegisteredForUserAsProcess(NULL, FullName, FullLength);
+        NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &Impersonation, sizeof(Impersonation));
+        NtClose(Impersonation);
+        return Result;
+    }
+    return BasepAliasRegisteredForUserAsProcess(NULL, FullName, FullLength);
 }
 
 /*
