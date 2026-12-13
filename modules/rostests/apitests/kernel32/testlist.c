@@ -94,6 +94,7 @@ extern void func_ConsoleBadBuffer(void);
 extern void func_ConsoleBigWrite(void);
 extern void func_ConsoleBigCellWrite(void);
 extern void func_ConsoleFillWide(void);
+extern void func_ConsoleBufferWidthKept(void);
 extern void func_ConsoleLastRowWide(void);
 extern void func_ConsoleReadLargeBuffer(void);
 extern void func_ConsoleWaitHandle(void);
@@ -466,6 +467,7 @@ const struct test winetest_testlist[] =
     { "ConsoleBigWrite",             func_ConsoleBigWrite },
     { "ConsoleBigCellWrite",         func_ConsoleBigCellWrite },
     { "ConsoleFillWide",             func_ConsoleFillWide },
+    { "ConsoleBufferWidthKept",      func_ConsoleBufferWidthKept },
     { "ConsoleLastRowWide",          func_ConsoleLastRowWide },
     { "ConsoleReadLargeBuffer",      func_ConsoleReadLargeBuffer },
     { "ConsoleWaitHandle",           func_ConsoleWaitHandle },
