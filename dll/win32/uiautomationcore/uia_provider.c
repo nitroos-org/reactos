@@ -2180,54 +2180,111 @@ static ULONG WINAPI base_hwnd_fragment_Release(IRawElementProviderFragment *ifac
 }
 
 /*
- * Child windows form the children of an HWND element, in z-order. Invisible windows are left out; top-level windows
- * with an owner are children of their owner (see NavigateDirection_Parent) and not of the desktop. Whether Windows
- * keeps invisible windows in the raw view is VERIFY ON ORACLE.
+ * The children of an HWND element, in z-order (measured on Windows 10, message box, modeless owned dialog and tool
+ * window, hidden owner, minimized owner): a visible top-level window that has a visible owner is a child of its owner and
+ * not of the desktop; the owned windows come first (the topmost one first), then the child windows of the owner.
+ * A top-level window whose owner is not visible stays among the children of the desktop and has the desktop as its parent.
+ * The windows that are not visible (the owned windows of a minimized owner among them) are left out of every list.
  */
+static BOOL base_hwnd_has_visible_owner(HWND hwnd)
+{
+    HWND owner = GetWindow(hwnd, GW_OWNER);
+
+    return owner && IsWindowVisible(owner);
+}
+
 static BOOL base_hwnd_child_ok(HWND child, BOOL parent_is_desktop)
 {
     if (!IsWindowVisible(child))
         return FALSE;
-    if (parent_is_desktop && GetWindow(child, GW_OWNER))
+    if (parent_is_desktop && base_hwnd_has_visible_owner(child))
         return FALSE;
     return TRUE;
 }
 
+/* The parent of an HWND element: the owner of an owned top-level window while the owner is visible, else the window parent */
+static HWND base_hwnd_parent_hwnd(HWND hwnd)
+{
+    if (uia_is_top_level_hwnd(hwnd) && base_hwnd_has_visible_owner(hwnd))
+        return GetWindow(hwnd, GW_OWNER);
+    return GetAncestor(hwnd, GA_PARENT);
+}
+
+/* The visible windows owned by parent, in z-order: the first after cur (NULL: the first or, backwards, the last one) */
+static HWND base_hwnd_navigate_owned(HWND parent, HWND cur, BOOL forward)
+{
+    HWND desktop = GetDesktopWindow();
+
+    if (!cur)
+    {
+        cur = GetWindow(desktop, GW_CHILD);
+        if (cur && !forward)
+            cur = GetWindow(cur, GW_HWNDLAST);
+    }
+    else
+        cur = GetWindow(cur, forward ? GW_HWNDNEXT : GW_HWNDPREV);
+
+    while (cur)
+    {
+        if (GetWindow(cur, GW_OWNER) == parent && IsWindowVisible(cur))
+            return cur;
+        cur = GetWindow(cur, forward ? GW_HWNDNEXT : GW_HWNDPREV);
+    }
+    return NULL;
+}
+
+static HWND base_hwnd_scan(HWND cur, BOOL forward, BOOL desktop_parent)
+{
+    while (cur && !base_hwnd_child_ok(cur, desktop_parent))
+        cur = GetWindow(cur, forward ? GW_HWNDNEXT : GW_HWNDPREV);
+    return cur;
+}
+
 static HWND base_hwnd_navigate_hwnd(HWND hwnd, enum NavigateDirection direction)
 {
-    HWND cur, parent;
-    BOOL forward, desktop_parent;
+    HWND desktop = GetDesktopWindow(), cur, parent, other;
+    BOOL owns = hwnd != desktop && uia_is_top_level_hwnd(hwnd) && IsWindowVisible(hwnd);
 
     switch (direction)
     {
     case NavigateDirection_FirstChild:
+        if (owns && (other = base_hwnd_navigate_owned(hwnd, NULL, TRUE)))
+            return other;
+        return base_hwnd_scan(GetWindow(hwnd, GW_CHILD), TRUE, hwnd == desktop);
+
     case NavigateDirection_LastChild:
-        parent = hwnd;
         cur = GetWindow(hwnd, GW_CHILD);
-        if (cur && direction == NavigateDirection_LastChild)
+        if (cur)
             cur = GetWindow(cur, GW_HWNDLAST);
-        forward = direction == NavigateDirection_FirstChild;
-        break;
+        if ((other = base_hwnd_scan(cur, FALSE, hwnd == desktop)))
+            return other;
+        return owns ? base_hwnd_navigate_owned(hwnd, NULL, FALSE) : NULL;
 
     case NavigateDirection_NextSibling:
     case NavigateDirection_PreviousSibling:
-        if (hwnd == GetDesktopWindow() || !(parent = GetAncestor(hwnd, GA_PARENT)))
+    {
+        BOOL forward = direction == NavigateDirection_NextSibling;
+
+        if (hwnd == desktop || !(parent = base_hwnd_parent_hwnd(hwnd)))
             return NULL;
-        if (parent == GetDesktopWindow() && GetWindow(hwnd, GW_OWNER))
-            return NULL;
-        forward = direction == NavigateDirection_NextSibling;
-        cur = GetWindow(hwnd, forward ? GW_HWNDNEXT : GW_HWNDPREV);
-        break;
+        if (parent != desktop && parent != GetAncestor(hwnd, GA_PARENT))
+        {
+            /* an owned window: the owned windows of its owner, then (after the last one) the child windows of the owner */
+            if ((other = base_hwnd_navigate_owned(parent, hwnd, forward)))
+                return other;
+            return forward ? base_hwnd_scan(GetWindow(parent, GW_CHILD), TRUE, FALSE) : NULL;
+        }
+        if ((other = base_hwnd_scan(GetWindow(hwnd, forward ? GW_HWNDNEXT : GW_HWNDPREV), forward, parent == desktop)))
+            return other;
+        /* before the first child window of a top-level window come the windows it owns */
+        if (!forward && parent != desktop && uia_is_top_level_hwnd(parent))
+            return base_hwnd_navigate_owned(parent, NULL, FALSE);
+        return NULL;
+    }
 
     default:
         return NULL;
     }
-
-    desktop_parent = parent == GetDesktopWindow();
-    while (cur && !base_hwnd_child_ok(cur, desktop_parent))
-        cur = GetWindow(cur, forward ? GW_HWNDNEXT : GW_HWNDPREV);
-
-    return cur;
 }
 
 static HRESULT WINAPI base_hwnd_fragment_Navigate(IRawElementProviderFragment *iface,
@@ -2245,16 +2302,13 @@ static HRESULT WINAPI base_hwnd_fragment_Navigate(IRawElementProviderFragment *i
     {
     case NavigateDirection_Parent:
     {
-        HWND parent, owner;
+        HWND parent;
 
         /*
          * Top level owned windows have their owner window as a parent instead
-         * of the desktop window.
+         * of the desktop window, while the owner is visible.
          */
-        if (uia_is_top_level_hwnd(base_hwnd_prov->hwnd) && (owner = GetWindow(base_hwnd_prov->hwnd, GW_OWNER)))
-            parent = owner;
-        else
-            parent = GetAncestor(base_hwnd_prov->hwnd, GA_PARENT);
+        parent = base_hwnd_parent_hwnd(base_hwnd_prov->hwnd);
 
         if (parent)
             hr = create_base_hwnd_provider(parent, &elprov);
