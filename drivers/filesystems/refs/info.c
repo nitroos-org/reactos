@@ -136,7 +136,7 @@ NTSTATUS RefsQuery(REFS_FILE *File, PIRP Irp, PIO_STACK_LOCATION Stack)
             FIXED(FILE_EA_INFORMATION);
             break;
         case FileNameInformation:
-        case FileNormalizedNameInformation:
+        case 48:
             Offset = FIELD_OFFSET(FILE_NAME_INFORMATION, FileName);
             if (Length < Offset)
                 return STATUS_BUFFER_TOO_SMALL;
