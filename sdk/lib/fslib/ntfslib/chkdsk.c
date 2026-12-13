@@ -372,6 +372,17 @@ NtfsChkdsk(
         NCK_OUT("The check found no problems in the file system.\nNothing needs to be done.\n");
         Success = TRUE;
     }
+    else if (!FixErrors && R.Fatal && !(R.Flags & NG_CHK_STALE_ONLY))
+    {
+        /*
+         * Damage our repair does not cover (it repairs nothing, not even the other problems, while such damage is there):
+         * say so instead of sending the user to a /F that refuses.
+         */
+        NCK_OUT("The check found damage in the file system that CHKDSK /F cannot repair, starting with the one above.\n"
+                "CHKDSK /F changes nothing while it is there; it needs another repair tool.\n"
+                "A volume with this damage is mounted read-only until it is repaired.\n");
+        *ExitStatus = (ULONG)NTFSCHK_STATUS_ERRORS;
+    }
     else if (!FixErrors)
     {
         NCK_OUT("The check found problems in the file system.\nCHKDSK /F repairs them.\n");
