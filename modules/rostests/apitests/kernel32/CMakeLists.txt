@@ -73,6 +73,7 @@ list(APPEND SOURCE
     ConsoleDisplayMode.c
     ConsoleKeyShortcuts.c
     ConsoleQuickEdit.c
+    ConsoleResize.c
     ConsoleViewFollow.c
     ConsoleViewWithinLargest.c
     ConsoleFramebufferCommit.c

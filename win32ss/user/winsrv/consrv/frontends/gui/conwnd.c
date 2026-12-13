@@ -2567,6 +2567,22 @@ OnGetMinMaxInfo(PGUI_CONSOLE_DATA GuiData, PMINMAXINFO minMaxInfo)
     if (ActiveBuffer->ViewSize.X < ActiveBuffer->ScreenBufferSize.X) windy += GetSystemMetrics(SM_CYHSCROLL); // Window currently has a horizontal scrollbar
     if (ActiveBuffer->ViewSize.Y < ActiveBuffer->ScreenBufferSize.Y) windx += GetSystemMetrics(SM_CXVSCROLL); // Window currently has a vertical scrollbar
 
+    /*
+     * The window may get wider than the screen buffer: the buffer then follows the window (see OnSize).
+     * It is not wider than the largest console window.
+     */
+    if (GetType(ActiveBuffer) == TEXTMODE_BUFFER)
+    {
+        COORD Largest = {0, 0};
+
+        TermGetLargestConsoleWindowSize((PCONSOLE)Console, &Largest);
+        if (Largest.X > (SHORT)ActiveBuffer->ScreenBufferSize.X)
+        {
+            windx = Largest.X * WidthUnit + 2 * (GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXEDGE));
+            if (ActiveBuffer->ViewSize.Y < ActiveBuffer->ScreenBufferSize.Y) windx += GetSystemMetrics(SM_CXVSCROLL);
+        }
+    }
+
     minMaxInfo->ptMaxTrackSize.x = windx;
     minMaxInfo->ptMaxTrackSize.y = windy;
 
@@ -2630,6 +2646,22 @@ OnSize(PGUI_CONSOLE_DATA GuiData, WPARAM wParam, LPARAM lParam)
             TermGetLargestConsoleWindowSize((PCONSOLE)Console, &Largest);
             if (Largest.X > 0 && charx > (DWORD)Largest.X) charx = Largest.X;
             if (Largest.Y > 0 && chary > (DWORD)Largest.Y) chary = Largest.Y;
+        }
+
+        /*
+         * A window that got wider than the screen buffer widens the buffer to the window, as Windows does, and
+         * the program is told with one WINDOW_BUFFER_SIZE_EVENT (ConioResizeBuffer). A narrower window does not
+         * narrow the buffer: the text is kept (Windows re-wraps it, which is not done here). A change of the
+         * height alone changes nothing in the buffer.
+         */
+        if (!GuiData->GuiInfo.FullScreen && GetType(Buff) == TEXTMODE_BUFFER && charx > (DWORD)Buff->ScreenBufferSize.X)
+        {
+            COORD NewSize;
+
+            NewSize.X = (SHORT)charx;
+            NewSize.Y = Buff->ScreenBufferSize.Y;
+            if (!NT_SUCCESS(ConioResizeBuffer((PCONSOLE)Console, (PTEXTMODE_SCREEN_BUFFER)Buff, NewSize)))
+                DPRINT1("Cannot widen the screen buffer to %d columns\n", NewSize.X);
         }
 
         /* Resize window (the view of a full screen console is set by the switch, see SwitchFullScreen) */
