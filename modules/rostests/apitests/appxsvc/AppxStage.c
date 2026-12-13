@@ -3483,11 +3483,14 @@ static void RunningRow(SC_HANDLE Service, const struct signer *Good)
     ok(StartIt(Service), "W: the service does not start\n");
     Sleep(10000);
     ok(WaitForSingleObject(Info.hProcess, 0) == WAIT_TIMEOUT, "W: the running program was ended by the sweep\n");
-    /* either the removal could not finish (the directory is there and the record is State 2, retried at the next start) or it finished */
-    ok((RootCount() == 1 && RecordState(Full) == 2) || (RootCount() == 0 && RecordState(Full) == 0),
-       "W: half a removal while the program runs: root %lu, record state %lu\n", RootCount(), RecordState(Full));
-    Note("W: staging directory entries %lu\n", StagingCount());
-    Note("W: while the program runs: root %lu, record state %lu, Tool.exe %s\n", RootCount(), RecordState(Full), GetFileAttributesW(Exe) == INVALID_FILE_ATTRIBUTES ? "gone" : "there");
+    /* the directory of a running program can be moved, as on Windows (rename of the parent of a running image is allowed on NTFS and FAT, measured in
+     * kopus18 DIR-RENAME-INUSE.md): the sweep removes the package while the program runs and leaves the program alone; the moved image keeps running
+     * from the staging directory and is deleted after it ends. What Windows' own deployment stack does here is VERIFY ON ORACLE. */
+    ok(RootCount() == 0, "W: the package directory is still in WindowsApps (%lu)\n", RootCount());
+    ok(RecordState(Full) == 0, "W: the record is still there (state %lu)\n", RecordState(Full));
+    ok(StagingCount() == 1, "W: %lu entries in the staging directory while the program runs, expected 1\n", StagingCount());
+    ok(GetFileAttributesW(Exe) == INVALID_FILE_ATTRIBUTES, "W: Tool.exe is still at its old path\n");
+    Note("W: while the program runs: root %lu, record state %lu, staging %lu, Tool.exe %s\n", RootCount(), RecordState(Full), StagingCount(), GetFileAttributesW(Exe) == INVALID_FILE_ATTRIBUTES ? "gone" : "there");
     TerminateProcess(Info.hProcess, 0);
     WaitForSingleObject(Info.hProcess, 10000);
     CloseHandle(Info.hThread);
@@ -3498,6 +3501,43 @@ static void RunningRow(SC_HANDLE Service, const struct signer *Good)
     ok(RootCount() == 0 && RecordState(Full) == 0, "W: the package is still there after the program ended and the service restarted (root %lu, state %lu)\n", RootCount(), RecordState(Full));
     for (i = 0; i < 40 && StagingCount(); i++) Sleep(500);
     ok(StagingCount() == 0, "W: %lu entries stay in the staging directory after the program ended and the service restarted\n", StagingCount());
+    StopIt(Service);
+    EmptyRoot();
+}
+
+/* row 4, cell (b): a handle open on a file or a directory inside the package: the file system refuses to move the package directory (measured, same as
+ * Windows), so the sweep leaves the package alone and retries at the next service start; nothing is half removed. */
+static void HeldRow(SC_HANDLE Service, const struct signer *Good, BOOL Directory)
+{
+    struct result R;
+    WCHAR Full[MAX_PATH], Held[MAX_PATH], Root[MAX_PATH];
+    const char *What = Directory ? "H2" : "H1";
+    HANDLE Handle;
+    DWORD i;
+
+    EmptyRoot();
+    ok(StageNamed(Directory ? L"held2.msix" : L"held1.msix", Directory ? "Held2" : "Held1", Good, &R) && R.state == APPXSVC_STATE_COMPLETED,
+       "%s: stage: %lx %lu %lu\n", What, R.begin, R.state, R.error);
+    ok(FirstRootEntry(Full, MAX_PATH), "%s: no package\n", What);
+    if (!GetEnvironmentVariableW(L"ProgramFiles", Root, MAX_PATH)) wcscpy(Root, L"C:\\Program Files");
+    _snwprintf(Held, _countof(Held), L"%ls\\WindowsApps\\%ls\\app%ls", Root, Full, Directory ? L"" : L"\\Tool.exe");
+    Handle = CreateFileW(Held, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, Directory ? FILE_FLAG_BACKUP_SEMANTICS : 0, NULL);
+    ok(Handle != INVALID_HANDLE_VALUE, "%s: open of %ls: %lu\n", What, Held, GetLastError());
+    ok(PlantAsSystemMode(L"old", Full), "%s: old\n", What);
+    StopIt(Service);
+    ok(StartIt(Service), "%s: the service does not start\n", What);
+    Sleep(10000);
+    ok(RootCount() == 1, "%s: the package directory was moved or removed while a handle is open in it (root %lu)\n", What, RootCount());
+    ok(RecordState(Full) == 2, "%s: the record is not in the state of a removal to retry (state %lu, expected 2)\n", What, RecordState(Full));
+    ok(StagingCount() == 0, "%s: %lu entries in the staging directory, nothing may be half removed\n", What, StagingCount());
+    ok(GetFileAttributesW(Held) != INVALID_FILE_ATTRIBUTES, "%s: the held path is gone\n", What);
+    Note("%s: with the handle open: root %lu, record state %lu, staging %lu\n", What, RootCount(), RecordState(Full), StagingCount());
+    if (Handle != INVALID_HANDLE_VALUE) CloseHandle(Handle);
+    StopIt(Service);
+    ok(StartIt(Service), "%s: the service does not start after the handle was closed\n", What);
+    for (i = 0; i < 60 && (RootCount() || RecordState(Full)); i++) Sleep(500);
+    ok(RootCount() == 0 && RecordState(Full) == 0, "%s: the package is still there after the handle was closed and the service restarted (root %lu, state %lu)\n", What, RootCount(), RecordState(Full));
+    ok(StagingCount() == 0, "%s: %lu entries stay in the staging directory\n", What, StagingCount());
     StopIt(Service);
     EmptyRoot();
 }
@@ -3735,6 +3775,8 @@ START_TEST(AppxQuotaPost)
     if (All || !strcmp(argv[2], "upgrade")) UpgradeRows(Service, &Good);
     if (All || !strcmp(argv[2], "filtered")) FilteredRow(&Good);
     if (All || !strcmp(argv[2], "running")) RunningRow(Service, &Good);
+    if (All || !strcmp(argv[2], "held")) HeldRow(Service, &Good, FALSE);
+    if (All || !strcmp(argv[2], "heldd")) HeldRow(Service, &Good, TRUE);
     if (All || !strcmp(argv[2], "many")) ManyRow(&Good, Many);
     if (All || !strcmp(argv[2], "time")) SweepTimeRow(Service, &Good, 64);
     if (All || !strcmp(argv[2], "handles")) { if (argc >= 4 && !strcmp(argv[2], "handles")) { g_variant = (DWORD)atol(argv[3]); if (argc >= 5) g_rounds = (DWORD)atol(argv[4]); } HandleRow(Service, &Good); }
