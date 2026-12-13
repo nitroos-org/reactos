@@ -78,6 +78,7 @@ list(APPEND SOURCE
     ConsoleVirtualTerminalInput.c
     ConPty.c
     ConsoleWriteLatency.c
+    ConsoleBadBuffer.c
     ConsoleReadLargeBuffer.c
     ConsoleWaitHandle.c
     CopyFile2.c

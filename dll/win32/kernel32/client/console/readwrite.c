@@ -27,6 +27,75 @@
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+/*
+ * A buffer of a console request that the caller cannot use is refused with ERROR_NOACCESS before any request
+ * is sent and before any input is taken (as Windows does), instead of raising an exception in the caller.
+ * The pages are checked (and a guard page is touched, as the stack does); the copies that follow stay under an
+ * exception handler for a buffer that goes away in between.
+ */
+static
+BOOLEAN
+ConsoleBufferUsable(IN CONST VOID *Buffer,
+                    IN ULONGLONG Size,
+                    IN BOOLEAN Writable)
+{
+    MEMORY_BASIC_INFORMATION Info;
+    ULONG_PTR Current = (ULONG_PTR)Buffer, End;
+
+    if (Size == 0) return TRUE;
+    if (!Buffer || Size > (ULONGLONG)~(ULONG_PTR)0 - Current) return FALSE;
+    End = Current + (ULONG_PTR)Size;
+
+    while (Current < End)
+    {
+        ULONG Protect;
+
+        if (VirtualQuery((PVOID)Current, &Info, sizeof(Info)) < sizeof(Info) || Info.State != MEM_COMMIT)
+            return FALSE;
+        Protect = Info.Protect;
+        if (Protect & PAGE_NOACCESS) return FALSE;
+        if (Protect & PAGE_GUARD)
+        {
+            BOOLEAN Ok = TRUE;
+
+            _SEH2_TRY
+            {
+                (VOID)*(volatile CONST UCHAR*)Current;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Ok = FALSE;
+            }
+            _SEH2_END;
+            if (!Ok) return FALSE;
+        }
+        else if (Writable && !(Protect & (PAGE_READWRITE | PAGE_WRITECOPY |
+                                          PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+        {
+            return FALSE;
+        }
+        Current = (ULONG_PTR)Info.BaseAddress + Info.RegionSize;
+    }
+    return TRUE;
+}
+
+#define CONSOLE_CHECK_BUFFER(Buffer, Size, Writable) \
+    do { \
+        if (!ConsoleBufferUsable((Buffer), (Size), (Writable))) \
+        { \
+            SetLastError(ERROR_NOACCESS); \
+            return FALSE; \
+        } \
+    } while (0)
+
+/*
+ * A write needs no check of the buffer before the call: the copy of the text into the request is made under SEH and a
+ * buffer the caller cannot read ends the call with ERROR_NOACCESS. Only when no capture buffer could be had, the
+ * buffer is looked at, so that a buffer that cannot be read is reported as that and not as a lack of memory.
+ */
+#define CONSOLE_NO_CAPTURE_BUFFER(Buffer, Size) \
+    SetLastError(ConsoleBufferUsable((Buffer), (Size), FALSE) ? ERROR_NOT_ENOUGH_MEMORY : ERROR_NOACCESS)
+
 /******************
  * Read functions *
  ******************/
@@ -50,6 +119,8 @@ IntReadConsole(IN HANDLE hConsoleInput,
     ULONG CharSize, SizeBytes;
 
     DPRINT("IntReadConsole\n");
+
+    CONSOLE_CHECK_BUFFER(lpBuffer, (ULONGLONG)nNumberOfCharsToRead * (bUnicode ? sizeof(WCHAR) : sizeof(CHAR)), TRUE);
 
     /* Set up the data to send to the Console Server */
     ReadConsoleRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
@@ -182,7 +253,7 @@ IntReadConsole(IN HANDLE hConsoleInput,
     {
         // HACK
         if (CaptureBuffer) CsrFreeCaptureBuffer(CaptureBuffer);
-        SetLastError(ERROR_INVALID_ACCESS);
+        SetLastError(ERROR_NOACCESS);
         _SEH2_YIELD(return FALSE);
     }
     _SEH2_END;
@@ -222,7 +293,7 @@ IntReadConsole(IN HANDLE hConsoleInput,
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            SetLastError(ERROR_INVALID_ACCESS);
+            SetLastError(ERROR_NOACCESS);
             Success = FALSE;
         }
         _SEH2_END;
@@ -282,6 +353,8 @@ IntGetConsoleInput(IN HANDLE hConsoleInput,
     }
 
     DPRINT("IntGetConsoleInput: %lx %p\n", nLength, lpNumberOfEventsRead);
+
+    CONSOLE_CHECK_BUFFER(lpBuffer, (ULONGLONG)nLength * sizeof(INPUT_RECORD), TRUE);
 
     /* Set up the data to send to the Console Server */
     GetInputRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
@@ -361,7 +434,7 @@ IntGetConsoleInput(IN HANDLE hConsoleInput,
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        SetLastError(ERROR_INVALID_ACCESS);
+        SetLastError(ERROR_NOACCESS);
         Success = FALSE;
     }
     _SEH2_END;
@@ -559,6 +632,8 @@ IntReadConsoleOutputCode(IN HANDLE hConsoleOutput,
     }
     SizeBytes = nLength * CodeSize;
 
+    CONSOLE_CHECK_BUFFER(pCode, (ULONGLONG)nLength * CodeSize, TRUE);
+
     /*
      * For optimization purposes, Windows (and hence ReactOS, too, for
      * compatibility reasons) uses a static buffer if no more than eighty
@@ -614,7 +689,7 @@ IntReadConsoleOutputCode(IN HANDLE hConsoleOutput,
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        SetLastError(ERROR_INVALID_ACCESS);
+        SetLastError(ERROR_NOACCESS);
         Success = FALSE;
     }
     _SEH2_END;
@@ -683,7 +758,7 @@ IntWriteConsole(IN HANDLE hConsoleOutput,
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            SetLastError(ERROR_INVALID_ACCESS);
+            SetLastError(ERROR_NOACCESS);
             _SEH2_YIELD(return FALSE);
         }
         _SEH2_END;
@@ -695,15 +770,26 @@ IntWriteConsole(IN HANDLE hConsoleOutput,
         if (CaptureBuffer == NULL)
         {
             DPRINT1("CsrAllocateCaptureBuffer failed!\n");
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            CONSOLE_NO_CAPTURE_BUFFER(lpBuffer, SizeBytes);
             return FALSE;
         }
 
         /* Capture the buffer to write */
-        CsrCaptureMessageBuffer(CaptureBuffer,
-                                (PVOID)lpBuffer,
-                                SizeBytes,
-                                (PVOID*)&WriteConsoleRequest->Buffer);
+        _SEH2_TRY
+        {
+            CsrCaptureMessageBuffer(CaptureBuffer,
+                                    (PVOID)lpBuffer,
+                                    SizeBytes,
+                                    (PVOID*)&WriteConsoleRequest->Buffer);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* the buffer went away after it was checked */
+            CsrFreeCaptureBuffer(CaptureBuffer);
+            SetLastError(ERROR_NOACCESS);
+            _SEH2_YIELD(return FALSE);
+        }
+        _SEH2_END;
         WriteConsoleRequest->UsingStaticBuffer = FALSE;
     }
 
@@ -785,7 +871,7 @@ IntWriteConsoleInput(IN HANDLE hConsoleInput,
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            SetLastError(ERROR_INVALID_ACCESS);
+            SetLastError(ERROR_NOACCESS);
             _SEH2_YIELD(return FALSE);
         }
         _SEH2_END;
@@ -799,15 +885,26 @@ IntWriteConsoleInput(IN HANDLE hConsoleInput,
         if (CaptureBuffer == NULL)
         {
             DPRINT1("CsrAllocateCaptureBuffer failed!\n");
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            CONSOLE_NO_CAPTURE_BUFFER(lpBuffer, Size);
             return FALSE;
         }
 
         /* Capture the user buffer */
-        CsrCaptureMessageBuffer(CaptureBuffer,
-                                lpBuffer,
-                                Size,
-                                (PVOID*)&WriteInputRequest->RecordBufPtr);
+        _SEH2_TRY
+        {
+            CsrCaptureMessageBuffer(CaptureBuffer,
+                                    lpBuffer,
+                                    Size,
+                                    (PVOID*)&WriteInputRequest->RecordBufPtr);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* the buffer went away after it was checked */
+            CsrFreeCaptureBuffer(CaptureBuffer);
+            SetLastError(ERROR_NOACCESS);
+            _SEH2_YIELD(return FALSE);
+        }
+        _SEH2_END;
     }
 
     /* Call the server */
@@ -1082,7 +1179,7 @@ IntWriteConsoleOutputCode(IN HANDLE hConsoleOutput,
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            SetLastError(ERROR_INVALID_ACCESS);
+            SetLastError(ERROR_NOACCESS);
             _SEH2_YIELD(return FALSE);
         }
         _SEH2_END;
@@ -1094,15 +1191,26 @@ IntWriteConsoleOutputCode(IN HANDLE hConsoleOutput,
         if (CaptureBuffer == NULL)
         {
             DPRINT1("CsrAllocateCaptureBuffer failed!\n");
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            CONSOLE_NO_CAPTURE_BUFFER(pCode, SizeBytes);
             return FALSE;
         }
 
         /* Capture the buffer to write */
-        CsrCaptureMessageBuffer(CaptureBuffer,
-                                (PVOID)pCode,
-                                SizeBytes,
-                                (PVOID*)&WriteOutputCodeRequest->pCode);
+        _SEH2_TRY
+        {
+            CsrCaptureMessageBuffer(CaptureBuffer,
+                                    (PVOID)pCode,
+                                    SizeBytes,
+                                    (PVOID*)&WriteOutputCodeRequest->pCode);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* the buffer went away after it was checked */
+            CsrFreeCaptureBuffer(CaptureBuffer);
+            SetLastError(ERROR_NOACCESS);
+            _SEH2_YIELD(return FALSE);
+        }
+        _SEH2_END;
     }
 
     /* Call the server */
