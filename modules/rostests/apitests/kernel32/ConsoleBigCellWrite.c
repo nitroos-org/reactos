@@ -12,7 +12,7 @@
  * number (measured, 65536 cells and more), a full-width character takes two cells and the string goes on at the cell
  * that follows, a full-width character that would cross the end of a row starts the next row, and the count of the
  * ANSI form is in bytes (30 bytes of UTF-8 with ten pairs of "a" and U+00E9 give 30; 20 bytes of code page 932 with ten
- * double byte characters give 20). A start outside of the screen buffer writes nothing and the count is 0. The calls
+ * double byte characters give 20). A start outside of the screen buffer fails with error 87, the count is 0 and nothing is written. The calls
  * run in a child process with a new console; the child prints what failed and exits with the number of failures.
  */
 #define CHILD_TIMEOUT_MS 300000
@@ -159,18 +159,24 @@ static int Child(const char *path_unused)
             SetConsoleOutputCP(oldcp);
         }
     }
-    fprintf(f, "(5) a start outside the screen buffer writes nothing\n");
+    fprintf(f, "(5) a start outside the screen buffer: the call fails with error 87, the count is 0, nothing is written\n");
     {
-        COORD cs[3] = { { -1, 0 }, { W, 0 }, { 0, H } }; DWORD a;
-        for (i = 0; i < 65536; i++) wbuf[i] = L'x';
-        for (a = 0; a < 3; a++)
+        COORD cs[4] = { { -1, 0 }, { W, 0 }, { 0, H }, { 0, -1 } };
+        static const DWORD Counts[2] = { 10, 65536 };
+        WORD *attr = (WORD *)(buf + (2 << 20));
+        DWORD a, k, call, err;
+        for (i = 0; i < 65536; i++) { wbuf[i] = L'x'; buf[i] = 'x'; attr[i] = 0x1f; }
+        for (a = 0; a < 4; a++) for (k = 0; k < 2; k++) for (call = 0; call < 3; call++)
         {
-            Home(out); got = 0xDEAD; SetLastError(0); Res = WriteConsoleOutputCharacterW(out, wbuf, 65536, cs[a], &got);
+            Home(out); got = 0xDEAD; SetLastError(0);
+            if (call == 0) Res = WriteConsoleOutputCharacterW(out, wbuf, Counts[k], cs[a], &got);
+            else if (call == 1) Res = WriteConsoleOutputCharacterA(out, (LPCSTR)buf, Counts[k], cs[a], &got);
+            else Res = WriteConsoleOutputAttribute(out, attr, Counts[k], cs[a], &got);
+            err = GetLastError();
             ReadRows(out, Got2, 420);
             for (i = 0; i < 420 * W; i++) if (Got2[i] == L'x') break;
-            fprintf(f, "  (%d,%d): Res=%d count=%lu, cells written: %s\n", cs[a].X, cs[a].Y, Res, got, i < 420 * W ? "some" : "none");
-            Fails += got != 0;
-            Fails += i < 420 * W;
+            fprintf(f, "  %s (%d,%d) %lu codes: Res=%d count=%lu err=%lu, cells written: %s\n", call == 0 ? "W" : call == 1 ? "A" : "Attribute", cs[a].X, cs[a].Y, Counts[k], Res, got, err, i < 420 * W ? "some" : "none");
+            Fails += Res || got != 0 || err != ERROR_INVALID_PARAMETER || i < 420 * W;
         }
     }
     fprintf(f, "fails=%d\ndone\n", Fails); fflush(f); return Fails;

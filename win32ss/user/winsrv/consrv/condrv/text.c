@@ -1470,11 +1470,11 @@ ConDrvWriteConsoleOutputString(
     if (!StringBuffer || (NumCodesToWrite == 0))
         return STATUS_SUCCESS; // Nothing to do!
 
-    /* Do nothing if the writing starting point is outside of the screen buffer */
+    /* A starting point outside of the screen buffer: nothing is written, the call fails (Windows: ERROR_INVALID_PARAMETER, count 0) */
     if ( WriteCoord->X < 0 || WriteCoord->X >= Buffer->ScreenBufferSize.X ||
          WriteCoord->Y < 0 || WriteCoord->Y >= Buffer->ScreenBufferSize.Y )
     {
-        return STATUS_SUCCESS;
+        return STATUS_INVALID_PARAMETER;
     }
 
     NumCodesToWrite = min(NumCodesToWrite, (ULONG)Buffer->ScreenBufferSize.X * Buffer->ScreenBufferSize.Y);
