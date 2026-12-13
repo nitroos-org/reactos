@@ -65,6 +65,18 @@ DWORD appx_user_target_open(struct appx_user_target *target)
         hr = SHGetFolderPathW(NULL, CSIDL_PROGRAMS | CSIDL_FLAG_CREATE, token, SHGFP_TYPE_CURRENT, target->programs);
         if (token) CloseHandle(token);
         if (FAILED(hr)) error = HRESULT_CODE(hr) ? HRESULT_CODE(hr) : ERROR_PATH_NOT_FOUND;
+        /* where the execution aliases go (same user, same token as above); when it cannot be told there are no aliases */
+        if (!error)
+        {
+            WCHAR local[MAX_PATH];
+
+            if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_DUPLICATE, TRUE, &token)) token = NULL;
+            if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, token, SHGFP_TYPE_CURRENT, local)) &&
+                _snwprintf(target->apps, _countof(target->apps), L"%ls\\Microsoft\\WindowsApps", local) < 0)
+                target->apps[0] = 0;
+            target->apps[_countof(target->apps) - 1] = 0;
+            if (token) CloseHandle(token);
+        }
     }
     if (error) appx_user_target_close(target);
     return error;
@@ -86,6 +98,8 @@ struct app
     WCHAR display[300];
     WCHAR *protocols;               /* MULTI_SZ, heap, or NULL */
     DWORD protocol_bytes;
+    WCHAR *aliases;                 /* MULTI_SZ "<alias>|<executable>", heap, or NULL */
+    DWORD alias_bytes;
 };
 
 static void free_apps(struct app *apps, DWORD count)
@@ -93,7 +107,11 @@ static void free_apps(struct app *apps, DWORD count)
     DWORD i;
 
     if (!apps) return;
-    for (i = 0; i < count; i++) HeapFree(GetProcessHeap(), 0, apps[i].protocols);
+    for (i = 0; i < count; i++)
+    {
+        HeapFree(GetProcessHeap(), 0, apps[i].protocols);
+        HeapFree(GetProcessHeap(), 0, apps[i].aliases);
+    }
     HeapFree(GetProcessHeap(), 0, apps);
 }
 
@@ -171,6 +189,23 @@ static DWORD load_apps(const struct appx_env *env, const WCHAR *full_name, struc
                     {
                         HeapFree(GetProcessHeap(), 0, a->protocols);
                         a->protocols = NULL;
+                    }
+                }
+            }
+            size = 0;
+            if (RegQueryValueExW(key, L"Aliases", NULL, &type, NULL, &size) == ERROR_SUCCESS && type == REG_MULTI_SZ && size && size <= 16384)
+            {
+                a->aliases = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + 2 * sizeof(WCHAR));
+                if (a->aliases)
+                {
+                    DWORD got = size;
+
+                    if (RegQueryValueExW(key, L"Aliases", NULL, &type, (BYTE *)a->aliases, &got) == ERROR_SUCCESS && got <= size)
+                        a->alias_bytes = got;
+                    else
+                    {
+                        HeapFree(GetProcessHeap(), 0, a->aliases);
+                        a->aliases = NULL;
                     }
                 }
             }
@@ -304,6 +339,173 @@ done:
     if (prov) CryptReleaseContext(prov, 0);
     CloseHandle(f);
     return ok;
+}
+
+/* the hash of the REPARSE DATA of FILE (an execution alias has no bytes of its own); FALSE when it is not a reparse point */
+static BOOL hex_hash_reparse(const WCHAR *path, WCHAR out[65])
+{
+    HANDLE f;
+    HCRYPTPROV prov = 0;
+    HCRYPTHASH hash = 0;
+    BYTE *buf, digest[32];
+    DWORD got = 0, size = sizeof(digest), i;
+    BOOL ok = FALSE;
+
+    buf = HeapAlloc(GetProcessHeap(), 0, MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+    if (!buf) return FALSE;
+    f = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (f == INVALID_HANDLE_VALUE) { HeapFree(GetProcessHeap(), 0, buf); return FALSE; }
+    if (!DeviceIoControl(f, FSCTL_GET_REPARSE_POINT, NULL, 0, buf, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, &got, NULL)) goto done;
+    if (!CryptAcquireContextW(&prov, NULL, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) goto done;
+    if (!CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) goto done;
+    if (!CryptHashData(hash, buf, got, 0)) goto done;
+    if (!CryptGetHashParam(hash, HP_HASHVAL, digest, &size, 0) || size != 32) goto done;
+    for (i = 0; i < 32; i++) _snwprintf(out + 2 * i, 3, L"%02x", digest[i]);
+    out[64] = 0;
+    ok = TRUE;
+done:
+    if (hash) CryptDestroyHash(hash);
+    if (prov) CryptReleaseContext(prov, 0);
+    CloseHandle(f);
+    HeapFree(GetProcessHeap(), 0, buf);
+    return ok;
+}
+
+/* ---- the execution aliases ---- */
+
+#define APPX_APPEXECLINK_TAG    0x8000001B
+
+/* the file name of an alias or "<family>\<name>" below the user's alias folder: no drive, no dots-only part, no '/' */
+static BOOL alias_rel_ok(const WCHAR *rel)
+{
+    size_t len = wcslen(rel);
+
+    return len && len < 260 && !wcschr(rel, L'/') && !wcschr(rel, L':') && !appxpkg_check_path(rel, (DWORD)len);
+}
+
+/* Creates FILE as an execution alias: a new file that becomes a reparse point of the tag 0x8000001B with the data Windows
+ * 10 writes (measured, R69 H16): ULONG 3, then the family name, the AUMID, the target and the application type "0", each
+ * NUL-terminated UTF-16. An empty claim that cannot take the data is deleted again. */
+static DWORD write_alias_file(const WCHAR *file, const WCHAR *family, const WCHAR *aumid, const WCHAR *target)
+{
+    BYTE *buf;
+    DWORD units, used = 0, got, total, error = ERROR_SUCCESS;
+    const WCHAR *parts[4];
+    HANDLE h;
+    int i;
+
+    parts[0] = family; parts[1] = aumid; parts[2] = target; parts[3] = L"0";
+    units = 0;
+    for (i = 0; i < 4; i++) units += (DWORD)wcslen(parts[i]) + 1;
+    total = 8 + 4 + units * sizeof(WCHAR);                  /* tag, data length, reserved; version; the strings */
+    if (total > MAXIMUM_REPARSE_DATA_BUFFER_SIZE) return ERROR_FILENAME_EXCED_RANGE;
+    buf = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, total);
+    if (!buf) return ERROR_OUTOFMEMORY;
+    *(DWORD *)buf = APPX_APPEXECLINK_TAG;
+    *(WORD *)(buf + 4) = (WORD)(total - 8);
+    *(DWORD *)(buf + 8) = 3;
+    for (i = 0; i < 4; i++)
+    {
+        SIZE_T n = (wcslen(parts[i]) + 1) * sizeof(WCHAR);
+
+        memcpy(buf + 12 + used, parts[i], n);
+        used += (DWORD)n;
+    }
+    h = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) { error = GetLastError(); HeapFree(GetProcessHeap(), 0, buf); return error; }
+    if (!DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, buf, total, NULL, 0, &got, NULL))
+        error = GetLastError();
+    CloseHandle(h);
+    if (error) DeleteFileW(file);                           /* the empty claim of this call */
+    HeapFree(GetProcessHeap(), 0, buf);
+    return error;
+}
+
+/* the alias folder of the user and, below it, the package family's folder: both made if they are not there */
+static void ensure_alias_dirs(const struct appx_user_target *target, const WCHAR *family)
+{
+    WCHAR dir[MAX_PATH * 2], *slash;
+
+    wcscpy(dir, target->apps);
+    for (slash = dir + 3; *slash; slash++)
+    {
+        if (*slash != L'\\') continue;
+        *slash = 0;
+        CreateDirectoryW(dir, NULL);
+        *slash = L'\\';
+    }
+    CreateDirectoryW(dir, NULL);
+    if (_snwprintf(dir, _countof(dir), L"%ls\\%ls", target->apps, family) >= 0) CreateDirectoryW(dir, NULL);
+}
+
+/* one alias of an application: the alias in the user's folder and its twin in the family folder (what Windows makes), each
+ * claimed, recorded, written and recorded with the hash of its reparse data. A name that is already there is not touched
+ * (the alias is then not made: another package's alias, or the user's file). A volume that takes no reparse points, or a
+ * failure of the user's own folder, leaves the alias out: the package is still registered. */
+static DWORD register_aliases(const struct appx_env *env, const struct appx_user_target *target, const WCHAR *full_name,
+                              const WCHAR *family, const WCHAR *aumid, const struct app *a, struct list *artifacts)
+{
+    const WCHAR *p;
+    BOOL dir_recorded = FALSE;
+
+    if (!target->apps[0]) return ERROR_SUCCESS;
+    for (p = a->aliases; p && p < a->aliases + a->alias_bytes / sizeof(WCHAR) && *p; p += wcslen(p) + 1)
+    {
+        WCHAR name[100], exe[MAX_PATH], image[MAX_PATH * 2], rel[300], file[MAX_PATH * 2], hash[65], entry[700];
+        const WCHAR *bar = wcschr(p, L'|');
+        size_t nl, k;
+        DWORD error;
+
+        if (!bar) continue;
+        nl = bar - p;
+        if (!nl || nl >= _countof(name) || wcslen(bar + 1) >= _countof(exe)) continue;
+        memcpy(name, p, nl * sizeof(WCHAR));
+        name[nl] = 0;
+        wcscpy(exe, bar + 1);
+        /* the names again, whatever the store says: one file name, ending in .exe, and a path below the package */
+        if (wcschr(name, L'\\') || !alias_rel_ok(name) || nl < 5 || _wcsicmp(name + nl - 4, L".exe")) continue;
+        if (!exe[0] || appxpkg_check_path(exe, (DWORD)wcslen(exe))) continue;
+        if (_snwprintf(image, _countof(image), L"%ls\\%ls\\%ls", env->root, full_name, exe) < 0 || wcslen(image) >= MAX_PATH) continue;
+        ensure_alias_dirs(target, family);
+        if (!dir_recorded)
+        {
+            _snwprintf(entry, _countof(entry), L"adir:%ls", family);
+            entry[_countof(entry) - 1] = 0;
+            error = list_add(artifacts, entry);
+            if (!error) error = rec_save(target, full_name, artifacts);
+            if (error) return error;
+            dir_recorded = TRUE;
+        }
+        for (k = 0; k < 2; k++)
+        {
+            /* the claim is recorded first, with no hash: an empty file at that name is deleted by anyone who finds it recorded */
+            if (k == 0) _snwprintf(rel, _countof(rel), L"%ls", name);
+            else _snwprintf(rel, _countof(rel), L"%ls\\%ls", family, name);
+            rel[_countof(rel) - 1] = 0;
+            if (!alias_rel_ok(rel) || _snwprintf(file, _countof(file), L"%ls\\%ls", target->apps, rel) < 0) continue;
+            file[_countof(file) - 1] = 0;
+            /* a name that is there (whoever made it) is not touched: probed first, so only a name this code creates is recorded */
+            if (GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND) continue;
+            _snwprintf(entry, _countof(entry), L"alias:%ls|", rel);
+            entry[_countof(entry) - 1] = 0;
+            error = list_add(artifacts, entry);
+            if (!error) error = rec_save(target, full_name, artifacts);
+            if (error) return error;
+            APPX_STEP(env, "alias-claimed");
+            if (write_alias_file(file, family, aumid, image) != ERROR_SUCCESS || !hex_hash_reparse(file, hash))
+                continue;                                      /* what is recorded without a hash is only deleted while an empty file */
+            artifacts->units -= (DWORD)wcslen(entry) + 1;
+            artifacts->data[artifacts->units - 1] = 0;
+            _snwprintf(entry, _countof(entry), L"alias:%ls|%ls", rel, hash);
+            entry[_countof(entry) - 1] = 0;
+            error = list_add(artifacts, entry);
+            if (!error) error = rec_save(target, full_name, artifacts);
+            if (error) return error;
+            APPX_STEP(env, "alias-written");
+        }
+    }
+    return ERROR_SUCCESS;
 }
 
 /* ---- the link ---- */
@@ -475,7 +677,7 @@ static DWORD register_app(const struct appx_env *env, const struct appx_user_tar
         /* a failure of the user's own keys (a link planted there, a key made meanwhile) leaves that protocol out; what was
          * recorded is only deleted if it is this command line */
     }
-    return ERROR_SUCCESS;
+    return register_aliases(env, target, full_name, family, aumid, a, artifacts);
 }
 
 /* removes what the artifacts name, as the user; what is not what was written stays */
@@ -509,6 +711,35 @@ static void remove_artifacts(const struct appx_user_target *target, const WCHAR 
             else
             {
                 /* the claim never got its link: ours only while it is still empty */
+                WIN32_FILE_ATTRIBUTE_DATA data;
+
+                if (GetFileAttributesExW(file, GetFileExInfoStandard, &data) && !data.nFileSizeHigh && !data.nFileSizeLow &&
+                    !(data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+                    DeleteFileW(file);
+            }
+        }
+        else if (entry_is(e, L"alias:", &rest))
+        {
+            WCHAR rel[300], hash[80], now[65], file[MAX_PATH * 2];
+            const WCHAR *bar = wcschr(rest, L'|');
+            size_t nl;
+
+            if (!bar || !target->apps[0]) continue;
+            nl = bar - rest;
+            if (!nl || nl >= _countof(rel)) continue;
+            memcpy(rel, rest, nl * sizeof(WCHAR));
+            rel[nl] = 0;
+            wcsncpy(hash, bar + 1, _countof(hash) - 1);
+            hash[_countof(hash) - 1] = 0;
+            if (!alias_rel_ok(rel) || _snwprintf(file, _countof(file), L"%ls\\%ls", target->apps, rel) < 0) continue;
+            file[_countof(file) - 1] = 0;
+            if (hash[0])
+            {
+                /* only the reparse point this code wrote (same data) goes */
+                if (hex_hash_reparse(file, now) && !wcscmp(now, hash)) DeleteFileW(file);
+            }
+            else
+            {
                 WIN32_FILE_ATTRIBUTE_DATA data;
 
                 if (GetFileAttributesExW(file, GetFileExInfoStandard, &data) && !data.nFileSizeHigh && !data.nFileSizeLow &&
@@ -560,6 +791,23 @@ static void remove_artifacts(const struct appx_user_target *target, const WCHAR 
     }
 }
 
+/* the family folders of the aliases, after their files: only an empty folder goes (RemoveDirectory refuses any other) */
+static void remove_alias_dirs(const struct appx_user_target *target, const WCHAR *artifacts)
+{
+    const WCHAR *e, *rest;
+
+    for (e = artifacts; e && *e && target->apps[0]; e += wcslen(e) + 1)
+        if (entry_is(e, L"adir:", &rest))
+        {
+            WCHAR dir[MAX_PATH * 2];
+
+            if (!alias_rel_ok(rest) || wcschr(rest, L'\\')) continue;
+            if (_snwprintf(dir, _countof(dir), L"%ls\\%ls", target->apps, rest) < 0) continue;
+            dir[_countof(dir) - 1] = 0;
+            RemoveDirectoryW(dir);
+        }
+}
+
 /* what the user's own record says this code wrote for FULL_NAME is taken away, then the record */
 static DWORD user_remove(const struct appx_env *env, const struct appx_user_target *target, const WCHAR *full_name)
 {
@@ -570,7 +818,7 @@ static DWORD user_remove(const struct appx_env *env, const struct appx_user_targ
     if (error && error != ERROR_FILE_NOT_FOUND) return error;
     error = appx_hook(env, "unregister-marked");
     if (error) { HeapFree(GetProcessHeap(), 0, artifacts); return error; }
-    if (artifacts) remove_artifacts(target, artifacts);
+    if (artifacts) { remove_artifacts(target, artifacts); remove_alias_dirs(target, artifacts); }
     HeapFree(GetProcessHeap(), 0, artifacts);
     error = appx_hook(env, "artifacts-removed");
     if (error) return error;
@@ -604,6 +852,22 @@ static BOOL record_intact(const struct appx_user_target *target, const WCHAR *ar
             if (_snwprintf(file, _countof(file), L"%ls\\%ls", target->programs, name) < 0) return FALSE;
             file[_countof(file) - 1] = 0;
             if (!hex_hash_file(file, now) || wcscmp(now, bar + 1)) return FALSE;
+        }
+        else if (entry_is(e, L"alias:", &rest))
+        {
+            WCHAR rel[300], now[65], file[MAX_PATH * 2];
+            size_t nl;
+
+            bar = wcschr(rest, L'|');
+            if (!bar) return FALSE;
+            nl = bar - rest;
+            if (!nl || nl >= _countof(rel)) return FALSE;
+            memcpy(rel, rest, nl * sizeof(WCHAR));
+            rel[nl] = 0;
+            if (!bar[1]) continue;              /* a name that was there or could not be written: not an alias of ours */
+            if (!target->apps[0] || !alias_rel_ok(rel) || _snwprintf(file, _countof(file), L"%ls\\%ls", target->apps, rel) < 0) return FALSE;
+            file[_countof(file) - 1] = 0;
+            if (!hex_hash_reparse(file, now) || wcscmp(now, bar + 1)) return FALSE;
         }
         else if (entry_is(e, L"proto:", &rest))
         {

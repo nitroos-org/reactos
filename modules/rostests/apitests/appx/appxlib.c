@@ -131,7 +131,7 @@ BOOL AppxInit(void)
     /* every user reads and writes here: the standard users read the packages and write their results */
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;GA;;;WD)", SDDL_REVISION_1, &sd, NULL)) return FALSE;
     sa.lpSecurityDescriptor = sd;
-    if (!CreateDirectoryW(g_work, &sa)) { LocalFree(sd); return FALSE; }
+    if (!CreateDirectoryW(g_work, &sa)) { trace("AppxInit: creating %ls failed: %lu\n", g_work, GetLastError()); LocalFree(sd); return FALSE; }
     LocalFree(sd);
     if (GetEnvironmentVariableW(L"APPX_DEBUG", win, MAX_PATH))
     {
@@ -431,6 +431,160 @@ static void own_sid(WCHAR *out, DWORD n)
     CloseHandle(tok);
 }
 
+
+/* ---- execution aliases (R69 H16) ---- */
+
+#ifndef FSCTL_GET_REPARSE_POINT
+#define FSCTL_GET_REPARSE_POINT 0x000900A8
+#endif
+#ifndef FSCTL_SET_REPARSE_POINT
+#define FSCTL_SET_REPARSE_POINT 0x000900A4
+#endif
+
+/* the reparse data of PATH (header included) into BUF; the length, 0 when it is not a reparse point or cannot be read */
+static DWORD alias_read(const WCHAR *path, BYTE *buf, DWORD size)
+{
+    DWORD got = 0;
+    HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, buf, size, &got, NULL)) got = 0;
+    CloseHandle(h);
+    return got;
+}
+
+/* tag, version and the strings of alias reparse data; the number of strings found */
+static DWORD alias_parse(const BYTE *buf, DWORD len, DWORD *tag, DWORD *version, WCHAR strings[4][320])
+{
+    DWORD pos, n = 0;
+
+    *tag = *version = 0;
+    if (len < 12) return 0;
+    *tag = *(const DWORD *)buf;
+    *version = *(const DWORD *)(buf + 8);
+    for (pos = 12; n < 4 && pos + 2 <= len; n++)
+    {
+        const WCHAR *w = (const WCHAR *)(buf + pos);
+        DWORD i = 0;
+
+        while (pos + (i + 1) * 2 <= len && w[i]) i++;
+        if (pos + (i + 1) * 2 > len) break;
+        lstrcpynW(strings[n], w, 320);
+        pos += (i + 1) * 2;
+    }
+    return n;
+}
+
+static void alias_dir(WCHAR *out)
+{
+    WCHAR local[MAX_PATH];
+
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) local[0] = 0;
+    _snwprintf(out, MAX_PATH, L"%ls\\Microsoft\\WindowsApps", local);
+}
+
+static void alias_op(DEPLOY_OP op, const WCHAR *arg, DEPLOY *d)
+{
+    WCHAR dir[MAX_PATH], file[MAX_PATH * 2], twin[MAX_PATH * 2], name[100], fam[200], mode = 0;
+    const WCHAR *p = arg, *bar;
+    BYTE buf[2048], buf2[2048];
+    DWORD len, len2;
+
+    if (op == OP_ALIAS_START) { mode = arg[0]; p = arg + 2; }
+    bar = wcschr(p, L'|');
+    if (!bar) return;
+    lstrcpynW(name, p, (int)(bar - p) + 1);
+    lstrcpynW(fam, bar + 1, 200);
+    alias_dir(dir);
+    _snwprintf(file, _countof(file), L"%ls\\%ls", dir, name);
+    _snwprintf(twin, _countof(twin), L"%ls\\%ls\\%ls", dir, fam, name);
+
+    if (op == OP_ALIAS)
+    {
+        WIN32_FILE_ATTRIBUTE_DATA data;
+        HANDLE h;
+        WCHAR f2[320];
+
+        d->alAttr = GetFileAttributesW(file);
+        if (GetFileAttributesExW(file, GetFileExInfoStandard, &data)) d->alSize = data.nFileSizeLow;
+        h = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        d->alOpenErr = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        len = alias_read(file, buf, sizeof(buf));
+        if (len) d->alStrings = alias_parse(buf, len, &d->alTag, &d->alVersion, d->als);
+        d->alTwinAttr = GetFileAttributesW(twin);
+        len2 = alias_read(twin, buf2, sizeof(buf2));
+        if (len2)
+        {
+            DWORD v;
+            WCHAR s2[4][320];
+            alias_parse(buf2, len2, &d->alTwinTag, &v, s2);
+            d->alTwinSame = len == len2 && !memcmp(buf, buf2, len);
+        }
+        _snwprintf(f2, _countof(f2), L"%ls\\%ls", dir, fam);
+        d->alDirAttr = GetFileAttributesW(f2);
+        d->callHr = d->code = S_OK;
+        d->done = TRUE;
+        return;
+    }
+    /* OP_ALIAS_START: a copy of the alias in a scratch folder of the caller */
+    {
+        WCHAR scratch[MAX_PATH], copy[MAX_PATH * 2], plain[MAX_PATH * 2], me[MAX_PATH], cmd[MAX_PATH * 3], strings[4][320];
+        BYTE out[2048];
+        DWORD tag, version, n, used = 0, i;
+        HANDLE h;
+        STARTUPINFOW si;
+        PROCESS_INFORMATION pi;
+
+        len = alias_read(file, buf, sizeof(buf));
+        n = len ? alias_parse(buf, len, &tag, &version, strings) : 0;
+        if (n < 4) { d->callHr = d->code = HRESULT_FROM_WIN32(ERROR_NOT_FOUND); d->done = TRUE; return; }
+        if (!GetTempPathW(MAX_PATH, scratch)) return;
+        lstrcatW(scratch, L"appx_alias_scratch");
+        CreateDirectoryW(scratch, NULL);
+        _snwprintf(copy, _countof(copy), L"%ls\\%ls", scratch, name);
+        _snwprintf(plain, _countof(plain), L"%ls\\plain.exe", scratch);
+        GetModuleFileNameW(NULL, me, MAX_PATH);
+        if (mode == 'o')
+        {
+            CopyFileW(me, plain, FALSE);
+            lstrcpynW(strings[2], plain, 320);
+        }
+        else if (mode == 'f')
+            lstrcpyW(strings[0], L"Orm5.Nope_0p58frx9e3epj"), lstrcpyW(strings[1], L"Orm5.Nope_0p58frx9e3epj!App0");
+        /* the data again: header, version 3, the four strings */
+        memset(out, 0, sizeof(out));
+        *(DWORD *)out = 0x8000001B;
+        *(DWORD *)(out + 8) = 3;
+        for (i = 0; i < 4; i++)
+        {
+            DWORD bytes = (lstrlenW(strings[i]) + 1) * 2;
+            memcpy(out + 12 + used, strings[i], bytes);
+            used += bytes;
+        }
+        *(WORD *)(out + 4) = (WORD)(4 + used);
+        DeleteFileW(copy);
+        h = CreateFileW(copy, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (h == INVALID_HANDLE_VALUE) { d->callHr = d->code = HRESULT_FROM_WIN32(GetLastError()); d->done = TRUE; return; }
+        if (!DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, out, 8 + 4 + used, NULL, 0, &n, NULL))
+        {
+            d->callHr = d->code = HRESULT_FROM_WIN32(GetLastError());
+            CloseHandle(h); DeleteFileW(copy); d->done = TRUE; return;
+        }
+        CloseHandle(h);
+        memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+        _snwprintf(cmd, _countof(cmd), L"\"%ls\" AppxHold", copy);
+        if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+        {
+            d->pid = pi.dwProcessId; d->callHr = d->code = S_OK;
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        }
+        else d->callHr = d->code = HRESULT_FROM_WIN32(GetLastError());
+        DeleteFileW(copy);
+        d->done = TRUE;
+    }
+}
+
 static void local_op(DEPLOY_OP op, const WCHAR *arg, DWORD opts, DWORD cancelMs, DEPLOY *d)
 {
     IObj *pm = get_pm(), *uri = NULL, *async = NULL, *info = NULL, *res = NULL, *pm2 = NULL, *pmx = NULL;
@@ -468,6 +622,35 @@ static void local_op(DEPLOY_OP op, const WCHAR *arg, DWORD opts, DWORD cancelMs,
         d->done = TRUE;
         return;
     }
+    if (op == OP_KILL)
+    {
+        HANDLE ph = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)wcstoul(arg, NULL, 10));
+
+        if (ph)
+        {
+            TerminateProcess(ph, 0);
+            d->found = WaitForSingleObject(ph, 10000) == WAIT_OBJECT_0;
+            CloseHandle(ph);
+        }
+        d->callHr = d->code = S_OK;
+        d->done = TRUE;
+        return;
+    }
+    if (op == OP_ALIVE)
+    {
+        HANDLE ph = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)wcstoul(arg, NULL, 10));
+
+        d->found = ph && WaitForSingleObject(ph, 0) == WAIT_TIMEOUT;
+        if (ph) CloseHandle(ph);
+        d->callHr = d->code = S_OK;
+        d->done = TRUE;
+        return;
+    }
+    if (op == OP_ALIAS || op == OP_ALIAS_START)
+    {
+        alias_op(op, arg, d);
+        return;
+    }
     if (op == OP_LOGON)
     {
         DWORD (WINAPI *logon)(void);
@@ -494,6 +677,13 @@ static void local_op(DEPLOY_OP op, const WCHAR *arg, DWORD opts, DWORD cancelMs,
         if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
         {
             d->pid = pi.dwProcessId; d->callHr = S_OK; d->code = S_OK;
+            /* a program that is gone within a moment says so: status 99 and its exit code in extended */
+            if (WaitForSingleObject(pi.hProcess, 1500) == WAIT_OBJECT_0)
+            {
+                DWORD ec = 0;
+                GetExitCodeProcess(pi.hProcess, &ec);
+                d->status = 99; d->extended = (HRESULT)ec;
+            }
             CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         }
         else d->callHr = d->code = HRESULT_FROM_WIN32(GetLastError());
@@ -787,4 +977,18 @@ void AppxKillPid(DWORD pid)
 {
     HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
     if (h) { TerminateProcess(h, 0); CloseHandle(h); }
+    else if (g_haveUsers)
+    {
+        /* a process of a standard user is not open to the administrator here: its owner ends it (the program that started it is one of the two) */
+        WCHAR arg[16];
+        DEPLOY d;
+        int who;
+
+        _snwprintf(arg, 16, L"%lu", pid);
+        for (who = CALLER_STD; who <= CALLER_STD2; who++)
+        {
+            std_op((CALLER)who, OP_KILL, arg, 0, 0, &d);
+            if (d.done && d.found) break;
+        }
+    }
 }

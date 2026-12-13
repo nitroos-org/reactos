@@ -724,14 +724,15 @@ static BYTE first_byte(const WCHAR *full)
     return b;
 }
 
-static BOOL alive(DWORD pid)
+/* running, asked by the user who started it (a process of a standard user is not always open to the administrator) */
+static BOOL alive_as(CALLER who, DWORD pid)
 {
-    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    BOOL r;
-    if (!h) return FALSE;
-    r = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
-    CloseHandle(h);
-    return r;
+    DEPLOY d;
+    WCHAR arg[16];
+
+    _snwprintf(arg, _countof(arg), L"%lu", pid);
+    AppxDeploy(who, OP_ALIVE, arg, 0, 0, &d);
+    return d.done && d.found;
 }
 
 START_TEST(AppxHold)
@@ -808,12 +809,11 @@ START_TEST(AppxRunning)
     expect_add("P13a setup", CALLER_STD, &t1, S_OK);
     AppxDeploy(CALLER_STD, OP_START, cmd, 0, 0, &d);
     pid = d.pid;
-    /* R33 P13: the process is started through the execution alias in %LOCALAPPDATA%\Microsoft\WindowsApps. The system does not create execution
-     * aliases yet (the manifest reads them, nothing registers them), so the start and what follows from it are known failures until it does */
-    todo_if(!pid) ok(pid != 0, "P13a: the alias process did not start: 0x%08lx\n", (ULONG)d.code);
+    /* R33 P13: the process is started through the execution alias in %LOCALAPPDATA%\Microsoft\WindowsApps */
+    ok(pid != 0, "P13a: the alias process did not start: 0x%08lx\n", (ULONG)d.code);
     AppxDeploy(CALLER_STD, OP_REMOVE, t1.full, 0, 0, &d);
     EXPECT_CODE("P13a standard user removes its own package while it runs", CALLER_STD, d, S_OK);
-    todo_if(!pid) ok(pid && alive(pid), "P13a: the process of the package did not survive the removal\n");
+    ok(pid && alive_as(CALLER_STD, pid), "P13a: the process of the package did not survive the removal\n");
     ok(!AppxFolderExists(t1.full), "P13a: the package folder is still listed after the removal\n");
     if (pid) AppxKillPid(pid);
     purge(&t1);
@@ -821,17 +821,146 @@ START_TEST(AppxRunning)
     expect_add("P13b setup", CALLER_STD, &t1, S_OK);
     AppxDeploy(CALLER_STD, OP_START, cmd, 0, 0, &d);
     pid = d.pid;
-    /* R33 P13: the process is started through the execution alias in %LOCALAPPDATA%\Microsoft\WindowsApps. The system does not create execution
-     * aliases yet (the manifest reads them, nothing registers them), so the start and what follows from it are known failures until it does */
-    todo_if(!pid) ok(pid != 0, "P13b: the alias process did not start: 0x%08lx\n", (ULONG)d.code);
+    /* R33 P13: the process is started through the execution alias in %LOCALAPPDATA%\Microsoft\WindowsApps */
+    ok(pid != 0, "P13b: the alias process did not start: 0x%08lx\n", (ULONG)d.code);
     AppxDeploy(CALLER_ADMIN, OP_REMOVE_ALL, t1.full, 0x80000, 0, &d);
     EXPECT_CODE("P13b elevated RemoveForAllUsers while it runs", CALLER_ADMIN, d, S_OK);
-    todo_if(!pid) ok(pid && alive(pid), "P13b: the process of the package did not survive the removal\n");
+    ok(pid && alive_as(CALLER_STD, pid), "P13b: the process of the package did not survive the removal\n");
     ok(!AppxFolderExists(t1.full), "P13b: the package folder is still listed after the removal\n");
     if (pid) AppxKillPid(pid);
     purge(&t1);
     skip("P19 (update over a running package, ForceApplicationShutdown): measured, not asserted here; the old process lives on\n");
     DeleteFileW(flag);
+out:
+    AppxCleanup();
+}
+
+
+/* ---------------------------------------------------------------------------------------------- execution aliases */
+
+START_TEST(AppxAlias)
+{
+    PKG t1;
+    PKGSPEC s;
+    DEPLOY d;
+    WCHAR arg[300], flag[MAX_PATH], win[MAX_PATH], exp_family[200], exp_aumid[260];
+    HANDLE h;
+    size_t i;
+    DWORD pid, kept[4] = { 0 }, nkept = 0;
+    static const struct { char mode; const char *row; DWORD error; } v[] =
+    {
+        { 'c', "A9 the unchanged data in another folder", 0 },
+        { 'o', "A10 the target is a program outside the package folder", ERROR_CANT_ACCESS_FILE },
+        { 'f', "A11 the family name is not a package", ERROR_CANT_ACCESS_FILE },
+    };
+
+    if (!setup(TRUE, TRUE)) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+    GetWindowsDirectoryW(win, MAX_PATH);
+    _snwprintf(flag, MAX_PATH, L"%ls\\Temp\\AppxApitest\\hold.flag", win);
+    h = CreateFileW(flag, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    _snwprintf(arg, _countof(arg), L"orm5probe.exe|%ls", t1.fam);
+    _snwprintf(exp_family, _countof(exp_family), L"%ls", t1.fam);
+    _snwprintf(exp_aumid, _countof(exp_aumid), L"%ls!App0", t1.fam);
+
+    /* A1: before the install there is nothing */
+    AppxDeploy(CALLER_STD, OP_ALIAS, arg, 0, 0, &d);
+    ok(d.done && d.alAttr == INVALID_FILE_ATTRIBUTES, "A1: the alias is there before the install (attributes 0x%08lx)\n", d.alAttr);
+
+    expect_add("A2 setup", CALLER_STD, &t1, S_OK);
+    AppxDeploy(CALLER_STD, OP_ALIAS, arg, 0, 0, &d);
+    /* measured on Windows 10: a 0-byte file with the reparse point attribute, which CreateFile refuses with 1920 */
+    ok(d.done && d.alAttr != INVALID_FILE_ATTRIBUTES && (d.alAttr & FILE_ATTRIBUTE_REPARSE_POINT) && !(d.alAttr & FILE_ATTRIBUTE_DIRECTORY),
+       "A2: the alias is not a reparse point file after the install (attributes 0x%08lx)\n", d.alAttr);
+    ok(d.alSize == 0, "A2: the alias has %lu bytes, expected 0\n", d.alSize);
+    ok(d.alOpenErr == ERROR_CANT_ACCESS_FILE, "A2: opening the alias for read gave %lu, expected 1920\n", d.alOpenErr);
+    /* A3: the reparse data: tag 0x8000001B, version 3, family, AUMID, target, "0" */
+    ok(d.alTag == 0x8000001B, "A3: reparse tag 0x%08lx, expected 0x8000001B\n", d.alTag);
+    ok(d.alVersion == 3, "A3: version %lu, expected 3\n", d.alVersion);
+    ok(d.alStrings == 4, "A3: %lu strings, expected 4\n", d.alStrings);
+    if (d.alStrings == 4)
+    {
+        WCHAR want[MAX_PATH * 2], pf[MAX_PATH];
+
+        ok(!lstrcmpW(d.als[0], exp_family), "A3: family name '%ls', expected '%ls'\n", d.als[0], exp_family);
+        ok(!lstrcmpW(d.als[1], exp_aumid), "A3: application user model id '%ls', expected '%ls'\n", d.als[1], exp_aumid);
+        if (!GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH)) lstrcpyW(pf, L"C:\\Program Files");
+        _snwprintf(want, _countof(want), L"%ls\\WindowsApps\\%ls\\app.exe", pf, t1.full);
+        ok(!lstrcmpiW(d.als[2], want), "A3: target '%ls', expected '%ls'\n", d.als[2], want);
+        ok(!lstrcmpW(d.als[3], L"0"), "A3: application type '%ls', expected '0'\n", d.als[3]);
+    }
+    /* A4: the twin in the family's folder: its own file with the same data */
+    ok(d.alDirAttr != INVALID_FILE_ATTRIBUTES && (d.alDirAttr & FILE_ATTRIBUTE_DIRECTORY), "A4: no folder of the family (attributes 0x%08lx)\n", d.alDirAttr);
+    ok(d.alTwinAttr != INVALID_FILE_ATTRIBUTES && (d.alTwinAttr & FILE_ATTRIBUTE_REPARSE_POINT), "A4: no alias in the folder of the family (0x%08lx)\n", d.alTwinAttr);
+    ok(d.alTwinTag == 0x8000001B && d.alTwinSame, "A4: the twin has tag 0x%08lx, same data %lu\n", d.alTwinTag, d.alTwinSame);
+    /* the other standard user has no alias: it is the user's own */
+    AppxDeploy(CALLER_STD2, OP_ALIAS, arg, 0, 0, &d);
+    ok(d.done && d.alAttr == INVALID_FILE_ATTRIBUTES, "A5: another user who did not install has the alias (attributes 0x%08lx)\n", d.alAttr);
+
+    /* A6 to A8: started through the alias by its full path, by its bare name (PATH) and by the name with the extension left out */
+    {
+        static const WCHAR *const starts[] =
+        {
+            L"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\orm5probe.exe AppxHold",
+            L"orm5probe.exe AppxHold",
+            L"orm5probe AppxHold"
+        };
+        for (i = 0; i < ARRAYSIZE(starts); i++)
+        {
+            AppxDeploy(CALLER_STD, OP_START, starts[i], 0, 0, &d);
+            pid = d.pid;
+            ok(pid != 0, "A%u: the start of '%ls' failed: 0x%08lx\n", (unsigned)(6 + i), starts[i], (ULONG)d.code);
+            if (pid)
+            {
+                ok(d.status != 99, "A%u: the process of '%ls' is gone 1.5 s after the start (exit code 0x%08lx)\n", (unsigned)(6 + i), starts[i],
+                   (ULONG)d.extended);
+                AppxKillPid(pid);
+                kept[nkept++] = pid;
+            }
+        }
+    }
+
+    /* A9 to A11: copies of the data in a scratch folder (the start through the alias itself is P13) */
+    for (i = 0; i < ARRAYSIZE(v); i++)
+    {
+        _snwprintf(arg, _countof(arg), L"%c|orm5probe.exe|%ls", v[i].mode, t1.fam);
+        AppxDeploy(CALLER_STD, OP_ALIAS_START, arg, 0, 0, &d);
+        pid = d.pid;
+        if (!v[i].error)
+            ok(pid != 0, "%s: the process did not start: 0x%08lx\n", v[i].row, (ULONG)d.code);
+        else
+        {
+            ok(pid == 0, "%s: the process started\n", v[i].row);
+            ok(d.code == HRESULT_FROM_WIN32(v[i].error), "%s: error 0x%08lx, expected 0x%08lx\n", v[i].row, (ULONG)d.code, (ULONG)HRESULT_FROM_WIN32(v[i].error));
+        }
+        if (pid) AppxKillPid(pid);
+    }
+
+    /* A12: removal takes the files and the folder with it, and the name no longer starts anything */
+    {
+        WCHAR full[200];
+
+        lstrcpyW(full, t1.full);
+        AppxDeploy(CALLER_STD, OP_REMOVE, full, 0, 0, &d);
+        EXPECT_CODE("A12 the user removes the package", CALLER_STD, d, S_OK);
+    }
+    _snwprintf(arg, _countof(arg), L"orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_STD, OP_ALIAS, arg, 0, 0, &d);
+    ok(d.alAttr == INVALID_FILE_ATTRIBUTES, "A12: the alias is still there after the removal (0x%08lx)\n", d.alAttr);
+    ok(d.alTwinAttr == INVALID_FILE_ATTRIBUTES, "A12: the alias in the family folder is still there (0x%08lx)\n", d.alTwinAttr);
+    ok(d.alDirAttr == INVALID_FILE_ATTRIBUTES, "A12: the folder of the family is still there (0x%08lx)\n", d.alDirAttr);
+    purge(&t1);
+    DeleteFileW(flag);
+    /* the programs wait for the flag: they are gone a moment after it is */
+    for (i = 0; i < nkept; i++)
+    {
+        DWORD n;
+
+        for (n = 0; n < 100 && alive_as(CALLER_STD, kept[i]); n++) Sleep(100);
+        ok(n < 100, "A13: the program %lu is still running 10 s after the flag file is gone\n", kept[i]);
+    }
 out:
     AppxCleanup();
 }

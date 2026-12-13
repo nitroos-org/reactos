@@ -52,7 +52,12 @@ typedef enum
     OP_LOGON,             /* the per-logon function of the caller (appxdeploymentclient AppxLogonSync); found = the protocol orm5probe is registered for the caller */
     OP_FIND_FULL,         /* FindPackageByPackageFullName(full name): found = the package object came back */
     OP_FIND_FAMILY,       /* FindPackagesByPackageFamilyName(family): found = the list is not empty */
-    OP_FIND_NAME          /* FindPackagesByNamePublisher(name, publisher), arg = "name|publisher": found = the list is not empty */
+    OP_FIND_NAME,         /* FindPackagesByNamePublisher(name, publisher), arg = "name|publisher": found = the list is not empty */
+    OP_ALIAS,             /* what the caller's alias folder holds for arg = "<alias>|<family>": the al* fields */
+    OP_KILL,              /* terminate the process with the id in arg (decimal) as the caller who owns it and wait for it: found = it is gone */
+    OP_ALIVE,             /* is the process with the id in arg (decimal) running: found; asked as the caller, who owns it */
+    OP_ALIAS_START        /* CreateProcess of a copy of the alias in a scratch folder, arg = "<c|o|f>|<alias>|<family>" (c: as it is,
+                           * o: the target is a copy of this program outside the package folder, f: another family name): pid or callHr */
 } DEPLOY_OP;
 
 typedef struct
@@ -77,6 +82,10 @@ typedef struct
     DWORD    elapsed;      /* ms */
     int      statusAfterCancel; /* IAsyncInfo status right after Cancel returned, -1 when no cancel */
     DWORD    fe[5];        /* OP_FILEOPS: Win32 errors of: open for read, open for write, create file, create directory, delete app.exe */
+    /* OP_ALIAS: the alias file in %LOCALAPPDATA%\Microsoft\WindowsApps (attributes 0xFFFFFFFF = not there) and its twin below
+     * the family's folder; als = the strings of the reparse data (family, AUMID, target, type) */
+    DWORD    alAttr, alSize, alOpenErr, alTag, alVersion, alStrings, alTwinAttr, alTwinTag, alTwinSame, alDirAttr;
+    WCHAR    als[4][320];
 } DEPLOY;
 
 /* Package description; every string may be NULL for the T1 default. */

@@ -152,6 +152,41 @@ static DWORD put_multi_protocols(HKEY app, const struct appxrec_package *pkg, DW
     return error;
 }
 
+/* Applications\<AppId>\Aliases (MULTI_SZ): "<alias file name>|<executable relative to the package>" for every execution alias of the
+ * application that has a target (names and path already passed the rules; '|' is not a legal name character) */
+static DWORD put_multi_aliases(HKEY app, const struct appxrec_package *pkg, DWORD index)
+{
+    WCHAR *buf;
+    SIZE_T units = 1, used = 0, i;
+    DWORD error;
+
+    for (i = 0; i < pkg->extension_count; i++)
+    {
+        const struct appxrec_extension *e = &pkg->extensions[i];
+
+        if (e->kind == APPXPKG_EXTENSION_ALIAS && e->application == index && e->name && e->value && e->value[0] && !wcschr(e->name, L'|'))
+            units += wcslen(e->name) + 1 + wcslen(e->value) + 1;
+    }
+    if (units == 1) return ERROR_SUCCESS;
+    buf = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (units + 1) * sizeof(WCHAR));
+    if (!buf) return ERROR_OUTOFMEMORY;
+    for (i = 0; i < pkg->extension_count; i++)
+    {
+        const struct appxrec_extension *e = &pkg->extensions[i];
+
+        if (e->kind == APPXPKG_EXTENSION_ALIAS && e->application == index && e->name && e->value && e->value[0] && !wcschr(e->name, L'|'))
+        {
+            int n = _snwprintf(buf + used, units - used, L"%ls|%ls", e->name, e->value);
+
+            if (n < 0) { HeapFree(GetProcessHeap(), 0, buf); return ERROR_INSTALL_FAILED; }
+            used += n + 1;
+        }
+    }
+    error = RegSetValueExW(app, L"Aliases", 0, REG_MULTI_SZ, (BYTE *)buf, (DWORD)((used + 1) * sizeof(WCHAR)));
+    HeapFree(GetProcessHeap(), 0, buf);
+    return error;
+}
+
 DWORD appx_pkg_commit(const struct appx_env *env, const struct appx_pkg_commit_info *info)
 {
     WCHAR path[700];
@@ -205,6 +240,7 @@ DWORD appx_pkg_commit(const struct appx_env *env, const struct appx_pkg_commit_i
         error = put_string(app, L"Executable", pkg->applications[i].executable ? pkg->applications[i].executable : L"");
         if (!error) error = put_string(app, L"DisplayName", pkg->applications[i].display_name ? pkg->applications[i].display_name : L"");
         if (!error) error = put_multi_protocols(app, pkg, i);
+        if (!error) error = put_multi_aliases(app, pkg, i);
         RegCloseKey(app);
     }
     if (apps) RegCloseKey(apps);
