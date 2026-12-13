@@ -39,7 +39,7 @@ endfunction()
 
 add_wow64_apitest(kernel32
     Wow64ReviewThreads Wow64RemoteThread Wow64CreateThreadAccess
-    Wow64ThreadApc Wow64ThreadSegments Wow64ThreadInitialContext Wow64ThreadLifetime Wow64ThreadExitProcess Wow64Threads Wow64ThreadAddressCost ThreadReturnClobber QueueUserAPC DebugApi
+    Wow64ThreadApc Wow64ThreadSegments Wow64ThreadInitialContext Wow64ThreadLifetime Wow64ThreadExitProcess Wow64Threads Wow64ThreadAddressCost ThreadReturnClobber PartialContext QueueUserAPC DebugApi
     GetCurrentDirectory GetEnvironmentVariable GetDriveType GetCPInfo
     IsDBCSLeadByteEx lstrlen Wow64Environment Wow64ProgramFiles Wow64EnvironmentBlock Wow64ChildEnvironment Wow64SystemDlls RegCurrentVersion DynamicTls HandleList JobObject JobList
     Wow64Console FindFirstStream ProcThreadMitigation RegisterWait QueueUserWorkItem ResolveDelayLoadedAPI InterlockedPushListSListEx
